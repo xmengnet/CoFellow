@@ -1,0 +1,560 @@
+package plugin
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"zcode-go/internal/skills"
+	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/mcp"
+)
+
+// expandVariables 展开 ${NAME} / $NAME 形式的占位符。
+// 解析顺序：内置变量 → 已组装的 env；解析不到的保持原样，便于诊断里看到原始写法。
+func expandVariables(input string, vars, env map[string]string) string {
+	if !strings.Contains(input, "$") {
+		return input
+	}
+	var b strings.Builder
+	for i := 0; i < len(input); i++ {
+		if input[i] != '$' || i+1 >= len(input) {
+			b.WriteByte(input[i])
+			continue
+		}
+
+		// ${NAME}
+		if input[i+1] == '{' {
+			if end := strings.IndexByte(input[i+2:], '}'); end >= 0 {
+				name := input[i+2 : i+2+end]
+				if value, ok := lookupVar(name, vars, env); ok {
+					b.WriteString(value)
+					i += 2 + end
+					continue
+				}
+			}
+			b.WriteByte(input[i])
+			continue
+		}
+
+		// $NAME
+		j := i + 1
+		for j < len(input) && (isVarChar(input[j])) {
+			j++
+		}
+		if j > i+1 {
+			if value, ok := lookupVar(input[i+1:j], vars, env); ok {
+				b.WriteString(value)
+				i = j - 1
+				continue
+			}
+		}
+		b.WriteByte(input[i])
+	}
+	return b.String()
+}
+
+// describeStartError 把子进程启动失败翻译成可执行的诊断信息。
+// 真实插件目录常常缺执行位（安装时没 chmod），这类失败必须说清怎么修，
+// 否则用户只会看到「插件不可用」却无从下手。
+func describeStartError(serverName, command string, err error) string {
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "permission denied"):
+		return fmt.Sprintf("MCP server '%s' 启动失败：%s 没有执行权限，请运行 chmod +x %s",
+			serverName, command, command)
+	case strings.Contains(message, "no such file or directory"):
+		return fmt.Sprintf("MCP server '%s' 启动失败：找不到可执行文件 %s", serverName, command)
+	default:
+		return fmt.Sprintf("Start MCP server '%s' failed: %v", serverName, err)
+	}
+}
+
+func lookupVar(name string, vars, env map[string]string) (string, bool) {
+	if v, ok := vars[name]; ok {
+		return v, true
+	}
+	if v, ok := env[name]; ok {
+		return v, true
+	}
+	return "", false
+}
+
+func isVarChar(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// mcpHandshakeTimeout 单个 MCP 服务器握手 + 列工具的预算。
+// 超时即记为诊断并跳过，不阻塞 Agent 启动。
+const mcpHandshakeTimeout = 8 * time.Second
+
+// EnvCapabilities 系统环境与运行时探测结果
+type EnvCapabilities struct {
+	HasNode    bool   `json:"hasNode"`
+	NodePath   string `json:"nodePath,omitempty"`
+	HasNpx     bool   `json:"hasNpx"`
+	NpxPath    string `json:"npxPath,omitempty"`
+	HasPython  bool   `json:"hasPython"`
+	PythonPath string `json:"pythonPath,omitempty"`
+	HasUvx     bool   `json:"hasUvx"`
+	UvxPath    string `json:"uvxPath,omitempty"`
+	HasBun     bool   `json:"hasBun"`
+	BunPath    string `json:"bunPath,omitempty"`
+}
+
+// DetectSystemEnvironment 探测宿主系统中可用的 Node、Python 等外部运行时环境
+func DetectSystemEnvironment() EnvCapabilities {
+	env := EnvCapabilities{}
+
+	if p, err := exec.LookPath("node"); err == nil {
+		env.HasNode = true
+		env.NodePath = p
+	}
+	if p, err := exec.LookPath("npx"); err == nil {
+		env.HasNpx = true
+		env.NpxPath = p
+	}
+	if p, err := exec.LookPath("python3"); err == nil {
+		env.HasPython = true
+		env.PythonPath = p
+	} else if p, err := exec.LookPath("python"); err == nil {
+		env.HasPython = true
+		env.PythonPath = p
+	}
+	if p, err := exec.LookPath("uvx"); err == nil {
+		env.HasUvx = true
+		env.UvxPath = p
+	}
+	if p, err := exec.LookPath("bun"); err == nil {
+		env.HasBun = true
+		env.BunPath = p
+	}
+
+	return env
+}
+
+// DiagnosticItem 插件运行前与发现期间的兼容性诊断提示
+type DiagnosticItem struct {
+	PluginID string `json:"pluginId"`
+	Severity string `json:"severity"` // "info", "warning", "error"
+	Message  string `json:"message"`
+}
+
+// Projector 将已启用的插件能力（Skills, MCP Servers）统一投影至 Agent 运行时
+type Projector struct {
+	mu          sync.RWMutex
+	store       *Store
+	env         EnvCapabilities
+	skillReg    *skills.Registry
+	mcpClients  map[string]*mcp.Client // key: "plugin:<pluginName>:<serverName>"
+	diagnostics []DiagnosticItem
+	// diagMu 保护 diagnostics 与 mcpClients：MCP 投影在 goroutine 里并发执行。
+	diagMu sync.Mutex
+	// WorkspaceDir 当前工作区根目录，用于展开 ${ZCODE_PROJECT_DIR} 等占位符。
+	WorkspaceDir string
+}
+
+// NewProjector 创建能力投影器
+func NewProjector(store *Store, skillReg *skills.Registry) *Projector {
+	if skillReg == nil {
+		skillReg = skills.NewRegistry()
+	}
+	return &Projector{
+		store:      store,
+		env:        DetectSystemEnvironment(),
+		skillReg:   skillReg,
+		mcpClients: make(map[string]*mcp.Client),
+	}
+}
+
+// SystemEnv 返回检测到的系统环境能力
+func (p *Projector) SystemEnv() EnvCapabilities {
+	return p.env
+}
+
+// Diagnostics 获取当前所有插件的兼容性与环境诊断列表
+func (p *Projector) Diagnostics() []DiagnosticItem {
+	// diagnostics 由 recordDiagnostic 在 diagMu 下写入；这里必须用同一把锁，
+	// 否则重投影期间 UI 读诊断会与 append 竞争。
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	copied := make([]DiagnosticItem, len(p.diagnostics))
+	copy(copied, p.diagnostics)
+	return copied
+}
+
+// ProjectAll 扫描全部已安装并处于启用状态的插件，全量投影其技能与 MCP 服务器
+func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.diagMu.Lock()
+	p.diagnostics = nil
+	p.diagMu.Unlock()
+	if p.store == nil {
+		return nil, nil
+	}
+
+	// 用 EffectivePlugins 而不是 ListInstalled：内置插件不写 installed_plugins.json，
+	// 但它们的 cachePath 就在本地，必须一起投影出来才真的「能用」。
+	effective := p.store.EffectivePlugins()
+
+	type projection struct {
+		inst     InstalledPluginRecord
+		manifest *Manifest
+	}
+
+	var candidates []projection
+	for _, item := range effective {
+		if !item.Enabled {
+			continue
+		}
+
+		manifest, err := LoadManifestFromDir(item.InstallPath)
+		if err != nil {
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: item.ID,
+				Severity: "error",
+				Message:  fmt.Sprintf("Failed to load plugin manifest: %v", err),
+			})
+			continue
+		}
+
+		inst := InstalledPluginRecord{
+			ID:          item.ID,
+			Name:        item.Name,
+			Marketplace: item.Marketplace,
+			Version:     item.Version,
+			InstallPath: item.InstallPath,
+			Enabled:     item.Enabled,
+			UserConfig:  item.UserConfig,
+		}
+
+		// 1. 投影 Skills（纯本地扫描，很快，串行即可）
+		p.projectSkillsLocked(inst, manifest)
+
+		// 2. 必填配置缺失时提前给出可执行诊断，而不是等 MCP 启动后才报错。
+		p.checkRequiredUserConfig(inst, manifest)
+
+		// 2. UI 面板降级提示
+		if len(manifest.UISurfaces) > 0 {
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: inst.ID,
+				Severity: "info",
+				Message:  fmt.Sprintf("Plugin declares %d UI surfaces; gracefully degraded in pure native mode", len(manifest.UISurfaces)),
+			})
+		}
+
+		if len(manifest.MCPServers) > 0 {
+			candidates = append(candidates, projection{inst: inst, manifest: manifest})
+		}
+	}
+
+	// 3. 并行拉起 MCP 服务器：串行时 8 个服务器逐个握手要 2~3 秒，
+	//    并行后启动耗时降到最慢那一个。
+	type mcpResult struct {
+		tools []tools.Tool
+	}
+	results := make([]mcpResult, len(candidates))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+
+	for i, candidate := range candidates {
+		wg.Add(1)
+		go func(index int, c projection) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			projected, err := p.projectMCPLocked(ctx, c.inst, c.manifest)
+			if err != nil {
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: c.inst.ID,
+					Severity: "warning",
+					Message:  fmt.Sprintf("Failed to project MCP servers: %v", err),
+				})
+				return
+			}
+			results[index] = mcpResult{tools: projected}
+		}(i, candidate)
+	}
+	wg.Wait()
+
+	var allTools []tools.Tool
+	for _, result := range results {
+		allTools = append(allTools, result.tools...)
+	}
+
+	return allTools, nil
+}
+
+// recordDiagnostic 并发投影期间安全地追加诊断。
+func (p *Projector) recordDiagnostic(item DiagnosticItem) {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	p.diagnostics = append(p.diagnostics, item)
+}
+
+// checkRequiredUserConfig 检查 manifest 声明的必填配置是否已填写。
+// 缺失时不阻止投影（Skills 仍可用），但必须让用户在诊断里看到具体缺哪个 key。
+func (p *Projector) checkRequiredUserConfig(inst InstalledPluginRecord, manifest *Manifest) {
+	if len(manifest.UserConfig) == 0 {
+		return
+	}
+
+	keys := make([]string, 0, len(manifest.UserConfig))
+	for key := range manifest.UserConfig {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		item := manifest.UserConfig[key]
+		if !item.Required || strings.TrimSpace(inst.UserConfig[key]) != "" {
+			continue
+		}
+		p.recordDiagnostic(DiagnosticItem{
+			PluginID: inst.ID,
+			Severity: "warning",
+			Message:  fmt.Sprintf("缺少必填配置 %s，请在插件详情页的「配置」中填写", key),
+		})
+	}
+}
+
+// projectSkillsLocked 将插件声明的技能扫描并注册进 skills.Registry
+func (p *Projector) projectSkillsLocked(inst InstalledPluginRecord, manifest *Manifest) {
+	if len(manifest.Skills) == 0 {
+		return
+	}
+
+	for _, relSkillPath := range manifest.Skills {
+		fullSkillDir := filepath.Join(inst.InstallPath, filepath.FromSlash(relSkillPath))
+		stat, err := os.Stat(fullSkillDir)
+		if err != nil {
+			continue
+		}
+
+		if stat.IsDir() {
+			// 若目录下直接有 SKILL.md，直接加载单个技能
+			directSkillFile := filepath.Join(fullSkillDir, "SKILL.md")
+			if _, err := os.Stat(directSkillFile); err == nil {
+				if sk, err := skills.ParseSkillFile(directSkillFile); err == nil && sk != nil {
+					_ = p.skillReg.Register(sk)
+					continue
+				}
+			}
+			// 否则按集合扫描子目录
+			_, _ = p.skillReg.ScanDirectory(fullSkillDir)
+		}
+	}
+}
+
+// projectMCPLocked 启动 MCP 服务器并转接 Tools
+func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRecord, manifest *Manifest) ([]tools.Tool, error) {
+	if len(manifest.MCPServers) == 0 {
+		return nil, nil
+	}
+
+	var registeredTools []tools.Tool
+
+	for srvName, srvCfg := range manifest.MCPServers {
+		namespacedKey := fmt.Sprintf("plugin:%s:%s", manifest.Name, srvName)
+
+		// 组装变量与环境：stdio 与 HTTP/SSE 共用同一套 `${...}` 展开。
+		// 真实清单大量使用 ${CLAUDE_PLUGIN_ROOT}、${user_config.KEY} 这类占位符，
+		// 必须先展开，否则命令或 URL 会变成字面量，直接启动/连接失败。
+		vars := map[string]string{
+			"CLAUDE_PLUGIN_ROOT": inst.InstallPath,
+			"PLUGIN_ROOT":        inst.InstallPath,
+			"CLAUDE_PLUGIN_DATA": p.store.DataDir(inst.ID),
+			"PLUGIN_DATA":        p.store.DataDir(inst.ID),
+			"ZCODE_PLUGIN_ROOT":  inst.InstallPath,
+			"ZCODE_PROJECT_DIR":  p.WorkspaceDir,
+			"CLAUDE_PROJECT_DIR": p.WorkspaceDir,
+		}
+		for k, v := range inst.UserConfig {
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			vars["user_config."+k] = v
+			vars["user_config."+strings.ToUpper(k)] = v
+			// 让其它 env 值里的 ${PLUGIN_USER_CONFIG_<KEY>} 也能按顺序展开。
+			vars["PLUGIN_USER_CONFIG_"+strings.ToUpper(k)] = v
+		}
+
+		env := make(map[string]string, len(srvCfg.Env)+len(vars))
+		for k, v := range srvCfg.Env {
+			env[k] = expandVariables(v, vars, env)
+		}
+		for k, v := range vars {
+			if v != "" {
+				env[k] = v
+			}
+		}
+
+		// 注入已配置的 UserConfig，供子进程直接读取。
+		for k, v := range inst.UserConfig {
+			env[fmt.Sprintf("PLUGIN_USER_CONFIG_%s", strings.ToUpper(k))] = v
+		}
+
+		// 同名的旧 client 先关闭，避免重投影时管道或连接泄漏。
+		p.diagMu.Lock()
+		oldClient, hadClient := p.mcpClients[namespacedKey]
+		if hadClient {
+			delete(p.mcpClients, namespacedKey)
+		}
+		p.diagMu.Unlock()
+		if hadClient {
+			_ = oldClient.Close()
+		}
+
+		var (
+			client *mcp.Client
+			err    error
+		)
+
+		switch {
+		case strings.TrimSpace(srvCfg.Command) != "":
+			// 检查运行依赖（例如 node 或 python）
+			cmdName := strings.ToLower(filepath.Base(srvCfg.Command))
+			if strings.Contains(cmdName, "node") || strings.Contains(cmdName, "npx") {
+				if !p.env.HasNode && !p.env.HasNpx {
+					p.recordDiagnostic(DiagnosticItem{
+						PluginID: inst.ID,
+						Severity: "warning",
+						Message:  fmt.Sprintf("MCP server '%s' requires Node.js/npx, which was not found in system PATH", srvName),
+					})
+				}
+			} else if strings.Contains(cmdName, "python") || strings.Contains(cmdName, "uv") {
+				if !p.env.HasPython && !p.env.HasUvx {
+					p.recordDiagnostic(DiagnosticItem{
+						PluginID: inst.ID,
+						Severity: "warning",
+						Message:  fmt.Sprintf("MCP server '%s' requires Python/uv, which was not found in system PATH", srvName),
+					})
+				}
+			}
+
+			command := expandVariables(srvCfg.Command, vars, env)
+			args := make([]string, len(srvCfg.Args))
+			for i, a := range srvCfg.Args {
+				args[i] = expandVariables(a, vars, env)
+			}
+
+			client, err = mcp.StartSubprocessClient(command, args, env)
+			if err != nil {
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: inst.ID,
+					Severity: "error",
+					Message:  describeStartError(srvName, command, err),
+				})
+				continue
+			}
+
+		case strings.TrimSpace(srvCfg.URL) != "":
+			endpoint := expandVariables(srvCfg.URL, vars, env)
+			switch strings.ToLower(strings.TrimSpace(srvCfg.Type)) {
+			case "", "http", "streamable-http", "streamablehttp":
+				client = mcp.NewHTTPClient(endpoint)
+			case "sse":
+				client, err = mcp.NewSSEClient(endpoint)
+			default:
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: inst.ID,
+					Severity: "error",
+					Message: fmt.Sprintf("MCP server '%s' 声明了不支持的传输类型 '%s'（支持 stdio/http/sse）",
+						srvName, srvCfg.Type),
+				})
+				continue
+			}
+			if err != nil {
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: inst.ID,
+					Severity: "error",
+					Message:  fmt.Sprintf("连接远程 MCP server '%s' 失败：%v", srvName, err),
+				})
+				continue
+			}
+
+		default:
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: inst.ID,
+				Severity: "error",
+				Message:  fmt.Sprintf("MCP server '%s' 既没有 command 也没有 url，无法启动", srvName),
+			})
+			continue
+		}
+
+		// 握手并拉取工具清单。
+		// 真实插件可能指向需要 Electron 宿主的脚本（如官方 pdf 的 __zcode-plugin-host），
+		// 这类命令在纯 Go 下不会响应握手；必须给单次投影设超时，否则启动会被拖住。
+		srvCtx, cancel := context.WithTimeout(ctx, mcpHandshakeTimeout)
+		initErr := client.Initialize(srvCtx)
+		var discovered []mcp.DiscoveredTool
+		var listErr error
+		if initErr == nil {
+			discovered, listErr = client.ListTools(srvCtx)
+		}
+		cancel()
+
+		if initErr != nil {
+			_ = client.Close()
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: inst.ID,
+				Severity: "error",
+				Message:  fmt.Sprintf("Initialize MCP server '%s' failed: %v", srvName, initErr),
+			})
+			continue
+		}
+
+		if listErr != nil {
+			_ = client.Close()
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: inst.ID,
+				Severity: "error",
+				Message:  fmt.Sprintf("ListTools for MCP server '%s' failed: %v", srvName, listErr),
+			})
+			continue
+		}
+
+		p.diagMu.Lock()
+		p.mcpClients[namespacedKey] = client
+		p.diagMu.Unlock()
+
+		// 转接为 tools.Tool
+		for _, dt := range discovered {
+			// 工具名附带命名空间前缀，避免与内核内置工具冲突
+			namespacedToolName := fmt.Sprintf("%s__%s", manifest.Name, dt.Name)
+			dt.Name = namespacedToolName
+			adapter := mcp.NewToolAdapter(client, dt)
+			registeredTools = append(registeredTools, adapter)
+		}
+	}
+
+	return registeredTools, nil
+}
+
+// Close 关闭所有由投影器维护的外部子进程客户端
+func (p *Projector) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.diagMu.Lock()
+	clients := make([]*mcp.Client, 0, len(p.mcpClients))
+	for k, c := range p.mcpClients {
+		clients = append(clients, c)
+		delete(p.mcpClients, k)
+	}
+	p.diagMu.Unlock()
+
+	for _, c := range clients {
+		_ = c.Close()
+	}
+	return nil
+}

@@ -1,0 +1,266 @@
+package loop
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	corecontext "zcode-go/internal/core/context"
+	"zcode-go/internal/core/machine"
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/builtin"
+)
+
+// mockModelClient 模拟多轮 Agent 推理输出
+type mockModelClient struct {
+	steps []*ModelStepResponse
+	index int
+}
+
+func (m *mockModelClient) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*ModelStepResponse, error) {
+	if m.index >= len(m.steps) {
+		return &ModelStepResponse{Text: "default fallback response"}, nil
+	}
+	resp := m.steps[m.index]
+	m.index++
+	return resp, nil
+}
+
+func TestTurnLoop_AutonomousExecution(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "zcode-loop-test-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	testFilePath := filepath.Join(tmpDir, "config.json")
+
+	// 准备工具注册中心
+	reg := tools.NewRegistry()
+	_ = reg.Register(&builtin.WriteTool{})
+	_ = reg.Register(&builtin.ReadTool{})
+
+	// 模拟两步模型对话：
+	// 步 1: 返回工具调用 write
+	// 步 2: 工具执行完成后，返回最终确认文本
+	mock := &mockModelClient{
+		steps: []*ModelStepResponse{
+			{
+				Text: "I will write the initial config file.",
+				ToolCalls: []types.ModelToolCall{
+					{
+						ID:   "call_write_01",
+						Name: "write",
+						Input: RawJSON(map[string]string{
+							"file_path": testFilePath,
+							"content":   `{"env":"production","debug":false}`,
+						}),
+					},
+				},
+			},
+			{
+				Text: "Configuration file has been successfully written and verified.",
+			},
+		},
+	}
+
+	loop := NewTurnLoop(reg, mock, TurnLoopOptions{MaxSteps: 5})
+
+	ctx := context.Background()
+	initialHistory := []types.ModelMessage{}
+	finalHistory, err := loop.ExecuteTurn(ctx, "Please create a production config.json", initialHistory)
+	if err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	// 验证最终状态机已回到 Idle
+	if loop.Machine().Phase() != machine.PhaseIdle {
+		t.Fatalf("expected loop machine to return to Idle, got %s", loop.Machine().Phase())
+	}
+
+	// 验证历史消息完整性与闭合性 (铁律 2 检验)
+	if len(finalHistory) != 4 {
+		t.Fatalf("expected 4 messages in history, got %d", len(finalHistory))
+	}
+
+	if finalHistory[0].Role != types.RoleUser {
+		t.Fatalf("expected message 0 to be user, got %s", finalHistory[0].Role)
+	}
+
+	if finalHistory[1].Role != types.RoleAssistant || len(finalHistory[1].ToolCalls) != 1 {
+		t.Fatalf("expected message 1 to have tool calls: %+v", finalHistory[1])
+	}
+
+	if finalHistory[2].Role != types.RoleTool || finalHistory[2].ToolCallID != "call_write_01" {
+		t.Fatalf("expected message 2 to be closed tool result for call_write_01: %+v", finalHistory[2])
+	}
+	if !strings.Contains(finalHistory[2].Content.Text, "successfully written") {
+		t.Fatalf("tool result content mismatch: %s", finalHistory[2].Content.Text)
+	}
+
+	if finalHistory[3].Role != types.RoleAssistant || !strings.Contains(finalHistory[3].Content.Text, "verified") {
+		t.Fatalf("expected message 3 to be final assistant response: %+v", finalHistory[3])
+	}
+
+	// 验证文件在物理磁盘上已被正确创建
+	content, err := os.ReadFile(testFilePath)
+	if err != nil {
+		t.Fatalf("file was not created on disk: %v", err)
+	}
+	if string(content) != `{"env":"production","debug":false}` {
+		t.Fatalf("file content mismatch: %s", string(content))
+	}
+}
+
+func TestTurnLoop_WithDAGAndMicrocompactIntegration(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "zcode-loop-dag-test-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	fileA := filepath.Join(tmpDir, "A.txt")
+	fileB := filepath.Join(tmpDir, "B.txt")
+	_ = os.WriteFile(fileA, []byte("package main\n\n// TARGET_LINE_UNIQUE\nvar value = 1\n"), 0644)
+	_ = os.WriteFile(fileB, []byte(strings.Repeat("Data B line\n", 200)), 0644)
+
+	reg := tools.NewRegistry()
+	_ = reg.Register(&builtin.ReadTool{})
+	_ = reg.Register(&builtin.EditTool{})
+
+	// 模拟两步推理：
+	// 步 1: 并发读取 A 和 B 两个文件
+	// 步 2: 基于已读文件，修改文件 A (唯一匹配替换)
+	// 步 3: 给出最终回复
+	mock := &mockModelClient{
+		steps: []*ModelStepResponse{
+			{
+				Text: "Reading A and B in parallel.",
+				ToolCalls: []types.ModelToolCall{
+					{ID: "c1", Name: "read", Input: RawJSON(map[string]any{"file_path": fileA})},
+					{ID: "c2", Name: "read", Input: RawJSON(map[string]any{"file_path": fileB})},
+				},
+			},
+			{
+				Text: "Editing A based on reading.",
+				ToolCalls: []types.ModelToolCall{
+					{
+						ID:   "c3",
+						Name: "edit",
+						Input: RawJSON(map[string]any{
+							"file_path":  fileA,
+							"old_string": "var value = 1",
+							"new_string": "var value = 42 // Modified Line",
+						}),
+					},
+				},
+			},
+			{
+				Text: "Task completed successfully with DAG scheduling.",
+			},
+		},
+	}
+
+	// 预算设为 300 Token，保留最近 1 个工具结果，以便验证微压缩触发
+	opts := TurnLoopOptions{
+		MaxSteps: 5,
+		BudgetOpts: corecontext.BudgetOptions{
+			MaxTokens:          300,
+			KeepRecentToolTurns: 1,
+		},
+	}
+	loop := NewTurnLoop(reg, mock, opts)
+
+	ctx := context.Background()
+	history, err := loop.ExecuteTurn(ctx, "Refactor files A and B", nil)
+	if err != nil {
+		t.Fatalf("ExecuteTurn with DAG failed: %v", err)
+	}
+
+	// 验证最终状态机完成回 Idle
+	if loop.Machine().Phase() != machine.PhaseIdle {
+		t.Fatalf("expected machine phase Idle, got %s", loop.Machine().Phase())
+	}
+
+	// 验证步 2 的 edit 成功执行且未触发 pre-read violation (证明 DAG 调度器 tracker 生效)
+	contentA, _ := os.ReadFile(fileA)
+	if !strings.Contains(string(contentA), "Modified Line") {
+		t.Fatalf("file A was not edited: %s", string(contentA))
+	}
+
+	// 验证所有 ToolCallID 均闭合注入
+	toolCallMap := make(map[string]bool)
+	for _, m := range history {
+		if m.Role == types.RoleTool {
+			toolCallMap[m.ToolCallID] = true
+		}
+	}
+		if !toolCallMap["c1"] || !toolCallMap["c2"] || !toolCallMap["c3"] {
+			t.Fatalf("some tool calls were not closed in history: %+v", toolCallMap)
+		}
+	}
+
+type mockRetriever struct {
+	recalled string
+}
+
+func (r *mockRetriever) Recall(ctx context.Context, query string) (string, []string, error) {
+	return r.recalled, []string{"mock.md"}, nil
+}
+
+type mockExtractor struct {
+	mu           sync.Mutex
+	triggeredLen int
+}
+
+func (e *mockExtractor) TriggerAsync(history []types.ModelMessage) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.triggeredLen = len(history)
+}
+
+func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
+	reg := tools.NewRegistry()
+	mockM := &mockModelClient{
+		steps: []*ModelStepResponse{
+			{Text: "Memory-aware response delivered."},
+		},
+	}
+
+	retriever := &mockRetriever{recalled: "<system-reminder>User preference: prefers pure Go</system-reminder>"}
+	extractor := &mockExtractor{}
+
+	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
+		MaxSteps:     3,
+		Retriever:    retriever,
+		Extractor:    extractor,
+		SystemPrompt: "You are CoFellow.",
+	})
+
+	history, err := loop.ExecuteTurn(context.Background(), "How should we compile this project?", nil)
+	if err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	// 验证系统提示词已被装配且包含记忆块
+	if len(history) < 3 {
+		t.Fatalf("expected at least 3 messages (System, User, Assistant), got %d", len(history))
+	}
+	if history[0].Role != types.RoleSystem {
+		t.Fatalf("expected message 0 to be System, got %s", history[0].Role)
+	}
+	if !strings.Contains(history[0].Content.Text, "prefers pure Go") {
+		t.Fatalf("system prompt missing recalled memory: %s", history[0].Content.Text)
+	}
+
+	// 验证异步提取器已被触发
+	extractor.mu.Lock()
+	defer extractor.mu.Unlock()
+	if extractor.triggeredLen != len(history) {
+		t.Fatalf("expected extractor to be triggered with %d messages, got %d", len(history), extractor.triggeredLen)
+	}
+}
+

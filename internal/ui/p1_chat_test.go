@@ -1,0 +1,592 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/model"
+	"zcode-go/internal/session"
+	"zcode-go/internal/tools"
+)
+
+func TestComposerTokenDetection(t *testing.T) {
+	tests := []struct {
+		input string
+		caret int
+		kind  string
+		query string
+		ok    bool
+	}{
+		{"/", 1, "slash", "", true},
+		{"/rev", 4, "slash", "rev", true},
+		{"hello /rev", 10, "", "", false}, // / 只识别行首
+		{"look @main", 10, "mention", "main", true},
+		{"look @pkg/util.go next", 17, "mention", "pkg/util.go", true},
+		{"plain text", 5, "", "", false},
+	}
+	for _, tc := range tests {
+		kind, query, _, _, ok := composerToken(tc.input, tc.caret)
+		if kind != tc.kind || query != tc.query || ok != tc.ok {
+			t.Fatalf("composerToken(%q,%d) = (%q,%q,%v), want (%q,%q,%v)",
+				tc.input, tc.caret, kind, query, ok, tc.kind, tc.query, tc.ok)
+		}
+	}
+}
+
+func TestRefreshComposerMenus(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Input = "/"
+	app.composerCaret = 1
+	app.refreshComposerMenus()
+	if !app.SlashMenuOpen {
+		t.Fatal("slash menu should open for leading /")
+	}
+
+	app.Input = "@mai"
+	app.composerCaret = 4
+	app.refreshComposerMenus()
+	if !app.MentionMenuOpen {
+		t.Fatal("mention menu should open for @token")
+	}
+
+	app.Input = "hello"
+	app.refreshComposerMenus()
+	if app.SlashMenuOpen || app.MentionMenuOpen {
+		t.Fatal("menus should close when no token is active")
+	}
+}
+
+func TestMentionPathsAndWorkspaceResolution(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := mentionPaths("check @main.go, and @missing.txt please")
+	if len(got) != 2 || got[0] != "main.go" || got[1] != "missing.txt" {
+		t.Fatalf("unexpected mentions: %v", got)
+	}
+
+	attachments := attachmentsFromMentions(root, "check @main.go")
+	if len(attachments) != 1 || attachments[0].Kind != AttachmentText || attachments[0].Text != "package main" {
+		t.Fatalf("unexpected attachments: %+v", attachments)
+	}
+
+	if _, ok := resolveWorkspaceFile(root, "../escape.txt"); ok {
+		t.Fatal("workspace escape must be rejected")
+	}
+}
+
+func TestContentWithAttachmentsRoundTrip(t *testing.T) {
+	atts := []*Attachment{
+		{ID: "1", Name: "a.txt", Kind: AttachmentText, MediaType: "text/plain", Text: "body"},
+		{ID: "2", Name: "b.png", Kind: AttachmentImage, MediaType: "image/png", DataURL: "data:image/png;base64,AAAA"},
+	}
+	content := contentWithAttachments("hello", atts)
+	if content.IsText || len(content.Blocks) != 3 {
+		t.Fatalf("unexpected content: %+v", content)
+	}
+	if content.PlainText() != "hello" {
+		t.Fatalf("plain text = %q", content.PlainText())
+	}
+	restored := attachmentsFromContent(content)
+	if len(restored) != 2 || restored[0].Kind != AttachmentText || restored[1].Kind != AttachmentImage {
+		t.Fatalf("unexpected restored attachments: %+v", restored)
+	}
+}
+
+func TestClassifyTurnError(t *testing.T) {
+	rate := classifyTurnError(fmt.Errorf("model chat failed: %w", &model.APIError{StatusCode: 429, Body: "slow down"}))
+	if rate.Title != "请求过于频繁" || !rate.Retryable {
+		t.Fatalf("unexpected rate limit classification: %+v", rate)
+	}
+	auth := classifyTurnError(&model.APIError{StatusCode: 401, Body: "bad key"})
+	if auth.Title != "密钥无效或无权限" || auth.Retryable {
+		t.Fatalf("unexpected auth classification: %+v", auth)
+	}
+	netErr := classifyTurnError(&model.NetworkError{Provider: "model", Op: "request", Err: errors.New("connection refused")})
+	if netErr.Title != "网络连接失败" || !netErr.Retryable {
+		t.Fatalf("unexpected network classification: %+v", netErr)
+	}
+}
+
+func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.IsStreaming = true
+	app.Input = "queued question"
+
+	app.SubmitPrompt("queued question")
+
+	if app.Input != "" {
+		t.Fatalf("input should be cleared, got %q", app.Input)
+	}
+	app.mu.Lock()
+	queued := app.queuedForCurrentLocked()
+	app.mu.Unlock()
+	if len(queued) != 1 || queued[0].Text != "queued question" {
+		t.Fatalf("unexpected queue: %+v", queued)
+	}
+
+	app.IsStreaming = false
+	item, ok := app.takeQueuedForCurrent()
+	if !ok || item.Text != "queued question" {
+		t.Fatalf("expected queued item, got %+v ok=%v", item, ok)
+	}
+}
+
+func TestResolveSlashPrompt(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{Name: "review", Description: "review code", Path: "/skills/review/SKILL.md", Content: "do review"}}
+	}
+
+	handled, expanded := app.resolveSlashPrompt("/review check auth")
+	if !handled || !strings.Contains(expanded, "do review") || !strings.Contains(expanded, "check auth") {
+		t.Fatalf("unexpected skill expansion: handled=%v expanded=%q", handled, expanded)
+	}
+
+	handled, expanded = app.resolveSlashPrompt("/new")
+	if !handled || expanded != "" || !app.Draft {
+		t.Fatalf("builtin /new not handled: handled=%v expanded=%q draft=%v", handled, expanded, app.Draft)
+	}
+
+	handled, _ = app.resolveSlashPrompt("/unknown-thing")
+	if handled {
+		t.Fatal("unknown slash command should fall through to normal prompt")
+	}
+}
+
+func TestHydrateUserAttachments(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSessionStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := store.CreateSession("/tmp/ws", "attachments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Messages = []types.ModelMessage{{
+		Role: types.RoleUser,
+		Content: types.ModelMessageContent{IsText: false, Blocks: []types.ContentBlock{
+			{Type: types.BlockText, Text: "hello"},
+			{Type: types.BlockImage, Name: "a.png", MediaType: "image/png", DataURL: "data:image/png;base64,AAAA"},
+			{Type: types.BlockFile, Name: "b.txt", MediaType: "text/plain", Text: "body"},
+		}},
+	}}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.SelectSession(sess.ID)
+	if len(app.Messages) != 1 {
+		t.Fatalf("expected 1 hydrated row, got %d", len(app.Messages))
+	}
+	item := app.Messages[0]
+	if item.Text != "hello" || len(item.Attachments) != 2 {
+		t.Fatalf("unexpected hydrated item: %+v", item)
+	}
+}
+
+func TestComposerRendersAttachmentsAndQueue(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.PendingAttachments = []*Attachment{
+		{ID: "a", Name: "notes.txt", Kind: AttachmentText, Size: 5, Text: "hello"},
+	}
+	app.QueuedPrompts[draftKeyNewTask] = []QueuedPrompt{{ID: 1, Text: "next question"}}
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("notes.txt") {
+		t.Fatalf("attachment chip not rendered; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("next question") {
+		t.Fatalf("queue chip not rendered; texts=%v", tt.Texts())
+	}
+}
+
+func TestErrorCardRendersRetry(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{{
+		ID:             1,
+		Role:           types.RoleAssistant,
+		Done:           true,
+		SourceIndex:    -1,
+		Failed:         true,
+		ErrorTitle:     "请求过于频繁",
+		ErrorDetail:    "slow down",
+		ErrorRetryable: true,
+	}}
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("请求过于频繁") || !tt.HasText("重试") {
+		t.Fatalf("error card missing; texts=%v", tt.Texts())
+	}
+}
+
+// TestP1ComposerSnapshot 写出带附件/队列的 Composer 快照，便于人工复核布局。
+func TestP1ComposerSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	img := image.NewRGBA(image.Rect(0, 0, 48, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 48; x++ {
+			img.Set(x, y, color.RGBA{R: 90, G: 140, B: 230, A: 255})
+		}
+	}
+	imgPath := filepath.Join(t.TempDir(), "preview.png")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	imageAttachment, err := loadAttachment(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.PendingAttachments = []*Attachment{
+		imageAttachment,
+		{ID: "txt", Name: "notes.txt", Kind: AttachmentText, Size: 12, Text: "hello"},
+	}
+	app.QueuedPrompts[draftKeyNewTask] = []QueuedPrompt{{ID: 1, Text: "后续问题"}}
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	savePNG(t, "/tmp/cofellow-p1-composer.png", tt.Image())
+}
+
+// TestP1ErrorCardSnapshot 写出失败卡片快照。
+func TestP1ErrorCardSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{{
+		ID:             1,
+		Role:           types.RoleAssistant,
+		Done:           true,
+		SourceIndex:    -1,
+		Failed:         true,
+		ErrorTitle:     "请求过于频繁",
+		ErrorDetail:    "provider returned 429: rate limit exceeded, retry later",
+		ErrorRetryable: true,
+		ErrorOpen:      true,
+	}}
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	savePNG(t, "/tmp/cofellow-p1-error.png", tt.Image())
+}
+
+// TestSlashMenuSelectionInsertsCommand 验证点击候选项会把命令写回输入框。
+func TestSlashMenuSelectionInsertsCommand(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("/")
+	tt.Frame()
+	if !app.SlashMenuOpen {
+		t.Fatal("slash menu did not open")
+	}
+	if err := tt.Click("slash:model"); err != nil {
+		t.Fatalf("click slash:model: %v", err)
+	}
+	tt.Frame()
+	if !strings.HasPrefix(app.Input, "/model") {
+		t.Fatalf("input not replaced: %q", app.Input)
+	}
+	tt.Type("abc")
+	tt.Frame()
+	if !strings.Contains(app.Input, "abc") {
+		t.Fatalf("focus lost after menu click, input=%q", app.Input)
+	}
+}
+
+// TestSlashMenuArrowSelection 验证方向键移动 + Enter 选中，且不会使用过期 Element。
+func TestSlashMenuArrowSelection(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("/")
+	tt.Frame()
+	if !app.SlashMenuOpen {
+		t.Fatal("slash menu did not open")
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !strings.HasPrefix(app.Input, "/model") {
+		t.Fatalf("arrow selection did not insert /model: %q", app.Input)
+	}
+}
+
+// TestMentionMenuSelectionInsertsPath 验证 @ 候选会把相对路径写回输入框。
+func TestMentionMenuSelectionInsertsPath(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("@composer.go")
+	tt.Frame()
+	if !app.MentionMenuOpen {
+		t.Fatal("mention menu did not open")
+	}
+	if err := tt.Click("mention:composer.go"); err != nil {
+		t.Fatalf("click mention:composer.go: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(app.Input, "@composer.go") {
+		t.Fatalf("input not replaced: %q", app.Input)
+	}
+}
+
+// TestQueuedPromptAutoSendsAfterTurn 验证流式中排队的消息会在本轮结束后自动发送。
+func TestQueuedPromptAutoSendsAfterTurn(t *testing.T) {
+	withTempHome(t)
+	client := &blockingQueueModel{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	tl := loop.NewTurnLoop(tools.NewRegistry(), client, loop.TurnLoopOptions{})
+	app := NewChatApp(tl, nil, nil, nil)
+	app.Draft = true
+
+	app.SubmitPrompt("first")
+	select {
+	case <-client.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first turn did not start")
+	}
+
+	app.SubmitPrompt("second")
+	app.mu.Lock()
+	queued := app.queuedForCurrentLocked()
+	app.mu.Unlock()
+	if len(queued) != 1 {
+		t.Fatalf("expected 1 queued prompt, got %d", len(queued))
+	}
+
+	close(client.release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt32(&client.calls) >= 2 && !app.IsStreaming {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&client.calls); got != 2 {
+		t.Fatalf("expected 2 model calls (first + queued), got %d", got)
+	}
+	app.mu.Lock()
+	remaining := len(app.queuedForCurrentLocked())
+	app.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("queue should be drained, got %d", remaining)
+	}
+}
+
+type blockingQueueModel struct {
+	calls   int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (m *blockingQueueModel) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+	n := atomic.AddInt32(&m.calls, 1)
+	if n == 1 {
+		close(m.entered)
+		<-m.release
+	}
+	return &loop.ModelStepResponse{Text: "ok"}, nil
+}
+
+// TestModelListOnlyShowsEnabledProviders 模型列表只展示启用供应商的启用模型。
+func TestModelListOnlyShowsEnabledProviders(t *testing.T) {
+	withTempHome(t)
+	cfg := config.DefaultConfig()
+	for i := range cfg.Providers {
+		switch cfg.Providers[i].ID {
+		case "kimi":
+			cfg.Providers[i].Disabled = true
+		case "deepseek":
+			for j := range cfg.Providers[i].Models {
+				if cfg.Providers[i].Models[j].ID == "deepseek-reasoner" {
+					cfg.Providers[i].Models[j].Disabled = true
+				}
+			}
+		}
+	}
+	cfg.Selection = config.Selection{ProviderID: "deepseek", ModelID: "deepseek-chat"}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	app.ModelMenuOpen = true
+	tt.Frame()
+
+	if _, ok := tt.Find("选择模型 deepseek-chat"); !ok {
+		t.Fatalf("enabled model missing; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("选择模型 moonshot-v1-128k"); ok {
+		t.Fatalf("disabled provider model should be hidden")
+	}
+	if _, ok := tt.Find("选择模型 deepseek-reasoner"); ok {
+		t.Fatalf("disabled model should be hidden")
+	}
+}
+
+// TestEffortSelectorAppliesLevel 点击推理强度轨道会立即切换档位。
+func TestEffortSelectorAppliesLevel(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.ApplyModelSelection("zai", "glm-4.6", "high")
+	if len(app.CurrentReasoningLevels) == 0 {
+		t.Fatal("expected model reasoning levels")
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	app.ModelMenuOpen = true
+	tt.Frame()
+	if !tt.HasText("重置推理强度") || !tt.HasText("思考强度 低") {
+		t.Fatalf("effort selector not rendered; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("思考强度 低"); err != nil {
+		t.Fatalf("click low level: %v", err)
+	}
+	tt.Frame()
+	if app.ThoughtLevel != "低" {
+		t.Fatalf("thought level = %q, want 低", app.ThoughtLevel)
+	}
+}
+
+// TestContextPopoverShowsBreakdown 上下文弹层展示分类占用与缓存命中率。
+func TestContextPopoverShowsBreakdown(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentContextWindow = 1000
+	app.LastPromptTokens = 100
+	app.LastCachedTokens = 99
+	app.LastBreakdown = loop.ContextBreakdown{
+		Messages: 80, SystemTools: 10, MCPTools: 5, Other: 3, Skills: 1, SystemPrompt: 1, Total: 100,
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	app.ContextMenuOpen = true
+	tt.Frame()
+	tt.Frame()
+	for _, want := range []string{"上下文容量", "消息", "系统工具", "MCP 工具", "其他", "技能", "系统提示词", "平均缓存命中率", "80.0%", "99.0%"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in context popover; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+// TestP1ModelMenuSnapshot 模型列表与推理强度面板快照。
+func TestP1ModelMenuSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.ApplyModelSelection("zai", "glm-4.6", "high")
+
+	app.ModelMenuOpen = true
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(50 * time.Millisecond)
+	tt.Frame()
+	if r, ok := tt.Find("选择模型 glm-4.6"); ok {
+		t.Logf("model row rect = %+v", r)
+	} else {
+		t.Logf("model row label not found; texts=%v", tt.Texts())
+	}
+	savePNG(t, "/tmp/cofellow-p1-model-menu.png", tt.Image())
+}
+
+func TestP1EffortSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.ApplyModelSelection("zai", "glm-4.6", "high")
+
+	app.ModelMenuOpen = true
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(50 * time.Millisecond)
+	tt.Frame()
+	savePNG(t, "/tmp/cofellow-p1-effort.png", tt.Image())
+}
+
+func TestP1ContextSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentContextWindow = 1050000
+	app.LastPromptTokens = 459000
+	app.LastCachedTokens = 456000
+	app.LastBreakdown = loop.ContextBreakdown{
+		Messages: 439000, SystemTools: 12400, MCPTools: 3700, Other: 1400, Skills: 1400, SystemPrompt: 1100, Total: 459000,
+	}
+
+	app.ContextMenuOpen = true
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(50 * time.Millisecond)
+	tt.Frame()
+	savePNG(t, "/tmp/cofellow-p1-context.png", tt.Image())
+}
+
+// TestP1SlashMenuSnapshot 写出 / 菜单快照，确认面板能正常展开。
+func TestP1SlashMenuSnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{Name: "review", Description: "审查当前改动"}}
+	}
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("/")
+	tt.Frame()
+	tt.Frame()
+	if !app.SlashMenuOpen {
+		t.Fatalf("slash menu did not open; input=%q caret=%d", app.Input, app.composerCaret)
+	}
+	savePNG(t, "/tmp/cofellow-p1-slash.png", tt.Image())
+}

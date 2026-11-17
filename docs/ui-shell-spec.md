@@ -1,0 +1,498 @@
+# Spec：原生 GUI 外壳接入 Lobe MyGo（P0-0）
+
+> 状态：**P0-0 已完成**（2026-11-18，验证见 [ui-shell-handoff.md](ui-shell-handoff.md)）｜ 关联：[ui-reference/README.md](ui-reference/README.md)
+> 后续步骤 P0-4（会话时间线）的 spec 见本文件 §8。
+
+## 1. 背景
+
+`apps/zcode-go` 当前 GUI 由 `internal/ui/chat.go` 手写：左侧 `components.Sidebar`（240px）、顶部一行内嵌 `ui.Tabs("💬 Chat","📑 Files & Changes","⏱ Automations")`、消息 `MaxWidth(650/850)`、单行 `TextInput`。与 `packages/ui` 原版结构差距见 [ui-reference/10-go-roadmap.md](ui-reference/10-go-roadmap.md)。
+
+已决策（2026-11-17，见 [ui-reference/README.md](ui-reference/README.md)）：通用控件采用 `github.com/lobehub/lobe-mygo`，视觉用 Lobe 默认 token，侧栏 264px ↔ 完全隐藏，聊天组件自研组合，窗口顶部无 tab 条。
+
+## 2. 本步目标（P0-0）
+
+只做「底座可跑通」，不改业务逻辑：
+
+1. `go.mod` 引入 `lobe-mygo`（pin commit）与 `ai-logo/mygo`；两者均不改变现有 agent/session/tool 包。
+2. 新增 `internal/ui/theme`（或等价文件）：统一 `theme.Apply(c)`，只保留布局几何常量（264 / 48 / min 360）与进程级 Lobe 外观配置。
+3. 重写 `ChatApp.View` 外壳：
+   - 窗口标题栏：`c.TitleBar()` + `Element.DragWindow()`，macOS 红绿灯让位，Win/Linux 窗控让位；
+   - 主体 `ui.Split`（264px 侧栏，可拖拽、可收起至 0）；
+   - 主区：48px Header（工作区/任务标题 + 右侧动作）+ 会话区 + 输入区（暂沿用当前消息渲染，仅换容器）；
+   - 移除顶部三个内嵌 Tab，改为 Header 右侧视图切换（Chat / Files / Automations），保持 `ActiveTab` 语义与测试入口。
+4. `cmd/app/main.go` 与根 `main.go` 的 `WindowOptions` 对齐 Lobe 示例：`TitleBarHidden`、`TrafficLightPosition`、`MinWidth/MinHeight`、`BackgroundColor`、`StateKey`。
+5. 现有 `internal/ui` 测试保持通过；必要时只更新与布局相关的断言（控件标签/容器），不降低覆盖。
+
+## 3. 非目标
+
+- 不改消息渲染、工具卡、composer 业务行为（P0-4/P0-5）。
+- 不引入 ai-logo 图标（仅登记依赖，provider 图标在模型菜单接入时使用）。
+- 不做 Side Pane / 设置页 / 弹窗（P0-6 起）。
+
+## 4. 状态与所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `sidebarOpen` / `sidebarWidth` | `ChatApp` | 264 默认；收起 0；拖拽写入，双击复位 264 |
+| `ActiveTab` | `ChatApp` | 0 Chat / 1 Files / 2 Automations，语义不变 |
+| Lobe 主题 | 进程级 `theme.Apply` | 跟随系统明暗，无第二份色板 |
+| `Input` / `Messages` / 流式状态 | `ChatApp` | 不变 |
+
+## 5. 接口
+
+```go
+// internal/ui/chat.go
+type ChatApp struct {
+    SidebarOpen  bool
+    SidebarWidth float32   // 264..480
+    // 其余字段不变
+}
+
+func (app *ChatApp) View(c *ui.Context) // 外壳：TitleBar + Split(sidebar, main)
+```
+
+## 6. 验收场景
+
+1. `go build ./...` 通过；`CGO_ENABLED=0`。
+2. `go test ./internal/ui/...` 通过（含既有 headless 点击用例）。
+3. headless 快照：1180×800 下渲染出「标题栏 + 264px 侧栏 + Header + 会话 + 输入区」，无 panic。
+4. 点击侧栏开关：宽度 264 → 0；再点恢复。
+5. 点击发送：消息进入列表（行为同现状）。
+6. 切换 Chat/Files/Automations：内容区切换，`ActiveTab` 正确。
+
+## 7. 已知风险
+
+- `lobe-mygo` 无版本 tag，`go.mod` 使用 pseudo-version；上游 API 变动需重新 pin。
+- Lobe `display.List` 不虚拟化，侧栏任务列表后续改用 `ui.List`（P0-3）。
+- `DraggablePanel` 仅接受 DIP；本步侧栏用 `ui.Split` + 自绘收起，不动 45% 面板。
+- Lobe 组件文案走 `lobe` 库目录（en/zh-Hans）；应用未注册 catalog 时回落英文。
+
+---
+
+## 8. P0-4：会话时间线（本次新增）
+
+### 8.1 目标
+
+把 `renderMessage` 从「user 气泡 650px / assistant 850px + 自绘卡片」改为原版结构（依据 [ui-reference/03-conversation.md](ui-reference/03-conversation.md) §5–6）：
+
+1. **消息列居中限宽**：草稿/空态 672px（`max-w-2xl`）；会话态按容器宽度取 96px/384px 收窄 + 896/1152 上限。mygo 无容器查询，改用 `c.Bounds()` 换算。
+2. **assistant 平铺 Markdown**：`markdown.Markdown{Variant: Chat, Animated: !done}` 承载流式；不再用固定 850px。
+3. **推理默认收起**：`ReasoningCard` 的 `ReasoningOpen` 初值改为 `false`，流式期间也不自动展开；展开态由用户点击决定。
+4. **工具卡五态 + 折叠**：`pending / running / success / error / denied`（现有 `ToolState` 只有三值，新增映射不改变枚举）；摘要行 hover 显示展开箭头，详情 `max-h` 限制。
+5. **user 气泡规格**：右对齐，`px-4 py-3`（16/12px），圆角 12/2px（`rounded-xl rounded-tr-xs`），最小宽度不撑满。
+
+### 8.2 状态所有者
+
+| 状态 | 所有者 | 变化 |
+| --- | --- | --- |
+| `ChatMessageItem.ReasoningOpen` | 消息项自身 | 初值 `false`（原 `true`） |
+| `ToolDisplayItem.Expanded` | 工具项自身 | 不变；摘要行点击切换 |
+| 消息列宽度 | `ChatApp.conversationWidth(c)` | 只读计算，不落状态 |
+| 流式跟随 | `app.ListState.FollowEnd` | 不变 |
+
+### 8.3 接口
+
+```go
+// 只读：按当前窗口宽度换算消息列宽度（原版 conversationLayout.ts 的等价实现）
+func conversationContentWidth(c *ui.Context) float32
+
+// 新增工具状态映射（不扩展 types.ToolState，避免影响 runtime）
+func toolStateLabel(state types.ToolState, hasOutput bool) (label string, tone badgeTone)
+```
+
+### 8.4 验收场景
+
+1. `go build ./... && go vet ./... && go test ./...` 全绿。
+2. 快照：assistant 正文用 Lobe Markdown 排版（标题/列表/代码块齐全），消息列在 1180px 窗口下不超过 896px 且居中。
+3. 推理卡片默认收起；点击后展开；重新进入会话仍按默认收起。
+4. 工具卡：成功/失败徽标正确；点击摘要行切换详情；长输出可滚动。
+5. 流式时 `FollowEnd` 跟随；用户向上滚动后停止跟随（沿用现有 `ListState` 行为）。
+
+### 8.5 非目标
+
+- 不做 turn 分组（原版 `ConversationTurnGroup`）与左侧 turn navigator。
+- 不做 tool 批量聚合、不做 diff 内联渲染升级（沿用 `components.DiffView`）。
+- 不做消息操作栏（复制/重试/fork）。
+
+---
+
+## 9. P0-2：侧栏拖拽调宽（本次新增）
+
+### 9.1 目标
+
+把 `SidebarWidth` 从「只读常量」变成可交互的用户宽度，依据
+[ui-reference/01-app-shell.md](ui-reference/01-app-shell.md) §6.1–6.3：
+
+1. **拖拽把手**：侧栏右缘 4px 全高命中区（原版 `w-1`），指示线 2px 圆角（`w-0.5`），上下端点内缩 12px；默认不显色，hover / 聚焦 / 拖动时显色（桌面端取 `tk.Blue`，对应原版 `bg-resize-handle` 的 sky-500/400）。
+2. **宽度约束**：`min = 264`，`max = min(SidebarMaxWidth, 容器宽 × 50%)`；窗口变窄时按上限收敛渲染宽度，但**不改写**用户偏好值。
+3. **键盘**：把手可聚焦，`←/→` 步进 16px，`Home` 回 264，`End` 到当前上限。
+4. **双击复位 264**：原版没有该行为（同文档 §6.2 明确标注），这里作为桌面端增强，并在文档中标注为「新增」。
+5. **越界记账**：指针拖过宽度上下限后，多走的那段距离记在 `sidebarOvershoot` 里；回拖时先抵消它再移动把手，避免把手在边界处抖动（与 mygo `ui.Split` 的处理一致）。
+
+### 9.2 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `SidebarWidth`（用户偏好） | `ChatApp` | 唯一写入口 `setSidebarWidth`；264..480（且不超过容器 50%） |
+| `sidebarDragging` / `sidebarOvershoot` | `ChatApp` | 拖拽瞬时量，松手即清零，不持久化 |
+| 渲染宽度 | `ChatApp.sidebarWidth(c)` | 只读换算，窗口变窄时收敛 |
+| 收起/展开 | `ChatApp.SidebarOpen` | 不变；收起时宽度偏好保留，重新展开即恢复 |
+
+### 9.3 接口
+
+```go
+// internal/ui/sidebar_resize.go
+func sidebarWidthLimits(windowWidth float32) (lo, hi float32)
+func clampSidebarWidth(width, windowWidth float32) float32
+func (app *ChatApp) sidebarWidth(c *ui.Context) float32      // 渲染宽度（收起为 0）
+func (app *ChatApp) setSidebarWidth(w, windowWidth float32)  // 唯一写入口
+func (app *ChatApp) sidebarResizeHandle(c *ui.Context)       // 4px 把手（覆盖在侧栏右缘）
+```
+
+### 9.4 验收场景
+
+1. `go build ./... && go vet ./... && go test ./...` 全绿。
+2. 1180×800 下把手位于侧栏右缘（x=260..264），宽度 4px。
+3. 向右拖 100px：`SidebarWidth = 364`；顶栏品牌区与会话列左边界同步移动，消息列宽度按新列宽重算。
+4. 向左拖过 264、向右拖过 480 均被夹住；越界后回拖，先抵消越界距离再移动。
+5. 双击把手复位 264；聚焦后 `←/→` ±16、`Home` 264、`End` 480。
+6. 侧栏收起时把手不渲染；重新展开恢复用户宽度。
+
+### 9.5 非目标
+
+- 不做宽度持久化（原版写 `localStorage`）：本步不改 `~/.cofellow/config.json` 结构，重启回落 264。
+- 不做收起后的 4px 留白与「从留白拖出侧栏」（仍在待办）。
+- 不做窗口变窄时的自动收起（原版 §6.4 的 `conversation < 360 → 收起侧栏`）。
+
+---
+
+## 10. 终端抽屉：分界线可见性与输入法接入（本次新增）
+
+### 10.1 背景
+
+用户报障（2026-11-18，图一为本项目、图二为原版 ZCode）：
+
+1. **分界线看不清**：聊天区与底部终端抽屉之间没有可辨识的分隔。抽屉底板是固定深色 `#14161b`，顶边用的是 `tk.BorderSecondary`，暗色下是 `#1a1a1a`，与底板只差 6 级；原版抽屉顶边约 `#323232` 对 `#1c1c1c` 内容区，差 22 级。
+2. **输入法打不进去**：在终端里用拼音输入法打不出中文。根因不是 mygo 缺陷，而是**终端网格没有声明自己是文本输入目标**：mygo 只在元素的 `TextCaret` 被调用过（`takesText`）时才把 GTK 的 `IMContext` 接进来并把组字作为 `InputCompose` 投递；否则 IME 完全不介入，拼音字母原样写进 PTY。
+
+### 10.2 目标
+
+1. 抽屉顶边改用**固定**的浅色发丝线（`#32343A`），两套主题下都与 `#14161b` 的底板保持 ≥20 级对比。
+2. 终端网格每帧调用 `TextCaret(caret)` 声明组字位置（`padding + 光标格 × 列宽/行高`），使系统输入法接管按键。
+3. 组字（`InputCompose`）只更新 `TerminalTab.preedit`，画在光标格上并带下划线，**绝不写进 PTY**；提交（`InputText`）时才清空预编辑并写入 PTY；`InputKeyDown` 落键（回车/控制键）同样丢弃未上屏的组字。
+
+### 10.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| 组字文本 | `TerminalTab.preedit` | 仅 UI 渲染用；不持久化、不进 PTY |
+| 组字光标 | 每帧由 `snap.CursorX/Y` + `terminalCellWidth` 计算 | 同时喂给 `TextCaret` 与预编辑元素，保证落点一致 |
+| 分界线颜色 | `terminalDividerColor`（包级常量） | 不随主题切换，底板恒深色 |
+
+### 10.4 验收场景
+
+1. `go test ./internal/ui/ -run TestTerminalDrawerDividerVisible`：暗/亮主题下抽屉顶边都等于 `RGB(50,52,58)`，与底板对比 ≥20 级。
+2. `go test ./internal/ui/ -run TestTerminalGridTakesIME`：`Tester.TextCaret()` 返回 ok；`Compose("nihao")` 后 `preedit=="nihao"` 且 PTY 屏幕不含该串，预编辑元素的落点与组字光标相差 ≤1px；`Type("你好")` 后预编辑清空、PTY 收到该文本。
+3. 已有终端用例（真实 shell 起停、按键序列、标签生命周期、拖拽改高）保持通过。
+
+### 10.5 非目标
+
+- 不做 IME 候选框样式定制/内嵌候选列表（交给 fcitx5 自己的候选窗）。
+- 不做终端方向的输入法开关（`InputMethod(false)`），终端需要能打中文。
+
+---
+
+## 11. 终端抽屉：滚轮回看 + 上拉时的布局归属（本次新增）
+
+### 11.1 背景
+
+用户报障（2026-11-18）：
+
+1. **没法用鼠标滚动**：终端没有历史缓冲，滚轮无反应。
+2. **上拉把输入框顶跑了**：草稿态（没有消息、输入卡居中）拖动终端抽屉，输入卡跟着上移。原版 ZCode 在草稿态是「抽屉上拉、输入框与欢迎区不动，抽屉最多拉到输入卡下沿」；只有会话态（有消息、输入卡贴底）才允许把输入卡顶上去。
+
+### 11.2 目标
+
+1. **滚动回溯**（`internal/terminal`）：
+   - vt10x 没有滚动缓冲也不报滚动事件，因此按换行切块喂解析器：光标已在末行时，写这一块之前先取下屏幕顶行，写完若顶行变了就说明它被顶出去了 → 记入 `history`（上限 4000 行）。
+   - 全屏程序（`ModeAltScreen`）不记历史；清屏/原地重画因顶行未变而自然不入历史。
+   - 新增 `SnapshotAt(offset)`：内容 = `history ++ 实时屏幕`，窗口取 `[len(history)-offset, +rows)`；回看态隐藏光标。`Snapshot()` = `SnapshotAt(0)`。
+2. **滚轮**（UI）：`InputScroll` 按行高换算回看行数写进 `TerminalTab.scroll`；任何按键/上屏都把 `scroll` 归零回到实时屏幕；回看时头部出现「↑ 历史 N 行 · 回到最新」提示。
+3. **布局归属**（`chat.go`）：
+   - 草稿态：抽屉改为**绝对定位覆盖层**（不参与布局），输入卡与欢迎区完全不动；高度由 `terminalDrawerCap` 封顶到「输入卡下沿 - 12px」。
+   - 会话态：抽屉仍占位（`[内容][拖拽条][抽屉]`），上拉把消息区与贴底输入卡一起顶上去。
+   - 两种形态共用 4px 拖拽条（`Resize terminal`），支持拖拽、双击复位 260、`↑/↓` ±16、`Home` 复位；越界里程在 `terminalOvershoot`。
+
+### 11.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| 历史行 | `terminal.Session.history` | 仅由 PTY 读协程在持锁时写入 |
+| 回看 offset | `TerminalTab.scroll` | UI 独占；按键/上屏归零 |
+| 抽屉高度偏好 | `ChatApp.TerminalDrawerHeight` | 拖拽/双击/键盘写 |
+| 草稿态封顶基准 | `ChatApp.composerBottom` | `composerCard` 每帧记录输入卡底边（窗口坐标） |
+| 拖拽瞬时量 | `terminalDragging` / `terminalOvershoot` / `terminalPressY` | 松手清零 |
+
+### 11.4 验收场景
+
+1. `go test ./internal/terminal/ -run TestScrollbackKeepsScrolledLines`：打印 60 行后 `Scrollback() >= 40`，`SnapshotAt(30)` 里的最大行号明显小于实时屏幕，回看态光标隐藏。
+2. `go test ./internal/ui/ -run TestTerminalWheelScrollsBack`：滚轮上翻后 `scroll >= 4` 且出现「回到最新」提示；敲键后 `scroll == 0` 且提示消失。
+3. `go test ./internal/ui/ -run TestTerminalDrawerDragResize`：草稿态上拉时抽屉变高、`composerBottom` 一个像素不变、抽屉顶边不高于输入卡下沿。
+4. `go test ./internal/ui/ -run TestTerminalDockPushesComposer`：会话态上拉把抽屉拉高、顶边上移（输入卡被顶上去）。
+
+### 11.5 非目标
+
+- 不做滚动条、选中复制、鼠标上报（`mouse reporting`）。
+- 不做回看时的「锚定当前内容」（新输出到来时保持视野位置），目前是保持 offset。
+- 不做终端内搜索。
+
+---
+
+## 12. 消息内联编辑、按会话草稿与分支到新聊天（本次新增）
+
+### 12.1 背景
+
+用户报障（2026-11-18，图一为本项目，图二为历史会话加载后，图三为原版 ZCode 的分支入口）：
+
+1. 用户消息的「编辑」按钮把文本写回底部 Composer，而不是在消息位置原地修改；Composer 中的草稿随后被当成新消息发送，原消息仍留在列表里。
+2. `ChatApp.Input` 是应用级单字段，所有会话共用；切换会话时既不会保存上一个会话的草稿，也不会恢复目标会话的草稿，输入内容会跨会话串用。
+3. 加载历史会话时，持久化的 `user → assistant(toolCalls) → tool → assistant(text)` 被逐条扁平成独立的 UI 消息，并且 `role=tool` 会走 assistant 渲染分支。于是一个用户回合里出现多份「已完成本轮工作 / 复制 / 重置」，工具结果还被当成助手正文。
+4. 消息操作按钮只有无障碍 `Label`，没有可见 tooltip；Retry 只修改 `StatusMessage`，是空操作；没有原版「分支到新聊天」。
+
+本步同时补齐原版 ZCode 的分支能力，并明确偏离原版的一点：原版编辑消息复用底部 Composer 编辑态（`docs/ui/composer-edit-mode.md`），本步按用户要求改为**气泡内联编辑**。
+
+### 12.2 目标与产品规则
+
+1. **历史分组**：hydrate 时跳过 `system`；把每个 user 之后连续的 assistant/tool 合并为一个 `ChatMessageItem`；assistant 文本按 `\n\n` 合并，tool 结果按 `ToolCallID` 回填到 `ToolDisplayItem.Output`，不再渲染为正文。每轮只渲染一份 TurnHeader 与一份操作栏。
+2. **内联编辑**：只允许编辑最后一条用户消息。点击编辑后气泡原地变成 `TextArea`；`Enter`/`Cmd+Enter` 保存，`Esc` 取消。保存表示「用新文本替换该消息，截断它之后的全部回复，并重新执行一轮」；取消不改历史。
+3. **按会话草稿**：`ChatApp.InputDrafts` 以 sessionId 为键保存 Composer 草稿，新任务草稿态使用 `__new_task__`。切换会话、新建任务、发送、窗口关闭时写入 `~/.cofellow/ui-state.json`；重启后恢复每个会话自己的草稿。编辑/重试提交不清空 Composer 草稿。
+4. **操作栏**：复制（整轮 assistant 文本，1.2s 勾选反馈）、重新生成（仅最后一轮）、分支到新聊天；三个按钮都有中文 tooltip，并保留测试用的英文 `Label`。
+5. **分支**：按消息/轮次复制 fork 点及之前的全部历史到新会话；最后一条 assistant 上点击等价于复制整个会话。新会话写入 `parentSessionId`，标题为「分支 · 源标题」，继承 Workspace/Project/Group，并立即切换过去。源会话不被修改。
+6. **重新生成**：截断到最后一轮用户消息之前，保留同一提问并重新执行一轮；只在本轮是最后一轮时显示。
+
+### 12.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `ChatMessageItem.Editing` / `EditText` | 消息项自身 | 内联编辑态；不持久化，切换会话即消失 |
+| `ChatMessageItem.SourceIndex` | hydrate / `SubmitPrompt` | 指向 `CurrentSession.Messages` 的下标；`-1` 表示尚未落盘 |
+| `ChatApp.InputDrafts` | `ChatApp` | 唯一写入口为 stash/restore/clear helper；持久化到 `ui-state.json` |
+| 分支来源 | `Session.ParentSessionID` | 只由 `SessionStore.ForkSession` 写入 |
+| fork 点 | `ChatMessageItem.SourceIndex` | 由历史分组或本轮成功提交维护；不新增消息 ID |
+| 会话激活 | `ChatApp.activateSessionLocked` | `SelectSession` 与分支共用；负责草稿、hydrate、工作区重绑与状态机复位 |
+
+### 12.4 接口
+
+```go
+// internal/session/session.go
+func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title string) (*Session, error)
+
+// internal/ui/chat.go
+func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage)
+func (app *ChatApp) commitMessageEdit(m *ChatMessageItem)
+func (app *ChatApp) retryLastTurn()
+func (app *ChatApp) BranchFromMessage(m *ChatMessageItem)
+func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bool)
+```
+
+`ForkSession` 在同一把 `SessionStore.mu` 内 `loadLocked` + `saveLocked`，用 JSON 往返深拷贝消息；拒绝越界 `throughMessage`，拒绝以仍带 `ToolCalls` 的 assistant 结尾的前缀（否则子会话会带着悬空工具调用继续请求）。
+
+### 12.5 事件时序
+
+```text
+内联编辑：
+  click Edit(m) ──▶ m.Editing=true, m.EditText=m.Text
+  click Save ─────▶ 校验最后一条 user / SourceIndex / 非流式
+                    truncate CurrentSession.Messages[:m.SourceIndex]
+                    truncate app.Messages[:index(m)]
+                    TurnLoop.Machine().Reset()
+                    submitPrompt(newText, fromComposer=false)
+                    ──▶ 新 user + assistant 占位；成功后 newHistory 覆盖落盘并回填 SourceIndex
+
+重新生成：
+  click Retry ────▶ 找最后一条 user
+                    truncate history 到该 user 之前；UI 同步截断
+                    Reset + submitPrompt(原文本, fromComposer=false)
+
+分支：
+  click Branch(m) ▶ 流式中拒绝
+                    SessionStore.ForkSession(currentID, m.SourceIndex)（磁盘原子写子会话）
+                    activateSessionLocked(child)：stash 当前草稿 → hydrate(child.Messages)
+                    → 恢复 child 草稿 → rebind workspace → Reset → 滚动到末尾
+```
+
+### 12.6 验收场景
+
+1. `go build ./...`、`go vet ./...`、`go test ./...` 全绿。
+2. 加载 `system → user → assistant(toolCalls) → tool → assistant(text)` 的会话：列表只有 user + 一个 assistant 轮次；TurnHeader 与操作栏各一份；正文不含工具输出，工具输出在工具卡详情中。
+3. 最后一条用户消息点击编辑：气泡原地出现输入框，Composer 内容不变；保存后旧回复消失、按新文本重新请求；Esc/取消不改变历史。
+4. 会话 A/B 各自保留 Composer 草稿；切换 A→B→A 能恢复；重启后仍恢复；发送成功后该会话草稿清空。
+5. 在任意已完成 assistant 轮次点「分支到新聊天」：新会话包含 fork 点及之前的消息，`parentSessionId` 正确，标题以「分支 · 」开头；界面切到新会话，源会话消息数不变；在最后一条上点击时复制整个会话。
+6. 最后一轮点 Retry：该轮用户提问保留并重新执行；非最后一轮不显示 Retry。
+7. 三个操作按钮均可通过 `Label` 定位（`Copy response` / `Retry` / `Branch to new chat`），tooltip 文案存在；`Tester.Texts()` 计数证明同一轮只有一份。
+
+### 12.7 非目标
+
+- 不做文件 rewind（原版 `workspaceMode=rewind`），不恢复本轮被修改的文件。
+- 不做排队消息编辑，不支持编辑历史较早的用户消息（可先分支再编辑）。
+- 不做 worktree 分叉目的地菜单，不跨工作区重建 system prompt。
+- 不复制 Artifacts、Side Pane Tabs、终端 Tab、Plan 状态；这些仍是 ChatApp 级/全局状态。
+- 进程被强制杀死时不保证草稿落盘；自绘窗口关闭按钮与切换会话会保存。
+
+---
+
+## 13. 顶栏前进/后退与独立任务上下文条（本次新增）
+
+### 13.1 背景
+
+用户报障（2026-11-18）：
+
+1. 顶栏左侧的 ← / → 一直以 `Disabled(true)` 渲染，既没有历史，也没有点击处理，是纯装饰。
+2. 只有任务的对话（不属于任何项目）仍显示项目名称与 Git 分支。根因有两条：
+   - `composerContextHeader` 对所有草稿无条件渲染项目/Git chip；
+   - `draftProjectContext` 在没有项目归属时回退到进程 cwd，把启动目录当成项目名展示。
+   空会话（`len(Messages)==0`）也会走居中草稿布局，因此独立任务的空会话同样中招。
+
+### 13.2 产品规则
+
+1. **导航历史只记录路径级位置**：`ActiveTab` + 当前会话 ID，或草稿归属（`DraftProjectID` /
+   `DraftProjectName` / `DraftWorkspacePath`）。弹窗、输入内容、滚动位置、侧栏与面板开关
+   都不进历史。
+2. **集中记录**：每帧 `View` 开头比较当前路由与历史游标；不同则入栈。不在每个
+   `ActiveTab` 写入点手工 push，避免漏掉插件市场、侧栏入口等路径。
+3. **前进历史截断**：从历史中间发生新导航时，丢弃游标之后的历史。
+4. **草稿提交换位**：草稿提交首条 Prompt 并创建会话后，栈顶草稿路由原地替换为会话路由，
+   后退不会回到已经发送过的空草稿。
+5. **恢复复用既有入口**：后退/前进分别调用 `enterDraft` / `SelectSession`，再恢复 `ActiveTab`；
+   不新增第二条会话激活或草稿写入路径。
+6. **独立任务不展示项目/Git 信息**：草稿 `DraftProjectID` 与 `DraftProjectName` 均为空、且当前
+   会话 `ProjectID` 为空时，不渲染 Composer context header。线程详情浮层同样不拿工作区
+   目录名冒充项目名，统一显示「独立任务」（路径仍用于打开目录）。项目任务保持原样。
+7. 历史上限 50 条；不持久化，重启后从当前位置重新开始。
+
+### 13.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `navHistory` / `navIndex` | `ChatApp` | 仅 UI 会话内，不写磁盘 |
+| `navSuppressSync` / `navReplaceDraft` | `ChatApp` | 历史恢复与草稿换位的帧内标记 |
+| `ActiveTab` | `ChatApp` | 现有写入点不变，由帧首比较统一记录 |
+| 草稿归属 | `DraftProjectID/Name/WorkspacePath` | `enterDraft` / `SetDraftProject` 维护 |
+| 会话归属 | `Session.ProjectID` | 磁盘唯一事实源 |
+
+### 13.4 接口
+
+```go
+// internal/ui/nav_history.go
+type navRoute struct {
+    Tab           int
+    Draft         bool
+    SessionID     string
+    ProjectID     string
+    ProjectName   string
+    WorkspacePath string
+}
+
+func (app *ChatApp) syncNavigationHistory()
+func (app *ChatApp) canGoBack() bool
+func (app *ChatApp) canGoForward() bool
+func (app *ChatApp) goBack()
+func (app *ChatApp) goForward()
+func (app *ChatApp) applyNavRoute(r navRoute)
+
+// internal/ui/composer.go
+func (app *ChatApp) composerHasProject() bool
+```
+
+事件时序：
+
+```text
+用户切会话 / 切 tab / 新建任务
+  → 状态写入（现有入口）
+  → 下一帧 View
+      syncNavigationHistory：route != navHistory[navIndex] → 截断前进历史 → 入栈
+
+点击 Back
+  → goBack：navIndex--
+  → applyNavRoute：enterDraft / SelectSession → ActiveTab = r.Tab，navSuppressSync = true
+  → 下一帧 View：sync 抑制一次入栈，游标保持
+
+草稿提交首条 Prompt
+  → ensureSessionForSubmitContent：Draft=false，navReplaceDraft=true
+  → 下一帧 View：栈顶草稿路由替换为新会话路由
+```
+
+### 13.5 验收场景
+
+1. 启动后 ← / → 均为禁用态；进入另一个会话后 ← 可用。
+2. 会话 A → 会话 B：点 ← 回到 A 且消息/草稿正确恢复；点 → 回到 B。
+3. 从 B 再切到 C：→ 变为禁用（B 之后的前进历史已被截断）。
+4. 会话页切到「自动化」/「插件市场」后点 ←：回到切 tab 前的会话与 tab。
+5. 独立任务（`新建任务`，无项目）草稿与空会话：不出现项目名与「Git 分支」/
+   「未初始化 Git」chip；线程详情浮层显示「独立任务」而不是工作区目录名；
+   项目内新建任务仍显示项目与分支。
+6. 在独立任务草稿发送首条消息后点 ←：回到上一个界面位置，而不是空草稿。
+7. `go test ./internal/ui/` 覆盖以上场景。
+
+### 13.6 非目标
+
+- 不做同页内锚点/滚动位置的历史；不持久化历史。
+- 不在独立任务里提供「选择项目」入口（后续如需可加，但不能回落到 cwd 冒充项目）。
+
+---
+
+## 14. 统一字号阶梯与表单尺寸（本次新增）
+
+### 14.1 背景
+
+用户反馈（2026-11-18）：整个 GUI 字号看起来乱，设置里最近实现的几个功能（插件市场、项目管理、
+归档管理、外观/模型设置）尤其大；每个页面各自写 10–26 的裸字号，没有统一口径。
+
+根因：
+
+- `display.TextProps.FontSize` 在 20 多个文件里直接写数字，同一角色（正文、区块标题、页面标题）
+  在不同页面取不同值（例如页面标题有 17、18、20 三种）。
+- 设置表单用 `field.Input/Select` 的 `theme.Large`（40px 高 / 16px 字），比正文 13px 大 3px，
+  在 13px 标签旁边显得突兀。
+- 全局缩放（`Appearance.UIScale` → `c.SetZoom`）本身是统一的，但字号比例不一致会被原样放大。
+
+### 14.2 产品规则
+
+1. **唯一字号来源**：`internal/ui/typography` 定义语义阶梯，`ui` 与 `ui/components` 通过
+   `FontCaption` / `FontSmall` / `FontBody` / `FontInput` / `FontTitle` / `FontPage` / `FontHero`
+   别名引用；页面不得再写裸数字。
+
+   | 角色 | 值 | 用途 |
+   | --- | --- | --- |
+   | Caption | 11 | 徽标、计数、极弱说明 |
+   | Small | 12 | 次级正文、表格元数据、紧凑控件 |
+   | Body | 13 | 默认正文、标签、按钮、列表项 |
+   | Input | 14 | Composer 等输入区正文（与 Lobe 输入控件对齐） |
+   | Title | 15 | 区块标题、卡片标题、弹窗标题 |
+   | Page | 18 | 页面标题 |
+   | Hero | 26 | 空态问候语 |
+
+2. **会话正文与代码独立**：`chatFontSize()` / `codeFontSize()` 仍由「外观」设置单独控制，
+   不进入 UI 阶梯；用户消息气泡、Markdown 正文与行内编辑共用 `chatFontSize()`。
+3. **表单尺寸统一**：设置、插件市场、项目管理、归档管理里的输入框与下拉框统一
+   `formFieldSize = theme.Middle`（32px 高 / 14px 字）；不再使用 `theme.Large`（40px / 16px）。
+4. **全局缩放唯一入口**：外观 →「界面缩放」（`c.SetZoom`）是唯一的整体缩放配置，
+   所有页面（含设置弹窗、插件市场、自动化）一起缩放；不新增按页面或按控件的缩放开关。
+5. **回归门禁**：`TestNoHardcodedTextFontSizes` 扫描 `internal/ui` 与 `internal/ui/components`
+   的非测试源码，出现 `FontSize: <数字>` 即失败。
+
+### 14.3 验收场景
+
+1. 设置各页：页面标题 18、区块/卡片标题 15、正文 13、说明 12/11；输入框/下拉框 32px 高、14px 字。
+2. 插件市场、自动化页与设置页使用同一套标题/正文比例；插件市场页面标题由 20 降到 18。
+3. 「外观 → 界面缩放」调到 80% / 150% 时，所有页面（含弹窗）同步缩放，没有某个页面保持原大小。
+4. `grep -rn "FontSize: [0-9]" internal/ui` 无结果；`go test ./internal/ui/...` 全绿。
+5. 视觉快照（设置外观/常规/模型、插件市场、主对话）人工核对无字号突兀的控件。
+
+### 14.4 非目标
+
+- 不引入第二套「界面字号 px」配置；统一缩放继续使用百分比。
+- 不统一图标尺寸（图标仍用 `display.IconProps.Size` 与各控件自身尺寸）。
+- 不改 Markdown 标题字号；标题层级由 Markdown 渲染器主题管理。
+
+

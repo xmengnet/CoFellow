@@ -1,0 +1,221 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 本文件提供只读的 Git 仓库信息读取，用于草稿态 Composer 的分支展示。
+// 不依赖 CGO，也不调用 git 可执行文件：直接解析 .git/HEAD 与 refs，
+// 因此即便用户机器上没有 git，也能显示已有仓库的当前分支。
+
+type gitCacheEntry struct {
+	branch   string
+	headMod  time.Time
+	headSize int64
+	checked  time.Time
+}
+
+var (
+	gitCacheMu sync.Mutex
+	gitCache   = map[string]gitCacheEntry{}
+)
+
+// workspaceRepoBranch 返回工作区当前 Git 分支（detached HEAD 时返回短提交号）。
+// 非 Git 仓库返回空字符串；读取失败也返回空，不影响 UI 渲染。
+func workspaceRepoBranch(workspacePath string) string {
+	dir := workspacePath
+	if dir == "" || dir == "." {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = cwd
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+
+	gitDir, err := resolveGitDir(dir)
+	if err != nil || gitDir == "" {
+		return ""
+	}
+
+	headPath := filepath.Join(gitDir, "HEAD")
+	st, err := os.Stat(headPath)
+	if err != nil {
+		return ""
+	}
+
+	// 每帧都读 HEAD 是廉价的小文件读取；用 mtime+size 缓存避免重复解析。
+	gitCacheMu.Lock()
+	if entry, ok := gitCache[headPath]; ok && entry.headMod.Equal(st.ModTime()) && entry.headSize == st.Size() {
+		branch := entry.branch
+		gitCacheMu.Unlock()
+		return branch
+	}
+	gitCacheMu.Unlock()
+
+	data, err := os.ReadFile(headPath)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(data))
+	branch := ""
+	if rest, ok := strings.CutPrefix(raw, "ref: "); ok {
+		branch = strings.TrimPrefix(rest, "refs/heads/")
+		branch = strings.TrimPrefix(branch, "refs/tags/")
+	} else if len(raw) >= 7 {
+		// detached HEAD：显示短提交号
+		branch = raw[:7]
+	}
+
+	gitCacheMu.Lock()
+	gitCache[headPath] = gitCacheEntry{branch: branch, headMod: st.ModTime(), headSize: st.Size(), checked: time.Now()}
+	gitCacheMu.Unlock()
+	return branch
+}
+
+// resolveGitDir 找到工作区对应的 git 目录。
+// 支持两种情况：普通仓库（.git 是目录）与 worktree/submodule（.git 是文本文件，指向真实 gitdir）。
+func resolveGitDir(workspacePath string) (string, error) {
+	gitPath := filepath.Join(workspacePath, ".git")
+	info, err := os.Stat(gitPath)
+	if err != nil {
+		// 向上找一层：草稿可能挂在子目录，但通常 workspacePath 已是仓库根。
+		parent := filepath.Dir(workspacePath)
+		if parent == workspacePath || parent == "" {
+			return "", err
+		}
+		return resolveGitDir(parent)
+	}
+
+	if info.IsDir() {
+		return gitPath, nil
+	}
+
+	// .git 文件：内容形如 "gitdir: /path/to/.git/worktrees/xxx"
+	data, err := os.ReadFile(gitPath)
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimSpace(string(data))
+	rest, ok := strings.CutPrefix(line, "gitdir: ")
+	if !ok {
+		return "", nil
+	}
+	rest = strings.TrimSpace(rest)
+	if !filepath.IsAbs(rest) {
+		rest = filepath.Join(workspacePath, rest)
+	}
+	return filepath.Clean(rest), nil
+}
+
+// workspaceDisplayName 工作区在 Composer 项目 chip 上的展示名。
+func workspaceDisplayName(workspacePath string) string {
+	dir := strings.TrimSpace(workspacePath)
+	if dir == "" || dir == "." {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = cwd
+		}
+	}
+	base := filepath.Base(dir)
+	if base == "" || base == "." || base == "/" {
+		return "当前目录"
+	}
+	return base
+}
+
+// workspaceBranches 列出工作区所有本地分支（refs/heads 目录 + packed-refs）。
+// 只读实现，不依赖 git 可执行文件；仓库不存在或读取失败时返回 nil。
+func workspaceBranches(workspacePath string) []string {
+	gitDir, err := resolveGitDir(workspacePath)
+	if err != nil || gitDir == "" {
+		return nil
+	}
+
+	seen := map[string]bool{}
+	var branches []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		branches = append(branches, name)
+	}
+
+	// 1. 松散引用：refs/heads/<name>，支持 feature/a/b 这种多级目录
+	headsDir := filepath.Join(gitDir, "refs", "heads")
+	_ = filepath.WalkDir(headsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(headsDir, path)
+		if err != nil {
+			return nil
+		}
+		add(filepath.ToSlash(rel))
+		return nil
+	})
+
+	// 2. packed-refs：形如 "<sha> refs/heads/<name>"
+	if data, err := os.ReadFile(filepath.Join(gitDir, "packed-refs")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) != 2 {
+				continue
+			}
+			if ref, ok := strings.CutPrefix(fields[1], "refs/heads/"); ok {
+				add(ref)
+			}
+		}
+	}
+
+	// 当前分支排在最前，便于在菜单里标记。
+	if current := workspaceRepoBranch(workspacePath); current != "" {
+		for i, b := range branches {
+			if b == current {
+				branches = append([]string{current}, append(branches[:i], branches[i+1:]...)...)
+				break
+			}
+		}
+	}
+	return branches
+}
+
+// switchWorkspaceBranch 在指定工作区切换 Git 分支。
+// 需要调用系统 git（检出会改工作树与索引，NO 手写 HEAD）；
+// 失败时返回 git 的原始报错，便于直接展示给用户。
+func switchWorkspaceBranch(workspacePath, branch string) error {
+	dir := strings.TrimSpace(workspacePath)
+	if dir == "" || dir == "." {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = cwd
+		}
+	}
+	if branch == "" {
+		return fmt.Errorf("分支名为空")
+	}
+	cmd := exec.Command("git", "-C", dir, "checkout", branch)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	// 切换成功：清掉分支缓存，让下一次读取重新解析 HEAD。
+	gitCacheMu.Lock()
+	gitCache = map[string]gitCacheEntry{}
+	gitCacheMu.Unlock()
+	return nil
+}

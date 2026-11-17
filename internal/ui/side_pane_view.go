@@ -1,0 +1,489 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/code"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/markdown"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/ui/components"
+)
+
+// sidePane 右侧面板顶层渲染函数（三栏中的第三栏）
+// 宽度由 ChatApp.SidePaneWidth 驱动，收起时不渲染。
+func (app *ChatApp) sidePane(c *ui.Context) {
+	if !app.SidePaneOpen || app.SidePaneWidth <= 0 {
+		return
+	}
+	tk := theme.TokensOf(c)
+
+	ui.Column(c).Width(app.SidePaneWidth).Shrink(0).FillHeight().Clip().
+		Background(tk.BgContainer).BorderWidth(0, 0, 0, 1).BorderColor(tk.BorderSecondary).Children(func() {
+		// 1. 顶部 48px Tab 标签条（与会话区 Header 严格等高）
+		app.sidePaneTabStrip(c)
+
+		// 2. 标签页内容主体
+		app.sidePaneContent(c)
+	})
+}
+
+// sidePaneTabStrip 48px 顶部标签条（原版 docs/ui-reference/05-side-pane.md §5）
+func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
+	tk := theme.TokensOf(c)
+
+	ui.Row(c).Height(SidePaneTabHeight).Shrink(0).AlignItems(ui.Center).
+		PaddingX(8).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+
+		// 左侧 Tabs 区域
+		ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(4).Children(func() {
+			if len(app.SidePaneTabs) == 0 {
+				display.Text(c, "右侧面板", display.TextProps{FontSize: FontBody, Strong: true})
+			} else {
+				for _, t := range app.SidePaneTabs {
+					tab := t
+					isActive := tab.ID == app.ActiveSidePaneTabID
+
+					bg := ui.RGBA(0, 0, 0, 0)
+					textColor := tk.TextSecondary
+					if isActive {
+						bg = tk.FillSecondary
+						textColor = tk.Text
+					}
+
+					tabBtn := ui.ButtonBase(c).Height(30).PaddingX(8).Radius(6).
+						Background(bg).AlignItems(ui.Center).Justify(ui.Center).
+						Cursor(ui.CursorPointer).Label(tab.Title)
+
+					tabBtn.Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							display.Icon(c, tab.TabIcon(), display.IconProps{Size: display.IconSmall}).
+								TextColor(textColor)
+
+							display.Text(c, tab.Title, display.TextProps{
+								FontSize: FontSmall,
+								Strong:   isActive,
+								Rows:     1,
+							})
+
+							if tab.Closable {
+								closeBtn := ui.ButtonBase(c).Size(16, 16).Radius(3).
+									AlignItems(ui.Center).Justify(ui.Center).
+									Cursor(ui.CursorPointer).Label("Close tab")
+								closeBtn.Children(func() {
+									display.Icon(c, lucide.X(), display.IconProps{Size: 10}).
+										TextColor(tk.TextTertiary)
+								})
+								if closeBtn.Clicked() {
+									app.CloseSidePaneTab(tab.ID)
+								}
+							}
+						})
+					})
+
+					if tabBtn.Clicked() {
+						app.ActivateSidePaneTab(tab.ID)
+					}
+				}
+			}
+		})
+
+		// 右侧操作按钮组：+ 新增/切换视图、收起面板
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
+			// 点击 + 快捷弹出变更列表
+			if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
+				Size: theme.Small, Title: "Open review changes",
+			}).Clicked() {
+				app.OpenChangesTab()
+			}
+
+			// 收起面板按钮
+			if action.ActionIcon(c, lucide.PanelRightClose(), action.ActionIconProps{
+				Size: theme.Small, Title: "Close side pane",
+			}).Clicked() {
+				app.CloseSidePane()
+			}
+		})
+	})
+}
+
+// sidePaneContent 内容区分发器
+func (app *ChatApp) sidePaneContent(c *ui.Context) {
+	if len(app.SidePaneTabs) == 0 || app.ActiveSidePaneTabID == "" {
+		app.renderSidePaneEmptyState(c)
+		return
+	}
+
+	var activeTab *SidePaneTab
+	for _, t := range app.SidePaneTabs {
+		if t.ID == app.ActiveSidePaneTabID {
+			activeTab = t
+			break
+		}
+	}
+
+	if activeTab == nil {
+		app.renderSidePaneEmptyState(c)
+		return
+	}
+
+	switch activeTab.Kind {
+	case SidePaneTabChanges:
+		app.renderChangesView(c, activeTab)
+	case SidePaneTabDiff:
+		app.renderDiffView(c, activeTab)
+	case SidePaneTabFile:
+		app.renderFileView(c, activeTab)
+	case SidePaneTabTerminal:
+		app.renderTerminalView(c, activeTab)
+	case SidePaneTabPlan:
+		app.renderPlanView(c, activeTab)
+	default:
+		app.renderSidePaneEmptyState(c)
+	}
+}
+
+// surfaceEntry ZCode「Open a surface」启动页中的一个可打开面板条目。
+// 对齐 docs/ui-reference/05-side-pane.md §6 与图六：左侧圆角图标块、标题、
+// 说明文字，右侧快捷键键帽；不可用条目整体变暗且不响应点击。
+type surfaceEntry struct {
+	Title    string
+	Desc     string
+	Icon     *ui.SVG
+	Key      string
+	Disabled bool
+	Open     func()
+}
+
+// renderSidePaneEmptyState 启动页：ZCode 风格「打开一个视面」面板清单。
+// 面板为空且无激活 tab 时展示，用户可直接从清单里挑一个视面打开。
+func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
+	tk := theme.TokensOf(c)
+
+	entries := []surfaceEntry{
+		{Title: "审查", Desc: "查看代码变更与差异", Icon: lucide.GitCompare(), Key: "D", Open: app.OpenChangesTab},
+		{
+			Title: "文件", Desc: "从目录中选择一个文件", Icon: lucide.FileText(), Key: "F",
+			Disabled: app.CurrentSession == nil,
+			Open: func() {
+				app.OpenFileTab("README.md", "# 尚未读取文件\n\n选择会话中的文件以在此预览。")
+			},
+		},
+		{
+			Title: "终端", Desc: "启动一个真实 shell 会话", Icon: lucide.SquareTerminal(), Key: "T",
+			Open: func() {
+				// 不再只是打开一个空抽屉：真的起一个 PTY shell，直接可用。
+				app.EnsureTerminalSession()
+				app.StatusMessage = "终端已启动"
+			},
+		},
+		{
+			Title: "计划", Desc: "查看计划模式分步详情", Icon: lucide.ListTodo(), Key: "P",
+			Disabled: app.PlanCtrl == nil || !app.PlanCtrl.IsInPlanMode(),
+			Open: func() {
+				if app.PlanCtrl != nil {
+					planText, _, status := app.PlanCtrl.GetPlan()
+					app.OpenPlanTab(planText, string(status))
+				}
+			},
+		},
+	}
+
+	ui.Scroll(c).Fill().Children(func() {
+		ui.Column(c).FillWidth().Padding(28, 24).Gap(20).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(360).Gap(6).Children(func() {
+				display.Text(c, "打开一个视面", display.TextProps{FontSize: FontTitle, Strong: true})
+				display.Text(c, "从下面选择一个面板，或直接从对话里的工具卡跳转过来。", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall,
+				})
+			})
+
+			ui.Column(c).Width(360).Gap(2).Children(func() {
+				for _, entry := range entries {
+					e := entry
+					row := ui.Row(c).FillWidth().MinHeight(40).Padding(4, 8).Radius(8).
+						AlignItems(ui.Center).Gap(10)
+					if !e.Disabled {
+						row.Cursor(ui.CursorPointer)
+						if row.Hovered() {
+							row.Background(tk.FillTertiary)
+						}
+					}
+
+					row.Children(func() {
+						// 图标块：32px 圆角方块
+						iconBox := ui.Row(c).Size(32, 32).Shrink(0).Radius(8).
+							AlignItems(ui.Center).Justify(ui.Center).Background(tk.FillTertiary)
+						iconBox.Children(func() {
+							color := tk.Text
+							if e.Disabled {
+								color = tk.TextQuaternary
+							}
+							display.Icon(c, e.Icon, display.IconProps{Size: display.IconSmall}).TextColor(color)
+						})
+
+						ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+							titleColor, descColor := tk.Text, tk.TextSecondary
+							if e.Disabled {
+								titleColor, descColor = tk.TextQuaternary, tk.TextQuaternary
+							}
+							ui.Text(c, e.Title).FontSize(FontBody).TextColor(titleColor)
+							ui.Text(c, e.Desc).FontSize(FontCaption).TextColor(descColor).SingleLine()
+						})
+
+						// 右侧快捷键键帽
+						if e.Key != "" {
+							keyBox := ui.Row(c).Size(20, 20).Shrink(0).Radius(4).
+								AlignItems(ui.Center).Justify(ui.Center).Background(tk.FillTertiary)
+							keyBox.Children(func() {
+								keyColor := tk.TextTertiary
+								if e.Disabled {
+									keyColor = tk.TextQuaternary
+								}
+								ui.Text(c, e.Key).FontSize(FontCaption).TextColor(keyColor)
+							})
+						}
+					})
+
+					if !e.Disabled && e.Open != nil && row.Clicked() {
+						e.Open()
+					}
+				}
+			})
+		})
+	})
+}
+
+// renderChangesView 全量代码变更列表与审查 (Review)
+func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	artifacts := app.Artifacts
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶部统计栏
+		ui.Row(c).Padding(12, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.GitCompare(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			display.Text(c, fmt.Sprintf("变更文件 (%d)", len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
+			ui.Spacer(c)
+			display.Tag(c, "本会话范围", display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+		})
+
+		if len(artifacts) == 0 {
+			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
+				display.Icon(c, lucide.CheckCheck(), display.IconProps{Size: 28}).TextColor(tk.TextTertiary)
+				display.Text(c, "当前会话还没有文件改动", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			})
+			return
+		}
+
+		// 变更文件列表
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(8, 12).Gap(6).Children(func() {
+				for _, a := range artifacts {
+					item := a
+					add, del := calcDiffStats(item.DiffText)
+
+					card := ui.ButtonBase(c).FillWidth().Padding(8, 10).Radius(6).
+						Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
+						Cursor(ui.CursorPointer).Label(item.Title)
+
+					card.Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+							display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).
+								TextColor(tk.TextSecondary)
+
+							ui.Column(c).Grow(1).Gap(2).Children(func() {
+								display.Text(c, item.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+								if item.Path != "" {
+									display.Text(c, item.Path, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+								}
+							})
+
+							// 行数统计 +N / -M
+							if add > 0 || del > 0 {
+								ui.Row(c).Gap(4).Children(func() {
+									if add > 0 {
+										display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
+											TextColor(tk.Success)
+									}
+									if del > 0 {
+										display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
+											TextColor(tk.Error)
+									}
+								})
+							}
+
+							display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).
+								TextColor(tk.TextTertiary)
+						})
+					})
+
+					// 点击在 Tab 中打开该文件的详细 Myers Diff
+					if card.Clicked() {
+						if item.Type == "diff" && item.DiffText != "" {
+							app.OpenDiffTab(item.Path, item.DiffText)
+						} else {
+							app.OpenFileTab(item.Path, item.Content)
+						}
+					}
+				}
+			})
+		})
+	})
+}
+
+// renderDiffView 单文件 Diff 视图
+func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	data, ok := tab.Data.(*DiffTabData)
+	if !ok || data == nil {
+		display.Text(c, "暂无差异数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		return
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶栏：文件路径 + 统计
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.GitCommit(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			ui.Spacer(c)
+			if data.AddCount > 0 {
+				display.Tag(c, fmt.Sprintf("+%d", data.AddCount), display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+			}
+			if data.DelCount > 0 {
+				display.Tag(c, fmt.Sprintf("-%d", data.DelCount), display.TagProps{Size: theme.Small, Color: display.TagError})
+			}
+		})
+
+		// Diff 渲染区
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(8, 12).Children(func() {
+				components.DiffView(c, data.DiffText)
+			})
+		})
+	})
+}
+
+// renderFileView 单文件代码预览视图
+func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	data, ok := tab.Data.(*FileTabData)
+	if !ok || data == nil {
+		display.Text(c, "暂无文件预览数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		return
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶栏：文件路径 + 行数
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			ui.Spacer(c)
+			display.Text(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+		})
+
+		// 代码展示区
+		ui.ScrollBoth(c).Fill().Children(func() {
+			ui.Column(c).Padding(8, 12).Children(func() {
+				code.Highlighter(c, data.Content, code.HighlighterProps{
+					FontSize: app.codeFontSize(),
+					Wrap:     app.Appearance.WrapCodeLines,
+				})
+			})
+		})
+	})
+}
+
+// renderTerminalView 终端命令与任务输出视图
+func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	data, ok := tab.Data.(*TerminalTabData)
+	if !ok || data == nil {
+		display.Text(c, "暂无终端数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		return
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶栏：命令行 + 退出状态
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			display.Text(c, "$ "+data.Command, display.TextProps{FontSize: FontSmall, Code: true, Strong: true, Rows: 1})
+			ui.Spacer(c)
+			tagColor := display.TagSuccess
+			if data.Status == "Running" {
+				tagColor = display.TagProcessing
+			} else if data.ExitCode != 0 || data.Status == "Failed" {
+				tagColor = display.TagError
+			}
+			display.Tag(c, terminalStatusLabel(data.Status), display.TagProps{Size: theme.Small, Color: tagColor})
+		})
+
+		// 输出区（终端等宽文本）
+		ui.ScrollBoth(c).Fill().Children(func() {
+			ui.Column(c).Padding(10, 14).Background(ui.RGB(15, 17, 23)).Children(func() {
+				lines := strings.Split(data.Output, "\n")
+				for _, l := range lines {
+					lineText := l
+					ui.Text(c, lineText).FontSize(FontSmall).TextColor(ui.RGB(210, 220, 240)).Selectable()
+				}
+			})
+		})
+	})
+}
+
+// renderPlanView 计划模式详情视图
+func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	data, ok := tab.Data.(*PlanTabData)
+	if !ok || data == nil {
+		display.Text(c, "暂无计划数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		return
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶栏：计划模式标志
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Warning)
+			display.Text(c, "计划执行步骤", display.TextProps{FontSize: FontBody, Strong: true})
+			ui.Spacer(c)
+			display.Tag(c, data.Status, display.TagProps{Size: theme.Small, Color: display.TagWarning})
+		})
+
+		// 计划正文 Markdown 渲染
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(12, 16).Children(func() {
+				markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
+					Variant:  markdown.Chat,
+					Animated: false,
+				})
+			})
+		})
+	})
+}
+
+// terminalStatusLabel 把终端状态内部值翻成界面文案。
+// 目前还没有 i18n 层，界面文案统一写中文，状态值本身仍是内部契约（Running/Failed/…）。
+func terminalStatusLabel(status string) string {
+	switch status {
+	case "Running":
+		return "运行中"
+	case "Success", "Completed":
+		return "已完成"
+	case "Failed":
+		return "失败"
+	case "":
+		return "未知"
+	default:
+		return status
+	}
+}

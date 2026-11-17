@@ -1,0 +1,360 @@
+package ui
+
+import (
+	"strings"
+
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/session"
+)
+
+// 本文件承载「消息内联编辑、按会话草稿、重新生成与分支」的 UI 状态流转。
+//
+// 关键背景（用户 2026-11-18 报障）：
+//   - 持久化的会话是 user → assistant(toolCalls) → tool → assistant(text) 的模型消息序列；
+//     旧实现把它逐条平铺成 UI 行，导致一个用户回合出现多份 TurnHeader/操作栏，tool 结果还被当成正文。
+//   - ChatApp.Input 是单字段，所有会话共用，切换会话会串草稿。
+//
+// 因此这里把「轮次」作为 UI 聚合单位，并用 SourceIndex 把 UI 行映射回 CurrentSession.Messages，
+// 供编辑截断、重试回退与分支复制使用。
+
+// draftKeyNewTask 是尚未落盘的新任务草稿态使用的草稿键。
+const draftKeyNewTask = "__new_task__"
+
+// hydrateMessagesLocked 把持久化的 ModelMessage 序列还原成按轮次聚合的 UI 消息。
+// 调用方需持有 app.mu。
+func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
+	app.Messages = nil
+
+	var current *ChatMessageItem
+	var textParts []string
+	// pending 记录本轮尚未拿到结果的工具调用；结束时非空说明这一轮没有完整落盘，
+	// 不展示「已完成」操作栏，也避免分支复制到悬空的 tool call。
+	pending := make(map[string]struct{})
+
+	flush := func() {
+		if current == nil {
+			return
+		}
+		current.Text = strings.Join(textParts, "\n\n")
+		current.Done = len(pending) == 0
+		app.Messages = append(app.Messages, current)
+		current = nil
+		textParts = nil
+		pending = make(map[string]struct{})
+	}
+
+	for i, m := range history {
+		switch m.Role {
+		case types.RoleSystem:
+			// system prompt 只给模型看，不能当成助手正文渲染。
+			flush()
+		case types.RoleUser:
+			flush()
+			app.nextMsgID++
+			app.Messages = append(app.Messages, &ChatMessageItem{
+				ID:          app.nextMsgID,
+				Role:        types.RoleUser,
+				Text:        m.Content.PlainText(),
+				Attachments: attachmentsFromContent(m.Content),
+				Done:        true,
+				SourceIndex: i,
+			})
+		case types.RoleAssistant:
+			if current == nil {
+				app.nextMsgID++
+				current = &ChatMessageItem{
+					ID:          app.nextMsgID,
+					Role:        types.RoleAssistant,
+					Done:        true,
+					SourceIndex: -1,
+				}
+			}
+			if text := strings.TrimSpace(m.Content.Text); text != "" {
+				textParts = append(textParts, text)
+			}
+			for _, tc := range m.ToolCalls {
+				current.Tools = append(current.Tools, &ToolDisplayItem{
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Input:      string(tc.Input),
+					State:      types.ToolStateCompleted,
+				})
+				if tc.ProviderExecuted == nil || !*tc.ProviderExecuted {
+					pending[tc.ID] = struct{}{}
+				}
+			}
+			current.SourceIndex = i
+		case types.RoleTool:
+			if current == nil {
+				continue
+			}
+			if tool := findToolItem(current, m.ToolCallID); tool != nil {
+				tool.Output = m.Content.Text
+				tool.State = types.ToolStateCompleted
+			} else {
+				// 旧数据可能把 tool 结果与调用拆到不同轮；补一张卡，避免输出丢失。
+				current.Tools = append(current.Tools, &ToolDisplayItem{
+					ToolCallID: m.ToolCallID,
+					ToolName:   "tool",
+					Output:     m.Content.Text,
+					State:      types.ToolStateCompleted,
+				})
+			}
+			delete(pending, m.ToolCallID)
+			current.SourceIndex = i
+		}
+	}
+	flush()
+}
+
+// lastUserMessageIndex 返回最后一条 user 消息的下标；没有时返回 -1。
+func lastUserMessageIndex(history []types.ModelMessage) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == types.RoleUser {
+			return i
+		}
+	}
+	return -1
+}
+
+// assistantTurnText 合并 after 之后所有 assistant 文本。
+// 与 hydrateMessagesLocked 的聚合规则一致：步骤之间的旁白保留，用空行分隔。
+func assistantTurnText(history []types.ModelMessage, after int) string {
+	var parts []string
+	for i := after + 1; i < len(history); i++ {
+		if history[i].Role != types.RoleAssistant {
+			continue
+		}
+		if text := strings.TrimSpace(history[i].Content.Text); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// currentDraftKeyLocked 返回 Composer 草稿槽的键；调用方需持有 app.mu。
+func (app *ChatApp) currentDraftKeyLocked() string {
+	if app.CurrentSession != nil && app.CurrentSession.ID != "" {
+		return app.CurrentSession.ID
+	}
+	return draftKeyNewTask
+}
+
+// stashInputLocked 把当前 Composer 内容存进当前会话的草稿槽。
+// 调用方需持有 app.mu。
+func (app *ChatApp) stashInputLocked() {
+	if app.InputDrafts == nil {
+		app.InputDrafts = make(map[string]string)
+	}
+	key := app.currentDraftKeyLocked()
+	if strings.TrimSpace(app.Input) == "" {
+		delete(app.InputDrafts, key)
+		return
+	}
+	app.InputDrafts[key] = app.Input
+}
+
+// restoreInputLocked 从当前会话的草稿槽恢复 Composer 内容。
+// 调用方需持有 app.mu。
+func (app *ChatApp) restoreInputLocked() {
+	if app.InputDrafts == nil {
+		app.InputDrafts = make(map[string]string)
+	}
+	app.Input = app.InputDrafts[app.currentDraftKeyLocked()]
+}
+
+// resetTurnMachineLocked 把上一轮可能遗留的 Error/Completing 状态复位到 Idle。
+// 流式中不能复位，否则会干扰仍在执行的轮次。
+func (app *ChatApp) resetTurnMachineLocked() {
+	if app.IsStreaming || app.TurnLoop == nil {
+		return
+	}
+	app.TurnLoop.Machine().Reset()
+}
+
+// activateSessionLocked 切换活动会话：暂存/恢复草稿、hydrate、重绑工作区并复位状态机。
+// stashCurrent=false 用于删除当前会话后切换，被删会话的输入应直接丢弃。
+// 调用方需持有 app.mu。
+func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bool) {
+	if sess == nil {
+		return
+	}
+	if stashCurrent {
+		app.stashInputLocked()
+		app.stashAttachmentsLocked()
+	}
+	// 计划模式是会话级状态：切到别的会话必须先退出，否则横幅会跟着跑。
+	app.resetPlanStateLocked()
+	app.CurrentSession = sess
+	app.Draft = false
+	app.DraftProjectID = ""
+	app.DraftProjectName = ""
+	app.DraftWorkspacePath = ""
+	app.draftPromptRecorded = false
+	app.ActiveTab = 0
+	app.ShowBackToBottom = false
+	app.hydrateMessagesLocked(sess.Messages)
+	app.LastPromptTokens = estimateContextTokens(sess.Messages)
+	app.LastCachedTokens = 0
+	app.LastBreakdown = estimatedBreakdown(sess.Messages)
+	app.restoreInputLocked()
+	app.restoreAttachmentsLocked()
+	app.rebindWorkspaceLocked(sess.WorkspacePath)
+	app.resetTurnMachineLocked()
+	app.ListState.FollowEnd = false
+	app.ListState.ScrollToEnd()
+}
+
+// messageIndexLocked 按指针找到 UI 消息下标；调用方需持有 app.mu。
+func (app *ChatApp) messageIndexLocked(target *ChatMessageItem) int {
+	for i, item := range app.Messages {
+		if item == target {
+			return i
+		}
+	}
+	return -1
+}
+
+// isLastUserMessageLocked 判断 idx 之后不再有用户消息。
+func (app *ChatApp) isLastUserMessageLocked(idx int) bool {
+	for i := idx + 1; i < len(app.Messages); i++ {
+		if app.Messages[i].Role == types.RoleUser {
+			return false
+		}
+	}
+	return true
+}
+
+// commitMessageEdit 提交气泡内联编辑：用新文本替换该用户消息，截断其后的回复并重新执行。
+// 只允许最后一条用户消息，避免误删更早的对话分支。
+func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
+	if m == nil || m.Role != types.RoleUser {
+		return
+	}
+	app.mu.Lock()
+	if app.IsStreaming {
+		app.StatusMessage = "请先停止当前响应再编辑"
+		app.mu.Unlock()
+		return
+	}
+	idx := app.messageIndexLocked(m)
+	if idx < 0 || !app.isLastUserMessageLocked(idx) {
+		app.StatusMessage = "只能编辑最后一条用户消息"
+		app.mu.Unlock()
+		return
+	}
+	text := strings.TrimSpace(m.EditText)
+	if text == "" {
+		app.StatusMessage = "消息内容不能为空"
+		app.mu.Unlock()
+		return
+	}
+	if text == m.Text {
+		m.Editing = false
+		m.EditText = ""
+		app.mu.Unlock()
+		return
+	}
+	if app.CurrentSession == nil || m.SourceIndex < 0 || m.SourceIndex >= len(app.CurrentSession.Messages) ||
+		app.CurrentSession.Messages[m.SourceIndex].Role != types.RoleUser {
+		app.StatusMessage = "这条消息没有可编辑的会话历史"
+		app.mu.Unlock()
+		return
+	}
+
+	// 全切片表达式让后续 append 重新分配，避免和截断前的底层数组共享。
+	attachments := append([]*Attachment(nil), m.Attachments...)
+	app.CurrentSession.Messages = app.CurrentSession.Messages[:m.SourceIndex:m.SourceIndex]
+	app.Messages = app.Messages[:idx:idx]
+	m.Editing = false
+	m.EditText = ""
+	app.resetTurnMachineLocked()
+	app.mu.Unlock()
+
+	// 不动 Composer 草稿：用户是在气泡里提交的；附件随原消息保留。
+	app.submitContent(contentWithAttachments(text, attachments), text, attachments, false)
+}
+
+// retryLastTurn 重新生成最后一轮：删掉该轮 assistant 回复，保留原用户提问并重新执行。
+func (app *ChatApp) retryLastTurn() {
+	app.mu.Lock()
+	if app.IsStreaming {
+		app.StatusMessage = "请先停止当前响应再重试"
+		app.mu.Unlock()
+		return
+	}
+	if app.CurrentSession == nil {
+		app.StatusMessage = "当前没有可重试的会话"
+		app.mu.Unlock()
+		return
+	}
+
+	idx := -1
+	for i := len(app.Messages) - 1; i >= 0; i-- {
+		if app.Messages[i].Role == types.RoleUser {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		app.StatusMessage = "找不到可重试的用户消息"
+		app.mu.Unlock()
+		return
+	}
+	user := app.Messages[idx]
+	if user.SourceIndex < 0 || user.SourceIndex >= len(app.CurrentSession.Messages) ||
+		app.CurrentSession.Messages[user.SourceIndex].Role != types.RoleUser {
+		app.StatusMessage = "这条提问没有可重试的会话历史"
+		app.mu.Unlock()
+		return
+	}
+
+	prompt := user.Text
+	attachments := append([]*Attachment(nil), user.Attachments...)
+	app.CurrentSession.Messages = app.CurrentSession.Messages[:user.SourceIndex:user.SourceIndex]
+	app.Messages = app.Messages[:idx:idx]
+	app.resetTurnMachineLocked()
+	app.mu.Unlock()
+
+	// 重试必须恢复原消息的附件，不能只重放文本。
+	app.submitContent(contentWithAttachments(prompt, attachments), prompt, attachments, false)
+}
+
+// BranchFromMessage 从指定 assistant 轮次分支到新会话：复制 fork 点及之前的全部历史。
+// 最后一条完成的 assistant 上点击等价于复制整个会话。
+func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
+	app.mu.Lock()
+	if app.IsStreaming {
+		app.StatusMessage = "请先停止当前响应再分支"
+		app.mu.Unlock()
+		return
+	}
+	if m == nil || m.Role != types.RoleAssistant || app.CurrentSession == nil || app.SessionStore == nil {
+		app.StatusMessage = "当前消息不支持分支"
+		app.mu.Unlock()
+		return
+	}
+	if m.SourceIndex < 0 || m.SourceIndex >= len(app.CurrentSession.Messages) {
+		app.StatusMessage = "这条回复尚未保存，无法分支"
+		app.mu.Unlock()
+		return
+	}
+
+	sourceID := app.CurrentSession.ID
+	through := m.SourceIndex
+	app.mu.Unlock()
+
+	branch, err := app.SessionStore.ForkSession(sourceID, through, "")
+	if err != nil {
+		app.mu.Lock()
+		app.StatusMessage = "分支失败: " + err.Error()
+		app.mu.Unlock()
+		return
+	}
+
+	app.mu.Lock()
+	app.activateSessionLocked(branch, true)
+	app.StatusMessage = "已分支到新聊天: " + branch.Title
+	app.saveSidebarState()
+	app.mu.Unlock()
+}

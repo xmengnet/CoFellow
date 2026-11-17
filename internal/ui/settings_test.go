@@ -1,0 +1,417 @@
+package ui
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/tools"
+)
+
+// mockModelClient 模拟测试用模型客户端
+type mockModelClient struct {
+	mu        sync.Mutex
+	lastQuery string
+	callCount int
+	respText  string
+}
+
+func (m *mockModelClient) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.callCount++
+	if len(messages) > 0 {
+		m.lastQuery = messages[len(messages)-1].Content.Text
+	}
+	text := m.respText
+	if text == "" {
+		text = "OK"
+	}
+	return &loop.ModelStepResponse{Text: text}, nil
+}
+
+// withTempHome 把 COFELLOW_HOME 指向临时目录，隔离配置文件读写。
+func withTempHome(t *testing.T) {
+	t.Helper()
+	tmp, err := os.MkdirTemp("", "cofellow-settings-test-*")
+	if err != nil {
+		t.Fatalf("failed to create temp home: %v", err)
+	}
+	orig := os.Getenv("COFELLOW_HOME")
+	_ = os.Setenv("COFELLOW_HOME", tmp)
+	// AppHome 有进程级缓存：只改环境变量不足以隔离已经缓存过的路径。
+	config.SetCustomAppHome(tmp)
+	_ = config.EnsureDirectories()
+	t.Cleanup(func() {
+		config.ResetAppHome()
+		if orig != "" {
+			_ = os.Setenv("COFELLOW_HOME", orig)
+		} else {
+			_ = os.Unsetenv("COFELLOW_HOME")
+		}
+		_ = os.RemoveAll(tmp)
+	})
+}
+
+func TestProviderCatalog(t *testing.T) {
+	if len(config.BuiltinProviderPresets) < 10 {
+		t.Fatalf("expected at least 10 builtin provider presets, got %d", len(config.BuiltinProviderPresets))
+	}
+
+	ids := map[string]bool{}
+	for _, preset := range config.BuiltinProviderPresets {
+		if ids[preset.ID] {
+			t.Errorf("duplicated provider preset id: %s", preset.ID)
+		}
+		ids[preset.ID] = true
+		if preset.Name == "" || preset.Logo == "" {
+			t.Errorf("preset %s missing name or logo", preset.ID)
+		}
+		if preset.Protocol != "openai" && preset.Protocol != "anthropic" {
+			t.Errorf("preset %s has unexpected protocol %q", preset.ID, preset.Protocol)
+		}
+		if len(preset.Models) == 0 {
+			t.Errorf("preset %s has no models", preset.ID)
+		}
+		for _, m := range preset.Models {
+			if m.ContextWindow <= 0 {
+				t.Errorf("preset %s model %s missing context window", preset.ID, m.ID)
+			}
+		}
+	}
+
+}
+
+func TestLegacyConfigMigratesToProviders(t *testing.T) {
+	withTempHome(t)
+
+	cfg := config.DefaultConfig()
+	cfg.Providers = nil
+	cfg.Model = config.ModelConfig{
+		BaseURL:   "https://api.deepseek.com/v1",
+		APIKey:    "sk-legacy",
+		ModelName: "deepseek-reasoner",
+	}
+	cfg.EnsureProviders()
+
+	if len(cfg.Providers) == 0 {
+		t.Fatalf("expected providers to be provisioned")
+	}
+	if cfg.Selection.ProviderID != "deepseek" || cfg.Selection.ModelID != "deepseek-reasoner" {
+		t.Fatalf("unexpected migrated selection: %+v", cfg.Selection)
+	}
+	p, ok := cfg.FindProvider("deepseek")
+	if !ok || p.APIKey != "sk-legacy" {
+		t.Fatalf("legacy api key not migrated: %+v", p)
+	}
+}
+
+func TestResolveSelectionCarriesModelMetadata(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = config.DefaultProviders()
+	cfg.Selection = config.Selection{ProviderID: "deepseek", ModelID: "deepseek-reasoner"}
+
+	resolved, ok := cfg.ResolveSelection()
+	if !ok {
+		t.Fatalf("expected selection to resolve")
+	}
+	if resolved.ModelName != "deepseek-reasoner" {
+		t.Fatalf("unexpected model: %s", resolved.ModelName)
+	}
+	if resolved.ContextWindow != 131072 || resolved.MaxTokens != 65536 {
+		t.Fatalf("model metadata not applied: %+v", resolved)
+	}
+}
+
+func TestSettingsDraftProviderOperations(t *testing.T) {
+	draft := SettingsFromConfig(config.DefaultConfig(), "/tmp", "guarded")
+
+	draft.SelectProvider("kimi")
+	if draft.Selection.ProviderID != "kimi" || draft.Selection.ModelID == "" {
+		t.Fatalf("provider selection not applied: %+v", draft.Selection)
+	}
+
+	list := draft.ProviderList()
+	seen := map[string]bool{}
+	for _, p := range list {
+		if seen[p.ID] {
+			t.Errorf("duplicated provider %s", p.ID)
+		}
+		seen[p.ID] = true
+	}
+	if len(list) == 0 {
+		t.Fatalf("expected providers listed")
+	}
+	if len(draft.EnabledProviders()) != len(list) {
+		t.Fatalf("expected all providers enabled by default")
+	}
+}
+
+func TestSettingsModelDialogCommitsAndDeletes(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SettingsDraft = SettingsFromConfig(config.DefaultConfig(), "/tmp", "guarded")
+
+	app.OpenModelDialog("deepseek", "")
+	app.SettingsDraft.ModelDialog.ID = "deepseek-v3"
+	app.SettingsDraft.ModelDialog.Context = 65536
+	app.SettingsDraft.ModelDialog.Output = 8192
+	app.SettingsDraft.ModelDialog.Vision = true
+	app.CommitModelDialog()
+
+	p := app.SettingsDraft.ProviderByID("deepseek")
+	if p == nil {
+		t.Fatalf("deepseek provider missing")
+	}
+	m, ok := p.ModelByID("deepseek-v3")
+	if !ok {
+		t.Fatalf("expected model deepseek-v3 to be added")
+	}
+	if m.ContextWindow != 65536 || !m.SupportsVision {
+		t.Fatalf("model metadata not stored: %+v", m)
+	}
+	if app.SettingsDraft.Selection.ModelID != "deepseek-v3" {
+		t.Fatalf("expected selection to move to new model")
+	}
+
+	app.DeleteDraftModel("deepseek", "deepseek-v3")
+	if _, ok := p.ModelByID("deepseek-v3"); ok {
+		t.Fatalf("expected model to be deleted")
+	}
+
+	app.OpenModelDialog("deepseek", "")
+	app.SettingsDraft.ModelDialog.ID = "  "
+	app.CommitModelDialog()
+	if app.SettingsDraft.ModelDialog.Error == "" {
+		t.Fatalf("expected validation error for blank model id")
+	}
+	app.CloseModelDialog()
+}
+
+func TestSettingsUIOpenAndAddProvider(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+
+	app.OpenSettings(SettingsSectionModelProvider)
+	if !app.SettingsOpen || app.ActiveSettingsSection != SettingsSectionModelProvider {
+		t.Fatalf("expected settings open on model section")
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if _, ok := tt.Find("添加供应商"); !ok {
+		t.Fatalf("expected 添加供应商 button in model section")
+	}
+	if _, ok := tt.Find("测试连接"); !ok {
+		t.Fatalf("expected 测试连接 button in model section")
+	}
+
+	app.SettingsAddProviderOpen = true
+	tt.Frame()
+	if _, ok := tt.Find("添加 DeepSeek"); !ok {
+		t.Fatalf("expected provider preset cards in add-provider panel")
+	}
+
+	app.AddProviderFromPreset("openai")
+	if app.SettingsAddProviderOpen {
+		t.Fatalf("add-provider panel should close after choosing a preset")
+	}
+	if app.SettingsDraft.SelectedProviderID != "openai" {
+		t.Fatalf("expected selected provider openai, got %q", app.SettingsDraft.SelectedProviderID)
+	}
+
+	app.CloseSettings()
+	tt.Frame()
+}
+
+// TestSettings_FooterOnlyInModelSection 测试连接属于模型分区，不应出现在其他分区。
+func TestSettings_FooterOnlyInModelSection(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+
+	app.OpenSettings(SettingsSectionModelProvider)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if _, ok := tt.Find("测试连接"); !ok {
+		t.Fatalf("expected 测试连接 button in model provider section")
+	}
+
+	for _, section := range []SettingsSectionID{SettingsSectionGeneral, SettingsSectionMemory, SettingsSectionUsage} {
+		app.ActiveSettingsSection = section
+		tt.Frame()
+		if _, ok := tt.Find("测试连接"); ok {
+			t.Fatalf("测试连接 must not appear in %s", section)
+		}
+	}
+}
+
+// TestSettings_NavGroupsCoverAllSections 左栏导航必须覆盖全部已定义分区且不重复。
+func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
+	seen := map[SettingsSectionID]bool{}
+	total := 0
+	for _, g := range SettingsNavGroups {
+		for _, s := range g.Sections {
+			if seen[s.ID] {
+				t.Errorf("duplicated nav section: %s", s.ID)
+			}
+			seen[s.ID] = true
+			if s.Label == "" || s.Icon == nil {
+				t.Errorf("section %s missing label or icon", s.ID)
+			}
+			total++
+		}
+	}
+	if total != 19 {
+		t.Errorf("expected 19 nav sections (7 + 8 + 4), got %d", total)
+	}
+}
+
+func TestSettingsSavePersistsAndSwapsModel(t *testing.T) {
+	withTempHome(t)
+
+	reg := tools.NewRegistry()
+	mock := &mockModelClient{respText: "mock"}
+	agentLoop := loop.NewTurnLoop(reg, mock, loop.TurnLoopOptions{})
+
+	var updated config.ModelConfig
+	app := NewChatApp(agentLoop, nil, nil, nil)
+	app.OnModelConfigUpdated = func(cfg config.ModelConfig) { updated = cfg }
+
+	app.OpenSettings(SettingsSectionModelProvider)
+	p := app.SettingsDraft.ProviderByID("deepseek")
+	if p == nil {
+		t.Fatalf("deepseek provider missing")
+	}
+	p.APIKey = "sk-settings-test"
+	app.SelectDraftModel("deepseek", "deepseek-reasoner")
+	app.SaveSettings()
+
+	if !strings.Contains(app.SettingsDraft.SaveResultMessage, "已保存") {
+		t.Fatalf("unexpected save result: %s", app.SettingsDraft.SaveResultMessage)
+	}
+	if app.CurrentModel != "deepseek-reasoner" || app.CurrentProviderName != "DeepSeek" {
+		t.Fatalf("state not synced: model=%q provider=%q", app.CurrentModel, app.CurrentProviderName)
+	}
+	if app.CurrentContextWindow != 131072 {
+		t.Fatalf("expected context window synced, got %d", app.CurrentContextWindow)
+	}
+
+	saved, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("failed to reload config: %v", err)
+	}
+	if saved.Selection.ModelID != "deepseek-reasoner" {
+		t.Fatalf("selection not persisted: %+v", saved.Selection)
+	}
+	if saved.Model.APIKey != "sk-settings-test" || saved.Model.ModelName != "deepseek-reasoner" {
+		t.Fatalf("resolved model config not persisted: %+v", saved.Model)
+	}
+	if updated.ModelName != "deepseek-reasoner" {
+		t.Fatalf("runtime callback not invoked with resolved model: %+v", updated)
+	}
+	if agentLoop.GetModel() == nil || agentLoop.GetModel() == loop.ModelClient(mock) {
+		t.Fatalf("expected TurnLoop model client to be swapped")
+	}
+}
+
+// TestComposerModelMenuUsesSavedSelection 聊天页胶囊必须展示已保存的选择，并提供管理模型入口。
+func TestComposerModelMenuUsesSavedSelection(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.ApplyModelSelection("kimi", "moonshot-v1-128k", "")
+	if app.CurrentModel != "moonshot-v1-128k" || app.CurrentProviderName != "Kimi" {
+		t.Fatalf("selection not applied: model=%q provider=%q", app.CurrentModel, app.CurrentProviderName)
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	app.ModelMenuOpen = true
+	tt.Frame()
+	if _, ok := tt.Find("管理模型"); !ok {
+		t.Fatalf("expected 管理模型 entry in composer model menu")
+	}
+	if _, ok := tt.Find("选择模型 moonshot-v1-128k"); !ok {
+		t.Fatalf("expected current model listed in composer menu")
+	}
+}
+
+func TestProviderAndModelToggles(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SettingsDraft = SettingsFromConfig(config.DefaultConfig(), "/tmp", "guarded")
+	app.SettingsDraft.SelectProvider("deepseek")
+
+	// 供应商开关
+	app.ToggleProviderEnabled("deepseek")
+	p := app.SettingsDraft.ProviderByID("deepseek")
+	if p == nil || !p.Disabled {
+		t.Fatalf("expected provider disabled after toggle")
+	}
+	app.ToggleProviderEnabled("deepseek")
+	if p.Disabled {
+		t.Fatalf("expected provider enabled after second toggle")
+	}
+
+	// 模型开关：关掉当前选择的模型应回落到其它启用模型
+	p.Models[0].Disabled = false
+	app.SettingsDraft.Selection.ModelID = p.Models[0].ID
+	app.ToggleModelEnabled("deepseek", p.Models[0].ID)
+	if !p.Models[0].Disabled {
+		t.Fatalf("expected model disabled")
+	}
+	if app.SettingsDraft.Selection.ModelID == p.Models[0].ID {
+		t.Fatalf("selection must fall back to an enabled model")
+	}
+	if len(p.EnabledModels()) == 0 {
+		t.Fatalf("expected another enabled model to remain")
+	}
+}
+
+func TestDisabledModelIsNotResolved(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = config.DefaultProviders()
+	cfg.Selection = config.Selection{ProviderID: "deepseek", ModelID: "deepseek-reasoner"}
+	if p, ok := cfg.FindProvider("deepseek"); ok {
+		for i := range p.Models {
+			if p.Models[i].ID == "deepseek-reasoner" {
+				p.Models[i].Disabled = true
+			}
+		}
+		cfg.UpsertProvider(p)
+	}
+
+	resolved, ok := cfg.ResolveSelection()
+	if !ok {
+		t.Fatalf("expected resolution to fall back to an enabled model")
+	}
+	if resolved.ModelName == "deepseek-reasoner" {
+		t.Fatalf("disabled model must not be resolved")
+	}
+}
+
+func TestFetchProviderModelsRequiresBaseURL(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SettingsDraft = SettingsFromConfig(config.DefaultConfig(), "/tmp", "guarded")
+	p := app.SettingsDraft.ProviderByID("deepseek")
+	p.BaseURL = ""
+	app.FetchProviderModels(p.ID)
+
+	// 空 BaseURL 时请求立即失败；用加锁的读取接口轮询，避免与后台协程竞争
+	deadline := time.Now().Add(3 * time.Second)
+	loading, success, message := app.SettingsFetchState()
+	for time.Now().Before(deadline) && loading {
+		time.Sleep(20 * time.Millisecond)
+		loading, success, message = app.SettingsFetchState()
+	}
+	if loading {
+		t.Fatalf("expected fetch flag cleared")
+	}
+	if success || message == "" {
+		t.Fatalf("expected fetch failure message, got success=%v msg=%q", success, message)
+	}
+}

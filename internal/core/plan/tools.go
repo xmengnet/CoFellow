@@ -1,0 +1,187 @@
+package plan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"zcode-go/internal/tools"
+)
+
+// EnterPlanModeTool 进入规划模式工具
+type EnterPlanModeTool struct {
+	controller *Controller
+}
+
+func NewEnterPlanModeTool(ctrl *Controller) *EnterPlanModeTool {
+	return &EnterPlanModeTool{controller: ctrl}
+}
+
+func (t *EnterPlanModeTool) Metadata() tools.ToolMetadata {
+	return tools.ToolMetadata{
+		Name:           "EnterPlanMode",
+		Description:    "主动进入计划模式。在面对复杂实现、架构变动或可能带来深远影响的修改前调用此工具，先进行探索和方案设计，待用户审批后再开始编写代码。",
+		ReadOnly:       true,
+		Destructive:    false,
+		ConcurrentSafe: true,
+	}
+}
+
+func (t *EnterPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
+	if err := t.controller.EnterPlanMode(); err != nil {
+		return "", err
+	}
+	return "Entered plan mode. Explore the codebase and formulate a comprehensive implementation plan. Do not edit files while in plan mode. When ready for user approval, call ExitPlanMode with your plan.", nil
+}
+
+// ExitPlanModeTool 退出规划模式并呈递方案工具
+type ExitPlanModeTool struct {
+	controller *Controller
+}
+
+func NewExitPlanModeTool(ctrl *Controller) *ExitPlanModeTool {
+	return &ExitPlanModeTool{controller: ctrl}
+}
+
+func (t *ExitPlanModeTool) Metadata() tools.ToolMetadata {
+	return tools.ToolMetadata{
+		Name:                    "ExitPlanMode",
+		Description:             "完成方案制定并退出规划模式，将完整实现计划与权限申请提交给用户进行审查与审批。",
+		ReadOnly:                false,
+		RequiresUserInteraction: true,
+		Parameters: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"plan": map[string]interface{}{
+					"type":        "string",
+					"description": "呈递给用户审查的完整实现方案 Markdown 文本",
+				},
+				"allowed_prompts": map[string]interface{}{
+					"type":        "array",
+					"description": "实现该方案预计需要执行的外部命令或敏感操作权限类别",
+					"items": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"tool":   map[string]interface{}{"type": "string"},
+							"prompt": map[string]interface{}{"type": "string"},
+						},
+						"required": []string{"tool", "prompt"},
+					},
+				},
+			},
+			"required": []string{"plan"},
+		},
+	}
+}
+
+func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
+	var input ExitPlanInput
+	if err := json.Unmarshal(rawInput, &input); err != nil {
+		return "", fmt.Errorf("invalid ExitPlanMode input: %w", err)
+	}
+
+	if err := t.controller.ExitPlanMode(input.Plan, input.AllowedPrompts); err != nil {
+		return "", err
+	}
+
+	// 先落盘再等待：即使审批被取消或进程退出，方案仍然可追溯。
+	planPath, _ := t.controller.SavePlanSnapshot()
+
+	approval, err := t.controller.AwaitApproval(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !approval.Approved {
+		// 驳回不是工具失败：模型应继续修改方案，所以返回正常文本。
+		t.controller.ReturnToPlanning()
+		reason := strings.TrimSpace(approval.Reason)
+		if reason == "" {
+			reason = "用户未批准该方案"
+		}
+		return fmt.Sprintf("Plan rejected by user: %s\n\nRevise the plan based on this feedback, then call ExitPlanMode again.", reason), nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString("Plan approved by user. Proceed with implementation.\n\n")
+	sb.WriteString("<plan>\n")
+	sb.WriteString(input.Plan)
+	sb.WriteString("\n</plan>\n")
+	if planPath != "" {
+		sb.WriteString("\nPlan file: " + planPath + "\n")
+	}
+	if len(approval.Grants) > 0 {
+		sb.WriteString("\nApproved operation grants:\n")
+		for _, g := range approval.Grants {
+			sb.WriteString(fmt.Sprintf("- [%s] %s\n", g.Tool, g.Prompt))
+		}
+	}
+
+	return sb.String(), nil
+}
+
+// AskUserQuestionTool 澄清提问工具
+type AskUserQuestionTool struct {
+	controller *Controller
+}
+
+func NewAskUserQuestionTool(ctrl *Controller) *AskUserQuestionTool {
+	return &AskUserQuestionTool{controller: ctrl}
+}
+
+func (t *AskUserQuestionTool) Metadata() tools.ToolMetadata {
+	return tools.ToolMetadata{
+		Name:        "AskUserQuestion",
+		Description: "向用户发起结构化澄清选择题。仅在真正阻塞且无法根据现有代码与合理默认值做出的关键决策时调用。",
+		ReadOnly:    true,
+		Parameters: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"questions": map[string]interface{}{
+					"type":        "array",
+					"description": "提问列表 (1-4个问题)",
+					"items": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"header":       map[string]interface{}{"type": "string", "description": "简短分类标签 (<=12字符)"},
+							"question":     map[string]interface{}{"type": "string", "description": "完整具体问题"},
+							"multi_select": map[string]interface{}{"type": "boolean"},
+							"options": map[string]interface{}{
+								"type": "array",
+								"items": map[string]interface{}{
+									"type": "object",
+									"properties": map[string]interface{}{
+										"label":       map[string]interface{}{"type": "string"},
+										"description": map[string]interface{}{"type": "string"},
+									},
+									"required": []string{"label", "description"},
+								},
+							},
+						},
+						"required": []string{"header", "question", "options"},
+					},
+				},
+			},
+			"required": []string{"questions"},
+		},
+	}
+}
+
+func (t *AskUserQuestionTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
+	var input AskQuestionsInput
+	if err := json.Unmarshal(rawInput, &input); err != nil {
+		return "", fmt.Errorf("invalid AskUserQuestion input: %w", err)
+	}
+
+	answers, err := t.controller.AskQuestions(ctx, input.Questions)
+	if err != nil {
+		return "", err
+	}
+
+	var sb strings.Builder
+	sb.WriteString("User responses collected:\n")
+	for q, a := range answers {
+		sb.WriteString(fmt.Sprintf("- Q: %s\n  A: %s\n", q, a))
+	}
+
+	return strings.TrimRight(sb.String(), "\n"), nil
+}

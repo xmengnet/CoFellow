@@ -1,0 +1,697 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"zcode-go/internal/automation"
+	"zcode-go/internal/config"
+	corecontext "zcode-go/internal/core/context"
+	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/permission"
+	"zcode-go/internal/core/plan"
+	"zcode-go/internal/core/subagent"
+	"zcode-go/internal/memory/extraction"
+	"zcode-go/internal/memory/recall"
+	"zcode-go/internal/memory/store"
+	"zcode-go/internal/model"
+	"zcode-go/internal/plugin"
+	"zcode-go/internal/session"
+	"zcode-go/internal/skills"
+	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/bash"
+	"zcode-go/internal/tools/builtin"
+	"zcode-go/internal/tools/diff"
+	"zcode-go/internal/tools/mcp"
+	"zcode-go/internal/tools/search"
+)
+
+// StreamCallbacks 流式输出回调
+type StreamCallbacks struct {
+	OnReasoning func(chunk string)
+	OnText      func(chunk string)
+	// OnToolStart / OnToolEnd 让 UI 在工具执行前后即时更新工具卡状态。
+	// 回调来自 Agent 执行协程，订阅方必须自行切回 UI 线程。
+	OnToolStart func(ev ToolEvent)
+	OnToolEnd   func(ev ToolEvent)
+}
+
+// ToolEvent 是 loop.ToolEvent 的别名：应用层订阅工具事件时不必再导入 core/loop。
+type ToolEvent = loop.ToolEvent
+
+// RuntimeConfig 运行时启动配置
+type RuntimeConfig struct {
+	WorkspacePath string
+	Callbacks     *StreamCallbacks
+}
+
+// Runtime 统合 Agent 内核的所有子系统与 18+ 核心工具
+type Runtime struct {
+	Config      *config.AppConfig
+	Registry    *tools.Registry
+	SkillReg    *skills.Registry
+	SubagentMgr *subagent.Manager
+	PlanCtrl    *plan.Controller
+	// Permission 是权限服务，由 SetPermissionBroker 显式接入 TurnLoop。
+	Permission   *permission.Service
+	Scheduler    *automation.Scheduler
+	OffPeakQueue *automation.OffPeakQueue
+	MemStore     *store.MemoryStore
+	SessStore    *session.SessionStore
+	ModelClient  loop.ModelClient
+	TurnLoop     *loop.TurnLoop
+	Retriever    *recall.MemoryRetriever
+	Extractor    *extraction.MemoryExtractor
+	// memoryEnabled 是记忆总开关：关闭时 Retriever/Extractor 不接入 TurnLoop，
+	// 已沉淀的记忆文件保留，重新开启后立即恢复召回与异步提炼。
+	memoryEnabled bool
+	PluginStore   *plugin.Store
+	PluginProj    *plugin.Projector
+	// pluginMu 保护 PluginProj 指针：重投影在后台 goroutine 替换投影器，
+	// UI 线程同时通过 PluginDiagnostics 读取旧快照，必须成对加锁。
+	pluginMu sync.RWMutex
+	// skillScanDirs / systemPrompt / workspace 记录构造期来源，重投影时按原样重建。
+	skillScanDirs []string
+	systemPrompt  string
+	workspacePath string
+	// workspaceTools / skillTool 供 SetWorkspace 统一重绑工具根与技能目录。
+	workspaceTools []tools.WorkspaceAware
+	skillTool      *skills.SkillTool
+	MCPClients     []*mcp.Client
+	Callbacks      *StreamCallbacks
+}
+
+// NewRuntime 初始化生产级 Agent 统一运行时
+func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
+	if rcfg.WorkspacePath == "" {
+		rcfg.WorkspacePath = "."
+	}
+
+	// 1. 初始化目录与配置
+	if err := config.EnsureDirectories(); err != nil {
+		return nil, fmt.Errorf("failed to ensure directories: %w", err)
+	}
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+
+	// 2. 初始化持久化存储 (会话与记忆)
+	sessStore, err := session.NewSessionStore(config.SessionsDir())
+	if err != nil {
+		return nil, fmt.Errorf("failed to init session store: %w", err)
+	}
+
+	projHash := store.ComputeProjectHash(rcfg.WorkspacePath)
+	memStore, err := store.NewMemoryStore(config.ProjectMemoryDir(projHash))
+	if err != nil {
+		return nil, fmt.Errorf("failed to init memory store: %w", err)
+	}
+
+	// 3. 构建模型客户端 (多 Provider 工厂)
+	var streamHandler *model.StreamHandler
+	if rcfg.Callbacks != nil {
+		streamHandler = &model.StreamHandler{
+			OnReasoning: rcfg.Callbacks.OnReasoning,
+			OnText:      rcfg.Callbacks.OnText,
+		}
+	}
+	modelClient := model.NewProvider(cfg.Model, streamHandler)
+
+	// 4. 初始化工具注册中心与核心内置工具 (18+ 工具)
+	reg := tools.NewRegistry()
+
+	// 4.1 文件读写与修改 (3)
+	// 这些工具都持有工作区根：模型给的相对路径按根解析，而不是落到进程启动目录。
+	workspaceRoot := rcfg.WorkspacePath
+	readTool := &builtin.ReadTool{Root: workspaceRoot}
+	writeTool := &builtin.WriteTool{Root: workspaceRoot}
+	editTool := &builtin.EditTool{Root: workspaceRoot}
+	_ = reg.Register(readTool)
+	_ = reg.Register(writeTool)
+	_ = reg.Register(editTool)
+
+	// 4.2 Myers Diff 代码审查 (1)
+	_ = reg.Register(&diff.DiffTool{})
+
+	// 4.3 AST 安全 Shell (1)
+	bashTool := &bash.BashTool{WorkDir: workspaceRoot}
+	_ = reg.Register(bashTool)
+
+	// 4.4 极速代码检索 (2)
+	globTool := &search.GlobTool{Root: workspaceRoot}
+	grepTool := &search.GrepTool{Root: workspaceRoot}
+	_ = reg.Register(globTool)
+	_ = reg.Register(grepTool)
+
+	// 工作区切换时需要统一重绑的工具集合（Runtime.SetWorkspace 使用）。
+	workspaceTools := []tools.WorkspaceAware{readTool, writeTool, editTool, bashTool, globTool, grepTool}
+
+	// 4.5 技能系统 (1)
+	skillReg := skills.NewRegistry()
+	scanDirs := []string{
+		filepath.Join(rcfg.WorkspacePath, ".agents", "skills"),
+		filepath.Join(rcfg.WorkspacePath, ".cofellow", "skills"),
+		filepath.Join(config.AppHome(), "skills"),
+	}
+	for _, sd := range scanDirs {
+		_, _ = skillReg.ScanDirectory(sd)
+	}
+	skillTool := skills.NewSkillTool(skillReg)
+	_ = reg.Register(skillTool)
+
+	// 4.6 规划模式与交互提问门禁 (3)
+	planCtrl := plan.NewController()
+	_ = reg.Register(plan.NewEnterPlanModeTool(planCtrl))
+	_ = reg.Register(plan.NewExitPlanModeTool(planCtrl))
+	_ = reg.Register(plan.NewAskUserQuestionTool(planCtrl))
+
+	// 4.6.1 权限服务：模式/规则来自配置，bash 风险交给 AST 分析。
+	// 默认不挂到 TurnLoop：UI 审批器接线前 dangerous 命令会因无人应答被拒绝，
+	// 因此由 SetPermissionBroker 显式启用。
+	permSvc := permission.NewService(permission.Options{
+		Mode:            permission.ParseMode(cfg.Permission.Mode),
+		Allow:           toPermissionRules(cfg.Permission.Allow),
+		Ask:             toPermissionRules(cfg.Permission.Ask),
+		Deny:            toPermissionRules(cfg.Permission.Deny),
+		DisallowedTools: cfg.Permission.DisallowedTools,
+	}, toolRiskLevel)
+	permSvc.SetPlanModeProvider(planCtrl.IsInPlanMode)
+	// 方案批准后把 allowed_prompts 转成会话级工具授权；方案文件落在 ~/.cofellow/plans。
+	planCtrl.SetGrantHandler(func(grants []plan.AllowedPrompt) {
+		names := make([]string, 0, len(grants))
+		for _, g := range grants {
+			names = append(names, g.Tool)
+		}
+		permSvc.GrantTools(names)
+	})
+	planCtrl.SetPlanDirectory(filepath.Join(config.AppHome(), "plans"))
+
+	// 4.7 子智能体架构 (2)
+	subagentMgr := subagent.NewManager(reg, modelClient)
+	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
+	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
+
+	// 4.8 自动化调度与闲时计算 (5)
+	autoStore, _ := automation.NewStore(filepath.Join(config.AppHome(), "automations.json"))
+	autoSched := automation.NewScheduler(autoStore, nil)
+	_ = reg.Register(automation.NewCronCreateTool(autoSched))
+	_ = reg.Register(automation.NewCronListTool(autoSched))
+	_ = reg.Register(automation.NewCronDeleteTool(autoSched))
+	autoSched.Start(ctx)
+
+	offpeakQueue := automation.NewOffPeakQueue()
+	_ = reg.Register(automation.NewOffPeakCreateTool(offpeakQueue))
+	_ = reg.Register(automation.NewOffPeakListTool(offpeakQueue))
+
+	// 4.9 挂载外部 MCP 插件
+	var mcpClients []*mcp.Client
+	for _, mcpCfg := range cfg.MCPServers {
+		if mcpCfg.Disabled || mcpCfg.Command == "" {
+			continue
+		}
+		client, err := mcp.StartSubprocessClient(mcpCfg.Command, mcpCfg.Args, mcpCfg.Env)
+		if err != nil {
+			continue
+		}
+		if err := client.Initialize(ctx); err != nil {
+			_ = client.Close()
+			continue
+		}
+		discovered, err := client.ListTools(ctx)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		for _, dt := range discovered {
+			_ = reg.Register(mcp.NewToolAdapter(client, dt))
+		}
+		mcpClients = append(mcpClients, client)
+	}
+
+	// 4.10 挂载插件市场已安装插件（Skills 与 MCP Tools）
+	pluginStore := plugin.NewStore(plugin.DefaultPluginsDir())
+	_ = pluginStore.EnsureDirectories()
+	pluginProj := plugin.NewProjector(pluginStore, skillReg)
+	pluginProj.WorkspaceDir = rcfg.WorkspacePath
+	if projectedTools, err := pluginProj.ProjectAll(ctx); err == nil {
+		for _, pt := range projectedTools {
+			_ = reg.Register(pt)
+		}
+	}
+
+	// 5. 初始化记忆双阶段召回与提炼器（仅在 memory.enabled 时接入 TurnLoop）
+	memoryEnabled := cfg.MemoryEnabled()
+	var retriever *recall.MemoryRetriever
+	var extractor *extraction.MemoryExtractor
+	if memoryEnabled {
+		selector := recall.NewModelSelector(modelClient)
+		retriever = recall.NewMemoryRetriever(memStore, selector)
+
+		extractorImpl := extraction.NewModelExtractor(modelClient)
+		extractor = extraction.NewMemoryExtractor(memStore, extractorImpl)
+	}
+
+	// 6. 装配主执行循环 TurnLoop
+	// 关闭记忆时接口必须显式传 nil：typed-nil 指针装进接口会变成非 nil，
+	// TurnLoop 的 `opts.Retriever != nil` 判断就会失效。
+	var loopRetriever loop.MemoryRetriever
+	var loopExtractor loop.MemoryExtractor
+	if retriever != nil {
+		loopRetriever = retriever
+	}
+	if extractor != nil {
+		loopExtractor = extractor
+	}
+	loopOpts := loop.TurnLoopOptions{
+		MaxSteps:      maxStepsOf(cfg),
+		BudgetOpts:    deriveBudgetOptions(cfg),
+		Retriever:     loopRetriever,
+		Extractor:     loopExtractor,
+		WorkspacePath: rcfg.WorkspacePath,
+		SkillsPrompt:  skillReg.FormatSkillsPrompt(),
+		// 工具生命周期事件（可选）：直接透传给 UI 订阅方。
+		OnToolStart: toolStartCallback(rcfg.Callbacks),
+		OnToolEnd:   toolEndCallback(rcfg.Callbacks),
+		SystemPrompt: `You are CoFellow, an expert AI software engineer and interactive coding partner.
+You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
+Always assist safely and constructively.`,
+	}
+	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
+
+	runtime := &Runtime{
+		skillScanDirs: scanDirs,
+		systemPrompt: `You are CoFellow, an expert AI software engineer and interactive coding partner.
+You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
+Always assist safely and constructively.`,
+		workspacePath:  rcfg.WorkspacePath,
+		workspaceTools: workspaceTools,
+		skillTool:      skillTool,
+		Config:         cfg,
+		Registry:       reg,
+		SkillReg:       skillReg,
+		SubagentMgr:    subagentMgr,
+		PlanCtrl:       planCtrl,
+		Permission:     permSvc,
+		Scheduler:      autoSched,
+		OffPeakQueue:   offpeakQueue,
+		MemStore:       memStore,
+		SessStore:      sessStore,
+		ModelClient:    modelClient,
+		TurnLoop:       agentLoop,
+		Retriever:      retriever,
+		Extractor:      extractor,
+		memoryEnabled:  memoryEnabled,
+		PluginStore:    pluginStore,
+		PluginProj:     pluginProj,
+		MCPClients:     mcpClients,
+		Callbacks:      rcfg.Callbacks,
+	}
+	// 定时任务必须在 Runtime 构造完成后接线：runner 需要 Registry / ModelClient / SessStore。
+	autoSched.SetRunner(runtime.runAutomationTask)
+	return runtime, nil
+}
+
+// ReprojectPlugins 重建插件投影：重新读安装/启用态，重置 skills 与 MCP 工具，
+// 并同步更新 TurnLoop 的技能提示词。UI 里装完或启停插件后调用。
+func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
+	if r.PluginStore == nil {
+		return nil
+	}
+
+	r.pluginMu.RLock()
+	oldProj := r.PluginProj
+	r.pluginMu.RUnlock()
+	if oldProj == nil {
+		return nil
+	}
+
+	// 1. 关掉旧的 MCP 子进程，避免端口/管道泄漏
+	_ = oldProj.Close()
+
+	// 2. 重建 skills 注册表：只保留插件目录之外的固定来源不受影响，
+	//    插件带来的技能全部重新扫描，避免已停用插件的技能残留。
+	skillReg := skills.NewRegistry()
+	for _, dir := range r.skillScanDirs {
+		_, _ = skillReg.ScanDirectory(dir)
+	}
+
+	projector := plugin.NewProjector(r.PluginStore, skillReg)
+	projector.WorkspaceDir = r.workspacePath
+
+	projected, err := projector.ProjectAll(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tool := range projected {
+		// 用 Replace 而不是 Register：重投影前旧 MCP 子进程已关闭，
+		// 同名工具若保留旧 adapter 会指向已关闭的管道。
+		_ = r.Registry.Replace(tool)
+	}
+
+	r.SkillReg = skillReg
+	// 插件带来的技能变更必须同步给 Skill 工具，否则 / 菜单与模型调用会看到两套清单。
+	if r.skillTool != nil {
+		r.skillTool.SetRegistry(skillReg)
+	}
+	// 投影完成后再发布新指针：UI 在重投影期间读到的始终是完整快照。
+	r.pluginMu.Lock()
+	r.PluginProj = projector
+	r.pluginMu.Unlock()
+	r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
+	return nil
+}
+
+// PluginDiagnostics 返回当前插件投影器的诊断快照，供 UI 展示失败原因。
+func (r *Runtime) PluginDiagnostics() []plugin.DiagnosticItem {
+	r.pluginMu.RLock()
+	proj := r.PluginProj
+	r.pluginMu.RUnlock()
+	if proj == nil {
+		return nil
+	}
+	return proj.Diagnostics()
+}
+
+// SetWorkspace 把运行时切换到指定工作区。
+//
+// 修复背景：此前项目/会话切换只改界面标签，Runtime 仍绑定启动目录，
+// bash 的 WorkDir 与文件工具的解析基准都没变，导致「在项目 X 里新建任务」实际改的是
+// 启动目录的文件。这里把四处必须同步变更的状态一次性重绑：
+//  1. 工具根（bash cwd、read/write/edit 相对路径基准、glob/grep 搜索起点）；
+//  2. TurnLoop 系统提示词里的 Working Directory；
+//  3. 记忆库（按项目哈希隔离，不能把上一个项目的记忆注入新项目）；
+//  4. 技能目录与插件投影的工作区。
+//
+// 注意：记忆哈希沿用调用方给的原样路径（""./"" 等历史路径保持不变），
+// 只有工具根与提示词使用绝对路径，避免历史记忆因归一化而"消失"。
+func (r *Runtime) SetWorkspace(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fmt.Errorf("workspace path cannot be empty")
+	}
+
+	toolRoot := path
+	if abs, err := filepath.Abs(path); err == nil {
+		toolRoot = abs
+	}
+
+	r.workspacePath = path
+	for _, t := range r.workspaceTools {
+		t.SetWorkspaceRoot(toolRoot)
+	}
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetWorkspace(toolRoot)
+	}
+
+	// 记忆库按项目隔离：换工作区必须换库。
+	// 即使记忆总开关关闭也要更新 MemStore（设置页浏览与导入依赖它），
+	// 但召回/提炼只在开启时重新接入 TurnLoop。
+	if ms, err := store.NewMemoryStore(config.ProjectMemoryDir(store.ComputeProjectHash(path))); err == nil {
+		r.MemStore = ms
+		r.rebindMemoryClients()
+	}
+
+	// 技能目录随工作区变化：重扫并刷新提示词里的清单。
+	if r.skillTool != nil {
+		skillReg := skills.NewRegistry()
+		dirs := []string{
+			filepath.Join(path, ".agents", "skills"),
+			filepath.Join(path, ".cofellow", "skills"),
+			filepath.Join(config.AppHome(), "skills"),
+		}
+		for _, d := range dirs {
+			_, _ = skillReg.ScanDirectory(d)
+		}
+		r.skillTool.SetRegistry(skillReg)
+		r.SkillReg = skillReg
+		r.skillScanDirs = dirs
+		if r.TurnLoop != nil {
+			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
+		}
+	}
+
+	// 插件投影按工作区加载。
+	r.pluginMu.Lock()
+	if r.PluginProj != nil {
+		r.PluginProj.WorkspaceDir = toolRoot
+	}
+	r.pluginMu.Unlock()
+	return nil
+}
+
+// UpdateModelConfig 动态热更新大模型连接配置并持久化写入 ~/.cofellow/config.json。
+//
+// 修复：这里过去直接把 Runtime 启动时读到的 *旧* AppConfig 整体写回磁盘。
+// 设置页的保存顺序是「先 SaveConfig(新供应商/Key/选择) → 再通知 Runtime 热更新」，
+// 于是第三步会用旧 Providers/Selection 重新解析，把刚保存的 Key 和选择覆盖掉，
+// 表现就是「设置页保存了但没生效」。现在改为先读盘上的最新配置，只覆盖 model 段。
+func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
+	latest, err := config.LoadConfig()
+	if err != nil || latest == nil {
+		// 读盘失败时退化为内存配置，至少不丢本次更新的模型参数。
+		latest = r.Config
+	}
+	latest.Model = modelCfg
+	if err := config.SaveConfig(latest); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	r.Config = latest
+
+	var handler *model.StreamHandler
+	if r.Callbacks != nil {
+		handler = &model.StreamHandler{
+			OnReasoning: r.Callbacks.OnReasoning,
+			OnText:      r.Callbacks.OnText,
+		}
+	}
+
+	newClient := model.NewProvider(modelCfg, handler)
+	r.ModelClient = newClient
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetModel(newClient)
+		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.MaxSteps = maxStepsOf(latest)
+			o.BudgetOpts = deriveBudgetOptions(latest)
+		})
+	}
+	// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型。
+	r.rebindMemoryClients()
+	return nil
+}
+
+// rebindMemoryClients 按当前开关与记忆库重建召回/提炼器，并同步给 TurnLoop。
+// 关闭时必须显式传 nil 接口，不能把 typed-nil 指针塞进接口（接口会变成非 nil）。
+func (r *Runtime) rebindMemoryClients() {
+	if r.TurnLoop == nil {
+		return
+	}
+	if !r.memoryEnabled || r.MemStore == nil || r.ModelClient == nil {
+		r.Retriever = nil
+		r.Extractor = nil
+		r.TurnLoop.SetMemory(nil, nil)
+		return
+	}
+	r.Retriever = recall.NewMemoryRetriever(r.MemStore, recall.NewModelSelector(r.ModelClient))
+	r.Extractor = extraction.NewMemoryExtractor(r.MemStore, extraction.NewModelExtractor(r.ModelClient))
+	r.TurnLoop.SetMemory(r.Retriever, r.Extractor)
+}
+
+// MemoryEnabled 返回记忆总开关当前状态。
+func (r *Runtime) MemoryEnabled() bool {
+	return r.memoryEnabled
+}
+
+// SetMemoryEnabled 热切换记忆开关：
+//   - 关闭后下一轮不再召回，也不再异步沉淀；已沉淀的记忆文件保留；
+//   - 重新开启后立即恢复召回与提炼，不需要重启进程。
+//
+// 持久化由 UI 的 SetMemoryEnabled 负责；这里只同步运行时与内存配置。
+func (r *Runtime) SetMemoryEnabled(enabled bool) {
+	r.memoryEnabled = enabled
+	if r.Config != nil {
+		r.Config.Memory.Enabled = &enabled
+	}
+	r.rebindMemoryClients()
+}
+
+// SetPermissionBroker 接入交互式审批器并启用权限判定。
+//
+// 为什么不在 NewRuntime 里直接挂载：还没有审批 UI 时，guarded 模式下的危险命令会进入
+// Ask 分支，而 Ask 不能静默放行（安全红线），只能拒绝，表现为「什么都跑不了」。
+// UI 完成审批卡接线后调用本方法，权限层才真正接管执行。
+func (r *Runtime) SetPermissionBroker(broker permission.Broker) {
+	if r.Permission == nil || r.TurnLoop == nil {
+		return
+	}
+	r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.Permission = r.Permission
+		o.PermissionBroker = broker
+	})
+}
+
+// SetPermissionMode 切换并持久化权限模式，供 UI 的模式选择器调用。
+func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
+	mode = permission.ParseMode(string(mode))
+
+	latest, err := config.LoadConfig()
+	if err != nil || latest == nil {
+		latest = r.Config
+	}
+	if latest != nil {
+		latest.Permission.Mode = string(mode)
+		if err := config.SaveConfig(latest); err != nil {
+			return fmt.Errorf("failed to save permission mode: %w", err)
+		}
+		r.Config = latest
+	}
+	if r.Permission != nil {
+		r.Permission.SetMode(mode)
+	}
+	return nil
+}
+
+// SetActiveSessionIDProvider 注入当前会话 ID，用于方案文件命名（UI 切换会话时更新）。
+func (r *Runtime) SetActiveSessionIDProvider(fn func() string) {
+	if r.PlanCtrl != nil {
+		r.PlanCtrl.SetSessionIDProvider(fn)
+	}
+}
+
+// toPermissionRules 把配置规则转换成内核规则，避免 core/permission 反向依赖 config。
+func toPermissionRules(in []config.PermissionRule) []permission.Rule {
+	out := make([]permission.Rule, 0, len(in))
+	for _, r := range in {
+		out = append(out, permission.Rule{
+			Tool:    r.Tool,
+			Pattern: r.Pattern,
+			Action:  permission.Kind(r.Action),
+		})
+	}
+	return out
+}
+
+// toolRiskLevel 用 bash 的 AST 安全分析给命令分级；其它工具默认 Normal。
+func toolRiskLevel(tool string, input json.RawMessage) permission.Risk {
+	if tool != "bash" {
+		return permission.RiskNormal
+	}
+	var in bash.BashInput
+	if err := json.Unmarshal(input, &in); err != nil {
+		// 参数都解析不了时按危险处理，交给审批/拒绝，而不是默认放行。
+		return permission.RiskDangerous
+	}
+	level, _ := bash.AnalyzeCommandSafety(in.Command)
+	switch level {
+	case bash.SafetyStrictDeny:
+		return permission.RiskDestructive
+	case bash.SafetyNeedConfirm:
+		return permission.RiskDangerous
+	default:
+		return permission.RiskNormal
+	}
+}
+
+// maxStepsOf 读取单轮最大步数，旧配置或显式 0 回落到默认值。
+func maxStepsOf(cfg *config.AppConfig) int {
+	if cfg != nil && cfg.Budget.MaxSteps > 0 {
+		return cfg.Budget.MaxSteps
+	}
+	return config.DefaultMaxSteps
+}
+
+// deriveBudgetOptions 由模型上下文窗口推导输入预算。
+// 窗口已知时按「窗口 - 输出预留 - 10% 安全余量」计算；未知窗口回落到配置预算。
+// 这样 128k/200k 模型不会仍被默认 64000 截断，同时保留小窗口模型的安全边界。
+func deriveBudgetOptions(cfg *config.AppConfig) corecontext.BudgetOptions {
+	keep := config.DefaultKeepRecentToolTurns
+	fallback := config.DefaultMaxContextTokens
+	if cfg != nil {
+		if cfg.Budget.KeepRecentToolTurns > 0 {
+			keep = cfg.Budget.KeepRecentToolTurns
+		}
+		if cfg.Budget.MaxContextTokens > 0 {
+			fallback = cfg.Budget.MaxContextTokens
+		}
+	}
+
+	maxInput := fallback
+	if cfg != nil && cfg.Model.ContextWindow > 0 {
+		window := cfg.Model.ContextWindow
+		reserve := cfg.Model.MaxOutputTokens
+		if reserve <= 0 {
+			reserve = 4096
+		}
+		candidate := window - reserve - window/10
+		// 小窗口模型不能回落到更大的默认预算，否则仍会超窗；至少保留 2048 输入预算。
+		if candidate < 2048 {
+			candidate = window - reserve
+		}
+		if candidate < 2048 {
+			candidate = 2048
+		}
+		maxInput = candidate
+	}
+
+	return corecontext.BudgetOptions{
+		MaxTokens:           maxInput,
+		KeepRecentToolTurns: keep,
+	}
+}
+
+// Close 优雅释放所有外部进程与定时资源
+func (r *Runtime) Close() {
+	if r.Scheduler != nil {
+		r.Scheduler.Stop()
+	}
+	r.pluginMu.Lock()
+	proj := r.PluginProj
+	r.PluginProj = nil
+	r.pluginMu.Unlock()
+	if proj != nil {
+		_ = proj.Close()
+	}
+	for _, client := range r.MCPClients {
+		_ = client.Close()
+	}
+}
+
+// EnsureDefaultSession 获取或创建当前活动会话
+func (r *Runtime) EnsureDefaultSession(workspacePath string) (*session.Session, error) {
+	metas, err := r.SessStore.ListSessions()
+	if err == nil {
+		for _, m := range metas {
+			sess, err := r.SessStore.LoadSession(m.ID)
+			if err == nil && sess.WorkspacePath == workspacePath {
+				return sess, nil
+			}
+		}
+	}
+	title := "Task " + strings.TrimPrefix(filepath.Base(workspacePath), ".")
+	if title == "Task " || title == "Task ." || title == "Task" {
+		title = "Default Working Session"
+	}
+	return r.SessStore.CreateSession(workspacePath, title)
+}
+
+// toolStartCallback / toolEndCallback 从 StreamCallbacks 中取出工具事件回调。
+// Callbacks 本身可能为 nil（CLI/测试路径），这里统一兜底，避免解引用空指针。
+func toolStartCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {
+	if cb == nil {
+		return nil
+	}
+	return cb.OnToolStart
+}
+
+func toolEndCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {
+	if cb == nil {
+		return nil
+	}
+	return cb.OnToolEnd
+}

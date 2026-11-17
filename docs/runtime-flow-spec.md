@@ -1,0 +1,135 @@
+# 运行时主链规范：工具事件 / 交互提问 / 工作区绑定
+
+> 日期：2026-11-18 ｜ 范围：`apps/zcode-go` ｜ 关联：[ui-shell-spec.md](ui-shell-spec.md)
+>
+> 本文记录三条「Agent 主链」行为的唯一所有者、接口与验收场景。
+> 改动这三处行为前先改本文，再改实现。
+
+---
+
+## 1. 工具执行事件（Tool Lifecycle Events）
+
+### 1.1 问题
+
+改造前工具卡只在整轮结束后从历史回填，全部标记 `completed`。一个多步轮次里用户只能看到
+`Thinking...`，无法判断 Agent 正在读文件、跑命令还是已经卡住。
+
+### 1.2 状态所有者与接口
+
+| 层 | 所有者 | 接口 |
+| --- | --- | --- |
+| 执行层 | `core/loop` | `ToolLoopOptions.OnToolStart / OnToolEnd`，事件类型 `loop.ToolEvent{Step, CallID, Name, Input, Output, Err, DurationMs}` |
+| 运行时 | `agent.Runtime` | `StreamCallbacks.OnToolStart / OnToolEnd`（类型别名 `agent.ToolEvent`） |
+| UI 状态 | `ui.ChatApp` | `AppendToolStart(callID, name, input)` / `AppendToolEnd(callID, name, output, failed)`，写入当前 `activeAssistMsg.Tools` |
+
+事件时序（一条 ToolCall）：
+
+```
+模型返回 ToolCalls
+  → OnToolStart（全部调用先广播，UI 置 Running）
+  → scheduler.ExecuteCalls（只读并发 / 写串行，语义不变）
+  → OnToolEnd（逐条结算 Success / Failed，带输出与耗时）
+  → 结果注入历史
+```
+
+约束：
+
+- 事件只做广播，**不参与调度**：不允许在回调里阻塞执行协程。
+- 回调来自执行协程，UI 侧必须经 `Dispatcher` 切回 UI 线程（`AppendTool*` 内部已处理）。
+- 轮末历史回填必须按 `ToolCallID` **合并**而不是追加，否则会重复出卡；回填不能把已经标记
+  `Failed` 的卡覆盖成 `Success`。
+
+### 1.3 验收
+
+- `internal/core/loop/tool_events_test.go`：start/end 顺序、数量、输出与错误标记；纯文本轮次不产生事件。
+- `internal/ui/tool_events_test.go`：Running → Completed/Failed 原地结算；重复 start 幂等；end 无 start 兜底。
+- `internal/ui/tool_events_integration_test.go`：loop → 回调 → ChatApp 全链路，轮末只有一张卡。
+
+---
+
+## 2. 交互提问（AskUserQuestion）
+
+### 2.1 问题
+
+旧实现在没有 resolver 时**自动选第一个选项**并立即返回，模型拿到的是伪造回答，
+UI 上的提问卡只是装饰。
+
+### 2.2 规则
+
+`plan.Controller.AskQuestions(ctx, questions)`：
+
+1. 设置了 `answerResolver`（CLI / 自动化）：同步取答案，不阻塞；
+2. 否则：把问题挂到 `pendingQuestions` → 触发 `notify()` 让 UI 画出卡片 → **阻塞**等待
+   `SubmitAnswers` 或 `ctx` 取消；
+3. 唤醒后清空 `pendingQuestions` 并再次 `notify()`（卡片消失）；
+4. `ctx` 取消必须解除阻塞并返回错误，不能把执行协程挂死。
+
+`ChatApp` 在会话初始化时通过 `PlanCtrl.SetNotify(func(){ app.RefreshFromAgent() })`
+把问题挂起/撤销同步到 UI；用户点「Submit Answers」调用 `SubmitAnswers`，提交后清空
+`SelectedAnswers`，避免下一轮提问复用旧答案。
+
+### 2.3 验收
+
+- `internal/core/plan/plan_test.go`：阻塞到提交、返回真实选择、ctx 取消可解除、resolver 路径仍同步。
+- 提问工具测试通过协程投递答案，验证 `AskUserQuestionTool` 端到端拿到用户选择。
+
+---
+
+## 3. 工作区绑定（Workspace Binding）
+
+### 3.1 问题
+
+项目与会话都带 `WorkspacePath`，但运行时只在启动时绑定一次 `"."`。切换项目只改界面标签：
+`bash` 没有 `WorkDir`，`read/write/edit` 用进程 cwd 解析相对路径，系统提示词里写的还是 `"."`。
+
+### 3.2 单一所有者
+
+`agent.Runtime.SetWorkspace(path)` 是唯一重绑入口，一次同步四件事：
+
+| 状态 | 变更 |
+| --- | --- |
+| 工具根 | `bash.WorkDir`、`read/write/edit.Root`、`glob/grep.Root`（相对路径按根解析，绝对路径原样保留） |
+| 系统提示词 | `TurnLoop.SetWorkspace(absPath)` → `Working Directory: <绝对路径>` |
+| 记忆库 | 按 `store.ComputeProjectHash(path)` 切到新项目目录并更新 `MemStore`；仅当 `memoryEnabled` 时重接 Retriever / Extractor |
+| 技能与插件 | 重扫 `<ws>/.agents/skills`、`<ws>/.cofellow/skills`、`~/.cofellow/skills`，刷新 SkillsPrompt 与插件投影工作区 |
+
+调用点（UI 侧）：`ensureSessionForSubmit`（新建任务真正落盘前）与 `SelectSession`
+（历史会话带自己的工作区）。`ChatApp.OnWorkspaceChanged` 是 UI 与宿主的唯一接口，
+返回新的记忆库供 UI 引用。
+
+约束：
+
+- 流式执行期间不重绑（`IsStreaming` 时跳过），避免阻塞 UI 线程；下一轮提交会再校正。
+- 记忆哈希沿用调用方给的**原样路径**，历史记忆目录不会因归一化而"消失"。
+- 记忆总开关关闭时 `MemStore` 仍跟随工作区切换（设置页浏览与导入需要它），
+  `TurnLoop` 不持有 Retriever / Extractor；`Runtime.SetMemoryEnabled` 是唯一热切换入口。
+- 相对路径解析规则集中在 `tools.ResolvePath(root, p)`，工具不各自实现。
+
+### 3.3 验收
+
+- `internal/tools/paths_test.go`：相对路径拼接、绝对路径直通、空 root 保持历史行为。
+- `internal/agent/workspace_test.go`：切换后 `bash pwd` 落到新工作区、相对写入不泄漏到旧目录、
+  记忆库哈希切换、空路径报错。
+
+---
+
+## 4. 计划模式的生命周期（会话级）
+
+计划模式状态由 `plan.Controller` 承担，属于**会话级**状态：
+
+| 触发 | 行为 |
+| --- | --- |
+| Composer 选择「计划模式」 | `selectPermissionMode("plan")` → `EnterPlanMode` |
+| 切到其它档位 | `selectPermissionMode(other)` → `LeavePlanMode`，横幅与顶栏胶囊消失 |
+| 切换会话 / 新建任务 | `resetPlanStateLocked` → `LeavePlanMode`，档位回落 `yolo` |
+| 提问等待中离开 | `LeavePlanMode` 投递空答案解除阻塞，避免执行协程挂到轮次结束 |
+
+顶栏「查看计划」胶囊只在**确实产出了方案**时出现；计划模式本身由会话顶部横幅
+（实施计划 / 制定中 / 待审批 / 已批准 / 已驳回）表达，避免两处重复提示。
+
+## 5. 已知缺口（不在本次范围）
+
+- 执行层已接入 `core/permission`（Runtime 构造权限服务，loop 在执行前判定并可阻塞审批），
+  但 Composer 的档位选择尚未同步到 `config.permission.mode`，交互式审批 broker 也还没接到 UI。
+- 历史会话恢复仍只还原文本，工具卡与推理内容未回填。
+- 未配置 API Key 时 `model.NewProvider` 静默退回本地引导回复，"测试连接"会假成功。

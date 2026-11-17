@@ -1,0 +1,173 @@
+package ui
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/session"
+)
+
+// useTempAppHome 把应用根目录重定向到临时目录，并在用例结束时还原。
+// 用 config.SetCustomAppHome 而不是 COFELLOW_HOME：AppHome 有进程级缓存，
+// 只设环境变量在包内其他用例先读过根目录时不会生效。
+func useTempAppHome(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	prev := config.AppHome()
+	config.SetCustomAppHome(dir)
+	t.Cleanup(func() { config.SetCustomAppHome(prev) })
+	return dir
+}
+
+// 侧栏折叠偏好必须在重启后恢复（docs/ui-reference/02-sidebar.md §7「视图切换…存偏好」）。
+func TestSidebarStatePersistsAcrossRestart(t *testing.T) {
+	tmpDir := useTempAppHome(t)
+
+	sessStore, err := session.NewSessionStore(filepath.Join(tmpDir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	// 冷启动时没有任何会话：应进入草稿态，且不落盘空任务。
+	app := NewChatApp(nil, sessStore, nil, nil)
+	if !app.Draft {
+		t.Fatal("expected draft state on a fresh profile")
+	}
+	if list, _ := sessStore.ListSessions(); len(list) != 0 {
+		t.Fatalf("expected no sessions on startup, got %d", len(list))
+	}
+
+	// 改折叠状态：项目分区收起，xiaobawang 展开，ZCode 收起。
+	app.SetProjectsExpanded(false)
+	app.SetProjectExpanded("xiaobawang", true)
+	app.SetProjectExpanded("ZCode", false)
+	if _, err := os.Stat(filepath.Join(tmpDir, "ui-state.json")); err != nil {
+		t.Fatalf("expected ui-state.json to be written: %v", err)
+	}
+
+	// 重新构造一个 App 模拟重启：状态应恢复。
+	restarted := NewChatApp(nil, sessStore, nil, nil)
+	if restarted.ProjectsExpanded {
+		t.Error("projects section expanded state not restored")
+	}
+	if !restarted.IsProjectExpanded("xiaobawang") {
+		t.Errorf("xiaobawang should stay expanded, got %v", restarted.ExpandedProjects)
+	}
+	if restarted.IsProjectExpanded("ZCode") {
+		t.Errorf("ZCode should stay collapsed, got %v", restarted.ExpandedProjects)
+	}
+}
+
+// 「折叠全部项目」按钮必须可切换：有展开项时全收起，全收起后再点全展开。
+func TestToggleAllProjectsSwitchesBothWays(t *testing.T) {
+	useTempAppHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SetProjectExpanded("ZCode", true)
+
+	app.ToggleAllProjects()
+	if app.AnyProjectExpanded() {
+		t.Errorf("expected every project collapsed, got %v", app.ExpandedProjects)
+	}
+
+	app.ToggleAllProjects()
+	if !app.AnyProjectExpanded() {
+		t.Errorf("expected every project expanded, got %v", app.ExpandedProjects)
+	}
+	for _, p := range app.Projects {
+		if !app.IsProjectExpanded(p.ID) {
+			t.Errorf("project %q should be expanded", p.ID)
+		}
+	}
+}
+
+// 新建任务必须先进入草稿态，首条 Prompt 提交时才创建会话，避免空任务堆积。
+func TestDraftCreatesSessionOnlyOnSubmit(t *testing.T) {
+	tmpDir := useTempAppHome(t)
+
+	sessStore, err := session.NewSessionStore(filepath.Join(tmpDir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	app := NewChatApp(nil, sessStore, nil, nil)
+	app.NewTaskWithProject("ZCode", "ZCode", "/home/dev/VSCode/ZCode")
+
+	if !app.Draft {
+		t.Fatal("expected draft state after NewTaskWithProject")
+	}
+	if app.CurrentSession != nil {
+		t.Fatalf("draft must not hold a session, got %+v", app.CurrentSession)
+	}
+	if list, _ := sessStore.ListSessions(); len(list) != 0 {
+		t.Fatalf("draft must not persist a session, got %d", len(list))
+	}
+
+	app.SubmitPrompt("检查当前分支的未提交改动")
+
+	if app.Draft {
+		t.Fatal("draft should be committed after the first prompt")
+	}
+	list, err := sessStore.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected exactly 1 session after commit, got %d", len(list))
+	}
+	if list[0].ProjectID != "ZCode" {
+		t.Errorf("expected session owned by ZCode, got %q", list[0].ProjectID)
+	}
+	if list[0].Title != "ZCode · 检查当前分支的未提交改动" {
+		t.Errorf("unexpected auto title: %q", list[0].Title)
+	}
+
+	saved, err := sessStore.LoadSession(list[0].ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(saved.Messages) != 1 || saved.Messages[0].Content.Text != "检查当前分支的未提交改动" {
+		t.Errorf("expected first prompt recorded once, got %+v", saved.Messages)
+	}
+}
+
+// 项目区与会话区互斥：项目内会话只出现在项目下，独立任务只在任务区。
+func TestProjectAndTaskPartitionsAreExclusive(t *testing.T) {
+	tmpDir := useTempAppHome(t)
+
+	sessStore, err := session.NewSessionStore(filepath.Join(tmpDir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	owned, err := sessStore.CreateSessionWithProject("/home/dev/VSCode/ZCode", "项目任务", "ZCode", "对话")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	standalone, err := sessStore.CreateSession(".", "独立任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	app := NewChatApp(nil, sessStore, nil, nil)
+	metas, _ := sessStore.ListSessions()
+
+	var projectSide, taskSide []string
+	for _, m := range metas {
+		if m.ProjectID == "" {
+			taskSide = append(taskSide, m.ID)
+		} else {
+			projectSide = append(projectSide, m.ID)
+		}
+	}
+	if len(projectSide) != 1 || projectSide[0] != owned.ID {
+		t.Errorf("project partition wrong: %v", projectSide)
+	}
+	if len(taskSide) != 1 || taskSide[0] != standalone.ID {
+		t.Errorf("task partition wrong: %v", taskSide)
+	}
+	if app.GetProject("ZCode") == nil {
+		t.Fatal("ZCode project should exist")
+	}
+}

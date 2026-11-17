@@ -1,0 +1,107 @@
+package ui
+
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	mmd "github.com/egoist/mygo/ui/markdown"
+	"github.com/lobehub/lobe-mygo/pkg/code"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/config"
+)
+
+// 本文件把「外观」设置投影到会话正文的 Markdown 渲染：
+//   - 渲染器从 Lobe Markdown 换成 MyGo Markdown：支持 CodeColors（代码高亮主题）、
+//     WrapCode（长行换行）、SetZoom 全局缩放；
+//   - 字号/代码字号/代码主题/换行全部集中在这里，会话正文与外观预览共用同一套参数，
+//     保证「预览里看到的就是会话里渲染的」。
+
+// effectiveAppearance 返回当前"正在生效"的外观配置：
+//   - 设置页停在外观分区时用草稿：每次点 +/- 或改下拉都能立刻看到效果（原版 ZCode 即时生效）；
+//   - 其它时候用已保存的配置。
+//
+// 取消设置不会写回 app.Appearance，草稿丢弃后界面自动回到已保存值。
+func (app *ChatApp) effectiveAppearance() *config.AppearanceConfig {
+	// UIScale > 0 说明草稿已经从磁盘装配过（OpenSettings 保证）。
+	if app.SettingsOpen && app.SettingsDraft.Appearance.UIScale > 0 {
+		return &app.SettingsDraft.Appearance
+	}
+	return &app.Appearance
+}
+
+// uiScale 全局内容缩放（1 = 100%）。MyGo 的 SetZoom 会连布局与图标一起缩放，
+// 等效浏览器缩放，能覆盖所有页面，而不是只放大某个菜单。
+func (app *ChatApp) uiScale() float32 {
+	scale := app.effectiveAppearance().UIScale
+	if scale <= 0 {
+		scale = 100
+	}
+	if scale < 80 {
+		scale = 80
+	}
+	if scale > 150 {
+		scale = 150
+	}
+	return float32(scale) / 100
+}
+
+// markdownOptions 会话正文的 Markdown 渲染参数。
+func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
+	tk := theme.TokensOf(c)
+	body := app.chatFontSize()
+	codeSize := app.codeFontSize() / body
+	if codeSize <= 0 || codeSize > 2 {
+		codeSize = 0.875
+	}
+
+	th := &mmd.Theme{
+		FontSize:       body,
+		CodeSize:       codeSize,
+		Text:           tk.Text,
+		Muted:          tk.TextSecondary,
+		Link:           tk.InfoText,
+		Strong:         tk.Text,
+		Code:           tk.Text,
+		CodeBackground: tk.FillSecondary,
+		// 代码块用叠加填充而不是容器底色：深色下能看出层次，浅色下是浅灰面板。
+		CodeBlockBackground: tk.FillSecondary,
+		CodeBlockBorder:     tk.BorderSecondary,
+		CodeColors:          app.codeColors(tk),
+	}
+
+	return &mmd.Options{
+		Theme:    th,
+		WrapCode: app.effectiveAppearance().WrapCodeLines,
+	}
+}
+
+// codeColors 按当前明暗选择用户配置的代码高亮主题。
+//   - lobe：跟随 Lobe 设计令牌；
+//   - github-light / github-dark：MyGo 的 editor.DefaultTheme 就是 GitHub 配色。
+func (app *ChatApp) codeColors(tk *theme.Tokens) *editor.Theme {
+	a := app.effectiveAppearance()
+	preset := a.CodeThemeDark
+	if !tk.Dark {
+		preset = a.CodeThemeLight
+	}
+
+	switch preset {
+	case config.CodeThemeGitHubLight:
+		return editor.DefaultTheme(theme.Default().Theme(false))
+	case config.CodeThemeGitHubDark:
+		return editor.DefaultTheme(theme.Default().Theme(true))
+	default: // config.CodeThemeLobe
+		return code.Theme(tk)
+	}
+}
+
+// renderMarkdown 按消息是否完成选择 Stream / View：
+// MyGo 的 Stream 负责逐字淡入（Reveal），完成后改 View 让解析延续。
+func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
+	opts := app.markdownOptions(c)
+	if done {
+		mmd.View(c, src, opts)
+		return
+	}
+	mmd.Stream(c, src, opts)
+}
