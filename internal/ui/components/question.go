@@ -4,10 +4,16 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
 	"zcode-go/internal/core/plan"
 )
 
-// QuestionCard 原生交互式方案澄清问答卡片组件 (支持单选/多选芯片、描述预览与确认提交)
+// QuestionCard 原生交互式方案澄清问答卡片组件 (支持单选/多选芯片、描述预览与确认提交)。
+// 版式与配色全部取自当前主题令牌，与消息区其它卡片同一层级。
 func QuestionCard(
 	c *ui.Context,
 	questions []plan.Question,
@@ -19,16 +25,22 @@ func QuestionCard(
 		return
 	}
 
-	ui.Column(c).Padding(12, 16).Radius(8).Background(ColorSurface).Border(1, ColorPrimary).Gap(12).Children(func() {
+	tk := theme.TokensOf(c)
+
+	ui.Column(c).Padding(12, 16).Radius(tk.BorderRadius).Background(tk.BgElevated).
+		Border(1, tk.Border).Gap(12).Children(func() {
 		// 1. 卡片 Header
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "❓").FontSize(FontBody)
-			ui.Text(c, "Clarification Questions").Bold().FontSize(FontBody).TextColor(ColorText)
-			Badge(c, "Action Required", BadgeWarning)
+			display.Icon(c, lucide.MessageCircleQuestion(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextSecondary)
+			display.Text(c, "确认问题", display.TextProps{FontSize: FontBody, Strong: true})
+			Badge(c, "需要你确认", BadgeWarning)
 
 			ui.Spacer(c)
 
-			if ui.PrimaryButton(c, "Submit Answers").FontSize(FontCaption).Clicked() && onSubmit != nil {
+			if action.Button(c, "提交答案", action.ButtonProps{
+				Variant: action.Primary, Size: theme.Small,
+			}).Clicked() && onSubmit != nil {
 				onSubmit()
 			}
 		})
@@ -41,13 +53,14 @@ func QuestionCard(
 				curAnswer = selectedAnswers[qRef.Question]
 			}
 
-			ui.Column(c).Padding(10, 12).Radius(6).Background(ui.RGB(18, 22, 28)).Border(1, ColorBorderSubtle).Gap(8).Children(func() {
+			ui.Column(c).Padding(10, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+				Border(1, tk.BorderSecondary).Gap(8).Children(func() {
 				// 题目标题行
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					if qRef.Header != "" {
 						Badge(c, qRef.Header, BadgeInfo)
 					}
-					ui.Text(c, qRef.Question).Bold().FontSize(FontSmall).TextColor(ColorText)
+					display.Text(c, qRef.Question, display.TextProps{FontSize: FontSmall, Strong: true})
 				})
 
 				// 选项列表
@@ -61,27 +74,31 @@ func QuestionCard(
 							isSelected = curAnswer == optRef.Label
 						}
 
-						bg := ui.RGB(26, 31, 40)
-						borderColor := ColorBorderSubtle
-						textColor := ColorTextMuted
+						bg := tk.FillSecondary
+						borderColor := tk.BorderSecondary
+						textColor := tk.Text
 
 						if isSelected {
-							bg = ui.RGBA(59, 130, 246, 0.25)
-							borderColor = ColorPrimary
-							textColor = ColorText
+							bg = tk.PrimaryFillTertiary
+							borderColor = tk.PrimaryBorder
+							textColor = tk.Text
 						}
 
-						chip := ui.Column(c).Padding(6, 12).Radius(6).Background(bg).Border(1, borderColor).Gap(2)
+						chip := ui.Column(c).Padding(6, 12).Radius(tk.BorderRadiusSM).
+							Background(bg).Border(1, borderColor).Gap(2)
 						chip.Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 								if isSelected {
-									ui.Text(c, "✓").Bold().FontSize(FontCaption).TextColor(ColorPrimary)
+									display.Icon(c, lucide.Check(), display.IconProps{Size: 12}).
+										TextColor(tk.Primary)
 								}
-								ui.Text(c, optRef.Label).Bold().FontSize(FontCaption).TextColor(textColor)
+								display.Text(c, optRef.Label, display.TextProps{FontSize: FontCaption, Strong: true}).
+									TextColor(textColor)
 							})
 
 							if optRef.Description != "" {
-								ui.Text(c, optRef.Description).FontSize(FontCaption).TextColor(ColorTextDim)
+								display.Text(c, optRef.Description, display.TextProps{FontSize: FontCaption}).
+									TextColor(tk.TextTertiary)
 							}
 						})
 

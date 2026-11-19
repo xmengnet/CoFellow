@@ -11,7 +11,11 @@ import (
 	"zcode-go/internal/tools"
 )
 
-// Mode 权限模式。字符串与 config.PermissionConfig.Mode 保持一致。
+// Mode 权限档位。字符串与 config.PermissionConfig.Mode 保持一致。
+//
+// 注意：**plan 不是档位**。计划模式是独立开关，只控制「只读闸门」（见 Check 的第 2 步）。
+// 旧实现把 plan 当作档位之一，导致 ApprovePlan 之后 mode 仍是 plan、闸门继续生效，
+// 方案批准后依然写不了文件。
 type Mode string
 
 const (
@@ -19,10 +23,11 @@ const (
 	ModeGuarded Mode = "guarded"
 	ModeBuild   Mode = "build"
 	ModeEdit    Mode = "edit"
-	ModePlan    Mode = "plan"
 )
 
-// ParseMode 把配置字符串收敛为合法模式；未知值回落到 guarded。
+// ParseMode 把配置字符串收敛为合法档位；未知值回落到 guarded。
+// 历史配置里的 "plan" 也走 default 分支——迁移由 config.PermissionConfig.Normalize
+// 负责拆成 build + planEnabled，运行时不再保留 plan 档位。
 func ParseMode(raw string) Mode {
 	switch Mode(strings.TrimSpace(raw)) {
 	case ModeYolo:
@@ -33,8 +38,6 @@ func ParseMode(raw string) Mode {
 		return ModeBuild
 	case ModeEdit:
 		return ModeEdit
-	case ModePlan:
-		return ModePlan
 	default:
 		return ModeGuarded
 	}
@@ -187,14 +190,18 @@ func (s *Service) SetPlanModeProvider(fn func() bool) {
 	s.planMode = fn
 }
 
-// Check 按「硬禁用 → Plan 闸门 → 工具强制交互 → 会话授权 → 用户规则 → 模式策略」判定。
+// Check 按「硬禁用 → Plan 闸门 → 工具强制交互 → 会话授权 → 用户规则 → 档位策略」判定。
+//
+// Plan 闸门只看三件事：调用方显式要求（req.PlanMode）、注入的计划状态读取器
+// （s.planMode → plan.Controller）、以及任务级计划开关（若配置了）。
+// **不读 mode**：plan 已从档位中拆出，否则批准方案后闸门仍会生效。
 func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 	s.mu.RLock()
 	mode := s.mode
 	disallowed := s.disallowed[req.ToolName]
 	sessionAllowed := s.sessionAllow[scopeKey(req)]
 	granted := s.grantedTools[strings.ToLower(req.ToolName)]
-	planMode := req.PlanMode || mode == ModePlan || (s.planMode != nil && s.planMode())
+	planMode := req.PlanMode || (s.planMode != nil && s.planMode())
 	denyRule, denyOK := matchRule(s.deny, req)
 	askRule, askOK := matchRule(s.ask, req)
 	allowRule, allowOK := matchRule(s.allow, req)
@@ -242,7 +249,7 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 		return Decision{Kind: Allow, Reason: ruleReason("allowed by rule", allowRule)}, nil
 	}
 
-	// 6. 模式策略。
+	// 6. 档位策略。plan 不在这里——它是独立开关，只在第 2 步的闸门生效。
 	switch mode {
 	case ModeYolo:
 		return Decision{Kind: Allow, Reason: "yolo mode"}, nil

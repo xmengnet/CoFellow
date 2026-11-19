@@ -549,13 +549,14 @@ func pluginIcon(entry plugin.MarketplaceEntry) *ui.SVG {
 	return lucide.Puzzle()
 }
 
-// renderPluginStoreEmpty 通用空态。
+// renderPluginStoreEmpty 通用空态：统一用 Lobe 的 display.Empty，
+// 图标 / 标题 / 说明的间距与其它页空态一致（旧实现每处各画一套）。
 func (app *ChatApp) renderPluginStoreEmpty(c *ui.Context, message string) {
-	tk := theme.TokensOf(c)
-
-	ui.Column(c).FillWidth().Height(180).AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-		display.Icon(c, lucide.Blocks(), display.IconProps{Size: 28}).TextColor(tk.TextTertiary)
-		display.Text(c, message, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+	ui.Column(c).FillWidth().Height(180).Justify(ui.Center).Children(func() {
+		display.Empty(c, display.EmptyProps{
+			Icon:  lucide.Blocks(),
+			Title: message,
+		})
 	})
 }
 

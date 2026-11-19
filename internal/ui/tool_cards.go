@@ -109,6 +109,9 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 	name := strings.ToLower(tool.ToolName)
 
 	switch {
+	case name == "agent" || (name == "task" && tool.Subagent != nil):
+		return app.renderSubagentCard(c, tk, tool)
+
 	case name == "todowrite" || name == "todoread" || strings.Contains(name, "todo"):
 		app.renderTodoCard(c, tk, tool)
 		return true

@@ -20,8 +20,7 @@ import (
 //   - 会话正文字号 / 代码字号 / 代码高亮主题 / 长行换行 → 会话正文的 MyGo Markdown 渲染；
 //   - 预览卡：直接用会话同一套渲染参数，所见即所得。
 //
-// 版式对齐原版 ZCode：分组标题 + 说明 → 圆角卡片 → 每一行「左标题/说明 + 右控件」，
-// 字号密度与应用其它页面一致（13/11），不放大。
+// 版式复用设置页统一的 Lobe 卡片层级：页面标题 > 分组标题 > 常规字重条目。
 
 // applyTheme 应用明暗主题与全局缩放。必须在每帧 View 的第一行调用。
 func (app *ChatApp) applyTheme(c *ui.Context) {
@@ -65,92 +64,69 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 	d.Appearance.Normalize()
 
 	app.settingsScrollBody(c, func() {
-		ui.Column(c).FillWidth().Gap(18).Children(func() {
-			// 页面标题
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				display.Text(c, "外观", display.TextProps{FontSize: FontPage, Strong: true})
-				display.Text(c, "设置应用主题、界面缩放与代码显示方式。所有页面共用同一套字号阶梯；修改即时预览，点击右上角「保存并生效」写入配置。",
-					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-			})
+		ui.Column(c).FillWidth().Gap(16).Children(func() {
+			settingsPageIntro(c, "外观", "设置应用主题、界面缩放与代码显示方式。修改即时预览，保存后写入配置。")
 
 			// 1. 界面设置
-			app.appearanceSection(c, "界面设置", "设置应用主题与整体缩放，版面与字号按同一比例变化。", func() {
-				app.appearanceCard(c, tk, func() {
-					app.appearanceRow(c, "界面主题", "选择浅色、深色或跟随系统主题。", func() {
-						field.Select(c, &d.Appearance.ThemeMode, field.SelectProps{
-							Variant: field.InputOutlined, Size: formFieldSize,
-							Options: []field.SelectOption{
-								{Value: config.ThemeModeSystem, Label: "跟随系统"},
-								{Value: config.ThemeModeLight, Label: "浅色"},
-								{Value: config.ThemeModeDark, Label: "深色"},
-							},
-						}).Width(180)
-					})
+			settingsCardGroup(c, tk, "界面设置", "设置应用主题与整体缩放，版面与字号按同一比例变化。", func() {
+				settingsCardRow(c, "界面主题", "选择浅色、深色或跟随系统主题。", func() {
+					field.Select(c, &d.Appearance.ThemeMode, field.SelectProps{
+						Variant: field.InputOutlined, Size: formFieldSize,
+						Options: []field.SelectOption{
+							{Value: config.ThemeModeSystem, Label: "跟随系统"},
+							{Value: config.ThemeModeLight, Label: "浅色"},
+							{Value: config.ThemeModeDark, Label: "深色"},
+						},
+					}).Width(180)
+				})
 
-					app.appearanceRowDivider(c, tk)
+				settingsCardDivider(c, tk)
 
-					app.appearanceRow(c, "界面缩放", "按比例缩放整个应用（文字、图标与布局），所有页面一致。", func() {
-						app.appearanceStepper(c, tk, "界面缩放", fmt.Sprintf("%d%%", d.Appearance.UIScale), 5, func(delta int) {
-							d.Appearance.UIScale += delta
-							d.Appearance.Normalize()
-						})
+				settingsCardRow(c, "界面缩放", "按比例缩放整个应用（文字、图标与布局），所有页面一致。", func() {
+					app.appearanceStepper(c, tk, "界面缩放", fmt.Sprintf("%d%%", d.Appearance.UIScale), 5, func(delta int) {
+						d.Appearance.UIScale += delta
+						d.Appearance.Normalize()
 					})
 				})
 			})
 
 			// 2. 代码设置
-			app.appearanceSection(c, "代码设置", "设置代码内容的主题、字号和显示方式；代码字号在界面缩放之外单独设置。", func() {
-				app.appearanceCard(c, tk, func() {
-					app.appearanceRow(c, "浅色代码主题", "浅色界面下代码内容使用的高亮主题。", func() {
-						codeThemeSelect(c, &d.Appearance.CodeThemeLight)
-					})
+			settingsCardGroup(c, tk, "代码设置", "设置代码内容的主题、字号和显示方式；代码字号在界面缩放之外单独设置。", func() {
+				settingsCardRow(c, "浅色代码主题", "浅色界面下代码内容使用的高亮主题。", func() {
+					codeThemeSelect(c, &d.Appearance.CodeThemeLight)
+				})
 
-					app.appearanceRowDivider(c, tk)
+				settingsCardDivider(c, tk)
 
-					app.appearanceRow(c, "深色代码主题", "深色界面下代码内容使用的高亮主题。", func() {
-						codeThemeSelect(c, &d.Appearance.CodeThemeDark)
-					})
+				settingsCardRow(c, "深色代码主题", "深色界面下代码内容使用的高亮主题。", func() {
+					codeThemeSelect(c, &d.Appearance.CodeThemeDark)
+				})
 
-					app.appearanceRowDivider(c, tk)
+				settingsCardDivider(c, tk)
 
-					app.appearanceRow(c, "显示行号", "在代码块中显示行号（当前渲染器暂不支持，敬请期待）。", func() {
-						// 不给假开关：代码块渲染器还没有行号能力。
-						display.Tag(c, "即将支持", display.TagProps{Size: theme.Small, Color: display.TagGray})
-					})
-
-					app.appearanceRowDivider(c, tk)
-
-					app.appearanceRow(c, "长行自动换行", "代码内容过长时自动换行，而不是横向滚动。", func() {
-						settingsToggle(c, tk, d.Appearance.WrapCodeLines, "切换长行自动换行", func() {
-							d.Appearance.WrapCodeLines = !d.Appearance.WrapCodeLines
-						})
-					})
-
-					app.appearanceRowDivider(c, tk)
-
-					app.appearanceRow(c, "代码字号", "代码块与右侧面板代码预览的字号。", func() {
-						app.appearanceStepper(c, tk, "代码字号", fmt.Sprintf("%d px", d.Appearance.CodeFontSize), 1, func(delta int) {
-							d.Appearance.CodeFontSize += delta
-							d.Appearance.Normalize()
-						})
+				settingsCardRow(c, "代码字号", "代码块与右侧面板代码预览的字号。", func() {
+					app.appearanceStepper(c, tk, "代码字号", fmt.Sprintf("%d px", d.Appearance.CodeFontSize), 1, func(delta int) {
+						d.Appearance.CodeFontSize += delta
+						d.Appearance.Normalize()
 					})
 				})
 			})
 
 			// 3. 文字
-			app.appearanceSection(c, "文字", "会话正文的排版。", func() {
-				app.appearanceCard(c, tk, func() {
-					app.appearanceRow(c, "会话正文字号", "助手回复与用户消息的正文大小，不影响界面控件。", func() {
-						app.appearanceStepper(c, tk, "会话正文字号", fmt.Sprintf("%d px", d.Appearance.ChatFontSize), 1, func(delta int) {
-							d.Appearance.ChatFontSize += delta
-							d.Appearance.Normalize()
-						})
+			settingsCardGroup(c, tk, "文字", "会话正文的排版。", func() {
+				settingsCardRow(c, "会话正文字号", "助手回复与用户消息的正文大小，不影响界面控件。", func() {
+					app.appearanceStepper(c, tk, "会话正文字号", fmt.Sprintf("%d px", d.Appearance.ChatFontSize), 1, func(delta int) {
+						d.Appearance.ChatFontSize += delta
+						d.Appearance.Normalize()
 					})
 				})
 			})
 
 			// 4. 代码预览
-			app.appearanceSection(c, "代码预览", "同时预览浅色与深色主题下的效果，当前界面使用的主题会标记为「当前生效」。", func() {
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				settingsGroupTitle(c, "代码预览")
+				display.Text(c, "同时预览浅色与深色主题下的效果，当前界面使用的主题会标记为「当前生效」。",
+					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
 					app.appearancePreviewCard(c, tk, "浅色预览", codeThemeLabel(d.Appearance.CodeThemeLight), false)
 					app.appearancePreviewCard(c, tk, "深色预览", codeThemeLabel(d.Appearance.CodeThemeDark), true)
@@ -158,40 +134,6 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 			})
 		})
 	})
-}
-
-// appearanceSection 分组标题 + 一行说明 + 内容。
-func (app *ChatApp) appearanceSection(c *ui.Context, title, desc string, body func()) {
-	ui.Column(c).FillWidth().Gap(7).Children(func() {
-		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-		if desc != "" {
-			display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-		}
-		body()
-	})
-}
-
-// appearanceCard 圆角卡片容器：内容行自行带内边距，分隔线由调用方插入。
-func (app *ChatApp) appearanceCard(c *ui.Context, tk *theme.Tokens, body func()) {
-	ui.Column(c).FillWidth().Radius(10).Background(tk.BgElevated).
-		Border(1, tk.BorderSecondary).Clip().Children(body)
-}
-
-// appearanceRow 卡片内一行：左侧标题 + 说明，右侧控件。
-func (app *ChatApp) appearanceRow(c *ui.Context, title, desc string, control func()) {
-	ui.Row(c).FillWidth().Padding(12, 16).MinHeight(58).AlignItems(ui.Center).Gap(16).Children(func() {
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-			display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-		})
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(control)
-	})
-}
-
-// appearanceRowDivider 卡片内的行间分隔线。
-func (app *ChatApp) appearanceRowDivider(c *ui.Context, tk *theme.Tokens) {
-	// 行间分隔线用 FillSecondary：BorderSecondary 在深色下几乎不可见。
-	ui.Box(c).FillWidth().Height(1).Background(tk.FillSecondary)
 }
 
 // appearanceStepper 数值步进器：减 / 数值 / 增；step 为每次增减量。

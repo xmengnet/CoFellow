@@ -17,13 +17,19 @@ func TestConfig_SaveAndLoadWithEnvFallback(t *testing.T) {
 
 	SetCustomAppHome(tmpDir)
 
-	// 1. 无配置文件时加载默认配置
+	// 1. 无配置文件时加载默认配置。
+	// DefaultConfig 不预设模型选择：供应商目录按「是否可用」（有 API Key 或指向
+	// localhost）收敛，没有配置任何 Key 时唯一可用的是本地 Ollama。因此这里断言
+	// 「选择可解析」而不是某个写死的模型名。
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if cfg.Model.ModelName != "deepseek-chat" || cfg.Budget.MaxContextTokens != 64000 {
-		t.Fatalf("default config mismatch: %+v", cfg)
+	if cfg.Budget.MaxContextTokens != 64000 {
+		t.Fatalf("default budget mismatch: %+v", cfg.Budget)
+	}
+	if _, ok := cfg.ResolveSelection(); !ok {
+		t.Fatalf("default config should resolve a usable selection, got %+v", cfg.Selection)
 	}
 
 	// 2. 修改配置并保存。

@@ -38,10 +38,44 @@ type StreamCallbacks struct {
 	// 回调来自 Agent 执行协程，订阅方必须自行切回 UI 线程。
 	OnToolStart func(ev ToolEvent)
 	OnToolEnd   func(ev ToolEvent)
+	// OnSubagentEvent 接收子代理执行过程事件（步数、最近工具、正文增量、终态）。
+	//
+	// 为什么与 OnText 分开：父轮与子代理共用同一个 model 客户端，若不区分归属，
+	// 子代理正文会被追加进主对话。Runtime 把模型层的 scoped 流回调转成本事件，
+	// 保证父界面只看到「子代理卡」，不会看到混入的正文。
+	OnSubagentEvent func(ev subagent.SubagentEvent)
 }
 
 // ToolEvent 是 loop.ToolEvent 的别名：应用层订阅工具事件时不必再导入 core/loop。
 type ToolEvent = loop.ToolEvent
+
+// defaultSystemPrompt 是 Agent 的固定基础提示词。用户级默认指令（设置 → 个性化）
+// 通过 composeSystemPrompt 追加在它之后，构造期与保存后热更新共用同一条装配路径。
+const defaultSystemPrompt = `You are CoFellow, an expert AI software engineer and interactive coding partner.
+You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
+Always assist safely and constructively.`
+
+// userInstructionsContent 返回 {AppHome}/AGENTS.md 中可注入的正文。
+// 文件缺失/为空/读取失败都返回空串：用户指令不能让 Agent 启动失败。
+func userInstructionsContent() string {
+	instructions, err := config.LoadUserInstructions()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(instructions.Content)
+}
+
+// composeSystemPrompt 把 {AppHome}/AGENTS.md 的用户自定义指令追加到基础提示词。
+func composeSystemPrompt(base string) string {
+	content := userInstructionsContent()
+	if content == "" {
+		return strings.TrimSpace(base)
+	}
+	return strings.TrimSpace(base) + "\n\n## User Instructions\n" +
+		"The user provided the following standing instructions in " + config.UserInstructionsPath() +
+		". Follow them in every session unless they conflict with safety or higher-priority instructions.\n\n" +
+		content
+}
 
 // RuntimeConfig 运行时启动配置
 type RuntimeConfig struct {
@@ -76,8 +110,11 @@ type Runtime struct {
 	pluginMu sync.RWMutex
 	// skillScanDirs / systemPrompt / workspace 记录构造期来源，重投影时按原样重建。
 	skillScanDirs []string
-	systemPrompt  string
-	workspacePath string
+	// systemPromptMu 保护 systemPrompt：保存个性化指令在 UI 线程重写它，
+	// 定时/闲时任务在后台 goroutine 读取它构造独立 TurnLoop。
+	systemPromptMu sync.RWMutex
+	systemPrompt   string
+	workspacePath  string
 	// workspaceTools / skillTool 供 SetWorkspace 统一重绑工具根与技能目录。
 	workspaceTools []tools.WorkspaceAware
 	skillTool      *skills.SkillTool
@@ -114,11 +151,28 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	// 3. 构建模型客户端 (多 Provider 工厂)
+	//
+	// 子代理事件订阅在 4.7 才建立，但 StreamHandler 必须现在构造（客户端按它建）。
+	// 用闭包捕获后置的 subagentMgr：子代理流只在 Spawn 之后才会出现，
+	// 此时指针已经赋值；nil 期间不会收到 scoped 事件。
+	var subagentMgr *subagent.Manager
 	var streamHandler *model.StreamHandler
 	if rcfg.Callbacks != nil {
 		streamHandler = &model.StreamHandler{
 			OnReasoning: rcfg.Callbacks.OnReasoning,
 			OnText:      rcfg.Callbacks.OnText,
+			// 子代理的正文增量走 scoped 通道：不接这个回调时它会被**丢弃**
+			// （不回退 OnText），这正是「子代理内容不污染主对话」的实现方式。
+			OnScopedText: func(scope, chunk string) {
+				if subagentMgr != nil {
+					subagentMgr.OnScopedText(scope, chunk)
+				}
+			},
+			OnScopedReasoning: func(scope, chunk string) {
+				if subagentMgr != nil {
+					subagentMgr.OnScopedText(scope, chunk)
+				}
+			},
 		}
 	}
 	modelClient := model.NewProvider(cfg.Model, streamHandler)
@@ -151,6 +205,13 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 
 	// 工作区切换时需要统一重绑的工具集合（Runtime.SetWorkspace 使用）。
 	workspaceTools := []tools.WorkspaceAware{readTool, writeTool, editTool, bashTool, globTool, grepTool}
+
+	// 4.4.1 待办跟踪 (2)
+	// UI 早有 Todo 卡片渲染分支、权限层 plan 白名单也列了这两个工具，
+	// 但此前宿主从未注册它们，模型调用会得到 "tool not registered"。
+	todoStore := builtin.NewTodoStore()
+	_ = reg.Register(builtin.NewTodoWriteTool(todoStore))
+	_ = reg.Register(builtin.NewTodoReadTool(todoStore))
 
 	// 4.5 技能系统 (1)
 	skillReg := skills.NewRegistry()
@@ -192,10 +253,22 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	})
 	planCtrl.SetPlanDirectory(filepath.Join(config.AppHome(), "plans"))
 
-	// 4.7 子智能体架构 (2)
-	subagentMgr := subagent.NewManager(reg, modelClient)
+	// 4.7 子智能体架构 (4)
+	subagentMgr = subagent.NewManager(reg, modelClient)
+	// 用户级默认指令同样适用于子智能体（对齐原版子智能体上下文）。
+	subagentMgr.SetUserInstructions(userInstructionsContent())
+	// 子代理提示词里的 Working Directory 必须与工具根一致：工具实例复用父级
+	// （已绑定工作区），若提示词仍写 "."，模型会按错误路径推理相对路径。
+	subagentMgr.SetWorkspacePath(rcfg.WorkspacePath)
+	// 事件镜像：订阅方是父界面（UI 切到子代理卡），CLI/无头路径可以不接。
+	if rcfg.Callbacks != nil && rcfg.Callbacks.OnSubagentEvent != nil {
+		subagentMgr.SetObserver(rcfg.Callbacks.OnSubagentEvent)
+	}
 	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
+	// TaskOutput / TaskStop：父 Agent 不阻塞地读取进度、停止跑偏的后台子代理。
+	_ = reg.Register(subagent.NewTaskOutputTool(subagentMgr))
+	_ = reg.Register(subagent.NewTaskStopTool(subagentMgr))
 
 	// 4.8 自动化调度与闲时计算 (5)
 	autoStore, _ := automation.NewStore(filepath.Join(config.AppHome(), "automations.json"))
@@ -268,6 +341,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	if extractor != nil {
 		loopExtractor = extractor
 	}
+	systemPrompt := composeSystemPrompt(defaultSystemPrompt)
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:      maxStepsOf(cfg),
 		BudgetOpts:    deriveBudgetOptions(cfg),
@@ -276,19 +350,17 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		WorkspacePath: rcfg.WorkspacePath,
 		SkillsPrompt:  skillReg.FormatSkillsPrompt(),
 		// 工具生命周期事件（可选）：直接透传给 UI 订阅方。
-		OnToolStart: toolStartCallback(rcfg.Callbacks),
-		OnToolEnd:   toolEndCallback(rcfg.Callbacks),
-		SystemPrompt: `You are CoFellow, an expert AI software engineer and interactive coding partner.
-You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
-Always assist safely and constructively.`,
+		OnToolStart:  toolStartCallback(rcfg.Callbacks),
+		OnToolEnd:    toolEndCallback(rcfg.Callbacks),
+		SystemPrompt: systemPrompt,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
+	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
+	agentLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 
 	runtime := &Runtime{
-		skillScanDirs: scanDirs,
-		systemPrompt: `You are CoFellow, an expert AI software engineer and interactive coding partner.
-You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
-Always assist safely and constructively.`,
+		skillScanDirs:  scanDirs,
+		systemPrompt:   systemPrompt,
 		workspacePath:  rcfg.WorkspacePath,
 		workspaceTools: workspaceTools,
 		skillTool:      skillTool,
@@ -378,6 +450,34 @@ func (r *Runtime) PluginDiagnostics() []plugin.DiagnosticItem {
 	return proj.Diagnostics()
 }
 
+// ReloadUserInstructions 重新读取 {AppHome}/AGENTS.md 并热更新系统提示词。
+//
+// 生效边界：TurnLoop 只在会话历史没有 system message 时插入系统提示词，而历史里的
+// system message 会随会话持久化；因此这里更新的是「之后新建会话」的首次装配。
+// 已存在会话保留旧提示词，与原版「已保存，新会话生效」的承诺一致。
+func (r *Runtime) ReloadUserInstructions() {
+	prompt := composeSystemPrompt(defaultSystemPrompt)
+	r.systemPromptMu.Lock()
+	r.systemPrompt = prompt
+	r.systemPromptMu.Unlock()
+	if r.TurnLoop != nil {
+		r.TurnLoop.UpdateOptions(func(opts *loop.TurnLoopOptions) {
+			opts.SystemPrompt = prompt
+		})
+	}
+	// 子智能体在下一次 Spawn 时读取新指令；已 spawn 的实例保留创建时的 system message。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetUserInstructions(userInstructionsContent())
+	}
+}
+
+// currentSystemPrompt 返回当前生效的系统提示词快照（含用户级默认指令）。
+func (r *Runtime) currentSystemPrompt() string {
+	r.systemPromptMu.RLock()
+	defer r.systemPromptMu.RUnlock()
+	return r.systemPrompt
+}
+
 // SetWorkspace 把运行时切换到指定工作区。
 //
 // 修复背景：此前项目/会话切换只改界面标签，Runtime 仍绑定启动目录，
@@ -407,6 +507,11 @@ func (r *Runtime) SetWorkspace(path string) error {
 	}
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetWorkspace(toolRoot)
+	}
+	// 子代理的提示词工作目录也要跟着换：工具实例已重绑到新根，
+	// 提示词里的 Working Directory 若还是旧路径，模型会按错目录推理。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetWorkspacePath(toolRoot)
 	}
 
 	// 记忆库按项目隔离：换工作区必须换库。
@@ -468,6 +573,18 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		handler = &model.StreamHandler{
 			OnReasoning: r.Callbacks.OnReasoning,
 			OnText:      r.Callbacks.OnText,
+			// 热切模型会重建客户端，scoped 回调必须一并重建：
+			// 漏掉的话新客户端上子代理的流会退回「无人订阅」而被丢弃。
+			OnScopedText: func(scope, chunk string) {
+				if r.SubagentMgr != nil {
+					r.SubagentMgr.OnScopedText(scope, chunk)
+				}
+			},
+			OnScopedReasoning: func(scope, chunk string) {
+				if r.SubagentMgr != nil {
+					r.SubagentMgr.OnScopedText(scope, chunk)
+				}
+			},
 		}
 	}
 
@@ -475,11 +592,17 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 	r.ModelClient = newClient
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetModel(newClient)
+		// 身份随模型一起热更新，否则统计会把新模型的用量记到旧模型名下。
+		r.TurnLoop.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
 		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
 		})
+	}
+	// 子代理持有自己的客户端引用：不同步就会一直用切换前的模型。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetModelClient(newClient)
 	}
 	// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型。
 	r.rebindMemoryClients()
@@ -534,9 +657,14 @@ func (r *Runtime) SetPermissionBroker(broker permission.Broker) {
 		o.Permission = r.Permission
 		o.PermissionBroker = broker
 	})
+	// 子代理必须继承同一套权限判定与审批器，否则它能绕过档位直接写文件。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetPermission(r.Permission, broker)
+	}
 }
 
-// SetPermissionMode 切换并持久化权限模式，供 UI 的模式选择器调用。
+// SetPermissionMode 切换并持久化权限档位，供 UI 的模式选择器调用。
+// 计划模式开关走 SetPlanEnabled——两者是独立事实，不能互相兼职。
 func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 	mode = permission.ParseMode(string(mode))
 
@@ -554,6 +682,28 @@ func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 	if r.Permission != nil {
 		r.Permission.SetMode(mode)
 	}
+	return nil
+}
+
+// SetPlanEnabled 切换并持久化计划模式开关。
+//
+// 只改 permission.planEnabled，不动权限档位：档位决定工具的允许/询问/拒绝，
+// 计划开关只表示「下一个任务是否从计划开始」。PlanCtrl 的运行态由 UI 的
+// applyPlanRuntime 直接切换；这里负责配置持久化与运行时配置同步。
+func (r *Runtime) SetPlanEnabled(enabled bool) error {
+	latest, err := config.LoadConfig()
+	if err != nil || latest == nil {
+		latest = r.Config
+	}
+	if latest == nil {
+		return nil
+	}
+	value := enabled
+	latest.Permission.PlanEnabled = &value
+	if err := config.SaveConfig(latest); err != nil {
+		return fmt.Errorf("failed to save plan enabled: %w", err)
+	}
+	r.Config = latest
 	return nil
 }
 
@@ -575,6 +725,12 @@ func toPermissionRules(in []config.PermissionRule) []permission.Rule {
 		})
 	}
 	return out
+}
+
+// ToolRiskLevel 导出同一个 bash AST 分级，供 UI 审批卡展示风险等级时复用，
+// 保证「卡片上写的风险」与「内核判定用的风险」来自同一套规则。
+func ToolRiskLevel(tool string, input json.RawMessage) permission.Risk {
+	return toolRiskLevel(tool, input)
 }
 
 // toolRiskLevel 用 bash 的 AST 安全分析给命令分级；其它工具默认 Normal。
@@ -649,6 +805,10 @@ func deriveBudgetOptions(cfg *config.AppConfig) corecontext.BudgetOptions {
 func (r *Runtime) Close() {
 	if r.Scheduler != nil {
 		r.Scheduler.Stop()
+	}
+	// 后台子代理必须一起取消：否则进程退出后它们仍在改工作区文件。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.CancelAll()
 	}
 	r.pluginMu.Lock()
 	proj := r.PluginProj

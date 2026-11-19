@@ -112,8 +112,10 @@ func fixturePlugin(t *testing.T) string {
 	writeFile(t, filepath.Join(root, "config.json"), `{"plugins": {"enabledPlugins": {"pdf@zcode-plugins-official": true}}}`)
 
 	t.Setenv("COFELLOW_PLUGIN_DIR", pluginRoot)
+	prevHome := config.AppHome()
 	config.SetCustomAppHome(filepath.Join(root, "cofellow"))
-	t.Cleanup(config.ResetAppHome)
+	// 还原到调用前的值：ResetAppHome 会回落到真实 ~/.cofellow，污染用户数据。
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
 
 	return pluginRoot
 }

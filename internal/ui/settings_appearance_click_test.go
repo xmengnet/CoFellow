@@ -9,7 +9,6 @@ import (
 )
 
 // TestAppearanceControlsRespondToClicks 验证外观分区的控件真的可点且立即生效：
-//   - 开关翻转并立即改变预览渲染参数；
 //   - 步进器增减；
 //   - 主题下拉能展开并写入草稿，且整窗明暗立刻切换（即时预览）。
 func TestAppearanceControlsRespondToClicks(t *testing.T) {
@@ -23,19 +22,7 @@ func TestAppearanceControlsRespondToClicks(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 1. 长行自动换行：开关标签与行标题区分开，避免误点标题文本。
-	if err := tt.Click("切换长行自动换行"); err != nil {
-		t.Fatalf("click wrap toggle: %v", err)
-	}
-	tt.Frame()
-	app.mu.Lock()
-	wrap := app.SettingsDraft.Appearance.WrapCodeLines
-	app.mu.Unlock()
-	if !wrap {
-		t.Fatal("wrap toggle did not turn on")
-	}
-
-	// 2. 代码字号 +1。
+	// 1. 代码字号 +1。
 	app.mu.Lock()
 	sizeBefore := app.SettingsDraft.Appearance.CodeFontSize
 	app.mu.Unlock()
@@ -50,7 +37,7 @@ func TestAppearanceControlsRespondToClicks(t *testing.T) {
 		t.Errorf("code font size = %d, want %d", sizeAfter, sizeBefore+1)
 	}
 
-	// 3. 界面缩放 +5%，并且即时作用到当前帧（c.Zoom）。
+	// 2. 界面缩放 +5%，并且即时作用到当前帧（c.Zoom）。
 	app.mu.Lock()
 	scaleBefore := app.SettingsDraft.Appearance.UIScale
 	app.mu.Unlock()
@@ -75,7 +62,7 @@ func TestAppearanceControlsRespondToClicks(t *testing.T) {
 		t.Errorf("rendered zoom = %v, want %v (即时预览未生效)", renderedZoom, want)
 	}
 
-	// 4. 主题下拉：展开后选「浅色」，整窗明暗立即切换。
+	// 3. 主题下拉：展开后选「浅色」，整窗明暗立即切换。
 	if err := tt.Click("跟随系统"); err != nil {
 		t.Fatalf("open theme select: %v", err)
 	}

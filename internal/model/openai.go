@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,12 +26,70 @@ type Config struct {
 	Temperature float32       `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"maxTokens,omitempty"`
 	Timeout     time.Duration `json:"timeout,omitempty"`
+	// ReasoningLevel 是用户选择的思考强度档位（low/medium/high），由 NewProvider 传入。
+	// ReasoningLevels 是模型目录声明的可用档位，空表示该模型不支持思考档位——
+	// 用它当能力开关，避免给不认 reasoning_effort 的兼容端点塞未知字段。
+	ReasoningLevel  string   `json:"reasoningLevel,omitempty"`
+	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
 }
 
 // StreamHandler 流式回调处理器
 type StreamHandler struct {
 	OnReasoning func(chunk string)
 	OnText      func(chunk string)
+	// OnScopedReasoning / OnScopedText 接收来自子代理的流（scope = agent ID）。
+	//
+	// 为什么需要区分：父轮次与子代理共用同一个客户端实例，而 OnText 直连主界面。
+	// 子代理执行时若不做区分，它的每个 token 都会被追加到主对话的正文里。
+	// 为 nil 表示订阅方不关心子代理输出——此时子代理的增量被丢弃，
+	// 而不是退回 OnText（那正是污染来源）。最终报告仍通过工具输出回到父上下文。
+	OnScopedReasoning func(scope, chunk string)
+	OnScopedText      func(scope, chunk string)
+}
+
+// emitReasoning / emitText 按 ctx 的流归属分派。
+//
+// 判定顺序有两条硬约束：
+//  1. 子代理优先。子代理的 ctx 由父轮 ctx 派生（subagent/manager.go 在父 ctx 上
+//     叠加 agentID），因此同时带着父轮标记；先判 scope 才能保证子代理正文
+//     不会重新灌进主对话。
+//  2. 父轮必须显式打标（fail-closed）。召回选择器、记忆提炼器等内部辅助调用
+//     复用同一个 client，它们没有标记就一律丢弃——这正是「召回器返回的
+//     ["a.md","b.md"] 出现在回复开头」的根治方式。
+func (h *StreamHandler) emitReasoning(ctx context.Context, chunk string) {
+	if h == nil || chunk == "" {
+		return
+	}
+	if scope := types.StreamScope(ctx); scope != "" {
+		if h.OnScopedReasoning != nil {
+			h.OnScopedReasoning(scope, chunk)
+		}
+		return
+	}
+	if !types.IsParentTurn(ctx) {
+		return
+	}
+	if h.OnReasoning != nil {
+		h.OnReasoning(chunk)
+	}
+}
+
+func (h *StreamHandler) emitText(ctx context.Context, chunk string) {
+	if h == nil || chunk == "" {
+		return
+	}
+	if scope := types.StreamScope(ctx); scope != "" {
+		if h.OnScopedText != nil {
+			h.OnScopedText(scope, chunk)
+		}
+		return
+	}
+	if !types.IsParentTurn(ctx) {
+		return
+	}
+	if h.OnText != nil {
+		h.OnText(chunk)
+	}
 }
 
 // Client 统一大模型网络客户端
@@ -101,13 +160,14 @@ type openAIStreamOptions struct {
 }
 
 type openAIChatRequest struct {
-	Model         string               `json:"model"`
-	Messages      []openAIMessage      `json:"messages"`
-	Tools         []openAIToolDef      `json:"tools,omitempty"`
-	Stream        bool                 `json:"stream"`
-	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
-	Temperature   *float32             `json:"temperature,omitempty"`
-	MaxTokens     *int                 `json:"max_tokens,omitempty"`
+	Model           string               `json:"model"`
+	Messages        []openAIMessage      `json:"messages"`
+	Tools           []openAIToolDef      `json:"tools,omitempty"`
+	Stream          bool                 `json:"stream"`
+	StreamOptions   *openAIStreamOptions `json:"stream_options,omitempty"`
+	Temperature     *float32             `json:"temperature,omitempty"`
+	MaxTokens       *int                 `json:"max_tokens,omitempty"`
+	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
 }
 
 // 流式响应 Chunk 定义
@@ -239,17 +299,13 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		// 1. 处理思考流 (DeepSeek-R1)
 		if delta.ReasoningContent != "" {
 			finalReasoning.WriteString(delta.ReasoningContent)
-			if c.handler != nil && c.handler.OnReasoning != nil {
-				c.handler.OnReasoning(delta.ReasoningContent)
-			}
+			c.handler.emitReasoning(ctx, delta.ReasoningContent)
 		}
 
 		// 2. 处理回复文本正文
 		if delta.Content != "" {
 			finalText.WriteString(delta.Content)
-			if c.handler != nil && c.handler.OnText != nil {
-				c.handler.OnText(delta.Content)
-			}
+			c.handler.emitText(ctx, delta.Content)
 		}
 
 		// 3. 处理流式工具切片聚合
@@ -271,14 +327,22 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		}
 	}
 
-	// 拼装最终的 ToolCalls
+	// 拼装最终的 ToolCalls：按流里给出的 index 升序。
+	// 旧实现用 `0..len(toolMap)` 遍历，隐含「index 从 0 开始且连续」的假设；
+	// 有的兼容端点从 1 开始编号或跳号，那样会静默丢调用、进而破坏 ToolCall/ToolResult 闭合。
+	indices := make([]int, 0, len(toolMap))
+	for idx := range toolMap {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+
 	var finalToolCalls []types.ModelToolCall
-	for idx := 0; idx < len(toolMap); idx++ {
-		acc, ok := toolMap[idx]
-		if !ok {
-			continue
-		}
+	for _, idx := range indices {
+		acc := toolMap[idx]
 		rawInput := json.RawMessage(acc.arguments.String())
+		if len(rawInput) == 0 {
+			rawInput = json.RawMessage("{}")
+		}
 		finalToolCalls = append(finalToolCalls, types.ModelToolCall{
 			ID:    acc.id,
 			Name:  acc.name,
@@ -343,6 +407,8 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		Messages: openAIMsgs,
 		Stream:   true,
 	}
+	// 思考强度：只在模型目录声明了档位时才下发，避免给不支持的端点塞未知字段。
+	req.ReasoningEffort = openAIReasoningEffort(c.cfg)
 	if includeUsage {
 		req.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
 	}

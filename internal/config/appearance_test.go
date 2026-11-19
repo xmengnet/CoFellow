@@ -60,13 +60,11 @@ func TestAppearancePersistsWithConfig(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.Appearance = AppearanceConfig{
-		ThemeMode:       ThemeModeLight,
-		ChatFontSize:    16,
-		CodeFontSize:    13,
-		CodeThemeLight:  CodeThemeGitHubLight,
-		CodeThemeDark:   CodeThemeLobe,
-		ShowLineNumbers: true,
-		WrapCodeLines:   true,
+		ThemeMode:      ThemeModeLight,
+		ChatFontSize:   16,
+		CodeFontSize:   13,
+		CodeThemeLight: CodeThemeGitHubLight,
+		CodeThemeDark:  CodeThemeLobe,
 	}
 	if err := SaveConfig(cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)

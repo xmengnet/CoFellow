@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"zcode-go/internal/core/loop"
@@ -24,10 +25,9 @@ type AnthropicClient struct {
 
 // NewAnthropicClient 创建 Anthropic 客户端
 func NewAnthropicClient(cfg Config, handler *StreamHandler) *AnthropicClient {
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = "https://api.anthropic.com/v1"
-	}
-	cfg.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")
+	// 统一补上 /v1：内置预设与自建中转通常只填到域名或根路径，
+	// 直接拼 /messages 会 404（见 baseurl.go 的实测记录）。
+	cfg.BaseURL = NormalizeAnthropicBaseURL(cfg.BaseURL)
 
 	return &AnthropicClient{
 		cfg:        cfg,
@@ -72,6 +72,15 @@ type anthropicMessagesRequest struct {
 	Tools     []anthropicToolDef `json:"tools,omitempty"`
 	MaxTokens int                `json:"max_tokens"`
 	Stream    bool               `json:"stream"`
+	// Thinking 是扩展思考参数；只有档位换算出有效预算时才出现。
+	Thinking *anthropicThinking `json:"thinking,omitempty"`
+}
+
+// anthropicThinking 是 Messages API 的 thinking 配置。
+// budget_tokens 决定思考深度；启用后响应里会出现 thinking_delta 流。
+type anthropicThinking struct {
+	Type         string `json:"type"` // 固定 "enabled"
+	BudgetTokens int    `json:"budget_tokens"`
 }
 
 type anthropicUsage struct {
@@ -115,7 +124,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 		return nil, fmt.Errorf("failed to build anthropic request body: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/messages", c.cfg.BaseURL)
+	url := AnthropicMessagesURL(c.cfg.BaseURL)
 	build := func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody))
 		if err != nil {
@@ -197,16 +206,12 @@ streamLoop:
 			case "thinking_delta":
 				if event.Delta.Thinking != "" {
 					finalReasoning.WriteString(event.Delta.Thinking)
-					if c.handler != nil && c.handler.OnReasoning != nil {
-						c.handler.OnReasoning(event.Delta.Thinking)
-					}
+					c.handler.emitReasoning(ctx, event.Delta.Thinking)
 				}
 			case "text_delta":
 				if event.Delta.Text != "" {
 					finalText.WriteString(event.Delta.Text)
-					if c.handler != nil && c.handler.OnText != nil {
-						c.handler.OnText(event.Delta.Text)
-					}
+					c.handler.emitText(ctx, event.Delta.Text)
 				}
 			case "input_json_delta":
 				if accum, ok := toolsMap[event.Index]; ok {
@@ -226,8 +231,22 @@ streamLoop:
 		}
 	}
 
+	// 必须按 content_block index 顺序产出：Anthropic 的 tool_use 块顺序即模型意图顺序，
+	// 用 map 迭代（旧实现）会让多工具调用的顺序随机，进而影响 ToolCall/ToolResult 的
+	// 历史顺序与 UI 卡片排列。
+	//
+	// 注意不能拿 len(toolsMap) 当上界：tool_use 的 index 是全局内容块序号，
+	// thinking/text 块会占位（例如 index 0=thinking、1=text、2=tool_use），
+	// 按长度遍历会漏掉全部调用。
+	indices := make([]int, 0, len(toolsMap))
+	for idx := range toolsMap {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+
 	var toolCalls []types.ModelToolCall
-	for _, accum := range toolsMap {
+	for _, idx := range indices {
+		accum := toolsMap[idx]
 		argsStr := accum.args.String()
 		if argsStr == "" {
 			argsStr = "{}"
@@ -331,6 +350,11 @@ func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDe
 		Tools:     anthropicTools,
 		MaxTokens: maxTokens,
 		Stream:    true,
+	}
+	// 扩展思考：预算由档位与 max_tokens 共同决定；算不出有效预算就不发该字段，
+	// 退回模型默认行为（也避免被 API 以 budget_tokens < 1024 拒绝）。
+	if budget := anthropicThinkingBudget(Config{MaxTokens: maxTokens, ReasoningLevel: c.cfg.ReasoningLevel, ReasoningLevels: c.cfg.ReasoningLevels}); budget > 0 {
+		req.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: budget}
 	}
 
 	return json.Marshal(req)

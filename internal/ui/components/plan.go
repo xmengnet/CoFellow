@@ -2,19 +2,26 @@ package components
 
 import (
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
 // PlanCard 计划模式状态与审批卡片组件 (支持折叠与审批驳回)
 func PlanCard(c *ui.Context, planContent string, status string, onApprove, onReject func(), expanded *bool) {
+	tk := theme.TokensOf(c)
 	isExp := true
 	if expanded != nil {
 		isExp = *expanded
 	}
 
-	ui.Column(c).Padding(8, 14).Radius(8).Background(ColorSurface).Border(1, ColorBorder).Gap(6).Children(func() {
+	ui.Column(c).Padding(8, 14).Radius(tk.BorderRadius).Background(tk.BgElevated).
+		Border(1, tk.BorderSecondary).Gap(6).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "📋").FontSize(FontSmall)
-			ui.Text(c, "实施计划").Bold().FontSize(FontBody).TextColor(ColorText)
+			display.Icon(c, lucide.ClipboardList(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+			display.Text(c, "实施计划", display.TextProps{FontSize: FontBody, Strong: true})
 
 			var badgeVar BadgeVariant
 			switch status {
@@ -32,10 +39,12 @@ func PlanCard(c *ui.Context, planContent string, status string, onApprove, onRej
 			ui.Spacer(c)
 
 			if status == "pending_review" {
-				if ui.PrimaryButton(c, "批准方案").FontSize(FontCaption).Clicked() && onApprove != nil {
+				if action.Button(c, "批准方案", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Small,
+				}).Clicked() && onApprove != nil {
 					onApprove()
 				}
-				if ui.Button(c, "驳回").FontSize(FontCaption).Clicked() && onReject != nil {
+				if action.Button(c, "驳回", action.ButtonProps{Size: theme.Small}).Clicked() && onReject != nil {
 					onReject()
 				}
 			}
@@ -45,20 +54,22 @@ func PlanCard(c *ui.Context, planContent string, status string, onApprove, onRej
 				if isExp {
 					toggleLabel = "收起"
 				}
-				if ui.Button(c, toggleLabel).FontSize(FontCaption).Clicked() && expanded != nil {
+				if action.Button(c, toggleLabel, action.ButtonProps{
+					Variant: action.Text, Size: theme.Small,
+				}).Clicked() && expanded != nil {
 					*expanded = !*expanded
 				}
 			}
 		})
 
-		// 仅处于计划模式、还没有产出方案时，给一句状态说明，避免出现空卡片。
-		if planContent == "" && status == "in_plan_mode" {
-			ui.Text(c, "正在探索代码并制定方案…").FontSize(FontCaption).TextColor(ColorTextMuted)
-		}
+		// 空方案态由调用方决定是否渲染整张卡片（见 ChatApp.renderChatWorkflow）；
+		// 组件这里不再补「正在探索代码…」这类占位文案——它不承载任何用户可见事实。
 
 		if isExp && planContent != "" {
-			ui.Column(c).Padding(8, 12).Radius(6).Background(ui.RGB(15, 18, 24)).Border(1, ColorBorderSubtle).Children(func() {
-				ui.Text(c, planContent).FontSize(FontCaption).TextColor(ColorTextMuted).Selectable()
+			ui.Column(c).Padding(8, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+				Border(1, tk.BorderSecondary).Children(func() {
+				display.Text(c, planContent, display.TextProps{FontSize: FontCaption}).
+					TextColor(tk.TextSecondary).Selectable()
 			})
 		}
 	})

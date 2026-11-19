@@ -5,9 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
+
 	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
 )
@@ -19,6 +23,79 @@ type Manager struct {
 	instances    map[string]*SubagentInstance
 	baseRegistry *tools.Registry
 	modelClient  loop.ModelClient
+	// userInstructions 是设置页「个性化」的用户级默认指令，Spawn 时追加到子智能体提示词。
+	// 由 Runtime.ReloadUserInstructions 同步，只在下次 Spawn 生效。
+	userInstructions string
+	// permission 是父级的权限判定入口；子代理必须继承它，否则能绕过档位直接写文件
+	// （parity spec P1-5）。为 nil 时子代理不做判定，只应在无头测试里出现。
+	permission permission.Checker
+	// grants 由父级方案的 allowed_prompts 与用户规则构成，子代理共享同一份会话授权。
+	broker permission.Broker
+	// cancelMu 保护 running 的取消函数：后台子代理必须能被父轮次一起取消，
+	// 否则「停止本轮」之后它仍在后台改文件（旧实现用 context.Background() 跑）。
+	cancelMu sync.Mutex
+	running  map[string]context.CancelFunc
+	// observer 是执行过程事件的唯一订阅者（父界面）。见 events.go。
+	observer func(SubagentEvent)
+	// workspacePath 是子代理提示词里声明的 Working Directory。
+	// 与工具根保持一致：工具实例复用父级的（已绑定工作区），提示词也必须写同一路径，
+	// 否则模型看到 "."、实际写入却在项目目录，相对路径推理会出错。
+	workspacePath string
+	// liveMu/live 是同时存活（pending/running）的实例计数，用于实例上限。
+	liveMu sync.Mutex
+	live   int
+}
+
+// SetPermission 注入父级权限判定与审批器；子代理循环会带上它们。
+//
+// 为什么必须继承：子代理拥有与父级相同的工具（write/edit/bash），
+// 如果 child loop 不带 Permission，它在 plan 模式下也能写文件、在 build 档也不会请求确认，
+// 等于把父级的档位约束用一个 Agent 调用绕过去了。
+func (m *Manager) SetPermission(checker permission.Checker, broker permission.Broker) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.permission = checker
+	m.broker = broker
+}
+
+// SetModelClient 在父级热切模型后同步子代理使用的客户端。
+// 不重建 Manager 是为了保住已注册的 specs 与实例；新 Spawn 取新客户端。
+func (m *Manager) SetModelClient(client loop.ModelClient) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.modelClient = client
+}
+
+// SetUserInstructions 更新子智能体使用的用户级默认指令。
+func (m *Manager) SetUserInstructions(content string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.userInstructions = strings.TrimSpace(content)
+}
+
+// SetWorkspacePath 同步子代理提示词里的工作目录。
+// 父级切换工作区时必须一起更新：child loop 的工具实例复用父级已重绑的那批，
+// 只有提示词里的路径会落后，模型会按 "." 推理相对路径。
+func (m *Manager) SetWorkspacePath(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workspacePath = strings.TrimSpace(path)
+}
+
+// composeSystemPrompt 把用户级默认指令追加到子智能体基础提示词。
+func (m *Manager) composeSystemPrompt(base string) string {
+	m.mu.RLock()
+	content := m.userInstructions
+	m.mu.RUnlock()
+
+	base = strings.TrimSpace(base)
+	if content == "" {
+		return base
+	}
+	if base == "" {
+		return "## User Instructions\n\n" + content
+	}
+	return base + "\n\n## User Instructions\n\n" + content
 }
 
 // NewManager 创建子智能体管理器并注册默认规格
@@ -28,27 +105,28 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		instances:    make(map[string]*SubagentInstance),
 		baseRegistry: baseReg,
 		modelClient:  modelClient,
+		running:      make(map[string]context.CancelFunc),
 	}
 
 	// 注册默认子智能体规格
 	m.RegisterSpec(SubagentSpec{
-		Type:        TypeGeneralPurpose,
-		Description: "通用子智能体，具备多步推理与代码编写能力",
+		Type:         TypeGeneralPurpose,
+		Description:  "通用子智能体，具备多步推理与代码编写能力",
 		SystemPrompt: "You are a specialized subagent working on a delegated task. Focus strictly on the assigned task and provide a concise, factual final report.",
-		MaxSteps:    15,
+		MaxSteps:     15,
 	})
 
 	m.RegisterSpec(SubagentSpec{
-		Type:        TypeExplore,
-		Description: "代码与文件探索只读子智能体，仅具备只读工具权限，杜绝副作用污染",
+		Type:         TypeExplore,
+		Description:  "代码与文件探索只读子智能体，仅具备只读工具权限，杜绝副作用污染",
 		SystemPrompt: "You are an exploration subagent. Search and inspect the files or code thoroughly, synthesize your findings, and provide a clear structured summary without modifying any files.",
 		AllowedTools: []string{"read", "diff"},
 		MaxSteps:     10,
 	})
 
 	m.RegisterSpec(SubagentSpec{
-		Type:        TypeCodeSearch,
-		Description: "代码符号与结构搜索子智能体",
+		Type:         TypeCodeSearch,
+		Description:  "代码符号与结构搜索子智能体",
 		SystemPrompt: "You are a code search subagent. Locate the target symbols, definitions, and references, and report exact file paths and line numbers.",
 		AllowedTools: []string{"read", "diff"},
 		MaxSteps:     8,
@@ -96,6 +174,24 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		spec, _ = m.GetSpec(TypeGeneralPurpose)
 	}
 
+	// 实例上限：模型可以在同一轮里连续派发多个子代理，没有上限时
+	// 一旦它进入「派发-不看结果-再派发」的循环，实例表会无限增长，
+	// 每个实例还各持一份完整 History。超限时明确拒绝并提示清理手段，
+	// 而不是静默排队（排队会让父轮以为已经派发成功）。
+	//
+	// 名额在实例结束时归还（见 runInstance 的 defer），所以上限约束的是
+	// 同时存活的实例数，不是累计派发次数。
+	if err := m.acquireSlot(); err != nil {
+		return nil, err
+	}
+	// Spawn 中途失败（构造 loop 等）必须归还名额，否则一次失败永久少一个槽位。
+	spawned := false
+	defer func() {
+		if !spawned {
+			m.releaseSlot()
+		}
+	}()
+
 	agentID := generateAgentID()
 
 	// 构建子智能体隔离的工具注册中心 (防止嵌套无限递归 Spawn，并遵循白名单)
@@ -106,27 +202,25 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		maxSteps = 15
 	}
 
-	childLoop := loop.NewTurnLoop(childReg, m.modelClient, loop.TurnLoopOptions{
-		MaxSteps: maxSteps,
-	})
-
 	inst := &SubagentInstance{
-		ID:          agentID,
-		Type:        spec.Type,
-		Description: opts.Description,
-		Status:      StatusPending,
-		Prompt:      opts.Prompt,
-		CreatedAt:   time.Now(),
-		doneChan:    make(chan struct{}),
+		ID:           agentID,
+		Type:         spec.Type,
+		Description:  opts.Description,
+		Status:       StatusPending,
+		Prompt:       opts.Prompt,
+		CreatedAt:    time.Now(),
+		doneChan:     make(chan struct{}),
+		ParentCallID: opts.ParentCallID,
 	}
 
-	// 初始系统消息注入
-	if spec.SystemPrompt != "" {
+	// 初始系统消息注入：基础规格提示词 + 用户级默认指令。
+	// 用户指令在 Spawn 时取快照，已创建的实例不会被后续保存改写。
+	if systemPrompt := m.composeSystemPrompt(spec.SystemPrompt); systemPrompt != "" {
 		inst.History = append(inst.History, types.ModelMessage{
 			Role: types.RoleSystem,
 			Content: types.ModelMessageContent{
 				IsText: true,
-				Text:   spec.SystemPrompt,
+				Text:   systemPrompt,
 			},
 		})
 	}
@@ -134,56 +228,275 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	m.mu.Lock()
 	m.instances[agentID] = inst
 	m.mu.Unlock()
+	spawned = true
+
+	// childLoop 必须在实例注册之后构造：childOptions 会把事件回调绑到
+	// 这个实例（记步数与最近工具），早于注册就会拿到 nil 而丢掉所有进度。
+	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(maxSteps, inst, opts))
+
+	// 发布 Started：UI 立刻能把进度挂到派生它的那张 Agent 工具卡上。
+	m.observe(SubagentEvent{
+		Kind:         EventStarted,
+		AgentID:      agentID,
+		ParentCallID: opts.ParentCallID,
+		Subagent:     spec.Type,
+		Description:  opts.Description,
+		Status:       StatusPending,
+	})
 
 	if opts.RunInBackground {
-		// 后台异步执行
-		go m.runInstance(context.Background(), inst, opts.Prompt, childLoop)
+		// 后台异步执行：ctx 必须与父级生命周期绑定且可被 StopTask 取消。
+		// 旧实现用 context.Background()，用户点「停止本轮」后子代理仍在后台改文件。
+		bgCtx, cancel := context.WithCancel(ctx)
+		m.trackRunning(agentID, cancel)
+		bgCtx = types.WithStreamScope(bgCtx, agentID)
+		go func() {
+			defer m.untrackRunning(agentID)
+			m.runInstance(bgCtx, inst, opts.Prompt, childLoop)
+		}()
 		return inst, nil
 	}
 
 	// 同步执行
-	m.runInstance(ctx, inst, opts.Prompt, childLoop)
+	m.runInstance(types.WithStreamScope(ctx, agentID), inst, opts.Prompt, childLoop)
 	return inst, nil
 }
 
-// runInstance 执行子智能体循环
+// clientSnapshot 取当前模型客户端（热切模型后新 Spawn 用新客户端）。
+func (m *Manager) clientSnapshot() loop.ModelClient {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.modelClient
+}
+
+// childOptions 构造子代理的循环配置。
+//
+// 子代理继承父级的权限判定与审批器（parity spec P1-5）：
+// 否则它在 plan 模式下也能写文件、在 build 档也不会请求确认，
+// 等于用一次 Agent 调用绕过整个档位约束。
+// 子代理不继承 Memory 召回/提炼，也不带技能清单——保持隔离上下文、避免父级记忆被污染。
+// 工具事件镜像到 observer：父界面据此显示步数与最近工具，而不是只看到一张静止的卡。
+func (m *Manager) childOptions(maxSteps int, inst *SubagentInstance, opts SpawnOptions) loop.TurnLoopOptions {
+	m.mu.RLock()
+	checker, broker := m.permission, m.broker
+	workspace := m.workspacePath
+	m.mu.RUnlock()
+
+	agentID := inst.ID
+	subType := inst.Type
+	description := inst.Description
+
+	onToolStart := func(ev loop.ToolEvent) {
+		inst.noteToolActivity(ev.Step, ev.Name)
+		m.observe(SubagentEvent{
+			Kind:         EventToolStart,
+			AgentID:      agentID,
+			ParentCallID: opts.ParentCallID,
+			Subagent:     subType,
+			Description:  description,
+			Step:         ev.Step,
+			Tool:         ev.Name,
+			Input:        ev.Input,
+		})
+	}
+	onToolEnd := func(ev loop.ToolEvent) {
+		errText := ""
+		if ev.Err != nil {
+			errText = ev.Err.Error()
+		}
+		inst.noteToolActivity(ev.Step, "")
+		m.observe(SubagentEvent{
+			Kind:         EventToolEnd,
+			AgentID:      agentID,
+			ParentCallID: opts.ParentCallID,
+			Subagent:     subType,
+			Description:  description,
+			Step:         ev.Step,
+			Tool:         ev.Name,
+			Input:        ev.Input,
+			Output:       ev.Output,
+			Err:          errText,
+		})
+	}
+
+	return loop.TurnLoopOptions{
+		MaxSteps:         maxSteps,
+		Permission:       checker,
+		PermissionBroker: broker,
+		WorkspacePath:    workspace,
+		OnToolStart:      onToolStart,
+		OnToolEnd:        onToolEnd,
+	}
+}
+
+// maxLiveInstances 是同时存活的子代理上限。
+// 取 16 的理由：一次父轮次的 MaxSteps 通常也在 10–20，派发数超过 16 基本
+// 已经说明模型在滥用 Agent 工具；指标准确性不重要，重要的是有明确上限。
+const maxLiveInstances = 16
+
+// acquireSlot 占用一个实例名额；超限时返回可读错误。
+//
+// 「存活」定义为 pending/running。已完成的实例仍保留在 instances 里供
+// SendMessage 追问与 TaskOutput 读取（最多保留 maxRetainedInstances 个），
+// 但不占名额——否则长会话跑几十个子代理后就再也派发不出去了。
+func (m *Manager) acquireSlot() error {
+	m.liveMu.Lock()
+	defer m.liveMu.Unlock()
+	if m.live >= maxLiveInstances {
+		return fmt.Errorf("too many concurrent subagents (limit %d); wait for a running one to finish or call TaskStop on an existing agent", maxLiveInstances)
+	}
+	m.live++
+	return nil
+}
+
+// releaseSlot 归还一个实例名额。
+func (m *Manager) releaseSlot() {
+	m.liveMu.Lock()
+	defer m.liveMu.Unlock()
+	if m.live > 0 {
+		m.live--
+	}
+}
+
+// maxRetainedInstances 是已完成实例的保留上限，超出后按创建时间淘汰最旧的。
+// 保留是为了让 SendMessage / TaskOutput 在完成后仍能读到结果，而不是必须当场消费。
+const maxRetainedInstances = 50
+
+// pruneInstances 淘汰超出保留上限的已完成实例（调用方不得持有 m.mu）。
+func (m *Manager) pruneInstances() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.instances) <= maxRetainedInstances {
+		return
+	}
+	type entry struct {
+		id string
+		at time.Time
+	}
+	finished := make([]entry, 0, len(m.instances))
+	for id, inst := range m.instances {
+		inst.mu.RLock()
+		done := inst.Status == StatusCompleted || inst.Status == StatusFailed
+		at := inst.CreatedAt
+		inst.mu.RUnlock()
+		if done {
+			finished = append(finished, entry{id: id, at: at})
+		}
+	}
+	// 先删最旧的，直到回到上限；运行中的实例永不淘汰。
+	sort.Slice(finished, func(i, j int) bool { return finished[i].at.Before(finished[j].at) })
+	for _, e := range finished {
+		if len(m.instances) <= maxRetainedInstances {
+			break
+		}
+		delete(m.instances, e.id)
+	}
+}
+
+// trackRunning 登记一个可取消的后台实例。
+func (m *Manager) trackRunning(id string, cancel context.CancelFunc) {
+	m.cancelMu.Lock()
+	defer m.cancelMu.Unlock()
+	if m.running == nil {
+		m.running = make(map[string]context.CancelFunc)
+	}
+	m.running[id] = cancel
+}
+
+// untrackRunning 实例结束后清理登记。
+func (m *Manager) untrackRunning(id string) {
+	m.cancelMu.Lock()
+	defer m.cancelMu.Unlock()
+	delete(m.running, id)
+}
+
+// Cancel 取消一个正在后台运行的子代理。
+// 返回 false 表示该实例不在运行（已完成或不存在），不是错误。
+func (m *Manager) Cancel(id string) bool {
+	m.cancelMu.Lock()
+	cancel, ok := m.running[id]
+	m.cancelMu.Unlock()
+	if !ok {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// CancelAll 取消所有后台子代理；Runtime.Close 与「停止本轮」的级联清理使用。
+func (m *Manager) CancelAll() int {
+	m.cancelMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(m.running))
+	for _, c := range m.running {
+		cancels = append(cancels, c)
+	}
+	m.cancelMu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+	return len(cancels)
+}
+
+// runInstance 执行子智能体循环。
+//
+// 结算顺序（每一步都要成立，否则 UI 会停在错误的终态）：
+//  1. 先把状态改成终态并释放存活名额；
+//  2. 再发 Finished 事件（订阅方读到的 Status 与事件一致）；
+//  3. 最后关闭 doneChan——等待方被唤醒时状态一定已落定。
 func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, prompt string, childLoop *loop.TurnLoop) {
 	inst.mu.Lock()
 	inst.Status = StatusRunning
 	inst.mu.Unlock()
 
-	defer func() {
-		inst.mu.Lock()
-		now := time.Now()
-		inst.FinishedAt = &now
-		close(inst.doneChan)
-		inst.mu.Unlock()
-	}()
-
 	history, err := childLoop.ExecuteTurn(ctx, prompt, inst.History)
 
 	inst.mu.Lock()
-	defer inst.mu.Unlock()
-
 	inst.History = history
+	var status SubagentStatus
+	var errText, report string
 	if err != nil {
 		inst.Status = StatusFailed
 		inst.Error = err.Error()
-		return
-	}
-
-	inst.Status = StatusCompleted
-	// 提取最终助手回复作为简报 (不把海量工具调用过程原样回传父上下文)
-	for i := len(history) - 1; i >= 0; i-- {
-		msg := history[i]
-		if msg.Role == types.RoleAssistant && msg.Content.Text != "" {
-			inst.FinalReport = msg.Content.Text
-			break
+		status, errText = StatusFailed, err.Error()
+	} else {
+		inst.Status = StatusCompleted
+		// 提取最终助手回复作为简报 (不把海量工具调用过程原样回传父上下文)
+		for i := len(history) - 1; i >= 0; i-- {
+			msg := history[i]
+			if msg.Role == types.RoleAssistant && msg.Content.Text != "" {
+				inst.FinalReport = msg.Content.Text
+				break
+			}
 		}
+		if inst.FinalReport == "" {
+			inst.FinalReport = "Task executed successfully (no text output returned)."
+		}
+		status, report = StatusCompleted, inst.FinalReport
 	}
-	if inst.FinalReport == "" {
-		inst.FinalReport = "Task executed successfully (no text output returned)."
-	}
+	now := time.Now()
+	inst.FinishedAt = &now
+	parentCallID := inst.ParentCallID
+	agentID := inst.ID
+	subType := inst.Type
+	desc := inst.Description
+	doneChan := inst.doneChan
+	inst.mu.Unlock()
+
+	// 名额在终态落定后立即归还：完成实例仍可 SendMessage 追问，
+	// 但那一次续跑会重新 acquireSlot（见 SendMessage），不会重复占位。
+	m.releaseSlot()
+	m.observe(SubagentEvent{
+		Kind:         EventFinished,
+		AgentID:      agentID,
+		ParentCallID: parentCallID,
+		Subagent:     subType,
+		Description:  desc,
+		Output:       report,
+		Err:          errText,
+		Status:       status,
+	})
+	close(doneChan)
+	m.pruneInstances()
 }
 
 // SendMessage 向已存在的子智能体发送消息进行追加交互或恢复执行
@@ -199,19 +512,46 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 	inst.mu.Lock()
 	if inst.Status == StatusRunning {
 		inst.mu.Unlock()
-		return "", fmt.Errorf("subagent %q is currently busy running", agentID)
+		// Running 时明确告知调用方：不排队、不插入，避免父轮以为消息已送达。
+		// steer 队列属于 P1-3（运行中 steering），本版不提供。
+		return "", fmt.Errorf("subagent %q is currently busy running; wait for it to finish or use TaskOutput to read progress", agentID)
+	}
+	if inst.Status == StatusPending {
+		inst.mu.Unlock()
+		return "", fmt.Errorf("subagent %q has not started yet", agentID)
 	}
 	inst.Status = StatusRunning
 	inst.doneChan = make(chan struct{})
 	inst.mu.Unlock()
 
+	// 续跑同样要占名额：否则「并发上限」只约束首次派发，
+	// 父轮可以用 SendMessage 把十几个已完成实例同时唤醒。
+	if err := m.acquireSlot(); err != nil {
+		inst.mu.Lock()
+		inst.Status = StatusFailed
+		inst.Error = err.Error()
+		inst.mu.Unlock()
+		return "", err
+	}
+
 	spec, _ := m.GetSpec(inst.Type)
 	childReg := m.buildScopedRegistry(spec.AllowedTools)
-	childLoop := loop.NewTurnLoop(childReg, m.modelClient, loop.TurnLoopOptions{
-		MaxSteps: spec.MaxSteps,
+	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(spec.MaxSteps, inst, SpawnOptions{
+		Description:  inst.Description,
+		SubagentType: inst.Type,
+		ParentCallID: inst.ParentCallID,
+	}))
+
+	m.observe(SubagentEvent{
+		Kind:         EventStarted,
+		AgentID:      agentID,
+		ParentCallID: inst.ParentCallID,
+		Subagent:     inst.Type,
+		Description:  inst.Description,
+		Status:       StatusRunning,
 	})
 
-	m.runInstance(ctx, inst, message, childLoop)
+	m.runInstance(types.WithStreamScope(ctx, agentID), inst, message, childLoop)
 
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()

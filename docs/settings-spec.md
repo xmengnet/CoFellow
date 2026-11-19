@@ -32,6 +32,32 @@ ChatApp.SaveSettings
 - `internal/agent/config_persist_test.go::TestUpdateModelConfigDoesNotRevertProviderEdits`
   （模拟"UI 先保存 Key/选择，再热更新"，断言 Key 与选择存活）。
 
+### 1.4 模型默认启用状态：按可用性派生
+
+**规则**：`EnsureProviders`（每次 `LoadConfig` 与 `SaveConfig` 都跑）按供应商可用性收敛模型开关：
+
+| 供应商状态 | 模型开关 |
+| --- | --- |
+| 可用（有 API Key，或 BaseURL 指向 localhost / 127.0.0.1） | 保持用户设置；若一个都没开，开启第一个 |
+| 不可用（云端地址但没有 Key） | 全部标记 `disabled`，模型菜单不列出 |
+
+- 当前 `selection` 指向的模型必须可用：若被收敛关掉则优先恢复它，避免出现
+  「selection 指向 reasoner、reasoner 却是关闭的」这种自相矛盾状态。
+- 选择为空或不可解析时，回落到第一个可用供应商的第一个可用模型；没有任何可用
+  供应商时选择为空、模型菜单为空，由用户到设置页填 Key 后开启。
+- `DefaultConfig` **不预设任何模型选择**（旧版本写死 `deepseek/deepseek-chat`），
+  否则界面会显示一个没有 Key、选中即连接失败的模型。
+
+**根因记录**：旧实现把内置目录 14 个供应商的所有模型都算作「启用」，设置页与
+模型菜单因此列出几十个实际连不上的条目。反向的坑是只在「首次运行」收敛：用户
+填好 Key 后模型仍是关的、菜单依旧空白——所以收敛必须按当前可用性每次重算。
+
+### 1.5 验收（默认启用状态）
+
+- `internal/config/providers_default_state_test.go::TestEnsureProvidersDisablesUnreadyModels`
+- `internal/config/providers_default_state_test.go::TestEnsureProvidersKeepsLocalModelsEnabled`
+- `internal/config/providers_default_state_test.go::TestEnsureProvidersDoesNotRewriteUserState`
+
 ## 2. API Key 的展示与存储
 
 | 项 | 规则 |
@@ -65,9 +91,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | `uiScale` | 80–150（百分比，整窗缩放） | 100 |
 | `chatFontSize` | 11–22 px | 14 |
 | `codeFontSize` | 10–20 px | 12 |
-| `wrapCodeLines` | bool | false |
 | `codeThemeLight` / `codeThemeDark` | `lobe` / `github-light` / `github-dark` | GitHub 亮/暗 |
-| `showLineNumbers` | bool（预留，当前无渲染方） | false |
 
 `Normalize()` 在 `LoadConfig` 与 `SaveConfig` 各执行一次：空值回落默认、越界收敛、
 未知枚举回落到安全值。
@@ -75,31 +99,33 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 ### 3.2 版式（对齐原版 ZCode）
 
 ```
-外观（18px 粗体）
-说明（11px 次要色）
-界面设置（13px 粗体）
-说明（11px）
+外观（24px 粗体）
+说明（13px 次要色）
+界面设置（15px 粗体）
+说明（13px 次要色）
 ┌ 圆角卡片（10px / 1px 边框 / BgElevated）──────────────────┐
 │ 界面主题      选择浅色、深色或跟随系统主题。         [下拉 180px] │
 │ ──────────────────────────────────────────────────── │
 │ 界面缩放      按比例缩放整个应用。                    [− 100% +] │
 └──────────────────────────────────────────────────────┘
-代码设置 → 卡片（浅/深代码主题 / 显示行号 / 换行 / 代码字号）
+代码设置 → 卡片（浅/深代码主题 / 代码字号）
 文字 → 卡片（会话正文字号）
 代码预览 → 并排两张卡片：卡头（标题 + 主题名 + 状态标签）+ 代码面板
 ```
 
-- 字号密度与应用其它页面一致（标题 13、说明 11），不再单独放大设置页；
+- 字号层级：页面标题 24/粗体，分组标题 15/粗体，卡片条目 13/常规，说明 12/次要色；
 - 行高 58px、行内边距 12/16，标题与说明左对齐、控件右对齐；
 - 行间分隔线用 `FillSecondary`（`BorderSecondary` 在深色下几乎不可见）；
 - 组间距 18px；预览卡代码面板 1px 边框 + 8px 圆角，去掉语言头与复制按钮；
-- 「显示行号」只展示「即将支持」标签，不提供不可用的开关。
+- 卡片条目 13px 常规字重，粗体只留给页面标题和分组标题；
+- 不提供「显示行号」：会话 Markdown 与右侧面板渲染器目前都没有 gutter。
+- 不提供「长行换行」设置：代码统一横向滚动，避免换行破坏缩进与列对齐。
 
 ### 3.3 生效时机（即时预览）
 
 设置弹窗打开期间，外观分区读取的是 **草稿**（`effectiveAppearance`）：
 
-- 主题、缩放、字号、代码主题、换行在点击的下一帧立即生效；
+- 主题、缩放、字号、代码主题在点击的下一帧立即生效；
 - 只有点「保存并生效」才写盘（`SaveSettings` → `config.Appearance`）；
 - 关闭/取消不写盘，草稿丢弃后界面自动回到已保存值。
 
@@ -111,9 +137,9 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 界面缩放 | 每帧 `c.SetZoom(uiScale)`：整窗内容（文字、图标、间距、布局）一起缩放，覆盖所有页面 |
 | 会话正文字号 | 会话 Markdown `mmd.Theme.FontSize` |
 | 代码字号 | `mmd.Theme.CodeSize = codeFontSize / chatFontSize`；右侧面板 `code.HighlighterProps.FontSize` |
-| 长行换行 | 会话 `mmd.Options.WrapCode`；右侧面板 `code.HighlighterProps.Wrap` |
+| 长行换行 | 固定关闭：会话 `mmd.Options.WrapCode=false`；右侧面板 `code.HighlighterProps.Wrap=false` |
 | 代码主题 | 会话 `mmd.Theme.CodeColors`：`github-light`/`github-dark` 用 `editor.DefaultTheme`，`lobe` 用 `code.Theme(tokens)` |
-| 显示行号 | **暂未提供**：MyGo 的默认代码块没有 gutter，需要自定义 `Options.CodeBlock` 逐行渲染 |
+| 显示行号 | **不提供，也不保留配置字段**：MyGo 的默认代码块没有 gutter；未来要做需同时改会话与右侧面板渲染器 |
 
 ### 3.4.1 底栏与反馈
 
@@ -151,7 +177,20 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 搜索词 / 勾选草稿 / 移除确认 | `SettingsDraft.ProjectManager` | 纯 UI 临时状态，不写配置；重新打开设置时清空 |
 | 最近活动与会话数 | 由 `ListSessions()` 现场聚合 | 不落盘缓存，避免与真实会话事实不一致 |
 
-### 5.2 交互规则
+### 5.2 初始状态：没有出厂项目种子
+
+**规则**：项目清单只由用户行为产生。首次启动（`projects.json` 不存在）、用户删掉
+`~/.cofellow`、以及清单为空，三种情况都必须得到**空列表**，不得回填任何默认项目。
+
+**根因记录**：旧实现 `LoadProjects()` 在文件缺失或 `len(Projects) == 0` 时返回
+`DefaultProjects()`，而后者硬编码了开发者本机 9 个绝对路径（`/home/user/VSCode/...`）。
+后果是用户既看不到空白初始状态，也无法把项目清空——删光后重启会被判定为「未初始化」
+再次播种。该类路径属于开发者环境，不属于产品默认值。
+
+**损坏文件处理**：`projects.json` 解析失败时同样按空列表处理，但**保留原文件**，
+不静默改写为其他内容，交由用户判断。
+
+### 5.3 交互规则
 
 1. **移除语义**：只从侧栏、项目选择器和设置页移除项目；所属会话改为「未归类」并回到任务区；
    不删除会话、记忆、归档数据或磁盘文件。设置页导语必须写明这一点。
@@ -161,7 +200,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
    `CurrentSession.ProjectID` 必须同步清空，防止下一条消息把旧 `ProjectID` 写回会话文件。
 5. **不做「疑似不再使用」推荐**：本期不计算 90 天未使用建议，也不提供「复核」入口。
 
-### 5.3 验收
+### 5.4 验收
 
 - `internal/ui/settings_projects_test.go::TestProjectManagementSelectionAndRemoval`：
   勾选项目 → 出现选择栏 → 确认移除 → 项目从清单消失、会话退回未归类、磁盘文件仍在。
@@ -169,6 +208,34 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
   搜索按名称/路径过滤；会话数与最近活动来自未归档会话。
 - `internal/ui/settings_projects_test.go::TestProjectManagementRendersControls`：
   设置页渲染出搜索框、全选、项目行与移除入口。
+- `internal/ui/projects_state_test.go::TestProjectsStartEmptyWithoutSeed`：全新配置项目区为空。
+- `internal/ui/projects_state_test.go::TestProjectsStayEmptyAfterRemovingAll`：清空后重启仍为空。
+- `internal/ui/projects_state_test.go::TestLoadProjectsIgnoresCorruptFile`：损坏文件不播种、不删除。
+
+### 5.5 项目级执行偏好（模型 + 档位继承）
+
+**规则**：项目实体（`ProjectItem.Execution`）记录该项目的模型与执行档位。在该项目下
+新建任务时继承这些值；不同项目互不影响；未归类任务沿用全局 `selection` /
+`permission.mode`。
+
+| 事实 | 所有者 | 说明 |
+| --- | --- | --- |
+| 项目执行偏好 | `ProjectItem.Execution` → `projects.json` 的 `execution` 段 | `ProviderID` / `ModelID` / `ReasoningLevel` / `PermissionMode` |
+| 写入时机 | `rememberProjectExecutionLocked` | 项目内切模型（`ApplyModelSelection`）或切档位（`selectPermissionMode`）时记录 |
+| 读取时机 | `applyProjectExecutionLocked` | `enterDraft` 进入项目草稿时投影到界面与运行时 |
+| 全局回落 | `config.selection` / `permission.mode` | 项目没有 `execution` 段或未归类任务时使用 |
+
+**设计取舍**：
+- 不挂在会话上：会话是历史记录，档位/模型属于「这个项目怎么干活」的偏好，
+  按会话存会让用户每开一个新任务都要重选一遍。
+- 不挂在全局配置上：全局一份会让 A 项目的选择污染 B 项目。
+- 继承来的模型若已在设置页被关闭或删除，跳过继承、保留当前选择（不写入失效值）。
+- 锁内只收集宿主回调、解锁后再派发，避免宿主反向加锁造成死锁。
+
+**验收**：
+- `internal/ui/project_execution_test.go::TestNewTaskInProjectInheritsPermissionMode`
+- `internal/ui/project_execution_test.go::TestUngroupedTaskKeepsGlobalExecution`
+- `internal/ui/project_execution_test.go::TestProjectExecutionPersists`
 
 ## 6. 归档管理（设置 → 归档管理）
 
@@ -212,24 +279,95 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 分区 | 可改项 | 是否写盘 | 位置 |
 | --- | --- | --- | --- |
 | 模型设置 | 供应商（增删/启停/名称/BaseURL/协议/Key）、模型（增删/启停/参数）、选择 | ✅ | `~/.cofellow/config.json` → `providers` / `selection` / `model` |
-| 外观 | 主题、界面缩放、字号、代码主题、换行 | ✅ | `~/.cofellow/config.json` → `appearance` |
+| 外观 | 主题、界面缩放、会话字号、代码字号、代码主题 | ✅ | `~/.cofellow/config.json` → `appearance` |
+| 个性化 | 用户自定义指令（显式保存） | ✅ | `~/.cofellow/AGENTS.md`（0600 原子写入，注入新会话与子智能体） |
 | 常规 | 工作区 | —（改为只读展示，跟随任务/项目） | 会话记录 `workspacePath` |
 | 常规 | 数据目录/配置文件/会话目录 | 只读展示 | `~/.cofellow/` |
-| 执行档位 | 权限模式 | 由权限内核负责（`config.permission.mode`） | `~/.cofellow/config.json` → `permission` |
+| 执行档位 | 权限模式（Composer 胶囊与设置页共用） | ✅（切换即写盘并回调运行时） | `~/.cofellow/config.json` → `permission.mode` |
 | 记忆 | 记忆总开关 | ✅（点击即写盘） | `~/.cofellow/config.json` → `memory.enabled` |
 | 记忆 | 项目/文件浏览 | 只读展示 | `~/.cofellow/memories/projects/<hash>/memory/` |
-| 技能 / 使用统计 | 只读或暂未提供编辑 | — | — |
+| 技能 / 使用统计 | 只读，无编辑项 | — | 使用统计的数据来源另见 [usage-stats-spec.md](usage-stats-spec.md) |
 
 聊天数据：每轮结束由 `SessionStore.SaveSession` 原子写入
 `~/.cofellow/sessions/<session-id>.json`（用户消息、助手回复、工具调用与结果）。
+逐轮 token 用量由 `SessionStore.RecordTurnUsage` 追加到同一文件的 `turnUsages`，
+统计页的聚合口径与验收见 [usage-stats-spec.md](usage-stats-spec.md)。
 启动时 `NewChatApp` 读取最近会话恢复界面。
 
 供应商与模型在 `EnsureProviders` 中按 ID 去重并合并元数据（历史迁移曾产生重复的
 `deepseek-reasoner`）。
 
-## 7. 记忆设置（设置 → 记忆）
+## 7. 执行档位（权限模式）与计划模式
+
+> 2026-11-19 修订：**计划模式与执行档位是两个独立事实**。此前把 `plan` 当作四选一档位
+> 之一，导致「批准方案后仍不能写文件」——`ApprovePlan` 只改 `plan.Controller` 的状态，
+> 而权限服务的 `mode` 仍是 `plan`，`permission.Check` 里的 `mode == ModePlan` 闸门继续
+> 拒绝所有非只读工具。拆分后 `plan` 只控制闸门，权限档位独立决定允许/询问/拒绝。
 
 ### 7.1 数据与状态所有者
+
+| 事实 | 所有者 | 说明 |
+| --- | --- | --- |
+| 权限档位 | `config.AppConfig.Permission.Mode`（`permission.mode`） | 唯一事实来源；取值 `build` / `guarded` / `yolo` / `edit`（历史值）。**不含 plan** |
+| 计划模式开关 | `config.AppConfig.Permission.PlanEnabled`（`permission.planEnabled`） | 唯一事实来源；布尔值，可与任意权限档位并存 |
+| 界面投影（档位） | `ChatApp.PermissionMode` | 启动时 `syncPermissionModeFromConfig` 读盘，切换时由 `selectPermissionMode` 写盘后更新 |
+| 界面投影（计划） | `ChatApp.PlanEnabled` | 同上，由 `syncPermissionModeFromConfig` 读盘、`setPlanEnabled` 写盘后更新 |
+| 计划模式运行态 | `plan.Controller`（会话级） | `PlanEnabled` 为真时进入；关闭或切会话时退出；批准后退出闸门但保留会话记录 |
+| 闲时任务档位 | `ChatApp.NewOffPeakPermissionMode`（弹窗草稿） | 与全局档位分开，弹窗内试选不改当前会话策略 |
+| 项目级偏好 | `ProjectItem.Execution`（`projects.json`） | 同时记录 `PermissionMode` 与 `PlanEnabled` |
+
+### 7.2 规则
+
+1. **默认值**：`config.DefaultPermissionMode = build`（变更前确认），
+   `config.DefaultPlanEnabled = true`。组合后的首次体验等价于旧版的「plan」默认值：
+   首轮只读、先出计划；但因为两者独立，**批准方案后基础档位 `build` 立即生效，
+   写文件走「变更前确认」的 Ask 分支，而不是被闸门直接拒绝**。
+2. **回落与迁移**：配置缺字段或非法值 → 档位回落 `build`，`PlanEnabled` 缺字段回落 `true`。
+   旧配置里 `permission.mode == "plan"` 的迁移：读盘时把 `Mode` 改成 `build`、
+   `PlanEnabled` 置 `true`，保证升级用户语义不变（首轮仍只读、仍先出计划）。
+3. **切换顺序固定**：写盘 → 更新界面字段 → 回调宿主。
+   - 档位：`OnPermissionModeChanged(mode)`
+   - 计划开关：`OnPlanEnabledChanged(enabled)`
+
+   两个回调分离，禁止用档位回调兼职计划开关（旧实现混在一起的根源）。
+4. **Plan 闸门只由 `plan.Controller` 的运行态驱动**（`IsInPlanMode()`：制定中或待审中）。
+   **不读权限档位，也不读 `permission.planEnabled`**。
+   - 不读档位：这是「批准后能写」成立的前提。
+   - 不读 `planEnabled`：它是「下一个任务是否从计划开始」的意图。若闸门也读它，
+     用户在本会话内批准方案后闸门会重新关上，永远无法继续执行。
+
+   任务开始时（新建任务 / 进入草稿）由 UI 按 `planEnabled` 决定是否 `EnterPlanMode`；
+   进入后闸门生效，批准后控制器离开计划态、闸门随之失效。
+5. **批准后的行为**：`ApprovePlan` 把方案转成会话级工具授权（`GrantTools`），
+   `plan.Controller` 离开制定/待审态，计划闸门随即失效；此后工具按**基础档位**判定
+   （`build` → Ask，`guarded` → 危险才 Ask，`yolo` → 直接放行）。
+   批准不修改 `permission.mode`，也不修改 `planEnabled`（后者是用户对下一次任务的意图）。
+6. **档位与计划都是配置事实，不是会话事实**：切换会话只重置 `plan.Controller` 的会话态，
+   不重置 `permission.mode` 与 `permission.planEnabled`。
+7. **展示名单一来源**：Composer 模式面板、闲时任务弹窗、设置页统一取自
+   `availableModes`（`internal/ui/composer.go`）与 `modeOptionOf`。
+   计划项不再出现在权限单选里，改为面板首行的独立勾选项。
+8. **闲时任务档位隔离**：弹窗里选择档位只改 `NewOffPeakPermissionMode`，不入库全局档位。
+   闲时任务**不继承 `planEnabled`**：无人值守没有审批方，计划闸门会让任务必然失败。
+   弹窗里可选择是否带计划模式，默认关闭。
+
+### 7.3 验收
+
+- `internal/config/permission_config_test.go::TestDefaultPermissionMode`：默认档位为 build。
+- `internal/config/permission_config_test.go::TestLegacyPlanModeMigrates`：
+  `mode=plan` 的旧配置读盘后变成 `build` + `planEnabled=true`。
+- `internal/core/permission/permission_test.go::TestPlanGateIgnoresPermissionMode`：
+  `PlanEnabled=true` 时写文件被拒绝；关闭后同一调用按基础档位判定。
+- `internal/core/plan/controller_test.go::TestApproveOpensGate`：
+  进入计划 → 提交方案 → 批准 → 写工具不再被闸门拒绝。
+- `internal/ui/plan_mode_test.go::TestPlanEnabledAndModeAreIndependent`：
+  切档位不改 `PlanEnabled`；关计划不改档位；两者分别写盘、分别回调。
+- `internal/ui/plan_mode_test.go::TestSessionSwitchResetsPlanState`：
+  切会话清掉计划运行态，但 `permission.mode` 与 `permission.planEnabled` 保持不变。
+
+## 8. 记忆设置（设置 → 记忆）
+
+### 8.1 数据与状态所有者
 
 | 事实 | 所有者 | 说明 |
 | --- | --- | --- |
@@ -280,3 +418,57 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
   关闭态换工作区只更新 `MemStore`，不偷偷恢复召回。
 - `internal/ui/settings_memory_test.go`：开关点击即写盘 + 通知运行时；写盘失败不翻转；
   目录扫描映射项目名、搜索过滤、相对时间格式、分区渲染与快照。
+
+## 9. 个性化（设置 → 个性化）
+
+> 对齐原版 `docs/ui/settings-personalization.md` 的产品规则，落点改为 Go 版数据目录。
+
+### 9.1 单一事实源
+
+| 项 | 值 |
+| --- | --- |
+| 文件 | `{AppHome}/AGENTS.md`，默认 `~/.cofellow/AGENTS.md`；`COFELLOW_HOME` 或测试用 `SetCustomAppHome` 可重定向 |
+| 作用域 | 用户级默认指令：注入之后新建会话的系统提示词，并在子智能体 Spawn 时追加到其系统消息；与项目/工作区无关 |
+| 上限 | 100 KiB（UTF-8 字节数），与原版 `USER_INSTRUCTIONS_MAX_BYTES` 及 CLI adapter 的 `DEFAULT_MAX_BYTES` 一致 |
+| 权限 | 目录按需创建；文件原子写入，固定 `0600` |
+
+- 不读写 `~/.zcode/AGENTS.md`：Go 版配置、会话与记忆都与 Electron 版隔离，两个应用互不覆盖对方的用户指令。
+- 文件缺失或内容为空等价于未配置，不报错。
+- 文件被外部工具改成超过 100 KiB 时，读取侧在 100 KiB 处的合法 UTF-8 边界截断，并追加
+  `[File truncated: AGENTS.md]`；UI 的保存上限仍会阻止从界面写入超限内容。
+
+### 9.2 状态所有权
+
+| 事实 | 所有者 | 说明 |
+| --- | --- | --- |
+| 已保存内容 | `{AppHome}/AGENTS.md` | 唯一事实源；`config.LoadUserInstructions` / `config.SaveUserInstructions` 是唯一读写入口 |
+| 基线 / 草稿 / 读取失败 / 保存位置 | `ChatApp.Personalization` | UI 临时状态，不写 config.json |
+| 进入分区时是否重读 | `ChatApp.personalizationReload` | 打开设置或点击「个性化」导航时置位，渲染完一帧后复位，避免每帧读盘 |
+
+- 草稿归 `ChatApp` 而不是 `SettingsDraft`：切换分区、关闭再打开设置都不丢未保存内容。
+- 重新读文件时的冲突规则与原版一致：**草稿有未保存修改且文件内容仍等于基线** → 保留草稿；
+  否则文件优先（外部修改覆盖旧草稿）。
+- 读取失败不能当成空文件：显示失败文案 + 「重试」，编辑器禁用；基线缺失时任何保存都不可信。
+- 保存是 UI 线程上的同步短文件写入；失败时保留草稿并 toast，成功后才更新基线。
+
+### 9.3 交互
+
+- 侧栏「Agent 能力」组第一项，图标 `User`，点击直接进入编辑器（无二级页、无卡片）。
+- 版式：说明文字 → 编辑器直接铺在页面背景上 → 左「超限提示 / 空位」右「x KB / 100 KB」→ 保存 / 取消 / 未保存提示。
+- 编辑器使用 `ui.TextArea`（多行、可纵向滚动），读取成功前禁用；不用等宽字体。
+- 保存按钮：仅 `dirty && !overLimit` 可用，`action.Primary`；取消按钮：仅 `dirty` 可用，丢弃修改恢复基线。
+- `Ctrl+S` / `Cmd+S` 与保存按钮等价；不可保存时也吞掉按键，不产生其它副作用。
+- 保存成功后 toast「已保存」，并回调 `OnUserInstructionsChanged`，由宿主热更新 TurnLoop 系统提示词
+  与子智能体管理器的指令快照；已存在的会话历史里保留旧 system prompt，
+  因此生效边界是**后续新建会话**（与原版「新会话生效」一致）。
+
+### 9.4 验收
+
+- `internal/config/user_instructions_test.go`：路径跟随 AppHome；缺失返回空；原子写入后权限 `0600`；
+  超限拒绝且不改旧文件；外部超限读取截断。
+- `internal/agent/user_instructions_test.go`：构造期注入；`ReloadUserInstructions` 后 TurnLoop 的
+  SystemPrompt 立即包含新内容。
+- `internal/core/subagent/manager_user_instructions_test.go`：子智能体提示词追加用户指令；
+  清空后不残留。
+- `internal/ui/settings_personalization_test.go`：载入/保存/取消/超限阻断/草稿跨分区保留；
+  读取失败禁用编辑；文件外部变化时文件优先；Ctrl+S 落盘；浅色/深色正文快照。

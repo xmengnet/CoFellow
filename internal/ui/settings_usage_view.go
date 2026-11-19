@@ -1,0 +1,707 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/usage"
+)
+
+// 本文件实现「设置 → 使用统计」的页面渲染（对齐原版 AppUsagePanel）。
+// 数据来自 usageStatsState.Snapshot（由 internal/usage 聚合），渲染只读快照，
+// 扫描与失效规则见 usage_view.go。
+
+// usageRanges 范围 tab 顺序，与原版一致（all 只用于摘要，不提供切换）。
+var usageRanges = []usage.Range{usage.Range7d, usage.Range30d}
+
+func usageRangeLabel(r usage.Range) string {
+	switch r {
+	case usage.Range7d:
+		return "近 7 日"
+	case usage.Range30d:
+		return "近 30 日"
+	default:
+		return "全部时间"
+	}
+}
+
+// renderUsagePage 使用统计整页。
+func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
+	st := &app.SettingsDraft.UsageStats
+	if st.Range == "" {
+		st.Range = usage.Range7d
+	}
+	app.ensureUsageStats(st)
+
+	app.settingsScrollBody(c, func() {
+		settingsPageIntro(c, "使用统计", "按本地会话的真实用量聚合；切换区间会重新扫描，数据不会上传。")
+
+		// 范围 tabs + 刷新
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+			app.renderUsageRangeTabs(c, tk, st)
+			ui.Spacer(c)
+			if st.Scanning {
+				display.Text(c, "正在统计…", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+			}
+			if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
+				Size: theme.Small, Title: "重新统计",
+			}).Clicked() {
+				app.invalidateUsageStats()
+			}
+		})
+
+		if st.ScanErr != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				display.Text(c, "读取用量统计失败："+st.ScanErr,
+					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall}).TextColor(tk.Error)
+				if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
+					app.invalidateUsageStats()
+				}
+			})
+			return
+		}
+
+		// 首次扫描未完成：给占位说明，不显示空白网格。
+		if !st.Loaded {
+			display.Text(c, "正在读取本地会话的用量记录…",
+				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			return
+		}
+
+		snap := st.Snapshot
+		if !snap.HasData {
+			app.renderUsageEmptyState(c, tk)
+			return
+		}
+
+		app.renderUsageSummaryStrip(c, tk, snap)
+		app.renderUsageHeatmap(c, tk, snap)
+		app.renderUsageDailyTrend(c, tk, snap)
+		app.renderUsageModelDonut(c, tk, snap)
+		app.renderUsageModelList(c, tk, snap)
+		app.renderUsageToolList(c, tk, snap)
+	})
+}
+
+// renderUsageDailyTrend 每日 Token 趋势：每个模型一条折线。
+// X 轴按每日序列等分，Y 轴上限取可见序列的单点峰值（不是每日总量），
+// 避免多条非堆叠折线被总量范围压扁。
+func (app *ChatApp) renderUsageDailyTrend(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	days := snap.DailyModelUsage
+	if len(days) == 0 {
+		return
+	}
+
+	// 取前 6 个模型作为独立折线，其余并入「其他」。
+	series, otherSeries := usageTrendSeries(snap)
+
+	// Y 上限：所有可见序列里的单点峰值。
+	peak := float32(0)
+	for _, values := range series {
+		for _, v := range values {
+			if v > peak {
+				peak = v
+			}
+		}
+	}
+	for _, v := range otherSeries {
+		if v > peak {
+			peak = v
+		}
+	}
+	if peak <= 0 {
+		peak = 1
+	}
+
+	settingsSectionHeading(c, "每日 Token 趋势",
+		fmt.Sprintf("按天展示各模型的 Token 用量变化，共 %d 天。", len(days)), func() {
+			ui.Column(c).FillWidth().Gap(8).Padding(12).Radius(10).
+				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Children(func() {
+				// 图例
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
+					for i, m := range snap.Models {
+						if i >= 6 {
+							break
+						}
+						ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+							ui.Box(c).Size(8, 8).Radius(2).Background(usageChartColor(tk, i))
+							display.Text(c, usageModelLabel(m.ModelID),
+								display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+						})
+					}
+				})
+
+				// 绘图区高 160：用 Draw 画网格与折线，坐标由 chart 换算。
+				ui.Box(c).FillWidth().Height(160).Draw(func(p *ui.Painter, r ui.Rect) {
+					ys := chart.NewLinear(0, float64(peak)).Nice(4)
+					// 横向网格 + Y 轴刻度
+					for _, tick := range ys.Ticks(4) {
+						y := chart.Y(r, tick.At)
+						p.Line(r.X, y, r.X+r.W, y, 1, tk.BorderSecondary)
+					}
+					// 每条序列：x 等分，y 按峰值换算。按模型顺序取色，与图例一致。
+					modelIDs := usageTrendModelIDs(snap)
+					for i, id := range modelIDs {
+						drawUsageLine(p, r, series[id], ys, usageChartColor(tk, i))
+					}
+					if len(otherSeries) > 0 {
+						drawUsageLine(p, r, otherSeries, ys, tk.TextTertiary)
+					}
+				})
+
+				// X 轴首尾日期标签（中间刻度省略，避免窄宽度下重叠）。
+				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+					display.Text(c, shortDate(days[0].Date),
+						display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+					display.Text(c, shortDate(days[len(days)-1].Date),
+						display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				})
+			})
+		})
+}
+
+// drawUsageLine 在给定矩形里按归一化 x/峰值 y 画一条折线。
+func drawUsageLine(p *ui.Painter, r ui.Rect, values []float32, ys chart.Linear, color ui.Color) {
+	n := len(values)
+	if n == 0 {
+		return
+	}
+	xs := make([]float32, n)
+	for i := range xs {
+		if n == 1 {
+			xs[i] = 0.5
+		} else {
+			xs[i] = float32(i) / float32(n-1)
+		}
+	}
+	// 值转归一化 y（0..1），供 chart.Line 再换算到像素。
+	yNorm := make([]float32, n)
+	for i, v := range values {
+		yNorm[i] = ys.At(float64(v))
+	}
+	p.StrokePath(chart.Line(r, xs, yNorm, chart.CurveLinear), 1.5, color)
+}
+
+// usageTrendModelIDs 趋势图展示的模型 ID（前 6 个，按 token 降序）。
+func usageTrendModelIDs(snap usage.Snapshot) []string {
+	ids := make([]string, 0, 6)
+	for i, m := range snap.Models {
+		if i >= 6 {
+			break
+		}
+		ids = append(ids, m.ModelID)
+	}
+	return ids
+}
+
+// usageTrendSeries 按模型拆出折线序列（前 6 个）与「其他」序列。
+func usageTrendSeries(snap usage.Snapshot) (map[string][]float32, []float32) {
+	ids := usageTrendModelIDs(snap)
+	series := make(map[string][]float32, len(ids))
+	for _, id := range ids {
+		series[id] = make([]float32, len(snap.DailyModelUsage))
+	}
+	other := make([]float32, len(snap.DailyModelUsage))
+	known := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		known[id] = true
+	}
+
+	for di, day := range snap.DailyModelUsage {
+		for _, m := range day.Models {
+			if known[m.ModelID] {
+				series[m.ModelID][di] += float32(m.Tokens)
+			} else {
+				other[di] += float32(m.Tokens)
+			}
+		}
+	}
+	return series, other
+}
+
+// renderUsageModelDonut 模型占比环形图：左图右明细。
+func (app *ChatApp) renderUsageModelDonut(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	if len(snap.Models) == 0 || snap.Summary.TotalTokens <= 0 {
+		return
+	}
+
+	// 前 6 个模型 + 可能的「其他」构成扇区。
+	shares := make([]float64, 0, 7)
+	colors := make([]ui.Color, 0, 7)
+	labels := make([]string, 0, 7)
+	for i, m := range snap.Models {
+		if i >= 6 {
+			break
+		}
+		shares = append(shares, float64(m.Tokens))
+		colors = append(colors, usageChartColor(tk, i))
+		labels = append(labels, usageModelLabel(m.ModelID))
+	}
+	if _, restTokens := usageModelRest(snap); restTokens > 0 {
+		shares = append(shares, float64(restTokens))
+		colors = append(colors, tk.TextTertiary)
+		labels = append(labels, "其他模型")
+	}
+
+	slices := chart.Pie(shares, 0.02)
+
+	settingsSectionHeading(c, "模型占比", "按真实 Token 统计的模型分布。", func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
+			ui.Box(c).Width(160).Height(160).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				outer := minF(r.W, r.H) / 2 * 0.92
+				inner := outer * 0.60
+				for i, s := range slices {
+					p.FillPath(chart.Sector(cx, cy, inner, outer, s), colors[i])
+				}
+			})
+
+			// 右侧明细
+			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
+				total := 0
+				for _, m := range snap.Models {
+					total += m.Tokens
+				}
+				for i := range shares {
+					share := 0.0
+					if total > 0 {
+						share = shares[i] / float64(total)
+					}
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Box(c).Size(8, 8).Radius(2).Background(colors[i])
+						display.Text(c, labels[i], display.TextProps{FontSize: FontSmall, Rows: 1})
+						ui.Spacer(c)
+						display.Text(c, formatTokens(int(shares[i])), display.TextProps{
+							FontSize: FontSmall, Code: true, Rows: 1,
+						})
+						display.Text(c, formatPercent(share), display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+						})
+					})
+				}
+			})
+		})
+	})
+}
+
+// minF 返回两个 float32 中较小者。
+func minF(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// shortDate 把 yyyy-MM-dd 缩成 MM-dd。
+func shortDate(date string) string {
+	if len(date) >= 10 {
+		return date[5:10]
+	}
+	return date
+}
+
+// renderUsageRangeTabs 范围切换 pill。
+func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *usageStatsState) {
+	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(2).Radius(8).
+		Background(tk.FillQuaternary).Children(func() {
+		for _, r := range usageRanges {
+			r := r
+			active := st.Range == r
+			btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(6).
+				AlignItems(ui.Center).Justify(ui.Center).
+				Cursor(ui.CursorPointer).Label(usageRangeLabel(r))
+			if active {
+				btn.Background(tk.BgContainer).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.12))
+			} else if btn.Hovered() {
+				btn.Background(tk.FillTertiary)
+			}
+			btn.Children(func() {
+				props := display.TextProps{FontSize: FontSmall}
+				if active {
+					props.Strong = true
+				} else {
+					props.Type = display.TextSecondary
+				}
+				display.Text(c, usageRangeLabel(r), props)
+			})
+			if btn.Clicked() && !active {
+				// 切范围 = 换一份聚合口径，必须重算快照。
+				st.Range = r
+				app.invalidateUsageStats()
+			}
+		}
+	})
+}
+
+// renderUsageSummaryStrip 摘要条：5 项指标等分 + 1px 分隔线。
+func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	s := snap.Summary
+	items := []struct {
+		label string
+		value string
+	}{
+		{"累计 Token", formatTokens(s.TotalTokens)},
+		{"峰值 Token", formatTokens(s.PeakDayTokens)},
+		{"最长聊天时长", formatDurationMs(s.LongestSessionMs)},
+		{"当前连续天数", fmt.Sprintf("%d 天", s.CurrentStreakDays)},
+		{"最长连续天数", fmt.Sprintf("%d 天", s.LongestStreakDays)},
+	}
+
+	settingsPanel(c, tk, func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+			for i, item := range items {
+				if i > 0 {
+					ui.Box(c).Width(1).Background(tk.BorderSecondary)
+				}
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(12, 12).
+					AlignItems(ui.Center).Gap(4).Children(func() {
+					display.Text(c, item.value,
+						display.TextProps{FontSize: FontTitle, Strong: true, Rows: 1})
+					display.Text(c, item.label,
+						display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1})
+				})
+			}
+		})
+
+		if snap.HasEstimated {
+			ui.Row(c).FillWidth().Padding(8, 12).AlignItems(ui.Center).Gap(6).
+				BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
+				display.Icon(c, lucide.Info(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
+				display.Text(c, "部分轮次未拿到供应商用量，对应数字按字符估算",
+					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+			})
+		}
+	})
+
+	// 次级指标：会话/轮次/工具/缓存命中率。
+	app.renderUsageSecondaryMetrics(c, tk, s)
+}
+
+// renderUsageSecondaryMetrics 第二行指标卡（会话、轮次、工具调用、缓存命中）。
+func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens, s usage.Summary) {
+	cards := []struct {
+		label string
+		value string
+	}{
+		{"会话数", fmt.Sprintf("%d", s.TotalSessions)},
+		{"对话轮次", fmt.Sprintf("%d", s.TotalTurns)},
+		{"活跃天数", fmt.Sprintf("%d", s.ActiveDays)},
+		{"工具调用", fmt.Sprintf("%d", s.ToolCallCount)},
+		{"缓存命中率", formatPercent(s.CacheHitRate)},
+	}
+	ui.Row(c).FillWidth().Gap(8).Children(func() {
+		for _, card := range cards {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 12).Radius(10).
+				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(3).Children(func() {
+				display.Text(c, card.label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				display.Text(c, card.value, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			})
+		}
+	})
+}
+
+// renderUsageHeatmap 52 周 Token 活动网格。
+// 每列一周、每行从周日到周六；格色按单日 token 相对峰值分级。
+func (app *ChatApp) renderUsageHeatmap(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	hm := snap.Heatmap
+	settingsSectionHeading(c, "Token 活动", "最近 52 周的每日用量，颜色越深代表当日消耗越多。", func() {
+		ui.Column(c).FillWidth().Gap(8).Padding(12).Radius(10).
+			Background(tk.BgElevated).Border(1, tk.BorderSecondary).Children(func() {
+			// 52 列等分，每列 7 个固定尺寸格子。
+			// 不用 AspectRatio：它按「宽度/比率」推高度，列宽由弹性分配得到、
+			// 布局前为 0，算出来高度也是 0，整张网格会退化成一列竖条。
+			ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(usageHeatmapGap).Children(func() {
+				for _, week := range hm.Weeks {
+					week := week
+					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(usageHeatmapGap).Children(func() {
+						for _, cell := range week.Days {
+							cell := cell
+							box := ui.Box(c).FillWidth().Height(usageHeatmapCellSize).Radius(2).
+								Background(usageHeatmapColor(tk, cell.Level))
+							if !cell.Empty {
+								box.Border(1, tk.BorderSecondary)
+							}
+							if cell.Empty {
+								box.Label(fmt.Sprintf("%s 无用量", cell.Date))
+							} else {
+								box.Label(usageHeatmapCellLabel(cell))
+								box.Tooltip(usageHeatmapCellLabel(cell))
+							}
+						}
+					})
+				}
+			})
+
+			// 月份标签：按周首日所属月份分组，避免逐格重复文字。
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(2).Children(func() {
+				for _, label := range usageHeatmapMonthLabels(hm) {
+					label := label
+					ui.Box(c).Grow(float32(label.span)).Basis(0).Children(func() {
+						if label.text != "" {
+							display.Text(c, label.text,
+								display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+						}
+					})
+				}
+			})
+
+			// 图例：较少 → 较多
+			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
+				display.Text(c, "较少", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				for level := 0; level <= 4; level++ {
+					ui.Box(c).Size(10, 10).Radius(2).Background(usageHeatmapColor(tk, level))
+				}
+				display.Text(c, "较多", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+			})
+		})
+	})
+}
+
+// renderUsageModelList 模型用量：顶部为占比条，下面是明细行。
+func (app *ChatApp) renderUsageModelList(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	if len(snap.Models) == 0 {
+		return
+	}
+	settingsSectionHeading(c, "模型用量", "按真实 Token 统计各模型占比。", func() {
+		ui.Column(c).FillWidth().Radius(10).Background(tk.BgElevated).
+			Border(1, tk.BorderSecondary).Clip().Children(func() {
+			// 顶部占比条：前 6 个模型用图表色，其余合并。
+			app.renderUsageModelShareBar(c, tk, snap)
+
+			for i, m := range snap.Models {
+				if i >= 6 {
+					break
+				}
+				m := m
+				if i > 0 {
+					settingsCardDivider(c, tk)
+				}
+				ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Box(c).Size(8, 8).Radius(2).Background(usageChartColor(tk, i))
+					display.Text(c, usageModelLabel(m.ModelID), display.TextProps{
+						FontSize: FontSmall, Rows: 1,
+					})
+					ui.Spacer(c)
+					display.Text(c, formatTokens(m.Tokens), display.TextProps{
+						FontSize: FontSmall, Code: true, Rows: 1,
+					})
+					display.Text(c, formatPercent(m.Share(snap.Summary.TotalTokens)),
+						display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				})
+			}
+
+			// 超出 6 个时的合并行。
+			if rest, restTokens := usageModelRest(snap); rest > 0 {
+				settingsCardDivider(c, tk)
+				ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Box(c).Size(8, 8).Radius(2).Background(tk.TextTertiary)
+					display.Text(c, fmt.Sprintf("其他模型（%d 个）", rest), display.TextProps{
+						FontSize: FontSmall, Rows: 1,
+					})
+					ui.Spacer(c)
+					display.Text(c, formatTokens(restTokens), display.TextProps{
+						FontSize: FontSmall, Code: true, Rows: 1,
+					})
+					display.Text(c, formatPercent(float64(restTokens)/float64(max(snap.Summary.TotalTokens, 1))),
+						display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				})
+			}
+		})
+	})
+}
+
+// renderUsageModelShareBar 顶部横向占比条。
+func (app *ChatApp) renderUsageModelShareBar(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	total := snap.Summary.TotalTokens
+	if total <= 0 {
+		return
+	}
+	appearanceCardInner := ui.Row(c).FillWidth().Height(10).Children(func() {
+		sum := 0
+		for i, m := range snap.Models {
+			if i >= 6 {
+				break
+			}
+			share := float64(m.Tokens) / float64(total)
+			if share <= 0 {
+				continue
+			}
+			sum += m.Tokens
+			ui.Box(c).Grow(float32(share)).Basis(0).Background(usageChartColor(tk, i))
+		}
+		// 剩余（第 7 个及以后）用弱色补齐，保证条总是满宽。
+		if rest := total - sum; rest > 0 {
+			ui.Box(c).Grow(float32(float64(rest) / float64(total))).Basis(0).
+				Background(tk.TextTertiary)
+		}
+	})
+	appearanceCardInner.Clip()
+}
+
+// renderUsageToolList 工具用量明细。
+func (app *ChatApp) renderUsageToolList(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
+	if len(snap.Tools) == 0 {
+		return
+	}
+	settingsSectionHeading(c, "工具用量", "按工具统计调用次数、失败率与平均耗时。", func() {
+		ui.Column(c).FillWidth().Radius(10).Background(tk.BgElevated).
+			Border(1, tk.BorderSecondary).Clip().Children(func() {
+			for i, tool := range snap.Tools {
+				if i >= 8 {
+					break
+				}
+				tool := tool
+				if i > 0 {
+					settingsCardDivider(c, tk)
+				}
+				ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+					display.Text(c, tool.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
+					ui.Spacer(c)
+					display.Text(c, fmt.Sprintf("%d 次", tool.Calls), display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+					})
+					if tool.Errors > 0 {
+						display.Text(c, fmt.Sprintf("失败 %s", formatPercent(tool.ErrorRate())),
+							display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.Error)
+					}
+					display.Text(c, formatDurationMs(tool.AvgDurationMs()), display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+					})
+				})
+			}
+		})
+	})
+}
+
+// renderUsageEmptyState 无记录时的空态：统一用 Lobe 的 display.Empty，
+// 与插件市场等页的空态保持同一套图标/标题/说明间距。
+func (app *ChatApp) renderUsageEmptyState(c *ui.Context, tk *theme.Tokens) {
+	ui.Column(c).FillWidth().Padding(32).Radius(10).Border(1, tk.BorderSecondary).
+		Children(func() {
+			display.Empty(c, display.EmptyProps{
+				Icon:        lucide.ChartBar(),
+				Title:       "还没有可展示的数据",
+				Description: "当前区间内还没有产生过对话，开始一轮对话后这里会显示用量。",
+			})
+		})
+}
+
+// ---------------------------------------------------------------- 小工具
+
+// 热力图几何：格子固定高度与间距。
+// 原版用 CSS grid 的 minmax(0,1fr) 让格子随宽度变化；mygo 的弹性列在布局前
+// 宽度为 0，无法再由宽度推高度，因此这里给固定高度，列宽仍由 Row 等分。
+const (
+	usageHeatmapCellSize float32 = 10
+	usageHeatmapGap      float32 = 2
+)
+
+// usageHeatmapCellLabel 单格 tooltip/无障碍文案。
+func usageHeatmapCellLabel(cell usage.HeatmapCell) string {
+	parts := []string{cell.Date, formatTokens(cell.Tokens) + " tokens"}
+	if cell.Turns > 0 {
+		parts = append(parts, fmt.Sprintf("%d 轮", cell.Turns))
+	}
+	if cell.ToolCalls > 0 {
+		parts = append(parts, fmt.Sprintf("%d 次工具", cell.ToolCalls))
+	}
+	return strings.Join(parts, " · ")
+}
+
+type usageMonthLabel struct {
+	text string
+	span int
+}
+
+// usageHeatmapMonthLabels 按周首日所在月份分组生成底部标签。
+// 跨 13 个月时只保留最近 12 个文案，多余起始段保留占位以维持列对齐。
+func usageHeatmapMonthLabels(hm usage.Heatmap) []usageMonthLabel {
+	if len(hm.Weeks) == 0 {
+		return nil
+	}
+	var labels []usageMonthLabel
+	for _, week := range hm.Weeks {
+		m := week.Days[0].Date
+		text := ""
+		if len(m) >= 7 {
+			// 月份文案：「11 月」
+			text = fmt.Sprintf("%s 月", strings.TrimLeft(m[5:7], "0"))
+		}
+		if len(labels) > 0 && labels[len(labels)-1].text == text {
+			labels[len(labels)-1].span++
+			continue
+		}
+		labels = append(labels, usageMonthLabel{text: text, span: 1})
+	}
+	const visibleMonths = 12
+	if extra := len(labels) - visibleMonths; extra > 0 {
+		for i := 0; i < extra; i++ {
+			labels[i].text = ""
+		}
+	}
+	return labels
+}
+
+// usageModelRest 返回「其他模型」个数与 token 合计。
+func usageModelRest(snap usage.Snapshot) (count, tokens int) {
+	if len(snap.Models) <= 6 {
+		return 0, 0
+	}
+	for _, m := range snap.Models[6:] {
+		tokens += m.Tokens
+	}
+	return len(snap.Models) - 6, tokens
+}
+
+// usageModelLabel 模型展示名；空 ID 回落到「未知模型」。
+func usageModelLabel(id string) string {
+	if strings.TrimSpace(id) == "" {
+		return "未知模型"
+	}
+	return id
+}
+
+// formatDurationMs 把毫秒格式化成「N 天 M 小时」这类紧凑中文。
+func formatDurationMs(ms int64) string {
+	if ms <= 0 {
+		return "0 分钟"
+	}
+	minutes := ms / 60000
+	days := minutes / (24 * 60)
+	hours := (minutes % (24 * 60)) / 60
+	rest := minutes % 60
+
+	parts := make([]string, 0, 3)
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%d 天", days))
+	}
+	if hours > 0 {
+		parts = append(parts, fmt.Sprintf("%d 小时", hours))
+	}
+	if rest > 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%d 分钟", rest))
+	}
+	return strings.Join(parts, " ")
+}
+
+// formatPercent 把 0..1 的比例格式化成百分比。
+func formatPercent(v float64) string {
+	if v <= 0 {
+		return "0%"
+	}
+	if v >= 1 {
+		return "100%"
+	}
+	if v < 0.01 {
+		return "<1%"
+	}
+	return fmt.Sprintf("%d%%", int(v*100))
+}

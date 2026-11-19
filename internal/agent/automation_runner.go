@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -85,16 +86,34 @@ func (r *Runtime) executeDetachedTurn(ctx context.Context, sess *session.Session
 		Extractor:     r.Extractor,
 		WorkspacePath: r.workspacePath,
 		SkillsPrompt:  r.skillPrompt(),
-		Permission:    r.detachedPermission(mode),
+		// 定时/闲时任务同样是用户发起的 Agent 轮次，必须带上个性化指令；
+		// 以前在 detached 循环里漏传 SystemPrompt，这类任务完全不遵循用户偏好。
+		SystemPrompt: r.currentSystemPrompt(),
+		Permission:   r.detachedPermission(mode),
 	})
+	if r.Config != nil {
+		detached.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
+	}
 
 	history, err := detached.ExecuteTurn(ctx, prompt, sess.Messages)
+
+	// 自动化轮次同样消耗 token，必须计入使用统计；否则「总计 Tokens」长期偏低。
+	status := types.TurnUsageCompleted
 	if err != nil {
-		return "", err
+		status = types.TurnUsageError
+		if errors.Is(err, context.Canceled) {
+			status = types.TurnUsageCancelled
+		}
 	}
-	sess.Messages = history
+	if err == nil {
+		sess.Messages = history
+	}
 	if r.SessStore != nil {
 		_ = r.SessStore.SaveSession(sess)
+		_ = r.SessStore.RecordTurnUsage(sess.ID, detached.LastTurnDetail(status))
+	}
+	if err != nil {
+		return "", err
 	}
 	return lastAssistantText(history), nil
 }

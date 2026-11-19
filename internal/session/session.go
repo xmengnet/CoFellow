@@ -30,6 +30,14 @@ type Session struct {
 	Messages        []types.ModelMessage `json:"messages"`
 	// Usage 是该会话累计 token 用量。旧会话没有该字段时按零值处理，读取不受影响。
 	Usage *types.TokenUsage `json:"usage,omitempty"`
+	// TurnUsages 是逐轮用量明细（时间 / 逐步模型归属 / 工具结算），供设置页统计聚合。
+	// 唯一写入入口是 RecordTurnUsage；旧会话缺该字段时按空处理。
+	TurnUsages []types.TurnUsageRecord `json:"turnUsages,omitempty"`
+	// LastBreakdown 是最近一次真实请求的输入 token 分类（系统提示词 / 工具 / 技能 / 消息…）。
+	// 修复背景（用户 2026-11-19 报障「上下文容量都显示消息」）：它此前只存在 ChatApp 内存里，
+	// 切换会话时被重新按字符估算成「全部归入消息」，各来源比例丢失。
+	// 现在随会话落盘，切回该会话时恢复上一次真实请求的拆分。
+	LastBreakdown *types.ContextBreakdown `json:"lastBreakdown,omitempty"`
 }
 
 // SessionMeta 描述用于左侧列表快速展示的轻量元数据
@@ -151,11 +159,35 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Messages:        cloned,
+		TurnUsages:      forkTurnUsages(prefix, src.TurnUsages),
 	}
 	if err := s.saveLocked(branch); err != nil {
 		return nil, err
 	}
 	return branch, nil
+}
+
+// forkTurnUsages 按分支前缀截取轮次用量。
+//
+// 对齐方式：前缀里每条用户消息开启一轮，因此「轮次数 = 前缀中的 RoleUser 条数」。
+// 分支继承的上下文正好覆盖这些轮次，它们的 token 也确实被消耗过，计入分支是准确的；
+// 超出此数（前缀只到半轮）之后的记录不复制，避免分支带上它没经历过的用量。
+// 源会话可能没有明细（改造前的旧会话），此时返回空。
+func forkTurnUsages(prefix []types.ModelMessage, src []types.TurnUsageRecord) []types.TurnUsageRecord {
+	turns := 0
+	for _, m := range prefix {
+		if m.Role == types.RoleUser {
+			turns++
+		}
+	}
+	if turns == 0 || len(src) == 0 {
+		return nil
+	}
+	if turns > len(src) {
+		// 明细缺失（旧会话或采集未接线）：不猜，留空。
+		return nil
+	}
+	return append([]types.TurnUsageRecord(nil), src[:turns]...)
 }
 
 // forkPrefixComplete 检查前缀里每个工具调用都有匹配结果（Provider 端已执行的调用除外）。
@@ -195,6 +227,33 @@ func (s *SessionStore) SaveSession(sess *Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	sess.UpdatedAt = time.Now()
+	return s.saveLocked(sess)
+}
+
+// RecordTurnUsage 追加一轮用量明细，并同步累加会话级 Usage。
+//
+// 这是 TurnUsages 的唯一写入入口：调用方禁止先改 Session.TurnUsages 再各自
+// SaveSession，否则并发轮次会互相覆盖、Usage 与明细也会不一致。
+// 会话不存在时返回错误，由调用方决定是否忽略（自动化任务的会话已落盘，正常不会失败）。
+func (s *SessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsageRecord) error {
+	if sessionID == "" {
+		return fmt.Errorf("record turn usage: empty session id")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, err := s.loadLocked(sessionID)
+	if err != nil {
+		return err
+	}
+	sess.TurnUsages = append(sess.TurnUsages, rec)
+	if usage := rec.Totals(); !usage.IsZero() {
+		if sess.Usage == nil {
+			sess.Usage = &types.TokenUsage{}
+		}
+		sess.Usage.Add(usage)
+	}
 	sess.UpdatedAt = time.Now()
 	return s.saveLocked(sess)
 }

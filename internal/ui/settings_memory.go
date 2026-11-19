@@ -65,11 +65,9 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			display.Text(c,
-				"让智能体记住你的偏好、反馈与项目背景；所有记忆只保存在本机。",
-				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-			app.appearanceCard(c, tk, func() {
-				app.appearanceRow(c, "工作区记忆", "开启后从下一轮开始召回并沉淀记忆，可能增加模型调用与 Token 成本。", func() {
+			settingsPageIntro(c, "记忆", "让智能体记住你的偏好、反馈与项目背景；所有记忆只保存在本机。")
+			settingsPanel(c, tk, func() {
+				settingsCardRow(c, "工作区记忆", "开启后从下一轮开始召回并沉淀记忆，可能增加模型调用与 Token 成本。", func() {
 					settingsToggle(c, tk, app.MemoryEnabled, "记忆开关", func() {
 						app.SetMemoryEnabled(!app.MemoryEnabled)
 					})
@@ -114,10 +112,10 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 		return
 	}
 
-	app.appearanceSection(c, "已保存的工作区记忆", "选择一个项目查看它保存的全部记忆；列表只读，可打开文件或定位目录。", func() {
+	settingsSectionHeading(c, "已保存的工作区记忆", "选择一个项目查看它保存的全部记忆；列表只读，可打开文件或定位目录。", func() {
 		if len(st.Catalog) == 0 {
 			ui.Column(c).FillWidth().Padding(32).AlignItems(ui.Center).Gap(8).
-				Radius(10).Border(1, tk.BorderSecondary).Children(func() {
+				Radius(tk.BorderRadiusLG).Border(1, tk.BorderSecondary).Children(func() {
 				display.Icon(c, lucide.Brain(), display.IconProps{Size: 20}).TextColor(tk.TextTertiary)
 				display.Text(c, "暂无已保存的工作区记忆", display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
@@ -171,7 +169,7 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 		}
 
 		now := time.Now()
-		ui.Column(c).FillWidth().Radius(10).Clip().Border(1, tk.BorderSecondary).
+		ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Clip().Border(1, tk.BorderSecondary).
 			Background(tk.BgElevated).Children(func() {
 			ui.Row(c).FillWidth().Height(34).Padding(0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
 				display.Text(c, "文件", display.TextProps{

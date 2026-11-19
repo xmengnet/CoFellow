@@ -46,6 +46,15 @@ type SubagentInstance struct {
 	History     []types.ModelMessage `json:"history,omitempty"`
 	CreatedAt   time.Time            `json:"created_at"`
 	FinishedAt  *time.Time           `json:"finished_at,omitempty"`
+	// ParentCallID 是派生该实例的父级工具调用 ID（来自 tools.CallIDFromContext）。
+	// UI 用它把子代理进度挂到「发送 Agent 那次调用」的工具卡上；为空说明
+	// 实例不是经调度器派生的（例如 CLI 直接调用 Manager）。
+	ParentCallID string `json:"parent_call_id,omitempty"`
+	// Steps / RecentTools / StreamedText 是事件镜像产生的进度快照，
+	// 只用于展示与 TaskOutput，不参与子代理自身的推理。
+	Steps        int      `json:"steps,omitempty"`
+	RecentTools  []string `json:"recent_tools,omitempty"`
+	StreamedText string   `json:"-"`
 
 	mu       sync.RWMutex
 	doneChan chan struct{}
@@ -72,8 +81,10 @@ func (inst *SubagentInstance) GetReport() (string, string) {
 
 // SpawnOptions 子智能体启动参数
 type SpawnOptions struct {
-	Description      string       `json:"description"`
-	Prompt           string       `json:"prompt"`
-	SubagentType     SubagentType `json:"subagent_type"`
-	RunInBackground  bool         `json:"run_in_background"`
+	Description     string       `json:"description"`
+	Prompt          string       `json:"prompt"`
+	SubagentType    SubagentType `json:"subagent_type"`
+	RunInBackground bool         `json:"run_in_background"`
+	// ParentCallID 是派生本实例的父级工具调用 ID，由 AgentTool 从 ctx 读取填入。
+	ParentCallID string `json:"-"`
 }

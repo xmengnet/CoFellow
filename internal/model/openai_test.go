@@ -53,7 +53,10 @@ func TestClient_StreamingAndToolCallsCoalescing(t *testing.T) {
 		Model:   "deepseek-reasoner",
 	}, handler)
 
-	ctx := context.Background()
+	// 流归属是 fail-closed：只有显式标记为父轮的调用才会把增量写进 handler。
+	// 裸 context.Background() 现在代表「内部辅助调用」（记忆召回/提炼），必须静默；
+	// 语义见 docs/message-stream-rendering-spec.md §3.1 与 stream_scope_test.go。
+	ctx := types.WithParentTurn(context.Background())
 	messages := []types.ModelMessage{
 		{
 			Role: types.RoleUser,

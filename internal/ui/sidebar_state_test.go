@@ -65,6 +65,9 @@ func TestToggleAllProjectsSwitchesBothWays(t *testing.T) {
 	useTempAppHome(t)
 
 	app := NewChatApp(nil, nil, nil, nil)
+	// 项目来自用户清单而非出厂种子，这里显式建两个项目。
+	app.AddProject(&ProjectItem{ID: "ZCode", Name: "ZCode", Path: "/home/dev/VSCode/ZCode"})
+	app.AddProject(&ProjectItem{ID: "mygo", Name: "mygo", Path: "/home/dev/VSCode/mygo"})
 	app.SetProjectExpanded("ZCode", true)
 
 	app.ToggleAllProjects()
@@ -151,6 +154,8 @@ func TestProjectAndTaskPartitionsAreExclusive(t *testing.T) {
 	}
 
 	app := NewChatApp(nil, sessStore, nil, nil)
+	// 项目清单没有出厂种子，测试要显式登记项目（对齐真实用户新建项目的路径）。
+	app.AddProject(&ProjectItem{ID: "ZCode", Name: "ZCode", Path: "/home/dev/VSCode/ZCode"})
 	metas, _ := sessStore.ListSessions()
 
 	var projectSide, taskSide []string

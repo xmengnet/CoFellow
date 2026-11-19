@@ -46,12 +46,14 @@ github.com/yldm-tech/ai-logo/mygo v1.22.0                        // indirect
 | `docs/ui-shell-handoff.md` | 本文件 |
 | `internal/ui/conversation.go`（P0-4） | 会话体：`conversationContentWidthOf` 三档限宽、`renderConversationRow`（支持 Turn Group 聚合与用户气泡编辑）、`reasoningCard`（思考 · 持续了几秒 + 弱色左导线展开） |
 | `internal/ui/tool_cards.go`（P0-4 高保真） | 原版专属高保真工具卡：待办卡（0/N 进度与状态清单）、编辑 Diff 卡（-GO 语言徽标与增删统计）、查阅卡（目录路径预览）、终端卡（拟真深色窗口与执行代码） |
-| `internal/ui/empty_state.go`（P0-4 草稿态） | 新建/空会话草稿态：时间仪式感问候语、居中欢迎文案与 2x2 快捷推荐卡片 |
+| `internal/ui/empty_state.go`（P0-4 草稿态） | 新建/空会话草稿态：时间仪式感问候语 + 居中欢迎文案 + Composer（示例提示词胶囊已于 2026-11-19 下线，见 `ui-shell-spec.md` §15） |
 | `internal/ui/conversation_layout_test.go`（P0-4） | 布局回归：用 `Tester.Find` 断言工具摘要行宽度，防止消息列再次塌成窄条 |
 | `internal/ui/conversation_tools_snapshot_test.go`（P0-4） | 高保真工具卡全景渲染快照测试，确保思考、待办、查阅、编辑、终端五大组件对齐 |
 | `internal/ui/composer.go`（P0-5） | 底部输入卡片：16px 圆角卡片、多行编辑、模式切换弹窗、容量指示与模型胶囊 |
 | `internal/ui/sidebar_resize.go`（P0-2） | 侧栏拖拽调宽：`sidebarWidthLimits` / `clampSidebarWidth` / `sidebarWidth(c)` / `setSidebarWidth` / `dragSidebar`（越界记账）/ `nudgeSidebar`（键盘）/ `sidebarResizeHandle`（4px 命中区 + 2px 指示线） |
 | `internal/ui/sidebar_resize_test.go`（P0-2） | 8 个回归：把手几何、拖拽、上下限、越界回拖、双击复位、键盘 ←/→/Home/End、收起隐藏、窄窗口只收敛渲染宽度、hover 指示线像素校验 + 视觉快照 |
+| `internal/ui/side_pane_resize.go`（2026-11-19） | 右侧面板拖拽调宽：`sidePaneWidthLimits` / `clampSidePaneWidth` / `sidePaneWidth(c)` / `setSidePaneWidth` / `dragSidePane` / `nudgeSidePane` / `sidePaneResizeHandle`（4px 命中区贴面板左缘 + 2px 指示线） |
+| `internal/ui/side_pane_resize_test.go`（2026-11-19） | 9 个回归：把手几何、拖拽、上下限（240 / 窗口−侧栏−会话列 360）、越界回拖、双击复位 420、键盘 ←/→/Home/End、收起隐藏、窄窗口只收敛渲染宽度、面板宽度驱动消息列 + hover 指示线像素校验 + 视觉快照 |
 | `internal/ui/message_actions.go`（P0-8） | 历史轮次聚合 `hydrateMessagesLocked`、`SourceIndex`、按会话草稿 stash/restore、`commitMessageEdit`、`retryLastTurn`、`BranchFromMessage`、`activateSessionLocked` |
 | `internal/ui/message_actions_test.go`（P0-8） | 历史分组去重、未完成轮次、按会话草稿持久化、Retry、分支、每轮一份操作栏、tooltip hover |
 | `internal/ui/message_actions_snapshot_test.go`（P0-8） | 操作栏与内联编辑视觉快照导出（`/tmp/cofellow_message_actions.png`、`/tmp/cofellow_message_edit.png`） |
@@ -414,13 +416,14 @@ GOFLAGS=-mod=mod go mod tidy
 
 - [x] P0-5 原生输入卡片（Composer）：多行自适应、Enter/Shift+Enter、模式切换浮窗、容量圆环与模型胶囊（已完成）
 - [x] 消息列同轴对齐与用户气泡靠右贴齐（已完成）
-- [x] 草稿态空状态居中欢迎区与 2x2 快捷提示词卡片（Empty State & Suggested Prompts，已完成）
+- [x] 草稿态空状态居中欢迎区（问候语 + 输入卡；2x2 快捷提示词卡片已于 2026-11-19 下线，见 `ui-shell-spec.md` §15）
 - [x] 回到底部悬浮圆钮（ConversationBackToBottomButton，已完成）
 - [x] 助手消息轮次耗时状态横条（Turn Header）与消息纯图标操作栏（复制、重新生成、分支到新聊天、tooltip，已完成）
 - [x] 用户消息气泡内联编辑（保存并重新生成本轮 / Esc 取消）与按会话 Composer 草稿持久化（P0-8，已完成）
 - [x] 历史会话按轮次聚合（`hydrateMessagesLocked`），修复 tool 结果当正文、TurnHeader/操作栏重复（P0-8，已完成）
 - [x] 侧栏拖拽改宽、双击复位 264（P0-2，已完成；越界记账 + 键盘 ←/→/Home/End）
-- [ ] 侧栏宽度持久化（原版写 localStorage；当前重启回落到 264）
+- [x] 右侧面板拖拽改宽（4px 左缘把手、240..窗口−侧栏−360、双击复位 420）与草稿态示例提示词胶囊下线（2026-11-19，见 `ui-shell-spec.md` §15）
+- [ ] 侧栏 / 右侧面板宽度持久化（原版写 localStorage；当前重启回落 264 / 420）
 - [ ] 侧栏收起后保留 4px 拖拽留白（原版行为，当前完全消失）
 - [x] 终端抽屉顶边分界线可见性 + 输入法（中文）接入（已完成，见 §4 坑 21/22）
 - [x] 终端滚轮回看历史（`SnapshotAt` + 「回到最新」提示）与草稿态上拉不顶动输入框（已完成，见 §4 坑 23–25）

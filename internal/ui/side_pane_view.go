@@ -16,20 +16,25 @@ import (
 )
 
 // sidePane 右侧面板顶层渲染函数（三栏中的第三栏）
-// 宽度由 ChatApp.SidePaneWidth 驱动，收起时不渲染。
+// 宽度由 sidePaneWidth(c) 换算（用户偏好 SidePaneWidth 经窗口上限收敛），收起时不渲染。
+// 左缘叠加 4px 拖拽把手（见 side_pane_resize.go），与会话列右边界同源。
 func (app *ChatApp) sidePane(c *ui.Context) {
-	if !app.SidePaneOpen || app.SidePaneWidth <= 0 {
+	width := app.sidePaneWidth(c)
+	if width <= 0 {
 		return
 	}
 	tk := theme.TokensOf(c)
 
-	ui.Column(c).Width(app.SidePaneWidth).Shrink(0).FillHeight().Clip().
+	ui.Column(c).Width(width).Shrink(0).FillHeight().Clip().
 		Background(tk.BgContainer).BorderWidth(0, 0, 0, 1).BorderColor(tk.BorderSecondary).Children(func() {
 		// 1. 顶部 48px Tab 标签条（与会话区 Header 严格等高）
 		app.sidePaneTabStrip(c)
 
 		// 2. 标签页内容主体
 		app.sidePaneContent(c)
+
+		// 3. 左缘拖拽把手（覆盖在面板最左 4px 上，不额外占列）
+		app.sidePaneResizeHandle(c)
 	})
 }
 
@@ -143,6 +148,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderTerminalView(c, activeTab)
 	case SidePaneTabPlan:
 		app.renderPlanView(c, activeTab)
+	case SidePaneTabSubagent:
+		app.renderSubagentView(c, activeTab)
 	default:
 		app.renderSidePaneEmptyState(c)
 	}
@@ -395,7 +402,7 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 			ui.Column(c).Padding(8, 12).Children(func() {
 				code.Highlighter(c, data.Content, code.HighlighterProps{
 					FontSize: app.codeFontSize(),
-					Wrap:     app.Appearance.WrapCodeLines,
+					Wrap:     false,
 				})
 			})
 		})

@@ -48,31 +48,64 @@ type PermissionRule struct {
 	Action  string `json:"action"` // allow | ask | deny
 }
 
-// PermissionConfig 权限模式与规则（持久化在 ~/.cofellow/config.json）。
-// 旧配置没有该字段时按 guarded 处理。
+// PermissionConfig 权限档位、计划模式开关与规则（持久化在 ~/.cofellow/config.json）。
+//
+// 档位（Mode）与计划模式（PlanEnabled）是两个独立事实：档位决定工具的允许/询问/拒绝，
+// 计划模式只控制「只读闸门」。旧实现把 plan 当作档位之一，导致方案批准后闸门仍然生效
+// （ApprovePlan 只改 plan.Controller 的状态，而 mode 仍是 plan），批准后无法写文件。
 type PermissionConfig struct {
-	Mode            string           `json:"mode,omitempty"` // yolo | guarded | build | edit | plan
+	Mode string `json:"mode,omitempty"` // yolo | guarded | build | edit
+	// PlanEnabled 是用户对下一次任务的计划模式意图。nil 表示配置缺失（按默认值处理）；
+	// 指针而非 bool，才能区分「显式关闭」与「从未配置过」。
+	PlanEnabled     *bool            `json:"planEnabled,omitempty"`
 	Allow           []PermissionRule `json:"allow,omitempty"`
 	Ask             []PermissionRule `json:"ask,omitempty"`
 	Deny            []PermissionRule `json:"deny,omitempty"`
 	DisallowedTools []string         `json:"disallowedTools,omitempty"`
 }
 
-// 权限模式常量与默认值。字符串与 core/permission 保持一致，避免 config 依赖内核包。
+// 权限档位常量与默认值。字符串与 core/permission 保持一致，避免 config 依赖内核包。
 const (
 	PermissionModeYolo    = "yolo"
 	PermissionModeGuarded = "guarded"
 	PermissionModeBuild   = "build"
 	PermissionModeEdit    = "edit"
-	PermissionModePlan    = "plan"
 
-	DefaultPermissionMode = PermissionModeGuarded
+	// LegacyPermissionModePlan 是历史配置里出现过的 plan 档位值。
+	// 它不再属于合法档位：读盘时被迁移成 Mode=build + PlanEnabled=true，
+	// 保证升级用户的首轮体验不变（仍只读、仍先出计划）。保留常量只为读取旧值。
+	LegacyPermissionModePlan = "plan"
+
+	// DefaultPermissionMode 是全新配置与非法值的回落档位。
+	// 取 build（变更前确认）：既不会静默改文件，也不会像 yolo 那样少确认。
+	DefaultPermissionMode = PermissionModeBuild
+	// DefaultPlanEnabled 是计划模式开关的默认值。默认开启，
+	// 与旧版默认「plan 档位」的首轮体验一致；但批准方案后 build 档位立即生效，
+	// 写文件会走「变更前确认」而不是被只读闸门直接拒绝。
+	DefaultPlanEnabled = true
 )
 
-// Normalize 把空值/未知模式收敛到默认值，并丢弃动作非法的规则。
+// PlanModeEnabled 返回计划模式开关的生效值：显式配置优先，缺失时用默认值。
+func (p *PermissionConfig) PlanModeEnabled() bool {
+	if p.PlanEnabled == nil {
+		return DefaultPlanEnabled
+	}
+	return *p.PlanEnabled
+}
+
+// Normalize 把空值/未知档位收敛到默认值，迁移历史 plan 档位，并丢弃动作非法的规则。
 func (p *PermissionConfig) Normalize() {
+	// 迁移：历史配置的 mode=plan 拆成「基础档位 + 计划开关」。
+	// 只在 PlanEnabled 未被显式写过时迁移，避免覆盖用户后续的开关选择。
+	if p.Mode == LegacyPermissionModePlan {
+		p.Mode = DefaultPermissionMode
+		if p.PlanEnabled == nil {
+			enabled := true
+			p.PlanEnabled = &enabled
+		}
+	}
 	switch p.Mode {
-	case PermissionModeYolo, PermissionModeGuarded, PermissionModeBuild, PermissionModeEdit, PermissionModePlan:
+	case PermissionModeYolo, PermissionModeGuarded, PermissionModeBuild, PermissionModeEdit:
 	default:
 		p.Mode = DefaultPermissionMode
 	}
@@ -122,13 +155,11 @@ type AppearanceConfig struct {
 	ThemeMode string `json:"themeMode,omitempty"`
 	// UIScale 是整窗内容缩放（百分比，100 = 原始大小）。
 	// 用 MyGo 的 Context.SetZoom 实现：文字、图标、间距、布局一起缩放，等效浏览器缩放。
-	UIScale         int    `json:"uiScale,omitempty"`
-	ChatFontSize    int    `json:"chatFontSize,omitempty"` // 会话正文字号 (px)
-	CodeFontSize    int    `json:"codeFontSize,omitempty"` // 代码字号 (px)
-	CodeThemeLight  string `json:"codeThemeLight,omitempty"`
-	CodeThemeDark   string `json:"codeThemeDark,omitempty"`
-	ShowLineNumbers bool   `json:"showLineNumbers,omitempty"`
-	WrapCodeLines   bool   `json:"wrapCodeLines,omitempty"`
+	UIScale        int    `json:"uiScale,omitempty"`
+	ChatFontSize   int    `json:"chatFontSize,omitempty"` // 会话正文字号 (px)
+	CodeFontSize   int    `json:"codeFontSize,omitempty"` // 代码字号 (px)
+	CodeThemeLight string `json:"codeThemeLight,omitempty"`
+	CodeThemeDark  string `json:"codeThemeDark,omitempty"`
 }
 
 // DefaultAppearance 默认外观：跟随系统、14px 正文、12px 代码、GitHub 亮/暗代码色。
@@ -226,13 +257,15 @@ func (c *AppConfig) MemoryEnabled() bool {
 }
 
 // DefaultConfig 生成默认基础配置。
-// 首次运行即带上内置供应商目录，并把选择指向 DeepSeek 默认模型。
+//
+// 只带内置供应商目录，不预设任何模型选择：首次运行时由 EnsureProviders 按
+// 「供应商是否可用」（有 API Key 或指向 localhost）推导出唯一可用状态，
+// 没有配置任何 Key 时选择为空、模型菜单为空，由用户去设置页配置后开启。
+// 旧版本在此写死 Selection=deepseek/deepseek-chat，导致界面显示一个
+// 没有 Key 的模型并且所有内置模型都呈「已启用」，选中即连接失败。
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Model: ModelConfig{
-			BaseURL:     "https://api.deepseek.com/v1",
-			APIKey:      "",
-			ModelName:   "deepseek-chat",
 			Temperature: 0.2,
 			MaxTokens:   4096,
 		},
@@ -243,13 +276,12 @@ func DefaultConfig() *AppConfig {
 		},
 		MCPServers: make(map[string]MCPServerConfig),
 		Providers:  DefaultProviders(),
-		Selection: Selection{
-			ProviderID: "deepseek",
-			ModelID:    "deepseek-chat",
-		},
 		Appearance: DefaultAppearance(),
-		Permission: PermissionConfig{Mode: DefaultPermissionMode},
-		Memory:     MemoryConfig{Enabled: boolPtr(true)},
+		Permission: PermissionConfig{
+			Mode:        DefaultPermissionMode,
+			PlanEnabled: boolPtr(DefaultPlanEnabled),
+		},
+		Memory: MemoryConfig{Enabled: boolPtr(true)},
 	}
 }
 
@@ -332,6 +364,9 @@ func SaveConfig(cfg *AppConfig) error {
 	}
 
 	// 保存前把供应商选择同步到运行时 ModelConfig，保证磁盘上永远是自洽的一份配置。
+	// 先跑一次收敛：调用方可能刚填了 API Key 或切换了选择，模型开关还没按新的
+	// 可用性更新，直接 ResolveSelection 会拿到 false（模型仍标记为关闭）。
+	cfg.EnsureProviders()
 	if resolved, ok := cfg.ResolveSelection(); ok {
 		cfg.Model = resolved
 	}

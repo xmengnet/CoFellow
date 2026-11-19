@@ -37,6 +37,8 @@ const (
 	SettingsSectionUsage    SettingsSectionID = "usage"
 	SettingsSectionProjects SettingsSectionID = "projects"
 	SettingsSectionArchives SettingsSectionID = "archives"
+	// SettingsSectionImport 从原生 ZCode 导入记忆与会话（见 docs/zcode-import-onboarding-spec.md）。
+	SettingsSectionImport SettingsSectionID = "import"
 )
 
 // SettingsSectionMeta 导航项元数据
@@ -86,6 +88,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionUsage, Label: "使用统计", Icon: lucide.ChartBar},
 			{ID: SettingsSectionProjects, Label: "项目", Icon: lucide.Folder},
 			{ID: SettingsSectionArchives, Label: "归档管理", Icon: lucide.Archive},
+			{ID: SettingsSectionImport, Label: "导入 ZCode 数据", Icon: lucide.HardDriveDownload},
 		},
 	},
 }
@@ -157,6 +160,10 @@ type SettingsDraft struct {
 	// 记忆设置页的临时浏览状态（目录快照 / 选中项目 / 搜索词 / 错误）。
 	// 不写配置；开关本身由 ChatApp.MemoryEnabled 独占。
 	MemoryManager MemoryManagerState
+
+	// 使用统计页的扫描快照：Loaded=false 时渲染前重扫一次，
+	// 轮次结束或点刷新会把它置为 false。
+	UsageStats usageStatsState
 
 	// NavScrolledTo 记录已经滚动到可见区域的分区：只在切换分区时滚动一次，
 	// 避免每帧 ScrollIntoView 抢走用户手动滚动。

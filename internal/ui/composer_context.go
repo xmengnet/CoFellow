@@ -9,16 +9,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/tools/search"
 )
-
-// overlayPopover 统一 Composer 弹出层朝向（向上展开，避免遮挡输入卡）。
-func overlayPopover(c *ui.Context, anchor ui.Element, open *bool, content func()) {
-	overlay.Popover(c, anchor, open, overlay.PopoverProps{Placement: overlay.Top}, content)
-}
 
 // SkillItem 是 / 菜单使用的技能快照，避免 UI 持有 skills.Registry 指针。
 type SkillItem struct {
@@ -559,9 +553,8 @@ func (app *ChatApp) renderQueueChips(c *ui.Context, tk *theme.Tokens) {
 
 // renderPlusMenu 渲染「+」附件菜单（选择文件 / 粘贴图片 / 清空附件）。
 func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.Tokens) {
-	overlayPopover(c, trigger, &app.PlusMenuOpen, func() {
-		panel := ui.Column(c).Width(220).Padding(4).Gap(2)
-		menuPanel(panel, tk)
+	composerPopover(c, trigger, &app.PlusMenuOpen, func() {
+		panel := ui.Column(c).Width(220).Gap(2)
 		panel.Children(func() {
 			row := ui.ButtonBase(c)
 			if menuRow(c, row, tk, "选择文件…", lucide.Paperclip(), "", false) {
@@ -725,4 +718,33 @@ func (app *ChatApp) renderComposerMenus(c *ui.Context, tk *theme.Tokens) {
 			app.menuDismissedInput = app.Input
 		}
 	}
+}
+
+// pasteClipboardImage 处理输入框的粘贴事件：剪贴板里有图片时收成附件并吞掉这次粘贴。
+//
+// 为什么不复用 OnPasteImage 钩子：那个钩子（mygo.Clipboard.ReadImage）只在「+」菜单里
+// 被显式调用，走的是"按钮点一下就读一次剪贴板"。输入框的 Ctrl+V 需要的是"粘贴发生时
+// 判断剪贴板里是文本还是图片"——纯图片时 mygo 给出的 text 是空串，此时必须主动
+// 去读图片数据，否则用户会看到「按了 Ctrl+V 但什么都没发生」。
+//
+// 返回值遵循 mygo OnPaste 契约：true = 已接管这次粘贴（不插入任何文本），
+// false = 交给输入框按默认行为粘贴文本。
+//
+// 注意：该回调在帧与帧之间运行，此时 Element 已经失效，因此这里只改 app 状态，
+// 不碰任何 UI 元素；附件行会在下一帧按新状态重建。
+func (app *ChatApp) pasteClipboardImage(text string) bool {
+	// 有文本就按默认粘贴走：截图工具常会同时放文本与图片，此时尊重用户的文本意图。
+	if strings.TrimSpace(text) != "" {
+		return false
+	}
+	if app.OnPasteImage == nil {
+		return false
+	}
+	data, err := app.OnPasteImage()
+	if err != nil || len(data) == 0 {
+		// 剪贴板没有图片（例如复制的是空白）：让默认粘贴继续，不吞事件。
+		return false
+	}
+	app.addPastedImage(data)
+	return true
 }

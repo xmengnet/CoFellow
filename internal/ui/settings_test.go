@@ -48,10 +48,13 @@ func withTempHome(t *testing.T) {
 	orig := os.Getenv("COFELLOW_HOME")
 	_ = os.Setenv("COFELLOW_HOME", tmp)
 	// AppHome 有进程级缓存：只改环境变量不足以隔离已经缓存过的路径。
+	prevHome := config.AppHome()
 	config.SetCustomAppHome(tmp)
 	_ = config.EnsureDirectories()
 	t.Cleanup(func() {
-		config.ResetAppHome()
+		// 还原到调用前的值，而不是 ResetAppHome()：后者会回落到真实 ~/.cofellow，
+		// 同一进程里其他用例的写盘就落到用户真实目录（TestMain 已钉住隔离目录）。
+		config.SetCustomAppHome(prevHome)
 		if orig != "" {
 			_ = os.Setenv("COFELLOW_HOME", orig)
 		} else {
@@ -266,8 +269,36 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	if total != 19 {
-		t.Errorf("expected 19 nav sections (7 + 8 + 4), got %d", total)
+	// 20 = 基础设置 7 + Agent 能力 8 + 数据与统计 5（新增「导入 ZCode 数据」）。
+	if total != 20 {
+		t.Errorf("expected 20 nav sections (7 + 8 + 5), got %d", total)
+	}
+}
+
+// TestSettingsSectionTitleHierarchy 页面标题、分组标题与条目必须处于不同字号/字重层级：
+// 之前三处都用 13 粗体，导致“每个功能看起来都一样重要”。
+func TestSettingsSectionTitleHierarchy(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionSkill)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	page, ok := tt.Find("技能")
+	if !ok {
+		t.Fatal("page title missing")
+	}
+	group, ok := tt.Find("技能扫描目录")
+	if !ok {
+		t.Fatal("group title missing")
+	}
+	row, ok := tt.Find("工作区")
+	if !ok {
+		t.Fatal("row title missing")
+	}
+	if page.H <= group.H || group.H <= row.H {
+		t.Fatalf("title heights should descend page > group > row: page=%v group=%v row=%v",
+			page.H, group.H, row.H)
 	}
 }
 
@@ -322,6 +353,18 @@ func TestSettingsSavePersistsAndSwapsModel(t *testing.T) {
 // TestComposerModelMenuUsesSavedSelection 聊天页胶囊必须展示已保存的选择，并提供管理模型入口。
 func TestComposerModelMenuUsesSavedSelection(t *testing.T) {
 	withTempHome(t)
+
+	// 新规则下没有 Key 的供应商模型默认关闭；先给 Kimi 配 Key 与选择，
+	// 模拟「用户已配置好并使用中」的状态，再验证菜单展示。
+	cfg := config.DefaultConfig()
+	if p, ok := cfg.FindProvider("kimi"); ok {
+		p.APIKey = "sk-test"
+		cfg.UpsertProvider(p)
+	}
+	cfg.Selection = config.Selection{ProviderID: "kimi", ModelID: "moonshot-v1-128k"}
+	if err := config.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.ApplyModelSelection("kimi", "moonshot-v1-128k", "")

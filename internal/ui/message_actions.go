@@ -193,10 +193,13 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	app.draftPromptRecorded = false
 	app.ActiveTab = 0
 	app.ShowBackToBottom = false
+	// 子代理卡归属是按消息 ID 记的派生状态：切会话后旧 ID 会撞上新消息，
+	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
+	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
 	app.LastPromptTokens = estimateContextTokens(sess.Messages)
 	app.LastCachedTokens = 0
-	app.LastBreakdown = estimatedBreakdown(sess.Messages)
+	app.LastBreakdown = breakdownForSession(sess)
 	app.restoreInputLocked()
 	app.restoreAttachmentsLocked()
 	app.rebindWorkspaceLocked(sess.WorkspacePath)
@@ -249,12 +252,12 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		app.mu.Unlock()
 		return
 	}
-	if text == m.Text {
-		m.Editing = false
-		m.EditText = ""
-		app.mu.Unlock()
-		return
-	}
+	// 文本没改也要真的重新生成。
+	//
+	// 回归背景（用户反馈「点保存并重新生成不生效」）：旧实现在这里直接
+	// `m.Editing = false; return`——点保存后除了退出编辑态什么都没发生，
+	// 用户会以为按钮坏了。编辑气泡的语义是「按这里的内容重新跑这一轮」，
+	// 内容是否变化不该决定是否执行（原版同样无条件重新提交）。
 	if app.CurrentSession == nil || m.SourceIndex < 0 || m.SourceIndex >= len(app.CurrentSession.Messages) ||
 		app.CurrentSession.Messages[m.SourceIndex].Role != types.RoleUser {
 		app.StatusMessage = "这条消息没有可编辑的会话历史"

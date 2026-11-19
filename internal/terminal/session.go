@@ -381,13 +381,29 @@ func (s *Session) windowLocked(live [][]Cell, offset, cols, rows int) [][]Cell {
 }
 
 // fitLine 把历史行裁/补到 cols 宽（Resize 后历史行可能更宽或更窄）。
+//
+// 补宽格子必须显式带上「默认样式」：Style 的零值是
+// `DefaultBg=false, Bg=0`，渲染层会据此判定「这一格有显式背景」，
+// 画成 ANSI 0 号黑底（#1B1D23），与周围默认底色（#14161B）形成明显色块。
+// 这正是「非全屏跑命令 → 切全屏 → 出现两块不同底色」的根因：
+// 全屏后列数变大，历史行被这里补宽，补出的格子就带上了黑底。
 func fitLine(line []Cell, cols int) []Cell {
 	out := make([]Cell, cols)
 	copy(out, line)
 	for i := len(line); i < cols; i++ {
-		out[i] = Cell{Ch: ' '}
+		out[i] = defaultCell()
 	}
 	return out
+}
+
+// defaultCell 返回一个使用终端默认前/底色的空白格。
+// 与 styleOf 对 vt10x.DefaultFG/DefaultBG 的处理保持一致，
+// 保证「补出来的格子」和「vt 自己产出的空格子」渲染完全相同。
+func defaultCell() Cell {
+	return Cell{
+		Ch:    ' ',
+		Style: Style{DefaultFg: true, DefaultBg: true},
+	}
 }
 
 // isBlankLine 判断一行是否全为空格（默认样式）。

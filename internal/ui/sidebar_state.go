@@ -26,6 +26,10 @@ type sidebarState struct {
 	ShowMoreTasks    bool              `json:"showMoreTasks"`
 	ExpandedProjects map[string]bool   `json:"expandedProjects"`
 	Drafts           map[string]string `json:"drafts,omitempty"`
+	// OnboardingDone 标记首启引导已结束（点过「跳过」或完成导入）。
+	// 缺字段按 false 处理：已有用户的 ui-state.json 没有这个键，会再看一次引导；
+	// 引导不阻塞，跳过即永久消失，因此不需要额外的迁移逻辑。
+	OnboardingDone bool `json:"onboardingDone,omitempty"`
 }
 
 // sidebarStatePath 侧栏偏好文件路径。
@@ -58,6 +62,8 @@ func (app *ChatApp) saveSidebarState() {
 		ShowMoreTasks:    app.ShowMoreTasks,
 		ExpandedProjects: app.ExpandedProjects,
 		Drafts:           app.InputDrafts,
+		// 引导状态与其它 UI 偏好一起落盘：唯一写入方是 completeOnboarding。
+		OnboardingDone: app.onboardingDone,
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

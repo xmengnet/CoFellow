@@ -50,6 +50,9 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	_ = sessStore.SaveSession(s7)
 
 	app := NewChatApp(nil, sessStore, nil, nil)
+	// 项目清单没有出厂种子，快照要显式登记项目才能渲染项目区。
+	app.AddProject(&ProjectItem{ID: "ZCode", Name: "ZCode", Path: "/home/dev/VSCode/ZCode"})
+	app.AddProject(&ProjectItem{ID: "mygo-cloudmusic", Name: "mygo-cloudmusic", Path: "/home/dev/VSCode/mygo-cloudmusic"})
 	app.CurrentSession = s1
 
 	// 对话流精简清晰 (User Prompt -> Assistant Response)

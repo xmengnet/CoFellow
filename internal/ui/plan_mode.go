@@ -1,41 +1,277 @@
 package ui
 
-// 计划模式的会话级状态清理。
-//
-// 修复背景：PlanController 是单例（挂在 ChatApp 上），旧实现只在 Composer 里
-// EnterPlanMode，「切到别的档位」和「切换会话」都不会退出，导致：
-//   - 会话顶部一直挂着「实施计划」横幅；
-//   - 顶栏一直显示「计划」胶囊；
-//   - 换个会话后仍然显示上一个会话的计划状态。
-//
-// 约定：计划模式是会话级状态。切换会话、新建任务、切到非计划档位都必须调用这里。
+import (
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-// resetPlanStateLocked 清理计划模式状态（调用方需持有 app.mu）。
+	"zcode-go/internal/config"
+)
+
+// 权限档位与计划模式的状态管理与写入。
+//
+// 这两个是**独立事实**（规则见 docs/settings-spec.md §7）：
+//   - 档位（permission.mode）：决定工具的允许/询问/拒绝，取值 build/guarded/yolo/edit；
+//   - 计划开关（permission.planEnabled）：只表示「下一个任务是否从计划开始」。
+//
+// 旧实现把 plan 当成四选一档位之一，导致 ApprovePlan 之后权限服务的 mode 仍是 plan，
+// permission.Check 里的 `mode == ModePlan` 闸门继续拒绝非只读工具——方案批准后用户
+// 依然写不了文件。拆分后闸门只由 plan.Controller 的运行态驱动，见 permission.Check。
+//
+// 会话级状态清理：PlanController 是单例（挂在 ChatApp 上）。切会话、新建任务、
+// 关闭计划开关都必须退出运行态，否则会话顶部一直挂着计划卡片。
+// 但**档位与 planEnabled 都是配置事实，切会话不重置它们**。
+
+// resetPlanStateLocked 清理计划模式的会话运行态（调用方需持有 app.mu）。
+//
+// 只退出 plan.Controller 的会话态，不碰 PermissionMode 与 PlanEnabled：
+// 这两个是用户配置，切会话不该把它们改掉。
 func (app *ChatApp) resetPlanStateLocked() {
 	if app.PlanCtrl != nil {
 		app.PlanCtrl.LeavePlanMode()
-	}
-	// 档位回落到默认值：plan 是临时状态，不应跟着用户跨会话保留。
-	if app.PermissionMode == "plan" {
-		app.PermissionMode = "yolo"
 	}
 	app.PlanExpanded = false
 	app.SelectedAnswers = make(map[string]string)
 }
 
-// selectPermissionMode 切换执行档位，并同步计划模式的开/关状态。
+// normalizePermissionMode 把任意输入收敛为合法档位，空值/未知值回落到配置默认。
+// 历史值 plan 不属于合法档位，同样回落到默认（迁移由 config.Normalize 负责）。
+func normalizePermissionMode(mode string) string {
+	switch mode {
+	case config.PermissionModeYolo, config.PermissionModeGuarded,
+		config.PermissionModeBuild, config.PermissionModeEdit:
+		return mode
+	default:
+		return config.DefaultPermissionMode
+	}
+}
+
+// syncPermissionModeFromConfig 从磁盘配置读取档位、计划开关与记忆开关，投影到界面。
+// 启动时调用一次；读盘失败时用配置默认值，保证界面与运行时口径一致。
 //
-// 这是档位切换的唯一入口：Composer 菜单只调用它，不再各自判断 plan。
-// 离开 plan 时必须显式退出 PlanController，否则会话顶部横幅会一直挂着。
+// 计划运行态不在这里进入：PlanCtrl 由宿主在构造之后才注入（见 cmd/app/main.go），
+// 构造期 app.PlanCtrl 还是 nil。运行态由宿主注入后调用 ApplyInitialPlanState 补上。
+func (app *ChatApp) syncPermissionModeFromConfig() {
+	mode := config.DefaultPermissionMode
+	planEnabled := config.DefaultPlanEnabled
+	memoryEnabled := true
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+		mode = normalizePermissionMode(cfg.Permission.Mode)
+		planEnabled = cfg.Permission.PlanModeEnabled()
+		memoryEnabled = cfg.MemoryEnabled()
+	}
+	app.PermissionMode = mode
+	app.PlanEnabled = planEnabled
+	app.MemoryEnabled = memoryEnabled
+}
+
+// ApplyInitialPlanState 在 PlanCtrl 注入之后补一次计划运行态，让界面与控制器一致。
+//
+// 修复背景：syncPermissionModeFromConfig 在 NewChatApp 构造期执行，那时 PlanCtrl
+// 尚未注入，旧实现里 applyPlanModeFor 直接返回，结果是「配置 plan、界面显示 plan，
+// 但控制器停在 none」，用户必须手动切一次档位才对齐。默认含计划模式时这是主路径。
+func (app *ChatApp) ApplyInitialPlanState() {
+	app.mu.Lock()
+	enabled := app.PlanEnabled
+	app.mu.Unlock()
+	app.applyPlanRuntime(enabled)
+}
+
+// selectPermissionMode 切换执行档位：写盘 → 更新界面事实 → 通知宿主热应用。
+//
+// 这是档位切换的唯一入口（Composer 模式面板、设置页调用）。**不涉及计划开关**：
+// 档位与计划是两件事，混在一起会出现「换个档位顺手关掉计划」的意外副作用。
 func (app *ChatApp) selectPermissionMode(mode string) {
+	mode = normalizePermissionMode(mode)
+
+	if err := app.persistPermission(mode, nil); err != nil {
+		app.toast(feedback.ToastError, "切换执行模式失败", err.Error())
+		return
+	}
+
+	app.mu.Lock()
 	app.PermissionMode = mode
 	app.ModeMenuOpen = false
+	// 项目内切换档位同样记到项目偏好，下次在该项目新建任务自动继承。
+	app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+	onChanged := app.OnPermissionModeChanged
+	app.mu.Unlock()
+
+	if onChanged != nil {
+		onChanged(mode)
+	}
+}
+
+// setPlanEnabled 切换计划模式开关：写盘 → 更新界面事实 → 切换控制器运行态 → 通知宿主。
+//
+// 关闭时立即 LeavePlanMode，卡片与顶栏胶囊随之消失；开启时若当前不在计划态则进入。
+// 开启不会自动提交方案，只是把下一次任务置为「先出计划」。
+func (app *ChatApp) setPlanEnabled(enabled bool) {
+	if err := app.persistPermission("", &enabled); err != nil {
+		app.toast(feedback.ToastError, "切换计划模式失败", err.Error())
+		return
+	}
+
+	app.mu.Lock()
+	app.PlanEnabled = enabled
+	app.ModeMenuOpen = false
+	app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+	onChanged := app.OnPlanEnabledChanged
+	app.mu.Unlock()
+
+	app.applyPlanRuntime(enabled)
+
+	if onChanged != nil {
+		onChanged(enabled)
+	}
+}
+
+// togglePlanEnabled 供面板勾选项使用：按当前值取反后写入。
+func (app *ChatApp) togglePlanEnabled() {
+	app.mu.Lock()
+	next := !app.PlanEnabled
+	app.mu.Unlock()
+	app.setPlanEnabled(next)
+}
+
+// applyPlanRuntime 让 PlanController 的运行态与计划开关保持一致（自己加锁）。
+// 供锁外的调用方使用；已持锁的调用方必须用 applyPlanRuntimeLocked。
+func (app *ChatApp) applyPlanRuntime(enabled bool) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	app.applyPlanRuntimeLocked(enabled)
+}
+
+// applyPlanRuntimeLocked 是 applyPlanRuntime 的持锁版本（调用方需持有 app.mu）。
+//
+// 开启且当前不在计划态时才进入：已在制定/待审时不重置，否则会把用户正在看的
+// 方案卡片清空（EnterPlanMode 会清 planContent 与 allowedPrompts）。
+//
+// 单独拆出持锁版本是为了避免死锁：项目偏好的 applyExecutionBaselineLocked
+// 与 enterDraft 都已在临界区内，再调自己加锁的版本会永久等待。
+func (app *ChatApp) applyPlanRuntimeLocked(enabled bool) {
 	if app.PlanCtrl == nil {
 		return
 	}
-	if mode == "plan" {
-		_ = app.PlanCtrl.EnterPlanMode()
+	if !enabled {
+		app.PlanCtrl.LeavePlanMode()
+		app.PlanExpanded = false
 		return
 	}
-	app.PlanCtrl.LeavePlanMode()
+	if !app.PlanCtrl.IsInPlanMode() {
+		_ = app.PlanCtrl.EnterPlanMode()
+	}
+}
+
+// persistPermission 把档位与计划开关中「需要改的那一项」写盘，保留其它字段。
+//
+// mode 为空表示不改档位；planEnabled 为 nil 表示不改开关。两项都不传时直接返回，
+// 避免无意义的磁盘写。走一次 LoadConfig 再 SaveConfig，保证不会丢掉其它字段。
+func (app *ChatApp) persistPermission(mode string, planEnabled *bool) error {
+	if mode == "" && planEnabled == nil {
+		return nil
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		cfg = config.DefaultConfig()
+	}
+	if mode != "" {
+		cfg.Permission.Mode = mode
+	}
+	if planEnabled != nil {
+		cfg.Permission.PlanEnabled = planEnabled
+	}
+	return config.SaveConfig(cfg)
+}
+
+// requestSwitchMode 是档位切换的 UI 入口：切到完全访问前先弹二次确认。
+//
+// 为什么要确认：yolo 会放开文件写入、终端命令与网络访问，且不再逐次询问。
+// 原版（packages/ui/src/hooks/useConfirmDialog.ts）对同一转换也做显式确认，
+// Go 版此前直接落值，属于缺失的安全护栏。
+func (app *ChatApp) requestSwitchMode(mode string) {
+	mode = normalizePermissionMode(mode)
+
+	// 已经是该档位时直接关面板，不重复弹确认。
+	app.mu.Lock()
+	current := app.PermissionMode
+	app.mu.Unlock()
+	if mode == current {
+		app.mu.Lock()
+		app.ModeMenuOpen = false
+		app.mu.Unlock()
+		return
+	}
+
+	if mode == config.PermissionModeYolo {
+		app.mu.Lock()
+		app.YoloConfirmOpen = true
+		app.yoloConfirmMode = mode
+		app.ModeMenuOpen = false
+		app.mu.Unlock()
+		return
+	}
+
+	app.selectPermissionMode(mode)
+}
+
+// renderYoloConfirmModal 渲染「完全访问」二次确认弹窗。
+// 文案与条目对齐原版的 mode.yoloConfirmation.* 三组能力清单。
+func (app *ChatApp) renderYoloConfirmModal(c *ui.Context) {
+	if !app.YoloConfirmOpen {
+		return
+	}
+	tk := theme.TokensOf(c)
+
+	appModal(c, &app.YoloConfirmOpen, 460, func() {
+		display.Text(c, "要启用完全访问吗？", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, "启用后，任务可以直接执行以下操作，无需逐次请求你确认。",
+			display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+
+		items := []struct {
+			title string
+			desc  string
+		}{
+			{"文件和文件夹", "读取、创建、修改和删除可访问的文件。"},
+			{"终端命令", "运行命令、安装软件或修改系统配置。"},
+			{"网络和应用", "访问网络、发送数据，以及调用已连接的应用。"},
+		}
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			for _, item := range items {
+				it := item
+				ui.Column(c).FillWidth().Gap(2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Warning)
+						display.Text(c, it.title, display.TextProps{FontSize: FontSmall, Strong: true})
+					})
+					display.Text(c, it.desc, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				})
+			}
+		})
+
+		display.Text(c, "仍然可以在任意环节按 Esc 停止，或随时切回更保守的档位。",
+			display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
+			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+				app.mu.Lock()
+				app.YoloConfirmOpen = false
+				app.yoloConfirmMode = ""
+				app.mu.Unlock()
+			}
+			if action.Button(c, "启用完全访问", action.ButtonProps{Variant: action.Primary}).Clicked() {
+				app.mu.Lock()
+				mode := app.yoloConfirmMode
+				app.YoloConfirmOpen = false
+				app.yoloConfirmMode = ""
+				app.mu.Unlock()
+				if mode != "" {
+					app.selectPermissionMode(mode)
+				}
+			}
+		})
+	})
 }

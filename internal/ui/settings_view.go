@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -76,29 +77,27 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 		back := ui.ButtonBase(c).FillWidth().Height(32).Shrink(0).Padding(0, 8).Radius(6).
 			AlignItems(ui.Center).Justify(ui.Start).Gap(6).
 			Cursor(ui.CursorPointer).Label("返回工作区")
-		if back.Hovered() {
-			back.Background(tk.FillTertiary)
-		}
+		back.Background(tk.BgContainer)
 		back.Children(func() {
 			display.Icon(c, lucide.ArrowLeft(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "返回工作区", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+			display.Text(c, "返回工作区", display.TextProps{Type: display.TextSecondary, FontSize: FontTitle})
 		})
+		if back.Hovered() {
+			back.Background(tk.FillTertiary)
+		}
 		if back.Clicked() {
 			app.CloseSettings()
 		}
 
-		// 分组导航：唯一纵向滚动区，底部版本行固定不重叠
+		// 分组导航：唯一纵向滚动区，底部留白把最后一项挡在版本行之外。
 		ui.Scroll(c).Vertical().Grow(1).Basis(0).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().Gap(10).Padding(2, 0).Children(func() {
+			ui.Column(c).FillWidth().Gap(10).
+				Padding(2, 0, settingsRailBottomGap, 0).Children(func() {
 				for _, group := range SettingsNavGroups {
 					g := group
 					ui.Column(c).Gap(1).Children(func() {
-						ui.Row(c).Height(20).Padding(0, 8).AlignItems(ui.Center).Children(func() {
-							display.Text(c, g.Title, display.TextProps{
-								Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
-							})
-						})
+						settingsRailLabel(c, tk, g.Title)
 						for _, section := range g.Sections {
 							app.settingsNavItem(c, tk, section)
 						}
@@ -120,7 +119,7 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 // settingsNavItem 单个导航项
 func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section SettingsSectionMeta) {
 	active := app.ActiveSettingsSection == section.ID
-	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(6).
+	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(6).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(8).
 		Cursor(ui.CursorPointer).Label(section.Label)
 
@@ -131,6 +130,7 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 		app.SettingsDraft.NavScrolledTo = section.ID
 	}
 
+	row.Background(tk.BgContainer)
 	if active {
 		row.Background(tk.FillSecondary)
 	} else if row.Hovered() {
@@ -144,7 +144,7 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 		} else {
 			icon.TextColor(tk.TextSecondary)
 		}
-		props := display.TextProps{FontSize: FontBody}
+		props := display.TextProps{FontSize: FontTitle}
 		if active {
 			props.Strong = true
 		} else {
@@ -156,6 +156,10 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 	if row.Clicked() {
 		app.ActiveSettingsSection = section.ID
 		app.SettingsAddProviderOpen = false
+		// 重新进入个性化时重读 AGENTS.md；载入逻辑会在文件未变时保留草稿。
+		if section.ID == SettingsSectionPersonalization {
+			app.personalizationReload = true
+		}
 	}
 }
 
@@ -198,13 +202,9 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 				"快捷键注册表与自定义绑定尚未实现。",
 				[]string{"命令面板 / 任务搜索快捷键", "键位录制与冲突检测", "一键恢复默认绑定"})
 		case SettingsSectionPersonalization:
-			app.renderSettingsPlanned(c, tk, "个性化",
-				"自定义系统指令（长期偏好）尚未接入设置页。",
-				[]string{"自定义系统指令文本域", "字节上限与保存反馈", "按工作区覆盖默认指令"})
+			app.renderSettingsPersonalization(c, tk)
 		case SettingsSectionSubagents:
-			app.renderSettingsPlanned(c, tk, "子智能体",
-				"子智能体已由 Agent 工具在运行时动态创建，尚不支持在设置页维护清单。",
-				[]string{"子智能体清单与启用开关", "按子智能体指定模型", "自定义子智能体导入"})
+			app.renderSettingsSubagents(c, tk)
 		case SettingsSectionMCP:
 			app.renderSettingsPlanned(c, tk, "MCP 服务器",
 				"MCP 客户端已在运行时装载，但缺少可视化编辑入口。",
@@ -223,6 +223,8 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 				[]string{"设备配对与密钥交换", "会话与记忆增量同步", "冲突合并策略"})
 		case SettingsSectionArchives:
 			app.renderArchiveManagement(c, tk)
+		case SettingsSectionImport:
+			app.renderSettingsImport(c, tk)
 		}
 	})
 }
@@ -401,9 +403,14 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 		ui.Column(c).Gap(2).MinWidth(0).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				if strings.HasPrefix(p.ID, "custom-") {
+					// 自定义供应商的名称是可直接编辑的输入框。之前用无边框样式，
+					// 看起来和只读文本一模一样，用户根本看不出这里能改名。
+					// 这里改成描边输入框并配铅笔图标，明确「可编辑」。
+					display.Icon(c, lucide.Pencil(), display.IconProps{Size: 12}).
+						TextColor(tk.TextTertiary)
 					field.Input(c, &p.Name, field.InputProps{
-						Variant: field.InputBorderless, Size: theme.Small, Placeholder: "供应商名称",
-					}).Width(180)
+						Variant: field.InputOutlined, Size: theme.Small, Placeholder: "供应商名称（如 OneAPI 中转）",
+					}).Width(200)
 				} else {
 					display.Text(c, p.Name, display.TextProps{FontSize: FontBody, Strong: true})
 				}
@@ -414,19 +421,23 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 			})
 		})
 		ui.Spacer(c)
-		if p.Ready() {
-			display.Tag(c, "已就绪", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
-		} else {
-			display.Tag(c, "未配置", display.TagProps{Size: theme.Small, Color: display.TagWarning})
-		}
-		settingsToggle(c, tk, !p.Disabled, "启用 "+p.Name, func() {
-			app.ToggleProviderEnabled(p.ID)
+		// 右侧控件组整体不参与压缩：标签、开关、删除按钮都是短文本/定宽控件，
+		// 被压缩只会变成「已..」这种不可读的截断（用户截图报障）。
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
+			if p.Ready() {
+				display.Tag(c, "已就绪", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+			} else {
+				display.Tag(c, "未配置", display.TagProps{Size: theme.Small, Color: display.TagWarning})
+			}
+			settingsToggle(c, tk, !p.Disabled, "启用 "+p.Name, func() {
+				app.ToggleProviderEnabled(p.ID)
+			})
+			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+				Size: theme.Small, Title: "移除 " + p.Name,
+			}).Clicked() {
+				app.RemoveDraftProvider(p.ID)
+			}
 		})
-		if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-			Size: theme.Small, Title: "移除 " + p.Name,
-		}).Clicked() {
-			app.RemoveDraftProvider(p.ID)
-		}
 	})
 
 	// 主体
@@ -823,49 +834,25 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
-// settingsToggle 开关控件（36×20 轨道 + 16 圆钮），不绑定指针，避免语义反转
+// settingsToggle 开关控件：直接复用 Lobe 的 choice.Switch。
+//
+// 旧实现是自绘 36×20 轨道 + 16 圆钮 + 手写阴影，和插件市场页的 choice.Switch
+// 并存，同一个「开关」在应用里有两套尺寸与两套动效（用户反馈 UI 割裂）。
+// 这里保留原有的「回调式」调用契约（onClick 由调用方决定写哪份状态），
+// 但把视觉与交互交给库：Switch 自己处理悬停、按下与滑块位移过渡。
 func settingsToggle(c *ui.Context, tk *theme.Tokens, on bool, label string, onClick func()) {
-	track := ui.ButtonBase(c).Width(36).Height(20).Shrink(0).Radius(10).
-		Cursor(ui.CursorPointer).Label(label).Padding(0, 2)
-	if on {
-		track.Background(tk.Primary)
-	} else if track.Hovered() {
-		track.Background(tk.Fill)
-	} else {
-		track.Background(tk.FillSecondary)
-	}
-	track.Children(func() {
-		justify := ui.Start
-		if on {
-			justify = ui.End
-		}
-		ui.Row(c).FillWidth().FillHeight().Justify(justify).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(16, 16).Radius(8).
-				Background(tk.BgContainer).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.25))
-		})
-	})
-	if track.Clicked() {
+	// Switch 绑定指针并原地取反，所以先记下原值，Changed 后按「取反」语义回调。
+	value := on
+	sw := choice.Switch(c, &value, choice.SwitchProps{Size: theme.Middle}).
+		Label(label)
+	if sw.Changed() {
 		onClick()
 	}
 }
 
-// settingsCheckbox 轻量勾选项（用方块 + 文本，避免额外组件依赖）
+// settingsCheckbox 勾选项：复用 Lobe 的 choice.Checkbox（含勾选图形与过渡）。
 func (app *ChatApp) settingsCheckbox(c *ui.Context, label string, value *bool) {
-	row := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(6).
-		AlignItems(ui.Center).Justify(ui.Start).Gap(6).
-		Cursor(ui.CursorPointer).Label(label)
-	tk := theme.TokensOf(c)
-	row.Children(func() {
-		if *value {
-			ui.Box(c).Size(14, 14).Radius(4).Background(tk.Primary)
-		} else {
-			ui.Box(c).Size(14, 14).Radius(4).Border(1, tk.Border)
-		}
-		display.Text(c, label, display.TextProps{FontSize: FontSmall})
-	})
-	if row.Clicked() {
-		*value = !*value
-	}
+	choice.Checkbox(c, value, label, choice.CheckboxProps{})
 }
 
 // ---------------------------------------------------------------- 其他分区
@@ -875,25 +862,37 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 
 	app.settingsScrollBody(c, func() {
-		settingsGroup(c, "工作区", "工具读写文件、搜索与执行命令的目录；跟随任务与项目自动切换", func() {
-			app.settingsInfoRow(c, tk, "当前工作区", d.WorkspaceRoot)
-			display.Text(c, "打开历史会话或在项目下新建任务时，工具根目录、系统提示词与记忆库都会重绑到该任务的 workspace，"+
-				"不在这里手工修改。", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		settingsPageIntro(c, "常规", "工作区与数据目录跟随当前任务自动切换；这里只展示真实生效的路径与执行策略。")
+
+		settingsCardGroup(c, tk, "工作区", "工具读写文件、搜索与执行命令的目录；跟随任务与项目自动切换。", func() {
+			settingsCardInfoRow(c, tk, "当前工作区", d.WorkspaceRoot, func() {
+				c.WriteClipboard(d.WorkspaceRoot)
+			})
+			settingsCardDivider(c, tk)
+			settingsCardRow(c, "切换规则", "打开历史会话或新建项目任务时，工具根目录、系统提示词与记忆库会重绑到该任务的 workspace。", func() {
+				display.Tag(c, "自动", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			})
 		})
 
-		settingsDivider(c, tk)
-
-		settingsGroup(c, "数据目录", "与 Electron 版本完全隔离，配置、会话与记忆都写在这里", func() {
-			app.settingsInfoRow(c, tk, "数据目录", d.DataDir)
-			app.settingsInfoRow(c, tk, "配置文件", d.ConfigPath)
-			app.settingsInfoRow(c, tk, "会话目录", config.SessionsDir())
+		settingsCardGroup(c, tk, "数据目录", "与 Electron 版本完全隔离，配置、会话与记忆都写在这里。", func() {
+			settingsCardInfoRow(c, tk, "数据目录", d.DataDir, func() {
+				c.WriteClipboard(d.DataDir)
+			})
+			settingsCardDivider(c, tk)
+			settingsCardInfoRow(c, tk, "配置文件", d.ConfigPath, func() {
+				c.WriteClipboard(d.ConfigPath)
+			})
+			settingsCardDivider(c, tk)
+			settingsCardInfoRow(c, tk, "会话目录", config.SessionsDir(), func() {
+				c.WriteClipboard(config.SessionsDir())
+			})
 		})
 
-		settingsDivider(c, tk)
-
-		settingsGroup(c, "执行策略", "当前会话的默认工具权限档位", func() {
-			display.Text(c, permissionModeLabel(app.PermissionMode), display.TextProps{
-				FontSize: FontBody, Strong: true,
+		settingsCardGroup(c, tk, "执行策略", "当前会话的默认工具权限档位。", func() {
+			settingsCardRow(c, "当前档位", permissionModeDescription(app.PermissionMode), func() {
+				display.Tag(c, permissionModeLabel(app.PermissionMode), display.TagProps{
+					Size: theme.Middle, Color: permissionModeTagColor(app.PermissionMode),
+				})
 			})
 		})
 	})
@@ -902,19 +901,33 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 // renderSkillsSection 技能：内置工具与技能扫描目录
 func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		settingsGroup(c, "内置工具", "运行时已注册的核心工具", func() {
-			display.Text(c, "read / write / edit / diff / bash / glob / grep / Skill / "+
-				"EnterPlanMode / ExitPlanMode / AskUserQuestion / Agent / SendMessage / "+
-				"CronCreate / CronList / CronDelete / OffPeakCreate / OffPeakList",
-				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+		settingsPageIntro(c, "技能", "技能是 Agent 可复用的流程说明；启动时从工作区与用户级目录汇总加载。")
+
+		settingsCardGroup(c, tk, "内置工具", "运行时已注册的核心工具，随每轮对话提供给模型。", func() {
+			ui.Column(c).FillWidth().Gap(6).Padding(settingsRowPaddingY, settingsRowPaddingX).Children(func() {
+				display.Text(c, "工具清单", display.TextProps{FontSize: FontBody})
+				ui.Text(c, "read  write  edit  diff  bash  glob  grep\n"+
+					"Skill  EnterPlanMode  ExitPlanMode  AskUserQuestion\n"+
+					"Agent  SendMessage  CronCreate  CronList  CronDelete\n"+
+					"OffPeakCreate  OffPeakList").
+					Font("monospace").FontSize(FontSmall).LineHeight(1.7).
+					TextColor(tk.TextSecondary).Selectable()
+			})
 		})
 
-		settingsDivider(c, tk)
-
-		settingsGroup(c, "技能扫描目录", "启动时自动加载的 SKILL.md 目录", func() {
-			app.settingsInfoRow(c, tk, "工作区", "<workspace>/.agents/skills")
-			app.settingsInfoRow(c, tk, "工作区私有", "<workspace>/.cofellow/skills")
-			app.settingsInfoRow(c, tk, "用户级", filepath.Join(app.SettingsDraft.DataDir, "skills"))
+		settingsCardGroup(c, tk, "技能扫描目录", "启动时自动加载的 SKILL.md 目录，按优先级依次扫描。", func() {
+			settingsCardInfoRow(c, tk, "工作区", "<workspace>/.agents/skills", func() {
+				c.WriteClipboard("<workspace>/.agents/skills")
+			})
+			settingsCardDivider(c, tk)
+			settingsCardInfoRow(c, tk, "工作区私有", "<workspace>/.cofellow/skills", func() {
+				c.WriteClipboard("<workspace>/.cofellow/skills")
+			})
+			settingsCardDivider(c, tk)
+			userSkills := filepath.Join(app.SettingsDraft.DataDir, "skills")
+			settingsCardInfoRow(c, tk, "用户级", userSkills, func() {
+				c.WriteClipboard(userSkills)
+			})
 		})
 	})
 }
@@ -922,14 +935,18 @@ func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 // renderPluginSection 插件：跳转插件市场
 func (app *ChatApp) renderSettingsPlugins(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		settingsGroup(c, "插件与市场", "插件浏览、安装与本地插件导入已在独立页面实现", func() {
-			openBtn := action.Button(c, "打开插件市场", action.ButtonProps{
-				Variant: action.Primary, Size: theme.Middle,
+		settingsPageIntro(c, "插件", "插件市场用于浏览、安装与导入本地插件，安装与管理在独立页面完成。")
+
+		settingsCardGroup(c, tk, "插件与市场", "插件浏览、安装与本地插件导入已在独立页面实现。", func() {
+			settingsCardRow(c, "插件市场", "打开插件列表，查看已安装插件与可更新的扩展。", func() {
+				openBtn := action.Button(c, "打开插件市场", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Middle,
+				})
+				if openBtn.Clicked() {
+					app.CloseSettings()
+					app.OpenPluginStore()
+				}
 			})
-			if openBtn.Clicked() {
-				app.CloseSettings()
-				app.OpenPluginStore()
-			}
 		})
 	})
 }
@@ -939,47 +956,29 @@ func (app *ChatApp) renderSettingsProjects(c *ui.Context, tk *theme.Tokens) {
 	app.renderProjectManagement(c, tk)
 }
 
-// renderUsageSection 使用统计：会话、消息与 token 用量
+// renderUsageSection 使用统计整页（实现见 settings_usage_view.go）。
 func (app *ChatApp) renderSettingsUsage(c *ui.Context, tk *theme.Tokens) {
-	sessions, messages := 0, 0
-	if app.SessionStore != nil {
-		if list, err := app.SessionStore.ListSessions(); err == nil {
-			sessions = len(list)
-			for _, m := range list {
-				if sess, err := app.SessionStore.LoadSession(m.ID); err == nil {
-					messages += len(sess.Messages)
-				}
-			}
-		}
-	}
-	prompt, completion, total := app.sessionUsageTotals()
-
-	app.settingsScrollBody(c, func() {
-		settingsGroup(c, "本机用量", "当前数据目录下的会话、消息与 token 统计", func() {
-			app.settingsInfoRow(c, tk, "任务数", fmt.Sprintf("%d", sessions))
-			app.settingsInfoRow(c, tk, "消息数", fmt.Sprintf("%d", messages))
-			app.settingsInfoRow(c, tk, "输入 Tokens", formatTokens(prompt))
-			app.settingsInfoRow(c, tk, "输出 Tokens", formatTokens(completion))
-			app.settingsInfoRow(c, tk, "总计 Tokens", formatTokens(total))
-			app.settingsInfoRow(c, tk, "数据目录", app.SettingsDraft.DataDir)
-		})
-	})
+	app.renderUsagePage(c, tk)
 }
 
 // renderPlannedSection 尚未实现的分区：说明范围，避免给出不可用的假开关
 func (app *ChatApp) renderSettingsPlanned(c *ui.Context, tk *theme.Tokens, title, desc string, bullets []string) {
 	app.settingsScrollBody(c, func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-			display.Tag(c, "计划中", display.TagProps{Size: theme.Small, Color: display.TagGray})
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				display.Text(c, title, display.TextProps{FontSize: FontPage, Strong: true})
+				display.Tag(c, "计划中", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			})
+			display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2})
 		})
-		display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
-		ui.Column(c).FillWidth().Gap(6).Padding(2, 0).Children(func() {
-			for _, b := range bullets {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					display.Icon(c, lucide.Circle(), display.IconProps{Size: 6}).TextColor(tk.TextTertiary)
-					display.Text(c, b, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+		settingsCardGroup(c, tk, "计划范围", "以下能力尚未进入当前单机版范围；实现前不提供不可用的开关。", func() {
+			for i, b := range bullets {
+				if i > 0 {
+					settingsCardDivider(c, tk)
+				}
+				settingsCardRow(c, b, "", func() {
+					display.Tag(c, "待实现", display.TagProps{Size: theme.Small, Color: display.TagGray})
 				})
 			}
 		})
@@ -988,17 +987,23 @@ func (app *ChatApp) renderSettingsPlanned(c *ui.Context, tk *theme.Tokens, title
 
 // ---------------------------------------------------------------- 通用小部件
 
-// settingsScrollBody 非模型分区的统一滚动容器
+// settingsScrollBody 非模型分区的统一滚动容器。
+// 内容列按 Lobe 设置表单的阅读宽度收敛，避免 900px 以上的设置项横跨整块面板。
 func (app *ChatApp) settingsScrollBody(c *ui.Context, body func()) {
 	ui.Scroll(c).Vertical().Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(20).Gap(16).Children(body)
+		ui.Column(c).FillWidth().Padding(settingsPagePadding).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(settingsContentMaxWidth).
+				Gap(16).Children(body)
+		})
 	})
 }
 
 // settingsRailLabel 左栏分组标题
+// 字号用 FontSmall（12）而不是 Caption（11）：分组标题在视觉上要能与条目
+// 字号（FontTitle 15）区分层级，但仍需可读；Caption 在长中文分组名上偏小。
 func settingsRailLabel(c *ui.Context, tk *theme.Tokens, text string) {
-	ui.Row(c).Height(26).Padding(0, 8).AlignItems(ui.Center).Children(func() {
-		display.Text(c, text, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
+	ui.Row(c).Height(28).Padding(0, 8).AlignItems(ui.Center).Children(func() {
+		display.Text(c, text, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Strong: true})
 	})
 }
 
@@ -1027,9 +1032,12 @@ func settingsField(c *ui.Context, label, hint string, control func()) {
 	})
 }
 
-// settingsDivider 分区内分割线
+// settingsDivider 分区内分割线。
+// 颜色统一用 FillSecondary 而不是 BorderSecondary：深色主题下 1px 的
+// BorderSecondary 与底色几乎同色，分隔线等于没画（与 settingsCardDivider 保持一致，
+// 应用内不再出现「同一种线两种可见度」）。
 func settingsDivider(c *ui.Context, tk *theme.Tokens) {
-	ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+	ui.Box(c).FillWidth().Height(1).Background(tk.FillSecondary)
 }
 
 // settingsInfoRow 只读信息行：标签 + 等宽值 + 复制按钮
@@ -1082,5 +1090,31 @@ func permissionModeLabel(mode string) string {
 		return "计划模式"
 	default:
 		return "自主模式"
+	}
+}
+
+// permissionModeDescription 执行策略的简短说明，避免在卡片里再出现一行孤立正文。
+func permissionModeDescription(mode string) string {
+	switch mode {
+	case "yolo":
+		return "不再逐项确认工具调用；仅建议在受信任的本地工作区使用。"
+	case "build":
+		return "写入类工具执行前需要确认，读取与检索直接放行。"
+	case "plan":
+		return "只做只读探索并先产出计划，批准后才进入执行。"
+	default:
+		return "按内置规则自动放行低风险操作，危险操作仍会拦截。"
+	}
+}
+
+// permissionModeTagColor 把权限档位映射到 Lobe 标签语义色。
+func permissionModeTagColor(mode string) display.TagColor {
+	switch mode {
+	case "yolo":
+		return display.TagWarning
+	case "plan":
+		return display.TagInfo
+	default:
+		return display.TagSuccess
 	}
 }

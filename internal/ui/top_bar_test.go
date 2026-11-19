@@ -121,8 +121,94 @@ func TestTopBarDetailsPopover(t *testing.T) {
 	if _, ok := tt.Find("在文件管理器中打开"); !ok {
 		t.Errorf("expected details popover rows to render when open")
 	}
-	if _, ok := tt.Find("初始化 Git 仓库"); !ok {
-		t.Errorf("expected git row in details popover")
+	// 旧实现的「添加项目脚本」「初始化 Git 仓库」是点不动的假入口，已删除。
+	// 现在 Git 信息由真实状态区块提供；非 Git 目录下不渲染该区块。
+	if _, ok := tt.Find("添加项目脚本"); ok {
+		t.Errorf("placeholder row 添加项目脚本 must be removed")
+	}
+	if _, ok := tt.Find("初始化 Git 仓库"); ok {
+		t.Errorf("placeholder row 初始化 Git 仓库 must be removed")
+	}
+}
+
+// TestDetailsPopoverSingleBorder 回归：详情浮层只能有一层描边。
+//
+// 旧实现用 overlay.Popover（自带 12px 内边距 + 圆角 + Elevate 描边），
+// 又在内容里套了一层 Border + Elevate，视觉上出现双层边框和双层阴影。
+// 现在改用 ui.PopoverBase，表面由调用方独占一份。
+//
+// 判据：在面板内边距处横向扫描，亮度的跃变只应出现两组（左描边、右描边）；
+// 双层边框会产生四组。扫描线取第一行菜单项上方 6px 的纯内边距区域，避开文字。
+func TestDetailsPopoverSingleBorder(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Toggle thread details"); err != nil {
+		t.Fatalf("failed to click details toggle: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	row, ok := tt.Find("在文件管理器中打开")
+	if !ok {
+		t.Fatal("details popover rows not rendered")
+	}
+	img := tt.Image()
+	if img == nil {
+		t.Skip("no headless image")
+	}
+
+	y := int(row.Y) - 8 // 行上方的内边距，这一带只有面板底色与描边
+	if y < 1 || y >= img.Bounds().Dy() {
+		t.Skip("scan line outside image")
+	}
+	lum := func(x int) int {
+		c := img.RGBAAt(x, y)
+		return (int(c.R) + int(c.G) + int(c.B)) / 3
+	}
+
+	// 横向扫过弹窗左右各 120px：面板外的背景是平的，只有面板左右各一条 1px
+	// 描边会造成亮度跃变。双层边框会在每侧产生两条，总数变成 4。
+	// 扫描窗口按触发按钮定位：面板宽 300、右缘与按钮右缘对齐（见 detailsToggle）。
+	// 不扫全窗口宽度——侧栏分隔线等其它 1px 线也会被计入。
+	trigger, ok := tt.Find("Toggle thread details")
+	if !ok {
+		t.Fatal("details trigger not found")
+	}
+	start := int(trigger.X) - 400
+	end := int(trigger.X) + 32
+	if start < 1 {
+		start = 1
+	}
+	if end >= img.Bounds().Dx() {
+		end = img.Bounds().Dx() - 1
+	}
+	var edges []int
+	prev := lum(start)
+	for x := start + 1; x <= end; x++ {
+		v := lum(x)
+		delta := v - prev
+		if delta < 0 {
+			delta = -delta
+		}
+		// 噪声地板压掉抗锯齿与阴影渐变，只认真正的描边跃变。
+		if delta >= 10 {
+			edges = append(edges, x)
+		}
+		prev = v
+	}
+	// 把相距很近的跃变合并成一条边（描边描在子像素上会跨两列）。
+	var groups int
+	last := -10
+	for _, x := range edges {
+		if x-last > 3 {
+			groups++
+		}
+		last = x
+	}
+
+	if groups != 2 {
+		t.Fatalf("details popover shows %d border edges across the window (positions %v), want exactly 2 (single border)", groups, edges)
 	}
 }
 

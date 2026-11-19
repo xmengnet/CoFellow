@@ -117,3 +117,48 @@ func presetModelText(preset config.ProviderPreset) string {
 	}
 	return strings.Join(names, " · ")
 }
+
+// fillMissingModelMeta 把远端的元数据补进已存在的本地模型，返回是否发生了补全。
+//
+// 只在本地字段为空/未开启时写入：用户手工填过的上下文、输出上限、视觉与工具开关
+// 都视为权威，重新「获取模型列表」不应该把它们冲掉。
+func fillMissingModelMeta(local *config.ModelSpec, remote config.ModelSpec) bool {
+	changed := false
+	if local.Name == "" && remote.Name != "" {
+		local.Name = remote.Name
+		changed = true
+	}
+	if local.ContextWindow <= 0 && remote.ContextWindow > 0 {
+		local.ContextWindow = remote.ContextWindow
+		changed = true
+	}
+	if local.MaxOutputTokens <= 0 && remote.MaxOutputTokens > 0 {
+		local.MaxOutputTokens = remote.MaxOutputTokens
+		changed = true
+	}
+	if !local.SupportsVision && remote.SupportsVision {
+		local.SupportsVision = true
+		changed = true
+	}
+	if !local.SupportsTools && remote.SupportsTools {
+		local.SupportsTools = true
+		changed = true
+	}
+	if len(local.ReasoningLevels) == 0 && len(remote.ReasoningLevels) > 0 {
+		local.ReasoningLevels = remote.ReasoningLevels
+		changed = true
+	}
+	return changed
+}
+
+// missingModelMetaCount 统计仍缺上下文或输出上限的模型数（供应商没提供这些字段）。
+// 用于在获取结果里说明「还需要手工补什么」，而不是让用户以为导入后就完事了。
+func missingModelMetaCount(models []config.ModelSpec) int {
+	n := 0
+	for _, m := range models {
+		if m.ContextWindow <= 0 || m.MaxOutputTokens <= 0 {
+			n++
+		}
+	}
+	return n
+}

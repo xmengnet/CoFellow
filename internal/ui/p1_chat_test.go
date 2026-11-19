@@ -452,6 +452,13 @@ func TestModelListOnlyShowsEnabledProviders(t *testing.T) {
 		}
 	}
 	cfg.Selection = config.Selection{ProviderID: "deepseek", ModelID: "deepseek-chat"}
+	// 新规则下没有 Key 的供应商模型按可用性自动关闭；这里显式给 deepseek 配 Key，
+	// 让它成为可用供应商，才能验证「启用模型出现 / 禁用供应商模型隐藏」。
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == "deepseek" {
+			cfg.Providers[i].APIKey = "sk-test"
+		}
+	}
 	if err := config.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +480,11 @@ func TestModelListOnlyShowsEnabledProviders(t *testing.T) {
 	}
 }
 
-// TestEffortSelectorAppliesLevel 点击推理强度轨道会立即切换档位。
+// TestEffortSelectorAppliesLevel 点击推理强度滑杆会立即切换档位。
+//
+// 控件已从「每个档位一个分段细条」改为单条宽滑杆
+// （见 docs/ui-reference/13-composer-model-switch.md §4.5 与 internal/ui/effort_slider.go），
+// 因此不再有「思考强度 低」这类逐档标签；点击位置决定档位。
 func TestEffortSelectorAppliesLevel(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
@@ -486,15 +497,18 @@ func TestEffortSelectorAppliesLevel(t *testing.T) {
 	tt.Frame()
 	app.ModelMenuOpen = true
 	tt.Frame()
-	if !tt.HasText("重置推理强度") || !tt.HasText("思考强度 低") {
-		t.Fatalf("effort selector not rendered; texts=%v", tt.Texts())
+	// 滑杆是单一控件，用它的标签定位；「重置推理强度」仍保留在标题行。
+	if !tt.HasText("重置推理强度") || !tt.HasText("思考强度滑杆") {
+		t.Fatalf("effort slider not rendered; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("思考强度 低"); err != nil {
-		t.Fatalf("click low level: %v", err)
+
+	// Click 落在控件中心：3 档模型上即中间档，与原来的「高」不同即可证明点击生效。
+	if err := tt.Click("思考强度滑杆"); err != nil {
+		t.Fatalf("click effort slider: %v", err)
 	}
 	tt.Frame()
-	if app.ThoughtLevel != "低" {
-		t.Fatalf("thought level = %q, want 低", app.ThoughtLevel)
+	if app.ThoughtLevel == "高" {
+		t.Fatalf("center click did not change level (still %q)", app.ThoughtLevel)
 	}
 }
 

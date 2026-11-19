@@ -20,6 +20,25 @@
 | 9 | [09-automations-plugin-store.md](09-automations-plugin-store.md) | Automations 主视图 + 插件商店主视图 | P1 |
 | 10 | [10-go-roadmap.md](10-go-roadmap.md) | Go/mygo 现状差距、实施顺序、验证清单 | — |
 | 11 | [11-ui-library.md](11-ui-library.md) | Lobe MyGo 组件库评估：能覆盖什么、缺什么、如何接入 + ai-logo | **先读** |
+| 12 | [12-go-composer-layout-spec.md](12-go-composer-layout-spec.md) | Go 原生输入区的视觉契约：层级、圆角、间距、状态与验收 | **实现前必读** |
+| 13 | [13-composer-model-switch.md](13-composer-model-switch.md) | 模型触发器/合并面板/思考强度滑杆/管理入口的触发动作与写入语义 | **P0**(改造依据) |
+| 14 | [14-composer-mode-plan-switch.md](14-composer-mode-plan-switch.md) | 权限模式触发器/面板/Plan marker/完全访问确认/模式热键 | **P0**(改造依据) |
+| 15 | [15-composer-context-usage.md](15-composer-context-usage.md) | 上下文容量圆环触发器/悬浮面板/分段进度/额度段 | **P0**(改造依据) |
+
+### 12 与 13–15 的关系
+
+| 文档 | 描述对象 |
+| --- | --- |
+| 12 | **Go 当前**输入区的视觉契约（当前实现长什么样、验收怎么量） |
+| 13 / 14 / 15 | **React 原版**三个工具栏控件的触发动作、状态写入，以及 Go 与它的差异清单 |
+
+两者不是同一条时间线上的同一份事实。12 §6/§7 记的段序（档位轨道在上、权限四选一）
+就是 Go 现状；13/14/15 记的是原版段序（供应商→模型列表→滑杆、权限 3 选 1 + plan 独立勾选）。
+**13–15 的改造落地后，必须回头同步改 12 的对应小节**，否则两份规格会互相矛盾。
+各文档已在冲突处标注了交叉引用。
+
+产品规则另见仓库根 `apps/zcode-go/docs/`：档位规则在 [../settings-spec.md](../settings-spec.md) §7，
+计划模式会话语义在 [../runtime-flow-spec.md](../runtime-flow-spec.md) §4。
 
 ## 页面地图（原版全貌）
 
@@ -70,6 +89,7 @@ DesktopWindowFrame（窗口壳，平台 chrome）
 - **侧栏**：264px ↔ 完全隐藏（`layout.DraggablePanel` Left 或自研 split），不采用 Lobe `DraggableSideNav` 的 64px rail。
 - **聊天专用组件**：在 `internal/ui` 内用 Lobe 原语自研组合（ChatTimeline/MessageRow/ToolCallCard/ComposerShell/TabStrip/Diff/FileTree），不 fork 上游。
 - **窗口顶部**：保留原版结构，无工作区 tab 条；48px `WorkspaceHeader` 留在会话列内。
+- **输入区视觉**：主输入卡只保留一层表面；工具触发器默认透明；浮层使用统一的紧凑菜单皮肤。完整规则见 [12-go-composer-layout-spec.md](12-go-composer-layout-spec.md)。
 
 详见 [11-ui-library.md](11-ui-library.md)。
 

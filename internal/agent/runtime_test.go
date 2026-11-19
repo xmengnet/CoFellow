@@ -2,16 +2,19 @@ package agent
 
 import (
 	"context"
-	"os"
 	"testing"
+
+	"zcode-go/internal/config"
 )
 
 func TestRuntime_InitializationAndToolsCount(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "cofellow-runtime-test-*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
+
+	// 隔离应用根目录：否则 SessStore 指向真实 ~/.cofellow/sessions，
+	// EnsureDefaultSession 会按每次新的临时工作区名建一个空任务永久落盘。
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
 
 	// 隔离插件存储：默认会指向真实 ~/.zcode/cli/plugins，
 	// 测试既不该读取用户已装插件，也不能通过启停写回真实配置。

@@ -11,6 +11,8 @@ import (
 
 	"zcode-go/internal/agent"
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/permission"
+	"zcode-go/internal/core/subagent"
 	"zcode-go/internal/memory/store"
 	internalui "zcode-go/internal/ui"
 )
@@ -49,6 +51,13 @@ func main() {
 				chatApp.AppendToolEnd(ev.CallID, ev.Name, ev.Output, ev.Err != nil)
 			}
 		},
+		// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
+		// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
+		OnSubagentEvent: func(ev subagent.SubagentEvent) {
+			if chatApp != nil {
+				chatApp.ApplySubagentEvent(ev)
+			}
+		},
 	}
 
 	ctx := context.Background()
@@ -69,6 +78,16 @@ func main() {
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
 	chatApp.PlanCtrl = rt.PlanCtrl
 	chatApp.Scheduler = rt.Scheduler
+	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
+	chatApp.EnableOnboarding()
+	// 导入完成后刷新侧栏，让刚导入的 ZCode 会话立刻出现在任务列表里。
+	chatApp.OnImportFinished = func() { chatApp.ReloadWorkspaceSessions() }
+	// 权限审批接线：ChatApp 实现 permission.Broker，Ask 会弹模态审批卡并阻塞到用户决策。
+	// 这是权限层进入执行链的唯一开关——不接的话 guarded 档位、Plan 只读闸门、
+	// 方案批准后的 allowed_prompts 授权三条语义全部空转（模型在计划模式下照样写文件）。
+	rt.SetPermissionBroker(chatApp)
+	// 审批卡上的风险等级复用内核同一套 bash AST 分级，保证卡片与判定口径一致。
+	chatApp.PermissionRisk = agent.ToolRiskLevel
 	// 新建项目时可调起系统文件夹选择器（原生对话框，走 mygo Dialog 模块）。
 	chatApp.OnPickFolder = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -131,12 +150,29 @@ func main() {
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
+	// 个性化指令保存后重读 AGENTS.md，让之后新建会话立即使用新提示词；
+	// 已存在会话历史里的 system message 保持不变。
+	chatApp.OnUserInstructionsChanged = rt.ReloadUserInstructions
 	// 记忆总开关：初始状态来自磁盘配置（Runtime 已 Normalize，缺失字段按开启），
 	// 用户在设置里切换时由 UI 先写盘，再回调这里热应用召回/提炼。
 	chatApp.MemoryEnabled = rt.MemoryEnabled()
 	chatApp.OnMemoryEnabledChanged = func(enabled bool) {
 		rt.SetMemoryEnabled(enabled)
 	}
+	// 执行档位：初始状态同样来自磁盘配置（NewChatApp 已读盘投影），
+	// 用户切换档位时 UI 先写盘、再回调这里把权限服务切到新档位。
+	chatApp.OnPermissionModeChanged = func(mode string) {
+		if err := rt.SetPermissionMode(permission.Mode(mode)); err != nil {
+			log.Printf("set permission mode %q: %v", mode, err)
+		}
+	}
+	// 计划模式开关：独立于档位，只切换 plan.Controller 的运行态，不改权限档位。
+	chatApp.OnPlanEnabledChanged = func(enabled bool) {
+		rt.SetPlanEnabled(enabled)
+	}
+	// PlanCtrl 已在上面注入；补一次初始运行态，让界面与控制器保持一致。
+	// 构造期 app.PlanCtrl 还是 nil，syncPermissionModeFromConfig 无法进入计划态。
+	chatApp.ApplyInitialPlanState()
 	// 会话/项目切换：把运行时的工具根、提示词与记忆库绑到新工作区。
 	chatApp.OnWorkspaceChanged = func(path string) *store.MemoryStore {
 		if err := rt.SetWorkspace(path); err != nil {

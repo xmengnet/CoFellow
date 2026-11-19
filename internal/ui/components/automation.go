@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -48,7 +49,7 @@ func AutomationView(
 				ui.Column(c).FillWidth().MaxWidth(automationContentWidth).Gap(16).Children(func() {
 					renderAutomationHeader(c, tk, cronTasks, offPeakTasks, actions)
 					renderCronSection(c, tk, cronTasks, actions)
-					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+					layout.Divider(c, layout.DividerProps{})
 					renderOffPeakSection(c, tk, offPeakTasks, actions)
 				})
 			})
@@ -137,7 +138,7 @@ func sectionTitle(c *ui.Context, name string, count int) {
 func renderCronSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.Automation, actions AutomationActions) {
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		sectionTitle(c, "定时任务", len(tasks))
-		ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+		layout.Divider(c, layout.DividerProps{})
 
 		if len(tasks) == 0 {
 			renderAutomationEmpty(c, tk, lucide.Clock(),
@@ -154,7 +155,7 @@ func renderCronSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.Auto
 
 // renderCronRow 单条定时任务：图标 + 标题/调度摘要 + 状态 + 行内动作。
 func renderCronRow(c *ui.Context, tk *theme.Tokens, t *automation.Automation, actions AutomationActions) {
-	statusText, statusColor := cronStatusStyle(tk, t.Status)
+	statusText, statusColor := cronStatusStyle(t.Status)
 
 	scheduleInfo := t.Cron
 	switch {
@@ -227,7 +228,7 @@ func renderCronRow(c *ui.Context, tk *theme.Tokens, t *automation.Automation, ac
 func renderOffPeakSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.OffPeakTask, actions AutomationActions) {
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		sectionTitle(c, "闲时任务", len(tasks))
-		ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+		layout.Divider(c, layout.DividerProps{})
 
 		if len(tasks) == 0 {
 			renderAutomationEmpty(c, tk, lucide.Moon(),
@@ -244,7 +245,7 @@ func renderOffPeakSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.O
 
 // renderOffPeakRow 单条闲时任务行。
 func renderOffPeakRow(c *ui.Context, tk *theme.Tokens, t *automation.OffPeakTask, actions AutomationActions) {
-	statusText, statusColor := offPeakStatusStyle(tk, t.Status)
+	statusText, statusColor := offPeakStatusStyle(t.Status)
 
 	meta := fmt.Sprintf("权限 %s · 创建于 %s", t.PermissionMode, t.CreatedAt.Format("01-02 15:04"))
 	if t.Status == automation.OffPeakCompleted && t.Output != "" {
@@ -299,13 +300,9 @@ func automationIconBadge(c *ui.Context, tk *theme.Tokens, icon *ui.SVG) {
 	})
 }
 
-// statusPill 行内状态胶囊。
-func statusPill(c *ui.Context, text string, color ui.Color) {
-	ui.Row(c).Height(20).Padding(0, 8).Radius(10).
-		Background(ui.RGBA(color.R, color.G, color.B, 0.14)).
-		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, text).FontSize(FontCaption).Bold().TextColor(color)
-	})
+// statusPill 行内状态胶囊：统一用 Lobe Tag 的状态色，深浅主题都取当前令牌。
+func statusPill(c *ui.Context, text string, color display.TagColor) {
+	display.Tag(c, text, display.TagProps{Size: theme.Small, Color: color, Round: true})
 }
 
 // rowButton 行内小按钮（与插件市场行内按钮同规格）。
@@ -321,29 +318,29 @@ func rowButton(c *ui.Context, tk *theme.Tokens, label, accessibilityLabel string
 	return btn
 }
 
-func cronStatusStyle(tk *theme.Tokens, status automation.AutomationStatus) (string, ui.Color) {
+func cronStatusStyle(status automation.AutomationStatus) (string, display.TagColor) {
 	switch status {
 	case automation.StatusPaused:
-		return "已暂停", tk.TextSecondary
+		return "已暂停", display.TagGray
 	case automation.StatusCompleted:
-		return "已完成", ui.RGB(59, 130, 246)
+		return "已完成", display.TagInfo
 	case automation.StatusFailed:
-		return "执行失败", ui.RGB(239, 68, 68)
+		return "执行失败", display.TagError
 	default:
-		return "运行中", ui.RGB(34, 197, 94)
+		return "运行中", display.TagSuccess
 	}
 }
 
-func offPeakStatusStyle(tk *theme.Tokens, status automation.OffPeakStatus) (string, ui.Color) {
+func offPeakStatusStyle(status automation.OffPeakStatus) (string, display.TagColor) {
 	switch status {
 	case automation.OffPeakCompleted:
-		return "已完成", ui.RGB(34, 197, 94)
+		return "已完成", display.TagSuccess
 	case automation.OffPeakRunning:
-		return "执行中", ui.RGB(59, 130, 246)
+		return "执行中", display.TagProcessing
 	case automation.OffPeakFailed:
-		return "已失败", ui.RGB(239, 68, 68)
+		return "已失败", display.TagError
 	default:
-		return "排队中", ui.RGB(234, 179, 8)
+		return "排队中", display.TagWarning
 	}
 }
 

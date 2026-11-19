@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -189,6 +190,54 @@ func workspaceBranches(workspacePath string) []string {
 		}
 	}
 	return branches
+}
+
+// workspaceDiffStats 统计工作区的未提交改动（add / del 行数与变更文件数）。
+//
+// 实现方式是只读解析：先读 .git/index 拿已跟踪文件，再逐个与 HEAD 版本比对
+// ——那样要写一个 Git 对象库解析器。这里改用 git 可执行文件（`git diff --numstat`
+// 与 `git status --porcelain`），只在被调用时（打开详情浮层）执行一次，不在每帧。
+// 机器上没有 git 时返回全 0，调用方据此隐藏数字。
+func workspaceDiffStats(workspacePath string) (add, del, files int) {
+	dir := strings.TrimSpace(workspacePath)
+	if dir == "" || dir == "." {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = cwd
+		}
+	}
+	if dir == "" {
+		return 0, 0, 0
+	}
+	if _, err := resolveGitDir(dir); err != nil {
+		return 0, 0, 0
+	}
+
+	// 1. 变更文件数：status --porcelain 的条目行数（含未跟踪文件）。
+	if out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.TrimSpace(line) != "" {
+				files++
+			}
+		}
+	}
+
+	// 2. 行数统计：diff --numstat 对未跟踪文件不计入，符合原版「更改」口径。
+	if out, err := exec.Command("git", "-C", dir, "diff", "--numstat", "HEAD").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			a, errA := strconv.Atoi(fields[0])
+			d, errD := strconv.Atoi(fields[1])
+			if errA != nil || errD != nil {
+				continue // 二进制文件显示为 "-"，不是行数
+			}
+			add += a
+			del += d
+		}
+	}
+	return add, del, files
 }
 
 // switchWorkspaceBranch 在指定工作区切换 Git 分支。

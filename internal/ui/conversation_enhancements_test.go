@@ -9,7 +9,7 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-func TestChatApp_EmptyStateAndPromptSuggestions(t *testing.T) {
+func TestChatApp_EmptyStateGreetsWithoutSuggestionChips(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Messages = nil // 纯草稿态
 
@@ -17,21 +17,20 @@ func TestChatApp_EmptyStateAndPromptSuggestions(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 1. 验证空状态欢迎词与推荐卡片存在
-	_, hasBotTitle := tt.Find("架构进展汇报")
-	if !hasBotTitle {
-		t.Fatal("expected suggested prompt '架构进展汇报' to be present in draft mode")
+	// 1. 草稿态仍然居中问候与输入卡（问候语按渲染前的时间取样，避免跨小时抖动）。
+	greeting := getGreetingByTime(time.Now())
+	if _, ok := tt.Find(greeting); !ok {
+		t.Fatalf("expected draft greeting %q to be rendered", greeting)
 	}
 
-	// 2. 点击推荐卡片，验证将 prompt 填入输入框
-	tt.Click("架构进展汇报")
-	tt.Frame()
-
-	if !strings.Contains(app.Input, "重构进展") {
-		t.Fatalf("expected app.Input to contain prompt, got: %q", app.Input)
+	// 2. 快捷建议胶囊已移除：四个开发者视角的示例提示词都不应再出现。
+	for _, title := range []string{"架构进展汇报", "探索代码库", "自动化工作流", "架构门禁检查"} {
+		if _, ok := tt.Find(title); ok {
+			t.Fatalf("suggestion chip %q must not render in draft mode", title)
+		}
 	}
-	if !strings.Contains(app.StatusMessage, "架构进展汇报") {
-		t.Fatalf("expected status message to reflect selection, got: %q", app.StatusMessage)
+	if app.Input != "" {
+		t.Fatalf("draft must not prefill the composer, got: %q", app.Input)
 	}
 }
 

@@ -20,39 +20,77 @@ import (
 //   - 推理默认收起；
 //   - 工具卡按状态显示徽标，详情可折叠。
 
-// 消息列宽度常量，取自原版 conversationLayout.ts：
-// 草稿/空态 672px（max-w-2xl）；≥864px 时容器宽减 96px 上限 896；≥1280px 减 384px 上限 1152。
+// 消息列宽度常量。
+//
+// 原版（conversationLayout.ts）用容器查询 + 固定上限：≥864px 减 96 上限 896，
+// ≥1280px 减 384 上限 1152。Go 版沿用「按占比留边 + 封顶」的思路，但修正了两处：
+//   - column 已经扣掉了侧栏与右侧面板，不能再按原版 384px 二次预留
+//     （那是 React 里容器仍包含右栏时的口径），否则右栏展开时内容宽度被扣两次；
+//   - 上限从 1152 提到 1280：原值在 1920~2560 的全屏窗口下完全锁死，
+//     用户反馈「全屏输入框显得有点小」。
 const (
-	conversationDraftWidth   float32 = 672
-	conversationWideBreakpt  float32 = 864
-	conversationWiderBreakpt float32 = 1280
-	conversationWideInset    float32 = 96
-	conversationWiderInset   float32 = 384
-	conversationWideMax      float32 = 896
-	conversationWiderMax     float32 = 1152
+	conversationDraftWidth float32 = 672
+
+	// conversationContentRatio 是消息列 / 输入卡占可用列宽的比例。
+	// 0.88 与原版 1284 宽窗口下 864px 的实测值吻合，且随窗口单调增长，
+	// 不再出现「1284 和 1440 一样宽」的平台段。
+	conversationContentRatio float32 = 0.88
+	// conversationContentMax 是内容列上限：超过它以后长行正文可读性开始下降。
+	conversationContentMax float32 = 1280
+
+	// conversationGutter 是消息列与输入卡左右两侧的实际内边距之和。
+	// 原版用 `w-full` + `px-*` 让内容列随容器收缩；这里的消息行与输入卡是
+	// 定宽元素（Width(contentWidth)），所以必须先把这个内边距从容器宽里扣掉，
+	// 否则窄窗口下「contentWidth + 32px 内边距」会超出会话列被裁切，
+	// 表现为输入框和消息卡右侧被切掉一截（见用户反馈的窄窗口截图）。
+	conversationGutter float32 = 32
+
+	// conversationUltraNarrowBreakpt 是允许放弃 ConversationMinWidth 的窗口宽度阈值。
+	// 会话列最小 360px 是为三栏并排设计的；窗口本身已经比 360px + 侧栏还窄时，
+	// 继续保留这个下限会把右栏挤出窗口，此时按真实可用宽度渲染。
+	conversationUltraNarrowBreakpt float32 = 560
 )
 
-// conversationContentWidth 换算当前消息列宽度。
-// mygo 没有 CSS 容器查询，只能按窗口宽度取近似：窗口宽度减去侧栏占位后
-// 就是会话列宽度，与原版 @container 的判定阈值等价。
-func conversationContentWidth(c *ui.Context, sidebarWidth float32) float32 {
+// conversationColumnWidth 会话列的真实可用宽度。
+// 与 conversationContentWidth 的区别：这里返回整列宽（含内边距），
+// 用于布局和「是否压缩为窄屏排布」的判定。
+func conversationColumnWidth(c *ui.Context, sidebarWidth, sidePaneWidth float32) float32 {
 	w, _ := c.Size()
-	return conversationContentWidthOf(w, sidebarWidth)
+	column := w - sidebarWidth - sidePaneWidth
+	if column < 0 {
+		return 0
+	}
+	return column
 }
 
-// conversationContentWidthOf 是纯函数版本，便于测试；
-// 对应原版 conversationLayout.ts 的三档：全宽 / 减 96 上限 896 / 减 384 上限 1152。
-func conversationContentWidthOf(windowWidth, sidebarWidth float32) float32 {
-	column := windowWidth - sidebarWidth
-	switch {
-	case column >= conversationWiderBreakpt:
-		return min(column-conversationWiderInset, conversationWiderMax)
-	case column >= conversationWideBreakpt:
-		return min(column-conversationWideInset, conversationWideMax)
-	default:
-		return column
-	}
+// conversationContentWidth 换算当前消息列宽度。
+// mygo 没有 CSS 容器查询，只能按窗口宽度取近似：窗口宽度减去侧栏与右侧面板
+// 占位后就是会话列宽度，与原版 @container 的判定阈值等价。
+// 返还值已扣除 conversationGutter，可直接作为消息行 / 输入卡的定宽。
+func conversationContentWidth(c *ui.Context, sidebarWidth, sidePaneWidth float32) float32 {
+	w, _ := c.Size()
+	return conversationContentWidthOf(w, sidebarWidth, sidePaneWidth)
 }
+
+// conversationContentWidthOf 是纯函数版本，便于测试。
+//
+// 规则：可用列宽（已扣侧栏与右侧面板）按比例取内容宽度，再按上限封顶，
+// 最后扣掉 gutter。窄窗口下按比例收缩，宽屏下随窗口继续变宽直到上限，
+// 不再有「窗口从 1284 拉到 1728 而输入框一直 864」的平台段。
+func conversationContentWidthOf(windowWidth, sidebarWidth, sidePaneWidth float32) float32 {
+	column := windowWidth - sidebarWidth - sidePaneWidth
+	if column <= 0 {
+		return 0
+	}
+	width := min(column*conversationContentRatio, conversationContentMax)
+	// 窄列时内容宽度不能让内边距把它挤成负数。
+	return max(width-conversationGutter, 0)
+}
+
+// editTextareaMaxHeight 是气泡内联编辑框的高度上限。
+// 1..8 行自适应（TextArea.Lines），超过 8 行在框内滚动；
+// 没有这个上限时 TextArea 会跟着父列撑满，单行内容也能占掉半屏高度。
+const editTextareaMaxHeight float32 = 160
 
 // renderConversationRow 渲染单条消息。
 // user 右对齐气泡；assistant 平铺（推理卡 → 工具卡 → Markdown 正文）。
@@ -77,9 +115,14 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 				if m.Editing {
 					editWidth := min(contentWidth*0.85, 576)
 					ui.Column(c).Width(editWidth).AlignItems(ui.Stretch).Children(func() {
+						// 编辑框高度必须显式约束：TextArea 的 Lines(1,8) 只是「按文本行数自适应」
+						// 的上限，若外层不给高度，它会跟着父列撑满可用空间——
+						// 用户看到的「单行内容却有 146px 高的输入框」就是这个原因。
+						// MaxHeight 让它在 1..8 行之间自适应，超过 8 行内部滚动。
 						ui.Column(c).Padding(10, 12).Radius(12, 2, 12, 12).
 							Background(tk.FillSecondary).Children(func() {
 							in := ui.TextArea(c, &m.EditText).Lines(1, 8).FocusRing(false).
+								MaxHeight(editTextareaMaxHeight).
 								Placeholder("编辑消息，Enter 保存，Esc 取消").
 								PlaceholderColor(tk.TextPlaceholder).
 								FontSize(app.chatFontSize()).TextColor(tk.Text).
@@ -99,19 +142,46 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 									}
 									return false
 								})
+							_ = in
 							in.AutoFocus()
 						})
 
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(4, 0, 0, 0).Children(func() {
+						// 原消息带的附件继续显示，编辑不会丢图。
+						if len(m.Attachments) > 0 {
+							app.renderUserMessageAttachments(c, m, tk)
+						}
+
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 0, 0, 0).Children(func() {
 							display.Text(c, "保存后将重新生成本轮回复", display.TextProps{
 								Type: display.TextSecondary, FontSize: FontCaption,
 							})
 							ui.Spacer(c)
-							cancel := ui.Button(c, "取消").Height(26).Label("Cancel edit")
+							// 取消用叉号：与「保存」的发送箭头形状区分明确，避免两个文字按钮挨在一起误点。
+							cancel := ui.ButtonBase(c).Size(28, 28).Radius(14).
+								Background(tk.FillTertiary).
+								AlignItems(ui.Center).Justify(ui.Center).
+								Cursor(ui.CursorPointer).Label("Cancel edit")
+							if cancel.Hovered() {
+								cancel.Background(tk.FillSecondary)
+							}
+							cancel.Children(func() {
+								display.Icon(c, lucide.X(), display.IconProps{Size: 14}).
+									TextColor(tk.TextSecondary)
+							})
 							if cancel.Clicked() {
 								app.cancelMessageEdit(m)
 							}
-							save := ui.PrimaryButton(c, "保存并重新生成").Height(26).Label("Save and regenerate")
+							// 保存用与底部输入框一致的圆形发送箭头：语义同「发送这条消息并重新生成」。
+							save := ui.ButtonBase(c).Size(28, 28).Radius(14).
+								Background(tk.Primary).AlignItems(ui.Center).Justify(ui.Center).
+								Cursor(ui.CursorPointer).Label("Save and regenerate")
+							save.Children(func() {
+								// 强调底配强调前景：BgLayout 在深色下是纯黑，与 Primary 的
+								// 浅色底组合会反过来变成黑箭头压浅底以外的色相偏差；
+								// PrimaryForeground 是唯一的成对语义。
+								display.Icon(c, lucide.ArrowUp(), display.IconProps{Size: 15}).
+									TextColor(tk.PrimaryForeground)
+							})
 							if save.Clicked() {
 								app.commitMessageEdit(m)
 							}
@@ -210,7 +280,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 }
 
 // renderUserMessageAttachments 在用户气泡内渲染历史附件：
-// 图片显示缩略图，文本/二进制显示文件名与大小。
+// 图片显示缩略图（可点击放大预览），文本/二进制显示文件名与大小。
 func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens) {
 	if m == nil || len(m.Attachments) == 0 {
 		return
@@ -222,7 +292,17 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 			}
 			if a.Kind == AttachmentImage {
 				if bmp := a.thumbnail(); bmp != nil {
-					ui.Image(c, bmp).Size(132, 132).Radius(8)
+					// 缩略图本身就是可点击区域：点击后打开原图预览弹窗。
+					// 用 ButtonBase 而不是给 Image 直接挂 onClick，保证键盘焦点与
+					// 「可点击」语义一致，也避免 Image 自己吞掉点击。
+					thumb := ui.ButtonBase(c).Size(132, 132).Radius(8).
+						Cursor(ui.CursorPointer).Label("预览图片 " + a.Name)
+					thumb.Children(func() {
+						ui.Image(c, bmp).Size(132, 132).Radius(8)
+					})
+					if thumb.Clicked() {
+						app.openImagePreview(a)
+					}
 					continue
 				}
 			}
@@ -240,6 +320,85 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 			})
 		}
 	})
+}
+
+// openImagePreview 打开图片预览弹窗。保存附件本身而不是 bitmap，
+// 这样弹窗里每次渲染都复用同一份惰性解码结果。
+func (app *ChatApp) openImagePreview(a *Attachment) {
+	if a == nil || a.Kind != AttachmentImage {
+		return
+	}
+	app.mu.Lock()
+	app.PreviewImage = a
+	app.mu.Unlock()
+}
+
+// renderImagePreviewModal 渲染图片预览弹窗：遮罩 + 居中原图 + 文件名。
+//
+// 尺寸策略：按窗口可用空间等比缩放，限制在视口 80%（留出关闭按钮与文件名），
+// 小图不放大（避免模糊）。点击遮罩或按 Esc 关闭（DialogBase 自带遮罩点击关闭）。
+func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
+	app.mu.Lock()
+	img := app.PreviewImage
+	app.mu.Unlock()
+	if img == nil {
+		return
+	}
+
+	bmp := img.thumbnail()
+	if bmp == nil {
+		return
+	}
+
+	tk := theme.TokensOf(c)
+	// 预览弹窗不套 appModal：那个外壳带固定宽度与内边距，图片需要按视口算尺寸。
+	open := true
+	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.78))
+
+		panel.Padding(0).Radius(12).Background(tk.BgElevated).
+			Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).Gap(0).AlignItems(ui.Stretch)
+
+		// 原图尺寸：按 bitmap 实际像素等比缩放到视口 80% 以内。
+		w, h := ui.ImageSize(bmp)
+		viewW, viewH := c.Size()
+		maxW, maxH := viewW*0.8, viewH*0.8
+		scale := float32(1)
+		if w > 0 && h > 0 {
+			if sw := maxW / w; sw < scale {
+				scale = sw
+			}
+			if sh := maxH / h; sh < scale {
+				scale = sh
+			}
+		}
+		displayW, displayH := w*scale, h*scale
+		if displayW <= 0 || displayH <= 0 {
+			displayW, displayH = 320, 240
+		}
+
+		panel.Children(func() {
+			ui.Image(c, bmp).Size(displayW, displayH)
+			// 文件名条：弱底色，贴在图片下方。
+			ui.Row(c).FillWidth().Padding(8, 12).AlignItems(ui.Center).Gap(8).
+				Background(tk.BgElevated).Children(func() {
+				display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextSecondary)
+				display.Text(c, img.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
+				ui.Spacer(c)
+				display.Text(c, attachmentDisplaySize(img.Size), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+			})
+		})
+	})
+
+	// DialogBase 的 open 由外部布尔控制；这里用「点击或 Esc 后清空状态」关闭。
+	if !open {
+		app.mu.Lock()
+		app.PreviewImage = nil
+		app.mu.Unlock()
+	}
 }
 
 // errorCard 渲染本轮失败卡片：标题 + 可展开详情 + 重试。
@@ -283,16 +442,20 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 func (app *ChatApp) turnHeader(c *ui.Context, m *ChatMessageItem) {
 	statusText := "已完成本轮工作"
 	icon := lucide.Check()
+	// spinning 只有「还没跑完」时为 true：Lobe 的 Icon.Spin 用 Loop 动画驱动，
+	// 静态图标（旧实现）看起来像卡住的圆圈，用户误判为界面没响应。
+	spinning := false
 	if m.Failed {
 		statusText = "本轮执行失败"
 		icon = lucide.CircleAlert()
 	} else if !m.Done {
 		statusText = "正在思考并执行任务…"
 		icon = lucide.LoaderCircle()
+		spinning = true
 	}
 
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 0, 2, 0).Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall})
+		display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning})
 		display.Text(c, statusText, display.TextProps{
 			Type:     display.TextSecondary,
 			FontSize: FontSmall,
@@ -421,8 +584,11 @@ func (app *ChatApp) reasoningCard(c *ui.Context, m *ChatMessageItem) {
 	trigger := ui.ButtonBase(c).Row().Gap(8).PaddingX(4).AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).Label(label)
 	trigger.Children(func() {
-		display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
+		// 推理还在流式时让 Brain 图标缓慢自转：静止图标与「已完成」的收起态
+		// 长得一样，用户看不出它其实仍在生成（截图反馈的「加载不会动」）。
+		display.Icon(c, lucide.Brain(), display.IconProps{
+			Size: display.IconSmall, Spin: !m.Done,
+		}).TextColor(tk.TextTertiary)
 		display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		ui.Spacer(c)
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
@@ -460,6 +626,9 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 
 	icon := lucide.Terminal()
 	var toneIcon *ui.SVG
+	// spinning 只对进行中的工具为 true：转动的 loader 才能表达「还在跑」，
+	// 静止的圆圈与「已完成」的对勾在截图里几乎看不出区别。
+	spinning := false
 	switch tool.State {
 	case types.ToolStateCompleted:
 		toneIcon = lucide.Check()
@@ -467,6 +636,7 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 		toneIcon = lucide.X()
 	case types.ToolStatePending, types.ToolStateRunning:
 		toneIcon = lucide.LoaderCircle()
+		spinning = true
 	}
 	if toneIcon != nil {
 		icon = toneIcon
@@ -485,7 +655,7 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 		iconColor = tk.Text
 	}
 	summary.Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(iconColor)
+		display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(iconColor)
 		display.Text(c, tool.ToolName, display.TextProps{FontSize: FontBody, Strong: tool.Expanded})
 		display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
 		ui.Spacer(c)
@@ -522,6 +692,10 @@ func (app *ChatApp) openToolInSidePane(tool *ToolDisplayItem) {
 	output := tool.Output
 
 	switch {
+	case strings.EqualFold(name, "Agent") || strings.EqualFold(name, "Task"):
+		// 子代理有专属卡与专属侧栏视图（subagent_side_pane.go）；通用分支会把它
+		// 开成 Terminal Tab，报告里的 "$"/error 会被终端渲染器误着色。
+		app.OpenSubagentTab(tool)
 	case isDiffOutput(output, name):
 		app.OpenDiffTab(name, output)
 	case name == "bash" || strings.HasPrefix(output, "$"):

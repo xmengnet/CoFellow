@@ -496,3 +496,113 @@ func (app *ChatApp) composerHasProject() bool
 - 不改 Markdown 标题字号；标题层级由 Markdown 渲染器主题管理。
 
 
+
+---
+
+## 15. 右侧面板拖拽调宽与草稿态快捷建议下线（本次新增）
+
+### 15.1 背景
+
+用户反馈（2026-11-19，附截图）：
+
+1. **右侧面板不能调宽**：三栏里左侧栏和底部终端都能拖拽改宽，右侧面板宽度是固定值，
+   长 diff / 宽代码文件被挤成窄条，用户无法自己让位。
+2. **草稿态快捷建议胶囊多余**：输入卡下方那排「架构进展汇报 / 探索代码库 /
+   自动化工作流 / 架构门禁检查」是开发者视角的示例提示词，与真实工作无关，
+   又正好卡在问候语与输入卡正下方抢注意力。
+
+根因（右侧面板）：
+
+- `side_pane_view.go` 直接把 `ChatApp.SidePaneWidth` 当渲染宽度，没有渲染宽度换算，
+  也没有把手，因此既不能拖也不能在窗口变窄时收敛；
+- 会话列宽度公式 `conversationContentWidthOf(windowWidth, sidebarWidth)` 只扣左侧栏，
+  右侧面板占位被忽略，面板一开消息列就溢出到面板下面；
+- 终端列数换算里直接读 `SidePaneWidth`，与面板真实渲染宽度可能不一致。
+
+### 15.2 产品规则
+
+1. **与左侧栏同一套交互契约**（见 §9），差别只有把手方位：
+   - 把手 4px 全高贴面板**左缘**，指示线 2px 圆角、上下内缩 12px，默认不显色，
+     hover / 聚焦 / 拖动时显色（`tk.Blue`）。
+2. **宽度约束**：`min = SidePaneMinWidth (240)`，
+   `max = 窗口宽 − 左侧栏渲染宽度 − ConversationMinWidth (360)`。
+   上限必须给会话列留位，否则拖到底会把消息列压没；窗口本身放不下时按下限收敛。
+3. **不做 100% 撑满**：原版 `maxSize: "100%"` 允许面板吃掉整个会话列，
+   本实现复用 `ConversationMinWidth` 作为下限保护（三栏共存是本项目的布局前提）。
+4. **窗口变窄只收敛渲染宽度**：`SidePaneWidth` 保留用户偏好，窗口恢复后回到原值
+   （与 `sidebarWidth` 同一处理，见 §9.2）。
+5. **键盘**：把手可聚焦，`←` 变宽 / `→` 变窄（方向跟随把手位置），步进 16px；
+   `Home` 复位 420、`End` 到当前上限。
+6. **双击复位 420**：与左侧栏双击复位 264 同源，属桌面端增强。
+7. **越界记账**：`sidePaneOvershoot` 记录指针拖过上下限的距离，回拖先抵消再移动。
+8. **会话列宽度公式纳入右侧面板**：`conversationContentWidthOf(w, sidebarW, paneW)`
+   三档限宽不变，只把列宽改成 `w − sidebarW − paneW`；终端列数换算同样改用
+   `sidePaneWidth(c)` 的收敛值。
+9. **草稿态不再挂快捷建议胶囊**：删除 `SuggestedPrompt` / `defaultSuggestedPrompts` /
+   `renderSuggestionChips`。草稿态只保留「问候语 + 输入卡」，不做替代性的示例提示。
+
+### 15.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `SidePaneWidth`（用户偏好） | `ChatApp` | 唯一写入口 `setSidePaneWidth`；240 起，上限随窗口与侧栏浮动 |
+| `sidePaneDragging` / `sidePaneOvershoot` | `ChatApp` | 拖拽瞬时量，松手清零，不持久化 |
+| 渲染宽度 | `ChatApp.sidePaneWidth(c)` | 只读换算，窗口变窄时收敛，不改写偏好 |
+| 展开/收起 | `ChatApp.SidePaneOpen` | 不变；收起时宽度偏好保留 |
+| 草稿态结构 | `renderDraftCenter` | 问候语 + Composer；示例提示词不再是 UI 状态 |
+
+### 15.4 接口
+
+```go
+// internal/ui/side_pane_resize.go
+func sidePaneWidthLimits(windowWidth, sidebarWidth float32) (lo, hi float32)
+func clampSidePaneWidth(width, windowWidth, sidebarWidth float32) float32
+func (app *ChatApp) sidePaneWidth(c *ui.Context) float32          // 渲染宽度（收起为 0）
+func (app *ChatApp) setSidePaneWidth(w, winW, sidebarW float32)   // 唯一写入口
+func (app *ChatApp) sidePaneResizeHandle(c *ui.Context)           // 4px 把手（贴面板左缘）
+
+// internal/ui/conversation.go（签名变更）
+func conversationContentWidthOf(windowWidth, sidebarWidth, sidePaneWidth float32) float32
+```
+
+### 15.5 事件时序
+
+```text
+拖动：
+  press 把手 ──▶ sidePaneDragging=true
+  move  dx=指针横向位移（左为负）
+                 want = SidePaneWidth − dx + sidePaneOvershoot
+                 got  = clamp(want, min, max)；overshoot = want − got
+                 SidePaneWidth = got
+                 ──▶ 本帧 sidePaneWidth(c) 重算 → 会话列 / 终端列数同步
+
+双击：SidePaneWidth = clamp(420)
+键盘：← / → ±16，Home 420，End 上限（都走 setSidePaneWidth，清 overshoot）
+```
+
+`SidePaneWidth` 变化影响三条渲染路径，必须同一帧一致：
+
+```text
+ChatApp.SidePaneWidth ──▶ sidePaneWidth(c) ──┬─▶ sidePane 容器宽度
+                                             ├─▶ conversationWidth（消息列限宽）
+                                             └─▶ terminalBody 列数换算
+```
+
+### 15.6 验收场景
+
+1. `go build ./...`、`go vet ./internal/ui/` 通过。
+2. 1180×800 下把手位于面板左缘（x = 1180 − 面板宽 + 1px 边框），宽 4px、全高。
+3. 向左拖 100px：`SidePaneWidth = 520`；消息列与把手同帧跟随。
+4. 向右拖越界夹在 240；向左拖越界夹在 `1180 − 264 − 360 = 556`；
+   越界后回拖先抵消再移动。
+5. 双击复位 420；聚焦后 `←` +16、`→` −16、`Home` 420、`End` 556。
+6. 面板收起时把手不渲染；重新展开恢复用户宽度。
+7. 窗口由 1180 缩到 1000：渲染宽度收敛到 376，`SidePaneWidth` 偏好仍是原值。
+8. 草稿态不再出现「架构进展汇报 / 探索代码库 / 自动化工作流 / 架构门禁检查」，
+   且不会因点击胶囊改写 `Input`。
+
+### 15.7 非目标
+
+- 不做右侧面板宽度的持久化（与 §9.5 同一口径，重启回落 420）。
+- 不做「拖到上下限自动收起面板」（原版 collapsedSize=0 的吸附行为）。
+- 不提供替代性的示例提示词（例如按工作区动态生成推荐卡）；需求若要恢复需另立 spec。

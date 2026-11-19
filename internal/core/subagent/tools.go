@@ -55,6 +55,10 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	if opts.Prompt == "" {
 		return "", fmt.Errorf("prompt cannot be empty")
 	}
+	// 调度器把本次调用 ID 放进 ctx（tools.ContextWithCallID）：
+	// 子代理据此挂回「是哪一次 Agent 调用派生的」那张工具卡，UI 才能在
+	// 调用进入 Running 的瞬间显示子代理进度。
+	opts.ParentCallID = tools.CallIDFromContext(ctx)
 
 	inst, err := t.manager.Spawn(ctx, opts)
 	if err != nil {
@@ -62,7 +66,7 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	}
 
 	if opts.RunInBackground {
-		return fmt.Sprintf("Subagent [%s] (%s) launched in background.\nUse SendMessage with agent ID %q to inspect status or interact.", inst.ID, inst.Type, inst.ID), nil
+		return fmt.Sprintf("Subagent [%s] (%s) launched in background.\nUse TaskOutput with agent_id %q to read progress, or SendMessage to interact.", inst.ID, inst.Type, inst.ID), nil
 	}
 
 	report, subErr := inst.GetReport()
@@ -72,6 +76,36 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 
 	return fmt.Sprintf("=== Subagent [%s] Report ===\n%s", inst.ID, report), nil
 }
+
+// ClassifyCall 让调度器按**本次入参**决定并发语义（tools.CallClassifier）。
+//
+// 静态元数据只能是 ReadOnly=false（general-purpose 会写文件），但那会让
+// 一次返回的多个 explore 子代理排成串行队列。按入参判定后：
+//   - explore / code-search 只读 → 可与其它只读调用并发；
+//   - run_in_background=true → 父轮只负责启动，本身即并发安全；
+//   - general-purpose 同步执行会写文件 → 串行。
+//
+// 注意：后台启动「并发安全」指的是父轮不会被它阻塞，不代表子代理之间
+// 对文件系统安全——子代理自己的工具调用仍走各自的串行/并发判定。
+func (t *AgentTool) ClassifyCall(input json.RawMessage) (readOnly, concurrentSafe bool) {
+	var opts SpawnOptions
+	if err := json.Unmarshal(input, &opts); err != nil {
+		// 参数解析不了时按最保守的语义处理：不让它并发。
+		return false, false
+	}
+	if opts.RunInBackground {
+		return true, true
+	}
+	switch opts.SubagentType {
+	case TypeExplore, TypeCodeSearch:
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+// 编译期断言：AgentTool 必须实现调度器的按调用分类接口。
+var _ tools.CallClassifier = (*AgentTool)(nil)
 
 // SendMessageTool 向已启动的子智能体发送消息进行追加交互
 type SendMessageTool struct {

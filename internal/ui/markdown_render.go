@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	mmd "github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -70,8 +71,17 @@ func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
 	}
 
 	return &mmd.Options{
-		Theme:    th,
-		WrapCode: app.effectiveAppearance().WrapCodeLines,
+		Theme: th,
+		// 代码保持横向滚动：换行会破坏缩进与列对齐，聊天里更难读。
+		// 这是产品规则，不再暴露为单模块外观开关。
+		WrapCode: false,
+		// 必须显式赋 Default：MyGo 约定 Extensions==0 才代表默认值，
+		// 而我们还要并上 ExtDollarMath（单美元行内公式，Web 端也开）。
+		// 若不写这一行只做 |=，会得到非零值，把表格/脚注/提醒块一起关掉。
+		Extensions: parser.Default | parser.ExtDollarMath,
+		// 公式走 untie 排版（见 markdown_math.go）；字体不可用时回调内部降级为原始 TeX。
+		InlineMath: app.mathInlineMath,
+		Math:       app.mathDisplayMath,
 	}
 }
 
@@ -97,8 +107,12 @@ func (app *ChatApp) codeColors(tk *theme.Tokens) *editor.Theme {
 
 // renderMarkdown 按消息是否完成选择 Stream / View：
 // MyGo 的 Stream 负责逐字淡入（Reveal），完成后改 View 让解析延续。
+//
+// 入口先做单美元公式消毒（markdown_math_guard.go）：开了 ExtDollarMath 后
+// `$PATH` 这类正文会被误判为公式，必须在交给解析器之前转义。
 func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
 	opts := app.markdownOptions(c)
+	src = normalizeSingleDollarMath(src)
 	if done {
 		mmd.View(c, src, opts)
 		return

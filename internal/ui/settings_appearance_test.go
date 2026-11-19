@@ -54,11 +54,16 @@ func TestAppearanceSettingsRendersControls(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"外观", "界面主题", "会话正文字号", "代码字号", "长行自动换行",
+		"外观", "界面主题", "会话正文字号", "代码字号",
 		"代码预览", "浅色预览", "深色预览",
 	} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("appearance settings missing control/text %q", want)
+		}
+	}
+	for _, removed := range []string{"显示行号", "长行自动换行"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Errorf("appearance settings must not expose %q", removed)
 		}
 	}
 	if _, ok := tt.Find("尚未接入"); ok {
@@ -79,7 +84,6 @@ func TestSaveSettingsPersistsAppearance(t *testing.T) {
 	app.SettingsDraft.Appearance.ThemeMode = config.ThemeModeLight
 	app.SettingsDraft.Appearance.ChatFontSize = 16
 	app.SettingsDraft.Appearance.CodeFontSize = 13
-	app.SettingsDraft.Appearance.WrapCodeLines = true
 	app.mu.Unlock()
 
 	app.SaveSettings()
@@ -100,8 +104,7 @@ func TestSaveSettingsPersistsAppearance(t *testing.T) {
 	}
 	if cfg.Appearance.ThemeMode != config.ThemeModeLight ||
 		cfg.Appearance.ChatFontSize != 16 ||
-		cfg.Appearance.CodeFontSize != 13 ||
-		!cfg.Appearance.WrapCodeLines {
-		t.Errorf("persisted appearance = %+v, want light/16/13/wrap", cfg.Appearance)
+		cfg.Appearance.CodeFontSize != 13 {
+		t.Errorf("persisted appearance = %+v, want light/16/13", cfg.Appearance)
 	}
 }

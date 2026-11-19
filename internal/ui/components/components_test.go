@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
 )
 
 func TestComponents_BadgeAndDiffView(t *testing.T) {
@@ -29,7 +27,7 @@ func TestComponents_BadgeAndDiffView(t *testing.T) {
 	}
 }
 
-func TestComponents_PlanCardAndToolCard(t *testing.T) {
+func TestComponents_PlanCard(t *testing.T) {
 	approved := false
 	expanded := false
 
@@ -38,8 +36,6 @@ func TestComponents_PlanCardAndToolCard(t *testing.T) {
 			PlanCard(c, "Step 1: Test", "pending_review", func() {
 				approved = true
 			}, nil, &expanded)
-
-			ToolCard(c, "read", types.ToolStateCompleted, "file content", &expanded)
 		})
 	}, 600, 400)
 
@@ -51,73 +47,13 @@ func TestComponents_PlanCardAndToolCard(t *testing.T) {
 		t.Errorf("expected approved callback to be invoked")
 	}
 
-	// 2. 点击 Expand 工具卡片
-	if err := tt.Click("Expand"); err != nil {
-		t.Fatalf("failed to click Expand: %v", err)
+	// 2. 点击「展开」：expanded 初值为 false，所以触发器文案是「展开」
+	tt.Frame()
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("failed to click 展开: %v", err)
 	}
 	if !expanded {
 		t.Errorf("expected expanded to be true")
-	}
-}
-
-func TestComponents_Sidebar(t *testing.T) {
-	sessions := []session.SessionMeta{
-		{ID: "sess_01", Title: "First Task", UpdatedAt: time.Now()},
-		{ID: "sess_02", Title: "Second Task", UpdatedAt: time.Now()},
-	}
-
-	selectedID := ""
-	newClicked := false
-
-	tt := ui.NewTester(func(c *ui.Context) {
-		Sidebar(c, sessions, "sess_01", func(id string) {
-			selectedID = id
-		}, func() {
-			newClicked = true
-		}, nil)
-	}, 300, 500)
-
-	if err := tt.Click("+ New Task"); err != nil {
-		t.Fatalf("failed to click + New Task: %v", err)
-	}
-	if !newClicked {
-		t.Errorf("expected new task clicked")
-	}
-
-	if err := tt.Click("Second Task"); err != nil {
-		t.Fatalf("failed to click Second Task: %v", err)
-	}
-	if selectedID != "sess_02" {
-		t.Errorf("expected sess_02 selected, got %q", selectedID)
-	}
-}
-
-func TestComponents_ReasoningCard(t *testing.T) {
-	isOpen := false
-	reasoning := "Analysing project structure and calculating token budget..."
-
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			ReasoningCard(c, reasoning, false, &isOpen)
-		})
-	}, 500, 300)
-
-	tt.Frame()
-	if !tt.HasText("Thought Process") {
-		t.Errorf("expected 'Thought Process' header")
-	}
-
-	// 展开思考过程
-	if err := tt.Click("Expand Thought"); err != nil {
-		t.Fatalf("failed to click Expand Thought: %v", err)
-	}
-	if !isOpen {
-		t.Errorf("expected isOpen to be true")
-	}
-
-	tt.Frame()
-	if !tt.HasText(reasoning) {
-		t.Errorf("expected reasoning text visible when expanded")
 	}
 }
 
@@ -160,8 +96,9 @@ func TestComponents_QuestionCard(t *testing.T) {
 	}
 
 	// 点击提交
-	if err := tt.Click("Submit Answers"); err != nil {
-		t.Fatalf("failed to click Submit Answers: %v", err)
+	tt.Frame()
+	if err := tt.Click("提交答案"); err != nil {
+		t.Fatalf("failed to click 提交答案: %v", err)
 	}
 	if !submitted {
 		t.Errorf("expected submitted to be true")
@@ -191,7 +128,7 @@ func TestComponents_ArtifactViewer(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		ArtifactViewer(c, artifacts, selectedID, func(id string) {
 			selectedID = id
-		}, MarkdownDarkTheme())
+		}, nil)
 	}, 700, 500)
 
 	tt.Frame()

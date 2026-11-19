@@ -115,17 +115,32 @@ UI 上的提问卡只是装饰。
 
 ## 4. 计划模式的生命周期（会话级）
 
-计划模式状态由 `plan.Controller` 承担，属于**会话级**状态：
+计划模式的**开关意图**存在配置（`permission.planEnabled`），**运行态**由
+`plan.Controller` 承担，属于会话级状态。两者与权限档位互相独立（见
+[settings-spec.md](settings-spec.md) §7）。
 
 | 触发 | 行为 |
 | --- | --- |
-| Composer 选择「计划模式」 | `selectPermissionMode("plan")` → `EnterPlanMode` |
-| 切到其它档位 | `selectPermissionMode(other)` → `LeavePlanMode`，横幅与顶栏胶囊消失 |
-| 切换会话 / 新建任务 | `resetPlanStateLocked` → `LeavePlanMode`，档位回落 `yolo` |
+| 面板勾选「计划」 | `setPlanEnabled(true)` → 写盘 → `EnterPlanMode` |
+| 取消勾选 / 点 Plan marker | `setPlanEnabled(false)` → 写盘 → `LeavePlanMode`，卡片消失 |
+| 切换会话 / 新建任务 | `resetPlanStateLocked` → `LeavePlanMode`；**`planEnabled` 与档位都不重置**（都是配置事实） |
+| 提交并被批准 | `ApprovePlan` → 授予工具权限、退出闸门；**不改档位、不改 `planEnabled`** |
 | 提问等待中离开 | `LeavePlanMode` 投递空答案解除阻塞，避免执行协程挂到轮次结束 |
 
-顶栏「查看计划」胶囊只在**确实产出了方案**时出现；计划模式本身由会话顶部横幅
-（实施计划 / 制定中 / 待审批 / 已批准 / 已驳回）表达，避免两处重复提示。
+**批准后必须能继续执行**：闸门只看 `plan.Controller` 状态与 `permission.planEnabled`，
+不看权限档位。批准前 `IsInPlanMode()` 为真 → 非只读工具被闸门拒绝；
+批准后为假 → 同一工具按基础档位（`build` 走 Ask、`guarded` 危险才 Ask、`yolo` 直接放行）判定。
+
+### 4.1 计划卡片的显示条件
+
+计划卡片只在**有实际内容**时渲染：`planContent` 非空，或状态为 `pending_review`
+（需要用户点批准/驳回）。
+
+**不渲染空方案态**：刚切到计划模式、模型还没产出方案时，卡片里只剩一句
+「正在探索代码并制定方案…」的占位文案——它不承载任何用户可见事实，却占掉顶部
+一整条高度，切来切去还会反复闪现。该文案已从组件中删除，调用方也不渲染整张卡片。
+
+顶栏「查看计划」胶囊同样只在**确实产出了方案**时出现，避免两处重复提示。
 
 ## 5. 已知缺口（不在本次范围）
 

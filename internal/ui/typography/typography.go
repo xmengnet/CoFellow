@@ -15,8 +15,8 @@ const (
 	Input float32 = 14
 	// Title 区块标题、卡片标题、弹窗标题。
 	Title float32 = 15
-	// Page 页面标题。
-	Page float32 = 18
+	// Page 独立页面的主标题；比区块标题高一级。
+	Page float32 = 24
 	// Hero 空态问候语等整页视觉焦点。
 	Hero float32 = 26
 )

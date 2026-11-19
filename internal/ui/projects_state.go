@@ -24,18 +24,22 @@ func projectsStatePath() string {
 	return filepath.Join(config.AppHome(), "projects.json")
 }
 
-// LoadProjects 读取项目清单；文件缺失时返回默认项目种子。
+// LoadProjects 读取项目清单。
+//
+// 文件缺失（首次启动或用户删掉 ~/.cofellow）与清单为空都返回空列表：项目是用户
+// 自行创建的业务实体，没有出厂默认值。JSON 损坏同样按空处理并保留原文件，
+// 让用户在界面上重新建项目，而不是被静默写回一份种子数据。
 func LoadProjects() []*ProjectItem {
 	projectsFileMu.Lock()
 	defer projectsFileMu.Unlock()
 
 	data, err := os.ReadFile(projectsStatePath())
 	if err != nil {
-		return DefaultProjects()
+		return nil
 	}
 	var parsed projectFile
-	if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Projects) == 0 {
-		return DefaultProjects()
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil
 	}
 	return parsed.Projects
 }

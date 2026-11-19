@@ -51,19 +51,29 @@ type ProjectItem struct {
 	Name   string `json:"name"`
 	Path   string `json:"path"` // 项目创建时选定的物理工作区绝对路径
 	Pinned bool   `json:"pinned,omitempty"`
+	// Execution 是该项目的执行偏好快照（模型与档位）。在同一项目下新建任务时
+	// 继承这里的值；为空表示从没在该项目里聊过，回落到全局配置。
+	Execution *ProjectExecution `json:"execution,omitempty"`
 }
 
-// DefaultProjects 返回默认项目列表，绑定真实物理工作区目录
-func DefaultProjects() []*ProjectItem {
-	return []*ProjectItem{
-		{ID: "ZCode", Name: "ZCode", Path: "/home/dev/VSCode/ZCode"},
-		{ID: "xiaobawang", Name: "xiaobawang", Path: "/home/dev/VSCode/xiaobawang"},
-		{ID: "quiet-md", Name: "quiet-md", Path: "/home/dev/VSCode/quiet-md"},
-		{ID: "Aur", Name: "Aur", Path: "/home/dev/VSCode/Aur"},
-		{ID: "杂项", Name: "杂项", Path: "/home/dev/VSCode"},
-		{ID: "learn-k8s", Name: "learn-k8s", Path: "/home/dev/VSCode/learn-k8s"},
-		{ID: "learn-nginx", Name: "learn-nginx", Path: "/home/dev/VSCode/learn-nginx"},
-		{ID: "ReqGo", Name: "ReqGo", Path: "/home/dev/VSCode/ReqGo"},
-		{ID: "mygo-cloudmusic", Name: "mygo-cloudmusic", Path: "/home/dev/VSCode/mygo-cloudmusic"},
-	}
+// ProjectExecution 项目级执行偏好：用户在这个项目里最后一次选定的
+// 模型与执行档位。存在的理由是「同一个项目往往用同一套模型/档位」，
+// 每次新建任务都要重新选一遍是多余操作。
+//
+// 归属约定：
+//   - 这是项目实体上的偏好，不是会话事实，也不是全局配置；
+//   - 会话本身不保存档位，切会话不会改动它（见 plan_mode.go 的档位规则）；
+//   - 未归类任务（不属于任何项目）沿用全局 config.selection / permission.mode。
+type ProjectExecution struct {
+	ProviderID     string `json:"providerId,omitempty"`
+	ModelID        string `json:"modelId,omitempty"`
+	ReasoningLevel string `json:"reasoningLevel,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	// PlanEnabled 与 PermissionMode 是两个独立事实，分别记录。
+	// 指针用于区分「项目从未配置过计划开关」与「显式关闭」。
+	PlanEnabled *bool `json:"planEnabled,omitempty"`
 }
+
+// 项目清单没有出厂种子：首次启动项目区为空，由用户新建或导入产生。
+// 早期版本在此硬编码了开发者本机的 9 个绝对路径，删掉 ~/.cofellow 后会被重新播种，
+// 用户也永远无法把项目清空（空清单会被当成「未初始化」再次回填）。

@@ -4,8 +4,45 @@ import "testing"
 
 func TestDefaultPermissionMode(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Permission.Mode != PermissionModeGuarded {
-		t.Fatalf("default permission mode = %q, want %q", cfg.Permission.Mode, PermissionModeGuarded)
+	// 默认档位 build（变更前确认），计划开关默认开启。
+	// 二者组合等价于旧版「plan」档位的首轮体验，但批准方案后 build 立即生效。
+	if cfg.Permission.Mode != PermissionModeBuild {
+		t.Fatalf("default permission mode = %q, want %q", cfg.Permission.Mode, PermissionModeBuild)
+	}
+	if DefaultPermissionMode != PermissionModeBuild {
+		t.Fatalf("DefaultPermissionMode = %q, want %q", DefaultPermissionMode, PermissionModeBuild)
+	}
+	if !cfg.Permission.PlanModeEnabled() {
+		t.Fatal("plan mode should be enabled by default")
+	}
+}
+
+// TestLegacyPlanModeMigrates 旧配置里的 mode=plan 必须拆成 build + planEnabled=true，
+// 否则升级用户的行为会从「首轮只读」变成「首轮就允许改文件」。
+func TestLegacyPlanModeMigrates(t *testing.T) {
+	cfg := PermissionConfig{Mode: LegacyPermissionModePlan}
+	cfg.Normalize()
+
+	if cfg.Mode != DefaultPermissionMode {
+		t.Fatalf("legacy plan mode = %q, want %q", cfg.Mode, DefaultPermissionMode)
+	}
+	if !cfg.PlanModeEnabled() {
+		t.Fatal("legacy plan mode should migrate to planEnabled=true")
+	}
+}
+
+// TestLegacyPlanModeMigrationRespectsExplicitPlanFlag 已经显式写过 planEnabled 的配置，
+// 迁移不能把开关改回 true。
+func TestLegacyPlanModeMigrationRespectsExplicitPlanFlag(t *testing.T) {
+	off := false
+	cfg := PermissionConfig{Mode: LegacyPermissionModePlan, PlanEnabled: &off}
+	cfg.Normalize()
+
+	if cfg.Mode != DefaultPermissionMode {
+		t.Fatalf("legacy plan mode = %q, want %q", cfg.Mode, DefaultPermissionMode)
+	}
+	if cfg.PlanModeEnabled() {
+		t.Fatal("explicit planEnabled=false must survive migration")
 	}
 }
 
@@ -42,7 +79,6 @@ func TestPermissionConfigNormalizeKeepsValidMode(t *testing.T) {
 		PermissionModeGuarded,
 		PermissionModeBuild,
 		PermissionModeEdit,
-		PermissionModePlan,
 	} {
 		cfg := PermissionConfig{Mode: mode}
 		cfg.Normalize()

@@ -504,14 +504,14 @@ func (app *ChatApp) terminalBody(c *ui.Context, height float32) {
 	}
 
 	// 网格尺寸由面板宽度和等宽字符宽度换算出列数，再由高度换算行数。
-	// 面板宽度 = 窗口 - 左侧栏（若展开，含拖拽后的实际宽度）- 右侧面板（若展开）。
+	// 面板宽度 = 窗口 - 左侧栏（若展开，含拖拽后的实际宽度）- 右侧面板（若展开，取收敛后的渲染宽度）。
 	winW, _ := c.Size()
 	panelW := winW
 	if sw := app.sidebarWidth(c); sw > 0 {
 		panelW -= sw
 	}
-	if app.SidePaneOpen && app.SidePaneWidth > 0 {
-		panelW -= app.SidePaneWidth
+	if pw := app.sidePaneWidth(c); pw > 0 {
+		panelW -= pw
 	}
 	if panelW < 200 {
 		panelW = 200

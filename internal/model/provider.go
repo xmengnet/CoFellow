@@ -32,9 +32,7 @@ func (h *HelperClient) Chat(ctx context.Context, messages []types.ModelMessage, 
 	// 如果上一条是工具执行结果，做总结反馈
 	if lastMsg.Role == types.RoleTool {
 		resText := fmt.Sprintf("### 🎯 Tool Executed\n\n```text\n%s\n```\n\nTool execution completed in pure Go runtime.", lastMsg.Content.Text)
-		if h.handler != nil && h.handler.OnText != nil {
-			h.handler.OnText(resText)
-		}
+		h.handler.emitText(ctx, resText)
 		return &loop.ModelStepResponse{
 			Reasoning: "Tool results received, presenting summary to user.",
 			Text:      resText,
@@ -67,9 +65,7 @@ func (h *HelperClient) Chat(ctx context.Context, messages []types.ModelMessage, 
 	sb.WriteString(fmt.Sprintf("- 收到您的问题：%s", userText))
 
 	fullText := sb.String()
-	if h.handler != nil && h.handler.OnText != nil {
-		h.handler.OnText(fullText)
-	}
+	h.handler.emitText(ctx, fullText)
 
 	return &loop.ModelStepResponse{
 		Reasoning: "Detected unconfigured API Key. Providing helpful onboarding guide and tool status.",
@@ -95,6 +91,10 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		Model:       modelName,
 		Temperature: cfg.Temperature,
 		MaxTokens:   cfg.MaxTokens,
+		// 思考档位必须随配置进客户端：此前这里只传四类基础参数，
+		// 导致 Composer 胶囊上的「高/中/低」纯属装饰，请求体里没有任何思考字段。
+		ReasoningLevel:  cfg.ReasoningLevel,
+		ReasoningLevels: append([]string(nil), cfg.ReasoningLevels...),
 	}
 
 	// 判断协议：显式 Protocol 优先，其次按 URL / 模型名推断 Anthropic 原生格式

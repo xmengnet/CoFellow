@@ -230,9 +230,18 @@ func (app *ChatApp) detailsToggle(c *ui.Context) {
 		display.Icon(c, lucide.AlignLeft(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.Text)
 	})
+	overlay.Tooltip(c, trigger, "任务详情", overlay.TooltipProps{Placement: overlay.Bottom})
 
-	overlay.Popover(c, trigger, &app.DetailsOpen, overlay.PopoverProps{Placement: overlay.Bottom}, func() {
-		panel := ui.Column(c).Width(280).Padding(6).Gap(2).Radius(tk.BorderRadius).
+	// 用 PopoverBase 而不是 overlay.Popover：后者自带 12px 内边距、圆角、底色，
+	// 并且已经用 Elevate 画了 1px 描边；再在内容里叠一层 Border + Elevate 就会
+	// 出现双层边框和双层阴影。这里只保留一份表面，与 composer 弹层同一套皮肤。
+	if trigger.Clicked() {
+		app.DetailsOpen = !app.DetailsOpen
+	}
+	ui.PopoverBase(c, trigger, &app.DetailsOpen, func(panel ui.Element) {
+		panel.AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			Margin(6, 0, 0, 0).AttachedOrigin().
+			Width(300).Padding(6).Gap(2).Radius(tk.BorderRadius).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
 		tk.Elevate(panel, theme.BoxShadowSecondary)
 
@@ -270,41 +279,135 @@ func (app *ChatApp) detailsToggle(c *ui.Context) {
 				app.DetailsOpen = false
 			}
 
-			// 添加项目脚本
-			scriptRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
-			if scriptRow.Hovered() {
-				scriptRow.Background(tk.FillTertiary)
-			}
-			scriptRow.Children(func() {
-				display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, "添加项目脚本", display.TextProps{FontSize: FontBody})
-			})
-			if scriptRow.Clicked() {
-				app.StatusMessage = "项目脚本配置尚未启用"
-				app.DetailsOpen = false
-			}
+			// Git 状态卡（对齐原版 ConversationStatusPanel 的「Git 工具」分区）：
+			// 更改 +/- 行数、当前分支、提交/推送入口。原来的「添加项目脚本」「初始化 Git
+			// 仓库」两个入口点了只会弹状态文案，属于假入口，直接删掉。
+			app.detailsGitSection(c, tk, projectPath)
+		})
+	})
+}
 
-			ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
+// detailsGitSection 渲染详情浮层里的 Git 工具区块。
+// 数据全部来自只读的本地 Git 解析（gitinfo.go），不依赖 git 可执行文件；
+// 分支切换仍走 switchWorkspaceBranch（会真正改动工作树）。
+func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspacePath string) {
+	branch := workspaceRepoBranch(workspacePath)
+	if branch == "" {
+		// 非 Git 仓库时不画空壳区块：没有分支就没有可展示的 Git 事实。
+		return
+	}
 
-			// 初始化 Git 仓库
-			gitRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
-			if gitRow.Hovered() {
-				gitRow.Background(tk.FillTertiary)
-			}
-			gitRow.Children(func() {
-				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, "初始化 Git 仓库", display.TextProps{FontSize: FontBody})
+	ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
+
+	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Text(c, "Git 工具", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+	})
+
+	// 更改行：点击直接用右侧面板打开 Review。
+	add, del, files := workspaceDiffStats(workspacePath)
+	changesRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
+	if changesRow.Hovered() {
+		changesRow.Background(tk.FillTertiary)
+	}
+	changesRow.Children(func() {
+		display.Icon(c, lucide.FileDiff(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "更改", display.TextProps{FontSize: FontBody})
+		ui.Spacer(c)
+		if add > 0 || del > 0 {
+			display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
+				TextColor(tk.Success)
+			display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
+				TextColor(tk.Error)
+		} else {
+			display.Text(c, fmt.Sprintf("%d 个文件", files), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
 			})
-			if gitRow.Clicked() {
-				app.StatusMessage = "Git 初始化需在终端执行"
-				app.DetailsOpen = false
+		}
+	})
+	if changesRow.Clicked() {
+		app.OpenChangesTab()
+		app.DetailsOpen = false
+	}
+
+	// 分支行：悬停时列出本地分支，点击切分支。
+	branchRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
+	if branchRow.Hovered() {
+		branchRow.Background(tk.FillTertiary)
+	}
+	branchRow.Children(func() {
+		display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, branch, display.TextProps{FontSize: FontBody, Rows: 1})
+		ui.Spacer(c)
+		display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextTertiary)
+	})
+	if branchRow.Clicked() {
+		app.BranchTargetPath = workspacePath
+		app.BranchMenuOpen = !app.BranchMenuOpen
+	}
+	// 分支子菜单：与 composer 分支 chip 共用同一份只读分支列表与切换实现。
+	ui.PopoverBase(c, branchRow, &app.BranchMenuOpen, func(sub ui.Element) {
+		sub.AttachTo(branchRow, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(6, 0, 0, 0).
+			Width(260).Padding(4).Gap(2).Radius(tk.BorderRadius).
+			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
+		tk.Elevate(sub, theme.BoxShadowSecondary)
+		sub.Children(func() {
+			if time.Since(app.BranchChoicesAt) > time.Second {
+				app.RefreshBranches()
+			}
+			display.Text(c, "切换分支", display.TextProps{FontSize: FontSmall, Strong: true})
+			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
+			if len(app.BranchChoices) == 0 {
+				ui.Row(c).Padding(6, 8).Children(func() {
+					display.Text(c, "未检测到本地分支", display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall,
+					})
+				})
+				return
+			}
+			for _, b := range app.BranchChoices {
+				name := b
+				isCurrent := name == branch
+				row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(6).Cursor(ui.CursorPointer)
+				if row.Hovered() {
+					row.Background(tk.FillTertiary)
+				}
+				if row.Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
+						display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: isCurrent})
+						ui.Spacer(c)
+						if isCurrent {
+							display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
+						}
+					})
+				}).Clicked() {
+					app.BranchTargetPath = workspacePath
+					app.SwitchBranch(name)
+				}
 			}
 		})
 	})
+
+	// 提交/推送行：当前只读把工作区路径与分支交给终端，由用户在终端执行 git 命令。
+	commitRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
+	if commitRow.Hovered() {
+		commitRow.Background(tk.FillTertiary)
+	}
+	commitRow.Children(func() {
+		display.Icon(c, lucide.GitCommitVertical(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "提交或推送", display.TextProps{FontSize: FontBody})
+	})
+	if commitRow.Clicked() {
+		app.StatusMessage = "提交与推送需在终端执行：git commit / git push"
+		app.DetailsOpen = false
+	}
 }
 
 // terminalToggle 面板开关二：底部终端抽屉（图四 Toggle terminal drawer）。
@@ -326,6 +429,8 @@ func (app *ChatApp) terminalToggle(c *ui.Context) {
 	btn.Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.Text)
 	})
+	// 顶栏按钮只有图标，必须靠 tooltip 说明作用；快捷键与原版 toggleTerminal 一致。
+	overlay.Tooltip(c, btn, "切换终端", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+j"})
 	if btn.Clicked() {
 		// 首次展开时若还没有会话，自动起一个真实 shell。
 		app.ToggleTerminalDrawer()
@@ -351,6 +456,7 @@ func (app *ChatApp) sidePaneToggle(c *ui.Context) {
 	btn.Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.Text)
 	})
+	overlay.Tooltip(c, btn, "切换面板", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+alt+b"})
 	if btn.Clicked() {
 		app.ToggleSidePane()
 	}
@@ -378,6 +484,8 @@ func (app *ChatApp) windowControls(c *ui.Context) {
 		btn.Children(func() {
 			display.Icon(c, icon, display.IconProps{Size: 13}).TextColor(iconColor)
 		})
+		// 窗口控制只有图标；Label 只给无障碍名称，不会产生视觉提示，需另加 tooltip。
+		overlay.Tooltip(c, btn, windowControlLabel(title), overlay.TooltipProps{Placement: overlay.Bottom})
 		return btn.Clicked()
 	}
 
@@ -392,10 +500,51 @@ func (app *ChatApp) windowControls(c *ui.Context) {
 	}
 }
 
-// currentProject 返回当前会话所属的项目名与工作区路径。
-// 独立任务（ProjectID 为空）不拿工作区目录名冒充项目名，统一显示「独立任务」；
+// windowControlLabel 把窗口控制的内部标签映射为悬停提示文案。
+// 内部标签同时是无障碍名称与测试入口，保持英文不变；提示面向中文界面。
+func windowControlLabel(title string) string {
+	switch title {
+	case "Minimize window":
+		return "最小化"
+	case "Maximize window":
+		return "最大化"
+	case "Close window":
+		return "关闭"
+	}
+	return title
+}
+
+// currentProject 返回当前视图所属的项目名与工作区路径。
+//
+// 草稿态（尚未提交、会话还没有落盘）必须优先看 DraftProjectID：用户从项目里
+// 新建任务时，输入框还没提交就已经属于该项目，此时 CurrentSession 仍为空。
+// 旧实现只看 CurrentSession，导致项目下新建任务时详情浮层显示「独立任务」，
+// 提交后才突然变成项目名（见用户反馈）。
+// 独立任务（项目归属为空）不拿工作区目录名冒充项目名，统一显示「独立任务」；
 // 路径仍返回真实工作区，供「在文件管理器中打开」等操作使用。
 func (app *ChatApp) currentProject() (name, path string) {
+	if app.Draft && strings.TrimSpace(app.DraftProjectID) != "" {
+		path = app.DraftWorkspacePath
+		if path == "" {
+			path = "."
+		}
+		if p := app.GetProject(app.DraftProjectID); p != nil {
+			return p.Name, path
+		}
+		if app.DraftProjectName != "" {
+			return app.DraftProjectName, path
+		}
+		return app.DraftProjectID, path
+	}
+	if app.Draft && strings.TrimSpace(app.DraftProjectName) == "" {
+		// 草稿态且没有项目归属：独立任务，但工作区路径仍是本次草稿的。
+		path = app.DraftWorkspacePath
+		if path == "" {
+			path = "."
+		}
+		return "独立任务", path
+	}
+
 	name, path = "独立任务", "."
 	if app.CurrentSession == nil {
 		return
@@ -1186,15 +1335,6 @@ func (app *ChatApp) renderCreateOffPeakModal(c *ui.Context) {
 	}
 	tk := theme.TokensOf(c)
 
-	permOptions := []struct {
-		key   string
-		label string
-	}{
-		{"yolo", "完全访问"},
-		{"guarded", "自主模式"},
-		{"build", "变更前确认"},
-	}
-
 	appModal(c, &app.CreateOffPeakModalOpen, 460, func() {
 		display.Text(c, "新建闲时任务", display.TextProps{FontSize: FontTitle, Strong: true})
 		display.Text(c, "任务会排入低峰免配额队列，在系统空闲时异步执行。", display.TextProps{
@@ -1219,9 +1359,11 @@ func (app *ChatApp) renderCreateOffPeakModal(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "执行权限模式", display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.Row(c).Gap(8).Children(func() {
-				for _, opt := range permOptions {
+				// 档位选项与 Composer 菜单共用 availableModes，避免两处各维护一份
+				// 且漏掉「计划」档位。这里只改弹窗草稿，不动当前会话的执行策略。
+				for _, opt := range availableModes {
 					o := opt
-					selected := app.PermissionMode == o.key
+					selected := app.NewOffPeakPermissionMode == o.key
 					bg := tk.FillTertiary
 					fg := tk.Text
 					if selected {
@@ -1231,10 +1373,10 @@ func (app *ChatApp) renderCreateOffPeakModal(c *ui.Context) {
 					btn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(14).
 						Background(bg).Cursor(ui.CursorPointer)
 					btn.Children(func() {
-						ui.Text(c, o.label).FontSize(FontSmall).Bold().TextColor(fg)
+						ui.Text(c, o.title).FontSize(FontSmall).Bold().TextColor(fg)
 					})
 					if btn.Clicked() {
-						app.PermissionMode = o.key
+						app.NewOffPeakPermissionMode = o.key
 					}
 				}
 			})

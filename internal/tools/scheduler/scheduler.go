@@ -75,15 +75,53 @@ type executionTask struct {
 	call  types.ModelToolCall
 	tool  tools.Tool
 	meta  tools.ToolMetadata
+	// readOnly / concurrentSafe 是本**次调用**的并发语义：
+	// 优先取工具实现的 CallClassifier（按入参判定），否则退化为 Metadata。
+	// 两者分开存是因为元数据只能描述静态性质，Agent 工具是否可并发取决于
+	// subagent_type / run_in_background（parity spec P1-5）。
+	readOnly       bool
+	concurrentSafe bool
 }
 
-// ExecuteCalls 将模型返回的多个工具调用进行拓扑分组，实施「只读并发批次 + 串行写隔离」，保证性能与一致性
+// classify 决定一次调用的并发语义。
+//
+// 工具实现 CallClassifier 时以它的判定为准：Agent 工具的 explore/code-search
+// 与后台启动都是并发安全的，而静态元数据只能是 ReadOnly=false（通用代理会写文件）。
+// 未实现该接口的工具沿用元数据。
+func classify(tool tools.Tool, meta tools.ToolMetadata, input json.RawMessage) (readOnly, concurrentSafe bool) {
+	if tool == nil {
+		return false, false
+	}
+	if classifier, ok := tool.(tools.CallClassifier); ok {
+		ro, cs := classifier.ClassifyCall(input)
+		return ro, cs
+	}
+	return meta.ReadOnly, meta.ConcurrentSafe
+}
+
+// ExecuteCalls 将模型返回的多个工具调用进行拓扑分组，实施「只读并发批次 + 串行写隔离」，保证性能与一致性。
+//
+// 中断语义（parity spec P1-4）：ctx 取消时**不能只返回已跑完的零值结果**——
+// 旧实现直接 `return results, ctx.Err()`，剩余调用保持零值，调用方无法区分
+// 「没跑过」与「跑了但失败」，历史里会留下悬空 ToolCall（ToolCall 数量 ≠ ToolResult 数量）。
+// 现在无论从哪一步中断，都为剩余调用补齐带原因的 ExecutionResult，保证数量闭合。
 func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCall) ([]ExecutionResult, error) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
 
 	results := make([]ExecutionResult, len(calls))
+	// interrupted 为所有尚未结算的调用补齐中断结果：已结算的保留原值，
+	// 保证「已成功的调用不会被后来的取消覆盖成失败」。
+	interrupted := func(err error) ([]ExecutionResult, error) {
+		for i := range results {
+			if results[i].ToolCallID != "" || results[i].Error != nil {
+				continue
+			}
+			results[i] = interruptedResult(calls[i], err)
+		}
+		return results, err
+	}
 
 	// 1. 将 calls 转换为带有元数据的任务切片
 	tasks := make([]executionTask, len(calls))
@@ -93,11 +131,14 @@ func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCal
 		if exists {
 			meta = tool.Metadata()
 		}
+		readOnly, concurrentSafe := classify(tool, meta, c.Input)
 		tasks[i] = executionTask{
-			index: i,
-			call:  c,
-			tool:  tool,
-			meta:  meta,
+			index:          i,
+			call:           c,
+			tool:           tool,
+			meta:           meta,
+			readOnly:       readOnly,
+			concurrentSafe: concurrentSafe,
 		}
 	}
 
@@ -106,7 +147,7 @@ func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCal
 	var currentBatch []executionTask
 
 	for _, t := range tasks {
-		isReadOnly := t.tool != nil && t.meta.ReadOnly && t.meta.ConcurrentSafe
+		isReadOnly := t.tool != nil && t.readOnly && t.concurrentSafe
 		if isReadOnly {
 			currentBatch = append(currentBatch, t)
 		} else {
@@ -125,11 +166,11 @@ func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCal
 	for _, batch := range batches {
 		select {
 		case <-ctx.Done():
-			return results, ctx.Err()
+			return interrupted(ctx.Err())
 		default:
 		}
 
-		if len(batch) == 1 && (!batch[0].meta.ReadOnly || !batch[0].meta.ConcurrentSafe) {
+		if len(batch) == 1 && (!batch[0].readOnly || !batch[0].concurrentSafe) {
 			// 串行副作用执行
 			t := batch[0]
 			res := s.runSingleTask(ctx, t)
@@ -138,9 +179,31 @@ func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCal
 			// 并发只读批次执行
 			s.runConcurrentBatch(ctx, batch, results)
 		}
+
+		// 批次跑完后再次检查取消：并发批次里的任务可能各自被 ctx 打断，
+		// 但 runConcurrentBatch 只是把结果写进 results 就返回 nil。
+		// 不在这里把错误抛出去，调用方会把「中断」当成「正常结束」，
+		// 进而带着一批 [interrupted] 结果继续下一步请求。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return interrupted(ctxErr)
+		}
 	}
 
 	return results, nil
+}
+
+// InterruptedOutput 是被中断调用写入 ToolResult 的正文。
+// 用显式标记而不是空串：模型读到它才知道调用没执行过，避免自行脑补结果。
+const InterruptedOutput = "[interrupted by user]"
+
+// interruptedResult 为未执行的调用构造一条可读的中断结果。
+func interruptedResult(call types.ModelToolCall, err error) ExecutionResult {
+	return ExecutionResult{
+		ToolCallID: call.ID,
+		ToolName:   call.Name,
+		Output:     InterruptedOutput,
+		Error:      err,
+	}
 }
 
 func (s *Scheduler) runConcurrentBatch(ctx context.Context, batch []executionTask, results []ExecutionResult) {
@@ -156,11 +219,9 @@ func (s *Scheduler) runConcurrentBatch(ctx context.Context, batch []executionTas
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				results[task.index] = ExecutionResult{
-					ToolCallID: task.call.ID,
-					ToolName:   task.call.Name,
-					Error:      ctx.Err(),
-				}
+				// 并发批次里也可能是半路被打断：与串行路径保持一致，
+				// 写入可读的中断标记，而不是一条空 Output 的错误结果。
+				results[task.index] = interruptedResult(task.call, ctx.Err())
 				return
 			}
 
@@ -200,7 +261,7 @@ func (s *Scheduler) runSingleTask(ctx context.Context, t executionTask) Executio
 		}
 	}
 
-	output, err := t.tool.Execute(ctx, t.call.Input)
+	output, err := t.tool.Execute(tools.ContextWithCallID(ctx, t.call.ID), t.call.Input)
 	res.DurationMs = time.Since(start).Milliseconds()
 	res.Output = output
 	res.Error = err

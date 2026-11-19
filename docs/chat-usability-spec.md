@@ -18,7 +18,7 @@
 | 状态 | 所有者 | 说明 |
 | --- | --- | --- |
 | 输入草稿、待发送附件、发送队列 | `ui.ChatApp` | 纯 UI 意图，按会话 key 隔离；不写入会话历史 |
-| 本轮用量、上下文估算 | `ui.ChatApp` + `loop.TurnLoop` | TurnLoop 统计，ChatApp 在轮次结束后读取并落到 `Session.Usage` |
+| 本轮用量、上下文估算 | `ui.ChatApp` + `loop.TurnLoop` | TurnLoop 统计，ChatApp 在轮次结束后读取并落到 `Session.TurnUsages`（逐轮明细经 `SessionStore.RecordTurnUsage` 追加，同时累加 `Session.Usage`） |
 | 模型客户端、预算、最大步数 | `loop.TurnLoop` | `agent.Runtime` 负责解析配置并热更新 |
 | 会话历史与用量总计 | `session.Session` | 磁盘唯一事实源；`SaveSession` 原子写入 |
 | 供应商/模型选择 | `config.AppConfig` | 既有规则不变 |
@@ -34,8 +34,25 @@
 ### 3.1 来源
 
 - Composer 的「+」菜单：选择文件（多选）、粘贴剪贴板图片、清空附件。
+- **输入框 Ctrl+V**：剪贴板里是图片时直接收成待发送附件，且不往正文插入任何文本。
+  截图工具常会同时放文本与图片，此时以文本为准（尊重用户的文本意图）。
 - 拖拽：拖到 Composer 卡片即加入待发送附件。
 - `@path`：发送时读取工作区文件并转为附件块。
+
+实现要点：粘贴走输入框的 `OnPaste` 钩子而不是全局快捷键。mygo 的 `OnPaste` 对
+「剪贴板只有图片」的情况给出的 `text` 是**空串**，所以必须先按空串判断、再主动读
+剪贴板图片数据；返回值 `true` 表示接管这次粘贴（不插入文本），`false` 交给输入框
+按默认行为粘贴。
+
+### 3.1.1 历史图片的点击预览
+
+用户气泡里的图片缩略图是**可点击**的：点击打开预览弹窗，按窗口可用空间等比缩放
+（上限为视口 80%，小图不放大以免模糊），下方显示文件名与大小。
+
+- 关闭路径：点击遮罩、按 Esc（由 `ui.DialogBase` 提供）。
+- 非图片附件不渲染预览入口，避免出现点不开的假按钮。
+- 预览状态存附件指针（`ChatApp.PreviewImage`）而非 bitmap，弹窗每帧复用同一份
+  惰性解码结果。
 
 ### 3.2 限制
 
@@ -95,6 +112,8 @@ Provider 映射：
 - OpenAI 请求携带 `stream_options.include_usage`；若供应商以 400 拒绝该字段，自动去掉后重发一次。
 - Anthropic 从 `message_start` 读输入、`message_delta` 读输出。
 - TurnLoop 累计每步 usage，提供 `LastTurnUsage()` 与 `LastPromptTokens()`；ChatApp 在轮次结束后累加到 `Session.Usage` 并保存。
+- 逐轮明细（起止时间、逐步模型归属、工具调用统计）经 `SessionStore.RecordTurnUsage` 落入 `Session.TurnUsages`，
+  供设置页使用统计聚合；采集与验收见 [usage-stats-spec.md](usage-stats-spec.md)。
 - 上下文指示器使用 `lastPromptTokens / model.contextWindow`；未知窗口时回退 `Budget.MaxContextTokens`。
 - 弹层按「消息 / 系统工具 / MCP 工具 / 其他 / 技能 / 系统提示词」展示分类占比，并显示「平均缓存命中率」。
   分类由 TurnLoop 在每次请求后按实际历史、系统提示词、工具 schema 估算；`Total` 优先取供应商 usage，

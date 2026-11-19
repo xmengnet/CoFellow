@@ -1,0 +1,46 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+)
+
+// 本文件承载两项「调度器必需、但不属于任何单个工具实现」的调用期元信息：
+//
+//  1. CallClassifier：工具按**本次入参**决定并发语义。元数据只能描述工具的
+//     静态性质（read/write 是永久的），而 Agent 工具是否可并发取决于
+//     subagent_type 与 run_in_background —— 同一个工具名可以是只读探索，
+//     也可以是会写文件的通用代理。用静态 ReadOnly=false 一律串行会让
+//     多个 explore 子代理排成队列（parity spec P1-5）。
+//
+//  2. 调用 ID 透传：UI 要把「某次 Agent 调用」和「它派生出的子代理实例」连起来，
+//     否则只能等工具结束解析输出文本，运行中的卡片无从关联。
+
+// CallClassifier 是工具可选实现的接口；调度器优先读取它而不是 Metadata。
+// 未实现时退化为 Metadata 的 ReadOnly/ConcurrentSafe。
+type CallClassifier interface {
+	ClassifyCall(input json.RawMessage) (readOnly, concurrentSafe bool)
+}
+
+// callIDKey 是调用 ID 在 context 里的键。用私有类型避免与其它包的键冲突。
+type callIDKey struct{}
+
+// ContextWithCallID 把本次工具调用的 ID 放进 ctx，供工具在执行时读取。
+// 调度器在分发每个任务前调用；工具不需要自行传递或清理。
+func ContextWithCallID(ctx context.Context, callID string) context.Context {
+	if callID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, callIDKey{}, callID)
+}
+
+// CallIDFromContext 读取当前工具调用的 ID；不在调度器分发路径上时返回空串。
+func CallIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(callIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}

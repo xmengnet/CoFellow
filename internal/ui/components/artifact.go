@@ -6,6 +6,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
 // ArtifactItem 代表工作空间产出的代码文件、修改差异或生成的文档
@@ -18,7 +22,10 @@ type ArtifactItem struct {
 	DiffText string
 }
 
-// ArtifactViewer 原生代码变更与文档产物审查查看器
+// ArtifactViewer 原生代码变更与文档产物审查查看器。
+//
+// 左栏列表、右栏头部的表面与文字颜色都取当前主题令牌；mdTheme 仍由调用方
+// 传入（会话正文用的是 MyGo Markdown 参数），为 nil 时用默认主题。
 func ArtifactViewer(
 	c *ui.Context,
 	artifacts []*ArtifactItem,
@@ -26,10 +33,13 @@ func ArtifactViewer(
 	onSelect func(id string),
 	mdTheme *markdown.Theme,
 ) {
+	tk := theme.TokensOf(c)
+
 	if len(artifacts) == 0 {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text(c, "📄").FontSize(32)
-			ui.Text(c, "No artifacts or file changes generated in this session").FontSize(FontBody).TextColor(ColorTextDim)
+		display.Empty(c, display.EmptyProps{
+			Icon:        lucide.FileText(),
+			Title:       "还没有产物",
+			Description: "本轮会话尚未生成代码变更或文档产物。",
 		})
 		return
 	}
@@ -42,41 +52,46 @@ func ArtifactViewer(
 			break
 		}
 	}
-	if current == nil && len(artifacts) > 0 {
+	if current == nil {
 		current = artifacts[0]
 	}
 
 	ui.Row(c).Fill().Children(func() {
 		// 1. 左侧产物文件列表
-		ui.Column(c).Width(240).FillHeight().Background(ColorSidebar).BorderWidth(0, 1, 0, 0).BorderColor(ColorBorder).Children(func() {
-			ui.Row(c).Padding(10, 14).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).Children(func() {
-				ui.Text(c, fmt.Sprintf("FILES & ARTIFACTS (%d)", len(artifacts))).Bold().FontSize(FontCaption).TextColor(ColorTextDim)
-			})
+		ui.Column(c).Width(240).FillHeight().Background(tk.BgContainer).
+			BorderWidth(0, 1, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			ui.Row(c).Padding(10, 14).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
+				Children(func() {
+					display.Text(c, fmt.Sprintf("产物 (%d)", len(artifacts)), display.TextProps{
+						FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
+					})
+				})
 
 			ui.Column(c).Grow(1).Padding(4, 6).Gap(2).Children(func() {
 				for _, a := range artifacts {
 					item := a
 					isSelected := item.ID == current.ID
 
-					bg := ui.RGBA(0, 0, 0, 0)
-					textColor := ColorTextMuted
+					bg := ui.Transparent
+					textColor := tk.TextSecondary
 					if isSelected {
-						bg = ColorSurface
-						textColor = ColorText
+						bg = tk.FillTertiary
+						textColor = tk.Text
 					}
 
-					row := ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(bg).AlignItems(ui.Center).Gap(6)
-					if isSelected {
-						row.Border(1, ColorBorderSubtle)
-					}
+					row := ui.ButtonBase(c).FillWidth().Padding(6, 10).Radius(tk.BorderRadiusSM).
+						Background(bg).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 					row.Children(func() {
-						icon := "📄"
-						if item.Type == "diff" {
-							icon = "±"
-						} else if item.Type == "markdown" {
-							icon = "📝"
+						icon := lucide.FileText()
+						tagColor := display.TagGray
+						switch item.Type {
+						case "diff":
+							icon, tagColor = lucide.FileDiff(), display.TagWarning
+						case "markdown":
+							icon, tagColor = lucide.FileText(), display.TagInfo
 						}
-						ui.Text(c, icon).FontSize(FontCaption)
+						display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.TextTertiary)
 
 						displayTitle := item.Title
 						if displayTitle == "" {
@@ -85,20 +100,13 @@ func ArtifactViewer(
 						if len(displayTitle) > 20 {
 							displayTitle = displayTitle[:18] + "..."
 						}
-						ui.Text(c, displayTitle).FontSize(FontSmall).TextColor(textColor).Bold()
+						display.Text(c, displayTitle, display.TextProps{
+							FontSize: FontSmall, Strong: true, Rows: 1,
+						}).TextColor(textColor)
 
 						ui.Spacer(c)
 
-						var badgeVar BadgeVariant
-						switch item.Type {
-						case "diff":
-							badgeVar = BadgeWarning
-						case "markdown":
-							badgeVar = BadgeInfo
-						default:
-							badgeVar = BadgeNeutral
-						}
-						Badge(c, item.Type, badgeVar)
+						display.Tag(c, item.Type, display.TagProps{Size: theme.Small, Color: tagColor})
 					})
 
 					if row.Clicked() && onSelect != nil {
@@ -109,20 +117,27 @@ func ArtifactViewer(
 		})
 
 		// 2. 右侧产物内容详情面板
-		ui.Column(c).Grow(1).FillHeight().Background(ColorBackground).Children(func() {
+		ui.Column(c).Grow(1).FillHeight().Background(tk.BgLayout).Children(func() {
 			// Header
-			ui.Row(c).Padding(12, 20).BorderWidth(0, 0, 1, 0).BorderColor(ColorBorder).AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Text(c, current.Path).Bold().FontSize(FontBody).TextColor(ColorText)
-				Badge(c, current.Type, BadgeInfo)
+			ui.Row(c).Padding(12, 20).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
+				AlignItems(ui.Center).Gap(10).Children(func() {
+				display.Text(c, current.Path, display.TextProps{FontSize: FontBody, Strong: true})
 
 				ui.Spacer(c)
 
 				if current.Type == "diff" {
-					ui.Text(c, "Unified Myers Diff (LCS)").FontSize(FontCaption).TextColor(ColorTextDim)
+					display.Text(c, "统一差异视图", display.TextProps{FontSize: FontCaption}).
+						TextColor(tk.TextTertiary)
 				} else {
 					lines := len(strings.Split(current.Content, "\n"))
-					ui.Text(c, fmt.Sprintf("%d lines", lines)).FontSize(FontCaption).TextColor(ColorTextDim)
+					display.Text(c, fmt.Sprintf("%d 行", lines), display.TextProps{FontSize: FontCaption}).
+						TextColor(tk.TextTertiary)
 				}
+
+				// 复制当前产物路径；CopyButton 自带「已复制」反馈与 tooltip。
+				action.CopyButton(c, current.Path, action.CopyButtonProps{
+					Size: theme.Small, Variant: action.ActionIconBorderless,
+				})
 			})
 
 			// Content Body
@@ -137,14 +152,17 @@ func ArtifactViewer(
 					markdown.View(c, current.Content, &opts)
 				} else {
 					// 纯文本/代码展示
-					ui.Column(c).Fill().Padding(10, 14).Radius(8).Background(ui.RGB(10, 13, 18)).Border(1, ColorBorderSubtle).Children(func() {
+					ui.Column(c).Fill().Padding(10, 14).Radius(tk.BorderRadiusSM).
+						Background(tk.FillTertiary).Border(1, tk.BorderSecondary).Children(func() {
 						lines := strings.Split(current.Content, "\n")
 						for i, line := range lines {
 							lineNum := i + 1
 							lineText := line
 							ui.Row(c).FillWidth().Gap(12).Children(func() {
-								ui.Text(c, fmt.Sprintf("%3d", lineNum)).FontSize(FontCaption).TextColor(ColorTextDim)
-								ui.Text(c, lineText).FontSize(FontCaption).TextColor(ColorText).Selectable()
+								display.Text(c, fmt.Sprintf("%3d", lineNum), display.TextProps{
+									FontSize: FontCaption, Code: true,
+								}).TextColor(tk.TextTertiary)
+								ui.Text(c, lineText).FontSize(FontCaption).TextColor(tk.Text).Selectable()
 							})
 						}
 					})

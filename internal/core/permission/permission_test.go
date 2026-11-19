@@ -81,17 +81,52 @@ func TestService_ModeMatrix(t *testing.T) {
 		{ModeEdit, bashNormal, Allow},
 		{ModeEdit, bashDanger, Ask},
 		{ModeEdit, agentReq, Ask},
-
-		{ModePlan, readReq, Allow},
-		{ModePlan, bashNormal, Allow},
-		{ModePlan, writeReq, Deny},
-		{ModePlan, bashDanger, Deny},
 	}
 
 	for _, tc := range cases {
 		s := NewService(Options{Mode: tc.mode}, testRisk)
 		mustKind(t, s, tc.req, tc.want)
 	}
+}
+
+// TestService_PlanGateIgnoresPermissionMode 闸门只由计划状态驱动，与档位无关。
+// 这是「批准方案后能继续写文件」的前提：批准后 plan.Controller 退出 plan 状态，
+// 闸门自动失效，工具回到基础档位判定。若闸门仍读 mode，批准后写操作会被永久拒绝。
+func TestService_PlanGateIgnoresPermissionMode(t *testing.T) {
+	readReq := testRequest("read", true, map[string]string{"file_path": "a.go"})
+	writeReq := testRequest("write", false, map[string]string{"file_path": "a.go"})
+	bashDanger := testRequest("bash", false, map[string]string{"command": "danger"})
+
+	for _, mode := range []Mode{ModeBuild, ModeGuarded, ModeYolo} {
+		// 计划态：写操作一律被闸门拒绝，档位不得放行。
+		s := NewService(Options{Mode: mode}, testRisk)
+		s.SetPlanModeProvider(func() bool { return true })
+		mustKind(t, s, readReq, Allow)
+		mustKind(t, s, writeReq, Deny)
+		mustKind(t, s, bashDanger, Deny)
+
+		// 退出计划态（模拟批准后）：同一 Service、同一档位，立即回到档位策略。
+		s.SetPlanModeProvider(func() bool { return false })
+		switch mode {
+		case ModeYolo:
+			mustKind(t, s, writeReq, Allow)
+			mustKind(t, s, bashDanger, Allow)
+		case ModeGuarded:
+			mustKind(t, s, writeReq, Allow)
+			mustKind(t, s, bashDanger, Ask)
+		case ModeBuild:
+			mustKind(t, s, writeReq, Ask)
+			mustKind(t, s, bashDanger, Ask)
+		}
+	}
+}
+
+// TestService_PlanGateByRequestFlag 显式 req.PlanMode 仍然可以强制闸门（子代理/测试用）。
+func TestService_PlanGateByRequestFlag(t *testing.T) {
+	s := NewService(Options{Mode: ModeYolo}, testRisk)
+	req := testRequest("write", false, map[string]string{"file_path": "a.go"})
+	req.PlanMode = true
+	mustKind(t, s, req, Deny)
 }
 
 func TestService_PlanGateAllowsPlanTools(t *testing.T) {

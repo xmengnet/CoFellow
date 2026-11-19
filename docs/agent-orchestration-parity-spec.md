@@ -52,16 +52,16 @@ P2 = 能力补齐与工程质量。
 
 | ID | 优先级 | 能力 | 当前实现 | 目标 | 依赖 | 状态 |
 | --- | :---: | --- | --- | --- | --- | :---: |
-| P0-1 | P0 | 权限审批执行层 | 核心已接、UI 审批卡待接 | 模式 + 规则 + 阻塞审批 + deny 结果闭环 | 无 | 实施中 |
-| P0-2 | P0 | Plan mode 执行约束 | 阻塞审批/落盘/授权已完成，只读闸门待 Broker | 只读闸门 + Exit 阻塞审批 + 授权继承 | P0-1 | 实施中 |
+| P0-1 | P0 | 权限审批执行层 | 内核 + UI Broker + Desktop 接线已完成；CLI 审批器未接 | 模式 + 规则 + 阻塞审批 + deny 结果闭环 | 无 | 已完成（CLI 待补） |
+| P0-2 | P0 | Plan mode 执行约束 | 阻塞审批/落盘/授权 + 只读闸门随 Broker 生效 | 只读闸门 + Exit 阻塞审批 + 授权继承 | P0-1 | 已完成（CLI 待补） |
 | P0-3 | P0 | 错误后状态机恢复 | `Error` 后下一轮直接失败 | 轮次入口自愈 / 合法回边 | 无 | 已完成 |
 | P0-4 | P0 | 自动化 / 闲时真正执行 | runner 已注入、异步执行、结果落库；UI 消费入口待接 | 注入 runner、异步执行、结果落库 | P0-1（权限） | 实施中 |
 | P1-1 | P1 | 模型总结式压缩 | 只有 microcompact + 硬截断 | 自动 compact + reactive compact + 工具结果预算 | 无 | 待实施 |
 | P1-2 | P1 | Hooks | 无（设置页占位） | 4 类事件 + Runner + 决策 | P0-1 | 待实施 |
 | P1-3 | P1 | 运行中 steering | 流式中只能排队 | 文本边界插入当前轮 | 无 | 待实施 |
-| P1-4 | P1 | 中断落盘与闭合 | 取消即丢部分历史，可能悬空 | 补齐 ToolResult + 中断标记 + 落盘 | P0-3 | 待实施 |
-| P1-5 | P1 | 子代理治理 | 串行、不可取消、无进度 | 并发分类、可取消、事件镜像、TaskOutput | P1-4 | 待实施 |
-| P2-1 | P2 | 工具集补齐 | 缺 Todo/Web/后台任务等 | 分批补齐 + 元数据正确 | 无 | 待实施 |
+| P1-4 | P1 | 中断落盘与闭合 | 内核补齐 + UI 落盘/中断标记均已完成 | 补齐 ToolResult + 中断标记 + 落盘 | P0-3 | 已完成 |
+| P1-5 | P1 | 子代理治理 | 并发分类 + 事件镜像 + 子代理卡/侧栏 + TaskOutput/TaskStop + 实例上限已完成；steer 队列未做 | 并发分类、可取消、事件镜像、TaskOutput | P1-4 | 已完成（steer 待 P1-3） |
+| P2-1 | P2 | 工具集补齐 | TodoWrite/TodoRead/TaskOutput/TaskStop 已补齐；Web/后台 bash 工具未做 | 分批补齐 + 元数据正确 | 无 | 实施中 |
 | P2-2 | P2 | 读改写不变式 | 仅 edit 前置读，路径未归一 | write 前置读 + mtime + 去重 stub | P2-1 | 待实施 |
 | P2-3 | P2 | 会话恢复 / 推理持久化 | 工具卡可恢复，reasoning 丢失 | reasoning 落盘 + 恢复 | 无 | 待实施 |
 | P2-4 | P2 | 事件溯源 | `SessionEvent` 未使用 | 决策：实现事件日志或修订铁律 | 待决策 | 待决策 |
@@ -70,9 +70,9 @@ P2 = 能力补齐与工程质量。
 
 ---
 
-## 2. P0-1 权限审批执行层（核心已完成，UI 待接）
+## 2. P0-1 权限审批执行层（实施中 2026-11-19：UI Broker 已接线）
 
-### 2.0 当前实施进度（2026-11-18）
+### 2.0 当前实施进度（2026-11-18 / 更新 2026-11-19）
 
 已完成：
 
@@ -90,10 +90,25 @@ P2 = 能力补齐与工程质量。
 
 待完成（依赖 UI 会话收尾，避免与 `chat.go`/`composer.go` 并行冲突）：
 
-1. `internal/ui`：审批卡 + `ChatApp` 实现 `permission.Broker`，`cmd/app/main.go` 调 `SetPermissionBroker`；
-2. UI 模式选择器从「只改 `app.PermissionMode`」改为调 `Runtime.SetPermissionMode`，启动时从配置回填；
-3. CLI 交互审批器；无头模式明确拒绝并提示；
-4. 审批卡的「允许一次 / 本会话始终允许 / 拒绝 / 拒绝并停止本轮」四个动作与 `Scope` 对齐。
+1. ~~`internal/ui`：审批卡 + `ChatApp` 实现 `permission.Broker`，`cmd/app/main.go` 调 `SetPermissionBroker`~~ → **2026-11-19 已完成**，见 2.6；
+2. ~~UI 模式选择器从「只改 `app.PermissionMode`」改为调 `Runtime.SetPermissionMode`，启动时从配置回填~~ → **已完成**（`chat.go` → `OnPermissionModeChanged` → `main.go` → `Runtime.SetPermissionMode`，启动由 `syncPermissionModeFromConfig` 回填）；
+3. CLI 交互审批器（`cmd/cli`）：未接线，单机 v1 保持「无 Broker → Ask 降级 Deny」，危险命令会被拒绝并在 ToolResult 写明原因；
+4. 审批卡四个动作与 `Scope` 对齐：`允许一次`(ScopeOnce) / `本会话始终允许`(ScopeSession) / `拒绝` / `拒绝并停止本轮`（后者同时取消本轮 ctx）。
+
+### 2.0.1 2026-11-19 接线细节（新增）
+
+- 新增 `internal/ui/permission_prompt.go`：`ChatApp` 实现 `permission.Broker`——
+  `AskPermission(ctx, req)` 把请求放进 `app.PermissionPrompt`，经 `dispatchUI` 重绘后阻塞在
+  自身的应答 channel；`SubmitPermission` 投递决策；ctx 取消返回 `ctx.Err()`
+  （loop 侧据此把整批补齐为失败结果，见 `fillInterruptedResults`）。
+- 审批 UI 是**模态弹窗**（`app.renderPermissionModal`），挂在 `chat.go` 的弹窗列表末位，
+  避免与提问卡/计划卡在输入框上方抢位置；弹窗展示工具名、风险等级、输入摘要与命中原因。
+- 线程模型：`AskPermission` 来自 Agent 执行协程，所有 UI 状态写入都必须经 `dispatchUI` 切回 UI 线程；
+  `SubmitPermission` 跑在 UI 线程，只做 channel 投递 + 清空 pending。
+- `cmd/app/main.go` 在 `NewChatApp` 之后调用 `rt.SetPermissionBroker(chatApp)`，
+  这是权限层进入执行链的唯一开关（此前缺失，导致档位/Plan 闸门全部空转）。
+- **已知边界**：子智能体的 child loop 仍未传 `Permission`（见 P1-5），
+  即子代理不受档位约束；自动化任务用 `detachedPermission`（无 Broker，Ask → Deny）。
 
 ### 2.1 问题证据
 
@@ -792,6 +807,30 @@ UI：
 
 ## 9. P1-4 中断闭合与落盘
 
+### 9.0 当前实施进度（2026-11-19）
+
+已完成（内核 + UI）：
+
+- `loop.ErrInterrupted` + `interruptErr(ctxErr)`：取消同时保留 `context.Canceled`
+  （双 `%w`），既能让 UI 判断「用户停止」，也不破坏既有 `errors.Is` 判断；
+- `scheduler.ExecuteCalls`：任何中断路径都为**未结算**的调用补齐
+  `Output = "[interrupted by user]"`；并发批次结束后再检查一次 `ctx.Err()`
+  （旧实现只查批次入口，批次内被打断会返回 nil error，把中断当正常结束）；
+- `loop` 在 `schedErr` 分支先写 ToolResult 再返回错误；`appendToolBatch` 对
+  「结果切片短于调用列表」兜底为中断结果，保证 ToolCall/ToolResult 数量闭合；
+- `chat.go`：`errors.Is(err, loop.ErrInterrupted)` 时写回 `newHistory`、追加
+  `[Request interrupted by user]` 标记，并把已收到的半轮正文留在屏上（不清空）。
+
+验收：
+
+- `internal/tools/scheduler/interrupt_test.go`（`-race`、`-count=3`）；
+- `internal/ui/interrupt_persist_test.go`：已验证「移除落盘分支后立即失败」，
+  测试真实有效。
+
+遗留（未在本轮处理，属既有问题）：`View()` 无锁读 `app.IsStreaming`
+（`chat.go` 第 469 行）与执行协程 defer 写入该字段并发；
+HEAD 上同样存在，不是本次改动引入。
+
 ### 9.1 已验证问题
 
 1. `scheduler.ExecuteCalls` 在批次开始处遇到 `ctx.Done()` 直接 `return results, ctx.Err()`，
@@ -850,12 +889,14 @@ ctx 取消路径返回 `fmt.Errorf("%w: %v", ErrInterrupted, ctx.Err())`；
 - `Agent` 元数据 `ReadOnly:false` → 调度器串行，多个子代理不能并行；
 - 后台 `context.Background()`，不可取消；
 - 子代理执行过程不镜像到父 UI；
+- 子代理与父级共用同一个 `ModelClient` 实例，其 `StreamHandler.OnText` 直连父界面，
+  子代理正文会混进主对话的 assistant 文本（流式污染）；
 - `SendMessage` 在 Running 时直接报 busy；
 - 无 `TaskOutput` / `TaskStop`，无实例清理上限。
 
 ### 10.2 设计
 
-**并发分类**：在 `tools` 增加可选接口，调度器优先读取：
+**并发分类**：在 `tools` 增加可选接口（已实现于 `internal/tools/call.go`），调度器优先读取：
 
 ```go
 type CallClassifier interface {
@@ -868,6 +909,20 @@ type CallClassifier interface {
 - `subagent_type == "explore" | "code-search"` → `true, true`；
 - `general-purpose`（可能写文件）→ `false, false`；
 - `run_in_background=true` → 视为 `true, true`（父轮只负责启动）。
+
+**调用 ID 透传**：调度器在分发每个任务前把 `ToolCall.ID` 放进 ctx
+（`tools.ContextWithCallID`）。子代理据此把实例关联回「是哪一次 Agent 调用派生的」，
+UI 才能在工具卡进入 Running 的瞬间挂上子代理进度。注意这不与流归属冲突：
+调用 ID 描述「谁派生了我」，流归属描述「我的 token 该发给谁」。
+
+**流归属**：父轮次与子代理共用同一个 `ModelClient`，其 `StreamHandler.OnText`
+直连主界面。子代理执行时必须标记归属，否则它的每个 token 都会被追加到父界面
+的 assistant 正文（表现为主对话凭空冒出子代理内容）。实现：
+
+- `types.WithStreamScope(ctx, agentID)` / `types.StreamScope(ctx)`；
+- `StreamHandler.emitText/emitReasoning` 按 scope 分派到
+  `OnScopedText/OnScopedReasoning`（为 nil 时丢弃，**不回退**到 `OnText`）；
+- 最终报告仍通过工具输出回到父上下文，不依赖流回调。
 
 **生命周期**：
 
@@ -901,7 +956,36 @@ child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不
 3. 后台 Agent 可被 `TaskStop` 取消，`Runtime.Close` 不泄漏 goroutine；
 4. 子代理执行中父 UI 能收到工具事件与状态；
 5. Running 时 `SendMessage` 返回已插入，模型在下一个边界看到；
-6. 实例超过上限被拒绝，完成后可清理。
+6. 实例超过上限被拒绝，完成后可清理；
+7. 子代理流式输出不进入父对话正文（只出现在子代理卡里）。
+
+### 10.4 展示规格（子代理卡）
+
+**一张卡，两种来源**：`Agent` 工具卡与子代理执行其实是一件事，UI 不能再出两张卡。
+
+| 元素 | 内容 | 来源 |
+| --- | --- | --- |
+| 图标 | `lucide.Bot()`；运行中换成 `LoaderCircle` | 状态 |
+| 标题 | `description`（模型给的 3–5 词任务名）；为空回退 `Agent` | 工具入参 |
+| 类型徽标 | `general-purpose` / `explore` / `code-search` | 工具入参 |
+| 状态徽标 | `Pending` / `Running` / `Success` / `Failed` | 工具事件 + 子代理事件 |
+| 步数 | `2/15` 形式，右侧弱色；仅在 Running 态出现 | 子代理事件 `Step` |
+| 最近工具 | 一行 `read internal/ui/chat.go` 弱色等宽，仅 Running 态 | 子代理工具事件 |
+| 展开后 | 「任务」提示词摘要 + 「最近活动」滚动列表 + 「最终报告」 | 实例快照 |
+
+**折叠语义**：默认折叠。展开后正文最多 320px 滚动，报告用普通文本（不用
+`code.Highlighter`，报告不是源码）。子代理内部的完整对话历史（`History`）**不显示**，
+只有父上下文该看到的那份最终报告可见——这和「隔离上下文」的设计意图一致。
+
+**状态归属**：
+
+- 子代理卡的运行态由 `Manager` 的事件镜像驱动（`SubagentEvent`）；
+- 工具卡自身的 `Success/Failed` 仍来自 `OnToolEnd`（父轮看到的工具结果）；
+- 两者必须一致：后台启动时工具立刻 Success（父轮只负责派生），子代理卡继续
+  Running 到真正结束；同步执行时两者在同一时刻结算。
+
+**侧栏**：`openToolInSidePane` 对 `Agent` 打开「子代理」Tab（`SidePaneTabSubagent`），
+不复用 Terminal Tab——terminal 卡渲染器会按 `$` 前缀着色行文本，报告内容会被误判成命令。
 
 ---
 
@@ -914,7 +998,7 @@ child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不
 | 批次 | 工具 | 说明 | 验收 |
 | --- | --- | --- | --- |
 | B1 | `TodoWrite` / `TodoRead` | 会话级待办；UI 已有解析器（`internal/ui/tool_cards.go`） | 增删改查、跨轮保留、UI 卡片 |
-| B1 | `TaskOutput` / `TaskStop` | 子代理与后台任务统一 | 见 P1-5 |
+| B1 | `TaskOutput` / `TaskStop` | 子代理与后台任务统一（已完成，见 §10.2） | 见 P1-5 |
 | B2 | `BashOutput` / `KillShell` + bash `run_in_background` | 进程注册表、输出环形缓冲 | 启动/轮询/杀进程/超时 |
 | B2 | `WebFetch` | HTTP → 文本，域名与大小限制 | 成功/超时/超大响应 |
 | B3 | `WebSearch` | 需要供应商配置，暂缓 | 待决策 |

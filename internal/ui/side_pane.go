@@ -16,6 +16,10 @@ const (
 	SidePaneTabFile     SidePaneTabKind = "file"     // 代码/文件查看器 (Code/File Viewer)
 	SidePaneTabTerminal SidePaneTabKind = "terminal" // 终端命令执行与任务输出 (Terminal/Bash)
 	SidePaneTabPlan     SidePaneTabKind = "plan"     // 计划模式步骤与详情 (Plan Detail)
+	// SidePaneTabSubagent 子智能体详情（parity spec §10.4）。
+	// 不复用 Terminal Tab：终端卡渲染器按 `$` 前缀给行文本着色，
+	// 子代理报告会被误判成命令。
+	SidePaneTabSubagent SidePaneTabKind = "subagent"
 )
 
 // DiffTabData Diff 标签页的数据载荷
@@ -48,6 +52,22 @@ type PlanTabData struct {
 	Status         string
 }
 
+// SubagentTabData 子智能体标签页的数据载荷。
+// 保存渲染所需的全部事实（类型/描述/状态/步数/最近活动/报告），
+// 不持有 Runtime 的实例指针——侧栏与实例生命周期解耦，关闭标签页不取消子代理。
+type SubagentTabData struct {
+	AgentID      string
+	SubagentType string
+	Description  string
+	Status       string
+	Steps        int
+	Prompt       string
+	RecentTools  []string
+	RecentText   string
+	Report       string
+	Error        string
+}
+
 // SidePaneTab 右侧面板的单个标签页定义
 type SidePaneTab struct {
 	ID       string          // 唯一标识符，相同资源复用已有 tab
@@ -71,6 +91,8 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.Terminal()
 	case SidePaneTabPlan:
 		return lucide.ListTodo()
+	case SidePaneTabSubagent:
+		return lucide.Bot()
 	default:
 		return lucide.FileText()
 	}
@@ -81,8 +103,8 @@ func (app *ChatApp) ToggleSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.SidePaneOpen = !app.SidePaneOpen
-	if app.SidePaneOpen && app.SidePaneWidth < SidePaneMinWidth {
-		app.SidePaneWidth = SidePaneDefaultWidth
+	if app.SidePaneOpen {
+		app.restoreSidePaneWidthLocked()
 	}
 }
 
@@ -91,6 +113,13 @@ func (app *ChatApp) OpenSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.SidePaneOpen = true
+	app.restoreSidePaneWidthLocked()
+}
+
+// restoreSidePaneWidthLocked 在展开面板时补回默认宽度偏好。
+// 这里只处理「偏好值为空/过小」这一种情况；窗口上限由渲染期的
+// sidePaneWidth(c) 收敛，因此不需要（也不应该）在这里拿窗口宽度改写偏好。
+func (app *ChatApp) restoreSidePaneWidthLocked() {
 	if app.SidePaneWidth < SidePaneMinWidth {
 		app.SidePaneWidth = SidePaneDefaultWidth
 	}
@@ -111,9 +140,7 @@ func (app *ChatApp) OpenSidePaneTab(tab *SidePaneTab) {
 	defer app.mu.Unlock()
 
 	app.SidePaneOpen = true
-	if app.SidePaneWidth < SidePaneMinWidth {
-		app.SidePaneWidth = SidePaneDefaultWidth
-	}
+	app.restoreSidePaneWidthLocked()
 
 	// 查找是否已存在相同 ID 的 Tab
 	for _, existing := range app.SidePaneTabs {

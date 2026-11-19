@@ -34,7 +34,7 @@ func TestConversationRowSpansContentWidth(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	want := conversationContentWidthOf(float32(winW), SidebarDefaultWidth)
+	want := conversationContentWidthOf(float32(winW), SidebarDefaultWidth, 0)
 	// 允许 1px 取整误差。
 	if want <= 0 || want > float32(winW) {
 		t.Fatalf("computed content width out of range: %v", want)
@@ -45,10 +45,11 @@ func TestConversationRowSpansContentWidth(t *testing.T) {
 	if !ok {
 		t.Fatal("tool summary toggle not found")
 	}
-	if rect.W > want {
+	// 宽度断言：消息列至少占换算宽度的一半，避免回归成窄条；
+	// 上限允许 1px 浮点取整误差（上方注释已说明该容差）。
+	if rect.W > want+1 {
 		t.Fatalf("tool summary wider than content column: %v > %v", rect.W, want)
 	}
-	// 宽度断言：消息列至少占换算宽度的一半，避免回归成窄条。
 	if rect.W < want*0.5 {
 		t.Fatalf("tool summary collapsed to %v, want at least %v", rect.W, want*0.5)
 	}

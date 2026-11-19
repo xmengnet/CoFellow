@@ -317,6 +317,11 @@ settingsSectionGroups.map((group) => (
 | `shares` | `conversationShare.manage.nav` | 未登录卡 / 加载失败卡 / 空态 / 列表（`divide-y` 卡片） | 分享行状态徽标、打开/复制/撤销、分页 | `conversation-share-interaction/SettingsShareManagement.tsx:474-537` |
 | `migration` | `settings.migration.title` | **导航项当前被注释隐藏**；页面实现与分支仍在 | 扫描、筛选、导入 | `settingsPageConfig.ts:216-221`、`SettingsPage.tsx:2148-2153` |
 
+> **Go 版口径（2026-11-19）**：单机版「使用统计」只做 App 用量，不提供 Coding Plan /
+> 个人套餐 tab。记录结构、聚合规则、组件契约与验收见
+> [../usage-stats-spec.md](../usage-stats-spec.md)；该文档同时列出与原版的已知缺口
+> （TTFT、reasoning tokens、子智能体用量、cache_creation 拆分）。
+
 ---
 
 ## 6. 状态与交互
