@@ -24,8 +24,11 @@ const (
 	composerRadius        float32 = 16
 	composerControlHeight float32 = 28
 	composerControlRadius float32 = 6
-	composerMenuRadius    float32 = 10
-	composerMenuPadding   float32 = 6
+	// modelMenuWidth 是模型面板的固定宽度；供应商横向滚动视口与它同宽，
+	// 不能依赖 FillWidth——mygo 的滚动容器会被内容撑开，导致无滚动范围。
+	modelMenuWidth      float32 = 320
+	composerMenuRadius  float32 = 10
+	composerMenuPadding float32 = 6
 
 	// composerCompactWidth 是工具栏进入压缩态（只留图标）的卡片宽度阈值。
 	// 实测：卡片 <520 时模型触发器会被挤成零宽甚至移到窗口外，
@@ -84,7 +87,7 @@ func composerMenuRowState(row ui.Element, tk *theme.Tokens, selected bool) {
 // renderComposer 渲染底部主输入卡片（原版 P0-5 Composer）。
 // 对齐 docs/ui-reference/04-composer.md 及原版实景效果：
 // 1. 外层独立大圆角卡片（Radius 16），带微弱边框与阴影；
-// 2. 宽度与消息流严格同轴（草稿态限制 672px 居中，会话态对齐消息列）；
+// 2. 宽度与消息流严格同轴（草稿态与会话态同宽，避免首条消息造成跳变）；
 // 3. 多行自适应 TextArea，支持 Enter 发送与 Shift+Enter 换行；
 // 4. 底部工具栏：
 //   - 左侧：+ 动作按钮、四态权限模式下拉菜单（计划/变更前/自主/完全访问）；
@@ -234,7 +237,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 			ui.Column(c).Width(240).Padding(4).Gap(2).Children(func() {
 				for _, p := range app.Projects {
 					proj := p
-					row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(6).Cursor(ui.CursorPointer)
+					row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
 					if row.Hovered() {
 						row.Background(tk.FillTertiary)
 					}
@@ -283,7 +286,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 					for _, b := range app.BranchChoices {
 						name := b
 						isCurrent := name == branch
-						row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(6).Cursor(ui.CursorPointer)
+						row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
 						if row.Hovered() {
 							row.Background(tk.FillTertiary)
 						}
@@ -672,10 +675,23 @@ func fadeColor(c ui.Color, alpha float32) ui.Color {
 	return c
 }
 
-// renderContextBreakdownBar 画分段色阶进度条。
+// contextSourceColor 取上下文来源的第 i 档颜色。
 //
-// 分段宽度按各来源占比分配，颜色以主色为基准逐级变浅，最后一段永远最浅——
-// 靠左的是占比最大的来源，视觉上自然形成阶梯。
+// 修复背景（用户报障「上下文菜单那里没有不同颜色，现在都是同一个颜色」）：
+// 旧实现把每段都画成 tk.Text，只靠透明度递减区分，视觉上就是同一个灰色条，
+// 圆点行也一样。分类本来就是为了「一眼看出谁在吃上下文」，颜色必须真的不同。
+//
+// 复用 usageChartColors 的色序（Blue/Cyan/Purple/Red/Geekblue/Green），
+// 让「上下文来源」与「使用统计的模型色」在同一个应用里用同一套色板；
+// 两侧都按 rows 的稳定顺序取色，所以进度条段落与下面的圆点行始终一一对应。
+func contextSourceColor(tk *theme.Tokens, i int) ui.Color {
+	return usageChartColor(tk, i)
+}
+
+// renderContextBreakdownBar 画分段进度条：每段一个色相。
+//
+// 旧实现是单色 + 透明度阶梯，占比小的段几乎看不见；现在每段取不同色相，
+// 与下方圆点行同色，读者可以横向对照「这段是谁」。
 func (app *ChatApp) renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, denom int) {
 	rows := app.contextBreakdownRows()
 	segments := make([]float32, 0, len(rows))
@@ -692,19 +708,13 @@ func (app *ChatApp) renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, d
 		if len(segments) == 0 {
 			return
 		}
-		// 每段按占比着色：第 i 段的不透明度从 1.0 线性降到 0.28。
-		step := float32(0)
-		if len(segments) > 1 {
-			step = 0.72 / float32(len(segments)-1)
-		}
 		x := r.X
 		for i, frac := range segments {
 			w := r.W * frac
 			if w <= 0 {
 				continue
 			}
-			alpha := float32(1) - step*float32(i)
-			p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, fadeColor(tk.Text, alpha), barHeight/2)
+			p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, contextSourceColor(tk, i), barHeight/2)
 			x += w
 		}
 	})
@@ -733,6 +743,7 @@ func (app *ChatApp) contextBreakdownRows() []contextBreakdownRow {
 }
 
 // renderContextBreakdownRows 渲染来源分类行（圆点 + 名称 + 右侧占比，无背景）。
+// 圆点颜色与进度条分段一一对应：同序取 contextSourceColor，读者才能横向对照。
 func (app *ChatApp) renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, denom int) {
 	if denom <= 0 {
 		ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
@@ -743,16 +754,20 @@ func (app *ChatApp) renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, 
 		return
 	}
 	rows := app.contextBreakdownRows()
+	// 色标索引只在「实际画出的行」上递增，与进度条里 segments 的索引口径一致：
+	// 跳过的 0 值行不占颜色位，否则条形与圆点会错位。
+	colorIdx := 0
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		for i, row := range rows {
+		for _, row := range rows {
 			if row.tokens <= 0 {
 				continue
 			}
 			r := row
-			a := float32(1) - 0.14*float32(i)
+			dot := contextSourceColor(tk, colorIdx)
+			colorIdx++
 			rowPct := float64(row.tokens) / float64(denom) * 100
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Box(c).Size(6, 6).Radius(1.5).Background(fadeColor(tk.Text, a))
+				ui.Box(c).Size(6, 6).Radius(1.5).Background(dot)
 				display.Text(c, r.label, display.TextProps{FontSize: FontSmall})
 				ui.Spacer(c)
 				display.Text(c, fmt.Sprintf("%.1f%%", rowPct), display.TextProps{
@@ -849,7 +864,7 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 	composerPopover(c, trigger, &app.ModelMenuOpen, func() {
 		// 段序对齐原版：供应商 → 模型列表（滚动）→ 思考强度 → 管理入口。
 		// 列表独占滚动，其它段固定，避免滚走供应商行和滑杆。
-		ui.Column(c).Width(320).Gap(4).Children(func() {
+		ui.Column(c).Width(modelMenuWidth).Gap(4).Children(func() {
 			app.renderModelProviderRow(c, tk)
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
 			app.renderModelListBody(c, tk)
@@ -870,11 +885,11 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 // 只切换列表的展示范围，不改变当前选择（选择仍由模型行决定）。
 // 选中范围记在 app.ModelMenuProviderID，空串表示「全部」。
 func (app *ChatApp) renderModelProviderRow(c *ui.Context, tk *theme.Tokens) {
-	ui.Row(c).FillWidth().Padding(2, 4).AlignItems(ui.Center).Gap(6).Children(func() {
+	ui.Row(c).Width(modelMenuWidth).Shrink(0).Padding(2, 4).AlignItems(ui.Center).Gap(6).Children(func() {
 		opt := func(key, label, logo string) {
 			selected := app.ModelMenuProviderID == key
 			btn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(composerControlRadius).
-				Cursor(ui.CursorPointer).Label("筛选供应商 " + label)
+				Shrink(0).Cursor(ui.CursorPointer).Label("筛选供应商 " + label)
 			composerMenuRowState(btn, tk, selected)
 			btn.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
@@ -892,26 +907,36 @@ func (app *ChatApp) renderModelProviderRow(c *ui.Context, tk *theme.Tokens) {
 			}
 		}
 
-		opt("", "全部", "")
-		for i := range app.MenuProviders {
-			p := &app.MenuProviders[i]
-			if p.Disabled || len(p.EnabledModels()) == 0 {
-				continue
+		// 供应商数量没有上限（自定义供应商尤其多）。普通 Row 不换行，超出面板宽度
+		// 的部分会被直接裁掉且无法触达；这里用横向滚动容器承载整个胶囊行。
+		// 每个胶囊自身必须 Shrink(0)，否则 Row 会把它们压进视口，永远不会溢出。
+		// 横向滚动容器必须拿到“有限视口”才有滚动范围：mygo 的 FillWidth
+		// 会被内容总宽撑开（300 个胶囊时 contentW 与 viewportW 相等），
+		// 滚动退化成不可用。面板本身固定 320 宽，这里用同一宽度显式定尺寸。
+		ui.ScrollHorizontal(c).Size(modelMenuWidth, 30).Shrink(0).Gap(6).
+			TrackScroll(&app.ModelProviderScroll).Children(func() {
+			opt("", "全部", "")
+			for i := range app.MenuProviders {
+				p := &app.MenuProviders[i]
+				if p.Disabled || len(p.EnabledModels()) == 0 {
+					continue
+				}
+				opt(p.ID, p.Name, p.Logo)
 			}
-			opt(p.ID, p.Name, p.Logo)
-		}
-		ui.Spacer(c)
-		// 就绪/未就绪的聚合提示：有未配置 Key 的供应商时给出警示。
-		anyUnready := false
-		for i := range app.MenuProviders {
-			p := &app.MenuProviders[i]
-			if !p.Disabled && !p.Ready() && len(p.EnabledModels()) > 0 {
-				anyUnready = true
+			// 就绪/未就绪的聚合提示放在内容末尾：它只表达“列表里还有
+			// 未配置 Key 的供应商”，跟随最后一项即可，不占用视口宽度。
+			anyUnready := false
+			for i := range app.MenuProviders {
+				p := &app.MenuProviders[i]
+				if !p.Disabled && !p.Ready() && len(p.EnabledModels()) > 0 {
+					anyUnready = true
+					break
+				}
 			}
-		}
-		if anyUnready {
-			display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Warning)
-		}
+			if anyUnready {
+				display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Warning)
+			}
+		})
 	})
 }
 
@@ -1164,7 +1189,8 @@ func (app *ChatApp) reasoningForModel(model config.ModelSpec) string {
 			return level
 		}
 	}
-	return config.ReasoningLevelsSorted(model.ReasoningLevels)[len(model.ReasoningLevels)-1]
+	levels := config.ReasoningLevelsSorted(model.ReasoningLevels)
+	return levels[len(levels)-1]
 }
 
 // renderSendOrStopButton 原生圆形发送 / 停止按钮（28×28，Radius 14）

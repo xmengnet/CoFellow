@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // MCPServerConfig 外部 MCP 插件配置
@@ -231,6 +233,59 @@ func (m MemoryConfig) IsEnabled() bool {
 	return m.Enabled == nil || *m.Enabled
 }
 
+// PluginRuntimeConfig 插件 MCP 子进程的运行策略。
+//
+// 三个字段都用指针：旧配置没有 plugins 段时必须回落到「懒启动 + auto 运行时 + 5 分钟回收」，
+// 零值会把缺失字段误判为「启动期全量拉起 + wrapper 运行时」。
+type PluginRuntimeConfig struct {
+	// LazyStart 为真表示只在首次调用工具时才启动插件 MCP 子进程。
+	LazyStart *bool `json:"lazyStart,omitempty"`
+	// IdleGraceMinutes 是引用计数归零后子进程继续存活的分钟数；<=0 用默认值。
+	IdleGraceMinutes *int `json:"idleGraceMinutes,omitempty"`
+	// Runtime 决定用系统 Node 直跑 / Electron-as-node / 原 wrapper。
+	Runtime string `json:"runtime,omitempty"`
+}
+
+// DefaultPluginIdleGraceMinutes 与 plugin.DefaultIdleGrace 保持一致（5 分钟）。
+const DefaultPluginIdleGraceMinutes = 5
+
+// MCPLazyStart 返回懒启动开关；缺失按开启处理。
+func (p PluginRuntimeConfig) MCPLazyStart() bool {
+	return p.LazyStart == nil || *p.LazyStart
+}
+
+// MCPIdleGrace 返回空闲回收时长；缺失或非正数用默认值。
+func (p PluginRuntimeConfig) MCPIdleGrace() time.Duration {
+	minutes := DefaultPluginIdleGraceMinutes
+	if p.IdleGraceMinutes != nil && *p.IdleGraceMinutes > 0 {
+		minutes = *p.IdleGraceMinutes
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+// MCPRuntime 返回运行时策略；缺失回落 "auto"。
+func (p PluginRuntimeConfig) MCPRuntime() string {
+	if strings.TrimSpace(p.Runtime) == "" {
+		return "auto"
+	}
+	return p.Runtime
+}
+
+// Normalize 把缺失的开关收敛到默认值，保证 Load/Save 口径一致。
+func (p *PluginRuntimeConfig) Normalize() {
+	if p.LazyStart == nil {
+		enabled := true
+		p.LazyStart = &enabled
+	}
+	if p.IdleGraceMinutes == nil || *p.IdleGraceMinutes <= 0 {
+		minutes := DefaultPluginIdleGraceMinutes
+		p.IdleGraceMinutes = &minutes
+	}
+	if strings.TrimSpace(p.Runtime) == "" {
+		p.Runtime = "auto"
+	}
+}
+
 // AppConfig 应用全局配置实体
 type AppConfig struct {
 	Model      ModelConfig                `json:"model"`
@@ -246,6 +301,8 @@ type AppConfig struct {
 	Permission PermissionConfig `json:"permission,omitempty"`
 	// Memory 记忆开关；旧配置缺失时按开启处理。
 	Memory MemoryConfig `json:"memory,omitempty"`
+	// Plugins 插件 MCP 子进程的运行策略（懒启动/空闲回收/运行时选择）。
+	Plugins PluginRuntimeConfig `json:"plugins,omitempty"`
 }
 
 // MemoryEnabled 返回记忆开关状态（缺失字段按开启处理）。
@@ -315,6 +372,8 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Permission.Normalize()
 	// 记忆开关收敛：旧配置没有 memory 字段时回落到开启，显式 false 保持关闭。
 	cfg.Memory.Normalize()
+	// 插件运行策略收敛：旧配置没有 plugins 段时回落到懒启动 + auto 运行时。
+	cfg.Plugins.Normalize()
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens
@@ -376,6 +435,8 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.Permission.Normalize()
 	// 记忆开关同样收敛后再写，保证磁盘上永远是显式布尔值。
 	cfg.Memory.Normalize()
+	// 插件运行策略同样收敛后再写。
+	cfg.Plugins.Normalize()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

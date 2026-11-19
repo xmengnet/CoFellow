@@ -1,15 +1,17 @@
 package ui
 
-import "zcode-go/internal/core/types"
-
 // 本文件承载「工具执行过程可见」能力。
 //
 // 改造前：工具卡只在整轮结束、从历史里回填时一次性出现，且全部标记为 completed。
 // 一个多步 Agent 轮次里，用户全程只能看到 "Thinking..."，无法判断 Agent 到底在做什么。
 //
 // 改造后：TurnLoop 在每个工具真正执行前后各回调一次（loop.ToolEvent），这里把状态
-// 增量写进当前 assistant 消息的 Tools 列表，工具卡会原地经历
+// 增量写进当前 assistant 消息的 parts 列表，工具卡会原地经历
 // Running → Success / Failed，不需要等整轮结束。
+//
+// 写入目标是 Parts 而不是 Tools：工具与旁白的先后顺序必须保留
+// （见 message_parts.go 与 docs/message-stream-rendering-spec.md §3.2）。
+// Tools 是 rebuildDerived 产出的派生视图，不在这里直接写。
 //
 // 线程模型：回调来自 Agent 执行协程，所有写入都必须切回 UI 线程（Dispatcher）。
 
@@ -23,16 +25,8 @@ func (app *ChatApp) AppendToolStart(callID, name, input string) {
 		if msg == nil {
 			return
 		}
-		item := findToolItem(msg, callID)
-		if item == nil {
-			item = &ToolDisplayItem{ToolCallID: callID}
-			msg.Tools = append(msg.Tools, item)
-		}
-		item.ToolName = name
-		if input != "" {
-			item.Input = input
-		}
-		item.State = types.ToolStateRunning
+		upsertToolStart(msg, callID, name, input)
+		rebuildDerived(msg)
 	})
 }
 
@@ -46,22 +40,8 @@ func (app *ChatApp) AppendToolEnd(callID, name, output string, failed bool) {
 		if msg == nil {
 			return
 		}
-		state := types.ToolStateCompleted
-		if failed {
-			state = types.ToolStateError
-		}
-		item := findToolItem(msg, callID)
-		if item == nil {
-			// 极少数情况下 start 事件没送到（例如轮次刚开始就被取消），这里补建一张卡，
-			// 保证结果不丢。
-			item = &ToolDisplayItem{ToolCallID: callID}
-			msg.Tools = append(msg.Tools, item)
-		}
-		if name != "" {
-			item.ToolName = name
-		}
-		item.Output = output
-		item.State = state
+		upsertToolEnd(msg, callID, name, output, failed)
+		rebuildDerived(msg)
 	})
 }
 
@@ -82,7 +62,13 @@ func (app *ChatApp) dispatchUI(fn func()) {
 }
 
 // findToolItem 按 ToolCallID 找到对应的工具卡（调用方需持有 app.mu）。
+//
+// 它是 Parts 的只读视图查询：历史回填与中断落盘仍按 ToolCallID 定位。
 func findToolItem(msg *ChatMessageItem, callID string) *ToolDisplayItem {
+	if part := findToolPart(msg, callID); part != nil {
+		return part.Tool
+	}
+	// 兼容尚未填充 Parts 的手工构造消息（测试与旧路径）。
 	for _, t := range msg.Tools {
 		if t != nil && t.ToolCallID == callID {
 			return t

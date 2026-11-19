@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
@@ -222,6 +223,8 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			return nil, fmt.Errorf("failed to create http request: %w", err)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
+		// 显式设 UA：否则 net/http 会发 Go-http-client/1.1（见 config.UserAgent）。
+		httpReq.Header.Set("User-Agent", config.UserAgent())
 		if c.cfg.APIKey != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
@@ -239,6 +242,21 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				return nil, fmt.Errorf("failed to build request body: %w", err)
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
+		}
+		// 档位透传后的兼容兜底：网关目录声明了 xhigh/max/ultra，但实际中转
+		// 只接受官方三档。仅当 400 且错误体明确指向 reasoning 时降到 high 重试一次；
+		// 不能因为任何 400 都吞掉思考字段，那会把真实参数错误伪装成成功。
+		if err != nil && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+			strings.Contains(strings.ToLower(apiErr.Body), "reasoning") {
+			if level := downgradeRejectedReasoningLevel(c.cfg.ReasoningLevel); level != "" &&
+				reasoningLevelDeclared(level, c.cfg.ReasoningLevels) {
+				cfg := c.cfg
+				cfg.ReasoningLevel = level
+				if reqBody, err = c.buildRequestBodyWithConfig(cfg, messages, toolDefs, includeUsage); err != nil {
+					return nil, fmt.Errorf("failed to build request body: %w", err)
+				}
+				resp, err = postStream(ctx, c.httpClient, "model", build)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -362,6 +380,12 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 }
 
 func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
+	return c.buildRequestBodyWithConfig(c.cfg, messages, toolDefs, includeUsage)
+}
+
+// buildRequestBodyWithConfig 用给定配置构造请求体；仅用于失败后的降档重试，
+// 正常请求仍走 c.cfg。
+func (c *Client) buildRequestBodyWithConfig(cfg Config, messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
 	var openAIMsgs []openAIMessage
 	for _, m := range messages {
 		oMsg := openAIMessage{
@@ -408,7 +432,7 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		Stream:   true,
 	}
 	// 思考强度：只在模型目录声明了档位时才下发，避免给不支持的端点塞未知字段。
-	req.ReasoningEffort = openAIReasoningEffort(c.cfg)
+	req.ReasoningEffort = openAIReasoningEffort(cfg)
 	if includeUsage {
 		req.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
 	}

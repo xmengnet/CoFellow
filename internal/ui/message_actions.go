@@ -35,7 +35,10 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 		if current == nil {
 			return
 		}
-		current.Text = strings.Join(textParts, "\n\n")
+		// Text/Reasoning/Tools 由 parts 派生，是唯一同步点（message_parts.go）。
+		// textParts 仍保留：它按「整段原文」保留空行分隔语义，与 rebuildDerived
+		// 对 text part 的处理一致，两者结果相同。
+		rebuildDerived(current)
 		current.Done = len(pending) == 0
 		app.Messages = append(app.Messages, current)
 		current = nil
@@ -69,16 +72,15 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 					SourceIndex: -1,
 				}
 			}
+			// 按持久化顺序还原 parts：先正文、再这一批工具调用。
+			// 模型历史本身就是这个顺序（assistant 的 content + tool_calls 属于同一条消息），
+			// 所以切走会话再回来，交错关系仍能保住。
 			if text := strings.TrimSpace(m.Content.Text); text != "" {
 				textParts = append(textParts, text)
+				appendText(current, text)
 			}
 			for _, tc := range m.ToolCalls {
-				current.Tools = append(current.Tools, &ToolDisplayItem{
-					ToolCallID: tc.ID,
-					ToolName:   tc.Name,
-					Input:      string(tc.Input),
-					State:      types.ToolStateCompleted,
-				})
+				appendTextlessToolPart(current, tc)
 				if tc.ProviderExecuted == nil || !*tc.ProviderExecuted {
 					pending[tc.ID] = struct{}{}
 				}
@@ -93,11 +95,14 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				tool.State = types.ToolStateCompleted
 			} else {
 				// 旧数据可能把 tool 结果与调用拆到不同轮；补一张卡，避免输出丢失。
-				current.Tools = append(current.Tools, &ToolDisplayItem{
-					ToolCallID: m.ToolCallID,
-					ToolName:   "tool",
-					Output:     m.Content.Text,
-					State:      types.ToolStateCompleted,
+				current.Parts = append(current.Parts, MessagePart{
+					Kind: PartTool,
+					Tool: &ToolDisplayItem{
+						ToolCallID: m.ToolCallID,
+						ToolName:   "tool",
+						Output:     m.Content.Text,
+						State:      types.ToolStateCompleted,
+					},
 				})
 			}
 			delete(pending, m.ToolCallID)
@@ -105,6 +110,20 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 		}
 	}
 	flush()
+}
+
+// appendTextlessToolPart 把一条历史 ToolCall 追加成 tool part。
+// 历史里拿不到运行态，统一标记为 completed；失败信息在 OnToolEnd 路径才有。
+func appendTextlessToolPart(m *ChatMessageItem, tc types.ModelToolCall) {
+	m.Parts = append(m.Parts, MessagePart{
+		Kind: PartTool,
+		Tool: &ToolDisplayItem{
+			ToolCallID: tc.ID,
+			ToolName:   tc.Name,
+			Input:      string(tc.Input),
+			State:      types.ToolStateCompleted,
+		},
+	})
 }
 
 // lastUserMessageIndex 返回最后一条 user 消息的下标；没有时返回 -1。

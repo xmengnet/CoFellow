@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -218,18 +219,12 @@ func (app *ChatApp) sidebarToggle(c *ui.Context) {
 func (app *ChatApp) detailsToggle(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
-	trigger := ui.ButtonBase(c).Size(26, 26).Radius(6).
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-		Label("Toggle thread details")
-	if app.DetailsOpen {
-		trigger.Background(tk.FillSecondary)
-	} else if trigger.Hovered() {
-		trigger.Background(tk.FillTertiary)
-	}
-	trigger.Children(func() {
-		display.Icon(c, lucide.AlignLeft(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.Text)
+	trigger, fg := iconButtonLook(c, iconButtonProps{
+		Label: "Toggle thread details", Size: iconBtnLarge, Toggle: true, Active: app.DetailsOpen,
 	})
+	iconButtonWithIcon(c, trigger, lucide.AlignLeft(), iconBtnLarge, fg)
+	// tooltip 需要 Bottom 方位且可带快捷键，与 iconButtonLook 默认的 Top 不同，
+	// 所以这里不传 Tip，单独挂。
 	overlay.Tooltip(c, trigger, "任务详情", overlay.TooltipProps{Placement: overlay.Bottom})
 
 	// 用 PopoverBase 而不是 overlay.Popover：后者自带 12px 内边距、圆角、底色，
@@ -372,7 +367,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 			for _, b := range app.BranchChoices {
 				name := b
 				isCurrent := name == branch
-				row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(6).Cursor(ui.CursorPointer)
+				row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
 				if row.Hovered() {
 					row.Background(tk.FillTertiary)
 				}
@@ -412,23 +407,14 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 
 // terminalToggle 面板开关二：底部终端抽屉（图四 Toggle terminal drawer）。
 func (app *ChatApp) terminalToggle(c *ui.Context) {
-	tk := theme.TokensOf(c)
-
 	icon := lucide.PanelBottomOpen()
 	if app.TerminalDrawerOpen {
 		icon = lucide.PanelBottomClose()
 	}
-	btn := ui.ButtonBase(c).Size(26, 26).Radius(6).
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-		Label("Toggle terminal drawer")
-	if app.TerminalDrawerOpen {
-		btn.Background(tk.FillSecondary)
-	} else if btn.Hovered() {
-		btn.Background(tk.FillTertiary)
-	}
-	btn.Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.Text)
+	btn, fg := iconButtonLook(c, iconButtonProps{
+		Label: "Toggle terminal drawer", Size: iconBtnLarge, Toggle: true, Active: app.TerminalDrawerOpen,
 	})
+	iconButtonWithIcon(c, btn, icon, iconBtnLarge, fg)
 	// 顶栏按钮只有图标，必须靠 tooltip 说明作用；快捷键与原版 toggleTerminal 一致。
 	overlay.Tooltip(c, btn, "切换终端", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+j"})
 	if btn.Clicked() {
@@ -439,23 +425,14 @@ func (app *ChatApp) terminalToggle(c *ui.Context) {
 
 // sidePaneToggle 面板开关三：右侧面板（图五 Toggle side pane）。
 func (app *ChatApp) sidePaneToggle(c *ui.Context) {
-	tk := theme.TokensOf(c)
-
 	icon := lucide.PanelRightClose()
 	if !app.SidePaneOpen {
 		icon = lucide.PanelRightOpen()
 	}
-	btn := ui.ButtonBase(c).Size(26, 26).Radius(6).
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-		Label("Toggle side pane")
-	if app.SidePaneOpen {
-		btn.Background(tk.FillSecondary)
-	} else if btn.Hovered() {
-		btn.Background(tk.FillTertiary)
-	}
-	btn.Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.Text)
+	btn, fg := iconButtonLook(c, iconButtonProps{
+		Label: "Toggle side pane", Size: iconBtnLarge, Toggle: true, Active: app.SidePaneOpen,
 	})
+	iconButtonWithIcon(c, btn, icon, iconBtnLarge, fg)
 	overlay.Tooltip(c, btn, "切换面板", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+alt+b"})
 	if btn.Clicked() {
 		app.ToggleSidePane()
@@ -467,7 +444,7 @@ func (app *ChatApp) windowControls(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
 	button := func(title string, icon *ui.SVG, danger bool) bool {
-		btn := ui.ButtonBase(c).Size(28, 26).Radius(6).
+		btn := ui.ButtonBase(c).Size(28, 26).Radius(tk.BorderRadiusSM).
 			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label(title)
 		switch {
 		case btn.Pressed() && danger:
@@ -592,7 +569,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		navBtn := layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("+ New Task") // 保持测试兼容契约
 		if navBtn.Children(func() {
-			ui.Row(c).Height(32).Padding(0, 8).Radius(6).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center).Children(func() {
 				display.Icon(c, lucide.MessageCirclePlus(), display.IconProps{Size: display.IconSmall})
 				display.Text(c, "新建任务", display.TextProps{FontSize: FontBody, Strong: true})
 				ui.Spacer(c)
@@ -605,7 +582,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		// 🕘 自动化
 		if layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("Automations").Children(func() {
-			ui.Row(c).Height(32).Padding(0, 8).Radius(6).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center).Children(func() {
 				display.Icon(c, lucide.Clock(), display.IconProps{Size: display.IconSmall})
 				display.Text(c, "自动化", display.TextProps{FontSize: FontBody})
 			})
@@ -617,7 +594,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		pluginBtn := layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("Plugins")
 		if pluginBtn.Children(func() {
-			row := ui.Row(c).Height(32).Padding(0, 8).Radius(6).Gap(8).AlignItems(ui.Center)
+			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
 			if app.ActiveTab == 3 {
 				row.Background(tk.FillSecondary)
 			}
@@ -630,27 +607,23 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		}
 	})
 
-	// 2. 任务列表标题 + 搜索与筛选入口
+	// 2. 任务列表标题 + 搜索与筛选入口（行为见 sidebar_search.go）
 	ui.Row(c).Padding(10, 12, 6, 12).Shrink(0).BorderWidth(1, 0, 0, 0).
 		BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Children(func() {
 		display.Text(c, "任务列表", display.TextProps{FontSize: FontBody, Strong: true})
 		ui.Spacer(c)
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			action.ActionIcon(c, lucide.Search(), action.ActionIconProps{Size: theme.Small, Title: "搜索任务"})
-			action.ActionIcon(c, lucide.ListFilter(), action.ActionIconProps{Size: theme.Small, Title: "筛选任务"})
+			app.sidebarSearchToggle(c)
+			app.sidebarFilterToggle(c)
 		})
 	})
 
-	// 3. 滚动区域：包含两大分类【项目】与【任务】
+	// 3. 滚动区域：按当前视图渲染（按项目 / 按分组 / 最近更新 / 按未读）
 	ui.Column(c).Grow(1).Basis(0).Padding(0, 8, 4, 8).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				// 分类 1: 项目 (Projects)
-				app.renderProjectsSection(c, sessions, currentID)
-
-				// 分类 2: 任务 (Tasks)
-				app.renderTasksSection(c, sessions, currentID)
+				app.sidebarRenderTaskViews(c, sessions, currentID)
 			})
 		})
 	})
@@ -730,6 +703,41 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 	}
 }
 
+// projectsWithOrphansLocked 返回侧栏要渲染的项目列表：清单里的项目 + 会话里出现但清单缺失的「孤儿项目」。
+//
+// 孤儿项目按会话的 workspacePath 推断路径与名称，只用于本次渲染，不写回 projects.json——
+// 渲染路径不应有持久化副作用；用户确认后可以再显式「新建项目」把它固化。
+func (app *ChatApp) projectsWithOrphansLocked(sessionProjects map[string][]session.SessionMeta) []*ProjectItem {
+	app.mu.Lock()
+	known := append([]*ProjectItem(nil), app.Projects...)
+	app.mu.Unlock()
+
+	seen := make(map[string]bool, len(known))
+	for _, p := range known {
+		seen[p.ID] = true
+	}
+
+	var orphans []*ProjectItem
+	ids := make([]string, 0, len(sessionProjects))
+	for id := range sessionProjects {
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
+	// map 迭代无序，排序保证每次渲染顺序稳定（否则侧栏会跳）。
+	sort.Strings(ids)
+
+	for _, id := range ids {
+		metas := sessionProjects[id]
+		path := ""
+		if len(metas) > 0 {
+			path = metas[0].WorkspacePath
+		}
+		orphans = append(orphans, &ProjectItem{ID: id, Name: id, Path: path})
+	}
+	return append(known, orphans...)
+}
+
 // renderTasksSection 渲染「任务」分类
 func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := theme.TokensOf(c)
@@ -788,7 +796,7 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 
 		// “显示更多”或“收起”
 		if len(standalone) > limit {
-			moreRow := ui.Row(c).FillWidth().Height(26).Padding(0, 8).Radius(6).
+			moreRow := ui.Row(c).FillWidth().Height(26).Padding(0, 8).Radius(tk.BorderRadiusSM).
 				AlignItems(ui.Center)
 			moreRow.Children(func() {
 				label := "显示更多"
@@ -838,7 +846,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	timeStr := formatRelativeTime(s.UpdatedAt)
 	archived := false
 
-	itemRow := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Radius(6).
+	itemRow := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 
 	if isSelected {
@@ -894,7 +902,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 
 		// 靠右：归档二次确认 > 悬停归档图标 > 相对时间
 		if app.ArchiveConfirmID == s.ID {
-			confirm := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).
+			confirm := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
 				Background(ui.RGBA(239, 68, 68, 0.9)).Cursor(ui.CursorPointer).Label("确认归档")
 			confirm.Children(func() {
 				ui.Text(c, "确认").FontSize(FontCaption).Bold().TextColor(ui.RGB(255, 255, 255))
@@ -1113,13 +1121,23 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 		projectSessions[s.ProjectID] = append(projectSessions[s.ProjectID], s)
 	}
 
-	for _, project := range app.Projects {
+	// 孤儿项目兜底：会话带着 projectId，但项目清单里已经没有这个条目
+	// （项目文件被清空/损坏、或从别的机器同步过来）。
+	//
+	// 若不在这里补出来，这些会话既不会出现在项目区（项目条目不存在），
+	// 也不会出现在任务区（任务区只收 ProjectID 为空的），于是从侧栏彻底消失——
+	// 但搜索走的是全部会话，仍能搜到。这就造成「项目丢了但还能继续聊」的观感。
+	//
+	// 只补内存态、不写盘：渲染阶段不应该顺手改写用户数据。
+	projects := app.projectsWithOrphansLocked(projectSessions)
+
+	for _, project := range projects {
 		p := project
 		isExpanded := app.IsProjectExpanded(p.ID)
 		pSessions := projectSessions[p.ID]
 
 		// 项目文件夹行（对齐原版：悬停操作与右键上下文菜单）
-		row := ui.Row(c).FillWidth().Height(28).Padding(0, 6).Radius(6).
+		row := ui.Row(c).FillWidth().Height(28).Padding(0, 6).Radius(tk.BorderRadiusSM).
 			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 
 		if row.Hovered() {
@@ -1224,7 +1242,7 @@ func (app *ChatApp) renderRenameModal(c *ui.Context) {
 		display.Text(c, "重命名任务", display.TextProps{FontSize: FontTitle, Strong: true})
 
 		in := ui.TextInput(c, &app.RenamingTaskTitle).FillWidth().Height(36).
-			Padding(0, 10).Radius(6).Background(tk.FillTertiary).
+			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 			Border(1, tk.Border).AutoFocus()
 
 		if in.Submitted() {
@@ -1279,14 +1297,14 @@ func (app *ChatApp) renderCreateCronModal(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "任务标题", display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.TextInput(c, &app.NewCronTitle).FillWidth().Height(34).
-				Padding(0, 10).Radius(6).Background(tk.FillTertiary).
+				Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.Border).Placeholder("例如：每日代码巡检")
 		})
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "任务指令（发送给 Agent 的完整 Prompt）", display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.TextArea(c, &app.NewCronPrompt).FillWidth().Height(96).
-				Padding(8, 10).Radius(6).Background(tk.FillTertiary).
+				Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.Border).AutoFocus()
 		})
 
@@ -1345,14 +1363,14 @@ func (app *ChatApp) renderCreateOffPeakModal(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "任务标题", display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.TextInput(c, &app.NewOffPeakTitle).FillWidth().Height(34).
-				Padding(0, 10).Radius(6).Background(tk.FillTertiary).
+				Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.Border).Placeholder("例如：重构 utils 目录")
 		})
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "任务描述（闲时执行时使用的完整指令）", display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.TextArea(c, &app.NewOffPeakPrompt).FillWidth().Height(96).
-				Padding(8, 10).Radius(6).Background(tk.FillTertiary).
+				Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.Border).AutoFocus()
 		})
 

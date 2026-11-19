@@ -107,6 +107,31 @@ type ChatMessageItem struct {
    ↑ 中断/失败：强制展开，标题显示「已停止」
 ```
 
+### 思考卡标题行的进行中态
+
+`reasoningCardText` 的标题行在**流式中**（`!m.Done`）按以下方式呈现：
+
+| 元素 | 进行中 | 完成后 |
+| --- | --- | --- |
+| 图标 | `lucide.Brain`，**不旋转** | 同左 |
+| 文案 | 「正在思考」，走 `display.TextProps.Shiny` 渐变扫光 | 「思考 · 持续了几秒」，静止 |
+| 右侧 | 实时思考摘要（`reasoningTail`，末尾非空行，≤120 字符，单行省略） | 无（`ui.Spacer` 占位） |
+| 尾部 | 折叠 chevron | 同左 |
+
+原版依据与取舍：
+
+- **扫光而不是旋转**。原版「渐变扫光」为 `4s linear infinite`
+  （`docs/ui-reference/00-design-tokens.md:336`，`styles.css:972`）；
+  Lobe 的 `TextProps.Shiny` 实现等价效果（内部 `Loop("shiny", 1.5s)` +
+  线性渐变 mask，见 `pkg/display/text.go:39-46,101-110`）。
+  用户反馈旋转图标与整体观感不搭，故改为文字扫光。
+- **实时摘要在标题行而不是必须展开**。用户希望「后面可以实时输出内容」；
+  思考正文持续增长时，用户最关心「此刻在想什么」，因此取**尾部**
+  （`reasoningTail`）而非常篇开头。
+- 注意：`Shiny` 由 `ui.Loop` 驱动，而 `ui.Tester` 的时钟默认静止
+  （`headless.go:596`）。无头断言必须显式 `Advance`，
+  见 `internal/ui/reasoning_inline_test.go` 的 `TestStreamingLabelShinyAnimates`。
+
 ---
 
 ## 3. 设计

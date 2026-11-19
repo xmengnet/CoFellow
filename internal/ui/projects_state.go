@@ -45,10 +45,20 @@ func LoadProjects() []*ProjectItem {
 }
 
 // SaveProjects 原子写回项目清单。
+//
+// 写盘经 config.GuardedWrite：测试进程若没隔离 AppHome 会直接报错，
+// 而不是把测试夹具数据写进用户真实的 ~/.cofellow（曾导致项目全丢）。
 func SaveProjects(projects []*ProjectItem) error {
 	projectsFileMu.Lock()
 	defer projectsFileMu.Unlock()
 
+	return config.GuardedWrite("projects.json", func() error {
+		return saveProjectsLocked(projects)
+	})
+}
+
+// saveProjectsLocked 是 SaveProjects 的实际写盘部分（调用方需持有 projectsFileMu）。
+func saveProjectsLocked(projects []*ProjectItem) error {
 	dir := filepath.Dir(projectsStatePath())
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

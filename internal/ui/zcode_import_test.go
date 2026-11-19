@@ -28,8 +28,12 @@ func TestOnboardingHiddenByDefault(t *testing.T) {
 }
 
 // TestOnboardingShowsOnFirstLaunch 验证首次启动出现引导，并且跳过之后不再出现。
+//
+// 必须用隔离的 AppHome：这个用例断言「首次启动」，而 NewChatApp 会读
+// ui-state.json 里的 onboardingDone。跑在真实 ~/.cofellow 上时，只要本机
+// 已经引导过（onboardingDone:true），用例就必然失败——实测就是这样红的。
 func TestOnboardingShowsOnFirstLaunch(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
+	app, _, _ := newIsolatedChatApp(t)
 	app.EnableOnboarding()
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
@@ -73,27 +77,35 @@ func TestOnboardingDetectsZCode(t *testing.T) {
 	// ui-state.json 在同一次 go test 的多个用例间共享，先前的用例可能已写入
 	// onboardingDone=true；这里显式复位，保证本用例从「首次启动」开始。
 	app.onboardingDone = false
-	app.ImportDetect = zcode.Detection{Found: true, MemoryCount: 1, SessionCount: 3}
+	det := zcode.Detection{
+		Found:        true,
+		MemoryCount:  5,
+		SessionCount: 3,
+		Projects: []zcode.ProjectBucket{
+			{Key: "proj-a-aaaa", Name: "proj-a", Path: "/tmp/proj-a", SessionCount: 3, MemoryCount: 5},
+		},
+	}
+	app.ImportDetect = det
 	app.ImportDetectAt = time.Now()
-	app.ImportMemories = true
+	app.ImportSelection = defaultImportSelection(det)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 	if !tt.HasText("发现 ZCode 数据") {
 		t.Fatalf("expected detection summary, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("导入记忆") {
-		t.Error("expected memories checkbox")
+	if !tt.HasText("导入全部记忆") {
+		t.Error("expected memories toggle")
 	}
-	if !tt.HasText("导入历史会话") {
-		t.Error("expected sessions checkbox")
+	if !tt.HasText("导入全部任务") {
+		t.Error("expected sessions toggle")
 	}
-	// 记忆默认勾选、会话默认不勾（spec §2.4）。
-	if !app.ImportMemories {
-		t.Error("memories should be checked by default")
+	// 记忆默认勾选、任务默认不勾（spec §2.4）。
+	if len(app.ImportSelection.MemoryBuckets) == 0 {
+		t.Error("memories should be selected by default")
 	}
-	if app.ImportSessions {
-		t.Error("sessions should not be checked by default")
+	if len(app.ImportSelection.Sessions) != 0 {
+		t.Error("sessions should not be selected by default")
 	}
 }
 
@@ -168,13 +180,180 @@ func TestImportSkippedWithoutSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := NewChatApp(nil, sessStore, nil, nil)
+	app.ImportDetect = zcode.Detection{Found: true, MemoryCount: 2, SessionCount: 1}
 
-	app.StartZCodeImport(false, false)
+	app.StartZCodeImport(zcode.ImportSelection{})
 	if app.ImportRunning {
 		t.Fatal("import must not start without a selection")
 	}
-	if app.StatusMessage == "" || !contains(app.StatusMessage, "至少选择") {
+	if app.StatusMessage == "" || !contains(app.StatusMessage, "至少勾选") {
 		t.Errorf("expected selection hint, got %q", app.StatusMessage)
+	}
+}
+
+// TestSettingsImportShowsBucketTree 验证设置页渲染按项目分层的勾选树：
+// 项目行、该项目的记忆开关、以及每条任务行都要出现。
+func TestSettingsImportShowsBucketTree(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.onboardingDone = true
+	det := zcode.Detection{
+		Found:        true,
+		MemoryCount:  3,
+		SessionCount: 2,
+		Projects: []zcode.ProjectBucket{{
+			Key: "proj-a-aaaa", Name: "proj-a", Path: "/tmp/proj-a", MemoryCount: 3,
+			MemoryKeys:   []string{"proj-a-aaaa/a.md"},
+			SessionCount: 2,
+			Sessions: []zcode.SessionItem{
+				{ID: "s1", Title: "第一个任务", UpdatedAt: time.Now()},
+				{ID: "s2", Title: "第二个任务", UpdatedAt: time.Now()},
+			},
+		}},
+	}
+	app.ImportDetect = det
+	app.ImportDetectAt = time.Now()
+	app.ImportSelection = defaultImportSelection(det)
+	app.ImportExpandedBuckets = map[string]bool{"proj-a-aaaa": true}
+	app.OpenSettings(SettingsSectionImport)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("按项目选择") {
+		t.Fatalf("expected bucket tree header, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("proj-a") {
+		t.Error("expected project name in tree")
+	}
+	if !tt.HasText("记忆 3 条") {
+		t.Error("expected per-project memory toggle")
+	}
+	if !tt.HasText("第一个任务") || !tt.HasText("第二个任务") {
+		t.Error("expected task rows under the project")
+	}
+}
+
+// TestImportSelectionSummary 验证勾选汇总：任务按条计数、记忆按条计数。
+func TestImportSelectionSummary(t *testing.T) {
+	det := zcode.Detection{Projects: []zcode.ProjectBucket{
+		{
+			Key: "a", Name: "a", MemoryCount: 3,
+			MemoryKeys:   []string{"a/1.md", "a/2.md", "a/3.md"},
+			SessionCount: 2,
+			Sessions: []zcode.SessionItem{
+				{ID: "s1", Title: "1"}, {ID: "s2", Title: "2"},
+			},
+		},
+		{
+			Key: "b", Name: "b", MemoryCount: 1,
+			MemoryKeys:   []string{"b/1.md"},
+			SessionCount: 1,
+			Sessions:     []zcode.SessionItem{{ID: "s3", Title: "3"}},
+		},
+	}}
+
+	var sel importSelectionState = newImportSelection()
+	// 只勾项目 a 的记忆 + 项目 b 的 1 个任务。
+	sel.setMemory(det.Projects[0], true)
+	sel.Sessions["s3"] = true
+
+	sessions, memories := sel.summary(det)
+	if sessions != 1 {
+		t.Errorf("sessions = %d, want 1", sessions)
+	}
+	if memories != 3 {
+		t.Errorf("memories = %d, want 3（只统计勾选项目的记忆）", memories)
+	}
+
+	// 转成 importer 选择：白名单必须精确对应勾选项。
+	out := sel.toImportSelection(det)
+	if !out.Sessions || !out.Memories {
+		t.Fatalf("selection flags = %+v, want both true", out)
+	}
+	if len(out.SessionIDs) != 1 || out.SessionIDs[0] != "s3" {
+		t.Errorf("session ids = %v, want [s3]", out.SessionIDs)
+	}
+	if len(out.MemoryKeys) != 3 {
+		t.Errorf("memory keys = %v, want 3 条（项目 a）", out.MemoryKeys)
+	}
+}
+
+// TestBucketSessionStateTriState 验证项目行三态：全选 On / 部分 Mixed / 无 Off。
+func TestBucketSessionStateTriState(t *testing.T) {
+	b := zcode.ProjectBucket{Sessions: []zcode.SessionItem{
+		{ID: "s1"}, {ID: "s2"}, {ID: "imported", Imported: true},
+	}}
+	var sel importSelectionState = newImportSelection()
+
+	if got := sel.bucketSessionState(b); got != ui.CheckOff {
+		t.Errorf("empty = %v, want Off", got)
+	}
+	sel.Sessions["s1"] = true
+	if got := sel.bucketSessionState(b); got != ui.CheckMixed {
+		t.Errorf("partial = %v, want Mixed", got)
+	}
+	sel.toggleBucketSessions(b, true)
+	if got := sel.bucketSessionState(b); got != ui.CheckOn {
+		t.Errorf("all = %v, want On（已导入项不参与三态）", got)
+	}
+	if sel.Sessions["imported"] {
+		t.Error("已导入的会话不应被全选写入")
+	}
+}
+
+// TestImportProjectResolver 验证会话归属解析：
+// 已登记项目按路径命中、内部工作区归兜底项目、其余按源目录新建项目。
+func TestImportProjectResolver(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Projects = []*ProjectItem{
+		{ID: "known", Name: "known", Path: "/tmp/known/"},
+	}
+	resolve := app.importProjectResolver()
+
+	if id := resolve("/tmp/known"); id != "known" {
+		t.Errorf("known project = %q, want known（尾斜杠应归一化）", id)
+	}
+	if id := resolve("/home/u/.zcode/workspace/default"); id != importedSessionsProject {
+		t.Errorf("internal workspace = %q, want %q", id, importedSessionsProject)
+	}
+	fresh := resolve("/tmp/brand-new")
+	if fresh == "" || fresh == importedSessionsProject {
+		t.Fatalf("new project id = %q, want 新建项目", fresh)
+	}
+	if app.GetProject(fresh) == nil {
+		t.Error("新建项目必须登记进 app.Projects，否则侧栏看不见导入的会话")
+	}
+	// 同一路径再次解析必须稳定，不能重复建项目。
+	if again := resolve("/tmp/brand-new"); again != fresh {
+		t.Errorf("repeat resolve = %q, want %q", again, fresh)
+	}
+	count := 0
+	for _, p := range app.Projects {
+		if p.ID == fresh {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("同一源路径登记了 %d 个项目，want 1", count)
+	}
+}
+
+// TestEnsureImportFallbackProject 验证兜底项目真的会被登记（阶段一的漏登记缺陷）。
+func TestEnsureImportFallbackProject(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.ensureImportFallbackProject()
+	if app.GetProject(importedSessionsProject) == nil {
+		t.Fatal("fallback project must be registered")
+	}
+	app.ensureImportFallbackProject()
+	n := 0
+	for _, p := range app.Projects {
+		if p.ID == importedSessionsProject {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("fallback project registered %d times, want 1", n)
 	}
 }
 

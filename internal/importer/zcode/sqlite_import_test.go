@@ -11,16 +11,22 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
 )
 
-// TestImportRecordIsolated 隔离测试对 ~/.cofellow/imports 的写入：
-// 导入记录默认落到用户家目录，测试必须切到临时目录，否则会污染真实安装。
+// isolateImportRecord 隔离测试对导入记录目录的写入。
+//
+// 必须用 config.SetCustomAppHome 而不是只改 HOME：AppHome() 首次调用后会把
+// 结果缓存在包级变量里，之后再改 HOME 无效，多个用例会共用同一份
+// imports/zcode.json，表现为「前一个用例导过的记忆让后一个用例直接跳过」。
+// （这是 spec §10 记录过的那类路径串味问题的测试侧对应形态。）
 func isolateImportRecord(t *testing.T) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	prev := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prev) })
 }
 
 // writeFakeZCodeDB 构造一个与原生 ZCode 同构的最小 SQLite 会话库。
@@ -249,7 +255,7 @@ func TestImportSessionsIsIdempotent(t *testing.T) {
 	}
 
 	imp := NewZCodeImporter(zcodeDir)
-	res, err := imp.Import(ImportOptions{Sessions: true}, sessStore)
+	res, err := imp.Import(ImportOptions{Selection: ImportSelection{Sessions: true}}, sessStore)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -273,7 +279,7 @@ func TestImportSessionsIsIdempotent(t *testing.T) {
 	}
 
 	// 第二次导入：全部跳过，不新增。
-	res2, err := imp.Import(ImportOptions{Sessions: true}, sessStore)
+	res2, err := imp.Import(ImportOptions{Selection: ImportSelection{Sessions: true}}, sessStore)
 	if err != nil {
 		t.Fatalf("second import: %v", err)
 	}
@@ -302,9 +308,13 @@ func TestImportMemoriesWritesTargetStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	target := t.TempDir()
+	// 目标目录里应出现同名记忆文件与重建的索引。
+	target := filepath.Join(t.TempDir(), "memories", "projects", "proj_hash", "memory")
 	imp := NewZCodeImporter(zcodeDir)
-	res, err := imp.Import(ImportOptions{Memories: true, TargetDir: target}, nil)
+	res, err := imp.Import(ImportOptions{
+		Selection:    ImportSelection{Memories: true},
+		MemoryDirFor: func(string) string { return target },
+	}, nil)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -312,7 +322,6 @@ func TestImportMemoriesWritesTargetStore(t *testing.T) {
 		t.Fatalf("imported = %d memories, want 1 (errors: %v)", res.MemoriesImported, res.Errors)
 	}
 
-	// 目标目录里应出现同名记忆文件与重建的索引。
 	if _, err := os.Stat(filepath.Join(target, "legacy.md")); err != nil {
 		t.Errorf("target memory file missing: %v", err)
 	}
@@ -321,7 +330,10 @@ func TestImportMemoriesWritesTargetStore(t *testing.T) {
 	}
 
 	// 再导入一次：全部跳过。
-	res2, err := imp.Import(ImportOptions{Memories: true, TargetDir: target}, nil)
+	res2, err := imp.Import(ImportOptions{
+		Selection:    ImportSelection{Memories: true},
+		MemoryDirFor: func(string) string { return target },
+	}, nil)
 	if err != nil {
 		t.Fatalf("re-import: %v", err)
 	}
@@ -360,7 +372,7 @@ func TestSubagentSessionsExcluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := imp.Import(ImportOptions{Sessions: true}, sessStore)
+	res, err := imp.Import(ImportOptions{Selection: ImportSelection{Sessions: true}}, sessStore)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}

@@ -1,0 +1,212 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+)
+
+// 本文件负责助手消息的「按 parts 渲染 + 过程折叠」。
+//
+// 原版语义（docs/ui-reference/03-conversation.md §5、§7「折叠状态」）：
+// 一轮对话里的思考、工具、中途旁白都是**过程**，完成后折叠成一行
+// 「已工作 N 秒」；只有最后一段 assistant 正文常驻展开。
+//
+// Go 版改造前一律平铺，所以多步轮次会变成「一屏工具卡 + 一堆文字挤在最下面」。
+// 这里按 message_parts.go 记录的真实顺序渲染：
+//
+//	idx := 最后一个 text part
+//	idx 之前  → 折叠区（收起时不构建任何元素）
+//	idx 本身  → 常驻正文
+//	idx 之后  → 跟随行（按不变式只可能是工具/思考）
+//
+// 不变式（spec §3.3）：folded 收起时**不得**调用 renderMarkdown——
+// 含公式的段落未命中缓存时布局成本约 34 µs/条，一屏十几条会累积成几百 µs/帧。
+
+// foldDurationLabel 生成折叠标题的工时文案。
+// 精度取舍与原版一致：不足 1 秒显示「不到 1 秒」，否则取整到秒。
+func foldDurationLabel(d time.Duration) string {
+	if d < time.Second {
+		return "不到 1 秒"
+	}
+	total := int(d.Seconds())
+	if total < 60 {
+		return fmt.Sprintf("%d 秒", total)
+	}
+	return fmt.Sprintf("%d 分 %d 秒", total/60, total%60)
+}
+
+// assistantFoldState 决定折叠区的标题与展开态。
+type assistantFoldState struct {
+	Label string
+	Open  bool
+}
+
+// resolveAssistantFold 按轮次状态决定折叠标题与是否展开。
+//
+// 运行中强制展开：用户需要看见 Agent 正在做什么，收起会让界面看起来卡住。
+// 中断/失败强制展开：保留异常上下文，否则用户不知道为什么停下来。
+//
+// 运行态只看该消息自身的 Done，绝不看全局 IsStreaming：
+// 后者在「本轮流式中」对**所有**历史消息都为真，会把早已完成的历史轮次
+// 全部标成「工作中」，并强制展开它们的折叠区。
+func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
+	switch {
+	case !m.Done:
+		return assistantFoldState{Label: "工作中 " + foldDurationLabel(m.turnElapsed()), Open: true}
+	case m.Failed:
+		return assistantFoldState{Label: "已停止", Open: true}
+	default:
+		return assistantFoldState{Label: "已工作 " + foldDurationLabel(m.turnElapsed()), Open: m.FoldOpen}
+	}
+}
+
+// turnElapsed 返回本轮工时快照；未记录时返回 0。
+func (m *ChatMessageItem) turnElapsed() time.Duration {
+	if m.TurnDurationMs > 0 {
+		return m.TurnDurationMs
+	}
+	if !m.TurnStartedAt.IsZero() {
+		return time.Since(m.TurnStartedAt)
+	}
+	return 0
+}
+
+// renderAssistantParts 渲染一条 assistant 消息的正文区。
+//
+// 它取代了原先写死的三段（推理卡 → 全部工具卡 → 全部正文），
+// 让顺序与折叠都按 Parts 走。没有 Parts 的消息（手工构造或极旧数据）
+// 退回旧的三段平铺，保证兼容。
+//
+// 是否「正在进行」只看 m.Done，不看全局 IsStreaming：
+// 后者对历史消息也为真，会把早已完成的轮次全部标成工作中并强制展开。
+func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
+	live := !m.Done
+	if len(m.Parts) == 0 {
+		app.renderLegacySegments(c, m, live)
+		return
+	}
+
+	idx := lastTextPartIndex(m)
+	fold := resolveAssistantFold(m)
+
+	// 没有正文时整轮都是过程：仍给出折叠标题，点开即可查看。
+	if idx < 0 {
+		app.renderFoldedSection(c, m, fold, m.Parts)
+		return
+	}
+
+	folded := m.Parts[:idx]
+	visible := m.Parts[idx]
+	following := m.Parts[idx+1:]
+
+	if len(folded) > 0 {
+		app.renderFoldedSection(c, m, fold, folded)
+	}
+	app.renderTextPart(c, m, visible, true)
+	for _, p := range following {
+		app.renderPart(c, m, p, false)
+	}
+}
+
+// renderLegacySegments 是 Parts 为空的兼容路径：沿用改造前的三段顺序。
+func (app *ChatApp) renderLegacySegments(c *ui.Context, m *ChatMessageItem, live bool) {
+	if strings.TrimSpace(m.Reasoning) != "" {
+		app.reasoningCard(c, m)
+	}
+	for _, tool := range m.Tools {
+		app.toolCard(c, tool)
+	}
+	if strings.TrimSpace(m.Text) != "" {
+		app.renderMarkdown(c, m.Text, m.Done || !live)
+	}
+}
+
+// renderFoldedSection 渲染「已工作 N 秒」折叠区。
+//
+// 收起时只画标题行，**不构建**内部元素：这是 spec §3.3 的硬要求，
+// 否则每帧都会为看不见的历史付排版成本。
+func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold assistantFoldState, parts []MessagePart) {
+	tk := theme.TokensOf(c)
+
+	trigger := ui.ButtonBase(c).Row().Gap(6).PaddingX(2).AlignItems(ui.Center).
+		Cursor(ui.CursorPointer).Label("Toggle work history")
+	trigger.Children(func() {
+		display.Text(c, fold.Label, display.TextProps{
+			Type: display.TextSecondary, FontSize: FontSmall,
+		})
+		ui.Spacer(c)
+		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
+		if fold.Open {
+			chevron.Rotate(90)
+		}
+	})
+	// 运行中与异常终态强制展开，点击不改变状态（避免用户误以为自己收起了正在跑的任务）。
+	if !isForcedOpen(m) {
+		if trigger.Clicked() {
+			m.FoldOpen = !m.FoldOpen
+		}
+	}
+
+	// 标题下细分隔线，与原版 history-status 的 border-b 一致。
+	ui.Box(c).Height(1).Background(tk.BorderSecondary)
+
+	if !fold.Open {
+		return
+	}
+	ui.Column(c).Gap(10).Padding(2, 0, 2, 2).Children(func() {
+		for _, p := range parts {
+			app.renderPart(c, m, p, false)
+		}
+	})
+}
+
+// isForcedOpen 报告该轮是否处于「必须展开」的终态（运行中或已失败）。
+func isForcedOpen(m *ChatMessageItem) bool {
+	return !m.Done || m.Failed
+}
+
+// renderPart 渲染单个 part。
+//
+// 折叠区与跟随行共用；两者都不做 Reveal（已定型的内容不该再淡入，
+// 见 math-rendering-spec.md §7.2-4）。isLatest 只在正文段之间有意义。
+func (app *ChatApp) renderPart(c *ui.Context, m *ChatMessageItem, p MessagePart, isLatest bool) {
+	switch p.Kind {
+	case PartReasoning:
+		app.renderReasoningPart(c, m, p.Text)
+	case PartTool:
+		if p.Tool != nil {
+			app.toolCard(c, p.Tool)
+		}
+	case PartText:
+		app.renderTextPart(c, m, p, isLatest)
+	}
+}
+
+// renderReasoningPart 渲染一段思考。
+//
+// 每一段思考有独立的展开态（沿用 m.ReasoningOpen），内容取该段的文本，
+// 而不是整轮拼起来的 Reasoning——否则展开哪一段看到的都是全部思考。
+func (app *ChatApp) renderReasoningPart(c *ui.Context, m *ChatMessageItem, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	app.reasoningCardText(c, m, text)
+}
+
+// renderTextPart 渲染一段正文。
+//
+// done 判定（spec §3.3）：只有「轮次已结束」或「这不是最后一个正文段」时才走静态渲染。
+// 否则历史段会跟着最后一帧一起走 Reveal，出现「旧内容重新淡入」。
+func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessagePart, isLatest bool) {
+	if strings.TrimSpace(p.Text) == "" {
+		return
+	}
+	done := m.Done || !isLatest
+	app.renderMarkdown(c, p.Text, done)
+}

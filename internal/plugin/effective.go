@@ -6,20 +6,36 @@ import (
 )
 
 // DefaultEnabledOfficialPlugins 官方内置插件里默认启用的集合。
-// 与 ZCode 的 DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS 对齐：电脑控制、交互视图等
-// 需要额外能力的内置插件默认关闭，其余随应用常驻可用。
+//
+// 取舍原则：**只保留能脱离 ZCode 运行时独立工作的插件**。
+// 网络搜索、Codex/Claude 生态导入、Office 文档处理这些都是纯本地能力，
+// 用系统 node 直跑即可；而下面这些依赖 ZCode 账号或 ZCode 前端协议，在纯 Go 版里
+// 即使拉起进程也只会空转，因此默认关闭（用户仍可手动开启，但会看到诊断说明）：
+//
+//   - image-search：HTTP MCP 指向 zcode.z.ai，需要 `auth: zcode_official` 的
+//     `com.zcode/official-mcp-auth` 身份头，我们不做 ZCode 登录态，调用恒返回
+//     official_auth_unavailable；
+//   - zcode-site：同上，且服务端接口只对 ZCode 账号开放；
+//   - computer-use / node-repl-host：wrapper 需恢复 CUA broker 凭据并校验 plugin id，
+//     且纯原生版没有 CUA 执行入口。
 var DefaultEnabledOfficialPlugins = map[string]bool{
 	"browser-use":    true,
-	"image-search":   true,
 	"documents":      true,
 	"pdf":            true,
 	"presentations":  true,
 	"spreadsheets":   true,
-	"node-repl-host": true,
 	"skill-creator":  true,
 	"plugin-creator": true,
 	"zcode-guide":    true,
-	"zcode-site":     true,
+}
+
+// zcodeCoupledPluginNames 是默认关闭的 ZCode 强耦合插件名单。
+// 仅用于诊断文案：用户手动启用时说明「为什么不可用」，避免看起来像 bug。
+var zcodeCoupledPluginNames = map[string]string{
+	"image-search":   "需要 ZCode 账号鉴权（HTTP MCP 指向 zcode.z.ai）",
+	"zcode-site":     "需要 ZCode 账号鉴权与云端站点服务",
+	"computer-use":   "CUA 依赖 ZCode 桌面端的屏幕执行入口与 broker 凭据",
+	"node-repl-host": "node_repl 宿主与 CUA 共用 broker 凭据",
 }
 
 // EffectivePlugin 运行时真正可用的插件视图：

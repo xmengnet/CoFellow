@@ -144,7 +144,7 @@ func (app *ChatApp) appearanceStepper(c *ui.Context, tk *theme.Tokens, label, va
 		}).Clicked() {
 			onChange(-step)
 		}
-		ui.Box(c).Width(76).Height(30).Radius(8).Background(tk.Fill).
+		ui.Box(c).Width(76).Height(30).Radius(tk.BorderRadius).Background(tk.Fill).
 			Border(1, tk.BorderSecondary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			display.Text(c, value, display.TextProps{FontSize: FontSmall, Code: true})
 		})
@@ -209,7 +209,7 @@ func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title
 		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
 			ui.Themed(c, theme.Default().Theme(dark)).Children(func() {
 				itk := Tokens(c)
-				ui.Column(c).FillWidth().Radius(8).Border(1, itk.FillSecondary).Clip().Children(func() {
+				ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, itk.FillSecondary).Clip().Children(func() {
 					opts := app.markdownOptions(c)
 					// 预览卡去掉代码块的语言头与复制按钮，只留干净的代码面板。
 					opts.CodeBlock = func(c *ui.Context, b *mmd.CodeBlockView) {

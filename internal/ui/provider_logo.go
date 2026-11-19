@@ -144,11 +144,29 @@ func fillMissingModelMeta(local *config.ModelSpec, remote config.ModelSpec) bool
 		local.SupportsTools = true
 		changed = true
 	}
-	if len(local.ReasoningLevels) == 0 && len(remote.ReasoningLevels) > 0 {
-		local.ReasoningLevels = remote.ReasoningLevels
-		changed = true
+	// 档位以远端目录为准：历史版本把 max/xhigh 折叠成 high、丢掉 none，
+	// 本地已有值不代表它是最新的。只在远端确实声明了档位时才覆盖，
+	// 远端没给档位时保留本地手工配置。
+	if len(remote.ReasoningLevels) > 0 {
+		merged := config.MergeReasoningLevels(local.ReasoningLevels, remote.ReasoningLevels)
+		if !sameReasoningLevels(local.ReasoningLevels, merged) {
+			local.ReasoningLevels = merged
+			changed = true
+		}
 	}
 	return changed
+}
+
+func sameReasoningLevels(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // missingModelMetaCount 统计仍缺上下文或输出上限的模型数（供应商没提供这些字段）。

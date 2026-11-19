@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
@@ -132,6 +133,8 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("anthropic-version", "2023-06-01")
+		// 显式设 UA：否则 net/http 会发 Go-http-client/1.1（见 config.UserAgent）。
+		httpReq.Header.Set("User-Agent", config.UserAgent())
 		if c.cfg.APIKey != "" {
 			httpReq.Header.Set("x-api-key", c.cfg.APIKey)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -175,7 +176,7 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 	selected := st.selectedIn(visible)
 
 	ui.Column(c).Fill().Children(func() {
-		ui.Scroll(c).Vertical().Grow(1).Basis(0).MinHeight(0).Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				display.Text(c,
 					"移除项目只会把它从侧栏和项目选择器中拿掉。会话仍保留在最近和搜索中，磁盘上的文件不受影响。",
@@ -198,7 +199,7 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 
 				app.renderProjectTable(c, tk, visible, stats, st)
 			})
-		})
+		}).Grow(1).Basis(0).MinHeight(0)
 
 		if len(selected) > 0 {
 			app.renderProjectSelectionBar(c, tk, len(selected), len(visible))
@@ -330,7 +331,7 @@ func (app *ChatApp) renderProjectSelectionBar(c *ui.Context, tk *theme.Tokens, s
 		ui.Spacer(c)
 
 		label := fmt.Sprintf("移除 %d 个项目", selected)
-		remove := ui.ButtonBase(c).Height(32).PaddingX(12).Radius(8).
+		remove := ui.ButtonBase(c).Height(32).PaddingX(12).Radius(tk.BorderRadius).
 			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label(label).
 			Background(tk.ErrorFill).Border(1, tk.ErrorBorder)
 		if remove.Hovered() {
@@ -385,7 +386,7 @@ func (app *ChatApp) renderProjectRemovalDialog(c *ui.Context, tk *theme.Tokens) 
 				"项目会从侧栏和项目选择器中移除，所属会话会回到任务列表。磁盘上的文件不会被删除。",
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
-			ui.Column(c).FillWidth().Padding(8, 10).Radius(8).Gap(2).
+			ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).Gap(2).
 				Background(tk.FillTertiary).Children(func() {
 				for _, name := range names {
 					display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})

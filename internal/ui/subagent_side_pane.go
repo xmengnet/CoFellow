@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
@@ -105,7 +106,7 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 				})
 			})
 
-		ui.Scroll(c).Fill().Padding(16, 18).Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			// 与消息流里的展开体同构：圆角浅底 + 细边框的分组框，
 			// 让「同一份内容」在卡片和侧栏里看起来是一套设计。
 			ui.Column(c).FillWidth().Radius(10).
@@ -146,7 +147,7 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 					}
 				})
 			})
-		})
+		}).Fill().Padding(16, 18)
 	})
 }
 

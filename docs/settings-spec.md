@@ -58,6 +58,40 @@ ChatApp.SaveSettings
 - `internal/config/providers_default_state_test.go::TestEnsureProvidersKeepsLocalModelsEnabled`
 - `internal/config/providers_default_state_test.go::TestEnsureProvidersDoesNotRewriteUserState`
 
+### 1.6 思考档位：按模型真实声明，不收敛成三档
+
+**状态所有者**：`config.ModelSpec.ReasoningLevels` 保存供应商 `/v1/models` 声明的完整档位；
+`config.Selection.ReasoningLevel` 只保存用户当前选择。UI 与请求层都不得自行改写档位集合。
+
+规则：
+
+1. **原值保留**：`reasoning_levels` / `supported_reasoning_levels` 里的
+   `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra` 全部保留。
+   不得把 `max`/`xhigh` 折叠成 `high`，也不得丢弃 `none`。
+2. **按强度排序**：排序用显式权重（`config.ReasoningLevelRank`），不用字符串排序；
+   `low/high/max` 必须显示为「低 / 高 / 最高」。
+3. **刷新以远端为准**：重新获取模型列表时，远端声明了档位就覆盖本地旧集合
+   （合并后仍保持完整集合），避免历史版本折叠过的两档数据一直残留；用户原先选择
+   若已不在新集合中，回落到该模型的最高档。
+4. **请求原值透传**：OpenAI 兼容端点把当前档位原样写入 `reasoning_effort`
+   （仅当该值在模型声明列表内）；Anthropic 的 `budget_tokens` 按档位在完整
+   声明列表中的相对位置逐级递增，`none` 不启用思考。
+   若端点返回 400 且错误体明确提到 `reasoning`，而当前档位是 `xhigh/max/ultra`，
+   则降为 `high` 重试一次——网关目录可能声明了扩展档位但中转只接受官方三档。
+   其它 400 必须照常暴露，不能为了兼容吞掉真实参数错误。
+5. **设置页不再选档**：设置页模型详情只展示能力元数据；思考强度只由对话页
+   模型面板选择。设置页底部不得出现第二个档位选择入口。
+6. `Reasoning: true` 但没有档位列表时，仍按 `low/medium/high` 兜底——这是
+   “没声明”时的默认，不是对已声明档位的裁剪。
+
+验收：
+
+- `internal/config/reasoning_levels_test.go::TestMergeReasoningLevelsKeepsProviderVariants`
+- `internal/model/remote_models_test.go::TestListRemoteModelsKeepsWideReasoningLevels`
+- `internal/model/reasoning_test.go::TestOpenAIReasoningEffortPassesThroughExtendedLevels`
+- `internal/model/reasoning_test.go::TestAnthropicThinkingBudgetExtendedLevels`
+- `internal/ui/model_meta_test.go::TestFillMissingModelMeta`（含刷新补回 `max`）
+
 ## 2. API Key 的展示与存储
 
 | 项 | 规则 |

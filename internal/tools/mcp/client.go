@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,7 +52,9 @@ type Client struct {
 	stdout     *bufio.Scanner
 	pending    map[int64]chan *JSONRPCResponse
 	cmd        *exec.Cmd
-	closed     bool
+	// waitDone 在子进程被 Wait 回收后关闭；Close 用它判断进程是否已经收尸完毕。
+	waitDone chan struct{}
+	closed   bool
 
 	// remote 传输类型："http" / "sse"；空串表示 stdio。
 	remote     string
@@ -132,13 +136,32 @@ func NewSSEClient(endpoint string) (*Client, error) {
 	return c, nil
 }
 
-// StartSubprocessClient 启动外部子进程（如 npx 或独立可执行文件）作为 MCP 服务端
+// SubprocessSpec 描述一个 stdio MCP 子进程的启动参数。
+//
+// Env 是插件/配置声明的增量环境变量，会**追加在宿主 os.Environ() 之后**（POSIX 语义下后者生效），
+// 这样插件既能覆盖 PATH 等变量，又能继承 HOME/LANG/代理等宿主上下文——只带声明变量会让
+// 任何调用 npx 或读 $HOME 的插件直接失败。
+type SubprocessSpec struct {
+	Command string
+	Args    []string
+	Env     map[string]string
+	// Cwd 为空表示继承宿主工作目录；插件清单里的 cwd 必须落到这里才真的生效。
+	Cwd string
+}
+
+// StartSubprocessClient 启动外部子进程（如 npx 或独立可执行文件）作为 MCP 服务端。
+// 这是不指定 cwd 的便捷入口，保留给配置里的用户自建 MCP server。
 func StartSubprocessClient(command string, args []string, env map[string]string) (*Client, error) {
-	cmd := exec.Command(command, args...)
-	if len(env) > 0 {
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
-		}
+	return StartSubprocessClientSpec(SubprocessSpec{Command: command, Args: args, Env: env})
+}
+
+// StartSubprocessClientSpec 按完整规格启动子进程。
+func StartSubprocessClientSpec(spec SubprocessSpec) (*Client, error) {
+	cmd := exec.Command(spec.Command, spec.Args...)
+	// 必须先把宿主环境整份带上，再追加声明变量；否则子进程只有插件自己声明的几个键。
+	cmd.Env = append(os.Environ(), formatEnv(spec.Env)...)
+	if dir := strings.TrimSpace(spec.Cwd); dir != "" {
+		cmd.Dir = dir
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -159,7 +182,31 @@ func StartSubprocessClient(command string, args []string, env map[string]string)
 
 	client := NewStdioClient(stdin, stdout)
 	client.cmd = cmd
+	// 立刻起一个 Wait 协程收尸：只 Kill 不 Wait 的子进程会以 Z（defunct）状态留在进程表，
+	// 直到父进程退出。Wait 只能调用一次，所以统一由这里负责，Close 只负责关闭信号。
+	client.waitDone = make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(client.waitDone)
+	}()
 	return client, nil
+}
+
+// formatEnv 把增量环境变量渲染成 "K=V" 列表，按 key 排序保证同一配置生成相同环境（便于测试比对）。
+func formatEnv(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
 }
 
 func (c *Client) listenResponses() {
@@ -272,7 +319,24 @@ func (c *Client) Notify(method string, params any) error {
 	return err
 }
 
-// Close 关闭客户端与底层进程
+// ProcessID 返回 stdio 子进程 PID；非 stdio 传输或进程已退出返回 0。
+// 供诊断与内存排查使用，不参与任何协议逻辑。
+func (c *Client) ProcessID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cmd == nil || c.cmd.Process == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
+}
+
+// closeGrace 是关闭子进程时的等待预算：先关 stdin 让插件自行退出（MCP 约定 stdin EOF 即停），
+// 超过预算再强杀。收尸由 StartSubprocessClientSpec 里的 Wait 协程负责，这里只等它结束。
+const closeGrace = 3 * time.Second
+
+// Close 关闭客户端与底层进程。
+// 顺序固定：关 stdin（正常的 MCP 退出信号）→ 等进程自行退出 → 超时强杀 → 等 Wait 收尸。
+// 少了最后一步会留下 Z 态僵尸进程。
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -283,6 +347,7 @@ func (c *Client) Close() error {
 	stdin := c.stdin
 	cmd := c.cmd
 	cancel := c.sseCancel
+	waitDone := c.waitDone
 	c.mu.Unlock()
 
 	if cancel != nil {
@@ -291,8 +356,22 @@ func (c *Client) Close() error {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+	if cmd == nil || cmd.Process == nil || waitDone == nil {
+		return nil
+	}
+
+	// 插件多数按 stdin EOF 自行退出，这个分支是常态路径，不触发任何信号。
+	select {
+	case <-waitDone:
+		return nil
+	case <-time.After(closeGrace):
+	}
+
+	_ = cmd.Process.Kill()
+	// 强杀后仍要等 Wait 返回，否则进程处于 defunct 状态。
+	select {
+	case <-waitDone:
+	case <-time.After(closeGrace):
 	}
 	return nil
 }
@@ -639,18 +718,30 @@ func (c *Client) ListTools(ctx context.Context) ([]DiscoveredTool, error) {
 	return payload.Tools, nil
 }
 
-// ToolAdapter 将 MCP DiscoveredTool 适配为内部标准的 tools.Tool 接口
+// ToolAdapter 将 MCP DiscoveredTool 适配为内部标准的 tools.Tool 接口。
+//
+// exposedName 是注册进 tools.Registry 的名字（插件工具带命名空间前缀），serverName
+// 是 MCP 服务端认识的真实工具名。两者必须分开：tools/call 只能发 serverName，
+// 发 exposedName 会让服务端报"未知工具"。
 type ToolAdapter struct {
-	client *Client
-	meta   tools.ToolMetadata
+	client     *Client
+	meta       tools.ToolMetadata
+	serverName string
 }
 
-// NewToolAdapter 创建适配器
+// NewToolAdapter 创建适配器，注册名与服务端工具名相同。
 func NewToolAdapter(client *Client, dt DiscoveredTool) *ToolAdapter {
+	return NewToolAdapterAs(client, dt.Name, dt)
+}
+
+// NewToolAdapterAs 创建适配器；exposedName 是注册进 Registry 的名字（插件工具带命名空间前缀），
+// 服务端工具名始终取 dt.Name。
+func NewToolAdapterAs(client *Client, exposedName string, dt DiscoveredTool) *ToolAdapter {
 	return &ToolAdapter{
-		client: client,
+		client:     client,
+		serverName: dt.Name,
 		meta: tools.ToolMetadata{
-			Name:           dt.Name,
+			Name:           exposedName,
 			Description:    dt.Description,
 			Parameters:     dt.InputSchema,
 			ReadOnly:       false,
@@ -671,7 +762,7 @@ func (a *ToolAdapter) Execute(ctx context.Context, input json.RawMessage) (strin
 	}
 
 	params := map[string]any{
-		"name":      a.meta.Name,
+		"name":      a.serverName,
 		"arguments": args,
 	}
 

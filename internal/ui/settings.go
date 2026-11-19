@@ -117,7 +117,55 @@ type SettingsModelDraft struct {
 	Vision    bool
 	Tools     bool
 	Reasoning bool
-	Error     string
+	// ReasoningLevels 是模型真实可用的档位列表（可含 none/max/xhigh/ultra）。
+	// Reasoning 仅表示“是否支持思考档位”，保存时以本列表为事实；
+	// 旧版本用它来强制写入 low/medium/high，导致四/五档模型被覆盖成三档。
+	ReasoningLevels []string
+	Error           string
+
+	// ContextValue / OutputValue 是上面两个 int 的浮点镜像，仅供 field.InputNumber 绑定。
+	//
+	// 为什么需要它们：Lobe 的 InputNumber 只接受 *float64，而这两个字段是 int。
+	// 旧实现在渲染时用局部变量 `fmt.Sprintf("%d", d.Context)` 喂给 field.Input，
+	// 输入写进局部变量、CommitModelDialog 仍读 d.Context —— 两个输入框等于完全无效。
+	//
+	// 读写方向是单向的、由渲染与保存两个时机驱动：
+	//   - 打开弹窗 / 每帧渲染：int → float（syncModelDialogNumbers），用户看到真实值；
+	//   - 点保存：float → int（commitModelDialogNumbers），输入框是唯一写入路径。
+	// int 字段仍是持久化事实，外部代码（含测试）可以直接写 Context/Output，
+	// 渲染时会被投影进镜像，不会被陈旧镜像覆盖。
+	ContextValue float64
+	OutputValue  float64
+	// NumbersEdited 表示用户通过弹窗里的输入框改过 Context/Output。
+	// 由渲染层的 InputNumber.Changed() 置位，保存时据此决定是否用镜像覆盖 int。
+	// 这样 int 字段始终是持久化事实：程序化写入（导入、测试）不会被陈旧镜像冲掉。
+	NumbersEdited bool
+}
+
+// syncModelDialogNumbers 把 int 字段投影到浮点镜像（打开弹窗与渲染时调用）。
+// 用户已经编辑过输入框时不回写，否则每帧都会把用户的输入重置成旧值。
+func (d *SettingsModelDraft) syncModelDialogNumbers() {
+	if d.NumbersEdited {
+		return
+	}
+	d.ContextValue = float64(d.Context)
+	d.OutputValue = float64(d.Output)
+}
+
+// commitModelDialogNumbers 把用户在输入框里改过的值写回 int 字段。
+func (d *SettingsModelDraft) commitModelDialogNumbers() {
+	if !d.NumbersEdited {
+		return
+	}
+	d.Context = nonNegativeInt(d.ContextValue)
+	d.Output = nonNegativeInt(d.OutputValue)
+}
+
+func nonNegativeInt(v float64) int {
+	if v != v || v < 0 { // NaN 或负数
+		return 0
+	}
+	return int(v)
 }
 
 // SettingsDraft 设置界面编辑草稿实体
@@ -264,12 +312,22 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 // ReasoningLevelLabel 思考档位的中文展示名。
 func ReasoningLevelLabel(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
+	case config.ReasoningNone:
+		return "关闭"
+	case config.ReasoningMin:
+		return "极低"
 	case config.ReasoningLow:
 		return "低"
 	case config.ReasoningMedium:
 		return "中"
 	case config.ReasoningHigh:
 		return "高"
+	case config.ReasoningXHigh:
+		return "极高"
+	case config.ReasoningMax:
+		return "最高"
+	case config.ReasoningUltra:
+		return "极致"
 	}
 	return level
 }

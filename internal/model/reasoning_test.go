@@ -73,6 +73,139 @@ func TestOpenAIReasoningEffortOmittedWhenUnsupported(t *testing.T) {
 	}
 }
 
+// TestOpenAIReasoningEffortPassesThroughExtendedLevels 验证四档以上模型不会被压回三档。
+//
+// 回归背景：远端真实会返回 low/medium/high/xhigh/max、low/medium/high/xhigh/max/ultra、
+// none/low/high/max 等组合；旧实现只认三档，max/xhigh/ultra 会被清空成“不发字段”，
+// 表现为界面有档位、请求实际没有思考强度。
+func TestOpenAIReasoningEffortPassesThroughExtendedLevels(t *testing.T) {
+	levels := []string{
+		config.ReasoningNone,
+		config.ReasoningLow,
+		config.ReasoningMedium,
+		config.ReasoningHigh,
+		config.ReasoningXHigh,
+		config.ReasoningMax,
+		config.ReasoningUltra,
+	}
+	for _, level := range levels {
+		continueLevel := level
+		t.Run(continueLevel, func(t *testing.T) {
+			var body map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: [DONE]\n\n")
+			}))
+			defer server.Close()
+
+			client := NewClient(Config{
+				BaseURL:         server.URL,
+				Model:           "gpt-6-sol",
+				ReasoningLevel:  continueLevel,
+				ReasoningLevels: levels,
+			}, nil)
+			if _, err := client.Chat(context.Background(), []types.ModelMessage{
+				{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+			}, nil); err != nil {
+				t.Fatalf("chat failed: %v", err)
+			}
+			if got, _ := body["reasoning_effort"].(string); got != continueLevel {
+				t.Fatalf("reasoning_effort = %q, want %q (body=%v)", got, continueLevel, body)
+			}
+		})
+	}
+}
+
+// TestOpenAIReasoningEffortRejectsUndeclaredLevel 确保没声明的档位不会被塞进请求。
+func TestOpenAIReasoningEffortRejectsUndeclaredLevel(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:         server.URL,
+		Model:           "gpt-6-sol",
+		ReasoningLevel:  config.ReasoningMax,
+		ReasoningLevels: []string{config.ReasoningLow, config.ReasoningHigh},
+	}, nil)
+	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil); err != nil {
+		t.Fatalf("chat failed: %v", err)
+	}
+	if got, ok := body["reasoning_effort"]; ok {
+		t.Fatalf("undeclared level must be omitted, got %v", got)
+	}
+}
+
+// TestOpenAIReasoningEffortDowngradesRejectedExtension 验证：
+// 网关目录声明 max 但端点 400 说 reasoning_effort 不支持时，降为 high 重试一次；
+// 其它 400 不应被吞掉。
+func TestOpenAIReasoningEffortDowngradesRejectedExtension(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		level, _ := body["reasoning_effort"].(string)
+		got = append(got, level)
+		if level == config.ReasoningMax {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"unsupported reasoning_effort max"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:         server.URL,
+		Model:           "gpt-6-sol",
+		ReasoningLevel:  config.ReasoningMax,
+		ReasoningLevels: []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax},
+	}, nil)
+	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil); err != nil {
+		t.Fatalf("chat failed after downgrade: %v", err)
+	}
+	if len(got) != 2 || got[0] != config.ReasoningMax || got[1] != config.ReasoningHigh {
+		t.Fatalf("request levels = %v, want [max high]", got)
+	}
+}
+
+// TestOpenAIReasoningEffortKeepsUnrelatedBadRequest 验证非档位类 400 照常暴露。
+func TestOpenAIReasoningEffortKeepsUnrelatedBadRequest(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid model"}}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:         server.URL,
+		Model:           "gpt-6-sol",
+		ReasoningLevel:  config.ReasoningMax,
+		ReasoningLevels: []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax},
+	}, nil)
+	_, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected unrelated 400 to surface")
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1 (no reasoning downgrade)", attempts)
+	}
+}
+
 // TestAnthropicThinkingBudgetInRequest 断言 Anthropic 收到 thinking 配置且预算合法。
 func TestAnthropicThinkingBudgetInRequest(t *testing.T) {
 	var body map[string]any
@@ -139,6 +272,35 @@ func TestAnthropicThinkingBudgetMath(t *testing.T) {
 	}
 	if high >= 6000 {
 		t.Fatalf("high budget %d must stay below max_tokens 6000", high)
+	}
+}
+
+// TestAnthropicThinkingBudgetExtendedLevels 验证五/六档组合逐级递增。
+func TestAnthropicThinkingBudgetExtendedLevels(t *testing.T) {
+	levels := []string{
+		config.ReasoningNone,
+		config.ReasoningLow,
+		config.ReasoningMedium,
+		config.ReasoningHigh,
+		config.ReasoningXHigh,
+		config.ReasoningMax,
+		config.ReasoningUltra,
+	}
+	var budgets []int
+	for _, level := range levels[1:] {
+		budgets = append(budgets, anthropicThinkingBudget(Config{
+			MaxTokens: 12000, ReasoningLevel: level, ReasoningLevels: levels,
+		}))
+	}
+	for i := 1; i < len(budgets); i++ {
+		if budgets[i] <= budgets[i-1] {
+			t.Fatalf("budget must grow across extended levels: %v", budgets)
+		}
+	}
+	if got := anthropicThinkingBudget(Config{
+		MaxTokens: 12000, ReasoningLevel: config.ReasoningNone, ReasoningLevels: levels,
+	}); got != 0 {
+		t.Fatalf("none level must disable thinking, got %d", got)
 	}
 }
 

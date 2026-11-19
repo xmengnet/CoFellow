@@ -223,11 +223,27 @@ func TestTerminalWheelScrollsBack(t *testing.T) {
 	if tab == nil {
 		t.Fatal("no terminal session")
 	}
+	// 先做一次握手，确认 shell 真的能接收并执行输入。
+	//
+	// 修复背景（偶发 10s 超时，实测基线代码同样是 1/10 失败，与 UI 改动无关）：
+	// PTY 创建到 zsh 初始化完成之间，写进 master 的字节会被 shell 的初始化吞掉，
+	// 表现为屏幕上只有提示符、没有任何回显。只看提示符不够——提示符出现时
+	// start 阶段的配置脚本可能还在跑，此时输入照样会丢。
+	// 用一条极短的探针命令做握手：只有看到它的回显，才认为 shell 已经就绪。
+	tt.Type("echo __READY__")
+	tt.TypeKey(0, ui.KeyEnter, "\r")
+	tt.Frame()
+	// 用包含判断而不是 "===="+\n：PlainText() 末尾是否带换行取决于光标位置，
+	// 依赖换行会让这个握手在输出刚落地的那一帧判失败。
+	waitTerminalText(t, tab, 15*time.Second, func(s string) bool {
+		return strings.Contains(s, "__READY__")
+	})
+
 	// 打印足够多的行，把首个屏幕滚出去。
 	tt.Type("for i in $(seq 1 80); do echo SCROLL_$i; done")
 	tt.TypeKey(0, ui.KeyEnter, "\r")
 	tt.Frame()
-	waitTerminalText(t, tab, 10*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, 15*time.Second, func(s string) bool {
 		return strings.Contains(s, "SCROLL_80")
 	})
 

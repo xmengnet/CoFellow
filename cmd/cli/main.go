@@ -181,11 +181,25 @@ func main() {
 				fmt.Println("⚠️ 未检测到本地原生 ZCode 目录 (~/.zcode)")
 				continue
 			}
-			cnt, err := importer.ImportMemories(rt.MemStore, "global")
+			det, err := importer.Detect()
+			if err != nil {
+				fmt.Printf("❌ 检测失败: %v\n", err)
+				continue
+			}
+			fmt.Printf("📦 可导入：%d 条记忆、%d 个任务，分布在 %d 个项目\n",
+				det.MemoryCount, det.SessionCount, len(det.Projects))
+			// CLI 保持「全量导入」语义：逐项勾选只在图形界面提供。
+			res, err := importer.Import(zcode.ImportOptions{
+				Selection: zcode.ImportSelection{Memories: true, Sessions: true},
+			}, rt.SessStore)
 			if err != nil {
 				fmt.Printf("❌ 导入错误: %v\n", err)
-			} else {
-				fmt.Printf("✅ 成功无损导入 %d 条 ZCode 记忆 (Zero mutation)\n", cnt)
+				continue
+			}
+			fmt.Printf("✅ 成功无损导入 %d 条记忆、%d 个任务 (Zero mutation)\n",
+				res.MemoriesImported, res.SessionsImported)
+			if len(res.Errors) > 0 {
+				fmt.Printf("⚠️ %d 项失败，首个错误: %s\n", len(res.Errors), res.Errors[0])
 			}
 			continue
 		case input == "/help":

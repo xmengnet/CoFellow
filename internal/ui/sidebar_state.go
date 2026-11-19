@@ -26,6 +26,9 @@ type sidebarState struct {
 	ShowMoreTasks    bool              `json:"showMoreTasks"`
 	ExpandedProjects map[string]bool   `json:"expandedProjects"`
 	Drafts           map[string]string `json:"drafts,omitempty"`
+	// SidebarView 是侧栏任务区的视图（projects/grouped/timeline/unread，见 sidebar_filter.go）。
+	// 缺字段或未知值回落到 projects，已有用户的 ui-state.json 不需要迁移。
+	SidebarView string `json:"sidebarView,omitempty"`
 	// OnboardingDone 标记首启引导已结束（点过「跳过」或完成导入）。
 	// 缺字段按 false 处理：已有用户的 ui-state.json 没有这个键，会再看一次引导；
 	// 引导不阻塞，跳过即永久消失，因此不需要额外的迁移逻辑。
@@ -62,6 +65,8 @@ func (app *ChatApp) saveSidebarState() {
 		ShowMoreTasks:    app.ShowMoreTasks,
 		ExpandedProjects: app.ExpandedProjects,
 		Drafts:           app.InputDrafts,
+		// 视图是侧栏的持久偏好；只写非默认值，保持文件对老版本可读。
+		SidebarView: persistedSidebarView(app.SidebarFilter.View),
 		// 引导状态与其它 UI 偏好一起落盘：唯一写入方是 completeOnboarding。
 		OnboardingDone: app.onboardingDone,
 	}

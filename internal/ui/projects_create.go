@@ -221,7 +221,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "项目名称", display.TextProps{FontSize: FontBody, Strong: true})
 			ui.TextInput(c, &app.NewProjectName).FillWidth().Height(36).
-				Padding(0, 10).Radius(8).Background(tk.FillTertiary).
+				Padding(0, 10).Radius(tk.BorderRadius).Background(tk.FillTertiary).
 				Border(1, tk.Border).Placeholder("新项目")
 			display.Text(c, "留空则使用源文件夹的最后一级目录名", display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
@@ -231,7 +231,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 		// 设备（本机单选，占位对齐原版）
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c, "设备", display.TextProps{FontSize: FontBody, Strong: true})
-			ui.Row(c).FillWidth().Height(36).Padding(0, 10).Radius(8).
+			ui.Row(c).FillWidth().Height(36).Padding(0, 10).Radius(tk.BorderRadius).
 				Background(tk.FillTertiary).Border(1, tk.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.Monitor(), display.IconProps{Size: display.IconSmall})
 				display.Text(c, "此电脑", display.TextProps{FontSize: FontBody})
@@ -280,7 +280,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 								Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 							})
 						})
-						ui.Row(c).Height(20).Padding(0, 8).Radius(6).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Height(20).Padding(0, 8).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
 							display.Text(c, "主要", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 						})
 						if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: "移除"}).Clicked() {
@@ -301,7 +301,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 		})
 
 		if app.ProjectFormError != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Radius(6).Background(tk.FillTertiary).Children(func() {
+			ui.Row(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).Children(func() {
 				display.Text(c, app.ProjectFormError, display.TextProps{FontSize: FontSmall})
 			})
 		}

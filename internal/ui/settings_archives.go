@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -170,7 +171,7 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		ui.Scroll(c).Vertical().Grow(1).Basis(0).MinHeight(0).Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 					display.Text(c, "已归档的会话", display.TextProps{FontSize: FontTitle, Strong: true})
@@ -214,7 +215,7 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 					app.renderArchiveGroup(c, tk, group, st, searching)
 				}
 			})
-		})
+		}).Grow(1).Basis(0).MinHeight(0)
 	})
 
 	app.renderArchiveDeleteDialog(c, tk)
@@ -224,7 +225,7 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderArchiveGroup(c *ui.Context, tk *theme.Tokens, group archiveSessionGroup, st *ArchiveManagerState, searching bool) {
 	expanded := searching || st.Expanded[group.key]
 
-	head := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(8).
+	head := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(tk.BorderRadius).
 		AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer)
 	if head.Hovered() {
 		head.Background(tk.FillTertiary)
@@ -306,7 +307,7 @@ func (app *ChatApp) renderArchiveSessionRow(c *ui.Context, tk *theme.Tokens, m s
 // archiveDeleteButton 归档页顶部的红色删除入口（全部删除 / 删除筛选结果）。
 func (app *ChatApp) archiveDeleteButton(c *ui.Context, tk *theme.Tokens, label string, count int, onClick func()) {
 	text := fmt.Sprintf("%s (%d)", label, count)
-	btn := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(6).AlignItems(ui.Center).Gap(6).
+	btn := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
 		Cursor(ui.CursorPointer).Label(text)
 	if btn.Hovered() {
 		btn.Background(tk.ErrorFillSecondary)
@@ -353,7 +354,7 @@ func (app *ChatApp) renderArchiveDeleteDialog(c *ui.Context, tk *theme.Tokens) {
 			if len(shown) > 6 {
 				shown = shown[:6]
 			}
-			ui.Column(c).FillWidth().Padding(8, 10).Radius(8).Gap(2).
+			ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).Gap(2).
 				Background(tk.FillTertiary).Children(func() {
 				for _, target := range shown {
 					display.Text(c, target.Title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})

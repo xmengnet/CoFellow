@@ -96,13 +96,48 @@ type ProviderPreset struct {
 }
 
 // Reasoning 常用思考档位。
+//
+// 这里刻意不把档位限定成三档：不同供应商真实返回的组合差异很大
+// （low/high/max、low/medium/high/xhigh/max、none/low/high/max…）。
+// 模型目录保存供应商真实声明，UI 与请求层只做“原值透传”。
 const (
+	ReasoningNone   = "none"
+	ReasoningMin    = "minimal"
 	ReasoningLow    = "low"
 	ReasoningMedium = "medium"
 	ReasoningHigh   = "high"
+	ReasoningXHigh  = "xhigh"
+	ReasoningMax    = "max"
+	ReasoningUltra  = "ultra"
 )
 
 var reasoningLMH = []string{ReasoningLow, ReasoningMedium, ReasoningHigh}
+
+// ReasoningLevelRank 返回档位由低到高的排序权重。
+//
+// 用显式权重而不是字符串排序：low/high/max 这类非等距组合必须按强度排，
+// 否则 UI 会把 max 放到 high 前面。未知档位排在已知档位之后，保持供应商顺序。
+func ReasoningLevelRank(level string) int {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case ReasoningNone, "off", "disabled", "false":
+		return 0
+	case ReasoningMin, "min":
+		return 1
+	case ReasoningLow:
+		return 2
+	case ReasoningMedium, "mid", "default":
+		return 3
+	case ReasoningHigh:
+		return 4
+	case ReasoningXHigh, "extra-high", "extra_high":
+		return 5
+	case ReasoningMax:
+		return 6
+	case ReasoningUltra:
+		return 7
+	}
+	return 100
+}
 
 // BuiltinProviderPresets 内置供应商目录。
 // 只保留本机可直接使用的官方/兼容端点；原始 ZCode 里的 Coding Plan 等商业产品不在单机版范围内。
@@ -425,21 +460,9 @@ func firstNonEmpty(values ...string) string {
 func ReasoningLevelsSorted(levels []string) []string {
 	out := append([]string(nil), levels...)
 	sort.SliceStable(out, func(i, j int) bool {
-		return reasoningRank(out[i]) < reasoningRank(out[j])
+		return ReasoningLevelRank(out[i]) < ReasoningLevelRank(out[j])
 	})
 	return out
-}
-
-func reasoningRank(level string) int {
-	switch level {
-	case ReasoningLow:
-		return 0
-	case ReasoningMedium:
-		return 1
-	case ReasoningHigh:
-		return 2
-	}
-	return 3
 }
 
 // dedupeProviders 合并重复的供应商与模型条目（按 ID）。
@@ -489,13 +512,59 @@ func dedupeModels(models []ModelSpec) []ModelSpec {
 			}
 			prev.SupportsVision = prev.SupportsVision || m.SupportsVision
 			prev.SupportsTools = prev.SupportsTools || m.SupportsTools
-			if len(prev.ReasoningLevels) == 0 {
-				prev.ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
-			}
+			// 档位取并集：历史迁移可能先写入三档、后续远端又声明了 max/ultra。
+			// 若只保留先出现的一份，重新拉取模型后四档仍会退化成三档。
+			prev.ReasoningLevels = MergeReasoningLevels(prev.ReasoningLevels, m.ReasoningLevels)
 			continue
 		}
 		seen[m.ID] = len(out)
 		out = append(out, m)
 	}
 	return out
+}
+
+// MergeReasoningLevels 合并两组档位：大小写/别名归一，保留真实档位并排序。
+//
+// 别名只做去重（例如 minimal/min），不会把 max 折叠进 high：
+// 供应商声明了 max，就必须能在设置页与对话页选到 max 并原值下发。
+func MergeReasoningLevels(groups ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, levels := range groups {
+		for _, raw := range levels {
+			level := normalizeReasoningLevelValue(raw)
+			if level == "" || seen[level] {
+				continue
+			}
+			seen[level] = true
+			out = append(out, level)
+		}
+	}
+	return ReasoningLevelsSorted(out)
+}
+
+// normalizeReasoningLevelValue 把供应商写法收敛成稳定的小写档位值。
+//
+// 只做等价写法合并，不改变“有效思考档位”的数量：
+// max 仍是 max，xhigh 仍是 xhigh，none/off 仍是关闭档。
+func normalizeReasoningLevelValue(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ReasoningNone, "off", "disabled", "false":
+		return ReasoningNone
+	case ReasoningMin, "min":
+		return ReasoningMin
+	case ReasoningLow:
+		return ReasoningLow
+	case ReasoningMedium, "mid", "default":
+		return ReasoningMedium
+	case ReasoningHigh:
+		return ReasoningHigh
+	case ReasoningXHigh, "extra-high", "extra_high":
+		return ReasoningXHigh
+	case ReasoningMax:
+		return ReasoningMax
+	case ReasoningUltra:
+		return ReasoningUltra
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
 }

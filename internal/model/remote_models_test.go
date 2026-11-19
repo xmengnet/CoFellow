@@ -151,14 +151,17 @@ func TestListRemoteModelsParsesMetadata(t *testing.T) {
 	if rich.Name != "DeepSeek V4.1 Flash" {
 		t.Errorf("display name = %q, want 供应商给的展示名", rich.Name)
 	}
-	// 远端 "low"/"high"/"max" 只有三档中的两档可表示：max 收敛到 high，
-	// 与已有 high 合并，最终是 low/high 两档且有序。宁可不显示档位，
-	// 也不把本地体系里不存在的档位写进配置。
-	if len(rich.ReasoningLevels) != 2 {
-		t.Errorf("reasoning levels = %v, want 2 (low, high)", rich.ReasoningLevels)
-	} else if rich.ReasoningLevels[0] != config.ReasoningLow ||
-		rich.ReasoningLevels[1] != config.ReasoningHigh {
-		t.Errorf("reasoning levels not normalized/ordered: %v", rich.ReasoningLevels)
+	// 远端真实档位必须原样保留：low/high/max 是三档，不能把 max 折叠成 high。
+	// 旧实现会把这里压成 low/high 两档，导致设置页与 Composer 少一档、
+	// 选 max 时请求体也静默不下发 reasoning_effort。
+	wantLevels := []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax}
+	if len(rich.ReasoningLevels) != len(wantLevels) {
+		t.Fatalf("reasoning levels = %v, want %v", rich.ReasoningLevels, wantLevels)
+	}
+	for i, want := range wantLevels {
+		if rich.ReasoningLevels[i] != want {
+			t.Errorf("reasoning levels[%d] = %q, want %q (all=%v)", i, rich.ReasoningLevels[i], want, rich.ReasoningLevels)
+		}
 	}
 
 	// 只给 id 的模型：不能编造能力，全部留零值。
@@ -203,5 +206,55 @@ func TestListRemoteModelsDisplayNameFallsBack(t *testing.T) {
 	}
 	if models[0].Name != "" {
 		t.Errorf("display name identical to id should be dropped, got %q", models[0].Name)
+	}
+}
+
+// TestListRemoteModelsKeepsWideReasoningLevels 验证真实 /v1/models 形态下的 4~7 档模型。
+//
+// 回归背景：opendesign/deepseek-v4.1-flash 返回 low/high/max 三档，
+// gpt-6-sol 返回 low/medium/high/xhigh/max/ultra；旧实现把前者压成两档、
+// 后者压成三档，用户刷新模型后设置页与 Composer 都少档。
+func TestListRemoteModelsKeepsWideReasoningLevels(t *testing.T) {
+	const body = `{"data":[
+		{"id":"opendesign/deepseek-v4.1-flash","reasoning":true,
+		 "reasoning_levels":["low","high","max"],
+		 "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}]},
+		{"id":"auto/gpt-6-sol","reasoning":true,
+		 "reasoning_levels":["low","medium","high","xhigh","max","ultra"]},
+		{"id":"workbuddy/deepseek-v4.1-flash","reasoning":true,
+		 "reasoning_levels":["none","low","high","max"]}
+	]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "sk-test", Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	byID := map[string][]string{}
+	for _, m := range models {
+		byID[m.ID] = m.ReasoningLevels
+	}
+
+	want := map[string][]string{
+		"opendesign/deepseek-v4.1-flash": {"low", "high", "max"},
+		"auto/gpt-6-sol":                 {"low", "medium", "high", "xhigh", "max", "ultra"},
+		"workbuddy/deepseek-v4.1-flash":  {"none", "low", "high", "max"},
+	}
+	for id, expected := range want {
+		got := byID[id]
+		if len(got) != len(expected) {
+			t.Fatalf("%s levels = %v, want %v", id, got, expected)
+		}
+		for i := range expected {
+			if got[i] != expected[i] {
+				t.Fatalf("%s levels[%d] = %q, want %q (all=%v)", id, i, got[i], expected[i], got)
+			}
+		}
 	}
 }

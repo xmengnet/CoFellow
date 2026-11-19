@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -29,8 +30,6 @@ import (
 //   - 上限从 1152 提到 1280：原值在 1920~2560 的全屏窗口下完全锁死，
 //     用户反馈「全屏输入框显得有点小」。
 const (
-	conversationDraftWidth float32 = 672
-
 	// conversationContentRatio 是消息列 / 输入卡占可用列宽的比例。
 	// 0.88 与原版 1284 宽窗口下 864px 的实测值吻合，且随窗口单调增长，
 	// 不再出现「1284 和 1440 一样宽」的平台段。
@@ -91,6 +90,39 @@ func conversationContentWidthOf(windowWidth, sidebarWidth, sidePaneWidth float32
 // 1..8 行自适应（TextArea.Lines），超过 8 行在框内滚动；
 // 没有这个上限时 TextArea 会跟着父列撑满，单行内容也能占掉半屏高度。
 const editTextareaMaxHeight float32 = 160
+
+// reasoningInlineMaxRunes 是标题行右侧实时思考摘要的字数上限。
+// 够长到能看出模型在想什么，又不至于把标题行挤成多行。
+const reasoningInlineMaxRunes = 120
+
+// reasoningTail 取思考正文的末尾一段作为标题行右侧的实时摘要。
+//
+// 为什么取尾部而不是开头：思考是持续增长的，用户在「正在思考」时最关心
+// 「此刻在想什么」；开头那段早在几秒前就看过了，价值更低。
+// 单行显示（Rows: 1），超长由渲染层省略。
+func reasoningTail(text string, maxRunes int) string {
+	// 只取最后一行有内容的文本，避免把 markdown 结构（空行、列表符号）带进单行。
+	trimmed := strings.TrimRight(text, " \t\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	var last string
+	for i := len(lines) - 1; i >= 0; i-- {
+		if s := strings.TrimSpace(lines[i]); s != "" {
+			last = s
+			break
+		}
+	}
+	if last == "" {
+		return ""
+	}
+	runes := []rune(last)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return string(runes[len(runes)-maxRunes:])
+	}
+	return last
+}
 
 // renderConversationRow 渲染单条消息。
 // user 右对齐气泡；assistant 平铺（推理卡 → 工具卡 → Markdown 正文）。
@@ -199,43 +231,37 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 				})
 
 				// 原版 MessageActions：操作栏（编辑按钮、复制按钮）
-				ui.Row(c).Gap(6).Padding(4, 0, 0, 0).Children(func() {
+				ui.Row(c).Gap(2).Padding(4, 0, 0, 0).Children(func() {
 					// 1. 编辑按钮：只允许最后一条用户消息，且必须有对应的会话历史。
 					if app.canEditUserMessage(m) {
-						editBtn := ui.ButtonBase(c).Size(20, 20).Radius(4).
-							AlignItems(ui.Center).Justify(ui.Center).
-							Cursor(ui.CursorPointer).Label("Edit user message")
-						editBtn.Children(func() {
-							display.Icon(c, lucide.Pencil(), display.IconProps{Size: display.IconSmall}).
-								TextColor(tk.TextTertiary)
+						editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
+							Label: "Edit user message", Tip: "编辑这条消息", Size: iconBtnSmall,
 						})
 						if editBtn.Clicked() {
 							m.Editing = true
 							m.EditText = m.Text
 							app.StatusMessage = "Editing message"
 						}
-						overlay.Tooltip(c, editBtn, "编辑这条消息", overlay.TooltipProps{Placement: overlay.Top})
 					}
 
 					// 2. 复制按钮：点击复制到剪贴板；1.2s 内显示勾选反馈。
-					copyBtn := ui.ButtonBase(c).Size(20, 20).Radius(4).
-						AlignItems(ui.Center).Justify(ui.Center).
-						Cursor(ui.CursorPointer).Label("Copy user message")
+					// 反馈只换图标与激活底色，元素本身每帧只建一个——
+					// 先建元素再读动画状态，否则点击态与动画会分裂成两个元素。
+					copyProps := iconButtonProps{
+						Label: "Copy user message", Size: iconBtnSmall,
+					}
+					copyBtn, copyFg := iconButtonLook(c, copyProps)
 					copied := copyBtn.AnimateTo("copied", 0, ui.Animation{Duration: 1200 * time.Millisecond}) > 0
+					copyIcon := lucide.Copy()
+					if copied {
+						copyIcon = lucide.Check()
+					}
+					iconButtonWithIcon(c, copyBtn, copyIcon, copyProps.Size, copyFg)
 					if copyBtn.Clicked() {
 						c.WriteClipboard(m.Text)
 						copyBtn.Jump("copied", 1)
 						app.StatusMessage = "Copied user message"
 					}
-					copyIcon, copyTip := lucide.Copy(), "复制这条消息"
-					if copied {
-						copyIcon, copyTip = lucide.Check(), "已复制"
-					}
-					copyBtn.Children(func() {
-						display.Icon(c, copyIcon, display.IconProps{Size: display.IconSmall}).
-							TextColor(tk.TextTertiary)
-					})
-					overlay.Tooltip(c, copyBtn, copyTip, overlay.TooltipProps{Placement: overlay.Top})
 				})
 			})
 		})
@@ -256,21 +282,10 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 			app.errorCard(c, m, tk)
 		}
 
-		// 1. 推理卡：默认收起（原版 reasoning 默认折叠），流式期间也不自动展开。
-		if strings.TrimSpace(m.Reasoning) != "" {
-			app.reasoningCard(c, m)
-		}
-
-		// 2. 工具调用卡片
-		for _, tool := range m.Tools {
-			app.toolCard(c, tool)
-		}
-
-		// 3. 正文：MyGo Markdown（支持代码主题、长行换行与逐字 Reveal）。
-		if strings.TrimSpace(m.Text) != "" {
-			// 只有真正流式中的轮次走 Stream（逐字淡入）；历史加载保持静态。
-			app.renderMarkdown(c, m.Text, m.Done || !app.IsStreaming)
-		}
+		// 1–3. 按 parts 渲染：过程折叠为「已工作 N 秒」，最后一段正文常驻。
+		// 顺序与折叠边界由 message_parts.go / conversation_parts.go 决定；
+		// 没有 Parts 的消息在 renderAssistantParts 内部回退到旧的三段平铺。
+		app.renderAssistantParts(c, m)
 
 		// 4. 轮尾操作栏：只在本轮整个 Assistant 响应结束（末尾）且 Done 时渲染一次
 		if isLastAssistant && m.Done {
@@ -295,10 +310,10 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 					// 缩略图本身就是可点击区域：点击后打开原图预览弹窗。
 					// 用 ButtonBase 而不是给 Image 直接挂 onClick，保证键盘焦点与
 					// 「可点击」语义一致，也避免 Image 自己吞掉点击。
-					thumb := ui.ButtonBase(c).Size(132, 132).Radius(8).
+					thumb := ui.ButtonBase(c).Size(132, 132).Radius(tk.BorderRadius).
 						Cursor(ui.CursorPointer).Label("预览图片 " + a.Name)
 					thumb.Children(func() {
-						ui.Image(c, bmp).Size(132, 132).Radius(8)
+						ui.Image(c, bmp).Size(132, 132).Radius(tk.BorderRadius)
 					})
 					if thumb.Clicked() {
 						app.openImagePreview(a)
@@ -306,7 +321,7 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 					continue
 				}
 			}
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(6).
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(tk.BorderRadiusSM).
 				Background(tk.FillTertiary).Children(func() {
 				icon := lucide.FileText()
 				if a.Kind == AttachmentImage {
@@ -402,18 +417,26 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 }
 
 // errorCard 渲染本轮失败卡片：标题 + 可展开详情 + 重试。
+//
+// 为什么不用 feedback.Alert：Alert 只有静态 Title/Description 与关闭按钮，
+// 不支持「点详情就地展开」。这里的展开/收起是必要的——错误详情可能是一整段
+// 堆栈，直接铺开会淹没对话。样式上对齐 Alert 的 Soft 变体：
+// 语义底色 + 语义前景 + 24px 内边距级别的紧凑版。
 func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens) {
-	ui.Column(c).FillWidth().Padding(10, 12).Radius(10).Gap(6).
-		Background(tk.ErrorBg).Children(func() {
+	ui.Column(c).FillWidth().Padding(10, 12).Radius(tk.BorderRadiusLG).Gap(6).
+		Background(tk.ErrorBg).Border(1, tk.ErrorBorder).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.Error)
+				TextColor(tk.ErrorText)
 			display.Text(c, m.ErrorTitle, display.TextProps{FontSize: FontBody, Strong: true}).
-				TextColor(tk.Error)
+				TextColor(tk.ErrorText)
 			ui.Spacer(c)
 			if m.ErrorDetail != "" {
-				detail := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).
-					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("错误详情")
+				detail := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label("错误详情")
+				if detail.Hovered() {
+					detail.Background(tk.ErrorFill)
+				}
 				detail.Children(func() {
 					display.Text(c, map[bool]string{true: "收起", false: "详情"}[m.ErrorOpen], display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
@@ -424,16 +447,19 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 				}
 			}
 			if m.ErrorRetryable && app.isLatestAssistantTurn(m) {
-				retry := ui.PrimaryButton(c, "重试").Height(24).Label("Retry error")
+				retry := action.Button(c, "重试", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Small,
+				}).Label("Retry error")
 				if retry.Clicked() {
 					app.retryLastTurn()
 				}
 			}
 		})
 		if m.ErrorOpen && m.ErrorDetail != "" {
+			// 详情是可复制的事实（用户常要贴给他人），保持可选中。
 			display.Text(c, m.ErrorDetail, display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
-			})
+			}).Selectable()
 		}
 	})
 }
@@ -467,65 +493,47 @@ func (app *ChatApp) turnHeader(c *ui.Context, m *ChatMessageItem) {
 // assistantMessageActions 渲染助手消息操作栏（复制、重新生成、分支到新聊天）。
 // 每轮只调用一次（renderConversationRow 的 isLastAssistant 门控）。
 func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
-	tk := theme.TokensOf(c)
-
 	// 纯失败的轮次没有正文可复制，错误卡片里已经提供重试入口，不再重复操作栏。
 	if m.Failed && strings.TrimSpace(m.Text) == "" {
 		return
 	}
 
-	ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(4, 0, 0, 0).Children(func() {
+	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(4, 0, 0, 0).Children(func() {
 		// 1. 复制：复制整轮 assistant 文本（hydrate 后 m.Text 已合并本轮所有步骤的旁白与最终答复）。
-		copyBtn := ui.ButtonBase(c).Size(24, 24).Radius(4).
-			Background(tk.FillQuaternary).Cursor(ui.CursorPointer).
-			AlignItems(ui.Center).Justify(ui.Center).
-			Label("Copy response")
+		copyProps := iconButtonProps{Label: "Copy response", Size: iconBtnMiddle}
+		copyBtn, copyFg := iconButtonLook(c, copyProps)
 		copied := copyBtn.AnimateTo("copied", 0, ui.Animation{Duration: 1200 * time.Millisecond}) > 0
+		copyIcon := lucide.Copy()
+		if copied {
+			copyIcon = lucide.Check()
+		}
+		iconButtonWithIcon(c, copyBtn, copyIcon, copyProps.Size, copyFg)
+		overlay.Tooltip(c, copyBtn, map[bool]string{true: "已复制", false: "复制本轮回复"}[copied],
+			overlay.TooltipProps{Placement: overlay.Top})
 		if copyBtn.Clicked() {
 			c.WriteClipboard(m.Text)
 			copyBtn.Jump("copied", 1)
 			app.StatusMessage = "Copied response to clipboard"
 		}
-		copyIcon, copyTip := lucide.Copy(), "复制本轮回复"
-		if copied {
-			copyIcon, copyTip = lucide.Check(), "已复制"
-		}
-		copyBtn.Children(func() {
-			display.Icon(c, copyIcon, display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.TextTertiary)
-		})
-		overlay.Tooltip(c, copyBtn, copyTip, overlay.TooltipProps{Placement: overlay.Top})
 
 		// 2. 重新生成：只在最后一轮显示，避免误删后面的对话。
 		if app.isLatestAssistantTurn(m) {
-			retryBtn := ui.ButtonBase(c).Size(24, 24).Radius(4).
-				Background(tk.FillQuaternary).Cursor(ui.CursorPointer).
-				AlignItems(ui.Center).Justify(ui.Center).
-				Label("Retry")
-			retryBtn.Children(func() {
-				display.Icon(c, lucide.RotateCcw(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextTertiary)
+			retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
+				Label: "Retry", Tip: "重新生成本轮回复", Size: iconBtnMiddle,
 			})
 			if retryBtn.Clicked() {
 				app.retryLastTurn()
 			}
-			overlay.Tooltip(c, retryBtn, "重新生成本轮回复", overlay.TooltipProps{Placement: overlay.Top})
 		}
 
 		// 3. 分支：复制 fork 点及之前的全部历史到新会话；最后一条等价于复制整个会话。
 		if app.canBranchFromMessage(m) {
-			branchBtn := ui.ButtonBase(c).Size(24, 24).Radius(4).
-				Background(tk.FillQuaternary).Cursor(ui.CursorPointer).
-				AlignItems(ui.Center).Justify(ui.Center).
-				Label("Branch to new chat")
-			branchBtn.Children(func() {
-				display.Icon(c, lucide.GitFork(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextTertiary)
+			branchBtn := iconButton(c, lucide.GitFork(), iconButtonProps{
+				Label: "Branch to new chat", Tip: "分支到新聊天", Size: iconBtnMiddle,
 			})
 			if branchBtn.Clicked() {
 				app.BranchFromMessage(m)
 			}
-			overlay.Tooltip(c, branchBtn, "分支到新聊天", overlay.TooltipProps{Placement: overlay.Top})
 		}
 	})
 }
@@ -574,23 +582,48 @@ func (app *ChatApp) cancelMessageEdit(m *ChatMessageItem) {
 // 原版用 Brain 图标 + 摘要行 + chevron，内容 max-h 限制；这里用 ui.CollapsibleBase
 // 的触发器语义（可键盘 Enter/Space），视觉用 Lobe Block 承载。
 func (app *ChatApp) reasoningCard(c *ui.Context, m *ChatMessageItem) {
+	app.reasoningCardText(c, m, m.Reasoning)
+}
+
+// reasoningCardText 渲染一段思考的折叠卡。
+//
+// 参数化正文而不是固定读 m.Reasoning：parts 落地后一轮里可能有多段思考，
+// 每段各自成卡、各自展开，避免「点开哪一段都看到整轮思考」。
+func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text string) {
 	tk := theme.TokensOf(c)
 	label := "思考 · 持续了几秒"
-	if !m.Done {
-		label = "正在思考…"
+	streaming := !m.Done
+	if streaming {
+		label = "正在思考"
 	}
 
-	// 摘要行即折叠触发器：整行可点，含图标 + 文案 + 右侧 chevron。
+	// 摘要行即折叠触发器：整行可点，含图标 + 文案 + 实时思考摘要 + 右侧 chevron。
 	trigger := ui.ButtonBase(c).Row().Gap(8).PaddingX(4).AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).Label(label)
 	trigger.Children(func() {
-		// 推理还在流式时让 Brain 图标缓慢自转：静止图标与「已完成」的收起态
-		// 长得一样，用户看不出它其实仍在生成（截图反馈的「加载不会动」）。
-		display.Icon(c, lucide.Brain(), display.IconProps{
-			Size: display.IconSmall, Spin: !m.Done,
-		}).TextColor(tk.TextTertiary)
-		display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
-		ui.Spacer(c)
+		// 进行中不再让图标自转（截图反馈：旋转与整体观感不搭）。
+		// 改用原版的渐变扫光：文字本身做一条高亮带循环扫过（docs/ui-reference/
+		// 00-design-tokens.md「渐变扫光」；Lobe 的 TextProps.Shiny 即该效果）。
+		display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextTertiary)
+		display.Text(c, label, display.TextProps{
+			Type: display.TextSecondary, FontSize: FontBody, Shiny: streaming,
+		})
+
+		// 进行中：标题行右侧带一段实时思考内容，用户不用展开就能看到模型在想什么。
+		// 取最新一小段而不是全文，避免标题行被撑成多行。
+		if streaming {
+			if tail := reasoningTail(text, reasoningInlineMaxRunes); tail != "" {
+				display.Text(c, tail, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontBody, Rows: 1,
+				}).Grow(1).Basis(0).MinWidth(0)
+			} else {
+				ui.Spacer(c)
+			}
+		} else {
+			ui.Spacer(c)
+		}
+
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
 		// 收起时箭头指向右、展开转向下，与原版 rotate-90 一致。
 		if m.ReasoningOpen {
@@ -606,7 +639,7 @@ func (app *ChatApp) reasoningCard(c *ui.Context, m *ChatMessageItem) {
 		ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
 			ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
 			ui.Scroll(c).MaxHeight(240).Children(func() {
-				display.Text(c, m.Reasoning, display.TextProps{
+				display.Text(c, text, display.TextProps{
 					Type: display.TextSecondary, FontSize: FontBody,
 				})
 			})
@@ -661,12 +694,8 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 		ui.Spacer(c)
 
 		// 在右侧面板中打开检视
-		paneBtn := ui.ButtonBase(c).Size(22, 22).Radius(4).
-			AlignItems(ui.Center).Justify(ui.Center).
-			Cursor(ui.CursorPointer).Label("在右侧面板打开")
-		paneBtn.Children(func() {
-			display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).
-				TextColor(tk.TextTertiary)
+		paneBtn := iconButton(c, lucide.PanelRightOpen(), iconButtonProps{
+			Label: "在右侧面板打开", Tip: "在右侧面板打开", Size: iconBtnSmall,
 		})
 		if paneBtn.Clicked() {
 			app.openToolInSidePane(tool)

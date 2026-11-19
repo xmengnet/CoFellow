@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -335,9 +336,9 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 				// 报告：工具输出里的正文（已去掉 `=== Subagent [id] Report ===` 前缀）。
 				if report := subagentReport(tool.Output); report != "" {
 					display.Text(c, "报告", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-					ui.Scroll(c).MaxHeight(220).Children(func() {
+					layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 						display.Text(c, report, display.TextProps{FontSize: FontBody})
-					})
+					}).MaxHeight(220)
 				}
 			})
 		})

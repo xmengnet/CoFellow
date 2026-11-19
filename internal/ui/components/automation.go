@@ -93,7 +93,7 @@ func renderAutomationHeader(
 
 // headerActionButton 顶栏动作按钮（与插件市场「添加 / 插件管理」同规格）。
 func headerActionButton(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, emphasis bool) ui.Element {
-	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(8).Cursor(ui.CursorPointer).Label(label)
+	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
 
 	textColor := tk.Text
 	if emphasis {
@@ -307,7 +307,7 @@ func statusPill(c *ui.Context, text string, color display.TagColor) {
 
 // rowButton 行内小按钮（与插件市场行内按钮同规格）。
 func rowButton(c *ui.Context, tk *theme.Tokens, label, accessibilityLabel string) ui.Element {
-	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(8).
+	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(tk.BorderRadius).
 		Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
 	if btn.Hovered() {
 		btn.Background(tk.Fill)

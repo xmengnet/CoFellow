@@ -160,6 +160,15 @@ Overlay (BgElevated + 1px BorderSecondary + 10px radius)
 
 禁止把推理档位做成整页最大的黄色文字。档位是当前模型的属性，不是弹层标题。
 
+档位数量完全来自模型目录（`ReasoningLevelsSorted`），支持
+`none/minimal/low/medium/high/xhigh/max/ultra` 的任意子集；不得在 UI 上假定只有三档。
+设置页不提供第二份档位选择，唯一入口是这里的滑杆。
+
+供应商筛选行同样不设数量上限：胶囊放在 `ui.ScrollHorizontal` 里横向滚动，
+每个胶囊必须 `Shrink(0)`（否则 Row 会压缩内容、不产生滚动范围），
+视口宽度与面板一致（`modelMenuWidth = 320`）。末尾「未就绪」提示属于滚动内容，
+不挤占视口；回归见 `internal/ui/composer_panels_test.go::TestModelProviderRowScrollsWhenOverflowing`。
+
 模型行使用单行：`[provider logo] 模型名 [供应商名] [档位] [就绪/选中标记]`。
 供应商名只作为弱化辅助信息，用于区分同名模型，不得挤占模型名的主视觉。
 

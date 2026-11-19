@@ -96,16 +96,19 @@ const mcpHandshakeTimeout = 8 * time.Second
 
 // EnvCapabilities 系统环境与运行时探测结果
 type EnvCapabilities struct {
-	HasNode    bool   `json:"hasNode"`
-	NodePath   string `json:"nodePath,omitempty"`
-	HasNpx     bool   `json:"hasNpx"`
-	NpxPath    string `json:"npxPath,omitempty"`
-	HasPython  bool   `json:"hasPython"`
-	PythonPath string `json:"pythonPath,omitempty"`
-	HasUvx     bool   `json:"hasUvx"`
-	UvxPath    string `json:"uvxPath,omitempty"`
-	HasBun     bool   `json:"hasBun"`
-	BunPath    string `json:"bunPath,omitempty"`
+	HasNode  bool   `json:"hasNode"`
+	NodePath string `json:"nodePath,omitempty"`
+	// NodeVersion 是 `node -v` 的原始输出（如 v22.23.5）。探测失败为空串。
+	// 插件 MCP 的直跑决策依赖主版本，因此必须在探测阶段一次性取到，不能每次启动现查。
+	NodeVersion string `json:"nodeVersion,omitempty"`
+	HasNpx      bool   `json:"hasNpx"`
+	NpxPath     string `json:"npxPath,omitempty"`
+	HasPython   bool   `json:"hasPython"`
+	PythonPath  string `json:"pythonPath,omitempty"`
+	HasUvx      bool   `json:"hasUvx"`
+	UvxPath     string `json:"uvxPath,omitempty"`
+	HasBun      bool   `json:"hasBun"`
+	BunPath     string `json:"bunPath,omitempty"`
 }
 
 // DetectSystemEnvironment 探测宿主系统中可用的 Node、Python 等外部运行时环境
@@ -115,6 +118,7 @@ func DetectSystemEnvironment() EnvCapabilities {
 	if p, err := exec.LookPath("node"); err == nil {
 		env.HasNode = true
 		env.NodePath = p
+		env.NodeVersion = detectNodeVersion(p)
 	}
 	if p, err := exec.LookPath("npx"); err == nil {
 		env.HasNpx = true
@@ -158,6 +162,14 @@ type Projector struct {
 	diagMu sync.Mutex
 	// WorkspaceDir 当前工作区根目录，用于展开 ${ZCODE_PROJECT_DIR} 等占位符。
 	WorkspaceDir string
+	// LaunchMode 决定插件 MCP 子进程用什么运行时启动，见 ResolveLaunchSpec。
+	// 默认 auto：优先系统 Node 直跑，避免每个宿主背一份 Electron 二进制。
+	LaunchMode LaunchMode
+	// LazyStart 为真时 ProjectAll 只登记 MCP server 而不 spawn（默认行为）。
+	// 关掉它等价于回到「启动期同步拉起全部插件」的旧路径，用于对照与回退。
+	LazyStart bool
+	// pool 是懒启动模式的子进程池；初始化为 nil 表示不接管生命周期（LazyStart=false）。
+	pool *MCPPool
 }
 
 // NewProjector 创建能力投影器
@@ -170,7 +182,18 @@ func NewProjector(store *Store, skillReg *skills.Registry) *Projector {
 		env:        DetectSystemEnvironment(),
 		skillReg:   skillReg,
 		mcpClients: make(map[string]*mcp.Client),
+		LaunchMode: LaunchAuto,
+		LazyStart:  true,
 	}
+}
+
+// EnableLazyMCP 接入子进程池并开启懒启动。
+// 池的所有权仍属于调用方（Runtime），由它在退出时 Close；Projector 只借用。
+func (p *Projector) EnableLazyMCP(pool *MCPPool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pool = pool
+	p.LazyStart = pool != nil
 }
 
 // SystemEnv 返回检测到的系统环境能力
@@ -189,6 +212,12 @@ func (p *Projector) Diagnostics() []DiagnosticItem {
 	return copied
 }
 
+// projection 是一个待投影插件的运行态快照（安装记录 + 已解析清单）。
+type projection struct {
+	inst     InstalledPluginRecord
+	manifest *Manifest
+}
+
 // ProjectAll 扫描全部已安装并处于启用状态的插件，全量投影其技能与 MCP 服务器
 func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 	p.mu.Lock()
@@ -205,15 +234,20 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 	// 但它们的 cachePath 就在本地，必须一起投影出来才真的「能用」。
 	effective := p.store.EffectivePlugins()
 
-	type projection struct {
-		inst     InstalledPluginRecord
-		manifest *Manifest
-	}
-
 	var candidates []projection
 	for _, item := range effective {
 		if !item.Enabled {
 			continue
+		}
+
+		// 强依赖 ZCode 账号/前端的插件：手动开启时可以拉起，但要让用户知道为什么用不了，
+		// 否则只会看到「工具存在但每次调用都失败/无响应」，像 bug。
+		if reason, coupled := zcodeCoupledPluginNames[item.Name]; coupled {
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: item.ID,
+				Severity: "warning",
+				Message:  fmt.Sprintf("该插件在纯原生版中不可用：%s", reason),
+			})
 		}
 
 		manifest, err := LoadManifestFromDir(item.InstallPath)
@@ -254,6 +288,12 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 		if len(manifest.MCPServers) > 0 {
 			candidates = append(candidates, projection{inst: inst, manifest: manifest})
 		}
+	}
+
+	// 懒启动模式下只登记、不 spawn：应用空闲时不应有任何插件宿主进程。
+	// 工具元数据来自上次运行的缓存（见 MCPToolCache），首次真实调用时才拉起进程。
+	if p.LazyStart {
+		return p.registerLazyMCP(ctx, candidates)
 	}
 
 	// 3. 并行拉起 MCP 服务器：串行时 8 个服务器逐个握手要 2~3 秒，
@@ -415,13 +455,13 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 		}
 
 		var (
-			client *mcp.Client
-			err    error
+			client     *mcp.Client
+			discovered []mcp.DiscoveredTool
+			err        error
 		)
 
 		switch {
 		case strings.TrimSpace(srvCfg.Command) != "":
-			// 检查运行依赖（例如 node 或 python）
 			cmdName := strings.ToLower(filepath.Base(srvCfg.Command))
 			if strings.Contains(cmdName, "node") || strings.Contains(cmdName, "npx") {
 				if !p.env.HasNode && !p.env.HasNpx {
@@ -446,13 +486,18 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 			for i, a := range srvCfg.Args {
 				args[i] = expandVariables(a, vars, env)
 			}
+			cwd := expandVariables(srvCfg.Cwd, vars, env)
 
-			client, err = mcp.StartSubprocessClient(command, args, env)
+			// 归一化启动方式：官方插件的 __zcode-plugin-host 包装层可以剥掉，
+			// 直接用系统 Node 跑 server 入口，省掉每个宿主一份 Electron 运行时。
+			// spec.Fallback 保留原 wrapper 规格，直跑失败时行为不劣于改造前。
+			spec := ResolveLaunchSpec(inst.ID, command, args, env, cwd, p.LaunchMode, p.env)
+			client, discovered, err = p.dialStdioServer(ctx, inst.ID, srvName, spec)
 			if err != nil {
 				p.recordDiagnostic(DiagnosticItem{
 					PluginID: inst.ID,
 					Severity: "error",
-					Message:  describeStartError(srvName, command, err),
+					Message:  err.Error(),
 				})
 				continue
 			}
@@ -481,6 +526,17 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 				})
 				continue
 			}
+			// 远程传输的握手在下面统一做：stdio 已经在 dialStdioServer 里带超时完成。
+			discovered, err = handshakeAndList(ctx, client)
+			if err != nil {
+				_ = client.Close()
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: inst.ID,
+					Severity: "error",
+					Message:  fmt.Sprintf("MCP server '%s' handshake failed: %v", srvName, err),
+				})
+				continue
+			}
 
 		default:
 			p.recordDiagnostic(DiagnosticItem{
@@ -491,53 +547,93 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 			continue
 		}
 
-		// 握手并拉取工具清单。
-		// 真实插件可能指向需要 Electron 宿主的脚本（如官方 pdf 的 __zcode-plugin-host），
-		// 这类命令在纯 Go 下不会响应握手；必须给单次投影设超时，否则启动会被拖住。
-		srvCtx, cancel := context.WithTimeout(ctx, mcpHandshakeTimeout)
-		initErr := client.Initialize(srvCtx)
-		var discovered []mcp.DiscoveredTool
-		var listErr error
-		if initErr == nil {
-			discovered, listErr = client.ListTools(srvCtx)
-		}
-		cancel()
-
-		if initErr != nil {
-			_ = client.Close()
-			p.recordDiagnostic(DiagnosticItem{
-				PluginID: inst.ID,
-				Severity: "error",
-				Message:  fmt.Sprintf("Initialize MCP server '%s' failed: %v", srvName, initErr),
-			})
-			continue
-		}
-
-		if listErr != nil {
-			_ = client.Close()
-			p.recordDiagnostic(DiagnosticItem{
-				PluginID: inst.ID,
-				Severity: "error",
-				Message:  fmt.Sprintf("ListTools for MCP server '%s' failed: %v", srvName, listErr),
-			})
-			continue
-		}
-
 		p.diagMu.Lock()
 		p.mcpClients[namespacedKey] = client
 		p.diagMu.Unlock()
 
 		// 转接为 tools.Tool
 		for _, dt := range discovered {
-			// 工具名附带命名空间前缀，避免与内核内置工具冲突
+			// 工具名附带命名空间前缀，避免与内核内置工具冲突；
+			// 服务端真实工具名由 adapter 单独保留，tools/call 只发后者。
 			namespacedToolName := fmt.Sprintf("%s__%s", manifest.Name, dt.Name)
-			dt.Name = namespacedToolName
-			adapter := mcp.NewToolAdapter(client, dt)
-			registeredTools = append(registeredTools, adapter)
+			registeredTools = append(registeredTools, mcp.NewToolAdapterAs(client, namespacedToolName, dt))
 		}
 	}
 
 	return registeredTools, nil
+}
+
+// handshakeAndList 在单个超时预算内完成 initialize + tools/list。
+// 真实插件可能指向需要 Electron 宿主的脚本，这类命令在纯 Go 下不会响应握手；
+// 必须给单次投影设超时，否则启动会被拖住。
+func handshakeAndList(ctx context.Context, client *mcp.Client) ([]mcp.DiscoveredTool, error) {
+	srvCtx, cancel := context.WithTimeout(ctx, mcpHandshakeTimeout)
+	defer cancel()
+
+	if err := client.Initialize(srvCtx); err != nil {
+		return nil, fmt.Errorf("initialize failed: %w", err)
+	}
+	tools, err := client.ListTools(srvCtx)
+	if err != nil {
+		return nil, fmt.Errorf("tools/list failed: %w", err)
+	}
+	return tools, nil
+}
+
+// dialStdioServer 启动 stdio MCP 子进程并完成握手。
+//
+// 直跑（system-node / electron）只在握手阶段才能确认真的可用——进程起得来不代表会响应
+// JSON-RPC。因此 spec.Fallback 存在时，任何失败（启动失败或握手失败）都要回退到原 wrapper，
+// 保证改造后的行为不劣于改造前；只有回退也失败才返回错误。
+func (p *Projector) dialStdioServer(ctx context.Context, pluginID, srvName string, spec LaunchSpec) (*mcp.Client, []mcp.DiscoveredTool, error) {
+	client, tools, err := startAndHandshake(ctx, srvName, spec)
+	if err == nil {
+		if spec.Mode != LaunchWrapper {
+			p.recordDiagnostic(DiagnosticItem{
+				PluginID: pluginID,
+				Severity: "info",
+				Message:  fmt.Sprintf("MCP server '%s' launched via %s", srvName, spec.Mode),
+			})
+		}
+		return client, tools, nil
+	}
+
+	if spec.Fallback == nil {
+		return nil, nil, err
+	}
+
+	p.recordDiagnostic(DiagnosticItem{
+		PluginID: pluginID,
+		Severity: "warning",
+		Message: fmt.Sprintf("MCP server '%s' failed on %s (%v); fell back to plugin host wrapper",
+			srvName, spec.Mode, err),
+	})
+	client, tools, fallbackErr := startAndHandshake(ctx, srvName, *spec.Fallback)
+	if fallbackErr != nil {
+		return nil, nil, fmt.Errorf("MCP server '%s' failed both natively and via wrapper: %v / %w",
+			srvName, err, fallbackErr)
+	}
+	return client, tools, nil
+}
+
+// startAndHandshake 是「启动 + 握手」的最小单元；失败时保证已关闭进程，不泄漏子进程。
+func startAndHandshake(ctx context.Context, srvName string, spec LaunchSpec) (*mcp.Client, []mcp.DiscoveredTool, error) {
+	client, err := mcp.StartSubprocessClientSpec(mcp.SubprocessSpec{
+		Command: spec.Command,
+		Args:    spec.Args,
+		Env:     spec.Env,
+		Cwd:     spec.Cwd,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s", describeStartError(srvName, spec.Command, err))
+	}
+
+	tools, err := handshakeAndList(ctx, client)
+	if err != nil {
+		_ = client.Close()
+		return nil, nil, fmt.Errorf("MCP server '%s' handshake failed: %w", srvName, err)
+	}
+	return client, tools, nil
 }
 
 // Close 关闭所有由投影器维护的外部子进程客户端

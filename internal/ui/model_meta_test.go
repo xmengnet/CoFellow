@@ -42,6 +42,25 @@ func TestFillMissingModelMeta(t *testing.T) {
 			t.Errorf("local values overwritten: %+v", local)
 		}
 	})
+
+	t.Run("档位刷新以远端为准并补回缺失档位", func(t *testing.T) {
+		// 历史数据被旧版本折叠成 low/high；远端已声明 low/high/max。
+		// 这里必须补回 max，否则用户重新刷新模型后仍然只有两档。
+		local := config.ModelSpec{ID: "m", ReasoningLevels: []string{"low", "high"}}
+		remote := config.ModelSpec{ID: "m", ReasoningLevels: []string{"low", "high", "max"}}
+		if !fillMissingModelMeta(&local, remote) {
+			t.Fatal("expected reasoning levels to be refreshed")
+		}
+		want := []string{"low", "high", "max"}
+		if len(local.ReasoningLevels) != len(want) {
+			t.Fatalf("reasoning levels = %v, want %v", local.ReasoningLevels, want)
+		}
+		for i := range want {
+			if local.ReasoningLevels[i] != want[i] {
+				t.Errorf("reasoning levels[%d] = %q, want %q", i, local.ReasoningLevels[i], want[i])
+			}
+		}
+	})
 }
 
 // TestMissingModelMetaCount 统计仍缺元数据的模型数，用于导入结果提示。

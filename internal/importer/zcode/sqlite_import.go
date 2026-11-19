@@ -30,17 +30,21 @@ const (
 	sqliteRelativePath = "cli/db/db.sqlite"
 	// memoryRelativeDir 记忆库相对于 ZCode 根目录的位置。
 	memoryRelativeDir = "cli/memories/projects"
-	// importedSessionsProject 导入会话统一归属的项目 ID。
+	// importedSessionsProject 是无法归属到任何项目时的兜底项目 ID。
+	//
+	// 阶段二起不再是「所有导入会话的统一归属」：宿主的 ResolveProject 回调
+	// 优先决定归属，只有回调缺失或返回空时才落到这里。该 ID 由 UI 侧
+	// EnsureImportProject 负责登记进 projects.json，否则侧栏「按项目」视图看不见。
 	importedSessionsProject = "zcode-imported"
 	// importedSessionPrefix 导入会话的稳定 ID 前缀，保证重复导入不产生新会话。
 	importedSessionPrefix = "sess_imported_"
 
 	// importableSessionFilter 是 SQL 侧可导入会话的过滤条件。
 	//
-	// 源库用 task_type 区分三种会话（本机实测 interactive 318 / fork 18 / subagent_child 169）：
+	// 源库用 task_type 区分三种会话（本机实测 interactive 327 / fork 18 / subagent_child 172）：
 	// subagent_child 是子智能体内部会话，属于某个主任务的分支工作，搬过来只会让
 	// 任务列表里混进几百个点进去看不懂的条目。这里只导入用户可见的主会话
-	// （interactive 与显式 fork）。未软删除的也一并排除。
+	// （interactive 与显式 fork）。软删除的也一并排除。
 	importableSessionFilter = `task_type IN ('interactive', 'fork')`
 )
 
@@ -48,24 +52,34 @@ const (
 type Detection struct {
 	// Found 表示本机存在原生 ZCode 数据目录。
 	Found bool
-	// MemoryCount 是可导入的记忆条数（不含 MEMORY.md 索引）。
+	// MemoryCount 是可导入的记忆条数（不含 MEMORY.md 与已导入项）。
 	MemoryCount int
 	// SessionCount 是可导入的会话条数（已导入的会被排除）。
 	SessionCount int
 	// DatabasePath 是会话库路径，仅用于界面展示（不存在时为空）。
 	DatabasePath string
-	// Projects 是可导入记忆所属的项目 hash 列表，用于按项目分桶导入。
-	Projects []string
+	// Projects 是按源项目聚合的可导入内容，供界面做二级勾选。
+	// 按会话数倒序；没有会话但有记忆的项目也会出现在这里。
+	Projects []ProjectBucket
+	// Projects 的补充说明：MemoryCount / SessionCount 是各桶之和，
+	// 两者口径必须一致（都排除已导入项），否则界面上的「全选」数字会对不上。
 }
 
 // ImportOptions 选择要导入的数据类型与目标位置。
 type ImportOptions struct {
-	Memories bool
-	Sessions bool
-	// TargetDir 是目标 MemoryStore 根目录（记忆导入写这里）。
-	TargetDir string
-	// WorkspacePath 用于把记忆归入对应项目的 hash 桶（空表示 global）。
-	WorkspacePath string
+	// Selection 是显式勾选范围（见 select.go）。零值表示什么都不导。
+	Selection ImportSelection
+	// ResolveProject 把源工作区路径映射到目标项目 ID。
+	//
+	// nil 或返回空串时落到兜底项目 importedSessionsProject。
+	// 用回调而不是布尔开关：归属是宿主的业务策略（按路径匹配已有项目、
+	// 全部归一、只导某些项目…），importer 只负责读源库写会话，不 import UI。
+	ResolveProject func(sourcePath string) string
+	// MemoryDirFor 把源记忆目录名（<slug>-<hash>）映射到目标记忆目录。
+	//
+	// nil 时按 config.ProjectMemoryDir(<源路径 hash>) 分桶，与 ZCode 的
+	// 目录名最后一节完全对齐，因此不同源项目的记忆不会互相覆盖。
+	MemoryDirFor func(memoryDirName string) string
 }
 
 // ImportResult 是一次导入的结果摘要。
@@ -74,7 +88,10 @@ type ImportResult struct {
 	SessionsImported int
 	MemoriesSkipped  int
 	SessionsSkipped  int
-	Errors           []string
+	// ProjectsTouched 是本次真正写入过会话的目标项目 ID。
+	// 供宿主在导入完成后只刷新这些项目的会话列表。
+	ProjectsTouched []string
+	Errors          []string
 }
 
 // importRecord 是持久化的导入记录，用于幂等。
@@ -91,6 +108,8 @@ type sqliteSessionRow struct {
 	Directory string
 	CreatedAt int64
 	UpdatedAt int64
+	// Imported 表示该会话已在导入记录里（外部赋值，不来自 SQL）。
+	Imported bool
 }
 
 // sqliteMessageRow 是 message 表里需要的一列。
@@ -186,10 +205,11 @@ func saveImportRecord(rec importRecord) error {
 	return os.Rename(tmpName, path)
 }
 
-// Detect 探测本机可导入的 ZCode 数据量。
+// Detect 探测本机可导入的 ZCode 数据量，并按源项目分桶。
 //
-// 记忆与会话分别统计：记忆按文件名去重（不含 MEMORY.md），会话按未导入的 ID 去重。
-// 任一数据源缺失时不报错，只把对应计数留 0 —— 引导页据此决定展示哪些选项。
+// 记忆与会话分别统计后合并成桶（见 select.go 的 buildBuckets）：
+// 会话按 directory 的 hash、记忆按目录名最后一节的 hash 对齐，
+// 因此同一个项目天然落进同一个桶。任一数据源缺失时不报错，只把对应计数留 0。
 func (imp *ZCodeImporter) Detect() (Detection, error) {
 	var det Detection
 	info, err := os.Stat(imp.zcodeBaseDir)
@@ -198,60 +218,38 @@ func (imp *ZCodeImporter) Detect() (Detection, error) {
 	}
 	det.Found = true
 
-	// 1. 记忆：遍历 cli/memories/projects/*/memory/*.md
-	memRoot := filepath.Join(imp.zcodeBaseDir, filepath.FromSlash(memoryRelativeDir))
-	if entries, err := os.ReadDir(memRoot); err == nil {
-		for _, proj := range entries {
-			if !proj.IsDir() {
-				continue
-			}
-			memDir := filepath.Join(memRoot, proj.Name(), "memory")
-			files, err := os.ReadDir(memDir)
-			if err != nil {
-				continue
-			}
-			hasFile := false
-			for _, f := range files {
-				if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") || f.Name() == "MEMORY.md" {
-					continue
-				}
-				det.MemoryCount++
-				if !hasFile {
-					hasFile = true
-				}
-			}
-			if hasFile {
-				det.Projects = append(det.Projects, proj.Name())
-			}
-		}
+	rec := loadImportRecord()
+
+	// 1. 记忆：遍历 cli/memories/projects/*/memory/*.md（排除 MEMORY.md 与已导入项）。
+	memories, err := imp.collectMemories()
+	if err != nil {
+		return det, fmt.Errorf("扫描 ZCode 记忆失败: %w", err)
 	}
 
-	// 2. 会话：打开只读库统计未导入的会话数。
+	// 2. 会话：打开只读库读取主会话，并标注已导入。
+	var sessions []sqliteSessionRow
 	sqlitePath := imp.SQLitePath()
-	if _, err := os.Stat(sqlitePath); err == nil {
+	if _, statErr := os.Stat(sqlitePath); statErr == nil {
 		det.DatabasePath = sqlitePath
-		db, err := openZCodeDB(sqlitePath)
-		if err != nil {
-			return det, fmt.Errorf("打开 ZCode 会话库失败: %w", err)
+		db, openErr := openZCodeDB(sqlitePath)
+		if openErr != nil {
+			return det, fmt.Errorf("打开 ZCode 会话库失败: %w", openErr)
 		}
-		defer func() { _ = db.Close() }()
-
-		rows, err := db.Query(`SELECT id FROM session WHERE time_deleted IS NULL AND ` + importableSessionFilter)
+		sessions, err = listZCodeSessions(db, 0)
+		_ = db.Close()
 		if err != nil {
 			return det, fmt.Errorf("读取会话列表失败: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
+	}
 
-		rec := loadImportRecord()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				continue
-			}
-			if !rec.Sessions[id] {
-				det.SessionCount++
-			}
-		}
+	for i := range sessions {
+		sessions[i].Imported = rec.Sessions[sessions[i].ID]
+	}
+
+	det.Projects = buildBuckets(sessions, memories)
+	for _, b := range det.Projects {
+		det.MemoryCount += b.MemoryCount
+		det.SessionCount += b.AvailableSessions()
 	}
 	return det, nil
 }
@@ -382,14 +380,18 @@ func loadZCodeMessages(db *sql.DB, sessionID string) ([]types.ModelMessage, erro
 
 // memoryFile 是待导入的一条记忆。
 type memoryFile struct {
-	ProjectHash string
-	Filename    string
-	Data        []byte
+	// ProjectDir 是源侧的记忆目录名，形如 "myclash-51f6f82d1addbfe1"。
+	// 它同时是导入记录的命名空间（避免不同项目同名文件互相覆盖）。
+	ProjectDir string
+	Filename   string
+	Data       []byte
 }
 
-// collectMemories 收集指定项目 hash 下（或全部项目下）尚未导入的记忆文件。
-// 空 hash 表示收集全部项目。
-func (imp *ZCodeImporter) collectMemories(projectHash string) ([]memoryFile, error) {
+// collectMemories 收集所有源项目下尚未导入的记忆文件。
+//
+// 不再接收 projectHash 参数：显式选择改由 ImportSelection.MemoryKeys 承担，
+// 探测与导入共用同一份「可导入集合」，避免两处各写一套过滤口径。
+func (imp *ZCodeImporter) collectMemories() ([]memoryFile, error) {
 	memRoot := filepath.Join(imp.zcodeBaseDir, filepath.FromSlash(memoryRelativeDir))
 	rec := loadImportRecord()
 
@@ -405,9 +407,6 @@ func (imp *ZCodeImporter) collectMemories(projectHash string) ([]memoryFile, err
 		if !proj.IsDir() {
 			continue
 		}
-		if projectHash != "" && proj.Name() != projectHash {
-			continue
-		}
 		memDir := filepath.Join(memRoot, proj.Name(), "memory")
 		files, err := os.ReadDir(memDir)
 		if err != nil {
@@ -417,7 +416,7 @@ func (imp *ZCodeImporter) collectMemories(projectHash string) ([]memoryFile, err
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") || f.Name() == "MEMORY.md" {
 				continue
 			}
-			// 导入记录以「项目 hash + 文件名」为键，避免不同项目下同名记忆互相覆盖。
+			// 导入记录以「源项目目录名 + 文件名」为键，避免不同项目下同名记忆互相覆盖。
 			key := proj.Name() + "/" + f.Name()
 			if rec.Memories[key] {
 				continue
@@ -426,76 +425,80 @@ func (imp *ZCodeImporter) collectMemories(projectHash string) ([]memoryFile, err
 			if err != nil {
 				continue
 			}
-			out = append(out, memoryFile{ProjectHash: proj.Name(), Filename: f.Name(), Data: data})
+			out = append(out, memoryFile{ProjectDir: proj.Name(), Filename: f.Name(), Data: data})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].ProjectHash != out[j].ProjectHash {
-			return out[i].ProjectHash < out[j].ProjectHash
+		if out[i].ProjectDir != out[j].ProjectDir {
+			return out[i].ProjectDir < out[j].ProjectDir
 		}
 		return out[i].Filename < out[j].Filename
 	})
 	return out, nil
 }
 
-// projectHashFor 返回导入目标的工作区 hash（空工作区回落到 global）。
-func projectHashFor(workspacePath string) string {
-	if strings.TrimSpace(workspacePath) == "" {
-		return "global"
-	}
-	return store.ComputeProjectHash(workspacePath)
-}
-
 // Import 执行导入：记忆写目标 MemoryStore，会话写目标 SessionStore。
 //
-// 幂等由 ~/.cofellow/imports/zcode.json 保证：已记录的项目/文件或会话 ID 直接跳过。
+// 幂等由 ~/.cofellow/imports/zcode.json 保证：已记录的记忆 key 或会话 ID 直接跳过。
 // 所有源数据只读，绝不回写 ~/.zcode。
 func (imp *ZCodeImporter) Import(opts ImportOptions, sessStore *session.SessionStore) (ImportResult, error) {
 	var res ImportResult
+	sel := opts.Selection
+	if !sel.Memories && !sel.Sessions {
+		return res, nil
+	}
 	if !imp.DetectZCodeInstallation() {
 		return res, fmt.Errorf("未检测到本机 ZCode 数据目录: %s", imp.zcodeBaseDir)
 	}
 	rec := loadImportRecord()
 	dirty := false
 
-	// 1. 记忆
-	if opts.Memories && opts.TargetDir != "" {
-		target, err := store.NewMemoryStore(opts.TargetDir)
+	// 1. 记忆：按源项目分桶写入各自的 MemoryStore。
+	//
+	// 同一个源项目下的记忆共用一个 store（NewMemoryStore 会建目录、每次 SaveMemory
+	// 都要重写 MEMORY.md 索引），逐条新建既浪费又把同一份索引读了又写。
+	if sel.Memories {
+		files, err := imp.collectMemories()
 		if err != nil {
-			res.Errors = append(res.Errors, "打开目标记忆库失败: "+err.Error())
-		} else {
-			files, err := imp.collectMemories("")
-			if err != nil {
-				res.Errors = append(res.Errors, "扫描 ZCode 记忆失败: "+err.Error())
-			}
-			for _, f := range files {
-				key := f.ProjectHash + "/" + f.Filename
-				entry, parseErr := parseImportedMemory(f.ProjectHash, f.Filename, f.Data)
-				if parseErr != nil {
-					res.Errors = append(res.Errors, f.Filename+": "+parseErr.Error())
-					continue
-				}
-				if err := target.SaveMemory(entry); err != nil {
-					res.Errors = append(res.Errors, f.Filename+": "+err.Error())
-					continue
-				}
-				rec.Memories[key] = true
-				dirty = true
-				res.MemoriesImported++
-			}
-			if len(files) == 0 {
-				res.MemoriesSkipped = 0
-			}
+			res.Errors = append(res.Errors, "扫描 ZCode 记忆失败: "+err.Error())
 		}
-	} else if opts.Memories {
-		res.Errors = append(res.Errors, "记忆导入缺少目标目录")
+		stores := map[string]*store.MemoryStore{}
+		for _, f := range files {
+			key := f.ProjectDir + "/" + f.Filename
+			if !sel.wantsMemory(key) {
+				res.MemoriesSkipped++
+				continue
+			}
+			target, ok := stores[f.ProjectDir]
+			if !ok {
+				targetDir := imp.memoryTargetDir(opts, f.ProjectDir)
+				target, err = store.NewMemoryStore(targetDir)
+				if err != nil {
+					res.Errors = append(res.Errors, "打开目标记忆库失败: "+err.Error())
+					continue
+				}
+				stores[f.ProjectDir] = target
+			}
+			entry, parseErr := parseImportedMemory(f.ProjectDir, f.Filename, f.Data)
+			if parseErr != nil {
+				res.Errors = append(res.Errors, f.Filename+": "+parseErr.Error())
+				continue
+			}
+			if err := target.SaveMemory(entry); err != nil {
+				res.Errors = append(res.Errors, f.Filename+": "+err.Error())
+				continue
+			}
+			rec.Memories[key] = true
+			dirty = true
+			res.MemoriesImported++
+		}
 	}
 
 	// 2. 会话
-	if opts.Sessions {
+	if sel.Sessions {
 		if sessStore == nil {
 			res.Errors = append(res.Errors, "会话存储未初始化")
-		} else if err := imp.importSessions(sessStore, &rec, &res); err != nil {
+		} else if err := imp.importSessions(opts, sessStore, &rec, &res); err != nil {
 			res.Errors = append(res.Errors, "导入会话失败: "+err.Error())
 		} else {
 			dirty = true
@@ -510,8 +513,22 @@ func (imp *ZCodeImporter) Import(opts ImportOptions, sessStore *session.SessionS
 	return res, nil
 }
 
+// memoryTargetDir 解析某个源项目的记忆落盘目录。
+//
+// 默认按「源项目目录名里的 hash」分桶，与 ZCode 侧 <slug>-<hash> 布局对齐，
+// 因此不同源项目的记忆不会互相覆盖；宿主可用 MemoryDirFor 覆盖
+// （例如全部导进当前工作区）。
+func (imp *ZCodeImporter) memoryTargetDir(opts ImportOptions, projectDir string) string {
+	if opts.MemoryDirFor != nil {
+		if dir := opts.MemoryDirFor(projectDir); dir != "" {
+			return dir
+		}
+	}
+	return filepath.Join(config.MemoriesDir(), "projects", memoryDirHash(projectDir), "memory")
+}
+
 // importSessions 逐个会话读取并写入目标 SessionStore。
-func (imp *ZCodeImporter) importSessions(sessStore *session.SessionStore, rec *importRecord, res *ImportResult) error {
+func (imp *ZCodeImporter) importSessions(opts ImportOptions, sessStore *session.SessionStore, rec *importRecord, res *ImportResult) error {
 	sqlitePath := imp.SQLitePath()
 	if _, err := os.Stat(sqlitePath); err != nil {
 		return fmt.Errorf("会话库不存在: %s", sqlitePath)
@@ -526,8 +543,13 @@ func (imp *ZCodeImporter) importSessions(sessStore *session.SessionStore, rec *i
 	if err != nil {
 		return err
 	}
+	touched := map[string]bool{}
 	for _, row := range rows {
 		if rec.Sessions[row.ID] {
+			res.SessionsSkipped++
+			continue
+		}
+		if !opts.Selection.wantsSession(row.ID) {
 			res.SessionsSkipped++
 			continue
 		}
@@ -543,11 +565,17 @@ func (imp *ZCodeImporter) importSessions(sessStore *session.SessionStore, rec *i
 			continue
 		}
 
+		projectID := importedSessionsProject
+		if opts.ResolveProject != nil {
+			if resolved := opts.ResolveProject(row.Directory); resolved != "" {
+				projectID = resolved
+			}
+		}
 		sess := &session.Session{
 			ID:            importedSessionPrefix + row.ID,
 			Title:         importedTitle(row.Title),
-			WorkspacePath: row.Directory,
-			ProjectID:     importedSessionsProject,
+			WorkspacePath: normalizeSourcePath(row.Directory),
+			ProjectID:     projectID,
 			CreatedAt:     timeFromMillis(row.CreatedAt),
 			UpdatedAt:     timeFromMillis(row.UpdatedAt),
 			Messages:      messages,
@@ -558,7 +586,12 @@ func (imp *ZCodeImporter) importSessions(sessStore *session.SessionStore, rec *i
 		}
 		rec.Sessions[row.ID] = true
 		res.SessionsImported++
+		touched[projectID] = true
 	}
+	for id := range touched {
+		res.ProjectsTouched = append(res.ProjectsTouched, id)
+	}
+	sort.Strings(res.ProjectsTouched)
 	return nil
 }
 

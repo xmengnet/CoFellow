@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
@@ -105,6 +106,8 @@ type Runtime struct {
 	memoryEnabled bool
 	PluginStore   *plugin.Store
 	PluginProj    *plugin.Projector
+	// PluginPool 管理插件 MCP 子进程的按需启动与空闲回收（唯一生命周期所有者）。
+	PluginPool *plugin.MCPPool
 	// pluginMu 保护 PluginProj 指针：重投影在后台 goroutine 替换投影器，
 	// UI 线程同时通过 PluginDiagnostics 读取旧快照，必须成对加锁。
 	pluginMu sync.RWMutex
@@ -308,11 +311,21 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	// 4.10 挂载插件市场已安装插件（Skills 与 MCP Tools）
+	//
+	// 懒启动：ProjectAll 只登记 MCP server 与工具元数据，不 spawn 子进程。
+	// 应用启动/空闲时不应有任何插件宿主进程（每个宿主约 70–150MB）。
 	pluginStore := plugin.NewStore(plugin.DefaultPluginsDir())
 	_ = pluginStore.EnsureDirectories()
+	launchMode := plugin.NormalizeLaunchMode(cfg.Plugins.MCPRuntime())
+	pluginPool := plugin.NewMCPPool(launchMode, plugin.DetectSystemEnvironment(),
+		cfg.Plugins.MCPIdleGrace(), nil)
 	pluginProj := plugin.NewProjector(pluginStore, skillReg)
 	pluginProj.WorkspaceDir = rcfg.WorkspacePath
-	if projectedTools, err := pluginProj.ProjectAll(ctx); err == nil {
+	pluginProj.LaunchMode = launchMode
+	// LazyStart 关闭时回到「启动期同步拉起」，用于对照与回退。
+	pluginProj.EnableLazyMCP(pluginPool)
+	pluginProj.LazyStart = cfg.Plugins.MCPLazyStart()
+	if projectedTools, err := projectToolsWithSeed(ctx, pluginProj, pluginPool); err == nil {
 		for _, pt := range projectedTools {
 			_ = reg.Register(pt)
 		}
@@ -381,6 +394,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		memoryEnabled:  memoryEnabled,
 		PluginStore:    pluginStore,
 		PluginProj:     pluginProj,
+		PluginPool:     pluginPool,
 		MCPClients:     mcpClients,
 		Callbacks:      rcfg.Callbacks,
 	}
@@ -403,7 +417,12 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 		return nil
 	}
 
-	// 1. 关掉旧的 MCP 子进程，避免端口/管道泄漏
+	// 1. 只失效受影响的进程，不无差别杀掉全部插件宿主。
+	//    懒启动模式下进程由 PluginPool 管理：重投影只要求它下次按新配置重建，
+	//    仍在被其他插件会话使用的宿主不该被牵连关闭。
+	if r.PluginPool != nil {
+		r.PluginPool.Reset()
+	}
 	_ = oldProj.Close()
 
 	// 2. 重建 skills 注册表：只保留插件目录之外的固定来源不受影响，
@@ -415,8 +434,11 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 
 	projector := plugin.NewProjector(r.PluginStore, skillReg)
 	projector.WorkspaceDir = r.workspacePath
+	projector.LaunchMode = plugin.NormalizeLaunchMode(r.Config.Plugins.MCPRuntime())
+	projector.EnableLazyMCP(r.PluginPool)
+	projector.LazyStart = r.Config.Plugins.MCPLazyStart()
 
-	projected, err := projector.ProjectAll(ctx)
+	projected, err := projectToolsWithSeed(ctx, projector, r.PluginPool)
 	if err != nil {
 		return err
 	}
@@ -477,6 +499,10 @@ func (r *Runtime) currentSystemPrompt() string {
 	defer r.systemPromptMu.RUnlock()
 	return r.systemPrompt
 }
+
+// pluginReprojectTimeout 是换工作区时重建插件投影的预算。
+// 懒启动下只扫本地清单，正常远低于此；关闭懒启动的调试路径也能在超时后放弃。
+const pluginReprojectTimeout = 60 * time.Second
 
 // SetWorkspace 把运行时切换到指定工作区。
 //
@@ -541,12 +567,22 @@ func (r *Runtime) SetWorkspace(path string) error {
 		}
 	}
 
-	// 插件投影按工作区加载。
+	// 插件投影按工作区加载。子进程的 cwd 与 ZCODE_PROJECT_DIR 都绑在工作区上，
+	// 换工作区必须重建投影：既有 lazy adapter 的 key 会在池里重新登记，
+	// 旧进程随 Reset 关闭，下次调用按新 cwd 重启。
 	r.pluginMu.Lock()
 	if r.PluginProj != nil {
 		r.PluginProj.WorkspaceDir = toolRoot
 	}
 	r.pluginMu.Unlock()
+
+	// 懒启动模式下这一步只登记元数据，不 spawn 子进程，代价可忽略；
+	// 关闭懒启动（回退路径）时会同步拉起，属于已知的调试成本。
+	ctx, cancel := context.WithTimeout(context.Background(), pluginReprojectTimeout)
+	defer cancel()
+	if err := r.ReprojectPlugins(ctx); err != nil {
+		return fmt.Errorf("reproject plugins for workspace %q: %w", toolRoot, err)
+	}
 	return nil
 }
 
@@ -817,9 +853,33 @@ func (r *Runtime) Close() {
 	if proj != nil {
 		_ = proj.Close()
 	}
+	// 懒启动模式下插件宿主由池持有；池必须在投影器之后关闭，
+	// 否则仍在场的 lazy adapter 会指向已关闭的管道。
+	if r.PluginPool != nil {
+		_ = r.PluginPool.Close()
+	}
 	for _, client := range r.MCPClients {
 		_ = client.Close()
 	}
+}
+
+// projectToolsWithSeed 投影插件工具，并在懒启动模式下补齐缺失的工具元数据。
+//
+// 冷启动（首次安装或插件升级后 configHash 变化）时本地没有 tools/list 缓存，
+// ProjectAll 只能返回 0 个插件工具。这里立刻做一次一次性采集（起进程、抓清单、
+// 立即关闭），再投影一次让工具可用；常态启动全部命中缓存，这段是零开销。
+func projectToolsWithSeed(ctx context.Context, proj *plugin.Projector, pool *plugin.MCPPool) ([]tools.Tool, error) {
+	projected, err := proj.ProjectAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pool == nil || !proj.LazyStart || !pool.SeedMissing(ctx) {
+		return projected, nil
+	}
+	if seeded, seedErr := proj.ProjectAll(ctx); seedErr == nil {
+		return seeded, nil
+	}
+	return projected, nil
 }
 
 // EnsureDefaultSession 获取或创建当前活动会话

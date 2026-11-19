@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -72,6 +73,68 @@ func TestModelPanelShowsProviderFilter(t *testing.T) {
 	}
 	if app.CurrentModel != before {
 		t.Errorf("provider filter must not change the model, got %q", app.CurrentModel)
+	}
+}
+
+// TestModelProviderRowScrollsWhenOverflowing 供应商胶囊超出面板宽度时必须可横向滚动。
+//
+// 回归背景：供应商行是普通 Row，自定义供应商一多就溢出到面板外并被裁掉，
+// 用户既看不到尾巴的供应商，也无法通过滚动触达。
+func TestModelProviderRowScrollsWhenOverflowing(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.ApplyModelSelection("p01", "model-01", "")
+
+	app.MenuProviders = nil
+	for i := 1; i <= 14; i++ {
+		id := fmt.Sprintf("p%02d", i)
+		app.MenuProviders = append(app.MenuProviders, config.ProviderConfig{
+			ID: id, Name: fmt.Sprintf("供应商 %02d", i), Protocol: "openai",
+			BaseURL: "http://127.0.0.1:1/v1",
+			Models:  []config.ModelSpec{{ID: fmt.Sprintf("model-%02d", i)}},
+		})
+	}
+	app.modelMenuLoaded = true
+	app.ModelMenuOpen = true
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	last := "筛选供应商 供应商 14"
+	before, ok := tt.Find(last)
+	if !ok {
+		t.Fatalf("last provider pill should be built; texts=%v", tt.Texts())
+	}
+	anchor, ok := tt.Find("筛选供应商 全部")
+	if !ok {
+		t.Fatal("全部 pill missing")
+	}
+	if before.X <= anchor.X {
+		t.Fatalf("last pill x=%v should be to the right of 全部 x=%v", before.X, anchor.X)
+	}
+	if app.ModelProviderScroll.MaxX <= 0 {
+		t.Fatalf("provider row has no horizontal scroll range: state=%+v all=%+v last=%+v",
+			app.ModelProviderScroll, anchor, before)
+	}
+
+	// 手动滚到末端：tail 胶囊必须进入视口并可点击（说明它没有被裁掉）。
+	app.ModelProviderScroll.X = app.ModelProviderScroll.MaxX
+	tt.Frame()
+
+	after, ok := tt.Find(last)
+	if !ok {
+		t.Fatalf("last provider pill disappeared after horizontal scroll")
+	}
+	if after.W <= 0 {
+		t.Fatalf("last provider pill is not visible after scrolling to end: %+v", after)
+	}
+	if err := tt.Click(last); err != nil {
+		t.Fatalf("last provider pill is not clickable after scrolling: %v", err)
+	}
+	tt.Frame()
+	if app.ModelMenuProviderID != "p14" {
+		t.Fatalf("clicking tail pill selected %q, want p14", app.ModelMenuProviderID)
 	}
 }
 

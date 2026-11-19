@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -11,6 +13,19 @@ const (
 	AppVersion     = "0.1.0"
 	DefaultDirName = ".cofellow"
 )
+
+// UserAgent 是所有对外 HTTP 请求使用的 User-Agent。
+//
+// 背景（用户报障「请求会话的 UA 是 go 默认的，需要改成我们自己的」）：
+// 此前只有插件图标下载显式设了 UA，模型请求与模型列表拉取都没设，
+// Go 的 net/http 会发 `Go-http-client/1.1`——既暴露实现语言，
+// 也让服务端无法按客户端做统计或限流。
+//
+// 格式沿用大多数 CLI 的惯例：`<产品>/<版本>`。
+// 不附加操作系统等指纹信息，避免不必要的用户可识别信息外泄。
+func UserAgent() string {
+	return AppName + "/" + AppVersion
+}
 
 var (
 	mu      sync.RWMutex
@@ -88,4 +103,70 @@ func EnsureDirectories() error {
 		}
 	}
 	return nil
+}
+
+// 测试进程防护：go test 二进制如果在没有显式设置 AppHome 的情况下走到写盘路径，
+// 就会把测试夹具数据写进用户真实的 ~/.cofellow（曾实际发生过一次：ui 包的
+// AddProject → SaveProjects 覆盖了真实的 projects.json，表现为「项目全丢了」）。
+//
+// 这里不阻止读取（读取真实数据做只读断言是合理的），只让**写入**在未隔离时失败，
+// 测试会立刻报错而不是悄悄破坏用户数据。
+
+// GuardedWrite 在测试环境里只允许写临时目录，拒绝写用户真实数据目录。
+// 生产环境（非测试二进制）直接执行。
+//
+// 为什么不能只判断「AppHome 被覆盖过」：ui 包的 TestMain 会 SetCustomAppHome，
+// 这只能证明**那个进程**隔离了；一旦某个测试在没有 TestMain 的进程里跑
+// （例如单独 go test 某个文件、或测试文件被临时移走后重新编译），
+// 判断就失效。真正的判据是**目标路径本身是否在系统临时目录下**。
+func GuardedWrite(what string, write func() error) error {
+	if !runningUnderGoTest() {
+		return write()
+	}
+	if !appHomeInTempDir() {
+		return fmt.Errorf("refusing to write %s under go test outside a temp directory (%s): "+
+			"call config.SetCustomAppHome(t.TempDir()) in the test (this protects the user's real data)",
+			what, AppHome())
+	}
+	return write()
+}
+
+// appHomeInTempDir 判断当前 AppHome 是否落在系统临时目录内。
+// os.MkdirTemp("") 与 t.TempDir() 都建在 TempDir 下，因此这是可靠判据。
+func appHomeInTempDir() bool {
+	// 未显式设置时 AppHome() 会返回 ~/.cofellow，必然不在临时目录内。
+	home := AppHome()
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return false
+	}
+	cleanHome, err := filepath.Abs(home)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(tempRoot, cleanHome)
+	if err != nil {
+		return false
+	}
+	// Rel 返回以 ".." 开头的路径说明不在 tempRoot 之内。
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// AppHomeIsIsolated 报告当前 AppHome 是否被显式覆盖（测试隔离的标志）。
+func AppHomeIsIsolated() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return appHome != ""
+}
+
+// runningUnderGoTest 判断当前进程是否是 go test 构建的二进制。
+// flag 包在测试二进制里注册了 -test.* 参数，据此判断而不引入 testing 依赖。
+func runningUnderGoTest() bool {
+	for _, arg := range os.Args {
+		if strings.HasPrefix(arg, "-test.") || strings.HasPrefix(arg, "--test.") {
+			return true
+		}
+	}
+	return strings.HasSuffix(os.Args[0], ".test") ||
+		strings.Contains(os.Args[0], "/_test/")
 }

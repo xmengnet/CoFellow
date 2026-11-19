@@ -53,6 +53,16 @@ type ChatMessageItem struct {
 	ReasoningOpen bool
 	Tools         []*ToolDisplayItem
 	Done          bool
+	// Parts 是助手消息的有序片段（思考/正文/工具按真实到达顺序）。
+	// 它是顺序的唯一真相；Text/Reasoning/Tools 是 rebuildDerived 产出的派生缓存。
+	// 见 message_parts.go 与 docs/message-stream-rendering-spec.md §3.2。
+	Parts []MessagePart
+	// FoldOpen 是过程折叠区的用户展开态；运行中/中断时强制展开，忽略此值。
+	FoldOpen bool
+	// TurnStartedAt / TurnDurationMs 是本轮工时，折叠标题「已工作 N 秒」用。
+	// 不读 TurnLoop 内部计时，避免与用量统计形成第二份事实。
+	TurnStartedAt  time.Time
+	TurnDurationMs time.Duration
 	// Attachments 是用户消息携带的图片/文件（历史消息从 ContentBlock 还原）。
 	Attachments []*Attachment
 	// SourceIndex 指向 CurrentSession.Messages 的下标，用于编辑/重试/分支定位；
@@ -144,6 +154,15 @@ type ChatApp struct {
 	ShowMoreTasks    bool
 	ExpandedProjects map[string]bool
 	Projects         []*ProjectItem // 项目实体列表（包含绑定物理路径）
+
+	// 任务列表标题行的两个入口（见 sidebar_search.go）：
+	// SidebarSearchState 是搜索弹窗的瞬时状态（不落盘），
+	// SidebarFilter 的 View 是侧栏视图的唯一事实并落盘 ui-state.json。
+	SidebarSearchState SidebarSearchState
+	SidebarFilter      SidebarFilterState
+	// SearchIndex 是会话正文的只读搜索索引（internal/session/search_index.go），
+	// 按文件 mtime 增量刷新，不参与会话事实。
+	SearchIndex *session.SearchIndex
 
 	// 侧栏拖拽的瞬时状态：overshoot 记录指针拖过宽度上下限的距离，回拖时
 	// 先抵消它再移动把手，避免在边界处抖动（对齐 mygo ui.Split 的处理）。
@@ -250,6 +269,8 @@ type ChatApp struct {
 	// ModelMenuProviderID 是模型面板里选中的供应商筛选（空串 = 全部）。
 	// 它只影响展示范围，不改当前模型选择——选择仍由模型行决定。
 	ModelMenuProviderID string
+	// ModelProviderScroll 是供应商胶囊行的横向滚动偏移（面板重新打开时保留）。
+	ModelProviderScroll ui.ScrollState
 	// modelTriggerWidth 缓存模型触发器展开前的宽度，用于展开态锁宽（避免开合抖动）。
 	modelTriggerWidth float32
 	// composerCompact 表示工具栏处于压缩态：卡片过窄时只留图标，
@@ -308,9 +329,12 @@ type ChatApp struct {
 	ImportDetect    zcode.Detection
 	ImportDetectAt  time.Time
 	ImportDetectErr string
-	// ImportOptions 是导入前的勾选项；会话默认不勾（本机实测源库有 500+ 会话）。
-	ImportSessions bool
-	ImportMemories bool
+	// ImportSelection 是导入范围的勾选树：会话按任务逐条、记忆按源项目分桶。
+	// 不持久化——它是一次操作的草稿，重开设置页按默认值重新勾选。
+	ImportSelection importSelectionState
+	// ImportExpandedBuckets 是导入树里已展开的源项目（桶键 → 是否展开）。
+	// 纯浏览偏好，不参与导入内容；与 ImportSelection 分开以免勾选被折叠影响。
+	ImportExpandedBuckets map[string]bool
 	// ImportResult 是最近一次导入的结果摘要，nil 表示还没导入过。
 	ImportResult *zcode.ImportResult
 	// ImportRunning 表示导入正在后台执行，用于禁用按钮并展示进度文案。
@@ -409,12 +433,18 @@ func NewChatApp(turnLoop *loop.TurnLoop, sessStore *session.SessionStore, memSto
 	app.syncPermissionModeFromConfig()
 	app.SyncSelectionToComposer()
 
+	// 侧栏视图默认「按项目」：零值空串会让筛选菜单里没有任何一项打勾。
+	// 随后 loadSidebarState 覆盖为用户上次的选择。
+	app.SidebarFilter.View = SidebarViewProjects
+
 	// 恢复上次退出时的侧栏折叠状态（项目分区 / 任务分区 / 各项目展开态）。
 	if st := loadSidebarState(); st != nil {
 		app.ProjectsExpanded = st.ProjectsExpanded
 		app.TasksExpanded = st.TasksExpanded
 		app.ShowMoreTasks = st.ShowMoreTasks
 		app.onboardingDone = st.OnboardingDone
+		// 视图偏好缺失或损坏时回落到「按项目」（见 NormalizeSidebarView）。
+		app.SidebarFilter.View = NormalizeSidebarView(st.SidebarView)
 		if st.ExpandedProjects != nil {
 			app.ExpandedProjects = st.ExpandedProjects
 		}
@@ -610,6 +640,8 @@ func (app *ChatApp) View(c *ui.Context) {
 		app.renderDeleteSessionModal(c)
 		app.renderSettingsModal(c)
 		app.renderPluginUserConfigModal(c)
+		// 侧栏任务搜索：弹窗未打开时只注册 Ctrl/Cmd+K。
+		app.renderSidebarSearch(c, sessions)
 
 		// 统一轻提示：保存结果、连接测试等一次性反馈都走同一个小弹窗，避免挤动底栏按钮。
 		app.flushToasts(c)
@@ -1182,10 +1214,15 @@ func (app *ChatApp) RenameSession(id, newTitle string) {
 // TriggerImportZCode 执行 ZCode 历史与会话的只读安全迁移。
 //
 // 已废弃的旧实现只导记忆、且写死 "global"：既不落当前项目分桶，也没有会话。
-// 保留此方法名作为「引导页/设置页导入按钮」的唯一入口，内部转调
-// zcodeImport.go 的统一流程（记忆按当前工作区分桶 + 会话按需导入）。
+// 保留此方法名作为「引导页/设置页导入按钮」的唯一入口，内部按当前勾选树
+// 转换成显式 Selection（见 zcode_import_selection.go）。
 func (app *ChatApp) TriggerImportZCode() {
-	app.StartZCodeImport(app.ImportSessions, app.ImportMemories)
+	app.ImportSelection.ready()
+	sel := app.ImportSelection.toImportSelection(app.ImportDetect)
+	if sel.Sessions {
+		app.ensureImportFallbackProject()
+	}
+	app.StartZCodeImport(sel)
 }
 
 // SubmitPrompt 提交用户问题并启动后台 Agent 轮次（Composer 入口）。
@@ -1309,6 +1346,9 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		// 流式期间也不自动展开；展开只由用户点击决定。
 		ReasoningOpen: false,
 		SourceIndex:   -1,
+		// 折叠标题「已工作 N 秒」的起点。结束时会冻结成 TurnDurationMs，
+		// 避免历史消息的工时随当前时钟继续增长。
+		TurnStartedAt: time.Now(),
 	}
 	app.Messages = append(app.Messages, assistMsg)
 	app.activeAssistMsg = assistMsg
@@ -1353,6 +1393,10 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 				app.IsStreaming = false
 				app.activeAssistMsg = nil
 				assistMsg.Done = true
+				// 冻结本轮工时：折叠标题用固定值，历史消息不会随时间增长。
+				if !assistMsg.TurnStartedAt.IsZero() {
+					assistMsg.TurnDurationMs = time.Since(assistMsg.TurnStartedAt)
+				}
 				app.StatusMessage = "Ready"
 				// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫，
 				// 避免统计页停在旧数字。
@@ -1563,24 +1607,38 @@ func (app *ChatApp) StopCurrentTurn() {
 	app.StatusMessage = "Stopped"
 }
 
-// AppendReasoningStream 实时追加接收到的深度思考 Token
+// AppendReasoningStream 实时追加接收到的深度思考 Token。
+// 写入 parts（顺序真相），再刷新派生字段；见 message_parts.go。
 func (app *ChatApp) AppendReasoningStream(chunk string) {
 	app.Dispatcher(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
 		if app.activeAssistMsg != nil {
+			appendReasoning(app.activeAssistMsg, chunk)
 			app.activeAssistMsg.Reasoning += chunk
 		}
 	})
 }
 
-// AppendTextStream 实时追加接收到的流式文本 Token
+// AppendTextStream 实时追加接收到的流式文本 Token。
+// 写入 parts（顺序真相），再同步派生字段；见 message_parts.go。
 func (app *ChatApp) AppendTextStream(chunk string) {
 	app.Dispatcher(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
-		if app.activeAssistMsg != nil {
-			app.activeAssistMsg.Text += chunk
+		m := app.activeAssistMsg
+		if m == nil {
+			return
+		}
+		// 必须看追加**之前**的末尾：appendText 之后末尾永远是 text part。
+		// 末尾已是正文 → 这次增量接在同一段里，直接拼（避免逐 token 重算整段）。
+		// 否则是新段落（前面刚跑过工具）→ 走 rebuildDerived，用空行与上一段分开。
+		continues := len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Kind == PartText
+		appendText(m, chunk)
+		if continues {
+			m.Text += chunk
+		} else {
+			rebuildDerived(m)
 		}
 	})
 }
@@ -2001,6 +2059,25 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				p.Models = append(p.Models, remote)
 				added++
 			}
+			// 档位集合以远端为准后，旧选择可能已不存在（例如历史只存了 high，
+			// 远端改成 low/high/max 且用户原来选的是被折叠前的 max）。
+			// 这里把选择校正到当前模型真实声明中的最高档，保证随后的请求能下发。
+			if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); ok &&
+				app.SettingsDraft.Selection.ProviderID == p.ID &&
+				len(m.ReasoningLevels) > 0 {
+				level := app.SettingsDraft.Selection.ReasoningLevel
+				valid := false
+				for _, candidate := range m.ReasoningLevels {
+					if candidate == level {
+						valid = true
+						break
+					}
+				}
+				if !valid {
+					levels := config.ReasoningLevelsSorted(m.ReasoningLevels)
+					app.SettingsDraft.Selection.ReasoningLevel = levels[len(levels)-1]
+				}
+			}
 			app.SettingsDraft.FetchSuccess = true
 			msg := fmt.Sprintf("获取成功: 共 %d 个模型，新增 %d 个", len(remote), added)
 			if enriched > 0 {
@@ -2083,13 +2160,6 @@ func (app *ChatApp) SelectDraftModel(providerID, modelID string) {
 	app.SettingsDraft.SaveResultMessage = ""
 }
 
-// SetDraftReasoning 设置思考档位
-func (app *ChatApp) SetDraftReasoning(level string) {
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	app.SettingsDraft.Selection.ReasoningLevel = level
-}
-
 // OpenModelDialog 打开新增/编辑模型弹窗
 func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 	app.mu.Lock()
@@ -2106,8 +2176,12 @@ func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 			draft.Vision = m.SupportsVision
 			draft.Tools = m.SupportsTools
 			draft.Reasoning = len(m.ReasoningLevels) > 0
+			draft.ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
 		}
 	}
+	// 浮点镜像必须在这里初始化：InputNumber 直接绑定它，
+	// 不投影的话打开弹窗会显示 0 而不是已有的上下文/输出上限。
+	draft.syncModelDialogNumbers()
 	app.SettingsDraft.ModelDialog = draft
 }
 
@@ -2124,6 +2198,8 @@ func (app *ChatApp) CommitModelDialog() {
 	defer app.mu.Unlock()
 
 	d := &app.SettingsDraft.ModelDialog
+	// 先把 InputNumber 的浮点镜像写回 int 字段，后续校验与落盘都读 Context/Output。
+	d.commitModelDialogNumbers()
 	p := app.SettingsDraft.ProviderByID(d.Provider)
 	if p == nil {
 		d.Error = "供应商不存在"
@@ -2147,7 +2223,14 @@ func (app *ChatApp) CommitModelDialog() {
 		SupportsVision:  d.Vision,
 		SupportsTools:   d.Tools,
 	}
-	if d.Reasoning {
+	switch {
+	case !d.Reasoning:
+		spec.ReasoningLevels = nil
+	case len(d.ReasoningLevels) > 0:
+		// 编辑已存在的模型时保留它真实的档位集合；不能在保存上下文窗口等
+		// 无关字段时把四/五档模型静默改回三档。
+		spec.ReasoningLevels = config.MergeReasoningLevels(d.ReasoningLevels)
+	default:
 		spec.ReasoningLevels = []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}
 	}
 
@@ -2270,7 +2353,10 @@ func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, mod
 	// 胶囊会显示成完全一样的文字。改用「可唯一辨识」的标签，与模型列表同一口径。
 	app.CurrentModelLabel = uniqueModelLabel(cfg, providerID, modelID, app.CurrentModelLabel)
 	if reasoningLevel == "" && len(app.CurrentReasoningLevels) > 0 {
-		reasoningLevel = app.CurrentReasoningLevels[len(app.CurrentReasoningLevels)-1]
+		// 配置里的档位未按强度排序（例如供应商返回 max 在前），
+		// 直接取末项会把 low 当成默认最高档；统一按真实强度排序后取最高。
+		levels := config.ReasoningLevelsSorted(app.CurrentReasoningLevels)
+		reasoningLevel = levels[len(levels)-1]
 	}
 	app.ThoughtLevel = ReasoningLevelLabel(reasoningLevel)
 }

@@ -2,10 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -27,21 +29,24 @@ import (
 const importDetectTTL = time.Second
 
 // RefreshZCodeDetection 重新探测本机 ZCode 数据（带 TTL 缓存）。
+//
+// 探测结果变化时按 spec §2.4 重置勾选：记忆默认全选、任务默认全不选。
+// 只在「首次探测」或显式 force 时重置，避免用户勾到一半因 TTL 到期丢选择。
 func (app *ChatApp) RefreshZCodeDetection(force bool) zcode.Detection {
 	if !force && !app.ImportDetectAt.IsZero() && time.Since(app.ImportDetectAt) < importDetectTTL {
 		return app.ImportDetect
 	}
 	imp := zcode.NewZCodeImporter("")
 	det, err := imp.Detect()
+	firstDetect := app.ImportDetectAt.IsZero()
 	app.ImportDetect = det
 	app.ImportDetectAt = time.Now()
 	if err != nil {
 		app.ImportDetectErr = err.Error()
 	} else {
 		app.ImportDetectErr = ""
-		// 首次检测且用户还没动过勾选时，按 spec §2.4 预设：记忆勾上、会话不勾。
-		if !app.ImportMemories && !app.ImportSessions && det.MemoryCount > 0 {
-			app.ImportMemories = true
+		if firstDetect || force {
+			app.ImportSelection = defaultImportSelection(det)
 		}
 	}
 	return det
@@ -49,32 +54,29 @@ func (app *ChatApp) RefreshZCodeDetection(force bool) zcode.Detection {
 
 // StartZCodeImport 在后台执行导入，完成后回写结果并刷新会话列表。
 //
-// 导入要读 500+ 会话与上百条记忆，放在后台协程里做，避免卡住 UI 帧；
+// 导入要读 300+ 会话与上百条记忆，放在后台协程里做，避免卡住 UI 帧；
 // 回写状态经 Dispatcher 调度，保证与 View 线程串行。
-func (app *ChatApp) StartZCodeImport(sessions, memories bool) {
+func (app *ChatApp) StartZCodeImport(sel zcode.ImportSelection) {
 	if app.ImportRunning {
 		return
 	}
-	if !sessions && !memories {
-		app.StatusMessage = "请至少选择一项要导入的内容"
+	if !sel.Memories && !sel.Sessions {
+		app.StatusMessage = importSelectionHint(app.ImportDetect)
 		return
 	}
 
 	app.mu.Lock()
 	app.ImportRunning = true
 	app.StatusMessage = "正在导入 ZCode 数据…"
-	targetDir := app.importTargetMemoryDir()
 	sessStore := app.SessionStore
-	workspacePath := app.importWorkspacePath()
+	resolveProject := app.importProjectResolver()
 	app.mu.Unlock()
 
 	go func() {
 		imp := zcode.NewZCodeImporter("")
 		res, err := imp.Import(zcode.ImportOptions{
-			Memories:      memories,
-			Sessions:      sessions,
-			TargetDir:     targetDir,
-			WorkspacePath: workspacePath,
+			Selection:      sel,
+			ResolveProject: resolveProject,
 		}, sessStore)
 
 		app.Dispatcher(func() {
@@ -118,33 +120,332 @@ func importSummaryText(res zcode.ImportResult) string {
 	return msg
 }
 
-// importWorkspacePath 返回导入时要归属的工作区路径：
-// 草稿态取草稿工作区，会话态取会话工作区，都没有则用进程 cwd。
-func (app *ChatApp) importWorkspacePath() string {
-	if app.Draft && app.DraftWorkspacePath != "" && app.DraftWorkspacePath != "." {
-		return app.DraftWorkspacePath
+// importInternalWorkspacePrefix 是 ZCode 内部工作区目录前缀。
+//
+// 这类目录（~/.zcode/workspace/default、<uuid>、draft-*）不是用户的真实项目，
+// 导入时不该为它们批量创建垃圾项目，统一归入兜底项目。
+const importInternalWorkspacePrefix = "/.zcode/workspace/"
+
+// importProjectResolver 构造「源工作区路径 → 目标项目 ID」的解析器。
+//
+// 规则（spec §11）：
+//  1. 归一化路径后匹配已登记项目 → 直接归入；
+//  2. ZCode 内部工作区 → 归入兜底项目「已导入的 ZCode 会话」；
+//  3. 其余 → 以源目录建一个新项目（Path 指向源目录，续聊时工作区正确）。
+//
+// 返回的回调在导入协程里被逐个会话调用，因此内部只读快照 + 命中即缓存，
+// 新建项目通过 Dispatcher 之外的 AddProject 完成（AddProject 自身加锁/写盘）。
+func (app *ChatApp) importProjectResolver() func(string) string {
+	// 快照当前项目路径 → ID，避免导入期间用户在 UI 上改项目导致并发读写。
+	byPath := make(map[string]string, len(app.Projects))
+	for _, p := range app.Projects {
+		if key := normalizeImportPath(p.Path); key != "" && key != "." {
+			byPath[key] = p.ID
+		}
 	}
-	if app.CurrentSession != nil && app.CurrentSession.WorkspacePath != "" {
-		return app.CurrentSession.WorkspacePath
+	resolved := map[string]string{}
+
+	return func(sourcePath string) string {
+		key := normalizeImportPath(sourcePath)
+		if key == "" || key == "." {
+			return importedSessionsProject
+		}
+		if id, ok := resolved[key]; ok {
+			return id
+		}
+
+		id, ok := byPath[key]
+		if !ok {
+			if isZCodeInternalWorkspace(key) {
+				id = importedSessionsProject
+			} else {
+				id = app.ensureImportProjectForPath(key)
+			}
+			byPath[key] = id
+		}
+		resolved[key] = id
+		return id
 	}
-	if app.MemoryStore != nil && app.MemoryStore.BaseDir() != "" {
-		// 记忆库根目录形如 ~/.cofellow/memories/projects/<hash>，
-		// 导入目标就写在当前库下面，工作区沿用会话/草稿的路径。
+}
+
+// normalizeImportPath 归一化路径用于项目匹配。
+//
+// 与 importer 侧 normalizeSourcePath 保持同一口径：Clean + 去尾分隔符，
+// 不解析符号链接、不改大小写（与 ComputeProjectHash 一致）。
+func normalizeImportPath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return ""
 	}
-	return ""
-}
-
-// importTargetMemoryDir 返回记忆导入的目标目录。
-// 优先用宿主注入的 MemoryStore（与运行时同一份，导完即可被召回）；没有则回落到默认布局。
-func (app *ChatApp) importTargetMemoryDir() string {
-	if app.MemoryStore != nil {
-		return app.MemoryStore.BaseDir()
+	cleaned := filepath.Clean(trimmed)
+	if cleaned == string(filepath.Separator) {
+		return cleaned
 	}
-	return ""
+	return strings.TrimRight(cleaned, string(filepath.Separator))
 }
 
-// ---------------------------------------------------------------- 引导页
+// isZCodeInternalWorkspace 判断路径是否位于 ZCode 的内部工作区。
+func isZCodeInternalWorkspace(path string) bool {
+	return strings.Contains(path, importInternalWorkspacePrefix)
+}
+
+// ensureImportProjectForPath 为源目录登记一个导入项目（已存在则复用）。
+//
+// 之所以要真的登记：默认「按项目」侧栏只渲染 app.Projects 里的项目，
+// 会话的 ProjectID 若指向一个未登记的项目，用户在侧栏里根本看不到它
+// （阶段一的真实缺陷，见 spec §11）。
+func (app *ChatApp) ensureImportProjectForPath(path string) string {
+	// 双检：导入协程是单线程的，但 AddProject 会写盘与改 app.Projects。
+	app.mu.Lock()
+	for _, p := range app.Projects {
+		if normalizeImportPath(p.Path) == path {
+			id := p.ID
+			app.mu.Unlock()
+			return id
+		}
+	}
+	name := filepath.Base(path)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "ZCode 导入"
+	}
+	id := app.uniqueProjectID(name)
+	app.mu.Unlock()
+
+	app.AddProject(&ProjectItem{ID: id, Name: name, Path: path})
+	return id
+}
+
+// ensureImportFallbackProject 登记「已导入的 ZCode 会话」兜底项目。
+//
+// 兜底项目在 UI 上必须存在，否则内部工作区的会话同样不可见。
+func (app *ChatApp) ensureImportFallbackProject() {
+	app.mu.Lock()
+	exists := app.GetProject(importedSessionsProject) != nil
+	app.mu.Unlock()
+	if exists {
+		return
+	}
+	app.AddProject(&ProjectItem{
+		ID:   importedSessionsProject,
+		Name: "已导入的 ZCode 会话",
+		Path: ".",
+	})
+}
+
+// ---------------------------------------------------------------- 项目/任务树
+
+// importExpandedBuckets 记录设置页里展开的项目（按桶键）。
+// 与勾选状态分开：展开只是浏览偏好，不影响导入内容。
+const importBucketRowLimit = 200
+
+// importBucketTree 渲染「项目 → 任务 + 记忆」二级勾选树。
+//
+// 层级：
+//
+//	[✓] 项目名                      12 个任务 · 28 条记忆
+//	      [✓] 记忆 28 条
+//	      [✓] 任务标题                 2 天前
+//	      [ ] 任务标题                 3 天前
+//
+// 勾项目行 = 勾它的全部任务；记忆是独立开关，不受任务全选影响。
+func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.Detection) {
+	if len(det.Projects) == 0 {
+		return
+	}
+	app.ImportSelection.ready()
+
+	ui.Column(c).FillWidth().Gap(2).Children(func() {
+		ui.Row(c).FillWidth().Height(32).Padding(4, 10).AlignItems(ui.Center).Children(func() {
+			display.Text(c, "按项目选择", display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
+			})
+			ui.Spacer(c)
+			sess, mem := app.ImportSelection.summary(det)
+			display.Text(c, fmt.Sprintf("已选 %d 个任务 · %d 条记忆", sess, mem), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
+		})
+
+		shown := 0
+		for _, bucket := range det.Projects {
+			if shown >= importBucketRowLimit {
+				display.Text(c, fmt.Sprintf("仅显示前 %d 个项目，其余项目可通过勾选全部任务导入",
+					importBucketRowLimit), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+				break
+			}
+			shown++
+			app.importBucketRow(c, tk, bucket)
+		}
+	})
+}
+
+// importBucketRow 渲染单个源项目及其子项。
+func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.ProjectBucket) {
+	expanded := app.ImportExpandedBuckets[b.Key]
+	state := app.ImportSelection.bucketSessionState(b)
+
+	ui.Column(c).FillWidth().Children(func() {
+		// 项目行
+		row := ui.Row(c).FillWidth().Height(40).Padding(4, 10).Gap(8).
+			AlignItems(ui.Center).Cursor(ui.CursorPointer).Radius(tk.BorderRadiusSM)
+		if row.Hovered() {
+			row.Background(tk.FillTertiary)
+		}
+
+		row.Children(func() {
+			// 三态勾选：控制该项目下的全部任务。
+			cb := ui.CheckboxStateBase(c, &state).Label("选择项目 " + b.Name)
+			cb.Children(func() { projectCheckboxFace(c, tk, state) })
+			if cb.Changed() {
+				app.ImportSelection.toggleBucketSessions(b, state == ui.CheckOn)
+			}
+
+			// 展开箭头：单独点击区域，避免和勾选冲突。
+			chevron := lucide.ChevronRight()
+			if expanded {
+				chevron = lucide.ChevronDown()
+			}
+			if action.ActionIcon(c, chevron, action.ActionIconProps{
+				Size: theme.Small, Title: "展开项目",
+			}).Clicked() {
+				if app.ImportExpandedBuckets == nil {
+					app.ImportExpandedBuckets = map[string]bool{}
+				}
+				app.ImportExpandedBuckets[b.Key] = !expanded
+			}
+
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+				display.Text(c, b.Name, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				display.Text(c, b.Path, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Code: true, Rows: 1,
+				})
+			})
+
+			display.Text(c, bucketSummaryText(b), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			})
+		})
+
+		if !expanded {
+			return
+		}
+
+		ui.Column(c).FillWidth().Padding(0, 10, 0, 22).Gap(1).Children(func() {
+			// 记忆开关：独立于任务勾选。
+			if memorySelectable(b) {
+				memOn := app.ImportSelection.memoryOn(b)
+				mrow := ui.Row(c).FillWidth().Height(30).Padding(2, 8).Gap(8).
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Radius(tk.BorderRadiusSM)
+				if mrow.Hovered() {
+					mrow.Background(tk.FillTertiary)
+				}
+				mrow.Children(func() {
+					memState := checkedOfBool(memOn)
+					cb := ui.CheckboxStateBase(c, &memState).Label("选择该项目记忆")
+					cb.Children(func() { projectCheckboxFace(c, tk, memState) })
+					if cb.Changed() {
+						app.ImportSelection.setMemory(b, memState == ui.CheckOn)
+					}
+					display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
+						TextColor(tk.TextSecondary)
+					display.Text(c, fmt.Sprintf("记忆 %d 条", b.MemoryCount),
+						display.TextProps{FontSize: FontSmall})
+					ui.Spacer(c)
+				})
+			}
+
+			// 任务列表
+			if len(b.Sessions) == 0 {
+				display.Text(c, "该项目没有可导入任务", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+				return
+			}
+			for _, item := range b.Sessions {
+				app.importSessionRow(c, tk, item)
+			}
+		})
+	})
+}
+
+// importSessionRow 渲染单条任务的可勾选行。
+func (app *ChatApp) importSessionRow(c *ui.Context, tk *theme.Tokens, item zcode.SessionItem) {
+	row := ui.Row(c).FillWidth().Height(28).Padding(2, 8).Gap(8).
+		AlignItems(ui.Center).Radius(tk.BorderRadiusSM)
+	if !item.Imported {
+		row.Cursor(ui.CursorPointer)
+		if row.Hovered() {
+			row.Background(tk.FillTertiary)
+		}
+	}
+	row.Children(func() {
+		on := app.ImportSelection.Sessions[item.ID]
+		state := ui.CheckOff
+		if item.Imported {
+			// 已导入项显示为「勾上但禁用」：用户能看出它已处理过，
+			// 又不会误以为还需要再导一次。
+			state = ui.CheckOn
+		} else if on {
+			state = ui.CheckOn
+		}
+		cb := ui.CheckboxStateBase(c, &state).Label("选择任务 " + item.Title)
+		if item.Imported {
+			cb.Disabled(true)
+		}
+		cb.Children(func() { projectCheckboxFace(c, tk, state) })
+		if cb.Changed() && !item.Imported {
+			app.ImportSelection.ready()
+			if state == ui.CheckOn {
+				app.ImportSelection.Sessions[item.ID] = true
+			} else {
+				delete(app.ImportSelection.Sessions, item.ID)
+			}
+		}
+
+		display.Text(c, item.Title, display.TextProps{
+			FontSize: FontSmall, Rows: 1, Type: textTypeForImported(tk, item.Imported),
+		})
+		ui.Spacer(c)
+		if item.Imported {
+			display.Text(c, "已导入", display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			})
+		} else if ts := formatRelativeTime(item.UpdatedAt); ts != "" {
+			display.Text(c, ts, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			})
+		}
+	})
+}
+
+// bucketSummaryText 生成项目行右侧的统计文案。
+func bucketSummaryText(b zcode.ProjectBucket) string {
+	parts := make([]string, 0, 2)
+	if b.SessionCount > 0 {
+		if b.Imported > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个任务（已导入 %d）", b.SessionCount, b.Imported))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d 个任务", b.SessionCount))
+		}
+	}
+	if b.MemoryCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d 条记忆", b.MemoryCount))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " · ")
+}
+
+// textTypeForImported 已导入项用次要色，降低视觉权重。
+func textTypeForImported(tk *theme.Tokens, imported bool) display.TextType {
+	if imported {
+		return display.TextSecondary
+	}
+	return display.TextDefault
+}
 
 // renderOnboarding 首次启动的引导页。
 //
@@ -174,11 +475,29 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 				})
 
 				// 检测结果卡片
-				app.onboardingDetectCard(c, tk, det)
+				app.onboardingDetectCard(c, tk, det, false)
+
+				// 细粒度选择入口：引导页只放总开关，具体项目/任务去设置页。
+				if det.Found && (det.MemoryCount > 0 || det.SessionCount > 0) {
+					link := ui.ButtonBase(c).Height(24).Padding(0, 4).Radius(tk.BorderRadiusSM).
+						Cursor(ui.CursorPointer).Label("选择具体项目与任务")
+					link.Children(func() {
+						display.Text(c, "选择具体项目与任务…", display.TextProps{
+							FontSize: FontSmall, Type: display.TextSecondary,
+						})
+					})
+					if link.Hovered() {
+						link.Background(tk.FillTertiary)
+					}
+					if link.Clicked() {
+						app.completeOnboarding()
+						app.OpenSettings(SettingsSectionImport)
+					}
+				}
 
 				// 底部动作
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					skip := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(8).
+					skip := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
 						Cursor(ui.CursorPointer).Label("跳过引导")
 					skip.Children(func() {
 						display.Text(c, "跳过", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
@@ -189,10 +508,12 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 					ui.Spacer(c)
 
-					if det.Found && (det.MemoryCount > 0 || det.SessionCount > 0) {
-						app.importActionButton(c, tk, "导入并开始使用", true)
+					hasData := det.Found && (det.MemoryCount > 0 || det.SessionCount > 0)
+					if hasData {
+						app.importActionButton(c, tk, "导入并开始使用")
 					} else {
-						app.importActionButton(c, tk, "开始使用", true)
+						// 没有可导入项时按钮就是「开始使用」：直接结束引导。
+						app.importStartButton(c, tk)
 					}
 				})
 			})
@@ -201,7 +522,10 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 }
 
 // onboardingDetectCard 渲染检测结果与勾选项。
-func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zcode.Detection) {
+//
+// 引导页只给「记忆 / 任务」两个总开关（首启时不该让用户面对 50 个项目树），
+// 细粒度选择通过「选择具体项目与任务」入口跳到设置页完成。
+func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zcode.Detection, showDetails bool) {
 	card := ui.Column(c).FillWidth().Padding(16).Gap(10).Radius(tk.BorderRadiusLG).
 		Background(tk.BgElevated).Border(1, tk.BorderSecondary)
 	card.Children(func() {
@@ -224,13 +548,13 @@ func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zc
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 		default:
-			display.Text(c, fmt.Sprintf("发现 ZCode 数据：%d 条记忆、%d 个会话", det.MemoryCount, det.SessionCount),
+			display.Text(c, fmt.Sprintf("发现 ZCode 数据：%d 条记忆、%d 个任务，分布在 %d 个项目",
+				det.MemoryCount, det.SessionCount, len(det.Projects)),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-			if det.MemoryCount > 0 {
-				app.importCheckbox(c, tk, "导入记忆", fmt.Sprintf("%d 条", det.MemoryCount), &app.ImportMemories)
-			}
-			if det.SessionCount > 0 {
-				app.importCheckbox(c, tk, "导入历史会话", fmt.Sprintf("%d 个（可稍后在设置里导入）", det.SessionCount), &app.ImportSessions)
+			if showDetails {
+				app.importBucketTree(c, tk, det)
+			} else {
+				app.importCategoryToggles(c, tk, det)
 			}
 			display.Text(c, "原始数据保持只读，重复导入会自动跳过已处理的内容。", display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
@@ -239,11 +563,49 @@ func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zc
 	})
 }
 
-// importCheckbox 渲染一行带说明文字的勾选项（自绘，避免原生 Checkbox 的字体不匹配）。
+// importCategoryToggles 渲染引导页的两个总开关：全部记忆 / 全部任务。
+func (app *ChatApp) importCategoryToggles(c *ui.Context, tk *theme.Tokens, det zcode.Detection) {
+	memOn := len(app.ImportSelection.MemoryBuckets) > 0
+	sessOn := len(app.ImportSelection.Sessions) > 0
+
+	if det.MemoryCount > 0 {
+		app.importCheckbox(c, tk, "导入全部记忆",
+			fmt.Sprintf("%d 条（%d 个项目）", det.MemoryCount, countMemoryBuckets(det)),
+			&memOn, func(on bool) {
+				app.ImportSelection.ready()
+				for _, b := range det.Projects {
+					app.ImportSelection.setMemory(b, on && memorySelectable(b))
+				}
+			})
+	}
+	if det.SessionCount > 0 {
+		app.importCheckbox(c, tk, "导入全部任务",
+			fmt.Sprintf("%d 个（可稍后在设置里挑选）", det.SessionCount),
+			&sessOn, func(on bool) {
+				app.ImportSelection.ready()
+				for _, b := range det.Projects {
+					app.ImportSelection.toggleBucketSessions(b, on)
+				}
+			})
+	}
+}
+
+// countMemoryBuckets 统计有记忆的项目数。
+func countMemoryBuckets(det zcode.Detection) int {
+	n := 0
+	for _, b := range det.Projects {
+		if memorySelectable(b) {
+			n++
+		}
+	}
+	return n
+}
+
+// importCheckbox 渲染一行带说明文字的勾选项。
 //
-// 用 Row + AlignItems(Center) 让 16px 方框与文字块垂直居中；
-// 直接把方框塞进 Column 会退化成「方框与首行文字顶端对齐」，看起来像错位。
-func (app *ChatApp) importCheckbox(c *ui.Context, tk *theme.Tokens, label, hint string, value *bool) {
+// onToggle 非 nil 时由调用方处理状态变更（用于一次性勾选多个子项）；
+// 为 nil 时只翻转传入的布尔值。
+func (app *ChatApp) importCheckbox(c *ui.Context, tk *theme.Tokens, label, hint string, value *bool, onToggle func(bool)) {
 	row := ui.Row(c).FillWidth().Height(44).Padding(8, 10).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer)
 	if row.Hovered() {
@@ -270,31 +632,41 @@ func (app *ChatApp) importCheckbox(c *ui.Context, tk *theme.Tokens, label, hint 
 	})
 	if row.Clicked() {
 		*value = !*value
+		if onToggle != nil {
+			onToggle(*value)
+		}
+	}
+}
+
+// importStartButton 渲染「开始使用」按钮：无数据可导时只结束引导。
+func (app *ChatApp) importStartButton(c *ui.Context, tk *theme.Tokens) {
+	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
+		Cursor(ui.CursorPointer).Label("开始使用").Background(tk.Primary)
+	if btn.Hovered() {
+		btn.Background(tk.PrimaryHover)
+	}
+	btn.Children(func() {
+		display.Text(c, "开始使用", display.TextProps{FontSize: FontBody, Strong: true}).
+			TextColor(tk.BgElevated)
+	})
+	if btn.Clicked() {
+		app.completeOnboarding()
 	}
 }
 
 // importActionButton 渲染导入/开始使用的主按钮。
-func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label string, primary bool) {
-	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(8).Cursor(ui.CursorPointer).Label(label)
+func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label string) {
+	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
 	if app.ImportRunning {
 		btn.Background(tk.FillSecondary).Disabled(true)
-	} else if primary {
-		btn.Background(tk.Primary)
 	} else {
-		btn.Background(tk.FillSecondary)
+		btn.Background(tk.Primary)
 	}
 	if btn.Hovered() && !app.ImportRunning {
-		if primary {
-			btn.Background(tk.PrimaryHover)
-		} else {
-			btn.Background(tk.FillTertiary)
-		}
+		btn.Background(tk.PrimaryHover)
 	}
 	btn.Children(func() {
-		fg := tk.Text
-		if primary {
-			fg = tk.BgElevated
-		}
+		fg := tk.BgElevated
 		if app.ImportRunning {
 			display.Text(c, "正在导入…", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			return
@@ -306,14 +678,18 @@ func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label st
 		return
 	}
 	det := app.ImportDetect
-	if !app.ImportMemories && !app.ImportSessions {
-		// 没有可导入项时按钮就是「开始使用」：直接结束引导。
-		app.completeOnboarding()
+	sel := app.ImportSelection.toImportSelection(det)
+	if !sel.Memories && !sel.Sessions {
+		app.StatusMessage = importSelectionHint(det)
 		return
 	}
+	// 登记兜底项目：内部工作区的会话会归到这里，项目不登记侧栏就看不见。
+	if sel.Sessions {
+		app.ensureImportFallbackProject()
+	}
+	// 引导页上点「导入并开始使用」意味着引导结束；设置页里 re-enter 不会重复写盘。
 	app.completeOnboarding()
-	app.StartZCodeImport(app.ImportSessions, app.ImportMemories)
-	_ = det
+	app.StartZCodeImport(sel)
 }
 
 // EnableOnboarding 由真实应用入口调用，开启首启引导。
@@ -356,7 +732,7 @@ func (app *ChatApp) completeOnboarding() {
 
 // renderSettingsImport 设置 → 数据与统计 → 导入 ZCode 数据。
 //
-// 与引导页同一套检测与勾选，但这里是常驻入口：可以随时重跑、查看上次结果。
+// 与引导页同一套检测，但这里是常驻入口：可以按项目/任务逐项挑选、随时重跑、查看上次结果。
 // 走 settingsScrollBody 以对齐其它设置分区的页宽与滚动行为。
 func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 	det := app.RefreshZCodeDetection(false)
@@ -364,18 +740,19 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			display.Text(c, "导入 ZCode 数据", display.TextProps{FontSize: FontTitle, Strong: true})
-			display.Text(c, "把本机原生 ZCode 的记忆与历史会话搬过来。原始数据只读，重复导入自动跳过。",
+			display.Text(c, "把本机原生 ZCode 的记忆与历史任务搬过来。可以按项目、按任务逐项挑选。"+
+				"原始数据只读，重复导入自动跳过。",
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 
-		app.onboardingDetectCard(c, tk, det)
+		app.onboardingDetectCard(c, tk, det, true)
 
 		if app.ImportResult != nil {
 			app.importResultCard(c, tk, *app.ImportResult)
 		}
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			refresh := ui.ButtonBase(c).Height(32).Padding(0, 14).Radius(8).
+			refresh := ui.ButtonBase(c).Height(32).Padding(0, 14).Radius(tk.BorderRadius).
 				Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label("重新检测")
 			refresh.Children(func() {
 				display.Text(c, "重新检测", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
@@ -384,9 +761,21 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 				app.RefreshZCodeDetection(true)
 			}
 
+			// 快捷选择：清空 / 全选记忆 / 全选任务。
+			if det.MemoryCount > 0 || det.SessionCount > 0 {
+				clear := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(tk.BorderRadius).
+					Cursor(ui.CursorPointer).Label("清空选择")
+				clear.Children(func() {
+					display.Text(c, "清空选择", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				})
+				if clear.Clicked() {
+					app.ImportSelection.reset()
+				}
+			}
+
 			ui.Spacer(c)
 
-			app.importActionButton(c, tk, "开始导入", true)
+			app.importActionButton(c, tk, "开始导入")
 		})
 	})
 }
@@ -397,9 +786,13 @@ func (app *ChatApp) importResultCard(c *ui.Context, tk *theme.Tokens, res zcode.
 		Background(tk.FillQuaternary).Border(1, tk.BorderSecondary)
 	card.Children(func() {
 		display.Text(c, "上次导入结果", display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, fmt.Sprintf("新增记忆 %d 条、会话 %d 个；跳过记忆 %d 条、会话 %d 个。",
+		display.Text(c, fmt.Sprintf("新增记忆 %d 条、任务 %d 个；跳过记忆 %d 条、任务 %d 个。",
 			res.MemoriesImported, res.SessionsImported, res.MemoriesSkipped, res.SessionsSkipped),
 			display.TextProps{FontSize: FontSmall})
+		if len(res.ProjectsTouched) > 0 {
+			display.Text(c, fmt.Sprintf("涉及 %d 个项目，侧栏已更新。", len(res.ProjectsTouched)),
+				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+		}
 		if len(res.Errors) > 0 {
 			display.Text(c, fmt.Sprintf("%d 项失败：", len(res.Errors)), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
@@ -418,14 +811,5 @@ func (app *ChatApp) importResultCard(c *ui.Context, tk *theme.Tokens, res zcode.
 	})
 }
 
-// importedSessionsProject 是导入会话统一归属的项目（与 importer 包保持一致）。
+// importedSessionsProject 是兜底项目 ID（与 importer 包保持一致）。
 const importedSessionsProject = "zcode-imported"
-
-// ensureImportedSessionsProject 在首次导入会话前登记「已导入的 ZCode 会话」项目，
-// 让侧栏能把这些任务归到一个明确的区块，而不是散落成独立任务。
-func (app *ChatApp) ensureImportedSessionsProject() {
-	if app.GetProject(importedSessionsProject) != nil {
-		return
-	}
-	app.AddProject(&ProjectItem{ID: importedSessionsProject, Name: "已导入的 ZCode 会话", Path: "."})
-}

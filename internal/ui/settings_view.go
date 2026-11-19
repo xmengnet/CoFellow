@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -74,7 +75,7 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).Width(settingsRailWidth).FillHeight().
 		Padding(12, 10).Gap(8).Children(func() {
 		// ← 返回工作区
-		back := ui.ButtonBase(c).FillWidth().Height(32).Shrink(0).Padding(0, 8).Radius(6).
+		back := ui.ButtonBase(c).FillWidth().Height(32).Shrink(0).Padding(0, 8).Radius(tk.BorderRadiusSM).
 			AlignItems(ui.Center).Justify(ui.Start).Gap(6).
 			Cursor(ui.CursorPointer).Label("返回工作区")
 		back.Background(tk.BgContainer)
@@ -91,7 +92,9 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		// 分组导航：唯一纵向滚动区，底部留白把最后一项挡在版本行之外。
-		ui.Scroll(c).Vertical().Grow(1).Basis(0).MinHeight(0).Children(func() {
+		// 用 Lobe 的 ScrollArea（细滚动条 + 滚动时出现），与整个应用的滚动条外观一致；
+		// 尺寸仍由这层给出，ScrollArea 自身不带 Grow/Fill。
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Gap(10).
 				Padding(2, 0, settingsRailBottomGap, 0).Children(func() {
 				for _, group := range SettingsNavGroups {
@@ -104,7 +107,7 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 					})
 				}
 			})
-		})
+		}).Grow(1).Basis(0).MinHeight(0)
 
 		// 底部版本指示
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Padding(0, 8).Children(func() {
@@ -119,7 +122,7 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 // settingsNavItem 单个导航项
 func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section SettingsSectionMeta) {
 	active := app.ActiveSettingsSection == section.ID
-	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(6).
+	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(8).
 		Cursor(ui.CursorPointer).Label(section.Label)
 
@@ -272,7 +275,7 @@ func (app *ChatApp) renderModelProviderSection(c *ui.Context, tk *theme.Tokens) 
 				app.ReloadSettingsDraft()
 			}
 
-			addBtn := ui.ButtonBase(c).Height(30).Padding(0, 12).Radius(8).
+			addBtn := ui.ButtonBase(c).Height(30).Padding(0, 12).Radius(tk.BorderRadius).
 				Background(tk.Fill).AlignItems(ui.Center).Justify(ui.Start).Gap(6).
 				Cursor(ui.CursorPointer).Label("添加供应商")
 			if addBtn.Hovered() {
@@ -334,7 +337,7 @@ func (app *ChatApp) settingsProviderRail(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) settingsProviderRailItem(c *ui.Context, tk *theme.Tokens, p config.ProviderConfig) {
 	active := app.SettingsDraft.SelectedProviderID == p.ID
 
-	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(6).
+	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(8).
 		Cursor(ui.CursorPointer).Label("供应商 " + p.Name)
 	if active {
@@ -396,7 +399,7 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 	// 面板头
 	ui.Row(c).Height(64).Shrink(0).PaddingX(20).AlignItems(ui.Center).Gap(10).
 		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-		ui.Box(c).Size(32, 32).Radius(8).Background(tk.Fill).
+		ui.Box(c).Size(32, 32).Radius(tk.BorderRadius).Background(tk.Fill).
 			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Icon(c, providerLogo(p.Logo)).Size(20, 20)
 		})
@@ -480,7 +483,7 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 					if d.IsFetchingModels {
 						fetchLabel = "获取中..."
 					}
-					fetchBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(6).
+					fetchBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(tk.BorderRadiusSM).
 						Background(tk.Fill).AlignItems(ui.Center).Justify(ui.Start).Gap(4).
 						Cursor(ui.CursorPointer).Label("获取模型列表")
 					if fetchBtn.Hovered() {
@@ -494,7 +497,7 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 						app.FetchProviderModels(p.ID)
 					}
 
-					addModel := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(6).
+					addModel := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(tk.BorderRadiusSM).
 						Background(tk.Fill).AlignItems(ui.Center).Justify(ui.Start).Gap(4).
 						Cursor(ui.CursorPointer).Label("添加模型")
 					if addModel.Hovered() {
@@ -534,12 +537,10 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 				}
 			})
 
-			// 思考强度（仅当模型声明了档位）
-			if model, ok := d.ActiveModel(); ok && len(model.ReasoningLevels) > 0 &&
-				d.Selection.ModelID == model.ID {
-				settingsDivider(c, tk)
-				app.settingsReasoningRow(c, tk, model)
-			}
+			// 思考强度不在这里选：它属于当前会话的输入意图，由对话页
+			// 模型面板的滑杆唯一负责。设置页再放一份会让「已保存档位」
+			// 与「当前会话档位」出现两个入口，且模型列表里的档位元数据
+			// 已足够说明能力。
 		})
 	})
 
@@ -578,7 +579,7 @@ func (app *ChatApp) settingsModelRow(c *ui.Context, tk *theme.Tokens, model conf
 	selected := app.SettingsDraft.Selection.ModelID == model.ID &&
 		app.SettingsDraft.Selection.ProviderID == provider.ID
 
-	row := ui.Row(c).FillWidth().Height(38).Radius(6)
+	row := ui.Row(c).FillWidth().Height(38).Radius(tk.BorderRadiusSM)
 	if selected {
 		row.Background(tk.Fill)
 	}
@@ -626,46 +627,6 @@ func (app *ChatApp) settingsModelRow(c *ui.Context, tk *theme.Tokens, model conf
 	})
 }
 
-// settingsReasoningRow 思考强度档位选择
-func (app *ChatApp) settingsReasoningRow(c *ui.Context, tk *theme.Tokens, model config.ModelSpec) {
-	levels := config.ReasoningLevelsSorted(model.ReasoningLevels)
-
-	ui.Row(c).FillWidth().AlignItems(ui.Center).MinHeight(40).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
-			display.Text(c, "思考强度", display.TextProps{FontSize: FontBody, Strong: true})
-			display.Text(c, "档位越高，模型在回答前思考得越久", display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
-		})
-		ui.Spacer(c)
-
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
-			for _, level := range levels {
-				lv := level
-				active := app.SettingsDraft.Selection.ReasoningLevel == lv
-				btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(13).
-					Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).
-					Cursor(ui.CursorPointer).Label("思考 " + ReasoningLevelLabel(lv))
-				if active {
-					btn.Background(tk.Primary)
-				} else if btn.Hovered() {
-					btn.Background(tk.FillSecondary)
-				}
-				btn.Children(func() {
-					props := display.TextProps{FontSize: FontSmall}
-					if active {
-						props.Strong = true
-					}
-					display.Text(c, ReasoningLevelLabel(lv), props)
-				})
-				if btn.Clicked() {
-					app.SetDraftReasoning(lv)
-				}
-			}
-		})
-	})
-}
-
 // settingsAddProviderPanel 面板右栏：添加供应商（内置目录卡片栅格）
 func (app *ChatApp) settingsAddProviderPanel(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).FillHeight().Children(func() {
@@ -702,7 +663,7 @@ func (app *ChatApp) settingsAddProviderPanel(c *ui.Context, tk *theme.Tokens) {
 					card.Background(tk.FillSecondary)
 				}
 				card.Children(func() {
-					ui.Box(c).Size(30, 30).Radius(8).Background(tk.BgContainer).
+					ui.Box(c).Size(30, 30).Radius(tk.BorderRadius).Background(tk.BgContainer).
 						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						display.Icon(c, lucide.Plus(), display.IconProps{Size: 16}).
 							TextColor(tk.TextSecondary)
@@ -733,7 +694,7 @@ func (app *ChatApp) settingsAddProviderCard(c *ui.Context, tk *theme.Tokens, pre
 	}
 
 	card.Children(func() {
-		ui.Box(c).Size(30, 30).Radius(8).Background(tk.BgContainer).
+		ui.Box(c).Size(30, 30).Radius(tk.BorderRadius).Background(tk.BgContainer).
 			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Icon(c, providerLogo(preset.Logo)).Size(20, 20)
 		})
@@ -756,80 +717,88 @@ func (app *ChatApp) settingsAddProviderCard(c *ui.Context, tk *theme.Tokens, pre
 	}
 }
 
-// renderSettingsModelDialog 模型新增/编辑弹窗
+// renderSettingsModelDialog 模型新增/编辑弹窗。
+//
+// 改用统一的 appModal 外壳：此前这里自己手写 DialogBase，只设了背景/描边/圆角、
+// 没有投影，与其它弹窗（新建项目、权限审批、重命名…）不是同一套皮肤——
+// 用户反馈「保存模型的提示弹窗非常丑」指的就是这个自成一体的面板。
+// appModal 提供与全应用一致的单层表面 + 双层柔和投影。
 func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft.ModelDialog
 	if !d.Open {
 		return
 	}
+	// 用户没动过输入框时，每帧把 int 事实投影到浮点镜像，
+	// 保证界面显示的是真实值而不是上一次的残留。
+	d.syncModelDialogNumbers()
 
-	ui.DialogBase(c, &d.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.55))
-		panel.Width(460).Radius(12).Clip().Background(tk.BgElevated).
-			Border(1, tk.Border).Padding(20).Gap(14)
-		panel.Children(func() {
-			title := "添加模型"
-			if d.Editing != "" {
-				title = "编辑模型"
+	appModal(c, &d.Open, 460, func() {
+		title := "添加模型"
+		if d.Editing != "" {
+			title = "编辑模型"
+		}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			display.Text(c, title, display.TextProps{FontSize: FontTitle, Strong: true})
+			ui.Spacer(c)
+			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{
+				Size: theme.Small, Title: "关闭模型弹窗",
+			}).Clicked() {
+				app.CloseModelDialog()
 			}
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, title, display.TextProps{FontSize: FontTitle, Strong: true})
-				ui.Spacer(c)
-				if action.ActionIcon(c, lucide.X(), action.ActionIconProps{
-					Size: theme.Small, Title: "关闭模型弹窗",
-				}).Clicked() {
-					app.CloseModelDialog()
+		})
+
+		settingsField(c, "模型 ID", "调用接口时使用的 model 字段", func() {
+			field.Input(c, &d.ID, field.InputProps{
+				Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "deepseek-chat",
+			}).FillWidth()
+		})
+		settingsField(c, "展示名称", "留空时直接显示模型 ID", func() {
+			field.Input(c, &d.Name, field.InputProps{
+				Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "DeepSeek Chat",
+			}).FillWidth()
+		})
+
+		ui.Row(c).FillWidth().Gap(12).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
+				display.Text(c, "上下文窗口 (tokens)", display.TextProps{FontSize: FontSmall, Strong: true})
+				// 直接绑定浮点镜像：旧实现写进局部变量 width，CommitModelDialog
+				// 读到的仍是原值，这两个输入框改了等于没改。
+				// Changed() 置位 NumbersEdited，保存时才会把镜像写回 int。
+				if field.InputNumber(c, &d.ContextValue, field.InputNumberProps{
+					Variant: field.InputOutlined, Size: formFieldSize, Min: 0, Step: 1000,
+				}).FillWidth().Changed() {
+					d.NumbersEdited = true
 				}
 			})
-
-			settingsField(c, "模型 ID", "调用接口时使用的 model 字段", func() {
-				field.Input(c, &d.ID, field.InputProps{
-					Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "deepseek-chat",
-				}).FillWidth()
+			ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
+				display.Text(c, "最大输出 (tokens)", display.TextProps{FontSize: FontSmall, Strong: true})
+				if field.InputNumber(c, &d.OutputValue, field.InputNumberProps{
+					Variant: field.InputOutlined, Size: formFieldSize, Min: 0, Step: 1000,
+				}).FillWidth().Changed() {
+					d.NumbersEdited = true
+				}
 			})
-			settingsField(c, "展示名称", "留空时直接显示模型 ID", func() {
-				field.Input(c, &d.Name, field.InputProps{
-					Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "DeepSeek Chat",
-				}).FillWidth()
-			})
+		})
 
-			ui.Row(c).FillWidth().Gap(12).Children(func() {
-				ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-					display.Text(c, "上下文窗口 (tokens)", display.TextProps{FontSize: FontSmall, Strong: true})
-					width := fmt.Sprintf("%d", d.Context)
-					field.Input(c, &width, field.InputProps{
-						Variant: field.InputOutlined, Size: formFieldSize,
-					}).FillWidth()
-				})
-				ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-					display.Text(c, "最大输出 (tokens)", display.TextProps{FontSize: FontSmall, Strong: true})
-					output := fmt.Sprintf("%d", d.Output)
-					field.Input(c, &output, field.InputProps{
-						Variant: field.InputOutlined, Size: formFieldSize,
-					}).FillWidth()
-				})
-			})
+		ui.Row(c).FillWidth().Gap(18).Children(func() {
+			app.settingsCheckbox(c, "支持视觉", &d.Vision)
+			app.settingsCheckbox(c, "支持工具调用", &d.Tools)
+			app.settingsCheckbox(c, "支持思考档位", &d.Reasoning)
+		})
 
-			ui.Row(c).FillWidth().Gap(18).Children(func() {
-				app.settingsCheckbox(c, "支持视觉", &d.Vision)
-				app.settingsCheckbox(c, "支持工具调用", &d.Tools)
-				app.settingsCheckbox(c, "支持思考档位", &d.Reasoning)
-			})
+		if d.Error != "" {
+			display.Text(c, d.Error, display.TextProps{FontSize: FontCaption}).TextColor(tk.Error)
+		}
 
-			if d.Error != "" {
-				display.Text(c, d.Error, display.TextProps{FontSize: FontCaption}).TextColor(tk.Error)
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {
+				app.CloseModelDialog()
 			}
-
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {
-					app.CloseModelDialog()
-				}
-				if action.Button(c, "保存", action.ButtonProps{
-					Variant: action.Primary, Size: theme.Middle,
-				}).Clicked() {
-					app.CommitModelDialog()
-				}
-			})
+			if action.Button(c, "保存", action.ButtonProps{
+				Variant: action.Primary, Size: theme.Middle,
+			}).Clicked() {
+				app.CommitModelDialog()
+			}
 		})
 	})
 }

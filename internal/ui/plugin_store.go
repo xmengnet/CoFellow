@@ -42,6 +42,15 @@ type PluginStoreState struct {
 	SelectedPluginID string
 	SelectedEntry    *plugin.MarketplaceEntry
 	SelectedManifest *plugin.Manifest
+	// PreviewLoading 未安装插件的清单正在后台下载解析（详情页据此显示加载态）。
+	PreviewLoading bool
+	// PreviewError 预览失败原因（下载失败、包内无清单等）；空表示没有错误。
+	PreviewError string
+	// PreviewSkills 是预览阶段解析出的技能摘要（含 name/description）。
+	// 预览用临时目录且随后即删，因此技能信息必须在预览时就随结果带回来。
+	PreviewSkills []plugin.PreviewSkill
+	// PreviewCommands 是预览阶段展开的斜杠命令名。
+	PreviewCommands []string
 
 	// Catalogs 全部已装载的市场目录（官方 + 个人来源），顺序来自 known_marketplaces.json。
 	Catalogs []plugin.MarketplaceCatalog
@@ -105,6 +114,25 @@ func (app *ChatApp) InitPluginStore() {
 		app.PluginStoreState.SectionCollapsed = make(map[string]bool)
 	}
 	app.refreshInstalledIndex()
+	app.prefetchPluginIcons()
+}
+
+// prefetchPluginIcons 预取列表里会出现的插件图标。
+//
+// 图标是异步下载的，只在滚动到可见时才触发会让首屏一片首字母占位。
+// 打开插件市场时主动把这些条目排进下载队列（有并发上限，不会打满网络），
+// 用户通常还在看标题时图标就已经就位。
+func (app *ChatApp) prefetchPluginIcons() {
+	entries := app.PluginStoreState.scopedEntries()
+	if len(entries) == 0 {
+		return
+	}
+	// 只预热当前分段的条目，避免在「社区」分段时去下「公开」的上千个图标。
+	for _, item := range entries {
+		if url := iconURLOf(item.Entry); url != "" {
+			pluginIconBitmap(url, app.redrawAfterIcon)
+		}
+	}
 }
 
 // OpenPluginStore 切换至插件商店主视图
@@ -118,9 +146,55 @@ func (app *ChatApp) OpenPluginStore() {
 func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 	app.InitPluginStore()
 	app.PluginStoreState.SelectedEntry = &entry
-	app.PluginStoreState.SelectedPluginID = fmt.Sprintf("%s@%s", entry.Name, plugin.OfficialMarketplaceID)
+	app.PluginStoreState.SelectedPluginID = fmt.Sprintf("%s@%s", entry.Name, app.marketplaceOf(entry))
 	app.PluginStoreState.ViewMode = PluginViewDetail
-	app.PluginStoreState.SelectedManifest = app.manifestForEntry(entry)
+	app.PluginStoreState.PreviewError = ""
+	app.PluginStoreState.PreviewLoading = false
+	app.PluginStoreState.PreviewSkills = nil
+	app.PluginStoreState.PreviewCommands = nil
+
+	manifest := app.manifestForEntry(entry)
+	app.PluginStoreState.SelectedManifest = manifest
+	if manifest != nil {
+		return
+	}
+	// 未安装且本地没有缓存目录：后台按需下载插件包、解析清单、清理临时文件。
+	// 这是「不安装也能看到功能」的路径，与原版 describe 语义一致。
+	app.startPluginPreview(entry)
+}
+
+// startPluginPreview 为未安装插件拉取清单预览。
+//
+// 结果经 Dispatcher 回到 UI 线程：下载在后台协程里跑，避免阻塞首帧；
+// 只有仍是当前选中插件时才回填，防止用户快速切换导致内容串台。
+func (app *ChatApp) startPluginPreview(entry plugin.MarketplaceEntry) {
+	app.PluginStoreState.PreviewLoading = true
+	marketplace := app.marketplaceOf(entry)
+	pluginID := fmt.Sprintf("%s@%s", entry.Name, marketplace)
+
+	go func() {
+		result := plugin.PreviewEntryManifest(context.Background(), marketplace, entry)
+		apply := func() {
+			// 用户已经切到别的插件：丢弃这次结果。
+			if app.PluginStoreState.SelectedPluginID != pluginID {
+				return
+			}
+			app.PluginStoreState.PreviewLoading = false
+			if result.Err != nil {
+				app.PluginStoreState.PreviewError = result.Err.Error()
+				return
+			}
+			app.PluginStoreState.PreviewError = ""
+			app.PluginStoreState.PreviewSkills = result.Skills
+			app.PluginStoreState.PreviewCommands = result.Commands
+			app.PluginStoreState.SelectedManifest = result.Manifest
+		}
+		if app.Dispatcher != nil {
+			app.Dispatcher(apply)
+		} else {
+			apply()
+		}
+	}()
 }
 
 // manifestForEntry 读取插件的真实清单（安装目录 / 内置 cachePath）。

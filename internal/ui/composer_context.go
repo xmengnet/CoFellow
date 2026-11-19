@@ -476,15 +476,15 @@ func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 		for _, a := range items {
 			att := a
-			chip := ui.ButtonBase(c).Height(40).Padding(4, 6).Radius(8).
+			chip := ui.ButtonBase(c).Height(40).Padding(4, 6).Radius(tk.BorderRadius).
 				Background(tk.FillTertiary).AlignItems(ui.Center).Cursor(ui.CursorDefault).
 				Label("attachment:" + att.Name)
 			chip.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					if bmp := att.thumbnail(); bmp != nil {
-						ui.Image(c, bmp).Size(32, 32).Radius(6)
+						ui.Image(c, bmp).Size(32, 32).Radius(tk.BorderRadiusSM)
 					} else {
-						ui.Box(c).Size(32, 32).Radius(6).Background(tk.FillSecondary).
+						ui.Box(c).Size(32, 32).Radius(tk.BorderRadiusSM).Background(tk.FillSecondary).
 							AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall})
 						})
@@ -537,7 +537,7 @@ func (app *ChatApp) renderQueueChips(c *ui.Context, tk *theme.Tokens) {
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 					}
-					remove := ui.ButtonBase(c).Size(16, 16).Radius(8).AlignItems(ui.Center).
+					remove := ui.ButtonBase(c).Size(16, 16).Radius(tk.BorderRadius).AlignItems(ui.Center).
 						Justify(ui.Center).Cursor(ui.CursorPointer).Label("remove-queued:" + item.Text)
 					remove.Children(func() {
 						display.Icon(c, lucide.X(), display.IconProps{Size: 10}).TextColor(tk.TextTertiary)
@@ -602,7 +602,7 @@ func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.
 func (app *ChatApp) renderComposerMenus(c *ui.Context, tk *theme.Tokens) {
 	if app.SlashMenuOpen {
 		cands := app.slashCandidates()
-		panel := ui.Column(c).FillWidth().Padding(4).Gap(1).Radius(8).
+		panel := ui.Column(c).FillWidth().Padding(4).Gap(1).Radius(tk.BorderRadius).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
 		panel.Children(func() {
 			ui.Row(c).Padding(6, 8).Children(func() {
@@ -621,7 +621,7 @@ func (app *ChatApp) renderComposerMenus(c *ui.Context, tk *theme.Tokens) {
 			for i, cand := range cands {
 				item := cand
 				idx := i
-				row := ui.ButtonBase(c).Height(38).Padding(4, 8).Radius(6).
+				row := ui.ButtonBase(c).Height(38).Padding(4, 8).Radius(tk.BorderRadiusSM).
 					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("slash:" + item.Name)
 				if idx == app.SlashMenuIndex {
 					row.Background(tk.FillTertiary)
@@ -669,7 +669,7 @@ func (app *ChatApp) renderComposerMenus(c *ui.Context, tk *theme.Tokens) {
 
 	if app.MentionMenuOpen {
 		files := app.mentionCandidates()
-		panel := ui.Column(c).FillWidth().Padding(4).Gap(1).Radius(8).
+		panel := ui.Column(c).FillWidth().Padding(4).Gap(1).Radius(tk.BorderRadius).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
 		panel.Children(func() {
 			ui.Row(c).Padding(6, 8).Children(func() {
@@ -688,7 +688,7 @@ func (app *ChatApp) renderComposerMenus(c *ui.Context, tk *theme.Tokens) {
 			for i, path := range files {
 				p := path
 				idx := i
-				row := ui.ButtonBase(c).Height(32).Padding(4, 8).Radius(6).
+				row := ui.ButtonBase(c).Height(32).Padding(4, 8).Radius(tk.BorderRadiusSM).
 					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("mention:" + p)
 				if idx == app.MentionMenuIndex {
 					row.Background(tk.FillTertiary)

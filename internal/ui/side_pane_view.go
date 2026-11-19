@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -61,7 +62,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 						textColor = tk.Text
 					}
 
-					tabBtn := ui.ButtonBase(c).Height(30).PaddingX(8).Radius(6).
+					tabBtn := ui.ButtonBase(c).Height(30).PaddingX(8).Radius(tk.BorderRadiusSM).
 						Background(bg).AlignItems(ui.Center).Justify(ui.Center).
 						Cursor(ui.CursorPointer).Label(tab.Title)
 
@@ -77,12 +78,8 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 							})
 
 							if tab.Closable {
-								closeBtn := ui.ButtonBase(c).Size(16, 16).Radius(3).
-									AlignItems(ui.Center).Justify(ui.Center).
-									Cursor(ui.CursorPointer).Label("Close tab")
-								closeBtn.Children(func() {
-									display.Icon(c, lucide.X(), display.IconProps{Size: 10}).
-										TextColor(tk.TextTertiary)
+								closeBtn := iconButton(c, lucide.X(), iconButtonProps{
+									Label: "Close tab", Tip: "关闭标签", Size: iconBtnSmall,
 								})
 								if closeBtn.Clicked() {
 									app.CloseSidePaneTab(tab.ID)
@@ -201,7 +198,7 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 		},
 	}
 
-	ui.Scroll(c).Fill().Children(func() {
+	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 		ui.Column(c).FillWidth().Padding(28, 24).Gap(20).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(360).Gap(6).Children(func() {
 				display.Text(c, "打开一个视面", display.TextProps{FontSize: FontTitle, Strong: true})
@@ -213,7 +210,7 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 			ui.Column(c).Width(360).Gap(2).Children(func() {
 				for _, entry := range entries {
 					e := entry
-					row := ui.Row(c).FillWidth().MinHeight(40).Padding(4, 8).Radius(8).
+					row := ui.Row(c).FillWidth().MinHeight(40).Padding(4, 8).Radius(tk.BorderRadius).
 						AlignItems(ui.Center).Gap(10)
 					if !e.Disabled {
 						row.Cursor(ui.CursorPointer)
@@ -224,7 +221,7 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 
 					row.Children(func() {
 						// 图标块：32px 圆角方块
-						iconBox := ui.Row(c).Size(32, 32).Shrink(0).Radius(8).
+						iconBox := ui.Row(c).Size(32, 32).Shrink(0).Radius(tk.BorderRadius).
 							AlignItems(ui.Center).Justify(ui.Center).Background(tk.FillTertiary)
 						iconBox.Children(func() {
 							color := tk.Text
@@ -263,7 +260,7 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 				}
 			})
 		})
-	})
+	}).Fill()
 }
 
 // renderChangesView 全量代码变更列表与审查 (Review)
@@ -290,13 +287,13 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 		}
 
 		// 变更文件列表
-		ui.Scroll(c).Fill().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(8, 12).Gap(6).Children(func() {
 				for _, a := range artifacts {
 					item := a
 					add, del := calcDiffStats(item.DiffText)
 
-					card := ui.ButtonBase(c).FillWidth().Padding(8, 10).Radius(6).
+					card := ui.ButtonBase(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadiusSM).
 						Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
 						Cursor(ui.CursorPointer).Label(item.Title)
 
@@ -341,7 +338,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 					}
 				}
 			})
-		})
+		}).Fill()
 	})
 }
 
@@ -370,11 +367,11 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// Diff 渲染区
-		ui.Scroll(c).Fill().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(8, 12).Children(func() {
 				components.DiffView(c, data.DiffText)
 			})
-		})
+		}).Fill()
 	})
 }
 
@@ -398,14 +395,14 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 代码展示区
-		ui.ScrollBoth(c).Fill().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
 			ui.Column(c).Padding(8, 12).Children(func() {
 				code.Highlighter(c, data.Content, code.HighlighterProps{
 					FontSize: app.codeFontSize(),
 					Wrap:     false,
 				})
 			})
-		})
+		}).Fill()
 	})
 }
 
@@ -435,7 +432,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 输出区（终端等宽文本）
-		ui.ScrollBoth(c).Fill().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
 			ui.Column(c).Padding(10, 14).Background(ui.RGB(15, 17, 23)).Children(func() {
 				lines := strings.Split(data.Output, "\n")
 				for _, l := range lines {
@@ -443,7 +440,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 					ui.Text(c, lineText).FontSize(FontSmall).TextColor(ui.RGB(210, 220, 240)).Selectable()
 				}
 			})
-		})
+		}).Fill()
 	})
 }
 
@@ -467,14 +464,14 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 计划正文 Markdown 渲染
-		ui.Scroll(c).Fill().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(12, 16).Children(func() {
 				markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
 					Variant:  markdown.Chat,
 					Animated: false,
 				})
 			})
-		})
+		}).Fill()
 	})
 }
 

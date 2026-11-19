@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -9,11 +11,12 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/plugin"
+	"zcode-go/internal/skills"
 )
 
 // 商店列表几何：内容列上限、卡片内边距与图标尺寸，对齐原版视觉比例。
@@ -67,7 +70,7 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 		// 返回按钮只在详情/管理/导入页出现，商店列表页直接显示标题
 		if !inStore {
-			back := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(8).
+			back := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(tk.BorderRadius).
 				Cursor(ui.CursorPointer).Label("Back to store")
 			if back.Hovered() {
 				back.Background(tk.FillSecondary)
@@ -126,8 +129,10 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 func (app *ChatApp) renderAddMenu(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
-	trigger := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(8).
-		Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Add marketplace source")
+	// 标签如实反映菜单内容：这里提供的是「刷新目录 / 导入本地插件 / 打开目录」，
+	// 不是添加市场源（那需要输入一个市场地址，本版不做），不要写成 Add marketplace source。
+	trigger := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).
+		Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Plugin sources menu")
 	if trigger.Hovered() {
 		trigger.Background(tk.FillSecondary)
 	}
@@ -138,8 +143,12 @@ func (app *ChatApp) renderAddMenu(c *ui.Context) {
 		})
 	})
 
+	// 不用 overlay.Popover：这个按钮位于 ui.Scroll 内部，弹层会被滚动容器裁剪而不绘制
+	// （mygo 的已知限制，见 .agents 记忆里的浮层条目）。改为按钮下方内联展开，
+	// 既在滚动内容流里、视觉上也更贴近原版的紧凑下拉。
 	open := &app.PluginStoreState.AddMenuOpen
-	overlay.Popover(c, trigger, open, overlay.PopoverProps{Placement: overlay.Bottom}, func() {
+	var panel func()
+	panel = func() {
 		ui.Column(c).Width(240).Padding(4).Gap(2).Children(func() {
 			app.addMenuItem(c, "重新读取本地市场目录", lucide.RefreshCw(), func() {
 				app.ReloadCatalogs()
@@ -154,19 +163,27 @@ func (app *ChatApp) renderAddMenu(c *ui.Context) {
 				app.ScanExternalAgents()
 			})
 			app.addMenuItem(c, "打开市场目录所在文件夹", lucide.FolderOpen(), func() {
-				dir := app.PluginStore.BaseDir()
-				app.PluginStoreState.StatusNotice = "市场目录：" + dir
+				if app.PluginStore == nil {
+					return
+				}
+				// 真的在文件管理器里打开，而不是只把路径写进状态栏。
+				openInFileManager(app.PluginStore.BaseDir())
+				app.PluginStoreState.StatusNotice = "已在文件管理器中打开：" + app.PluginStore.BaseDir()
 				app.PluginStoreState.NoticeIsError = false
 			})
 		})
-	})
+	}
+
+	if *open {
+		ui.Column(c).FillWidth().AlignItems(ui.End).Children(panel)
+	}
 }
 
 // addMenuItem 添加菜单里的一项。
 func (app *ChatApp) addMenuItem(c *ui.Context, label string, icon *ui.SVG, onClick func()) {
 	tk := theme.TokensOf(c)
 
-	item := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(6).
+	item := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(tk.BorderRadiusSM).
 		Cursor(ui.CursorPointer).Label(label)
 	if item.Hovered() {
 		item.Background(tk.FillSecondary)
@@ -186,7 +203,7 @@ func (app *ChatApp) addMenuItem(c *ui.Context, label string, icon *ui.SVG, onCli
 // pluginHeaderIconButton 顶栏方形图标按钮。
 func (app *ChatApp) pluginHeaderIconButton(c *ui.Context, icon *ui.SVG, title string, onClick func()) {
 	tk := theme.TokensOf(c)
-	btn := ui.ButtonBase(c).Size(34, 34).Radius(8).Background(tk.FillTertiary).
+	btn := ui.ButtonBase(c).Size(34, 34).Radius(tk.BorderRadius).Background(tk.FillTertiary).
 		Cursor(ui.CursorPointer).Label(title)
 	if btn.Hovered() {
 		btn.Background(tk.FillSecondary)
@@ -202,7 +219,7 @@ func (app *ChatApp) pluginHeaderIconButton(c *ui.Context, icon *ui.SVG, title st
 // pluginHeaderTextButton 顶栏文字按钮；emphasis 为真时使用主色强调填充。
 func (app *ChatApp) pluginHeaderTextButton(c *ui.Context, label string, icon *ui.SVG, emphasis bool) ui.Element {
 	tk := theme.TokensOf(c)
-	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(8).Cursor(ui.CursorPointer).Label(label)
+	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
 
 	color := tk.Text
 	if emphasis {
@@ -243,19 +260,15 @@ func (app *ChatApp) renderPluginStoreNotice(c *ui.Context) {
 		iconColor = tk.Error
 	}
 
-	ui.Row(c).FillWidth().Padding(6, 10).Radius(8).
+	ui.Row(c).FillWidth().Padding(6, 10).Radius(tk.BorderRadius).
 		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(8).Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: 13}).TextColor(iconColor)
 		display.Text(c, app.PluginStoreState.StatusNotice, display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
 		})
 		ui.Spacer(c)
-		closeBtn := ui.ButtonBase(c).Size(18, 18).Radius(4).Cursor(ui.CursorPointer).Label("Dismiss notice")
-		if closeBtn.Hovered() {
-			closeBtn.Background(tk.FillSecondary)
-		}
-		closeBtn.Children(func() {
-			display.Icon(c, lucide.X(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
+		closeBtn := iconButton(c, lucide.X(), iconButtonProps{
+			Label: "Dismiss notice", Tip: "关闭提示", Size: iconBtnSmall,
 		})
 		if closeBtn.Clicked() {
 			app.PluginStoreState.StatusNotice = ""
@@ -368,7 +381,7 @@ func (app *ChatApp) renderPluginSection(c *ui.Context, section PluginSection) {
 			collapseLabel = "展开"
 		}
 		ui.Row(c).FillWidth().Children(func() {
-			toggle := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(6).
+			toggle := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
 				Cursor(ui.CursorPointer).Label("Toggle section " + name)
 			if toggle.Hovered() {
 				toggle.Background(tk.FillTertiary)
@@ -462,7 +475,7 @@ func (app *ChatApp) openPluginSurface(entry plugin.MarketplaceEntry) {
 func (app *ChatApp) pluginSmallButton(c *ui.Context, label, accessibilityLabel string) ui.Element {
 	tk := theme.TokensOf(c)
 
-	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(8).
+	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(tk.BorderRadius).
 		Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
 	if btn.Hovered() {
 		btn.Background(tk.Fill)
@@ -498,23 +511,77 @@ func (app *ChatApp) renderPluginCatalogMissing(c *ui.Context, diagnostic string)
 }
 
 // renderPluginIconBadge 40px 圆角图标块。
+// renderPluginIconBadge 列表行 28px 图标。
 func (app *ChatApp) renderPluginIconBadge(c *ui.Context, entry plugin.MarketplaceEntry) {
 	app.renderPluginIcon(c, entry, pluginCardIconSize, 10, 20)
 }
 
 // renderPluginIcon 渲染图标块。
 //
-// 目录里给的是官方 CDN 的 png 地址，而 mygo 的 ui.Image 只吃本地 Bitmap/SVG，
-// 不能在渲染期同步拉取；这里按真实 category / 组件类型选语义图标，
-// 配色统一用中性面，避免出现编造的品牌色。
+// 优先画真实品牌图标（目录 icon URL，异步下载 + 磁盘缓存，见 plugin_icon.go）；
+// 没有图标或还没下载完时，按 category 选语义图标，并用首字母做区分——
+// 全是同一个 Puzzle 会让人分不清条目。
 func (app *ChatApp) renderPluginIcon(c *ui.Context, entry plugin.MarketplaceEntry, size, radius, iconSize float32) {
 	tk := theme.TokensOf(c)
+
+	if bmp := pluginIconBitmap(iconURLOf(entry), app.redrawAfterIcon); bmp != nil {
+		ui.Column(c).Size(size, size).Shrink(0).Radius(radius).
+			Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Image(c, bmp).Size(size-6, size-6).Radius(radius - 2)
+		})
+		return
+	}
 
 	ui.Column(c).Size(size, size).Shrink(0).Radius(radius).
 		Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		// 无品牌图标时用首字母：比统一语义图标更容易在列表里定位。
+		if initial := initialOf(entry); initial != "" {
+			display.Text(c, initial, display.TextProps{
+				FontSize: iconSize * 0.75, Strong: true, Type: display.TextSecondary,
+			})
+			return
+		}
 		ui.Icon(c, pluginIcon(entry)).FontSize(iconSize).TextColor(tk.TextSecondary)
 	})
+}
+
+// redrawAfterIcon 图标下载完成后触发一次重绘（可能来自后台协程，必须经 Dispatcher）。
+//
+// Dispatcher 的语义是「在 UI 线程执行 fn，然后请求新帧」，所以这里传空 fn 是有意的：
+// 图标数据已经写进 pluginIconCache，重绘一旦发生就会命中，不需要额外改状态。
+func (app *ChatApp) redrawAfterIcon() {
+	if app.Dispatcher == nil {
+		return
+	}
+	app.Dispatcher(func() {})
+}
+
+// iconURLOf 返回条目的品牌图标地址（条目字段优先，其次 listing）。
+func iconURLOf(entry plugin.MarketplaceEntry) string {
+	if strings.TrimSpace(entry.Icon) != "" {
+		return entry.Icon
+	}
+	if entry.Listing != nil {
+		return entry.Listing.Icon
+	}
+	return ""
+}
+
+// initialOf 取展示名的首字符作为图标兜底（中文取字，英文取大写字母）。
+func initialOf(entry plugin.MarketplaceEntry) string {
+	name := strings.TrimSpace(displayNameOf(entry))
+	if name == "" {
+		return ""
+	}
+	for _, r := range name {
+		if r == ' ' || r == '-' || r == '_' {
+			continue
+		}
+		return strings.ToUpper(string(r))
+	}
+	return ""
 }
 
 // pluginIcon 按插件真实分类/组件选择图标。
@@ -620,37 +687,54 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			if manifest != nil {
-				for _, rel := range manifest.Skills {
-					app.renderCapabilityRow(c, lucide.Sparkles(), "技能", rel)
+				// 技能：显示真实描述（读 SKILL.md 的 frontmatter），没有描述才退回目录名。
+				// 未安装插件的技能摘要在预览阶段就解析好了（临时目录已被删除）。
+				if previewed := app.PluginStoreState.PreviewSkills; len(previewed) > 0 {
+					for _, sk := range previewed {
+						label := sk.Name
+						if label == "" {
+							label = sk.Path
+						}
+						if sk.Description != "" {
+							label = label + " · " + sk.Description
+						}
+						app.renderCapabilityRow(c, lucide.Sparkles(), "技能", label)
+					}
+				} else {
+					for _, rel := range manifest.Skills {
+						app.renderSkillCapabilityRow(c, manifest, rel)
+					}
 				}
 				for name, srv := range manifest.MCPServers {
-					label := name
-					switch {
-					case srv.Command != "":
-						label = fmt.Sprintf("%s (%s)", name, srv.Command)
-					case srv.URL != "":
-						kind := strings.TrimSpace(srv.Type)
-						if kind == "" {
-							kind = "http"
-						}
-						label = fmt.Sprintf("%s (%s · %s)", name, kind, srv.URL)
+					app.renderCapabilityRow(c, lucide.Cpu(), "MCP 服务", mcpServerLabel(name, srv))
+				}
+				if previewed := app.PluginStoreState.PreviewCommands; len(previewed) > 0 {
+					for _, cmd := range previewed {
+						app.renderCapabilityRow(c, lucide.Terminal(), "斜杠命令", "/"+cmd)
 					}
-					app.renderCapabilityRow(c, lucide.Cpu(), "MCP 服务", label)
+				} else {
+					for _, cmd := range manifest.Commands {
+						app.renderCapabilityRow(c, lucide.Terminal(), "斜杠命令", cmd)
+					}
 				}
 				if len(manifest.UISurfaces) > 0 {
 					app.renderCapabilityRow(c, lucide.Monitor(), "界面组件", "仅桌面 Web 端支持 · 当前为降级展示")
 				}
 			}
 			switch {
+			case manifest == nil && app.PluginStoreState.PreviewLoading:
+				// 未安装插件正在下载、解析清单：给出可感知的进度，而不是一片空白。
+				app.renderCapabilityPlaceholder(c, "正在读取插件能力（下载插件包并解析清单）…", false)
+			case manifest == nil && app.PluginStoreState.PreviewError != "":
+				app.renderCapabilityPlaceholder(c, "无法读取插件能力："+app.PluginStoreState.PreviewError, true)
 			case manifest == nil && !isInstalled:
-				display.Text(c, "尚未安装：安装后这里会列出插件实际提供的技能与 MCP 服务", display.TextProps{
-					FontSize: FontBody, Type: display.TextSecondary,
-				})
+				app.renderCapabilityPlaceholder(c, "该插件暂不提供能力预览", false)
 			case manifest == nil:
 				display.Text(c, "安装目录中没有可识别的插件清单", display.TextProps{
 					FontSize: FontBody, Type: display.TextDanger,
 				})
-			case len(manifest.Skills) == 0 && len(manifest.MCPServers) == 0 && len(manifest.UserConfig) == 0:
+			case len(manifest.Skills) == 0 && len(manifest.MCPServers) == 0 &&
+				len(manifest.Commands) == 0 && len(manifest.UISurfaces) == 0:
 				display.Text(c, "该插件未声明可在本地运行的能力", display.TextProps{
 					FontSize: FontBody, Type: display.TextSecondary,
 				})
@@ -671,7 +755,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 			display.Text(c, "示例提示词", display.TextProps{FontSize: FontTitle, Strong: true})
 			for _, prompt := range entry.Listing.ExamplePrompts {
 				promptText := prompt
-				btn := ui.ButtonBase(c).FillWidth().Padding(8, 12).Radius(8).
+				btn := ui.ButtonBase(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadius).
 					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Prompt " + promptText)
 				if btn.Hovered() {
 					btn.Background(tk.FillSecondary)
@@ -693,22 +777,141 @@ func (app *ChatApp) renderPluginIconBadgeLarge(c *ui.Context, entry plugin.Marke
 	app.renderPluginIcon(c, entry, 56, 14, 28)
 }
 
+// renderCapabilityPlaceholder 能力清单的占位/提示行。
+// 未安装插件在预览完成前由它承担反馈，避免详情页看起来「什么都没有」。
+func (app *ChatApp) renderCapabilityPlaceholder(c *ui.Context, message string, isError bool) {
+	kind := display.TextSecondary
+	if isError {
+		kind = display.TextDanger
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
+		display.Icon(c, lucide.Loader(), display.IconProps{Size: 14}).TextColor(theme.TokensOf(c).TextTertiary)
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			display.Text(c, message, display.TextProps{FontSize: FontBody, Type: kind})
+		})
+	})
+}
+
+// renderSkillCapabilityRow 技能行：技能名 + SKILL.md 里声明的一句话说明。
+//
+// 只显示目录名（skills/docx）对用户没有信息量；原版也是把每个技能的
+// name + description 列出来，这里对齐。
+func (app *ChatApp) renderSkillCapabilityRow(c *ui.Context, manifest *plugin.Manifest, rel string) {
+	sk := app.skillSummaryFor(manifest, rel)
+	if sk == nil {
+		app.renderCapabilityRow(c, lucide.Sparkles(), "技能", rel)
+		return
+	}
+	label := sk.Name
+	if sk.Description != "" {
+		label = fmt.Sprintf("%s · %s", sk.Name, sk.Description)
+	}
+	app.renderCapabilityRow(c, lucide.Sparkles(), "技能", label)
+}
+
+// skillSummaryFor 读取插件某个技能目录的 SKILL.md 头信息。
+// 每次详情页渲染都会读一次文件，但技能文件很小且只在详情页发生，可以接受；
+// 不缓存是为了让用户改完 SKILL.md 刷新界面就能看到。
+func (app *ChatApp) skillSummaryFor(manifest *plugin.Manifest, rel string) *skills.Skill {
+	// 详情页只知道清单，不知道安装根目录；从已选中条目反查。
+	entry := app.PluginStoreState.SelectedEntry
+	if entry == nil {
+		return nil
+	}
+	root := ""
+	if inst, ok := app.installedState(*entry, app.marketplaceOf(*entry)); ok {
+		root = inst.InstallPath
+	} else if entry.CachePath != "" {
+		root = entry.CachePath
+	}
+	if root == "" {
+		return nil
+	}
+
+	dir := filepath.Join(root, filepath.FromSlash(rel))
+	// 技能可以是单个目录（含 SKILL.md），也可以是目录集合；后者取第一个子技能。
+	if sk, err := skills.ParseSkillFile(filepath.Join(dir, "SKILL.md")); err == nil {
+		return sk
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if sk, parseErr := skills.ParseSkillFile(filepath.Join(dir, e.Name(), "SKILL.md")); parseErr == nil {
+			return sk
+		}
+	}
+	return nil
+}
+
 // renderCapabilityRow 能力清单的一行。
+// mcpServerLabel 生成「MCP 服务」行文案。
+//
+// 关键：manifest 里的 `command` 常常是原版 ZCode 的 Electron 二进制（官方插件都是
+// `/opt/ZCode/zcode` + `__zcode-plugin-host`），但运行时我们并不用它——P0 会把包装层剥掉，
+// 改用系统 node 直跑 server 入口。详情页如果照抄 manifest，会让人误以为本版仍依赖 ZCode。
+// 因此对识别出的包装形态，展示真实运行时与 server 入口。
+func mcpServerLabel(name string, srv plugin.MCPServerConfig) string {
+	if srv.URL != "" {
+		kind := strings.TrimSpace(srv.Type)
+		if kind == "" {
+			kind = "http"
+		}
+		if strings.Contains(srv.URL, "zcode.z.ai") {
+			return fmt.Sprintf("%s（%s · 需要 ZCode 账号，当前不可用）", name, kind)
+		}
+		return fmt.Sprintf("%s (%s · %s)", name, kind, srv.URL)
+	}
+
+	if serverEntry, _, ok := plugin.SplitPluginHostArgs(srv.Args); ok {
+		return fmt.Sprintf("%s（系统 Node 直跑 %s · 无需 ZCode 运行时）",
+			name, filepath.Base(serverEntry))
+	}
+	return fmt.Sprintf("%s (%s)", name, srv.Command)
+}
+
+// renderCapabilityRow 能力清单的一行。
+//
+// 「技能」这类两字标签必须有确定宽度，否则在紧凑行里会被压成竖排（技/能 分两行）。
 func (app *ChatApp) renderCapabilityRow(c *ui.Context, icon *ui.SVG, kind, label string) {
 	tk := theme.TokensOf(c)
 
-	ui.Row(c).FillWidth().Height(30).AlignItems(ui.Center).Gap(8).Children(func() {
+	// 技能说明是整段英文（官方插件常有 200+ 字符），2 行不够读；给 3 行并带省略号截断，
+	// 避免单个插件把整页撑爆。
+	rows := 1
+	switch {
+	case len([]rune(label)) > 200:
+		rows = 3
+	case len([]rune(label)) > 60:
+		rows = 2
+	}
+
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: 14}).TextColor(tk.TextTertiary)
-		display.Text(c, kind, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-		display.Text(c, label, display.TextProps{FontSize: FontBody, Code: true, Rows: 1})
+		// 标签固定宽度并禁止换行：之前没有宽度约束，「技能」被压成两行。
+		ui.Column(c).Shrink(0).Width(capabilityKindWidth).Children(func() {
+			display.Text(c, kind, display.TextProps{
+				FontSize: FontBody, Type: display.TextSecondary, Rows: 1,
+			})
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			display.Text(c, label, display.TextProps{FontSize: FontBody, Rows: rows})
+		})
 	})
 }
+
+// capabilityKindWidth 是能力行左侧标签列宽度（「技能」「MCP 服务」都能单行容纳）。
+const capabilityKindWidth float32 = 76
 
 // pluginPrimaryButton 详情页主操作按钮（强调色 + 主色前景）。
 func (app *ChatApp) pluginPrimaryButton(c *ui.Context, label, accessibilityLabel string) ui.Element {
 	tk := theme.TokensOf(c)
 
-	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(8).
+	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
 		Background(tk.Primary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
 	if btn.Hovered() {
 		btn.Background(tk.PrimaryHover)
@@ -900,7 +1103,7 @@ func (app *ChatApp) renderPluginDiagnostics(c *ui.Context, diags []plugin.Diagno
 					textType = display.TextWarning
 				}
 
-				ui.Column(c).FillWidth().Padding(8, 10).Radius(8).
+				ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).
 					Background(tk.FillTertiary).Gap(3).Children(func() {
 					if showPluginID && item.PluginID != "" {
 						display.Text(c, item.PluginID, display.TextProps{
@@ -944,7 +1147,7 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 			})
 		}
 
-		ui.Scroll(c).Vertical().MaxHeight(360).FillWidth().Children(func() {
+		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
 				for _, item := range state.UserConfigItems {
 					cfg := item
@@ -989,7 +1192,7 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 					})
 				}
 			})
-		})
+		}).MaxHeight(360).FillWidth()
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Spacer(c)

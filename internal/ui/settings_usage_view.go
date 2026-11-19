@@ -309,12 +309,12 @@ func shortDate(date string) string {
 
 // renderUsageRangeTabs 范围切换 pill。
 func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *usageStatsState) {
-	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(2).Radius(8).
+	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(2).Radius(tk.BorderRadius).
 		Background(tk.FillQuaternary).Children(func() {
 		for _, r := range usageRanges {
 			r := r
 			active := st.Range == r
-			btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(6).
+			btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(tk.BorderRadiusSM).
 				AlignItems(ui.Center).Justify(ui.Center).
 				Cursor(ui.CursorPointer).Label(usageRangeLabel(r))
 			if active {

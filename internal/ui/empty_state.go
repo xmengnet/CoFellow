@@ -35,7 +35,16 @@ func getGreetingByTime(now time.Time) string {
 // 又正好卡在输入卡下方抢注意力（见 docs/ui-shell-spec.md §15）。
 func (app *ChatApp) renderDraftCenter(c *ui.Context, contentWidth float32) {
 	greeting := getGreetingByTime(time.Now())
-	cardWidth := min(contentWidth, 672)
+
+	// 草稿态与会话态用同一个宽度。
+	//
+	// 修复背景（用户 2026-11-19 截图报障「这个样式时的输入框宽度似乎是固定的，
+	// 一直不变」）：这里原本写死 `min(contentWidth, 672)`，是照搬原版空态的
+	// max-w-2xl。但原版那个 672 是配着「空态输入框比消息列窄」的整页排版用的；
+	// Go 版只有一张输入卡居中，宽屏下 672 变成一个永远不变的小方块。
+	// 更糟的是发送第一条消息后会突然从 672 跳到满宽，观感上像布局闪了一下。
+	// 现在两态同宽，窗口变宽时输入框跟着变宽，也不再有切换跳变。
+	cardWidth := contentWidth
 
 	// 外层撑满并垂直居中
 	ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Justify(ui.Center).

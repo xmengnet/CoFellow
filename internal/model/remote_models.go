@@ -55,6 +55,8 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 		}
 	}
 	req.Header.Set("Accept", "application/json")
+	// 显式设 UA：否则 net/http 会发 Go-http-client/1.1（见 config.UserAgent）。
+	req.Header.Set("User-Agent", config.UserAgent())
 
 	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(req)
@@ -191,8 +193,12 @@ func (e remoteModelEntry) supportsTools() bool {
 
 // reasoningLevels 返回思考档位：优先用显式列表，其次 supported_reasoning_levels，
 // 最后在只声明 reasoning=true 时按三档处理（与内置目录的约定一致）。
+//
+// 显式列表必须原值保留：远端会返回 low/high/max、low/medium/high/xhigh/max、
+// none/low/high/max 等不同组合；此前把 max/xhigh 折叠成 high、丢弃 none，
+// 导致四档模型刷新后只剩两档，甚至被误认为“只能开关”。
 func (e remoteModelEntry) reasoningLevels() []string {
-	levels := normalizeReasoningLevels(e.ReasoningLevels, func(s string) string { return s })
+	levels := config.MergeReasoningLevels(e.ReasoningLevels)
 	if len(levels) > 0 {
 		return levels
 	}
@@ -200,41 +206,13 @@ func (e remoteModelEntry) reasoningLevels() []string {
 	for _, item := range e.SupportsReasoningLevels {
 		fromSupported = append(fromSupported, item.Effort)
 	}
-	if levels := normalizeReasoningLevels(fromSupported, func(s string) string { return s }); len(levels) > 0 {
+	if levels := config.MergeReasoningLevels(fromSupported); len(levels) > 0 {
 		return levels
 	}
 	if e.Reasoning {
 		return []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}
 	}
 	return nil
-}
-
-// normalizeReasoningLevels 收敛远端返回的档位写法。
-// 远端可能给 "low/high/max"，也可能给大写或带前缀的写法；这里只认本地支持的
-// low/medium/high 三档，未知值丢弃（宁可不显示档位，也不把无效值写进配置）。
-func normalizeReasoningLevels(in []string, _ func(string) string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, raw := range in {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case config.ReasoningLow, "minimal", "min":
-			if !seen[config.ReasoningLow] {
-				seen[config.ReasoningLow] = true
-				out = append(out, config.ReasoningLow)
-			}
-		case config.ReasoningMedium, "mid", "default":
-			if !seen[config.ReasoningMedium] {
-				seen[config.ReasoningMedium] = true
-				out = append(out, config.ReasoningMedium)
-			}
-		case config.ReasoningHigh, "max", "xhigh":
-			if !seen[config.ReasoningHigh] {
-				seen[config.ReasoningHigh] = true
-				out = append(out, config.ReasoningHigh)
-			}
-		}
-	}
-	return config.ReasoningLevelsSorted(out)
 }
 
 // firstPositive 返回第一个正数；用于同一语义在不同实现下的多个字段名。

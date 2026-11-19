@@ -1,130 +1,106 @@
 package zcode
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/session"
 )
 
-func TestZCodeImporter_ZeroMutationAndImport(t *testing.T) {
-	// 1. 模拟原生 ZCode 根目录
-	zcodeDir, err := os.MkdirTemp("", "fake-zcode-*")
-	if err != nil {
-		t.Fatalf("failed to create fake zcode dir: %v", err)
+// TestImportIsReadOnly 验证「零写入」红线：导入不会改动源目录里任何文件。
+//
+// 这是本包最重要的不变量：源数据属于另一个正在运行的进程，
+// 只读是产品承诺，不只是实现细节。用修改时间比对而不是内容哈希，
+// 因为 SQLite 的 mode=ro&immutable=1 也依赖「不碰文件」这个前提。
+func TestImportIsReadOnly(t *testing.T) {
+	isolateImportRecord(t)
+	zcodeDir := t.TempDir()
+
+	projHash := "proj_test_hash"
+	memDir := filepath.Join(zcodeDir, "cli", "memories", "projects", projHash, "memory")
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	defer os.RemoveAll(zcodeDir)
-
-	projectHash := "proj_test_hash"
-	zcodeMemDir := filepath.Join(zcodeDir, "cli", "memories", "projects", projectHash, "memory")
-	if err := os.MkdirAll(zcodeMemDir, 0755); err != nil {
-		t.Fatalf("failed to create source mem dir: %v", err)
-	}
-
-	// 写入一个原生 ZCode 记忆文件
-	rawMemory := `---
-name: zcode-legacy-fact
-description: 原生 ZCode 中积累的历史经验
-metadata:
-  type: feedback
----
-
-这是在原生 ZCode 中形成的事实，必须无损安全导入到新系统。`
-	sourceFile := filepath.Join(zcodeMemDir, "zcode-legacy-fact.md")
-	if err := os.WriteFile(sourceFile, []byte(rawMemory), 0644); err != nil {
-		t.Fatalf("failed to write source memory: %v", err)
+	rawMemory := "---\nname: zcode-legacy-fact\ndescription: 原生 ZCode 中积累的历史经验\nmetadata:\n  type: feedback\n---\n\n" +
+		"这是在原生 ZCode 中形成的事实，必须无损安全导入到新系统。\n"
+	sourceFile := filepath.Join(memDir, "zcode-legacy-fact.md")
+	if err := os.WriteFile(sourceFile, []byte(rawMemory), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
-	// 写入一个原生 ZCode 会话文件
-	zcodeSessionDir := filepath.Join(zcodeDir, "cli", "sessions")
-	_ = os.MkdirAll(zcodeSessionDir, 0755)
-	sampleSession := ImportedSession{
-		ID:        "sess_legacy_001",
-		Title:     "Refactor auth logic",
-		CreatedAt: "2026-11-17T12:00:00Z",
-		Messages: []types.ModelMessage{
-			{
-				Role: types.RoleUser,
-				Content: types.ModelMessageContent{
-					IsText: true,
-					Text:   "How do we migrate auth?",
-				},
-			},
-			{
-				Role: types.RoleAssistant,
-				Content: types.ModelMessageContent{
-					IsText: true,
-					Text:   "We can use JWT tokens with pure Go.",
-				},
-			},
+	dbPath := filepath.Join(zcodeDir, "cli", "db", "db.sqlite")
+	writeFakeZCodeDB(t, dbPath, []fakeSession{{
+		ID: "sess_legacy_001", Title: "Refactor auth logic", Directory: "/tmp/ws",
+		CreatedAt: 1, UpdatedAt: 2,
+		Messages: []fakeMessage{
+			{Role: "user", Parts: []fakePart{{Type: "text", Text: "How do we migrate auth?"}}},
+			{Role: "assistant", Parts: []fakePart{{Type: "text", Text: "We can use JWT tokens with pure Go."}}},
 		},
-	}
-	sessionBytes, _ := json.Marshal(sampleSession)
-	sourceSessionFile := filepath.Join(zcodeSessionDir, "session_001.json")
-	_ = os.WriteFile(sourceSessionFile, sessionBytes, 0644)
+	}})
 
-	// 记录原始文件的修改时间与内容哈希
-	sourceStatBefore, _ := os.Stat(sourceFile)
-	sessionStatBefore, _ := os.Stat(sourceSessionFile)
-
-	// 2. 模拟 CoFellow 专属隔离目录
-	targetDir, err := os.MkdirTemp("", "cofellow-target-*")
+	statBefore, err := os.Stat(sourceFile)
 	if err != nil {
-		t.Fatalf("failed to create target dir: %v", err)
+		t.Fatal(err)
 	}
-	defer os.RemoveAll(targetDir)
-
-	targetMemStore, err := store.NewMemoryStore(filepath.Join(targetDir, "memories"))
+	dbStatBefore, err := os.Stat(dbPath)
 	if err != nil {
-		t.Fatalf("failed to create target memory store: %v", err)
+		t.Fatal(err)
 	}
+	dbDirBefore := dirEntries(t, filepath.Dir(dbPath))
 
-	// 3. 执行只读导入
-	importer := NewZCodeImporter(zcodeDir)
-	if !importer.DetectZCodeInstallation() {
-		t.Fatalf("expected importer to detect fake zcode installation")
-	}
-
-	count, err := importer.ImportMemories(targetMemStore, projectHash)
+	sessStore, err := session.NewSessionStore(t.TempDir())
 	if err != nil {
-		t.Fatalf("ImportMemories failed: %v", err)
+		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 imported memory, got %d", count)
-	}
-
-	importedSess, err := importer.ImportSessionFromFile(sourceSessionFile)
+	imp := NewZCodeImporter(zcodeDir)
+	res, err := imp.Import(ImportOptions{
+		Selection: ImportSelection{Memories: true, Sessions: true},
+	}, sessStore)
 	if err != nil {
-		t.Fatalf("ImportSessionFromFile failed: %v", err)
+		t.Fatalf("import: %v", err)
 	}
-	if importedSess.ID != "sess_legacy_001" || len(importedSess.Messages) != 2 {
-		t.Fatalf("unexpected imported session: %+v", importedSess)
+	if res.MemoriesImported != 1 || res.SessionsImported != 1 {
+		t.Fatalf("imported = %d memories / %d sessions, want 1 / 1 (errors: %v)",
+			res.MemoriesImported, res.SessionsImported, res.Errors)
 	}
 
-	// 4. 验证新系统中的数据已被正确写入与索引
-	loaded, err := targetMemStore.LoadMemory("zcode-legacy-fact.md")
+	// 目标侧内容正确：记忆正文完整、会话进入目标库。
+	targetFile := filepath.Join(config.MemoriesDir(), "projects", projHash, "memory", "zcode-legacy-fact.md")
+	data, err := os.ReadFile(targetFile)
 	if err != nil {
-		t.Fatalf("target store cannot load imported memory: %v", err)
+		t.Fatalf("target memory missing: %v", err)
 	}
-	if !strings.Contains(loaded.Content, "无损安全导入到新系统") {
-		t.Fatalf("imported memory content corrupted: %s", loaded.Content)
-	}
-
-	index, _ := targetMemStore.LoadIndexContent()
-	if !strings.Contains(index, "zcode-legacy-fact.md") {
-		t.Fatalf("target MEMORY.md was not updated with imported item: %s", index)
+	if !strings.Contains(string(data), "无损安全导入到新系统") {
+		t.Fatalf("imported memory content corrupted: %s", data)
 	}
 
-	// 5. 绝对红线验证：检查源 ZCode 目录绝未被修改、时间未变、未产生垃圾文件
-	sourceStatAfter, _ := os.Stat(sourceFile)
-	if sourceStatAfter.ModTime() != sourceStatBefore.ModTime() {
-		t.Fatalf("FATAL: source zcode memory file was modified! Zero mutation violated.")
+	// 红线：源文件与源库的修改时间都没变，库目录也没有新增 -wal / -shm 之类的附属文件。
+	statAfter, _ := os.Stat(sourceFile)
+	if !statAfter.ModTime().Equal(statBefore.ModTime()) {
+		t.Fatal("FATAL: source memory file was modified (zero-mutation violated)")
 	}
-	sessionStatAfter, _ := os.Stat(sourceSessionFile)
-	if sessionStatAfter.ModTime() != sessionStatBefore.ModTime() {
-		t.Fatalf("FATAL: source zcode session file was modified! Zero mutation violated.")
+	dbStatAfter, _ := os.Stat(dbPath)
+	if !dbStatAfter.ModTime().Equal(dbStatBefore.ModTime()) {
+		t.Fatal("FATAL: source database was modified (zero-mutation violated)")
 	}
+	if got := dirEntries(t, filepath.Dir(dbPath)); strings.Join(got, ",") != strings.Join(dbDirBefore, ",") {
+		t.Fatalf("source db dir changed: before=%v after=%v", dbDirBefore, got)
+	}
+}
+
+// dirEntries 返回目录下的文件名（排序后），用于比较「有没有新增文件」。
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
 }
