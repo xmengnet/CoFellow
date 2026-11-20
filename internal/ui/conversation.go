@@ -147,15 +147,14 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 				// 保存（Enter/Cmd+Enter/按钮）会把该消息替换为新文本并重新生成本轮；Esc/取消恢复原文。
 				if m.Editing {
 					editWidth := min(contentWidth*0.85, 576)
-					ui.Column(c).Width(editWidth).AlignItems(ui.Stretch).Children(func() {
+					edit := composerSurface(ui.Column(c).Width(editWidth).AlignItems(ui.Stretch), tk)
+					edit.Children(func() {
 						// 编辑框高度必须显式约束：TextArea 的 Lines(1,8) 只是「按文本行数自适应」
 						// 的上限，若外层不给高度，它会跟着父列撑满可用空间——
 						// 用户看到的「单行内容却有 146px 高的输入框」就是这个原因。
 						// MaxHeight 让它在 1..8 行之间自适应，超过 8 行内部滚动。
-						ui.Column(c).Padding(10, 12).Radius(12, 2, 12, 12).
-							Background(tk.FillSecondary).Children(func() {
-							in := ui.TextArea(c, &m.EditText).Lines(1, 8).FocusRing(false).
-								MaxHeight(editTextareaMaxHeight).
+						ui.Column(c).MinHeight(48).MaxHeight(editTextareaMaxHeight).FillWidth().Children(func() {
+							in := ui.TextAreaBase(c, &m.EditText).Lines(1, 8).FocusRing(false).
 								Placeholder("编辑消息，Enter 保存，Esc 取消").
 								PlaceholderColor(tk.TextPlaceholder).
 								FontSize(app.chatFontSize()).TextColor(tk.Text).
@@ -175,7 +174,6 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 									}
 									return false
 								})
-							_ = in
 							in.AutoFocus()
 						})
 
@@ -184,7 +182,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 							app.renderUserMessageAttachments(c, m, tk)
 						}
 
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 0, 0, 0).Children(func() {
+						ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Gap(8).Children(func() {
 							display.Text(c, "保存后将重新生成本轮回复", display.TextProps{
 								Type: display.TextSecondary, FontSize: FontCaption,
 							})
@@ -669,17 +667,17 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		}
 	}
 
-		// 展开态：左侧竖线 + 弱色正文，限高滚动（原版 max-h-60 = 240px）。
-		if open {
-			ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
-				ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
-				ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
-					display.Text(c, text, display.TextProps{
-						Type: display.TextSecondary, FontSize: FontSmall,
-					}).Selectable()
-				})
+	// 展开态：左侧竖线 + 弱色正文，限高滚动（原版 max-h-60 = 240px）。
+	if open {
+		ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
+			ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
+			ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
+				display.Text(c, text, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall,
+				}).Selectable()
 			})
-		}
+		})
+	}
 }
 
 // toolCard 工具调用卡。
@@ -728,14 +726,6 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 		display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
 		ui.Spacer(c)
 
-		// 在右侧面板中打开检视
-		paneBtn := iconButton(c, lucide.PanelRightOpen(), iconButtonProps{
-			Label: "在右侧面板打开", Tip: "在右侧面板打开", Size: iconBtnSmall,
-		})
-		if paneBtn.Clicked() {
-			app.openToolInSidePane(tool)
-		}
-
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
 		if tool.Expanded {
 			chevron.Rotate(90)
@@ -782,24 +772,10 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 		box := ui.Column(c).Clip().Radius(tk.BorderRadius).
 			Border(1, tk.BorderSecondary).Background(tk.FillQuaternary)
 		box.Children(func() {
-			// 详情顶条操作栏：指示类型 + 在侧栏全屏查看
-			ui.Row(c).Height(28).PaddingX(8).AlignItems(ui.Center).
+			// 详情顶条操作栏：指示输出
+			ui.Row(c).Height(24).PaddingX(8).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-				display.Text(c, "输出预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-				ui.Spacer(c)
-				popBtn := ui.ButtonBase(c).Height(20).PaddingX(6).Radius(3).
-					Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).
-					Cursor(ui.CursorPointer).Label("在右侧面板打开")
-				popBtn.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-						display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 10}).
-							TextColor(tk.Primary)
-						display.Text(c, "展开到右侧面板", display.TextProps{FontSize: FontCaption, Strong: true})
-					})
-				})
-				if popBtn.Clicked() {
-					app.openToolInSidePane(tool)
-				}
+				display.Text(c, "输出", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 
 			switch {

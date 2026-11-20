@@ -263,19 +263,79 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 	}).Fill()
 }
 
-// renderChangesView 全量代码变更列表与审查 (Review)
+// renderChangesView 全量代码变更列表与审查 (Review) - 类似 GitHub Pull Request / 原版 Review 视面
 func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
 	artifacts := app.Artifacts
 
+	changesData, _ := tab.Data.(*ChangesTabData)
+	if changesData == nil {
+		changesData = &ChangesTabData{
+			ExpandedFiles: make(map[string]bool),
+		}
+		// 默认展开所有变更文件（文件数过多时展开前 5 个）
+		for i, a := range artifacts {
+			if i == 0 || len(artifacts) <= 5 {
+				changesData.ExpandedFiles[a.ID] = true
+			}
+		}
+		tab.Data = changesData
+	}
+
+	totalAdd := 0
+	totalDel := 0
+	for _, a := range artifacts {
+		add, del := calcDiffStats(a.DiffText)
+		totalAdd += add
+		totalDel += del
+	}
+
 	ui.Column(c).Fill().Children(func() {
-		// 顶部统计栏
-		ui.Row(c).Padding(12, 16).AlignItems(ui.Center).Gap(8).
+		// 顶部统计栏：标题 + 增删统计 + 全部折叠/展开
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			display.Icon(c, lucide.GitCompare(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			display.Text(c, fmt.Sprintf("变更文件 (%d)", len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, fmt.Sprintf("审查变更 (%d)", len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
+
+			if totalAdd > 0 || totalDel > 0 {
+				ui.Row(c).Gap(4).Children(func() {
+					if totalAdd > 0 {
+						display.Text(c, fmt.Sprintf("+%d", totalAdd), display.TextProps{FontSize: FontCaption, Strong: true}).
+							TextColor(tk.Success)
+					}
+					if totalDel > 0 {
+						display.Text(c, fmt.Sprintf("-%d", totalDel), display.TextProps{FontSize: FontCaption, Strong: true}).
+							TextColor(tk.Error)
+					}
+				})
+			}
+
 			ui.Spacer(c)
-			display.Tag(c, "本会话范围", display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+
+			// 全部展开 / 全部收起快捷按钮
+			allExpanded := len(artifacts) > 0
+			for _, a := range artifacts {
+				if !changesData.ExpandedFiles[a.ID] {
+					allExpanded = false
+					break
+				}
+			}
+
+			toggleBtnLabel := "展开全部"
+			if allExpanded && len(artifacts) > 0 {
+				toggleBtnLabel = "收起全部"
+			}
+			toggleBtn := ui.ButtonBase(c).Height(24).PaddingX(8).Radius(tk.BorderRadiusSM).
+				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(toggleBtnLabel)
+			toggleBtn.Children(func() {
+				display.Text(c, toggleBtnLabel, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+			})
+			if toggleBtn.Clicked() {
+				target := !allExpanded
+				for _, a := range artifacts {
+					changesData.ExpandedFiles[a.ID] = target
+				}
+			}
 		})
 
 		if len(artifacts) == 0 {
@@ -288,54 +348,70 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 
 		// 变更文件列表
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-			ui.Column(c).Padding(8, 12).Gap(6).Children(func() {
+			ui.Column(c).Padding(10, 14).Gap(10).Children(func() {
 				for _, a := range artifacts {
 					item := a
+					isExpanded := changesData.ExpandedFiles[item.ID]
 					add, del := calcDiffStats(item.DiffText)
 
-					card := ui.ButtonBase(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadiusSM).
-						Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
-						Cursor(ui.CursorPointer).Label(item.Title)
+					// 卡片容器
+					ui.Column(c).FillWidth().Radius(tk.BorderRadiusSM).
+						Border(1, tk.BorderSecondary).Background(tk.BgContainer).Clip().Children(func() {
+						// 卡片头（Sticky / 可点击展开）
+						header := ui.ButtonBase(c).FillWidth().MinHeight(34).Padding(6, 10).
+							Background(tk.FillQuaternary).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							Label("切换 " + item.Title)
 
-					card.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-							display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).
-								TextColor(tk.TextSecondary)
+						header.Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+								display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).
+									TextColor(tk.TextSecondary)
 
-							ui.Column(c).Grow(1).Gap(2).Children(func() {
 								display.Text(c, item.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-								if item.Path != "" {
+
+								if item.Path != "" && item.Path != item.Title {
 									display.Text(c, item.Path, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
 								}
+
+								ui.Spacer(c)
+
+								if add > 0 || del > 0 {
+									ui.Row(c).Gap(4).Children(func() {
+										if add > 0 {
+											display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
+												TextColor(tk.Success)
+										}
+										if del > 0 {
+											display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
+												TextColor(tk.Error)
+										}
+									})
+								}
+
+								chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).
+									TextColor(tk.TextTertiary)
+								if isExpanded {
+									chevron.Rotate(90)
+								}
 							})
-
-							// 行数统计 +N / -M
-							if add > 0 || del > 0 {
-								ui.Row(c).Gap(4).Children(func() {
-									if add > 0 {
-										display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
-											TextColor(tk.Success)
-									}
-									if del > 0 {
-										display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
-											TextColor(tk.Error)
-									}
-								})
-							}
-
-							display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).
-								TextColor(tk.TextTertiary)
 						})
-					})
 
-					// 点击在 Tab 中打开该文件的详细 Myers Diff
-					if card.Clicked() {
-						if item.Type == "diff" && item.DiffText != "" {
-							app.OpenDiffTab(item.Path, item.DiffText)
-						} else {
-							app.OpenFileTab(item.Path, item.Content)
+						if header.Clicked() {
+							changesData.ExpandedFiles[item.ID] = !isExpanded
 						}
-					}
+
+						// 展开 Diff 内容
+						if isExpanded {
+							diffContent := item.DiffText
+							if diffContent == "" && item.Content != "" {
+								diffContent = item.Content
+							}
+							ui.Column(c).FillWidth().
+								BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
+								components.DiffView(c, diffContent)
+							})
+						}
+					})
 				}
 			})
 		}).Fill()

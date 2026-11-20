@@ -18,6 +18,11 @@ type ToolMetadata struct {
 	// RequiresUserInteraction 表示工具本身必须由用户确认（如提交方案、越权操作）。
 	// 权限层会强制转成 Ask，任何模式都不能静默放行。
 	RequiresUserInteraction bool `json:"requiresUserInteraction,omitempty"`
+
+	// --- 动态发现与呈现扩展字段 ---
+	Category     string `json:"category,omitempty"`     // 业务分类（如："代码操作"、"网络检索"、"终端执行"等）
+	DisplayTitle string `json:"displayTitle,omitempty"` // 可选展示名（默认回退到 Name）
+	Icon         string `json:"icon,omitempty"`         // 图标标识（如："file-text", "globe", "terminal"）
 }
 
 // Tool 所有内置与扩展工具实现的通用接口

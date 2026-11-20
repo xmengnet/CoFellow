@@ -8,7 +8,7 @@ import (
 )
 
 // 本文件提供自绘右键菜单（ContextMenuBase）共用的行样式与分组分隔线，
-// 让任务菜单、项目菜单与「移到分组」子菜单共用同一套 Lobe 视觉，
+// 让任务菜单、项目菜单与「移动到分组」子菜单共用同一套 Lobe 视觉，
 // 并支持菜单项右侧的「›」子菜单指示（docs/ui-reference/02-sidebar.md §7）。
 
 // menuPanel 给右键菜单面板套用 Lobe 浮层样式（圆角、内边距、抬升阴影）。
@@ -28,7 +28,15 @@ func menuRow(c *ui.Context, item ui.Element, tk *theme.Tokens, label string, ico
 	if danger {
 		fg, iconColor = tk.Error, tk.Error
 	}
+	if item.IsDisabled() {
+		// 禁用项（如「移动到分组」里当前所在的分组）用弱化色 + 半透明，
+		// 让「不可选」在视觉上成立，而不只是点击无效。
+		fg, iconColor = tk.TextDisabled, tk.TextDisabled
+		item.Opacity(0.5)
+	}
 	switch {
+	case item.IsDisabled():
+		// 禁用项不画 hover/pressed 底色，避免看起来仍可点。
 	case item.Pressed():
 		item.Background(tk.FillSecondary)
 	case item.Highlighted() && danger:

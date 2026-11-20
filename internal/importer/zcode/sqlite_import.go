@@ -441,7 +441,7 @@ func (imp *ZCodeImporter) collectMemories() ([]memoryFile, error) {
 //
 // 幂等由 ~/.cofellow/imports/zcode.json 保证：已记录的记忆 key 或会话 ID 直接跳过。
 // 所有源数据只读，绝不回写 ~/.zcode。
-func (imp *ZCodeImporter) Import(opts ImportOptions, sessStore *session.SessionStore) (ImportResult, error) {
+func (imp *ZCodeImporter) Import(opts ImportOptions, sessStore session.Store) (ImportResult, error) {
 	var res ImportResult
 	sel := opts.Selection
 	if !sel.Memories && !sel.Sessions {
@@ -528,7 +528,7 @@ func (imp *ZCodeImporter) memoryTargetDir(opts ImportOptions, projectDir string)
 }
 
 // importSessions 逐个会话读取并写入目标 SessionStore。
-func (imp *ZCodeImporter) importSessions(opts ImportOptions, sessStore *session.SessionStore, rec *importRecord, res *ImportResult) error {
+func (imp *ZCodeImporter) importSessions(opts ImportOptions, sessStore session.Store, rec *importRecord, res *ImportResult) error {
 	sqlitePath := imp.SQLitePath()
 	if _, err := os.Stat(sqlitePath); err != nil {
 		return fmt.Errorf("会话库不存在: %s", sqlitePath)

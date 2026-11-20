@@ -190,9 +190,7 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 				"桌面自动化（Computer Use）尚未接入原生后端。",
 				[]string{"屏幕读取与权限状态检查", "鼠标键盘操作工具", "跨平台辅助功能授权提示"})
 		case SettingsSectionShortcuts:
-			app.renderSettingsPlanned(c, tk, "键盘快捷键",
-				"快捷键注册表与自定义绑定尚未实现。",
-				[]string{"命令面板 / 任务搜索快捷键", "键位录制与冲突检测", "一键恢复默认绑定"})
+			app.renderSettingsShortcuts(c, tk)
 		case SettingsSectionPersonalization:
 			app.renderSettingsPersonalization(c, tk)
 		case SettingsSectionSubagents:
@@ -217,13 +215,20 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderArchiveManagement(c, tk)
 		case SettingsSectionImport:
 			app.renderSettingsImport(c, tk)
+		default:
+			// 未知分区或默认分区回退到常规设置
+			app.renderSettingsGeneral(c, tk)
 		}
 	})
 }
 
 // settingsHeader 顶栏面包屑与关闭按钮
 func (app *ChatApp) settingsHeader(c *ui.Context, tk *theme.Tokens) {
-	title := settingsSectionLabel(app.ActiveSettingsSection)
+	section := app.ActiveSettingsSection
+	if section == "" {
+		section = SettingsSectionGeneral
+	}
+	title := settingsSectionLabel(section)
 
 	ui.Row(c).Height(48).Shrink(0).PaddingX(20).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {

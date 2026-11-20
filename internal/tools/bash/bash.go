@@ -28,6 +28,9 @@ type BashInput struct {
 func (t *BashTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "bash",
+		Category:       "终端执行",
+		DisplayTitle:   "bash",
+		Icon:           "terminal",
 		Description:    "在当前工作区环境中执行 Bash/Shell 命令，返回标准输出与错误信息。",
 		ReadOnly:       false,
 		Destructive:    false,

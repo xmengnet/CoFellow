@@ -233,14 +233,15 @@ func TestChatApp_PerSessionComposerDrafts(t *testing.T) {
 		t.Fatalf("draft A not restored: %q", app.Input)
 	}
 
-	// 模拟重启：同一个 store 与 AppHome，新 App 应恢复最近会话 B 的草稿。
+	// 模拟重启：启动默认进入空页面草稿态；选中会话 B 后恢复其草稿。
 	app.saveSidebarState()
 	app2 := NewChatApp(nil, store, nil, nil)
-	if app2.CurrentSession == nil || app2.CurrentSession.ID != b.ID {
-		t.Fatalf("new app did not load latest session: %+v", app2.CurrentSession)
+	if !app2.Draft || app2.CurrentSession != nil {
+		t.Fatalf("new app must start with default empty draft page, got draft=%v session=%+v", app2.Draft, app2.CurrentSession)
 	}
+	app2.SelectSession(b.ID)
 	if app2.Input != "草稿 B" {
-		t.Fatalf("persisted draft B not restored after restart: %q", app2.Input)
+		t.Fatalf("persisted draft B not restored after select: %q", app2.Input)
 	}
 
 	// Composer 发送成功后只清空当前会话草稿。

@@ -197,6 +197,9 @@ type SettingsDraft struct {
 
 	// 外观设置（主题 / 字号 / 代码显示），保存时整体写回 config.Appearance
 	Appearance config.AppearanceConfig
+	// 快捷键设置（commandId -> 按键串），保存时写回 config.Shortcuts
+	Shortcuts     map[string]string
+	ShortcutQuery string // 快捷键列表过滤词
 
 	// 项目管理页的临时 UI 状态（搜索 / 勾选 / 移除确认）。
 	// 不写配置；SettingsFromConfig 重建草稿时自然清空。
@@ -306,6 +309,7 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		WorkspaceRoot:      workspaceRoot,
 		PermissionMode:     permission,
 		Appearance:         appearance,
+		Shortcuts:          config.NormalizeShortcuts(cfg.Shortcuts),
 	}
 }
 

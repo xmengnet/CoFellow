@@ -159,9 +159,12 @@ func NewOffPeakCreateTool(queue *OffPeakQueue) *OffPeakCreateTool {
 
 func (t *OffPeakCreateTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "OffPeakCreate",
-		Description: "创建一键闲时/低峰计算任务。在后台系统算力空闲时自动排队异步执行，适合消耗较大但无需立即交付的重构、测试或分析工作。",
-		ReadOnly:    false,
+		Name:         "OffPeakCreate",
+		Category:     "计划自动化",
+		DisplayTitle: "OffPeakCreate",
+		Icon:         "moon",
+		Description:  "创建一键闲时/低峰计算任务。在后台系统算力空闲时自动排队异步执行，适合消耗较大但无需立即交付的重构、测试或分析工作。",
+		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -216,6 +219,9 @@ func NewOffPeakListTool(queue *OffPeakQueue) *OffPeakListTool {
 func (t *OffPeakListTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "OffPeakList",
+		Category:       "计划自动化",
+		DisplayTitle:   "OffPeakList",
+		Icon:           "list-ordered",
 		Description:    "查看当前工作空间所有已排队、正在执行或已完成的闲时计算任务。",
 		ReadOnly:       true,
 		Destructive:    false,

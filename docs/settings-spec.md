@@ -324,7 +324,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 `~/.cofellow/sessions/<session-id>.json`（用户消息、助手回复、工具调用与结果）。
 逐轮 token 用量由 `SessionStore.RecordTurnUsage` 追加到同一文件的 `turnUsages`，
 统计页的聚合口径与验收见 [usage-stats-spec.md](usage-stats-spec.md)。
-启动时 `NewChatApp` 读取最近会话恢复界面。
+启动时 `NewChatApp` 默认进入空页面草稿态（新任务），不自动恢复上次打开的历史会话，用户可通过左侧任务列表按需切换。
 
 供应商与模型在 `EnsureProviders` 中按 ID 去重并合并元数据（历史迁移曾产生重复的
 `deepseek-reasoner`）。

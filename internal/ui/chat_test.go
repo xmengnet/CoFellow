@@ -132,17 +132,17 @@ func TestChatApp_ToolCardExpandCollapse(t *testing.T) {
 
 	// 手动构造一条带有工具调用的 Assistant 消息
 	toolItem := &ToolDisplayItem{
-		ToolCallID: "call_read_01",
-		ToolName:   "read",
+		ToolCallID: "call_fetch_01",
+		ToolName:   "custom_fetch",
 		State:      types.ToolStateCompleted,
-		Output:     "file content line 1\nfile content line 2",
+		Output:     "fetch content line 1\nfetch content line 2",
 		Expanded:   false,
 	}
 
 	app.Messages = append(app.Messages, &ChatMessageItem{
 		ID:        1,
 		Role:      types.RoleAssistant,
-		Text:      "Here is the result of read.",
+		Text:      "Here is the result of fetch.",
 		Tools:     []*ToolDisplayItem{toolItem},
 		Done:      true,
 		Reasoning: "Examining configuration",
@@ -174,7 +174,7 @@ func TestChatApp_ToolCardExpandCollapse(t *testing.T) {
 
 	// 4. 验证 Markdown 文本与思考流在界面中正常渲染且未 panic
 	tt.Frame()
-	if !strings.Contains(app.Messages[0].Text, "result of read") {
+	if !strings.Contains(app.Messages[0].Text, "result of fetch") {
 		t.Fatalf("message text corrupted")
 	}
 }

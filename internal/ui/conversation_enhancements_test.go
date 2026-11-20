@@ -214,13 +214,13 @@ func TestGetGreetingByTime(t *testing.T) {
 		time.Date(2026, 11, 18, 20, 0, 0, 0, time.Local),
 		time.Date(2026, 11, 18, 23, 0, 0, 0, time.Local),
 	}
-		for _, tm := range times {
-			greeting := getGreetingByTime(tm)
-			if strings.TrimSpace(greeting) == "" {
-				t.Fatalf("greeting for time %v was empty", tm)
-			}
+	for _, tm := range times {
+		greeting := getGreetingByTime(tm)
+		if strings.TrimSpace(greeting) == "" {
+			t.Fatalf("greeting for time %v was empty", tm)
 		}
 	}
+}
 
 func TestChatApp_SmartFollowEnd(t *testing.T) {
 	app, _, _ := newIsolatedChatApp(t)
@@ -253,4 +253,3 @@ func TestChatApp_SmartFollowEnd(t *testing.T) {
 		t.Fatal("ShowBackToBottom should be cleared")
 	}
 }
-

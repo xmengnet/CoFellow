@@ -60,6 +60,24 @@ func TestSidebarStatePersistsAcrossRestart(t *testing.T) {
 	if restarted.IsProjectExpanded("ZCode") {
 		t.Errorf("ZCode should stay collapsed, got %v", restarted.ExpandedProjects)
 	}
+
+	// 模拟手动移除/移走 ui-state.json，验证纯 SQLite 依然能恢复状态与草稿
+	uiStateFile := filepath.Join(tmpDir, "ui-state.json")
+	if err := os.Remove(uiStateFile); err != nil {
+		t.Fatalf("remove ui-state.json: %v", err)
+	}
+	// 写入一个测试草稿并仅落盘至 SQLite
+	restarted.InputDrafts["sess_123"] = "未发送的草稿内容"
+	restarted.SaveDrafts()
+	_ = os.Remove(uiStateFile) // 再次删除以确保仅有 SQLite
+
+	thirdApp := NewChatApp(nil, sessStore, nil, nil)
+	if thirdApp.InputDrafts["sess_123"] != "未发送的草稿内容" {
+		t.Errorf("expected draft to survive from SQLite without JSON file, got %q", thirdApp.InputDrafts["sess_123"])
+	}
+	if thirdApp.ProjectsExpanded {
+		t.Error("projects section expanded state not restored from SQLite")
+	}
 }
 
 // 「折叠全部项目」按钮必须可切换：有展开项时全收起，全收起后再点全展开。
@@ -203,11 +221,11 @@ func TestNewStandaloneTaskWorkspaceDir(t *testing.T) {
 	if app.CurrentSession == nil {
 		t.Fatal("expected current session to be created")
 	}
-	if app.CurrentSession.WorkspacePath != expectedDir {
-		t.Fatalf("expected session WorkspacePath %q, got %q", expectedDir, app.CurrentSession.WorkspacePath)
+	if filepath.Dir(app.CurrentSession.WorkspacePath) != expectedDir {
+		t.Fatalf("expected session WorkspacePath to be a subdirectory in %q, got %q", expectedDir, app.CurrentSession.WorkspacePath)
 	}
-	if _, err := os.Stat(expectedDir); os.IsNotExist(err) {
-		t.Fatalf("expected workspace directory %q to be created", expectedDir)
+	if _, err := os.Stat(app.CurrentSession.WorkspacePath); os.IsNotExist(err) {
+		t.Fatalf("expected workspace directory %q to be created", app.CurrentSession.WorkspacePath)
 	}
 }
 

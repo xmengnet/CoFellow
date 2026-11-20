@@ -21,9 +21,12 @@ func NewCronCreateTool(sched *Scheduler) *CronCreateTool {
 
 func (t *CronCreateTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "CronCreate",
-		Description: "创建持久化调度任务或延迟自动化任务。支持相对延迟 (delay_minutes) 或周期重复 (interval_minutes)。应用重启或跨会话依然保持生效。",
-		ReadOnly:    false,
+		Name:         "CronCreate",
+		Category:     "计划自动化",
+		DisplayTitle: "CronCreate",
+		Icon:         "clock",
+		Description:  "创建持久化调度任务或延迟自动化任务。支持相对延迟 (delay_minutes) 或周期重复 (interval_minutes)。应用重启或跨会话依然保持生效。",
+		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -110,6 +113,9 @@ func NewCronListTool(sched *Scheduler) *CronListTool {
 func (t *CronListTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "CronList",
+		Category:       "计划自动化",
+		DisplayTitle:   "CronList",
+		Icon:           "calendar-days",
 		Description:    "列出当前工作空间中所有已持久化的自动化调度任务及运行状态。",
 		ReadOnly:       true,
 		Destructive:    false,
@@ -149,9 +155,12 @@ func NewCronDeleteTool(sched *Scheduler) *CronDeleteTool {
 
 func (t *CronDeleteTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "CronDelete",
-		Description: "根据 Automation ID 删除指定的计划任务。",
-		ReadOnly:    false,
+		Name:         "CronDelete",
+		Category:     "计划自动化",
+		DisplayTitle: "CronDelete",
+		Icon:         "calendar-x-2",
+		Description:  "根据 Automation ID 删除指定的计划任务。",
+		ReadOnly:     false,
 		Destructive: true,
 		Parameters: map[string]interface{}{
 			"type": "object",

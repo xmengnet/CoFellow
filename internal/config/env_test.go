@@ -44,13 +44,27 @@ func TestAppHome_IsolationAndCustomEnv(t *testing.T) {
 		t.Fatalf("EnsureDirectories failed: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(tmpDir, "sessions")); os.IsNotExist(err) {
-		t.Fatalf("sessions dir was not created")
-	}
+	// 会话已全面迁移至 db.sqlite，不再创建 sessions/ 目录
 	if _, err := os.Stat(filepath.Join(tmpDir, "memories")); os.IsNotExist(err) {
 		t.Fatalf("memories dir was not created")
 	}
 	if _, err := os.Stat(filepath.Join(tmpDir, "workspace")); os.IsNotExist(err) {
 		t.Fatalf("workspace dir was not created")
+	}
+}
+
+func TestNewTaskWorkspaceDir(t *testing.T) {
+	ResetAppHome()
+	defer ResetAppHome()
+
+	tmpDir := t.TempDir()
+	SetCustomAppHome(tmpDir)
+
+	taskDir1 := NewTaskWorkspaceDir()
+	if !strings.HasPrefix(taskDir1, filepath.Join(tmpDir, "workspace")) {
+		t.Fatalf("expected task dir inside workspace, got %s", taskDir1)
+	}
+	if _, err := os.Stat(taskDir1); os.IsNotExist(err) {
+		t.Fatalf("task directory not created: %s", taskDir1)
 	}
 }

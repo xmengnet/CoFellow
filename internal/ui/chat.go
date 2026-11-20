@@ -154,9 +154,10 @@ type ChatApp struct {
 	// 不在这里直接 import permission，是为了让 UI 不依赖内核实现细节。
 	RevokeSessionGrants func(sessionID string)
 	// ReleaseRunner 由宿主注入：删除会话时丢弃它专属的 TurnRunner。
-	ReleaseRunner  func(sessionID string)
-	SessionStore   *session.SessionStore
-	CurrentSession *session.Session
+	ReleaseRunner      func(sessionID string)
+	SessionStore       session.Store
+	boundWorkspacePath string
+	CurrentSession     *session.Session
 	// 草稿态：新建任务时先不落盘，只在首条 Prompt 提交时才真正创建会话，
 	// 避免点一次「新建任务」就留下一个空任务（原版新建只切到草稿视图）。
 	Draft              bool
@@ -195,6 +196,10 @@ type ChatApp struct {
 	// SidebarFilter 的 View 是侧栏视图的唯一事实并落盘 ui-state.json。
 	SidebarSearchState SidebarSearchState
 	SidebarFilter      SidebarFilterState
+	// sidebarGroupNames 是任务「移动到分组」子菜单的可选分组（去重排序）。
+	// 它是渲染投影：每帧由 sidebarRenderTaskViews 从会话元数据重建，
+	// 分组事实仍在 Session.GroupID（见 docs/sidebar-task-groups-spec.md §3）。
+	sidebarGroupNames []string
 	// SearchIndex 是会话正文的只读搜索索引（internal/session/search_index.go），
 	// 按文件 mtime 增量刷新，不参与会话事实。
 	SearchIndex *session.SearchIndex
@@ -228,9 +233,11 @@ type ChatApp struct {
 	sidePaneOvershoot float32
 
 	// 窗口控制回调（无边框客户端自绘）
-	OnMinimize func()
-	OnMaximize func()
-	OnClose    func()
+	OnMinimize       func()
+	OnMaximize       func()
+	OnClose          func()
+	WindowMaximized  bool
+	WindowFullScreen bool
 
 	// 顶栏右侧三大抽屉/面板控制状态（对齐图二、三、四、五）
 	DetailsOpen          bool    // 按钮一：线程/任务详情浮层开关（图三 Toggle thread details）
@@ -288,6 +295,8 @@ type ChatApp struct {
 	OnPasteImage func() ([]byte, error)
 	// SkillCatalog 返回当前工作区技能快照，供 / 菜单展示与展开。
 	SkillCatalog func() []SkillItem
+	// BuiltinToolCatalog 返回运行时注册的内置工具元数据列表，供设置页动态展示与反射。
+	BuiltinToolCatalog func() []tools.ToolMetadata
 	// LastPromptTokens 是最近一轮最后一个模型步骤的输入 token 数，用于上下文占用展示。
 	LastPromptTokens int
 	LastCachedTokens int
@@ -324,6 +333,11 @@ type ChatApp struct {
 	RenameModalOpen   bool
 	RenamingTaskID    string
 	RenamingTaskTitle string
+	// 新建分组弹窗：从任务右键「移动到分组 → 新建分组…」打开。
+	// GroupTargetSessionID 是创建成功后要被移进新分组的任务。
+	CreateGroupModalOpen bool
+	NewGroupName         string
+	GroupTargetSessionID string
 	// YoloConfirmOpen 是「完全访问」的二次确认弹窗。
 	// 切到 yolo 会放开文件、终端与网络三类高风险操作，必须先让用户确认一次。
 	YoloConfirmOpen bool
@@ -406,7 +420,14 @@ type ChatApp struct {
 	// OnUserInstructionsChanged 通知宿主保存后热更新 Agent 系统提示词。
 	OnUserInstructionsChanged func()
 	// Appearance 当前生效的外观偏好（保存设置后更新，View 每帧据此切主题/字号）。
-	Appearance           config.AppearanceConfig
+	Appearance config.AppearanceConfig
+	// Shortcuts 当前生效的快捷键映射（保存设置后更新，支持热更新）。
+	Shortcuts map[string]string
+	// Skills 回调与界面状态
+	OnSkillsReload       func()
+	OnSkillDelete        func(name, path string) error
+	SkillFilterScope     string
+	SkillSearchQuery     string
 	OnModelConfigUpdated func(cfg config.ModelConfig)
 	// ModelClientFactory 由宿主注入：UI 需要重建模型客户端做本地热替换，
 	// 但子代理的 scoped 流通道要挂在客户端上，而 subagent.Manager 只有 Runtime 有。
@@ -529,7 +550,7 @@ func (app *ChatApp) syncActiveAssistForCurrentLocked() {
 }
 
 // NewChatApp 创建 ChatApp
-func NewChatApp(runner agentsession.TurnRunner, sessStore *session.SessionStore, memStore *store.MemoryStore, dispatcher UpdateDispatcher) *ChatApp {
+func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStore *store.MemoryStore, dispatcher UpdateDispatcher) *ChatApp {
 	if dispatcher == nil {
 		dispatcher = func(fn func()) { fn() }
 	}
@@ -556,6 +577,8 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore *session.SessionStore,
 		TasksExpanded:        true,
 		ExpandedProjects:     make(map[string]bool),
 		Projects:             LoadProjects(),
+		// 默认进入常规设置（对齐快捷键 mod+, 与状态栏齿轮入口）
+		ActiveSettingsSection: SettingsSectionGeneral,
 	}
 
 	// 启动时把已保存的权限档位、记忆开关与供应商/模型选择投影到界面。
@@ -588,26 +611,14 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore *session.SessionStore,
 	// 外观设置里的字号/代码主题由 markdown_render.go 的 markdownOptions 负责。
 	app.MdOptions.Reveal = &markdown.Reveal{Unit: markdown.ByWord}
 
-	// 初始加载已有最新会话；没有任何历史会话时进入草稿态，
-	// 不在启动时落盘空任务（首条 Prompt 提交时才创建会话）。
-	if sessStore != nil {
-		list, _ := sessStore.ListSessions()
-		if len(list) > 0 {
-			if sess, err := sessStore.LoadSession(list[0].ID); err == nil {
-				app.CurrentSession = sess
-				app.hydrateMessagesLocked(sess.Messages)
-				app.LastPromptTokens = estimateContextTokens(sess.Messages)
-				app.LastCachedTokens = 0
-				app.LastBreakdown = breakdownForSession(sess)
-				// 按会话草稿：启动时恢复最后打开会话自己的 Composer 内容；
-				// 附件草稿只在本次运行内按会话保留（不写入 ui-state.json）。
-				app.Input = app.InputDrafts[sess.ID]
-				app.PendingAttachments = append([]*Attachment(nil), app.AttachmentDrafts[sess.ID]...)
-			}
-		} else {
-			app.Draft = true
-			app.DraftWorkspacePath = config.DefaultWorkspaceDir()
-		}
+	// 启动时默认进入空页面（新任务草稿态），不自动恢复上次打开的历史会话；
+	// 用户可随时从左侧侧边栏点击历史任务进行查看与继续。
+	app.Draft = true
+	app.DraftWorkspacePath = config.DefaultWorkspaceDir()
+	app.CurrentSession = nil
+	app.Messages = nil
+	if app.InputDrafts != nil {
+		app.Input = app.InputDrafts[draftKeyNewTask]
 	}
 
 	return app
@@ -772,6 +783,8 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 放在 View 帧首而不是输入框内：三个都是工具栏级动作，焦点在别处时也应生效。
 	// 有弹窗（如完全访问确认）时让位，避免快捷键盖住确认流程。
 	app.handleComposerShortcuts(c)
+	// 全局应用级快捷键：Mod+N 新建任务、Mod+B 切换侧栏、Mod+J 切换终端、Mod+Alt+B 切换面板、Mod+, 打开设置、Esc 关闭等。
+	app.handleGlobalShortcuts(c)
 
 	app.ListState.Key = func(i int) any { return app.Messages[i].ID }
 	// 帧首从 RunningSessionID 重算派生快照：IsStreaming 的写入方是执行协程的
@@ -821,7 +834,11 @@ func (app *ChatApp) View(c *ui.Context) {
 	}
 
 	tk := Tokens(c)
-	root := ui.Column(c).Fill()
+	// 无边框窗口以自绘圆角外壳作为唯一可见边界。原生根节点保持透明，
+	// 否则圆角外仍会铺满主题底色，透明窗口与 vibrancy 都会被它挡住。
+	c.Root().Background(ui.Transparent)
+	radius := app.windowShellRadius()
+	root := ui.Column(c).Fill().Radius(radius).Clip()
 	if !c.Vibrancy() {
 		root.Background(tk.BgLayout)
 	}
@@ -925,6 +942,7 @@ func (app *ChatApp) View(c *ui.Context) {
 
 		// 挂载重命名、移动分组、自动化新建、项目创建/信任与设置模态弹窗
 		app.renderRenameModal(c)
+		app.renderCreateGroupModal(c)
 		app.renderYoloConfirmModal(c)
 		// 工具执行前的审批卡必须最后挂：它阻塞整个轮次，优先级高于其它弹窗。
 		app.renderPermissionModal(c)
@@ -947,6 +965,15 @@ func (app *ChatApp) View(c *ui.Context) {
 		// 放在最后挂载，确保它盖住底下的全部界面（包括已挂的模态）。
 		if app.onboardingEnabled && !app.onboardingDone {
 			app.renderOnboarding(c)
+		}
+
+		// 透明窗口没有系统描绘的边界，普通态补一条清晰但克制的 1px 轮廓。
+		// 轮廓必须是最后绘制的绝对定位覆盖层：直接给 root 加 Border 会占用
+		// 1px 布局，导致侧栏/面板拖拽命中线整体偏移；PassThrough 保证它只负责
+		// 绘制，不拦截下面的鼠标事件。最大化/全屏贴住屏幕时不画。
+		if radius > 0 {
+			ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).
+				Radius(radius).Border(1, windowShellOutline(tk)).PassThrough()
 		}
 	})
 }
@@ -1232,16 +1259,18 @@ func (app *ChatApp) SelectSession(id string) {
 		return
 	}
 
-	// 打开任务即视为已读（原版打开任务清除 unreadAt）。
-	if sess.Unread {
-		sess.Unread = false
-		_ = app.SessionStore.SetSessionUnread(sess.ID, false)
-	}
+		// 打开任务即视为已读（原版打开任务清除 unreadAt）。
+		if sess.Unread {
+			_ = app.SessionStore.SetSessionUnread(sess.ID, false)
+			sess.Unread = false
+		}
 	// 切换前把当前 Composer 内容存进上一个会话的草稿槽，切完再恢复目标会话的草稿。
 	app.activateSessionLocked(sess, true)
 	app.StatusMessage = fmt.Sprintf("Active: %s", id)
-	app.saveSidebarState()
 	app.mu.Unlock()
+
+	// 异步持久化侧栏与草稿状态，杜绝阻塞 UI 会话切换主链路
+	go app.saveSidebarState()
 
 	// 切回带排队的会话时自动续发（流式中由本轮结束后的 defer 负责）。
 	app.drainQueueForCurrent()
@@ -1321,7 +1350,11 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		title = app.DraftProjectName + " · " + title
 	}
 	wsPath := app.DraftWorkspacePath
-	if wsPath == "" || wsPath == "." {
+	if app.DraftProjectID == "" && (wsPath == "" || wsPath == "." || wsPath == config.DefaultWorkspaceDir()) {
+		// 未归类独立任务：在 ~/.cofellow/workspace 下为该任务生成专属独立子文件夹，
+		// 避免多条任务共享同一目录导致文件冲突与污染。
+		wsPath = config.NewTaskWorkspaceDir()
+	} else if wsPath == "" || wsPath == "." {
 		wsPath = config.DefaultWorkspaceDir()
 	}
 	_ = os.MkdirAll(wsPath, 0755)
@@ -1330,7 +1363,9 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 	app.rebindWorkspaceLocked(wsPath)
 
 	if app.SessionStore != nil {
-		sess, err := app.SessionStore.CreateSessionWithProject(wsPath, title, app.DraftProjectID, app.GroupOptions()[0])
+		// 新任务默认不分组：分组由用户在任务右键菜单里显式指定，
+		// 不能再把「已有分组的第一个」当默认值凭空写进会话（见 docs/sidebar-task-groups-spec.md §2.2）。
+		sess, err := app.SessionStore.CreateSessionWithProject(wsPath, title, app.DraftProjectID, "")
 		if err == nil {
 			app.CurrentSession = sess
 			app.CurrentSession.Messages = append(app.CurrentSession.Messages, types.ModelMessage{
@@ -2119,7 +2154,8 @@ func (app *ChatApp) OpenSettings(section SettingsSectionID) {
 	defer app.mu.Unlock()
 
 	if section == "" {
-		section = SettingsSectionModelProvider
+		// 默认进入常规设置（对齐快捷键 mod+, 与状态栏入口），仅定向入口才进入特定分区
+		section = SettingsSectionGeneral
 	}
 	app.ActiveSettingsSection = section
 	app.SettingsAddProviderOpen = false
@@ -2247,14 +2283,18 @@ func (app *ChatApp) SaveSettings() {
 	cfg.Selection = app.SettingsDraft.Selection
 	// 外观偏好与模型配置一起原子写盘；SaveConfig 内部会 Normalize。
 	cfg.Appearance = app.SettingsDraft.Appearance
+	if app.SettingsDraft.Shortcuts != nil {
+		cfg.Shortcuts = config.NormalizeShortcuts(app.SettingsDraft.Shortcuts)
+	}
 
 	if err := config.SaveConfig(cfg); err != nil {
 		app.SettingsDraft.SaveResultMessage = fmt.Sprintf("保存失败: %v", err)
 		app.toast(feedback.ToastError, "保存失败", err.Error())
 		return
 	}
-	// 保存成功后立刻投影到当前界面（主题/字号下一帧生效）。
+	// 保存成功后立刻投影到当前界面（主题/字号/快捷键下一帧生效）。
 	app.Appearance = cfg.Appearance
+	app.Shortcuts = cfg.Shortcuts
 
 	// 动态更新 TurnLoop 模型客户端：先本地热替换，保证无宿主回调时也立即生效；
 	// 再通知 Runtime，由它同步记忆召回/提炼客户端与上下文预算。
@@ -2404,6 +2444,29 @@ func (app *ChatApp) ToggleProviderEnabled(id string) {
 	app.SettingsDraft.FetchResultMessage = ""
 	if !p.Disabled && len(p.Models) > 0 && app.SettingsDraft.Selection.ProviderID == "" {
 		app.SettingsDraft.SelectProvider(id)
+	} else if p.Disabled && app.SettingsDraft.Selection.ProviderID == id {
+		// 当前选中的供应商被停用：自动回落到第一个可用且就绪的供应商
+		app.SettingsDraft.Selection = config.Selection{}
+		for _, other := range app.SettingsDraft.Providers {
+			if !other.Disabled && other.Ready() && len(other.EnabledModels()) > 0 {
+				app.SettingsDraft.Selection = config.Selection{
+					ProviderID: other.ID,
+					ModelID:    other.EnabledModels()[0].ID,
+				}
+				break
+			}
+		}
+		if app.SettingsDraft.Selection.ProviderID == "" {
+			for _, other := range app.SettingsDraft.Providers {
+				if !other.Disabled && len(other.EnabledModels()) > 0 {
+					app.SettingsDraft.Selection = config.Selection{
+						ProviderID: other.ID,
+						ModelID:    other.EnabledModels()[0].ID,
+					}
+					break
+				}
+			}
+		}
 	}
 }
 
@@ -2784,7 +2847,18 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 // applySelectionToState 把选择投影到聊天页模型胶囊（调用方需持有锁）
 func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, modelID, reasoningLevel string) {
 	p, ok := cfg.FindProvider(providerID)
-	if !ok {
+	if !ok || p.Disabled {
+		// 供应商不存在或已停用：重置胶囊展示，防止显示幽灵模型
+		app.CurrentProviderID = ""
+		app.CurrentProviderName = ""
+		app.CurrentProviderLogo = ""
+		app.CurrentProtocol = ""
+		app.CurrentModel = ""
+		app.CurrentModelLabel = "选择模型"
+		app.CurrentContextWindow = 0
+		app.CurrentVision = false
+		app.CurrentReasoningLevels = nil
+		app.ThoughtLevel = "—"
 		return
 	}
 	app.CurrentProviderID = p.ID

@@ -54,3 +54,64 @@ func TestLoadProjectsIgnoresCorruptFile(t *testing.T) {
 		t.Fatalf("corrupt projects.json must not be deleted: %v", err)
 	}
 }
+
+// TestProjectsMigrateFromJSONToSqliteAndSurviveWithoutJSON 验证：
+// 1. 首次读取时自动从 legacy projects.json 迁入 SQLite；
+// 2. 原 projects.json 被移走或不可读后，纯 SQLite 依然能完整读取所有项目与执行偏好；
+// 3. 软件代码内不会自动删除原 projects.json。
+func TestProjectsMigrateFromJSONToSqliteAndSurviveWithoutJSON(t *testing.T) {
+	useTempAppHome(t)
+
+	// 准备旧版 projects.json
+	path := filepath.Join(config.AppHome(), "projects.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	legacyJSON := `{
+		"projects": [
+			{
+				"id": "my-project",
+				"name": "My Project",
+				"path": "/tmp/my-project",
+				"pinned": true,
+				"execution": {
+					"providerId": "zai",
+					"modelId": "glm-4.6",
+					"permissionMode": "plan"
+				}
+			}
+		]
+	}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy json: %v", err)
+	}
+
+	// 首次读取：触发自动迁移
+	projects := LoadProjects()
+	if len(projects) != 1 || projects[0].ID != "my-project" {
+		t.Fatalf("expected 1 migrated project, got %+v", projects)
+	}
+	if !projects[0].Pinned || projects[0].Execution == nil || projects[0].Execution.ProviderID != "zai" {
+		t.Fatalf("execution preference not migrated properly: %+v", projects[0])
+	}
+
+	// 验证原文件未被删除
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("software must NOT delete original projects.json: %v", err)
+	}
+
+	// 模拟手动将原 projects.json 移走
+	backupPath := path + ".bak"
+	if err := os.Rename(path, backupPath); err != nil {
+		t.Fatalf("rename legacy json: %v", err)
+	}
+
+	// 再次读取：完全在没有 projects.json 的情况下从 SQLite 读取
+	survived := LoadProjects()
+	if len(survived) != 1 || survived[0].ID != "my-project" {
+		t.Fatalf("expected project to survive from SQLite without JSON file, got %+v", survived)
+	}
+	if survived[0].Execution.ModelID != "glm-4.6" {
+		t.Fatalf("modelId mismatch from SQLite: %+v", survived[0].Execution)
+	}
+}

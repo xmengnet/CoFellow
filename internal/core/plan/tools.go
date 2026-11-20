@@ -37,6 +37,9 @@ func (t *EnterPlanModeTool) controllerFor(ctx context.Context) *Controller {
 func (t *EnterPlanModeTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "EnterPlanMode",
+		Category:       "工程规划",
+		DisplayTitle:   "EnterPlanMode",
+		Icon:           "compass",
 		Description:    "主动进入计划模式。在面对复杂实现、架构变动或可能带来深远影响的修改前调用此工具，先进行探索和方案设计，待用户审批后再开始编写代码。",
 		ReadOnly:       true,
 		Destructive:    false,
@@ -76,6 +79,9 @@ func (t *ExitPlanModeTool) controllerFor(ctx context.Context) *Controller {
 func (t *ExitPlanModeTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:                    "ExitPlanMode",
+		Category:                "工程规划",
+		DisplayTitle:            "ExitPlanMode",
+		Icon:                    "check-circle",
 		Description:             "完成方案制定并退出规划模式，将完整实现计划与权限申请提交给用户进行审查与审批。",
 		ReadOnly:                false,
 		RequiresUserInteraction: true,
@@ -175,9 +181,12 @@ func (t *AskUserQuestionTool) controllerFor(ctx context.Context) *Controller {
 
 func (t *AskUserQuestionTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "AskUserQuestion",
-		Description: "向用户发起结构化澄清选择题。仅在真正阻塞且无法根据现有代码与合理默认值做出的关键决策时调用。",
-		ReadOnly:    true,
+		Name:         "AskUserQuestion",
+		Category:     "工程规划",
+		DisplayTitle: "AskUserQuestion",
+		Icon:         "help-circle",
+		Description:  "向用户发起结构化澄清选择题。仅在真正阻塞且无法根据现有代码与合理默认值做出的关键决策时调用。",
+		ReadOnly:     true,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

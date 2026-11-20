@@ -1,26 +1,44 @@
 package automation
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
 )
 
-// Store 持久化自动化任务存储管理器
+// Store 持久化自动化任务存储管理器。
+// 优先沉淀在统一的 SQLite 数据库 (~/.cofellow/db.sqlite) 的 automations 表中，
+// 首次启动时自动幂等导入旧版 automations.json，不删除原文件。
 type Store struct {
 	mu          sync.RWMutex
 	filePath    string
+	dbPath      string
+	db          *sql.DB
 	automations map[string]*Automation
 }
 
 // NewStore 创建或从本地磁盘恢复自动化任务存储
 func NewStore(filePath string) (*Store, error) {
+	dir := filepath.Dir(filePath)
+	dbPath := filepath.Join(dir, "db.sqlite")
+
 	s := &Store{
 		filePath:    filePath,
+		dbPath:      dbPath,
 		automations: make(map[string]*Automation),
+	}
+
+	if err := s.initDB(); err != nil {
+		// SQLite 初始化若失败回退到文件模式
+		_ = s.loadFromLegacyJSON()
+		return s, nil
 	}
 
 	if err := s.load(); err != nil {
@@ -29,32 +47,134 @@ func NewStore(filePath string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) initDB() error {
+	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0755); err != nil {
+		return fmt.Errorf("create db dir: %w", err)
+	}
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(s.dbPath))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
+	schema := `
+	CREATE TABLE IF NOT EXISTS automations (
+		id TEXT PRIMARY KEY,
+		title TEXT NOT NULL,
+		prompt TEXT NOT NULL,
+		recurring INTEGER NOT NULL DEFAULT 0,
+		cron_expr TEXT,
+		status TEXT NOT NULL,
+		payload_json TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		updated_at TIMESTAMP NOT NULL
+	);
+	`
+	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
+		return err
+	}
+	s.db = db
+	return nil
+}
+
+// Close 关闭底层数据库连接
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
+}
+
+func (s *Store) loadFromLegacyJSON() []*Automation {
+	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
+		return nil
+	}
+	data, err := os.ReadFile(s.filePath)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var list []*Automation
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil
+	}
+	return list
+}
+
 func (s *Store) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
-		return nil
+	if s.db != nil {
+		var count int
+		_ = s.db.QueryRow("SELECT COUNT(*) FROM automations").Scan(&count)
+		if count == 0 {
+			// 尝试从 legacy json 导入
+			legacy := s.loadFromLegacyJSON()
+			for _, a := range legacy {
+				_ = s.saveAutomationToDBLocked(a)
+			}
+		}
+
+		rows, err := s.db.Query("SELECT payload_json FROM automations ORDER BY created_at ASC")
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var payload string
+				if err := rows.Scan(&payload); err == nil {
+					var a Automation
+					if err := json.Unmarshal([]byte(payload), &a); err == nil {
+						s.automations[a.ID] = &a
+					}
+				}
+			}
+			return nil
+		}
 	}
 
-	data, err := os.ReadFile(s.filePath)
-	if err != nil {
-		return fmt.Errorf("read automations file %s failed: %w", s.filePath, err)
-	}
-
-	if len(data) == 0 {
-		return nil
-	}
-
-	var list []*Automation
-	if err := json.Unmarshal(data, &list); err != nil {
-		return fmt.Errorf("unmarshal automations failed: %w", err)
-	}
-
-	for _, a := range list {
+	// 回退读取旧版 JSON
+	legacy := s.loadFromLegacyJSON()
+	for _, a := range legacy {
 		s.automations[a.ID] = a
 	}
 	return nil
+}
+
+func (s *Store) saveAutomationToDBLocked(a *Automation) error {
+	if s.db == nil {
+		return nil
+	}
+	payload, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	recInt := 0
+	if a.Recurring {
+		recInt = 1
+	}
+	now := time.Now()
+	_, err = s.db.Exec(`
+	INSERT INTO automations (id, title, prompt, recurring, cron_expr, status, payload_json, created_at, updated_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+		title = excluded.title,
+		prompt = excluded.prompt,
+		recurring = excluded.recurring,
+		cron_expr = excluded.cron_expr,
+		status = excluded.status,
+		payload_json = excluded.payload_json,
+		updated_at = excluded.updated_at
+	`, a.ID, a.Title, a.Prompt, recInt, a.Cron, string(a.Status), string(payload), a.CreatedAt, now)
+	return err
+}
+
+func (s *Store) deleteFromDBLocked(id string) error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM automations WHERE id = ?", id)
+	return err
 }
 
 func (s *Store) saveLocked() error {
@@ -100,6 +220,7 @@ func (s *Store) Add(a *Automation) error {
 		return fmt.Errorf("automation ID cannot be empty")
 	}
 	s.automations[a.ID] = a
+	_ = s.saveAutomationToDBLocked(a)
 	return s.saveLocked()
 }
 
@@ -117,6 +238,7 @@ func (s *Store) Update(a *Automation) error {
 	defer s.mu.Unlock()
 
 	s.automations[a.ID] = a
+	_ = s.saveAutomationToDBLocked(a)
 	return s.saveLocked()
 }
 
@@ -129,6 +251,7 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("automation %q not found", id)
 	}
 	delete(s.automations, id)
+	_ = s.deleteFromDBLocked(id)
 	return s.saveLocked()
 }
 

@@ -28,7 +28,7 @@ const (
 	modelMenuHeight        float32 = 340
 	modelMenuProviderWidth float32 = 140
 	composerMenuRadius     float32 = 10
-	composerMenuPadding float32 = 6
+	composerMenuPadding    float32 = 6
 
 	// composerCompactWidth 是工具栏进入压缩态（只留图标）的卡片宽度阈值。
 	// 实测：卡片 <520 时模型触发器会被挤成零宽甚至移到窗口外，
@@ -113,9 +113,7 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 	app.composerCompact = cardWidth < composerCompactWidth
 
 	// 主输入卡片是输入区唯一的表面层级：不在这里叠多套阴影，也不让子输入控件再画边框。
-	card := ui.Column(c).Width(cardWidth).Radius(composerRadius).Background(tk.BgElevated).
-		Border(1, tk.BorderSecondary).Padding(12, 14, 8, 14).Gap(8)
-	card.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.12))
+	card := composerSurface(ui.Column(c).Width(cardWidth), tk)
 
 	// 草稿态输入卡是垂直居中的；终端抽屉上拉时要用它的底边封顶
 	// （terminalDrawerCap）。取上一帧的布局盒，避免同一帧读到未定值。
@@ -601,7 +599,11 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 
 			// 分段色阶进度条：按各来源占比拆段，颜色逐级变浅。
 			// 比单色条更能看出「谁在吃上下文」，也避免整条都是同一个高饱和色。
-			app.renderContextBreakdownBar(c, tk, denom)
+			totalCap := window
+			if totalCap <= 0 {
+				totalCap = denom
+			}
+			app.renderContextBreakdownBar(c, tk, totalCap)
 			app.renderContextBreakdownRows(c, tk, denom)
 
 			// 缓存命中率：只有明显收益（≥78%）时才展示，低命中率不干扰容量判断。
@@ -690,30 +692,53 @@ func contextSourceColor(tk *theme.Tokens, i int) ui.Color {
 //
 // 旧实现是单色 + 透明度阶梯，占比小的段几乎看不见；现在每段取不同色相，
 // 与下方圆点行同色，读者可以横向对照「这段是谁」。
-func (app *ChatApp) renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, denom int) {
+func (app *ChatApp) renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, totalCap int) {
+	if totalCap <= 0 {
+		return
+	}
 	rows := app.contextBreakdownRows()
 	segments := make([]float32, 0, len(rows))
 	for _, row := range rows {
-		if row.tokens <= 0 || denom <= 0 {
+		if row.tokens <= 0 {
 			continue
 		}
-		segments = append(segments, float32(row.tokens)/float32(denom))
+		segments = append(segments, float32(row.tokens)/float32(totalCap))
 	}
 
 	const barHeight = float32(8)
-	ui.Box(c).FillWidth().Height(barHeight).Radius(barHeight / 2).
+	ui.Box(c).FillWidth().Height(barHeight).Radius(barHeight / 2).Clip().
 		Background(tk.FillTertiary).Draw(func(p *ui.Painter, r ui.Rect) {
 		if len(segments) == 0 {
 			return
 		}
+
+		// 计算总占比与绘制宽度；低用量时保留最小可见宽度（4px），避免微小占比完全不可见。
+		totalFrac := float32(0)
+		for _, frac := range segments {
+			totalFrac += frac
+		}
+		totalW := r.W * totalFrac
+		scale := float32(1)
+		const minVisibleW = float32(4)
+		if totalW > 0 && totalW < minVisibleW {
+			scale = minVisibleW / totalW
+		}
+
 		x := r.X
+		maxX := r.X + r.W
 		for i, frac := range segments {
-			w := r.W * frac
+			w := r.W * frac * scale
 			if w <= 0 {
 				continue
 			}
+			if x+w > maxX {
+				w = maxX - x
+			}
 			p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, contextSourceColor(tk, i), barHeight/2)
 			x += w
+			if x >= maxX {
+				break
+			}
 		}
 	})
 }
@@ -1243,8 +1268,8 @@ func (app *ChatApp) handleComposerShortcuts(c *ui.Context) {
 		return
 	}
 
-	// Ctrl+M：打开模型面板而不是循环模型——模型切换必须由用户显式选择。
-	if c.Shortcut(ui.Ctrl, ui.KeyM) {
+	// 打开模型面板（默认 Ctrl+M，支持自定义快捷键）
+	if app.matchShortcut(c, config.ShortcutOpenModelMenu) || c.Shortcut(ui.Ctrl, ui.KeyM) {
 		app.mu.Lock()
 		app.ModelMenuOpen = !app.ModelMenuOpen
 		// 打开模型面板时关掉其它面板，三个工具条菜单同一时刻只开一个。
@@ -1257,14 +1282,14 @@ func (app *ChatApp) handleComposerShortcuts(c *ui.Context) {
 		return
 	}
 
-	// Ctrl+T：按配置顺序循环到下一档，末项回到首项。
-	if c.Shortcut(ui.Ctrl, ui.KeyT) {
+	// 循环思考档位（默认 Ctrl+T，支持自定义快捷键）
+	if app.matchShortcut(c, config.ShortcutCycleThoughtLevel) || c.Shortcut(ui.Ctrl, ui.KeyT) {
 		app.cycleThoughtLevel()
 		return
 	}
 
-	// Ctrl+Shift+M：循环权限档位。
-	if c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM) {
+	// 循环权限档位（默认 Ctrl+Shift+M，支持自定义快捷键）
+	if app.matchShortcut(c, config.ShortcutCyclePermission) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM) {
 		app.cyclePermissionMode()
 	}
 }

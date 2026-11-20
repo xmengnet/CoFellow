@@ -14,6 +14,9 @@ type DiffTool struct{}
 func (t *DiffTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "diff",
+		Category:       "代码操作",
+		DisplayTitle:   "diff",
+		Icon:           "diff",
 		Description:    "计算并展示两个文件之间、或单个文件与新文本之间的统一差异 (Unified Diff / Hunk)。支持比较磁盘上的两个文件，或将磁盘文件与内存新文本进行对比。",
 		ReadOnly:       true,
 		Destructive:    false,

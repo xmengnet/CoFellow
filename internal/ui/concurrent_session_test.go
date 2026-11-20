@@ -325,15 +325,15 @@ func TestConcurrentStopWorksInMultiStepTurn(t *testing.T) {
 		loaded, err := store.LoadSession(a.ID)
 		if err == nil && len(loaded.Messages) > 0 {
 			last := loaded.Messages[len(loaded.Messages)-1]
-				if last.Role == types.RoleUser && last.Content.Text == agentsession.InterruptNotice {
-					return
-				}
+			if last.Role == types.RoleUser && last.Content.Text == agentsession.InterruptNotice {
+				return
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
-		loaded, _ := store.LoadSession(a.ID)
-		t.Fatalf("interrupted turn was not persisted with notice: %+v", loaded.Messages)
+		time.Sleep(20 * time.Millisecond)
 	}
+	loaded, _ := store.LoadSession(a.ID)
+	t.Fatalf("interrupted turn was not persisted with notice: %+v", loaded.Messages)
+}
 
 // 在输出答案或调用工具期间切换到别的会话，后台轮次不得崩溃且输出内容不得丢失。
 func TestConcurrentSwitchSessionDuringStreamingDoesNotBreakTurnOrLoseOutput(t *testing.T) {

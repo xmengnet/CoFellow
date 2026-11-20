@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -52,6 +53,36 @@ func TestAutomation_StoreLifecycleAndPersistence(t *testing.T) {
 	}
 	if len(store2.List()) != 0 {
 		t.Errorf("expected 0 automations, got %d", len(store2.List()))
+	}
+
+	// 验证脱离 JSON 文件运行：
+	auto2 := &Automation{
+		ID:        "auto_sqlite_only",
+		Title:     "SQLite Only Task",
+		Prompt:    "echo hello",
+		Status:    StatusActive,
+		CreatedAt: time.Now(),
+	}
+	if err := store2.Add(auto2); err != nil {
+		t.Fatalf("failed to add auto2: %v", err)
+	}
+
+	// 模拟手动移除/移走 automations.json
+	_ = store2.Close()
+	if err := os.Remove(storeFile); err != nil {
+		t.Fatalf("remove automations.json: %v", err)
+	}
+
+	// 重新打开 Store：此时只有 db.sqlite，没有 automations.json
+	store3, err := NewStore(storeFile)
+	if err != nil {
+		t.Fatalf("failed to load store3 without json file: %v", err)
+	}
+	defer store3.Close()
+
+	survived, ok := store3.Get("auto_sqlite_only")
+	if !ok || survived.Title != "SQLite Only Task" {
+		t.Fatalf("expected automation to survive from db.sqlite without json file, got %+v", survived)
 	}
 }
 

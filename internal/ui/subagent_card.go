@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -242,11 +241,6 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	status, tone := subagentPresentation(tool, progress)
 
-	toggleLabel := "Expand"
-	if tool.Expanded {
-		toggleLabel = "Collapse"
-	}
-
 	icon := lucide.Bot()
 	// 运行中的子代理用转动的 loader 表达进度：静止圆圈与「已完成」的机器人
 	// 图标在截图里都像「停住了」，用户无法判断它是否真的在跑。
@@ -263,7 +257,7 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 	// 列必须 Stretch：MyGo 的 Column 默认交叉轴居中，第二行会被拉到卡片正中，
 	// 与标题的左阅读轴脱节（实测偏离 276px）。Stretch 后子元素从左侧起排。
 	summary := ui.ButtonBase(c).Column().FillWidth().Gap(2).Padding(4, 6).
-		AlignItems(ui.Stretch).Cursor(ui.CursorPointer).Label(toggleLabel)
+		AlignItems(ui.Stretch).Cursor(ui.CursorPointer).Label("在侧栏打开 " + title)
 
 	summary.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -288,10 +282,8 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 				}
 			})
 
-			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
-			if tool.Expanded {
-				chevron.Rotate(90)
-			}
+			// 对齐原版规范：整行作为入口，在侧栏全屏查看完整子智能体时间线与报告
+			display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).Shrink(0).TextColor(tk.Primary)
 		})
 
 		// 第二行：运行中的最近工具。与标题同列但不同行，不再与其争宽度。
@@ -303,46 +295,8 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 	})
 
 	if summary.Clicked() {
-		tool.Expanded = !tool.Expanded
+		app.OpenSubagentTab(tool)
 	}
-
-	if !tool.Expanded {
-		return true
-	}
-
-	// 展开体：任务摘要 + 最近活动 + 最终报告。
-	ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-		ui.Column(c).MaxHeight(320).Radius(10).
-			Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
-			Clip().Children(func() {
-			ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
-				if prompt := parseJSONField(tool.Input, "prompt"); prompt != "" {
-					display.Text(c, "任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-					// 任务陈述是卡片的主体内容，用主色而不是描述色：
-					// TextSecondary 在浅色主题下只有约 3.4:1，正文级别的内容不该那么淡。
-					display.Text(c, truncateInline(prompt, 400), display.TextProps{
-						FontSize: FontSmall,
-					})
-				}
-
-				// 运行中：最近活动。这是子代理的流式尾部，不是最终报告。
-				if status == "Running" && progress != nil && len(progress.Activity) > 0 {
-					display.Text(c, "最近活动", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-					display.Text(c, strings.Join(progress.Activity, ""), display.TextProps{
-						FontSize: FontSmall, Type: display.TextSecondary, Rows: 6,
-					})
-				}
-
-				// 报告：工具输出里的正文（已去掉 `=== Subagent [id] Report ===` 前缀）。
-				if report := subagentReport(tool.Output); report != "" {
-					display.Text(c, "报告", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-					layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-						display.Text(c, report, display.TextProps{FontSize: FontBody})
-					}).MaxHeight(220)
-				}
-			})
-		})
-	})
 
 	return true
 }

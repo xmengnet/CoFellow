@@ -31,6 +31,9 @@ type ReadInput struct {
 func (t *ReadTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "read",
+		Category:       "代码操作",
+		DisplayTitle:   "read",
+		Icon:           "file-text",
 		Description:    "读取指定路径文件的文本内容，附带行号，支持按行分页。",
 		ReadOnly:       true,
 		Destructive:    false,
@@ -132,6 +135,9 @@ type WriteInput struct {
 func (t *WriteTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "write",
+		Category:       "代码操作",
+		DisplayTitle:   "write",
+		Icon:           "file-plus",
 		Description:    "全量写入文件内容。若目录不存在将自动创建；采用临时文件重命名实现原子写入。",
 		ReadOnly:       false,
 		Destructive:    true,
@@ -204,6 +210,9 @@ type EditInput struct {
 func (t *EditTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "edit",
+		Category:       "代码操作",
+		DisplayTitle:   "edit",
+		Icon:           "file-pen",
 		Description:    "精确替换文件中的特定文本段落。old_string 必须在文件中全局唯一匹配，否则报错拒绝。",
 		ReadOnly:       false,
 		Destructive:    false,

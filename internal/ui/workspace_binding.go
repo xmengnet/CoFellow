@@ -16,6 +16,10 @@ func (app *ChatApp) rebindWorkspaceLocked(path string) {
 	if path == "" || app.OnWorkspaceChanged == nil {
 		return
 	}
+	// 若当前已经绑定该工作区且记忆库有效，跳过重复重绑，杜绝无意义的技能重扫与插件投影重建。
+	if path == app.boundWorkspacePath && app.MemoryStore != nil {
+		return
+	}
 	// 有任意会话在执行时**不重绑**。两个理由：
 	//
 	// 1. 正确性：SetWorkspace 改的是 Runtime 级共享的工具根。会话 A 正在跑时
@@ -32,5 +36,6 @@ func (app *ChatApp) rebindWorkspaceLocked(path string) {
 	}
 	if ms := app.OnWorkspaceChanged(path); ms != nil {
 		app.MemoryStore = ms
+		app.boundWorkspacePath = path
 	}
 }

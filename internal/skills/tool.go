@@ -25,9 +25,12 @@ func (t *SkillTool) SetRegistry(reg *Registry) {
 
 func (t *SkillTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "Skill",
-		Description: "显式装载并执行专门技能（Skill），将预定义的规范、操作步骤与工作流指令载入当前推理轮次。",
-		ReadOnly:    true,
+		Name:         "Skill",
+		Category:     "流程调度",
+		DisplayTitle: "Skill",
+		Icon:         "sparkles",
+		Description:  "显式装载并执行专门技能（Skill），将预定义的规范、操作步骤与工作流指令载入当前推理轮次。",
+		ReadOnly:     true,
 		Destructive: false,
 		Parameters: map[string]interface{}{
 			"type": "object",

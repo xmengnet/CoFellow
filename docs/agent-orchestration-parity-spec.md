@@ -61,7 +61,7 @@ P2 = 能力补齐与工程质量。
 | P1-3 | P1 | 运行中 steering | 流式中只能排队 | 文本边界插入当前轮 | 无 | 待实施 |
 | P1-4 | P1 | 中断落盘与闭合 | 内核补齐 + UI 落盘/中断标记均已完成 | 补齐 ToolResult + 中断标记 + 落盘 | P0-3 | 已完成 |
 | P1-5 | P1 | 子代理治理 | 并发分类 + 事件镜像 + 子代理卡/侧栏 + TaskOutput/TaskStop + 实例上限已完成；steer 队列未做 | 并发分类、可取消、事件镜像、TaskOutput | P1-4 | 已完成（steer 待 P1-3） |
-| P2-1 | P2 | 工具集补齐 | TodoWrite/TodoRead/TaskOutput/TaskStop 已补齐；Web/后台 bash 工具未做 | 分批补齐 + 元数据正确 | 无 | 实施中 |
+| P2-1 | P2 | 工具集补齐 | TodoWrite/TodoRead/TaskOutput/TaskStop/WebFetch 已补齐；后台 bash 与 WebSearch 待做 | 分批补齐 + 元数据正确 | 无 | 实施中 |
 | P2-2 | P2 | 读改写不变式 | 仅 edit 前置读，路径未归一 | write 前置读 + mtime + 去重 stub | P2-1 | 待实施 |
 | P2-3 | P2 | 会话恢复 / 推理持久化 | 工具卡可恢复，reasoning 丢失 | reasoning 落盘 + 恢复 | 无 | 待实施 |
 | P2-4 | P2 | 事件溯源 | `SessionEvent` 未使用 | 决策：实现事件日志或修订铁律 | 待决策 | 待决策 |
@@ -1000,7 +1000,7 @@ child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不
 | B1 | `TodoWrite` / `TodoRead` | 会话级待办；UI 已有解析器（`internal/ui/tool_cards.go`） | 增删改查、跨轮保留、UI 卡片 |
 | B1 | `TaskOutput` / `TaskStop` | 子代理与后台任务统一（已完成，见 §10.2） | 见 P1-5 |
 | B2 | `BashOutput` / `KillShell` + bash `run_in_background` | 进程注册表、输出环形缓冲 | 启动/轮询/杀进程/超时 |
-| B2 | `WebFetch` | HTTP → 文本，域名与大小限制 | 成功/超时/超大响应 |
+| B2 | `WebFetch` | HTTP → 文本，域名与大小限制（已完成：SSRF防御、DOM转Markdown、15m缓存） | 单元测试全覆盖通过 |
 | B3 | `WebSearch` | 需要供应商配置，暂缓 | 待决策 |
 | B3 | `NotebookEdit` / 工作流 / rewind | 单机版优先级低 | 待排期 |
 

@@ -49,11 +49,23 @@ func TestRuntime_InitializationAndToolsCount(t *testing.T) {
 		"Agent", "SendMessage",
 		"CronCreate", "CronList", "CronDelete",
 		"OffPeakCreate", "OffPeakList",
+		"web_fetch",
 	}
 
 	for _, exp := range expected {
 		if !toolNames[exp] {
 			t.Errorf("missing expected tool: %s", exp)
+		}
+	}
+
+	// 验证 Tools() 导出方法与元数据 Category 自描述完整性
+	rtTools := rt.Tools()
+	if len(rtTools) != len(toolsList) {
+		t.Fatalf("rt.Tools() len = %d, want %d", len(rtTools), len(toolsList))
+	}
+	for _, tmeta := range rtTools {
+		if toolNames[tmeta.Name] && tmeta.Category == "" {
+			t.Errorf("builtin tool %q has empty Category", tmeta.Name)
 		}
 	}
 

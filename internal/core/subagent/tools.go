@@ -19,9 +19,12 @@ func NewAgentTool(manager *Manager) *AgentTool {
 
 func (t *AgentTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "Agent",
-		Description: "启动专门的子智能体在隔离上下文中执行复杂的多步探索或研发任务，返回精简提炼的成果总结，杜绝主上下文膨胀。",
-		ReadOnly:    false,
+		Name:         "Agent",
+		Category:     "多智能体",
+		DisplayTitle: "Agent",
+		Icon:         "bot",
+		Description:  "启动专门的子智能体在隔离上下文中执行复杂的多步探索或研发任务，返回精简提炼的成果总结，杜绝主上下文膨胀。",
+		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -119,9 +122,12 @@ func NewSendMessageTool(manager *Manager) *SendMessageTool {
 
 func (t *SendMessageTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "SendMessage",
-		Description: "向指定 ID 的子智能体发送消息，继续对话或追问结果。",
-		ReadOnly:    false,
+		Name:         "SendMessage",
+		Category:     "多智能体",
+		DisplayTitle: "SendMessage",
+		Icon:         "message-square",
+		Description:  "向指定 ID 的子智能体发送消息，继续对话或追问结果。",
+		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

@@ -100,7 +100,7 @@ type Runtime struct {
 	Scheduler    *automation.Scheduler
 	OffPeakQueue *automation.OffPeakQueue
 	MemStore     *store.MemoryStore
-	SessStore    *session.SessionStore
+	SessStore    session.Store
 	ModelClient  loop.ModelClient
 	TurnLoop     *loop.TurnLoop
 	Retriever    *recall.MemoryRetriever
@@ -153,8 +153,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	// 2. 初始化持久化存储 (会话与记忆)
-	sessStore, err := session.NewSessionStore(config.SessionsDir())
-	if err != nil {
+	// 默认使用纯 Go SQLite 会话库（WAL 模式极速并发、与原版表结构对齐），并静默迁移历史 JSON 数据
+	var sessStore session.Store
+	if sqliteStore, err := session.NewSqliteSessionStore(config.SessionsDBPath()); err == nil {
+		_, _ = session.MigrateJSONToSqlite(config.SessionsDir(), sqliteStore)
+		sessStore = sqliteStore
+	} else if jsonStore, err := session.NewSessionStore(config.SessionsDir()); err == nil {
+		sessStore = jsonStore
+	} else {
 		return nil, fmt.Errorf("failed to init session store: %w", err)
 	}
 
@@ -210,6 +216,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	todoStore := builtin.NewTodoStore()
 	_ = reg.Register(builtin.NewTodoWriteTool(todoStore))
 	_ = reg.Register(builtin.NewTodoReadTool(todoStore))
+
+	// 4.4.2 网页内容抓取与正文提炼 (1)
+	webFetchTool := builtin.NewWebFetchTool()
+	_ = reg.Register(webFetchTool)
 
 	// 4.5 技能系统 (1)
 	skillReg := skills.NewRegistry()
@@ -552,6 +562,11 @@ func (r *Runtime) SetWorkspace(path string) error {
 		toolRoot = abs
 	}
 
+	// 快速通道：若当前工作区路径未变且技能与记忆库已就绪，跳过耗时的重复重绑
+	if r.workspacePath == path && r.SkillReg != nil && r.MemStore != nil {
+		return nil
+	}
+
 	r.workspacePath = path
 	for _, t := range r.workspaceTools {
 		t.SetWorkspaceRoot(toolRoot)
@@ -788,6 +803,14 @@ func (r *Runtime) SetActiveSessionIDProvider(fn func() string) {
 	if r.PlanCtrl != nil {
 		r.PlanCtrl.SetSessionIDProvider(fn)
 	}
+}
+
+// Tools 返回当前工具注册中心已注册的全部工具元数据列表（只读快照）
+func (r *Runtime) Tools() []tools.ToolMetadata {
+	if r == nil || r.Registry == nil {
+		return nil
+	}
+	return r.Registry.List()
 }
 
 // toPermissionRules 把配置规则转换成内核规则，避免 core/permission 反向依赖 config。

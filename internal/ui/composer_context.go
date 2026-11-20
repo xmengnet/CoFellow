@@ -351,7 +351,7 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 		app.ModelMenuOpen = true
 		return true, ""
 	case "settings":
-		app.OpenSettings("")
+		app.OpenSettings(SettingsSectionGeneral)
 		return true, ""
 	case "skills":
 		app.OpenSettings(SettingsSectionSkill)

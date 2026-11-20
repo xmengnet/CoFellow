@@ -23,6 +23,9 @@ func (t *GlobTool) CloneWithRoot(root string) any { return &GlobTool{Root: root}
 func (t *GlobTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "glob",
+		Category:       "检索定位",
+		DisplayTitle:   "glob",
+		Icon:           "file-search",
 		Description:    "快速按 Glob 通配符模式 (支持 *, **, ?) 递归查找工程内的匹配文件路径，自动忽略 .git, node_modules 等干扰目录。",
 		ReadOnly:       true,
 		Destructive:    false,

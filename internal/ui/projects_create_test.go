@@ -271,6 +271,7 @@ func TestMarkUnreadThenClearOnOpen(t *testing.T) {
 	if len(metas) != 1 || metas[0].Unread {
 		t.Fatalf("expected unread cleared after opening, got %+v", metas)
 	}
+	time.Sleep(25 * time.Millisecond)
 }
 
 // 归档是软隐藏：会话文件仍保留，只在列表过滤；物理删除才移除文件。

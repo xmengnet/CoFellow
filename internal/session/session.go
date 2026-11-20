@@ -19,7 +19,7 @@ type Session struct {
 	Title         string `json:"title"`
 	WorkspacePath string `json:"workspacePath,omitempty"`
 	ProjectID     string `json:"projectId,omitempty"` // 归属项目名称/ID，为空表示未归类独立任务
-	GroupID       string `json:"groupId,omitempty"`   // 归属分组名称（如 "对话"、"New Group"）
+	GroupID       string `json:"groupId,omitempty"`   // 归属分组名称（用户创建，空表示未分组）
 	// ParentSessionID 记录分支来源；空值表示普通会话。软归档字段与本字段都只增不改旧 JSON。
 	ParentSessionID string               `json:"parentSessionId,omitempty"`
 	Pinned          bool                 `json:"pinned,omitempty"`
@@ -55,10 +55,13 @@ type SessionMeta struct {
 	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
-// SessionStore 管理本地持久化会话
+// SessionStore 管理本地持久化会话（内存元数据缓存 + 磁盘持久化）
 type SessionStore struct {
-	mu      sync.RWMutex
-	baseDir string // 指向 ~/.cofellow/sessions/
+	mu           sync.RWMutex
+	baseDir      string // 指向 ~/.cofellow/sessions/
+	metaCache    map[string]SessionMeta
+	sessionCache map[string]*Session
+	fileModTimes map[string]time.Time
 }
 
 // NewSessionStore 初始化会话存储器
@@ -76,6 +79,19 @@ func (s *SessionStore) BaseDir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.baseDir
+}
+
+// TaskLocation 返回指定会话在磁盘上的实际存储位置
+func (s *SessionStore) TaskLocation(sessionID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return filepath.Join(s.baseDir, sessionID+".json")
+}
+
+// SearchBodies 返回所有会话的可搜索文本正文
+func (s *SessionStore) SearchBodies() map[string]string {
+	idx := NewSearchIndex(s.BaseDir())
+	return idx.Bodies()
 }
 
 // CreateSession 创建新会话（独立未归类任务）
@@ -258,6 +274,87 @@ func (s *SessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsageReco
 	return s.saveLocked(sess)
 }
 
+// sessionToMeta 从完整 Session 提炼轻量级列表展示元数据
+func sessionToMeta(sess *Session) SessionMeta {
+	return SessionMeta{
+		ID:              sess.ID,
+		Title:           sess.Title,
+		WorkspacePath:   sess.WorkspacePath,
+		ProjectID:       sess.ProjectID,
+		GroupID:         sess.GroupID,
+		ParentSessionID: sess.ParentSessionID,
+		Pinned:          sess.Pinned,
+		Unread:          sess.Unread,
+		Archived:        sess.Archived,
+		MessageCount:    len(sess.Messages),
+		UpdatedAt:       sess.UpdatedAt,
+	}
+}
+
+// ensureCacheLoadedLocked 保证内存元数据索引与磁盘一致。
+// 基于文件 mtime 增量更新，杜绝重复读盘反序列化大消息。
+func (s *SessionStore) ensureCacheLoadedLocked() error {
+	if s.metaCache == nil {
+		s.metaCache = make(map[string]SessionMeta)
+	}
+	if s.sessionCache == nil {
+		s.sessionCache = make(map[string]*Session)
+	}
+	if s.fileModTimes == nil {
+		s.fileModTimes = make(map[string]time.Time)
+	}
+
+	entries, err := os.ReadDir(s.baseDir)
+	if err != nil {
+		return fmt.Errorf("failed to read sessions directory %q: %w", s.baseDir, err)
+	}
+
+	activeIDs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		activeIDs[id] = struct{}{}
+
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+
+		// 若文件未被修改且已有缓存，直接复用内存数据，0 读盘 0 解码！
+		if cachedTime, ok := s.fileModTimes[id]; ok && info.ModTime().Equal(cachedTime) {
+			continue
+		}
+
+		filePath := filepath.Join(s.baseDir, name)
+		data, readErr := os.ReadFile(filePath)
+		if readErr != nil {
+			continue
+		}
+
+		var sess Session
+		if unmarshalErr := json.Unmarshal(data, &sess); unmarshalErr != nil {
+			continue
+		}
+
+		s.metaCache[id] = sessionToMeta(&sess)
+		s.sessionCache[id] = &sess
+		s.fileModTimes[id] = info.ModTime()
+	}
+
+	// 清除外部已删除的会话缓存
+	for id := range s.metaCache {
+		if _, exists := activeIDs[id]; !exists {
+			delete(s.metaCache, id)
+			delete(s.sessionCache, id)
+			delete(s.fileModTimes, id)
+		}
+	}
+	return nil
+}
+
 func (s *SessionStore) saveLocked(sess *Session) error {
 	filePath := filepath.Join(s.baseDir, sess.ID+".json")
 
@@ -281,17 +378,42 @@ func (s *SessionStore) saveLocked(sess *Session) error {
 		return err
 	}
 
-	return os.Rename(tmpName, filePath)
+	if err := os.Rename(tmpName, filePath); err != nil {
+		return err
+	}
+
+	// 维护内存元数据缓存与会话对象缓存
+	if s.metaCache == nil {
+		s.metaCache = make(map[string]SessionMeta)
+	}
+	if s.sessionCache == nil {
+		s.sessionCache = make(map[string]*Session)
+	}
+	if s.fileModTimes == nil {
+		s.fileModTimes = make(map[string]time.Time)
+	}
+	s.metaCache[sess.ID] = sessionToMeta(sess)
+	s.sessionCache[sess.ID] = sess
+	if fi, err := os.Stat(filePath); err == nil {
+		s.fileModTimes[sess.ID] = fi.ModTime()
+	}
+	return nil
 }
 
-// LoadSession 读取指定 ID 的完整会话
+// LoadSession 读取指定 ID 的完整会话（优先命中内存缓存）
 func (s *SessionStore) LoadSession(id string) (*Session, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.loadLocked(id)
 }
 
 func (s *SessionStore) loadLocked(id string) (*Session, error) {
+	if s.sessionCache != nil {
+		if sess, ok := s.sessionCache[id]; ok && sess != nil {
+			return sess, nil
+		}
+	}
+
 	filePath := filepath.Join(s.baseDir, id+".json")
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -302,6 +424,15 @@ func (s *SessionStore) loadLocked(id string) (*Session, error) {
 	if err := json.Unmarshal(data, &sess); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal session %q: %w", id, err)
 	}
+
+	if s.sessionCache == nil {
+		s.sessionCache = make(map[string]*Session)
+	}
+	s.sessionCache[id] = &sess
+	if s.metaCache == nil {
+		s.metaCache = make(map[string]SessionMeta)
+	}
+	s.metaCache[id] = sessionToMeta(&sess)
 	return &sess, nil
 }
 
@@ -356,6 +487,9 @@ func (s *SessionStore) SetSessionUnread(id string, unread bool) error {
 	if err != nil {
 		return err
 	}
+	if sess.Unread == unread {
+		return nil
+	}
 	sess.Unread = unread
 	sess.UpdatedAt = time.Now()
 	return s.saveLocked(sess)
@@ -376,46 +510,19 @@ func (s *SessionStore) UpdateSessionProjectAndGroup(id, projectID, groupID strin
 	return s.saveLocked(sess)
 }
 
-// ListSessions 列出所有会话元数据，按置顶优先 + 更新时间倒序排序
+// ListSessions 列出所有会话元数据，按置顶优先 + 更新时间倒序排序。
+// 基于内存索引秒级返回，彻底杜绝 UI 渲染循环每帧遍历磁盘与全量反序列化。
 func (s *SessionStore) ListSessions() ([]SessionMeta, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	entries, err := os.ReadDir(s.baseDir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list sessions: %w", err)
+	if err := s.ensureCacheLoadedLocked(); err != nil {
+		return nil, err
 	}
 
-	var list []SessionMeta
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-
-		filePath := filepath.Join(s.baseDir, entry.Name())
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			continue
-		}
-
-		var sess Session
-		if err := json.Unmarshal(data, &sess); err != nil {
-			continue
-		}
-
-		list = append(list, SessionMeta{
-			ID:              sess.ID,
-			Title:           sess.Title,
-			WorkspacePath:   sess.WorkspacePath,
-			ProjectID:       sess.ProjectID,
-			GroupID:         sess.GroupID,
-			ParentSessionID: sess.ParentSessionID,
-			Pinned:          sess.Pinned,
-			Unread:          sess.Unread,
-			Archived:        sess.Archived,
-			MessageCount:    len(sess.Messages),
-			UpdatedAt:       sess.UpdatedAt,
-		})
+	list := make([]SessionMeta, 0, len(s.metaCache))
+	for _, m := range s.metaCache {
+		list = append(list, m)
 	}
 
 	// 置顶项优先，然后按最新更新时间倒序排列
@@ -435,5 +542,18 @@ func (s *SessionStore) DeleteSession(id string) error {
 	defer s.mu.Unlock()
 
 	filePath := filepath.Join(s.baseDir, id+".json")
-	return os.Remove(filePath)
+	err := os.Remove(filePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if s.metaCache != nil {
+		delete(s.metaCache, id)
+	}
+	if s.sessionCache != nil {
+		delete(s.sessionCache, id)
+	}
+	if s.fileModTimes != nil {
+		delete(s.fileModTimes, id)
+	}
+	return nil
 }

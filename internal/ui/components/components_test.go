@@ -22,7 +22,7 @@ func TestComponents_BadgeAndDiffView(t *testing.T) {
 	}, 400, 300)
 
 	tt.Frame()
-	if !tt.HasText("Active") || !tt.HasText("+new") {
+	if !tt.HasText("Active") || !tt.HasText("new") || !tt.HasText("old") {
 		t.Errorf("badge or diff view text missing in frame")
 	}
 }

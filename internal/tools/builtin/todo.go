@@ -108,9 +108,12 @@ func NewTodoWriteTool(store *TodoStore) *TodoWriteTool {
 // 但它带有语义副作用（覆盖列表），所以不标 Destructive。
 func (t *TodoWriteTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "TodoWrite",
-		Description: "提交并覆盖当前的待办任务列表。每次都必须传完整列表，不是增量修改。只用于跟踪多步任务的进度。",
-		ReadOnly:    true,
+		Name:         "TodoWrite",
+		Category:     "任务待办",
+		DisplayTitle: "TodoWrite",
+		Icon:         "list-todo",
+		Description:  "提交并覆盖当前的待办任务列表。每次都必须传完整列表，不是增量修改。只用于跟踪多步任务的进度。",
+		ReadOnly:     true,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -166,6 +169,9 @@ func NewTodoReadTool(store *TodoStore) *TodoReadTool {
 func (t *TodoReadTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "TodoRead",
+		Category:       "任务待办",
+		DisplayTitle:   "TodoRead",
+		Icon:           "list-ordered",
 		Description:    "读取当前待办任务列表，用于确认多步任务的进度。",
 		ReadOnly:       true,
 		ConcurrentSafe: true,

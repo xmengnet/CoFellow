@@ -78,8 +78,14 @@ func TestNavigationHistoryBackForward(t *testing.T) {
 		t.Fatalf("click Back again: %v", err)
 	}
 	tt.Frame()
-	if app.CurrentSession == nil || app.CurrentSession.ID != initialID {
-		t.Fatalf("second back should restore startup session %q, got %+v", initialID, app.CurrentSession)
+	if initialID != "" {
+		if app.CurrentSession == nil || app.CurrentSession.ID != initialID {
+			t.Fatalf("second back should restore startup session %q, got %+v", initialID, app.CurrentSession)
+		}
+	} else {
+		if !app.Draft || app.CurrentSession != nil {
+			t.Fatalf("second back should restore startup draft state, got draft=%v session=%+v", app.Draft, app.CurrentSession)
+		}
 	}
 	if app.canGoBack() {
 		t.Fatalf("back must be disabled at history start")
@@ -140,8 +146,13 @@ func TestNavigationHistoryReplacesConsumedDraft(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	app := NewChatApp(nil, store, nil, nil)
+	// 启动默认进入草稿态；先选中起始会话，再新建任务切入草稿
+	app.SelectSession(s1.ID)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	app.SelectSession(s1.ID)
 	tt.Frame()
 
 	app.NewTask()

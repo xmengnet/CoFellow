@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/ui/components"
 )
@@ -152,5 +153,48 @@ func TestSidePaneReviewChangesCount(t *testing.T) {
 	}
 	if app.ActiveSidePaneTabID != "sidepane:changes" {
 		t.Fatalf("expected active tab sidepane:changes, got %s", app.ActiveSidePaneTabID)
+	}
+}
+
+func TestSidePaneReviewInlineDiffToggle(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Artifacts = []*components.ArtifactItem{
+		{
+			ID:       "art-1",
+			Path:     "internal/ui/chat.go",
+			Title:    "chat.go",
+			Type:     "diff",
+			DiffText: "--- a/chat.go\n+++ b/chat.go\n@@ -10,3 +10,4 @@\n-oldLine\n+newLine1\n+newLine2",
+		},
+	}
+
+	app.OpenChangesTab()
+
+	tt := ui.NewTester(app.View, 1000, 700)
+	tt.Frame()
+
+	// 1. 验证 Review 头部统计
+	if !tt.HasText("审查变更") {
+		t.Fatalf("expected review title in side pane")
+	}
+
+	// 2. 默认应展开该文件的 Diff 内容，显示剥离符号后的代码
+	if !tt.HasText("newLine1") || !tt.HasText("newLine2") {
+		t.Fatalf("expected diff content to be visible by default")
+	}
+
+	// 3. 点击卡片头折叠
+	if err := tt.Click("切换 chat.go"); err != nil {
+		t.Fatalf("failed to click toggle header: %v", err)
+	}
+	tt.Frame()
+
+	// 4. 再次点击卡片头重新展开
+	if err := tt.Click("切换 chat.go"); err != nil {
+		t.Fatalf("failed to re-expand header: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("newLine1") {
+		t.Fatalf("expected diff content visible after re-expand")
 	}
 }

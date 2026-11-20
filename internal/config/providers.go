@@ -412,15 +412,44 @@ func (c *AppConfig) EnsureProviders() {
 		}
 	}
 
-	// 选择为空时回落到第一个可用供应商
-	if c.Selection.ProviderID == "" {
+	// 校验当前 Selection 的合法性：必须指向一个已启用（!Disabled）且有可用模型的供应商。
+	// 若当前选择失效或为空，优先回退到第一个已就绪（Ready，有 Key 或本地端点）且启用的供应商；
+	// 若无就绪的，回退到第一个启用的供应商；全无时置空。
+	selectionValid := false
+	if c.Selection.ProviderID != "" {
+		if curP, ok := c.FindProvider(c.Selection.ProviderID); ok && !curP.Disabled {
+			if curM, found := curP.ModelByID(c.Selection.ModelID); found && !curM.Disabled {
+				selectionValid = true
+			} else if enabled := curP.EnabledModels(); len(enabled) > 0 {
+				c.Selection.ModelID = enabled[0].ID
+				selectionValid = true
+			}
+		}
+	}
+
+	if !selectionValid {
+		c.Selection = Selection{}
+		// 优先选取已就绪且启用的供应商
 		for _, p := range c.Providers {
-			if p.Disabled {
+			if p.Disabled || !p.Ready() {
 				continue
 			}
 			if enabled := p.EnabledModels(); len(enabled) > 0 {
 				c.Selection = Selection{ProviderID: p.ID, ModelID: enabled[0].ID}
+				selectionValid = true
 				break
+			}
+		}
+		// 若无就绪供应商，回退到第一个有启用模型的已启用供应商
+		if !selectionValid {
+			for _, p := range c.Providers {
+				if p.Disabled {
+					continue
+				}
+				if enabled := p.EnabledModels(); len(enabled) > 0 {
+					c.Selection = Selection{ProviderID: p.ID, ModelID: enabled[0].ID}
+					break
+				}
 			}
 		}
 	}

@@ -1,0 +1,329 @@
+package session
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"zcode-go/internal/core/types"
+)
+
+func TestSqliteSessionStore_Lifecycle(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "sessions.db")
+
+	store, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore failed: %v", err)
+	}
+	defer store.Close()
+
+	// 1. 创建会话 1
+	sess1, err := store.CreateSession("/home/user/projectA", "First Refactoring Task")
+	if err != nil {
+		t.Fatalf("CreateSession 1 failed: %v", err)
+	}
+	if sess1.ID == "" || sess1.Title != "First Refactoring Task" {
+		t.Fatalf("unexpected sess1 properties: %+v", sess1)
+	}
+
+	// 追加消息并保存
+	sess1.Messages = append(sess1.Messages, types.ModelMessage{
+		Role: types.RoleUser,
+		Content: types.ModelMessageContent{
+			IsText: true,
+			Text:   "Please check main.go",
+		},
+	})
+	if err := store.SaveSession(sess1); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+
+	// 2. 创建会话 2
+	time.Sleep(5 * time.Millisecond)
+	sess2, err := store.CreateSession("/home/user/projectB", "Second Debugging Task")
+	if err != nil {
+		t.Fatalf("CreateSession 2 failed: %v", err)
+	}
+
+	// 3. 读取会话 1 并验证
+	loaded1, err := store.LoadSession(sess1.ID)
+	if err != nil {
+		t.Fatalf("LoadSession failed: %v", err)
+	}
+	if len(loaded1.Messages) != 1 || loaded1.Messages[0].Content.Text != "Please check main.go" {
+		t.Fatalf("loaded session content mismatch: %+v", loaded1)
+	}
+
+	// 4. 列出所有会话，验证按最新更新时间倒序
+	metas, err := store.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions failed: %v", err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(metas))
+	}
+	if metas[0].ID != sess2.ID {
+		t.Fatalf("expected latest session %s at index 0, got %s", sess2.ID, metas[0].ID)
+	}
+
+	// 5. 测试 Rename 和 TogglePin
+	if err := store.RenameSession(sess1.ID, "Renamed Task 1"); err != nil {
+		t.Fatalf("RenameSession failed: %v", err)
+	}
+	pinned, err := store.TogglePinSession(sess1.ID)
+	if err != nil || !pinned {
+		t.Fatalf("TogglePinSession failed: pinned=%v, err=%v", pinned, err)
+	}
+
+	// 验证置顶后 sess1 排在首位
+	metasAfterPin, err := store.ListSessions()
+	if err != nil || len(metasAfterPin) != 2 || metasAfterPin[0].ID != sess1.ID || metasAfterPin[0].Title != "Renamed Task 1" {
+		t.Fatalf("expected pinned sess1 to be first, got: %+v", metasAfterPin)
+	}
+
+	// 6. 测试带项目归属的新建与分组更新
+	sess3, err := store.CreateSessionWithProject("/home/user/projectC", "Project C Task", "ProjectC", "Core")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject failed: %v", err)
+	}
+	if sess3.ProjectID != "ProjectC" || sess3.GroupID != "Core" {
+		t.Fatalf("unexpected project/group: %+v", sess3)
+	}
+
+	if err := store.UpdateSessionProjectAndGroup(sess3.ID, "ProjectC", "NewGroup"); err != nil {
+		t.Fatalf("UpdateSessionProjectAndGroup failed: %v", err)
+	}
+	loaded3, _ := store.LoadSession(sess3.ID)
+	if loaded3.GroupID != "NewGroup" {
+		t.Fatalf("expected GroupID NewGroup, got %s", loaded3.GroupID)
+	}
+
+	// 7. 测试未读与归档标记
+	if err := store.SetSessionUnread(sess3.ID, true); err != nil {
+		t.Fatalf("SetSessionUnread failed: %v", err)
+	}
+	loaded3Unread, _ := store.LoadSession(sess3.ID)
+	if !loaded3Unread.Unread {
+		t.Fatalf("expected Unread = true")
+	}
+
+	if err := store.SetSessionArchived(sess3.ID, true); err != nil {
+		t.Fatalf("SetSessionArchived failed: %v", err)
+	}
+	loaded3Archived, _ := store.LoadSession(sess3.ID)
+	if !loaded3Archived.Archived {
+		t.Fatalf("expected Archived = true")
+	}
+
+	// 8. 级联删除测试：验证 session 被删除时，messages 自动级联清理
+	if err := store.DeleteSession(sess1.ID); err != nil {
+		t.Fatalf("DeleteSession failed: %v", err)
+	}
+	remaining, _ := store.ListSessions()
+	if len(remaining) != 2 {
+		t.Fatalf("unexpected remaining count after delete: %d", len(remaining))
+	}
+
+	var msgCount int
+	err = store.DB().QueryRow("SELECT COUNT(*) FROM messages WHERE session_id = ?", sess1.ID).Scan(&msgCount)
+	if err != nil {
+		t.Fatalf("check orphaned messages: %v", err)
+	}
+	if msgCount != 0 {
+		t.Fatalf("expected 0 orphaned messages after delete, got %d", msgCount)
+	}
+}
+
+func TestSqliteSessionStore_RecordTurnUsage(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "sessions.db")
+
+	store, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp", "Usage Task")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	rec1 := types.TurnUsageRecord{
+		InputTokens:  100,
+		OutputTokens: 50,
+		CachedTokens: 10,
+		TotalTokens:  150,
+	}
+	if err := store.RecordTurnUsage(sess.ID, rec1); err != nil {
+		t.Fatalf("RecordTurnUsage 1 failed: %v", err)
+	}
+
+	rec2 := types.TurnUsageRecord{
+		InputTokens:  200,
+		OutputTokens: 80,
+		CachedTokens: 20,
+		TotalTokens:  280,
+	}
+	if err := store.RecordTurnUsage(sess.ID, rec2); err != nil {
+		t.Fatalf("RecordTurnUsage 2 failed: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.TurnUsages) != 2 {
+		t.Fatalf("expected 2 turn usages, got %d", len(loaded.TurnUsages))
+	}
+	if loaded.Usage == nil || loaded.Usage.TotalTokens != (150+280) {
+		t.Fatalf("expected TotalTokens = 430, got %+v", loaded.Usage)
+	}
+}
+
+func TestSqliteSessionStore_ForkSession(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "sessions.db")
+
+	store, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	src, err := store.CreateSessionWithProject("/tmp/project", "源任务", "proj", "对话")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	src.Messages = []types.ModelMessage{
+		{Role: types.RoleSystem, Content: types.ModelMessageContent{IsText: true, Text: "system prompt"}},
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "原始问题"}},
+		{
+			Role:    types.RoleAssistant,
+			Content: types.ModelMessageContent{IsText: true, Text: "我来执行"},
+			ToolCalls: []types.ModelToolCall{
+				{ID: "call_1", Name: "bash", Input: []byte(`{"command":"pwd"}`)},
+			},
+		},
+		{Role: types.RoleTool, ToolCallID: "call_1", Content: types.ModelMessageContent{IsText: true, Text: "/tmp/project"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "完成"}},
+	}
+	if err := store.SaveSession(src); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	branch, err := store.ForkSession(src.ID, 4, "")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if branch.ParentSessionID != src.ID {
+		t.Fatalf("parentSessionId = %q, want %q", branch.ParentSessionID, src.ID)
+	}
+	if branch.Title != "分支 · 源任务" {
+		t.Fatalf("title = %q, want 分支 · 源任务", branch.Title)
+	}
+	if len(branch.Messages) != 5 {
+		t.Fatalf("expected 5 messages, got %d", len(branch.Messages))
+	}
+}
+
+func TestSqliteSessionStore_SearchBodies(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "sessions.db")
+
+	store, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp", "搜索任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "如何排查内存泄漏"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "使用 pprof 工具分析堆内存分布"}},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	bodies := store.SearchBodies()
+	if len(bodies) != 1 {
+		t.Fatalf("expected 1 body, got %d", len(bodies))
+	}
+	content, ok := bodies[sess.ID]
+	if !ok || content != "如何排查内存泄漏 使用 pprof 工具分析堆内存分布" {
+		t.Fatalf("unexpected search body content: %q", content)
+	}
+}
+
+func TestMigrateJSONToSqlite(t *testing.T) {
+	jsonDir := t.TempDir()
+	sqliteDir := t.TempDir()
+	dbPath := filepath.Join(sqliteDir, "sessions.db")
+
+	// 1. 在 jsonDir 创建几个旧 JSON 会话
+	jsonStore, err := NewSessionStore(jsonDir)
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	sess1, _ := jsonStore.CreateSession("/ws1", "Legacy Task 1")
+	sess1.Messages = append(sess1.Messages, types.ModelMessage{
+		Role:    types.RoleUser,
+		Content: types.ModelMessageContent{IsText: true, Text: "Legacy prompt 1"},
+	})
+	_ = jsonStore.SaveSession(sess1)
+
+	sess2, _ := jsonStore.CreateSession("/ws2", "Legacy Task 2")
+	sess2.Pinned = true
+	_ = jsonStore.SaveSession(sess2)
+
+	// 2. 初始化 SQLite 存储并执行迁移
+	sqliteStore, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer sqliteStore.Close()
+
+	report, err := MigrateJSONToSqlite(jsonDir, sqliteStore)
+	if err != nil {
+		t.Fatalf("MigrateJSONToSqlite failed: %v", err)
+	}
+	if report.TotalFound != 2 || report.Migrated != 2 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+
+	// 3. 验证 SQLite 中数据完整性
+	metas, err := sqliteStore.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("expected 2 migrated sessions, got %d", len(metas))
+	}
+	// 置顶的 sess2 应在前面
+	if metas[0].ID != sess2.ID || !metas[0].Pinned {
+		t.Fatalf("expected pinned sess2 first: %+v", metas[0])
+	}
+
+	loaded1, err := sqliteStore.LoadSession(sess1.ID)
+	if err != nil {
+		t.Fatalf("LoadSession sess1: %v", err)
+	}
+	if len(loaded1.Messages) != 1 || loaded1.Messages[0].Content.Text != "Legacy prompt 1" {
+		t.Fatalf("migrated content mismatch: %+v", loaded1)
+	}
+
+	// 4. 重复迁移验证幂等性
+	report2, err := MigrateJSONToSqlite(jsonDir, sqliteStore)
+	if err != nil {
+		t.Fatalf("second MigrateJSONToSqlite failed: %v", err)
+	}
+	if report2.Skipped != 2 || report2.Migrated != 0 {
+		t.Fatalf("expected 2 skipped on second run, got %+v", report2)
+	}
+}

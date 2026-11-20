@@ -22,6 +22,11 @@ const (
 	SidePaneTabSubagent SidePaneTabKind = "subagent"
 )
 
+// ChangesTabData 审查变更标签页的数据载荷（记录各文件折叠展开态）
+type ChangesTabData struct {
+	ExpandedFiles map[string]bool
+}
+
 // DiffTabData Diff 标签页的数据载荷
 type DiffTabData struct {
 	Path     string

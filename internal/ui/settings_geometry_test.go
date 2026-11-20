@@ -167,11 +167,12 @@ func TestModelProviderSectionLayout(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionModelProvider)
+	app.SettingsDraft.SelectProvider("zai")
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	for _, want := range []string{"已启用", "Z.ai", "Claude", "模型（2）", "添加模型", "获取模型列表", "保存并生效"} {
+	for _, want := range []string{"已启用", "Z.ai", "模型（2）", "添加模型", "获取模型列表", "保存并生效"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("model section missing %q", want)
 		}

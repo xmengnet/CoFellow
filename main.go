@@ -42,11 +42,6 @@ func main() {
 	}
 	defer rt.Close()
 
-	sess, err := rt.EnsureDefaultSession(defaultWs)
-	if err != nil {
-		log.Printf("Warning: failed to ensure default session: %v", err)
-	}
-
 		chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
 		// 每会话一个 TurnRunner：按工作区/会话取实例，支持多会话独立并行，避免回退到全局单 Runner 阻塞。
 		chatApp.RunnerFactory = rt.NewSessionRunner
@@ -128,12 +123,6 @@ func main() {
 		}
 		return rt.MemStore
 	}
-	// NewChatApp 启动时会自动加载最新会话；EnsureDefaultSession 可能选中另一个同工作区会话。
-	// 这里显式再选一次，保证 CurrentSession 与 UI Messages/SourceIndex 指向同一个会话，
-	// 并在 OnWorkspaceChanged 注入后完成工作区重绑（不能直接覆盖 CurrentSession）。
-	if sess != nil {
-		chatApp.SelectSession(sess.ID)
-	}
 	// 插件安装/启停后重建 skills 与 MCP 投影，保证开关立刻生效。
 	chatApp.OnPluginsChanged = func() {
 		go func() {
@@ -162,10 +151,31 @@ func main() {
 			Frameless:            true,
 			HideWindowButtons:    true,
 			TrafficLightPosition: &mygo.Point{X: 12, Y: 12},
-			Vibrancy:             mygo.VibrancySidebar,
-			BackgroundColor:      "light-dark(#f8f8f8, #161616)",
-			StateKey:             "main-window",
-			Content:              ui.View(chatApp.View),
+			// 关闭系统阴影并使用透明窗口：圆角外不保留额外命中区域，
+			// Linux 也不会再让 GTK 以 CSD 阴影包住整个页面。
+			DisableShadow:   true,
+			Transparent:     true,
+			CornerRadius:    10,
+			Vibrancy:        mygo.VibrancySidebar,
+			BackgroundColor: "light-dark(#f8f8f8, #161616)",
+			StateKey:        "main-window",
+			Content:         ui.View(chatApp.View),
+		})
+
+		// 外壳圆角由 UI 绘制，窗口管理器的最大化/全屏状态必须同步给它。
+		chatApp.WindowMaximized = win.IsMaximized()
+		chatApp.WindowFullScreen = win.IsFullScreen()
+		win.OnMaximize(func() {
+			win.Update(func() { chatApp.WindowMaximized = true })
+		})
+		win.OnUnmaximize(func() {
+			win.Update(func() { chatApp.WindowMaximized = false })
+		})
+		win.OnEnterFullScreen(func() {
+			win.Update(func() { chatApp.WindowFullScreen = true })
+		})
+		win.OnLeaveFullScreen(func() {
+			win.Update(func() { chatApp.WindowFullScreen = false })
 		})
 
 		// 把原生窗口控制能力注入 UI 层：自绘顶栏的 — ▢ ✕ 直接驱动窗口。

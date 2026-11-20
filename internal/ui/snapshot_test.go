@@ -153,14 +153,14 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	savePNG(t, menuPath, imgMenu)
 	t.Logf("✨ Context menu snapshot exported successfully to: %s", menuPath)
 
-	// 渲染 1b1: 悬停「移到分组」展开级联子菜单（对齐图一交互）
-	if rect, ok := ttChat.Find("移到分组"); ok {
+	// 渲染 1b1: 悬停「移动到分组」展开级联子菜单（对齐图一交互）
+	if rect, ok := ttChat.Find("移动到分组"); ok {
 		ttChat.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
 		ttChat.Advance(150 * time.Millisecond)
 		ttChat.Frame()
 		subPath := filepath.Join(os.TempDir(), "cofellow_submenu_snapshot.png")
 		savePNG(t, subPath, ttChat.Image())
-		t.Logf("✨ Move-to-group submenu snapshot exported to: %s (has New Group: %v)", subPath, ttChat.HasText("New Group"))
+		t.Logf("✨ Move-to-group submenu snapshot exported to: %s (has 新建分组: %v)", subPath, ttChat.HasText("新建分组…"))
 	} else {
 		t.Logf("Move-to-group item not found in frame")
 	}

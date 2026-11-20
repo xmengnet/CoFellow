@@ -226,7 +226,7 @@ func TestTopBarSingleRowLayout(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected sidebar toggle in top bar")
 	}
-	title, ok := tt.Find("New Task")
+	title, ok := tt.Find("新任务")
 	if !ok {
 		t.Fatalf("expected session title in top bar")
 	}
@@ -298,5 +298,86 @@ func TestTopBarSnapshot(t *testing.T) {
 		p := filepath.Join(os.TempDir(), "cofellow_sidepane_surface.png")
 		savePNG(t, p, img)
 		t.Logf("✨ Side pane surface snapshot: %s", p)
+	}
+}
+
+// TestTopBarDetailsTodoSection 验证任务详情浮层在对话调用 TodoWrite 后正确展示已完成和未完成任务及进度。
+func TestTopBarDetailsTodoSection(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 1. 无待办任务时，详情浮层中不应展示待办事项分区
+	if err := tt.Click("Toggle thread details"); err != nil {
+		t.Fatalf("failed to click details toggle: %v", err)
+	}
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	if _, ok := tt.Find("待办事项"); ok {
+		t.Errorf("expected no todo section when there are no todos")
+	}
+
+	// 2. 模拟对话中调用 TodoWrite
+	app.Messages = []*ChatMessageItem{
+		{
+			ID:   1,
+			Role: "assistant",
+			Parts: []MessagePart{
+				{
+					Kind: PartTool,
+					Tool: &ToolDisplayItem{
+						ToolName: "TodoWrite",
+						Input:    `{"todos":[{"content":"接入任务详情待办分区","status":"completed"},{"content":"执行单测与回归验证","status":"in_progress"},{"content":"交付用户确认","status":"pending"}]}`,
+					},
+				},
+			},
+		},
+	}
+
+	todos := app.CurrentTodos()
+	if len(todos) != 3 {
+		t.Fatalf("expected 3 parsed todos, got %d", len(todos))
+	}
+	if todos[0].Status != "completed" || todos[1].Status != "in_progress" || todos[2].Status != "pending" {
+		t.Fatalf("unexpected todo status: %+v", todos)
+	}
+
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	// 3. 验证浮层已打通展示
+	if _, ok := tt.Find("待办事项"); !ok {
+		t.Errorf("expected '待办事项' section header to be rendered")
+	}
+	if _, ok := tt.Find("1/3"); !ok {
+		t.Errorf("expected progress ratio '1/3' to be rendered")
+	}
+	for _, expectedText := range []string{"接入任务详情待办分区", "执行单测与回归验证", "交付用户确认"} {
+		if _, ok := tt.Find(expectedText); !ok {
+			t.Errorf("expected todo item %q to be rendered", expectedText)
+		}
+	}
+
+	// 4. 更新待办为全量完成
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:   2,
+		Role: "assistant",
+		Tools: []*ToolDisplayItem{
+			{
+				ToolName: "builtin:TodoWrite",
+				Input:    `{"todos":[{"content":"接入任务详情待办分区","status":"completed"},{"content":"执行单测与回归验证","status":"completed"}]}`,
+			},
+		},
+	})
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	if _, ok := tt.Find("2/2"); !ok {
+		t.Errorf("expected progress ratio '2/2' to be rendered when all completed")
 	}
 }

@@ -268,9 +268,6 @@ func (app *ChatApp) settingsProviderHeader(c *ui.Context, tk *theme.Tokens, p *c
 						FontSize: FontTitle, Strong: true, Rows: 1,
 					}).Grow(1).Basis(0).MinWidth(0)
 				}
-				display.Tag(c, protocolLabel(p.Protocol), display.TagProps{
-					Size: theme.Small, Color: display.TagGray,
-				})
 			})
 			display.Text(c, providerStateText(p), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
@@ -363,16 +360,6 @@ func (app *ChatApp) settingsProviderConnection(c *ui.Context, tk *theme.Tokens, 
 				})
 			})
 		})
-
-		if app.SettingsDraft.FetchResultMessage != "" {
-			messageColor := tk.Success
-			if !app.SettingsDraft.FetchSuccess {
-				messageColor = tk.Error
-			}
-			display.Text(c, app.SettingsDraft.FetchResultMessage, display.TextProps{
-				FontSize: FontCaption, Rows: 2,
-			}).TextColor(messageColor)
-		}
 	})
 }
 

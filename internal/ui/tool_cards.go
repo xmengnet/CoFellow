@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -75,6 +74,23 @@ func parseBashCommand(rawInput string) string {
 	return trimmed
 }
 
+// parseSearchQuery 从搜索/目录类工具输入中提取查询或模式
+func parseSearchQuery(toolName, rawInput string) string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawInput), &obj); err == nil {
+		for _, key := range []string{"query", "pattern", "path", "search_query", "searchQuery", "url", "prompt"} {
+			if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	trimmed := strings.TrimSpace(rawInput)
+	if len(trimmed) > 60 {
+		return trimmed[:57] + "..."
+	}
+	return trimmed
+}
+
 // formatExtBadge 根据文件扩展名返回原版风格的语言小药丸（如 -GO, -TS, -MD）
 func formatExtBadge(path string) string {
 	ext := strings.ToLower(filepath.Ext(path))
@@ -122,6 +138,10 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 
 	case name == "read" || name == "webfetch" || name == "readsessioncontext":
 		app.renderReadCard(c, tk, tool)
+		return true
+
+	case name == "search" || name == "grep" || name == "glob" || name == "list_files" || name == "listfiles":
+		app.renderSearchCard(c, tk, tool)
 		return true
 
 	case name == "bash" || strings.HasPrefix(strings.TrimSpace(tool.Output), "$") || name == "terminal":
@@ -284,19 +304,19 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 		tool.Expanded = !tool.Expanded
 	}
 
-		// 展开 Diff 视图体
-		if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
-			ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-				ui.Scroll(c).Vertical().MaxHeight(360).Radius(10).
-					Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
-					components.DiffView(c, tool.Output)
-				})
+	// 展开 Diff 视图体
+	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
+		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
+			ui.Scroll(c).Vertical().MaxHeight(360).Radius(10).
+				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
+				components.DiffView(c, tool.Output)
 			})
-		}
+		})
+	}
 }
 
 // ==========================================
-// 3. 查阅文件卡片 (Read Card)
+// 3. 查阅文件卡片 (Read Card) - 单行紧凑，点击右侧打开预览
 // ==========================================
 func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
 	fullPath := parseFilePath(tool.ToolName, tool.Input, tool.Output)
@@ -309,19 +329,18 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	}
 	extBadge := formatExtBadge(fullPath)
 
-	toggleLabel := "Expand"
-	if tool.Expanded {
-		toggleLabel = "Collapse"
-	}
+	// 对齐原版：只读文件不展开海量代码，保持单行紧凑。
+	// 点击整行可在右侧 Side Pane 优雅打开文件只读预览。
+	row := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
+		Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
 
-	summary := ui.ButtonBase(c).Row().Gap(8).AlignItems(ui.Center).Padding(4, 6).
-		Cursor(ui.CursorPointer).Label(toggleLabel)
-
-	summary.Children(func() {
-		display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
+	row.Children(func() {
+		display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextTertiary)
 		display.Text(c, "查阅", display.TextProps{FontSize: FontBody, Strong: true})
-		display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagGray})
+		if extBadge != "" {
+			display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagGray})
+		}
 		display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true})
 		if dirPath != "" {
 			display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
@@ -329,24 +348,47 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		}
 
 		ui.Spacer(c)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12})
-		if tool.Expanded {
-			chevron.Rotate(90)
-		}
+		display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).
+			TextColor(tk.TextQuaternary)
 	})
 
-	if summary.Clicked() {
-		tool.Expanded = !tool.Expanded
+	if row.Clicked() {
+		content := tool.Output
+		if content == "" {
+			content = "// 文件内容为空"
+		}
+		app.OpenFileTab(fullPath, content)
+	}
+}
+
+// ==========================================
+// 3.1 搜索/目录检索卡片 (Search Card) - 单行紧凑，屏蔽输出
+// ==========================================
+func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
+	name := strings.ToLower(tool.ToolName)
+	query := parseSearchQuery(name, tool.Input)
+	if query == "" {
+		query = "检索内容"
 	}
 
-	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
-		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			ui.ScrollBoth(c).MaxHeight(320).Radius(10).
-				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Padding(8, 12).Children(func() {
-				code.Highlighter(c, tool.Output, code.HighlighterProps{FontSize: FontSmall})
-			})
-		})
+	title := "搜索"
+	switch name {
+	case "glob":
+		title = "文件匹配"
+	case "grep":
+		title = "正则搜索"
+	case "list_files", "listfiles":
+		title = "列出目录"
 	}
+
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).Children(func() {
+		display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextTertiary)
+		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
+		display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true})
+		ui.Spacer(c)
+		display.Tag(c, "完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+	})
 }
 
 // ==========================================

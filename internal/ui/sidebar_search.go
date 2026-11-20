@@ -68,7 +68,7 @@ func (app *ChatApp) hasBlockingModal() bool {
 	defer app.mu.Unlock()
 	return app.SettingsOpen || app.YoloConfirmOpen || app.CreateCronModalOpen ||
 		app.CreateOffPeakModalOpen || app.CreateProjectModalOpen || app.TrustFolderModalOpen ||
-		app.RenameModalOpen || app.DeleteConfirmID != "" || app.PendingPermission != nil ||
+		app.RenameModalOpen || app.CreateGroupModalOpen || app.DeleteConfirmID != "" || app.PendingPermission != nil ||
 		app.PreviewImage != nil
 }
 
@@ -112,11 +112,7 @@ func (app *ChatApp) searchResults(metas []session.SessionMeta) []TaskSearchHit {
 
 	bodies := map[string]string(nil)
 	if app.SessionStore != nil {
-		if app.SearchIndex == nil {
-			app.SearchIndex = session.NewSearchIndex(app.SessionStore.BaseDir())
-		}
-		// Bodies 内部按文件 mtime 增量刷新，未变化的会话不会重新解析。
-		bodies = app.SearchIndex.Bodies()
+		bodies = app.SessionStore.SearchBodies()
 	}
 	hits := SearchTasks(metas, bodies, app.SidebarSearchState.Query, sidebarSearchResultLimit)
 	app.SidebarSearchState.hits = hits
@@ -389,6 +385,10 @@ func (app *ChatApp) sidebarSearchResultRow(c *ui.Context, tk *theme.Tokens, hit 
 // sidebarRenderImprovedSections 按当前视图渲染任务区。
 // 「按项目」走原有 项目树 + 未归类任务；其余三视图共用一套平铺/分组渲染。
 func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.SessionMeta, currentID string) {
+	// 「移动到分组」子菜单的可选分组是渲染投影：每帧从会话元数据重算一次，
+	// 菜单打开期间也保持新鲜，不需要额外的失效通知。
+	app.sidebarGroupNames = SidebarGroupOptions(sessions)
+
 	activeSessionID := currentID
 	// 当处于非会话相关主页面（如自动化 ActiveTab==2、插件市场 ActiveTab==3）或草稿态时，
 	// 会话列表不再显示选中高亮，避免同时存在多个选中态造成视觉混乱。

@@ -175,7 +175,7 @@ func (app *ChatApp) startUsageScan(st *usageStatsState) {
 
 // loadUsageInputs 一次性读出全部会话的轮次明细。
 // 单个会话读取失败时跳过，不让整页统计失败。
-func loadUsageInputs(store *session.SessionStore) ([]usage.SessionInput, error) {
+func loadUsageInputs(store session.Store) ([]usage.SessionInput, error) {
 	list, err := store.ListSessions()
 	if err != nil {
 		return nil, err

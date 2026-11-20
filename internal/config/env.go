@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -80,6 +81,16 @@ func SessionsDir() string {
 	return filepath.Join(AppHome(), "sessions")
 }
 
+// SessionsDBPath 获取 SQLite 会话数据库路径（~/.cofellow/db.sqlite）
+func SessionsDBPath() string {
+	return filepath.Join(AppHome(), "db.sqlite")
+}
+
+// DBPath 获取应用主 SQLite 数据库路径（~/.cofellow/db.sqlite）
+func DBPath() string {
+	return SessionsDBPath()
+}
+
 // MemoriesDir 获取记忆持久化根目录
 func MemoriesDir() string {
 	return filepath.Join(AppHome(), "memories")
@@ -103,11 +114,24 @@ func EnsureDefaultWorkspaceDir() string {
 	return dir
 }
 
+// NewTaskWorkspaceDir 为单条独立任务在内部工作区下生成专属子文件夹（~/.cofellow/workspace/task-YYYYMMDD-HHMMSS）。
+// 避免多条任务共享同一个根目录导致工具执行时文件互相污染。
+func NewTaskWorkspaceDir() string {
+	base := EnsureDefaultWorkspaceDir()
+	now := time.Now()
+	name := fmt.Sprintf("task-%s", now.Format("20060102-150405"))
+	dir := filepath.Join(base, name)
+	if _, err := os.Stat(dir); err == nil {
+		dir = filepath.Join(base, fmt.Sprintf("task-%s-%d", now.Format("20060102-150405"), now.Nanosecond()/1e6))
+	}
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
+
 // EnsureDirectories 保证基础数据子目录已被创建
 func EnsureDirectories() error {
 	dirs := []string{
 		AppHome(),
-		SessionsDir(),
 		MemoriesDir(),
 		DefaultWorkspaceDir(),
 	}

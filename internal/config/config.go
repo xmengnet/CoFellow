@@ -303,6 +303,8 @@ type AppConfig struct {
 	Memory MemoryConfig `json:"memory,omitempty"`
 	// Plugins 插件 MCP 子进程的运行策略（懒启动/空闲回收/运行时选择）。
 	Plugins PluginRuntimeConfig `json:"plugins,omitempty"`
+	// Shortcuts 快捷键绑定映射（commandId -> 按键串，如 "toggleTerminal": "mod+j"）
+	Shortcuts map[string]string `json:"shortcuts,omitempty"`
 }
 
 // MemoryEnabled 返回记忆开关状态（缺失字段按开启处理）。
@@ -338,7 +340,8 @@ func DefaultConfig() *AppConfig {
 			Mode:        DefaultPermissionMode,
 			PlanEnabled: boolPtr(DefaultPlanEnabled),
 		},
-		Memory: MemoryConfig{Enabled: boolPtr(true)},
+		Memory:    MemoryConfig{Enabled: boolPtr(true)},
+		Shortcuts: DefaultShortcuts(),
 	}
 }
 
@@ -374,6 +377,8 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Memory.Normalize()
 	// 插件运行策略收敛：旧配置没有 plugins 段时回落到懒启动 + auto 运行时。
 	cfg.Plugins.Normalize()
+	// 快捷键映射补齐：旧配置缺失或空值回落到默认绑定。
+	cfg.Shortcuts = NormalizeShortcuts(cfg.Shortcuts)
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens

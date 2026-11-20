@@ -245,6 +245,26 @@ type SidebarGroup struct {
 	Sessions []session.SessionMeta
 }
 
+// SidebarGroupOptions 返回任务右键「移动到分组」子菜单里可选的已有分组。
+//
+// 分组的唯一事实是 session.SessionMeta.GroupID，这里只做去重与排序，
+// 不落盘、也不引入第二份分组清单（见 docs/sidebar-task-groups-spec.md §2.2）。
+// 归档会话上的组名同样保留：组里的任务可能暂时全部归档，但组名不该从菜单里消失。
+func SidebarGroupOptions(metas []session.SessionMeta) []string {
+	seen := make(map[string]bool, 4)
+	groups := make([]string, 0, 4)
+	for _, meta := range metas {
+		group := strings.TrimSpace(meta.GroupID)
+		if group == "" || seen[group] {
+			continue
+		}
+		seen[group] = true
+		groups = append(groups, group)
+	}
+	sort.Strings(groups)
+	return groups
+}
+
 // PinnedSidebarSessions 返回已置顶且未归档的会话（按更新时间倒序）。
 // 原版分组视图把置顶任务单独渲染在组列表上方，不混进分组。
 func PinnedSidebarSessions(metas []session.SessionMeta) []session.SessionMeta {

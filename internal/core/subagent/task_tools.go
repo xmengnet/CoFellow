@@ -27,9 +27,12 @@ func NewTaskOutputTool(manager *Manager) *TaskOutputTool {
 // Metadata 声明只读：读实例快照没有副作用，可以和别的只读调用并发。
 func (t *TaskOutputTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "TaskOutput",
-		Description: "查看子智能体或后台任务的当前状态、步数与最近输出（不阻塞等待）。用 agent_id 指定目标；省略时列出全部实例。",
-		ReadOnly:    true,
+		Name:         "TaskOutput",
+		Category:     "多智能体",
+		DisplayTitle: "TaskOutput",
+		Icon:         "file-text",
+		Description:  "查看子智能体或后台任务的当前状态、步数与最近输出（不阻塞等待）。用 agent_id 指定目标；省略时列出全部实例。",
+		ReadOnly:     true,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -121,9 +124,12 @@ func NewTaskStopTool(manager *Manager) *TaskStopTool {
 // Metadata 声明非只读：它改变实例状态，必须与其它写操作串行。
 func (t *TaskStopTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
-		Name:        "TaskStop",
-		Description: "停止指定的子智能体（取消其执行 ctx，状态置为 failed，原因 stopped by user）。仅对运行中的实例有效。",
-		ReadOnly:    false,
+		Name:         "TaskStop",
+		Category:     "多智能体",
+		DisplayTitle: "TaskStop",
+		Icon:         "circle-stop",
+		Description:  "停止指定的子智能体（取消其执行 ctx，状态置为 failed，原因 stopped by user）。仅对运行中的实例有效。",
+		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

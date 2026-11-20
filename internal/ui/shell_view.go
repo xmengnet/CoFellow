@@ -274,10 +274,140 @@ func (app *ChatApp) detailsToggle(c *ui.Context) {
 				app.DetailsOpen = false
 			}
 
+			// 待办事项区块（对齐原版 ConversationStatusPanel 的「待办」分区）：
+			// 实时展示会话中 TodoWrite 工具生成的未完成与已完成任务。
+			app.detailsTodoSection(c, tk)
+
 			// Git 状态卡（对齐原版 ConversationStatusPanel 的「Git 工具」分区）：
 			// 更改 +/- 行数、当前分支、提交/推送入口。原来的「添加项目脚本」「初始化 Git
 			// 仓库」两个入口点了只会弹状态文案，属于假入口，直接删掉。
 			app.detailsGitSection(c, tk, projectPath)
+		})
+	})
+}
+
+// CurrentTodos 获取当前会话最新的待办事项列表（倒序查找最新一条 TodoWrite 工具调用）。
+func (app *ChatApp) CurrentTodos() []TodoItemParsed {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.currentTodosLocked()
+}
+
+func (app *ChatApp) currentTodosLocked() []TodoItemParsed {
+	for i := len(app.Messages) - 1; i >= 0; i-- {
+		msg := app.Messages[i]
+		if msg == nil {
+			continue
+		}
+		// 优先从时序化的 Parts 中反向查找
+		for j := len(msg.Parts) - 1; j >= 0; j-- {
+			part := msg.Parts[j]
+			if part.Kind == PartTool && part.Tool != nil {
+				name := strings.ToLower(part.Tool.ToolName)
+				if name == "todowrite" || strings.HasSuffix(name, ":todowrite") || strings.Contains(name, "todo") {
+					todos := parseTodoInput(part.Tool.Input)
+					if len(todos) == 0 {
+						todos = parseTodoInput(part.Tool.Output)
+					}
+					if len(todos) > 0 {
+						return todos
+					}
+				}
+			}
+		}
+		// 兼容直接存在 Tools 切片中的旧数据或手工测试构造
+		for j := len(msg.Tools) - 1; j >= 0; j-- {
+			t := msg.Tools[j]
+			if t != nil {
+				name := strings.ToLower(t.ToolName)
+				if name == "todowrite" || strings.HasSuffix(name, ":todowrite") || strings.Contains(name, "todo") {
+					todos := parseTodoInput(t.Input)
+					if len(todos) == 0 {
+						todos = parseTodoInput(t.Output)
+					}
+					if len(todos) > 0 {
+						return todos
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// detailsTodoSection 渲染详情浮层里的待办任务区块（对齐原版 ConversationStatusPanel 的「待办」分区）。
+// 实时呈现当前会话由 TodoWrite 生成的已完成与未完成任务列表及进度。
+func (app *ChatApp) detailsTodoSection(c *ui.Context, tk *theme.Tokens) {
+	todos := app.currentTodosLocked()
+	if len(todos) == 0 {
+		return
+	}
+
+	var completedCount int
+	for _, it := range todos {
+		if it.Status == "completed" {
+			completedCount++
+		}
+	}
+	totalCount := len(todos)
+	allCompleted := totalCount > 0 && completedCount >= totalCount
+
+	ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
+
+	// 分区标题行：图标 + "待办事项" + 完成比 "X/Y"
+	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "待办事项", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		ui.Spacer(c)
+		ratio := display.Text(c, fmt.Sprintf("%d/%d", completedCount, totalCount), display.TextProps{
+			FontSize: FontCaption,
+			Strong:   true,
+		})
+		if allCompleted {
+			ratio.TextColor(tk.Success)
+		} else {
+			ratio.TextColor(tk.TextSecondary)
+		}
+	})
+
+	// 任务项滚动列表（限制最大高度，防止长列表撑爆弹层）
+	ui.Scroll(c).Vertical().MaxHeight(220).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for _, it := range todos {
+				item := it
+				isDone := item.Status == "completed"
+				isInProgress := item.Status == "in_progress" || item.Status == "inProgress"
+
+				row := ui.Row(c).Padding(4, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
+					AlignItems(ui.Start).Gap(8).AlignSelf(ui.Stretch)
+				if row.Hovered() {
+					row.Background(tk.FillTertiary)
+				}
+				row.Children(func() {
+					if isDone {
+						display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.Success)
+					} else if isInProgress {
+						display.Icon(c, lucide.ArrowRight(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.Primary)
+					} else {
+						display.Icon(c, lucide.Circle(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.TextTertiary)
+					}
+
+					txt := display.Text(c, item.Content, display.TextProps{
+						FontSize: FontSmall,
+						Rows:     2,
+						Strong:   isInProgress,
+					})
+					if isDone {
+						txt.TextColor(tk.TextTertiary)
+					} else {
+						txt.TextColor(tk.Text)
+					}
+				})
+			}
 		})
 	})
 }
@@ -655,7 +785,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			Size:  theme.Small,
 			Title: "应用设置 (Settings)",
 		}).Clicked() {
-			app.OpenSettings(SettingsSectionModelProvider)
+			app.OpenSettings(SettingsSectionGeneral)
 		}
 	})
 }
@@ -878,9 +1008,9 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		itemRow.Background(tk.FillTertiary)
 	}
 
-	// 任务右键菜单：使用 ContextMenuBase 自绘，支持「移到分组」级联子菜单。
-	// 原版交互（docs/ui-reference/02-sidebar.md §7）：悬停「移到分组」向右展开分组列表，
-	// 子菜单里包含「New Group」（新建分组）与已有分组（如「对话」）。
+	// 任务右键菜单：使用 ContextMenuBase 自绘，支持「移动到分组」级联子菜单。
+	// 子菜单条目来自真实会话的 GroupID（SidebarGroupOptions），并带「新建分组…」；
+	// 规范：docs/sidebar-task-groups-spec.md。
 	app.taskContextMenu(c, itemRow, s, tk)
 
 	itemRow.Children(func() {
@@ -923,12 +1053,12 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			offset := app.titleScrollOffset(c, s.ID, title, titleWidth, hovered)
 			if offset > 0 {
 				ui.Row(c).Gap(32).Shrink(0).Translate(-offset, 0).Children(func() {
-					display.Text(c, title, textProps)
-					display.Text(c, title, textProps)
+					display.Text(c, title, textProps).FontWeight(500)
+					display.Text(c, title, textProps).FontWeight(500)
 				})
 				return
 			}
-			display.Text(c, title, textProps)
+			display.Text(c, title, textProps).FontWeight(500)
 		})
 
 		// 靠右：归档二次确认 > 悬停归档图标 > 相对时间
@@ -966,7 +1096,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	}
 }
 
-// taskContextMenu 渲染任务右键菜单（自绘，含「移到分组」级联子菜单）。
+// taskContextMenu 渲染任务右键菜单（自绘，含「移动到分组」级联子菜单）。
 // 原版菜单分成四段：分组 → 组织（置顶/重命名/归档/未读）→ 路径操作 → 会话 ID。
 func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.SessionMeta, tk *theme.Tokens) {
 	open := ui.Local(target, "taskContextMenu", func() bool { return false })
@@ -975,32 +1105,40 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 	m.Popup(func(panel ui.Element) {
 		menuPanel(panel, tk)
 		panel.Children(func() {
-			// 1. 移到分组（悬停向右展开子菜单）
+			// 1. 移动到分组（悬停向右展开子菜单）
+			currentGroup := strings.TrimSpace(s.GroupID)
+			groupOptions := app.GroupOptions()
 			sub := m.SubmenuItem()
-			menuSubmenuRow(c, sub, tk, "移到分组", lucide.Folder())
+			menuSubmenuRow(c, sub, tk, "移动到分组", lucide.Folder())
 			m.Submenu(sub, func(subPanel ui.Element) {
 				menuPanel(subPanel, tk)
-				subPanel.Width(180)
+				subPanel.Width(200)
 				subPanel.Children(func() {
-					// 新建分组
-					item := m.Item()
-					if menuRow(c, item, tk, "New Group", lucide.FolderPlus(), "", false) {
-						app.MoveSessionToGroup(s.ID, "New Group")
+					// 原版顺序：移出分组 → 分隔线 → 已有分组。
+					// 「移出分组」只在任务已有分组时出现。
+					if currentGroup != "" {
+						if menuRow(c, m.Item(), tk, "移出分组", lucide.FolderMinus(), "", false) {
+							app.MoveSessionToGroup(s.ID, "")
+						}
+						menuDivider(c, tk)
 					}
-					menuDivider(c, tk)
-					for _, g := range app.GroupOptions() {
+					for _, g := range groupOptions {
 						group := g
-						row := m.Item()
-						if menuRow(c, row, tk, group, lucide.Folder(), "", false) {
+						// 当前所在分组禁用；点击不产生重复写入。
+						if menuRow(c, m.Item().Disabled(group == currentGroup), tk, group, lucide.Folder(), "", false) && group != currentGroup {
 							app.MoveSessionToGroup(s.ID, group)
 						}
 					}
-					if strings.TrimSpace(s.GroupID) != "" {
-						menuDivider(c, tk)
-						row := m.Item()
-						if menuRow(c, row, tk, "移出分组", lucide.FolderMinus(), "", false) {
-							app.MoveSessionToGroup(s.ID, "")
-						}
+					if len(groupOptions) == 0 {
+						// 还没有任何分组时给一行禁用提示，避免子菜单只剩「新建分组」。
+						menuRow(c, m.Item().Disabled(true), tk, "暂无分组", lucide.Folder(), "", false)
+					}
+					menuDivider(c, tk)
+					// 分组事实是会话上的 GroupID，没有独立分组表；新组由「移动当前任务」创建。
+					if menuRow(c, m.Item(), tk, "新建分组…", lucide.FolderPlus(), "", false) {
+						app.CreateGroupModalOpen = true
+						app.NewGroupName = ""
+						app.GroupTargetSessionID = s.ID
 					}
 				})
 			})
@@ -1045,7 +1183,7 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 			if menuRow(c, m.Item(), tk, "复制任务路径", lucide.FileJson(), "", false) {
 				taskPath := app.workspacePathForSession(s)
 				if app.SessionStore != nil {
-					taskPath = filepath.Join(app.SessionStore.BaseDir(), s.ID+".json")
+					taskPath = app.SessionStore.TaskLocation(s.ID)
 				}
 				c.WriteClipboard(taskPath)
 				app.StatusMessage = "已复制任务路径"
@@ -1070,32 +1208,6 @@ func (app *ChatApp) openTaskInFileManager(s session.SessionMeta) {
 	target := app.workspacePathForSession(s)
 	openInFileManager(target)
 	app.StatusMessage = "已在文件管理器中打开: " + target
-}
-
-// MoveSessionToGroup 把任务移动到指定分组（空字符串表示移出分组）。
-func (app *ChatApp) MoveSessionToGroup(id, group string) {
-	if app.SessionStore != nil {
-		sess, err := app.SessionStore.LoadSession(id)
-		if err == nil {
-			if err := app.SessionStore.UpdateSessionProjectAndGroup(id, sess.ProjectID, group); err != nil {
-				app.StatusMessage = "移动到分组失败: " + err.Error()
-				return
-			}
-			if app.CurrentSession != nil && app.CurrentSession.ID == id {
-				app.CurrentSession.GroupID = group
-			}
-		}
-	}
-	if group == "" {
-		app.StatusMessage = "已移出分组"
-		return
-	}
-	app.StatusMessage = "已移动到分组: " + group
-}
-
-// GroupOptions 返回「移到分组」子菜单里可选的已有分组。
-func (app *ChatApp) GroupOptions() []string {
-	return []string{"对话", "核心工具", "杂项研究", "临时任务"}
 }
 
 // openInFileManager 使用操作系统原生文件管理器打开目录或文件所在目录。
@@ -1175,54 +1287,58 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 			row.Background(tk.FillTertiary)
 		}
 
-		// 项目右键上下文菜单：新建任务 / 查看文件 / 编辑项目 / 置顶 / 移除项目 / 管理项目
-		projectMenuItems := []overlay.MenuItem{
-			{Key: "new_task", Label: "新建任务", Icon: lucide.MessageCirclePlus()},
-			{Key: "view_files", Label: "查看文件", Icon: lucide.ListTree()},
-			{Key: "open_fm", Label: "在文件管理器中打开", Icon: lucide.FolderOpen()},
-			{Key: "edit_project", Label: "编辑项目", Icon: lucide.Pencil()},
-			{Key: "pin_project", Label: "置顶", Icon: lucide.Pin()},
-			{Key: "delete_project", Label: "移除项目", Icon: lucide.Trash2(), Danger: true},
-			{Divider: true},
-			{Key: "manage_projects", Label: "管理项目...", Icon: lucide.FolderCog()},
-		}
-
-		if chosenKey := overlay.ContextMenu(c, row, overlay.DropdownMenuProps{Items: projectMenuItems}); chosenKey != "" {
-			app.handleProjectContextMenuAction(c, p, chosenKey)
-		}
-
+		// 项目行的悬停操作与右键菜单共用 projectContextMenu（见 project_menu.go）：
+		// 「⋯」点击只翻转菜单的 open，右键仍由 mygo 在指针处展开。
+		// 项目行本身没有悬停菜单按钮——图标只在 hover 时渲染，所以先收集点击、
+		// 再构建菜单，保证「⋯」能在同一帧打开。
+		//
+		// 两个标志必须分开，不能合并：
+		//   hoverActionClicked 只表示「这帧点了某个悬停图标」，用于抑制项目行的
+		//                       展开/收起（图标点击会同时落到行上）；
+		//   menuToggle         只由「⋯」置位，是菜单 open 的翻转信号。
+		// 合并成一个会退化成「点『查看文件』『+』也弹出右键菜单」。
+		hoverActionClicked := false
+		menuToggle := false
 		row.Children(func() {
 			if isExpanded {
 				display.Icon(c, lucide.FolderOpen(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, p.Name, display.TextProps{FontSize: FontBody})
+				display.Text(c, p.Name, display.TextProps{FontSize: FontBody}).FontWeight(500)
 			} else {
 				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, p.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+				display.Text(c, p.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontBody}).FontWeight(500)
 			}
 
 			ui.Spacer(c)
 
 			// 悬停时显示快捷操作图标（更多 / 查看文件 / 新建任务）
 			if row.Hovered() {
-				action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
+				if action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
 					Size: theme.Small, Title: "更多",
-				})
+				}).Clicked() {
+					hoverActionClicked = true
+					menuToggle = true
+				}
 				if action.ActionIcon(c, lucide.ListTree(), action.ActionIconProps{
 					Size: theme.Small, Title: "查看文件",
 				}).Clicked() {
+					hoverActionClicked = true
 					app.ActiveTab = 1
 					app.StatusMessage = "查看项目文件: " + p.Name
 				}
 				if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
 					Size: theme.Small, Title: "在项目中新建任务",
 				}).Clicked() {
+					hoverActionClicked = true
 					app.NewTaskWithProject(p.ID, p.Name, p.Path)
 					app.SetProjectExpanded(p.ID, true)
 				}
 			}
 		})
 
-		if row.Clicked() {
+		app.projectContextMenu(c, row, p, tk, menuToggle)
+
+		// 点击悬停图标时不再顺带展开/收起项目（图标点击可能同时落到行上）。
+		if row.Clicked() && !hoverActionClicked {
 			app.SetProjectExpanded(p.ID, !isExpanded)
 		}
 

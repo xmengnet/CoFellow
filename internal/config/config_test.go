@@ -70,3 +70,36 @@ func TestConfig_SaveAndLoadWithEnvFallback(t *testing.T) {
 		t.Fatalf("expected env override to 'qwen-max', got %s", envLoaded.Model.ModelName)
 	}
 }
+
+// TestConfig_EnsureProvidersFallbackWhenProviderDisabled 验证当 Selection 指向已禁用的供应商时，
+// EnsureProviders 会自动纠偏并回退到已就绪或已启用的可用供应商，而不是残留无效的禁用供应商。
+func TestConfig_EnsureProvidersFallbackWhenProviderDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	// 停用所有内置供应商，除了自定义供应商
+	for i := range cfg.Providers {
+		cfg.Providers[i].Disabled = true
+	}
+	custom := ProviderConfig{
+		ID:       "custom-local",
+		Name:     "本地端点",
+		BaseURL:  "http://127.0.0.1:8000/v1",
+		APIKey:   "sk-test",
+		Disabled: false,
+		Models: []ModelSpec{
+			{ID: "local-coder", ContextWindow: 32768, MaxOutputTokens: 4096},
+		},
+	}
+	cfg.Providers = append(cfg.Providers, custom)
+
+	// 模拟脏数据：Selection 指向已禁用的 zai / glm-4.6
+	cfg.Selection = Selection{
+		ProviderID: "zai",
+		ModelID:    "glm-4.6",
+	}
+
+	cfg.EnsureProviders()
+
+	if cfg.Selection.ProviderID != "custom-local" || cfg.Selection.ModelID != "local-coder" {
+		t.Fatalf("expected selection to fall back to custom-local/local-coder, got %+v", cfg.Selection)
+	}
+}

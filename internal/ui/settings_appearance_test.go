@@ -161,4 +161,3 @@ func TestAppearanceAutoPersistsOnControlChangeAndClose(t *testing.T) {
 		t.Errorf("reopened draft CodeFontSize = %v, want 13", app.SettingsDraft.Appearance.CodeFontSize)
 	}
 }
-

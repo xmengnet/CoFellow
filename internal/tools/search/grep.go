@@ -25,6 +25,9 @@ func (t *GrepTool) CloneWithRoot(root string) any { return &GrepTool{Root: root}
 func (t *GrepTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "grep",
+		Category:       "检索定位",
+		DisplayTitle:   "grep",
+		Icon:           "search",
 		Description:    "在目录树的文本文件中通过正则表达式或关键字快速搜索，输出包含匹配项的文件名、行号与该行内容。自动忽略二进制文件与 .git 等依赖目录。",
 		ReadOnly:       true,
 		Destructive:    false,

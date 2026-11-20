@@ -198,6 +198,22 @@ func TestSettingsModelDialogCommitsAndDeletes(t *testing.T) {
 	app.CloseModelDialog()
 }
 
+func TestClickSettingsIconOpensGeneral(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("应用设置 (Settings)"); err != nil {
+		t.Fatalf("could not click settings icon button: %v", err)
+	}
+	tt.Frame()
+	if !app.SettingsOpen {
+		t.Fatalf("expected SettingsOpen to be true")
+	}
+	if app.ActiveSettingsSection != SettingsSectionGeneral {
+		t.Fatalf("expected ActiveSettingsSection to be General, got %q", app.ActiveSettingsSection)
+	}
+}
+
 func TestSettingsUIOpenAndAddProvider(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 

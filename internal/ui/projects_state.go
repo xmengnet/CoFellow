@@ -1,16 +1,22 @@
 package ui
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
+	_ "modernc.org/sqlite"
 	"zcode-go/internal/config"
 )
 
-// 项目清单持久化：新建项目要跨重启保留，所以落在 ~/.cofellow/projects.json。
+// 项目清单持久化：新建项目要跨重启保留。
+// 优先沉淀在统一的 SQLite 数据库 (~/.cofellow/db.sqlite) 的 projects 表中；
+// 首次启动时自动幂等导入旧版 projects.json，不删除原文件。
 // 与侧栏折叠偏好（ui-state.json）分开：项目是业务实体，UI 折叠只是展示偏好。
 
 type projectFile struct {
@@ -19,20 +25,46 @@ type projectFile struct {
 
 var projectsFileMu sync.Mutex
 
-// projectsStatePath 项目清单文件路径。
+// projectsStatePath 项目清单文件路径（仅用于老数据迁移与安全检查）。
 func projectsStatePath() string {
 	return filepath.Join(config.AppHome(), "projects.json")
 }
 
-// LoadProjects 读取项目清单。
-//
-// 文件缺失（首次启动或用户删掉 ~/.cofellow）与清单为空都返回空列表：项目是用户
-// 自行创建的业务实体，没有出厂默认值。JSON 损坏同样按空处理并保留原文件，
-// 让用户在界面上重新建项目，而不是被静默写回一份种子数据。
-func LoadProjects() []*ProjectItem {
-	projectsFileMu.Lock()
-	defer projectsFileMu.Unlock()
+func openProjectsDBLocked() (*sql.DB, error) {
+	dbPath := config.DBPath()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+		return nil, fmt.Errorf("create db dir: %w", err)
+	}
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	schema := `
+	CREATE TABLE IF NOT EXISTS storage_migrations (
+		id TEXT PRIMARY KEY,
+		applied_at TIMESTAMP NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS projects (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		path TEXT NOT NULL,
+		pinned INTEGER NOT NULL DEFAULT 0,
+		execution_json TEXT,
+		created_at TIMESTAMP NOT NULL,
+		updated_at TIMESTAMP NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_projects_sort ON projects(pinned DESC, updated_at DESC);
+	`
+	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init projects schema: %w", err)
+	}
+	return db, nil
+}
 
+// loadProjectsFromLegacyJSONLocked 读取旧版 JSON 项目清单（仅供无损迁移使用，严禁删除原文件）。
+func loadProjectsFromLegacyJSONLocked() []*ProjectItem {
 	data, err := os.ReadFile(projectsStatePath())
 	if err != nil {
 		return nil
@@ -44,43 +76,113 @@ func LoadProjects() []*ProjectItem {
 	return parsed.Projects
 }
 
-// SaveProjects 原子写回项目清单。
+// LoadProjects 读取项目清单。
+//
+// 优先从 SQLite projects 表读取。首次运行时若 SQLite 为空，自动无损导入 projects.json；
+// 若文件缺失或损坏均按空处理并保留原文件，不回填出厂种子。
+func LoadProjects() []*ProjectItem {
+	projectsFileMu.Lock()
+	defer projectsFileMu.Unlock()
+
+	db, err := openProjectsDBLocked()
+	if err != nil {
+		return loadProjectsFromLegacyJSONLocked()
+	}
+	defer db.Close()
+
+	// 检查是否已完成旧 JSON 迁移标记
+	var migrated int
+	_ = db.QueryRow("SELECT COUNT(*) FROM storage_migrations WHERE id = 'projects_json_migrated'").Scan(&migrated)
+	if migrated == 0 {
+		legacy := loadProjectsFromLegacyJSONLocked()
+		if len(legacy) > 0 {
+			_ = saveProjectsToDBLocked(db, legacy)
+		}
+		_, _ = db.Exec("INSERT OR REPLACE INTO storage_migrations (id, applied_at) VALUES ('projects_json_migrated', ?)", time.Now())
+	}
+
+	rows, err := db.Query("SELECT id, name, path, pinned, execution_json FROM projects ORDER BY pinned DESC, updated_at ASC")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var projects []*ProjectItem
+	for rows.Next() {
+		var p ProjectItem
+		var pinnedInt int
+		var execJSON sql.NullString
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &pinnedInt, &execJSON); err != nil {
+			continue
+		}
+		p.Pinned = pinnedInt != 0
+		if execJSON.Valid && strings.TrimSpace(execJSON.String) != "" {
+			var exec ProjectExecution
+			if err := json.Unmarshal([]byte(execJSON.String), &exec); err == nil {
+				p.Execution = &exec
+			}
+		}
+		projects = append(projects, &p)
+	}
+	return projects
+}
+
+// SaveProjects 原子写回项目清单到 SQLite。
 //
 // 写盘经 config.GuardedWrite：测试进程若没隔离 AppHome 会直接报错，
-// 而不是把测试夹具数据写进用户真实的 ~/.cofellow（曾导致项目全丢）。
+// 避免污染用户真实数据。
 func SaveProjects(projects []*ProjectItem) error {
 	projectsFileMu.Lock()
 	defer projectsFileMu.Unlock()
 
 	return config.GuardedWrite("projects.json", func() error {
-		return saveProjectsLocked(projects)
+		db, err := openProjectsDBLocked()
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+
+		return saveProjectsToDBLocked(db, projects)
 	})
 }
 
-// saveProjectsLocked 是 SaveProjects 的实际写盘部分（调用方需持有 projectsFileMu）。
-func saveProjectsLocked(projects []*ProjectItem) error {
-	dir := filepath.Dir(projectsStatePath())
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(projectFile{Projects: projects}, "", "  ")
+// saveProjectsToDBLocked 在事务内原子更新 projects 表
+func saveProjectsToDBLocked(db *sql.DB, projects []*ProjectItem) error {
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".projects-*")
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("DELETE FROM projects"); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	stmt, err := tx.Prepare("INSERT INTO projects (id, name, path, pinned, execution_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
+	defer stmt.Close()
+
+	for i, p := range projects {
+		pinnedInt := 0
+		if p.Pinned {
+			pinnedInt = 1
+		}
+		var execJSON string
+		if p.Execution != nil {
+			if data, err := json.Marshal(p.Execution); err == nil {
+				execJSON = string(data)
+			}
+		}
+		itemTime := now.Add(time.Duration(i) * time.Millisecond)
+		if _, err := stmt.Exec(p.ID, p.Name, p.Path, pinnedInt, execJSON, itemTime, itemTime); err != nil {
+			return err
+		}
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, projectsStatePath())
+
+	return tx.Commit()
 }
 
 // uniqueProjectID 生成不重复的项目 ID：优先用名称，冲突时追加序号。

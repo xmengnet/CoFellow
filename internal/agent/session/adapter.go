@@ -11,9 +11,9 @@ import (
 // seat 属于内核编排层，而存储是可替换实现（网关侧可能换成远端 Repo）。
 // seat 只声明 SessionRepo，这里做一次薄转换，UI 与 CLI 共用同一份收尾逻辑。
 
-// StoreRepo 把 *store.SessionStore 适配成 seat 的 SessionRepo。
+// StoreRepo 把 store.Store 适配成 seat 的 SessionRepo。
 type StoreRepo struct {
-	Store *store.SessionStore
+	Store store.Store
 }
 
 // SaveSession 把 seat 的会话视图写回存储。

@@ -606,3 +606,91 @@ ChatApp.SidePaneWidth ──▶ sidePaneWidth(c) ──┬─▶ sidePane 容器
 - 不做右侧面板宽度的持久化（与 §9.5 同一口径，重启回落 420）。
 - 不做「拖到上下限自动收起面板」（原版 collapsedSize=0 的吸附行为）。
 - 不提供替代性的示例提示词（例如按工作区动态生成推荐卡）；需求若要恢复需另立 spec。
+
+---
+
+## 16. 无边框窗口圆角、阴影命中与消息编辑表面统一（本次新增）
+
+### 16.1 背景
+
+用户报障（2026-11-20）：
+
+1. 窗口原生阴影范围过大，指针在窗口外仍会被阴影区域截获，点不到下面的窗口。
+2. 自绘标题栏已替代系统标题栏，但整个窗口仍是方的，希望外沿有圆角。
+3. 用户消息点击编辑后出现的内联输入框与底部 Composer 不是同一套视觉外壳。
+
+Linux Wayland 的无边框窗口若保留系统阴影，MyGo 会让 GTK 绘制 CSD；
+CSD 的透明外沿仍属于原生窗口，因此阴影看起来很大，命中区域也随之外扩。
+原始 ZCode 的 Linux 桌面窗口使用 `transparent: true`、`hasShadow: false`，
+窗口 shell 为 16px 圆角并在最大化时归零（见
+[ui-reference/01-app-shell.md](ui-reference/01-app-shell.md) §3、§7.1）。
+
+### 16.2 产品规则
+
+1. **窗口边界就是可见窗口边界**：无边框主窗口关闭系统阴影，并启用透明窗口；
+   Linux 不再创建 CSD 阴影，窗口外不再存在额外命中区域。
+2. **统一圆角外壳**：普通窗口使用 10px 外壳圆角，并由最后绘制的 1px
+   高对比、鼠标穿透覆盖层描绘外轮廓，不占用内容布局；
+   `WindowMaximized` 或
+   `WindowFullScreen` 为真时归零。根节点本身透明，非 vibrancy 环境由唯一的
+   外壳节点铺 `BgLayout` 并裁切子节点；vibrancy 环境保持外壳透明，继续显示材质。
+3. **最大化状态由宿主同步**：`cmd/app/main.go` 与根 `main.go` 在窗口创建后同步
+   初始最大化/全屏状态，并监听原生 maximize/unmaximize/fullscreen 事件；UI 只读
+   这两个快照计算圆角，不自行猜测窗口管理器状态。
+4. **内联编辑复用 Composer 表面**：底部 Composer 与消息内联编辑共享
+   `composerSurface`：`Radius(16)`、`BgElevated`、1px `BorderSecondary`、
+   `Padding(12,14,8,14)`、`Gap(8)`、`0 8 24 rgba(0,0,0,.12)` 阴影。
+   内联编辑仍留在原消息位置，Enter 保存、Esc 取消、附件保留等行为不变。
+
+### 16.3 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| `WindowMaximized` / `WindowFullScreen` | `ChatApp` | 宿主窗口事件写入；仅 UI 会话内，不持久化 |
+| 外壳圆角与轮廓 | `ChatApp.windowShellRadius()` | 只读派生；普通态 10px + 1px 鼠标穿透轮廓，最大化/全屏均为 0 |
+| 窗口原生选项 | 宿主入口 | `DisableShadow`、`Transparent`、`CornerRadius` 由两个入口保持一致 |
+| 输入区表面 | `composerSurface` | Composer 与内联编辑共用的唯一外观定义 |
+| `ChatMessageItem.Editing` / `EditText` | 消息项自身 | 原有内联编辑状态，不因外观复用而改变 |
+
+### 16.4 接口
+
+```go
+// internal/ui/window_shell.go
+func (app *ChatApp) windowShellRadius() float32
+
+// internal/ui/composer_surface.go
+func composerSurface(card ui.Element, tk *theme.Tokens) ui.Element
+```
+
+### 16.5 事件时序
+
+```text
+原生窗口创建
+  ├─ 读取 IsMaximized / IsFullScreen ──▶ ChatApp 状态快照
+  ├─ OnMaximize / OnEnterFullScreen ───▶ true + 重绘
+  └─ OnUnmaximize / OnLeaveFullScreen ─▶ false + 重绘
+
+ChatApp.View
+  Root.Background(Transparent)
+  └─ shell := Column.Fill().Radius(windowShellRadius()).Clip()
+       ├─ !Vibrancy：shell.Background(BgLayout)
+       ├─ topBar / sidebar / conversation / sidePane / modals
+       └─ outline := Box.Absolute().Fill().Border(1).PassThrough()（仅普通态）
+```
+
+### 16.6 验收场景
+
+1. `go test ./internal/ui/ -run 'WindowShell|InlineEdit' -count=1` 通过。
+2. 普通窗口四角为透明/圆角，标题栏随外壳一起被裁切，外沿存在清晰的 1px
+   轮廓；最大化或全屏时四角与轮廓均为 0。
+3. Linux 窗口外不再绘制系统阴影；指针在可见窗口外可直接点到下层窗口。
+4. 用户消息进入编辑态后，输入框、附件与操作按钮位于同一张 Composer 表面内，
+   圆角、底色、边框、内距与底部输入卡一致。
+5. 编辑保存、取消、附件和按键行为沿用 §12.6 的既有验收场景。
+
+### 16.7 非目标
+
+- 不重做系统级窗口投影（关闭原生阴影后不在应用内模拟整窗外阴影）。
+- 不改变弹窗、菜单、Toast 自身的阴影层级。
+- 不把内联编辑改回底部 Composer；位置和交互语义仍按 §12。
+- 不为透明圆角区域额外实现异形输入区域；缩放/拖动仍由 MyGo 的窗口边缘处理。
