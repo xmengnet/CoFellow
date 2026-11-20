@@ -33,30 +33,12 @@ func StreamScope(ctx context.Context) string {
 	return ""
 }
 
-// parentTurnKey 是「这次调用属于主对话父轮次」的私有 context 键。
-type parentTurnKey struct{}
-
-// WithParentTurn 把一次模型调用标记为父轮次的正文来源。
+// 父轮正文归属不再是本文件的事：它已由 events.go 的 TurnSink 承载。
 //
-// 为什么需要：主对话客户端被不止一个调用方共用——TurnLoop 的每个 step 是父轮正文，
-// 而记忆召回选择器、记忆提炼器也复用同一个 client，它们的输出（例如召回器返回的
-// ["a.md","b.md"]）原本没有任何 scope，于是被 emitText 当成父轮正文追加到界面上，
-// 表现为回复开头凭空出现一串文件名。
+// 旧实现用 WithParentTurn 布尔标记回答「这次调用是不是父轮」，能做的只有
+// 「写界面 / 不写界面」二元判定，无法支撑多订阅者与断线重放，且与
+// 「这条流属于哪个会话哪一轮」是两回事（kernel-ui-decoupling-spec.md §3）。
+// 现在 fail-closed 语义不变，判据换成「ctx 里有没有 TurnSink」。
 //
-// 改成 fail-closed：只有显式打了本标记的调用才能写界面。新增任何内部辅助调用
-// （召回、提炼、连接测试…）都不必记得「关掉输出」，默认就是静默的。
-func WithParentTurn(ctx context.Context) context.Context {
-	if ctx == nil {
-		return nil
-	}
-	return context.WithValue(ctx, parentTurnKey{}, true)
-}
-
-// IsParentTurn 报告本次调用是否被显式标记为父轮正文来源。
-func IsParentTurn(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	ok, _ := ctx.Value(parentTurnKey{}).(bool)
-	return ok
-}
+// 本文件只剩子代理 scope：它回答的是另一个问题——同一次父轮上下文里，
+// 这段流是子代理产出的还是父轮产出的。两者正交，因此 scope 仍然必要。

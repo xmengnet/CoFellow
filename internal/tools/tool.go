@@ -88,3 +88,32 @@ func (r *Registry) List() []ToolMetadata {
 	}
 	return list
 }
+
+// For 产出一个绑定指定工作区根的**只读快照**（kernel-ui-decoupling-spec.md §5 方案 A）。
+//
+// 为什么需要它：文件/检索/命令工具的根是可写字段，靠 SetWorkspaceRoot 在进程内切换。
+// 多会话并行且分属不同工作区时，两个会话共享同一工具实例必然互相踩——
+// A 会话绑定根之后，B 会话的读写就会落到 A 的目录。
+//
+// 做法：复制一份 map，对实现了 WorkspaceCloner 的工具换成绑定该根的副本；
+// 其余工具（diff、todo、MCP、Agent…）无根可变状态或自带连接，直接共享。
+// 代价是每轮一次 map 浅拷贝（20 余项，可忽略）。
+//
+// 不用 SetWorkspaceRoot 的原因：它会改共享实例，只适用于「确实只有单会话」
+// 的路径（CLI、测试）。
+func (r *Registry) For(workspaceRoot string) *Registry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	snapshot := make(map[string]Tool, len(r.tools))
+	for name, tool := range r.tools {
+		if cloner, ok := tool.(WorkspaceCloner); ok {
+			if clone, ok := cloner.CloneWithRoot(workspaceRoot).(Tool); ok && clone != nil {
+				snapshot[name] = clone
+				continue
+			}
+		}
+		snapshot[name] = tool
+	}
+	return &Registry{tools: snapshot}
+}

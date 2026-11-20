@@ -27,33 +27,14 @@ func main() {
 		}
 	}
 
-	callbacks := &agent.StreamCallbacks{
-		OnReasoning: func(chunk string) {
-			if chatApp != nil {
-				chatApp.AppendReasoningStream(chunk)
-			}
-		},
-		OnText: func(chunk string) {
-			if chatApp != nil {
-				chatApp.AppendTextStream(chunk)
-			}
-		},
-		// 工具生命周期：让工具卡在执行过程中就能显示 Running/Success/Failed。
-		OnToolStart: func(ev agent.ToolEvent) {
-			if chatApp != nil {
-				chatApp.AppendToolStart(ev.CallID, ev.Name, ev.Input)
-			}
-		},
-		OnToolEnd: func(ev agent.ToolEvent) {
-			if chatApp != nil {
-				chatApp.AppendToolEnd(ev.CallID, ev.Name, ev.Output, ev.Err != nil)
-			}
-		},
-	}
+		// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
+		// 宿主 StreamCallbacks 保留为非父轮扩展通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
+		callbacks := &agent.StreamCallbacks{}
 
 	ctx := context.Background()
+	defaultWs := config.EnsureDefaultWorkspaceDir()
 	rt, err := agent.NewRuntime(ctx, agent.RuntimeConfig{
-		WorkspacePath: ".",
+		WorkspacePath: defaultWs,
 		Callbacks:     callbacks,
 	})
 	if err != nil {
@@ -61,14 +42,22 @@ func main() {
 	}
 	defer rt.Close()
 
-	sess, err := rt.EnsureDefaultSession(".")
+	sess, err := rt.EnsureDefaultSession(defaultWs)
 	if err != nil {
 		log.Printf("Warning: failed to ensure default session: %v", err)
 	}
 
-	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
-	chatApp.PlanCtrl = rt.PlanCtrl
-	chatApp.Scheduler = rt.Scheduler
+		chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+		// 每会话一个 TurnRunner：按工作区/会话取实例，支持多会话独立并行，避免回退到全局单 Runner 阻塞。
+		chatApp.RunnerFactory = rt.NewSessionRunner
+		chatApp.RevokeSessionGrants = func(sessionID string) {
+			if rt.Permission != nil {
+				rt.Permission.RevokeSession(sessionID)
+			}
+		}
+		chatApp.ReleaseRunner = rt.ReleaseSessionRunner
+		chatApp.PlanCtrl = rt.PlanCtrl
+		chatApp.Scheduler = rt.Scheduler
 	// 新建项目时可调起系统文件夹选择器（原生对话框，走 mygo Dialog 模块）。
 	chatApp.OnPickFolder = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{

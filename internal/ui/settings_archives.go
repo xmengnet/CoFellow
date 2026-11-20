@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/session"
 )
 
@@ -488,7 +489,7 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 			app.Draft = true
 			app.DraftProjectID = ""
 			app.DraftProjectName = ""
-			app.DraftWorkspacePath = "."
+			app.DraftWorkspacePath = config.DefaultWorkspaceDir()
 			app.ShowBackToBottom = false
 			app.restoreInputLocked()
 		}

@@ -178,7 +178,7 @@ func isForcedOpen(m *ChatMessageItem) bool {
 func (app *ChatApp) renderPart(c *ui.Context, m *ChatMessageItem, p MessagePart, isLatest bool) {
 	switch p.Kind {
 	case PartReasoning:
-		app.renderReasoningPart(c, m, p.Text)
+		app.renderReasoningPart(c, m, p)
 	case PartTool:
 		if p.Tool != nil {
 			app.toolCard(c, p.Tool)
@@ -190,13 +190,13 @@ func (app *ChatApp) renderPart(c *ui.Context, m *ChatMessageItem, p MessagePart,
 
 // renderReasoningPart 渲染一段思考。
 //
-// 每一段思考有独立的展开态（沿用 m.ReasoningOpen），内容取该段的文本，
-// 而不是整轮拼起来的 Reasoning——否则展开哪一段看到的都是全部思考。
-func (app *ChatApp) renderReasoningPart(c *ui.Context, m *ChatMessageItem, text string) {
-	if strings.TrimSpace(text) == "" {
+// 修复 bug：每一段思考有独立的展开态（p.Reasoning.Open），且流式状态（p.Reasoning.Streaming）
+// 独立于整轮消息的 m.Done，避免点击展开任意一个导致全部展开，或思考结束后依然一直跑扫光动画。
+func (app *ChatApp) renderReasoningPart(c *ui.Context, m *ChatMessageItem, p MessagePart) {
+	if strings.TrimSpace(p.Text) == "" {
 		return
 	}
-	app.reasoningCardText(c, m, text)
+	app.reasoningCardText(c, m, p.Text, p.Reasoning)
 }
 
 // renderTextPart 渲染一段正文。

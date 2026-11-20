@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -31,17 +32,16 @@ import (
 //     用户反馈「全屏输入框显得有点小」。
 const (
 	// conversationContentRatio 是消息列 / 输入卡占可用列宽的比例。
-	// 0.88 与原版 1284 宽窗口下 864px 的实测值吻合，且随窗口单调增长，
-	// 不再出现「1284 和 1440 一样宽」的平台段。
+	// 0.88 与原版 1284 宽窗口下 864px 的实测值吻合，且随窗口单调增长。
 	conversationContentRatio float32 = 0.88
-	// conversationContentMax 是内容列上限：超过它以后长行正文可读性开始下降。
-	conversationContentMax float32 = 1280
+	// conversationContentMax 对齐自动化（automationContentWidth = 1000）与插件市场（pluginStoreContentWidth = 1000）
+	// 的居中内容列宽度上限，避免宽屏全屏下正文与输入框过宽影响阅读与视觉美感。
+	conversationContentMax float32 = 1000
 
 	// conversationGutter 是消息列与输入卡左右两侧的实际内边距之和。
 	// 原版用 `w-full` + `px-*` 让内容列随容器收缩；这里的消息行与输入卡是
 	// 定宽元素（Width(contentWidth)），所以必须先把这个内边距从容器宽里扣掉，
-	// 否则窄窗口下「contentWidth + 32px 内边距」会超出会话列被裁切，
-	// 表现为输入框和消息卡右侧被切掉一截（见用户反馈的窄窗口截图）。
+	// 否则窄窗口下「contentWidth + 32px 内边距」会超出会话列被裁切。
 	conversationGutter float32 = 32
 
 	// conversationUltraNarrowBreakpt 是允许放弃 ConversationMinWidth 的窗口宽度阈值。
@@ -81,9 +81,10 @@ func conversationContentWidthOf(windowWidth, sidebarWidth, sidePaneWidth float32
 	if column <= 0 {
 		return 0
 	}
-	width := min(column*conversationContentRatio, conversationContentMax)
-	// 窄列时内容宽度不能让内边距把它挤成负数。
-	return max(width-conversationGutter, 0)
+	// 窄窗口按比例收缩，宽屏下上限严格锁定为 conversationContentMax（1000px），
+	// 与自动化（automationContentWidth）和插件市场（pluginStoreContentWidth）视觉宽度保持一致。
+	width := min(column*conversationContentRatio, conversationContentMax+conversationGutter) - conversationGutter
+	return max(width, 0)
 }
 
 // editTextareaMaxHeight 是气泡内联编辑框的高度上限。
@@ -541,7 +542,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 // canEditUserMessage 判断用户消息是否可内联编辑：
 // 只允许最后一条用户消息，且必须有可截断的会话历史；流式中禁止。
 func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
-	if app.IsStreaming || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
+	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
 		return false
 	}
 	for i := len(app.Messages) - 1; i >= 0; i-- {
@@ -554,7 +555,7 @@ func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
 
 // isLatestAssistantTurn 判断 m 是否是列表最后一条消息（即最后一轮）。
 func (app *ChatApp) isLatestAssistantTurn(m *ChatMessageItem) bool {
-	if app.IsStreaming || len(app.Messages) == 0 {
+	if app.isStreamingLocked() || len(app.Messages) == 0 {
 		return false
 	}
 	return app.Messages[len(app.Messages)-1] == m
@@ -563,7 +564,7 @@ func (app *ChatApp) isLatestAssistantTurn(m *ChatMessageItem) bool {
 // canBranchFromMessage 判断是否可以为 m 创建分支：
 // 必须有已落盘的 SourceIndex 和会话存储；流式中禁止。
 func (app *ChatApp) canBranchFromMessage(m *ChatMessageItem) bool {
-	return !app.IsStreaming && app.CurrentSession != nil && app.SessionStore != nil &&
+	return !app.isStreamingLocked() && app.CurrentSession != nil && app.SessionStore != nil &&
 		m != nil && m.Role == types.RoleAssistant && m.SourceIndex >= 0
 }
 
@@ -589,12 +590,42 @@ func (app *ChatApp) reasoningCard(c *ui.Context, m *ChatMessageItem) {
 //
 // 参数化正文而不是固定读 m.Reasoning：parts 落地后一轮里可能有多段思考，
 // 每段各自成卡、各自展开，避免「点开哪一段都看到整轮思考」。
-func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text string) {
+// item 可选传入当前思考段专属的 ReasoningItem；为 nil 时（兼容路径）回退读写 m.ReasoningOpen 与 !m.Done。
+func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text string, item ...*ReasoningItem) {
 	tk := theme.TokensOf(c)
+
+	var reasoning *ReasoningItem
+	if len(item) > 0 {
+		reasoning = item[0]
+	}
+
+	// 展开状态判定：
+	// 修复 bug：多段思考必须优先读取各自片段的独立展开态，避免同轮所有思考被 m.ReasoningOpen 联动展开/关闭。
+	open := false
+	if reasoning != nil {
+		open = reasoning.Open
+	} else if m != nil {
+		open = m.ReasoningOpen
+	}
+
+	// 流式状态判定：
+	// 修复 bug：思考卡片是否「正在思考」必须按片段自身的流式状态判定。模型一旦开始输出正文或执行工具，
+	// 前序思考必定已经结束，即便整轮未结束（!m.Done），思考卡也应退出扫光动画并结算为完成文案。
+	streaming := false
+	if reasoning != nil {
+		streaming = reasoning.Streaming && (m == nil || !m.Done)
+	} else if m != nil {
+		streaming = !m.Done
+	}
+
 	label := "思考 · 持续了几秒"
-	streaming := !m.Done
 	if streaming {
 		label = "正在思考"
+	} else if reasoning != nil && reasoning.Duration >= time.Second {
+		sec := int(reasoning.Duration.Round(time.Second).Seconds())
+		label = fmt.Sprintf("思考 · 持续了 %d 秒", sec)
+	} else if reasoning != nil && reasoning.Duration > 0 {
+		label = "思考 · 持续不到 1 秒"
 	}
 
 	// 摘要行即折叠触发器：整行可点，含图标 + 文案 + 实时思考摘要 + 右侧 chevron。
@@ -626,25 +657,29 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
 		// 收起时箭头指向右、展开转向下，与原版 rotate-90 一致。
-		if m.ReasoningOpen {
+		if open {
 			chevron.Rotate(90)
 		}
 	})
 	if trigger.Clicked() {
-		m.ReasoningOpen = !m.ReasoningOpen
+		if reasoning != nil {
+			reasoning.Open = !reasoning.Open
+		} else if m != nil {
+			m.ReasoningOpen = !m.ReasoningOpen
+		}
 	}
 
-	// 展开态：左侧竖线 + 弱色正文，限高滚动（原版 max-h-60 = 240px）。
-	if m.ReasoningOpen {
-		ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
-			ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
-			ui.Scroll(c).MaxHeight(240).Children(func() {
-				display.Text(c, text, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontBody,
+		// 展开态：左侧竖线 + 弱色正文，限高滚动（原版 max-h-60 = 240px）。
+		if open {
+			ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
+				ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
+				ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
+					display.Text(c, text, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall,
+					}).Selectable()
 				})
 			})
-		})
-	}
+		}
 }
 
 // toolCard 工具调用卡。

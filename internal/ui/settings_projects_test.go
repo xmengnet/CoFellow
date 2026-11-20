@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/session"
 )
 
@@ -138,7 +139,7 @@ func TestRemoveProjectsClearsCurrentBindings(t *testing.T) {
 
 	app.RemoveProjects([]string{"aur"})
 
-	if app.DraftProjectID != "" || app.DraftProjectName != "" || app.DraftWorkspacePath != "." {
+	if app.DraftProjectID != "" || app.DraftProjectName != "" || app.DraftWorkspacePath != config.DefaultWorkspaceDir() {
 		t.Errorf("draft still bound to removed project: %q / %q / %q",
 			app.DraftProjectID, app.DraftProjectName, app.DraftWorkspacePath)
 	}

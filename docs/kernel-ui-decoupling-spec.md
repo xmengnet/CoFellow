@@ -1,6 +1,6 @@
 # 内核与 UI 解耦规范（SessionSeat + 流归属 + 可序列化事件）
 
-> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**设计已定，未实施**
+> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**P0 已完成，P1–P3 设计已定未实施**
 >
 > 关联：[runtime-flow-spec.md](runtime-flow-spec.md)（工具事件 / 交互提问 / 工作区三条主链的现状）、
 > [message-stream-rendering-spec.md](message-stream-rendering-spec.md)（UI 侧 parts 呈现）、
@@ -129,6 +129,32 @@ type TurnSink interface {
 }
 ```
 
+### 3.0 盖章归属：谁填 TurnID / Seq / At（P0 定稿）
+
+**发射方只负责 `Kind` + `Payload`，`TurnID` / `Seq` / `At` 由 sink 盖章。**
+
+理由（代码证据）：`turnID` 在 `loop.resetUsage()` 里生成（`loop.go:297`），
+调用方在 `ExecuteTurn` 返回前拿不到它；而规范要求「seq 在同一 (sessionID, turnID) 内单调」，
+所以 seq 不可能由发射方提供。同时 `SessionID` 属于 adapter 视角（模型层与 core/loop 都不该知道），
+只能由 adapter 在自己构造 sink 时写入。
+
+`SeqSink` 是这条规则的默认实现（`internal/core/types/events.go`），三条行为：
+
+1. 收到 `TurnID` 非空的事件时更新「当前轮」；`TurnID` 发生变化 → `Seq` 归零。
+2. `TurnID` 为空的事件沿用当前轮，`Seq` 递增。
+3. `At` 恒由 sink 打时间戳（零值才填），保证同一 sink 的时序单调。
+
+adapter 只写 `SessionID`（`SeqSink{SessionID: "sess_x"}`），不关心轮次切换。
+`MultiSink` 逐个串行扇出，单个 sink panic 被 recover 且不影响其它 sink。
+
+**P0 范围边界（D2）**：事件契约一次定义完整（含 `tool.start` / `tool.end`），
+但 **P0 只让「正文 / 思考 / 轮次生命周期」走 sink**；工具事件继续走
+`TurnLoopOptions.OnToolStart/OnToolEnd`，到 P1 `SessionSeat` 落地时再收编。
+
+理由：串台缺陷全部出在正文流上（`automation_runner.go:98` 复用同一 client 的流式正文）；
+工具事件没有归属歧义（每个 `TurnLoop` 实例自带 `opts`），现在搬迁只会扩大 P0 的改动面，
+让「UI 行为不变」这条验收失去护栏意义。
+
 规则：
 
 - **`TurnSink` 从 `ctx` 传入**（`types.WithTurnSink(ctx, sink)`），`TurnLoop` 在每步读一次
@@ -149,6 +175,74 @@ type TurnSink interface {
 - 新增 `internal/agent/stream_scope_test.go`：**detached 轮次（定时任务）的 sink 与交互轮次互不串台**
   （回归现在「正文串进当前对话」的缺陷）。
 - UI 行为不变：`ui/tool_events_test.go`、`ui/tool_events_integration_test.go` 保持通过（adapter 先内部桥接）。
+
+### 3.2 P0 验收记录（2026-11-20 已完成）
+
+| 交付物 | 位置 |
+| --- | --- |
+| `TurnEvent` / `TurnSink` / `SeqSink` / `MultiSink` / ctx 助手 | `internal/core/types/events.go`（新） |
+| UI adapter（事件 → 渲染动作） | `internal/ui/turn_events.go`（新） |
+| CLI adapter（事件 → 终端输出） | `cmd/cli/main.go` 的 `runTurn` |
+| UI 每轮装 sink；`ModelClientFactory`；`IsStreamingSnapshot()` | `internal/ui/chat.go` |
+| 子代理事件改多订阅（`AddSink` + 取消函数，单 panic 隔离） | `internal/core/subagent/{events,manager}.go` |
+| 删除 `WithParentTurn` / `IsParentTurn` / `SessionEvent` | `internal/core/types/` |
+
+已验证：
+
+```bash
+go build ./...          # 通过
+go vet ./...            # 通过
+go test ./internal/core/... ./internal/model/ ./internal/agent/   # 全绿
+go test ./internal/ui/                                            # 全绿
+go test -race ./internal/core/types/ ./internal/core/subagent/ ./internal/model/  # 全绿
+go test -race ./internal/agent/ -run TestDetachedTurnDoesNotLeakIntoInteractiveSink  # 通过
+```
+
+**已知既有竞态（非本次引入）**：`internal/agent` 的 `TestRuntime_AutomationRunnerExecutes`
+（`automation/scheduler.go` ↔ `skills.ParseSkillFile`，见 `known-issues-2026-11-19.md` §2）、
+`internal/ui` 的 `TestInlineEditSaveWithoutChangesStillRegenerates` 与
+`TestUsagePageRendersSnapshot`（`composer.go` / `usage_view.go`）。三条均在干净 HEAD
+（99c2ab3d）的独立 worktree 上复现，结论以 HEAD 为准。
+
+顺带修掉的两处 `IsStreaming` 裸读（`known-issues §1`）：`View` 改为帧首带锁快照，
+并新增 `IsStreamingSnapshot()` 供跨 goroutine 调用方（测试轮询、诊断）使用。
+
+**尚未做（P1 范围）**：`SessionSeat` / `AgentService`、工具事件收编进 sink、
+`subagent` 事件并入 `TurnEvent`、`permission.asked` / `question.asked` 真正发出。
+
+### 3.3 运行态归属（2026-11-20，P1 的前置切片）
+
+问题：`ChatApp.IsStreaming` 原本是一个**不带身份的 bool**。它只能回答
+「有没有轮次在跑」，不能回答「哪个会话在跑」。三个可观测后果：
+
+| 症状 | 触发条件 |
+| --- | --- |
+| 新会话的消息不可内联编辑/重试/分支 | 用户在 A 会话发起轮次后切到 B |
+| 输入框显示停止按钮而非发送按钮 | 同上（`composer.go` 按全局 bool 分支） |
+| 侧栏无法表达「哪条任务在跑」 | 全局只有「有东西在跑」这一个事实 |
+
+改法（`internal/ui/chat.go`）：
+
+- **`RunningSessionID` 是唯一事实**：轮次属于哪个会话由它记录，与 `CancelTurn` 同生命周期。
+- **`IsStreaming` 降级为派生快照**，只由 `syncStreamingFlagsLocked()` 从
+  `RunningSessionID` 与 `CurrentSession` 重算，不参与任何写入。
+- 三个写入 API：`setRunningTurnLocked(sessionID, cancel)`、
+  `clearRunningTurnLocked(sessionID)`（**只有归属者能清**，防止迟到的 defer
+  抹掉别的会话的新轮次）、`syncStreamingFlagsLocked()`。
+- 所有 UI 判定（编辑/重试/分支/停止按钮/队列 busy/工作区重绑）统一改为
+  `isStreamingLocked()`，语义是「当前显示的会话是否在跑」。
+- 侧栏 `renderTaskItemRow` 用 `isSessionRunningLocked(s.ID)` 渲染 `ui.Spinner`，
+  与该任务的未读点互斥（正在跑的任务用户必然正在看，蓝点只会干扰）。
+
+`StopCurrentTurn` 同步调整：只对当前会话生效，且**只发取消信号、不立即清归属**——
+执行协程的 defer 才走完整收尾（落盘半轮、追加中断标记、清 `activeAssistMsg`、续发队首）。
+提前清掉归属会让界面在落盘完成前就显示「可编辑」。
+
+验收：`internal/ui/running_state_follow_test.go`（切走不继承运行态 / 切回恢复 /
+迟到收尾不清新轮次 / 侧栏 spinner 按会话渲染）。
+
+> 这一层是 P1 `SessionSeat` 的前置切片：seat 落地后 `RunningSessionID`
+> 会变成「哪些 seat 处于 running」的查询，侧栏渲染逻辑不变。
 
 ---
 

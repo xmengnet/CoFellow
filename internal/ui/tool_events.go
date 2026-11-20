@@ -17,11 +17,20 @@ package ui
 
 // AppendToolStart 工具开始执行：建立或复用一张 Running 态工具卡。
 func (app *ChatApp) AppendToolStart(callID, name, input string) {
+	app.AppendToolStartFor("", callID, name, input)
+}
+
+// AppendToolStartFor 把工具开始事件写入指定会话的活跃 assistant 消息。
+// sessionID 为空表示「当前显示会话」。
+//
+// 多会话并行后必须按会话路由：TurnLoop 的 OnToolStart 回调属于「那个 loop 的宿主」，
+// 若统一写到 activeAssistMsg，A 会话的工具卡会画到 B 会话的消息里。
+func (app *ChatApp) AppendToolStartFor(sessionID, callID, name, input string) {
 	app.dispatchUI(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
 
-		msg := app.activeAssistMsg
+		msg := app.activeAssistFor(sessionID)
 		if msg == nil {
 			return
 		}
@@ -32,11 +41,16 @@ func (app *ChatApp) AppendToolStart(callID, name, input string) {
 
 // AppendToolEnd 工具执行结束：原地结算状态与输出。
 func (app *ChatApp) AppendToolEnd(callID, name, output string, failed bool) {
+	app.AppendToolEndFor("", callID, name, output, failed)
+}
+
+// AppendToolEndFor 把工具结算事件写入指定会话的活跃 assistant 消息。
+func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, failed bool) {
 	app.dispatchUI(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
 
-		msg := app.activeAssistMsg
+		msg := app.activeAssistFor(sessionID)
 		if msg == nil {
 			return
 		}

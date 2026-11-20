@@ -151,12 +151,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 	var finalReasoning strings.Builder
 	var finalText strings.Builder
 	var usage types.TokenUsage
-	type toolAccum struct {
-		id   string
-		name string
-		args strings.Builder
-	}
-	toolsMap := make(map[int]*toolAccum)
+	toolsMap := make(map[int]*anthropicToolAccum)
 
 streamLoop:
 	for {
@@ -165,7 +160,18 @@ streamLoop:
 			if readErr == io.EOF {
 				break
 			}
-			return nil, &NetworkError{Provider: "anthropic", Op: "read stream", Err: readErr}
+			var partialResp *loop.ModelStepResponse
+			if finalText.Len() > 0 || len(toolsMap) > 0 || finalReasoning.Len() > 0 {
+				partialResp = &loop.ModelStepResponse{
+					Reasoning: finalReasoning.String(),
+					Text:      finalText.String(),
+					ToolCalls: assembleAnthropicToolCalls(toolsMap),
+				}
+				if !usage.IsZero() {
+					partialResp.Usage = &usage
+				}
+			}
+			return partialResp, &NetworkError{Provider: "anthropic", Op: "read stream", Err: readErr}
 		}
 
 		line = strings.TrimSpace(line)
@@ -196,13 +202,13 @@ streamLoop:
 				usage.CompletionTokens = event.Usage.OutputTokens
 			}
 
-		case "content_block_start":
-			if event.ContentBlock.Type == "tool_use" {
-				toolsMap[event.Index] = &toolAccum{
-					id:   event.ContentBlock.ID,
-					name: event.ContentBlock.Name,
+			case "content_block_start":
+				if event.ContentBlock.Type == "tool_use" {
+					toolsMap[event.Index] = &anthropicToolAccum{
+						id:   event.ContentBlock.ID,
+						name: event.ContentBlock.Name,
+					}
 				}
-			}
 
 		case "content_block_delta":
 			switch event.Delta.Type {
@@ -238,9 +244,27 @@ streamLoop:
 	// 用 map 迭代（旧实现）会让多工具调用的顺序随机，进而影响 ToolCall/ToolResult 的
 	// 历史顺序与 UI 卡片排列。
 	//
-	// 注意不能拿 len(toolsMap) 当上界：tool_use 的 index 是全局内容块序号，
-	// thinking/text 块会占位（例如 index 0=thinking、1=text、2=tool_use），
-	// 按长度遍历会漏掉全部调用。
+	toolCalls := assembleAnthropicToolCalls(toolsMap)
+
+	usage = usage.Normalize()
+	result := &loop.ModelStepResponse{
+		Reasoning: finalReasoning.String(),
+		Text:      finalText.String(),
+		ToolCalls: toolCalls,
+	}
+	if !usage.IsZero() {
+		result.Usage = &usage
+	}
+	return result, nil
+}
+
+type anthropicToolAccum struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+func assembleAnthropicToolCalls(toolsMap map[int]*anthropicToolAccum) []types.ModelToolCall {
 	indices := make([]int, 0, len(toolsMap))
 	for idx := range toolsMap {
 		indices = append(indices, idx)
@@ -260,17 +284,7 @@ streamLoop:
 			Input: json.RawMessage(argsStr),
 		})
 	}
-
-	usage = usage.Normalize()
-	result := &loop.ModelStepResponse{
-		Reasoning: finalReasoning.String(),
-		Text:      finalText.String(),
-		ToolCalls: toolCalls,
-	}
-	if !usage.IsZero() {
-		result.Usage = &usage
-	}
-	return result, nil
+	return toolCalls
 }
 
 func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {

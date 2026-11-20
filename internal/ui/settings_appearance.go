@@ -62,10 +62,11 @@ const appearancePreviewMarkdown = "```ts\nconst themePreview: ThemeConfig = {\n 
 func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 	d.Appearance.Normalize()
+	before := d.Appearance
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(16).Children(func() {
-			settingsPageIntro(c, "外观", "设置应用主题、界面缩放与代码显示方式。修改即时预览，保存后写入配置。")
+			settingsPageIntro(c, "外观", "设置应用主题、界面缩放与代码显示方式。修改即时生效并自动保存。")
 
 			// 1. 界面设置
 			settingsCardGroup(c, tk, "界面设置", "设置应用主题与整体缩放，版面与字号按同一比例变化。", func() {
@@ -134,6 +135,11 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 			})
 		})
 	})
+
+	// 外观设置点击即生效并自动持久化，离开设置页后不会回退。
+	if d.Appearance != before {
+		app.SaveAppearance(d.Appearance)
+	}
 }
 
 // appearanceStepper 数值步进器：减 / 数值 / 增；step 为每次增减量。

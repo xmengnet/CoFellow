@@ -502,8 +502,8 @@ func windowControlLabel(title string) string {
 func (app *ChatApp) currentProject() (name, path string) {
 	if app.Draft && strings.TrimSpace(app.DraftProjectID) != "" {
 		path = app.DraftWorkspacePath
-		if path == "" {
-			path = "."
+		if path == "" || path == "." {
+			path = config.DefaultWorkspaceDir()
 		}
 		if p := app.GetProject(app.DraftProjectID); p != nil {
 			return p.Name, path
@@ -516,19 +516,19 @@ func (app *ChatApp) currentProject() (name, path string) {
 	if app.Draft && strings.TrimSpace(app.DraftProjectName) == "" {
 		// 草稿态且没有项目归属：独立任务，但工作区路径仍是本次草稿的。
 		path = app.DraftWorkspacePath
-		if path == "" {
-			path = "."
+		if path == "" || path == "." {
+			path = config.DefaultWorkspaceDir()
 		}
 		return "独立任务", path
 	}
 
-	name, path = "独立任务", "."
+	name, path = "独立任务", config.DefaultWorkspaceDir()
 	if app.CurrentSession == nil {
 		return
 	}
 	path = app.CurrentSession.WorkspacePath
-	if path == "" {
-		path = "."
+	if path == "" || path == "." {
+		path = config.DefaultWorkspaceDir()
 	}
 	if app.CurrentSession.ProjectID == "" {
 		return
@@ -569,9 +569,13 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		navBtn := layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("+ New Task") // 保持测试兼容契约
 		if navBtn.Children(func() {
-			ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center).Children(func() {
+			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
+			if row.Hovered() {
+				row.Background(tk.FillTertiary)
+			}
+			row.Children(func() {
 				display.Icon(c, lucide.MessageCirclePlus(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "新建任务", display.TextProps{FontSize: FontBody, Strong: true})
+				display.Text(c, "新建任务", display.TextProps{FontSize: FontBody})
 				ui.Spacer(c)
 				display.Text(c, "Ctrl+N", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
@@ -582,9 +586,15 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		// 🕘 自动化
 		if layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("Automations").Children(func() {
-			ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center).Children(func() {
+			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
+			if app.ActiveTab == 2 {
+				row.Background(tk.FillSecondary)
+			} else if row.Hovered() {
+				row.Background(tk.FillTertiary)
+			}
+			row.Children(func() {
 				display.Icon(c, lucide.Clock(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "自动化", display.TextProps{FontSize: FontBody})
+				display.Text(c, "自动化", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 2})
 			})
 		}).Clicked() {
 			app.ActiveTab = 2
@@ -597,6 +607,8 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
 			if app.ActiveTab == 3 {
 				row.Background(tk.FillSecondary)
+			} else if row.Hovered() {
+				row.Background(tk.FillTertiary)
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Blocks(), display.IconProps{Size: display.IconSmall})
@@ -665,7 +677,7 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 		}
 		headClick := ui.Row(c).AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer)
 		if headClick.Children(func() {
-			display.Text(c, "项目", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Strong: true})
+			display.Text(c, "项目", display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
 			display.Icon(c, chevron, display.IconProps{Size: display.IconSmall})
 		}).Clicked() {
 			app.SetProjectsExpanded(!app.ProjectsExpanded)
@@ -755,10 +767,22 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 		}
 		headClick := ui.Row(c).AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer)
 		if headClick.Children(func() {
-			display.Text(c, "任务", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Strong: true})
+			display.Text(c, "任务", display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
 			display.Icon(c, chevron, display.IconProps{Size: display.IconSmall})
 		}).Clicked() {
 			app.SetTasksExpanded(!app.TasksExpanded)
+		}
+
+		ui.Spacer(c)
+
+		if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
+			Size:  theme.Small,
+			Title: "新建任务",
+		}).Clicked() {
+			app.NewTask()
+			if !app.TasksExpanded {
+				app.SetTasksExpanded(true)
+			}
 		}
 	})
 
@@ -776,7 +800,9 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 		}
 	}
 
-	ui.Column(c).FillWidth().Padding(2, 0, 4, 0).Gap(2).Children(func() {
+	// 缩进对齐：独立任务行与上方项目下的子会话保持一致的 12px 左侧缩进，
+	// 避免视觉顶格突兀，统一侧栏条目的垂直对齐线。
+	ui.Column(c).FillWidth().Padding(2, 0, 4, 12).Gap(2).Children(func() {
 		if len(standalone) == 0 {
 			ui.Row(c).Padding(4, 8).Children(func() {
 				display.Text(c, "暂无独立任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
@@ -830,10 +856,7 @@ func (app *ChatApp) workspacePathForSession(s session.SessionMeta) string {
 	if p := strings.TrimSpace(s.WorkspacePath); p != "" && p != "." {
 		return p
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		return cwd
-	}
-	return s.WorkspacePath
+	return config.DefaultWorkspaceDir()
 }
 
 // renderTaskItemRow 渲染单个任务行，支持 1:1 对齐原版的右键菜单、高亮态、时间戳、悬停快捷归档与置顶标记
@@ -861,8 +884,18 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	app.taskContextMenu(c, itemRow, s, tk)
 
 	itemRow.Children(func() {
-		// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
-		if s.Unread {
+		// 运行中指示：该会话正在执行一轮。
+		//
+		// 事实来源是 seat 状态（agent/session.Registry），不是一个全局 bool——
+		// 后者只能回答「有没有东西在跑」，无法告诉侧栏是哪一条任务。
+		// 未读点与它互斥：正在跑的任务用户必然正在看，蓝点只会造成干扰。
+		running := app.isSessionRunningLocked(s.ID)
+		if running {
+			spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
+			spinner.TextColor(tk.TextSecondary)
+			spinner.Label(title + " 正在运行")
+		} else if s.Unread {
+			// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
 			ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
 		}
 		// 置顶标记
@@ -877,9 +910,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		}
 
 		textProps := display.TextProps{FontSize: FontBody, Rows: 1}
-		if isSelected {
-			textProps.Strong = true
-		} else {
+		if !isSelected {
 			textProps.Type = display.TextSecondary
 		}
 
@@ -1163,7 +1194,7 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 		row.Children(func() {
 			if isExpanded {
 				display.Icon(c, lucide.FolderOpen(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, p.Name, display.TextProps{FontSize: FontBody, Strong: true})
+				display.Text(c, p.Name, display.TextProps{FontSize: FontBody})
 			} else {
 				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall})
 				display.Text(c, p.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})

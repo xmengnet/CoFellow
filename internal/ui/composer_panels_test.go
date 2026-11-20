@@ -76,11 +76,8 @@ func TestModelPanelShowsProviderFilter(t *testing.T) {
 	}
 }
 
-// TestModelProviderRowScrollsWhenOverflowing 供应商胶囊超出面板宽度时必须可横向滚动。
-//
-// 回归背景：供应商行是普通 Row，自定义供应商一多就溢出到面板外并被裁掉，
-// 用户既看不到尾巴的供应商，也无法通过滚动触达。
-func TestModelProviderRowScrollsWhenOverflowing(t *testing.T) {
+// TestModelProviderColumnScrollsWhenOverflowing 供应商列表在左右分栏下垂直排列且超出高度时可垂直滚动。
+func TestModelProviderColumnScrollsWhenOverflowing(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Draft = true
@@ -104,33 +101,33 @@ func TestModelProviderRowScrollsWhenOverflowing(t *testing.T) {
 	last := "筛选供应商 供应商 14"
 	before, ok := tt.Find(last)
 	if !ok {
-		t.Fatalf("last provider pill should be built; texts=%v", tt.Texts())
+		t.Fatalf("last provider item should be built; texts=%v", tt.Texts())
 	}
 	anchor, ok := tt.Find("筛选供应商 全部")
 	if !ok {
-		t.Fatal("全部 pill missing")
+		t.Fatal("全部 item missing")
 	}
-	if before.X <= anchor.X {
-		t.Fatalf("last pill x=%v should be to the right of 全部 x=%v", before.X, anchor.X)
+	if before.Y <= anchor.Y {
+		t.Fatalf("last provider y=%v should be below 全部 y=%v", before.Y, anchor.Y)
 	}
-	if app.ModelProviderScroll.MaxX <= 0 {
-		t.Fatalf("provider row has no horizontal scroll range: state=%+v all=%+v last=%+v",
+	if app.ModelProviderScroll.MaxY <= 0 {
+		t.Fatalf("provider column has no vertical scroll range: state=%+v all=%+v last=%+v",
 			app.ModelProviderScroll, anchor, before)
 	}
 
-	// 手动滚到末端：tail 胶囊必须进入视口并可点击（说明它没有被裁掉）。
-	app.ModelProviderScroll.X = app.ModelProviderScroll.MaxX
+	// 手动滚到末端：tail 供应商必须进入视口并可点击（说明它没有被裁掉）。
+	app.ModelProviderScroll.Y = app.ModelProviderScroll.MaxY
 	tt.Frame()
 
 	after, ok := tt.Find(last)
 	if !ok {
-		t.Fatalf("last provider pill disappeared after horizontal scroll")
+		t.Fatalf("last provider item disappeared after vertical scroll")
 	}
-	if after.W <= 0 {
-		t.Fatalf("last provider pill is not visible after scrolling to end: %+v", after)
+	if after.H <= 0 {
+		t.Fatalf("last provider item is not visible after scrolling to end: %+v", after)
 	}
 	if err := tt.Click(last); err != nil {
-		t.Fatalf("last provider pill is not clickable after scrolling: %v", err)
+		t.Fatalf("last provider item is not clickable after scrolling: %v", err)
 	}
 	tt.Frame()
 	if app.ModelMenuProviderID != "p14" {

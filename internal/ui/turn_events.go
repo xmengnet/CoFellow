@@ -1,0 +1,55 @@
+package ui
+
+import (
+	"zcode-go/internal/core/types"
+)
+
+// 本文件是「内核事件 → UI 渲染」的 adapter（kernel-ui-decoupling-spec.md §3 的 O4）。
+//
+// 职责边界：只做「事件 → 渲染动作」的翻译，不含任何编排语义。
+// 轮次准入、队列、取消、落盘、用量仍由 submitContent 与 TurnRunner 负责。
+//
+// 多会话并行后，**每个渲染动作都必须按 ev.SessionID 路由**：
+// 一个会话的正文/工具卡只能写进它自己的那条 assistant 消息。
+// 若统一写到「当前显示会话」，A 会话跑着时用户切到 B，A 的增量就会画到 B 上。
+//
+// 线程模型：事件由 Agent 执行协程发出（SeqSink 在其上串行化），
+// 每个渲染动作自身经 dispatchUI 切回 UI 线程。
+
+// applyTurnEvent 把一个内核事件分派给对应的渲染动作。
+//
+// 未处理的事件类型直接忽略而不是报错：契约先于实现
+// （permission.asked / question.asked 要等 S6 才会真正发出），
+// adapter 必须能容忍未知类型。
+//
+// 刻意不在 turn.finished 里改 IsStreaming/RunningSessionID：
+// submitContent 的 defer 才是「轮次结束」的唯一写者，它还要冻结工时、
+// 清 activeAssist、续发队首。adapter 抢先清除会让排队消息在上一轮收尾前就开跑。
+func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
+	sessionID := ev.SessionID
+	switch ev.Kind {
+	case types.EventText:
+		var p types.DeltaPayload
+		if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
+			app.AppendTextStreamFor(sessionID, p.Text)
+		}
+	case types.EventReasoning:
+		var p types.DeltaPayload
+		if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
+			app.AppendReasoningStreamFor(sessionID, p.Text)
+		}
+	case types.EventToolStart:
+		var p types.ToolStartPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			app.AppendToolStartFor(sessionID, p.CallID, p.Name, p.Input)
+		}
+	case types.EventToolEnd:
+		var p types.ToolEndPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			app.AppendToolEndFor(sessionID, p.CallID, p.Name, p.Output, p.Err != "")
+		}
+	case types.EventTurnStarted, types.EventTurnFinished:
+		// 轮次生命周期目前不需要额外渲染：状态文案与运行态由 submitContent 维护。
+		// 保留分支是为了让「收到但暂不处理」与「根本不认识」在代码里可区分。
+	}
+}

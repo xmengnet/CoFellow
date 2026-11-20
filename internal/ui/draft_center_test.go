@@ -21,7 +21,7 @@ func TestDraftGreetingIsHorizontallyCentered(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	// 草稿态：无消息、非流式；输入框留空以渲染空态。
 	app.Messages = nil
-	app.IsStreaming = false
+	clearSessionRunning(app)
 	app.Input = ""
 
 	const width, height = 919, 380

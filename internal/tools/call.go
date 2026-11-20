@@ -44,3 +44,34 @@ func CallIDFromContext(ctx context.Context) string {
 	}
 	return ""
 }
+
+// sessionIDKey 是会话 ID 在 context 里的键。
+type sessionIDKey struct{}
+
+// ContextWithSession 把当前会话 ID 放进 ctx，供工具在执行时读取。
+//
+// 为什么必须由 ctx 承载（而不是工具入参）：定时/闲时任务要把结果回投到
+// 「创建它的那个会话」（kernel-ui-decoupling-spec.md §4.1.1）。
+// 若让模型从入参决定归属，模型就可以把结果写进任意对话；
+// 用 ctx 意味着归属由**执行者**决定，模型无法干预。
+//
+// 由 SessionSeat 在调度每个工具前注入；子代理的 ctx 派生自父 ctx，因此自然继承。
+func ContextWithSession(ctx context.Context, sessionID string) context.Context {
+	if sessionID == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionIDKey{}, sessionID)
+}
+
+// SessionFromContext 读取当前工具调用所属的会话 ID。
+// 空串表示不在会话编排路径上（无头测试、直接调用工具），
+// 调用方应据此回退到「无归属」而不是编造一个会话。
+func SessionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(sessionIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}

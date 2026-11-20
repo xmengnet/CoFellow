@@ -52,10 +52,12 @@ func (app *ChatApp) RemoveQueuedPrompt(id int) {
 
 // takeQueuedIfCurrent 在会话 key 仍匹配时取出队首。
 // 用户切到别的会话时保留队列，等回到该会话再续发。
+//
+// 判定按**该会话**是否在跑：每会话一个 TurnRunner，不同会话互不影响。
 func (app *ChatApp) takeQueuedIfCurrent(key string) (QueuedPrompt, bool) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	if app.IsStreaming || app.currentDraftKeyLocked() != key {
+	if app.isSessionRunningLocked(key) || app.currentDraftKeyLocked() != key {
 		return QueuedPrompt{}, false
 	}
 	return app.popQueuedLocked(key)
@@ -66,7 +68,7 @@ func (app *ChatApp) takeQueuedIfCurrent(key string) (QueuedPrompt, bool) {
 func (app *ChatApp) takeQueuedForCurrent() (QueuedPrompt, bool) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	if app.IsStreaming {
+	if app.isStreamingLocked() {
 		return QueuedPrompt{}, false
 	}
 	return app.popQueuedLocked(app.currentDraftKeyLocked())

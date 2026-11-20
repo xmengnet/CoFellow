@@ -105,6 +105,7 @@ func (s *Scheduler) CreateAutomation(opts CreateOptions) (*Automation, error) {
 		PermissionMode:  opts.PermissionMode,
 		WorkspacePath:   opts.WorkspacePath,
 		TimeoutMinutes:  opts.TimeoutMinutes,
+		OriginSessionID: opts.OriginSessionID,
 	}
 
 	if err := s.store.Add(auto); err != nil {

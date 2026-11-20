@@ -66,7 +66,6 @@ func TestInterruptedTurnPersistsPartialHistory(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		app.mu.Lock()
-		streaming := app.IsStreaming
 		var completed bool
 		if app.activeAssistMsg != nil {
 			for _, tool := range app.activeAssistMsg.Tools {
@@ -76,7 +75,8 @@ func TestInterruptedTurnPersistsPartialHistory(t *testing.T) {
 			}
 		}
 		app.mu.Unlock()
-		if streaming && completed {
+		// IsStreamingSnapshot 自带锁，不能套在 app.mu 里调用。
+		if app.IsStreamingSnapshot() && completed {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -155,9 +155,10 @@ func TestInterruptedTurnKeepsVisibleText(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		app.mu.Lock()
-		ready := app.IsStreaming && app.activeAssistMsg != nil && len(app.activeAssistMsg.Tools) > 0
+		hasTools := app.activeAssistMsg != nil && len(app.activeAssistMsg.Tools) > 0
 		app.mu.Unlock()
-		if ready {
+		// IsStreamingSnapshot 自带锁，不能套在 app.mu 里调用。
+		if app.IsStreamingSnapshot() && hasTools {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)

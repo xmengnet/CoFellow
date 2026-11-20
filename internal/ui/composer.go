@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -24,10 +23,11 @@ const (
 	composerRadius        float32 = 16
 	composerControlHeight float32 = 28
 	composerControlRadius float32 = 6
-	// modelMenuWidth 是模型面板的固定宽度；供应商横向滚动视口与它同宽，
-	// 不能依赖 FillWidth——mygo 的滚动容器会被内容撑开，导致无滚动范围。
-	modelMenuWidth      float32 = 320
-	composerMenuRadius  float32 = 10
+	// modelMenuWidth 是模型面板的固定宽度（左右分栏布局：左侧供应商列表，右侧模型列表及参数）。
+	modelMenuWidth         float32 = 480
+	modelMenuHeight        float32 = 340
+	modelMenuProviderWidth float32 = 140
+	composerMenuRadius     float32 = 10
 	composerMenuPadding float32 = 6
 
 	// composerCompactWidth 是工具栏进入压缩态（只留图标）的卡片宽度阈值。
@@ -330,7 +330,7 @@ func (app *ChatApp) composerHasProject() bool {
 }
 
 // draftProjectContext 返回草稿态要展示的项目名与工作区路径。
-// 优先用草稿归属；未归属项目时退回当前会话的项目/工作区；仍无则用进程 cwd。
+// 优先用草稿归属；未归属项目时退回当前会话的项目/工作区；仍无则用默认内部工作区。
 func (app *ChatApp) draftProjectContext() (projectName, workspacePath string) {
 	if app.DraftProjectName != "" {
 		return app.DraftProjectName, app.DraftWorkspacePath
@@ -347,10 +347,8 @@ func (app *ChatApp) draftProjectContext() (projectName, workspacePath string) {
 	if app.DraftWorkspacePath != "" && app.DraftWorkspacePath != "." {
 		return workspaceDisplayName(app.DraftWorkspacePath), app.DraftWorkspacePath
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		return workspaceDisplayName(cwd), cwd
-	}
-	return "当前目录", "."
+	defaultWs := config.DefaultWorkspaceDir()
+	return workspaceDisplayName(defaultWs), defaultWs
 }
 
 // renderPlusButton 底部工具栏「+」动作按钮
@@ -862,15 +860,16 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 	})
 
 	composerPopover(c, trigger, &app.ModelMenuOpen, func() {
-		// 段序对齐原版：供应商 → 模型列表（滚动）→ 思考强度 → 管理入口。
-		// 列表独占滚动，其它段固定，避免滚走供应商行和滑杆。
-		ui.Column(c).Width(modelMenuWidth).Gap(4).Children(func() {
-			app.renderModelProviderRow(c, tk)
-			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
-			app.renderModelListBody(c, tk)
-			app.renderEffortSelector(c, tk)
-			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
-			app.renderManageModelsRow(c, tk)
+		// 左右布局：左侧供应商列表，右侧模型列表 + 推理强度 + 管理入口。
+		ui.Row(c).Width(modelMenuWidth).Height(modelMenuHeight).Gap(0).Children(func() {
+			app.renderModelProviderColumn(c, tk)
+			ui.Box(c).Width(1).FillHeight().Background(tk.BorderSecondary).Margin(0, 4)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).FillHeight().Gap(4).Children(func() {
+				app.renderModelListBody(c, tk)
+				app.renderEffortSelector(c, tk)
+				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
+				app.renderManageModelsRow(c, tk)
+			})
 		})
 	})
 	// 关闭后清空测量值，下次展开重新测。
@@ -879,63 +878,51 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 	}
 }
 
-// renderModelProviderRow 渲染面板顶部的供应商行（原版的一级入口）。
+// renderModelProviderColumn 渲染面板左侧的供应商列表（左右分栏的一级入口）。
 //
-// Go 版目前是「一个供应商 = 一组模型」的平铺模型，没有二级子菜单：点击某个供应商
-// 只切换列表的展示范围，不改变当前选择（选择仍由模型行决定）。
+// 点击某个供应商只切换右侧模型列表的展示范围，不改变当前选择（选择仍由模型行决定）。
 // 选中范围记在 app.ModelMenuProviderID，空串表示「全部」。
-func (app *ChatApp) renderModelProviderRow(c *ui.Context, tk *theme.Tokens) {
-	ui.Row(c).Width(modelMenuWidth).Shrink(0).Padding(2, 4).AlignItems(ui.Center).Gap(6).Children(func() {
-		opt := func(key, label, logo string) {
-			selected := app.ModelMenuProviderID == key
-			btn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(composerControlRadius).
-				Shrink(0).Cursor(ui.CursorPointer).Label("筛选供应商 " + label)
-			composerMenuRowState(btn, tk, selected)
-			btn.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					if logo != "" {
-						ui.Icon(c, providerLogo(logo)).Size(13, 13)
-					}
-					display.Text(c, label, display.TextProps{
-						FontSize: FontCaption, Strong: selected,
-					})
-				})
-			})
-			if btn.Clicked() {
-				// 只切换展示范围，不关面板、不改模型选择。
-				app.ModelMenuProviderID = key
-			}
-		}
+func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
+	ui.Column(c).Width(modelMenuProviderWidth).FillHeight().Children(func() {
+		ui.Row(c).Height(24).Padding(2, 6).AlignItems(ui.Center).Children(func() {
+			display.Text(c, "供应商", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
+		})
 
-		// 供应商数量没有上限（自定义供应商尤其多）。普通 Row 不换行，超出面板宽度
-		// 的部分会被直接裁掉且无法触达；这里用横向滚动容器承载整个胶囊行。
-		// 每个胶囊自身必须 Shrink(0)，否则 Row 会把它们压进视口，永远不会溢出。
-		// 横向滚动容器必须拿到“有限视口”才有滚动范围：mygo 的 FillWidth
-		// 会被内容总宽撑开（300 个胶囊时 contentW 与 viewportW 相等），
-		// 滚动退化成不可用。面板本身固定 320 宽，这里用同一宽度显式定尺寸。
-		ui.ScrollHorizontal(c).Size(modelMenuWidth, 30).Shrink(0).Gap(6).
-			TrackScroll(&app.ModelProviderScroll).Children(func() {
-			opt("", "全部", "")
-			for i := range app.MenuProviders {
-				p := &app.MenuProviders[i]
-				if p.Disabled || len(p.EnabledModels()) == 0 {
-					continue
+		ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).TrackScroll(&app.ModelProviderScroll).Children(func() {
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				opt := func(key, label string, logoSVG *ui.SVG, unready bool) {
+					selected := app.ModelMenuProviderID == key
+					btn := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(composerControlRadius).
+						AlignItems(ui.Center).Justify(ui.Start).Gap(6).
+						Cursor(ui.CursorPointer).Label("筛选供应商 " + label)
+					composerMenuRowState(btn, tk, selected)
+					btn.Children(func() {
+						if logoSVG != nil {
+							ui.Icon(c, logoSVG).Size(14, 14)
+						} else {
+							ui.Icon(c, lucide.Layers()).Size(14, 14)
+						}
+						display.Text(c, label, display.TextProps{
+							FontSize: FontSmall, Strong: selected, Rows: 1,
+						}).Grow(1).Basis(0).MinWidth(0)
+						if unready {
+							display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Warning)
+						}
+					})
+					if btn.Clicked() {
+						app.ModelMenuProviderID = key
+					}
 				}
-				opt(p.ID, p.Name, p.Logo)
-			}
-			// 就绪/未就绪的聚合提示放在内容末尾：它只表达“列表里还有
-			// 未配置 Key 的供应商”，跟随最后一项即可，不占用视口宽度。
-			anyUnready := false
-			for i := range app.MenuProviders {
-				p := &app.MenuProviders[i]
-				if !p.Disabled && !p.Ready() && len(p.EnabledModels()) > 0 {
-					anyUnready = true
-					break
+
+				opt("", "全部", nil, false)
+				for i := range app.MenuProviders {
+					p := &app.MenuProviders[i]
+					if p.Disabled || len(p.EnabledModels()) == 0 {
+						continue
+					}
+					opt(p.ID, p.Name, providerConfigLogo(p), !p.Ready())
 				}
-			}
-			if anyUnready {
-				display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Warning)
-			}
+			})
 		})
 	})
 }
@@ -945,12 +932,12 @@ func (app *ChatApp) renderModelProviderRow(c *ui.Context, tk *theme.Tokens) {
 // 点模型行**不关面板**：用户可以在同一个面板里继续调思考档位（对齐原版）。
 // 唯一关闭路径是点面板外部、Esc，或点「管理模型」。
 func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
-	ui.Column(c).FillWidth().Gap(1).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
 		ui.Row(c).Height(24).Padding(2, 6).AlignItems(ui.Center).Children(func() {
 			display.Text(c, "模型", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
 		})
 
-		ui.Scroll(c).Vertical().MaxHeight(200).Children(func() {
+		ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(1).Children(func() {
 				shown := 0
 				for i := range app.MenuProviders {
@@ -966,37 +953,32 @@ func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
 						m := model
 						shown++
 						selected := p.ID == app.CurrentProviderID && m.ID == app.CurrentModel
+						label, displayName := modelLabelWithID(m)
+						fullTip := m.ID
+						if displayName != "" && displayName != m.ID {
+							fullTip = m.ID + " (" + displayName + ")"
+						}
 						row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(composerControlRadius).
 							AlignItems(ui.Center).Justify(ui.Start).Gap(8).
-							Cursor(ui.CursorPointer).Label("选择模型 " + m.ID)
+							Cursor(ui.CursorPointer).Label("选择模型 " + m.ID).Tooltip(fullTip)
 						composerMenuRowState(row, tk, selected)
 						row.Children(func() {
-							if p.Logo != "" {
-								ui.Icon(c, providerLogo(p.Logo)).Size(16, 16)
-							} else {
-								display.Tag(c, p.Name, display.TagProps{Size: theme.Small, Color: display.TagGray})
-							}
-							// 主标签一律用模型 ID：DisplayName 可能被同一供应商内部重复使用，
-							// 任何「名字 + 来源」的组合都可能再撞名；ID 是真正发给供应商的字段。
-							label, displayName := modelLabelWithID(m)
-							display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
-							// 展示名作为辅助说明放在后面，帮用户把「可读名」对上「实际 ID」。
-							if displayName != "" {
-								display.Text(c, displayName, display.TextProps{
-									Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
-								})
-							}
-							ui.Spacer(c)
-							if level := app.modelRowLevel(p, m, selected); level != "" {
-								display.Text(c, level, display.TextProps{
-									Type: display.TextSecondary, FontSize: FontCaption,
-								})
-							}
+							ui.Icon(c, providerConfigLogo(p)).Size(14, 14).Shrink(0)
+							// 主标签一律用模型 ID，展示名作为辅助说明放在后面；超长时单行平滑截断，并支持 hover tooltip
+							ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
+								display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
+								if displayName != "" {
+									display.Text(c, displayName, display.TextProps{
+										Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+									})
+								}
+							})
 							if !p.Ready() {
 								display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).
-									TextColor(tk.Warning)
+									TextColor(tk.Warning).Shrink(0)
 							} else if selected {
-								display.Icon(c, lucide.Check(), display.IconProps{Size: 12}).TextColor(tk.Text)
+								display.Icon(c, lucide.Check(), display.IconProps{Size: 12}).
+									TextColor(tk.Text).Shrink(0)
 							}
 						})
 						if row.Clicked() {
@@ -1121,17 +1103,6 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 			}
 			display.Text(c, app.ThoughtLevel, display.TextProps{FontSize: FontSmall, Strong: true}).
 				TextColor(tk.Text)
-			reset := ui.ButtonBase(c).Size(22, 22).Radius(11).AlignItems(ui.Center).
-				Justify(ui.Center).Cursor(ui.CursorPointer).Label("重置推理强度")
-			if reset.Hovered() {
-				reset.Background(tk.FillTertiary)
-			}
-			reset.Children(func() {
-				display.Icon(c, lucide.RotateCcw(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
-			})
-			if reset.Clicked() {
-				app.ApplyModelSelection(provider.ID, model.ID, levels[len(levels)-1])
-			}
 		})
 
 		if !ok || len(levels) == 0 {
@@ -1203,7 +1174,7 @@ func (app *ChatApp) reasoningForModel(model config.ModelSpec) string {
 func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
-	if app.IsStreaming {
+	if app.isStreamingLocked() {
 		// 正在流式生成输出：错误色实心圆形停止按钮。用 Error/ErrorFill 系列令牌，
 		// 不再写死 RGBA(239,68,68,0.9)——浅色下那个红色过饱和、深色下又发灰。
 		stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).

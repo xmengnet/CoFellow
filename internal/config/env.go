@@ -90,12 +90,26 @@ func ProjectMemoryDir(projectHash string) string {
 	return filepath.Join(MemoriesDir(), "projects", projectHash, "memory")
 }
 
+// DefaultWorkspaceDir 获取独立任务的默认内部工作区目录（~/.cofellow/workspace）。
+// 新建未绑定项目的独立任务使用该目录，隔离外部启动环境。
+func DefaultWorkspaceDir() string {
+	return filepath.Join(AppHome(), "workspace")
+}
+
+// EnsureDefaultWorkspaceDir 确保默认内部工作区目录存在并返回其路径。
+func EnsureDefaultWorkspaceDir() string {
+	dir := DefaultWorkspaceDir()
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
+
 // EnsureDirectories 保证基础数据子目录已被创建
 func EnsureDirectories() error {
 	dirs := []string{
 		AppHome(),
 		SessionsDir(),
 		MemoriesDir(),
+		DefaultWorkspaceDir(),
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0755); err != nil {

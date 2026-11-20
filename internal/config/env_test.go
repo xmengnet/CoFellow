@@ -34,6 +34,11 @@ func TestAppHome_IsolationAndCustomEnv(t *testing.T) {
 		t.Fatalf("memories dir contaminated: %s", memories)
 	}
 
+	ws := DefaultWorkspaceDir()
+	if !strings.HasPrefix(ws, tmpDir) || strings.Contains(ws, ".zcode") {
+		t.Fatalf("default workspace dir contaminated: %s", ws)
+	}
+
 	// 3. 测试 EnsureDirectories 能正确建立文件结构
 	if err := EnsureDirectories(); err != nil {
 		t.Fatalf("EnsureDirectories failed: %v", err)
@@ -44,5 +49,8 @@ func TestAppHome_IsolationAndCustomEnv(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tmpDir, "memories")); os.IsNotExist(err) {
 		t.Fatalf("memories dir was not created")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "workspace")); os.IsNotExist(err) {
+		t.Fatalf("workspace dir was not created")
 	}
 }

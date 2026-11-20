@@ -389,16 +389,23 @@ func (app *ChatApp) sidebarSearchResultRow(c *ui.Context, tk *theme.Tokens, hit 
 // sidebarRenderImprovedSections 按当前视图渲染任务区。
 // 「按项目」走原有 项目树 + 未归类任务；其余三视图共用一套平铺/分组渲染。
 func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.SessionMeta, currentID string) {
+	activeSessionID := currentID
+	// 当处于非会话相关主页面（如自动化 ActiveTab==2、插件市场 ActiveTab==3）或草稿态时，
+	// 会话列表不再显示选中高亮，避免同时存在多个选中态造成视觉混乱。
+	if app.ActiveTab >= 2 || app.Draft {
+		activeSessionID = ""
+	}
+
 	switch app.SidebarFilter.View {
 	case SidebarViewGrouped:
-		app.renderGroupedSection(c, sessions, currentID)
+		app.renderGroupedSection(c, sessions, activeSessionID)
 	case SidebarViewTimeline:
-		app.renderTimelineSection(c, sessions, currentID)
+		app.renderTimelineSection(c, sessions, activeSessionID)
 	case SidebarViewUnread:
-		app.renderUnreadSection(c, sessions, currentID)
+		app.renderUnreadSection(c, sessions, activeSessionID)
 	default:
-		app.renderProjectsSection(c, sessions, currentID)
-		app.renderTasksSection(c, sessions, currentID)
+		app.renderProjectsSection(c, sessions, activeSessionID)
+		app.renderTasksSection(c, sessions, activeSessionID)
 	}
 }
 
@@ -419,12 +426,14 @@ func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.Sessi
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 6, 2, 6).Children(func() {
 				display.Text(c, "已置顶", display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
+					Type: display.TextSecondary, FontSize: FontBody, Strong: true,
 				})
 			})
-			for _, meta := range pinned {
-				app.renderTaskItemRow(c, meta, currentID == meta.ID, tk)
-			}
+			ui.Column(c).FillWidth().Padding(0, 0, 2, 12).Gap(2).Children(func() {
+				for _, meta := range pinned {
+					app.renderTaskItemRow(c, meta, currentID == meta.ID, tk)
+				}
+			})
 		})
 	}
 
@@ -445,7 +454,7 @@ func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.Sessi
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
 			display.Text(c, g.Title, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontSmall, Strong: true,
+				Type: display.TextSecondary, FontSize: FontBody, Strong: true,
 			})
 			ui.Spacer(c)
 			display.Text(c, strconv.Itoa(len(g.Sessions)), display.TextProps{
@@ -512,7 +521,7 @@ func (app *ChatApp) renderFlatTaskList(c *ui.Context, tk *theme.Tokens, list []s
 					previousHeading = heading.Key
 					ui.Row(c).FillWidth().Padding(8, 6, 2, 6).Children(func() {
 						display.Text(c, heading.Title, display.TextProps{
-							Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
+							Type: display.TextSecondary, FontSize: FontSmall, Strong: true,
 						})
 					})
 				}

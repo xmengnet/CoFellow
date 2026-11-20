@@ -1,0 +1,269 @@
+package types
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// 本文件定义「一次 Agent 轮次的可序列化事件契约」（kernel-ui-decoupling-spec.md §3）。
+//
+// 为什么需要：改造前「这条流属于哪个执行者」靠 ctx 里一个布尔标记
+// （WithParentTurn）判定，而父轮与内部辅助调用（记忆召回/提炼）共用同一个
+// 模型客户端实例。布尔标记只能回答「是不是父轮」，无法支撑多订阅者、断线重放
+// 与远程 adapter——手机/Bot 接进来时每条链路都得再抄一套回调。
+//
+// 现在改为「事件 + sink」：发射方只说明发生了什么（Kind + Payload），
+// 归属（SessionID）、顺序（Seq）、时间（At）由 sink 盖章。
+// 详见 SeqSink 的注释：TurnID 由 TurnLoop 生成，调用方在此之前无法知道它。
+
+// EventKind 事件类型。命名用 "域.动作" 形式，便于日志检索与未来的网络协议演进。
+type EventKind string
+
+const (
+	// EventTurnStarted 一轮开始：payload 为 TurnStartedPayload。
+	EventTurnStarted EventKind = "turn.started"
+	// EventText 父轮正文增量：payload 为 DeltaPayload。
+	EventText EventKind = "text.delta"
+	// EventReasoning 父轮思考增量：payload 为 DeltaPayload。
+	EventReasoning EventKind = "reasoning.delta"
+	// EventToolStart 一次工具调用开始执行：payload 为 ToolStartPayload。
+	EventToolStart EventKind = "tool.start"
+	// EventToolEnd 一次工具调用结算：payload 为 ToolEndPayload。
+	EventToolEnd EventKind = "tool.end"
+	// EventTurnFinished 一轮结束：payload 为 TurnFinishedPayload。
+	EventTurnFinished EventKind = "turn.finished"
+
+	// 以下三种属于交互请求，契约先定，P1 的 SessionSeat 里才真正发出。
+	// 现在定义常量与 payload，是为了让 adapter 侧可以先把订阅逻辑写好，
+	// 而不必等内核改动完再改一轮协议。
+	EventPermissionAsked   EventKind = "permission.asked"
+	EventQuestionAsked     EventKind = "question.asked"
+	EventPlanApprovalAsked EventKind = "plan.approval.asked"
+	// EventSubagent 子代理执行过程事件（步数/最近工具/正文/终态）。
+	EventSubagent EventKind = "subagent"
+)
+
+// TurnEvent 一轮执行的可序列化事件。
+//
+// 全部字段都是纯数据：Payload 必须是能 JSON 往返的结构体，
+// 不允许塞函数、channel 或指向内部状态的指针——手机与 Bot adapter 要能原样转发。
+type TurnEvent struct {
+	// SessionID 由 adapter 构造 sink 时写入；core 层不知道会话概念。
+	SessionID string `json:"sessionId,omitempty"`
+	// TurnID 由 TurnLoop 生成并被 sink 盖章（见 SeqSink）。
+	TurnID string `json:"turnId,omitempty"`
+	// Seq 在同一 (SessionID, TurnID) 内从 1 单调递增，供订阅方去重与断点续订。
+	Seq  uint64    `json:"seq"`
+	At   time.Time `json:"at"`
+	Kind EventKind `json:"kind"`
+	// Payload 是 Kind 对应结构体的 JSON。缺省表示该事件无负载。
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+// TurnStartedPayload 一轮开始的上下文。adapter 用它初始化渲染状态（模型胶囊等）。
+//
+// 规范原文还列了 PlanMode / Input blocks：P0 阶段 TurnLoop 拿不到计划模式
+// （plan.Controller 由 Runtime 持有，loop 只看到 permission.Checker），
+// 而输入内容 adapter 自己就知道。这两项等 P1 的 SessionSeat 统一提供后再加，
+// 现在留空字段等于给 adapter 一个永远为 false 的信号，比没有更糟。
+type TurnStartedPayload struct {
+	ModelID    string `json:"modelId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+}
+
+// DeltaPayload 流式增量。Reasoning 与 Text 共用同一结构，靠 Kind 区分通道。
+type DeltaPayload struct {
+	Text string `json:"text"`
+}
+
+// ToolStartPayload 工具开始执行。
+type ToolStartPayload struct {
+	Step   int    `json:"step"`
+	CallID string `json:"callId"`
+	Name   string `json:"name"`
+	Input  string `json:"input,omitempty"`
+}
+
+// ToolEndPayload 工具结算。Output 与 Err 在失败时同时存在（模型看到的是 Output）。
+type ToolEndPayload struct {
+	Step       int    `json:"step"`
+	CallID     string `json:"callId"`
+	Name       string `json:"name"`
+	Output     string `json:"output,omitempty"`
+	Err        string `json:"error,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// TurnFinishedPayload 一轮终结。
+//
+// Status 与 usage.TurnUsageStatus 取值一致（completed / error / cancelled），
+// 但用 string 而非直接引用，避免 events 契约与统计域耦合。
+type TurnFinishedPayload struct {
+	Status     string           `json:"status"`
+	Breakdown  ContextBreakdown `json:"breakdown,omitempty"`
+	Usage      TokenUsage       `json:"usage,omitempty"`
+	ErrMessage string           `json:"errorMessage,omitempty"`
+}
+
+// TurnSink 一轮事件的目的地。
+//
+// 实现必须是并发安全的：工具批次可能并发执行，多个 goroutine 会同时 Emit。
+// 回调内禁止阻塞——事件只用于广播与渲染，不参与调度（runtime-flow-spec.md §1）。
+type TurnSink interface {
+	Emit(TurnEvent)
+}
+
+// turnSinkKey 是 sink 的私有 context 键。
+type turnSinkKey struct{}
+
+// WithTurnSink 把 sink 放进 ctx。模型层与 TurnLoop 只从 ctx 读它，
+// 因此「谁收到正文」由 ctx 决定，不再有进程级回调或布尔全局态。
+func WithTurnSink(ctx context.Context, sink TurnSink) context.Context {
+	if ctx == nil || sink == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnSinkKey{}, sink)
+}
+
+// TurnSinkFrom 读取 sink；nil 表示这次调用不产生任何对外事件（内部辅助调用）。
+//
+// fail-closed 语义保留：没有 sink 的调用一律静默。
+// 判定依据从「有没有打父轮标记」变成「有没有 sink」，但结论一致——
+// 记忆召回选择器、记忆提炼器、连接测试复用的 client 都没有 sink，
+// 它们的输出不会污染任何界面。
+func TurnSinkFrom(ctx context.Context) TurnSink {
+	if ctx == nil {
+		return nil
+	}
+	sink, _ := ctx.Value(turnSinkKey{}).(TurnSink)
+	return sink
+}
+
+// EmitTurnEvent 是发射事件的便捷入口：从 ctx 取 sink，没有就丢弃。
+//
+// 序列化失败时退化为「只带 Kind 的事件」而不是 panic：事件是旁路能力，
+// 不能让一处 payload 编码问题打断正在执行的轮次。
+func EmitTurnEvent(ctx context.Context, kind EventKind, payload any) {
+	EmitTurnEventFor(ctx, "", kind, payload)
+}
+
+// EmitTurnEventFor 与 EmitTurnEvent 相同，但显式带上轮次身份。
+//
+// 轮次生命周期事件（turn.started / turn.finished）必须带 TurnID：
+// sink 靠它识别「换轮了」，Seq 才会归零。正文增量事件不带，它天然属于当前轮。
+func EmitTurnEventFor(ctx context.Context, turnID string, kind EventKind, payload any) {
+	sink := TurnSinkFrom(ctx)
+	if sink == nil {
+		return
+	}
+	ev := TurnEvent{TurnID: turnID, Kind: kind}
+	if payload != nil {
+		if raw, err := json.Marshal(payload); err == nil {
+			ev.Payload = raw
+		}
+	}
+	sink.Emit(ev)
+}
+
+// SeqSink 是 TurnSink 的默认实现：补 SessionID、盖章 Seq 与 At。
+//
+// 为什么盖章在 sink 而不是发射方（kernel-ui-decoupling-spec.md §3.0）：
+//   - TurnID 由 TurnLoop 在轮次入口生成（loop.resetUsage），调用方在
+//     ExecuteTurn 返回之前根本拿不到它；
+//   - Seq 必须按 (SessionID, TurnID) 单调，只有持有轮次视角的一端才能分配。
+//
+// 因此发射方只给 Kind + Payload，其余三项由这里补齐。
+// 并发安全：内部互斥保护 seq 与 turnID（工具批次会并发 Emit）。
+type SeqSink struct {
+	// SessionID 由 adapter 在构造时写入，cone 层不感知会话概念。
+	SessionID string
+	// Next 是下游消费者。为 nil 时本 sink 只做盖章（可用于测试）。
+	Next TurnSink
+	// OnEvent 是函数式下游，等价于 Next，二选一即可。
+	OnEvent func(TurnEvent)
+
+	mu     sync.Mutex
+	turnID string
+	seq    uint64
+}
+
+// Emit 补齐归属字段后转发。TurnID 变化视为新轮次，Seq 从 1 重新开始。
+func (s *SeqSink) Emit(ev TurnEvent) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if ev.SessionID == "" {
+		ev.SessionID = s.SessionID
+	}
+	// TurnID 非空且与当前轮不同 → 新轮次，序号归零。
+	// 空 TurnID 沿用当前轮：正文增量事件天然不带轮次身份，它属于正在跑的那一轮。
+	if ev.TurnID != "" && ev.TurnID != s.turnID {
+		s.turnID = ev.TurnID
+		s.seq = 0
+	}
+	if ev.TurnID == "" {
+		ev.TurnID = s.turnID
+	}
+	s.seq++
+	ev.Seq = s.seq
+	s.mu.Unlock()
+
+	if ev.At.IsZero() {
+		ev.At = time.Now()
+	}
+	if s.OnEvent != nil {
+		s.OnEvent(ev)
+	}
+	if s.Next != nil {
+		s.Next.Emit(ev)
+	}
+}
+
+// LastSeq 返回当前轮已发出的最大序号，供快照/重连对齐。
+func (s *SeqSink) LastSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
+}
+
+// MultiSink 把事件扇出给多个订阅者。
+//
+// 单个 sink panic 被 recover 并丢弃，不影响其它订阅者：
+// 事件是旁路能力，一条渲染链路的 bug 不能让另一个 adapter 也失去事件。
+// 串行扇出（不并发）：保持各订阅者看到的顺序一致。
+type MultiSink []TurnSink
+
+// Emit 依次转发。
+func (m MultiSink) Emit(ev TurnEvent) {
+	for _, sink := range m {
+		if sink == nil {
+			continue
+		}
+		func() {
+			defer func() {
+				// 一个订阅者 panic 不能中断整条链路。
+				_ = recover()
+			}()
+			sink.Emit(ev)
+		}()
+	}
+}
+
+// DecodePayload 把事件负载解到 out，用于 adapter 侧渲染。
+// 空负载与 nil out 都返回 nil：无负载事件是合法的（例如未来的心跳）。
+func (ev TurnEvent) DecodePayload(out any) error {
+	if out == nil || len(ev.Payload) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(ev.Payload, out); err != nil {
+		return fmt.Errorf("decode %s payload: %w", ev.Kind, err)
+	}
+	return nil
+}

@@ -26,7 +26,9 @@ func renderAssistant(t *testing.T, m *ChatMessageItem, streaming bool) []string 
 		{ID: 1, Role: types.RoleUser, Text: "跑一下", Done: true},
 		m,
 	}
-	app.IsStreaming = streaming
+	if streaming {
+		markSessionRunning(app, nil)
+	}
 	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
 	tt.Frame()
 	return tt.Texts()
@@ -192,7 +194,7 @@ func TestFinishedTurnStaysFoldedWhileAnotherIsStreaming(t *testing.T) {
 		{ID: 3, Role: types.RoleUser, Text: "第二问", Done: true},
 		running,
 	}
-	app.IsStreaming = true // 全局在流式
+	markSessionRunning(app, nil)
 
 	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
 	tt.Frame()

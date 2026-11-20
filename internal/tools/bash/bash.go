@@ -17,6 +17,9 @@ type BashTool struct {
 // SetWorkspaceRoot 绑定命令执行目录；切换项目/恢复会话时由 Runtime 调用。
 func (t *BashTool) SetWorkspaceRoot(root string) { t.WorkDir = root }
 
+// CloneWithRoot 产出绑定指定根的独立副本。
+func (t *BashTool) CloneWithRoot(root string) any { return &BashTool{WorkDir: root} }
+
 type BashInput struct {
 	Command string `json:"command"`
 	Timeout int    `json:"timeout,omitempty"` // 毫秒数

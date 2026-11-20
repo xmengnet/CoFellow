@@ -29,40 +29,22 @@ func main() {
 		}
 	}
 
-	callbacks := &agent.StreamCallbacks{
-		OnReasoning: func(chunk string) {
-			if chatApp != nil {
-				chatApp.AppendReasoningStream(chunk)
-			}
-		},
-		OnText: func(chunk string) {
-			if chatApp != nil {
-				chatApp.AppendTextStream(chunk)
-			}
-		},
-		// 工具生命周期：让工具卡在执行过程中就能显示 Running/Success/Failed。
-		OnToolStart: func(ev agent.ToolEvent) {
-			if chatApp != nil {
-				chatApp.AppendToolStart(ev.CallID, ev.Name, ev.Input)
-			}
-		},
-		OnToolEnd: func(ev agent.ToolEvent) {
-			if chatApp != nil {
-				chatApp.AppendToolEnd(ev.CallID, ev.Name, ev.Output, ev.Err != nil)
-			}
-		},
-		// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
-		// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
-		OnSubagentEvent: func(ev subagent.SubagentEvent) {
-			if chatApp != nil {
-				chatApp.ApplySubagentEvent(ev)
-			}
-		},
-	}
+		// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
+		// 宿主 StreamCallbacks 只保留子代理等非父轮通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
+		callbacks := &agent.StreamCallbacks{
+			// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
+			// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
+			OnSubagentEvent: func(ev subagent.SubagentEvent) {
+				if chatApp != nil {
+					chatApp.ApplySubagentEvent(ev)
+				}
+			},
+		}
 
 	ctx := context.Background()
+	defaultWs := config.EnsureDefaultWorkspaceDir()
 	rt, err := agent.NewRuntime(ctx, agent.RuntimeConfig{
-		WorkspacePath: ".",
+		WorkspacePath: defaultWs,
 		Callbacks:     callbacks,
 	})
 	if err != nil {
@@ -70,12 +52,24 @@ func main() {
 	}
 	defer rt.Close()
 
-	sess, err := rt.EnsureDefaultSession(".")
+	sess, err := rt.EnsureDefaultSession(defaultWs)
 	if err != nil {
 		log.Printf("Warning: failed to ensure default session: %v", err)
 	}
 
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// 每会话一个 TurnRunner：共用一个实例时第二个会话会阻塞在 TurnLoop.turnMu 上，
+	// 界面停在 Thinking... 且无任何提示。按工作区取实例后，不同工作区的会话可并行，
+	// 同工作区的会话仍共用（turnMu 让它们排队，这是安全且符合直觉的）。
+	chatApp.RunnerFactory = rt.NewSessionRunner
+	// 删除会话时回收它的会话级授权与专属 runner：
+	// 授权语义是「本次会话本次运行」，不清理会让同 workspace 重建的会话继承旧授权。
+	chatApp.RevokeSessionGrants = func(sessionID string) {
+		if rt.Permission != nil {
+			rt.Permission.RevokeSession(sessionID)
+		}
+	}
+	chatApp.ReleaseRunner = rt.ReleaseSessionRunner
 	chatApp.PlanCtrl = rt.PlanCtrl
 	chatApp.Scheduler = rt.Scheduler
 	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。

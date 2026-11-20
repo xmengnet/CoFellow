@@ -17,6 +17,9 @@ type GlobTool struct{ Root string }
 
 func (t *GlobTool) SetWorkspaceRoot(root string) { t.Root = root }
 
+// CloneWithRoot 产出绑定指定根的独立副本。
+func (t *GlobTool) CloneWithRoot(root string) any { return &GlobTool{Root: root} }
+
 func (t *GlobTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "glob",

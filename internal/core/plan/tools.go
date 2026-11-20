@@ -9,12 +9,29 @@ import (
 )
 
 // EnterPlanModeTool 进入规划模式工具
+//
+// controller 与 registry 二选一：registry 存在时按 ctx 里的会话身份取该会话的
+// Controller（多会话并行必须各自独立）；否则退回单实例（CLI/测试）。
 type EnterPlanModeTool struct {
 	controller *Controller
+	registry   *Registry
 }
 
 func NewEnterPlanModeTool(ctrl *Controller) *EnterPlanModeTool {
 	return &EnterPlanModeTool{controller: ctrl}
+}
+
+// NewEnterPlanModeToolWithRegistry 构造按会话解析的版本。
+func NewEnterPlanModeToolWithRegistry(reg *Registry) *EnterPlanModeTool {
+	return &EnterPlanModeTool{registry: reg}
+}
+
+// controllerFor 按执行期的会话身份解析 Controller。
+func (t *EnterPlanModeTool) controllerFor(ctx context.Context) *Controller {
+	if t.registry != nil {
+		return t.registry.For(tools.SessionFromContext(ctx))
+	}
+	return t.controller
 }
 
 func (t *EnterPlanModeTool) Metadata() tools.ToolMetadata {
@@ -28,7 +45,7 @@ func (t *EnterPlanModeTool) Metadata() tools.ToolMetadata {
 }
 
 func (t *EnterPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
-	if err := t.controller.EnterPlanMode(); err != nil {
+	if err := t.controllerFor(ctx).EnterPlanMode(); err != nil {
 		return "", err
 	}
 	return "Entered plan mode. Explore the codebase and formulate a comprehensive implementation plan. Do not edit files while in plan mode. When ready for user approval, call ExitPlanMode with your plan.", nil
@@ -37,10 +54,23 @@ func (t *EnterPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessag
 // ExitPlanModeTool 退出规划模式并呈递方案工具
 type ExitPlanModeTool struct {
 	controller *Controller
+	registry   *Registry
 }
 
 func NewExitPlanModeTool(ctrl *Controller) *ExitPlanModeTool {
 	return &ExitPlanModeTool{controller: ctrl}
+}
+
+// NewExitPlanModeToolWithRegistry 构造按会话解析的版本。
+func NewExitPlanModeToolWithRegistry(reg *Registry) *ExitPlanModeTool {
+	return &ExitPlanModeTool{registry: reg}
+}
+
+func (t *ExitPlanModeTool) controllerFor(ctx context.Context) *Controller {
+	if t.registry != nil {
+		return t.registry.For(tools.SessionFromContext(ctx))
+	}
+	return t.controller
 }
 
 func (t *ExitPlanModeTool) Metadata() tools.ToolMetadata {
@@ -80,20 +110,22 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage
 		return "", fmt.Errorf("invalid ExitPlanMode input: %w", err)
 	}
 
-	if err := t.controller.ExitPlanMode(input.Plan, input.AllowedPrompts); err != nil {
+	ctrl := t.controllerFor(ctx)
+	if err := ctrl.ExitPlanMode(input.Plan, input.AllowedPrompts); err != nil {
 		return "", err
 	}
 
 	// 先落盘再等待：即使审批被取消或进程退出，方案仍然可追溯。
-	planPath, _ := t.controller.SavePlanSnapshot()
+	// 方案文件按会话分（Controller 构造时已绑定身份），并行会话不会互相覆盖。
+	planPath, _ := ctrl.SavePlanSnapshot()
 
-	approval, err := t.controller.AwaitApproval(ctx)
+	approval, err := ctrl.AwaitApproval(ctx)
 	if err != nil {
 		return "", err
 	}
 	if !approval.Approved {
 		// 驳回不是工具失败：模型应继续修改方案，所以返回正常文本。
-		t.controller.ReturnToPlanning()
+		ctrl.ReturnToPlanning()
 		reason := strings.TrimSpace(approval.Reason)
 		if reason == "" {
 			reason = "用户未批准该方案"
@@ -122,10 +154,23 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage
 // AskUserQuestionTool 澄清提问工具
 type AskUserQuestionTool struct {
 	controller *Controller
+	registry   *Registry
 }
 
 func NewAskUserQuestionTool(ctrl *Controller) *AskUserQuestionTool {
 	return &AskUserQuestionTool{controller: ctrl}
+}
+
+// NewAskUserQuestionToolWithRegistry 构造按会话解析的版本。
+func NewAskUserQuestionToolWithRegistry(reg *Registry) *AskUserQuestionTool {
+	return &AskUserQuestionTool{registry: reg}
+}
+
+func (t *AskUserQuestionTool) controllerFor(ctx context.Context) *Controller {
+	if t.registry != nil {
+		return t.registry.For(tools.SessionFromContext(ctx))
+	}
+	return t.controller
 }
 
 func (t *AskUserQuestionTool) Metadata() tools.ToolMetadata {
@@ -172,7 +217,7 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, rawInput json.RawMess
 		return "", fmt.Errorf("invalid AskUserQuestion input: %w", err)
 	}
 
-	answers, err := t.controller.AskQuestions(ctx, input.Questions)
+	answers, err := t.controllerFor(ctx).AskQuestions(ctx, input.Questions)
 	if err != nil {
 		return "", err
 	}

@@ -42,7 +42,7 @@ func (h *HelperClient) Chat(ctx context.Context, messages []types.ModelMessage, 
 	// 引导说明与环境配置提示
 	var sb strings.Builder
 	sb.WriteString("### ⚡ CoFellow AI Agent (Pure Go Native)\n\n")
-	sb.WriteString("欢迎使用 **CoFellow**！当前内核已全链路就绪，且保持 `CGO_ENABLED=0` 纯 Go 自绘与毫秒级冷启动。\n\n")
+	sb.WriteString("欢迎使用 **CoFellow**！基于 Mygo 框架构建，保持 `CGO_ENABLED=0` 纯 Go 自绘与毫秒级冷启动。\n\n")
 	sb.WriteString("#### 🔑 配置真实大模型连接：\n")
 	sb.WriteString("您可通过以下任意一种方式接入 DeepSeek / OpenAI / Claude / 本地 Ollama：\n\n")
 	sb.WriteString("1. **环境变量**（即开即用）：\n")

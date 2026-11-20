@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/agent"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
@@ -38,18 +40,11 @@ func main() {
 	ctx, cancelAll := context.WithCancel(context.Background())
 	defer cancelAll()
 
-	streamCallbacks := &agent.StreamCallbacks{
-		OnReasoning: func(chunk string) {
-			fmt.Printf("%s%s%s", colorGray, chunk, colorReset)
-		},
-		OnText: func(chunk string) {
-			fmt.Print(chunk)
-		},
-	}
-
+	// CLI 的正文渲染走 TurnSink（每轮在 runTurn 里装到 ctx 上），
+	// 不再经 StreamCallbacks.OnText/OnReasoning——那是 P0 之前的父轮通道。
+	// Callbacks 只剩子代理/工具事件：CLI 目前不渲染这两类，保持 nil。
 	rt, err := agent.NewRuntime(ctx, agent.RuntimeConfig{
 		WorkspacePath: ".",
-		Callbacks:     streamCallbacks,
 	})
 	if err != nil {
 		fmt.Printf("⚠️ 运行时初始化失败: %v\n", err)
@@ -234,6 +229,28 @@ func runTurn(rt *agent.Runtime, sess *session.Session, prompt string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
+	// CLI adapter：把内核事件翻成终端输出（kernel-ui-decoupling-spec.md §3 的 O4）。
+	// 只做渲染，不含编排语义；会话 ID 由 sink 盖到每个事件上。
+	sink := &types.SeqSink{}
+	if sess != nil {
+		sink.SessionID = sess.ID
+	}
+	sink.OnEvent = func(ev types.TurnEvent) {
+		switch ev.Kind {
+		case types.EventReasoning:
+			var p types.DeltaPayload
+			if ev.DecodePayload(&p) == nil {
+				fmt.Printf("%s%s%s", colorGray, p.Text, colorReset)
+			}
+		case types.EventText:
+			var p types.DeltaPayload
+			if ev.DecodePayload(&p) == nil {
+				fmt.Print(p.Text)
+			}
+		}
+	}
+	ctx = types.WithTurnSink(ctx, sink)
+
 	var history []types.ModelMessage
 	if sess != nil {
 		history = sess.Messages
@@ -244,24 +261,35 @@ func runTurn(rt *agent.Runtime, sess *session.Session, prompt string) {
 	elapsed := time.Since(start)
 
 	usage := rt.TurnLoop.LastTurnUsage()
-	if sess != nil && !usage.IsZero() {
-		if sess.Usage == nil {
-			sess.Usage = &types.TokenUsage{}
+
+	// 收尾走与 UI 相同的 seat 逻辑：落盘顺序（先 Save 再 RecordUsage）、
+	// 中断保留半轮 + 追加中断标记、上下文分类落盘。
+	// 旧实现自己写了一套：只在成功时保存历史，中断时半轮输出直接丢失，
+	// 也从不记录逐轮用量明细（CLI 的统计长期偏低）。
+	if sess != nil {
+		status := types.TurnUsageCompleted
+		if err != nil {
+			status = types.TurnUsageError
+			if errors.Is(err, context.Canceled) {
+				status = types.TurnUsageCancelled
+			}
 		}
-		sess.Usage.Add(usage)
+		rec := agentsession.RecordFromSession(sess)
+		out := agentsession.TurnOutcome{
+			SessionID: sess.ID,
+			History:   newHistory,
+			Err:       err,
+			Detail:    rt.TurnLoop.LastTurnDetail(status),
+			Breakdown: rt.TurnLoop.LastContextBreakdown(),
+		}
+		seat := agentsession.NewSeat(sess.ID)
+		seat.FinishTurnWith(out, rec, agentsession.StoreRepo{Store: rt.SessStore})
+		rec.ApplyTo(sess)
 	}
 
 	if err != nil {
-		if sess != nil && !usage.IsZero() {
-			_ = rt.SessStore.SaveSession(sess)
-		}
 		fmt.Printf("\n❌ 执行异常: %v\n", err)
 		return
-	}
-
-	if sess != nil {
-		sess.Messages = newHistory
-		_ = rt.SessStore.SaveSession(sess)
 	}
 
 	fmt.Printf("\n%s⏱️  本次轮次耗时: %v%s\n", colorDim, elapsed.Round(time.Millisecond), colorReset)

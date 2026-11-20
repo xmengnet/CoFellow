@@ -46,7 +46,7 @@ func TestToolCardsAppearFromLoopEvents(t *testing.T) {
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Dispatcher = func(fn func()) { fn() }
-	app.TurnLoop = loop.NewTurnLoop(reg, &fakeToolModel{target: target}, loop.TurnLoopOptions{
+	app.Runner = loop.NewTurnLoop(reg, &fakeToolModel{target: target}, loop.TurnLoopOptions{
 		MaxSteps: 3,
 		OnToolStart: func(ev loop.ToolEvent) {
 			app.AppendToolStart(ev.CallID, ev.Name, ev.Input)
@@ -61,9 +61,10 @@ func TestToolCardsAppearFromLoopEvents(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		app.mu.Lock()
-		done := !app.IsStreaming && len(app.Messages) >= 2
+		enoughMessages := len(app.Messages) >= 2
 		app.mu.Unlock()
-		if done {
+		// IsStreamingSnapshot 自带锁，不能套在 app.mu 里调用。
+		if !app.IsStreamingSnapshot() && enoughMessages {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)

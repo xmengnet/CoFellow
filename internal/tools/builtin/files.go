@@ -19,6 +19,9 @@ type ReadTool struct{ Root string }
 
 func (t *ReadTool) SetWorkspaceRoot(root string) { t.Root = root }
 
+// CloneWithRoot 产出绑定指定根的独立副本（并行会话不能共享可写根）。
+func (t *ReadTool) CloneWithRoot(root string) any { return &ReadTool{Root: root} }
+
 type ReadInput struct {
 	FilePath string `json:"file_path"`
 	Offset   int    `json:"offset,omitempty"`
@@ -118,6 +121,9 @@ type WriteTool struct{ Root string }
 
 func (t *WriteTool) SetWorkspaceRoot(root string) { t.Root = root }
 
+// CloneWithRoot 产出绑定指定根的独立副本。
+func (t *WriteTool) CloneWithRoot(root string) any { return &WriteTool{Root: root} }
+
 type WriteInput struct {
 	FilePath string `json:"file_path"`
 	Content  string `json:"content"`
@@ -184,6 +190,9 @@ func (t *WriteTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 type EditTool struct{ Root string }
 
 func (t *EditTool) SetWorkspaceRoot(root string) { t.Root = root }
+
+// CloneWithRoot 产出绑定指定根的独立副本。
+func (t *EditTool) CloneWithRoot(root string) any { return &EditTool{Root: root} }
 
 type EditInput struct {
 	FilePath   string `json:"file_path"`

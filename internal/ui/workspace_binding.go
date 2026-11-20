@@ -16,9 +16,18 @@ func (app *ChatApp) rebindWorkspaceLocked(path string) {
 	if path == "" || app.OnWorkspaceChanged == nil {
 		return
 	}
-	// 执行中不重绑：TurnLoop 在整轮期间持有自己的锁，切换会阻塞 UI 线程。
-	// 等下一轮提交时 ensureSessionForSubmit 还会再调用一次。
-	if app.IsStreaming {
+	// 有任意会话在执行时**不重绑**。两个理由：
+	//
+	// 1. 正确性：SetWorkspace 改的是 Runtime 级共享的工具根。会话 A 正在跑时
+	//    切到 B，若按「当前显示的会话是否在跑」判断（旧的 isStreamingLocked），
+	//    会得出「空闲」结论并重绑，把 A 正在用的工具根换成 B 的目录——
+	//    A 后续的读写就落到别处。
+	// 2. 响应性：SetWorkspace 要重扫技能目录、重建插件投影与记忆库，
+	//    而本方法在 UI 线程（持 app.mu）上执行，这些操作会卡住整个界面。
+	//
+	// 不重绑不会让新会话「用错工作区」：它第一次提交轮次时
+	// ensureSessionForSubmitContent 会再调用一次，届时引擎空闲，重绑会生效。
+	if app.isEngineBusyLocked() {
 		return
 	}
 	if ms := app.OnWorkspaceChanged(path); ms != nil {

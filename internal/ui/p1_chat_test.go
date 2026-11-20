@@ -127,7 +127,12 @@ func TestClassifyTurnError(t *testing.T) {
 func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
-	app.IsStreaming = true
+	// 运行态由归属会话决定（IsStreaming 是派生值），因此先放一个纯内存会话再声明归属。
+	sess := &session.Session{ID: "sess_queue_test", Title: "queue test"}
+	app.mu.Lock()
+	app.CurrentSession = sess
+	app.setRunningTurnLocked(sess.ID, func() {})
+	app.mu.Unlock()
 	app.Input = "queued question"
 
 	app.SubmitPrompt("queued question")
@@ -142,7 +147,9 @@ func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {
 		t.Fatalf("unexpected queue: %+v", queued)
 	}
 
-	app.IsStreaming = false
+	app.mu.Lock()
+	app.clearRunningTurnLocked(sess.ID)
+	app.mu.Unlock()
 	item, ok := app.takeQueuedForCurrent()
 	if !ok || item.Text != "queued question" {
 		t.Fatalf("expected queued item, got %+v ok=%v", item, ok)
@@ -356,6 +363,10 @@ func TestSlashMenuArrowSelection(t *testing.T) {
 // TestMentionMenuSelectionInsertsPath 验证 @ 候选会把相对路径写回输入框。
 func TestMentionMenuSelectionInsertsPath(t *testing.T) {
 	withTempHome(t)
+	ws := config.EnsureDefaultWorkspaceDir()
+	if err := os.WriteFile(filepath.Join(ws, "composer.go"), []byte("package ui\n"), 0644); err != nil {
+		t.Fatalf("write fixture file: %v", err)
+	}
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Draft = true
 
@@ -404,7 +415,7 @@ func TestQueuedPromptAutoSendsAfterTurn(t *testing.T) {
 	close(client.release)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if atomic.LoadInt32(&client.calls) >= 2 && !app.IsStreaming {
+		if atomic.LoadInt32(&client.calls) >= 2 && !app.IsStreamingSnapshot() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -497,8 +508,8 @@ func TestEffortSelectorAppliesLevel(t *testing.T) {
 	tt.Frame()
 	app.ModelMenuOpen = true
 	tt.Frame()
-	// 滑杆是单一控件，用它的标签定位；「重置推理强度」仍保留在标题行。
-	if !tt.HasText("重置推理强度") || !tt.HasText("思考强度滑杆") {
+	// 滑杆是单一控件，用它的标签定位；标题行渲染「推理强度」。
+	if !tt.HasText("推理强度") || !tt.HasText("思考强度滑杆") {
 		t.Fatalf("effort slider not rendered; texts=%v", tt.Texts())
 	}
 

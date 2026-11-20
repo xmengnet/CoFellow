@@ -11,6 +11,7 @@ import (
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
+	"zcode-go/internal/tools"
 )
 
 // runAutomationTask 是注入 automation.Scheduler 的 TaskRunner。
@@ -30,7 +31,17 @@ func (r *Runtime) runAutomationTask(ctx context.Context, a *automation.Automatio
 	return truncateDetachedOutput(output), nil
 }
 
-// sessionForAutomation 复用任务自己的会话；首次执行时创建并回写 SessionID。
+// sessionForAutomation 决定 unattended 执行写进哪个会话（§4.1.1 三级回退）。
+//
+// 顺序：
+//  1. 任务自己的执行会话（a.SessionID）——多次触发复用同一会话，
+//     「每天跑一次」的历史才连续；
+//  2. 创建它的会话（a.OriginSessionID）——仅当执行会话还不存在时采用；
+//  3. 该 workspace 最近活跃会话（排除归档）——用户可能已删掉原会话；
+//  4. 新建会话。
+//
+// 回投到用户会话是产品规则（结果不能出现在陌生的「自动化 · xxx」里），
+// 但只发生一次：采用后即记为执行会话，之后继续往同一处追加。
 func (r *Runtime) sessionForAutomation(a *automation.Automation) (*session.Session, error) {
 	if r.SessStore == nil {
 		return nil, fmt.Errorf("session store is not initialized")
@@ -39,6 +50,20 @@ func (r *Runtime) sessionForAutomation(a *automation.Automation) (*session.Sessi
 		if sess, err := r.SessStore.LoadSession(a.SessionID); err == nil {
 			return sess, nil
 		}
+	}
+
+	if a.OriginSessionID != "" {
+		if sess, err := r.SessStore.LoadSession(a.OriginSessionID); err == nil && !sess.Archived {
+			a.SessionID = sess.ID
+			r.persistAutomationBinding(a)
+			return sess, nil
+		}
+	}
+
+	if sess := r.mostRecentSessionForWorkspace(); sess != nil {
+		a.SessionID = sess.ID
+		r.persistAutomationBinding(a)
+		return sess, nil
 	}
 
 	title := strings.TrimSpace(a.Title)
@@ -50,10 +75,41 @@ func (r *Runtime) sessionForAutomation(a *automation.Automation) (*session.Sessi
 		return nil, fmt.Errorf("failed to create automation session: %w", err)
 	}
 	a.SessionID = sess.ID
-	if r.Scheduler != nil && r.Scheduler.Store() != nil {
-		_ = r.Scheduler.Store().Update(a)
-	}
+	r.persistAutomationBinding(a)
 	return sess, nil
+}
+
+// mostRecentSessionForWorkspace 返回当前 workspace 最近更新且未归档的会话。
+//
+// ListSessions 已按 UpdatedAt 倒序，取第一条未归档且工作区匹配的即可。
+// 没有可用会话时返回 nil，由调用方新建。
+func (r *Runtime) mostRecentSessionForWorkspace() *session.Session {
+	list, err := r.SessStore.ListSessions()
+	if err != nil {
+		return nil
+	}
+	for _, meta := range list {
+		if meta.Archived {
+			continue
+		}
+		// 工作区必须匹配：把结果写进另一个项目的对话是明确的错误。
+		if meta.WorkspacePath != "" && r.workspacePath != "" && meta.WorkspacePath != r.workspacePath {
+			continue
+		}
+		if sess, err := r.SessStore.LoadSession(meta.ID); err == nil {
+			return sess
+		}
+	}
+	return nil
+}
+
+// persistAutomationBinding 把执行会话绑定写回任务定义。
+// 写盘失败不阻断执行：绑定只是「下次复用哪个会话」的优化，丢了会重新走回退。
+func (r *Runtime) persistAutomationBinding(a *automation.Automation) {
+	if r.Scheduler == nil || r.Scheduler.Store() == nil {
+		return
+	}
+	_ = r.Scheduler.Store().Update(a)
 }
 
 // RunNextOffPeak 消费队首闲时任务。UI/CLI 在系统空闲或用户点击「运行下一个」时调用。
@@ -95,7 +151,12 @@ func (r *Runtime) executeDetachedTurn(ctx context.Context, sess *session.Session
 		detached.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
 	}
 
-	history, err := detached.ExecuteTurn(ctx, prompt, sess.Messages)
+	// 会话身份进工具 ctx：定时任务执行期间若再调 CronCreate，
+	// 归属仍应指向它所在的会话，而不是丢失成「无归属」。
+	// 这同时也让权限层按该会话隔离授权（Request.SessionID）。
+	runCtx := tools.ContextWithSession(ctx, sess.ID)
+
+	history, err := detached.ExecuteTurn(runCtx, prompt, sess.Messages)
 
 	// 自动化轮次同样消耗 token，必须计入使用统计；否则「总计 Tokens」长期偏低。
 	status := types.TurnUsageCompleted

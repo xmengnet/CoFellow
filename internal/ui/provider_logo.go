@@ -20,11 +20,12 @@ var (
 )
 
 // providerLogo 返回供应商品牌图标。
-// 优先取 ailogo 的彩色版，其次单色版；两者都没有时回落到通用方块图标。
+// 自定义供应商返回专属算力芯片图标；已知品牌优先取 ailogo 的彩色版，其次单色版；
+// 两者都没有时回落到通用方块图标。
 func providerLogo(id string) *ui.SVG {
 	key := strings.TrimSpace(strings.ToLower(id))
-	if key == "" {
-		return lucide.Box()
+	if key == "" || key == "custom" || strings.HasPrefix(key, "custom-") || key == "server" {
+		return lucide.Cpu()
 	}
 
 	logoMu.Lock()
@@ -47,6 +48,16 @@ func providerLogo(id string) *ui.SVG {
 
 	logoMiss[key] = true
 	return lucide.Box()
+}
+
+// providerConfigLogo 安全返回供应商实例的图标。
+// 针对自定义供应商（ID 以 custom- 开头，或非内置条目），强制拦截并展示专属芯片图标，
+// 杜绝误用或历史残留智谱等官方 logo。
+func providerConfigLogo(p *config.ProviderConfig) *ui.SVG {
+	if p == nil || strings.HasPrefix(p.ID, "custom-") || !p.Builtin || p.Logo == "custom" {
+		return lucide.Cpu()
+	}
+	return providerLogo(p.Logo)
 }
 
 // protocolLabel 接口协议的展示名。

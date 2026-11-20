@@ -10,6 +10,68 @@
 
 ---
 
+## 2026-11-20 内核与 UI 解耦 P1：多会话真并行
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **TurnRunner 抽象** | `internal/agent/session/turn_runner.go`：UI 不再依赖具体 `*loop.TurnLoop`（12 个方法的接口 + `ModelFactory`）。为「每会话一个 runner」铺路 | `turn_runner_test.go`（编译期断言 + 经接口跑一轮） |
+| **SessionSeat** | `seat.go` / `registry.go`：状态机、准入（Queue / StartNow）、队列、会话级授权、`Close` 回收。授权不落盘、不跨 seat、不跨进程 | `seat_test.go` 16 条（含并发 Submit 只有一个起跑、迟到收尾拒绝） |
+| **seat 收尾** | `finish.go` + `adapter.go`：落盘顺序（先 Save 再 RecordUsage）、中断保留半轮 + 标记、上下文分类落盘、`StoreRepo` 只覆盖 seat 拥有的字段 | `finish_test.go` 5 条、`adapter_test.go` 3 条 |
+| **多会话真并行** | `Runtime.NewSessionRunner(sessionID, workspacePath)`：每会话一个 TurnLoop（各自的 `turnMu`）。共享工具注册中心/记忆/模型客户端，隔离状态机与用量 | `parallel_test.go`：barrier 证明能同时进模型调用 + 反向证明同 runner 确实串行 |
+| **工作区快照** | `Registry.For(root)` + `WorkspaceCloner`：工具根从「进程内可写字段」改为「每轮只读快照」，不同工作区的会话不再互相踩 | `registry_snapshot_test.go` |
+| **按会话路由** | `activeAssist map[sessionID]`、工具事件进 `TurnEvent`、`RunningSessionID` → seat 状态。UI 只是投影 | `multi_session_test.go` 5 条、`e2e_parallel_test.go`（真实 SubmitPrompt 并发，barrier 判定） |
+| **授权按会话隔离** | `permission.Request.SessionID` + `scopeKey` 会话前缀 + `GrantToolsFor` / `RevokeSession` | `session_isolation_test.go` 4 条 |
+| **审批按 requestID** | 单槽 → 请求表；`SubmitPermissionByID`；「拒绝并停止」取消发起方会话而非当前显示会话 | `permission_route_test.go` 3 条 |
+| **计划模式按会话** | `plan.Registry`：每会话一个 Controller。方案文件按会话分，授权按会话发放 | `plan/registry_test.go` 4 条 |
+| **任务归属回投** | `tools.ContextWithSession` + `Automation.OriginSessionID`；三级回退（执行会话 → 创建会话 → 最近活跃 → 新建）；模型入参伪造无效 | `origin_session_test.go` 3 条、`automation_binding_test.go` 4 条 |
+| **CLI 收尾统一** | 改用 `seat.FinishTurnWith`：修掉「中断丢半轮」与「从不记录逐轮用量」两个既有缺陷 | `adapter_test.go` |
+| **运行中指示** | 侧栏 `ui.Spinner` 按会话渲染（与该任务未读点互斥） | `running_state_follow_test.go` |
+| **运行态收敛** | `ChatApp.Seats` 是唯一事实（UI 只做投影：查 `seat.State()`、`seat.FinishTurn`、`seat.CancelFunc()`）。消除 `runningSessions` 与 `Seat` 的双份状态 | `seat_test.go`、`concurrent_session_test.go` |
+| **热更新广播** | 六处热更新（提示词 / 工作区 / 技能 / 模型 / 记忆库 / 权限）广播到每会话 runner。此前 `syncSessionRunners` 定义了从未调用，多会话永远用旧配置 | `runner_sync_test.go` 3 条 |
+
+### 实测报障后的三轮修复
+
+多会话并行落地后，用户实测报了三批问题，全部定位并修复：
+
+| 症状 | 根因 | 修复 | 回归 |
+| --- | --- | --- | --- |
+| 切走再切回，正在跑的内容消失 | `hydrateMessagesLocked` 全量重建 `Messages`，但进行中的 assistant 消息不在磁盘历史里；`activeAssist` 成为孤儿指针（后续增量写进已丢弃的对象） | hydrate 后把活跃消息接回列表尾 | `concurrent_session_test.go` |
+| 切会话导致正在跑的会话用错工作区、界面卡顿 | `rebindWorkspaceLocked` 用「当前显示会话是否在跑」判断，从跑着的 A 切到空闲的 B 会触发 `SetWorkspace`，改掉 Runtime 级共享工具根；且 `SetWorkspace` 在 UI 线程（持锁）上重扫技能/插件/记忆 | 改用「任意会话是否在跑」判定 | `concurrent_session_test.go` |
+| 停不下来 / 没回答 / 加载动画消失 | `StopCurrentTurn` 在**持有 `app.mu` 时**调用 `cancel()`：同步 Dispatcher 立即死锁；异步 Dispatcher 回调堆积，表现为「点了没反应」 | 取 cancel 后先解锁再调用 | `long_turn_test.go` 2 条 |
+| 多会话答非所问 | 六处热更新只作用于主 TurnLoop，`syncSessionRunners` 从未调用 | 全部广播（见上表） | `runner_sync_test.go` |
+| 切会话丢失运行态（无身份轮次） | `anonymousTurnKey` 被写成字符串字面量而非常量引用 | 统一引用常量 | 既有 UI 测试覆盖 |
+
+> **状态**：多会话并行已实测可用（两个长轮次并行、来回切换、分别停止）。
+> 规范与分步计划：`docs/p1-session-seat-steps.md`、`docs/kernel-ui-decoupling-spec.md` §3–§5。
+>
+> **已知既有竞态**（非本次引入，干净 HEAD 上同样复现）：`tools/scheduler/interrupt_test.go`
+> 的 `blockingTool`、`agent/TestRuntime_AutomationRunnerExecutes`、`ui` 的
+> `composer.go` / `usage_view.go` 两条。
+>
+> **已知失败用例**（与多会话改动无关，设置页重构遗留）：
+> `ui/settings_geometry_test.go::TestModelProviderSectionLayout`
+> （断言缺 "Claude" 与 "模型（2）" badge）。
+
+---
+
+## 2026-11-20 本轮落地（内核与 UI 解耦 P0：TurnEvent + TurnSink）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **事件契约** | 新增 `internal/core/types/events.go`：`TurnEvent`（纯数据、可 JSON 往返）、`TurnSink`、`SeqSink`（补 SessionID / 盖章 Seq 与 At，换轮归零）、`MultiSink`（扇出且隔离单 sink panic）、`WithTurnSink` / `EmitTurnEvent(For)` | `internal/core/types/events_test.go`（JSON 往返 / seq 单调与换轮归零 / 缺 payload / 扇出与 panic 隔离 / 并发 Emit 唯一 seq） |
+| **流归属下沉** | 删除 `WithParentTurn` / `IsParentTurn`（及全仓未使用的 `SessionEvent`）；`StreamHandler` 只剩子代理 scoped 通道，父轮增量改经 ctx 里的 sink 发出。fail-closed 语义不变，判据从布尔标记换成「有没有 sink」 | `internal/model/stream_scope_test.go` 改写为 sink 断言（无 sink 静默 / 有 sink 投递 / agentScope 优先 / nil 与空增量） |
+| **轮次生命周期事件** | `TurnLoop` 入口发 `turn.started`（模型身份），`defer` 统一发 `turn.finished`（状态 / 用量 / 上下文分类），覆盖正常、中断、错误全部返回路径 | `go test ./internal/core/loop/` |
+| **定时任务不再串台** | detached 轮次的 ctx 不装 sink，因此复用同一个 `ModelClient` 也不会把正文写进当前对话（旧机制靠父轮布尔标记，loop 统一打标导致必然串台） | `internal/agent/detached_stream_test.go`（主轮 sink 收不到 detached 正文，且自身通道确非空） |
+| **三处 adapter** | UI：`internal/ui/turn_events.go` 把 delta 翻成既有渲染动作，`submitContent` 每轮装 `SeqSink`；CLI：`runTurn` 装 sink 输出到终端；自动化：不装（静默） | `internal/ui/turn_events_test.go`（分派 / 未知与畸形事件忽略 / 不改 IsStreaming） |
+| **子代理事件多订阅** | `SetObserver` → `AddSink(fn) (remove func())`：列表化、串行投递、单订阅者 panic 隔离、幂等取消 | `internal/core/subagent/events_test.go`（多订阅 / 取消 / panic 隔离） |
+| **顺手修复** | `known-issues §1` 的 `IsStreaming` 裸读：`View` 改为帧首带锁快照，新增 `IsStreamingSnapshot()` 供跨 goroutine 调用方使用 | `go test -race ./internal/ui/ -run 'TestChatApp_HeadlessUIRenderAndSend\|TestQueuedPromptAutoSendsAfterTurn\|TestInlineEditSaveButtonActuallyRegenerates'` |
+| **热切模型丢子代理流** | UI 两处热切模型（设置页保存 / 模型胶囊切换）原本新建 `StreamHandler` 时没有 scoped 回调，导致切模型后子代理卡停止更新且无报错。改为宿主注入 `ChatApp.ModelClientFactory`（Runtime 提供 `NewModelClient`），与构造路径共用同一工厂 | `go build ./...`、`go test ./internal/agent/ ./internal/ui/` |
+
+> 规范：`docs/kernel-ui-decoupling-spec.md` §3.0（盖章归属与 P0 范围）、§3.2（验收记录）。
+> **未完成**：`SessionSeat` / `AgentService`（P1）、工具事件收编进 sink、`permission.asked` / `question.asked` 事件真正发出。
+
+---
+
 ## 2026-11-19 本轮落地（Agent 编排对齐 P0/P1 部分）
 
 | 主题 | 变更 | 验证 |

@@ -83,7 +83,7 @@ func TestSubagentEmitsProgressEvents(t *testing.T) {
 
 	var mu sync.Mutex
 	var events []SubagentEvent
-	mgr.SetObserver(func(ev SubagentEvent) {
+	mgr.AddSink(func(ev SubagentEvent) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()
@@ -302,4 +302,73 @@ func TestSpawnRespectsLiveInstanceLimit(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("live instance slots were not released after cancellation")
+}
+
+// TestAddSinkSupportsMultipleSubscribers 验证多订阅：后注册者不再覆盖先注册者。
+//
+// 改造前 SetObserver 是单槽，UI 与日志（或未来的网关）同时订阅时，
+// 后注册的一方会让前一方静默失效，且没有任何报错。
+func TestAddSinkSupportsMultipleSubscribers(t *testing.T) {
+	mgr := NewManager(tools.NewRegistry(), &recordingModel{})
+
+	var mu sync.Mutex
+	var first, second []SubagentEvent
+	firstCount := func(ev SubagentEvent) {
+		mu.Lock()
+		first = append(first, ev)
+		mu.Unlock()
+	}
+	secondCount := func(ev SubagentEvent) {
+		mu.Lock()
+		second = append(second, ev)
+		mu.Unlock()
+	}
+	removeFirst := mgr.AddSink(firstCount)
+	mgr.AddSink(secondCount)
+
+	mgr.observe(SubagentEvent{Kind: EventStarted, AgentID: "a1"})
+	mgr.observe(SubagentEvent{Kind: EventFinished, AgentID: "a1"})
+
+	mu.Lock()
+	if len(first) != 2 || len(second) != 2 {
+		mu.Unlock()
+		t.Fatalf("both sinks should receive every event: first=%d second=%d", len(first), len(second))
+	}
+	mu.Unlock()
+
+	// 取消订阅后该订阅者不再收到事件，另一个不受影响；重复取消是幂等的。
+	removeFirst()
+	removeFirst()
+	mgr.observe(SubagentEvent{Kind: EventToolStart, AgentID: "a1"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(first) != 2 {
+		t.Fatalf("removed sink still received events: %d", len(first))
+	}
+	if len(second) != 3 {
+		t.Fatalf("surviving sink missed events: %d", len(second))
+	}
+}
+
+// TestAddSinkIsolatesPanics 验证一个订阅者 panic 不影响其它订阅者。
+func TestAddSinkIsolatesPanics(t *testing.T) {
+	mgr := NewManager(tools.NewRegistry(), &recordingModel{})
+
+	var mu sync.Mutex
+	got := 0
+	mgr.AddSink(func(SubagentEvent) { panic("boom") })
+	mgr.AddSink(func(SubagentEvent) {
+		mu.Lock()
+		got++
+		mu.Unlock()
+	})
+
+	mgr.observe(SubagentEvent{Kind: EventStarted, AgentID: "a1"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got != 1 {
+		t.Fatalf("healthy sink should still receive event, got %d", got)
+	}
 }

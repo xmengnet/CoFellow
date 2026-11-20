@@ -169,6 +169,17 @@ func (l *TurnLoop) Machine() *machine.TurnMachine {
 	return l.machine
 }
 
+// ResetMachine 把状态机复位到 Idle。
+//
+// 供 adapter 在切换会话后显式调用：上一轮可能停在 Error/Completing，
+// 而 PhaseError 只允许回到 Idle。轮次入口（ExecuteTurnWithContent）已做同样
+// 的自愈，但切换会话时需要立即复位，不能等到下一次提交。
+// 执行中调用无效——由调用方用「当前是否在跑」判断，这里不加锁兜底，
+// 避免和 turnMu 形成难以推理的嵌套。
+func (l *TurnLoop) ResetMachine() {
+	l.machine.Reset()
+}
+
 // Scheduler 获取底层 DAG 调度器
 func (l *TurnLoop) Scheduler() *scheduler.Scheduler {
 	return l.scheduler
@@ -188,6 +199,20 @@ func (l *TurnLoop) SetWorkspace(path string) {
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
 	l.opts.WorkspacePath = path
+}
+
+// HasMemory 报告当前是否接入了记忆召回（诊断/热更新验证用）。
+func (l *TurnLoop) HasMemory() bool {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.opts.Retriever != nil
+}
+
+// ModelIdentity 返回当前模型身份（诊断/热切换验证用）。
+func (l *TurnLoop) ModelIdentity() (string, string) {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.providerID, l.modelID
 }
 
 // SetMemory 热替换记忆召回与提炼器（切换项目后要换成新项目的记忆库）。
@@ -298,6 +323,32 @@ func (l *TurnLoop) resetUsage() {
 	l.usageMu.Unlock()
 }
 
+// turnIDSnapshot 读取本轮 ID。turnID 由 resetUsage 生成（受 usageMu 保护），
+// 轮次入口需要它来给事件盖章，因此提供一个只读访问器而不是放宽锁。
+func (l *TurnLoop) turnIDSnapshot() string {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
+	return l.turnID
+}
+
+// emitTurnFinished 发轮次终态事件。
+//
+// 用 LastTurnDetail 而不是 LastTurnUsage：adapter 需要完整的一轮事实
+// （步数、工具调用、是否含估算值），重连后的快照与本地渲染用的是同一份。
+// 该调用会读 usageMu，因此必须在 turnMu 内、且不与其它 usageMu 段嵌套。
+func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status types.TurnUsageStatus, turnErr error) {
+	rec := l.LastTurnDetail(status)
+	payload := types.TurnFinishedPayload{
+		Status:    string(status),
+		Usage:     rec.Totals(),
+		Breakdown: l.LastContextBreakdown(),
+	}
+	if turnErr != nil {
+		payload.ErrMessage = turnErr.Error()
+	}
+	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, payload)
+}
+
 // recordStep 记录一次模型步骤的用量与归属。
 //
 // 供应商未返回 usage 时按历史估算补齐并标记 Estimated：统计页据此区分
@@ -401,7 +452,10 @@ func (l *TurnLoop) ExecuteTurn(ctx context.Context, userPrompt string, history [
 }
 
 // ExecuteTurnWithContent 与 ExecuteTurn 相同，但用户输入可以携带内容块（图片/文件）。
-func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
+//
+// 返回值用命名参数，是为了让 defer 里的 turn.finished 能读到最终错误：
+// 轮次有十几处 return，逐处写终态事件必然会漏，且漏掉的那条正好是异常路径。
+func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types.ModelMessageContent, history []types.ModelMessage) (out []types.ModelMessage, err error) {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
 
@@ -415,6 +469,26 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 	l.resetUsage()
 	opts := l.optionsSnapshot()
+
+	// 轮次身份在 resetUsage 里刚生成；事件需要它来给 Seq 分轮。
+	// 只有轮次生命周期事件带 TurnID，正文增量不带（它属于当前轮）。
+	turnID := l.turnIDSnapshot()
+	defer func() {
+		status := types.TurnUsageCompleted
+		if err != nil {
+			status = types.TurnUsageError
+			if errors.Is(err, context.Canceled) {
+				status = types.TurnUsageCancelled
+			}
+		}
+		l.emitTurnFinished(ctx, turnID, status, err)
+	}()
+	// 一轮只发一次 started。模型身份用于 adapter 渲染模型胶囊。
+	_, providerID, modelID := l.modelSnapshot()
+	types.EmitTurnEventFor(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{
+		ModelID:    modelID,
+		ProviderID: providerID,
+	})
 
 	// 1. 状态机推进：Idle -> ProcessingInput
 	if err := l.machine.Transition(machine.PhaseProcessingInput); err != nil {
@@ -463,7 +537,11 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}
 
 	stepCount := 0
-	toolDefs := l.registry.List()
+	// 本轮工具快照：文件/检索/命令工具的根绑定在实例上，并行会话必须各自一份
+	// （kernel-ui-decoupling-spec.md §5 方案 A）。工作区相同与否都取快照——
+	// 判定「是否同工作区」会让两条路径的语义分叉，而拷贝 20 余项可以忽略。
+	turnRegistry := l.registry.For(opts.WorkspacePath)
+	toolDefs := turnRegistry.List()
 
 	for {
 		select {
@@ -497,16 +575,24 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 		// 调用模型发起流式推理
 		stepStart := time.Now()
-		// 标记父轮正文来源：客户端对这些增量才会写界面。
-		// 同一次轮次里更早调用的记忆召回选择器没有这个标记，它的输出因此被丢弃，
-		// 不会像以前那样把 ["a.md","b.md"] 之类塞进回复开头。
+		// 正文归属由 ctx 里的 TurnSink 决定，不再打父轮标记：
+		// adapter 装了 sink 才能收到增量，召回选择器/记忆提炼器/定时任务的 ctx
+		// 都没有 sink，它们的输出因此天然静默。
 		// 子代理的 ctx 从本 ctx 派生，但 emitText 先判 agent scope，所以不会被误判成父轮。
-		resp, err := client.Chat(types.WithParentTurn(ctx), history, toolDefs)
+		resp, err := client.Chat(ctx, history, toolDefs)
 		stepDuration := time.Since(stepStart)
 		if err != nil {
 			_ = l.machine.Transition(machine.PhaseError)
-			// 流式中被用户停止同样走中断语义：已收到的文本仍要落盘，
-			// 不能当成「模型请求失败」把半轮输出丢掉。
+			// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
+			// 避免丢弃半轮输出导致退出后历史丢失。
+			if resp != nil && (resp.Text != "" || len(resp.ToolCalls) > 0) {
+				assistantMsg := types.ModelMessage{
+					Role:      types.RoleAssistant,
+					Content:   types.NewTextContent(resp.Text),
+					ToolCalls: resp.ToolCalls,
+				}
+				history = append(history, assistantMsg)
+			}
 			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
 		}
 		l.recordUsage(resp.Usage)
@@ -574,10 +660,10 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 		// 权限预检：Allow 才执行；Ask 阻塞等待用户；Deny / 无审批器直接生成拒绝结果。
 		// 这一步可能把状态机推进到 AwaitingPermission，因此后面的 ExecutingTools 对两条路径都合法。
-		decisions, permErr := l.checkPermissions(ctx, opts, resp.ToolCalls)
+		decisions, permErr := l.checkPermissions(ctx, turnRegistry, opts, resp.ToolCalls)
 		if permErr != nil {
 			results := interruptedResults(resp.ToolCalls, permErr)
-			l.appendToolBatch(&history, opts, stepCount, resp.ToolCalls, results)
+			l.appendToolBatch(ctx, turnID, &history, opts, stepCount, resp.ToolCalls, results)
 			_ = l.machine.Transition(machine.PhaseError)
 			return history, fmt.Errorf("permission check failed: %w", interruptErr(permErr))
 		}
@@ -586,8 +672,15 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		}
 
 		// 广播 start：UI 在模型思考结束时就画出工具卡（包含被权限拒绝的调用，让用户看到原因）。
-		if opts.OnToolStart != nil {
-			for _, c := range resp.ToolCalls {
+		//
+		// 两条通道并存，不是过渡期妥协：
+		//   - OnToolStart 回调属于「本 TurnLoop 实例的宿主」（子代理的 child loop 用它
+		//     把进度镜像到子代理卡）；
+		//   - TurnEvent 属于「这条流的目的地」，按 ctx 里的 sink 路由，因此多会话
+		//     并行时不会串台（UI 用 SessionID 区分）。
+		// 子代理的 child loop 没有 sink，所以不会重复上报到父会话。
+		for _, c := range resp.ToolCalls {
+			if opts.OnToolStart != nil {
 				opts.OnToolStart(ToolEvent{
 					Step:   stepCount,
 					CallID: c.ID,
@@ -595,6 +688,12 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					Input:  string(c.Input),
 				})
 			}
+			types.EmitTurnEventFor(ctx, turnID, types.EventToolStart, types.ToolStartPayload{
+				Step:   stepCount,
+				CallID: c.ID,
+				Name:   c.Name,
+				Input:  string(c.Input),
+			})
 		}
 
 		// 只把 Allow 的调用交给调度器；被拒绝的调用直接生成失败结果，
@@ -625,7 +724,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 中断闭合（parity spec P1-4）：调度器现在保证任何中断路径上每个调用都有结果；
 		// 这里额外兜底一次，确保「ToolCall 数量 == ToolResult 数量」这条铁律
 		// 不会因为任何新的提前返回路径被打破。
-		execResults, schedErr := l.scheduler.ExecuteCalls(ctx, allowedCalls)
+		execResults, schedErr := l.scheduler.ExecuteCallsWith(ctx, turnRegistry, allowedCalls)
 		if len(execResults) != len(allowedCalls) {
 			execResults = fillInterruptedResults(allowedCalls, execResults, schedErr)
 		}
@@ -634,7 +733,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		}
 		// 先写 ToolResult 再返回错误：中断/失败也要让历史保持闭合，
 		// 否则下一条用户消息会带着悬空 ToolCall 发给模型。
-		l.appendToolBatch(&history, opts, stepCount, resp.ToolCalls, results)
+		l.appendToolBatch(ctx, turnID, &history, opts, stepCount, resp.ToolCalls, results)
 		if schedErr != nil {
 			_ = l.machine.Transition(machine.PhaseError)
 			return history, fmt.Errorf("tool scheduler execution failed: %w", interruptErr(schedErr))
@@ -659,7 +758,7 @@ func (l *TurnLoop) optionsSnapshot() TurnLoopOptions {
 
 // checkPermissions 按模型返回顺序做权限预检；Ask 会阻塞到用户决策或 ctx 取消。
 // 任一调用被拒绝不会中断整批：拒绝结果与授权调用一起按原顺序回填，模型能继续处理。
-func (l *TurnLoop) checkPermissions(ctx context.Context, opts TurnLoopOptions, calls []types.ModelToolCall) ([]permission.Decision, error) {
+func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registry, opts TurnLoopOptions, calls []types.ModelToolCall) ([]permission.Decision, error) {
 	decisions := make([]permission.Decision, len(calls))
 	for i := range decisions {
 		decisions[i] = permission.Decision{Kind: permission.Allow}
@@ -671,10 +770,17 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, opts TurnLoopOptions, c
 	asked := false
 	for i, c := range calls {
 		var meta tools.ToolMetadata
-		if tool, ok := l.registry.Get(c.Name); ok {
+		if tool, ok := registry.Get(c.Name); ok {
 			meta = tool.Metadata()
 		}
-		req := permission.Request{ToolName: c.Name, Input: c.Input, Meta: meta}
+		// SessionID 来自执行 ctx（由 seat 注入）：会话级授权必须按会话隔离，
+		// 否则并行的两个会话会互相放行对方的「始终允许」与本会话授权。
+		req := permission.Request{
+			ToolName:  c.Name,
+			Input:     c.Input,
+			Meta:      meta,
+			SessionID: tools.SessionFromContext(ctx),
+		}
 		d, err := opts.Permission.Check(ctx, req)
 		if err != nil {
 			return decisions, err
@@ -709,7 +815,7 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, opts TurnLoopOptions, c
 //
 // 防御：results 可能短于 calls（例如中断路径只补齐了一部分），
 // 此时为缺位调用补一条「无结果」记录，绝不让 ToolResult 数量少于 ToolCall。
-func (l *TurnLoop) appendToolBatch(history *[]types.ModelMessage, opts TurnLoopOptions, step int, calls []types.ModelToolCall, results []scheduler.ExecutionResult) {
+func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *[]types.ModelMessage, opts TurnLoopOptions, step int, calls []types.ModelToolCall, results []scheduler.ExecutionResult) {
 	for i, c := range calls {
 		var res scheduler.ExecutionResult
 		if i < len(results) {
@@ -730,6 +836,10 @@ func (l *TurnLoop) appendToolBatch(history *[]types.ModelMessage, opts TurnLoopO
 		if res.Output == "" && res.Error != nil {
 			res.Output = res.Error.Error()
 		}
+		errText := ""
+		if res.Error != nil {
+			errText = res.Error.Error()
+		}
 		if opts.OnToolEnd != nil {
 			opts.OnToolEnd(ToolEvent{
 				Step:       step,
@@ -740,6 +850,16 @@ func (l *TurnLoop) appendToolBatch(history *[]types.ModelMessage, opts TurnLoopO
 				DurationMs: res.DurationMs,
 			})
 		}
+		// 与 start 同一原则：回调给宿主（子代理卡），事件给这条流的目的地。
+		// 这里必须放在 recordToolResult 之前——事件是旁路能力，不能影响统计。
+		types.EmitTurnEventFor(ctx, turnID, types.EventToolEnd, types.ToolEndPayload{
+			Step:       step,
+			CallID:     res.ToolCallID,
+			Name:       res.ToolName,
+			Output:     res.Output,
+			Err:        errText,
+			DurationMs: res.DurationMs,
+		})
 		// 工具结算写入本轮明细：调用次数与失败率/耗时都从这里来，
 		// 与 UI 的 OnToolEnd 回调分开记录（回调可缺失，统计不能因此丢数据）。
 		l.recordToolResult(res.ToolName, res.Error != nil, res.DurationMs)

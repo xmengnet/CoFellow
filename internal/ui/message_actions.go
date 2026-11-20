@@ -183,12 +183,15 @@ func (app *ChatApp) restoreInputLocked() {
 }
 
 // resetTurnMachineLocked 把上一轮可能遗留的 Error/Completing 状态复位到 Idle。
-// 流式中不能复位，否则会干扰仍在执行的轮次。
+//
+// 只要引擎仍有任何会话在跑（isEngineBusyLocked），绝对不得调用 ResetMachine，
+// 否则会强行把后台正在执行轮次的状态机篡改为 PhaseIdle，导致其下一步状态转移失败而整轮崩溃。
+// 此外，TurnLoop 入口（ExecuteTurnWithContent）自身已具备自愈复位机制。
 func (app *ChatApp) resetTurnMachineLocked() {
-	if app.IsStreaming || app.TurnLoop == nil {
+	if app.isEngineBusyLocked() || app.Runner == nil {
 		return
 	}
-	app.TurnLoop.Machine().Reset()
+	app.Runner.ResetMachine()
 }
 
 // activateSessionLocked 切换活动会话：暂存/恢复草稿、hydrate、重绑工作区并复位状态机。
@@ -216,6 +219,13 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
+	// 该会话若仍在执行一轮，它的活跃 assistant 消息（正在接收增量）不在
+	// sess.Messages 里（历史只在轮次结束时写回）。hydrate 会重建整个列表，
+	// 若不把它接回去，用户切走再回来会看到「正在跑的内容没了」，
+	// 而后续增量会继续写进一个已经不在列表里的对象——表现为有输出但看不见。
+	if live := app.activeAssist[sess.ID]; live != nil {
+		app.Messages = append(app.Messages, live)
+	}
 	app.LastPromptTokens = estimateContextTokens(sess.Messages)
 	app.LastCachedTokens = 0
 	app.LastBreakdown = breakdownForSession(sess)
@@ -223,6 +233,13 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	app.restoreAttachmentsLocked()
 	app.rebindWorkspaceLocked(sess.WorkspacePath)
 	app.resetTurnMachineLocked()
+	// 切回某会话时恢复它的活跃 assistant 消息：该会话的轮次可能仍在后台跑，
+	// 增量要继续写进它自己的那条消息，而不是新会话的。
+	app.syncActiveAssistForCurrentLocked()
+	// 切换会话必须重算运行态：新会话可能有自己的轮次在跑（后台执行），
+	// 也可能什么都没跑。旧实现留着全局 IsStreaming=true，会让新会话的
+	// 编辑/重试/分支全部被误禁用。
+	app.syncStreamingFlagsLocked()
 	app.ListState.FollowEnd = false
 	app.ListState.ScrollToEnd()
 }
@@ -254,7 +271,7 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		return
 	}
 	app.mu.Lock()
-	if app.IsStreaming {
+	if app.isStreamingLocked() {
 		app.StatusMessage = "请先停止当前响应再编辑"
 		app.mu.Unlock()
 		return
@@ -300,7 +317,7 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 // retryLastTurn 重新生成最后一轮：删掉该轮 assistant 回复，保留原用户提问并重新执行。
 func (app *ChatApp) retryLastTurn() {
 	app.mu.Lock()
-	if app.IsStreaming {
+	if app.isStreamingLocked() {
 		app.StatusMessage = "请先停止当前响应再重试"
 		app.mu.Unlock()
 		return
@@ -346,7 +363,7 @@ func (app *ChatApp) retryLastTurn() {
 // 最后一条完成的 assistant 上点击等价于复制整个会话。
 func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 	app.mu.Lock()
-	if app.IsStreaming {
+	if app.isStreamingLocked() {
 		app.StatusMessage = "请先停止当前响应再分支"
 		app.mu.Unlock()
 		return

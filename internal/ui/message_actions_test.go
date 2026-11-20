@@ -16,9 +16,10 @@ func waitForTurnIdle(t *testing.T, app *ChatApp) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		app.mu.Lock()
-		idle := !app.IsStreaming && app.activeAssistMsg == nil
+		noAssist := app.activeAssistMsg == nil
 		app.mu.Unlock()
-		if idle {
+		// IsStreamingSnapshot 自带锁，不能套在 app.mu 里调用。
+		if !app.IsStreamingSnapshot() && noAssist {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)

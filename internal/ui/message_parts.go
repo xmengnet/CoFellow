@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"time"
 
 	"zcode-go/internal/core/types"
 )
@@ -30,12 +31,23 @@ const (
 	PartTool PartKind = "tool"
 )
 
+// ReasoningItem 记录一段思考的展示状态与流式生命周期。
+// 原版依据：对齐 ToolDisplayItem，将展开状态与流式完成状态下沉到片段自身，
+// 避免同轮多段思考共享单条消息的 ReasoningOpen 导致全部联动展开/关闭。
+type ReasoningItem struct {
+	Open      bool          // 用户是否手动展开本段思考
+	Streaming bool          // 本段思考是否仍在流式接收中
+	StartedAt time.Time     // 开始时间
+	Duration  time.Duration // 耗时（完成时结算）
+}
+
 // MessagePart 是助手消息里的一个有序片段。
-// Text 只在 reasoning / text 时有意义；Tool 只在 tool 时非 nil。
+// Text 只在 reasoning / text 时有意义；Tool 只在 tool 时非 nil；Reasoning 只在 reasoning 时非 nil。
 type MessagePart struct {
-	Kind PartKind
-	Text string
-	Tool *ToolDisplayItem
+	Kind      PartKind
+	Text      string
+	Tool      *ToolDisplayItem
+	Reasoning *ReasoningItem
 }
 
 // rebuildDerived 把 Parts 投影回 Text / Reasoning / Tools。
@@ -68,6 +80,24 @@ func rebuildDerived(m *ChatMessageItem) {
 	m.Tools = tools
 }
 
+// finishStreamingReasoning 把所有仍标记为 Streaming 的思考片段置为完成，并记录耗时。
+// 原因：模型一旦开始吐正文、执行工具或开启新一段思考，前序思考必定已经结束，
+// 不能因为整轮交互未结束（m.Done == false）而让前序思考一直显示「正在思考」与扫光动画。
+func finishStreamingReasoning(m *ChatMessageItem) {
+	if m == nil {
+		return
+	}
+	now := time.Now()
+	for i := range m.Parts {
+		if m.Parts[i].Kind == PartReasoning && m.Parts[i].Reasoning != nil && m.Parts[i].Reasoning.Streaming {
+			m.Parts[i].Reasoning.Streaming = false
+			if !m.Parts[i].Reasoning.StartedAt.IsZero() && m.Parts[i].Reasoning.Duration == 0 {
+				m.Parts[i].Reasoning.Duration = now.Sub(m.Parts[i].Reasoning.StartedAt)
+			}
+		}
+	}
+}
+
 // appendReasoning 把增量并进末尾的 reasoning part；末尾不是同类则新建。
 // 「末尾同类才追加」正是把 思考→文本→工具 的切换点固化成 part 边界的规则。
 func appendReasoning(m *ChatMessageItem, chunk string) {
@@ -76,9 +106,21 @@ func appendReasoning(m *ChatMessageItem, chunk string) {
 	}
 	if n := len(m.Parts); n > 0 && m.Parts[n-1].Kind == PartReasoning {
 		m.Parts[n-1].Text += chunk
+		if m.Parts[n-1].Reasoning == nil {
+			m.Parts[n-1].Reasoning = &ReasoningItem{Streaming: true, StartedAt: time.Now()}
+		} else {
+			m.Parts[n-1].Reasoning.Streaming = true
+		}
 		return
 	}
-	m.Parts = append(m.Parts, MessagePart{Kind: PartReasoning, Text: chunk})
+	// 新开一段思考前，先将此前可能存在的思考片段标记为非流式状态。
+	finishStreamingReasoning(m)
+	r := &ReasoningItem{
+		Open:      false,
+		Streaming: true,
+		StartedAt: time.Now(),
+	}
+	m.Parts = append(m.Parts, MessagePart{Kind: PartReasoning, Text: chunk, Reasoning: r})
 }
 
 // appendText 把增量并进末尾的 text part；末尾不是同类则新建。
@@ -87,6 +129,8 @@ func appendText(m *ChatMessageItem, chunk string) {
 	if m == nil || chunk == "" {
 		return
 	}
+	// 开始输出正文，前序所有思考片段必定已经结束流式阶段。
+	finishStreamingReasoning(m)
 	if n := len(m.Parts); n > 0 && m.Parts[n-1].Kind == PartText {
 		m.Parts[n-1].Text += chunk
 		return
@@ -99,6 +143,8 @@ func upsertToolStart(m *ChatMessageItem, callID, name, input string) {
 	if m == nil || callID == "" {
 		return
 	}
+	// 开始执行工具，前序所有思考片段必定已经结束流式阶段。
+	finishStreamingReasoning(m)
 	if part := findToolPart(m, callID); part != nil {
 		part.Tool.ToolName = name
 		if input != "" {

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -53,8 +55,13 @@ func (p PermissionPrompt) RiskLabel() string {
 // PermissionPromptState 是一个正在等待用户决策的审批请求。
 // answer 由 AskPermission 创建、SubmitPermission 投递，容量 1 且只被消费一次。
 type PermissionPromptState struct {
-	prompt PermissionPrompt
-	answer chan permission.Decision
+	// RequestID 唯一标识这次审批。回答必须带回同一个 ID，
+	// 否则多会话并行时 A 的点击会投递给 B 的等待者。
+	RequestID string
+	// SessionID 是发起审批的会话：卡片上显示归属，回答也按会话取消对应轮次。
+	SessionID string
+	prompt    PermissionPrompt
+	answer    chan permission.Decision
 }
 
 // AskPermission 实现 permission.Broker。
@@ -66,6 +73,8 @@ type PermissionPromptState struct {
 //     调用方据此把剩余调用补齐为失败结果，不会留下悬空 ToolCall。
 func (app *ChatApp) AskPermission(ctx context.Context, req permission.Request) (permission.Decision, error) {
 	state := &PermissionPromptState{
+		RequestID: newRequestID(),
+		SessionID: req.SessionID,
 		prompt: PermissionPrompt{
 			ToolName: req.ToolName,
 			Risk:     riskOfRequest(app, req),
@@ -75,9 +84,18 @@ func (app *ChatApp) AskPermission(ctx context.Context, req permission.Request) (
 		answer: make(chan permission.Decision, 1),
 	}
 
-	// 先登记再重绘：UI 线程读取 PendingPermission 时一定能看到同一条请求。
+	// 先登记再重绘：UI 线程读取时一定能看到这条请求。
+	// 登记到请求表而不是单槽：多会话并行时可能同时有多条审批在等待，
+	// 单槽会让后到的覆盖先到的——先到的执行协程就永远等不到回答。
 	app.mu.Lock()
-	app.PendingPermission = state
+	if app.PendingPermissions == nil {
+		app.PendingPermissions = make(map[string]*PermissionPromptState)
+	}
+	app.PendingPermissions[state.RequestID] = state
+	// 让审批卡显示最早的一条（保持「先来先答」的直觉）。
+	if app.PendingPermission == nil {
+		app.PendingPermission = state
+	}
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 
@@ -96,9 +114,13 @@ func (app *ChatApp) AskPermission(ctx context.Context, req permission.Request) (
 func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scope, reason string, stopTurn bool) {
 	app.mu.Lock()
 	state := app.PendingPermission
-	app.PendingPermission = nil
+	if state != nil {
+		delete(app.PendingPermissions, state.RequestID)
+	}
+	// 队列里还有其它会话的审批时，把下一条顶上来，不要留空卡片。
+	app.PendingPermission = app.earliestPendingLocked()
 	app.ModeMenuOpen = false
-	cancel := app.CancelTurn
+	cancel := app.cancelForSessionLocked(sessionIDOf(state))
 	app.mu.Unlock()
 
 	if state == nil {
@@ -106,19 +128,83 @@ func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scop
 		return
 	}
 
-	state.answer <- permission.Decision{Kind: kind, Scope: scope, Reason: reason}
+	// 非阻塞投递：等待方可能已因 ctx 取消而退出（容量 1 且只被消费一次，
+	// 但先投递再取消的语义要求不能在这里阻塞 UI 线程）。
+	select {
+	case state.answer <- permission.Decision{Kind: kind, Scope: scope, Reason: reason}:
+	default:
+	}
 
 	if stopTurn && cancel != nil {
 		// 「拒绝并停止本轮」：先投递拒绝结果（保证 ToolResult 闭合），再取消 ctx。
+		// 取消的是**发起这次审批的会话**的轮次，而不是当前显示的会话——
+		// 用户可能在别处点到了这张卡。
 		cancel()
 	}
+}
+
+// SubmitPermissionByID 按 requestID 回答（多会话并行的正确入口）。
+//
+// 与 SubmitPermission 的区别：后者隐含「当前显示的那张卡」，前者显式指定。
+// 手机/Bot adapter 必须用这个版本——它们没有「当前显示」的概念。
+func (app *ChatApp) SubmitPermissionByID(requestID string, kind permission.Kind, scope permission.Scope, reason string, stopTurn bool) bool {
+	app.mu.Lock()
+	state := app.PendingPermissions[requestID]
+	if state == nil {
+		// 过期或未知的 requestID：绝不投递给「当前」的等待者。
+		app.mu.Unlock()
+		return false
+	}
+	delete(app.PendingPermissions, requestID)
+	if app.PendingPermission == state {
+		app.PendingPermission = app.earliestPendingLocked()
+	}
+	app.ModeMenuOpen = false
+	cancel := app.cancelForSessionLocked(state.SessionID)
+	app.mu.Unlock()
+
+	select {
+	case state.answer <- permission.Decision{Kind: kind, Scope: scope, Reason: reason}:
+	default:
+	}
+	if stopTurn && cancel != nil {
+		cancel()
+	}
+	app.dispatchUI(func() {})
+	return true
+}
+
+// earliestPendingLocked 返回仍待回答的一条审批（优先当前会话，其次任意）。
+// 调用方需持有 app.mu。
+func (app *ChatApp) earliestPendingLocked() *PermissionPromptState {
+	var fallback *PermissionPromptState
+	for _, s := range app.PendingPermissions {
+		if app.CurrentSession != nil && s.SessionID == app.CurrentSession.ID {
+			return s
+		}
+		if fallback == nil || s.RequestID < fallback.RequestID {
+			fallback = s
+		}
+	}
+	return fallback
+}
+
+// sessionIDOf 安全读取 state 的会话 ID。
+func sessionIDOf(state *PermissionPromptState) string {
+	if state == nil {
+		return ""
+	}
+	return state.SessionID
 }
 
 // clearPendingPermission 清空等待态；只在仍是同一条请求时生效，避免误清后续请求。
 func (app *ChatApp) clearPendingPermission(state *PermissionPromptState) {
 	app.mu.Lock()
+	if state != nil {
+		delete(app.PendingPermissions, state.RequestID)
+	}
 	if app.PendingPermission == state {
-		app.PendingPermission = nil
+		app.PendingPermission = app.earliestPendingLocked()
 	}
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
@@ -238,6 +324,42 @@ func permissionRiskTagColor(risk permission.Risk) display.TagColor {
 	default:
 		return display.TagGray
 	}
+}
+
+// newRequestID 生成审批请求 ID。
+//
+// 用单调计数 + 进程启动纳秒前缀，保证同一进程内唯一且在日志里可排序；
+// 不引入 uuid 依赖——这个 ID 只在本进程内路由，不需要全局唯一性。
+var requestIDMu sync.Mutex
+var requestIDSeq uint64
+var requestIDPrefix = time.Now().UnixNano()
+
+func newRequestID() string {
+	requestIDMu.Lock()
+	requestIDSeq++
+	seq := requestIDSeq
+	requestIDMu.Unlock()
+	return fmt.Sprintf("req_%d_%d", requestIDPrefix, seq)
+}
+
+// cancelForSessionLocked 返回指定会话的轮次取消函数。
+// 调用方需持有 app.mu。
+//
+// 与 cancelForCurrentLocked 的区别：审批卡可能属于**别的**会话
+// （用户切换会话后旧卡还在），停止轮次必须停发起方，不是当前显示的那个。
+func (app *ChatApp) cancelForSessionLocked(sessionID string) context.CancelFunc {
+	if app.Seats == nil {
+		return nil
+	}
+	key := sessionID
+	if key == "" {
+		key = anonymousTurnKey
+	}
+	seat := app.Seats.Get(key)
+	if seat == nil {
+		return nil
+	}
+	return seat.CancelFunc()
 }
 
 // 编译期断言：ChatApp 必须满足内核的 Broker 接口。

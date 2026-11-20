@@ -161,7 +161,7 @@ func (app *ChatApp) RemoveProjects(ids []string) {
 	if removed[app.DraftProjectID] {
 		app.DraftProjectID = ""
 		app.DraftProjectName = ""
-		app.DraftWorkspacePath = "."
+		app.DraftWorkspacePath = config.DefaultWorkspaceDir()
 	}
 	if app.CurrentSession != nil && removed[app.CurrentSession.ProjectID] {
 		app.CurrentSession.ProjectID = ""

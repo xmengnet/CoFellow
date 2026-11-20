@@ -214,10 +214,43 @@ func TestGetGreetingByTime(t *testing.T) {
 		time.Date(2026, 11, 18, 20, 0, 0, 0, time.Local),
 		time.Date(2026, 11, 18, 23, 0, 0, 0, time.Local),
 	}
-	for _, tm := range times {
-		greeting := getGreetingByTime(tm)
-		if strings.TrimSpace(greeting) == "" {
-			t.Fatalf("greeting for time %v was empty", tm)
+		for _, tm := range times {
+			greeting := getGreetingByTime(tm)
+			if strings.TrimSpace(greeting) == "" {
+				t.Fatalf("greeting for time %v was empty", tm)
+			}
 		}
 	}
+
+func TestChatApp_SmartFollowEnd(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "hello", Done: true},
+		{ID: 2, Role: types.RoleAssistant, Text: "streaming content", Done: false},
+	}
+	app.IsStreaming = true
+	app.ShowBackToBottom = true
+
+	const winW, winH = 1180, 800
+	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 验证回到底部按钮存在（带 "回到底部" 文案与 "Back to bottom" label）
+	if _, ok := tt.Find("Back to bottom"); !ok {
+		t.Fatal("expected 'Back to bottom' button")
+	}
+	if _, ok := tt.Find("回到底部"); !ok {
+		t.Fatal("expected '回到底部' text on back-to-bottom button")
+	}
+
+	tt.Click("Back to bottom")
+	tt.Frame()
+
+	if !app.ListState.FollowEnd {
+		t.Fatal("clicking back to bottom should enable FollowEnd")
+	}
+	if app.ShowBackToBottom {
+		t.Fatal("ShowBackToBottom should be cleared")
+	}
 }
+

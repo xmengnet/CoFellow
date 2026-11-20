@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zcode-go/internal/config"
 )
 
 // 本文件提供只读的 Git 仓库信息读取，用于草稿态 Composer 的分支展示。
@@ -119,13 +121,15 @@ func resolveGitDir(workspacePath string) (string, error) {
 func workspaceDisplayName(workspacePath string) string {
 	dir := strings.TrimSpace(workspacePath)
 	if dir == "" || dir == "." {
-		if cwd, err := os.Getwd(); err == nil {
-			dir = cwd
-		}
+		dir = config.DefaultWorkspaceDir()
+	}
+	defaultWs := config.DefaultWorkspaceDir()
+	if filepath.Clean(dir) == filepath.Clean(defaultWs) {
+		return "默认工作区"
 	}
 	base := filepath.Base(dir)
 	if base == "" || base == "." || base == "/" {
-		return "当前目录"
+		return "默认工作区"
 	}
 	return base
 }

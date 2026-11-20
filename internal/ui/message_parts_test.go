@@ -171,6 +171,47 @@ func TestEmptyChunkIgnored(t *testing.T) {
 	}
 }
 
+// 验证流式过程中，当模型开始调用工具或输出正文时，前序思考段的 Streaming 状态自动置为完成，
+// 避免因为整轮未完成（m.Done == false）导致思考卡永久处于「正在思考」与扫光动画中。
+func TestReasoningPartsStreamingFinishesOnTextOrTool(t *testing.T) {
+	m := &ChatMessageItem{Role: types.RoleAssistant, Done: false}
+
+	// 1. 思考段 1 开始输出
+	appendReasoning(m, "思考第一步")
+	if len(m.Parts) != 1 || m.Parts[0].Kind != PartReasoning {
+		t.Fatalf("expected 1 reasoning part: %+v", m.Parts)
+	}
+	r1 := m.Parts[0].Reasoning
+	if r1 == nil || !r1.Streaming {
+		t.Fatalf("expected reasoning 1 to be streaming")
+	}
+
+	// 2. 调用工具开始：思考段 1 必须立即退出 Streaming
+	upsertToolStart(m, "call-1", "Read", `{"path":"a.txt"}`)
+	if r1.Streaming {
+		t.Fatalf("expected reasoning 1 to stop streaming after tool start")
+	}
+
+	// 3. 工具结束后又进行第二段思考
+	appendReasoning(m, "思考第二步")
+	if len(m.Parts) != 3 || m.Parts[2].Kind != PartReasoning {
+		t.Fatalf("expected 3 parts with reasoning at index 2: %+v", m.Parts)
+	}
+	r2 := m.Parts[2].Reasoning
+	if r2 == nil || !r2.Streaming {
+		t.Fatalf("expected reasoning 2 to be streaming")
+	}
+	if r1.Streaming {
+		t.Fatalf("reasoning 1 should remain non-streaming")
+	}
+
+	// 4. 正文开始吐字：思考段 2 必须立即退出 Streaming
+	appendText(m, "这是正文")
+	if r2.Streaming {
+		t.Fatalf("expected reasoning 2 to stop streaming after text append")
+	}
+}
+
 func kindsOf(m *ChatMessageItem) []PartKind {
 	out := make([]PartKind, 0, len(m.Parts))
 	for _, p := range m.Parts {

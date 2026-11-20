@@ -108,8 +108,8 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 			}
 		}
 
-		// 3. 档位圆点：等分位置各画一个小点，越过它时用白色提高对比。
-		for i := 1; i < levels-1; i++ {
+		// 3. 档位圆点：两端及各等分刻度位置均绘制小圆点，越过它时用白色提高对比。
+		for i := 0; i < levels; i++ {
 			dotFrac := float32(i) / float32(levels-1)
 			cx := r.X + inset + trackW*dotFrac
 			cy := r.Y + r.H/2

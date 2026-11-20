@@ -19,6 +19,9 @@ type GrepTool struct{ Root string }
 
 func (t *GrepTool) SetWorkspaceRoot(root string) { t.Root = root }
 
+// CloneWithRoot 产出绑定指定根的独立副本。
+func (t *GrepTool) CloneWithRoot(root string) any { return &GrepTool{Root: root} }
+
 func (t *GrepTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:           "grep",

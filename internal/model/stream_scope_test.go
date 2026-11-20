@@ -7,27 +7,57 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 本文件锁定「流归属」的两条语义（docs/message-stream-rendering-spec.md §3.1）：
-//  1. fail-closed：没有显式父轮标记的调用不得写界面；
-//  2. 子代理优先：ctx 同时带 agent scope 与父轮标记时，只能走 scoped 通道。
+// 本文件锁定「流归属」的两条语义（kernel-ui-decoupling-spec.md §3、
+// docs/message-stream-rendering-spec.md §3.1）：
+//  1. fail-closed：ctx 里没有 TurnSink 的调用不得产生任何事件；
+//  2. 子代理优先：ctx 同时带 agent scope 与 sink 时，只能走 scoped 通道。
 //
 // 触发场景：记忆召回选择器复用同一个 client，输出 ["a.md","b.md"] 被当成父轮正文，
 // 用户在回复开头看到一串文件名。
 
 // recorder 记录每个通道收到的增量，用来断言「谁收到了什么」。
 type recorder struct {
-	text    []string
+	events  []types.TurnEvent
 	scopedT []string
-	reason  []string
 	scopedR []string
 	scopes  []string
 }
 
-func newRecorder() (*StreamHandler, *recorder) {
+// text / reasoning 便捷取父轮通道收到的正文，让断言读起来与改造前一致。
+func (r *recorder) text() []string {
+	var out []string
+	for _, ev := range r.events {
+		if ev.Kind != types.EventText {
+			continue
+		}
+		var p types.DeltaPayload
+		if ev.DecodePayload(&p) == nil {
+			out = append(out, p.Text)
+		}
+	}
+	return out
+}
+
+func (r *recorder) reason() []string {
+	var out []string
+	for _, ev := range r.events {
+		if ev.Kind != types.EventReasoning {
+			continue
+		}
+		var p types.DeltaPayload
+		if ev.DecodePayload(&p) == nil {
+			out = append(out, p.Text)
+		}
+	}
+	return out
+}
+
+func newRecorder() (*StreamHandler, *recorder, *types.SeqSink) {
 	r := &recorder{}
+	sink := &types.SeqSink{OnEvent: func(ev types.TurnEvent) {
+		r.events = append(r.events, ev)
+	}}
 	h := &StreamHandler{
-		OnText:      func(chunk string) { r.text = append(r.text, chunk) },
-		OnReasoning: func(chunk string) { r.reason = append(r.reason, chunk) },
 		OnScopedText: func(scope, chunk string) {
 			r.scopedT = append(r.scopedT, chunk)
 			r.scopes = append(r.scopes, scope)
@@ -37,58 +67,57 @@ func newRecorder() (*StreamHandler, *recorder) {
 			r.scopes = append(r.scopes, scope)
 		},
 	}
-	return h, r
+	return h, r, sink
 }
 
-// 未打标的 ctx（召回器 / 提炼器 / 连接测试都是这种）必须完全静默。
-func TestEmitDropsUnmarkedCalls(t *testing.T) {
-	h, r := newRecorder()
+// 没有 sink 的 ctx（召回器 / 提炼器 / 连接测试 / 定时任务都是这种）必须完全静默。
+func TestEmitDropsCallsWithoutSink(t *testing.T) {
+	h, r, _ := newRecorder()
 
 	h.emitText(context.Background(), `["user-language-chinese.md","zcode-project-workspace.md"]`)
 	h.emitReasoning(context.Background(), "selecting relevant memories")
 
-	if len(r.text) != 0 {
-		t.Fatalf("unmarked text leaked into parent channel: %v", r.text)
-	}
-	if len(r.reason) != 0 {
-		t.Fatalf("unmarked reasoning leaked into parent channel: %v", r.reason)
+	if len(r.events) != 0 {
+		t.Fatalf("call without sink leaked into parent channel: %v", r.events)
 	}
 	if len(r.scopedT) != 0 || len(r.scopedR) != 0 {
-		t.Fatalf("unmarked call must not fall back to scoped channel: %v %v", r.scopedT, r.scopedR)
+		t.Fatalf("call without sink must not fall back to scoped channel: %v %v", r.scopedT, r.scopedR)
 	}
 }
 
-// 父轮 step 打标后必须正常写入。
-func TestEmitDeliversMarkedParentTurn(t *testing.T) {
-	h, r := newRecorder()
-	ctx := types.WithParentTurn(context.Background())
+// ctx 带 sink 后必须正常投递，且事件类型区分正文与思考。
+func TestEmitDeliversToSink(t *testing.T) {
+	h, r, sink := newRecorder()
+	ctx := types.WithTurnSink(context.Background(), sink)
 
 	h.emitText(ctx, "好，我先建一个测试待办列表")
 	h.emitReasoning(ctx, "用户要求并行启动子智能体")
 
-	if len(r.text) != 1 || r.text[0] != "好，我先建一个测试待办列表" {
-		t.Fatalf("parent text not delivered: %v", r.text)
+	text := r.text()
+	if len(text) != 1 || text[0] != "好，我先建一个测试待办列表" {
+		t.Fatalf("parent text not delivered: %v", r.events)
 	}
-	if len(r.reason) != 1 {
-		t.Fatalf("parent reasoning not delivered: %v", r.reason)
+	reason := r.reason()
+	if len(reason) != 1 || reason[0] != "用户要求并行启动子智能体" {
+		t.Fatalf("parent reasoning not delivered: %v", r.events)
 	}
 	if len(r.scopedT) != 0 || len(r.scopedR) != 0 {
 		t.Fatalf("parent turn must not use scoped channel: %v %v", r.scopedT, r.scopedR)
 	}
 }
 
-// 关键回归：子代理 ctx 由父轮 ctx 派生，两者标记同时存在。
-// 若判定顺序写反（先判父轮），子代理正文会重新灌进主对话。
-func TestEmitPrefersAgentScopeOverParentTurn(t *testing.T) {
-	h, r := newRecorder()
-	ctx := types.WithParentTurn(context.Background())
+// 关键回归：子代理 ctx 由父轮 ctx 派生，两者同时带 scope 与 sink。
+// 若判定顺序写反（先判 sink），子代理正文会重新灌进主对话。
+func TestEmitPrefersAgentScopeOverSink(t *testing.T) {
+	h, r, sink := newRecorder()
+	ctx := types.WithTurnSink(context.Background(), sink)
 	ctx = types.WithStreamScope(ctx, "agent-1")
 
 	h.emitText(ctx, "子代理的正文")
 	h.emitReasoning(ctx, "子代理的思考")
 
-	if len(r.text) != 0 || len(r.reason) != 0 {
-		t.Fatalf("subagent stream polluted parent channel: text=%v reasoning=%v", r.text, r.reason)
+	if len(r.events) != 0 {
+		t.Fatalf("subagent stream polluted parent channel: %v", r.events)
 	}
 	if len(r.scopedT) != 1 || r.scopedT[0] != "子代理的正文" {
 		t.Fatalf("subagent text missing from scoped channel: %v", r.scopedT)
@@ -109,9 +138,9 @@ func TestEmitHandlesEmptyChunkAndNilHandler(t *testing.T) {
 	nilHandler.emitText(context.Background(), "x")
 	nilHandler.emitReasoning(context.Background(), "x")
 
-	h, r := newRecorder()
-	h.emitText(types.WithParentTurn(context.Background()), "")
-	if len(r.text) != 0 {
-		t.Fatalf("empty chunk should be dropped: %v", r.text)
+	h, r, sink := newRecorder()
+	h.emitText(types.WithTurnSink(context.Background(), sink), "")
+	if len(r.events) != 0 {
+		t.Fatalf("empty chunk should be dropped: %v", r.events)
 	}
 }

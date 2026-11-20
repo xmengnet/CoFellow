@@ -93,6 +93,13 @@ type Request struct {
 	Meta     tools.ToolMetadata
 	// PlanMode 允许调用方覆盖 Service 上的 Plan 状态（测试/子代理使用）。
 	PlanMode bool
+	// SessionID 是本次调用所属的会话。
+	//
+	// 会话级授权（「本会话始终允许」与方案批准的 allowed_prompts）必须按它隔离：
+	// 改造前授权表是 Service 实例级、键只到「工具+参数」，同进程多会话时会互相泄漏——
+	// A 会话点过「始终允许」，B 会话的同一条命令也会被静默放行。
+	// 为空表示无会话归属（无头测试等），此时退化为不带会话维度的键，行为与改造前一致。
+	SessionID string
 }
 
 // Decision 权限判定结果。
@@ -142,6 +149,10 @@ type Service struct {
 	grantedTools map[string]bool
 	risk         RiskClassifier
 	planMode     func() bool
+	// planModeFor 是**按会话**的计划模式读取器（多会话并行后必须按会话判定）。
+	// 与 planMode 并存：planMode 是无会话身份时的兜底（CLI/测试），
+	// planModeFor 在 Request.SessionID 非空时优先。
+	planModeFor func(sessionID string) bool
 }
 
 // NewService 构造权限服务。risk 为 nil 时所有工具按 Normal 处理。
@@ -184,10 +195,21 @@ func (s *Service) SetMode(mode Mode) {
 }
 
 // SetPlanModeProvider 注入 Plan 状态读取器（Runtime 指向 plan.Controller）。
+// 无会话身份时使用；有 SessionID 时优先 planModeFor。
 func (s *Service) SetPlanModeProvider(fn func() bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.planMode = fn
+}
+
+// SetPlanModeProviderFor 注入按会话的 Plan 状态读取器（plan.Registry）。
+//
+// 为什么必须有它：计划模式是会话级状态。用全局读取器时，会话 A 进入计划模式
+// 会拦住会话 B 的写操作——多会话并行后这是必然的误拦。
+func (s *Service) SetPlanModeProviderFor(fn func(sessionID string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planModeFor = fn
 }
 
 // Check 按「硬禁用 → Plan 闸门 → 工具强制交互 → 会话授权 → 用户规则 → 档位策略」判定。
@@ -200,12 +222,23 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 	mode := s.mode
 	disallowed := s.disallowed[req.ToolName]
 	sessionAllowed := s.sessionAllow[scopeKey(req)]
-	granted := s.grantedTools[strings.ToLower(req.ToolName)]
-	planMode := req.PlanMode || (s.planMode != nil && s.planMode())
+	granted := s.grantedTools[grantKey(req.SessionID, req.ToolName)]
+	planModeFn := s.planMode
+	planModeForFn := s.planModeFor
 	denyRule, denyOK := matchRule(s.deny, req)
 	askRule, askOK := matchRule(s.ask, req)
 	allowRule, allowOK := matchRule(s.allow, req)
 	s.mu.RUnlock()
+
+	// 按会话优先：有身份时看该会话自己的计划状态，避免 A 的计划模式拦住 B。
+	planMode := req.PlanMode
+	if !planMode {
+		if planModeForFn != nil && req.SessionID != "" {
+			planMode = planModeForFn(req.SessionID)
+		} else if planModeFn != nil {
+			planMode = planModeFn()
+		}
+	}
 
 	risk := s.risk(req.ToolName, req.Input)
 
@@ -298,15 +331,60 @@ func (s *Service) Remember(req Request, d Decision) {
 }
 
 // GrantTools 记录方案批准后允许的工具（会话级，大小写不敏感）。
-func (s *Service) GrantTools(tools []string) {
+//
+// 无会话维度，等价于 GrantToolsFor("", tools)：用于 CLI 等无会话归属的场景。
+func (s *Service) GrantTools(list []string) {
+	s.GrantToolsFor("", list)
+}
+
+// GrantToolsFor 记录指定会话方案批准后允许的工具。
+//
+// 按会话隔离的理由同 sessionAllow：并行的两个会话各自批准自己的方案，
+// 不能互相放行对方的工具。
+// 授权随 seat 生命周期（不落盘、不跨进程）由调用方保证——这里只负责按键存储。
+func (s *Service) GrantToolsFor(sessionID string, list []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, t := range tools {
+	for _, t := range list {
 		t = strings.ToLower(strings.TrimSpace(t))
 		if t == "" || t == "*" {
 			continue
 		}
-		s.grantedTools[t] = true
+		s.grantedTools[grantKey(sessionID, t)] = true
+	}
+}
+
+// grantKey 是 grantedTools 的键：有会话归属时带上会话维度。
+// 无会话归属时与改造前的纯工具名键一致。
+func grantKey(sessionID, tool string) string {
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if sessionID == "" {
+		return tool
+	}
+	return sessionID + "\x00" + tool
+}
+
+// RevokeSession 丢弃某会话的全部会话级授权（always-allow + 方案批准的工具）。
+//
+// 会话关闭 / seat 回收时调用。授权语义是「本次会话本次运行」，
+// 不落盘、不跨 seat、不跨进程——回收动作必须真实清表，
+// 否则 id 复用（同一 workspace 重建会话）会继承旧授权。
+func (s *Service) RevokeSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	prefix := sessionID + "\x00"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.sessionAllow {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.sessionAllow, k)
+		}
+	}
+	for k := range s.grantedTools {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.grantedTools, k)
+		}
 	}
 }
 
@@ -380,7 +458,20 @@ func ruleMatches(r Rule, req Request) bool {
 
 // scopeKey 生成 always-allow 的匹配键：bash 精确到命令，文件工具精确到路径，
 // 其它工具按工具名。用精确键避免「允许一次 write」意外放行其它文件。
+//
+// 有会话归属时把 SessionID 作为键前缀：授权必须按会话隔离，
+// 否则同进程多会话时 A 会话的「本会话始终允许」会放行 B 会话的同一条命令。
+// 无会话归属（空 SessionID）时保持改造前的键，历史行为不变。
 func scopeKey(req Request) string {
+	inner := scopeKeyWithoutSession(req)
+	if req.SessionID == "" {
+		return inner
+	}
+	return req.SessionID + "\x00" + inner
+}
+
+// scopeKeyWithoutSession 是「工具 + 参数」维度的键，与改造前完全一致。
+func scopeKeyWithoutSession(req Request) string {
 	switch req.ToolName {
 	case "bash":
 		var in struct {

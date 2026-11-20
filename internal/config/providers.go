@@ -401,6 +401,17 @@ func (c *AppConfig) EnsureProviders() {
 	// 保留元数据更完整的一条，避免设置页出现重复模型。
 	c.dedupeProviders()
 
+	// 纠偏历史异常：自定义供应商不能标记为 Builtin，且不能残留 zai 等官方 logo
+	for i := range c.Providers {
+		p := &c.Providers[i]
+		if strings.HasPrefix(p.ID, "custom-") {
+			p.Builtin = false
+			if p.Logo == "zai" || p.Logo == "" {
+				p.Logo = "custom"
+			}
+		}
+	}
+
 	// 选择为空时回落到第一个可用供应商
 	if c.Selection.ProviderID == "" {
 		for _, p := range c.Providers {

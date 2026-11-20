@@ -104,6 +104,18 @@ func (c *Controller) LeavePlanMode() {
 		default:
 		}
 	}
+	// 审批等待同样必须解除：只清 answerCh 时，正卡在 AwaitApproval 的
+	// ExitPlanMode 会永远等下去（轮次永不结束、goroutine 泄漏）。
+	// 投递一个「未批准」结果让调用方走正常的驳回路径——不要用关闭 channel，
+	// 那会让 AwaitApproval 读到零值 Approval（Approved=false，语义正确但
+	// 无法区分「用户驳回」与「会话被回收」，这里的 Reason 说明来源）。
+	if ch := c.approvalCh; ch != nil {
+		c.approvalCh = nil
+		select {
+		case ch <- Approval{Approved: false, Reason: "plan mode left before approval"}:
+		default:
+		}
+	}
 }
 
 // ExitPlanMode 提交完成的计划，进入等待用户审批状态
@@ -271,6 +283,20 @@ func (c *Controller) SetSessionIDProvider(fn func() string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessionIDProvider = fn
+}
+
+// setSessionID 把会话 ID 固定为 sid。
+//
+// Registry 用它在构造每个会话的 Controller 时绑定身份：方案落盘要按会话分文件，
+// 否则两个会话的方案会互相覆盖。与 SetSessionIDProvider 的区别是这里固定值——
+// Controller 一旦属于某会话，身份就不该再变。
+func (c *Controller) setSessionID(sid string) {
+	if sid == "" {
+		return
+	}
+	c.mu.Lock()
+	c.sessionIDProvider = func() string { return sid }
+	c.mu.Unlock()
 }
 
 // SavePlanSnapshot 把当前方案写入 planDir/<session>.md，返回文件路径。

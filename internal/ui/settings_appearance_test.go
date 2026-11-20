@@ -108,3 +108,57 @@ func TestSaveSettingsPersistsAppearance(t *testing.T) {
 		t.Errorf("persisted appearance = %+v, want light/16/13", cfg.Appearance)
 	}
 }
+
+// TestAppearanceAutoPersistsOnControlChangeAndClose 验证修改外观控件时自动持久化，
+// 点击「返回工作区」（CloseSettings）后不回退，且重启/重开设置仍保留。
+func TestAppearanceAutoPersistsOnControlChangeAndClose(t *testing.T) {
+	prev := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prev) })
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionAppearance)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 1. 点击增大代码字号
+	if err := tt.Click("增大代码字号"); err != nil {
+		t.Fatalf("click 增大代码字号: %v", err)
+	}
+	tt.Frame()
+
+	// 2. 点击「返回工作区」（触发 CloseSettings）
+	if err := tt.Click("返回工作区"); err != nil {
+		t.Fatalf("click 返回工作区: %v", err)
+	}
+	tt.Frame()
+
+	if app.SettingsOpen {
+		t.Fatal("expected settings closed after clicking 返回工作区")
+	}
+
+	// 3. 校验工作区渲染的字号未被回退
+	if got := app.codeFontSize(); got != 13 {
+		t.Errorf("after close settings, code font size = %v, want 13", got)
+	}
+	if got := app.Appearance.CodeFontSize; got != 13 {
+		t.Errorf("in-memory Appearance.CodeFontSize = %v, want 13", got)
+	}
+
+	// 4. 校验磁盘上的配置已经落盘
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Appearance.CodeFontSize != 13 {
+		t.Errorf("persisted Appearance.CodeFontSize = %v, want 13", cfg.Appearance.CodeFontSize)
+	}
+
+	// 5. 再次打开设置，草稿也应当是 13
+	app.OpenSettings(SettingsSectionAppearance)
+	if app.SettingsDraft.Appearance.CodeFontSize != 13 {
+		t.Errorf("reopened draft CodeFontSize = %v, want 13", app.SettingsDraft.Appearance.CodeFontSize)
+	}
+}
+

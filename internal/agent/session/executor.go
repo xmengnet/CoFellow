@@ -1,0 +1,78 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/tools"
+)
+
+// TurnExecutionInput 描述一次轮次执行的完整输入。
+type TurnExecutionInput struct {
+	Runner  TurnRunner
+	Repo    SessionRepo
+	Record  *SessionRecord
+	Content types.ModelMessageContent
+	History []types.ModelMessage
+}
+
+// ExecuteTurn 在当前 Seat 上执行一轮完整交互，由 Seat 作为唯一编排者与持久化写者：
+//  1. 状态流转与身份注入（注入 tools.ContextWithSession）；
+//  2. 调度底层 TurnRunner 执行模型/工具循环；
+//  3. 按照不变量规则执行收尾（先落盘后记用量、中断半轮保护、追加中断标记）；
+//  4. 触发 FinishTurnWith 完成落盘与用量持久化；
+//  5. 返回 TurnOutcome 与错误。
+//
+// 任何 Adapter（桌面 UI、CLI、Telegram/飞书 Bot、手机远控）均统一调用此入口，
+// 不再各自编写协程调度、取消、落盘与中断逻辑。
+func (s *Seat) ExecuteTurn(
+	ctx context.Context,
+	in TurnExecutionInput,
+) (TurnOutcome, error) {
+	if s == nil {
+		return TurnOutcome{}, fmt.Errorf("execute turn on nil seat")
+	}
+	if in.Runner == nil {
+		return TurnOutcome{}, fmt.Errorf("execute turn without runner on seat %q", s.sessionID)
+	}
+
+	// 注入会话身份进工具执行上下文（定时任务回投、会话授权等均依赖 ctx）
+	ctx = tools.ContextWithSession(ctx, s.sessionID)
+
+	s.mu.Lock()
+	turnID := s.turnID
+	s.mu.Unlock()
+
+	// 准备会话历史
+	history := in.History
+	if history == nil && in.Record != nil {
+		history = in.Record.Messages
+	}
+
+	// 调度底层执行循环
+	newHistory, err := in.Runner.ExecuteTurnWithContent(ctx, in.Content, history)
+
+	status := types.TurnUsageCompleted
+	if err != nil {
+		status = types.TurnUsageError
+		if errors.Is(err, context.Canceled) || isInterruptErr(err) {
+			status = types.TurnUsageCancelled
+		}
+	}
+
+	out := TurnOutcome{
+		SessionID: s.sessionID,
+		TurnID:    turnID,
+		History:   newHistory,
+		Err:       err,
+		Detail:    in.Runner.LastTurnDetail(status),
+		Breakdown: in.Runner.LastContextBreakdown(),
+	}
+
+	// 统一走 Seat 收尾：先写回会话、再落盘、再追加用量、最后置 Idle
+	s.FinishTurnWith(out, in.Record, in.Repo)
+
+	return out, err
+}

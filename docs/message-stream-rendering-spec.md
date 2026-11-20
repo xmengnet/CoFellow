@@ -199,9 +199,17 @@ const (
 )
 
 type MessagePart struct {
-    Kind PartKind
-    Text string            // reasoning / text
-    Tool *ToolDisplayItem  // tool
+    Kind      PartKind
+    Text      string            // reasoning / text
+    Tool      *ToolDisplayItem  // tool
+    Reasoning *ReasoningItem    // reasoning 独立展示与展开状态
+}
+
+type ReasoningItem struct {
+    Open      bool          // 用户是否手动展开本段思考
+    Streaming bool          // 本段思考是否仍在流式接收中
+    StartedAt time.Time     // 开始时间
+    Duration  time.Duration // 耗时（完成时结算）
 }
 
 // ChatMessageItem 新增字段（chat.go 只加 1 行）：
@@ -216,10 +224,15 @@ func rebuildDerived(m *ChatMessageItem)
 
 | 事件 | 写入规则 |
 | --- | --- |
-| `AppendReasoningStream(chunk)` | 末尾是 reasoning part → 追加；否则新建 reasoning part |
-| `AppendTextStream(chunk)` | 末尾是 text part → 追加；否则新建 text part |
-| `AppendToolStart(callID,…)` | 新建 tool part（同一 callID 复用原 part） |
+| `AppendReasoningStream(chunk)` | 末尾是 reasoning part → 追加并保持 Streaming；否则结束前序思考 Streaming，新建 reasoning part（默认收起） |
+| `AppendTextStream(chunk)` | 结束前序思考 Streaming；末尾是 text part → 追加；否则新建 text part |
+| `AppendToolStart(callID,…)` | 结束前序思考 Streaming；新建 tool part（同一 callID 复用原 part） |
 | `AppendToolEnd(callID,…)` | 按 callID 定位 tool part，原地结算 |
+
+**思考生命周期与展开状态独立规约**：
+1. **独立展开态**：每个 `PartReasoning` 持有独立的 `Reasoning *ReasoningItem` 指针，用户点击展开或收起只修改当前思考片段的 `Reasoning.Open`，同轮内的多个思考卡互不联动、互不干扰。
+2. **完成态结算（结束「正在思考」与扫光）**：思考卡处于流式运行中（`streaming == true`）的充分必要条件是 `r.Streaming == true && !m.Done`。一旦收到 `AppendTextStream` 或 `AppendToolStart`，说明模型已进入正文生成或工具执行阶段，前序思考片段的 `Streaming` 立即置为 `false`，文案从「正在思考」切换为「思考 · 持续了 N 秒」，扫光动画与流式尾部摘要立即停止。
+3. **旧数据兼容**：当消息缺少 `Parts`（`len(m.Parts) == 0`）走 `renderLegacySegments` 时，无缝回退读写 `m.ReasoningOpen` 与 `!m.Done`。
 
 「末尾不是同类就新建」这一条，正好把 `思考 → 文本 → 工具 → 文本` 的切换点固化成 part 边界。
 工具执行**之后**的旁白因此独立成段，不会再被拼进开头那一段。
@@ -394,6 +407,12 @@ go test -race ./internal/ui/ -run 'Parts|Fold'      # 新增并发写入路径
 
 ### 9.1 P0 流归属
 
+> **2026-11-20 已被取代**：`WithParentTurn` 布尔标记已删除，父轮正文改由 ctx 里的
+> `types.TurnSink` 承载（见下表与 [kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md) §3/§3.0）。
+> 本文 §3.1 描述的 fail-closed 语义与「子代理优先」判定顺序**仍然有效**，
+> 只是判据从「有没有父轮标记」换成「ctx 里有没有 sink」。
+> 下表保留为 2026-11-19 的历史记录。
+
 | 文件 | 改动 |
 | --- | --- |
 | `internal/core/types/stream_scope.go` | 新增 `WithParentTurn` / `IsParentTurn`（私有 ctx key） |
@@ -405,6 +424,26 @@ go test -race ./internal/ui/ -run 'Parts|Fold'      # 新增并发写入路径
 `TestClient_StreamingAndToolCallCoalescing` 原本用裸 `context.Background()` 断言
 「流式增量会写进 handler」，这在 fail-closed 下已不成立。改为显式
 `types.WithParentTurn(...)`——测试断言的是父轮行为，就该用父轮 ctx。
+
+#### 9.1.1 2026-11-20 迁移到 TurnSink
+
+布尔标记只能回答「是不是父轮」，无法表达「这条流属于哪个会话哪一轮」，
+也不能多订阅或断线重放。改法：
+
+| 文件 | 改动 |
+| --- | --- |
+| `internal/core/types/events.go`（新） | `TurnEvent` / `TurnSink` / `SeqSink`（盖章 Seq/TurnID/At）/ `MultiSink` / `WithTurnSink` / `EmitTurnEvent(For)` |
+| `internal/core/types/stream_scope.go` | 删除 `WithParentTurn` / `IsParentTurn`；保留 `WithStreamScope`（子代理归属，与轮次归属正交） |
+| `internal/core/types/types.go` | 删除全仓未使用的 `SessionEvent`（职责已被 `TurnEvent` 覆盖） |
+| `internal/model/openai.go` | `StreamHandler` 只剩 `OnScopedText` / `OnScopedReasoning`；父轮增量改 `EmitTurnEvent(ctx, EventText/EventReasoning, …)` |
+| `internal/core/loop/loop.go` | `Chat(ctx, …)` 不再打标；入口发 `turn.started`，`defer` 统一发 `turn.finished`（覆盖全部返回路径） |
+| `internal/ui/turn_events.go`（新） | UI adapter：`text.delta` / `reasoning.delta` → 既有渲染动作 |
+| `internal/ui/chat.go` | `submitContent` 为每轮装 `SeqSink`；新增 `ModelClientFactory` 与 `IsStreamingSnapshot()` |
+| `cmd/cli/main.go` | 每轮装 `SeqSink`，`text.delta` → stdout、`reasoning.delta` → 灰色输出 |
+| `internal/agent/automation_runner.go` | **不装 sink**——这使 detached 轮次的正文天然静默 |
+
+验收：`internal/core/types/events_test.go`、`internal/model/stream_scope_test.go`（改写）、
+`internal/ui/turn_events_test.go`、`internal/agent/detached_stream_test.go`（定时任务不串台回归）。
 
 ### 9.2 P1 有序 parts + 折叠
 

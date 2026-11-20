@@ -1,0 +1,71 @@
+package ui
+
+import (
+	"encoding/json"
+	"testing"
+
+	"zcode-go/internal/core/types"
+)
+
+// 本文件回归 UI adapter 的事件分派（kernel-ui-decoupling-spec.md §3 的 O4）。
+//
+// adapter 的职责只有「事件 → 渲染动作」，因此这里断言：
+//  1. text.delta / reasoning.delta 分别落到正文与思考通道；
+//  2. 未知 Kind 与畸形 payload 被忽略而不是 panic 或污染消息；
+//  3. turn.finished 不改 IsStreaming——轮次收尾的唯一写者是 submitContent 的 defer。
+
+func TestApplyTurnEventRoutesDeltas(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	msg := &ChatMessageItem{ID: 1, Role: types.RoleAssistant}
+	app.Messages = []*ChatMessageItem{msg}
+	app.activeAssistMsg = msg
+
+	app.applyTurnEvent(turnEventWith(t, types.EventText, types.DeltaPayload{Text: "hello"}))
+	app.applyTurnEvent(turnEventWith(t, types.EventReasoning, types.DeltaPayload{Text: "thinking"}))
+
+	if msg.Text != "hello" {
+		t.Fatalf("text delta not applied: %q", msg.Text)
+	}
+	if msg.Reasoning != "thinking" {
+		t.Fatalf("reasoning delta not applied: %q", msg.Reasoning)
+	}
+}
+
+func TestApplyTurnEventIgnoresUnknownAndMalformed(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	msg := &ChatMessageItem{ID: 1, Role: types.RoleAssistant}
+	app.Messages = []*ChatMessageItem{msg}
+	app.activeAssistMsg = msg
+
+	// 契约先于实现：未来事件类型与坏 payload 都必须被安全忽略。
+	app.applyTurnEvent(types.TurnEvent{Kind: types.EventKind("future.unknown")})
+	app.applyTurnEvent(types.TurnEvent{Kind: types.EventText, Payload: json.RawMessage(`"not an object"`)})
+	app.applyTurnEvent(types.TurnEvent{Kind: types.EventText})
+
+	if msg.Text != "" {
+		t.Fatalf("malformed event polluted message: %q", msg.Text)
+	}
+}
+
+// turn.finished 不能替 submitContent 关掉流式状态，否则排队消息会在
+// 上一轮收尾（冻结工时、清 activeAssistMsg、续发队首）之前就开跑。
+func TestApplyTurnEventLeavesStreamingStateAlone(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	markSessionRunning(app, nil)
+
+	app.applyTurnEvent(turnEventWith(t, types.EventTurnFinished, types.TurnFinishedPayload{Status: "completed"}))
+
+	if !app.IsStreamingSnapshot() {
+		t.Fatal("adapter must not clear IsStreaming; submitContent owns turn teardown")
+	}
+}
+
+// turnEventWith 构造一个带 JSON payload 的事件，与 SeqSink 产出的形态一致。
+func turnEventWith(t *testing.T, kind types.EventKind, payload any) types.TurnEvent {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload failed: %v", err)
+	}
+	return types.TurnEvent{Kind: kind, Payload: raw}
+}

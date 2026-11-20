@@ -1,0 +1,154 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"zcode-go/internal/core/types"
+)
+
+// 本文件锁定「一轮收尾」的三条不变量（docs/p1-session-seat-steps.md S4）：
+//  1. 先 SaveSession 再 RecordTurnUsage；
+//  2. 中断同样落盘并追加 interruptNotice；
+//  3. 其它错误同样写回已产生的历史（保留用户问题与半轮输出，避免重启后内容丢失）。
+
+// fakeRepo 记录调用顺序，用来断言落盘顺序。
+type fakeRepo struct {
+	calls   []string
+	saved   *SessionRecord
+	usage   types.TurnUsageRecord
+	failErr error
+}
+
+func (r *fakeRepo) SaveSession(rec *SessionRecord) error {
+	r.calls = append(r.calls, "save")
+	r.saved = rec
+	return r.failErr
+}
+
+func (r *fakeRepo) RecordTurnUsage(sessionID string, rec types.TurnUsageRecord) error {
+	r.calls = append(r.calls, "usage")
+	r.usage = rec
+	return nil
+}
+
+func historyOf(n int) []types.ModelMessage {
+	out := make([]types.ModelMessage, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, types.ModelMessage{Role: types.RoleUser, Content: types.NewTextContent("m")})
+	}
+	return out
+}
+
+// 落盘顺序：SaveSession 必须先于 RecordTurnUsage。
+// 反过来会让 RecordTurnUsage 刚追加的 TurnUsages 被旧内存副本覆盖。
+func TestFinishTurnSavesBeforeUsage(t *testing.T) {
+	seat := NewSeat("sess_a")
+	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
+	seat.SetCancel(func() {})
+
+	repo := &fakeRepo{}
+	rec := &SessionRecord{ID: "sess_a"}
+	out := TurnOutcome{
+		SessionID: "sess_a",
+		TurnID:    turnID,
+		History:   historyOf(2),
+		Detail:    types.TurnUsageRecord{TurnID: turnID, TotalTokens: 10},
+	}
+	seat.FinishTurnWith(out, rec, repo)
+
+	if len(repo.calls) != 2 || repo.calls[0] != "save" || repo.calls[1] != "usage" {
+		t.Fatalf("wrong persist order: %v", repo.calls)
+	}
+	if seat.State() != SeatIdle {
+		t.Fatalf("seat should be idle after finish, got %q", seat.State())
+	}
+}
+
+// 中断：半轮历史保留 + 追加中断标记。
+func TestFinishTurnKeepsHalfTurnOnInterrupt(t *testing.T) {
+	seat := NewSeat("sess_a")
+	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
+
+	rec := &SessionRecord{ID: "sess_a", Messages: historyOf(1)}
+	out := TurnOutcome{
+		SessionID: "sess_a",
+		TurnID:    turnID,
+		History:   historyOf(3),
+		Err:       context.Canceled,
+	}
+	seat.FinishTurnWith(out, rec, &fakeRepo{})
+
+	if len(rec.Messages) != 4 {
+		t.Fatalf("interrupt should keep half turn + notice, got %d messages", len(rec.Messages))
+	}
+	last := rec.Messages[len(rec.Messages)-1]
+	if last.Content.Text != InterruptNotice {
+		t.Fatalf("last message = %q, want interrupt notice", last.Content.Text)
+	}
+	if out.UsageStatus() != types.TurnUsageCancelled {
+		t.Fatalf("interrupt should be recorded as cancelled, got %q", out.UsageStatus())
+	}
+}
+
+// 其它错误：半轮历史与异常仍保留写回，避免丢失用户问题与部分回答。
+func TestFinishTurnPersistsHistoryOnError(t *testing.T) {
+	seat := NewSeat("sess_a")
+	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
+
+	original := historyOf(2)
+	rec := &SessionRecord{ID: "sess_a", Messages: original}
+	out := TurnOutcome{
+		SessionID: "sess_a",
+		TurnID:    turnID,
+		History:   historyOf(9),
+		Err:       errors.New("model exploded"),
+	}
+	seat.FinishTurnWith(out, rec, &fakeRepo{})
+
+	if len(rec.Messages) != 9 {
+		t.Fatalf("error must persist generated history, got %d messages", len(rec.Messages))
+	}
+	if out.UsageStatus() != types.TurnUsageError {
+		t.Fatalf("status = %q, want error", out.UsageStatus())
+	}
+}
+
+// 上下文分类随会话落盘（否则切回只能退化成字符估算）。
+func TestFinishTurnPersistsBreakdown(t *testing.T) {
+	seat := NewSeat("sess_a")
+	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
+
+	rec := &SessionRecord{ID: "sess_a"}
+	out := TurnOutcome{
+		SessionID: "sess_a",
+		TurnID:    turnID,
+		History:   historyOf(1),
+		Breakdown: types.ContextBreakdown{Messages: 100, Total: 120},
+	}
+	seat.FinishTurnWith(out, rec, &fakeRepo{})
+
+	if rec.LastBreakdown == nil || rec.LastBreakdown.Total != 120 {
+		t.Fatalf("breakdown not persisted: %+v", rec.LastBreakdown)
+	}
+}
+
+// 无存储时退化为内存累加（无头测试路径）。
+func TestFinishTurnWithoutRepoAccumulatesUsage(t *testing.T) {
+	seat := NewSeat("sess_a")
+	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
+
+	rec := &SessionRecord{ID: "sess_a"}
+	out := TurnOutcome{
+		SessionID: "sess_a",
+		TurnID:    turnID,
+		History:   historyOf(1),
+		Detail:    types.TurnUsageRecord{TurnID: turnID, TotalTokens: 42, InputTokens: 20, OutputTokens: 22},
+	}
+	seat.FinishTurnWith(out, rec, nil)
+
+	if rec.Usage == nil || rec.Usage.TotalTokens != 42 {
+		t.Fatalf("usage should accumulate in memory, got %+v", rec.Usage)
+	}
+}

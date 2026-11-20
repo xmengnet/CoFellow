@@ -205,11 +205,6 @@ type ModelMessage struct {
 	ToolCallID string              `json:"toolCallId,omitempty"` // 当 Role 为 RoleTool 时必填
 }
 
-// SessionEvent 会话单调事件定义 (严格单调序号)
-type SessionEvent struct {
-	SequenceNumber uint64          `json:"sequenceNumber"`
-	Type           string          `json:"type"`
-	TurnID         string          `json:"turnId"`
-	Payload        json.RawMessage `json:"payload,omitempty"`
-	Timestamp      time.Time       `json:"timestamp"`
-}
+// 旧的 SessionEvent 已删除：它定义于此但全仓无人使用，
+// 而它想表达的「会话单调事件」正是 events.go 里 TurnEvent 的职责。
+// 保留两套契约会让 adapter 不知道该订阅哪个（parity spec P2-4 由此收敛）。

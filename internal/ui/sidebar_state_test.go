@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"zcode-go/internal/config"
 	"zcode-go/internal/session"
 )
@@ -174,5 +176,69 @@ func TestProjectAndTaskPartitionsAreExclusive(t *testing.T) {
 	}
 	if app.GetProject("ZCode") == nil {
 		t.Fatal("ZCode project should exist")
+	}
+}
+
+// 独立任务的工作目录必须是应用专属数据目录下的 workspace，绝不能是启动目录 "."。
+func TestNewStandaloneTaskWorkspaceDir(t *testing.T) {
+	useTempAppHome(t)
+	expectedDir := config.DefaultWorkspaceDir()
+
+	sessStore, err := session.NewSessionStore(filepath.Join(config.AppHome(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	app := NewChatApp(nil, sessStore, nil, nil)
+	app.NewTask()
+
+	if !app.Draft {
+		t.Fatal("expected draft state after NewTask")
+	}
+	if app.DraftWorkspacePath != expectedDir {
+		t.Fatalf("expected DraftWorkspacePath %q, got %q", expectedDir, app.DraftWorkspacePath)
+	}
+
+	app.SubmitPrompt("测试独立任务工作区")
+	if app.CurrentSession == nil {
+		t.Fatal("expected current session to be created")
+	}
+	if app.CurrentSession.WorkspacePath != expectedDir {
+		t.Fatalf("expected session WorkspacePath %q, got %q", expectedDir, app.CurrentSession.WorkspacePath)
+	}
+	if _, err := os.Stat(expectedDir); os.IsNotExist(err) {
+		t.Fatalf("expected workspace directory %q to be created", expectedDir)
+	}
+}
+
+// 侧栏任务分区头部的「+ 新建任务」按钮点击后进入草稿态并展开任务列表。
+func TestTasksSectionNewTaskButton(t *testing.T) {
+	useTempAppHome(t)
+	sessStore, err := session.NewSessionStore(filepath.Join(config.AppHome(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	app := NewChatApp(nil, sessStore, nil, nil)
+	app.SetTasksExpanded(false)
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+
+	btn, ok := tt.AccessByRole(ui.RoleButton, "新建任务")
+	if !ok {
+		t.Fatal("missing '新建任务' button in tasks section")
+	}
+	tt.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tt.Frame()
+
+	if !app.Draft {
+		t.Fatal("expected draft state after clicking '新建任务'")
+	}
+	if !app.TasksExpanded {
+		t.Fatal("expected tasks section to be expanded after clicking '新建任务'")
+	}
+	if app.DraftWorkspacePath != config.DefaultWorkspaceDir() {
+		t.Fatalf("expected DraftWorkspacePath %q, got %q", config.DefaultWorkspaceDir(), app.DraftWorkspacePath)
 	}
 }

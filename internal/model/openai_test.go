@@ -39,24 +39,31 @@ func TestClient_StreamingAndToolCallsCoalescing(t *testing.T) {
 	var streamedReasoning strings.Builder
 	var streamedText strings.Builder
 
-	handler := &StreamHandler{
-		OnReasoning: func(chunk string) {
-			streamedReasoning.WriteString(chunk)
-		},
-		OnText: func(chunk string) {
-			streamedText.WriteString(chunk)
-		},
-	}
+	// 父轮正文走 ctx 里的 TurnSink（kernel-ui-decoupling-spec.md §3），
+	// 不再由 StreamHandler 的 OnText/OnReasoning 承载。
+	sink := &types.SeqSink{OnEvent: func(ev types.TurnEvent) {
+		var p types.DeltaPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		switch ev.Kind {
+		case types.EventReasoning:
+			streamedReasoning.WriteString(p.Text)
+		case types.EventText:
+			streamedText.WriteString(p.Text)
+		}
+	}}
+	handler := &StreamHandler{}
 
 	client := NewClient(Config{
 		BaseURL: server.URL,
 		Model:   "deepseek-reasoner",
 	}, handler)
 
-	// 流归属是 fail-closed：只有显式标记为父轮的调用才会把增量写进 handler。
-	// 裸 context.Background() 现在代表「内部辅助调用」（记忆召回/提炼），必须静默；
+	// 流归属是 fail-closed：只有 ctx 里带 sink 的调用才会产生事件。
+	// 裸 context.Background() 代表「内部辅助调用」（记忆召回/提炼），必须静默；
 	// 语义见 docs/message-stream-rendering-spec.md §3.1 与 stream_scope_test.go。
-	ctx := types.WithParentTurn(context.Background())
+	ctx := types.WithTurnSink(context.Background(), sink)
 	messages := []types.ModelMessage{
 		{
 			Role: types.RoleUser,
@@ -125,12 +132,9 @@ func TestAnthropicClient_StreamingAndToolCalls(t *testing.T) {
 	}))
 	defer server.Close()
 
-	var thought strings.Builder
-	var text strings.Builder
-	handler := &StreamHandler{
-		OnReasoning: func(c string) { thought.WriteString(c) },
-		OnText:      func(c string) { text.WriteString(c) },
-	}
+	// 本用例只断言响应聚合结果（resp.Reasoning / resp.Text），不关心流式分派；
+	// ctx 没有 sink，因此这里既不会产生事件，也不再需要父轮回调。
+	handler := &StreamHandler{}
 
 	client := NewAnthropicClient(Config{
 		BaseURL: server.URL,

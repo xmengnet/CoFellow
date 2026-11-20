@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
@@ -11,6 +12,7 @@ import (
 //
 // 底色与增删配色全部取自当前主题的令牌（Success/Error 系列），不再写死
 // GitHub 深色的 RGB 常量：浅色主题下也能正常阅读，深色下保持原有层次。
+// 使用 Code: true 强制等宽字体，保证代码字符对齐。
 func DiffView(c *ui.Context, diffText string) {
 	tk := theme.TokensOf(c)
 	lines := strings.Split(diffText, "\n")
@@ -37,7 +39,10 @@ func DiffView(c *ui.Context, diffText string) {
 			}
 
 			ui.Row(c).FillWidth().Padding(2, 10).Background(bg).Children(func() {
-				ui.Text(c, lineText).FontSize(FontCaption).TextColor(fg).Selectable()
+				display.Text(c, lineText, display.TextProps{
+					FontSize: FontCaption,
+					Code:     true,
+				}).TextColor(fg).Selectable()
 			})
 		}
 	})

@@ -76,6 +76,11 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		return "", fmt.Errorf("invalid CronCreate input: %w", err)
 	}
 
+	// 归属由执行期 ctx 捕获，**不接受模型入参**：否则模型可以把结果写进任意对话
+	// （kernel-ui-decoupling-spec.md §4.1.1）。模型即使伪造 originSessionId 字段
+	// 也无效——CreateOptions 里没有该字段，json 解码时会被丢弃。
+	opts.OriginSessionID = tools.SessionFromContext(ctx)
+
 	auto, err := t.scheduler.CreateAutomation(opts)
 	if err != nil {
 		return "", fmt.Errorf("failed to create automation: %w", err)

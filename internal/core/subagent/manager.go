@@ -35,8 +35,9 @@ type Manager struct {
 	// 否则「停止本轮」之后它仍在后台改文件（旧实现用 context.Background() 跑）。
 	cancelMu sync.Mutex
 	running  map[string]context.CancelFunc
-	// observer 是执行过程事件的唯一订阅者（父界面）。见 events.go。
-	observer func(SubagentEvent)
+	// observers 是执行过程事件的订阅者列表（父界面、日志、未来的网关）。
+	// 见 events.go 的 AddSink：单槽会让后注册者静默覆盖先注册者。
+	observers []func(SubagentEvent)
 	// workspacePath 是子代理提示词里声明的 Working Directory。
 	// 与工具根保持一致：工具实例复用父级的（已绑定工作区），提示词也必须写同一路径，
 	// 否则模型看到 "."、实际写入却在项目目录，相对路径推理会出错。

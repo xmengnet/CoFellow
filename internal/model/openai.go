@@ -34,16 +34,18 @@ type Config struct {
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
 }
 
-// StreamHandler 流式回调处理器
+// StreamHandler 流式回调处理器。
+//
+// 父轮正文不再经由本结构体分派：它改走 ctx 里的 types.TurnSink
+// （kernel-ui-decoupling-spec.md §3）。这里只剩子代理通道，
+// 因为「这段流是子代理的」是 scope 的问题，与「属于哪个会话哪一轮」正交。
 type StreamHandler struct {
-	OnReasoning func(chunk string)
-	OnText      func(chunk string)
 	// OnScopedReasoning / OnScopedText 接收来自子代理的流（scope = agent ID）。
 	//
-	// 为什么需要区分：父轮次与子代理共用同一个客户端实例，而 OnText 直连主界面。
+	// 为什么需要区分：父轮次与子代理共用同一个客户端实例。
 	// 子代理执行时若不做区分，它的每个 token 都会被追加到主对话的正文里。
 	// 为 nil 表示订阅方不关心子代理输出——此时子代理的增量被丢弃，
-	// 而不是退回 OnText（那正是污染来源）。最终报告仍通过工具输出回到父上下文。
+	// 而不是退回父轮通道（那正是污染来源）。最终报告仍通过工具输出回到父上下文。
 	OnScopedReasoning func(scope, chunk string)
 	OnScopedText      func(scope, chunk string)
 }
@@ -52,11 +54,12 @@ type StreamHandler struct {
 //
 // 判定顺序有两条硬约束：
 //  1. 子代理优先。子代理的 ctx 由父轮 ctx 派生（subagent/manager.go 在父 ctx 上
-//     叠加 agentID），因此同时带着父轮标记；先判 scope 才能保证子代理正文
+//     叠加 agentID），因此同时带着父轮的 sink；先判 scope 才能保证子代理正文
 //     不会重新灌进主对话。
-//  2. 父轮必须显式打标（fail-closed）。召回选择器、记忆提炼器等内部辅助调用
-//     复用同一个 client，它们没有标记就一律丢弃——这正是「召回器返回的
-//     ["a.md","b.md"] 出现在回复开头」的根治方式。
+//  2. 父轮必须显式带 sink（fail-closed）。召回选择器、记忆提炼器等内部辅助调用
+//     复用同一个 client，它们的 ctx 里没有 sink 就一律丢弃——这正是
+//     「召回器返回的 ["a.md","b.md"] 出现在回复开头」的根治方式，
+//     也是定时任务正文不再串进当前对话的机制（detached 轮次不装 sink）。
 func (h *StreamHandler) emitReasoning(ctx context.Context, chunk string) {
 	if h == nil || chunk == "" {
 		return
@@ -67,12 +70,12 @@ func (h *StreamHandler) emitReasoning(ctx context.Context, chunk string) {
 		}
 		return
 	}
-	if !types.IsParentTurn(ctx) {
+	// 无 sink 时必须静默，且不能 panic（types.EmitTurnEvent 已处理 nil sink，
+	// 这里显式判断是为了少一次构造事件的开销）。
+	if types.TurnSinkFrom(ctx) == nil {
 		return
 	}
-	if h.OnReasoning != nil {
-		h.OnReasoning(chunk)
-	}
+	types.EmitTurnEvent(ctx, types.EventReasoning, types.DeltaPayload{Text: chunk})
 }
 
 func (h *StreamHandler) emitText(ctx context.Context, chunk string) {
@@ -85,12 +88,10 @@ func (h *StreamHandler) emitText(ctx context.Context, chunk string) {
 		}
 		return
 	}
-	if !types.IsParentTurn(ctx) {
+	if types.TurnSinkFrom(ctx) == nil {
 		return
 	}
-	if h.OnText != nil {
-		h.OnText(chunk)
-	}
+	types.EmitTurnEvent(ctx, types.EventText, types.DeltaPayload{Text: chunk})
 }
 
 // Client 统一大模型网络客户端
@@ -271,14 +272,26 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	var usage types.TokenUsage
 	toolMap := make(map[int]*toolCallAccumulator)
 
-	for {
-		line, readErr := reader.ReadString('\n')
-		if readErr != nil {
-			if readErr == io.EOF {
-				break
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				if readErr == io.EOF {
+					break
+				}
+				// 异常中止时返回已收到的半轮输出，避免会话丢失已生成的文本
+				var partialResp *loop.ModelStepResponse
+				if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
+					partialResp = &loop.ModelStepResponse{
+						Reasoning: finalReasoning.String(),
+						Text:      finalText.String(),
+						ToolCalls: assembleOpenAIToolCalls(toolMap),
+					}
+					if !usage.IsZero() {
+						partialResp.Usage = &usage
+					}
+				}
+				return partialResp, &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
 			}
-			return nil, &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
-		}
 
 		line = strings.TrimSpace(line)
 		if line == "" || !strings.HasPrefix(line, "data:") {
@@ -345,9 +358,20 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		}
 	}
 
-	// 拼装最终的 ToolCalls：按流里给出的 index 升序。
-	// 旧实现用 `0..len(toolMap)` 遍历，隐含「index 从 0 开始且连续」的假设；
-	// 有的兼容端点从 1 开始编号或跳号，那样会静默丢调用、进而破坏 ToolCall/ToolResult 闭合。
+	finalToolCalls := assembleOpenAIToolCalls(toolMap)
+
+	respPayload := &loop.ModelStepResponse{
+		Reasoning: finalReasoning.String(),
+		Text:      finalText.String(),
+		ToolCalls: finalToolCalls,
+	}
+	if !usage.IsZero() {
+		respPayload.Usage = &usage
+	}
+	return respPayload, nil
+}
+
+func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.ModelToolCall {
 	indices := make([]int, 0, len(toolMap))
 	for idx := range toolMap {
 		indices = append(indices, idx)
@@ -367,16 +391,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			Input: rawInput,
 		})
 	}
-
-	respPayload := &loop.ModelStepResponse{
-		Reasoning: finalReasoning.String(),
-		Text:      finalText.String(),
-		ToolCalls: finalToolCalls,
-	}
-	if !usage.IsZero() {
-		respPayload.Usage = &usage
-	}
-	return respPayload, nil
+	return finalToolCalls
 }
 
 func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {

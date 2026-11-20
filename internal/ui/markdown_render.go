@@ -18,10 +18,8 @@ import (
 //     保证「预览里看到的就是会话里渲染的」。
 
 // effectiveAppearance 返回当前"正在生效"的外观配置：
-//   - 设置页停在外观分区时用草稿：每次点 +/- 或改下拉都能立刻看到效果（原版 ZCode 即时生效）；
+//   - 设置面板开启时用草稿实时渲染；修改时即时持久化到磁盘与 app.Appearance；
 //   - 其它时候用已保存的配置。
-//
-// 取消设置不会写回 app.Appearance，草稿丢弃后界面自动回到已保存值。
 func (app *ChatApp) effectiveAppearance() *config.AppearanceConfig {
 	// UIScale > 0 说明草稿已经从磁盘装配过（OpenSettings 保证）。
 	if app.SettingsOpen && app.SettingsDraft.Appearance.UIScale > 0 {

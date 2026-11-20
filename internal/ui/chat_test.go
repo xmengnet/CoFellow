@@ -44,14 +44,27 @@ func TestChatApp_HeadlessUIRenderAndSend(t *testing.T) {
 	}
 
 	// 4. 测试流式中的 Stop 按钮
-	app.IsStreaming = true
+	// 运行态的唯一事实是 RunningSessionID；直接写 IsStreaming 已无效（它是派生值）。
+	app.mu.Lock()
+	app.setRunningTurnLocked(app.CurrentSession.ID, func() {})
+	app.mu.Unlock()
 	tt.Frame() // 触发重新计算，此时界面应展示 "Stop" 按钮
 
 	if err := tt.Click("Stop"); err != nil {
 		t.Fatalf("failed to click Stop button: %v", err)
 	}
-	if app.IsStreaming {
-		t.Fatalf("expected IsStreaming to be false after clicking Stop")
+	// Stop 只发取消信号；归属由执行协程的 defer 清除（见 StopCurrentTurn 注释）。
+	app.mu.Lock()
+	running := app.RunningSessionID
+	app.mu.Unlock()
+	if running == "" {
+		t.Fatalf("Stop must keep turn ownership until teardown runs")
+	}
+	app.mu.Lock()
+	app.clearRunningTurnLocked(app.CurrentSession.ID)
+	app.mu.Unlock()
+	if app.IsStreamingSnapshot() {
+		t.Fatalf("expected streaming to be false after teardown")
 	}
 }
 

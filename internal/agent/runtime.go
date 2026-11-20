@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
 	corecontext "zcode-go/internal/core/context"
@@ -91,6 +92,9 @@ type Runtime struct {
 	SkillReg    *skills.Registry
 	SubagentMgr *subagent.Manager
 	PlanCtrl    *plan.Controller
+	// PlanReg 是按会话持有的计划控制器集合（多会话并行必须隔离计划模式）。
+	// PlanCtrl 是无会话身份时的兜底实例（CLI/测试）。
+	PlanReg *plan.Registry
 	// Permission 是权限服务，由 SetPermissionBroker 显式接入 TurnLoop。
 	Permission   *permission.Service
 	Scheduler    *automation.Scheduler
@@ -123,12 +127,19 @@ type Runtime struct {
 	skillTool      *skills.SkillTool
 	MCPClients     []*mcp.Client
 	Callbacks      *StreamCallbacks
+	// permissionBroker 记录 SetPermissionBroker 注入的审批器，
+	// 供 NewSessionRunner 给新会话的 TurnLoop 接线（否则新会话的 Ask 会被降级为 Deny）。
+	permissionBroker permission.Broker
+	// sessionRunners 是本 Runtime 创建过的每会话 TurnRunner。
+	// 用于热切模型/权限时统一同步；键是 sessionID。
+	runnersMu      sync.RWMutex
+	sessionRunners map[string]agentsession.TurnRunner
 }
 
 // NewRuntime 初始化生产级 Agent 统一运行时
 func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
-	if rcfg.WorkspacePath == "" {
-		rcfg.WorkspacePath = "."
+	if rcfg.WorkspacePath == "" || rcfg.WorkspacePath == "." {
+		rcfg.WorkspacePath = config.DefaultWorkspaceDir()
 	}
 
 	// 1. 初始化目录与配置
@@ -158,27 +169,11 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 子代理事件订阅在 4.7 才建立，但 StreamHandler 必须现在构造（客户端按它建）。
 	// 用闭包捕获后置的 subagentMgr：子代理流只在 Spawn 之后才会出现，
 	// 此时指针已经赋值；nil 期间不会收到 scoped 事件。
+	//
+	// 父轮正文不再经 StreamHandler：它走 ctx 里的 TurnSink（见 core/types/events.go）。
+	// 因此这个 handler 只剩子代理通道，"谁收到正文" 由 adapter 决定。
 	var subagentMgr *subagent.Manager
-	var streamHandler *model.StreamHandler
-	if rcfg.Callbacks != nil {
-		streamHandler = &model.StreamHandler{
-			OnReasoning: rcfg.Callbacks.OnReasoning,
-			OnText:      rcfg.Callbacks.OnText,
-			// 子代理的正文增量走 scoped 通道：不接这个回调时它会被**丢弃**
-			// （不回退 OnText），这正是「子代理内容不污染主对话」的实现方式。
-			OnScopedText: func(scope, chunk string) {
-				if subagentMgr != nil {
-					subagentMgr.OnScopedText(scope, chunk)
-				}
-			},
-			OnScopedReasoning: func(scope, chunk string) {
-				if subagentMgr != nil {
-					subagentMgr.OnScopedText(scope, chunk)
-				}
-			},
-		}
-	}
-	modelClient := model.NewProvider(cfg.Model, streamHandler)
+	modelClient := model.NewProvider(cfg.Model, newStreamHandler(func() *subagent.Manager { return subagentMgr }))
 
 	// 4. 初始化工具注册中心与核心内置工具 (18+ 工具)
 	reg := tools.NewRegistry()
@@ -230,10 +225,21 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(skillTool)
 
 	// 4.6 规划模式与交互提问门禁 (3)
+	//
+	// 计划模式是**会话级**状态：A 会话进入计划模式不能拦住 B 的写操作，
+	// 两个会话同时提交方案时各自的等待通道也不能互相覆盖。
+	// 因此用 Registry 按会话持有 Controller，工具从执行期 ctx 解析。
+	plansDir := filepath.Join(config.AppHome(), "plans")
+	planReg := plan.NewRegistry(func(sessionID string) *plan.Controller {
+		c := plan.NewController()
+		c.SetPlanDirectory(plansDir)
+		return c
+	})
+	_ = reg.Register(plan.NewEnterPlanModeToolWithRegistry(planReg))
+	_ = reg.Register(plan.NewExitPlanModeToolWithRegistry(planReg))
+	_ = reg.Register(plan.NewAskUserQuestionToolWithRegistry(planReg))
+	// planCtrl 保留为「无会话身份」的兜底实例（CLI 与既有测试仍用它）。
 	planCtrl := plan.NewController()
-	_ = reg.Register(plan.NewEnterPlanModeTool(planCtrl))
-	_ = reg.Register(plan.NewExitPlanModeTool(planCtrl))
-	_ = reg.Register(plan.NewAskUserQuestionTool(planCtrl))
 
 	// 4.6.1 权限服务：模式/规则来自配置，bash 风险交给 AST 分析。
 	// 默认不挂到 TurnLoop：UI 审批器接线前 dangerous 命令会因无人应答被拒绝，
@@ -245,8 +251,19 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Deny:            toPermissionRules(cfg.Permission.Deny),
 		DisallowedTools: cfg.Permission.DisallowedTools,
 	}, toolRiskLevel)
+	// 按会话判定计划模式：有 SessionID 时看该会话自己的状态。
 	permSvc.SetPlanModeProvider(planCtrl.IsInPlanMode)
-	// 方案批准后把 allowed_prompts 转成会话级工具授权；方案文件落在 ~/.cofellow/plans。
+	permSvc.SetPlanModeProviderFor(planReg.IsInPlanModeFor)
+	// 方案批准后把 allowed_prompts 转成**该会话**的工具授权；方案文件按会话分。
+	// Registry 构造时已给每个 Controller 注入 plansDir 与 fixed sessionID，
+	// 这里补的是授权回调（需要知道授给哪个会话）。
+	planReg.SetGrantHandler(func(sessionID string, grants []plan.AllowedPrompt) {
+		names := make([]string, 0, len(grants))
+		for _, g := range grants {
+			names = append(names, g.Tool)
+		}
+		permSvc.GrantToolsFor(sessionID, names)
+	})
 	planCtrl.SetGrantHandler(func(grants []plan.AllowedPrompt) {
 		names := make([]string, 0, len(grants))
 		for _, g := range grants {
@@ -254,7 +271,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		}
 		permSvc.GrantTools(names)
 	})
-	planCtrl.SetPlanDirectory(filepath.Join(config.AppHome(), "plans"))
+	planCtrl.SetPlanDirectory(plansDir)
 
 	// 4.7 子智能体架构 (4)
 	subagentMgr = subagent.NewManager(reg, modelClient)
@@ -264,8 +281,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// （已绑定工作区），若提示词仍写 "."，模型会按错误路径推理相对路径。
 	subagentMgr.SetWorkspacePath(rcfg.WorkspacePath)
 	// 事件镜像：订阅方是父界面（UI 切到子代理卡），CLI/无头路径可以不接。
+	// 多订阅而非覆盖：以后日志/网关再接一路时不会顶掉 UI（AddSink 返回取消函数，
+	// Runtime 生命周期内保持订阅，Close 时由 Manager 一起回收）。
 	if rcfg.Callbacks != nil && rcfg.Callbacks.OnSubagentEvent != nil {
-		subagentMgr.SetObserver(rcfg.Callbacks.OnSubagentEvent)
+		subagentMgr.AddSink(rcfg.Callbacks.OnSubagentEvent)
 	}
 	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
@@ -382,6 +401,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		SkillReg:       skillReg,
 		SubagentMgr:    subagentMgr,
 		PlanCtrl:       planCtrl,
+		PlanReg:        planReg,
 		Permission:     permSvc,
 		Scheduler:      autoSched,
 		OffPeakQueue:   offpeakQueue,
@@ -487,6 +507,11 @@ func (r *Runtime) ReloadUserInstructions() {
 			opts.SystemPrompt = prompt
 		})
 	}
+	// 每会话 runner 也要同步：它们各自持有独立的 TurnLoopOptions，
+	// 只更新主实例时多会话路径永远用旧提示词。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SystemPrompt = prompt })
+	})
 	// 子智能体在下一次 Spawn 时读取新指令；已 spawn 的实例保留创建时的 system message。
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetUserInstructions(userInstructionsContent())
@@ -534,6 +559,11 @@ func (r *Runtime) SetWorkspace(path string) error {
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetWorkspace(toolRoot)
 	}
+	// 每会话 runner 独立持有 WorkspacePath（用于系统提示词里的 Working Directory）。
+	// 不同步的话，切到新工作区的会话会按旧目录推理相对路径。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.WorkspacePath = toolRoot })
+	})
 	// 子代理的提示词工作目录也要跟着换：工具实例已重绑到新根，
 	// 提示词里的 Working Directory 若还是旧路径，模型会按错目录推理。
 	if r.SubagentMgr != nil {
@@ -565,6 +595,10 @@ func (r *Runtime) SetWorkspace(path string) error {
 		if r.TurnLoop != nil {
 			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
 		}
+		skillsPrompt := skillReg.FormatSkillsPrompt()
+		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+			runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
+		})
 	}
 
 	// 插件投影按工作区加载。子进程的 cwd 与 ZCODE_PROJECT_DIR 都绑在工作区上，
@@ -604,27 +638,9 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 	}
 	r.Config = latest
 
-	var handler *model.StreamHandler
-	if r.Callbacks != nil {
-		handler = &model.StreamHandler{
-			OnReasoning: r.Callbacks.OnReasoning,
-			OnText:      r.Callbacks.OnText,
-			// 热切模型会重建客户端，scoped 回调必须一并重建：
-			// 漏掉的话新客户端上子代理的流会退回「无人订阅」而被丢弃。
-			OnScopedText: func(scope, chunk string) {
-				if r.SubagentMgr != nil {
-					r.SubagentMgr.OnScopedText(scope, chunk)
-				}
-			},
-			OnScopedReasoning: func(scope, chunk string) {
-				if r.SubagentMgr != nil {
-					r.SubagentMgr.OnScopedText(scope, chunk)
-				}
-			},
-		}
-	}
-
-	newClient := model.NewProvider(modelCfg, handler)
+	// 热切模型会重建客户端。handler 必须用同一工厂重建，否则新客户端上
+	// 子代理的流会「无人订阅」而被静默丢弃（子代理卡停止更新，且无任何报错）。
+	newClient := model.NewProvider(modelCfg, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
 	r.ModelClient = newClient
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetModel(newClient)
@@ -636,6 +652,15 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 			o.BudgetOpts = deriveBudgetOptions(latest)
 		})
 	}
+	// 每会话 runner 同样要换模型与预算，否则它们会一直用切换前的模型。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.SetModel(newClient)
+		runner.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.MaxSteps = maxStepsOf(latest)
+			o.BudgetOpts = deriveBudgetOptions(latest)
+		})
+	})
 	// 子代理持有自己的客户端引用：不同步就会一直用切换前的模型。
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetModelClient(newClient)
@@ -655,11 +680,17 @@ func (r *Runtime) rebindMemoryClients() {
 		r.Retriever = nil
 		r.Extractor = nil
 		r.TurnLoop.SetMemory(nil, nil)
+		r.syncSessionRunners(func(runner agentsession.TurnRunner) { runner.SetMemory(nil, nil) })
 		return
 	}
 	r.Retriever = recall.NewMemoryRetriever(r.MemStore, recall.NewModelSelector(r.ModelClient))
 	r.Extractor = extraction.NewMemoryExtractor(r.MemStore, extraction.NewModelExtractor(r.ModelClient))
 	r.TurnLoop.SetMemory(r.Retriever, r.Extractor)
+	// 每会话 runner 必须换成新工作区的记忆库：否则切到项目 B 的会话
+	// 仍在召回项目 A 的记忆（用户侧表现为「答非所问」）。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.SetMemory(r.Retriever, r.Extractor)
+	})
 }
 
 // MemoryEnabled 返回记忆总开关当前状态。
@@ -686,12 +717,21 @@ func (r *Runtime) SetMemoryEnabled(enabled bool) {
 // Ask 分支，而 Ask 不能静默放行（安全红线），只能拒绝，表现为「什么都跑不了」。
 // UI 完成审批卡接线后调用本方法，权限层才真正接管执行。
 func (r *Runtime) SetPermissionBroker(broker permission.Broker) {
+	// 记住 broker：新会话的 TurnRunner 也要接上，否则新会话的 Ask 会被降级为 Deny
+	// （表现为「换个会话后所有需确认的操作都被拒绝」）。
+	r.permissionBroker = broker
 	if r.Permission == nil || r.TurnLoop == nil {
 		return
 	}
 	r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 		o.Permission = r.Permission
 		o.PermissionBroker = broker
+	})
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.Permission = r.Permission
+			o.PermissionBroker = broker
+		})
 	})
 	// 子代理必须继承同一套权限判定与审批器，否则它能绕过档位直接写文件。
 	if r.SubagentMgr != nil {
@@ -902,6 +942,158 @@ func (r *Runtime) EnsureDefaultSession(workspacePath string) (*session.Session, 
 
 // toolStartCallback / toolEndCallback 从 StreamCallbacks 中取出工具事件回调。
 // Callbacks 本身可能为 nil（CLI/测试路径），这里统一兜底，避免解引用空指针。
+// NewSessionRunner 为**一个会话**构造（或复用）独立的 TurnRunner（多会话并行的核心）。
+//
+// 为什么必须每会话一个 TurnLoop：TurnLoop.turnMu 串行化轮次（loop.go:106），
+// 共用一个实例时第二个会话的轮次会阻塞在锁上，表现为「界面停在 Thinking...
+// 直到另一个会话跑完，且没有任何提示」。每会话一个实例，turnMu 自然变成
+// 「本会话一轮」，并行才成立。
+//
+// 共享什么、隔离什么：
+//   - 共享：工具注册中心（只读，每轮由 Registry.For 取工作区快照）、记忆库、
+//     模型客户端、子代理管理器、自动化调度器 —— 这些没有会话级可变状态；
+//   - 隔离：TurnLoop 自身（状态机、turnMu、用量明细、工具调度器）、
+//     权限 Service（会话级授权按 SessionID 键隔离，但模式/规则跟随 Runtime）。
+//
+// 键是 sessionID + 工作区而不是仅工作区：同一工作区的两个任务正是最常见的
+// 并行场景，若按工作区复用，它们仍会串行。
+//
+// 工具根不再靠 SetWorkspaceRoot 切换：每轮由 TurnLoop 调 Registry.For(workspacePath)，
+// 因此不同工作区的会话并行时不会互相改根。
+func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession.TurnRunner {
+	if r == nil || r.Registry == nil || r.ModelClient == nil {
+		return nil
+	}
+	if strings.TrimSpace(workspacePath) == "" {
+		workspacePath = r.workspacePath
+	}
+	toolRoot := workspacePath
+	if abs, err := filepath.Abs(workspacePath); err == nil {
+		toolRoot = abs
+	}
+
+	r.systemPromptMu.RLock()
+	sysPrompt := r.systemPrompt
+	r.systemPromptMu.RUnlock()
+
+	opts := loop.TurnLoopOptions{
+		MaxSteps:      maxStepsOf(r.Config),
+		BudgetOpts:    deriveBudgetOptions(r.Config),
+		Retriever:     r.retrieverInterface(),
+		Extractor:     r.extractorInterface(),
+		WorkspacePath: toolRoot,
+		SkillsPrompt:  r.skillPrompt(),
+		SystemPrompt:  sysPrompt,
+		// 工具事件回调属于「这个 loop 的宿主」，因此每会话独立。
+		// UI 收到后按 sessionID 路由（见 turn_events.go / tool_events.go）。
+		OnToolStart:  toolStartCallback(r.Callbacks),
+		OnToolEnd:    toolEndCallback(r.Callbacks),
+		Permission:   r.Permission,
+		PermissionBroker: r.permissionBroker,
+	}
+	key := runnerKey(sessionID, toolRoot)
+	// 已有实例直接复用：重复构造会丢掉该会话的用量明细与状态机进度。
+	r.runnersMu.Lock()
+	if existing := r.sessionRunners[key]; existing != nil {
+		r.runnersMu.Unlock()
+		return existing
+	}
+	runner := loop.NewTurnLoop(r.Registry, r.ModelClient, opts)
+	if r.Config != nil {
+		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
+	}
+	if r.sessionRunners == nil {
+		r.sessionRunners = make(map[string]agentsession.TurnRunner)
+	}
+	r.sessionRunners[key] = runner
+	r.runnersMu.Unlock()
+	return runner
+}
+
+// SessionRunner 取指定会话已有的 runner（不新建）；不存在时返回 nil。
+func (r *Runtime) SessionRunner(sessionID, workspacePath string) agentsession.TurnRunner {
+	toolRoot := workspacePath
+	if abs, err := filepath.Abs(workspacePath); err == nil {
+		toolRoot = abs
+	}
+	r.runnersMu.RLock()
+	defer r.runnersMu.RUnlock()
+	return r.sessionRunners[runnerKey(sessionID, toolRoot)]
+}
+
+// ReleaseSessionRunner 丢弃某会话的 runner，避免表随会话数无限增长。
+//
+// 会话删除/关闭时调用。runner 本身很轻（状态机 + 一把锁），
+// 真正占资源的是模型客户端与工具，那些是共享的。
+func (r *Runtime) ReleaseSessionRunner(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	prefix := sessionID + "\x00"
+	r.runnersMu.Lock()
+	defer r.runnersMu.Unlock()
+	for k := range r.sessionRunners {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.sessionRunners, k)
+		}
+	}
+}
+
+// runnerKey 是每会话 runner 的键：会话 ID + 工作区绝对路径。
+//
+// 带上工作区是因为同一会话可能切换工作区；换了工作区必须换一个绑定新根的
+// 快照，否则工具根还是旧的。
+func runnerKey(sessionID, toolRoot string) string {
+	if sessionID == "" {
+		return toolRoot
+	}
+	return sessionID + "\x00" + toolRoot
+}
+
+// syncSessionRunners 把热更新作用到全部已创建的每会话 runner。
+// hot 对每个 runner 调用一次；调用方负责给出幂等的更新逻辑。
+func (r *Runtime) syncSessionRunners(hot func(agentsession.TurnRunner)) {
+	if hot == nil {
+		return
+	}
+	r.runnersMu.RLock()
+	runners := make([]agentsession.TurnRunner, 0, len(r.sessionRunners))
+	for _, runner := range r.sessionRunners {
+		runners = append(runners, runner)
+	}
+	r.runnersMu.RUnlock()
+	for _, runner := range runners {
+		hot(runner)
+	}
+}
+
+// retrieverInterface / extractorInterface 把具体指针转成接口，
+// 关闭记忆时必须显式传 nil：typed-nil 装进接口会变成非 nil，
+// TurnLoop 的 `opts.Retriever != nil` 判断就会失效。
+func (r *Runtime) retrieverInterface() loop.MemoryRetriever {
+	if r.Retriever == nil {
+		return nil
+	}
+	return r.Retriever
+}
+
+func (r *Runtime) extractorInterface() loop.MemoryExtractor {
+	if r.Extractor == nil {
+		return nil
+	}
+	return r.Extractor
+}
+
+// NewModelClient 按给定模型配置构造客户端，并挂上当前的子代理 scoped 通道。
+//
+// 供 adapter 做「本地热替换」用（UI 设置页/模型胶囊先换客户端再通知 Runtime）。
+// 父轮正文不经过客户端（走 ctx 里的 TurnSink），所以这里只需要处理子代理通道；
+// 但漏掉它就会让子代理卡停止更新且毫无报错，因此必须由 Runtime 提供，
+// 不能让 adapter 自己拼 StreamHandler。
+func (r *Runtime) NewModelClient(cfg config.ModelConfig) loop.ModelClient {
+	return model.NewProvider(cfg, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
+}
+
 func toolStartCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {
 	if cb == nil {
 		return nil
@@ -914,4 +1106,30 @@ func toolEndCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {
 		return nil
 	}
 	return cb.OnToolEnd
+}
+
+// newStreamHandler 构造模型层 handler。
+//
+// 唯一的目的是「子代理通道」：父轮正文走 ctx 里的 TurnSink，不再经过这里。
+// 集中成一个工厂，是因为热切模型（UpdateModelConfig / UI 设置页 / 模型胶囊切换）
+// 会重建客户端；过去每处各写一份字面量，漏一处就导致新客户端上子代理的流
+// 「无人订阅」而被丢弃——子代理卡从此不再更新，且没有任何报错。
+//
+// 参数用取值函数而不是 *subagent.Manager：构造期 Manager 还没建立，
+// 闭包必须延迟到真正有子代理流时再取当前实例。
+func newStreamHandler(mgr func() *subagent.Manager) *model.StreamHandler {
+	return &model.StreamHandler{
+		// 不接这两个回调时子代理增量被丢弃（不回退父轮通道），
+		// 这正是「子代理内容不污染主对话」的实现方式。
+		OnScopedText: func(scope, chunk string) {
+			if m := mgr(); m != nil {
+				m.OnScopedText(scope, chunk)
+			}
+		},
+		OnScopedReasoning: func(scope, chunk string) {
+			if m := mgr(); m != nil {
+				m.OnScopedText(scope, chunk)
+			}
+		},
+	}
 }

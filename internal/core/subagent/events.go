@@ -1,5 +1,7 @@
 package subagent
 
+import "sync"
+
 // 本文件定义「子代理执行过程如何被父界面看见」的事件契约（parity spec §10.4）。
 //
 // 为什么需要：子代理跑在自己的 child loop 里，父轮次只能看到一次 Agent 工具调用的
@@ -47,22 +49,53 @@ type SubagentEvent struct {
 	Status SubagentStatus
 }
 
-// SetObserver 注册子代理事件订阅者。传 nil 表示取消订阅。
-// 只允许一个订阅者：父界面是唯一消费方，多订阅者会让事件顺序语义变模糊。
-func (m *Manager) SetObserver(fn func(SubagentEvent)) {
+// AddSink 注册一个子代理事件订阅者，返回取消函数。
+//
+// 为什么从「单槽 SetObserver」改成多订阅（kernel-ui-decoupling-spec.md §3）：
+// 单槽下后注册者会覆盖先注册者，而分屏/日志/网关一旦同时想观察子代理，
+// 就会出现「谁最后接谁生效」的隐式依赖。改为列表后各订阅方互不影响。
+//
+// 返回的取消函数是幂等的：重复调用只会移除一次。
+// 事件串行投递（在锁外按注册顺序逐个调用），保证各订阅方看到的顺序一致。
+func (m *Manager) AddSink(fn func(SubagentEvent)) (remove func()) {
+	if fn == nil {
+		return func() {}
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.observer = fn
+	m.observers = append(m.observers, fn)
+	idx := len(m.observers) - 1
+	m.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			// 按下标置 nil 而不是切片删除：删除会让其它持有者的下标失效。
+			if idx < len(m.observers) {
+				m.observers[idx] = nil
+			}
+		})
+	}
 }
 
-// observe 发布一条事件；未设置订阅者时是空操作。
+// observe 发布一条事件；没有订阅者时是空操作。
 // 在 Manager 锁内做快照后调用，避免订阅方回调时再次进锁造成死锁。
+//
+// 单个订阅者 panic 被隔离：一条渲染链路的 bug 不能让其它订阅方也失去事件。
 func (m *Manager) observe(ev SubagentEvent) {
 	m.mu.RLock()
-	fn := m.observer
+	sinks := make([]func(SubagentEvent), len(m.observers))
+	copy(sinks, m.observers)
 	m.mu.RUnlock()
-	if fn != nil {
-		fn(ev)
+	for _, fn := range sinks {
+		if fn == nil {
+			continue
+		}
+		func() {
+			defer func() { _ = recover() }()
+			fn(ev)
+		}()
 	}
 }
 

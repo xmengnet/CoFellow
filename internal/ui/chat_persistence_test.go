@@ -42,10 +42,11 @@ func TestConversationPersistsToSessionStore(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		// IsStreamingSnapshot 内部自带锁，不能再套进 app.mu 里调用（会自锁）。
 		app.mu.Lock()
-		done := !app.IsStreaming && app.CurrentSession != nil
+		hasSession := app.CurrentSession != nil
 		app.mu.Unlock()
-		if done {
+		if !app.IsStreamingSnapshot() && hasSession {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)

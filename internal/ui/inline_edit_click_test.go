@@ -37,7 +37,7 @@ func setupInlineEditFixture(t *testing.T) (*ChatApp, *session.SessionStore, *ses
 	}
 
 	// echoModel 只回固定文本，让重新生成能闭环。
-	app.TurnLoop = loop.NewTurnLoop(tools.NewRegistry(), &echoModel{}, loop.TurnLoopOptions{MaxSteps: 2})
+	app.Runner = loop.NewTurnLoop(tools.NewRegistry(), &echoModel{}, loop.TurnLoopOptions{MaxSteps: 2})
 	app.Dispatcher = func(fn func()) { fn() }
 	app.SelectSession(sess.ID)
 

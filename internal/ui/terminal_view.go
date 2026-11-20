@@ -212,7 +212,7 @@ const (
 // terminalDraftLayout 判断当前是否处于「草稿态」：没有消息、没有流式、且停在对话页。
 // 此时输入卡垂直居中，抽屉要以上拉覆盖层出现，不能顶动输入框。
 func (app *ChatApp) terminalDraftLayout() bool {
-	return app.ActiveTab == 0 && len(app.Messages) == 0 && !app.IsStreaming
+	return app.ActiveTab == 0 && len(app.Messages) == 0 && !app.isStreamingLocked()
 }
 
 // terminalDrawerCap 当前模式下抽屉允许的最大高度。

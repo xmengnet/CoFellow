@@ -284,15 +284,15 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 		tool.Expanded = !tool.Expanded
 	}
 
-	// 展开 Diff 视图体
-	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
-		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			ui.Column(c).MaxHeight(360).Radius(10).
-				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
-				components.DiffView(c, tool.Output)
+		// 展开 Diff 视图体
+		if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
+			ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
+				ui.Scroll(c).Vertical().MaxHeight(360).Radius(10).
+					Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
+					components.DiffView(c, tool.Output)
+				})
 			})
-		})
-	}
+		}
 }
 
 // ==========================================

@@ -141,3 +141,154 @@ func TestStreamingLabelShinyAnimates(t *testing.T) {
 		t.Fatalf("shiny text did not animate across frames: %v", shiny)
 	}
 }
+
+// TestMultipleReasoningCardsExpandIndependently 验证同一轮对话中有多段思考时，
+// 各思考卡片的展开/收起状态完全隔离，点击一个卡片不会联动展开或关闭其它卡片。
+func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
+	r1 := &ReasoningItem{
+		Open:      false,
+		Streaming: false,
+		Duration:  3 * time.Second,
+	}
+	r2 := &ReasoningItem{
+		Open:      false,
+		Streaming: false,
+		Duration:  8 * time.Second,
+	}
+
+	m := &ChatMessageItem{
+		ID:       1,
+		Role:     types.RoleAssistant,
+		Done:     true,
+		FoldOpen: true, // 展开外部工作过程折叠区，露出内部各思考卡片
+		Parts: []MessagePart{
+			{
+				Kind:      PartReasoning,
+				Text:      "第 1 阶段思考详情内容",
+				Reasoning: r1,
+			},
+			{
+				Kind:      PartReasoning,
+				Text:      "第 2 阶段思考详情内容",
+				Reasoning: r2,
+			},
+		},
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderAssistantParts(c, m)
+	}, 800, 400, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 1. 初始状态：两张卡片均处于闭合状态，详情文字均未渲染
+	if r1.Open || r2.Open {
+		t.Fatalf("expected both cards collapsed initially; r1=%v, r2=%v", r1.Open, r2.Open)
+	}
+	if tt.HasText("第 1 阶段思考详情内容") || tt.HasText("第 2 阶段思考详情内容") {
+		t.Fatalf("detail text should not be visible when collapsed; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("思考 · 持续了 3 秒") || !tt.HasText("思考 · 持续了 8 秒") {
+		t.Fatalf("expected labels for both reasoning items; texts=%v", tt.Texts())
+	}
+
+	// 2. 点击展开第一张卡片
+	if err := tt.Click("思考 · 持续了 3 秒"); err != nil {
+		t.Fatalf("failed to click first card: %v", err)
+	}
+	tt.Frame()
+
+	// 断言：仅卡片 1 展开，卡片 2 保持闭合（无联动 Bug）
+	if !r1.Open {
+		t.Fatalf("card 1 should be open after click; r1=%v", r1.Open)
+	}
+	if r2.Open {
+		t.Fatalf("card 2 should NOT be open when clicking card 1; r2=%v", r2.Open)
+	}
+	if !tt.HasText("第 1 阶段思考详情内容") {
+		t.Fatalf("card 1 detail text should be visible after expansion; texts=%v", tt.Texts())
+	}
+	if tt.HasText("第 2 阶段思考详情内容") {
+		t.Fatalf("card 2 detail text should NOT be visible; texts=%v", tt.Texts())
+	}
+
+	// 3. 点击展开第二张卡片
+	if err := tt.Click("思考 · 持续了 8 秒"); err != nil {
+		t.Fatalf("failed to click second card: %v", err)
+	}
+	tt.Frame()
+
+	// 断言：两张卡片均已展开
+	if !r1.Open || !r2.Open {
+		t.Fatalf("both cards should be open; r1=%v, r2=%v", r1.Open, r2.Open)
+	}
+	if !tt.HasText("第 1 阶段思考详情内容") || !tt.HasText("第 2 阶段思考详情内容") {
+		t.Fatalf("both detail texts should be visible; texts=%v", tt.Texts())
+	}
+
+	// 4. 点击收起第一张卡片
+	if err := tt.Click("思考 · 持续了 3 秒"); err != nil {
+		t.Fatalf("failed to click first card to collapse: %v", err)
+	}
+	tt.Frame()
+
+	// 断言：卡片 1 关闭，卡片 2 仍然保持展开（关闭一个不会联动关闭全部）
+	if r1.Open {
+		t.Fatalf("card 1 should be collapsed; r1=%v", r1.Open)
+	}
+	if !r2.Open {
+		t.Fatalf("card 2 should remain open when closing card 1; r2=%v", r2.Open)
+	}
+	if tt.HasText("第 1 阶段思考详情内容") {
+		t.Fatalf("card 1 detail text should be hidden after collapse; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("第 2 阶段思考详情内容") {
+		t.Fatalf("card 2 detail text should still be visible; texts=%v", tt.Texts())
+	}
+}
+
+// TestReasoningCardStopsStreamingWhenNextPartArrives 验证即便整轮消息尚未结束（m.Done == false），
+// 思考片段由于后续正文或工具到达而结算后（Streaming == false），
+// 思考卡片应显示完成状态（「思考 · 持续了 x 秒」），不再显示「正在思考」动画或实时摘要。
+func TestReasoningCardStopsStreamingWhenNextPartArrives(t *testing.T) {
+	rItem := &ReasoningItem{
+		Open:      false,
+		Streaming: false, // 思考已结算完成
+		Duration:  2 * time.Second,
+	}
+
+	m := &ChatMessageItem{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Done: false, // 关键：整轮消息仍然处于流式未结束状态
+		Parts: []MessagePart{
+			{
+				Kind:      PartReasoning,
+				Text:      "排查根因思路",
+				Reasoning: rItem,
+			},
+			{
+				Kind: PartText,
+				Text: "正在输出的正文...",
+			},
+		},
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderAssistantParts(c, m)
+	}, 800, 200, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 断言：不再显示「正在思考」，而是显示已完成的持续时间标签
+	if tt.HasText("正在思考") {
+		t.Fatalf("reasoning card should not display 「正在思考」 once streaming has finished; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("思考 · 持续了 2 秒") {
+		t.Fatalf("expected completed label 「思考 · 持续了 2 秒」; texts=%v", tt.Texts())
+	}
+	// 正文应当正常开始流式渲染（首帧包含已吐出的 token）
+	if !tt.HasText("正在") {
+		t.Fatalf("expected text part to begin rendering; texts=%v", tt.Texts())
+	}
+}

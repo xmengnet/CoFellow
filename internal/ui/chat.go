@@ -3,8 +3,8 @@ package ui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/loop"
@@ -27,6 +28,7 @@ import (
 	"zcode-go/internal/model"
 	"zcode-go/internal/plugin"
 	"zcode-go/internal/session"
+	"zcode-go/internal/tools"
 	"zcode-go/internal/ui/components"
 )
 
@@ -115,11 +117,44 @@ type ChatApp struct {
 	mentionCacheAt     time.Time
 	mentionCache       []string
 
-	ListState      ui.ListState
-	MdOptions      markdown.Options
-	IsStreaming    bool
-	CancelTurn     context.CancelFunc
-	TurnLoop       *loop.TurnLoop
+	ListState ui.ListState
+	MdOptions markdown.Options
+	// IsStreaming 是「**当前显示的**会话是否正在执行一轮」的派生快照。
+	//
+	// 唯一事实是 RunningSessionID：轮次属于哪个会话由它记录，而不是一个
+	// 不带身份的布尔值。改造前它是一个全局 bool，用户中途切走会话后：
+	//   - 新会话的消息被误判为「流式中」，内联编辑/重试/分支全部禁用；
+	//   - 输入框显示停止按钮而不是发送按钮；
+	//   - 侧栏无法表达「哪个任务在跑」——它只知道「有东西在跑」。
+	// 现在 IsStreaming 只在帧首/访问器里由 RunningSessionID 与当前会话推导，
+	// 不参与任何写入，见 syncStreamingFlagsLocked。
+	IsStreaming bool
+	// Seats 是**运行态的唯一所有者**（agent/session.Registry）。
+	//
+	// 为什么不在 UI 里自己维护一份 runningSessions：那会和 Seat 形成两份状态，
+	// 违反「避免重复状态和多条写入路径」。UI 只做投影：isSessionRunningLocked
+	// 查 seat 状态，取消走 seat.Interrupt，收尾走 seat.FinishTurn。
+	//
+	// 为 nil 时（极简测试构造）退化为「无会话在跑」，不 panic。
+	Seats *agentsession.Registry
+	// RunningSessionID 保留为「最近一次发起轮次的会话」，仅供诊断与既有测试读取。
+	// 判断某会话是否在跑一律走 isSessionRunningLocked。
+	RunningSessionID string
+	// Runner 是「跑一轮」的接口，而不是具体的 *loop.TurnLoop。
+	// 抽成接口是 P1 的第一步（docs/p1-session-seat-steps.md S1）。
+	//
+	// 多会话并行后它退化为「默认 runner」：真正执行时按会话工作区从
+	// RunnerFactory 取独立实例（见 runnerForWorkspace），因为共用实例会
+	// 卡在 TurnLoop.turnMu 上，第二个会话排队且界面无提示。
+	Runner agentsession.TurnRunner
+	// RunnerFactory 按（会话 ID, 工作区）取该会话专属的 runner。
+	// 共用实例会让第二个会话阻塞在 TurnLoop.turnMu 上，因此并行必须每会话一个。
+	RunnerFactory func(sessionID, workspacePath string) agentsession.TurnRunner
+	// RevokeSessionGrants 由宿主注入：删除会话时回收它的会话级授权。
+	// 不在这里直接 import permission，是为了让 UI 不依赖内核实现细节。
+	RevokeSessionGrants func(sessionID string)
+	// ReleaseRunner 由宿主注入：删除会话时丢弃它专属的 TurnRunner。
+	ReleaseRunner  func(sessionID string)
 	SessionStore   *session.SessionStore
 	CurrentSession *session.Session
 	// 草稿态：新建任务时先不落盘，只在首条 Prompt 提交时才真正创建会话，
@@ -323,6 +358,17 @@ type ChatApp struct {
 	SettingsDraft         SettingsDraft
 	// SettingsAddProviderOpen 模型分区右栏是否处于「添加供应商」选择态
 	SettingsAddProviderOpen bool
+	// SettingsProviderRename / SettingsProviderMenuOpen 是供应商页头「⋯」菜单与
+	// 名称就地编辑的开关；切换供应商时一起复位（见 settings_model_provider.go）。
+	SettingsProviderRename   bool
+	SettingsProviderMenuOpen bool
+	// SettingsPanelWidth / SettingsPanelHeight 是用户拖拽后的面板尺寸；
+	// 0 表示还没拖过，按当次窗口尺寸推导（见 settings_geometry.go）。
+	// 只存在内存里，不写 config.json：4K 上拖出的宽度不该带到小窗口。
+	SettingsPanelWidth  float32
+	SettingsPanelHeight float32
+	// settingsPanelDrag 记录拖拽过程中的瞬时状态（越界记账与是否正在拖）。
+	settingsPanelDrag settingsPanelDragState
 
 	// ZCode 数据导入（引导页与设置页共用）。
 	// 检测结果只在打开引导/导入分区时算一次并缓存，避免每帧扫描记忆目录与 SQLite 库。
@@ -362,6 +408,10 @@ type ChatApp struct {
 	// Appearance 当前生效的外观偏好（保存设置后更新，View 每帧据此切主题/字号）。
 	Appearance           config.AppearanceConfig
 	OnModelConfigUpdated func(cfg config.ModelConfig)
+	// ModelClientFactory 由宿主注入：UI 需要重建模型客户端做本地热替换，
+	// 但子代理的 scoped 流通道要挂在客户端上，而 subagent.Manager 只有 Runtime 有。
+	// 不注入时（无头测试）退化为无 scoped 通道的客户端：父轮正文仍走 TurnSink，不受影响。
+	ModelClientFactory func(cfg config.ModelConfig) loop.ModelClient
 	// MemoryEnabled 是记忆总开关的 UI 事实；启动时由宿主从 Runtime 注入，
 	// 用户在设置里切换时由 SetMemoryEnabled 先写盘、再更新此字段并回调运行时。
 	MemoryEnabled bool
@@ -373,7 +423,11 @@ type ChatApp struct {
 	// OnPlanEnabledChanged 通知宿主把计划模式开关热应用（只影响下次是否进入计划态，
 	// 不改变权限档位）。与 OnPermissionModeChanged 分开，禁止互相兼职。
 	OnPlanEnabledChanged func(enabled bool)
-	// PendingPermission 是当前等待用户审批的工具调用（见 permission_prompt.go）。
+	// PendingPermissions 是**所有**等待用户审批的请求，键为 requestID。
+	// 多会话并行时可能同时有多条：A 会话在等 bash 授权，B 会话在等 write 授权。
+	// 单槽会让后到的覆盖先到的，先到的执行协程永远等不到回答。
+	PendingPermissions map[string]*PermissionPromptState
+	// PendingPermission 是当前展示的那张卡（渲染用），始终指向请求表里的一条。
 	// 由 Agent 执行协程的 AskPermission 登记，审批卡按钮经 SubmitPermission 应答。
 	PendingPermission *PermissionPromptState
 	// PermissionRisk 是宿主注入的 bash AST 风险分类器，只用于审批卡展示风险等级；
@@ -397,26 +451,102 @@ type ChatApp struct {
 	PluginStore      *plugin.Store
 	PluginStoreState PluginStoreState
 
+	// activeAssist 是「每个会话当前正在接收流式增量的那条 assistant 消息」。
+	//
+	// 改造前是单个 activeAssistMsg。多会话并行后必须按会话分开，否则 A 会话的
+	// 正文会被追加到 B 会话正在看的那条消息上——这是并行最容易出的串台缺陷。
+	// 键是 sessionID；值在该轮结束（或用户切走且不再回来）时清除。
+	//
+	// activeAssistMsg 保留为「当前显示会话」的快捷访问，仅供渲染与既有测试；
+	// 写入路径一律按 sessionID 走 activeAssistFor。
+	activeAssist    map[string]*ChatMessageItem
 	activeAssistMsg *ChatMessageItem
 	nextMsgID       int
 }
 
+// runnerFor 取本次轮次要用的 TurnRunner。
+//
+// 优先按工作区取独立实例（多会话并行的前提），拿不到时回退到注入的默认
+// runner——无头测试与 CLI 路径没有工厂，行为与改造前一致。
+func (app *ChatApp) runnerFor(sessionID, workspacePath string) agentsession.TurnRunner {
+	if app.RunnerFactory != nil {
+		if runner := app.RunnerFactory(sessionID, workspacePath); runner != nil {
+			return runner
+		}
+	}
+	return app.Runner
+}
+
+// sessionWorkspacePath 取会话实际使用的工作区。
+//
+// 用会话自己的 WorkspacePath 而不是当前显示的工作区：用户切走会话后，
+// 本轮仍属于原会话的工作区，按新会话取 runner 会把文件写到别处。
+// 会话没有记录工作区时回退到空串（由 Runtime 用默认工作区）。
+func sessionWorkspacePath(sess *session.Session) string {
+	if sess == nil {
+		return ""
+	}
+	return sess.WorkspacePath
+}
+
+// activeAssistFor 取指定会话正在接收增量的消息。
+// 调用方需持有 app.mu。sessionID 为空时退化为「当前显示会话」的消息，
+// 保证草稿态与旧调用路径仍然可用。
+func (app *ChatApp) activeAssistFor(sessionID string) *ChatMessageItem {
+	if sessionID == "" {
+		return app.activeAssistMsg
+	}
+	return app.activeAssist[sessionID]
+}
+
+// setActiveAssistLocked 登记某会话的活跃 assistant 消息。
+// 调用方需持有 app.mu。
+func (app *ChatApp) setActiveAssistLocked(sessionID string, msg *ChatMessageItem) {
+	if app.activeAssist == nil {
+		app.activeAssist = make(map[string]*ChatMessageItem)
+	}
+	if sessionID != "" {
+		if msg == nil {
+			delete(app.activeAssist, sessionID)
+		} else {
+			app.activeAssist[sessionID] = msg
+		}
+	}
+	// 当前显示会话的快捷字段同步更新，渲染与既有断言继续可用。
+	if sessionID == "" || (app.CurrentSession != nil && app.CurrentSession.ID == sessionID) {
+		app.activeAssistMsg = msg
+	}
+}
+
+// syncActiveAssistForCurrentLocked 在切换会话后，把快捷字段指向新会话的活跃消息。
+// 调用方需持有 app.mu。
+func (app *ChatApp) syncActiveAssistForCurrentLocked() {
+	if app.CurrentSession == nil {
+		app.activeAssistMsg = nil
+		return
+	}
+	app.activeAssistMsg = app.activeAssist[app.CurrentSession.ID]
+}
+
 // NewChatApp 创建 ChatApp
-func NewChatApp(turnLoop *loop.TurnLoop, sessStore *session.SessionStore, memStore *store.MemoryStore, dispatcher UpdateDispatcher) *ChatApp {
+func NewChatApp(runner agentsession.TurnRunner, sessStore *session.SessionStore, memStore *store.MemoryStore, dispatcher UpdateDispatcher) *ChatApp {
 	if dispatcher == nil {
 		dispatcher = func(fn func()) { fn() }
 	}
 	app := &ChatApp{
-		TurnLoop:             turnLoop,
-		SessionStore:         sessStore,
-		MemoryStore:          memStore,
-		Dispatcher:           dispatcher,
-		StatusMessage:        "Ready",
-		SelectedAnswers:      make(map[string]string),
-		PlanExpanded:         true,
-		InputDrafts:          make(map[string]string),
-		AttachmentDrafts:     make(map[string][]*Attachment),
-		QueuedPrompts:        make(map[string][]QueuedPrompt),
+		Runner:           runner,
+		SessionStore:     sessStore,
+		MemoryStore:      memStore,
+		Dispatcher:       dispatcher,
+		StatusMessage:    "Ready",
+		SelectedAnswers:  make(map[string]string),
+		PlanExpanded:     true,
+		InputDrafts:      make(map[string]string),
+		AttachmentDrafts: make(map[string][]*Attachment),
+		QueuedPrompts:    make(map[string][]QueuedPrompt),
+		// 运行态由 seat 持有；不初始化会让所有「是否在跑」判断恒为 false
+		// （表现为停止按钮不出、编辑不禁用、侧栏 spinner 不显示）。
+		Seats:                agentsession.NewRegistry(0),
 		SidebarOpen:          true,
 		SidebarWidth:         SidebarDefaultWidth,
 		SidePaneOpen:         false,
@@ -476,11 +606,157 @@ func NewChatApp(turnLoop *loop.TurnLoop, sessStore *session.SessionStore, memSto
 			}
 		} else {
 			app.Draft = true
-			app.DraftWorkspacePath = "."
+			app.DraftWorkspacePath = config.DefaultWorkspaceDir()
 		}
 	}
 
 	return app
+}
+
+// IsStreamingSnapshot 带锁读取「当前会话是否正在执行一轮」。
+//
+// 写者是执行协程的 defer（经 Dispatcher 切回 UI 线程），而轮询方可能在别的
+// goroutine 上（测试等待、诊断输出），裸读字段就是 known-issues-2026-11-19.md §1
+// 记录的数据竞态。UI 内部在 UI 线程上可以直读字段，跨 goroutine 一律走这里。
+func (app *ChatApp) IsStreamingSnapshot() bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.isStreamingLocked()
+}
+
+// anonymousTurnKey 是「没有会话身份」的轮次占用的槽位键。
+// 只出现于无头测试（ChatApp 没有 CurrentSession 时直接跑一轮）。
+const anonymousTurnKey = "__anonymous__"
+
+// isStreamingLocked 判断当前显示的会话是否正在执行轮次。
+// 调用方需持有 app.mu。
+//
+// 刻意不用 IsStreaming 字段：那个值是派生快照，只在帧首刷新，
+// 而这里被 Dispatcher 回调与多 goroutine 读取，必须每次按事实重算。
+func (app *ChatApp) isStreamingLocked() bool {
+	if app.CurrentSession == nil {
+		// 草稿态还没有会话 ID：ensureSessionForSubmitContent 会在发起前落盘，
+		// 因此这里恒为「没有在当前会话上跑」。
+		return false
+	}
+	return app.isSessionRunningLocked(app.CurrentSession.ID)
+}
+
+// isSessionRunningLocked 判断任意会话是否正在执行轮次（侧栏据此显示运行中）。
+// 调用方需持有 app.mu。
+func (app *ChatApp) isSessionRunningLocked(sessionID string) bool {
+	if app.Seats == nil {
+		return false
+	}
+	key := sessionID
+	if key == "" {
+		key = anonymousTurnKey
+	}
+	seat := app.Seats.Get(key)
+	return seat != nil && seat.State() == agentsession.SeatRunning
+}
+
+// isEngineBusyLocked 判断执行引擎是否被占用（**任意**会话正在跑）。
+//
+// 多会话并行落地后引擎上限不再固定为 1；这个判定保留给「必须独占」的场景
+// （例如切换工作区、重投影插件）。准入已改为按会话判定（isSessionRunningLocked）。
+//
+// 与 isStreamingLocked 是两个不同的问题，不能合并：
+//   - isStreamingLocked：当前显示的会话有没有在跑 → 决定「界面是否该显示运行态」
+//     （编辑/重试/分支是否可用、输入框显示发送还是停止）。
+//   - isEngineBusyLocked：内核还能不能再接一轮 → 决定「准入」（排队还是开跑）。
+//
+// 现阶段 ChatApp 只持有一个 TurnLoop，turnMu 串行化轮次，所以引擎上限是 1。
+// 若把准入也按「当前会话是否在跑」判断，用户在 A 正在跑时切到 B 发消息，
+// 会误判为空闲而直接起跑，然后卡在 turnMu 上——界面停在 Thinking...
+// 直到 A 结束，且没有任何提示。P1 的 SessionSeat 落地后这里会变成
+// 「该会话的 seat 是否空闲」，准入与展示才会真正统一。
+// 调用方需持有 app.mu。
+func (app *ChatApp) isEngineBusyLocked() bool {
+	return app.runningCountLocked() > 0
+}
+
+// runningCountLocked 返回正在跑的会话数（诊断/测试用）。
+func (app *ChatApp) runningCountLocked() int {
+	if app.Seats == nil {
+		return 0
+	}
+	return app.Seats.RunningCount()
+}
+
+// cancelForCurrentLocked 返回当前显示会话的轮次取消函数；没有在跑时返回 nil。
+// 调用方需持有 app.mu。
+func (app *ChatApp) cancelForCurrentLocked() context.CancelFunc {
+	if app.CurrentSession == nil {
+		return app.cancelForSessionLocked(anonymousTurnKey)
+	}
+	return app.cancelForSessionLocked(app.CurrentSession.ID)
+}
+
+// syncStreamingFlagsLocked 从 runningSessions 重算 IsStreaming 派生快照。
+// 每个可能改变 RunningSessionID 或 CurrentSession 的地方都要调用它。
+// 调用方需持有 app.mu。
+func (app *ChatApp) syncStreamingFlagsLocked() {
+	app.IsStreaming = app.isStreamingLocked()
+}
+
+// setRunningTurnLocked 声明「会话 sessionID 开始执行一轮」。
+// 调用方需持有 app.mu。
+func (app *ChatApp) setRunningTurnLocked(sessionID string, cancel context.CancelFunc) {
+	key := sessionID
+	if key == "" {
+		// 无会话身份的轮次（无头测试）单独占一个槽，避免与真实会话互相覆盖。
+		key = anonymousTurnKey
+	}
+	if app.Seats != nil {
+		seat, err := app.Seats.Seat(key)
+		if err == nil {
+			// 已在 running（例如恢复状态）时 Submit 会走排队分支，
+			// 因此先看状态再决定是否需要 Submit。
+			if seat.State() != agentsession.SeatRunning {
+				if _, serr := seat.Submit(agentsession.Submission{
+					SessionID: key,
+					Delivery:  agentsession.DeliveryQueue,
+				}); serr != nil {
+					// Submit 失败（seat 已回收、参数非法）时不能让运行态丢失：
+					// 界面会显示「在跑」但实际上停不了，因为 cancel 没登记。
+					// 这种情况只应出现在 shutdown 竞态里，明确记录后再继续——
+					// 轮次仍会执行，cancel 由下面的 SetCancel 兜底（若状态允许）。
+					app.StatusMessage = "会话状态异常，本轮可能无法中止"
+				}
+			}
+			seat.SetCancel(cancel)
+		} else {
+			// Registry 不可用（已 CloseAll）：运行态退化到内存标记，
+			// 至少 StopCurrentTurn 还能通过 fallback 取消本轮。
+			app.StatusMessage = "会话注册表不可用"
+		}
+	}
+	app.RunningSessionID = sessionID
+	app.syncStreamingFlagsLocked()
+}
+
+// clearRunningTurnLocked 声明「会话 sessionID 的这一轮结束」。
+//
+// 只有当前归属者才能清除：并发场景下新一轮可能已经在别的会话上开始，
+// 旧轮次的 defer 迟到一步不能把新轮次的状态抹掉。
+// 调用方需持有 app.mu。
+func (app *ChatApp) clearRunningTurnLocked(sessionID string) {
+	key := sessionID
+	if key == "" {
+		key = anonymousTurnKey
+	}
+	if app.Seats != nil {
+		if seat := app.Seats.Get(key); seat != nil {
+			// FinishTurn 拒绝迟到的收尾（turnID 不匹配时返回 false），
+			// 所以这里不需要额外判断「是不是当前归属者」。
+			seat.FinishTurn(seat.TurnID())
+		}
+	}
+	if app.RunningSessionID == sessionID {
+		app.RunningSessionID = ""
+	}
+	app.syncStreamingFlagsLocked()
 }
 
 // View 顶层界面构建函数。
@@ -498,7 +774,27 @@ func (app *ChatApp) View(c *ui.Context) {
 	app.handleComposerShortcuts(c)
 
 	app.ListState.Key = func(i int) any { return app.Messages[i].ID }
-	app.ListState.FollowEnd = app.IsStreaming
+	// 帧首从 RunningSessionID 重算派生快照：IsStreaming 的写入方是执行协程的
+	// defer（经 Dispatcher 切回 UI 线程），而 View 可能与它不在同一 goroutine
+	// （known-issues-2026-11-19.md §1）。这里统一在同一把锁内重算，顺带
+	// 保证「切走会话后新会话不被误判为流式中」。
+	app.mu.Lock()
+	app.syncStreamingFlagsLocked()
+	isStreaming := app.IsStreaming
+	app.mu.Unlock()
+
+	// 智能吸底：流式中如果用户没有向上翻动（仍处于底部），跟随最新输出吸底；
+	// 如果用户主动向上翻动查看历史（!AtEnd()），立即停止强制吸底并呈现「回到底部」悬浮按钮，
+	// 避免每一帧吐字把用户的视线强行拽回底部。点击「回到底部」或发送新消息时重新吸底。
+	if isStreaming {
+		if app.ListState.AtEnd() {
+			app.ListState.FollowEnd = true
+		} else {
+			app.ListState.FollowEnd = false
+		}
+	} else if app.ListState.AtEnd() {
+		app.ListState.FollowEnd = true
+	}
 	app.ListState.FollowAnimation = &ui.Smooth
 
 	var sessions []session.SessionMeta
@@ -657,7 +953,9 @@ func (app *ChatApp) View(c *ui.Context) {
 
 // renderChatWorkflow 渲染主对话工作流
 func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
-	// 1. 计划卡片：只在有实际内容时展示。
+	contentWidth := app.conversationWidth(c)
+
+	// 1. 计划卡片：只在有实际内容时展示，宽度与消息列和输入卡同轴对齐（居中）。
 	//
 	// 回归背景：旧实现只要处于计划模式就渲染整张卡片，而「刚切到 plan、模型尚未
 	// 产出方案」时正文为空，卡片里只剩一句「正在探索代码并制定方案…」的占位文案，
@@ -666,21 +964,24 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 	if app.PlanCtrl != nil && app.PlanCtrl.IsInPlanMode() {
 		planContent, _, status := app.PlanCtrl.GetPlan()
 		if strings.TrimSpace(planContent) != "" || status == plan.StatusPendingReview {
-			ui.Column(c).Padding(6, 20).Children(func() {
-				components.PlanCard(c, planContent, string(status), func() {
-					_ = app.PlanCtrl.ApprovePlan()
-					app.StatusMessage = "Plan approved"
-				}, func() {
-					_ = app.PlanCtrl.RejectPlan("User rejected")
-					app.StatusMessage = "Plan rejected"
-				}, &app.PlanExpanded)
+			ui.Row(c).FillWidth().Children(func() {
+				ui.Spacer(c)
+				ui.Column(c).Width(contentWidth).Padding(6, 0).Children(func() {
+					components.PlanCard(c, planContent, string(status), func() {
+						_ = app.PlanCtrl.ApprovePlan()
+						app.StatusMessage = "Plan approved"
+					}, func() {
+						_ = app.PlanCtrl.RejectPlan("User rejected")
+						app.StatusMessage = "Plan rejected"
+					}, &app.PlanExpanded)
+				})
+				ui.Spacer(c)
 			})
 		}
 	}
 
 	// 2. 主消息流或草稿态欢迎区
-	contentWidth := app.conversationWidth(c)
-	isDraft := len(app.Messages) == 0 && !app.IsStreaming
+	isDraft := len(app.Messages) == 0 && !app.isStreamingLocked()
 	if isDraft {
 		// 草稿态：问候语 + 输入卡整体垂直居中（对齐原版 29dvh 上方留白的观感）。
 		app.renderDraftCenter(c, contentWidth)
@@ -700,37 +1001,41 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 		app.renderComposer(c, contentWidth, false)
 	}
 
-	// 3. 交互式多轮澄清问题卡片 (当 Agent 阻塞并提问时，紧贴输入栏上方展示聚焦交互)
+	// 3. 交互式多轮澄清问题卡片 (当 Agent 阻塞并提问时，紧贴输入栏上方展示聚焦交互，宽度与消息列同轴对齐居中)
 	if app.PlanCtrl != nil && len(app.PlanCtrl.GetPendingQuestions()) > 0 {
 		questions := app.PlanCtrl.GetPendingQuestions()
-		ui.Column(c).Padding(6, 20).Children(func() {
-			components.QuestionCard(c, questions, app.SelectedAnswers, func(qText, label string, multi bool) {
-				if app.SelectedAnswers == nil {
-					app.SelectedAnswers = make(map[string]string)
-				}
-				if multi {
-					curr := app.SelectedAnswers[qText]
-					if strings.Contains(curr, label) {
-						curr = strings.ReplaceAll(curr, label, "")
-					} else {
-						if curr != "" {
-							curr += ", " + label
-						} else {
-							curr = label
-						}
+		ui.Row(c).FillWidth().Children(func() {
+			ui.Spacer(c)
+			ui.Column(c).Width(contentWidth).Padding(6, 0).Children(func() {
+				components.QuestionCard(c, questions, app.SelectedAnswers, func(qText, label string, multi bool) {
+					if app.SelectedAnswers == nil {
+						app.SelectedAnswers = make(map[string]string)
 					}
-					app.SelectedAnswers[qText] = curr
-				} else {
-					app.SelectedAnswers[qText] = label
-				}
-			}, func() {
-				if app.PlanCtrl != nil {
-					app.PlanCtrl.SubmitAnswers(app.SelectedAnswers)
-					// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
-					app.SelectedAnswers = make(map[string]string)
-					app.StatusMessage = "Answers submitted"
-				}
+					if multi {
+						curr := app.SelectedAnswers[qText]
+						if strings.Contains(curr, label) {
+							curr = strings.ReplaceAll(curr, label, "")
+						} else {
+							if curr != "" {
+								curr += ", " + label
+							} else {
+								curr = label
+							}
+						}
+						app.SelectedAnswers[qText] = curr
+					} else {
+						app.SelectedAnswers[qText] = label
+					}
+				}, func() {
+					if app.PlanCtrl != nil {
+						app.PlanCtrl.SubmitAnswers(app.SelectedAnswers)
+						// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
+						app.SelectedAnswers = make(map[string]string)
+						app.StatusMessage = "Answers submitted"
+					}
+				})
 			})
+			ui.Spacer(c)
 		})
 	}
 
@@ -749,13 +1054,21 @@ func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 	tk := theme.TokensOf(c)
 	ui.Row(c).FillWidth().Padding(0, 0, 8, 0).Children(func() {
 		ui.Spacer(c)
-		btn := ui.ButtonBase(c).Size(28, 28).Radius(14).
+		btn := ui.ButtonBase(c).Height(30).Radius(15).Padding(0, 12).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary).
-			AlignItems(ui.Center).Justify(ui.Center).
+			AlignItems(ui.Center).Justify(ui.Center).Gap(4).
 			Cursor(ui.CursorPointer).Label("Back to bottom")
+		if btn.Hovered() {
+			btn.Background(tk.FillSecondary)
+		}
+		btn.Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.08))
 		btn.Children(func() {
 			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.Text)
+				TextColor(tk.TextSecondary)
+			display.Text(c, "回到底部", display.TextProps{
+				Type:     display.TextSecondary,
+				FontSize: FontCaption,
+			})
 		})
 		if btn.Clicked() {
 			app.ListState.FollowEnd = true
@@ -938,7 +1251,7 @@ func (app *ChatApp) SelectSession(id string) {
 // 原版点击「新建任务」只切到干净的草稿视图，真正的会话在首条 Prompt 提交时创建，
 // 因此这里不写 SessionStore，避免留下没有内容的任务。
 func (app *ChatApp) NewTask() {
-	app.enterDraft("", "", ".")
+	app.enterDraft("", "", config.DefaultWorkspaceDir())
 }
 
 // NewTaskWithProject 在指定项目下进入草稿态的新任务视图（不落盘）。
@@ -950,7 +1263,7 @@ func (app *ChatApp) NewTaskWithProject(projectID, projectName, projectPath strin
 		}
 	}
 	if ws == "" {
-		ws = "."
+		ws = config.DefaultWorkspaceDir()
 	}
 	app.enterDraft(projectID, projectName, ws)
 }
@@ -966,8 +1279,10 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.ActiveTab = 0 // 新建任务时自动切回对话主视图
 	app.resetPlanStateLocked()
 	app.Messages = nil
-	app.IsStreaming = false
+	// 进入草稿态只改变「当前显示哪个会话」，不改变轮次归属：
+	// 别的会话可能仍在执行，那个轮次由它自己的 defer 收尾。
 	app.CurrentSession = nil
+	app.syncStreamingFlagsLocked()
 	app.Draft = true
 	app.DraftProjectID = projectID
 	app.DraftProjectName = projectName
@@ -1006,11 +1321,12 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		title = app.DraftProjectName + " · " + title
 	}
 	wsPath := app.DraftWorkspacePath
-	if wsPath == "" {
-		wsPath = "."
+	if wsPath == "" || wsPath == "." {
+		wsPath = config.DefaultWorkspaceDir()
 	}
+	_ = os.MkdirAll(wsPath, 0755)
 	// 真正落盘/复用会话前先把运行时的工具根、提示词与记忆库切到该任务的工作区，
-	// 否则「在项目 X 下新建任务」仍会写启动目录。
+	// 否则仍会写启动目录。
 	app.rebindWorkspaceLocked(wsPath)
 
 	if app.SessionStore != nil {
@@ -1139,6 +1455,17 @@ func (app *ChatApp) DeleteSession(id string) {
 	_ = app.SessionStore.DeleteSession(id)
 	// 会话被删后统计页快照失真，下次进入重扫。
 	app.SettingsDraft.UsageStats.Loaded = false
+	// 会话级授权随会话生命周期：删掉会话必须回收它的 always-allow 与方案授权，
+	// 否则同一 workspace 重建会话时会继承旧授权（「本次会话本次运行」语义）。
+	if app.RevokeSessionGrants != nil {
+		app.RevokeSessionGrants(id)
+	}
+	if app.ReleaseRunner != nil {
+		app.ReleaseRunner(id)
+	}
+	// 该会话若仍在跑，其运行态与活跃消息也一并清理（执行协程的 defer 会因键已删而成为空操作）。
+	app.clearRunningTurnLocked(id)
+	app.setActiveAssistLocked(id, nil)
 	// 会话没了，它的草稿也不应该继续占着 ui-state.json。
 	delete(app.InputDrafts, id)
 	if app.CurrentSession != nil && app.CurrentSession.ID == id {
@@ -1156,7 +1483,7 @@ func (app *ChatApp) DeleteSession(id string) {
 			app.Draft = true
 			app.DraftProjectID = ""
 			app.DraftProjectName = ""
-			app.DraftWorkspacePath = "."
+			app.DraftWorkspacePath = config.DefaultWorkspaceDir()
 			app.ShowBackToBottom = false
 			app.restoreInputLocked()
 		}
@@ -1260,14 +1587,20 @@ func (app *ChatApp) submitPromptWithAttachments(prompt string, attachments []*At
 }
 
 // submitContent 是所有发送路径的唯一实现：
-// 空闲时创建会话并启动轮次；流式中按当前会话入队，等本轮结束后自动续发。
+// 空闲时创建会话并启动轮次；当前会话正在跑时入队，等本轮结束后自动续发。
+//
+// 注意 busy 判定用的是「当前会话是否在跑」：别的会话正在执行不影响这里，
+// 用户可以边跑一个任务边在另一个任务里提问。
 func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText string, attachments []*Attachment, fromComposer bool) {
 	if strings.TrimSpace(displayText) == "" && len(attachments) == 0 && !content.HasBlocks() {
 		return
 	}
 
 	app.mu.Lock()
-	if app.IsStreaming {
+	// 准入按**本会话**是否在跑判定：每个会话有独立的 TurnRunner（各自的 turnMu），
+	// 因此 A 跑着时在 B 发消息可以立即开跑——这正是多会话并行。
+	// 同一会话内再发一条仍然排队（队列语义不变）。
+	if app.isStreamingLocked() {
 		// 队列项在竞态下回退时也必须保留，不能丢失用户输入。
 		app.enqueuePromptLocked(displayText, attachments)
 		if fromComposer {
@@ -1334,6 +1667,14 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 	}
 	app.Messages = append(app.Messages, userMsg)
 
+	// 本轮归属的会话 ID：sink 用它盖章事件，RunningSessionID 用它表达
+	// 「哪个会话在跑」，activeAssist 用它路由流式增量。
+	// 草稿态会话在 ensureSessionForSubmitContent 里已落盘，因此这里 sessionAtStart 必然非 nil。
+	runSessionID := ""
+	if sessionAtStart != nil {
+		runSessionID = sessionAtStart.ID
+	}
+
 	// 准备 Assistant 回复占位
 	app.nextMsgID++
 	assistMsg := &ChatMessageItem{
@@ -1351,8 +1692,10 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		TurnStartedAt: time.Now(),
 	}
 	app.Messages = append(app.Messages, assistMsg)
-	app.activeAssistMsg = assistMsg
-	app.IsStreaming = true
+	app.ListState.FollowEnd = true
+	app.ListState.ScrollToEnd()
+	app.ShowBackToBottom = false
+	app.setActiveAssistLocked(runSessionID, assistMsg)
 	app.StatusMessage = "Thinking..."
 
 	if fromComposer {
@@ -1378,21 +1721,50 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		history = sessionAtStart.Messages
 	}
 
+	// 本轮归属的会话 ID 已在上方定义（runSessionID），用于事件盖章与状态归属。
+
+	// 本轮归属：RunningSessionID 记录「哪个会话在跑」，IsStreaming 由它派生。
+	// 用户中途切走会话时，这边仍是归属者，界面上另一个会话不会被误判为流式中。
 	ctx, cancel := context.WithCancel(context.Background())
-	app.CancelTurn = cancel
+	app.setRunningTurnLocked(runSessionID, cancel)
 	app.mu.Unlock()
 	if fromComposer {
 		app.saveSidebarState()
 	}
+
+	// 正文归属：把 sink 放进本轮 ctx，模型层的增量才会流到这里。
+	//
+	// 这是 P0 的唯一接缝（kernel-ui-decoupling-spec.md §3）：父轮正文不再经
+	// StreamHandler.OnText，而是经 ctx 里的 TurnSink。定时/闲时任务的 ctx 没有
+	// sink，因此它们复用同一个模型客户端也不会再把正文串进当前对话。
+	sinkSessionID := runSessionID
+	turnSink := &types.SeqSink{SessionID: sinkSessionID}
+	turnSink.OnEvent = func(ev types.TurnEvent) {
+		app.applyTurnEvent(ev)
+	}
+	ctx = types.WithTurnSink(ctx, turnSink)
+	// 会话身份进工具执行 ctx：定时任务要回投到「创建它的会话」（§4.1.1），
+	// 归属只能由执行者决定，不能让模型从入参指定。
+	ctx = tools.ContextWithSession(ctx, runSessionID)
+
+	// 本轮工作区在起协程前定格：执行期间用户可能切会话，
+	// 届时 app.CurrentSession 已变，但本轮仍属于原会话的工作区。
+	// runner 本身在 goroutine 里取——NewSessionRunner 要做提示词组装与
+	// 工具快照准备，放在 UI 线程上会卡住界面（每次提交都跑一遍）。
+	turnWorkspace := sessionWorkspacePath(sessionAtStart)
 
 	// 启动后台 Agent 执行协程
 	go func() {
 		defer func() {
 			app.Dispatcher(func() {
 				app.mu.Lock()
-				app.IsStreaming = false
-				app.activeAssistMsg = nil
+				// 只有本轮仍是归属者时才收尾：用户可能已经在别的会话发起了新一轮，
+				// 迟到的 defer 不能把新轮次的运行态抹掉。
+				app.clearRunningTurnLocked(runSessionID)
+				// 只清本会话的活跃消息：别的会话可能仍在跑，它们各自持有自己的。
+				app.setActiveAssistLocked(runSessionID, nil)
 				assistMsg.Done = true
+				finishStreamingReasoning(assistMsg)
 				// 冻结本轮工时：折叠标题用固定值，历史消息不会随时间增长。
 				if !assistMsg.TurnStartedAt.IsZero() {
 					assistMsg.TurnDurationMs = time.Since(assistMsg.TurnStartedAt)
@@ -1412,7 +1784,8 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 			})
 		}()
 
-		if app.TurnLoop == nil {
+		turnRunner := app.runnerFor(runSessionID, turnWorkspace)
+		if turnRunner == nil {
 			app.Dispatcher(func() {
 				app.mu.Lock()
 				assistMsg.Failed = true
@@ -1424,73 +1797,66 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 			return
 		}
 
-		newHistory, err := app.TurnLoop.ExecuteTurnWithContent(ctx, content, history)
+		// 轮次执行、落盘顺序（先 SaveSession 再 RecordTurnUsage）、中断半轮保护
+		// 与用量追加统一委托给核心层 Seat.ExecuteTurn（S4 / kernel-ui-decoupling-spec.md §4），
+		// UI 不再直接作为持久化写者，方便后续 Bot、CLI 与远程网关直接复用核心编排。
+		var seat *agentsession.Seat
+		if app.Seats != nil {
+			seat = app.Seats.Get(runSessionID)
+		}
+		if seat == nil {
+			seat = agentsession.NewSeat(runSessionID)
+		}
 
-		// 落盘顺序必须固定：先保存本轮消息，再追加用量明细。
-		// RecordTurnUsage 是「读盘 → 追加 → 写盘」，若反过来先记录再 SaveSession
-		// 内存副本，会把刚写入的 TurnUsages 覆盖掉。
-		status := types.TurnUsageCompleted
-		interrupted := err != nil && errors.Is(err, loop.ErrInterrupted)
-		if err != nil {
-			status = types.TurnUsageError
-			if errors.Is(err, context.Canceled) {
-				status = types.TurnUsageCancelled
-			}
+		rec := agentsession.RecordFromSession(sessionAtStart)
+		var repo agentsession.SessionRepo
+		if app.SessionStore != nil {
+			repo = agentsession.StoreRepo{Store: app.SessionStore}
 		}
-		// 失败前也可能已经消耗 token：成功与否都记录本轮用量。
-		//
-		// 中断例外（parity spec P1-4）：用户点「停止」时已经产生的部分历史仍然有效，
-		// 旧实现只在 err == nil 时写回 Messages，半轮回复在切走会话后就消失，
-		// 下一条消息还可能带着悬空 ToolCall 发给模型。现在中断路径同样落盘，
-		// 并追加一条中断标记，让模型下一轮知道上轮是被人为叫停的。
-		if sessionAtStart != nil {
-			if err == nil || interrupted {
-				sessionAtStart.Messages = newHistory
-				if interrupted {
-					sessionAtStart.Messages = append(sessionAtStart.Messages, types.ModelMessage{
-						Role:    types.RoleUser,
-						Content: types.NewTextContent(interruptNotice),
-					})
-				}
-			}
-			// 上下文分类必须随会话落盘：它只在真实请求时才有值，
-			// 不持久化的话切走再切回就只能退化成「全部归入消息」的字符估算
-			// （用户 2026-11-19 报障：上下文容量里只显示「消息 100%」）。
-			if b := app.TurnLoop.LastContextBreakdown(); !b.IsZero() {
-				sessionAtStart.LastBreakdown = &b
-			}
-			if app.SessionStore != nil {
-				_ = app.SessionStore.SaveSession(sessionAtStart)
-				_ = app.SessionStore.RecordTurnUsage(sessionAtStart.ID,
-					app.TurnLoop.LastTurnDetail(status))
-			} else if usage := app.TurnLoop.LastTurnUsage(); !usage.IsZero() {
-				// 无 SessionStore 的兜底会话只在内存里累加，保持既有上下文展示语义。
-				if sessionAtStart.Usage == nil {
-					sessionAtStart.Usage = &types.TokenUsage{}
-				}
-				sessionAtStart.Usage.Add(usage)
-			}
+
+		outcome, err := seat.ExecuteTurn(ctx, agentsession.TurnExecutionInput{
+			Runner:  turnRunner,
+			Repo:    repo,
+			Record:  rec,
+			Content: content,
+			History: history,
+		})
+		if rec != nil && sessionAtStart != nil {
+			rec.ApplyTo(sessionAtStart)
 		}
+		newHistory := outcome.History
 
 		if err != nil {
 			info := classifyTurnError(err)
 			app.Dispatcher(func() {
 				app.mu.Lock()
-				// 失败不写 assistant 正文：由错误卡片区分标题/详情/是否可重试。
+				// 失败以错误卡片区分标题/详情/是否可重试
 				assistMsg.Failed = true
 				assistMsg.ErrorTitle = info.Title
 				assistMsg.ErrorDetail = info.Detail
 				assistMsg.ErrorRetryable = info.Retryable
-				// 中断是可重试的「已停止」，不是执行失败：把已收到的半轮输出留屏上。
-				if interrupted {
-					assistMsg.Text = assistantTurnText(newHistory, lastUserMessageIndex(newHistory))
+				// 无论用户中断还是执行异常中断，把已收到的输出留在界面上，避免白屏丢失已生成的文字
+				if text := assistantTurnText(newHistory, lastUserMessageIndex(newHistory)); text != "" {
+					assistMsg.Text = text
+					if len(assistMsg.Parts) > 0 {
+						if idx := lastTextPartIndex(assistMsg); idx >= 0 {
+							assistMsg.Parts[idx].Text = assistMsg.Text
+						} else {
+							assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: assistMsg.Text})
+						}
+						rebuildDerived(assistMsg)
+					}
 				}
-				app.LastPromptTokens = app.TurnLoop.LastPromptTokens()
-				app.LastCachedTokens = app.TurnLoop.LastTurnUsage().CachedTokens
-				app.LastBreakdown = app.TurnLoop.LastContextBreakdown()
+				// 确保即使异常退出，当前会话在内存中的 Messages 也已同步最新落盘历史
+				if sessionAtStart != nil && app.CurrentSession != nil && app.CurrentSession.ID == sessionAtStart.ID {
+					app.CurrentSession.Messages = sessionAtStart.Messages
+				}
+				app.LastPromptTokens = turnRunner.LastPromptTokens()
+				app.LastCachedTokens = turnRunner.LastTurnUsage().CachedTokens
+				app.LastBreakdown = turnRunner.LastContextBreakdown()
 				app.mu.Unlock()
 			})
-			// 用户消息与本轮用量已在上面统一落盘；此处不再 SaveSession，
+			// 用户消息与本轮用量已由 Seat.ExecuteTurn 统一落盘；此处不再 SaveSession，
 			// 否则会用不含 TurnUsages 的内存副本覆盖刚写入的明细。
 			return
 		}
@@ -1515,16 +1881,22 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 				}
 			}
 			assistMsg.SourceIndex = len(newHistory) - 1
-			if tokens := app.TurnLoop.LastPromptTokens(); tokens > 0 {
+			if tokens := turnRunner.LastPromptTokens(); tokens > 0 {
 				app.LastPromptTokens = tokens
 			} else {
 				// 供应商不返回 usage 时用估算值兜底，避免上下文环永远显示 0。
 				app.LastPromptTokens = estimateContextTokens(newHistory)
 			}
-			app.LastCachedTokens = app.TurnLoop.LastTurnUsage().CachedTokens
-			app.LastBreakdown = app.TurnLoop.LastContextBreakdown()
+			app.LastCachedTokens = turnRunner.LastTurnUsage().CachedTokens
+			app.LastBreakdown = turnRunner.LastContextBreakdown()
 			if app.LastBreakdown.Sum() == 0 {
 				app.LastBreakdown = estimatedBreakdown(newHistory)
+			}
+
+			// 执行期间用户可能切走又切回本会话，切回时从磁盘 LoadSession 出来的是未包含本轮助手回复的旧快照。
+			// 这里必须把最新完整历史同步给当前显示的会话，防止用户下一次输入时把残缺历史写盘覆盖掉本轮输出。
+			if app.CurrentSession != nil && app.CurrentSession.ID == runSessionID {
+				app.CurrentSession.Messages = newHistory
 			}
 
 			// 只取本轮（最后一条 user 之后）的 assistant 文本与工具调用。
@@ -1532,6 +1904,15 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 			turnStart := lastUserMessageIndex(newHistory)
 			if text := assistantTurnText(newHistory, turnStart); text != "" {
 				assistMsg.Text = text
+				// 同步至 Parts（有序真相源），避免切会话或流式丢帧导致 Parts 里的正文未更新，在界面上渲染缺失。
+				if len(assistMsg.Parts) > 0 {
+					if idx := lastTextPartIndex(assistMsg); idx >= 0 {
+						assistMsg.Parts[idx].Text = text
+					} else {
+						assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: text})
+					}
+					rebuildDerived(assistMsg)
+				}
 			}
 
 			for i, m := range newHistory {
@@ -1583,6 +1964,8 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 						}
 					} else {
 						assistMsg.Tools = append(assistMsg.Tools, tItem)
+						// 同步追加到 Parts，确保基于 Parts 渲染的界面能正确显示该工具卡
+						assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartTool, Tool: tItem})
 					}
 				}
 			}
@@ -1595,27 +1978,55 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 // 模型下一轮看到它就知道上条回复没有说完，不必继续被截断的思路。
 const interruptNotice = "[Request interrupted by user]"
 
-// StopCurrentTurn 终止当前轮次
+// StopCurrentTurn 终止当前轮次。
+//
+// 只对「当前显示的会话」生效：RunningSessionID 指向别的会话时，
+// 这个按钮属于那边正在跑的轮次，不能在这里被停掉（用户看的是另一个会话）。
 func (app *ChatApp) StopCurrentTurn() {
+	// cancel() 必须在**释放 app.mu 之后**调用。
+	//
+	// 原因：cancel 会立刻让执行协程的 ctx 结束，它的 defer 通过 Dispatcher
+	// 回到 UI 线程并取 app.mu。若这里持锁调用 cancel：
+	//   - Dispatcher 同步实现（测试、无头）→ 立刻死锁，停止按钮永久卡住；
+	//   - Dispatcher 异步实现（postMain）→ 不死锁，但回调堆积在队列里，
+	//     界面看起来「点了停止没反应」。
+	// 两种表现用户都报过。
 	app.mu.Lock()
-	defer app.mu.Unlock()
-	if app.CancelTurn != nil {
-		app.CancelTurn()
-		app.CancelTurn = nil
+	if !app.isStreamingLocked() {
+		app.mu.Unlock()
+		return
 	}
-	app.IsStreaming = false
+	cancel := app.cancelForCurrentLocked()
+	// 只取消信号，不清运行态：执行协程的 defer 会走完整收尾
+	// （落盘半轮、追加中断标记、清 activeAssist、续发队首）。
+	// 提前清掉归属会让收尾时的 clearRunningTurnLocked 变成空操作，
+	// 也会让界面在落盘完成前就显示「可编辑」。
 	app.StatusMessage = "Stopped"
+	app.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // AppendReasoningStream 实时追加接收到的深度思考 Token。
 // 写入 parts（顺序真相），再刷新派生字段；见 message_parts.go。
+//
+// 这是「当前显示会话」的兼容入口；事件驱动的写入必须带 sessionID
+// （见 AppendReasoningStreamFor）：多会话并行时只能按会话路由。
 func (app *ChatApp) AppendReasoningStream(chunk string) {
-	app.Dispatcher(func() {
+	app.AppendReasoningStreamFor("", chunk)
+}
+
+// AppendReasoningStreamFor 把思考增量写入指定会话的活跃 assistant 消息。
+// sessionID 为空表示「当前显示会话」。
+func (app *ChatApp) AppendReasoningStreamFor(sessionID, chunk string) {
+	app.dispatchUI(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
-		if app.activeAssistMsg != nil {
-			appendReasoning(app.activeAssistMsg, chunk)
-			app.activeAssistMsg.Reasoning += chunk
+		if msg := app.activeAssistFor(sessionID); msg != nil {
+			appendReasoning(msg, chunk)
+			msg.Reasoning += chunk
 		}
 	})
 }
@@ -1623,10 +2034,16 @@ func (app *ChatApp) AppendReasoningStream(chunk string) {
 // AppendTextStream 实时追加接收到的流式文本 Token。
 // 写入 parts（顺序真相），再同步派生字段；见 message_parts.go。
 func (app *ChatApp) AppendTextStream(chunk string) {
-	app.Dispatcher(func() {
+	app.AppendTextStreamFor("", chunk)
+}
+
+// AppendTextStreamFor 把正文增量写入指定会话的活跃 assistant 消息。
+// sessionID 为空表示「当前显示会话」。
+func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
+	app.dispatchUI(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
-		m := app.activeAssistMsg
+		m := app.activeAssistFor(sessionID)
 		if m == nil {
 			return
 		}
@@ -1688,7 +2105,7 @@ func (app *ChatApp) SetDraftProject(projectID string) {
 	app.DraftProjectID = projectID
 	if projectID == "" {
 		app.DraftProjectName = ""
-		app.DraftWorkspacePath = "."
+		app.DraftWorkspacePath = config.DefaultWorkspaceDir()
 	} else if p := app.GetProject(projectID); p != nil {
 		app.DraftProjectName = p.Name
 		app.DraftWorkspacePath = p.Path
@@ -1841,14 +2258,20 @@ func (app *ChatApp) SaveSettings() {
 
 	// 动态更新 TurnLoop 模型客户端：先本地热替换，保证无宿主回调时也立即生效；
 	// 再通知 Runtime，由它同步记忆召回/提炼客户端与上下文预算。
-	if app.TurnLoop != nil {
-		handler := &model.StreamHandler{
-			OnReasoning: func(chunk string) { app.AppendReasoningStream(chunk) },
-			OnText:      func(chunk string) { app.AppendTextStream(chunk) },
+	if app.Runner != nil {
+		// 父轮正文走 ctx 里的 TurnSink，与客户端实例无关；但子代理的 scoped 通道
+		// 必须挂在客户端上。UI 不知道 subagent.Manager，所以由宿主注入工厂。
+		// 没有工厂时（无头测试）退回一个只有 scoped 通道为空的客户端：
+		// 父轮正文仍正常，子代理流被丢弃——不会污染主对话，只是看不到进度。
+		var client loop.ModelClient
+		if app.ModelClientFactory != nil {
+			client = app.ModelClientFactory(cfg.Model)
+		} else {
+			client = model.NewProvider(cfg.Model, nil)
 		}
-		app.TurnLoop.SetModel(model.NewProvider(cfg.Model, handler))
+		app.Runner.SetModel(client)
 		// 身份与客户端成对更新：用量统计按步骤记录模型归属，缺身份就归不了档。
-		app.TurnLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+		app.Runner.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 	}
 	if app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
@@ -1859,6 +2282,28 @@ func (app *ChatApp) SaveSettings() {
 	app.SettingsDraft.SaveResultMessage = "✅ 已保存并实时生效！"
 	app.toast(feedback.ToastSuccess, "设置已保存",
 		"模型与外观配置已写入 ~/.cofellow/config.json，并即时生效")
+}
+
+// SaveAppearance 持久化外观配置并即时同步到当前界面。
+//
+// 顺序与 SetMemoryEnabled 一致：先读盘上最新配置（只改 appearance 段，避免覆盖供应商/密钥），
+// 写盘成功后同步到 app.Appearance 与草稿，保证关闭设置面板返回工作区后不会回退。
+func (app *ChatApp) SaveAppearance(appr config.AppearanceConfig) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+
+	appr.Normalize()
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+	cfg.Appearance = appr
+	if err := config.SaveConfig(cfg); err != nil {
+		app.toast(feedback.ToastError, "保存外观失败", err.Error())
+		return
+	}
+	app.Appearance = cfg.Appearance
+	app.SettingsDraft.Appearance = cfg.Appearance
 }
 
 // SetMemoryEnabled 持久化记忆总开关并热应用到运行时。
@@ -2031,6 +2476,7 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 			if err != nil {
 				app.SettingsDraft.FetchSuccess = false
 				app.SettingsDraft.FetchResultMessage = fmt.Sprintf("获取失败: %v", err)
+				app.toast(feedback.ToastError, "获取模型失败", err.Error())
 				return
 			}
 			p := app.SettingsDraft.ProviderByID(providerID)
@@ -2087,6 +2533,7 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				msg += fmt.Sprintf("；%d 个模型未提供上下文/输出，请在模型行点铅笔补充", missing)
 			}
 			app.SettingsDraft.FetchResultMessage = msg
+			app.toast(feedback.ToastSuccess, "获取模型成功", msg)
 		})
 	}()
 }
@@ -2312,14 +2759,17 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 	}
 
 	// 与设置页同一路径：本地先热替换，再通知 Runtime 同步记忆客户端与预算。
-	if app.TurnLoop != nil {
-		handler := &model.StreamHandler{
-			OnReasoning: func(chunk string) { app.AppendReasoningStream(chunk) },
-			OnText:      func(chunk string) { app.AppendTextStream(chunk) },
+	if app.Runner != nil {
+		// 同设置页：子代理 scoped 通道要挂在客户端上，UI 用宿主注入的工厂构造。
+		var client loop.ModelClient
+		if app.ModelClientFactory != nil {
+			client = app.ModelClientFactory(cfg.Model)
+		} else {
+			client = model.NewProvider(cfg.Model, nil)
 		}
-		app.TurnLoop.SetModel(model.NewProvider(cfg.Model, handler))
+		app.Runner.SetModel(client)
 		// 身份与客户端成对更新：用量统计按步骤记录模型归属，缺身份就归不了档。
-		app.TurnLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+		app.Runner.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 	}
 	if app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
@@ -2340,6 +2790,9 @@ func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, mod
 	app.CurrentProviderID = p.ID
 	app.CurrentProviderName = p.Name
 	app.CurrentProviderLogo = p.Logo
+	if strings.HasPrefix(p.ID, "custom-") || !p.Builtin {
+		app.CurrentProviderLogo = "custom"
+	}
 	app.CurrentProtocol = p.Protocol
 	app.CurrentModel = modelID
 	app.CurrentModelLabel = modelID

@@ -106,8 +106,21 @@ func classify(tool tools.Tool, meta tools.ToolMetadata, input json.RawMessage) (
 // 「没跑过」与「跑了但失败」，历史里会留下悬空 ToolCall（ToolCall 数量 ≠ ToolResult 数量）。
 // 现在无论从哪一步中断，都为剩余调用补齐带原因的 ExecutionResult，保证数量闭合。
 func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCall) ([]ExecutionResult, error) {
+	return s.ExecuteCallsWith(ctx, nil, calls)
+}
+
+// ExecuteCallsWith 与 ExecuteCalls 相同，但用调用方给的注册表快照解析工具。
+//
+// 为什么需要：文件/检索/命令工具的根是绑定在实例上的可变字段。
+// 多会话并行且分属不同工作区时，必须用「本轮的只读快照」（tools.Registry.For(root)），
+// 否则两个会话会互相改对方的根。registry 为 nil 时退化为构造时注入的那份
+// （单会话路径与既有测试的行为不变）。
+func (s *Scheduler) ExecuteCallsWith(ctx context.Context, registry *tools.Registry, calls []types.ModelToolCall) ([]ExecutionResult, error) {
 	if len(calls) == 0 {
 		return nil, nil
+	}
+	if registry == nil {
+		registry = s.registry
 	}
 
 	results := make([]ExecutionResult, len(calls))
@@ -126,7 +139,7 @@ func (s *Scheduler) ExecuteCalls(ctx context.Context, calls []types.ModelToolCal
 	// 1. 将 calls 转换为带有元数据的任务切片
 	tasks := make([]executionTask, len(calls))
 	for i, c := range calls {
-		tool, exists := s.registry.Get(c.Name)
+		tool, exists := registry.Get(c.Name)
 		var meta tools.ToolMetadata
 		if exists {
 			meta = tool.Metadata()
