@@ -10,34 +10,34 @@ import (
 
 // 私有 IPv4 CIDR 列表
 var privateIPv4CIDRs = []*net.IPNet{
-	mustParseCIDR("0.0.0.0/8"),       // Current network (RFC 1122)
-	mustParseCIDR("10.0.0.0/8"),       // Private network (RFC 1918)
-	mustParseCIDR("100.64.0.0/10"),    // Shared address space (RFC 6598)
-	mustParseCIDR("127.0.0.0/8"),      // Loopback (RFC 1122)
-	mustParseCIDR("169.254.0.0/16"),   // Link local & cloud metadata (RFC 3927)
-	mustParseCIDR("172.16.0.0/12"),    // Private network (RFC 1918)
-	mustParseCIDR("192.0.0.0/24"),     // IETF Protocol Assignments (RFC 6890)
-	mustParseCIDR("192.0.2.0/24"),     // Documentation (RFC 5737)
-	mustParseCIDR("192.88.99.0/24"),   // 6to4 relay anycast (RFC 7526)
-	mustParseCIDR("192.168.0.0/16"),   // Private network (RFC 1918)
-	mustParseCIDR("198.18.0.0/15"),    // Network benchmark tests (RFC 2544)
-	mustParseCIDR("198.51.100.0/24"),  // Documentation (RFC 5737)
-	mustParseCIDR("203.0.113.0/24"),   // Documentation (RFC 5737)
-	mustParseCIDR("224.0.0.0/4"),      // Multicast (RFC 5771)
-	mustParseCIDR("240.0.0.0/4"),      // Reserved (RFC 1112)
+	mustParseCIDR("0.0.0.0/8"),          // Current network (RFC 1122)
+	mustParseCIDR("10.0.0.0/8"),         // Private network (RFC 1918)
+	mustParseCIDR("100.64.0.0/10"),      // Shared address space (RFC 6598)
+	mustParseCIDR("127.0.0.0/8"),        // Loopback (RFC 1122)
+	mustParseCIDR("169.254.0.0/16"),     // Link local & cloud metadata (RFC 3927)
+	mustParseCIDR("172.16.0.0/12"),      // Private network (RFC 1918)
+	mustParseCIDR("192.0.0.0/24"),       // IETF Protocol Assignments (RFC 6890)
+	mustParseCIDR("192.0.2.0/24"),       // Documentation (RFC 5737)
+	mustParseCIDR("192.88.99.0/24"),     // 6to4 relay anycast (RFC 7526)
+	mustParseCIDR("192.168.0.0/16"),     // Private network (RFC 1918)
+	mustParseCIDR("198.18.0.0/15"),      // Network benchmark tests (RFC 2544)
+	mustParseCIDR("198.51.100.0/24"),    // Documentation (RFC 5737)
+	mustParseCIDR("203.0.113.0/24"),     // Documentation (RFC 5737)
+	mustParseCIDR("224.0.0.0/4"),        // Multicast (RFC 5771)
+	mustParseCIDR("240.0.0.0/4"),        // Reserved (RFC 1112)
 	mustParseCIDR("255.255.255.255/32"), // Broadcast
 }
 
 // 私有与特殊用途 IPv6 CIDR 列表
 var privateIPv6CIDRs = []*net.IPNet{
-	mustParseCIDR("::/128"),          // Unspecified
-	mustParseCIDR("::1/128"),         // Loopback
-	mustParseCIDR("100::/64"),        // Discard prefix (RFC 6666)
-	mustParseCIDR("2001:2::/48"),     // Benchmarking
-	mustParseCIDR("2001:db8::/32"),   // Documentation (RFC 3849)
-	mustParseCIDR("fc00::/7"),        // Unique local address (ULA, RFC 4193)
-	mustParseCIDR("fe80::/10"),       // Link-local unicast (RFC 4291)
-	mustParseCIDR("ff00::/8"),        // Multicast (RFC 4291)
+	mustParseCIDR("::/128"),        // Unspecified
+	mustParseCIDR("::1/128"),       // Loopback
+	mustParseCIDR("100::/64"),      // Discard prefix (RFC 6666)
+	mustParseCIDR("2001:2::/48"),   // Benchmarking
+	mustParseCIDR("2001:db8::/32"), // Documentation (RFC 3849)
+	mustParseCIDR("fc00::/7"),      // Unique local address (ULA, RFC 4193)
+	mustParseCIDR("fe80::/10"),     // Link-local unicast (RFC 4291)
+	mustParseCIDR("ff00::/8"),      // Multicast (RFC 4291)
 }
 
 // DNS64 Well-Known Prefix (RFC 6052): 64:ff9b::/96

@@ -140,6 +140,7 @@ var planGateAllowlist = map[string]bool{
 type Service struct {
 	mu           sync.RWMutex
 	mode         Mode
+	sessionModes map[string]Mode
 	allow        []Rule
 	ask          []Rule
 	deny         []Rule
@@ -170,6 +171,7 @@ func NewService(opts Options, risk RiskClassifier) *Service {
 	}
 	return &Service{
 		mode:         ParseMode(string(mode)),
+		sessionModes: make(map[string]Mode),
 		allow:        opts.Allow,
 		ask:          opts.Ask,
 		deny:         opts.Deny,
@@ -180,18 +182,44 @@ func NewService(opts Options, risk RiskClassifier) *Service {
 	}
 }
 
-// Mode 返回当前模式。
+// Mode 返回当前默认模式。
 func (s *Service) Mode() Mode {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.mode
 }
 
-// SetMode 更新模式（UI 切换 / Plan 进出）。
+// ModeFor 返回指定会话当前的模式，无专属配置时回退到默认模式。
+func (s *Service) ModeFor(sessionID string) Mode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sessionID != "" && s.sessionModes != nil {
+		if m, ok := s.sessionModes[sessionID]; ok && m != "" {
+			return m
+		}
+	}
+	return s.mode
+}
+
+// SetMode 更新默认模式（UI 切换 / 全局应用）。
 func (s *Service) SetMode(mode Mode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mode = ParseMode(string(mode))
+}
+
+// SetModeFor 更新指定会话的模式，实现多会话模式隔离与即时生效。
+func (s *Service) SetModeFor(sessionID string, mode Mode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sessionID == "" {
+		s.mode = ParseMode(string(mode))
+		return
+	}
+	if s.sessionModes == nil {
+		s.sessionModes = make(map[string]Mode)
+	}
+	s.sessionModes[sessionID] = ParseMode(string(mode))
 }
 
 // SetPlanModeProvider 注入 Plan 状态读取器（Runtime 指向 plan.Controller）。
@@ -220,6 +248,11 @@ func (s *Service) SetPlanModeProviderFor(fn func(sessionID string) bool) {
 func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 	s.mu.RLock()
 	mode := s.mode
+	if req.SessionID != "" && s.sessionModes != nil {
+		if sm, ok := s.sessionModes[req.SessionID]; ok && sm != "" {
+			mode = sm
+		}
+	}
 	disallowed := s.disallowed[req.ToolName]
 	sessionAllowed := s.sessionAllow[scopeKey(req)]
 	granted := s.grantedTools[grantKey(req.SessionID, req.ToolName)]
@@ -242,11 +275,15 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 
 	risk := s.risk(req.ToolName, req.Input)
 
-	// 1. 硬禁用：配置禁用清单与破坏性命令永远拒绝，不受模式影响。
+	// 1. 硬禁用：配置禁用清单永远拒绝，不受模式影响。
 	if disallowed {
 		return Decision{Kind: Deny, Reason: fmt.Sprintf("tool %q is disabled by configuration", req.ToolName)}, nil
 	}
-	if risk == RiskDestructive {
+	// 破坏性命令按档位分流：自主模式把它并入「白名单外 → 询问用户」通道，
+	// 不再直接拒绝——用户连审批弹窗都看不到就被拒，是自主模式最大的痛点；
+	// 其余档位保持硬拒绝：yolo 承诺不再打扰用户（无法询问），
+	// build/edit 的「先确认」面向普通变更，不给破坏性操作留放行通道。
+	if risk == RiskDestructive && mode != ModeGuarded {
 		return Decision{Kind: Deny, Reason: "command is classified as destructive and is always denied"}, nil
 	}
 
@@ -288,10 +325,13 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 		return Decision{Kind: Allow, Reason: "yolo mode"}, nil
 
 	case ModeGuarded:
-		if risk == RiskDangerous {
-			return Decision{Kind: Ask, Reason: "guarded mode requires confirmation for dangerous commands"}, nil
+		// 自主模式承诺「在有风险时询问」：只读白名单自动放行，白名单外的
+		// 一律弹审批让用户决定——既不静默放行（write/edit/MCP 此前直接放行），
+		// 也不直接拒绝（破坏性命令此前连弹窗都没有就拒了）。
+		if isReadOnlyRequest(req, risk) {
+			return Decision{Kind: Allow, Reason: "guarded mode allows read-only operations"}, nil
 		}
-		return Decision{Kind: Allow, Reason: "guarded mode"}, nil
+		return Decision{Kind: Ask, Reason: "guarded mode requires confirmation outside the read-only allowlist"}, nil
 
 	case ModeBuild:
 		if req.Meta.ReadOnly {
@@ -386,21 +426,25 @@ func (s *Service) RevokeSession(sessionID string) {
 			delete(s.grantedTools, k)
 		}
 	}
+	if s.sessionModes != nil {
+		delete(s.sessionModes, sessionID)
+	}
 }
 
-// allowedInPlan 判断 Plan 模式下是否放行：只读工具、计划工具、只读 bash。
-func allowedInPlan(req Request, risk Risk) bool {
+// isReadOnlyRequest 判断调用是否落在「只读白名单」内：工具自身声明只读，
+// 或 bash 经 AST 判定为纯只读命令（bash 元数据恒为 ReadOnly=false，必须看风险分级，
+// 与 build/edit/plan 闸门保持同一口径）。
+func isReadOnlyRequest(req Request, risk Risk) bool {
 	if req.Meta.ReadOnly {
 		return true
 	}
-	if planGateAllowlist[req.ToolName] {
-		return true
-	}
-	// bash 的元数据是 ReadOnly=false，但 AST 判定为 Normal 的命令是只读的。
-	if req.ToolName == "bash" && risk == RiskNormal {
-		return true
-	}
-	return false
+	return req.ToolName == "bash" && risk == RiskNormal
+}
+
+// allowedInPlan 判断 Plan 模式下是否放行：只读白名单 + 计划工具。
+// 计划/提问工具单列：它们在只读之外也没有副作用（ExitPlanMode 自身的阻塞审批在工具内部完成）。
+func allowedInPlan(req Request, risk Risk) bool {
+	return isReadOnlyRequest(req, risk) || planGateAllowlist[req.ToolName]
 }
 
 func isFileMutation(tool string) bool {

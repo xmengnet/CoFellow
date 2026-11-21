@@ -90,8 +90,8 @@ func TestScheduler_PreReadViolationOnEdit(t *testing.T) {
 
 	// 1. 未 read 过该文件，直接尝试 edit
 	editCallUnread := types.ModelToolCall{
-		ID:   "call_edit_01",
-		Name: "edit",
+		ID:    "call_edit_01",
+		Name:  "edit",
 		Input: json.RawMessage(fmt.Sprintf(`{"file_path":%q,"old_string":"var x = 1","new_string":"var x = 2"}`, testFile)),
 	}
 
@@ -108,8 +108,8 @@ func TestScheduler_PreReadViolationOnEdit(t *testing.T) {
 
 	// 2. 先执行 read 工具
 	readCall := types.ModelToolCall{
-		ID:   "call_read_01",
-		Name: "read",
+		ID:    "call_read_01",
+		Name:  "read",
 		Input: json.RawMessage(fmt.Sprintf(`{"file_path":%q}`, testFile)),
 	}
 	resRead, err := sched.ExecuteCalls(ctx, []types.ModelToolCall{readCall})

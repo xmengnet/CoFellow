@@ -168,7 +168,7 @@ func TestTurnLoop_WithDAGAndMicrocompactIntegration(t *testing.T) {
 	opts := TurnLoopOptions{
 		MaxSteps: 5,
 		BudgetOpts: corecontext.BudgetOptions{
-			MaxTokens:          300,
+			MaxTokens:           300,
 			KeepRecentToolTurns: 1,
 		},
 	}
@@ -198,10 +198,10 @@ func TestTurnLoop_WithDAGAndMicrocompactIntegration(t *testing.T) {
 			toolCallMap[m.ToolCallID] = true
 		}
 	}
-		if !toolCallMap["c1"] || !toolCallMap["c2"] || !toolCallMap["c3"] {
-			t.Fatalf("some tool calls were not closed in history: %+v", toolCallMap)
-		}
+	if !toolCallMap["c1"] || !toolCallMap["c2"] || !toolCallMap["c3"] {
+		t.Fatalf("some tool calls were not closed in history: %+v", toolCallMap)
 	}
+}
 
 type mockRetriever struct {
 	recalled string
@@ -263,4 +263,3 @@ func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 		t.Fatalf("expected extractor to be triggered with %d messages, got %d", len(history), extractor.triggeredLen)
 	}
 }
-

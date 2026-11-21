@@ -1,0 +1,346 @@
+package service
+
+// service_test.go：Agent 服务层的行为契约（kernel-ui-decoupling-spec.md §10.3 验收）。
+//
+// 这些语义原本散落在 ui/chat.go（准入/队列/收尾）、cmd/cli/main.go 与
+// agent/automation_runner.go 三处；现在由 service 唯一实现，任何前端不再各写一套。
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	agentsession "zcode-go/internal/agent/session"
+	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/permission"
+	"zcode-go/internal/core/types"
+)
+
+// stubRunner 是最小可用的 TurnRunner 桩：记录调用次数，可选闸门控制时序。
+type stubRunner struct {
+	mu      sync.Mutex
+	started int
+	gate    chan struct{} // 非 nil 时阻塞到关闭或 ctx 取消
+}
+
+func (r *stubRunner) ExecuteTurnWithContent(ctx context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
+	r.mu.Lock()
+	r.started++
+	gate := r.gate
+	turnID := fmt.Sprintf("turn_%d", r.started)
+	r.mu.Unlock()
+
+	// 模拟真实 TurnLoop 的生命周期事件（loop.ExecuteTurnWithContent 会发），
+	// 订阅链路的验收依赖它们。
+	types.EmitTurnEventFor(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{})
+	var turnErr error
+	defer func() {
+		status := types.TurnUsageCompleted
+		if turnErr != nil {
+			status = types.TurnUsageError
+			if errors.Is(turnErr, context.Canceled) {
+				status = types.TurnUsageCancelled
+			}
+		}
+		types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, types.TurnFinishedPayload{
+			Status: string(status),
+		})
+	}()
+
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			turnErr = ctx.Err()
+			return history, turnErr
+		}
+	}
+	history = append(history, types.ModelMessage{
+		Role:    types.RoleAssistant,
+		Content: types.NewTextContent("ok"),
+	})
+	return history, nil
+}
+
+func (r *stubRunner) startCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.started
+}
+
+func (r *stubRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
+	return types.TurnUsageRecord{Status: status}
+}
+func (r *stubRunner) LastTurnUsage() types.TokenUsage { return types.TokenUsage{} }
+func (r *stubRunner) LastPromptTokens() int           { return 0 }
+func (r *stubRunner) LastContextBreakdown() types.ContextBreakdown {
+	return types.ContextBreakdown{}
+}
+func (r *stubRunner) SetModel(loop.ModelClient)                            {}
+func (r *stubRunner) SetModelInfo(string, string)                          {}
+func (r *stubRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}
+func (r *stubRunner) SetMemory(loop.MemoryRetriever, loop.MemoryExtractor) {}
+func (r *stubRunner) HasMemory() bool                                      { return false }
+func (r *stubRunner) ModelIdentity() (string, string)                      { return "", "" }
+func (r *stubRunner) ResetMachine()                                        {}
+
+var _ agentsession.TurnRunner = (*stubRunner)(nil)
+
+// newTestService 构造带桩 runner 的服务。
+func newTestService(runner *stubRunner) *Service {
+	return New(Deps{
+		Runners: func(sessionID, workspacePath string) agentsession.TurnRunner { return runner },
+	})
+}
+
+// newSub 构造一条最小提交。
+func newSub(sessionID, text string) Submission {
+	return Submission{
+		SessionID:   sessionID,
+		Content:     types.NewTextContent(text),
+		DisplayText: text,
+	}
+}
+
+// waitStart 等 runner 起跑次数达到 want（轮询，最多 3 秒）。
+func waitStart(t *testing.T, runner *stubRunner, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if runner.startCount() >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("runner started %d times, want >= %d", runner.startCount(), want)
+}
+
+// Execute 跑一轮：事件带序、终态 completed。
+func TestExecuteRunsTurnAndEmitsEvents(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	sub := svc.Subscribe("sess_a", 0)
+	defer sub.Close()
+
+	done, err := svc.Execute(context.Background(), newSub("sess_a", "hello"))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if done.Err != nil {
+		t.Fatalf("turn error: %v", done.Err)
+	}
+	if runner.startCount() != 1 {
+		t.Fatalf("runner started %d times, want 1", runner.startCount())
+	}
+
+	// 事件流：turn.started → … → turn.finished（completed）。
+	var kinds []types.EventKind
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case ev, ok := <-sub.C():
+			if !ok {
+				t.Fatal("subscription closed early")
+			}
+			kinds = append(kinds, ev.Kind)
+			if ev.Kind == types.EventTurnFinished {
+				var p types.TurnFinishedPayload
+				if err := ev.DecodePayload(&p); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if p.Status != string(types.TurnUsageCompleted) {
+					t.Fatalf("finished status = %q", p.Status)
+				}
+				goto done
+			}
+		case <-timeout:
+			t.Fatalf("events timeout, got %v", kinds)
+		}
+	}
+done:
+	if len(kinds) < 2 || kinds[0] != types.EventTurnStarted || kinds[len(kinds)-1] != types.EventTurnFinished {
+		t.Fatalf("event order wrong: %v", kinds)
+	}
+}
+
+// busy 时 Queue 排队，本轮结束后自动续发。
+func TestQueuedSubmissionAutoContinues(t *testing.T) {
+	runner := &stubRunner{gate: make(chan struct{})}
+	svc := newTestService(runner)
+	started := make(chan string, 4)
+	svc.deps.OnStarted = func(sessionID string, in Submission) { started <- in.DisplayText }
+
+	r1, err := svc.Submit(context.Background(), newSub("sess_a", "first"))
+	if err != nil {
+		t.Fatalf("submit1: %v", err)
+	}
+	if r1.Queued {
+		t.Fatal("first submission should start immediately")
+	}
+
+	r2, err := svc.Submit(context.Background(), newSub("sess_a", "second"))
+	if err != nil {
+		t.Fatalf("submit2: %v", err)
+	}
+	if !r2.Queued {
+		t.Fatal("second submission should be queued while busy")
+	}
+
+	close(runner.gate) // 放行第一轮 → 收尾后续发第二轮
+
+	for _, want := range []string{"first", "second"} {
+		select {
+		case got := <-started:
+			if got != want {
+				t.Fatalf("started %q, want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %q", want)
+		}
+	}
+	waitStart(t, runner, 2)
+}
+
+// 同一 IdempotencyKey 重投只产生一轮。
+func TestIdempotentResubmission(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+
+	in := newSub("sess_a", "hello")
+	in.IdempotencyKey = "tg-msg-1"
+	r1, err := svc.Submit(context.Background(), in)
+	if err != nil {
+		t.Fatalf("submit1: %v", err)
+	}
+	r2, err := svc.Submit(context.Background(), in)
+	if err != nil {
+		t.Fatalf("submit2: %v", err)
+	}
+	if r1.SubmissionID != r2.SubmissionID {
+		t.Fatalf("idempotent resubmit got different ids: %q vs %q", r1.SubmissionID, r2.SubmissionID)
+	}
+	waitStart(t, runner, 1)
+	if runner.startCount() != 1 {
+		t.Fatalf("runner started %d times, want 1 (idempotent)", runner.startCount())
+	}
+}
+
+// StartNow 打断当前轮（cancelled 终态）并续跑新提交。
+func TestStartNowInterruptsCurrent(t *testing.T) {
+	runner := &stubRunner{gate: make(chan struct{})} // 永不放行，只能被取消
+	svc := newTestService(runner)
+
+	doneCh := make(chan TurnDone, 1)
+	rec, _, err := svc.admit(context.Background(), newSub("sess_a", "long"))
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	go func() { doneCh <- <-rec.done }()
+	waitStart(t, runner, 1)
+
+	second := newSub("sess_a", "now")
+	second.Delivery = agentsession.DeliveryStartNow
+	r2, err := svc.Submit(context.Background(), second)
+	if err != nil {
+		t.Fatalf("submit startNow: %v", err)
+	}
+	_ = r2 // StartNow 允许短暂排队（等收尾），最终必然起跑
+
+	select {
+	case done := <-doneCh:
+		if !errors.Is(done.Err, context.Canceled) {
+			t.Fatalf("first turn err = %v, want context.Canceled", done.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first turn never finished after StartNow")
+	}
+	waitStart(t, runner, 2)
+}
+
+// Subscribe 收到实时事件流（turn.started → turn.finished）。
+func TestSubscribeDeliversLiveEvents(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	sub := svc.Subscribe("sess_a", 0)
+	defer sub.Close()
+
+	if _, err := svc.Execute(context.Background(), newSub("sess_a", "hello")); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	sawStart, sawFinish := false, false
+	timeout := time.After(2 * time.Second)
+	for !sawFinish {
+		select {
+		case ev, ok := <-sub.C():
+			if !ok {
+				t.Fatal("closed early")
+			}
+			switch ev.Kind {
+			case types.EventTurnStarted:
+				sawStart = true
+			case types.EventTurnFinished:
+				sawFinish = true
+			}
+		case <-timeout:
+			t.Fatalf("timeout; sawStart=%v", sawStart)
+		}
+	}
+	if !sawStart {
+		t.Fatal("missing turn.started")
+	}
+}
+
+// Retry 对不存在的会话报错（截断语义的存储路径在 K3 的 CLI e2e 里覆盖）。
+func TestRetryErrorsOnMissingSession(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	if _, err := svc.Retry(context.Background(), "sess_missing"); err == nil {
+		t.Fatal("retry on missing session should fail")
+	}
+}
+
+// RespondPermission 按 requestID 路由到内核请求表；过期 ID 报错。
+func TestRespondPermissionRoutesToBroker(t *testing.T) {
+	runner := &stubRunner{}
+	broker := permission.NewRequestBroker()
+	svc := New(Deps{
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+		Broker:  broker,
+	})
+
+	resCh := make(chan permission.Decision, 1)
+	go func() {
+		d, _ := broker.AskPermission(context.Background(), permission.Request{ToolName: "bash"})
+		resCh <- d
+	}()
+
+	var reqID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if p := broker.Pending(); len(p) == 1 {
+			reqID = p[0].RequestID
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reqID == "" {
+		t.Fatal("request never registered")
+	}
+	if err := svc.RespondPermission("req_stale", permission.Decision{Kind: permission.Allow}); err == nil {
+		t.Fatal("stale id must error")
+	}
+	if err := svc.RespondPermission(reqID, permission.Decision{Kind: permission.Allow}); err != nil {
+		t.Fatalf("respond: %v", err)
+	}
+	select {
+	case d := <-resCh:
+		if d.Kind != permission.Allow {
+			t.Fatalf("decision = %q", d.Kind)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ask never resolved")
+	}
+}

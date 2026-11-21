@@ -98,8 +98,9 @@ func TestTurnLoop_PermissionAllowExecutesAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteTurn failed: %v", err)
 	}
-	if broker.calls != 1 {
-		t.Fatalf("expected 1 approval for dangerous bash, got %d", broker.calls)
+	// 自主模式下 write 与 dangerous bash 都在只读白名单外，各需一次审批。
+	if broker.calls != 2 {
+		t.Fatalf("expected 2 approvals (write + dangerous bash), got %d", broker.calls)
 	}
 	for name, tool := range toolsByName {
 		if tool.count() != 1 {
@@ -127,6 +128,7 @@ func TestTurnLoop_PermissionAllowExecutesAll(t *testing.T) {
 }
 
 // TestTurnLoop_PermissionDenyWithoutBroker 验证无审批器时 Ask 降级为 Deny，且不执行工具。
+// 自主模式的放行面只有只读白名单：白名单外的 write/bash 都要审批，无人可问时统一拒绝。
 func TestTurnLoop_PermissionDenyWithoutBroker(t *testing.T) {
 	reg, toolsByName := permissionTools()
 	model := &scriptedModelClient{steps: []scriptedStep{
@@ -140,19 +142,21 @@ func TestTurnLoop_PermissionDenyWithoutBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteTurn should continue after denial, got %v", err)
 	}
-	if toolsByName["read"].count() != 1 || toolsByName["write"].count() != 1 {
-		t.Fatal("allowed tools should still execute")
+	if toolsByName["read"].count() != 1 {
+		t.Fatal("read-only allowlist tool should still execute")
 	}
-	if toolsByName["bash"].count() != 0 {
-		t.Fatal("denied tool must not execute")
+	if toolsByName["write"].count() != 0 || toolsByName["bash"].count() != 0 {
+		t.Fatal("tools outside the allowlist must not execute without a broker")
 	}
 
 	results := toolResults(history)
 	if len(results) != 3 {
 		t.Fatalf("expected 3 closed tool results, got %d", len(results))
 	}
-	if !strings.Contains(results[2].Content.Text, "no interactive approver") {
-		t.Fatalf("expected denial reason, got %q", results[2].Content.Text)
+	for _, r := range results[1:] {
+		if !strings.Contains(r.Content.Text, "no interactive approver") {
+			t.Fatalf("expected denial reason, got %q", r.Content.Text)
+		}
 	}
 }
 

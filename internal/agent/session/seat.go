@@ -66,6 +66,9 @@ type Submission struct {
 	Delivery Delivery
 	// SubmittedAt 提交时刻，用于队列排序与诊断。
 	SubmittedAt time.Time
+	// Ref 是 adapter 的不透明关联引用：队列项经 NextQueued 取出时原样带回，
+	// service 层用它把队列项映射回自己的提交记录（不能按内容猜）。
+	Ref string
 }
 
 // Seat 是一个会话的轮次状态所有者。
@@ -183,6 +186,32 @@ func (s *Seat) NextQueued() (Submission, string, bool) {
 	s.state = SeatRunning
 	s.turnID = newTurnID(s.sessionID, time.Now())
 	return in, s.turnID, true
+}
+
+// RemoveQueued 按 Ref 移除一条排队中的提交（用户在队列里删除该项）。
+// 只影响尚未起跑的排队项；正在跑的轮次不受影响。
+func (s *Seat) RemoveQueued(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, in := range s.queue {
+		if in.Ref == ref {
+			s.queue = append(s.queue[:i], s.queue[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// DrainQueue 清空排队中的提交（会话删除/回收时用），返回被丢弃的条数。
+func (s *Seat) DrainQueue() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.queue)
+	s.queue = nil
+	return n
 }
 
 // FinishTurn 声明当前轮次结束，回到 idle。

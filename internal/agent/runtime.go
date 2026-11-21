@@ -55,7 +55,23 @@ type ToolEvent = loop.ToolEvent
 // 通过 composeSystemPrompt 追加在它之后，构造期与保存后热更新共用同一条装配路径。
 const defaultSystemPrompt = `You are CoFellow, an expert AI software engineer and interactive coding partner.
 You write code that reads like the surrounding code, follow project conventions, and perform robust multi-step actions using tools.
-Always assist safely and constructively.`
+Always assist safely and constructively.
+
+## Execution & Tool Guidelines
+- Read and inspect files before modifying them.
+- When you need to edit files or run commands, invoke the appropriate tools directly.
+- The host environment manages permissions (such as Guarded, Build, or Yolo modes). If an action requires user confirmation, the system will prompt the user interactively — you do not need to ask for permission manually before calling the tool.
+- If a tool fails or is denied, carefully inspect the error message and adapt your approach.
+
+## Plan Mode
+- Plan Mode is an explicit read-only planning phase.
+- Use EnterPlanMode when designing complex implementations, architectural changes, or when the user asks for a plan.
+- While in Plan Mode, do not edit files or execute destructive commands. Use read-only tools to explore and analyze.
+- When your plan is ready for user review, call ExitPlanMode with your implementation plan and any necessary tool requests (allowed_prompts).
+- Only call ExitPlanMode when you are currently in Plan Mode. When not in Plan Mode, execute modifications directly.
+
+## User Questions
+- Use AskUserQuestion only when genuinely blocked on user preferences or decisions between multiple valid approaches. Frame questions clearly with distinct, mutually exclusive choices.`
 
 // userInstructionsContent 返回 {AppHome}/AGENTS.md 中可注入的正文。
 // 文件缺失/为空/读取失败都返回空串：用户指令不能让 Agent 启动失败。
@@ -392,9 +408,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		WorkspacePath: rcfg.WorkspacePath,
 		SkillsPrompt:  skillReg.FormatSkillsPrompt(),
 		// 工具生命周期事件（可选）：直接透传给 UI 订阅方。
-		OnToolStart:  toolStartCallback(rcfg.Callbacks),
-		OnToolEnd:    toolEndCallback(rcfg.Callbacks),
-		SystemPrompt: systemPrompt,
+		OnToolStart:     toolStartCallback(rcfg.Callbacks),
+		OnToolEnd:       toolEndCallback(rcfg.Callbacks),
+		SystemPrompt:    systemPrompt,
+		ErrorClassifier: classifyTurnErrorForLoop,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
@@ -648,6 +665,27 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		latest = r.Config
 	}
 	latest.Model = modelCfg
+	var matchedProviderID string
+	var matchedModelID string
+	if p, ok := latest.FindProvider(latest.Selection.ProviderID); ok && !p.Disabled {
+		if m, found := p.ModelByID(modelCfg.ModelName); found {
+			matchedProviderID = p.ID
+			matchedModelID = m.ID
+		}
+	}
+	if matchedProviderID == "" {
+		if p, m, ok := latest.FindProviderByModelID(modelCfg.ModelName); ok {
+			matchedProviderID = p.ID
+			matchedModelID = m.ID
+		}
+	}
+	if matchedProviderID != "" {
+		latest.Selection.ProviderID = matchedProviderID
+		latest.Selection.ModelID = matchedModelID
+		if modelCfg.ReasoningLevel != "" {
+			latest.Selection.ReasoningLevel = modelCfg.ReasoningLevel
+		}
+	}
 	if err := config.SaveConfig(latest); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
@@ -776,6 +814,21 @@ func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 	return nil
 }
 
+// SetPermissionModeFor 为指定会话切换并生效权限档位，隔离会话级权限状态。
+func (r *Runtime) SetPermissionModeFor(sessionID string, mode permission.Mode) {
+	if r.Permission != nil {
+		r.Permission.SetModeFor(sessionID, mode)
+	}
+}
+
+// PermissionModeFor 返回指定会话当前生效的权限档位。
+func (r *Runtime) PermissionModeFor(sessionID string) permission.Mode {
+	if r.Permission != nil {
+		return r.Permission.ModeFor(sessionID)
+	}
+	return permission.ModeGuarded
+}
+
 // SetPlanEnabled 切换并持久化计划模式开关。
 //
 // 只改 permission.planEnabled，不动权限档位：档位决定工具的允许/询问/拒绝，
@@ -830,6 +883,14 @@ func toPermissionRules(in []config.PermissionRule) []permission.Rule {
 // 保证「卡片上写的风险」与「内核判定用的风险」来自同一套规则。
 func ToolRiskLevel(tool string, input json.RawMessage) permission.Risk {
 	return toolRiskLevel(tool, input)
+}
+
+// classifyTurnErrorForLoop 把内核错误分类接进 turn.finished 事件
+// （agent/session.ClassifyTurnError → TurnLoopOptions.ErrorClassifier）。
+// 远端 adapter 据此渲染错误卡片，不必各自实现文案分类（§10.1 A 表 #3）。
+func classifyTurnErrorForLoop(err error) (title, detail string, retryable bool) {
+	info := agentsession.ClassifyTurnError(err)
+	return info.Title, info.Detail, info.Retryable
 }
 
 // toolRiskLevel 用 bash 的 AST 安全分析给命令分级；其它工具默认 Normal。
@@ -1009,10 +1070,11 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		SystemPrompt:  sysPrompt,
 		// 工具事件回调属于「这个 loop 的宿主」，因此每会话独立。
 		// UI 收到后按 sessionID 路由（见 turn_events.go / tool_events.go）。
-		OnToolStart:  toolStartCallback(r.Callbacks),
-		OnToolEnd:    toolEndCallback(r.Callbacks),
-		Permission:   r.Permission,
+		OnToolStart:      toolStartCallback(r.Callbacks),
+		OnToolEnd:        toolEndCallback(r.Callbacks),
+		Permission:       r.Permission,
 		PermissionBroker: r.permissionBroker,
+		ErrorClassifier:  classifyTurnErrorForLoop,
 	}
 	key := runnerKey(sessionID, toolRoot)
 	// 已有实例直接复用：重复构造会丢掉该会话的用量明细与状态机进度。

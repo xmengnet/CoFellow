@@ -1,0 +1,123 @@
+package service
+
+// session_ops.go：会话创建（kernel-ui-decoupling-spec.md §4.1.1）。
+// Bot 的「新会话」与手机的「新任务」都走这里，不各自调 SessionStore。
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"zcode-go/internal/session"
+)
+
+// CreateSessionRequest 创建会话的输入。
+type CreateSessionRequest struct {
+	// WorkspacePath 会话的工作区路径（文件操作与命令 cwd 的归属）。
+	WorkspacePath string
+	// Title 为空时按首条输入派生（DeriveTitle）。
+	Title string
+	// Origin 来源（"bot:telegram" 等），进审计与回投路由。
+	Origin string
+	// ProjectID / GroupID 项目与分组归属，可空。
+	ProjectID string
+	GroupID   string
+	// DisplayText 标题派生的输入（Title 为空时使用）。
+	DisplayText string
+}
+
+// CreateSession 创建会话并返回。Store 未接线时返回错误
+// （无落盘就没有「会话」实体，调用方应先接存储）。
+func (s *Service) CreateSession(_ context.Context, req CreateSessionRequest) (*session.Session, error) {
+	if s.deps.Store == nil {
+		return nil, fmt.Errorf("service has no session store")
+	}
+	title := req.Title
+	if title == "" {
+		title = DeriveTitle(req.DisplayText)
+	}
+	ws := req.WorkspacePath
+	if ws == "" {
+		ws = "."
+	}
+	sess, err := s.deps.Store.CreateSessionWithProject(ws, title, req.ProjectID, req.GroupID)
+	if err != nil {
+		return nil, fmt.Errorf("create session: %w", err)
+	}
+	return sess, nil
+}
+
+// LoadSession 读会话（Snapshot 之外的轻量入口，供 adapter 轮询标题/归档态）。
+func (s *Service) LoadSession(sessionID string) (*session.Session, error) {
+	if s.deps.Store == nil {
+		return nil, fmt.Errorf("service has no session store")
+	}
+	sess, err := s.deps.Store.LoadSession(sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("load session %q: %w", sessionID, err)
+	}
+	return sess, nil
+}
+
+// loadSession 读会话的宽松版（执行路径用）。
+// 无 Store 时走进程内内存会话（无头测试/纯内存模式也能跨轮积累历史）；
+// 有 Store 但缺条目时返回只带 ID 的占位（不落盘，执行完由收尾路径决定去留）。
+func (s *Service) loadSession(sessionID string) *session.Session {
+	if s.deps.Store == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.memSessions == nil {
+			s.memSessions = make(map[string]*session.Session)
+		}
+		if sess, ok := s.memSessions[sessionID]; ok {
+			return sess
+		}
+		sess := &session.Session{ID: sessionID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		s.memSessions[sessionID] = sess
+		return sess
+	}
+	sess, err := s.deps.Store.LoadSession(sessionID)
+	if err != nil || sess == nil {
+		return &session.Session{ID: sessionID, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	}
+	return sess
+}
+
+// TruncateAt 截断会话历史到 index（不含），并落盘。
+// 编辑/重试的截断语义由内核拥有（§10.1 A 表 #2）：UI 不再直写 Messages，
+// 否则与「执行时从存储加载」的 service 各持一份历史，出现分叉。
+func (s *Service) TruncateAt(sessionID string, index int) error {
+	sess := s.loadSession(sessionID)
+	if sess == nil {
+		return fmt.Errorf("session %q not found", sessionID)
+	}
+	if index < 0 || index > len(sess.Messages) {
+		return fmt.Errorf("truncate index %d out of range (0..%d)", index, len(sess.Messages))
+	}
+	sess.Messages = sess.Messages[:index:index]
+	if s.deps.Store != nil {
+		if err := s.deps.Store.SaveSession(sess); err != nil {
+			return fmt.Errorf("save truncated session %q: %w", sessionID, err)
+		}
+	}
+	return nil
+}
+
+// SetSessionMode 切换会话级权限档位（对接 permission.Service.sessionModes）。
+// 经 Deps.SetModeFor 注入执行：service 不直接持有 permission.Service，保持依赖方向。
+func (s *Service) SetSessionMode(sessionID, mode string) error {
+	if s.deps.SetModeFor == nil {
+		return fmt.Errorf("service has no mode setter")
+	}
+	s.deps.SetModeFor(sessionID, mode)
+	return nil
+}
+
+// SetSessionModel 切换会话的模型选择（下一轮立即生效）。
+func (s *Service) SetSessionModel(sessionID, providerID, modelID, reasoning string) error {
+	if s.deps.SetModelFor == nil {
+		return fmt.Errorf("service has no model setter")
+	}
+	s.deps.SetModelFor(sessionID, providerID, modelID, reasoning)
+	return nil
+}

@@ -35,7 +35,7 @@ func TestMicrocompact_PreservesInvariantsAndClearsOldResults(t *testing.T) {
 
 	// 触发微压缩：最大预算设为 500 Token，保留最近 2 个工具结果
 	opts := BudgetOptions{
-		MaxTokens:          500,
+		MaxTokens:           500,
 		KeepRecentToolTurns: 2,
 	}
 
@@ -81,10 +81,10 @@ func TestAssembleSystemPrompt(t *testing.T) {
 		t.Fatalf("expected role system, got %s", msg.Role)
 	}
 	text := msg.Content.Text
-		if !strings.Contains(text, base) || !strings.Contains(text, ws) || !strings.Contains(text, "User prefers pure Go") {
-			t.Fatalf("assembled prompt missing expected components: %s", text)
-		}
+	if !strings.Contains(text, base) || !strings.Contains(text, ws) || !strings.Contains(text, "User prefers pure Go") {
+		t.Fatalf("assembled prompt missing expected components: %s", text)
 	}
+}
 
 func TestEnforceBudget_SlidingWindowTruncation(t *testing.T) {
 	sys := types.ModelMessage{Role: types.RoleSystem, Content: types.ModelMessageContent{IsText: true, Text: "System instructions"}}
@@ -153,4 +153,3 @@ func TestLoopGuard_CircuitBreaker(t *testing.T) {
 		t.Fatalf("unexpected reason: %s", reason)
 	}
 }
-

@@ -11,6 +11,8 @@ import (
 
 	"zcode-go/internal/agent"
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/permission"
+	"zcode-go/internal/core/subagent"
 	"zcode-go/internal/memory/store"
 	internalui "zcode-go/internal/ui"
 )
@@ -27,9 +29,17 @@ func main() {
 		}
 	}
 
-		// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
-		// 宿主 StreamCallbacks 保留为非父轮扩展通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
-		callbacks := &agent.StreamCallbacks{}
+	// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
+	// 宿主 StreamCallbacks 只保留子代理等非父轮通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
+	callbacks := &agent.StreamCallbacks{
+		// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
+		// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
+		OnSubagentEvent: func(ev subagent.SubagentEvent) {
+			if chatApp != nil {
+				chatApp.ApplySubagentEvent(ev)
+			}
+		},
+	}
 
 	ctx := context.Background()
 	defaultWs := config.EnsureDefaultWorkspaceDir()
@@ -42,17 +52,37 @@ func main() {
 	}
 	defer rt.Close()
 
-		chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
-		// 每会话一个 TurnRunner：按工作区/会话取实例，支持多会话独立并行，避免回退到全局单 Runner 阻塞。
-		chatApp.RunnerFactory = rt.NewSessionRunner
-		chatApp.RevokeSessionGrants = func(sessionID string) {
-			if rt.Permission != nil {
-				rt.Permission.RevokeSession(sessionID)
-			}
+	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// 每会话一个 TurnRunner：共用一个实例时第二个会话会阻塞在 TurnLoop.turnMu 上，
+	// 界面停在 Thinking... 且无任何提示。按工作区取实例后，不同工作区的会话可并行，
+	// 同工作区的会话仍共用（turnMu 让它们排队，这是安全且符合直觉的）。
+	chatApp.RunnerFactory = rt.NewSessionRunner
+	// 删除会话时回收它的会话级授权与专属 runner：
+	// 授权语义是「本次会话本次运行」，不清理会让同 workspace 重建的会话继承旧授权。
+	chatApp.RevokeSessionGrants = func(sessionID string) {
+		if rt.Permission != nil {
+			rt.Permission.RevokeSession(sessionID)
 		}
-		chatApp.ReleaseRunner = rt.ReleaseSessionRunner
-		chatApp.PlanCtrl = rt.PlanCtrl
-		chatApp.Scheduler = rt.Scheduler
+		if rt.PlanReg != nil {
+			rt.PlanReg.Close(sessionID)
+		}
+	}
+	chatApp.ReleaseRunner = rt.ReleaseSessionRunner
+	chatApp.PlanCtrl = rt.PlanCtrl
+	chatApp.PlanReg = rt.PlanReg
+	chatApp.Scheduler = rt.Scheduler
+	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
+	chatApp.EnableOnboarding()
+	// 导入完成后刷新侧栏，让刚导入的 ZCode 会话立刻出现在任务列表里。
+	chatApp.OnImportFinished = func() { chatApp.ReloadWorkspaceSessions() }
+	// 权限审批接线：Broker 是内核请求表（permission.RequestBroker），
+	// Ask 登记请求 + 发 permission.asked 事件 + 阻塞等 Respond；UI 经
+	// OnAsked/OnSettled 只做展示投影，Bot/手机等远端 adapter 无需实现 Broker。
+	// 这是权限层进入执行链的唯一开关——不接的话 guarded 档位、Plan 只读闸门、
+	// 方案批准后的 allowed_prompts 授权三条语义全部空转（模型在计划模式下照样写文件）。
+	rt.SetPermissionBroker(chatApp.Requests)
+	// 审批卡上的风险等级复用内核同一套 bash AST 分级，保证卡片与判定口径一致。
+	chatApp.PermissionRisk = agent.ToolRiskLevel
 	// 新建项目时可调起系统文件夹选择器（原生对话框，走 mygo Dialog 模块）。
 	chatApp.OnPickFolder = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -99,12 +129,21 @@ func main() {
 		}
 		return out
 	}
+	// 内置工具快照：从 Runtime.Tools() (Registry) 动态反射元数据，UI 零硬编码
+	chatApp.BuiltinToolCatalog = rt.Tools
 	chatApp.OffPeakQueue = rt.OffPeakQueue
 	// 启动时套用已保存的外观偏好（主题/字号），避免每次打开都回到默认值。
 	if rt.Config != nil {
 		chatApp.Appearance = rt.Config.Appearance
 	}
-	// 提问工具现在会阻塞等待用户作答：挂起/撤销时通知 UI 重绘卡片。
+	// 提问与方案审批工具现在会阻塞等待用户决策：挂起/撤销时通知 UI 重绘卡片。
+	if rt.PlanReg != nil {
+		rt.PlanReg.SetNotify(func() {
+			if chatApp != nil {
+				chatApp.RefreshFromAgent()
+			}
+		})
+	}
 	if rt.PlanCtrl != nil {
 		rt.PlanCtrl.SetNotify(func() {
 			if chatApp != nil {
@@ -112,9 +151,39 @@ func main() {
 			}
 		})
 	}
+	chatApp.ModelClientFactory = rt.NewModelClient
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
+	// 个性化指令保存后重读 AGENTS.md，让之后新建会话立即使用新提示词；
+	// 已存在会话历史里的 system message 保持不变。
+	chatApp.OnUserInstructionsChanged = rt.ReloadUserInstructions
+	// 记忆总开关：初始状态来自磁盘配置（Runtime 已 Normalize，缺失字段按开启），
+	// 用户在设置里切换时由 UI 先写盘，再回调这里热应用召回/提炼。
+	chatApp.MemoryEnabled = rt.MemoryEnabled()
+	chatApp.OnMemoryEnabledChanged = func(enabled bool) {
+		rt.SetMemoryEnabled(enabled)
+	}
+	// 执行档位：初始状态同样来自磁盘配置（NewChatApp 已读盘投影），
+	// 用户切换档位时 UI 先写盘、再回调这里把权限服务切到新档位。
+	chatApp.OnPermissionModeChanged = func(mode string) {
+		if err := rt.SetPermissionMode(permission.Mode(mode)); err != nil {
+			log.Printf("set permission mode %q: %v", mode, err)
+		}
+		if chatApp.CurrentSession != nil && chatApp.CurrentSession.ID != "" {
+			rt.SetPermissionModeFor(chatApp.CurrentSession.ID, permission.Mode(mode))
+		}
+	}
+	chatApp.OnSessionPermissionModeChanged = func(sessionID, mode string) {
+		rt.SetPermissionModeFor(sessionID, permission.Mode(mode))
+	}
+	// 计划模式开关：独立于档位，只切换 plan.Controller 的运行态，不改权限档位。
+	chatApp.OnPlanEnabledChanged = func(enabled bool) {
+		rt.SetPlanEnabled(enabled)
+	}
+	// PlanCtrl 已在上面注入；补一次初始运行态，让界面与控制器保持一致。
+	// 构造期 app.PlanCtrl 还是 nil，syncPermissionModeFromConfig 无法进入计划态。
+	chatApp.ApplyInitialPlanState()
 	// 会话/项目切换：把运行时的工具根、提示词与记忆库绑到新工作区。
 	chatApp.OnWorkspaceChanged = func(path string) *store.MemoryStore {
 		if err := rt.SetWorkspace(path); err != nil {

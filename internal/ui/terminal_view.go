@@ -45,6 +45,10 @@ type TerminalTab struct {
 	preedit string
 	// scroll 是向上回看的行数（0 = 实时屏幕）。滚轮改它，敲键时归零。
 	scroll int
+	// sel 是网格上的选区（内容坐标），geom 是每帧网格几何；
+	// 语义与手势见 terminal_selection.go（spec §17）。
+	sel  terminalSel
+	geom terminalGeom
 }
 
 // ActiveTerminalSession 返回当前激活的终端标签，没有则返回 nil。
@@ -541,6 +545,11 @@ func (app *ChatApp) terminalBody(c *ui.Context, height float32) {
 	// 以会话实际网格为准（Resize 后可能被 shell 侧改写）。
 	cols, rows = snap.Cols, snap.Rows
 
+	// 网格几何供指针手势换算格子坐标；baseL 锚定这一帧的行号基准。
+	tab.geom = terminalGeom{adv: adv, cellH: cellH, cols: cols, rows: rows, baseL: snap.Scrollback - tab.scroll}
+	// 选区按内容坐标重定基（历史截断时修正锚点），渲染只取归一化结果。
+	selFrom, selTo, hasSel := tab.sel.fromTo(snap.Scrollback)
+
 	grid := ui.Column(c).FillWidth().FillHeight().Padding(terminalPaddingY, terminalPaddingX).
 		Font("monospace").FontSize(terminalFontSize).LineHeight(terminalLineGap).
 		Focusable().Cursor(ui.CursorText).Label("终端输入区")
@@ -571,14 +580,33 @@ func (app *ChatApp) terminalBody(c *ui.Context, height float32) {
 		}
 	}
 
+	// 右键菜单（复制/粘贴/全选）挂在网格上；右键事件由 handleTerminalInput
+	// 放行，经 mygo 的 menuPress 在这里弹出。
+	app.terminalContextMenu(c, grid, tab)
+
+	svc := c.Services()
 	grid.HandleInput(func(ev ui.InputEvent) bool {
-		return app.handleTerminalInput(tab, ev)
+		return app.handleTerminalInput(tab, ev, svc)
 	})
 
 	grid.Children(func() {
 		for y := 0; y < rows && y < len(snap.Lines); y++ {
 			line := snap.Lines[y]
-			app.terminalRow(c, line, y == snap.CursorY, snap.CursorX, snap.CursorVisible)
+			// 这一行在选区里的列范围（不在选区里时 sx0 > sx1）。
+			sx0, sx1 := 1, 0
+			if hasSel {
+				l := tab.geom.baseL + y
+				if l >= selFrom.l && l <= selTo.l {
+					sx0, sx1 = 0, cols-1
+					if l == selFrom.l {
+						sx0 = selFrom.x
+					}
+					if l == selTo.l {
+						sx1 = selTo.x
+					}
+				}
+			}
+			app.terminalRow(c, line, y == snap.CursorY, snap.CursorX, snap.CursorVisible, sx0, sx1)
 		}
 		// 输入法组字：画在光标格上，用下划线提示「还没上屏」，
 		// 底色取终端默认底色，避免被下面的字符透出来。
@@ -618,7 +646,8 @@ func (app *ChatApp) terminalCellWidth(c *ui.Context) float32 {
 }
 
 // terminalRow 渲染一行：把相邻同样式的字符合并成 run，减少元素数量。
-func (app *ChatApp) terminalRow(c *ui.Context, line []terminal.Cell, isCursorRow bool, cursorX int, cursorVisible bool) {
+// sx0/sx1 是选区在这行的列范围（闭区间；sx0 > sx1 表示整行不在选区里）。
+func (app *ChatApp) terminalRow(c *ui.Context, line []terminal.Cell, isCursorRow bool, cursorX int, cursorVisible bool, sx0, sx1 int) {
 	ui.Row(c).FillWidth().Height(terminalFontSize * terminalLineGap).Shrink(0).Children(func() {
 		var (
 			run      strings.Builder
@@ -648,6 +677,12 @@ func (app *ChatApp) terminalRow(c *ui.Context, line []terminal.Cell, isCursorRow
 
 		for x, cell := range line {
 			style := cell.Style
+			// 选中格换选区底色（字色保留）。放在光标反色之前，
+			// 光标落在选区里时仍反色可见（同 GNOME Terminal）。
+			if x >= sx0 && x <= sx1 {
+				style.Bg = terminalSelBg
+				style.DefaultBg = false
+			}
 			// 光标画成反色方块：正文字色当底色、底色当字色。
 			if cursorVisible && isCursorRow && x == cursorX {
 				cursorBg := defaultTerminalFg
@@ -699,6 +734,9 @@ func terminalColors(st terminal.Style) (fg, bg ui.Color, hasBg bool) {
 const (
 	defaultTerminalFg uint32 = 0xD6DCE8
 	defaultTerminalBg uint32 = 0x14161B
+	// terminalSelBg 选区高亮底色：深蓝灰，压在默认底色上对比明显，
+	// 又不至于盖掉 ANSI 字色（字色保留，只换底色）。
+	terminalSelBg uint32 = 0x2F5180
 )
 
 // ansiPalette 是 xterm 的 16 基本色。
@@ -755,14 +793,17 @@ func rgbToColor(v uint32) ui.Color {
 	return ui.RGB(uint8(v>>16&0xFF), uint8(v>>8&0xFF), uint8(v&0xFF))
 }
 
-// handleTerminalInput 把键盘事件翻译成终端字节写回 PTY。
-// 返回 true 表示事件已被消费，避免继续冒泡到窗口快捷键。
-func (app *ChatApp) handleTerminalInput(tab *TerminalTab, ev ui.InputEvent) bool {
+// handleTerminalInput 把输入事件翻译成终端字节写回 PTY，并处理选区手势与
+// 复制粘贴（spec §17）。返回 true 表示事件已被消费，避免继续冒泡到窗口快捷键。
+func (app *ChatApp) handleTerminalInput(tab *TerminalTab, ev ui.InputEvent, svc ui.Services) bool {
 	if tab == nil || tab.Sess == nil {
 		return false
 	}
 
 	switch ev.Kind {
+	case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
+		// 选区手势（左键）；右键放行给 mygo 弹 ContextMenu。
+		return app.handleTerminalPointer(tab, ev)
 	case ui.InputScroll:
 		// 滚轮回看历史：DY 向下为正，向上翻是负值。按行高换算，至少一行。
 		if ev.DY == 0 {
@@ -790,25 +831,49 @@ func (app *ChatApp) handleTerminalInput(tab *TerminalTab, ev ui.InputEvent) bool
 		// 否则会把 "nihao" 这类拉丁串打进 shell。空串表示组字结束。
 		tab.preedit = ev.Text
 		return true
+	case ui.InputCommand:
+		// 菜单栏/系统投递的编辑命令（macOS 的 Cmd+C/V 走这条路）。
+		switch ev.Text {
+		case "copy":
+			tab.copySelection(svc)
+			return true
+		case "paste", "pasteAndMatchStyle":
+			tab.pasteClipboard(svc)
+			return true
+		case "selectAll":
+			tab.selectAll()
+			return true
+		}
+		return false
 	case ui.InputText:
 		// 上屏：先清掉预编辑，再把提交的文本写进 PTY。
 		tab.preedit = ""
 		tab.scroll = 0
+		tab.sel.clear()
 		if ev.Text == "" {
 			return false
 		}
 		_ = tab.Sess.Write([]byte(ev.Text))
 		return true
 	case ui.InputKeyDown:
-		// Ctrl+Shift+C/V 留给应用的复制粘贴，其余按键原样送给 shell。
-		if ev.Mods&ui.Ctrl != 0 && ev.Mods&ui.Shift != 0 && (ev.Key == ui.KeyC || ev.Key == ui.KeyV) {
-			return false
+		// Ctrl+Shift+C/V 是终端约定的复制/粘贴（Ctrl+C 必须保持 SIGINT，
+		// 不能借用），在终端内消费掉，不再冒泡给应用。
+		if ev.Mods&ui.Ctrl != 0 && ev.Mods&ui.Shift != 0 {
+			if ev.Key == ui.KeyC {
+				tab.copySelection(svc)
+				return true
+			}
+			if ev.Key == ui.KeyV {
+				tab.pasteClipboard(svc)
+				return true
+			}
 		}
 		if seq := terminalKeySequence(ev); seq != "" {
 			// 组字期间按下控制键/回车：丢弃未上屏的拼音，与原版终端一致；
 			// 同时回到实时屏幕（在历史里按键时，用户想操作的是当前提示符）。
 			tab.preedit = ""
 			tab.scroll = 0
+			tab.sel.clear()
 			_ = tab.Sess.Write([]byte(seq))
 			return true
 		}

@@ -179,7 +179,7 @@ func TestQueueStaysPerSession(t *testing.T) {
 
 	app.mu.Lock()
 	app.activateSessionLocked(other, false)
-	app.enqueuePromptLocked("queued in B", nil)
+	app.enqueuePromptLocked("ref_b1", "queued in B", nil)
 	app.mu.Unlock()
 	markSessionRunning(app, running)
 
@@ -192,7 +192,7 @@ func TestQueueStaysPerSession(t *testing.T) {
 	// B 自己跑起来之后，再发才排队。
 	app.mu.Lock()
 	app.setRunningTurnLocked(other.ID, func() {})
-	app.enqueuePromptLocked("second in B", nil)
+	app.enqueuePromptLocked("ref_b2", "second in B", nil)
 	queued := app.queuedForCurrentLocked()
 	app.mu.Unlock()
 	if len(queued) != 1 || queued[0].Text != "second in B" {

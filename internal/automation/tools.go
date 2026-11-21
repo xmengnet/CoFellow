@@ -161,7 +161,7 @@ func (t *CronDeleteTool) Metadata() tools.ToolMetadata {
 		Icon:         "calendar-x-2",
 		Description:  "根据 Automation ID 删除指定的计划任务。",
 		ReadOnly:     false,
-		Destructive: true,
+		Destructive:  true,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

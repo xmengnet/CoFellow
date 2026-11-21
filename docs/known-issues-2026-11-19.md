@@ -17,12 +17,19 @@
   或把 `IsStreaming` 收进一个原子字段；注意 `View` 已在 UI 线程、`Dispatcher` 回调也在 UI 线程，
   竞争来自「协程里的 defer 直接读写字段而未经过 Dispatcher 统一时序」。
 
-## 2. 数据竞态：自动化 runner 测试
+## 2. 数据竞态：自动化 runner 测试 —— 已修复（2026-11-21）
 
-- **位置**：`internal/automation/scheduler.go:214/262` 与
-  `internal/skills/registry.go:78` → `plugin/projector.go:240/353` 的 YAML 解析并发
-- **症状**：`go test ./internal/agent/ -race -run TestRuntime_AutomationRunnerExecutes` 稳定失败
-- **证据**：在干净的 `HEAD` worktree 上复现同样失败，属既有问题。
+- **根因**：`internal/automation/store.go` 的 `Get/List` 把活 `*Automation` 交给读方，
+  `scheduler.executeTask` 在任务协程里原地改字段（`LastRun/Status/RunCount/...`），
+  与测试轮询（`automation_runner_test.go` 的 `waitAutomationDone`）并发读同一对象。
+  Store 的互斥只保护 map 访问、不保护值对象。
+- **症状**：`go test ./internal/agent/ -race -run TestRuntime_AutomationRunnerExecutes` 稳定失败。
+- **修复**：快照语义（`automation.Clone`）——`Get/List` 返回独立副本，`Add/Update`
+  存入副本，Store 内部对象只被整体替换、不被原地改写；写方在自己的副本上
+  推进状态后经 `Update` 提交。
+- **回归**：`internal/automation/snapshot_test.go`（快照隔离四断言）+
+  `go test -race -count=5 ./internal/agent/ -run TestRuntime_AutomationRunnerExecutes` 全绿
+  （2026-11-21 验证）。
 
 ## 3. 用户反馈的 UI 问题（2026-11-19 已全部修复）
 

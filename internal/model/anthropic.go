@@ -202,13 +202,13 @@ streamLoop:
 				usage.CompletionTokens = event.Usage.OutputTokens
 			}
 
-			case "content_block_start":
-				if event.ContentBlock.Type == "tool_use" {
-					toolsMap[event.Index] = &anthropicToolAccum{
-						id:   event.ContentBlock.ID,
-						name: event.ContentBlock.Name,
-					}
+		case "content_block_start":
+			if event.ContentBlock.Type == "tool_use" {
+				toolsMap[event.Index] = &anthropicToolAccum{
+					id:   event.ContentBlock.ID,
+					name: event.ContentBlock.Name,
 				}
+			}
 
 		case "content_block_delta":
 			switch event.Delta.Type {

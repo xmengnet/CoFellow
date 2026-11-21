@@ -10,6 +10,43 @@
 
 ---
 
+## 2026-11-22 Web 适配器独立解耦与多二进制架构落地 (K4)
+
+> **前后端协作与总全景规范文档**：
+> - 🗺️ **全景接口总名单与规划图谱**：[web-api-master-blueprint.md](web-api-master-blueprint.md)（11 大业务域、32 个核心接口的权威对照表）
+> - 📄 **前端接口对接与字段规格**：[web-api-spec-and-progress.md](web-api-spec-and-progress.md)
+> - 🎨 **前端 UI 组件与对接状态看板**：[web-ui-spec-and-progress.md](web-ui-spec-and-progress.md)
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **独立 Web 适配器 (`internal/web`)** | 完全独立于 MyGo 桌面 UI，纯 Go 原生标准库实现：REST API（会话 CRUD、提交、打断、重试）+ SSE 长连接（`TurnEvent` 流式增量推送），深度打通 `service.Service` 与 `RequestBroker` 交互请求（工具权限审批、用户澄清提问、实施方案批准） | `server_test.go` 全通过（配置、静态根、会话生命周期与 SSE 流断言） |
+| **开箱即用 Web 前端** | `internal/web/static/index.html`：基于 Go `embed.FS` 内嵌现代高质感单页应用，支持流式打字机、思考过程折叠、工具调用卡片、行内权限审批决策卡片、澄清提问回答与实施方案审批 | 真实 E2E 接口与页面渲染断言 |
+| **独立构建目标 (`cmd/web`)** | 新增 `apps/zcode-go/cmd/web`，编译为轻量独立二进制 `cofellow-web`（仅 20MB，`CGO_ENABLED=0`，零 C/零 GUI 库依赖），支持 `--port`、`--host`、`--workspace` 与 `--open` 自动启动浏览器 | 单独构建 `CGO_ENABLED=0 go build -o /tmp/cofellow-web ./cmd/web` 成功，仅用时 2s |
+| **多二进制拆分决策** | 架构层正式确立单内核+多入口模式：`cmd/cli`（纯终端/TUI，~18MB）、`cmd/web`（Web 服务端，~20MB）、`cmd/app`（原生桌面 GUI）。杜绝将图形引擎与轻量服务强行捆绑成臃肿单二进制 | 独立入口验证通过 |
+| **Web API v1.1 扩展能力交付** | 新增模型与提供商列表与全局/会话级切换（`GET/POST /api/models`、`POST /api/sessions/{id}/model`）、会话任意节点分叉（`POST /api/sessions/{id}/fork`）、能力集查询（`GET /api/skills`、`GET /api/tools`）、工作区沙箱文件树与文件安全读取（`GET /api/workspace/tree`、`GET /api/workspace/file`） | `server_test.go` 5 个集成用例 100% 通过，单二进制内嵌验证通过 |
+| **Web API v1.2 扩展能力交付** | 新增 Git 状态统计与 Diff 对比（`GET /api/git/status`、`GET /api/git/diff`）、多模态附件上传与静态读取（`POST /api/attachments`、`GET /api/attachments/{id}`）、系统诊断与健康探针（`GET /api/health`、`GET /api/system`） | `server_test.go` 7 个集成测试全覆盖通过（耗时 8.2s），独立单二进制编译测试通过 |
+| **Web API v1.3 项目与会话联动** | 新增项目领域核心 `internal/project` 并打通统一 SQLite 持久化；交付 `/api/projects` 全套 CRUD（支持统计 sessionCount 与模型预设）；`GET /api/sessions` 支持 `?projectId=` 与归档状态过滤；创建会话自动继承项目物理工作区与模型偏好；会话快照完整呈现消息、TurnUsages 逐轮用量与上下文 Breakdown 拆解 | `server_test.go` 8 个集成套件全部通过（项目生命周期、会话绑定、项目偏好继承断言验证） |
+| **Web API v1.4 统计、自动化与长期记忆** | 新增使用量聚合统计 `GET /api/usage`（复用纯函数 `internal/usage`，返回摘要/热力图/模型与工具排行）；新增自动化任务全套 `GET/POST /api/automations`、`GET/DELETE /api/automations/{id}`、`POST /api/automations/{id}/toggle`；新增长期记忆 `GET /api/memory`（支持 `?query=` 检索）、`GET/DELETE /api/memory/{name}`（删除同步清理 MEMORY.md 索引） | `server_test.go` 9 个集成套件全部通过（含使用量、自动化生命周期与记忆检索断言），耗时约 60s |
+| **Web API v1.5 编辑回退、检索与设置项** | 新增 `POST /api/sessions/{id}/truncate`（走内核 `service.TruncateAt`，支撑「编辑消息后重发」）、`GET /api/sessions/search`（标题优先 + 正文 UTF-8 安全摘要）、`GET /api/skills/{name}`（技能详情）、`GET/PUT /api/settings/user-instructions`（AGENTS.md 个性化指令，超 100 KiB 返回 413）、`GET /api/mcp/servers`（只暴露环境变量键名，绝不返回值）；`PATCH /api/sessions/{id}` 新增 `projectId`/`groupId`（侧栏分组「移动走 PATCH」，目标不存在返回 400、空串移回「任务」组） | `handlers_v15_test.go` 3 组集成测试（截断/检索/技能/指令/超限/MCP、会话移动项目）与全量 `go vet`、`gofmt` 通过 |
+
+---
+
+## 2026-11-21 内核与 UI 解耦 P2/K2/K2.5/K3：AgentService 统一请求表与 UI 闭环接入
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **AgentService 服务层 (K2)** | `internal/agent/service`：抽象核心服务层，支持准入排队（`Queue`/`StartNow`）、统一请求表（`RequestPending`/`RespondRequest`）、多端事件订阅广播；提问与审批完全下沉到内核请求表 | `service_test.go` 8 条（排队/幂等/打断/请求响应） |
+| **UI 全面接入 service.Submit (K2.5)** | `chat.go` 的 `submitContent` 彻底下沉内核服务：UI 仅保留四个生命周期展示钩子（`OnStarted`/`OnFinished`/`OnEvent`/`PrepareRunner`），展示数据按 `Submission.ClientRef` 绑定；队列芯片在起跑时由 `OnStarted` 自动移除；消息截断走 `service.TruncateAt` | `concurrent_session_test.go`、`session_execution_parity_test.go`、UI 全量测试 |
+| **CLI headless 接入 (K3)** | `cmd/cli` 完全切入 `AgentService`，终端交互审批下沉内核统一流程 | CLI headless 流程验证 |
+| **取消提前登记** | 修复 cancel 之前在异步协程内登记的窗口期缺陷：Submit 返回后立即 Stop 会落空（导致多步轮次永久挂死）——改为起跑前同步 `seat.SetCancel` | `long_turn_test.go` |
+| **排队续发独立 Context** | 修复排队续发沿用上一轮即将 cancel 的 ctx 导致续发轮瞬间被取消缺陷，改用独立会话级上下文 | 队列排队自动续发测试 |
+| **Seat 状态泄漏防护** | 修复早返回路径（如缺少 runner）未调用 `seat.FinishTurnWith` 导致 seat 卡死在 `running` 状态阻塞后续轮次缺陷，增加兜底回收 | `seat_test.go` |
+| **Session 存储快照语义** | `SessionStore`（JSON 与 SQLite）实现 `Session.Clone`：`LoadSession` 永远返回独立私有副本，彻底消除执行协程改写 Messages 与 UI 读方并发数据竞态，解决收尾中断标记被旧历史覆盖的分叉缺陷 | `-race ./internal/session/...` 全绿 |
+| **Automation 竞态修复** | `automation.Store` 同样实现快照语义，修复执行协程与查询读方的既有数据竞态 | `-race TestRuntime_AutomationRunnerExecutes` 全绿 |
+| **侧栏状态异步落盘竞态修复** | `saveSidebarStateAsync` 在锁内抓取 map 快照后再起 goroutine 落盘，既消除了与 UI 线程写活 map 的竞态，又避免了提前拍快照导致过期状态反向覆盖的问题 | `TestChatApp_PerSessionComposerDrafts` 8 连跑全绿 |
+
+---
+
 ## 2026-11-20 内核与 UI 解耦 P1：多会话真并行
 
 | 主题 | 变更 | 验证 |

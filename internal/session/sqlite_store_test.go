@@ -133,6 +133,45 @@ func TestSqliteSessionStore_Lifecycle(t *testing.T) {
 	if msgCount != 0 {
 		t.Fatalf("expected 0 orphaned messages after delete, got %d", msgCount)
 	}
+
+	// 9. 测试会话专属执行偏好（模型/模式）的持久化与读取
+	planTrue := true
+	sess3.ProviderID = "openai"
+	sess3.ModelID = "gpt-5"
+	sess3.ReasoningLevel = "high"
+	sess3.PermissionMode = "guarded"
+	sess3.PlanEnabled = &planTrue
+	if err := store.SaveSession(sess3); err != nil {
+		t.Fatalf("SaveSession with execution config failed: %v", err)
+	}
+
+	loadedSess3, err := store.LoadSession(sess3.ID)
+	if err != nil {
+		t.Fatalf("LoadSession failed: %v", err)
+	}
+	if loadedSess3.ProviderID != "openai" || loadedSess3.ModelID != "gpt-5" || loadedSess3.ReasoningLevel != "high" ||
+		loadedSess3.PermissionMode != "guarded" || loadedSess3.PlanEnabled == nil || !*loadedSess3.PlanEnabled {
+		t.Fatalf("loaded execution config mismatch: %+v", loadedSess3)
+	}
+
+	// 验证 ListSessions 元数据也携带了这些字段
+	metaList, err := store.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions failed: %v", err)
+	}
+	found := false
+	for _, m := range metaList {
+		if m.ID == sess3.ID {
+			found = true
+			if m.ProviderID != "openai" || m.ModelID != "gpt-5" || m.ReasoningLevel != "high" ||
+				m.PermissionMode != "guarded" || m.PlanEnabled == nil || !*m.PlanEnabled {
+				t.Fatalf("meta execution config mismatch: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected to find sess3 in ListSessions")
+	}
 }
 
 func TestSqliteSessionStore_RecordTurnUsage(t *testing.T) {

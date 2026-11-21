@@ -184,7 +184,8 @@ func saveSidebarStateToDB(db *sql.DB, st *sidebarState) error {
 		}
 	}
 
-	return tx.Commit()
+	err = tx.Commit()
+	return err
 }
 
 func saveSidebarStateLegacyFile(st *sidebarState) {
@@ -213,19 +214,38 @@ func saveSidebarStateLegacyFile(st *sidebarState) {
 }
 
 // saveSidebarState 把侧栏状态写回磁盘（SQLite 为主事实源，附带兼容 JSON 文件）。
-func (app *ChatApp) saveSidebarState() {
-	uiStateMu.Lock()
-	defer uiStateMu.Unlock()
-
+// captureSidebarState 把需要持久化的 UI 状态收拢成快照（map 复制副本）。
+// 同步路径（saveSidebarState）与写方同 goroutine，可直接调用；
+// **异步**落盘必须先在 app.mu 内调用本函数收好快照，再在锁外 persist。
+func (app *ChatApp) captureSidebarState() sidebarState {
 	st := sidebarState{
-		ProjectsExpanded: app.ProjectsExpanded,
 		TasksExpanded:    app.TasksExpanded,
 		ShowMoreTasks:    app.ShowMoreTasks,
-		ExpandedProjects: app.ExpandedProjects,
-		Drafts:           app.InputDrafts,
 		SidebarView:      persistedSidebarView(app.SidebarFilter.View),
 		OnboardingDone:   app.onboardingDone,
+		ProjectsExpanded: app.ProjectsExpanded,
 	}
+	// map 一律复制：goroutine 落盘期间 UI 线程还会写这两个 map，
+	// 直接引用活 map 迭代会数据竞态（-race 实测，K2.5 顺带修复）。
+	if app.ExpandedProjects != nil {
+		st.ExpandedProjects = make(map[string]bool, len(app.ExpandedProjects))
+		for k, v := range app.ExpandedProjects {
+			st.ExpandedProjects[k] = v
+		}
+	}
+	if app.InputDrafts != nil {
+		st.Drafts = make(map[string]string, len(app.InputDrafts))
+		for k, v := range app.InputDrafts {
+			st.Drafts[k] = v
+		}
+	}
+	return st
+}
+
+// persistSidebarState 把状态快照落盘（SQLite 优先 + 兼容 JSON 备份）。
+func (app *ChatApp) persistSidebarState(st sidebarState) {
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
 
 	// 1. 优先事务落盘到 SQLite
 	if db, err := openProjectsDBLocked(); err == nil {
@@ -235,6 +255,26 @@ func (app *ChatApp) saveSidebarState() {
 
 	// 2. 兼容写出备份 JSON
 	saveSidebarStateLegacyFile(&st)
+}
+
+// saveSidebarState 同步落盘（UI 事件路径调用，与状态写方同 goroutine）。
+// 不在这里取 app.mu：部分调用方已持锁，重入会死锁。
+// 异步落盘必须用 saveSidebarStateAsync（goroutine 内锁内取快照），
+// 不能提前拍快照再落盘——过期快照会把更新的状态覆盖回去。
+func (app *ChatApp) saveSidebarState() {
+	app.persistSidebarState(app.captureSidebarState())
+}
+
+// saveSidebarStateAsync 异步落盘：goroutine 内**锁内**取快照再写。
+// 直接在 goroutine 里读活 map 会与 UI 写竞态；提前拍快照又会被
+// 覆盖为过期状态（K2.5 实测缺陷），两者都不能要。
+func (app *ChatApp) saveSidebarStateAsync() {
+	go func() {
+		app.mu.Lock()
+		st := app.captureSidebarState()
+		app.mu.Unlock()
+		app.persistSidebarState(st)
+	}()
 }
 
 // SaveDrafts 在窗口关闭前把按会话草稿落到 ui-state.json。

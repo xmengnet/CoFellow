@@ -153,8 +153,8 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 
 		// 2. 计划入口：只有确实产出了方案时才出现。
 		// 计划模式本身已经由会话顶部的横幅提示；没有方案内容时再放一个「计划」胶囊只会让人困惑。
-		if app.PlanCtrl != nil && app.PlanCtrl.IsInPlanMode() {
-			if planText, _, status := app.PlanCtrl.GetPlan(); planText != "" {
+		if ctrl := app.currentPlanCtrlLocked(); ctrl != nil && ctrl.IsInPlanMode() {
+			if planText, _, status := ctrl.GetPlan(); planText != "" {
 				planBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(13).
 					Background(tk.FillSecondary).Border(1, tk.Warning).
 					Cursor(ui.CursorPointer).Label("Open active plan")

@@ -66,20 +66,23 @@ func TestService_ModeMatrix(t *testing.T) {
 		{ModeYolo, bashBoom, Deny},
 
 		{ModeGuarded, readReq, Allow},
-		{ModeGuarded, writeReq, Allow},
+		{ModeGuarded, writeReq, Ask},
 		{ModeGuarded, bashNormal, Allow},
 		{ModeGuarded, bashDanger, Ask},
-		{ModeGuarded, bashBoom, Deny},
+		{ModeGuarded, bashBoom, Ask},
+		{ModeGuarded, agentReq, Ask},
 
 		{ModeBuild, readReq, Allow},
 		{ModeBuild, bashNormal, Allow},
 		{ModeBuild, writeReq, Ask},
 		{ModeBuild, bashDanger, Ask},
+		{ModeBuild, bashBoom, Deny},
 
 		{ModeEdit, readReq, Allow},
 		{ModeEdit, writeReq, Allow},
 		{ModeEdit, bashNormal, Allow},
 		{ModeEdit, bashDanger, Ask},
+		{ModeEdit, bashBoom, Deny},
 		{ModeEdit, agentReq, Ask},
 	}
 
@@ -112,7 +115,8 @@ func TestService_PlanGateIgnoresPermissionMode(t *testing.T) {
 			mustKind(t, s, writeReq, Allow)
 			mustKind(t, s, bashDanger, Allow)
 		case ModeGuarded:
-			mustKind(t, s, writeReq, Allow)
+			// 自主模式：write 不再静默放行，改为询问用户。
+			mustKind(t, s, writeReq, Ask)
 			mustKind(t, s, bashDanger, Ask)
 		case ModeBuild:
 			mustKind(t, s, writeReq, Ask)

@@ -240,6 +240,13 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 也可能什么都没跑。旧实现留着全局 IsStreaming=true，会让新会话的
 	// 编辑/重试/分支全部被误禁用。
 	app.syncStreamingFlagsLocked()
+	// 恢复该会话专属的模型与执行档位偏好（对齐原版各会话配置独立语义）
+	callbacks := app.applySessionExecutionLocked(sess)
+	for _, cb := range callbacks {
+		if cb != nil {
+			cb()
+		}
+	}
 	app.ListState.FollowEnd = false
 	app.ListState.ScrollToEnd()
 }
@@ -308,7 +315,14 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	m.Editing = false
 	m.EditText = ""
 	app.resetTurnMachineLocked()
+	sessID := app.CurrentSession.ID
 	app.mu.Unlock()
+
+	// 截断要同步进内核存储（§10.1 A 表 #2）：service 执行时从存储取历史，
+	// 只改内存副本会被旧历史覆盖回去。
+	if app.Service != nil {
+		_ = app.Service.TruncateAt(sessID, m.SourceIndex)
+	}
 
 	// 不动 Composer 草稿：用户是在气泡里提交的；附件随原消息保留。
 	app.submitContent(contentWithAttachments(text, attachments), text, attachments, false)
@@ -353,7 +367,13 @@ func (app *ChatApp) retryLastTurn() {
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:user.SourceIndex:user.SourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	app.resetTurnMachineLocked()
+	sessID := app.CurrentSession.ID
 	app.mu.Unlock()
+
+	// 截断要同步进内核存储（§10.1 A 表 #2）：service 从存储取历史，内存单方面截断会分叉。
+	if app.Service != nil {
+		_ = app.Service.TruncateAt(sessID, user.SourceIndex)
+	}
 
 	// 重试必须恢复原消息的附件，不能只重放文本。
 	app.submitContent(contentWithAttachments(prompt, attachments), prompt, attachments, false)

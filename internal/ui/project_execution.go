@@ -2,6 +2,7 @@ package ui
 
 import (
 	"zcode-go/internal/config"
+	"zcode-go/internal/session"
 )
 
 // 项目级执行偏好（模型 + 档位）的读写。
@@ -228,4 +229,138 @@ func boolPtrEqual(a, b *bool) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+// applySessionExecutionLocked 恢复会话专属的执行偏好（模型/模式/计划开关）。
+// 调用方需持有 app.mu，返回需要在解锁后调用的回调列表。
+//
+// 优先级：会话专属配置 > 所在项目偏好 > 全局基线。
+// 这保证了每个会话是完全独立的，切换会话时既不丢失该会话上次的配置，也不会把配置带到别的会话中。
+func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() {
+	if sess == nil {
+		return nil
+	}
+
+	var after func()
+
+	// 1. 档位模式：会话有则用会话的，否则回落到项目/全局
+	targetMode := ""
+	if sess.PermissionMode != "" {
+		targetMode = normalizePermissionMode(sess.PermissionMode)
+	}
+	// 2. 计划开关：会话有则用会话的，否则回落
+	var targetPlan *bool
+	if sess.PlanEnabled != nil {
+		targetPlan = sess.PlanEnabled
+	}
+
+	// 3. 模型选择：会话有则用会话的，否则回落
+	targetProvider := sess.ProviderID
+	targetModel := sess.ModelID
+	targetReasoning := sess.ReasoningLevel
+
+	// 如果缺少任意项，从项目偏好或全局基线补齐
+	var projectExec *ProjectExecution
+	if sess.ProjectID != "" {
+		if p := app.findProjectLocked(sess.ProjectID); p != nil {
+			projectExec = p.Execution
+		}
+	}
+	globalMode, globalPlan := app.globalPermissionBaseline()
+
+	if targetMode == "" {
+		if projectExec != nil && projectExec.PermissionMode != "" {
+			targetMode = normalizePermissionMode(projectExec.PermissionMode)
+		} else {
+			targetMode = globalMode
+		}
+	}
+	if targetPlan == nil {
+		if projectExec != nil && projectExec.PlanEnabled != nil {
+			targetPlan = projectExec.PlanEnabled
+		} else {
+			targetPlan = &globalPlan
+		}
+	}
+
+	// 应用档位
+	if targetMode != app.PermissionMode {
+		app.PermissionMode = targetMode
+		if onChanged := app.OnPermissionModeChanged; onChanged != nil {
+			after = chain(after, func() { onChanged(targetMode) })
+		}
+	}
+	// 无论界面展示是否变化，切到会话时都必须向运行时同步该会话的生效模式
+	if onSessionChanged := app.OnSessionPermissionModeChanged; onSessionChanged != nil && sess.ID != "" {
+		sid := sess.ID
+		tm := targetMode
+		after = chain(after, func() { onSessionChanged(sid, tm) })
+	}
+	// 应用计划开关
+	planVal := *targetPlan
+	if planVal != app.PlanEnabled {
+		app.PlanEnabled = planVal
+		app.applyPlanRuntimeLocked(planVal)
+		if onChanged := app.OnPlanEnabledChanged; onChanged != nil {
+			after = chain(after, func() { onChanged(planVal) })
+		}
+	}
+
+	// 应用模型
+	if targetProvider == "" || targetModel == "" {
+		if projectExec != nil && projectExec.ProviderID != "" && projectExec.ModelID != "" {
+			targetProvider = projectExec.ProviderID
+			targetModel = projectExec.ModelID
+			targetReasoning = projectExec.ReasoningLevel
+		}
+	}
+
+	if targetProvider != "" && targetModel != "" {
+		cfg, err := config.LoadConfig()
+		if err == nil && cfg != nil {
+			if provider, ok := cfg.FindProvider(targetProvider); ok && !provider.Disabled {
+				if _, found := provider.ModelByID(targetModel); found {
+					app.applySelectionToState(cfg, targetProvider, targetModel, targetReasoning)
+					cfg.Selection = config.Selection{
+						ProviderID:     targetProvider,
+						ModelID:        targetModel,
+						ReasoningLevel: targetReasoning,
+					}
+					if resolved, ok := cfg.ResolveSelection(); ok {
+						cfg.Model = resolved
+					}
+					if app.ModelClientFactory != nil {
+						client := app.ModelClientFactory(cfg.Model)
+						if app.Runner != nil {
+							app.Runner.SetModel(client)
+							app.Runner.SetModelInfo(targetProvider, targetModel)
+						}
+						if sess != nil && sess.ID != "" {
+							sessRunner := app.runnerFor(sess.ID, sessionWorkspacePath(sess))
+							if sessRunner != nil && sessRunner != app.Runner {
+								sessRunner.SetModel(client)
+								sessRunner.SetModelInfo(targetProvider, targetModel)
+							}
+						}
+					} else {
+						if app.Runner != nil {
+							app.Runner.SetModelInfo(targetProvider, targetModel)
+						}
+						if sess != nil && sess.ID != "" {
+							sessRunner := app.runnerFor(sess.ID, sessionWorkspacePath(sess))
+							if sessRunner != nil && sessRunner != app.Runner {
+								sessRunner.SetModelInfo(targetProvider, targetModel)
+							}
+						}
+					}
+					if onUpdated := app.OnModelConfigUpdated; onUpdated != nil {
+						resolved := cfg.Model
+						after = chain(after, func() { onUpdated(resolved) })
+					}
+				}
+			}
+		}
+	}
+
+	return collect(after)
 }

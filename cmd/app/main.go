@@ -29,17 +29,17 @@ func main() {
 		}
 	}
 
-		// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
-		// 宿主 StreamCallbacks 只保留子代理等非父轮通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
-		callbacks := &agent.StreamCallbacks{
-			// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
-			// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
-			OnSubagentEvent: func(ev subagent.SubagentEvent) {
-				if chatApp != nil {
-					chatApp.ApplySubagentEvent(ev)
-				}
-			},
-		}
+	// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
+	// 宿主 StreamCallbacks 只保留子代理等非父轮通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
+	callbacks := &agent.StreamCallbacks{
+		// 子代理执行过程：状态/步数/最近工具/正文增量都经这里进「子代理卡」。
+		// 不能塞进 OnText——那是父对话的正文通道，会把子代理内容混进主回答。
+		OnSubagentEvent: func(ev subagent.SubagentEvent) {
+			if chatApp != nil {
+				chatApp.ApplySubagentEvent(ev)
+			}
+		},
+	}
 
 	ctx := context.Background()
 	defaultWs := config.EnsureDefaultWorkspaceDir()
@@ -63,18 +63,24 @@ func main() {
 		if rt.Permission != nil {
 			rt.Permission.RevokeSession(sessionID)
 		}
+		if rt.PlanReg != nil {
+			rt.PlanReg.Close(sessionID)
+		}
 	}
 	chatApp.ReleaseRunner = rt.ReleaseSessionRunner
 	chatApp.PlanCtrl = rt.PlanCtrl
+	chatApp.PlanReg = rt.PlanReg
 	chatApp.Scheduler = rt.Scheduler
 	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
 	chatApp.EnableOnboarding()
 	// 导入完成后刷新侧栏，让刚导入的 ZCode 会话立刻出现在任务列表里。
 	chatApp.OnImportFinished = func() { chatApp.ReloadWorkspaceSessions() }
-	// 权限审批接线：ChatApp 实现 permission.Broker，Ask 会弹模态审批卡并阻塞到用户决策。
+	// 权限审批接线：Broker 是内核请求表（permission.RequestBroker），
+	// Ask 登记请求 + 发 permission.asked 事件 + 阻塞等 Respond；UI 经
+	// OnAsked/OnSettled 只做展示投影，Bot/手机等远端 adapter 无需实现 Broker。
 	// 这是权限层进入执行链的唯一开关——不接的话 guarded 档位、Plan 只读闸门、
 	// 方案批准后的 allowed_prompts 授权三条语义全部空转（模型在计划模式下照样写文件）。
-	rt.SetPermissionBroker(chatApp)
+	rt.SetPermissionBroker(chatApp.Requests)
 	// 审批卡上的风险等级复用内核同一套 bash AST 分级，保证卡片与判定口径一致。
 	chatApp.PermissionRisk = agent.ToolRiskLevel
 	// 新建项目时可调起系统文件夹选择器（原生对话框，走 mygo Dialog 模块）。
@@ -130,7 +136,14 @@ func main() {
 	if rt.Config != nil {
 		chatApp.Appearance = rt.Config.Appearance
 	}
-	// 提问工具现在会阻塞等待用户作答：挂起/撤销时通知 UI 重绘卡片。
+	// 提问与方案审批工具现在会阻塞等待用户决策：挂起/撤销时通知 UI 重绘卡片。
+	if rt.PlanReg != nil {
+		rt.PlanReg.SetNotify(func() {
+			if chatApp != nil {
+				chatApp.RefreshFromAgent()
+			}
+		})
+	}
 	if rt.PlanCtrl != nil {
 		rt.PlanCtrl.SetNotify(func() {
 			if chatApp != nil {
@@ -138,6 +151,7 @@ func main() {
 			}
 		})
 	}
+	chatApp.ModelClientFactory = rt.NewModelClient
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
@@ -156,6 +170,12 @@ func main() {
 		if err := rt.SetPermissionMode(permission.Mode(mode)); err != nil {
 			log.Printf("set permission mode %q: %v", mode, err)
 		}
+		if chatApp.CurrentSession != nil && chatApp.CurrentSession.ID != "" {
+			rt.SetPermissionModeFor(chatApp.CurrentSession.ID, permission.Mode(mode))
+		}
+	}
+	chatApp.OnSessionPermissionModeChanged = func(sessionID, mode string) {
+		rt.SetPermissionModeFor(sessionID, permission.Mode(mode))
 	}
 	// 计划模式开关：独立于档位，只切换 plan.Controller 的运行态，不改权限档位。
 	chatApp.OnPlanEnabledChanged = func(enabled bool) {

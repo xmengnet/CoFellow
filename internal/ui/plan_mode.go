@@ -4,7 +4,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -30,8 +29,8 @@ import (
 // 只退出 plan.Controller 的会话态，不碰 PermissionMode 与 PlanEnabled：
 // 这两个是用户配置，切会话不该把它们改掉。
 func (app *ChatApp) resetPlanStateLocked() {
-	if app.PlanCtrl != nil {
-		app.PlanCtrl.LeavePlanMode()
+	if ctrl := app.currentPlanCtrlLocked(); ctrl != nil {
+		ctrl.LeavePlanMode()
 	}
 	app.PlanExpanded = false
 	app.SelectedAnswers = make(map[string]string)
@@ -87,19 +86,30 @@ func (app *ChatApp) ApplyInitialPlanState() {
 func (app *ChatApp) selectPermissionMode(mode string) {
 	mode = normalizePermissionMode(mode)
 
-	if err := app.persistPermission(mode, nil); err != nil {
-		app.toast(feedback.ToastError, "切换执行模式失败", err.Error())
-		return
-	}
-
 	app.mu.Lock()
 	app.PermissionMode = mode
 	app.ModeMenuOpen = false
-	// 项目内切换档位同样记到项目偏好，下次在该项目新建任务自动继承。
-	app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+
+	var currentSessionID string
+	if app.CurrentSession != nil {
+		currentSessionID = app.CurrentSession.ID
+		app.CurrentSession.PermissionMode = mode
+		if app.SessionStore != nil && !app.Draft {
+			_ = app.SessionStore.SaveSession(app.CurrentSession)
+		}
+	}
+	if app.CurrentSession == nil || app.Draft {
+		_ = app.persistPermission(mode, nil)
+		app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+	}
+
 	onChanged := app.OnPermissionModeChanged
+	onSessionChanged := app.OnSessionPermissionModeChanged
 	app.mu.Unlock()
 
+	if onSessionChanged != nil && currentSessionID != "" {
+		onSessionChanged(currentSessionID, mode)
+	}
 	if onChanged != nil {
 		onChanged(mode)
 	}
@@ -110,19 +120,24 @@ func (app *ChatApp) selectPermissionMode(mode string) {
 // 关闭时立即 LeavePlanMode，卡片与顶栏胶囊随之消失；开启时若当前不在计划态则进入。
 // 开启不会自动提交方案，只是把下一次任务置为「先出计划」。
 func (app *ChatApp) setPlanEnabled(enabled bool) {
-	if err := app.persistPermission("", &enabled); err != nil {
-		app.toast(feedback.ToastError, "切换计划模式失败", err.Error())
-		return
-	}
-
 	app.mu.Lock()
 	app.PlanEnabled = enabled
 	app.ModeMenuOpen = false
-	app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
-	onChanged := app.OnPlanEnabledChanged
-	app.mu.Unlock()
 
-	app.applyPlanRuntime(enabled)
+	if app.CurrentSession != nil {
+		app.CurrentSession.PlanEnabled = &enabled
+		if app.SessionStore != nil && !app.Draft {
+			_ = app.SessionStore.SaveSession(app.CurrentSession)
+		}
+	}
+	if app.CurrentSession == nil || app.Draft {
+		_ = app.persistPermission("", &enabled)
+		app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+	}
+
+	onChanged := app.OnPlanEnabledChanged
+	app.applyPlanRuntimeLocked(enabled)
+	app.mu.Unlock()
 
 	if onChanged != nil {
 		onChanged(enabled)
@@ -153,16 +168,17 @@ func (app *ChatApp) applyPlanRuntime(enabled bool) {
 // 单独拆出持锁版本是为了避免死锁：项目偏好的 applyExecutionBaselineLocked
 // 与 enterDraft 都已在临界区内，再调自己加锁的版本会永久等待。
 func (app *ChatApp) applyPlanRuntimeLocked(enabled bool) {
-	if app.PlanCtrl == nil {
+	ctrl := app.currentPlanCtrlLocked()
+	if ctrl == nil {
 		return
 	}
 	if !enabled {
-		app.PlanCtrl.LeavePlanMode()
+		ctrl.LeavePlanMode()
 		app.PlanExpanded = false
 		return
 	}
-	if !app.PlanCtrl.IsInPlanMode() {
-		_ = app.PlanCtrl.EnterPlanMode()
+	if !ctrl.IsInPlanMode() {
+		_ = ctrl.EnterPlanMode()
 	}
 }
 
@@ -195,11 +211,19 @@ func (app *ChatApp) persistPermission(mode string, planEnabled *bool) error {
 func (app *ChatApp) requestSwitchMode(mode string) {
 	mode = normalizePermissionMode(mode)
 
-	// 已经是该档位时直接关面板，不重复弹确认。
+	// 原版语义：用户在底栏模式菜单中切换到其他模式时，计划模式无需申请审批，
+	// 用户可以自己切换，底栏立即跟随，且解除计划只读模式。
 	app.mu.Lock()
+	isPlan := app.PlanEnabled || (app.currentPlanCtrlLocked() != nil && app.currentPlanCtrlLocked().IsInPlanMode())
 	current := app.PermissionMode
 	app.mu.Unlock()
-	if mode == current {
+
+	if isPlan {
+		app.setPlanEnabled(false)
+	}
+
+	// 已经是该档位且未开启计划时直接关面板，不重复弹确认。
+	if mode == current && !isPlan {
 		app.mu.Lock()
 		app.ModeMenuOpen = false
 		app.mu.Unlock()

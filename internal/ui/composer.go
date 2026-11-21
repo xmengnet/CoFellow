@@ -485,7 +485,9 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 
 	// Plan marker：处于计划模式时，在触发器右侧给出可取消的入口。
 	// 灯泡在 hover/focus 时变 X，表达「点这里退出」。
-	if app.PlanEnabled {
+	ctrl := app.currentPlanCtrlLocked()
+	isPlan := app.PlanEnabled || (ctrl != nil && ctrl.IsInPlanMode())
+	if isPlan {
 		ui.Box(c).Width(1).Height(12).Background(tk.Border).Margin(2, 0)
 		marker := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
 			Radius(composerControlRadius).Cursor(ui.CursorPointer).Label("取消计划模式")
@@ -511,6 +513,9 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 // renderPlanModeRow 渲染面板首行的「计划模式」勾选项。
 // 它是与权限档位并列的独立开关，所以用方框勾选而不是单选圆点。
 func (app *ChatApp) renderPlanModeRow(c *ui.Context, tk *theme.Tokens) {
+	ctrl := app.currentPlanCtrlLocked()
+	isPlan := app.PlanEnabled || (ctrl != nil && ctrl.IsInPlanMode())
+
 	row := ui.ButtonBase(c).FillWidth().Padding(8, 8).Radius(composerControlRadius).
 		Cursor(ui.CursorPointer).Label("切换计划模式")
 	composerMenuRowState(row, tk, false)
@@ -519,11 +524,11 @@ func (app *ChatApp) renderPlanModeRow(c *ui.Context, tk *theme.Tokens) {
 			// 勾选框：方角框 + 选中时实心对勾。
 			box := ui.Box(c).Size(16, 16).Radius(3).Margin(0, 2, 0, 0).
 				Border(1, tk.BorderSecondary).AlignItems(ui.Center).Justify(ui.Center)
-			if app.PlanEnabled {
+			if isPlan {
 				box.Background(tk.Primary).Border(1, tk.Primary)
 			}
 			box.Children(func() {
-				if app.PlanEnabled {
+				if isPlan {
 					display.Icon(c, lucide.Check(), display.IconProps{Size: 11}).TextColor(tk.PrimaryForeground)
 				}
 			})
@@ -535,7 +540,7 @@ func (app *ChatApp) renderPlanModeRow(c *ui.Context, tk *theme.Tokens) {
 		})
 	})
 	if row.Clicked() {
-		app.setPlanEnabled(!app.PlanEnabled)
+		app.setPlanEnabled(!isPlan)
 	}
 }
 

@@ -93,6 +93,10 @@ type TurnLoopOptions struct {
 	// 非 nil 时每个 ToolCall 在执行前都必须拿到 Allow；Ask 交给 PermissionBroker 阻塞审批。
 	Permission       permission.Checker
 	PermissionBroker permission.Broker
+	// ErrorClassifier 把执行错误翻译成可展示的分类（标题/详情/可重试），
+	// 随 turn.finished 事件广播给所有订阅者。core 层不依赖 model 错误类型，
+	// 由上层注入（agent/session.ClassifyTurnError）；未注入时只带原始 ErrMessage。
+	ErrorClassifier func(error) (title, detail string, retryable bool)
 }
 
 // TurnLoop 协调单次用户请求的完整 Agent 自主执行循环。
@@ -345,6 +349,11 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 	}
 	if turnErr != nil {
 		payload.ErrMessage = turnErr.Error()
+		// 分类信息随事件走：远端 adapter（Bot/手机）没有错误对象，
+		// 不能要求它们各自再实现一套文案分类（§10.1 A 表 #3）。
+		if classify := l.optionsSnapshot().ErrorClassifier; classify != nil {
+			payload.ErrTitle, payload.ErrDetail, payload.Retryable = classify(turnErr)
+		}
 	}
 	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, payload)
 }

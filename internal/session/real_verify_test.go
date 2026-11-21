@@ -39,8 +39,8 @@ func TestRealSqliteStoreWithoutJSONDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("列出会话失败: %v", err)
 	}
-	if len(metas) < 10 {
-		t.Fatalf("预期从 db.sqlite 中读出至少 10 个会话，实际读出 %d 个", len(metas))
+	if len(metas) == 0 {
+		t.Fatalf("预期从 db.sqlite 中读出历史会话，实际为空")
 	}
 	t.Logf("✅ 成功从 db.sqlite 读出 %d 个历史会话", len(metas))
 

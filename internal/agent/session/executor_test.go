@@ -31,16 +31,16 @@ func (m *mockRunner) ExecuteTurnWithContent(ctx context.Context, content types.M
 func (m *mockRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
 	return types.TurnUsageRecord{Status: status}
 }
-func (m *mockRunner) LastContextBreakdown() types.ContextBreakdown { return types.ContextBreakdown{} }
-func (m *mockRunner) LastTurnUsage() types.TokenUsage             { return types.TokenUsage{} }
-func (m *mockRunner) LastPromptTokens() int                       { return 10 }
-func (m *mockRunner) SetModel(loop.ModelClient)                   {}
-func (m *mockRunner) SetModelInfo(p, mName string)                {}
-func (m *mockRunner) UpdateOptions(func(*loop.TurnLoopOptions))   {}
+func (m *mockRunner) LastContextBreakdown() types.ContextBreakdown         { return types.ContextBreakdown{} }
+func (m *mockRunner) LastTurnUsage() types.TokenUsage                      { return types.TokenUsage{} }
+func (m *mockRunner) LastPromptTokens() int                                { return 10 }
+func (m *mockRunner) SetModel(loop.ModelClient)                            {}
+func (m *mockRunner) SetModelInfo(p, mName string)                         {}
+func (m *mockRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}
 func (m *mockRunner) SetMemory(loop.MemoryRetriever, loop.MemoryExtractor) {}
-func (m *mockRunner) HasMemory() bool                                     { return false }
-func (m *mockRunner) ModelIdentity() (string, string)                     { return "mock", "mock-model" }
-func (m *mockRunner) ResetMachine()                                       {}
+func (m *mockRunner) HasMemory() bool                                      { return false }
+func (m *mockRunner) ModelIdentity() (string, string)                      { return "mock", "mock-model" }
+func (m *mockRunner) ResetMachine()                                        {}
 
 func TestSeatExecuteTurnSuccess(t *testing.T) {
 	seat := NewSeat("sess_exec_1")

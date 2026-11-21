@@ -305,6 +305,19 @@ func (c *AppConfig) FindProvider(id string) (ProviderConfig, bool) {
 	return ProviderConfig{}, false
 }
 
+// FindProviderByModelID 在已启用的供应商中根据模型 ID 查找供应商与模型配置。
+func (c *AppConfig) FindProviderByModelID(modelID string) (ProviderConfig, ModelSpec, bool) {
+	for _, p := range c.Providers {
+		if p.Disabled {
+			continue
+		}
+		if m, ok := p.ModelByID(modelID); ok && !m.Disabled {
+			return p, m, true
+		}
+	}
+	return ProviderConfig{}, ModelSpec{}, false
+}
+
 // UpsertProvider 新增或替换供应商。
 func (c *AppConfig) UpsertProvider(p ProviderConfig) {
 	for i := range c.Providers {

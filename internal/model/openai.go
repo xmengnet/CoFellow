@@ -272,26 +272,26 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	var usage types.TokenUsage
 	toolMap := make(map[int]*toolCallAccumulator)
 
-		for {
-			line, readErr := reader.ReadString('\n')
-			if readErr != nil {
-				if readErr == io.EOF {
-					break
-				}
-				// 异常中止时返回已收到的半轮输出，避免会话丢失已生成的文本
-				var partialResp *loop.ModelStepResponse
-				if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
-					partialResp = &loop.ModelStepResponse{
-						Reasoning: finalReasoning.String(),
-						Text:      finalText.String(),
-						ToolCalls: assembleOpenAIToolCalls(toolMap),
-					}
-					if !usage.IsZero() {
-						partialResp.Usage = &usage
-					}
-				}
-				return partialResp, &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
+	for {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			if readErr == io.EOF {
+				break
 			}
+			// 异常中止时返回已收到的半轮输出，避免会话丢失已生成的文本
+			var partialResp *loop.ModelStepResponse
+			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
+				partialResp = &loop.ModelStepResponse{
+					Reasoning: finalReasoning.String(),
+					Text:      finalText.String(),
+					ToolCalls: assembleOpenAIToolCalls(toolMap),
+				}
+				if !usage.IsZero() {
+					partialResp.Usage = &usage
+				}
+			}
+			return partialResp, &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
+		}
 
 		line = strings.TrimSpace(line)
 		if line == "" || !strings.HasPrefix(line, "data:") {

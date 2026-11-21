@@ -188,10 +188,10 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 		},
 		{
 			Title: "计划", Desc: "查看计划模式分步详情", Icon: lucide.ListTodo(), Key: "P",
-			Disabled: app.PlanCtrl == nil || !app.PlanCtrl.IsInPlanMode(),
+			Disabled: app.currentPlanCtrlLocked() == nil || !app.currentPlanCtrlLocked().IsInPlanMode(),
 			Open: func() {
-				if app.PlanCtrl != nil {
-					planText, _, status := app.PlanCtrl.GetPlan()
+				if ctrl := app.currentPlanCtrlLocked(); ctrl != nil {
+					planText, _, status := ctrl.GetPlan()
 					app.OpenPlanTab(planText, string(status))
 				}
 			},

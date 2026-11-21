@@ -219,26 +219,32 @@ func (s *Store) Add(a *Automation) error {
 	if a.ID == "" {
 		return fmt.Errorf("automation ID cannot be empty")
 	}
-	s.automations[a.ID] = a
-	_ = s.saveAutomationToDBLocked(a)
+	stored := a.Clone()
+	s.automations[a.ID] = stored
+	_ = s.saveAutomationToDBLocked(stored)
 	return s.saveLocked()
 }
 
-// Get 根据 ID 获取任务
+// Get 根据 ID 获取任务快照（独立副本，读方可在其上自由改写后再 Update）。
 func (s *Store) Get(id string) (*Automation, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	a, ok := s.automations[id]
-	return a, ok
+	if !ok {
+		return nil, false
+	}
+	return a.Clone(), true
 }
 
-// Update 更新任务状态并持久化落盘
+// Update 更新任务状态并持久化落盘。存入的是副本：
+// 调用方持有的指针此后与 Store 内部对象无关，互不干扰。
 func (s *Store) Update(a *Automation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.automations[a.ID] = a
-	_ = s.saveAutomationToDBLocked(a)
+	stored := a.Clone()
+	s.automations[a.ID] = stored
+	_ = s.saveAutomationToDBLocked(stored)
 	return s.saveLocked()
 }
 
@@ -255,14 +261,15 @@ func (s *Store) Delete(id string) error {
 	return s.saveLocked()
 }
 
-// List 列出所有任务 (按创建时间升序排列)
+// List 列出所有任务快照 (按创建时间升序排列)。
+// 每项都是独立副本：调度扫描与 UI 展示可以并发读，任务协程的写互不干扰。
 func (s *Store) List() []*Automation {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	list := make([]*Automation, 0, len(s.automations))
 	for _, a := range s.automations {
-		list = append(list, a)
+		list = append(list, a.Clone())
 	}
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].CreatedAt.Before(list[j].CreatedAt)

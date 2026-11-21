@@ -136,22 +136,27 @@ func (s *SqliteSessionStore) Close() error {
 // initSchema 创建会话与消息等规范化数据表
 func (s *SqliteSessionStore) initSchema() error {
 	schema := `
-	CREATE TABLE IF NOT EXISTS sessions (
-		id TEXT PRIMARY KEY,
-		title TEXT NOT NULL,
-		workspace_path TEXT NOT NULL DEFAULT '',
-		project_id TEXT NOT NULL DEFAULT '',
-		group_id TEXT NOT NULL DEFAULT '',
-		parent_session_id TEXT NOT NULL DEFAULT '',
-		pinned INTEGER NOT NULL DEFAULT 0,
-		unread INTEGER NOT NULL DEFAULT 0,
-		archived INTEGER NOT NULL DEFAULT 0,
-		message_count INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL,
-		updated_at INTEGER NOT NULL,
-		usage_json TEXT,
-		last_breakdown_json TEXT
-	);
+		CREATE TABLE IF NOT EXISTS sessions (
+			id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			workspace_path TEXT NOT NULL DEFAULT '',
+			project_id TEXT NOT NULL DEFAULT '',
+			group_id TEXT NOT NULL DEFAULT '',
+			parent_session_id TEXT NOT NULL DEFAULT '',
+			pinned INTEGER NOT NULL DEFAULT 0,
+			unread INTEGER NOT NULL DEFAULT 0,
+			archived INTEGER NOT NULL DEFAULT 0,
+			message_count INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			usage_json TEXT,
+			last_breakdown_json TEXT,
+			provider_id TEXT NOT NULL DEFAULT '',
+			model_id TEXT NOT NULL DEFAULT '',
+			reasoning_level TEXT NOT NULL DEFAULT '',
+			permission_mode TEXT NOT NULL DEFAULT '',
+			plan_enabled INTEGER NOT NULL DEFAULT -1
+		);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_sort ON sessions(pinned DESC, updated_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
@@ -179,10 +184,24 @@ func (s *SqliteSessionStore) initSchema() error {
 		FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
 
-	CREATE INDEX IF NOT EXISTS idx_turn_usages_session ON turn_usages(session_id, turn_index ASC);
-	`
-	_, err := s.db.Exec(schema)
-	return err
+		CREATE INDEX IF NOT EXISTS idx_turn_usages_session ON turn_usages(session_id, turn_index ASC);
+		`
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+
+	// 幂等补充会话独立执行偏好字段（兼容已有存量 SQLite 数据库）
+	colMigrations := []string{
+		"ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN model_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN reasoning_level TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN plan_enabled INTEGER NOT NULL DEFAULT -1",
+	}
+	for _, cm := range colMigrations {
+		_, _ = s.db.Exec(cm)
+	}
+	return nil
 }
 
 // CreateSession 创建新会话（未归类独立任务）
@@ -256,12 +275,22 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		archivedInt = 1
 	}
 
+	planEnabledInt := -1
+	if sess.PlanEnabled != nil {
+		if *sess.PlanEnabled {
+			planEnabledInt = 1
+		} else {
+			planEnabledInt = 0
+		}
+	}
+
 	upsertSessionSQL := `
 	INSERT INTO sessions (
 		id, title, workspace_path, project_id, group_id, parent_session_id,
 		pinned, unread, archived, message_count, created_at, updated_at,
-		usage_json, last_breakdown_json
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		usage_json, last_breakdown_json,
+		provider_id, model_id, reasoning_level, permission_mode, plan_enabled
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		workspace_path = excluded.workspace_path,
@@ -274,7 +303,12 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		message_count = excluded.message_count,
 		updated_at = excluded.updated_at,
 		usage_json = excluded.usage_json,
-		last_breakdown_json = excluded.last_breakdown_json;
+		last_breakdown_json = excluded.last_breakdown_json,
+		provider_id = excluded.provider_id,
+		model_id = excluded.model_id,
+		reasoning_level = excluded.reasoning_level,
+		permission_mode = excluded.permission_mode,
+		plan_enabled = excluded.plan_enabled;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
@@ -292,6 +326,11 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.UpdatedAt.UnixNano(),
 		usageJSON,
 		breakdownJSON,
+		sess.ProviderID,
+		sess.ModelID,
+		sess.ReasoningLevel,
+		sess.PermissionMode,
+		planEnabledInt,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -359,7 +398,8 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	querySessionSQL := `
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
-	       pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json
+	       pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json,
+	       provider_id, model_id, reasoning_level, permission_mode, plan_enabled
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -371,6 +411,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		pinnedInt         int
 		unreadInt         int
 		archivedInt       int
+		planEnabledInt    int
 		usageJSON         sql.NullString
 		lastBreakdownJSON sql.NullString
 	)
@@ -389,6 +430,11 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&updatedAtNano,
 		&usageJSON,
 		&lastBreakdownJSON,
+		&sess.ProviderID,
+		&sess.ModelID,
+		&sess.ReasoningLevel,
+		&sess.PermissionMode,
+		&planEnabledInt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -402,6 +448,10 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	sess.Archived = archivedInt == 1
 	sess.CreatedAt = time.Unix(0, createdAtNano)
 	sess.UpdatedAt = time.Unix(0, updatedAtNano)
+	if planEnabledInt >= 0 {
+		val := planEnabledInt == 1
+		sess.PlanEnabled = &val
+	}
 
 	if usageJSON.Valid && strings.TrimSpace(usageJSON.String) != "" {
 		var u types.TokenUsage
@@ -488,7 +538,8 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 
 	queryListSQL := `
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
-	       pinned, unread, archived, message_count, updated_at
+	       pinned, unread, archived, message_count, updated_at,
+	       provider_id, model_id, reasoning_level, permission_mode, plan_enabled
 	FROM sessions
 	ORDER BY pinned DESC, updated_at DESC;
 	`
@@ -501,11 +552,12 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 	var list []SessionMeta
 	for rows.Next() {
 		var (
-			m             SessionMeta
-			pinnedInt     int
-			unreadInt     int
-			archivedInt   int
-			updatedAtNano int64
+			m              SessionMeta
+			pinnedInt      int
+			unreadInt      int
+			archivedInt    int
+			planEnabledInt int
+			updatedAtNano  int64
 		)
 		err := rows.Scan(
 			&m.ID,
@@ -519,6 +571,11 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 			&archivedInt,
 			&m.MessageCount,
 			&updatedAtNano,
+			&m.ProviderID,
+			&m.ModelID,
+			&m.ReasoningLevel,
+			&m.PermissionMode,
+			&planEnabledInt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan session meta: %w", err)
@@ -527,6 +584,10 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 		m.Unread = unreadInt == 1
 		m.Archived = archivedInt == 1
 		m.UpdatedAt = time.Unix(0, updatedAtNano)
+		if planEnabledInt >= 0 {
+			val := planEnabledInt == 1
+			m.PlanEnabled = &val
+		}
 		list = append(list, m)
 	}
 
@@ -718,6 +779,11 @@ func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, ti
 		UpdatedAt:       now,
 		Messages:        cloned,
 		TurnUsages:      forkTurnUsages(prefix, src.TurnUsages),
+		ProviderID:      src.ProviderID,
+		ModelID:         src.ModelID,
+		ReasoningLevel:  src.ReasoningLevel,
+		PermissionMode:  src.PermissionMode,
+		PlanEnabled:     src.PlanEnabled,
 	}
 
 	if err := s.SaveSession(branch); err != nil {

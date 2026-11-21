@@ -33,7 +33,7 @@ func TestComponents_PlanCard(t *testing.T) {
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
-			PlanCard(c, "Step 1: Test", "pending_review", func() {
+			PlanCard(c, "Step 1: Test", "pending_review", nil, func() {
 				approved = true
 			}, nil, &expanded)
 		})

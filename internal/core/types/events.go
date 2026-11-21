@@ -101,11 +101,67 @@ type ToolEndPayload struct {
 //
 // Status 与 usage.TurnUsageStatus 取值一致（completed / error / cancelled），
 // 但用 string 而非直接引用，避免 events 契约与统计域耦合。
+// ErrTitle / ErrDetail / Retryable 是分类后的错误展示信息（由 ErrorClassifier 注入），
+// 远端 adapter 不必各自实现一套错误文案（§10.1 A 表 #3）。
 type TurnFinishedPayload struct {
 	Status     string           `json:"status"`
 	Breakdown  ContextBreakdown `json:"breakdown,omitempty"`
 	Usage      TokenUsage       `json:"usage,omitempty"`
 	ErrMessage string           `json:"errorMessage,omitempty"`
+	ErrTitle   string           `json:"errorTitle,omitempty"`
+	ErrDetail  string           `json:"errorDetail,omitempty"`
+	Retryable  bool             `json:"retryable,omitempty"`
+}
+
+// PermissionAskedPayload 一次工具审批请求（permission.asked）。
+//
+// 与 question.asked / plan.approval.asked 同属「交互请求」事件族：
+// 事件告知所有订阅者「有一张卡在等」，回答必须携带 RequestID 走
+// AgentService.Respond*（或 UI 的 SubmitPermissionByID），绝不按「当前显示」猜。
+type PermissionAskedPayload struct {
+	RequestID string `json:"requestId"`
+	SessionID string `json:"sessionId,omitempty"`
+	ToolName  string `json:"toolName"`
+	// Risk 与 permission.Risk 取值一致（destructive / dangerous / normal）。
+	// 用 string 而非直接引用，保持契约层不反向依赖 permission 包。
+	Risk   string `json:"risk,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Input  string `json:"input,omitempty"`
+}
+
+// QuestionOptionPayload 提问候选项（镜像 plan.QuestionOption）。
+type QuestionOptionPayload struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// QuestionPayload 一道澄清题（镜像 plan.Question）。
+type QuestionPayload struct {
+	Header      string                  `json:"header,omitempty"`
+	Question    string                  `json:"question"`
+	Options     []QuestionOptionPayload `json:"options,omitempty"`
+	MultiSelect bool                    `json:"multiSelect,omitempty"`
+}
+
+// QuestionAskedPayload 一次澄清提问（question.asked），整批问题共享同一 RequestID。
+type QuestionAskedPayload struct {
+	RequestID string            `json:"requestId"`
+	SessionID string            `json:"sessionId,omitempty"`
+	Questions []QuestionPayload `json:"questions"`
+}
+
+// AllowedPromptPayload 方案申请的授权项（镜像 plan.AllowedPrompt）。
+type AllowedPromptPayload struct {
+	Tool   string `json:"tool"`
+	Prompt string `json:"prompt"`
+}
+
+// PlanApprovalAskedPayload 方案已提交、等待审批（plan.approval.asked）。
+type PlanApprovalAskedPayload struct {
+	RequestID      string                 `json:"requestId"`
+	SessionID      string                 `json:"sessionId,omitempty"`
+	Plan           string                 `json:"plan"`
+	AllowedPrompts []AllowedPromptPayload `json:"allowedPrompts,omitempty"`
 }
 
 // TurnSink 一轮事件的目的地。

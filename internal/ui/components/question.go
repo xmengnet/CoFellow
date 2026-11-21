@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -12,8 +13,8 @@ import (
 	"zcode-go/internal/core/plan"
 )
 
-// QuestionCard 原生交互式方案澄清问答卡片组件 (支持单选/多选芯片、描述预览与确认提交)。
-// 版式与配色全部取自当前主题令牌，与消息区其它卡片同一层级。
+// QuestionCard 原生交互式方案澄清问答卡片组件 (支持单选/多选垂直列表、描述预览、序号与确认提交)。
+// 版式对齐原版 ElicitationDialog 列表模式，采用纵向全宽卡片、清晰序号指示与优雅高亮选中态。
 func QuestionCard(
 	c *ui.Context,
 	questions []plan.Question,
@@ -27,10 +28,10 @@ func QuestionCard(
 
 	tk := theme.TokensOf(c)
 
-	ui.Column(c).Padding(12, 16).Radius(tk.BorderRadius).Background(tk.BgElevated).
-		Border(1, tk.Border).Gap(12).Children(func() {
+	ui.Column(c).FillWidth().Padding(14, 16).Radius(tk.BorderRadius).Background(tk.BgElevated).
+		Border(1, tk.Border).Gap(14).Children(func() {
 		// 1. 卡片 Header
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.MessageCircleQuestion(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
 			display.Text(c, "确认问题", display.TextProps{FontSize: FontBody, Strong: true})
@@ -53,19 +54,19 @@ func QuestionCard(
 				curAnswer = selectedAnswers[qRef.Question]
 			}
 
-			ui.Column(c).Padding(10, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.BorderSecondary).Gap(8).Children(func() {
+			ui.Column(c).FillWidth().Padding(12, 14).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+				Border(1, tk.BorderSecondary).Gap(10).Children(func() {
 				// 题目标题行
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					if qRef.Header != "" {
 						Badge(c, qRef.Header, BadgeInfo)
 					}
 					display.Text(c, qRef.Question, display.TextProps{FontSize: FontSmall, Strong: true})
 				})
 
-				// 选项列表
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					for _, opt := range qRef.Options {
+				// 选项垂直列表（原版 List 模式：纵向全宽排列，序号/勾选、主标题+说明描述）
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					for idx, opt := range qRef.Options {
 						optRef := opt
 						isSelected := false
 						if qRef.MultiSelect {
@@ -81,28 +82,47 @@ func QuestionCard(
 						if isSelected {
 							bg = tk.PrimaryFillTertiary
 							borderColor = tk.PrimaryBorder
-							textColor = tk.Text
+							textColor = tk.Primary
 						}
 
-						chip := ui.Column(c).Padding(6, 12).Radius(tk.BorderRadiusSM).
-							Background(bg).Border(1, borderColor).Gap(2)
-						chip.Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						row := ui.Row(c).FillWidth().Padding(10, 14).Radius(tk.BorderRadiusSM).
+							Background(bg).Border(1, borderColor).AlignItems(ui.Center).Gap(12).
+							Cursor(ui.CursorPointer)
+
+						if row.Hovered() && !isSelected {
+							row.Background(tk.FillTertiary).Border(1, tk.Border)
+						}
+						row.Children(func() {
+							// 左侧序号或多选方框
+							ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Width(22).Children(func() {
 								if isSelected {
-									display.Icon(c, lucide.Check(), display.IconProps{Size: 12}).
+									display.Icon(c, lucide.Check(), display.IconProps{Size: 14}).
 										TextColor(tk.Primary)
+								} else if qRef.MultiSelect {
+									ui.Column(c).Width(14).Height(14).Radius(3).Border(1, tk.BorderSecondary)
+								} else {
+									display.Text(c, fmt.Sprintf("%d.", idx+1), display.TextProps{
+										FontSize: FontCaption,
+									}).TextColor(tk.TextTertiary)
 								}
-								display.Text(c, optRef.Label, display.TextProps{FontSize: FontCaption, Strong: true}).
-									TextColor(textColor)
 							})
 
-							if optRef.Description != "" {
-								display.Text(c, optRef.Description, display.TextProps{FontSize: FontCaption}).
-									TextColor(tk.TextTertiary)
-							}
+							// 主标题与副标题描述
+							ui.Column(c).FillWidth().Gap(3).Children(func() {
+								display.Text(c, optRef.Label, display.TextProps{
+									FontSize: FontSmall,
+									Strong:   true,
+								}).TextColor(textColor)
+
+								if optRef.Description != "" {
+									display.Text(c, optRef.Description, display.TextProps{
+										FontSize: FontCaption,
+									}).TextColor(tk.TextSecondary)
+								}
+							})
 						})
 
-						if chip.Clicked() && onSelect != nil {
+						if row.Clicked() && onSelect != nil {
 							onSelect(qRef.Question, optRef.Label, qRef.MultiSelect)
 						}
 					}

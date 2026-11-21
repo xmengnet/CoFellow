@@ -1,6 +1,8 @@
 # 内核与 UI 解耦规范（SessionSeat + 流归属 + 可序列化事件）
 
-> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**P0 已完成，P1–P3 设计已定未实施**
+> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**P0、P1 已完成（P1 实施记录见
+> [p1-session-seat-steps.md](p1-session-seat-steps.md)），P2 大部分完成（工具每轮快照已落地，
+> 记忆分桶键与 SetWorkspace 共享根待收尾），P3 未实施。2026-11-21 起执行 §10 的 K1–K4 计划。**
 >
 > 关联：[runtime-flow-spec.md](runtime-flow-spec.md)（工具事件 / 交互提问 / 工作区三条主链的现状）、
 > [message-stream-rendering-spec.md](message-stream-rendering-spec.md)（UI 侧 parts 呈现）、
@@ -589,3 +591,120 @@ type CredentialStore interface { ... } // API Key 与配置分离，便于网关
 - 「异步任务结果归属」：回创建它的会话 → 该 workspace 最近活跃会话 → 新建（见 §4.1.1）。
 - 「Bot 会话」：独立会话 + 允许新建；结果不混入用户已有对话。
 - 「共享 `~/.cofellow`」：跨进程 revision + lease 是硬性前置（见 §6.2.1）。
+
+---
+
+## 10. 2026-11-21 转向：接口开放、前端零业务（K1–K4）
+
+> 目标（用户拍板）：**内核自洽、接口开放，CLI / Bot / 手机等任何前端只做「渲染事件 + 翻译输入」，
+> 不各自实现轮次编排、审批路由、落盘、错误分类。** GUI 体验优化不在本节范围。
+> 当前基线：`go build ./...`、`go vet ./...` 通过，`go test ./internal/...` 全绿（2026-11-21，HEAD 31816763）。
+
+### 10.1 残留业务逻辑下沉清单（A 表，K2 内完成）
+
+| # | 现在位置 | 下沉到 | 说明 |
+| --- | --- | --- | --- |
+| 1 | `ui/composer_queue.go` 队列 + `chat.go` 轮末自动续发 | `AgentService.Submit` 准入 | 内容块进内核；`ui.Bitmap` 缩略图留 UI 按 submission id 映射 |
+| 2 | `ui/message_actions.go` 编辑截断与重试直写 `CurrentSession.Messages` | `seat.TruncateAt` + `AgentService.Retry` | §4 明令「UI 不能直写 Messages」 |
+| 3 | `ui/chat_errors.go:classifyTurnError` | `internal/agent/session` | 错误文案与 retryable 判定 Bot/CLI 也要用 |
+| 4 | `ui/chat.go:ensureSessionForSubmitContent` 标题派生 | `AgentService.CreateSession` | 标题规则进内核，各端命名一致 |
+| 5 | `ui/chat.go:interruptNotice`（死代码，与 `session/finish.go` 双定义） | 删除，用内核常量 | 卫生清理 |
+| 6 | `ui/attachments.go:contentWithAttachments/attachmentsFromContent` | `core/types`（纯逻辑） | `loadAttachment` 缩略图留 UI |
+| 7 | 子代理事件走 `StreamCallbacks.OnSubagentEvent` 旁路 | 并入 `TurnEvent{EventSubagent}` | kind 定义了无人发射；adapter 只留一个订阅口 |
+
+**不**下沉（呈现投影，各端自绘）：`hydrateMessagesLocked` / `ChatMessageItem` / parts 渲染、主题、布局。
+
+### 10.2 K1：交互事件 + 请求表下沉（✅ 已完成 2026-11-21）
+
+现状：requestID 请求表长在 `ChatApp.PendingPermissions`，`permission.asked` /
+`question.asked` / `plan.approval.asked` 三个事件定义了却零发射，跨端答复无从谈起。
+
+改法（**搬运既有 UI 实现，不重写语义**）：
+
+1. `permission.RequestBroker`（`internal/core/permission/broker.go`）实现 `permission.Broker`：
+   登记请求表（RequestID + FIFO 多卡）→ 发 `permission.asked` 事件（ctx sink）→
+   `OnAsked` 回调通知宿主展示 → 阻塞等 `RespondPermission(id)` 或 ctx 取消。
+2. `plan.Controller`：`AskQuestions` / `AwaitApproval` 入口盖 RequestID、发
+   `question.asked` / `plan.approval.asked` 事件；`SubmitAnswersByID` / `ApprovePlanByID` /
+   `RejectPlanByID` 按 ID 答复，过期/不匹配拒绝。
+3. UI 的 `AskPermission` 变为委托（测试契约不变）：展示态由 `OnAsked` 回调建，
+   `SubmitPermissionByID` 转调 `RespondPermission` + UI 自己的「拒绝并停止」取消。
+   远端 adapter 只依赖事件 + `Respond*`，**不实现 Broker**。
+
+双通道说明：`OnAsked` 是嵌入式 UI 的本地快路径（无 sink 的直调/测试场景也出卡）；
+事件是远端订阅通道。展示态按 RequestID 键控，双通道幂等。
+
+**实施记录**：`internal/core/permission/broker.go`（RequestBroker）、
+`internal/core/types/{events.go,request_id.go}`（三个 asked 负载 + `NewRequestID`）、
+`internal/core/plan/controller.go`（请求 ID + 事件 + by-ID 答复）、
+`internal/ui/permission_prompt.go`（委托 + 展示投影）、main/cmd-app 接线换 `chatApp.Requests`。
+验收：`internal/core/permission/broker_test.go` 六条（事件发射/按 ID 答/过期拒绝/多卡
+FIFO/ctx 取消清理/无 sink 不 panic）、`internal/core/plan/request_id_test.go` 三条
+（提问路由/批准路由/驳回路由）；`go test ./internal/ui/` 零断言改动全绿
+（仅 `session_execution_parity_test.go` 的展示态构造改为走真实内核请求表，断言更强）。
+
+### 10.3 K2：AgentService + 事件订阅（✅ 核心已完成 2026-11-21）
+
+`internal/agent/service` 已落地（`service.go` / `submit.go` / `events.go` /
+`session_ops.go` / `derive.go` / `helpers.go`）：
+
+- **提交编排**：`Submit`（异步，Queue 排队自动续发 / StartNow 打断后续跑 /
+  `IdempotencyKey` 重投去重）与 `Execute`（同步等结果）；队列项经 seat 的 `Ref`
+  映射回提交记录（不按内容猜）；收尾（落盘/用量/中断标记）统一走 `seat.ExecuteTurn`。
+- **事件订阅**：每会话 512 条事件环 + `Subscribe(fromSeq)` 断点续订（新轮 seq
+  归零不被旧 fromSeq 误滤）+ `Snapshot`（消息历史 + pendingInteractions + lastTurnId/lastSeq）。
+- **交互**：`RespondPermission/RespondQuestions/RespondPlanApproval` 按 requestID 路由。
+- **会话**：`CreateSession`（标题派生）/ `Retry`（截断重放）/ `Interrupt` /
+  `SetSessionMode` / `SetSessionModel`。
+- **下沉完成**：错误分类 `agent/session.ClassifyTurnError`（UI 委托）+
+  `TurnLoopOptions.ErrorClassifier` 注入 + `TurnFinishedPayload` 增 `ErrTitle/
+  ErrDetail/Retryable`（远端不自写文案）；标题派生 `service.DeriveTitle`（UI 委托）；
+  `interruptNotice` UI 死副本已删（内核 `session.InterruptNotice` 唯一）。
+
+**A 表偏离（已定，有依据）**：
+- **#6 附件转换不迁**：`ContentBlock` 已是各端公共内容格式，Bot/手机直接构造块即可；
+  UI 的 Attachment⇄Block 转换含缩略图，属呈现投影，留 UI。
+- **#7 子代理事件暂不并入 TurnEvent**：`subagent.Manager.AddSink` 本就是内核公共
+  多订阅口，任何前端可直接订阅；并入统一事件流（按 ParentCallID 归属会话）等
+  网关需要跨流有序重放时再做。
+
+**K2.5（✅ 已完成 2026-11-21）**：UI 的 `submitContent` 已切到 `service.Submit`：
+准入排队、协程调度、落盘收尾全部在内核，UI 只做展示定稿
+（`service_adapters.go` 的 OnStarted/OnFinished/OnEvent/PrepareRunner 四钩子）。
+展示数据经 `Submission.ClientRef` 关联（附件缩略图/消息项）；排队展示行起跑时
+按 ClientRef 移除；编辑/重试截断走 `service.TruncateAt`（内核拥有截断语义）。
+
+实施中修复的四个缺陷（均有测试/验证依据）：
+1. **取消登记窗口**：cancel 原在执行协程里登记，Submit 返回后立即 Stop 会落空
+   （多步轮次挂死）——改为起跑前同步 `seat.SetCancel`；
+2. **续发 ctx**：排队续发沿用上一轮即将 cancel 的 ctx，续发轮瞬间取消——改用独立 ctx；
+3. **seat 状态泄漏**：runner 缺失等早返回不经 FinishTurnWith，seat 卡 running
+   阻塞续发——runTurn 显式 `seat.FinishTurn`；
+4. **历史视图分叉**：UI 收尾把会话视图覆盖成不含中断标记的 `Outcome.History`
+   （store 的 LoadSession 曾返回缓存活指针，中断标记从会话里「消失」）——
+   `TurnDone.HistoryAfter`（收尾定稿历史）+ `Session.Clone` 快照语义。
+
+顺带修复：`go saveSidebarState` 无锁读活 map 的数据竞态（`saveSidebarStateAsync`
+goroutine 内锁内取快照——提前拍快照会被过期状态覆盖，两种都要不得）。
+
+**遗留（既有竞态族，非本次引入，HEAD 同红）**：usage 扫描与 composer 内联编辑的
+`-race` 红（spec §3.2 已记录），独立治理。
+
+### 10.4 K3：CLI headless 验收（✅ 已完成 2026-11-21）
+
+`cmd/cli` 已删自写编排，完全走 `service`：`runTurn` = `Submit/Execute` + 事件订阅渲染；
+三个交互事件在终端按 RequestID 应答（`svc.Respond*`），stdin 归事件协程独占
+（与 REPL 共用一个 reader，不抢字节）。无交互审批策略：stdin 非终端一律 Deny
+（显式拒绝，绝不静默放行）；`ZCODE_CLI_ALLOW_TOOLS` 逗号名单为脚本模式预批白名单
+（会话级 ScopeSession 放行）。CLI 是「任何前端零编排」契约的第一个实证。
+
+### 10.5 K4：身份键 + 存储仲裁（待做，用户已确认可缓）
+
+`workspaceKey` / `Session.WorkspaceIdentity`（旧 JSON 零值兼容）、`SetWorkspace` 不改共享
+基础实例、记忆分桶换 key、revision + 会话 lease（§6.2.1 的硬前置）。
+
+### 10.6 车道与顺序
+
+K1→K2→K3 关键路径已完成；K4 独立。**剩余**：K2.5 UI 切 service.Submit；
+K4 在网关/守护进程立项前完成即可。**非目标**：bot/传输层（K5）、GUI 体验、
+破坏性持久化变更。

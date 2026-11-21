@@ -1,24 +1,29 @@
 package components
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/core/plan"
 )
 
-// PlanCard 计划模式状态与审批卡片组件 (支持折叠与审批驳回)
-func PlanCard(c *ui.Context, planContent string, status string, onApprove, onReject func(), expanded *bool) {
+// PlanCard 计划模式状态与审批卡片组件 (支持折叠与下方列表审批驳回)
+func PlanCard(c *ui.Context, planContent string, status string, prompts []plan.AllowedPrompt, onApprove, onReject func(), expanded *bool) {
 	tk := theme.TokensOf(c)
 	isExp := true
 	if expanded != nil {
 		isExp = *expanded
 	}
 
-	ui.Column(c).Padding(8, 14).Radius(tk.BorderRadius).Background(tk.BgElevated).
-		Border(1, tk.BorderSecondary).Gap(6).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Column(c).FillWidth().Padding(14, 16).Radius(tk.BorderRadius).Background(tk.BgElevated).
+		Border(1, tk.BorderSecondary).Gap(12).Children(func() {
+		// 1. 卡片头部
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.ClipboardList(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
 			display.Text(c, "实施计划", display.TextProps{FontSize: FontBody, Strong: true})
@@ -38,17 +43,6 @@ func PlanCard(c *ui.Context, planContent string, status string, onApprove, onRej
 
 			ui.Spacer(c)
 
-			if status == "pending_review" {
-				if action.Button(c, "批准方案", action.ButtonProps{
-					Variant: action.Primary, Size: theme.Small,
-				}).Clicked() && onApprove != nil {
-					onApprove()
-				}
-				if action.Button(c, "驳回", action.ButtonProps{Size: theme.Small}).Clicked() && onReject != nil {
-					onReject()
-				}
-			}
-
 			if planContent != "" {
 				toggleLabel := "展开"
 				if isExp {
@@ -62,14 +56,90 @@ func PlanCard(c *ui.Context, planContent string, status string, onApprove, onRej
 			}
 		})
 
-		// 空方案态由调用方决定是否渲染整张卡片（见 ChatApp.renderChatWorkflow）；
-		// 组件这里不再补「正在探索代码…」这类占位文案——它不承载任何用户可见事实。
-
+		// 2. 方案正文与申请的操作权限清单
 		if isExp && planContent != "" {
-			ui.Column(c).Padding(8, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+			ui.Column(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.BorderSecondary).Children(func() {
 				display.Text(c, planContent, display.TextProps{FontSize: FontCaption}).
 					TextColor(tk.TextSecondary).Selectable()
+			})
+		}
+
+		if isExp && len(prompts) > 0 {
+			ui.Column(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+				Border(1, tk.BorderSecondary).Gap(4).Children(func() {
+				display.Text(c, "方案预计需要执行的操作权限：", display.TextProps{FontSize: FontCaption, Strong: true}).
+					TextColor(tk.TextSecondary)
+				for _, p := range prompts {
+					pRef := p
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						display.Tag(c, pRef.Tool, display.TagProps{Size: theme.Small})
+						display.Text(c, pRef.Prompt, display.TextProps{FontSize: FontCaption, Code: true}).
+							TextColor(tk.TextSecondary)
+					})
+				}
+			})
+		}
+
+		// 3. 待审批时的操作列表（统一呈现在正文下方的列表，选择即应答）
+		if status == "pending_review" {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				planOptions := []struct {
+					title string
+					desc  string
+					fn    func()
+				}{
+					{
+						title: "批准方案",
+						desc:  "批准当前实施计划并开始编写代码",
+						fn:    onApprove,
+					},
+					{
+						title: "驳回",
+						desc:  "驳回当前方案，让 Agent 根据上下文重新规划",
+						fn:    onReject,
+					},
+				}
+
+				for idx, opt := range planOptions {
+					optRef := opt
+					bg := tk.FillSecondary
+					borderColor := tk.BorderSecondary
+					row := ui.Row(c).FillWidth().Padding(10, 14).Radius(tk.BorderRadiusSM).
+						Background(bg).Border(1, borderColor).AlignItems(ui.Center).Gap(12).
+						Cursor(ui.CursorPointer)
+
+					if row.Hovered() {
+						row.Background(tk.FillTertiary).Border(1, tk.Border)
+					}
+
+					row.Children(func() {
+						// 序号
+						ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Width(20).Children(func() {
+							display.Text(c, fmt.Sprintf("%d.", idx+1), display.TextProps{
+								FontSize: FontCaption,
+							}).TextColor(tk.TextTertiary)
+						})
+
+						// 主标题与副标题描述
+						ui.Column(c).FillWidth().Gap(2).Children(func() {
+							display.Text(c, optRef.title, display.TextProps{
+								FontSize: FontSmall,
+								Strong:   true,
+							}).TextColor(tk.Text)
+
+							if optRef.desc != "" {
+								display.Text(c, optRef.desc, display.TextProps{
+									FontSize: FontCaption,
+								}).TextColor(tk.TextSecondary)
+							}
+						})
+					})
+
+					if row.Clicked() && optRef.fn != nil {
+						optRef.fn()
+					}
+				}
 			})
 		}
 	})

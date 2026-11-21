@@ -63,12 +63,13 @@ func (s *Seat) ExecuteTurn(
 	}
 
 	out := TurnOutcome{
-		SessionID: s.sessionID,
-		TurnID:    turnID,
-		History:   newHistory,
-		Err:       err,
-		Detail:    in.Runner.LastTurnDetail(status),
-		Breakdown: in.Runner.LastContextBreakdown(),
+		SessionID:        s.sessionID,
+		TurnID:           turnID,
+		History:          newHistory,
+		Err:              err,
+		Detail:           in.Runner.LastTurnDetail(status),
+		Breakdown:        in.Runner.LastContextBreakdown(),
+		LastPromptTokens: in.Runner.LastPromptTokens(),
 	}
 
 	// 统一走 Seat 收尾：先写回会话、再落盘、再追加用量、最后置 Idle

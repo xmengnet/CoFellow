@@ -38,6 +38,15 @@ type Session struct {
 	// 切换会话时被重新按字符估算成「全部归入消息」，各来源比例丢失。
 	// 现在随会话落盘，切回该会话时恢复上一次真实请求的拆分。
 	LastBreakdown *types.ContextBreakdown `json:"lastBreakdown,omitempty"`
+
+	// 会话独立执行偏好（模型/模式）：
+	// 切换会话时优先使用该会话记录的配置，避免串扰全局或项目设置；
+	// 为空时继承所在项目偏好或全局基线。
+	ProviderID     string `json:"providerId,omitempty"`
+	ModelID        string `json:"modelId,omitempty"`
+	ReasoningLevel string `json:"reasoningLevel,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	PlanEnabled    *bool  `json:"planEnabled,omitempty"`
 }
 
 // SessionMeta 描述用于左侧列表快速展示的轻量元数据
@@ -53,9 +62,35 @@ type SessionMeta struct {
 	Archived        bool      `json:"archived,omitempty"`
 	MessageCount    int       `json:"messageCount"`
 	UpdatedAt       time.Time `json:"updatedAt"`
+
+	ProviderID     string `json:"providerId,omitempty"`
+	ModelID        string `json:"modelId,omitempty"`
+	ReasoningLevel string `json:"reasoningLevel,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	PlanEnabled    *bool  `json:"planEnabled,omitempty"`
 }
 
 // SessionStore 管理本地持久化会话（内存元数据缓存 + 磁盘持久化）
+// Clone 返回会话的独立快照（副本）。
+//
+// 修复数据竞态：SessionStore 的缓存之前把活 *Session 交给读方，
+// 执行协程原地改 Messages（追加用户消息/收尾定稿）与 UI 读方（hydrate 等）
+// 并发访问同一对象，-race 稳定报红。快照语义：缓存对象只被整体替换，
+// LoadSession / CreateSession 返回的永远是调用方私有副本。
+func (sess *Session) Clone() *Session {
+	if sess == nil {
+		return nil
+	}
+	cp := *sess
+	if sess.Messages != nil {
+		cp.Messages = append([]types.ModelMessage(nil), sess.Messages...)
+	}
+	if sess.TurnUsages != nil {
+		cp.TurnUsages = append([]types.TurnUsageRecord(nil), sess.TurnUsages...)
+	}
+	return &cp
+}
+
 type SessionStore struct {
 	mu           sync.RWMutex
 	baseDir      string // 指向 ~/.cofellow/sessions/
@@ -393,7 +428,7 @@ func (s *SessionStore) saveLocked(sess *Session) error {
 		s.fileModTimes = make(map[string]time.Time)
 	}
 	s.metaCache[sess.ID] = sessionToMeta(sess)
-	s.sessionCache[sess.ID] = sess
+	s.sessionCache[sess.ID] = sess.Clone()
 	if fi, err := os.Stat(filePath); err == nil {
 		s.fileModTimes[sess.ID] = fi.ModTime()
 	}
@@ -410,7 +445,7 @@ func (s *SessionStore) LoadSession(id string) (*Session, error) {
 func (s *SessionStore) loadLocked(id string) (*Session, error) {
 	if s.sessionCache != nil {
 		if sess, ok := s.sessionCache[id]; ok && sess != nil {
-			return sess, nil
+			return sess.Clone(), nil
 		}
 	}
 
@@ -433,7 +468,7 @@ func (s *SessionStore) loadLocked(id string) (*Session, error) {
 		s.metaCache = make(map[string]SessionMeta)
 	}
 	s.metaCache[id] = sessionToMeta(&sess)
-	return &sess, nil
+	return (&sess).Clone(), nil
 }
 
 // RenameSession 重命名会话标题

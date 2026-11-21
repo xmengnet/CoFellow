@@ -40,8 +40,8 @@ type SessionRepo interface {
 // 的依赖，而那个包还要被 UI 与自动化共用。这里只保留 seat 真正读写的字段，
 // 由 adapter 在构造 seat 时填充。
 type SessionRecord struct {
-	ID      string
-	Usage   *types.TokenUsage
+	ID            string
+	Usage         *types.TokenUsage
 	LastBreakdown *types.ContextBreakdown
 	// Messages 是会话历史；seat 写回后由 adapter 负责持久化。
 	Messages []types.ModelMessage
@@ -59,6 +59,9 @@ type TurnOutcome struct {
 	Detail types.TurnUsageRecord
 	// Breakdown 是本轮输入的分类占用。
 	Breakdown types.ContextBreakdown
+	// LastPromptTokens 是本轮最后一步的输入 token 数（上下文占用估算），
+	// 供 UI 的上下文环显示；供应商不返回 usage 时由调用方兜底估算。
+	LastPromptTokens int
 }
 
 // Interrupted 报告本轮是否被用户主动停止（而不是模型/工具失败）。

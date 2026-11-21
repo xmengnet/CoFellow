@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"zcode-go/internal/core/types"
 )
 
 // Controller 集中管理计划模式流转、方案存储与用户澄清互动
@@ -27,6 +29,11 @@ type Controller struct {
 	approvalCh chan Approval
 	// approvalResolver 供 CLI / 自动化使用：同步返回审批结果，不阻塞。
 	approvalResolver func(plan string, allowed []AllowedPrompt) Approval
+	// askRequestID / approvalRequestID 是当前交互请求的 RequestID
+	// （kernel-ui-decoupling-spec.md §10.2）：事件带上它，跨设备答复按 ID 路由，
+	// 过期/不匹配的 ID 显式拒绝，绝不投给「当前」的等待者。
+	askRequestID      string
+	approvalRequestID string
 	// grantHandler 在方案批准后接收 allowed_prompts，由 Runtime 转成权限层的会话授权。
 	grantHandler func(grants []AllowedPrompt)
 	// planDir / sessionIDProvider 用于把方案落盘（~/.cofellow/plans/<session>.md）。
@@ -124,7 +131,7 @@ func (c *Controller) ExitPlanMode(plan string, allowedPrompts []AllowedPrompt) e
 	defer c.mu.Unlock()
 
 	if c.status != StatusInPlanMode {
-		return fmt.Errorf("cannot exit plan mode: not currently in plan mode (status=%s)", c.status)
+		return fmt.Errorf("cannot exit plan mode: not currently in plan mode (status=%s); you can directly execute tools without calling ExitPlanMode", c.status)
 	}
 
 	trimmedPlan := strings.TrimSpace(plan)
@@ -137,6 +144,8 @@ func (c *Controller) ExitPlanMode(plan string, allowedPrompts []AllowedPrompt) e
 	c.allowedPrompts = allowedPrompts
 	// 每次提交方案都重建通道，避免上一次审批结果被下一次复用。
 	c.approvalCh = make(chan Approval, 1)
+	// 盖新的 RequestID：上一轮的答复（或伪造的旧 ID）必须在本轮失效。
+	c.approvalRequestID = types.NewRequestID()
 	return nil
 }
 
@@ -144,7 +153,21 @@ func (c *Controller) ExitPlanMode(plan string, allowedPrompts []AllowedPrompt) e
 func (c *Controller) ApprovePlan() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.approvePlanLocked()
+}
 
+// ApprovePlanByID 按 RequestID 批准（多端并行的正确入口）。
+// ID 过期/不匹配或没有方案在等待时返回 false，绝不投递给别的等待者。
+func (c *Controller) ApprovePlanByID(requestID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requestID == "" || requestID != c.approvalRequestID || c.status != StatusPendingReview {
+		return false
+	}
+	return c.approvePlanLocked() == nil
+}
+
+func (c *Controller) approvePlanLocked() error {
 	if c.status != StatusPendingReview {
 		return fmt.Errorf("no plan is currently pending review")
 	}
@@ -161,7 +184,20 @@ func (c *Controller) ApprovePlan() error {
 func (c *Controller) RejectPlan(reason string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.rejectPlanLocked(reason)
+}
 
+// RejectPlanByID 按 RequestID 驳回。语义同 ApprovePlanByID。
+func (c *Controller) RejectPlanByID(requestID, reason string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requestID == "" || requestID != c.approvalRequestID || c.status != StatusPendingReview {
+		return false
+	}
+	return c.rejectPlanLocked(reason) == nil
+}
+
+func (c *Controller) rejectPlanLocked(reason string) error {
 	if c.status != StatusPendingReview {
 		return fmt.Errorf("no plan is currently pending review")
 	}
@@ -194,6 +230,8 @@ func (c *Controller) AwaitApproval(ctx context.Context) (Approval, error) {
 	grantHandler := c.grantHandler
 	content := c.planContent
 	allowed := append([]AllowedPrompt(nil), c.allowedPrompts...)
+	requestID := c.approvalRequestID
+	sessionID := c.currentSessionID()
 	c.mu.RUnlock()
 
 	if resolver != nil {
@@ -205,6 +243,15 @@ func (c *Controller) AwaitApproval(ctx context.Context) (Approval, error) {
 	if ch == nil {
 		return Approval{}, fmt.Errorf("no plan is pending approval")
 	}
+
+	// 阻塞等待真正开始：此刻才对订阅者广播「有方案待审批」，
+	// resolver（CLI/自动化）同步路径不发事件，避免远端看到一闪而过的假卡片。
+	types.EmitTurnEvent(ctx, types.EventPlanApprovalAsked, types.PlanApprovalAskedPayload{
+		RequestID:      requestID,
+		SessionID:      sessionID,
+		Plan:           content,
+		AllowedPrompts: allowedPromptPayloads(allowed),
+	})
 
 	select {
 	case approval := <-ch:
@@ -384,8 +431,19 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	answerCh := make(chan map[string]string, 1)
 	c.pendingQuestions = questions
 	c.answerCh = answerCh
+	// 盖新的 RequestID：上一批提问的答复（或伪造的旧 ID）必须在本批失效。
+	c.askRequestID = types.NewRequestID()
+	requestID := c.askRequestID
+	sessionID := c.currentSessionID()
 	notify := c.notify
 	c.mu.Unlock()
+
+	// 事件先于展示回调：远端订阅者与本地提问卡看到同一事实。
+	types.EmitTurnEvent(ctx, types.EventQuestionAsked, types.QuestionAskedPayload{
+		RequestID: requestID,
+		SessionID: sessionID,
+		Questions: questionPayloads(questions),
+	})
 
 	// 先让 UI 看到提问卡，再进入阻塞等待。
 	if notify != nil {
@@ -446,6 +504,23 @@ func (c *Controller) SetPendingQuestions(questions []Question) {
 func (c *Controller) SubmitAnswers(answers map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.submitAnswersLocked(answers)
+}
+
+// SubmitAnswersByID 按 RequestID 提交回答（多端并行的正确入口）。
+// ID 过期/不匹配、或没有提问在等待时返回 false，绝不投给别的等待者。
+func (c *Controller) SubmitAnswersByID(requestID string, answers map[string]string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requestID == "" || requestID != c.askRequestID || c.answerCh == nil {
+		return false
+	}
+	c.submitAnswersLocked(answers)
+	return true
+}
+
+// submitAnswersLocked 落答案并唤醒等待者。调用方需持有 c.mu。
+func (c *Controller) submitAnswersLocked(answers map[string]string) {
 	for k, v := range answers {
 		c.answers[k] = v
 	}
@@ -462,6 +537,61 @@ func (c *Controller) SubmitAnswers(answers map[string]string) {
 	case ch <- answers:
 	default:
 	}
+}
+
+// currentSessionID 返回绑定的会话身份（可能为空）。调用方需持有 c.mu。
+func (c *Controller) currentSessionID() string {
+	if c.sessionIDProvider == nil {
+		return ""
+	}
+	return c.sessionIDProvider()
+}
+
+// currentAskRequestID 返回当前/最近一批提问的 RequestID（没有则为空）。
+// Snapshot 的 pendingInteractions 与跨端答复路由都读它。
+func (c *Controller) CurrentAskRequestID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.askRequestID
+}
+
+// currentApprovalRequestID 返回当前/最近一次方案审批的 RequestID（没有则为空）。
+func (c *Controller) CurrentApprovalRequestID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.approvalRequestID
+}
+
+// questionPayloads 把提问镜像成事件契约结构（core/types 不依赖 core/plan）。
+func questionPayloads(questions []Question) []types.QuestionPayload {
+	out := make([]types.QuestionPayload, 0, len(questions))
+	for _, q := range questions {
+		p := types.QuestionPayload{
+			Header:      q.Header,
+			Question:    q.Question,
+			MultiSelect: q.MultiSelect,
+		}
+		for _, o := range q.Options {
+			p.Options = append(p.Options, types.QuestionOptionPayload{
+				Label:       o.Label,
+				Description: o.Description,
+			})
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// allowedPromptPayloads 把授权申请镜像成事件契约结构。
+func allowedPromptPayloads(allowed []AllowedPrompt) []types.AllowedPromptPayload {
+	if len(allowed) == 0 {
+		return nil
+	}
+	out := make([]types.AllowedPromptPayload, 0, len(allowed))
+	for _, a := range allowed {
+		out = append(out, types.AllowedPromptPayload{Tool: a.Tool, Prompt: a.Prompt})
+	}
+	return out
 }
 
 // GetAnswers 获取所有已收集的回答

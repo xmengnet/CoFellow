@@ -3,17 +3,18 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/agent"
+	"zcode-go/internal/agent/service"
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/machine"
+	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/importer/zcode"
@@ -78,14 +79,21 @@ func main() {
 
 	currentSession, _ := rt.EnsureDefaultSession(".")
 
-	// CLI 是同步 REPL：工具阻塞等待审批时无法再读取 /approve，因此默认驳回并提示用户。
-	// 方案已经落盘，可在桌面端审批或用 /plan 查看后修改。
-	rt.PlanCtrl.SetApprovalResolver(func(_ string, _ []plan.AllowedPrompt) plan.Approval {
-		return plan.Approval{
-			Approved: false,
-			Reason:   "CLI 同步模式无法在方案阻塞期间审批；方案已保存，请在桌面端审批或先修改方案",
-		}
+	// 内核服务层（kernel-ui-decoupling-spec.md §10.3）：CLI 是第一个非 GUI adapter，
+	// 轮次编排、准入排队、落盘与错误分类全部走 service，不再自写一套。
+	reqBroker := permission.NewRequestBroker()
+	svc := service.New(service.Deps{
+		Seats:   agentsession.NewRegistry(0),
+		Runners: func(sessionID, workspacePath string) agentsession.TurnRunner { return rt.TurnLoop },
+		Store:   rt.SessStore,
+		Broker:  reqBroker,
+		Plans:   func(sessionID string) *plan.Controller { return rt.PlanCtrl },
 	})
+	// 审批策略（无交互兜底）：stdin 不是终端时一律拒绝，绝不静默放行；
+	// ZCODE_CLI_ALLOW_TOOLS 逗号名单是预批白名单，命中直接放行（脚本模式用）。
+	// 交互式终端走事件流：permission.asked / question.asked / plan.approval.asked
+	// 到达时在终端提问，按 RequestID 回答（svc.Respond*）。
+	rt.SetPermissionBroker(reqBroker)
 	rt.SetActiveSessionIDProvider(func() string { return currentSession.ID })
 
 	// 状态机流转监听
@@ -96,23 +104,27 @@ func main() {
 		fmt.Printf("\n%s[AgentPhase: %s -> %s]%s\n", colorDim, from, to, colorReset)
 	})
 
+	// stdin 归属串行：REPL 空闲时主线程读；轮次执行期间事件协程读（审批/提问应答）。
+	// 两个阶段用同一个 reader，避免多层缓冲抢走对方的字节。
+	reader := bufio.NewReader(os.Stdin)
+
 	// 处理单次直接命令行执行模式
 	if len(os.Args) > 1 {
 		oneShotPrompt := strings.Join(os.Args[1:], " ")
-		runTurn(rt, currentSession, oneShotPrompt)
+		runTurn(svc, reader, currentSession, oneShotPrompt)
 		return
 	}
 
 	// 交互式多轮 REPL
 	fmt.Printf("\n✨ 输入你的编程任务或问题 (输入 %s/help%s 查看指令，%s/exit%s 退出):\n", colorBold, colorReset, colorBold, colorReset)
-	scanner := bufio.NewScanner(os.Stdin)
 
 	for {
 		fmt.Printf("\n%s%s>>>%s ", colorBold, colorGreen, colorReset)
-		if !scanner.Scan() {
+		line, rerr := reader.ReadString('\n')
+		if rerr != nil && line == "" {
 			break
 		}
-		input := strings.TrimSpace(scanner.Text())
+		input := strings.TrimSpace(line)
 		if input == "" {
 			continue
 		}
@@ -216,85 +228,207 @@ func main() {
 				args := strings.TrimSpace(strings.TrimPrefix(input, "/"+cmdName))
 				prompt := fmt.Sprintf("Load and execute skill %q (path: %s).\nArguments: %s\n\nInstructions:\n%s",
 					sk.Name, sk.Path, args, sk.Content)
-				runTurn(rt, currentSession, prompt)
+				runTurn(svc, reader, currentSession, prompt)
 				continue
 			}
 		}
 
-		runTurn(rt, currentSession, input)
+		runTurn(svc, reader, currentSession, input)
 	}
 }
 
-func runTurn(rt *agent.Runtime, sess *session.Session, prompt string) {
+// runTurn 通过内核服务层执行一轮：CLI 只做「事件 → 终端渲染」与「输入 → Submission」。
+// 轮次编排、准入排队、落盘、用量与错误分类全部在 service（§10.3），
+// 与桌面 / Bot / 手机走同一条路径。
+func runTurn(svc *service.Service, reader *bufio.Reader, sess *session.Session, prompt string) {
+	if sess == nil {
+		fmt.Println("⚠️ 没有可用会话")
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	// CLI adapter：把内核事件翻成终端输出（kernel-ui-decoupling-spec.md §3 的 O4）。
-	// 只做渲染，不含编排语义；会话 ID 由 sink 盖到每个事件上。
-	sink := &types.SeqSink{}
-	if sess != nil {
-		sink.SessionID = sess.ID
-	}
-	sink.OnEvent = func(ev types.TurnEvent) {
-		switch ev.Kind {
-		case types.EventReasoning:
-			var p types.DeltaPayload
-			if ev.DecodePayload(&p) == nil {
-				fmt.Printf("%s%s%s", colorGray, p.Text, colorReset)
-			}
-		case types.EventText:
-			var p types.DeltaPayload
-			if ev.DecodePayload(&p) == nil {
-				fmt.Print(p.Text)
+	// 订阅事件流（O4 adapter）：渲染正文/思考，处理交互卡片。
+	// 执行期间主线程阻塞在 Execute，stdin 归事件协程独占，不会与 REPL 抢输入。
+	sub := svc.Subscribe(sess.ID, 0)
+	interactive := stdinIsTerminal()
+	allow := parseAllowTools(os.Getenv("ZCODE_CLI_ALLOW_TOOLS"))
+
+	renderDone := make(chan struct{})
+	go func() {
+		defer close(renderDone)
+		for ev := range sub.C() {
+			switch ev.Kind {
+			case types.EventReasoning:
+				var p types.DeltaPayload
+				if ev.DecodePayload(&p) == nil {
+					fmt.Printf("%s%s%s", colorGray, p.Text, colorReset)
+				}
+			case types.EventText:
+				var p types.DeltaPayload
+				if ev.DecodePayload(&p) == nil {
+					fmt.Print(p.Text)
+				}
+			case types.EventPermissionAsked:
+				handlePermissionAsk(svc, reader, ev, interactive, allow)
+			case types.EventQuestionAsked:
+				handleQuestionAsk(svc, reader, ev, interactive)
+			case types.EventPlanApprovalAsked:
+				handlePlanApproval(svc, reader, ev, interactive)
+			case types.EventTurnFinished:
+				// 错误分类随事件走（ErrorClassifier 注入）：CLI 不再自己实现文案。
+				var p types.TurnFinishedPayload
+				if ev.DecodePayload(&p) == nil && p.ErrMessage != "" {
+					title := p.ErrTitle
+					if title == "" {
+						title = "执行异常"
+					}
+					fmt.Printf("\n❌ %s: %s\n", title, p.ErrDetail)
+				}
 			}
 		}
-	}
-	ctx = types.WithTurnSink(ctx, sink)
-
-	var history []types.ModelMessage
-	if sess != nil {
-		history = sess.Messages
-	}
+	}()
 
 	start := time.Now()
-	newHistory, err := rt.TurnLoop.ExecuteTurn(ctx, prompt, history)
+	done, err := svc.Execute(ctx, service.Submission{
+		SessionID:   sess.ID,
+		Content:     types.NewTextContent(prompt),
+		DisplayText: prompt,
+		Origin:      "cli",
+		Delivery:    agentsession.DeliveryQueue,
+	})
 	elapsed := time.Since(start)
-
-	usage := rt.TurnLoop.LastTurnUsage()
-
-	// 收尾走与 UI 相同的 seat 逻辑：落盘顺序（先 Save 再 RecordUsage）、
-	// 中断保留半轮 + 追加中断标记、上下文分类落盘。
-	// 旧实现自己写了一套：只在成功时保存历史，中断时半轮输出直接丢失，
-	// 也从不记录逐轮用量明细（CLI 的统计长期偏低）。
-	if sess != nil {
-		status := types.TurnUsageCompleted
-		if err != nil {
-			status = types.TurnUsageError
-			if errors.Is(err, context.Canceled) {
-				status = types.TurnUsageCancelled
-			}
-		}
-		rec := agentsession.RecordFromSession(sess)
-		out := agentsession.TurnOutcome{
-			SessionID: sess.ID,
-			History:   newHistory,
-			Err:       err,
-			Detail:    rt.TurnLoop.LastTurnDetail(status),
-			Breakdown: rt.TurnLoop.LastContextBreakdown(),
-		}
-		seat := agentsession.NewSeat(sess.ID)
-		seat.FinishTurnWith(out, rec, agentsession.StoreRepo{Store: rt.SessStore})
-		rec.ApplyTo(sess)
-	}
+	sub.Close()
+	<-renderDone
 
 	if err != nil {
-		fmt.Printf("\n❌ 执行异常: %v\n", err)
+		fmt.Printf("\n❌ 提交失败: %v\n", err)
+		return
+	}
+	if done.Err != nil {
+		fmt.Printf("\n❌ 执行异常: %v\n", done.Err)
 		return
 	}
 
+	usage := done.Outcome.Detail.Totals()
 	fmt.Printf("\n%s⏱️  本次轮次耗时: %v%s\n", colorDim, elapsed.Round(time.Millisecond), colorReset)
 	if !usage.IsZero() {
 		fmt.Printf("%s🔢 Tokens: 输入 %d · 输出 %d · 总计 %d%s\n",
 			colorDim, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, colorReset)
 	}
+}
+
+// handlePermissionAsk 处理工具审批卡片（事件驱动，任何前端同构）。
+func handlePermissionAsk(svc *service.Service, reader *bufio.Reader, ev types.TurnEvent, interactive bool, allow map[string]bool) {
+	var p types.PermissionAskedPayload
+	if ev.DecodePayload(&p) != nil {
+		return
+	}
+	if allow[strings.ToLower(p.ToolName)] {
+		// 预批白名单（脚本模式）：命中直接放行，会话级生效。
+		_ = svc.RespondPermission(p.RequestID, permission.Decision{
+			Kind: permission.Allow, Scope: permission.ScopeSession,
+			Reason: "pre-approved by ZCODE_CLI_ALLOW_TOOLS",
+		})
+		fmt.Printf("\n✅ [白名单放行] %s\n", p.ToolName)
+		return
+	}
+	if !interactive {
+		// 无交互兜底：显式拒绝，绝不静默放行（无 broker 一律 Deny 的既有默认）。
+		_ = svc.RespondPermission(p.RequestID, permission.Decision{
+			Kind:   permission.Deny,
+			Reason: "non-interactive CLI denied the tool call (set ZCODE_CLI_ALLOW_TOOLS to pre-approve)",
+		})
+		fmt.Printf("\n🚫 [已拒绝] 工具 %s（无交互模式）\n", p.ToolName)
+		return
+	}
+	fmt.Printf("\n%s🔐 权限确认%s 工具 %s（风险 %s）\n  输入: %s\n", colorBold, colorReset, p.ToolName, p.Risk, p.Input)
+	fmt.Print("  1. 允许一次   2. 本会诈权重   3. 拒绝 > ")
+	switch strings.TrimSpace(readLine(reader)) {
+	case "1":
+		_ = svc.RespondPermission(p.RequestID, permission.Decision{Kind: permission.Allow, Scope: permission.ScopeOnce, Reason: "user allowed once"})
+	case "2":
+		_ = svc.RespondPermission(p.RequestID, permission.Decision{Kind: permission.Allow, Scope: permission.ScopeSession, Reason: "user allowed for this session"})
+	default:
+		_ = svc.RespondPermission(p.RequestID, permission.Decision{Kind: permission.Deny, Reason: "user rejected the tool call"})
+	}
+}
+
+// handleQuestionAsk 处理澄清提问卡片。
+func handleQuestionAsk(svc *service.Service, reader *bufio.Reader, ev types.TurnEvent, interactive bool) {
+	var p types.QuestionAskedPayload
+	if ev.DecodePayload(&p) != nil {
+		return
+	}
+	if !interactive {
+		// 无交互模式不伪造回答：空答案让模型自行收敛（与旧 resolver 驳回语义一致）。
+		_ = svc.RespondQuestions(p.SessionID, p.RequestID, map[string]string{})
+		return
+	}
+	answers := make(map[string]string, len(p.Questions))
+	for _, q := range p.Questions {
+		fmt.Printf("\n❓ %s\n", q.Question)
+		for i, o := range q.Options {
+			fmt.Printf("  %d. %s\n", i+1, o.Label)
+		}
+		fmt.Print("> ")
+		answers[q.Question] = readLine(reader)
+	}
+	_ = svc.RespondQuestions(p.SessionID, p.RequestID, answers)
+}
+
+// handlePlanApproval 处理方案审批卡片。
+func handlePlanApproval(svc *service.Service, reader *bufio.Reader, ev types.TurnEvent, interactive bool) {
+	var p types.PlanApprovalAskedPayload
+	if ev.DecodePayload(&p) != nil {
+		return
+	}
+	if !interactive {
+		// 无交互模式不伪造审批：驳回并说明来源（旧 resolver 的语义）。
+		_ = svc.RespondPlanApproval(p.SessionID, p.RequestID, false,
+			"CLI 非交互模式无法审批；方案已保存，可在桌面端审批")
+		fmt.Println("\n📋 方案待审批（非交互模式已驳回，可在桌面端审批）")
+		return
+	}
+	fmt.Printf("\n%s📋 方案待审批%s\n%s\n", colorBold, colorReset, p.Plan)
+	if len(p.AllowedPrompts) > 0 {
+		fmt.Println("申请权限:")
+		for _, ap := range p.AllowedPrompts {
+			fmt.Printf("  • [%s] %s\n", ap.Tool, ap.Prompt)
+		}
+	}
+	fmt.Print("  1. 批准   2. 驳回 > ")
+	approved := strings.TrimSpace(readLine(reader)) == "1"
+	reason := ""
+	if !approved {
+		reason = "user rejected the plan"
+	}
+	_ = svc.RespondPlanApproval(p.SessionID, p.RequestID, approved, reason)
+}
+
+// readLine 读一行输入（去掉换行）。
+func readLine(reader *bufio.Reader) string {
+	line, _ := reader.ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+// stdinIsTerminal 判断 stdin 是否为交互终端。
+func stdinIsTerminal() bool {
+	st, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return st.Mode()&os.ModeCharDevice != 0
+}
+
+// parseAllowTools 解析 ZCODE_CLI_ALLOW_TOOLS（逗号分隔的工具名白名单）。
+func parseAllowTools(raw string) map[string]bool {
+	out := make(map[string]bool)
+	for _, t := range strings.Split(raw, ",") {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" {
+			out[t] = true
+		}
+	}
+	return out
 }

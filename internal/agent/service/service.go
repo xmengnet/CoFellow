@@ -1,0 +1,264 @@
+// Package service 是 Agent 服务层（kernel-ui-decoupling-spec.md §10.3）：
+// 所有前端（桌面 UI、CLI、Bot、手机远控）的唯一业务入口。
+//
+// 职责边界：
+//   - 命令进（Submit / Interrupt / Retry / Respond* / CreateSession）；
+//   - 事件出（Subscribe / Snapshot，带 seq 可断点续订）；
+//   - 轮次编排、准入排队、落盘、用量、错误分类只在这里，adapter 零编排。
+//
+// 依赖方向：service → agent/session、core/*、session（存储）；
+// 任何地方不得反向依赖本包。
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	agentsession "zcode-go/internal/agent/session"
+	"zcode-go/internal/core/permission"
+	"zcode-go/internal/core/plan"
+	"zcode-go/internal/core/types"
+	"zcode-go/internal/session"
+)
+
+// RunnerFactory 按会话取/建 TurnRunner（每会话一个实例，见 Runtime.NewSessionRunner）。
+type RunnerFactory func(sessionID, workspacePath string) agentsession.TurnRunner
+
+// Deps 是 Service 的构造依赖，由宿主（Runtime / 测试桩）注入。
+type Deps struct {
+	// Seats 运行态所有者（每会话一个 seat）。nil 时内部自建。
+	Seats *agentsession.Registry
+	// Runners 每会话取/建执行器。nil 时 Submit 直接报错（无执行能力）。
+	Runners RunnerFactory
+	// Store 会话存储；nil 时纯内存跑（无落盘，测试用）。
+	Store session.Store
+	// Broker 审批请求表（K1 下沉的内核件）。Respond* 路由到它。
+	Broker *permission.RequestBroker
+	// Plans 按会话取计划控制器（提问/方案审批的等待者）。可为 nil。
+	Plans func(sessionID string) *plan.Controller
+	// OnStarted 本地宿主快路径：每条提交真正起跑时同步回调
+	// （UI 用它渲染用户消息与回复占位）。远端 adapter 走 turn.started 事件。
+	// 立即起跑的提交在 Submit 调用内同步触发；排队续发的在续跑协程触发。
+	OnStarted func(sessionID string, sub Submission)
+	// OnFinished 本地宿主快路径：每轮收尾后回调（结果含历史与分类错误）。
+	// UI 用它做消息定稿（SourceIndex/工具卡/错误卡）；远端 adapter 走 turn.finished 事件。
+	OnFinished func(sessionID string, sub Submission, done TurnDone)
+	// OnEvent 本地宿主快路径：轮次事件直送宿主渲染（等价于订阅事件流）。
+	// 嵌入式 UI 用它把 text.delta/tool.* 直接画进消息；远端 adapter 用 Subscribe。
+	OnEvent func(types.TurnEvent)
+	// PrepareRunner 在 runner 取到之后、执行之前回调（会话级模型/权限档位热同步）。
+	PrepareRunner func(sess *session.Session, runner agentsession.TurnRunner)
+	// SetModeFor / SetModelFor 切换会话级权限档位与模型选择（宿主注入）。
+	SetModeFor  func(sessionID, mode string)
+	SetModelFor func(sessionID, providerID, modelID, reasoning string)
+}
+
+// Service 实现 Agent 服务层。并发安全。
+type Service struct {
+	deps Deps
+	hub  *eventHub
+
+	mu   sync.Mutex
+	idem map[string]string            // 幂等键(sessionID\x00key) → submissionID
+	recs map[string]*submissionRecord // submissionID → 记录（完成即删）
+	// memSessions 是无 Store 模式下的进程内会话表（多轮历史可积累）。
+	memSessions map[string]*session.Session
+}
+
+// New 创建服务层实例。
+func New(deps Deps) *Service {
+	if deps.Seats == nil {
+		deps.Seats = agentsession.NewRegistry(0)
+	}
+	return &Service{
+		deps: deps,
+		hub:  newEventHub(),
+		idem: make(map[string]string),
+		recs: make(map[string]*submissionRecord),
+	}
+}
+
+// Seats 暴露运行态注册表（宿主查询「谁在跑」用，与 UI 的 seat 视图同源）。
+func (s *Service) Seats() *agentsession.Registry { return s.deps.Seats }
+
+// Broker 暴露审批请求表（宿主接线 SetPermissionBroker 用）。
+func (s *Service) Broker() *permission.RequestBroker { return s.deps.Broker }
+
+// Subscription 是一条事件订阅。Close 解除订阅。
+type Subscription struct {
+	svc       *Service
+	sessionID string
+	sub       *subscription
+}
+
+// C 返回事件流。通道在 Close 后关闭。
+func (m *Subscription) C() <-chan types.TurnEvent { return m.sub.ch }
+
+// Close 解除订阅。幂等。
+func (m *Subscription) Close() {
+	if m == nil {
+		return
+	}
+	m.svc.hub.unsubscribe(m.sessionID, m.sub)
+}
+
+// Subscribe 从 fromSeq 之后订阅某会话的事件：先重放事件环里
+// (turnID, seq) 更晚的部分，再接实时流。fromSeq=0 表示只要新事件。
+// 断线重连的标准姿势：先 Snapshot（拿 lastSeq）再 Subscribe(lastSeq)。
+func (s *Service) Subscribe(sessionID string, fromSeq uint64) *Subscription {
+	sub, replay := s.hub.subscribe(sessionID, fromSeq)
+	// 重放走同一通道（缓冲足够 ringCap 条，不会挤掉实时流）。
+	for _, ev := range replay {
+		select {
+		case sub.ch <- ev:
+		default:
+		}
+	}
+	return &Subscription{svc: s, sessionID: sessionID, sub: sub}
+}
+
+// PendingInteraction 是 Snapshot 里的一条待处理交互（审批/提问/方案批准）。
+type PendingInteraction struct {
+	Kind      string          `json:"kind"` // "permission" | "question" | "plan.approval"
+	RequestID string          `json:"requestId"`
+	SessionID string          `json:"sessionId,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+// Snapshot 是一个会话的完整恢复视图（gateway spec §4.3 已定：完整历史 + 分页后续补）。
+type Snapshot struct {
+	Session             *session.Session     `json:"session"`
+	PendingInteractions []PendingInteraction `json:"pendingInteractions"`
+	LastTurnID          string               `json:"lastTurnId,omitempty"`
+	LastSeq             uint64               `json:"lastSeq,omitempty"`
+}
+
+// Snapshot 返回会话快照：消息历史 + 待处理交互 + 续订点 (lastTurnID, lastSeq)。
+func (s *Service) Snapshot(sessionID string) (Snapshot, error) {
+	var sess *session.Session
+	if s.deps.Store != nil {
+		var err error
+		sess, err = s.deps.Store.LoadSession(sessionID)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("load session %q: %w", sessionID, err)
+		}
+	}
+	turnID, seq := s.hub.lastSeq(sessionID)
+	snap := Snapshot{
+		Session:             sess,
+		PendingInteractions: s.pendingInteractions(sessionID),
+		LastTurnID:          turnID,
+		LastSeq:             seq,
+	}
+	return snap, nil
+}
+
+// pendingInteractions 汇总三个交互域的等待者（K1 的请求表 + 计划控制器）。
+func (s *Service) pendingInteractions(sessionID string) []PendingInteraction {
+	var out []PendingInteraction
+	if s.deps.Broker != nil {
+		for _, snap := range s.deps.Broker.Pending() {
+			if sessionID != "" && snap.SessionID != sessionID {
+				continue
+			}
+			payload := types.PermissionAskedPayload{
+				RequestID: snap.RequestID,
+				SessionID: snap.SessionID,
+				ToolName:  snap.ToolName,
+				Risk:      riskToken(snap.Risk),
+				Reason:    snap.Reason,
+				Input:     string(snap.Input),
+			}
+			out = append(out, PendingInteraction{
+				Kind:      "permission",
+				RequestID: snap.RequestID,
+				SessionID: snap.SessionID,
+				Payload:   marshalJSON(payload),
+			})
+		}
+	}
+	if s.deps.Plans != nil {
+		if ctrl := s.deps.Plans(sessionID); ctrl != nil {
+			if qs := ctrl.GetPendingQuestions(); len(qs) > 0 {
+				payload := types.QuestionAskedPayload{
+					RequestID: ctrl.CurrentAskRequestID(),
+					SessionID: sessionID,
+					Questions: questionPayloads(qs),
+				}
+				out = append(out, PendingInteraction{
+					Kind:      "question",
+					RequestID: payload.RequestID,
+					SessionID: sessionID,
+					Payload:   marshalJSON(payload),
+				})
+			}
+			if ctrl.GetStatus() == plan.StatusPendingReview {
+				planText, allowed, _ := ctrl.GetPlan()
+				payload := types.PlanApprovalAskedPayload{
+					RequestID:      ctrl.CurrentApprovalRequestID(),
+					SessionID:      sessionID,
+					Plan:           planText,
+					AllowedPrompts: allowedPromptPayloads(allowed),
+				}
+				out = append(out, PendingInteraction{
+					Kind:      "plan.approval",
+					RequestID: payload.RequestID,
+					SessionID: sessionID,
+					Payload:   marshalJSON(payload),
+				})
+			}
+		}
+	}
+	return out
+}
+
+// RespondPermission 按 RequestID 答复工具审批。
+// 过期/未知 ID 返回错误，绝不投给「当前」的等待者。
+func (s *Service) RespondPermission(requestID string, d permission.Decision) error {
+	if s.deps.Broker == nil {
+		return fmt.Errorf("no permission broker wired")
+	}
+	if !s.deps.Broker.RespondPermission(requestID, d) {
+		return fmt.Errorf("permission request %q is stale or unknown", requestID)
+	}
+	return nil
+}
+
+// RespondQuestions 按 RequestID 答复澄清提问。
+func (s *Service) RespondQuestions(sessionID, requestID string, answers map[string]string) error {
+	ctrl := s.controllerFor(sessionID)
+	if ctrl == nil {
+		return fmt.Errorf("no plan controller for session %q", sessionID)
+	}
+	if !ctrl.SubmitAnswersByID(requestID, answers) {
+		return fmt.Errorf("question request %q is stale or unknown", requestID)
+	}
+	return nil
+}
+
+// RespondPlanApproval 按 RequestID 批准/驳回方案。approved=false 时 reason 说明来源。
+func (s *Service) RespondPlanApproval(sessionID, requestID string, approved bool, reason string) error {
+	ctrl := s.controllerFor(sessionID)
+	if ctrl == nil {
+		return fmt.Errorf("no plan controller for session %q", sessionID)
+	}
+	if approved {
+		if !ctrl.ApprovePlanByID(requestID) {
+			return fmt.Errorf("plan approval request %q is stale or unknown", requestID)
+		}
+		return nil
+	}
+	if !ctrl.RejectPlanByID(requestID, reason) {
+		return fmt.Errorf("plan approval request %q is stale or unknown", requestID)
+	}
+	return nil
+}
+
+// controllerFor 解析会话的计划控制器。
+func (s *Service) controllerFor(sessionID string) *plan.Controller {
+	if s.deps.Plans == nil {
+		return nil
+	}
+	return s.deps.Plans(sessionID)
+}

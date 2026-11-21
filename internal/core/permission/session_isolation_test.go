@@ -102,3 +102,39 @@ func TestEmptySessionKeepsLegacyBehavior(t *testing.T) {
 		t.Fatal("anonymous grant must not leak into a real session")
 	}
 }
+
+// 验证不同会话可拥有不同权限模式且即时独立生效
+func TestSessionModeIsIsolatedPerSession(t *testing.T) {
+	svc := NewService(Options{Mode: ModeGuarded}, testRisk)
+
+	// 默认都是 Guarded：写命令需确认 Ask
+	reqA := bashReq("sess_a", "danger-build")
+	reqB := bashReq("sess_b", "danger-build")
+
+	d, _ := svc.Check(context.Background(), reqA)
+	if d.Kind != Ask {
+		t.Fatalf("sess_a should be Ask by default, got %s", d.Kind)
+	}
+
+	// 将 sess_a 设置为 ModeYolo
+	svc.SetModeFor("sess_a", ModeYolo)
+
+	// sess_a 立即变为 Allow
+	d, _ = svc.Check(context.Background(), reqA)
+	if d.Kind != Allow {
+		t.Fatalf("sess_a should be Allow in yolo mode, got %s", d.Kind)
+	}
+
+	// sess_b 保持不变，仍为 Ask
+	d, _ = svc.Check(context.Background(), reqB)
+	if d.Kind != Ask {
+		t.Fatalf("sess_b should remain Ask, got %s", d.Kind)
+	}
+
+	// 回收 sess_a 后重置回全局模式
+	svc.RevokeSession("sess_a")
+	d, _ = svc.Check(context.Background(), reqA)
+	if d.Kind != Ask {
+		t.Fatalf("sess_a should revert to global default after revoke, got %s", d.Kind)
+	}
+}

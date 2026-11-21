@@ -43,6 +43,25 @@ type Automation struct {
 	TimeoutMinutes int `json:"timeout_minutes,omitempty"`
 }
 
+// Clone 返回任务的独立快照（副本）。
+//
+// 修复数据竞态（known-issues §2）：Store 之前把活指针交给读方，
+// executeTask 在任务协程里直接改字段（LastRun/Status/RunCount/...），
+// 与读方（测试轮询 / List 展示 / 调度扫描）并发访问同一对象，-race 稳定报红。
+// 快照语义：Store 内部对象只被整体替换（Add/Update），不被原地改写；
+// 读方拿到的永远是独立副本，写方在自己的副本上改完再 Update 提交。
+func (a *Automation) Clone() *Automation {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.LastRun != nil {
+		t := *a.LastRun
+		cp.LastRun = &t
+	}
+	return &cp
+}
+
 // CreateOptions 创建自动化任务的选项
 type CreateOptions struct {
 	Title           string `json:"title"`

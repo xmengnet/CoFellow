@@ -2,10 +2,10 @@ package skills
 
 import (
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"os"
 	"path/filepath"
 	"strings"
-	"gopkg.in/yaml.v3"
 )
 
 // Skill 表示一个可装载的指令与工作流技能
