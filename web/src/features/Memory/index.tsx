@@ -92,15 +92,15 @@ export const MemoryView: React.FC = () => {
         flex: 1,
         height: '100%',
         overflowY: 'auto',
-        backgroundColor: 'var(--color-bg-layout)',
+        backgroundColor: 'transparent',
         position: 'relative',
       }}
     >
       <div
         style={{
-          padding: '22px 28px 18px 28px',
-          borderBottom: '1px solid var(--color-border)',
-          backgroundColor: 'var(--color-bg-container)',
+          padding: '20px 24px 16px 24px',
+          borderBottom: '1px solid var(--color-border-secondary)',
+          backgroundColor: 'transparent',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -114,8 +114,8 @@ export const MemoryView: React.FC = () => {
               width: 32,
               height: 32,
               borderRadius: 'var(--radius-sm)',
-              backgroundColor: 'var(--color-primary-bg)',
-              color: 'var(--color-primary)',
+              backgroundColor: 'var(--color-fill-tertiary)',
+              color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -124,8 +124,8 @@ export const MemoryView: React.FC = () => {
             <Brain size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>长期记忆</div>
-            <div style={{ fontSize: 11.5, color: 'var(--color-text-tertiary)' }}>
+            <div style={{ fontSize: 20, fontWeight: 600 }}>长期记忆</div>
+            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
               {items.length} 条记忆 · 规范 {counts.feedback} · 项目 {counts.project} · 引用{' '}
               {counts.reference}
             </div>
@@ -141,7 +141,7 @@ export const MemoryView: React.FC = () => {
               padding: '5px 9px',
               borderRadius: 'var(--radius-sm)',
               backgroundColor: 'var(--color-bg-container-secondary)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
               width: 240,
             }}
           >
@@ -177,7 +177,7 @@ export const MemoryView: React.FC = () => {
               width: 28,
               height: 28,
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
               color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
@@ -198,7 +198,7 @@ export const MemoryView: React.FC = () => {
               borderRadius: 'var(--radius-md)',
               backgroundColor: 'var(--color-error-bg)',
               color: 'var(--color-error)',
-              fontSize: 12.5,
+              fontSize: 12,
             }}
           >
             {error}
@@ -206,7 +206,7 @@ export const MemoryView: React.FC = () => {
         )}
 
         {loading && items.length === 0 && (
-          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 13 }}>
+          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 14 }}>
             正在读取记忆索引...
           </div>
         )}
@@ -239,7 +239,7 @@ export const MemoryView: React.FC = () => {
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
               {query ? '没有匹配的记忆' : '还没有沉淀记忆'}
             </div>
-            <div style={{ fontSize: 12.5, color: 'var(--color-text-secondary)' }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
               {query
                 ? '换个关键字试试，或清空搜索查看全部。'
                 : 'Agent 会在轮次结束后自动提炼值得长期保留的经验与项目背景。'}
@@ -264,8 +264,8 @@ export const MemoryView: React.FC = () => {
                   padding: '14px 16px',
                   borderRadius: 'var(--radius-md)',
                   backgroundColor: 'var(--color-bg-container)',
-                  border: '1px solid var(--color-border)',
-                  boxShadow: 'var(--shadow-sm)',
+                  border: '1px solid var(--color-border-secondary)',
+                  boxShadow: 'none',
                   cursor: 'pointer',
                   display: 'flex',
                   flexDirection: 'column',
@@ -276,7 +276,7 @@ export const MemoryView: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span
                     style={{
-                      fontSize: 10.5,
+                      fontSize: 11,
                       fontWeight: 600,
                       padding: '1px 7px',
                       borderRadius: 'var(--radius-full)',
@@ -288,7 +288,7 @@ export const MemoryView: React.FC = () => {
                   </span>
                   <span
                     style={{
-                      fontSize: 10.5,
+                      fontSize: 11,
                       color: 'var(--color-text-tertiary)',
                       fontFamily: 'var(--font-mono)',
                       whiteSpace: 'nowrap',
@@ -300,7 +300,7 @@ export const MemoryView: React.FC = () => {
                   </span>
                 </div>
 
-                <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.4 }}>{item.title}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>{item.title}</div>
 
                 <div
                   style={{
@@ -358,7 +358,7 @@ export const MemoryView: React.FC = () => {
               width: 'min(560px, 100%)',
               height: '100%',
               backgroundColor: 'var(--color-bg-container)',
-              borderLeft: '1px solid var(--color-border)',
+              borderLeft: '1px solid var(--color-border-secondary)',
               boxShadow: 'var(--shadow-lg)',
               display: 'flex',
               flexDirection: 'column',
@@ -367,7 +367,7 @@ export const MemoryView: React.FC = () => {
             <div
               style={{
                 padding: '16px 18px',
-                borderBottom: '1px solid var(--color-border)',
+                borderBottom: '1px solid var(--color-border-secondary)',
                 display: 'flex',
                 alignItems: 'flex-start',
                 justifyContent: 'space-between',
@@ -398,7 +398,7 @@ export const MemoryView: React.FC = () => {
                     width: 28,
                     height: 28,
                     borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--color-border)',
+                    border: '1px solid var(--color-border-secondary)',
                     color: 'var(--color-error)',
                     display: 'flex',
                     alignItems: 'center',
@@ -417,7 +417,7 @@ export const MemoryView: React.FC = () => {
                     width: 28,
                     height: 28,
                     borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--color-border)',
+                    border: '1px solid var(--color-border-secondary)',
                     color: 'var(--color-text-secondary)',
                     display: 'flex',
                     alignItems: 'center',

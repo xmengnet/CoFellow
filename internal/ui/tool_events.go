@@ -1,5 +1,12 @@
 package ui
 
+import (
+	"os"
+	"path/filepath"
+
+	"zcode-go/internal/ui/components"
+)
+
 // 本文件承载「工具执行过程可见」能力。
 //
 // 改造前：工具卡只在整轮结束、从历史里回填时一次性出现，且全部标记为 completed。
@@ -56,7 +63,68 @@ func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, fai
 		}
 		upsertToolEnd(msg, callID, name, output, failed)
 		rebuildDerived(msg)
+
+		// 实时将代码修改或新建文件增量同步到 Artifacts
+		if !failed && isFileModificationTool(name) {
+			input := ""
+			if t := findToolItem(msg, callID); t != nil {
+				input = t.Input
+			}
+			app.upsertArtifactFromToolLocked(callID, name, input, output)
+		}
 	})
+}
+
+// upsertArtifactFromToolLocked 在工具完成时实时更新或添加代码产物
+func (app *ChatApp) upsertArtifactFromToolLocked(callID, name, rawInput, output string) {
+	filePath := parseFilePath(name, rawInput, output)
+	if filePath == "" || filePath == name {
+		return
+	}
+
+	content := extractFileContent(rawInput)
+	resolvedPath := filePath
+	ws := app.resolveCurrentWorkspaceRoot()
+	if !filepath.IsAbs(resolvedPath) && ws != "" {
+		resolvedPath = filepath.Join(ws, resolvedPath)
+	}
+	if content == "" {
+		if data, err := os.ReadFile(resolvedPath); err == nil {
+			content = string(data)
+		} else if data, err := os.ReadFile(filePath); err == nil {
+			content = string(data)
+		}
+	}
+
+	diffText := output
+	if !isUnifiedDiff(diffText) && content != "" {
+		diffText = buildNewFileDiff(filePath, content)
+	}
+
+	item := &components.ArtifactItem{
+		ID:       callID,
+		Path:     filePath,
+		Type:     "diff",
+		Title:    filepath.Base(filePath),
+		Content:  content,
+		DiffText: diffText,
+	}
+
+	normKey := filepath.Clean(filePath)
+	updated := false
+	for i, existing := range app.Artifacts {
+		if filepath.Clean(existing.Path) == normKey {
+			app.Artifacts[i] = item
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		app.Artifacts = append(app.Artifacts, item)
+	}
+	if app.SelectedArtifactID == "" {
+		app.SelectedArtifactID = callID
+	}
 }
 
 // RefreshFromAgent 请求一次界面重绘。

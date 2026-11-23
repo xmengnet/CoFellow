@@ -260,10 +260,7 @@ func (f *fakeTestModelClient) Chat(ctx context.Context, messages []types.ModelMe
 
 // TestSessionModelSwitchNextRoundEffective 验证在当前会话中切换模型后，专属 Runner 立即同步，下一轮执行立即生效
 func TestSessionModelSwitchNextRoundEffective(t *testing.T) {
-	home := t.TempDir()
-	prev := config.AppHome()
-	config.SetCustomAppHome(home)
-	defer config.SetCustomAppHome(prev)
+	home := useTempAppHome(t)
 
 	dbPath := filepath.Join(home, "sessions.db")
 	store, err := session.NewSqliteSessionStore(dbPath)

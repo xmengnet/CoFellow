@@ -80,6 +80,10 @@ type Session struct {
 	// OnUpdate 在每次有输出写入后被调用（在读取协程内），UI 用它触发重绘。
 	OnUpdate func()
 
+	// listeners 记录实时输出订阅者（如 WebSocket 客户端流式下发）
+	nextListenerID uint64
+	listeners      map[uint64]func([]byte)
+
 	// history 保存滚出屏幕顶部的行（最旧在前），供滚轮回看。
 	history [][]Cell
 }
@@ -126,9 +130,10 @@ func New(dir string, cols, rows int) (*Session, error) {
 	}
 
 	s := &Session{
-		pty: ptmx,
-		cmd: cmd,
-		vt:  vt10x.New(vt10x.WithSize(cols, rows)),
+		pty:       ptmx,
+		cmd:       cmd,
+		vt:        vt10x.New(vt10x.WithSize(cols, rows)),
+		listeners: make(map[uint64]func([]byte)),
 	}
 
 	go s.readLoop()
@@ -163,9 +168,20 @@ func (s *Session) readLoop() {
 				s.title = s.vt.Title()
 			}
 			cb := s.OnUpdate
+			var notifyList []func([]byte)
+			if len(s.listeners) > 0 {
+				notifyList = make([]func([]byte), 0, len(s.listeners))
+				for _, fn := range s.listeners {
+					notifyList = append(notifyList, fn)
+				}
+			}
 			s.mu.Unlock()
+
 			if cb != nil {
 				cb()
+			}
+			for _, fn := range notifyList {
+				fn(buf[:n])
 			}
 		}
 		if err != nil {
@@ -181,6 +197,27 @@ func (s *Session) readLoop() {
 			}
 			return
 		}
+	}
+}
+
+// AddOutputListener 注册一个原始输出监听器，返回用于注销的清理函数。
+func (s *Session) AddOutputListener(listener func([]byte)) func() {
+	if listener == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listeners == nil {
+		s.listeners = make(map[uint64]func([]byte))
+	}
+	s.nextListenerID++
+	id := s.nextListenerID
+	s.listeners[id] = listener
+
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.listeners, id)
 	}
 }
 

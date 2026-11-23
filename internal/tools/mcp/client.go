@@ -67,6 +67,63 @@ type Client struct {
 	sseCancel  context.CancelFunc
 	// sessionID 是 Streamable HTTP 的 Mcp-Session-Id，拿到后后续请求必须回传。
 	sessionID string
+	// headers 是配置里声明的自定义请求头（多为鉴权信息），HTTP/SSE 每次请求都要带上。
+	headers http.Header
+	// timeout 只作用于远程传输；stdio 子进程的启动与调用由 ctx 控制。
+	timeout time.Duration
+	// protocolVersion 同时用于 initialize 参数和 MCP-Protocol-Version 请求头。
+	protocolVersion string
+}
+
+// DefaultProtocolVersion 是未显式配置时使用的 MCP 协议版本。
+const DefaultProtocolVersion = "2024-11-05"
+
+// RemoteOptions 描述 HTTP/SSE 远程 MCP 的连接参数。
+type RemoteOptions struct {
+	// Headers 原样写入请求头，允许覆盖 Authorization、X-API-Key 等服务端鉴权头。
+	Headers map[string]string
+	// Timeout 为单次请求与 SSE 建链预算；0 表示沿用默认值。
+	Timeout time.Duration
+	// ProtocolVersion 为空或 "auto" 时使用 DefaultProtocolVersion。
+	ProtocolVersion string
+}
+
+// normalizeProtocolVersion 把配置里的下拉值收敛成实际协议版本。
+func normalizeProtocolVersion(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto", "legacy":
+		return DefaultProtocolVersion
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+// cloneHeaders 过滤空 key，避免把非法请求头写进 http.Request。
+func cloneHeaders(in map[string]string) http.Header {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(http.Header, len(in))
+	for key, value := range in {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		out.Set(key, value)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// applyHeaders 写入用户自定义头；协议关键头由调用方在之后设置，避免被误覆盖。
+func (c *Client) applyHeaders(req *http.Request) {
+	for key, values := range c.headers {
+		for _, value := range values {
+			req.Header.Set(key, value)
+		}
+	}
 }
 
 // NewStdioClient 从任意 io.ReadWriteCloser 创建 MCP 客户端 (支持真实子进程或单测 Mock 管道)
@@ -82,11 +139,23 @@ func NewStdioClient(in io.WriteCloser, out io.Reader) *Client {
 
 // NewHTTPClient 创建 Streamable HTTP 客户端。真正的握手发生在 Initialize。
 func NewHTTPClient(endpoint string) *Client {
+	return NewHTTPClientWithOptions(endpoint, RemoteOptions{})
+}
+
+// NewHTTPClientWithOptions 创建带鉴权头与超时的 Streamable HTTP 客户端。
+func NewHTTPClientWithOptions(endpoint string, opts RemoteOptions) *Client {
+	timeout := opts.Timeout
+	if timeout < 0 {
+		timeout = 0
+	}
 	return &Client{
-		remote:     "http",
-		httpClient: &http.Client{},
-		pending:    make(map[int64]chan *JSONRPCResponse),
-		endpoint:   strings.TrimSpace(endpoint),
+		remote:          "http",
+		httpClient:      &http.Client{Timeout: timeout},
+		pending:         make(map[int64]chan *JSONRPCResponse),
+		endpoint:        strings.TrimSpace(endpoint),
+		headers:         cloneHeaders(opts.Headers),
+		timeout:         timeout,
+		protocolVersion: normalizeProtocolVersion(opts.ProtocolVersion),
 	}
 }
 
@@ -96,22 +165,34 @@ func NewHTTPClient(endpoint string) *Client {
 // cancel 自己的 ctx，如果直接继承，SSE 连接会立刻断开，工具全部失效。
 // 这里用独立 context，只在 Close 时取消；建链超时由 ResponseHeaderTimeout 兜底。
 func NewSSEClient(endpoint string) (*Client, error) {
+	return NewSSEClientWithOptions(endpoint, RemoteOptions{})
+}
+
+// NewSSEClientWithOptions 建立带鉴权头的 legacy SSE 长连接。
+func NewSSEClientWithOptions(endpoint string, opts RemoteOptions) (*Client, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return nil, fmt.Errorf("empty sse endpoint")
 	}
 
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.ResponseHeaderTimeout = timeout
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		remote:     "sse",
-		httpClient: &http.Client{Transport: transport},
-		pending:    make(map[int64]chan *JSONRPCResponse),
-		endpoint:   endpoint,
-		sseReady:   make(chan struct{}),
-		sseCancel:  cancel,
+		remote:          "sse",
+		httpClient:      &http.Client{Transport: transport},
+		pending:         make(map[int64]chan *JSONRPCResponse),
+		endpoint:        endpoint,
+		sseReady:        make(chan struct{}),
+		sseCancel:       cancel,
+		headers:         cloneHeaders(opts.Headers),
+		timeout:         timeout,
+		protocolVersion: normalizeProtocolVersion(opts.ProtocolVersion),
 	}
 
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, endpoint, nil)
@@ -119,7 +200,9 @@ func NewSSEClient(endpoint string) (*Client, error) {
 		cancel()
 		return nil, fmt.Errorf("build sse request failed: %w", err)
 	}
+	c.applyHeaders(req)
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", c.protocolVersion)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -296,11 +379,11 @@ func (c *Client) awaitResponse(ctx context.Context, reqID int64, ch chan *JSONRP
 func (c *Client) Notify(method string, params any) error {
 	switch c.remote {
 	case "http":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), c.remoteRequestTimeout())
 		defer cancel()
 		return c.postHTTP(ctx, JSONRPCRequest{JSONRPC: "2.0", Method: method, Params: params})
 	case "sse":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), c.remoteRequestTimeout())
 		defer cancel()
 		return c.postSSE(ctx, JSONRPCRequest{JSONRPC: "2.0", Method: method, Params: params})
 	}
@@ -317,6 +400,14 @@ func (c *Client) Notify(method string, params any) error {
 	data = append(data, '\n')
 	_, err = c.stdin.Write(data)
 	return err
+}
+
+// remoteRequestTimeout 为通知类请求提供兜底预算；显式配置优先。
+func (c *Client) remoteRequestTimeout() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return 30 * time.Second
 }
 
 // ProcessID 返回 stdio 子进程 PID；非 stdio 传输或进程已退出返回 0。
@@ -434,10 +525,10 @@ func (c *Client) doHTTP(ctx context.Context, payload []byte) (*http.Response, er
 	if err != nil {
 		return nil, fmt.Errorf("build mcp http request failed: %w", err)
 	}
+	c.applyHeaders(req)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	// 初始化之后服务端会校验协议版本；统一带上，避免严格实现直接 400。
-	req.Header.Set("MCP-Protocol-Version", "2024-11-05")
+	req.Header.Set("MCP-Protocol-Version", c.protocolVersion)
 
 	c.mu.Lock()
 	sessionID := c.sessionID
@@ -513,8 +604,10 @@ func (c *Client) postSSE(ctx context.Context, req JSONRPCRequest) error {
 	if err != nil {
 		return fmt.Errorf("build mcp sse message request failed: %w", err)
 	}
+	c.applyHeaders(httpReq)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	httpReq.Header.Set("MCP-Protocol-Version", c.protocolVersion)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -680,8 +773,12 @@ func scanSSE(r io.Reader, handle func(event, data string) bool) error {
 
 // Initialize 执行 MCP 握手协议
 func (c *Client) Initialize(ctx context.Context) error {
+	version := c.protocolVersion
+	if version == "" {
+		version = DefaultProtocolVersion
+	}
 	params := map[string]any{
-		"protocolVersion": "2024-11-05",
+		"protocolVersion": version,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]string{
 			"name":    "CoFellow",
@@ -790,4 +887,72 @@ func (a *ToolAdapter) Execute(ctx context.Context, input json.RawMessage) (strin
 		return output, fmt.Errorf("mcp tool reported error: %s", output)
 	}
 	return output, nil
+}
+
+// TestOptions 是设置页“测试连接”使用的完整配置快照。
+//
+// 与运行时挂载共用同一套字段，避免测试通过但保存后因缺 Headers/Timeout 失败。
+type TestOptions struct {
+	Transport       string
+	Command         string
+	Args            []string
+	Env             map[string]string
+	Headers         map[string]string
+	Endpoint        string
+	Timeout         time.Duration
+	ProtocolVersion string
+}
+
+// TestConnection 测试指定 MCP 服务配置的连通性与握手结果，返回成功发现的工具名称列表。
+func TestConnection(ctx context.Context, opts TestOptions) ([]string, error) {
+	var (
+		client *Client
+		err    error
+	)
+	remoteOpts := RemoteOptions{
+		Headers:         opts.Headers,
+		Timeout:         opts.Timeout,
+		ProtocolVersion: opts.ProtocolVersion,
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.Transport)) {
+	case "http":
+		if strings.TrimSpace(opts.Endpoint) == "" {
+			return nil, fmt.Errorf("HTTP 端点 URL 不能为空")
+		}
+		client = NewHTTPClientWithOptions(opts.Endpoint, remoteOpts)
+	case "sse":
+		if strings.TrimSpace(opts.Endpoint) == "" {
+			return nil, fmt.Errorf("SSE 端点 URL 不能为空")
+		}
+		client, err = NewSSEClientWithOptions(opts.Endpoint, remoteOpts)
+	default: // stdio
+		if strings.TrimSpace(opts.Command) == "" {
+			return nil, fmt.Errorf("启动命令 (Command) 不能为空")
+		}
+		client, err = StartSubprocessClient(opts.Command, opts.Args, opts.Env)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("启动连接失败: %w", err)
+	}
+	defer client.Close()
+
+	// 执行 initialize 握手协议
+	if err := client.Initialize(ctx); err != nil {
+		return nil, fmt.Errorf("初始化握手失败: %w", err)
+	}
+
+	// 探测暴露的 tools
+	toolsList, err := client.ListTools(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("获取工具列表失败: %w", err)
+	}
+
+	names := make([]string, 0, len(toolsList))
+	for _, t := range toolsList {
+		if t.Name != "" {
+			names = append(names, t.Name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }

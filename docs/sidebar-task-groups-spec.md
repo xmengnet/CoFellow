@@ -71,6 +71,9 @@ func SidebarGroupOptions(metas []session.SessionMeta) []string
 // 移动任务；空串表示移出分组。成功时 Toast，失败时错误 Toast 并返回 false。
 func (app *ChatApp) MoveSessionToGroup(id, group string) bool
 
+// 移动任务到项目；空串表示移出项目成为独立任务。成功时 Toast 并继承目标项目执行偏好。
+func (app *ChatApp) MoveSessionToProject(id, projectID string) bool
+
 // 项目行菜单：返回 mygo 菜单的 open 指针，「⋯」点击时翻转它。
 func (app *ChatApp) projectContextMenu(c *ui.Context, row ui.Element, p *ProjectItem, tk *theme.Tokens) *bool
 
@@ -130,6 +133,8 @@ pointer down on ⋯
 9. 「移出分组」后任务回到「按分组」视图的「未分组」。
 10. 新建任务（草稿提交）的 `GroupID` 为空，不会自动进入任何分组。
 11. 分组移动失败（存储报错）时弹错误 Toast，任务归属不变。
+12. 任务右键「移动到项目」子菜单展示全部可用项目与「移出项目」选项；点击后将会话 ProjectID 落盘至 SQLite，并触发项目模型与权限偏好继承。
+13. 项目实体统一收口至内核 `internal/project.Store`，共享 SQLite 数据持久化与 `projects.json` 自动平滑迁移。
 
 ## 7. 非目标
 

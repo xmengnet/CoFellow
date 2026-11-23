@@ -142,9 +142,18 @@ func TestProjectorReportsMissingRequiredUserConfig(t *testing.T) {
 }
 
 // TestProjectorProjectsHTTPMCPServer 覆盖 http 型 MCP：URL 从 userConfig 展开，
-// 握手成功后工具应带插件命名空间注册。
+// 鉴权头支持 userConfig 与宿主环境变量展开，握手成功后工具应带插件命名空间注册。
 func TestProjectorProjectsHTTPMCPServer(t *testing.T) {
+	const remoteToken = "remote" + "-token"
+	t.Setenv("ZCODE_GO_PLUGIN_HEADER_TEST", "from-host-env")
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+remoteToken {
+			t.Errorf("unexpected Authorization header: %q", got)
+		}
+		if got := r.Header.Get("X-Plugin-Mode"); got != "from-host-env" {
+			t.Errorf("unexpected X-Plugin-Mode header: %q", got)
+		}
 		var req struct {
 			ID     int64  `json:"id"`
 			Method string `json:"method"`
@@ -187,9 +196,21 @@ func TestProjectorProjectsHTTPMCPServer(t *testing.T) {
 	manifest := `{
 		"name": "remote-plugin",
 		"version": "1.0.0",
-		"userConfig": {"endpoint": {"type": "string", "required": true}},
+		"userConfig": {
+			"endpoint": {"type": "string", "required": true},
+			"token": {"type": "string", "required": true}
+		},
 		"mcpServers": {
-			"remote": {"type": "http", "url": "${user_config.endpoint}"}
+			"remote": {
+				"type": "http",
+				"url": "${user_config.endpoint}",
+				"headers": {
+					"Authorization": "Bearer ${user_config.token}",
+					"X-Plugin-Mode": "${ZCODE_GO_PLUGIN_HEADER_TEST}"
+				},
+				"timeoutMs": 15000,
+				"protocolVersion": "2024-11-05"
+			}
 		}
 	}`
 	_ = os.WriteFile(filepath.Join(pluginDir, ".zcode-plugin", "plugin.json"), []byte(manifest), 0o644)
@@ -201,7 +222,7 @@ func TestProjectorProjectsHTTPMCPServer(t *testing.T) {
 		Version:     "1.0.0",
 		InstallPath: pluginDir,
 		Enabled:     true,
-		UserConfig:  map[string]string{"endpoint": server.URL},
+		UserConfig:  map[string]string{"endpoint": server.URL, "token": remoteToken},
 	}
 	if err := store.SaveInstalled(record); err != nil {
 		t.Fatalf("SaveInstalled failed: %v", err)

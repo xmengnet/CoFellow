@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -335,62 +336,26 @@ func (app *ChatApp) renderArchiveDeleteDialog(c *ui.Context, tk *theme.Tokens) {
 		return
 	}
 
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.55))
-		panel.Width(440).Padding(20).Radius(12).AlignItems(ui.Stretch).Gap(14).
-			Background(tk.BgElevated).Border(1, tk.Border)
-		panel.Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
-
-		panel.Children(func() {
-			display.Text(c, fmt.Sprintf("删除 %d 个归档会话？", len(targets)), display.TextProps{
-				FontSize: FontTitle, Strong: true,
-			})
-			display.Text(c, "会话记录会从磁盘永久删除，操作无法撤销。", display.TextProps{
-				Type: display.TextSecondary, FontSize: FontSmall,
-			})
-
-			shown := targets
-			if len(shown) > 6 {
-				shown = shown[:6]
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.Title)
+	}
+	appConfirm(c, &st.ConfirmOpen, 440, appConfirmProps{
+		Title:        fmt.Sprintf("删除 %d 个归档会话？", len(targets)),
+		Description:  "会话记录会从磁盘永久删除，操作无法撤销。",
+		Items:        names,
+		ConfirmLabel: "删除",
+		Danger:       true,
+		OnConfirm: func() {
+			ids := make([]string, 0, len(targets))
+			for _, target := range targets {
+				ids = append(ids, target.ID)
 			}
-			ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).Gap(2).
-				Background(tk.FillTertiary).Children(func() {
-				for _, target := range shown {
-					display.Text(c, target.Title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
-				}
-				if len(targets) > len(shown) {
-					display.Text(c, fmt.Sprintf("等 %d 个会话", len(targets)), display.TextProps{
-						Type: display.TextSecondary, FontSize: FontCaption,
-					})
-				}
-			})
-
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				if action.Button(c, "取消", action.ButtonProps{
-					Variant: action.Default, Size: theme.Middle,
-				}).Clicked() {
-					open = false
-				}
-				remove := action.Button(c, "删除", action.ButtonProps{
-					Variant: action.Default, Size: theme.Middle,
-				})
-				remove.Background(tk.ErrorFill).Border(1, tk.ErrorBorder).TextColor(tk.ErrorText)
-				if remove.Clicked() {
-					ids := make([]string, 0, len(targets))
-					for _, target := range targets {
-						ids = append(ids, target.ID)
-					}
-					app.deleteArchivedSessions(ids)
-					open = false
-				}
-			})
-		})
+			app.deleteArchivedSessions(ids)
+		},
 	})
 
-	if !open {
-		st.ConfirmOpen = false
+	if !st.ConfirmOpen {
 		st.PendingDelete = nil
 	}
 }
@@ -402,9 +367,11 @@ func (app *ChatApp) restoreArchivedSession(id string) {
 	}
 	if err := app.SessionStore.SetSessionArchived(id, false); err != nil {
 		app.StatusMessage = "恢复归档会话失败: " + err.Error()
+		app.toast(feedback.ToastError, "恢复归档会话失败", err.Error())
 		return
 	}
 	app.StatusMessage = "已恢复归档会话"
+	app.toast(feedback.ToastSuccess, "已恢复归档会话", "")
 }
 
 // restoreArchivedSessions 批量恢复归档会话，返回成功数量。
@@ -420,6 +387,7 @@ func (app *ChatApp) restoreArchivedSessions(ids []string) int {
 	}
 	if restored > 0 {
 		app.StatusMessage = fmt.Sprintf("已恢复 %d 个归档会话", restored)
+		app.toast(feedback.ToastSuccess, "归档会话已恢复", fmt.Sprintf("已恢复 %d 个归档会话", restored))
 	}
 	return restored
 }
@@ -497,5 +465,6 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 
 	app.saveSidebarState()
 	app.StatusMessage = fmt.Sprintf("已删除 %d 个归档会话", deleted)
+	app.toast(feedback.ToastSuccess, "归档会话已删除", fmt.Sprintf("已永久删除 %d 个归档会话", deleted))
 	return deleted
 }

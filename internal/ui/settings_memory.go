@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -76,7 +77,12 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 		})
 
 		if st.Notice != "" {
-			display.Text(c, st.Notice, display.TextProps{FontSize: FontCaption}).TextColor(tk.Error)
+			feedback.Alert(c, "记忆设置保存失败", feedback.AlertProps{
+				Type:        feedback.Error,
+				Variant:     feedback.Soft,
+				Description: st.Notice,
+				Selectable:  true,
+			})
 		}
 
 		if !app.MemoryEnabled {
@@ -104,7 +110,12 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState) {
 	if st.LoadError != "" {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			display.Text(c, st.LoadError, display.TextProps{FontSize: FontSmall}).TextColor(tk.Error)
+			feedback.Alert(c, "无法读取记忆目录", feedback.AlertProps{
+				Type:        feedback.Error,
+				Variant:     feedback.Soft,
+				Description: st.LoadError,
+				Selectable:  true,
+			}).Grow(1)
 			if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
 				app.reloadMemoryCatalog(st)
 			}

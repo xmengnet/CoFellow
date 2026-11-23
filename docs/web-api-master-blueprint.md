@@ -1,7 +1,7 @@
 # CoFellow Web API 终极全景接口规划与实施总名单 (Master Blueprint)
 
-> **版本**：v1.5 (Master Edition)  
-> **更新时间**：2026-11-22  
+> **版本**：v1.6 (Master Edition)  
+> **更新时间**：2026-11-23  
 > **维护目标**：向前端团队（LobeHub 风格实现会话）与全栈开发者提供清晰、确定、不模糊的**全量后端接口图谱**。杜绝“走一步看一步”的黑盒感，明确每个接口的职责边界、当前交付状态与后续迭代路线。
 
 ---
@@ -10,7 +10,7 @@
 
 1. [核心架构与数据分层模型](#一核心架构与数据分层模型)
 2. [为什么之前感觉“没有项目列表”和“会话没有具体信息”？](#二为什么之前感觉没有项目列表和会话没有具体信息)
-3. [全景接口总名单汇总表 (全 15 业务域、40 核心接口)](#三全景接口总名单汇总表)
+3. [全景接口总名单汇总表 (全 16 业务域、48 核心接口)](#三全景接口总名单汇总表)
 4. [核心数据模型深度剖析 (会话快照与项目实体)](#四核心数据模型深度剖析)
 5. [分模块接口详细规格清单](#五分模块接口详细规格清单)
 6. [端到端交互闭环验证与分工协作建议](#六端到端交互闭环验证与分工协作建议)
@@ -107,7 +107,15 @@ graph TD
 | **14. 设置项** | `/api/settings/user-instructions` | `GET` | ✅ **已就绪 (v1.5)** | 读取个性化指令（AGENTS.md）与上限/截断状态 |
 | | `/api/settings/user-instructions` | `PUT` | ✅ **已就绪 (v1.5)** | 保存个性化指令（超 100 KiB 返回 413） |
 | | `/api/mcp/servers` | `GET` | ✅ **已就绪 (v1.5)** | 列出 MCP 服务器（命令/参数/环境变量键名，值绝不返回） |
-| **15. 长效扩展 (规划中)** | `/api/sessions/{id}/terminal` | `WS` | ⏳ *K5 演进规划* | 网页端嵌入式 PTY 终端会话交互 |
+| **15. 内置终端 PTY** | `/api/sessions/{id}/terminal` | `WS` | ✅ **已就绪 (v1.6)** | 网页端嵌入式 PTY 终端交互（会话工作区对齐） |
+| | `/api/terminal/ws` | `WS` | ✅ **已就绪 (v1.6)** | 独立工作区 PTY 终端交互（双向流式/尺寸自适应/ping-pong） |
+| **16. 插件市场与插件生态** | `/api/plugins/marketplaces` | `GET` | ✅ **已就绪 (v1.6)** | 插件市场目录列表（官方 CDN + Claude 源，支持搜索/分类/安装态过滤） |
+| | `/api/plugins/marketplaces/refresh` | `POST` | ✅ **已就绪 (v1.6)** | 远端拉取最新市场目录并落盘 |
+| | `/api/plugins/installed` | `GET` | ✅ **已就绪 (v1.6)** | 当前已安装与生效插件清单 |
+| | `/api/plugins/install` | `POST` | ✅ **已就绪 (v1.6)** | 在线安装插件并热重载投影 |
+| | `/api/plugins/{id}/toggle` | `POST` | ✅ **已就绪 (v1.6)** | 切换插件启用/禁用状态并热重载 |
+| | `/api/plugins/{id}` | `DELETE` | ✅ **已就绪 (v1.6)** | 卸载或停用插件并热重载 |
+| | `/api/plugins/diagnostics` | `GET` | ✅ **已就绪 (v1.6)** | 插件投影器诊断快照与报错原因 |
 
 ---
 
@@ -359,13 +367,39 @@ interface SnapshotResponse {
 
 ---
 
+### 5.7 插件市场与嵌入式 PTY 终端接口 (v1.6)
+
+1. **插件市场目录与搜索**：`GET /api/plugins/marketplaces`
+   - 支持 `?q=...` 关键词、`?category=...` 分类、`?installed=true|false` 过滤；
+   - 融合已安装与生效状态（`installed` / `enabled` / `builtin`），支持 390+ 官方与社区插件。
+2. **刷新市场源**：`POST /api/plugins/marketplaces/refresh`
+   - 从 ZCode 官方 CDN 与 Claude 官方 GitHub 拉取最新 `marketplace.json` 并落盘。
+3. **已安装插件查询**：`GET /api/plugins/installed`
+   - 返回全部已装载生效的插件实体（版本、安装路径、启用状态、内置标识）。
+4. **在线安装插件**：`POST /api/plugins/install`
+   - 请求体 `{ "name": "...", "marketplace": "..." }` 或 `{ "id": "name@marketplace" }`；
+   - 自动解压或拉取 GitHub 归档，写入存储并调用内核 `ReprojectPlugins` 立即生效。
+5. **插件启停与卸载**：
+   - 启停切换：`POST /api/plugins/{id}/toggle`，body 可选 `{ "enabled": bool }`；
+   - 卸载插件：`DELETE /api/plugins/{id}`（安装记录移除并热重载投影）。
+6. **插件诊断快照**：`GET /api/plugins/diagnostics`
+   - 获取各插件 MCP / Skill 装载健康状态与排错日志。
+7. **嵌入式 PTY 终端 WebSocket 通道**：
+   - 会话终端：`GET /api/sessions/{id}/terminal` (WS)，自动对齐该会话的物理工作区；
+   - 工作区/独立终端：`GET /api/terminal/ws?dir=...&cols=120&rows=30` (WS)；
+   - 协议：客户端发送 `{"type":"stdin","data":"..."}`、`{"type":"resize","cols":N,"rows":N}` 或原始输入字节流；服务端推送 `{"type":"stdout","data":"..."}`、`{"type":"connected"}` 与 `{"type":"exit"}`。
+
+---
+
 ## 六、端到端交互闭环验证与分工协作建议
 
 ### 6.1 前端团队（LobeHub 风格会话）最佳实践
 1. **顶栏/工作区选择**：调用 `GET /api/projects` 渲染项目切换器；选择项目后调用 `GET /api/sessions?projectId=...` 刷新该项目会话；
 2. **进入会话**：点击会话时调用 `GET /api/sessions/{id}` 获取快照恢复所有历史气泡，然后建立 `GET /api/sessions/{id}/events` SSE 连接监听新动态；
 3. **卡片处理**：当 SSE 收到审批/提问事件或快照中存在 `pendingInteractions` 时，内联渲染交互卡片，提交决策到 `/api/interactions/*`；
-4. **编辑与重发**：用户编辑历史消息时调用 `POST /api/sessions/{id}/truncate`（`index` 取该用户消息下标）后再 `/submit`，不要在前端本地裁剪消息数组。
+4. **编辑与重发**：用户编辑历史消息时调用 `POST /api/sessions/{id}/truncate`（`index` 取该用户消息下标）后再 `/submit`，不要在前端本地裁剪消息数组；
+5. **插件市场**：直接接入 `GET /api/plugins/marketplaces` 与 `POST /api/plugins/install` / `toggle`，无需假数据占位；
+6. **内置终端**：直接基于 `new WebSocket('/api/sessions/' + id + '/terminal')` 挂载 xterm.js 即可运行完整 PTY 会话。
 
 ### 6.2 后端质量基线
-所有上述已就绪接口（v1.0 ~ v1.5）均在 `internal/web/server_test.go` 与 `internal/web/handlers_v15_test.go` 中拥有全自动化集成测试覆盖，且独立构建的纯 Go 二进制 `cmd/web`（约 21MB）零 CGO 依赖、开箱即用。
+所有上述已就绪接口（v1.0 ~ v1.6，共 16 业务域、48 核心接口）均在 `internal/web/server_test.go`、`internal/web/handlers_v15_test.go` 与 `internal/web/handlers_v16_test.go` 中拥有全自动化集成测试覆盖，且独立构建的纯 Go 二进制 `cmd/web`（约 22MB）零 CGO 依赖、开箱即用。

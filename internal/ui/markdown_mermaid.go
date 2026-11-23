@@ -1,0 +1,187 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	mmd "github.com/egoist/mygo/ui/markdown"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/pkg/mermaid"
+)
+
+// 本文件把会话正文的 ```mermaid 代码块接到自研纯 Go Mermaid 流程图引擎（pkg/mermaid）。
+//
+// 改造前：未配置 Options.Code["mermaid"]，退化为默认代码块展示原始 Mermaid 脚本。
+// 改造后：
+//   1. 流式输出未结束时（b.Open == true），平滑保留高亮代码文本，避免闪烁；
+//   2. 代码块闭合后，自动通过自研引擎完成拓扑排版并生成纯 SVG，交给 MyGo ui.Image 矢量渲染；
+//   3. 遭遇非流程图或解析失败时，静默优雅降级为 DefaultCodeBlock，不破坏消息布局；
+//   4. 带有轻量 LRU 内存缓存，避免重复帧对同一图表反复重新计算排版。
+
+const defaultMermaidMaxHeight float32 = 360
+
+type mermaidCacheEntry struct {
+	svgImg   *ui.SVG
+	err      error
+	width    float32
+	height   float32
+	lastUsed time.Time
+	expanded bool
+}
+
+var (
+	mermaidCacheMu sync.Mutex
+	mermaidCache   = make(map[string]*mermaidCacheEntry)
+)
+
+// mermaidCodeBlock 是 MyGo 的 Options.Code["mermaid"] 回调。
+func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
+	// 1. 流式未结束时：保持代码展示，避免每次新字符都触发重绘与报错
+	if b.Open {
+		mmd.DefaultCodeBlock(c, b)
+		return
+	}
+
+	src := strings.TrimSpace(b.Code())
+	if src == "" {
+		mmd.DefaultCodeBlock(c, b)
+		return
+	}
+
+	tk := theme.TokensOf(c)
+	fontSize := float64(app.chatFontSize())
+	cacheKey := fmt.Sprintf("%s|dark:%v|fs:%.1f", src, tk.Dark, fontSize)
+
+	// 2. 检查渲染缓存
+	mermaidCacheMu.Lock()
+	entry, ok := mermaidCache[cacheKey]
+	if ok {
+		entry.lastUsed = time.Now()
+	}
+	mermaidCacheMu.Unlock()
+
+	if !ok {
+		// 3. 执行纯 Go 排版与渲染
+		themeOpts := mermaid.DefaultThemeOptions(tk.Dark)
+		themeOpts.FontSize = fontSize
+
+		svgStr, err := mermaid.Render(src, themeOpts)
+		newEntry := &mermaidCacheEntry{
+			lastUsed: time.Now(),
+		}
+
+		if err == nil {
+			parsed, parseErr := ui.ParseSVG([]byte(svgStr))
+			if parseErr == nil && parsed != nil {
+				newEntry.svgImg = parsed
+				w, h := ui.ImageSize(parsed)
+				newEntry.width = w
+				newEntry.height = h
+			} else {
+				newEntry.err = parseErr
+			}
+		} else {
+			newEntry.err = err
+		}
+
+		mermaidCacheMu.Lock()
+		// 简单容量防膨胀：超出 128 条时清理早期条目
+		if len(mermaidCache) > 128 {
+			for k := range mermaidCache {
+				delete(mermaidCache, k)
+				if len(mermaidCache) <= 96 {
+					break
+				}
+			}
+		}
+		mermaidCache[cacheKey] = newEntry
+		entry = newEntry
+		mermaidCacheMu.Unlock()
+	}
+
+	// 4. 解析失败或非流程图：优雅降级为默认代码块
+	if entry.err != nil || entry.svgImg == nil {
+		mmd.DefaultCodeBlock(c, b)
+		return
+	}
+
+	// 5. 渲染图表卡片
+	card := ui.Column(c).AlignSelf(ui.Stretch).Radius(tk.BorderRadius).
+		Background(tk.FillSecondary).Border(1, tk.BorderSecondary).Clip()
+
+	card.Children(func() {
+		// 5.1 头部工具栏
+		ui.Row(c).AlignItems(ui.Center).Padding(6, 12).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			// 图标 + 标题
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
+				display.Icon(c, lucide.Workflow(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
+				ui.Text(c, "Mermaid 流程图").FontSize(app.chatFontSize() * 0.85).TextColor(tk.TextSecondary)
+			})
+
+			// 展开/收起完整高度切换（仅当图表超出限制高度时展示）
+			if entry.height > defaultMermaidMaxHeight {
+				toggleBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Toggle Height")
+				if toggleBtn.Hovered() {
+					toggleBtn.Background(tk.Fill)
+				}
+				if toggleBtn.Clicked() {
+					mermaidCacheMu.Lock()
+					entry.expanded = !entry.expanded
+					mermaidCacheMu.Unlock()
+				}
+				toggleBtn.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						if entry.expanded {
+							display.Icon(c, lucide.Minimize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+							ui.Text(c, "收起").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+						} else {
+							display.Icon(c, lucide.Maximize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+							ui.Text(c, "展开").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+						}
+					})
+				})
+			}
+
+			// 复制源码按钮
+			copyBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy Mermaid")
+			if copyBtn.Hovered() {
+				copyBtn.Background(tk.Fill)
+			}
+			if copyBtn.Clicked() {
+				c.WriteClipboard(src)
+			}
+			copyBtn.Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+					display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+					ui.Text(c, "复制").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+				})
+			})
+		})
+
+		// 5.2 图表展示区域（居中对齐，支持最大高度限制与滚动）
+		if entry.expanded || entry.height <= defaultMermaidMaxHeight {
+			ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(12, 16).Children(func() {
+				ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
+					ui.Image(c, entry.svgImg).Size(entry.width, entry.height)
+				})
+			})
+		} else {
+			ui.Scroll(c).MaxWidthPercent(100).MaxHeight(defaultMermaidMaxHeight).Children(func() {
+				ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(8, 12).Children(func() {
+					ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
+						ui.Image(c, entry.svgImg).Size(entry.width, entry.height)
+					})
+				})
+			})
+		}
+	})
+}

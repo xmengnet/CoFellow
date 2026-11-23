@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/hooks"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
@@ -28,6 +30,7 @@ import (
 	"zcode-go/internal/memory/store"
 	"zcode-go/internal/model"
 	"zcode-go/internal/plugin"
+	"zcode-go/internal/project"
 	"zcode-go/internal/session"
 	"zcode-go/internal/tools"
 	"zcode-go/internal/ui/components"
@@ -66,6 +69,9 @@ type ChatMessageItem struct {
 	// 不读 TurnLoop 内部计时，避免与用量统计形成第二份事实。
 	TurnStartedAt  time.Time
 	TurnDurationMs time.Duration
+	// Metrics 记录本轮执行质量与用量指标（工时、TPS、缓存命中率、工具分布等），
+	// 由内核层 ComputeTurnMetrics 统一计算，UI 仅做无逻辑直显。
+	Metrics *types.TurnMetrics
 	// Attachments 是用户消息携带的图片/文件（历史消息从 ContentBlock 还原）。
 	Attachments []*Attachment
 	// SourceIndex 指向 CurrentSession.Messages 的下标，用于编辑/重试/分支定位；
@@ -157,6 +163,7 @@ type ChatApp struct {
 	// ReleaseRunner 由宿主注入：删除会话时丢弃它专属的 TurnRunner。
 	ReleaseRunner      func(sessionID string)
 	SessionStore       session.Store
+	ProjectStore       project.Store
 	boundWorkspacePath string
 	CurrentSession     *session.Session
 	// 草稿态：新建任务时先不落盘，只在首条 Prompt 提交时才真正创建会话，
@@ -301,9 +308,13 @@ type ChatApp struct {
 	BuiltinToolCatalog func() []tools.ToolMetadata
 	// LastPromptTokens 是最近一轮最后一个模型步骤的输入 token 数，用于上下文占用展示。
 	LastPromptTokens int
-	LastCachedTokens int
-	LastBreakdown    loop.ContextBreakdown
-	CurrentModel     string
+	// LastTotalInputTokens 是最近一轮所有步骤累加的总输入 token 数（用于准确计算整轮平均缓存命中率）。
+	LastTotalInputTokens int
+	LastCachedTokens     int
+	// LastMetrics 记录最近一轮内核统一计算的执行指标快照。
+	LastMetrics   *types.TurnMetrics
+	LastBreakdown loop.ContextBreakdown
+	CurrentModel  string
 	// CurrentModelLabel 是模型展示名（目录里的 Name，缺省回落到 ID）。
 	CurrentModelLabel string
 	ThoughtLevel      string
@@ -426,11 +437,17 @@ type ChatApp struct {
 	// Shortcuts 当前生效的快捷键映射（保存设置后更新，支持热更新）。
 	Shortcuts map[string]string
 	// Skills 回调与界面状态
+	skillsCacheValid     bool
+	cachedBuiltinTools   []builtinSkillInfo
+	cachedCustomSkills   []SkillItem
 	OnSkillsReload       func()
 	OnSkillDelete        func(name, path string) error
 	SkillFilterScope     string
 	SkillSearchQuery     string
 	OnModelConfigUpdated func(cfg config.ModelConfig)
+	// OnWebSearchConfigUpdated 通知宿主把 WebSearch 来源与凭证热应用到 Runtime。
+	// 与模型配置分开：搜索配置变化不应触发模型客户端重建。
+	OnWebSearchConfigUpdated func(cfg config.WebSearchConfig)
 	// ModelClientFactory 由宿主注入：UI 需要重建模型客户端做本地热替换，
 	// 但子代理的 scoped 流通道要挂在客户端上，而 subagent.Manager 只有 Runtime 有。
 	// 不注入时（无头测试）退化为无 scoped 通道的客户端：父轮正文仍走 TurnSink，不受影响。
@@ -486,6 +503,9 @@ type ChatApp struct {
 	// 插件市场状态 (Plugin Marketplace)
 	PluginStore      *plugin.Store
 	PluginStoreState PluginStoreState
+
+	// HooksRunner 全局生命周期与工具执行钩子执行器
+	HooksRunner *hooks.Runner
 
 	// activeAssist 是「每个会话当前正在接收流式增量的那条 assistant 消息」。
 	//
@@ -585,6 +605,7 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 	app := &ChatApp{
 		Runner:           runner,
 		SessionStore:     sessStore,
+		ProjectStore:     project.NewStore(),
 		MemoryStore:      memStore,
 		Dispatcher:       dispatcher,
 		StatusMessage:    "Ready",
@@ -607,6 +628,9 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		Projects:             LoadProjects(),
 		// 默认进入常规设置（对齐快捷键 mod+, 与状态栏齿轮入口）
 		ActiveSettingsSection: SettingsSectionGeneral,
+	}
+	if hooksCfg, err := hooks.LoadHooks(); err == nil && hooksCfg != nil {
+		app.HooksRunner = hooks.NewRunner(hooksCfg)
 	}
 
 	// 启动时把已保存的权限档位、记忆开关与供应商/模型选择投影到界面。
@@ -1080,10 +1104,18 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 				ui.Spacer(c)
 				ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
 					components.PlanCard(c, planContent, string(status), prompts, func() {
-						_ = ctrl.ApprovePlan()
+						if app.Service != nil && app.CurrentSession != nil {
+							_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, ctrl.CurrentApprovalRequestID(), true, "")
+						} else {
+							_ = ctrl.ApprovePlan()
+						}
 						app.StatusMessage = "Plan approved"
 					}, func() {
-						_ = ctrl.RejectPlan("User rejected")
+						if app.Service != nil && app.CurrentSession != nil {
+							_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, ctrl.CurrentApprovalRequestID(), false, "User rejected")
+						} else {
+							_ = ctrl.RejectPlan("User rejected")
+						}
 						app.StatusMessage = "Plan rejected"
 					}, &app.PlanExpanded)
 				})
@@ -1121,12 +1153,14 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 						app.SelectedAnswers[qText] = label
 					}
 				}, func() {
-					if ctrl != nil {
+					if app.Service != nil && app.CurrentSession != nil {
+						_ = app.Service.RespondQuestions(app.CurrentSession.ID, ctrl.CurrentAskRequestID(), app.SelectedAnswers)
+					} else if ctrl != nil {
 						ctrl.SubmitAnswers(app.SelectedAnswers)
-						// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
-						app.SelectedAnswers = make(map[string]string)
-						app.StatusMessage = "Answers submitted"
 					}
+					// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
+					app.SelectedAnswers = make(map[string]string)
+					app.StatusMessage = "Answers submitted"
 				})
 			})
 			ui.Spacer(c)
@@ -1330,6 +1364,9 @@ func (app *ChatApp) SelectSession(id string) {
 		_ = app.SessionStore.SetSessionUnread(sess.ID, false)
 		sess.Unread = false
 	}
+	if app.ArchiveConfirmID != "" {
+		app.ArchiveConfirmID = ""
+	}
 	// 切换前把当前 Composer 内容存进上一个会话的草稿槽，切完再恢复目标会话的草稿。
 	app.activateSessionLocked(sess, true)
 	app.StatusMessage = fmt.Sprintf("Active: %s", id)
@@ -1373,6 +1410,11 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.ActiveTab = 0 // 新建任务时自动切回对话主视图
 	app.resetPlanStateLocked()
 	app.Messages = nil
+	app.Artifacts = nil
+	app.SelectedArtifactID = ""
+	if app.ArchiveConfirmID != "" {
+		app.ArchiveConfirmID = ""
+	}
 	// 进入草稿态只改变「当前显示哪个会话」，不改变轮次归属：
 	// 别的会话可能仍在执行，那个轮次由它自己的 defer 收尾。
 	app.CurrentSession = nil
@@ -1383,7 +1425,9 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.DraftWorkspacePath = workspacePath
 	app.ShowBackToBottom = false
 	app.LastPromptTokens = 0
+	app.LastTotalInputTokens = 0
 	app.LastCachedTokens = 0
+	app.LastMetrics = nil
 	app.LastBreakdown = loop.ContextBreakdown{}
 	// 项目内新建任务时继承该项目的执行偏好（模型/档位）；未归类任务沿用全局配置。
 	// 回调宿主必须在解锁后进行，否则宿主反向加锁会死锁。
@@ -1652,6 +1696,52 @@ func (app *ChatApp) TriggerImportZCode() {
 	app.StartZCodeImport(sel)
 }
 
+// SubmitSteerOrPrompt 在流式运行期间由 Composer 提交。
+// 优先将输入作为实时引导（Steer）注入到正在运行的当前会话轮次（统一走内核 Service 服务层）；
+// 若会话已停止运行或引导注入失败，则优雅回退至排队提交（Queue）。
+func (app *ChatApp) SubmitSteerOrPrompt(prompt string) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+
+	app.mu.Lock()
+	sess := app.CurrentSession
+	isStreaming := app.isStreamingLocked()
+	app.mu.Unlock()
+
+	if isStreaming && sess != nil {
+		content := types.NewTextContent(prompt)
+		var steerErr error
+		if app.Service != nil {
+			steerErr = app.Service.Steer(sess.ID, content)
+		} else if runner := app.runnerFor(sess.ID, sessionWorkspacePath(sess)); runner != nil {
+			steerErr = runner.Steer(content)
+		} else {
+			steerErr = errors.New("cannot steer: no service or runner")
+		}
+
+		if steerErr == nil {
+			app.mu.Lock()
+			app.nextMsgID++
+			app.Messages = append(app.Messages, &ChatMessageItem{
+				ID:   app.nextMsgID,
+				Role: types.RoleUser,
+				Text: prompt,
+				Done: true,
+			})
+			app.Input = ""
+			app.StatusMessage = "已注入实时引导，Agent 将在下一步执行"
+			app.mu.Unlock()
+			app.toast(feedback.ToastSuccess, "已发送实时引导", "Agent 将在下一步模型推理时读取此指令")
+			app.dispatchUI(func() {})
+			return
+		}
+	}
+
+	app.SubmitPrompt(prompt)
+}
+
 // SubmitPrompt 提交用户问题并启动后台 Agent 轮次（Composer 入口）。
 func (app *ChatApp) SubmitPrompt(prompt string) {
 	// 命令先于附件消费处理：/new 等命令不应把待发送附件一起清掉。
@@ -1903,7 +1993,6 @@ func sessionMetaOf(s *session.Session) session.SessionMeta {
 // SetDraftProject 在草稿态切换归属项目（不落盘，提交时按新归属创建会话）。
 func (app *ChatApp) SetDraftProject(projectID string) {
 	app.mu.Lock()
-	defer app.mu.Unlock()
 
 	app.DraftProjectID = projectID
 	if projectID == "" {
@@ -1914,10 +2003,27 @@ func (app *ChatApp) SetDraftProject(projectID string) {
 		app.DraftWorkspacePath = p.Path
 	}
 	app.StatusMessage = "草稿项目已切换为 " + app.DraftProjectName
+	after := app.applyProjectExecutionLocked(projectID)
+	app.mu.Unlock()
+
+	for _, fn := range after {
+		fn()
+	}
+}
+
+// InvalidateSkillsCache 清空技能与内置工具的 UI 快照缓存，促使下次渲染重新发现与装配
+func (app *ChatApp) InvalidateSkillsCache() {
+	if app == nil {
+		return
+	}
+	app.skillsCacheValid = false
+	app.cachedBuiltinTools = nil
+	app.cachedCustomSkills = nil
 }
 
 // OpenSettings 打开设置面板并初始化配置草稿
 func (app *ChatApp) OpenSettings(section SettingsSectionID) {
+	app.InvalidateSkillsCache()
 	app.mu.Lock()
 	defer app.mu.Unlock()
 
@@ -2054,6 +2160,14 @@ func (app *ChatApp) SaveSettings() {
 	if app.SettingsDraft.Shortcuts != nil {
 		cfg.Shortcuts = config.NormalizeShortcuts(app.SettingsDraft.Shortcuts)
 	}
+	if app.SettingsDraft.MCPServers != nil {
+		cfg.MCPServers = make(map[string]config.MCPServerConfig, len(app.SettingsDraft.MCPServers))
+		for k, v := range app.SettingsDraft.MCPServers {
+			cfg.MCPServers[k] = v
+		}
+	}
+	cfg.WebSearch = app.SettingsDraft.WebSearch
+	cfg.WebSearch.Normalize()
 
 	if err := config.SaveConfig(cfg); err != nil {
 		app.SettingsDraft.SaveResultMessage = fmt.Sprintf("保存失败: %v", err)
@@ -2083,6 +2197,9 @@ func (app *ChatApp) SaveSettings() {
 	}
 	if app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
+	}
+	if app.OnWebSearchConfigUpdated != nil {
+		app.OnWebSearchConfigUpdated(cfg.WebSearch)
 	}
 
 	app.applySelectionToState(cfg, cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel)

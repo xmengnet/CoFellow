@@ -1,10 +1,15 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
+	"zcode-go/internal/ui/components"
 )
 
 // 本文件承载「消息内联编辑、按会话草稿、重新生成与分支」的 UI 状态流转。
@@ -53,6 +58,18 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			flush()
 		case types.RoleUser:
 			flush()
+			plainText := strings.TrimSpace(m.Content.PlainText())
+			if plainText == agentsession.InterruptNotice {
+				// 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户。
+				// 若上一条是助手消息，将其标记为已停止（Failed: true，让折叠标题显示为“已停止”）。
+				if len(app.Messages) > 0 {
+					last := app.Messages[len(app.Messages)-1]
+					if last.Role == types.RoleAssistant {
+						last.Failed = true
+					}
+				}
+				continue
+			}
 			app.nextMsgID++
 			app.Messages = append(app.Messages, &ChatMessageItem{
 				ID:          app.nextMsgID,
@@ -151,6 +168,53 @@ func assistantTurnText(history []types.ModelMessage, after int) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// lastAssistantTurnText 返回 after 之后最后一条 assistant 消息的单段文本（最终答复）。
+// 与 assistantTurnText 不同，它不拼接中间步骤的旁白，用于校准最后一个 text part，
+// 防止中间过程的旁白被重复写入折叠区外部。
+func lastAssistantTurnText(history []types.ModelMessage, after int) string {
+	for i := len(history) - 1; i > after; i-- {
+		if history[i].Role == types.RoleAssistant {
+			return strings.TrimSpace(history[i].Content.Text)
+		}
+	}
+	return ""
+}
+
+// syncTurnPartsFromHistory 在 assistMsg.Parts 为空（无流式事件）时，从历史还原有序 Parts。
+func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelMessage, after int) {
+	if assistMsg == nil || len(history) == 0 {
+		return
+	}
+	for i := after + 1; i < len(history); i++ {
+		m := history[i]
+		switch m.Role {
+		case types.RoleAssistant:
+			if text := strings.TrimSpace(m.Content.Text); text != "" {
+				appendText(assistMsg, text)
+			}
+			for _, tc := range m.ToolCalls {
+				appendTextlessToolPart(assistMsg, tc)
+			}
+		case types.RoleTool:
+			if tool := findToolItem(assistMsg, m.ToolCallID); tool != nil {
+				tool.Output = m.Content.Text
+				tool.State = types.ToolStateCompleted
+			} else {
+				assistMsg.Parts = append(assistMsg.Parts, MessagePart{
+					Kind: PartTool,
+					Tool: &ToolDisplayItem{
+						ToolCallID: m.ToolCallID,
+						ToolName:   "tool",
+						Output:     m.Content.Text,
+						State:      types.ToolStateCompleted,
+					},
+				})
+			}
+		}
+	}
+	rebuildDerived(assistMsg)
+}
+
 // currentDraftKeyLocked 返回 Composer 草稿槽的键；调用方需持有 app.mu。
 func (app *ChatApp) currentDraftKeyLocked() string {
 	if app.CurrentSession != nil && app.CurrentSession.ID != "" {
@@ -219,6 +283,7 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
+	app.rebuildArtifactsLocked(sess.Messages)
 	// 该会话若仍在执行一轮，它的活跃 assistant 消息（正在接收增量）不在
 	// sess.Messages 里（历史只在轮次结束时写回）。hydrate 会重建整个列表，
 	// 若不把它接回去，用户切走再回来会看到「正在跑的内容没了」，
@@ -226,8 +291,33 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	if live := app.activeAssist[sess.ID]; live != nil {
 		app.Messages = append(app.Messages, live)
 	}
+	// 若会话有逐轮用量记录，将最后一轮的指标关联给最后一条完成的助手消息
+	if len(sess.TurnUsages) > 0 && len(app.Messages) > 0 {
+		for j := len(app.Messages) - 1; j >= 0; j-- {
+			msg := app.Messages[j]
+			if msg.Role == types.RoleAssistant && msg.Metrics == nil {
+				lastUsage := sess.TurnUsages[len(sess.TurnUsages)-1]
+				m := types.ComputeTurnMetrics(lastUsage, app.CurrentContextWindow)
+				msg.Metrics = &m
+				if msg.TurnDurationMs == 0 && lastUsage.DurationMs > 0 {
+					msg.TurnDurationMs = time.Duration(lastUsage.DurationMs) * time.Millisecond
+				}
+				break
+			}
+		}
+	}
 	app.LastPromptTokens = estimateContextTokens(sess.Messages)
-	app.LastCachedTokens = 0
+	if len(sess.TurnUsages) > 0 {
+		lastUsage := sess.TurnUsages[len(sess.TurnUsages)-1]
+		metrics := types.ComputeTurnMetrics(lastUsage, app.CurrentContextWindow)
+		app.LastMetrics = &metrics
+		app.LastTotalInputTokens = lastUsage.InputTokens
+		app.LastCachedTokens = lastUsage.CachedTokens
+	} else {
+		app.LastMetrics = nil
+		app.LastTotalInputTokens = 0
+		app.LastCachedTokens = 0
+	}
 	app.LastBreakdown = breakdownForSession(sess)
 	app.restoreInputLocked()
 	app.restoreAttachmentsLocked()
@@ -251,6 +341,88 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	app.ListState.ScrollToEnd()
 }
 
+// rebuildArtifactsLocked 从持久化历史消息中提炼并去重生成本会话的全部代码产物与变更文件。
+// 调用方需持有 app.mu。
+func (app *ChatApp) rebuildArtifactsLocked(history []types.ModelMessage) {
+	toolOutputs := make(map[string]string)
+	for _, m := range history {
+		if m.Role == types.RoleTool && m.ToolCallID != "" {
+			toolOutputs[m.ToolCallID] = m.Content.Text
+		}
+	}
+
+	var artifacts []*components.ArtifactItem
+	indexByPath := make(map[string]int)
+
+	for _, m := range history {
+		if m.Role != types.RoleAssistant || len(m.ToolCalls) == 0 {
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			if !isFileModificationTool(tc.Name) {
+				continue
+			}
+			output := toolOutputs[tc.ID]
+			filePath := parseFilePath(tc.Name, string(tc.Input), output)
+			if filePath == "" || filePath == tc.Name {
+				continue
+			}
+
+			content := extractFileContent(string(tc.Input))
+			resolvedPath := filePath
+			ws := app.resolveCurrentWorkspaceRoot()
+			if !filepath.IsAbs(resolvedPath) && ws != "" {
+				resolvedPath = filepath.Join(ws, resolvedPath)
+			}
+			if content == "" {
+				if data, err := os.ReadFile(resolvedPath); err == nil {
+					content = string(data)
+				} else if data, err := os.ReadFile(filePath); err == nil {
+					content = string(data)
+				}
+			}
+
+			diffText := output
+			if !isUnifiedDiff(diffText) && content != "" {
+				diffText = buildNewFileDiff(filePath, content)
+			}
+
+			item := &components.ArtifactItem{
+				ID:       tc.ID,
+				Path:     filePath,
+				Type:     "diff",
+				Title:    filepath.Base(filePath),
+				Content:  content,
+				DiffText: diffText,
+			}
+
+			normKey := filepath.Clean(filePath)
+			if idx, exists := indexByPath[normKey]; exists {
+				artifacts[idx] = item
+			} else {
+				indexByPath[normKey] = len(artifacts)
+				artifacts = append(artifacts, item)
+			}
+		}
+	}
+
+	app.Artifacts = artifacts
+	if len(app.Artifacts) > 0 {
+		valid := false
+		for _, a := range app.Artifacts {
+			if a.ID == app.SelectedArtifactID {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			app.SelectedArtifactID = app.Artifacts[0].ID
+		}
+	} else {
+		app.SelectedArtifactID = ""
+	}
+}
+
 // messageIndexLocked 按指针找到 UI 消息下标；调用方需持有 app.mu。
 func (app *ChatApp) messageIndexLocked(target *ChatMessageItem) int {
 	for i, item := range app.Messages {
@@ -272,7 +444,7 @@ func (app *ChatApp) isLastUserMessageLocked(idx int) bool {
 }
 
 // commitMessageEdit 提交气泡内联编辑：用新文本替换该用户消息，截断其后的回复并重新执行。
-// 只允许最后一条用户消息，避免误删更早的对话分支。
+// 支持任意历史轮次截断重发：截断该消息之后的所有轮次，并按新内容重新发起一轮执行。
 func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	if m == nil || m.Role != types.RoleUser {
 		return
@@ -284,8 +456,8 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		return
 	}
 	idx := app.messageIndexLocked(m)
-	if idx < 0 || !app.isLastUserMessageLocked(idx) {
-		app.StatusMessage = "只能编辑最后一条用户消息"
+	if idx < 0 {
+		app.StatusMessage = "找不到待编辑的消息"
 		app.mu.Unlock()
 		return
 	}

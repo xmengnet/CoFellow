@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -59,8 +60,12 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 
 		if st.ScanErr != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				display.Text(c, "读取用量统计失败："+st.ScanErr,
-					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall}).TextColor(tk.Error)
+				feedback.Alert(c, "读取用量统计失败", feedback.AlertProps{
+					Type:        feedback.Error,
+					Variant:     feedback.Soft,
+					Description: st.ScanErr,
+					Selectable:  true,
+				}).Grow(1)
 				if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
 					app.invalidateUsageStats()
 				}

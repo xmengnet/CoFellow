@@ -63,16 +63,18 @@ func TestInitialOf(t *testing.T) {
 	}
 }
 
-// 内置插件默认启用集合必须排除强依赖 ZCode 账号/前端的项。
-func TestDefaultEnabledExcludesZCodeCoupled(t *testing.T) {
-	for _, name := range []string{"image-search", "zcode-site", "computer-use", "node-repl-host"} {
+// 内置插件默认启用集合只保留通用 Office 能力，排除 ZCode/宿主强耦合项。
+func TestDefaultEnabledExcludesZCodeSpecificPlugins(t *testing.T) {
+	for _, name := range []string{
+		"image-search", "zcode-site", "computer-use", "node-repl-host",
+		"browser-use", "skill-creator", "plugin-creator", "zcode-guide",
+	} {
 		if plugin.DefaultEnabledOfficialPlugins[name] {
-			t.Errorf("%s must be disabled by default (requires ZCode runtime)", name)
+			t.Errorf("%s must be disabled by default (ZCode- or host-coupled)", name)
 		}
 	}
-	// 纯本地能力必须保留。
-	for _, name := range []string{"documents", "spreadsheets", "presentations", "pdf",
-		"browser-use", "skill-creator", "plugin-creator", "zcode-guide"} {
+	// 通用本地文档能力必须保留。
+	for _, name := range []string{"documents", "spreadsheets", "presentations", "pdf"} {
 		if !plugin.DefaultEnabledOfficialPlugins[name] {
 			t.Errorf("%s should stay enabled by default", name)
 		}
@@ -113,8 +115,11 @@ func TestSkillCollectionParsesDescriptions(t *testing.T) {
 // 图标磁盘缓存目录落在应用数据目录下（不写系统路径）。
 func TestPluginIconDirUnderAppHome(t *testing.T) {
 	home := t.TempDir()
+	prev := config.AppHome()
 	config.SetCustomAppHome(home)
-	defer config.ResetAppHome()
+	// 还原到调用前的值（TestMain 钉住的临时目录），不能 ResetAppHome：
+	// 后者会回落到真实 ~/.cofellow，让后续用例把 UI 状态写进用户 profile。
+	t.Cleanup(func() { config.SetCustomAppHome(prev) })
 
 	want := filepath.Join(home, "plugin-icons")
 	if got := pluginIconDir(); got != want {

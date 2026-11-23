@@ -117,12 +117,28 @@ func (app *ChatApp) topBarBrand(c *ui.Context) {
 // topBarTitle 顶栏中段：会话标题与 sessionID，同时充当窗口拖拽区。
 // 插件市场（ActiveTab==3）自带大标题与动作栏，这里只保留拖拽区，避免标题重复。
 func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
+	tk := theme.TokensOf(c)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Gap(2).
 		Padding(0, 12, 0, 12).Children(func() {
 		if app.ActiveTab == 3 {
 			return
 		}
-		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			modelLabel := app.CurrentModelLabel
+			if modelLabel == "" || modelLabel == "选择模型" {
+				modelLabel = app.CurrentModel
+			}
+			if modelLabel != "" {
+				ui.Row(c).Height(18).Padding(0, 6).Radius(9).
+					Background(tk.FillTertiary).AlignItems(ui.Center).Gap(4).Children(func() {
+					display.Text(c, modelLabel, display.TextProps{
+						Type:     display.TextSecondary,
+						FontSize: FontCaption,
+					})
+				})
+			}
+		})
 		if sessionID != "" {
 			display.Text(c, sessionID, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Code: true})
 		}
@@ -1071,6 +1087,10 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			if confirm.Clicked() {
 				app.ArchiveSession(s.ID)
 				archived = true
+			} else if confirm.PressedOutside() || confirm.Shortcut(0, ui.KeyEscape) {
+				app.mu.Lock()
+				app.ArchiveConfirmID = ""
+				app.mu.Unlock()
 			}
 		} else if hovered {
 			if action.ActionIcon(c, lucide.Archive(), action.ActionIconProps{
@@ -1105,7 +1125,34 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 	m.Popup(func(panel ui.Element) {
 		menuPanel(panel, tk)
 		panel.Children(func() {
-			// 1. 移动到分组（悬停向右展开子菜单）
+			// 1. 移动到项目（悬停向右展开子菜单）
+			currentProjectID := strings.TrimSpace(s.ProjectID)
+			projSub := m.SubmenuItem()
+			menuSubmenuRow(c, projSub, tk, "移动到项目", lucide.FolderGit2())
+			m.Submenu(projSub, func(subPanel ui.Element) {
+				menuPanel(subPanel, tk)
+				subPanel.Width(200)
+				subPanel.Children(func() {
+					if currentProjectID != "" {
+						if menuRow(c, m.Item(), tk, "移出项目", lucide.FolderMinus(), "", false) {
+							app.MoveSessionToProject(s.ID, "")
+						}
+						menuDivider(c, tk)
+					}
+					for _, p := range app.Projects {
+						proj := p
+						isCurrent := proj.ID == currentProjectID
+						if menuRow(c, m.Item().Disabled(isCurrent), tk, proj.Name, lucide.Folder(), "", false) && !isCurrent {
+							app.MoveSessionToProject(s.ID, proj.ID)
+						}
+					}
+					if len(app.Projects) == 0 {
+						menuRow(c, m.Item().Disabled(true), tk, "暂无项目", lucide.Folder(), "", false)
+					}
+				})
+			})
+
+			// 2. 移动到分组（悬停向右展开子菜单）
 			currentGroup := strings.TrimSpace(s.GroupID)
 			groupOptions := app.GroupOptions()
 			sub := m.SubmenuItem()
@@ -1159,11 +1206,8 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 				app.RenameModalOpen = true
 			}
 			if menuRow(c, m.Item(), tk, "归档任务", lucide.Archive(), "", false) {
-				// 归档是软隐藏：菜单只把行切到「确认」态，避免误点直接丢失。
-				app.mu.Lock()
-				app.ArchiveConfirmID = s.ID
-				app.mu.Unlock()
-				app.StatusMessage = "再次点击确认归档"
+				// 右键菜单直接归档任务，不再触发二次确认
+				app.ArchiveSession(s.ID)
 			}
 			if menuRow(c, m.Item(), tk, "标记为未读", lucide.Circle(), "", false) {
 				app.MarkSessionUnread(s.ID)
@@ -1300,38 +1344,60 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 		hoverActionClicked := false
 		menuToggle := false
 		row.Children(func() {
+			folderIcon := lucide.Folder()
 			if isExpanded {
-				display.Icon(c, lucide.FolderOpen(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, p.Name, display.TextProps{FontSize: FontBody}).FontWeight(500)
-			} else {
-				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, p.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontBody}).FontWeight(500)
+				folderIcon = lucide.FolderOpen()
+			}
+			display.Icon(c, folderIcon, display.IconProps{Size: display.IconSmall}).Shrink(0)
+
+			// 悬停操作区宽度（更多 / 查看文件 / 新建任务，约 3 * 22 + gap = 76px）
+			rightActionsW := float32(8)
+			if row.Hovered() {
+				rightActionsW = 86
+			}
+			titleWidth := app.SidebarWidth - 52 - rightActionsW
+			textProps := display.TextProps{FontSize: FontBody, Rows: 1}
+			if !isExpanded {
+				textProps.Type = display.TextSecondary
 			}
 
-			ui.Spacer(c)
+			// 超长项目名在悬停时横向滚动（跑马灯），单行截断，绝不撑开行高导致换行重叠
+			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+				offset := app.titleScrollOffset(c, "proj_"+p.ID, p.Name, titleWidth, row.Hovered())
+				if offset > 0 {
+					ui.Row(c).Gap(32).Shrink(0).Translate(-offset, 0).Children(func() {
+						display.Text(c, p.Name, textProps).FontWeight(500)
+						display.Text(c, p.Name, textProps).FontWeight(500)
+					})
+					return
+				}
+				display.Text(c, p.Name, textProps).FontWeight(500)
+			})
 
 			// 悬停时显示快捷操作图标（更多 / 查看文件 / 新建任务）
 			if row.Hovered() {
-				if action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
-					Size: theme.Small, Title: "更多",
-				}).Clicked() {
-					hoverActionClicked = true
-					menuToggle = true
-				}
-				if action.ActionIcon(c, lucide.ListTree(), action.ActionIconProps{
-					Size: theme.Small, Title: "查看文件",
-				}).Clicked() {
-					hoverActionClicked = true
-					app.ActiveTab = 1
-					app.StatusMessage = "查看项目文件: " + p.Name
-				}
-				if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-					Size: theme.Small, Title: "在项目中新建任务",
-				}).Clicked() {
-					hoverActionClicked = true
-					app.NewTaskWithProject(p.ID, p.Name, p.Path)
-					app.SetProjectExpanded(p.ID, true)
-				}
+				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
+					if action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
+						Size: theme.Small, Title: "更多",
+					}).Clicked() {
+						hoverActionClicked = true
+						menuToggle = true
+					}
+					if action.ActionIcon(c, lucide.ListTree(), action.ActionIconProps{
+						Size: theme.Small, Title: "查看文件",
+					}).Clicked() {
+						hoverActionClicked = true
+						app.ActiveTab = 1
+						app.StatusMessage = "查看项目文件: " + p.Name
+					}
+					if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
+						Size: theme.Small, Title: "在项目中新建任务",
+					}).Clicked() {
+						hoverActionClicked = true
+						app.NewTaskWithProject(p.ID, p.Name, p.Path)
+						app.SetProjectExpanded(p.ID, true)
+					}
+				})
 			}
 		})
 

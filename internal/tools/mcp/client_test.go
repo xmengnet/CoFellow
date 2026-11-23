@@ -201,6 +201,69 @@ func TestHTTPClientStreamableTransport(t *testing.T) {
 	}
 }
 
+// TestHTTPClientCustomHeaders 验证用户在设置页填写的鉴权头会出现在每一次
+// Streamable HTTP 请求里（initialize / notification / tools/list）。
+func TestHTTPClientCustomHeaders(t *testing.T) {
+	var authSeen atomic.Int32
+	var protocolSeen atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer test-token" && r.Header.Get("X-API-Key") == "custom-key" {
+			authSeen.Add(1)
+		}
+		if r.Header.Get("MCP-Protocol-Version") == "2026-07-28" {
+			protocolSeen.Add(1)
+		}
+
+		var req JSONRPCRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result:  json.RawMessage(`{"protocolVersion":"2026-07-28"}`),
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result:  json.RawMessage(`{"tools":[{"name":"secure_echo","inputSchema":{"type":"object"}}]}`),
+			})
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPClientWithOptions(server.URL, RemoteOptions{
+		Headers: map[string]string{
+			"Authorization": "Bearer test-token",
+			"X-API-Key":     "custom-key",
+		},
+		Timeout:         5 * time.Second,
+		ProtocolVersion: "2026-07-28",
+	})
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	if _, err := client.ListTools(ctx); err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if authSeen.Load() < 3 {
+		t.Errorf("expected custom auth headers on every request, got %d", authSeen.Load())
+	}
+	if protocolSeen.Load() < 3 {
+		t.Errorf("expected protocol header on every request, got %d", protocolSeen.Load())
+	}
+}
+
 // TestSSEClientLegacyTransport 覆盖 legacy SSE：endpoint 事件、消息 POST 与
 // 事件流响应按 JSON-RPC id 关联。
 func TestSSEClientLegacyTransport(t *testing.T) {
@@ -280,5 +343,82 @@ func TestSSEClientLegacyTransport(t *testing.T) {
 	}
 	if out != "sse-pong" {
 		t.Errorf("unexpected tool output: %q", out)
+	}
+}
+
+// TestSSEClientCustomHeaders 验证 legacy SSE 的 GET 长连接与 POST 消息
+// 都会携带用户配置的鉴权头。
+func TestSSEClientCustomHeaders(t *testing.T) {
+	responses := make(chan []byte, 8)
+	var getAuthSeen atomic.Bool
+	var postAuthSeen atomic.Bool
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
+		getAuthSeen.Store(r.Header.Get("Authorization") == "Bearer sse-token")
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			return
+		}
+		fmt.Fprint(w, "event: endpoint\ndata: /messages\n\n")
+		flusher.Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case resp := <-responses:
+				fmt.Fprintf(w, "event: message\ndata: %s\n\n", resp)
+				flusher.Flush()
+			}
+		}
+	})
+	mux.HandleFunc("/messages", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer sse-token" {
+			postAuthSeen.Store(true)
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req JSONRPCRequest
+		_ = json.Unmarshal(body, &req)
+		w.WriteHeader(http.StatusAccepted)
+		if req.ID == 0 {
+			return
+		}
+		var result json.RawMessage
+		switch req.Method {
+		case "initialize":
+			result = json.RawMessage(`{"protocolVersion":"2024-11-05"}`)
+		case "tools/list":
+			result = json.RawMessage(`{"tools":[{"name":"sse_secure","inputSchema":{"type":"object"}}]}`)
+		}
+		payload, _ := json.Marshal(JSONRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+		responses <- payload
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client, err := NewSSEClientWithOptions(server.URL+"/sse", RemoteOptions{
+		Headers: map[string]string{"Authorization": "Bearer sse-token"},
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSSEClientWithOptions failed: %v", err)
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	if _, err := client.ListTools(ctx); err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if !getAuthSeen.Load() {
+		t.Error("SSE GET stream must carry Authorization header")
+	}
+	if !postAuthSeen.Load() {
+		t.Error("SSE POST messages must carry Authorization header")
 	}
 }

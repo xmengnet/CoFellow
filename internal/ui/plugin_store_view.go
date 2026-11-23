@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -1142,8 +1144,11 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 		})
 
 		if state.UserConfigError != "" {
-			display.Text(c, state.UserConfigError, display.TextProps{
-				FontSize: FontSmall, Type: display.TextDanger,
+			feedback.Alert(c, "无法保存插件配置", feedback.AlertProps{
+				Type:        feedback.Error,
+				Variant:     feedback.Soft,
+				Description: state.UserConfigError,
+				Selectable:  true,
 			})
 		}
 
@@ -1196,11 +1201,17 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Spacer(c)
-			if app.pluginSmallButton(c, "取消", "Cancel plugin config").Clicked() {
+			// 弹窗底栏与模型编辑弹窗共用 action.Button，避免同一设置流程里
+			// 出现 26px 胶囊按钮和 32px 标准按钮两套视觉。
+			if action.Button(c, "取消", action.ButtonProps{
+				Variant: action.Default, Size: theme.Middle,
+			}).Clicked() {
 				app.ClosePluginUserConfig()
 				return
 			}
-			if app.pluginPrimaryButton(c, "保存", "Save plugin config").Clicked() {
+			if action.Button(c, "保存", action.ButtonProps{
+				Variant: action.Primary, Size: theme.Middle,
+			}).Clicked() {
 				app.SavePluginUserConfig()
 			}
 		})

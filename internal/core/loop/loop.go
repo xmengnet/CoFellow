@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corecontext "zcode-go/internal/core/context"
+	"zcode-go/internal/core/hooks"
 	"zcode-go/internal/core/machine"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
@@ -97,6 +98,8 @@ type TurnLoopOptions struct {
 	// 随 turn.finished 事件广播给所有订阅者。core 层不依赖 model 错误类型，
 	// 由上层注入（agent/session.ClassifyTurnError）；未注入时只带原始 ErrMessage。
 	ErrorClassifier func(error) (title, detail string, retryable bool)
+	// Hooks 工具生命周期事件执行器（PreToolUse / PostToolUse 等）
+	Hooks *hooks.Runner
 }
 
 // TurnLoop 协调单次用户请求的完整 Agent 自主执行循环。
@@ -132,6 +135,9 @@ type TurnLoop struct {
 	turnSteps     []types.StepUsage
 	turnTools     []types.ToolCallStat
 	turnID        string
+
+	steerMu   sync.Mutex
+	steerMsgs []types.ModelMessageContent
 }
 
 // ContextBreakdown 是 types.ContextBreakdown 的别名：分类占用的唯一事实来源
@@ -144,6 +150,9 @@ func NewTurnLoop(reg *tools.Registry, model ModelClient, opts TurnLoopOptions) *
 
 	tracker := scheduler.NewSessionFileTracker()
 	sched := scheduler.NewScheduler(reg, tracker)
+	if opts.Hooks != nil {
+		sched.SetHooks(opts.Hooks)
+	}
 
 	return &TurnLoop{
 		machine:   machine.NewTurnMachine(),
@@ -249,6 +258,9 @@ func (l *TurnLoop) UpdateOptions(fn func(*TurnLoopOptions)) {
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
 	fn(&l.opts)
+	if l.opts.Hooks != nil {
+		l.scheduler.SetHooks(l.opts.Hooks)
+	}
 }
 
 // SetSkillsPrompt 单独更新系统提示词里的技能清单。
@@ -476,8 +488,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		l.machine.Reset()
 	}
 
+	l.steerMu.Lock()
+	l.steerMsgs = nil
+	l.steerMu.Unlock()
+
 	l.resetUsage()
 	opts := l.optionsSnapshot()
+	turnStart := time.Now()
 
 	// 轮次身份在 resetUsage 里刚生成；事件需要它来给 Seq 分轮。
 	// 只有轮次生命周期事件带 TurnID，正文增量不带（它属于当前轮）。
@@ -561,6 +578,19 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		default:
 		}
 
+		// 检查并消费当前步积累的 Steer 引导消息
+		l.steerMu.Lock()
+		if len(l.steerMsgs) > 0 {
+			for _, sMsg := range l.steerMsgs {
+				history = append(history, types.ModelMessage{
+					Role:    types.RoleUser,
+					Content: sMsg,
+				})
+			}
+			l.steerMsgs = nil
+		}
+		l.steerMu.Unlock()
+
 		stepCount++
 		if stepCount > opts.MaxSteps {
 			_ = l.machine.Transition(machine.PhaseError)
@@ -592,75 +622,81 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		stepDuration := time.Since(stepStart)
 		if err != nil {
 			_ = l.machine.Transition(machine.PhaseError)
-			// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
-			// 避免丢弃半轮输出导致退出后历史丢失。
-			if resp != nil && (resp.Text != "" || len(resp.ToolCalls) > 0) {
+				// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
+				// 避免丢弃半轮输出导致退出后历史丢失。
+				if resp != nil && (resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0) {
+					assistantMsg := types.ModelMessage{
+						Role:       types.RoleAssistant,
+						Content:    types.NewTextContent(resp.Text),
+						ToolCalls:  resp.ToolCalls,
+						Reasoning:  resp.Reasoning,
+						DurationMs: time.Since(turnStart).Milliseconds(),
+					}
+					history = append(history, assistantMsg)
+				}
+				return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
+			}
+			l.recordUsage(resp.Usage)
+			l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
+			l.recordStep(stepStart, stepDuration, providerID, modelID, resp, history)
+
+			// 检查死循环熔断保护 (防止模型对同一工具执行相同参数反复重试)
+			if len(resp.ToolCalls) > 0 {
+				if tripped, reason := l.loopGuard.RecordAndCheck(resp.ToolCalls); tripped {
+					_ = l.machine.Transition(machine.PhaseError)
+					return history, fmt.Errorf("%s", reason)
+				}
+			} else {
+				l.loopGuard.Reset()
+			}
+
+			// 状态机：进入 Streaming
+			if err := l.machine.Transition(machine.PhaseStreaming); err != nil {
+				return history, err
+			}
+
+			if opts.OnStepFinish != nil {
+				opts.OnStepFinish(stepCount, resp)
+			}
+
+			// 没有工具调用 -> 轮次终结
+			if len(resp.ToolCalls) == 0 {
 				assistantMsg := types.ModelMessage{
-					Role:      types.RoleAssistant,
-					Content:   types.NewTextContent(resp.Text),
-					ToolCalls: resp.ToolCalls,
+					Role: types.RoleAssistant,
+					Content: types.ModelMessageContent{
+						IsText: true,
+						Text:   resp.Text,
+					},
+					Reasoning:  resp.Reasoning,
+					DurationMs: time.Since(turnStart).Milliseconds(),
 				}
 				history = append(history, assistantMsg)
+
+				if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
+					return history, err
+				}
+				_ = l.machine.Transition(machine.PhaseIdle)
+
+				// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
+				if opts.Extractor != nil {
+					opts.Extractor.TriggerAsync(history)
+				}
+
+				return history, nil
 			}
-			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
-		}
-		l.recordUsage(resp.Usage)
-		l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
-		l.recordStep(stepStart, stepDuration, providerID, modelID, resp, history)
 
-		// 检查死循环熔断保护 (防止模型对同一工具执行相同参数反复重试)
-		if len(resp.ToolCalls) > 0 {
-			if tripped, reason := l.loopGuard.RecordAndCheck(resp.ToolCalls); tripped {
-				_ = l.machine.Transition(machine.PhaseError)
-				return history, fmt.Errorf("%s", reason)
-			}
-		} else {
-			l.loopGuard.Reset()
-		}
-
-		// 状态机：进入 Streaming
-		if err := l.machine.Transition(machine.PhaseStreaming); err != nil {
-			return history, err
-		}
-
-		if opts.OnStepFinish != nil {
-			opts.OnStepFinish(stepCount, resp)
-		}
-
-		// 没有工具调用 -> 轮次终结
-		if len(resp.ToolCalls) == 0 {
+			// 有工具调用 -> 组装 Assistant ToolCalls 消息先进入历史
 			assistantMsg := types.ModelMessage{
 				Role: types.RoleAssistant,
 				Content: types.ModelMessageContent{
 					IsText: true,
 					Text:   resp.Text,
 				},
+				ToolCalls:  resp.ToolCalls,
+				Reasoning:  resp.Reasoning,
+				DurationMs: stepDuration.Milliseconds(),
 			}
 			history = append(history, assistantMsg)
-
-			if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
-				return history, err
-			}
-			_ = l.machine.Transition(machine.PhaseIdle)
-
-			// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
-			if opts.Extractor != nil {
-				opts.Extractor.TriggerAsync(history)
-			}
-
-			return history, nil
-		}
-
-		// 有工具调用 -> 组装 Assistant ToolCalls 消息先进入历史
-		assistantMsg := types.ModelMessage{
-			Role: types.RoleAssistant,
-			Content: types.ModelMessageContent{
-				IsText: true,
-				Text:   resp.Text,
-			},
-			ToolCalls: resp.ToolCalls,
-		}
-		history = append(history, assistantMsg)
 
 		// 状态机：调度与执行工具
 		if err := l.machine.Transition(machine.PhaseSchedulingTools); err != nil {
@@ -763,6 +799,23 @@ func (l *TurnLoop) optionsSnapshot() TurnLoopOptions {
 	l.stateMu.RLock()
 	defer l.stateMu.RUnlock()
 	return l.opts
+}
+
+// Steer 向正在执行中的轮次注入实时引导（用户消息）。
+// 若当前非运行阶段返回错误；若正在运行则加入 steer 队列，在下一步开始前追加到会话历史。
+func (l *TurnLoop) Steer(content types.ModelMessageContent) error {
+	l.stateMu.RLock()
+	phase := l.machine.Phase()
+	l.stateMu.RUnlock()
+
+	if phase == machine.PhaseIdle || phase == machine.PhaseError || phase == machine.PhaseCompleting {
+		return errors.New("cannot steer: turn loop is not running")
+	}
+
+	l.steerMu.Lock()
+	l.steerMsgs = append(l.steerMsgs, content)
+	l.steerMu.Unlock()
+	return nil
 }
 
 // checkPermissions 按模型返回顺序做权限预检；Ask 会阻塞到用户决策或 ctx 取消。

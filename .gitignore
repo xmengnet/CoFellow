@@ -2,3 +2,9 @@
 /.mygo/
 /bin/
 mygo_windows_*.syso
+
+# Web 前端构建产物 (由 apps/zcode-go/web 构建输出，不进入版本控制)
+/internal/web/static/assets/
+/internal/web/static/index.html
+/internal/web/static/cofellow-icon.svg
+!/internal/web/static/.gitkeep

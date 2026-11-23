@@ -20,7 +20,8 @@
 ### 1.2 改造目标
 * **单一事实源（Single Source of Truth）**：工具的所有元数据（名称、描述、分类、只读、破坏性、图标标识）由工具自身定义（`Tool.Metadata()`）。
 * **动态发现与反射（Dynamic Discovery）**：UI 设置页通过 `ChatApp.BuiltinToolCatalog` 动态从内核 `Runtime.Tools()`（`tools.Registry.List()`）获取已注册工具列表，彻底移除 UI 侧的静态硬编码切片。
-* **零维护成本**：内核只要注册了任何内置工具，UI 设置页自动呈现卡片、分类徽标、说明及开关。
+* **零维护成本**：内核只要注册了任何内置工具，UI 设置页自动呈现卡片、分类徽标与说明；
+  工具默认只读展示，只有具备独立持久化配置的能力（如 WebSearch）才提供真实开关。
 
 ---
 
@@ -51,7 +52,7 @@ flowchart TD
 
     subgraph UI["设置页动态渲染 (settings_skills.go)"]
         Catalog["app.BuiltinToolCatalog() 动态注入"]
-        Renderer["动态按 Category 分类聚类渲染\n+ 独立 Switch 开关\n+ 实时过滤与搜索"]
+        Renderer["动态按 Category 分类聚类渲染\n+ 只读能力清单\n+ WebSearch 真实配置开关\n+ 实时过滤与搜索"]
     end
 
     BuiltinTools -->|实现 Metadata()| Metadata
@@ -141,5 +142,5 @@ app.BuiltinToolCatalog = func() []tools.ToolMetadata {
   - 保留并对齐规划中 `WebSearch` 呈现。
 
 - [ ] **Task 4: 全量测试验证与编译门禁检查**
-  - 运行 `TestSettingsSkills*` 验证动态渲染、搜索过滤、开关响应正常；
+  - 运行 `TestSettingsSkills*` 验证动态渲染、搜索过滤、只读展示与 WebSearch 真实开关；
   - 运行 `CGO_ENABLED=0 go build ./...` 与 `go test ./...` 确保 100% 绿色通过。

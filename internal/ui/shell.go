@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"zcode-go/internal/project"
 )
 
 // 原版 ZCode（packages/ui）的工作区几何：侧栏默认=最小 264px，可拖到容器 50%；
@@ -45,34 +46,9 @@ func Tokens(c *ui.Context) *theme.Tokens {
 	return theme.TokensOf(c)
 }
 
-// ProjectItem 描述一个项目实体（具有明确绑定的物理工作区根目录）
-type ProjectItem struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Path   string `json:"path"` // 项目创建时选定的物理工作区绝对路径
-	Pinned bool   `json:"pinned,omitempty"`
-	// Execution 是该项目的执行偏好快照（模型与档位）。在同一项目下新建任务时
-	// 继承这里的值；为空表示从没在该项目里聊过，回落到全局配置。
-	Execution *ProjectExecution `json:"execution,omitempty"`
-}
-
-// ProjectExecution 项目级执行偏好：用户在这个项目里最后一次选定的
-// 模型与执行档位。存在的理由是「同一个项目往往用同一套模型/档位」，
-// 每次新建任务都要重新选一遍是多余操作。
-//
-// 归属约定：
-//   - 这是项目实体上的偏好，不是会话事实，也不是全局配置；
-//   - 会话本身不保存档位，切会话不会改动它（见 plan_mode.go 的档位规则）；
-//   - 未归类任务（不属于任何项目）沿用全局 config.selection / permission.mode。
-type ProjectExecution struct {
-	ProviderID     string `json:"providerId,omitempty"`
-	ModelID        string `json:"modelId,omitempty"`
-	ReasoningLevel string `json:"reasoningLevel,omitempty"`
-	PermissionMode string `json:"permissionMode,omitempty"`
-	// PlanEnabled 与 PermissionMode 是两个独立事实，分别记录。
-	// 指针用于区分「项目从未配置过计划开关」与「显式关闭」。
-	PlanEnabled *bool `json:"planEnabled,omitempty"`
-}
+// ProjectItem 与 ProjectExecution 直接类型别名引用内核 internal/project。
+type ProjectItem = project.ProjectItem
+type ProjectExecution = project.ProjectExecution
 
 // 项目清单没有出厂种子：首次启动项目区为空，由用户新建或导入产生。
 // 早期版本在此硬编码了开发者本机的 9 个绝对路径，删掉 ~/.cofellow 后会被重新播种，

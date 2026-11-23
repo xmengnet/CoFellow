@@ -15,11 +15,12 @@ type GitFileStatus struct {
 }
 
 type GitStatusResponse struct {
-	IsRepo  bool            `json:"isRepo"`
-	Branch  string          `json:"branch"`
-	Clean   bool            `json:"clean"`
-	Files   []GitFileStatus `json:"files"`
-	Summary map[string]int  `json:"summary"`
+	IsRepo        bool            `json:"isRepo"`
+	Branch        string          `json:"branch"`
+	Clean         bool            `json:"clean"`
+	Files         []GitFileStatus `json:"files"`
+	Summary       map[string]int  `json:"summary"`
+	WorkspacePath string          `json:"workspacePath,omitempty"`
 }
 
 // handleGitStatus 查询工作区 Git 仓库的状态与文件变更汇总
@@ -29,16 +30,17 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wsDir := s.cfg.WorkspacePath
+	wsDir := s.resolveRequestWorkspace(r)
 
 	// 1. 检查是否为 git 仓库
 	checkCmd := exec.Command("git", "-C", wsDir, "rev-parse", "--is-inside-work-tree")
 	if out, err := checkCmd.Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
 		writeJSON(w, http.StatusOK, GitStatusResponse{
-			IsRepo:  false,
-			Clean:   true,
-			Files:   []GitFileStatus{},
-			Summary: map[string]int{},
+			IsRepo:        false,
+			Clean:         true,
+			Files:         []GitFileStatus{},
+			Summary:       map[string]int{},
+			WorkspacePath: wsDir,
 		})
 		return
 	}
@@ -116,11 +118,12 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, GitStatusResponse{
-		IsRepo:  true,
-		Branch:  branch,
-		Clean:   len(files) == 0,
-		Files:   files,
-		Summary: summary,
+		IsRepo:        true,
+		Branch:        branch,
+		Clean:         len(files) == 0,
+		Files:         files,
+		Summary:       summary,
+		WorkspacePath: wsDir,
 	})
 }
 
@@ -131,7 +134,7 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wsDir := s.cfg.WorkspacePath
+	wsDir := s.resolveRequestWorkspace(r)
 	reqPath := r.URL.Query().Get("path")
 	staged := r.URL.Query().Get("staged") == "true"
 
@@ -141,7 +144,7 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if reqPath != "" {
-		safePath, err := s.resolveSafePath(reqPath)
+		safePath, err := resolveSafePathUnder(wsDir, reqPath)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

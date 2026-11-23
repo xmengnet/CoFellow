@@ -114,8 +114,12 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 
 		if st.LoadError != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				display.Text(c, st.LoadError, display.TextProps{FontSize: FontSmall, Rows: 2}).
-					TextColor(tk.Error)
+				feedback.Alert(c, "无法读取个性化指令", feedback.AlertProps{
+					Type:        feedback.Error,
+					Variant:     feedback.Soft,
+					Description: st.LoadError,
+					Selectable:  true,
+				}).Grow(1)
 				if action.Button(c, "重试", action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
 				}).Clicked() {
@@ -144,12 +148,14 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 		// 计数行：左侧超限提示，右侧「已用 / 上限」；与原版同一 100 KiB 口径。
 		used := st.usedBytes()
 		over := st.overLimit()
+		if over {
+			feedback.Alert(c, "内容超出读取上限", feedback.AlertProps{
+				Type:        feedback.Warning,
+				Variant:     feedback.Soft,
+				Description: "内容超出 Agent 读取上限 100 KB，超出部分不会生效；请精简后再保存。",
+			})
+		}
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			if over {
-				display.Text(c,
-					"内容超出 Agent 读取上限 100 KB，超出部分不会生效；请精简后再保存。",
-					display.TextProps{FontSize: FontSmall, Rows: 2}).TextColor(tk.Error)
-			}
 			ui.Spacer(c)
 			counterColor := tk.TextTertiary
 			if over {

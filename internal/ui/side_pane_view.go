@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -451,6 +452,61 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 	})
 }
 
+// detectCodeLanguage 根据文件路径解析代码语法高亮语言标识
+func detectCodeLanguage(filePath string) string {
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filePath), "."))
+	switch ext {
+	case "go":
+		return "go"
+	case "ts", "typescript":
+		return "typescript"
+	case "tsx":
+		return "tsx"
+	case "js", "javascript":
+		return "javascript"
+	case "jsx":
+		return "jsx"
+	case "json":
+		return "json"
+	case "md", "markdown":
+		return "markdown"
+	case "yaml", "yml":
+		return "yaml"
+	case "sh", "bash", "zsh":
+		return "bash"
+	case "py", "python":
+		return "python"
+	case "rs", "rust":
+		return "rust"
+	case "html", "htm":
+		return "html"
+	case "css", "scss", "less":
+		return "css"
+	case "sql":
+		return "sql"
+	case "c", "h":
+		return "c"
+	case "cpp", "cc", "cxx", "hpp":
+		return "cpp"
+	case "java":
+		return "java"
+	case "xml":
+		return "xml"
+	case "toml":
+		return "toml"
+	case "diff", "patch":
+		return "diff"
+	default:
+		base := strings.ToLower(filepath.Base(filePath))
+		if base == "dockerfile" {
+			return "dockerfile"
+		} else if base == "makefile" {
+			return "makefile"
+		}
+		return ext
+	}
+}
+
 // renderFileView 单文件代码预览视图
 func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
@@ -460,20 +516,27 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		return
 	}
 
+	lang := detectCodeLanguage(data.Path)
+
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏：文件路径 + 行数
+		// 顶栏：文件路径 + 语言药丸 + 行数
 		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
 			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
+			if lang != "" {
+				display.Tag(c, lang, display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+			}
 			display.Text(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 
-		// 代码展示区
+		// 代码展示区（带语法高亮）
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
 			ui.Column(c).Padding(8, 12).Children(func() {
 				code.Highlighter(c, data.Content, code.HighlighterProps{
+					Language: lang,
+					FileName: filepath.Base(data.Path),
 					FontSize: app.codeFontSize(),
 					Wrap:     false,
 				})
@@ -513,7 +576,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 				lines := strings.Split(data.Output, "\n")
 				for _, l := range lines {
 					lineText := l
-					ui.Text(c, lineText).FontSize(FontSmall).TextColor(ui.RGB(210, 220, 240)).Selectable()
+					ui.Text(c, lineText).Font("monospace").FontSize(12).LineHeight(1.45).TextColor(ui.RGB(210, 220, 240)).Selectable()
 				}
 			})
 		}).Fill()

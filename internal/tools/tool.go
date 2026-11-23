@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -91,6 +92,9 @@ func (r *Registry) List() []ToolMetadata {
 	for _, tool := range r.tools {
 		list = append(list, tool.Metadata())
 	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return list[i].Name < list[j].Name
+	})
 	return list
 }
 

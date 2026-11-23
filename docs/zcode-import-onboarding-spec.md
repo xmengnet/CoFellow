@@ -22,8 +22,11 @@
 
 ## 2. 产品规则
 
-1. **首启引导只出现一次**：`~/.cofellow/ui-state.json` 记录 `onboardingDone`。
-   该字段为 false（旧文件缺失时视为未完成）时，主界面之上显示引导页。
+1. **首启引导只出现一次**：主事实源是 `~/.cofellow/db.sqlite` 的
+   `ui_settings.onboarding_done`，`~/.cofellow/ui-state.json` 的
+   `onboardingDone` 是兼容备份。该标记只允许 `false → true`（0→1），
+   任何普通侧栏快照保存都不能把它写回 false；两处读取时做 OR 合并。
+   字段为 false（旧文件缺失时视为未完成）时，主界面之上显示引导页。
 2. **引导不阻塞**：允许「跳过」，跳过即写入 `onboardingDone = true`，之后不再出现。
 3. **检测优先于导入**：引导页先探测 `~/.zcode` 是否存在，并统计可导入的
    记忆条数与会话数。检测不到时只显示说明与「跳过」，不显示空的导入选项。
@@ -51,7 +54,7 @@
 
 | 状态 | 所有者 | 持久化 |
 | --- | --- | --- |
-| `onboardingDone` | `ChatApp.onboardingDone` | `ui-state.json` |
+| `onboardingDone` | `ChatApp.onboardingDone` | `ui_settings.onboarding_done`（主）+ `ui-state.json`（兼容备份） |
 | 导入记录（已导入项） | `importer/zcode.Importer` 内部 | `~/.cofellow/imports/zcode.json` |
 | 检测结果（按项目分桶 + 任务明细） | `ChatApp.ImportDetect`，1s TTL 缓存 | 不持久化 |
 | 勾选范围 | `ChatApp.ImportSelection`，只在界面存活期内有效 | 不持久化 |
@@ -64,6 +67,18 @@
 - **项目登记只能走宿主回调**：importer 不 import `internal/ui`，它通过
   `ResolveProject` 返回的 ID 与路径写会话的 `ProjectID`，项目实体本身由 UI 侧
   `EnsureImportProject` 登记，避免两个包互相依赖。
+
+### 3.1 单调持久化与测试隔离
+
+- SQLite upsert 使用 `onboarding_done = MAX(ui_settings.onboarding_done, excluded.onboarding_done)`，
+  兼容 JSON 写盘前也先读旧值做 OR 合并；读取时再由两处 OR 合并。
+  因此第二个实例、旧构建进程或持有 `onboardingDone=false` 旧快照的写者，
+  都无法把已完成状态清回 0。
+- `persistSidebarState` 的所有写入都经 `config.GuardedWrite`。测试进程若误把
+  `AppHome` 还原到真实 `~/.cofellow`，会拒绝写盘，避免再次出现
+  「跑一次 UI 测试就把用户首启标记写回 false」的污染。
+- `TestMain` 钉住的临时 AppHome 只能由用例还原到调用前的值，禁止在
+  `internal/ui` 测试中调用 `config.ResetAppHome()`。
 
 ## 4. 接口
 
@@ -169,6 +184,8 @@ func (imp *ZCodeImporter) Import(opts ImportOptions, sessions *session.SessionSt
 12. **跳过引导**：点「跳过」→ 重启后不再显示引导页。
 13. **设置页重跑**：设置页导入分区显示同样的分桶数字，导入后显示结果摘要；
     重新检测后已导入项从可勾选集合里消失。
+14. **旧快照不回退**：实例 A 完成引导后，实例 B（启动更早、内存中仍为 false）
+    保存侧栏或退出，重启仍不显示引导；SQLite 为 false 但兼容 JSON 为 true 时也不显示。
 
 ## 6. 非目标（阶段一不做）
 

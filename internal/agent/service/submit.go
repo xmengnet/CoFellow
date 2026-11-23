@@ -302,6 +302,19 @@ func (s *Service) Interrupt(sessionID string) error {
 	return nil
 }
 
+// Steer 向目标会话注入实时引导指令（用户消息）。
+// 仅当会话处于运行态且底层 runner 支持引导时成功，否则返回错误。
+func (s *Service) Steer(sessionID string, content types.ModelMessageContent) error {
+	if sessionID == "" {
+		return fmt.Errorf("session id is required")
+	}
+	seat := s.deps.Seats.Get(sessionID)
+	if seat == nil {
+		return fmt.Errorf("no seat for session %q", sessionID)
+	}
+	return seat.Steer(content)
+}
+
 // CancelQueued 移除一条排队中的提交（按 ClientRef）。正在跑的轮次不受影响。
 func (s *Service) CancelQueued(clientRef string) bool {
 	if clientRef == "" {

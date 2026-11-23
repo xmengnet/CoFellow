@@ -45,10 +45,14 @@ export interface ModelMessage {
     name: string;
     input?: any;
     output?: string;
+    err?: string;
+    status?: 'running' | 'success' | 'error';
+    durationMs?: number;
   }>;
   toolCallId?: string; // 当 role 为 tool 时使用
   createdAt?: string;
   reasoning?: string;
+  durationMs?: number;
 }
 
 export interface ToolStepItem {
@@ -101,6 +105,14 @@ export interface SnapshotResponse {
     title: string;
     workspacePath: string;
     projectId?: string;
+    groupId?: string;
+    providerId?: string;
+    modelId?: string;
+    reasoningLevel?: string;
+    permissionMode?: string;
+    planEnabled?: boolean;
+    createdAt?: string;
+    updatedAt?: string;
     messages: ModelMessage[];
     usage?: {
       promptTokens: number;
@@ -359,6 +371,16 @@ export interface MCPServerView {
   disabled: boolean;
 }
 
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  path: string;
+  url: string;
+  createdAt: string;
+}
+
 // 辅助函数：安全提取消息中的纯文本字符串
 export function extractMessageText(content: any): string {
   if (!content) return '';
@@ -378,7 +400,81 @@ export function extractMessageText(content: any): string {
         .join('\n');
     }
   }
-  return '';
+  return String(content);
+}
+
+// ---------- v1.6 插件生态与市场体系 ----------
+export interface PluginMarketplaceItem {
+  id: string;
+  name: string;
+  displayName: string;
+  description: string;
+  category?: string;
+  marketplace: string;
+  version?: string;
+  icon?: string;
+  componentTypes?: string[];
+  tags?: string[];
+  publisherType?: string;
+  installed: boolean;
+  enabled: boolean;
+  builtin: boolean;
+  installPath?: string;
+}
+
+export interface MarketplaceSource {
+  id: string;
+  name: string;
+  type: string;
+  url?: string;
+}
+
+export interface PluginMarketplacesResponse {
+  count: number;
+  marketplaces: MarketplaceSource[];
+  plugins: PluginMarketplaceItem[];
+}
+
+export interface EffectivePlugin {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  builtin: boolean;
+  installPath: string;
+  marketplace?: string;
+  skills?: string[];
+  mcpServers?: string[];
+}
+
+export interface PluginDiagnosticItem {
+  name: string;
+  status: 'ok' | 'warning' | 'error';
+  message: string;
+  detail?: string;
+}
+
+// ---------- v1.2 Git 状态与差异 ----------
+export interface GitFileStatus {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed';
+  staged: boolean;
+}
+
+export interface GitStatusResponse {
+  isRepo: boolean;
+  branch: string;
+  clean: boolean;
+  files: GitFileStatus[];
+  summary: Record<string, number>;
+  workspacePath?: string;
+}
+
+export interface GitDiffResponse {
+  isRepo: boolean;
+  diff: string;
+  file?: string;
+  workspacePath?: string;
 }
 
 // 核心回合聚合算法：将历史流水消息聚合成 LobeHub 级 Turn（问答回合组）
@@ -411,6 +507,11 @@ export function aggregateMessagesIntoTurns(
     if (msg.role === 'system') continue;
 
     if (msg.role === 'user') {
+      const text = extractMessageText(msg.content);
+      // 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户
+      if (text.trim() === '[Request interrupted by user]') {
+        continue;
+      }
       // 遇到用户消息，先收尾前面的 Assistant 回合
       pushCurrentAssistant();
 
@@ -418,7 +519,7 @@ export function aggregateMessagesIntoTurns(
         id: msg.id || `user_${i}`,
         role: 'user',
         createdAt: msg.createdAt,
-        text: extractMessageText(msg.content),
+        text: text,
         toolSteps: [],
         messageIndex: i,
       });

@@ -34,6 +34,7 @@ func (m *mockRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsag
 func (m *mockRunner) LastContextBreakdown() types.ContextBreakdown         { return types.ContextBreakdown{} }
 func (m *mockRunner) LastTurnUsage() types.TokenUsage                      { return types.TokenUsage{} }
 func (m *mockRunner) LastPromptTokens() int                                { return 10 }
+func (m *mockRunner) Steer(types.ModelMessageContent) error                { return nil }
 func (m *mockRunner) SetModel(loop.ModelClient)                            {}
 func (m *mockRunner) SetModelInfo(p, mName string)                         {}
 func (m *mockRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}

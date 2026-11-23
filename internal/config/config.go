@@ -10,10 +10,18 @@ import (
 
 // MCPServerConfig 外部 MCP 插件配置
 type MCPServerConfig struct {
-	Command  string            `json:"command"`
-	Args     []string          `json:"args,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	Disabled bool              `json:"disabled,omitempty"`
+	Type            string            `json:"type,omitempty"`    // 传输类型："stdio"、"http"、"sse"（默认 "stdio"）
+	URL             string            `json:"url,omitempty"`     // HTTP/SSE 端点 URL
+	Command         string            `json:"command,omitempty"` // stdio 启动命令（如 npx, uvx 等）
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`         // HTTP/SSE 请求头
+	TimeoutMS       int               `json:"timeoutMs,omitempty"`       // 超时时间（毫秒），默认 30000
+	ProtocolVersion string            `json:"protocolVersion,omitempty"` // 协议版本："auto" 或具体版本（如 "2024-11-05"）
+	Scope           string            `json:"scope,omitempty"`           // 作用域："user"（本机·用户）或 "workspace"
+	ProjectID       string            `json:"projectId,omitempty"`       // 绑定的项目 ID（当 Scope 为 "workspace" 时）
+	ProjectName     string            `json:"projectName,omitempty"`     // 绑定的项目名称
+	Disabled        bool              `json:"disabled,omitempty"`
 }
 
 // ModelConfig 模型推理连接配置（由供应商 + 模型选择解析而来）
@@ -286,6 +294,240 @@ func (p *PluginRuntimeConfig) Normalize() {
 	}
 }
 
+// WebSearchProviderConfig 单个直连搜索服务配置。
+//
+// 与 LobeHub 的 SEARCH_PROVIDERS 对齐：按切片顺序尝试；只有 Enabled 且
+// 配置了 API Key / 实例地址的来源才会实际参与请求。
+type WebSearchProviderConfig struct {
+	ID       string `json:"id"`                 // tavily / brave / exa / bocha / google / searxng / search1api / jina / firecrawl / kagi / anspire
+	Enabled  bool   `json:"enabled"`            // 是否加入自动回退链
+	APIKey   string `json:"apiKey,omitempty"`   // 服务 API Key（SearXNG 不需要）
+	Endpoint string `json:"endpoint,omitempty"` // 自定义接口地址 / SearXNG 实例地址
+	EngineID string `json:"engineId,omitempty"` // Google Programmable Search Engine ID
+}
+
+// IsConfigured 判断来源是否具备最小可用凭证（配置字段优先，环境变量兜底）。
+//
+// 凭证只表示可以发起请求；是否进入回退链还取决于 Enabled，便于保留
+// 已填写的 Key 时临时跳过某个来源。
+func (p WebSearchProviderConfig) IsConfigured() bool {
+	env := func(key string) string { return strings.TrimSpace(os.Getenv(key)) }
+	switch p.ID {
+	case WebSearchProviderTavily:
+		return strings.TrimSpace(p.APIKey) != "" || env("TAVILY_API_KEY") != ""
+	case WebSearchProviderBrave:
+		return strings.TrimSpace(p.APIKey) != "" || env("BRAVE_API_KEY") != ""
+	case WebSearchProviderExa:
+		return strings.TrimSpace(p.APIKey) != "" || env("EXA_API_KEY") != ""
+	case WebSearchProviderBocha:
+		return strings.TrimSpace(p.APIKey) != "" || env("BOCHA_API_KEY") != ""
+	case WebSearchProviderGoogle:
+		key := strings.TrimSpace(p.APIKey)
+		if key == "" {
+			key = env("GOOGLE_PSE_API_KEY")
+		}
+		engine := strings.TrimSpace(p.EngineID)
+		if engine == "" {
+			engine = env("GOOGLE_PSE_ENGINE_ID")
+		}
+		return key != "" && engine != ""
+	case WebSearchProviderSearXNG:
+		return strings.TrimSpace(p.Endpoint) != "" || env("SEARXNG_URL") != ""
+	case WebSearchProviderSearch1API:
+		return strings.TrimSpace(p.APIKey) != "" ||
+			env("SEARCH1API_SEARCH_API_KEY") != "" ||
+			env("SEARCH1API_API_KEY") != ""
+	case WebSearchProviderJina:
+		return strings.TrimSpace(p.APIKey) != "" ||
+			env("JINA_READER_API_KEY") != "" ||
+			env("JINA_API_KEY") != ""
+	case WebSearchProviderFirecrawl:
+		return strings.TrimSpace(p.APIKey) != "" || env("FIRECRAWL_API_KEY") != ""
+	case WebSearchProviderKagi:
+		return strings.TrimSpace(p.APIKey) != "" || env("KAGI_API_KEY") != ""
+	case WebSearchProviderAnspire:
+		return strings.TrimSpace(p.APIKey) != "" || env("ANSPIRE_API_KEY") != ""
+	default:
+		return false
+	}
+}
+
+// 搜索来源与各来源的稳定 ID。
+const (
+	WebSearchSourceAuto     = "auto"
+	WebSearchSourceBuiltin  = "builtin"
+	WebSearchSourceProvider = "provider"
+	WebSearchSourceMCP      = "mcp"
+
+	WebSearchProviderTavily  = "tavily"
+	WebSearchProviderBrave   = "brave"
+	WebSearchProviderExa     = "exa"
+	WebSearchProviderBocha   = "bocha"
+	WebSearchProviderGoogle  = "google"
+	WebSearchProviderSearXNG = "searxng"
+	// 以下来源与 LobeHub SearchService 的 SearchImplType 对齐。
+	WebSearchProviderSearch1API = "search1api"
+	WebSearchProviderJina       = "jina"
+	WebSearchProviderFirecrawl  = "firecrawl"
+	WebSearchProviderKagi       = "kagi"
+	WebSearchProviderAnspire    = "anspire"
+)
+
+// webSearchProviderOrder 是新建配置的默认回退顺序。
+// 与 LobeHub 一致：顺序即优先级，任一来源报错或零结果时继续尝试下一个。
+var webSearchProviderOrder = []string{
+	WebSearchProviderTavily,
+	WebSearchProviderBrave,
+	WebSearchProviderExa,
+	WebSearchProviderBocha,
+	WebSearchProviderGoogle,
+	WebSearchProviderSearXNG,
+	WebSearchProviderSearch1API,
+	WebSearchProviderJina,
+	WebSearchProviderFirecrawl,
+	WebSearchProviderKagi,
+	WebSearchProviderAnspire,
+}
+
+// DefaultWebSearchProviders 返回全部内置搜索来源（默认关闭）。
+//
+// 联网检索是可选能力：首次使用时由用户显式开启来源，避免安装后无声地向
+// 第三方搜索服务发起请求。
+func DefaultWebSearchProviders() []WebSearchProviderConfig {
+	providers := make([]WebSearchProviderConfig, 0, len(webSearchProviderOrder))
+	for _, id := range webSearchProviderOrder {
+		providers = append(providers, WebSearchProviderConfig{ID: id})
+	}
+	return providers
+}
+
+// WebSearchConfig 网页检索能力与来源配置
+type WebSearchConfig struct {
+	Enabled        bool                      `json:"enabled"`                  // 是否启用 WebSearch 工具
+	Source         string                    `json:"source"`                   // auto（原生→直连→MCP）| builtin | provider | mcp
+	MCPToolName    string                    `json:"mcpToolName,omitempty"`    // 指定使用的 MCP 工具名（如 mcp__open_websearch）
+	APIKey         string                    `json:"apiKey,omitempty"`         // 独立搜索 API Key（留空则复用模型供应商 Key）
+	Endpoint       string                    `json:"endpoint,omitempty"`       // 搜索端点 API URL（留空则自动根据模型推断或默认）
+	MaxResults     int                       `json:"maxResults,omitempty"`     // 返回结果上限（默认 5）
+	TimeRange      string                    `json:"timeRange,omitempty"`      // anytime | day | week | month | year
+	AllowedDomains []string                  `json:"allowedDomains,omitempty"` // 限定只返回指定域名（可选）
+	BlockedDomains []string                  `json:"blockedDomains,omitempty"` // 排除指定域名（可选）
+	Providers      []WebSearchProviderConfig `json:"providers,omitempty"`      // 直连搜索服务链（按顺序回退）
+	// DefaultsRevision 记录默认值迁移版本。旧配置没有该字段，Normalize 会把
+	// 「没有 providers 段」或「过渡版本全开且无任何凭证」的默认形态一次性
+	// 收敛为全关；用户主动改过开关、填过凭证或加过域名规则的配置不受影响。
+	DefaultsRevision *int `json:"defaultsRevision,omitempty"`
+	// providersKeyMissing 只在 LoadConfig 中根据原始 JSON 设置：配置文件的
+	// webSearch 段没有 providers 键。DefaultConfig 会预填来源切片，单看长度
+	// 无法区分“旧版没有来源链”和“用户把来源全部关闭”。
+	providersKeyMissing bool
+}
+
+// DefaultWebSearchConfig 默认联网搜索配置（总开关与全部来源均关闭）。
+func DefaultWebSearchConfig() WebSearchConfig {
+	return WebSearchConfig{
+		Enabled:    false,
+		Source:     WebSearchSourceAuto,
+		MaxResults: 5,
+		TimeRange:  "anytime",
+		Providers:  DefaultWebSearchProviders(),
+	}
+}
+
+// Normalize 把 WebSearch 配置收敛到合法有效值
+func (w *WebSearchConfig) Normalize() {
+	if w.MaxResults <= 0 {
+		w.MaxResults = 5
+	} else if w.MaxResults > 10 {
+		w.MaxResults = 10
+	}
+	switch w.Source {
+	case WebSearchSourceAuto, WebSearchSourceBuiltin, WebSearchSourceProvider, WebSearchSourceMCP:
+	default:
+		w.Source = WebSearchSourceAuto
+	}
+	switch w.TimeRange {
+	case "anytime", "day", "week", "month", "year":
+	default:
+		w.TimeRange = "anytime"
+	}
+
+	hadProviders := len(w.Providers) > 0 && !w.providersKeyMissing
+
+	// 旧配置没有 providers 段时补齐默认来源；已有配置保留用户顺序与字段，
+	// 只丢弃未知 ID，并把缺失的内置来源补在末尾，避免升级后少看到服务选项。
+	known := make(map[string]bool, len(webSearchProviderOrder))
+	for _, id := range webSearchProviderOrder {
+		known[id] = true
+	}
+	seen := make(map[string]bool, len(w.Providers))
+	normalized := make([]WebSearchProviderConfig, 0, len(webSearchProviderOrder))
+	for _, provider := range w.Providers {
+		provider.ID = strings.ToLower(strings.TrimSpace(provider.ID))
+		if provider.ID == "" || !known[provider.ID] || seen[provider.ID] {
+			continue
+		}
+		seen[provider.ID] = true
+		normalized = append(normalized, provider)
+	}
+	for _, id := range webSearchProviderOrder {
+		if !seen[id] {
+			// 升级补齐的来源默认关闭；用户显式保存过的条目保持原状。
+			normalized = append(normalized, WebSearchProviderConfig{ID: id})
+		}
+	}
+	w.Providers = normalized
+
+	if w.DefaultsRevision == nil {
+		if w.matchesLegacyAllEnabledDefaults(hadProviders) {
+			w.Enabled = false
+			for i := range w.Providers {
+				w.Providers[i].Enabled = false
+			}
+		}
+		revision := 1
+		w.DefaultsRevision = &revision
+	}
+}
+
+// matchesLegacyAllEnabledDefaults 判断配置是否仍是旧版本写入的默认形态。
+// hadProviders=false 对应最早版本：没有 providers 段，总开关默认为开；
+// hadProviders=true 对应过渡版本：11 个来源全部开启但没有凭证。
+// 两者都要求没有任何凭证/端点/MCP 兜底/域名过滤，且搜索模式与参数未改过，
+// 只有这种“从未配置”的状态才做一次性关闭迁移。
+func (w WebSearchConfig) matchesLegacyAllEnabledDefaults(hadProviders bool) bool {
+	if !w.Enabled || w.Source != WebSearchSourceAuto || strings.TrimSpace(w.MCPToolName) != "" {
+		return false
+	}
+	if strings.TrimSpace(w.APIKey) != "" || strings.TrimSpace(w.Endpoint) != "" {
+		return false
+	}
+	if w.MaxResults != 5 || w.TimeRange != "anytime" {
+		return false
+	}
+	if len(w.AllowedDomains) > 0 || len(w.BlockedDomains) > 0 {
+		return false
+	}
+	if !hadProviders {
+		// 最早版本没有来源链；补齐后的来源必须全部为默认关闭。
+		for _, provider := range w.Providers {
+			if provider.Enabled || provider.IsConfigured() {
+				return false
+			}
+		}
+		return true
+	}
+	if len(w.Providers) != len(webSearchProviderOrder) {
+		return false
+	}
+	for _, provider := range w.Providers {
+		if !provider.Enabled || provider.IsConfigured() {
+			return false
+		}
+	}
+	return true
+}
+
 // AppConfig 应用全局配置实体
 type AppConfig struct {
 	Model      ModelConfig                `json:"model"`
@@ -305,6 +547,8 @@ type AppConfig struct {
 	Plugins PluginRuntimeConfig `json:"plugins,omitempty"`
 	// Shortcuts 快捷键绑定映射（commandId -> 按键串，如 "toggleTerminal": "mod+j"）
 	Shortcuts map[string]string `json:"shortcuts,omitempty"`
+	// WebSearch 联网检索来源与行为偏好配置
+	WebSearch WebSearchConfig `json:"webSearch,omitempty"`
 }
 
 // MemoryEnabled 返回记忆开关状态（缺失字段按开启处理）。
@@ -342,6 +586,7 @@ func DefaultConfig() *AppConfig {
 		},
 		Memory:    MemoryConfig{Enabled: boolPtr(true)},
 		Shortcuts: DefaultShortcuts(),
+		WebSearch: DefaultWebSearchConfig(),
 	}
 }
 
@@ -363,6 +608,9 @@ func LoadConfig() (*AppConfig, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
 		_ = json.Unmarshal(data, cfg)
+		// 旧配置没有 providers 段时，DefaultConfig 预填的 11 个来源会让
+		// “来源全关”看起来像显式配置；这里按原始 JSON 记录键是否存在。
+		cfg.WebSearch.providersKeyMissing = !webSearchProvidersPresentInJSON(data)
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -379,6 +627,8 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Plugins.Normalize()
 	// 快捷键映射补齐：旧配置缺失或空值回落到默认绑定。
 	cfg.Shortcuts = NormalizeShortcuts(cfg.Shortcuts)
+	// 联网检索配置收敛
+	cfg.WebSearch.Normalize()
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens
@@ -418,6 +668,21 @@ func LoadConfig() (*AppConfig, error) {
 	return cfg, nil
 }
 
+// webSearchProvidersPresentInJSON 判断配置文件是否显式包含 providers 数组。
+// 空数组也视为存在（用户或旧版本主动写入过来源链），只有缺少键或 null 才算缺失。
+func webSearchProvidersPresentInJSON(data []byte) bool {
+	var probe struct {
+		WebSearch *struct {
+			Providers json.RawMessage `json:"providers"`
+		} `json:"webSearch"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil || probe.WebSearch == nil {
+		return false
+	}
+	raw := strings.TrimSpace(string(probe.WebSearch.Providers))
+	return raw != "" && raw != "null"
+}
+
 // SaveConfig 原子持久化配置到 ~/.cofellow/config.json
 //
 // 安全：配置里含 API Key，落盘必须是 0600。CreateTemp 默认就是 0600，
@@ -442,6 +707,8 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.Memory.Normalize()
 	// 插件运行策略同样收敛后再写。
 	cfg.Plugins.Normalize()
+	// 联网检索配置收敛后再写。
+	cfg.WebSearch.Normalize()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

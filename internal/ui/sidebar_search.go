@@ -68,7 +68,7 @@ func (app *ChatApp) hasBlockingModal() bool {
 	defer app.mu.Unlock()
 	return app.SettingsOpen || app.YoloConfirmOpen || app.CreateCronModalOpen ||
 		app.CreateOffPeakModalOpen || app.CreateProjectModalOpen || app.TrustFolderModalOpen ||
-		app.RenameModalOpen || app.CreateGroupModalOpen || app.DeleteConfirmID != "" || app.PendingPermission != nil ||
+		app.RenameModalOpen || app.CreateGroupModalOpen || app.ArchiveConfirmID != "" || app.DeleteConfirmID != "" || app.PendingPermission != nil ||
 		app.PreviewImage != nil
 }
 

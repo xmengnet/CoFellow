@@ -10,6 +10,19 @@
 
 ---
 
+## 2026-11-23 MyGo 原生桌面 UI 对齐内核解耦能力与交互增强
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **项目领域仓储收口 (`internal/project`)** | 原生 UI 层 `projects_state.go` 彻底收口至内核统一的 `project.Store`；`ProjectItem` 改为类型别名；`internal/project` 内建旧版 `projects.json` 自动幂等平滑迁移 | `TestProjects` 全套、`project_test.go` 全通过 |
+| **任务右键菜单支持「移动到项目」** | 侧栏任务右键上下文菜单增加「移动到项目」级联菜单，支持在已有项目之间流转或移出为独立任务；切换后自动同步活跃会话的项目模型与权限偏好，且伴随 Toast 提示 | `TestMoveSessionToProject` 单测与 `group_move_test.go` 全绿 |
+| **交互 Dock 全面对接 `service.Service`** | 统一交互坞（方案审批 `PlanCard` 与澄清提问 `QuestionCard`）全面接入内核 `service.RespondPlanApproval` 与 `service.RespondQuestions`，打通内核请求表与多端事件闭环 | 交互审批链路单测与手动点击回归验证 |
+| **放开历史消息内联编辑与截断重发** | 去除原先只允许编辑最后一条用户消息的硬编码限制；支持在任意历史轮次发起内联编辑，保存后调用内核 `service.TruncateAt` 安全裁剪后续历史并无缝发起新一轮生成 | `TestInlineEditHistoricalUserMessageTruncatesAndRegenerates` 全绿 |
+| **思维链（Reasoning）流式与耗时增强** | `PartReasoning` 在流式生成期间展示动态思考秒数，详情展开态附加游标动效，并在正文或工具到达时精确冻结该段思考时长 | `TestReasoning*`、`TestStreaming*` 8 个测试 100% 通过 |
+| **会话生效模型展示与项目偏好继承** | 顶栏标题旁常驻当前生效模型/提供商芯片徽标；草稿态切换项目即时触发 `applyProjectExecutionLocked`，自动继承项目的模型与权限预设 | `TestTopBar*`、`TestProjectExecution*` 全绿 |
+
+---
+
 ## 2026-11-22 Web 适配器独立解耦与多二进制架构落地 (K4)
 
 > **前后端协作与总全景规范文档**：
@@ -28,6 +41,7 @@
 | **Web API v1.3 项目与会话联动** | 新增项目领域核心 `internal/project` 并打通统一 SQLite 持久化；交付 `/api/projects` 全套 CRUD（支持统计 sessionCount 与模型预设）；`GET /api/sessions` 支持 `?projectId=` 与归档状态过滤；创建会话自动继承项目物理工作区与模型偏好；会话快照完整呈现消息、TurnUsages 逐轮用量与上下文 Breakdown 拆解 | `server_test.go` 8 个集成套件全部通过（项目生命周期、会话绑定、项目偏好继承断言验证） |
 | **Web API v1.4 统计、自动化与长期记忆** | 新增使用量聚合统计 `GET /api/usage`（复用纯函数 `internal/usage`，返回摘要/热力图/模型与工具排行）；新增自动化任务全套 `GET/POST /api/automations`、`GET/DELETE /api/automations/{id}`、`POST /api/automations/{id}/toggle`；新增长期记忆 `GET /api/memory`（支持 `?query=` 检索）、`GET/DELETE /api/memory/{name}`（删除同步清理 MEMORY.md 索引） | `server_test.go` 9 个集成套件全部通过（含使用量、自动化生命周期与记忆检索断言），耗时约 60s |
 | **Web API v1.5 编辑回退、检索与设置项** | 新增 `POST /api/sessions/{id}/truncate`（走内核 `service.TruncateAt`，支撑「编辑消息后重发」）、`GET /api/sessions/search`（标题优先 + 正文 UTF-8 安全摘要）、`GET /api/skills/{name}`（技能详情）、`GET/PUT /api/settings/user-instructions`（AGENTS.md 个性化指令，超 100 KiB 返回 413）、`GET /api/mcp/servers`（只暴露环境变量键名，绝不返回值）；`PATCH /api/sessions/{id}` 新增 `projectId`/`groupId`（侧栏分组「移动走 PATCH」，目标不存在返回 400、空串移回「任务」组） | `handlers_v15_test.go` 3 组集成测试（截断/检索/技能/指令/超限/MCP、会话移动项目）与全量 `go vet`、`gofmt` 通过 |
+| **Web API v1.6 插件生态与嵌入式 PTY 终端** | 新增插件生态全套 Web 接口：`GET /api/plugins/marketplaces`（市场全景与多维搜索）、`POST /api/plugins/marketplaces/refresh`、`GET /api/plugins/installed`、`POST /api/plugins/install`（在线免 git 安装并热重载 `ReprojectPlugins`）、`POST /api/plugins/{id}/toggle`（持久化启停）、`DELETE /api/plugins/{id}`（卸载并热重载）、`GET /api/plugins/diagnostics`；新增嵌入式 PTY 终端 WebSocket 双向通道：`/api/sessions/{id}/terminal`（会话工作区对齐）与 `/api/terminal/ws`（工作区/独立终端，尺寸自适应与进程生命周期回收）；`POST /api/sessions` 补充 `projectId` 校验（不存在返回 400 对齐 PATCH） | `handlers_v16_test.go` 2 组集成测试（插件全生命周期、PTY WebSocket 握手/回显/resize/exit）全通过，单二进制编译冒烟成功 |
 
 ---
 

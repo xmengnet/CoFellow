@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -85,9 +86,11 @@ func (app *ChatApp) StartZCodeImport(sel zcode.ImportSelection) {
 			app.ImportDetectAt = time.Time{} // 强制下次重算（已导入项被排除）
 			if err != nil {
 				app.StatusMessage = "导入失败: " + err.Error()
+				app.toast(feedback.ToastError, "导入 ZCode 数据失败", err.Error())
 			} else {
 				app.ImportResult = &res
 				app.StatusMessage = importSummaryText(res)
+				app.toast(feedback.ToastSuccess, "ZCode 数据导入完成", importSummaryText(res))
 			}
 			app.mu.Unlock()
 
@@ -537,8 +540,11 @@ func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zc
 
 		switch {
 		case app.ImportDetectErr != "":
-			display.Text(c, "检测失败："+app.ImportDetectErr, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontSmall,
+			feedback.Alert(c, "检测本机 ZCode 数据失败", feedback.AlertProps{
+				Type:        feedback.Error,
+				Variant:     feedback.Soft,
+				Description: app.ImportDetectErr,
+				Selectable:  true,
 			})
 		case !det.Found:
 			display.Text(c, "未检测到本机 ZCode（~/.zcode）。你可以之后在设置里随时导入。",
@@ -680,7 +686,9 @@ func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label st
 	det := app.ImportDetect
 	sel := app.ImportSelection.toImportSelection(det)
 	if !sel.Memories && !sel.Sessions {
-		app.StatusMessage = importSelectionHint(det)
+		hint := importSelectionHint(det)
+		app.StatusMessage = hint
+		app.toast(feedback.ToastWarning, "还没有选择导入内容", hint)
 		return
 	}
 	// 登记兜底项目：内部工作区的会话会归到这里，项目不登记侧栏就看不见。
@@ -794,19 +802,23 @@ func (app *ChatApp) importResultCard(c *ui.Context, tk *theme.Tokens, res zcode.
 				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		}
 		if len(res.Errors) > 0 {
-			display.Text(c, fmt.Sprintf("%d 项失败：", len(res.Errors)), display.TextProps{
-				FontSize: FontCaption, Type: display.TextSecondary,
-			})
 			maxErrors := 5
+			details := make([]string, 0, maxErrors)
 			for i, e := range res.Errors {
 				if i >= maxErrors {
-					display.Text(c, fmt.Sprintf("…共 %d 项", len(res.Errors)), display.TextProps{
-						FontSize: FontCaption, Type: display.TextSecondary,
-					})
 					break
 				}
-				display.Text(c, "· "+e, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+				details = append(details, "· "+e)
 			}
+			if len(res.Errors) > len(details) {
+				details = append(details, fmt.Sprintf("…共 %d 项", len(res.Errors)))
+			}
+			feedback.Alert(c, fmt.Sprintf("%d 项未导入", len(res.Errors)), feedback.AlertProps{
+				Type:        feedback.Warning,
+				Variant:     feedback.Soft,
+				Description: strings.Join(details, "\n"),
+				Selectable:  true,
+			})
 		}
 	})
 }

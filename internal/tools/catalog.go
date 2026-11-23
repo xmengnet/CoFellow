@@ -197,6 +197,14 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			Description:  "WebFetch：获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本，内置防 SSRF 与 15 分钟缓存。",
 			ReadOnly:     true,
 		},
+		{
+			Name:         "WebSearch",
+			Category:     "网络检索",
+			DisplayTitle: "WebSearch",
+			Icon:         "search",
+			Description:  "WebSearch：联网搜索自然语言查询，返回精炼网页摘要与参考链接。原生支持 DeepSeek / Anthropic 搜索协议，并支持 MCP 搜索引擎无缝兜底。",
+			ReadOnly:     true,
+		},
 
 		// 9. 流程调度
 		{

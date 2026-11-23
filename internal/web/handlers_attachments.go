@@ -122,30 +122,19 @@ func (s *Server) handleAttachmentByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := strings.TrimPrefix(r.URL.Path, "/api/attachments/")
+	id = strings.Trim(id, "/")
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "attachment id required")
 		return
 	}
 
 	attachmentsDir := filepath.Join(config.AppHome(), "attachments")
-	entries, err := os.ReadDir(attachmentsDir)
-	if err != nil {
+	// 性能优化：优先通过 Glob 按 ID 前缀直接在文件系统匹配，避免每次 os.ReadDir 全量扫描目录
+	matches, err := filepath.Glob(filepath.Join(attachmentsDir, id+"*"))
+	if err != nil || len(matches) == 0 {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
 
-	var foundPath string
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), id) {
-			foundPath = filepath.Join(attachmentsDir, entry.Name())
-			break
-		}
-	}
-
-	if foundPath == "" {
-		writeError(w, http.StatusNotFound, "attachment not found")
-		return
-	}
-
-	http.ServeFile(w, r, foundPath)
+	http.ServeFile(w, r, matches[0])
 }

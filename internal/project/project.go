@@ -79,12 +79,58 @@ func (s *sqliteStore) openDB() (*sql.DB, error) {
 		updated_at TIMESTAMP NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_projects_sort ON projects(pinned DESC, updated_at DESC);
+	CREATE TABLE IF NOT EXISTS storage_migrations (
+		id TEXT PRIMARY KEY,
+		applied_at TIMESTAMP NOT NULL
+	);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init projects schema: %w", err)
 	}
+
+	// 首次启动时自动幂等导入旧版 projects.json，不删除原文件
+	var migrated int
+	_ = db.QueryRow("SELECT COUNT(*) FROM storage_migrations WHERE id = 'projects_json_migrated'").Scan(&migrated)
+	if migrated == 0 {
+		migrateLegacyProjectsFile(db)
+		_, _ = db.Exec("INSERT OR REPLACE INTO storage_migrations (id, applied_at) VALUES ('projects_json_migrated', ?)", time.Now())
+	}
+
 	return db, nil
+}
+
+func migrateLegacyProjectsFile(db *sql.DB) {
+	jsonPath := filepath.Join(config.AppHome(), "projects.json")
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return
+	}
+	var parsed struct {
+		Projects []*ProjectItem `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Projects) == 0 {
+		return
+	}
+	now := time.Now()
+	for i, p := range parsed.Projects {
+		if p == nil || p.ID == "" {
+			continue
+		}
+		pinnedInt := 0
+		if p.Pinned {
+			pinnedInt = 1
+		}
+		var execJSON string
+		if p.Execution != nil {
+			if b, err := json.Marshal(p.Execution); err == nil {
+				execJSON = string(b)
+			}
+		}
+		itemTime := now.Add(time.Duration(i) * time.Millisecond)
+		_, _ = db.Exec(`INSERT OR IGNORE INTO projects (id, name, path, pinned, execution_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.Name, p.Path, pinnedInt, execJSON, itemTime, itemTime)
+	}
 }
 
 // ListProjects 查询所有项目（优先按置顶、其次按更新时间倒序）

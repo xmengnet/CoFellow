@@ -80,7 +80,7 @@ func TestTerminalDrawerRunsRealShell(t *testing.T) {
 	tt.Frame()
 
 	tab := app.ActiveTerminalSession()
-	if tab == nil || tab.Sess == nil {
+	if tab == nil || tab.Term == nil {
 		t.Fatalf("expected a live terminal session")
 	}
 
@@ -241,7 +241,7 @@ func waitTerminalText(t *testing.T, tab *TerminalTab, timeout time.Duration, ok 
 	deadline := time.Now().Add(timeout)
 	var last string
 	for time.Now().Before(deadline) {
-		last = tab.Sess.PlainText()
+		last = tab.PlainText()
 		if ok(last) {
 			return last
 		}

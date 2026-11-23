@@ -62,6 +62,61 @@ func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 	return true
 }
 
+// MoveSessionToProject 把任务移动到指定项目（空字符串表示移出项目，成为独立任务）。
+func (app *ChatApp) MoveSessionToProject(id, projectID string) bool {
+	projectID = strings.TrimSpace(projectID)
+	if app.SessionStore == nil {
+		app.toast(feedback.ToastError, "移动到项目失败", "会话存储不可用")
+		return false
+	}
+
+	sess, err := app.SessionStore.LoadSession(id)
+	if err != nil {
+		app.toast(feedback.ToastError, "移动到项目失败", err.Error())
+		return false
+	}
+	if strings.TrimSpace(sess.ProjectID) == projectID {
+		return true
+	}
+
+	targetName := "独立任务"
+	if projectID != "" {
+		p := app.GetProject(projectID)
+		if p == nil {
+			app.toast(feedback.ToastError, "移动到项目失败", "目标项目不存在")
+			return false
+		}
+		targetName = p.Name
+	}
+
+	if err := app.SessionStore.UpdateSessionProjectAndGroup(id, projectID, sess.GroupID); err != nil {
+		app.toast(feedback.ToastError, "移动到项目失败", err.Error())
+		return false
+	}
+
+	if app.CurrentSession != nil && app.CurrentSession.ID == id {
+		app.CurrentSession.ProjectID = projectID
+		// 若当前活跃会话移动到有配置偏好的项目，继承其执行偏好
+		if projectID != "" {
+			app.mu.Lock()
+			callbacks := app.applySessionExecutionLocked(app.CurrentSession)
+			app.mu.Unlock()
+			for _, cb := range callbacks {
+				if cb != nil {
+					cb()
+				}
+			}
+		}
+	}
+
+	if projectID == "" {
+		app.toast(feedback.ToastSuccess, "已移出项目", "任务已转为独立任务")
+	} else {
+		app.toast(feedback.ToastSuccess, "已移动到项目", targetName)
+	}
+	return true
+}
+
 // renderCreateGroupModal 渲染「新建分组」弹窗。
 // 分组没有独立实体，创建动作等价于「把当前任务移动到该组名」：
 // 名称留空时落到默认组名「新分组」，与用户点「创建」的直觉一致。

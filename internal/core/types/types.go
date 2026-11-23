@@ -203,6 +203,8 @@ type ModelMessage struct {
 	Content    ModelMessageContent `json:"content"`
 	ToolCalls  []ModelToolCall     `json:"toolCalls,omitempty"`
 	ToolCallID string              `json:"toolCallId,omitempty"` // 当 Role 为 RoleTool 时必填
+	Reasoning  string              `json:"reasoning,omitempty"`
+	DurationMs int64               `json:"durationMs,omitempty"`
 }
 
 // 旧的 SessionEvent 已删除：它定义于此但全仓无人使用，

@@ -78,7 +78,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
         margin: '4px 0',
         borderRadius: 'var(--radius-sm)',
         backgroundColor: 'var(--color-bg-container)',
-        border: '1px solid var(--color-border)',
+        border: '1px solid var(--color-border-secondary)',
         overflow: 'hidden',
         transition: 'all 0.15s ease',
       }}
@@ -168,7 +168,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                color: 'var(--color-primary)',
+                color: 'var(--color-warning)',
                 fontSize: 11,
               }}
             >
@@ -238,11 +238,9 @@ export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
               >
                 <span
                   style={{
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: 600,
                     color: 'var(--color-text-tertiary)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em',
                   }}
                 >
                   调用入参
@@ -257,7 +255,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
                     )
                   }
                   style={{
-                    fontSize: 10,
+                    fontSize: 11,
                     color: 'var(--color-text-tertiary)',
                     display: 'flex',
                     alignItems: 'center',
@@ -294,12 +292,10 @@ export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
             <div>
               <div
                 style={{
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: 600,
                   color: isError ? 'var(--color-error)' : 'var(--color-text-tertiary)',
                   marginBottom: 4,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.05em',
                 }}
               >
                 {isError ? '错误详情' : '执行结果'}

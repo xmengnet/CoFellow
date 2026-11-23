@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	_ "modernc.org/sqlite"
 	"zcode-go/internal/config"
+	"zcode-go/internal/project"
 )
 
 // 项目清单持久化：新建项目要跨重启保留。
@@ -78,53 +79,17 @@ func loadProjectsFromLegacyJSONLocked() []*ProjectItem {
 
 // LoadProjects 读取项目清单。
 //
-// 优先从 SQLite projects 表读取。首次运行时若 SQLite 为空，自动无损导入 projects.json；
-// 若文件缺失或损坏均按空处理并保留原文件，不回填出厂种子。
+// 收口至内核 project.Store（SQLite projects 表）；如果初始化异常则回退读取旧版 json。
 func LoadProjects() []*ProjectItem {
 	projectsFileMu.Lock()
 	defer projectsFileMu.Unlock()
 
-	db, err := openProjectsDBLocked()
-	if err != nil {
-		return loadProjectsFromLegacyJSONLocked()
+	store := project.NewStore()
+	list, err := store.ListProjects()
+	if err == nil && list != nil {
+		return list
 	}
-	defer db.Close()
-
-	// 检查是否已完成旧 JSON 迁移标记
-	var migrated int
-	_ = db.QueryRow("SELECT COUNT(*) FROM storage_migrations WHERE id = 'projects_json_migrated'").Scan(&migrated)
-	if migrated == 0 {
-		legacy := loadProjectsFromLegacyJSONLocked()
-		if len(legacy) > 0 {
-			_ = saveProjectsToDBLocked(db, legacy)
-		}
-		_, _ = db.Exec("INSERT OR REPLACE INTO storage_migrations (id, applied_at) VALUES ('projects_json_migrated', ?)", time.Now())
-	}
-
-	rows, err := db.Query("SELECT id, name, path, pinned, execution_json FROM projects ORDER BY pinned DESC, updated_at ASC")
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
-	var projects []*ProjectItem
-	for rows.Next() {
-		var p ProjectItem
-		var pinnedInt int
-		var execJSON sql.NullString
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &pinnedInt, &execJSON); err != nil {
-			continue
-		}
-		p.Pinned = pinnedInt != 0
-		if execJSON.Valid && strings.TrimSpace(execJSON.String) != "" {
-			var exec ProjectExecution
-			if err := json.Unmarshal([]byte(execJSON.String), &exec); err == nil {
-				p.Execution = &exec
-			}
-		}
-		projects = append(projects, &p)
-	}
-	return projects
+	return loadProjectsFromLegacyJSONLocked()
 }
 
 // SaveProjects 原子写回项目清单到 SQLite。
@@ -287,4 +252,5 @@ func (app *ChatApp) RemoveProjects(ids []string) {
 	app.SettingsDraft.ProjectManager.clear()
 	app.StatusMessage = fmt.Sprintf("已移除 %d 个项目", count)
 	app.mu.Unlock()
+	app.toast(feedback.ToastSuccess, "项目已移除", fmt.Sprintf("已移除 %d 个项目", count))
 }

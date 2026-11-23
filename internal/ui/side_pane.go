@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -249,6 +250,14 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 	if idx := strings.LastIndex(path, "/"); idx >= 0 && idx < len(path)-1 {
 		title = path[idx+1:]
 	}
+	if content == "" && path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			content = string(data)
+		}
+	}
+	if content == "" {
+		content = "// 文件内容为空"
+	}
 	lines := len(strings.Split(content, "\n"))
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "file:" + path,
@@ -309,7 +318,7 @@ func (app *ChatApp) GetChangesCount() int {
 	defer app.mu.Unlock()
 	count := 0
 	for _, a := range app.Artifacts {
-		if a.Type == "diff" || a.Type == "file" {
+		if a.Type == "diff" || a.Type == "file" || a.Type == "markdown" {
 			count++
 		}
 	}

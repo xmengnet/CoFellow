@@ -2,14 +2,15 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -107,6 +108,8 @@ func deriveToolBadge(meta tools.ToolMetadata) (string, display.TagColor) {
 		return "闲时调度", display.TagProcessing
 	case "Skill":
 		return "流程技能", display.TagSuccess
+	case "WebSearch", "web_search":
+		return "只读检索", display.TagProcessing
 	default:
 		if meta.ReadOnly {
 			return "只读", display.TagSuccess
@@ -120,6 +123,10 @@ func deriveToolBadge(meta tools.ToolMetadata) (string, display.TagColor) {
 
 // getBuiltinToolList 从运行时或 DefaultBuiltinToolCatalog 反射获取当前内置工具与技能列表，杜绝 UI 硬编码
 func (app *ChatApp) getBuiltinToolList() []builtinSkillInfo {
+	if app != nil && app.skillsCacheValid && len(app.cachedBuiltinTools) > 0 {
+		return app.cachedBuiltinTools
+	}
+
 	var metaList []tools.ToolMetadata
 	if app != nil && app.BuiltinToolCatalog != nil {
 		metaList = app.BuiltinToolCatalog()
@@ -134,6 +141,9 @@ func (app *ChatApp) getBuiltinToolList() []builtinSkillInfo {
 		if m.Name == "web_fetch" && !strings.HasPrefix(desc, "WebFetch") {
 			desc = "WebFetch：" + desc
 		}
+		if m.Name == "WebSearch" && !strings.HasPrefix(desc, "WebSearch") {
+			desc = "WebSearch：" + desc
+		}
 		res = append(res, builtinSkillInfo{
 			Name:       m.Name,
 			Category:   m.Category,
@@ -142,6 +152,39 @@ func (app *ChatApp) getBuiltinToolList() []builtinSkillInfo {
 			Badge:      badge,
 			BadgeColor: color,
 		})
+	}
+
+	// 严格全序稳定排序：按核心业务分类权重归类，同类内按分类字典序与名称字母升序排列，彻底杜绝 UI 渲染时条目乱跳
+	categoryOrder := map[string]int{
+		"代码操作":  1,
+		"终端执行":  2,
+		"检索定位":  3,
+		"工程规划":  4,
+		"任务待办":  5,
+		"多智能体":  6,
+		"计划自动化": 7,
+		"网络检索":  8,
+		"流程调度":  9,
+	}
+	sort.SliceStable(res, func(i, j int) bool {
+		ordI := categoryOrder[res[i].Category]
+		if ordI == 0 {
+			ordI = 99
+		}
+		ordJ := categoryOrder[res[j].Category]
+		if ordJ == 0 {
+			ordJ = 99
+		}
+		if ordI != ordJ {
+			return ordI < ordJ
+		}
+		if res[i].Category != res[j].Category {
+			return res[i].Category < res[j].Category
+		}
+		return res[i].Name < res[j].Name
+	})
+	if app != nil {
+		app.cachedBuiltinTools = res
 	}
 	return res
 }
@@ -154,18 +197,7 @@ var (
 	scopeMenuOpen       bool            // 顶部作用域下拉菜单是否展开
 	showProjectSubmenu  bool            // 是否展开右侧项目二级列表
 	projectSearchQuery  string          // 项目二级搜索输入词
-	disabledSkillsMap   = make(map[string]bool)
 )
-
-// IsSkillEnabled 检查指定技能或工具是否处于开启状态（默认开启）
-func (app *ChatApp) IsSkillEnabled(name string) bool {
-	return !disabledSkillsMap[name]
-}
-
-// ToggleSkill 切换指定技能或工具的开启/停用状态
-func (app *ChatApp) ToggleSkill(name string) {
-	disabledSkillsMap[name] = !disabledSkillsMap[name]
-}
 
 // SetSkillSearchQuery 设置搜索过滤关键字
 func (app *ChatApp) SetSkillSearchQuery(q string) {
@@ -179,6 +211,9 @@ func (app *ChatApp) SetSkillScope(scope string, projectID, projectName string) {
 	selectedProjectName = projectName
 	scopeMenuOpen = false
 	showProjectSubmenu = false
+	if app != nil {
+		app.InvalidateSkillsCache()
+	}
 }
 
 // GetSkillScope 获取当前作用域信息
@@ -189,39 +224,47 @@ func (app *ChatApp) GetSkillScope() (scope, projectID, projectName string) {
 // SetScopeMenuOpen 设置作用域下拉菜单展开状态
 func (app *ChatApp) SetScopeMenuOpen(open bool) {
 	scopeMenuOpen = open
+	if !open {
+		showProjectSubmenu = false
+	}
 }
 
 // ReloadSkills 重新扫描并刷新技能目录
 func (app *ChatApp) ReloadSkills() {
+	if app != nil {
+		app.InvalidateSkillsCache()
+	}
 	if app.OnSkillsReload != nil {
 		app.OnSkillsReload()
 	}
 	app.StatusMessage = "技能目录已重新扫描"
+	app.toast(feedback.ToastSuccess, "技能目录已重新扫描", "")
 }
 
-// DeleteSkill 删除指定自定义技能
-func (app *ChatApp) DeleteSkill(name, path string) {
-	if app.OnSkillDelete != nil {
-		if err := app.OnSkillDelete(name, path); err == nil {
-			app.ReloadSkills()
-			app.StatusMessage = "已删除技能: " + name
-			return
+// skillCreatorAvailable 判断当前技能目录是否真的注册了 skill-creator。
+// 技能来自工作区/用户目录，也可能被插件停用，不能仅凭硬编码命令假定存在。
+func (app *ChatApp) skillCreatorAvailable() bool {
+	if app == nil || app.SkillCatalog == nil {
+		return false
+	}
+	for _, item := range app.SkillCatalog() {
+		if item.Name == "skill-creator" {
+			return true
 		}
 	}
-	if path != "" {
-		dir := filepath.Dir(path)
-		if strings.HasSuffix(filepath.Base(path), "SKILL.md") && dir != "" && dir != "/" {
-			_ = os.RemoveAll(dir)
-			app.ReloadSkills()
-			app.StatusMessage = "已删除技能: " + name
-			return
-		}
-	}
-	app.StatusMessage = "技能路径已复制: " + path
+	return false
 }
 
 // OpenSkillCreator 进入新建技能会话草稿流（对齐原版图二）
 func (app *ChatApp) OpenSkillCreator() {
+	if app == nil {
+		return
+	}
+	if !app.skillCreatorAvailable() {
+		app.StatusMessage = "未安装 skill-creator 技能"
+		app.toast(feedback.ToastWarning, "未安装 skill-creator 技能", "请先在插件或技能目录中启用 skill-creator")
+		return
+	}
 	app.CloseSettings()
 	if selectedProjectID != "" {
 		p := app.GetProject(selectedProjectID)
@@ -237,6 +280,7 @@ func (app *ChatApp) OpenSkillCreator() {
 	app.pendingCaret = len(app.Input)
 	app.pendingCaretSet = true
 	app.StatusMessage = "使用 skill-creator 创建新技能"
+	app.toast(feedback.ToastInfo, "已打开新建技能草稿", "发送消息即可让 skill-creator 生成技能")
 }
 
 // skillMatchesFilter 过滤辅助函数：名称或说明包含搜索词
@@ -262,19 +306,29 @@ func (app *ChatApp) skillMatchesScope(item SkillItem) bool {
 	return true
 }
 
-// renderSettingsSkills 技能分区（原版 ZCode 1:1 对齐高保真界面）
+// renderSettingsSkills 技能与工具分区。
 func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		// 页面大标题（原版图一简洁无副标题排版）
-		settingsPageIntro(c, "技能", "")
+		settingsPageIntro(c, "技能与工具", "管理已加载的 SKILL.md 与 Agent 运行时内置工具。")
 
-		// 收集已加载的外部技能
+		// 收集已加载的外部技能（优先从快照缓存取，避免每帧重复重排与内存分配）
 		var allCustomSkills []SkillItem
-		if app.SkillCatalog != nil {
-			for _, s := range app.SkillCatalog() {
-				if app.skillMatchesScope(s) {
-					allCustomSkills = append(allCustomSkills, s)
+		if app.skillsCacheValid && app.cachedCustomSkills != nil {
+			allCustomSkills = app.cachedCustomSkills
+		} else {
+			if app.SkillCatalog != nil {
+				for _, s := range app.SkillCatalog() {
+					if app.skillMatchesScope(s) {
+						allCustomSkills = append(allCustomSkills, s)
+					}
 				}
+			}
+			sort.SliceStable(allCustomSkills, func(i, j int) bool {
+				return allCustomSkills[i].Name < allCustomSkills[j].Name
+			})
+			if app != nil {
+				app.cachedCustomSkills = allCustomSkills
+				app.skillsCacheValid = true
 			}
 		}
 
@@ -296,10 +350,10 @@ func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 		totalSkillCount := len(allCustomSkills)
 		builtinTools := app.getBuiltinToolList()
 		if skillFilterScope != "project" {
-			totalSkillCount += len(builtinTools) + 1
+			totalSkillCount += len(builtinTools)
 		}
 
-		// 1. 顶栏：作用域切换 + 技能总数计数 + 搜索输入框（原版图一布局）
+		// 1. 顶栏：作用域切换 + 技能与工具总数 + 搜索输入框。
 		app.renderSkillToolbar(c, tk, totalSkillCount)
 
 		// 2. 技能扫描目录（保留工作区、工作区私有、用户级路径与复制功能）
@@ -318,10 +372,6 @@ func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 			app.renderBuiltinToolsGroup(c, tk)
 		}
 
-		// 6. 网络与信息检索（规划中）
-		if skillFilterScope != "project" {
-			app.renderPlannedWebToolsGroup(c, tk)
-		}
 	})
 }
 
@@ -339,11 +389,13 @@ func (app *ChatApp) matchesQuery(words ...string) bool {
 	return false
 }
 
-// renderSkillToolbar 渲染顶栏：[💻 本机 · 用户 ∨] 技能 49     [Q 搜索技能...]（图一布局与二级下拉）
+// renderSkillToolbar 渲染顶栏：[本机 · 用户] 技能与工具 49 [搜索技能或工具]。
 func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCount int) {
-	scopeLabel := "💻 本机 · 用户"
+	scopeLabel := "本机 · 用户"
+	scopeIcon := lucide.Monitor
 	if skillFilterScope == "project" && selectedProjectName != "" {
-		scopeLabel = "📁 项目 · " + selectedProjectName
+		scopeLabel = "本机 · " + selectedProjectName
+		scopeIcon = lucide.Folder
 	}
 
 	ui.Column(c).FillWidth().Gap(8).Padding(4, 0, 10, 0).Children(func() {
@@ -358,6 +410,7 @@ func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCou
 					scopeBtn.Background(tk.FillSecondary)
 				}
 				scopeBtn.Children(func() {
+					display.Icon(c, scopeIcon(), display.IconProps{Size: 13}).TextColor(tk.TextSecondary)
 					display.Text(c, scopeLabel, display.TextProps{FontSize: FontBody})
 					chevron := display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 					if scopeMenuOpen {
@@ -370,12 +423,28 @@ func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCou
 						showProjectSubmenu = false
 					}
 				}
+				if !scopeMenuOpen {
+					showProjectSubmenu = false
+				}
+
+				// 浮层弹窗：使用 ui.PopoverBase 锚定在 scopeBtn 下方悬浮弹出，不挤压主内容区域
+				ui.PopoverBase(c, scopeBtn, &scopeMenuOpen, func(panel ui.Element) {
+					panel.AttachTo(scopeBtn, ui.AnchorBottomStart, ui.AnchorTopStart).
+						Margin(6, 0, 0, 0).AttachedOrigin().
+						Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
+						Border(1, tk.BorderSecondary).Padding(6)
+					tk.Elevate(panel, theme.BoxShadowSecondary)
+
+					panel.Children(func() {
+						app.renderScopeDropdownContent(c, tk)
+					})
+				})
 
 				// 竖线分隔符（1:1 对齐原版图一）
 				ui.Box(c).Width(1).Height(14).Background(tk.BorderSecondary).Margin(0, 2)
 
-				// 技能总数徽标
-				display.Text(c, fmt.Sprintf("技能 %d", totalCount), display.TextProps{
+				// 技能与工具总数徽标
+				display.Text(c, fmt.Sprintf("技能与工具 %d", totalCount), display.TextProps{
 					Type:     display.TextSecondary,
 					FontSize: FontBody,
 				})
@@ -387,25 +456,18 @@ func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCou
 					field.Input(c, &skillSearchQuery, field.InputProps{
 						Variant:     field.InputFilled,
 						Size:        formFieldSize,
-						Placeholder: "搜索技能...",
+						Placeholder: "搜索技能或工具...",
 						Prefix:      lucide.Search(),
-					}).Label("搜索技能")
+					}).Label("搜索技能或工具")
 				})
 			})
 		})
-
-		// 图一：作用域二级下拉选择菜单浮层 (本机·用户 vs 项目列表搜索)
-		if scopeMenuOpen {
-			app.renderScopeDropdownMenu(c, tk)
-		}
 	})
 }
 
-// renderScopeDropdownMenu 渲染图一中的二级下拉菜单
-func (app *ChatApp) renderScopeDropdownMenu(c *ui.Context, tk *theme.Tokens) {
-	ui.Row(c).Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
-		Border(1, tk.BorderSecondary).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.14)).
-		Padding(6).Gap(0).Children(func() {
+// renderScopeDropdownContent 渲染作用域二级下拉弹窗浮层内容
+func (app *ChatApp) renderScopeDropdownContent(c *ui.Context, tk *theme.Tokens) {
+	ui.Row(c).Gap(0).Children(func() {
 		// 左列：主菜单（本机标签、用户、项目）
 		ui.Column(c).Width(160).Gap(2).Children(func() {
 			display.Text(c, "本机", display.TextProps{
@@ -575,11 +637,6 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 
 			if showActions {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					// 更多选项按钮（对齐原版图一 ...）
-					action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
-						Size: theme.Small, Title: "更多选项",
-					})
-
 					// 刷新按钮 (⟳)
 					if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
 						Size: theme.Small, Title: "重新扫描技能目录",
@@ -587,13 +644,16 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 						app.ReloadSkills()
 					}
 
-					// + 新建技能按钮（点击打开新会话并自动填充 /skill-creator，对齐原版图二）
-					newBtn := action.Button(c, "+ 新建", action.ButtonProps{
-						Size:    theme.Small,
-						Variant: action.Primary,
-					})
-					if newBtn.Clicked() {
-						app.OpenSkillCreator()
+					// skill-creator 只有在当前 SkillCatalog 中真实存在时才展示入口，
+					// 否则预填的 /skill-creator 会被当成普通文本发给模型。
+					if app.skillCreatorAvailable() {
+						newBtn := action.Button(c, "+ 新建", action.ButtonProps{
+							Size:    theme.Small,
+							Variant: action.Primary,
+						})
+						if newBtn.Clicked() {
+							app.OpenSkillCreator()
+						}
 					}
 				})
 			}
@@ -604,7 +664,11 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 			if len(filtered) == 0 {
 				ui.Column(c).FillWidth().Padding(settingsRowPaddingY, settingsRowPaddingX).Gap(4).Children(func() {
 					display.Text(c, "未检测到该分类技能", display.TextProps{FontSize: FontBody})
-					display.Text(c, "可在下方扫描目录中放置包含 SKILL.md 的技能文件夹，或点击右上角「+ 新建」让 Agent 自动创建。", display.TextProps{
+					emptyHint := "可在下方扫描目录中放置包含 SKILL.md 的技能文件夹。"
+					if app.skillCreatorAvailable() {
+						emptyHint += " 也可以点击右上角「+ 新建」让 Agent 自动创建。"
+					}
+					display.Text(c, emptyHint, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 				})
@@ -621,9 +685,9 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 	})
 }
 
-// renderSkillItemRow 渲染单个技能条目：图标 + 标题/描述 + Switch 开关 + 删除/复制图标
+// renderSkillItemRow 渲染单个技能条目。技能目录当前是只读来源，
+// 没有持久化的启停/删除契约，因此只提供复制路径，不展示假开关。
 func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item SkillItem) {
-	enabled := app.IsSkillEnabled(item.Name)
 	path := item.Path
 	desc := item.Description
 	if desc == "" {
@@ -637,24 +701,13 @@ func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item Ski
 			// 34x34 圆角方形图标容器（对齐原版魔棒高光图标）
 			ui.Box(c).Size(34, 34).Radius(8).Background(tk.FillTertiary).
 				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				iconColor := tk.TextSecondary
-				if enabled {
-					iconColor = tk.Primary
-				}
-				display.Icon(c, lucide.WandSparkles(), display.IconProps{Size: 16}).TextColor(iconColor)
+				display.Icon(c, lucide.WandSparkles(), display.IconProps{Size: 16}).TextColor(tk.Primary)
 			})
 
 			// 标题与单行描述
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				nameProps := display.TextProps{FontSize: FontBody, Strong: true, Rows: 1}
-				if !enabled {
-					nameProps.Type = display.TextSecondary
-				}
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Text(c, item.Name, nameProps)
-					if !enabled {
-						display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
-					}
+					display.Text(c, item.Name, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 				})
 
 				display.Text(c, desc, display.TextProps{
@@ -665,30 +718,23 @@ func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item Ski
 			})
 		})
 
-		// 右侧操作区：Switch 开关 + 删除垃圾桶图标（对齐原版图一）
+		// 右侧操作区：复制路径。
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
-			// Switch 开关控件（即时响应）
-			swVal := enabled
-			sw := choice.Switch(c, &swVal, choice.SwitchProps{Size: theme.Middle}).
-				Label("切换 " + item.Name)
-			if sw.Changed() {
-				app.ToggleSkill(item.Name)
-			}
-
-			// 删除垃圾桶图标
 			if path != "" {
-				if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+				if action.ActionIcon(c, lucide.Copy(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "删除技能: " + item.Name,
+					Title: "复制技能路径: " + item.Name,
 				}).Clicked() {
-					app.DeleteSkill(item.Name, path)
+					c.WriteClipboard(path)
+					app.StatusMessage = "技能路径已复制: " + path
+					app.toast(feedback.ToastSuccess, "技能路径已复制", path)
 				}
 			}
 		})
 	})
 }
 
-// renderBuiltinToolsGroup 渲染内置核心工具分类列表
+// renderBuiltinToolsGroup 渲染内置工具列表。
 func (app *ChatApp) renderBuiltinToolsGroup(c *ui.Context, tk *theme.Tokens) {
 	builtinTools := app.getBuiltinToolList()
 	var filtered []builtinSkillInfo
@@ -704,7 +750,7 @@ func (app *ChatApp) renderBuiltinToolsGroup(c *ui.Context, tk *theme.Tokens) {
 
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(6).Children(func() {
-			display.Text(c, "内置技能与核心工具", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, "内置工具", display.TextProps{FontSize: FontTitle, Strong: true})
 			display.Text(c, fmt.Sprintf("%d", len(filtered)), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontBody,
 			})
@@ -721,95 +767,99 @@ func (app *ChatApp) renderBuiltinToolsGroup(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
-// renderBuiltinToolRow 渲染单个内置工具行：带开关和分类标签
+// renderBuiltinToolRow 渲染单个内置工具行。工具注册本身由 Runtime 决定，
+// 因此这里默认只读；只有 WebSearch 有独立的持久化配置，保留真实开关。
 func (app *ChatApp) renderBuiltinToolRow(c *ui.Context, tk *theme.Tokens, tool builtinSkillInfo) {
-	enabled := app.IsSkillEnabled(tool.Name)
+	isWebSearch := tool.Name == "WebSearch" || tool.Name == "web_search"
+	enabled := !isWebSearch || app.SettingsDraft.WebSearch.Enabled
 
-	ui.Row(c).FillWidth().MinHeight(56).Padding(10, settingsRowPaddingX).
-		AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(14).Children(func() {
-		ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(12).Children(func() {
-			// 左侧图标
-			ui.Box(c).Size(34, 34).Radius(8).Background(tk.FillTertiary).
-				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				iconFn := tool.Icon
-				if iconFn == nil {
-					iconFn = lucide.Wrench
+	ui.Column(c).FillWidth().Children(func() {
+		ui.Row(c).FillWidth().MinHeight(56).Padding(10, settingsRowPaddingX).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(14).Children(func() {
+			ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(12).Children(func() {
+				// 左侧图标
+				ui.Box(c).Size(34, 34).Radius(8).Background(tk.FillTertiary).
+					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					iconFn := tool.Icon
+					if iconFn == nil {
+						iconFn = lucide.Wrench
+					}
+					display.Icon(c, iconFn(), display.IconProps{Size: 16}).TextColor(tk.TextSecondary)
+				})
+
+				// 工具名称、类别标签与说明
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						nameProps := display.TextProps{FontSize: FontBody, Strong: true, Code: true}
+						if !enabled {
+							nameProps.Type = display.TextSecondary
+						}
+						display.Text(c, tool.Name, nameProps)
+						display.Tag(c, tool.Category, display.TagProps{Size: theme.Small, Color: display.TagGray})
+						if tool.Badge != "" {
+							display.Tag(c, tool.Badge, display.TagProps{Size: theme.Small, Color: tool.BadgeColor})
+						}
+						if !enabled {
+							display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+						}
+					})
+
+					display.Text(c, tool.Desc, display.TextProps{
+						Type:     display.TextSecondary,
+						FontSize: FontSmall,
+						Rows:     1,
+					})
+				})
+			})
+
+			// 右侧操作：只有 WebSearch 有真实配置与启停状态。
+			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+				if !isWebSearch {
+					return
 				}
-				display.Icon(c, iconFn(), display.IconProps{Size: 16}).TextColor(tk.TextSecondary)
-			})
+				if enabled {
+					expanded := app.SettingsDraft.WebSearchUI.ConfigExpanded
+					cfgBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(tk.BorderRadiusSM).
+						Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+						AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer).
+						Label("Toggle WebSearch Config")
+					if cfgBtn.Hovered() {
+						cfgBtn.Background(tk.FillSecondary)
+					}
+					cfgBtn.Children(func() {
+						iconFn := lucide.SlidersHorizontal
+						btnText := "配置"
+						if expanded {
+							iconFn = lucide.ChevronUp
+							btnText = "收起"
+						}
+						display.Icon(c, iconFn(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+						display.Text(c, btnText, display.TextProps{FontSize: FontSmall})
+					})
+					if cfgBtn.Clicked() {
+						app.SettingsDraft.WebSearchUI.ConfigExpanded = !app.SettingsDraft.WebSearchUI.ConfigExpanded
+					}
+				}
 
-			// 工具名称、类别标签与说明
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					nameProps := display.TextProps{FontSize: FontBody, Strong: true, Code: true}
-					if !enabled {
-						nameProps.Type = display.TextSecondary
-					}
-					display.Text(c, tool.Name, nameProps)
-					display.Tag(c, tool.Category, display.TagProps{Size: theme.Small, Color: display.TagGray})
-					if tool.Badge != "" {
-						display.Tag(c, tool.Badge, display.TagProps{Size: theme.Small, Color: tool.BadgeColor})
-					}
-					if !enabled {
-						display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
-					}
-				})
-
-				display.Text(c, tool.Desc, display.TextProps{
-					Type:     display.TextSecondary,
-					FontSize: FontSmall,
-					Rows:     1,
-				})
+				swVal := enabled
+				sw := choice.Switch(c, &swVal, choice.SwitchProps{Size: theme.Middle}).
+					Label("切换 " + tool.Name)
+				if sw.Changed() {
+					app.SettingsDraft.WebSearch.Enabled = swVal
+					app.SaveSettings()
+				}
 			})
 		})
 
-		// 右侧开关：内置工具同样可开关控制启用与停用！
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
-			swVal := enabled
-			sw := choice.Switch(c, &swVal, choice.SwitchProps{Size: theme.Middle}).
-				Label("切换 " + tool.Name)
-			if sw.Changed() {
-				app.ToggleSkill(tool.Name)
-			}
-		})
+		// 若为 WebSearch 且处于开启与展开状态：渲染专属的「工具来源」与「参数配置」卡片
+		if isWebSearch && enabled && app.SettingsDraft.WebSearchUI.ConfigExpanded {
+			app.renderWebSearchConfigCard(c, tk)
+		}
 	})
 }
 
-// renderPlannedWebToolsGroup 渲染规划中的网络能力（WebSearch）
-func (app *ChatApp) renderPlannedWebToolsGroup(c *ui.Context, tk *theme.Tokens) {
-	if skillSearchQuery != "" && !app.matchesQuery("web", "search", "网络", "搜索") {
-		return
-	}
-
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(6).Children(func() {
-			display.Text(c, "联网搜索（规划中）", display.TextProps{FontSize: FontTitle, Strong: true})
-			display.Text(c, "1", display.TextProps{
-				Type: display.TextSecondary, FontSize: FontBody,
-			})
-		})
-
-		settingsPanel(c, tk, func() {
-			// WebSearch
-			ui.Row(c).FillWidth().MinHeight(56).Padding(10, settingsRowPaddingX).
-				AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(14).Children(func() {
-				ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(12).Children(func() {
-					ui.Box(c).Size(34, 34).Radius(8).Background(tk.FillTertiary).
-						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						display.Icon(c, lucide.Search(), display.IconProps{Size: 16}).TextColor(tk.TextTertiary)
-					})
-					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							display.Text(c, "WebSearch", display.TextProps{FontSize: FontBody, Strong: true, Code: true})
-							display.Tag(c, "联网搜索", display.TagProps{Size: theme.Small, Color: display.TagGray})
-							display.Tag(c, "规划中 (B3)", display.TagProps{Size: theme.Small, Color: display.TagInfo})
-						})
-						display.Text(c, "接入搜索引擎 API 或免 Key 搜索源，检索实时技术文档、依赖包发布信息与网页结果。", display.TextProps{
-							Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
-						})
-					})
-				})
-			})
-		})
-	})
+// renderWebSearchConfigCard 在「技能与工具」页只保留来源勾选；
+// 凭证、顺序与搜索参数统一在 MCP 服务器页维护，避免同一份配置出现两套编辑入口。
+func (app *ChatApp) renderWebSearchConfigCard(c *ui.Context, tk *theme.Tokens) {
+	app.renderWebSearchSelectionCard(c, tk)
 }

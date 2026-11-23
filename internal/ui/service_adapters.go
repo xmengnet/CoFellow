@@ -14,7 +14,6 @@ package ui
 // 渲染经 dispatchUI 切回 UI 线程（与 applyPermissionAsked 同一模式）。
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -24,7 +23,6 @@ import (
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
-	"zcode-go/internal/ui/components"
 )
 
 // pendingTurnUI 是一条提交的展示上下文（按 ClientRef 关联）。
@@ -125,6 +123,9 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			// 冻结本轮工时：折叠标题用固定值，历史消息不会随时间增长。
 			assistMsg.TurnDurationMs = time.Since(assistMsg.TurnStartedAt)
 		}
+		// 内核层统一计算呈现指标（工时、TPS、缓存命中率、工具分布与窗口水位）
+		metrics := types.ComputeTurnMetrics(done.Outcome.Detail, app.CurrentContextWindow)
+		assistMsg.Metrics = &metrics
 		app.StatusMessage = "Ready"
 		// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫。
 		app.SettingsDraft.UsageStats.Loaded = false
@@ -157,15 +158,22 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			assistMsg.ErrorDetail = info.Detail
 			assistMsg.ErrorRetryable = info.Retryable
 			// 无论用户中断还是执行异常中断，把已收到的输出留在界面上，避免白屏丢失已生成的文字
-			if text := assistantTurnText(newHistory, turnStart); text != "" {
-				assistMsg.Text = text
-				if len(assistMsg.Parts) > 0 {
-					if idx := lastTextPartIndex(assistMsg); idx >= 0 {
-						assistMsg.Parts[idx].Text = assistMsg.Text
-					} else {
-						assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: assistMsg.Text})
+			finalText := lastAssistantTurnText(newHistory, turnStart)
+			if len(assistMsg.Parts) > 0 {
+				if idx := lastTextPartIndex(assistMsg); idx >= 0 {
+					if finalText != "" {
+						assistMsg.Parts[idx].Text = finalText
 					}
-					rebuildDerived(assistMsg)
+				} else if finalText != "" {
+					assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: finalText})
+				}
+				rebuildDerived(assistMsg)
+			} else {
+				syncTurnPartsFromHistory(assistMsg, newHistory, turnStart)
+				if len(assistMsg.Parts) == 0 {
+					if text := assistantTurnText(newHistory, turnStart); text != "" {
+						assistMsg.Text = text
+					}
 				}
 			}
 		}
@@ -190,6 +198,8 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			// 供应商不返回 usage 时用估算值兜底，避免上下文环永远显示 0。
 			app.LastPromptTokens = estimateContextTokens(newHistory)
 		}
+		app.LastMetrics = &metrics
+		app.LastTotalInputTokens = done.Outcome.Detail.InputTokens
 		app.LastCachedTokens = done.Outcome.Detail.CachedTokens
 		app.LastBreakdown = done.Outcome.Breakdown
 		if app.LastBreakdown.Sum() == 0 {
@@ -203,16 +213,24 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// —— 成功定稿：最终助手回复与工具卡合并 ——
 		// 只取本轮（最后一条 user 之后）的 assistant 文本与工具调用。
 		// 遍历整个 newHistory 会把前几轮的工具卡和产物重复挂到当前回复。
-		if text := assistantTurnText(newHistory, turnStart); text != "" {
-			assistMsg.Text = text
-			// 同步至 Parts（有序真相源），避免切会话或流式丢帧导致 Parts 里的正文未更新。
-			if len(assistMsg.Parts) > 0 {
-				if idx := lastTextPartIndex(assistMsg); idx >= 0 {
-					assistMsg.Parts[idx].Text = text
-				} else {
-					assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: text})
+		finalText := lastAssistantTurnText(newHistory, turnStart)
+		if len(assistMsg.Parts) > 0 {
+			// 同步至 Parts（有序真相源）：仅校准最后一个 text part（最终答复），
+			// 绝不能使用 assistantTurnText 拼接全轮旁白，否则中间步骤旁白会重复跑出折叠区。
+			if idx := lastTextPartIndex(assistMsg); idx >= 0 {
+				if finalText != "" {
+					assistMsg.Parts[idx].Text = finalText
 				}
-				rebuildDerived(assistMsg)
+			} else if finalText != "" {
+				assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartText, Text: finalText})
+			}
+			rebuildDerived(assistMsg)
+		} else {
+			syncTurnPartsFromHistory(assistMsg, newHistory, turnStart)
+			if len(assistMsg.Parts) == 0 {
+				if text := assistantTurnText(newHistory, turnStart); text != "" {
+					assistMsg.Text = text
+				}
 			}
 		}
 
@@ -231,25 +249,6 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 				for _, tr := range newHistory[turnStart+1:] {
 					if tr.Role == types.RoleTool && tr.ToolCallID == tc.ID {
 						tItem.Output = tr.Content.Text
-						if tc.Name == "diff" || tc.Name == "edit" || tc.Name == "write" {
-							filePath := tc.Name
-							var args struct {
-								FilePath string `json:"file_path"`
-							}
-							if len(tc.Input) > 0 {
-								_ = json.Unmarshal(tc.Input, &args)
-								if args.FilePath != "" {
-									filePath = args.FilePath
-								}
-							}
-							app.Artifacts = append(app.Artifacts, &components.ArtifactItem{
-								ID:       tc.ID,
-								Path:     filePath,
-								Type:     "diff",
-								Title:    filePath,
-								DiffText: tr.Content.Text,
-							})
-						}
 						break
 					}
 				}
@@ -270,6 +269,9 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 				}
 			}
 		}
+		rebuildDerived(assistMsg)
+		// 从完整会话历史提炼并去重产物，确保新建与修改的文件在「文件与变更」和侧栏审查中实时展示
+		app.rebuildArtifactsLocked(newHistory)
 	})
 }
 

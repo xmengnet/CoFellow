@@ -7,26 +7,21 @@ import (
 
 // DefaultEnabledOfficialPlugins 官方内置插件里默认启用的集合。
 //
-// 取舍原则：**只保留能脱离 ZCode 运行时独立工作的插件**。
-// 网络搜索、Codex/Claude 生态导入、Office 文档处理这些都是纯本地能力，
-// 用系统 node 直跑即可；而下面这些依赖 ZCode 账号或 ZCode 前端协议，在纯 Go 版里
-// 即使拉起进程也只会空转，因此默认关闭（用户仍可手动开启，但会看到诊断说明）：
+// 取舍原则：默认只启用**通用、无需 ZCode 账号或 ZCode 前端协议**的本地能力。
+// Office 四件套可以脱离 ZCode 运行时独立工作，因此保留默认开启；其余插件
+// 要么依赖 ZCode 服务，要么依赖 Go 版不存在的宿主工具，要么是 ZCode 专属的
+// 创作者/说明内容，统一改为用户按需启用：
 //
-//   - image-search：HTTP MCP 指向 zcode.z.ai，需要 `auth: zcode_official` 的
-//     `com.zcode/official-mcp-auth` 身份头，我们不做 ZCode 登录态，调用恒返回
-//     official_auth_unavailable；
-//   - zcode-site：同上，且服务端接口只对 ZCode 账号开放；
-//   - computer-use / node-repl-host：wrapper 需恢复 CUA broker 凭据并校验 plugin id，
-//     且纯原生版没有 CUA 执行入口。
+//   - browser-use：技能依赖 agent.browsers，Go 版当前没有浏览器自动化后端；
+//   - skill-creator / plugin-creator：生成 ZCode 风格技能与插件，不作为默认能力；
+//   - zcode-guide：只讲解 ZCode 的命令、Hooks、MCP、插件与技能配置；
+//   - image-search / zcode-site：需要 ZCode 账号鉴权与云端服务；
+//   - computer-use / node-repl-host：依赖 ZCode 桌面端的 CUA broker 与执行入口。
 var DefaultEnabledOfficialPlugins = map[string]bool{
-	"browser-use":    true,
-	"documents":      true,
-	"pdf":            true,
-	"presentations":  true,
-	"spreadsheets":   true,
-	"skill-creator":  true,
-	"plugin-creator": true,
-	"zcode-guide":    true,
+	"documents":     true,
+	"pdf":           true,
+	"presentations": true,
+	"spreadsheets":  true,
 }
 
 // zcodeCoupledPluginNames 是默认关闭的 ZCode 强耦合插件名单。

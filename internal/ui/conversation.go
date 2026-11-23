@@ -271,11 +271,6 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 	// 用 Width 固定成换算出的消息列宽度。AlignItems(Stretch) 让子块横向吃满，
 	// 否则工具详情 / diff 只会按内容收缩成窄条（Grow 在 Column 里是纵向的，不能用）。
 	ui.Column(c).Width(contentWidth).AlignItems(ui.Stretch).Gap(12).Children(func() {
-		// 0. 轮次工作状态横条 (Turn Header)：只在本轮首个 Assistant 消息顶端渲染一次
-		if isFirstAssistant {
-			app.turnHeader(c, m)
-		}
-
 		// 0.1 失败卡片：模型/网络错误以结构化卡片呈现，并给出重试入口。
 		if m.Failed {
 			app.errorCard(c, m, tk)
@@ -543,12 +538,8 @@ func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
 	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
 		return false
 	}
-	for i := len(app.Messages) - 1; i >= 0; i-- {
-		if app.Messages[i].Role == types.RoleUser {
-			return app.Messages[i] == m
-		}
-	}
-	return false
+	// 允许编辑任意历史用户消息：保存后截断该位置之后的历史并从该轮重新生成
+	return m.Role == types.RoleUser
 }
 
 // isLatestAssistantTurn 判断 m 是否是列表最后一条消息（即最后一轮）。
@@ -619,6 +610,11 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 	label := "思考 · 持续了几秒"
 	if streaming {
 		label = "正在思考"
+		if reasoning != nil && !reasoning.StartedAt.IsZero() {
+			if sec := int(time.Since(reasoning.StartedAt).Seconds()); sec > 0 {
+				label = fmt.Sprintf("正在思考 (%d 秒)", sec)
+			}
+		}
 	} else if reasoning != nil && reasoning.Duration >= time.Second {
 		sec := int(reasoning.Duration.Round(time.Second).Seconds())
 		label = fmt.Sprintf("思考 · 持续了 %d 秒", sec)
@@ -672,7 +668,11 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
 			ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
 			ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
-				display.Text(c, text, display.TextProps{
+				displayText := text
+				if streaming {
+					displayText += " ▊"
+				}
+				display.Text(c, displayText, display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				}).Selectable()
 			})
@@ -714,19 +714,21 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	if tool.Expanded {
 		toggleLabel = "Collapse"
 	}
-	summary := ui.ButtonBase(c).Row().Gap(8).AlignItems(ui.Center).PaddingX(4).
+	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).
 		Cursor(ui.CursorPointer).Label(toggleLabel)
 	iconColor := tk.TextSecondary
 	if tool.Expanded {
 		iconColor = tk.Text
 	}
 	summary.Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(iconColor)
-		display.Text(c, tool.ToolName, display.TextProps{FontSize: FontBody, Strong: tool.Expanded})
-		display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(iconColor)
+			display.Text(c, tool.ToolName, display.TextProps{FontSize: FontBody, Strong: tool.Expanded, Rows: 1})
+			display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
+		})
 		ui.Spacer(c)
 
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
+		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).Shrink(0)
 		if tool.Expanded {
 			chevron.Rotate(90)
 		}
@@ -752,6 +754,9 @@ func (app *ChatApp) openToolInSidePane(tool *ToolDisplayItem) {
 		app.OpenSubagentTab(tool)
 	case isDiffOutput(output, name):
 		app.OpenDiffTab(name, output)
+	case isWriteTool(name, output):
+		fullPath := parseFilePath(name, tool.Input, output)
+		app.openToolFileInSidePane(fullPath, tool)
 	case name == "bash" || strings.HasPrefix(output, "$"):
 		app.OpenTerminalTab(tool.ToolCallID, name, output, "Completed", 0)
 	case looksLikeCode(output):

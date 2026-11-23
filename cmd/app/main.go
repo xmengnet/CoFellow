@@ -71,6 +71,7 @@ func main() {
 	chatApp.PlanCtrl = rt.PlanCtrl
 	chatApp.PlanReg = rt.PlanReg
 	chatApp.Scheduler = rt.Scheduler
+	chatApp.HooksRunner = rt.HooksRunner
 	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
 	chatApp.EnableOnboarding()
 	// 导入完成后刷新侧栏，让刚导入的 ZCode 会话立刻出现在任务列表里。
@@ -131,6 +132,10 @@ func main() {
 	}
 	// 内置工具快照：从 Runtime.Tools() (Registry) 动态反射元数据，UI 零硬编码
 	chatApp.BuiltinToolCatalog = rt.Tools
+	chatApp.OnSkillsReload = func() {
+		rt.ReloadSkills()
+		chatApp.InvalidateSkillsCache()
+	}
 	chatApp.OffPeakQueue = rt.OffPeakQueue
 	// 启动时套用已保存的外观偏好（主题/字号），避免每次打开都回到默认值。
 	if rt.Config != nil {
@@ -155,6 +160,7 @@ func main() {
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
+	chatApp.OnWebSearchConfigUpdated = rt.SetWebSearchConfig
 	// 个性化指令保存后重读 AGENTS.md，让之后新建会话立即使用新提示词；
 	// 已存在会话历史里的 system message 保持不变。
 	chatApp.OnUserInstructionsChanged = rt.ReloadUserInstructions

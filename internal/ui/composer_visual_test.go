@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/core/types"
 )
 
 // TestComposerEditorUsesOuterSurfaceOnly 防止编辑器重新引入自己的背景和边框。
@@ -27,6 +29,57 @@ func TestComposerEditorUsesOuterSurfaceOnly(t *testing.T) {
 	got := tt.Image().RGBAAt(int(editor.X+editor.W-12), int(editor.Y+editor.H/2))
 	if got.R != want.R || got.G != want.G || got.B != want.B {
 		t.Fatalf("editor blank area = %v, want outer card BgElevated %v", got, want)
+	}
+}
+
+// 输入区的 48px 必须全部是真实 TextArea 命中区，而不是只在外层 Column 撑高：
+// 点击空白下半区仍应聚焦编辑器并能输入，同时不能影响工具栏按钮。
+func TestComposerEditorBlankAreaFocuses(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{{
+		ID:          1,
+		Role:        types.RoleAssistant,
+		Text:        "ok",
+		Done:        true,
+		SourceIndex: -1,
+	}}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+
+	editor, ok := tt.Find("消息输入")
+	if !ok {
+		t.Fatal("composer editor is missing")
+	}
+	if editor.H < 48 {
+		t.Fatalf("editor height = %.1f, want at least 48", editor.H)
+	}
+	if tt.Focused("消息输入") {
+		t.Fatal("non-draft composer should not start focused")
+	}
+
+	// 40 仍在 48px 编辑区内，但超出修复前只有 18px 的单行命中区。
+	tt.ClickAt(editor.X+editor.W/2, editor.Y+40)
+	tt.Frame()
+	if !tt.Focused("消息输入") {
+		t.Fatal("clicking blank area of editor should focus it")
+	}
+
+	tt.Type("x")
+	tt.Frame()
+	if app.Input != "x" {
+		t.Fatalf("input after clicking blank editor area = %q, want x", app.Input)
+	}
+
+	if err := tt.Click("执行模式"); err != nil {
+		t.Fatalf("click mode trigger: %v", err)
+	}
+	tt.Frame()
+	if !app.ModeMenuOpen {
+		t.Fatal("editor sizing must not block the toolbar")
 	}
 }
 

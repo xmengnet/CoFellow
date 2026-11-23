@@ -80,8 +80,12 @@ func TestChatApp_HydrateGroupsToolStepsAndDedupesActions(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	if got := countLabels(tt.Texts(), "已完成本轮工作"); got != 1 {
-		t.Fatalf("expected exactly 1 turn header, got %d", got)
+	// 轮次顶部的「已完成本轮工作」横条已按规范移除，过程折叠为「已工作」
+	if got := countLabels(tt.Texts(), "已完成本轮工作"); got != 0 {
+		t.Fatalf("expected '已完成本轮工作' to be removed, got %d", got)
+	}
+	if !tt.HasText("已工作 不到 1 秒") && !strings.Contains(strings.Join(tt.Texts(), "\n"), "已工作") {
+		t.Fatalf("expected fold header '已工作' in output: %q", tt.Texts())
 	}
 	if got := countLabels(tt.Texts(), "Copy response"); got != 1 {
 		t.Fatalf("expected exactly 1 copy action, got %d", got)
@@ -131,8 +135,8 @@ func TestChatApp_ActionBarsPerTurnAndRetryOnlyLatest(t *testing.T) {
 	if got := countLabels(texts, "Retry"); got != 1 {
 		t.Fatalf("expected Retry only on latest turn, got %d", got)
 	}
-	if got := countLabels(texts, "已完成本轮工作"); got != 2 {
-		t.Fatalf("expected 2 turn headers, got %d", got)
+	if got := countLabels(texts, "已完成本轮工作"); got != 0 {
+		t.Fatalf("expected '已完成本轮工作' to be removed, got %d", got)
 	}
 }
 

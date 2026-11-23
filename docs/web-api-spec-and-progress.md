@@ -56,6 +56,15 @@
 | **设置项** | `GET /api/settings/user-instructions` | ✅ 已就绪 (v1.5) | 读取个性化指令（`~/.cofellow/AGENTS.md`）与其上限/截断状态 |
 | | `PUT /api/settings/user-instructions` | ✅ 已就绪 (v1.5) | 保存个性化指令（超过 100 KiB 返回 413） |
 | | `GET /api/mcp/servers` | ✅ 已就绪 (v1.5) | 列出已配置 MCP 服务器（命令/参数/环境变量键名，值绝不返回） |
+| **内置终端** | `/api/sessions/{id}/terminal` | ✅ 已就绪 (v1.6) | 网页端嵌入式 PTY 终端交互（会话工作区对齐 WebSocket） |
+| | `/api/terminal/ws` | ✅ 已就绪 (v1.6) | 独立/项目工作区 PTY 终端交互（双向流式/尺寸自适应/ping-pong WebSocket） |
+| **插件市场** | `GET /api/plugins/marketplaces` | ✅ 已就绪 (v1.6) | 插件市场目录列表（官方 CDN + Claude 源，支持搜索/分类/安装态过滤） |
+| | `POST /api/plugins/marketplaces/refresh` | ✅ 已就绪 (v1.6) | 远端拉取最新市场目录并落盘 |
+| | `GET /api/plugins/installed` | ✅ 已就绪 (v1.6) | 当前已安装与生效插件清单 |
+| | `POST /api/plugins/install` | ✅ 已就绪 (v1.6) | 在线安装插件并热重载投影 |
+| | `POST /api/plugins/{id}/toggle` | ✅ 已就绪 (v1.6) | 切换插件启用/禁用状态并热重载 |
+| | `DELETE /api/plugins/{id}` | ✅ 已就绪 (v1.6) | 卸载或停用插件并热重载 |
+| | `GET /api/plugins/diagnostics` | ✅ 已就绪 (v1.6) | 插件投影器诊断快照与报错原因 |
 | **全局配置** | `GET /api/config` | ✅ 已就绪 (v1.0) | 获取当前模型、工作区与全局设置 |
 | | `POST /api/config` | ✅ 已就绪 (v1.0) | 热更新配置并持久化 |
 
@@ -1062,6 +1071,21 @@ Go 后端（`internal/web`）现已支持双模自动检测：
 
 每次后端新增或调整接口，均在此处登记变更，并在回答中明确提醒用户：
 
+- **2026-11-23 (v1.6 插件生态体系与嵌入式 PTY 终端)**：
+  - 🧩 **插件市场全套接口**：
+    - `GET /api/plugins/marketplaces`：融合官方 CDN（55 插件）与 Claude 官方（317 插件）目录，支持关键词 `q`、分类 `category`、安装状态 `installed` 过滤，返回包含 `installed/enabled/builtin` 状态的全景条目；
+    - `POST /api/plugins/marketplaces/refresh`：从远端拉取最新市场清单；
+    - `GET /api/plugins/installed`：列出当前所有已安装与生效的插件清单；
+    - `POST /api/plugins/install`：在线安装目录源/GitHub 归档插件（免本地 git），安装完成后自动调用内核 `ReprojectPlugins` 实时装配技能与 MCP 工具；
+    - `POST /api/plugins/{id}/toggle`：切换插件启用/禁用状态，持久化落盘并热重载；
+    - `DELETE /api/plugins/{id}`：卸载已安装插件（或禁用内置插件）并热重载；
+    - `GET /api/plugins/diagnostics`：提供插件投影器运行与错误排查快照。
+  - 🖥️ **嵌入式 PTY 终端 (WebSocket)**：
+    - `/api/sessions/{id}/terminal` (WS)：会话工作区对齐终端；
+    - `/api/terminal/ws?dir=...&cols=120&rows=30` (WS)：独立/项目工作区终端；
+    - 协议支持双向帧：客户端发送 `{"type":"stdin","data":"..."}`、`{"type":"resize","cols":N,"rows":N}`、`{"type":"ping"}` 或原始输入流；服务端推送 `{"type":"connected"}`、`{"type":"stdout","data":"..."}` 与 `{"type":"exit"}`；
+    - `internal/terminal/session.go` 新增 `AddOutputListener` 实现无锁低延迟流式广播；连接断开时优雅关闭 PTY 避免僵尸进程。
+  - 🛡️ **会话创建项目校验对齐**：`POST /api/sessions` 补充 `projectId` 存在性校验，若指向不存在的项目返回 **400**（与 PATCH 对齐，防止拼错 id 产生孤儿分组）。
 - **2026-11-22 (v1.5 编辑回退、检索与设置项)**：
   - 🔀 **会话移动项目**：`PATCH /api/sessions/{id}` 新增 `projectId` / `groupId`。`projectId` 指向不存在项目返回 400（防拼错产生孤儿分组），传 `""` 移回「任务」组（未归类）。这是侧栏分组规范「移动走 PATCH」的唯一入口，前端不要自造分组字段。
   - ✂️ **消息编辑回退**：新增 `POST /api/sessions/{id}/truncate`（入参 `{index}`），走内核 `service.TruncateAt` 截断并落盘，返回新快照；配合 `/submit` 即可实现「编辑后重发」。

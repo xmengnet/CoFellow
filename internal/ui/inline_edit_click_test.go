@@ -166,3 +166,60 @@ func TestInlineEditSaveWithoutChangesStillRegenerates(t *testing.T) {
 		t.Errorf("user message changed unexpectedly: %q", saved.Messages[0].Content.Text)
 	}
 }
+
+// TestInlineEditHistoricalUserMessageTruncatesAndRegenerates 验证非最后一轮的早期历史用户消息
+// 也可以编辑，保存后自动截断后续全部对话历史并重新生成。
+func TestInlineEditHistoricalUserMessageTruncatesAndRegenerates(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+
+	sess, err := store.CreateSession(".", "历史轮次编辑测试")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("第一轮问题")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("第一轮回答")},
+		{Role: types.RoleUser, Content: types.NewTextContent("第二轮问题")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("第二轮回答")},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	app.Runner = loop.NewTurnLoop(tools.NewRegistry(), &echoModel{}, loop.TurnLoopOptions{MaxSteps: 2})
+	app.Dispatcher = func(fn func()) { fn() }
+	app.SelectSession(sess.ID)
+
+	// 验证第一条历史用户消息具备编辑资格
+	if !app.canEditUserMessage(app.Messages[0]) {
+		t.Fatal("expected earlier user message to be editable")
+	}
+
+	// 执行编辑并提交
+	app.Messages[0].Editing = true
+	app.Messages[0].EditText = "改写后的第一轮问题"
+	app.commitMessageEdit(app.Messages[0])
+	waitForTurnIdle(t, app)
+
+	// 验证后续消息被截断，当前列表只剩下改写后的第一轮用户消息与新生成的回复
+	app.mu.Lock()
+	msgCount := len(app.Messages)
+	firstUserText := app.Messages[0].Text
+	app.mu.Unlock()
+
+	if msgCount < 2 {
+		t.Fatalf("expected at least 2 messages after resubmit, got %d", msgCount)
+	}
+	if firstUserText != "改写后的第一轮问题" {
+		t.Fatalf("first user message text = %q, want 改写后的第一轮问题", firstUserText)
+	}
+
+	// 存储中的历史应被截断
+	saved, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(saved.Messages) < 1 || saved.Messages[0].Content.Text != "改写后的第一轮问题" {
+		t.Fatalf("persisted messages not truncated or rewritten: %+v", saved.Messages)
+	}
+}

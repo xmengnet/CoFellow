@@ -261,6 +261,17 @@ func TestWebServer_MoveSessionBetweenProjects(t *testing.T) {
 		t.Fatal("expected project id")
 	}
 
+	// 1.1) 尝试在不存在的项目中新建会话 → 400（防拼错产生孤儿分组）
+	badCreateResp, err := client.Post(ts.URL+"/api/sessions", "application/json",
+		strings.NewReader(`{"title":"非法项目任务","projectId":"proj_nonexistent_123"}`))
+	if err != nil {
+		t.Fatalf("create session with bad project: %v", err)
+	}
+	defer badCreateResp.Body.Close()
+	if badCreateResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("expected 400 when creating session under unknown project, got %d", badCreateResp.StatusCode)
+	}
+
 	sessResp, err := client.Post(ts.URL+"/api/sessions", "application/json",
 		strings.NewReader(`{"title":"未归类任务"}`))
 	if err != nil {

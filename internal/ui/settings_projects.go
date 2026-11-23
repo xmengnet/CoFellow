@@ -370,49 +370,17 @@ func (app *ChatApp) renderProjectRemovalDialog(c *ui.Context, tk *theme.Tokens) 
 		return
 	}
 
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.55))
-		panel.Width(440).Padding(20).Radius(12).AlignItems(ui.Stretch).Gap(14).
-			Background(tk.BgElevated).Border(1, tk.Border)
-		panel.Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
-
-		panel.Children(func() {
-			display.Text(c, fmt.Sprintf("移除 %d 个项目？", len(names)), display.TextProps{
-				FontSize: FontTitle, Strong: true,
-			})
-			display.Text(c,
-				"项目会从侧栏和项目选择器中移除，所属会话会回到任务列表。磁盘上的文件不会被删除。",
-				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-
-			ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).Gap(2).
-				Background(tk.FillTertiary).Children(func() {
-				for _, name := range names {
-					display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
-				}
-			})
-
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				if action.Button(c, "取消", action.ButtonProps{
-					Variant: action.Default, Size: theme.Middle,
-				}).Clicked() {
-					open = false
-				}
-				remove := action.Button(c, "移除", action.ButtonProps{
-					Variant: action.Default, Size: theme.Middle,
-				})
-				remove.Background(tk.ErrorFill).Border(1, tk.ErrorBorder).TextColor(tk.ErrorText)
-				if remove.Clicked() {
-					app.RemoveProjects(ids)
-					open = false
-				}
-			})
-		})
+	appConfirm(c, &st.ConfirmOpen, 440, appConfirmProps{
+		Title: fmt.Sprintf("移除 %d 个项目？", len(names)),
+		Description: "项目会从侧栏和项目选择器中移除，所属会话会回到任务列表。" +
+			"磁盘上的文件不会被删除。",
+		Items:        names,
+		ConfirmLabel: "移除",
+		Danger:       true,
+		OnConfirm:    func() { app.RemoveProjects(ids) },
 	})
 
-	if !open {
-		st.ConfirmOpen = false
+	if !st.ConfirmOpen {
 		st.PendingIDs = nil
 	}
 }

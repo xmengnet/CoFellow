@@ -151,7 +151,9 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 		// 1. 多行文本编辑区域
 		ui.Column(c).MinHeight(48).MaxHeight(160).FillWidth().Children(func() {
 			// TextAreaBase 不画自己的背景、边框和圆角；输入区的外观完全由外卡承担。
-			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).FocusRing(false).
+			// 最小高度必须落在真正的 TextArea 上：只给父 Column 设 MinHeight 时，
+			// 输入控件仍只有一行高，点击 48px 区域的下半部分无法聚焦。
+			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).MinHeight(48).FocusRing(false).
 				Label("消息输入").
 				Placeholder("提出任何问题，/ 唤起技能与工作流...").
 				PlaceholderColor(tk.TextPlaceholder).
@@ -1205,23 +1207,57 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
 	if app.isStreamingLocked() {
-		// 正在流式生成输出：错误色实心圆形停止按钮。用 Error/ErrorFill 系列令牌，
-		// 不再写死 RGBA(239,68,68,0.9)——浅色下那个红色过饱和、深色下又发灰。
-		stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
-			Background(tk.Error).AlignItems(ui.Center).Justify(ui.Center).
-			Cursor(ui.CursorPointer).Label("Stop")
-		if stopBtn.Hovered() {
-			stopBtn.Background(tk.ErrorHover)
+		hasInput := strings.TrimSpace(app.Input) != ""
+		if !hasInput {
+			// 正在流式生成且输入为空：错误色实心圆形停止按钮
+			stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
+				Background(tk.Error).AlignItems(ui.Center).Justify(ui.Center).
+				Cursor(ui.CursorPointer).Label("Stop")
+			if stopBtn.Hovered() {
+				stopBtn.Background(tk.ErrorHover)
+			}
+			stopBtn.Children(func() {
+				display.Icon(c, lucide.Square(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.PrimaryForeground)
+			})
+			if stopBtn.Clicked() {
+				app.StopCurrentTurn()
+			}
+			return
 		}
 
-		stopBtn.Children(func() {
-			display.Icon(c, lucide.Square(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.PrimaryForeground)
+		// 正在流式且输入框有文字：展示紧凑停止与实时引导/发送按钮组
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
+				Background(tk.ErrorFill).Border(1, tk.ErrorBorder).AlignItems(ui.Center).Justify(ui.Center).
+				Cursor(ui.CursorPointer).Label("Stop Turn")
+			if stopBtn.Hovered() {
+				stopBtn.Background(tk.Error)
+			}
+			stopBtn.Children(func() {
+				display.Icon(c, lucide.Square(), display.IconProps{Size: 12}).
+					TextColor(tk.ErrorText)
+			})
+			if stopBtn.Clicked() {
+				app.StopCurrentTurn()
+			}
+
+			steerBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
+				Background(tk.Primary).AlignItems(ui.Center).Justify(ui.Center).
+				Cursor(ui.CursorPointer).Label("Steer or Queue")
+			if steerBtn.Hovered() {
+				steerBtn.Background(tk.PrimaryHover)
+			}
+			steerBtn.Children(func() {
+				display.Icon(c, lucide.ArrowUp(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.PrimaryForeground)
+			})
+			if steerBtn.Clicked() {
+				prompt := strings.TrimSpace(app.Input)
+				app.Input = ""
+				app.SubmitSteerOrPrompt(prompt)
+			}
 		})
-
-		if stopBtn.Clicked() {
-			app.StopCurrentTurn()
-		}
 		return
 	}
 

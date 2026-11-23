@@ -50,6 +50,7 @@ func TestRuntime_InitializationAndToolsCount(t *testing.T) {
 		"CronCreate", "CronList", "CronDelete",
 		"OffPeakCreate", "OffPeakList",
 		"web_fetch",
+		"WebSearch",
 	}
 
 	for _, exp := range expected {

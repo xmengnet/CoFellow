@@ -231,6 +231,9 @@ func (s *Service) RespondQuestions(sessionID, requestID string, answers map[stri
 	if ctrl == nil {
 		return fmt.Errorf("no plan controller for session %q", sessionID)
 	}
+	if requestID == "" {
+		requestID = ctrl.CurrentAskRequestID()
+	}
 	if !ctrl.SubmitAnswersByID(requestID, answers) {
 		return fmt.Errorf("question request %q is stale or unknown", requestID)
 	}
@@ -242,6 +245,9 @@ func (s *Service) RespondPlanApproval(sessionID, requestID string, approved bool
 	ctrl := s.controllerFor(sessionID)
 	if ctrl == nil {
 		return fmt.Errorf("no plan controller for session %q", sessionID)
+	}
+	if requestID == "" {
+		requestID = ctrl.CurrentApprovalRequestID()
 	}
 	if approved {
 		if !ctrl.ApprovePlanByID(requestID) {

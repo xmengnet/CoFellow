@@ -1,15 +1,18 @@
 package web
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"zcode-go/internal/agent/service"
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/project"
 	"zcode-go/internal/session"
 )
 
@@ -68,66 +71,100 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			"count":    len(list),
 		})
 
-	case http.MethodPost:
-		var req struct {
-			Title         string `json:"title"`
-			WorkspacePath string `json:"workspacePath"`
-			ProjectID     string `json:"projectId"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
-			writeError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
+		case http.MethodPost:
+			var req struct {
+				Title          string `json:"title"`
+				WorkspacePath  string `json:"workspacePath"`
+				ProjectID      string `json:"projectId"`
+				ProviderID     string `json:"providerId"`
+				ModelID        string `json:"modelId"`
+				ReasoningLevel string `json:"reasoningLevel"`
+				PermissionMode string `json:"permissionMode"`
+				PlanEnabled    *bool  `json:"planEnabled"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+				writeError(w, http.StatusBadRequest, "invalid request body")
+				return
+			}
 
-		ws := req.WorkspacePath
-		if ws == "" {
-			ws = s.cfg.WorkspacePath
-		}
+			ws := req.WorkspacePath
+			if ws == "" {
+				ws = s.cfg.WorkspacePath
+			}
 
-		// 若指定了 projectId，尝试继承项目的物理工作区根目录
-		if req.ProjectID != "" {
-			if proj, err := s.projects.GetProject(req.ProjectID); err == nil && proj != nil {
+			cleanProjID := strings.TrimSpace(req.ProjectID)
+			var boundProj *project.ProjectItem
+			// 若指定了 projectId，校验目标项目必须存在（防拼错产生孤儿分组），并继承项目的物理工作区根目录
+			if cleanProjID != "" {
+				proj, err := s.projects.GetProject(cleanProjID)
+				if err != nil || proj == nil {
+					writeError(w, http.StatusBadRequest, "target project not found: "+cleanProjID)
+					return
+				}
+				boundProj = proj
 				if req.WorkspacePath == "" && proj.Path != "" {
 					ws = proj.Path
 				}
 			}
-		}
 
-		title := req.Title
-		if title == "" {
-			title = "New Web Session"
-		}
+			title := req.Title
+			if title == "" {
+				title = "New Web Session"
+			}
 
-		sess, err := s.service.CreateSession(r.Context(), service.CreateSessionRequest{
-			WorkspacePath: ws,
-			Title:         title,
-			Origin:        "web",
-			ProjectID:     req.ProjectID,
-			DisplayText:   title,
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+			sess, err := s.service.CreateSession(r.Context(), service.CreateSessionRequest{
+				WorkspacePath: ws,
+				Title:         title,
+				Origin:        "web",
+				ProjectID:     cleanProjID,
+				DisplayText:   title,
+			})
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 
-		// 若该项目定义了专属执行偏好，自动继承写入新会话
-		if req.ProjectID != "" {
-			if proj, err := s.projects.GetProject(req.ProjectID); err == nil && proj != nil && proj.Execution != nil {
-				exec := proj.Execution
-				loaded, lErr := s.store.LoadSession(sess.ID)
-				if lErr == nil && loaded != nil {
+			// 1. 若该项目定义了专属执行偏好，自动继承写入新会话
+			hasCustomConfig := false
+			loaded, lErr := s.store.LoadSession(sess.ID)
+			if lErr == nil && loaded != nil {
+				if boundProj != nil && boundProj.Execution != nil {
+					exec := boundProj.Execution
 					loaded.ProviderID = exec.ProviderID
 					loaded.ModelID = exec.ModelID
 					loaded.ReasoningLevel = exec.ReasoningLevel
 					loaded.PermissionMode = exec.PermissionMode
 					loaded.PlanEnabled = exec.PlanEnabled
+					hasCustomConfig = true
+				}
+				// 2. 若请求体显式指定了专属模型/权限偏好，以请求为准覆盖
+				if req.ProviderID != "" {
+					loaded.ProviderID = req.ProviderID
+					hasCustomConfig = true
+				}
+				if req.ModelID != "" {
+					loaded.ModelID = req.ModelID
+					hasCustomConfig = true
+				}
+				if req.ReasoningLevel != "" {
+					loaded.ReasoningLevel = req.ReasoningLevel
+					hasCustomConfig = true
+				}
+				if req.PermissionMode != "" {
+					loaded.PermissionMode = req.PermissionMode
+					hasCustomConfig = true
+				}
+				if req.PlanEnabled != nil {
+					loaded.PlanEnabled = req.PlanEnabled
+					hasCustomConfig = true
+				}
+				if hasCustomConfig {
 					_ = s.store.SaveSession(loaded)
 					sess = loaded
 				}
 			}
-		}
 
-		writeJSON(w, http.StatusCreated, sess)
+			writeJSON(w, http.StatusCreated, sess)
 
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -271,19 +308,78 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Text           string `json:"text"`
-		ClientRef      string `json:"clientRef"`
-		IdempotencyKey string `json:"idempotencyKey"`
+		Text           string           `json:"text"`
+		ClientRef      string           `json:"clientRef"`
+		IdempotencyKey string           `json:"idempotencyKey"`
+		Attachments    []AttachmentMeta `json:"attachments"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
-		writeError(w, http.StatusBadRequest, "text content is required")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	if strings.TrimSpace(req.Text) == "" && len(req.Attachments) == 0 {
+		writeError(w, http.StatusBadRequest, "text content or attachments required")
+		return
+	}
+
+	var content types.ModelMessageContent
+	displayText := req.Text
+
+	if len(req.Attachments) == 0 {
+		content = types.NewTextContent(req.Text)
+	} else {
+		// 构造多模态内容块，打通前端附件上传到模型对话的闭环
+		blocks := make([]types.ContentBlock, 0, len(req.Attachments)+1)
+		if strings.TrimSpace(req.Text) != "" {
+			blocks = append(blocks, types.ContentBlock{
+				Type: types.BlockText,
+				Text: req.Text,
+			})
+		}
+		for _, a := range req.Attachments {
+			if strings.HasPrefix(strings.ToLower(a.MimeType), "image/") {
+				block := types.ContentBlock{
+					Type:      types.BlockImage,
+					MediaType: a.MimeType,
+					Name:      a.Name,
+					URI:       a.Path,
+				}
+				// 尝试读取本地图片嵌入 DataURL，便于模型多模态解析
+				if a.Path != "" {
+					if data, err := os.ReadFile(a.Path); err == nil && len(data) <= 4*1024*1024 {
+						block.DataURL = fmt.Sprintf("data:%s;base64,%s", a.MimeType, base64.StdEncoding.EncodeToString(data))
+					}
+				}
+				blocks = append(blocks, block)
+			} else {
+				blocks = append(blocks, types.ContentBlock{
+					Type:      types.BlockFile,
+					MediaType: a.MimeType,
+					Name:      a.Name,
+					URI:       a.Path,
+				})
+			}
+		}
+
+		if len(blocks) == 0 {
+			content = types.NewTextContent(req.Text)
+		} else {
+			content = types.ModelMessageContent{IsText: false, Blocks: blocks}
+		}
+
+		if strings.TrimSpace(displayText) == "" {
+			names := make([]string, 0, len(req.Attachments))
+			for _, a := range req.Attachments {
+				names = append(names, a.Name)
+			}
+			displayText = "[附件] " + strings.Join(names, ", ")
+		}
 	}
 
 	sub := service.Submission{
 		SessionID:      id,
-		Content:        types.NewTextContent(req.Text),
-		DisplayText:    req.Text,
+		Content:        content,
+		DisplayText:    displayText,
 		Origin:         "web",
 		Delivery:       agentsession.DeliveryQueue,
 		IdempotencyKey: req.IdempotencyKey,
@@ -357,9 +453,13 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		ThroughMessage *int   `json:"throughMessage"`
+		MessageIndex   *int   `json:"messageIndex"` // 前端参数别名兼容
 		Title          string `json:"title"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.ThroughMessage == nil && req.MessageIndex != nil {
+		req.ThroughMessage = req.MessageIndex
+	}
 
 	sess, err := s.store.LoadSession(id)
 	if err != nil {
@@ -412,6 +512,37 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, forked)
+}
+
+// handleSteer 向正在运行的会话注入实时引导（用户消息）
+func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	id := extractSessionID(r.URL.Path, "/api/sessions/")
+	id = strings.TrimSuffix(id, "/steer")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "session id is required")
+		return
+	}
+
+	var req struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
+		writeError(w, http.StatusBadRequest, "prompt is required")
+		return
+	}
+
+	content := types.NewTextContent(strings.TrimSpace(req.Prompt))
+	if err := s.service.Steer(id, content); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("steer failed: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steered": true})
 }
 
 // extractSessionID 从 URL 路径中安全解析出 session id

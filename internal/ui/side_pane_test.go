@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/ui/components"
 )
@@ -196,5 +198,143 @@ func TestSidePaneReviewInlineDiffToggle(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("newLine1") {
 		t.Fatalf("expected diff content visible after re-expand")
+	}
+}
+
+func TestDetectCodeLanguage(t *testing.T) {
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"internal/core/machine_test.go", "go"},
+		{"web/src/App.tsx", "tsx"},
+		{"web/src/main.ts", "typescript"},
+		{"script/build.py", "python"},
+		{"deploy/Dockerfile", "dockerfile"},
+		{"Makefile", "makefile"},
+		{"config.yaml", "yaml"},
+		{"README.md", "markdown"},
+		{"unknown.xyz", "xyz"},
+	}
+	for _, tc := range cases {
+		if got := detectCodeLanguage(tc.path); got != tc.want {
+			t.Errorf("detectCodeLanguage(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestSidePaneFileViewWithLanguageHighlight(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenFileTab("internal/core/machine_test.go", "package machine\nfunc TestA() {}")
+
+	tt := ui.NewTester(app.View, 1000, 700)
+	tt.Frame()
+
+	// 验证顶栏包含文件路径与识别出的语言标签
+	if !tt.HasText("internal/core/machine_test.go") {
+		t.Fatalf("expected file path in file view")
+	}
+	if !tt.HasText("go") {
+		t.Fatalf("expected language tag 'go' in file view")
+	}
+	if !tt.HasText("2 行") {
+		t.Fatalf("expected line count '2 行' in file view")
+	}
+	if !tt.HasText("package machine") {
+		t.Fatalf("expected code content in file view")
+	}
+}
+
+func TestSidePaneNewFileOpenFromEditCard(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+
+	writeTool := &ToolDisplayItem{
+		ToolCallID: "tc-write-1",
+		ToolName:   "write",
+		Input:      `{"file_path":"docs/learn/learning-guide.md","content":"# 学习指南\n## 第一步\nfor {}"}`,
+		Output:     "File successfully written to docs/learn/learning-guide.md (35 bytes)",
+		State:      types.ToolStateCompleted,
+	}
+
+	// 1. 测试直接调用 openToolFileInSidePane 能打开侧栏并建立 FileTab
+	app.openToolFileInSidePane("docs/learn/learning-guide.md", writeTool)
+	if !app.SidePaneOpen {
+		t.Fatalf("expected side pane to be open")
+	}
+	if !strings.HasSuffix(app.ActiveSidePaneTabID, "docs/learn/learning-guide.md") {
+		t.Fatalf("expected active tab to end with docs/learn/learning-guide.md, got %s", app.ActiveSidePaneTabID)
+	}
+
+	// 2. 验证渲染卡片包含「新建」与「在侧栏预览」按钮
+	tt := ui.NewTester(func(c *ui.Context) {
+		tk := theme.TokensOf(c)
+		app.renderEditDiffCard(c, tk, writeTool)
+	}, 800, 400)
+	tt.Frame()
+
+	if !tt.HasText("新建") {
+		t.Fatalf("expected badge '新建' for write tool card")
+	}
+	if !tt.HasText("learning-guide.md") {
+		t.Fatalf("expected file name in card")
+	}
+	if !tt.HasText("在侧栏预览") {
+		t.Fatalf("expected '在侧栏预览' button in card")
+	}
+}
+
+func TestArtifactsRebuildAndSyncCreatedFiles(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+
+	history := []types.ModelMessage{
+		{
+			Role: types.RoleUser,
+			Content: types.ModelMessageContent{Text: "请创建指南文档"},
+		},
+		{
+			Role: types.RoleAssistant,
+			ToolCalls: []types.ModelToolCall{
+				{
+					ID:    "call-w1",
+					Name:  "write",
+					Input: []byte(`{"file_path":"docs/learn/learning-guide.md","content":"# 学习指南\n第1行\n第2行"}`),
+				},
+			},
+		},
+		{
+			Role:       types.RoleTool,
+			ToolCallID: "call-w1",
+			Content:    types.ModelMessageContent{Text: "File successfully written to docs/learn/learning-guide.md (26 bytes)"},
+		},
+	}
+
+	// 1. 验证历史重建：rebuildArtifactsLocked 提取新建文件
+	app.rebuildArtifactsLocked(history)
+	if len(app.Artifacts) != 1 {
+		t.Fatalf("expected 1 artifact, got %d", len(app.Artifacts))
+	}
+	art := app.Artifacts[0]
+	if art.Path != "docs/learn/learning-guide.md" {
+		t.Fatalf("expected artifact path docs/learn/learning-guide.md, got %s", art.Path)
+	}
+	if art.Title != "learning-guide.md" {
+		t.Fatalf("expected artifact title learning-guide.md, got %s", art.Title)
+	}
+	if !strings.Contains(art.DiffText, "--- /dev/null") || !strings.Contains(art.DiffText, "+# 学习指南") {
+		t.Fatalf("expected synthesized unified diff, got %s", art.DiffText)
+	}
+
+	// 2. 验证统计：GetChangesCount 能够正确计入
+	if count := app.GetChangesCount(); count != 1 {
+		t.Fatalf("expected changes count 1, got %d", count)
+	}
+
+	// 3. 验证实时事件 upsertArtifactFromToolLocked
+	app.upsertArtifactFromToolLocked("call-w2", "write", `{"file_path":"main.go","content":"package main\nfunc main(){}"}`, "File successfully written to main.go (26 bytes)")
+	if len(app.Artifacts) != 2 {
+		t.Fatalf("expected 2 artifacts after real-time tool end, got %d", len(app.Artifacts))
+	}
+	if app.GetChangesCount() != 2 {
+		t.Fatalf("expected changes count 2, got %d", app.GetChangesCount())
 	}
 }

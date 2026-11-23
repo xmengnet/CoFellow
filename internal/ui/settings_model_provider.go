@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -765,6 +766,15 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 			}
 		})
 
+		if d.Error != "" {
+			feedback.Alert(c, "无法保存模型", feedback.AlertProps{
+				Type:        feedback.Error,
+				Variant:     feedback.Soft,
+				Description: d.Error,
+				Selectable:  true,
+			})
+		}
+
 		// 段 1：标识
 		settingsFieldLabel(c, "标识", "")
 		settingsFormField(c, "模型 ID", "调用接口时使用的 model 字段", func() {
@@ -828,10 +838,6 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				})
 			}
 		})
-
-		if d.Error != "" {
-			display.Text(c, d.Error, display.TextProps{FontSize: FontCaption}).TextColor(tk.Error)
-		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {

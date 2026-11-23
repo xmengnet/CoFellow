@@ -38,6 +38,9 @@ func (s *Seat) ExecuteTurn(
 		return TurnOutcome{}, fmt.Errorf("execute turn without runner on seat %q", s.sessionID)
 	}
 
+	s.SetActiveRunner(in.Runner)
+	defer s.SetActiveRunner(nil)
+
 	// 注入会话身份进工具执行上下文（定时任务回投、会话授权等均依赖 ctx）
 	ctx = tools.ContextWithSession(ctx, s.sessionID)
 

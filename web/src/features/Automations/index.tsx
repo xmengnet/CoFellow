@@ -111,14 +111,14 @@ export const AutomationsView: React.FC = () => {
         flex: 1,
         height: '100%',
         overflowY: 'auto',
-        backgroundColor: 'var(--color-bg-layout)',
+        backgroundColor: 'transparent',
       }}
     >
       <div
         style={{
-          padding: '22px 28px 18px 28px',
-          borderBottom: '1px solid var(--color-border)',
-          backgroundColor: 'var(--color-bg-container)',
+          padding: '20px 24px 16px 24px',
+          borderBottom: '1px solid var(--color-border-secondary)',
+          backgroundColor: 'transparent',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -132,8 +132,8 @@ export const AutomationsView: React.FC = () => {
               width: 32,
               height: 32,
               borderRadius: 'var(--radius-sm)',
-              backgroundColor: 'var(--color-primary-bg)',
-              color: 'var(--color-primary)',
+              backgroundColor: 'var(--color-fill-tertiary)',
+              color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -142,8 +142,8 @@ export const AutomationsView: React.FC = () => {
             <CalendarClock size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>计划与自动化</div>
-            <div style={{ fontSize: 11.5, color: 'var(--color-text-tertiary)' }}>
+            <div style={{ fontSize: 20, fontWeight: 600 }}>计划与自动化</div>
+            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
               {items.length} 个任务 · {activeCount} 个运行中
             </div>
           </div>
@@ -158,7 +158,7 @@ export const AutomationsView: React.FC = () => {
               width: 28,
               height: 28,
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
               color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
@@ -176,8 +176,8 @@ export const AutomationsView: React.FC = () => {
               padding: '6px 12px',
               borderRadius: 'var(--radius-sm)',
               backgroundColor: 'var(--color-primary)',
-              color: '#fff',
-              fontSize: 12.5,
+              color: 'var(--color-primary-foreground)',
+              fontSize: 12,
               fontWeight: 500,
             }}
           >
@@ -196,7 +196,7 @@ export const AutomationsView: React.FC = () => {
               borderRadius: 'var(--radius-md)',
               backgroundColor: 'var(--color-error-bg)',
               color: 'var(--color-error)',
-              fontSize: 12.5,
+              fontSize: 12,
             }}
           >
             {error}
@@ -204,7 +204,7 @@ export const AutomationsView: React.FC = () => {
         )}
 
         {loading && items.length === 0 && (
-          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 13 }}>
+          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 14 }}>
             正在加载自动化任务...
           </div>
         )}
@@ -235,7 +235,7 @@ export const AutomationsView: React.FC = () => {
               <CalendarClock size={22} />
             </div>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>还没有自动化任务</div>
-            <div style={{ fontSize: 12.5, color: 'var(--color-text-secondary)', marginBottom: 16 }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 16 }}>
               让 Agent 在指定时间或周期自动执行提示词，例如每日代码检查、定时周报。
             </div>
             <button
@@ -247,8 +247,8 @@ export const AutomationsView: React.FC = () => {
                 padding: '7px 14px',
                 borderRadius: 'var(--radius-sm)',
                 backgroundColor: 'var(--color-primary)',
-                color: '#fff',
-                fontSize: 12.5,
+                color: 'var(--color-primary-foreground)',
+                fontSize: 12,
                 fontWeight: 500,
               }}
             >
@@ -271,17 +271,17 @@ export const AutomationsView: React.FC = () => {
                   padding: '14px 16px',
                   borderRadius: 'var(--radius-md)',
                   backgroundColor: 'var(--color-bg-container)',
-                  border: '1px solid var(--color-border)',
-                  boxShadow: 'var(--shadow-sm)',
+                  border: '1px solid var(--color-border-secondary)',
+                  boxShadow: 'none',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 13.5, fontWeight: 600 }}>{item.title}</span>
+                      <span style={{ fontSize: 14, fontWeight: 600 }}>{item.title}</span>
                       <span
                         style={{
-                          fontSize: 10.5,
+                          fontSize: 11,
                           fontWeight: 600,
                           padding: '1px 7px',
                           borderRadius: 'var(--radius-full)',
@@ -358,7 +358,7 @@ export const AutomationsView: React.FC = () => {
                         width: 28,
                         height: 28,
                         borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--color-border)',
+                        border: '1px solid var(--color-border-secondary)',
                         color: item.status === 'active' ? 'var(--color-warning)' : 'var(--color-success)',
                         display: 'flex',
                         alignItems: 'center',
@@ -381,7 +381,7 @@ export const AutomationsView: React.FC = () => {
                         width: 28,
                         height: 28,
                         borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--color-border)',
+                        border: '1px solid var(--color-border-secondary)',
                         color: 'var(--color-text-secondary)',
                         display: 'flex',
                         alignItems: 'center',
@@ -399,7 +399,7 @@ export const AutomationsView: React.FC = () => {
                         width: 28,
                         height: 28,
                         borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--color-border)',
+                        border: '1px solid var(--color-border-secondary)',
                         color: 'var(--color-error)',
                         display: 'flex',
                         alignItems: 'center',
@@ -423,7 +423,7 @@ export const AutomationsView: React.FC = () => {
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--color-text-tertiary)', marginBottom: 4 }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-tertiary)', marginBottom: 4 }}>
                         完整提示词
                       </div>
                       <pre
@@ -433,7 +433,7 @@ export const AutomationsView: React.FC = () => {
                           borderRadius: 'var(--radius-xs)',
                           backgroundColor: 'var(--color-bg-container-secondary)',
                           border: '1px solid var(--color-border-secondary)',
-                          fontSize: 11.5,
+                          fontSize: 12,
                           fontFamily: 'var(--font-mono)',
                           whiteSpace: 'pre-wrap',
                           maxHeight: 160,
@@ -446,7 +446,7 @@ export const AutomationsView: React.FC = () => {
 
                     {item.last_error && (
                       <div>
-                        <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--color-error)', marginBottom: 4 }}>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-error)', marginBottom: 4 }}>
                           最近错误
                         </div>
                         <pre
@@ -456,7 +456,7 @@ export const AutomationsView: React.FC = () => {
                             borderRadius: 'var(--radius-xs)',
                             backgroundColor: 'var(--color-error-bg)',
                             color: 'var(--color-error)',
-                            fontSize: 11.5,
+                            fontSize: 12,
                             fontFamily: 'var(--font-mono)',
                             whiteSpace: 'pre-wrap',
                             maxHeight: 160,
@@ -470,7 +470,7 @@ export const AutomationsView: React.FC = () => {
 
                     {item.last_output && (
                       <div>
-                        <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--color-text-tertiary)', marginBottom: 4 }}>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-tertiary)', marginBottom: 4 }}>
                           最近输出
                         </div>
                         <pre
@@ -480,7 +480,7 @@ export const AutomationsView: React.FC = () => {
                             borderRadius: 'var(--radius-xs)',
                             backgroundColor: 'var(--color-bg-container-secondary)',
                             border: '1px solid var(--color-border-secondary)',
-                            fontSize: 11.5,
+                            fontSize: 12,
                             fontFamily: 'var(--font-mono)',
                             whiteSpace: 'pre-wrap',
                             maxHeight: 220,
@@ -493,7 +493,7 @@ export const AutomationsView: React.FC = () => {
                     )}
 
                     {!item.last_output && !item.last_error && (
-                      <div style={{ fontSize: 11.5, color: 'var(--color-text-tertiary)' }}>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
                         该任务尚未产生执行结果。
                       </div>
                     )}
@@ -578,13 +578,13 @@ const CreateAutomationModal: React.FC<{
           maxWidth: 560,
           borderRadius: 'var(--radius-lg)',
           backgroundColor: 'var(--color-bg-elevated)',
-          border: '1px solid var(--color-border)',
+          border: '1px solid var(--color-border-secondary)',
           boxShadow: 'var(--shadow-lg)',
           padding: 20,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-          <div style={{ fontSize: 14.5, fontWeight: 600 }}>新建自动化任务</div>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>新建自动化任务</div>
           <button
             onClick={onClose}
             style={{
@@ -672,9 +672,9 @@ const CreateAutomationModal: React.FC<{
             style={{
               padding: '7px 14px',
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
               backgroundColor: 'var(--color-bg-container-secondary)',
-              fontSize: 12.5,
+              fontSize: 12,
               color: 'var(--color-text-secondary)',
             }}
           >
@@ -690,8 +690,8 @@ const CreateAutomationModal: React.FC<{
               padding: '7px 16px',
               borderRadius: 'var(--radius-sm)',
               backgroundColor: 'var(--color-primary)',
-              color: '#fff',
-              fontSize: 12.5,
+              color: 'var(--color-primary-foreground)',
+              fontSize: 12,
               fontWeight: 500,
             }}
           >
@@ -708,9 +708,9 @@ const inputStyle: React.CSSProperties = {
   width: '100%',
   padding: '7px 10px',
   borderRadius: 'var(--radius-sm)',
-  border: '1px solid var(--color-border)',
+  border: '1px solid var(--color-border-secondary)',
   backgroundColor: 'var(--color-bg-container-secondary)',
-  fontSize: 12.5,
+  fontSize: 12,
   color: 'var(--color-text)',
 };
 

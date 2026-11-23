@@ -21,9 +21,9 @@
 | **交互审批拦截卡** | `permission.asked` / `interactions/permission` | ✅ 已就绪 (v1.0) | 拦截高危命令与写操作，提供“单次允许”、“会话始终允许”、“拒绝”交互 |
 | **澄清提问交互卡** | `question.asked` / `interactions/questions` | ✅ 已就绪 (v1.0) | 弹出单选/多选或输入框，解除 Agent 澄清阻塞 |
 | **方案实施审批卡** | `plan.approval.asked` / `interactions/plan-approval` | ✅ 已就绪 (v1.0) | 呈现 Markdown 计划大纲，支持“批准实施”或“修改建议” |
-| **富文本输入控制器** | `POST /api/sessions/{id}/submit` | ✅ 已就绪 (v1.0) | 自动增高 TextArea、草稿持久化、发送与“停止生成”按钮切换 |
+| **富文本输入控制器** | `POST /api/sessions/{id}/submit` | ⚠️ 待完善 (需专项重构) | 自动增高 TextArea、草稿持久化、模式选择浮层、双列模型与思考强度滑杆（见 02-composer.md） |
 | **轮次打断与重试** | `/interrupt` / `/retry` 接口 | ✅ 已就绪 (v1.0) | 正在生成时允许即时打断，错误轮次支持一键重试 |
-| **模型切换与元数据**| `GET/POST /api/models` 与 `/model` | ✅ 后端已就绪 (v1.1) | 模型选择器（ModelSelect）与思考档位调整（支持全局与会话级独立切换） |
+| **模型切换与元数据**| `GET/POST /api/models` 与 `/model` | ⚠️ 待完善 (需专项重构) | 模型选择器（ModelSelect）与思考档位滑块（需对齐图二、图三及 13 号规范） |
 | **会话历史分支分叉**| `POST /api/sessions/{id}/fork` | ✅ 后端已就绪 (v1.1) | 从指定消息截断或整条分叉出独立会话分支 |
 | **能力技能与工具集**| `GET /api/skills` 与 `/api/tools` | ✅ 后端已就绪 (v1.1) | 展示 Agent 可用技能（Skills）与核心工具清单及安全级别 |
 | **工作区文件浏览器**| `GET /api/workspace/tree` 与 `/file` | ✅ 后端已就绪 (v1.1) | 侧边栏/抽屉代码文件树浏览与只读查看（沙箱安全防越界） |
@@ -153,6 +153,18 @@ server: {
     - **已装载技能**：复用 `/api/skills` 网格，点击经 `GET /api/skills/{name}` 拉详情，右侧抽屉渲染 SKILL.md 正文；
   - 🧭 **导航扩至五个一级视图**：任务会话 / 使用统计 / 计划与自动化 / 长期记忆 / 设置；
   - ✅ **端到端验证**：单二进制实测 `search`（标题命中 2 条）、`user-instructions`（maxBytes 102400）、`mcp/servers`、`skills/{name}`（正文 25KB）、`truncate`（index=0 成功 / 越界 400 / 缺参 400）均符合前端契约。
+- **2026-11-23 (v1.6 后端插件生态全套与内置终端 WebSocket 交付)**：
+  - 🧩 **插件市场全套接口就绪**：
+    - `GET /api/plugins/marketplaces`：融合官方 CDN（55 插件）与 Claude 官方（317 插件）目录，支持关键词 `q`、分类 `category`、安装状态 `installed` 过滤，返回包含 `installed/enabled/builtin` 状态的全景条目，前端 `PluginMarketView` 可直接替换占位空态并渲染网格；
+    - `POST /api/plugins/install`：在线安装插件（支持免 git 安装），安装完成后自动调用内核 `ReprojectPlugins` 实时装配技能与 MCP 工具；
+    - `POST /api/plugins/{id}/toggle`：切换插件启用/禁用状态，持久化落盘并热重载；
+    - `DELETE /api/plugins/{id}`：卸载已安装插件（或禁用内置插件）并热重载；
+    - `GET /api/plugins/diagnostics`：提供插件投影器运行与错误排查快照。
+  - 🖥️ **内置终端 PTY (WebSocket) 就绪**：
+    - 会话工作区终端：`/api/sessions/{id}/terminal` (WS)，自动对齐会话的物理工作区；
+    - 独立/项目工作区终端：`/api/terminal/ws?dir=...&cols=120&rows=30` (WS)；
+    - 协议支持双向帧：客户端发送 `{"type":"stdin","data":"..."}`、`{"type":"resize","cols":N,"rows":N}`、`{"type":"ping"}` 或原始输入流；服务端推送 `{"type":"connected"}`、`{"type":"stdout","data":"..."}` 与 `{"type":"exit"}`。前端挂载 xterm.js 即可直接交互。
+  - 🛡️ **会话创建项目校验对齐**：`POST /api/sessions` 补充 `projectId` 存在性校验，若指向不存在的项目返回 **400**（与 PATCH 对齐，防止拼错 id 产生孤儿分组）。
 - **2026-11-22 (v1.5 后端补齐会话移动项目，侧栏分组待前端落地)**：
   - 🔀 **后端契约**：`PATCH /api/sessions/{id}` 新增 `projectId` / `groupId`；目标项目不存在返回 **400**（防拼错产生孤儿分组），传 `""` 移回「任务」组。这是侧栏分组规范「移动走 PATCH」的唯一入口。
   - ⏳ **前端待实现（分组渲染）**：当前 `features/Sidebar` 只有「项目筛选下拉 + 单列会话」，**尚未**按分组规范 §4.1 渲染：

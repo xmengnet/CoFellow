@@ -127,6 +127,8 @@ func (app *ChatApp) handleGlobalShortcuts(c *ui.Context) {
 				app.TrustFolderModalOpen = false
 			} else if app.RenameModalOpen {
 				app.RenameModalOpen = false
+			} else if app.ArchiveConfirmID != "" {
+				app.ArchiveConfirmID = ""
 			} else if app.DeleteConfirmID != "" {
 				app.DeleteConfirmID = ""
 			} else if app.YoloConfirmOpen {

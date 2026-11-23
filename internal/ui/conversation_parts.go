@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"zcode-go/internal/core/types"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -29,16 +31,30 @@ import (
 // 含公式的段落未命中缓存时布局成本约 34 µs/条，一屏十几条会累积成几百 µs/帧。
 
 // foldDurationLabel 生成折叠标题的工时文案。
-// 精度取舍与原版一致：不足 1 秒显示「不到 1 秒」，否则取整到秒。
 func foldDurationLabel(d time.Duration) string {
-	if d < time.Second {
-		return "不到 1 秒"
-	}
-	total := int(d.Seconds())
-	if total < 60 {
-		return fmt.Sprintf("%d 秒", total)
-	}
-	return fmt.Sprintf("%d 分 %d 秒", total/60, total%60)
+	return types.FormatDuration(d)
+}
+
+// workingDurationLabel 生成流式进行中（工作中 X 秒）的工时文案。
+func workingDurationLabel(d time.Duration) string {
+	return types.FormatDuration(d)
+}
+
+// renderWorkingStatusRow 渲染流式运行中挂在末尾的实时状态行（工作中 X 秒）。
+// 对齐 Web 端 WorkingStatusRow 与图三/图四规范。
+func (app *ChatApp) renderWorkingStatusRow(c *ui.Context, m *ChatMessageItem) {
+	label := fmt.Sprintf("工作中 %s", workingDurationLabel(m.turnElapsed()))
+
+	ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(4, 0, 4, 0).Children(func() {
+		display.Icon(c, lucide.LoaderCircle(), display.IconProps{
+			Size: display.IconSmall,
+			Spin: true,
+		})
+		display.Text(c, label, display.TextProps{
+			Type:     display.TextSecondary,
+			FontSize: FontSmall,
+		})
+	})
 }
 
 // assistantFoldState 决定折叠区的标题与展开态。
@@ -58,11 +74,19 @@ type assistantFoldState struct {
 func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
 	switch {
 	case !m.Done:
-		return assistantFoldState{Label: "工作中 " + foldDurationLabel(m.turnElapsed()), Open: true}
+		return assistantFoldState{Label: "工作中 " + workingDurationLabel(m.turnElapsed()), Open: true}
 	case m.Failed:
 		return assistantFoldState{Label: "已停止", Open: true}
 	default:
-		return assistantFoldState{Label: "已工作 " + foldDurationLabel(m.turnElapsed()), Open: m.FoldOpen}
+		label := "已工作 " + foldDurationLabel(m.turnElapsed())
+		if m.Metrics != nil && m.Metrics.TPSText != "" && m.Metrics.TPSText != "0.0 tok/s" {
+			if m.Metrics.CacheRateText != "0%" && m.Metrics.CacheRateText != "" {
+				label = fmt.Sprintf("已工作 %s · ⚡ %s · 缓存 %s", m.Metrics.DurationText, m.Metrics.TPSText, m.Metrics.CacheRateText)
+			} else {
+				label = fmt.Sprintf("已工作 %s · ⚡ %s", m.Metrics.DurationText, m.Metrics.TPSText)
+			}
+		}
+		return assistantFoldState{Label: label, Open: m.FoldOpen}
 	}
 }
 
@@ -92,12 +116,24 @@ func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 		return
 	}
 
+	if live {
+		// 流式运行中：平铺展示思考与执行步骤，底部挂载「工作中 X 秒」实时计时行（对齐图三、图四）
+		for i, p := range m.Parts {
+			app.renderPart(c, m, p, i == len(m.Parts)-1)
+		}
+		app.renderWorkingStatusRow(c, m)
+		return
+	}
+
+	// 回答完毕：思考与工具过程自动折叠为「已工作 XX 秒 >」，下方呈现正文回答（对齐图二）
 	idx := lastTextPartIndex(m)
 	fold := resolveAssistantFold(m)
 
 	// 没有正文时整轮都是过程：仍给出折叠标题，点开即可查看。
 	if idx < 0 {
-		app.renderFoldedSection(c, m, fold, m.Parts)
+		if len(m.Parts) > 0 {
+			app.renderFoldedSection(c, m, fold, m.Parts)
+		}
 		return
 	}
 

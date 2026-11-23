@@ -121,6 +121,11 @@ func loadSidebarState() *sidebarState {
 			}
 		}
 	}
+	// 兼容备份可能比 SQLite 更新，也可能来自旧版本；onboardingDone 只会 0→1，
+	// 读取时做 OR 合并，避免任一存储被旧值覆盖后重复弹出首启引导。
+	if legacy := loadSidebarStateFromLegacyJSON(); legacy != nil && legacy.OnboardingDone {
+		st.OnboardingDone = true
+	}
 	return st
 }
 
@@ -160,7 +165,8 @@ func saveSidebarStateToDB(db *sql.DB, st *sidebarState) error {
 		show_more_tasks = excluded.show_more_tasks,
 		expanded_projects_json = excluded.expanded_projects_json,
 		sidebar_view = excluded.sidebar_view,
-		onboarding_done = excluded.onboarding_done,
+		-- onboardingDone 是单调事实：旧进程/旧快照的 false 不能覆盖 true。
+		onboarding_done = MAX(ui_settings.onboarding_done, excluded.onboarding_done),
 		updated_at = excluded.updated_at
 	`, pExp, tExp, smTasks, string(expProjJSON), st.SidebarView, onDone, now)
 	if err != nil {
@@ -189,6 +195,10 @@ func saveSidebarStateToDB(db *sql.DB, st *sidebarState) error {
 }
 
 func saveSidebarStateLegacyFile(st *sidebarState) {
+	// 旧 JSON 只是兼容备份，同样不能让 false 覆盖已有的 true。
+	if legacy := loadSidebarStateFromLegacyJSON(); legacy != nil && legacy.OnboardingDone {
+		st.OnboardingDone = true
+	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return
@@ -247,14 +257,19 @@ func (app *ChatApp) persistSidebarState(st sidebarState) {
 	uiStateMu.Lock()
 	defer uiStateMu.Unlock()
 
-	// 1. 优先事务落盘到 SQLite
-	if db, err := openProjectsDBLocked(); err == nil {
-		_ = saveSidebarStateToDB(db, &st)
-		_ = db.Close()
-	}
+	// 写盘经 config.GuardedWrite：测试进程若把 AppHome 还原到真实目录，
+	// 这里会拒绝写入，避免把 onboardingDone=false 等 UI 状态污染用户 profile。
+	_ = config.GuardedWrite("ui-state.json", func() error {
+		// 1. 优先事务落盘到 SQLite
+		if db, err := openProjectsDBLocked(); err == nil {
+			_ = saveSidebarStateToDB(db, &st)
+			_ = db.Close()
+		}
 
-	// 2. 兼容写出备份 JSON
-	saveSidebarStateLegacyFile(&st)
+		// 2. 兼容写出备份 JSON
+		saveSidebarStateLegacyFile(&st)
+		return nil
+	})
 }
 
 // saveSidebarState 同步落盘（UI 事件路径调用，与状态写方同 goroutine）。

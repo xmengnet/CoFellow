@@ -13,6 +13,7 @@ import (
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
 	corecontext "zcode-go/internal/core/context"
+	"zcode-go/internal/core/hooks"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
@@ -111,6 +112,8 @@ type Runtime struct {
 	// PlanReg 是按会话持有的计划控制器集合（多会话并行必须隔离计划模式）。
 	// PlanCtrl 是无会话身份时的兜底实例（CLI/测试）。
 	PlanReg *plan.Registry
+	// HooksRunner 生命周期与工具执行钩子执行器（PreToolUse / PostToolUse 等）
+	HooksRunner *hooks.Runner
 	// Permission 是权限服务，由 SetPermissionBroker 显式接入 TurnLoop。
 	Permission   *permission.Service
 	Scheduler    *automation.Scheduler
@@ -137,7 +140,10 @@ type Runtime struct {
 	// 定时/闲时任务在后台 goroutine 读取它构造独立 TurnLoop。
 	systemPromptMu sync.RWMutex
 	systemPrompt   string
-	workspacePath  string
+	// webSearchMu 保护 WebSearch 配置：设置页保存后热更新，工具执行协程并发读取。
+	webSearchMu   sync.RWMutex
+	webSearchCfg  config.WebSearchConfig
+	workspacePath string
 	// workspaceTools / skillTool 供 SetWorkspace 统一重绑工具根与技能目录。
 	workspaceTools []tools.WorkspaceAware
 	skillTool      *skills.SkillTool
@@ -237,6 +243,22 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	webFetchTool := builtin.NewWebFetchTool()
 	_ = reg.Register(webFetchTool)
 
+	// 4.4.3 联网搜索：原生支持 DeepSeek 等模型原生协议，并无缝支持 MCP 搜索引擎兜底 (1)
+	var runtimeRef *Runtime
+	webSearchTool := builtin.NewWebSearchTool(func() (config.ModelConfig, *tools.Registry) {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Model, runtimeRef.Registry
+		}
+		return cfg.Model, reg
+	})
+	webSearchTool.WebSearchConfigProvider = func() config.WebSearchConfig {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.WebSearchConfig()
+		}
+		return cfg.WebSearch
+	}
+	_ = reg.Register(webSearchTool)
+
 	// 4.5 技能系统 (1)
 	skillReg := skills.NewRegistry()
 	scanDirs := []string{
@@ -331,29 +353,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(automation.NewOffPeakListTool(offpeakQueue))
 
 	// 4.9 挂载外部 MCP 插件
-	var mcpClients []*mcp.Client
-	for _, mcpCfg := range cfg.MCPServers {
-		if mcpCfg.Disabled || mcpCfg.Command == "" {
-			continue
-		}
-		client, err := mcp.StartSubprocessClient(mcpCfg.Command, mcpCfg.Args, mcpCfg.Env)
-		if err != nil {
-			continue
-		}
-		if err := client.Initialize(ctx); err != nil {
-			_ = client.Close()
-			continue
-		}
-		discovered, err := client.ListTools(ctx)
-		if err != nil {
-			_ = client.Close()
-			continue
-		}
-		for _, dt := range discovered {
-			_ = reg.Register(mcp.NewToolAdapter(client, dt))
-		}
-		mcpClients = append(mcpClients, client)
-	}
+	mcpClients := mountConfiguredMCPClients(ctx, reg, cfg.MCPServers)
 
 	// 4.10 挂载插件市场已安装插件（Skills 与 MCP Tools）
 	//
@@ -399,6 +399,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	if extractor != nil {
 		loopExtractor = extractor
 	}
+
+	// 4.11 加载全局生命周期与工具执行钩子 (Hooks)
+	hooksCfg, _ := hooks.LoadHooks()
+	var hooksRunner *hooks.Runner
+	if hooksCfg != nil {
+		hooksRunner = hooks.NewRunner(hooksCfg)
+	}
+
 	systemPrompt := composeSystemPrompt(defaultSystemPrompt)
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:      maxStepsOf(cfg),
@@ -412,6 +420,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		OnToolEnd:       toolEndCallback(rcfg.Callbacks),
 		SystemPrompt:    systemPrompt,
 		ErrorClassifier: classifyTurnErrorForLoop,
+		Hooks:           hooksRunner,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
@@ -430,6 +439,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		PlanCtrl:       planCtrl,
 		PlanReg:        planReg,
 		Permission:     permSvc,
+		HooksRunner:    hooksRunner,
 		Scheduler:      autoSched,
 		OffPeakQueue:   offpeakQueue,
 		MemStore:       memStore,
@@ -439,12 +449,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Retriever:      retriever,
 		Extractor:      extractor,
 		memoryEnabled:  memoryEnabled,
+		webSearchCfg:   cfg.WebSearch,
 		PluginStore:    pluginStore,
 		PluginProj:     pluginProj,
 		PluginPool:     pluginPool,
 		MCPClients:     mcpClients,
 		Callbacks:      rcfg.Callbacks,
 	}
+	runtimeRef = runtime
 	// 定时任务必须在 Runtime 构造完成后接线：runner 需要 Registry / ModelClient / SessStore。
 	autoSched.SetRunner(runtime.runAutomationTask)
 	return runtime, nil
@@ -506,6 +518,22 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 	r.pluginMu.Unlock()
 	r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
 	return nil
+}
+
+// ReloadSkills 重新扫描全部技能目录并热更新技能注册表与 SkillTool。
+func (r *Runtime) ReloadSkills() {
+	if r == nil || r.SkillReg == nil {
+		return
+	}
+	for _, dir := range r.skillScanDirs {
+		_, _ = r.SkillReg.ScanDirectory(dir)
+	}
+	if r.skillTool != nil {
+		r.skillTool.SetRegistry(r.SkillReg)
+	}
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetSkillsPrompt(r.SkillReg.FormatSkillsPrompt())
+	}
 }
 
 // PluginDiagnostics 返回当前插件投影器的诊断快照，供 UI 展示失败原因。
@@ -762,6 +790,31 @@ func (r *Runtime) SetMemoryEnabled(enabled bool) {
 		r.Config.Memory.Enabled = &enabled
 	}
 	r.rebindMemoryClients()
+}
+
+// WebSearchConfig 返回当前生效的联网搜索配置（设置页保存后可热更新）。
+func (r *Runtime) WebSearchConfig() config.WebSearchConfig {
+	r.webSearchMu.RLock()
+	defer r.webSearchMu.RUnlock()
+	cfg := r.webSearchCfg
+	if r.Config != nil && cfg.Source == "" {
+		cfg = r.Config.WebSearch
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// SetWebSearchConfig 热更新联网搜索来源、凭证与回退顺序。
+//
+// 工具每次执行都会读取本快照，因此不需要重建 Registry；旧配置仅在保存失败时保留。
+func (r *Runtime) SetWebSearchConfig(cfg config.WebSearchConfig) {
+	cfg.Normalize()
+	r.webSearchMu.Lock()
+	r.webSearchCfg = cfg
+	r.webSearchMu.Unlock()
+	if r.Config != nil {
+		r.Config.WebSearch = cfg
+	}
 }
 
 // SetPermissionBroker 接入交互式审批器并启用权限判定。

@@ -180,11 +180,28 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
   不再在按钮左侧插入文字。
 - 未配置 API Key 时「测试连接」直接提示，不再落到本地引导实现造成"假成功"。
 
+### 3.4.2 设置页反馈层级
+
+设置页不再各写一套提示皮肤，统一按以下四类选择：
+
+| 场景 | 组件 | 规则 |
+| --- | --- | --- |
+| 一次性操作结果（保存、复制、恢复、导入完成） | Toast | 不挤动页面布局；失败用 `ToastError`，成功用 `ToastSuccess`，需要提醒但未失败用 `ToastWarning` |
+| 表单校验 / 需要停留的错误（模型、MCP、钩子、导入检测、读取失败） | `feedback.Alert`（Soft） | 语义底色 + 图标 + 可选中详情；禁止再手写 `ErrorFill` / `ErrorBorder` 错误条 |
+| 破坏性二次确认（移除项目、永久删除归档、删除 MCP / 钩子） | `appConfirm` | 内部固定使用 `appModal`，统一遮罩、圆角、阴影、间距和危险按钮；禁止直接拼 `ui.DialogBase` |
+| 页面读取失败且可重试 | `feedback.Alert` + 重试按钮 | 错误本身留在页面内，重试动作不伪装成 Toast |
+
+`ChatApp.StatusMessage` 只作为内部状态/测试断言，不再作为用户可见提示的唯一出口；
+设置页新增反馈必须走上表组件。
+
 ### 3.5 验收
 
 - `internal/ui/settings_appearance_test.go`：主题模式覆盖窗口外观、分区渲染出真实控件、
   保存后内存与磁盘一致。
 - `internal/config/appearance_test.go`：Normalize 规则与读写往返。
+- `internal/ui/settings_snapshot_test.go`：模型详情 / 添加供应商 / 模型弹窗三张快照人工核对。
+- `internal/ui/settings_projects_test.go`、`settings_archives_test.go`：删除确认仍可从统一
+  `appConfirm` 完成，取消不改变数据、确认后落盘。
 
 ### 3.6 渲染栈
 
@@ -295,7 +312,8 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
    「全部删除」在搜索态下改为删除当前筛选结果（与确认框标题一致）。
 5. **当前会话**：若删除的会话正是当前打开会话，优先切到最近的未归档会话；没有则回到草稿态。
    已归档的其他会话不得被自动激活。
-6. **状态反馈**：恢复/删除后更新 `StatusMessage`（中文），列表在下一帧刷新。
+6. **状态反馈**：恢复/删除后用 Toast（中文）提示结果，列表在下一帧刷新；
+   `StatusMessage` 仅保留给内部状态/测试，不再作为用户可见反馈。
 
 ### 6.4 验收
 
@@ -617,3 +635,160 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
   导航同时出现「已添加」「内置」分组标题；详情页头出现供应商名与协议标签；
   模型卡片显示开关、ID 与元标签；添加供应商视图每张卡片文字高不超过两行。
 - `internal/ui/settings_snapshot_test.go`：模型详情 / 添加供应商 / 模型弹窗三张快照人工核对。
+
+## 12. 设置导航与「技能与工具」页（2026-11-24）
+
+### 12.1 导航只保留已落地分区
+
+设置左栏不展示“计划中”占位页。以下分区没有产品实现，已从
+`SettingsNavGroups` 与 `SettingsSectionID` 中移除：
+
+- 浏览器控制
+- 远程设备
+- 电脑控制
+- 命令
+- 数据同步
+
+规则：新增导航项必须对应可操作或明确只读的真实页面；不得用一个
+“计划中”页面承诺尚未实现的入口。后续重新引入这些能力时，同时补回
+分区、页面、状态所有者与验收场景，不能只恢复导航标题。
+
+当前导航固定为三组共 15 项：
+
+```text
+基础设置：常规 / 外观 / 模型设置 / 键盘快捷键
+Agent 能力：个性化 / 记忆 / 子智能体 / 插件 / MCP 服务器 / 技能 / 钩子
+数据与统计：使用统计 / 项目 / 归档管理 / 导入 ZCode 数据
+```
+
+### 12.2 页面命名与内容
+
+- 页面标题与说明使用「技能与工具」，导航短标签继续使用「技能」。
+- 已加载的 `SKILL.md` 归入「已安装 / 浏览器操作」；运行时注册的
+  `ToolMetadata` 归入「内置工具」。工具不是技能，不得把两组混称。
+- 顶部计数为“技能与工具”总数；项目作用域下不计入全局内置工具。
+
+### 12.3 只读与真实开关边界
+
+| 对象 | UI 能力 | 依据 |
+| --- | --- | --- |
+| 自定义技能 | 只读；可复制路径，不提供启停或删除 | 当前没有持久化的技能启停模型，也没有安全的宿主删除契约 |
+| 内置工具 | 只读；展示名称、分类、只读/执行徽标 | 工具是否注册由 Runtime 决定 |
+| WebSearch | 可启停并配置来源 | 唯一已落盘的工具级偏好：`config.WebSearch` |
+
+禁止用包级 `map[string]bool` 假装技能或工具开关：它既不持久化，也不影响
+Runtime、工具注册表或 `SkillCatalog`，刷新后会与实际能力不一致。
+
+### 12.4 新建技能入口
+
+「+ 新建」只在当前 `SkillCatalog` 已加载 `skill-creator` 时出现，点击后
+进入新任务草稿并预填 `/skill-creator `。技能未安装或插件被停用时，按钮隐藏；
+直接调用 `OpenSkillCreator` 也必须拒绝并给出状态提示，不能把普通文本误发给模型。
+
+### 12.5 验收
+
+- `internal/ui/settings_test.go::TestSettings_NavGroupsCoverAllSections`：导航共 15 项且无重复。
+- `internal/ui/settings_test.go::TestSettingsNavOmitsUnimplementedSections`：
+  五个占位标题不得出现在设置页。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsRendersBuiltinTools`：
+  标题为「技能与工具」，内置工具组标题为「内置工具」。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsReadOnlyExceptWebSearch`：
+  自定义技能与普通内置工具没有假开关/删除入口，WebSearch 保留真实开关。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsHidesNewSkillButtonWithoutCreator`：
+  未加载 `skill-creator` 时不显示「+ 新建」。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsOpenSkillCreator`：
+  已加载 `skill-creator` 时按钮可进入草稿并预填命令。
+
+### 12.6 WebSearch 来源链
+
+`config.WebSearch` 是唯一所有者，来源模式与优先级如下：
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | 模型原生搜索 API → 直连搜索服务链 → MCP 搜索工具，任一环节报错或零结果自动继续下一个 |
+| `builtin` | 只用模型供应商搜索 API（当前为 DeepSeek 兼容端点），不回退 |
+| `provider` | 只用 `providers` 中已配置的直连服务，不调用原生接口或 MCP |
+| `mcp` | 只用已注册的 MCP 搜索工具 |
+
+直连服务默认顺序与 LobeHub `SEARCH_PROVIDERS` 对齐：
+`tavily → brave → exa → bocha → google → searxng → search1api → jina →
+firecrawl → kagi → anspire`。列表顺序即优先级，设置页通过拖动行调整，
+首个「已启用且已配置」的来源显示「默认」标记。
+
+**默认关闭**：`WebSearch.Enabled` 与全部直连来源的 `Enabled` 首次生成时均为
+`false`。`Normalize` 用 `defaultsRevision` 记录一次性默认值迁移：
+
+- 旧版没有 `providers` 段（总开关默认为开），或过渡版本 11 个来源全开但没有
+  任何凭证：视为“从未配置”，统一收敛为总开关与来源全关，并写入 revision 1；
+- 已填写 Key / Endpoint / Engine ID、改过来源模式/结果数/时间范围、配置过 MCP
+  兜底或域名过滤的配置，保留用户开关与顺序，只补齐缺失来源（补入项默认关闭）；
+- revision 已存在时不再迁移，用户之后主动打开始终有效。
+
+**设置页归属**：
+
+- 「技能与工具 → WebSearch」只提供总开关与「勾选参与检索的来源」；勾选即写
+  `providers[].enabled`，不在这里展示 Key、Endpoint、Engine ID。
+- 「MCP 服务器 → 联网搜索来源」是凭证与优先级唯一编辑入口：列表按回退顺序展示
+  11 个来源，支持拖动排序、逐项启停与展开编辑 Key / Endpoint / Engine ID。
+- 搜索模式、单次最大结果数、时间范围、MCP 兜底工具与域名过滤同样归入 MCP 页的
+  「搜索行为」分组，避免技能页出现第二套搜索配置。
+- 「联网搜索来源」标题右侧提供「查看 Key 获取方式」入口，打开
+  `https://lobehub.com/zh/docs/self-hosting/advanced/online-search`；每个来源的
+  展开编辑器也提供同一入口。
+
+凭证判断规则：
+
+- Tavily / Brave / Exa / Bocha 需要 API Key；
+- Google PSE 需要 API Key 与 Engine ID；
+- SearXNG 只需要实例地址，调用时自动补 `/search?format=json`；
+- Search1API / Jina / Firecrawl / Kagi / Anspire 只需要 API Key；
+- 配置字段优先，环境变量（`TAVILY_API_KEY` 等）兜底；
+- `enabled=true` 且具备上述凭证才进入回退链；`enabled=false` 会保留凭证但跳过
+  该来源，设置页通过启停开关或技能页勾选框控制。
+
+`timeRange`（`anytime/day/week/month/year`）映射到各服务的时间过滤参数；
+`categories` 只在服务支持时映射（Tavily topic、Exa news、SearXNG categories）；
+`search_engines` 由 SearXNG 直接透传，Search1API 保持自动引擎选择。
+`allowedDomains` / `blockedDomains` 在结果映射阶段统一过滤。单个来源零结果时
+按 LobeHub 的顺序降参重试：先去掉 `search_engines`，再去掉全部分类/时间参数，仍为空才换下一个
+来源；所有来源都成功但为空时返回空结果，只有全部报错才返回失败提示。整体始终
+Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtime.SetWebSearchConfig`
+热更新，下一次工具调用立即生效。
+
+### 12.7 MCP 传输与请求头
+
+- 用户自建 MCP 支持 `stdio`、Streamable HTTP（`http`）与 legacy SSE（`sse`）；
+  历史配置只有 `url` 且没有 `command` 时按 HTTP 处理。设置页表单提供传输类型
+  三选一，HTTP/SSE 展开 URL、请求头与协议版本，stdio 展开命令、参数与环境变量。
+- `headers` 必须同时进入 HTTP 的 initialize / notification / tools 请求，以及
+  SSE 的 GET 长连接与 POST 消息；`timeoutMs` 与 `protocolVersion` 同样透传。
+- 插件清单的远程 MCP 也支持 `headers` / `timeoutMs` / `protocolVersion`；
+  `headers` 值支持 `${user_config.*}`、`${CLAUDE_PLUGIN_ROOT}` 与 `${ENV}` 展开，
+  其中 `${ENV}` 从宿主环境读取，避免 HTTP MCP 因为没有子进程而拿不到环境变量。
+- 设置页超时输入与「测试连接」共用 `parseMCPTimeoutMS`，保存与测试不允许出现
+  两套超时解析；协议版本可选自动协商或固定版本。
+- 设置页「测试连接」与运行时挂载共用 `mcp.TestOptions` / `openMCPClient`，
+  不允许出现“测试通过、保存后不生效”的双解析路径。
+- 单个 MCP 服务失败只跳过自身，不影响其他服务与内置工具注册。插件懒启动模式
+  对显式 `http`/`sse` 类型直接连接，不因为没有 `command` 就漏掉远程工具。
+
+### 12.8 WebSearch / MCP 回归
+
+- `internal/config/web_search_config_test.go`：11 个来源的默认顺序、顺序保持、
+  默认关闭、凭证判断与环境变量兜底。
+- `internal/tools/builtin/web_search_providers_test.go`：来源回退、鉴权头、
+  Brave 时间参数、SearXNG 自动补路径、无配置提示、零结果降参重试、
+  全部来源为空与 Search1API / Jina / Firecrawl / Kagi / Anspire 直连。
+- `internal/tools/mcp/client_test.go::TestHTTPClientCustomHeaders` /
+  `TestSSEClientCustomHeaders`：请求头与协议头覆盖所有远程请求。
+- `internal/agent/mcp_mount_test.go`：仅 URL/Headers 的 HTTP MCP 能被运行时挂载。
+- `internal/plugin/projector_test.go::TestProjectorProjectsHTTPMCPServer`：
+  插件 HTTP MCP 的 `headers` 能从 userConfig 与宿主环境展开。
+- `internal/ui/settings_mcp_test.go`：传输类型、超时、协议版本与请求头字段渲染，
+  保存/测试共用超时解析。
+- `internal/ui/settings_web_search_test.go`：技能页只保留来源勾选、MCP 页展示
+  11 个来源与帮助入口、展开编辑器，以及真实 `Press/Move/Release` 拖动排序
+  并落盘；`TestSettingsWebSearchDocsLink` 校验帮助入口打开 LobeHub 文档。
+- `internal/ui/settings_snapshot_test.go::TestSettingsSearchVisualSnapshots`：
+  用 mygo `Tester` 导出 MCP 页来源列表、展开凭证、搜索行为与技能页勾选卡片，
+  作为布局与间距的视觉回归基准。

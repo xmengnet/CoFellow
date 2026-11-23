@@ -79,6 +79,7 @@ func (r *stubRunner) LastPromptTokens() int           { return 0 }
 func (r *stubRunner) LastContextBreakdown() types.ContextBreakdown {
 	return types.ContextBreakdown{}
 }
+func (r *stubRunner) Steer(types.ModelMessageContent) error                { return nil }
 func (r *stubRunner) SetModel(loop.ModelClient)                            {}
 func (r *stubRunner) SetModelInfo(string, string)                          {}
 func (r *stubRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}
@@ -343,4 +344,30 @@ func TestRespondPermissionRoutesToBroker(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("ask never resolved")
 	}
+}
+
+func TestServiceSteer(t *testing.T) {
+	gate := make(chan struct{})
+	runner := &stubRunner{gate: gate}
+	svc := newTestService(runner)
+
+	// 1. 空闲时 Steer 应该返回错误
+	err := svc.Steer("sess_idle", types.NewTextContent("hello while idle"))
+	if err == nil {
+		t.Fatal("expected error steering idle session")
+	}
+
+	// 2. 起跑并执行 Steer
+	_, err = svc.Submit(context.Background(), newSub("sess_run", "initial"))
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	waitStart(t, runner, 1)
+
+	// 注入 steer
+	if err := svc.Steer("sess_run", types.NewTextContent("steer prompt")); err != nil {
+		t.Fatalf("steer failed while running: %v", err)
+	}
+
+	close(gate)
 }

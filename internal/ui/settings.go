@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/hooks"
 )
 
 // SettingsSectionID 设置页左侧一级分类 ID
@@ -17,9 +19,6 @@ const (
 	SettingsSectionGeneral       SettingsSectionID = "general"
 	SettingsSectionAppearance    SettingsSectionID = "appearance"
 	SettingsSectionModelProvider SettingsSectionID = "modelProvider"
-	SettingsSectionBrowser       SettingsSectionID = "browser"
-	SettingsSectionRemoteDevices SettingsSectionID = "remoteDevices"
-	SettingsSectionComputerUse   SettingsSectionID = "computerUse"
 	SettingsSectionShortcuts     SettingsSectionID = "shortcuts"
 
 	// Agent 能力
@@ -29,11 +28,9 @@ const (
 	SettingsSectionPlugin          SettingsSectionID = "plugin"
 	SettingsSectionMCP             SettingsSectionID = "mcp"
 	SettingsSectionSkill           SettingsSectionID = "skill"
-	SettingsSectionCommands        SettingsSectionID = "commands"
 	SettingsSectionHooks           SettingsSectionID = "hooks"
 
 	// 数据与统计
-	SettingsSectionDataSync SettingsSectionID = "dataSync"
 	SettingsSectionUsage    SettingsSectionID = "usage"
 	SettingsSectionProjects SettingsSectionID = "projects"
 	SettingsSectionArchives SettingsSectionID = "archives"
@@ -54,7 +51,7 @@ type SettingsNavGroup struct {
 	Sections []SettingsSectionMeta
 }
 
-// SettingsNavGroups 与原版设置侧栏一致的三段分组
+// SettingsNavGroups 设置侧栏的三段分组，只包含已落地的页面。
 var SettingsNavGroups = []SettingsNavGroup{
 	{
 		Title: "基础设置",
@@ -62,9 +59,6 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionGeneral, Label: "常规", Icon: lucide.SlidersHorizontal},
 			{ID: SettingsSectionAppearance, Label: "外观", Icon: lucide.Palette},
 			{ID: SettingsSectionModelProvider, Label: "模型设置", Icon: lucide.Box},
-			{ID: SettingsSectionBrowser, Label: "浏览器控制", Icon: lucide.Compass},
-			{ID: SettingsSectionRemoteDevices, Label: "远程设备", Icon: lucide.MonitorSmartphone},
-			{ID: SettingsSectionComputerUse, Label: "电脑控制", Icon: lucide.Monitor},
 			{ID: SettingsSectionShortcuts, Label: "键盘快捷键", Icon: lucide.Keyboard},
 		},
 	},
@@ -77,14 +71,12 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionPlugin, Label: "插件", Icon: lucide.Plug},
 			{ID: SettingsSectionMCP, Label: "MCP 服务器", Icon: lucide.Server},
 			{ID: SettingsSectionSkill, Label: "技能", Icon: lucide.Sparkles},
-			{ID: SettingsSectionCommands, Label: "命令", Icon: lucide.Terminal},
 			{ID: SettingsSectionHooks, Label: "钩子", Icon: lucide.Anchor},
 		},
 	},
 	{
 		Title: "数据与统计",
 		Sections: []SettingsSectionMeta{
-			{ID: SettingsSectionDataSync, Label: "数据同步", Icon: lucide.RefreshCw},
 			{ID: SettingsSectionUsage, Label: "使用统计", Icon: lucide.ChartBar},
 			{ID: SettingsSectionProjects, Label: "项目", Icon: lucide.Folder},
 			{ID: SettingsSectionArchives, Label: "归档管理", Icon: lucide.Archive},
@@ -205,6 +197,18 @@ type SettingsDraft struct {
 	// 不写配置；SettingsFromConfig 重建草稿时自然清空。
 	ProjectManager ProjectManagerState
 
+	// MCP 服务器管理（编辑副本 + 界面瞬时状态）
+	MCPServers map[string]config.MCPServerConfig
+	MCPManager MCPManagerState
+
+	// 联网搜索能力设置（编辑副本）
+	WebSearch   config.WebSearchConfig
+	WebSearchUI WebSearchUIState
+
+	// 工具执行钩子管理（Hooks 配置副本 + 界面瞬时状态）
+	HooksConfig  hooks.HooksConfig
+	HooksManager HooksManagerState
+
 	// 归档管理页的临时 UI 状态（搜索 / 分组折叠 / 删除确认）。
 	ArchiveManager ArchiveManagerState
 
@@ -219,6 +223,74 @@ type SettingsDraft struct {
 	// NavScrolledTo 记录已经滚动到可见区域的分区：只在切换分区时滚动一次，
 	// 避免每帧 ScrollIntoView 抢走用户手动滚动。
 	NavScrolledTo SettingsSectionID
+}
+
+// MCPManagerState 是 MCP 服务器管理面板的临时 UI 状态。
+type MCPManagerState struct {
+	SearchQuery          string
+	EditModalOpen        bool
+	IsNew                bool
+	EditingKey           string
+	Mode                 int    // 0: 表单模式, 1: JSON 模式
+	DraftName            string // 服务器标识名
+	DraftType            string // stdio | http | sse
+	DraftURL             string // HTTP/SSE 端点 URL
+	DraftCommand         string // stdio 启动命令
+	DraftArgs            string // 参数（空格或换行分隔）
+	DraftEnv             string // 环境变量（KEY=VALUE 或 JSON）
+	DraftHeaders         string // 请求头（KEY=VALUE 或 JSON）
+	DraftTimeoutMS       int    // 超时时间（毫秒）
+	DraftTimeoutStr      string // 超时时间输入框字符串缓存
+	DraftProtocolVersion string // 协议版本（"auto" 或具体版本，如 "2024-11-05"）
+	DraftScope           string // 作用域（"user" | "workspace"）
+	DraftProjectID       string // 绑定的项目 ID
+	DraftProjectName     string // 绑定的项目名称
+	ProjectSubmenuOpen   bool   // 作用域下拉里的项目二级子菜单是否展开
+	ProjectSearchQuery   string // 作用域下拉里的项目搜索过滤词
+	TestingConnection    bool   // 是否正在测试连接
+	TestSuccess          bool   // 测试是否成功
+	TestMessage          string // 测试反馈提示信息
+	DraftDisabled        bool   // 是否停用
+	DraftJSON            string // JSON 模式下的草稿
+	FormError            string // 报错信息
+	ShowEnvExpanded      bool   // 是否展开环境变量/请求头折叠面板
+	TypeMenuOpen         bool   // 类型下拉菜单是否展开
+	ProtocolMenuOpen     bool   // 协议版本下拉菜单是否展开
+	ScopeMenuOpen        bool   // 作用域下拉菜单是否展开
+	ImportModalOpen      bool
+	ImportJSON           string
+	ImportError          string
+	DeleteConfirm        string // 待删除的 MCP 服务器名称
+}
+
+// WebSearchUIState WebSearch 配置在 UI 中的展开与编辑状态
+type WebSearchUIState struct {
+	ConfigExpanded    bool   // 是否展开参数配置详情
+	FilterExpanded    bool   // 是否展开高级域名过滤选项
+	KeyMasked         bool   // API Key 是否脱敏展示
+	AllowedDomainsStr string // 白名单域名（逗号分隔）
+	BlockedDomainsStr string // 黑名单域名（逗号分隔）
+	MaxResultsStr     string // 最大结果数（字符串）
+	MCPMenuOpen       bool   // MCP 工具下拉选择是否打开
+	// ExpandedProviderID 是 MCP 页「联网搜索来源」列表中展开编辑的来源 ID；
+	// 空表示全部收起。凭证仍唯一存放在 SettingsDraft.WebSearch.Providers。
+	ExpandedProviderID string
+}
+
+// HooksManagerState 是 Hooks 管理面板的临时 UI 状态。
+type HooksManagerState struct {
+	SearchQuery   string
+	SelectedEvent string // 过滤事件类型，空表示全部
+	EditModalOpen bool
+	IsNew         bool
+	EditingID     string
+	DraftEvent    string
+	DraftMatcher  string
+	DraftCommand  string
+	DraftTimeout  int
+	DraftDisabled bool
+	FormError     string
+	DeleteConfirm string // 待删除的 Hook ID
 }
 
 // Provider 返回当前选中的供应商（可能为 nil）。
@@ -300,6 +372,32 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 	appearance := cfg.Appearance
 	appearance.Normalize()
 
+	mcpServers := make(map[string]config.MCPServerConfig, len(cfg.MCPServers))
+	for k, v := range cfg.MCPServers {
+		mcpServers[k] = v
+	}
+
+	webSearch := cfg.WebSearch
+	webSearch.Normalize()
+
+	maxRes := webSearch.MaxResults
+	if maxRes <= 0 {
+		maxRes = 5
+	}
+	webSearchUI := WebSearchUIState{
+		ConfigExpanded:    false,
+		FilterExpanded:    false,
+		KeyMasked:         true,
+		AllowedDomainsStr: strings.Join(webSearch.AllowedDomains, ", "),
+		BlockedDomainsStr: strings.Join(webSearch.BlockedDomains, ", "),
+		MaxResultsStr:     fmt.Sprintf("%d", maxRes),
+	}
+
+	hooksCfg, err := hooks.LoadHooks()
+	if err != nil || hooksCfg == nil {
+		hooksCfg = &hooks.HooksConfig{Hooks: make(map[string][]hooks.HookDefinition)}
+	}
+
 	return SettingsDraft{
 		Providers:          append([]config.ProviderConfig(nil), cfg.Providers...),
 		SelectedProviderID: cfg.Selection.ProviderID,
@@ -310,6 +408,10 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		PermissionMode:     permission,
 		Appearance:         appearance,
 		Shortcuts:          config.NormalizeShortcuts(cfg.Shortcuts),
+		MCPServers:         mcpServers,
+		WebSearch:          webSearch,
+		WebSearchUI:        webSearchUI,
+		HooksConfig:        *hooksCfg,
 	}
 }
 

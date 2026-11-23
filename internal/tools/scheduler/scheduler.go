@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"zcode-go/internal/core/hooks"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
 )
@@ -55,6 +56,7 @@ type Scheduler struct {
 	registry    *tools.Registry
 	tracker     *SessionFileTracker
 	maxParallel int
+	hooks       *hooks.Runner
 }
 
 // NewScheduler 创建调度器
@@ -67,6 +69,11 @@ func NewScheduler(registry *tools.Registry, tracker *SessionFileTracker) *Schedu
 		tracker:     tracker,
 		maxParallel: 8,
 	}
+}
+
+// SetHooks 配置工具执行钩子执行器
+func (s *Scheduler) SetHooks(h *hooks.Runner) {
+	s.hooks = h
 }
 
 // executionTask 内部调度任务单元
@@ -274,10 +281,54 @@ func (s *Scheduler) runSingleTask(ctx context.Context, t executionTask) Executio
 		}
 	}
 
+		// 触发 PreToolUse 钩子拦截
+		if s.hooks != nil {
+			dec, err := s.hooks.Run(ctx, hooks.EventPreToolUse, hooks.HookPayload{
+				ToolName:  t.call.Name,
+				ToolInput: string(t.call.Input),
+			})
+			if err == nil && dec != nil {
+				if dec.Decision == "deny" {
+					res.Error = fmt.Errorf("blocked by hook: %s", dec.Reason)
+					res.Output = fmt.Sprintf("[Blocked by pre-tool hook: %s]", dec.Reason)
+					res.DurationMs = time.Since(start).Milliseconds()
+					return res
+				}
+				if dec.UpdatedInput != nil {
+					if b, err := json.Marshal(dec.UpdatedInput); err == nil {
+						t.call.Input = json.RawMessage(b)
+					}
+				}
+			}
+		}
+
 	output, err := t.tool.Execute(tools.ContextWithCallID(ctx, t.call.ID), t.call.Input)
 	res.DurationMs = time.Since(start).Milliseconds()
 	res.Output = output
 	res.Error = err
+
+		// 触发 PostToolUse / PostToolUseFailure 钩子
+		if s.hooks != nil {
+			if err == nil {
+				dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUse, hooks.HookPayload{
+					ToolName:   t.call.Name,
+					ToolInput:  string(t.call.Input),
+					ToolOutput: output,
+				})
+				if dec != nil && dec.AdditionalContext != "" {
+					res.Output += "\n" + dec.AdditionalContext
+				}
+			} else {
+				dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUseFailure, hooks.HookPayload{
+					ToolName:   t.call.Name,
+					ToolInput:  string(t.call.Input),
+					ToolOutput: err.Error(),
+				})
+				if dec != nil && dec.AdditionalContext != "" {
+					res.Output += "\n" + dec.AdditionalContext
+				}
+			}
+		}
 
 	// 若是 read 工具且执行成功，在会话中标记该路径已读
 	if t.call.Name == "read" && err == nil {

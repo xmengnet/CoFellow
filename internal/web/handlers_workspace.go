@@ -1,7 +1,6 @@
 package web
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -39,21 +38,26 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wsDir := s.resolveRequestWorkspace(r)
 	subPath := r.URL.Query().Get("path")
 	maxDepth := 3
-	if dStr := r.URL.Query().Get("maxDepth"); dStr != "" {
+	dStr := r.URL.Query().Get("maxDepth")
+	if dStr == "" {
+		dStr = r.URL.Query().Get("depth") // 前端参数别名兼容
+	}
+	if dStr != "" {
 		if d, err := strconv.Atoi(dStr); err == nil && d > 0 && d <= 6 {
 			maxDepth = d
 		}
 	}
 
-	rootPath, err := s.resolveSafePath(subPath)
+	rootPath, err := resolveSafePathUnder(wsDir, subPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	tree, err := s.buildTree(rootPath, 0, maxDepth)
+	tree, err := s.buildTreeUnder(wsDir, rootPath, 0, maxDepth)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -61,7 +65,7 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root":          tree,
-		"workspacePath": s.cfg.WorkspacePath,
+		"workspacePath": wsDir,
 	})
 }
 
@@ -72,13 +76,14 @@ func (s *Server) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wsDir := s.resolveRequestWorkspace(r)
 	reqPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(reqPath) == "" {
 		writeError(w, http.StatusBadRequest, "path parameter is required")
 		return
 	}
 
-	safePath, err := s.resolveSafePath(reqPath)
+	safePath, err := resolveSafePathUnder(wsDir, reqPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -119,7 +124,7 @@ func (s *Server) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		truncated = true
 	}
 
-	relPath, _ := filepath.Rel(s.cfg.WorkspacePath, safePath)
+	relPath, _ := filepath.Rel(wsDir, safePath)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":      filepath.ToSlash(relPath),
 		"name":      fi.Name(),
@@ -131,30 +136,22 @@ func (s *Server) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 
 // resolveSafePath 严格校验并保证目标绝对路径位于工作区以内，坚决防止穿越
 func (s *Server) resolveSafePath(userPath string) (string, error) {
-	wsAbs, err := filepath.Abs(s.cfg.WorkspacePath)
-	if err != nil {
-		return "", fmt.Errorf("invalid workspace root: %w", err)
-	}
-
-	cleaned := filepath.Clean(userPath)
-	fullPath := filepath.Join(wsAbs, cleaned)
-
-	rel, err := filepath.Rel(wsAbs, fullPath)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("access denied: path escapes workspace boundary")
-	}
-
-	return fullPath, nil
+	return resolveSafePathUnder(s.cfg.WorkspacePath, userPath)
 }
 
-// buildTree 遍历文件树
+// buildTree 遍历文件树 (默认根目录)
 func (s *Server) buildTree(dirPath string, currentDepth, maxDepth int) (*FileNode, error) {
+	return s.buildTreeUnder(s.cfg.WorkspacePath, dirPath, currentDepth, maxDepth)
+}
+
+// buildTreeUnder 遍历指定根目录下的文件树
+func (s *Server) buildTreeUnder(wsDir, dirPath string, currentDepth, maxDepth int) (*FileNode, error) {
 	fi, err := os.Stat(dirPath)
 	if err != nil {
 		return nil, err
 	}
 
-	rel, _ := filepath.Rel(s.cfg.WorkspacePath, dirPath)
+	rel, _ := filepath.Rel(wsDir, dirPath)
 	if rel == "." {
 		rel = ""
 	}

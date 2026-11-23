@@ -87,10 +87,41 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 			}
 			return rt.PlanCtrl
 		},
-		SetModeFor: func(sessionID, mode string) {
-			rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
-		},
-	})
+			SetModeFor: func(sessionID, mode string) {
+				rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
+			},
+			PrepareRunner: func(sess *session.Session, runner agentsession.TurnRunner) {
+				if sess == nil || runner == nil {
+					return
+				}
+				// 修复 Web 端会话模型与思考强度热同步缺失缺陷：
+				// 对齐 internal/ui/service_adapters.go 中的 prepareRunner 机制，
+				// 确保会话专属绑定模型或继承项目偏好在执行前真正生效，不再静默回退全局基线。
+				if sess.ProviderID != "" && sess.ModelID != "" {
+					curProv, curMod := runner.ModelIdentity()
+					if curProv != sess.ProviderID || curMod != sess.ModelID {
+						cfg, err := config.LoadConfig()
+						if err == nil && cfg != nil {
+							cfg.Selection = config.Selection{
+								ProviderID:     sess.ProviderID,
+								ModelID:        sess.ModelID,
+								ReasoningLevel: sess.ReasoningLevel,
+							}
+							if resolved, ok := cfg.ResolveSelection(); ok {
+								cfg.Model = resolved
+								client := rt.NewModelClient(cfg.Model)
+								runner.SetModel(client)
+								runner.SetModelInfo(sess.ProviderID, sess.ModelID)
+							}
+						}
+					}
+				}
+				// 会话级权限模式热同步
+				if sess.PermissionMode != "" {
+					rt.SetPermissionModeFor(sess.ID, permission.ParseMode(sess.PermissionMode))
+				}
+			},
+		})
 
 	s := &Server{
 		cfg:       cfg,

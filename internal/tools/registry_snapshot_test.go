@@ -1,6 +1,8 @@
 package tools_test
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,6 +58,52 @@ func TestRegistryForIsolatesWorkspaceRoots(t *testing.T) {
 	orig, _ := base.Get("read")
 	if rt, ok := orig.(*builtin.ReadTool); ok && rt.Root != "/base" {
 		t.Fatalf("base registry tool root was mutated: %q", rt.Root)
+	}
+}
+
+type dummyTool struct {
+	name string
+}
+
+func (d dummyTool) Metadata() tools.ToolMetadata {
+	return tools.ToolMetadata{Name: d.name}
+}
+
+func (d dummyTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	return "", nil
+}
+
+// 验证多次读取 Registry.List 时工具顺序绝对稳定，按工具名升序排列
+func TestRegistryList_DeterministicOrder(t *testing.T) {
+	reg := tools.NewRegistry()
+	names := []string{"write", "read", "edit", "bash", "diff", "glob", "grep", "web_fetch"}
+	for _, n := range names {
+		if err := reg.Register(dummyTool{name: n}); err != nil {
+			t.Fatalf("register %s: %v", n, err)
+		}
+	}
+
+	firstList := reg.List()
+	if len(firstList) != len(names) {
+		t.Fatalf("expected %d tools, got %d", len(names), len(firstList))
+	}
+
+	// 验证首次读取是否按升序排列
+	for i := 1; i < len(firstList); i++ {
+		if firstList[i-1].Name >= firstList[i].Name {
+			t.Fatalf("tools not sorted: %s >= %s", firstList[i-1].Name, firstList[i].Name)
+		}
+	}
+
+	// 多次读取对比，验证顺序一致性
+	for attempt := 0; attempt < 50; attempt++ {
+		subsequent := reg.List()
+		for i := range firstList {
+			if subsequent[i].Name != firstList[i].Name {
+				t.Fatalf("attempt %d: tool order changed at %d: got %s, want %s",
+					attempt, i, subsequent[i].Name, firstList[i].Name)
+			}
+		}
 	}
 }
 

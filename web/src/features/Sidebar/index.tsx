@@ -1,874 +1,534 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import {
-  Plus,
-  Search,
-  Pin,
-  Trash2,
-  Edit2,
-  MoreVertical,
-  FolderGit2,
-  ChevronsUpDown,
-  Check,
-  Layers,
-  Sparkles,
-  FolderPlus,
-  Loader2,
-} from 'lucide-react';
-import { useAppStore } from '../../store/useAppStore';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { Plus } from 'lucide-react';
+import type { ProjectItem, SessionMeta, SessionSearchHit } from '../../types';
 import { api } from '../../services/api';
-import { SessionMeta, SessionSearchHit } from '../../types';
+import { useAppStore } from '../../store/useAppStore';
+import type { AppView } from '../../store/useAppStore';
+import { ConfirmDialog, SkeletonRows, toast } from '../../ui/primitives';
+import { TaskListHeader } from './TaskListHeader';
+import { PrimaryNav } from './PrimaryNav';
+import { SidebarFooter } from './SidebarFooter';
+import { ProjectGroup } from './ProjectGroup';
+import { SearchResults } from './SearchResults';
+import { SessionRow } from './SessionRow';
+import { ProjectFormDialog } from './dialogs';
+import {
+  buildSidebarModel,
+  type GroupMode,
+  type SidebarActions,
+  type SidebarGroup,
+} from './model';
+import {
+  GROUP_MODE_KEY,
+  SHOW_ARCHIVED_KEY,
+  SIDEBAR_DEFAULT_WIDTH,
+  useCollapsedGroups,
+  useSidebarWidth,
+  useStoredState,
+} from './preferences';
 
-export const Sidebar: React.FC = () => {
-  const sessions = useAppStore((s) => s.sessions);
-  const backendProjects = useAppStore((s) => s.projects);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const searchQuery = useAppStore((s) => s.searchQuery);
-  const setSearchQuery = useAppStore((s) => s.setSearchQuery);
-  const selectSession = useAppStore((s) => s.selectSession);
-  const createSession = useAppStore((s) => s.createSession);
-  const createProject = useAppStore((s) => s.createProject);
-  const deleteSession = useAppStore((s) => s.deleteSession);
-  const updateSessionMeta = useAppStore((s) => s.updateSessionMeta);
+interface SidebarProps {
+  open: boolean;
+  onClose: () => void;
+}
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('__ALL__');
-  const [projectPickerOpen, setProjectPickerOpen] = useState<boolean>(false);
-  const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
+type DialogState =
+  | { type: 'create-project' }
+  | { type: 'rename-project'; project: ProjectItem }
+  | { type: 'delete-project'; project: ProjectItem }
+  | { type: 'delete-session'; session: SessionMeta }
+  | null;
 
-  // 跨会话检索（含历史正文命中）：非空关键字时走后端 SQLite 检索，覆盖未加载/已归档会话。
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+export function Sidebar({ open, onClose }: SidebarProps) {
+  const sessions = useAppStore((state) => state.sessions);
+  const projects = useAppStore((state) => state.projects);
+  const activeSessionId = useAppStore((state) => state.activeSessionId);
+  const activeView = useAppStore((state) => state.activeView);
+  const sessionsLoading = useAppStore((state) => state.sessionsLoading);
+  const projectsLoading = useAppStore((state) => state.projectsLoading);
+  const sessionsError = useAppStore((state) => state.sessionsError);
+  const projectsError = useAppStore((state) => state.projectsError);
+  const setActiveView = useAppStore((state) => state.setActiveView);
+  const startDraftSession = useAppStore((state) => state.startDraftSession);
+  const loadSessions = useAppStore((state) => state.loadSessions);
+  const loadProjects = useAppStore((state) => state.loadProjects);
+  const createProject = useAppStore((state) => state.createProject);
+  const updateProject = useAppStore((state) => state.updateProject);
+  const deleteProject = useAppStore((state) => state.deleteProject);
+  const selectSession = useAppStore((state) => state.selectSession);
+  const updateSessionMeta = useAppStore((state) => state.updateSessionMeta);
+  const deleteSession = useAppStore((state) => state.deleteSession);
+
+  const [groupMode, setGroupMode] = useStoredState<GroupMode>(GROUP_MODE_KEY, 'project');
+  const [showArchived, setShowArchived] = useStoredState<boolean>(SHOW_ARCHIVED_KEY, false);
+  const [collapsedIds, setCollapsed] = useCollapsedGroups();
+  const [width, setWidth] = useSidebarWidth();
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
-  const [searching, setSearching] = useState<boolean>(false);
-  const searchMode = searchQuery.trim().length > 0;
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNonce, setSearchNonce] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchRequestRef = useRef(0);
+
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<DialogState>(null);
+
+  const model = useMemo(
+    () => buildSidebarModel(sessions, projects, { groupMode, showArchived }),
+    [sessions, projects, groupMode, showArchived]
+  );
+
+  const activeSession = sessions.find((session) => session.id === activeSessionId);
+
+  // 选中任务后自动展开其所属项目，避免用户看到“任务在折叠组里”的困惑。
+  useEffect(() => {
+    const projectId = activeSession?.projectId;
+    if (!projectId) return;
+    if (collapsedIds.includes(projectId)) setCollapsed(projectId, false);
+  }, [activeSession?.projectId, collapsedIds, setCollapsed]);
 
   useEffect(() => {
+    if (!searchOpen) return;
     const keyword = searchQuery.trim();
     if (!keyword) {
       setSearchHits([]);
+      setSearchError(null);
       setSearching(false);
       return;
     }
 
-    let cancelled = false;
+    const requestId = ++searchRequestRef.current;
     setSearching(true);
-    const timer = setTimeout(async () => {
+    setSearchError(null);
+    setSearchHits([]);
+
+    const timer = window.setTimeout(async () => {
       try {
         const hits = await api.searchSessions(keyword, 30);
-        if (!cancelled) setSearchHits(hits);
-      } catch {
-        if (!cancelled) setSearchHits([]);
+        if (requestId === searchRequestRef.current) setSearchHits(hits);
+      } catch (error) {
+        if (requestId === searchRequestRef.current) {
+          setSearchError(errorMessage(error, '搜索失败'));
+          setSearchHits([]);
+        }
       } finally {
-        if (!cancelled) setSearching(false);
+        if (requestId === searchRequestRef.current) setSearching(false);
       }
     }, 260);
 
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [searchQuery]);
+    return () => window.clearTimeout(timer);
+  }, [searchOpen, searchQuery, searchNonce]);
 
-  // 1. 动态融合后端已保存项目 + 会话推导项目，并统计每个项目的会话数
-  const projects = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; path?: string; count: number }>();
+  const closeSearch = useCallback(() => {
+    searchRequestRef.current += 1;
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchHits([]);
+    setSearchError(null);
+    setSearching(false);
+  }, []);
 
-    // 先推入后端持久化项目
-    backendProjects.forEach((p) => {
-      map.set(p.id, { id: p.id, name: p.name, path: p.path, count: 0 });
-    });
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  }, []);
 
-    // 统计各会话并补齐未持久化的工作区项目
-    sessions.forEach((s) => {
-      let matchedKey = '';
-      if (s.projectId && map.has(s.projectId)) {
-        matchedKey = s.projectId;
-      } else {
-        const fallbackName =
-          s.projectId ||
-          (s.workspacePath ? s.workspacePath.split('/').pop() : '') ||
-          '独立任务';
-        for (const [key, item] of map.entries()) {
-          if (item.name === fallbackName || item.id === fallbackName) {
-            matchedKey = key;
-            break;
-          }
-        }
-        if (!matchedKey) {
-          matchedKey = fallbackName;
-          map.set(fallbackName, { id: fallbackName, name: fallbackName, count: 0 });
-        }
-      }
-      const existing = map.get(matchedKey);
-      if (existing) {
-        existing.count += 1;
-      }
-    });
-
-    return Array.from(map.values());
-  }, [backendProjects, sessions]);
-
-  // 2. 项目与搜索双重过滤
-  const filteredSessions = useMemo(() => {
-    return sessions.filter((s) => {
-      const pid =
-        s.projectId ||
-        (s.workspacePath ? s.workspacePath.split('/').pop() : '') ||
-        '独立任务';
-      let matchProject = selectedProjectId === '__ALL__';
-      if (!matchProject) {
-        if (s.projectId === selectedProjectId) {
-          matchProject = true;
-        } else {
-          const selectedItem = projects.find((p) => p.id === selectedProjectId);
-          if (selectedItem && (selectedItem.name === pid || selectedItem.id === pid)) {
-            matchProject = true;
-          }
-        }
-      }
-      const matchSearch =
-        !searchQuery.trim() ||
-        (s.title || '').toLowerCase().includes(searchQuery.toLowerCase());
-      return matchProject && matchSearch;
-    });
-  }, [sessions, projects, selectedProjectId, searchQuery]);
-
-  const pinnedList = filteredSessions.filter((s) => s.pinned);
-  const regularList = filteredSessions.filter((s) => !s.pinned);
-
-  const currentProjectName = useMemo(() => {
-    if (selectedProjectId === '__ALL__') return '全部会话';
-    const found = projects.find((p) => p.id === selectedProjectId);
-    return found ? found.name : selectedProjectId;
-  }, [projects, selectedProjectId]);
-
-  const handleCreate = async () => {
-    try {
-      let wsPath = '';
-      let projId: string | undefined = undefined;
-      if (selectedProjectId !== '__ALL__' && selectedProjectId !== '独立任务') {
-        const found = projects.find((p) => p.id === selectedProjectId);
-        if (found) {
-          projId = found.id.startsWith('proj_') ? found.id : undefined;
-          wsPath = found.path || '';
-        }
-      }
-      await createSession('新任务', wsPath, projId);
-    } catch (err: any) {
-      alert(`创建失败: ${err.message}`);
-    }
-  };
-
-  const handleCreateProject = async () => {
-    const name = prompt('请输入新项目名称:');
-    if (!name || !name.trim()) return;
-    const defaultPath = `/home/dev/VSCode/ZCode/apps/${name.trim()}`;
-    const path = prompt('请输入项目工作区根目录绝对路径 (默认使用推荐路径):', defaultPath);
-    try {
-      const created = await createProject(name.trim(), path ? path.trim() : undefined);
-      setSelectedProjectId(created.id);
-      setProjectPickerOpen(false);
-    } catch (err: any) {
-      alert(`创建项目失败: ${err.message}`);
-    }
-  };
-
-  const handleRename = (id: string, currentTitle: string) => {
-    const newTitle = prompt('重命名会话', currentTitle);
-    if (newTitle && newTitle.trim()) {
-      updateSessionMeta(id, { title: newTitle.trim() });
-    }
-    setMenuSessionId(null);
-  };
-
-  const handleTogglePin = (id: string, pinned: boolean) => {
-    updateSessionMeta(id, { pinned: !pinned });
-    setMenuSessionId(null);
-  };
-
-  const handleDelete = (id: string, title: string) => {
-    if (confirm(`确定要删除「${title || '该会话'}」吗？`)) {
-      deleteSession(id);
-    }
-    setMenuSessionId(null);
-  };
-
-  // 格式化时间
-  const formatTime = (timeStr?: string): string => {
-    if (!timeStr) return '';
-    try {
-      const d = new Date(timeStr);
-      const now = new Date();
-      if (d.toDateString() === now.toDateString()) {
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      }
-      return `${d.getMonth() + 1}/${d.getDate()}`;
-    } catch {
-      return '';
-    }
-  };
-
-  return (
-    <div
-      style={{
-        width: 'var(--sidebar-width)',
-        height: '100%',
-        backgroundColor: 'var(--color-bg-container)',
-        borderRight: '1px solid var(--color-border)',
-        display: 'flex',
-        flexDirection: 'column',
-        flexShrink: 0,
-        position: 'relative',
-        userSelect: 'none',
-      }}
-    >
-      {/* 顶部 ProjectSelector 切换下拉器 (严格对齐 LobeHub SidebarHeaderSelect) */}
-      <div
-        style={{
-          height: 'var(--header-height)',
-          padding: '0 12px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          borderBottom: '1px solid var(--color-border)',
-          gap: 8,
-          position: 'relative',
-        }}
-      >
-        <button
-          onClick={() => setProjectPickerOpen(!projectPickerOpen)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '6px 8px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'transparent',
-            flex: 1,
-            minWidth: 0,
-            textAlign: 'left',
-          }}
-          title="切换项目空间"
-        >
-          <div
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 'var(--radius-xs)',
-              backgroundColor: 'var(--color-primary-bg)',
-              color: 'var(--color-primary)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            {selectedProjectId === '__ALL__' ? (
-              <Layers size={14} />
-            ) : (
-              <FolderGit2 size={14} />
-            )}
-          </div>
-
-          <span
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: 'var(--color-text)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              flex: 1,
-            }}
-          >
-            {currentProjectName}
-          </span>
-
-          <ChevronsUpDown size={14} color="var(--color-text-tertiary)" />
-        </button>
-
-        {/* 新建对话按钮 */}
-        <button
-          onClick={handleCreate}
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--color-primary-bg)',
-            color: 'var(--color-primary)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-          title="新建任务会话"
-        >
-          <Plus size={15} />
-        </button>
-
-        {/* 项目选择浮层 Popover */}
-        {projectPickerOpen && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'absolute',
-              top: 'var(--header-height)',
-              left: 10,
-              zIndex: 70,
-              width: 250,
-              backgroundColor: 'var(--color-bg-elevated)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-md)',
-              boxShadow: 'var(--shadow-lg)',
-              padding: 6,
-            }}
-          >
-            <div
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                color: 'var(--color-text-tertiary)',
-                padding: '4px 8px',
-                borderBottom: '1px solid var(--color-border-secondary)',
-                marginBottom: 4,
-              }}
-            >
-              项目与工作区筛选
-            </div>
-
-            <button
-              onClick={() => {
-                setSelectedProjectId('__ALL__');
-                setProjectPickerOpen(false);
-              }}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '7px 8px',
-                borderRadius: 'var(--radius-sm)',
-                backgroundColor:
-                  selectedProjectId === '__ALL__'
-                    ? 'var(--color-bg-container-secondary)'
-                    : 'transparent',
-                color:
-                  selectedProjectId === '__ALL__'
-                    ? 'var(--color-primary)'
-                    : 'var(--color-text)',
-                fontSize: 12.5,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Layers size={13} />
-                <span>全部会话</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-                  {sessions.length}
-                </span>
-                {selectedProjectId === '__ALL__' && <Check size={12} />}
-              </div>
-            </button>
-
-            {projects.map((p) => {
-              const isSelected = selectedProjectId === p.id;
-              return (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    setSelectedProjectId(p.id);
-                    setProjectPickerOpen(false);
-                  }}
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '7px 8px',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: isSelected
-                      ? 'var(--color-bg-container-secondary)'
-                      : 'transparent',
-                    color: isSelected
-                      ? 'var(--color-primary)'
-                      : 'var(--color-text)',
-                    fontSize: 12.5,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <FolderGit2 size={13} style={{ flexShrink: 0 }} />
-                    <span
-                      style={{
-                        textOverflow: 'ellipsis',
-                        overflow: 'hidden',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {p.name}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-                      {p.count}
-                    </span>
-                    {isSelected && <Check size={12} />}
-                  </div>
-                </button>
-              );
-            })}
-
-            {/* 新建项目按钮 */}
-            <div
-              style={{
-                borderTop: '1px solid var(--color-border-secondary)',
-                marginTop: 4,
-                paddingTop: 4,
-              }}
-            >
-              <button
-                onClick={handleCreateProject}
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '7px 8px',
-                  borderRadius: 'var(--radius-sm)',
-                  color: 'var(--color-primary)',
-                  fontSize: 12,
-                  fontWeight: 500,
-                }}
-              >
-                <FolderPlus size={13} />
-                <span>新建项目空间...</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 搜索框 */}
-      <div style={{ padding: '8px 12px 6px 12px' }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            backgroundColor: 'var(--color-bg-container-secondary)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 'var(--radius-md)',
-            padding: '5px 8px',
-            fontSize: 12,
-          }}
-        >
-          <Search size={13} color="var(--color-text-tertiary)" />
-          <input
-            type="text"
-            placeholder="搜索任务或会话..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: '100%', fontSize: 12 }}
-          />
-        </div>
-      </div>
-
-      {/* 会话列表区域 */}
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          padding: '4px 8px 16px 8px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 2,
-        }}
-      >
-        {searchMode && (
-          <div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: 10,
-                fontWeight: 600,
-                color: 'var(--color-text-tertiary)',
-                padding: '4px 6px',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
-              }}
-            >
-              <span>检索结果</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                {searching && <Loader2 size={10} className="animate-spin" />}
-                {searchHits.length}
-              </span>
-            </div>
-
-            {searchHits.map((hit) => {
-              const isActive = hit.id === activeSessionId;
-              return (
-                <div
-                  key={hit.id}
-                  onClick={() => selectSession(hit.id)}
-                  style={{
-                    padding: '8px 10px',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: isActive
-                      ? 'var(--color-bg-container-secondary)'
-                      : 'transparent',
-                    border: `1px solid ${isActive ? 'var(--color-border)' : 'transparent'}`,
-                    cursor: 'pointer',
-                    marginBottom: 2,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <span
-                      style={{
-                        fontSize: 9.5,
-                        fontWeight: 600,
-                        padding: '0 4px',
-                        borderRadius: 'var(--radius-xs)',
-                        color:
-                          hit.matchedIn === 'title'
-                            ? 'var(--color-primary)'
-                            : 'var(--color-warning)',
-                        backgroundColor:
-                          hit.matchedIn === 'title'
-                            ? 'var(--color-primary-bg)'
-                            : 'var(--color-warning-bg)',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {hit.matchedIn === 'title' ? '标题' : '正文'}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: isActive ? 600 : 500,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {hit.title || '未命名会话'}
-                    </span>
-                  </div>
-
-                  {hit.snippet && hit.matchedIn === 'body' && (
-                    <div
-                      style={{
-                        marginTop: 4,
-                        fontSize: 11,
-                        lineHeight: 1.5,
-                        color: 'var(--color-text-tertiary)',
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {hit.snippet}
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      marginTop: 4,
-                      display: 'flex',
-                      gap: 8,
-                      fontSize: 10,
-                      color: 'var(--color-text-tertiary)',
-                    }}
-                  >
-                    {hit.projectId && <span>{hit.projectId}</span>}
-                    <span>{hit.messageCount || 0} 轮</span>
-                  </div>
-                </div>
-              );
-            })}
-
-            {!searching && searchHits.length === 0 && (
-              <div
-                style={{
-                  padding: '32px 16px',
-                  textAlign: 'center',
-                  color: 'var(--color-text-tertiary)',
-                  fontSize: 12,
-                }}
-              >
-                没有匹配「{searchQuery.trim()}」的会话
-              </div>
-            )}
-          </div>
-        )}
-
-        {!searchMode && pinnedList.length > 0 && (
-          <div style={{ marginBottom: 6 }}>
-            <div
-              style={{
-                fontSize: 10,
-                fontWeight: 600,
-                color: 'var(--color-text-tertiary)',
-                padding: '4px 6px',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
-              }}
-            >
-              置顶任务
-            </div>
-            {pinnedList.map((s) => renderSessionRow(s))}
-          </div>
-        )}
-
-        {!searchMode && regularList.length > 0 && (
-          <div>
-            {pinnedList.length > 0 && (
-              <div
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  color: 'var(--color-text-tertiary)',
-                  padding: '4px 6px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.05em',
-                }}
-              >
-                近期会话
-              </div>
-            )}
-            {regularList.map((s) => renderSessionRow(s))}
-          </div>
-        )}
-
-        {!searchMode && filteredSessions.length === 0 && (
-          <div
-            style={{
-              padding: '36px 16px',
-              textAlign: 'center',
-              color: 'var(--color-text-tertiary)',
-              fontSize: 12,
-            }}
-          >
-            暂无匹配的任务会话
-          </div>
-        )}
-      </div>
-    </div>
+  const handleNewTask = useCallback(
+    (project?: ProjectItem) => {
+      startDraftSession(project);
+      onClose();
+    },
+    [onClose, startDraftSession]
   );
 
-  // 渲染双行富文本会话行
-  function renderSessionRow(session: SessionMeta) {
-    const isActive = session.id === activeSessionId;
-    const isMenuOpen = menuSessionId === session.id;
+  const handleSelectSession = useCallback(
+    async (id: string) => {
+      setActiveView('chat');
+      try {
+        await selectSession(id);
+        onClose();
+      } catch (error) {
+        toast(errorMessage(error, '打开任务失败'), 'error');
+      }
+    },
+    [onClose, selectSession, setActiveView]
+  );
 
-    // 清洗标题中的项目前缀 (例如 "zcode-go · 你好" -> "你好")
-    let displayTitle = session.title || '新对话';
-    let projectTag = session.projectId || '';
-    if (displayTitle.includes(' · ')) {
-      const parts = displayTitle.split(' · ');
-      if (!projectTag) projectTag = parts[0];
-      displayTitle = parts.slice(1).join(' · ');
-    }
+  const handleRenameSession = useCallback(
+    async (id: string, title: string) => {
+      try {
+        await updateSessionMeta(id, { title });
+      } catch (error) {
+        toast(errorMessage(error, '重命名失败'), 'error');
+      } finally {
+        setEditingSessionId(null);
+      }
+    },
+    [updateSessionMeta]
+  );
 
-    return (
+  const handleSetPinned = useCallback(
+    async (session: SessionMeta, pinned: boolean) => {
+      try {
+        await updateSessionMeta(session.id, { pinned });
+      } catch (error) {
+        toast(errorMessage(error, pinned ? '置顶失败' : '取消置顶失败'), 'error');
+      }
+    },
+    [updateSessionMeta]
+  );
+
+  const handleSetArchived = useCallback(
+    async (session: SessionMeta, archived: boolean) => {
+      try {
+        await updateSessionMeta(session.id, { archived });
+        toast(archived ? '已归档' : '已取消归档');
+      } catch (error) {
+        toast(errorMessage(error, archived ? '归档失败' : '取消归档失败'), 'error');
+      }
+    },
+    [updateSessionMeta]
+  );
+
+  const handleMoveSession = useCallback(
+    async (session: SessionMeta, projectId: string) => {
+      try {
+        await updateSessionMeta(session.id, { projectId });
+        const target = projectId
+          ? projects.find((project) => project.id === projectId)?.name || '项目'
+          : '任务';
+        toast(`已移动到 ${target}`);
+      } catch (error) {
+        toast(errorMessage(error, '移动任务失败'), 'error');
+      }
+    },
+    [projects, updateSessionMeta]
+  );
+
+  const handleToggleProjectPinned = useCallback(
+    async (project: ProjectItem) => {
+      try {
+        await updateProject(project.id, { pinned: !project.pinned });
+      } catch (error) {
+        toast(errorMessage(error, '更新项目失败'), 'error');
+      }
+    },
+    [updateProject]
+  );
+
+  const actions: SidebarActions = useMemo(
+    () => ({
+      selectSession: (id) => {
+        void handleSelectSession(id);
+      },
+      startRename: (id) => setEditingSessionId(id),
+      stopRename: () => setEditingSessionId(null),
+      renameSession: handleRenameSession,
+      setPinned: handleSetPinned,
+      setArchived: handleSetArchived,
+      moveSession: handleMoveSession,
+      deleteSession: (session) => setDialog({ type: 'delete-session', session }),
+      newTask: (project) => {
+        void handleNewTask(project);
+      },
+      newProject: () => setDialog({ type: 'create-project' }),
+      renameProject: (project) => setDialog({ type: 'rename-project', project }),
+      toggleProjectPinned: handleToggleProjectPinned,
+      deleteProject: (project) => setDialog({ type: 'delete-project', project }),
+    }),
+    [
+      handleMoveSession,
+      handleNewTask,
+      handleRenameSession,
+      handleSetArchived,
+      handleSetPinned,
+      handleToggleProjectPinned,
+    ]
+  );
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const commandKey = event.metaKey || event.ctrlKey;
+
+      if (commandKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        openSearch();
+        return;
+      }
+
+      if (commandKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        void handleNewTask();
+        return;
+      }
+
+      if (event.key === 'Escape' && searchOpen) {
+        event.preventDefault();
+        closeSearch();
+      }
+    };
+
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [closeSearch, handleNewTask, openSearch, searchOpen]);
+
+  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (window.matchMedia('(max-width: 900px)').matches) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      setWidth(startWidth + moveEvent.clientX - startX);
+    };
+    const handleUp = () => {
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
+  const handleToggleGroup = (id: string) => {
+    setCollapsed(id, !collapsedIds.includes(id));
+  };
+
+  const handleRefresh = () => {
+    void Promise.all([loadSessions(), loadProjects()]);
+  };
+
+  const handleNavigate = (view: AppView) => {
+    setActiveView(view);
+    onClose();
+  };
+
+  const isLoading =
+    (sessionsLoading && sessions.length === 0) || (projectsLoading && projects.length === 0);
+  const loadError =
+    sessions.length === 0 && projects.length === 0 ? sessionsError || projectsError : null;
+
+  const archivedGroup: SidebarGroup = {
+    id: '__archived__',
+    kind: 'archived',
+    name: '已归档',
+    sessions: model.archived,
+    count: model.archivedCount,
+  };
+
+  const projectDialogMode =
+    dialog?.type === 'create-project'
+      ? 'create'
+      : dialog?.type === 'rename-project'
+        ? 'rename'
+        : null;
+  const deleteSessionTarget = dialog?.type === 'delete-session' ? dialog.session : null;
+  const deleteProjectTarget = dialog?.type === 'delete-project' ? dialog.project : null;
+
+  const sidebarStyle = { '--sidebar-width': `${width}px` } as CSSProperties;
+
+  return (
+    <aside className="app-sidebar" data-open={open} style={sidebarStyle}>
       <div
-        key={session.id}
-        onClick={() => selectSession(session.id)}
-        style={{
-          padding: '8px 10px',
-          borderRadius: 'var(--radius-md)',
-          backgroundColor: isActive
-            ? 'var(--color-bg-container-secondary)'
-            : 'transparent',
-          border: isActive
-            ? '1px solid var(--color-border)'
-            : '1px solid transparent',
-          cursor: 'pointer',
-          position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 4,
-          transition: 'all 0.15s ease',
+        className="app-sidebar__resizer"
+        title="拖动调整侧栏宽度，双击恢复默认"
+        onDoubleClick={() => setWidth(SIDEBAR_DEFAULT_WIDTH)}
+        onPointerDown={handleResizeStart}
+      />
+
+      <PrimaryNav
+        activeView={activeView}
+        onNavigate={handleNavigate}
+        onNewTask={() => {
+          void handleNewTask();
         }}
-      >
-        {/* 第一行：项目小标 + 会话主标题 + 时间 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 6,
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              minWidth: 0,
-              flex: 1,
+      />
+
+      <TaskListHeader
+        count={model.totalActive}
+        groupMode={groupMode}
+        searchInputRef={searchInputRef}
+        searchOpen={searchOpen}
+        searchQuery={searchQuery}
+        searching={searching}
+        showArchived={showArchived}
+        onCloseSearch={closeSearch}
+        onGroupModeChange={setGroupMode}
+        onNewProject={() => setDialog({ type: 'create-project' })}
+        onOpenSearch={openSearch}
+        onRefresh={handleRefresh}
+        onSearchQueryChange={setSearchQuery}
+        onToggleArchived={() => setShowArchived((value) => !value)}
+      />
+
+      <div className="app-sidebar__scroll">
+        {searchOpen ? (
+          <SearchResults
+            error={searchError}
+            hits={searchHits}
+            loading={searching}
+            projectNames={model.projectNames}
+            query={searchQuery}
+            onRetry={() => setSearchNonce((value) => value + 1)}
+            onSelect={(id) => {
+              closeSearch();
+              void handleSelectSession(id);
             }}
-          >
-            {projectTag && (
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 600,
-                  padding: '1px 4px',
-                  borderRadius: 'var(--radius-xs)',
-                  backgroundColor: 'var(--color-primary-bg)',
-                  color: 'var(--color-primary)',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                {projectTag}
-              </span>
-            )}
-
-            <span
-              style={{
-                fontSize: 12.5,
-                fontWeight: isActive ? 600 : 500,
-                color: isActive ? 'var(--color-text)' : 'var(--color-text-secondary)',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {displayTitle}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-            {session.pinned && (
-              <Pin size={11} color="var(--color-primary)" fill="currentColor" />
-            )}
-            <span
-              style={{
-                fontSize: 10,
-                color: 'var(--color-text-tertiary)',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {formatTime(session.updatedAt)}
-            </span>
-          </div>
-        </div>
-
-        {/* 第二行：消息数 / 模型标识 + 悬浮菜单按钮 */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: 11,
-            color: 'var(--color-text-tertiary)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>{session.messageCount || 0} 轮</span>
-            {session.modelId && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 2,
-                  color: 'var(--color-text-secondary)',
-                }}
-              >
-                <Sparkles size={10} color="var(--color-primary)" />
-                {session.modelId.split('/').pop()}
-              </span>
-            )}
-          </div>
-
-          {/* 更多菜单按钮 */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuSessionId(isMenuOpen ? null : session.id);
-            }}
-            style={{
-              padding: 2,
-              borderRadius: 'var(--radius-xs)',
-              color: 'var(--color-text-tertiary)',
-            }}
-          >
-            <MoreVertical size={13} />
-          </button>
-        </div>
-
-        {/* 弹出菜单 */}
-        {isMenuOpen && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'absolute',
-              right: 6,
-              top: 32,
-              zIndex: 80,
-              backgroundColor: 'var(--color-bg-elevated)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-md)',
-              boxShadow: 'var(--shadow-lg)',
-              padding: 4,
-              display: 'flex',
-              flexDirection: 'column',
-              minWidth: 120,
-            }}
-          >
-            <button
-              onClick={() => handleRename(session.id, displayTitle)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 10px',
-                fontSize: 12,
-                borderRadius: 'var(--radius-xs)',
-                textAlign: 'left',
-                color: 'var(--color-text)',
-              }}
-            >
-              <Edit2 size={12} />
-              重命名
-            </button>
-            <button
-              onClick={() => handleTogglePin(session.id, !!session.pinned)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 10px',
-                fontSize: 12,
-                borderRadius: 'var(--radius-xs)',
-                textAlign: 'left',
-                color: 'var(--color-text)',
-              }}
-            >
-              <Pin size={12} />
-              {session.pinned ? '取消置顶' : '置顶'}
-            </button>
-            <div style={{ height: 1, backgroundColor: 'var(--color-border)', margin: '4px 0' }} />
-            <button
-              onClick={() => handleDelete(session.id, displayTitle)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 10px',
-                fontSize: 12,
-                borderRadius: 'var(--radius-xs)',
-                textAlign: 'left',
-                color: 'var(--color-error)',
-              }}
-            >
-              <Trash2 size={12} />
-              删除
+          />
+        ) : isLoading ? (
+          <SkeletonRows rows={6} />
+        ) : loadError ? (
+          <div className="ui-empty-state">
+            <span className="ui-empty-state__title">任务列表加载失败</span>
+            <span className="ui-empty-state__hint">{loadError}</span>
+            <button className="ui-button ui-button--ghost" type="button" onClick={handleRefresh}>
+              重试
             </button>
           </div>
+        ) : (
+          <>
+            {model.pinned.length > 0 && (
+              <div className="app-sidebar__section">
+                <div className="ui-section-header">
+                  <span className="ui-section-title">置顶</span>
+                  <span className="ui-section-count">{model.pinned.length}</span>
+                </div>
+                <div className="ui-group-children ui-group-children--flat">
+                  {model.pinned.map((session) => (
+                    <SessionRow
+                      actions={actions}
+                      active={session.id === activeSessionId}
+                      editing={session.id === editingSessionId}
+                      key={session.id}
+                      projectName={model.projectNames.get(session.projectId || '')}
+                      projects={projects}
+                      session={session}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {model.groups.map((group) => (
+              <ProjectGroup
+                actions={actions}
+                activeSessionId={activeSessionId}
+                collapsed={collapsedIds.includes(group.id)}
+                editingSessionId={editingSessionId}
+                group={group}
+                key={group.id}
+                projectNames={model.projectNames}
+                projects={projects}
+                showProjectMeta={groupMode === 'time'}
+                onToggle={() => handleToggleGroup(group.id)}
+              />
+            ))}
+
+            {showArchived && model.archivedCount > 0 && (
+              <ProjectGroup
+                actions={actions}
+                activeSessionId={activeSessionId}
+                collapsed={collapsedIds.includes(archivedGroup.id)}
+                editingSessionId={editingSessionId}
+                group={archivedGroup}
+                projectNames={model.projectNames}
+                projects={projects}
+                onToggle={() => handleToggleGroup(archivedGroup.id)}
+              />
+            )}
+
+            {!isLoading && !loadError && model.totalActive === 0 && model.groups.length === 0 && (
+              <div className="ui-empty-state">
+                <span className="ui-empty-state__title">还没有任务</span>
+                <span className="ui-empty-state__hint">新建一个任务，或先创建一个项目。</span>
+                <button
+                  className="ui-button ui-button--primary"
+                  type="button"
+                  onClick={() => {
+                    void handleNewTask();
+                  }}
+                >
+                  <Plus size={14} />
+                  新建任务
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
-    );
-  }
-};
+
+      <SidebarFooter activeView={activeView} onNavigate={handleNavigate} />
+
+      <ProjectFormDialog
+        mode={projectDialogMode ?? 'create'}
+        open={projectDialogMode !== null}
+        project={dialog?.type === 'rename-project' ? dialog.project : undefined}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDialog(null);
+        }}
+        onSubmit={async (name, path) => {
+          if (dialog?.type === 'create-project') {
+            await createProject(name, path || undefined);
+            toast('项目已创建');
+            return;
+          }
+          if (dialog?.type === 'rename-project') {
+            await updateProject(dialog.project.id, { name });
+            toast('项目已重命名');
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        danger
+        confirmLabel="删除任务"
+        description={
+          deleteSessionTarget
+            ? `将永久删除「${deleteSessionTarget.title || '未命名任务'}」及其消息记录。`
+            : undefined
+        }
+        open={deleteSessionTarget !== null}
+        title="删除任务"
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDialog(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteSessionTarget) return;
+          await deleteSession(deleteSessionTarget.id);
+          toast('任务已删除');
+        }}
+      />
+
+      <ConfirmDialog
+        danger
+        confirmLabel="删除项目"
+        description={
+          deleteProjectTarget
+            ? `删除「${deleteProjectTarget.name}」后，项目中的任务不会删除，会出现在「项目已移除」组。`
+            : undefined
+        }
+        open={deleteProjectTarget !== null}
+        title="删除项目"
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDialog(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteProjectTarget) return;
+          await deleteProject(deleteProjectTarget.id);
+          toast('项目已删除，任务已保留');
+        }}
+      />
+    </aside>
+  );
+}

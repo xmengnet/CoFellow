@@ -88,12 +88,20 @@ func (app *ChatApp) contextUsage() (used, window int, pct float64) {
 
 // cachedRatio 返回最近一轮的缓存命中率；没有缓存用量时返回 -1。
 func (app *ChatApp) cachedRatio() float64 {
-	prompt := app.LastPromptTokens
+	// 优先使用内核统一计算的本轮 Metrics（整轮多步总 Cached / 总 Input）
+	if app.LastMetrics != nil && app.LastMetrics.InputTokens > 0 && app.LastMetrics.CachedTokens > 0 {
+		return app.LastMetrics.CacheRate * 100
+	}
+	// 统一统计维度：整轮总 cached 比整轮总 input；无整轮总输入时（如单步测试用例），回退使用 LastPromptTokens
+	denom := app.LastTotalInputTokens
+	if denom <= 0 {
+		denom = app.LastPromptTokens
+	}
 	cached := app.LastCachedTokens
-	if prompt <= 0 || cached <= 0 {
+	if denom <= 0 || cached <= 0 {
 		return -1
 	}
-	ratio := float64(cached) / float64(prompt) * 100
+	ratio := float64(cached) / float64(denom) * 100
 	if ratio > 100 {
 		ratio = 100
 	}

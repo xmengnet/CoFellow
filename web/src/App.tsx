@@ -1,42 +1,51 @@
-import React, { useEffect } from 'react';
-import { NavPanel } from './features/NavPanel';
+import { useEffect, useState } from 'react';
+import { Menu } from 'lucide-react';
 import { Sidebar } from './features/Sidebar';
-import { Conversation } from './features/Conversation';
+import { ChatView } from './features/Conversation/ChatView';
 import { UsageView } from './features/Usage';
 import { AutomationsView } from './features/Automations';
 import { MemoryView } from './features/Memory';
 import { SettingsView } from './features/Settings';
+import { PluginMarketView } from './features/PluginMarket';
 import { useAppStore } from './store/useAppStore';
+import { IconButton, ToastHost } from './ui/primitives';
 
 export const App: React.FC = () => {
   const init = useAppStore((s) => s.init);
   const activeView = useAppStore((s) => s.activeView);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
-    init();
+    void init();
   }, [init]);
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        width: '100vw',
-        height: '100vh',
-        overflow: 'hidden',
-      }}
-    >
-      {/* 1. 左侧全局窄导航条 */}
-      <NavPanel />
+    <div className="app-shell">
+      <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      {sidebarOpen && (
+        <div
+          aria-hidden="true"
+          className="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
 
-      {/* 2. 会话列表抽屉：仅任务会话视图需要 */}
-      {activeView === 'chat' && <Sidebar />}
+      <div className="main-shell">
+        <div className="mobile-header">
+          <IconButton label="打开侧栏" onClick={() => setSidebarOpen(true)}>
+            <Menu size={18} />
+          </IconButton>
+        </div>
 
-      {/* 3. 主舞台：按导航切换 */}
-      {activeView === 'chat' && <Conversation />}
-      {activeView === 'usage' && <UsageView />}
-      {activeView === 'automations' && <AutomationsView />}
-      {activeView === 'memory' && <MemoryView />}
-      {activeView === 'settings' && <SettingsView />}
+        {activeView === 'chat' && <ChatView />}
+        {activeView === 'usage' && <UsageView />}
+        {activeView === 'automations' && <AutomationsView />}
+        {activeView === 'memory' && <MemoryView />}
+        {activeView === 'settings' && <SettingsView />}
+        {activeView === 'plugins' && <PluginMarketView />}
+      </div>
+
+      <ToastHost />
     </div>
   );
 };

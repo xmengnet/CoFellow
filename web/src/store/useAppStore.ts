@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../services/api';
 import {
+  AttachmentMeta,
   ModelsResponse,
   ModelMessage,
   PendingInteraction,
@@ -12,33 +13,61 @@ import {
   TurnEvent,
 } from '../types';
 
-export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'settings';
+export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'settings' | 'plugins';
+export type SidePaneTab = 'files' | 'changes';
 
 interface AppState {
   theme: 'dark' | 'light';
   activeView: AppView;
   sessions: SessionMeta[];
   projects: ProjectItem[];
+  sessionsLoading: boolean;
+  projectsLoading: boolean;
+  sessionsError: string | null;
+  projectsError: string | null;
   activeSessionId: string | null;
   activeSnapshot: SnapshotResponse | null;
+  isDraft: boolean;
+  draftProject: ProjectItem | null;
+  draftExecution?: {
+    permissionMode?: string;
+    providerId?: string;
+    modelId?: string;
+    reasoningLevel?: string;
+  };
   streamingMessage: ModelMessage | null;
   isGenerating: boolean;
   isLoadingSession: boolean;
   searchQuery: string;
+  composerDraft: string;
   config: any;
   modelsData: ModelsResponse | null;
   skills: SkillInfo[];
   tools: ToolInfo[];
   error: string | null;
+  terminalDrawerOpen: boolean;
+  terminalDrawerHeight: number;
+  sidePaneOpen: boolean;
+  sidePaneTab: SidePaneTab;
+  sidePaneWidth: number;
 
   // Actions
   setTheme: (theme: 'dark' | 'light') => void;
   setActiveView: (view: AppView) => void;
+  toggleTerminalDrawer: (open?: boolean) => void;
+  setTerminalDrawerHeight: (height: number) => void;
+  toggleSidePane: (open?: boolean) => void;
+  setSidePaneTab: (tab: SidePaneTab) => void;
+  setSidePaneWidth: (width: number) => void;
   setSearchQuery: (query: string) => void;
+  setComposerDraft: (draft: string) => void;
+  startDraftSession: (project?: ProjectItem) => void;
+  setDraftExecution: (execution: Partial<NonNullable<AppState['draftExecution']>>) => void;
   init: () => Promise<void>;
   loadSessions: () => Promise<void>;
   loadProjects: () => Promise<void>;
   createProject: (name: string, path?: string) => Promise<ProjectItem>;
+  updateProject: (id: string, updates: Partial<ProjectItem>) => Promise<ProjectItem>;
   deleteProject: (id: string) => Promise<void>;
   loadModels: () => Promise<void>;
   loadSkillsAndTools: () => Promise<void>;
@@ -57,13 +86,15 @@ interface AppState {
       title?: string;
       pinned?: boolean;
       archived?: boolean;
+      projectId?: string;
+      groupId?: string;
       providerId?: string;
       modelId?: string;
       reasoningLevel?: string;
       permissionMode?: string;
     }
   ) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, attachments?: AttachmentMeta[]) => Promise<void>;
   editAndResend: (messageIndex: number, newText: string) => Promise<void>;
   interrupt: () => Promise<void>;
   retry: () => Promise<void>;
@@ -86,17 +117,79 @@ interface AppState {
 
 let activeEventUnsub: (() => void) | null = null;
 
+// 主题只由 store 拥有；首次加载优先用户选择，其次跟随系统。
+function initialTheme(): 'dark' | 'light' {
+  try {
+    const saved = localStorage.getItem('cofellow_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
+  } catch {
+    return 'dark';
+  }
+}
+
+function initialSidePaneOpen(): boolean {
+  try {
+    const saved = localStorage.getItem('cofellow_sidepane_open');
+    return saved === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function initialSidePaneWidth(): number {
+  try {
+    const saved = localStorage.getItem('cofellow_sidepane_width');
+    const val = Number(saved);
+    if (val >= 300 && val <= 1200) return val;
+  } catch {}
+  return 420;
+}
+
+function initialTerminalDrawerOpen(): boolean {
+  try {
+    const saved = localStorage.getItem('cofellow_terminal_open');
+    return saved === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function initialTerminalDrawerHeight(): number {
+  try {
+    const saved = localStorage.getItem('cofellow_terminal_height');
+    const val = Number(saved);
+    if (val >= 140 && val <= 800) return val;
+  } catch {}
+  return 280;
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
-  theme: (localStorage.getItem('cofellow_theme') as 'dark' | 'light') || 'dark',
+  theme: initialTheme(),
   activeView: 'chat',
+  terminalDrawerOpen: initialTerminalDrawerOpen(),
+  terminalDrawerHeight: initialTerminalDrawerHeight(),
+  sidePaneOpen: initialSidePaneOpen(),
+  sidePaneTab: 'files',
+  sidePaneWidth: initialSidePaneWidth(),
   sessions: [],
   projects: [],
+  sessionsLoading: false,
+  projectsLoading: false,
+  sessionsError: null,
+  projectsError: null,
   activeSessionId: null,
   activeSnapshot: null,
+  isDraft: false,
+  draftProject: null,
+  draftExecution: undefined,
   streamingMessage: null,
   isGenerating: false,
   isLoadingSession: false,
   searchQuery: '',
+  composerDraft: '',
   config: null,
   modelsData: null,
   skills: [],
@@ -111,7 +204,62 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSearchQuery: (searchQuery) => set({ searchQuery }),
 
+  setComposerDraft: (composerDraft) => set({ composerDraft }),
+
   setActiveView: (activeView) => set({ activeView }),
+
+  toggleTerminalDrawer: (open?: boolean) => {
+    const next = typeof open === 'boolean' ? open : !get().terminalDrawerOpen;
+    localStorage.setItem('cofellow_terminal_open', String(next));
+    set({ terminalDrawerOpen: next });
+  },
+
+  setTerminalDrawerHeight: (height: number) => {
+    const clamped = Math.max(140, Math.min(800, height));
+    localStorage.setItem('cofellow_terminal_height', String(clamped));
+    set({ terminalDrawerHeight: clamped });
+  },
+
+  toggleSidePane: (open?: boolean) => {
+    const next = typeof open === 'boolean' ? open : !get().sidePaneOpen;
+    localStorage.setItem('cofellow_sidepane_open', String(next));
+    set({ sidePaneOpen: next });
+  },
+
+  setSidePaneTab: (sidePaneTab: SidePaneTab) => set({ sidePaneTab }),
+
+  setSidePaneWidth: (width: number) => {
+    const clamped = Math.max(320, Math.min(1200, width));
+    localStorage.setItem('cofellow_sidepane_width', String(clamped));
+    set({ sidePaneWidth: clamped });
+  },
+
+  startDraftSession: (project?: ProjectItem) => {
+    if (activeEventUnsub) {
+      activeEventUnsub();
+      activeEventUnsub = null;
+    }
+    set({
+      isDraft: true,
+      draftProject: project || null,
+      draftExecution: project?.execution ? { ...project.execution } : undefined,
+      activeSessionId: null,
+      activeSnapshot: null,
+      streamingMessage: null,
+      isGenerating: false,
+      activeView: 'chat',
+    });
+  },
+
+  setDraftExecution: (execution) => {
+    const cur = get().draftExecution || {};
+    set({
+      draftExecution: {
+        ...cur,
+        ...execution,
+      },
+    });
+  },
 
   init: async () => {
     const { theme, loadSessions, loadProjects, loadModels, loadSkillsAndTools } = get();
@@ -133,20 +281,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadSessions: async () => {
+    set({ sessionsLoading: true, sessionsError: null });
     try {
       const sessions = await api.getSessions();
-      set({ sessions });
+      set({ sessions, sessionsLoading: false });
     } catch (err: any) {
-      set({ error: err.message });
+      set({ error: err.message, sessionsError: err.message, sessionsLoading: false });
     }
   },
 
   loadProjects: async () => {
+    set({ projectsLoading: true, projectsError: null });
     try {
       const projects = await api.getProjects();
-      set({ projects });
+      set({ projects, projectsLoading: false });
     } catch (err: any) {
-      console.warn('Failed to load projects', err);
+      set({
+        error: err.message,
+        projectsError: err.message,
+        projectsLoading: false,
+      });
     }
   },
 
@@ -161,10 +315,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  updateProject: async (id, updates) => {
+    try {
+      const project = await api.updateProject(id, updates);
+      await get().loadProjects();
+      return project;
+    } catch (err: any) {
+      set({ error: err.message });
+      throw err;
+    }
+  },
+
   deleteProject: async (id: string) => {
     try {
       await api.deleteProject(id);
-      await get().loadProjects();
+      await Promise.all([get().loadProjects(), get().loadSessions()]);
     } catch (err: any) {
       set({ error: err.message });
       throw err;
@@ -224,6 +389,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     set({
+      isDraft: false,
+      draftProject: null,
+      draftExecution: undefined,
       activeSessionId: id,
       isLoadingSession: true,
       streamingMessage: null,
@@ -280,6 +448,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch (err: any) {
       set({ error: err.message });
+      throw err;
     }
   },
 
@@ -295,23 +464,96 @@ export const useAppStore = create<AppState>((set, get) => ({
             session: {
               ...snap.session,
               title: updates.title !== undefined ? updates.title : snap.session.title,
+              projectId:
+                updates.projectId !== undefined ? updates.projectId : snap.session.projectId,
+              permissionMode:
+                updates.permissionMode !== undefined
+                  ? updates.permissionMode
+                  : snap.session.permissionMode,
             },
           },
         });
       }
     } catch (err: any) {
       set({ error: err.message });
+      throw err;
     }
   },
 
-  sendMessage: async (text: string) => {
-    const { activeSessionId, activeSnapshot } = get();
-    if (!activeSessionId || !text.trim()) return;
+  sendMessage: async (text: string, attachments?: AttachmentMeta[]) => {
+    const { isDraft, draftProject, draftExecution, activeSessionId, activeSnapshot } = get();
+    const trimmed = text.trim();
+    if (!trimmed && (!attachments || attachments.length === 0)) return;
+
+    const buildUserContent = () => {
+      if (!attachments || attachments.length === 0) {
+        return { text: trimmed, isText: true };
+      }
+      const blocks: any[] = [];
+      if (trimmed) {
+        blocks.push({ type: 'text', text: trimmed });
+      }
+      for (const a of attachments) {
+        if (a.mimeType.startsWith('image/')) {
+          blocks.push({ type: 'image', uri: a.url, name: a.name });
+        } else {
+          blocks.push({ type: 'file', uri: a.url, name: a.name });
+        }
+      }
+      return blocks;
+    };
+
+    // 如果处于未落盘草稿态，先原子化创建后端会话，建立 SSE 订阅并发出首轮消息
+    if (isDraft) {
+      const firstLine = trimmed ? trimmed.split('\n')[0].replace(/^#+\s*/, '').slice(0, 30) : (attachments?.[0]?.name || '新任务');
+      const title = firstLine || '新任务';
+      const workspacePath = draftProject?.path || '';
+      const projectId = draftProject?.id || undefined;
+
+      set({ isGenerating: true });
+      try {
+        const created = await api.createSession(title, workspacePath, projectId);
+        if (draftExecution) {
+          try {
+            await api.updateSession(created.id, draftExecution);
+          } catch {
+            // ignore
+          }
+        }
+        await get().loadSessions();
+        await get().selectSession(created.id);
+
+        const snap = get().activeSnapshot;
+        const userMsg: ModelMessage = {
+          role: 'user',
+          content: buildUserContent(),
+          createdAt: new Date().toISOString(),
+        };
+        if (snap) {
+          set({
+            activeSnapshot: {
+              ...snap,
+              session: {
+                ...snap.session,
+                messages: [...(snap.session.messages || []), userMsg],
+              },
+            },
+            isGenerating: true,
+          });
+        }
+        await api.submitMessage(created.id, trimmed, undefined, attachments);
+      } catch (err: any) {
+        set({ error: err.message, isGenerating: false });
+      }
+      return;
+    }
+
+    if (!activeSessionId) return;
 
     // 乐观追加用户消息
     const userMsg: ModelMessage = {
       role: 'user',
-      content: { text: text.trim(), isText: true },
+      content: buildUserContent(),
       createdAt: new Date().toISOString(),
     };
 
@@ -330,7 +572,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     try {
-      await api.submitMessage(activeSessionId, text.trim());
+      await api.submitMessage(activeSessionId, trimmed, undefined, attachments);
     } catch (err: any) {
       set({ error: err.message, isGenerating: false });
     }
@@ -619,8 +861,15 @@ function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
         isGenerating: false,
         streamingMessage: null,
       });
-      // 刷新会话消息数等元信息
+      // 刷新会话消息数等元信息，并拉取最新快照以同步真实账单和状态
       get().loadSessions();
+      if (activeSessionId) {
+        api.getSessionSnapshot(activeSessionId).then((latestSnap) => {
+          if (get().activeSessionId === activeSessionId) {
+            set({ activeSnapshot: latestSnap });
+          }
+        }).catch(() => {});
+      }
       break;
     }
   }

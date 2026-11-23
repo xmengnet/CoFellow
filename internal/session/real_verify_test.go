@@ -45,13 +45,19 @@ func TestRealSqliteStoreWithoutJSONDir(t *testing.T) {
 	t.Logf("✅ 成功从 db.sqlite 读出 %d 个历史会话", len(metas))
 
 	// 4. 验证会话消息明细
-	firstID := metas[0].ID
-	sess, err := store.LoadSession(firstID)
+	targetID := metas[0].ID
+	for _, m := range metas {
+		if m.MessageCount > 0 {
+			targetID = m.ID
+			break
+		}
+	}
+	sess, err := store.LoadSession(targetID)
 	if err != nil {
-		t.Fatalf("加载会话 %s 失败: %v", firstID, err)
+		t.Fatalf("加载会话 %s 失败: %v", targetID, err)
 	}
 	if len(sess.Messages) == 0 {
-		t.Fatalf("会话 %s 的消息列表为空", firstID)
+		t.Fatalf("会话 %s 的消息列表为空", targetID)
 	}
 	t.Logf("✅ 成功加载会话 %s, 包含 %d 条消息", sess.ID, len(sess.Messages))
 

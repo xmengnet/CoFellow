@@ -90,6 +90,61 @@ func isVarChar(c byte) bool {
 	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// isRemoteMCPServer 判断插件 MCP 是否应走 URL 直连。
+//
+// 显式 http/sse 类型优先于 command：部分清单会同时保留启动命令与远程端点，
+// 若仍按命令启动会把远程服务误当本地子进程；只有都缺失时才判定无效。
+func isRemoteMCPServer(cfg MCPServerConfig) bool {
+	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
+	case "http", "sse", "streamable-http", "streamablehttp":
+		return true
+	case "stdio":
+		return false
+	}
+	return strings.TrimSpace(cfg.Command) == "" && strings.TrimSpace(cfg.URL) != ""
+}
+
+// hostEnvForExpansion 返回「宿主环境 + 插件声明环境」的展开表。
+// 远程 MCP 没有子进程，`${ENV}` 必须能直接读取宿主环境变量。
+func hostEnvForExpansion(env map[string]string) map[string]string {
+	merged := make(map[string]string, len(env)+8)
+	for _, pair := range os.Environ() {
+		key, value, ok := strings.Cut(pair, "=")
+		if ok && key != "" {
+			merged[key] = value
+		}
+	}
+	for key, value := range env {
+		merged[key] = value
+	}
+	return merged
+}
+
+// remoteMCPOptions 展开远程 MCP 的 URL 与鉴权头，并组装客户端选项。
+func remoteMCPOptions(cfg MCPServerConfig, vars, env map[string]string) (string, mcp.RemoteOptions) {
+	expandedEnv := hostEnvForExpansion(env)
+	endpoint := expandVariables(cfg.URL, vars, expandedEnv)
+
+	headers := make(map[string]string, len(cfg.Headers))
+	for key, value := range cfg.Headers {
+		key = strings.TrimSpace(expandVariables(key, vars, expandedEnv))
+		if key == "" {
+			continue
+		}
+		headers[key] = expandVariables(value, vars, expandedEnv)
+	}
+
+	timeout := time.Duration(cfg.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return endpoint, mcp.RemoteOptions{
+		Headers:         headers,
+		Timeout:         timeout,
+		ProtocolVersion: cfg.ProtocolVersion,
+	}
+}
+
 // mcpHandshakeTimeout 单个 MCP 服务器握手 + 列工具的预算。
 // 超时即记为诊断并跳过，不阻塞 Agent 启动。
 const mcpHandshakeTimeout = 8 * time.Second
@@ -461,7 +516,7 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 		)
 
 		switch {
-		case strings.TrimSpace(srvCfg.Command) != "":
+		case !isRemoteMCPServer(srvCfg) && strings.TrimSpace(srvCfg.Command) != "":
 			cmdName := strings.ToLower(filepath.Base(srvCfg.Command))
 			if strings.Contains(cmdName, "node") || strings.Contains(cmdName, "npx") {
 				if !p.env.HasNode && !p.env.HasNpx {
@@ -502,13 +557,21 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 				continue
 			}
 
-		case strings.TrimSpace(srvCfg.URL) != "":
-			endpoint := expandVariables(srvCfg.URL, vars, env)
+		case isRemoteMCPServer(srvCfg):
+			endpoint, remoteOpts := remoteMCPOptions(srvCfg, vars, env)
+			if strings.TrimSpace(endpoint) == "" {
+				p.recordDiagnostic(DiagnosticItem{
+					PluginID: inst.ID,
+					Severity: "error",
+					Message:  fmt.Sprintf("MCP server '%s' 声明了远程传输但没有 URL", srvName),
+				})
+				continue
+			}
 			switch strings.ToLower(strings.TrimSpace(srvCfg.Type)) {
 			case "", "http", "streamable-http", "streamablehttp":
-				client = mcp.NewHTTPClient(endpoint)
+				client = mcp.NewHTTPClientWithOptions(endpoint, remoteOpts)
 			case "sse":
-				client, err = mcp.NewSSEClient(endpoint)
+				client, err = mcp.NewSSEClientWithOptions(endpoint, remoteOpts)
 			default:
 				p.recordDiagnostic(DiagnosticItem{
 					PluginID: inst.ID,

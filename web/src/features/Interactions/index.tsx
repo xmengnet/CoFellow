@@ -1,13 +1,12 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
-  ShieldAlert,
-  HelpCircle,
-  FileCheck,
-  Check,
-  X,
-  Send,
+  ChevronDown,
+  ChevronRight,
+  Square,
+  Zap,
+  CornerDownLeft,
 } from 'lucide-react';
-import { PendingInteraction } from '../../types';
+import type { PendingInteraction } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { MarkdownView } from '../../components/MarkdownView';
 
@@ -15,484 +14,430 @@ interface InteractionsProps {
   interactions: PendingInteraction[];
 }
 
-export const Interactions: React.FC<InteractionsProps> = ({ interactions }) => {
+const RISK_LABEL: Record<string, string> = {
+  normal: '普通',
+  dangerous: '有副作用',
+  destructive: '高危',
+};
+
+function formatToolTitle(toolName?: string): string {
+  if (!toolName) return '工具调用';
+  if (toolName === 'bash') return '技能 → 执行命令';
+  if (toolName === 'read' || toolName === 'Read') return '技能 → 读取文件';
+  if (toolName === 'write' || toolName === 'Write') return '技能 → 写入文件';
+  if (toolName === 'edit' || toolName === 'Edit') return '技能 → 编辑文件';
+  return `工具 → ${toolName}`;
+}
+
+function getParamCount(input: unknown): number {
+  if (input == null) return 0;
+  if (typeof input === 'object') {
+    return Object.keys(input).length;
+  }
+  return 1;
+}
+
+function prettyInput(input: unknown): string {
+  if (input == null) return '';
+  if (typeof input === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(input), null, 2);
+    } catch {
+      return input;
+    }
+  }
+  try {
+    return JSON.stringify(input, null, 2);
+  } catch {
+    return String(input);
+  }
+}
+
+/**
+ * 审批/提问/计划停靠区（对齐 LobeHub 设计）
+ *
+ * 阻塞时替代输入卡，用户必须确认后方可继续推进任务。
+ */
+export function Interactions({ interactions }: InteractionsProps) {
   if (!interactions || interactions.length === 0) return null;
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 12,
-        margin: '16px 0',
-      }}
-    >
-      {interactions.map((interaction) => {
-        switch (interaction.type) {
-          case 'permission':
-            return (
-              <PermissionCard
-                key={interaction.requestId}
-                interaction={interaction}
-              />
-            );
-          case 'question':
-            return (
-              <QuestionCard
-                key={interaction.requestId}
-                interaction={interaction}
-              />
-            );
-          case 'plan-approval':
-            return (
-              <PlanApprovalCard
-                key={interaction.requestId}
-                interaction={interaction}
-              />
-            );
-          default:
-            return null;
-        }
-      })}
+    <div className="chat-dock">
+      <div className="chat-dock__panel">
+        {interactions.map((interaction) => (
+          <div className="chat-dock__item" key={interaction.requestId}>
+            {interaction.type === 'permission' && (
+              <PermissionCard interaction={interaction} />
+            )}
+            {interaction.type === 'question' && (
+              <QuestionCard interaction={interaction} />
+            )}
+            {interaction.type === 'plan-approval' && (
+              <PlanApprovalCard interaction={interaction} />
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
-};
+}
 
-// 1. 权限审批卡片
-const PermissionCard: React.FC<{ interaction: PendingInteraction }> = ({
-  interaction,
-}) => {
+type PermissionChoice = 'allow-once' | 'allow-session' | 'tell-agent';
+
+function PermissionCard({ interaction }: { interaction: PendingInteraction }) {
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
   const respondPermission = useAppStore((s) => s.respondPermission);
+  const updateSessionMeta = useAppStore((s) => s.updateSessionMeta);
+  const interrupt = useAppStore((s) => s.interrupt);
 
-  const isHighRisk = interaction.risk === 'high' || interaction.risk === 'critical';
+  const [choice, setChoice] = useState<PermissionChoice>('allow-once');
+  const [feedback, setFeedback] = useState('');
+  const [showParams, setShowParams] = useState(false);
+
+  const risk = interaction.risk || 'normal';
+  const paramCount = getParamCount(interaction.input);
+  const inputStr = prettyInput(interaction.input);
+
+  const handleSubmit = async () => {
+    if (choice === 'allow-once') {
+      await respondPermission(interaction.requestId, 'allow', 'once');
+    } else if (choice === 'allow-session') {
+      await respondPermission(interaction.requestId, 'allow', 'session');
+    } else if (choice === 'tell-agent') {
+      await respondPermission(
+        interaction.requestId,
+        'deny',
+        'once',
+        feedback.trim() || '用户拒绝执行该操作'
+      );
+    }
+  };
+
+  const handleSwitchToAuto = async () => {
+    if (activeSessionId) {
+      await updateSessionMeta(activeSessionId, { permissionMode: 'yolo' });
+    }
+    await respondPermission(interaction.requestId, 'allow', 'session');
+  };
 
   return (
-    <div
-      style={{
-        border: `1px solid ${isHighRisk ? 'var(--color-error)' : 'var(--color-warning)'}`,
-        borderRadius: 'var(--radius-lg)',
-        backgroundColor: 'var(--color-bg-container)',
-        padding: 16,
-        boxShadow: 'var(--shadow-md)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          marginBottom: 10,
-        }}
-      >
-        <div
-          style={{
-            padding: 6,
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: isHighRisk
-              ? 'var(--color-error-bg)'
-              : 'var(--color-warning-bg)',
-            color: isHighRisk ? 'var(--color-error)' : 'var(--color-warning)',
-          }}
-        >
-          <ShieldAlert size={18} />
+    <div className="lobe-approval">
+      {/* 头部标题与风险标识 */}
+      <div className="lobe-approval__head">
+        <div className="lobe-approval__title-row">
+          <span className="lobe-approval__title">
+            {formatToolTitle(interaction.toolName)}
+          </span>
+          {risk !== 'normal' && (
+            <span className="lobe-approval__risk-badge" data-risk={risk}>
+              {RISK_LABEL[risk] || risk}
+            </span>
+          )}
         </div>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>操作权限请求</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
-            工具: <code style={{ color: 'var(--color-primary)' }}>{interaction.toolName}</code>
-            {interaction.risk && ` • 风险等级: ${interaction.risk.toUpperCase()}`}
-          </div>
-        </div>
+        {interaction.reason && (
+          <div className="lobe-approval__reason">{interaction.reason}</div>
+        )}
       </div>
 
-      {interaction.reason && (
-        <div
-          style={{
-            fontSize: 13,
-            color: 'var(--color-text-secondary)',
-            marginBottom: 10,
-            lineHeight: 1.5,
-          }}
-        >
-          {interaction.reason}
+      {/* 参数折叠栏 */}
+      {inputStr && (
+        <div className="lobe-approval__params-toggle">
+          <button
+            type="button"
+            className="lobe-approval__params-btn"
+            onClick={() => setShowParams((v) => !v)}
+          >
+            {showParams ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <span>查看参数 {paramCount > 0 ? `(${paramCount})` : ''}</span>
+          </button>
+          {showParams && (
+            <pre className="lobe-approval__code-block">{inputStr}</pre>
+          )}
         </div>
       )}
 
-      {interaction.input && (
-        <pre
-          style={{
-            margin: '8px 0 14px 0',
-            padding: '8px 12px',
-            backgroundColor: 'var(--color-bg-container-secondary)',
-            borderRadius: 'var(--radius-sm)',
-            fontSize: 12,
-            fontFamily: 'var(--font-mono)',
-            maxHeight: 180,
-            overflowY: 'auto',
-          }}
-        >
-          {typeof interaction.input === 'string'
-            ? interaction.input
-            : JSON.stringify(interaction.input, null, 2)}
-        </pre>
-      )}
-
-      {/* 操作按钮组 */}
-      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+      {/* 选项列表（对齐 LobeHub 单选交互） */}
+      <div className="lobe-approval__choices">
         <button
-          onClick={() =>
-            respondPermission(interaction.requestId, 'deny', 'once', '用户拒绝执行')
-          }
-          style={{
-            padding: '6px 14px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'var(--color-bg-container-secondary)',
-            border: '1px solid var(--color-border)',
-            color: 'var(--color-error)',
-            fontSize: 13,
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
+          type="button"
+          className="lobe-approval__choice-item"
+          data-selected={choice === 'allow-once' || undefined}
+          onClick={() => setChoice('allow-once')}
         >
-          <X size={14} />
-          拒绝
+          <span className="lobe-approval__choice-num">1.</span>
+          <span className="lobe-approval__choice-label">批准</span>
         </button>
 
         <button
-          onClick={() =>
-            respondPermission(interaction.requestId, 'allow', 'once')
-          }
-          style={{
-            padding: '6px 14px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'var(--color-bg-container-secondary)',
-            border: '1px solid var(--color-border)',
-            color: 'var(--color-text)',
-            fontSize: 13,
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
+          type="button"
+          className="lobe-approval__choice-item"
+          data-selected={choice === 'allow-session' || undefined}
+          onClick={() => setChoice('allow-session')}
         >
-          仅允许单次
+          <span className="lobe-approval__choice-num">2.</span>
+          <span className="lobe-approval__choice-label">
+            批准，且类似操作不再询问
+          </span>
         </button>
 
         <button
-          onClick={() =>
-            respondPermission(interaction.requestId, 'allow', 'session')
-          }
-          style={{
-            padding: '6px 14px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'var(--color-primary)',
-            color: '#ffffff',
-            fontSize: 13,
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
+          type="button"
+          className="lobe-approval__choice-item"
+          data-selected={choice === 'tell-agent' || undefined}
+          onClick={() => setChoice('tell-agent')}
         >
-          <Check size={14} />
-          本会话始终允许
+          <span className="lobe-approval__choice-num">3.</span>
+          <span className="lobe-approval__choice-label">
+            告诉 Agent 你希望它怎么做
+          </span>
         </button>
+
+        {choice === 'tell-agent' && (
+          <div className="lobe-approval__feedback-wrap">
+            <input
+              autoFocus
+              className="lobe-approval__feedback-input"
+              placeholder="说明希望 Agent 如何调整或拒绝原因（Enter 提交）…"
+              type="text"
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 底部动作栏（对齐 LobeHub：停止 / 切换到自动批准 / 提交） */}
+      <div className="lobe-approval__footer">
+        <div className="lobe-approval__footer-left">
+          <button
+            type="button"
+            className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+            title="打断当前轮次"
+            onClick={() => void interrupt()}
+          >
+            <Square size={13} />
+            <span>停止</span>
+          </button>
+          <button
+            type="button"
+            className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+            title="切换至自主模式并批准"
+            onClick={() => void handleSwitchToAuto()}
+          >
+            <Zap size={13} />
+            <span>切换到自动批准</span>
+          </button>
+        </div>
+
+        <div className="lobe-approval__footer-right">
+          <button
+            type="button"
+            className="lobe-approval__submit-btn"
+            onClick={() => void handleSubmit()}
+          >
+            <span>提交</span>
+            <CornerDownLeft size={13} />
+          </button>
+        </div>
       </div>
     </div>
   );
-};
+}
 
-// 2. 澄清提问卡片
-const QuestionCard: React.FC<{ interaction: PendingInteraction }> = ({
-  interaction,
-}) => {
+function QuestionCard({ interaction }: { interaction: PendingInteraction }) {
   const respondQuestions = useAppStore((s) => s.respondQuestions);
+  const interrupt = useAppStore((s) => s.interrupt);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-
   const questions = interaction.questions || [];
 
-  const handleSelectOption = (questionText: string, optionLabel: string) => {
-    setAnswers((prev) => ({
-      ...prev,
-      [questionText]: optionLabel,
-    }));
+  const submit = () => {
+    void respondQuestions(interaction.requestId, answers);
   };
 
-  const handleSubmit = () => {
-    respondQuestions(interaction.requestId, answers);
-  };
+  const hasAnyAnswer = Object.values(answers).some((a) => a.trim());
 
   return (
-    <div
-      style={{
-        border: '1px solid var(--color-primary)',
-        borderRadius: 'var(--radius-lg)',
-        backgroundColor: 'var(--color-bg-container)',
-        padding: 16,
-        boxShadow: 'var(--shadow-md)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          marginBottom: 12,
-        }}
-      >
-        <div
-          style={{
-            padding: 6,
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--color-primary-bg)',
-            color: 'var(--color-primary)',
-          }}
-        >
-          <HelpCircle size={18} />
+    <div className="lobe-approval">
+      <div className="lobe-approval__head">
+        <div className="lobe-approval__title-row">
+          <span className="lobe-approval__title">需要你的回答</span>
         </div>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>需要您提供确认与澄清</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
-            Agent 正在等待您的进一步指示以继续工作
-          </div>
+        <div className="lobe-approval__reason">
+          Agent 遇到了不确定的分支，等待你的指示
         </div>
       </div>
 
-      {questions.map((q, idx) => (
-        <div key={idx} style={{ marginBottom: 12 }}>
-          <div
-            style={{
-              fontSize: 13,
-              fontWeight: 500,
-              color: 'var(--color-text)',
-              marginBottom: 8,
-            }}
-          >
-            {q.question}
-          </div>
-
-          {/* 选项按钮 */}
-          {q.options && q.options.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-              {q.options.map((opt, oIdx) => {
-                const isSelected = answers[q.question] === opt.label;
-                return (
-                  <button
-                    key={oIdx}
-                    onClick={() => handleSelectOption(q.question, opt.label)}
-                    style={{
-                      padding: '5px 12px',
-                      borderRadius: 'var(--radius-full)',
-                      backgroundColor: isSelected
-                        ? 'var(--color-primary)'
-                        : 'var(--color-bg-container-secondary)',
-                      color: isSelected ? '#ffffff' : 'var(--color-text)',
-                      border: `1px solid ${isSelected ? 'var(--color-primary)' : 'var(--color-border)'}`,
-                      fontSize: 12,
-                    }}
-                    title={opt.description}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+      <div className="lobe-approval__questions-list">
+        {questions.map((question, index) => {
+          const value = answers[question.question] || '';
+          return (
+            <div className="lobe-approval__question-row" key={`${question.question}_${index}`}>
+              <div className="lobe-approval__question-title">{question.question}</div>
+              {question.options && question.options.length > 0 && (
+                <div className="lobe-approval__options-row">
+                  {question.options.map((option, optIdx) => (
+                    <button
+                      className="lobe-approval__choice-item"
+                      data-selected={value === option.label || undefined}
+                      key={`${option.label}_${optIdx}`}
+                      title={option.description}
+                      type="button"
+                      onClick={() =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [question.question]: option.label,
+                        }))
+                      }
+                    >
+                      <span className="lobe-approval__choice-label">{option.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <input
+                className="lobe-approval__feedback-input"
+                placeholder="或者输入自定义回答…"
+                type="text"
+                value={value}
+                onChange={(event) =>
+                  setAnswers((prev) => ({
+                    ...prev,
+                    [question.question]: event.target.value,
+                  }))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (hasAnyAnswer) submit();
+                  }
+                }}
+              />
             </div>
-          )}
+          );
+        })}
+      </div>
 
-          {/* 自定义补充输入 */}
-          <input
-            type="text"
-            placeholder="自定义输入或修改补充..."
-            value={answers[q.question] || ''}
-            onChange={(e) =>
-              setAnswers((prev) => ({ ...prev, [q.question]: e.target.value }))
-            }
-            style={{
-              width: '100%',
-              padding: '6px 10px',
-              backgroundColor: 'var(--color-bg-container-secondary)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-sm)',
-              fontSize: 12,
-            }}
-          />
+      <div className="lobe-approval__footer">
+        <div className="lobe-approval__footer-left">
+          <button
+            type="button"
+            className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+            onClick={() => void interrupt()}
+          >
+            <Square size={13} />
+            <span>停止</span>
+          </button>
         </div>
-      ))}
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
-        <button
-          onClick={handleSubmit}
-          style={{
-            padding: '6px 16px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'var(--color-primary)',
-            color: '#ffffff',
-            fontSize: 13,
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-          }}
-        >
-          <Send size={14} />
-          提交回答
-        </button>
+        <div className="lobe-approval__footer-right">
+          <button
+            type="button"
+            className="lobe-approval__submit-btn"
+            disabled={!hasAnyAnswer}
+            onClick={submit}
+          >
+            <span>提交</span>
+            <CornerDownLeft size={13} />
+          </button>
+        </div>
       </div>
     </div>
   );
-};
+}
 
-// 3. 方案实施确认卡片
-const PlanApprovalCard: React.FC<{ interaction: PendingInteraction }> = ({
-  interaction,
-}) => {
+function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) {
   const respondPlanApproval = useAppStore((s) => s.respondPlanApproval);
-  const [rejectReason, setRejectReason] = useState<string>('');
-  const [showRejectInput, setShowRejectInput] = useState<boolean>(false);
+  const interrupt = useAppStore((s) => s.interrupt);
+  const [rejectReason, setRejectReason] = useState('');
+  const [showReject, setShowReject] = useState(false);
 
   return (
-    <div
-      style={{
-        border: '1px solid var(--color-primary)',
-        borderRadius: 'var(--radius-lg)',
-        backgroundColor: 'var(--color-bg-container)',
-        padding: 16,
-        boxShadow: 'var(--shadow-md)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          marginBottom: 12,
-        }}
-      >
-        <div
-          style={{
-            padding: 6,
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--color-primary-bg)',
-            color: 'var(--color-primary)',
-          }}
-        >
-          <FileCheck size={18} />
+    <div className="lobe-approval">
+      <div className="lobe-approval__head">
+        <div className="lobe-approval__title-row">
+          <span className="lobe-approval__title">计划待确认</span>
         </div>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14 }}>实施方案评审确认</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
-            Agent 已制定好执行计划，请确认是否批准开始实施
-          </div>
+        <div className="lobe-approval__reason">
+          Agent 已制定执行步骤，请确认是否准许开始执行
         </div>
       </div>
 
       {interaction.plan && (
-        <div
-          style={{
-            padding: '12px 14px',
-            backgroundColor: 'var(--color-bg-container-secondary)',
-            borderRadius: 'var(--radius-md)',
-            border: '1px solid var(--color-border)',
-            maxHeight: 280,
-            overflowY: 'auto',
-            marginBottom: 12,
-          }}
-        >
+        <div className="lobe-approval__plan-content">
           <MarkdownView content={interaction.plan} />
         </div>
       )}
 
-      {showRejectInput && (
-        <div style={{ marginBottom: 12 }}>
+      {showReject && (
+        <div className="lobe-approval__feedback-wrap">
           <input
+            autoFocus
+            className="lobe-approval__feedback-input"
+            placeholder="说明需要调整的地方（Enter 提交）…"
             type="text"
-            placeholder="请输入您的修改建议或调整要求..."
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '8px 12px',
-              backgroundColor: 'var(--color-bg-container-secondary)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-md)',
-              fontSize: 13,
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void respondPlanApproval(interaction.requestId, false, rejectReason);
+              }
             }}
           />
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        {showRejectInput ? (
-          <>
+      <div className="lobe-approval__footer">
+        <div className="lobe-approval__footer-left">
+          <button
+            type="button"
+            className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+            onClick={() => void interrupt()}
+          >
+            <Square size={13} />
+            <span>停止</span>
+          </button>
+          {!showReject && (
             <button
-              onClick={() => setShowRejectInput(false)}
-              style={{
-                padding: '6px 14px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--color-bg-container-secondary)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text-secondary)',
-                fontSize: 13,
-              }}
+              type="button"
+              className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+              onClick={() => setShowReject(true)}
             >
-              取消
+              <span>提出修改意见</span>
             </button>
+          )}
+        </div>
+
+        <div className="lobe-approval__footer-right">
+          {showReject ? (
             <button
+              type="button"
+              className="lobe-approval__submit-btn"
               onClick={() =>
-                respondPlanApproval(interaction.requestId, false, rejectReason)
+                void respondPlanApproval(interaction.requestId, false, rejectReason)
               }
-              style={{
-                padding: '6px 14px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--color-error)',
-                color: '#ffffff',
-                fontSize: 13,
-                fontWeight: 500,
-              }}
             >
-              确认驳回并反馈建议
+              <span>提交修改意见</span>
+              <CornerDownLeft size={13} />
             </button>
-          </>
-        ) : (
-          <>
+          ) : (
             <button
-              onClick={() => setShowRejectInput(true)}
-              style={{
-                padding: '6px 14px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--color-bg-container-secondary)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text)',
-                fontSize: 13,
-                fontWeight: 500,
-              }}
+              type="button"
+              className="lobe-approval__submit-btn"
+              onClick={() => void respondPlanApproval(interaction.requestId, true)}
             >
-              提出修改意见
+              <span>批准执行</span>
+              <CornerDownLeft size={13} />
             </button>
-            <button
-              onClick={() =>
-                respondPlanApproval(interaction.requestId, true)
-              }
-              style={{
-                padding: '6px 16px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--color-primary)',
-                color: '#ffffff',
-                fontSize: 13,
-                fontWeight: 500,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <Check size={14} />
-              批准执行方案
-            </button>
-          </>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
-};
+}

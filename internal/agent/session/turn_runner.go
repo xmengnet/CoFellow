@@ -24,6 +24,9 @@ type TurnRunner interface {
 	// ctx 里的 TurnSink 决定正文归属；没有 sink 时正文静默（fail-closed）。
 	ExecuteTurnWithContent(ctx context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error)
 
+	// Steer 向正在执行的轮次注入实时引导（用户消息）。
+	Steer(content types.ModelMessageContent) error
+
 	// LastTurnDetail 返回最近一轮的完整用量明细，供落盘。
 	// status 由调用方按执行结果给出（completed / error / cancelled）。
 	LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord

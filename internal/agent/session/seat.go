@@ -87,6 +87,8 @@ type Seat struct {
 	grants map[string]bool
 	// cancel 是当前轮次的取消函数；只有 running 时非 nil。
 	cancel context.CancelFunc
+	// activeRunner 是当前正在执行的轮次执行器；只有 running 时非 nil。
+	activeRunner TurnRunner
 }
 
 // NewSeat 创建一个空闲 seat。sessionID 必须非空——没有身份的 seat 无法
@@ -271,6 +273,26 @@ func (s *Seat) Interrupt() bool {
 	}
 	cancel()
 	return true
+}
+
+// SetActiveRunner 设置当前正在执行的执行器（running 时登记，收尾置 nil）。
+func (s *Seat) SetActiveRunner(r TurnRunner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activeRunner = r
+}
+
+// Steer 向正在运行的轮次注入实时引导内容。
+// 仅当 seat 处于 running 状态且执行器有效时成功，否则返回错误。
+func (s *Seat) Steer(content types.ModelMessageContent) error {
+	s.mu.Lock()
+	runner := s.activeRunner
+	running := s.state == SeatRunning
+	s.mu.Unlock()
+	if !running || runner == nil {
+		return errors.New("cannot steer: session is not running")
+	}
+	return runner.Steer(content)
 }
 
 // AllowTool 记录会话级授权（「本会话始终允许」或方案批准的 allowed_prompts）。

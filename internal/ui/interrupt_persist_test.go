@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
@@ -180,5 +181,60 @@ func TestInterruptedTurnKeepsVisibleText(t *testing.T) {
 	}
 	if !strings.Contains(assistant.Text, "我先写一个文件") {
 		t.Errorf("partial text was cleared on interrupt: %q", assistant.Text)
+	}
+}
+
+// TestInterruptedTurnHidesNoticeBubbleInUI 验证中断标记不会在 UI 中渲染成用户气泡。
+func TestInterruptedTurnHidesNoticeBubbleInUI(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	history := []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("你好")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("正在处理中...")},
+		{Role: types.RoleUser, Content: types.NewTextContent(agentsession.InterruptNotice)},
+	}
+
+	app.mu.Lock()
+	app.hydrateMessagesLocked(history)
+	app.mu.Unlock()
+
+	for _, msg := range app.Messages {
+		if msg.Role == types.RoleUser && strings.Contains(msg.Text, "Request interrupted by user") {
+			t.Fatalf("UI rendered [Request interrupted by user] as a user message bubble: %+v", msg)
+		}
+	}
+
+	if len(app.Messages) != 2 {
+		t.Fatalf("expected 2 messages (1 user, 1 assistant), got %d", len(app.Messages))
+	}
+	if !app.Messages[1].Failed {
+		t.Fatalf("assistant message should be marked Failed (已停止) after interrupt notice")
+	}
+}
+
+// TestCachedRatioMultiStepComputation 验证整轮多步工具调用下的平均缓存命中率计算不会维度失配死锁在 100%。
+func TestCachedRatioMultiStepComputation(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	// 场景：40 步工具调用，每步输入 30,000 token（命中缓存 25,000 token），整轮累加 CachedTokens = 1,000,000，InputTokens = 1,200,000。
+	// 但最后单步的 prompt tokens 仅为 31,000。
+	app.LastPromptTokens = 31000
+	app.LastCachedTokens = 1000000
+	app.LastTotalInputTokens = 1200000
+
+	ratio := app.cachedRatio()
+	// 正确的命中率应该是 1,000,000 / 1,200,000 * 100 = 83.33%，而不是 1,000,000 / 31,000 (3225% 截断为 100%)
+	if ratio >= 90.0 || ratio <= 80.0 {
+		t.Fatalf("cachedRatio returned %f, want ~83.3%%", ratio)
+	}
+
+	// 验证内核统一 Metrics 优先
+	app.LastMetrics = &types.TurnMetrics{
+		InputTokens:   1200000,
+		CachedTokens:  1000000,
+		CacheRate:     0.8333,
+		CacheRateText: "83.3%",
+	}
+	ratioWithMetrics := app.cachedRatio()
+	if ratioWithMetrics < 83.0 || ratioWithMetrics > 84.0 {
+		t.Fatalf("cachedRatio with LastMetrics returned %f, want ~83.3%%", ratioWithMetrics)
 	}
 }

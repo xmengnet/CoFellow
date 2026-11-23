@@ -135,6 +135,44 @@ func TestTaskContextMenuMovesToRealGroup(t *testing.T) {
 	}
 }
 
+func TestMoveSessionToProject(t *testing.T) {
+	app, store, target := newGroupMenuTestApp(t)
+	proj := &ProjectItem{ID: "proj-move-test", Name: "迁移目标项目", Path: t.TempDir()}
+	app.AddProject(proj)
+
+	// 1. 移动到有效项目
+	ok := app.MoveSessionToProject(target.ID, proj.ID)
+	if !ok {
+		t.Fatal("MoveSessionToProject failed")
+	}
+	sess, err := store.LoadSession(target.ID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if sess.ProjectID != proj.ID {
+		t.Fatalf("ProjectID = %q, want %q", sess.ProjectID, proj.ID)
+	}
+
+	// 2. 移出项目（变成独立任务）
+	ok = app.MoveSessionToProject(target.ID, "")
+	if !ok {
+		t.Fatal("MoveSessionToProject out failed")
+	}
+	sess, err = store.LoadSession(target.ID)
+	if err != nil {
+		t.Fatalf("load session: %v", err)
+	}
+	if sess.ProjectID != "" {
+		t.Fatalf("ProjectID = %q, want empty", sess.ProjectID)
+	}
+
+	// 3. 移动到不存在的项目失败
+	ok = app.MoveSessionToProject(target.ID, "non-existent-proj")
+	if ok {
+		t.Fatal("MoveSessionToProject to non-existent project should return false")
+	}
+}
+
 func TestTaskContextMenuCreateGroupMovesTask(t *testing.T) {
 	app, store, target := newGroupMenuTestApp(t)
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})

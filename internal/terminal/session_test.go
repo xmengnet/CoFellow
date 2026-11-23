@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -84,6 +85,58 @@ func TestSessionResize(t *testing.T) {
 	snap := sess.Snapshot()
 	if snap.Cols != 120 || snap.Rows != 40 {
 		t.Fatalf("expected 120x40 after resize, got %dx%d", snap.Cols, snap.Rows)
+	}
+}
+
+// TestSessionOutputListener 验证输出监听器能准确收到终端下发的原始流。
+func TestSessionOutputListener(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns a real shell")
+	}
+	sess, err := New(t.TempDir(), 80, 20)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sess.Close()
+
+	var received strings.Builder
+	var mu sync.Mutex
+	cancel := sess.AddOutputListener(func(data []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		received.Write(data)
+	})
+
+	_ = sess.Write([]byte("echo HELLO_PTY_STREAM\r"))
+	deadline := time.Now().Add(5 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := received.String()
+		mu.Unlock()
+		if strings.Contains(got, "HELLO_PTY_STREAM") {
+			found = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !found {
+		t.Fatal("did not receive HELLO_PTY_STREAM from listener")
+	}
+
+	// 验证注销后不再接收新输出
+	cancel()
+	mu.Lock()
+	beforeLen := received.Len()
+	mu.Unlock()
+
+	_ = sess.Write([]byte("echo SHOULD_NOT_RECEIVE\r"))
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	afterLen := received.Len()
+	mu.Unlock()
+	if afterLen != beforeLen {
+		t.Errorf("listener received data after cancel: was %d, now %d", beforeLen, afterLen)
 	}
 }
 

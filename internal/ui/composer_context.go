@@ -235,8 +235,12 @@ func (app *ChatApp) handleComposerKey(k ui.TextKey) bool {
 	if isPlainEnter || isCmdEnter {
 		text := strings.TrimSpace(k.Text())
 		if text != "" {
-			app.SubmitPrompt(text)
 			k.SetText("")
+			if app.isStreamingLocked() {
+				app.SubmitSteerOrPrompt(text)
+			} else {
+				app.SubmitPrompt(text)
+			}
 			return true
 		}
 	}

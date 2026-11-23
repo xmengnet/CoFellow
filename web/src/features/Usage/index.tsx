@@ -5,7 +5,6 @@ import {
   Coins,
   Flame,
   RefreshCw,
-  Sparkles,
   Terminal,
   Zap,
 } from 'lucide-react';
@@ -78,15 +77,15 @@ export const UsageView: React.FC = () => {
         flex: 1,
         height: '100%',
         overflowY: 'auto',
-        backgroundColor: 'var(--color-bg-layout)',
+        backgroundColor: 'transparent',
       }}
     >
       {/* 页头 */}
       <div
         style={{
-          padding: '22px 28px 18px 28px',
-          borderBottom: '1px solid var(--color-border)',
-          backgroundColor: 'var(--color-bg-container)',
+          padding: '20px 24px 16px 24px',
+          borderBottom: '1px solid var(--color-border-secondary)',
+          backgroundColor: 'transparent',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -100,8 +99,8 @@ export const UsageView: React.FC = () => {
               width: 32,
               height: 32,
               borderRadius: 'var(--radius-sm)',
-              backgroundColor: 'var(--color-primary-bg)',
-              color: 'var(--color-primary)',
+              backgroundColor: 'var(--color-fill-tertiary)',
+              color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -110,8 +109,8 @@ export const UsageView: React.FC = () => {
             <BarChart3 size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>使用统计</div>
-            <div style={{ fontSize: 11.5, color: 'var(--color-text-tertiary)' }}>
+            <div style={{ fontSize: 20, fontWeight: 600 }}>使用统计</div>
+            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
               逐轮 Token 消耗、模型分布与工具调用效率
               {snapshot?.TimeZone ? ` · ${snapshot.TimeZone}` : ''}
             </div>
@@ -126,7 +125,7 @@ export const UsageView: React.FC = () => {
               padding: 2,
               borderRadius: 'var(--radius-sm)',
               backgroundColor: 'var(--color-bg-container-secondary)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
             }}
           >
             {RANGE_LABELS.map((item) => {
@@ -159,7 +158,7 @@ export const UsageView: React.FC = () => {
               width: 28,
               height: 28,
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--color-border)',
+              border: '1px solid var(--color-border-secondary)',
               color: 'var(--color-text-secondary)',
               display: 'flex',
               alignItems: 'center',
@@ -179,7 +178,7 @@ export const UsageView: React.FC = () => {
               borderRadius: 'var(--radius-md)',
               backgroundColor: 'var(--color-error-bg)',
               color: 'var(--color-error)',
-              fontSize: 12.5,
+              fontSize: 12,
               marginBottom: 16,
             }}
           >
@@ -188,7 +187,7 @@ export const UsageView: React.FC = () => {
         )}
 
         {loading && !snapshot && (
-          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 13 }}>
+          <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--color-text-tertiary)', fontSize: 14 }}>
             正在聚合使用数据...
           </div>
         )}
@@ -243,7 +242,7 @@ export const UsageView: React.FC = () => {
                 padding: '10px 14px',
                 borderRadius: 'var(--radius-md)',
                 backgroundColor: 'var(--color-bg-container)',
-                border: '1px solid var(--color-border)',
+                border: '1px solid var(--color-border-secondary)',
                 fontSize: 12,
                 color: 'var(--color-text-secondary)',
                 marginBottom: 20,
@@ -257,7 +256,6 @@ export const UsageView: React.FC = () => {
               </span>
               {summary?.FavoriteModel && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Sparkles size={11} color="var(--color-primary)" />
                   主力模型{' '}
                   <strong style={{ color: 'var(--color-text)' }}>
                     {summary.FavoriteModel.ModelID.split('/').pop()}
@@ -338,7 +336,7 @@ export const UsageView: React.FC = () => {
               {snapshot.Tools.length === 0 ? (
                 <EmptyRow text="本区间没有工具调用记录" />
               ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
                     <tr style={{ color: 'var(--color-text-tertiary)', textAlign: 'left' }}>
                       <th style={{ padding: '6px 8px', fontWeight: 500 }}>工具</th>
@@ -397,8 +395,8 @@ const StatCard: React.FC<{
       padding: '14px 16px',
       borderRadius: 'var(--radius-md)',
       backgroundColor: 'var(--color-bg-container)',
-      border: '1px solid var(--color-border)',
-      boxShadow: 'var(--shadow-sm)',
+      border: '1px solid var(--color-border-secondary)',
+      boxShadow: 'none',
     }}
   >
     <div
@@ -406,7 +404,7 @@ const StatCard: React.FC<{
         display: 'flex',
         alignItems: 'center',
         gap: 6,
-        fontSize: 11.5,
+        fontSize: 12,
         color: 'var(--color-text-tertiary)',
         marginBottom: 6,
       }}
@@ -414,7 +412,7 @@ const StatCard: React.FC<{
       <span style={{ color: 'var(--color-primary)', display: 'inline-flex' }}>{icon}</span>
       {label}
     </div>
-    <div style={{ fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em' }}>{value}</div>
+    <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: '-0.01em' }}>{value}</div>
     {hint && (
       <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 4 }}>{hint}</div>
     )}
@@ -431,13 +429,13 @@ const Section: React.FC<{ title: string; desc?: string; children: React.ReactNod
       padding: '16px 18px',
       borderRadius: 'var(--radius-md)',
       backgroundColor: 'var(--color-bg-container)',
-      border: '1px solid var(--color-border)',
-      boxShadow: 'var(--shadow-sm)',
+      border: '1px solid var(--color-border-secondary)',
+      boxShadow: 'none',
       marginBottom: 16,
     }}
   >
     <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 12 }}>
-      <div style={{ fontSize: 13, fontWeight: 600 }}>{title}</div>
+      <div style={{ fontSize: 14, fontWeight: 600 }}>{title}</div>
       {desc && <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>{desc}</div>}
     </div>
     {children}
@@ -476,7 +474,7 @@ const EmptyState: React.FC = () => (
       <BarChart3 size={22} />
     </div>
     <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>本区间还没有使用记录</div>
-    <div style={{ fontSize: 12.5, color: 'var(--color-text-secondary)' }}>
+    <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
       发起一轮对话后，Token 消耗、模型分布与工具调用会自动出现在这里。
     </div>
   </div>

@@ -177,18 +177,6 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderSettingsUsage(c, tk)
 		case SettingsSectionAppearance:
 			app.renderAppearanceSettings(c, tk)
-		case SettingsSectionBrowser:
-			app.renderSettingsPlanned(c, tk, "浏览器控制",
-				"内嵌浏览器与页面自动化尚未进入本阶段范围（单机版 P2）。",
-				[]string{"内嵌浏览器面板与页面快照", "HTML 文件的打开方式偏好", "浏览器数据与证书管理"})
-		case SettingsSectionRemoteDevices:
-			app.renderSettingsPlanned(c, tk, "远程设备",
-				"远程主机与设备配对属于 P2 规划，当前仅支持本机工作区。",
-				[]string{"SSH / 远程主机连接管理", "设备配对与项目关联", "远程工作区会话路由"})
-		case SettingsSectionComputerUse:
-			app.renderSettingsPlanned(c, tk, "电脑控制",
-				"桌面自动化（Computer Use）尚未接入原生后端。",
-				[]string{"屏幕读取与权限状态检查", "鼠标键盘操作工具", "跨平台辅助功能授权提示"})
 		case SettingsSectionShortcuts:
 			app.renderSettingsShortcuts(c, tk)
 		case SettingsSectionPersonalization:
@@ -196,21 +184,9 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 		case SettingsSectionSubagents:
 			app.renderSettingsSubagents(c, tk)
 		case SettingsSectionMCP:
-			app.renderSettingsPlanned(c, tk, "MCP 服务器",
-				"MCP 客户端已在运行时装载，但缺少可视化编辑入口。",
-				[]string{"已安装 MCP 服务器列表与启停", "编辑命令 / 参数 / 环境变量", "导入 JSON 配置与鉴权"})
-		case SettingsSectionCommands:
-			app.renderSettingsPlanned(c, tk, "命令",
-				"自定义斜杠命令尚未实现。",
-				[]string{"命令清单与作用域", "新建 / 编辑 / 删除命令", "命令参数与提示词模板"})
+			app.renderSettingsMCP(c, tk)
 		case SettingsSectionHooks:
-			app.renderSettingsPlanned(c, tk, "钩子",
-				"工具执行前后的钩子机制尚未实现。",
-				[]string{"钩子事件（PreToolUse / PostToolUse）", "Runner 与执行策略", "钩子信任与失败处理"})
-		case SettingsSectionDataSync:
-			app.renderSettingsPlanned(c, tk, "数据同步",
-				"单机版暂不做跨设备同步（P2）。",
-				[]string{"设备配对与密钥交换", "会话与记忆增量同步", "冲突合并策略"})
+			app.renderSettingsHooks(c, tk)
 		case SettingsSectionArchives:
 			app.renderArchiveManagement(c, tk)
 		case SettingsSectionImport:
@@ -320,30 +296,6 @@ func (app *ChatApp) renderSettingsProjects(c *ui.Context, tk *theme.Tokens) {
 // renderUsageSection 使用统计整页（实现见 settings_usage_view.go）。
 func (app *ChatApp) renderSettingsUsage(c *ui.Context, tk *theme.Tokens) {
 	app.renderUsagePage(c, tk)
-}
-
-// renderPlannedSection 尚未实现的分区：说明范围，避免给出不可用的假开关
-func (app *ChatApp) renderSettingsPlanned(c *ui.Context, tk *theme.Tokens, title, desc string, bullets []string) {
-	app.settingsScrollBody(c, func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				display.Text(c, title, display.TextProps{FontSize: FontPage, Strong: true})
-				display.Tag(c, "计划中", display.TagProps{Size: theme.Small, Color: display.TagGray})
-			})
-			display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2})
-		})
-
-		settingsCardGroup(c, tk, "计划范围", "以下能力尚未进入当前单机版范围；实现前不提供不可用的开关。", func() {
-			for i, b := range bullets {
-				if i > 0 {
-					settingsCardDivider(c, tk)
-				}
-				settingsCardRow(c, b, "", func() {
-					display.Tag(c, "待实现", display.TagProps{Size: theme.Small, Color: display.TagGray})
-				})
-			}
-		})
-	})
 }
 
 // ---------------------------------------------------------------- 通用小部件

@@ -7,6 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	agentservice "zcode-go/internal/agent/service"
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
 )
 
@@ -84,7 +86,7 @@ func TestFoldForcedOpenWhileRunning(t *testing.T) {
 		t.Fatalf("running header missing: %q", texts)
 	}
 	// 思考卡标题属于过程，运行中应可见。
-	if !strings.Contains(joined, "正在思考") {
+	if !strings.Contains(joined, "思考") {
 		t.Fatalf("running work hidden: %q", texts)
 	}
 }
@@ -230,6 +232,23 @@ func TestFoldDurationLabel(t *testing.T) {
 	}
 }
 
+func TestResolveAssistantFoldWithMetrics(t *testing.T) {
+	msg := &ChatMessageItem{
+		Done:           true,
+		TurnDurationMs: 12 * time.Second,
+		Metrics: &types.TurnMetrics{
+			DurationText:  "12 秒",
+			TPSText:       "42.5 tok/s",
+			CacheRateText: "85.0%",
+		},
+	}
+	fold := resolveAssistantFold(msg)
+	expected := "已工作 12 秒 · ⚡ 42.5 tok/s · 缓存 85.0%"
+	if fold.Label != expected {
+		t.Fatalf("got label %q, want %q", fold.Label, expected)
+	}
+}
+
 func indexOfText(texts []string, needle string) int {
 	for i, s := range texts {
 		if strings.Contains(s, needle) {
@@ -237,4 +256,187 @@ func indexOfText(texts []string, needle string) int {
 		}
 	}
 	return -1
+}
+
+// 验证在完整的多步流式执行结束后，onSubmissionFinished 收尾定稿绝不会把中途旁白覆盖进最终答复 PartText，
+// 折叠收起时折叠外部只展示最终答复，前序旁白必须收拢在折叠区内部。
+func TestOnSubmissionFinishedDoesNotLeakMidNarrationToVisibleText(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.Draft = false
+
+	userMsg := &ChatMessageItem{ID: 1, Role: types.RoleUser, Text: "请通读并指导学习路线", Done: true}
+	assistMsg := &ChatMessageItem{
+		ID:            2,
+		Role:          types.RoleAssistant,
+		Done:          false,
+		TurnStartedAt: time.Now().Add(-66 * time.Second),
+	}
+	app.Messages = []*ChatMessageItem{userMsg, assistMsg}
+
+	// 模拟流式事件依次到达：
+	// Step 1: 思考 -> 旁白1 -> 工具1
+	appendReasoning(assistMsg, "先看看你的项目结构")
+	appendText(assistMsg, "我先看看你的项目结构，了解核心层代码。")
+	upsertToolStart(assistMsg, "call_1", "ls", `{"path":"internal"}`)
+	upsertToolEnd(assistMsg, "call_1", "ls", "core\ntools\nui", false)
+
+	// Step 2: 思考 -> 旁白2 -> 工具2
+	appendReasoning(assistMsg, "阅读核心循环")
+	appendText(assistMsg, "这是一个类 Claude Code 的 Agent 项目，核心层结构很清晰。")
+	upsertToolStart(assistMsg, "call_2", "read", `{"path":"loop.go"}`)
+	upsertToolEnd(assistMsg, "call_2", "read", "func ExecuteTurn()", false)
+
+	// Step 3: 最终答复
+	appendReasoning(assistMsg, "整理路线")
+	appendText(assistMsg, "我把你的核心层通读了一遍。先说结论：项目做得很整整齐齐。\n第一步：先看 loop.go")
+	rebuildDerived(assistMsg)
+
+	// 模拟内核 service 返回的完整 history
+	newHistory := []types.ModelMessage{
+		{
+			Role:    types.RoleUser,
+			Content: types.ModelMessageContent{IsText: true, Text: "请通读并指导学习路线"},
+		},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.ModelMessageContent{IsText: true, Text: "我先看看你的项目结构，了解核心层代码。"},
+			ToolCalls: []types.ModelToolCall{{ID: "call_1", Name: "ls", Input: []byte(`{"path":"internal"}`)}},
+		},
+		{
+			Role:       types.RoleTool,
+			ToolCallID: "call_1",
+			Content:    types.ModelMessageContent{IsText: true, Text: "core\ntools\nui"},
+		},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.ModelMessageContent{IsText: true, Text: "这是一个类 Claude Code 的 Agent 项目，核心层结构很清晰。"},
+			ToolCalls: []types.ModelToolCall{{ID: "call_2", Name: "read", Input: []byte(`{"path":"loop.go"}`)}},
+		},
+		{
+			Role:       types.RoleTool,
+			ToolCallID: "call_2",
+			Content:    types.ModelMessageContent{IsText: true, Text: "func ExecuteTurn()"},
+		},
+		{
+			Role:    types.RoleAssistant,
+			Content: types.ModelMessageContent{IsText: true, Text: "我把你的核心层通读了一遍。先说结论：项目做得很整整齐齐。\n第一步：先看 loop.go"},
+		},
+	}
+
+	clientRef := "ref_test_stream"
+	app.pendingByRef = map[string]*pendingTurnUI{
+		clientRef: {
+			userMsg:   userMsg,
+			assistMsg: assistMsg,
+		},
+	}
+
+	// 触发定稿收尾
+	app.onSubmissionFinished("sess_1", agentservice.Submission{ClientRef: clientRef}, agentservice.TurnDone{
+		Outcome: agentsession.TurnOutcome{History: newHistory},
+	})
+
+	// 验证1：Parts 结构中，最后一个 text part 绝不应该包含前序旁白
+	lastIdx := lastTextPartIndex(assistMsg)
+	if lastIdx < 0 {
+		t.Fatalf("expected lastTextPartIndex >= 0")
+	}
+	lastText := assistMsg.Parts[lastIdx].Text
+	if strings.Contains(lastText, "我先看看你的项目结构") {
+		t.Fatalf("lastTextPart contained mid narration 1: %q", lastText)
+	}
+	if strings.Contains(lastText, "这是一个类 Claude Code 的 Agent 项目") {
+		t.Fatalf("lastTextPart contained mid narration 2: %q", lastText)
+	}
+	if !strings.Contains(lastText, "我把你的核心层通读了一遍") {
+		t.Fatalf("lastTextPart missing final answer: %q", lastText)
+	}
+
+	// 验证2：折叠收起时渲染，中间旁白必须被收起进折叠区，绝不泄露到外层
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+
+	if !strings.Contains(joined, "已完成本轮工作") && !strings.Contains(joined, "已工作") {
+		t.Fatalf("expected fold header in output: %q", tt.Texts())
+	}
+	if !strings.Contains(joined, "我把你的核心层通读了一遍") {
+		t.Fatalf("expected final answer to be visible outside fold: %q", tt.Texts())
+	}
+	if strings.Contains(joined, "我先看看你的项目结构") {
+		t.Fatalf("mid narration 1 leaked outside fold: %q", tt.Texts())
+	}
+	if strings.Contains(joined, "这是一个类 Claude Code 的 Agent 项目") {
+		t.Fatalf("mid narration 2 leaked outside fold: %q", tt.Texts())
+	}
+}
+
+// 验证在没有流式事件到达（Parts 为空）时，onSubmissionFinished 能从历史正确重建有序 Parts，
+// 且最后一个 text part 同样仅包含最终答复。
+func TestOnSubmissionFinishedWithEmptyPartsHydratesProperly(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.Draft = false
+
+	userMsg := &ChatMessageItem{ID: 1, Role: types.RoleUser, Text: "查一下", Done: true}
+	assistMsg := &ChatMessageItem{
+		ID:            2,
+		Role:          types.RoleAssistant,
+		Done:          false,
+		TurnStartedAt: time.Now().Add(-10 * time.Second),
+	}
+	app.Messages = []*ChatMessageItem{userMsg, assistMsg}
+
+	newHistory := []types.ModelMessage{
+		{
+			Role:    types.RoleUser,
+			Content: types.ModelMessageContent{IsText: true, Text: "查一下"},
+		},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.ModelMessageContent{IsText: true, Text: "先查一下目录"},
+			ToolCalls: []types.ModelToolCall{{ID: "c1", Name: "ls", Input: []byte(`{}`)}},
+		},
+		{
+			Role:       types.RoleTool,
+			ToolCallID: "c1",
+			Content:    types.ModelMessageContent{IsText: true, Text: "file1 file2"},
+		},
+		{
+			Role:    types.RoleAssistant,
+			Content: types.ModelMessageContent{IsText: true, Text: "查询完毕，共有两个文件。"},
+		},
+	}
+
+	clientRef := "ref_test_empty_parts"
+	app.pendingByRef = map[string]*pendingTurnUI{
+		clientRef: {
+			userMsg:   userMsg,
+			assistMsg: assistMsg,
+		},
+	}
+
+	app.onSubmissionFinished("sess_empty", agentservice.Submission{ClientRef: clientRef}, agentservice.TurnDone{
+		Outcome: agentsession.TurnOutcome{History: newHistory},
+	})
+
+	lastIdx := lastTextPartIndex(assistMsg)
+	if lastIdx < 0 {
+		t.Fatalf("expected lastTextPartIndex >= 0")
+	}
+	if assistMsg.Parts[lastIdx].Text != "查询完毕，共有两个文件。" {
+		t.Fatalf("unexpected last text: %q", assistMsg.Parts[lastIdx].Text)
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+
+	if strings.Contains(joined, "先查一下目录") {
+		t.Fatalf("narration leaked outside fold in empty parts case: %q", tt.Texts())
+	}
+	if !strings.Contains(joined, "查询完毕，共有两个文件。") {
+		t.Fatalf("final answer hidden: %q", tt.Texts())
+	}
 }

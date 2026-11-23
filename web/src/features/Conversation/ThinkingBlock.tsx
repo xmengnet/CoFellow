@@ -19,8 +19,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
       style={{
         margin: '8px 0 12px 0',
         borderRadius: 'var(--radius-md)',
-        backgroundColor: 'var(--color-bg-container-secondary)',
-        border: '1px solid var(--color-border)',
+        backgroundColor: 'var(--color-fill-quaternary)',
+        border: 'none',
         overflow: 'hidden',
       }}
     >
@@ -34,14 +34,14 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
           padding: '8px 12px',
           cursor: 'pointer',
           userSelect: 'none',
-          fontSize: 13,
+          fontSize: 12,
           color: 'var(--color-text-secondary)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <BrainCircuit
             size={16}
-            color={isStreaming ? 'var(--color-primary)' : 'var(--color-text-tertiary)'}
+            color={isStreaming ? 'var(--color-warning)' : 'var(--color-text-tertiary)'}
             className={isStreaming ? 'animate-pulse' : ''}
           />
           <span style={{ fontWeight: 500, color: 'var(--color-text)' }}>
@@ -65,7 +65,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
           style={{
             padding: '10px 14px',
             borderTop: '1px solid var(--color-border-secondary)',
-            fontSize: 13,
+            fontSize: 14,
             lineHeight: 1.6,
             color: 'var(--color-text-secondary)',
             whiteSpace: 'pre-wrap',

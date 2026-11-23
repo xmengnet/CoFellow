@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -57,6 +58,78 @@ func parseFilePath(toolName, rawInput, output string) string {
 		return strings.TrimPrefix(lines[0], "--- ")
 	}
 	return toolName
+}
+
+// isWriteTool 判断是否为新建或全量写入工具
+func isWriteTool(name, output string) bool {
+	lower := strings.ToLower(name)
+	if lower == "write" || lower == "write_to_file" || lower == "create_file" {
+		return true
+	}
+	if strings.Contains(output, "File successfully written") || strings.Contains(output, "successfully created") {
+		return true
+	}
+	return false
+}
+
+// isFileModificationTool 判断是否为文件创建、修改或差异类工具
+func isFileModificationTool(name string) bool {
+	switch strings.ToLower(name) {
+	case "write", "edit", "diff", "write_to_file", "create_file", "apply_patch", "patch":
+		return true
+	default:
+		return false
+	}
+}
+
+// isUnifiedDiff 判断文本是否符合 Unified Diff 格式
+func isUnifiedDiff(text string) bool {
+	lines := strings.Split(text, "\n")
+	hasHeader := false
+	hasChunk := false
+	for _, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "--- ") || strings.HasPrefix(trimmed, "+++ ") {
+			hasHeader = true
+		}
+		if strings.HasPrefix(trimmed, "@@") && strings.Contains(trimmed, "@@") {
+			hasChunk = true
+		}
+		if hasHeader || hasChunk {
+			return true
+		}
+	}
+	return false
+}
+
+// buildNewFileDiff 把全量文件内容构造成 unified diff 格式（全为新增行）
+func buildNewFileDiff(path, content string) string {
+	lines := strings.Split(content, "\n")
+	var sb strings.Builder
+	sb.WriteString("--- /dev/null\n")
+	sb.WriteString("+++ " + path + "\n")
+	sb.WriteString(fmt.Sprintf("@@ -0,0 +1,%d @@\n", len(lines)))
+	for _, l := range lines {
+		sb.WriteString("+" + l + "\n")
+	}
+	return sb.String()
+}
+
+// extractFileContent 从工具输入 JSON 中解析文本内容
+func extractFileContent(rawInput string) string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawInput), &obj); err == nil {
+		if c, ok := obj["content"].(string); ok {
+			return c
+		}
+		if c, ok := obj["text"].(string); ok {
+			return c
+		}
+		if c, ok := obj["new_string"].(string); ok {
+			return c
+		}
+	}
+	return ""
 }
 
 // parseBashCommand 从 Bash 工具输入中提取命令
@@ -132,7 +205,7 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 		app.renderTodoCard(c, tk, tool)
 		return true
 
-	case name == "edit" || name == "write" || isDiffOutput(tool.Output, tool.ToolName):
+	case isFileModificationTool(name) || isDiffOutput(tool.Output, tool.ToolName):
 		app.renderEditDiffCard(c, tk, tool)
 		return true
 
@@ -185,20 +258,24 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	}
 
 	// 摘要行：📋 待办 <进行中内容> 0/4 ⌵
-	summary := ui.ButtonBase(c).Row().Gap(8).AlignItems(ui.Center).Padding(4, 6).
+	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
 		Cursor(ui.CursorPointer).Label(toggleLabel)
 
 	summary.Children(func() {
-		display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-		display.Text(c, "待办", display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, inProgressItem, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1})
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+			display.Text(c, "待办", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		})
+		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+			display.Text(c, inProgressItem, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1})
+		})
 		display.Text(c, fmt.Sprintf("%d/%d", completedCount, len(todos)), display.TextProps{
 			Type:     display.TextSecondary,
 			FontSize: FontSmall,
-		}).TextColor(tk.TextTertiary)
-		ui.Spacer(c)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12})
+			Rows:     1,
+		}).TextColor(tk.TextTertiary).Shrink(0)
+		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
 		if tool.Expanded {
 			chevron.Rotate(90)
 		}
@@ -254,64 +331,167 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 	}
 	extBadge := formatExtBadge(fullPath)
 	add, del := calcDiffStats(tool.Output)
+	isWrite := isWriteTool(tool.ToolName, tool.Output)
+
+	// 若为新建文件/全量写入工具，且 tool.Output 仅为状态说明，提取内容统计实际新增行数
+	var fileContent string
+	if isWrite || (add == 0 && del == 0) {
+		fileContent = extractFileContent(tool.Input)
+		resolvedPath := fullPath
+		ws := app.resolveCurrentWorkspaceRoot()
+		if !filepath.IsAbs(resolvedPath) && ws != "" {
+			resolvedPath = filepath.Join(ws, resolvedPath)
+		}
+		if fileContent == "" && fullPath != "" {
+			if data, err := os.ReadFile(resolvedPath); err == nil {
+				fileContent = string(data)
+			} else if data, err := os.ReadFile(fullPath); err == nil {
+				fileContent = string(data)
+			}
+		}
+		if fileContent != "" && add == 0 && del == 0 {
+			add = len(strings.Split(fileContent, "\n"))
+		}
+	}
 
 	toggleLabel := "Expand"
 	if tool.Expanded {
 		toggleLabel = "Collapse"
 	}
 
-	// 摘要行：✎ 编辑 -GO chat.go apps/zcode-go/internal/ui/ +3 -3 ⌵
-	summary := ui.ButtonBase(c).Row().Gap(8).AlignItems(ui.Center).Padding(4, 6).
-		Cursor(ui.CursorPointer).Label(toggleLabel)
+	var openInSidePane bool
 
-	summary.Children(func() {
-		display.Icon(c, lucide.Pencil(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-		display.Text(c, "编辑", display.TextProps{FontSize: FontBody, Strong: true})
+	// 摘要行：✎ 编辑/新建 -GO chat.go apps/zcode-go/internal/ui/ +3 -3 ⌵  [在侧栏预览]
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		summary := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Padding(4, 6).
+			Cursor(ui.CursorPointer).Label(toggleLabel)
 
-		// 语言小药丸
-		display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+		summary.Children(func() {
+			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+				icon := lucide.Pencil()
+				badgeText := "编辑"
+				if isWrite {
+					icon = lucide.FilePlus()
+					badgeText = "新建"
+				}
+				display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
+				display.Text(c, badgeText, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				if extBadge != "" {
+					display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+				}
+			})
 
-		// 文件名与路径
-		display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true})
-		if dirPath != "" {
-			display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
-				TextColor(tk.TextTertiary)
-		}
+		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			if dirPath != "" {
+				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
+					TextColor(tk.TextTertiary)
+			}
+		})
 
 		// +N -M 统计徽标
 		if add > 0 || del > 0 {
-			ui.Row(c).Gap(4).Children(func() {
+			ui.Row(c).Shrink(0).Gap(4).Children(func() {
 				if add > 0 {
-					display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontSmall, Strong: true}).
+					display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
 						TextColor(tk.Success)
 				}
 				if del > 0 {
-					display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontSmall, Strong: true}).
+					display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
 						TextColor(tk.Error)
 				}
 			})
 		}
 
-		ui.Spacer(c)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12})
+		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
 		if tool.Expanded {
 			chevron.Rotate(90)
 		}
 	})
 
-	if summary.Clicked() {
-		tool.Expanded = !tool.Expanded
+		if summary.Clicked() {
+			tool.Expanded = !tool.Expanded
+		}
+
+		// 右侧快捷按钮：在侧栏打开/预览
+		sideBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
+			Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
+		sideBtn.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+				display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+			})
+		})
+		if sideBtn.Clicked() {
+			openInSidePane = true
+		}
+	})
+
+	if openInSidePane {
+		app.openToolFileInSidePane(fullPath, tool)
 	}
 
 	// 展开 Diff 视图体
 	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
+		diffBody := tool.Output
+		if !isUnifiedDiff(diffBody) {
+			if fileContent == "" {
+				fileContent = extractFileContent(tool.Input)
+			}
+			if fileContent == "" && fullPath != "" {
+				resolvedPath := fullPath
+				ws := app.resolveCurrentWorkspaceRoot()
+				if !filepath.IsAbs(resolvedPath) && ws != "" {
+					resolvedPath = filepath.Join(ws, resolvedPath)
+				}
+				if data, err := os.ReadFile(resolvedPath); err == nil {
+					fileContent = string(data)
+				} else if data, err := os.ReadFile(fullPath); err == nil {
+					fileContent = string(data)
+				}
+			}
+			if fileContent != "" {
+				diffBody = buildNewFileDiff(fullPath, fileContent)
+			}
+		}
 		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
 			ui.Scroll(c).Vertical().MaxHeight(360).Radius(10).
 				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
-				components.DiffView(c, tool.Output)
+				components.DiffView(c, diffBody)
 			})
 		})
+	}
+}
+
+// openToolFileInSidePane 提取文件真实路径与内容，并在侧栏面板以只读文件或 Diff 标签页打开
+func (app *ChatApp) openToolFileInSidePane(fullPath string, tool *ToolDisplayItem) {
+	if fullPath == "" {
+		return
+	}
+	resolvedPath := fullPath
+	ws := app.resolveCurrentWorkspaceRoot()
+	if !filepath.IsAbs(resolvedPath) && ws != "" {
+		resolvedPath = filepath.Join(ws, resolvedPath)
+	}
+
+	var content string
+	if data, err := os.ReadFile(resolvedPath); err == nil {
+		content = string(data)
+	} else if data, err := os.ReadFile(fullPath); err == nil {
+		content = string(data)
+	} else {
+		content = extractFileContent(tool.Input)
+	}
+
+	isDiff := isUnifiedDiff(tool.Output)
+	if !isDiff || isWriteTool(tool.ToolName, tool.Output) {
+		if content == "" {
+			content = tool.Output
+		}
+		app.OpenFileTab(resolvedPath, content)
+	} else {
+		app.OpenDiffTab(resolvedPath, tool.Output)
 	}
 }
 
@@ -335,21 +515,25 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
 
 	row.Children(func() {
-		display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-		display.Text(c, "查阅", display.TextProps{FontSize: FontBody, Strong: true})
-		if extBadge != "" {
-			display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagGray})
-		}
-		display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true})
-		if dirPath != "" {
-			display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-		}
+			display.Text(c, "查阅", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			if extBadge != "" {
+				display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagGray})
+			}
+		})
 
-		ui.Spacer(c)
-		display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).
-			TextColor(tk.TextQuaternary)
+		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			if dirPath != "" {
+				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
+					TextColor(tk.TextTertiary)
+			}
+		})
+
+		display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
+			TextColor(tk.TextQuaternary).Shrink(0)
 	})
 
 	if row.Clicked() {
@@ -382,12 +566,17 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 	}
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).Children(func() {
-		display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true})
-		ui.Spacer(c)
-		display.Tag(c, "完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		})
+
+		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+			display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true})
+		})
+
+		display.Tag(c, "完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess}).Shrink(0)
 	})
 }
 
@@ -405,17 +594,28 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		toggleLabel = "Collapse"
 	}
 
-	summary := ui.ButtonBase(c).Row().Gap(8).AlignItems(ui.Center).Padding(4, 6).
+	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
 		Cursor(ui.CursorPointer).Label(toggleLabel)
 
 	summary.Children(func() {
-		display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-		display.Text(c, "终端", display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, "$ "+cmd, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true})
+		// 左侧固定徽标：图标 + 标题，保持 Shrink(0)，绝不折行竖排
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+			display.Text(c, "终端", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		})
 
-		ui.Spacer(c)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12})
+		// 中间动态命令行：Grow(1).MinWidth(0).Clip()，自适应剩余宽度并单行截断
+		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+			display.Text(c, "$ "+cmd, display.TextProps{
+				Type:     display.TextSecondary,
+				FontSize: FontSmall,
+				Rows:     1,
+				Code:     true,
+			})
+		})
+
+		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
 		if tool.Expanded {
 			chevron.Rotate(90)
 		}
@@ -425,30 +625,64 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		tool.Expanded = !tool.Expanded
 	}
 
-	// 拟真终端纯黑背景输出体 (RGB 15, 17, 23)
+	// 现代精致终端卡片 (深邃炭黑、macOS 窗标顶栏、一键复制、等宽字体与状态高亮)
 	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
 		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			ui.Column(c).MaxHeight(320).Radius(10).
-				Background(ui.RGB(15, 17, 23)).Border(1, tk.BorderSecondary).Padding(12, 14).Children(func() {
-				// 终端第一行显示命令行
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 0, 8, 0).Children(func() {
-					ui.Text(c, "$").FontSize(FontSmall).TextColor(tk.Primary).FontWeight(700)
-					ui.Text(c, cmd).FontSize(FontSmall).TextColor(ui.RGB(220, 230, 245)).Selectable()
+			card := ui.Column(c).Clip().Radius(8).
+				Background(ui.RGB(18, 20, 24)).Border(1, ui.RGB(40, 44, 52))
+
+			card.Children(func() {
+				// 终端窗口顶栏：macOS 三色圆点 + 复制操作
+				ui.Row(c).Height(26).FillWidth().Padding(0, 10).AlignItems(ui.Center).
+					Background(ui.RGB(25, 27, 32)).BorderWidth(0, 0, 1, 0).BorderColor(ui.RGB(38, 41, 48)).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(239, 68, 68))
+						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(234, 179, 8))
+						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(34, 197, 94))
+					})
+
+					ui.Spacer(c)
+
+					copyBtn := ui.ButtonBase(c).Row().Gap(4).Padding(2, 6).Radius(4).
+						AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("复制终端输出")
+					if copyBtn.Hovered() {
+						copyBtn.Background(ui.RGB(45, 48, 56))
+					}
+					copyBtn.Children(func() {
+						display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(ui.RGB(148, 163, 184))
+						ui.Text(c, "复制").FontSize(FontCaption).TextColor(ui.RGB(148, 163, 184))
+					})
+					if copyBtn.Clicked() {
+						c.WriteClipboard(cmd + "\n" + tool.Output)
+						app.StatusMessage = "已复制终端输出"
+					}
 				})
 
-				// 终端输出正文
-				ui.ScrollBoth(c).Fill().Children(func() {
-					lines := strings.Split(tool.Output, "\n")
-					for _, l := range lines {
-						lineText := l
-						lineColor := ui.RGB(190, 200, 215)
-						if strings.HasPrefix(lineText, "Exit code") || strings.Contains(lineText, "error") || strings.Contains(lineText, "FAIL") {
-							lineColor = ui.RGB(245, 100, 100)
-						} else if strings.HasPrefix(lineText, "=== RUN") || strings.HasPrefix(lineText, "--- PASS") {
-							lineColor = ui.RGB(100, 210, 140)
+				// 终端内容区 (命令行与等宽输出)
+				ui.Column(c).Padding(10, 12).Gap(6).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, "$").Font("monospace").FontSize(12).TextColor(ui.RGB(74, 222, 128)).Bold()
+						ui.Text(c, cmd).Font("monospace").FontSize(12).TextColor(ui.RGB(240, 246, 252)).Selectable()
+					})
+
+					ui.ScrollBoth(c).MaxHeight(320).FillWidth().Children(func() {
+						lines := strings.Split(tool.Output, "\n")
+						for _, l := range lines {
+							lineText := l
+							lineColor := ui.RGB(201, 209, 217)
+							switch {
+							case strings.HasPrefix(lineText, "Exit code") || strings.Contains(lineText, "error") || strings.Contains(lineText, "FAIL") || strings.Contains(lineText, "fatal:"):
+								lineColor = ui.RGB(248, 113, 113)
+							case strings.HasPrefix(lineText, "=== RUN") || strings.Contains(lineText, "warn"):
+								lineColor = ui.RGB(250, 204, 21)
+							case strings.HasPrefix(lineText, "--- PASS") || strings.HasPrefix(lineText, "ok  \t") || strings.Contains(lineText, "Success"):
+								lineColor = ui.RGB(74, 222, 128)
+							case strings.HasPrefix(strings.TrimSpace(lineText), "#") || strings.HasPrefix(strings.TrimSpace(lineText), "//"):
+								lineColor = ui.RGB(139, 148, 158)
+							}
+							ui.Text(c, lineText).Font("monospace").FontSize(12).LineHeight(1.45).TextColor(lineColor).Selectable()
 						}
-						ui.Text(c, lineText).FontSize(FontSmall).TextColor(lineColor).Selectable()
-					}
+					})
 				})
 			})
 		})

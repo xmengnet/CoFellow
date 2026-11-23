@@ -99,3 +99,87 @@ ok  	zcode-go/internal/ui	0.157s`,
 	savePNG(t, outPath, img)
 	t.Logf("✨ Rich tool cards snapshot exported successfully to: %s", outPath)
 }
+
+// 验证在超长命令场景下，终端卡片标题保持完整水平展示，展开后具备顶栏复制按钮与等宽输出
+func TestTerminalCardLongCommandLayoutAndStyle(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	longCmd := "cd /home/dev/VSCode/ZCode/apps/zcode-go && grep -n \"machine.Transition\\|machine.Reset\\|\\.Phase\" internal/core/loop/loop.go | head -30 && echo 'DONE'"
+
+	app.Messages = []*ChatMessageItem{
+		{
+			ID:   1,
+			Role: types.RoleUser,
+			Text: "执行命令",
+			Done: true,
+		},
+		{
+			ID:   2,
+			Role: types.RoleAssistant,
+			Done: true,
+			Tools: []*ToolDisplayItem{
+				{
+					ToolCallID: "bash-long",
+					ToolName:   "Bash",
+					Input:      `{"command":"` + longCmd + `"}`,
+					Output:     "184: l.machine.Reset()\n475: if phase == machine.PhaseError\n--- PASS\n",
+					State:      types.ToolStateCompleted,
+					Expanded:   true,
+				},
+			},
+		},
+	}
+
+	tt := ui.NewTesterWith(app.View, 800, 600, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("终端") {
+		t.Fatalf("expected '终端' title to be present horizontally")
+	}
+	if !tt.HasText("复制") {
+		t.Fatalf("expected terminal header copy button to be present")
+	}
+	if !tt.HasText("184: l.machine.Reset()") {
+		t.Fatalf("expected terminal output line to be present")
+	}
+}
+
+// 验证侧栏超长项目名称在悬停时启动平滑跑马灯滚动
+func TestProjectNameMarqueeScrollOnHover(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SidebarOpen = true
+	app.SidebarWidth = 240
+	app.ProjectsExpanded = true
+	longName := "LobeHub Redesign Project Extremely Long Name"
+	app.Projects = []*ProjectItem{
+		{ID: "p1", Name: longName, Path: "/workspace/lobe"},
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 初始未悬停：标题已渲染
+	if !tt.HasText(longName) {
+		t.Fatalf("expected project name to be rendered")
+	}
+
+	rect, ok := tt.Find(longName)
+	if !ok {
+		rect = ui.Rect{X: 20, Y: 100, W: 200, H: 28}
+	}
+
+	// 鼠标悬停到项目行上，推进时间触发跑马灯
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	app.mu.Lock()
+	st := app.TitleMarquees["proj_p1"]
+	var offset float32
+	if st != nil {
+		offset = st.offset
+	}
+	app.mu.Unlock()
+	if offset <= 0 {
+		t.Fatalf("expected marquee offset > 0 when hovering a long project name, got %v", offset)
+	}
+}

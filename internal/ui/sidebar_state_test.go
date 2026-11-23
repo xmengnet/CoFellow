@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,6 +78,80 @@ func TestSidebarStatePersistsAcrossRestart(t *testing.T) {
 	}
 	if thirdApp.ProjectsExpanded {
 		t.Error("projects section expanded state not restored from SQLite")
+	}
+}
+
+// 首启标记必须是单调事实：已在本进程完成的引导，不能被另一个启动更早、
+// 仍持有 onboardingDone=false 快照的实例（或旧构建）在保存侧栏时写回 false。
+func TestOnboardingDoneSurvivesStaleSidebarSave(t *testing.T) {
+	useTempAppHome(t)
+
+	stale := NewChatApp(nil, nil, nil, nil)
+	stale.EnableOnboarding()
+	done := NewChatApp(nil, nil, nil, nil)
+	done.EnableOnboarding()
+	done.completeOnboarding()
+
+	if stale.onboardingDone {
+		t.Fatal("stale app unexpectedly started with onboardingDone=true")
+	}
+	// 模拟旧进程退出时的整份侧栏快照落盘。
+	stale.SaveDrafts()
+
+	restarted := NewChatApp(nil, nil, nil, nil)
+	restarted.EnableOnboarding()
+	if !restarted.onboardingDone {
+		t.Fatal("onboardingDone was reset by a stale sidebar snapshot")
+	}
+
+	db, err := openProjectsDBLocked()
+	if err != nil {
+		t.Fatalf("openProjectsDBLocked: %v", err)
+	}
+	defer db.Close()
+	var doneValue int
+	if err := db.QueryRow("SELECT onboarding_done FROM ui_settings WHERE id = 1").Scan(&doneValue); err != nil {
+		t.Fatalf("read onboarding_done: %v", err)
+	}
+	if doneValue != 1 {
+		t.Fatalf("onboarding_done = %d, want 1", doneValue)
+	}
+
+	data, err := os.ReadFile(sidebarStatePath())
+	if err != nil {
+		t.Fatalf("read ui-state.json: %v", err)
+	}
+	var legacy sidebarState
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		t.Fatalf("decode ui-state.json: %v", err)
+	}
+	if !legacy.OnboardingDone {
+		t.Fatal("ui-state.json onboardingDone was reset by a stale snapshot")
+	}
+}
+
+// SQLite 行被旧版本写成 false 时，兼容 JSON 的 true 仍应让引导保持已完成。
+func TestOnboardingDoneFallsBackToLegacyTrue(t *testing.T) {
+	useTempAppHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.EnableOnboarding()
+	app.completeOnboarding()
+
+	db, err := openProjectsDBLocked()
+	if err != nil {
+		t.Fatalf("openProjectsDBLocked: %v", err)
+	}
+	if _, err := db.Exec("UPDATE ui_settings SET onboarding_done = 0 WHERE id = 1"); err != nil {
+		_ = db.Close()
+		t.Fatalf("reset onboarding_done: %v", err)
+	}
+	_ = db.Close()
+
+	restarted := NewChatApp(nil, nil, nil, nil)
+	restarted.EnableOnboarding()
+	if !restarted.onboardingDone {
+		t.Fatal("legacy ui-state.json onboardingDone=true should survive a stale SQLite row")
 	}
 }
 

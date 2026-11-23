@@ -1,12 +1,18 @@
 import {
+  AttachmentMeta,
   AutomationCreateOptions,
   AutomationItem,
   AutomationStatus,
+  EffectivePlugin,
   FileNode,
+  GitDiffResponse,
+  GitStatusResponse,
   MCPServerView,
   MemoryDetail,
   MemoryFileInfo,
   ModelsResponse,
+  PluginDiagnosticItem,
+  PluginMarketplacesResponse,
   ProjectItem,
   SessionMeta,
   SessionSearchHit,
@@ -100,6 +106,8 @@ export const api = {
       title?: string;
       pinned?: boolean;
       archived?: boolean;
+      projectId?: string;
+      groupId?: string;
       providerId?: string;
       modelId?: string;
       reasoningLevel?: string;
@@ -129,13 +137,15 @@ export const api = {
   async submitMessage(
     id: string,
     text: string,
-    clientRef?: string
+    clientRef?: string,
+    attachments?: AttachmentMeta[]
   ): Promise<SubmitResponse> {
     return request<SubmitResponse>(`/api/sessions/${encodeURIComponent(id)}/submit`, {
       method: 'POST',
       body: JSON.stringify({
         text,
         clientRef,
+        attachments,
       }),
     });
   },
@@ -334,7 +344,102 @@ export const api = {
     return res.servers || [];
   },
 
-  // 8. SSE 实时事件订阅器
+  // 13. 多模态附件上传 (v1.2)
+  async uploadAttachments(files: File[]): Promise<AttachmentMeta[]> {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('file', file);
+    }
+    const res = await fetch(`${BASE_URL}/api/attachments`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      let errMsg = `Upload failed: ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson.error) errMsg = errJson.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    const data = await res.json();
+    return data.attachments || [];
+  },
+
+  // 14. 插件市场与生命周期 (v1.6)
+  async getPluginMarketplaces(params?: {
+    query?: string;
+    category?: string;
+    marketplace?: string;
+    installed?: boolean;
+  }): Promise<PluginMarketplacesResponse> {
+    const sp = new URLSearchParams();
+    if (params?.query) sp.set('q', params.query);
+    if (params?.category) sp.set('category', params.category);
+    if (params?.marketplace) sp.set('marketplace', params.marketplace);
+    if (params?.installed !== undefined) sp.set('installed', String(params.installed));
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<PluginMarketplacesResponse>(`/api/plugins/marketplaces${qs}`);
+  },
+
+  async refreshPluginMarketplaces(): Promise<{ ok: boolean; refreshed: number }> {
+    return request<{ ok: boolean; refreshed: number }>('/api/plugins/marketplaces/refresh', {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  async getInstalledPlugins(): Promise<EffectivePlugin[]> {
+    const res = await request<{ count: number; plugins: EffectivePlugin[] }>('/api/plugins/installed');
+    return res.plugins || [];
+  },
+
+  async installPlugin(params: {
+    id?: string;
+    name: string;
+    marketplace?: string;
+  }): Promise<{ ok: boolean; message: string; plugin: any }> {
+    return request<{ ok: boolean; message: string; plugin: any }>('/api/plugins/install', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async togglePlugin(id: string): Promise<{ ok: boolean; enabled: boolean; id: string }> {
+    return request<{ ok: boolean; enabled: boolean; id: string }>(
+      `/api/plugins/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST', body: '{}' }
+    );
+  },
+
+  async deletePlugin(id: string): Promise<{ ok: boolean; id: string }> {
+    return request<{ ok: boolean; id: string }>(
+      `/api/plugins/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async getPluginDiagnostics(): Promise<{ diagnostics: PluginDiagnosticItem[] }> {
+    return request<{ diagnostics: PluginDiagnosticItem[] }>('/api/plugins/diagnostics');
+  },
+
+  // 15. Git 状态与差异 (v1.2)
+  async getGitStatus(workspacePath?: string): Promise<GitStatusResponse> {
+    const q = workspacePath ? `?workspace=${encodeURIComponent(workspacePath)}` : '';
+    return request<GitStatusResponse>(`/api/git/status${q}`);
+  },
+
+  async getGitDiff(file?: string, workspacePath?: string): Promise<GitDiffResponse> {
+    const sp = new URLSearchParams();
+    if (file) sp.set('file', file);
+    if (workspacePath) sp.set('workspace', workspacePath);
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<GitDiffResponse>(`/api/git/diff${qs}`);
+  },
+
+  // 16. SSE 实时事件订阅器
   subscribeEvents(
     sessionId: string,
     fromSeq: number,
@@ -344,7 +449,7 @@ export const api = {
     const url = `/api/sessions/${encodeURIComponent(sessionId)}/events?fromSeq=${fromSeq}`;
     const eventSource = new EventSource(url);
 
-    eventSource.onmessage = (e) => {
+    const handleMessage = (e: MessageEvent) => {
       try {
         const data: TurnEvent = JSON.parse(e.data);
         onEvent(data);
@@ -353,11 +458,37 @@ export const api = {
       }
     };
 
+    // 默认 message 事件
+    eventSource.onmessage = handleMessage;
+
+    // 关键修复：当服务端推送带有 event: %s 自定义事件类型时，W3C 标准规范不会触发 onmessage，
+    // 必须为具体事件类型注册 addEventListener，否则浏览器将静默丢弃所有流式增量事件！
+    const KNOWN_EVENT_TYPES = [
+      'turn.started',
+      'step.started',
+      'reasoning.delta',
+      'text.delta',
+      'tool.start',
+      'tool.end',
+      'permission.asked',
+      'question.asked',
+      'plan.approval.asked',
+      'subagent',
+      'turn.finished',
+    ];
+
+    for (const evType of KNOWN_EVENT_TYPES) {
+      eventSource.addEventListener(evType, handleMessage as EventListener);
+    }
+
     eventSource.onerror = (e) => {
       if (onError) onError(e);
     };
 
     return () => {
+      for (const evType of KNOWN_EVENT_TYPES) {
+        eventSource.removeEventListener(evType, handleMessage as EventListener);
+      }
       eventSource.close();
     };
   },

@@ -261,6 +261,30 @@ type InstalledRecord struct {
 - 拉取失败：提示错误原因，保留旧快照，不伪造条目；
 - 插件启动失败：给可执行诊断（缺执行位提示 `chmod +x <path>`、缺 Node/Python 提示安装运行时）。
 
+### 9.6 默认启用策略（2026-11-24）
+
+内置插件的默认启用集合只保留**通用、无需 ZCode 账号或 ZCode 前端协议的本地能力**：
+
+| 插件 | 默认 | 理由 |
+| --- | --- | --- |
+| `documents` / `pdf` / `presentations` / `spreadsheets` | 开启 | 通用 Office/文档 MCP，可脱离 ZCode 运行 |
+| `browser-use` | 关闭 | 技能依赖 `agent.browsers`，Go 版当前没有对应浏览器自动化后端 |
+| `skill-creator` | 关闭 | 创建 ZCode 风格 SKILL.md；由用户按需启用，不作为默认能力 |
+| `plugin-creator` | 关闭 | 生成 ZCode 插件清单与本地市场，和 Go 版插件模型不一致 |
+| `zcode-guide` | 关闭 | 只讲解 ZCode 的命令、Hooks、MCP、插件与技能配置 |
+| `image-search` / `zcode-site` / `computer-use` / `node-repl-host` | 关闭 | 依赖 ZCode 账号、云端服务或 CUA broker |
+
+规则：
+
+1. 默认值只影响“没有显式启用记录”的内置插件；用户在
+   `config.json.plugins.enabledPlugins` 的显式 `true/false` 始终优先。
+2. 默认关闭不等于从市场删除；用户仍可在插件详情页主动启用，并看到对应诊断。
+3. 新增默认可信插件前，必须证明它不依赖 ZCode 账号、Electron 前端、CUA broker
+   或 Go 版不存在的宿主工具。
+
+验收：`internal/ui/plugin_icon_test.go::TestDefaultEnabledExcludesZCodeSpecificPlugins`
+同时断言 Office 四件套默认开启、其余八个 ZCode/宿主强耦合插件仍关闭。
+
 ---
 
 ## 10. 运行时增强：配置、诊断、更新与远端 MCP

@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Save,
   ScrollText,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { api } from '../../services/api';
@@ -114,14 +113,14 @@ export const SettingsView: React.FC = () => {
         flex: 1,
         height: '100%',
         overflowY: 'auto',
-        backgroundColor: 'var(--color-bg-layout)',
+        backgroundColor: 'transparent',
       }}
     >
       <div
         style={{
-          padding: '22px 28px 18px 28px',
-          borderBottom: '1px solid var(--color-border)',
-          backgroundColor: 'var(--color-bg-container)',
+          padding: '20px 24px 16px 24px',
+          borderBottom: '1px solid var(--color-border-secondary)',
+          backgroundColor: 'transparent',
           display: 'flex',
           alignItems: 'center',
           gap: 10,
@@ -132,8 +131,8 @@ export const SettingsView: React.FC = () => {
             width: 32,
             height: 32,
             borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--color-primary-bg)',
-            color: 'var(--color-primary)',
+            backgroundColor: 'var(--color-fill-tertiary)',
+            color: 'var(--color-text-secondary)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -142,8 +141,8 @@ export const SettingsView: React.FC = () => {
           <ScrollText size={17} />
         </div>
         <div>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>设置</div>
-          <div style={{ fontSize: 11.5, color: 'var(--color-text-tertiary)' }}>
+          <div style={{ fontSize: 20, fontWeight: 600 }}>设置</div>
+          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
             个性化指令、MCP 服务器与已装载技能
           </div>
         </div>
@@ -152,7 +151,7 @@ export const SettingsView: React.FC = () => {
       <div style={{ maxWidth: 1000, margin: '0 auto', padding: '22px 28px 48px 28px' }}>
         {/* 个性化指令 */}
         <Section
-          icon={<Sparkles size={14} />}
+          icon={<ScrollText size={14} />}
           title="个性化指令"
           desc={instructions ? instructions.filePath : '每轮对话注入系统提示词'}
           action={
@@ -175,10 +174,10 @@ export const SettingsView: React.FC = () => {
                   padding: '5px 12px',
                   borderRadius: 'var(--radius-sm)',
                   backgroundColor: dirty && !overLimit ? 'var(--color-primary)' : 'var(--color-bg-container-secondary)',
-                  color: dirty && !overLimit ? '#fff' : 'var(--color-text-quaternary)',
+                  color: dirty && !overLimit ? 'var(--color-primary-foreground)' : 'var(--color-text-quaternary)',
                   fontSize: 12,
                   fontWeight: 500,
-                  border: '1px solid var(--color-border)',
+                  border: '1px solid var(--color-border-secondary)',
                 }}
               >
                 {saving ? (
@@ -208,7 +207,7 @@ export const SettingsView: React.FC = () => {
                   borderRadius: 'var(--radius-sm)',
                   border: `1px solid ${overLimit ? 'var(--color-error)' : 'var(--color-border)'}`,
                   backgroundColor: 'var(--color-bg-container-secondary)',
-                  fontSize: 12.5,
+                  fontSize: 12,
                   lineHeight: 1.6,
                   color: 'var(--color-text)',
                   resize: 'vertical',
@@ -232,7 +231,7 @@ export const SettingsView: React.FC = () => {
                 </span>
               </div>
               {instructionsError && (
-                <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--color-error)' }}>
+                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--color-error)' }}>
                   {instructionsError}
                 </div>
               )}
@@ -271,11 +270,11 @@ export const SettingsView: React.FC = () => {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <Cpu size={12} color="var(--color-primary)" />
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>{srv.name}</span>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>{srv.name}</span>
                     {srv.disabled && (
                       <span
                         style={{
-                          fontSize: 10,
+                          fontSize: 11,
                           padding: '0 6px',
                           borderRadius: 'var(--radius-full)',
                           color: 'var(--color-warning)',
@@ -311,11 +310,11 @@ export const SettingsView: React.FC = () => {
                         <span
                           key={k}
                           style={{
-                            fontSize: 10,
+                            fontSize: 11,
                             padding: '1px 5px',
                             borderRadius: 'var(--radius-xs)',
                             backgroundColor: 'var(--color-bg-container)',
-                            border: '1px solid var(--color-border)',
+                            border: '1px solid var(--color-border-secondary)',
                             color: 'var(--color-text-tertiary)',
                             fontFamily: 'var(--font-mono)',
                           }}
@@ -333,7 +332,7 @@ export const SettingsView: React.FC = () => {
 
         {/* 已装载技能 */}
         <Section
-          icon={<Sparkles size={14} />}
+          icon={<Plug size={14} />}
           title="已装载技能"
           desc={`${skills.length} 个`}
           action={
@@ -368,7 +367,7 @@ export const SettingsView: React.FC = () => {
                 >
                   <div
                     style={{
-                      fontSize: 12.5,
+                      fontSize: 12,
                       fontWeight: 600,
                       fontFamily: 'var(--font-mono)',
                       marginBottom: 4,
@@ -378,7 +377,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                   <div
                     style={{
-                      fontSize: 11.5,
+                      fontSize: 12,
                       color: 'var(--color-text-secondary)',
                       lineHeight: 1.5,
                       display: '-webkit-box',
@@ -418,7 +417,7 @@ export const SettingsView: React.FC = () => {
               width: 'min(600px, 100%)',
               height: '100%',
               backgroundColor: 'var(--color-bg-container)',
-              borderLeft: '1px solid var(--color-border)',
+              borderLeft: '1px solid var(--color-border-secondary)',
               boxShadow: 'var(--shadow-lg)',
               display: 'flex',
               flexDirection: 'column',
@@ -427,7 +426,7 @@ export const SettingsView: React.FC = () => {
             <div
               style={{
                 padding: '16px 18px',
-                borderBottom: '1px solid var(--color-border)',
+                borderBottom: '1px solid var(--color-border-secondary)',
                 display: 'flex',
                 alignItems: 'flex-start',
                 justifyContent: 'space-between',
@@ -509,8 +508,8 @@ const Section: React.FC<{
       padding: '16px 18px',
       borderRadius: 'var(--radius-md)',
       backgroundColor: 'var(--color-bg-container)',
-      border: '1px solid var(--color-border)',
-      boxShadow: 'var(--shadow-sm)',
+      border: '1px solid var(--color-border-secondary)',
+      boxShadow: 'none',
       marginBottom: 16,
     }}
   >
@@ -525,7 +524,7 @@ const Section: React.FC<{
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <span style={{ color: 'var(--color-primary)', display: 'inline-flex' }}>{icon}</span>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>{title}</span>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>{title}</span>
         {desc && (
           <span
             style={{
@@ -550,7 +549,7 @@ const iconBtnStyle: React.CSSProperties = {
   width: 28,
   height: 28,
   borderRadius: 'var(--radius-sm)',
-  border: '1px solid var(--color-border)',
+  border: '1px solid var(--color-border-secondary)',
   color: 'var(--color-text-secondary)',
   display: 'inline-flex',
   alignItems: 'center',

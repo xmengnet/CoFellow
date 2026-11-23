@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
@@ -22,5 +26,79 @@ func appModal(c *ui.Context, open *bool, width float32, build func()) {
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
 
 		panel.Children(build)
+	})
+}
+
+// appConfirmProps 描述一个统一确认框。业务状态仍归调用方所有，这里只负责
+// 与模型编辑弹窗一致的外壳、间距、危险色和按钮视觉。
+type appConfirmProps struct {
+	Title        string
+	Description  string
+	Items        []string
+	ConfirmLabel string
+	Danger       bool
+	OnConfirm    func()
+}
+
+// appConfirm 用 appModal 渲染二次确认框。
+// 不要再直接拼 ui.DialogBase：项目、归档、MCP、钩子的确认框必须共用同一层
+// 遮罩、圆角、阴影和按钮样式，否则设置页会出现多套肉眼可见的弹窗皮肤。
+func appConfirm(c *ui.Context, open *bool, width float32, p appConfirmProps) {
+	if !*open {
+		return
+	}
+	tk := theme.TokensOf(c)
+
+	appModal(c, open, width, func() {
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			display.Text(c, p.Title, display.TextProps{FontSize: FontTitle, Strong: true})
+			if p.Description != "" {
+				display.Text(c, p.Description, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall,
+				})
+			}
+
+			if len(p.Items) > 0 {
+				shown := p.Items
+				if len(shown) > 6 {
+					shown = shown[:6]
+				}
+				ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).Gap(2).
+					Background(tk.FillTertiary).Children(func() {
+					for _, item := range shown {
+						display.Text(c, item, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+					}
+					if len(p.Items) > len(shown) {
+						display.Text(c, fmt.Sprintf("等 %d 个", len(p.Items)), display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption,
+						})
+					}
+				})
+			}
+
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
+				if action.Button(c, "取消", action.ButtonProps{
+					Variant: action.Default, Size: theme.Middle,
+				}).Clicked() {
+					*open = false
+				}
+				confirmLabel := p.ConfirmLabel
+				if confirmLabel == "" {
+					confirmLabel = "确认"
+				}
+				confirm := action.Button(c, confirmLabel, action.ButtonProps{
+					Variant: action.Default, Size: theme.Middle,
+				})
+				if p.Danger {
+					confirm.Background(tk.ErrorFill).Border(1, tk.ErrorBorder).TextColor(tk.ErrorText)
+				}
+				if confirm.Clicked() {
+					if p.OnConfirm != nil {
+						p.OnConfirm()
+					}
+					*open = false
+				}
+			})
+		})
 	})
 }

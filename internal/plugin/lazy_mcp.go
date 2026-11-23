@@ -93,7 +93,7 @@ func (p *Projector) registerLazyMCP(ctx context.Context, candidates []projection
 		for srvName, srvCfg := range manifest.MCPServers {
 			// 懒启动只针对 stdio 子进程。HTTP/SSE 没有进程成本，直接连上并入清单，
 			// 交给 projectMCPLocked 的远程分支；否则远程 MCP 工具会因为跳过而消失。
-			if strings.TrimSpace(srvCfg.Command) == "" {
+			if isRemoteMCPServer(srvCfg) || strings.TrimSpace(srvCfg.Command) == "" {
 				remoteTools, err := p.projectMCPLocked(ctx, inst, &Manifest{
 					Name:       manifest.Name,
 					Version:    manifest.Version,

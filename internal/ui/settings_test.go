@@ -285,9 +285,24 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	// 20 = 基础设置 7 + Agent 能力 8 + 数据与统计 5（新增「导入 ZCode 数据」）。
-	if total != 20 {
-		t.Errorf("expected 20 nav sections (7 + 8 + 5), got %d", total)
+	// 15 = 基础设置 4 + Agent 能力 7 + 数据与统计 4。
+	if total != 15 {
+		t.Errorf("expected 15 nav sections (4 + 7 + 4), got %d", total)
+	}
+}
+
+// TestSettingsNavOmitsUnimplementedSections 设置页不再展示没有实现的分区。
+func TestSettingsNavOmitsUnimplementedSections(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionGeneral)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	for _, removed := range []string{"浏览器控制", "远程设备", "电脑控制", "命令", "数据同步"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Errorf("unimplemented settings section %q must not be rendered", removed)
+		}
 	}
 }
 
@@ -300,7 +315,7 @@ func TestSettingsSectionTitleHierarchy(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	page, ok := tt.Find("技能")
+	page, ok := tt.Find("技能与工具")
 	if !ok {
 		t.Fatal("page title missing")
 	}

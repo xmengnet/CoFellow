@@ -1,0 +1,204 @@
+/* 底部终端抽屉容器 (Bottom Terminal Drawer) */
+.terminal-drawer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  position: relative;
+  border-top: 1px solid var(--color-border-secondary);
+  background: #0e1013;
+  z-index: 30;
+  overflow: hidden;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12);
+}
+
+[data-theme='light'] .terminal-drawer {
+  background: #ffffff;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.04);
+}
+
+.terminal-drawer--fullscreen {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 60 !important;
+  border-top: none !important;
+}
+
+/* 抽屉顶部水平拖拽把手 (4px) */
+.terminal-drawer-resizer {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 40;
+  user-select: none;
+}
+
+.terminal-drawer-resizer::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: transparent;
+  transition: background 150ms ease;
+}
+
+.terminal-drawer-resizer:hover::after,
+.terminal-drawer-resizer--dragging::after {
+  background: var(--color-primary);
+}
+
+/* 抽屉顶栏 (TabStrip) */
+.terminal-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 8px;
+  background: #14161a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  user-select: none;
+  flex: none;
+}
+
+[data-theme='light'] .terminal-drawer-header {
+  background: #f8fafc;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.terminal-tabs-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 仿 VSCode 的精致终端选项卡 Pill */
+.terminal-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: #1d2026;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  font-weight: 500;
+  color: #e4e4e7;
+  max-width: 480px;
+  overflow: hidden;
+}
+
+[data-theme='light'] .terminal-tab-pill {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  color: #1e293b;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+/* 呼吸指示灯 */
+.terminal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.terminal-dot--connected {
+  background-color: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
+}
+
+.terminal-dot--connecting {
+  background-color: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.6);
+}
+
+.terminal-dot--disconnected,
+.terminal-dot--exited,
+.terminal-dot--error {
+  background-color: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);
+}
+
+.terminal-tab-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.terminal-tab-cwd {
+  font-size: 11px;
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme='light'] .terminal-tab-cwd {
+  color: #64748b;
+}
+
+/* 右侧操作按钮 */
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.terminal-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.terminal-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+}
+
+[data-theme='light'] .terminal-tool-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: #0f172a;
+}
+
+/* xterm 屏幕容器 */
+.terminal-screen-container {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  padding: 6px 12px 10px;
+  overflow: hidden;
+}
+
+.terminal-screen-container .xterm {
+  height: 100%;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+}
+
+.terminal-screen-container .xterm-viewport {
+  overflow-y: auto !important;
+}
+
+/* 拖拽全屏透明遮罩 */
+.terminal-drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  cursor: row-resize;
+}

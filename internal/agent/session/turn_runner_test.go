@@ -46,4 +46,9 @@ func TestTurnRunnerIsUsableThroughInterface(t *testing.T) {
 	// 热更新路径同样要通过接口可用。
 	runner.SetModel(&echoModel{})
 	runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.MaxSteps = 3 })
+
+	// 验证未运行时 Steer 报错
+	if err := runner.Steer(types.NewTextContent("steer")); err == nil {
+		t.Fatal("expected error steering an idle runner")
+	}
 }

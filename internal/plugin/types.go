@@ -12,7 +12,13 @@ type MCPServerConfig struct {
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
-	Cwd     string            `json:"cwd,omitempty"`
+	// Headers 用于远程 MCP 的鉴权头，值支持 ${user_config.*} / ${ENV} 展开。
+	Headers map[string]string `json:"headers,omitempty"`
+	// TimeoutMS 是远程建链与单次请求预算；<=0 使用内置默认值。
+	TimeoutMS int `json:"timeoutMs,omitempty"`
+	// ProtocolVersion 为空或 auto 时使用客户端默认协议版本。
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+	Cwd             string `json:"cwd,omitempty"`
 }
 
 // UserConfigItem 描述插件所需的用户配置项（API Key, URL, 端口等）
