@@ -25,6 +25,9 @@ type ModelStepResponse struct {
 	ToolCalls []types.ModelToolCall
 	// Usage 是本次模型调用的 token 用量；供应商未返回时为空。
 	Usage *types.TokenUsage
+	// FinishReason 是供应商的结束原因（如 stop/length/content_filter）。
+	// 只在诊断空响应或异常终态时使用，不参与正常正文渲染。
+	FinishReason string
 }
 
 // ErrInterrupted 表示本轮是被用户主动停止的（ctx 取消），而不是模型或工具失败。
@@ -59,6 +62,12 @@ type MemoryRetriever interface {
 	Recall(ctx context.Context, query string) (string, []string, error)
 }
 
+// DetailedMemoryRetriever 为可选扩展接口，返回带标题、描述与分类的完整记忆条目。
+type DetailedMemoryRetriever interface {
+	MemoryRetriever
+	RecallDetails(ctx context.Context, query string) (string, []types.RecalledMemoryItem, error)
+}
+
 // MemoryExtractor 记忆异步提取器解耦接口
 type MemoryExtractor interface {
 	TriggerAsync(history []types.ModelMessage)
@@ -78,8 +87,15 @@ type ToolEvent struct {
 
 // TurnLoopOptions 执行循环配置
 type TurnLoopOptions struct {
-	MaxSteps      int
-	BudgetOpts    corecontext.BudgetOptions
+	// MaxSteps 是步数提醒阈值，不是硬上限。
+	//
+	// 超过后往本轮上下文注入一次模型可见提醒，轮次继续跑直到模型不再请求工具
+	// （对齐原版 ZCode：tool call 数量不设硬停止条件）。
+	// <= 0 时由 normalizeTurnOptions 填 15。
+	MaxSteps   int
+	BudgetOpts corecontext.BudgetOptions
+	// Summarizer 用于模型总结式压缩；为 nil 时退回本地裁剪（EnforceBudget）。
+	Summarizer    corecontext.Summarizer
 	Retriever     MemoryRetriever
 	Extractor     MemoryExtractor
 	SystemPrompt  string
@@ -122,8 +138,10 @@ type TurnLoop struct {
 	// providerID / modelID 是当前模型身份，用于统计的模型归属。
 	// 与 model 同属 stateMu：每一步读取时取同一份快照，保证「流式中切模型从下一步生效」
 	// 时，用量也归到下一步实际生效的模型。
-	providerID string
-	modelID    string
+	providerID       string
+	modelID          string
+	modelFingerprint string
+	reasoningLevel   string
 
 	usageMu          sync.Mutex
 	lastUsage        types.TokenUsage
@@ -138,6 +156,29 @@ type TurnLoop struct {
 
 	steerMu   sync.Mutex
 	steerMsgs []types.ModelMessageContent
+
+	// turnAdded 记录本轮**新产生**的消息（assistant 回复、tool 结果、steer 输入），
+	// 不含调用方传入的历史。
+	//
+	// 为什么需要它：模型请求里携带的历史会被 EnforceBudget 裁剪，
+	// 不能拿裁剪后的数组去覆盖会话 transcript（否则压缩即永久删除原文）。
+	// seat 只用这里的增量往 transcript 追加，投影由 Session.ActiveContext 单独维护。
+	turnAdded []types.ModelMessage
+
+	// compactBoundary 是本轮产生的压缩边界（如果有）。
+	// 它描述「模型这次只看到了 summary + 尾部」，真正落盘由 seat 写进 Session.ActiveContext；
+	// transcript 不会被裁剪（方案 B）。
+	compactBoundary *types.CompactBoundary
+
+	// rapidRefillCount / toolBatchSinceCompact 是「压缩后立刻又超窗」的熔断计数。
+	// 与连续失败计数分开：前者衡量是否有实际进展，后者衡量压缩本身是否可用。
+	rapidRefillCount      int
+	toolBatchSinceCompact int
+
+	// lastRequestHistory 是最近一次真正发给模型的完整历史。
+	// reactive 必须基于它压缩：请求前预压缩可能已经把历史压得很小，
+	// 再压一次只会「摘要比原文还大」，救不回真正的超窗。
+	lastRequestHistory []types.ModelMessage
 }
 
 // ContextBreakdown 是 types.ContextBreakdown 的别名：分类占用的唯一事实来源
@@ -279,6 +320,38 @@ func (l *TurnLoop) SetModel(m ModelClient) {
 	l.model = m
 }
 
+// SetModelFingerprint 记录构造当前客户端所用的完整模型配置指纹。
+//
+// 只比较 (ProviderID, ModelID) 不够：同一个模型改了 BaseURL / APIKey / 协议 /
+// 上下文窗口 / 输出上限 / 思考档位时，旧的客户端仍然带着旧参数发请求，
+// 表现为「设置里改了，实际请求没变」。指纹只用于热切换判定，不进入请求。
+func (l *TurnLoop) SetModelFingerprint(fingerprint string) {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	l.modelFingerprint = fingerprint
+}
+
+// ModelFingerprint 返回当前客户端对应的模型配置指纹（空表示未知）。
+func (l *TurnLoop) ModelFingerprint() string {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.modelFingerprint
+}
+
+// SetModelReasoningLevel 记录当前客户端使用的思考档位（诊断与热切换验证用）。
+func (l *TurnLoop) SetModelReasoningLevel(level string) {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	l.reasoningLevel = level
+}
+
+// ModelReasoningLevel 返回当前客户端使用的思考档位。
+func (l *TurnLoop) ModelReasoningLevel() string {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.reasoningLevel
+}
+
 // SetModelInfo 设置当前模型身份（供应商 + 模型 ID），只用于使用统计的模型归属。
 // ModelClient 接口不携带身份，因此必须与 SetModel 成对调用；
 // 身份不参与网络请求，也不影响任何执行语义。
@@ -347,6 +420,233 @@ func (l *TurnLoop) turnIDSnapshot() string {
 	return l.turnID
 }
 
+// resetTurnAdded 清空本轮新增消息的收集器（由 turnMu 串行保护）。
+func (l *TurnLoop) resetTurnAdded() {
+	l.turnAdded = nil
+	l.compactBoundary = nil
+	l.rapidRefillCount = 0
+	l.toolBatchSinceCompact = 0
+	// lastRequestHistory 只服务于本轮内的 reactive 压缩重放，
+	// 轮次结束就不该再占着最后一次请求的整份历史切片。
+	// 不清的话它会一直跟着 TurnLoop 活到下一次请求覆盖为止。
+	l.lastRequestHistory = nil
+}
+
+// noteAdded 记录一条本轮新产生的消息，供 seat 追加到 transcript。
+//
+// 只收「本轮新增」而不是整个请求历史：请求历史里可能混着 system 提示词
+// 与压缩裁剪后的投影，把它们写回 transcript 会污染完整历史。
+func (l *TurnLoop) noteAdded(msg types.ModelMessage) {
+	l.turnAdded = append(l.turnAdded, msg)
+}
+
+// TurnAddedMessages 返回本轮新产生的消息（不含调用方传入的历史）。
+//
+// 调用方只能在轮次结束后读取；返回值是副本，避免调用方 append 污染内部切片。
+// 中断轮同样包含已产生的内容——半轮输出不能丢。
+func (l *TurnLoop) TurnAddedMessages() []types.ModelMessage {
+	return append([]types.ModelMessage(nil), l.turnAdded...)
+}
+
+// TurnCompactBoundary 返回本轮产生的压缩边界；没有压缩时为 nil。
+func (l *TurnLoop) TurnCompactBoundary() *types.CompactBoundary {
+	if l.compactBoundary == nil {
+		return nil
+	}
+	b := *l.compactBoundary
+	return &b
+}
+
+// noteCompactTrim 把预算裁剪转换成压缩边界。
+//
+// 当前阶段还没有模型摘要：先用固定提示作为 summary（与原 EnforceBudget
+// 插入的提示一致），保证语义可解释；后续接摘要时只替换这里的 summary 文本。
+func (l *TurnLoop) noteCompactTrim(trim *corecontext.BudgetTrim) {
+	if trim == nil || trim.DroppedFromID == "" || trim.DroppedToID == "" {
+		// 旧数据缺少 ID 时不能建边界：宁可让本轮走旧的裁剪语义，
+		// 也不写入一个无法定位的边界（会在下次加载时被 Normalize 丢弃）。
+		return
+	}
+	l.compactBoundary = &types.CompactBoundary{
+		ID:              fmt.Sprintf("cmp_%d", time.Now().UnixNano()),
+		Summary:         "[System Note: Earlier conversation turns were compacted to fit the model context window. Continue from the preserved messages below.]",
+		CoverFromID:     trim.DroppedFromID,
+		CoverToID:       trim.DroppedToID,
+		PreservedFromID: trim.KeptFromID,
+		PreTokens:       trim.PreTokens,
+		PostTokens:      trim.PostTokens,
+		Trigger:         "auto",
+		CreatedAt:       time.Now(),
+	}
+}
+
+// compactHistory 执行一次上下文压缩，并把「压缩发生」作为事件广播出去。
+//
+// 顺序不可交换：先判断是否需要压缩（估算 token 超过预算），
+// 再尝试摘要；摘要失败必须回退到本地裁剪，不能中断用户轮次。
+// 无论哪条路径成功，都发一条 EventContextCompacted 让 UI 显示分隔提示。
+func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []types.ModelMessage, opts TurnLoopOptions) []types.ModelMessage {
+	preTokens := corecontext.EstimateTokens(history)
+	if preTokens <= opts.BudgetOpts.MaxTokens || len(history) <= 4 {
+		return history
+	}
+
+	if opts.Summarizer != nil {
+		projected, boundary, err := corecontext.CompactWithSummary(
+			ctx, history, opts.BudgetOpts, opts.Summarizer, "auto",
+		)
+		if err == nil && boundary != nil {
+			l.compactBoundary = boundary
+			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+				Trigger:    boundary.Trigger,
+				PreTokens:  boundary.PreTokens,
+				PostTokens: boundary.PostTokens,
+			})
+			return projected
+		}
+		// 摘要失败不阻断轮次：继续走本地裁剪，并把原因留给日志/诊断。
+	}
+
+	trimmed, trim, _ := corecontext.EnforceBudgetWithTrim(history, opts.BudgetOpts)
+	if trim != nil {
+		l.noteCompactTrim(trim)
+		if l.compactBoundary != nil {
+			l.compactBoundary.Trigger = "local"
+			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+				Trigger:    l.compactBoundary.Trigger,
+				PreTokens:  l.compactBoundary.PreTokens,
+				PostTokens: l.compactBoundary.PostTokens,
+			})
+		}
+	}
+	return trimmed
+}
+
+// isContextOverflowError 判断模型错误是否为「输入上下文超窗」。
+//
+// 不只会是 HTTP 400：不同网关用 413/422，OpenAI 兼容端点还会在 200 的
+// finish_reason 里报。文案兜底与 state 码结合，避免漏判。
+// 必须排除 output token 截断（那是续写问题，不是输入超窗）。
+func isContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "max_tokens") || strings.Contains(msg, "output token") {
+		return false
+	}
+	candidates := []string{
+		"context_length_exceeded",
+		"context window exceeded",
+		"context_window_exceeded",
+		"prompt is too long",
+		"prompt too long",
+		"input is too long",
+		"context exceeded",
+		"too many tokens",
+	}
+	for _, c := range candidates {
+		if strings.Contains(msg, c) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "context") &&
+		(strings.Contains(msg, "too long") || strings.Contains(msg, "exceed"))
+}
+
+// reactiveCompact 在超窗后压缩一次历史，返回是否成功。
+//
+// 顺序：先摘要压缩；没有摘要器或摘要失败时回退本地裁剪。
+// 两项都失败则返回 false，由调用方把原错误交给用户。
+//
+// rapid refill 熔断：如果连续 3 次压缩都发生在不足 3 个工具批次之内，
+// 说明上下文在被反复「压回阈值以上」，继续压只会空转，此时直接放弃。
+func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history []types.ModelMessage, opts TurnLoopOptions) ([]types.ModelMessage, bool) {
+	l.rapidRefillCount++
+	if l.rapidRefillCount >= 3 && l.toolBatchSinceCompact < 3 {
+		types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+			Trigger: "blocked",
+		})
+		return nil, false
+	}
+
+	if opts.Summarizer != nil {
+		// 先保留最近 1 轮（尽量少丢现场）；若已压得只剩一轮、没有可总结的轮次，
+		// 再退一步连保留段一起总结。两次都要求「投影确实变小」，否则视为失败。
+		var projected []types.ModelMessage
+		var boundary *types.CompactBoundary
+		for _, keep := range []int{1, 0} {
+			o := opts.BudgetOpts
+			o.KeepRecentGroups = keep
+			o.KeepRecentGroupsSet = true
+			o.ForceTrim = true
+			// 模型已经明确报超窗：说明本地估算低估了真实占用。
+			// 把目标预算按比例收紧，确保这次压缩真的让投影变小，而不是再次撞窗。
+			o.MaxTokens = tightenedBudget(o.MaxTokens)
+			p, b, err := corecontext.CompactWithSummary(ctx, history, o, opts.Summarizer, "reactive")
+			if err == nil && b != nil && corecontext.EstimateTokens(p) < corecontext.EstimateTokens(history) {
+				projected, boundary = p, b
+				break
+			}
+		}
+		if boundary != nil {
+			l.compactBoundary = boundary
+			l.toolBatchSinceCompact = 0
+			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+				Trigger:    boundary.Trigger,
+				PreTokens:  boundary.PreTokens,
+				PostTokens: boundary.PostTokens,
+			})
+			return projected, true
+		}
+	}
+
+	fallbackOpts := opts.BudgetOpts
+	fallbackOpts.MaxTokens = tightenedBudget(fallbackOpts.MaxTokens)
+	fallbackOpts.ForceTrim = true
+	trimmed, trim, modified := corecontext.EnforceBudgetWithTrim(history, fallbackOpts)
+	if !modified || trim == nil {
+		return nil, false
+	}
+	trim.PreTokens = corecontext.EstimateTokens(history)
+	l.compactBoundary = &types.CompactBoundary{
+		ID:              fmt.Sprintf("cmp_%d", time.Now().UnixNano()),
+		Summary:         "[System Note: Earlier conversation turns were compacted to fit the model context window. Continue from the preserved messages below.]",
+		CoverFromID:     trim.DroppedFromID,
+		CoverToID:       trim.DroppedToID,
+		PreservedFromID: trim.KeptFromID,
+		PreTokens:       trim.PreTokens,
+		PostTokens:      trim.PostTokens,
+		Trigger:         "reactive",
+		CreatedAt:       time.Now(),
+	}
+	l.toolBatchSinceCompact = 0
+	types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+		Trigger:    "reactive",
+		PreTokens:  trim.PreTokens,
+		PostTokens: trim.PostTokens,
+	})
+	return trimmed, true
+}
+
+// tightenedBudget 在模型已报超窗时把目标预算收紧一档。
+//
+// 为什么不能沿用原预算：本地估算只有「字符/3」，对中文、代码和工具 JSON
+// 都会低估；模型真实拒收时，用同一个预算再裁一次往往仍然超窗。
+// 直接按 60% 目标压缩，才能保证这次 reactive 有实际效果。
+func tightenedBudget(max int) int {
+	if max <= 0 {
+		return 0
+	}
+	target := max * 6 / 10
+	// 小预算（测试或极小窗口模型）不能因为「低于 2048」就放弃收紧，
+	// 否则 reactive 会在已经超窗的上下文上原样重试。
+	if target < 1 {
+		target = max
+	}
+	return target
+}
+
 // emitTurnFinished 发轮次终态事件。
 //
 // 用 LastTurnDetail 而不是 LastTurnUsage：adapter 需要完整的一轮事实
@@ -390,11 +690,14 @@ func (l *TurnLoop) recordStep(start time.Time, dur time.Duration, providerID, mo
 		step.InputTokens = n.PromptTokens
 		step.OutputTokens = n.CompletionTokens
 		step.CachedTokens = n.CachedTokens
+		step.CacheWriteTokens = n.CacheWriteTokens
+		step.ContextTokens = n.PromptTokens
 		step.TotalTokens = n.TotalTokens
 	} else {
 		// 无真实 usage：用字符启发式估算，并显式标记。
 		estimated := corecontext.EstimateTokens(history)
 		step.InputTokens = estimated
+		step.ContextTokens = estimated
 		step.TotalTokens = estimated
 		step.Estimated = true
 	}
@@ -435,7 +738,11 @@ func (l *TurnLoop) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageR
 		rec.InputTokens += step.InputTokens
 		rec.OutputTokens += step.OutputTokens
 		rec.CachedTokens += step.CachedTokens
+		rec.CacheWriteTokens += step.CacheWriteTokens
 		rec.TotalTokens += step.TotalTokens
+		// 上下文水位取最后一步，而不是整轮累加；多步工具调用会重发历史，
+		// 累加值会越来越大，却与「当前窗口还剩多少」无关。
+		rec.ContextTokens = step.ContextTokens
 		rec.Estimated = rec.Estimated || step.Estimated
 	}
 	for _, tool := range rec.Tools {
@@ -493,6 +800,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	l.steerMu.Unlock()
 
 	l.resetUsage()
+	l.resetTurnAdded()
 	opts := l.optionsSnapshot()
 	turnStart := time.Now()
 
@@ -525,9 +833,32 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 	// 2. 记忆两阶段检索 (Pre-turn Memory Recall)
 	var recalledBlock string
+	var recalledItems []types.RecalledMemoryItem
 	if opts.Retriever != nil {
-		recalled, _, _ := opts.Retriever.Recall(ctx, userPrompt)
-		recalledBlock = recalled
+		// 记忆召回是内部辅助调用，剥离 TurnSink 避免选择器流式输出污染父轮正文。
+		recallCtx := types.WithoutTurnSink(ctx)
+		if detailed, ok := opts.Retriever.(DetailedMemoryRetriever); ok {
+			recalled, items, _ := detailed.RecallDetails(recallCtx, userPrompt)
+			recalledBlock = recalled
+			recalledItems = items
+		} else {
+			recalled, files, _ := opts.Retriever.Recall(recallCtx, userPrompt)
+			recalledBlock = recalled
+			for _, fn := range files {
+				if fn == "" {
+					continue
+				}
+				recalledItems = append(recalledItems, types.RecalledMemoryItem{
+					Filename: fn,
+					Title:    strings.TrimSuffix(fn, ".md"),
+				})
+			}
+		}
+		if recalledBlock != "" && len(recalledItems) > 0 {
+			types.EmitTurnEventFor(ctx, turnID, types.EventMemoryRecalled, types.MemoryRecalledPayload{
+				Items: recalledItems,
+			})
+		}
 	}
 
 	// 3. 系统提示词自动装配与动态记忆挂载 (当显式配置 SystemPrompt、技能或检索到记忆时注入)
@@ -557,12 +888,22 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}
 	if needAppend {
 		history = append(history, types.ModelMessage{
-			Role:    types.RoleUser,
-			Content: userContent,
+			Role:      types.RoleUser,
+			Content:   userContent,
+			CreatedAt: time.Now(),
 		})
 	}
 
 	stepCount := 0
+	// stepLimitNoticed 保证步数提醒整轮只插一次。
+	stepLimitNoticed := false
+	// pendingReminder 是 LoopGuard 在「工具批次执行前」产生的提醒文本。
+	// 它必须等到下一个 step 的请求前才注入：本批工具结果要先回灌给模型，
+	// 提醒才有可操作的上下文（原版同样在工具批次之后提醒）。
+	pendingReminder := ""
+	// reactiveAttempted 是「本 step 已做过一次超窗压缩重试」的闩锁。
+	// 放在 step 级而不是整轮：工具批次结束后进入新 step，允许再次恢复。
+	reactiveAttempted := false
 	// 本轮工具快照：文件/检索/命令工具的根绑定在实例上，并行会话必须各自一份
 	// （kernel-ui-decoupling-spec.md §5 方案 A）。工作区相同与否都取快照——
 	// 判定「是否同工作区」会让两条路径的语义分叉，而拷贝 20 余项可以忽略。
@@ -582,23 +923,45 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		l.steerMu.Lock()
 		if len(l.steerMsgs) > 0 {
 			for _, sMsg := range l.steerMsgs {
-				history = append(history, types.ModelMessage{
-					Role:    types.RoleUser,
-					Content: sMsg,
-				})
+				steerMsg := types.ModelMessage{
+					Role:      types.RoleUser,
+					Content:   sMsg,
+					CreatedAt: time.Now(),
+				}
+				history = append(history, steerMsg)
+				l.noteAdded(steerMsg)
 			}
 			l.steerMsgs = nil
 		}
 		l.steerMu.Unlock()
 
 		stepCount++
-		if stepCount > opts.MaxSteps {
-			_ = l.machine.Transition(machine.PhaseError)
-			return history, fmt.Errorf("exceeded maximum turn steps (%d), possible loop", opts.MaxSteps)
-		}
+		// 步数上限只是提醒阈值，不是硬停条件。
+		//
+		// 对齐原版 ZCode（model-anomaly-fallbacks.md:7「tool call 数量不设硬停止条件」）：
+		// 探索型任务每 read/glob 都是一步，硬停会把正常的长任务判成死循环。
+		// 超过阈值时往本轮请求历史里插一条模型可见提醒，轮次继续跑，
+		// 直到模型自己不再请求工具。
+		// 提醒只插一次：每步都插会让警告本身占满上下文（原版同一原则）。
+		// 只改 history，不调用 noteAdded —— 提醒属于本轮请求，
+		// 落进 transcript 会让重试/分支/UI 轮次归属错位。
 
-		// 触发 Microcompact 微压缩与全局 Token 预算熔断裁剪
-		history, _ = corecontext.EnforceBudget(history, opts.BudgetOpts)
+		// 触发上下文压缩：优先用模型摘要；摘要不可用/失败时回退到本地裁剪。
+		// 两条路径都只改本轮请求历史（history），transcript 由 seat 按增量落盘。
+		// 先备份压缩前的完整历史：reactive 需要基于「模型真正拒收的那份」重压，
+		// 否则在已压缩的短历史上再压只会越压越大。
+		l.lastRequestHistory = append([]types.ModelMessage(nil), history...)
+		history = l.compactHistory(ctx, turnID, history, opts)
+
+		// 提醒必须插在压缩之后：否则会被本次摘要吸收，模型看不到。
+		if !stepLimitNoticed && opts.MaxSteps > 0 && stepCount > opts.MaxSteps {
+			stepLimitNoticed = true
+			history = append(history, stepLimitReminderMessage(stepCount, opts.MaxSteps))
+		}
+		if pendingReminder != "" {
+			history = append(history, loopGuardReminderMessage(pendingReminder))
+			pendingReminder = ""
+		}
 
 		// 状态机：进入 AwaitingModelResponse
 		if err := l.machine.Transition(machine.PhaseAwaitingModelResponse); err != nil {
@@ -620,83 +983,128 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 子代理的 ctx 从本 ctx 派生，但 emitText 先判 agent scope，所以不会被误判成父轮。
 		resp, err := client.Chat(ctx, history, toolDefs)
 		stepDuration := time.Since(stepStart)
-		if err != nil {
-			_ = l.machine.Transition(machine.PhaseError)
-				// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
-				// 避免丢弃半轮输出导致退出后历史丢失。
-				if resp != nil && (resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0) {
-					assistantMsg := types.ModelMessage{
-						Role:       types.RoleAssistant,
-						Content:    types.NewTextContent(resp.Text),
-						ToolCalls:  resp.ToolCalls,
-						Reasoning:  resp.Reasoning,
-						DurationMs: time.Since(turnStart).Milliseconds(),
-					}
-					history = append(history, assistantMsg)
-				}
-				return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
+		if err != nil && isContextOverflowError(err) && !reactiveAttempted {
+			// Reactive compact：模型明确报「上下文超窗」时，压缩一次并重放当前 step。
+			// 每个 step 只试一次；压缩后再失败就返回原错误，避免无限重试。
+			reactiveAttempted = true
+			// 用真正发给模型的那份历史压缩（预压缩可能已把它缩小，但那不是失败原因）。
+			base := l.lastRequestHistory
+			if len(base) == 0 {
+				base = history
 			}
-			l.recordUsage(resp.Usage)
-			l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
-			l.recordStep(stepStart, stepDuration, providerID, modelID, resp, history)
-
-			// 检查死循环熔断保护 (防止模型对同一工具执行相同参数反复重试)
-			if len(resp.ToolCalls) > 0 {
-				if tripped, reason := l.loopGuard.RecordAndCheck(resp.ToolCalls); tripped {
-					_ = l.machine.Transition(machine.PhaseError)
-					return history, fmt.Errorf("%s", reason)
-				}
-			} else {
-				l.loopGuard.Reset()
-			}
-
-			// 状态机：进入 Streaming
-			if err := l.machine.Transition(machine.PhaseStreaming); err != nil {
-				return history, err
-			}
-
-			if opts.OnStepFinish != nil {
-				opts.OnStepFinish(stepCount, resp)
-			}
-
-			// 没有工具调用 -> 轮次终结
-			if len(resp.ToolCalls) == 0 {
-				assistantMsg := types.ModelMessage{
-					Role: types.RoleAssistant,
-					Content: types.ModelMessageContent{
-						IsText: true,
-						Text:   resp.Text,
-					},
-					Reasoning:  resp.Reasoning,
-					DurationMs: time.Since(turnStart).Milliseconds(),
-				}
-				history = append(history, assistantMsg)
-
-				if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
+			if compacted, ok := l.reactiveCompact(ctx, turnID, base, opts); ok {
+				history = compacted
+				// 不追加任何消息，直接重放本 step。
+				// 状态机不允许 awaiting_model_response 直接回 processing_input，
+				// 先按「错误后自愈」的既有路径回 Idle，再重新进入。
+				_ = l.machine.Transition(machine.PhaseError)
+				l.machine.Reset()
+				if err := l.machine.Transition(machine.PhaseProcessingInput); err != nil {
 					return history, err
 				}
-				_ = l.machine.Transition(machine.PhaseIdle)
-
-				// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
-				if opts.Extractor != nil {
-					opts.Extractor.TriggerAsync(history)
-				}
-
-				return history, nil
+				stepCount--
+				continue
 			}
+		}
+		if err != nil {
+			_ = l.machine.Transition(machine.PhaseError)
+			// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
+			// 避免丢弃半轮输出导致退出后历史丢失。
+			if resp != nil && (resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0) {
+				assistantMsg := types.ModelMessage{
+					Role:       types.RoleAssistant,
+					Content:    types.NewTextContent(resp.Text),
+					ToolCalls:  resp.ToolCalls,
+					Reasoning:  resp.Reasoning,
+					DurationMs: time.Since(turnStart).Milliseconds(),
+					CreatedAt:  time.Now(),
+				}
+				history = append(history, assistantMsg)
+				l.noteAdded(assistantMsg)
+			}
+			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
+		}
+		// 2xx 但没有正文、工具调用和 usage：供应商可能返回了空 choices，
+		// 或把错误写进了一个当前协议不认识的字段。不能把它当成功收尾，
+		// 否则 UI 只留下一轮空白，用户无法排查。保留 finish_reason 作为证据。
+		if resp != nil && strings.TrimSpace(resp.Text) == "" && strings.TrimSpace(resp.Reasoning) == "" &&
+			len(resp.ToolCalls) == 0 && resp.Usage == nil {
+			_ = l.machine.Transition(machine.PhaseError)
+			reason := "模型返回了空响应（没有正文、工具调用或用量）"
+			if trimmed := strings.TrimSpace(resp.FinishReason); trimmed != "" {
+				reason += "；finish_reason=" + trimmed
+			}
+			return history, fmt.Errorf("%s", reason)
+		}
+		l.recordUsage(resp.Usage)
+		l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
+		l.recordStep(stepStart, stepDuration, providerID, modelID, resp, history)
 
-			// 有工具调用 -> 组装 Assistant ToolCalls 消息先进入历史
+		// 重复调用只提醒、不熔断。
+		//
+		// 对齐原版 ZCode（model-anomaly-fallbacks.md §四「只给模型警告，不因为重复本身硬停」）：
+		// 探索任务里重读同一个文件是正常行为，熔断会把「模型正在自纠偏」误判成死循环。
+		// 提醒在这里产生、在下一个 step 的请求前注入（pendingReminder），
+		// 保证本批工具结果已经回灌，模型能看到可操作的新信息。
+		if len(resp.ToolCalls) > 0 {
+			if reason := l.loopGuard.RecordAndCheck(resp.ToolCalls); reason != "" {
+				pendingReminder = reason
+			}
+		} else {
+			l.loopGuard.Reset()
+		}
+
+		// 状态机：进入 Streaming
+		if err := l.machine.Transition(machine.PhaseStreaming); err != nil {
+			return history, err
+		}
+
+		if opts.OnStepFinish != nil {
+			opts.OnStepFinish(stepCount, resp)
+		}
+
+		// 没有工具调用 -> 轮次终结
+		if len(resp.ToolCalls) == 0 {
 			assistantMsg := types.ModelMessage{
 				Role: types.RoleAssistant,
 				Content: types.ModelMessageContent{
 					IsText: true,
 					Text:   resp.Text,
 				},
-				ToolCalls:  resp.ToolCalls,
 				Reasoning:  resp.Reasoning,
-				DurationMs: stepDuration.Milliseconds(),
+				DurationMs: time.Since(turnStart).Milliseconds(),
+				CreatedAt:  time.Now(),
 			}
 			history = append(history, assistantMsg)
+			l.noteAdded(assistantMsg)
+
+			if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
+				return history, err
+			}
+			_ = l.machine.Transition(machine.PhaseIdle)
+
+			// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
+			if opts.Extractor != nil {
+				opts.Extractor.TriggerAsync(history)
+			}
+
+			return history, nil
+		}
+
+		// 有工具调用 -> 组装 Assistant ToolCalls 消息先进入历史
+		assistantMsg := types.ModelMessage{
+			Role: types.RoleAssistant,
+			Content: types.ModelMessageContent{
+				IsText: true,
+				Text:   resp.Text,
+			},
+			ToolCalls:  resp.ToolCalls,
+			Reasoning:  resp.Reasoning,
+			DurationMs: stepDuration.Milliseconds(),
+			CreatedAt:  time.Now(),
+		}
+		history = append(history, assistantMsg)
+		l.noteAdded(assistantMsg)
 
 		// 状态机：调度与执行工具
 		if err := l.machine.Transition(machine.PhaseSchedulingTools); err != nil {
@@ -791,6 +1199,38 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if err := l.machine.Transition(machine.PhaseProcessingInput); err != nil {
 			return history, err
 		}
+		// 工具批次结束 = 这一 step 收尾，下一个 step 重新获得一次 reactive 机会。
+		reactiveAttempted = false
+		l.toolBatchSinceCompact++
+	}
+}
+
+// stepLimitReminderMessage 构造步数软提醒。
+//
+// 为什么用 RoleUser：RoleSystem 会被 Anthropic 适配器提升到请求顶层 system 字段
+// （internal/model/anthropic.go），位置语义丢失且破坏 prompt cache 前缀；
+// RoleUser + 固定文本前缀是与既有 compact「[System Note: ...]」一致的做法。
+// 文本里的 "configured step reminder threshold" 是测试与 UI 过滤用的稳定标记，
+// 改文案必须同步 internal/core/loop/step_limit_test.go 的 marker 常量。
+func stepLimitReminderMessage(stepCount, maxSteps int) types.ModelMessage {
+	return types.ModelMessage{
+		Role: types.RoleUser,
+		Content: types.NewTextContent(fmt.Sprintf(
+			"[System Note: You have passed the configured step reminder threshold (%d steps, limiter not enforced). "+
+				"This is a reminder, not a hard limit — keep working if the task still needs it. "+
+				"If you are going in circles, narrow the scope, summarize what you have, or report the blocker to the user.]",
+			maxSteps,
+		)),
+		CreatedAt: time.Now(),
+	}
+}
+
+// loopGuardReminderMessage 构造重复调用提醒。
+func loopGuardReminderMessage(reason string) types.ModelMessage {
+	return types.ModelMessage{
+		Role:      types.RoleUser,
+		Content:   types.NewTextContent("[System Note: " + reason + "]"),
+		CreatedAt: time.Now(),
 	}
 }
 
@@ -925,14 +1365,17 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		// 工具结算写入本轮明细：调用次数与失败率/耗时都从这里来，
 		// 与 UI 的 OnToolEnd 回调分开记录（回调可缺失，统计不能因此丢数据）。
 		l.recordToolResult(res.ToolName, res.Error != nil, res.DurationMs)
-		*history = append(*history, types.ModelMessage{
+		toolMsg := types.ModelMessage{
 			Role:       types.RoleTool,
 			ToolCallID: res.ToolCallID,
 			Content: types.ModelMessageContent{
 				IsText: true,
 				Text:   res.Output,
 			},
-		})
+			CreatedAt: time.Now(),
+		}
+		*history = append(*history, toolMsg)
+		l.noteAdded(toolMsg)
 	}
 }
 
@@ -974,10 +1417,11 @@ func computeContextBreakdown(history []types.ModelMessage, toolDefs []tools.Tool
 	var b ContextBreakdown
 
 	for _, m := range history {
-		if m.Role == types.RoleSystem {
-			continue
+		// role 级估算在 Normalize 后由真实 Total 归一；这里保留逐条累加，
+		// 是为了让「消息占比」反映历史增长趋势，而不是把所有差值都塞进 Other。
+		if m.Role != types.RoleSystem {
+			b.Messages += corecontext.EstimateTokens([]types.ModelMessage{m})
 		}
-		b.Messages += corecontext.EstimateTokens([]types.ModelMessage{m})
 	}
 
 	if len(history) > 0 && history[0].Role == types.RoleSystem {
@@ -1006,13 +1450,10 @@ func computeContextBreakdown(history []types.ModelMessage, toolDefs []tools.Tool
 	estimated := b.Messages + b.SystemPrompt + b.Skills + b.SystemTools + b.MCPTools
 	if usage != nil && usage.PromptTokens > 0 {
 		b.Total = usage.PromptTokens
-		if b.Total > estimated {
-			b.Other = b.Total - estimated
-		}
 	} else {
 		b.Total = estimated
 	}
-	return b
+	return b.Normalize()
 }
 
 // RawJSON 辅助构建 JSON 参数

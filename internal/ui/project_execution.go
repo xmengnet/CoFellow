@@ -81,11 +81,9 @@ func (app *ChatApp) applyProjectExecutionLocked(projectID string) []func() {
 	if _, found := provider.ModelByID(exec.ModelID); !found {
 		return collect(after)
 	}
-	app.applySelectionToState(cfg, exec.ProviderID, exec.ModelID, exec.ReasoningLevel)
-	if onUpdated := app.OnModelConfigUpdated; onUpdated != nil {
-		resolved := cfg.Model
-		after = chain(after, func() { onUpdated(resolved) })
-	}
+	model, _ := provider.ModelByID(exec.ModelID)
+	reasoning := config.ClampReasoningLevel(model.ReasoningLevels, exec.ReasoningLevel)
+	app.applySelectionToState(cfg, exec.ProviderID, exec.ModelID, reasoning)
 	return collect(after)
 }
 
@@ -319,7 +317,8 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 		cfg, err := config.LoadConfig()
 		if err == nil && cfg != nil {
 			if provider, ok := cfg.FindProvider(targetProvider); ok && !provider.Disabled {
-				if _, found := provider.ModelByID(targetModel); found {
+				if model, found := provider.ModelByID(targetModel); found {
+					targetReasoning = config.ClampReasoningLevel(model.ReasoningLevels, targetReasoning)
 					app.applySelectionToState(cfg, targetProvider, targetModel, targetReasoning)
 					cfg.Selection = config.Selection{
 						ProviderID:     targetProvider,
@@ -334,12 +333,16 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 						if app.Runner != nil {
 							app.Runner.SetModel(client)
 							app.Runner.SetModelInfo(targetProvider, targetModel)
+							SetModelFingerprint(app.Runner, cfg.Model)
+							SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
 						}
 						if sess != nil && sess.ID != "" {
 							sessRunner := app.runnerFor(sess.ID, sessionWorkspacePath(sess))
 							if sessRunner != nil && sessRunner != app.Runner {
 								sessRunner.SetModel(client)
 								sessRunner.SetModelInfo(targetProvider, targetModel)
+								SetModelFingerprint(sessRunner, cfg.Model)
+								SetModelReasoningLevel(sessRunner, cfg.Selection.ReasoningLevel)
 							}
 						}
 					} else {
@@ -353,9 +356,13 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 							}
 						}
 					}
-					if onUpdated := app.OnModelConfigUpdated; onUpdated != nil {
-						resolved := cfg.Model
-						after = chain(after, func() { onUpdated(resolved) })
+					// 打开已有会话是「恢复该会话的模型」，不能把它的选择写成全局默认；
+					// 只有草稿态（新建任务）才以当前选择作为新的全局基准。
+					if app.Draft {
+						if onUpdated := app.OnModelConfigUpdated; onUpdated != nil {
+							resolved := cfg.Model
+							after = chain(after, func() { onUpdated(resolved) })
+						}
 					}
 				}
 			}

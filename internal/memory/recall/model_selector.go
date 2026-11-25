@@ -59,7 +59,8 @@ Return strictly a valid JSON array of strings containing the filenames (e.g. ["a
 		},
 	}
 
-	resp, err := s.model.Chat(ctx, messages, nil)
+	// 剥离父轮 TurnSink，防止记忆选择器的思考流与 JSON 数组泄漏到主对话气泡中。
+	resp, err := s.model.Chat(types.WithoutTurnSink(ctx), messages, nil)
 	if err != nil || resp == nil || resp.Text == "" {
 		return s.fallback.Select(ctx, query, manifest)
 	}

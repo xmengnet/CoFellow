@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
@@ -138,6 +139,7 @@ func (r *Runtime) executeDetachedTurn(ctx context.Context, sess *session.Session
 	detached := loop.NewTurnLoop(r.Registry, r.ModelClient, loop.TurnLoopOptions{
 		MaxSteps:      maxStepsOf(r.Config),
 		BudgetOpts:    deriveBudgetOptions(r.Config),
+		Summarizer:    newModelSummarizer(r.ModelClient),
 		Retriever:     r.Retriever,
 		Extractor:     r.Extractor,
 		WorkspacePath: r.workspacePath,
@@ -156,27 +158,37 @@ func (r *Runtime) executeDetachedTurn(ctx context.Context, sess *session.Session
 	// 这同时也让权限层按该会话隔离授权（Request.SessionID）。
 	runCtx := tools.ContextWithSession(ctx, sess.ID)
 
-	history, err := detached.ExecuteTurn(runCtx, prompt, sess.Messages)
+	// 模型读投影（压缩后 = summary + 保留段），transcript 仍是完整历史。
+	_, err := detached.ExecuteTurn(runCtx, prompt, session.ProjectActiveContext(sess))
 
 	// 自动化轮次同样消耗 token，必须计入使用统计；否则「总计 Tokens」长期偏低。
+	// 状态判定与 seat 的 TurnOutcome.Interrupted 保持一致：loop 把 ctx 取消包成
+	// ErrInterrupted（errors.Is(context.Canceled) 仍成立），这里多判一次
+	// isInterruptErr，避免超时停止被记成普通 error。
 	status := types.TurnUsageCompleted
 	if err != nil {
 		status = types.TurnUsageError
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || agentsession.IsInterruptError(err) {
 			status = types.TurnUsageCancelled
 		}
 	}
 	if err == nil {
-		sess.Messages = history
+		// 只把本轮新产生的消息追加进 transcript；history 可能已被预算裁剪，
+		// 用它整体覆盖会永久丢掉被压缩的原始对话（方案 B）。
+		sess.Messages = append(append([]types.ModelMessage(nil), sess.Messages...), detached.TurnAddedMessages()...)
 	}
 	if r.SessStore != nil {
 		_ = r.SessStore.SaveSession(sess)
-		_ = r.SessStore.RecordTurnUsage(sess.ID, detached.LastTurnDetail(status))
+		detail := detached.LastTurnDetail(status)
+		// 定时任务的失败原因同样要落盘：这类任务没有人在旁边看着，
+		// 事后只能从记录里查「为什么这次没跑成」。
+		agentsession.ApplyTurnError(&detail, err)
+		_ = r.SessStore.RecordTurnUsage(sess.ID, detail)
 	}
 	if err != nil {
 		return "", err
 	}
-	return lastAssistantText(history), nil
+	return lastAssistantText(detached.TurnAddedMessages()), nil
 }
 
 // detachedPermission 为 unattended 执行构造独立权限服务。

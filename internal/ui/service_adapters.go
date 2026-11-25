@@ -54,6 +54,7 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	app.removeQueuedDisplayLocked(sub.ClientRef)
 
 	app.nextMsgID++
+	now := time.Now()
 	userMsg := &ChatMessageItem{
 		ID:          app.nextMsgID,
 		Role:        types.RoleUser,
@@ -61,6 +62,7 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		Attachments: pt.attachments,
 		Done:        true,
 		SourceIndex: -1,
+		CreatedAt:   now,
 	}
 	app.nextMsgID++
 	assistMsg := &ChatMessageItem{
@@ -74,7 +76,7 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		ReasoningOpen: false,
 		SourceIndex:   -1,
 		// 折叠标题「已工作 N 秒」的起点。OnFinished 冻结成 TurnDurationMs。
-		TurnStartedAt: time.Now(),
+		TurnStartedAt: now,
 	}
 	app.Messages = append(app.Messages, userMsg, assistMsg)
 	app.ListState.FollowEnd = true
@@ -128,7 +130,7 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		assistMsg.Metrics = &metrics
 		app.StatusMessage = "Ready"
 		// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫。
-		app.SettingsDraft.UsageStats.Loaded = false
+		app.SettingsDraft.UsageStats.invalidate()
 
 		// SourceIndex 对齐：系统提示词本轮首次插入时，旧 item 的索引整体 +1。
 		// ExecuteTurn 在首轮会把 system prompt 插到 history[0]，
@@ -145,18 +147,43 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		turnStart := lastUserMessageIndex(newHistory)
 		if userMsg != nil && turnStart >= 0 {
 			userMsg.SourceIndex = turnStart
+			if userMsg.CreatedAt.IsZero() && !newHistory[turnStart].CreatedAt.IsZero() {
+				userMsg.CreatedAt = newHistory[turnStart].CreatedAt
+			}
 		}
 		if len(newHistory) > 0 {
 			assistMsg.SourceIndex = len(newHistory) - 1
 		}
+		var assistCreatedAt time.Time
+		for i := len(newHistory) - 1; i > turnStart; i-- {
+			if newHistory[i].Role == types.RoleAssistant && !newHistory[i].CreatedAt.IsZero() {
+				assistCreatedAt = newHistory[i].CreatedAt
+				break
+			}
+		}
+		if assistCreatedAt.IsZero() && !done.Outcome.Detail.CompletedAt.IsZero() {
+			assistCreatedAt = done.Outcome.Detail.CompletedAt
+		}
+		if assistCreatedAt.IsZero() {
+			assistCreatedAt = time.Now()
+		}
+		assistMsg.CreatedAt = assistCreatedAt
 
 		if done.Err != nil {
 			// 失败以错误卡片区分标题/详情/是否可重试（分类来自内核 ClassifyTurnError）。
 			info := classifyTurnError(done.Err)
 			assistMsg.Failed = true
+			// 用户主动停止与执行失败要分开：折叠区标题分别是「已停止」/「本轮失败」。
+			// 判定复用内核的 IsInterruptError，避免这里再抄一份文本匹配。
+			assistMsg.Stopped = agentsession.IsInterruptError(done.Err)
 			assistMsg.ErrorTitle = info.Title
+			assistMsg.ErrorSummary = info.Summary
 			assistMsg.ErrorDetail = info.Detail
+			assistMsg.ErrorHTTPStatus = info.HTTPStatus
 			assistMsg.ErrorRetryable = info.Retryable
+			// 限流通常只是暂时状态，默认收起详情避免反复撑高消息区；
+			// 其余 4xx/5xx（尤其参数 400）默认展开，用户需要立刻看到供应商原因。
+			assistMsg.ErrorOpen = info.HTTPStatus != 429
 			// 无论用户中断还是执行异常中断，把已收到的输出留在界面上，避免白屏丢失已生成的文字
 			finalText := lastAssistantTurnText(newHistory, turnStart)
 			if len(assistMsg.Parts) > 0 {
@@ -187,24 +214,53 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		if len(syncHistory) == 0 {
 			syncHistory = newHistory
 		}
-		if app.CurrentSession != nil && app.CurrentSession.ID == sessionID && len(syncHistory) > 0 {
-			app.CurrentSession.Messages = syncHistory
+		if app.CurrentSession != nil && app.CurrentSession.ID == sessionID {
+			if len(syncHistory) > 0 {
+				app.CurrentSession.Messages = syncHistory
+			}
+			if detail := done.Outcome.Detail; detail.TurnID != "" {
+				exists := false
+				for _, existing := range app.CurrentSession.TurnUsages {
+					if existing.TurnID == detail.TurnID {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					app.CurrentSession.TurnUsages = append(app.CurrentSession.TurnUsages, detail)
+				}
+			}
 		}
 
 		// 用量快照（错误轮也要记：中断的半轮同样消耗 token）。
 		if tokens := done.Outcome.LastPromptTokens; tokens > 0 {
 			app.LastPromptTokens = tokens
 		} else {
-			// 供应商不返回 usage 时用估算值兜底，避免上下文环永远显示 0。
-			app.LastPromptTokens = estimateContextTokens(newHistory)
+			// 供应商不返回 usage 时用「模型实际看到的投影」估算兜底；
+			// 不能用完整 transcript，否则压缩后的会话又会被算回超窗。
+			contextHistory := newHistory
+			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID &&
+				len(app.CurrentSession.ActiveContext) > 0 {
+				contextHistory = app.CurrentSession.ActiveContext
+			}
+			app.LastPromptTokens = estimateContextTokens(contextHistory)
 		}
 		app.LastMetrics = &metrics
 		app.LastTotalInputTokens = done.Outcome.Detail.InputTokens
 		app.LastCachedTokens = done.Outcome.Detail.CachedTokens
 		app.LastBreakdown = done.Outcome.Breakdown
 		if app.LastBreakdown.Sum() == 0 {
-			app.LastBreakdown = estimatedBreakdown(newHistory)
+			contextHistory := newHistory
+			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID &&
+				len(app.CurrentSession.ActiveContext) > 0 {
+				contextHistory = app.CurrentSession.ActiveContext
+			}
+			app.LastBreakdown = estimatedBreakdown(contextHistory)
 		}
+
+		// 文件摘要按本轮真实工具调用重建；错误轮也要保留失败前已经完成的改文件操作，
+		// 否则用户看不到「这一轮到底动了什么」。只取最后一条 user 之后的消息。
+		assistMsg.FileChanges = buildTurnFileChanges(app, newHistory, turnStart)
 
 		if done.Err != nil {
 			return
@@ -294,25 +350,98 @@ func (app *ChatApp) prepareRunner(sess *session.Session, runner agentsession.Tur
 	}
 	if sess.ProviderID != "" && sess.ModelID != "" && app.ModelClientFactory != nil {
 		curProv, curMod := runner.ModelIdentity()
-		if curProv != sess.ProviderID || curMod != sess.ModelID {
-			cfg, err := config.LoadConfig()
-			if err == nil && cfg != nil {
-				cfg.Selection = config.Selection{
-					ProviderID:     sess.ProviderID,
-					ModelID:        sess.ModelID,
-					ReasoningLevel: sess.ReasoningLevel,
+		cfg, err := config.LoadConfig()
+		if err == nil && cfg != nil && !runnerFollowsGlobal(runner, cfg) {
+			// 先解析一次，判断该会话记录的模型是否仍然有效。
+			// 模型已被删除/停用时不能把旧 Runner 晾着：它可能带着已失效的 Key
+			// 或旧参数继续发请求。此时回落到全局默认（Run 的配置），并同步会话记录。
+			cfg.Selection = config.Selection{
+				ProviderID:     sess.ProviderID,
+				ModelID:        sess.ModelID,
+				ReasoningLevel: sess.ReasoningLevel,
+			}
+			resolved, ok := cfg.ResolveSelection()
+			if !ok {
+				// 会话记录的模型已被删除/停用：回落到盘上的全局默认，
+				// 不能退回界面投影字段（切换到该会话时它可能还停在别的会话）。
+				defaultCfg, loadErr := config.LoadConfig()
+				if loadErr != nil || defaultCfg == nil {
+					return
 				}
-				if resolved, ok := cfg.ResolveSelection(); ok {
-					cfg.Model = resolved
+				cfg.Selection = config.Selection{
+					ProviderID:     defaultCfg.Selection.ProviderID,
+					ModelID:        defaultCfg.Selection.ModelID,
+					ReasoningLevel: defaultCfg.Selection.ReasoningLevel,
+				}
+				resolved, ok = cfg.ResolveSelection()
+				if ok {
+					sess.ProviderID = resolved.ProviderID
+					sess.ModelID = resolved.ModelName
+					sess.ReasoningLevel = resolved.ReasoningLevel
+					if app.SessionStore != nil && sess.ID != "" {
+						_ = app.SessionStore.SaveSession(sess)
+					}
+				}
+			}
+			if ok {
+				// 用解析后的配置喂客户端：思考档位会被收敛到模型声明列表内，
+				// 同时避免旧会话记录里的失效档位被原样发送。
+				cfg.Model = resolved
+				want := config.ModelFingerprint(cfg.Model)
+				reasoningLevel := resolved.ReasoningLevel
+				if curProv != sess.ProviderID || curMod != sess.ModelID || modelFingerprintOf(runner) != want {
 					client := app.ModelClientFactory(cfg.Model)
 					runner.SetModel(client)
+					SetModelFingerprint(runner, cfg.Model)
 					runner.SetModelInfo(sess.ProviderID, sess.ModelID)
 				}
+				SetModelReasoningLevel(runner, reasoningLevel)
 			}
 		}
 	}
 	if sess.PermissionMode != "" && app.OnSessionPermissionModeChanged != nil {
 		app.OnSessionPermissionModeChanged(sess.ID, sess.PermissionMode)
+	}
+}
+
+// runnerFollowsGlobal 报告 runner 已经按全局模型建好。
+//
+// 场景：Magpie 等外部工具热切换全局模型后，Runtime.ApplyConfig 已把
+// 「跟随全局」的会话 runner 换成了新客户端；此时 prepareRunner 若再按
+// 会话里记录的旧模型重建，就会把刚生效的切换切回去。
+// 指纹相等即说明 runner 已跟随全局，跳过模型同步即可（身份/档位也已同步）。
+func runnerFollowsGlobal(runner agentsession.TurnRunner, cfg *config.AppConfig) bool {
+	if runner == nil || cfg == nil {
+		return false
+	}
+	global, ok := cfg.ResolveSelection()
+	if !ok {
+		return false
+	}
+	fp := modelFingerprintOf(runner)
+	return fp != "" && fp == config.ModelFingerprint(global)
+}
+
+// modelFingerprintOf 读取 Runner 的模型配置指纹；未实现该可选能力的桩返回空串，
+// 此时按「需要重建」处理，保证热更新不会漏掉。
+func modelFingerprintOf(runner agentsession.TurnRunner) string {
+	if r, ok := runner.(interface{ ModelFingerprint() string }); ok {
+		return r.ModelFingerprint()
+	}
+	return ""
+}
+
+// SetModelFingerprint 记录 Runner 当前客户端对应的完整模型配置指纹（可选能力）。
+func SetModelFingerprint(runner agentsession.TurnRunner, cfg config.ModelConfig) {
+	if r, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+		r.SetModelFingerprint(config.ModelFingerprint(cfg))
+	}
+}
+
+// SetModelReasoningLevel 记录当前客户端使用的思考档位，供热切换判定与诊断。
+func SetModelReasoningLevel(runner agentsession.TurnRunner, level string) {
+	if r, ok := runner.(interface{ SetModelReasoningLevel(string) }); ok {
+		r.SetModelReasoningLevel(level)
 	}
 }
 

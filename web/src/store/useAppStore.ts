@@ -36,6 +36,9 @@ interface AppState {
     reasoningLevel?: string;
   };
   streamingMessage: ModelMessage | null;
+  // compactionNotices 按会话保存上下文压缩提示。
+  // 与 messages 分开：提示不是对话内容，不能进入模型历史或消息快照。
+  compactionNotices: Record<string, string[]>;
   isGenerating: boolean;
   isLoadingSession: boolean;
   searchQuery: string;
@@ -186,6 +189,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   draftProject: null,
   draftExecution: undefined,
   streamingMessage: null,
+  compactionNotices: {},
   isGenerating: false,
   isLoadingSession: false,
   searchQuery: '',
@@ -872,5 +876,52 @@ function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
       }
       break;
     }
+
+    case 'context.compacted': {
+      // 压缩提示只解释「历史为什么变短」，不是真实对话内容。
+      // 这里记录到独立的 notices 列表，由会话区渲染成分隔行；
+      // 绝不能塞进 user/assistant 消息，否则会被当成模型历史回放。
+      const payload = event.payload || {};
+      const notice = compactionNoticeText(
+        String(payload.trigger || 'auto'),
+        Number(payload.preTokens || 0),
+        Number(payload.postTokens || 0)
+      );
+      const prev = get().compactionNotices || {};
+      set({
+        compactionNotices: {
+          ...prev,
+          [event.sessionId]: [...(prev[event.sessionId] || []), notice],
+        },
+      });
+      break;
+    }
   }
+}
+
+// compactionNoticeText 生成用户可读的压缩说明。
+// 与服务端 native UI 保持一致的口径：只说「发生了什么、历史仍完整」，
+// 不把内部 token 预算细节当唯一信息。
+export function compactionNoticeText(trigger: string, preTokens: number, postTokens: number): string {
+  switch (trigger) {
+    case 'local':
+      return '上下文已压缩：较早的对话已折叠，最近内容仍完整保留。';
+    case 'reactive':
+      return '上下文超出模型窗口，已压缩并重试本轮。';
+    case 'manual':
+      return '上下文已手动压缩。';
+    case 'blocked':
+      return '上下文反复超出模型窗口，已停止自动压缩；建议分块读取大文件或新开会话。';
+    default:
+      if (preTokens > 0) {
+        return `上下文已自动压缩（约 ${formatCompactTokens(preTokens)} → ${formatCompactTokens(postTokens)} token），最近内容仍完整保留。`;
+      }
+      return '上下文已自动压缩，最近内容仍完整保留。';
+  }
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
 }

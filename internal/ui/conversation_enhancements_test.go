@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +192,63 @@ func TestChatApp_MultiAssistantTurnAggregation(t *testing.T) {
 	}
 	if _, ok := tt.Find("Copy response"); !ok {
 		t.Fatal("expected 'Copy response' button to be found on last assistant message")
+	}
+}
+
+// 用户消息正文必须参与 MyGo 的文本选区：可以拖选局部文本后用 Cmd/Ctrl+C
+// 复制，而不是只能点操作栏的整条复制按钮。内联编辑仍由铅笔按钮触发。
+func TestUserMessageTextIsSelectable(t *testing.T) {
+	const text = "可拖选复制的用户消息正文"
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{{
+		ID:   1,
+		Role: types.RoleUser,
+		Text: text,
+		Done: true,
+	}}
+
+	const winW, winH = 1180, 800
+	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	rect, ok := tt.Find(text)
+	if !ok {
+		t.Fatalf("user message text %q not found", text)
+	}
+	y := rect.Y + rect.H/2
+	tt.Press(rect.X+1, y)
+	tt.Move(rect.X+rect.W-1, y)
+	tt.Release(rect.X+rect.W-1, y)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != text {
+		t.Fatalf("drag selection copied %q, want %q", got, text)
+	}
+	if app.Messages[0].Editing {
+		t.Fatal("selecting message text must not enter inline edit mode")
+	}
+
+	// 右键菜单复制与全选同样可用。
+	tt.SetClipboard("")
+	tt.RightClickAt(rect.X+rect.W/2, y)
+	menu := tt.Menu()
+	if !slices.Contains(menu, "Copy") || !slices.Contains(menu, "Select All") {
+		t.Fatalf("user message context menu = %v, want Copy and Select All", menu)
+	}
+	if err := tt.ChooseMenuItem("Select All"); err != nil {
+		t.Fatalf("choose Select All: %v", err)
+	}
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != text {
+		t.Fatalf("context menu select all + copy got %q, want %q", got, text)
+	}
+
+	// 操作栏快捷复制按钮同样有效。
+	tt.SetClipboard("")
+	if err := tt.Click("Copy user message"); err != nil {
+		t.Fatalf("click copy button: %v", err)
+	}
+	if got := tt.Clipboard(); got != text {
+		t.Fatalf("copy button copied %q, want %q", got, text)
 	}
 }
 

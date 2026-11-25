@@ -10,7 +10,7 @@ import (
 	"zcode-go/internal/session"
 )
 
-// 右侧面板拖拽调宽回归：规格见 docs/ui-shell-spec.md §15。
+// 右侧面板拖拽调宽回归：规格见 docs/ui/ui-shell-spec.md §15。
 // 依据 docs/ui-reference/05-side-pane.md §1.2（minSize 240px、maxSize 100%，
 // 本项目收敛为「给会话列留 360px」）。把手贴面板左缘，向左拖变宽。
 

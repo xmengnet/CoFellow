@@ -22,7 +22,7 @@ import (
 // 本文件实现「设置 → 归档管理」：
 //   - 只展示 archived=true 的会话，按项目分组；
 //   - 恢复只清归档标记；删除永久移除会话 JSON，必须二次确认；
-//   - 本期不提供自动归档开关 / 保留天数（见 docs/settings-spec.md §6）。
+//   - 本期不提供自动归档开关 / 保留天数（见 docs/config/settings-spec.md §6）。
 
 const archiveUnclassifiedKey = "__unclassified__"
 
@@ -431,6 +431,8 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 		deleted++
 		deletedIDs[id] = true
 		delete(app.InputDrafts, id)
+		// 归档批量删除同样要回收会话级右侧面板状态。
+		app.dropSidePaneOwnerLocked(id)
 	}
 	if deleted == 0 {
 		return 0
@@ -454,6 +456,7 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 			}
 		}
 		if !activated {
+			app.switchSidePaneOwnerLocked(draftKeyNewTask)
 			app.Draft = true
 			app.DraftProjectID = ""
 			app.DraftProjectName = ""

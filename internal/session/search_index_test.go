@@ -12,7 +12,7 @@ import (
 )
 
 // 索引只收录用户/助手正文：推理块、工具消息都不进搜索。
-// 口径见 docs/sidebar-search-filter-spec.md §3。
+// 口径见 docs/ui/sidebar-search-filter-spec.md §3。
 func TestSearchableTextOfSkipsReasoningAndTool(t *testing.T) {
 	messages := []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("用户说的话")},

@@ -21,7 +21,7 @@ func writeRequest() permission.Request {
 
 // TestApproveOpensGate 端到端回归：进入计划 → 提交方案 → 批准 → 写工具不再被闸门拒绝。
 //
-// 这是 plan 与权限档位拆分后必须成立的承诺（docs/settings-spec.md §7.2 规则 5）。
+// 这是 plan 与权限档位拆分后必须成立的承诺（docs/config/settings-spec.md §7.2 规则 5）。
 // 拆分前的实现里 ApprovePlan 只改 status，而权限服务的 mode 仍是 plan，
 // 闸门继续拒绝所有非只读工具，批准后用户依然写不了文件。
 func TestApproveOpensGate(t *testing.T) {

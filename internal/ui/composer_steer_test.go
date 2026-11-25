@@ -19,6 +19,8 @@ type mockSteerRunner struct {
 func (m *mockSteerRunner) ExecuteTurnWithContent(ctx context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
 	return history, nil
 }
+func (m *mockSteerRunner) TurnAddedMessages() []types.ModelMessage     { return nil }
+func (m *mockSteerRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
 func (m *mockSteerRunner) Steer(content types.ModelMessageContent) error {
 	m.isSteered = true
 	m.steeredMsg = content
@@ -27,9 +29,11 @@ func (m *mockSteerRunner) Steer(content types.ModelMessageContent) error {
 func (m *mockSteerRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
 	return types.TurnUsageRecord{}
 }
-func (m *mockSteerRunner) LastTurnUsage() types.TokenUsage                      { return types.TokenUsage{} }
-func (m *mockSteerRunner) LastPromptTokens() int                                { return 0 }
-func (m *mockSteerRunner) LastContextBreakdown() types.ContextBreakdown         { return types.ContextBreakdown{} }
+func (m *mockSteerRunner) LastTurnUsage() types.TokenUsage { return types.TokenUsage{} }
+func (m *mockSteerRunner) LastPromptTokens() int           { return 0 }
+func (m *mockSteerRunner) LastContextBreakdown() types.ContextBreakdown {
+	return types.ContextBreakdown{}
+}
 func (m *mockSteerRunner) SetModel(loop.ModelClient)                            {}
 func (m *mockSteerRunner) SetModelInfo(p, mName string)                         {}
 func (m *mockSteerRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}

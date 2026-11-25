@@ -177,17 +177,31 @@ func (app *ChatApp) SubmitPermissionByID(requestID string, kind permission.Kind,
 	return true
 }
 
-// earliestPendingLocked 返回仍待回答的一条审批（优先当前会话，其次任意）。
+// earliestPendingLocked 返回仍待回答的一条审批（优先当前会话，同级按 RequestID 升序）。
 // 调用方需持有 app.mu。
 func (app *ChatApp) earliestPendingLocked() *PermissionPromptState {
+	var currentBest *PermissionPromptState
 	var fallback *PermissionPromptState
+	currSessionID := ""
+	if app.CurrentSession != nil {
+		currSessionID = app.CurrentSession.ID
+	}
 	for _, s := range app.PendingPermissions {
-		if app.CurrentSession != nil && s.SessionID == app.CurrentSession.ID {
-			return s
+		if s == nil {
+			continue
+		}
+		if currSessionID != "" && s.SessionID == currSessionID {
+			if currentBest == nil || s.RequestID < currentBest.RequestID {
+				currentBest = s
+			}
+			continue
 		}
 		if fallback == nil || s.RequestID < fallback.RequestID {
 			fallback = s
 		}
+	}
+	if currentBest != nil {
+		return currentBest
 	}
 	return fallback
 }
@@ -223,15 +237,16 @@ func compactToolInput(input json.RawMessage) string {
 	return raw
 }
 
-// renderPermissionPromptDock 在输入框上方渲染工具执行审批条。
+// renderPermissionPromptDock 在输入框上方渲染工具执行审批条，返回是否实际挂载了审批卡片。
 // 对齐原版 PermissionDialog 规格：头部展示风险标题，正文展示输入命令，
 // 选项统一呈现在正文下方的纵向列表（1. 允许执行、2. 本会话始终允许、3. 拒绝），选择即应答。
-func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float32) {
+func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float32) bool {
 	app.mu.Lock()
 	state := app.PendingPermission
+	pendingCount := len(app.PendingPermissions)
 	app.mu.Unlock()
 	if state == nil {
-		return
+		return false
 	}
 
 	tk := theme.TokensOf(c)
@@ -242,7 +257,7 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 		ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
 			ui.Column(c).FillWidth().Padding(14, 16).Radius(tk.BorderRadius).Background(tk.BgElevated).
 				Border(1, tk.BorderSecondary).Gap(12).Children(func() {
-				// 1. 头部：图标 + 标题 + 风险徽标
+				// 1. 头部：图标 + 标题 + 风险徽标 + 多条排队提示
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.ShieldAlert(), display.IconProps{Size: display.IconSmall}).
 						TextColor(tk.Warning)
@@ -252,6 +267,11 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 					display.Tag(c, prompt.RiskLabel(), display.TagProps{
 						Size: theme.Small, Color: permissionRiskTagColor(prompt.Risk),
 					})
+					if pendingCount > 1 {
+						display.Tag(c, fmt.Sprintf("待审批 1 / %d", pendingCount), display.TagProps{
+							Size: theme.Small,
+						})
+					}
 				})
 
 				// 2. 正文：命令/调用参数代码块
@@ -345,6 +365,7 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 		})
 		ui.Spacer(c)
 	})
+	return true
 }
 
 // renderPermissionModal 历史模态弹窗保留入口（实际审批已收口到输入框上方 renderPermissionPromptDock）

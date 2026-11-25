@@ -25,13 +25,50 @@ const (
 	StatusFailed    SubagentStatus = "failed"
 )
 
+// ModelSelection 定义按角色或规格覆盖的模型参数
+type ModelSelection struct {
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+	Reasoning  string `json:"reasoning,omitempty"`
+}
+
+const (
+	ScopeBuiltin   = "built-in"
+	ScopeUser      = "user"
+	ScopeWorkspace = "workspace"
+
+	SourceBuiltin = "built-in"
+	SourceUser    = "user"
+	SourcePlugin  = "plugin"
+)
+
 // SubagentSpec 子智能体规格定义 (角色/工具白名单/系统提示词)
 type SubagentSpec struct {
+	ID              string          `json:"id,omitempty"`
+	Name            string          `json:"name,omitempty"`
 	Type         SubagentType `json:"type"`
 	Description  string       `json:"description"`
 	SystemPrompt string       `json:"system_prompt"`
+	Color           string          `json:"color,omitempty"`
 	AllowedTools []string     `json:"allowed_tools,omitempty"` // 为空表示继承父级所有安全工具
+	DisallowedTools []string        `json:"disallowed_tools,omitempty"`
+	// MaxSteps 是子代理的步数提醒阈值，不是硬上限：超过后子代理只收到
+	// 一次「该收尾了」的提醒，仍可继续工作（与主循环同一语义）。
 	MaxSteps     int          `json:"max_steps,omitempty"`
+	InjectAgentsMd  *bool           `json:"inject_agents_md,omitempty"` // 默认 true
+	ModelSelection  *ModelSelection `json:"model_selection,omitempty"`
+	Scope           string          `json:"scope,omitempty"`
+	Source          string          `json:"source,omitempty"`
+	Enabled         bool            `json:"enabled"`
+	ReadOnly        bool            `json:"read_only"`
+	Path            string          `json:"path,omitempty"`
+	Skills          []string        `json:"skills,omitempty"`
+	PermissionMode  string          `json:"permission_mode,omitempty"`
+}
+
+// ShouldInjectAgentsMd 返回是否应该注入工作区 AGENTS.md（默认 true）
+func (s *SubagentSpec) ShouldInjectAgentsMd() bool {
+	return s.InjectAgentsMd == nil || *s.InjectAgentsMd
 }
 
 // SubagentInstance 子智能体运行时实例

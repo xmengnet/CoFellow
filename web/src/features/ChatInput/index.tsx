@@ -299,14 +299,13 @@ export const ChatInput: React.FC = () => {
     (isDraft ? draftExecution?.reasoningLevel : activeSnapshot?.session?.reasoningLevel) ||
     modelsData?.selection?.reasoningLevel ||
     '';
+  // 档位列表只认当前模型自己声明的：模型没声明档位就是「不支持推理强度」，
+  // 不能退回全局枚举（那是一份通用候选表，不是这个模型的能力）。
+  // 旧实现这样做会给不可调档的模型造出可点档位，并让请求真的带上档位参数。
   const availableLevels = useMemo(() => {
-    const list = (
-      currentModel?.reasoningLevels?.length
-        ? currentModel.reasoningLevels
-        : modelsData?.reasoningLevels || []
-    ).filter(Boolean);
-    return list.length > 0 ? list : ['none', 'low', 'medium', 'high'];
-  }, [currentModel, modelsData]);
+    const list = (currentModel?.reasoningLevels || []).filter(Boolean);
+    return list;
+  }, [currentModel]);
 
   const currentProvider =
     modelsData?.providers.find((provider) => provider.id === currentProviderId) ||
@@ -527,12 +526,12 @@ export const ChatInput: React.FC = () => {
                         className="model-picker-v2__model-item"
                         data-selected={isSelected || undefined}
                         onClick={() => {
-                          const levels = model.reasoningLevels?.length
-                            ? model.reasoningLevels
-                            : modelsData.reasoningLevels;
-                          const nextLevel = levels?.includes(currentReasoning)
+                          // 目标模型的档位只取它自己声明的列表：没有声明就留空，
+                          // 表示该模型不支持推理强度（请求层也不会下发档位参数）。
+                          const levels = model.reasoningLevels || [];
+                          const nextLevel = levels.includes(currentReasoning)
                             ? currentReasoning
-                            : levels?.[0] || 'none';
+                            : levels[0] || '';
                           if (isDraft) {
                             setDraftExecution({
                               providerId: model.providerId,

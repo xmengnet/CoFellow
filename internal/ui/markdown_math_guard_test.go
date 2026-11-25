@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 本文件锁定单美元公式消毒（docs/math-rendering-spec.md §5.2）。
+// 本文件锁定单美元公式消毒（docs/ui/math-rendering-spec.md §5.2）。
 //
 // 触发场景：开了 ExtDollarMath 后，编程对话里的 `$PATH`、`$HOME`、`$?`
 // 会被 MyGo 的宽松启发式当成公式，用户看到随机的斜体/红字。

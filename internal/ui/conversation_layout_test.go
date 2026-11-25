@@ -10,7 +10,7 @@ import (
 
 // 布局回归：消息列必须按换算宽度铺满，不能被内容收缩成窄条。
 // 依据 docs/ui-reference/03-conversation.md §3（消息列宽度公式）与
-// docs/ui-shell-handoff.md 记录的坑（Row 子元素按内容收缩）。
+// docs/ui/ui-shell-handoff.md 记录的坑（Row 子元素按内容收缩）。
 func TestConversationRowSpansContentWidth(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SidebarOpen = true

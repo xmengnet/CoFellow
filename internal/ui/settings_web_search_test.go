@@ -99,9 +99,56 @@ func TestSettingsMCPWebSearchSources(t *testing.T) {
 		"MCP 搜索引擎兜底（可选）",
 		"API Key",
 		"接口地址（可选）",
+		"Tavily 深度",
+		"搜索深度",
+		"网页提取深度",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("MCP WebSearch section missing %q", want)
+		}
+	}
+}
+
+// TestSettingsMCPWebSearchNoMCPHidesAutoSniff 钉住「没有 MCP 服务时」的表现：
+// 不展示无对象的自动嗅探，只保留说明与添加入口。
+func TestSettingsMCPWebSearchNoMCPHidesAutoSniff(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+
+	tt := ui.NewTesterWith(app.View, 1400, 3200, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if tt.HasText("自动智能嗅探") {
+		t.Error("auto-sniff chip must not render without any MCP server")
+	}
+	if !tt.HasText("尚未配置 MCP 搜索服务") || !tt.HasText("添加 MCP 服务器") {
+		t.Error("empty MCP state must explain direct providers and offer add entry")
+	}
+}
+
+// TestTavilyDepthLivesInProviderEditor 深度属于 Tavily 来源展开区：
+// 收起 Tavily 时不出现，展开时才出现，避免又落回「搜索行为」底部。
+func TestTavilyDepthLivesInProviderEditor(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.ExpandedProviderID = ""
+
+	tt := ui.NewTesterWith(app.View, 1400, 3200, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if tt.HasText("Tavily 深度") {
+		t.Fatal("Tavily depth must stay collapsed with its provider editor")
+	}
+
+	app.SettingsDraft.WebSearchUI.ExpandedProviderID = config.WebSearchProviderTavily
+	tt = ui.NewTesterWith(app.View, 1400, 3600, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	for _, want := range []string{"Tavily 深度", "搜索深度", "网页提取深度"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded Tavily editor missing %q", want)
 		}
 	}
 }

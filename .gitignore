@@ -3,8 +3,24 @@
 /bin/
 mygo_windows_*.syso
 
-# Web 前端构建产物 (由 apps/zcode-go/web 构建输出，不进入版本控制)
+# Web 前端构建产物与依赖 (由 web 构建输出，不进入版本控制)。
+# 拆分自 ZCode 仓库后，这里的忽略规则必须自洽：
+# 原先 web/node_modules 靠 ZCode 根 .gitignore 的 node_modules/ 兜底，
+# 独立成库后若不在此声明，623M 依赖会被 git status 当成待提交源码。
+web/node_modules/
+node_modules/
+dist/
+*.tsbuildinfo
+web/bun.lockb
 /internal/web/static/assets/
 /internal/web/static/index.html
 /internal/web/static/cofellow-icon.svg
 !/internal/web/static/.gitkeep
+
+# 编辑器与系统噪声
+.DS_Store
+.idea/
+.zed/
+.cache
+coverage/
+*.log

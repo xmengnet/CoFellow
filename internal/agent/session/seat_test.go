@@ -9,7 +9,7 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 本文件锁定 SessionSeat 的状态机（docs/p1-session-seat-steps.md S2）。
+// 本文件锁定 SessionSeat 的状态机（docs/kernel/p1-session-seat-steps.md S2）。
 //
 // 这些不变量在 S3 接管 UI 编排后会被直接依赖，因此现在就要钉死：
 //  1. 一个 seat 同时只有一个 running 轮次；

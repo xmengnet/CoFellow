@@ -123,7 +123,12 @@ func TestEnforceBudget_SlidingWindowTruncation(t *testing.T) {
 	}
 }
 
-func TestLoopGuard_CircuitBreaker(t *testing.T) {
+// TestLoopGuard_RemindsInsteadOfTripping 重复调用只提醒、不熔断。
+//
+// 原版语义（model-anomaly-fallbacks.md §四）：重复工具调用是 loop 信号，
+// 但「只给模型警告，不因为重复本身硬停」。阈值处提醒一次，之后同一 streak
+// 不再重复提醒（否则每步都往上下文塞同样的警告）。
+func TestLoopGuard_RemindsInsteadOfTripping(t *testing.T) {
 	guard := NewLoopGuard(3)
 
 	tc := types.ModelToolCall{
@@ -132,24 +137,36 @@ func TestLoopGuard_CircuitBreaker(t *testing.T) {
 		Input: []byte(`{"file_path":"missing.txt"}`),
 	}
 
-	// 第 1 次
-	tripped, _ := guard.RecordAndCheck([]types.ModelToolCall{tc})
-	if tripped {
-		t.Fatalf("should not trip on 1st call")
+	// 第 1、2 次：还不够阈值，不提醒。
+	for i := 1; i <= 2; i++ {
+		if reason := guard.RecordAndCheck([]types.ModelToolCall{tc}); reason != "" {
+			t.Fatalf("call %d should not warn yet, got %q", i, reason)
+		}
 	}
 
-	// 第 2 次
-	tripped, _ = guard.RecordAndCheck([]types.ModelToolCall{tc})
-	if tripped {
-		t.Fatalf("should not trip on 2nd call")
+	// 第 3 次命中阈值 -> 提醒一次。
+	reason := guard.RecordAndCheck([]types.ModelToolCall{tc})
+	if reason == "" {
+		t.Fatalf("expected a reminder on the 3rd identical call")
+	}
+	if !strings.Contains(reason, "read") {
+		t.Fatalf("reminder should name the tool, got: %s", reason)
 	}
 
-	// 第 3 次相同调用 -> 熔断
-	tripped, reason := guard.RecordAndCheck([]types.ModelToolCall{tc})
-	if !tripped {
-		t.Fatalf("expected loop guard to trip on 3rd identical call")
+	// 第 4 次同一个 streak：不重复提醒。
+	if reason := guard.RecordAndCheck([]types.ModelToolCall{tc}); reason != "" {
+		t.Fatalf("same streak must not warn twice, got %q", reason)
 	}
-	if !strings.Contains(reason, "Loop guard circuit breaker") {
-		t.Fatalf("unexpected reason: %s", reason)
+
+	// 换成不同参数后重新计数，再次达到阈值仍能提醒（新 streak）。
+	other := types.ModelToolCall{ID: "call_repeat_2", Name: "read", Input: []byte(`{"file_path":"other.txt"}`)}
+	guard.RecordAndCheck([]types.ModelToolCall{other}) // 打断 streak
+	for i := 1; i <= 2; i++ {
+		if reason := guard.RecordAndCheck([]types.ModelToolCall{tc}); reason != "" {
+			t.Fatalf("new streak call %d should not warn yet, got %q", i, reason)
+		}
+	}
+	if reason := guard.RecordAndCheck([]types.ModelToolCall{tc}); reason == "" {
+		t.Fatalf("a fresh streak reaching the threshold must warn again")
 	}
 }

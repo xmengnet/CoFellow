@@ -41,14 +41,31 @@ type Controller struct {
 	sessionIDProvider func() string
 	// notify 在待答问题出现/消失时触发 UI 重绘（Agent 协程 → UI 线程由调用方负责）。
 	notify func()
+	// askGate 串行化同一 Controller 上并发到达的交互式提问，避免后者覆盖前者的 answerCh。
+	askGate chan struct{}
 }
 
 // NewController 创建计划模式控制器
 func NewController() *Controller {
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
 	return &Controller{
 		status:  StatusNone,
 		answers: make(map[string]string),
+		askGate: gate,
 	}
+}
+
+// ensureAskGate 惰性初始化交互排队令牌，兼容零值构造的 Controller。
+func (c *Controller) ensureAskGate() chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.askGate == nil {
+		gate := make(chan struct{}, 1)
+		gate <- struct{}{}
+		c.askGate = gate
+	}
+	return c.askGate
 }
 
 // SetAnswerResolver 设置问答解析回调 (用于自动化测试或交互终端)
@@ -417,6 +434,33 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	c.mu.Lock()
 	resolver := c.answerResolver
 	if resolver != nil {
+		results := make(map[string]string, len(questions))
+		for _, q := range questions {
+			ans := resolver(q)
+			c.answers[q.Question] = ans
+			results[q.Question] = ans
+		}
+		c.pendingQuestions = nil
+		c.mu.Unlock()
+		return results, nil
+	}
+	c.mu.Unlock()
+
+	// 同一 Controller 上的并发提问必须排队：上一批答复或取消后才能挂出下一批，
+	// 否则后发请求会覆盖 pendingQuestions/answerCh，导致先发调用永久挂死。
+	gate := c.ensureAskGate()
+	select {
+	case <-gate:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { gate <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	if resolver := c.answerResolver; resolver != nil {
 		results := make(map[string]string, len(questions))
 		for _, q := range questions {
 			ans := resolver(q)

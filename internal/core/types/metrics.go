@@ -81,21 +81,38 @@ func FormatPercent(ratio float64) string {
 // ComputeTurnMetrics 从底层已结算的 TurnUsageRecord 计算面向呈现的标准化指标。
 func ComputeTurnMetrics(r TurnUsageRecord, maxContextWindow int) TurnMetrics {
 	dur := time.Duration(r.DurationMs) * time.Millisecond
+	// 上下文水位优先取记录级 ContextTokens；旧记录没有时取最后一步输入，
+	// 绝不能回落到整轮 InputTokens（那是多次请求的累加）。
+	contextTokens := r.ContextTokens
+	if contextTokens <= 0 && len(r.Steps) > 0 {
+		contextTokens = r.Steps[len(r.Steps)-1].ContextTokens
+		if contextTokens <= 0 {
+			contextTokens = r.Steps[len(r.Steps)-1].InputTokens
+		}
+	}
+	if contextTokens <= 0 {
+		contextTokens = r.InputTokens
+	}
+
 	m := TurnMetrics{
-		DurationMs:      r.DurationMs,
-		DurationText:    FormatDuration(dur),
-		InputTokens:     r.InputTokens,
+		DurationMs:   r.DurationMs,
+		DurationText: FormatDuration(dur),
+		// 轮尾展示的「输入」是最后一次请求的上下文占用，而不是整轮各步累加。
+		InputTokens:     contextTokens,
 		OutputTokens:    r.OutputTokens,
 		CachedTokens:    r.CachedTokens,
 		TotalTokens:     r.TotalTokens,
 		TotalToolCalls:  r.ToolCalls,
 		TotalToolErrors: r.ToolErrors,
-		ContextTokens:   r.InputTokens,
+		ContextTokens:   contextTokens,
 		ContextWindow:   maxContextWindow,
 	}
 
 	// 1. 缓存命中百分比
-	if r.InputTokens > 0 && r.CachedTokens > 0 {
+	// 估算轮没有供应商返回的 cache 字段，不能把它展示成真实的 0% 命中。
+	if r.Estimated {
+		m.CacheRateText = ""
+	} else if r.InputTokens > 0 && r.CachedTokens > 0 {
 		rate := float64(r.CachedTokens) / float64(r.InputTokens)
 		if rate > 1.0 {
 			rate = 1.0
@@ -132,8 +149,8 @@ func ComputeTurnMetrics(r TurnUsageRecord, maxContextWindow int) TurnMetrics {
 	}
 
 	// 3. 上下文窗口占用率
-	if maxContextWindow > 0 && r.InputTokens > 0 {
-		m.ContextRatio = float64(r.InputTokens) / float64(maxContextWindow)
+	if maxContextWindow > 0 && m.ContextTokens > 0 {
+		m.ContextRatio = float64(m.ContextTokens) / float64(maxContextWindow)
 		if m.ContextRatio > 1.0 {
 			m.ContextRatio = 1.0
 		}

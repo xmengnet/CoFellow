@@ -17,7 +17,7 @@ import (
 //   - 搜索片段半径见 packages/services/src/session/taskIndexRepo.ts 的
 //     TASK_SEARCH_SNIPPET_{PREFIX,SUFFIX}_RADIUS / MAX_CHARS / LIMIT；
 //   - 日期分段见 packages/ui/src/project-sidebar/timelineDates.ts。
-// 规范：docs/sidebar-search-filter-spec.md。
+// 规范：docs/ui/sidebar-search-filter-spec.md。
 
 const (
 	searchSnippetPrefixRadius = 20
@@ -84,7 +84,7 @@ type TaskSearchHit struct {
 
 // SearchTasks 在给定会话元数据与正文索引上执行搜索。
 //
-// 语义（docs/sidebar-search-filter-spec.md §3）：
+// 语义（docs/ui/sidebar-search-filter-spec.md §3）：
 //   - 空查询返回近期任务（置顶优先、更新时间倒序），Snippet 为空；
 //   - 非空查询匹配标题或正文（大小写不敏感），归档会话始终排除；
 //   - 标题命中但正文未命中时，Snippet 回退为正文开头，避免结果行只有标题。
@@ -248,7 +248,7 @@ type SidebarGroup struct {
 // SidebarGroupOptions 返回任务右键「移动到分组」子菜单里可选的已有分组。
 //
 // 分组的唯一事实是 session.SessionMeta.GroupID，这里只做去重与排序，
-// 不落盘、也不引入第二份分组清单（见 docs/sidebar-task-groups-spec.md §2.2）。
+// 不落盘、也不引入第二份分组清单（见 docs/ui/sidebar-task-groups-spec.md §2.2）。
 // 归档会话上的组名同样保留：组里的任务可能暂时全部归档，但组名不该从菜单里消失。
 func SidebarGroupOptions(metas []session.SessionMeta) []string {
 	seen := make(map[string]bool, 4)

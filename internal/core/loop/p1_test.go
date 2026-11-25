@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,35 @@ func TestContextBreakdown(t *testing.T) {
 	}
 	if b.Other == 0 || b.Sum() != b.Total {
 		t.Fatalf("other bucket should absorb the delta: %+v", b)
+	}
+}
+
+// TestContextBreakdownNormalizesOvershoot 钉住真实故障：
+// 历史字符估算可能大于供应商真实 prompt tokens，旧实现会留下
+// messages > total；归一后必须满足 Sum==Total 且 Messages 不越界。
+func TestContextBreakdownNormalizesOvershoot(t *testing.T) {
+	capture := &captureClient{step: &ModelStepResponse{
+		Text:  "done",
+		Usage: &types.TokenUsage{PromptTokens: 1000, CompletionTokens: 10, TotalTokens: 1010},
+	}}
+	tl := NewTurnLoop(tools.NewRegistry(), capture, TurnLoopOptions{})
+	long := strings.Repeat("历史内容约占 4000 token ", 800)
+	history := []types.ModelMessage{
+		{Role: types.RoleSystem, Content: types.NewTextContent("sys")},
+		{Role: types.RoleUser, Content: types.NewTextContent(long)},
+	}
+	if _, err := tl.ExecuteTurnWithContent(context.Background(), types.NewTextContent("下一问"), history); err != nil {
+		t.Fatalf("execute turn: %v", err)
+	}
+	b := tl.LastContextBreakdown()
+	if b.Total != 1000 {
+		t.Fatalf("total = %d, want real prompt 1000", b.Total)
+	}
+	if b.Sum() != b.Total {
+		t.Fatalf("sum = %d, want total %d: %+v", b.Sum(), b.Total, b)
+	}
+	if b.Messages > b.Total {
+		t.Fatalf("messages must not exceed total: %+v", b)
 	}
 }
 

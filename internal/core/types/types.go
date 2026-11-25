@@ -40,6 +40,30 @@ type ModelMessageContent struct {
 	Blocks []ContentBlock
 }
 
+// CompactBoundary 记录一次上下文压缩的边界。
+//
+// 方案 B（docs/kernel/context-compaction-spec.md §3.3）的核心契约：
+// Messages 是完整 transcript（UI/搜索/分支读它），ActiveContext 是模型可见投影。
+// boundary 只描述「哪一段被摘要覆盖」，不删除任何原始消息。
+type CompactBoundary struct {
+	ID string `json:"id"`
+	// Summary 是模型总结文本（已清洗过 <analysis>，保留 summary 正文）。
+	Summary string `json:"summary"`
+	// CoverFromID/CoverToID 是被摘要覆盖的消息 ID（闭区间）。
+	// 用 ID 而不是数组下标：追加、截断、分支之后下标会漂移，
+	// 而 ID 能稳定定位「哪一段已经被摘要取代」。
+	CoverFromID string `json:"coverFromId"`
+	CoverToID   string `json:"coverToId"`
+	// PreservedFromID 是模型仍能看到的原始消息起点；空串表示没有保留段。
+	PreservedFromID string `json:"preservedFromId,omitempty"`
+	// PreTokens/PostTokens 是压缩前后的估算，用于 UI 与诊断。
+	PreTokens  int `json:"preTokens"`
+	PostTokens int `json:"postTokens"`
+	// Trigger 取 "auto" | "reactive" | "manual"。
+	Trigger   string    `json:"trigger"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // UnmarshalJSON 自定义解析，无缝兼容 JSON 字符串和 ContentBlock 数组
 func (c *ModelMessageContent) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
@@ -127,6 +151,7 @@ type TokenUsage struct {
 	CompletionTokens int `json:"completionTokens,omitempty"`
 	TotalTokens      int `json:"totalTokens,omitempty"`
 	CachedTokens     int `json:"cachedTokens,omitempty"`
+	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
 }
 
 // Normalize 补齐 TotalTokens（部分供应商只给 prompt/completion）。
@@ -139,7 +164,8 @@ func (u TokenUsage) Normalize() TokenUsage {
 
 // IsZero 判断是否没有任何用量。
 func (u TokenUsage) IsZero() bool {
-	return u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 && u.CachedTokens == 0
+	return u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 &&
+		u.CachedTokens == 0 && u.CacheWriteTokens == 0
 }
 
 // Add 累加另一份用量。
@@ -152,6 +178,7 @@ func (u *TokenUsage) Add(other TokenUsage) {
 	u.CompletionTokens += other.CompletionTokens
 	u.TotalTokens += other.TotalTokens
 	u.CachedTokens += other.CachedTokens
+	u.CacheWriteTokens += other.CacheWriteTokens
 }
 
 // ModelToolCall 描述模型返回的工具调用指令
@@ -199,12 +226,39 @@ const (
 
 // ModelMessage 模型请求/响应消息结构
 type ModelMessage struct {
+	// ID 是消息在 transcript 中的稳定身份，压缩边界按它定位，
+	// 不依赖数组下标——追加/截断/分支之后下标会漂移（见 context-compaction-spec.md §3.4）。
+	// 旧数据为空，读取时由存储层按顺序补齐。
+	ID         string              `json:"id,omitempty"`
 	Role       RoleType            `json:"role"`
 	Content    ModelMessageContent `json:"content"`
 	ToolCalls  []ModelToolCall     `json:"toolCalls,omitempty"`
 	ToolCallID string              `json:"toolCallId,omitempty"` // 当 Role 为 RoleTool 时必填
-	Reasoning  string              `json:"reasoning,omitempty"`
-	DurationMs int64               `json:"durationMs,omitempty"`
+	// Reasoning 是模型返回的思考文本，供 UI 回看与落盘。
+	// 是否回放给模型由 model 包按协议与供应商能力决定：
+	//   - OpenAI 官方：历史 assistant 没有标准 reasoning_content 字段，不回放；
+	//   - DeepSeek V4 / MiMo（OpenAI-compatible）：多轮 tool-call 历史需要回放；
+	//   - Anthropic extended thinking：需要签名块，Go 当前未保存，不回放。
+	// 绝不能把它拼进 Content 当普通正文。
+	Reasoning  string    `json:"reasoning,omitempty"`
+	DurationMs int64     `json:"durationMs,omitempty"`
+	CreatedAt  time.Time `json:"createdAt,omitzero"`
+}
+
+// EnsureMessageIDs 给缺少 ID 的消息按位置补齐稳定 ID。
+//
+// 迁移用：旧会话（JSON/SQLite 里没有 id 字段）加载后必须能被压缩边界定位，
+// 否则方案 B 的投影找不到保留段。已有 ID 一律不改，保证幂等。
+func EnsureMessageIDs(messages []ModelMessage, prefix string) {
+	for i := range messages {
+		if messages[i].ID != "" {
+			continue
+		}
+		if prefix == "" {
+			prefix = "msg"
+		}
+		messages[i].ID = fmt.Sprintf("%s_m%d", prefix, i)
+	}
 }
 
 // 旧的 SessionEvent 已删除：它定义于此但全仓无人使用，

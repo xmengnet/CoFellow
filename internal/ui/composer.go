@@ -373,7 +373,7 @@ type modeOption struct {
 // 配置文件三处各写一遍后漂移；顺序即菜单顺序（越靠前越保守）。
 //
 // 注意：**计划模式不在这里**。它是与档位并列的独立开关（面板首行勾选项），
-// 不属于四选一。历史上曾把 plan 当成档位之一，见 docs/settings-spec.md §7。
+// 不属于四选一。历史上曾把 plan 当成档位之一，见 docs/config/settings-spec.md §7。
 var availableModes = []modeOption{
 	{
 		key:   config.PermissionModeBuild,
@@ -408,7 +408,7 @@ func modeOptionOf(key string) modeOption {
 // renderModeSelector 执行模式触发器与弹出面板。
 //
 // 面板结构对齐原版：首行是「计划模式」独立勾选项，分隔线后才是权限档位单选。
-// 计划与档位是两个独立事实（见 docs/settings-spec.md §7），不能混在同一组单选里。
+// 计划与档位是两个独立事实（见 docs/config/settings-spec.md §7），不能混在同一组单选里。
 func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
@@ -575,13 +575,17 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 	}
 
 	breakdown := app.LastBreakdown
-	denom := breakdown.Sum()
+	denom := app.contextBreakdownDenom()
 	if denom == 0 {
 		// 没有分类数据时至少把已知占用归入「消息」。
 		breakdown.Messages = used
 		breakdown.Total = used
 		denom = used
 	}
+	// 旧会话的分类可能超过真实 Total：展示与条形都必须按真实总量归一，
+	// 否则会出现「消息 99.3%」但顶部占用只有 5% 的自相矛盾。
+	app.LastBreakdown = breakdown.Normalize()
+	denom = app.contextBreakdownDenom()
 
 	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
 		Radius(composerControlRadius).AlignItems(ui.Center).Justify(ui.Center).
@@ -1175,7 +1179,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) currentMenuProvider() *config.ProviderConfig {
 	for i := range app.MenuProviders {
 		p := &app.MenuProviders[i]
-		if p.Name == app.CurrentProviderName {
+		if p.ID == app.CurrentProviderID {
 			return p
 		}
 	}

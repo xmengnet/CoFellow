@@ -49,10 +49,14 @@ func TestHeuristicSelector(t *testing.T) {
 }
 
 type mockEchoModel struct {
-	reply string
+	reply       string
+	sawTurnSink bool
 }
 
 func (m *mockEchoModel) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+	if types.TurnSinkFrom(ctx) != nil {
+		m.sawTurnSink = true
+	}
 	return &loop.ModelStepResponse{Text: m.reply}, nil
 }
 
@@ -71,5 +75,25 @@ func TestModelSelector(t *testing.T) {
 	}
 	if len(res) != 1 || res[0] != "doc2.md" {
 		t.Fatalf("expected [doc2.md], got %v", res)
+	}
+}
+
+func TestModelSelector_StripsTurnSink(t *testing.T) {
+	manifest := []store.MemoryManifestItem{
+		{Filename: "doc1.md", Name: "doc1"},
+	}
+	mockM := &mockEchoModel{reply: `["doc1.md"]`}
+	sel := NewModelSelector(mockM)
+
+	ctx := types.WithTurnSink(context.Background(), &types.SeqSink{})
+	res, err := sel.Select(ctx, "query doc", manifest)
+	if err != nil {
+		t.Fatalf("Select failed: %v", err)
+	}
+	if len(res) != 1 || res[0] != "doc1.md" {
+		t.Fatalf("expected [doc1.md], got %v", res)
+	}
+	if mockM.sawTurnSink {
+		t.Fatal("ModelSelector leaked parent TurnSink into Chat ctx")
 	}
 }

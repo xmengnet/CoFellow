@@ -19,7 +19,7 @@ import (
 //	🔍 Search      → 任务搜索弹窗（原版打开命令中心；这里只做其中的任务分区）
 //	☰ ListFilter  → 视图筛选菜单（按项目 / 按分组 / 最近更新 / 按未读）
 //
-// 规范：docs/sidebar-search-filter-spec.md。
+// 规范：docs/ui/sidebar-search-filter-spec.md。
 // 纯逻辑（匹配、片段截窗、日期分段）在 sidebar_filter.go，正文索引在
 // internal/session/search_index.go。
 
@@ -337,10 +337,9 @@ func (app *ChatApp) sidebarSearchResults(c *ui.Context, tk *theme.Tokens, metas 
 
 // sidebarSearchResultRow 渲染一行结果：标题 + 命中片段 + 右侧相对时间。
 func (app *ChatApp) sidebarSearchResultRow(c *ui.Context, tk *theme.Tokens, hit TaskSearchHit, selected bool) {
-	title := strings.TrimSpace(hit.Meta.Title)
-	if title == "" {
-		title = "未命名任务"
-	}
+	// 与侧栏任务行同一口径：搜索命中也要剥掉「<项目名> · 」前缀，
+	// 否则同一个会话在列表和搜索结果里显示成两个名字。
+	title := app.displaySessionTitle(hit.Meta)
 
 	// 行高随片段自适应：有片段时是两行（标题 + 摘要），否则是单行。
 	row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).

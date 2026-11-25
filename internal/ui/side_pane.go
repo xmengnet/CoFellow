@@ -2,7 +2,10 @@ package ui
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
+
+	"zcode-go/internal/ui/components"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -23,9 +26,12 @@ const (
 	SidePaneTabSubagent SidePaneTabKind = "subagent"
 )
 
-// ChangesTabData 审查变更标签页的数据载荷（记录各文件折叠展开态）
+// ChangesTabData 审查变更标签页的数据载荷（记录各文件折叠展开态与作用域）
 type ChangesTabData struct {
 	ExpandedFiles map[string]bool
+	TurnScoped    bool
+	Title         string
+	Items         []*components.ArtifactItem
 }
 
 // DiffTabData Diff 标签页的数据载荷
@@ -41,6 +47,12 @@ type FileTabData struct {
 	Path      string
 	Content   string
 	LineCount int
+	// SVG 是内容成功解析后的矢量图；nil 表示不是 SVG 或解析失败。
+	SVG *ui.SVG
+	// SVGError 记录解析失败原因；非空时预览默认回退为源码。
+	SVGError string
+	// SVGSource 表示是否展示源码；false 时优先渲染 SVG 预览。
+	SVGSource bool
 }
 
 // TerminalTabData 终端/命令输出标签页的数据载荷
@@ -72,6 +84,108 @@ type SubagentTabData struct {
 	RecentText   string
 	Report       string
 	Error        string
+}
+
+// sidePaneOwnerState 是一个会话（或新任务草稿）离开右侧面板时的快照。
+// 宽度 SidePaneWidth 是用户全局偏好，不进入快照；只有「是否展开、
+// 打开哪些 Tab、激活哪一项」属于会话级状态。
+type sidePaneOwnerState struct {
+	open        bool
+	tabs        []*SidePaneTab
+	activeTabID string
+}
+
+// ensureSidePaneOwnerKeyLocked 为零值构造的 ChatApp 补齐当前面板所有者键。
+// 调用方需持有 app.mu。
+func (app *ChatApp) ensureSidePaneOwnerKeyLocked() {
+	if app.sidePaneOwnerKey != "" {
+		return
+	}
+	if app.CurrentSession != nil && app.CurrentSession.ID != "" {
+		app.sidePaneOwnerKey = app.CurrentSession.ID
+		return
+	}
+	app.sidePaneOwnerKey = draftKeyNewTask
+}
+
+// switchSidePaneOwnerLocked 把右侧面板的工作副本从当前所有者切到 ownerKey。
+// 调用方需持有 app.mu。目标所有者没有快照时恢复为「收起 + 空 Tab」，
+// 避免把上一个会话的文件/Diff 带到新会话。
+func (app *ChatApp) switchSidePaneOwnerLocked(ownerKey string) {
+	if ownerKey == "" {
+		ownerKey = draftKeyNewTask
+	}
+	if app.sidePaneOwnerKey == ownerKey {
+		return
+	}
+	if app.sidePaneOwners == nil {
+		app.sidePaneOwners = make(map[string]sidePaneOwnerState)
+	}
+	// 仅当当前工作副本有明确所有者时才保存快照：dropSidePaneOwnerLocked 会清空
+	// sidePaneOwnerKey，防止被删除的会话在切到下一会话时又被写回 sidePaneOwners。
+	if app.sidePaneOwnerKey != "" {
+		app.sidePaneOwners[app.sidePaneOwnerKey] = sidePaneOwnerState{
+			open:        app.SidePaneOpen,
+			tabs:        append([]*SidePaneTab(nil), app.SidePaneTabs...),
+			activeTabID: app.ActiveSidePaneTabID,
+		}
+	}
+	app.sidePaneOwnerKey = ownerKey
+	if state, ok := app.sidePaneOwners[ownerKey]; ok {
+		app.SidePaneOpen = state.open
+		app.SidePaneTabs = append([]*SidePaneTab(nil), state.tabs...)
+		app.ActiveSidePaneTabID = state.activeTabID
+		return
+	}
+	app.resetSidePaneStateLocked()
+}
+
+// promoteDraftSidePaneStateLocked 把草稿态的面板状态交给刚创建的会话。
+// 只在 CurrentSession 仍为空、草稿是当前所有者时调用；目标会话不会获得
+// 其它历史会话的 Tab。
+func (app *ChatApp) promoteDraftSidePaneStateLocked(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	app.ensureSidePaneOwnerKeyLocked()
+	if app.sidePaneOwnerKey == sessionID {
+		return
+	}
+	if app.sidePaneOwnerKey != draftKeyNewTask {
+		app.switchSidePaneOwnerLocked(sessionID)
+		return
+	}
+	if app.sidePaneOwners == nil {
+		app.sidePaneOwners = make(map[string]sidePaneOwnerState)
+	}
+	state := sidePaneOwnerState{
+		open:        app.SidePaneOpen,
+		tabs:        append([]*SidePaneTab(nil), app.SidePaneTabs...),
+		activeTabID: app.ActiveSidePaneTabID,
+	}
+	delete(app.sidePaneOwners, draftKeyNewTask)
+	app.sidePaneOwners[sessionID] = state
+	app.sidePaneOwnerKey = sessionID
+}
+
+// dropSidePaneOwnerLocked 回收会话的面板快照；若删的是当前所有者，
+// 同时清空工作副本与所有者键，避免后续 switchSidePaneOwnerLocked 把已删会话重新存回去。
+func (app *ChatApp) dropSidePaneOwnerLocked(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	delete(app.sidePaneOwners, sessionID)
+	if app.sidePaneOwnerKey == sessionID {
+		app.resetSidePaneStateLocked()
+		app.sidePaneOwnerKey = ""
+	}
+}
+
+// resetSidePaneStateLocked 只清工作副本，不改所有者键与全局宽度偏好。
+func (app *ChatApp) resetSidePaneStateLocked() {
+	app.SidePaneOpen = false
+	app.SidePaneTabs = nil
+	app.ActiveSidePaneTabID = ""
 }
 
 // SidePaneTab 右侧面板的单个标签页定义
@@ -108,6 +222,7 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 func (app *ChatApp) ToggleSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	app.ensureSidePaneOwnerKeyLocked()
 	app.SidePaneOpen = !app.SidePaneOpen
 	if app.SidePaneOpen {
 		app.restoreSidePaneWidthLocked()
@@ -118,6 +233,7 @@ func (app *ChatApp) ToggleSidePane() {
 func (app *ChatApp) OpenSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	app.ensureSidePaneOwnerKeyLocked()
 	app.SidePaneOpen = true
 	app.restoreSidePaneWidthLocked()
 }
@@ -145,6 +261,7 @@ func (app *ChatApp) OpenSidePaneTab(tab *SidePaneTab) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 
+	app.ensureSidePaneOwnerKeyLocked()
 	app.SidePaneOpen = true
 	app.restoreSidePaneWidthLocked()
 
@@ -179,7 +296,13 @@ func (app *ChatApp) ActivateSidePaneTab(id string) {
 }
 
 // CloseSidePaneTab 关闭指定 ID 的标签页。
-// 若关闭的是当前激活的 Tab，则平滑激活最近的有效 Tab；若全部关闭，可选择保持空态或收起。
+// 若关闭的是当前激活的 Tab，则平滑激活最近的有效 Tab；
+// 若关掉最后一个 Tab，则同时收起面板。
+//
+// 为什么全关就收起：面板本身没有独立价值，它的唯一用途是承载 Tab。
+// 保留一个「已经没有任何 Tab 的空面板」会让用户看到启动页常驻，
+// 却以为是自己没关掉（原版也是关到最后一个 Tab 就收起）。
+// 想再次打开空态启动页时，点顶栏的面板开关即可（见 ToggleSidePane）。
 func (app *ChatApp) CloseSidePaneTab(id string) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
@@ -209,6 +332,12 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 			app.ActiveSidePaneTabID = ""
 		}
 	}
+
+	// 最后一个 Tab 也没了：面板没有内容可展示，直接收起，不要留一个常驻的空面板。
+	if len(app.SidePaneTabs) == 0 {
+		app.ActiveSidePaneTabID = ""
+		app.SidePaneOpen = false
+	}
 }
 
 // OpenChangesTab 打开或聚焦会话全量代码变更视图 (Review)
@@ -219,6 +348,56 @@ func (app *ChatApp) OpenChangesTab() {
 		Title:    "审查变更",
 		Subtitle: "本会话修改的文件",
 		Closable: true,
+	})
+}
+
+// OpenTurnChangesTab 在右侧面板打开仅包含本轮改动文件的变更审查视图。
+func (app *ChatApp) OpenTurnChangesTab(changes []*TurnFileChange) {
+	ws := app.resolveCurrentWorkspaceRoot()
+	items := make([]*components.ArtifactItem, 0, len(changes))
+	for _, change := range changes {
+		if change == nil || strings.TrimSpace(change.Path) == "" {
+			continue
+		}
+		title := change.FileName
+		if title == "" {
+			title = filepath.Base(change.Path)
+		}
+		diffText := ""
+		if isUnifiedDiff(change.Diff) {
+			diffText = change.Diff
+		} else {
+			resolved := resolveTurnChangePath(ws, change.Path)
+			if data, err := os.ReadFile(resolved); err == nil && len(data) > 0 {
+				diffText = buildNewFileDiff(change.Path, string(data))
+			}
+		}
+		items = append(items, &components.ArtifactItem{
+			ID:       "turn-change:" + normalizedTurnChangePath(change.Path),
+			Path:     change.Path,
+			Title:    title,
+			Type:     "diff",
+			DiffText: diffText,
+		})
+	}
+	expanded := make(map[string]bool, len(items))
+	for i, item := range items {
+		if i == 0 || len(items) <= 5 {
+			expanded[item.ID] = true
+		}
+	}
+	app.OpenSidePaneTab(&SidePaneTab{
+		ID:       "sidepane:turn-changes",
+		Kind:     SidePaneTabChanges,
+		Title:    "本轮变更",
+		Subtitle: "本轮修改的文件",
+		Closable: true,
+		Data: &ChangesTabData{
+			ExpandedFiles: expanded,
+			TurnScoped:    true,
+			Title:         "本轮变更",
+			Items:         items,
+		},
 	})
 }
 
@@ -259,18 +438,51 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 		content = "// 文件内容为空"
 	}
 	lines := len(strings.Split(content, "\n"))
+	data := &FileTabData{
+		Path:      path,
+		Content:   content,
+		LineCount: lines,
+	}
+	if isSVGPath(path) {
+		if raw := app.readSVGSource(path); raw != "" {
+			// 查阅工具的 output 带行号，不能直接当 SVG 原文解析；
+			// 路径能落到磁盘时优先用磁盘原文，失败再保留调用方内容。
+			data.Content = raw
+			data.LineCount = len(strings.Split(data.Content, "\n"))
+		}
+		if svg, err := parseSidePaneSVG(path, data.Content); err == nil {
+			data.SVG = svg
+		} else {
+			data.SVGError = err.Error()
+			data.SVGSource = true
+		}
+	}
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "file:" + path,
 		Kind:     SidePaneTabFile,
 		Title:    title,
 		Subtitle: path,
 		Closable: true,
-		Data: &FileTabData{
-			Path:      path,
-			Content:   content,
-			LineCount: lines,
-		},
+		Data:     data,
 	})
+}
+
+// readSVGSource 读取 SVG 的磁盘原文。
+// 有会话工作区时按工作区解析相对路径；草稿/测试没有工作区时保留
+// 进程目录的相对路径回退，方便从工具卡直接打开仓库里的图标文件。
+func (app *ChatApp) readSVGSource(path string) string {
+	resolved := path
+	if root := app.resolveCurrentWorkspaceRoot(); root != "" && !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(root, resolved)
+	}
+	raw, err := os.ReadFile(resolved)
+	if err != nil && resolved != path {
+		raw, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 // OpenTerminalTab 打开或聚焦终端执行输出

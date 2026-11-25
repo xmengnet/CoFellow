@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -156,6 +157,21 @@ type Runtime struct {
 	// 用于热切模型/权限时统一同步；键是 sessionID。
 	runnersMu      sync.RWMutex
 	sessionRunners map[string]agentsession.TurnRunner
+	// modelFingerprint 是当前 ModelClient 对应的完整模型配置指纹。
+	// ApplyConfig（外部改写配置文件触发的热重载）用它判断「要不要重建客户端」：
+	// 只改了外观/快捷键时不应重建，重建会丢掉连接池与子代理流订阅。
+	modelFingerprint string
+	// appliedModelFingerprint 是 ApplyConfig **自己上次**应用过的模型指纹。
+	// 与 modelFingerprint 分开的理由：构造期客户端按 LoadConfig 原样建
+	// （含 COFELLOW_BASE_URL 之类环境变量覆盖，不含 ResolveSelection 补齐的
+	// 目录元数据），与「解析后」的形态天然不同。拿构造期指纹当基线会把
+	// 第一次热重载误判成「变了」；空串表示「还没有 ApplyConfig 基线」，
+	// 此时直接建立基线、不重建。
+	appliedModelFingerprint string
+	// configWatcher 是配置文件监听器（WatchConfig 注入）。
+	// Runtime 自己写盘后要经它同步基线，否则监听器会把自写当成外部修改。
+	configWatcherMu sync.RWMutex
+	configWatcher   *config.ConfigWatcher
 }
 
 // NewRuntime 初始化生产级 Agent 统一运行时
@@ -173,6 +189,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	if err != nil {
 		cfg = config.DefaultConfig()
 	}
+	// 构造期不改写 cfg.Model。
+	//
+	// 构造函数里的 ModelClient 直接按 LoadConfig 的结果建（含环境变量覆盖），
+	// 「构造期指纹」与「ApplyConfig 重新 ResolveSelection 后的指纹」可能有
+	// 目录元数据差异（MaxOutputTokens/ReasoningLevels）。这个差异不该在构造期
+	// 抹平——那会破坏 COFELLOW_BASE_URL 这类测试/无头逃生口。
+	// 由 ApplyConfig 自己处理：它比较「本次解析」与「上次解析」（都取自同一路径），
+	// 从不与构造期指纹比，因此不会因元数据补齐误判成「变了」。
 
 	// 2. 初始化持久化存储 (会话与记忆)
 	// 默认使用纯 Go SQLite 会话库（WAL 模式极速并发、与原版表结构对齐），并静默迁移历史 JSON 数据
@@ -240,11 +264,19 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(builtin.NewTodoReadTool(todoStore))
 
 	// 4.4.2 网页内容抓取与正文提炼 (1)
+	// webSearchTool 的闭包引用 runtimeRef，必须先声明；web_fetch 只用到配置读取，
+	// 可以共用同一个延迟解析的 runtime 引用。
+	var runtimeRef *Runtime
 	webFetchTool := builtin.NewWebFetchTool()
+	webFetchTool.WebSearchConfigProvider = func() config.WebSearchConfig {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.WebSearchConfig()
+		}
+		return cfg.WebSearch
+	}
 	_ = reg.Register(webFetchTool)
 
 	// 4.4.3 联网搜索：原生支持 DeepSeek 等模型原生协议，并无缝支持 MCP 搜索引擎兜底 (1)
-	var runtimeRef *Runtime
 	webSearchTool := builtin.NewWebSearchTool(func() (config.ModelConfig, *tools.Registry) {
 		if runtimeRef != nil && runtimeRef.Config != nil {
 			return runtimeRef.Config.Model, runtimeRef.Registry
@@ -286,8 +318,16 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(plan.NewEnterPlanModeToolWithRegistry(planReg))
 	_ = reg.Register(plan.NewExitPlanModeToolWithRegistry(planReg))
 	_ = reg.Register(plan.NewAskUserQuestionToolWithRegistry(planReg))
-	// planCtrl 保留为「无会话身份」的兜底实例（CLI 与既有测试仍用它）。
+	// planCtrl 是「无会话身份」时（CLI、e2e、未绑定会话的调用）的兜底实例。
+	//
+	// 它必须注册进 Registry：工具执行期按 tools.SessionFromContext(ctx) 取 Controller，
+	// CLI 拿不到身份时 sessionID 为 ""，走的就是 planReg.For("")。若这里只 new 一个
+	// 独立实例，宿主持有的 PlanCtrl 与工具实际用到的对象不同，
+	// SetAnswerResolver / ApprovePlan 全部落到孤儿上：工具侧永久阻塞在提问/审批，
+	// CLI 答复则报 request stale。SetFallback 让两者成为同一个对象。
 	planCtrl := plan.NewController()
+	planCtrl.SetPlanDirectory(plansDir)
+	planReg.SetFallback(planCtrl)
 
 	// 4.6.1 权限服务：模式/规则来自配置，bash 风险交给 AST 分析。
 	// 默认不挂到 TurnLoop：UI 审批器接线前 dangerous 命令会因无人应答被拒绝，
@@ -334,6 +374,12 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	if rcfg.Callbacks != nil && rcfg.Callbacks.OnSubagentEvent != nil {
 		subagentMgr.AddSink(rcfg.Callbacks.OnSubagentEvent)
 	}
+	// 子智能体的模型覆盖由设置页写入每个规格的 ModelSelection；
+	// Manager 只有在拿到工厂时才会为它构造独立客户端，否则覆盖静默失效、
+	// 所有子代理都跑父模型。这里把「选择 → 配置 → 客户端」接到同一条解析链上。
+	subagentMgr.SetModelClientFactory(func(sel subagent.ModelSelection) loop.ModelClient {
+		return subagentModelClient(sel)
+	})
 	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
 	// TaskOutput / TaskStop：父 Agent 不阻塞地读取进度、停止跑偏的后台子代理。
@@ -411,6 +457,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:      maxStepsOf(cfg),
 		BudgetOpts:    deriveBudgetOptions(cfg),
+		Summarizer:    newModelSummarizer(modelClient),
 		Retriever:     loopRetriever,
 		Extractor:     loopExtractor,
 		WorkspacePath: rcfg.WorkspacePath,
@@ -425,6 +472,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
 	agentLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+	agentLoop.SetModelFingerprint(config.ModelFingerprint(cfg.Model))
 
 	runtime := &Runtime{
 		skillScanDirs:  scanDirs,
@@ -450,11 +498,13 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Extractor:      extractor,
 		memoryEnabled:  memoryEnabled,
 		webSearchCfg:   cfg.WebSearch,
-		PluginStore:    pluginStore,
-		PluginProj:     pluginProj,
-		PluginPool:     pluginPool,
-		MCPClients:     mcpClients,
-		Callbacks:      rcfg.Callbacks,
+		// 初始指纹与构造期客户端一致，ApplyConfig 才能据此判断「真的变了才重建」。
+		modelFingerprint: config.ModelFingerprint(cfg.Model),
+		PluginStore:      pluginStore,
+		PluginProj:       pluginProj,
+		PluginPool:       pluginPool,
+		MCPClients:       mcpClients,
+		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
 	// 定时任务必须在 Runtime 构造完成后接线：runner 需要 Registry / ModelClient / SessStore。
@@ -680,8 +730,194 @@ func (r *Runtime) SetWorkspace(path string) error {
 	return nil
 }
 
-// UpdateModelConfig 动态热更新大模型连接配置并持久化写入 ~/.cofellow/config.json。
+// modelOverriddenByEnv 报告 model 段是否被环境变量覆盖（LoadConfig 末尾的那段逻辑）。
 //
+// 这些变量是无头运行与测试的逃生口：E2E 用 COFELLOW_BASE_URL 指向本地 mock server，
+// 此时**不能**再用配置文件的 selection 重新解析 model（会把请求打回真实供应商），
+// 也不能让 ApplyConfig 的外部改写覆盖它。
+func modelOverriddenByEnv() bool {
+	for _, key := range []string{"COFELLOW_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "COFELLOW_BASE_URL", "COFELLOW_MODEL"} {
+		if os.Getenv(key) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// modelIdentity 是实际生效的模型身份（provider, model）。
+//
+// 正常路径下 model 段由 selection 派生，两者一致；外部只写 model.modelName
+// 时（Magpie 切回自有模型），model 段才是实际客户端，身份必须取 model。
+func modelIdentity(cfg *config.AppConfig) (string, string) {
+	if cfg == nil {
+		return "", ""
+	}
+	providerID, modelID := cfg.Selection.ProviderID, cfg.Selection.ModelID
+	if v := strings.TrimSpace(cfg.Model.ProviderID); v != "" {
+		providerID = v
+	}
+	if v := strings.TrimSpace(cfg.Model.ModelName); v != "" {
+		modelID = v
+	}
+	return providerID, modelID
+}
+
+// externalModelPick 识别「外部工具只改了 model.modelName」的写入。
+//
+// 场景：Magpie 的 agent 插件切回 CoFellow 自己的模型时，会先恢复 selection 与
+// model 的其它字段，再只写 model.modelName。此时 model 与 selection 指向同一个
+// provider、baseUrl 一致，且 modelName 是该 provider 的有效模型——这是一次明确的
+// 模型选择，应以 model 为准；其它情况（selection 切了 provider、baseUrl 变了、
+// 模型已删除）仍回到 selection，避免旧 model 段复活。
+func externalModelPick(next *config.AppConfig, resolved config.ModelConfig) (config.ModelConfig, bool) {
+	if next == nil || resolved.ModelName == "" {
+		return config.ModelConfig{}, false
+	}
+	m := next.Model
+	name := strings.TrimSpace(m.ModelName)
+	if name == "" || name == resolved.ModelName {
+		return config.ModelConfig{}, false
+	}
+	providerID := strings.TrimSpace(m.ProviderID)
+	if providerID == "" || providerID != next.Selection.ProviderID {
+		return config.ModelConfig{}, false
+	}
+	p, ok := next.FindProvider(providerID)
+	if !ok || p.Disabled {
+		return config.ModelConfig{}, false
+	}
+	if strings.TrimSpace(m.BaseURL) == "" || m.BaseURL != p.BaseURL {
+		return config.ModelConfig{}, false
+	}
+	if _, ok := p.ModelByID(name); !ok {
+		return config.ModelConfig{}, false
+	}
+	// selection 里的模型也必须仍然有效：选择已失效时让 ResolveSelection 走它的回落。
+	if _, ok := p.ModelByID(next.Selection.ModelID); !ok {
+		return config.ModelConfig{}, false
+	}
+	pick := *next
+	pick.Selection = config.Selection{ProviderID: providerID, ModelID: name, ReasoningLevel: m.ReasoningLevel}
+	resolvedPick, ok := pick.ResolveSelection()
+	if !ok {
+		return config.ModelConfig{}, false
+	}
+	return resolvedPick, true
+}
+
+// ApplyConfig 把一份**已解析好的**配置整体应用到运行时（热重载的唯一入口）。
+//
+// 与 UpdateModelConfig 的分工：
+//   - UpdateModelConfig 是「进程内某处改了模型，请顺便写盘」的场景（设置页保存），
+//     它自己会读盘合并、写盘、再热更；
+//   - ApplyConfig 是「盘上的配置已经变了，请按它调整运行时」的场景（外部工具改写
+//     配置文件、插件注入 baseUrl/Key），**不写盘**——写盘会把外部工具的
+//     注释、未知字段、写入时序全部破坏，也违背 Magpie 那类插件的原地修改契约。
+//
+// 幂等性由调用方（config.ConfigWatcher）按意图哈希保证：同一份内容不会重复进来。
+// 这里仍然做一次内部 diff，避免无变化时重建客户端（重建会丢掉子代理流订阅，
+// 也白白丢弃连接池）。
+func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
+	if r == nil || next == nil {
+		return nil
+	}
+
+	// 上一份已应用的配置：用来判断会话 runner 是否仍跟随全局模型。
+	prev := r.Config
+	prevProvider, prevModel := modelIdentity(prev)
+
+	// 先按 selection 解析出运行时 ModelConfig。
+	//
+	// 这一步不能省：cfg.Model 是 SaveConfig 写盘时才填的派生字段，
+	// 而外部工具（插件/脚本/手改）通常只改 providers 与 selection，不碰 model 段。
+	// 直接拿 next.Model 会用上一份（甚至空）连接参数去建客户端。
+	// 环境变量覆盖 model 时跳过，原因见 modelOverriddenByEnv。
+	if !modelOverriddenByEnv() {
+		if resolved, ok := next.ResolveSelection(); ok {
+			if pick, ok := externalModelPick(next, resolved); ok {
+				next.Model = pick
+			} else {
+				next.Model = resolved
+			}
+		}
+	}
+
+	r.Config = next
+	identityProvider, identityModel := modelIdentity(next)
+
+	// 1) 模型：指纹变了才重建客户端。指纹覆盖 BaseURL/Key/协议/窗口/思考档位，
+	//    所以「只改了 Key」这类最常见的外部改写也会命中。
+	//
+	// 基线用 r.appliedModelFingerprint（ApplyConfig 自己的上次结果），
+	// 而不是构造期指纹：构造函数按 LoadConfig 原样建客户端（含环境变量覆盖、
+	// 不含 ResolveSelection 补齐的目录元数据），两者形态不同，直接比会误判成「变了」。
+	want := config.ModelFingerprint(next.Model)
+	// 首次 ApplyConfig 必须真正生效（构造期客户端按 LoadConfig 原样建，
+	// 可能与解析后的 selection 不一致）；之后才按指纹判重。
+	firstApply := r.appliedModelFingerprint == ""
+	if r.ModelClient == nil || firstApply || r.appliedModelFingerprint != want {
+		newClient := model.NewProvider(next.Model, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
+		r.ModelClient = newClient
+		r.modelFingerprint = want
+		r.appliedModelFingerprint = want
+
+		if r.TurnLoop != nil {
+			r.TurnLoop.SetModel(newClient)
+			// 身份必须跟实际客户端一致：外部只写 model.modelName 时，
+			// selection 还停在旧模型，不能再拿 selection 当身份。
+			r.TurnLoop.SetModelInfo(identityProvider, identityModel)
+			r.TurnLoop.SetModelFingerprint(r.modelFingerprint)
+			r.TurnLoop.SetModelReasoningLevel(next.Model.ReasoningLevel)
+			r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+				o.MaxSteps = maxStepsOf(next)
+				o.BudgetOpts = deriveBudgetOptions(next)
+				o.Summarizer = newModelSummarizer(newClient)
+			})
+		}
+		// 只有「仍跟随全局模型」的会话换客户端：有独立模型记忆的会话保持不动，
+		// 它们由执行前的 PrepareRunner 按自己的选择重建（与 UpdateModelConfig 同策略）。
+		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+			prov, mod := runner.ModelIdentity()
+			followsGlobal := prov == prevProvider && mod == prevModel
+			if followsGlobal {
+				runner.SetModel(newClient)
+				runner.SetModelInfo(identityProvider, identityModel)
+				if setter, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+					setter.SetModelFingerprint(r.modelFingerprint)
+				}
+			}
+			runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+				o.MaxSteps = maxStepsOf(next)
+				o.BudgetOpts = deriveBudgetOptions(next)
+				if followsGlobal {
+					o.Summarizer = newModelSummarizer(newClient)
+				}
+			})
+		})
+		if r.SubagentMgr != nil {
+			r.SubagentMgr.SetModelClient(newClient)
+		}
+		// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型（含旧 Key）。
+		r.rebindMemoryClients()
+	}
+
+	// 2) 权限档位与规则。
+	if r.Permission != nil {
+		r.Permission.SetMode(permission.ParseMode(next.Permission.Mode))
+	}
+
+	// 3) 记忆开关（外部改写关掉记忆后，下一轮就不再召回）。
+	enabled := next.MemoryEnabled()
+	if enabled != r.memoryEnabled {
+		r.SetMemoryEnabled(enabled)
+	}
+
+	// 4) 联网检索配置。
+	r.SetWebSearchConfig(next.WebSearch)
+
+	return nil
+}
+
 // 修复：这里过去直接把 Runtime 启动时读到的 *旧* AppConfig 整体写回磁盘。
 // 设置页的保存顺序是「先 SaveConfig(新供应商/Key/选择) → 再通知 Runtime 热更新」，
 // 于是第三步会用旧 Providers/Selection 重新解析，把刚保存的 Key 和选择覆盖掉，
@@ -718,28 +954,51 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 	r.Config = latest
+	// 自写盘后同步监听器基线：否则监听器会把这次写入当成外部修改，
+	// 再走一次 ApplyConfig 重建客户端（白丢连接池与子代理流订阅）。
+	r.markConfigApplied(latest)
 
 	// 热切模型会重建客户端。handler 必须用同一工厂重建，否则新客户端上
 	// 子代理的流会「无人订阅」而被静默丢弃（子代理卡停止更新，且无任何报错）。
 	newClient := model.NewProvider(modelCfg, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
 	r.ModelClient = newClient
+	// 同步 Runtime 级指纹：否则下一次 ApplyConfig 会以为客户端是旧的，白重建一次。
+	r.modelFingerprint = config.ModelFingerprint(modelCfg)
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetModel(newClient)
 		// 身份随模型一起热更新，否则统计会把新模型的用量记到旧模型名下。
 		r.TurnLoop.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
+		r.TurnLoop.SetModelFingerprint(config.ModelFingerprint(modelCfg))
 		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
+			// 摘要器必须跟随当前模型，否则压缩仍走旧客户端（可能已失效的 key/窗口）。
+			o.Summarizer = newModelSummarizer(newClient)
 		})
 	}
-	// 每会话 runner 同样要换模型与预算，否则它们会一直用切换前的模型。
+	// 会话 Runner 分两类处理：
+	//   - 仍跟随全局模型的会话（身份与 latest.Selection 相同）需要换新客户端，
+	//     否则摘要器/压缩仍走旧客户端；
+	//   - 已有自己模型记忆的会话不能被全局切换覆盖，由执行前的 PrepareRunner
+	//     按该会话的选择重建。
+	// 这样既保留「全局默认一变，继承它的会话立即生效」，也不会串改其他会话。
 	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.SetModel(newClient)
-		runner.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
+		prov, mod := runner.ModelIdentity()
+		followsGlobal := prov == latest.Selection.ProviderID && mod == latest.Selection.ModelID
+		if followsGlobal {
+			runner.SetModel(newClient)
+			runner.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
+			if r, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+				r.SetModelFingerprint(config.ModelFingerprint(modelCfg))
+			}
+		}
 		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
+			if followsGlobal {
+				o.Summarizer = newModelSummarizer(newClient)
+			}
 		})
 	})
 	// 子代理持有自己的客户端引用：不同步就会一直用切换前的模型。
@@ -860,6 +1119,7 @@ func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 			return fmt.Errorf("failed to save permission mode: %w", err)
 		}
 		r.Config = latest
+		r.markConfigApplied(latest)
 	}
 	if r.Permission != nil {
 		r.Permission.SetMode(mode)
@@ -901,6 +1161,7 @@ func (r *Runtime) SetPlanEnabled(enabled bool) error {
 		return fmt.Errorf("failed to save plan enabled: %w", err)
 	}
 	r.Config = latest
+	r.markConfigApplied(latest)
 	return nil
 }
 
@@ -964,6 +1225,56 @@ func toolRiskLevel(tool string, input json.RawMessage) permission.Risk {
 		return permission.RiskDangerous
 	default:
 		return permission.RiskNormal
+	}
+}
+
+// WatchConfig 在后台监听 ~/.cofellow/config.json，被外部改写时自动热应用。
+//
+// 使用场景（2026-11-26 用户需求）：让 Magpie 风格的插件直接改写配置文件来切换
+// 模型/BaseURL/Key，而不必重启应用。此前所有热更新都要求进程内调用，
+// 外部写入只能等重启——这正是插件最核心的使用方式，所以必须补上。
+//
+// 参数：
+//   - ctx：应用生命周期，取消即停止监听（由调用方用 Runtime 的根 ctx 或自己的 ctx）；
+//   - onApplied：热应用成功后的通知（host 用它把新配置投影到 UI）。
+//     在监听协程上串行调用，实现方需自行切回 UI 线程。
+//
+// 返回的 watcher 也暴露给宿主：host 在**进程内**改完配置并自己应用后，
+// 应调用 watcher.MarkApplied(cfg)，否则监听器会把这次自写当成外部修改。
+func (r *Runtime) WatchConfig(ctx context.Context, interval time.Duration, onApplied func(*config.AppConfig)) *config.ConfigWatcher {
+	watcher := config.NewConfigWatcher(interval)
+	// 基线：当前运行时已经应用的配置。
+	watcher.MarkApplied(r.Config)
+	// Runtime 记住它：进程内写盘（UpdateModelConfig / SetPermissionMode 等）
+	// 之后要经 markConfigApplied 同步基线，否则监听器会把自写当成外部修改。
+	r.configWatcherMu.Lock()
+	r.configWatcher = watcher
+	r.configWatcherMu.Unlock()
+
+	go watcher.Run(ctx, func(next *config.AppConfig) {
+		if err := r.ApplyConfig(next); err != nil {
+			return
+		}
+		if onApplied != nil {
+			onApplied(next)
+		}
+	})
+	return watcher
+}
+
+// markConfigApplied 在进程内热更新写盘之后同步监听器基线。
+//
+// 不这么做会出现「自写 → 监听触发 → ApplyConfig 再重建客户端」的双重热更新：
+// 功能上不算错，但会白白丢掉连接池，也会让子代理的流订阅重建一次。
+func (r *Runtime) markConfigApplied(cfg *config.AppConfig) {
+	if r == nil {
+		return
+	}
+	r.configWatcherMu.RLock()
+	w := r.configWatcher
+	r.configWatcherMu.RUnlock()
+	if w != nil {
+		w.MarkApplied(cfg)
 	}
 }
 
@@ -1114,8 +1425,10 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	r.systemPromptMu.RUnlock()
 
 	opts := loop.TurnLoopOptions{
-		MaxSteps:      maxStepsOf(r.Config),
-		BudgetOpts:    deriveBudgetOptions(r.Config),
+		MaxSteps:   maxStepsOf(r.Config),
+		BudgetOpts: deriveBudgetOptions(r.Config),
+		// 每会话独立摘要器：复用当前模型客户端（与 runner 所用的同一份配置）。
+		Summarizer:    newModelSummarizer(r.ModelClient),
 		Retriever:     r.retrieverInterface(),
 		Extractor:     r.extractorInterface(),
 		WorkspacePath: toolRoot,
@@ -1139,6 +1452,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	runner := loop.NewTurnLoop(r.Registry, r.ModelClient, opts)
 	if r.Config != nil {
 		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
+		runner.SetModelFingerprint(config.ModelFingerprint(r.Config.Model))
 	}
 	if r.sessionRunners == nil {
 		r.sessionRunners = make(map[string]agentsession.TurnRunner)
@@ -1230,6 +1544,28 @@ func (r *Runtime) extractorInterface() loop.MemoryExtractor {
 // 不能让 adapter 自己拼 StreamHandler。
 func (r *Runtime) NewModelClient(cfg config.ModelConfig) loop.ModelClient {
 	return model.NewProvider(cfg, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
+}
+
+// subagentModelClient 按子智能体的模型覆盖构造独立客户端。
+//
+// 解析失败时返回 nil，让 Manager 回退父模型（例如供应商已被删除/停用）。
+// 子智能体不共享父轮的 TurnSink，但仍要挂 scoped 通道：它的进度由父界面按
+// agentID 订阅，这与父模型是谁无关。
+func subagentModelClient(sel subagent.ModelSelection) loop.ModelClient {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		return nil
+	}
+	cfg.Selection = config.Selection{
+		ProviderID:     sel.ProviderID,
+		ModelID:        sel.ModelID,
+		ReasoningLevel: sel.Reasoning,
+	}
+	resolved, ok := cfg.ResolveSelection()
+	if !ok {
+		return nil
+	}
+	return model.NewProvider(resolved, nil)
 }
 
 func toolStartCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {

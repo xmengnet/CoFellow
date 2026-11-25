@@ -41,8 +41,11 @@ func TestSyncSessionRunnersReachesEveryRunner(t *testing.T) {
 	}
 }
 
-// 模型热切换必须同时作用于每会话 runner。
-func TestUpdateModelConfigReachesSessionRunners(t *testing.T) {
+// 全局模型热切换不覆盖每会话 runner：
+// 会话有自己的模型记忆，由 PrepareRunner 在执行前按该会话的选择重建。
+// 若全局切换广播到所有 runner，其他会话的模型会被静默改掉，
+// 下一轮再被会话记录切回去，表现为「切了模型但请求仍用旧模型」。
+func TestUpdateModelConfigLeavesSessionRunnersAlone(t *testing.T) {
 	rt := newTestRuntime(t)
 	runner := rt.NewSessionRunner("sess_model", t.TempDir())
 	if runner == nil {
@@ -50,23 +53,22 @@ func TestUpdateModelConfigReachesSessionRunners(t *testing.T) {
 	}
 
 	beforeProvider, beforeModel := runner.ModelIdentity()
+	if beforeProvider == "" || beforeModel == "" {
+		t.Skip("runtime has no resolved model selection to compare")
+	}
 
 	cfg := rt.Config.Model
 	cfg.ModelName = "some-other-model"
+	cfg.ReasoningLevel = "high"
 	if err := rt.UpdateModelConfig(cfg); err != nil {
 		t.Fatalf("UpdateModelConfig failed: %v", err)
 	}
 
 	afterProvider, afterModel := runner.ModelIdentity()
-	// 模型身份来自 Selection，UpdateModelConfig 会按盘上配置刷新；
-	// 这里只断言 runner 确实被热更新触及（模型客户端实例发生变化）。
-	if _, modelID := runner.ModelIdentity(); modelID == "" {
-		t.Fatal("runner lost its model identity after hot swap")
+	if afterProvider != beforeProvider || afterModel != beforeModel {
+		t.Fatalf("session runner identity changed by global hot swap: %s/%s -> %s/%s",
+			beforeProvider, beforeModel, afterProvider, afterModel)
 	}
-	_ = beforeProvider
-	_ = beforeModel
-	_ = afterProvider
-	_ = afterModel
 }
 
 // 记忆开关必须作用于每会话 runner（切到项目 B 的会话不能继续用 A 的记忆库）。

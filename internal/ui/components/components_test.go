@@ -71,11 +71,14 @@ func TestComponents_QuestionCard(t *testing.T) {
 
 	answers := make(map[string]string)
 	submitted := false
+	questionIndex := 0
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
-			QuestionCard(c, questions, answers, func(qText, label string, multi bool) {
+			QuestionCard(c, questions, questionIndex, answers, func(qText, label string, multi bool) {
 				answers[qText] = label
+			}, func(index int) {
+				questionIndex = index
 			}, func() {
 				submitted = true
 			})
@@ -105,6 +108,90 @@ func TestComponents_QuestionCard(t *testing.T) {
 	}
 }
 
+func TestComponents_QuestionCardStepsThroughMultipleQuestions(t *testing.T) {
+	questions := []plan.Question{
+		{
+			Header:   "Scope",
+			Question: "Choose a scope",
+			Options:  []plan.QuestionOption{{Label: "Small"}, {Label: "Large"}},
+		},
+		{
+			Header:   "Storage",
+			Question: "Choose storage",
+			Options:  []plan.QuestionOption{{Label: "Local"}, {Label: "Remote"}},
+		},
+	}
+	answers := make(map[string]string)
+	questionIndex := 0
+	submitted := 0
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			QuestionCard(c, questions, questionIndex, answers, func(qText, label string, multi bool) {
+				answers[qText] = label
+			}, func(index int) {
+				questionIndex = index
+			}, func() {
+				submitted++
+			})
+		})
+	}, 640, 520)
+
+	tt.Frame()
+	if !tt.HasText("Choose a scope") {
+		t.Fatal("first question should be visible")
+	}
+	if tt.HasText("Choose storage") {
+		t.Fatal("second question must not be stacked in the first page")
+	}
+	if !tt.HasText("第 1 / 2 题") {
+		t.Fatal("progress badge should show the first step")
+	}
+	if _, ok := tt.Find("提交答案"); ok {
+		t.Fatal("non-final step must not expose submit")
+	}
+
+	if err := tt.Click("Small"); err != nil {
+		t.Fatalf("select first answer: %v", err)
+	}
+	if err := tt.Click("下一题"); err != nil {
+		t.Fatalf("go to next question: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Choose storage") || tt.HasText("Choose a scope") {
+		t.Fatal("only the second question should be visible after advancing")
+	}
+	if !tt.HasText("第 2 / 2 题") {
+		t.Fatal("progress badge should show the second step")
+	}
+	if _, ok := tt.Find("下一题"); ok {
+		t.Fatal("final step must not expose next")
+	}
+
+	if err := tt.Click("Remote"); err != nil {
+		t.Fatalf("select second answer: %v", err)
+	}
+	if err := tt.Click("提交答案"); err != nil {
+		t.Fatalf("submit answers: %v", err)
+	}
+	if submitted != 1 {
+		t.Fatalf("submit called %d times, want 1", submitted)
+	}
+	if answers["Choose a scope"] != "Small" || answers["Choose storage"] != "Remote" {
+		t.Fatalf("answers lost while stepping: %+v", answers)
+	}
+
+	// 返回上一题时已选答案仍在。
+	tt.Frame()
+	if err := tt.Click("上一题"); err != nil {
+		t.Fatalf("go to previous question: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Choose a scope") || questionIndex != 0 {
+		t.Fatal("previous step should return to the first question")
+	}
+}
+
 func TestComponents_ArtifactViewer(t *testing.T) {
 	artifacts := []*ArtifactItem{
 		{
@@ -116,7 +203,7 @@ func TestComponents_ArtifactViewer(t *testing.T) {
 		},
 		{
 			ID:      "art_2",
-			Path:    "docs/README.md",
+			Path:    "docs/mygo-refactor/README.md",
 			Type:    "markdown",
 			Title:   "README.md",
 			Content: "# Hello CoFellow\nWelcome!",

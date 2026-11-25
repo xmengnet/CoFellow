@@ -151,6 +151,8 @@ func (s *SqliteSessionStore) initSchema() error {
 			updated_at INTEGER NOT NULL,
 			usage_json TEXT,
 			last_breakdown_json TEXT,
+			active_context_json TEXT,
+			compact_boundary_json TEXT,
 			provider_id TEXT NOT NULL DEFAULT '',
 			model_id TEXT NOT NULL DEFAULT '',
 			reasoning_level TEXT NOT NULL DEFAULT '',
@@ -197,6 +199,10 @@ func (s *SqliteSessionStore) initSchema() error {
 		"ALTER TABLE sessions ADD COLUMN reasoning_level TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN plan_enabled INTEGER NOT NULL DEFAULT -1",
+		// 方案 B（docs/kernel/context-compaction-spec.md §3.3）：模型可见投影与压缩断点。
+		// 旧库缺列时补空值；Messages 仍是完整 transcript，压缩不删除原文。
+		"ALTER TABLE sessions ADD COLUMN active_context_json TEXT",
+		"ALTER TABLE sessions ADD COLUMN compact_boundary_json TEXT",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -262,6 +268,22 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		}
 	}
 
+	var activeContextJSON sql.NullString
+	if len(sess.ActiveContext) > 0 {
+		raw, err := json.Marshal(sess.ActiveContext)
+		if err == nil {
+			activeContextJSON = sql.NullString{String: string(raw), Valid: true}
+		}
+	}
+
+	var compactBoundaryJSON sql.NullString
+	if sess.CompactBoundary != nil {
+		raw, err := json.Marshal(sess.CompactBoundary)
+		if err == nil {
+			compactBoundaryJSON = sql.NullString{String: string(raw), Valid: true}
+		}
+	}
+
 	pinnedInt := 0
 	if sess.Pinned {
 		pinnedInt = 1
@@ -288,9 +310,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	INSERT INTO sessions (
 		id, title, workspace_path, project_id, group_id, parent_session_id,
 		pinned, unread, archived, message_count, created_at, updated_at,
-		usage_json, last_breakdown_json,
+		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
 		provider_id, model_id, reasoning_level, permission_mode, plan_enabled
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		workspace_path = excluded.workspace_path,
@@ -304,6 +326,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		updated_at = excluded.updated_at,
 		usage_json = excluded.usage_json,
 		last_breakdown_json = excluded.last_breakdown_json,
+		active_context_json = excluded.active_context_json,
+		compact_boundary_json = excluded.compact_boundary_json,
 		provider_id = excluded.provider_id,
 		model_id = excluded.model_id,
 		reasoning_level = excluded.reasoning_level,
@@ -326,6 +350,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.UpdatedAt.UnixNano(),
 		usageJSON,
 		breakdownJSON,
+		activeContextJSON,
+		compactBoundaryJSON,
 		sess.ProviderID,
 		sess.ModelID,
 		sess.ReasoningLevel,
@@ -354,7 +380,12 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	defer msgStmt.Close()
 
 	for i, m := range sess.Messages {
-		msgID := fmt.Sprintf("%s_m%d", sess.ID, i)
+		// 优先使用消息自己的稳定 ID（压缩边界按它定位）；
+		// 旧会话没有 ID 时沿用位置编号，并在加载时补齐。
+		msgID := m.ID
+		if msgID == "" {
+			msgID = fmt.Sprintf("%s_m%d", sess.ID, i)
+		}
 		contentBytes, err := json.Marshal(m.Content)
 		if err != nil {
 			return fmt.Errorf("marshal message content: %w", err)
@@ -373,6 +404,11 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			toolCallID = sql.NullString{String: m.ToolCallID, Valid: true}
 		}
 
+		var createdAtNano int64
+		if !m.CreatedAt.IsZero() {
+			createdAtNano = m.CreatedAt.UnixNano()
+		}
+
 		_, err = msgStmt.Exec(
 			msgID,
 			sess.ID,
@@ -381,7 +417,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			string(contentBytes),
 			toolCallsJSON,
 			toolCallID,
-			sess.UpdatedAt.UnixNano(),
+			createdAtNano,
 		)
 		if err != nil {
 			return fmt.Errorf("insert message %d failed: %w", i, err)
@@ -399,21 +435,24 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	querySessionSQL := `
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
 	       pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json,
+	       active_context_json, compact_boundary_json,
 	       provider_id, model_id, reasoning_level, permission_mode, plan_enabled
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
 
 	var (
-		sess              Session
-		createdAtNano     int64
-		updatedAtNano     int64
-		pinnedInt         int
-		unreadInt         int
-		archivedInt       int
-		planEnabledInt    int
-		usageJSON         sql.NullString
-		lastBreakdownJSON sql.NullString
+		sess                Session
+		createdAtNano       int64
+		updatedAtNano       int64
+		pinnedInt           int
+		unreadInt           int
+		archivedInt         int
+		planEnabledInt      int
+		usageJSON           sql.NullString
+		lastBreakdownJSON   sql.NullString
+		activeContextJSON   sql.NullString
+		compactBoundaryJSON sql.NullString
 	)
 
 	err := row.Scan(
@@ -430,6 +469,8 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&updatedAtNano,
 		&usageJSON,
 		&lastBreakdownJSON,
+		&activeContextJSON,
+		&compactBoundaryJSON,
 		&sess.ProviderID,
 		&sess.ModelID,
 		&sess.ReasoningLevel,
@@ -467,9 +508,22 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		}
 	}
 
+	if activeContextJSON.Valid && strings.TrimSpace(activeContextJSON.String) != "" {
+		var active []types.ModelMessage
+		if err := json.Unmarshal([]byte(activeContextJSON.String), &active); err == nil {
+			sess.ActiveContext = active
+		}
+	}
+	if compactBoundaryJSON.Valid && strings.TrimSpace(compactBoundaryJSON.String) != "" {
+		var b types.CompactBoundary
+		if err := json.Unmarshal([]byte(compactBoundaryJSON.String), &b); err == nil {
+			sess.CompactBoundary = &b
+		}
+	}
+
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT role, content_json, tool_calls_json, tool_call_id FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -480,12 +534,14 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	var messages []types.ModelMessage
 	for msgRows.Next() {
 		var (
+			msgID         string
 			roleStr       string
 			contentJSON   string
 			toolCallsJSON sql.NullString
 			toolCallID    sql.NullString
+			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&roleStr, &contentJSON, &toolCallsJSON, &toolCallID); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -498,14 +554,20 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		}
 
 		m := types.ModelMessage{
+			ID:         msgID,
 			Role:       types.RoleType(roleStr),
 			Content:    content,
 			ToolCalls:  toolCalls,
 			ToolCallID: toolCallID.String,
 		}
+		if msgCreatedAt > 0 {
+			m.CreatedAt = time.Unix(0, msgCreatedAt)
+		}
 		messages = append(messages, m)
 	}
 	sess.Messages = messages
+	types.EnsureMessageIDs(sess.Messages, sess.ID)
+	NormalizeCompaction(&sess)
 
 	// 读取逐轮用量记录
 	tuRows, err := s.db.Query(
@@ -785,9 +847,63 @@ func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, ti
 		PermissionMode:  src.PermissionMode,
 		PlanEnabled:     src.PlanEnabled,
 	}
+	// 分支是独立会话：消息 ID 必须重新分配，否则 SQLite 的 messages.id 主键
+	// 会与源会话冲突（插入直接失败）。
+	for i := range branch.Messages {
+		branch.Messages[i].ID = fmt.Sprintf("%s_m%d", branch.ID, i)
+	}
+	InvalidateCompaction(branch)
 
 	if err := s.SaveSession(branch); err != nil {
 		return nil, err
 	}
+	if len(branch.TurnUsages) > 0 {
+		if err := s.replaceTurnUsages(branch.ID, branch.TurnUsages); err != nil {
+			return nil, err
+		}
+	}
 	return branch, nil
+}
+
+// replaceTurnUsages 整体写入或替换指定会话的逐轮用量明细（不修改 sessions.usage_json）。
+// 用于分支创建与 JSON 迁移等直接携带 TurnUsages 切片的持久化路径。
+func (s *SqliteSessionStore) replaceTurnUsages(sessionID string, usages []types.TurnUsageRecord) error {
+	if sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec("DELETE FROM turn_usages WHERE session_id = ?", sessionID); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare("INSERT INTO turn_usages (session_id, turn_index, record_json, created_at) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	fallbackNow := time.Now().UnixNano()
+	for i, rec := range usages {
+		recBytes, err := json.Marshal(rec)
+		if err != nil {
+			return fmt.Errorf("marshal turn usage %d: %w", i, err)
+		}
+		ts := fallbackNow
+		if !rec.CompletedAt.IsZero() {
+			ts = rec.CompletedAt.UnixNano()
+		} else if !rec.StartedAt.IsZero() {
+			ts = rec.StartedAt.UnixNano()
+		}
+		if _, err := stmt.Exec(sessionID, i, string(recBytes), ts); err != nil {
+			return fmt.Errorf("insert turn usage %d: %w", i, err)
+		}
+	}
+	return tx.Commit()
 }

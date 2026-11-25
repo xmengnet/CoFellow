@@ -8,7 +8,7 @@ import (
 )
 
 // 本文件锁定「流归属」的两条语义（kernel-ui-decoupling-spec.md §3、
-// docs/message-stream-rendering-spec.md §3.1）：
+// docs/ui/message-stream-rendering-spec.md §3.1）：
 //  1. fail-closed：ctx 里没有 TurnSink 的调用不得产生任何事件；
 //  2. 子代理优先：ctx 同时带 agent scope 与 sink 时，只能走 scoped 通道。
 //

@@ -61,7 +61,7 @@ type ChatMessageItem struct {
 	Done          bool
 	// Parts 是助手消息的有序片段（思考/正文/工具按真实到达顺序）。
 	// 它是顺序的唯一真相；Text/Reasoning/Tools 是 rebuildDerived 产出的派生缓存。
-	// 见 message_parts.go 与 docs/message-stream-rendering-spec.md §3.2。
+	// 见 message_parts.go 与 docs/ui/message-stream-rendering-spec.md §3.2。
 	Parts []MessagePart
 	// FoldOpen 是过程折叠区的用户展开态；运行中/中断时强制展开，忽略此值。
 	FoldOpen bool
@@ -69,6 +69,8 @@ type ChatMessageItem struct {
 	// 不读 TurnLoop 内部计时，避免与用量统计形成第二份事实。
 	TurnStartedAt  time.Time
 	TurnDurationMs time.Duration
+	// CreatedAt 记录消息发送或完成时间（零值表示历史缺省，UI 不渲染）。
+	CreatedAt time.Time
 	// Metrics 记录本轮执行质量与用量指标（工时、TPS、缓存命中率、工具分布等），
 	// 由内核层 ComputeTurnMetrics 统一计算，UI 仅做无逻辑直显。
 	Metrics *types.TurnMetrics
@@ -81,11 +83,34 @@ type ChatMessageItem struct {
 	Editing  bool
 	EditText string
 	// Failed/Error* 是本轮失败时的可读错误卡片；不写入 assistant 正文。
-	Failed         bool
-	ErrorTitle     string
-	ErrorDetail    string
-	ErrorRetryable bool
-	ErrorOpen      bool
+	Failed          bool
+	ErrorTitle      string
+	ErrorSummary    string
+	ErrorDetail     string
+	ErrorHTTPStatus int
+	ErrorRetryable  bool
+	ErrorOpen       bool
+	// Stopped 表示本轮是用户主动停止，而不是执行失败。
+	// 两者都置 Failed（折叠区强制展开、不给正常操作栏），但标题分别是
+	// 「已停止」与「本轮失败」——用户按了停止键却看到「本轮失败」会以为程序出错。
+	Stopped bool
+	// Notice 是对话流里的状态分隔行（目前用于「上下文已压缩」）。
+	// 它不是模型消息，也不写进 Session.Messages：只解释「历史为什么变短了」。
+	Notice string
+	// FileChanges 是本轮工具调用产生的文件变更摘要（按路径去重）。
+	// 从本轮 assistant ToolCalls + ToolResult 派生，不持久化；切回历史时按轮重建。
+	FileChanges     []*TurnFileChange
+	FileChangesOpen bool
+}
+
+// TurnFileChange 是一轮对话里单个文件的最终变更摘要。
+type TurnFileChange struct {
+	Path      string
+	FileName  string
+	Operation string // created / edited / deleted
+	Added     int
+	Removed   int
+	Diff      string
 }
 
 // UpdateDispatcher 跨协程 UI 更新派发接口
@@ -96,6 +121,9 @@ type ChatApp struct {
 	mu       sync.Mutex
 	Messages []*ChatMessageItem
 	Input    string
+	// pendingCompactionNotices 按会话缓存「压缩提示」：事件到达时会话未显示，
+	// 等用户切回该会话再补进对话流，避免提示丢失或被画到别的会话上。
+	pendingCompactionNotices map[string][]string
 	// InputDrafts 按 sessionId 保存 Composer 草稿；新任务草稿态使用 draftKeyNewTask。
 	// 唯一写入口是 stash/restore/clear helper，切换会话与窗口关闭时随 ui-state.json 落盘。
 	InputDrafts map[string]string
@@ -148,7 +176,7 @@ type ChatApp struct {
 	// 判断某会话是否在跑一律走 isSessionRunningLocked。
 	RunningSessionID string
 	// Runner 是「跑一轮」的接口，而不是具体的 *loop.TurnLoop。
-	// 抽成接口是 P1 的第一步（docs/p1-session-seat-steps.md S1）。
+	// 抽成接口是 P1 的第一步（docs/kernel/p1-session-seat-steps.md S1）。
 	//
 	// 多会话并行后它退化为「默认 runner」：真正执行时按会话工作区从
 	// RunnerFactory 取独立实例（见 runnerForWorkspace），因为共用实例会
@@ -184,6 +212,7 @@ type ChatApp struct {
 	SelectedArtifactID  string
 	ActiveTab           int // 0: 💬 Chat, 1: 📑 Changes & Files, 2: ⏱ Automations
 	SelectedAnswers     map[string]string
+	QuestionFlow        QuestionFlowState
 	Dispatcher          UpdateDispatcher
 	StatusMessage       string
 	// toasts 是待展示的一次性轻提示队列（见 toast.go），每帧 View 末尾交给 ToastHost。
@@ -207,7 +236,7 @@ type ChatApp struct {
 	SidebarFilter      SidebarFilterState
 	// sidebarGroupNames 是任务「移动到分组」子菜单的可选分组（去重排序）。
 	// 它是渲染投影：每帧由 sidebarRenderTaskViews 从会话元数据重建，
-	// 分组事实仍在 Session.GroupID（见 docs/sidebar-task-groups-spec.md §3）。
+	// 分组事实仍在 Session.GroupID（见 docs/ui/sidebar-task-groups-spec.md §3）。
 	sidebarGroupNames []string
 	// SearchIndex 是会话正文的只读搜索索引（internal/session/search_index.go），
 	// 按文件 mtime 增量刷新，不参与会话事实。
@@ -236,6 +265,12 @@ type ChatApp struct {
 	SidePaneWidth       float32
 	SidePaneTabs        []*SidePaneTab
 	ActiveSidePaneTabID string
+	// 右侧面板的展开态 / Tab 列表 / 激活项是会话级 UI 状态：
+	// sidePaneOwners 保存非当前会话（或草稿）离开时的快照，
+	// sidePaneOwnerKey 显式记录当前工作副本属于哪个所有者。
+	// 宽度仍是全局偏好，不放进快照。规范见 docs/ui/ui-shell-spec.md §18。
+	sidePaneOwners   map[string]sidePaneOwnerState
+	sidePaneOwnerKey string
 
 	// 右侧面板拖拽的瞬时状态，与侧栏同一套越界记账（见 side_pane_resize.go）。
 	sidePaneDragging  bool
@@ -445,6 +480,13 @@ type ChatApp struct {
 	SkillFilterScope     string
 	SkillSearchQuery     string
 	OnModelConfigUpdated func(cfg config.ModelConfig)
+	// OnExternalConfigApplied 由宿主在「配置文件被外部改写并已热应用」后调用，
+	// 把新配置投影到界面（模型胶囊/思考档位/权限档位/外观/快捷键）。
+	//
+	// 与 OnModelConfigUpdated 方向相反：那个是 UI 改了配置通知宿主，
+	// 这个是宿主发现盘上变了通知 UI。两条路径互不调用，避免回环
+	// （UI 收到投影后不再触发写盘与 OnModelConfigUpdated）。
+	OnExternalConfigApplied func(cfg *config.AppConfig)
 	// OnWebSearchConfigUpdated 通知宿主把 WebSearch 来源与凭证热应用到 Runtime。
 	// 与模型配置分开：搜索配置变化不应触发模型客户端重建。
 	OnWebSearchConfigUpdated func(cfg config.WebSearchConfig)
@@ -452,6 +494,9 @@ type ChatApp struct {
 	// 但子代理的 scoped 流通道要挂在客户端上，而 subagent.Manager 只有 Runtime 有。
 	// 不注入时（无头测试）退化为无 scoped 通道的客户端：父轮正文仍走 TurnSink，不受影响。
 	ModelClientFactory func(cfg config.ModelConfig) loop.ModelClient
+	// SubagentReload 由宿主注入：设置页保存子智能体模型覆盖后，
+	// 让 Runtime 的 Manager 重新载入规格，否则覆盖要到下次启动才生效。
+	SubagentReload func()
 	// MemoryEnabled 是记忆总开关的 UI 事实；启动时由宿主从 Runtime 注入，
 	// 用户在设置里切换时由 SetMemoryEnabled 先写盘、再更新此字段并回调运行时。
 	MemoryEnabled bool
@@ -603,17 +648,18 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		dispatcher = func(fn func()) { fn() }
 	}
 	app := &ChatApp{
-		Runner:           runner,
-		SessionStore:     sessStore,
-		ProjectStore:     project.NewStore(),
-		MemoryStore:      memStore,
-		Dispatcher:       dispatcher,
-		StatusMessage:    "Ready",
-		SelectedAnswers:  make(map[string]string),
-		PlanExpanded:     true,
-		InputDrafts:      make(map[string]string),
-		AttachmentDrafts: make(map[string][]*Attachment),
-		QueuedPrompts:    make(map[string][]QueuedPrompt),
+		Runner:                   runner,
+		SessionStore:             sessStore,
+		ProjectStore:             project.NewStore(),
+		MemoryStore:              memStore,
+		Dispatcher:               dispatcher,
+		StatusMessage:            "Ready",
+		SelectedAnswers:          make(map[string]string),
+		PlanExpanded:             true,
+		InputDrafts:              make(map[string]string),
+		AttachmentDrafts:         make(map[string][]*Attachment),
+		QueuedPrompts:            make(map[string][]QueuedPrompt),
+		pendingCompactionNotices: make(map[string][]string),
 		// 运行态由 seat 持有；不初始化会让所有「是否在跑」判断恒为 false
 		// （表现为停止按钮不出、编辑不禁用、侧栏 spinner 不显示）。
 		Seats:                agentsession.NewRegistry(0),
@@ -621,6 +667,8 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		SidebarWidth:         SidebarDefaultWidth,
 		SidePaneOpen:         false,
 		SidePaneWidth:        SidePaneDefaultWidth,
+		sidePaneOwners:       make(map[string]sidePaneOwnerState),
+		sidePaneOwnerKey:     draftKeyNewTask,
 		TerminalDrawerHeight: defaultTerminalDrawerHeight,
 		ProjectsExpanded:     false,
 		TasksExpanded:        true,
@@ -905,7 +953,9 @@ func (app *ChatApp) View(c *ui.Context) {
 	if app.CurrentSession != nil {
 		currID = app.CurrentSession.ID
 		if app.CurrentSession.Title != "" {
-			sessTitle = app.CurrentSession.Title
+			// 顶栏标题与侧栏同源：剥掉落盘时拼的「<项目名> · 」前缀，
+			// 否则同一会话在侧栏和顶栏会显示成两个不同的名字。
+			sessTitle = app.displaySessionTitle(sessionMetaOf(app.CurrentSession))
 		}
 	} else if app.Draft {
 		// 草稿态尚未落盘：标题显示「所在项目 · 新任务」，但会话 ID 保持为空。
@@ -1089,14 +1139,61 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 	}
 }
 
-// renderInteractionDock 在输入框正上方渲染统一交互条（对齐原版 v4 底部交互坞）：
-// 1. 方案审批卡片（ExitPlanMode 阻塞等待用户决策）
-// 2. 工具执行权限审批（build/guarded 模式确认）
-// 3. 方案澄清多轮问答（AskUserQuestion 阻塞等待作答）
+// renderInteractionDock 在输入框正上方渲染统一交互条（对齐原版 v4 底部交互坞）。
+// 单槽互斥展示：同一时刻只渲染最优先的一张阻塞卡片，审批或提交后再展示下一张，
+// 避免权限确认、澄清提问与方案审批上下叠放在输入框上方：
+//  1. 工具执行权限审批（build/guarded 模式确认）
+//  2. 方案澄清多轮问答（AskUserQuestion 阻塞等待作答）
+//  3. 方案审批卡片（ExitPlanMode 阻塞等待或计划预览）
 func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
+	// 1. 工具调用权限确认条（build 模式变更确认或 guarded 敏感命令）
+	if app.renderPermissionPromptDock(c, contentWidth) {
+		return
+	}
+
 	ctrl := app.currentPlanCtrlLocked()
 
-	// 1. 计划卡片：当正处于计划模式且有实际内容或待审批时展示在输入框正上方
+	// 2. 交互式多轮澄清问题卡片 (当 Agent 阻塞并提问时，紧贴输入栏上方展示聚焦交互)。
+	// 多题不整批铺开：prepareQuestionFlow 按 RequestID 维护当前题号，
+	// QuestionCard 只渲染其中的当前题。
+	if ctrl != nil {
+		questions := app.prepareQuestionFlow(ctrl.CurrentAskRequestID(), ctrl.GetPendingQuestions())
+		if len(questions) > 0 {
+			ui.Row(c).FillWidth().Children(func() {
+				ui.Spacer(c)
+				ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
+					components.QuestionCard(c, questions, app.QuestionFlow.Index, app.SelectedAnswers, func(qText, label string, multi bool) {
+						if app.SelectedAnswers == nil {
+							app.SelectedAnswers = make(map[string]string)
+						}
+						if multi {
+							app.SelectedAnswers[qText] = toggleMultiAnswer(app.SelectedAnswers[qText], label)
+						} else {
+							app.SelectedAnswers[qText] = label
+						}
+					}, func(next int) {
+						if next < 0 || next >= len(questions) {
+							return
+						}
+						app.QuestionFlow.Index = next
+					}, func() {
+						if app.Service != nil && app.CurrentSession != nil {
+							_ = app.Service.RespondQuestions(app.CurrentSession.ID, ctrl.CurrentAskRequestID(), app.SelectedAnswers)
+						} else if ctrl != nil {
+							ctrl.SubmitAnswers(app.SelectedAnswers)
+						}
+						// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
+						app.SelectedAnswers = make(map[string]string)
+						app.StatusMessage = "Answers submitted"
+					})
+				})
+				ui.Spacer(c)
+			})
+			return
+		}
+	}
+
+	// 3. 计划卡片：当正处于计划模式且有实际内容或待审批时展示在输入框正上方
 	if ctrl != nil && ctrl.IsInPlanMode() {
 		planContent, prompts, status := ctrl.GetPlan()
 		if strings.TrimSpace(planContent) != "" || status == plan.StatusPendingReview {
@@ -1123,49 +1220,28 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 			})
 		}
 	}
+}
 
-	// 2. 工具调用权限确认条（build 模式变更确认或 guarded 敏感命令）
-	app.renderPermissionPromptDock(c, contentWidth)
-
-	// 3. 交互式多轮澄清问题卡片 (当 Agent 阻塞并提问时，紧贴输入栏上方展示聚焦交互)
-	if ctrl != nil && len(ctrl.GetPendingQuestions()) > 0 {
-		questions := ctrl.GetPendingQuestions()
-		ui.Row(c).FillWidth().Children(func() {
-			ui.Spacer(c)
-			ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
-				components.QuestionCard(c, questions, app.SelectedAnswers, func(qText, label string, multi bool) {
-					if app.SelectedAnswers == nil {
-						app.SelectedAnswers = make(map[string]string)
-					}
-					if multi {
-						curr := app.SelectedAnswers[qText]
-						if strings.Contains(curr, label) {
-							curr = strings.ReplaceAll(curr, label, "")
-						} else {
-							if curr != "" {
-								curr += ", " + label
-							} else {
-								curr = label
-							}
-						}
-						app.SelectedAnswers[qText] = curr
-					} else {
-						app.SelectedAnswers[qText] = label
-					}
-				}, func() {
-					if app.Service != nil && app.CurrentSession != nil {
-						_ = app.Service.RespondQuestions(app.CurrentSession.ID, ctrl.CurrentAskRequestID(), app.SelectedAnswers)
-					} else if ctrl != nil {
-						ctrl.SubmitAnswers(app.SelectedAnswers)
-					}
-					// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
-					app.SelectedAnswers = make(map[string]string)
-					app.StatusMessage = "Answers submitted"
-				})
-			})
-			ui.Spacer(c)
-		})
+// toggleMultiAnswer 精确切换逗号分隔的多选答案，避免子串误删或残留多余逗号。
+func toggleMultiAnswer(curr, label string) string {
+	parts := strings.Split(curr, ",")
+	kept := make([]string, 0, len(parts)+1)
+	found := false
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == label {
+			found = true
+			continue
+		}
+		kept = append(kept, trimmed)
 	}
+	if !found {
+		kept = append(kept, label)
+	}
+	return strings.Join(kept, ", ")
 }
 
 // renderBackToBottomButton 渲染回到底部小圆钮（当向上翻滚离开底部时显式展示）
@@ -1407,6 +1483,9 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	// 这样从「新任务」切到历史会话再点回来不会丢用户已经写的内容。
 	app.stashInputLocked()
 	app.stashAttachmentsLocked()
+	// 新任务有独立的面板所有者：不能把上一个会话打开的文件带进草稿。
+	// 草稿首次提交时会把这组状态转交给新会话（promoteDraftSidePaneStateLocked）。
+	app.switchSidePaneOwnerLocked(draftKeyNewTask)
 	app.ActiveTab = 0 // 新建任务时自动切回对话主视图
 	app.resetPlanStateLocked()
 	app.Messages = nil
@@ -1477,9 +1556,12 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 
 	if app.SessionStore != nil {
 		// 新任务默认不分组：分组由用户在任务右键菜单里显式指定，
-		// 不能再把「已有分组的第一个」当默认值凭空写进会话（见 docs/sidebar-task-groups-spec.md §2.2）。
+		// 不能再把「已有分组的第一个」当默认值凭空写进会话（见 docs/ui/sidebar-task-groups-spec.md §2.2）。
 		sess, err := app.SessionStore.CreateSessionWithProject(wsPath, title, app.DraftProjectID, "")
 		if err == nil {
+			// 草稿里的右侧面板属于「尚未落盘的任务」：会话创建成功后转交给它，
+			// 既保留用户刚打开的文件，又不把状态留在草稿槽供下个新任务复用。
+			app.promoteDraftSidePaneStateLocked(sess.ID)
 			app.CurrentSession = sess
 			if app.CurrentProviderID != "" && app.CurrentModel != "" {
 				app.CurrentSession.ProviderID = app.CurrentProviderID
@@ -1496,8 +1578,9 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 				}
 			}
 			app.CurrentSession.Messages = append(app.CurrentSession.Messages, types.ModelMessage{
-				Role:    types.RoleUser,
-				Content: content,
+				Role:      types.RoleUser,
+				Content:   content,
+				CreatedAt: time.Now(),
 			})
 			_ = app.SessionStore.SaveSession(app.CurrentSession)
 			app.Draft = false
@@ -1509,7 +1592,7 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 	}
 
 	now := time.Now()
-	app.CurrentSession = &session.Session{
+	fallbackSession := &session.Session{
 		ID:             fmt.Sprintf("sess_%d", now.UnixNano()),
 		Title:          title,
 		WorkspacePath:  wsPath,
@@ -1522,10 +1605,13 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		// 无 SessionStore 的兜底会话也要写入首条内容：否则 SourceIndex 为 -1，
 		// 本轮结束后无法编辑/重试，历史也与 UI 不一致。
 		Messages: []types.ModelMessage{{
-			Role:    types.RoleUser,
-			Content: content,
+			Role:      types.RoleUser,
+			Content:   content,
+			CreatedAt: now,
 		}},
 	}
+	app.promoteDraftSidePaneStateLocked(fallbackSession.ID)
+	app.CurrentSession = fallbackSession
 	if app.OnSessionPermissionModeChanged != nil && app.PermissionMode != "" {
 		app.OnSessionPermissionModeChanged(app.CurrentSession.ID, app.PermissionMode)
 	}
@@ -1597,8 +1683,10 @@ func (app *ChatApp) DeleteSession(id string) {
 		return
 	}
 	_ = app.SessionStore.DeleteSession(id)
+	// 会话删除后不能再把它的右侧面板状态留给同 ID 重建的会话。
+	app.dropSidePaneOwnerLocked(id)
 	// 会话被删后统计页快照失真，下次进入重扫。
-	app.SettingsDraft.UsageStats.Loaded = false
+	app.SettingsDraft.UsageStats.invalidate()
 	// 会话级授权随会话生命周期：删掉会话必须回收它的 always-allow 与方案授权，
 	// 否则同一 workspace 重建会话时会继承旧授权（「本次会话本次运行」语义）。
 	if app.RevokeSessionGrants != nil {
@@ -1618,12 +1706,17 @@ func (app *ChatApp) DeleteSession(id string) {
 		app.ActiveTab = 0
 		app.Input = "" // 被删会话的输入直接丢弃，不能落到下一个会话
 		list, _ := app.SessionStore.ListSessions()
-		if len(list) > 0 {
-			if next, err := app.SessionStore.LoadSession(list[0].ID); err == nil {
+		activated := false
+		for _, item := range list {
+			if next, err := app.SessionStore.LoadSession(item.ID); err == nil {
 				// 不暂存当前输入：它属于已被删除的会话。
 				app.activateSessionLocked(next, false)
+				activated = true
+				break
 			}
-		} else {
+		}
+		if !activated {
+			app.switchSidePaneOwnerLocked(draftKeyNewTask)
 			app.Draft = true
 			app.DraftProjectID = ""
 			app.DraftProjectName = ""
@@ -1725,10 +1818,11 @@ func (app *ChatApp) SubmitSteerOrPrompt(prompt string) {
 			app.mu.Lock()
 			app.nextMsgID++
 			app.Messages = append(app.Messages, &ChatMessageItem{
-				ID:   app.nextMsgID,
-				Role: types.RoleUser,
-				Text: prompt,
-				Done: true,
+				ID:        app.nextMsgID,
+				Role:      types.RoleUser,
+				Text:      prompt,
+				Done:      true,
+				CreatedAt: time.Now(),
 			})
 			app.Input = ""
 			app.StatusMessage = "已注入实时引导，Agent 将在下一步执行"
@@ -1900,6 +1994,26 @@ func (app *ChatApp) StopCurrentTurn() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// AppendMemoryRecall 记录本轮参考的记忆摘要（当前显示会话兼容入口）。
+func (app *ChatApp) AppendMemoryRecall(items []types.RecalledMemoryItem) {
+	app.AppendMemoryRecallFor("", items)
+}
+
+// AppendMemoryRecallFor 把本轮召回的记忆摘要写入指定会话的活跃 assistant 消息。
+// sessionID 为空表示「当前显示会话」。
+func (app *ChatApp) AppendMemoryRecallFor(sessionID string, items []types.RecalledMemoryItem) {
+	if len(items) == 0 {
+		return
+	}
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if msg := app.activeAssistFor(sessionID); msg != nil {
+			appendMemoryRecall(msg, items)
+		}
+	})
 }
 
 // AppendReasoningStream 实时追加接收到的深度思考 Token。
@@ -2155,6 +2269,12 @@ func (app *ChatApp) SaveSettings() {
 
 	cfg.Providers = append([]config.ProviderConfig(nil), app.SettingsDraft.Providers...)
 	cfg.Selection = app.SettingsDraft.Selection
+	// 设置页保存是「全局默认 + 当前会话」的显式修改。只写全局配置时，
+	// 当前会话记录仍指向旧模型，下一轮 prepareRunner 会按会话旧值把 Runner
+	// 切回去（UI 显示新模型、实际请求仍是旧模型）。这里同步会话与项目偏好，
+	// 但不触碰其他会话：它们各自保留自己的模型记忆。
+	// 先只做校验，写盘成功后才改会话/项目，避免保存失败留下悬空选择。
+	_, _ = app.validateSelectionLocked(cfg)
 	// 外观偏好与模型配置一起原子写盘；SaveConfig 内部会 Normalize。
 	cfg.Appearance = app.SettingsDraft.Appearance
 	if app.SettingsDraft.Shortcuts != nil {
@@ -2174,6 +2294,9 @@ func (app *ChatApp) SaveSettings() {
 		app.toast(feedback.ToastError, "保存失败", err.Error())
 		return
 	}
+	// SaveConfig 已按 EnsureProviders/ResolveSelection 收敛了选择，
+	// 这里以落盘后的 cfg.Selection 为准同步会话，不能再用保存前的草稿值覆盖。
+	app.commitSelectionToContextLocked(cfg)
 	// 保存成功后立刻投影到当前界面（主题/字号/快捷键下一帧生效）。
 	app.Appearance = cfg.Appearance
 	app.Shortcuts = cfg.Shortcuts
@@ -2194,6 +2317,8 @@ func (app *ChatApp) SaveSettings() {
 		app.Runner.SetModel(client)
 		// 身份与客户端成对更新：用量统计按步骤记录模型归属，缺身份就归不了档。
 		app.Runner.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+		SetModelFingerprint(app.Runner, cfg.Model)
+		SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
 	}
 	if app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
@@ -2455,22 +2580,13 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 			}
 			// 档位集合以远端为准后，旧选择可能已不存在（例如历史只存了 high，
 			// 远端改成 low/high/max 且用户原来选的是被折叠前的 max）。
-			// 这里把选择校正到当前模型真实声明中的最高档，保证随后的请求能下发。
+			// 统一走 ClampReasoningLevel：它会在档位失效时回落到最接近中档的值，
+			// 而不是静默拉满到最高档——刷新模型列表不该改变推理强度。
 			if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); ok &&
 				app.SettingsDraft.Selection.ProviderID == p.ID &&
 				len(m.ReasoningLevels) > 0 {
-				level := app.SettingsDraft.Selection.ReasoningLevel
-				valid := false
-				for _, candidate := range m.ReasoningLevels {
-					if candidate == level {
-						valid = true
-						break
-					}
-				}
-				if !valid {
-					levels := config.ReasoningLevelsSorted(m.ReasoningLevels)
-					app.SettingsDraft.Selection.ReasoningLevel = levels[len(levels)-1]
-				}
+				app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+					m.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
 			}
 			app.SettingsDraft.FetchSuccess = true
 			msg := fmt.Sprintf("获取成功: 共 %d 个模型，新增 %d 个", len(remote), added)
@@ -2550,6 +2666,12 @@ func (app *ChatApp) SelectDraftModel(providerID, modelID string) {
 	defer app.mu.Unlock()
 	app.SettingsDraft.Selection.ProviderID = providerID
 	app.SettingsDraft.Selection.ModelID = modelID
+	if p := app.SettingsDraft.ProviderByID(providerID); p != nil {
+		if m, ok := p.ModelByID(modelID); ok {
+			app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+				m.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
+		}
+	}
 	app.SettingsDraft.SelectedProviderID = providerID
 	app.SettingsDraft.TestResultMessage = ""
 	app.SettingsDraft.SaveResultMessage = ""
@@ -2626,7 +2748,11 @@ func (app *ChatApp) CommitModelDialog() {
 		// 无关字段时把四/五档模型静默改回三档。
 		spec.ReasoningLevels = config.MergeReasoningLevels(d.ReasoningLevels)
 	default:
-		spec.ReasoningLevels = []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}
+		// 勾了「支持思考」但没填档位：不再默认造 low/medium/high。
+		// 凭空造档位等于宣称模型可调强度，请求层随后会真的下发 reasoning_effort；
+		// 严格校验的上游会因此 400。空列表表示「会思考但档位不可调」，
+		// 与 /v1/models 只给 reasoning=true 时的语义一致。
+		spec.ReasoningLevels = nil
 	}
 
 	if d.Editing != "" {
@@ -2636,6 +2762,8 @@ func (app *ChatApp) CommitModelDialog() {
 				app.SettingsDraft.ModelDialog = SettingsModelDraft{}
 				app.SettingsDraft.Selection.ProviderID = p.ID
 				app.SettingsDraft.Selection.ModelID = spec.ID
+				app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+					spec.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
 				return
 			}
 		}
@@ -2653,6 +2781,8 @@ func (app *ChatApp) CommitModelDialog() {
 	app.SettingsDraft.ModelDialog = SettingsModelDraft{}
 	app.SettingsDraft.Selection.ProviderID = p.ID
 	app.SettingsDraft.Selection.ModelID = spec.ID
+	app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+		spec.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
 }
 
 // DeleteDraftModel 从供应商目录里删除模型
@@ -2696,6 +2826,7 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 	if err != nil {
 		return
 	}
+	reasoningLevel = resolveReasoningLevelForModel(cfg, providerID, modelID, reasoningLevel)
 	cfg.Selection = config.Selection{
 		ProviderID:     providerID,
 		ModelID:        modelID,
@@ -2725,18 +2856,23 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 		app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
 	}
 
-	// 本地热替换客户端：同步更新默认 Runner 与当前会话专属 Runner
+	// 本地热替换客户端：只更新默认 Runner 与当前会话专属 Runner。
+	// 其他会话的 Runner 保留各自模型，不能在这里全局覆盖。
 	if app.ModelClientFactory != nil {
 		client := app.ModelClientFactory(cfg.Model)
 		if app.Runner != nil {
 			app.Runner.SetModel(client)
 			app.Runner.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+			SetModelFingerprint(app.Runner, cfg.Model)
+			SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
 		}
 		if app.CurrentSession != nil && app.CurrentSession.ID != "" {
 			sessRunner := app.runnerFor(app.CurrentSession.ID, sessionWorkspacePath(app.CurrentSession))
 			if sessRunner != nil && sessRunner != app.Runner {
 				sessRunner.SetModel(client)
 				sessRunner.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
+				SetModelFingerprint(sessRunner, cfg.Model)
+				SetModelReasoningLevel(sessRunner, cfg.Selection.ReasoningLevel)
 			}
 		}
 	} else {
@@ -2751,7 +2887,9 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 		}
 	}
 
-	if app.OnModelConfigUpdated != nil {
+	// 已有会话的切换不应写全局配置或覆盖其他会话：全局回调会持久化 Selection
+	// 并重建全部会话 Runner，正是串扰来源。只有草稿态（全局基准）才通知宿主。
+	if !isExistingSession && app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
 	}
 
@@ -2800,7 +2938,74 @@ func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, mod
 		levels := config.ReasoningLevelsSorted(app.CurrentReasoningLevels)
 		reasoningLevel = levels[len(levels)-1]
 	}
+	if reasoningLevel != "" && len(app.CurrentReasoningLevels) == 0 {
+		// 模型不支持思考档位：胶囊显示「—」，不能保留上一个模型的档位标签。
+		app.ThoughtLevel = "—"
+		return
+	}
 	app.ThoughtLevel = ReasoningLevelLabel(reasoningLevel)
+}
+
+// resolveReasoningLevelForModel 把档位收敛到模型声明的列表内。
+func resolveReasoningLevelForModel(cfg *config.AppConfig, providerID, modelID, reasoningLevel string) string {
+	if cfg == nil {
+		return reasoningLevel
+	}
+	p, ok := cfg.FindProvider(providerID)
+	if !ok {
+		return reasoningLevel
+	}
+	m, ok := p.ModelByID(modelID)
+	if !ok {
+		return reasoningLevel
+	}
+	return config.ClampReasoningLevel(m.ReasoningLevels, reasoningLevel)
+}
+
+// validateSelectionLocked 校验设置草稿里的选择并收敛思考档位
+// （调用方需持有 app.mu）。返回规范化后的选择，false 表示供应商或模型不存在。
+func (app *ChatApp) validateSelectionLocked(cfg *config.AppConfig) (config.Selection, bool) {
+	selection := app.SettingsDraft.Selection
+	if cfg == nil {
+		return selection, false
+	}
+	p, ok := cfg.FindProvider(selection.ProviderID)
+	if !ok {
+		return selection, false
+	}
+	m, found := p.ModelByID(selection.ModelID)
+	if !found {
+		return selection, false
+	}
+	selection.ReasoningLevel = config.ClampReasoningLevel(m.ReasoningLevels, selection.ReasoningLevel)
+	app.SettingsDraft.Selection.ReasoningLevel = selection.ReasoningLevel
+	return selection, true
+}
+
+// commitSelectionToContextLocked 写盘成功后把选择同步到当前会话与项目偏好
+// （调用方需持有 app.mu）。
+func (app *ChatApp) commitSelectionToContextLocked(cfg *config.AppConfig) {
+	if cfg == nil {
+		return
+	}
+	selection := cfg.Selection
+	if app.CurrentSession == nil || app.Draft {
+		if app.Draft {
+			// 草稿态是「新建任务」的继承基准：项目内保存模型要同步到项目偏好，
+			// 否则下次在该项目新建任务仍会继承旧模型。
+			// rememberProjectExecutionLocked 读的是界面投影字段，
+			// 因此先把新选择投影过去，避免把旧模型记进项目。
+			app.applySelectionToState(cfg, selection.ProviderID, selection.ModelID, selection.ReasoningLevel)
+			app.rememberProjectExecutionLocked(app.currentProjectIDLocked())
+		}
+		return
+	}
+	app.CurrentSession.ProviderID = selection.ProviderID
+	app.CurrentSession.ModelID = selection.ModelID
+	app.CurrentSession.ReasoningLevel = selection.ReasoningLevel
+	if app.SessionStore != nil && app.CurrentSession.ID != "" {
+		_ = app.SessionStore.SaveSession(app.CurrentSession)
+	}
 }
 
 // SyncSelectionToComposer 把已保存的选择同步到聊天页模型胶囊
@@ -2813,6 +3018,42 @@ func (app *ChatApp) SyncSelectionToComposer() {
 		return
 	}
 	app.applySelectionToState(cfg, cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel)
+}
+
+// ApplyExternalConfig 把「外部改写并已热应用」的配置投影到界面。
+//
+// 由宿主的 config watcher 在 Runtime.ApplyConfig 成功后调用。
+// 只做**投影**，不做三件事：
+//   - 不写盘（盘上的内容就是这次变化的来源，写回会破坏外部工具的格式与注释）；
+//   - 不调用 OnModelConfigUpdated / OnPermissionModeChanged 等宿主回调
+//     （它们会再触发一次 Runtime 热更新与写盘，形成回环）；
+//   - 不改当前会话已记录的模型偏好（那是用户在该会话里的显式选择，除非它已经失效）。
+func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
+	if cfg == nil {
+		return
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+
+	// 1. 供应商目录与模型胶囊：菜单要能立刻列出新加的供应商/模型。
+	app.MenuProviders = cfg.Providers
+	app.modelMenuLoaded = true
+	app.applySelectionToState(cfg, cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel)
+
+	// 2. 外观与快捷键：下一帧生效（与设置页保存后的投影同一条路径）。
+	app.Appearance = cfg.Appearance
+	app.Shortcuts = cfg.Shortcuts
+
+	// 3. 权限档位：只在「当前会话没有自己的档位」时跟随全局，
+	//    否则外部改全局会悄悄覆盖用户在该会话里的选择。
+	if app.CurrentSession == nil || strings.TrimSpace(app.CurrentSession.PermissionMode) == "" {
+		app.PermissionMode = normalizePermissionMode(cfg.Permission.Mode)
+	}
+
+	// 4. 记忆开关投影（浏览器目录的显隐依赖它）。
+	app.MemoryEnabled = cfg.MemoryEnabled()
+
+	app.StatusMessage = "配置已从磁盘热更新"
 }
 
 func (app *ChatApp) resolveCurrentWorkspaceRoot() string {

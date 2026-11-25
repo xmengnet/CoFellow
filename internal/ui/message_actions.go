@@ -32,6 +32,10 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 
 	var current *ChatMessageItem
 	var textParts []string
+	// turnStart 是当前正在聚合的 assistant 轮的 user 下标；
+	// 历史文件摘要按它切本轮，避免把上一轮的改动挂到当前回复。
+	turnStart := -1
+	currentTurnStart := -1
 	// pending 记录本轮尚未拿到结果的工具调用；结束时非空说明这一轮没有完整落盘，
 	// 不展示「已完成」操作栏，也避免分支复制到悬空的 tool call。
 	pending := make(map[string]struct{})
@@ -44,9 +48,11 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 		// textParts 仍保留：它按「整段原文」保留空行分隔语义，与 rebuildDerived
 		// 对 text part 的处理一致，两者结果相同。
 		rebuildDerived(current)
+		current.FileChanges = buildTurnFileChanges(app, history, currentTurnStart)
 		current.Done = len(pending) == 0
 		app.Messages = append(app.Messages, current)
 		current = nil
+		currentTurnStart = -1
 		textParts = nil
 		pending = make(map[string]struct{})
 	}
@@ -78,7 +84,9 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				Attachments: attachmentsFromContent(m.Content),
 				Done:        true,
 				SourceIndex: i,
+				CreatedAt:   m.CreatedAt,
 			})
+			turnStart = i
 		case types.RoleAssistant:
 			if current == nil {
 				app.nextMsgID++
@@ -88,6 +96,7 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 					Done:        true,
 					SourceIndex: -1,
 				}
+				currentTurnStart = turnStart
 			}
 			// 按持久化顺序还原 parts：先正文、再这一批工具调用。
 			// 模型历史本身就是这个顺序（assistant 的 content + tool_calls 属于同一条消息），
@@ -103,6 +112,12 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				}
 			}
 			current.SourceIndex = i
+			if !m.CreatedAt.IsZero() {
+				current.CreatedAt = m.CreatedAt
+			}
+			if m.DurationMs > 0 {
+				current.TurnDurationMs = time.Duration(m.DurationMs) * time.Millisecond
+			}
 		case types.RoleTool:
 			if current == nil {
 				continue
@@ -269,6 +284,9 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 		app.stashInputLocked()
 		app.stashAttachmentsLocked()
 	}
+	// 右侧面板的展开态/Tab 属于会话级 UI 状态：先暂存当前会话，
+	// 再恢复目标会话；首次进入的会话得到收起空面板。
+	app.switchSidePaneOwnerLocked(sess.ID)
 	// 计划模式是会话级状态：切到别的会话必须先退出，否则横幅会跟着跑。
 	app.resetPlanStateLocked()
 	app.CurrentSession = sess
@@ -283,7 +301,11 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
+	// 压缩提示不是 transcript 的一部分：切回会话时补显示此前错过的提示。
+	app.drainPendingCompactionNotices(sess.ID)
 	app.rebuildArtifactsLocked(sess.Messages)
+	// 先完成历史轮次用量/时间回填，再追加仍在流式中的活跃消息，避免旧用量误挂到 live 消息。
+	app.Messages = applyTurnUsagesToMessages(app.Messages, sess.TurnUsages, app.CurrentContextWindow, app)
 	// 该会话若仍在执行一轮，它的活跃 assistant 消息（正在接收增量）不在
 	// sess.Messages 里（历史只在轮次结束时写回）。hydrate 会重建整个列表，
 	// 若不把它接回去，用户切走再回来会看到「正在跑的内容没了」，
@@ -291,22 +313,10 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	if live := app.activeAssist[sess.ID]; live != nil {
 		app.Messages = append(app.Messages, live)
 	}
-	// 若会话有逐轮用量记录，将最后一轮的指标关联给最后一条完成的助手消息
-	if len(sess.TurnUsages) > 0 && len(app.Messages) > 0 {
-		for j := len(app.Messages) - 1; j >= 0; j-- {
-			msg := app.Messages[j]
-			if msg.Role == types.RoleAssistant && msg.Metrics == nil {
-				lastUsage := sess.TurnUsages[len(sess.TurnUsages)-1]
-				m := types.ComputeTurnMetrics(lastUsage, app.CurrentContextWindow)
-				msg.Metrics = &m
-				if msg.TurnDurationMs == 0 && lastUsage.DurationMs > 0 {
-					msg.TurnDurationMs = time.Duration(lastUsage.DurationMs) * time.Millisecond
-				}
-				break
-			}
-		}
-	}
-	app.LastPromptTokens = estimateContextTokens(sess.Messages)
+	// 切换会话时的上下文占用必须与模型实际看到的一致：有压缩边界就读投影
+	// （summary + 保留段），不能拿完整 transcript 估算——否则压缩刚做完，
+	// 面板仍显示旧历史的巨大占用，用户会以为「没做什么就快满了」。
+	app.LastPromptTokens = estimateContextTokens(session.ProjectActiveContext(sess))
 	if len(sess.TurnUsages) > 0 {
 		lastUsage := sess.TurnUsages[len(sess.TurnUsages)-1]
 		metrics := types.ComputeTurnMetrics(lastUsage, app.CurrentContextWindow)
@@ -339,6 +349,248 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	}
 	app.ListState.FollowEnd = false
 	app.ListState.ScrollToEnd()
+}
+
+type hydratedTurn struct {
+	user          *ChatMessageItem
+	assist        *ChatMessageItem
+	nextUserStart time.Time
+}
+
+// applyTurnUsagesToMessages 将逐轮用量记录匹配回填到已聚合的历史轮次消息上。
+// 优先基于真实非同值时间戳按时间窗匹配，可跳过 Edit/Retry 截断遗留的旧记录并让 Steer 末段命中整轮用量；
+// 若历史消息或用量缺乏有效时间戳（旧库或夹具），回退为尾部 1 对 1 对齐。
+//
+// app 可以为 nil（测试/无 UI 场景）：只有「失败轮找不到 assistant 消息」的
+// 兜底逻辑需要它来分配消息 ID。
+// 返回可能追加了失败占位消息的新列表。
+func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsageRecord, contextWindow int, app *ChatApp) []*ChatMessageItem {
+	if len(usages) == 0 {
+		return msgs
+	}
+	if len(msgs) == 0 {
+		// 一轮都没跑成功（例如首个模型请求就失败）：仍然要显示失败卡片，
+		// 否则重开会话只剩一个空会话，用户以为消息丢了。
+		return appendFailedTurnsForOrphanUsages(msgs, usages, app)
+	}
+
+	var turns []hydratedTurn
+	var lastUser *ChatMessageItem
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		switch m.Role {
+		case types.RoleUser:
+			if len(turns) > 0 && turns[len(turns)-1].nextUserStart.IsZero() && !m.CreatedAt.IsZero() {
+				turns[len(turns)-1].nextUserStart = m.CreatedAt
+			}
+			lastUser = m
+		case types.RoleAssistant:
+			turns = append(turns, hydratedTurn{
+				user:   lastUser,
+				assist: m,
+			})
+			lastUser = nil
+		}
+	}
+	if len(turns) == 0 {
+		return appendFailedTurnsForOrphanUsages(msgs, usages, app)
+	}
+
+	var firstTime time.Time
+	hasNonZero := false
+	allEqual := true
+	for _, t := range turns {
+		for _, item := range []*ChatMessageItem{t.user, t.assist} {
+			if item == nil || item.CreatedAt.IsZero() {
+				continue
+			}
+			if !hasNonZero {
+				firstTime = item.CreatedAt
+				hasNonZero = true
+			} else if !item.CreatedAt.Equal(firstTime) {
+				allEqual = false
+			}
+		}
+	}
+	reliableMsgTimes := hasNonZero && (len(turns) <= 1 || !allEqual)
+
+	hasUsageTimes := false
+	for _, u := range usages {
+		if !u.CompletedAt.IsZero() || !u.StartedAt.IsZero() {
+			hasUsageTimes = true
+			break
+		}
+	}
+
+	bind := func(t hydratedTurn, u types.TurnUsageRecord) {
+		if t.assist == nil {
+			return
+		}
+		if t.assist.Metrics == nil {
+			m := types.ComputeTurnMetrics(u, contextWindow)
+			t.assist.Metrics = &m
+		}
+		if u.DurationMs > 0 {
+			t.assist.TurnDurationMs = time.Duration(u.DurationMs) * time.Millisecond
+		}
+		if t.assist.CreatedAt.IsZero() && !u.CompletedAt.IsZero() {
+			t.assist.CreatedAt = u.CompletedAt
+		}
+		if t.user != nil && t.user.CreatedAt.IsZero() && !u.StartedAt.IsZero() {
+			t.user.CreatedAt = u.StartedAt
+		}
+		// 还原退出原因：重开会话时历史里只有消息，错误卡的信息全靠这条记录。
+		// 不还原的话，失败轮会退化成普通的「已工作 N 秒」，用户看不出为什么停。
+		applyTurnExitReason(t.assist, u)
+	}
+
+	if !(reliableMsgTimes && hasUsageTimes) {
+		matched := min(len(turns), len(usages))
+		turnOffset := len(turns) - matched
+		usageOffset := len(usages) - matched
+		for i := 0; i < matched; i++ {
+			bind(turns[turnOffset+i], usages[usageOffset+i])
+		}
+		return appendFailedTurnsForOrphanUsages(msgs, usages[usageOffset:], app)
+	}
+
+	const skewTolerance = 2 * time.Second
+	usageIdx := 0
+	for ti, t := range turns {
+		var start time.Time
+		if t.user != nil && !t.user.CreatedAt.IsZero() {
+			start = t.user.CreatedAt
+		} else if t.assist != nil && !t.assist.CreatedAt.IsZero() {
+			start = t.assist.CreatedAt
+		}
+		end := t.assist.CreatedAt
+
+		bestIdx := -1
+		var bestDiff time.Duration
+		for j := usageIdx; j < len(usages); j++ {
+			uTime := usages[j].CompletedAt
+			if uTime.IsZero() {
+				uTime = usages[j].StartedAt
+			}
+			if uTime.IsZero() {
+				continue
+			}
+			if !start.IsZero() && uTime.Before(start.Add(-skewTolerance)) {
+				continue
+			}
+			if !t.nextUserStart.IsZero() && uTime.After(t.nextUserStart.Add(skewTolerance)) {
+				break
+			}
+			if !t.nextUserStart.IsZero() && uTime.After(t.nextUserStart) &&
+				ti+1 < len(turns) && turns[ti+1].assist != nil &&
+				!turns[ti+1].assist.CreatedAt.IsZero() && !end.IsZero() {
+				curDiff := absDuration(uTime.Sub(end))
+				nextDiff := absDuration(uTime.Sub(turns[ti+1].assist.CreatedAt))
+				if nextDiff < curDiff {
+					break
+				}
+			}
+			if end.IsZero() {
+				bestIdx = j
+				break
+			}
+			diff := absDuration(uTime.Sub(end))
+			if bestIdx < 0 || diff <= bestDiff {
+				bestIdx = j
+				bestDiff = diff
+			}
+		}
+		if bestIdx >= 0 {
+			bind(t, usages[bestIdx])
+			usageIdx = bestIdx + 1
+		}
+	}
+	return appendFailedTurnsForOrphanUsages(msgs, usages[usageIdx:], app)
+}
+
+// appendFailedTurnsForOrphanUsages 为「没有任何 assistant 消息可绑」的失败轮
+// 补一条占位消息。
+//
+// 典型场景：模型首个请求就失败（密钥错误、端点 404），历史里只有用户消息。
+// 不补的话，重开会话看到的就是一个空气泡，错误卡彻底消失——
+// 这正是「退出原因落盘」要解决的问题，只是换了条路径。
+// 只补 error / cancelled，成功轮次没有 assistant 消息属于正常（历史未写入）。
+func appendFailedTurnsForOrphanUsages(msgs []*ChatMessageItem, usages []types.TurnUsageRecord, app *ChatApp) []*ChatMessageItem {
+	for _, u := range usages {
+		if u.Status != types.TurnUsageError && u.Status != types.TurnUsageCancelled {
+			continue
+		}
+		var id int
+		if app != nil {
+			app.nextMsgID++
+			id = app.nextMsgID
+		}
+		item := &ChatMessageItem{
+			ID:          id,
+			Role:        types.RoleAssistant,
+			Done:        true,
+			SourceIndex: -1,
+			CreatedAt:   u.CompletedAt,
+		}
+		if u.DurationMs > 0 {
+			item.TurnDurationMs = time.Duration(u.DurationMs) * time.Millisecond
+		}
+		applyTurnExitReason(item, u)
+		msgs = append(msgs, item)
+	}
+	return msgs
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// applyTurnExitReason 把落盘的退出原因还原成失败卡片。
+//
+// 只处理 error / cancelled：completed 轮次即使残留旧字段也不该显示错误。
+// cancelled 置 Stopped，让折叠区显示「已停止」而不是「本轮失败」。
+func applyTurnExitReason(item *ChatMessageItem, u types.TurnUsageRecord) {
+	if item == nil {
+		return
+	}
+	switch u.Status {
+	case types.TurnUsageCancelled:
+		item.Failed = true
+		item.Stopped = true
+	case types.TurnUsageError:
+		item.Failed = true
+	default:
+		return
+	}
+	// 标题缺失时给一个兜底：老记录只有 status 没有原因，仍然要让用户
+	// 看出这轮不是正常结束。落盘的标题优先——它比兜底文案精确得多。
+	if u.ErrorTitle != "" {
+		item.ErrorTitle = u.ErrorTitle
+	} else if item.ErrorTitle == "" {
+		item.ErrorTitle = defaultExitTitle(u.Status)
+	}
+	if item.ErrorSummary == "" {
+		item.ErrorSummary = u.ErrorSummary
+	}
+	if item.ErrorDetail == "" {
+		item.ErrorDetail = u.ErrorDetail
+	}
+	item.ErrorRetryable = u.Retryable
+	// 与实时路径一致：限流类默认收起，其余默认展开。
+	item.ErrorOpen = true
+}
+
+// defaultExitTitle 是无落盘原因时的兜底标题。
+func defaultExitTitle(status types.TurnUsageStatus) string {
+	if status == types.TurnUsageCancelled {
+		return "已停止本轮响应"
+	}
+	return "本轮执行失败"
 }
 
 // rebuildArtifactsLocked 从持久化历史消息中提炼并去重生成本会话的全部代码产物与变更文件。

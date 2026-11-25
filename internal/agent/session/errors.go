@@ -8,15 +8,22 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/model"
 )
 
 // TurnErrorInfo 是错误展示需要的可读信息。
 type TurnErrorInfo struct {
-	Title     string
+	Title string
+	// HTTPStatus 是供应商返回的 HTTP 状态码；0 表示流内错误或非 HTTP 错误。
+	HTTPStatus int
+	// Summary 是从响应体解析出的可读 message；详情仍完整保留在 Detail。
+	Summary   string
 	Detail    string
 	Retryable bool
 }
@@ -37,25 +44,41 @@ func ClassifyTurnError(err error) TurnErrorInfo {
 	var apiErr *model.APIError
 	if errors.As(err, &apiErr) {
 		detail := compactErrorBody(apiErr.Body)
+		status := apiErr.StatusCode
+		summary := providerErrorMessage(apiErr.Body)
 		switch apiErr.StatusCode {
 		case 401, 403:
-			return TurnErrorInfo{Title: "密钥无效或无权限", Detail: detail, Retryable: false}
+			return TurnErrorInfo{Title: "密钥无效或无权限", HTTPStatus: status, Summary: summary, Detail: detail, Retryable: false}
 		case 404:
-			return TurnErrorInfo{Title: "模型或接口地址不存在", Detail: detail, Retryable: false}
+			return TurnErrorInfo{Title: "模型或接口地址不存在", HTTPStatus: status, Summary: summary, Detail: detail, Retryable: false}
 		case 429:
-			return TurnErrorInfo{Title: "请求过于频繁", Detail: detail, Retryable: true}
+			return TurnErrorInfo{Title: "请求过于频繁", HTTPStatus: status, Summary: summary, Detail: detail, Retryable: true}
 		case 408:
-			return TurnErrorInfo{Title: "请求超时", Detail: detail, Retryable: true}
+			return TurnErrorInfo{Title: "请求超时", HTTPStatus: status, Summary: summary, Detail: detail, Retryable: true}
 		}
 		if apiErr.StatusCode >= 500 {
-			return TurnErrorInfo{Title: "模型服务暂时不可用", Detail: detail, Retryable: true}
+			return TurnErrorInfo{Title: "模型服务暂时不可用", HTTPStatus: status, Summary: summary, Detail: detail, Retryable: true}
 		}
 		lower := strings.ToLower(apiErr.Body)
 		if apiErr.StatusCode == 400 && (strings.Contains(lower, "context") || strings.Contains(lower, "token") ||
 			strings.Contains(lower, "length") || strings.Contains(lower, "too long")) {
-			return TurnErrorInfo{Title: "上下文超出模型限制", Detail: detail, Retryable: true}
+			return TurnErrorInfo{Title: "上下文超出模型限制", HTTPStatus: status, Detail: detail, Retryable: true}
 		}
-		return TurnErrorInfo{Title: "本轮执行失败", Detail: detail, Retryable: true}
+		// 400 等参数错误是确定性失败：原样暴露供应商响应体，重试通常不会变好；
+		// 标题带上 HTTP 状态，用户一眼能区分 400/401/429/5xx。
+		title := "模型请求失败"
+		if status > 0 {
+			title = fmt.Sprintf("模型请求失败 · HTTP %d", status)
+		} else {
+			title = "模型流返回错误"
+		}
+		return TurnErrorInfo{
+			Title:      title,
+			HTTPStatus: status,
+			Summary:    summary,
+			Detail:     detail,
+			Retryable:  status == 0,
+		}
 	}
 
 	var netErr *model.NetworkError
@@ -67,14 +90,78 @@ func ClassifyTurnError(err error) TurnErrorInfo {
 	return TurnErrorInfo{Title: "本轮执行失败", Detail: detail, Retryable: true}
 }
 
+// ApplyTurnError 把一轮的错误写进用量记录，供落盘与水合还原错误卡片。
+//
+// 为什么放在 session 层：EventClassifier 只服务 turn.finished 事件（远端 adapter
+// 看得到），而重开会话的历史读的是 TurnUsageRecord。两处必须用同一套分类，
+// 否则远端显示「密钥无效」、本地重开显示「本轮执行失败」。
+// err 为 nil 时不改记录（成功轮次没有退出原因）。
+func ApplyTurnError(rec *types.TurnUsageRecord, err error) {
+	if rec == nil || err == nil {
+		return
+	}
+	info := ClassifyTurnError(err)
+	rec.ErrorTitle = info.Title
+	rec.ErrorSummary = info.Summary
+	rec.ErrorDetail = info.Detail
+	rec.Retryable = info.Retryable
+	// 分类拿不到 Detail（例如纯 context.Canceled）时退回原始错误文本，
+	// 否则错误卡会只剩标题，用户看不到任何可复制的细节。
+	if rec.ErrorDetail == "" {
+		rec.ErrorDetail = compactErrorBody(err.Error())
+	}
+}
+
 // compactErrorBody 压缩错误详情：去掉多余空白并截断，避免撑爆错误卡片。
 func compactErrorBody(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.Join(strings.Fields(s), " ")
-	const limit = 600
+	// 400 的根因经常在较长的 JSON 错误体里（例如字段名、模型名、账户状态）。
+	// 600 字符会把后半段关键信息截掉，放宽到 8000 仍远小于响应读取上限 64KB。
+	const limit = 8000
 	runes := []rune(s)
 	if len(runes) > limit {
 		return string(runes[:limit]) + "…"
 	}
 	return s
+}
+
+// providerErrorMessage 从常见供应商错误体里提取可读 message。
+//
+// 只用于卡片顶部摘要；原始响应体仍然完整展示在 Detail / 复制文本里，
+// 解析失败不会丢根因，避免为了“友好文案”吞掉真实响应。
+func providerErrorMessage(body string) string {
+	rawBody := strings.TrimSpace(body)
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(rawBody), &payload); err != nil {
+		return ""
+	}
+
+	// OpenAI 兼容端点常见 `{"error":{"message":"...","code":"..."}}`。
+	var nested struct {
+		Message string `json:"message"`
+	}
+	if raw := payload["error"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &nested); err == nil {
+			if trimmed := strings.TrimSpace(nested.Message); trimmed != "" {
+				return compactErrorBody(trimmed)
+			}
+		}
+		// `{"error":"rate limited"}` 这类纯字符串错误体。
+		var plain string
+		if err := json.Unmarshal(raw, &plain); err == nil {
+			if trimmed := strings.TrimSpace(plain); trimmed != "" {
+				return compactErrorBody(trimmed)
+			}
+		}
+	}
+	var top struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(rawBody), &top); err == nil {
+		if trimmed := strings.TrimSpace(top.Message); trimmed != "" {
+			return compactErrorBody(trimmed)
+		}
+	}
+	return ""
 }

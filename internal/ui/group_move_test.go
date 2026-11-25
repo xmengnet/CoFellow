@@ -11,7 +11,7 @@ import (
 
 // 回归：任务右键「移动到分组」必须使用真实分组（Session.GroupID），
 // 并且点击后落盘；「⋯」必须与右键共用项目菜单。
-// 规范：docs/sidebar-task-groups-spec.md。
+// 规范：docs/ui/sidebar-task-groups-spec.md。
 
 func newGroupMenuTestApp(t *testing.T) (*ChatApp, session.Store, *session.Session) {
 	t.Helper()
@@ -264,7 +264,7 @@ func TestProjectMoreButtonOpensSharedContextMenu(t *testing.T) {
 //
 // 曾经的实现里「点了某个悬停图标」和「翻转菜单 open」共用一个 bool，
 // 于是点「查看文件」「+」也会把项目上下文菜单打开，看起来像右键。
-// 规范：docs/sidebar-task-groups-spec.md（悬停「⋯」与右键菜单等价，其它图标不弹菜单）。
+// 规范：docs/ui/sidebar-task-groups-spec.md（悬停「⋯」与右键菜单等价，其它图标不弹菜单）。
 func TestProjectHoverActionsDoNotOpenContextMenu(t *testing.T) {
 	useTempAppHome(t)
 	store, err := session.NewSessionStore(t.TempDir())

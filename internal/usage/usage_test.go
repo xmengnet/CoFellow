@@ -354,6 +354,31 @@ func TestAggregateEstimatedFlag(t *testing.T) {
 	}
 }
 
+// TestAggregateCacheRateExcludesEstimatedTurns 钉住真实故障：
+// 估算轮没有可信 cache 字段，不能进入命中率分母。本机 7 个估算轮
+// 曾把 84.5% 的真实命中率拉低到 77.3%。
+func TestAggregateCacheRateExcludesEstimatedTurns(t *testing.T) {
+	loc := fixedZone(t)
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, loc)
+	snap := Aggregate(
+		[]SessionInput{{ID: "s1", Turn: []types.TurnUsageRecord{
+			{StartedAt: now.Add(-time.Hour), CompletedAt: now.Add(-time.Minute), InputTokens: 1000, CachedTokens: 900, TotalTokens: 1000},
+			{StartedAt: now.Add(-time.Hour), CompletedAt: now.Add(-time.Minute), InputTokens: 1000, CachedTokens: 800, TotalTokens: 1000},
+			{StartedAt: now.Add(-time.Hour), CompletedAt: now.Add(-time.Minute), InputTokens: 500000, TotalTokens: 500000, Estimated: true},
+		}}},
+		Options{Range: RangeAll, TimeZone: loc, Now: now},
+	)
+	if snap.Summary.InputTokens != 502000 {
+		t.Fatalf("estimated tokens should still count in totals: %+v", snap.Summary)
+	}
+	if got := snap.Summary.CacheHitRate; got < 0.849 || got > 0.851 {
+		t.Fatalf("cache hit rate = %f, want 85%% from measured turns only", got)
+	}
+	if !snap.HasEstimated {
+		t.Fatal("HasEstimated must remain true")
+	}
+}
+
 // TestAggregateFutureRecordsSkipped 未来时间的记录不计入（时钟回拨保护）。
 func TestAggregateFutureRecordsSkipped(t *testing.T) {
 	loc := fixedZone(t)

@@ -17,6 +17,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/importer/zcode"
 	"zcode-go/internal/memory/store"
 )
 
@@ -32,6 +33,8 @@ type MemoryManagerState struct {
 	Catalog           []memoryWorkspace // 按项目聚合的记忆文件快照
 	SelectedWorkspace string            // 当前选中的项目哈希
 	Query             string            // 文件名/标题/描述搜索词
+	PickerOpen        bool              // 项目选择弹层是否展开
+	PickerQuery       string            // 项目选择弹层的搜索词
 	LoadError         string            // 目录扫描失败
 	Notice            string            // 开关持久化失败等操作反馈
 }
@@ -140,17 +143,8 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 			return
 		}
 
-		options := make([]field.SelectOption, 0, len(st.Catalog))
-		for _, item := range st.Catalog {
-			options = append(options, field.SelectOption{Value: item.Hash, Label: item.Label})
-		}
-
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Column(c).Width(220).Children(func() {
-				field.Select(c, &st.SelectedWorkspace, field.SelectProps{
-					Variant: field.InputFilled, Size: formFieldSize, Options: options,
-				}).Label("选择记忆项目")
-			})
+			app.renderMemoryWorkspacePicker(c, tk, st, ws)
 			display.Text(c, fmt.Sprintf("%d 条记忆", len(ws.Files)), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
@@ -200,6 +194,157 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 			}
 		})
 	})
+}
+
+// memoryWorkspacePickerWidth 选择器触发器与弹层的尺寸。
+//
+// 触发器固定 220 宽（与原表单一致）；弹层可以更宽，因为项目名带长路径式
+// 前缀时 220 不够读，但绝不能无限宽——曾经用 field.Select 时弹层宽度由
+// 最长选项撑开，加上选项很多，直接把下面的「存储位置」整块盖住。
+//
+// 高度用 DIP 而不是「行数」：选项是两行文字（名称 + 路径），行高由字体
+// 决定，按行数换算出来的上限会随字号漂移。
+const (
+	memoryWorkspacePickerWidth    float32 = 220
+	memoryWorkspacePopupWidth     float32 = 320
+	memoryWorkspacePopupMaxHeight float32 = 260
+)
+
+// renderMemoryWorkspacePicker 记忆项目选择器：触发器 + 可搜索、可滚动的弹层。
+//
+// 为什么不用 field.Select：它的弹层只设了 MaxHeight 而没有滚动容器，
+// 选项一多就整片溢出面板（36 个项目时有 21 个落到窗口外，2026-11-26 报障）。
+// 这里用 ui.PopoverBase 自建一层，显式给宽度上限、限高与 ui.Scroll，
+// 再加一个只在弹层里出现的搜索框——项目多到需要滚的时候，滚动本身就不够用了。
+func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState, ws *memoryWorkspace) {
+	trigger := ui.ButtonBase(c).Width(memoryWorkspacePickerWidth).MinHeight(32).Padding(0, 11).
+		Radius(tk.BorderRadius).AlignItems(ui.Center).Gap(8).
+		Cursor(ui.CursorPointer).Label("选择记忆项目")
+	styleMemoryPickerTrigger(trigger, tk, st.PickerOpen)
+
+	trigger.Children(func() {
+		display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary).Shrink(0)
+		display.Text(c, ws.Label, display.TextProps{FontSize: FontBody, Rows: 1}).
+			Grow(1).Basis(0).MinWidth(0)
+		chevron := display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 14}).
+			TextColor(tk.TextSecondary).Shrink(0)
+		if st.PickerOpen {
+			chevron.Rotate(180)
+		}
+	})
+	if trigger.Clicked() {
+		st.PickerOpen = !st.PickerOpen
+		if !st.PickerOpen {
+			st.PickerQuery = ""
+		}
+	}
+
+	ui.PopoverBase(c, trigger, &st.PickerOpen, func(panel ui.Element) {
+		panel.AttachTo(trigger, ui.AnchorBottomStart, ui.AnchorTopStart).
+			Margin(6, 0, 0, 0).AttachedOrigin().
+			Width(memoryWorkspacePopupWidth).
+			Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
+			Border(1, tk.BorderSecondary).Padding(6).Gap(4)
+		tk.Elevate(panel, theme.BoxShadowSecondary)
+
+		panel.Children(func() {
+			// 搜索框始终显示：按需出现会让弹层高度跳变，也让「找不到某项」更难发现。
+			field.Input(c, &st.PickerQuery, field.InputProps{
+				Variant:     field.InputFilled,
+				Size:        theme.Small,
+				Placeholder: "搜索项目",
+				Prefix:      lucide.Search(),
+			}).Label("搜索记忆项目")
+
+			matched := filterMemoryWorkspaces(st.Catalog, st.PickerQuery)
+			if len(matched) == 0 {
+				ui.Box(c).FillWidth().Padding(16, 8).Children(func() {
+					display.Text(c, "没有匹配的项目", display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall,
+					})
+				})
+				return
+			}
+
+			ui.Scroll(c).Vertical().FillWidth().
+				MaxHeight(memoryWorkspacePopupMaxHeight).
+				Children(func() {
+					ui.Column(c).FillWidth().Gap(1).Children(func() {
+						for _, item := range matched {
+							app.renderMemoryWorkspaceOption(c, tk, st, item)
+						}
+					})
+				})
+		})
+	})
+}
+
+// memoryWorkspacePopupRowHeight 弹层里单行项目的目标高度。
+const memoryWorkspacePopupRowHeight float32 = 34
+
+// renderMemoryWorkspaceOption 弹层里的一个项目选项。
+func (app *ChatApp) renderMemoryWorkspaceOption(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState, item memoryWorkspace) {
+	chosen := item.Hash == st.SelectedWorkspace
+	row := ui.ButtonBase(c).FillWidth().MinHeight(memoryWorkspacePopupRowHeight).Padding(6, 8).
+		Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(8).
+		Cursor(ui.CursorPointer).Label("记忆项目 " + item.Label)
+	switch {
+	case row.Hovered():
+		row.Background(tk.FillSecondary)
+	case chosen:
+		row.Background(tk.FillTertiary)
+	}
+	row.Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+			display.Text(c, item.Label, display.TextProps{FontSize: FontSmall, Rows: 1})
+			// 第二行给「项目路径或条目数」：用户靠它区分同名的不同工作区。
+			display.Text(c, memoryWorkspaceOptionDetail(item), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			})
+		})
+		if chosen {
+			display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.Primary).Shrink(0)
+		}
+	})
+	if row.Clicked() {
+		st.SelectedWorkspace = item.Hash
+		st.PickerOpen = false
+		st.PickerQuery = ""
+	}
+}
+
+// memoryWorkspaceOptionDetail 选项第二行：优先显示路径，没有路径时显示条目数。
+func memoryWorkspaceOptionDetail(item memoryWorkspace) string {
+	if item.Path != "" && item.Path != "." {
+		return item.Path
+	}
+	return fmt.Sprintf("%d 条记忆", len(item.Files))
+}
+
+// styleMemoryPickerTrigger 触发器外观，与 field.Select 的 InputFilled 对齐。
+func styleMemoryPickerTrigger(el ui.Element, tk *theme.Tokens, open bool) {
+	el.Background(tk.FillTertiary).Border(1, ui.Transparent).TextColor(tk.Text)
+	if open || el.Hovered() {
+		el.Background(tk.FillSecondary)
+	}
+}
+
+// filterMemoryWorkspaces 按名称与路径过滤项目，保持原有顺序（更新时间倒序）。
+func filterMemoryWorkspaces(catalog []memoryWorkspace, query string) []memoryWorkspace {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return catalog
+	}
+	out := make([]memoryWorkspace, 0, len(catalog))
+	for _, item := range catalog {
+		if strings.Contains(strings.ToLower(item.Label), q) ||
+			strings.Contains(strings.ToLower(item.Path), q) {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // renderMemoryFileRow 单条记忆：文件名/描述、类型、更新时间、打开与定位目录。
@@ -284,14 +429,7 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 		return nil, err
 	}
 
-	// 记忆目录用项目路径哈希命名，项目清单是哈希 -> 名称/路径的唯一映射来源。
-	projectByHash := make(map[string]*ProjectItem, len(app.Projects))
-	for _, p := range app.Projects {
-		if p == nil || strings.TrimSpace(p.Path) == "" {
-			continue
-		}
-		projectByHash[store.ComputeProjectHash(p.Path)] = p
-	}
+	resolver := app.newMemoryWorkspaceResolver()
 
 	out := make([]memoryWorkspace, 0, len(entries))
 	for _, entry := range entries {
@@ -320,9 +458,9 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 			UpdatedAt: files[0].UpdatedAt,
 			Files:     files,
 		}
-		if p := projectByHash[hash]; p != nil {
-			item.Label = p.Name
-			item.Path = p.Path
+		if name, path, ok := resolver.resolve(hash); ok {
+			item.Label = name
+			item.Path = path
 		}
 		if item.Label == "" {
 			item.Label = "未关联项目 · " + memoryHashPrefix(hash)
@@ -338,6 +476,104 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
 	return out, nil
+}
+
+// memoryWorkspaceResolver 把记忆目录名解析成可读名称。
+//
+// 记忆目录用工作区路径的 sha256 前 16 位命名，但它只存哈希、不存路径，
+// 所以必须自己找映射。四个来源按「证据强度」排优先级：
+//
+//  1. 项目清单：用户登记的路径，最权威，还能给出「在文件管理器中打开」的目标；
+//  2. 会话工作区：真实跑过的工作区路径（含导入会话），覆盖独立任务目录；
+//  3. ZCode 源记忆目录名：形如 <slug>-<hash>，名字就是用户当初给项目起的，
+//     但路径无从还原，只给名称；
+//  4. ZCode 导入记录：键是 <slug>-<hash>/<文件名>，同样只给名称。
+//
+// 只认前三层时，从 ZCode 导入的记忆会整片显示成「未关联项目 · 5ca8509a」——
+// 用户看到的满屏哈希就是这么来的（2026-11-26 报障）。
+type memoryWorkspaceResolver struct {
+	byHash map[string]memoryWorkspaceRef
+}
+
+// memoryWorkspaceRef 一个哈希对应的可读名称与（可能为空的）路径。
+type memoryWorkspaceRef struct {
+	Label string
+	Path  string
+}
+
+// newMemoryWorkspaceResolver 汇总当前进程内能拿到的全部哈希 → 名称映射。
+//
+// 会话清单只在构造时读一次：扫描目录是显式动作（打开设置/点刷新），
+// 不是每帧调用，所以这里直接查库，不额外做缓存。
+func (app *ChatApp) newMemoryWorkspaceResolver() *memoryWorkspaceResolver {
+	r := &memoryWorkspaceResolver{byHash: make(map[string]memoryWorkspaceRef)}
+
+	// 第 3、4 层先铺底：它们只给名称，路径为空，会被更强的来源覆盖。
+	// 目录名 → slug 的拆分规则由导入器维护，这里不重复实现。
+	for hash, name := range zcode.ProjectNamesByHash("") {
+		r.byHash[hash] = memoryWorkspaceRef{Label: name}
+	}
+
+	// 第 2 层：会话工作区路径。同名路径只保留一次。
+	if app.SessionStore != nil {
+		if metas, err := app.SessionStore.ListSessions(); err == nil {
+			for _, meta := range metas {
+				path := strings.TrimSpace(meta.WorkspacePath)
+				if path == "" || path == "." {
+					continue
+				}
+				hash := store.ComputeProjectHash(path)
+				if _, ok := r.byHash[hash]; ok {
+					continue
+				}
+				r.byHash[hash] = memoryWorkspaceRef{Label: memoryWorkspaceNameFromPath(path), Path: path}
+			}
+		}
+	}
+
+	// 第 1 层：用户登记的项目清单，名称与路径都可信，无条件覆盖。
+	for _, p := range app.Projects {
+		if p == nil || strings.TrimSpace(p.Path) == "" {
+			continue
+		}
+		r.byHash[store.ComputeProjectHash(p.Path)] = memoryWorkspaceRef{Label: p.Name, Path: p.Path}
+	}
+	return r
+}
+
+// resolve 查一个记忆目录哈希的可读名称。
+func (r *memoryWorkspaceResolver) resolve(hash string) (label, path string, ok bool) {
+	ref, ok := r.byHash[hash]
+	if !ok {
+		return "", "", false
+	}
+	return ref.Label, ref.Path, true
+}
+
+// memoryWorkspaceNameFromPath 从工作区路径取展示名。
+//
+// 独立任务的内部工作区（~/.cofellow/workspace/task-20261121-094558）整条路径
+// 对用户都没意义，目录名本身也不可读，统一显示成「独立任务 · 时间」；
+// 其它路径取最后一级目录名。
+func memoryWorkspaceNameFromPath(path string) string {
+	clean := filepath.Clean(path)
+	base := filepath.Base(clean)
+	if !isInternalTaskWorkspace(clean) {
+		return base
+	}
+	// task-YYYYMMDD-HHMMSS → 「独立任务 · 2026-11-21 09:45」
+	if stamp, ok := strings.CutPrefix(base, "task-"); ok && len(stamp) >= 15 {
+		if at, err := time.Parse("20060102-150405", stamp[:15]); err == nil {
+			return "独立任务 · " + at.Format("2006-01-02 15:04")
+		}
+	}
+	return "独立任务"
+}
+
+// isInternalTaskWorkspace 判断路径是否位于应用的内部工作区根下。
+func isInternalTaskWorkspace(path string) bool {
+	root := filepath.Clean(config.DefaultWorkspaceDir())
+	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
 // filterMemoryFiles 按文件名/标题/描述过滤，保持原有顺序。

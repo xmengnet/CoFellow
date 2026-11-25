@@ -72,6 +72,14 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 	reqBroker.SetRiskClassifier(agent.ToolRiskLevel)
 	rt.SetPermissionBroker(reqBroker)
 
+	// 2.5 监听 ~/.cofellow/config.json 的外部改写并热应用。
+	//
+	// Web 端没有 UI 投影要做，回调留空：前端读的都是 /api/models、/api/config
+	// 这类实时接口，Runtime 一更新就能拿到新配置。起这个监听的目的是让
+	// cmd/web 与 cmd/app 行为一致——否则同一台机器上「桌面能热更、Web 不能」，
+	// 而 Magpie 那类插件并不知道用户开的是哪个入口。
+	rt.WatchConfig(ctx, 0, nil)
+
 	// 3. 构建核心 Service 编排层
 	seats := agentsession.NewRegistry(0)
 	svc := service.New(service.Deps{
@@ -87,41 +95,44 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 			}
 			return rt.PlanCtrl
 		},
-			SetModeFor: func(sessionID, mode string) {
-				rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
-			},
-			PrepareRunner: func(sess *session.Session, runner agentsession.TurnRunner) {
-				if sess == nil || runner == nil {
-					return
-				}
-				// 修复 Web 端会话模型与思考强度热同步缺失缺陷：
-				// 对齐 internal/ui/service_adapters.go 中的 prepareRunner 机制，
-				// 确保会话专属绑定模型或继承项目偏好在执行前真正生效，不再静默回退全局基线。
-				if sess.ProviderID != "" && sess.ModelID != "" {
-					curProv, curMod := runner.ModelIdentity()
-					if curProv != sess.ProviderID || curMod != sess.ModelID {
-						cfg, err := config.LoadConfig()
-						if err == nil && cfg != nil {
-							cfg.Selection = config.Selection{
-								ProviderID:     sess.ProviderID,
-								ModelID:        sess.ModelID,
-								ReasoningLevel: sess.ReasoningLevel,
-							}
-							if resolved, ok := cfg.ResolveSelection(); ok {
-								cfg.Model = resolved
-								client := rt.NewModelClient(cfg.Model)
-								runner.SetModel(client)
-								runner.SetModelInfo(sess.ProviderID, sess.ModelID)
-							}
+		SetModeFor: func(sessionID, mode string) {
+			rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
+		},
+		PrepareRunner: func(sess *session.Session, runner agentsession.TurnRunner) {
+			if sess == nil || runner == nil {
+				return
+			}
+			// 修复 Web 端会话模型与思考强度热同步缺失缺陷：
+			// 对齐 internal/ui/service_adapters.go 中的 prepareRunner 机制，
+			// 确保会话专属绑定模型或继承项目偏好在执行前真正生效，不再静默回退全局基线。
+			if sess.ProviderID != "" && sess.ModelID != "" {
+				curProv, curMod := runner.ModelIdentity()
+				cfg, err := config.LoadConfig()
+				if err == nil && cfg != nil {
+					cfg.Selection = config.Selection{
+						ProviderID:     sess.ProviderID,
+						ModelID:        sess.ModelID,
+						ReasoningLevel: sess.ReasoningLevel,
+					}
+					if resolved, ok := cfg.ResolveSelection(); ok {
+						cfg.Model = resolved
+						want := config.ModelFingerprint(cfg.Model)
+						if curProv != sess.ProviderID || curMod != sess.ModelID || modelFingerprintOf(runner) != want {
+							client := rt.NewModelClient(cfg.Model)
+							runner.SetModel(client)
+							setModelFingerprint(runner, want)
+							runner.SetModelInfo(sess.ProviderID, sess.ModelID)
 						}
+						setModelReasoningLevel(runner, resolved.ReasoningLevel)
 					}
 				}
-				// 会话级权限模式热同步
-				if sess.PermissionMode != "" {
-					rt.SetPermissionModeFor(sess.ID, permission.ParseMode(sess.PermissionMode))
-				}
-			},
-		})
+			}
+			// 会话级权限模式热同步
+			if sess.PermissionMode != "" {
+				rt.SetPermissionModeFor(sess.ID, permission.ParseMode(sess.PermissionMode))
+			}
+		},
+	})
 
 	s := &Server{
 		cfg:       cfg,
@@ -135,6 +146,27 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 
 	s.registerRoutes()
 	return s, nil
+}
+
+// modelFingerprintOf 读取 Runner 的模型配置指纹（可选能力）。
+// 未实现时返回空串，按「需要重建」处理。
+func modelFingerprintOf(runner agentsession.TurnRunner) string {
+	if r, ok := runner.(interface{ ModelFingerprint() string }); ok {
+		return r.ModelFingerprint()
+	}
+	return ""
+}
+
+func setModelFingerprint(runner agentsession.TurnRunner, fingerprint string) {
+	if r, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+		r.SetModelFingerprint(fingerprint)
+	}
+}
+
+func setModelReasoningLevel(runner agentsession.TurnRunner, level string) {
+	if r, ok := runner.(interface{ SetModelReasoningLevel(string) }); ok {
+		r.SetModelReasoningLevel(level)
+	}
 }
 
 // Start 启动 HTTP 监听

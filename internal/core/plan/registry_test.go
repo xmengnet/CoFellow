@@ -133,3 +133,66 @@ func TestRegistryBindsSessionIdentity(t *testing.T) {
 		t.Fatal("same session should reuse its controller")
 	}
 }
+
+// 兜底实例必须与 For("") 是同一个对象。
+//
+// 这是 e2e 挂死与 CLI 答复 stale 的根因回归：宿主在无会话身份的 Controller 上
+// SetAnswerResolver / ApprovePlan，而工具执行期通过 For("") 取 Controller。
+// 若 For("") 现建新实例，两边就是两个对象，工具侧会永久阻塞在
+// AskQuestions / AwaitApproval 上。
+func TestRegistryFallbackIsSameObjectAsForEmptySession(t *testing.T) {
+	reg := NewRegistry(nil)
+	fallback := NewController()
+	reg.SetFallback(fallback)
+
+	if got := reg.For(""); got != fallback {
+		t.Fatalf("For(\"\") = %p, want the fallback instance %p", got, fallback)
+	}
+	// 取用之后仍然稳定，不能每次都新建。
+	if again := reg.For(""); again != fallback {
+		t.Fatal("For(\"\") must keep returning the fallback instance")
+	}
+	// 兜底实例不能串到有身份的会话上。
+	if named := reg.For("sess_a"); named == fallback {
+		t.Fatal("named session must not reuse the fallback instance")
+	}
+}
+
+// SetFallback 必须把答案解析器等公共配置之外的状态也保持可用：
+// 工具侧的 AskQuestions 应该落在兜底实例上，宿主设置 resolver 后立刻拿到答案。
+func TestRegistryFallbackResolvesQuestionsWithoutBlocking(t *testing.T) {
+	reg := NewRegistry(nil)
+	fallback := NewController()
+	reg.SetFallback(fallback)
+	fallback.SetAnswerResolver(func(q Question) string { return "SQLite" })
+
+	// 模拟工具执行期：无会话身份 → For("") → AskQuestions。
+	ctrl := reg.For("")
+	if ctrl != fallback {
+		t.Fatal("For(\"\") must return the fallback instance")
+	}
+
+	done := make(chan map[string]string, 1)
+	go func() {
+		answers, err := ctrl.AskQuestions(context.Background(), []Question{
+			{Header: "Database", Question: "Which database engine should we adopt?"},
+		})
+		if err != nil {
+			done <- nil
+			return
+		}
+		done <- answers
+	}()
+
+	select {
+	case answers := <-done:
+		if answers == nil {
+			t.Fatal("AskQuestions returned an error")
+		}
+		if got := answers["Which database engine should we adopt?"]; got != "SQLite" {
+			t.Fatalf("answer = %q, want SQLite", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AskQuestions blocked: resolver set on fallback was not seen by For(\"\")")
+	}
+}

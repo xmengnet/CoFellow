@@ -13,7 +13,7 @@ import (
 // 本文件定义 SessionSeat：一个会话（= sessionID）的轮次状态所有者
 // （kernel-ui-decoupling-spec.md §4 的 O2）。
 //
-// S2 阶段（docs/p1-session-seat-steps.md）只建立对象与状态机，**不接管编排**：
+// S2 阶段（docs/kernel/p1-session-seat-steps.md）只建立对象与状态机，**不接管编排**：
 // UI 仍走既有的 submitContent 路径，seat 尚未被调用。这样每一步都能独立上线。
 //
 // 四条不变量（后续所有实现按它验收）：

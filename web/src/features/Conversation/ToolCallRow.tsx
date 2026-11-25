@@ -10,6 +10,7 @@ import clsx from 'clsx';
 import type { ToolStepItem } from '../../types';
 import { baseName } from '../../lib/format';
 import { IconButton } from '../../ui/primitives';
+import { WebFetchCard, WebSearchCard } from './WebToolCards';
 
 interface ToolCallRowProps {
   tool: ToolStepItem;
@@ -97,6 +98,17 @@ function outputText(tool: ToolStepItem): string {
 
 export function ToolCallRow({ tool }: ToolCallRowProps) {
   const [expanded, setExpanded] = useState(false);
+  const normalizedName = tool.name.toLowerCase();
+  if (normalizedName === 'websearch' || normalizedName === 'web_search') {
+    return <WebSearchCard tool={tool} />;
+  }
+  if (
+    normalizedName === 'web_fetch' ||
+    normalizedName === 'webfetch' ||
+    normalizedName === 'fetch'
+  ) {
+    return <WebFetchCard tool={tool} />;
+  }
   const display = TOOL_DISPLAY[tool.name] || {
     label: humanize(tool.name),
     expandable: true,

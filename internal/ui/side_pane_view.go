@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
-	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -267,9 +266,20 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 // renderChangesView 全量代码变更列表与审查 (Review) - 类似 GitHub Pull Request / 原版 Review 视面
 func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
-	artifacts := app.Artifacts
-
 	changesData, _ := tab.Data.(*ChangesTabData)
+	artifacts := app.Artifacts
+	headerTitle := "审查变更"
+	emptyText := "当前会话还没有文件改动"
+	if changesData != nil && changesData.TurnScoped {
+		artifacts = changesData.Items
+		if changesData.Title != "" {
+			headerTitle = changesData.Title
+		} else {
+			headerTitle = "本轮变更"
+		}
+		emptyText = "本轮没有文件改动"
+	}
+
 	if changesData == nil {
 		changesData = &ChangesTabData{
 			ExpandedFiles: make(map[string]bool),
@@ -281,6 +291,8 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 			}
 		}
 		tab.Data = changesData
+	} else if changesData.ExpandedFiles == nil {
+		changesData.ExpandedFiles = make(map[string]bool)
 	}
 
 	totalAdd := 0
@@ -296,7 +308,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			display.Icon(c, lucide.GitCompare(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			display.Text(c, fmt.Sprintf("审查变更 (%d)", len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, fmt.Sprintf("%s (%d)", headerTitle, len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
 
 			if totalAdd > 0 || totalDel > 0 {
 				ui.Row(c).Gap(4).Children(func() {
@@ -342,7 +354,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 		if len(artifacts) == 0 {
 			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.CheckCheck(), display.IconProps{Size: 28}).TextColor(tk.TextTertiary)
-				display.Text(c, "当前会话还没有文件改动", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+				display.Text(c, emptyText, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			})
 			return
 		}
@@ -516,6 +528,11 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		return
 	}
 
+	if isSVGPath(data.Path) {
+		app.renderSVGFileView(c, data)
+		return
+	}
+
 	lang := detectCodeLanguage(data.Path)
 
 	ui.Column(c).Fill().Children(func() {
@@ -532,16 +549,7 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 代码展示区（带语法高亮）
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
-			ui.Column(c).Padding(8, 12).Children(func() {
-				code.Highlighter(c, data.Content, code.HighlighterProps{
-					Language: lang,
-					FileName: filepath.Base(data.Path),
-					FontSize: app.codeFontSize(),
-					Wrap:     false,
-				})
-			})
-		}).Fill()
+		app.renderFileSource(c, data, lang)
 	})
 }
 

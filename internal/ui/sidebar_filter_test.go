@@ -17,7 +17,7 @@ func searchMeta(id, title string, updated time.Time, mutate func(*session.Sessio
 }
 
 // 搜索必须同时命中标题与正文，并把归档会话排除在外
-// （docs/sidebar-search-filter-spec.md §3）。
+// （docs/ui/sidebar-search-filter-spec.md §3）。
 func TestSearchTasksMatchesTitleAndBody(t *testing.T) {
 	now := time.Now()
 	metas := []session.SessionMeta{

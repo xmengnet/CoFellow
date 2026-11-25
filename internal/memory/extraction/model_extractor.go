@@ -79,7 +79,8 @@ If nothing new and durable to extract, return [].`
 		},
 	}
 
-	resp, err := m.model.Chat(ctx, messages, nil)
+	// 剥离父轮 TurnSink，避免后台提炼调用把内部输出推送到用户可见流。
+	resp, err := m.model.Chat(types.WithoutTurnSink(ctx), messages, nil)
 	if err != nil || resp == nil || resp.Text == "" {
 		return m.fallback.Extract(ctx, transcript, existingManifest)
 	}

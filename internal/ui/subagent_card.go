@@ -164,6 +164,46 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 		progress.Status = string(ev.Status)
 		progress.RecentTool = ""
 	}
+
+	// 同步更新侧栏中已打开的该子智能体 Tab，使侧栏能够实时看到流式正文、步数与工具输出
+	for _, tab := range app.SidePaneTabs {
+		if tab == nil || tab.Kind != SidePaneTabSubagent {
+			continue
+		}
+		data, ok := tab.Data.(*SubagentTabData)
+		if !ok || data == nil {
+			continue
+		}
+		isMatch := data.AgentID == ev.AgentID ||
+			tab.ID == sidePaneSubagentTabID(ev.AgentID) ||
+			(item != nil && (data.AgentID == item.ToolCallID || tab.ID == sidePaneSubagentTabID(item.ToolCallID)))
+		if !isMatch {
+			continue
+		}
+
+		data.Status, _ = subagentPresentation(item, progress)
+		data.Steps = progress.Step
+		if progress.RecentTool != "" {
+			data.RecentTools = []string{progress.RecentTool}
+		}
+		if len(progress.Activity) > 0 {
+			data.RecentText = strings.Join(progress.Activity, "")
+		}
+		if ev.Description != "" {
+			data.Description = ev.Description
+			tab.Title = ev.Description
+		}
+		if ev.Kind == subagent.EventFinished {
+			if ev.Output != "" {
+				data.Report = subagentReport(ev.Output)
+			} else if item != nil && item.Output != "" {
+				data.Report = subagentReport(item.Output)
+			}
+			if data.Report == "" && len(progress.Activity) > 0 {
+				data.Report = strings.Join(progress.Activity, "")
+			}
+		}
+	}
 }
 
 // summarizeToolCall 生成「最近工具」行：`read internal/ui/chat.go` 这种形态。
@@ -347,11 +387,14 @@ func subagentTypeLabel(t string) string {
 }
 
 // subagentStepText 步数文案。上限未知时只显示已跑步数。
+//
+// 超过阈值后不再显示分母：MaxSteps 现在是「提醒阈值」而不是硬上限，
+// 继续显示「47/40 步」会让用户以为卡在了一个并不存在的限制上。
 func subagentStepText(progress *SubagentProgress) string {
 	if progress == nil || progress.Step <= 0 {
 		return ""
 	}
-	if progress.MaxSteps > 0 {
+	if progress.MaxSteps > 0 && progress.Step <= progress.MaxSteps {
 		return fmt.Sprintf("%d/%d 步", progress.Step, progress.MaxSteps)
 	}
 	return fmt.Sprintf("%d 步", progress.Step)

@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -81,26 +82,24 @@ func TestLastTurnDetailMarksEstimatedUsage(t *testing.T) {
 
 // TestLastTurnDetailRecordedOnError 失败轮次也要能取到明细：
 // 失败前消耗的 token 必须计入统计。
-// 用 MaxSteps=1 + 首步就请求工具，让第二步撞上步数熔断。
+// 用真实模型错误制造失败轮（旧实现靠 MaxSteps 硬停，现已改为软提醒，
+// 不再有「步数耗尽导致失败」这条路径）。
 func TestLastTurnDetailRecordedOnError(t *testing.T) {
-	tmpDir := t.TempDir()
-	target := filepath.Join(tmpDir, "note.txt")
-
 	reg := tools.NewRegistry()
 	_ = reg.Register(&builtin.WriteTool{})
 
-	client := &mockModelClient{steps: []*ModelStepResponse{{
+	// 第二步让模型直接报错，确保失败发生在消耗 token 之后。
+	tl := NewTurnLoop(reg, &failAfterFirstModel{ok: &ModelStepResponse{
 		ToolCalls: []types.ModelToolCall{{
 			ID:    "call_write",
 			Name:  "write",
-			Input: RawJSON(map[string]string{"file_path": target, "content": "hi"}),
+			Input: RawJSON(map[string]string{"file_path": t.TempDir() + "/note.txt", "content": "hi"}),
 		}},
 		Usage: &types.TokenUsage{PromptTokens: 50, CompletionTokens: 10, TotalTokens: 60},
-	}}}
-	tl := NewTurnLoop(reg, client, TurnLoopOptions{MaxSteps: 1, SystemPrompt: "sys"})
+	}}, TurnLoopOptions{SystemPrompt: "sys"})
 
 	if _, err := tl.ExecuteTurn(context.Background(), "hi", nil); err == nil {
-		t.Fatal("expected max-steps error")
+		t.Fatal("expected model error to fail the turn")
 	}
 	rec := tl.LastTurnDetail(types.TurnUsageError)
 	if len(rec.Steps) == 0 {
@@ -112,6 +111,21 @@ func TestLastTurnDetailRecordedOnError(t *testing.T) {
 	if rec.TotalTokens != 60 {
 		t.Fatalf("failed turn tokens = %d, want 60 (consumed before failure)", rec.TotalTokens)
 	}
+}
+
+// failAfterFirstModel 第一步正常返回，之后固定报错。
+// 用于制造「消耗了 token 之后才失败」的轮次。
+type failAfterFirstModel struct {
+	ok    *ModelStepResponse
+	calls int
+}
+
+func (m *failAfterFirstModel) Chat(ctx context.Context, _ []types.ModelMessage, _ []tools.ToolMetadata) (*ModelStepResponse, error) {
+	m.calls++
+	if m.calls == 1 {
+		return m.ok, nil
+	}
+	return nil, errors.New("provider exploded")
 }
 
 // TestLastTurnDetailMultiStepSums 多步骤轮次的 token 与工具计数按步骤累加。

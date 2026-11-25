@@ -71,9 +71,13 @@ func writeFakeZCodeDB(t *testing.T, path string, sessions []fakeSession) {
 		}
 		for i, msg := range sess.Messages {
 			msgID := sess.ID + "-m" + string(rune('0'+i))
+			msgTime := msg.CreatedAt
+			if msgTime == 0 {
+				msgTime = sess.CreatedAt
+			}
 			data, _ := json.Marshal(map[string]string{"role": msg.Role})
 			if _, err := db.Exec(`INSERT INTO message (id,session_id,sequence,time_created,data)
-				VALUES (?,?,?,?,?)`, msgID, sess.ID, i, sess.CreatedAt, string(data)); err != nil {
+				VALUES (?,?,?,?,?)`, msgID, sess.ID, i, msgTime, string(data)); err != nil {
 				t.Fatalf("insert message: %v", err)
 			}
 			for j, part := range msg.Parts {
@@ -100,8 +104,9 @@ type fakeSession struct {
 }
 
 type fakeMessage struct {
-	Role  string
-	Parts []fakePart
+	Role      string
+	CreatedAt int64
+	Parts     []fakePart
 }
 
 type fakePart struct {
@@ -443,4 +448,46 @@ func TestTimeFromMillis(t *testing.T) {
 		t.Errorf("roundtrip mismatch: %v", got)
 	}
 	_ = time.Now
+}
+
+func TestImportZCodeMessagesPreservesMessageCreatedAt(t *testing.T) {
+	isolateImportRecord(t)
+	zcodeDir := t.TempDir()
+	zcodeDB := filepath.Join(zcodeDir, "cli", "db", "db.sqlite")
+	sessTime := int64(1795058000000)
+	uTime := int64(1795058570011)
+	aTime := int64(1795058599123)
+	writeFakeZCodeDB(t, zcodeDB, []fakeSession{{
+		ID:        "sess_msg_time",
+		Title:     "导入消息时间戳",
+		Directory: "/tmp/proj",
+		CreatedAt: sessTime,
+		UpdatedAt: aTime,
+		Messages: []fakeMessage{
+			{Role: "user", CreatedAt: uTime, Parts: []fakePart{{Type: "text", Text: "问"}}},
+			{Role: "assistant", CreatedAt: aTime, Parts: []fakePart{{Type: "text", Text: "答"}}},
+		},
+	}})
+
+	store, err := session.NewSqliteSessionStore(filepath.Join(t.TempDir(), "out.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	imp := NewZCodeImporter(zcodeDir)
+	if _, err := imp.Import(ImportOptions{Selection: ImportSelection{Sessions: true}}, store); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	loaded, err := store.LoadSession(importedSessionPrefix + "sess_msg_time")
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(loaded.Messages))
+	}
+	if loaded.Messages[0].CreatedAt.UnixMilli() != uTime || loaded.Messages[1].CreatedAt.UnixMilli() != aTime {
+		t.Fatalf("imported timestamps mismatch: u=%d a=%d",
+			loaded.Messages[0].CreatedAt.UnixMilli(), loaded.Messages[1].CreatedAt.UnixMilli())
+	}
 }

@@ -69,11 +69,16 @@ func (s *Seat) ExecuteTurn(
 		SessionID:        s.sessionID,
 		TurnID:           turnID,
 		History:          newHistory,
+		Added:            in.Runner.TurnAddedMessages(),
+		CompactBoundary:  in.Runner.TurnCompactBoundary(),
 		Err:              err,
 		Detail:           in.Runner.LastTurnDetail(status),
 		Breakdown:        in.Runner.LastContextBreakdown(),
 		LastPromptTokens: in.Runner.LastPromptTokens(),
 	}
+	// 退出原因在落盘前写进明细：FinishTurnWith 里的 RecordTurnUsage 是
+	// 这份记录唯一的持久化机会，事后再补就丢了一次写入。
+	ApplyTurnError(&out.Detail, err)
 
 	// 统一走 Seat 收尾：先写回会话、再落盘、再追加用量、最后置 Idle
 	s.FinishTurnWith(out, in.Record, in.Repo)

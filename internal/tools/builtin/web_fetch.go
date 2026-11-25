@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,14 +11,16 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"zcode-go/internal/config"
 	"zcode-go/internal/tools"
 )
 
 const (
-	defaultMaxFetchBytes = 2 * 1024 * 1024 // 2MB
-	maxAllowedFetchBytes = 5 * 1024 * 1024 // 5MB
-	defaultFetchTimeout  = 15 * time.Second
-	defaultUserAgent     = "Mozilla/5.0 (compatible; ZCode-WebFetch/1.0; +https://github.com/egoist/mygo)"
+	defaultMaxFetchBytes         = 2 * 1024 * 1024 // 2MB
+	maxAllowedFetchBytes         = 5 * 1024 * 1024 // 5MB
+	defaultFetchTimeout          = 15 * time.Second
+	defaultUserAgent             = "Mozilla/5.0 (compatible; ZCode-WebFetch/1.0; +https://github.com/egoist/mygo)"
+	defaultTavilyExtractEndpoint = "https://api.tavily.com/extract"
 )
 
 // WebFetchInput 输入参数
@@ -31,6 +34,14 @@ type WebFetchInput struct {
 type WebFetchTool struct {
 	cache               *WebFetchCache
 	allowPrivateForTest bool // 仅在单元测试环境下允许本地 mock server
+	// directHTTPClient 仅单测注入：替换直连抓取客户端；为空走 buildSafeClient。
+	directHTTPClient *http.Client
+	// WebSearchConfigProvider 可选：读取 Tavily Key 与 extract_depth，用于直连失败时兜底。
+	WebSearchConfigProvider func() config.WebSearchConfig
+	// HTTPClient 可选：自定义 Tavily Extract 请求客户端（单测注入）。
+	HTTPClient *http.Client
+	// tavilyExtractEndpoint 单元测试覆盖 Tavily Extract 地址；生产为空走官方端点。
+	tavilyExtractEndpoint string
 }
 
 // NewWebFetchTool 创建 WebFetchTool 实例
@@ -119,6 +130,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 
 	// 4. 发起安全 HTTP 请求
 	client := t.buildSafeClient()
+	if t.directHTTPClient != nil {
+		client = t.directHTTPClient
+	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
 	defer cancel()
@@ -132,12 +146,13 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("HTTP request failed: %w", err)
+		return t.extractWithTavily(ctx, targetURL, input, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("HTTP %d %s for URL %q", resp.StatusCode, http.StatusText(resp.StatusCode), targetURL)
+		return t.extractWithTavily(ctx, targetURL, input,
+			fmt.Errorf("HTTP %d %s for URL %q", resp.StatusCode, http.StatusText(resp.StatusCode), targetURL))
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -146,7 +161,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 	limitedReader := io.LimitReader(resp.Body, int64(maxBytes+1))
 	body, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %w", err)
+		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("failed to read response body: %w", err))
 	}
 
 	if len(body) > maxBytes {
@@ -156,7 +171,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 	// 5. 提取内容转换为 Markdown
 	extracted, err := ExtractContent(body, contentType)
 	if err != nil {
-		return "", fmt.Errorf("failed to extract content: %w", err)
+		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("failed to extract content: %w", err))
+	}
+	if strings.TrimSpace(extracted) == "" {
+		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("页面正文为空，未提取到可读内容"))
 	}
 
 	// 安全截断字符数（防止几百 KB 文本全部灌入 prompt）
@@ -186,6 +204,121 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 	return out.String(), nil
 }
 
+// extractWithTavily 在直连抓取失败时改用 Tavily Extract 兜底。
+//
+// 触发条件：HTTP 错误、TLS/DNS/代理失败、正文为空。未配置 Tavily Key 时不发请求，
+// 直接把直连错误返回给模型，避免把根因伪装成“Tavily 不可用”。
+func (t *WebFetchTool) extractWithTavily(ctx context.Context, targetURL string, input WebFetchInput, directErr error) (string, error) {
+	cfg := config.DefaultWebSearchConfig()
+	if t.WebSearchConfigProvider != nil {
+		cfg = t.WebSearchConfigProvider()
+	}
+	cfg.Normalize()
+
+	tavily := findProvider(cfg.Providers, config.WebSearchProviderTavily)
+	apiKey := providerAPIKey(tavily, "TAVILY_API_KEY")
+	if strings.TrimSpace(apiKey) == "" {
+		return "", directErr
+	}
+
+	depth := resolveTavilyDepth(cfg.TavilyExtractDepth)
+	payload, err := json.Marshal(map[string]any{
+		"urls":           targetURL,
+		"extract_depth":  depth,
+		"include_images": false,
+	})
+	if err != nil {
+		return "", directErr
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
+	defer cancel()
+	endpoint := t.tavilyExtractEndpoint
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = defaultTavilyExtractEndpoint
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", directErr
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+
+	client := t.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("%w（Tavily Extract 兜底失败: %v）", directErr, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxAllowedFetchBytes)))
+	if err != nil {
+		return "", fmt.Errorf("%w（Tavily Extract 读取响应失败: %v）", directErr, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("%w（Tavily Extract HTTP %d: %s）", directErr, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Results []struct {
+			URL        string `json:"url"`
+			RawContent string `json:"raw_content"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", fmt.Errorf("%w（Tavily Extract 响应解析失败: %v）", directErr, err)
+	}
+	content := ""
+	finalURL := targetURL
+	for _, result := range parsed.Results {
+		if strings.TrimSpace(result.RawContent) == "" {
+			continue
+		}
+		content = strings.TrimSpace(result.RawContent)
+		if strings.TrimSpace(result.URL) != "" {
+			finalURL = result.URL
+		}
+		break
+	}
+	if content == "" {
+		return "", fmt.Errorf("%w（Tavily Extract 未返回正文）", directErr)
+	}
+
+	truncated, _ := TruncateContent(content, defaultMaxOutputChars)
+	t.cache.Put(targetURL, CachedWebFetchResult{
+		FinalURL:    finalURL,
+		Status:      resp.StatusCode,
+		ContentType: "text/markdown",
+		Content:     truncated,
+		CachedAt:    time.Now(),
+	})
+
+	var out strings.Builder
+	out.WriteString(fmt.Sprintf("URL: %s\n", finalURL))
+	out.WriteString(fmt.Sprintf("Status: %d\n", resp.StatusCode))
+	out.WriteString("Content-Type: text/markdown (Tavily Extract fallback)\n")
+	if input.Prompt != "" {
+		out.WriteString(fmt.Sprintf("Prompt/Focus: %s\n", input.Prompt))
+	}
+	out.WriteString("\n")
+	out.WriteString(truncated)
+	return out.String(), nil
+}
+
+// findProvider 返回指定 ID 的来源配置；找不到时返回空配置（仍可通过环境变量取 Key）。
+func findProvider(providers []config.WebSearchProviderConfig, id string) config.WebSearchProviderConfig {
+	for _, provider := range providers {
+		if provider.ID == id {
+			return provider
+		}
+	}
+	return config.WebSearchProviderConfig{ID: id}
+}
+
 // buildSafeClient 构造具备安全 Dial 和重定向防逃逸机制的 HTTP Client
 func (t *WebFetchTool) buildSafeClient() *http.Client {
 	dialer := &net.Dialer{
@@ -211,13 +344,25 @@ func (t *WebFetchTool) buildSafeClient() *http.Client {
 				return nil, fmt.Errorf("DNS lookup failed for %s: %w", host, err)
 			}
 
+			var dialIP net.IP
 			for _, ip := range ips {
-				if !IsPublicIP(ip) {
+				if !IsPublicOrFakeIP(ip) {
 					return nil, fmt.Errorf("egress blocked: resolved to private/forbidden IP %s", ip.String())
+				}
+				if dialIP == nil && !fakeIPCIDR.Contains(ip.To4()) {
+					dialIP = ip
+				}
+			}
+			if dialIP == nil {
+				for _, ip := range ips {
+					if IsPublicOrFakeIP(ip) {
+						dialIP = ip
+						break
+					}
 				}
 			}
 
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			return dialer.DialContext(ctx, network, net.JoinHostPort(dialIP.String(), port))
 		},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 12 * time.Second,

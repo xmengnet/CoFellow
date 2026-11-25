@@ -3,14 +3,17 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/ui/components"
 )
 
@@ -209,8 +212,16 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 		app.renderEditDiffCard(c, tk, tool)
 		return true
 
-	case name == "read" || name == "webfetch" || name == "readsessioncontext":
+	case name == "read" || name == "readsessioncontext":
 		app.renderReadCard(c, tk, tool)
+		return true
+
+	case isWebSearchTool(name):
+		app.renderWebSearchResultsCard(c, tk, tool)
+		return true
+
+	case isWebFetchTool(name):
+		app.renderWebFetchCard(c, tk, tool)
 		return true
 
 	case name == "search" || name == "grep" || name == "glob" || name == "list_files" || name == "listfiles":
@@ -223,6 +234,26 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 
 	default:
 		return false // 回退到通用工具卡
+	}
+}
+
+// isWebSearchTool / isWebFetchTool 统一工具名大小写与下划线别名。
+// 内核注册名是 WebSearch 与 web_fetch；MCP/历史消息可能给出 web_search/webfetch/fetch。
+func isWebSearchTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "websearch", "web_search":
+		return true
+	default:
+		return false
+	}
+}
+
+func isWebFetchTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "web_fetch", "webfetch", "fetch":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -382,33 +413,33 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 				}
 			})
 
-		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-			if dirPath != "" {
-				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
-					TextColor(tk.TextTertiary)
-			}
-		})
-
-		// +N -M 统计徽标
-		if add > 0 || del > 0 {
-			ui.Row(c).Shrink(0).Gap(4).Children(func() {
-				if add > 0 {
-					display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
-						TextColor(tk.Success)
-				}
-				if del > 0 {
-					display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
-						TextColor(tk.Error)
+			ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
+				display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				if dirPath != "" {
+					display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
+						TextColor(tk.TextTertiary)
 				}
 			})
-		}
 
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
-		if tool.Expanded {
-			chevron.Rotate(90)
-		}
-	})
+			// +N -M 统计徽标
+			if add > 0 || del > 0 {
+				ui.Row(c).Shrink(0).Gap(4).Children(func() {
+					if add > 0 {
+						display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+							TextColor(tk.Success)
+					}
+					if del > 0 {
+						display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+							TextColor(tk.Error)
+					}
+				})
+			}
+
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
+			if tool.Expanded {
+				chevron.Rotate(90)
+			}
+		})
 
 		if summary.Clicked() {
 			tool.Expanded = !tool.Expanded
@@ -578,6 +609,317 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 
 		display.Tag(c, "完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess}).Shrink(0)
 	})
+}
+
+// ==========================================
+// 3.2 联网搜索结果卡 (Web Search Results Card)
+// ==========================================
+
+// webSearchCandidate 是从工具输出解析出的一条候选结果。
+type webSearchCandidate struct {
+	Title   string
+	URL     string
+	Snippet string
+}
+
+// webSearchParsed 是搜索工具输出的摘要视图。
+// 只用于渲染，不写回工具输出，避免再引入第二份搜索状态。
+type webSearchParsed struct {
+	Query      string
+	Source     string
+	Candidates []webSearchCandidate
+	Notice     string
+	Status     string
+}
+
+var (
+	webSearchHeaderPattern = regexp.MustCompile(`(?m)^Web search results for query:\s*"([^"]*)"(?:\s*\(via\s+([^)]+)\))?`)
+	webSearchLinkPattern   = regexp.MustCompile(`^-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s+-\s+(.*))?$`)
+)
+
+// parseWebSearchOutput 解析 formatSearchResults 的文本契约以及 MCP 工具常见的 markdown 链接列表。
+func parseWebSearchOutput(query, output string) webSearchParsed {
+	parsed := webSearchParsed{Query: strings.TrimSpace(query)}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if match := webSearchHeaderPattern.FindStringSubmatch(line); match != nil {
+			if parsed.Query == "" {
+				parsed.Query = strings.TrimSpace(match[1])
+			}
+			parsed.Source = strings.TrimSpace(match[2])
+			continue
+		}
+		if strings.HasPrefix(line, "Status:") {
+			parsed.Status = strings.TrimSpace(strings.TrimPrefix(line, "Status:"))
+			continue
+		}
+		if strings.HasPrefix(line, "Notice:") {
+			parsed.Notice = strings.TrimSpace(strings.TrimPrefix(line, "Notice:"))
+			continue
+		}
+		if match := webSearchLinkPattern.FindStringSubmatch(line); match != nil {
+			parsed.Candidates = append(parsed.Candidates, webSearchCandidate{
+				Title:   strings.TrimSpace(match[1]),
+				URL:     strings.TrimSpace(match[2]),
+				Snippet: strings.TrimSpace(match[3]),
+			})
+			continue
+		}
+		// MCP 搜索工具经常直接返回 markdown 链接，不套 ZCode 头部契约。
+		if match := webSearchInlineLinkPattern.FindStringSubmatch(line); match != nil {
+			parsed.Candidates = append(parsed.Candidates, webSearchCandidate{
+				Title:   strings.TrimSpace(match[1]),
+				URL:     strings.TrimSpace(match[2]),
+				Snippet: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(match[3]), "-")),
+			})
+		}
+	}
+	return parsed
+}
+
+// webSearchInlineLinkPattern 匹配列表行里的 markdown 链接，允许标题本身带方括号嵌套。
+var webSearchInlineLinkPattern = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^\s)]+)\)\s*(?:[-–—]\s*)?(.*)`)
+
+// renderWebSearchResultsCard 渲染搜索摘要 + 候选卡片。
+// 摘要行只表达「查询/来源/数量/状态」，候选列表才是用户真正会点开的内容。
+func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
+	query := strings.TrimSpace(parseSearchQuery("websearch", tool.Input))
+	parsed := parseWebSearchOutput(query, tool.Output)
+	if parsed.Query == "" {
+		parsed.Query = query
+	}
+	if parsed.Query == "" {
+		parsed.Query = "联网搜索"
+	}
+	// 硬失败（参数错误、工具异常）没有 Notice 行；摘要至少给出首行原因，
+	// 避免卡片只剩一个「失败」标签却看不到发生了什么。
+	if parsed.Notice == "" && tool.State == types.ToolStateError {
+		parsed.Notice = firstNonEmptyLine(tool.Output)
+	}
+
+	statusLabel, statusColor := "完成", display.TagSuccess
+	switch tool.State {
+	case types.ToolStateRunning:
+		statusLabel, statusColor = "搜索中", display.TagProcessing
+	case types.ToolStateError:
+		statusLabel, statusColor = "失败", display.TagError
+	case types.ToolStatePending:
+		statusLabel, statusColor = "等待中", display.TagGray
+	}
+	if parsed.Notice != "" && tool.State != types.ToolStateError {
+		statusLabel, statusColor = "未返回结果", display.TagGray
+	}
+
+	ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(4).Padding(2, 0).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).Children(func() {
+			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+			display.Text(c, "联网搜索", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+				display.Text(c, parsed.Query, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true,
+				})
+			})
+			if parsed.Source != "" {
+				display.Tag(c, parsed.Source, display.TagProps{Size: theme.Small, Color: display.TagBlue}).Shrink(0)
+			}
+			if len(parsed.Candidates) > 0 {
+				display.Text(c, fmt.Sprintf("%d 条", len(parsed.Candidates)), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+				}).Shrink(0)
+			}
+			display.Tag(c, statusLabel, display.TagProps{Size: theme.Small, Color: statusColor}).Shrink(0)
+		})
+
+		if parsed.Notice != "" && len(parsed.Candidates) == 0 {
+			ui.Row(c).FillWidth().Padding(0, 8).Children(func() {
+				display.Text(c, parsed.Notice, display.TextProps{
+					FontSize: FontCaption, Type: display.TextSecondary, Rows: 3,
+				})
+			})
+		}
+
+		if len(parsed.Candidates) > 0 {
+			ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(0, 6, 4, 6).Gap(2).Children(func() {
+				for index, candidate := range parsed.Candidates {
+					app.renderWebSearchCandidate(c, tk, index+1, candidate)
+				}
+			})
+		}
+	})
+}
+
+// firstNonEmptyLine 返回文本的第一条非空行，并限制长度，供错误摘要使用。
+func firstNonEmptyLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			runes := []rune(trimmed)
+			if len(runes) > 180 {
+				return string(runes[:180]) + "…"
+			}
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// renderWebSearchCandidate 渲染单个候选：
+// 整行是按钮（mygo 的 Children 挂在按钮上），点击交给宿主 OpenURL 打开系统浏览器。
+func (app *ChatApp) renderWebSearchCandidate(c *ui.Context, tk *theme.Tokens, index int, candidate webSearchCandidate) {
+	host := candidate.URL
+	if parsed, err := url.Parse(candidate.URL); err == nil && parsed.Hostname() != "" {
+		host = parsed.Hostname()
+	}
+	title := candidate.Title
+	if title == "" {
+		title = candidate.URL
+	}
+
+	// ButtonBase 自带 Row().Center()，会把摘要拉到内容盒中线；候选行改用普通 Column，
+	// 左对齐标题/摘要，点击交给最外层同一行的 Row 处理。
+	row := ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(2).Padding(6, 8).
+		Cursor(ui.CursorPointer)
+	row.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			display.Text(c, fmt.Sprintf("%d", index), display.TextProps{
+				FontSize: FontCaption, Strong: true,
+			}).TextColor(tk.TextTertiary).Shrink(0)
+			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+				display.Text(c, title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+			})
+			display.Text(c, host, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			}).TextColor(tk.TextQuaternary).Shrink(0)
+			display.Icon(c, lucide.ExternalLink(), display.IconProps{Size: 11}).
+				TextColor(tk.TextQuaternary).Shrink(0)
+		})
+		if candidate.Snippet != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).Padding(0, 0, 0, 16).Children(func() {
+				display.Text(c, candidate.Snippet, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+				}).Grow(1).TextAlign(ui.Start)
+			})
+		}
+	})
+	if row.Clicked() {
+		c.OpenURL(candidate.URL)
+	}
+}
+
+// ==========================================
+// 3.3 网页抓取卡 (Web Fetch Card)
+// ==========================================
+func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
+	targetURL := strings.TrimSpace(parseURLFromToolInput(tool.Input))
+	displayHost := targetURL
+	if parsed, err := url.Parse(targetURL); err == nil && parsed.Hostname() != "" {
+		displayHost = parsed.Hostname()
+		if parsed.RequestURI() != "" && parsed.RequestURI() != "/" {
+			displayHost += parsed.RequestURI()
+		}
+	}
+	if displayHost == "" {
+		displayHost = "网页内容"
+	}
+
+	statusLabel, statusColor := "已读取", display.TagSuccess
+	switch {
+	case tool.State == types.ToolStateRunning:
+		statusLabel, statusColor = "读取中", display.TagProcessing
+	case tool.State == types.ToolStateError:
+		statusLabel, statusColor = "失败", display.TagError
+	case strings.Contains(tool.Output, "[Cache Hit"):
+		statusLabel, statusColor = "缓存命中", display.TagBlue
+	case strings.Contains(tool.Output, "Tavily Extract fallback"):
+		statusLabel, statusColor = "Tavily 兜底", display.TagBlue
+	}
+
+	bodyText := webFetchBody(tool.Output)
+	toggleLabel := "展开网页正文"
+	if tool.Expanded {
+		toggleLabel = "收起网页正文"
+	}
+
+	ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(2).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			summary := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).
+				Padding(4, 6).Cursor(ui.CursorPointer).Label(toggleLabel)
+			summary.Children(func() {
+				display.Icon(c, lucide.Globe(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
+				display.Text(c, "读取网页", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+					display.Text(c, displayHost, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true,
+					})
+				})
+				display.Tag(c, statusLabel, display.TagProps{Size: theme.Small, Color: statusColor}).Shrink(0)
+				chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
+				if tool.Expanded {
+					chevron.Rotate(90)
+				}
+			})
+			if summary.Clicked() {
+				tool.Expanded = !tool.Expanded
+			}
+			if bodyText != "" && tool.State != types.ToolStateError {
+				openBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
+					Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏查看网页全文")
+				openBtn.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).
+							TextColor(tk.TextSecondary)
+						display.Text(c, "在侧栏查看", display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+						})
+					})
+				})
+				if openBtn.Clicked() {
+					app.OpenFileTab(displayHost+".md", bodyText)
+				}
+			}
+		})
+
+		if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
+			ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(2, 10, 6, 10).Gap(4).Children(func() {
+				ui.Scroll(c).Vertical().MaxHeight(320).FillWidth().Radius(8).
+					Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Padding(8, 10).Children(func() {
+					content := tool.Output
+					if tool.State == types.ToolStateError {
+						content = fmt.Sprintf("[WebFetch] %s\n\nURL: %s", strings.TrimSpace(tool.Output), targetURL)
+					}
+					display.Text(c, content, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall,
+					}).Selectable()
+				})
+			})
+		}
+	})
+}
+
+// parseURLFromToolInput 从工具入参 JSON 中取 url 字段。
+func parseURLFromToolInput(raw string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(raw), &obj) != nil {
+		return ""
+	}
+	value, _ := obj["url"].(string)
+	return value
+}
+
+// webFetchBody 去掉 WebFetch 的元信息头（URL/Status/Content-Type/Prompt），
+// 让「侧栏全文」与展开正文只包含页面内容。
+func webFetchBody(output string) string {
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+		}
+	}
+	return strings.TrimSpace(output)
 }
 
 // ==========================================

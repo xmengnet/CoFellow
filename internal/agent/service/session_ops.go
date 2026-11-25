@@ -95,6 +95,9 @@ func (s *Service) TruncateAt(sessionID string, index int) error {
 		return fmt.Errorf("truncate index %d out of range (0..%d)", index, len(sess.Messages))
 	}
 	sess.Messages = sess.Messages[:index:index]
+	// 截断可能落回压缩边界之前：此时摘要覆盖的内容已经不存在，
+	// 必须失效，否则模型会带着「摘要说做过」但实际被删掉的上下文继续执行。
+	session.InvalidateCompaction(sess)
 	if s.deps.Store != nil {
 		if err := s.deps.Store.SaveSession(sess); err != nil {
 			return fmt.Errorf("save truncated session %q: %w", sessionID, err)

@@ -15,7 +15,7 @@ import (
 //   - GroupOptions 暴露当前可选分组（渲染投影，见 sidebar_group 的注释）；
 //   - renderCreateGroupModal 让「新建分组」在没有独立分组表的前提下也能创建并落位。
 //
-// 规范：docs/sidebar-task-groups-spec.md。
+// 规范：docs/ui/sidebar-task-groups-spec.md。
 
 // GroupOptions 返回「移动到分组」子菜单里可选的已有分组。
 // 清单由 sidebarRenderTaskViews 每帧从会话元数据重建（SidebarGroupOptions），

@@ -45,9 +45,32 @@ type Attachment struct {
 	Text      string
 	DataURL   string
 
-	bmp        *ui.Bitmap
+	// thumb 是列表/气泡里 132 DIP 缩略图用的位图：按 thumbnailDecodeSide
+	// 解码并常驻，随消息活多久就留多久。
+	thumb      *ui.Bitmap
 	thumbTried bool
+	// preview 是预览弹窗用的位图：按视口上限解码，弹窗关闭即释放。
+	// 与 thumb 分开是因为两者尺寸差一个数量级——把预览也塞进 thumb
+	// 会让缩略图常驻几十 MB，把缩略图塞进 preview 则会让预览变糊。
+	preview *ui.Bitmap
+	// previewMaxSide 记录 preview 是按哪个上限解出来的。
+	// 窗口拉大后需求上限变大，小于它的缓存要重解，否则预览会糊。
+	previewMaxSide int
+	// previewTried 标记已尝试过解码；失败后不重试，避免每帧重复解。
+	previewTried bool
 }
+
+// thumbnailDecodeSide 是缩略图解码的目标边长。
+//
+// 展示尺寸是 132 DIP，乘 2 留 HiDPI 余量。必须用 DecodeBitmapScaled：
+// DecodeBitmap 会按原图尺寸解码并保留原始 data，一张 4000×3000 的照片
+// 解码后是 48MB RGBA，而历史消息里的每个图片附件都会触发一次，
+// maxImageBytes 又允许到 8MB 原图。缩略图在这个上限下最大只有
+// 264×264×4 ≈ 278KB。
+const thumbnailDecodeSide = 264
+
+// maxPreviewDecodeSide 是拿不到视口尺寸时的预览解码兜底上限。
+const maxPreviewDecodeSide = 4096
 
 // loadAttachment 读取单个文件并按类型选择内联方式：
 // 图片 → data URL；文本 → 内联正文；其它二进制 → 只留路径。
@@ -171,25 +194,74 @@ func mediaTypeByExt(path string) string {
 	return ""
 }
 
-// thumbnail 惰性解码图片附件；失败后不再重试，避免每帧重复解码。
+// thumbnail 惰性解码图片附件为列表用的缩略图；失败后不再重试，避免每帧重复解码。
+//
+// 只解到 thumbnailDecodeSide：这个位图会随历史消息常驻（切会话重建消息时
+// 又解一次），按原图尺寸解码是纯浪费，见 thumbnailDecodeSide 的说明。
 func (a *Attachment) thumbnail() *ui.Bitmap {
 	if a == nil || a.Kind != AttachmentImage {
 		return nil
 	}
-	if a.bmp != nil || a.thumbTried {
-		return a.bmp
+	if a.thumb != nil || a.thumbTried {
+		return a.thumb
 	}
 	a.thumbTried = true
 	raw, err := base64.StdEncoding.DecodeString(dataURLPayload(a.DataURL))
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
-	bmp, err := ui.DecodeBitmap(raw)
+	bmp, err := ui.DecodeBitmapScaled(raw, thumbnailDecodeSide)
 	if err != nil {
 		return nil
 	}
-	a.bmp = bmp
+	a.thumb = bmp
 	return bmp
+}
+
+// previewBitmap 惰性解码预览弹窗用的位图，按视口上限解码。
+//
+// maxSide 由调用方按当前视口给出：弹窗只显示到视口 80%，超出这个像素数的
+// 部分永远看不见，却要按面积吃内存。传 <=0 时退回 maxPreviewDecodeSide。
+// 与 thumbnail 分开缓存：预览要清晰、缩略图要小，两者尺寸差一个数量级。
+func (a *Attachment) previewBitmap(maxSide int) *ui.Bitmap {
+	if a == nil || a.Kind != AttachmentImage {
+		return nil
+	}
+	if maxSide <= 0 {
+		maxSide = maxPreviewDecodeSide
+	}
+	// 已解过且当时的上限不小于本次需求 → 直接复用。
+	// 窗口拉大后需求变大时重解一次，避免预览被旧的小图糊住。
+	if a.preview != nil && a.previewMaxSide >= maxSide {
+		return a.preview
+	}
+	if a.previewTried && a.previewMaxSide >= maxSide {
+		return nil
+	}
+	a.previewTried = true
+	a.previewMaxSide = maxSide
+
+	raw, err := base64.StdEncoding.DecodeString(dataURLPayload(a.DataURL))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(raw, maxSide)
+	if err != nil {
+		return nil
+	}
+	a.preview = bmp
+	return bmp
+}
+
+// releasePreview 释放预览弹窗占用的位图。关闭弹窗时调用：
+// 预览按视口解码，是全尺寸量级的内存，不该跟着消息常驻。
+func (a *Attachment) releasePreview() {
+	if a == nil {
+		return
+	}
+	a.preview = nil
+	a.previewTried = false
+	a.previewMaxSide = 0
 }
 
 func dataURLPayload(dataURL string) string {

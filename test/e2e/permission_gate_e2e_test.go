@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,12 +37,31 @@ func (b *recordingBroker) AskPermission(_ context.Context, req permission.Reques
 	return b.decision, nil
 }
 
-// wireModelServer 启动一个总是请求 write 指定文件的 SSE 服务端。
+// wireModelServer 启动一个「前几次请求 write、之后正常收口」的 SSE 服务端。
+//
+// 为什么要让它在若干次后停止请求工具：步数上限已从硬停降级为软提醒
+// （见 docs/kernel/step-limit-and-turn-exit-spec.md），无限重复同一调用的
+// mock 会把轮次跑到 ctx 超时，测试从 0.02s 变成 30s。真实模型收到拒绝结果后
+// 会改用别的路径或汇报，这里用「重复 3 次后给出总结文本」模拟同一行为，
+// 也让「拒绝后模型能继续」这条断言更贴近真实语义。
 func wireModelServer(t *testing.T, target string) *httptest.Server {
 	t.Helper()
+	var calls int32
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
+
+		// 3 次之后不再请求工具：轮次正常收口，测试不必依赖超时结束。
+		if atomic.AddInt32(&calls, 1) > 3 {
+			sendSSE(w, flusher, map[string]any{
+				"choices": []any{
+					map[string]any{"delta": map[string]any{"content": "The tool call was blocked; stopping here."}},
+				},
+			})
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
 
 		args, _ := json.Marshal(map[string]string{"file_path": target, "content": "package main\n"})
 		sendToolCallDelta(w, flusher, "call_write_gate", "write", string(args))

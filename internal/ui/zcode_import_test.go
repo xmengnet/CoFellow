@@ -11,7 +11,7 @@ import (
 )
 
 // 本文件验证首启引导与「导入 ZCode 数据」设置分区。
-// 对齐 docs/zcode-import-onboarding-spec.md §5 的验收场景。
+// 对齐 docs/status/zcode-import-onboarding-spec.md §5 的验收场景。
 
 // TestOnboardingHiddenByDefault 验证普通构造（含全部 headless 测试）不会出现引导页。
 // 引导由宿主 EnableOnboarding 显式开启，避免全屏覆盖层挡住其它交互。

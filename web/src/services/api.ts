@@ -475,6 +475,9 @@ export const api = {
       'plan.approval.asked',
       'subagent',
       'turn.finished',
+      // 压缩提示：服务端以 context.compacted 作为自定义 SSE 事件名推送。
+      // 不加进白名单会被浏览器静默丢弃，用户就看不到「这里压缩过」。
+      'context.compacted',
     ];
 
     for (const evType of KNOWN_EVENT_TYPES) {

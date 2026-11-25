@@ -54,14 +54,14 @@ func TestSettingsUsageSnapshotDoesNotRescanOnRender(t *testing.T) {
 	app.OpenSettings(SettingsSectionUsage)
 	// OpenSettings 会重建 SettingsDraft，所以必须在它之后取 st 并触发扫描。
 	st := &app.SettingsDraft.UsageStats
-	st.Range = usage.Range7d
+	st.setRange(usage.Range7d)
 	app.startUsageScan(st)
 	waitScanDone(t, st)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	snap := app.SettingsDraft.UsageStats.Snapshot
+	snap := app.SettingsDraft.UsageStats.view().Snapshot
 	if snap.Summary.TotalTokens != 160 {
 		t.Fatalf("total tokens = %d, want 160", snap.Summary.TotalTokens)
 	}
@@ -82,19 +82,19 @@ func TestSettingsUsageSnapshotDoesNotRescanOnRender(t *testing.T) {
 	for frame := 0; frame < 3; frame++ {
 		tt.Frame()
 	}
-	if got := app.SettingsDraft.UsageStats.Snapshot.Summary.TotalTurns; got != 1 {
+	if got := app.SettingsDraft.UsageStats.view().Snapshot.Summary.TotalTurns; got != 1 {
 		t.Fatalf("render re-scanned disk: turns = %d, want cached 1", got)
 	}
 
 	// 显式失效（对应点刷新 / 轮次结束 / 删除会话）后才重算。
-	// 失效只置 Loaded=false，真正重算发生在下一次渲染进入页面时。
+	// 失效只置 loaded=false，真正重算发生在下一次渲染进入页面时。
 	app.invalidateUsageStats()
 	tt.Frame()
-	if st := &app.SettingsDraft.UsageStats; st.Scanning {
+	if st := &app.SettingsDraft.UsageStats; st.view().Scanning {
 		waitScanDone(t, st)
 	}
 	tt.Frame()
-	if got := app.SettingsDraft.UsageStats.Snapshot.Summary.TotalTurns; got != 2 {
+	if got := app.SettingsDraft.UsageStats.view().Snapshot.Summary.TotalTurns; got != 2 {
 		t.Fatalf("after invalidation turns = %d, want 2", got)
 	}
 }
@@ -104,11 +104,8 @@ func waitUsageLoaded(t *testing.T, app *ChatApp) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		app.mu.Lock()
-		st := &app.SettingsDraft.UsageStats
-		loaded, scanning := st.Loaded, st.Scanning
-		app.mu.Unlock()
-		if loaded && !scanning {
+		v := app.SettingsDraft.UsageStats.view()
+		if v.Loaded && !v.Scanning {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -116,7 +113,7 @@ func waitUsageLoaded(t *testing.T, app *ChatApp) {
 	t.Fatal("usage stats scan did not finish within 5s")
 }
 
-// TestUsageScanErrorKeepsSnapshotUnloaded 扫描失败时不置 Loaded：
+// TestUsageScanErrorKeepsSnapshotUnloaded 扫描失败时不置 loaded：
 // 否则空结果会被当成「已加载」缓存住，用户再也看不到真实数字。
 func TestUsageScanErrorKeepsSnapshotUnloaded(t *testing.T) {
 	dir := t.TempDir()
@@ -130,17 +127,19 @@ func TestUsageScanErrorKeepsSnapshotUnloaded(t *testing.T) {
 	}
 
 	app := NewChatApp(nil, store, nil, nil)
-	st := &usageStatsState{Range: usage.Range7d}
+	st := &usageStatsState{}
+	st.setRange(usage.Range7d)
 	app.startUsageScan(st)
 
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && st.Scanning {
+	for time.Now().Before(deadline) && st.view().Scanning {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if st.ScanErr == "" {
+	v := st.view()
+	if v.ScanErr == "" {
 		t.Fatal("expected scan error for missing directory")
 	}
-	if st.Loaded {
+	if v.Loaded {
 		t.Fatal("scan failure must not mark snapshot loaded")
 	}
 }
@@ -174,18 +173,20 @@ func TestUsageScanSkipsCorruptSession(t *testing.T) {
 	}
 
 	app := NewChatApp(nil, store, nil, nil)
-	st := &usageStatsState{Range: usage.Range7d}
+	st := &usageStatsState{}
+	st.setRange(usage.Range7d)
 	app.startUsageScan(st)
 
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && st.Scanning {
+	for time.Now().Before(deadline) && st.view().Scanning {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !st.Loaded || st.ScanErr != "" {
-		t.Fatalf("corrupt session should not fail scan: loaded=%v err=%q", st.Loaded, st.ScanErr)
+	v := st.view()
+	if !v.Loaded || v.ScanErr != "" {
+		t.Fatalf("corrupt session should not fail scan: loaded=%v err=%q", v.Loaded, v.ScanErr)
 	}
-	if st.Snapshot.Summary.TotalTokens != 15 {
-		t.Fatalf("total = %d, want 15 from healthy session", st.Snapshot.Summary.TotalTokens)
+	if v.Snapshot.Summary.TotalTokens != 15 {
+		t.Fatalf("total = %d, want 15 from healthy session", v.Snapshot.Summary.TotalTokens)
 	}
 }
 
@@ -214,35 +215,118 @@ func TestUsageRangeSwitchRecomputes(t *testing.T) {
 
 	app := NewChatApp(nil, store, nil, nil)
 	st := &app.SettingsDraft.UsageStats
-	st.Range = usage.Range7d
+	st.setRange(usage.Range7d)
 	app.startUsageScan(st)
 	waitScanDone(t, st)
-	if st.Snapshot.Summary.TotalTokens != 0 {
-		t.Fatalf("7d should exclude 20-day-old turn, got %d", st.Snapshot.Summary.TotalTokens)
+	if got := st.view().Snapshot.Summary.TotalTokens; got != 0 {
+		t.Fatalf("7d should exclude 20-day-old turn, got %d", got)
 	}
 
 	// 切到 30d：快照必须包含那轮。
-	st.Range = usage.Range30d
+	st.setRange(usage.Range30d)
 	app.invalidateUsageStats()
 	app.startUsageScan(st)
 	waitScanDone(t, st)
-	if st.Snapshot.Summary.TotalTokens != 500 {
-		t.Fatalf("30d total = %d, want 500", st.Snapshot.Summary.TotalTokens)
+	v := st.view()
+	if v.Snapshot.Summary.TotalTokens != 500 {
+		t.Fatalf("30d total = %d, want 500", v.Snapshot.Summary.TotalTokens)
 	}
-	if st.Snapshot.Range != usage.Range30d {
-		t.Fatalf("snapshot range = %q, want 30d", st.Snapshot.Range)
+	if v.Snapshot.Range != usage.Range30d {
+		t.Fatalf("snapshot range = %q, want 30d", v.Snapshot.Range)
 	}
 }
 
-// waitScanDone 等待 st.Scanning 归位。
+// waitScanDone 等待扫描状态归位。
 func waitScanDone(t *testing.T, st *usageStatsState) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if !st.Scanning {
+		if !st.view().Scanning {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("scan did not finish within 5s")
+}
+
+// TestUsageStatsStateConcurrentAccessIsRaceFree 并发读写必须安全。
+//
+// 回归背景：usageStatsState 被三方访问——渲染路径（UI 线程）、后台扫描协程、
+// 轮次收尾回调。Dispatcher 为 nil 时（无窗口模式、单测）扫描协程会直接改状态，
+// 与渲染读取并发。改造前字段是裸的，`go test -race` 稳定报 DATA RACE。
+//
+// 本用例用 -race 跑时才有意义：无锁实现会在此被检测出来。
+func TestUsageStatsStateConcurrentAccessIsRaceFree(t *testing.T) {
+	st := &usageStatsState{}
+
+	// 写方：模拟扫描协程反复回写 + 失效。
+	go func() {
+		for i := 0; i < 200; i++ {
+			st.beginScan(usage.Range7d)
+			st.finishScan(usage.Range7d, usage.Snapshot{HasData: true}, nil)
+			st.invalidate()
+		}
+	}()
+	// 写方：模拟用户切范围。
+	go func() {
+		for i := 0; i < 200; i++ {
+			if i%2 == 0 {
+				st.setRange(usage.Range30d)
+			} else {
+				st.setRange(usage.Range7d)
+			}
+		}
+	}()
+	// 读方：模拟渲染路径每帧取快照。
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			v := st.view()
+			_ = v.Loaded
+			_ = v.Scanning
+			_ = v.ScanErr
+			_ = v.Snapshot
+			_ = v.Range
+		}
+	}()
+	<-done
+}
+
+// TestUsageStatsBeginScanIsExclusive 同一时刻只允许一个扫描在跑：
+// 重复进入统计页不能叠加协程重复读盘。
+func TestUsageStatsBeginScanIsExclusive(t *testing.T) {
+	st := &usageStatsState{}
+	if _, ok := st.beginScan(usage.Range7d); !ok {
+		t.Fatal("first beginScan should take over")
+	}
+	if _, ok := st.beginScan(usage.Range7d); ok {
+		t.Fatal("second beginScan must be rejected while a scan is running")
+	}
+	st.finishScan(usage.Range7d, usage.Snapshot{HasData: true}, nil)
+	if _, ok := st.beginScan(usage.Range7d); !ok {
+		t.Fatal("after finishing, beginScan should take over again")
+	}
+}
+
+// TestUsageStatsFinishScanDropsStaleRange 扫描期间用户切了范围时，
+// 旧范围的结果必须丢弃，不能被当成新范围的快照。
+func TestUsageStatsFinishScanDropsStaleRange(t *testing.T) {
+	st := &usageStatsState{}
+	rangeAtStart, _ := st.beginScan(usage.Range7d)
+
+	// 用户切到 30d。
+	st.setRange(usage.Range30d)
+	st.finishScan(rangeAtStart, usage.Snapshot{HasData: true, Summary: usage.Summary{TotalTokens: 999}}, nil)
+
+	v := st.view()
+	if v.Loaded {
+		t.Fatal("stale-range result must not mark the snapshot loaded")
+	}
+	if v.Snapshot.Summary.TotalTokens != 0 {
+		t.Fatal("stale-range result must not overwrite the snapshot")
+	}
+	if v.Scanning {
+		t.Fatal("scanning flag must be cleared even when the result is dropped")
+	}
 }

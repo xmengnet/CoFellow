@@ -263,3 +263,102 @@ func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 		t.Fatalf("expected extractor to be triggered with %d messages, got %d", len(history), extractor.triggeredLen)
 	}
 }
+
+type detailedMockRetriever struct {
+	recalled    string
+	items       []types.RecalledMemoryItem
+	sawTurnSink bool
+}
+
+func (r *detailedMockRetriever) Recall(ctx context.Context, query string) (string, []string, error) {
+	if types.TurnSinkFrom(ctx) != nil {
+		r.sawTurnSink = true
+	}
+	files := make([]string, 0, len(r.items))
+	for _, item := range r.items {
+		files = append(files, item.Filename)
+	}
+	return r.recalled, files, nil
+}
+
+func (r *detailedMockRetriever) RecallDetails(ctx context.Context, query string) (string, []types.RecalledMemoryItem, error) {
+	if types.TurnSinkFrom(ctx) != nil {
+		r.sawTurnSink = true
+	}
+	return r.recalled, r.items, nil
+}
+
+func TestTurnLoop_MemoryRecallStripsSinkAndEmitsMemoryEvent(t *testing.T) {
+	reg := tools.NewRegistry()
+	mockM := &mockModelClient{
+		steps: []*ModelStepResponse{
+			{Text: "Done."},
+		},
+	}
+	retriever := &detailedMockRetriever{
+		recalled: "<system-reminder>recalled</system-reminder>",
+		items: []types.RecalledMemoryItem{
+			{Filename: "a.md", Title: "记忆 A", Description: "摘要 A", Type: "project"},
+			{Filename: "b.md", Title: "记忆 B", Description: "摘要 B", Type: "feedback"},
+		},
+	}
+	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
+		MaxSteps:     3,
+		Retriever:    retriever,
+		SystemPrompt: "You are CoFellow.",
+	})
+
+	sink := &eventSink{}
+	ctx := types.WithTurnSink(context.Background(), sink)
+	if _, err := loop.ExecuteTurn(ctx, "hello world", nil); err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+	if retriever.sawTurnSink {
+		t.Fatal("TurnLoop passed parent TurnSink into Retriever")
+	}
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	var gotPayload types.MemoryRecalledPayload
+	found := false
+	for _, ev := range sink.events {
+		if ev.Kind == types.EventMemoryRecalled {
+			if err := ev.DecodePayload(&gotPayload); err != nil {
+				t.Fatalf("decode memory.recalled: %v", err)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected EventMemoryRecalled, got %v", sink.kinds())
+	}
+	if len(gotPayload.Items) != 2 || gotPayload.Items[0].Filename != "a.md" || gotPayload.Items[1].Title != "记忆 B" {
+		t.Fatalf("unexpected memory payload: %+v", gotPayload)
+	}
+}
+
+func TestTurnLoop_MemoryRecallEmptyDoesNotEmitMemoryEvent(t *testing.T) {
+	reg := tools.NewRegistry()
+	mockM := &mockModelClient{
+		steps: []*ModelStepResponse{
+			{Text: "Done."},
+		},
+	}
+	retriever := &detailedMockRetriever{}
+	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
+		MaxSteps:  3,
+		Retriever: retriever,
+	})
+
+	sink := &eventSink{}
+	ctx := types.WithTurnSink(context.Background(), sink)
+	if _, err := loop.ExecuteTurn(ctx, "hello world", nil); err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	for _, k := range sink.kinds() {
+		if k == types.EventMemoryRecalled {
+			t.Fatalf("did not expect EventMemoryRecalled when no memories matched, got %v", sink.kinds())
+		}
+	}
+}

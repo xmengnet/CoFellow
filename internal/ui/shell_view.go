@@ -1008,10 +1008,9 @@ func (app *ChatApp) workspacePathForSession(s session.SessionMeta) string {
 // renderTaskItemRow 渲染单个任务行，支持 1:1 对齐原版的右键菜单、高亮态、时间戳、悬停快捷归档与置顶标记
 func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, isSelected bool, tk *theme.Tokens) {
 	s := meta
-	title := strings.TrimSpace(s.Title)
-	if title == "" {
-		title = "未命名任务"
-	}
+	// 项目组内部不需要再重复项目名：标题落盘时带了「<项目名> · 」前缀，
+	// 这里按当前项目名剥掉（与 Web 端 cleanSessionTitle 同一规则）。
+	title := app.displaySessionTitle(s)
 	timeStr := formatRelativeTime(s.UpdatedAt)
 	archived := false
 
@@ -1026,7 +1025,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 
 	// 任务右键菜单：使用 ContextMenuBase 自绘，支持「移动到分组」级联子菜单。
 	// 子菜单条目来自真实会话的 GroupID（SidebarGroupOptions），并带「新建分组…」；
-	// 规范：docs/sidebar-task-groups-spec.md。
+	// 规范：docs/ui/sidebar-task-groups-spec.md。
 	app.taskContextMenu(c, itemRow, s, tk)
 
 	itemRow.Children(func() {

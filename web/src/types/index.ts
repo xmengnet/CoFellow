@@ -135,7 +135,10 @@ export type EventKind =
   | 'permission.asked'
   | 'question.asked'
   | 'plan.approval.asked'
-  | 'turn.finished';
+  | 'turn.finished'
+  // 上下文压缩提示：用户必须知道模型上下文被压缩过，
+  // 否则会误以为「历史丢了 / 它忘了刚才说的话」。
+  | 'context.compacted';
 
 export interface TurnEvent {
   sessionId: string;

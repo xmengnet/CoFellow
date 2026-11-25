@@ -24,6 +24,7 @@ type Config struct {
 	BaseURL     string        `json:"baseUrl"`
 	APIKey      string        `json:"apiKey"`
 	Model       string        `json:"model"`
+	ProviderID  string        `json:"providerId,omitempty"`
 	Temperature float32       `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"maxTokens,omitempty"`
 	Timeout     time.Duration `json:"timeout,omitempty"`
@@ -119,9 +120,12 @@ func NewClient(cfg Config, handler *StreamHandler) *Client {
 type openAIMessage struct {
 	Role string `json:"role"`
 	// Content 可能是字符串（纯文本/工具结果）或内容块数组（图片/文件）。
-	Content    any                 `json:"content,omitempty"`
-	ToolCalls  []openAIToolCallReq `json:"tool_calls,omitempty"`
-	ToolCallID string              `json:"tool_call_id,omitempty"`
+	Content any `json:"content,omitempty"`
+	// ReasoningContent 只对 DeepSeek V4 / MiMo 的历史 assistant 回放；
+	// 原版同样按供应商能力定向发送，而不是把所有思考文本全局丢弃。
+	ReasoningContent *string             `json:"reasoning_content,omitempty"`
+	ToolCalls        []openAIToolCallReq `json:"tool_calls,omitempty"`
+	ToolCallID       string              `json:"tool_call_id,omitempty"`
 }
 
 type openAIContentPart struct {
@@ -174,6 +178,14 @@ type openAIChatRequest struct {
 
 // 流式响应 Chunk 定义
 type openAIStreamChunk struct {
+	// Error 是 OpenAI 兼容端点在 HTTP 200 SSE 里返回的鉴权/参数/配额错误。
+	// 旧实现没有这个字段，json.Unmarshal 会把它静默丢弃，随后空 choices 被 continue，
+	// 最终返回「空成功」，用户只看到本轮突然结束、看不到任何原因。
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	} `json:"error,omitempty"`
 	Choices []struct {
 		Delta struct {
 			Role             string `json:"role"`
@@ -193,10 +205,15 @@ type openAIStreamChunk struct {
 	} `json:"choices"`
 	// Usage 在最后一个 chunk 出现；开启 include_usage 时该 chunk 的 choices 为空。
 	Usage *struct {
-		PromptTokens        int `json:"prompt_tokens"`
-		CompletionTokens    int `json:"completion_tokens"`
-		TotalTokens         int `json:"total_tokens"`
-		PromptTokensDetails *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+		// 兼容 DeepSeek / 部分 OpenAI 兼容中转的缓存字段命名。
+		// DeepSeek 文档使用 prompt_cache_hit_tokens / prompt_cache_miss_tokens，
+		// 不返回 prompt_tokens_details.cached_tokens；只认后者会把真实命中显示成 0。
+		PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
+		PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
+		PromptTokensDetails   *struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
 	} `json:"usage,omitempty"`
@@ -244,21 +261,17 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
 		}
-		// 档位透传后的兼容兜底：网关目录声明了 xhigh/max/ultra，但实际中转
-		// 只接受官方三档。仅当 400 且错误体明确指向 reasoning 时降到 high 重试一次；
-		// 不能因为任何 400 都吞掉思考字段，那会把真实参数错误伪装成成功。
+		// 400 原样再试一次：网关/中转常把上游瞬时故障包成不点名字段的 400
+		// （如 magpie 的 upstream_error「The request could not be completed.」），
+		// 且实测这类错误体无法与确定性参数错区分（temperature 越界返回同一句文案），
+		// 所以不按内容过滤，统一重发一次。放在这里而不是 postStream 里，
+		// 是为了让 400 先经过上面「需要换请求体」的兜底，改完 body 仍有问题才原样重试。
 		if err != nil && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
-			strings.Contains(strings.ToLower(apiErr.Body), "reasoning") {
-			if level := downgradeRejectedReasoningLevel(c.cfg.ReasoningLevel); level != "" &&
-				reasoningLevelDeclared(level, c.cfg.ReasoningLevels) {
-				cfg := c.cfg
-				cfg.ReasoningLevel = level
-				if reqBody, err = c.buildRequestBodyWithConfig(cfg, messages, toolDefs, includeUsage); err != nil {
-					return nil, fmt.Errorf("failed to build request body: %w", err)
-				}
-				resp, err = postStream(ctx, c.httpClient, "model", build)
-			}
+			retryableBadRequest(apiErr) {
+			resp, err = postStream(ctx, c.httpClient, "model", build)
 		}
+		// 不再按档位降级重试：思考强度是用户明确选择，静默换成另一档会让人以为
+		// 设置生效了却实际没生效。
 		if err != nil {
 			return nil, err
 		}
@@ -271,6 +284,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	var finalText strings.Builder
 	var usage types.TokenUsage
 	toolMap := make(map[int]*toolCallAccumulator)
+	finishReason := ""
 
 	for {
 		line, readErr := reader.ReadString('\n')
@@ -282,9 +296,10 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			var partialResp *loop.ModelStepResponse
 			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
 				partialResp = &loop.ModelStepResponse{
-					Reasoning: finalReasoning.String(),
-					Text:      finalText.String(),
-					ToolCalls: assembleOpenAIToolCalls(toolMap),
+					Reasoning:    finalReasoning.String(),
+					Text:         finalText.String(),
+					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					FinishReason: finishReason,
 				}
 				if !usage.IsZero() {
 					partialResp.Usage = &usage
@@ -308,6 +323,28 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			continue
 		}
 
+		// 200 的 SSE 错误必须立刻终止本步：继续读完只会得到空响应，
+		// 上层会把「没有正文」误判成成功。状态码未知时用 0，分类层按响应体给标题。
+		if chunk.Error != nil {
+			var partialResp *loop.ModelStepResponse
+			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
+				partialResp = &loop.ModelStepResponse{
+					Reasoning:    finalReasoning.String(),
+					Text:         finalText.String(),
+					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					FinishReason: finishReason,
+				}
+				if !usage.IsZero() {
+					partialResp.Usage = &usage
+				}
+			}
+			return partialResp, &APIError{
+				Provider:   "model",
+				StatusCode: 0,
+				Body:       openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code),
+			}
+		}
+
 		// usage-only chunk 的 choices 为空，必须在下面的空 choices 判断之前处理。
 		if chunk.Usage != nil {
 			usage = types.TokenUsage{
@@ -315,8 +352,14 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				CompletionTokens: chunk.Usage.CompletionTokens,
 				TotalTokens:      chunk.Usage.TotalTokens,
 			}
-			if chunk.Usage.PromptTokensDetails != nil {
+			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens > 0 {
 				usage.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			} else if chunk.Usage.PromptCacheHitTokens > 0 {
+				usage.CachedTokens = chunk.Usage.PromptCacheHitTokens
+			}
+			// 部分兼容端点只返回 hit/miss，不返回 prompt_tokens；用两者之和补全输入。
+			if usage.PromptTokens == 0 && chunk.Usage.PromptCacheHitTokens+chunk.Usage.PromptCacheMissTokens > 0 {
+				usage.PromptTokens = chunk.Usage.PromptCacheHitTokens + chunk.Usage.PromptCacheMissTokens
 			}
 			usage = usage.Normalize()
 		}
@@ -326,6 +369,9 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		}
 
 		delta := chunk.Choices[0].Delta
+		if chunk.Choices[0].FinishReason != nil {
+			finishReason = *chunk.Choices[0].FinishReason
+		}
 
 		// 1. 处理思考流 (DeepSeek-R1)
 		if delta.ReasoningContent != "" {
@@ -361,14 +407,33 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	finalToolCalls := assembleOpenAIToolCalls(toolMap)
 
 	respPayload := &loop.ModelStepResponse{
-		Reasoning: finalReasoning.String(),
-		Text:      finalText.String(),
-		ToolCalls: finalToolCalls,
+		Reasoning:    finalReasoning.String(),
+		Text:         finalText.String(),
+		ToolCalls:    finalToolCalls,
+		FinishReason: finishReason,
 	}
 	if !usage.IsZero() {
 		respPayload.Usage = &usage
 	}
 	return respPayload, nil
+}
+
+// openAIStreamErrorBody 把 SSE error 的 message/type/code 保真成可展示文本。
+// code 在不同中转里可能是字符串或数字，因此不能直接断言 string。
+func openAIStreamErrorBody(message, typ string, code any) string {
+	body := strings.TrimSpace(message)
+	if body == "" {
+		body = "model stream returned an error"
+	}
+	if typ = strings.TrimSpace(typ); typ != "" {
+		body += " (type: " + typ + ")"
+	}
+	if code != nil {
+		if raw, err := json.Marshal(code); err == nil && string(raw) != "null" {
+			body += " (code: " + string(raw) + ")"
+		}
+	}
+	return body
 }
 
 func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.ModelToolCall {
@@ -395,12 +460,7 @@ func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.Model
 }
 
 func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
-	return c.buildRequestBodyWithConfig(c.cfg, messages, toolDefs, includeUsage)
-}
-
-// buildRequestBodyWithConfig 用给定配置构造请求体；仅用于失败后的降档重试，
-// 正常请求仍走 c.cfg。
-func (c *Client) buildRequestBodyWithConfig(cfg Config, messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
+	cfg := c.cfg
 	var openAIMsgs []openAIMessage
 	for _, m := range messages {
 		oMsg := openAIMessage{
@@ -425,6 +485,9 @@ func (c *Client) buildRequestBodyWithConfig(cfg Config, messages []types.ModelMe
 					},
 				})
 			}
+		}
+		if reasoning, ok := replayReasoning(cfg, m); ok {
+			oMsg.ReasoningContent = &reasoning
 		}
 		openAIMsgs = append(openAIMsgs, oMsg)
 	}

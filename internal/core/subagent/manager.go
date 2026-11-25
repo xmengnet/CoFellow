@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +25,8 @@ type Manager struct {
 	instances    map[string]*SubagentInstance
 	baseRegistry *tools.Registry
 	modelClient  loop.ModelClient
+	store         *Store
+	clientFactory func(selection ModelSelection) loop.ModelClient
 	// userInstructions 是设置页「个性化」的用户级默认指令，Spawn 时追加到子智能体提示词。
 	// 由 Runtime.ReloadUserInstructions 同步，只在下次 Spawn 生效。
 	userInstructions string
@@ -81,6 +85,10 @@ func (m *Manager) SetWorkspacePath(path string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.workspacePath = strings.TrimSpace(path)
+	if m.store != nil {
+		m.store.SetWorkspacePath(path)
+		go m.Reload()
+	}
 }
 
 // composeSystemPrompt 把用户级默认指令追加到子智能体基础提示词。
@@ -99,6 +107,34 @@ func (m *Manager) composeSystemPrompt(base string) string {
 	return base + "\n\n## User Instructions\n\n" + content
 }
 
+// composeSpecSystemPrompt 将规格系统提示词、工作区 AGENTS.md 以及全局用户指令依次拼装。
+func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec) string {
+	base := strings.TrimSpace(spec.SystemPrompt)
+
+	m.mu.RLock()
+	wsPath := m.workspacePath
+	m.mu.RUnlock()
+
+	var sections []string
+	if base != "" {
+		sections = append(sections, base)
+	}
+
+	// 1. 若允许注入工作区 AGENTS.md，读取并拼入
+	if spec.ShouldInjectAgentsMd() && wsPath != "" {
+		wsAgentsMd := filepath.Join(wsPath, "AGENTS.md")
+		if data, err := os.ReadFile(wsAgentsMd); err == nil {
+			trimmed := strings.TrimSpace(string(data))
+			if trimmed != "" {
+				sections = append(sections, fmt.Sprintf("## Project Instructions (from %s)\n\n%s", wsAgentsMd, trimmed))
+			}
+		}
+	}
+
+	combined := strings.Join(sections, "\n\n")
+	return m.composeSystemPrompt(combined)
+}
+
 // NewManager 创建子智能体管理器并注册默认规格
 func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager {
 	m := &Manager{
@@ -111,29 +147,101 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 
 	// 注册默认子智能体规格
 	m.RegisterSpec(SubagentSpec{
+		ID:           CreateAgentStateId(SourceBuiltin, ScopeBuiltin, "general-purpose"),
+		Name:         "general-purpose",
 		Type:         TypeGeneralPurpose,
 		Description:  "通用子智能体，具备多步推理与代码编写能力",
 		SystemPrompt: "You are a specialized subagent working on a delegated task. Focus strictly on the assigned task and provide a concise, factual final report.",
+		Scope:        ScopeBuiltin,
+		Source:       SourceBuiltin,
+		Enabled:      true,
+		ReadOnly:     true,
 		MaxSteps:     15,
 	})
 
 	m.RegisterSpec(SubagentSpec{
+		ID:           CreateAgentStateId(SourceBuiltin, ScopeBuiltin, "explore"),
+		Name:         "explore",
 		Type:         TypeExplore,
 		Description:  "代码与文件探索只读子智能体，仅具备只读工具权限，杜绝副作用污染",
 		SystemPrompt: "You are an exploration subagent. Search and inspect the files or code thoroughly, synthesize your findings, and provide a clear structured summary without modifying any files.",
 		AllowedTools: []string{"read", "diff"},
+		Scope:        ScopeBuiltin,
+		Source:       SourceBuiltin,
+		Enabled:      true,
+		ReadOnly:     true,
 		MaxSteps:     10,
 	})
 
 	m.RegisterSpec(SubagentSpec{
+		ID:           CreateAgentStateId(SourceBuiltin, ScopeBuiltin, "code-search"),
+		Name:         "code-search",
 		Type:         TypeCodeSearch,
 		Description:  "代码符号与结构搜索子智能体",
 		SystemPrompt: "You are a code search subagent. Locate the target symbols, definitions, and references, and report exact file paths and line numbers.",
 		AllowedTools: []string{"read", "diff"},
+		Scope:        ScopeBuiltin,
+		Source:       SourceBuiltin,
+		Enabled:      true,
+		ReadOnly:     true,
 		MaxSteps:     8,
 	})
 
 	return m
+}
+
+// SetStore 注入存储层并执行首次规格载入
+func (m *Manager) SetStore(s *Store) {
+	m.mu.Lock()
+	m.store = s
+	m.mu.Unlock()
+	m.Reload()
+}
+
+// Store 获取已注入的存储层（未注入时创建默认 Store）
+func (m *Manager) Store() *Store {
+	m.mu.RLock()
+	s := m.store
+	ws := m.workspacePath
+	m.mu.RUnlock()
+	if s != nil {
+		return s
+	}
+	newStore := NewStore("", ws)
+	m.mu.Lock()
+	if m.store == nil {
+		m.store = newStore
+	} else {
+		newStore = m.store
+	}
+	m.mu.Unlock()
+	return newStore
+}
+
+// SetModelClientFactory 注入按规格 ModelSelection 构造独立客户端的工厂
+func (m *Manager) SetModelClientFactory(factory func(selection ModelSelection) loop.ModelClient) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clientFactory = factory
+}
+
+// Reload 从 Store 重新加载所有规格
+func (m *Manager) Reload() {
+	store := m.Store()
+	if store == nil {
+		return
+	}
+	specs, err := store.LoadAll()
+	if err != nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.specs = make(map[SubagentType]SubagentSpec)
+	for _, spec := range specs {
+		m.specs[spec.Type] = spec
+	}
 }
 
 // RegisterSpec 注册或覆盖子智能体规格定义
@@ -155,11 +263,47 @@ func (m *Manager) GetSpec(t SubagentType) (SubagentSpec, bool) {
 func (m *Manager) ListSpecs() []SubagentSpec {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.listSpecsLocked(false)
+}
+
+// ListEnabledSpecs 列出所有当前启用的子智能体规格
+func (m *Manager) ListEnabledSpecs() []SubagentSpec {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.listSpecsLocked(true)
+}
+
+func (m *Manager) listSpecsLocked(onlyEnabled bool) []SubagentSpec {
 	list := make([]SubagentSpec, 0, len(m.specs))
 	for _, spec := range m.specs {
+		if onlyEnabled && !spec.Enabled {
+			continue
+		}
 		list = append(list, spec)
 	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Scope == ScopeBuiltin && list[j].Scope != ScopeBuiltin {
+			return true
+		}
+		if list[i].Scope != ScopeBuiltin && list[j].Scope == ScopeBuiltin {
+			return false
+		}
+		return list[i].Name < list[j].Name
+	})
 	return list
+}
+
+func (m *Manager) availableTypeNames() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var names []string
+	for t, spec := range m.specs {
+		if spec.Enabled {
+			names = append(names, string(t))
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Spawn 启动子智能体实例 (支持同步等待交付或后台异步运行)
@@ -169,10 +313,16 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		subType = TypeGeneralPurpose
 	}
 
-	spec, exists := m.GetSpec(subType)
+	lookupType := SubagentType(strings.ToLower(string(subType)))
+	spec, exists := m.GetSpec(lookupType)
 	if !exists {
-		// 默认回退为通用类型
-		spec, _ = m.GetSpec(TypeGeneralPurpose)
+		spec, exists = m.GetSpec(subType)
+	}
+	if !exists {
+		return nil, fmt.Errorf("unknown subagent type %q; available types: %s", subType, strings.Join(m.availableTypeNames(), ", "))
+	}
+	if !spec.Enabled {
+		return nil, fmt.Errorf("subagent %q is currently disabled in settings", subType)
 	}
 
 	// 实例上限：模型可以在同一轮里连续派发多个子代理，没有上限时
@@ -216,7 +366,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	// 初始系统消息注入：基础规格提示词 + 用户级默认指令。
 	// 用户指令在 Spawn 时取快照，已创建的实例不会被后续保存改写。
-	if systemPrompt := m.composeSystemPrompt(spec.SystemPrompt); systemPrompt != "" {
+	if systemPrompt := m.composeSpecSystemPrompt(spec); systemPrompt != "" {
 		inst.History = append(inst.History, types.ModelMessage{
 			Role: types.RoleSystem,
 			Content: types.ModelMessageContent{
@@ -233,7 +383,18 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	// childLoop 必须在实例注册之后构造：childOptions 会把事件回调绑到
 	// 这个实例（记步数与最近工具），早于注册就会拿到 nil 而丢掉所有进度。
-	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(maxSteps, inst, opts))
+	childClient := m.clientSnapshot()
+	if spec.ModelSelection != nil {
+		m.mu.RLock()
+		factory := m.clientFactory
+		m.mu.RUnlock()
+		if factory != nil {
+			if customClient := factory(*spec.ModelSelection); customClient != nil {
+				childClient = customClient
+			}
+		}
+	}
+	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(maxSteps, inst, opts))
 
 	// 发布 Started：UI 立刻能把进度挂到派生它的那张 Agent 工具卡上。
 	m.observe(SubagentEvent{
@@ -331,8 +492,9 @@ func (m *Manager) childOptions(maxSteps int, inst *SubagentInstance, opts SpawnO
 }
 
 // maxLiveInstances 是同时存活的子代理上限。
-// 取 16 的理由：一次父轮次的 MaxSteps 通常也在 10–20，派发数超过 16 基本
-// 已经说明模型在滥用 Agent 工具；指标准确性不重要，重要的是有明确上限。
+// 取 16 的理由：模型单次派发通常只有 1–5 个（探索类任务会多一点），
+// 超过 16 基本说明它在滥用 Agent 工具；指标准确性不重要，
+// 重要的是有明确上限——步数本身已不再是硬停条件，并发数仍需要边界。
 const maxLiveInstances = 16
 
 // acquireSlot 占用一个实例名额；超限时返回可读错误。

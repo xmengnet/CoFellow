@@ -32,6 +32,12 @@ func (r StoreRepo) SaveSession(rec *SessionRecord) error {
 	if rec.Messages != nil {
 		sess.Messages = rec.Messages
 	}
+	if rec.ActiveContext != nil {
+		sess.ActiveContext = rec.ActiveContext
+	}
+	if rec.CompactBoundary != nil {
+		sess.CompactBoundary = rec.CompactBoundary
+	}
 	if rec.Usage != nil {
 		sess.Usage = rec.Usage
 	}
@@ -61,7 +67,11 @@ func RecordFromSession(sess *store.Session) *SessionRecord {
 		ID:            sess.ID,
 		Usage:         sess.Usage,
 		LastBreakdown: sess.LastBreakdown,
-		Messages:      sess.Messages,
+		// transcript 单独复制：seat 会把本轮增量追加进去，
+		// 直接指向会话切片会让「读方持有旧视图」与「执行协程追加」互相污染。
+		Messages:        append([]types.ModelMessage(nil), sess.Messages...),
+		ActiveContext:   append([]types.ModelMessage(nil), sess.ActiveContext...),
+		CompactBoundary: sess.CompactBoundary,
 	}
 }
 
@@ -73,6 +83,12 @@ func (r *SessionRecord) ApplyTo(sess *store.Session) {
 	}
 	if r.Messages != nil {
 		sess.Messages = r.Messages
+	}
+	if r.ActiveContext != nil {
+		sess.ActiveContext = r.ActiveContext
+	}
+	if r.CompactBoundary != nil {
+		sess.CompactBoundary = r.CompactBoundary
 	}
 	if r.Usage != nil {
 		sess.Usage = r.Usage

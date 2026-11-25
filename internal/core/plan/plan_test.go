@@ -142,6 +142,81 @@ func TestPlan_AskQuestions(t *testing.T) {
 	}
 }
 
+// TestPlan_AskQuestionsSerializesConcurrentRequests 验证同一 Controller 上并发到达的
+// 多个 AskQuestions 调用必须串行排队：后发请求不得覆盖先发请求的 pendingQuestions/answerCh。
+func TestPlan_AskQuestionsSerializesConcurrentRequests(t *testing.T) {
+	ctrl := NewController()
+	q1 := []Question{{Question: "Q1?", Options: []QuestionOption{{Label: "A1"}}}}
+	q2 := []Question{{Question: "Q2?", Options: []QuestionOption{{Label: "A2"}}}}
+
+	res1Ch := make(chan map[string]string, 1)
+	res2Ch := make(chan map[string]string, 1)
+
+	go func() {
+		ans, err := ctrl.AskQuestions(context.Background(), q1)
+		if err == nil {
+			res1Ch <- ans
+		}
+	}()
+	waitForPendingQuestions(t, ctrl, 1)
+	reqID1 := ctrl.CurrentAskRequestID()
+
+	// 第二个请求并发到达，应排队等待而不是覆盖 Q1。
+	go func() {
+		ans, err := ctrl.AskQuestions(context.Background(), q2)
+		if err == nil {
+			res2Ch <- ans
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	pending := ctrl.GetPendingQuestions()
+	if len(pending) != 1 || pending[0].Question != "Q1?" || ctrl.CurrentAskRequestID() != reqID1 {
+		t.Fatalf("concurrent request overwrote active question: pending=%+v reqID=%q", pending, ctrl.CurrentAskRequestID())
+	}
+
+	if !ctrl.SubmitAnswersByID(reqID1, map[string]string{"Q1?": "A1"}) {
+		t.Fatal("submit Q1 failed")
+	}
+	select {
+	case ans := <-res1Ch:
+		if ans["Q1?"] != "A1" {
+			t.Fatalf("Q1 answer = %+v", ans)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Q1 did not resolve")
+	}
+
+	// Q1 结束后，Q2 应自动挂起并持有新 RequestID。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		p := ctrl.GetPendingQuestions()
+		if len(p) == 1 && p[0].Question == "Q2?" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	p2 := ctrl.GetPendingQuestions()
+	if len(p2) != 1 || p2[0].Question != "Q2?" {
+		t.Fatalf("Q2 did not become active after Q1 finished: %+v", p2)
+	}
+	reqID2 := ctrl.CurrentAskRequestID()
+	if reqID2 == "" || reqID2 == reqID1 {
+		t.Fatalf("Q2 requestID invalid: %q (reqID1=%q)", reqID2, reqID1)
+	}
+	if !ctrl.SubmitAnswersByID(reqID2, map[string]string{"Q2?": "A2"}) {
+		t.Fatal("submit Q2 failed")
+	}
+	select {
+	case ans := <-res2Ch:
+		if ans["Q2?"] != "A2" {
+			t.Fatalf("Q2 answer = %+v", ans)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Q2 did not resolve")
+	}
+}
+
 // waitForPendingQuestions 轮询等待待答问题挂起，避免用固定 sleep 造成偶发失败。
 func waitForPendingQuestions(t *testing.T, ctrl *Controller, want int) {
 	t.Helper()

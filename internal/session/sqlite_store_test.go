@@ -366,3 +366,110 @@ func TestMigrateJSONToSqlite(t *testing.T) {
 		t.Fatalf("expected 2 skipped on second run, got %+v", report2)
 	}
 }
+
+func TestSqliteSessionStore_MessageCreatedAtAndForkTurnUsages(t *testing.T) {
+	tmpDir := t.TempDir()
+	store, err := NewSqliteSessionStore(filepath.Join(tmpDir, "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	t1 := time.Date(2026, 11, 25, 10, 0, 1, 123000000, time.Local)
+	t2 := time.Date(2026, 11, 25, 10, 0, 8, 456000000, time.Local)
+	t3 := time.Date(2026, 11, 25, 10, 5, 0, 0, time.Local)
+	t4 := time.Date(2026, 11, 25, 10, 5, 6, 0, time.Local)
+
+	src, err := store.CreateSession(".", "时间与分支用量")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	src.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("带时间"), CreatedAt: t1},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("答1"), CreatedAt: t2},
+		{Role: types.RoleUser, Content: types.NewTextContent("零时间")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("答2"), CreatedAt: t4},
+	}
+	if err := store.SaveSession(src); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	_ = store.RecordTurnUsage(src.ID, types.TurnUsageRecord{TurnID: "tu1", StartedAt: t1, CompletedAt: t2, DurationMs: 7000, TotalTokens: 100})
+	_ = store.RecordTurnUsage(src.ID, types.TurnUsageRecord{TurnID: "tu2", StartedAt: t3, CompletedAt: t4, DurationMs: 6000, TotalTokens: 200})
+
+	loaded, err := store.LoadSession(src.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 4 {
+		t.Fatalf("loaded messages = %d, want 4", len(loaded.Messages))
+	}
+	if !loaded.Messages[0].CreatedAt.Equal(t1) || !loaded.Messages[1].CreatedAt.Equal(t2) {
+		t.Fatalf("message CreatedAt mismatch: m0=%v m1=%v", loaded.Messages[0].CreatedAt, loaded.Messages[1].CreatedAt)
+	}
+	if !loaded.Messages[2].CreatedAt.IsZero() {
+		t.Fatalf("zero CreatedAt should remain zero, got %v", loaded.Messages[2].CreatedAt)
+	}
+
+	// 分支只取第一轮前缀，重载分支后 TurnUsages 仍从 turn_usages 表读回，且 Usage 保持 nil。
+	branch, err := store.ForkSession(src.ID, 1, "")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	reloadedBranch, err := store.LoadSession(branch.ID)
+	if err != nil {
+		t.Fatalf("LoadSession branch: %v", err)
+	}
+	if len(reloadedBranch.TurnUsages) != 1 || reloadedBranch.TurnUsages[0].TurnID != "tu1" {
+		t.Fatalf("forked TurnUsages lost on sqlite reload: %+v", reloadedBranch.TurnUsages)
+	}
+	if reloadedBranch.Usage != nil {
+		t.Fatalf("forked Usage should stay nil, got %+v", reloadedBranch.Usage)
+	}
+}
+
+func TestMigrateJSONToSqlite_PreservesTurnUsagesAndCreatedAt(t *testing.T) {
+	tmpDir := t.TempDir()
+	jsonDir := filepath.Join(tmpDir, "json")
+	dbPath := filepath.Join(tmpDir, "sqlite", "sessions.db")
+
+	jsonStore, err := NewSessionStore(jsonDir)
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	msgTime := time.Date(2026, 11, 25, 9, 30, 0, 0, time.Local)
+	sess, err := jsonStore.CreateSession("/ws", "迁移用量")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi"), CreatedAt: msgTime},
+	}
+	sess.TurnUsages = []types.TurnUsageRecord{
+		{TurnID: "mig_1", StartedAt: msgTime, CompletedAt: msgTime.Add(3 * time.Second), TotalTokens: 321},
+	}
+	if err := jsonStore.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	sqliteStore, err := NewSqliteSessionStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer sqliteStore.Close()
+
+	report, err := MigrateJSONToSqlite(jsonDir, sqliteStore)
+	if err != nil || report.Migrated != 1 {
+		t.Fatalf("MigrateJSONToSqlite = %+v, err=%v", report, err)
+	}
+
+	loaded, err := sqliteStore.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 1 || !loaded.Messages[0].CreatedAt.Equal(msgTime) {
+		t.Fatalf("migrated CreatedAt mismatch: %+v", loaded.Messages)
+	}
+	if len(loaded.TurnUsages) != 1 || loaded.TurnUsages[0].TurnID != "mig_1" {
+		t.Fatalf("migrated TurnUsages mismatch: %+v", loaded.TurnUsages)
+	}
+}

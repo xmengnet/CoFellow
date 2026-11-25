@@ -35,6 +35,11 @@ const (
 	EventToolEnd EventKind = "tool.end"
 	// EventTurnFinished 一轮结束：payload 为 TurnFinishedPayload。
 	EventTurnFinished EventKind = "turn.finished"
+	// EventContextCompacted 本轮发生过上下文压缩：payload 为 ContextCompactedPayload。
+	// 用户必须能在对话流里看到「这里压缩过」，否则历史突然变短会被当成丢数据。
+	EventContextCompacted EventKind = "context.compacted"
+	// EventMemoryRecalled 本轮召回了项目记忆：payload 为 MemoryRecalledPayload。
+	EventMemoryRecalled EventKind = "memory.recalled"
 
 	// 以下三种属于交互请求，契约先定，P1 的 SessionSeat 里才真正发出。
 	// 现在定义常量与 payload，是为了让 adapter 侧可以先把订阅逻辑写好，
@@ -113,6 +118,29 @@ type TurnFinishedPayload struct {
 	Retryable  bool             `json:"retryable,omitempty"`
 }
 
+// ContextCompactedPayload 一次上下文压缩的可见摘要。
+//
+// 只暴露展示与诊断需要的最小事实：触发方式、压缩前后估算 token。
+// 摘要正文本身不发给 UI——它是模型上下文，不是用户消息（原版同样 hidden）。
+type ContextCompactedPayload struct {
+	Trigger    string `json:"trigger"` // auto | reactive | manual | local
+	PreTokens  int    `json:"preTokens,omitempty"`
+	PostTokens int    `json:"postTokens,omitempty"`
+}
+
+// RecalledMemoryItem 单条被召回的记忆摘要，供 UI 渲染「已参考 N 条记忆」过程行。
+type RecalledMemoryItem struct {
+	Filename    string `json:"filename"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Type        string `json:"type,omitempty"`
+}
+
+// MemoryRecalledPayload 本轮召回的记忆列表（memory.recalled）。
+type MemoryRecalledPayload struct {
+	Items []RecalledMemoryItem `json:"items"`
+}
+
 // PermissionAskedPayload 一次工具审批请求（permission.asked）。
 //
 // 与 question.asked / plan.approval.asked 同属「交互请求」事件族：
@@ -182,6 +210,17 @@ func WithTurnSink(ctx context.Context, sink TurnSink) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, turnSinkKey{}, sink)
+}
+
+// WithoutTurnSink 显式剥离 sink，让本次模型调用不产生任何对外事件。
+//
+// 用途：压缩摘要这类内部辅助调用。只把 ctx 置空不够——
+// 调用方传进来的 ctx 往往已经挂了 sink，模型层会照常把摘要当正文播出去。
+func WithoutTurnSink(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithValue(ctx, turnSinkKey{}, nil)
 }
 
 // TurnSinkFrom 读取 sink；nil 表示这次调用不产生任何对外事件（内部辅助调用）。

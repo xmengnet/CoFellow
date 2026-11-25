@@ -13,6 +13,7 @@ import (
 
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
+	sessionstore "zcode-go/internal/session"
 )
 
 // Submission 一条待执行的用户输入。
@@ -238,8 +239,9 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 			types.EqualContent(sess.Messages[len(sess.Messages)-1].Content, rec.in.Content)
 		if !lastIsSame {
 			sess.Messages = append(sess.Messages, types.ModelMessage{
-				Role:    types.RoleUser,
-				Content: rec.in.Content,
+				Role:      types.RoleUser,
+				Content:   rec.in.Content,
+				CreatedAt: time.Now(),
 			})
 			if s.deps.Store != nil {
 				_ = s.deps.Store.SaveSession(sess)
@@ -249,6 +251,12 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	var historyBefore []types.ModelMessage
 	if sess != nil {
 		historyBefore = append([]types.ModelMessage(nil), sess.Messages...)
+	}
+	// 模型只应看到投影（压缩后 = summary + 保留段）；transcript 仍保持完整。
+	// 旧会话没有投影时 ProjectActiveContext 会回退到 Messages，行为与改造前一致。
+	var activeHistory []types.ModelMessage
+	if sess != nil {
+		activeHistory = sessionstore.ProjectActiveContext(sess)
 	}
 
 	workspacePath := ""
@@ -274,6 +282,7 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		Repo:    repo,
 		Record:  rec2,
 		Content: rec.in.Content,
+		History: activeHistory,
 	})
 	if rec2 != nil && sess != nil {
 		rec2.ApplyTo(sess)

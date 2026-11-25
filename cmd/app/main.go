@@ -157,9 +157,24 @@ func main() {
 		})
 	}
 	chatApp.ModelClientFactory = rt.NewModelClient
+	chatApp.SubagentReload = func() {
+		if rt.SubagentMgr != nil {
+			rt.SubagentMgr.Reload()
+		}
+	}
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
+	// 外部改写 ~/.cofellow/config.json 后自动生效（2026-11-26 需求）。
+	// 典型使用者是 Magpie 风格的插件：它直接改盘上的 baseUrl/apiKey/model，
+	// 不该要求用户重启应用。监听在 Runtime 内部进行：
+	//   1. ApplyConfig 按 diff 热更新（模型客户端/预算/权限/记忆/搜索）；
+	//   2. 回调里把新配置投影到界面（模型胶囊/外观/档位）。
+	// 进程内写盘的路径（设置页保存等）已在 Runtime 里同步过指纹，
+	// 监听器不会把自写当成外部修改，因此这里不需要额外处理。
+	rt.WatchConfig(ctx, 0, func(next *config.AppConfig) {
+		chatApp.ApplyExternalConfig(next)
+	})
 	chatApp.OnWebSearchConfigUpdated = rt.SetWebSearchConfig
 	// 个性化指令保存后重读 AGENTS.md，让之后新建会话立即使用新提示词；
 	// 已存在会话历史里的 system message 保持不变。

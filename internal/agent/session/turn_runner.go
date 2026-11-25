@@ -24,6 +24,17 @@ type TurnRunner interface {
 	// ctx 里的 TurnSink 决定正文归属；没有 sink 时正文静默（fail-closed）。
 	ExecuteTurnWithContent(ctx context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error)
 
+	// TurnAddedMessages 返回本轮**新产生**的消息，不含调用方传入的历史。
+	//
+	// history 的返回值会被预算裁剪（EnforceBudget 可能丢掉中间消息），
+	// 不能直接覆盖会话 transcript；seat 只把它当「模型本轮看到了什么」，
+	// 真正落盘的 transcript 由这里的增量追加得到（方案 B）。
+	TurnAddedMessages() []types.ModelMessage
+
+	// TurnCompactBoundary 返回本轮产生的压缩边界；没有压缩时为 nil。
+	// seat 用它更新会话投影，而不是把裁剪后的历史覆盖到 transcript。
+	TurnCompactBoundary() *types.CompactBoundary
+
 	// Steer 向正在执行的轮次注入实时引导（用户消息）。
 	Steer(content types.ModelMessageContent) error
 

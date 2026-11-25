@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/session"
 	"zcode-go/internal/ui/components"
 )
 
@@ -91,13 +92,191 @@ func TestSidePaneTabsLifecycle(t *testing.T) {
 		t.Fatalf("expected active tab file:README.md after close, got %s", app.ActiveSidePaneTabID)
 	}
 
-	// 5. 关闭最后一个 Tab
+	// 5. 关闭最后一个 Tab：面板必须同时收起，不能留一个常驻空面板。
 	app.CloseSidePaneTab("file:README.md")
 	if len(app.SidePaneTabs) != 0 {
 		t.Fatalf("expected 0 tabs, got %d", len(app.SidePaneTabs))
 	}
 	if app.ActiveSidePaneTabID != "" {
 		t.Fatalf("expected empty active tab ID, got %s", app.ActiveSidePaneTabID)
+	}
+	if app.SidePaneOpen {
+		t.Fatal("closing the last tab must collapse the side pane")
+	}
+
+	// 6. 再次展开：回到空态启动页而不是恢复已关闭的 Tab。
+	app.ToggleSidePane()
+	if !app.SidePaneOpen {
+		t.Fatal("explicit toggle must reopen the pane")
+	}
+	if len(app.SidePaneTabs) != 0 || app.ActiveSidePaneTabID != "" {
+		t.Fatalf("reopened pane must be empty: tabs=%d active=%q",
+			len(app.SidePaneTabs), app.ActiveSidePaneTabID)
+	}
+}
+
+// TestSidePaneCloseLastTabDoesNotAffectOtherSessions 验证自动收起只作用于
+// 「当前所有者的工作副本」：其他会话先前保存的 Tab 快照不受影响。
+func TestSidePaneCloseLastTabDoesNotAffectOtherSessions(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	sessA := &session.Session{ID: "sess_pane_close_a", WorkspacePath: "."}
+	sessB := &session.Session{ID: "sess_pane_close_b", WorkspacePath: "."}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.mu.Unlock()
+	app.OpenFileTab("a.go", "package a")
+
+	// B 打开过文件后再全关：A 的快照必须仍在。
+	app.mu.Lock()
+	app.activateSessionLocked(sessB, false)
+	app.mu.Unlock()
+	app.OpenFileTab("b.go", "package b")
+	app.CloseSidePaneTab("file:b.go")
+	if app.SidePaneOpen {
+		t.Fatal("closing B's last tab must collapse the pane")
+	}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.mu.Unlock()
+	if !app.SidePaneOpen || app.ActiveSidePaneTabID != "file:a.go" {
+		t.Fatalf("session A snapshot lost after B closed its tabs: open=%v active=%q",
+			app.SidePaneOpen, app.ActiveSidePaneTabID)
+	}
+}
+
+func TestSidePaneStateIsPerSession(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	sessA := &session.Session{ID: "sess_pane_a", WorkspacePath: "."}
+	sessB := &session.Session{ID: "sess_pane_b", WorkspacePath: "."}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.mu.Unlock()
+	app.OpenFileTab("a.go", "package a")
+	if !app.SidePaneOpen || app.ActiveSidePaneTabID != "file:a.go" {
+		t.Fatalf("session A pane state not established: open=%v active=%q", app.SidePaneOpen, app.ActiveSidePaneTabID)
+	}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessB, false)
+	app.mu.Unlock()
+	if app.SidePaneOpen || len(app.SidePaneTabs) != 0 || app.ActiveSidePaneTabID != "" {
+		t.Fatalf("session B inherited A's side pane: open=%v tabs=%d active=%q",
+			app.SidePaneOpen, len(app.SidePaneTabs), app.ActiveSidePaneTabID)
+	}
+	app.OpenDiffTab("b.go", "@@ -1 +1 @@\n-old\n+new")
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.mu.Unlock()
+	if !app.SidePaneOpen || app.ActiveSidePaneTabID != "file:a.go" {
+		t.Fatalf("session A pane not restored: open=%v active=%q", app.SidePaneOpen, app.ActiveSidePaneTabID)
+	}
+	for _, tab := range app.SidePaneTabs {
+		if tab.ID == "diff:b.go" {
+			t.Fatal("session A must not see B's diff tab")
+		}
+	}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessB, false)
+	app.mu.Unlock()
+	if app.ActiveSidePaneTabID != "diff:b.go" {
+		t.Fatalf("session B pane not restored: active=%q", app.ActiveSidePaneTabID)
+	}
+
+	// 新建任务使用独立草稿所有者，不能继承 B 的面板。
+	app.NewTask()
+	if app.SidePaneOpen || len(app.SidePaneTabs) != 0 {
+		t.Fatalf("new task inherited side pane: open=%v tabs=%d", app.SidePaneOpen, len(app.SidePaneTabs))
+	}
+}
+
+func TestDraftSidePanePromotesToCreatedSession(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+
+	app.OpenFileTab("draft.go", "package draft")
+	if app.sidePaneOwnerKey != draftKeyNewTask {
+		t.Fatalf("draft pane owner = %q, want %q", app.sidePaneOwnerKey, draftKeyNewTask)
+	}
+
+	app.mu.Lock()
+	app.promoteDraftSidePaneStateLocked("sess_created")
+	app.mu.Unlock()
+
+	if app.sidePaneOwnerKey != "sess_created" {
+		t.Fatalf("promoted owner = %q", app.sidePaneOwnerKey)
+	}
+	if !app.SidePaneOpen || app.ActiveSidePaneTabID != "file:draft.go" {
+		t.Fatalf("promotion should keep draft tabs: open=%v active=%q", app.SidePaneOpen, app.ActiveSidePaneTabID)
+	}
+	if _, ok := app.sidePaneOwners[draftKeyNewTask]; ok {
+		t.Fatal("draft snapshot must be removed after promotion")
+	}
+}
+
+func TestSidePaneDeleteSessionDropsSnapshot(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+	sessA, err := store.CreateSession(".", "A")
+	if err != nil {
+		t.Fatalf("create sessA: %v", err)
+	}
+	sessB, err := store.CreateSession(".", "B")
+	if err != nil {
+		t.Fatalf("create sessB: %v", err)
+	}
+
+	app.SelectSession(sessA.ID)
+	app.OpenFileTab("secret.go", "package secret")
+	app.SelectSession(sessB.ID)
+	app.SelectSession(sessA.ID)
+
+	app.DeleteSession(sessA.ID)
+
+	app.mu.Lock()
+	_, leaked := app.sidePaneOwners[sessA.ID]
+	ownerKey := app.sidePaneOwnerKey
+	open := app.SidePaneOpen
+	tabCount := len(app.SidePaneTabs)
+	app.mu.Unlock()
+
+	if leaked {
+		t.Fatalf("deleted session %q must not be written back into sidePaneOwners", sessA.ID)
+	}
+	if ownerKey != sessB.ID {
+		t.Fatalf("sidePaneOwnerKey = %q, want %q", ownerKey, sessB.ID)
+	}
+	if open || tabCount != 0 {
+		t.Fatalf("next session inherited deleted session pane: open=%v tabs=%d", open, tabCount)
+	}
+}
+
+func TestBackgroundToolDoesNotPolluteCurrentArtifacts(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+
+	sessA := &session.Session{ID: "sess_bg_a", WorkspacePath: "."}
+	sessB := &session.Session{ID: "sess_fg_b", WorkspacePath: "."}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.setActiveAssistLocked(sessA.ID, &ChatMessageItem{ID: 1, Role: types.RoleAssistant})
+	app.activateSessionLocked(sessB, false)
+	app.mu.Unlock()
+
+	app.AppendToolStartFor(sessA.ID, "call_a_1", "write", `{"file_path":"a_only.go","content":"package a"}`)
+	app.AppendToolEndFor(sessA.ID, "call_a_1", "write", "ok", false)
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if len(app.Artifacts) != 0 {
+		t.Fatalf("background session A tool polluted foreground session B artifacts: %+v", app.Artifacts)
 	}
 }
 
@@ -288,7 +467,7 @@ func TestArtifactsRebuildAndSyncCreatedFiles(t *testing.T) {
 
 	history := []types.ModelMessage{
 		{
-			Role: types.RoleUser,
+			Role:    types.RoleUser,
 			Content: types.ModelMessageContent{Text: "请创建指南文档"},
 		},
 		{

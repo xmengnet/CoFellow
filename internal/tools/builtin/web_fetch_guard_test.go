@@ -91,3 +91,39 @@ func TestIsPublicIP(t *testing.T) {
 		})
 	}
 }
+
+// TestIsPublicOrFakeIP 只对 DNS 解析结果放行 fake-IP 段；
+// URL 字面量仍必须由 TestValidateWebFetchURL 的严格分支拒绝。
+func TestIsPublicOrFakeIP(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"198.18.0.1", true},
+		{"198.18.2.131", true},
+		{"198.19.255.254", true},
+		{"8.8.8.8", true},
+		{"10.0.0.1", false},
+		{"192.168.1.1", false},
+		{"127.0.0.1", false},
+		{"169.254.169.254", false},
+		{"::1", false},
+	}
+	for _, tc := range cases {
+		ip := net.ParseIP(tc.ip)
+		if ip == nil {
+			t.Fatalf("failed to parse IP: %s", tc.ip)
+		}
+		if got := IsPublicOrFakeIP(ip); got != tc.want {
+			t.Errorf("IsPublicOrFakeIP(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+}
+
+// TestValidateWebFetchURL_FakeIPLiteralStillBlocked 明确边界：
+// fake-IP 只在 DNS 结果层放行，字面量地址不许绕过 SSRF 校验。
+func TestValidateWebFetchURL_FakeIPLiteralStillBlocked(t *testing.T) {
+	if _, err := ValidateWebFetchURL("http://198.18.2.131/blog"); err == nil {
+		t.Fatal("fake-IP literal must remain blocked")
+	}
+}

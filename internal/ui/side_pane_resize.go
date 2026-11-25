@@ -5,7 +5,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
-// 右侧面板拖拽调宽，规格见 docs/ui-shell-spec.md §15 与
+// 右侧面板拖拽调宽，规格见 docs/ui/ui-shell-spec.md §15 与
 // docs/ui-reference/05-side-pane.md §1.2（原版 minSize 240px、maxSize 100%）。
 //
 // 与左侧栏（sidebar_resize.go）保持同一套交互契约，差别只有把手方位：

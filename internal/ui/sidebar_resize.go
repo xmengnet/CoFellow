@@ -5,7 +5,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
-// 侧栏拖拽调宽（P0-2），规格见 docs/ui-shell-spec.md §9 与
+// 侧栏拖拽调宽（P0-2），规格见 docs/ui/ui-shell-spec.md §9 与
 // docs/ui-reference/01-app-shell.md §6.1–6.3：
 //   - 命中区 4px 全高（原版 w-1），指示线 2px 圆角（w-0.5），默认不显色，
 //     hover / 聚焦 / 拖动时显色，上下端点内缩 12px；

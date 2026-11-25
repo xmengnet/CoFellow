@@ -17,7 +17,7 @@ import (
 // Running → Success / Failed，不需要等整轮结束。
 //
 // 写入目标是 Parts 而不是 Tools：工具与旁白的先后顺序必须保留
-// （见 message_parts.go 与 docs/message-stream-rendering-spec.md §3.2）。
+// （见 message_parts.go 与 docs/ui/message-stream-rendering-spec.md §3.2）。
 // Tools 是 rebuildDerived 产出的派生视图，不在这里直接写。
 //
 // 线程模型：回调来自 Agent 执行协程，所有写入都必须切回 UI 线程（Dispatcher）。
@@ -64,8 +64,9 @@ func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, fai
 		upsertToolEnd(msg, callID, name, output, failed)
 		rebuildDerived(msg)
 
-		// 实时将代码修改或新建文件增量同步到 Artifacts
-		if !failed && isFileModificationTool(name) {
+		// 实时将代码修改或新建文件增量同步到 Artifacts：
+		// 仅当事件属于当前正在展示的会话时才更新工作副本；后台会话切回时由 rebuildArtifactsLocked 重建。
+		if !failed && isFileModificationTool(name) && app.isCurrentDisplaySessionLocked(sessionID) {
 			input := ""
 			if t := findToolItem(msg, callID); t != nil {
 				input = t.Input
@@ -73,6 +74,15 @@ func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, fai
 			app.upsertArtifactFromToolLocked(callID, name, input, output)
 		}
 	})
+}
+
+// isCurrentDisplaySessionLocked 判断 sessionID 是否对应当前界面正在展示的会话。
+// sessionID 为空表示无会话路由的兼容直调，视为当前会话；调用方需持有 app.mu。
+func (app *ChatApp) isCurrentDisplaySessionLocked(sessionID string) bool {
+	if sessionID == "" {
+		return true
+	}
+	return app.CurrentSession != nil && app.CurrentSession.ID == sessionID
 }
 
 // upsertArtifactFromToolLocked 在工具完成时实时更新或添加代码产物

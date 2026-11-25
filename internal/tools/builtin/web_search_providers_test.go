@@ -110,6 +110,55 @@ func TestWebSearchTool_ProviderAutoMode(t *testing.T) {
 	}
 }
 
+// TestWebSearchTool_TavilyDepth 验证 search_depth 只按配置解析，环境变量不参与。
+func TestWebSearchTool_TavilyDepth(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured string
+		env        string
+		want       string
+	}{
+		{name: "default basic", want: config.WebSearchDepthBasic},
+		{name: "env ignored", env: "advanced", want: config.WebSearchDepthBasic},
+		{name: "configured advanced", configured: "advanced", want: config.WebSearchDepthAdvanced},
+		// Normalize 会把非法值收敛为 basic；这是设置页保存后的真实路径。
+		{name: "invalid config falls back to basic", configured: "deep", env: "advanced", want: config.WebSearchDepthBasic},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TAVILY_SEARCH_DEPTH", tc.env)
+			var depth string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				depth, _ = body["search_depth"].(string)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{
+						{"title": "Result", "url": "https://example.com/a", "content": "summary"},
+					},
+				})
+			}))
+			defer server.Close()
+
+			tool := newWebSearchToolWithConfig(config.WebSearchConfig{
+				Enabled:           true,
+				Source:            config.WebSearchSourceProvider,
+				TavilySearchDepth: tc.configured,
+				Providers: []config.WebSearchProviderConfig{
+					{ID: config.WebSearchProviderTavily, Enabled: true, APIKey: "key", Endpoint: server.URL},
+				},
+			})
+			if _, err := tool.Execute(context.Background(), []byte(`{"query":"go"}`)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if depth != tc.want {
+				t.Fatalf("search_depth = %q, want %q", depth, tc.want)
+			}
+		})
+	}
+}
+
 // TestWebSearchTool_SearXNGEndpointAndTimeRange 验证 SearXNG 实例地址自动补
 // /search，并把时间范围映射为 time_range 参数。
 func TestWebSearchTool_SearXNGEndpointAndTimeRange(t *testing.T) {

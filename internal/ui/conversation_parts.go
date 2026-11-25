@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/memory/store"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -75,18 +76,19 @@ func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
 	switch {
 	case !m.Done:
 		return assistantFoldState{Label: "工作中 " + workingDurationLabel(m.turnElapsed()), Open: true}
-	case m.Failed:
+	case m.Failed && m.Stopped:
+		// 用户主动停止与执行失败必须分开：前者是用户自己按的停止键，
+		// 折叠区写「本轮失败」会让用户以为是程序出错。
 		return assistantFoldState{Label: "已停止", Open: true}
+	case m.Failed:
+		return assistantFoldState{Label: "本轮失败", Open: true}
 	default:
-		label := "已工作 " + foldDurationLabel(m.turnElapsed())
-		if m.Metrics != nil && m.Metrics.TPSText != "" && m.Metrics.TPSText != "0.0 tok/s" {
-			if m.Metrics.CacheRateText != "0%" && m.Metrics.CacheRateText != "" {
-				label = fmt.Sprintf("已工作 %s · ⚡ %s · 缓存 %s", m.Metrics.DurationText, m.Metrics.TPSText, m.Metrics.CacheRateText)
-			} else {
-				label = fmt.Sprintf("已工作 %s · ⚡ %s", m.Metrics.DurationText, m.Metrics.TPSText)
-			}
+		dur := m.turnElapsed()
+		durText := foldDurationLabel(dur)
+		if dur == 0 && m.Metrics != nil && m.Metrics.DurationText != "" {
+			durText = m.Metrics.DurationText
 		}
-		return assistantFoldState{Label: label, Open: m.FoldOpen}
+		return assistantFoldState{Label: "已工作 " + durText, Open: m.FoldOpen}
 	}
 }
 
@@ -126,20 +128,28 @@ func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 	}
 
 	// 回答完毕：思考与工具过程自动折叠为「已工作 XX 秒 >」，下方呈现正文回答（对齐图二）
+	// 记忆召回行作为独立过程行置于顶部，不收进「已工作 N 秒」，避免无工具/思考的问答出现空的「已工作 0 秒」。
+	for _, p := range m.Parts {
+		if p.Kind == PartMemoryRecall {
+			app.renderMemoryRecallPart(c, p)
+		}
+	}
+
 	idx := lastTextPartIndex(m)
 	fold := resolveAssistantFold(m)
 
 	// 没有正文时整轮都是过程：仍给出折叠标题，点开即可查看。
 	if idx < 0 {
-		if len(m.Parts) > 0 {
-			app.renderFoldedSection(c, m, fold, m.Parts)
+		nonRecall := filterOutMemoryRecall(m.Parts)
+		if len(nonRecall) > 0 {
+			app.renderFoldedSection(c, m, fold, nonRecall)
 		}
 		return
 	}
 
-	folded := m.Parts[:idx]
+	folded := filterOutMemoryRecall(m.Parts[:idx])
 	visible := m.Parts[idx]
-	following := m.Parts[idx+1:]
+	following := filterOutMemoryRecall(m.Parts[idx+1:])
 
 	if len(folded) > 0 {
 		app.renderFoldedSection(c, m, fold, folded)
@@ -148,6 +158,17 @@ func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 	for _, p := range following {
 		app.renderPart(c, m, p, false)
 	}
+}
+
+func filterOutMemoryRecall(parts []MessagePart) []MessagePart {
+	var out []MessagePart
+	for _, p := range parts {
+		if p.Kind == PartMemoryRecall {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // renderLegacySegments 是 Parts 为空的兼容路径：沿用改造前的三段顺序。
@@ -170,32 +191,37 @@ func (app *ChatApp) renderLegacySegments(c *ui.Context, m *ChatMessageItem, live
 func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold assistantFoldState, parts []MessagePart) {
 	tk := theme.TokensOf(c)
 
-	trigger := ui.ButtonBase(c).Row().Gap(6).PaddingX(2).AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).Label("Toggle work history")
-	trigger.Children(func() {
-		display.Text(c, fold.Label, display.TextProps{
-			Type: display.TextSecondary, FontSize: FontSmall,
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		trigger := ui.ButtonBase(c).Row().Gap(4).Padding(2, 2, 2, 0).AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).Label("Toggle work history")
+		textColor := tk.TextSecondary
+		chevronColor := tk.TextTertiary
+		if trigger.Hovered() {
+			textColor = tk.Text
+			chevronColor = tk.Text
+		}
+		trigger.Children(func() {
+			display.Text(c, fold.Label, display.TextProps{
+				FontSize: FontSmall,
+			}).TextColor(textColor)
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(chevronColor)
+			if fold.Open {
+				chevron.Rotate(90)
+			}
 		})
-		ui.Spacer(c)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
-		if fold.Open {
-			chevron.Rotate(90)
+		// 运行中与异常终态强制展开，点击不改变状态（避免用户误以为自己收起了正在跑的任务）。
+		if !isForcedOpen(m) {
+			if trigger.Clicked() {
+				m.FoldOpen = !m.FoldOpen
+			}
 		}
 	})
-	// 运行中与异常终态强制展开，点击不改变状态（避免用户误以为自己收起了正在跑的任务）。
-	if !isForcedOpen(m) {
-		if trigger.Clicked() {
-			m.FoldOpen = !m.FoldOpen
-		}
-	}
-
-	// 标题下细分隔线，与原版 history-status 的 border-b 一致。
-	ui.Box(c).Height(1).Background(tk.BorderSecondary)
 
 	if !fold.Open {
 		return
 	}
-	ui.Column(c).Gap(10).Padding(2, 0, 2, 2).Children(func() {
+	ui.Column(c).Gap(10).Padding(4, 0, 4, 12).BorderStartWidth(1.5).BorderColor(tk.BorderSecondary).Children(func() {
 		for _, p := range parts {
 			app.renderPart(c, m, p, false)
 		}
@@ -213,6 +239,8 @@ func isForcedOpen(m *ChatMessageItem) bool {
 // 见 math-rendering-spec.md §7.2-4）。isLatest 只在正文段之间有意义。
 func (app *ChatApp) renderPart(c *ui.Context, m *ChatMessageItem, p MessagePart, isLatest bool) {
 	switch p.Kind {
+	case PartMemoryRecall:
+		app.renderMemoryRecallPart(c, p)
 	case PartReasoning:
 		app.renderReasoningPart(c, m, p)
 	case PartTool:
@@ -222,6 +250,89 @@ func (app *ChatApp) renderPart(c *ui.Context, m *ChatMessageItem, p MessagePart,
 	case PartText:
 		app.renderTextPart(c, m, p, isLatest)
 	}
+}
+
+// renderMemoryRecallPart 渲染默认收起的「已参考 N 条记忆 >」极简过程行。
+func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
+	recall := p.MemoryRecall
+	if recall == nil || len(recall.Items) == 0 {
+		return
+	}
+	tk := theme.TokensOf(c)
+	label := fmt.Sprintf("已参考 %d 条记忆", len(recall.Items))
+
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		trigger := ui.ButtonBase(c).Row().Gap(5).Padding(2, 2, 2, 0).AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).Label(label)
+		textColor := tk.TextSecondary
+		iconColor := tk.TextTertiary
+		if trigger.Hovered() {
+			textColor = tk.Text
+			iconColor = tk.Text
+		}
+		trigger.Children(func() {
+			display.Icon(c, lucide.BookOpen(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(iconColor)
+			display.Text(c, label, display.TextProps{
+				FontSize: FontSmall,
+			}).TextColor(textColor)
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(iconColor)
+			if recall.Open {
+				chevron.Rotate(90)
+			}
+		})
+		if trigger.Clicked() {
+			recall.Open = !recall.Open
+		}
+	})
+
+	if !recall.Open {
+		return
+	}
+	ui.Column(c).Gap(6).Padding(4, 0, 4, 12).BorderStartWidth(1.5).BorderColor(tk.BorderSecondary).Children(func() {
+		for _, item := range recall.Items {
+			title := strings.TrimSpace(item.Title)
+			if title == "" {
+				title = strings.TrimSuffix(strings.TrimSpace(item.Filename), ".md")
+			}
+			if title == "" {
+				title = item.Filename
+			}
+			desc := strings.TrimSpace(item.Description)
+			memType := strings.TrimSpace(item.Type)
+			fn := strings.TrimSpace(item.Filename)
+
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Text(c, title, display.TextProps{
+						FontSize: FontSmall,
+						Strong:   true,
+						Rows:     1,
+					}).TextColor(tk.Text)
+					if memType != "" {
+						display.Tag(c, memoryTypeLabel(store.MemoryType(memType)), display.TagProps{
+							Size:  theme.Small,
+							Color: display.TagGray,
+						})
+					}
+				})
+				if desc != "" {
+					display.Text(c, desc, display.TextProps{
+						Type:     display.TextSecondary,
+						FontSize: FontCaption,
+						Rows:     2,
+					})
+				} else if fn != "" && fn != title {
+					display.Text(c, fn, display.TextProps{
+						Type:     display.TextSecondary,
+						FontSize: FontCaption,
+						Rows:     1,
+					})
+				}
+			})
+		}
+	})
 }
 
 // renderReasoningPart 渲染一段思考。

@@ -10,7 +10,7 @@ import (
 )
 
 // 本文件验证「按项目 / 按任务 / 按记忆」的选择性导入。
-// 对齐 docs/zcode-import-onboarding-spec.md §5 的验收场景 3–8。
+// 对齐 docs/status/zcode-import-onboarding-spec.md §5 的验收场景 3–8。
 
 // writeMemoryFile 在源库的指定记忆目录下写一条记忆。
 func writeMemoryFile(t *testing.T, zcodeDir, projectDir, filename, body string) {

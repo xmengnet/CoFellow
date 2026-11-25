@@ -27,10 +27,14 @@ func TestHeuristicExtractor(t *testing.T) {
 }
 
 type mockEchoModel struct {
-	reply string
+	reply       string
+	sawTurnSink bool
 }
 
 func (m *mockEchoModel) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+	if types.TurnSinkFrom(ctx) != nil {
+		m.sawTurnSink = true
+	}
 	return &loop.ModelStepResponse{Text: m.reply}, nil
 }
 
@@ -46,5 +50,24 @@ func TestModelExtractor(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name != "rule-go" {
 		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
+func TestModelExtractor_StripsTurnSink(t *testing.T) {
+	mockM := &mockEchoModel{
+		reply: `[{"name":"rule-go","title":"Go Rule","description":"Always use Go","type":"feedback","content":"Rule content"}]`,
+	}
+	ext := NewModelExtractor(mockM)
+
+	ctx := types.WithTurnSink(context.Background(), &types.SeqSink{})
+	entries, err := ext.Extract(ctx, "some transcript", nil)
+	if err != nil {
+		t.Fatalf("Extract failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "rule-go" {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+	if mockM.sawTurnSink {
+		t.Fatal("ModelExtractor leaked parent TurnSink into Chat ctx")
 	}
 }

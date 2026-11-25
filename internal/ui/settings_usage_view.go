@@ -36,19 +36,20 @@ func usageRangeLabel(r usage.Range) string {
 // renderUsagePage 使用统计整页。
 func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.UsageStats
-	if st.Range == "" {
-		st.Range = usage.Range7d
-	}
+	// 范围默认值由状态自己补（带锁），渲染不直接写字段。
+	st.setRangeIfEmpty(usage.Range7d)
 	app.ensureUsageStats(st)
+	// 一次性取快照：本帧后续渲染只看它，扫描协程期间回写不会撕裂本帧显示。
+	view := st.view()
 
 	app.settingsScrollBody(c, func() {
 		settingsPageIntro(c, "使用统计", "按本地会话的真实用量聚合；切换区间会重新扫描，数据不会上传。")
 
 		// 范围 tabs + 刷新
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			app.renderUsageRangeTabs(c, tk, st)
+			app.renderUsageRangeTabs(c, tk, st, view.Range)
 			ui.Spacer(c)
-			if st.Scanning {
+			if view.Scanning {
 				display.Text(c, "正在统计…", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			}
 			if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
@@ -58,12 +59,12 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 			}
 		})
 
-		if st.ScanErr != "" {
+		if view.ScanErr != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 				feedback.Alert(c, "读取用量统计失败", feedback.AlertProps{
 					Type:        feedback.Error,
 					Variant:     feedback.Soft,
-					Description: st.ScanErr,
+					Description: view.ScanErr,
 					Selectable:  true,
 				}).Grow(1)
 				if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
@@ -74,13 +75,13 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		// 首次扫描未完成：给占位说明，不显示空白网格。
-		if !st.Loaded {
+		if !view.Loaded {
 			display.Text(c, "正在读取本地会话的用量记录…",
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			return
 		}
 
-		snap := st.Snapshot
+		snap := view.Snapshot
 		if !snap.HasData {
 			app.renderUsageEmptyState(c, tk)
 			return
@@ -313,12 +314,14 @@ func shortDate(date string) string {
 }
 
 // renderUsageRangeTabs 范围切换 pill。
-func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *usageStatsState) {
+// activeRange 由调用方从本帧快照传入：渲染期间不重新读状态，避免一帧内
+// 出现「tab 已高亮但内容还是旧范围」的撕裂。
+func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *usageStatsState, activeRange usage.Range) {
 	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(2).Radius(tk.BorderRadius).
 		Background(tk.FillQuaternary).Children(func() {
 		for _, r := range usageRanges {
 			r := r
-			active := st.Range == r
+			active := activeRange == r
 			btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(tk.BorderRadiusSM).
 				AlignItems(ui.Center).Justify(ui.Center).
 				Cursor(ui.CursorPointer).Label(usageRangeLabel(r))
@@ -338,7 +341,7 @@ func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *us
 			})
 			if btn.Clicked() && !active {
 				// 切范围 = 换一份聚合口径，必须重算快照。
-				st.Range = r
+				st.setRange(r)
 				app.invalidateUsageStats()
 			}
 		}

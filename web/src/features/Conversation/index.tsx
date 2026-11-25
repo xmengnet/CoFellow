@@ -18,11 +18,14 @@ export const Conversation: React.FC = () => {
   const projects = useAppStore((s) => s.projects);
   const sendMessage = useAppStore((s) => s.sendMessage);
   const editAndResend = useAppStore((s) => s.editAndResend);
+  // 上下文压缩提示：只展示「这里压缩过」，不混入对话消息。
+  const compactionNotices = useAppStore((s) => s.compactionNotices);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const session = activeSnapshot?.session;
   const messages = session?.messages || [];
+  const notices = (activeSessionId ? compactionNotices[activeSessionId] : undefined) || [];
   const pendingInteractions = activeSnapshot?.pendingInteractions || [];
 
   // 使用 LobeHub 级回合聚合算法收敛流水消息
@@ -131,6 +134,14 @@ export const Conversation: React.FC = () => {
               isGenerating={isGenerating}
               onEditResend={editAndResend}
             />
+          ))}
+
+          {notices.map((notice, index) => (
+            <div key={`compact-notice-${index}`} className="turn-compact-notice" role="status">
+              <span className="turn-compact-notice__line" />
+              <span className="turn-compact-notice__text">{notice}</span>
+              <span className="turn-compact-notice__line" />
+            </div>
           ))}
 
           <Interactions interactions={pendingInteractions} />

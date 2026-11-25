@@ -62,6 +62,12 @@ func MigrateJSONToSqlite(jsonDir string, sqliteStore *SqliteSessionStore) (*Migr
 			report.Errors = append(report.Errors, fmt.Sprintf("save to sqlite %s: %v", sess.ID, err))
 			continue
 		}
+		if len(sess.TurnUsages) > 0 {
+			if err := sqliteStore.replaceTurnUsages(sess.ID, sess.TurnUsages); err != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("migrate turn usages %s: %v", sess.ID, err))
+				continue
+			}
+		}
 		report.Migrated++
 	}
 

@@ -18,7 +18,7 @@ import (
 	"zcode-go/internal/config"
 )
 
-// 本文件承载「设置 → 模型设置」分区，版式见 docs/settings-spec.md §11。
+// 本文件承载「设置 → 模型设置」分区，版式见 docs/config/settings-spec.md §11。
 //
 // 结构对齐原生 ZCode 的 ModelProviderSection：左侧供应商导航（按启用状态分两组）
 // + 右侧详情（页头 + 连接 + API 密钥 + 模型目录卡片），中间只有一条竖线；
@@ -172,7 +172,7 @@ func (app *ChatApp) settingsProviderRailItem(c *ui.Context, tk *theme.Tokens, p 
 	})
 
 	if row.Clicked() && !active {
-		app.SettingsDraft.SelectProvider(p.ID)
+		app.SettingsDraft.SelectProviderForInspection(p.ID)
 		app.SettingsDraft.TestResultMessage = ""
 		app.SettingsDraft.SaveResultMessage = ""
 		app.SettingsAddProviderOpen = false
@@ -644,7 +644,7 @@ func (app *ChatApp) settingsAddProviderCustomCard(c *ui.Context, tk *theme.Token
 }
 
 // settingsModelFooter 模型分区专属底栏：左「测试连接」，右「取消 / 保存并生效」。
-// 其他分区不出现底栏（见 docs/settings-spec.md §11.2 第 7 条）。
+// 其他分区不出现底栏（见 docs/config/settings-spec.md §11.2 第 7 条）。
 func (app *ChatApp) settingsModelFooter(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 
@@ -745,6 +745,7 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 	// 用户没动过输入框时，每帧把 int 事实投影到浮点镜像，
 	// 保证界面显示的是真实值而不是上一次的残留。
 	d.syncModelDialogNumbers()
+	d.beginModelDialogNumbers()
 
 	appModal(c, &d.Open, 480, func() {
 		title := "添加模型"
@@ -814,6 +815,7 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 		})
+		d.noteModelDialogNumbers()
 
 		settingsDivider(c, tk)
 

@@ -8,7 +8,7 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 本文件锁定「一轮收尾」的三条不变量（docs/p1-session-seat-steps.md S4）：
+// 本文件锁定「一轮收尾」的三条不变量（docs/kernel/p1-session-seat-steps.md S4）：
 //  1. 先 SaveSession 再 RecordTurnUsage；
 //  2. 中断同样落盘并追加 interruptNotice；
 //  3. 其它错误同样写回已产生的历史（保留用户问题与半轮输出，避免重启后内容丢失）。
@@ -112,6 +112,38 @@ func TestFinishTurnPersistsHistoryOnError(t *testing.T) {
 	}
 	if out.UsageStatus() != types.TurnUsageError {
 		t.Fatalf("status = %q, want error", out.UsageStatus())
+	}
+}
+
+// TestApplyToSessionAppendsWithoutDroppingCompactedHistory 是方案 B 的核心回归：
+// runner 返回的 History 可能已被预算裁剪，落盘只能追加本轮新增消息，
+// 绝不能拿它覆盖 transcript，否则压缩就等于永久删除原文。
+func TestApplyToSessionAppendsWithoutDroppingCompactedHistory(t *testing.T) {
+	rec := &SessionRecord{ID: "sess_a", Messages: historyOf(3)}
+	out := TurnOutcome{
+		History: []types.ModelMessage{historyOf(1)[0]}, // 模拟被裁剪后的投影
+		Added: []types.ModelMessage{
+			{Role: types.RoleAssistant, Content: types.NewTextContent("new-reply")},
+		},
+	}
+	if !out.ApplyToSession(rec) {
+		t.Fatalf("expected transcript append")
+	}
+	if len(rec.Messages) != 4 {
+		t.Fatalf("transcript must keep prior history, got %d", len(rec.Messages))
+	}
+	if rec.Messages[3].Content.Text != "new-reply" {
+		t.Fatalf("new message not appended: %+v", rec.Messages[3])
+	}
+}
+
+// TestApplyToSessionFallsBackWhenRunnerHasNoAdded 兼容旧 runner / 测试桩。
+func TestApplyToSessionFallsBackWhenRunnerHasNoAdded(t *testing.T) {
+	rec := &SessionRecord{ID: "sess_b", Messages: historyOf(1)}
+	out := TurnOutcome{History: historyOf(2)}
+	out.ApplyToSession(rec)
+	if len(rec.Messages) != 2 {
+		t.Fatalf("legacy fallback should replace history, got %d", len(rec.Messages))
 	}
 }
 

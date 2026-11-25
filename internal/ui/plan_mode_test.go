@@ -1,9 +1,15 @@
 package ui
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/session"
 )
@@ -125,6 +131,37 @@ func TestSessionSwitchResetsPlanState(t *testing.T) {
 	}
 }
 
+// TestQuestionFlowKeepsProgressPerRequest 验证多题澄清的 UI 进度按 RequestID 归属：
+// 同一批提问内切题保留答案，新批次必须从第一题、空答案重新开始。
+func TestQuestionFlowKeepsProgressPerRequest(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	questions := []plan.Question{
+		{Question: "第一题", Options: []plan.QuestionOption{{Label: "A"}, {Label: "B"}}},
+		{Question: "第二题", Options: []plan.QuestionOption{{Label: "C"}, {Label: "D"}}},
+	}
+
+	app.prepareQuestionFlow("req_1", questions)
+	app.SelectedAnswers["第一题"] = "A"
+	app.QuestionFlow.Index = 1
+	app.prepareQuestionFlow("req_1", questions)
+	if app.QuestionFlow.Index != 1 || app.SelectedAnswers["第一题"] != "A" {
+		t.Fatalf("same request lost progress: flow=%+v answers=%+v", app.QuestionFlow, app.SelectedAnswers)
+	}
+
+	app.prepareQuestionFlow("req_2", questions)
+	if app.QuestionFlow.RequestID != "req_2" || app.QuestionFlow.Index != 0 {
+		t.Fatalf("new request did not reset flow: %+v", app.QuestionFlow)
+	}
+	if len(app.SelectedAnswers) != 0 {
+		t.Fatalf("new request must clear previous answers, got %+v", app.SelectedAnswers)
+	}
+
+	app.prepareQuestionFlow("req_2", nil)
+	if app.QuestionFlow != (QuestionFlowState{}) {
+		t.Fatalf("empty pending questions should clear flow, got %+v", app.QuestionFlow)
+	}
+}
+
 // TestYoloRequiresConfirmation 切到完全访问前必须二次确认：
 // 直接调用 requestSwitchMode 不应立即落值，而是打开确认弹窗。
 func TestYoloRequiresConfirmation(t *testing.T) {
@@ -175,5 +212,145 @@ func TestApplyInitialPlanStateSyncsController(t *testing.T) {
 
 	if !app.PlanCtrl.IsInPlanMode() {
 		t.Fatal("ApplyInitialPlanState should sync the controller with PlanEnabled")
+	}
+}
+
+// TestInteractionDockShowsOneCardAtATime 验证交互坞同一时刻只展示最优先的一张阻塞卡片
+// （权限审批 → 澄清提问 → 方案审批），处理完一张后自动展示下一张，绝不叠放在一起。
+func TestInteractionDockShowsOneCardAtATime(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.PermissionRisk = func(string, json.RawMessage) permission.Risk { return permission.RiskDangerous }
+	ctrl := plan.NewController()
+	app.PlanCtrl = ctrl
+	_ = ctrl.EnterPlanMode()
+	_ = ctrl.ExitPlanMode("Step 1: Review plan", nil)
+
+	// 1. 先进入澄清提问 + 计划卡片并存状态：只应展示澄清提问，不与计划卡片叠放。
+	qDone := make(chan map[string]string, 1)
+	go func() {
+		ans, _ := ctrl.AskQuestions(context.Background(), []plan.Question{{
+			Header:   "Clarify",
+			Question: "Select runtime mode",
+			Options:  []plan.QuestionOption{{Label: "Fast"}, {Label: "Safe"}},
+		}})
+		qDone <- ans
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(ctrl.GetPendingQuestions()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 2. 同时发起两条权限审批：应优先展示第 1 条权限卡（并显示待审批 1 / 2），
+	//    同时隐藏澄清提问和计划审批卡。
+	permCtx, permCancel := context.WithCancel(context.Background())
+	defer permCancel()
+	go func() {
+		_, _ = app.AskPermission(permCtx, permission.Request{ToolName: "bash", SessionID: "s1"})
+	}()
+	go func() {
+		_, _ = app.AskPermission(permCtx, permission.Request{ToolName: "write", SessionID: "s1"})
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		app.mu.Lock()
+		n := len(app.PendingPermissions)
+		app.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderInteractionDock(c, 640)
+	}, 760, 560, ui.TesterOptions{Dark: true})
+
+	tt.Frame()
+	if !tt.HasText("权限确认") || !tt.HasText("待审批 1 / 2") {
+		t.Fatalf("expected single permission dock with queue badge, got texts=%v", tt.Texts())
+	}
+	if tt.HasText("Select runtime mode") || tt.HasText("Step 1: Review plan") {
+		t.Fatal("permission dock must not stack with question card or plan card")
+	}
+
+	// 审批完第 1 条权限 → 切换到第 2 条权限，仍不显示澄清提问。
+	app.SubmitPermission(permission.Allow, permission.ScopeOnce, "ok", false)
+	tt.Frame()
+	if !tt.HasText("权限确认") || tt.HasText("待审批 1 / 2") {
+		t.Fatalf("expected second permission dock without multi badge, got texts=%v", tt.Texts())
+	}
+	if tt.HasText("Select runtime mode") {
+		t.Fatal("question card must wait until all pending permissions settle")
+	}
+
+	// 审批完第 2 条权限 → 自动切到澄清提问卡（计划卡片仍等待提问提交）。
+	app.SubmitPermission(permission.Allow, permission.ScopeOnce, "ok", false)
+	tt.Frame()
+	if !tt.HasText("Select runtime mode") {
+		t.Fatalf("expected question card after permissions settled, got texts=%v", tt.Texts())
+	}
+	if tt.HasText("Step 1: Review plan") {
+		t.Fatal("plan card must not stack with question card")
+	}
+
+	// 提交澄清答案 → 自动切到计划审批卡片。
+	if err := tt.Click("Fast"); err != nil {
+		t.Fatalf("click option: %v", err)
+	}
+	if err := tt.Click("提交答案"); err != nil {
+		t.Fatalf("submit question: %v", err)
+	}
+	<-qDone
+	tt.Frame()
+	if !tt.HasText("Step 1: Review plan") {
+		t.Fatalf("expected plan card after question submitted, got texts=%v", tt.Texts())
+	}
+}
+
+func TestToggleMultiAnswer(t *testing.T) {
+	got := toggleMultiAnswer("", "Go")
+	got = toggleMultiAnswer(got, "Go 1.27")
+	if got != "Go, Go 1.27" {
+		t.Fatalf("after adding two options = %q", got)
+	}
+	got = toggleMultiAnswer(got, "Go")
+	if got != "Go 1.27" {
+		t.Fatalf("removing Go must not corrupt Go 1.27 or leave comma, got %q", got)
+	}
+	got = toggleMultiAnswer(got, "Go 1.27")
+	if got != "" {
+		t.Fatalf("removing last option must produce empty string, got %q", got)
+	}
+}
+
+func TestSessionSwitchWithRegistryKeepsBackgroundPlan(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.PlanReg = plan.NewRegistry(func(string) *plan.Controller {
+		return plan.NewController()
+	})
+
+	sessA := &session.Session{ID: "sess_plan_a", WorkspacePath: "."}
+	sessB := &session.Session{ID: "sess_plan_b", WorkspacePath: "."}
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessA, false)
+	app.mu.Unlock()
+
+	ctrlA := app.PlanReg.For(sessA.ID)
+	_ = ctrlA.EnterPlanMode()
+	_ = ctrlA.ExitPlanMode("Plan A", nil)
+
+	app.mu.Lock()
+	app.activateSessionLocked(sessB, false)
+	app.mu.Unlock()
+
+	if !ctrlA.IsInPlanMode() {
+		t.Fatal("switching away in multi-session mode must not cancel session A's plan controller")
+	}
+	if app.PlanReg.For(sessB.ID).IsInPlanMode() {
+		t.Fatal("session B must not inherit session A's plan mode")
 	}
 }

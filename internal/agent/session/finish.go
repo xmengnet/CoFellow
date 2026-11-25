@@ -3,11 +3,12 @@ package session
 import (
 	"context"
 	"errors"
+	"time"
 
 	"zcode-go/internal/core/types"
 )
 
-// 本文件承载「一轮结束后如何落盘」（docs/p1-session-seat-steps.md S4）。
+// 本文件承载「一轮结束后如何落盘」（docs/kernel/p1-session-seat-steps.md S4）。
 //
 // 搬迁来源：internal/ui/chat.go 的 submitContent defer 段。搬过来的理由不是
 // 「代码更整齐」，而是这些是**编排语义**：落盘顺序、用量归属、中断闭合
@@ -45,6 +46,10 @@ type SessionRecord struct {
 	LastBreakdown *types.ContextBreakdown
 	// Messages 是会话历史；seat 写回后由 adapter 负责持久化。
 	Messages []types.ModelMessage
+	// ActiveContext 是模型可见投影（压缩后的 summary + 保留段）。
+	ActiveContext []types.ModelMessage
+	// CompactBoundary 是最近一次有效压缩断点。
+	CompactBoundary *types.CompactBoundary
 }
 
 // TurnOutcome 是一轮的执行结果，供 seat 决定落盘内容。
@@ -52,7 +57,16 @@ type TurnOutcome struct {
 	SessionID string
 	TurnID    string
 	// History 是本轮执行后的完整历史（来自 TurnRunner 的返回值）。
+	// 注意：这是「模型本轮实际看到的上下文」，可能已被 EnforceBudget 裁剪；
+	// 不能拿它覆盖 transcript。
 	History []types.ModelMessage
+	// Added 是本轮新产生的消息（不含传入的历史）。seat 用它往 transcript 追加，
+	// 保证压缩只影响投影、不删除原始对话（方案 B，见 context-compaction-spec.md）。
+	// 老实现/桩未提供时为空，此时回退到「整体替换」的旧语义。
+	Added []types.ModelMessage
+	// CompactBoundary 是本轮产生的压缩边界（没有压缩时为 nil）。
+	// 它只影响投影，不影响 transcript。
+	CompactBoundary *types.CompactBoundary
 	// Err 是本轮的错误；nil 表示成功。
 	Err error
 	// Detail 是本轮用量明细，由 runner 提供。
@@ -70,6 +84,15 @@ type TurnOutcome struct {
 // seat 要能独立于执行引擎被测试。
 func (o TurnOutcome) Interrupted() bool {
 	return o.Err != nil && (errors.Is(o.Err, context.Canceled) || isInterruptErr(o.Err))
+}
+
+// IsInterruptError 报告错误是否代表「用户主动停止」而不是执行失败。
+//
+// 导出给 agent 层的自动化执行路径复用：定时任务被超时/停止时同样应记
+// cancelled 而不是 error，两处判定必须一致，否则统计里会出现一半 cancelled
+// 一半 error 的同一类中断。
+func IsInterruptError(err error) bool {
+	return err != nil && (errors.Is(err, context.Canceled) || isInterruptErr(err))
 }
 
 // isInterruptErr 通过错误消息判定是否为中断。
@@ -119,21 +142,79 @@ func (o TurnOutcome) ApplyToSession(rec *SessionRecord) bool {
 		return false
 	}
 	wroteHistory := false
-	if len(o.History) > 0 {
+	switch {
+	case len(o.Added) > 0:
+		// 方案 B：transcript 只追加，绝不因压缩而丢历史。
+		rec.Messages = append(append([]types.ModelMessage(nil), rec.Messages...), o.Added...)
+		wroteHistory = true
+	case len(o.History) > 0:
+		// 兼容旧 runner / 测试桩：没有增量信息时保持原语义。
 		rec.Messages = o.History
+		wroteHistory = true
+	}
+	if wroteHistory {
 		if o.Interrupted() {
 			rec.Messages = append(rec.Messages, types.ModelMessage{
-				Role:    types.RoleUser,
-				Content: types.NewTextContent(InterruptNotice),
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent(InterruptNotice),
+				CreatedAt: time.Now(),
 			})
 		}
-		wroteHistory = true
 	}
 	if !o.Breakdown.IsZero() {
 		b := o.Breakdown
 		rec.LastBreakdown = &b
 	}
 	return wroteHistory
+}
+
+// UpdateActiveContext 在 transcript 更新后重建模型可见投影。
+//
+// 这是方案 B 的收尾语义：压缩断点只在投影里生效，
+// transcript 保持完整；没有断点时投影为空（模型直接读 transcript）。
+func (o TurnOutcome) UpdateActiveContext(rec *SessionRecord) {
+	if rec == nil {
+		return
+	}
+	// 本轮产生了新压缩时以它为准；否则沿用会话里已有的边界。
+	if o.CompactBoundary != nil && o.CompactBoundary.Summary != "" {
+		rec.CompactBoundary = o.CompactBoundary
+	}
+	if rec.CompactBoundary == nil || rec.CompactBoundary.Summary == "" {
+		rec.ActiveContext = nil
+		return
+	}
+	b := rec.CompactBoundary
+	// 按稳定 ID 取保留段：本轮追加消息不会让边界漂移；
+	// ID 找不到（例如用户截断掉保留段起点）时保守失效。
+	tail, ok := preservedFromID(rec.Messages, b.PreservedFromID)
+	if !ok {
+		rec.CompactBoundary = nil
+		rec.ActiveContext = nil
+		return
+	}
+	projected := make([]types.ModelMessage, 0, len(tail)+1)
+	projected = append(projected, types.ModelMessage{
+		Role:    types.RoleSystem,
+		Content: types.NewTextContent(b.Summary),
+	})
+	if len(tail) > 0 {
+		projected = append(projected, tail...)
+	}
+	rec.ActiveContext = projected
+}
+
+// preservedFromID 返回保留段；fromID 为空表示没有保留段（合法）。
+func preservedFromID(messages []types.ModelMessage, fromID string) ([]types.ModelMessage, bool) {
+	if fromID == "" {
+		return nil, true
+	}
+	for i := range messages {
+		if messages[i].ID == fromID {
+			return messages[i:], true
+		}
+	}
+	return nil, false
 }
 
 // FinishTurnWith 执行一轮的收尾：写回会话 → 落盘 → 记录用量。
@@ -149,6 +230,7 @@ func (s *Seat) FinishTurnWith(out TurnOutcome, rec *SessionRecord, repo SessionR
 	}
 
 	out.ApplyToSession(rec)
+	out.UpdateActiveContext(rec)
 
 	if repo == nil {
 		// 无存储时按旧行为在内存累加，保持上下文展示语义。

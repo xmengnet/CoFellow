@@ -36,11 +36,28 @@ type TurnUsageRecord struct {
 	InputTokens  int `json:"inputTokens,omitempty"`
 	OutputTokens int `json:"outputTokens,omitempty"`
 	CachedTokens int `json:"cachedTokens,omitempty"`
-	TotalTokens  int `json:"totalTokens,omitempty"`
+	// CacheWriteTokens 是整轮写入缓存的输入之和（Anthropic cache_creation）；
+	// 它不是命中，不能进入缓存命中率的分子。
+	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
+	TotalTokens      int `json:"totalTokens,omitempty"`
+	// ContextTokens 是最后一步真正发送的输入 token，也就是当前上下文水位。
+	// InputTokens 是整轮多次调用的累加，不能直接当上下文占用。
+	ContextTokens int `json:"contextTokens,omitempty"`
 
 	ToolCalls  int            `json:"toolCalls,omitempty"`
 	ToolErrors int            `json:"toolErrors,omitempty"`
 	Tools      []ToolCallStat `json:"tools,omitempty"`
+
+	// 退出原因：只有 Status 为 error / cancelled 时才填。
+	//
+	// 为什么必须落盘：错误以前只活在 turn.finished 事件的内存环形缓冲
+	// 和 UI 的 ChatMessageItem.Error* 里，重开会话后折叠区只剩「已工作 N 秒」，
+	// 用户完全看不出为什么停。字段全部 omitempty，旧记录缺键按零值处理，
+	// SQLite 的 turn_usages.record_json 与 JSON 模式会话文件都无需迁移。
+	ErrorTitle   string `json:"errorTitle,omitempty"`
+	ErrorSummary string `json:"errorSummary,omitempty"`
+	ErrorDetail  string `json:"errorDetail,omitempty"`
+	Retryable    bool   `json:"retryable,omitempty"`
 
 	// Estimated 表示至少一步没有拿到供应商 usage，token 由字符估算补齐。
 	// 聚合页据此标注「含估算值」，避免把估算当成账单数据。
@@ -55,9 +72,15 @@ type StepUsage struct {
 	ModelID      string    `json:"modelId,omitempty"`
 	InputTokens  int       `json:"inputTokens,omitempty"`
 	OutputTokens int       `json:"outputTokens,omitempty"`
-	// CachedTokens 命中缓存的输入 token（OpenAI 的 cached_tokens / Anthropic 的 cache_read）。
+	// CachedTokens 命中缓存的输入 token（OpenAI 的 cached_tokens /
+	// DeepSeek 的 prompt_cache_hit_tokens / Anthropic 的 cache_read）。
 	CachedTokens int `json:"cachedTokens,omitempty"`
-	TotalTokens  int `json:"totalTokens,omitempty"`
+	// CacheWriteTokens 写入缓存的输入 token（Anthropic cache_creation）；
+	// 与命中分开，避免把「刚写缓存」误报成「缓存命中」。
+	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
+	// ContextTokens 等于 InputTokens：单步请求的输入就是本次上下文占用。
+	ContextTokens int `json:"contextTokens,omitempty"`
+	TotalTokens   int `json:"totalTokens,omitempty"`
 	// ToolCallCount 是这一步响应里请求的工具数量。
 	ToolCallCount int `json:"toolCallCount,omitempty"`
 	// Estimated 表示该步 token 来自估算而非供应商 usage。
@@ -79,5 +102,6 @@ func (r TurnUsageRecord) Totals() TokenUsage {
 		CompletionTokens: r.OutputTokens,
 		TotalTokens:      r.TotalTokens,
 		CachedTokens:     r.CachedTokens,
+		CacheWriteTokens: r.CacheWriteTokens,
 	}.Normalize()
 }

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,33 +40,59 @@ func TestOpenAIUsageOnlyChunk(t *testing.T) {
 	}
 }
 
-// TestOpenAIRetriesRateLimit 确认 429 会在读取流之前重试。
-func TestOpenAIRetriesRateLimit(t *testing.T) {
-	var calls int32
+// TestOpenAIUsageDeepSeekCacheFields 验证 DeepSeek 风格的缓存字段：
+// 它只返回 prompt_cache_hit_tokens / prompt_cache_miss_tokens，
+// 不返回 prompt_tokens_details.cached_tokens。只认后者会恒显示 0% 缓存。
+func TestOpenAIUsageDeepSeekCacheFields(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&calls, 1) == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":"rate limited"}`)
-			return
-		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hi"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":3,"total_tokens":103,"prompt_cache_hit_tokens":80,"prompt_cache_miss_tokens":20}}`+"\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 
-	client := NewClient(Config{BaseURL: server.URL, Model: "mock"}, nil)
+	client := NewClient(Config{BaseURL: server.URL, Model: "deepseek-chat"}, nil)
 	resp, err := client.Chat(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
 	}, nil)
 	if err != nil {
 		t.Fatalf("chat failed: %v", err)
 	}
-	if resp.Text != "ok" {
-		t.Fatalf("unexpected text: %q", resp.Text)
+	if resp.Usage == nil {
+		t.Fatal("expected usage")
 	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Fatalf("expected 2 attempts, got %d", got)
+	if resp.Usage.PromptTokens != 100 || resp.Usage.CachedTokens != 80 {
+		t.Fatalf("unexpected deepseek usage: %+v", resp.Usage)
+	}
+}
+
+// TestOpenAIRateLimitNotRetried 确认 429 直接交给上层，不在读取流之前自动重发。
+//
+// 429 是供应商明确要求降速，自动重试只会加重限流；上层据此停止本轮并提示用户，
+// 由用户决定何时再试。
+func TestOpenAIRateLimitNotRetried(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":"rate limited"}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "mock"}, nil)
+	_, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected 429 to surface")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 APIError, got %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("429 must not be retried automatically, got %d attempts", got)
 	}
 }
 
@@ -101,6 +128,51 @@ func TestOpenAIStreamOptionsFallback(t *testing.T) {
 	}
 	if strings.Contains(bodies[1], "stream_options") {
 		t.Fatalf("fallback request must drop stream_options: %s", bodies[1])
+	}
+}
+
+// TestOpenAIStreamErrorEventSurfaces 确认 HTTP 200 的 SSE error 会变成结构化错误，
+// 而不是被空 choices 吞掉后被上层误判为成功。
+func TestOpenAIStreamErrorEventSurfaces(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"error":{"message":"unsupported model gpt-x","type":"invalid_request_error","code":"model_not_found"}}`+"\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "mock"}, nil)
+	_, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected stream error to surface")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %T: %v", err, err)
+	}
+	if !strings.Contains(apiErr.Body, "unsupported model gpt-x") || !strings.Contains(apiErr.Body, "model_not_found") {
+		t.Fatalf("stream error body lost provider detail: %q", apiErr.Body)
+	}
+}
+
+// TestOpenAIEmptyStreamIsNotSuccess 确认 2xx 空流返回空响应，交由 TurnLoop 判定失败。
+func TestOpenAIEmptyStreamIsNotSuccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "mock"}, nil)
+	resp, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("empty stream should return empty response, not error: %v", err)
+	}
+	if resp.Text != "" || len(resp.ToolCalls) != 0 || resp.Usage != nil {
+		t.Fatalf("expected empty response, got %+v", resp)
 	}
 }
 

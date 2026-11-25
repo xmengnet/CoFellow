@@ -274,13 +274,21 @@ func BuiltinPresetByID(id string) (ProviderPreset, bool) {
 
 // ProviderFromPreset 用内置预设构造一个供应商实例。
 func ProviderFromPreset(preset ProviderPreset) ProviderConfig {
+	models := make([]ModelSpec, len(preset.Models))
+	for i, m := range preset.Models {
+		models[i] = m
+		// 档位切片必须深拷贝：预设之间大量复用同一个 reasoningLMH。
+		// 共享底层数组时，任何一次 JSON 反序列化/编辑都会写穿到所有内置模型，
+		// 表现为「加载一次配置后，别的模型的思考档位也变了」。
+		models[i].ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
+	}
 	return ProviderConfig{
 		ID:       preset.ID,
 		Name:     preset.Name,
 		Logo:     preset.Logo,
 		Protocol: preset.Protocol,
 		BaseURL:  preset.BaseURL,
-		Models:   append([]ModelSpec(nil), preset.Models...),
+		Models:   models,
 		Builtin:  true,
 	}
 }
@@ -366,13 +374,14 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		BaseURL:         p.BaseURL,
 		APIKey:          p.APIKey,
 		ModelName:       model.ID,
+		ProviderID:      p.ID,
 		Protocol:        p.Protocol,
 		Temperature:     c.Model.Temperature,
 		MaxTokens:       model.MaxOutputTokens,
 		ContextWindow:   model.ContextWindow,
 		SupportsVision:  model.SupportsVision,
 		ReasoningLevels: append([]string(nil), model.ReasoningLevels...),
-		ReasoningLevel:  c.Selection.ReasoningLevel,
+		ReasoningLevel:  ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
 	}
 	if cfg.Temperature <= 0 {
 		cfg.Temperature = 0.2

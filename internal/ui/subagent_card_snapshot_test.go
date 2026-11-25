@@ -111,4 +111,31 @@ func TestExportSubagentCardSnapshot(t *testing.T) {
 	panePath := filepath.Join(os.TempDir(), "cofellow_subagent_side_pane.png")
 	savePNG(t, panePath, tt.Image())
 	t.Logf("✨ subagent side pane snapshot: %s", panePath)
+
+	// 设置页与弹窗视图
+	app.OpenSettings(SettingsSectionSubagents)
+	tt.Frame()
+	settingsPath := filepath.Join(os.TempDir(), "cofellow_subagent_settings.png")
+	savePNG(t, settingsPath, tt.Image())
+	t.Logf("✨ subagent settings snapshot: %s", settingsPath)
+
+	// 模型覆盖弹窗
+	subagentModelModalOpen = true
+	subagentModelTargetType = "general-purpose"
+	subagentModelTargetName = "general-purpose"
+	tt.Frame()
+	modelModalPath := filepath.Join(os.TempDir(), "cofellow_subagent_model_modal.png")
+	savePNG(t, modelModalPath, tt.Image())
+	t.Logf("✨ subagent model modal snapshot: %s", modelModalPath)
+	subagentModelModalOpen = false
+
+	// 提示词弹窗
+	subagentViewPromptOpen = true
+	subagentViewPromptTitle = "code-search"
+	subagentViewPromptBody = "You are a code search subagent. Locate the target symbols, definitions, and references, and report exact file paths and line numbers."
+	tt.Frame()
+	promptModalPath := filepath.Join(os.TempDir(), "cofellow_subagent_prompt_modal.png")
+	savePNG(t, promptModalPath, tt.Image())
+	t.Logf("✨ subagent prompt modal snapshot: %s", promptModalPath)
+	subagentViewPromptOpen = false
 }

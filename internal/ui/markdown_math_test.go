@@ -9,7 +9,7 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 本文件锁定标定公式接线（docs/math-rendering-spec.md §6 P0 验收）：
+// 本文件锁定标定公式接线（docs/ui/math-rendering-spec.md §6 P0 验收）：
 // 公式必须被渲染成元素，而不是把 TeX 源码原样吐出来。
 //
 // 判定手段：渲染一帧后读 ui.Texts()。

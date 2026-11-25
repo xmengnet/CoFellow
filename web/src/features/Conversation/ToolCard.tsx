@@ -12,6 +12,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { ToolStepItem } from '../../types';
+import { WebFetchCard, WebSearchCard } from './WebToolCards';
 
 interface ToolCardProps {
   tool: ToolStepItem;
@@ -20,6 +21,17 @@ interface ToolCardProps {
 export const ToolCard: React.FC<ToolCardProps> = ({ tool }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const normalizedName = tool.name.toLowerCase();
+  if (normalizedName === 'websearch' || normalizedName === 'web_search') {
+    return <WebSearchCard tool={tool} />;
+  }
+  if (
+    normalizedName === 'web_fetch' ||
+    normalizedName === 'webfetch' ||
+    normalizedName === 'fetch'
+  ) {
+    return <WebFetchCard tool={tool} />;
+  }
 
   const isRunning = tool.status === 'running';
   const isError = tool.status === 'error';

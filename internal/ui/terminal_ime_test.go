@@ -17,7 +17,7 @@ import (
 //
 // 依据：mygo 的 IME 只在元素声明 TextCaret 时才介入
 // （ui/handler.go:179、internal/linux/surface.go 的 textInput 分支），
-// 这一点在 apps/zcode-go/docs/ui-shell-handoff.md 里也记了一笔。
+// 这一点在 apps/zcode-go/docs/ui/ui-shell-handoff.md 里也记了一笔。
 
 // wantDivider 是终端抽屉顶边的固定色（见 terminal_view.go 的 terminalDividerColor）。
 var wantDivider = color.RGBA{R: 50, G: 52, B: 58, A: 255}

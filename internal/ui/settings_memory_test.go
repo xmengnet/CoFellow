@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/importer/zcode"
 	"zcode-go/internal/memory/store"
 )
 
@@ -261,5 +263,167 @@ func TestFormatMemoryUpdatedAt(t *testing.T) {
 		if got := formatMemoryUpdatedAt(tc.at, now); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestMemoryCatalogResolvesImportedNames 回归：从 ZCode 导入的记忆目录没有登记成项目，
+// 名称仍必须能从源记忆目录名 / 导入记录还原，而不是整片显示成「未关联项目 · 哈希」。
+//
+// 2026-11-26 报障：下拉里 36 个项目有 25 个是裸哈希，根因是名称映射来源只有
+// app.Projects 一处，而导入只搬了记忆目录、没有登记项目。
+func TestMemoryCatalogResolvesImportedNames(t *testing.T) {
+	withTempHome(t)
+
+	// 假家目录：源记忆目录放在 <home>/.zcode/cli/memories/projects 下。
+	home := t.TempDir()
+	zcode.SetUserHomeDir(func() (string, error) { return home, nil })
+	t.Cleanup(func() { zcode.SetUserHomeDir(nil) })
+
+	// 1) 源目录还在：名字来自 <slug>-<hash> 目录名。
+	livePath := filepath.Join(home, "VSCode", "myclash")
+	liveHash := store.ComputeProjectHash(livePath)
+	liveDir := filepath.Join(home, ".zcode", "cli", "memories", "projects", "myclash-"+liveHash)
+	if err := os.MkdirAll(liveDir, 0o755); err != nil {
+		t.Fatalf("mkdir live zcode dir: %v", err)
+	}
+
+	// 2) 源目录已被删：名字只能来自导入记录。
+	goneHash := "0123456789abcdef"
+	importsDir := filepath.Join(config.AppHome(), "imports")
+	if err := os.MkdirAll(importsDir, 0o755); err != nil {
+		t.Fatalf("mkdir imports: %v", err)
+	}
+	record := `{"memories":{"bookorbit-` + goneHash + `/notes.md":true}}`
+	if err := os.WriteFile(filepath.Join(importsDir, "zcode.json"), []byte(record), 0o600); err != nil {
+		t.Fatalf("write import record: %v", err)
+	}
+
+	for _, hash := range []string{liveHash, goneHash} {
+		s, err := store.NewMemoryStore(config.ProjectMemoryDir(hash))
+		if err != nil {
+			t.Fatalf("NewMemoryStore %s: %v", hash, err)
+		}
+		if err := s.SaveMemory(&store.MemoryEntry{
+			Name: "note", Description: "从 ZCode 导入的一条记忆", Type: store.TypeProject, Content: "内容",
+		}); err != nil {
+			t.Fatalf("SaveMemory %s: %v", hash, err)
+		}
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	st := &app.SettingsDraft.MemoryManager
+	app.reloadMemoryCatalog(st)
+
+	byHash := map[string]memoryWorkspace{}
+	for _, ws := range st.Catalog {
+		byHash[ws.Hash] = ws
+	}
+	if got := byHash[liveHash].Label; got != "myclash" {
+		t.Fatalf("源记忆目录名应还原成 myclash，got %q", got)
+	}
+	if got := byHash[goneHash].Label; got != "bookorbit" {
+		t.Fatalf("导入记录应还原成 bookorbit，got %q", got)
+	}
+}
+
+// TestMemoryWorkspaceNameFromPath 独立任务的内部工作区要翻译成人能读的名字，
+// 而不是把 task-20261121-094558 当项目名直接摆出来。
+func TestMemoryWorkspaceNameFromPath(t *testing.T) {
+	taskDir := filepath.Join(config.DefaultWorkspaceDir(), "task-20261121-094558")
+	if got, want := memoryWorkspaceNameFromPath(taskDir), "独立任务 · 2026-11-21 09:45"; got != want {
+		t.Fatalf("task workspace name = %q, want %q", got, want)
+	}
+	if got, want := memoryWorkspaceNameFromPath(config.DefaultWorkspaceDir()), "独立任务"; got != want {
+		t.Fatalf("bare workspace root name = %q, want %q", got, want)
+	}
+	if got, want := memoryWorkspaceNameFromPath("/home/dev/VSCode/CoFellow"), "CoFellow"; got != want {
+		t.Fatalf("normal project name = %q, want %q", got, want)
+	}
+	// 名字相似但不在内部工作区根下：不能被误判成独立任务。
+	if got, want := memoryWorkspaceNameFromPath("/tmp/x/workspace/task-20260101-000000"), "task-20260101-000000"; got != want {
+		t.Fatalf("external look-alike name = %q, want %q", got, want)
+	}
+}
+
+// TestMemoryWorkspacePickerStaysInsideWindow 回归：项目多时选择弹层必须有高度上限
+// 与滚动，不能溢出面板。
+//
+// 2026-11-26 报障：36 个项目时 field.Select 的弹层没有滚动容器，
+// 21 个选项落到窗口外、盖住了下方「存储位置」整块。
+func TestMemoryWorkspacePickerStaysInsideWindow(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	base := t.TempDir()
+	const projectCount = 36
+	for i := 0; i < projectCount; i++ {
+		path := filepath.Join(base, fmt.Sprintf("project-%02d", i))
+		app.Projects = append(app.Projects, &ProjectItem{
+			ID: fmt.Sprintf("p%02d", i), Name: fmt.Sprintf("项目 %02d", i), Path: path,
+		})
+		s, err := store.NewMemoryStore(config.ProjectMemoryDir(store.ComputeProjectHash(path)))
+		if err != nil {
+			t.Fatalf("NewMemoryStore: %v", err)
+		}
+		if err := s.SaveMemory(&store.MemoryEntry{
+			Name: "rule", Description: "描述", Type: store.TypeUser, Content: "内容",
+		}); err != nil {
+			t.Fatalf("SaveMemory: %v", err)
+		}
+	}
+
+	app.OpenSettings(SettingsSectionMemory)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	st := &app.SettingsDraft.MemoryManager
+	selected := st.selectedWorkspace()
+	if selected == nil {
+		t.Fatal("catalog should have a selection after the first frame")
+	}
+	if err := tt.Click(selected.Label); err != nil {
+		t.Fatalf("open workspace picker: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+
+	const viewportHeight = 800
+	for _, ws := range st.Catalog {
+		rect, ok := tt.Find(ws.Label)
+		if !ok || rect.W == 0 || rect.H == 0 {
+			continue // 被滚动区裁掉的选项不会绘制，属正常
+		}
+		if rect.Y < 0 || rect.Y+rect.H > viewportHeight {
+			t.Fatalf("option %q at %+v falls outside the %dpx window", ws.Label, rect, viewportHeight)
+		}
+	}
+
+	// 弹层里必须有搜索框：项目多到要滚时，滚动本身不够用。
+	if _, ok := tt.Find("搜索记忆项目"); !ok {
+		t.Fatal("workspace picker should offer a search field")
+	}
+
+	// 最后一项必须靠滚动可达：只断言「没溢出」会漏掉「大部分选项压根没绘制」。
+	// 被滚动区裁掉的选项 tt.Find 找得到，但矩形为零宽高。
+	visible := func(label string) bool {
+		rect, ok := tt.Find(label)
+		return ok && rect.W > 0 && rect.H > 0
+	}
+	last := st.Catalog[len(st.Catalog)-1]
+	if visible(last.Label) {
+		t.Fatalf("last option %q should be below the fold, not drawn up front", last.Label)
+	}
+	picker, ok := tt.Find(selected.Label)
+	if !ok {
+		t.Fatal("trigger should still be visible")
+	}
+	// 滚轮先给位移，再推进时钟让滚动"滑行"到位（mygo 的滚动是带动画的）。
+	tt.Wheel(picker.X+picker.W/2, picker.Y+picker.H+80, 0, 2000)
+	for i := 0; i < 12 && !visible(last.Label); i++ {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+	}
+	if !visible(last.Label) {
+		t.Fatalf("option %q should be reachable by scrolling the picker", last.Label)
 	}
 }

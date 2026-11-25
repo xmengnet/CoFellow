@@ -10,9 +10,10 @@ import (
 	agentservice "zcode-go/internal/agent/service"
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/session"
 )
 
-// 本文件锁定「过程折叠」的渲染行为（docs/message-stream-rendering-spec.md §3.3）。
+// 本文件锁定「过程折叠」的渲染行为（docs/ui/message-stream-rendering-spec.md §3.3）。
 //
 // 触发场景（用户截图）：一轮里跑了十几个工具，工具卡全堆在上面，
 // 所有旁白与最终答复挤在下面。
@@ -91,7 +92,7 @@ func TestFoldForcedOpenWhileRunning(t *testing.T) {
 	}
 }
 
-// 失败/中断：强制展开并显示「已停止」，保留异常上下文。
+// 失败：强制展开并显示「本轮失败」，保留异常上下文。
 // 注意思考正文仍在它自己的折叠卡里（默认收起），所以这里验证的是
 // 「过程区的工具与旁白可见」，而不是思考正文本身。
 func TestFoldForcedOpenWhenFailed(t *testing.T) {
@@ -101,14 +102,36 @@ func TestFoldForcedOpenWhenFailed(t *testing.T) {
 	texts := renderAssistant(t, m, false)
 	joined := strings.Join(texts, "\n")
 
-	if !strings.Contains(joined, "已停止") {
-		t.Fatalf("stopped header missing: %q", texts)
+	// 执行失败与用户主动停止的标题必须不同：否则用户按了停止键会看到
+	// 「本轮失败」，以为程序出错。
+	if !strings.Contains(joined, "本轮失败") {
+		t.Fatalf("failed header missing: %q", texts)
+	}
+	if strings.Contains(joined, "已停止") {
+		t.Fatalf("failure must not be labelled as user stop: %q", texts)
 	}
 	if !strings.Contains(joined, "读完了，接下来跑测试") {
 		t.Fatalf("failed turn must keep process visible: %q", texts)
 	}
 	if !strings.Contains(joined, "终端") {
 		t.Fatalf("failed turn must keep tool cards visible: %q", texts)
+	}
+}
+
+// 用户主动停止：标题是「已停止」，与执行失败区分。
+func TestFoldShowsStoppedForUserCancel(t *testing.T) {
+	m := multiStepMessage(true)
+	m.Failed = true
+	m.Stopped = true
+	m.ErrorTitle = "已停止本轮响应"
+	texts := renderAssistant(t, m, false)
+	joined := strings.Join(texts, "\n")
+
+	if !strings.Contains(joined, "已停止") {
+		t.Fatalf("stopped header missing: %q", texts)
+	}
+	if strings.Contains(joined, "本轮失败") {
+		t.Fatalf("user cancel must not be labelled as failure: %q", texts)
 	}
 }
 
@@ -243,9 +266,162 @@ func TestResolveAssistantFoldWithMetrics(t *testing.T) {
 		},
 	}
 	fold := resolveAssistantFold(msg)
-	expected := "已工作 12 秒 · ⚡ 42.5 tok/s · 缓存 85.0%"
+	expected := "已工作 12 秒"
 	if fold.Label != expected {
 		t.Fatalf("got label %q, want %q", fold.Label, expected)
+	}
+
+	msgFallback := &ChatMessageItem{
+		Done: true,
+		Metrics: &types.TurnMetrics{
+			DurationText:  "22 秒",
+			TPSText:       "66.7 tok/s",
+			CacheRateText: "98.9%",
+		},
+	}
+	if got := resolveAssistantFold(msgFallback).Label; got != "已工作 22 秒" {
+		t.Fatalf("fallback label = %q, want %q", got, "已工作 22 秒")
+	}
+}
+
+func TestFormatMessageTimeLabel(t *testing.T) {
+	loc := time.Local
+	now := time.Date(2026, 11, 25, 15, 20, 0, 0, loc)
+
+	cases := []struct {
+		name string
+		tm   time.Time
+		want string
+	}{
+		{name: "zero", tm: time.Time{}, want: ""},
+		{name: "today", tm: time.Date(2026, 11, 25, 9, 5, 12, 0, loc), want: "09:05"},
+		{name: "yesterday", tm: time.Date(2026, 11, 24, 21, 30, 0, 0, loc), want: "昨天 21:30"},
+		{name: "same_year", tm: time.Date(2026, 10, 3, 8, 4, 0, 0, loc), want: "10-03 08:04"},
+		{name: "cross_year", tm: time.Date(2025, 12, 31, 23, 59, 0, 0, loc), want: "2025-12-31 23:59"},
+	}
+	for _, tc := range cases {
+		if got := formatMessageTimeLabel(tc.tm, now); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSchemeCFoldHeaderAndBottomMetricsLayout(t *testing.T) {
+	now := time.Now()
+	userTime := time.Date(now.Year(), now.Month(), now.Day(), 10, 12, 5, 0, time.Local)
+	assistTime := time.Date(now.Year(), now.Month(), now.Day(), 10, 13, 27, 0, time.Local)
+
+	app, store, _ := newIsolatedChatApp(t)
+	sess, err := store.CreateSession(".", "方案 C 验证")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	app.CurrentSession = sess
+	app.Draft = false
+
+	assist := multiStepMessage(true)
+	assist.TurnDurationMs = 22 * time.Second
+	assist.CreatedAt = assistTime
+	assist.SourceIndex = 1
+	assist.Metrics = &types.TurnMetrics{
+		DurationText:  "22 秒",
+		TPSText:       "66.7 tok/s",
+		CacheRateText: "98.9%",
+		InputTokens:   12000,
+		CachedTokens:  11868,
+		OutputTokens:  450,
+		TotalTokens:   12450,
+	}
+
+	app.Messages = []*ChatMessageItem{
+		{
+			ID:          1,
+			Role:        types.RoleUser,
+			Text:        "请帮我看下构建情况",
+			Done:        true,
+			SourceIndex: 0,
+			CreatedAt:   userTime,
+		},
+		assist,
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+
+	if strings.Contains(joined, "⚡") {
+		t.Fatalf("emoji ⚡ should be removed under Scheme C: %q", tt.Texts())
+	}
+	foldRect, ok := tt.Find("已工作 22 秒")
+	if !ok {
+		t.Fatalf("expected minimal fold header '已工作 22 秒', got %q", tt.Texts())
+	}
+	userTimeRect, ok := tt.Find("10:12")
+	if !ok {
+		t.Fatalf("expected user timestamp '10:12', got %q", tt.Texts())
+	}
+	editRect, ok := tt.Find("Edit user message")
+	if !ok {
+		t.Fatalf("expected 'Edit user message'")
+	}
+	copyUserRect, ok := tt.Find("Copy user message")
+	if !ok {
+		t.Fatalf("expected 'Copy user message'")
+	}
+	if !(userTimeRect.X < editRect.X && editRect.X < copyUserRect.X) {
+		t.Fatalf("expected user row order [time] [edit] [copy], got x=%.1f, %.1f, %.1f",
+			userTimeRect.X, editRect.X, copyUserRect.X)
+	}
+
+	copyRespRect, ok := tt.Find("Copy response")
+	if !ok {
+		t.Fatalf("expected 'Copy response'")
+	}
+	branchRect, ok := tt.Find("Branch to new chat")
+	if !ok {
+		t.Fatalf("expected 'Branch to new chat'")
+	}
+	assistTimeRect, ok := tt.Find("10:13")
+	if !ok {
+		t.Fatalf("expected assistant timestamp '10:13', got %q", tt.Texts())
+	}
+	metricsRect, ok := tt.Find("66.7 tok/s · 缓存 98.9%")
+	if !ok {
+		t.Fatalf("expected bottom-right metrics '66.7 tok/s · 缓存 98.9%%', got %q", tt.Texts())
+	}
+	if !(copyRespRect.X < branchRect.X && branchRect.X < assistTimeRect.X && assistTimeRect.X < metricsRect.X) {
+		t.Fatalf("expected assistant action bar order [copy][branch][time]...[metrics], got x=%.1f, %.1f, %.1f, %.1f",
+			copyRespRect.X, branchRect.X, assistTimeRect.X, metricsRect.X)
+	}
+	if metricsRect.X <= foldRect.X+foldRect.W {
+		t.Fatalf("expected metrics on right side of action bar (x=%.1f > foldRight=%.1f)",
+			metricsRect.X, foldRect.X+foldRect.W)
+	}
+
+	// 悬停时间戳显示完整日期时间 Tooltip。
+	tt.Move(assistTimeRect.X+assistTimeRect.W/2, assistTimeRect.Y+assistTimeRect.H/2)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(assistTime.Format("2006-01-02 15:04:05")) {
+		t.Fatalf("expected full timestamp tooltip, got %q", tt.Texts())
+	}
+
+	// 悬停右侧性能指标显示 token 明细 Tooltip。
+	tt.Move(metricsRect.X+metricsRect.W/2, metricsRect.Y+metricsRect.H/2)
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("输入 1.2万") || !tt.HasText("输出 450") {
+		t.Fatalf("expected token breakdown tooltip, got %q", tt.Texts())
+	}
+
+	// 零值时间与零指标不渲染占位文本。
+	app.Messages[0].CreatedAt = time.Time{}
+	assist.CreatedAt = time.Time{}
+	assist.Metrics = &types.TurnMetrics{DurationText: "22 秒", TPSText: "0.0 tok/s", CacheRateText: "0%"}
+	app.CurrentSession = &session.Session{ID: sess.ID}
+	tt.Frame()
+	if tt.HasText("10:12") || tt.HasText("10:13") || tt.HasText("tok/s") || tt.HasText("缓存") {
+		t.Fatalf("zero timestamps and zero metrics should not render, got %q", tt.Texts())
 	}
 }
 
@@ -438,5 +614,104 @@ func TestOnSubmissionFinishedWithEmptyPartsHydratesProperly(t *testing.T) {
 	}
 	if !strings.Contains(joined, "查询完毕，共有两个文件。") {
 		t.Fatalf("final answer hidden: %q", tt.Texts())
+	}
+}
+
+func TestMemoryRecallRowCollapsedAndExpandable(t *testing.T) {
+	m := &ChatMessageItem{
+		ID:   2,
+		Role: types.RoleAssistant,
+		Done: true,
+	}
+	appendMemoryRecall(m, []types.RecalledMemoryItem{
+		{Filename: "prefer-pure-go.md", Title: "纯 Go 约束", Description: "禁用 CGO 依赖", Type: "feedback"},
+		{Filename: "zcode-layout.md", Title: "布局规范", Description: "遵循 Lobe tokens", Type: "project"},
+	})
+	appendText(m, "可以直接按纯 Go 方案实现。")
+	rebuildDerived(m)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "怎么实现", Done: true},
+		m,
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "已参考 2 条记忆") {
+		t.Fatalf("expected memory recall row, got %q", tt.Texts())
+	}
+	if strings.Contains(joined, "已工作") {
+		t.Fatalf("unexpected empty work fold when only recall + text exist: %q", tt.Texts())
+	}
+	if strings.Contains(joined, "禁用 CGO 依赖") || strings.Contains(joined, "纯 Go 约束") {
+		t.Fatalf("memory recall details should be collapsed by default: %q", tt.Texts())
+	}
+
+	if err := tt.Click("已参考 2 条记忆"); err != nil {
+		t.Fatalf("click memory recall toggle: %v", err)
+	}
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "纯 Go 约束") || !strings.Contains(joined, "纠偏") || !strings.Contains(joined, "禁用 CGO 依赖") {
+		t.Fatalf("expanded memory details missing: %q", tt.Texts())
+	}
+	if !strings.Contains(joined, "布局规范") || !strings.Contains(joined, "项目") {
+		t.Fatalf("second memory item missing: %q", tt.Texts())
+	}
+
+	if err := tt.Click("已参考 2 条记忆"); err != nil {
+		t.Fatalf("collapse memory recall toggle: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("禁用 CGO 依赖") {
+		t.Fatalf("memory details should hide again after collapse: %q", tt.Texts())
+	}
+}
+
+func TestMemoryRecallWithToolsKeepsRecallOutsideWorkFold(t *testing.T) {
+	m := &ChatMessageItem{
+		ID:             2,
+		Role:           types.RoleAssistant,
+		Done:           true,
+		TurnDurationMs: 12 * time.Second,
+	}
+	appendMemoryRecall(m, []types.RecalledMemoryItem{
+		{Filename: "niri.md", Title: "Niri 环境配置", Description: "KWallet 环境变量", Type: "project"},
+	})
+	appendReasoning(m, "先检查配置")
+	upsertToolStart(m, "c1", "Read", `{"file_path":"binds.kdl"}`)
+	upsertToolEnd(m, "c1", "Read", "ok", false)
+	appendText(m, "已确认原因。")
+	rebuildDerived(m)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "排查一下", Done: true},
+		m,
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	texts := tt.Texts()
+	recallIdx := indexOfText(texts, "已参考 1 条记忆")
+	workIdx := indexOfText(texts, "已工作 12 秒")
+	finalIdx := indexOfText(texts, "已确认原因。")
+	if recallIdx < 0 || workIdx < 0 || finalIdx < 0 {
+		t.Fatalf("missing expected rows: %q", texts)
+	}
+	if !(recallIdx < workIdx && workIdx < finalIdx) {
+		t.Fatalf("unexpected row order recall=%d work=%d final=%d (%q)", recallIdx, workIdx, finalIdx, texts)
+	}
+
+	if err := tt.Click("已参考 1 条记忆"); err != nil {
+		t.Fatalf("click recall row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Niri 环境配置") || tt.HasText("查阅") {
+		t.Fatalf("expanding memory recall must not expand work fold: %q", tt.Texts())
 	}
 }

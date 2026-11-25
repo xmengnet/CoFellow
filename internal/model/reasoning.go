@@ -64,19 +64,6 @@ func reasoningLevelDeclared(level string, levels []string) bool {
 	return false
 }
 
-// downgradeRejectedReasoningLevel 把被端点拒绝的扩展档位降到官方三档内的最高档。
-//
-// 只在服务端明确返回 400 且提到 reasoning 时调用：某些中转的 /models 目录
-// 声明了 xhigh/max/ultra，实际 chat/completions 只接受 low/medium/high。
-// low/medium/high 已是官方档位时不降级（返回空串），让真实参数错误照常暴露。
-func downgradeRejectedReasoningLevel(level string) string {
-	switch normalizeReasoningLevel(level) {
-	case config.ReasoningXHigh, config.ReasoningMax, config.ReasoningUltra:
-		return config.ReasoningHigh
-	}
-	return ""
-}
-
 // anthropicThinkingBudget 把档位换算成 thinking 的 token 预算；不启用时返回 0。
 //
 // 约束（Anthropic 文档）：budget_tokens 必须 ≥1024，且 < max_tokens。

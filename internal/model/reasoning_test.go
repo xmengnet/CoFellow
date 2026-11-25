@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"zcode-go/internal/config"
@@ -143,23 +144,21 @@ func TestOpenAIReasoningEffortRejectsUndeclaredLevel(t *testing.T) {
 	}
 }
 
-// TestOpenAIReasoningEffortDowngradesRejectedExtension 验证：
-// 网关目录声明 max 但端点 400 说 reasoning_effort 不支持时，降为 high 重试一次；
-// 其它 400 不应被吞掉。
-func TestOpenAIReasoningEffortDowngradesRejectedExtension(t *testing.T) {
+// TestOpenAIReasoningEffortNeverDowngraded 验证思考强度不会被静默降级。
+//
+// 回归背景：旧实现在 400 且错误体含 reasoning 时把 max/xhigh/ultra 降到 high
+// 重试一次。档位是用户明确选的，静默换成另一档会让人以为设置生效了却实际没生效；
+// 且 Open Design 这类上游把「输出超限」也包成一句笼统的 400，错误体并不含
+// reasoning 字样，降档分支本来也救不了它。
+func TestOpenAIReasoningEffortNeverDowngraded(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		level, _ := body["reasoning_effort"].(string)
 		got = append(got, level)
-		if level == config.ReasoningMax {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"unsupported reasoning_effort max"}}`))
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: [DONE]\n\n")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"unsupported reasoning_effort max"}}`))
 	}))
 	defer server.Close()
 
@@ -169,21 +168,30 @@ func TestOpenAIReasoningEffortDowngradesRejectedExtension(t *testing.T) {
 		ReasoningLevel:  config.ReasoningMax,
 		ReasoningLevels: []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax},
 	}, nil)
-	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+	_, err := client.Chat(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
-	}, nil); err != nil {
-		t.Fatalf("chat failed after downgrade: %v", err)
+	}, nil)
+	if err == nil {
+		t.Fatal("expected rejected reasoning level to surface")
 	}
-	if len(got) != 2 || got[0] != config.ReasoningMax || got[1] != config.ReasoningHigh {
-		t.Fatalf("request levels = %v, want [max high]", got)
+	// 400 会原样重试一次，但两次请求的档位都必须是用户选的 max——
+	// 关键是不能静默换成 low/medium/high。
+	if len(got) != 2 || got[0] != config.ReasoningMax || got[1] != config.ReasoningMax {
+		t.Fatalf("request levels = %v, want single [max]", got)
 	}
 }
 
-// TestOpenAIReasoningEffortKeepsUnrelatedBadRequest 验证非档位类 400 照常暴露。
+// TestOpenAIReasoningEffortKeepsUnrelatedBadRequest 验证非档位类 400 照常暴露，
+// 且不会被改写成别的档位。
 func TestOpenAIReasoningEffortKeepsUnrelatedBadRequest(t *testing.T) {
 	var attempts int
+	var levels []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		level, _ := body["reasoning_effort"].(string)
+		levels = append(levels, level)
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"invalid model"}}`))
 	}))
@@ -201,12 +209,99 @@ func TestOpenAIReasoningEffortKeepsUnrelatedBadRequest(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unrelated 400 to surface")
 	}
-	if attempts != 1 {
-		t.Fatalf("attempts = %d, want 1 (no reasoning downgrade)", attempts)
+	// 400 会原样重试一次（无法从错误体区分瞬时故障与参数错），
+	// 但请求内容必须完全一致：档位不能被悄悄降级。
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (one plain retry)", attempts)
+	}
+	for i, level := range levels {
+		if level != config.ReasoningMax {
+			t.Fatalf("attempt %d sent level %q, want max", i+1, level)
+		}
 	}
 }
 
-// TestAnthropicThinkingBudgetInRequest 断言 Anthropic 收到 thinking 配置且预算合法。
+// TestOpenAIRetriesUnexplainedBadRequest 验证网关那种不点名字段的 400 会原样重试。
+//
+// 回归背景：Open Design 把上游的瞬时故障包成
+// `400 {"error":{"message":"The request could not be completed."}}`，
+// 错误体既不说字段也不说原因，只能靠重发一次兜住。
+func TestOpenAIRetriesUnexplainedBadRequest(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"The request could not be completed."}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "opendesign/deepseek-v4.1-flash"}, nil)
+	resp, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("chat failed: %v", err)
+	}
+	if resp.Text != "ok" {
+		t.Fatalf("unexpected text: %q", resp.Text)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Fatalf("attempts = %d, want 2 (unexplained 400 should be retried once)", got)
+	}
+}
+
+// TestOpenAIStopsAfterPersistentBadRequest 验证重试次数有上限：
+// 笼统 400 不能无限重发，最多两次就交回上层。
+func TestOpenAIStopsAfterPersistentBadRequest(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"The request could not be completed."}}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "opendesign/deepseek-v4.1-flash"}, nil)
+	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil); err == nil {
+		t.Fatal("expected persistent 400 to surface")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Fatalf("attempts = %d, want 2 (one retry only)", got)
+	}
+}
+
+// TestOpenAIDoesNotRetryRateLimitedBadRequest 验证塞进 400 的限流错误不会被重试。
+//
+// 有些中转把会员并发上限、配额耗尽也塞进 400（magpie 日志里的
+// `400 tier_limit_exceeded: membership concurrency limit exceeded`）。
+// 这类错误重发只会加重限流，与 429 一致：直接交给用户。
+func TestOpenAIDoesNotRetryRateLimitedBadRequest(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"tier_limit_exceeded","message":"Open Design: membership concurrency limit exceeded: 11/10"}}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "opendesign/deepseek-v4.1-flash"}, nil)
+	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil); err == nil {
+		t.Fatal("expected rate-limited 400 to surface")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Fatalf("attempts = %d, want 1 (rate-limited 400 must not be retried)", got)
+	}
+}
+
 func TestAnthropicThinkingBudgetInRequest(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

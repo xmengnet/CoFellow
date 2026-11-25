@@ -122,6 +122,22 @@ func TestClassifyTurnError(t *testing.T) {
 	if netErr.Title != "网络连接失败" || !netErr.Retryable {
 		t.Fatalf("unexpected network classification: %+v", netErr)
 	}
+	// 400 参数错误必须带上 HTTP 状态与原始响应体，且默认不可重试。
+	badReq := classifyTurnError(&model.APIError{
+		StatusCode: 400,
+		Body:       `{"error":{"message":"Invalid value for temperature"}}`,
+	})
+	if badReq.HTTPStatus != 400 || badReq.Retryable {
+		t.Fatalf("unexpected 400 classification: %+v", badReq)
+	}
+	if !strings.Contains(badReq.Title, "HTTP 400") || !strings.Contains(badReq.Detail, "Invalid value for temperature") {
+		t.Fatalf("400 detail lost: %+v", badReq)
+	}
+	// 200 SSE error 走 StatusCode=0，仍应展示为「模型流返回错误」并保留原因。
+	streamErr := classifyTurnError(&model.APIError{Body: "unsupported model gpt-x (code: model_not_found)"})
+	if streamErr.Title != "模型流返回错误" || !strings.Contains(streamErr.Detail, "unsupported model gpt-x") {
+		t.Fatalf("unexpected stream error classification: %+v", streamErr)
+	}
 }
 
 func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {
@@ -294,21 +310,68 @@ func TestP1ComposerSnapshot(t *testing.T) {
 func TestP1ErrorCardSnapshot(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
 	app.Messages = []*ChatMessageItem{{
-		ID:             1,
-		Role:           types.RoleAssistant,
-		Done:           true,
-		SourceIndex:    -1,
-		Failed:         true,
-		ErrorTitle:     "请求过于频繁",
-		ErrorDetail:    "provider returned 429: rate limit exceeded, retry later",
-		ErrorRetryable: true,
-		ErrorOpen:      true,
+		ID:          1,
+		Role:        types.RoleUser,
+		Text:        "请用这个模型生成一个页面",
+		Done:        true,
+		SourceIndex: 0,
+	}, {
+		ID:              2,
+		Role:            types.RoleAssistant,
+		Done:            true,
+		SourceIndex:     -1,
+		Failed:          true,
+		ErrorTitle:      "模型请求失败 · HTTP 400",
+		ErrorSummary:    "Invalid value for 'reasoning_effort': supported values are 'low', 'medium', 'high'",
+		ErrorHTTPStatus: 400,
+		ErrorDetail:     `{"error":{"message":"Invalid value for 'reasoning_effort': supported values are 'low', 'medium', 'high'","type":"invalid_request_error","param":"reasoning_effort","code":"invalid_parameter"}}`,
+		ErrorRetryable:  false,
+		ErrorOpen:       true,
 	}}
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
 	tt.Frame()
-	savePNG(t, "/tmp/cofellow-p1-error.png", tt.Image())
+	savePNG(t, "/tmp/cofellow-p1-error-400.png", tt.Image())
+}
+
+// TestP1TurnFileSummarySnapshot 写出记忆召回行与每轮文件摘要图三布局，便于人工核对层级。
+func TestP1TurnFileSummarySnapshot(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{Role: types.RoleUser, Text: "帮我修一下聊天错误和文件汇总", Done: true, CreatedAt: time.Now().Add(-time.Minute)},
+		{
+			ID: 2, Role: types.RoleAssistant, Done: true,
+			TurnDurationMs: 24 * time.Second,
+			Parts: []MessagePart{
+				{
+					Kind: PartMemoryRecall,
+					MemoryRecall: &MemoryRecallItem{
+						Items: []types.RecalledMemoryItem{
+							{Filename: "prefer-pure-go.md", Title: "纯 Go 无 CGO 约束", Type: "feedback"},
+							{Filename: "zcode-ui.md", Title: "Lobe Token 规范", Type: "project"},
+						},
+					},
+				},
+				{Kind: PartText, Text: "已经补上错误详情和本轮文件摘要。\n\n- 400 会显示原始响应体\n- 每轮结束后显示改动文件"},
+			},
+			FileChangesOpen: false,
+			FileChanges: []*TurnFileChange{
+				{Path: "apps/zcode-go/internal/model/openai.go", FileName: "openai.go", Operation: "edited", Added: 18, Removed: 2},
+				{Path: "apps/zcode-go/internal/ui/conversation.go", FileName: "conversation.go", Operation: "edited", Added: 24, Removed: 1},
+				{Path: "apps/zcode-go/internal/ui/turn_file_summary.go", FileName: "turn_file_summary.go", Operation: "created", Added: 132, Removed: 0},
+				{Path: "apps/zcode-go/internal/ui/side_pane.go", FileName: "side_pane.go", Operation: "edited", Added: 42, Removed: 4},
+				{Path: "apps/zcode-go/internal/ui/side_pane_view.go", FileName: "side_pane_view.go", Operation: "edited", Added: 15, Removed: 6},
+			},
+		},
+	}
+	tt := ui.NewTesterWith(app.View, 1280, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+	savePNG(t, "/tmp/cofellow-p1-file-summary.png", tt.Image())
 }
 
 // TestSlashMenuSelectionInsertsCommand 验证点击候选项会把命令写回输入框。

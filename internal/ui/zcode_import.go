@@ -20,7 +20,7 @@ import (
 //   - 首启引导页（renderOnboarding）
 //   - 设置 → 数据与统计 → 导入 ZCode 数据（renderSettingsImport）
 //
-// 规则与状态所有权见 docs/zcode-import-onboarding-spec.md。
+// 规则与状态所有权见 docs/status/zcode-import-onboarding-spec.md。
 //
 // 关键约束：源数据目录只读；导入幂等由 importer 内部的导入记录保证；
 // 检测结果缓存 1 秒，避免每帧扫描记忆目录与 500MB 的 SQLite 库。

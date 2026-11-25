@@ -89,6 +89,7 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		BaseURL:     baseURL,
 		APIKey:      apiKey,
 		Model:       modelName,
+		ProviderID:  cfg.ProviderID,
 		Temperature: cfg.Temperature,
 		MaxTokens:   cfg.MaxTokens,
 		// 思考档位必须随配置进客户端：此前这里只传四类基础参数，

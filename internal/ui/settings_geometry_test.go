@@ -8,7 +8,7 @@ import (
 	"zcode-go/internal/config"
 )
 
-// 本文件回归 docs/settings-spec.md §10（设置弹窗自适应几何）与 §11（模型设置页版式）。
+// 本文件回归 docs/config/settings-spec.md §10（设置弹窗自适应几何）与 §11（模型设置页版式）。
 
 // TestSettingsPanelSizeFollowsWindow 面板尺寸随窗口变化，不再固定：
 // 旧实现是 92% × 88% 夹在 720…1180 / 820，1920 上只有 920 宽、900 上被 min 顶到贴边。

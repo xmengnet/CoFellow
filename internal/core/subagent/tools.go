@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"zcode-go/internal/tools"
 )
 
@@ -18,6 +19,22 @@ func NewAgentTool(manager *Manager) *AgentTool {
 }
 
 func (t *AgentTool) Metadata() tools.ToolMetadata {
+	subagentDesc := "子智能体角色类型: 'general-purpose' (通用), 'explore' (只读探索), 'code-search' (代码搜索)"
+	if t.manager != nil {
+		enabledSpecs := t.manager.ListEnabledSpecs()
+		if len(enabledSpecs) > 0 {
+			var parts []string
+			for _, s := range enabledSpecs {
+				desc := s.Description
+				if len(desc) > 20 {
+					desc = desc[:20] + "..."
+				}
+				parts = append(parts, fmt.Sprintf("'%s' (%s)", s.Type, desc))
+			}
+			subagentDesc = "子智能体角色类型: " + strings.Join(parts, ", ")
+		}
+	}
+
 	return tools.ToolMetadata{
 		Name:         "Agent",
 		Category:     "多智能体",
@@ -38,7 +55,7 @@ func (t *AgentTool) Metadata() tools.ToolMetadata {
 				},
 				"subagent_type": map[string]interface{}{
 					"type":        "string",
-					"description": "子智能体角色类型: 'general-purpose' (通用), 'explore' (只读探索), 'code-search' (代码搜索)",
+					"description": subagentDesc,
 				},
 				"run_in_background": map[string]interface{}{
 					"type":        "boolean",
@@ -99,12 +116,30 @@ func (t *AgentTool) ClassifyCall(input json.RawMessage) (readOnly, concurrentSaf
 	if opts.RunInBackground {
 		return true, true
 	}
-	switch opts.SubagentType {
-	case TypeExplore, TypeCodeSearch:
-		return true, true
-	default:
-		return false, false
+	subType := opts.SubagentType
+	if subType == "" {
+		subType = TypeGeneralPurpose
 	}
+	if subType == TypeExplore || subType == TypeCodeSearch {
+		return true, true
+	}
+	if t.manager != nil {
+		if spec, ok := t.manager.GetSpec(subType); ok {
+			if len(spec.AllowedTools) > 0 {
+				allReadOnly := true
+				for _, toolName := range spec.AllowedTools {
+					if toolName != "read" && toolName != "diff" && toolName != "search" && toolName != "grep" {
+						allReadOnly = false
+						break
+					}
+				}
+				if allReadOnly {
+					return true, true
+				}
+			}
+		}
+	}
+	return false, false
 }
 
 // 编译期断言：AgentTool 必须实现调度器的按调用分类接口。

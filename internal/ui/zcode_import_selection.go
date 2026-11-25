@@ -14,7 +14,7 @@ import (
 //     避免出现「父项勾了但子项没勾」这类自相矛盾的状态；
 //   - 所有写操作都只改集合，渲染层每帧重新计算外观。
 //
-// 规范：docs/zcode-import-onboarding-spec.md §2.7 / §4。
+// 规范：docs/status/zcode-import-onboarding-spec.md §2.7 / §4。
 
 // importSelectionState 是导入分区的勾选状态。
 //

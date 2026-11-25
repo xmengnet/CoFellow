@@ -310,3 +310,22 @@ func TestWebSearchProviderConfig_EnvFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestWebSearchConfigNormalize_TavilyDepth 钉住深度字段的归一化：
+// advanced 原样保留，空值/非法值回落到 basic（GUI 不跟随环境变量）。
+func TestWebSearchConfigNormalize_TavilyDepth(t *testing.T) {
+	cfg := WebSearchConfig{TavilySearchDepth: "ADVANCED", TavilyExtractDepth: "deep"}
+	cfg.Normalize()
+	if cfg.TavilySearchDepth != WebSearchDepthAdvanced {
+		t.Fatalf("search depth = %q, want advanced", cfg.TavilySearchDepth)
+	}
+	if cfg.TavilyExtractDepth != WebSearchDepthBasic {
+		t.Fatalf("extract depth = %q, want basic", cfg.TavilyExtractDepth)
+	}
+
+	cfg = WebSearchConfig{}
+	cfg.Normalize()
+	if cfg.TavilySearchDepth != WebSearchDepthBasic || cfg.TavilyExtractDepth != WebSearchDepthBasic {
+		t.Fatalf("empty depths must fall back to basic: %+v", cfg)
+	}
+}

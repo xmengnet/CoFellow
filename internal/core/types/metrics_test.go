@@ -48,6 +48,7 @@ func TestComputeTurnMetrics(t *testing.T) {
 		ToolErrors:   1,
 		Steps: []types.StepUsage{
 			{DurationMs: 2000, OutputTokens: 200},
+			{InputTokens: 5000, ContextTokens: 10000},
 		},
 		Tools: []types.ToolCallStat{
 			{Name: "bash", DurationMs: 300, Failed: false},
@@ -80,7 +81,8 @@ func TestComputeTurnMetrics(t *testing.T) {
 		t.Errorf("tps text = %s, want 100.0 tok/s", m.TPSText)
 	}
 
-	// 4. 验证窗口占用: 10000 / 100000 = 10%
+	// 4. 验证窗口占用：取最后一步 ContextTokens=10000 / 100000 = 10%，
+	// 而不是整轮累加 InputTokens。
 	if m.ContextRatio < 0.099 || m.ContextRatio > 0.101 {
 		t.Errorf("context ratio = %f, want 0.10", m.ContextRatio)
 	}
@@ -106,5 +108,20 @@ func TestComputeTurnMetrics(t *testing.T) {
 	}
 	if readStat.CountRatio != 0.25 {
 		t.Errorf("read count ratio = %f, want 0.25", readStat.CountRatio)
+	}
+}
+
+// TestComputeTurnMetricsSuppressesCacheRateForEstimated 估算轮没有可信缓存字段，
+// 不能显示成 0%；否则用户会把「供应商没返回 usage」误判为缓存失效。
+func TestComputeTurnMetricsSuppressesCacheRateForEstimated(t *testing.T) {
+	rec := types.TurnUsageRecord{
+		InputTokens: 512839, TotalTokens: 512839, Estimated: true,
+	}
+	m := types.ComputeTurnMetrics(rec, 1048576)
+	if m.CacheRateText != "" {
+		t.Fatalf("estimated turn must not expose cache rate, got %q", m.CacheRateText)
+	}
+	if m.ContextRatio <= 0 {
+		t.Fatalf("estimated turn should still expose context occupancy: %+v", m)
 	}
 }

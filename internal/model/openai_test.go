@@ -62,7 +62,7 @@ func TestClient_StreamingAndToolCallsCoalescing(t *testing.T) {
 
 	// 流归属是 fail-closed：只有 ctx 里带 sink 的调用才会产生事件。
 	// 裸 context.Background() 代表「内部辅助调用」（记忆召回/提炼），必须静默；
-	// 语义见 docs/message-stream-rendering-spec.md §3.1 与 stream_scope_test.go。
+	// 语义见 docs/ui/message-stream-rendering-spec.md §3.1 与 stream_scope_test.go。
 	ctx := types.WithTurnSink(context.Background(), sink)
 	messages := []types.ModelMessage{
 		{

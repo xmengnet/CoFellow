@@ -23,7 +23,7 @@ import (
 // 现状问题：旧版 ImportSessionFromFile 期望一个并不存在的「ZCode 会话 JSON 文件」
 // 格式（{id,title,createdAt,messages}），没有任何真实数据源能产出它，等于空转。
 // 真实会话保存在 ~/.zcode/cli/db/db.sqlite 的 session / message / part 三张表里，
-// 必须解析 SQLite 才能拿到（见 docs/zcode-import-onboarding-spec.md §1、§7）。
+// 必须解析 SQLite 才能拿到（见 docs/status/zcode-import-onboarding-spec.md §1、§7）。
 
 const (
 	// sqliteRelativePath 会话库相对于 ZCode 根目录的位置。
@@ -304,16 +304,24 @@ func listZCodeSessions(db *sql.DB, limit int) ([]sqliteSessionRow, error) {
 // model-only 的系统注入、reasoning、tool、timeline 等中间态。
 // 同一条消息里的多条 text 以空行拼接，与 hydrateMessages 的合并规则一致。
 func loadZCodeMessages(db *sql.DB, sessionID string) ([]types.ModelMessage, error) {
-	msgRows, err := db.Query(`SELECT id, data FROM message
+	msgRows, err := db.Query(`SELECT id, time_created, data FROM message
 	                          WHERE session_id = ? ORDER BY sequence, time_created, id`, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	type msgEntry struct{ id, role string }
+	type msgEntry struct {
+		id          string
+		role        string
+		timeCreated int64
+	}
 	var entries []msgEntry
 	for msgRows.Next() {
-		var id, data string
-		if err := msgRows.Scan(&id, &data); err != nil {
+		var (
+			id          string
+			timeCreated int64
+			data        string
+		)
+		if err := msgRows.Scan(&id, &timeCreated, &data); err != nil {
 			_ = msgRows.Close()
 			return nil, err
 		}
@@ -325,7 +333,7 @@ func loadZCodeMessages(db *sql.DB, sessionID string) ([]types.ModelMessage, erro
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		entries = append(entries, msgEntry{id: id, role: role})
+		entries = append(entries, msgEntry{id: id, role: role, timeCreated: timeCreated})
 	}
 	_ = msgRows.Close()
 	if err := msgRows.Err(); err != nil {
@@ -371,8 +379,9 @@ func loadZCodeMessages(db *sql.DB, sessionID string) ([]types.ModelMessage, erro
 			role = types.RoleUser
 		}
 		out = append(out, types.ModelMessage{
-			Role:    role,
-			Content: types.NewTextContent(strings.Join(chunks, "\n\n")),
+			Role:      role,
+			Content:   types.NewTextContent(strings.Join(chunks, "\n\n")),
+			CreatedAt: timeFromMillis(e.timeCreated),
 		})
 	}
 	return out, nil

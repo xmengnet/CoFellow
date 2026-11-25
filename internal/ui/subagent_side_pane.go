@@ -93,7 +93,13 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 		ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(8).
 			Padding(12, 16).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 			Children(func() {
-				display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
+				icon := lucide.Bot()
+				spinning := false
+				if data.Status == "Running" {
+					icon = lucide.LoaderCircle()
+					spinning = true
+				}
+				display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary)
 				if label := subagentTypeLabel(data.SubagentType); label != "" {
 					// 与消息流里的子代理卡保持一致用 Gray：类型不是运行状态，
 					// 用 Processing 蓝会和 Running 徽标撞语义（同一屏上两种蓝）。
@@ -101,6 +107,11 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 				}
 				display.Text(c, data.Description, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 				ui.Spacer(c)
+				if data.Status == "Running" && data.Steps > 0 {
+					display.Text(c, fmt.Sprintf("第 %d 步", data.Steps), display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption,
+					})
+				}
 				display.Tag(c, data.Status, display.TagProps{
 					Size: theme.Small, Color: subagentStatusTagColor(data.Status),
 				})
@@ -137,9 +148,16 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 						display.Text(c, "报告", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 						display.Text(c, data.Report, display.TextProps{FontSize: FontBody})
 					} else if data.RecentText != "" {
-						display.Text(c, "最近活动", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-						display.Text(c, data.RecentText, display.TextProps{
-							FontSize: FontSmall,
+						label := "实时输出"
+						if data.Status == "Running" && data.Steps > 0 {
+							label = fmt.Sprintf("实时输出 · 第 %d 步", data.Steps)
+						}
+						display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+						ui.Column(c).FillWidth().Padding(10, 12).Radius(6).
+							Background(tk.FillTertiary).Border(1, tk.BorderSecondary).Children(func() {
+							display.Text(c, data.RecentText, display.TextProps{
+								FontSize: FontSmall,
+							})
 						})
 					}
 					if data.Report == "" && data.RecentText == "" && data.Prompt == "" {

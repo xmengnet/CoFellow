@@ -176,6 +176,38 @@ func TestListRemoteModelsParsesMetadata(t *testing.T) {
 	}
 }
 
+// TestListRemoteModelsDoesNotInventReasoningLevels 验证只有 reasoning=true、
+// 没有档位列表的模型不会被补成 low/medium/high。
+//
+// 回归背景：网关（以及 Magpie 插件目录里 efforts 为空的模型）用 reasoning=true
+// 表示「这个模型会思考」，但不代表「档位可选」。旧实现按三档兜底，等于凭空造出
+// 一档能力并让请求层真的下发 reasoning_effort；严格校验的上游会因此 400。
+// 原版 ZCode 对这类模型只给 disabled/enabled 两档且 map 为空（请求体不加字段）。
+func TestListRemoteModelsDoesNotInventReasoningLevels(t *testing.T) {
+	const body = `{"data":[
+		{"id":"agy-cli/gpt-oss-120b","reasoning":true,"supported_parameters":["tools","reasoning"]},
+		{"id":"auto/glm-5.2","reasoning":true,"reasoning_levels":[]},
+		{"id":"plain-model"}
+	]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "sk-test", Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, m := range models {
+		if len(m.ReasoningLevels) != 0 {
+			t.Fatalf("%s must not get invented reasoning levels, got %v", m.ID, m.ReasoningLevels)
+		}
+	}
+}
+
 // TestListRemoteModelsTextOnlyNotVision 验证纯文本模型不被误判为视觉模型。
 func TestListRemoteModelsTextOnlyNotVision(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -83,6 +83,7 @@ func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
 		// Mermaid 流程图走纯 Go 自研引擎（见 markdown_mermaid.go 与 pkg/mermaid）；不支持时自动降级。
 		Code: map[string]func(c *ui.Context, b *mmd.CodeBlockView){
 			"mermaid": app.mermaidCodeBlock,
+			"svg":     app.svgCodeBlock,
 		},
 	}
 }

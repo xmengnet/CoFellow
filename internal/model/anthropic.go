@@ -152,6 +152,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 	var finalText strings.Builder
 	var usage types.TokenUsage
 	toolsMap := make(map[int]*anthropicToolAccum)
+	stopReason := ""
 
 streamLoop:
 	for {
@@ -163,9 +164,10 @@ streamLoop:
 			var partialResp *loop.ModelStepResponse
 			if finalText.Len() > 0 || len(toolsMap) > 0 || finalReasoning.Len() > 0 {
 				partialResp = &loop.ModelStepResponse{
-					Reasoning: finalReasoning.String(),
-					Text:      finalText.String(),
-					ToolCalls: assembleAnthropicToolCalls(toolsMap),
+					Reasoning:    finalReasoning.String(),
+					Text:         finalText.String(),
+					ToolCalls:    assembleAnthropicToolCalls(toolsMap),
+					FinishReason: stopReason,
 				}
 				if !usage.IsZero() {
 					partialResp.Usage = &usage
@@ -195,11 +197,15 @@ streamLoop:
 				u := event.Message.Usage
 				usage.PromptTokens = u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
 				usage.CachedTokens = u.CacheReadInputTokens
+				usage.CacheWriteTokens = u.CacheCreationInputTokens
 			}
 
 		case "message_delta":
 			if event.Usage != nil && event.Usage.OutputTokens > 0 {
 				usage.CompletionTokens = event.Usage.OutputTokens
+			}
+			if event.Delta.StopReason != "" {
+				stopReason = event.Delta.StopReason
 			}
 
 		case "content_block_start":
@@ -233,10 +239,28 @@ streamLoop:
 			break streamLoop
 
 		case "error":
-			if event.Error != nil && event.Error.Message != "" {
-				return nil, fmt.Errorf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message)
+			var partialResp *loop.ModelStepResponse
+			if finalText.Len() > 0 || len(toolsMap) > 0 || finalReasoning.Len() > 0 {
+				partialResp = &loop.ModelStepResponse{
+					Reasoning:    finalReasoning.String(),
+					Text:         finalText.String(),
+					ToolCalls:    assembleAnthropicToolCalls(toolsMap),
+					FinishReason: stopReason,
+				}
+				if !usage.IsZero() {
+					partialResp.Usage = &usage
+				}
 			}
-			return nil, fmt.Errorf("anthropic stream error")
+			if event.Error != nil && event.Error.Message != "" {
+				// APIError 让上层统一拿到结构化错误：普通字符串会被分类成「网络失败」或
+				// 「本轮失败」，丢失供应商原始原因与状态上下文。
+				return partialResp, &APIError{
+					Provider:   "anthropic",
+					StatusCode: 0,
+					Body:       fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message),
+				}
+			}
+			return partialResp, &APIError{Provider: "anthropic", Body: "anthropic stream error"}
 		}
 	}
 
@@ -248,9 +272,10 @@ streamLoop:
 
 	usage = usage.Normalize()
 	result := &loop.ModelStepResponse{
-		Reasoning: finalReasoning.String(),
-		Text:      finalText.String(),
-		ToolCalls: toolCalls,
+		Reasoning:    finalReasoning.String(),
+		Text:         finalText.String(),
+		ToolCalls:    toolCalls,
+		FinishReason: stopReason,
 	}
 	if !usage.IsZero() {
 		result.Usage = &usage

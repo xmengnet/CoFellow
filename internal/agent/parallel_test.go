@@ -11,7 +11,7 @@ import (
 	"zcode-go/internal/tools"
 )
 
-// 本文件回归多会话并行（docs/p1-session-seat-steps.md S5 的核心风险）：
+// 本文件回归多会话并行（docs/kernel/p1-session-seat-steps.md S5 的核心风险）：
 // 不同工作区的会话必须能**同时**执行轮次，而不是阻塞在共享 TurnLoop 的 turnMu 上。
 //
 // 串行化的症状是：界面停在 Thinking...，直到另一个会话跑完，且没有任何提示——

@@ -17,12 +17,14 @@ import (
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
+	sessionstore "zcode-go/internal/session"
 )
 
 // stubRunner 是最小可用的 TurnRunner 桩：记录调用次数，可选闸门控制时序。
 type stubRunner struct {
 	mu      sync.Mutex
 	started int
+	added   []types.ModelMessage
 	gate    chan struct{} // 非 nil 时阻塞到关闭或 ctx 取消
 }
 
@@ -62,8 +64,19 @@ func (r *stubRunner) ExecuteTurnWithContent(ctx context.Context, content types.M
 		Role:    types.RoleAssistant,
 		Content: types.NewTextContent("ok"),
 	})
+	r.mu.Lock()
+	r.added = append(r.added, history[len(history)-1])
+	r.mu.Unlock()
 	return history, nil
 }
+
+func (r *stubRunner) TurnAddedMessages() []types.ModelMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]types.ModelMessage(nil), r.added...)
+}
+
+func (r *stubRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
 
 func (r *stubRunner) startCount() int {
 	r.mu.Lock()
@@ -96,6 +109,100 @@ func newTestService(runner *stubRunner) *Service {
 		Runners: func(sessionID, workspacePath string) agentsession.TurnRunner { return runner },
 	})
 }
+
+// TestExecuteCompactedTurnKeepsTranscript 是方案 B 的端到端回归：
+// runner 模拟“模型只看到 summary + 尾段”，但落盘的 transcript 必须仍含全部原始消息。
+func TestExecuteCompactedTurnKeepsTranscript(t *testing.T) {
+	dir := t.TempDir()
+	store, err := sessionstore.NewSessionStore(dir)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	sess := &sessionstore.Session{
+		ID: "sess_compact",
+		Messages: []types.ModelMessage{
+			{Role: types.RoleUser, Content: types.NewTextContent("old-q")},
+			{Role: types.RoleAssistant, Content: types.NewTextContent("old-a")},
+			{Role: types.RoleUser, Content: types.NewTextContent("recent-q")},
+		},
+	}
+	types.EnsureMessageIDs(sess.Messages, sess.ID)
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	runner := &compactRunner{boundary: &types.CompactBoundary{
+		Summary:         "summary of old work",
+		CoverFromID:     sess.Messages[0].ID,
+		CoverToID:       sess.Messages[1].ID,
+		PreservedFromID: sess.Messages[2].ID,
+	}}
+	svc := New(Deps{
+		Store:   store,
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+	})
+	if _, err := svc.Execute(context.Background(), newSub(sess.ID, "new-q")); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	// 3 条原始 + 提交阶段追加的 new-q + 本轮 assistant。
+	if len(loaded.Messages) != 5 {
+		t.Fatalf("transcript must keep all originals, got %d", len(loaded.Messages))
+	}
+	// summary + 保留段（recent-q）+ 本轮新增（new-q, new-a）
+	if len(loaded.ActiveContext) != 4 {
+		t.Fatalf("projection should be summary + preserved tail + new msgs, got %d", len(loaded.ActiveContext))
+	}
+	if loaded.ActiveContext[0].Role != types.RoleSystem {
+		t.Fatalf("projection must start with summary system message")
+	}
+	if loaded.ActiveContext[1].Content.Text != "recent-q" ||
+		loaded.ActiveContext[3].Content.Text != "new-a" {
+		t.Fatalf("projection tail mismatch: %+v", loaded.ActiveContext)
+	}
+}
+
+// compactRunner 模拟一次触发预算裁剪的轮次：模型只看到投影，新增 assistant + tool 落盘。
+type compactRunner struct {
+	boundary *types.CompactBoundary
+	added    []types.ModelMessage
+}
+
+func (r *compactRunner) ExecuteTurnWithContent(_ context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
+	// 真实 TurnLoop 不会把「提交阶段已写入的用户消息」再记一次增量；
+	// 这里只模拟本轮新产生的 assistant 回复。
+	r.added = []types.ModelMessage{
+		{Role: types.RoleAssistant, Content: types.NewTextContent("new-a")},
+	}
+	return append(history, r.added...), nil
+}
+
+func (r *compactRunner) TurnAddedMessages() []types.ModelMessage { return r.added }
+func (r *compactRunner) TurnCompactBoundary() *types.CompactBoundary {
+	return r.boundary
+}
+func (r *compactRunner) Steer(types.ModelMessageContent) error                { return nil }
+func (r *compactRunner) SetModel(loop.ModelClient)                            {}
+func (r *compactRunner) SetModelInfo(string, string)                          {}
+func (r *compactRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}
+func (r *compactRunner) SetMemory(loop.MemoryRetriever, loop.MemoryExtractor) {}
+func (r *compactRunner) HasMemory() bool                                      { return false }
+func (r *compactRunner) ModelIdentity() (string, string)                      { return "", "" }
+func (r *compactRunner) ResetMachine()                                        {}
+func (r *compactRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
+	return types.TurnUsageRecord{Status: status}
+}
+func (r *compactRunner) LastTurnUsage() types.TokenUsage { return types.TokenUsage{} }
+func (r *compactRunner) LastPromptTokens() int           { return 0 }
+func (r *compactRunner) LastContextBreakdown() types.ContextBreakdown {
+	return types.ContextBreakdown{}
+}
+
+var _ agentsession.TurnRunner = (*compactRunner)(nil)
 
 // newSub 构造一条最小提交。
 func newSub(sessionID, text string) Submission {

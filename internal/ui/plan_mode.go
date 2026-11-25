@@ -8,11 +8,12 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/plan"
 )
 
 // 权限档位与计划模式的状态管理与写入。
 //
-// 这两个是**独立事实**（规则见 docs/settings-spec.md §7）：
+// 这两个是**独立事实**（规则见 docs/config/settings-spec.md §7）：
 //   - 档位（permission.mode）：决定工具的允许/询问/拒绝，取值 build/guarded/yolo/edit；
 //   - 计划开关（permission.planEnabled）：只表示「下一个任务是否从计划开始」。
 //
@@ -24,16 +25,50 @@ import (
 // 关闭计划开关都必须退出运行态，否则会话顶部一直挂着计划卡片。
 // 但**档位与 planEnabled 都是配置事实，切会话不重置它们**。
 
-// resetPlanStateLocked 清理计划模式的会话运行态（调用方需持有 app.mu）。
+// resetPlanStateLocked 清理计划模式的界面运行态（调用方需持有 app.mu）。
 //
-// 只退出 plan.Controller 的会话态，不碰 PermissionMode 与 PlanEnabled：
-// 这两个是用户配置，切会话不该把它们改掉。
+// 多会话注册表（PlanReg != nil）下各会话持有独立 PlanController，切会话只重置 UI 投影，
+// 不能调 LeavePlanMode 误杀原会话仍在后台挂起的审批或提问。
+// 仅在无注册表的单例兼容路径（PlanReg == nil）下才复位全局 PlanCtrl。
 func (app *ChatApp) resetPlanStateLocked() {
-	if ctrl := app.currentPlanCtrlLocked(); ctrl != nil {
-		ctrl.LeavePlanMode()
+	if app.PlanReg == nil && app.PlanCtrl != nil {
+		app.PlanCtrl.LeavePlanMode()
 	}
 	app.PlanExpanded = false
 	app.SelectedAnswers = make(map[string]string)
+	app.QuestionFlow = QuestionFlowState{}
+}
+
+// QuestionFlowState 是澄清提问的纯 UI 进度：同一批问题共享 RequestID，
+// Index 指向当前展示的题目。底层 ask.Controller 仍一次等待、一次提交；
+// 这里只负责把多题拆成一页一题，避免所有问题同时铺开。
+type QuestionFlowState struct {
+	RequestID string
+	Index     int
+}
+
+// prepareQuestionFlow 在渲染前对齐当前提问批次并夹取题号。
+//
+// 规则：
+//   - 没有待答问题：清空进度，但不改写 SelectedAnswers（提交路径需要先读后清）；
+//   - RequestID 变化：题号归零并清空上一批答案，防止旧进度污染新提问；
+//   - 同一批次：保留题号和已选答案，只把越界题号夹回合法范围。
+func (app *ChatApp) prepareQuestionFlow(requestID string, questions []plan.Question) []plan.Question {
+	if len(questions) == 0 {
+		app.QuestionFlow = QuestionFlowState{}
+		return nil
+	}
+	if app.QuestionFlow.RequestID != requestID {
+		app.QuestionFlow = QuestionFlowState{RequestID: requestID, Index: 0}
+		app.SelectedAnswers = make(map[string]string)
+	}
+	if app.QuestionFlow.Index < 0 {
+		app.QuestionFlow.Index = 0
+	}
+	if app.QuestionFlow.Index >= len(questions) {
+		app.QuestionFlow.Index = len(questions) - 1
+	}
+	return questions
 }
 
 // normalizePermissionMode 把任意输入收敛为合法档位，空值/未知值回落到配置默认。

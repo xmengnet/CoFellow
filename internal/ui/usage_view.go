@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	corecontext "zcode-go/internal/core/context"
@@ -17,12 +18,111 @@ import (
 // 逐会话 LoadSession（渲染路径上两次全量读盘），会话一多设置页就掉帧。
 // 现在渲染只读 Snapshot，扫描在后台协程里做，结果经 Dispatcher 回写；
 // 失效条件见 invalidateUsageStats。
+//
+// 并发约定：本结构被三处访问——渲染路径（UI 线程）、扫描协程、轮次收尾回调，
+// 三者不保证同一线程（Dispatcher 为 nil 时扫描协程会直接改状态，测试与
+// 无窗口模式即如此）。因此状态自带一把锁，**所有字段读写都必须经方法**，
+// 不要绕过它直接摸字段：数据竞争检测会因此报错（go test -race）。
 type usageStatsState struct {
-	Loaded   bool        // 快照是否已就绪
-	Range    usage.Range // 当前范围（7d / 30d / all）
+	mu       sync.Mutex
+	loaded   bool        // 快照是否已就绪
+	rang     usage.Range // 当前范围（7d / 30d / all）
+	snapshot usage.Snapshot
+	scanning bool   // 后台扫描进行中
+	scanErr  string // 扫描失败原因
+}
+
+// usageStatsView 是渲染路径使用的一次性快照，避免渲染期间被扫描协程改动。
+type usageStatsView struct {
+	Loaded   bool
+	Range    usage.Range
 	Snapshot usage.Snapshot
-	Scanning bool   // 后台扫描进行中
-	ScanErr  string // 扫描失败原因
+	Scanning bool
+	ScanErr  string
+}
+
+// view 取一致性快照（渲染路径只调它，不直接读字段）。
+func (s *usageStatsState) view() usageStatsView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return usageStatsView{
+		Loaded:   s.loaded,
+		Range:    s.rang,
+		Snapshot: s.snapshot,
+		Scanning: s.scanning,
+		ScanErr:  s.scanErr,
+	}
+}
+
+// setRangeIfEmpty 在范围为未设置时补默认值，返回最终生效的范围。
+func (s *usageStatsState) setRangeIfEmpty(def usage.Range) usage.Range {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rang == "" {
+		s.rang = def
+	}
+	return s.rang
+}
+
+// setRange 切换范围（用户点 tab）。
+func (s *usageStatsState) setRange(r usage.Range) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rang = r
+}
+
+// beginScan 标记扫描开始，返回本次扫描使用的范围与是否真的接管了扫描。
+//
+// 返回 false 表示已有扫描在跑（或已加载），调用方不应重复起协程。
+func (s *usageStatsState) beginScan(def usage.Range) (usage.Range, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rang == "" {
+		s.rang = def
+	}
+	if s.scanning {
+		return s.rang, false
+	}
+	s.scanning = true
+	s.scanErr = ""
+	return s.rang, true
+}
+
+// finishScan 回写扫描结果。
+//
+// rangeAtStart 是发起扫描时的范围；若用户期间切了范围则丢弃结果，
+// 由下一帧按新范围重扫——避免把旧范围的快照当成新范围的。
+func (s *usageStatsState) finishScan(rangeAtStart usage.Range, snapshot usage.Snapshot, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rang != rangeAtStart {
+		s.scanning = false
+		return
+	}
+	s.scanning = false
+	if err != nil {
+		s.scanErr = err.Error()
+		return // 失败不置 loaded，下次进入重试
+	}
+	s.snapshot = snapshot
+	s.scanErr = ""
+	s.loaded = true
+}
+
+// markLoaded 直接置为已加载（无 SessionStore 时的空快照路径）。
+func (s *usageStatsState) markLoaded(r usage.Range) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshot = usage.Snapshot{Range: r}
+	s.scanErr = ""
+	s.loaded = true
+}
+
+// invalidate 丢弃快照，让下次进入统计页重扫。
+func (s *usageStatsState) invalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loaded = false
 }
 
 // estimateContextTokens 用统一的字符启发式估算历史占用；只在切换会话时调用，
@@ -47,7 +147,9 @@ func breakdownForSession(sess *session.Session) loop.ContextBreakdown {
 		return loop.ContextBreakdown{}
 	}
 	if sess.LastBreakdown != nil && !sess.LastBreakdown.IsZero() {
-		return *sess.LastBreakdown
+		// 落盘数据可能来自旧版本（分类估算大于真实 Total）。读取时再归一，
+		// 让历史会话也能恢复一致口径，不需要迁移整张表。
+		return sess.LastBreakdown.Normalize()
 	}
 	return estimatedBreakdown(sess.Messages)
 }
@@ -108,16 +210,31 @@ func (app *ChatApp) cachedRatio() float64 {
 	return ratio
 }
 
+// contextBreakdownDenom 返回分类占比的分母。
+//
+// 分类是估算值，真实总量是供应商 prompt tokens；旧会话可能缺 Total 或
+// 分类超量。UI 必须用真实总量归一，而不是用分类和自己当分母——后者会把
+// 「消息估算过大」直接显示成接近 100%，与顶部 used/window 自相矛盾。
+func (app *ChatApp) contextBreakdownDenom() int {
+	if app.LastBreakdown.Total > 0 {
+		return app.LastBreakdown.Total
+	}
+	if n := app.LastBreakdown.Sum(); n > 0 {
+		return n
+	}
+	return 0
+}
+
 // invalidateUsageStats 丢弃快照，让下次进入统计页重扫。
 // 失效点：轮次结束、删除会话、切换范围、点刷新。
 func (app *ChatApp) invalidateUsageStats() {
-	app.SettingsDraft.UsageStats.Loaded = false
+	app.SettingsDraft.UsageStats.invalidate()
 }
 
 // ensureUsageStats 保证快照就绪；未就绪时发起一次后台扫描。
-// 渲染路径只读 st，不读盘：扫描结果在扫描协程里组装好，经 Dispatcher 回写。
+// 渲染路径只读快照，不读盘：扫描结果在扫描协程里组装好，经 Dispatcher 回写。
 func (app *ChatApp) ensureUsageStats(st *usageStatsState) {
-	if st.Loaded || st.Scanning {
+	if v := st.view(); v.Loaded || v.Scanning {
 		return
 	}
 	app.startUsageScan(st)
@@ -129,20 +246,16 @@ func (app *ChatApp) ensureUsageStats(st *usageStatsState) {
 // 放在渲染帧里会直接表现为掉帧。扫描期间保留上一份快照，不清空界面。
 func (app *ChatApp) startUsageScan(st *usageStatsState) {
 	if app.SessionStore == nil {
-		st.Snapshot = usage.Snapshot{Range: st.Range}
-		st.ScanErr = ""
-		st.Loaded = true
+		rangeAtStart := st.setRangeIfEmpty(usage.Range7d)
+		st.markLoaded(rangeAtStart)
 		return
 	}
 
-	rangeAtStart := st.Range
-	if rangeAtStart == "" {
-		rangeAtStart = usage.Range7d
-		st.Range = rangeAtStart
-	}
 	store := app.SessionStore
-	st.Scanning = true
-	st.ScanErr = ""
+	rangeAtStart, started := st.beginScan(usage.Range7d)
+	if !started {
+		return
+	}
 
 	go func() {
 		inputs, err := loadUsageInputs(store)
@@ -155,23 +268,10 @@ func (app *ChatApp) startUsageScan(st *usageStatsState) {
 			})
 		}
 
+		// 状态回写自带锁（finishScan），不依赖 Dispatcher 的线程语义：
+		// Dispatcher 为 nil 时它会直接在本协程执行，而渲染路径同时在读。
 		apply := func() {
-			app.mu.Lock()
-			defer app.mu.Unlock()
-			// 扫描期间用户可能又切了范围：结果与当前范围不一致就丢弃，
-			// 由下一帧按新范围重新发起（避免把旧范围的快照当新范围用）。
-			if st.Range != rangeAtStart {
-				st.Scanning = false
-				return
-			}
-			st.Scanning = false
-			if err != nil {
-				st.ScanErr = err.Error()
-				return // 失败不置 Loaded，下次进入重试
-			}
-			st.Snapshot = snapshot
-			st.ScanErr = ""
-			st.Loaded = true
+			st.finishScan(rangeAtStart, snapshot, err)
 		}
 		if app.Dispatcher != nil {
 			app.Dispatcher(apply)

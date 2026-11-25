@@ -194,23 +194,25 @@ func TestE2E_FullAgentAutonomousWorkflow(t *testing.T) {
 	var streamedReasoning strings.Builder
 	var streamedText strings.Builder
 
-	callbacks := &agent.StreamCallbacks{
-		OnReasoning: func(chunk string) {
-			mu.Lock()
-			streamedReasoning.WriteString(chunk)
-			mu.Unlock()
-		},
-		OnText: func(chunk string) {
-			mu.Lock()
-			streamedText.WriteString(chunk)
-			mu.Unlock()
-		},
-	}
-
-	ctx := context.Background()
+	// 父轮流走 ctx 里的 TurnSink（StreamCallbacks.OnText/OnReasoning 已退役），
+	// E2E 必须订阅真实通道，否则永远收不到正文/思考。
+	sink := &types.SeqSink{OnEvent: func(ev types.TurnEvent) {
+		var payload types.DeltaPayload
+		if err := ev.DecodePayload(&payload); err != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev.Kind {
+		case types.EventReasoning:
+			streamedReasoning.WriteString(payload.Text)
+		case types.EventText:
+			streamedText.WriteString(payload.Text)
+		}
+	}}
+	ctx := types.WithTurnSink(context.Background(), sink)
 	rt, err := agent.NewRuntime(ctx, agent.RuntimeConfig{
 		WorkspacePath: tmpWorkspace,
-		Callbacks:     callbacks,
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime failed: %v", err)

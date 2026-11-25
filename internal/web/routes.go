@@ -153,7 +153,7 @@ func (s *Server) registerRoutes() {
 			if !hasIndex {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>CoFellow Web</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:60px 20px;text-align:center;color:#333;"><h2 style="margin-bottom:12px;">CoFellow Web 前端尚未构建</h2><p style="color:#666;line-height:1.6;">请在 <code>apps/zcode-go/web</code> 目录下运行 <code>pnpm build</code> 进行前端构建，<br/>或在开发期间启动 Vite 开发服务器 (<code>pnpm dev</code>) 进行调试。</p></body></html>`))
+				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>CoFellow Web</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:60px 20px;text-align:center;color:#333;"><h2 style="margin-bottom:12px;">CoFellow Web 前端尚未构建</h2><p style="color:#666;line-height:1.6;">请在仓库根目录的 <code>web</code> 目录下运行 <code>pnpm build</code> 进行前端构建，<br/>或在开发期间启动 Vite 开发服务器 (<code>pnpm dev</code>) 进行调试。</p></body></html>`))
 				return
 			}
 			staticHandler.ServeHTTP(w, r)

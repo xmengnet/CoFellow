@@ -19,7 +19,7 @@ import (
 //     与原版 taskIndexRepo 的 searchable_text 口径一致；
 //   - 按文件 mtime+size 增量刷新：只有会话被改写时才重新解析该文件。
 //
-// 性能约束（与 docs/sidebar-search-filter-spec.md §3 对应）：
+// 性能约束（与 docs/ui/sidebar-search-filter-spec.md §3 对应）：
 //   - 单个会话最多收录 maxSearchBodyRunes 个 rune，避免数百会话叠加后常驻内存过大；
 //   - 超过 maxIndexedSessionBytes 的会话（例如内联了大图 data URL）只索引标题：
 //     解析整份 JSON 的代价远超搜索收益，而正文搜索对这类会话本来就不常用。

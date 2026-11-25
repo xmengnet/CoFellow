@@ -12,6 +12,7 @@ import (
 
 type mockRunner struct {
 	history   []types.ModelMessage
+	added     []types.ModelMessage
 	err       error
 	calledCtx context.Context
 }
@@ -25,8 +26,12 @@ func (m *mockRunner) ExecuteTurnWithContent(ctx context.Context, content types.M
 		Role:    types.RoleAssistant,
 		Content: types.NewTextContent("reply"),
 	})
+	m.added = []types.ModelMessage{out[len(out)-1]}
 	return out, nil
 }
+
+func (m *mockRunner) TurnAddedMessages() []types.ModelMessage     { return m.added }
+func (m *mockRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
 
 func (m *mockRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
 	return types.TurnUsageRecord{Status: status}

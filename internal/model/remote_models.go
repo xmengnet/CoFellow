@@ -192,11 +192,17 @@ func (e remoteModelEntry) supportsTools() bool {
 }
 
 // reasoningLevels 返回思考档位：优先用显式列表，其次 supported_reasoning_levels，
-// 最后在只声明 reasoning=true 时按三档处理（与内置目录的约定一致）。
+// 两者都没有时返回 nil——「声明了 reasoning=true」不等于「有档位可选」。
 //
 // 显式列表必须原值保留：远端会返回 low/high/max、low/medium/high/xhigh/max、
 // none/low/high/max 等不同组合；此前把 max/xhigh 折叠成 high、丢弃 none，
 // 导致四档模型刷新后只剩两档，甚至被误认为“只能开关”。
+//
+// 也不能在「只有 reasoning=true」时按 low/medium/high 兜底：那会把一个不可调档的
+// 模型伪装成三档，随后请求层照常下发 reasoning_effort，严格校验的上游直接 400。
+// 原版 ZCode 对这类模型的规则是 `disabled/enabled` 两档 + 空 map（UI 可点但请求体
+// 不加任何字段）；CoFellow 没有 option map 机制，因此这里如实返回空——上层显示
+// 「不支持推理强度」，请求层因档位列表为空而不发该字段，两者一致且不会编造能力。
 func (e remoteModelEntry) reasoningLevels() []string {
 	levels := config.MergeReasoningLevels(e.ReasoningLevels)
 	if len(levels) > 0 {
@@ -208,9 +214,6 @@ func (e remoteModelEntry) reasoningLevels() []string {
 	}
 	if levels := config.MergeReasoningLevels(fromSupported); len(levels) > 0 {
 		return levels
-	}
-	if e.Reasoning {
-		return []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}
 	}
 	return nil
 }

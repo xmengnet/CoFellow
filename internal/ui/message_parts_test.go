@@ -7,7 +7,7 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 本文件锁定「助手消息有序 parts」的语义（docs/message-stream-rendering-spec.md §3.2）。
+// 本文件锁定「助手消息有序 parts」的语义（docs/ui/message-stream-rendering-spec.md §3.2）。
 //
 // 触发场景：用户截图里工具卡全堆在上面、所有文字挤在下面。
 // 根因是旧模型只有三个无序桶；parts 落地后事件到达顺序必须完整保留。

@@ -48,6 +48,16 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendToolEndFor(sessionID, p.CallID, p.Name, p.Output, p.Err != "")
 		}
+	case types.EventContextCompacted:
+		var p types.ContextCompactedPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			app.AppendCompactionNoticeFor(sessionID, p)
+		}
+	case types.EventMemoryRecalled:
+		var p types.MemoryRecalledPayload
+		if err := ev.DecodePayload(&p); err == nil && len(p.Items) > 0 {
+			app.AppendMemoryRecallFor(sessionID, p.Items)
+		}
 	case types.EventTurnStarted, types.EventTurnFinished:
 		// 轮次生命周期目前不需要额外渲染：状态文案与运行态由 submitContent 维护。
 		// 保留分支是为了让「收到但暂不处理」与「根本不认识」在代码里可区分。

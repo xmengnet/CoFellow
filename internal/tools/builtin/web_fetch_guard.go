@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// fakeIPCIDR 是 Clash/Mihomo fake-IP 模式使用的 RFC 2544 保留段。
+// 它只出现在 DNS 解析结果里，URL 字面量仍按私网拒绝。
+var fakeIPCIDR = mustParseCIDR("198.18.0.0/15")
+
 // 私有 IPv4 CIDR 列表
 var privateIPv4CIDRs = []*net.IPNet{
 	mustParseCIDR("0.0.0.0/8"),          // Current network (RFC 1122)
@@ -131,6 +135,18 @@ func IsPublicIP(ip net.IP) bool {
 	}
 
 	return true
+}
+
+// IsPublicOrFakeIP 判断 DNS 解析结果是否可连接。
+//
+// 与 IsPublicIP 的区别：Clash/Mihomo 的 fake-IP 会把公网域名解析到 198.18.0.0/15，
+// 该段由 TUN/透明代理接管，实际不是内网。这里只对**解析结果**放行，
+// URL 字面量仍走 IsPublicIP 的严格校验。
+func IsPublicOrFakeIP(ip net.IP) bool {
+	if v4 := ip.To4(); v4 != nil && fakeIPCIDR.Contains(v4) {
+		return true
+	}
+	return IsPublicIP(ip)
 }
 
 func isNAT64IPv4(ip net.IP) bool {

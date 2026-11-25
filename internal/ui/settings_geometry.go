@@ -5,7 +5,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
-// 设置弹窗几何（规格见 docs/settings-spec.md §10）。
+// 设置弹窗几何（规格见 docs/config/settings-spec.md §10）。
 //
 // 旧实现用「窗口 92% × 88%，夹在 720…1180 / 820」：
 //   - 1920×1200 上只占中间 920×720，四周大片空背景；

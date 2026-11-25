@@ -21,13 +21,21 @@ type Session struct {
 	ProjectID     string `json:"projectId,omitempty"` // 归属项目名称/ID，为空表示未归类独立任务
 	GroupID       string `json:"groupId,omitempty"`   // 归属分组名称（用户创建，空表示未分组）
 	// ParentSessionID 记录分支来源；空值表示普通会话。软归档字段与本字段都只增不改旧 JSON。
-	ParentSessionID string               `json:"parentSessionId,omitempty"`
-	Pinned          bool                 `json:"pinned,omitempty"`
-	Unread          bool                 `json:"unread,omitempty"`
-	Archived        bool                 `json:"archived,omitempty"`
-	CreatedAt       time.Time            `json:"createdAt"`
-	UpdatedAt       time.Time            `json:"updatedAt"`
-	Messages        []types.ModelMessage `json:"messages"`
+	ParentSessionID string    `json:"parentSessionId,omitempty"`
+	Pinned          bool      `json:"pinned,omitempty"`
+	Unread          bool      `json:"unread,omitempty"`
+	Archived        bool      `json:"archived,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+	// Messages 是完整 transcript（append-only）：UI 渲染、搜索、分支、导入都读它。
+	// 压缩绝不删除这里的原始消息，否则用户会永久失去可回看的历史
+	// （docs/kernel/context-compaction-spec.md §3.2）。
+	Messages []types.ModelMessage `json:"messages"`
+	// ActiveContext 是模型可见的投影（summary + 保留段）。
+	// 为空表示尚未压缩，模型直接使用 Messages；旧会话没有该字段时按空处理。
+	ActiveContext []types.ModelMessage `json:"activeContext,omitempty"`
+	// CompactBoundary 是最近一次有效压缩边界；nil 表示从未压缩。
+	CompactBoundary *types.CompactBoundary `json:"compactBoundary,omitempty"`
 	// Usage 是该会话累计 token 用量。旧会话没有该字段时按零值处理，读取不受影响。
 	Usage *types.TokenUsage `json:"usage,omitempty"`
 	// TurnUsages 是逐轮用量明细（时间 / 逐步模型归属 / 工具结算），供设置页统计聚合。
@@ -84,6 +92,14 @@ func (sess *Session) Clone() *Session {
 	cp := *sess
 	if sess.Messages != nil {
 		cp.Messages = append([]types.ModelMessage(nil), sess.Messages...)
+	}
+	if sess.ActiveContext != nil {
+		cp.ActiveContext = append([]types.ModelMessage(nil), sess.ActiveContext...)
+	}
+	if sess.CompactBoundary != nil {
+		b := *sess.CompactBoundary
+		b.Summary = sess.CompactBoundary.Summary
+		cp.CompactBoundary = &b
 	}
 	if sess.TurnUsages != nil {
 		cp.TurnUsages = append([]types.TurnUsageRecord(nil), sess.TurnUsages...)
@@ -191,6 +207,13 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 	}
 
 	now := time.Now()
+	branchID := fmt.Sprintf("sess_%d", now.UnixNano())
+	// 分支是独立会话：消息 ID 必须重新分配，否则 SQLite 的 messages.id 主键
+	// 会与源会话冲突（插入直接失败）。ID 用分支前缀，保证稳定且可定位。
+	for i := range cloned {
+		cloned[i].ID = fmt.Sprintf("%s_m%d", branchID, i)
+	}
+
 	title = strings.TrimSpace(title)
 	if title == "" {
 		base := strings.TrimSpace(src.Title)
@@ -201,7 +224,7 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 	}
 
 	branch := &Session{
-		ID:              fmt.Sprintf("sess_%d", now.UnixNano()),
+		ID:              branchID,
 		Title:           title,
 		WorkspacePath:   src.WorkspacePath,
 		ProjectID:       src.ProjectID,
@@ -212,6 +235,9 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 		Messages:        cloned,
 		TurnUsages:      forkTurnUsages(prefix, src.TurnUsages),
 	}
+	// 分支只继承它真实覆盖的历史：源会话的压缩边界可能已越界，
+	// 这里按「无压缩」重建，避免新分支带着指向不存在消息的摘要。
+	InvalidateCompaction(branch)
 	if err := s.saveLocked(branch); err != nil {
 		return nil, err
 	}
@@ -459,6 +485,8 @@ func (s *SessionStore) loadLocked(id string) (*Session, error) {
 	if err := json.Unmarshal(data, &sess); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal session %q: %w", id, err)
 	}
+	types.EnsureMessageIDs(sess.Messages, id)
+	NormalizeCompaction(&sess)
 
 	if s.sessionCache == nil {
 		s.sessionCache = make(map[string]*Session)

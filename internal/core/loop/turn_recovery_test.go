@@ -82,6 +82,30 @@ func TestTurnLoop_RecoversAfterModelError(t *testing.T) {
 	}
 }
 
+// TestTurnLoop_EmptyModelResponseFails 确认 2xx 空响应不会被当成正常完成。
+// 原缺陷：SSE 里的 provider error 与空 choices 被吞掉后，UI 只显示一轮空白。
+func TestTurnLoop_EmptyModelResponseFails(t *testing.T) {
+	model := &scriptedModelClient{steps: []scriptedStep{
+		{resp: &ModelStepResponse{FinishReason: "content_filter"}},
+		{resp: &ModelStepResponse{Text: "recovered"}},
+	}}
+	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})
+
+	if _, err := l.ExecuteTurn(context.Background(), "first", nil); err == nil {
+		t.Fatal("expected empty model response to fail")
+	} else if !strings.Contains(err.Error(), "content_filter") {
+		t.Fatalf("expected finish_reason in error, got %v", err)
+	}
+
+	history, err := l.ExecuteTurn(context.Background(), "second", nil)
+	if err != nil {
+		t.Fatalf("second turn must recover, got %v", err)
+	}
+	if got := history[len(history)-1].Content.Text; got != "recovered" {
+		t.Fatalf("recovery reply = %q", got)
+	}
+}
+
 // TestTurnLoop_RecoversAfterCanceledTurn 验证用户取消后同样能继续下一轮。
 func TestTurnLoop_RecoversAfterCanceledTurn(t *testing.T) {
 	model := &scriptedModelClient{steps: []scriptedStep{
@@ -140,7 +164,10 @@ func TestTurnLoop_RecoversAfterRepeatedErrors(t *testing.T) {
 	}
 }
 
-// TestTurnLoop_RecoversAfterLoopGuardTrip 验证死循环熔断后下一轮可恢复。
+// TestTurnLoop_RecoversAfterLoopGuardTrip 验证重复调用提醒后轮次照常收口。
+//
+// 旧实现会熔断到 PhaseError；现在对齐原版只提醒，轮次继续跑。
+// 保留原测试名是为了让「曾经熔断过的场景仍能正常结束」这条回归继续存在。
 func TestTurnLoop_RecoversAfterLoopGuardTrip(t *testing.T) {
 	reg := tools.NewRegistry()
 	_ = reg.Register(noopReadTool{})
@@ -158,22 +185,30 @@ func TestTurnLoop_RecoversAfterLoopGuardTrip(t *testing.T) {
 	}}
 	l := NewTurnLoop(reg, model, TurnLoopOptions{MaxSteps: 10})
 
-	_, err := l.ExecuteTurn(context.Background(), "loop forever", nil)
-	if err == nil || !strings.Contains(err.Error(), "Loop guard") {
-		t.Fatalf("expected Loop guard error, got %v", err)
+	history, err := l.ExecuteTurn(context.Background(), "loop forever", nil)
+	if err != nil {
+		t.Fatalf("repeated calls must not fail the turn, got %v", err)
 	}
-	if got := l.Machine().Phase(); got != machine.PhaseError {
-		t.Fatalf("expected PhaseError after loop guard, got %s", got)
+	if got := l.Machine().Phase(); got != machine.PhaseIdle {
+		t.Fatalf("expected PhaseIdle after natural finish, got %s", got)
+	}
+	if len(history) == 0 || history[len(history)-1].Content.Text != "guard recovered" {
+		t.Fatalf("unexpected history: %+v", history)
 	}
 
-	history, err := l.ExecuteTurn(context.Background(), "fresh start", nil)
+	// 下一轮仍需正常（提醒不留下状态）。
+	model2 := &scriptedModelClient{steps: []scriptedStep{
+		{resp: &ModelStepResponse{Text: "second turn ok"}},
+	}}
+	l.SetModel(model2)
+	history, err = l.ExecuteTurn(context.Background(), "fresh start", nil)
 	if err != nil {
-		t.Fatalf("turn after loop guard must succeed, got %v", err)
+		t.Fatalf("next turn must succeed, got %v", err)
 	}
 	if got := l.Machine().Phase(); got != machine.PhaseIdle {
 		t.Fatalf("expected PhaseIdle, got %s", got)
 	}
-	if len(history) == 0 || history[len(history)-1].Content.Text != "guard recovered" {
+	if len(history) == 0 || history[len(history)-1].Content.Text != "second turn ok" {
 		t.Fatalf("unexpected history: %+v", history)
 	}
 }

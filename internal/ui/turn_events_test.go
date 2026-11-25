@@ -69,3 +69,41 @@ func turnEventWith(t *testing.T, kind types.EventKind, payload any) types.TurnEv
 	}
 	return types.TurnEvent{Kind: kind, Payload: raw}
 }
+
+func TestApplyTurnEventRoutesMemoryRecall(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+
+	msgA := &ChatMessageItem{ID: 1, Role: types.RoleAssistant}
+	msgB := &ChatMessageItem{ID: 2, Role: types.RoleAssistant}
+	app.setActiveAssistLocked("sess_a", msgA)
+	app.setActiveAssistLocked("sess_b", msgB)
+
+	ev := turnEventWith(t, types.EventMemoryRecalled, types.MemoryRecalledPayload{
+		Items: []types.RecalledMemoryItem{
+			{Filename: "niri.md", Title: "niri 配置", Description: "窗口规则", Type: "project"},
+		},
+	})
+	ev.SessionID = "sess_a"
+	app.applyTurnEvent(ev)
+
+	if len(msgA.Parts) != 1 || msgA.Parts[0].Kind != PartMemoryRecall || msgA.Parts[0].MemoryRecall == nil {
+		t.Fatalf("expected PartMemoryRecall on sess_a, got %+v", msgA.Parts)
+	}
+	if msgA.Parts[0].MemoryRecall.Open {
+		t.Fatal("memory recall must be collapsed by default")
+	}
+	if msgA.Text != "" || msgA.Reasoning != "" || len(msgA.Tools) != 0 {
+		t.Fatalf("memory recall must not pollute derived buckets: text=%q reasoning=%q tools=%d", msgA.Text, msgA.Reasoning, len(msgA.Tools))
+	}
+	if len(msgB.Parts) != 0 {
+		t.Fatalf("sess_b must not receive sess_a memory recall: %+v", msgB.Parts)
+	}
+
+	emptyEv := turnEventWith(t, types.EventMemoryRecalled, types.MemoryRecalledPayload{})
+	emptyEv.SessionID = "sess_b"
+	app.applyTurnEvent(emptyEv)
+	if len(msgB.Parts) != 0 {
+		t.Fatalf("empty memory recall should be ignored, got %+v", msgB.Parts)
+	}
+}

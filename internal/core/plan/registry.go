@@ -41,6 +41,39 @@ func NewRegistry(factory func(sessionID string) *Controller) *Registry {
 	}
 }
 
+// SetFallback 注册「无会话身份」时使用的 Controller（存在 controllers[""] 下）。
+//
+// 为什么必须有这一步：工具执行期从 ctx 取会话 ID，CLI 与 e2e 测试拿不到身份时
+// sessionID 为 ""。若 For("") 临时现建实例，宿主持有的兜底实例与工具实际使用的
+// 就是两个不同对象——在宿主实例上 SetAnswerResolver / ApprovePlan 全部失效，
+// 工具侧永久阻塞在 AskQuestions / AwaitApproval（e2e 600s 超时、
+// CLI 答复报 stale 的根因）。兜底实例的唯一所有者因此必须是 Registry。
+//
+// 语义等同「预先放入 controllers[""]」：for("") 命中它而不是现建。
+func (r *Registry) SetFallback(c *Controller) {
+	r.mu.Lock()
+	existing := r.controllers[""]
+	r.mu.Unlock()
+
+	if c == nil {
+		r.mu.Lock()
+		delete(r.controllers, "")
+		r.mu.Unlock()
+		return
+	}
+
+	// 公共配置照常注入，否则外部传入的实例会缺 notify / grantHandler / sessionID。
+	r.mu.Lock()
+	r.applyCommonLocked(c, "")
+	r.controllers[""] = c
+	r.mu.Unlock()
+
+	// 被替换掉的旧兜底实例若正卡在等待，必须解除，否则执行协程永久挂住。
+	if existing != nil && existing != c {
+		existing.LeavePlanMode()
+	}
+}
+
 // SetNotify 给所有（含将来创建的）Controller 设置重绘回调。
 //
 // UI 只有一个渲染循环，因此重绘回调是全局的；状态是会话级的。
@@ -92,6 +125,16 @@ func (r *Registry) buildLocked(sessionID string) *Controller {
 	if c == nil {
 		c = NewController()
 	}
+	r.applyCommonLocked(c, sessionID)
+	return c
+}
+
+// applyCommonLocked 给已存在的 Controller 补齐 Registry 侧公共配置。
+// 调用方需持有 r.mu。SetFallback 复用它，避免外部传入的实例缺 notify/grantHandler。
+func (r *Registry) applyCommonLocked(c *Controller, sessionID string) {
+	if c == nil {
+		return
+	}
 	if r.notify != nil {
 		c.SetNotify(r.notify)
 	}
@@ -101,8 +144,8 @@ func (r *Registry) buildLocked(sessionID string) *Controller {
 		c.SetGrantHandler(func(grants []AllowedPrompt) { handler(sid, grants) })
 	}
 	// 方案落盘按会话分文件：否则两个会话的方案会互相覆盖。
+	// setSessionID 对空串不生效，兜底实例保持「由 provider 决定」的默认语义。
 	c.setSessionID(sessionID)
-	return c
 }
 
 // SetGrantHandler 注入方案批准后的授权回调（带会话 ID）。

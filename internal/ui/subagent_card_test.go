@@ -280,3 +280,82 @@ func TestOpenToolInSidePaneRoutesAgentToSubagentTab(t *testing.T) {
 		t.Fatalf("active tab = %q, want subagent tab", app.ActiveSidePaneTabID)
 	}
 }
+
+// TestApplySubagentEventSyncsToActiveSidePaneTab 验证子智能体事件能实时同步给侧栏 Tab（步数、正文流、终态）。
+func TestApplySubagentEventSyncsToActiveSidePaneTab(t *testing.T) {
+	app := newSubagentTestApp(t)
+
+	app.mu.Lock()
+	tool := app.Messages[1].Tools[0]
+	app.mu.Unlock()
+
+	// 1. 打开侧栏 Tab
+	app.OpenSubagentTab(tool)
+
+	// 2. 模拟子智能体实时产生事件：tool_start、text 流式输出
+	app.ApplySubagentEvent(subagent.SubagentEvent{
+		Kind:         subagent.EventToolStart,
+		AgentID:      "agent_live",
+		ParentCallID: "call_agent_1",
+		Subagent:     subagent.TypeExplore,
+		Description:  "正在实时探索依赖",
+		Step:         3,
+		Tool:         "grep",
+		Input:        `{"pattern":"sqlite"}`,
+	})
+
+	app.ApplySubagentEvent(subagent.SubagentEvent{
+		Kind:         subagent.EventText,
+		AgentID:      "agent_live",
+		ParentCallID: "call_agent_1",
+		Text:         "正在扫描 go.mod 文件...\n",
+	})
+	app.ApplySubagentEvent(subagent.SubagentEvent{
+		Kind:         subagent.EventText,
+		AgentID:      "agent_live",
+		ParentCallID: "call_agent_1",
+		Text:         "扫描完成，准备输出结论。",
+	})
+
+	app.mu.Lock()
+	var targetTab *SidePaneTab
+	for _, tab := range app.SidePaneTabs {
+		if tab.Kind == SidePaneTabSubagent {
+			targetTab = tab
+			break
+		}
+	}
+	if targetTab == nil {
+		app.mu.Unlock()
+		t.Fatal("target subagent side pane tab not found")
+	}
+	data := targetTab.Data.(*SubagentTabData)
+	if data.Status != "Running" {
+		t.Errorf("expected running status in side pane, got %q", data.Status)
+	}
+	if data.Steps != 3 {
+		t.Errorf("expected step 3 in side pane, got %d", data.Steps)
+	}
+	if !strings.Contains(data.RecentText, "正在扫描") || !strings.Contains(data.RecentText, "扫描完成") {
+		t.Errorf("expected streamed activity text in side pane, got %q", data.RecentText)
+	}
+	app.mu.Unlock()
+
+	// 3. 模拟完成事件 EventFinished
+	app.ApplySubagentEvent(subagent.SubagentEvent{
+		Kind:         subagent.EventFinished,
+		AgentID:      "agent_live",
+		ParentCallID: "call_agent_1",
+		Status:       subagent.StatusCompleted,
+		Output:       "=== Subagent [agent_live] Report ===\n全部依赖检查完毕，一切正常。",
+	})
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if data.Status != "Success" {
+		t.Errorf("expected Success status in side pane after finish, got %q", data.Status)
+	}
+	if !strings.Contains(data.Report, "全部依赖检查完毕") {
+		t.Errorf("expected final report in side pane, got %q", data.Report)
+	}
+}

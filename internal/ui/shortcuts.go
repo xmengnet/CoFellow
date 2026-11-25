@@ -116,6 +116,9 @@ func (app *ChatApp) handleGlobalShortcuts(c *ui.Context) {
 		if app.matchShortcut(c, config.ShortcutCloseOverlay) {
 			app.mu.Lock()
 			if app.PreviewImage != nil {
+				// Esc 关闭也要释放预览位图：它只在这里被置 nil，
+				// 漏掉就会让全尺寸位图跟着附件一直留着。
+				app.PreviewImage.releasePreview()
 				app.PreviewImage = nil
 			} else if app.CreateProjectModalOpen {
 				app.CreateProjectModalOpen = false

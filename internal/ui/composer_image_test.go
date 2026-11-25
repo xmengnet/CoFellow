@@ -232,3 +232,103 @@ func TestNonImageAttachmentHasNoPreviewEntry(t *testing.T) {
 		t.Error("file attachments must not expose an image preview target")
 	}
 }
+
+// largeTestPNG 生成一张 w×h 的 PNG，用于检验解码尺寸上限。
+func largeTestPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 128, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// 缩略图必须按 thumbnailDecodeSide 缩放解码，不能按原图全尺寸解码。
+//
+// 回归背景：thumbnail() 曾用 ui.DecodeBitmap，一张 4000×3000 的图解码后
+// 是 48MB RGBA，而它只被用来画 132 DIP。这个浪费在界面上看不出任何异常，
+// 只能靠断言尺寸来守住。
+func TestAttachmentThumbnailIsScaledDown(t *testing.T) {
+	raw := largeTestPNG(t, 1200, 900)
+	att := &Attachment{
+		ID:      "big",
+		Name:    "big.png",
+		Kind:    AttachmentImage,
+		Size:    int64(len(raw)),
+		DataURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw),
+	}
+
+	bmp := att.thumbnail()
+	if bmp == nil {
+		t.Fatal("thumbnail should decode a valid PNG")
+	}
+	w, h := bmp.Size()
+	if w > thumbnailDecodeSide || h > thumbnailDecodeSide {
+		t.Errorf("thumbnail %dx%d exceeds decode side %d: full-size decode wastes tens of MB",
+			w, h, thumbnailDecodeSide)
+	}
+	// 长边应正好落在上限上，确认真的做了等比缩放而不是不缩。
+	if w != thumbnailDecodeSide {
+		t.Errorf("thumbnail width = %d, want %d (long side clamped)", w, thumbnailDecodeSide)
+	}
+
+	// 二次调用复用同一份位图，不重复解码。
+	if again := att.thumbnail(); again != bmp {
+		t.Error("thumbnail should be cached across calls")
+	}
+}
+
+// 预览与缩略图必须是两份不同分辨率的位图：缩略图放大会糊，预览按原图太小。
+func TestAttachmentPreviewIsSeparateFromThumbnail(t *testing.T) {
+	raw := largeTestPNG(t, 1200, 900)
+	att := &Attachment{
+		ID:      "big",
+		Name:    "big.png",
+		Kind:    AttachmentImage,
+		Size:    int64(len(raw)),
+		DataURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw),
+	}
+
+	thumb := att.thumbnail()
+	if thumb == nil {
+		t.Fatal("thumbnail should decode")
+	}
+
+	preview := att.previewBitmap(900)
+	if preview == nil {
+		t.Fatal("preview should decode")
+	}
+	if pw, _ := preview.Size(); pw <= thumbnailDecodeSide && pw < 900 {
+		t.Errorf("preview width = %d, should be larger than the thumbnail's %d",
+			pw, thumbnailDecodeSide)
+	}
+	if preview == thumb {
+		t.Error("preview must not reuse the small thumbnail bitmap")
+	}
+
+	// 关闭弹窗后释放：下次打开会重新解码。
+	att.releasePreview()
+	if att.preview != nil {
+		t.Error("releasePreview should drop the bitmap")
+	}
+	if again := att.previewBitmap(900); again == nil {
+		t.Error("preview should decode again after release")
+	}
+}
+
+// 非图片附件不该解码出位图。
+func TestAttachmentThumbnailIgnoresNonImage(t *testing.T) {
+	att := &Attachment{ID: "doc", Name: "a.txt", Kind: AttachmentText, Text: "hi"}
+	if got := att.thumbnail(); got != nil {
+		t.Error("text attachment must not decode a bitmap")
+	}
+	if got := att.previewBitmap(800); got != nil {
+		t.Error("text attachment must not decode a preview bitmap")
+	}
+}

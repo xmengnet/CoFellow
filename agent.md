@@ -1,7 +1,11 @@
-# ZCode-Go (MyGo 重构版) AI 开发规范与工程指南
+# CoFellow (AI 开发规范与工程指南)
 
-> **适用范围**：本文档是所有接手 **ZCode MyGo 重构版（`apps/zcode-go`）** 的 AI 智能体与工程师必须严格遵守的最高行为准则。
+> **适用范围**：本文档是所有接手 **CoFellow**（前身是 ZCode 的 MyGo 重构分支）的 AI 智能体与工程师必须严格遵守的最高行为准则。
 > 在进行任何代码编写、重构或测试前，请务必完整阅读并严格遵守本文档。
+>
+> **仓库定位变更**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录，2026-11-26
+> 通过 `git subtree split` 独立成库，180 个提交的作者、时间与提交信息均原样保留。
+> 因此本文档中出现的 `apps/zcode-go` 历史路径指的就是当前仓库根目录。
 
 ---
 
@@ -59,7 +63,11 @@ flowchart TD
 ```
 
 ### 第一步：明确设计边界与接口契约
-- 先查阅 [docs/mygo-refactor/](docs/mygo-refactor/) 目录下对应的子模块规格文档。
+- 先查 [docs/README.md](docs/README.md) 找到对应领域的规格文档：
+  内核与编排在 `docs/kernel/`，UI 在 `docs/ui/`，配置在 `docs/config/`。
+  进度与已知差距见 [docs/status/PROGRESS.md](docs/status/PROGRESS.md)。
+- 立项期的全景设计在 [docs/mygo-refactor/](docs/mygo-refactor/)，保留作为设计溯源；
+  部分内容已过时，以 `docs/kernel/` 与进度看板为准。
 - 确认本次改动影响的数据结构、所有权以及是否涉及协议更新。
 
 ### 第二步：编写或更新单元测试（测试先行）
@@ -74,8 +82,8 @@ flowchart TD
 ### 第四步：执行全量测试与门禁验证
 在提交前，必须在终端执行以下完整检查：
 ```bash
-# 1. 切换到 Go 模块目录
-cd ~/VSCode/ZCode/apps/zcode-go
+# 1. 进入仓库根目录（即 Go 模块目录）
+cd ~/VSCode/CoFellow
 
 # 2. 纯 Go 强制编译检查 (绝无 CGO)
 CGO_ENABLED=0 go build ./...
@@ -108,7 +116,7 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 ## 4. 目录结构与各包职责
 
 ```text
-apps/zcode-go/
+.
 ├── cmd/
 │   ├── app/                    # 桌面 GUI 启动入口 (基于 mygo 与 package ui)
 │   └── cli/                    # 终端交互式 CLI 入口 (用于自动化与无头测试)

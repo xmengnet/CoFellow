@@ -10,7 +10,7 @@ import (
 	"zcode-go/internal/session"
 )
 
-// 侧栏拖拽调宽（P0-2）回归：规格见 docs/ui-shell-spec.md §9。
+// 侧栏拖拽调宽（P0-2）回归：规格见 docs/ui/ui-shell-spec.md §9。
 // 依据 docs/ui-reference/01-app-shell.md §6.1–6.3：命中区 4px、min 264、
 // max=容器 50%（再按 SidebarMaxWidth 收敛）、←/→ 16px、Home/End。
 // 双击复位 264 是原版没有的行为，按「桌面端增强」单独覆盖。

@@ -95,7 +95,7 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	})
 	app.AddArtifact(&components.ArtifactItem{
 		ID:      "art_doc_02",
-		Path:    "docs/PROGRESS.md",
+		Path:    "docs/status/PROGRESS.md",
 		Type:    "markdown",
 		Title:   "PROGRESS.md",
 		Content: "# CoFellow Progress Report\n\n- Pure Go Agent Kernel completed\n- MyGo GPU native rendering verified",

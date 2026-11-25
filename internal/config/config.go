@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,9 +27,12 @@ type MCPServerConfig struct {
 
 // ModelConfig 模型推理连接配置（由供应商 + 模型选择解析而来）
 type ModelConfig struct {
-	BaseURL     string  `json:"baseUrl"`
-	APIKey      string  `json:"apiKey"`
-	ModelName   string  `json:"modelName"`
+	BaseURL   string `json:"baseUrl"`
+	APIKey    string `json:"apiKey"`
+	ModelName string `json:"modelName"`
+	// ProviderID 是历史 reasoning 回放策略的能力判断依据（例如 MiMo）。
+	// 空值仍可运行；OpenAI 兼容客户端会按 model id 兜底识别。
+	ProviderID  string  `json:"providerId,omitempty"`
 	Temperature float32 `json:"temperature,omitempty"`
 	MaxTokens   int     `json:"maxTokens,omitempty"`
 	// Protocol 显式指定协议（"openai" / "anthropic"），为空时按 URL 与模型名推断。
@@ -46,7 +50,11 @@ type ModelConfig struct {
 type BudgetConfig struct {
 	MaxContextTokens    int `json:"maxContextTokens"`
 	KeepRecentToolTurns int `json:"keepRecentToolTurns"`
-	// MaxSteps 单轮最多模型步数。0 表示使用默认值（40），旧配置无需迁移。
+	// MaxSteps 单轮的「步数提醒阈值」，不是硬上限。
+	//
+	// 超过阈值时只往本轮上下文注入一条模型可见提醒，轮次继续跑直到模型
+	// 自己不再请求工具（对齐原版 ZCode：tool call 数量不设硬停止条件）。
+	// 0 表示使用默认值（40）。字段名与 JSON key 保持不变，避免旧配置迁移。
 	MaxSteps int `json:"maxSteps,omitempty"`
 }
 
@@ -413,6 +421,10 @@ type WebSearchConfig struct {
 	AllowedDomains []string                  `json:"allowedDomains,omitempty"` // 限定只返回指定域名（可选）
 	BlockedDomains []string                  `json:"blockedDomains,omitempty"` // 排除指定域名（可选）
 	Providers      []WebSearchProviderConfig `json:"providers,omitempty"`      // 直连搜索服务链（按顺序回退）
+	// TavilySearchDepth / TavilyExtractDepth 是 Tavily 的搜索与正文提取深度。
+	// GUI 只使用配置字段；空值或非法值一律回落到 basic，不读取环境变量。
+	TavilySearchDepth  string `json:"tavilySearchDepth,omitempty"`
+	TavilyExtractDepth string `json:"tavilyExtractDepth,omitempty"`
 	// DefaultsRevision 记录默认值迁移版本。旧配置没有该字段，Normalize 会把
 	// 「没有 providers 段」或「过渡版本全开且无任何凭证」的默认形态一次性
 	// 收敛为全关；用户主动改过开关、填过凭证或加过域名规则的配置不受影响。
@@ -434,6 +446,23 @@ func DefaultWebSearchConfig() WebSearchConfig {
 	}
 }
 
+const (
+	WebSearchDepthBasic    = "basic"
+	WebSearchDepthAdvanced = "advanced"
+)
+
+// NormalizeSearchDepth 收敛 Tavily 深度值。
+// GUI 没有「跟随环境变量」语义：空值或未知值都回落到 basic，
+// 避免设置页显示一个实际由宿主机环境决定、用户无法复现的档位。
+func NormalizeSearchDepth(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WebSearchDepthAdvanced:
+		return WebSearchDepthAdvanced
+	default:
+		return WebSearchDepthBasic
+	}
+}
+
 // Normalize 把 WebSearch 配置收敛到合法有效值
 func (w *WebSearchConfig) Normalize() {
 	if w.MaxResults <= 0 {
@@ -451,6 +480,8 @@ func (w *WebSearchConfig) Normalize() {
 	default:
 		w.TimeRange = "anytime"
 	}
+	w.TavilySearchDepth = NormalizeSearchDepth(w.TavilySearchDepth)
+	w.TavilyExtractDepth = NormalizeSearchDepth(w.TavilyExtractDepth)
 
 	hadProviders := len(w.Providers) > 0 && !w.providersKeyMissing
 
@@ -534,7 +565,10 @@ type AppConfig struct {
 	Budget     BudgetConfig               `json:"budget"`
 	MCPServers map[string]MCPServerConfig `json:"mcpServers,omitempty"`
 	// Providers 用户已添加的供应商（内置目录条目也在其中，可禁用）。
-	Providers []ProviderConfig `json:"providers,omitempty"`
+	//
+	// 内存里保持有序切片（UI 菜单与默认回退依赖顺序）；磁盘上由
+	// config_json.go 写成按 id 命名的 "provider" 对象，见该文件顶部注释。
+	Providers []ProviderConfig `json:"-"`
 	// Selection 当前生效的供应商 + 模型 + 思考档位。
 	Selection Selection `json:"selection,omitempty"`
 	// Appearance 外观偏好（主题/字号/代码高亮），与模型配置一起原子持久化。
@@ -601,13 +635,25 @@ func ConfigFilePath() string {
 }
 
 // LoadConfig 从 ~/.cofellow/config.json 读取配置并应用环境变量覆盖
+//
+// 解析失败时返回错误而不是「静默当成默认配置」：
+//
+//	外部工具（插件、编辑器、脚本）改写配置文件是分步写入甚至非原子的，
+//	读到一个半截 JSON 是常态。若在这里把错误吞掉并返回 DefaultConfig，
+//	热重载会拿一份「空配置」去覆盖运行中的模型/Key/权限，
+//	表现为「插件写到一半，应用突然不会说话了」。
+//
+// 调用方需要容错时自行回落（设置页的 `if err != nil { cfg = DefaultConfig() }`），
+// 这是显式的、有意的决定；默认行为必须是报错。
 func LoadConfig() (*AppConfig, error) {
 	cfg := DefaultConfig()
 
 	path := ConfigFilePath()
 	data, err := os.ReadFile(path)
 	if err == nil {
-		_ = json.Unmarshal(data, cfg)
+		if uerr := json.Unmarshal(data, cfg); uerr != nil {
+			return nil, fmt.Errorf("parse config %q: %w", path, uerr)
+		}
 		// 旧配置没有 providers 段时，DefaultConfig 预填的 11 个来源会让
 		// “来源全关”看起来像显式配置；这里按原始 JSON 记录键是否存在。
 		cfg.WebSearch.providersKeyMissing = !webSearchProvidersPresentInJSON(data)

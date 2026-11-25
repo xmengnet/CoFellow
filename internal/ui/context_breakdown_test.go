@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"zcode-go/internal/core/types"
+	sessionstore "zcode-go/internal/session"
 )
 
 // 用户报障：上下文容量面板只剩「消息 100%」，各来源比例丢失。
@@ -73,5 +75,41 @@ func TestBreakdownFallsBackForLegacySession(t *testing.T) {
 	t.Logf("legacy fallback: %+v", b)
 	if b.Sum() == 0 {
 		t.Errorf("旧会话应退化到字符估算，而不是空白: %+v", b)
+	}
+}
+
+// 压缩后的会话必须用模型可见投影估算，而不是完整 transcript。
+func TestContextEstimateFollowsActiveProjection(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+	sess, err := store.CreateSession(".", "compacted")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	long := strings.Repeat("this is old history that was compacted away\n", 2000)
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleSystem, Content: types.NewTextContent("sys")},
+		{Role: types.RoleUser, Content: types.NewTextContent(long)},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("old answer")},
+		{Role: types.RoleUser, Content: types.NewTextContent("latest")},
+	}
+	sess.CompactBoundary = &types.CompactBoundary{
+		Summary:         "summary",
+		CoverFromID:     sess.Messages[1].ID,
+		CoverToID:       sess.Messages[2].ID,
+		PreservedFromID: sess.Messages[3].ID,
+	}
+	sessionstore.RebuildActiveContext(sess)
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	app.SelectSession(sess.ID)
+	full := estimateContextTokens(sess.Messages)
+	projected := estimateContextTokens(sess.ActiveContext)
+	if projected >= full {
+		t.Fatalf("test fixture should compact: projected=%d full=%d", projected, full)
+	}
+	if app.LastPromptTokens >= full {
+		t.Fatalf("context estimate used transcript, want projection: got %d full=%d", app.LastPromptTokens, full)
 	}
 }

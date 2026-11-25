@@ -434,6 +434,13 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 				})
 			}
 		})
+
+		// Tavily 的深度是来源级参数，放在该来源的展开编辑区，与其他来源的
+		// Key/Endpoint 保持同一层级；不再塞到「搜索行为」底部。
+		if provider.ID == config.WebSearchProviderTavily {
+			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+			app.renderTavilyDepthOptions(c, tk, &app.SettingsDraft.WebSearch)
+		}
 	})
 }
 
@@ -493,69 +500,78 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 		})
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-		isAuto := cfg.MCPToolName == "" || cfg.MCPToolName == "auto"
-		autoChip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-			Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("MCP Option: Auto")
-		if isAuto {
-			autoChip.Background(tk.Primary).Border(1, tk.Primary)
-		} else if autoChip.Hovered() {
-			autoChip.Background(tk.FillSecondary)
-		}
-		autoChip.Children(func() {
-			color := tk.Text
-			if isAuto {
-				color = tk.PrimaryForeground
-			}
-			display.Icon(c, lucide.Sparkles(), display.IconProps{Size: 12}).TextColor(color)
-			display.Text(c, "自动智能嗅探", display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
-		})
-		if autoChip.Clicked() {
-			cfg.MCPToolName = ""
-			app.SaveSettings()
-		}
+	keys := make([]string, 0, len(d.MCPServers))
+	for key := range d.MCPServers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 
-		keys := make([]string, 0, len(d.MCPServers))
-		for key := range d.MCPServers {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			srv := d.MCPServers[key]
-			toolCandidate := "mcp__" + key
-			isChosen := cfg.MCPToolName == toolCandidate || cfg.MCPToolName == key
-			chip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
+	// 没有任何 MCP 服务时，自动嗅探没有可发现的对象，展示它只会让人误以为
+	// 内置直连搜索也依赖 MCP。此时只显示说明与「添加 MCP 服务器」入口。
+	if len(keys) > 0 {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			isAuto := cfg.MCPToolName == "" || cfg.MCPToolName == "auto"
+			autoChip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
 				Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("Select MCP: " + key)
-			if isChosen {
-				chip.Background(tk.Primary).Border(1, tk.Primary)
-			} else if chip.Hovered() {
-				chip.Background(tk.FillSecondary)
+				AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("MCP Option: Auto")
+			if isAuto {
+				autoChip.Background(tk.Primary).Border(1, tk.Primary)
+			} else if autoChip.Hovered() {
+				autoChip.Background(tk.FillSecondary)
 			}
-			chip.Children(func() {
+			autoChip.Children(func() {
 				color := tk.Text
-				if isChosen {
+				if isAuto {
 					color = tk.PrimaryForeground
 				}
-				display.Icon(c, lucide.Globe(), display.IconProps{Size: 12}).TextColor(color)
-				display.Text(c, key, display.TextProps{FontSize: FontSmall, Strong: isChosen}).TextColor(color)
-				if srv.Disabled {
-					display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
-				}
+				display.Icon(c, lucide.Sparkles(), display.IconProps{Size: 12}).TextColor(color)
+				display.Text(c, "自动智能嗅探", display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
 			})
-			if chip.Clicked() {
-				if isChosen {
-					cfg.MCPToolName = ""
-				} else {
-					cfg.MCPToolName = toolCandidate
-				}
+			if autoChip.Clicked() {
+				cfg.MCPToolName = ""
 				app.SaveSettings()
 			}
-		}
-	})
+		})
+	}
 
-	if len(d.MCPServers) == 0 {
+	if len(keys) > 0 {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			for _, key := range keys {
+				srv := d.MCPServers[key]
+				toolCandidate := "mcp__" + key
+				isChosen := cfg.MCPToolName == toolCandidate || cfg.MCPToolName == key
+				chip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
+					Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+					AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("Select MCP: " + key)
+				if isChosen {
+					chip.Background(tk.Primary).Border(1, tk.Primary)
+				} else if chip.Hovered() {
+					chip.Background(tk.FillSecondary)
+				}
+				chip.Children(func() {
+					color := tk.Text
+					if isChosen {
+						color = tk.PrimaryForeground
+					}
+					display.Icon(c, lucide.Globe(), display.IconProps{Size: 12}).TextColor(color)
+					display.Text(c, key, display.TextProps{FontSize: FontSmall, Strong: isChosen}).TextColor(color)
+					if srv.Disabled {
+						display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+					}
+				})
+				if chip.Clicked() {
+					if isChosen {
+						cfg.MCPToolName = ""
+					} else {
+						cfg.MCPToolName = toolCandidate
+					}
+					app.SaveSettings()
+				}
+			}
+		})
+	}
+
+	if len(keys) == 0 {
 		ui.Row(c).FillWidth().Padding(10, 12).Radius(tk.BorderRadiusSM).
 			Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 			display.Text(c, "尚未配置 MCP 搜索服务；可以只使用上方直连来源。", display.TextProps{
@@ -643,6 +659,93 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 			}
 		})
 	})
+}
+
+// renderTavilyDepthOptions 渲染 Tavily 来源展开区的搜索/提取深度。
+// 只提供 basic / advanced；旧的空值配置按 basic 展示并回写。
+func (app *ChatApp) renderTavilyDepthOptions(c *ui.Context, tk *theme.Tokens, cfg *config.WebSearchConfig) {
+	if cfg.TavilySearchDepth == "" {
+		cfg.TavilySearchDepth = config.WebSearchDepthBasic
+	}
+	if cfg.TavilyExtractDepth == "" {
+		cfg.TavilyExtractDepth = config.WebSearchDepthBasic
+	}
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				display.Icon(c, lucide.Zap(), display.IconProps{Size: 14}).TextColor(tk.Primary)
+				display.Text(c, "Tavily 深度", display.TextProps{FontSize: FontSmall, Strong: true})
+			})
+			display.Text(c, "basic 更快，advanced 返回更多上下文", display.TextProps{
+				FontSize: FontCaption, Type: display.TextSecondary,
+			})
+		})
+		app.renderSearchDepthChips(c, tk, "搜索深度", "Tavily SearchDepth", cfg.TavilySearchDepth,
+			func(value string) {
+				cfg.TavilySearchDepth = value
+				app.SaveSettings()
+			})
+		app.renderSearchDepthChips(c, tk, "网页提取深度", "Tavily ExtractDepth", cfg.TavilyExtractDepth,
+			func(value string) {
+				cfg.TavilyExtractDepth = value
+				app.SaveSettings()
+			})
+	})
+}
+
+// renderSearchDepthChips 渲染一组 basic / advanced 选项。
+func (app *ChatApp) renderSearchDepthChips(
+	c *ui.Context,
+	tk *theme.Tokens,
+	label string,
+	labelPrefix string,
+	current string,
+	onChange func(string),
+) {
+	options := []struct {
+		value string
+		title string
+		desc  string
+	}{
+		{config.WebSearchDepthBasic, "basic", "快速搜索，返回简要结果"},
+		{config.WebSearchDepthAdvanced, "advanced", "深度搜索，返回更多上下文"},
+	}
+	display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+		for _, option := range options {
+			item := option
+			active := current == item.value
+			chip := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(tk.BorderRadiusSM).
+				Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Label(labelPrefix + ": " + item.title)
+			if active {
+				chip.Background(tk.Primary).Border(1, tk.Primary)
+			} else if chip.Hovered() {
+				chip.Background(tk.FillSecondary)
+			}
+			chip.Children(func() {
+				color := tk.Text
+				if active {
+					color = tk.PrimaryForeground
+				}
+				display.Text(c, item.title, display.TextProps{
+					FontSize: FontCaption, Strong: active,
+				}).TextColor(color)
+			})
+			if chip.Clicked() && !active {
+				onChange(item.value)
+			}
+		}
+	})
+	selected := config.WebSearchDepthBasic + " — 快速搜索，返回简要结果"
+	for _, option := range options {
+		if option.value == current {
+			selected = option.title + " — " + option.desc
+			break
+		}
+	}
+	display.Text(c, selected, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 }
 
 // renderWebSearchSelectionCard 是「技能与工具」页的 WebSearch 精简卡片：

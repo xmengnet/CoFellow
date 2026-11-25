@@ -95,6 +95,10 @@ func (t *WebSearchTool) searchDirectProviders(
 	if timeRange == "" {
 		timeRange = normalizeSearchTimeRange(cfg.TimeRange)
 	}
+	depths := providerDepths{
+		search:  resolveTavilyDepth(cfg.TavilySearchDepth),
+		extract: resolveTavilyDepth(cfg.TavilyExtractDepth),
+	}
 	for _, provider := range cfg.Providers {
 		if !providerReady(provider) {
 			continue
@@ -102,7 +106,7 @@ func (t *WebSearchTool) searchDirectProviders(
 		name := providerDisplayName(provider.ID)
 		attempted = append(attempted, name)
 
-		results, err := t.queryProviderWithParamFallback(ctx, provider, input, maxResults, timeRange)
+		results, err := t.queryProviderWithParamFallback(ctx, provider, input, maxResults, timeRange, depths)
 		if err != nil {
 			lastErr = err
 			continue
@@ -122,6 +126,23 @@ type providerSearchParams struct {
 	categories []string
 	engines    []string
 	timeRange  string
+}
+
+// providerDepths 是 Tavily 的搜索/提取深度。其他来源忽略这两个值。
+type providerDepths struct {
+	search  string
+	extract string
+}
+
+// resolveTavilyDepth 只按配置字段解析深度；空值或非法值回落到 basic。
+// GUI 的可观测行为必须由设置页决定，不读取宿主机 TAVILY_* 环境变量。
+func resolveTavilyDepth(configured string) string {
+	switch strings.ToLower(strings.TrimSpace(configured)) {
+	case config.WebSearchDepthAdvanced:
+		return config.WebSearchDepthAdvanced
+	default:
+		return config.WebSearchDepthBasic
+	}
 }
 
 // buildProviderParamAttempts 复刻 LobeHub 的零结果降参顺序：
@@ -155,10 +176,11 @@ func (t *WebSearchTool) queryProviderWithParamFallback(
 	input WebSearchInput,
 	maxResults int,
 	timeRange string,
+	depths providerDepths,
 ) ([]WebSearchResultItem, error) {
 	for _, params := range buildProviderParamAttempts(input.Categories, input.SearchEngines, timeRange) {
 		results, err := t.querySearchProvider(
-			ctx, provider, input.Query, params.categories, params.engines, maxResults, params.timeRange,
+			ctx, provider, input.Query, params.categories, params.engines, maxResults, params.timeRange, depths,
 		)
 		if err != nil {
 			return nil, err
@@ -188,10 +210,11 @@ func (t *WebSearchTool) querySearchProvider(
 	engines []string,
 	maxResults int,
 	timeRange string,
+	depths providerDepths,
 ) ([]WebSearchResultItem, error) {
 	switch provider.ID {
 	case config.WebSearchProviderTavily:
-		return t.searchTavily(ctx, provider, query, categories, maxResults, timeRange)
+		return t.searchTavily(ctx, provider, query, categories, maxResults, timeRange, depths.search)
 	case config.WebSearchProviderBrave:
 		return t.searchBrave(ctx, provider, query, maxResults, timeRange)
 	case config.WebSearchProviderExa:
@@ -297,6 +320,7 @@ func (t *WebSearchTool) searchTavily(
 	categories []string,
 	maxResults int,
 	timeRange string,
+	searchDepth string,
 ) ([]WebSearchResultItem, error) {
 	apiKey := providerAPIKey(provider, "TAVILY_API_KEY")
 	body := map[string]any{
@@ -305,7 +329,7 @@ func (t *WebSearchTool) searchTavily(
 		"include_answer":      false,
 		"include_images":      false,
 		"include_raw_content": false,
-		"search_depth":        "basic",
+		"search_depth":        searchDepth,
 	}
 	if timeRange != "" && timeRange != "anytime" {
 		body["time_range"] = timeRange

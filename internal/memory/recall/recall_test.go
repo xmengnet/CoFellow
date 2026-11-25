@@ -63,4 +63,15 @@ func TestMemoryRetriever_Recall(t *testing.T) {
 	if !strings.Contains(block, "<system-reminder>") || !strings.Contains(block, "CGO_ENABLED=0") {
 		t.Fatalf("recalled block missing expected content: %s", block)
 	}
+
+	block, items, err := retriever.RecallDetails(ctx, "我们这个项目在编译上有何要求？")
+	if err != nil {
+		t.Fatalf("RecallDetails failed: %v", err)
+	}
+	if block == "" || len(items) != 1 {
+		t.Fatalf("expected 1 detailed item, got len=%d block=%q", len(items), block)
+	}
+	if items[0].Filename != "prefer-pure-go.md" || items[0].Type != string(store.TypeFeedback) || !strings.Contains(items[0].Description, "纯 Go") {
+		t.Fatalf("unexpected detailed item: %+v", items[0])
+	}
 }

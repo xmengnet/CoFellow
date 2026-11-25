@@ -9,7 +9,7 @@ import (
 
 // 本文件是「助手消息有序 parts」的唯一真相来源。
 //
-// 改造前（docs/message-stream-rendering-spec.md §1.2）：一条 assistant 消息只有
+// 改造前（docs/ui/message-stream-rendering-spec.md §1.2）：一条 assistant 消息只有
 // Text / Reasoning / Tools 三个**无序桶**，渲染顺序写死为
 // 「推理卡 → 所有工具卡 → 全部正文」。而模型真实输出是
 // 思考 → 工具 → 文本 → 工具 → 文本 交错进行的，落进三个桶后先后关系永久丢失，
@@ -23,6 +23,8 @@ import (
 type PartKind string
 
 const (
+	// PartMemoryRecall 是本轮召回的记忆摘要行（仅命中记忆时存在，默认收起）。
+	PartMemoryRecall PartKind = "memory_recall"
 	// PartReasoning 是一段思考（模型 reasoning_content / thinking）。
 	PartReasoning PartKind = "reasoning"
 	// PartText 是一段正文（中途旁白或最终答复）。
@@ -30,6 +32,12 @@ const (
 	// PartTool 是一次工具调用（含它的执行结果）。
 	PartTool PartKind = "tool"
 )
+
+// MemoryRecallItem 记录本轮召回的记忆片段及展开态（默认收起）。
+type MemoryRecallItem struct {
+	Open  bool
+	Items []types.RecalledMemoryItem
+}
 
 // ReasoningItem 记录一段思考的展示状态与流式生命周期。
 // 原版依据：对齐 ToolDisplayItem，将展开状态与流式完成状态下沉到片段自身，
@@ -44,10 +52,11 @@ type ReasoningItem struct {
 // MessagePart 是助手消息里的一个有序片段。
 // Text 只在 reasoning / text 时有意义；Tool 只在 tool 时非 nil；Reasoning 只在 reasoning 时非 nil。
 type MessagePart struct {
-	Kind      PartKind
-	Text      string
-	Tool      *ToolDisplayItem
-	Reasoning *ReasoningItem
+	Kind         PartKind
+	Text         string
+	Tool         *ToolDisplayItem
+	Reasoning    *ReasoningItem
+	MemoryRecall *MemoryRecallItem
 }
 
 // rebuildDerived 把 Parts 投影回 Text / Reasoning / Tools。
@@ -96,6 +105,21 @@ func finishStreamingReasoning(m *ChatMessageItem) {
 			}
 		}
 	}
+}
+
+// appendMemoryRecall 记录本轮召回的记忆列表，不写入 Text/Reasoning/Tools。
+func appendMemoryRecall(m *ChatMessageItem, items []types.RecalledMemoryItem) {
+	if m == nil || len(items) == 0 {
+		return
+	}
+	copied := append([]types.RecalledMemoryItem(nil), items...)
+	m.Parts = append(m.Parts, MessagePart{
+		Kind: PartMemoryRecall,
+		MemoryRecall: &MemoryRecallItem{
+			Open:  false,
+			Items: copied,
+		},
+	})
 }
 
 // appendReasoning 把增量并进末尾的 reasoning part；末尾不是同类则新建。

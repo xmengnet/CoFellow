@@ -61,7 +61,7 @@ func TestUsagePageRendersSnapshot(t *testing.T) {
 	app := NewChatApp(nil, store, nil, nil)
 	app.OpenSettings(SettingsSectionUsage)
 	st := &app.SettingsDraft.UsageStats
-	st.Range = usage.Range7d
+	st.setRange(usage.Range7d)
 	app.startUsageScan(st)
 	waitScanDone(t, st)
 
@@ -95,7 +95,7 @@ func TestUsagePageRendersSnapshot(t *testing.T) {
 	emptyApp := NewChatApp(nil, emptyStore, nil, nil)
 	emptyApp.OpenSettings(SettingsSectionUsage)
 	est := &emptyApp.SettingsDraft.UsageStats
-	est.Range = usage.Range7d
+	est.setRange(usage.Range7d)
 	emptyApp.startUsageScan(est)
 	waitScanDone(t, est)
 
@@ -151,7 +151,7 @@ func TestUsagePageScrollShots(t *testing.T) {
 	app := NewChatApp(nil, store, nil, nil)
 	app.OpenSettings(SettingsSectionUsage)
 	st2 := &app.SettingsDraft.UsageStats
-	st2.Range = usage.Range7d
+	st2.setRange(usage.Range7d)
 	app.startUsageScan(st2)
 	waitScanDone(t, st2)
 

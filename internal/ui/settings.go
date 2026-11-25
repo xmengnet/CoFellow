@@ -34,7 +34,7 @@ const (
 	SettingsSectionUsage    SettingsSectionID = "usage"
 	SettingsSectionProjects SettingsSectionID = "projects"
 	SettingsSectionArchives SettingsSectionID = "archives"
-	// SettingsSectionImport 从原生 ZCode 导入记忆与会话（见 docs/zcode-import-onboarding-spec.md）。
+	// SettingsSectionImport 从原生 ZCode 导入记忆与会话（见 docs/status/zcode-import-onboarding-spec.md）。
 	SettingsSectionImport SettingsSectionID = "import"
 )
 
@@ -132,6 +132,12 @@ type SettingsModelDraft struct {
 	// 由渲染层的 InputNumber.Changed() 置位，保存时据此决定是否用镜像覆盖 int。
 	// 这样 int 字段始终是持久化事实：程序化写入（导入、测试）不会被陈旧镜像冲掉。
 	NumbersEdited bool
+	// contextShown / outputShown 记录上一帧传给 InputNumber 的值。
+	// Lobe 的步进按钮和 Up/Down 只改 *value，不置 Changed；
+	// 用帧间差值兜住这些输入路径，否则数值会被下一帧 sync 回去。
+	numbersTracked bool
+	contextFrame   float64
+	outputFrame    float64
 }
 
 // syncModelDialogNumbers 把 int 字段投影到浮点镜像（打开弹窗与渲染时调用）。
@@ -142,6 +148,29 @@ func (d *SettingsModelDraft) syncModelDialogNumbers() {
 	}
 	d.ContextValue = float64(d.Context)
 	d.OutputValue = float64(d.Output)
+}
+
+// beginModelDialogNumbers 记录渲染前的数值，供 noteModelDialogNumbers 比较。
+func (d *SettingsModelDraft) beginModelDialogNumbers() {
+	d.numbersTracked = true
+	d.contextFrame = d.ContextValue
+	d.outputFrame = d.OutputValue
+}
+
+// noteModelDialogNumbers 记录本帧控件实际显示的值，并识别步进类输入。
+//
+// InputNumber.Changed() 只在文本框内容变化时置位；箭头/上下键直接改指针。
+// 这里比较「上一帧显示值」与「本帧读到的值」：不同即说明控件改了值，
+// 立刻把 int 事实与镜像对齐，避免下一帧 sync 把用户输入重置掉。
+func (d *SettingsModelDraft) noteModelDialogNumbers() {
+	if d.NumbersEdited || !d.numbersTracked {
+		return
+	}
+	if d.ContextValue != d.contextFrame || d.OutputValue != d.outputFrame {
+		d.NumbersEdited = true
+		d.Context = nonNegativeInt(d.ContextValue)
+		d.Output = nonNegativeInt(d.OutputValue)
+	}
 }
 
 // commitModelDialogNumbers 把用户在输入框里改过的值写回 int 字段。
@@ -327,6 +356,15 @@ func (d *SettingsDraft) SelectProvider(id string) {
 			d.Selection.ModelID = p.Models[0].ID
 		}
 	}
+}
+
+// SelectProviderForInspection 只切换设置页正在浏览的供应商。
+//
+// 点击左侧导航是「看/改这家供应商」，不是「把当前运行模型换成它」：
+// 旧实现同时改写 Selection，导致用户只是打开另一家供应商查看配置，
+// 点保存后当前模型就被静默替换成那家的第一个模型。
+func (d *SettingsDraft) SelectProviderForInspection(id string) {
+	d.SelectedProviderID = id
 }
 
 // ActiveProvider 返回当前选择的供应商（可能为 nil）。

@@ -32,7 +32,7 @@ func getGreetingByTime(now time.Time) string {
 //
 // 草稿态不再挂快捷建议胶囊：用户反馈那排「架构进展汇报 / 探索代码库 /
 // 自动化工作流 / 架构门禁检查」是开发者视角的示例，与真实工作无关，
-// 又正好卡在输入卡下方抢注意力（见 docs/ui-shell-spec.md §15）。
+// 又正好卡在输入卡下方抢注意力（见 docs/ui/ui-shell-spec.md §15）。
 func (app *ChatApp) renderDraftCenter(c *ui.Context, contentWidth float32) {
 	greeting := getGreetingByTime(time.Now())
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,6 +132,12 @@ func reasoningTail(text string, maxRunes int) string {
 func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, contentWidth float32, isFirstAssistant, isLastAssistant bool) {
 	tk := theme.TokensOf(c)
 
+	// Notice 是「上下文已压缩」这类状态分隔行：不占气泡、不进入模型历史。
+	if m.Notice != "" {
+		app.renderNoticeRow(c, tk, m.Notice, contentWidth)
+		return
+	}
+
 	// 持久化历史里 tool 结果与 system prompt 都不是助手正文。
 	// hydrate 已经过滤；这里再兜底一次，避免任何手工构造的消息把它们画出来。
 	if m.Role == types.RoleTool || m.Role == types.RoleSystem {
@@ -225,12 +232,18 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 					Background(tk.FillSecondary).Children(func() {
 					app.renderUserMessageAttachments(c, m, tk)
 					if strings.TrimSpace(m.Text) != "" {
-						display.Text(c, m.Text, display.TextProps{FontSize: app.chatFontSize()})
+						// 使用独立的可选容器包裹正文，让 MyGo 按容器作用域管理拖选、双击选词、
+						// Cmd/Ctrl+C 与右键复制菜单，同时不把上方的附件按钮并入正文选区。
+						ui.Column(c).Selectable().Children(func() {
+							display.Text(c, m.Text, display.TextProps{FontSize: app.chatFontSize()})
+						})
 					}
 				})
 
-				// 原版 MessageActions：操作栏（编辑按钮、复制按钮）
-				ui.Row(c).Gap(2).Padding(4, 0, 0, 0).Children(func() {
+				// 原版 MessageActions：右对齐操作栏（[发送时间] [编辑] [复制]）
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(4, 0, 0, 0).Children(func() {
+					renderMessageTimestamp(c, tk, m.CreatedAt)
+
 					// 1. 编辑按钮：只允许最后一条用户消息，且必须有对应的会话历史。
 					if app.canEditUserMessage(m) {
 						editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
@@ -256,6 +269,8 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						copyIcon = lucide.Check()
 					}
 					iconButtonWithIcon(c, copyBtn, copyIcon, copyProps.Size, copyFg)
+					overlay.Tooltip(c, copyBtn, map[bool]string{true: "已复制", false: "复制消息"}[copied],
+						overlay.TooltipProps{Placement: overlay.Top})
 					if copyBtn.Clicked() {
 						c.WriteClipboard(m.Text)
 						copyBtn.Jump("copied", 1)
@@ -281,10 +296,29 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 		// 没有 Parts 的消息在 renderAssistantParts 内部回退到旧的三段平铺。
 		app.renderAssistantParts(c, m)
 
+		// 3.5 本轮文件摘要：放在最终正文之后、操作栏之前（对齐原版 ConversationFileSummaryPanel）。
+		app.renderTurnFileSummary(c, m)
+
 		// 4. 轮尾操作栏：只在本轮整个 Assistant 响应结束（末尾）且 Done 时渲染一次
 		if isLastAssistant && m.Done {
 			app.assistantMessageActions(c, m)
 		}
+	})
+}
+
+// renderNoticeRow 渲染对话流里的状态分隔行。
+//
+// 视觉上不占气泡：一行细线 + 居中说明，明确告诉用户「此处发生过上下文压缩」，
+// 而不是把提示藏进 assistant 正文或状态栏。
+func (app *ChatApp) renderNoticeRow(c *ui.Context, tk *theme.Tokens, notice string, contentWidth float32) {
+	ui.Row(c).Width(contentWidth).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Grow(1).Height(1).Background(tk.FillSecondary)
+		display.Text(c, notice, display.TextProps{
+			Type:     display.TextSecondary,
+			FontSize: FontSmall,
+			Rows:     2,
+		})
+		ui.Box(c).Grow(1).Height(1).Background(tk.FillSecondary)
 	})
 }
 
@@ -354,7 +388,11 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 		return
 	}
 
-	bmp := img.thumbnail()
+	// 预览按视口上限解码：弹窗只显示到视口 80%，解更大纯属浪费。
+	// 必须走 previewBitmap 而不是 thumbnail——缩略图只有 264px，放大到全屏会糊。
+	viewW, viewH := c.Size()
+	maxSide := int(max(viewW, viewH) * 0.8)
+	bmp := img.previewBitmap(maxSide)
 	if bmp == nil {
 		return
 	}
@@ -370,7 +408,6 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 
 		// 原图尺寸：按 bitmap 实际像素等比缩放到视口 80% 以内。
 		w, h := ui.ImageSize(bmp)
-		viewW, viewH := c.Size()
 		maxW, maxH := viewW*0.8, viewH*0.8
 		scale := float32(1)
 		if w > 0 && h > 0 {
@@ -407,6 +444,8 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 		app.mu.Lock()
 		app.PreviewImage = nil
 		app.mu.Unlock()
+		// 预览位图是全尺寸量级，关窗即释放，不等消息被回收。
+		img.releasePreview()
 	}
 }
 
@@ -440,6 +479,22 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 					m.ErrorOpen = !m.ErrorOpen
 				}
 			}
+			if m.ErrorDetail != "" {
+				copyErr := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label("复制错误详情")
+				if copyErr.Hovered() {
+					copyErr.Background(tk.ErrorFill)
+				}
+				copyErr.Children(func() {
+					display.Text(c, "复制", display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption,
+					})
+				})
+				if copyErr.Clicked() {
+					c.WriteClipboard(errorCopyText(m))
+					app.StatusMessage = "Copied error details to clipboard"
+				}
+			}
 			if m.ErrorRetryable && app.isLatestAssistantTurn(m) {
 				retry := action.Button(c, "重试", action.ButtonProps{
 					Variant: action.Primary, Size: theme.Small,
@@ -450,12 +505,40 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 			}
 		})
 		if m.ErrorOpen && m.ErrorDetail != "" {
+			// 摘要优先展示供应商 message；原始响应体（含字段名/错误码）保留在下方，
+			// 不能因为解析出 message 就把完整响应藏掉。
+			if m.ErrorSummary != "" {
+				display.Text(c, m.ErrorSummary, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				}).Selectable()
+			}
 			// 详情是可复制的事实（用户常要贴给他人），保持可选中。
-			display.Text(c, m.ErrorDetail, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			}).Selectable()
+			ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
+				display.Text(c, m.ErrorDetail, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Code: true,
+				}).Selectable()
+			})
 		}
 	})
+}
+
+// errorCopyText 生成可直接转发的完整错误现场：标题、HTTP 状态与供应商响应体。
+// 不含 API Key / 请求头等凭据；这些字段本来就不在 APIError.Body 里。
+func errorCopyText(m *ChatMessageItem) string {
+	if m == nil {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString(m.ErrorTitle)
+	if m.ErrorHTTPStatus > 0 {
+		builder.WriteString("\nHTTP 状态: ")
+		builder.WriteString(strconv.Itoa(m.ErrorHTTPStatus))
+	}
+	if strings.TrimSpace(m.ErrorDetail) != "" {
+		builder.WriteString("\n\n")
+		builder.WriteString(m.ErrorDetail)
+	}
+	return builder.String()
 }
 
 // turnHeader 渲染助手消息轮次耗时与状态行
@@ -491,8 +574,9 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 	if m.Failed && strings.TrimSpace(m.Text) == "" {
 		return
 	}
+	tk := theme.TokensOf(c)
 
-	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(4, 0, 0, 0).Children(func() {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(2).Padding(4, 0, 0, 0).Children(func() {
 		// 1. 复制：复制整轮 assistant 文本（hydrate 后 m.Text 已合并本轮所有步骤的旁白与最终答复）。
 		copyProps := iconButtonProps{Label: "Copy response", Size: iconBtnMiddle}
 		copyBtn, copyFg := iconButtonLook(c, copyProps)
@@ -529,7 +613,88 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 				app.BranchFromMessage(m)
 			}
 		}
+
+		// 4. 完成时间：紧随操作按钮之后；零值时间不渲染。
+		if !m.CreatedAt.IsZero() {
+			ui.Box(c).Padding(0, 0, 0, 6).Children(func() {
+				renderMessageTimestamp(c, tk, m.CreatedAt)
+			})
+		}
+
+		ui.Spacer(c)
+
+		// 5. 轮尾右侧性能指标（方案 C：弱化呈现速率与非零缓存命中率）。
+		app.renderAssistantMetrics(c, tk, m)
 	})
+}
+
+// formatMessageTimeLabel 按本地时区将消息时间格式化为紧凑标签；零值返回空串。
+func formatMessageTimeLabel(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	local := t.In(time.Local)
+	nowLocal := now.In(time.Local)
+	if sameDay(local, nowLocal) {
+		return local.Format("15:04")
+	}
+	if sameDay(local, nowLocal.AddDate(0, 0, -1)) {
+		return "昨天 " + local.Format("15:04")
+	}
+	if local.Year() == nowLocal.Year() {
+		return local.Format("01-02 15:04")
+	}
+	return local.Format("2006-01-02 15:04")
+}
+
+// renderMessageTimestamp 渲染消息弱化时间戳并附带完整日期时间 Tooltip。
+func renderMessageTimestamp(c *ui.Context, tk *theme.Tokens, t time.Time) {
+	label := formatMessageTimeLabel(t, time.Now())
+	if label == "" {
+		return
+	}
+	el := display.Text(c, label, display.TextProps{
+		FontSize: FontCaption,
+	}).TextColor(tk.TextTertiary).FontFeatures("tnum")
+	overlay.Tooltip(c, el, t.In(time.Local).Format("2006-01-02 15:04:05"),
+		overlay.TooltipProps{Placement: overlay.Top})
+}
+
+// renderAssistantMetrics 在轮尾右侧渲染速率与非零缓存命中率，悬停展示 token 明细。
+func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
+	if m == nil || m.Metrics == nil {
+		return
+	}
+	met := m.Metrics
+	hasTPS := met.TPSText != "" && met.TPSText != "0.0 tok/s"
+	hasCache := met.CacheRateText != "" && met.CacheRateText != "0%"
+	if !hasTPS && !hasCache {
+		return
+	}
+	var parts []string
+	if hasTPS {
+		parts = append(parts, met.TPSText)
+	}
+	if hasCache {
+		parts = append(parts, "缓存 "+met.CacheRateText)
+	}
+	row := ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+		if hasTPS {
+			display.Icon(c, lucide.Zap(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontCaption).TextColor(tk.TextTertiary)
+		}
+		display.Text(c, strings.Join(parts, " · "), display.TextProps{
+			FontSize: FontCaption,
+		}).TextColor(tk.TextTertiary).FontFeatures("tnum")
+	})
+	if met.TotalTokens > 0 || met.InputTokens > 0 || met.OutputTokens > 0 {
+		tip := fmt.Sprintf("输入 %s · 缓存 %s · 输出 %s · 总计 %s",
+			formatTokens(met.InputTokens),
+			formatTokens(met.CachedTokens),
+			formatTokens(met.OutputTokens),
+			formatTokens(met.TotalTokens))
+		overlay.Tooltip(c, row, tip, overlay.TooltipProps{Placement: overlay.Top})
+	}
 }
 
 // canEditUserMessage 判断用户消息是否可内联编辑：

@@ -56,6 +56,14 @@ func main() {
 	fmt.Printf("%s[Config]%s AppHome: %s | Model: %s%s%s | BaseURL: %s\n",
 		colorDim, colorReset, config.AppHome(), colorBold, rt.Config.Model.ModelName, colorReset, rt.Config.Model.BaseURL)
 
+	// 外部改写 ~/.cofellow/config.json 后自动生效（与桌面/Web 同一行为）。
+	// CLI 没有 UI 投影：模型胶囊之类都是每轮现读的，回调里只打一行提示，
+	// 让用户在终端里能看到「刚刚的改动被热加载了」，而不是以为要重启。
+	rt.WatchConfig(ctx, 0, func(next *config.AppConfig) {
+		fmt.Printf("%s[Config]%s 检测到配置文件变化，已热加载: %s%s%s @ %s\n",
+			colorDim, colorReset, colorBold, next.Model.ModelName, colorReset, next.Model.BaseURL)
+	})
+
 	skillsList := rt.SkillReg.List()
 	if len(skillsList) > 0 {
 		fmt.Printf("✨ 已发现并加载技能 (%d 个): ", len(skillsList))
@@ -79,6 +87,17 @@ func main() {
 
 	currentSession, _ := rt.EnsureDefaultSession(".")
 
+	// planCtrlFor 解析会话的计划控制器，必须与工具执行期解析到同一对象。
+	//
+	// 工具经 tools.ContextWithSession 拿到会话 ID 后走 rt.PlanReg.For(sessionID)；
+	// 直接读 rt.PlanCtrl 会落到兜底实例上，导致交互答复发给了另一个对象。
+	planCtrlFor := func(sessionID string) *plan.Controller {
+		if rt.PlanReg != nil {
+			return rt.PlanReg.For(sessionID)
+		}
+		return rt.PlanCtrl
+	}
+
 	// 内核服务层（kernel-ui-decoupling-spec.md §10.3）：CLI 是第一个非 GUI adapter，
 	// 轮次编排、准入排队、落盘与错误分类全部走 service，不再自写一套。
 	reqBroker := permission.NewRequestBroker()
@@ -87,7 +106,7 @@ func main() {
 		Runners: func(sessionID, workspacePath string) agentsession.TurnRunner { return rt.TurnLoop },
 		Store:   rt.SessStore,
 		Broker:  reqBroker,
-		Plans:   func(sessionID string) *plan.Controller { return rt.PlanCtrl },
+		Plans:   planCtrlFor,
 	})
 	// 审批策略（无交互兜底）：stdin 不是终端时一律拒绝，绝不静默放行；
 	// ZCODE_CLI_ALLOW_TOOLS 逗号名单是预批白名单，命中直接放行（脚本模式用）。
@@ -163,7 +182,7 @@ func main() {
 			fmt.Printf("🌙 闲时/低峰任务队列:\n%s\n", res)
 			continue
 		case input == "/plan":
-			content, prompts, status := rt.PlanCtrl.GetPlan()
+			content, prompts, status := planCtrlFor(currentSession.ID).GetPlan()
 			fmt.Printf("📋 规划状态: %s\n", status)
 			if content != "" {
 				fmt.Printf("--- 方案正文 ---\n%s\n----------------\n", content)
@@ -176,7 +195,7 @@ func main() {
 			}
 			continue
 		case input == "/approve":
-			if err := rt.PlanCtrl.ApprovePlan(); err != nil {
+			if err := planCtrlFor(currentSession.ID).ApprovePlan(); err != nil {
 				fmt.Printf("⚠️ 审批失败: %v\n", err)
 			} else {
 				fmt.Println("✅ 方案已批准！模型可开始执行修改操作。")

@@ -331,14 +331,23 @@ func Aggregate(sessions []SessionInput, opts Options) Snapshot {
 
 	snapshot.Summary.TotalSessions = len(sessionIDs)
 	if snapshot.Summary.InputTokens > 0 {
-		// 命中率分母只取输入 token：缓存字段本身是输入的一部分。
-		cached := 0
+		// 命中率只使用供应商真实 usage 的轮次：估算轮没有 cache 字段，
+		// 把它们放进分母会把整体命中率机械性拉低（本机 7 个估算轮曾把
+		// 84.5% 的真实命中率拉成 77.3%）。估算数据仍计入 token 总量，
+		// 由 HasEstimated 徽标提示。
+		cached, measuredInput := 0, 0
 		for _, t := range inRange {
+			if t.rec.Estimated {
+				continue
+			}
 			cached += t.rec.CachedTokens
+			measuredInput += t.rec.InputTokens
 		}
-		snapshot.Summary.CacheHitRate = float64(cached) / float64(snapshot.Summary.InputTokens)
-		if snapshot.Summary.CacheHitRate > 1 {
-			snapshot.Summary.CacheHitRate = 1
+		if measuredInput > 0 {
+			snapshot.Summary.CacheHitRate = float64(cached) / float64(measuredInput)
+			if snapshot.Summary.CacheHitRate > 1 {
+				snapshot.Summary.CacheHitRate = 1
+			}
 		}
 	}
 	if snapshot.Summary.ToolCallCount > 0 {
