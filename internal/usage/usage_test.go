@@ -377,6 +377,71 @@ func TestAggregateCacheRateExcludesEstimatedTurns(t *testing.T) {
 	if !snap.HasEstimated {
 		t.Fatal("HasEstimated must remain true")
 	}
+	// 口径必须可解释：UI 要显示「排除了几轮」，否则用户无法判断可信度。
+	if snap.Summary.CacheMeasuredTurns != 2 {
+		t.Errorf("measured turns = %d, want 2", snap.Summary.CacheMeasuredTurns)
+	}
+	if snap.Summary.CacheExcludedTurns != 1 {
+		t.Errorf("excluded turns = %d, want 1", snap.Summary.CacheExcludedTurns)
+	}
+	if !snap.Summary.CacheHitRateKnown {
+		t.Error("有实测轮次时 CacheHitRateKnown 必须为 true")
+	}
+}
+
+// TestAggregateCacheRateIncludesWriteInDenominator 钉住 Anthropic 口径。
+//
+// Anthropic 适配器把 input + cache_creation + cache_read 相加作为 InputTokens，
+// 因此分母天然包含缓存写入。命中率必须是「读/(读+写+未命中)」：
+// 刚写进缓存的 token 不是命中，但它确实是这次请求的输入。
+// 若实现里再额外加一次 CacheWriteTokens，会重复计算并把命中率压低。
+func TestAggregateCacheRateIncludesWriteInDenominator(t *testing.T) {
+	loc := fixedZone(t)
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, loc)
+	snap := Aggregate(
+		[]SessionInput{{ID: "s1", Turn: []types.TurnUsageRecord{
+			// 一轮 Anthropic 请求：60 读 + 20 写 + 20 未命中 = 100 输入。
+			// 期望 60/100 = 60%，而不是 60/(60+20) = 75%。
+			{StartedAt: now, CompletedAt: now, InputTokens: 100, CachedTokens: 60, CacheWriteTokens: 20, TotalTokens: 100},
+		}}},
+		Options{Range: RangeAll, TimeZone: loc, Now: now},
+	)
+	if got := snap.Summary.CacheHitRate; got < 0.599 || got > 0.601 {
+		t.Fatalf("cache hit rate = %f, want 60%% (读/(读+写+未命中))", got)
+	}
+	if snap.Summary.CacheReadTokens != 60 {
+		t.Errorf("cache read = %d, want 60", snap.Summary.CacheReadTokens)
+	}
+	if snap.Summary.CacheWriteTokens != 20 {
+		t.Errorf("cache write = %d, want 20", snap.Summary.CacheWriteTokens)
+	}
+}
+
+// TestAggregateCacheRateUnknownWithoutMeasuredTurns 钉住「无数据 ≠ 0%」。
+//
+// 全部轮次都是估算时命中率没有任何真实数据支撑。显示 0% 会让用户以为
+// 「缓存完全没命中」，真相是「我们没拿到用量」。
+func TestAggregateCacheRateUnknownWithoutMeasuredTurns(t *testing.T) {
+	loc := fixedZone(t)
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, loc)
+	snap := Aggregate(
+		[]SessionInput{{ID: "s1", Turn: []types.TurnUsageRecord{
+			{StartedAt: now, CompletedAt: now, InputTokens: 1000, TotalTokens: 1000, Estimated: true},
+		}}},
+		Options{Range: RangeAll, TimeZone: loc, Now: now},
+	)
+	if snap.Summary.CacheHitRateKnown {
+		t.Error("没有实测轮次时 CacheHitRateKnown 必须为 false")
+	}
+	if snap.Summary.CacheHitRate != 0 {
+		t.Errorf("命中率应为 0（表示未知），got %f", snap.Summary.CacheHitRate)
+	}
+	if snap.Summary.CacheExcludedTurns != 1 {
+		t.Errorf("excluded turns = %d, want 1", snap.Summary.CacheExcludedTurns)
+	}
+	if snap.Summary.CacheMeasuredTurns != 0 {
+		t.Errorf("measured turns = %d, want 0", snap.Summary.CacheMeasuredTurns)
+	}
 }
 
 // TestAggregateFutureRecordsSkipped 未来时间的记录不计入（时钟回拨保护）。

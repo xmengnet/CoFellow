@@ -31,6 +31,7 @@ func TestDefaultWebSearchConfig_ProviderChain(t *testing.T) {
 
 func TestWebSearchProviderOrder_MatchesLobeHub(t *testing.T) {
 	want := []string{
+		WebSearchProviderDeepSeek,
 		WebSearchProviderTavily,
 		WebSearchProviderBrave,
 		WebSearchProviderExa,
@@ -237,6 +238,7 @@ func TestWebSearchConfigNormalize_KeepsExplicitUserChoice(t *testing.T) {
 func clearWebSearchEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
+		"DEEPSEEK_API_KEY",
 		"TAVILY_API_KEY",
 		"BRAVE_API_KEY",
 		"EXA_API_KEY",
@@ -262,6 +264,8 @@ func TestWebSearchProviderConfig_IsConfigured(t *testing.T) {
 		provider WebSearchProviderConfig
 		want     bool
 	}{
+		{"deepseek-key", WebSearchProviderConfig{ID: WebSearchProviderDeepSeek, APIKey: "key"}, true},
+		{"deepseek-empty", WebSearchProviderConfig{ID: WebSearchProviderDeepSeek}, false},
 		{"tavily-key", WebSearchProviderConfig{ID: WebSearchProviderTavily, APIKey: "key"}, true},
 		{"brave-empty", WebSearchProviderConfig{ID: WebSearchProviderBrave}, false},
 		{"google-needs-engine", WebSearchProviderConfig{ID: WebSearchProviderGoogle, APIKey: "key"}, false},
@@ -293,6 +297,7 @@ func TestWebSearchProviderConfig_EnvFallback(t *testing.T) {
 		envKey   string
 		provider string
 	}{
+		{"DEEPSEEK_API_KEY", WebSearchProviderDeepSeek},
 		{"TAVILY_API_KEY", WebSearchProviderTavily},
 		{"SEARCH1API_SEARCH_API_KEY", WebSearchProviderSearch1API},
 		{"JINA_READER_API_KEY", WebSearchProviderJina},

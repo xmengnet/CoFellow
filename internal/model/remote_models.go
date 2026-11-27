@@ -14,8 +14,11 @@ import (
 )
 
 // ListRemoteModels 向供应商拉取可用模型列表。
-//   - OpenAI 兼容：GET {base}/models，Authorization: Bearer <key>
+//   - OpenAI 兼容 / Responses：GET {base}/models，Authorization: Bearer <key>
 //   - Anthropic 原生：GET {base}/v1/models，x-api-key + anthropic-version
+//
+// Responses 与 Chat Completions 共用同一份模型目录接口：协议差别只在生成端点，
+// 目录端点都是 /models（原版 ZCode 的 provider 配置也这么分：baseURL + paths）。
 //
 // 返回的 RemoteModel 带供应商能提供的元数据（上下文窗口、输出上限、模态、
 // 思考档位、工具能力）。不同实现的字段名并不统一：
@@ -32,9 +35,11 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 
-	protocol := strings.ToLower(strings.TrimSpace(cfg.Protocol))
+	// 显式协议优先；为空时按地址/模型名推断，与请求层同一套判定，
+	// 否则会出现「列表走 Anthropic、请求走 Chat」的错配。
+	protocol := config.EffectiveProtocol(cfg.Protocol, baseURL, cfg.ModelName)
 	url := baseURL + "/models"
-	if protocol == "anthropic" {
+	if protocol == config.ProtocolAnthropic {
 		if strings.HasSuffix(baseURL, "/v1") {
 			url = baseURL + "/models"
 		} else {
@@ -46,7 +51,7 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	if err != nil {
 		return nil, err
 	}
-	if protocol == "anthropic" {
+	if protocol == config.ProtocolAnthropic {
 		req.Header.Set("x-api-key", cfg.APIKey)
 		req.Header.Set("anthropic-version", "2023-06-01")
 	} else {

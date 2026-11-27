@@ -28,11 +28,19 @@ type Config struct {
 	Temperature float32       `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"maxTokens,omitempty"`
 	Timeout     time.Duration `json:"timeout,omitempty"`
+	// Protocol 是接口协议（config.ProtocolOpenAI / ProtocolResponses / ProtocolAnthropic）。
+	// Chat Completions 客户端本身不看它，但档位映射的「协议默认」要读它。
+	Protocol string `json:"protocol,omitempty"`
 	// ReasoningLevel 是用户选择的思考强度档位（low/medium/high），由 NewProvider 传入。
 	// ReasoningLevels 是模型目录声明的可用档位，空表示该模型不支持思考档位——
 	// 用它当能力开关，避免给不认 reasoning_effort 的兼容端点塞未知字段。
 	ReasoningLevel  string   `json:"reasoningLevel,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	// ReasoningMode 是能力形态（none/toggle/levels/budget/always，空=未知）。
+	// 它决定 toggle 形态的开关值怎么下发，以及默认用哪种 ReasoningMap。
+	ReasoningMode string `json:"reasoningMode,omitempty"`
+	// ReasoningMap 是档位的下发形态（见 reasoningmap.go）；空值按协议取默认。
+	ReasoningMap string `json:"reasoningMap,omitempty"`
 }
 
 // StreamHandler 流式回调处理器。
@@ -166,14 +174,16 @@ type openAIStreamOptions struct {
 }
 
 type openAIChatRequest struct {
-	Model           string               `json:"model"`
-	Messages        []openAIMessage      `json:"messages"`
-	Tools           []openAIToolDef      `json:"tools,omitempty"`
-	Stream          bool                 `json:"stream"`
-	StreamOptions   *openAIStreamOptions `json:"stream_options,omitempty"`
-	Temperature     *float32             `json:"temperature,omitempty"`
-	MaxTokens       *int                 `json:"max_tokens,omitempty"`
-	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
+	Model         string               `json:"model"`
+	Messages      []openAIMessage      `json:"messages"`
+	Tools         []openAIToolDef      `json:"tools,omitempty"`
+	Stream        bool                 `json:"stream"`
+	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
+	Temperature   *float32             `json:"temperature,omitempty"`
+	MaxTokens     *int                 `json:"max_tokens,omitempty"`
+	// 思考字段刻意不在此结构里：它由 applyReasoningMap 按模型配置补进请求体 map，
+	// 因为同一协议下不同中转要的字段名并不统一（reasoning_effort / thinking /
+	// enable_thinking）。写死一个字段会让另外两种方言永远发不出去。
 }
 
 // 流式响应 Chunk 定义
@@ -338,11 +348,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 					partialResp.Usage = &usage
 				}
 			}
-			return partialResp, &APIError{
-				Provider:   "model",
-				StatusCode: 0,
-				Body:       openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code),
-			}
+			return partialResp, newAPIError("model", 0, openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code), 0)
 		}
 
 		// usage-only chunk 的 choices 为空，必须在下面的空 choices 判断之前处理。
@@ -499,7 +505,7 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 			Function: openAIFunctionDef{
 				Name:        t.Name,
 				Description: t.Description,
-				Parameters:  t.Parameters,
+				Parameters:  toolParameters(t),
 			},
 		})
 	}
@@ -509,8 +515,6 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		Messages: openAIMsgs,
 		Stream:   true,
 	}
-	// 思考强度：只在模型目录声明了档位时才下发，避免给不支持的端点塞未知字段。
-	req.ReasoningEffort = openAIReasoningEffort(cfg)
 	if includeUsage {
 		req.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
 	}
@@ -524,7 +528,20 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		req.MaxTokens = &c.cfg.MaxTokens
 	}
 
-	return json.Marshal(req)
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	// 思考字段走映射层再补进请求体：Chat Completions 默认只发 reasoning_effort，
+	// 但部分中转改用 thinking / enable_thinking，映射层负责按模型配置切换。
+	// 用「先序列化再解码成 map」而不是把 req 改成 map：主结构保持强类型，
+	// 只有可选字段这一小块走动态路径，改动面最小。
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	applyReasoningMap(body, cfg)
+	return json.Marshal(body)
 }
 
 // openAIMessageContent 把统一内容块翻译成 OpenAI 的 content 字段。

@@ -38,10 +38,15 @@ func NewAnthropicClient(cfg Config, handler *StreamHandler) *AnthropicClient {
 }
 
 // Anthropic 请求与响应结构
+// anthropicToolDef 是工具定义。
+//
+// CacheControl 标在最后一个工具上，表示「缓存到这里为止的前缀」——
+// 工具定义在会话内恒定，是性价比最高的缓存段（见 anthropic_cache.go）。
 type anthropicToolDef struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  any                    `json:"input_schema"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicImageSource struct {
@@ -59,6 +64,8 @@ type anthropicContentBlock struct {
 	ToolUseID string                `json:"tool_use_id,omitempty"`
 	Content   string                `json:"content,omitempty"`
 	Source    *anthropicImageSource `json:"source,omitempty"`
+	// CacheControl 标记该块为缓存断点（仅 ephemeral）。
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -67,21 +74,34 @@ type anthropicMessage struct {
 }
 
 type anthropicMessagesRequest struct {
-	Model     string             `json:"model"`
-	Messages  []anthropicMessage `json:"messages"`
-	System    string             `json:"system,omitempty"`
-	Tools     []anthropicToolDef `json:"tools,omitempty"`
-	MaxTokens int                `json:"max_tokens"`
-	Stream    bool               `json:"stream"`
-	// Thinking 是扩展思考参数；只有档位换算出有效预算时才出现。
+	Model     string                 `json:"model"`
+	Messages  []anthropicMessage     `json:"messages"`
+	System    []anthropicSystemBlock `json:"system,omitempty"`
+	Tools     []anthropicToolDef     `json:"tools,omitempty"`
+	MaxTokens int                    `json:"max_tokens"`
+	Stream    bool                   `json:"stream"`
+	// Thinking 是扩展思考参数；算不出有效形态时不出现。
 	Thinking *anthropicThinking `json:"thinking,omitempty"`
+	// OutputConfig 承载自适应思考的 effort；仅在 adaptive 且档位是强度值时出现。
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
 }
 
 // anthropicThinking 是 Messages API 的 thinking 配置。
-// budget_tokens 决定思考深度；启用后响应里会出现 thinking_delta 流。
+//
+// 三种形态（对应原版 builtin 规则里的三套 map）：
+//   - enabled  + budget_tokens：旧模型（Claude 4 及更早），预算决定思考深度；
+//   - adaptive + display      ：自适应型号（Opus 4.8/5、Sonnet 5、Fable/Mythos 5），
+//     模型自己决定何时思考、想多深，强度改由 output_config.effort 表达；
+//   - disabled                ：用户把档位选到 none/disabled。
 type anthropicThinking struct {
-	Type         string `json:"type"` // 固定 "enabled"
-	BudgetTokens int    `json:"budget_tokens"`
+	Type         string `json:"type"`                    // enabled | adaptive | disabled
+	BudgetTokens int    `json:"budget_tokens,omitempty"` // 仅 enabled
+	Display      string `json:"display,omitempty"`       // 仅 adaptive（"summarized"）
+}
+
+// anthropicOutputConfig 是自适应思考的强度配置。
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 type anthropicUsage struct {
@@ -254,13 +274,13 @@ streamLoop:
 			if event.Error != nil && event.Error.Message != "" {
 				// APIError 让上层统一拿到结构化错误：普通字符串会被分类成「网络失败」或
 				// 「本轮失败」，丢失供应商原始原因与状态上下文。
-				return partialResp, &APIError{
-					Provider:   "anthropic",
-					StatusCode: 0,
-					Body:       fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message),
+				apiErr := newAPIError("anthropic", 0, fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message), 0)
+				if apiErr.ErrorType == "" {
+					apiErr.ErrorType = event.Error.Type
 				}
+				return partialResp, apiErr
 			}
-			return partialResp, &APIError{Provider: "anthropic", Body: "anthropic stream error"}
+			return partialResp, newAPIError("anthropic", 0, "anthropic stream error", 0)
 		}
 	}
 
@@ -369,14 +389,10 @@ func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDe
 
 	var anthropicTools []anthropicToolDef
 	for _, td := range toolDefs {
-		schema := td.Parameters
-		if schema == nil {
-			schema = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
 		anthropicTools = append(anthropicTools, anthropicToolDef{
 			Name:        td.Name,
 			Description: td.Description,
-			InputSchema: schema,
+			InputSchema: toolParameters(td),
 		})
 	}
 
@@ -385,21 +401,107 @@ func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDe
 		maxTokens = 4096
 	}
 
+	var systemBlocks []anthropicSystemBlock
+	if text := anthropicSystemText(messages); text != "" {
+		// 单块而不是逐条 system 消息：断点只需落在整段末尾，
+		// 拆成多块会白白消耗 4 个断点名额。
+		systemBlocks = []anthropicSystemBlock{{Type: "text", Text: text}}
+	}
+
 	req := anthropicMessagesRequest{
 		Model:     c.cfg.Model,
 		Messages:  anthropicMsgs,
-		System:    strings.TrimSpace(systemText.String()),
+		System:    systemBlocks,
 		Tools:     anthropicTools,
 		MaxTokens: maxTokens,
 		Stream:    true,
 	}
-	// 扩展思考：预算由档位与 max_tokens 共同决定；算不出有效预算就不发该字段，
+	// 思考字段：自适应型号走 adaptive + output_config.effort，其余按预算换算。
+	// 两者都不能表达时（模型没声明档位 / 档位不在列表内 / max_tokens 太小）不发该字段，
 	// 退回模型默认行为（也避免被 API 以 budget_tokens < 1024 拒绝）。
-	if budget := anthropicThinkingBudget(Config{MaxTokens: maxTokens, ReasoningLevel: c.cfg.ReasoningLevel, ReasoningLevels: c.cfg.ReasoningLevels}); budget > 0 {
-		req.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: budget}
-	}
+	req.Thinking, req.OutputConfig = anthropicThinkingSpec(Config{
+		Model:           c.cfg.Model,
+		MaxTokens:       maxTokens,
+		Protocol:        c.cfg.Protocol,
+		ReasoningLevel:  c.cfg.ReasoningLevel,
+		ReasoningLevels: c.cfg.ReasoningLevels,
+		ReasoningMap:    c.cfg.ReasoningMap,
+	})
+
+	// 提示缓存断点：Anthropic 必须显式标记才会缓存（与 OpenAI 的自动缓存相反）。
+	// 改造前一个断点都不打，直连时命中率为零，全靠中转网关帮忙。
+	applyAnthropicCacheBreakpoints(&req)
 
 	return json.Marshal(req)
+}
+
+// anthropicThinkingSpec 决定本次请求要发的 thinking / output_config。
+//
+// 优先级：
+//  1. 用户显式选了非默认映射时，一律按映射走（reasoningmap.go），
+//     这样「thinking.budget」「thinking.adaptive」「thinking.toggle」可以手动指定，
+//     不必依赖模型名猜测；
+//  2. 否则按模型名判定：自适应型号 → adaptive + effort；其余 → enabled + budget。
+//
+// 返回 (nil, nil) 表示不发思考字段。
+func anthropicThinkingSpec(cfg Config) (*anthropicThinking, *anthropicOutputConfig) {
+	level := normalizeReasoningLevel(cfg.ReasoningLevel)
+	declared := level != "" && reasoningLevelDeclared(level, cfg.ReasoningLevels)
+
+	// 模型没声明档位：不猜能力，不发字段（与改造前的兜底语义一致）。
+	if len(cfg.ReasoningLevels) == 0 {
+		return nil, nil
+	}
+
+	// 显式映射优先，且四种 Anthropic 形态各自直接给出结果，不再回落到型号判定。
+	// 早前这里的 budget 分支靠 fallthrough 落到下面的型号判定，导致「自适应型号 +
+	// 显式选 budget」仍发 adaptive —— 用户的选择被静默吞掉。
+	switch ParseReasoningMap(cfg.ReasoningMap) {
+	case ReasoningMapThinkingAdaptive:
+		thinking := &anthropicThinking{Type: "adaptive", Display: "summarized"}
+		if declared && level != config.ReasoningNone {
+			return thinking, &anthropicOutputConfig{Effort: level}
+		}
+		return thinking, nil
+	case ReasoningMapThinkingToggle:
+		if !declared {
+			return nil, nil
+		}
+		if level == config.ReasoningNone {
+			return &anthropicThinking{Type: "disabled"}, nil
+		}
+		return &anthropicThinking{Type: "enabled"}, nil
+	case ReasoningMapThinkingBudget:
+		if budget := anthropicThinkingBudget(cfg); budget > 0 {
+			return &anthropicThinking{Type: "enabled", BudgetTokens: budget}, nil
+		}
+		return nil, nil
+	case ReasoningMapNone:
+		return nil, nil
+	}
+
+	// 自适应型号：adaptive + effort；显式 disabled 时按原版发 thinking.disabled。
+	if anthropicAdaptiveModel(cfg.Model) {
+		if declared && level == config.ReasoningNone {
+			return &anthropicThinking{Type: "disabled"}, nil
+		}
+		thinking := &anthropicThinking{Type: "adaptive", Display: "summarized"}
+		if !declared {
+			return thinking, nil
+		}
+		return thinking, &anthropicOutputConfig{Effort: level}
+	}
+
+	// 旧模型：budget_tokens。
+	if budget := anthropicThinkingBudget(Config{
+		Model:           cfg.Model,
+		MaxTokens:       cfg.MaxTokens,
+		ReasoningLevel:  cfg.ReasoningLevel,
+		ReasoningLevels: cfg.ReasoningLevels,
+	}); budget > 0 {
+		return &anthropicThinking{Type: "enabled", BudgetTokens: budget}, nil
+	}
+	return nil, nil
 }
 
 // anthropicUserBlocks 把统一内容块翻译成 Anthropic 的 content 数组。

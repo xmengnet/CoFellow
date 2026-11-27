@@ -22,7 +22,10 @@ type MCPServerConfig struct {
 	Scope           string            `json:"scope,omitempty"`           // 作用域："user"（本机·用户）或 "workspace"
 	ProjectID       string            `json:"projectId,omitempty"`       // 绑定的项目 ID（当 Scope 为 "workspace" 时）
 	ProjectName     string            `json:"projectName,omitempty"`     // 绑定的项目名称
-	Disabled        bool              `json:"disabled,omitempty"`
+	// ProjectPath 是绑定项目的绝对路径：运行时只认路径，不依赖 UI 的项目库。
+	// 旧配置可能只有 ProjectID，重新保存设置时由 UI 补齐。
+	ProjectPath string `json:"projectPath,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 }
 
 // ModelConfig 模型推理连接配置（由供应商 + 模型选择解析而来）
@@ -35,7 +38,8 @@ type ModelConfig struct {
 	ProviderID  string  `json:"providerId,omitempty"`
 	Temperature float32 `json:"temperature,omitempty"`
 	MaxTokens   int     `json:"maxTokens,omitempty"`
-	// Protocol 显式指定协议（"openai" / "anthropic"），为空时按 URL 与模型名推断。
+	// Protocol 显式指定协议（ProtocolOpenAI / ProtocolResponses / ProtocolAnthropic），
+	// 为空时由 model.EffectiveProtocol 按 URL 与模型名推断（历史 Claude 中转依赖这条）。
 	Protocol string `json:"protocol,omitempty"`
 	// ContextWindow / MaxOutputTokens / SupportsVision 来自模型目录元数据。
 	ContextWindow   int      `json:"contextWindow,omitempty"`
@@ -44,6 +48,11 @@ type ModelConfig struct {
 	SupportsTools   bool     `json:"supportsTools,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
 	ReasoningLevel  string   `json:"reasoningLevel,omitempty"`
+	// ReasoningMode 是能力形态（none/toggle/levels/budget/always，空=未知），
+	// 来自 ModelSpec.ReasoningMode。请求层据此决定 toggle 形态怎么下发。
+	ReasoningMode string `json:"reasoningMode,omitempty"`
+	// ReasoningMap 是档位的下发形态（空=按协议取默认），来自 ModelSpec.ReasoningMap。
+	ReasoningMap string `json:"reasoningMap,omitempty"`
 }
 
 // BudgetConfig 上下文预算与截断配置
@@ -180,15 +189,15 @@ type AppearanceConfig struct {
 	CodeThemeDark  string `json:"codeThemeDark,omitempty"`
 }
 
-// DefaultAppearance 默认外观：跟随系统、14px 正文、12px 代码、GitHub 亮/暗代码色。
+// DefaultAppearance 默认外观：跟随系统、14px 正文、12px 代码、Lobe 代码色。
 func DefaultAppearance() AppearanceConfig {
 	return AppearanceConfig{
 		ThemeMode:      ThemeModeSystem,
 		UIScale:        100,
 		ChatFontSize:   14,
 		CodeFontSize:   12,
-		CodeThemeLight: CodeThemeGitHubLight,
-		CodeThemeDark:  CodeThemeGitHubDark,
+		CodeThemeLight: CodeThemeLobe,
+		CodeThemeDark:  CodeThemeLobe,
 	}
 }
 
@@ -202,8 +211,8 @@ func (a *AppearanceConfig) Normalize() {
 	a.UIScale = clampInt(a.UIScale, 80, 150, 100)
 	a.ChatFontSize = clampInt(a.ChatFontSize, 11, 22, 14)
 	a.CodeFontSize = clampInt(a.CodeFontSize, 10, 20, 12)
-	a.CodeThemeLight = normalizeCodeTheme(a.CodeThemeLight, CodeThemeGitHubLight)
-	a.CodeThemeDark = normalizeCodeTheme(a.CodeThemeDark, CodeThemeGitHubDark)
+	a.CodeThemeLight = normalizeCodeTheme(a.CodeThemeLight, CodeThemeLobe)
+	a.CodeThemeDark = normalizeCodeTheme(a.CodeThemeDark, CodeThemeLobe)
 }
 
 func normalizeCodeTheme(v, fallback string) string {
@@ -234,6 +243,12 @@ func clampInt(v, lo, hi, fallback int) int {
 // 只有用户显式写入 false 才表示关闭。bool 的零值会把缺失字段误判为关闭。
 type MemoryConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// SemanticRecall 控制是否在每轮开始前自动做语义召回（selector + 正文注入）。
+	//
+	// 默认关闭，与原版 ZCode 的默认分支一致：只把 MEMORY.md 索引注入提示词，
+	// 让模型按需用 Read/Grep 自己查。自动召回会把边际相关的旧记忆硬塞进
+	// system prompt，既增加一次模型调用，也会让提示词前缀缓存失效。
+	SemanticRecall *bool `json:"semanticRecall,omitempty"`
 }
 
 // Normalize 把缺失的开关收敛到默认值（开启），保证 Load/Save 口径一致。
@@ -247,6 +262,71 @@ func (m *MemoryConfig) Normalize() {
 // IsEnabled 返回记忆开关状态；缺失字段按开启处理。
 func (m MemoryConfig) IsEnabled() bool {
 	return m.Enabled == nil || *m.Enabled
+}
+
+// IsSemanticRecallEnabled 返回自动语义召回开关；缺失字段按关闭处理。
+//
+// 缺失按关闭而不是开启：这是行为变更，旧配置（没有该字段）升级后
+// 不能继续每轮自动召回，否则「对齐原版默认」的修复对老用户无效。
+func (m MemoryConfig) IsSemanticRecallEnabled() bool {
+	return m.SemanticRecall != nil && *m.SemanticRecall
+}
+
+// NotificationConfig 桌面通知偏好（持久化在 ~/.cofellow/config.json）。
+//
+// 全部用指针：旧配置没有 notifications 段时必须回落到「开启」。
+// bool 零值会把缺失字段误判为关闭，用户升级后功能会静默消失。
+//
+// 分层（对齐原版 ZCode 的两个开关）：
+//   - Enabled 是总开关，关掉后任何通知都不弹；
+//   - Sound 只控制提示音（映射成系统通知的 silent 标记），不影响是否展示；
+//   - OnAsk 控制「需要你确认 / 回复 / 批准」这类阻塞通知。
+//     它与 Enabled 是「与」关系：总开关关掉时它无能为力。
+//   - OnAutomation 控制定时任务 / 闲时任务的终态通知。它是独立关注度：
+//     有人要任务完成提醒，但不希望每次无人值守跑批都弹一次。
+type NotificationConfig struct {
+	Enabled      *bool `json:"enabled,omitempty"`
+	Sound        *bool `json:"sound,omitempty"`
+	OnAsk        *bool `json:"onAsk,omitempty"`
+	OnAutomation *bool `json:"onAutomation,omitempty"`
+}
+
+// Normalize 把缺失的开关收敛成显式默认值（开启），保证 Load/Save 口径一致。
+func (n *NotificationConfig) Normalize() {
+	if n.Enabled == nil {
+		n.Enabled = boolPtr(true)
+	}
+	if n.Sound == nil {
+		n.Sound = boolPtr(true)
+	}
+	if n.OnAsk == nil {
+		n.OnAsk = boolPtr(true)
+	}
+	if n.OnAutomation == nil {
+		n.OnAutomation = boolPtr(true)
+	}
+}
+
+// IsEnabled 返回通知总开关；缺失字段按开启处理。
+func (n NotificationConfig) IsEnabled() bool { return n.Enabled == nil || *n.Enabled }
+
+// IsSoundEnabled 返回提示音开关；缺失字段按开启处理。
+func (n NotificationConfig) IsSoundEnabled() bool { return n.Sound == nil || *n.Sound }
+
+// IsAskEnabled 返回「需要你确认」类通知开关；缺失字段按开启处理。
+func (n NotificationConfig) IsAskEnabled() bool {
+	if !n.IsEnabled() {
+		return false
+	}
+	return n.OnAsk == nil || *n.OnAsk
+}
+
+// IsAutomationEnabled 返回定时/闲时任务终态通知开关；缺失字段按开启处理。
+func (n NotificationConfig) IsAutomationEnabled() bool {
+	if !n.IsEnabled() {
+		return false
+	}
+	return n.OnAutomation == nil || *n.OnAutomation
 }
 
 // PluginRuntimeConfig 插件 MCP 子进程的运行策略。
@@ -307,7 +387,7 @@ func (p *PluginRuntimeConfig) Normalize() {
 // 与 LobeHub 的 SEARCH_PROVIDERS 对齐：按切片顺序尝试；只有 Enabled 且
 // 配置了 API Key / 实例地址的来源才会实际参与请求。
 type WebSearchProviderConfig struct {
-	ID       string `json:"id"`                 // tavily / brave / exa / bocha / google / searxng / search1api / jina / firecrawl / kagi / anspire
+	ID       string `json:"id"`                 // deepseek / tavily / brave / exa / bocha / google / searxng / search1api / jina / firecrawl / kagi / anspire
 	Enabled  bool   `json:"enabled"`            // 是否加入自动回退链
 	APIKey   string `json:"apiKey,omitempty"`   // 服务 API Key（SearXNG 不需要）
 	Endpoint string `json:"endpoint,omitempty"` // 自定义接口地址 / SearXNG 实例地址
@@ -321,6 +401,8 @@ type WebSearchProviderConfig struct {
 func (p WebSearchProviderConfig) IsConfigured() bool {
 	env := func(key string) string { return strings.TrimSpace(os.Getenv(key)) }
 	switch p.ID {
+	case WebSearchProviderDeepSeek:
+		return strings.TrimSpace(p.APIKey) != "" || env("DEEPSEEK_API_KEY") != ""
 	case WebSearchProviderTavily:
 		return strings.TrimSpace(p.APIKey) != "" || env("TAVILY_API_KEY") != ""
 	case WebSearchProviderBrave:
@@ -367,12 +449,13 @@ const (
 	WebSearchSourceProvider = "provider"
 	WebSearchSourceMCP      = "mcp"
 
-	WebSearchProviderTavily  = "tavily"
-	WebSearchProviderBrave   = "brave"
-	WebSearchProviderExa     = "exa"
-	WebSearchProviderBocha   = "bocha"
-	WebSearchProviderGoogle  = "google"
-	WebSearchProviderSearXNG = "searxng"
+	WebSearchProviderDeepSeek = "deepseek"
+	WebSearchProviderTavily   = "tavily"
+	WebSearchProviderBrave    = "brave"
+	WebSearchProviderExa      = "exa"
+	WebSearchProviderBocha    = "bocha"
+	WebSearchProviderGoogle   = "google"
+	WebSearchProviderSearXNG  = "searxng"
 	// 以下来源与 LobeHub SearchService 的 SearchImplType 对齐。
 	WebSearchProviderSearch1API = "search1api"
 	WebSearchProviderJina       = "jina"
@@ -383,7 +466,11 @@ const (
 
 // webSearchProviderOrder 是新建配置的默认回退顺序。
 // 与 LobeHub 一致：顺序即优先级，任一来源报错或零结果时继续尝试下一个。
+//
+// DeepSeek 排在最前：它复用 DeepSeek 账号的 Key，一次填写即可用，且对中文
+// 检索质量最好；其余来源沿用 LobeHub SearchService 的顺序。
 var webSearchProviderOrder = []string{
+	WebSearchProviderDeepSeek,
 	WebSearchProviderTavily,
 	WebSearchProviderBrave,
 	WebSearchProviderExa,
@@ -523,7 +610,7 @@ func (w *WebSearchConfig) Normalize() {
 
 // matchesLegacyAllEnabledDefaults 判断配置是否仍是旧版本写入的默认形态。
 // hadProviders=false 对应最早版本：没有 providers 段，总开关默认为开；
-// hadProviders=true 对应过渡版本：11 个来源全部开启但没有凭证。
+// hadProviders=true 对应过渡版本：全部来源开启但没有凭证。
 // 两者都要求没有任何凭证/端点/MCP 兜底/域名过滤，且搜索模式与参数未改过，
 // 只有这种“从未配置”的状态才做一次性关闭迁移。
 func (w WebSearchConfig) matchesLegacyAllEnabledDefaults(hadProviders bool) bool {
@@ -559,6 +646,128 @@ func (w WebSearchConfig) matchesLegacyAllEnabledDefaults(hadProviders bool) bool
 	return true
 }
 
+// 关闭主窗口行为取值。
+const (
+	// CloseActionUnset 表示用户还没选过：首次关闭时宿主必须询问一次。
+	CloseActionUnset = ""
+	// CloseActionMinimize 隐藏窗口到托盘，任务继续在后台跑。
+	CloseActionMinimize = "minimize"
+	// CloseActionQuit 真正退出应用（保存草稿、停调度器）。
+	CloseActionQuit = "quit"
+)
+
+// 运行中发送方式取值（对应设置页「运行中发送方式」的分段控件）。
+const (
+	// SendModeQueue：任务运行时发送的消息排进队列，本轮结束后依次发送。
+	SendModeQueue = "queue"
+	// SendModeSteer：任务运行时发送的消息插进正在跑的这一轮，立即生效。
+	SendModeSteer = "steer"
+)
+
+// 工具加载策略取值（对应设置页「常规 → 工具加载」分段控件）。
+const (
+	// ToolLoadingDefer：MCP/插件工具默认只公告名称，模型用 ToolSearch 取回 schema。
+	ToolLoadingDefer = "defer"
+	// ToolLoadingFull：每轮把注册表里的全部工具 schema 发给模型（旧行为）。
+	ToolLoadingFull = "full"
+)
+
+// BehaviorConfig 应用行为偏好（持久化在 ~/.cofellow/config.json）。
+//
+// CloseAction 用字符串而不是 bool：三个状态（未设置 / 最小化 / 退出）缺一不可。
+// 用 bool 无法表达「用户还没选过」——那会让首次关闭直接静默取一个默认行为，
+// 而图一的交互语义是「未设置时首次会询问」。
+//
+// 其余开关全部用指针：旧配置没有这些字段时必须回落到原有行为——
+// 保持唤醒默认关闭（不改动系统电源策略）、Ctrl+Enter 发送默认关闭
+// （Enter 仍是发送）、运行中发送默认排队。bool 零值会把缺失误判为关闭，
+// 与「新增字段默认开启」相反方向也要同样谨慎，所以统一用指针表达三态。
+type BehaviorConfig struct {
+	CloseAction string `json:"closeAction,omitempty"`
+	// KeepAwake 保持电脑唤醒：开启后本机不进入休眠，后台 Agent 与定时任务
+	// 可持续运行（仍可关闭显示器 / 锁屏）。
+	KeepAwake *bool `json:"keepAwake,omitempty"`
+	// CtrlEnterSend 控制发送键：true 时 Ctrl/Cmd+Enter 发送、Enter 换行；
+	// false（默认）时 Enter 发送、Shift+Enter 换行。
+	CtrlEnterSend *bool `json:"ctrlEnterSend,omitempty"`
+	// SendMode 是任务运行中发送消息的方式（queue 排队 / steer 插话）。
+	SendModeValue string `json:"sendMode,omitempty"`
+	// ToolLoading 决定每轮请求把多少工具 schema 发给模型：
+	// "defer"（默认）只发常驻内置工具，MCP/插件工具仅公告名称，
+	// 模型用 ToolSearch 取回 schema 后才下发；"full" 恢复全量下发。
+	//
+	// 为什么默认按需：开几个官方插件就能让工具面涨到 80+，每轮 schema
+	// 都要付一遍 token，且这些工具在一个会话里通常只用一两个。
+	ToolLoading string `json:"toolLoading,omitempty"`
+}
+
+// BrowserConfig 是 browser 工具的本地偏好。
+type BrowserConfig struct {
+	// Executable 是用户手动指定的 Chrome/Chromium 路径。
+	//
+	// 为空时按 Chrome → Chromium → Edge → Brave 探测；设置后优先使用它，
+	// 但环境变量 COFELLOW_BROWSER_EXECUTABLE 仍然覆盖这里（方便临时排障）。
+	Executable string `json:"executable,omitempty"`
+}
+
+// Normalize 收敛到合法取值：未知值回落为未设置（下次关闭重新询问）。
+func (b *BehaviorConfig) Normalize() {
+	switch b.CloseAction {
+	case CloseActionMinimize, CloseActionQuit:
+		// 显式选择，保留。
+	default:
+		b.CloseAction = CloseActionUnset
+	}
+	// 发送方式只接受两个已知取值；手改配置写入别的内容时回落为排队，
+	// 否则界面选中态无处安放、内核也拿不到可执行的语义。
+	switch b.SendModeValue {
+	case SendModeQueue, SendModeSteer:
+		// 显式选择，保留。
+	default:
+		b.SendModeValue = SendModeQueue
+	}
+	// 工具加载同样只接受两个已知取值；旧配置没有该字段时按「按需加载」，
+	// 这是本版对上下文预算的默认策略（MCP/插件工具 schema 不再每轮全量下发）。
+	switch b.ToolLoading {
+	case ToolLoadingDefer, ToolLoadingFull:
+		// 显式选择，保留。
+	default:
+		b.ToolLoading = ToolLoadingDefer
+	}
+}
+
+// ShouldQuit 报告关窗时是否应真正退出。
+func (b BehaviorConfig) ShouldQuit() bool { return b.CloseAction == CloseActionQuit }
+
+// ShouldCloseToTray 报告关窗时是否应隐藏到托盘。
+func (b BehaviorConfig) ShouldCloseToTray() bool { return b.CloseAction == CloseActionMinimize }
+
+// IsUnset 报告用户是否还没选过关闭行为（宿主据此弹一次询问）。
+func (b BehaviorConfig) IsUnset() bool { return b.CloseAction == CloseActionUnset }
+
+// IsKeepAwake 报告是否要保持电脑唤醒；缺失字段按关闭处理（不改动系统电源行为）。
+func (b BehaviorConfig) IsKeepAwake() bool { return b.KeepAwake != nil && *b.KeepAwake }
+
+// IsCtrlEnterSend 报告是否用 Ctrl/Cmd+Enter 发送；缺失字段按关闭处理
+// （Enter 仍是发送键，与既有用户习惯一致）。
+func (b BehaviorConfig) IsCtrlEnterSend() bool {
+	return b.CtrlEnterSend != nil && *b.CtrlEnterSend
+}
+
+// SendMode 返回任务运行中的发送方式；缺失或未知值按排队处理。
+func (b BehaviorConfig) SendMode() string {
+	if b.SendModeValue == SendModeSteer {
+		return SendModeSteer
+	}
+	return SendModeQueue
+}
+
+// ToolLoadingDeferred 报告是否采用按需加载工具（MCP/插件工具默认只公告名称）。
+// 缺失或未知值按按需处理，与 Normalize 的收敛方向一致。
+func (b BehaviorConfig) ToolLoadingDeferred() bool {
+	return b.ToolLoading != ToolLoadingFull
+}
+
 // AppConfig 应用全局配置实体
 type AppConfig struct {
 	Model      ModelConfig                `json:"model"`
@@ -577,8 +786,16 @@ type AppConfig struct {
 	Permission PermissionConfig `json:"permission,omitempty"`
 	// Memory 记忆开关；旧配置缺失时按开启处理。
 	Memory MemoryConfig `json:"memory,omitempty"`
+	// Notifications 桌面通知偏好（总开关 / 提示音 / 审批提醒 / 自动化）。
+	Notifications NotificationConfig `json:"notifications,omitempty"`
+	// Behavior 应用行为偏好（关闭主窗口时最小化还是退出）。
+	Behavior BehaviorConfig `json:"behavior,omitempty"`
+	// Browser 浏览器工具偏好（手动指定可执行文件路径）。
+	Browser BrowserConfig `json:"browser,omitempty"`
 	// Plugins 插件 MCP 子进程的运行策略（懒启动/空闲回收/运行时选择）。
 	Plugins PluginRuntimeConfig `json:"plugins,omitempty"`
+	// SkillOverrides 按 SKILL.md 绝对路径记录技能启停；只有 enable=false 会落盘。
+	SkillOverrides map[string]SkillOverride `json:"skillOverrides,omitempty"`
 	// Shortcuts 快捷键绑定映射（commandId -> 按键串，如 "toggleTerminal": "mod+j"）
 	Shortcuts map[string]string `json:"shortcuts,omitempty"`
 	// WebSearch 联网检索来源与行为偏好配置
@@ -591,6 +808,46 @@ func (c *AppConfig) MemoryEnabled() bool {
 		return true
 	}
 	return c.Memory.IsEnabled()
+}
+
+// MemorySemanticRecallEnabled 返回自动语义召回开关（缺失字段按关闭处理）。
+func (c *AppConfig) MemorySemanticRecallEnabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.Memory.IsSemanticRecallEnabled()
+}
+
+// NotificationsEnabled 返回通知总开关（缺失字段按开启处理）。
+func (c *AppConfig) NotificationsEnabled() bool {
+	if c == nil {
+		return true
+	}
+	return c.Notifications.IsEnabled()
+}
+
+// DefaultNotificationsSettings 把磁盘配置投影成通知策略层的偏好。
+//
+// 放在 config 包而不是 notify 包，是为了让「配置 → 策略」的映射只有一处：
+// 设置页写盘、外部热更新、启动投影都调这一个函数，不会各自拼一套默认值。
+func (c *AppConfig) DefaultNotificationsSettings() NotificationSettingsView {
+	if c == nil {
+		return NotificationSettingsView{Enabled: true, Sound: true, OnAsk: true, OnAutomation: true}
+	}
+	return NotificationSettingsView{
+		Enabled:      c.Notifications.IsEnabled(),
+		Sound:        c.Notifications.IsSoundEnabled(),
+		OnAsk:        c.Notifications.IsAskEnabled(),
+		OnAutomation: c.Notifications.IsAutomationEnabled(),
+	}
+}
+
+// NotificationSettingsView 是通知偏好的只读投影（不反向依赖 notify 包）。
+type NotificationSettingsView struct {
+	Enabled      bool
+	Sound        bool
+	OnAsk        bool
+	OnAutomation bool
 }
 
 // DefaultConfig 生成默认基础配置。
@@ -618,7 +875,13 @@ func DefaultConfig() *AppConfig {
 			Mode:        DefaultPermissionMode,
 			PlanEnabled: boolPtr(DefaultPlanEnabled),
 		},
-		Memory:    MemoryConfig{Enabled: boolPtr(true)},
+		Memory: MemoryConfig{Enabled: boolPtr(true)},
+		Notifications: NotificationConfig{
+			Enabled:      boolPtr(true),
+			Sound:        boolPtr(true),
+			OnAsk:        boolPtr(true),
+			OnAutomation: boolPtr(true),
+		},
 		Shortcuts: DefaultShortcuts(),
 		WebSearch: DefaultWebSearchConfig(),
 	}
@@ -669,8 +932,14 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Permission.Normalize()
 	// 记忆开关收敛：旧配置没有 memory 字段时回落到开启，显式 false 保持关闭。
 	cfg.Memory.Normalize()
+	// 通知偏好收敛：旧配置没有 notifications 段时回落到全开。
+	cfg.Notifications.Normalize()
+	// 关闭行为收敛：未知值或缺失都回落为「未设置」（首次关闭时询问）。
+	cfg.Behavior.Normalize()
 	// 插件运行策略收敛：旧配置没有 plugins 段时回落到懒启动 + auto 运行时。
 	cfg.Plugins.Normalize()
+	// 技能启停覆盖收敛：只保留绝对路径 + 显式 enable=false。
+	cfg.SkillOverrides = NormalizeSkillOverrides(cfg.SkillOverrides)
 	// 快捷键映射补齐：旧配置缺失或空值回落到默认绑定。
 	cfg.Shortcuts = NormalizeShortcuts(cfg.Shortcuts)
 	// 联网检索配置收敛
@@ -684,6 +953,25 @@ func LoadConfig() (*AppConfig, error) {
 	}
 	if cfg.Budget.MaxSteps <= 0 {
 		cfg.Budget.MaxSteps = DefaultMaxSteps
+	}
+
+	// model 段补全：外部工具（Magpie agent 插件）卸载时可能只恢复部分键，
+	// 实测会留下 baseUrl/apiKey/providerId 而丢掉 modelName（Magpie 的
+	// pluggedFile.put 会把已被外部改写的键从 stash 里删掉，restore 就补不回来）。
+	// selection 不受该问题影响，是可信来源，因此只补缺失的模型名，
+	// 其余字段（baseUrl/apiKey/协议/预算）一律不动——整体替换会覆盖外部工具
+	// 刚写好的连接参数，也会让测试里构造的配置被判成「变了」。
+	// 不补的后果：NewRuntime 构造期直接按 cfg.Model 建客户端，得到空模型名，
+	// CLI/界面显示 `Model:` 为空，请求也无从发出。
+	if strings.TrimSpace(cfg.Model.ModelName) == "" && cfg.Selection.ModelID != "" {
+		if p, ok := cfg.FindProvider(cfg.Selection.ProviderID); ok && !p.Disabled {
+			if _, found := p.ModelByID(cfg.Selection.ModelID); found {
+				cfg.Model.ModelName = cfg.Selection.ModelID
+				if strings.TrimSpace(cfg.Model.ProviderID) == "" {
+					cfg.Model.ProviderID = cfg.Selection.ProviderID
+				}
+			}
+		}
 	}
 
 	// 环境变量多级优雅回退
@@ -751,8 +1039,14 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.Permission.Normalize()
 	// 记忆开关同样收敛后再写，保证磁盘上永远是显式布尔值。
 	cfg.Memory.Normalize()
+	// 通知偏好同样收敛后再写。
+	cfg.Notifications.Normalize()
+	// 关闭行为同样收敛后再写。
+	cfg.Behavior.Normalize()
 	// 插件运行策略同样收敛后再写。
 	cfg.Plugins.Normalize()
+	// 技能启停覆盖同样收敛后再写：开启态删除 override，只在磁盘保留关闭项。
+	cfg.SkillOverrides = NormalizeSkillOverrides(cfg.SkillOverrides)
 	// 联网检索配置收敛后再写。
 	cfg.WebSearch.Normalize()
 

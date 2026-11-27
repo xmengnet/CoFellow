@@ -89,12 +89,35 @@ type Summary struct {
 	TotalTokens   int
 	InputTokens   int
 	OutputTokens  int
-	CacheHitRate  float64 // 0..1；无输入 token 时为 0
+	CacheHitRate  float64 // 0..1；无实测输入 token 时为 0
 	TotalSessions int
 	TotalTurns    int
 	ToolCallCount int
 	ToolErrorRate float64 // 0..1
 	ActiveDays    int
+
+	// === 缓存命中率的构成（用于在 UI 上把口径说清楚）===
+	//
+	// 口径与 OpenAI 官方建议、OpenCode/OpenUsage、Claude Code statusline
+	// 的 hit_ratio 一致：
+	//
+	//	命中率 = 缓存读 / (缓存读 + 缓存写 + 未命中输入)
+	//
+	// 三条事实必须同时可展示，否则用户无法判断这个百分比能不能信：
+	//   - 分母包含缓存写入：刚写进缓存不是命中，但它确实是这次请求的输入；
+	//   - 只统计供应商真实返回用量的轮次，估算轮被排除（否则机械性拉低命中率）；
+	//   - 没有任何实测轮次时命中率「未知」，不能显示成 0%。
+	CacheReadTokens int
+	// CacheWriteTokens 是写入缓存的输入，计入分母、不计入分子。
+	CacheWriteTokens int
+	// CacheMeasuredTurns 是贡献命中率的实测轮次数。
+	CacheMeasuredTurns int
+	// CacheExcludedTurns 是因缺少供应商 usage 被排除出命中率的轮次数。
+	CacheExcludedTurns int
+	// CacheHitRateKnown 表示命中率有真实数据支撑。
+	// false 时 UI 必须显示「暂无数据」而不是 0%。
+	CacheHitRateKnown bool
+
 	// CurrentStreakDays 从「今天」往回连续有记录的天数；今天没有记录时为 0。
 	CurrentStreakDays int
 	LongestStreakDays int
@@ -330,24 +353,42 @@ func Aggregate(sessions []SessionInput, opts Options) Snapshot {
 	}
 
 	snapshot.Summary.TotalSessions = len(sessionIDs)
-	if snapshot.Summary.InputTokens > 0 {
-		// 命中率只使用供应商真实 usage 的轮次：估算轮没有 cache 字段，
-		// 把它们放进分母会把整体命中率机械性拉低（本机 7 个估算轮曾把
-		// 84.5% 的真实命中率拉成 77.3%）。估算数据仍计入 token 总量，
-		// 由 HasEstimated 徽标提示。
-		cached, measuredInput := 0, 0
+	// 缓存命中率：口径见 Summary 的注释。
+	//
+	// 分母 = 缓存读 + 缓存写 + 未命中输入，实现上直接用 rec.InputTokens：
+	//   - OpenAI 的 prompt_tokens 本身包含 cached_tokens；
+	//   - Anthropic 的适配器已经把 input + cache_creation + cache_read 相加
+	//     （internal/model/anthropic.go）。
+	// 因此不需要再额外加 CacheWriteTokens——加了会重复计算，把命中率压低。
+	//
+	// 估算轮必须排除：它们没有 cache 字段，放进分母会把 84.5% 的真实命中率
+	// 机械性拉成 77.3%（本机 7 个估算轮的历史故障）。估算轮仍计入 token 总量，
+	// 由 HasEstimated 徽标提示。
+	{
+		measuredInput, measuredRead, measuredWrite, measuredTurns, excluded := 0, 0, 0, 0, 0
 		for _, t := range inRange {
 			if t.rec.Estimated {
+				excluded++
 				continue
 			}
-			cached += t.rec.CachedTokens
+			measuredTurns++
 			measuredInput += t.rec.InputTokens
+			measuredRead += t.rec.CachedTokens
+			measuredWrite += t.rec.CacheWriteTokens
 		}
+		snapshot.Summary.CacheReadTokens = measuredRead
+		snapshot.Summary.CacheWriteTokens = measuredWrite
+		snapshot.Summary.CacheMeasuredTurns = measuredTurns
+		snapshot.Summary.CacheExcludedTurns = excluded
 		if measuredInput > 0 {
-			snapshot.Summary.CacheHitRate = float64(cached) / float64(measuredInput)
-			if snapshot.Summary.CacheHitRate > 1 {
-				snapshot.Summary.CacheHitRate = 1
+			rate := float64(measuredRead) / float64(measuredInput)
+			if rate > 1 {
+				// 超过 100% 只可能是上游把 cached 算进了别的口径（或重复上报），
+				// 夹住而不是原样显示，否则 UI 会出现「命中 137%」。
+				rate = 1
 			}
+			snapshot.Summary.CacheHitRate = rate
+			snapshot.Summary.CacheHitRateKnown = true
 		}
 	}
 	if snapshot.Summary.ToolCallCount > 0 {

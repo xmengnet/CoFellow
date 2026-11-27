@@ -292,3 +292,75 @@ func TestAppConfigWireCoversAllFields(t *testing.T) {
 		t.Errorf("appConfigWire.%s has no AppConfig source", name)
 	}
 }
+
+// TestLoadConfigRecoversModelNameFromSelection 外部工具卸载时可能只恢复
+// baseUrl/apiKey/providerId 而丢掉 modelName（Magpie 的 pluggedFile.put 会把
+// 已被外部改写的键从 stash 里删掉，restore 补不回来）。selection 可信，
+// 必须用它补齐，否则 NewRuntime 构造期拿到空模型名，应用「不会说话」。
+func TestLoadConfigRecoversModelNameFromSelection(t *testing.T) {
+	dir := t.TempDir()
+	prev := AppHome()
+	SetCustomAppHome(dir)
+	t.Cleanup(func() { SetCustomAppHome(prev) })
+
+	raw := `{
+  "model": {
+    "baseUrl": "https://orig.invalid/v1",
+    "apiKey": "origkey",
+    "providerId": "p"
+  },
+  "provider": {
+    "p": {
+      "name": "P", "protocol": "openai",
+      "baseUrl": "https://orig.invalid/v1", "apiKey": "origkey",
+      "enabled": true,
+      "models": { "orig-model": { "contextWindow": 64000, "enabled": true } }
+    }
+  },
+  "selection": { "providerId": "p", "modelId": "orig-model" }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Model.ModelName != "orig-model" {
+		t.Fatalf("model name = %q, want orig-model recovered from selection", cfg.Model.ModelName)
+	}
+	if cfg.Model.ProviderID != "p" {
+		t.Fatalf("provider = %q, want p", cfg.Model.ProviderID)
+	}
+	if cfg.Model.BaseURL != "https://orig.invalid/v1" {
+		t.Fatalf("base url = %q", cfg.Model.BaseURL)
+	}
+}
+
+// TestLoadConfigKeepsModelNameWhenPresent 正常配置不能被兜底改写。
+func TestLoadConfigKeepsModelNameWhenPresent(t *testing.T) {
+	dir := t.TempDir()
+	prev := AppHome()
+	SetCustomAppHome(dir)
+	t.Cleanup(func() { SetCustomAppHome(prev) })
+
+	raw := `{
+  "model": {"baseUrl": "https://gw.invalid/v1", "apiKey": "k", "providerId": "magpie", "modelName": "magpie/some-model"},
+  "provider": {
+    "p": {"name":"P","protocol":"openai","baseUrl":"https://orig.invalid/v1","apiKey":"k","enabled":true,
+          "models":{"orig-model":{"enabled":true}}}
+  },
+  "selection": {"providerId": "p", "modelId": "orig-model"}
+}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	// model 段是 Magpie 写的（正在接管），不能按 selection 覆盖。
+	if cfg.Model.ModelName != "magpie/some-model" {
+		t.Fatalf("model name = %q, must keep the written one", cfg.Model.ModelName)
+	}
+}

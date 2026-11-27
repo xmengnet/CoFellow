@@ -96,19 +96,24 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		// 导致 Composer 胶囊上的「高/中/低」纯属装饰，请求体里没有任何思考字段。
 		ReasoningLevel:  cfg.ReasoningLevel,
 		ReasoningLevels: append([]string(nil), cfg.ReasoningLevels...),
+		ReasoningMode:   cfg.ReasoningMode,
+		ReasoningMap:    cfg.ReasoningMap,
 	}
 
-	// 判断协议：显式 Protocol 优先，其次按 URL / 模型名推断 Anthropic 原生格式
-	useAnthropic := strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic")
-	if !useAnthropic && strings.TrimSpace(cfg.Protocol) == "" {
-		useAnthropic = strings.Contains(baseURL, "anthropic") ||
-			strings.Contains(baseURL, "/api/anthropic") ||
-			strings.HasPrefix(strings.ToLower(modelName), "claude-")
-	}
-	if useAnthropic {
+	// 协议判定统一走 config.EffectiveProtocol：
+	//   - 显式 protocol 优先，未知值收敛成 Chat Completions；
+	//   - protocol 为空时保留按 URL / 模型名识别 Anthropic 的历史行为
+	//     （Claude 中转常配 xxx/anthropic 或 claude-* 模型名，但没写 protocol）。
+	protocol := config.EffectiveProtocol(cfg.Protocol, baseURL, modelName)
+	modelCfg.Protocol = protocol
+
+	switch protocol {
+	case config.ProtocolAnthropic:
 		return NewAnthropicClient(modelCfg, handler)
+	case config.ProtocolResponses:
+		return NewResponsesClient(modelCfg, handler)
 	}
 
-	// 默认使用 OpenAI / DeepSeek / Ollama 兼容协议
+	// 默认使用 OpenAI / DeepSeek / Ollama 兼容协议（Chat Completions）
 	return NewClient(modelCfg, handler)
 }

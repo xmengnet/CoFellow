@@ -26,11 +26,16 @@ import (
 // normalizeReasoningLevel 把配置里的档位收敛成小写标准值；空值返回空串。
 // 不再用“白名单只有三档”过滤：模型目录声明了 max/xhigh/ultra 等值时，
 // 它们必须能进入请求体。
+//
+// "enabled" 是 toggle 形态的开关值，必须原样保留（不能折叠成 high）：
+// 折叠之后 toggle 形态就无法区分「开启」与「高强度」，两者下发字段完全不同。
 func normalizeReasoningLevel(level string) string {
 	v := strings.ToLower(strings.TrimSpace(level))
 	switch v {
 	case "off", "disabled", "false":
 		return config.ReasoningNone
+	case "on", "true":
+		return config.ReasoningEnabled
 	case "min":
 		return config.ReasoningMin
 	case "mid", "default":
@@ -42,17 +47,11 @@ func normalizeReasoningLevel(level string) string {
 }
 
 // openAIReasoningEffort 返回要写入 `reasoning_effort` 的值；不支持时返回空串。
-// 以「模型目录是否声明了 ReasoningLevels」为能力开关：没声明的模型不发该字段；
-// 声明了就按真实档位透传，不再限制在 low/medium/high。
+//
+// 保留这个薄封装是因为测试与诊断代码按名字找它；真正的判定在 reasoningmap.go 的
+// reasoningEffortValue（能力开关 + 档位是否在声明列表内 + 原值透传）。
 func openAIReasoningEffort(cfg Config) string {
-	if len(cfg.ReasoningLevels) == 0 {
-		return ""
-	}
-	level := normalizeReasoningLevel(cfg.ReasoningLevel)
-	if level == "" || !reasoningLevelDeclared(level, cfg.ReasoningLevels) {
-		return ""
-	}
-	return level
+	return reasoningEffortValue(cfg)
 }
 
 func reasoningLevelDeclared(level string, levels []string) bool {
@@ -118,4 +117,43 @@ func anthropicThinkingBudget(cfg Config) int {
 		budget = upper
 	}
 	return budget
+}
+
+// anthropicAdaptiveModel 判断该模型是否用「自适应思考」（adaptive + output_config.effort）。
+//
+// 依据原版 ZCode 的 builtin 规则库（config/provider/zcode-builtin.json 的 modelApiRules，
+// apiTypeMatch = anthropic-messages）：
+//
+//	.*claude-(?:opus-(?:4[.-]8|5)|(?:fable|mythos)-5(?:[.-]1)?).*  → adaptive + effort
+//	.*claude-(?:fable|opus|sonnet)-5.*                             → adaptive + effort
+//
+// 这些型号不再接受固定的 budget_tokens：思考深度由模型自己决定，强度靠 effort 表达。
+// 对它们继续发 `thinking:{type:"enabled",budget_tokens:N}` 等于强度设置完全没生效。
+//
+// 判定只看模型 ID（不看 URL）：同一条中转可以同时挂旧模型与自适应模型，
+// 按地址分流会把同一个型号在两家中转上判成不同协议。
+func anthropicAdaptiveModel(modelID string) bool {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return false
+	}
+	// 去掉常见的中转前缀（如 "anthropic/claude-opus-4-8"、"us.anthropic.claude-..."），
+	// 但保留型号主体用于匹配。
+	if i := strings.LastIndex(id, "claude-"); i >= 0 {
+		id = id[i:]
+	}
+	// claude-opus-4-8 / claude-opus-4.8 / claude-opus-5 / claude-opus-5-*
+	if strings.HasPrefix(id, "claude-opus-4-8") || strings.HasPrefix(id, "claude-opus-4.8") ||
+		strings.HasPrefix(id, "claude-opus-5") {
+		return true
+	}
+	// claude-sonnet-5 / claude-sonnet-5-*
+	if strings.HasPrefix(id, "claude-sonnet-5") {
+		return true
+	}
+	// claude-fable-5 / claude-mythos-5（含 5.1 / 5-1 变体）
+	if strings.HasPrefix(id, "claude-fable-5") || strings.HasPrefix(id, "claude-mythos-5") {
+		return true
+	}
+	return false
 }

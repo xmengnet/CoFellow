@@ -27,6 +27,12 @@ func ModelFingerprint(cfg ModelConfig) string {
 	writeFingerprintField(&b, strconv.FormatBool(cfg.SupportsTools))
 	writeFingerprintField(&b, strings.Join(cfg.ReasoningLevels, ","))
 	writeFingerprintField(&b, cfg.ReasoningLevel)
+	// ReasoningMode 决定 toggle 形态下发哪个字段（thinking/enable_thinking 等），
+	// 形态变了请求体就变了，必须进指纹。
+	writeFingerprintField(&b, cfg.ReasoningMode)
+	// ReasoningMap 改变请求体形态（同一档位可能变成 reasoning_effort 或 thinking.budget），
+	// 属于「会影响一次请求的事实」，必须进指纹，否则改完映射不会重建客户端。
+	writeFingerprintField(&b, cfg.ReasoningMap)
 
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])

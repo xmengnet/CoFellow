@@ -199,3 +199,33 @@ func TestWatcherIgnoresHalfWrittenConfig(t *testing.T) {
 		t.Fatalf("expected single model-c callback after recovery, got %v", seen)
 	}
 }
+
+// TestIntentSourceIncludesMCPServers MCP 配置必须计入「运行时意图」：
+// 否则外部改写 config.json 的 mcpServers 时监听器不会触发 ApplyConfig，
+// 表现为改完配置必须重启（2026-11-29 修复的正是这条）。
+func TestIntentSourceIncludesMCPServers(t *testing.T) {
+	cfg := DefaultConfig()
+	base := intentHash(cfg)
+
+	cfg.MCPServers = map[string]MCPServerConfig{
+		"demo": {
+			Type:    "http",
+			URL:     "https://example.invalid/mcp",
+			Headers: map[string]string{"Authorization": "Bearer one"},
+		},
+	}
+	added := intentHash(cfg)
+	if base == added {
+		t.Fatal("adding an MCP server must change the intent hash")
+	}
+
+	cfg.MCPServers["demo"] = MCPServerConfig{
+		Type:    "http",
+		URL:     "https://example.invalid/mcp",
+		Headers: map[string]string{"Authorization": "Bearer two"},
+	}
+	changedHeader := intentHash(cfg)
+	if added == changedHeader {
+		t.Fatal("changing an MCP credential must change the intent hash")
+	}
+}

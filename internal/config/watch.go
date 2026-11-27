@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"sync"
 	"time"
@@ -169,6 +170,8 @@ func intentSource(cfg *AppConfig) string {
 	appendField(cfg.Selection.ModelID)
 	appendField(cfg.Selection.ReasoningLevel)
 	appendField(cfg.Permission.Mode)
+	// 工具加载策略决定每轮请求的工具面，设置页保存后必须即时生效。
+	appendField(boolText(cfg.Behavior.ToolLoadingDeferred()))
 	appendField(cfg.Plugins.MCPRuntime())
 	appendField(boolText(cfg.MemoryEnabled()))
 	appendField(boolText(cfg.WebSearch.Enabled))
@@ -176,6 +179,22 @@ func intentSource(cfg *AppConfig) string {
 	appendField(itoa(cfg.Budget.MaxContextTokens))
 	appendField(itoa(cfg.Budget.MaxSteps))
 	appendField(itoa(cfg.Budget.KeepRecentToolTurns))
+	// MCP 服务器是运行态的一部分：新增/删除/改地址必须触发 ApplyConfig，
+	// 否则设置页保存或外部改写 config.json 都不会重连（只能重启）。
+	//
+	// 只在非空时写字段：内存里的空 map 与磁盘上省略字段读回来的 nil map
+	// 都表示「没有配置」，不能因为 JSON 一个是 {} 一个是 null 就误判成变更。
+	if len(cfg.MCPServers) > 0 {
+		if data, err := json.Marshal(cfg.MCPServers); err == nil {
+			appendField(string(data))
+		}
+	}
+	// 技能启停覆盖：外部改写后也要触发 ApplyConfig，再重扫技能注册表。
+	if len(cfg.SkillOverrides) > 0 {
+		if data, err := json.Marshal(cfg.SkillOverrides); err == nil {
+			appendField(string(data))
+		}
+	}
 	for _, p := range cfg.Providers {
 		appendField(p.ID)
 		appendField(p.BaseURL)

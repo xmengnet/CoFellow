@@ -38,17 +38,21 @@ import (
 // 新增 AppConfig 字段时必须同步这里，否则保存会静默丢字段；
 // 测试 TestAppConfigWireCoversAllFields 用反射兜底。
 type appConfigWire struct {
-	Model      ModelConfig                `json:"model"`
-	Budget     BudgetConfig               `json:"budget"`
-	MCPServers map[string]MCPServerConfig `json:"mcpServers,omitempty"`
-	Provider   json.RawMessage            `json:"provider,omitempty"`
-	Selection  Selection                  `json:"selection,omitempty"`
-	Appearance AppearanceConfig           `json:"appearance,omitempty"`
-	Permission PermissionConfig           `json:"permission,omitempty"`
-	Memory     MemoryConfig               `json:"memory,omitempty"`
-	Plugins    PluginRuntimeConfig        `json:"plugins,omitempty"`
-	Shortcuts  map[string]string          `json:"shortcuts,omitempty"`
-	WebSearch  WebSearchConfig            `json:"webSearch,omitempty"`
+	Model          ModelConfig                `json:"model"`
+	Budget         BudgetConfig               `json:"budget"`
+	MCPServers     map[string]MCPServerConfig `json:"mcpServers,omitempty"`
+	Provider       json.RawMessage            `json:"provider,omitempty"`
+	Selection      Selection                  `json:"selection,omitempty"`
+	Appearance     AppearanceConfig           `json:"appearance,omitempty"`
+	Permission     PermissionConfig           `json:"permission,omitempty"`
+	Memory         MemoryConfig               `json:"memory,omitempty"`
+	Notifications  NotificationConfig         `json:"notifications,omitempty"`
+	Behavior       BehaviorConfig             `json:"behavior,omitempty"`
+	Browser        BrowserConfig              `json:"browser,omitempty"`
+	Plugins        PluginRuntimeConfig        `json:"plugins,omitempty"`
+	SkillOverrides map[string]SkillOverride   `json:"skillOverrides,omitempty"`
+	Shortcuts      map[string]string          `json:"shortcuts,omitempty"`
+	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`
 }
 
 // providerJSON 是单个 provider 在磁盘上的形状；ID 是外层 map 的 key。
@@ -71,7 +75,14 @@ type modelJSON struct {
 	SupportsVision  bool     `json:"supportsVision,omitempty"`
 	SupportsTools   bool     `json:"supportsTools,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
-	Enabled         bool     `json:"enabled"`
+	// ReasoningMode / ReasoningSource 是能力形态与结论来源（见 ModelSpec）。
+	// 两者都 omitempty：旧配置读入后为空，行为与改造前完全一致。
+	ReasoningMode string `json:"reasoningMode,omitempty"`
+	// ReasoningSource 只在自动补全或手填时写入；空值表示「不确定来源」。
+	ReasoningSource string `json:"reasoningSource,omitempty"`
+	// ReasoningMap 是档位的下发形态（空=按协议取默认）。
+	ReasoningMap string `json:"reasoningMap,omitempty"`
+	Enabled      bool   `json:"enabled"`
 }
 
 // providerJSONIn 读盘用：Enabled 缺失按 true 处理，只有显式 false 才关闭。
@@ -93,6 +104,9 @@ type modelJSONIn struct {
 	SupportsVision  bool     `json:"supportsVision"`
 	SupportsTools   bool     `json:"supportsTools"`
 	ReasoningLevels []string `json:"reasoningLevels"`
+	ReasoningMode   string   `json:"reasoningMode"`
+	ReasoningSource string   `json:"reasoningSource"`
+	ReasoningMap    string   `json:"reasoningMap"`
 	Enabled         *bool    `json:"enabled"`
 }
 
@@ -103,17 +117,21 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	wire := appConfigWire{
-		Model:      c.Model,
-		Budget:     c.Budget,
-		MCPServers: c.MCPServers,
-		Provider:   provider,
-		Selection:  c.Selection,
-		Appearance: c.Appearance,
-		Permission: c.Permission,
-		Memory:     c.Memory,
-		Plugins:    c.Plugins,
-		Shortcuts:  c.Shortcuts,
-		WebSearch:  c.WebSearch,
+		Model:          c.Model,
+		Budget:         c.Budget,
+		MCPServers:     c.MCPServers,
+		Provider:       provider,
+		Selection:      c.Selection,
+		Appearance:     c.Appearance,
+		Permission:     c.Permission,
+		Memory:         c.Memory,
+		Notifications:  c.Notifications,
+		Behavior:       c.Behavior,
+		Browser:        c.Browser,
+		Plugins:        c.Plugins,
+		SkillOverrides: c.SkillOverrides,
+		Shortcuts:      c.Shortcuts,
+		WebSearch:      c.WebSearch,
 	}
 	return json.Marshal(wire)
 }
@@ -175,7 +193,11 @@ type legacyModelJSON struct {
 	SupportsVision  bool     `json:"supportsVision"`
 	SupportsTools   bool     `json:"supportsTools"`
 	ReasoningLevels []string `json:"reasoningLevels"`
-	Disabled        bool     `json:"disabled"`
+	// 旧版 schema 没有这两个字段；这里留着是为了让「旧版数组里恰好带了
+	// reasoningMode / reasoningSource 的手改配置」也能迁移过来，不至于丢数据。
+	ReasoningMode   string `json:"reasoningMode"`
+	ReasoningSource string `json:"reasoningSource"`
+	Disabled        bool   `json:"disabled"`
 }
 
 // unmarshalLegacyProviders 把旧 providers 数组迁移成按 id 命名的 provider 列表。
@@ -222,6 +244,8 @@ func unmarshalLegacyProviders(raw []byte) ([]ProviderConfig, error) {
 					SupportsVision:  lm.SupportsVision,
 					SupportsTools:   lm.SupportsTools,
 					ReasoningLevels: lm.ReasoningLevels,
+					ReasoningMode:   lm.ReasoningMode,
+					ReasoningSource: lm.ReasoningSource,
 					Disabled:        lm.Disabled,
 				})
 			}
@@ -310,6 +334,9 @@ func marshalModelMap(models []ModelSpec) (json.RawMessage, error) {
 			SupportsVision:  m.SupportsVision,
 			SupportsTools:   m.SupportsTools,
 			ReasoningLevels: m.ReasoningLevels,
+			ReasoningMode:   m.ReasoningMode,
+			ReasoningSource: m.ReasoningSource,
+			ReasoningMap:    m.ReasoningMap,
 			Enabled:         !m.Disabled,
 		})
 		if err != nil {
@@ -421,6 +448,9 @@ func unmarshalModelMap(raw []byte) ([]ModelSpec, error) {
 			SupportsVision:  in.SupportsVision,
 			SupportsTools:   in.SupportsTools,
 			ReasoningLevels: in.ReasoningLevels,
+			ReasoningMode:   in.ReasoningMode,
+			ReasoningSource: in.ReasoningSource,
+			ReasoningMap:    in.ReasoningMap,
 			Disabled:        in.Enabled != nil && !*in.Enabled,
 		})
 	}

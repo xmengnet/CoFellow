@@ -19,8 +19,8 @@ func TestAppearanceNormalize(t *testing.T) {
 	if a.ChatFontSize != 14 || a.CodeFontSize != 12 {
 		t.Errorf("default sizes = %d/%d, want 14/12", a.ChatFontSize, a.CodeFontSize)
 	}
-	if a.CodeThemeLight != CodeThemeGitHubLight || a.CodeThemeDark != CodeThemeGitHubDark {
-		t.Errorf("default code themes = %q/%q", a.CodeThemeLight, a.CodeThemeDark)
+	if a.CodeThemeLight != CodeThemeLobe || a.CodeThemeDark != CodeThemeLobe {
+		t.Errorf("default code themes = %q/%q, want lobe/lobe", a.CodeThemeLight, a.CodeThemeDark)
 	}
 
 	b := AppearanceConfig{
@@ -44,8 +44,8 @@ func TestAppearanceNormalize(t *testing.T) {
 	if b.CodeFontSize != 10 {
 		t.Errorf("code font size = %d, want clamped 10", b.CodeFontSize)
 	}
-	if b.CodeThemeLight != CodeThemeGitHubLight {
-		t.Errorf("unknown light code theme should fall back, got %q", b.CodeThemeLight)
+	if b.CodeThemeLight != CodeThemeLobe {
+		t.Errorf("unknown light code theme should fall back to lobe, got %q", b.CodeThemeLight)
 	}
 	if b.CodeThemeDark != CodeThemeLobe {
 		t.Errorf("explicit dark code theme should be kept, got %q", b.CodeThemeDark)

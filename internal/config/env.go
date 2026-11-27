@@ -81,6 +81,26 @@ func SessionsDir() string {
 	return filepath.Join(AppHome(), "sessions")
 }
 
+// ArtifactsDir 返回会话级产物目录（~/.cofellow/artifacts/<sessionID>）。
+//
+// 工具产出的截图/生成文件默认落在这里：它属于应用数据目录，能被
+// Web/手机端的受控接口读取，也不会因为工作区切换而失联。
+// sessionID 会做一次文件名净化，避免「..」之类的路径逃逸。
+func ArtifactsDir(sessionID string) string {
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '_'
+		}
+	}, sessionID)
+	if safe == "" || safe == "." || safe == ".." {
+		safe = "default"
+	}
+	return filepath.Join(AppHome(), "artifacts", safe)
+}
+
 // SessionsDBPath 获取 SQLite 会话数据库路径（~/.cofellow/db.sqlite）
 func SessionsDBPath() string {
 	return filepath.Join(AppHome(), "db.sqlite")

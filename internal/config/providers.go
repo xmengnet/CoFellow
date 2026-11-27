@@ -12,6 +12,8 @@ import (
 //   - InputFormat 支持的输入模态（目前只看文本 + 图像）
 //   - SupportsToolCall 是否支持函数调用
 //   - ReasoningLevels 可选思考强度档位（空=不支持思考档位）
+//   - ReasoningMode 思考能力形态（空=未知，按老逻辑「有档位即可调」）
+//   - ReasoningMap 档位下发到请求体的参数形态（空=按协议取默认）
 type ModelSpec struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name,omitempty"`
@@ -20,6 +22,24 @@ type ModelSpec struct {
 	SupportsVision  bool     `json:"supportsVision,omitempty"`
 	SupportsTools   bool     `json:"supportsTools,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	// ReasoningMode 是能力形态，决定 UI 控件与下发方式：
+	//   ""        未知（历史配置默认，按老逻辑：有 levels 即视为可调档）
+	//   "none"    不可思考
+	//   "toggle"  仅开关（档位固定为 none/enabled）
+	//   "levels"  可调档
+	//   "budget"  仅预算（Anthropic 旧模型、Qwen）
+	//   "always"  始终思考、既不可关闭也不可调档
+	ReasoningMode string `json:"reasoningMode,omitempty"`
+	// ReasoningSource 是结论来源，用于设置页徽标与排障：
+	// "provider"（/models 声明）/ "catalog"（models.dev 快照）/ "rule"（家族规则）/ "manual"（手填）
+	ReasoningSource string `json:"reasoningSource,omitempty"`
+	// ReasoningMap 指定档位如何落进请求体（见 model 包的 ReasoningMap 预设）。
+	//
+	// 空值表示「按协议取默认」：Chat Completions → reasoning_effort，
+	// Responses → reasoning.effort，Anthropic → thinking(budget/adaptive)。
+	// 用户选了一个非默认预设时，请求层改按该预设生成字段——原版 ZCode 用
+	// CEL option map 表达同一件事，这里用固定枚举替代，覆盖已知的协议方言。
+	ReasoningMap string `json:"reasoningMap,omitempty"`
 	// Disabled 关闭的模型不出现在聊天页模型菜单，也不参与选择解析。
 	Disabled bool `json:"disabled,omitempty"`
 }
@@ -32,12 +52,84 @@ func (m ModelSpec) DisplayName() string {
 	return m.ID
 }
 
+// 接口协议取值。
+//
+// 与原版 ZCode 的 providerApiType 一一对应（packages/provider/src/config/provider-data-schema.ts）：
+//   - ChatCompletions → "openai-chat-completions"，路径 {base}/chat/completions
+//   - Responses       → "openai-responses"，路径 {base}/responses
+//   - Anthropic       → "anthropic-messages"，路径 {base}/v1/messages
+//
+// 原版没有 Gemini 与 System One 协议（legacy 里 gemini 只在迁移期报错），这里同样不提供。
+const (
+	// ProtocolOpenAI 是 OpenAI Chat Completions，也是历史配置的默认值。
+	// 保留短名 "openai" 而不是改成 "openai-chat-completions"：磁盘上已有大量旧值。
+	ProtocolOpenAI = "openai"
+	// ProtocolResponses 是 OpenAI Responses API（GPT-5 系列原生协议）。
+	ProtocolResponses = "responses"
+	// ProtocolAnthropic 是 Anthropic Messages API。
+	ProtocolAnthropic = "anthropic"
+)
+
+// ProtocolOptions 是协议下拉的候选值，顺序即界面顺序（与原版下拉一致）。
+var ProtocolOptions = []string{ProtocolOpenAI, ProtocolResponses, ProtocolAnthropic}
+
+// NormalizeProtocol 把任意写法收敛成受支持的协议取值。
+//
+// 空值与未知值一律回落到 Chat Completions：历史配置里 protocol 常为空，
+// 而旧的推断逻辑（按 URL/模型名猜 anthropic）只在 protocol 为空时生效，
+// 新逻辑保留同一兜底语义，避免旧配置切到未实现的协议后请求全灭。
+func NormalizeProtocol(protocol string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case ProtocolResponses, "openai-responses", "responses-api":
+		return ProtocolResponses
+	case ProtocolAnthropic, "anthropic-messages", "claude", "openai:messages":
+		return ProtocolAnthropic
+	case ProtocolOpenAI, "openai-chat-completions", "openai:chat", "chat-completions", "":
+		return ProtocolOpenAI
+	}
+	return ProtocolOpenAI
+}
+
+// ProtocolLabel 返回协议的中文展示名。
+func ProtocolLabel(protocol string) string {
+	switch NormalizeProtocol(protocol) {
+	case ProtocolResponses:
+		return "OpenAI Responses"
+	case ProtocolAnthropic:
+		return "Anthropic 原生"
+	}
+	return "OpenAI 兼容"
+}
+
+// EffectiveProtocol 返回一次请求实际要用的协议。
+//
+// 与 NormalizeProtocol 的差别只在空值：空值表示「用户没显式选过」，
+// 下游仍保留按 URL / 模型名识别 Anthropic 的历史行为（Claude 中转常配
+// https://xxx/anthropic 或 claude-* 模型名，但 protocol 字段是空的）。
+// 非空值一律按 NormalizeProtocol 收敛，不再做 URL 猜测——用户显式选了
+// Chat Completions 却被 URL 里的 "anthropic" 改道是最难排查的一类问题。
+func EffectiveProtocol(protocol, baseURL, modelName string) string {
+	if strings.TrimSpace(protocol) != "" {
+		return NormalizeProtocol(protocol)
+	}
+	lowerURL := strings.ToLower(baseURL)
+	lowerModel := strings.ToLower(strings.TrimSpace(modelName))
+	if strings.Contains(lowerURL, "anthropic") ||
+		strings.Contains(lowerURL, "/api/anthropic") ||
+		strings.HasPrefix(lowerModel, "claude-") {
+		return ProtocolAnthropic
+	}
+	return ProtocolOpenAI
+}
+
 // ProviderConfig 一个模型供应商实例（用户已添加的，或内置预设）。
 type ProviderConfig struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	Logo     string      `json:"logo,omitempty"`     // ailogo 图标 ID
-	Protocol string      `json:"protocol,omitempty"` // "openai" | "anthropic"
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Logo string `json:"logo,omitempty"` // ailogo 图标 ID
+	// Protocol 为 ProtocolOpenAI / ProtocolResponses / ProtocolAnthropic，
+	// 写盘时用 NormalizeProtocol 收敛，读盘时未知值按 Chat Completions 处理。
+	Protocol string      `json:"protocol,omitempty"`
 	BaseURL  string      `json:"baseUrl"`
 	APIKey   string      `json:"apiKey,omitempty"`
 	Disabled bool        `json:"disabled,omitempty"`
@@ -109,6 +201,10 @@ const (
 	ReasoningXHigh  = "xhigh"
 	ReasoningMax    = "max"
 	ReasoningUltra  = "ultra"
+	// ReasoningEnabled 是 toggle 形态的「开启」值，不是强度档位。
+	// 请求层必须把它翻译成开关字段（thinking / enable_thinking），
+	// 绝不能塞进 reasoning_effort —— 严格校验的上游会直接 400。
+	ReasoningEnabled = "enabled"
 )
 
 var reasoningLMH = []string{ReasoningLow, ReasoningMedium, ReasoningHigh}
@@ -117,6 +213,11 @@ var reasoningLMH = []string{ReasoningLow, ReasoningMedium, ReasoningHigh}
 //
 // 用显式权重而不是字符串排序：low/high/max 这类非等距组合必须按强度排，
 // 否则 UI 会把 max 放到 high 前面。未知档位排在已知档位之后，保持供应商顺序。
+//
+// "enabled" 是 toggle 形态的开启值，不是强度档位：它代表「思考已开启」，
+// 强度上大致对应 high。给它一个真实权重（而不是 100）只是为了让
+// ClampReasoningLevel 在两档 toggle 列表里能正确收敛，请求层会按
+// IsToggleLevel 单独处理，绝不会把它当成 effort 下发。
 func ReasoningLevelRank(level string) int {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case ReasoningNone, "off", "disabled", "false":
@@ -135,6 +236,8 @@ func ReasoningLevelRank(level string) int {
 		return 6
 	case ReasoningUltra:
 		return 7
+	case "enabled", "on", "true":
+		return 4 // 与 high 同权重：开启思考 ≈ 中高强度
 	}
 	return 100
 }
@@ -382,6 +485,8 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		SupportsVision:  model.SupportsVision,
 		ReasoningLevels: append([]string(nil), model.ReasoningLevels...),
 		ReasoningLevel:  ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
+		ReasoningMode:   EffectiveReasoningMode(model),
+		ReasoningMap:    model.ReasoningMap,
 	}
 	if cfg.Temperature <= 0 {
 		cfg.Temperature = 0.2
@@ -422,6 +527,12 @@ func (c *AppConfig) EnsureProviders() {
 	// 去重：历史迁移会把同一个模型追加两次（如 deepseek-reasoner），
 	// 保留元数据更完整的一条，避免设置页出现重复模型。
 	c.dedupeProviders()
+
+	// 思考能力补全：给还没有档位的模型补上目录/规则结论（不覆盖手填值）。
+	// 放在去重之后，这样同一模型的重复条目不会各补一次；也放在 Selection
+	// 校验之前，保证 ResolveSelection 能用到补全后的档位。
+	// 只在内存里补，下次保存配置时才落盘（避免启动时产生一次写盘）。
+	c.EnrichReasoning()
 
 	// 纠偏历史异常：自定义供应商不能标记为 Builtin，且不能残留 zai 等官方 logo
 	for i := range c.Providers {
@@ -577,6 +688,9 @@ func dedupeModels(models []ModelSpec) []ModelSpec {
 			// 档位取并集：历史迁移可能先写入三档、后续远端又声明了 max/ultra。
 			// 若只保留先出现的一份，重新拉取模型后四档仍会退化成三档。
 			prev.ReasoningLevels = MergeReasoningLevels(prev.ReasoningLevels, m.ReasoningLevels)
+			// 映射与档位不同：它是单一取值，不是集合。先出现的非空值胜出，
+			// 与 mergeProviderConfig 的「保留非空字段」一致。
+			prev.ReasoningMap = firstNonEmpty(prev.ReasoningMap, m.ReasoningMap)
 			continue
 		}
 		seen[m.ID] = len(out)
@@ -627,6 +741,11 @@ func normalizeReasoningLevelValue(raw string) string {
 		return ReasoningMax
 	case ReasoningUltra:
 		return ReasoningUltra
+	case "enabled", "on", "true":
+		// toggle 形态的开启值。必须归一成 "enabled"（而不是折叠成 high）：
+		// 它要作为档位被 UI 选中、被配置持久化，请求层再据 IsToggleLevel
+		// 翻译成开关字段，而不是 reasoning_effort。
+		return "enabled"
 	}
 	return strings.ToLower(strings.TrimSpace(raw))
 }
