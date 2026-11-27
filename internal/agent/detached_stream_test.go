@@ -6,19 +6,20 @@ import (
 	"sync"
 	"testing"
 
+	agentservice "zcode-go/internal/agent/service"
 	"zcode-go/internal/core/types"
 )
 
 // 本文件回归 kernel-ui-decoupling-spec.md §3 的核心缺陷：
-// 定时/闲时任务（detached 轮次）曾经把正文串进当前对话。
+// 后台轮次（定时/闲时）曾经把正文串进当前对话。
 //
 // 旧机制：父轮正文的判据是 ctx 上的布尔标记，而 TurnLoop 在 client.Chat 前
-// 统一打这个标记；detached 轮次复用的又是同一个 ModelClient 与同一组
+// 统一打这个标记；后台轮次复用的又是同一个 ModelClient 与同一组
 // StreamHandler 回调，于是它的流式正文被 AppendTextStream 追加到
-// activeAssistMsg——用户在聊天里凭空看到定时任务的输出。
+// activeAssistMsg——用户在聊天里凭空看到后台任务的输出。
 //
-// 新机制：正文归属由 ctx 里的 TurnSink 决定。adapter 只给交互轮次装 sink，
-// detached 轮次的 ctx 没有 sink，事件根本不产生。
+// 新机制：正文归属由 ctx 里的 TurnSink 决定。后台轮次的事件只带自己的
+// SessionID，UI 按会话路由，因此不会写进用户正在看的对话。
 
 // collectSink 记录收到的所有事件，用来断言「串台」。
 type collectSink struct {
@@ -56,13 +57,8 @@ func (s *collectSink) count() int {
 }
 
 // TestDetachedTurnDoesNotLeakIntoInteractiveSink 是本次改造的核心回归：
-// 主轮装 sink，同时执行一个 detached 轮次（与定时任务同一条 executeDetachedTurn 路径），
-// 断言 detached 的正文一个字节都没进主轮 sink。
-//
-// 刻意直接调 executeDetachedTurn 而不是经 Scheduler.Trigger：
-// 要回归的是「流归属」，而 Scheduler 路径带一组既有竞态
-// （known-issues-2026-11-19.md §2，HEAD 上同样失败），
-// 混进来会让本用例的失败无法归因。
+// 主轮装 sink，同时执行一个后台轮次（与定时任务同一条执行器构造路径），
+// 断言后台轮次的正文一个字节都没进主轮 sink。
 func TestDetachedTurnDoesNotLeakIntoInteractiveSink(t *testing.T) {
 	rt := newTestRuntime(t)
 	workspaceRoot := t.TempDir()
@@ -74,14 +70,27 @@ func TestDetachedTurnDoesNotLeakIntoInteractiveSink(t *testing.T) {
 		Next:      interactiveSink,
 	})
 
-	// detached 轮次：复用同一个 Runtime（因而同一个 ModelClient 与 handler），
-	// 但 ctx 上没有 sink——这正是定时/闲时任务的真实路径。
+	// 后台轮次：复用同一个 Runtime（因而同一个 ModelClient 与 handler），
+	// 但走隔离 runner，且 ctx 上没有交互 sink。
 	detachedSession, err := rt.SessStore.CreateSessionWithProject(workspaceRoot, "detached", "", "")
 	if err != nil {
 		t.Fatalf("failed to create detached session: %v", err)
 	}
-	if _, err := rt.executeDetachedTurn(context.Background(), detachedSession,
-		"detached body should stay silent", "yolo"); err != nil {
+	runner, err := rt.newAutomationRunner(
+		detachedSession.ID, workspaceRoot, "yolo", nil, automationTurnDenylist,
+	)
+	if err != nil {
+		t.Fatalf("build detached runner: %v", err)
+	}
+	prompt := "detached body should stay silent"
+	if _, err := rt.executeThroughService(context.Background(), detachedSession.ID, prompt, agentservice.Submission{
+		SessionID:      detachedSession.ID,
+		Content:        types.NewTextContent(prompt),
+		DisplayText:    prompt,
+		Origin:         "automation",
+		AutomationID:   "auto_test",
+		RunnerOverride: runner,
+	}); err != nil {
 		t.Fatalf("detached turn failed: %v", err)
 	}
 
@@ -94,7 +103,7 @@ func TestDetachedTurnDoesNotLeakIntoInteractiveSink(t *testing.T) {
 		if text == "" {
 			continue
 		}
-		// 只要出现 detached 轮次的痕迹就说明串台回来了。
+		// 只要出现后台轮次的痕迹就说明串台回来了。
 		if containsDetachedMarker(text) {
 			t.Fatalf("detached turn leaked into interactive sink: %q", text)
 		}
@@ -106,7 +115,7 @@ func TestDetachedTurnDoesNotLeakIntoInteractiveSink(t *testing.T) {
 	}
 }
 
-// containsDetachedMarker 判断一段正文是否来自自动化轮次。
+// containsDetachedMarker 判断一段正文是否来自后台轮次。
 // 使用两个来源：任务标题与提示词，避免依赖模型的具体措辞。
 func containsDetachedMarker(text string) bool {
 	for _, marker := range []string{"detached body should stay silent", "leak check"} {

@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"zcode-go/internal/session"
@@ -94,16 +95,78 @@ func (s *Service) TruncateAt(sessionID string, index int) error {
 	if index < 0 || index > len(sess.Messages) {
 		return fmt.Errorf("truncate index %d out of range (0..%d)", index, len(sess.Messages))
 	}
+	// 用量记录必须与消息一起截断：残留的 error/cancelled 记录会在 hydrate
+	// 时被当成孤儿失败轮补回对话（编辑重发后旧「本轮失败」卡还在）。
+	keepTurns := session.CountUserTurns(sess.Messages[:index])
+	sess.TurnUsages = session.KeepTurnUsages(sess.TurnUsages, keepTurns)
 	sess.Messages = sess.Messages[:index:index]
 	// 截断可能落回压缩边界之前：此时摘要覆盖的内容已经不存在，
 	// 必须失效，否则模型会带着「摘要说做过」但实际被删掉的上下文继续执行。
 	session.InvalidateCompaction(sess)
 	if s.deps.Store != nil {
+		// 先删用量再写消息：SQLite 的 SaveSession 不处理 turn_usages，
+		// 反过来会让失败卡在库里多留一轮。
+		if truncater, ok := s.deps.Store.(interface {
+			TruncateTurnUsages(sessionID string, keep int) error
+		}); ok {
+			if err := truncater.TruncateTurnUsages(sessionID, keepTurns); err != nil {
+				return fmt.Errorf("truncate turn usages for %q: %w", sessionID, err)
+			}
+		}
 		if err := s.deps.Store.SaveSession(sess); err != nil {
 			return fmt.Errorf("save truncated session %q: %w", sessionID, err)
 		}
 	}
+	// 被截掉的消息里可能包含动态上下文公告（日期/项目指令/技能/召回增量），
+	// 它们已经不在历史里，runner 必须重新公告。
+	s.resetRunnerContextAnnouncements(sess)
 	return nil
+}
+
+// resetRunnerContextAnnouncements 让会话 runner 丢弃「已公告」进度。
+//
+// 通过可选接口调用：只有真实的 TurnLoop 实现了 ResetContextAnnouncements，
+// 测试桩与其它 Runner 不受影响。
+func (s *Service) resetRunnerContextAnnouncements(sess *session.Session) {
+	if s == nil || sess == nil || s.deps.Runners == nil {
+		return
+	}
+	runner := s.deps.Runners(sess.ID, sess.WorkspacePath)
+	if runner == nil {
+		return
+	}
+	if resetter, ok := runner.(interface{ ResetContextAnnouncements() }); ok {
+		resetter.ResetContextAnnouncements()
+	}
+}
+
+// CreateSideChatSession 从父会话的最近稳定边界分叉出一个辅助侧栏对话。
+//
+// 与普通会话创建的区别：
+//   - 继承父会话的工作区、项目归属、模型与权限档位（辅助对话与父任务同一环境）；
+//   - TaskType = selection_side_chat，父会话的侧栏列表与全局搜索都会过滤它；
+//   - 返回的子会话带 ForkBoundaryCount，首轮请求会插入模型可见边界提醒。
+func (s *Service) CreateSideChatSession(_ context.Context, parentID string) (*session.Session, error) {
+	if s.deps.Store == nil {
+		return nil, fmt.Errorf("service has no session store")
+	}
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return nil, fmt.Errorf("side chat requires a parent session id")
+	}
+	child, err := s.deps.Store.ForkSideChatSession(parentID)
+	if err != nil {
+		return nil, fmt.Errorf("fork side chat from %q: %w", parentID, err)
+	}
+	// 会话级授权/模型继承由宿主在 PrepareRunner 时按会话记录生效；
+	// 这里只需把子会话的模型选择显式带出，避免依赖父会话的运行时状态。
+	if s.deps.SetModelFor != nil && child.ProviderID != "" && child.ModelID != "" {
+		s.deps.SetModelFor(child.ID, child.ProviderID, child.ModelID, child.ReasoningLevel)
+	}
+	if s.deps.SetModeFor != nil && child.PermissionMode != "" {
+		s.deps.SetModeFor(child.ID, child.PermissionMode)
+	}
+	return child, nil
 }
 
 // SetSessionMode 切换会话级权限档位（对接 permission.Service.sessionModes）。

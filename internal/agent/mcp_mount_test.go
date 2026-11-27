@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -13,13 +15,30 @@ import (
 	"zcode-go/internal/tools/mcp"
 )
 
-// TestMountConfiguredMCPClients_HTTP 验证仅填 URL/Headers 的 HTTP MCP
-// 能被运行时挂载，且鉴权头与协议头进入真实请求。
-func TestMountConfiguredMCPClients_HTTP(t *testing.T) {
-	var authSeen atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newMCPTestRuntime(reg *tools.Registry) *Runtime {
+	return &Runtime{
+		Registry:        reg,
+		mcpClients:      make(map[string]*mcp.Client),
+		mcpToolNames:    make(map[string][]string),
+		mcpFingerprints: make(map[string]string),
+		mcpStatuses:     make(map[string]MCPServerStatus),
+	}
+}
+
+// fakeMCPHTTPServer 是一个可动态改变工具列表的 HTTP MCP。
+type fakeMCPHTTPServer struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	tools  []string
+	authOK atomic.Bool
+}
+
+func newFakeMCPHTTPServer(t *testing.T, tools ...string) *fakeMCPHTTPServer {
+	t.Helper()
+	fake := &fakeMCPHTTPServer{tools: append([]string(nil), tools...)}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer mount-test" {
-			authSeen.Store(true)
+			fake.authOK.Store(true)
 		}
 		var req mcp.JSONRPCRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -34,39 +53,71 @@ func TestMountConfiguredMCPClients_HTTP(t *testing.T) {
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
+			fake.mu.Lock()
+			items := make([]map[string]any, 0, len(fake.tools))
+			for _, name := range fake.tools {
+				items = append(items, map[string]any{
+					"name":        name,
+					"description": name + " desc",
+					"inputSchema": map[string]any{"type": "object"},
+				})
+			}
+			fake.mu.Unlock()
+			payload, _ := json.Marshal(map[string]any{"tools": items})
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(mcp.JSONRPCResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Result:  json.RawMessage(`{"tools":[{"name":"remote_echo","description":"远程回声","inputSchema":{"type":"object"}}]}`),
+				Result:  payload,
 			})
+		default:
+			w.WriteHeader(http.StatusAccepted)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func (f *fakeMCPHTTPServer) setTools(tools ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools = append([]string(nil), tools...)
+}
+
+func (f *fakeMCPHTTPServer) config() config.MCPServerConfig {
+	return config.MCPServerConfig{
+		Type:      "http",
+		URL:       f.server.URL,
+		Headers:   map[string]string{"Authorization": "Bearer mount-test"},
+		TimeoutMS: 5000,
+	}
+}
+
+// TestMountMCPServer_HTTP 验证仅填 URL/Headers 的 HTTP MCP 能完成握手，
+// 工具以 mcp__<server>__<tool> 注册，鉴权头进入真实请求。
+func TestMountMCPServer_HTTP(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "remote_echo")
+	client, discovered, err := mountMCPServer(context.Background(), fake.config())
+	if err != nil {
+		t.Fatalf("mountMCPServer: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if len(discovered) != 1 || discovered[0].Name != "remote_echo" {
+		t.Fatalf("discovered = %+v, want remote_echo", discovered)
+	}
+	if !fake.authOK.Load() {
+		t.Fatal("expected custom Authorization header on MCP requests")
+	}
 
 	reg := tools.NewRegistry()
-	clients := mountConfiguredMCPClients(context.Background(), reg, map[string]config.MCPServerConfig{
-		"remote-search": {
-			Type:      "http",
-			URL:       server.URL,
-			Headers:   map[string]string{"Authorization": "Bearer mount-test"},
-			TimeoutMS: 5000,
-		},
-	})
-	if len(clients) != 1 {
-		t.Fatalf("expected one mounted client, got %d", len(clients))
+	rt := newMCPTestRuntime(reg)
+	names := rt.registerMCPTools("remote-search", client, discovered)
+	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
+		t.Fatalf("registered names = %+v", names)
 	}
-	defer func() {
-		for _, client := range clients {
-			_ = client.Close()
-		}
-	}()
-
-	if _, ok := reg.Get("remote_echo"); !ok {
-		t.Fatal("expected remote MCP tool to be registered")
-	}
-	if !authSeen.Load() {
-		t.Fatal("expected custom Authorization header on MCP requests")
+	if _, ok := reg.Get("mcp__remote-search__remote_echo"); !ok {
+		t.Fatal("namespaced MCP tool not registered")
 	}
 }
 
@@ -92,13 +143,134 @@ func TestMCPTransportInference(t *testing.T) {
 	}
 }
 
-// TestMountConfiguredMCPClients_SkipsDisabled 验证停用项不会建立连接。
-func TestMountConfiguredMCPClients_SkipsDisabled(t *testing.T) {
+// TestReloadMCPServers_HotReloadAndStatus 验证配置改动后无需重启：
+// 工具集合差分更新、状态真实反映连接结果、停用后工具立刻下线。
+func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
 	reg := tools.NewRegistry()
-	clients := mountConfiguredMCPClients(context.Background(), reg, map[string]config.MCPServerConfig{
-		"disabled": {Type: "http", URL: "http://127.0.0.1:1", Disabled: true, TimeoutMS: 100},
+	rt := newMCPTestRuntime(reg)
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+
+	rt.reloadMCPServers(context.Background(), servers, "")
+	if _, ok := reg.Get("mcp__srv__alpha"); !ok {
+		t.Fatal("alpha tool not registered after initial mount")
+	}
+	status := rt.MCPStatus()
+	if len(status) != 1 || status[0].State != MCPStateConnected || status[0].ToolCount != 1 {
+		t.Fatalf("status after mount = %+v", status)
+	}
+
+	// server 工具集变化 + 配置指纹不变：主动重连才会重新拉取工具。
+	fake.setTools("alpha", "beta")
+	rt.ReconnectMCPServer("srv")
+	if _, ok := reg.Get("mcp__srv__beta"); !ok {
+		t.Fatal("beta tool not registered after reconnect")
+	}
+	status = rt.MCPStatus()
+	if len(status) != 1 || status[0].ToolCount != 2 {
+		t.Fatalf("status after reconnect = %+v", status)
+	}
+
+	// 停用：连接关闭、工具从 Registry 移除，状态是 disabled（而不是「运行中」）。
+	disabled := fake.config()
+	disabled.Disabled = true
+	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
+	if _, ok := reg.Get("mcp__srv__alpha"); ok {
+		t.Fatal("alpha tool must be removed after disabling server")
+	}
+	status = rt.MCPStatus()
+	if len(status) != 1 || status[0].State != MCPStateDisabled {
+		t.Fatalf("status after disable = %+v", status)
+	}
+}
+
+// TestReloadMCPServers_FailureStatus 连接失败必须记录真实错误，而不是静默跳过。
+func TestReloadMCPServers_FailureStatus(t *testing.T) {
+	reg := tools.NewRegistry()
+	rt := newMCPTestRuntime(reg)
+	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{
+		"broken": {Type: "http", URL: "http://127.0.0.1:1", TimeoutMS: 100},
+	}, "")
+
+	status := rt.MCPStatus()
+	if len(status) != 1 || status[0].State != MCPStateFailed {
+		t.Fatalf("status = %+v, want failed", status)
+	}
+	if strings.TrimSpace(status[0].Error) == "" {
+		t.Fatal("failed server must carry an error message")
+	}
+}
+
+// TestFilterMCPServers_ProjectScope workspace 作用域只匹配当前项目；
+// 旧配置没有 ProjectPath 时按用户级处理，避免升级后工具消失。
+func TestFilterMCPServers_ProjectScope(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	servers := map[string]config.MCPServerConfig{
+		"user":   {Scope: "user"},
+		"this":   {Scope: "workspace", ProjectPath: root},
+		"other":  {Scope: "workspace", ProjectPath: other},
+		"legacy": {Scope: "workspace"},
+		"off":    {Disabled: true},
+	}
+
+	got := filterMCPServers(servers, root)
+	for _, want := range []string{"user", "this", "legacy"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("expected %q to be available in project scope", want)
+		}
+	}
+	for _, absent := range []string{"other", "off"} {
+		if _, ok := got[absent]; ok {
+			t.Errorf("expected %q to be filtered out", absent)
+		}
+	}
+}
+
+// TestMCPExposedToolName 工具名必须 sanitize 且不超过 64 字符。
+func TestMCPExposedToolName(t *testing.T) {
+	if got := mcpExposedToolName("my server", "do/thing"); got != "mcp__my_server__do_thing" {
+		t.Fatalf("exposed name = %q", got)
+	}
+	longServer := strings.Repeat("s", 50)
+	longTool := strings.Repeat("t", 50)
+	firstName := mcpExposedToolName(longServer, longTool)
+	secondName := mcpExposedToolName(longServer, longTool+"x")
+	if len(firstName) > mcpMaxToolNameLen || len(secondName) > mcpMaxToolNameLen {
+		t.Fatalf("tool name exceeds %d: %q / %q", mcpMaxToolNameLen, firstName, secondName)
+	}
+	if firstName == secondName {
+		t.Fatal("long tool names must stay distinct after truncation")
+	}
+}
+
+// TestMCPToolAnnotations 只采纳服务端明确声明的注解，未声明时保持旧语义。
+func TestMCPToolAnnotations(t *testing.T) {
+	ro := true
+	destructive := true
+
+	readOnlyAdapter := mcp.NewToolAdapterAs(nil, "ro", mcp.DiscoveredTool{
+		Name:        "search",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: &ro},
 	})
-	if len(clients) != 0 {
-		t.Fatalf("disabled MCP must not be mounted, got %d", len(clients))
+	roMeta := readOnlyAdapter.Metadata()
+	if !roMeta.ReadOnly || !roMeta.ConcurrentSafe || roMeta.Destructive {
+		t.Fatalf("read-only annotations not applied: %+v", roMeta)
+	}
+
+	destructiveAdapter := mcp.NewToolAdapterAs(nil, "del", mcp.DiscoveredTool{
+		Name:        "delete",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
+	})
+	dMeta := destructiveAdapter.Metadata()
+	if !dMeta.Destructive || dMeta.ReadOnly || dMeta.ConcurrentSafe {
+		t.Fatalf("destructive annotations not applied: %+v", dMeta)
+	}
+
+	plainAdapter := mcp.NewToolAdapterAs(nil, "plain", mcp.DiscoveredTool{Name: "plain"})
+	plainMeta := plainAdapter.Metadata()
+	if plainMeta.ReadOnly || plainMeta.Destructive || plainMeta.ConcurrentSafe {
+		t.Fatalf("unannotated tool must keep legacy safe defaults: %+v", plainMeta)
 	}
 }

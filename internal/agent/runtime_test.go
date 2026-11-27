@@ -70,6 +70,21 @@ func TestRuntime_InitializationAndToolsCount(t *testing.T) {
 		}
 	}
 
+	// ToolSearch 必须注册且自身常驻：按需加载模式下它是模型取回 schema 的唯一入口。
+	if !toolNames["ToolSearch"] {
+		t.Fatal("ToolSearch must be registered")
+	}
+	for _, tmeta := range rtTools {
+		if tmeta.Name == "ToolSearch" && tmeta.Deferrable {
+			t.Fatal("ToolSearch must not be deferrable")
+		}
+		// 内置工具全部常驻：按需加载只针对 MCP/插件工具，
+		// 若是内置工具被标成 Deferrable，模型每轮都会少一批常用工具。
+		if toolNames[tmeta.Name] && tmeta.Deferrable && tmeta.Category != "MCP 工具" && tmeta.Category != "插件工具" {
+			t.Errorf("builtin tool %q must not be deferrable", tmeta.Name)
+		}
+	}
+
 	// 验证会话创建
 	sess, err := rt.EnsureDefaultSession(tmpDir)
 	if err != nil || sess == nil {

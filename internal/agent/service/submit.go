@@ -9,6 +9,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	agentsession "zcode-go/internal/agent/session"
@@ -35,6 +36,11 @@ type Submission struct {
 	// ClientRef 是 adapter 的关联引用（不透明）：随 OnStarted/OnFinished 原样带回，
 	// UI 用它把展示数据（附件缩略图、消息项）挂到提交上，不按内容猜。
 	ClientRef string
+	// AutomationID / OffPeakID 标记该提交由后台定时或闲时任务派发。
+	AutomationID string
+	OffPeakID    string
+	// RunnerOverride 允许自动化轮次提供隔离好工作区/固定模型/禁用工具面的专属 runner。
+	RunnerOverride agentsession.TurnRunner
 }
 
 // SubmitResult 描述提交去向。
@@ -44,6 +50,9 @@ type SubmitResult struct {
 	TurnID string
 	// Queued=true 表示本轮会话正忙，已排队等本轮结束后自动续发。
 	Queued bool
+	// Duplicate=true 表示该 IdempotencyKey 已处理过（含进程重启前），
+	// 本次没有产生新提交。Bot adapter 据此跳过二次回复。
+	Duplicate bool
 }
 
 // TurnDone 一次轮次的最终结果（Execute 的返回值）。
@@ -56,6 +65,8 @@ type TurnDone struct {
 	// HistoryAfter 是收尾定稿后的历史（中断轮含 InterruptNotice）。
 	// adapter 同步会话视图用它，不能用 Outcome.History（缺收尾追加的标记）。
 	HistoryAfter []types.ModelMessage
+	// Duplicate=true 表示命中幂等记录，没有本轮结果（Outcome/History 为零值）。
+	Duplicate bool
 }
 
 // submissionRecord 一条提交的生命周期记录。
@@ -64,6 +75,8 @@ type submissionRecord struct {
 	in     Submission
 	done   chan TurnDone
 	turnID string
+	// duplicate 标记「命中持久幂等记录」的合成记录：没有执行，done 已预填。
+	duplicate bool
 }
 
 // Submit 异步提交：准入后立即返回。空闲直接起跑（结果经事件流出）；
@@ -75,9 +88,17 @@ func (s *Service) Submit(_ context.Context, in Submission) (SubmitResult, error)
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	res := SubmitResult{SubmissionID: rec.id, Queued: !started}
-	if started {
+	res := SubmitResult{
+		SubmissionID: rec.id,
+		Queued:       !started && !rec.duplicate,
+		Duplicate:    rec.duplicate,
+	}
+	// 排队提交的 turnID 可能正被上一轮收尾的续发协程写入：此时不读，
+	// 起跑后由 turn.started 事件带回（Submit 的既有语义）。
+	if started || rec.duplicate {
+		s.mu.Lock()
 		res.TurnID = rec.turnID
+		s.mu.Unlock()
 	}
 	return res, nil
 }
@@ -97,24 +118,83 @@ func (s *Service) Execute(ctx context.Context, in Submission) (TurnDone, error) 
 	}
 }
 
+// ExecuteCancellable 同步执行并在 ctx 取消时主动移出排队或打断正在运行的当前提交，
+// 等待其安全收尾落盘后再返回，供自动化/闲时调度器在超时或停机时收敛 goroutine。
+func (s *Service) ExecuteCancellable(ctx context.Context, in Submission) (TurnDone, error) {
+	rec, _, err := s.admit(ctx, in)
+	if err != nil {
+		return TurnDone{}, err
+	}
+	select {
+	case done := <-rec.done:
+		return done, nil
+	case <-ctx.Done():
+		s.mu.Lock()
+		turnID := rec.turnID
+		s.mu.Unlock()
+
+		seat := s.deps.Seats.Get(in.SessionID)
+		if turnID == "" {
+			if seat != nil && seat.RemoveQueued(rec.id) {
+				s.forget(rec.id)
+				return TurnDone{}, ctx.Err()
+			}
+			// 可能刚好出队起跑，重读一次 turnID
+			s.mu.Lock()
+			turnID = rec.turnID
+			s.mu.Unlock()
+		}
+		if seat != nil && turnID != "" && seat.TurnID() == turnID {
+			_ = seat.Interrupt()
+		}
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case done := <-rec.done:
+			if done.Err == nil {
+				return done, ctx.Err()
+			}
+			return done, done.Err
+		case <-timer.C:
+			return TurnDone{}, ctx.Err()
+		}
+	}
+}
+
 // admit 做准入决策：幂等去重 → StartNow 打断 → seat 排队/起跑。
 // 返回记录与「是否已起跑」。
 func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, bool, error) {
 	if in.SessionID == "" {
 		return nil, false, fmt.Errorf("submission has no session id")
 	}
-	if s.deps.Runners == nil {
+	if s.deps.Runners == nil && in.RunnerOverride == nil {
 		return nil, false, fmt.Errorf("service has no runner factory")
 	}
 
-	s.mu.Lock()
-	// 幂等：同一 key 的重投拿回原记录，不产生第二轮。
+	// 幂等快路径：同一 key 的排队/执行中提交拿回原记录，不产生第二轮。
+	// 慢路径（内存没有）再查持久表：覆盖进程重启后的平台重投。
+	idemKey := ""
 	if in.IdempotencyKey != "" {
-		if oldID, ok := s.idem[in.SessionID+"\x00"+in.IdempotencyKey]; ok {
-			if old, exists := s.recs[oldID]; exists {
-				s.mu.Unlock()
-				return old, old.turnID != "", nil
-			}
+		idemKey = in.SessionID + "\x00" + in.IdempotencyKey
+	}
+	if idemKey != "" {
+		s.mu.Lock()
+		old, started, ok := s.memoryIdempotentLocked(idemKey)
+		s.mu.Unlock()
+		if ok {
+			return old, started, nil
+		}
+		if dup := s.persistedIdempotent(in); dup != nil {
+			return dup, false, nil
+		}
+	}
+
+	s.mu.Lock()
+	// 复查：查库期间可能有并发同 key 提交抢先建了记录。
+	if idemKey != "" {
+		if old, started, ok := s.memoryIdempotentLocked(idemKey); ok {
+			s.mu.Unlock()
+			return old, started, nil
 		}
 	}
 	rec := &submissionRecord{
@@ -123,10 +203,21 @@ func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, 
 		done: make(chan TurnDone, 1),
 	}
 	s.recs[rec.id] = rec
-	if in.IdempotencyKey != "" {
-		s.idem[in.SessionID+"\x00"+in.IdempotencyKey] = rec.id
+	if idemKey != "" {
+		s.idem[idemKey] = rec.id
 	}
 	s.mu.Unlock()
+
+	// 先落盘再起跑：进程在起跑前后崩溃时，平台重投仍能被识别。
+	// 写失败只降低去重强度，不阻断用户消息。
+	if idemKey != "" && s.deps.IdemStore != nil {
+		_ = s.deps.IdemStore.SaveIdempotent(sessionstore.IdempotencyRecord{
+			SessionID:    in.SessionID,
+			Key:          in.IdempotencyKey,
+			SubmissionID: rec.id,
+			CreatedAt:    time.Now(),
+		})
+	}
 
 	seat, serr := s.deps.Seats.Seat(in.SessionID) // 取或建
 	if serr != nil {
@@ -161,6 +252,44 @@ func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, 
 	return rec, true, nil
 }
 
+// memoryIdempotentLocked 查进程内的幂等映射（调用方持 s.mu）。
+// 记录已回收时返回 ok=false，交给持久层判断。
+func (s *Service) memoryIdempotentLocked(idemKey string) (*submissionRecord, bool, bool) {
+	oldID, ok := s.idem[idemKey]
+	if !ok {
+		return nil, false, false
+	}
+	old, exists := s.recs[oldID]
+	if !exists {
+		return nil, false, false
+	}
+	return old, old.turnID != "", true
+}
+
+// persistedIdempotent 查持久幂等表，命中时合成一条「已处理」记录。
+//
+// done 预填 TurnDone{Duplicate:true} 并关闭：Execute 的调用方立即拿到结果，
+// 不会挂在一条永远不会执行的提交上。
+func (s *Service) persistedIdempotent(in Submission) *submissionRecord {
+	if s.deps.IdemStore == nil {
+		return nil
+	}
+	rec, ok, err := s.deps.IdemStore.LookupIdempotent(in.SessionID, in.IdempotencyKey)
+	if err != nil || !ok {
+		return nil
+	}
+	done := make(chan TurnDone, 1)
+	done <- TurnDone{Duplicate: true}
+	close(done)
+	return &submissionRecord{
+		id:        rec.SubmissionID,
+		in:        in,
+		done:      done,
+		turnID:    rec.TurnID,
+		duplicate: true,
+	}
+}
+
 // start 起跑一条提交（在执行协程里跑 runTurn）。
 //
 // 取消登记（seat.SetCancel）必须在起跑**之前**同步完成：Submit 返回后调用方
@@ -170,6 +299,12 @@ func (s *Service) start(parent context.Context, rec *submissionRecord, seat *age
 	s.mu.Lock()
 	rec.turnID = turnID
 	s.mu.Unlock()
+
+	// 起跑后补写轮次 ID：重启后的重投能拿回原 TurnID，也标记这条记录
+	// 已经真正执行过（forget 只回滚未起跑的记录）。
+	if rec.in.IdempotencyKey != "" && s.deps.IdemStore != nil {
+		_ = s.deps.IdemStore.SetIdempotentTurn(rec.in.SessionID, rec.in.IdempotencyKey, turnID)
+	}
 
 	ctx, cancel := context.WithCancel(parent)
 	seat.SetCancel(cancel)
@@ -199,6 +334,12 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *s
 
 	outcome, historyBefore, historyAfter, err := s.runTurnOnce(ctx, rec, seat)
 	done := TurnDone{Outcome: outcome, Err: err, HistoryBefore: historyBefore, HistoryAfter: historyAfter}
+
+	// 收尾与续发在同一把锁里：编辑解锁触发的 kickDrain 必须等 OnFinished
+	// 跑完才能起跑下一轮，否则旧轮的 UI 收尾会把新一轮的运行态清掉。
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+
 	// OnStarted/OnFinished 是本地宿主快路径（UI 消息定稿）；远端看事件流。
 	// ExecuteTurn 正常路径会经 FinishTurnWith 收尾 seat；早返回
 	// （runner 缺失等）没走到那一步，必须显式收——否则 seat 卡在 running，
@@ -224,6 +365,29 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *s
 	}
 }
 
+// applyPlanGate 让「计划」开关在远端提交真正起跑时生效。
+//
+// 只处理 Origin=web（Web/手机经 webapi 提交）：桌面本机提交由 ChatApp 在
+// 切换开关/切换会话时调用 applyPlanRuntime；自动化/伙伴轮次不应被计划模式
+// 阻断，因此不经过这里。已在计划态（in_plan_mode / pending_review）时不
+// 重复 EnterPlanMode——那会清空正在制定或待审批的方案。
+func (s *Service) applyPlanGate(sessionID string, sess *sessionstore.Session) {
+	if s.deps.PlanEnabledFor == nil || sess == nil {
+		return
+	}
+	ctrl := s.controllerFor(sessionID)
+	if ctrl == nil {
+		return
+	}
+	if s.deps.PlanEnabledFor(sess) {
+		if !ctrl.IsInPlanMode() {
+			_ = ctrl.EnterPlanMode()
+		}
+		return
+	}
+	ctrl.LeavePlanMode()
+}
+
 // runTurnOnce 装配执行依赖并跑一轮。拆出来是为了让 runTurn 的收尾顺序清晰。
 // 返回结果、本轮开始前的历史（SourceIndex 对齐用）与错误。
 func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *agentsession.Seat) (agentsession.TurnOutcome, []types.ModelMessage, []types.ModelMessage, error) {
@@ -233,19 +397,37 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	// 真正执行时才追加并保存）。幂等追加：草稿态会话的首条消息可能已被
 	// 宿主写入（UI 的会话引导），按内容比较跳过重复。
 	sess := s.loadSession(sessionID)
+	// 远端提交（Web/手机）在真正起跑时应用计划开关；排队期间改开关也以
+	// 起跑时的最新值为准。桌面本机提交由 ChatApp 自己切 PlanCtrl 运行态。
+	if rec.in.Origin == "web" {
+		s.applyPlanGate(sessionID, sess)
+	}
 	if sess != nil {
-		lastIsSame := len(sess.Messages) > 0 &&
-			sess.Messages[len(sess.Messages)-1].Role == types.RoleUser &&
-			types.EqualContent(sess.Messages[len(sess.Messages)-1].Content, rec.in.Content)
+		// Content 可能是 /技能 或插件命令展开后的长提示词；DisplayText 记用户原文，
+		// 供气泡/标题/恢复快照展示（模型仍读 Content）。
+		display := messageDisplayText(rec.in.DisplayText, rec.in.Content)
+		// 动态上下文公告是 synthetic user，可能紧跟在上一条用户消息之后；
+		// 判断幂等时要越过它们看最后一条真实用户消息。
+		lastIdx := len(sess.Messages) - 1
+		for lastIdx >= 0 && sess.Messages[lastIdx].Role == types.RoleUser && sess.Messages[lastIdx].Synthetic {
+			lastIdx--
+		}
+		lastIsSame := lastIdx >= 0 &&
+			sess.Messages[lastIdx].Role == types.RoleUser &&
+			types.EqualContent(sess.Messages[lastIdx].Content, rec.in.Content)
 		if !lastIsSame {
 			sess.Messages = append(sess.Messages, types.ModelMessage{
-				Role:      types.RoleUser,
-				Content:   rec.in.Content,
-				CreatedAt: time.Now(),
+				Role:        types.RoleUser,
+				Content:     rec.in.Content,
+				DisplayText: display,
+				CreatedAt:   time.Now(),
 			})
 			if s.deps.Store != nil {
 				_ = s.deps.Store.SaveSession(sess)
 			}
+		} else if display != "" && sess.Messages[lastIdx].DisplayText == "" {
+			// 宿主预写的首条消息还没有展示原文：补上。本轮收尾会随 rec.SaveSession 落盘。
+			sess.Messages[lastIdx].DisplayText = display
 		}
 	}
 	var historyBefore []types.ModelMessage
@@ -257,18 +439,28 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	var activeHistory []types.ModelMessage
 	if sess != nil {
 		activeHistory = sessionstore.ProjectActiveContext(sess)
+		// 辅助侧栏对话：在继承历史与新问题之间插入一条模型可见的边界提醒，
+		// 明确「前面是父对话背景，只回答接下来的新问题」。提醒只进本轮请求，
+		// 不写回 transcript（会话落盘仍是纯用户内容）。
+		activeHistory = sessionstore.ApplySideChatBoundary(sess, activeHistory)
 	}
 
 	workspacePath := ""
 	if sess != nil {
 		workspacePath = sess.WorkspacePath
 	}
-	runner := s.deps.Runners(sessionID, workspacePath)
+	runner := rec.in.RunnerOverride
 	if runner == nil {
-		return agentsession.TurnOutcome{}, historyBefore, nil, fmt.Errorf("runner factory returned nil for session %q", sessionID)
-	}
-	if s.deps.PrepareRunner != nil {
-		s.deps.PrepareRunner(sess, runner)
+		if s.deps.Runners == nil {
+			return agentsession.TurnOutcome{}, historyBefore, nil, fmt.Errorf("runner factory is nil for session %q", sessionID)
+		}
+		runner = s.deps.Runners(sessionID, workspacePath)
+		if runner == nil {
+			return agentsession.TurnOutcome{}, historyBefore, nil, fmt.Errorf("runner factory returned nil for session %q", sessionID)
+		}
+		if s.deps.PrepareRunner != nil {
+			s.deps.PrepareRunner(sess, runner)
+		}
 	}
 
 	rec2 := agentsession.RecordFromSession(sess)
@@ -278,14 +470,19 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	}
 
 	outcome, err := seat.ExecuteTurn(ctx, agentsession.TurnExecutionInput{
-		Runner:  runner,
-		Repo:    repo,
-		Record:  rec2,
-		Content: rec.in.Content,
-		History: activeHistory,
+		Runner:       runner,
+		Repo:         repo,
+		Record:       rec2,
+		Content:      rec.in.Content,
+		History:      activeHistory,
+		AutomationID: rec.in.AutomationID,
+		OffPeakID:    rec.in.OffPeakID,
 	})
 	if rec2 != nil && sess != nil {
 		rec2.ApplyTo(sess)
+	}
+	if (rec.in.AutomationID != "" || rec.in.OffPeakID != "") && s.deps.Store != nil {
+		_ = s.deps.Store.SetSessionUnread(sessionID, true)
 	}
 	// HistoryAfter 是收尾定稿后的历史（中断轮含 InterruptNotice），
 	// adapter 同步会话视图必须用它——Outcome.History 不含收尾追加的标记。
@@ -296,6 +493,18 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		historyAfter = outcome.History
 	}
 	return outcome, historyBefore, historyAfter, err
+}
+
+// messageDisplayText 返回需要单独持久化的展示原文。
+// DisplayText 与 Content 相同（普通提问）时返回空串，避免历史里多存一份重复文本。
+func messageDisplayText(display string, content types.ModelMessageContent) string {
+	if strings.TrimSpace(display) == "" {
+		return ""
+	}
+	if strings.TrimSpace(display) == strings.TrimSpace(content.PlainText()) {
+		return ""
+	}
+	return display
 }
 
 // Interrupt 请求停止某会话的当前轮次。只发取消信号；
@@ -325,30 +534,18 @@ func (s *Service) Steer(sessionID string, content types.ModelMessageContent) err
 }
 
 // CancelQueued 移除一条排队中的提交（按 ClientRef）。正在跑的轮次不受影响。
+// 冻结项（composer 正在原位编辑）拒绝删除，返回 false。
 func (s *Service) CancelQueued(clientRef string) bool {
-	if clientRef == "" {
+	rec := s.queuedRecord(clientRef)
+	if rec == nil {
 		return false
 	}
-	s.mu.Lock()
-	var target *submissionRecord
-	for _, rec := range s.recs {
-		if rec.in.ClientRef == clientRef && rec.turnID == "" {
-			target = rec
-			break
-		}
-	}
-	s.mu.Unlock()
-	if target == nil {
+	seat := s.deps.Seats.Get(rec.in.SessionID)
+	if seat == nil || !seat.RemoveQueued(rec.id) {
 		return false
 	}
-	seat := s.deps.Seats.Get(target.in.SessionID)
-	if seat == nil {
-		return false
-	}
-	if !seat.RemoveQueued(target.id) {
-		return false
-	}
-	s.forget(target.id)
+	s.forget(rec.id)
+	s.kickDrain(seat)
 	return true
 }
 
@@ -382,7 +579,8 @@ func (s *Service) Retry(ctx context.Context, sessionID string) (SubmitResult, er
 	}
 	idx := -1
 	for i := len(sess.Messages) - 1; i >= 0; i-- {
-		if sess.Messages[i].Role == types.RoleUser {
+		// 动态上下文公告也是 user role（synthetic），不是可重放的用户输入。
+		if sess.Messages[i].Role == types.RoleUser && !sess.Messages[i].Synthetic {
 			idx = i
 			break
 		}
@@ -391,14 +589,24 @@ func (s *Service) Retry(ctx context.Context, sessionID string) (SubmitResult, er
 		return SubmitResult{}, fmt.Errorf("session %q has no user message to retry", sessionID)
 	}
 	last := sess.Messages[idx]
+	// 重放只用 Content（展开后的模型输入），展示原文优先沿用历史里记下的
+	// DisplayText：/技能 重试后气泡仍应是 `/name args`，而不是整段技能正文。
+	display := last.DisplayText
+	if strings.TrimSpace(display) == "" {
+		display = last.Content.PlainText()
+	}
 	sess.Messages = sess.Messages[:idx:idx]
 	if s.deps.Store != nil {
 		_ = s.deps.Store.SaveSession(sess)
 	}
+	// 被截断的那一轮里可能包含动态上下文公告（日期/指令/技能/召回增量），
+	// 它们已经不在历史里，runner 必须重新公告；否则重试后模型可能一直
+	// 看不到项目指令或技能清单。
+	s.resetRunnerContextAnnouncements(sess)
 	return s.Submit(ctx, Submission{
 		SessionID:   sessionID,
 		Content:     last.Content,
-		DisplayText: last.Content.PlainText(),
+		DisplayText: display,
 		Origin:      "retry",
 		Delivery:    agentsession.DeliveryQueue,
 	})
@@ -414,19 +622,27 @@ func (s *Service) recByRef(ref string) *submissionRecord {
 	return s.recs[ref]
 }
 
-// forget 删除提交记录与幂等映射（完成/失败后清理）。
+// forget 删除提交记录与进程内的幂等映射（完成/失败后清理）。
 //
-// 幂等窗口 = 记录存活期（排队/执行中）：Bot 平台的重投几乎都发生在
-// 轮次结束前；完成很久之后的同 key 重投按新消息处理。
+// 持久记录的处理分两种：
+//   - 已起跑（turnID 非空）：保留到 TTL 到期，跨重启的重投仍能识别；
+//   - 未起跑（准入失败/排队取消）：立即撤销，允许平台重投重新执行。
 func (s *Service) forget(id string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, ok := s.recs[id]
 	if !ok {
+		s.mu.Unlock()
 		return
 	}
 	delete(s.recs, id)
+	rollbackIdem := false
 	if rec.in.IdempotencyKey != "" {
 		delete(s.idem, rec.in.SessionID+"\x00"+rec.in.IdempotencyKey)
+		rollbackIdem = rec.turnID == "" && s.deps.IdemStore != nil
+	}
+	s.mu.Unlock()
+
+	if rollbackIdem {
+		_ = s.deps.IdemStore.DeleteIdempotent(rec.in.SessionID, rec.in.IdempotencyKey)
 	}
 }

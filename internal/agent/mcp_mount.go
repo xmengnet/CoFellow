@@ -1,13 +1,11 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
 	"zcode-go/internal/tools/mcp"
 )
 
@@ -61,45 +59,5 @@ func openMCPClient(cfg config.MCPServerConfig) (*mcp.Client, error) {
 	}
 }
 
-// mountConfiguredMCPClients 把用户配置的外部 MCP 服务器挂载进工具注册表。
-//
-// 任何单个服务失败都不阻断其他服务；返回成功客户端供 Runtime.Close 统一回收。
-func mountConfiguredMCPClients(ctx context.Context, reg *tools.Registry, servers map[string]config.MCPServerConfig) []*mcp.Client {
-	if reg == nil || len(servers) == 0 {
-		return nil
-	}
-
-	clients := make([]*mcp.Client, 0, len(servers))
-	for _, serverCfg := range servers {
-		if serverCfg.Disabled {
-			continue
-		}
-		client, err := openMCPClient(serverCfg)
-		if err != nil {
-			continue
-		}
-
-		timeout := time.Duration(serverCfg.TimeoutMS) * time.Millisecond
-		if timeout <= 0 {
-			timeout = defaultMCPTimeout
-		}
-		initCtx, cancel := context.WithTimeout(ctx, timeout)
-		err = client.Initialize(initCtx)
-		if err == nil {
-			var discovered []mcp.DiscoveredTool
-			discovered, err = client.ListTools(initCtx)
-			if err == nil {
-				for _, dt := range discovered {
-					_ = reg.Register(mcp.NewToolAdapter(client, dt))
-				}
-			}
-		}
-		cancel()
-		if err != nil {
-			_ = client.Close()
-			continue
-		}
-		clients = append(clients, client)
-	}
-	return clients
-}
+// mountConfiguredMCPClients 已由 Runtime.reloadMCPServers 取代：
+// 新实现支持热重载、真实状态、workspace 作用域与工具命名空间。

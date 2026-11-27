@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,13 +27,21 @@ type stubRunner struct {
 	started int
 	added   []types.ModelMessage
 	gate    chan struct{} // 非 nil 时阻塞到关闭或 ctx 取消
+	// lastContent 是最近一次执行收到的模型输入，供重试等路径断言。
+	lastContent types.ModelMessageContent
 }
 
 func (r *stubRunner) ExecuteTurnWithContent(ctx context.Context, content types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
 	r.mu.Lock()
 	r.started++
+	r.lastContent = content
 	gate := r.gate
-	turnID := fmt.Sprintf("turn_%d", r.started)
+	// 真实 TurnLoop 现在优先采用 seat 注入的轮次身份；桩照做，
+	// 这样「提交返回的 TurnID == 事件里的 TurnID」才能被验证。
+	turnID := types.TurnIDFromContext(ctx)
+	if turnID == "" {
+		turnID = fmt.Sprintf("turn_%d", r.started)
+	}
 	r.mu.Unlock()
 
 	// 模拟真实 TurnLoop 的生命周期事件（loop.ExecuteTurnWithContent 会发），
@@ -77,6 +86,22 @@ func (r *stubRunner) TurnAddedMessages() []types.ModelMessage {
 }
 
 func (r *stubRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
+
+// CompactNow 让 /compact 的服务层测试无需真实模型摘要器。
+func (r *stubRunner) CompactNow(_ context.Context, _ []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
+	return []types.ModelMessage{
+		{Role: types.RoleSystem, Content: types.NewTextContent("manual summary")},
+	}, &types.CompactBoundary{
+		ID: "cmp_test", Summary: "manual summary",
+		PreTokens: 100, PostTokens: 10, Trigger: "manual",
+	}, nil
+}
+
+func (r *stubRunner) lastContentText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastContent.PlainText()
+}
 
 func (r *stubRunner) startCount() int {
 	r.mu.Lock()
@@ -368,6 +393,74 @@ func TestStartNowInterruptsCurrent(t *testing.T) {
 	waitStart(t, runner, 2)
 }
 
+// SubscribeTurn 只重放指定轮次：不把更早的完整轮次重新发给客户端。
+func TestSubscribeTurnReplaysOnlyScopedTurn(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	if _, err := svc.Execute(context.Background(), newSub("sess_a", "one")); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if _, err := svc.Execute(context.Background(), newSub("sess_a", "two")); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	// 轮次身份现在由 seat 生成，不能硬编码 turn_2：从快照取最近一轮的 id。
+	snap, err := svc.Snapshot("sess_a")
+	if err != nil || snap.LastTurnID == "" {
+		t.Fatalf("snapshot last turn: %+v / %v", snap, err)
+	}
+
+	sub := svc.SubscribeTurn("sess_a", snap.LastTurnID, 0)
+	defer sub.Close()
+	var kinds []types.EventKind
+	for len(kinds) < 2 {
+		select {
+		case ev, ok := <-sub.C():
+			if !ok {
+				t.Fatal("closed early")
+			}
+			kinds = append(kinds, ev.Kind)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timeout; kinds=%v", kinds)
+		}
+	}
+	if kinds[0] != types.EventTurnStarted || kinds[1] != types.EventTurnFinished {
+		t.Fatalf("scoped replay kinds = %v, want [turn.started turn.finished]", kinds)
+	}
+	// 旧轮的事件不能被带回来。
+	select {
+	case ev := <-sub.C():
+		t.Fatalf("unexpected replay event from another turn: %v", ev.Kind)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// SubscribeTurn 的 fromSeq 只在指定轮内过滤。
+func TestSubscribeTurnFromSeqFiltersWithinTurn(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	if _, err := svc.Execute(context.Background(), newSub("sess_a", "one")); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	if _, err := svc.Execute(context.Background(), newSub("sess_a", "two")); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	snap, err := svc.Snapshot("sess_a")
+	if err != nil || snap.LastTurnID == "" {
+		t.Fatalf("snapshot last turn: %+v / %v", snap, err)
+	}
+
+	sub := svc.SubscribeTurn("sess_a", snap.LastTurnID, 1)
+	defer sub.Close()
+	select {
+	case ev := <-sub.C():
+		if ev.Kind != types.EventTurnFinished || ev.Seq != 2 {
+			t.Fatalf("replayed %v seq=%d, want turn.finished seq=2", ev.Kind, ev.Seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for turn-scoped replay")
+	}
+}
+
 // Subscribe 收到实时事件流（turn.started → turn.finished）。
 func TestSubscribeDeliversLiveEvents(t *testing.T) {
 	runner := &stubRunner{}
@@ -408,6 +501,50 @@ func TestRetryErrorsOnMissingSession(t *testing.T) {
 	if _, err := svc.Retry(context.Background(), "sess_missing"); err == nil {
 		t.Fatal("retry on missing session should fail")
 	}
+}
+
+// TestRetrySkipsSyntheticContextAnnouncements 重试只重放真实提问。
+//
+// 动态上下文公告是 synthetic user，而且排在提问之后；按「最后一条 user」
+// 找重试点会把日期/指令公告当成用户输入重发。
+func TestRetrySkipsSyntheticContextAnnouncements(t *testing.T) {
+	store, err := sessionstore.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	sess := &sessionstore.Session{
+		ID: "sess_retry",
+		Messages: []types.ModelMessage{
+			{Role: types.RoleUser, Content: types.NewTextContent("real question")},
+			{Role: types.RoleUser, Content: types.NewTextContent("[System Note: The current date is 2026-11-30.]"), Synthetic: true},
+			{Role: types.RoleAssistant, Content: types.NewTextContent("answer")},
+		},
+	}
+	types.EnsureMessageIDs(sess.Messages, sess.ID)
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	runner := &stubRunner{}
+	svc := New(Deps{
+		Store:   store,
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+	})
+	if _, err := svc.Retry(context.Background(), sess.ID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := runner.lastContentText(); got != "" {
+			if got != "real question" {
+				t.Fatalf("retry replayed %q, want the real user prompt", got)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("runner never executed the retried turn")
 }
 
 // RespondPermission 按 requestID 路由到内核请求表；过期 ID 报错。
@@ -477,4 +614,51 @@ func TestServiceSteer(t *testing.T) {
 	}
 
 	close(gate)
+}
+
+// TestSubmitResultTurnIDMatchesEvent 钉住「轮次身份同源」：
+// SubmitResult.TurnID、turn.started 与 turn.finished 必须是同一个 id，
+// 且由 seat 生成（`<sessionID>:turn_<ns>`）。此前 TurnLoop 另生成一个
+// `turn_<ns>`，事件与提交回执永远对不上号。
+func TestSubmitResultTurnIDMatchesEvent(t *testing.T) {
+	runner := &stubRunner{}
+	svc := New(Deps{
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+	})
+	const sessionID = "sess_turnid"
+	sub := svc.Subscribe(sessionID, 0)
+	defer sub.Close()
+
+	res, err := svc.Submit(context.Background(), Submission{
+		SessionID: sessionID,
+		Content:   types.NewTextContent("hello"),
+	})
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if res.TurnID == "" {
+		t.Fatal("submit result should carry a turn id")
+	}
+	if !strings.HasPrefix(res.TurnID, sessionID+":turn_") {
+		t.Fatalf("turn id should be generated by seat, got %q", res.TurnID)
+	}
+
+	var started, finished string
+	deadline := time.After(3 * time.Second)
+	for started == "" || finished == "" {
+		select {
+		case ev := <-sub.C():
+			switch ev.Kind {
+			case types.EventTurnStarted:
+				started = ev.TurnID
+			case types.EventTurnFinished:
+				finished = ev.TurnID
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for events (started=%q finished=%q)", started, finished)
+		}
+	}
+	if started != res.TurnID || finished != res.TurnID {
+		t.Fatalf("turn id mismatch: submit=%q started=%q finished=%q", res.TurnID, started, finished)
+	}
 }

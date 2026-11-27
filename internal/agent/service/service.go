@@ -33,10 +33,20 @@ type Deps struct {
 	Runners RunnerFactory
 	// Store 会话存储；nil 时纯内存跑（无落盘，测试用）。
 	Store session.Store
+	// IdemStore 平台重投去重记录的持久化存储（Bot adapter 需要）。
+	// 为 nil 时从 Store 探测（SQLite 会话库自带实现）；仍无则只用进程内去重。
+	IdemStore IdempotencyStore
 	// Broker 审批请求表（K1 下沉的内核件）。Respond* 路由到它。
 	Broker *permission.RequestBroker
 	// Plans 按会话取计划控制器（提问/方案审批的等待者）。可为 nil。
 	Plans func(sessionID string) *plan.Controller
+	// PlanEnabledFor 报告远端提交（Origin=web）真正起跑时是否从计划模式开始。
+	//
+	// 计划开关是独立于权限档位的布尔值（桌面由 UI 管运行态）。远端
+	// （Web/手机）没有 UI 侧的 applyPlanRuntime，必须在起跑时由服务层落到
+	// 对应会话的 plan.Controller，否则权限层的只读闸门不会生效。
+	// 为 nil 时服务层不干预（CLI/自动化/桌面本机提交各自管理）。
+	PlanEnabledFor func(sess *session.Session) bool
 	// OnStarted 本地宿主快路径：每条提交真正起跑时同步回调
 	// （UI 用它渲染用户消息与回复占位）。远端 adapter 走 turn.started 事件。
 	// 立即起跑的提交在 Submit 调用内同步触发；排队续发的在续跑协程触发。
@@ -62,6 +72,10 @@ type Service struct {
 	mu   sync.Mutex
 	idem map[string]string            // 幂等键(sessionID\x00key) → submissionID
 	recs map[string]*submissionRecord // submissionID → 记录（完成即删）
+	// drainMu 串行化「轮次收尾 + 队列续发」与用户触发的 kickDrain。
+	// 没有它时，编辑解锁恰好落在 FinishTurn 与 OnFinished 之间，会在上一轮
+	// 的 UI 收尾回调之前起跑下一轮，导致 RunningSessionID 被旧轮清空。
+	drainMu sync.Mutex
 	// memSessions 是无 Store 模式下的进程内会话表（多轮历史可积累）。
 	memSessions map[string]*session.Session
 }
@@ -70,6 +84,12 @@ type Service struct {
 func New(deps Deps) *Service {
 	if deps.Seats == nil {
 		deps.Seats = agentsession.NewRegistry(0)
+	}
+	if deps.IdemStore == nil {
+		// SQLite 会话库自带持久幂等表；JSON 文件/内存实现没有，静默退化。
+		if ids, ok := deps.Store.(IdempotencyStore); ok {
+			deps.IdemStore = ids
+		}
 	}
 	return &Service{
 		deps: deps,
@@ -118,6 +138,54 @@ func (s *Service) Subscribe(sessionID string, fromSeq uint64) *Subscription {
 	return &Subscription{svc: s, sessionID: sessionID, sub: sub}
 }
 
+// SubscribeTurn 与 Subscribe 相同，但重放只覆盖指定轮次。
+//
+// 用途：手机端带快照的 lastTurnId 续订。旧语义下 fromSeq>0 会把更早的
+// 完整轮次全部重放（它们已经在快照历史里，会把历史重复画一遍）；而
+// fromSeq=0 又完全不重放（补不全正在跑的一轮）。限定轮次后：
+//   - running：传 fromSeq=0，整轮重放，补全已发出的流式增量；
+//   - 空闲：传 fromSeq=lastSeq，等价于不重放；
+//
+// 两种情况都不会带回旧轮。
+func (s *Service) SubscribeTurn(sessionID, turnID string, fromSeq uint64) *Subscription {
+	sub, replay := s.hub.subscribeTurn(sessionID, turnID, fromSeq)
+	for _, ev := range replay {
+		select {
+		case sub.ch <- ev:
+		default:
+		}
+	}
+	return &Subscription{svc: s, sessionID: sessionID, sub: sub}
+}
+
+// NotableStream 是一条跨会话的关注事件流（只含终态与交互请求）。
+//
+// 前端用它做全局通知/未读/角标：这些事实必须跨会话可见，
+// 而会话级订阅只覆盖当前显示的那个会话。
+type NotableStream struct {
+	svc *Service
+	sub *subscription
+}
+
+// C 返回事件流。通道在 Close 后关闭。
+func (m *NotableStream) C() <-chan types.TurnEvent { return m.sub.ch }
+
+// Close 解除订阅。幂等。
+func (m *NotableStream) Close() {
+	if m == nil {
+		return
+	}
+	m.svc.hub.unsubscribeNotable(m.sub)
+}
+
+// SubscribeNotable 订阅所有会话的终态与交互请求事件。
+//
+// 不重放历史：跨会话的事件没有统一的 seq 基准（seq 在会话内单调、换轮归零），
+// 重放语义不成立。前端需要的「现在有哪些未读/待办」从会话列表与 Snapshot 取。
+func (s *Service) SubscribeNotable() *NotableStream {
+	return &NotableStream{svc: s, sub: s.hub.subscribeNotable()}
+}
+
 // PendingInteraction 是 Snapshot 里的一条待处理交互（审批/提问/方案批准）。
 type PendingInteraction struct {
 	Kind      string          `json:"kind"` // "permission" | "question" | "plan.approval"
@@ -132,6 +200,13 @@ type Snapshot struct {
 	PendingInteractions []PendingInteraction `json:"pendingInteractions"`
 	LastTurnID          string               `json:"lastTurnId,omitempty"`
 	LastSeq             uint64               `json:"lastSeq,omitempty"`
+	// Running 报告此刻是否有轮次正在执行。
+	//
+	// 手机端必须有这个字段才能自愈：切后台时 SSE 会断，而 turn.finished
+	// 可能正好断在那段窗口里。没有它，前端只能一直显示「生成中」——
+	// 用户回到前台看到的是一个永远转不完的圈。
+	// 有了它，恢复钩子重连后按真实状态校正 isGenerating。
+	Running bool `json:"running"`
 }
 
 // Snapshot 返回会话快照：消息历史 + 待处理交互 + 续订点 (lastTurnID, lastSeq)。
@@ -150,8 +225,24 @@ func (s *Service) Snapshot(sessionID string) (Snapshot, error) {
 		PendingInteractions: s.pendingInteractions(sessionID),
 		LastTurnID:          turnID,
 		LastSeq:             seq,
+		Running:             s.isRunning(sessionID),
 	}
 	return snap, nil
+}
+
+// isRunning 报告该会话是否正在执行一轮。
+//
+// 读的是 seat 的权威状态，而不是前端事件推出来的印象：
+// 事件可能丢（断线、后台被挂起），seat 的状态不会。
+func (s *Service) isRunning(sessionID string) bool {
+	if s.deps.Seats == nil {
+		return false
+	}
+	seat := s.deps.Seats.Get(sessionID)
+	if seat == nil {
+		return false
+	}
+	return seat.State() == agentsession.SeatRunning
 }
 
 // pendingInteractions 汇总三个交互域的等待者（K1 的请求表 + 计划控制器）。

@@ -11,11 +11,13 @@ import (
 
 // TurnExecutionInput 描述一次轮次执行的完整输入。
 type TurnExecutionInput struct {
-	Runner  TurnRunner
-	Repo    SessionRepo
-	Record  *SessionRecord
-	Content types.ModelMessageContent
-	History []types.ModelMessage
+	Runner       TurnRunner
+	Repo         SessionRepo
+	Record       *SessionRecord
+	Content      types.ModelMessageContent
+	History      []types.ModelMessage
+	AutomationID string
+	OffPeakID    string
 }
 
 // ExecuteTurn 在当前 Seat 上执行一轮完整交互，由 Seat 作为唯一编排者与持久化写者：
@@ -41,12 +43,22 @@ func (s *Seat) ExecuteTurn(
 	s.SetActiveRunner(in.Runner)
 	defer s.SetActiveRunner(nil)
 
-	// 注入会话身份进工具执行上下文（定时任务回投、会话授权等均依赖 ctx）
+	// 注入会话与后台执行身份进工具执行上下文（定时任务回投、防递归工具隔离等均依赖 ctx）
 	ctx = tools.ContextWithSession(ctx, s.sessionID)
+	if in.AutomationID != "" {
+		ctx = tools.ContextWithAutomationID(ctx, in.AutomationID)
+	}
+	if in.OffPeakID != "" {
+		ctx = tools.ContextWithOffPeakID(ctx, in.OffPeakID)
+	}
 
 	s.mu.Lock()
 	turnID := s.turnID
 	s.mu.Unlock()
+
+	// 轮次身份由 seat 注入：TurnLoop 的 turn.started/finished 必须与
+	// SubmitResult.TurnID、落盘用量用同一个 id（此前两处各自生成，事件对不上号）。
+	ctx = types.ContextWithTurnID(ctx, turnID)
 
 	// 准备会话历史
 	history := in.History

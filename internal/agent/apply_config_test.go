@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
 )
 
@@ -174,5 +175,103 @@ func TestApplyConfigPrefersSelectionWhenProviderChanged(t *testing.T) {
 	}
 	if got := rt.Config.Model.ModelName; got != "other-model" {
 		t.Fatalf("runtime model = %q, want other-model", got)
+	}
+}
+
+// TestApplyConfigMarksRebasedSessionRunners 外部热切全局模型时，只有「跟随全局」
+// 的会话 runner 被换客户端并打上热切换标记；有自己的模型记忆的会话保持不动。
+//
+// 标记是 PrepareRunner 判断「能不能按会话记录重建」的唯一依据：没有它，
+// 新会话的 runner（天生就是全局模型）会被误判成外部切换，丢掉会话自己选的模型。
+func TestApplyConfigMarksRebasedSessionRunners(t *testing.T) {
+	rt := newRuntimeForConfigTest(t)
+	follower := rt.NewSessionRunner("sess_follow", t.TempDir())
+	pinned := rt.NewSessionRunner("sess_pinned", t.TempDir())
+	// 模拟会话执行过一次：runner 已绑定会话自己的模型。
+	pinned.SetModelInfo("apply", "session-own")
+
+	next := *rt.Config
+	next.Providers = append([]config.ProviderConfig(nil), rt.Config.Providers...)
+	for i := range next.Providers {
+		if next.Providers[i].ID == "apply" {
+			next.Providers[i].Models = append(next.Providers[i].Models,
+				config.ModelSpec{ID: "model-b", ContextWindow: 200000})
+		}
+	}
+	next.Selection = config.Selection{ProviderID: "apply", ModelID: "model-b"}
+	// 外部工具切 provider 选择时不会保留旧的 model 段（Magpie 的 connect 会重写）。
+	next.Model = config.ModelConfig{}
+
+	if err := rt.ApplyConfig(&next); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	if !follower.(*loop.TurnLoop).ModelFollowsGlobal() {
+		t.Fatal("follower runner was not marked as rebased to the global model")
+	}
+	if pinned.(*loop.TurnLoop).ModelFollowsGlobal() {
+		t.Fatal("session-pinned runner must not be marked as a global rebase")
+	}
+	if prov, mod := pinned.ModelIdentity(); prov != "apply" || mod != "session-own" {
+		t.Fatalf("session-pinned runner identity changed: %s/%s", prov, mod)
+	}
+}
+
+// TestApplyConfigDoesNotMarkWhenOnlyCredentialsChange 只改 Key/URL（模型身份不变）时
+// 不能打热切换标记：否则新建会话第一次执行会丢掉会话记录的模型。
+func TestApplyConfigDoesNotMarkWhenOnlyCredentialsChange(t *testing.T) {
+	rt := newRuntimeForConfigTest(t)
+	follower := rt.NewSessionRunner("sess_follow", t.TempDir())
+
+	next := *rt.Config
+	next.Providers = append([]config.ProviderConfig(nil), rt.Config.Providers...)
+	for i := range next.Providers {
+		if next.Providers[i].ID == "apply" {
+			next.Providers[i].APIKey = "k2"
+		}
+	}
+
+	if err := rt.ApplyConfig(&next); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	if follower.(*loop.TurnLoop).ModelFollowsGlobal() {
+		t.Fatal("credential-only change must not mark the runner as a global model rebase")
+	}
+}
+
+// TestApplyConfigUpdatesToolLoading 外部改写 behavior.toolLoading 必须热应用到执行循环：
+// 该字段与模型无关，不能因为「模型没变」就跳过下发。
+func TestApplyConfigUpdatesToolLoading(t *testing.T) {
+	rt := newRuntimeForConfigTest(t)
+
+	// 默认按需加载（config.Normalize 的收敛方向）。
+	if got := toolLoadingMode(rt.Config); got != loop.ToolLoadingDefer {
+		t.Fatalf("default tool loading = %q, want defer", got)
+	}
+
+	next := *rt.Config
+	next.Behavior.ToolLoading = config.ToolLoadingFull
+	if err := rt.ApplyConfig(&next); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	if got := toolLoadingMode(rt.Config); got != loop.ToolLoadingFull {
+		t.Fatalf("tool loading after apply = %q, want full", got)
+	}
+	// 主循环与所有会话 runner 必须一起切，避免「主会话全量、其他会话按需」的分裂。
+	if rt.TurnLoop != nil {
+		rt.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			if o.ToolLoading != loop.ToolLoadingFull {
+				t.Fatalf("main loop tool loading = %q, want full", o.ToolLoading)
+			}
+		})
+	}
+
+	// SetToolLoading 是设置页的热更新入口，行为必须与 ApplyConfig 一致。
+	rt.SetToolLoading(false)
+	if got := toolLoadingMode(rt.Config); got != loop.ToolLoadingFull {
+		t.Fatalf("SetToolLoading(false) = %q, want full", got)
+	}
+	rt.SetToolLoading(true)
+	if got := toolLoadingMode(rt.Config); got != loop.ToolLoadingDefer {
+		t.Fatalf("SetToolLoading(true) = %q, want defer", got)
 	}
 }

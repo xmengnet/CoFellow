@@ -71,6 +71,27 @@ func TestUpdateModelConfigLeavesSessionRunnersAlone(t *testing.T) {
 	}
 }
 
+// 设置页主动保存全局模型后，之前外部热切换留下的标记必须清掉：
+// 该标记只描述「外部工具刚切换过」，继续保留会让下一轮无条件跳过会话记录的模型。
+func TestUpdateModelConfigClearsGlobalRebaseMark(t *testing.T) {
+	rt := newTestRuntime(t)
+	runner := rt.NewSessionRunner("sess_mark", t.TempDir())
+	if runner == nil {
+		t.Fatal("NewSessionRunner returned nil")
+	}
+	runner.(*loop.TurnLoop).SetModelFollowsGlobal(true)
+
+	cfg := rt.Config.Model
+	cfg.ModelName = "some-other-model"
+	if err := rt.UpdateModelConfig(cfg); err != nil {
+		t.Fatalf("UpdateModelConfig failed: %v", err)
+	}
+
+	if runner.(*loop.TurnLoop).ModelFollowsGlobal() {
+		t.Fatal("global rebase mark survived an explicit settings save")
+	}
+}
+
 // 记忆开关必须作用于每会话 runner（切到项目 B 的会话不能继续用 A 的记忆库）。
 func TestMemoryToggleReachesSessionRunners(t *testing.T) {
 	rt := newTestRuntime(t)

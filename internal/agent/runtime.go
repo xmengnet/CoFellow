@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"zcode-go/internal/agent/service"
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/automation"
 	"zcode-go/internal/config"
@@ -119,12 +120,21 @@ type Runtime struct {
 	Permission   *permission.Service
 	Scheduler    *automation.Scheduler
 	OffPeakQueue *automation.OffPeakQueue
-	MemStore     *store.MemoryStore
-	SessStore    session.Store
-	ModelClient  loop.ModelClient
-	TurnLoop     *loop.TurnLoop
-	Retriever    *recall.MemoryRetriever
-	Extractor    *extraction.MemoryExtractor
+	// Background 持有 run_in_background 的 Bash 进程与输出文件。
+	// 与 BashTool 副本共享；Runtime.Close 时统一终止，避免留下孤儿进程。
+	Background *bash.BackgroundManager
+	// automationCtx 向 CronCreate / OffPeakCreate 提供宿主侧权限与模型快照，
+	// 模型因此无法通过工具入参自行提权（A22）。
+	automationCtx *automation.ToolContextProviders
+	// turnService 是 Agent 服务层（轮次编排唯一入口）。自动化/闲时执行必须走它，
+	// 否则后台轮次会绕开 seat 队列，与前端对话并发写同一份会话历史。
+	turnService *service.Service
+	MemStore    *store.MemoryStore
+	SessStore   session.Store
+	ModelClient loop.ModelClient
+	TurnLoop    *loop.TurnLoop
+	Retriever   *recall.MemoryRetriever
+	Extractor   *extraction.MemoryExtractor
 	// memoryEnabled 是记忆总开关：关闭时 Retriever/Extractor 不接入 TurnLoop，
 	// 已沉淀的记忆文件保留，重新开启后立即恢复召回与异步提炼。
 	memoryEnabled bool
@@ -132,11 +142,28 @@ type Runtime struct {
 	PluginProj    *plugin.Projector
 	// PluginPool 管理插件 MCP 子进程的按需启动与空闲回收（唯一生命周期所有者）。
 	PluginPool *plugin.MCPPool
-	// pluginMu 保护 PluginProj 指针：重投影在后台 goroutine 替换投影器，
-	// UI 线程同时通过 PluginDiagnostics 读取旧快照，必须成对加锁。
+	// pluginMu 保护 PluginProj 指针与 pluginToolNames：重投影在后台 goroutine 替换
+	// 投影器，UI 线程同时通过 PluginDiagnostics 读取旧快照，必须成对加锁。
 	pluginMu sync.RWMutex
-	// skillScanDirs / systemPrompt / workspace 记录构造期来源，重投影时按原样重建。
-	skillScanDirs []string
+	// pluginToolNames 是上一次投影进 Registry 的插件工具名集合（不含内置工具）。
+	// 重投影按它做差分：新集合之外的旧工具必须从 Registry 移除，否则模型仍能
+	// 调用指向已关闭 MCP 子进程的 adapter。
+	pluginToolNames []string
+	// skillSources / systemPrompt / workspace 记录构造期来源，重投影时按原样重建。
+	// skillSourcesMu 保护 skillSources：技能目录监听协程与切工作区（UI 线程）并发读写。
+	skillSourcesMu sync.RWMutex
+	skillSources   []skills.SourceDir
+	// skillWatchMu 保护技能目录变更的宿主通知；监听协程调用时必须切回 UI 线程。
+	skillWatchMu    sync.RWMutex
+	onSkillsChanged func()
+	// skillOverrides 是持久化的技能启停快照（键为 SKILL.md 绝对路径）。
+	// 单独持有而不是每次读 Runtime.Config：设置页/Web 切换后立即生效，
+	// 不必等配置文件监听器把 r.Config 换成新指针。
+	skillOverridesMu sync.RWMutex
+	skillOverrides   map[string]config.SkillOverride
+	// skillRegMu 保护 SkillReg 指针：技能目录监听协程会在后台重扫并替换它，
+	// UI/CLI/Web 线程同时通过 SkillRegistry() 读取，不能裸访问字段。
+	skillRegMu sync.RWMutex
 	// systemPromptMu 保护 systemPrompt：保存个性化指令在 UI 线程重写它，
 	// 定时/闲时任务在后台 goroutine 读取它构造独立 TurnLoop。
 	systemPromptMu sync.RWMutex
@@ -145,11 +172,35 @@ type Runtime struct {
 	webSearchMu   sync.RWMutex
 	webSearchCfg  config.WebSearchConfig
 	workspacePath string
+	// projectRoot 是项目主目录（源仓库）。普通任务与 workspacePath 相同；
+	// worktree 任务下 workspacePath 是 worktree cwd，而记忆/项目设置按 projectRoot。
+	projectRoot string
+	// pluginWorkspaceKey 是项目级插件启停覆盖的键（项目主目录绝对路径）。
+	// worktree 会话与源仓库共用同一份覆盖；空值表示用户视图。
+	pluginWorkspaceKey string
 	// workspaceTools / skillTool 供 SetWorkspace 统一重绑工具根与技能目录。
 	workspaceTools []tools.WorkspaceAware
 	skillTool      *skills.SkillTool
-	MCPClients     []*mcp.Client
-	Callbacks      *StreamCallbacks
+	// MCP 运行态：用户配置的 MCP server 连接、工具名与状态。
+	//
+	// mcpApplyMu 串行化「重挂」操作（避免两次配置变更同时关闭/建立同一 client）；
+	// mcpMu 只保护下面的快照字段，不能被网络/子进程 IO 长时间持有。
+	mcpApplyMu sync.Mutex
+	mcpMu      sync.Mutex
+	mcpClosed  bool
+	// mcpRefreshing 防止回合边界刷新重叠：一次 tools/list 可能涉及多个远端，
+	// 每轮都并发重入会把设置页状态搅乱。
+	mcpRefreshing   bool
+	mcpClients      map[string]*mcp.Client
+	mcpToolNames    map[string][]string
+	mcpFingerprints map[string]string
+	mcpStatuses     map[string]MCPServerStatus
+	mcpServers      map[string]config.MCPServerConfig
+	mcpProjectRoot  string
+	// mcpNotify 在 MCP 状态变化时通知宿主（设置页重绘）；可能在后台协程调用。
+	mcpNotifyMu sync.RWMutex
+	mcpNotify   func()
+	Callbacks   *StreamCallbacks
 	// permissionBroker 记录 SetPermissionBroker 注入的审批器，
 	// 供 NewSessionRunner 给新会话的 TurnLoop 接线（否则新会话的 Ask 会被降级为 Deny）。
 	permissionBroker permission.Broker
@@ -157,6 +208,27 @@ type Runtime struct {
 	// 用于热切模型/权限时统一同步；键是 sessionID。
 	runnersMu      sync.RWMutex
 	sessionRunners map[string]agentsession.TurnRunner
+	// runnerOverlayRev 记录每个 runner 装配时的覆盖层指纹（键与 sessionRunners 相同）。
+	// 身份/技能变化后 revision 不同，下一轮取 runner 时重建，而不是继续用旧身份。
+	runnerOverlayRev map[string]string
+	// overlayProvider 是宿主注入的会话覆盖层解析器（伙伴 / 委派任务）。
+	overlayMu       sync.RWMutex
+	overlayProvider SessionOverlayProvider
+	// runnerMemoryRoot 记录每个 runner 绑定的项目根（键与 sessionRunners 相同）。
+	//
+	// 记忆召回必须按会话自己的项目根绑定，而 runner 只从工厂拿到执行目录
+	// （worktree 会话那里是 worktree cwd）。把项目根记在这里，热更新
+	// （记忆开关、模型替换）才能按各自的项目重建，而不是把「当前激活项目」
+	// 的记忆库推给所有会话——那正是「召回到别的项目记忆」的成因。
+	runnerMemoryRoot map[string]string
+	// memoryMu 保护 memoryClients 缓存。
+	memoryMu sync.Mutex
+	// memoryClients 按项目哈希缓存召回/提炼器：同一项目的多个会话共用一套，
+	// 不同项目互不干扰。键是 store.ComputeProjectHash(项目根)。
+	memoryClients map[string]*projectMemoryClients
+	// memoryClientsModel 是缓存对应的模型指纹；模型一换必须整体失效，
+	// 否则 Selector 会一直用切换前的客户端。
+	memoryClientsModel string
 	// modelFingerprint 是当前 ModelClient 对应的完整模型配置指纹。
 	// ApplyConfig（外部改写配置文件触发的热重载）用它判断「要不要重建客户端」：
 	// 只改了外观/快捷键时不应重建，重建会丢掉连接池与子代理流订阅。
@@ -244,7 +316,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(&diff.DiffTool{})
 
 	// 4.3 AST 安全 Shell (1)
-	bashTool := &bash.BashTool{WorkDir: workspaceRoot}
+	// 后台命令的输出文件放应用数据目录，不污染用户仓库；关闭时统一清理进程。
+	bgManager := bash.NewBackgroundManager(filepath.Join(config.AppHome(), "background"))
+	bashTool := &bash.BashTool{WorkDir: workspaceRoot, Background: bgManager}
 	_ = reg.Register(bashTool)
 
 	// 4.4 极速代码检索 (2)
@@ -291,18 +365,40 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	}
 	_ = reg.Register(webSearchTool)
 
+	// 4.4.4 真实浏览器操作（文字优先，截图落产物）(2)
+	//
+	// chromedp 直接走 CDP，纯 Go 无 CGO；浏览器进程生命周期跟随 Runtime 的 ctx。
+	// 读取类与写入类拆成两个工具：Guarded/Build 档位自动放行读取，
+	// 只有 click/type 才弹审批。未安装 Chromium 系浏览器时不阻塞启动。
+	browserTool := builtin.NewBrowserTool(ctx)
+	browserTool.SetExecutableProvider(func() string {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.Executable
+		}
+		if cfg != nil {
+			return cfg.Browser.Executable
+		}
+		return ""
+	})
+	_ = reg.Register(browserTool)
+	_ = reg.Register(builtin.NewBrowserActTool(browserTool.Mgr))
+
 	// 4.5 技能系统 (1)
-	skillReg := skills.NewRegistry()
-	scanDirs := []string{
-		filepath.Join(rcfg.WorkspacePath, ".agents", "skills"),
-		filepath.Join(rcfg.WorkspacePath, ".cofellow", "skills"),
-		filepath.Join(config.AppHome(), "skills"),
-	}
-	for _, sd := range scanDirs {
-		_, _ = skillReg.ScanDirectory(sd)
-	}
+	//
+	// 启动与切工作区共用 defaultSkillSources：用户级优先于项目级（与原版 ZCode 一致），
+	// 同名技能按来源优先级裁决，而不是「谁最后扫到谁生效」。
+	skillSources := defaultSkillSources(rcfg.WorkspacePath, rcfg.WorkspacePath)
+	skillReg := buildSkillRegistry(cfg.SkillOverrides, skillSources)
 	skillTool := skills.NewSkillTool(skillReg)
 	_ = reg.Register(skillTool)
+
+	// 4.5.1 按需加载的工具检索入口 (1)
+	//
+	// 必须早于 MCP 与插件投影注册，且它自己不是 Deferrable：按需加载模式下
+	// 模型能看到的检索入口只有这一个，它若也被延迟就永远无法取回任何 schema。
+	// 工具持有 Registry 指针而不是元数据快照：插件重投影后新增/下线的工具
+	// 必须立刻可检索，不能等重启。
+	_ = reg.Register(&builtin.ToolSearchTool{Registry: reg})
 
 	// 4.6 规划模式与交互提问门禁 (3)
 	//
@@ -386,20 +482,32 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(subagent.NewTaskOutputTool(subagentMgr))
 	_ = reg.Register(subagent.NewTaskStopTool(subagentMgr))
 
-	// 4.8 自动化调度与闲时计算 (5)
-	autoStore, _ := automation.NewStore(filepath.Join(config.AppHome(), "automations.json"))
+	// 4.8 自动化调度与闲时计算 (7)
+	//
+	// 调度循环不再在构造期直接 Start：owner 租约、runner/host 装配与执行器注入
+	// 都发生在 Runtime 构造完成后（见 StartAutomation）。构造期启动会出现
+	// 「循环先跑、runner 还是 nil」的启动窗口，把到期任务误判成执行失败。
+	autoStore, err := automation.NewStore(filepath.Join(config.AppHome(), "automations.json"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to init automation store: %w", err)
+	}
 	autoSched := automation.NewScheduler(autoStore, nil)
-	_ = reg.Register(automation.NewCronCreateTool(autoSched))
-	_ = reg.Register(automation.NewCronListTool(autoSched))
-	_ = reg.Register(automation.NewCronDeleteTool(autoSched))
-	autoSched.Start(ctx)
 
-	offpeakQueue := automation.NewOffPeakQueue()
-	_ = reg.Register(automation.NewOffPeakCreateTool(offpeakQueue))
+	// 工具上下文捕获器在 Runtime 装配完成后回填（需要读 Config / Permission）。
+	automationCtx := &automation.ToolContextProviders{}
+	offpeakQueue := automation.NewOffPeakQueueWithStore(autoStore)
+	_ = reg.Register(automation.NewCronCreateTool(autoSched, automationCtx))
+	_ = reg.Register(automation.NewCronListTool(autoSched))
+	_ = reg.Register(automation.NewCronUpdateTool(autoSched))
+	_ = reg.Register(automation.NewCronDeleteTool(autoSched))
+	_ = reg.Register(automation.NewCronPauseSelfTool(autoSched))
+	_ = reg.Register(automation.NewOffPeakCreateTool(offpeakQueue, automationCtx))
 	_ = reg.Register(automation.NewOffPeakListTool(offpeakQueue))
 
-	// 4.9 挂载外部 MCP 插件
-	mcpClients := mountConfiguredMCPClients(ctx, reg, cfg.MCPServers)
+	// 4.9 用户配置的外部 MCP 服务器：在 Runtime 构造完成后后台挂载。
+	//
+	// 这里不再同步连接：每个 server 的握手预算默认 30s，串行挂载会把窗口
+	// 拖到几十秒后才出现。连接状态与失败原因由 Runtime.MCPStatus 暴露给设置页。
 
 	// 4.10 挂载插件市场已安装插件（Skills 与 MCP Tools）
 	//
@@ -407,19 +515,25 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 应用启动/空闲时不应有任何插件宿主进程（每个宿主约 70–150MB）。
 	pluginStore := plugin.NewStore(plugin.DefaultPluginsDir())
 	_ = pluginStore.EnsureDirectories()
+	// 清掉旧版本自动写入、现在不再默认提供的市场源（Claude 官方市场）。
+	// 记录已落盘，只改种子逻辑无法让它从用户列表里消失。
+	_ = pluginStore.PruneAutoSeededMarketplaces()
 	launchMode := plugin.NormalizeLaunchMode(cfg.Plugins.MCPRuntime())
 	pluginPool := plugin.NewMCPPool(launchMode, plugin.DetectSystemEnvironment(),
 		cfg.Plugins.MCPIdleGrace(), nil)
 	pluginProj := plugin.NewProjector(pluginStore, skillReg)
 	pluginProj.WorkspaceDir = rcfg.WorkspacePath
+	pluginProj.WorkspaceKey = plugin.NormalizeWorkspaceKey(rcfg.WorkspacePath)
 	pluginProj.LaunchMode = launchMode
 	// LazyStart 关闭时回到「启动期同步拉起」，用于对照与回退。
 	pluginProj.EnableLazyMCP(pluginPool)
 	pluginProj.LazyStart = cfg.Plugins.MCPLazyStart()
+	var pluginToolNames []string
 	if projectedTools, err := projectToolsWithSeed(ctx, pluginProj, pluginPool); err == nil {
 		for _, pt := range projectedTools {
 			_ = reg.Register(pt)
 		}
+		pluginToolNames = pluginProj.ProjectedToolNames()
 	}
 
 	// 5. 初始化记忆双阶段召回与提炼器（仅在 memory.enabled 时接入 TurnLoop）
@@ -447,69 +561,202 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	}
 
 	// 4.11 加载全局生命周期与工具执行钩子 (Hooks)
+	// 插件声明的 hooks 与用户配置合并后交给同一个 Runner：用户配置在前（优先执行），
+	// 插件 hooks 追加在后；两者都不落盘到对方的存储里。
 	hooksCfg, _ := hooks.LoadHooks()
+	hooksCfg = plugin.HooksConfigWithPluginsForWorkspace(hooksCfg, pluginStore, plugin.NormalizeWorkspaceKey(rcfg.WorkspacePath))
 	var hooksRunner *hooks.Runner
 	if hooksCfg != nil {
 		hooksRunner = hooks.NewRunner(hooksCfg)
 	}
 
 	systemPrompt := composeSystemPrompt(defaultSystemPrompt)
+	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(rcfg.WorkspacePath)
+	memoryRoot := ""
+	if memoryEnabled && memStore != nil {
+		memoryRoot = memStore.BaseDir()
+	}
 	loopOpts := loop.TurnLoopOptions{
-		MaxSteps:      maxStepsOf(cfg),
-		BudgetOpts:    deriveBudgetOptions(cfg),
-		Summarizer:    newModelSummarizer(modelClient),
-		Retriever:     loopRetriever,
-		Extractor:     loopExtractor,
-		WorkspacePath: rcfg.WorkspacePath,
-		SkillsPrompt:  skillReg.FormatSkillsPrompt(),
+		MaxSteps:   maxStepsOf(cfg),
+		BudgetOpts: deriveBudgetOptions(cfg),
+		// Summarizer 在 loop 构造后换成跟随 GetModel 的 provider（见下）。
+		Retriever: loopRetriever,
+		Extractor: loopExtractor,
+		// 语义召回默认关闭：只注入 MEMORY.md 索引，模型按需读取。
+		SemanticRecall:          cfg.MemorySemanticRecallEnabled(),
+		MemoryRoot:              memoryRoot,
+		ProjectInstructions:     projectInstructions,
+		ProjectInstructionsPath: projectInstructionsPath,
+		WorkspacePath:           rcfg.WorkspacePath,
+		SkillsPrompt:            skillReg.FormatSkillsPrompt(),
+		ToolImages:              cfg.Model.SupportsVision,
+		// 工具加载策略：默认按需（MCP/插件工具只公告名称，模型用 ToolSearch 取回）。
+		ToolLoading: toolLoadingMode(cfg),
 		// 工具生命周期事件（可选）：直接透传给 UI 订阅方。
 		OnToolStart:     toolStartCallback(rcfg.Callbacks),
 		OnToolEnd:       toolEndCallback(rcfg.Callbacks),
 		SystemPrompt:    systemPrompt,
 		ErrorClassifier: classifyTurnErrorForLoop,
 		Hooks:           hooksRunner,
+		BackgroundTasks: bgManager,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
+	// 摘要器跟随「此刻」的模型：ApplyConfig 热切换 SetModel 后，压缩仍用新客户端。
+	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.Summarizer = newModelSummarizerFor(agentLoop.GetModel)
+	})
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
 	agentLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 	agentLoop.SetModelFingerprint(config.ModelFingerprint(cfg.Model))
 
 	runtime := &Runtime{
-		skillScanDirs:  scanDirs,
-		systemPrompt:   systemPrompt,
-		workspacePath:  rcfg.WorkspacePath,
-		workspaceTools: workspaceTools,
-		skillTool:      skillTool,
-		Config:         cfg,
-		Registry:       reg,
-		SkillReg:       skillReg,
-		SubagentMgr:    subagentMgr,
-		PlanCtrl:       planCtrl,
-		PlanReg:        planReg,
-		Permission:     permSvc,
-		HooksRunner:    hooksRunner,
-		Scheduler:      autoSched,
-		OffPeakQueue:   offpeakQueue,
-		MemStore:       memStore,
-		SessStore:      sessStore,
-		ModelClient:    modelClient,
-		TurnLoop:       agentLoop,
-		Retriever:      retriever,
-		Extractor:      extractor,
-		memoryEnabled:  memoryEnabled,
-		webSearchCfg:   cfg.WebSearch,
+		skillSources:       skillSources,
+		skillOverrides:     config.NormalizeSkillOverrides(cfg.SkillOverrides),
+		systemPrompt:       systemPrompt,
+		workspacePath:      rcfg.WorkspacePath,
+		pluginWorkspaceKey: plugin.NormalizeWorkspaceKey(rcfg.WorkspacePath),
+		workspaceTools:     workspaceTools,
+		skillTool:          skillTool,
+		Config:             cfg,
+		Registry:           reg,
+		SkillReg:           skillReg,
+		SubagentMgr:        subagentMgr,
+		PlanCtrl:           planCtrl,
+		PlanReg:            planReg,
+		Permission:         permSvc,
+		HooksRunner:        hooksRunner,
+		Scheduler:          autoSched,
+		OffPeakQueue:       offpeakQueue,
+		Background:         bgManager,
+		automationCtx:      automationCtx,
+		MemStore:           memStore,
+		SessStore:          sessStore,
+		ModelClient:        modelClient,
+		TurnLoop:           agentLoop,
+		Retriever:          retriever,
+		Extractor:          extractor,
+		memoryEnabled:      memoryEnabled,
+		webSearchCfg:       cfg.WebSearch,
 		// 初始指纹与构造期客户端一致，ApplyConfig 才能据此判断「真的变了才重建」。
 		modelFingerprint: config.ModelFingerprint(cfg.Model),
 		PluginStore:      pluginStore,
 		PluginProj:       pluginProj,
 		PluginPool:       pluginPool,
-		MCPClients:       mcpClients,
+		pluginToolNames:  pluginToolNames,
+		mcpClients:       make(map[string]*mcp.Client),
+		mcpToolNames:     make(map[string][]string),
+		mcpFingerprints:  make(map[string]string),
+		mcpStatuses:      make(map[string]MCPServerStatus),
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
-	// 定时任务必须在 Runtime 构造完成后接线：runner 需要 Registry / ModelClient / SessStore。
-	autoSched.SetRunner(runtime.runAutomationTask)
+	// 回合边界动态刷新 MCP 工具面：配置没变但 server 端工具集变了时，
+	// 下一轮请求也能看到新工具。刷新在后台协程里跑，不阻塞本轮。
+	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.OnTurnStart = runtime.RefreshMCPToolsAsync
+	})
+	// 宿主侧上下文捕获：CronCreate/OffPeakCreate 的权限、模型与工作区只从这里取，
+	// 模型入参里没有这些字段（A22/A7）。
+	automationCtx.DefaultWorkspace = func() string { return runtime.workspacePath }
+	automationCtx.PermissionForSession = func(sessionID, _ string) string {
+		if runtime.Permission != nil && sessionID != "" {
+			if mode := runtime.Permission.ModeFor(sessionID); mode != "" {
+				return string(mode)
+			}
+		}
+		if runtime.Config != nil {
+			return runtime.Config.Permission.Mode
+		}
+		return ""
+	}
+	automationCtx.ModelForSession = func(sessionID, ws string) *automation.ModelSelection {
+		if runtime.SessStore != nil && sessionID != "" {
+			if sess, err := runtime.SessStore.LoadSession(sessionID); err == nil && sess != nil {
+				if sess.ProviderID != "" && sess.ModelID != "" {
+					return &automation.ModelSelection{
+						ProviderID:     sess.ProviderID,
+						ModelID:        sess.ModelID,
+						ReasoningLevel: sess.ReasoningLevel,
+					}
+				}
+			}
+		}
+		_ = ws
+		if runtime.Config != nil && runtime.Config.Selection.ProviderID != "" {
+			return &automation.ModelSelection{
+				ProviderID:     runtime.Config.Selection.ProviderID,
+				ModelID:        runtime.Config.Selection.ModelID,
+				ReasoningLevel: runtime.Config.Selection.ReasoningLevel,
+			}
+		}
+		return nil
+	}
+
+	// 执行器必须在构造期就位：手动「立即运行」和 UI/CLI 的显式 Trigger 不依赖
+	// 调度循环是否已启动。调度循环本身由 StartAutomation 在宿主装配完成后启动。
+	runtime.Scheduler.SetRunExecutor(runtime.executeAutomationRun)
+	runtime.Scheduler.SetOffPeakExecutor(runtime.OffPeakQueue, runtime.executeOffPeakTask, runtime.systemIdleForOffPeak)
+	// 启动期就把插件子代理目录交给 subagent.Store，避免首次会话看不到插件代理。
+	runtime.syncPluginAgentDirs()
+	// 用户配置的 MCP 连接在后台建立：窗口不必等待任何外部 server 握手。
+	runtime.startMCPMount()
+	// 技能目录监听：技能生成器/用户手写 SKILL.md 后，几秒内自动进入 / 菜单
+	// 与下一轮系统提示词，不必手动点刷新。ctx 无 Done（测试里的 Background）
+	// 时不启动，避免测试进程留下永久 ticker。
+	if ctx.Done() != nil {
+		runtime.WatchSkills(ctx, 0)
+	}
 	return runtime, nil
+}
+
+// SetAutomationFinished 注册「定时任务一次执行结束」回调（宿主发桌面通知用）。
+//
+// 定时任务是无人值守的：执行结果原先只写 LastOutput/LastError 字段，
+// 用户不看列表就不知道跑没跑成功（automation-parity-spec A16）。
+// 回调在任务协程上同步调用，实现方不得阻塞——通知要异步发出。
+// Scheduler 为 nil（未启用自动化）时是空操作。
+func (r *Runtime) SetAutomationFinished(fn func(id, title string, err error)) {
+	if r == nil || r.Scheduler == nil || fn == nil {
+		return
+	}
+	r.Scheduler.SetOnFinished(func(a *automation.Automation, _ string, err error) {
+		if a == nil {
+			return
+		}
+		fn(a.ID, a.Title, err)
+	})
+}
+
+// SetTurnService 注入 Agent 服务层，供自动化/闲时任务复用统一轮次编排。
+//
+// 必须在 StartAutomation 之前调用：后台执行若绕开 service，就绕开了
+// seat 队列与落盘收尾，会与用户正在进行的对话并发写同一份会话。
+func (r *Runtime) SetTurnService(svc *service.Service) {
+	r.turnService = svc
+}
+
+// StartAutomation 启动调度循环（在手/CLI/Web 宿主装配完成后调用）。
+//
+// 与构造期启动的区别：调度循环一旦启动就会认领到期任务，
+// 那时服务层与执行器必须已经就绪，否则启动窗口内的任务会被记成
+// 「no runner attached」的业务失败（A11）。只有 owner 租约持有者才真正跑循环。
+func (r *Runtime) StartAutomation(ctx context.Context) {
+	if r.Scheduler == nil {
+		return
+	}
+	r.Scheduler.Start(ctx)
+}
+
+// systemIdleForOffPeak 报告当前是否适合消费闲时任务。
+//
+// 策略（automation-parity-spec §4.7 / D5）：没有用户轮次在跑时才消费，
+// 避免后台任务和用户抢同一份模型配额与 CPU。没有 seat 注册表时（CLI/无头）
+// 视为空闲。
+func (r *Runtime) systemIdleForOffPeak() bool {
+	if r.turnService == nil {
+		return true
+	}
+	return r.turnService.Seats().RunningCount() == 0
 }
 
 // ReprojectPlugins 重建插件投影：重新读安装/启用态，重置 skills 与 MCP 工具，
@@ -536,13 +783,11 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 
 	// 2. 重建 skills 注册表：只保留插件目录之外的固定来源不受影响，
 	//    插件带来的技能全部重新扫描，避免已停用插件的技能残留。
-	skillReg := skills.NewRegistry()
-	for _, dir := range r.skillScanDirs {
-		_, _ = skillReg.ScanDirectory(dir)
-	}
+	skillReg := buildSkillRegistry(r.currentSkillOverrides(), r.skillSourcesSnapshot())
 
 	projector := plugin.NewProjector(r.PluginStore, skillReg)
 	projector.WorkspaceDir = r.workspacePath
+	projector.WorkspaceKey = r.pluginWorkspaceKey
 	projector.LaunchMode = plugin.NormalizeLaunchMode(r.Config.Plugins.MCPRuntime())
 	projector.EnableLazyMCP(r.PluginPool)
 	projector.LazyStart = r.Config.Plugins.MCPLazyStart()
@@ -551,13 +796,31 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	// 3. 差分：先把已下线插件的旧工具从 Registry 移除，再覆盖同名新工具。
+	//    旧实现只 Replace 新工具，停用/卸载后旧 MCP adapter 会一直留在注册表里，
+	//    模型仍能看到一个指向已关闭子进程的工具（2026-11-27 复查发现）。
+	newNames := projector.ProjectedToolNames()
+	keep := make(map[string]bool, len(newNames))
+	for _, name := range newNames {
+		keep[name] = true
+	}
+	r.pluginMu.RLock()
+	previous := append([]string(nil), r.pluginToolNames...)
+	r.pluginMu.RUnlock()
+	for _, name := range previous {
+		if keep[name] {
+			continue
+		}
+		r.Registry.Remove(name)
+	}
 	for _, tool := range projected {
 		// 用 Replace 而不是 Register：重投影前旧 MCP 子进程已关闭，
 		// 同名工具若保留旧 adapter 会指向已关闭的管道。
 		_ = r.Registry.Replace(tool)
 	}
 
-	r.SkillReg = skillReg
+	r.setSkillRegistry(skillReg)
 	// 插件带来的技能变更必须同步给 Skill 工具，否则 / 菜单与模型调用会看到两套清单。
 	if r.skillTool != nil {
 		r.skillTool.SetRegistry(skillReg)
@@ -565,25 +828,91 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 	// 投影完成后再发布新指针：UI 在重投影期间读到的始终是完整快照。
 	r.pluginMu.Lock()
 	r.PluginProj = projector
+	r.pluginToolNames = newNames
 	r.pluginMu.Unlock()
-	r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
+
+	// 4. 热更新到已打开的会话：每会话 runner 各自持有 TurnLoopOptions，
+	//    只改主实例时插件技能清单的变化对多会话路径永远不生效。
+	skillsPrompt := skillReg.FormatSkillsPrompt()
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
+	})
+	// 插件的 hooks 与子代理定义同样需要重载（权限由 Runner 读取最新配置）。
+	if r.HooksRunner != nil {
+		userHooks, _ := hooks.LoadHooks()
+		r.HooksRunner.UpdateConfig(plugin.HooksConfigWithPluginsForWorkspace(userHooks, r.PluginStore, r.pluginWorkspaceKey))
+	}
+	r.syncPluginAgentDirs()
 	return nil
 }
 
-// ReloadSkills 重新扫描全部技能目录并热更新技能注册表与 SkillTool。
-func (r *Runtime) ReloadSkills() {
-	if r == nil || r.SkillReg == nil {
+// syncPluginAgentDirs 把插件子代理目录下发给 subagent.Store 并重载规格。
+// 独立成函数是因为启动期与重投影期都要做同一件事，且失败不应中断其它热更新。
+func (r *Runtime) syncPluginAgentDirs() {
+	if r.SubagentMgr == nil || r.PluginStore == nil {
 		return
 	}
-	for _, dir := range r.skillScanDirs {
-		_, _ = r.SkillReg.ScanDirectory(dir)
+	if store := r.SubagentMgr.Store(); store != nil {
+		store.SetPluginAgentDirs(plugin.LoadPluginAgentDirsForWorkspace(r.PluginStore, r.pluginWorkspaceKey))
 	}
+	r.SubagentMgr.Reload()
+}
+
+// PluginCommands 返回当前已启用插件提供的斜杠命令快照，供 `/` 菜单展示与展开。
+func (r *Runtime) PluginCommands() []plugin.ProjectedCommand {
+	if r == nil || r.PluginStore == nil {
+		return nil
+	}
+	return plugin.LoadPluginCommandsForWorkspace(r.PluginStore, r.pluginWorkspaceKey)
+}
+
+// ReloadSkills 重新扫描全部技能目录并热更新技能注册表与 SkillTool。
+//
+// 必须重建注册表而不是往旧表里再扫一遍：后者不会移除已删除/改名的技能，
+// 用户点了「重新扫描」却仍能看到已删掉的条目。
+func (r *Runtime) ReloadSkills() {
+	r.reloadSkillsNow()
+}
+
+// ReloadSkillsWithConfig 用一份最新的配置快照重扫技能。
+//
+// 设置页/Web 切换技能开关时先用它更新覆盖快照，再重建注册表；
+// 这样不必等配置文件监听器把 Runtime.Config 换成新指针。
+func (r *Runtime) ReloadSkillsWithConfig(cfg *config.AppConfig) {
+	if r == nil {
+		return
+	}
+	if cfg != nil {
+		r.setSkillOverrides(cfg.SkillOverrides)
+	}
+	r.reloadSkillsNow()
+}
+
+func (r *Runtime) reloadSkillsNow() {
+	if r == nil {
+		return
+	}
+	skillReg := buildSkillRegistry(r.currentSkillOverrides(), r.skillSourcesSnapshot())
+	// 插件技能不在磁盘来源里，重建后必须补注册，否则刷新会把插件技能全部抹掉。
+	if r.PluginStore != nil {
+		plugin.LoadPluginSkillsForWorkspace(r.PluginStore, skillReg, r.pluginWorkspaceKey)
+	}
+
+	r.setSkillRegistry(skillReg)
 	if r.skillTool != nil {
-		r.skillTool.SetRegistry(r.SkillReg)
+		r.skillTool.SetRegistry(skillReg)
 	}
+	skillsPrompt := skillReg.FormatSkillsPrompt()
 	if r.TurnLoop != nil {
-		r.TurnLoop.SetSkillsPrompt(r.SkillReg.FormatSkillsPrompt())
+		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
 	}
+	// 会话级 Runner 各自持有 TurnLoopOptions；只更新主循环会让并行会话仍用旧清单。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
+	})
 }
 
 // PluginDiagnostics 返回当前插件投影器的诊断快照，供 UI 展示失败原因。
@@ -630,6 +959,15 @@ func (r *Runtime) currentSystemPrompt() string {
 	return r.systemPrompt
 }
 
+// skillPrompt 返回当前技能提示词快照（执行轮装配用）。
+func (r *Runtime) skillPrompt() string {
+	reg := r.SkillRegistry()
+	if reg == nil {
+		return ""
+	}
+	return reg.FormatSkillsPrompt()
+}
+
 // pluginReprojectTimeout 是换工作区时重建插件投影的预算。
 // 懒启动下只扫本地清单，正常远低于此；关闭懒启动的调试路径也能在超时后放弃。
 const pluginReprojectTimeout = 60 * time.Second
@@ -647,22 +985,49 @@ const pluginReprojectTimeout = 60 * time.Second
 // 注意：记忆哈希沿用调用方给的原样路径（""./"" 等历史路径保持不变），
 // 只有工具根与提示词使用绝对路径，避免历史记忆因归一化而"消失"。
 func (r *Runtime) SetWorkspace(path string) error {
-	path = strings.TrimSpace(path)
+	return r.SetWorkspaceFor(path, "")
+}
+
+// SetWorkspaceFor 把运行时绑定到「执行目录 + 项目主目录」。
+//
+// worktree 任务让两者分开：工具、终端、Git 面板按 executionDir（worktree cwd）工作，
+// 而记忆库、项目级技能与插件投影按 projectRoot（源仓库）加载。projectRoot 为空时
+// 两者相同（普通任务的旧行为完全不变）。
+//
+// 为什么必须分开：记忆库按目录哈希分桶，若按 worktree 路径算哈希，每个 worktree
+// 都会得到一份空白记忆；项目级技能在 worktree 里本来也应跟着项目走。
+func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
+	path := strings.TrimSpace(executionDir)
 	if path == "" {
 		return fmt.Errorf("workspace path cannot be empty")
+	}
+	proj := strings.TrimSpace(projectRoot)
+	if proj == "" {
+		proj = path
 	}
 
 	toolRoot := path
 	if abs, err := filepath.Abs(path); err == nil {
 		toolRoot = abs
 	}
+	projectAbs := proj
+	if abs, err := filepath.Abs(proj); err == nil {
+		projectAbs = abs
+	}
 
-	// 快速通道：若当前工作区路径未变且技能与记忆库已就绪，跳过耗时的重复重绑
-	if r.workspacePath == path && r.SkillReg != nil && r.MemStore != nil {
+	// 快速通道：若执行目录与项目目录都没变且技能与记忆库已就绪，跳过重复重绑。
+	if r.workspacePath == path && r.projectRoot == proj && r.SkillRegistry() != nil && r.MemStore != nil {
 		return nil
 	}
 
 	r.workspacePath = path
+	r.projectRoot = proj
+	r.pluginWorkspaceKey = plugin.NormalizeWorkspaceKey(projectAbs)
+	// MCP 的 workspace 作用域按项目主目录过滤：先更新目标项目，
+	// 再异步重挂（用户级 server 不变，只差分 workspace 级项）。
+	r.mcpMu.Lock()
+	r.mcpProjectRoot = projectAbs
+	r.mcpMu.Unlock()
 	for _, t := range r.workspaceTools {
 		t.SetWorkspaceRoot(toolRoot)
 	}
@@ -671,8 +1036,21 @@ func (r *Runtime) SetWorkspace(path string) error {
 	}
 	// 每会话 runner 独立持有 WorkspacePath（用于系统提示词里的 Working Directory）。
 	// 不同步的话，切到新工作区的会话会按旧目录推理相对路径。
+	// 项目 AGENTS.md 也跟着执行目录走：切项目后旧项目的规则不能继续生效。
+	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
+	if r.TurnLoop != nil {
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.WorkspacePath = toolRoot
+			o.ProjectInstructions = projectInstructions
+			o.ProjectInstructionsPath = projectInstructionsPath
+		})
+	}
 	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.WorkspacePath = toolRoot })
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) {
+			opts.WorkspacePath = toolRoot
+			opts.ProjectInstructions = projectInstructions
+			opts.ProjectInstructionsPath = projectInstructionsPath
+		})
 	})
 	// 子代理的提示词工作目录也要跟着换：工具实例已重绑到新根，
 	// 提示词里的 Working Directory 若还是旧路径，模型会按错目录推理。
@@ -680,28 +1058,25 @@ func (r *Runtime) SetWorkspace(path string) error {
 		r.SubagentMgr.SetWorkspacePath(toolRoot)
 	}
 
-	// 记忆库按项目隔离：换工作区必须换库。
+	// 记忆库按**项目主目录**隔离：worktree 会话必须共用源仓库那一份，
+	// 否则每个 worktree 都会有一份空白记忆（这就是「worktree 只是 cwd」的关键）。
 	// 即使记忆总开关关闭也要更新 MemStore（设置页浏览与导入依赖它），
 	// 但召回/提炼只在开启时重新接入 TurnLoop。
-	if ms, err := store.NewMemoryStore(config.ProjectMemoryDir(store.ComputeProjectHash(path))); err == nil {
+	if ms, err := store.NewMemoryStore(config.ProjectMemoryDir(store.ComputeProjectHash(projectAbs))); err == nil {
 		r.MemStore = ms
 		r.rebindMemoryClients()
 	}
 
-	// 技能目录随工作区变化：重扫并刷新提示词里的清单。
+	// 技能目录随执行目录变化：重扫并刷新提示词里的清单。
+	//
+	// 顺序由 defaultSkillSources 统一决定（执行目录 > 项目主目录 > 用户级），
+	// 同名技能按来源优先级裁决，而不是「最后扫到的胜出」。
 	if r.skillTool != nil {
-		skillReg := skills.NewRegistry()
-		dirs := []string{
-			filepath.Join(path, ".agents", "skills"),
-			filepath.Join(path, ".cofellow", "skills"),
-			filepath.Join(config.AppHome(), "skills"),
-		}
-		for _, d := range dirs {
-			_, _ = skillReg.ScanDirectory(d)
-		}
+		sources := defaultSkillSources(toolRoot, projectAbs)
+		r.setSkillSources(sources)
+		skillReg := buildSkillRegistry(r.currentSkillOverrides(), sources)
 		r.skillTool.SetRegistry(skillReg)
-		r.SkillReg = skillReg
-		r.skillScanDirs = dirs
+		r.setSkillRegistry(skillReg)
 		if r.TurnLoop != nil {
 			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
 		}
@@ -710,6 +1085,10 @@ func (r *Runtime) SetWorkspace(path string) error {
 			runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
 		})
 	}
+
+	// 工作区切换后，workspace 作用域的 MCP server 需要按新项目重新过滤/挂载。
+	// 异步执行：连接外部 server 可能要几十秒，不能卡住 UI 线程上的重绑。
+	r.ReloadMCPServers()
 
 	// 插件投影按工作区加载。子进程的 cwd 与 ZCODE_PROJECT_DIR 都绑在工作区上，
 	// 换工作区必须重建投影：既有 lazy adapter 的 key 会在池里重新登记，
@@ -871,11 +1250,12 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 			r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 				o.MaxSteps = maxStepsOf(next)
 				o.BudgetOpts = deriveBudgetOptions(next)
-				o.Summarizer = newModelSummarizer(newClient)
+				o.ToolImages = next.Model.SupportsVision
 			})
 		}
 		// 只有「仍跟随全局模型」的会话换客户端：有独立模型记忆的会话保持不动，
 		// 它们由执行前的 PrepareRunner 按自己的选择重建（与 UpdateModelConfig 同策略）。
+		globalModelChanged := identityProvider != prevProvider || identityModel != prevModel
 		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
 			prov, mod := runner.ModelIdentity()
 			followsGlobal := prov == prevProvider && mod == prevModel
@@ -885,12 +1265,22 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 				if setter, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
 					setter.SetModelFingerprint(r.modelFingerprint)
 				}
+				// 全局模型确实切换了：给这个 runner 打上「当前客户端来自全局热切换」
+				// 标记，执行前的 PrepareRunner 才不会按会话里的旧记录把新模型切回去。
+				// 只改 Key/URL（身份不变）时不能打标：新建会话的 runner 本来就带全局
+				// 指纹，误标记会让它丢掉会话自己选择的模型。
+				if globalModelChanged {
+					if setter, ok := runner.(interface{ SetModelFollowsGlobal(bool) }); ok {
+						setter.SetModelFollowsGlobal(true)
+					}
+				}
 			}
 			runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
 				o.MaxSteps = maxStepsOf(next)
 				o.BudgetOpts = deriveBudgetOptions(next)
+				o.ToolLoading = toolLoadingMode(next)
 				if followsGlobal {
-					o.Summarizer = newModelSummarizer(newClient)
+					o.ToolImages = next.Model.SupportsVision
 				}
 			})
 		})
@@ -899,6 +1289,23 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 		}
 		// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型（含旧 Key）。
 		r.rebindMemoryClients()
+	}
+
+	// 工具加载策略与模型无关：即便模型没换，外部改写 config.json 的
+	// behavior.toolLoading 也必须在下一轮生效。主循环与所有会话 runner 一起更新，
+	// 否则会出现「主会话按需加载、其他会话仍全量下发」的分裂。
+	if r.TurnLoop != nil {
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.ToolLoading = toolLoadingMode(next)
+		})
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.ToolLoading = toolLoadingMode(next)
+		})
+	})
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetToolLoading(toolLoadingMode(next))
 	}
 
 	// 2) 权限档位与规则。
@@ -911,9 +1318,32 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 	if enabled != r.memoryEnabled {
 		r.SetMemoryEnabled(enabled)
 	}
+	// 3.1) 自动语义召回开关：换开关必须清空旧召回正文，否则关闭后
+	// 历史召回内容还会留在系统提示词里，看起来像「关了还在召回」。
+	semanticRecall := next.MemorySemanticRecallEnabled()
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetSemanticRecall(semanticRecall)
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		if setter, ok := runner.(interface{ SetSemanticRecall(bool) }); ok {
+			setter.SetSemanticRecall(semanticRecall)
+			return
+		}
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.SemanticRecall = semanticRecall })
+	})
 
 	// 4) 联网检索配置。
 	r.SetWebSearchConfig(next.WebSearch)
+
+	// 5) MCP 服务器：配置可能新增/删除/改地址，异步差分重挂。
+	//    旧实现完全没有这一段，设置页保存后必须重启才能生效；外部改写
+	//    config.json 更是连 ApplyConfig 都不会触发（意图哈希里没有 MCP）。
+	r.ApplyMCPServers(next.MCPServers)
+
+	// 6) 技能启停覆盖：外部改写 config.json 后重扫技能目录与提示词。
+	if r.setSkillOverrides(next.SkillOverrides) {
+		r.ReloadSkills()
+	}
 
 	return nil
 }
@@ -957,6 +1387,13 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 	// 自写盘后同步监听器基线：否则监听器会把这次写入当成外部修改，
 	// 再走一次 ApplyConfig 重建客户端（白丢连接池与子代理流订阅）。
 	r.markConfigApplied(latest)
+	// markConfigApplied 会把「盘上最新的 MCP 配置」一起标记为已应用；
+	// 若其中包含尚未生效的外部 MCP 变更，这里必须补一次差分重挂。
+	r.ApplyMCPServers(latest.MCPServers)
+	// 同理：技能启停覆盖也可能被这次自写盘一起标记为已应用。
+	if r.setSkillOverrides(latest.SkillOverrides) {
+		r.ReloadSkills()
+	}
 
 	// 热切模型会重建客户端。handler 必须用同一工厂重建，否则新客户端上
 	// 子代理的流会「无人订阅」而被静默丢弃（子代理卡停止更新，且无任何报错）。
@@ -970,11 +1407,11 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		r.TurnLoop.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
 		r.TurnLoop.SetModelFingerprint(config.ModelFingerprint(modelCfg))
 		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
+		// 摘要器由动态 provider 跟随 TurnLoop.GetModel，这里不再重复写入。
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
-			// 摘要器必须跟随当前模型，否则压缩仍走旧客户端（可能已失效的 key/窗口）。
-			o.Summarizer = newModelSummarizer(newClient)
+			o.ToolImages = latest.Model.SupportsVision
 		})
 	}
 	// 会话 Runner 分两类处理：
@@ -993,11 +1430,16 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 				r.SetModelFingerprint(config.ModelFingerprint(modelCfg))
 			}
 		}
+		// 这是进程内主动保存的全局模型，不是外部工具的热切换：
+		// 清掉旧标记，下一轮按会话记录（当前会话已被设置页同步为新模型）重新判定。
+		if setter, ok := runner.(interface{ SetModelFollowsGlobal(bool) }); ok {
+			setter.SetModelFollowsGlobal(false)
+		}
 		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
 			if followsGlobal {
-				o.Summarizer = newModelSummarizer(newClient)
+				o.ToolImages = latest.Model.SupportsVision
 			}
 		})
 	})
@@ -1016,21 +1458,103 @@ func (r *Runtime) rebindMemoryClients() {
 	if r.TurnLoop == nil {
 		return
 	}
+	semanticRecall := r.Config.MemorySemanticRecallEnabled()
 	if !r.memoryEnabled || r.MemStore == nil || r.ModelClient == nil {
 		r.Retriever = nil
 		r.Extractor = nil
 		r.TurnLoop.SetMemory(nil, nil)
-		r.syncSessionRunners(func(runner agentsession.TurnRunner) { runner.SetMemory(nil, nil) })
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.MemoryRoot = ""
+			o.SemanticRecall = semanticRecall
+		})
+		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+			runner.SetMemory(nil, nil)
+			runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+				o.MemoryRoot = ""
+				o.SemanticRecall = semanticRecall
+			})
+		})
 		return
 	}
 	r.Retriever = recall.NewMemoryRetriever(r.MemStore, recall.NewModelSelector(r.ModelClient))
 	r.Extractor = extraction.NewMemoryExtractor(r.MemStore, extraction.NewModelExtractor(r.ModelClient))
 	r.TurnLoop.SetMemory(r.Retriever, r.Extractor)
-	// 每会话 runner 必须换成新工作区的记忆库：否则切到项目 B 的会话
-	// 仍在召回项目 A 的记忆（用户侧表现为「答非所问」）。
-	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.SetMemory(r.Retriever, r.Extractor)
+	r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.MemoryRoot = r.MemStore.BaseDir()
+		o.SemanticRecall = semanticRecall
 	})
+	// 每会话 runner 只同步「提取器」与「关闭记忆」这两种情况；
+	// 召回器必须按各会话自己的项目根重建，不能把当前激活项目的记忆库
+	// 推给所有会话（见 memoryClientsFor 与 syncRunnerMemory 的说明）。
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		root, ok := r.memoryRootOfRunner(runner)
+		if !ok {
+			// 不知道项目根的 runner（测试桩 / 旧路径）：沿用全局绑定，
+			// 行为与改造前一致，不因为查不到而失去记忆能力。
+			runner.SetMemory(r.Retriever, r.Extractor)
+			runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+				o.MemoryRoot = r.MemStore.BaseDir()
+				o.SemanticRecall = semanticRecall
+			})
+			return
+		}
+		ret, ext := r.memoryClientsFor(root)
+		// 与 NewSessionRunner 同理：换库后提取器也要给每个会话独立游标。
+		if concrete, ok := ext.(*extraction.MemoryExtractor); ok {
+			ext = concrete.FreshCursor()
+		}
+		runner.SetMemory(ret, ext)
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.MemoryRoot = config.ProjectMemoryDir(store.ComputeProjectHash(root))
+			o.SemanticRecall = semanticRecall
+		})
+	})
+}
+
+// projectMemoryClients 是一个项目的召回/提炼器（同一项目的会话共用）。
+type projectMemoryClients struct {
+	retriever *recall.MemoryRetriever
+	extractor *extraction.MemoryExtractor
+}
+
+// memoryClientsFor 返回指定项目根的记忆客户端（不存在则重建）。
+//
+// 为什么按项目根而不是按 Runner：同一项目的多个会话共享一份记忆库，
+// 复用客户端可以避免每次新建（Selector 无状态，复用安全）；
+// 不同项目各自一份，互不覆盖——这是跨项目串味的根治点。
+func (r *Runtime) memoryClientsFor(projectRoot string) (loop.MemoryRetriever, loop.MemoryExtractor) {
+	if !r.memoryEnabled || r.ModelClient == nil {
+		return nil, nil
+	}
+	hash := store.ComputeProjectHash(projectRoot)
+
+	r.memoryMu.Lock()
+	defer r.memoryMu.Unlock()
+
+	// 模型换了就必须整体失效：Selector 与 Extractor 都持有客户端引用。
+	if r.memoryClientsModel != r.modelFingerprint {
+		r.memoryClients = nil
+		r.memoryClientsModel = r.modelFingerprint
+	}
+	if r.memoryClients == nil {
+		r.memoryClients = make(map[string]*projectMemoryClients)
+	}
+	if c := r.memoryClients[hash]; c != nil {
+		return c.retriever, c.extractor
+	}
+
+	memStore, err := store.NewMemoryStore(config.ProjectMemoryDir(hash))
+	if err != nil {
+		// 目录建不出来时退回全局那套：宁可给会话一个可用的召回器，
+		// 也不要因为一个项目的记忆目录异常让它彻底没有记忆能力。
+		return r.retrieverInterface(), r.extractorInterface()
+	}
+	c := &projectMemoryClients{
+		retriever: recall.NewMemoryRetriever(memStore, recall.NewModelSelector(r.ModelClient)),
+		extractor: extraction.NewMemoryExtractor(memStore, extraction.NewModelExtractor(r.ModelClient)),
+	}
+	r.memoryClients[hash] = c
+	return c.retriever, c.extractor
 }
 
 // MemoryEnabled 返回记忆总开关当前状态。
@@ -1073,6 +1597,37 @@ func (r *Runtime) SetWebSearchConfig(cfg config.WebSearchConfig) {
 	r.webSearchMu.Unlock()
 	if r.Config != nil {
 		r.Config.WebSearch = cfg
+	}
+}
+
+// SetToolLoading 热更新工具加载策略（设置页「常规 → 工具加载」保存后调用）。
+//
+// 只改执行循环的选项，不重建 Registry、不重启任何会话：选项在下一个 step
+// 的请求前被读取，因此开关立即生效，且不会丢弃已提升的工具记录
+// （TurnLoop.promotedTools 与选项无关）。
+func (r *Runtime) SetToolLoading(deferred bool) {
+	if r == nil {
+		return
+	}
+	mode := loop.ToolLoadingFull
+	if deferred {
+		mode = loop.ToolLoadingDefer
+	}
+	if r.Config != nil {
+		if deferred {
+			r.Config.Behavior.ToolLoading = config.ToolLoadingDefer
+		} else {
+			r.Config.Behavior.ToolLoading = config.ToolLoadingFull
+		}
+	}
+	if r.TurnLoop != nil {
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) { o.ToolLoading = mode })
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.ToolLoading = mode })
+	})
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetToolLoading(mode)
 	}
 }
 
@@ -1120,6 +1675,11 @@ func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 		}
 		r.Config = latest
 		r.markConfigApplied(latest)
+		// 同上：进程内写盘可能顺带吞掉外部 MCP/技能变更，补一次同步。
+		r.ApplyMCPServers(latest.MCPServers)
+		if r.setSkillOverrides(latest.SkillOverrides) {
+			r.ReloadSkills()
+		}
 	}
 	if r.Permission != nil {
 		r.Permission.SetMode(mode)
@@ -1162,6 +1722,11 @@ func (r *Runtime) SetPlanEnabled(enabled bool) error {
 	}
 	r.Config = latest
 	r.markConfigApplied(latest)
+	// 同上：进程内写盘可能顺带吞掉外部 MCP/技能变更，补一次同步。
+	r.ApplyMCPServers(latest.MCPServers)
+	if r.setSkillOverrides(latest.SkillOverrides) {
+		r.ReloadSkills()
+	}
 	return nil
 }
 
@@ -1286,6 +1851,15 @@ func maxStepsOf(cfg *config.AppConfig) int {
 	return config.DefaultMaxSteps
 }
 
+// toolLoadingMode 把配置里的工具加载策略翻译成执行循环的枚举。
+// 缺失或未知值按按需加载处理（与 config.BehaviorConfig.Normalize 的收敛方向一致）。
+func toolLoadingMode(cfg *config.AppConfig) loop.ToolLoadingMode {
+	if cfg != nil && !cfg.Behavior.ToolLoadingDeferred() {
+		return loop.ToolLoadingFull
+	}
+	return loop.ToolLoadingDefer
+}
+
 // deriveBudgetOptions 由模型上下文窗口推导输入预算。
 // 窗口已知时按「窗口 - 输出预留 - 10% 安全余量」计算；未知窗口回落到配置预算。
 // 这样 128k/200k 模型不会仍被默认 64000 截断，同时保留小窗口模型的安全边界。
@@ -1334,6 +1908,10 @@ func (r *Runtime) Close() {
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.CancelAll()
 	}
+	// 后台 Bash 进程同理：应用退出后不能留下仍在写文件/占端口的孤儿命令。
+	if r.Background != nil {
+		r.Background.Close()
+	}
 	r.pluginMu.Lock()
 	proj := r.PluginProj
 	r.PluginProj = nil
@@ -1346,7 +1924,18 @@ func (r *Runtime) Close() {
 	if r.PluginPool != nil {
 		_ = r.PluginPool.Close()
 	}
-	for _, client := range r.MCPClients {
+	// 用户配置的 MCP 连接：先标记关闭，避免后台重连结果继续写入；再关闭当前连接。
+	r.mcpMu.Lock()
+	r.mcpClosed = true
+	mcpClients := make([]*mcp.Client, 0, len(r.mcpClients))
+	for _, client := range r.mcpClients {
+		mcpClients = append(mcpClients, client)
+	}
+	r.mcpClients = make(map[string]*mcp.Client)
+	r.mcpToolNames = make(map[string][]string)
+	r.mcpFingerprints = make(map[string]string)
+	r.mcpMu.Unlock()
+	for _, client := range mcpClients {
 		_ = client.Close()
 	}
 }
@@ -1420,6 +2009,24 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		toolRoot = abs
 	}
 
+	// 记忆按**该会话自己的项目根**绑定，而不是运行时当前激活的项目。
+	//
+	// 这是跨项目串味的根治点：workspacePath 只是执行目录（worktree 会话
+	// 那里是 worktree cwd），项目身份要从会话记录里查 ProjectRoot。
+	// 查不到时退回执行目录——普通任务两者相同，行为不变。
+	memoryRoot := r.projectRootForSession(sessionID, toolRoot)
+	retriever, extractor := r.memoryClientsFor(memoryRoot)
+	// 提取器按项目共享 store/client，但游标必须按会话独立：否则一个长会话
+	// 会把游标推到后面，短会话的 Extraction 永远判定「没有新消息」。
+	if concrete, ok := extractor.(*extraction.MemoryExtractor); ok {
+		extractor = concrete.FreshCursor()
+	}
+	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
+	memoryDir := ""
+	if r.memoryEnabled {
+		memoryDir = config.ProjectMemoryDir(store.ComputeProjectHash(memoryRoot))
+	}
+
 	r.systemPromptMu.RLock()
 	sysPrompt := r.systemPrompt
 	r.systemPromptMu.RUnlock()
@@ -1427,13 +2034,19 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	opts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(r.Config),
 		BudgetOpts: deriveBudgetOptions(r.Config),
-		// 每会话独立摘要器：复用当前模型客户端（与 runner 所用的同一份配置）。
-		Summarizer:    newModelSummarizer(r.ModelClient),
-		Retriever:     r.retrieverInterface(),
-		Extractor:     r.extractorInterface(),
-		WorkspacePath: toolRoot,
-		SkillsPrompt:  r.skillPrompt(),
-		SystemPrompt:  sysPrompt,
+		// 摘要器在 runner 构造后换成跟随 GetModel 的 provider：prepareRunner
+		// 会把 runner 切到会话自己的模型，静态摘要器会继续用全局模型。
+		Retriever:               retriever,
+		Extractor:               extractor,
+		SemanticRecall:          r.Config.MemorySemanticRecallEnabled(),
+		MemoryRoot:              memoryDir,
+		ProjectInstructions:     projectInstructions,
+		ProjectInstructionsPath: projectInstructionsPath,
+		WorkspacePath:           toolRoot,
+		SkillsPrompt:            r.skillPrompt(),
+		SystemPrompt:            sysPrompt,
+		ToolImages:              r.Config.Model.SupportsVision,
+		ToolLoading:             toolLoadingMode(r.Config),
 		// 工具事件回调属于「这个 loop 的宿主」，因此每会话独立。
 		// UI 收到后按 sessionID 路由（见 turn_events.go / tool_events.go）。
 		OnToolStart:      toolStartCallback(r.Callbacks),
@@ -1441,15 +2054,32 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		Permission:       r.Permission,
 		PermissionBroker: r.permissionBroker,
 		ErrorClassifier:  classifyTurnErrorForLoop,
+		Hooks:            r.HooksRunner,
+		BackgroundTasks:  r.Background,
+		OnTurnStart:      r.RefreshMCPToolsAsync,
 	}
+	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
+	registry := r.Registry
+	overlayRev := ""
+	if overlay, ok := r.sessionOverlay(sessionID); ok {
+		overlayRev = overlay.Revision
+		registry = applySessionOverlay(overlay, &opts, registry)
+	}
+
 	key := runnerKey(sessionID, toolRoot)
 	// 已有实例直接复用：重复构造会丢掉该会话的用量明细与状态机进度。
+	// 覆盖层指纹变了则重建：身份/技能改动在下一轮边界生效。
 	r.runnersMu.Lock()
-	if existing := r.sessionRunners[key]; existing != nil {
+	if existing := r.sessionRunners[key]; existing != nil && r.runnerOverlayRev[key] == overlayRev {
 		r.runnersMu.Unlock()
 		return existing
 	}
-	runner := loop.NewTurnLoop(r.Registry, r.ModelClient, opts)
+	runner := loop.NewTurnLoop(registry, r.ModelClient, opts)
+	// 压缩摘要必须用该会话「此刻」的模型：prepareRunner 通过 SetModel 切到会话
+	// 自己的模型后，构造期绑定的全局摘要器会让压缩请求仍打到全局模型。
+	runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.Summarizer = newModelSummarizerFor(runner.GetModel)
+	})
 	if r.Config != nil {
 		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
 		runner.SetModelFingerprint(config.ModelFingerprint(r.Config.Model))
@@ -1457,9 +2087,54 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	if r.sessionRunners == nil {
 		r.sessionRunners = make(map[string]agentsession.TurnRunner)
 	}
+	if r.runnerMemoryRoot == nil {
+		r.runnerMemoryRoot = make(map[string]string)
+	}
+	if r.runnerOverlayRev == nil {
+		r.runnerOverlayRev = make(map[string]string)
+	}
 	r.sessionRunners[key] = runner
+	r.runnerMemoryRoot[key] = memoryRoot
+	r.runnerOverlayRev[key] = overlayRev
 	r.runnersMu.Unlock()
 	return runner
+}
+
+// projectRootForSession 解析某会话的项目主目录（记忆库的隔离键）。
+//
+// worktree 会话的 ProjectRoot 是源仓库，执行目录才是 worktree cwd；
+// 记忆必须跟项目主目录走（见 docs/kernel 与 SetWorkspaceFor 的说明）。
+// 会话不存在（草稿态首次提交、测试桩）时退回执行目录。
+func (r *Runtime) projectRootForSession(sessionID, fallback string) string {
+	if r.SessStore == nil || sessionID == "" {
+		return fallback
+	}
+	sess, err := r.SessStore.LoadSession(sessionID)
+	if err != nil || sess == nil {
+		return fallback
+	}
+	if root := strings.TrimSpace(sess.ProjectRoot); root != "" {
+		return root
+	}
+	if wp := strings.TrimSpace(sess.WorkspacePath); wp != "" {
+		return wp
+	}
+	return fallback
+}
+
+// memoryRootOfRunner 反查某个已登记 runner 的项目根。
+func (r *Runtime) memoryRootOfRunner(runner agentsession.TurnRunner) (string, bool) {
+	r.runnersMu.RLock()
+	defer r.runnersMu.RUnlock()
+	for key, candidate := range r.sessionRunners {
+		if candidate == runner {
+			if root, ok := r.runnerMemoryRoot[key]; ok && root != "" {
+				return root, true
+			}
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // SessionRunner 取指定会话已有的 runner（不新建）；不存在时返回 nil。
@@ -1487,6 +2162,10 @@ func (r *Runtime) ReleaseSessionRunner(sessionID string) {
 	for k := range r.sessionRunners {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.sessionRunners, k)
+			// 项目根映射必须同步删除：留着会让新 runner 复用旧键时
+			// 拿到不匹配的项目根（或让映射无限增长）。
+			delete(r.runnerMemoryRoot, k)
+			delete(r.runnerOverlayRev, k)
 		}
 	}
 }

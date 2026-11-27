@@ -22,6 +22,9 @@ const ringCap = 512
 type subscription struct {
 	ch     chan types.TurnEvent
 	closed bool
+	// notableOnly 为真表示只接收「值得跨会话关注」的事件
+	// （终态与三类交互请求）。供前端做全局通知，不需要正文增量。
+	notableOnly bool
 }
 
 // sessionRing 是单个会话的事件环与订阅表。
@@ -32,14 +35,35 @@ type sessionRing struct {
 	subs   map[*subscription]struct{}
 }
 
-// eventHub 管理所有会话的事件环。
+// eventHub 管理所有会话的事件环，并支持一条跨会话的关注流。
 type eventHub struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionRing
+	// watchers 是跨会话订阅者：只收 notable 事件（终态 + 交互请求）。
+	//
+	// 为什么需要独立的表：会话级订阅读的是各自 eventRing 的重放缓冲，
+	// 而「哪个会话跑完了」这类事实必须跨会话可见——前端只订阅当前会话，
+	// 侧栏与桌面通知需求却要覆盖全部会话（包括后台跑完的那些）。
+	watchers map[*subscription]struct{}
 }
 
 func newEventHub() *eventHub {
-	return &eventHub{sessions: make(map[string]*sessionRing)}
+	return &eventHub{
+		sessions: make(map[string]*sessionRing),
+		watchers: make(map[*subscription]struct{}),
+	}
+}
+
+// isNotable 判断事件是否值得跨会话关注（供通知/未读/角标）。
+//
+// 正文增量与工具事件是高频的，全局广播它们既浪费带宽，也超出通知语义。
+func isNotable(kind types.EventKind) bool {
+	switch kind {
+	case types.EventTurnFinished, types.EventPermissionAsked,
+		types.EventQuestionAsked, types.EventPlanApprovalAsked:
+		return true
+	}
+	return false
 }
 
 // emit 入环并扇出。任何订阅者通道满时不阻塞轮次（丢最旧再投）。
@@ -83,6 +107,39 @@ func (h *eventHub) emit(ev types.TurnEvent) {
 		}
 	}
 	r.mu.Unlock()
+
+	// 跨会话扇出必须放在 r.mu 之外：subscribe 的加锁顺序是
+	// h.mu → r.mu，这里是 r.mu → h.mu 的话就是 ABBA 死锁
+	// （订阅与执行协程同时跑时会直接挂死整条事件链）。
+	if isNotable(ev.Kind) {
+		h.fanOutNotable(ev)
+	}
+}
+
+// fanOutNotable 把事件投给所有跨会话订阅者。
+//
+// 与会话级订阅同样「满则丢最旧」：事件流绝不允许反压执行协程。
+func (h *eventHub) fanOutNotable(ev types.TurnEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for w := range h.watchers {
+		if w.closed {
+			delete(h.watchers, w)
+			continue
+		}
+		select {
+		case w.ch <- ev:
+		default:
+			select {
+			case <-w.ch:
+			default:
+			}
+			select {
+			case w.ch <- ev:
+			default:
+			}
+		}
+	}
 }
 
 // subscribe 从 fromSeq 之后订阅。
@@ -110,6 +167,37 @@ func (h *eventHub) subscribe(sessionID string, fromSeq uint64) (*subscription, [
 			if ev.TurnID != baseTurn || ev.Seq > fromSeq {
 				replay = append(replay, ev)
 			}
+		}
+	}
+	r.subs[sub] = struct{}{}
+	r.mu.Unlock()
+	return sub, replay
+}
+
+// subscribeTurn 只重放指定轮次的事件（seq > fromSeq），再接实时流。
+//
+// 与 subscribe 的差别：
+//   - 不会带回更早的完整轮次（它们通常已经在客户端快照里）；
+//   - fromSeq=0 表示整轮重放，用于补全正在运行的一轮已发出的增量；
+//   - turnID 为空时退化为旧语义。
+func (h *eventHub) subscribeTurn(sessionID, turnID string, fromSeq uint64) (*subscription, []types.TurnEvent) {
+	if turnID == "" {
+		return h.subscribe(sessionID, fromSeq)
+	}
+	h.mu.Lock()
+	r := h.sessions[sessionID]
+	if r == nil {
+		r = &sessionRing{subs: make(map[*subscription]struct{})}
+		h.sessions[sessionID] = r
+	}
+	h.mu.Unlock()
+
+	sub := &subscription{ch: make(chan types.TurnEvent, ringCap)}
+	r.mu.Lock()
+	var replay []types.TurnEvent
+	for _, ev := range r.events {
+		if ev.TurnID == turnID && ev.Seq > fromSeq {
+			replay = append(replay, ev)
 		}
 	}
 	r.subs[sub] = struct{}{}
@@ -150,4 +238,31 @@ func (h *eventHub) unsubscribe(sessionID string, sub *subscription) {
 	}
 	delete(r.subs, sub)
 	r.mu.Unlock()
+}
+
+// SubscribeNotable 订阅所有会话的「值得关注」事件（终态 + 三类交互请求）。
+//
+// 与 Subscribe 的区别：那条按会话、可从 seq 重放；这条跨会话、只推实时 notable
+// 事件，不支持重放。用途是前端做全局通知/未读/角标——它需要知道别的会话
+// 有没有跑完，但不需要重放历史（历史事实在 Snapshot 与会话列表里）。
+func (h *eventHub) subscribeNotable() *subscription {
+	sub := &subscription{ch: make(chan types.TurnEvent, ringCap), notableOnly: true}
+	h.mu.Lock()
+	if h.watchers == nil {
+		h.watchers = make(map[*subscription]struct{})
+	}
+	h.watchers[sub] = struct{}{}
+	h.mu.Unlock()
+	return sub
+}
+
+// unsubscribeNotable 撤销跨会话订阅并关闭通道。
+func (h *eventHub) unsubscribeNotable(sub *subscription) {
+	h.mu.Lock()
+	if sub != nil && !sub.closed {
+		sub.closed = true
+		close(sub.ch)
+	}
+	delete(h.watchers, sub)
+	h.mu.Unlock()
 }
