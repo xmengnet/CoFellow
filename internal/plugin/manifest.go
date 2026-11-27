@@ -8,12 +8,16 @@ import (
 	"strings"
 )
 
-// 常量定义：标准插件清单路径约定
+// 常量定义：标准插件清单路径约定。
+//
+// CoFellow 自己的清单目录是 .cofellow-plugin；其余三种（ZCode / Claude / Codex）
+// 与根级 plugin.json 作为兼容格式继续识别，保证从原版生态导入的插件照常可用。
 const (
-	ManifestPathZCode  = ".zcode-plugin/plugin.json"
-	ManifestPathClaude = ".claude-plugin/plugin.json"
-	ManifestPathCodex  = ".codex-plugin/plugin.json"
-	ManifestPathRoot   = "plugin.json"
+	ManifestPathCoFellow = ".cofellow-plugin/plugin.json"
+	ManifestPathZCode    = ".zcode-plugin/plugin.json"
+	ManifestPathClaude   = ".claude-plugin/plugin.json"
+	ManifestPathCodex    = ".codex-plugin/plugin.json"
+	ManifestPathRoot     = "plugin.json"
 
 	DefaultVersion = "0.0.0"
 )
@@ -28,6 +32,8 @@ type rawManifest struct {
 	Repository  string          `json:"repository"`
 	Skills      any             `json:"skills"`   // 可能是 string 或 []string
 	Commands    any             `json:"commands"` // 可能是 string 或 []string
+	Agents      any             `json:"agents"`   // 可能是 string 或 []string
+	Hooks       json.RawMessage `json:"hooks"`
 	MCPServers  json.RawMessage `json:"mcpServers"`
 	UserConfig  json.RawMessage `json:"userConfig"`
 	UI          json.RawMessage `json:"ui"`
@@ -39,6 +45,8 @@ func FindManifestFile(pluginDir string) (path string, format string, err error) 
 		rel    string
 		format string
 	}{
+		// 自有格式优先：同一目录同时存在多份清单时，CoFellow 的清单说了算。
+		{ManifestPathCoFellow, "cofellow"},
 		{ManifestPathZCode, "zcode"},
 		{ManifestPathClaude, "claude"},
 		{ManifestPathCodex, "codex"},
@@ -96,6 +104,7 @@ func LoadManifestFromFile(manifestFile, pluginDir string) (*Manifest, error) {
 		UserConfig:  make(map[string]UserConfigItem),
 		Skills:      parseStringOrSlice(raw.Skills),
 		Commands:    parseStringOrSlice(raw.Commands),
+		Agents:      parseStringOrSlice(raw.Agents),
 	}
 
 	// 处理 Author (可能是字符串，也可能是对象)
@@ -118,12 +127,9 @@ func LoadManifestFromFile(manifestFile, pluginDir string) (*Manifest, error) {
 		}
 	}
 
-	// 解析 UI surfaces
+	// 解析 UI surfaces：兼容 {"surfaces": [...]} 对象与 [...] 数组两种声明形态。
 	if len(raw.UI) > 0 {
-		var surfaces []UISurface
-		if err := json.Unmarshal(raw.UI, &surfaces); err == nil {
-			m.UISurfaces = surfaces
-		}
+		m.UISurfaces = parseUISurfaces(raw.UI)
 	}
 
 	// 解析 mcpServers（若清单直接内联）
@@ -136,8 +142,22 @@ func LoadManifestFromFile(manifestFile, pluginDir string) (*Manifest, error) {
 		}
 	}
 
+	// 解析内联 hooks（原始事件表，归一化在 plugin/hooks.go）。
+	if len(raw.Hooks) > 0 {
+		if parsed, err := parseHooksJSON(raw.Hooks); err == nil {
+			m.Hooks = parsed
+		}
+	}
+
 	// 自动检查并合并独立的 .mcp.json 或 mcp.json
 	loadStandaloneMCPFiles(pluginDir, m)
+
+	// 若未显式配置 agents 路径，且目录中存在 agents/ 子目录，默认加入 "agents"
+	if len(m.Agents) == 0 {
+		if stat, err := os.Stat(filepath.Join(pluginDir, "agents")); err == nil && stat.IsDir() {
+			m.Agents = []string{"agents"}
+		}
+	}
 
 	// 若未显式配置 skills 路径，且目录中存在 skills/ 子目录，默认加入 "skills"
 	if len(m.Skills) == 0 {
@@ -154,6 +174,26 @@ func LoadManifestFromFile(manifestFile, pluginDir string) (*Manifest, error) {
 	}
 
 	return m, nil
+}
+
+// parseUISurfaces 解析 ui 字段：真实官方插件用对象 {"surfaces": [...]}，
+// 早期生态用扁平数组。对象形态解析失败时再按数组重试，避免只支持一种写法。
+func parseUISurfaces(raw json.RawMessage) []UISurface {
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "{") {
+		var wrapper struct {
+			Surfaces []UISurface `json:"surfaces"`
+		}
+		if err := json.Unmarshal(raw, &wrapper); err == nil {
+			return wrapper.Surfaces
+		}
+		return nil
+	}
+	var surfaces []UISurface
+	if err := json.Unmarshal(raw, &surfaces); err == nil {
+		return surfaces
+	}
+	return nil
 }
 
 // loadStandaloneMCPFiles 检测并加载独立的 .mcp.json 或 mcp.json

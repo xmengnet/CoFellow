@@ -18,6 +18,9 @@ type ExecutionResult struct {
 	ToolCallID string
 	ToolName   string
 	Output     string
+	// Artifacts 是本次调用登记的可见产物（截图/文件）；不参与模型请求，
+	// 随 tool.end 事件与 ToolPart 落到会话里供 UI/Web 展示。
+	Artifacts  []types.ToolArtifact
 	Error      error
 	DurationMs int64
 }
@@ -255,6 +258,8 @@ func (s *Scheduler) runConcurrentBatch(ctx context.Context, batch []executionTas
 
 func (s *Scheduler) runSingleTask(ctx context.Context, t executionTask) ExecutionResult {
 	start := time.Now()
+	// 每次调用独立的产物收集器：并发只读批次各写各的，互不干扰。
+	sink := tools.NewArtifactSink()
 	res := ExecutionResult{
 		ToolCallID: t.call.ID,
 		ToolName:   t.call.Name,
@@ -281,54 +286,64 @@ func (s *Scheduler) runSingleTask(ctx context.Context, t executionTask) Executio
 		}
 	}
 
-		// 触发 PreToolUse 钩子拦截
-		if s.hooks != nil {
-			dec, err := s.hooks.Run(ctx, hooks.EventPreToolUse, hooks.HookPayload{
-				ToolName:  t.call.Name,
-				ToolInput: string(t.call.Input),
-			})
-			if err == nil && dec != nil {
-				if dec.Decision == "deny" {
-					res.Error = fmt.Errorf("blocked by hook: %s", dec.Reason)
-					res.Output = fmt.Sprintf("[Blocked by pre-tool hook: %s]", dec.Reason)
-					res.DurationMs = time.Since(start).Milliseconds()
-					return res
-				}
-				if dec.UpdatedInput != nil {
-					if b, err := json.Marshal(dec.UpdatedInput); err == nil {
-						t.call.Input = json.RawMessage(b)
-					}
+	sessionID := tools.SessionFromContext(ctx)
+	cwd := tools.WorkspaceFromContext(ctx)
+
+	// 触发 PreToolUse 钩子拦截
+	if s.hooks != nil {
+		dec, err := s.hooks.Run(ctx, hooks.EventPreToolUse, hooks.HookPayload{
+			SessionID: sessionID,
+			CWD:       cwd,
+			ToolName:  t.call.Name,
+			ToolInput: string(t.call.Input),
+		})
+		if err == nil && dec != nil {
+			if dec.Decision == "deny" {
+				res.Error = fmt.Errorf("blocked by hook: %s", dec.Reason)
+				res.Output = fmt.Sprintf("[Blocked by pre-tool hook: %s]", dec.Reason)
+				res.DurationMs = time.Since(start).Milliseconds()
+				return res
+			}
+			if dec.UpdatedInput != nil {
+				if b, err := json.Marshal(dec.UpdatedInput); err == nil {
+					t.call.Input = json.RawMessage(b)
 				}
 			}
 		}
+	}
 
-	output, err := t.tool.Execute(tools.ContextWithCallID(ctx, t.call.ID), t.call.Input)
+	output, err := t.tool.Execute(tools.WithArtifactSink(tools.ContextWithCallID(ctx, t.call.ID), sink), t.call.Input)
 	res.DurationMs = time.Since(start).Milliseconds()
 	res.Output = output
 	res.Error = err
+	res.Artifacts = sink.Items()
 
-		// 触发 PostToolUse / PostToolUseFailure 钩子
-		if s.hooks != nil {
-			if err == nil {
-				dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUse, hooks.HookPayload{
-					ToolName:   t.call.Name,
-					ToolInput:  string(t.call.Input),
-					ToolOutput: output,
-				})
-				if dec != nil && dec.AdditionalContext != "" {
-					res.Output += "\n" + dec.AdditionalContext
-				}
-			} else {
-				dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUseFailure, hooks.HookPayload{
-					ToolName:   t.call.Name,
-					ToolInput:  string(t.call.Input),
-					ToolOutput: err.Error(),
-				})
-				if dec != nil && dec.AdditionalContext != "" {
-					res.Output += "\n" + dec.AdditionalContext
-				}
+	// 触发 PostToolUse / PostToolUseFailure 钩子
+	if s.hooks != nil {
+		if err == nil {
+			dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUse, hooks.HookPayload{
+				SessionID:  sessionID,
+				CWD:        cwd,
+				ToolName:   t.call.Name,
+				ToolInput:  string(t.call.Input),
+				ToolOutput: output,
+			})
+			if dec != nil && dec.AdditionalContext != "" {
+				res.Output += "\n" + dec.AdditionalContext
+			}
+		} else {
+			dec, _ := s.hooks.Run(ctx, hooks.EventPostToolUseFailure, hooks.HookPayload{
+				SessionID:  sessionID,
+				CWD:        cwd,
+				ToolName:   t.call.Name,
+				ToolInput:  string(t.call.Input),
+				ToolOutput: err.Error(),
+			})
+			if dec != nil && dec.AdditionalContext != "" {
+				res.Output += "\n" + dec.AdditionalContext
 			}
 		}
+	}
 
 	// 若是 read 工具且执行成功，在会话中标记该路径已读
 	if t.call.Name == "read" && err == nil {

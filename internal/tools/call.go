@@ -3,7 +3,13 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
+
+// ErrLockTurnTools 是工具返回的哨兵错误标记：表示触发了不可由 Agent 自行恢复的
+// 边界（如定时任务 20 条全局上限），要求外层 TurnLoop 在本轮后续步骤中锁定工具面，
+// 只允许模型作一次纯文本回复。
+var ErrLockTurnTools = errors.New("lock turn tools")
 
 // 本文件承载两项「调度器必需、但不属于任何单个工具实现」的调用期元信息：
 //
@@ -72,6 +78,71 @@ func SessionFromContext(ctx context.Context) string {
 	}
 	if id, ok := ctx.Value(sessionIDKey{}).(string); ok {
 		return id
+	}
+	return ""
+}
+
+type automationIDKey struct{}
+
+// ContextWithAutomationID 标记当前执行轮是由哪个定时任务派发的。
+// 用于执行轮工具可见性隔离（隐藏 CronCreate/Update/Delete、仅开放 CronPauseSelf）。
+func ContextWithAutomationID(ctx context.Context, automationID string) context.Context {
+	if automationID == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, automationIDKey{}, automationID)
+}
+
+// AutomationIDFromContext 返回当前定时执行轮对应的 Automation ID；普通用户轮返回空串。
+func AutomationIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(automationIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}
+
+type offPeakIDKey struct{}
+
+// ContextWithOffPeakID 标记当前执行轮是由哪个闲时任务派发的。
+// 用于阻止闲时执行轮自我派生（隐藏 OffPeakCreate/CronCreate 等）。
+func ContextWithOffPeakID(ctx context.Context, offPeakID string) context.Context {
+	if offPeakID == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, offPeakIDKey{}, offPeakID)
+}
+
+// OffPeakIDFromContext 返回当前闲时执行轮对应的 OffPeakTask ID；非闲时轮返回空串。
+func OffPeakIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(offPeakIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}
+
+type workspaceKey struct{}
+
+// ContextWithWorkspace 把当前执行轮的工作区路径放进 ctx，供调度器与钩子读取。
+func ContextWithWorkspace(ctx context.Context, workspace string) context.Context {
+	if workspace == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, workspaceKey{}, workspace)
+}
+
+// WorkspaceFromContext 读取当前执行轮的工作区路径；未设置时返回空串。
+func WorkspaceFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if ws, ok := ctx.Value(workspaceKey{}).(string); ok {
+		return ws
 	}
 	return ""
 }

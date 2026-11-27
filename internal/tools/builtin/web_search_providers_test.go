@@ -344,6 +344,27 @@ func TestWebSearchTool_AdditionalProviders(t *testing.T) {
 		want      string
 	}{
 		{
+			name:      "deepseek",
+			provider:  config.WebSearchProviderDeepSeek,
+			timeRange: "week",
+			response: `{"results":[{"title":"DeepSeek Result","url":"https://example.com/ds",
+				"snippet":"ds snippet","summary":"ds summary","site_name":"Example","date":"2026-11-01T00:00:00+00:00"}]}`,
+			assert: func(t *testing.T, r *http.Request, body map[string]any) {
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+apiKey {
+					t.Errorf("unexpected deepseek request: %s %q", r.Method, r.Header.Get("Authorization"))
+				}
+				// 官方契约：count 而不是 max_results，时间范围写进 query 的 after: 算子。
+				if body["count"] == nil {
+					t.Errorf("deepseek body missing count: %+v", body)
+				}
+				query, _ := body["query"].(string)
+				if !strings.Contains(query, "hello") || !strings.Contains(query, "after:") {
+					t.Errorf("week must append an after: operator, got %q", query)
+				}
+			},
+			want: "DeepSeek Result",
+		},
+		{
 			name:      "search1api",
 			provider:  config.WebSearchProviderSearch1API,
 			timeRange: "week",

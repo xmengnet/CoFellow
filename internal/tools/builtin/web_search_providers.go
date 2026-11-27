@@ -18,6 +18,7 @@ import (
 
 // 直连搜索服务官方端点。Endpoint 字段可覆盖这些默认值，便于代理与自建网关。
 const (
+	defaultDeepSeekEndpoint   = "https://api.deepseek.com/v1/tools/search"
 	defaultTavilyEndpoint     = "https://api.tavily.com/search"
 	defaultBraveEndpoint      = "https://api.search.brave.com/res/v1/web/search"
 	defaultExaEndpoint        = "https://api.exa.ai/search"
@@ -33,6 +34,7 @@ const (
 )
 
 var webSearchProviderNames = map[string]string{
+	config.WebSearchProviderDeepSeek:   "DeepSeek Search",
 	config.WebSearchProviderTavily:     "Tavily",
 	config.WebSearchProviderBrave:      "Brave Search",
 	config.WebSearchProviderExa:        "Exa",
@@ -213,6 +215,8 @@ func (t *WebSearchTool) querySearchProvider(
 	depths providerDepths,
 ) ([]WebSearchResultItem, error) {
 	switch provider.ID {
+	case config.WebSearchProviderDeepSeek:
+		return t.searchDeepSeek(ctx, provider, query, maxResults, timeRange)
 	case config.WebSearchProviderTavily:
 		return t.searchTavily(ctx, provider, query, categories, maxResults, timeRange, depths.search)
 	case config.WebSearchProviderBrave:
@@ -311,6 +315,69 @@ func (t *WebSearchTool) doSearchJSON(
 		return fmt.Errorf("解析响应失败: %w", err)
 	}
 	return nil
+}
+
+// searchDeepSeek 调用 DeepSeek 官方 Search API（POST /v1/tools/search）。
+//
+// 与其它来源不同，DeepSeek 的过滤不走独立字段：站点/语言/时间范围都要写进
+// query 的检索语法（site:/lang:/after:/before:）。这里只把设置页的时间范围
+// 翻译成 after:，域名过滤仍在统一的 matchesDomainFilter 里做。
+func (t *WebSearchTool) searchDeepSeek(
+	ctx context.Context,
+	provider config.WebSearchProviderConfig,
+	query string,
+	maxResults int,
+	timeRange string,
+) ([]WebSearchResultItem, error) {
+	apiKey := providerAPIKey(provider, "DEEPSEEK_API_KEY")
+	body := map[string]any{
+		"query":        deepSeekQueryWithTimeRange(query, timeRange),
+		"count":        maxResults,
+		"need_content": false,
+	}
+	var resp struct {
+		Results []struct {
+			Title    string `json:"title"`
+			URL      string `json:"url"`
+			Snippet  string `json:"snippet"`
+			Summary  string `json:"summary"`
+			SiteName string `json:"site_name"`
+			Date     string `json:"date"`
+		} `json:"results"`
+	}
+	err := t.doSearchJSON(ctx, http.MethodPost, providerEndpoint(provider, defaultDeepSeekEndpoint),
+		map[string]string{"Authorization": "Bearer " + apiKey}, body, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("DeepSeek: %w", err)
+	}
+	items := make([]WebSearchResultItem, 0, len(resp.Results))
+	for _, result := range resp.Results {
+		// snippet 是给人看的短摘要，summary 是给模型看的长摘要；
+		// 结果会原样进模型上下文，优先用 summary，缺失时回落 snippet。
+		snippet := strings.TrimSpace(result.Summary)
+		if snippet == "" {
+			snippet = strings.TrimSpace(result.Snippet)
+		}
+		items = append(items, WebSearchResultItem{
+			URL:      result.URL,
+			Title:    result.Title,
+			Snippet:  snippet,
+			SiteName: result.SiteName,
+			Date:     result.Date,
+		})
+	}
+	return items, nil
+}
+
+// deepSeekQueryWithTimeRange 把时间范围翻成 DeepSeek 检索语法的 after: 算子。
+// 已经是 anytime 或空值时保持原样，避免往查询里塞模型没要求的约束。
+func deepSeekQueryWithTimeRange(query, timeRange string) string {
+	days := map[string]int{"day": 1, "week": 7, "month": 30, "year": 365}[timeRange]
+	if days == 0 {
+		return query
+	}
+	after := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	return strings.TrimSpace(query) + " after:" + after
 }
 
 func (t *WebSearchTool) searchTavily(

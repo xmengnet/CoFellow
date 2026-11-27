@@ -1,0 +1,10 @@
+{
+  "name": "cofellow-search",
+  "version": "0.1.0",
+  "description": "CoFellow 联网搜索：配置内置搜索来源与搜索引擎，并让 Agent 通过 WebSearch 工具检索网页。",
+  "author": {
+    "name": "CoFellow"
+  },
+  "license": "MIT",
+  "skills": "skills"
+}

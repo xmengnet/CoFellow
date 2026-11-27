@@ -160,13 +160,16 @@ func (p *Projector) registerLazyMCP(ctx context.Context, candidates []projection
 // varsFor 组装 `${...}` 展开用的内置变量表。
 func (p *Projector) varsFor(inst InstalledPluginRecord, manifest *Manifest) map[string]string {
 	vars := map[string]string{
-		"CLAUDE_PLUGIN_ROOT": inst.InstallPath,
-		"PLUGIN_ROOT":        inst.InstallPath,
-		"CLAUDE_PLUGIN_DATA": p.store.DataDir(inst.ID),
-		"PLUGIN_DATA":        p.store.DataDir(inst.ID),
-		"ZCODE_PLUGIN_ROOT":  inst.InstallPath,
-		"ZCODE_PROJECT_DIR":  p.WorkspaceDir,
-		"CLAUDE_PROJECT_DIR": p.WorkspaceDir,
+		"COFELLOW_PLUGIN_ROOT": inst.InstallPath,
+		"COFELLOW_PLUGIN_DATA": p.store.DataDir(inst.ID),
+		"COFELLOW_PROJECT_DIR": p.WorkspaceDir,
+		"CLAUDE_PLUGIN_ROOT":   inst.InstallPath,
+		"PLUGIN_ROOT":          inst.InstallPath,
+		"CLAUDE_PLUGIN_DATA":   p.store.DataDir(inst.ID),
+		"PLUGIN_DATA":          p.store.DataDir(inst.ID),
+		"ZCODE_PLUGIN_ROOT":    inst.InstallPath,
+		"ZCODE_PROJECT_DIR":    p.WorkspaceDir,
+		"CLAUDE_PROJECT_DIR":   p.WorkspaceDir,
 	}
 	for k, v := range inst.UserConfig {
 		if strings.TrimSpace(k) == "" {

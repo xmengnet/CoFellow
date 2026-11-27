@@ -1,0 +1,10 @@
+{
+  "name": "cofellow-guide",
+  "version": "0.1.0",
+  "description": "CoFellow 使用与自诊断指南：解释插件、技能、MCP、命令、Hooks 与 AGENTS.md 的配置位置和优先级，并路由到对应的诊断技能。",
+  "author": {
+    "name": "CoFellow"
+  },
+  "license": "MIT",
+  "skills": "skills"
+}

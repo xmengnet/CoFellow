@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,11 +16,15 @@ import (
 
 // blockingTool 阻塞到 ctx 取消，用来稳定复现「执行到一半被中断」。
 // started 在进入 Execute 时关闭，测试据此确定「确实跑起来了」再取消。
+//
+// 同一实例会被并发批次里的多个 ToolCall 同时 Execute（ConcurrentSafe），
+// 因此「只关一次 started」必须用 sync.Once：裸 bool 标记既会被 -race 判为
+// 数据竞争，也存在两个 goroutine 同时 close 同一 channel 的 panic 窗口。
 type blockingTool struct {
 	name     string
 	readOnly bool
 	started  chan struct{}
-	once     bool
+	once     sync.Once
 }
 
 func (t *blockingTool) Metadata() tools.ToolMetadata {
@@ -27,9 +32,8 @@ func (t *blockingTool) Metadata() tools.ToolMetadata {
 }
 
 func (t *blockingTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
-	if t.started != nil && !t.once {
-		t.once = true
-		close(t.started)
+	if t.started != nil {
+		t.once.Do(func() { close(t.started) })
 	}
 	<-ctx.Done()
 	return "", ctx.Err()

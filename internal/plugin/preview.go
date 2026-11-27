@@ -318,7 +318,7 @@ func hasManifestAt(dir string) bool {
 		return false
 	}
 	for _, name := range []string{
-		ManifestPathZCode, ManifestPathClaude, ManifestPathCodex, ManifestPathRoot,
+		ManifestPathCoFellow, ManifestPathZCode, ManifestPathClaude, ManifestPathCodex, ManifestPathRoot,
 	} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err == nil {
 			return true

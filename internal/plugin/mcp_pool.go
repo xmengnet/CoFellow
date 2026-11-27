@@ -489,6 +489,10 @@ func NewLazyToolAdapter(pool *MCPPool, key PoolServer, dt mcp.DiscoveredTool, ex
 			ReadOnly:       false,
 			Destructive:    false,
 			ConcurrentSafe: false,
+			// 插件 MCP 工具一律按需加载，与用户 MCP 保持一致（见 ToolMetadata.Deferrable）。
+			Category:   "插件工具",
+			Icon:       "cpu",
+			Deferrable: true,
 		},
 	}
 }

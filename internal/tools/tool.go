@@ -24,6 +24,16 @@ type ToolMetadata struct {
 	Category     string `json:"category,omitempty"`     // 业务分类（如："代码操作"、"网络检索"、"终端执行"等）
 	DisplayTitle string `json:"displayTitle,omitempty"` // 可选展示名（默认回退到 Name）
 	Icon         string `json:"icon,omitempty"`         // 图标标识（如："file-text", "globe", "terminal"）
+
+	// Deferrable 表示该工具在「按需加载」模式下默认只公告名称，不发送 schema。
+	//
+	// 判定依据是工具面的稳定性与体积，不是危险程度：
+	//   - 内置核心工具（read/write/bash/…）几乎每轮都会用到，恒为 false（常驻）；
+	//   - MCP 与插件工具数量随插件安装线性增长、单会话通常只用一两个，恒为 true。
+	//
+	// 默认 false 让零值语义等于「常驻」：未显式声明的工具永远不会因为模式开关
+	// 忽然从模型视野里消失。
+	Deferrable bool `json:"deferrable,omitempty"`
 }
 
 // Tool 所有内置与扩展工具实现的通用接口
@@ -75,6 +85,36 @@ func (r *Registry) Replace(tool Tool) error {
 	return nil
 }
 
+// Remove 删除指定工具（插件禁用/卸载后清理残留用）。
+// 返回是否真的删除了某个工具；不存在时返回 false，调用方无需视为错误。
+func (r *Registry) Remove(name string) bool {
+	if name == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.tools[name]; !ok {
+		return false
+	}
+	delete(r.tools, name)
+	return true
+}
+
+// Names 返回当前注册的全部工具名快照（按名称排序），便于调用方做集合差分。
+func (r *Registry) Names() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.tools))
+	for name := range r.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // Get 根据名称获取工具
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()
@@ -121,6 +161,64 @@ func (r *Registry) For(workspaceRoot string) *Registry {
 				snapshot[name] = clone
 				continue
 			}
+		}
+		snapshot[name] = tool
+	}
+	return &Registry{tools: snapshot}
+}
+
+// With 返回在现有快照上追加/覆盖指定工具的新注册表（不影响原注册表）。
+//
+// 用途：按会话扩展工具面（伙伴的跨会话工具、委派任务的回报工具）。
+// 同名工具覆盖——伙伴自带的 Skill 工具必须盖掉全局实例，否则它读到的是
+// 全局技能注册表，而不是伙伴自己的技能目录。
+func (r *Registry) With(extra ...Tool) *Registry {
+	if r == nil || len(extra) == 0 {
+		return r
+	}
+
+	r.mu.RLock()
+	snapshot := make(map[string]Tool, len(r.tools)+len(extra))
+	for name, tool := range r.tools {
+		snapshot[name] = tool
+	}
+	r.mu.RUnlock()
+
+	for _, tool := range extra {
+		if tool == nil {
+			continue
+		}
+		name := tool.Metadata().Name
+		if name == "" {
+			continue
+		}
+		snapshot[name] = tool
+	}
+	return &Registry{tools: snapshot}
+}
+
+// Without 返回移除了指定工具名称的新注册表快照（仅影响当前轮次可见性与执行边界）。
+func (r *Registry) Without(names ...string) *Registry {
+	if r == nil || len(names) == 0 {
+		return r
+	}
+	denied := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name != "" {
+			denied[name] = true
+		}
+	}
+	if len(denied) == 0 {
+		return r
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	snapshot := make(map[string]Tool, len(r.tools))
+	for name, tool := range r.tools {
+		if denied[name] {
+			continue
 		}
 		snapshot[name] = tool
 	}

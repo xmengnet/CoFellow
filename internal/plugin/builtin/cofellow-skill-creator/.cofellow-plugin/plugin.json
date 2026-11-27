@@ -1,0 +1,10 @@
+{
+  "name": "cofellow-skill-creator",
+  "version": "0.1.0",
+  "description": "CoFellow 技能生成器：把重复工作流写成 SKILL.md，按 CoFellow 的技能目录与优先级落盘，并用真实提示词迭代。",
+  "author": {
+    "name": "CoFellow"
+  },
+  "license": "MIT",
+  "skills": "skills"
+}

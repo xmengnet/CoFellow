@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"zcode-go/internal/logging"
 	"zcode-go/internal/skills"
 	"zcode-go/internal/tools"
 	"zcode-go/internal/tools/mcp"
@@ -217,6 +218,9 @@ type Projector struct {
 	diagMu sync.Mutex
 	// WorkspaceDir 当前工作区根目录，用于展开 ${ZCODE_PROJECT_DIR} 等占位符。
 	WorkspaceDir string
+	// WorkspaceKey 是项目级启停覆盖的键（项目主目录绝对路径）。
+	// 为空表示用户视图，不叠加任何项目覆盖。
+	WorkspaceKey string
 	// LaunchMode 决定插件 MCP 子进程用什么运行时启动，见 ResolveLaunchSpec。
 	// 默认 auto：优先系统 Node 直跑，避免每个宿主背一份 Electron 二进制。
 	LaunchMode LaunchMode
@@ -225,6 +229,10 @@ type Projector struct {
 	LazyStart bool
 	// pool 是懒启动模式的子进程池；初始化为 nil 表示不接管生命周期（LazyStart=false）。
 	pool *MCPPool
+	// projectedTools 记录最近一次 ProjectAll 产出的**插件**工具名（不含内置工具）。
+	// Runtime 用它做集合差分：禁用/卸载插件时把已下线的旧工具从 Registry 移除，
+	// 否则模型仍能看到并调用一个指向已关闭子进程的 adapter。
+	projectedTools []string
 }
 
 // NewProjector 创建能力投影器
@@ -284,10 +292,17 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 	if p.store == nil {
 		return nil, nil
 	}
+	// 每次投影都重算工具名快照：投影中途早退（无启用插件）时也必须清空，
+	// 否则调用方会误以为上一轮的插件工具仍然在役。
+	p.projectedTools = nil
 
-	// 用 EffectivePlugins 而不是 ListInstalled：内置插件不写 installed_plugins.json，
-	// 但它们的 cachePath 就在本地，必须一起投影出来才真的「能用」。
-	effective := p.store.EffectivePlugins()
+	// 用 EffectivePluginsForWorkspace 而不是 ListInstalled：内置插件不写
+	// installed_plugins.json，但它们的 cachePath 就在本地；同时叠加项目级启停覆盖。
+	//
+	// 按插件名排序：同名技能同属插件优先级时先注册者胜出，排序保证结果
+	// 不随安装记录/目录遍历顺序漂移（与 LoadPluginSkills 的规则一致）。
+	effective := p.store.EffectivePluginsForWorkspace(p.WorkspaceKey)
+	sort.SliceStable(effective, func(i, j int) bool { return effective[i].Name < effective[j].Name })
 
 	var candidates []projection
 	for _, item := range effective {
@@ -295,14 +310,16 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 			continue
 		}
 
-		// 强依赖 ZCode 账号/前端的插件：手动开启时可以拉起，但要让用户知道为什么用不了，
-		// 否则只会看到「工具存在但每次调用都失败/无响应」，像 bug。
-		if reason, coupled := zcodeCoupledPluginNames[item.Name]; coupled {
+		// 强依赖 ZCode 账号/宿主的插件：记一条诊断说明「为什么不可用」，并跳过投影。
+		// 只记诊断、照常投影的旧行为会把注定失败的技能与 MCP 工具交给模型，
+		// 表现为「工具存在但每次调用都失败」，像 bug（2026-11-27 用户反馈）。
+		if reason, coupled := IsZCodeCoupledPlugin(item.Name); coupled {
 			p.recordDiagnostic(DiagnosticItem{
 				PluginID: item.ID,
 				Severity: "warning",
-				Message:  fmt.Sprintf("该插件在纯原生版中不可用：%s", reason),
+				Message:  fmt.Sprintf("该插件在纯原生版中不可用，已跳过投射：%s", reason),
 			})
+			continue
 		}
 
 		manifest, err := LoadManifestFromDir(item.InstallPath)
@@ -331,24 +348,49 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 		// 2. 必填配置缺失时提前给出可执行诊断，而不是等 MCP 启动后才报错。
 		p.checkRequiredUserConfig(inst, manifest)
 
-		// 2. UI 面板降级提示
+		// 3. UI 面板降级：CoFellow 没有侧栏面板宿主。声明了 surfaces 的插件，
+		//    其面板绑定的 MCP 只服务面板（官方 Office 四件套就是这样）。这类
+		//    server 一律不投影：command 通常指向 ZCode 桌面端二进制，保留会让
+		//    「没装 ZCode 就用不了」变成隐性依赖；对应的 *-viewer 技能也由
+		//    技能投影层跳过。
+		surfaceServers := surfaceBackedServers(manifest)
+		projectedMCP := manifest.MCPServers
 		if len(manifest.UISurfaces) > 0 {
+			message := fmt.Sprintf(
+				"Plugin declares %d UI surfaces; gracefully degraded in pure native mode",
+				len(manifest.UISurfaces))
+			if len(surfaceServers) > 0 {
+				projectedMCP = make(map[string]MCPServerConfig, len(manifest.MCPServers))
+				for name, cfg := range manifest.MCPServers {
+					if !surfaceServers[name] {
+						projectedMCP[name] = cfg
+					}
+				}
+				message = fmt.Sprintf(
+					"CoFellow 无 UI 面板宿主：已跳过 %d 个面板 MCP 与对应 *-viewer 技能；制作类技能不受影响",
+					len(surfaceServers))
+			}
 			p.recordDiagnostic(DiagnosticItem{
 				PluginID: inst.ID,
 				Severity: "info",
-				Message:  fmt.Sprintf("Plugin declares %d UI surfaces; gracefully degraded in pure native mode", len(manifest.UISurfaces)),
+				Message:  message,
 			})
 		}
-
-		if len(manifest.MCPServers) > 0 {
-			candidates = append(candidates, projection{inst: inst, manifest: manifest})
+		if len(projectedMCP) > 0 {
+			cloned := *manifest
+			cloned.MCPServers = projectedMCP
+			candidates = append(candidates, projection{inst: inst, manifest: &cloned})
 		}
 	}
 
 	// 懒启动模式下只登记、不 spawn：应用空闲时不应有任何插件宿主进程。
 	// 工具元数据来自上次运行的缓存（见 MCPToolCache），首次真实调用时才拉起进程。
 	if p.LazyStart {
-		return p.registerLazyMCP(ctx, candidates)
+		lazyTools, err := p.registerLazyMCP(ctx, candidates)
+		if err == nil {
+			p.snapshotProjectedToolNames(lazyTools)
+		}
+		return lazyTools, err
 	}
 
 	// 3. 并行拉起 MCP 服务器：串行时 8 个服务器逐个握手要 2~3 秒，
@@ -386,14 +428,46 @@ func (p *Projector) ProjectAll(ctx context.Context) ([]tools.Tool, error) {
 		allTools = append(allTools, result.tools...)
 	}
 
+	p.snapshotProjectedToolNames(allTools)
 	return allTools, nil
+}
+
+// ProjectedToolNames 返回最近一次 ProjectAll 产出的插件工具名快照（已复制）。
+func (p *Projector) ProjectedToolNames() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return append([]string(nil), p.projectedTools...)
+}
+
+// snapshotProjectedToolNames 记录本次投影的工具名。调用方需持有 p.mu。
+func (p *Projector) snapshotProjectedToolNames(projected []tools.Tool) {
+	names := make([]string, 0, len(projected))
+	for _, tool := range projected {
+		if name := tool.Metadata().Name; name != "" {
+			names = append(names, name)
+		}
+	}
+	p.projectedTools = names
 }
 
 // recordDiagnostic 并发投影期间安全地追加诊断。
 func (p *Projector) recordDiagnostic(item DiagnosticItem) {
 	p.diagMu.Lock()
-	defer p.diagMu.Unlock()
 	p.diagnostics = append(p.diagnostics, item)
+	p.diagMu.Unlock()
+
+	fields := logging.Fields{Context: map[string]any{
+		"pluginId": item.PluginID,
+		"severity": item.Severity,
+	}}
+	switch item.Severity {
+	case "error":
+		pluginLog.Error("plugin.diagnostic", item.Message, nil, fields)
+	case "warning":
+		pluginLog.Warn("plugin.diagnostic", item.Message, fields)
+	default:
+		pluginLog.Debug("plugin.diagnostic", item.Message, fields)
+	}
 }
 
 // checkRequiredUserConfig 检查 manifest 声明的必填配置是否已填写。
@@ -422,32 +496,43 @@ func (p *Projector) checkRequiredUserConfig(inst InstalledPluginRecord, manifest
 	}
 }
 
-// projectSkillsLocked 将插件声明的技能扫描并注册进 skills.Registry
+// projectSkillsLocked 将插件声明的技能扫描并注册进 skills.Registry。
+//
+// 具体扫描规则与优先级在 registerManifestSkills 里，与 ReloadSkills 共用。
 func (p *Projector) projectSkillsLocked(inst InstalledPluginRecord, manifest *Manifest) {
-	if len(manifest.Skills) == 0 {
+	if p == nil || p.skillReg == nil {
 		return
 	}
+	registerManifestSkills(p.skillReg, inst, manifest)
+}
 
-	for _, relSkillPath := range manifest.Skills {
-		fullSkillDir := filepath.Join(inst.InstallPath, filepath.FromSlash(relSkillPath))
-		stat, err := os.Stat(fullSkillDir)
-		if err != nil {
+// surfaceBackedServers 返回被 ui.surfaces 显式绑定的 MCP server 名。
+//
+// 只有清单写了 `"server": "<name>"` 才返回；旧格式（仅 path）没有映射，
+// 保持原样交给 MCP 投影，不擅自跳过。官方 Office 四件套的 server 都只服务于
+// 侧栏面板，CoFellow 没有面板宿主，这些 server 的 command 又通常指向
+// ZCode 桌面端二进制——保留就会让「本机没装 ZCode」变成隐性运行依赖。
+func surfaceBackedServers(manifest *Manifest) map[string]bool {
+	if manifest == nil || len(manifest.UISurfaces) == 0 || len(manifest.MCPServers) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(manifest.UISurfaces))
+	for _, surface := range manifest.UISurfaces {
+		name := strings.TrimSpace(surface.Server)
+		if name == "" {
 			continue
 		}
-
-		if stat.IsDir() {
-			// 若目录下直接有 SKILL.md，直接加载单个技能
-			directSkillFile := filepath.Join(fullSkillDir, "SKILL.md")
-			if _, err := os.Stat(directSkillFile); err == nil {
-				if sk, err := skills.ParseSkillFile(directSkillFile); err == nil && sk != nil {
-					_ = p.skillReg.Register(sk)
-					continue
-				}
-			}
-			// 否则按集合扫描子目录
-			_, _ = p.skillReg.ScanDirectory(fullSkillDir)
+		if _, ok := manifest.MCPServers[name]; ok {
+			out[name] = true
 		}
 	}
+	return out
+}
+
+// fileExists 判断路径存在（不看类型）；缺失或读不了都按不存在处理。
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // projectMCPLocked 启动 MCP 服务器并转接 Tools
@@ -465,13 +550,16 @@ func (p *Projector) projectMCPLocked(ctx context.Context, inst InstalledPluginRe
 		// 真实清单大量使用 ${CLAUDE_PLUGIN_ROOT}、${user_config.KEY} 这类占位符，
 		// 必须先展开，否则命令或 URL 会变成字面量，直接启动/连接失败。
 		vars := map[string]string{
-			"CLAUDE_PLUGIN_ROOT": inst.InstallPath,
-			"PLUGIN_ROOT":        inst.InstallPath,
-			"CLAUDE_PLUGIN_DATA": p.store.DataDir(inst.ID),
-			"PLUGIN_DATA":        p.store.DataDir(inst.ID),
-			"ZCODE_PLUGIN_ROOT":  inst.InstallPath,
-			"ZCODE_PROJECT_DIR":  p.WorkspaceDir,
-			"CLAUDE_PROJECT_DIR": p.WorkspaceDir,
+			"COFELLOW_PLUGIN_ROOT": inst.InstallPath,
+			"COFELLOW_PLUGIN_DATA": p.store.DataDir(inst.ID),
+			"COFELLOW_PROJECT_DIR": p.WorkspaceDir,
+			"CLAUDE_PLUGIN_ROOT":   inst.InstallPath,
+			"PLUGIN_ROOT":          inst.InstallPath,
+			"CLAUDE_PLUGIN_DATA":   p.store.DataDir(inst.ID),
+			"PLUGIN_DATA":          p.store.DataDir(inst.ID),
+			"ZCODE_PLUGIN_ROOT":    inst.InstallPath,
+			"ZCODE_PROJECT_DIR":    p.WorkspaceDir,
+			"CLAUDE_PROJECT_DIR":   p.WorkspaceDir,
 		}
 		for k, v := range inst.UserConfig {
 			if strings.TrimSpace(k) == "" {

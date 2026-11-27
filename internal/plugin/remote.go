@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"zcode-go/internal/logging"
 )
 
 // 公开市场源：没有本地 ZCode 安装时，从这两个地址拉取目录即可获得完整插件市场。
@@ -26,8 +28,8 @@ const catalogFetchTimeout = 30 * time.Second
 //
 // 目录地址优先取 known_marketplaces.json 里登记的 source：
 //   - url  → 直接下载该 URL；
-//   - github → raw.githubusercontent.com/<repo>/HEAD/.claude-plugin/marketplace.json，
-//     失败再试仓库根的 marketplace.json（Claude 生态的两种常见布局）。
+//   - github → 依次尝试 .cofellow-plugin / .claude-plugin 与仓库根的
+//     marketplace.json（自有约定优先，其余是 Claude 生态的常见布局）。
 func (s *Store) RefreshCatalog(ctx context.Context, marketplaceID string) (*MarketplaceManifest, error) {
 	var record *KnownMarketplaceRecord
 	for _, known := range s.ListMarketplaces() {
@@ -95,6 +97,27 @@ func catalogURLs(record *KnownMarketplaceRecord) []string {
 		}
 		return []string{source.URL}
 
+	case SourceTypeDirectory:
+		// 本地目录市场：用户填的是市场根目录（或 marketplace.json 文件本身）。
+		// 这是 plugin-creator 生成的 dev 市场形态，也是「添加插件市场」粘贴
+		// 本地路径时唯一可行的读取方式。
+		path := strings.TrimSpace(source.Path)
+		if path == "" {
+			path = strings.TrimSpace(source.URL)
+		}
+		path = strings.TrimPrefix(path, "file://")
+		if path == "" {
+			return nil
+		}
+		if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+			return []string{"file://" + path}
+		}
+		return []string{
+			"file://" + filepath.Join(path, ".cofellow-plugin", "marketplace.json"),
+			"file://" + filepath.Join(path, ".claude-plugin", "marketplace.json"),
+			"file://" + filepath.Join(path, "marketplace.json"),
+		}
+
 	case SourceTypeGitHub:
 		repo := strings.TrimSuffix(source.Repo, ".git")
 		if repo == "" {
@@ -105,6 +128,7 @@ func catalogURLs(record *KnownMarketplaceRecord) []string {
 			ref = "HEAD"
 		}
 		return []string{
+			fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/.cofellow-plugin/marketplace.json", repo, ref),
 			fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/.claude-plugin/marketplace.json", repo, ref),
 			fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/marketplace.json", repo, ref),
 		}
@@ -116,6 +140,7 @@ func catalogURLs(record *KnownMarketplaceRecord) []string {
 				ref = "HEAD"
 			}
 			return []string{
+				fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/.cofellow-plugin/marketplace.json", repo, ref),
 				fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/.claude-plugin/marketplace.json", repo, ref),
 				fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/marketplace.json", repo, ref),
 			}
@@ -150,7 +175,38 @@ func githubRepoFromURL(raw string) string {
 }
 
 // fetchCatalog 下载并解析一份市场目录。
-func fetchCatalog(ctx context.Context, url string) (*MarketplaceManifest, error) {
+func fetchCatalog(ctx context.Context, url string) (catalog *MarketplaceManifest, err error) {
+	// 市场拉取失败（个人源 404、私有仓库鉴权、JSON 语法错）只回给设置页一次；
+	// 落日志时去掉 query，避免把 ?token=… 这类私有凭据写进磁盘。
+	defer func() {
+		if err != nil {
+			pluginLog.Log(logging.LevelWarn, "plugin.catalog.failed", "Marketplace catalog fetch failed", err, logging.Fields{
+				Status:  "failed",
+				Context: map[string]any{"source": logSafeURL(url)},
+			})
+		}
+	}()
+	// 错误文案同样只带 host+path：err 会进日志的 error.message，
+	// 若消息里保留 ?token=… 前面的脱敏就白做了。
+	safeURL := logSafeURL(url)
+	// 本地目录市场：README/plugin-creator 都会给出 file:// 或绝对路径。
+	// 不走 HTTP 客户端，直接读盘；否则「添加本地市场」永远报 no fetchable source。
+	if strings.HasPrefix(url, "file://") {
+		path := strings.TrimPrefix(url, "file://")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read catalog %s failed: %w", safeURL, err)
+		}
+		catalog, err = ParseMarketplaceCatalog(data)
+		if err != nil {
+			return nil, err
+		}
+		if catalog.Name == "" {
+			return nil, fmt.Errorf("catalog %s has no name", safeURL)
+		}
+		return catalog, nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
 	defer cancel()
 
@@ -162,12 +218,12 @@ func fetchCatalog(ctx context.Context, url string) (*MarketplaceManifest, error)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download catalog %s failed: %w", url, err)
+		return nil, fmt.Errorf("download catalog %s failed: %w", safeURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download catalog %s failed: HTTP %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("download catalog %s failed: HTTP %d", safeURL, resp.StatusCode)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
@@ -175,12 +231,12 @@ func fetchCatalog(ctx context.Context, url string) (*MarketplaceManifest, error)
 		return nil, err
 	}
 
-	catalog, err := ParseMarketplaceCatalog(data)
+	catalog, err = ParseMarketplaceCatalog(data)
 	if err != nil {
 		return nil, err
 	}
 	if catalog.Name == "" {
-		return nil, fmt.Errorf("catalog %s has no name", url)
+		return nil, fmt.Errorf("catalog %s has no name", safeURL)
 	}
 	return catalog, nil
 }

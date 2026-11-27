@@ -1,0 +1,689 @@
+package builtin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/chromedp/chromedp"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/tools"
+)
+
+// 浏览器工具（文字优先）。
+//
+// 设计取舍：
+//   - 用 chromedp（CDP，纯 Go、无 CGO），默认启动独立 profile 的
+//     Chrome/Chromium，不碰用户日常 profile；
+//   - 交互以「快照里的编号 ref」为准，不依赖截图/视觉模型；截图只作为
+//     产物落盘（给用户看，视觉模型可选回灌）；
+//   - 浏览器进程生命周期跟随应用 ctx，工具调用取消不会杀掉用户的浏览器窗口。
+
+type browserManager struct {
+	lifecycle context.Context
+	// executableProvider 返回用户在 config.json 里手动指定的浏览器路径；
+	// 为空时走环境变量与自动探测。放在 provider 里而不是构造期快照，
+	// 用户改完配置无需重启浏览器工具。
+	executableProvider func() string
+
+	mu          sync.Mutex
+	allocCtx    context.Context
+	allocCancel context.CancelFunc
+	tabCtx      context.Context
+	tabCancel   context.CancelFunc
+	execPath    string
+	headless    bool
+}
+
+func newBrowserManager(lifecycle context.Context) *browserManager {
+	if lifecycle == nil {
+		lifecycle = context.Background()
+	}
+	return &browserManager{lifecycle: lifecycle}
+}
+
+// ensure 惰性启动浏览器与首个 tab。
+//
+// 浏览器进程可能被用户手动关闭（或崩溃）：此时 tab context 会被取消，
+// 但 manager 仍持有旧句柄。必须先检查 ctx 是否还活着，失效就丢弃重启，
+// 否则换会话/下一次调用会直接拿到死 context，报
+// "browser process exited: context canceled"。
+func (m *browserManager) ensure() (context.Context, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.tabCtx != nil {
+		if m.tabCtx.Err() == nil {
+			return m.tabCtx, nil
+		}
+		// 进程已退出：取消函数是幂等的，清空句柄后重新启动。
+		tabCancel, allocCancel := m.detachLocked()
+		if tabCancel != nil {
+			tabCancel()
+		}
+		if allocCancel != nil {
+			allocCancel()
+		}
+	}
+
+	execPath, err := findBrowserExecutable(m.configuredExecutable())
+	if err != nil {
+		return nil, err
+	}
+	headless := browserHeadless()
+
+	launch := func(useHeadless bool) (context.Context, context.CancelFunc, context.CancelFunc, error) {
+		opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+		opts = append(opts,
+			chromedp.ExecPath(execPath),
+			chromedp.UserDataDir(filepath.Join(config.AppHome(), "browser-profile")),
+			chromedp.Flag("headless", useHeadless),
+			chromedp.Flag("mute-audio", true),
+		)
+		if !useHeadless {
+			opts = append(opts, chromedp.VisibleWindow)
+		}
+		allocCtx, allocCancel := chromedp.NewExecAllocator(m.lifecycle, opts...)
+		tabCtx, tabCancel := chromedp.NewContext(allocCtx)
+		if _, err := chromedp.Run(tabCtx, chromedp.Evaluate[int]("1")); err != nil {
+			tabCancel()
+			allocCancel()
+			return nil, nil, nil, err
+		}
+		return tabCtx, tabCancel, allocCancel, nil
+	}
+
+	tabCtx, tabCancel, allocCancel, err := launch(headless)
+	if err != nil && !headless {
+		// 图形环境不可用（Wayland/X11 缺少兼容层等）时退回 headless：
+		// 用户看不到窗口，但工具仍然可用，比直接失败好。
+		tabCtx, tabCancel, allocCancel, err = launch(true)
+		if err == nil {
+			headless = true
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("启动浏览器失败（%s）：%w", execPath, err)
+	}
+
+	m.allocCancel = allocCancel
+	m.tabCtx = tabCtx
+	m.tabCancel = tabCancel
+	m.execPath = execPath
+	m.headless = headless
+
+	// 应用退出时关闭浏览器；AfterFunc 不阻塞生命周期。
+	context.AfterFunc(m.lifecycle, func() { m.Close() })
+	return tabCtx, nil
+}
+
+// detachLocked 清空当前浏览器句柄并返回取消函数（调用方需持有 m.mu）。
+func (m *browserManager) detachLocked() (tabCancel, allocCancel context.CancelFunc) {
+	tabCancel = m.tabCancel
+	allocCancel = m.allocCancel
+	m.tabCtx = nil
+	m.tabCancel = nil
+	m.allocCancel = nil
+	m.allocCtx = nil
+	return tabCancel, allocCancel
+}
+
+// Close 关闭当前浏览器进程与全部 tab。
+func (m *browserManager) Close() {
+	m.mu.Lock()
+	tabCancel, allocCancel := m.detachLocked()
+	m.mu.Unlock()
+	if tabCancel != nil {
+		tabCancel()
+	}
+	if allocCancel != nil {
+		allocCancel()
+	}
+}
+
+// configuredExecutable 读取 config.json 里手动指定的浏览器路径。
+func (m *browserManager) configuredExecutable() string {
+	if m == nil || m.executableProvider == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.executableProvider())
+}
+
+// findBrowserExecutable 探测 Chromium 系浏览器。
+//
+// 顺序固定为 Chrome → Chromium → Edge → Brave：同一台机器装了多个时，
+// 优先用 Chrome；每个品牌先查 PATH，再查该平台的常见安装路径。
+// configured 是 config.json 的 browser.executable；环境变量
+// COFELLOW_BROWSER_EXECUTABLE 优先级最高，便于临时排障。
+func findBrowserExecutable(configured string) (string, error) {
+	if explicit := strings.TrimSpace(os.Getenv("COFELLOW_BROWSER_EXECUTABLE")); explicit != "" {
+		if stat, err := os.Stat(explicit); err == nil && !stat.IsDir() {
+			return explicit, nil
+		}
+		return "", fmt.Errorf("COFELLOW_BROWSER_EXECUTABLE 指向的文件不存在：%s", explicit)
+	}
+	if explicit := strings.TrimSpace(configured); explicit != "" {
+		if stat, err := os.Stat(explicit); err == nil && !stat.IsDir() {
+			return explicit, nil
+		}
+		return "", fmt.Errorf("config.json 的 browser.executable 指向的文件不存在：%s", explicit)
+	}
+
+	brands := []struct {
+		names    []string
+		absolute []string
+	}{
+		{
+			names:    []string{"google-chrome", "google-chrome-stable"},
+			absolute: chromeInstallPaths(),
+		},
+		{
+			names:    []string{"chromium", "chromium-browser"},
+			absolute: chromiumInstallPaths(),
+		},
+		{
+			names:    []string{"microsoft-edge", "microsoft-edge-stable"},
+			absolute: edgeInstallPaths(),
+		},
+		{
+			names:    []string{"brave-browser"},
+			absolute: braveInstallPaths(),
+		},
+	}
+	for _, brand := range brands {
+		for _, name := range brand.names {
+			if path, err := exec.LookPath(name); err == nil {
+				return path, nil
+			}
+		}
+		for _, path := range brand.absolute {
+			if stat, err := os.Stat(path); err == nil && !stat.IsDir() {
+				return path, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("未找到 Chrome/Chromium/Edge。请安装任一 Chromium 系浏览器，或用 COFELLOW_BROWSER_EXECUTABLE 指定可执行文件路径")
+}
+
+// chromeInstallPaths 返回当前平台 Chrome 的常见安装路径。
+func chromeInstallPaths() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+		}
+	case "windows":
+		return windowsInstallPaths("Google", "Chrome", "Application", "chrome.exe")
+	default:
+		return []string{"/opt/google/chrome/chrome"}
+	}
+}
+
+func chromiumInstallPaths() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"/Applications/Chromium.app/Contents/MacOS/Chromium"}
+	case "windows":
+		return windowsInstallPaths("Chromium", "Application", "chrome.exe")
+	default:
+		return []string{"/usr/lib/chromium/chromium", "/snap/bin/chromium"}
+	}
+}
+
+func edgeInstallPaths() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
+	case "windows":
+		return windowsInstallPaths("Microsoft", "Edge", "Application", "msedge.exe")
+	default:
+		return []string{"/opt/microsoft/msedge/msedge"}
+	}
+}
+
+func braveInstallPaths() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"}
+	case "windows":
+		return windowsInstallPaths("BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+	default:
+		return []string{"/opt/brave.com/brave/brave"}
+	}
+}
+
+// windowsInstallPaths 在 PROGRAMFILES / PROGRAMFILES(X86) / LOCALAPPDATA 下拼安装路径。
+func windowsInstallPaths(parts ...string) []string {
+	var out []string
+	for _, env := range []string{"PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"} {
+		base := os.Getenv(env)
+		if base == "" {
+			continue
+		}
+		segments := append([]string{base}, parts...)
+		out = append(out, filepath.Join(segments...))
+	}
+	return out
+}
+
+// browserHeadless 决定是否显示浏览器窗口。
+// 默认有图形环境时开窗（用户能看见并接管）；无 DISPLAY 或显式设置时 headless。
+func browserHeadless() bool {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("COFELLOW_BROWSER_HEADLESS"))); v != "" {
+		return v == "1" || v == "true" || v == "yes"
+	}
+	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+		return true
+	}
+	return false
+}
+
+// BrowserTool 是文字优先的浏览器自动化工具。
+//
+// 拆成两个工具实例共用同一个浏览器：`browser` 只做读取（open/snapshot/
+// scroll/screenshot/back/close），`browser_act` 才做点击/输入。这样
+// Guarded/Build 档位会自动放行读取类动作，只有真正改变页面的操作才弹审批；
+// 单工具方案会让每一步（连 snapshot）都要求确认。
+type BrowserTool struct {
+	Mgr *browserManager
+	act bool
+}
+
+// NewBrowserTool 创建只读的浏览器工具（跟随应用生命周期）。
+func NewBrowserTool(lifecycle context.Context) *BrowserTool {
+	return &BrowserTool{Mgr: newBrowserManager(lifecycle)}
+}
+
+// NewBrowserActTool 创建写入类浏览器工具，共享同一个浏览器实例。
+func NewBrowserActTool(mgr *browserManager) *BrowserTool {
+	return &BrowserTool{Mgr: mgr, act: true}
+}
+
+// SetExecutableProvider 注入「读取 config.json 浏览器路径」的回调。
+func (t *BrowserTool) SetExecutableProvider(fn func() string) {
+	if t == nil || t.Mgr == nil {
+		return
+	}
+	t.Mgr.executableProvider = fn
+}
+
+func (t *BrowserTool) Metadata() tools.ToolMetadata {
+	if t.act {
+		return tools.ToolMetadata{
+			Name:           "browser_act",
+			Description:    "在已打开的网页上执行改变页面的操作：click 点击、type 输入。ref 必须来自最近一次 browser action=snapshot 的编号；页面跳转或重新 snapshot 后编号会变化。提交表单或点击按钮前先确认这是用户要做的操作。",
+			Category:       "网络检索",
+			DisplayTitle:   "浏览器操作",
+			Icon:           "mouse-pointer-click",
+			ReadOnly:       false,
+			Destructive:    false,
+			ConcurrentSafe: false,
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"action": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"click", "type"},
+						"description": "click 或 type。",
+					},
+					"ref": map[string]interface{}{
+						"type": "integer", "description": "snapshot 返回的元素编号。",
+					},
+					"text": map[string]interface{}{
+						"type": "string", "description": "action=type 时要输入的文本。",
+					},
+					"submit": map[string]interface{}{
+						"type": "boolean", "description": "action=type 时输入后是否按回车提交。",
+					},
+				},
+				"required": []string{"action", "ref"},
+			},
+		}
+	}
+	return tools.ToolMetadata{
+		Name:           "browser",
+		Description:    "用真实浏览器打开网页并读取页面。先用 action=open 打开 URL，再用 action=snapshot 获取带编号 [1] 的可交互元素与页面文本；需要点击/输入时改用 browser_act 工具。页面跳转或重新 snapshot 后编号会变化。截图用 action=screenshot（保存为可见产物，便于用户查看）。",
+		Category:       "网络检索",
+		DisplayTitle:   "浏览器",
+		Icon:           "globe",
+		ReadOnly:       true,
+		Destructive:    false,
+		ConcurrentSafe: false,
+		Parameters: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"action": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{"open", "snapshot", "scroll", "screenshot", "back", "close"},
+					"description": "要执行的动作；首次使用先 open。",
+				},
+				"url": map[string]interface{}{
+					"type": "string", "description": "action=open 时的目标地址（http/https）。",
+				},
+				"dy": map[string]interface{}{
+					"type": "integer", "description": "action=scroll 时的纵向滚动像素（正数向下）。",
+				},
+				"full_page": map[string]interface{}{
+					"type": "boolean", "description": "action=screenshot 时是否截整页。",
+				},
+			},
+			"required": []string{"action"},
+		},
+	}
+}
+
+type browserInput struct {
+	Action   string `json:"action"`
+	URL      string `json:"url"`
+	Ref      int    `json:"ref"`
+	Text     string `json:"text"`
+	Submit   bool   `json:"submit"`
+	DY       int    `json:"dy"`
+	FullPage bool   `json:"full_page"`
+}
+
+func (t *BrowserTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
+	var in browserInput
+	if err := json.Unmarshal(rawInput, &in); err != nil {
+		return "", fmt.Errorf("invalid browser input: %w", err)
+	}
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		return "", fmt.Errorf("action is required")
+	}
+	if t.Mgr == nil {
+		t.Mgr = newBrowserManager(ctx)
+	}
+
+	switch action {
+	case "open":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 open，请使用 browser")
+		}
+		return t.open(ctx, in.URL)
+	case "snapshot":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 snapshot，请使用 browser")
+		}
+		return t.snapshot(ctx)
+	case "click":
+		if !t.act {
+			return "", fmt.Errorf("点击请使用 browser_act（browser 只读取页面）")
+		}
+		return t.click(ctx, in.Ref)
+	case "type":
+		if !t.act {
+			return "", fmt.Errorf("输入请使用 browser_act（browser 只读取页面）")
+		}
+		return t.typeText(ctx, in.Ref, in.Text, in.Submit)
+	case "scroll":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 scroll，请使用 browser")
+		}
+		return t.scroll(ctx, in.DY)
+	case "screenshot":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 screenshot，请使用 browser")
+		}
+		return t.screenshot(ctx, in.FullPage)
+	case "back":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 back，请使用 browser")
+		}
+		return t.back(ctx)
+	case "close":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 close，请使用 browser")
+		}
+		t.Mgr.Close()
+		return "浏览器已关闭。", nil
+	default:
+		return "", fmt.Errorf("unknown browser action %q", in.Action)
+	}
+}
+
+func (t *BrowserTool) open(ctx context.Context, rawURL string) (string, error) {
+	target := strings.TrimSpace(rawURL)
+	if target == "" {
+		return "", fmt.Errorf("action=open 需要 url")
+	}
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		return "", fmt.Errorf("只支持 http/https 地址（拒绝 %q）", target)
+	}
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	if err := chromedp.Do(tab, chromedp.Navigate(target), chromedp.WaitReady("body"), chromedp.Sleep(200*time.Millisecond)); err != nil {
+		return "", fmt.Errorf("打开页面失败：%w", err)
+	}
+	return t.snapshot(ctx)
+}
+
+func (t *BrowserTool) snapshot(ctx context.Context) (string, error) {
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	raw, err := chromedp.Run(tab, chromedp.Evaluate[string](browserSnapshotJS))
+	if err != nil {
+		return "", fmt.Errorf("读取页面失败：%w", err)
+	}
+	var snap struct {
+		Title   string `json:"title"`
+		URL     string `json:"url"`
+		Outline string `json:"outline"`
+		Text    string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return "", fmt.Errorf("解析页面快照失败：%w", err)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "URL: %s\nTitle: %s\n\n", snap.URL, snap.Title)
+	if strings.TrimSpace(snap.Outline) != "" {
+		sb.WriteString("可交互元素（click/type 用方括号里的编号）：\n")
+		sb.WriteString(snap.Outline)
+		sb.WriteString("\n\n")
+	}
+	if strings.TrimSpace(snap.Text) != "" {
+		sb.WriteString("页面文本：\n")
+		sb.WriteString(snap.Text)
+	}
+	return clampBrowserOutput(sb.String()), nil
+}
+
+func (t *BrowserTool) click(ctx context.Context, ref int) (string, error) {
+	if ref <= 0 {
+		return "", fmt.Errorf("action=click 需要 snapshot 返回的 ref")
+	}
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	selector := fmt.Sprintf(`[data-cofellow-ref="%d"]`, ref)
+	if err := chromedp.Do(tab,
+		chromedp.Click(chromedp.CSS(selector)),
+		chromedp.Sleep(300*time.Millisecond),
+	); err != nil {
+		return "", fmt.Errorf("点击 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, err)
+	}
+	return t.snapshot(ctx)
+}
+
+func (t *BrowserTool) typeText(ctx context.Context, ref int, text string, submit bool) (string, error) {
+	if ref <= 0 {
+		return "", fmt.Errorf("action=type 需要 snapshot 返回的 ref")
+	}
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	selector := chromedp.CSS(fmt.Sprintf(`[data-cofellow-ref="%d"]`, ref))
+	if err := chromedp.Do(tab,
+		chromedp.Focus(selector),
+		chromedp.Clear(selector),
+		chromedp.SendKeys(selector, text),
+	); err != nil {
+		return "", fmt.Errorf("输入 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, err)
+	}
+	if submit {
+		if err := chromedp.Do(tab, chromedp.KeyEvent("\r"), chromedp.Sleep(400*time.Millisecond)); err != nil {
+			return "", fmt.Errorf("提交失败：%w", err)
+		}
+	}
+	return t.snapshot(ctx)
+}
+
+func (t *BrowserTool) scroll(ctx context.Context, dy int) (string, error) {
+	if dy == 0 {
+		dy = 600
+	}
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	script := fmt.Sprintf("window.scrollBy(0, %d); true", dy)
+	if _, err := chromedp.Run(tab, chromedp.Evaluate[bool](script)); err != nil {
+		return "", fmt.Errorf("滚动失败：%w", err)
+	}
+	return t.snapshot(ctx)
+}
+
+func (t *BrowserTool) screenshot(ctx context.Context, fullPage bool) (string, error) {
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	var data []byte
+	ext := ".png"
+	if fullPage {
+		// FullScreenshot 在 quality<100 时返回 JPEG，扩展名必须跟着变，
+		// 否则 MIME 探测会把它当 PNG，预览与回灌都会失败。
+		data, err = chromedp.Run(tab, chromedp.FullScreenshot(90))
+		ext = ".jpg"
+	} else {
+		data, err = chromedp.Run(tab, chromedp.CaptureScreenshot())
+	}
+	if err != nil {
+		return "", fmt.Errorf("截图失败：%w", err)
+	}
+
+	sessionID := tools.SessionFromContext(ctx)
+	dir := config.ArtifactsDir(sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("创建产物目录失败：%w", err)
+	}
+	name := fmt.Sprintf("browser-%s%s", time.Now().Format("20060102-150405.000"), ext)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("保存截图失败：%w", err)
+	}
+
+	label := "浏览器截图"
+	if info := browserPageInfo(tab); info != "" {
+		label = "浏览器截图 · " + info
+	}
+	artifact, err := tools.NewFileArtifact(path, label)
+	if err == nil {
+		tools.AddArtifact(ctx, artifact)
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "截图已保存：%s（%d KB）", path, len(data)/1024)
+	if label != "" {
+		fmt.Fprintf(&sb, "\n页面：%s", label)
+	}
+	return sb.String(), nil
+}
+
+func (t *BrowserTool) back(ctx context.Context) (string, error) {
+	tab, err := t.Mgr.ensure()
+	if err != nil {
+		return "", err
+	}
+	if err := chromedp.Do(tab, chromedp.NavigateBack(), chromedp.Sleep(300*time.Millisecond)); err != nil {
+		return "", fmt.Errorf("后退失败：%w", err)
+	}
+	return t.snapshot(ctx)
+}
+
+// browserPageInfo 读取当前页面的短标题，用于截图产物的标签。
+func browserPageInfo(tab context.Context) string {
+	raw, err := chromedp.Run(tab, chromedp.Evaluate[string](`JSON.stringify({t:document.title,u:location.href})`))
+	if err != nil {
+		return ""
+	}
+	var info struct {
+		Title string `json:"t"`
+		URL   string `json:"u"`
+	}
+	if json.Unmarshal([]byte(raw), &info) != nil {
+		return ""
+	}
+	title := strings.TrimSpace(info.Title)
+	if title == "" {
+		title = info.URL
+	}
+	return clampOneLine(title, 80)
+}
+
+func clampOneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len([]rune(s)) <= max {
+		return s
+	}
+	return string([]rune(s)[:max]) + "…"
+}
+
+func clampBrowserOutput(s string) string {
+	const max = 12000
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n…（输出过长已截断；可用 scroll 或更精确的 snapshot 继续）"
+}
+
+// browserSnapshotJS 给可交互元素打上 data-cofellow-ref 编号并输出页面文本。
+// 编号是临时的：每次 snapshot 重新分配，页面导航后旧编号失效。
+const browserSnapshotJS = `(() => {
+  const maxOutlines = 120;
+  const maxText = 6000;
+  const visible = (el) => {
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const clean = (s, max) => (s || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const selector = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="menuitem"],[contenteditable="true"],summary';
+  const nodes = Array.from(document.querySelectorAll(selector));
+  let ref = 0;
+  const lines = [];
+  for (const el of nodes) {
+    if (lines.length >= maxOutlines) break;
+    if (!visible(el)) continue;
+    ref += 1;
+    el.setAttribute('data-cofellow-ref', String(ref));
+    const tag = el.tagName.toLowerCase();
+    const type = el.getAttribute('type');
+    const name = clean(
+      el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') ||
+      el.innerText || (el.value !== undefined ? el.value : '') || el.getAttribute('title') || '', 100);
+    const href = tag === 'a' ? el.getAttribute('href') || '' : '';
+    let line = '[' + ref + '] <' + tag + (type ? ' type=' + type : '') + '>' + (name ? ' ' + name : '');
+    if (href) line += ' -> ' + clean(href, 100);
+    if (el.disabled) line += ' (disabled)';
+    lines.push(line);
+  }
+  const text = clean(document.body ? document.body.innerText : '', maxText);
+  return JSON.stringify({ title: document.title || '', url: location.href || '', outline: lines.join('\n'), text });
+})()`

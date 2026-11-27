@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"zcode-go/internal/logging"
 )
 
 // InstallOutcome 描述一次安装的结果来源，供 UI 提示与诊断使用。
@@ -30,7 +33,37 @@ func InstallFromCatalog(
 	marketplace string,
 	entry MarketplaceEntry,
 	progress func(string),
-) (*InstallOutcome, error) {
+) (outcome *InstallOutcome, err error) {
+	// 安装失败的原因（下载 404、校验不符、解压失败、缺执行位）只回给 UI 的
+	// 一次提示；落日志才能在用户事后反馈时还原。成功也记一条，便于对时间线。
+	defer func() {
+		if err == nil {
+			if outcome != nil {
+				pluginLog.Info("plugin.install.completed", "Plugin installed", logging.Fields{
+					Status: "completed",
+					Context: map[string]any{
+						"plugin":      entry.Name,
+						"marketplace": marketplace,
+						"mode":        outcome.Mode,
+					},
+				})
+			}
+			return
+		}
+		sourceType := ""
+		if entry.Source != nil {
+			sourceType = string(entry.Source.Type)
+		}
+		pluginLog.Error("plugin.install.failed", "Plugin install failed", err, logging.Fields{
+			Status: "failed",
+			Context: map[string]any{
+				"plugin":      entry.Name,
+				"marketplace": marketplace,
+				"sourceType":  sourceType,
+			},
+		})
+	}()
+
 	if store == nil {
 		return nil, fmt.Errorf("plugin store is nil")
 	}
@@ -92,7 +125,30 @@ func InstallFromCatalog(
 	case SourceTypeFile:
 		return nil, fmt.Errorf("暂不支持从单个文件安装插件: %s", entry.Source.Path)
 
-	case SourceTypeGitSubdir, SourceTypeGit, SourceTypeGitHub, SourceTypeRelative:
+	case SourceTypeRelative:
+		// 相对市场仓库根的路径：GitHub 市场按仓库归档取子目录；
+		// 本地目录市场（plugin-creator 生成的 dev 市场）则直接复制市场根下的目录。
+		if localRoot := localMarketplaceRoot(store, marketplace); localRoot != "" {
+			srcDir, err := resolveRelativePluginDir(localRoot, entry.Source.Path)
+			if err != nil {
+				return nil, err
+			}
+			progress("正在复制本地插件目录 …")
+			if err := copyDir(srcDir, destDir); err != nil {
+				return nil, fmt.Errorf("复制失败: %w", err)
+			}
+			break
+		}
+		repo, ref, subPath, err := resolveRepoSource(store, marketplace, entry)
+		if err != nil {
+			return nil, err
+		}
+		progress(fmt.Sprintf("正在从 %s 拉取 %s …", repo, displayLabel(entry)))
+		if err := installFromRepoSubdir(ctx, repo, ref, subPath, destDir, progress); err != nil {
+			return nil, err
+		}
+
+	case SourceTypeGitSubdir, SourceTypeGit, SourceTypeGitHub:
 		repo, ref, subPath, err := resolveRepoSource(store, marketplace, entry)
 		if err != nil {
 			return nil, err
@@ -197,4 +253,50 @@ func displayLabel(entry MarketplaceEntry) string {
 		return entry.DisplayName
 	}
 	return entry.Name
+}
+
+// localMarketplaceRoot 返回本地目录市场的根路径；不是本地市场时返回空串。
+func localMarketplaceRoot(store *Store, marketplace string) string {
+	if store == nil {
+		return ""
+	}
+	for _, known := range store.ListMarketplaces() {
+		if known.ID != marketplace {
+			continue
+		}
+		if known.Source.Type != SourceTypeDirectory {
+			return ""
+		}
+		path := strings.TrimSpace(known.Source.Path)
+		if path == "" {
+			path = strings.TrimSpace(known.Source.URL)
+		}
+		path = strings.TrimPrefix(path, "file://")
+		if path == "" {
+			return ""
+		}
+		if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+			return path
+		}
+		return ""
+	}
+	return ""
+}
+
+// resolveRelativePluginDir 把市场目录里的相对 source 解析成插件目录，
+// 并阻止 ../ 逃逸到市场根之外。
+func resolveRelativePluginDir(root, rel string) (string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("解析市场目录失败: %w", err)
+	}
+	target, err := filepath.Abs(filepath.Join(rootAbs, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", fmt.Errorf("解析插件目录失败: %w", err)
+	}
+	relPath, err := filepath.Rel(rootAbs, target)
+	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("插件目录越界: %s", rel)
+	}
+	return target, nil
 }

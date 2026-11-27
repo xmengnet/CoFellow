@@ -31,11 +31,69 @@ type UserConfigItem struct {
 	Required    bool   `json:"required,omitempty"`
 }
 
-// UISurface 插件声明的界面组件（纯 Go 单机版做降级展示处理）
+// UISurface 插件声明的界面组件（纯 Go 单机版做降级展示处理）。
+//
+// 真实官方插件（documents / pdf / presentations / spreadsheets）的声明是
+// `"ui": {"surfaces": [{"id", "title": {"zh-CN": …, "en-US": …}, "icon", "server", "resourceUri"}]}`；
+// 早期生态也有 `"ui": [{"id","title","path"}]` 的数组形态，两种都要能解析。
 type UISurface struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	Path  string `json:"path"`
+	Path  string `json:"path,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+	// Server 是该面板绑定的 MCP server 名；CoFellow 没有面板宿主，
+	// 投影层据此跳过「只为面板服务」的 MCP，避免依赖 ZCode 桌面端。
+	Server      string `json:"server,omitempty"`
+	ResourceURI string `json:"resourceUri,omitempty"`
+}
+
+// UnmarshalJSON 兼容 title 既可能是字符串、也可能是多语言 map。
+func (s *UISurface) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID          string          `json:"id"`
+		Title       json.RawMessage `json:"title"`
+		Path        string          `json:"path"`
+		Icon        string          `json:"icon"`
+		Server      string          `json:"server"`
+		ResourceURI string          `json:"resourceUri"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	s.ID = raw.ID
+	s.Path = raw.Path
+	s.Icon = raw.Icon
+	s.Server = raw.Server
+	s.ResourceURI = raw.ResourceURI
+	s.Title = parseLocalizedText(raw.Title)
+	return nil
+}
+
+// parseLocalizedText 把「字符串或 {locale: text}」的字段归一化成单个展示文本。
+// 取舍顺序：zh-CN → en-US / en → 任一非空值。
+func parseLocalizedText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var literal string
+	if err := json.Unmarshal(raw, &literal); err == nil {
+		return literal
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	for _, key := range []string{"zh-CN", "zh_CN", "en-US", "en_US", "en"} {
+		if v := m[key]; v != "" {
+			return v
+		}
+	}
+	for _, v := range m {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // Manifest 统一插件清单定义，自动归一化 ZCode, Claude Code 与 Codex 插件
@@ -51,7 +109,12 @@ type Manifest struct {
 	MCPServers  map[string]MCPServerConfig `json:"mcpServers,omitempty"`
 	UserConfig  map[string]UserConfigItem  `json:"userConfig,omitempty"`
 	UISurfaces  []UISurface                `json:"ui,omitempty"`
-	Raw         map[string]any             `json:"-"`
+	// Hooks 是清单内联的 hook 声明（原始事件表，由 plugin/hooks.go 归一化）。
+	// 只读：不会写回用户的 ~/.cofellow/hooks.json。
+	Hooks map[string][]PluginHookEntry `json:"-"`
+	// Agents 是清单声明的子代理目录（相对插件根）；空时按 <install>/agents 自动探测。
+	Agents []string       `json:"agents,omitempty"`
+	Raw    map[string]any `json:"-"`
 }
 
 // StoreListing 商店展示元数据（图标、官网、示例提示词等）。

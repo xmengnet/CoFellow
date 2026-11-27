@@ -1,0 +1,10 @@
+{
+  "name": "cofellow-plugin-creator",
+  "version": "0.1.0",
+  "description": "CoFellow 插件生成器：生成可安装的插件源码与本地测试市场，并指导用户在应用内完成添加、安装、更新与试用。",
+  "author": {
+    "name": "CoFellow"
+  },
+  "license": "MIT",
+  "skills": "skills"
+}

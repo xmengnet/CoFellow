@@ -100,6 +100,36 @@ func TestManifestMultiFormatDetection(t *testing.T) {
 	}
 }
 
+func TestFindManifestFile_PrefersCoFellowDir(t *testing.T) {
+	dir := t.TempDir()
+	// 同时放三份清单：自有格式必须胜出，否则同一插件在不同生态里会解析出
+	// 不同 name/version，安装记录的 ID 也会随目录顺序漂移。
+	for _, rel := range []string{
+		".cofellow-plugin/plugin.json",
+		".zcode-plugin/plugin.json",
+		".claude-plugin/plugin.json",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(full, []byte(`{"name":"sample","version":"1.0.0"}`), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	path, format, err := FindManifestFile(dir)
+	if err != nil {
+		t.Fatalf("FindManifestFile: %v", err)
+	}
+	if format != "cofellow" {
+		t.Fatalf("format = %q, want cofellow", format)
+	}
+	if filepath.ToSlash(path) != filepath.ToSlash(filepath.Join(dir, ".cofellow-plugin", "plugin.json")) {
+		t.Fatalf("path = %q", path)
+	}
+}
+
 func TestParseMarketplaceManifest(t *testing.T) {
 	catalogJSON := `{
 		"name": "zcode-plugins-official",

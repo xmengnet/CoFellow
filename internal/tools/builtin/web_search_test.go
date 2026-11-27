@@ -69,7 +69,8 @@ func TestWebSearchTool_DomainFilter(t *testing.T) {
 
 func TestWebSearchTool_DeepSeekNativeSearch(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/search" {
+		// 官方契约是 POST /v1/tools/search（不是早期猜的 /search）。
+		if r.URL.Path != "/v1/tools/search" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer test-key" {
@@ -79,6 +80,10 @@ func TestWebSearchTool_DeepSeekNativeSearch(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req["query"] != "Go 语言教程" {
 			t.Errorf("unexpected query: %v", req["query"])
+		}
+		// 官方字段名是 count；旧实现写 max_results 会被上游忽略。
+		if req["count"] == nil {
+			t.Errorf("missing count field: %v", req)
 		}
 
 		resp := map[string]interface{}{
@@ -127,6 +132,81 @@ func TestWebSearchTool_DeepSeekNativeSearch(t *testing.T) {
 		t.Errorf("blocked.com should have been filtered out: %s", out)
 	}
 }
+
+// TestWebSearchTool_DeepSeekBuiltinUsesProviderRow 钉住「内置原生」模式复用
+// 设置页 DeepSeek 来源行凭证：模型不是 DeepSeek 时也能用那一行填的 Key + 端点，
+// 且不会拿别的模型的 Key 去猜官方端点。
+func TestWebSearchTool_DeepSeekBuiltinUsesProviderRow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tools/search" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+providerRowKey {
+			t.Errorf("unexpected auth: %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"行内凭证结果","url":"https://example.com/row","summary":"来自来源行"}]}`))
+	}))
+	defer server.Close()
+
+	cfg := enabledTestWebSearchConfig()
+	cfg.Source = config.WebSearchSourceBuiltin
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == config.WebSearchProviderDeepSeek {
+			cfg.Providers[i].APIKey = providerRowKey
+			cfg.Providers[i].Endpoint = server.URL + "/v1/tools/search"
+		}
+	}
+
+	tool := NewWebSearchTool(func() (config.ModelConfig, *tools.Registry) {
+		// 当前模型是 OpenAI，与 DeepSeek 无关；凭证只来自来源行。
+		return config.ModelConfig{BaseURL: "https://api.example.com/v1", APIKey: "other-model-key"}, nil
+	})
+	tool.WebSearchConfigProvider = func() config.WebSearchConfig { return cfg }
+	tool.HTTPClient = server.Client()
+
+	out, err := tool.Execute(context.Background(), []byte(`{"query":"row credentials"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "行内凭证结果") {
+		t.Fatalf("expected provider-row credentials to be used, got: %s", out)
+	}
+}
+
+// TestWebSearchTool_BuiltinSkipsNonDeepSeekModel 钉住「不猜端点」：
+// 非 DeepSeek 模型、也没填任何 DeepSeek 凭证时，不使用官方默认端点。
+func TestWebSearchTool_BuiltinSkipsNonDeepSeekModel(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+	// 官方端点无法在测试里替换；只要调用发生就会走真实网络，这里通过
+	// HTTPClient 断言「一次请求都没发出」。
+	tool := NewWebSearchTool(func() (config.ModelConfig, *tools.Registry) {
+		return config.ModelConfig{BaseURL: server.URL, APIKey: "other-model-key", ModelName: "gpt-x"}, nil
+	})
+	tool.WebSearchConfigProvider = func() config.WebSearchConfig {
+		cfg := enabledTestWebSearchConfig()
+		cfg.Source = config.WebSearchSourceBuiltin
+		return cfg
+	}
+	tool.HTTPClient = server.Client()
+
+	out, err := tool.Execute(context.Background(), []byte(`{"query":"anything"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if called {
+		t.Fatal("non-DeepSeek model without credentials must not call any endpoint")
+	}
+	if !strings.Contains(out, "Builtin search unavailable") {
+		t.Fatalf("expected builtin unavailable notice, got: %s", out)
+	}
+}
+
+const providerRowKey = "deepseek" + "-row-key"
 
 type mockMCPTool struct {
 	name string

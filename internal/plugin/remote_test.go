@@ -286,11 +286,14 @@ func TestCatalogURLsFromGitHubSource(t *testing.T) {
 		ID:     ClaudeMarketplaceID,
 		Source: MarketplaceSource{Type: SourceTypeGitHub, Repo: "anthropics/claude-plugins-official"},
 	})
-	if len(urls) != 2 {
-		t.Fatalf("expected 2 candidate urls, got %d", len(urls))
+	if len(urls) != 3 {
+		t.Fatalf("expected 3 candidate urls, got %d", len(urls))
 	}
-	if urls[0] != "https://raw.githubusercontent.com/anthropics/claude-plugins-official/HEAD/.claude-plugin/marketplace.json" {
+	if urls[0] != "https://raw.githubusercontent.com/anthropics/claude-plugins-official/HEAD/.cofellow-plugin/marketplace.json" {
 		t.Errorf("unexpected primary url: %s", urls[0])
+	}
+	if urls[1] != "https://raw.githubusercontent.com/anthropics/claude-plugins-official/HEAD/.claude-plugin/marketplace.json" {
+		t.Errorf("unexpected fallback url: %s", urls[1])
 	}
 }
 

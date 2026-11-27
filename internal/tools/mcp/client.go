@@ -792,11 +792,25 @@ func (c *Client) Initialize(ctx context.Context) error {
 	return c.Notify("notifications/initialized", map[string]any{})
 }
 
+// ToolAnnotations 是 MCP tools/list 返回的工具注解。
+//
+// 规范里 readOnlyHint/destructiveHint 等字段是可选的；用指针区分
+// 「服务端明确声明 false」与「服务端没声明」——后者绝不能当成危险工具，
+// 否则所有 MCP 工具都会被权限层在非自主模式下拦下来。
+type ToolAnnotations struct {
+	Title           string `json:"title,omitempty"`
+	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
+}
+
 // DiscoveredTool 从 tools/list 获取的工具元数据
 type DiscoveredTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"inputSchema"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	InputSchema json.RawMessage  `json:"inputSchema"`
+	Annotations *ToolAnnotations `json:"annotations,omitempty"`
 }
 
 // ListTools 发送 tools/list 探测外部可调用的工具集合
@@ -834,17 +848,43 @@ func NewToolAdapter(client *Client, dt DiscoveredTool) *ToolAdapter {
 // NewToolAdapterAs 创建适配器；exposedName 是注册进 Registry 的名字（插件工具带命名空间前缀），
 // 服务端工具名始终取 dt.Name。
 func NewToolAdapterAs(client *Client, exposedName string, dt DiscoveredTool) *ToolAdapter {
+	meta := tools.ToolMetadata{
+		Name:           exposedName,
+		Description:    dt.Description,
+		Parameters:     dt.InputSchema,
+		ReadOnly:       false,
+		Destructive:    false,
+		ConcurrentSafe: false,
+		// MCP 工具一律按需加载：数量随服务器增长，单个会话通常只用一两个。
+		Category:   "MCP 工具",
+		Icon:       "cpu",
+		Deferrable: true,
+	}
+
+	// 只在服务端明确声明时采纳注解：
+	//   - readOnlyHint=true  → 只读，plan 模式可放行，调度器可并发；
+	//   - destructiveHint=true 且非只读 → 破坏性，权限层按档位拦截；
+	//   - 未声明保持旧行为（只读=false / 破坏性=false），避免把所有 MCP 工具
+	//     误判成写操作而在 build/edit 模式下每次都要确认。
+	if ann := dt.Annotations; ann != nil {
+		if title := strings.TrimSpace(ann.Title); title != "" {
+			meta.DisplayTitle = title
+		}
+		if ann.ReadOnlyHint != nil {
+			meta.ReadOnly = *ann.ReadOnlyHint
+		}
+		if ann.DestructiveHint != nil && !meta.ReadOnly {
+			meta.Destructive = *ann.DestructiveHint
+		}
+		if meta.ReadOnly {
+			meta.ConcurrentSafe = true
+		}
+	}
+
 	return &ToolAdapter{
 		client:     client,
 		serverName: dt.Name,
-		meta: tools.ToolMetadata{
-			Name:           exposedName,
-			Description:    dt.Description,
-			Parameters:     dt.InputSchema,
-			ReadOnly:       false,
-			Destructive:    false,
-			ConcurrentSafe: false,
-		},
+		meta:       meta,
 	}
 }
 

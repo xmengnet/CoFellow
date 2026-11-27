@@ -129,3 +129,49 @@ func TestScheduler_PreReadViolationOnEdit(t *testing.T) {
 		t.Fatalf("unexpected edit output: %s", resEdit[0].Output)
 	}
 }
+
+// mockArtifactTool 在 Execute 里登记一个产物，验证调度器把产物带进 ExecutionResult。
+type mockArtifactTool struct {
+	name  string
+	label string
+}
+
+func (m *mockArtifactTool) Metadata() tools.ToolMetadata {
+	return tools.ToolMetadata{Name: m.name, ReadOnly: true, ConcurrentSafe: true}
+}
+
+func (m *mockArtifactTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	sink := tools.ArtifactSinkFromContext(ctx)
+	if sink == nil {
+		return "", fmt.Errorf("artifact sink missing from context")
+	}
+	sink.Add(types.ToolArtifact{Kind: "image", Path: "/tmp/" + m.name + ".png", Label: m.label})
+	return "ok", nil
+}
+
+func TestScheduler_CollectsArtifactsPerCall(t *testing.T) {
+	reg := tools.NewRegistry()
+	_ = reg.Register(&mockArtifactTool{name: "shot_a", label: "first"})
+	_ = reg.Register(&mockArtifactTool{name: "shot_b", label: "second"})
+
+	sched := NewScheduler(reg, nil)
+	results, err := sched.ExecuteCalls(context.Background(), []types.ModelToolCall{
+		{ID: "c1", Name: "shot_a"},
+		{ID: "c2", Name: "shot_b"},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteCalls: %v", err)
+	}
+	for i, want := range []string{"first", "second"} {
+		if len(results[i].Artifacts) != 1 {
+			t.Fatalf("result %d artifacts = %+v, want 1", i, results[i].Artifacts)
+		}
+		got := results[i].Artifacts[0]
+		if got.Label != want || got.ID == "" {
+			t.Fatalf("result %d artifact = %+v", i, got)
+		}
+	}
+	if results[0].Artifacts[0].Path == results[1].Artifacts[0].Path {
+		t.Fatal("each call must keep its own artifact sink")
+	}
+}

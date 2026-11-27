@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+
 	"zcode-go/internal/tools"
 )
 
 // SkillTool 允许模型或用户显式调用技能，将技能指令动态注入至对话上下文
 type SkillTool struct {
+	// mu 保护 registry 指针：技能目录监听协程会热替换注册表，
+	// 工具执行（Agent 协程）同时读取，不能裸访问字段。
+	mu       sync.RWMutex
 	registry *Registry
 }
 
@@ -18,9 +23,17 @@ func NewSkillTool(reg *Registry) *SkillTool {
 	return &SkillTool{registry: reg}
 }
 
-// SetRegistry 热替换技能注册表：切换工作区后需要重新扫描该项目的技能目录。
+// SetRegistry 热替换技能注册表：切换工作区或技能目录变更后重新扫描。
 func (t *SkillTool) SetRegistry(reg *Registry) {
+	t.mu.Lock()
 	t.registry = reg
+	t.mu.Unlock()
+}
+
+func (t *SkillTool) currentRegistry() *Registry {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.registry
 }
 
 func (t *SkillTool) Metadata() tools.ToolMetadata {
@@ -65,13 +78,21 @@ func (t *SkillTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 		return "", fmt.Errorf("skill name cannot be empty")
 	}
 
-	sk, exists := t.registry.Get(skillName)
+	reg := t.currentRegistry()
+	if reg == nil {
+		return "", fmt.Errorf("skill registry is not initialized")
+	}
+
+	sk, exists := reg.Get(skillName)
 	if !exists {
 		available := make([]string, 0)
-		for _, s := range t.registry.List() {
+		for _, s := range reg.ListEnabled() {
 			available = append(available, s.Name)
 		}
 		return "", fmt.Errorf("skill %q not found. Available skills: [%s]", skillName, strings.Join(available, ", "))
+	}
+	if !sk.Enabled {
+		return "", fmt.Errorf("skill %q is disabled; enable it in 设置 → 技能 before use", skillName)
 	}
 
 	var sb strings.Builder

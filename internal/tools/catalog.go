@@ -163,6 +163,22 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			ReadOnly:     true,
 		},
 		{
+			Name:         "CronUpdate",
+			Category:     "计划自动化",
+			DisplayTitle: "CronUpdate",
+			Icon:         "calendar-cog",
+			Description:  "修改当前工作空间中已有定时任务的标题、指令或调度规则，保留原有运行历史。",
+			ReadOnly:     false,
+		},
+		{
+			Name:         "CronPauseSelf",
+			Category:     "计划自动化",
+			DisplayTitle: "CronPauseSelf",
+			Icon:         "pause-circle",
+			Description:  "在定时任务执行轮中，当停止条件满足时暂停触发本轮的自动化任务。",
+			ReadOnly:     false,
+		},
+		{
 			Name:         "CronDelete",
 			Category:     "计划自动化",
 			DisplayTitle: "CronDelete",
