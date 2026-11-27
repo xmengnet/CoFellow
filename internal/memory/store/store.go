@@ -266,6 +266,138 @@ func (s *MemoryStore) LoadIndexContent() (string, error) {
 	return string(data), nil
 }
 
+// IndexRevision 返回 MEMORY.md 的版本号（mtime，纳秒）。
+//
+// 供提示词侧判断索引是否变化：Extraction / Dream 在会话中途重写索引后，
+// 下一轮可以重读；没变化时调用方继续用缓存，保证提示词逐字稳定。
+// 文件不存在返回 0（视为「没有索引」，不必反复重试）。
+func (s *MemoryStore) IndexRevision() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	info, err := os.Stat(filepath.Join(s.baseDir, "MEMORY.md"))
+	if err != nil {
+		return 0
+	}
+	return info.ModTime().UnixNano()
+}
+
+// 索引注入的尺寸上限，与原版 ZCode 的 index-content.ts 一致：
+// 索引本身只该是「一行一条指针」，超限说明有人把正文写进了 MEMORY.md。
+const (
+	MemoryIndexLineLimit = 200
+	MemoryIndexCharLimit = 25_000
+	// 被截断处附带的首行预览上限（含省略号）。
+	memoryIndexPreviewMax = 80
+)
+
+var (
+	// 开头的 YAML frontmatter 不属于索引正文。
+	leadingFrontmatterRe = regexp.MustCompile(`(?s)^---\s*\n.*?\n---\s*\n?`)
+	// 顶层 HTML 注释对模型无意义，注入前剥掉（原版同样处理）。
+	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+)
+
+// FormattedIndexContent 返回可直接注入提示词的索引正文。
+//
+// 超限时截断并在末尾附一条警告，让模型知道「索引不全，别据此断定
+// 某条记忆不存在」。完全为空时返回空串（调用方据此跳过注入）。
+//
+// 关键：同一份文件在同一次调用里结果稳定，调用方据此保证系统提示词
+// 逐轮不变（前缀缓存的前提）。
+func (s *MemoryStore) FormattedIndexContent() (string, error) {
+	raw, err := s.LoadIndexContent()
+	if err != nil || raw == "" {
+		return "", err
+	}
+	return FormatMemoryIndexContent(raw), nil
+}
+
+// FormatMemoryIndexContent 按原版口径格式化 / 截断索引正文。
+func FormatMemoryIndexContent(content string) string {
+	// 去 BOM、统一换行，再剥掉 frontmatter 与顶层注释。
+	trimmed := strings.TrimPrefix(content, "\ufeff")
+	trimmed = strings.ReplaceAll(trimmed, "\r\n", "\n")
+	trimmed = leadingFrontmatterRe.ReplaceAllString(trimmed, "")
+	trimmed = htmlCommentRe.ReplaceAllString(trimmed, "")
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" {
+		return ""
+	}
+
+	lines := strings.Split(trimmed, "\n")
+	lineCount := len(lines)
+	charCount := len(trimmed)
+	lineTruncated := lineCount > MemoryIndexLineLimit
+	charTruncated := charCount > MemoryIndexCharLimit
+	if !lineTruncated && !charTruncated {
+		return trimmed
+	}
+
+	truncated := trimmed
+	if lineTruncated {
+		truncated = strings.Join(lines[:MemoryIndexLineLimit], "\n")
+	}
+	if len(truncated) > MemoryIndexCharLimit {
+		// 优先在字符上限处分行的位置切断，避免切在 UTF-8 中间。
+		cut := strings.LastIndex(truncated[:MemoryIndexCharLimit], "\n")
+		if cut <= 0 {
+			cut = MemoryIndexCharLimit
+		}
+		truncated = truncated[:cut]
+	}
+
+	sizeDescription := formatIndexSizeDescription(lineTruncated, charTruncated, lineCount, charCount)
+	retainedLines := 0
+	if lineTruncated {
+		retainedLines = len(strings.Split(truncated, "\n"))
+	}
+	omitted := ""
+	if rest := trimmed[len(truncated):]; rest != "" {
+		firstLine := strings.SplitN(strings.TrimPrefix(rest, "\n"), "\n", 2)[0]
+		omitted = previewIndexLine(strings.TrimSpace(firstLine))
+	}
+	omittedDescription := "the rest of the file was cut off"
+	switch {
+	case retainedLines == 0:
+		omittedDescription = fmt.Sprintf("everything after the first %d characters of line 1 was cut off", len(truncated))
+	case lineCount-retainedLines > 0:
+		omittedDescription = fmt.Sprintf("%d of %d lines were cut off, starting at line %d",
+			lineCount-retainedLines, lineCount, retainedLines+1)
+		if omitted != "" {
+			omittedDescription += fmt.Sprintf(" (%q)", omitted)
+		}
+	}
+
+	return truncated + "\n\n> WARNING: MEMORY.md is " + sizeDescription +
+		". Only part of it was loaded: " + omittedDescription +
+		". Keep index entries to one line under ~200 chars; move detail into topic files."
+}
+
+// formatIndexSizeDescription 描述索引体积，便于模型判断截断程度。
+func formatIndexSizeDescription(lineTruncated, charTruncated bool, lineCount, charCount int) string {
+	switch {
+	case charTruncated && !lineTruncated:
+		return fmt.Sprintf("%d bytes (limit: %d bytes) — index entries are too long", charCount, MemoryIndexCharLimit)
+	case lineTruncated && !charTruncated:
+		return fmt.Sprintf("%d lines (limit: %d)", lineCount, MemoryIndexLineLimit)
+	default:
+		return fmt.Sprintf("%d lines and %d bytes", lineCount, charCount)
+	}
+}
+
+// previewIndexLine 生成被截断首行的短预览；超长时停在词边界。
+func previewIndexLine(line string) string {
+	if len(line) <= memoryIndexPreviewMax {
+		return line
+	}
+	cut := strings.LastIndex(line[:memoryIndexPreviewMax], " ")
+	if cut <= 0 {
+		cut = memoryIndexPreviewMax
+	}
+	return line[:cut] + "…"
+}
+
 // updateMemoryIndexLocked 更新 MEMORY.md 中的索引行
 // DeleteMemory 删除指定记忆文件并同步从 MEMORY.md 索引中剔除对应指针行
 func (s *MemoryStore) DeleteMemory(filename string) error {

@@ -2,9 +2,12 @@ package loop
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -14,9 +17,16 @@ import (
 	"zcode-go/internal/core/machine"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/tools"
 	"zcode-go/internal/tools/scheduler"
+	"zcode-go/pkg/modelcatalog"
 )
+
+// loopLog 记录内核结算事实（轮次、模型请求、工具调用）。
+// 只记元数据与耗时，不记 prompt 正文和工具输入输出——正文归会话库所有，
+// 日志一旦落盘就难以撤回。轮次/模型/工具结算默认 info，逐条 started 为 debug。
+var loopLog = logging.New("core.loop")
 
 // ModelStepResponse 模型单步推理输出
 type ModelStepResponse struct {
@@ -68,9 +78,63 @@ type DetailedMemoryRetriever interface {
 	RecallDetails(ctx context.Context, query string) (string, []types.RecalledMemoryItem, error)
 }
 
+// MemoryIndexProvider 暴露记忆索引（MEMORY.md）正文，供系统提示词注入。
+type MemoryIndexProvider interface {
+	MemoryIndex() string
+}
+
+// MemoryIndexRevisionProvider 是 MemoryIndexProvider 的可选扩展：
+// 返回索引文件的版本号（通常用 mtime）。TurnLoop 用它判断索引是否变化：
+// 变化时不再改写 system 提示词（那会让整段前缀缓存失效），而是把差异作为
+// synthetic 尾部提醒追加到本轮历史，让 Extraction 中途新增的记忆对模型可见。
+//
+// 不实现时每轮读一次索引做差异探测。
+type MemoryIndexRevisionProvider interface {
+	MemoryIndexRevision() int64
+}
+
+// SessionMemoryRetriever 是支持「排除已召回」的检索器（推荐实现）。
+//
+// exclude 里的文件名不会进入候选清单，因此不会被 Selector 选中、也不会被
+// 读取正文。这与「先选后滤」有本质区别：后者每轮都会把同一批文件再选一遍，
+// 过滤后得到空集，表现为「有记忆但永远召回不到新的」。
+type SessionMemoryRetriever interface {
+	MemoryRetriever
+	RecallExcluding(ctx context.Context, query string, exclude map[string]bool) (string, []types.RecalledMemoryItem, error)
+}
+
+// ModelAwareSessionMemoryRetriever 是 SessionMemoryRetriever 的可选扩展：
+// 用调用方传入的模型客户端做选择器，而不是构造期绑定的全局模型。
+//
+// 同一项目下不同会话可能各选各的模型；记忆客户端按项目共享，若不把当前
+// 模型传进来，A 会话的召回会用到 B 会话（或全局）的模型。
+type ModelAwareSessionMemoryRetriever interface {
+	SessionMemoryRetriever
+	RecallExcludingWithModel(ctx context.Context, query string, exclude map[string]bool, model ModelClient) (string, []types.RecalledMemoryItem, error)
+}
+
 // MemoryExtractor 记忆异步提取器解耦接口
 type MemoryExtractor interface {
 	TriggerAsync(history []types.ModelMessage)
+}
+
+// ModelAwareMemoryExtractor 是 MemoryExtractor 的可选扩展：
+// 用本轮实际生效的模型客户端做提炼，而不是构造期绑定的全局模型。
+//
+// 会话级模型（例如 kiro）与全局模型不同时，旧实现会继续向全局模型发提炼
+// 请求：既浪费调用，又常因 30s 超时被取消，日志里表现为一串莫名其妙的
+// 20~30s 后被 499 的请求。loop 在触发提炼时优先走本接口。
+type ModelAwareMemoryExtractor interface {
+	TriggerAsyncWithModel(history []types.ModelMessage, model ModelClient)
+}
+
+// BackgroundTaskNotifier 提供后台命令的终态通知（短文本）。
+//
+// 实现方按会话 ID 路由：会话 A 拉起的后台命令，只应把完成通知交给
+// 会话 A 的下一次模型请求。返回的每条文本已经格式化好
+// （<task-notification> 包裹），loop 不再解析内容。
+type BackgroundTaskNotifier interface {
+	DrainBackgroundNotifications(sessionID, workspace string) []string
 }
 
 // ToolEvent 一次工具调用的生命周期事件，供 UI 实时渲染工具卡状态。
@@ -81,6 +145,7 @@ type ToolEvent struct {
 	Name       string
 	Input      string
 	Output     string
+	Artifacts  []types.ToolArtifact
 	Err        error
 	DurationMs int64
 }
@@ -95,13 +160,30 @@ type TurnLoopOptions struct {
 	MaxSteps   int
 	BudgetOpts corecontext.BudgetOptions
 	// Summarizer 用于模型总结式压缩；为 nil 时退回本地裁剪（EnforceBudget）。
-	Summarizer    corecontext.Summarizer
-	Retriever     MemoryRetriever
-	Extractor     MemoryExtractor
-	SystemPrompt  string
-	WorkspacePath string
-	SkillsPrompt  string
-	OnStepFinish  func(step int, resp *ModelStepResponse)
+	Summarizer corecontext.Summarizer
+	Retriever  MemoryRetriever
+	Extractor  MemoryExtractor
+	// SemanticRecall 控制是否在每轮开始自动跑召回（selector + 正文注入）。
+	//
+	// 默认 false：只注入 MEMORY.md 索引，由模型按需读取（对齐原版 ZCode 的
+	// default-index 分支）。打开后才会走两阶段召回，并受 recallState 去重与
+	// 字符预算约束。
+	SemanticRecall bool
+	// MemoryRoot 是本会话记忆库的绝对路径，仅用于系统提示词的 Memory 段。
+	// 它与 Retriever 分开：语义召回关闭时仍要让模型知道记忆库在哪里。
+	MemoryRoot string
+	// ProjectInstructions / ProjectInstructionsPath 是工作区 AGENTS.md 的正文与路径。
+	// 会话级而非全局：不同项目有自己的规则，切换工作区时必须一起换。
+	ProjectInstructions     string
+	ProjectInstructionsPath string
+	SystemPrompt            string
+	WorkspacePath           string
+	SkillsPrompt            string
+	// ToolImages 表示当前模型支持图片输入（模型配置里的 SupportsVision）。
+	// 为 true 时，工具结算后把产物图片作为合成 user 消息回灌；查不到配置时
+	// 由 loop 再用 modelcatalog 的能力位兜底。
+	ToolImages   bool
+	OnStepFinish func(step int, resp *ModelStepResponse)
 	// OnToolStart / OnToolEnd 在工具真正执行前后触发（只读批次会在同一时刻连续触发多条 start）。
 	// 回调来自执行协程，订阅方需自行处理线程安全。
 	OnToolStart func(ev ToolEvent)
@@ -116,7 +198,41 @@ type TurnLoopOptions struct {
 	ErrorClassifier func(error) (title, detail string, retryable bool)
 	// Hooks 工具生命周期事件执行器（PreToolUse / PostToolUse 等）
 	Hooks *hooks.Runner
+	// DisallowedTools 本轮禁止暴露给模型及禁止执行的工具名列表
+	// （如定时/闲时执行轮防递归创建边界）。
+	DisallowedTools []string
+	// BackgroundTasks 为 nil 时不注入后台命令通知（无头测试/旧调用路径）。
+	// 非 nil 时每一步模型请求前取走本会话已结束的后台命令短通知。
+	BackgroundTasks BackgroundTaskNotifier
+	// OnTurnStart 在每轮真正开始前同步调用（可能来自执行协程）。
+	// 宿主用它做回合边界维护：例如重新探测 MCP tools/list。实现方必须
+	// 自己保证不长时间阻塞——网络探测应另起协程。
+	OnTurnStart func()
+	// ToolLoading 决定每轮请求的工具面：
+	//   - ToolLoadingFull（默认零值）：注册表全量 schema 都发给模型（旧行为）；
+	//   - ToolLoadingDefer：只发常驻工具，Deferrable 工具仅公告名称，
+	//     模型用 ToolSearch 取回 schema 后才下发。
+	//
+	// 零值等于「全量」是刻意的：任何没显式配置的调用路径（无头测试、
+	// 旧调用方）行为保持不变，按需加载必须由宿主明确开启。
+	ToolLoading ToolLoadingMode
 }
+
+// ToolLoadingMode 是工具面加载策略。
+type ToolLoadingMode string
+
+const (
+	// ToolLoadingFull 全量下发（旧行为）。
+	ToolLoadingFull ToolLoadingMode = "full"
+	// ToolLoadingDefer 按需加载：Deferrable 工具默认只公告名称。
+	ToolLoadingDefer ToolLoadingMode = "defer"
+)
+
+// toolSearchToolName 是检索入口的工具名，与 builtin.ToolSearchToolName 一致。
+//
+// 用常量而不是 import builtin：loop 只依赖 tools 包；工具实现包反过来依赖
+// tools，把执行循环接进 builtin 会把两层绑死。
+const toolSearchToolName = "ToolSearch"
 
 // TurnLoop 协调单次用户请求的完整 Agent 自主执行循环。
 //
@@ -142,6 +258,11 @@ type TurnLoop struct {
 	modelID          string
 	modelFingerprint string
 	reasoningLevel   string
+	// modelFollowsGlobal 表示当前客户端是外部热切换写入的全局默认模型，
+	// 而不是该会话自己的选择。Runtime.ApplyConfig 在把「跟随全局」的会话
+	// runner 切到新模型时置位；执行前的 PrepareRunner 据此避免用会话里的
+	// 旧记录把刚生效的切换切回去。
+	modelFollowsGlobal bool
 
 	usageMu          sync.Mutex
 	lastUsage        types.TokenUsage
@@ -179,6 +300,34 @@ type TurnLoop struct {
 	// reactive 必须基于它压缩：请求前预压缩可能已经把历史压得很小，
 	// 再压一次只会「摘要比原文还大」，救不回真正的超窗。
 	lastRequestHistory []types.ModelMessage
+
+	// SessionStart 钩子去重状态（由 turnMu 串行保护）。
+	lastHookSessionID string
+	sessionStarted    bool
+
+	// recall 是本会话的召回累积状态（已召回文件集合 + 累积正文 + 字符数）。
+	//
+	// 每会话 TurnLoop 一个实例，因此它就是「会话级」的；由 turnMu 串行保护。
+	// 见 recall_state.go 的动机说明（重复召回 + 系统提示词逐轮变化致缓存失效）。
+	recall recallState
+
+	// sessionCtx 跟踪项目指令 / 技能清单 / 日期 / 召回正文的尾部公告状态，
+	// 让 system 只保留会话内不变的段（见 session_context.go）。
+	// 与 recall 一样由 turnMu 串行保护。
+	sessionCtx sessionContextState
+
+	// promotedTools 记录本会话里已通过 ToolSearch 提升的工具名。
+	//
+	// 作用域是「会话」而不是「轮次」：用户在同一次对话里第二次提到 PDF 时，
+	// 不应该再让模型重新搜索一遍。每个会话一个 TurnLoop（Runtime 按
+	// sessionID+workspace 缓存 runner），所以放在实例字段上天然按会话隔离。
+	// 不落盘：schema 会随插件升级变化，跨进程复用旧 schema 会让模型按
+	// 过期参数调用；重启后重新搜索一次是正确且廉价的。
+	// 由 turnMu 串行保护（只有一轮在跑）。
+	promotedTools map[string]bool
+	// announcedDeferred 记录已经向模型公告过「名称可用但 schema 未加载」的工具。
+	// 公告只插一次：每轮重复会把提醒本身变成上下文噪声（原版同一原则）。
+	announcedDeferred map[string]bool
 }
 
 // ContextBreakdown 是 types.ContextBreakdown 的别名：分类占用的唯一事实来源
@@ -196,12 +345,14 @@ func NewTurnLoop(reg *tools.Registry, model ModelClient, opts TurnLoopOptions) *
 	}
 
 	return &TurnLoop{
-		machine:   machine.NewTurnMachine(),
-		registry:  reg,
-		scheduler: sched,
-		model:     model,
-		opts:      opts,
-		loopGuard: corecontext.NewLoopGuard(3),
+		machine:           machine.NewTurnMachine(),
+		registry:          reg,
+		scheduler:         sched,
+		model:             model,
+		opts:              opts,
+		loopGuard:         corecontext.NewLoopGuard(3),
+		promotedTools:     make(map[string]bool),
+		announcedDeferred: make(map[string]bool),
 	}
 }
 
@@ -247,6 +398,14 @@ func (l *TurnLoop) SystemPrompt() string {
 	return l.opts.SystemPrompt
 }
 
+// SkillsPrompt 返回当前技能清单提示词。供热更新回归测试读取，
+// 不参与执行路径（执行时由 opts.SkillsPrompt 直接使用同一份快照）。
+func (l *TurnLoop) SkillsPrompt() string {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.opts.SkillsPrompt
+}
+
 // SetWorkspace 切换系统提示词里的工作目录（绝对路径）。
 // 工具根目录由 Runtime 同步重绑，二者必须一起变更，否则模型看到的目录与实际写入位置不一致。
 func (l *TurnLoop) SetWorkspace(path string) {
@@ -270,11 +429,50 @@ func (l *TurnLoop) ModelIdentity() (string, string) {
 }
 
 // SetMemory 热替换记忆召回与提炼器（切换项目后要换成新项目的记忆库）。
+//
+// 换检索器等价于换记忆库（切换工作区、记忆开关、模型热更都会走到这里），
+// 因此必须同时清空召回累积状态：否则项目 A 已召回的文件集合与正文会继续
+// 留在项目 B 的系统提示词里——正是「召回到别的项目记忆」的成因之一。
+//
+// 只在检索器**真的换了**时才清：执行前的 PrepareRunner 等路径会带着同一份
+// 检索器重复调用本方法，无条件清空会让会话级去重每轮失效，等于没做。
 func (l *TurnLoop) SetMemory(retriever MemoryRetriever, extractor MemoryExtractor) {
 	l.stateMu.Lock()
 	defer l.stateMu.Unlock()
+	changed := retriever != l.opts.Retriever
 	l.opts.Retriever = retriever
 	l.opts.Extractor = extractor
+	if changed {
+		// 换成 nil（关闭记忆）也要清：旧正文不该继续占着提示词。
+		l.recall.reset()
+		l.sessionCtx.resetMemory()
+	}
+}
+
+// SetSemanticRecall 切换自动语义召回。
+//
+// 切换时必须清空累积状态：关闭后旧召回正文不能继续留在系统提示词里；
+// 重新打开时也不该复用关闭期间的旧集合（记忆文件可能已经变了）。
+func (l *TurnLoop) SetSemanticRecall(enabled bool) {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	if l.opts.SemanticRecall == enabled {
+		return
+	}
+	l.opts.SemanticRecall = enabled
+	l.recall.reset()
+}
+
+// ResetContextAnnouncements 丢弃已公告的动态上下文状态。
+//
+// Retry 会截断最后一轮的历史，而日期/指令/技能/召回增量公告就在那一轮里；
+// 不重置的话 runner 认为它们「已经告诉过模型」，重试后模型可能一直看不到
+// 项目指令或技能清单。由 service.Retry 通过可选接口调用。
+func (l *TurnLoop) ResetContextAnnouncements() {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+	l.sessionCtx.reset()
+	l.recall.resetAnnounced()
 }
 
 // SetOptions 动态更新循环配置 (如技能更新或工作目录变更)。
@@ -289,6 +487,9 @@ func (l *TurnLoop) SetOptions(opts TurnLoopOptions) {
 		opts.BudgetOpts = l.opts.BudgetOpts
 	}
 	l.opts = opts
+	if opts.Hooks != nil {
+		l.scheduler.SetHooks(opts.Hooks)
+	}
 }
 
 // UpdateOptions 在保持其它字段不变的前提下增量更新配置，供 Runtime 热更新预算与步数。
@@ -352,6 +553,24 @@ func (l *TurnLoop) ModelReasoningLevel() string {
 	return l.reasoningLevel
 }
 
+// SetModelFollowsGlobal 标记当前客户端是否来自外部工具的全局模型热切换。
+//
+// 只由 Runtime.ApplyConfig 在「跟随全局」的会话 runner 被切到新全局模型时置位；
+// 任何按会话自己的选择重建客户端的路径（PrepareRunner、ApplyModelSelection、
+// 切换会话）都必须清零，否则执行前同步会误以为这是全局切换而放弃会话模型。
+func (l *TurnLoop) SetModelFollowsGlobal(follows bool) {
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	l.modelFollowsGlobal = follows
+}
+
+// ModelFollowsGlobal 返回当前客户端是否由全局模型热切换而来。
+func (l *TurnLoop) ModelFollowsGlobal() bool {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.modelFollowsGlobal
+}
+
 // SetModelInfo 设置当前模型身份（供应商 + 模型 ID），只用于使用统计的模型归属。
 // ModelClient 接口不携带身份，因此必须与 SetModel 成对调用；
 // 身份不参与网络请求，也不影响任何执行语义。
@@ -399,7 +618,11 @@ func (l *TurnLoop) LastContextBreakdown() ContextBreakdown {
 	return l.lastBreakdown
 }
 
-func (l *TurnLoop) resetUsage() {
+// resetUsage 开始新一轮的用量统计，并确定本轮 turnID。
+//
+// turnID 优先取 ctx 里 seat 注入的值：SubmitResult、事件流与落盘用量必须是同一个
+// id。ctx 没注入时（CLI/测试直接构造 TurnLoop）退回自生成，旧路径行为不变。
+func (l *TurnLoop) resetUsage(ctx context.Context) {
 	l.usageMu.Lock()
 	l.lastUsage = types.TokenUsage{}
 	l.lastPromptTokens = 0
@@ -408,7 +631,11 @@ func (l *TurnLoop) resetUsage() {
 	l.turnStartedAt = time.Now()
 	l.turnSteps = nil
 	l.turnTools = nil
-	l.turnID = fmt.Sprintf("turn_%d", l.turnStartedAt.UnixNano())
+	if id := types.TurnIDFromContext(ctx); id != "" {
+		l.turnID = id
+	} else {
+		l.turnID = fmt.Sprintf("turn_%d", l.turnStartedAt.UnixNano())
+	}
 	l.usageMu.Unlock()
 }
 
@@ -455,6 +682,35 @@ func (l *TurnLoop) TurnCompactBoundary() *types.CompactBoundary {
 	}
 	b := *l.compactBoundary
 	return &b
+}
+
+// CompactNow 手动压缩一次（/compact 的内核入口）。
+//
+// 与自动压缩共用 CompactWithSummary 与当前摘要器；不改内部历史，只返回
+// 「模型下一轮应看到的投影」与边界，由 service 写回会话。拿 turnMu 是为了
+// 避免摘要期间起跑新轮次；调用方仍需先确认会话空闲。
+func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+
+	l.stateMu.RLock()
+	opts := l.opts
+	l.stateMu.RUnlock()
+
+	if opts.Summarizer == nil {
+		return nil, nil, errors.New("当前模型没有可用的摘要器")
+	}
+	if len(history) == 0 {
+		return nil, nil, errors.New("会话为空，无需压缩")
+	}
+	projected, boundary, err := corecontext.CompactWithSummary(ctx, history, opts.BudgetOpts, opts.Summarizer, "manual")
+	if err != nil {
+		return nil, nil, err
+	}
+	if boundary == nil {
+		return nil, nil, errors.New("历史太短，无需压缩")
+	}
+	return projected, boundary, nil
 }
 
 // noteCompactTrim 把预算裁剪转换成压缩边界。
@@ -667,6 +923,34 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 			payload.ErrTitle, payload.ErrDetail, payload.Retryable = classify(turnErr)
 		}
 	}
+	// 轮次结算是排障的第一现场：耗时、步数、工具失败率与错误原文都落在
+	// 一行里，跨会话可 grep。turn_usages 只按会话可查，不能替代全局日志。
+	fields := logging.Fields{
+		SessionID: tools.SessionFromContext(ctx),
+		TurnID:    turnID,
+		Status:    string(status),
+		Duration:  time.Duration(rec.DurationMs) * time.Millisecond,
+		Context: map[string]any{
+			"steps":            len(rec.Steps),
+			"toolCalls":        rec.ToolCalls,
+			"toolErrors":       rec.ToolErrors,
+			"ttftMs":           rec.TTFTMs,
+			"inputTokens":      rec.InputTokens,
+			"outputTokens":     rec.OutputTokens,
+			"cachedTokens":     rec.CachedTokens,
+			"cacheWriteTokens": rec.CacheWriteTokens,
+			"totalTokens":      rec.TotalTokens,
+			"contextTokens":    rec.ContextTokens,
+			"estimated":        rec.Estimated,
+			"errorTitle":       payload.ErrTitle,
+			"retryable":        payload.Retryable,
+		},
+	}
+	if turnErr != nil {
+		loopLog.Error("turn.finished", "Turn failed", turnErr, fields)
+	} else {
+		loopLog.Info("turn.finished", "Turn finished", fields)
+	}
 	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, payload)
 }
 
@@ -674,13 +958,14 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 //
 // 供应商未返回 usage 时按历史估算补齐并标记 Estimated：统计页据此区分
 // 「真实账单数据」与「估算值」，不允许两者混为一档而不标注。
-func (l *TurnLoop) recordStep(start time.Time, dur time.Duration, providerID, modelID string, resp *ModelStepResponse, history []types.ModelMessage) {
+func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, providerID, modelID string, resp *ModelStepResponse, history []types.ModelMessage) types.StepUsage {
 	if resp == nil {
-		return
+		return types.StepUsage{}
 	}
 	step := types.StepUsage{
 		StartedAt:     start,
 		DurationMs:    dur.Milliseconds(),
+		TTFTMs:        ttft.Milliseconds(),
 		ProviderID:    providerID,
 		ModelID:       modelID,
 		ToolCallCount: len(resp.ToolCalls),
@@ -705,6 +990,7 @@ func (l *TurnLoop) recordStep(start time.Time, dur time.Duration, providerID, mo
 	l.usageMu.Lock()
 	l.turnSteps = append(l.turnSteps, step)
 	l.usageMu.Unlock()
+	return step
 }
 
 // recordToolResult 记录一次工具结算。
@@ -733,6 +1019,13 @@ func (l *TurnLoop) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageR
 		Tools:       append([]types.ToolCallStat(nil), l.turnTools...),
 	}
 	rec.DurationMs = rec.CompletedAt.Sub(rec.StartedAt).Milliseconds()
+
+	// 首字时间取本轮第一次模型请求：它最接近用户按回车后等待的那一段。
+	// 第一步只出工具调用（没有正文/思考增量）时保持 0，界面不渲染，
+	// 不用后续步骤的数字冒充整轮首字时间。
+	if len(rec.Steps) > 0 {
+		rec.TTFTMs = rec.Steps[0].TTFTMs
+	}
 
 	for _, step := range rec.Steps {
 		rec.InputTokens += step.InputTokens
@@ -799,21 +1092,36 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	l.steerMsgs = nil
 	l.steerMu.Unlock()
 
-	l.resetUsage()
+	l.resetUsage(ctx)
 	l.resetTurnAdded()
 	opts := l.optionsSnapshot()
+	if opts.OnTurnStart != nil {
+		opts.OnTurnStart()
+	}
+	if opts.WorkspacePath != "" {
+		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)
+	}
 	turnStart := time.Now()
 
 	// 轮次身份在 resetUsage 里刚生成；事件需要它来给 Seq 分轮。
 	// 只有轮次生命周期事件带 TurnID，正文增量不带（它属于当前轮）。
 	turnID := l.turnIDSnapshot()
+	shouldRunStopHook := false
 	defer func() {
 		status := types.TurnUsageCompleted
 		if err != nil {
 			status = types.TurnUsageError
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, ErrInterrupted) {
 				status = types.TurnUsageCancelled
 			}
+		}
+		if shouldRunStopHook && opts.Hooks != nil {
+			stopCtx := context.WithoutCancel(ctx)
+			_, _ = opts.Hooks.Run(stopCtx, hooks.EventStop, hooks.HookPayload{
+				SessionID:  tools.SessionFromContext(ctx),
+				CWD:        opts.WorkspacePath,
+				StopReason: string(status),
+			})
 		}
 		l.emitTurnFinished(ctx, turnID, status, err)
 	}()
@@ -830,14 +1138,46 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}
 
 	userPrompt := userContent.PlainText()
+	// 轮次开始也落日志：与 turn.finished 成对，进程崩溃时能看出最后跑到哪一轮。
+	// inputChars 只记长度，不记正文——正文归会话库所有。
+	loopLog.Info("turn.started", "Turn started", logging.Fields{
+		SessionID: tools.SessionFromContext(ctx),
+		TurnID:    turnID,
+		Status:    "started",
+		Context: map[string]any{
+			"providerId": providerID,
+			"modelId":    modelID,
+			"inputChars": len(userPrompt),
+		},
+	})
+
+	// 1.5 会话与提交生命周期钩子（SessionStart / UserPromptSubmit）
+	hookContexts, hookErr := l.runPreTurnHooks(ctx, opts, userPrompt, history, userContent)
+	if hookErr != nil {
+		_ = l.machine.Transition(machine.PhaseError)
+		return history, hookErr
+	}
+	shouldRunStopHook = true
 
 	// 2. 记忆两阶段检索 (Pre-turn Memory Recall)
+	//
+	// 会话级去重：只召回本会话尚未注入过的记忆，新命中追加到累积块。
+	// 没有新命中时累积块逐字不变，系统提示词因此稳定（前缀缓存可命中）。
 	var recalledBlock string
 	var recalledItems []types.RecalledMemoryItem
-	if opts.Retriever != nil {
+	if opts.SemanticRecall && opts.Retriever != nil && !l.recall.exhausted() {
 		// 记忆召回是内部辅助调用，剥离 TurnSink 避免选择器流式输出污染父轮正文。
 		recallCtx := types.WithoutTurnSink(ctx)
-		if detailed, ok := opts.Retriever.(DetailedMemoryRetriever); ok {
+		if aware, ok := opts.Retriever.(ModelAwareSessionMemoryRetriever); ok {
+			// 选择器用该会话此刻的模型；记忆客户端本身仍按项目共享。
+			recalled, items, _ := aware.RecallExcludingWithModel(recallCtx, userPrompt, l.recall.excludeSet(), l.GetModel())
+			recalledBlock = recalled
+			recalledItems = items
+		} else if detailed, ok := opts.Retriever.(SessionMemoryRetriever); ok {
+			recalled, items, _ := detailed.RecallExcluding(recallCtx, userPrompt, l.recall.excludeSet())
+			recalledBlock = recalled
+			recalledItems = items
+		} else if detailed, ok := opts.Retriever.(DetailedMemoryRetriever); ok {
 			recalled, items, _ := detailed.RecallDetails(recallCtx, userPrompt)
 			recalledBlock = recalled
 			recalledItems = items
@@ -855,27 +1195,47 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			}
 		}
 		if recalledBlock != "" && len(recalledItems) > 0 {
+			// 未实现会话去重的 Retriever 也可能返回重复条目，这里再过一遍：
+			// 已召回的文件名不再计入本轮，避免累积块里出现同一份正文两遍。
+			recalledItems = l.recall.filterNew(recalledItems)
+			l.recall.add(recalledBlock, recalledItems)
 			types.EmitTurnEventFor(ctx, turnID, types.EventMemoryRecalled, types.MemoryRecalledPayload{
 				Items: recalledItems,
 			})
 		}
 	}
+	// 注入的永远是累积块（本轮无新命中时保持不变）。
+	memoryBlock := l.recall.block
 
-	// 3. 系统提示词自动装配与动态记忆挂载 (当显式配置 SystemPrompt、技能或检索到记忆时注入)
-	hasSystem := len(history) > 0 && history[0].Role == types.RoleSystem
-	if !hasSystem && (opts.SystemPrompt != "" || recalledBlock != "" || opts.SkillsPrompt != "") {
-		sysMsg := corecontext.AssembleSystemPromptWithSkills(
-			opts.SystemPrompt,
-			opts.WorkspacePath,
-			recalledBlock,
-			opts.SkillsPrompt,
-		)
-		history = append([]types.ModelMessage{sysMsg}, history...)
-	} else if hasSystem && recalledBlock != "" {
-		existingSys := history[0].Content.Text
-		if !strings.Contains(existingSys, recalledBlock) {
-			history[0].Content.Text = existingSys + "\n\n" + recalledBlock
+	// 2.5 记忆索引：让模型知道「有哪些记忆存在」。
+	// 索引与召回正文是两个层次：索引始终注入（语义召回关闭时它是模型主动查
+	// 记忆的唯一目录），正文只在打开语义召回时按 query 精选。
+	var memoryIndex string
+	if opts.Retriever != nil {
+		if p, ok := opts.Retriever.(MemoryIndexProvider); ok {
+			memoryIndex = l.recall.memoryIndex(p)
 		}
+	}
+	// Memory 段包含：记忆系统说明 + MEMORY.md 索引。
+	// 召回正文不在这里：它属于会变化的动态上下文，统一走尾部公告，
+	// 否则每召回一条新记忆都会让 system 前缀失效。
+	systemMemory := corecontext.BuildMemorySection(opts.MemoryRoot, memoryIndex, "")
+
+	// 3. 系统提示词自动装配：只放会话内不变的段。
+	//
+	// 项目指令、技能清单、日期、召回正文都由下面的尾部公告下发（首轮全量、
+	// 之后只发变化）。它们以前拼在 system 里，任何一项变化都会让整段请求
+	// 前缀失效；现在 system 在会话内逐字稳定，缓存可以持续命中。
+	hasSystem := len(history) > 0 && history[0].Role == types.RoleSystem
+	if !hasSystem && (opts.SystemPrompt != "" || systemMemory != "") {
+		sysMsg := corecontext.AssembleSystemPromptWithSections(corecontext.SystemPromptSections{
+			Base:            opts.SystemPrompt,
+			WorkspacePath:   opts.WorkspacePath,
+			MemoryRoot:      opts.MemoryRoot,
+			MemoryIndex:     memoryIndex,
+			OmitCurrentDate: true,
+		})
+		history = append([]types.ModelMessage{sysMsg}, history...)
 	}
 
 	// 4. 幂等追加用户消息 (防止外部重复追加；按内容比较以支持附件块)
@@ -893,6 +1253,50 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			CreatedAt: time.Now(),
 		})
 	}
+	if len(hookContexts) > 0 {
+		history = append(history, types.ModelMessage{
+			Role:      types.RoleUser,
+			Content:   types.NewTextContent("[System Note: Hook context]\n" + strings.Join(hookContexts, "\n\n")),
+			CreatedAt: time.Now(),
+		})
+	}
+
+	// 动态上下文（项目指令 / 技能清单 / 日期 / 召回正文）以尾部公告下发：
+	// 首轮全量，之后只发变化。它必须落在本轮用户消息之后：seat 在调用前已经
+	// 把用户消息放进 historyBefore，落盘顺序永远是「用户消息 → turnAdded」，
+	// 公告换个位置就会让下一轮的请求前缀与落盘顺序不一致。
+	// 历史里已有 system（压缩后）时，Memory 说明也在公告里补发，绝不改写 history[0]。
+	announceMemory := ""
+	if hasSystem {
+		announceMemory = systemMemory
+	}
+	if text := l.sessionCtx.announcements(opts, memoryBlock, announceMemory, time.Now()); text != "" {
+		note := types.ModelMessage{
+			Role:      types.RoleUser,
+			Content:   types.NewTextContent(text),
+			Synthetic: true,
+			CreatedAt: time.Now(),
+		}
+		history = append(history, note)
+		l.noteAdded(note)
+	}
+
+	// 记忆索引在会话内冻结（见 recallState.memoryIndex），Extraction 中途
+	// 新增的记忆只作为尾部提醒告知模型：追加一条 synthetic user 消息并落盘。
+	// 落盘是必须的——下一轮请求要从历史里读到同一段字节，否则这里少一条
+	// 消息会让上一轮的工具结果整段落在缓存前缀之外；synthetic 不进 UI。
+	if p, ok := opts.Retriever.(MemoryIndexProvider); ok {
+		if delta := l.recall.indexDelta(p); delta != "" {
+			note := types.ModelMessage{
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent(delta),
+				Synthetic: true,
+				CreatedAt: time.Now(),
+			}
+			history = append(history, note)
+			l.noteAdded(note)
+		}
+	}
 
 	stepCount := 0
 	// stepLimitNoticed 保证步数提醒整轮只插一次。
@@ -907,8 +1311,24 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	// 本轮工具快照：文件/检索/命令工具的根绑定在实例上，并行会话必须各自一份
 	// （kernel-ui-decoupling-spec.md §5 方案 A）。工作区相同与否都取快照——
 	// 判定「是否同工作区」会让两条路径的语义分叉，而拷贝 20 余项可以忽略。
-	turnRegistry := l.registry.For(opts.WorkspacePath)
-	toolDefs := turnRegistry.List()
+	disallowed := append([]string(nil), opts.DisallowedTools...)
+	if tools.AutomationIDFromContext(ctx) == "" {
+		// CronPauseSelf 仅对定时任务执行轮可见；普通用户轮与闲时轮统一隐藏。
+		disallowed = append(disallowed, "CronPauseSelf")
+	}
+	turnRegistry := l.registry.For(opts.WorkspacePath).Without(disallowed...)
+	// 按需加载的会话状态：promoted 跨轮保留（同一对话第二次提到 PDF 不该重搜一次），
+	// announced 同理只公告一次。先清掉已下线插件的记录，避免重新启用后
+	// 让模型拿到一个没有 schema 的名字（见 pruneRetiredTools）。
+	allMetas := turnRegistry.List()
+	pruneRetiredTools(allMetas, l.promotedTools, l.announcedDeferred)
+	deferredNames := deferrableSet(allMetas)
+	selection := selectTurnToolDefs(allMetas, opts.ToolLoading, l.promotedTools)
+	toolDefs := selection.defs
+	// toolSurfaceLocked 标记本轮已因 ErrLockTurnTools 锁死工具面。
+	// 每步会重算 toolDefs（按需加载下提升的新工具要立刻进入请求），
+	// 没有这个闩锁时重算会把「锁死」覆盖回去，产品边界失效。
+	toolSurfaceLocked := false
 
 	for {
 		select {
@@ -957,10 +1377,52 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if !stepLimitNoticed && opts.MaxSteps > 0 && stepCount > opts.MaxSteps {
 			stepLimitNoticed = true
 			history = append(history, stepLimitReminderMessage(stepCount, opts.MaxSteps))
+			// 软提醒只插一次，但「跑到第几步才触发」是判断长任务/死循环的依据。
+			loopLog.Warn("step.limit", "Step reminder threshold exceeded", logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "waiting",
+				Context: map[string]any{
+					"steps":     stepCount,
+					"threshold": opts.MaxSteps,
+				},
+			})
 		}
 		if pendingReminder != "" {
 			history = append(history, loopGuardReminderMessage(pendingReminder))
 			pendingReminder = ""
+		}
+		// 后台命令终态通知：只在请求前注入短文本（任务 ID/状态/输出路径），
+		// 完整输出留在文件里由模型按需 Read。与 steer 一样落盘，
+		// 避免下一次请求的前缀与本次不一致而击穿 prompt 缓存。
+		if opts.BackgroundTasks != nil {
+			for _, note := range opts.BackgroundTasks.DrainBackgroundNotifications(
+				tools.SessionFromContext(ctx), opts.WorkspacePath,
+			) {
+				msg := types.ModelMessage{
+					Role:      types.RoleUser,
+					Content:   types.NewTextContent(note),
+					Synthetic: true,
+					CreatedAt: time.Now(),
+				}
+				history = append(history, msg)
+				l.noteAdded(msg)
+			}
+		}
+		// 按需加载公告：模型唯一能知道「这些工具存在、但 schema 未加载」的渠道。
+		// 只在有新出现的延迟工具时插入一次，已有记录的不重复（每轮重播会把
+		// 提醒本身变成上下文噪声），已提升的也不再公告（下一步就能直接调用）。
+		// 工具面每步重算：本步之前若有 ToolSearch 提升，新工具必须立刻进入
+		// 请求，否则模型要再搜一次才能调用。
+		if opts.ToolLoading == ToolLoadingDefer && !toolSurfaceLocked {
+			selection = selectTurnToolDefs(allMetas, opts.ToolLoading, l.promotedTools)
+			toolDefs = selection.defs
+			if announcement, fresh := deferredAnnouncement(selection.deferred, l.promotedTools, l.announcedDeferred); announcement != "" {
+				history = append(history, loopGuardReminderMessage(announcement))
+				for _, name := range fresh {
+					l.announcedDeferred[name] = true
+				}
+			}
 		}
 
 		// 状态机：进入 AwaitingModelResponse
@@ -981,7 +1443,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// adapter 装了 sink 才能收到增量，召回选择器/记忆提炼器/定时任务的 ctx
 		// 都没有 sink，它们的输出因此天然静默。
 		// 子代理的 ctx 从本 ctx 派生，但 emitText 先判 agent scope，所以不会被误判成父轮。
-		resp, err := client.Chat(ctx, history, toolDefs)
+		// 首字时间：装饰 ctx 里的 TurnSink 观测第一个正文/思考增量自动到达的时刻。
+		// 不改三个协议实现——sink 是它们的共同出口，TTFT 与协议无关。
+		// 只看 text/reasoning：tool.start 要等整段响应解析完才发，算进去会把
+		// 「生成完整工具调用 JSON 的时间」误报成首字时间。
+		var firstToken firstTokenMark
+		callCtx := withFirstTokenSink(ctx, &firstToken)
+		resp, err := client.Chat(callCtx, history, toolDefs)
 		stepDuration := time.Since(stepStart)
 		if err != nil && isContextOverflowError(err) && !reactiveAttempted {
 			// Reactive compact：模型明确报「上下文超窗」时，压缩一次并重放当前 step。
@@ -1022,6 +1490,25 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				history = append(history, assistantMsg)
 				l.noteAdded(assistantMsg)
 			}
+			// 模型请求失败/被打断都要留证据：重试次数、耗时与错误原文只在
+			// 这里能看到，UI 只显示分类后的文案。
+			event, status := "model.request.failed", "failed"
+			level := logging.LevelError
+			if errors.Is(err, context.Canceled) || errors.Is(err, ErrInterrupted) {
+				event, status = "model.request.cancelled", "cancelled"
+				level = logging.LevelWarn
+			}
+			loopLog.Log(level, event, "Model request ended with error", err, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    status,
+				Duration:  stepDuration,
+				Context: map[string]any{
+					"providerId": providerID,
+					"modelId":    modelID,
+					"step":       stepCount,
+				},
+			})
 			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
 		}
 		// 2xx 但没有正文、工具调用和 usage：供应商可能返回了空 choices，
@@ -1034,11 +1521,49 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			if trimmed := strings.TrimSpace(resp.FinishReason); trimmed != "" {
 				reason += "；finish_reason=" + trimmed
 			}
+			loopLog.Log(logging.LevelWarn, "model.response.empty", "Model returned an empty response", nil, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "failed",
+				Duration:  stepDuration,
+				Context: map[string]any{
+					"providerId":   providerID,
+					"modelId":      modelID,
+					"step":         stepCount,
+					"finishReason": resp.FinishReason,
+				},
+			})
 			return history, fmt.Errorf("%s", reason)
 		}
 		l.recordUsage(resp.Usage)
 		l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
-		l.recordStep(stepStart, stepDuration, providerID, modelID, resp, history)
+		step := l.recordStep(stepStart, stepDuration, firstToken.duration(stepStart), providerID, modelID, resp, history)
+		// 逐次调用结算先于整轮结算发出：调用轨迹在轮次运行中就能显示
+		// IN/OUT、模型与真实耗时，而不是等 turn.finished 才有数字。
+		types.EmitTurnEventFor(ctx, turnID, types.EventModelStep, step)
+		// 模型请求结算落日志：耗时/首字/用量/重试后成败，排查 400/429 与
+		// 「模型轮次很慢」时不必再临时加 print。
+		loopLog.Info("model.request.completed", "Model request completed", logging.Fields{
+			SessionID: tools.SessionFromContext(ctx),
+			TurnID:    turnID,
+			Status:    "completed",
+			Duration:  time.Duration(step.DurationMs) * time.Millisecond,
+			Context: map[string]any{
+				"providerId":       step.ProviderID,
+				"modelId":          step.ModelID,
+				"step":             stepCount,
+				"ttftMs":           step.TTFTMs,
+				"inputTokens":      step.InputTokens,
+				"outputTokens":     step.OutputTokens,
+				"cachedTokens":     step.CachedTokens,
+				"cacheWriteTokens": step.CacheWriteTokens,
+				"contextTokens":    step.ContextTokens,
+				"totalTokens":      step.TotalTokens,
+				"toolCallCount":    step.ToolCallCount,
+				"estimated":        step.Estimated,
+				"finishReason":     resp.FinishReason,
+			},
+		})
 
 		// 重复调用只提醒、不熔断。
 		//
@@ -1085,7 +1610,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 			// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
 			if opts.Extractor != nil {
-				opts.Extractor.TriggerAsync(history)
+				// 会话模型可能已被 PrepareRunner 切成另一家供应商：提炼要用
+				// 本轮真正跑过的客户端，否则会向全局模型白发一次请求。
+				if aware, ok := opts.Extractor.(ModelAwareMemoryExtractor); ok {
+					aware.TriggerAsyncWithModel(history, l.GetModel())
+				} else {
+					opts.Extractor.TriggerAsync(history)
+				}
 			}
 
 			return history, nil
@@ -1133,6 +1664,18 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		//     并行时不会串台（UI 用 SessionID 区分）。
 		// 子代理的 child loop 没有 sink，所以不会重复上报到父会话。
 		for _, c := range resp.ToolCalls {
+			// 逐条 started 只在 debug 打开：一批只读工具会瞬间刷出十几条，
+			// 默认 info 下用 completed 的 duration 就足以定位慢调用。
+			loopLog.Debug("tool.call.started", "Tool call started", logging.Fields{
+				SessionID:  tools.SessionFromContext(ctx),
+				TurnID:     turnID,
+				ToolCallID: c.ID,
+				Status:     "started",
+				Context: map[string]any{
+					"toolName": c.Name,
+					"step":     stepCount,
+				},
+			})
 			if opts.OnToolStart != nil {
 				opts.OnToolStart(ToolEvent{
 					Step:   stepCount,
@@ -1155,6 +1698,30 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		allowedIndex := make([]int, 0, len(resp.ToolCalls))
 		results := make([]scheduler.ExecutionResult, len(resp.ToolCalls))
 		for i, c := range resp.ToolCalls {
+			// 工具面已锁死（ErrLockTurnTools）时，任何工具调用都必须拒绝：
+			// 本轮只允许一次纯文本答复，不能让模型通过「先 ToolSearch 再调用」
+			// 或者碰巧已提升的工具绕过这条产品边界。
+			if toolSurfaceLocked {
+				results[i] = scheduler.ExecutionResult{
+					ToolCallID: c.ID,
+					ToolName:   c.Name,
+					Output:     "本轮工具面已锁定：该操作触发了不可恢复的产品边界，请直接用文字回复用户。",
+					Error:      fmt.Errorf("tool surface locked"),
+				}
+				continue
+			}
+			// 按需加载的拦截：模型可能从公告里知道名字就直接调用，但请求里
+			// 没有该工具的 schema。这时必须拒绝并把「先 ToolSearch」写进结果，
+			// 否则上游会按缺失参数报校验错误，模型会误以为工具坏了并反复重试。
+			if reason, deferred := deferredCallRejection(c.Name, deferredNames, l.promotedTools); deferred {
+				results[i] = scheduler.ExecutionResult{
+					ToolCallID: c.ID,
+					ToolName:   c.Name,
+					Output:     reason,
+					Error:      fmt.Errorf("deferred tool: %s", reason),
+				}
+				continue
+			}
 			if decisions[i].Kind == permission.Allow {
 				allowedCalls = append(allowedCalls, c)
 				allowedIndex = append(allowedIndex, i)
@@ -1187,6 +1754,23 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 先写 ToolResult 再返回错误：中断/失败也要让历史保持闭合，
 		// 否则下一条用户消息会带着悬空 ToolCall 发给模型。
 		l.appendToolBatch(ctx, turnID, &history, opts, stepCount, resp.ToolCalls, results)
+		// ToolSearch 成功执行后把本次命中的工具标记为「已提升」：
+		// 下一步它们会作为完整定义进入请求，模型按名字直接调用即可。
+		if opts.ToolLoading == ToolLoadingDefer {
+			l.promoteToolResults(results)
+		}
+		for _, res := range results {
+			if errors.Is(res.Error, tools.ErrLockTurnTools) {
+				// 命中不可恢复产品边界（如 20 条上限）：锁定后续工具面，只允许一次纯文本答复。
+				//
+				// 必须按**注册表全量**锁，而不是本轮 toolDefs：按需加载下 toolDefs
+				// 只是可见子集，用它锁定会留下大量仍可执行但不再声明的工具。
+				turnRegistry = turnRegistry.Without(toolNamesOfDefs(allMetas)...)
+				toolDefs = nil
+				toolSurfaceLocked = true
+				break
+			}
+		}
 		if schedErr != nil {
 			_ = l.machine.Transition(machine.PhaseError)
 			return history, fmt.Errorf("tool scheduler execution failed: %w", interruptErr(schedErr))
@@ -1232,6 +1816,85 @@ func loopGuardReminderMessage(reason string) types.ModelMessage {
 		Content:   types.NewTextContent("[System Note: " + reason + "]"),
 		CreatedAt: time.Now(),
 	}
+}
+
+// runPreTurnHooks 在轮次正式开始前运行 SessionStart（仅首轮）与 UserPromptSubmit 钩子。
+// UserPromptSubmit 返回 deny 时阻断本轮；additionalContext 会作为本轮上下文注入给模型。
+func (l *TurnLoop) runPreTurnHooks(
+	ctx context.Context,
+	opts TurnLoopOptions,
+	userPrompt string,
+	history []types.ModelMessage,
+	userContent types.ModelMessageContent,
+) ([]string, error) {
+	if opts.Hooks == nil {
+		return nil, nil
+	}
+	sessionID := tools.SessionFromContext(ctx)
+	var contexts []string
+
+	if l.shouldFireSessionStart(sessionID, history, userContent) {
+		dec, _ := opts.Hooks.Run(ctx, hooks.EventSessionStart, hooks.HookPayload{
+			SessionID: sessionID,
+			CWD:       opts.WorkspacePath,
+		})
+		if dec != nil && strings.TrimSpace(dec.AdditionalContext) != "" {
+			contexts = append(contexts, strings.TrimSpace(dec.AdditionalContext))
+		}
+	}
+
+	dec, _ := opts.Hooks.Run(ctx, hooks.EventUserPromptSubmit, hooks.HookPayload{
+		SessionID: sessionID,
+		CWD:       opts.WorkspacePath,
+		Prompt:    userPrompt,
+	})
+	if dec != nil {
+		if dec.Decision == "deny" {
+			reason := strings.TrimSpace(dec.Reason)
+			if reason == "" {
+				reason = "blocked by UserPromptSubmit hook"
+			}
+			return nil, fmt.Errorf("blocked by UserPromptSubmit hook: %s", reason)
+		}
+		if strings.TrimSpace(dec.AdditionalContext) != "" {
+			contexts = append(contexts, strings.TrimSpace(dec.AdditionalContext))
+		}
+	}
+	return contexts, nil
+}
+
+func (l *TurnLoop) shouldFireSessionStart(sessionID string, history []types.ModelMessage, userContent types.ModelMessageContent) bool {
+	if !isFirstSessionTurn(history, userContent) {
+		return false
+	}
+	if sessionID != "" {
+		if l.lastHookSessionID == sessionID {
+			return false
+		}
+		l.lastHookSessionID = sessionID
+		return true
+	}
+	if l.sessionStarted {
+		return false
+	}
+	l.sessionStarted = true
+	return true
+}
+
+func isFirstSessionTurn(history []types.ModelMessage, userContent types.ModelMessageContent) bool {
+	prior := history
+	if len(prior) > 0 {
+		last := prior[len(prior)-1]
+		if last.Role == types.RoleUser && types.EqualContent(last.Content, userContent) {
+			prior = prior[:len(prior)-1]
+		}
+	}
+	for _, m := range prior {
+		if m.Role == types.RoleUser || m.Role == types.RoleAssistant {
+			return false
+		}
+	}
+	return true
 }
 
 // optionsSnapshot 在一次轮次开始时复制配置，避免执行中途被 setter 改写。
@@ -1318,6 +1981,14 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registr
 // 防御：results 可能短于 calls（例如中断路径只补齐了一部分），
 // 此时为缺位调用补一条「无结果」记录，绝不让 ToolResult 数量少于 ToolCall。
 func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *[]types.ModelMessage, opts TurnLoopOptions, step int, calls []types.ModelToolCall, results []scheduler.ExecutionResult) {
+	// 视觉模型才能在整批结算后追加图片消息；模型身份来自当前生效的客户端
+	// （SetModelInfo 与 SetModel 成对更新，会话级模型切换也覆盖）。
+	visionEnabled := opts.ToolImages
+	if providerID, modelID := l.ModelIdentity(); !visionEnabled && modelcatalog.ImageSupported(providerID, modelID) {
+		visionEnabled = true
+	}
+	var imageArtifacts []types.ToolArtifact
+
 	for i, c := range calls {
 		var res scheduler.ExecutionResult
 		if i < len(results) {
@@ -1348,6 +2019,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 				CallID:     res.ToolCallID,
 				Name:       res.ToolName,
 				Output:     res.Output,
+				Artifacts:  res.Artifacts,
 				Err:        res.Error,
 				DurationMs: res.DurationMs,
 			})
@@ -1360,11 +2032,30 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 			Name:       res.ToolName,
 			Output:     res.Output,
 			Err:        errText,
+			Artifacts:  res.Artifacts,
 			DurationMs: res.DurationMs,
 		})
 		// 工具结算写入本轮明细：调用次数与失败率/耗时都从这里来，
 		// 与 UI 的 OnToolEnd 回调分开记录（回调可缺失，统计不能因此丢数据）。
 		l.recordToolResult(res.ToolName, res.Error != nil, res.DurationMs)
+		// 工具结算落日志：只记工具名、耗时和错误，不记入参与输出。
+		toolFields := logging.Fields{
+			SessionID:  tools.SessionFromContext(ctx),
+			TurnID:     turnID,
+			ToolCallID: res.ToolCallID,
+			Status:     "completed",
+			Duration:   time.Duration(res.DurationMs) * time.Millisecond,
+			Context: map[string]any{
+				"toolName": res.ToolName,
+				"step":     step,
+			},
+		}
+		if res.Error != nil {
+			toolFields.Status = "failed"
+			loopLog.Log(logging.LevelWarn, "tool.call.failed", "Tool call failed", res.Error, toolFields)
+		} else {
+			loopLog.Info("tool.call.completed", "Tool call completed", toolFields)
+		}
 		toolMsg := types.ModelMessage{
 			Role:       types.RoleTool,
 			ToolCallID: res.ToolCallID,
@@ -1372,11 +2063,93 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 				IsText: true,
 				Text:   res.Output,
 			},
+			Artifacts: res.Artifacts,
 			CreatedAt: time.Now(),
 		}
 		*history = append(*history, toolMsg)
 		l.noteAdded(toolMsg)
+
+		// 视觉模型的图片回灌在整批 tool 结果写完后统一追加：
+		// OpenAI 要求同一批 tool_calls 的 tool 消息连续，不能在两条 tool
+		// 消息之间插 user 消息，否则请求会 400。
+		if visionEnabled {
+			imageArtifacts = append(imageArtifacts, res.Artifacts...)
+		}
 	}
+
+	if visionEnabled && len(imageArtifacts) > 0 {
+		if imageMsg, ok := buildToolImageMessage("", imageArtifacts); ok {
+			*history = append(*history, imageMsg)
+			l.noteAdded(imageMsg)
+		}
+	}
+}
+
+const (
+	// maxToolImagesPerCall 限制一次工具结算回灌的图片数量，避免多图任务烧预算。
+	maxToolImagesPerCall = 2
+	// maxToolImageBytes 限制单张图片大小；超过则只保留产物卡，不发给模型。
+	maxToolImageBytes = 6 << 20
+)
+
+// buildToolImageMessage 把工具产物里的图片拼成一条合成 user 消息。
+// 只有图片产物、文件存在且不超过大小上限时才生成；否则返回 false。
+func buildToolImageMessage(toolName string, artifacts []types.ToolArtifact) (types.ModelMessage, bool) {
+	blocks := make([]types.ContentBlock, 0, maxToolImagesPerCall+1)
+	included := 0
+	for _, artifact := range artifacts {
+		if included >= maxToolImagesPerCall {
+			break
+		}
+		if artifact.Kind != "image" || strings.TrimSpace(artifact.Path) == "" {
+			continue
+		}
+		stat, err := os.Stat(artifact.Path)
+		if err != nil || !stat.Mode().IsRegular() || stat.Size() > maxToolImageBytes {
+			continue
+		}
+		raw, err := os.ReadFile(artifact.Path)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		mediaType := strings.TrimSpace(artifact.MIME)
+		if mediaType == "" {
+			mediaType = "image/png"
+		}
+		label := strings.TrimSpace(artifact.Label)
+		if label == "" {
+			label = strings.TrimSpace(artifact.Name)
+		}
+		if label == "" {
+			label = filepath.Base(artifact.Path)
+		}
+		if included == 0 {
+			intro := "工具产出了图片产物，请结合图片回答（原图也保存在工具卡的产物中）："
+			if source := strings.TrimSpace(toolName); source != "" {
+				intro = fmt.Sprintf("工具 %s 产出了图片产物，请结合图片回答（原图也保存在工具卡的产物中）：", source)
+			}
+			blocks = append(blocks, types.ContentBlock{
+				Type: types.BlockText,
+				Text: intro,
+			})
+		}
+		blocks = append(blocks, types.ContentBlock{
+			Type:      types.BlockImage,
+			MediaType: mediaType,
+			DataURL:   "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(raw),
+			Name:      label,
+		})
+		included++
+	}
+	if included == 0 {
+		return types.ModelMessage{}, false
+	}
+	return types.ModelMessage{
+		Role:      types.RoleUser,
+		Content:   types.ModelMessageContent{Blocks: blocks},
+		Synthetic: true,
+		CreatedAt: time.Now(),
+	}, true
 }
 
 // interruptedResults 为整批调用生成统一的失败结果（权限检查被取消等）。
@@ -1460,4 +2233,20 @@ func computeContextBreakdown(history []types.ModelMessage, toolDefs []tools.Tool
 func RawJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// promoteToolResults 从本批工具结果里解析 ToolSearch 的提升标记并记入会话状态。
+//
+// 只认「名字是 ToolSearch 且执行成功」的结果：失败结果里没有标记，
+// 解析会返回空；把解析失败也当成提升会让模型下一步拿到一个没有 schema 的名字。
+func (l *TurnLoop) promoteToolResults(results []scheduler.ExecutionResult) {
+	outcomes := make([]toolCallOutcome, 0, len(results))
+	for _, res := range results {
+		outcomes = append(outcomes, toolCallOutcome{
+			toolName: res.ToolName,
+			output:   res.Output,
+			failed:   res.Error != nil,
+		})
+	}
+	promoteFromToolResults(outcomes, l.promotedTools, l.announcedDeferred)
 }

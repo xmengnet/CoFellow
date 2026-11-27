@@ -22,6 +22,24 @@ type Store struct {
 	mu            sync.RWMutex
 	appHome       string
 	workspacePath string
+	// pluginAgentDirs 是插件投影器注入的只读子代理目录（已展开的绝对路径）。
+	// 与用户/工作区目录分开：插件目录不能被设置页写入，重投影时整体替换。
+	pluginAgentDirs []string
+}
+
+// SetPluginAgentDirs 替换插件子代理目录列表。由 Runtime 在每次插件投影后调用。
+// 传入的目录应该是已存在且经过启用态与门控筛选的；这里不做存在性检查，
+// 但 LoadAll 会忽略读不到的目录。
+func (s *Store) SetPluginAgentDirs(dirs []string) {
+	clean := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			clean = append(clean, trimmed)
+		}
+	}
+	s.mu.Lock()
+	s.pluginAgentDirs = clean
+	s.mu.Unlock()
 }
 
 // NewStore 创建子智能体存储器
@@ -212,6 +230,24 @@ func (s *Store) LoadAll() ([]SubagentSpec, error) {
 			if err != nil {
 				continue
 			}
+			results = append(results, *spec)
+		}
+	}
+
+	// 4. 插件提供的规格（由插件投影器注入的只读目录列表）。
+	// 插件目录是只读来源：来源标为 SourcePlugin、ScopeUser，不参与用户目录的增删。
+	for _, dir := range s.pluginAgentDirs {
+		pluginFiles, _ := s.listMarkdownFiles(dir)
+		for _, f := range pluginFiles {
+			content, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			spec, err := ParseSubagentMarkdown(string(content), f, ScopeUser)
+			if err != nil {
+				continue
+			}
+			spec.Source = SourcePlugin
 			results = append(results, *spec)
 		}
 	}

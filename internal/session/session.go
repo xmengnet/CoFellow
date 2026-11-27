@@ -15,18 +15,43 @@ import (
 
 // Session 描述完整的会话实体
 type Session struct {
-	ID            string `json:"id"`
-	Title         string `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// TitleSource 记录标题来源：空值（旧数据）/ default / first_input 可由模型自动
+	// 生成的标题覆盖；generated 表示已生成过；custom 表示用户手动重命名，不再覆盖。
+	// 取值见 TitleSource* 常量。
+	TitleSource   string `json:"titleSource,omitempty"`
 	WorkspacePath string `json:"workspacePath,omitempty"`
 	ProjectID     string `json:"projectId,omitempty"` // 归属项目名称/ID，为空表示未归类独立任务
 	GroupID       string `json:"groupId,omitempty"`   // 归属分组名称（用户创建，空表示未分组）
 	// ParentSessionID 记录分支来源；空值表示普通会话。软归档字段与本字段都只增不改旧 JSON。
-	ParentSessionID string    `json:"parentSessionId,omitempty"`
-	Pinned          bool      `json:"pinned,omitempty"`
-	Unread          bool      `json:"unread,omitempty"`
-	Archived        bool      `json:"archived,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+	// TaskType 区分普通任务与辅助侧栏对话（SideTaskTypeSelectionSideChat）。
+	// 空值与 "interactive" 都按普通任务处理：旧数据没有该字段时不受影响。
+	TaskType string `json:"taskType,omitempty"`
+	// ForkBoundaryCount 是辅助对话从父会话继承的历史消息条数。
+	// 侧栏只展示「边界之后」的新轮次；发给模型的历史仍包含整段继承内容。
+	// 普通任务恒为 0。
+	ForkBoundaryCount int `json:"forkBoundaryCount,omitempty"`
+	// ProjectRoot 是会话所属项目的主目录（源仓库）。
+	//
+	// 它是「worktree 只是 cwd」这条模型的关键：WorkspacePath 是执行目录
+	// （工具、终端、Git 面板都按它工作），而项目身份、记忆库、权限与设置
+	// 一律按 ProjectRoot 推导。普通任务两者相同，ProjectRoot 可为空（视为
+	// 等于 WorkspacePath）；worktree 任务里 ProjectRoot 是源仓库。
+	ProjectRoot string `json:"projectRoot,omitempty"`
+	// WorktreeRoot 非空表示该会话运行在受管 Git worktree 中。
+	// 与 ProjectRoot 一起用于任务行标识与 worktree 管理弹窗的反查。
+	WorktreeRoot string `json:"worktreeRoot,omitempty"`
+	// WorktreeLog 是创建受管 worktree 时 git 的完整输出，
+	// 用于在会话开头回放「已创建 worktree」卡片。
+	// 它只在创建那一刻存在，事后无法重建，所以必须随会话落盘。
+	WorktreeLog string    `json:"worktreeLog,omitempty"`
+	Pinned      bool      `json:"pinned,omitempty"`
+	Unread      bool      `json:"unread,omitempty"`
+	Archived    bool      `json:"archived,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 	// Messages 是完整 transcript（append-only）：UI 渲染、搜索、分支、导入都读它。
 	// 压缩绝不删除这里的原始消息，否则用户会永久失去可回看的历史
 	// （docs/kernel/context-compaction-spec.md §3.2）。
@@ -57,19 +82,51 @@ type Session struct {
 	PlanEnabled    *bool  `json:"planEnabled,omitempty"`
 }
 
+// 会话标题来源取值（对齐原版 titleSource 语义）。
+const (
+	// TitleSourceDefault 表示占位标题（如 New Task），可被首条输入或模型覆盖。
+	TitleSourceDefault = "default"
+	// TitleSourceFirstInput 表示由首条输入本地派生的标题（DeriveTitle）。
+	TitleSourceFirstInput = "first_input"
+	// TitleSourceGenerated 表示模型自动生成并已写回。
+	TitleSourceGenerated = "generated"
+	// TitleSourceCustom 表示用户显式重命名，任何自动命名都不得覆盖。
+	TitleSourceCustom = "custom"
+)
+
+// AcceptsGeneratedTitle 报告模型生成的标题是否可以覆盖当前标题：
+// 只有系统派生（旧数据空值 / default / first_input）可以被替换；
+// 用户手动重命名（custom）或已经生成过的标题保持不动。
+func (s *Session) AcceptsGeneratedTitle() bool {
+	if s == nil {
+		return false
+	}
+	switch s.TitleSource {
+	case "", TitleSourceDefault, TitleSourceFirstInput:
+		return true
+	default:
+		return false
+	}
+}
+
 // SessionMeta 描述用于左侧列表快速展示的轻量元数据
 type SessionMeta struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	WorkspacePath   string    `json:"workspacePath,omitempty"`
-	ProjectID       string    `json:"projectId,omitempty"`
-	GroupID         string    `json:"groupId,omitempty"`
-	ParentSessionID string    `json:"parentSessionId,omitempty"`
-	Pinned          bool      `json:"pinned,omitempty"`
-	Unread          bool      `json:"unread,omitempty"`
-	Archived        bool      `json:"archived,omitempty"`
-	MessageCount    int       `json:"messageCount"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	WorkspacePath   string `json:"workspacePath,omitempty"`
+	ProjectID       string `json:"projectId,omitempty"`
+	GroupID         string `json:"groupId,omitempty"`
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+	// TaskType 与 Session.TaskType 同义：侧栏据此过滤辅助侧栏对话。
+	TaskType string `json:"taskType,omitempty"`
+	// ProjectRoot / WorktreeRoot 与 Session 同义：项目主目录与受管 worktree 根。
+	ProjectRoot  string    `json:"projectRoot,omitempty"`
+	WorktreeRoot string    `json:"worktreeRoot,omitempty"`
+	Pinned       bool      `json:"pinned,omitempty"`
+	Unread       bool      `json:"unread,omitempty"`
+	Archived     bool      `json:"archived,omitempty"`
+	MessageCount int       `json:"messageCount"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 
 	ProviderID     string `json:"providerId,omitempty"`
 	ModelID        string `json:"modelId,omitempty"`
@@ -164,6 +221,7 @@ func (s *SessionStore) CreateSessionWithProject(workspacePath, title, projectID,
 	sess := &Session{
 		ID:            id,
 		Title:         title,
+		TitleSource:   TitleSourceFirstInput,
 		WorkspacePath: workspacePath,
 		ProjectID:     projectID,
 		GroupID:       groupID,
@@ -226,6 +284,7 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 	branch := &Session{
 		ID:              branchID,
 		Title:           title,
+		TitleSource:     TitleSourceCustom,
 		WorkspacePath:   src.WorkspacePath,
 		ProjectID:       src.ProjectID,
 		GroupID:         src.GroupID,
@@ -244,8 +303,90 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 	return branch, nil
 }
 
-// forkTurnUsages 按分支前缀截取轮次用量。
-//
+// ForkSideChatSession 实现 Store 契约：从父会话最近稳定边界分叉辅助侧栏对话。
+func (s *SessionStore) ForkSideChatSession(parentID string) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	src, err := s.loadLocked(parentID)
+	if err != nil {
+		return nil, err
+	}
+	boundary := StableForkBoundary(src.Messages)
+	if boundary <= 0 {
+		return nil, fmt.Errorf("cannot fork side chat from session %q: no stable boundary (parent may be mid-turn)", parentID)
+	}
+	cloned, err := cloneMessages(src.Messages[:boundary])
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	branchID := fmt.Sprintf("sess_%d", now.UnixNano())
+	// 消息 ID 必须重分配：JSON 存储不共享主键，但保持两种 store 行为一致，
+	// 也便于压缩边界按 ID 定位。
+	for i := range cloned {
+		cloned[i].ID = fmt.Sprintf("%s_m%d", branchID, i)
+	}
+
+	n := 1
+	for {
+		candidate := fmt.Sprintf("辅助对话 %d", n)
+		if !s.titleExistsLocked(candidate) {
+			break
+		}
+		n++
+	}
+
+	branch := &Session{
+		ID:                branchID,
+		Title:             fmt.Sprintf("辅助对话 %d", n),
+		TitleSource:       TitleSourceCustom,
+		WorkspacePath:     src.WorkspacePath,
+		ProjectID:         src.ProjectID,
+		GroupID:           src.GroupID,
+		ParentSessionID:   src.ID,
+		TaskType:          SideChatTaskType,
+		ForkBoundaryCount: boundary,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		Messages:          cloned,
+		ProviderID:        src.ProviderID,
+		ModelID:           src.ModelID,
+		ReasoningLevel:    src.ReasoningLevel,
+		PermissionMode:    src.PermissionMode,
+	}
+	// 继承前缀覆盖的历史可能与父会话的压缩边界不一致：按「无压缩」重建，
+	// 让继承内容完整呈现给模型（辅助对话只参考，不续跑父任务）。
+	InvalidateCompaction(branch)
+	if err := s.saveLocked(branch); err != nil {
+		return nil, err
+	}
+	return branch.Clone(), nil
+}
+
+// titleExistsLocked 判断是否已有同名会话（辅助对话编号复用需要）。调用方需持有 s.mu。
+func (s *SessionStore) titleExistsLocked(title string) bool {
+	if entries, err := os.ReadDir(s.baseDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(s.baseDir, e.Name()))
+			if err != nil {
+				continue
+			}
+			var meta struct {
+				Title string `json:"title"`
+			}
+			if json.Unmarshal(data, &meta) == nil && meta.Title == title {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // 对齐方式：前缀里每条用户消息开启一轮，因此「轮次数 = 前缀中的 RoleUser 条数」。
 // 分支继承的上下文正好覆盖这些轮次，它们的 token 也确实被消耗过，计入分支是准确的；
 // 超出此数（前缀只到半轮）之后的记录不复制，避免分支带上它没经历过的用量。
@@ -335,6 +476,29 @@ func (s *SessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsageReco
 	return s.saveLocked(sess)
 }
 
+// TruncateTurnUsages 丢弃前 keep 轮之后的用量记录（JSON 实现的 Store 契约）。
+func (s *SessionStore) TruncateTurnUsages(sessionID string, keep int) error {
+	if sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, err := s.loadLocked(sessionID)
+	if err != nil {
+		return err
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	if keep >= len(sess.TurnUsages) {
+		return nil
+	}
+	sess.TurnUsages = KeepTurnUsages(sess.TurnUsages, keep)
+	sess.UpdatedAt = time.Now()
+	return s.saveLocked(sess)
+}
+
 // sessionToMeta 从完整 Session 提炼轻量级列表展示元数据
 func sessionToMeta(sess *Session) SessionMeta {
 	return SessionMeta{
@@ -344,6 +508,9 @@ func sessionToMeta(sess *Session) SessionMeta {
 		ProjectID:       sess.ProjectID,
 		GroupID:         sess.GroupID,
 		ParentSessionID: sess.ParentSessionID,
+		TaskType:        sess.TaskType,
+		ProjectRoot:     sess.ProjectRoot,
+		WorktreeRoot:    sess.WorktreeRoot,
 		Pinned:          sess.Pinned,
 		Unread:          sess.Unread,
 		Archived:        sess.Archived,
@@ -486,6 +653,8 @@ func (s *SessionStore) loadLocked(id string) (*Session, error) {
 		return nil, fmt.Errorf("failed to unmarshal session %q: %w", id, err)
 	}
 	types.EnsureMessageIDs(sess.Messages, id)
+	// 旧版技能展开消息没有 DisplayText：加载时按固定模板补回 `/name args`。
+	BackfillDisplayText(sess.Messages)
 	NormalizeCompaction(&sess)
 
 	if s.sessionCache == nil {
@@ -509,8 +678,30 @@ func (s *SessionStore) RenameSession(id, newTitle string) error {
 		return err
 	}
 	sess.Title = newTitle
+	// 用户手动重命名后，自动命名不得再覆盖（见 UpdateGeneratedTitle）。
+	sess.TitleSource = TitleSourceCustom
 	sess.UpdatedAt = time.Now()
 	return s.saveLocked(sess)
+}
+
+// UpdateGeneratedTitle 以 CAS 方式写入模型生成的标题。
+// 仅当会话仍存在、标题仍是 expectedTitle、且 titleSource 允许自动命名时更新；
+// 返回是否真的写回（用户已重命名 / 已生成过 / 标题已变时返回 false，不报错）。
+func (s *SessionStore) UpdateGeneratedTitle(id, expectedTitle, newTitle string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, err := s.loadLocked(id)
+	if err != nil {
+		return false, err
+	}
+	if !sess.AcceptsGeneratedTitle() || sess.Title != expectedTitle {
+		return false, nil
+	}
+	sess.Title = newTitle
+	sess.TitleSource = TitleSourceGenerated
+	sess.UpdatedAt = time.Now()
+	return true, s.saveLocked(sess)
 }
 
 // TogglePinSession 切换会话置顶状态
@@ -573,9 +764,37 @@ func (s *SessionStore) UpdateSessionProjectAndGroup(id, projectID, groupID strin
 	return s.saveLocked(sess)
 }
 
-// ListSessions 列出所有会话元数据，按置顶优先 + 更新时间倒序排序。
-// 基于内存索引秒级返回，彻底杜绝 UI 渲染循环每帧遍历磁盘与全量反序列化。
+// UpdateSessionWorkspacePath 改写会话的工作目录。
+//
+// 用途：用户改了项目的源文件夹，原本指向旧目录的会话必须跟着走，
+// 否则下一条消息会在一个已不存在的 cwd 上启动工具。
+// 只动 WorkspacePath：worktree 会话的 cwd 不是项目主目录，路径比对不会命中它。
+func (s *SessionStore) UpdateSessionWorkspacePath(id, workspacePath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, err := s.loadLocked(id)
+	if err != nil {
+		return err
+	}
+	sess.WorkspacePath = workspacePath
+	sess.UpdatedAt = time.Now()
+	return s.saveLocked(sess)
+}
+
+// ListSessions 列出主任务会话元数据，按置顶优先 + 更新时间倒序排序。
+// 默认排除辅助侧栏对话（语义见 sqlite 实现的注释）。基于内存索引秒级返回，
+// 彻底杜绝 UI 渲染循环每帧遍历磁盘与全量反序列化。
 func (s *SessionStore) ListSessions() ([]SessionMeta, error) {
+	return s.listSessions(listMainTasksOnly)
+}
+
+// ListSessionsIncludingSideChats 返回包含辅助侧栏对话在内的全部会话元数据。
+func (s *SessionStore) ListSessionsIncludingSideChats() ([]SessionMeta, error) {
+	return s.listSessions(listIncludingSideChats)
+}
+
+func (s *SessionStore) listSessions(filter sessionListFilter) ([]SessionMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -585,6 +804,9 @@ func (s *SessionStore) ListSessions() ([]SessionMeta, error) {
 
 	list := make([]SessionMeta, 0, len(s.metaCache))
 	for _, m := range s.metaCache {
+		if filter == listMainTasksOnly && m.IsSideChat() {
+			continue
+		}
 		list = append(list, m)
 	}
 

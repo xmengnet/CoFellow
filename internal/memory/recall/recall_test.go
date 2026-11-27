@@ -5,7 +5,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"zcode-go/internal/core/loop"
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/memory/store"
+	"zcode-go/internal/tools"
 )
 
 type mockSelectorClient struct {
@@ -74,4 +78,48 @@ func TestMemoryRetriever_Recall(t *testing.T) {
 	if items[0].Filename != "prefer-pure-go.md" || items[0].Type != string(store.TypeFeedback) || !strings.Contains(items[0].Description, "纯 Go") {
 		t.Fatalf("unexpected detailed item: %+v", items[0])
 	}
+}
+
+// TestMemoryRetriever_RecallUsesProvidedModel：选择器必须用调用方传入的
+// 会话模型，而不是构造期绑定的客户端。
+func TestMemoryRetriever_RecallUsesProvidedModel(t *testing.T) {
+	tmpDir := t.TempDir()
+	memStore, _ := store.NewMemoryStore(tmpDir)
+	_ = memStore.SaveMemory(&store.MemoryEntry{
+		Name:        "prefer-pure-go",
+		Title:       "纯 Go 无 CGO 约束",
+		Description: "必须使用纯 Go 实现",
+		Type:        store.TypeFeedback,
+		Content:     "所有功能必须保持 CGO_ENABLED=0 编译。",
+	})
+	// 构造期 selector 永远不选：证明最终用的是传入模型。
+	mockSel := &mockSelectorClient{selected: nil}
+	retriever := NewMemoryRetriever(memStore, mockSel)
+
+	model := &recordingSelectorModel{reply: `["prefer-pure-go.md"]`}
+	block, items, err := retriever.RecallExcludingWithModel(
+		context.Background(), "我们这个项目在编译上有何要求？", nil, model,
+	)
+	if err != nil {
+		t.Fatalf("RecallExcludingWithModel: %v", err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("provided model calls = %d, want 1", model.calls)
+	}
+	if len(items) != 1 || items[0].Filename != "prefer-pure-go.md" {
+		t.Fatalf("items = %+v", items)
+	}
+	if !strings.Contains(block, "CGO_ENABLED=0") {
+		t.Fatalf("block missing memory content: %s", block)
+	}
+}
+
+type recordingSelectorModel struct {
+	calls int
+	reply string
+}
+
+func (m *recordingSelectorModel) Chat(_ context.Context, _ []types.ModelMessage, _ []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+	m.calls++
+	return &loop.ModelStepResponse{Text: m.reply}, nil
 }

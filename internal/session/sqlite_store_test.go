@@ -2,6 +2,7 @@ package session
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -471,5 +472,135 @@ func TestMigrateJSONToSqlite_PreservesTurnUsagesAndCreatedAt(t *testing.T) {
 	}
 	if len(loaded.TurnUsages) != 1 || loaded.TurnUsages[0].TurnID != "mig_1" {
 		t.Fatalf("migrated TurnUsages mismatch: %+v", loaded.TurnUsages)
+	}
+}
+
+// TestSqliteSessionStoreDisplayTextRoundTrip 展示原文（用户敲的 /命令）必须
+// 与消息一起落盘：技能/插件命令的 Content 是展开后的长提示词，气泡恢复要靠它。
+func TestSqliteSessionStoreDisplayTextRoundTrip(t *testing.T) {
+	store, err := NewSqliteSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp/ws", "skill task")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = []types.ModelMessage{
+		{
+			Role:        types.RoleUser,
+			Content:     types.NewTextContent("Load and execute skill \"review\"...\nInstructions:\nvery long body"),
+			DisplayText: "/review check auth",
+		},
+		{
+			// 旧版消息没有 DisplayText：加载时应按模板补回。
+			Role:    types.RoleUser,
+			Content: types.NewTextContent(legacySkillContent("deploy", "/skills/deploy/SKILL.md", "prod", "body")),
+		},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("loaded messages = %d, want 2", len(loaded.Messages))
+	}
+	if got := loaded.Messages[0].DisplayText; got != "/review check auth" {
+		t.Fatalf("DisplayText = %q, want %q", got, "/review check auth")
+	}
+	// 模型正文不能被 DisplayText 顶掉。
+	if !strings.Contains(loaded.Messages[0].Content.Text, "very long body") {
+		t.Fatalf("content lost after round trip: %q", loaded.Messages[0].Content.Text)
+	}
+	if got := loaded.Messages[1].DisplayText; got != "/deploy prod" {
+		t.Fatalf("legacy message DisplayText = %q, want %q", got, "/deploy prod")
+	}
+}
+
+// WorktreeLog 必须随会话落盘：它是创建 worktree 那一刻的 git 输出，
+// 事后无法重建；会话开头的「已创建 worktree」卡片完全依赖它。
+func TestSqliteSessionStore_WorktreeLogRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewSqliteSessionStore(filepath.Join(dir, "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp/worktrees/abc1/CoFellow", "worktree task")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.ProjectRoot = "/repo/CoFellow"
+	sess.WorktreeRoot = "/tmp/worktrees/abc1/CoFellow"
+	sess.WorktreeLog = "[info] Starting worktree creation\nWorktree created at /tmp/worktrees/abc1/CoFellow\n"
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if loaded.WorktreeLog != sess.WorktreeLog {
+		t.Fatalf("WorktreeLog = %q, want %q", loaded.WorktreeLog, sess.WorktreeLog)
+	}
+	if loaded.WorktreeRoot != sess.WorktreeRoot || loaded.ProjectRoot != sess.ProjectRoot {
+		t.Fatalf("worktree placement lost: %+v", loaded)
+	}
+}
+
+// TestSqliteSessionStore_PersistsArtifactsAndSynthetic 工具产物与宿主注入标记
+// 必须随会话落盘，否则切回历史时截图缩略图与「不渲染用户气泡」都会丢。
+func TestSqliteSessionStore_PersistsArtifactsAndSynthetic(t *testing.T) {
+	store, err := NewSqliteSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp/ws", "Artifacts")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = append(sess.Messages,
+		types.ModelMessage{
+			Role:       types.RoleTool,
+			ToolCallID: "c1",
+			Content:    types.NewTextContent("shot saved"),
+			Artifacts: []types.ToolArtifact{{
+				ID: "a1", Kind: "image", Path: "/tmp/a.png", Name: "a.png",
+				MIME: "image/png", Bytes: 12, Width: 10, Height: 20, Label: "shot",
+			}},
+		},
+		types.ModelMessage{
+			Role:      types.RoleUser,
+			Content:   types.NewTextContent("synthetic"),
+			Synthetic: true,
+		},
+	)
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2", len(loaded.Messages))
+	}
+	got := loaded.Messages[0].Artifacts
+	if len(got) != 1 || got[0].Path != "/tmp/a.png" || got[0].Width != 10 || got[0].Label != "shot" {
+		t.Fatalf("artifacts not persisted: %+v", got)
+	}
+	if !loaded.Messages[1].Synthetic {
+		t.Fatal("synthetic flag not persisted")
 	}
 }

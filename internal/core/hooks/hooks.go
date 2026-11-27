@@ -56,6 +56,8 @@ type HookPayload struct {
 	ToolName   string `json:"toolName,omitempty"`
 	ToolInput  string `json:"toolInput,omitempty"`
 	ToolOutput string `json:"toolOutput,omitempty"`
+	Prompt     string `json:"prompt,omitempty"`
+	StopReason string `json:"stopReason,omitempty"`
 	CWD        string `json:"cwd"`
 }
 

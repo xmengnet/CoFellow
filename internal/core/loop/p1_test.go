@@ -41,6 +41,8 @@ func TestExecuteTurnWithContentAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execute turn: %v", err)
 	}
+	// 动态上下文（日期等）以 synthetic 公告追加，先滤掉再按原结构断言。
+	history = nonSyntheticMessages(history)
 	if len(history) != 3 {
 		t.Fatalf("expected system+user+assistant, got %d", len(history))
 	}
@@ -116,10 +118,10 @@ func TestExecuteTurnContentIdempotent(t *testing.T) {
 	if _, err := tl.ExecuteTurnWithContent(context.Background(), content, history); err != nil {
 		t.Fatalf("execute turn: %v", err)
 	}
-	// 模型调用时 history 里只应有一条 user 消息。
+	// 模型调用时 history 里只应有一条真实用户消息；日期等 synthetic 公告不算。
 	var users int
 	for _, m := range client.seen {
-		if m.Role == types.RoleUser {
+		if m.Role == types.RoleUser && !m.Synthetic {
 			users++
 		}
 	}

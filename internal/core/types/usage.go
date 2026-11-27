@@ -31,7 +31,11 @@ type TurnUsageRecord struct {
 	CompletedAt time.Time       `json:"completedAt"`
 	Status      TurnUsageStatus `json:"status"`
 	DurationMs  int64           `json:"durationMs"`
-	Steps       []StepUsage     `json:"steps,omitempty"`
+	// TTFTMs 是首字时间：本轮第一次模型请求从发出到收到第一个正文/思考增量
+	// 的耗时。该请求没有可见输出（例如只返回工具调用）时为 0，界面不渲染。
+	// omitempty 让旧记录与未采集的轮次保持原样，无需迁移。
+	TTFTMs int64       `json:"ttftMs,omitempty"`
+	Steps  []StepUsage `json:"steps,omitempty"`
 
 	InputTokens  int `json:"inputTokens,omitempty"`
 	OutputTokens int `json:"outputTokens,omitempty"`
@@ -66,12 +70,15 @@ type TurnUsageRecord struct {
 
 // StepUsage 一次模型调用的用量与归属。
 type StepUsage struct {
-	StartedAt    time.Time `json:"startedAt"`
-	DurationMs   int64     `json:"durationMs"`
-	ProviderID   string    `json:"providerId,omitempty"`
-	ModelID      string    `json:"modelId,omitempty"`
-	InputTokens  int       `json:"inputTokens,omitempty"`
-	OutputTokens int       `json:"outputTokens,omitempty"`
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs int64     `json:"durationMs"`
+	// TTFTMs 是本次模型请求的首字耗时（请求发出 → 第一个正文/思考增量）。
+	// 没有可见增量时为 0：只出工具调用的步骤不伪造这个数字。
+	TTFTMs       int64  `json:"ttftMs,omitempty"`
+	ProviderID   string `json:"providerId,omitempty"`
+	ModelID      string `json:"modelId,omitempty"`
+	InputTokens  int    `json:"inputTokens,omitempty"`
+	OutputTokens int    `json:"outputTokens,omitempty"`
 	// CachedTokens 命中缓存的输入 token（OpenAI 的 cached_tokens /
 	// DeepSeek 的 prompt_cache_hit_tokens / Anthropic 的 cache_read）。
 	CachedTokens int `json:"cachedTokens,omitempty"`

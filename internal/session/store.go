@@ -11,7 +11,15 @@ type Store interface {
 	CreateSession(workspacePath, title string) (*Session, error)
 	CreateSessionWithProject(workspacePath, title, projectID, groupID string) (*Session, error)
 	ForkSession(sourceID string, throughMessage int, title string) (*Session, error)
+	// ForkSideChatSession 从父会话的最近稳定边界分叉出辅助侧栏对话。
+	// 与 ForkSession 的差别：不要求调用方给出边界，自己回退到无悬空工具调用的位置；
+	// 子会话 TaskType = SideChatTaskType，且记录 ForkBoundaryCount 供 UI 只显示新轮次。
+	ForkSideChatSession(parentID string) (*Session, error)
 	SaveSession(sess *Session) error
+	// UpdateGeneratedTitle 以 CAS 方式写入模型自动生成的标题：
+	// 仅当标题仍是 expectedTitle 且 titleSource 允许自动命名（空/default/first_input）
+	// 时更新，返回是否真的写回。用户已重命名或标题已变化时返回 false。
+	UpdateGeneratedTitle(id, expectedTitle, newTitle string) (bool, error)
 	RecordTurnUsage(sessionID string, rec types.TurnUsageRecord) error
 	LoadSession(id string) (*Session, error)
 	RenameSession(id, newTitle string) error
@@ -19,7 +27,14 @@ type Store interface {
 	SetSessionArchived(id string, archived bool) error
 	SetSessionUnread(id string, unread bool) error
 	UpdateSessionProjectAndGroup(id, projectID, groupID string) error
+	// UpdateSessionWorkspacePath 改写会话的工作目录。
+	// 用于项目源文件夹变更后，把原本指向旧目录的会话迁移过去。
+	UpdateSessionWorkspacePath(id, workspacePath string) error
 	ListSessions() ([]SessionMeta, error)
+	// ListSessionsIncludingSideChats 是 ListSessions 的完整版：包含辅助侧栏对话。
+	// 主任务列表（侧栏/统计/搜索）用 ListSessions，本方法只给按 ID 反查、
+	// 级联清理与「谁占用了这个 worktree」这类内部统计使用。
+	ListSessionsIncludingSideChats() ([]SessionMeta, error)
 	DeleteSession(id string) error
 }
 

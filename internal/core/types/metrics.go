@@ -27,6 +27,10 @@ type TurnMetrics struct {
 	TPS     float64 `json:"tps"`     // OutputTokens / ModelDurationSec
 	TPSText string  `json:"tpsText"` // "38.5 tok/s"
 
+	// 2.1 首字时间（TTFT：本轮第一次模型请求 → 第一个正文/思考增量）
+	TTFTMs   int64  `json:"ttftMs"`
+	TTFTText string `json:"ttftText"` // "1.2s"；未采集到时为空
+
 	// 3. 提示词缓存与 Token 消耗
 	InputTokens   int     `json:"inputTokens"`
 	OutputTokens  int     `json:"outputTokens"`
@@ -34,6 +38,12 @@ type TurnMetrics struct {
 	TotalTokens   int     `json:"totalTokens"`
 	CacheRate     float64 `json:"cacheRate"`     // CachedTokens / TotalInputTokens (0.0 ~ 1.0)
 	CacheRateText string  `json:"cacheRateText"` // "84.2%"
+	// CacheWriteTokens 是写入缓存的输入（Anthropic cache_creation）。
+	//
+	// 必须单独暴露：命中率把「写入」计入分母却不计入分子，只看百分比
+	// 无法判断「缓存到底在不在工作」——刚写完缓存的那一轮命中率天然很低，
+	// 看「读:写」比值才知道缓存是否稳定复用（Claude Code 的 /usage 同样拆这两项）。
+	CacheWriteTokens int `json:"cacheWriteTokens"`
 
 	// 4. 工具调用统计与分布
 	TotalToolCalls  int             `json:"totalToolCalls"`
@@ -67,6 +77,20 @@ func FormatTPS(tps float64) string {
 	return fmt.Sprintf("%.1f tok/s", tps)
 }
 
+// FormatTTFT 格式化首字时间。
+// 十秒内保留一位小数（0.4s / 1.2s / 9.5s），再长按整秒显示（14s）。
+// 未采集到（<=0）返回空串，由调用方隐藏该字段，避免显示成 0s 误导用户。
+func FormatTTFT(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d < 10*time.Second {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%.0fs", d.Seconds())
+}
+
 // FormatPercent 格式化百分比（保留一位小数）。
 func FormatPercent(ratio float64) string {
 	if ratio <= 0 {
@@ -97,15 +121,18 @@ func ComputeTurnMetrics(r TurnUsageRecord, maxContextWindow int) TurnMetrics {
 	m := TurnMetrics{
 		DurationMs:   r.DurationMs,
 		DurationText: FormatDuration(dur),
+		TTFTMs:       r.TTFTMs,
+		TTFTText:     FormatTTFT(r.TTFTMs),
 		// 轮尾展示的「输入」是最后一次请求的上下文占用，而不是整轮各步累加。
-		InputTokens:     contextTokens,
-		OutputTokens:    r.OutputTokens,
-		CachedTokens:    r.CachedTokens,
-		TotalTokens:     r.TotalTokens,
-		TotalToolCalls:  r.ToolCalls,
-		TotalToolErrors: r.ToolErrors,
-		ContextTokens:   contextTokens,
-		ContextWindow:   maxContextWindow,
+		InputTokens:      contextTokens,
+		OutputTokens:     r.OutputTokens,
+		CachedTokens:     r.CachedTokens,
+		CacheWriteTokens: r.CacheWriteTokens,
+		TotalTokens:      r.TotalTokens,
+		TotalToolCalls:   r.ToolCalls,
+		TotalToolErrors:  r.ToolErrors,
+		ContextTokens:    contextTokens,
+		ContextWindow:    maxContextWindow,
 	}
 
 	// 1. 缓存命中百分比

@@ -125,3 +125,38 @@ func TestComputeTurnMetricsSuppressesCacheRateForEstimated(t *testing.T) {
 		t.Fatalf("estimated turn should still expose context occupancy: %+v", m)
 	}
 }
+
+// TestComputeTurnMetricsFirstTokenLatency 首字时间随轮次明细透出到呈现指标；
+// 没有采集到（0 或旧记录缺字段）时不编造文案。
+func TestComputeTurnMetricsFirstTokenLatency(t *testing.T) {
+	m := types.ComputeTurnMetrics(types.TurnUsageRecord{DurationMs: 2000, TTFTMs: 1234}, 0)
+	if m.TTFTMs != 1234 {
+		t.Fatalf("ttft = %d, want 1234", m.TTFTMs)
+	}
+	if m.TTFTText != "1.2s" {
+		t.Fatalf("ttft text = %q, want 1.2s", m.TTFTText)
+	}
+
+	old := types.ComputeTurnMetrics(types.TurnUsageRecord{DurationMs: 2000}, 0)
+	if old.TTFTMs != 0 || old.TTFTText != "" {
+		t.Fatalf("record without ttft must stay empty: %+v", old)
+	}
+}
+
+func TestFormatTTFT(t *testing.T) {
+	cases := []struct {
+		ms   int64
+		want string
+	}{
+		{0, ""},
+		{420, "0.4s"},
+		{1234, "1.2s"},
+		{9500, "9.5s"},
+		{13600, "14s"},
+	}
+	for _, tc := range cases {
+		if got := types.FormatTTFT(tc.ms); got != tc.want {
+			t.Errorf("FormatTTFT(%d) = %q, want %q", tc.ms, got, tc.want)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动，无 CGO，跨平台一致
 
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/sqliteutil"
 )
 
 // SqliteSessionStore 基于纯 Go SQLite 实现的高性能会话存储。
@@ -33,7 +34,7 @@ func NewSqliteSessionStore(dbPath string) (*SqliteSessionStore, error) {
 		return nil, fmt.Errorf("failed to create sqlite dir: %w", err)
 	}
 
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
+	dsn := sqliteutil.DSN(dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite database %q: %w", dbPath, err)
@@ -128,6 +129,10 @@ func (s *SqliteSessionStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
+		// 先尝试把 WAL 合并回主库：进程被正常关闭时才做得到。失败不阻断
+		// 退出——持有 WAL 的其他连接（项目/自动化/UI 偏好共用同一库）
+		// 会让 checkpoint 报 busy，下次启动会自动重试。
+		_ = sqliteutil.Checkpoint(s.db)
 		return s.db.Close()
 	}
 	return nil
@@ -139,6 +144,7 @@ func (s *SqliteSessionStore) initSchema() error {
 		CREATE TABLE IF NOT EXISTS sessions (
 			id TEXT PRIMARY KEY,
 			title TEXT NOT NULL,
+			title_source TEXT NOT NULL DEFAULT '',
 			workspace_path TEXT NOT NULL DEFAULT '',
 			project_id TEXT NOT NULL DEFAULT '',
 			group_id TEXT NOT NULL DEFAULT '',
@@ -157,7 +163,12 @@ func (s *SqliteSessionStore) initSchema() error {
 			model_id TEXT NOT NULL DEFAULT '',
 			reasoning_level TEXT NOT NULL DEFAULT '',
 			permission_mode TEXT NOT NULL DEFAULT '',
-			plan_enabled INTEGER NOT NULL DEFAULT -1
+			plan_enabled INTEGER NOT NULL DEFAULT -1,
+			task_type TEXT NOT NULL DEFAULT '',
+			fork_boundary_count INTEGER NOT NULL DEFAULT 0,
+			project_root TEXT NOT NULL DEFAULT '',
+			worktree_root TEXT NOT NULL DEFAULT '',
+			worktree_log TEXT NOT NULL DEFAULT ''
 		);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_sort ON sessions(pinned DESC, updated_at DESC);
@@ -171,6 +182,10 @@ func (s *SqliteSessionStore) initSchema() error {
 		content_json TEXT NOT NULL,
 		tool_calls_json TEXT,
 		tool_call_id TEXT,
+		artifacts_json TEXT,
+		synthetic INTEGER NOT NULL DEFAULT 0,
+		display_text TEXT NOT NULL DEFAULT '',
+		reasoning TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL,
 		FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
@@ -187,6 +202,20 @@ func (s *SqliteSessionStore) initSchema() error {
 	);
 
 		CREATE INDEX IF NOT EXISTS idx_turn_usages_session ON turn_usages(session_id, turn_index ASC);
+
+		-- 平台重投去重（Telegram/飞书的 message id → 提交），跨进程重启生效。
+		-- 见 idempotency.go 与 agent/service.IdempotencyStore。
+		CREATE TABLE IF NOT EXISTS submission_idempotency (
+			session_id TEXT NOT NULL,
+			key TEXT NOT NULL,
+			submission_id TEXT NOT NULL,
+			turn_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (session_id, key)
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_submission_idempotency_created
+			ON submission_idempotency(created_at);
 		`
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -203,6 +232,29 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 旧库缺列时补空值；Messages 仍是完整 transcript，压缩不删除原文。
 		"ALTER TABLE sessions ADD COLUMN active_context_json TEXT",
 		"ALTER TABLE sessions ADD COLUMN compact_boundary_json TEXT",
+		// 辅助侧栏对话：task_type 区分普通任务与 selection_side_chat，
+		// fork_boundary_count 记录继承自父会话的历史条数（UI 只展示边界之后的部分）。
+		"ALTER TABLE sessions ADD COLUMN task_type TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN fork_boundary_count INTEGER NOT NULL DEFAULT 0",
+		// worktree 只是会话 cwd：project_root 保存项目主目录（源仓库），
+		// worktree_root 非空表示该会话运行在受管 worktree 中。
+		"ALTER TABLE sessions ADD COLUMN project_root TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN worktree_root TEXT NOT NULL DEFAULT ''",
+		// worktree 创建日志：会话开头「已创建 worktree」卡片回放创建时的 git 输出；
+		// 只在创建那一刻可得，事后无法重建，所以随会话落盘。旧库补空值。
+		"ALTER TABLE sessions ADD COLUMN worktree_log TEXT NOT NULL DEFAULT ''",
+		// 用户消息的展示原文：/技能 与插件命令的 Content 是展开后的长提示词，
+		// 气泡/标题只显示用户敲的命令。旧库补空值，读取时回落到 Content。
+		"ALTER TABLE messages ADD COLUMN display_text TEXT NOT NULL DEFAULT ''",
+		// 标题来源：空值兼容旧库（按 first_input 处理），custom 保护用户重命名、
+		// generated 标记已由模型生成，避免自动命名反复覆盖。
+		"ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT ''",
+		// 工具产物与宿主注入消息标记：旧库补空值，读取时按空产物/非合成处理。
+		"ALTER TABLE messages ADD COLUMN artifacts_json TEXT",
+		"ALTER TABLE messages ADD COLUMN synthetic INTEGER NOT NULL DEFAULT 0",
+		// 思考内容：此前只活在流式事件里，切会话/重启后丢失；随消息落盘，
+		// 历史卡片才能回放。旧库补空值，未落盘的旧消息保持为空。
+		"ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -226,6 +278,7 @@ func (s *SqliteSessionStore) CreateSessionWithProject(workspacePath, title, proj
 	sess := &Session{
 		ID:            id,
 		Title:         title,
+		TitleSource:   TitleSourceFirstInput,
 		WorkspacePath: workspacePath,
 		ProjectID:     projectID,
 		GroupID:       groupID,
@@ -308,13 +361,15 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 
 	upsertSessionSQL := `
 	INSERT INTO sessions (
-		id, title, workspace_path, project_id, group_id, parent_session_id,
+		id, title, title_source, workspace_path, project_id, group_id, parent_session_id,
 		pinned, unread, archived, message_count, created_at, updated_at,
 		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
-		provider_id, model_id, reasoning_level, permission_mode, plan_enabled
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
+		task_type, fork_boundary_count, project_root, worktree_root, worktree_log
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
+		title_source = excluded.title_source,
 		workspace_path = excluded.workspace_path,
 		project_id = excluded.project_id,
 		group_id = excluded.group_id,
@@ -332,12 +387,18 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		model_id = excluded.model_id,
 		reasoning_level = excluded.reasoning_level,
 		permission_mode = excluded.permission_mode,
-		plan_enabled = excluded.plan_enabled;
+		plan_enabled = excluded.plan_enabled,
+		task_type = excluded.task_type,
+		fork_boundary_count = excluded.fork_boundary_count,
+		project_root = excluded.project_root,
+		worktree_root = excluded.worktree_root,
+		worktree_log = excluded.worktree_log;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
 		sess.ID,
 		sess.Title,
+		sess.TitleSource,
 		sess.WorkspacePath,
 		sess.ProjectID,
 		sess.GroupID,
@@ -357,6 +418,11 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.ReasoningLevel,
 		sess.PermissionMode,
 		planEnabledInt,
+		sess.TaskType,
+		sess.ForkBoundaryCount,
+		sess.ProjectRoot,
+		sess.WorktreeRoot,
+		sess.WorktreeLog,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -370,8 +436,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 
 	insertMsgSQL := `
 	INSERT INTO messages (
-		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id,
+		artifacts_json, synthetic, display_text, reasoning, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	msgStmt, err := tx.Prepare(insertMsgSQL)
 	if err != nil {
@@ -404,6 +471,17 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			toolCallID = sql.NullString{String: m.ToolCallID, Valid: true}
 		}
 
+		var artifactsJSON sql.NullString
+		if len(m.Artifacts) > 0 {
+			if raw, err := json.Marshal(m.Artifacts); err == nil {
+				artifactsJSON = sql.NullString{String: string(raw), Valid: true}
+			}
+		}
+		synthetic := 0
+		if m.Synthetic {
+			synthetic = 1
+		}
+
 		var createdAtNano int64
 		if !m.CreatedAt.IsZero() {
 			createdAtNano = m.CreatedAt.UnixNano()
@@ -417,6 +495,10 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			string(contentBytes),
 			toolCallsJSON,
 			toolCallID,
+			artifactsJSON,
+			synthetic,
+			m.DisplayText,
+			m.Reasoning,
 			createdAtNano,
 		)
 		if err != nil {
@@ -433,10 +515,11 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	defer s.mu.RUnlock()
 
 	querySessionSQL := `
-	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
-	       pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json,
-	       active_context_json, compact_boundary_json,
-	       provider_id, model_id, reasoning_level, permission_mode, plan_enabled
+	SELECT id, title, title_source, workspace_path, project_id, group_id, parent_session_id,
+       pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json,
+       active_context_json, compact_boundary_json,
+       provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
+       task_type, fork_boundary_count, project_root, worktree_root, worktree_log
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -458,6 +541,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	err := row.Scan(
 		&sess.ID,
 		&sess.Title,
+		&sess.TitleSource,
 		&sess.WorkspacePath,
 		&sess.ProjectID,
 		&sess.GroupID,
@@ -476,6 +560,11 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&sess.ReasoningLevel,
 		&sess.PermissionMode,
 		&planEnabledInt,
+		&sess.TaskType,
+		&sess.ForkBoundaryCount,
+		&sess.ProjectRoot,
+		&sess.WorktreeRoot,
+		&sess.WorktreeLog,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -523,7 +612,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT id, role, content_json, tool_calls_json, tool_call_id, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -539,9 +628,13 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			contentJSON   string
 			toolCallsJSON sql.NullString
 			toolCallID    sql.NullString
+			artifactsJSON sql.NullString
+			synthetic     int
+			displayText   string
+			reasoning     string
 			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &msgCreatedAt); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -553,12 +646,21 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			_ = json.Unmarshal([]byte(toolCallsJSON.String), &toolCalls)
 		}
 
+		var artifacts []types.ToolArtifact
+		if artifactsJSON.Valid && strings.TrimSpace(artifactsJSON.String) != "" {
+			_ = json.Unmarshal([]byte(artifactsJSON.String), &artifacts)
+		}
+
 		m := types.ModelMessage{
-			ID:         msgID,
-			Role:       types.RoleType(roleStr),
-			Content:    content,
-			ToolCalls:  toolCalls,
-			ToolCallID: toolCallID.String,
+			ID:          msgID,
+			Role:        types.RoleType(roleStr),
+			Content:     content,
+			ToolCalls:   toolCalls,
+			ToolCallID:  toolCallID.String,
+			Artifacts:   artifacts,
+			Synthetic:   synthetic != 0,
+			DisplayText: displayText,
+			Reasoning:   reasoning,
 		}
 		if msgCreatedAt > 0 {
 			m.CreatedAt = time.Unix(0, msgCreatedAt)
@@ -567,6 +669,8 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	}
 	sess.Messages = messages
 	types.EnsureMessageIDs(sess.Messages, sess.ID)
+	// 旧版技能展开消息没有 DisplayText：加载时按固定模板补回 `/name args`。
+	BackfillDisplayText(sess.Messages)
 	NormalizeCompaction(&sess)
 
 	// 读取逐轮用量记录
@@ -592,16 +696,34 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 	return &sess, nil
 }
 
-// ListSessions 列出所有会话元数据（按置顶优先 + 更新时间倒序）。
+// ListSessions 列出主任务会话元数据（按置顶优先 + 更新时间倒序）。
+//
+// 默认**排除**辅助侧栏对话（task_type = selection_side_chat）：它们是父任务的
+// 侧栏分支，只应出现在右侧面板 tab 里。侧栏、项目统计、未读角标、用量统计、
+// 归档列表与会话搜索都走这个入口，因此过滤必须在这里做一次，而不是让十几处
+// 消费方各写一遍条件（漏一处就会出现「辅助对话跑到任务列表里」）。
+//
+// 需要完整集合的内部路径用 ListSessionsIncludingSideChats。
 // 毫秒级单 SQL 查询，完全不接触任何消息正文，保障极速渲染！
 func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
+	return s.listSessions(listMainTasksOnly)
+}
+
+// ListSessionsIncludingSideChats 返回包含辅助侧栏对话在内的全部会话元数据。
+func (s *SqliteSessionStore) ListSessionsIncludingSideChats() ([]SessionMeta, error) {
+	return s.listSessions(listIncludingSideChats)
+}
+
+// listSessions 是 ListSessions 的共同实现。
+func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMeta, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	queryListSQL := `
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
-	       pinned, unread, archived, message_count, updated_at,
-	       provider_id, model_id, reasoning_level, permission_mode, plan_enabled
+       pinned, unread, archived, message_count, updated_at,
+       provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
+       task_type, project_root, worktree_root
 	FROM sessions
 	ORDER BY pinned DESC, updated_at DESC;
 	`
@@ -638,6 +760,9 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 			&m.ReasoningLevel,
 			&m.PermissionMode,
 			&planEnabledInt,
+			&m.TaskType,
+			&m.ProjectRoot,
+			&m.WorktreeRoot,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan session meta: %w", err)
@@ -650,11 +775,24 @@ func (s *SqliteSessionStore) ListSessions() ([]SessionMeta, error) {
 			val := planEnabledInt == 1
 			m.PlanEnabled = &val
 		}
+		if filter == listMainTasksOnly && m.IsSideChat() {
+			continue
+		}
 		list = append(list, m)
 	}
 
 	return list, nil
 }
+
+// sessionListFilter 控制 ListSessions 是否包含辅助侧栏对话。
+// 主任务列表（侧栏、项目统计、未读、用量、归档、搜索）一律排除；
+// 需要完整集合的内部路径显式要求包含。
+type sessionListFilter int
+
+const (
+	listMainTasksOnly sessionListFilter = iota
+	listIncludingSideChats
+)
 
 // RenameSession 单行更新会话标题
 func (s *SqliteSessionStore) RenameSession(id, newTitle string) error {
@@ -662,7 +800,7 @@ func (s *SqliteSessionStore) RenameSession(id, newTitle string) error {
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixNano()
-	res, err := s.db.Exec("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", newTitle, now, id)
+	res, err := s.db.Exec("UPDATE sessions SET title = ?, title_source = ?, updated_at = ? WHERE id = ?", newTitle, TitleSourceCustom, now, id)
 	if err != nil {
 		return err
 	}
@@ -671,6 +809,28 @@ func (s *SqliteSessionStore) RenameSession(id, newTitle string) error {
 		return fmt.Errorf("session %q not found", id)
 	}
 	return nil
+}
+
+// UpdateGeneratedTitle 以单条 CAS UPDATE 写入模型生成的标题：
+// 只有标题仍等于 expectedTitle、且 titleSource 允许自动命名时才会命中。
+// 不触碰 messages / 用量，避免与执行中的轮次写会话互相覆盖。
+func (s *SqliteSessionStore) UpdateGeneratedTitle(id, expectedTitle, newTitle string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UnixNano()
+	res, err := s.db.Exec(
+		`UPDATE sessions SET title = ?, title_source = ?, updated_at = ?
+		 WHERE id = ? AND title = ?
+		   AND (title_source = '' OR title_source IN (?, ?, ?))`,
+		newTitle, TitleSourceGenerated, now, id, expectedTitle,
+		TitleSourceDefault, TitleSourceFirstInput, "",
+	)
+	if err != nil {
+		return false, err
+	}
+	rows, _ := res.RowsAffected()
+	return rows > 0, nil
 }
 
 // TogglePinSession 单行切换会话置顶状态
@@ -697,7 +857,7 @@ func (s *SqliteSessionStore) TogglePinSession(id string) (bool, error) {
 	return newPinned == 1, nil
 }
 
-// SetSessionArchived 单行设置会话归档标记
+// SetSessionArchived 单行设置会话归档标记；归档时在同一事务内暂停绑定该会话的活动定时任务。
 func (s *SqliteSessionStore) SetSessionArchived(id string, archived bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -707,9 +867,76 @@ func (s *SqliteSessionStore) SetSessionArchived(id string, archived bool) error 
 		archivedInt = 1
 	}
 
-	now := time.Now().UnixNano()
-	_, err := s.db.Exec("UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?", archivedInt, now, id)
-	return err
+	now := time.Now()
+	nowNs := now.UnixNano()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 只有「未归档 → 已归档」这一次跃迁才暂停绑定任务。
+	// 重复归档 / 启动扫描 / 后台再次归档都不能覆盖用户归档后手动开启的选择。
+	var wasArchived int
+	if err := tx.QueryRow("SELECT archived FROM sessions WHERE id = ?", id).Scan(&wasArchived); err != nil {
+		return err
+	}
+	transitionToArchived := archived && wasArchived == 0
+
+	if _, err := tx.Exec("UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?", archivedInt, nowNs, id); err != nil {
+		return err
+	}
+
+	if transitionToArchived {
+		// 仅暂停处于 active 且 enabled=1 的绑定任务；不碰终态任务，取消归档也不自动恢复。
+		//
+		// automations 表由 automation.Store 建立（同库 db.sqlite）。这里必须先确认
+		// 所有联动列都存在：旧版库里该表只有 payload_json 等少数列，直接 UPDATE
+		// 会因缺列报错，让归档本身失败。
+		if automationsHasArchiveColumns(tx) {
+			if _, err := tx.Exec(
+				`UPDATE automations
+				 SET enabled = 0, status = 'paused', updated_at = ?, updated_at_ms = ?
+				 WHERE (session_id = ? OR origin_session_id = ?) AND enabled = 1 AND status = 'active'`,
+				now, now.UnixMilli(), id, id,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
+// automationsHasArchiveColumns 报告同库 automations 表是否具备归档联动所需的全部列。
+func automationsHasArchiveColumns(tx *sql.Tx) bool {
+	required := map[string]bool{
+		"session_id":        false,
+		"origin_session_id": false,
+		"status":            false,
+		"enabled":           false,
+		"updated_at":        false,
+		"updated_at_ms":     false,
+	}
+	rows, err := tx.Query("SELECT name FROM pragma_table_info('automations')")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil {
+			if _, ok := required[name]; ok {
+				required[name] = true
+			}
+		}
+	}
+	for _, ok := range required {
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // SetSessionUnread 单行设置会话未读标记（微秒级完成，杜绝重新全量序列化大文件）
@@ -734,6 +961,16 @@ func (s *SqliteSessionStore) UpdateSessionProjectAndGroup(id, projectID, groupID
 
 	now := time.Now().UnixNano()
 	_, err := s.db.Exec("UPDATE sessions SET project_id = ?, group_id = ?, updated_at = ? WHERE id = ?", projectID, groupID, now, id)
+	return err
+}
+
+// UpdateSessionWorkspacePath 单行更新工作目录（项目源文件夹变更后迁移会话）。
+func (s *SqliteSessionStore) UpdateSessionWorkspacePath(id, workspacePath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UnixNano()
+	_, err := s.db.Exec("UPDATE sessions SET workspace_path = ?, updated_at = ? WHERE id = ?", workspacePath, now, id)
 	return err
 }
 
@@ -800,6 +1037,83 @@ func (s *SqliteSessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsa
 	return tx.Commit()
 }
 
+// TruncateTurnUsages 删除 turn_index >= keep 的逐轮用量。
+//
+// 消息被 TruncateAt 截断时必须同步调用：残留的 error/cancelled 记录
+// 会在 hydrate 时被当成孤儿失败轮补回对话（用户反馈的「编辑重发后
+// 旧失败卡还在」）。
+func (s *SqliteSessionStore) TruncateTurnUsages(sessionID string, keep int) error {
+	if sessionID == "" {
+		return nil
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := s.db.Exec(
+		`DELETE FROM turn_usages WHERE session_id = ? AND turn_index >= ?`,
+		sessionID, keep,
+	); err != nil {
+		return fmt.Errorf("truncate turn usages: %w", err)
+	}
+	return nil
+}
+
+// ForkSideChatSession 从父会话最近稳定边界分叉出辅助侧栏对话。
+//
+// 与 ForkSession 的差别：边界由自己计算（父会话可能在流式生成中被触发），
+// 子会话 TaskType = SideChatTaskType、记录 ForkBoundaryCount，且不继承用量明细
+// （辅助对话只是参考父历史，不续跑父任务，把父任务的 token 记到子会话会失真）。
+func (s *SqliteSessionStore) ForkSideChatSession(parentID string) (*Session, error) {
+	src, err := s.LoadSession(parentID)
+	if err != nil {
+		return nil, err
+	}
+	boundary := StableForkBoundary(src.Messages)
+	if boundary <= 0 {
+		return nil, fmt.Errorf("cannot fork side chat from session %q: no stable boundary (parent may be mid-turn)", parentID)
+	}
+	cloned, err := cloneMessages(src.Messages[:boundary])
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	branchID := fmt.Sprintf("sess_%d", now.UnixNano())
+	// 消息 ID 必须重分配：messages.id 是全局主键，沿用源会话的 ID 会插入失败。
+	for i := range cloned {
+		cloned[i].ID = fmt.Sprintf("%s_m%d", branchID, i)
+	}
+
+	branch := &Session{
+		ID:                branchID,
+		Title:             "辅助对话",
+		TitleSource:       TitleSourceCustom,
+		WorkspacePath:     src.WorkspacePath,
+		ProjectID:         src.ProjectID,
+		GroupID:           src.GroupID,
+		ParentSessionID:   src.ID,
+		TaskType:          SideChatTaskType,
+		ForkBoundaryCount: boundary,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		Messages:          cloned,
+		ProviderID:        src.ProviderID,
+		ModelID:           src.ModelID,
+		ReasoningLevel:    src.ReasoningLevel,
+		PermissionMode:    src.PermissionMode,
+	}
+	// 继承前缀可能与父会话的压缩边界不一致：按「无压缩」重建，
+	// 让模型看到完整继承内容（辅助对话只参考，不续跑父任务）。
+	InvalidateCompaction(branch)
+	if err := s.SaveSession(branch); err != nil {
+		return nil, err
+	}
+	return branch, nil
+}
+
 // ForkSession 在 SQLite 事务中完成分支创建
 func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, title string) (*Session, error) {
 	src, err := s.LoadSession(sourceID)
@@ -833,6 +1147,7 @@ func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, ti
 	branch := &Session{
 		ID:              fmt.Sprintf("sess_%d", now.UnixNano()),
 		Title:           title,
+		TitleSource:     TitleSourceCustom,
 		WorkspacePath:   src.WorkspacePath,
 		ProjectID:       src.ProjectID,
 		GroupID:         src.GroupID,

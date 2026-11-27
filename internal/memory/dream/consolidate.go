@@ -1,3 +1,6 @@
+// 注意：当前产品链路不自动触发 Dream。这与原版 ZCode 一致——原版代码里
+// 也明确标注「当前产品链路不自动触发 Dream，保留可等待的 handler」。
+// Consolidator 手工调用与后续接入仍然可用，不要因为暂时没有触发点就删除。
 package dream
 
 import (

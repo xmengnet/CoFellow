@@ -42,12 +42,23 @@ func (m *ModelExtractor) Extract(ctx context.Context, transcript string, existin
 	manifestBytes, _ := json.Marshal(existingManifest)
 
 	systemPrompt := `You are an expert memory distiller for an AI coding assistant.
-Analyze the recent conversation transcript and extract any NEW durable facts about:
-1. User preferences or environment constraints (type: "user" or "feedback")
-2. Project architecture decisions or domain rules (type: "project")
-3. Important external references or links (type: "reference")
+Analyze the recent conversation transcript and extract only durable facts that will still be useful in future conversations.
 
-Do NOT extract transient status or trivial chit-chat.
+Types:
+- "user": who the user is — role, expertise, preferences.
+- "feedback": guidance the user gave about how to work, both corrections and confirmed approaches. Include why.
+- "project": ongoing work, goals, or constraints that are NOT derivable from the code or git history. Convert relative dates to absolute dates.
+- "reference": pointers to external resources (URLs, dashboards, tickets).
+
+Do NOT save:
+- Code structure, architecture, file paths, line numbers, or code snippets — these are derivable by reading the repo and go stale immediately.
+- Git history, recent changes, or who-changed-what — git log/blame are authoritative.
+- Debugging recipes or fix details that live in the code or commit message.
+- Anything already documented in AGENTS.md.
+- Ephemeral task status, in-progress work, or facts that only matter in this conversation.
+
+Only reuse an existing memory name when the new fact clearly and fully replaces that memory; otherwise use a new specific slug. Never create a duplicate of an existing description.
+
 Return strictly a valid JSON array of objects:
 [
   {

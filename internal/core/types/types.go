@@ -200,6 +200,23 @@ const (
 	ToolStateError     ToolState = "error"     // 执行失败或超时
 )
 
+// ToolArtifact 是工具执行产生的可见产物（截图、生成的文件等）。
+//
+// 它走「产物侧通道」而不是塞进工具输出文本：模型只看到路径/说明，
+// UI 用它渲染缩略图与侧栏预览；图片是否回灌给模型由模型能力单独决定。
+// Path 是绝对路径，产物文件由工具自己落盘（通常位于会话产物目录）。
+type ToolArtifact struct {
+	ID     string `json:"id"`             // 单次工具调用内唯一（a1、a2…）
+	Kind   string `json:"kind"`           // image | file
+	Path   string `json:"path,omitempty"` // 绝对路径
+	Name   string `json:"name,omitempty"` // 展示名（文件名）
+	MIME   string `json:"mime,omitempty"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	Width  int    `json:"width,omitempty"`  // 图片像素宽（可选）
+	Height int    `json:"height,omitempty"` // 图片像素高（可选）
+	Label  string `json:"label,omitempty"`  // 一句话说明，如「example.com 截图」
+}
+
 // ToolPart 记录工具在会话转录中的执行生命周期与结算结果
 type ToolPart struct {
 	ID         string                 `json:"id"`
@@ -210,6 +227,7 @@ type ToolPart struct {
 	Input      map[string]interface{} `json:"input,omitempty"`
 	Output     string                 `json:"output,omitempty"`
 	Error      string                 `json:"error,omitempty"`
+	Artifacts  []ToolArtifact         `json:"artifacts,omitempty"`
 	DurationMs int64                  `json:"durationMs,omitempty"`
 	CreatedAt  time.Time              `json:"createdAt"`
 }
@@ -234,6 +252,14 @@ type ModelMessage struct {
 	Content    ModelMessageContent `json:"content"`
 	ToolCalls  []ModelToolCall     `json:"toolCalls,omitempty"`
 	ToolCallID string              `json:"toolCallId,omitempty"` // 当 Role 为 RoleTool 时必填
+	// Artifacts 只出现在 RoleTool 消息上：工具产出的截图/文件清单。
+	// 它不参与模型请求（provider 转换只读 Content），但随会话持久化，
+	// 历史回填时据此恢复工具卡上的产物缩略图。
+	Artifacts []ToolArtifact `json:"artifacts,omitempty"`
+	// Synthetic 标记宿主注入、不是用户真实输入的 user 消息（例如视觉模型
+	// 需要看工具截图时补的一条图片消息）。它照常发给模型，但 UI 历史回填
+	// 不能把它渲染成用户气泡。
+	Synthetic bool `json:"synthetic,omitempty"`
 	// Reasoning 是模型返回的思考文本，供 UI 回看与落盘。
 	// 是否回放给模型由 model 包按协议与供应商能力决定：
 	//   - OpenAI 官方：历史 assistant 没有标准 reasoning_content 字段，不回放；
@@ -243,6 +269,15 @@ type ModelMessage struct {
 	Reasoning  string    `json:"reasoning,omitempty"`
 	DurationMs int64     `json:"durationMs,omitempty"`
 	CreatedAt  time.Time `json:"createdAt,omitzero"`
+	// DisplayText 是这条用户消息在界面上回显的原文（可为空，等同 Content.PlainText()）。
+	//
+	// 存在的理由：/技能 与插件命令提交时会把 Content 展开成很长的提示词模板
+	// （技能正文、$ARGUMENTS 替换后的命令模板），模型必须看到展开结果，但用户
+	// 气泡、标题和恢复快照只应显示自己敲的那一行 `/name args`。原版 ZCode 也是
+	// 同一口径（displayInput 只用于展示，模型仍读展开后的 input）。
+	//
+	// 纯展示字段：任何供应商请求都不得读取它，压缩/摘要/检索也只用 Content。
+	DisplayText string `json:"displayText,omitempty"`
 }
 
 // EnsureMessageIDs 给缺少 ID 的消息按位置补齐稳定 ID。

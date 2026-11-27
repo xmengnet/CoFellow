@@ -20,11 +20,11 @@ import (
 
 // Manager 管理子智能体的定义、创建、生命周期与消息派发
 type Manager struct {
-	mu           sync.RWMutex
-	specs        map[SubagentType]SubagentSpec
-	instances    map[string]*SubagentInstance
-	baseRegistry *tools.Registry
-	modelClient  loop.ModelClient
+	mu            sync.RWMutex
+	specs         map[SubagentType]SubagentSpec
+	instances     map[string]*SubagentInstance
+	baseRegistry  *tools.Registry
+	modelClient   loop.ModelClient
 	store         *Store
 	clientFactory func(selection ModelSelection) loop.ModelClient
 	// userInstructions 是设置页「个性化」的用户级默认指令，Spawn 时追加到子智能体提示词。
@@ -33,6 +33,9 @@ type Manager struct {
 	// permission 是父级的权限判定入口；子代理必须继承它，否则能绕过档位直接写文件
 	// （parity spec P1-5）。为 nil 时子代理不做判定，只应在无头测试里出现。
 	permission permission.Checker
+	// toolLoading 跟随父级的工具加载策略；零值（空串）等于全量下发，
+	// 与父级 TurnLoopOptions.ToolLoading 的零值语义保持一致。
+	toolLoading loop.ToolLoadingMode
 	// grants 由父级方案的 allowed_prompts 与用户规则构成，子代理共享同一份会话授权。
 	broker permission.Broker
 	// cancelMu 保护 running 的取消函数：后台子代理必须能被父轮次一起取消，
@@ -89,6 +92,17 @@ func (m *Manager) SetWorkspacePath(path string) {
 		m.store.SetWorkspacePath(path)
 		go m.Reload()
 	}
+}
+
+// SetToolLoading 同步子代理的工具加载策略。
+//
+// 必须与父级一致：子代理在没有 allowedTools 白名单时会拿到完整工具面
+// （含全部 MCP/插件工具）。父级按需加载而子代理全量下发，
+// 一次「探索」子代理就会把整套 schema 重新灌进自己的上下文。
+func (m *Manager) SetToolLoading(mode loop.ToolLoadingMode) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.toolLoading = mode
 }
 
 // composeSystemPrompt 把用户级默认指令追加到子智能体基础提示词。
@@ -442,6 +456,7 @@ func (m *Manager) childOptions(maxSteps int, inst *SubagentInstance, opts SpawnO
 	m.mu.RLock()
 	checker, broker := m.permission, m.broker
 	workspace := m.workspacePath
+	toolLoading := m.toolLoading
 	m.mu.RUnlock()
 
 	agentID := inst.ID
@@ -486,6 +501,7 @@ func (m *Manager) childOptions(maxSteps int, inst *SubagentInstance, opts SpawnO
 		Permission:       checker,
 		PermissionBroker: broker,
 		WorkspacePath:    workspace,
+		ToolLoading:      toolLoading,
 		OnToolStart:      onToolStart,
 		OnToolEnd:        onToolEnd,
 	}

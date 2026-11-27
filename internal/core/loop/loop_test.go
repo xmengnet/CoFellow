@@ -81,7 +81,9 @@ func TestTurnLoop_AutonomousExecution(t *testing.T) {
 		t.Fatalf("expected loop machine to return to Idle, got %s", loop.Machine().Phase())
 	}
 
-	// 验证历史消息完整性与闭合性 (铁律 2 检验)
+	// 验证历史消息完整性与闭合性 (铁律 2 检验)。
+	// 动态上下文公告是 synthetic，先滤掉再按原结构断言。
+	finalHistory = nonSyntheticMessages(finalHistory)
 	if len(finalHistory) != 4 {
 		t.Fatalf("expected 4 messages in history, got %d", len(finalHistory))
 	}
@@ -222,6 +224,27 @@ func (e *mockExtractor) TriggerAsync(history []types.ModelMessage) {
 	e.triggeredLen = len(history)
 }
 
+// modelAwareExtractor 实现可选的 ModelAwareMemoryExtractor：loop 必须优先走
+// TriggerAsyncWithModel，并把本轮实际生效的客户端传进来。
+type modelAwareExtractor struct {
+	mu    sync.Mutex
+	calls int
+	model ModelClient
+}
+
+func (e *modelAwareExtractor) TriggerAsync(history []types.ModelMessage) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.calls = -1 // 不应走到旧路径
+}
+
+func (e *modelAwareExtractor) TriggerAsyncWithModel(history []types.ModelMessage, model ModelClient) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.calls++
+	e.model = model
+}
+
 func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 	reg := tools.NewRegistry()
 	mockM := &mockModelClient{
@@ -234,10 +257,11 @@ func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 	extractor := &mockExtractor{}
 
 	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
-		MaxSteps:     3,
-		Retriever:    retriever,
-		Extractor:    extractor,
-		SystemPrompt: "You are CoFellow.",
+		MaxSteps:       3,
+		SemanticRecall: true,
+		Retriever:      retriever,
+		Extractor:      extractor,
+		SystemPrompt:   "You are CoFellow.",
 	})
 
 	history, err := loop.ExecuteTurn(context.Background(), "How should we compile this project?", nil)
@@ -245,15 +269,18 @@ func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 		t.Fatalf("ExecuteTurn failed: %v", err)
 	}
 
-	// 验证系统提示词已被装配且包含记忆块
+	// 验证系统提示词已被装配；召回正文走尾部公告，不再进 system。
 	if len(history) < 3 {
 		t.Fatalf("expected at least 3 messages (System, User, Assistant), got %d", len(history))
 	}
 	if history[0].Role != types.RoleSystem {
 		t.Fatalf("expected message 0 to be System, got %s", history[0].Role)
 	}
-	if !strings.Contains(history[0].Content.Text, "prefers pure Go") {
-		t.Fatalf("system prompt missing recalled memory: %s", history[0].Content.Text)
+	if strings.Contains(history[0].Content.Text, "prefers pure Go") {
+		t.Fatalf("recalled memory must not be in system prompt (it would break the cache prefix)")
+	}
+	if !strings.Contains(historyText(history), "prefers pure Go") {
+		t.Fatalf("recalled memory missing from history announcements")
 	}
 
 	// 验证异步提取器已被触发
@@ -261,6 +288,34 @@ func TestTurnLoop_MemoryRecallAndExtractionPipeline(t *testing.T) {
 	defer extractor.mu.Unlock()
 	if extractor.triggeredLen != len(history) {
 		t.Fatalf("expected extractor to be triggered with %d messages, got %d", len(history), extractor.triggeredLen)
+	}
+}
+
+// TestTurnLoop_MemoryExtractionUsesSessionModel 锁定「提炼用本轮实际模型」：
+// 会话模型 SetModel 之后，提取器必须收到该客户端，而不是构造期的全局客户端。
+func TestTurnLoop_MemoryExtractionUsesSessionModel(t *testing.T) {
+	reg := tools.NewRegistry()
+	globalModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "global"}}}
+	extractor := &modelAwareExtractor{}
+	loop := NewTurnLoop(reg, globalModel, TurnLoopOptions{
+		MaxSteps:     3,
+		Extractor:    extractor,
+		SystemPrompt: "You are CoFellow.",
+	})
+	sessionModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "session"}}}
+	loop.SetModel(sessionModel)
+
+	if _, err := loop.ExecuteTurn(context.Background(), "hello", nil); err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	extractor.mu.Lock()
+	defer extractor.mu.Unlock()
+	if extractor.calls != 1 {
+		t.Fatalf("expected model-aware extraction called once, got %d", extractor.calls)
+	}
+	if extractor.model != sessionModel {
+		t.Fatal("extractor must receive the session model client, got the construction-time one")
 	}
 }
 
@@ -303,9 +358,10 @@ func TestTurnLoop_MemoryRecallStripsSinkAndEmitsMemoryEvent(t *testing.T) {
 		},
 	}
 	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
-		MaxSteps:     3,
-		Retriever:    retriever,
-		SystemPrompt: "You are CoFellow.",
+		MaxSteps:       3,
+		SemanticRecall: true,
+		Retriever:      retriever,
+		SystemPrompt:   "You are CoFellow.",
 	})
 
 	sink := &eventSink{}
@@ -346,8 +402,9 @@ func TestTurnLoop_MemoryRecallEmptyDoesNotEmitMemoryEvent(t *testing.T) {
 	}
 	retriever := &detailedMockRetriever{}
 	loop := NewTurnLoop(reg, mockM, TurnLoopOptions{
-		MaxSteps:  3,
-		Retriever: retriever,
+		MaxSteps:       3,
+		SemanticRecall: true,
+		Retriever:      retriever,
 	})
 
 	sink := &eventSink{}
@@ -360,5 +417,51 @@ func TestTurnLoop_MemoryRecallEmptyDoesNotEmitMemoryEvent(t *testing.T) {
 		if k == types.EventMemoryRecalled {
 			t.Fatalf("did not expect EventMemoryRecalled when no memories matched, got %v", sink.kinds())
 		}
+	}
+}
+
+// modelAwareRetriever 只实现 ModelAwareSessionMemoryRetriever，记录 loop 传入的模型。
+type modelAwareRetriever struct {
+	mu       sync.Mutex
+	model    ModelClient
+	recalled string
+}
+
+func (r *modelAwareRetriever) Recall(context.Context, string) (string, []string, error) {
+	return r.recalled, []string{"mock.md"}, nil
+}
+
+func (r *modelAwareRetriever) RecallExcluding(context.Context, string, map[string]bool) (string, []types.RecalledMemoryItem, error) {
+	return r.recalled, nil, nil
+}
+
+func (r *modelAwareRetriever) RecallExcludingWithModel(_ context.Context, _ string, _ map[string]bool, model ModelClient) (string, []types.RecalledMemoryItem, error) {
+	r.mu.Lock()
+	r.model = model
+	r.mu.Unlock()
+	return r.recalled, nil, nil
+}
+
+func TestTurnLoop_MemoryRecallUsesSessionModel(t *testing.T) {
+	reg := tools.NewRegistry()
+	globalModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "global"}}}
+	retriever := &modelAwareRetriever{recalled: "<system-reminder>memory</system-reminder>"}
+	loop := NewTurnLoop(reg, globalModel, TurnLoopOptions{
+		MaxSteps:       3,
+		SemanticRecall: true,
+		Retriever:      retriever,
+		SystemPrompt:   "You are CoFellow.",
+	})
+	sessionModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "session"}}}
+	loop.SetModel(sessionModel)
+
+	if _, err := loop.ExecuteTurn(context.Background(), "how should we build this project?", nil); err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	retriever.mu.Lock()
+	defer retriever.mu.Unlock()
+	if retriever.model != sessionModel {
+		t.Fatal("memory recall must use the session model, got the construction-time one")
 	}
 }

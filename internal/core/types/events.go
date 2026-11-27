@@ -40,6 +40,9 @@ const (
 	EventContextCompacted EventKind = "context.compacted"
 	// EventMemoryRecalled 本轮召回了项目记忆：payload 为 MemoryRecalledPayload。
 	EventMemoryRecalled EventKind = "memory.recalled"
+	// EventModelStep 一次模型调用结束：payload 为 StepUsage。
+	// 供调用轨迹在整轮结算前展示逐次 IN/OUT、模型与耗时；其他消费者可忽略。
+	EventModelStep EventKind = "model.step"
 
 	// 以下三种属于交互请求，契约先定，P1 的 SessionSeat 里才真正发出。
 	// 现在定义常量与 payload，是为了让 adapter 侧可以先把订阅逻辑写好，
@@ -94,12 +97,13 @@ type ToolStartPayload struct {
 
 // ToolEndPayload 工具结算。Output 与 Err 在失败时同时存在（模型看到的是 Output）。
 type ToolEndPayload struct {
-	Step       int    `json:"step"`
-	CallID     string `json:"callId"`
-	Name       string `json:"name"`
-	Output     string `json:"output,omitempty"`
-	Err        string `json:"error,omitempty"`
-	DurationMs int64  `json:"durationMs,omitempty"`
+	Step       int            `json:"step"`
+	CallID     string         `json:"callId"`
+	Name       string         `json:"name"`
+	Output     string         `json:"output,omitempty"`
+	Err        string         `json:"error,omitempty"`
+	Artifacts  []ToolArtifact `json:"artifacts,omitempty"`
+	DurationMs int64          `json:"durationMs,omitempty"`
 }
 
 // TurnFinishedPayload 一轮终结。
