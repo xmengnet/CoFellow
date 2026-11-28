@@ -1,0 +1,174 @@
+// 伙伴在手机列表里的投影规则（纯函数，可单测）。
+//
+// 关键约定：伙伴主会话只从「伙伴」区进入，不再混进任务列表——同一个入口
+// 重复出现两次会让人以为是两个任务。委派任务（buddy_task）保留在任务列表，
+// 它们是普通任务，只是由伙伴开出。
+
+import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
+
+/** BuddyMenuKey 是伙伴长按菜单的动作标识。 */
+export type BuddyMenuKey = 'pause' | 'resume' | 'identity' | 'delete';
+
+export interface BuddyMenuAction {
+  key: BuddyMenuKey;
+  label: string;
+  danger?: boolean;
+}
+
+/**
+ * buddyMenuActions 生成伙伴长按菜单。
+ *
+ * 暂停/恢复是同一个槽位的互斥动作，按当前状态只出现一个：
+ * 已暂停的伙伴不该再显示「暂停」（点了没反应，看起来像坏了）。
+ */
+export function buddyMenuActions(buddy: BuddyProfile): BuddyMenuAction[] {
+  return [
+    buddy.status === 'paused'
+      ? { key: 'resume', label: '恢复伙伴' }
+      : { key: 'pause', label: '暂停伙伴' },
+    { key: 'identity', label: '编辑身份' },
+    { key: 'delete', label: '删除伙伴', danger: true },
+  ];
+}
+
+/**
+ * buildBuddyFilesPatch 只回传被改动的身份槽位。
+ *
+ * 身份弹层一次展示三块内容，但保存时只提交用户真正改过的字段：
+ * 全量 PUT 会用本地旧副本覆盖桌面端刚写过的其他槽位。
+ */
+export function buildBuddyFilesPatch(
+  original: BuddyFiles,
+  next: BuddyFiles,
+): Partial<BuddyFiles> {
+  const patch: Partial<BuddyFiles> = {};
+  if (next.soul !== original.soul) patch.soul = next.soul;
+  if (next.userProfile !== original.userProfile) patch.userProfile = next.userProfile;
+  if (next.overlay !== original.overlay) patch.overlay = next.overlay;
+  return patch;
+}
+
+/** canonicalIds 返回所有伙伴的主会话 id。 */
+export function canonicalIds(buddies: BuddyProfile[]): Set<string> {
+  const ids = new Set<string>();
+  for (const buddy of buddies) {
+    if (buddy.canonicalSessionId) ids.add(buddy.canonicalSessionId);
+  }
+  return ids;
+}
+
+/**
+ * filterBuddyCanonical 从任务列表里剔除伙伴主会话。
+ *
+ * 没有任何伙伴或没有匹配项时返回原数组（调用方可以据此跳过重新分组），
+ * 有剔除时返回新数组，不修改入参。
+ */
+export function filterBuddyCanonical(
+  sessions: SessionMeta[],
+  buddies: BuddyProfile[],
+): SessionMeta[] {
+  if (buddies.length === 0 || sessions.length === 0) return sessions;
+  const ids = canonicalIds(buddies);
+  if (ids.size === 0) return sessions;
+  const kept = sessions.filter((session) => !ids.has(session.id));
+  return kept.length === sessions.length ? sessions : kept;
+}
+
+/** buddySubtitle 是伙伴卡片右侧/下方的一行状态。 */
+export function buddySubtitle(buddy: BuddyProfile): string {
+  if (buddy.status === 'paused') return '已暂停';
+  if (buddy.status === 'archived') return '已归档';
+  return '伙伴';
+}
+
+/**
+ * buddyAvatarText 是头像块里的回退字符。
+ *
+ * "agent:<shape>:<color>" 预设由 BuddyAvatar 组件按矢量绘制（与桌面
+ * display.AgentAvatar 同一套造型/配色），这里返回空串表示「交给矢量渲染」；
+ * 空头像回落到机器人，其它值（emoji/字符，旧数据）原样显示。
+ */
+export function buddyAvatarText(buddy: BuddyProfile): string {
+  const avatar = (buddy.avatar || '').trim();
+  if (parseAgentAvatar(avatar)) return '';
+  if (!avatar) return '🤖';
+  return avatar;
+}
+
+/** AgentAvatarPreset 是桌面 LobeHub 程序化头像 token 的解析结果。 */
+export interface AgentAvatarPreset {
+  /** 造型 1..12（AgentFace..AgentCat）。 */
+  shape: number;
+  /** 配色 1..7（AgentPurple..AgentGray）。 */
+  color: number;
+}
+
+/**
+ * parseAgentAvatar 解析 "agent:<shape>:<color>"，区间与桌面
+ * internal/buddy/avatar.go 的 ParseAgentAvatar 完全一致。
+ * 非该格式、非纯数字或越界都返回 null（按字符头像处理）。
+ */
+export function parseAgentAvatar(avatar: string | undefined): AgentAvatarPreset | null {
+  const raw = (avatar ?? '').trim();
+  if (!raw.startsWith('agent:')) return null;
+  const parts = raw.slice('agent:'.length).split(':');
+  if (parts.length !== 2) return null;
+  if (!/^\d+$/.test(parts[0]) || !/^\d+$/.test(parts[1])) return null;
+  const shape = Number(parts[0]);
+  const color = Number(parts[1]);
+  if (shape < 1 || shape > 12) return null;
+  if (color < 1 || color > 7) return null;
+  return { shape, color };
+}
+
+/**
+ * buddyProjectIds 返回伙伴工作区对应的项目 id。
+ *
+ * 主会话的 projectId 是权威来源（项目可能被复用/改过名）；桌面自动创建的
+ * 项目 id 固定是 `proj_<buddyId>`，作为主会话缺失（已归档/未同步）时的兜底。
+ */
+export function buddyProjectIds(
+  buddies: BuddyProfile[],
+  sessions: SessionMeta[] = [],
+): Set<string> {
+  const ids = new Set<string>();
+  if (buddies.length === 0) return ids;
+  const canonical = canonicalIds(buddies);
+  for (const buddy of buddies) ids.add(`proj_${buddy.id}`);
+  if (canonical.size === 0) return ids;
+  for (const session of sessions) {
+    if (session.projectId && canonical.has(session.id)) ids.add(session.projectId);
+  }
+  return ids;
+}
+
+/**
+ * visibleTaskLists 计算任务页真正要渲染的会话与项目：
+ *   1. 剔除伙伴主会话——它只从「伙伴」区进入，任务列表里不重复出现；
+ *   2. 剔除伙伴工作区项目——伙伴不是普通项目，列进「项目」区就等于
+ *      把助手当成了一个普通对话/仓库；
+ *   3. 落在伙伴工作区里的委派任务仍然要能被看到（桌面端也留在任务列表），
+ *      它们不属于用户的项目，清掉 projectId 落到「任务」收件箱。
+ *
+ * 没有伙伴时原样返回；调用方据此跳过无谓的重新分组。
+ */
+export function visibleTaskLists(
+  sessions: SessionMeta[],
+  projects: ProjectItem[],
+  buddies: BuddyProfile[],
+): { sessions: SessionMeta[]; projects: ProjectItem[] } {
+  if (buddies.length === 0) return { sessions, projects };
+  const hidden = buddyProjectIds(buddies, sessions);
+  const canonical = canonicalIds(buddies);
+  const keptSessions: SessionMeta[] = [];
+  for (const session of sessions) {
+    if (canonical.has(session.id)) continue;
+    if (session.projectId && hidden.has(session.projectId)) {
+      keptSessions.push({ ...session, projectId: undefined });
+      continue;
+    }
+    keptSessions.push(session);
+  }
+  const keptProjects = projects.filter((project) => !hidden.has(project.id));
+  return { sessions: keptSessions, projects: keptProjects };
+}

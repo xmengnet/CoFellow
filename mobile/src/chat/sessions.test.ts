@@ -1,0 +1,99 @@
+// 分组逻辑的回归测试：这些都是「看着简单、写错很难发现」的规则。
+
+import { describe, expect, it } from 'vitest';
+
+import type { ProjectItem, SessionMeta } from '../api/types';
+import { buildRows, GROUP_PAGE_SIZE, groupSessions, UNGROUPED_ID } from './sessions';
+
+const projects: ProjectItem[] = [
+  { id: 'p1', name: 'CoFellow' },
+  { id: 'p2', name: 'ZCode' },
+  { id: 'p3', name: 'Aur' },
+];
+
+function meta(id: string, projectId?: string, extra: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: id,
+    projectId,
+    messageCount: 1,
+    updatedAt: '2026-11-29T10:00:00Z',
+    ...extra,
+  };
+}
+
+describe('groupSessions', () => {
+  it('项目在前（按项目列表顺序），未归类垫底，空项目保留', () => {
+    const sessions = [meta('a', 'p3'), meta('b', 'p1'), meta('loose')];
+    const groups = groupSessions(sessions, projects);
+    expect(groups.map((g) => g.id)).toEqual(['p1', 'p2', 'p3', UNGROUPED_ID]);
+    expect(groups.find((g) => g.id === 'p2')?.sessions).toEqual([]);
+    // 「独立任务」与项目同级但不是项目：渲染不给文件夹图标，折叠全部也不含它。
+    expect(groups.find((g) => g.id === UNGROUPED_ID)?.project).toBe(false);
+    expect(groups.find((g) => g.id === 'p1')?.project).toBe(true);
+  });
+
+  it('组内保持服务端顺序', () => {
+    const sessions = [meta('new', 'p1'), meta('old', 'p1')];
+    const groups = groupSessions(sessions, projects);
+    expect(groups.find((g) => g.id === 'p1')?.sessions.map((s) => s.id)).toEqual(['new', 'old']);
+  });
+
+  it('会话引用了已不存在的项目：单独成组，不丢', () => {
+    const groups = groupSessions([meta('x', 'gone')], projects);
+    const gone = groups.find((g) => g.id === 'gone');
+    expect(gone?.sessions).toHaveLength(1);
+  });
+
+  it('筛选时隐藏空项目', () => {
+    const groups = groupSessions([meta('a', 'p1', { unread: true })], projects, { unreadOnly: true });
+    expect(groups.map((g) => g.id)).toEqual(['p1']);
+  });
+
+  it('搜索按标题、不区分大小写', () => {
+    const sessions = [meta('a', 'p1', { title: 'Fix Login' }), meta('b', 'p1', { title: '其他' })];
+    const groups = groupSessions(sessions, projects, { query: 'login' });
+    expect(groups.flatMap((g) => g.sessions).map((s) => s.id)).toEqual(['a']);
+  });
+});
+
+describe('buildRows', () => {
+  it('每组默认最多 5 条，超出补「显示更多」', () => {
+    const sessions = Array.from({ length: GROUP_PAGE_SIZE + 2 }, (_, i) => meta(`s${i}`, 'p1'));
+    const rows = buildRows(groupSessions(sessions, projects));
+    const group = rows.find((r) => r.kind === 'group');
+    expect(group?.kind === 'group' && group.count).toBe(GROUP_PAGE_SIZE + 2);
+    expect(rows.filter((r) => r.kind === 'session')).toHaveLength(GROUP_PAGE_SIZE);
+    const more = rows.find((r) => r.kind === 'more');
+    expect(more?.kind === 'more' && more.remaining).toBe(2);
+  });
+
+  it('展开后显示全量且没有「显示更多」', () => {
+    const sessions = Array.from({ length: GROUP_PAGE_SIZE + 2 }, (_, i) => meta(`s${i}`, 'p1'));
+    const groups = groupSessions(sessions, projects);
+    const rows = buildRows(groups, { expanded: { p1: true } });
+    expect(rows.filter((r) => r.kind === 'session')).toHaveLength(GROUP_PAGE_SIZE + 2);
+    expect(rows.some((r) => r.kind === 'more')).toBe(false);
+  });
+
+  it('独立任务分组标记为非项目', () => {
+    const rows = buildRows(groupSessions([meta('loose')], projects));
+    const group = rows.find((r) => r.kind === 'group' && r.groupId === UNGROUPED_ID);
+    expect(group?.kind === 'group' && group.project).toBe(false);
+  });
+
+  it('折叠的组只有分组头', () => {
+    const groups = groupSessions([meta('a', 'p1'), meta('b', 'p1')], projects);
+    const rows = buildRows(groups, { collapsed: { p1: true } });
+    const p1Rows = rows.filter((r) => r.key === 'g:p1' || (r.kind === 'session' && r.session.projectId === 'p1'));
+    expect(p1Rows).toHaveLength(1);
+    expect(p1Rows[0].kind).toBe('group');
+  });
+
+  it('置顶会话排在组内最前', () => {
+    const groups = groupSessions([meta('a', 'p1'), meta('b', 'p1', { pinned: true })], projects);
+    const rows = buildRows(groups);
+    const p1 = rows.filter((r) => r.kind === 'session' && r.session.projectId === 'p1');
+    expect(p1.map((r) => r.kind === 'session' && r.session.id)).toEqual(['b', 'a']);
+  });
+});

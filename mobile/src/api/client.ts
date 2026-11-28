@@ -1,0 +1,484 @@
+// 桌面 HTTP API 客户端（RN 用原生网络栈，不经过浏览器，因此没有 CORS 问题）。
+//
+// 与 Go 版 internal/mobile/api/client.go 对齐：
+//   - URL = base + /c/<cap> + path（直连时没有前缀）；
+//   - 错误统一是 APIError，带 HTTP 状态与机器可读 code；
+//   - 403 device-pending-approval 单独识别，用于「等待你允许」屏。
+
+import type {
+  AttachmentMeta,
+  AttachmentsResponse,
+  BuddiesResponse,
+  BuddyFiles,
+  BuddyProfile,
+  BuddyUpdate,
+  GitGraphResponse,
+  ModelsResponse,
+  PendingInteraction,
+  ProjectItem,
+  ProjectsResponse,
+  Session,
+  SessionMeta,
+  SessionsResponse,
+  Snapshot,
+  SubmitResult,
+  SystemInfo,
+  UploadFile,
+} from './types';
+import { targetPrefix, type Target } from './link';
+
+export class APIError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+    /**
+     * offline=true 表示请求没到桌面（网络失败 / 网关在隧道断开时回的纯文本 404），
+     * 而不是桌面自己拒绝了请求。页面据此把「断线」交给全局气泡，不弹红条。
+     */
+    readonly offline = false,
+  ) {
+    super(message);
+    this.name = 'APIError';
+  }
+}
+
+/** isOfflineError 判断错误是否代表「桌面不可达」。 */
+export function isOfflineError(err: unknown): boolean {
+  if (!(err instanceof APIError)) return false;
+  if (err.offline || err.status === 0) return true;
+  return err.status === 502 || err.status === 503 || err.status === 504;
+}
+
+const OFFLINE_MESSAGE = '连不上电脑：桌面端未运行或已断开连接';
+
+/** ClientHooks 让 store 把每次请求的「到没到桌面」回写到在线态。 */
+export interface ClientHooks {
+  /** 拿到任何来自桌面的响应（含 4xx/5xx JSON）时调用。 */
+  onReachable?: () => void;
+  /** 确认到不了桌面（网络失败 / 网关离线 404 / 502-504）时调用。 */
+  onUnreachable?: () => void;
+}
+
+/** 网关用 403 + 这个码表示「capability 有效，但设备还没被本机批准」。 */
+export const PENDING_APPROVAL_CODE = 'device-pending-approval';
+
+export function isPendingApproval(err: unknown): boolean {
+  if (!(err instanceof APIError)) return false;
+  return err.code === PENDING_APPROVAL_CODE || err.status === 403;
+}
+
+/** nonce 生成幂等键（同一轮重复提交只产生一轮）。 */
+export function newIdempotencyKey(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export class Client {
+  constructor(
+    readonly target: Target,
+    private readonly timeoutMs = 20000,
+    private readonly hooks: ClientHooks = {},
+  ) {}
+
+  /** url 拼出完整请求地址。 */
+  url(path: string): string {
+    if (!path.startsWith('/')) path = '/' + path;
+    return this.target.base + targetPrefix(this.target) + path;
+  }
+
+  private async request<T>(
+    path: string,
+    init?: RequestInit,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        ...(init?.headers as Record<string, string> | undefined),
+      };
+      if (init?.body) headers['Content-Type'] = 'application/json';
+
+      let res: Response;
+      try {
+        res = await fetch(this.url(path), { ...init, headers, signal: controller.signal });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.hooks.onUnreachable?.();
+        throw new APIError(0, `连不上电脑：${msg}`, undefined, true);
+      }
+
+      const text = await res.text();
+      if (!res.ok) {
+        throw this.errorFor(res.status, text);
+      }
+      this.hooks.onReachable?.();
+      if (!text) return undefined as T;
+      return JSON.parse(text) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * errorFor 把非 2xx 响应折成 APIError，并回写「到没到桌面」。
+   *
+   * 桌面自己的 404 是 JSON（writeError）；非 JSON 的 404 来自网关——
+   * 隧道断开时它用标准库 http.NotFound 回纯文本 "404 page not found"。
+   * 别把「电脑不在」显示成一条像 Bug 的 404。
+   */
+  private errorFor(status: number, text: string): APIError {
+    let message = `请求失败：${status}`;
+    let code: string | undefined;
+    // 默认认为桌面可达（拿到的是 HTTP 响应）；纯文本 404 与 502-504
+    // 说明中间层就打不开了，统一按「桌面不可达」处理。
+    let offline = status === 502 || status === 503 || status === 504;
+    try {
+      const body = JSON.parse(text) as { error?: string; code?: string };
+      if (body.error) message = body.error;
+      if (body.code) code = body.code;
+    } catch {
+      const raw = text.trim();
+      if (status === 404) {
+        offline = true;
+        message = OFFLINE_MESSAGE;
+      } else if (raw) {
+        message = raw.slice(0, 200);
+      }
+    }
+    if (offline) this.hooks.onUnreachable?.();
+    else this.hooks.onReachable?.();
+    return new APIError(status, message, code, offline);
+  }
+
+  /** health 探活：配对页用它确认「这台桌面真的在」，心跳用短超时。 */
+  async health(timeoutMs?: number): Promise<void> {
+    await this.request<unknown>('/api/health', undefined, timeoutMs);
+  }
+
+  /** listSessions 取会话列表（默认排除归档）。 */
+  async listSessions(): Promise<SessionMeta[]> {
+    const res = await this.request<SessionsResponse>('/api/sessions?archived=false');
+    return res.sessions ?? [];
+  }
+
+  /** listProjects 取项目列表（分组用；信封 {projects, count}）。 */
+  async listProjects(): Promise<ProjectItem[]> {
+    const res = await this.request<ProjectsResponse>('/api/projects');
+    return res.projects ?? [];
+  }
+
+  /** listBuddies 取伙伴列表（信封 {buddies, count}）。 */
+  async listBuddies(): Promise<BuddyProfile[]> {
+    const res = await this.request<BuddiesResponse>('/api/buddies');
+    return res.buddies ?? [];
+  }
+
+  /** createBuddy 新建伙伴；桌面同时创建它的项目与主会话。 */
+  async createBuddy(name: string, description?: string): Promise<BuddyProfile> {
+    return this.request<BuddyProfile>('/api/buddies', {
+      method: 'POST',
+      body: JSON.stringify({ name, description: description ?? '' }),
+    });
+  }
+
+  /** updateBuddy 改资料或状态（暂停/恢复）；只传需要改的字段。 */
+  async updateBuddy(id: string, patch: BuddyUpdate): Promise<BuddyProfile> {
+    return this.request<BuddyProfile>(`/api/buddies/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  /** deleteBuddy 删除伙伴：桌面会停用并归档主会话，Home 与工作区保留。 */
+  async deleteBuddy(id: string): Promise<void> {
+    await this.request<unknown>(`/api/buddies/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** getBuddyFiles 读身份（SOUL）、用户画像与补充说明。 */
+  async getBuddyFiles(id: string): Promise<BuddyFiles> {
+    return this.request<BuddyFiles>(`/api/buddies/${encodeURIComponent(id)}/files`);
+  }
+
+  /** updateBuddyFiles 写身份槽位（下一轮生效），返回写入后的完整内容。 */
+  async updateBuddyFiles(id: string, patch: Partial<BuddyFiles>): Promise<BuddyFiles> {
+    return this.request<BuddyFiles>(`/api/buddies/${encodeURIComponent(id)}/files`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  /** listModels 取供应商与模型目录（含每个模型自己的思考档位声明）。 */
+  async listModels(): Promise<ModelsResponse> {
+    return this.request<ModelsResponse>('/api/models');
+  }
+
+  /**
+   * setSessionModel 切换当前会话的模型/思考档位。
+   *
+   * 服务端返回切换后的完整快照，直接替换页面里的 snap 即可；
+   * 只传需要改的字段，避免把未提供的项写成空串。
+   */
+  async setSessionModel(
+    sessionId: string,
+    next: { providerId?: string; modelId?: string; reasoningLevel?: string },
+  ): Promise<Snapshot> {
+    return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/model`, {
+      method: 'POST',
+      body: JSON.stringify(next),
+    });
+  }
+
+  /** systemInfo 取本机信息：手机端用 hostname 区分「连的是哪台电脑」。 */
+  async systemInfo(): Promise<SystemInfo> {
+    return this.request<SystemInfo>('/api/system');
+  }
+
+  /**
+   * getPermissionDefaults 读桌面的权限默认值（/api/config）。
+   *
+   * mode：会话没有显式 permissionMode 时的全局档位。
+   * planEnabled：计划模式开关；config 缺省时与 internal/config.DefaultPlanEnabled
+   * 一致（默认开启），只有显式 false 才关闭。
+   */
+  async getPermissionDefaults(): Promise<{ mode: string; planEnabled: boolean }> {
+    const res = await this.request<{
+      config?: { permission?: { mode?: string; planEnabled?: boolean } };
+    }>('/api/config');
+    return {
+      mode: res.config?.permission?.mode || '',
+      planEnabled: res.config?.permission?.planEnabled !== false,
+    };
+  }
+
+  /**
+   * getGitGraph 取一页提交图谱。
+   *
+   * 泳道布局不在这里算：服务端只回提交序列，客户端按自己的行高调
+   * ../chat/graph 的布局算法（与桌面端 pkg/gitgraph 等价）。
+   */
+  async getGitGraph(
+    opts: { workspacePath?: string; skip?: number; max?: number } = {},
+  ): Promise<GitGraphResponse> {
+    const sp = new URLSearchParams();
+    if (opts.workspacePath) sp.set('workspace', opts.workspacePath);
+    if (opts.skip !== undefined) sp.set('skip', String(opts.skip));
+    if (opts.max !== undefined) sp.set('max', String(opts.max));
+    const qs = sp.toString();
+    return this.request<GitGraphResponse>(`/api/git/graph${qs ? `?${qs}` : ''}`);
+  }
+
+  /** archiveSession 归档（从列表移除，不删数据）。 */
+  async archiveSession(id: string): Promise<void> {
+    await this.request<unknown>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ archived: true }),
+    });
+  }
+
+  /** getSession 取会话快照：完整历史 + 待处理交互 + 续订点。 */
+  async getSession(id: string): Promise<Snapshot> {
+    return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * submit 提交一轮；idempotencyKey 让网络抖动时的重试只产生一轮。
+   *
+   * attachments 必须是 /api/attachments 返回的整份对象：服务端用 path 读取
+   * 图片并内嵌 DataURL，用 name/mimeType 构造多模态内容块。
+   */
+  async submit(
+    sessionId: string,
+    text: string,
+    idempotencyKey = newIdempotencyKey(),
+    attachments?: AttachmentMeta[],
+  ): Promise<SubmitResult> {
+    return this.request<SubmitResult>(`/api/sessions/${encodeURIComponent(sessionId)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        idempotencyKey,
+        ...(attachments?.length ? { attachments } : {}),
+      }),
+    });
+  }
+
+  /**
+   * uploadAttachments 上传本地文件（multipart 字段名 file）。
+   *
+   * 用 XMLHttpRequest 而不是 fetch：Expo SDK 58 的全局 fetch 是 expo/fetch，
+   * 它只接受 Blob/File 形式的 FormData 段，RN 的 {uri, name, type} 会直接报
+   * 「Unsupported FormDataPart implementation」；RN 原生 XHR 则完整支持
+   * 文件 URI（content:// / file://），也不需要手写 boundary。
+   */
+  uploadAttachments(files: UploadFile[]): Promise<AttachmentMeta[]> {
+    if (!files.length) return Promise.resolve([]);
+    const form = new FormData();
+    for (const f of files) {
+      form.append('file', { uri: f.uri, name: f.name, type: f.mimeType } as unknown as Blob);
+    }
+
+    return new Promise<AttachmentMeta[]>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', this.url('/api/attachments'));
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.onload = () => {
+        const text = xhr.responseText ?? '';
+        if (xhr.status >= 200 && xhr.status < 300) {
+          this.hooks.onReachable?.();
+          try {
+            const data = JSON.parse(text) as AttachmentsResponse;
+            resolve(data.attachments ?? []);
+          } catch {
+            reject(new APIError(xhr.status, '附件上传响应无法解析'));
+          }
+          return;
+        }
+        reject(this.errorFor(xhr.status, text));
+      };
+      xhr.onerror = () => {
+        this.hooks.onUnreachable?.();
+        reject(new APIError(0, '连不上电脑：附件上传失败', undefined, true));
+      };
+      xhr.ontimeout = () => {
+        this.hooks.onUnreachable?.();
+        reject(new APIError(0, '连不上电脑：附件上传超时', undefined, true));
+      };
+      xhr.send(form);
+    });
+  }
+
+  /** interrupt 打断当前轮次。 */
+  async interrupt(sessionId: string): Promise<void> {
+    await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
+  /** retrySession 重新生成最后一轮（保留原用户提问）。 */
+  async retrySession(sessionId: string): Promise<void> {
+    await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/retry`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
+  /**
+   * forkSession 从指定会话分叉出新会话：复制 fork 点（含）之前的全部历史。
+   *
+   * throughMessage 是 session.messages 的下标；传最后一轮末尾等价于复制
+   * 整个会话。返回的是新会话实体（带 id/title），不是快照。
+   */
+  async forkSession(sessionId: string, throughMessage: number): Promise<Session> {
+    return this.request<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ throughMessage }),
+    });
+  }
+
+  /** truncateSession 截断到 index（不含）：编辑重发与删除消息共用。 */
+  async truncateSession(sessionId: string, index: number): Promise<Snapshot> {
+    return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/truncate`, {
+      method: 'POST',
+      body: JSON.stringify({ index }),
+    });
+  }
+
+  /** updateSession 改会话元信息：标题/置顶/归档/未读/项目归属。 */
+  async updateSession(
+    sessionId: string,
+    updates: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      unread?: boolean;
+      projectId?: string;
+      permissionMode?: string;
+      planEnabled?: boolean;
+    },
+  ): Promise<Snapshot> {
+    return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  }
+
+  /** deleteSession 永久删除会话。 */
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** updateProject 改项目元信息（重命名/置顶）。 */
+  async updateProject(
+    projectId: string,
+    updates: { name?: string; pinned?: boolean },
+  ): Promise<ProjectItem> {
+    return this.request<ProjectItem>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  }
+
+  /** deleteProject 移除项目（会话数据保留，回到未归类）。 */
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request<unknown>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** createSession 新建会话，返回完整会话实体（不是快照）。 */
+  async createSession(title?: string, workspacePath?: string, projectId?: string): Promise<Session> {
+    return this.request<Session>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(title ? { title } : {}),
+        ...(workspacePath ? { workspacePath } : {}),
+        ...(projectId ? { projectId } : {}),
+      }),
+    });
+  }
+
+  /** respondPermission 答复审批。服务端字段是 kind + scope，不是布尔值。 */
+  async respondPermission(requestId: string, allow: boolean, remember = false): Promise<void> {
+    await this.request<unknown>('/api/interactions/permission', {
+      method: 'POST',
+      body: JSON.stringify({
+        requestId,
+        kind: allow ? 'allow' : 'deny',
+        scope: remember ? 'session' : 'once',
+      }),
+    });
+  }
+
+  /** respondQuestion 答复澄清提问：answers 是「题号下标 → 答案」。 */
+  async respondQuestion(sessionId: string, requestId: string, answers: Record<string, string>): Promise<void> {
+    await this.request<unknown>('/api/interactions/questions', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, requestId, answers }),
+    });
+  }
+
+  /** respondPlanApproval 答复方案审批。 */
+  async respondPlanApproval(
+    sessionId: string,
+    requestId: string,
+    approved: boolean,
+    reason?: string,
+  ): Promise<void> {
+    await this.request<unknown>('/api/interactions/plan-approval', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, requestId, approved, ...(reason ? { reason } : {}) }),
+    });
+  }
+}
+
+/** pendingOf 取快照里的待处理交互（服务端可能发 null）。 */
+export function pendingOf(snap: Snapshot): PendingInteraction[] {
+  return snap.pendingInteractions ?? [];
+}

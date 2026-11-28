@@ -1,0 +1,239 @@
+// 「桌面不可达」的归类规则：列表绿点、常驻通知、全局重连气泡都建立在这上面。
+//
+// 关键区别：网关在桌面隧道断开时用标准库 http.NotFound 回纯文本 404，
+// 而桌面自己的接口 404 是 JSON（writeError）。前者是断线，后者是业务错误，
+// 不能混成一条「404 page not found」丢给用户。
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { APIError, Client, isOfflineError } from './client';
+import type { AttachmentMeta } from './types';
+import type { Target } from './link';
+
+const target: Target = {
+  gateway: true,
+  base: 'https://gateway.example',
+  capability: 'a'.repeat(24),
+};
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function failure(p: Promise<unknown>): Promise<APIError> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof APIError) return e;
+    throw e;
+  }
+  throw new Error('expected the request to fail');
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('Client 可达性归类', () => {
+  it('网关离线的纯文本 404 → offline，且不把原文抛给界面', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('404 page not found\n', { status: 404 })),
+    );
+    const onReachable = vi.fn();
+    const onUnreachable = vi.fn();
+    const client = new Client(target, 1000, { onReachable, onUnreachable });
+
+    const err = await failure(client.health());
+
+    expect(isOfflineError(err)).toBe(true);
+    expect(err.message).not.toContain('404 page not found');
+    expect(onUnreachable).toHaveBeenCalledTimes(1);
+    expect(onReachable).not.toHaveBeenCalled();
+  });
+
+  it('桌面自己的 JSON 404（会话不存在）不算断线', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(404, { error: 'session not found' })),
+    );
+    const onReachable = vi.fn();
+    const onUnreachable = vi.fn();
+    const client = new Client(target, 1000, { onReachable, onUnreachable });
+
+    const err = await failure(client.getSession('missing'));
+
+    expect(isOfflineError(err)).toBe(false);
+    expect(err.message).toBe('session not found');
+    expect(onReachable).toHaveBeenCalledTimes(1);
+    expect(onUnreachable).not.toHaveBeenCalled();
+  });
+
+  it('网络层失败（fetch 抛错）按 offline 处理', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Network request failed');
+      }),
+    );
+    const onUnreachable = vi.fn();
+    const client = new Client(target, 1000, { onUnreachable });
+
+    const err = await failure(client.health());
+
+    expect(err.status).toBe(0);
+    expect(isOfflineError(err)).toBe(true);
+    expect(onUnreachable).toHaveBeenCalledTimes(1);
+  });
+
+  it('成功响应把在线态拉回 true', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(200, { ok: true })),
+    );
+    const onReachable = vi.fn();
+    const client = new Client(target, 1000, { onReachable });
+
+    await client.health();
+
+    expect(onReachable).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Client 附件', () => {
+  const att: AttachmentMeta = {
+    id: 'att_1_a',
+    name: '设计稿.png',
+    size: 123,
+    mimeType: 'image/png',
+    path: '/home/dev/.config/CoFellow/attachments/att_1_a_设计稿.png',
+    url: '/api/attachments/att_1_a',
+  };
+
+  it('uploadAttachments 用 XHR 发 multipart（fetch 不支持 RN 文件段）', async () => {
+    class FakeXHR {
+      static last: FakeXHR | null = null;
+      method = '';
+      url = '';
+      body: unknown;
+      status = 0;
+      responseText = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+
+      open(method: string, url: string) {
+        this.method = method;
+        this.url = url;
+        FakeXHR.last = this;
+      }
+      setRequestHeader() {
+        /* Accept 头由实现设置，这里不校验 */
+      }
+      send(body: unknown) {
+        this.body = body;
+      }
+      respond(status: number, text: string) {
+        this.status = status;
+        this.responseText = text;
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXHR);
+    const client = new Client(target, 1000);
+
+    const pending = client.uploadAttachments([
+      { uri: 'file:///cache/a.png', name: 'a.png', mimeType: 'image/png' },
+    ]);
+
+    const xhr = FakeXHR.last;
+    expect(xhr).not.toBeNull();
+    expect(xhr?.method).toBe('POST');
+    expect(xhr?.url).toBe(`https://gateway.example/c/${target.capability}/api/attachments`);
+    expect(xhr?.body).toBeInstanceOf(FormData);
+
+    xhr?.respond(201, JSON.stringify({ attachments: [att], count: 1 }));
+    await expect(pending).resolves.toEqual([att]);
+  });
+
+  it('uploadAttachments 的网关纯文本 404 也归为断线', async () => {
+    class FakeXHR {
+      static last: FakeXHR | null = null;
+      status = 0;
+      responseText = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      open() {
+        FakeXHR.last = this;
+      }
+      setRequestHeader() {}
+      send() {}
+      respond(status: number, text: string) {
+        this.status = status;
+        this.responseText = text;
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXHR);
+    const client = new Client(target, 1000);
+
+    const pending = client.uploadAttachments([
+      { uri: 'file:///cache/a.png', name: 'a.png', mimeType: 'image/png' },
+    ]);
+    FakeXHR.last?.respond(404, '404 page not found\n');
+
+    const err = await pending.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIError);
+    expect(isOfflineError(err)).toBe(true);
+  });
+
+  it('submit 把附件元数据整份回传', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, { SubmissionID: 'sub', TurnID: 'turn', Queued: true }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    await client.submit('sess-1', '', 'idem-1', [att]);
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as { text: string; attachments: AttachmentMeta[] };
+    expect(body.text).toBe('');
+    expect(body.attachments).toEqual([att]);
+  });
+
+  it('没有附件时不发送 attachments 字段（保持旧桌面兼容）', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, { SubmissionID: 'sub', TurnID: 'turn', Queued: true }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    await client.submit('sess-1', '你好', 'idem-1');
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).not.toHaveProperty('attachments');
+  });
+});
+
+describe('Client 分支', () => {
+  it('forkSession 提交 throughMessage，返回新会话实体', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(201, { id: 'sess_branch', title: '分支 · 原会话' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const branch = await client.forkSession('sess_1', 7);
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/sessions/sess_1/fork`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ throughMessage: 7 });
+    expect(branch.id).toBe('sess_branch');
+  });
+});

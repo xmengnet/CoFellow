@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "CoFellow",
+    "slug": "cofellow",
+    "version": "0.1.0",
+    "scheme": "cofellow",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "cc.liyp.cofellow",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0b0b0d"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.CHANGE_NETWORK_STATE",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+        "android.permission.POST_PROMOTED_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "./plugins/withMavenMirrors",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "扫描桌面端「远程设备」里的配对二维码"
+        }
+      ],
+      "expo-secure-store",
+      "./plugins/withPinnedAndroidSdk",
+      "./plugins/withAbiFilters",
+      "./plugins/withNotificationIcon",
+      "./plugins/withForegroundService",
+      "./plugins/withLiveUpdateModule",
+      "./plugins/withReleaseSafety"
+    ]
+  }
+}

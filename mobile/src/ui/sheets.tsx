@@ -1,0 +1,297 @@
+// 通用底部菜单与文本输入弹窗。
+//
+// 手机端没有桌面那种右键菜单：长按/「⋯」统一弹出 ActionSheet。
+// 只做两件事（菜单项、单行输入），具体动作由调用方执行。
+
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  FlatList,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Check, X } from 'lucide-react-native';
+
+import type { Theme } from './theme';
+
+export interface MenuAction {
+  key: string;
+  label: string;
+  danger?: boolean;
+  /** 可选第二行说明（权限档位等需要解释后果的菜单）。 */
+  description?: string;
+  /** 当前选中项：右侧显示对勾。 */
+  selected?: boolean;
+  /** 在这一项前画一条分隔线（计划开关与权限档位是两组语义）。 */
+  dividerBefore?: boolean;
+}
+
+export function MenuSheet({
+  visible,
+  title,
+  actions,
+  theme,
+  onClose,
+  onSelect,
+}: {
+  visible: boolean;
+  title?: string;
+  actions: MenuAction[];
+  theme: Theme;
+  onClose: () => void;
+  onSelect: (key: string) => void;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.container,
+              borderColor: theme.border,
+              paddingBottom: Math.max(insets.bottom, 12) + 8,
+            },
+          ]}
+        >
+          <View style={styles.header}>
+            <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>
+              {title ?? '操作'}
+            </Text>
+            <Pressable onPress={onClose} style={styles.closeButton} accessibilityLabel="关闭">
+              <X color={theme.textSecondary} size={18} />
+            </Pressable>
+          </View>
+          <FlatList
+            data={actions}
+            keyExtractor={(item) => item.key}
+            style={styles.list}
+            renderItem={({ item }) => (
+              <>
+                {item.dividerBefore ? (
+                  <View style={[styles.menuDivider, { backgroundColor: theme.border }]} />
+                ) : null}
+                <Pressable
+                  onPress={() => onSelect(item.key)}
+                  style={({ pressed }) => [
+                    styles.row,
+                    {
+                      borderColor: theme.border,
+                      backgroundColor: pressed ? theme.fillSecondary : 'transparent',
+                    },
+                  ]}
+                >
+                  <View style={styles.rowBody}>
+                    <Text style={{ color: item.danger ? theme.error : theme.text, fontSize: 15 }}>
+                      {item.label}
+                    </Text>
+                    {item.description ? (
+                      <Text style={{ color: theme.textTertiary, fontSize: 12, marginTop: 2 }}>
+                        {item.description}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {item.selected ? <Check color={theme.textSecondary} size={16} /> : null}
+                </Pressable>
+              </>
+            )}
+          />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/**
+ * InfoSheet 是只读信息的底部面板（上下文容量等）。
+ *
+ * 与 MenuSheet 分开：菜单是「点一项就执行」，信息面板的交互只有关闭；
+ * 后续待办/修改记录/子智能体悬浮框也可以复用这个外壳。
+ */
+export function InfoSheet({
+  visible,
+  title,
+  theme,
+  onClose,
+  children,
+}: {
+  visible: boolean;
+  title: string;
+  theme: Theme;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.container,
+              borderColor: theme.border,
+              paddingBottom: Math.max(insets.bottom, 12) + 8,
+            },
+          ]}
+        >
+          <View style={styles.header}>
+            <Text numberOfLines={1} style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>
+              {title}
+            </Text>
+            <Pressable onPress={onClose} style={styles.closeButton} accessibilityLabel="关闭">
+              <X color={theme.textSecondary} size={18} />
+            </Pressable>
+          </View>
+          {children}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+export function PromptSheet({
+  visible,
+  title,
+  placeholder,
+  initial,
+  theme,
+  onCancel,
+  onSubmit,
+}: {
+  visible: boolean;
+  title: string;
+  placeholder?: string;
+  initial: string;
+  theme: Theme;
+  onCancel: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [text, setText] = useState(initial);
+
+  // 每次打开用最新初值（同一弹窗会被不同行复用）。
+  useEffect(() => {
+    if (visible) setText(initial);
+  }, [visible, initial]);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={styles.backdropCenter}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="关闭" />
+        <View
+          style={[
+            styles.dialog,
+            {
+              backgroundColor: theme.container,
+              borderColor: theme.border,
+              marginBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{title}</Text>
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            placeholder={placeholder}
+            placeholderTextColor={theme.textTertiary}
+            multiline
+            autoFocus
+            style={[styles.input, { color: theme.text, backgroundColor: theme.fillSecondary }]}
+          />
+          <View style={styles.buttons}>
+            <Pressable
+              onPress={onCancel}
+              style={({ pressed }) => [
+                styles.button,
+                { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={{ color: theme.textSecondary, fontSize: 15 }}>取消</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => onSubmit(text.trim())}
+              disabled={!text.trim()}
+              style={({ pressed }) => [
+                styles.button,
+                {
+                  backgroundColor: theme.primary,
+                  borderColor: theme.primary,
+                  opacity: !text.trim() ? 0.4 : pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Text style={{ color: theme.onPrimary, fontSize: 15, fontWeight: '600' }}>保存</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  backdropCenter: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    paddingHorizontal: 16,
+  },
+  sheet: {
+    maxHeight: '70%',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    gap: 10,
+  },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  closeButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  list: { maxHeight: 360 },
+  menuDivider: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 6,
+  },
+  rowBody: { flex: 1 },
+  dialog: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+    gap: 12,
+    marginHorizontal: 8,
+  },
+  input: {
+    minHeight: 88,
+    maxHeight: 200,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    textAlignVertical: 'top',
+  },
+  buttons: { flexDirection: 'row', gap: 10 },
+  button: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

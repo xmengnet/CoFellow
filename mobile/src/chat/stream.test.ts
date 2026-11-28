@@ -1,0 +1,321 @@
+// 流式归约的回归测试。
+//
+// 三条最容易写错、也最难在真机上复现的规则：
+//   1. seq 只在同一轮内单调，换轮归零 —— 不能拿上一轮的 lastSeq 丢新轮事件；
+//   2. 重连会重放（react-native-sse 用同一个 fromSeq 重连），同一 (turnId, seq) 必须幂等；
+//   3. 一条助手行内正文/思考/工具卡按真实到达顺序聚合，turn.finished 时结算。
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  emptyStream,
+  failureText,
+  markAnswered,
+  mergePending,
+  settledCovered,
+  streamApplyEvent,
+  streamRows,
+} from './stream';
+import type { TurnEvent } from '../api/events';
+import type { Message, PendingInteraction } from '../api/types';
+
+let seq = 0;
+
+function ev(kind: string, payload?: unknown, turnId = 't1'): TurnEvent {
+  seq += 1;
+  return { turnId, seq, kind, payload };
+}
+
+function resetSeq() {
+  seq = 0;
+}
+
+describe('streamApplyEvent', () => {
+  it('同轮正文与思考增量追加到同一行', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '想' }));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '一想' }));
+    s = streamApplyEvent(s, ev('text.delta', { text: '你' }));
+    s = streamApplyEvent(s, ev('text.delta', { text: '好' }));
+
+    const rows = streamRows(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'assistant', text: '你好', reasoning: '想一想' });
+    expect(s.phase).toBe('running');
+  });
+
+  it('turn.finished 结算活动行，界面不再显示「生成中」', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('text.delta', { text: '答案' }));
+    s = streamApplyEvent(s, ev('turn.finished', { status: 'completed' }));
+
+    expect(s.phase).toBe('finished');
+    const rows = streamRows(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text).toBe('答案');
+    expect(s.failure).toBeNull();
+  });
+
+  it('结算后的行去掉 streaming 标记（折叠标题从「工作中」回到「已工作」）', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('text.delta', { text: '答案' }));
+    s = streamApplyEvent(s, ev('turn.finished', { status: 'completed' }));
+    expect(streamRows(s)[0].streaming).toBeUndefined();
+  });
+
+  it('失败轮保留分类原因，新轮开始时清空', () => {    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('turn.finished', {
+        status: 'error',
+        errorTitle: '模型流返回错误',
+        errorMessage: 'CodeArts: 您当前无权调用该模型',
+        retryable: true,
+      }),
+    );
+    expect(s.failure).toMatchObject({
+      status: 'error',
+      title: '模型流返回错误',
+      message: 'CodeArts: 您当前无权调用该模型',
+      retryable: true,
+    });
+    expect(failureText(s.failure)).toBe('CodeArts: 您当前无权调用该模型');
+
+    s = streamApplyEvent(s, { turnId: 't2', seq: 1, kind: 'turn.started' });
+    expect(s.failure).toBeNull();
+  });
+
+  it('用户停止用「已停止」表述，不算失败', () => {
+    expect(failureText({ status: 'cancelled' })).toBe('已停止');
+    expect(failureText(null)).toBe('');
+  });
+
+  it('换轮开新行：上一轮未结算的活动行进入 settled', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started', undefined, 't1'));
+    s = streamApplyEvent(s, ev('text.delta', { text: '第一轮' }, 't1'));
+    // 故意漏掉 turn.finished：新轮开始时也不能把上一轮内容混进新行
+    s = streamApplyEvent(s, ev('turn.started', undefined, 't2'));
+    s = streamApplyEvent(s, ev('text.delta', { text: '第二轮' }, 't2'));
+
+    const rows = streamRows(s);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].text).toBe('第一轮');
+    expect(rows[1].text).toBe('第二轮');
+  });
+
+  it('换轮后 seq 归零：新轮的 seq=1 不会被当成过期事件丢弃', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started', undefined, 't1'));
+    s = streamApplyEvent(s, ev('text.delta', { text: 'A' }, 't1'));
+    s = streamApplyEvent(s, ev('turn.finished', undefined, 't1'));
+    // 新轮
+    s = streamApplyEvent(s, { turnId: 't2', seq: 1, kind: 'turn.started' });
+    s = streamApplyEvent(s, { turnId: 't2', seq: 2, kind: 'text.delta', payload: { text: 'B' } });
+
+    expect(streamRows(s).map((r) => r.text)).toEqual(['A', 'B']);
+    expect(s.turnId).toBe('t2');
+    expect(s.lastSeq).toBe(2);
+  });
+
+  it('重连重放同一 (turnId, seq) 是幂等的', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    const delta = ev('text.delta', { text: '不重复' });
+    s = streamApplyEvent(s, delta);
+    s = streamApplyEvent(s, delta);
+    s = streamApplyEvent(s, { ...delta, seq: delta.seq - 1 });
+
+    expect(streamRows(s)[0].text).toBe('不重复');
+  });
+
+  it('工具开始/结束配对：输出、错误标记与状态', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('tool.start', { step: 1, callId: 'c1', name: 'Bash', input: '{"command":"ls"}' }),
+    );
+    const running = streamRows(s)[0].tools?.[0];
+    expect(running).toMatchObject({ callId: 'c1', name: 'Bash', status: 'running', output: '' });
+
+    s = streamApplyEvent(s, ev('tool.end', { step: 1, callId: 'c1', name: 'Bash', output: 'file1' }));
+    const done = streamRows(s)[0].tools?.[0];
+    expect(done).toMatchObject({ status: 'done', output: 'file1', isError: false });
+
+    s = streamApplyEvent(
+      s,
+      ev('tool.end', { step: 2, callId: 'c1', name: 'Bash', output: 'boom', error: 'exit 1' }),
+    );
+    const failed = streamRows(s)[0].tools?.[0];
+    expect(failed).toMatchObject({ status: 'error', isError: true });
+  });
+
+  it('工具结束找不到 callId 时不新增工具卡', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('tool.end', { callId: 'gone', name: 'Bash', output: 'x' }));
+    expect(streamRows(s)).toHaveLength(0);
+  });
+
+  it('没有 turnId 的事件沿用当前轮', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, { turnId: 't9', seq: 1, kind: 'turn.started' });
+    s = streamApplyEvent(s, { seq: 2, kind: 'text.delta', payload: { text: '继承' } });
+    expect(streamRows(s)[0].text).toBe('继承');
+    expect(s.turnId).toBe('t9');
+  });
+
+  it('完全没有轮次身份的事件被丢弃', () => {
+    const s = streamApplyEvent(emptyStream(), { seq: 1, kind: 'text.delta', payload: { text: 'x' } });
+    expect(streamRows(s)).toHaveLength(0);
+  });
+
+  it('交互事件插入 pending 并按 requestId 去重', () => {
+    let s = emptyStream();
+    const ask: TurnEvent = {
+      kind: 'permission.asked',
+      seq: 1,
+      payload: { requestId: 'r1', toolName: 'Bash', risk: 'normal' },
+    };
+    s = streamApplyEvent(s, ask);
+    s = streamApplyEvent(s, ask);
+    expect(s.pending).toHaveLength(1);
+    expect(s.pending[0]).toMatchObject({ kind: 'permission', requestId: 'r1' });
+  });
+
+  it('question / plan.approval 事件映射到正确的 pending kind', () => {
+    let s = emptyStream();
+    s = streamApplyEvent(s, { kind: 'question.asked', seq: 1, payload: { requestId: 'q1', questions: [] } });
+    s = streamApplyEvent(s, { kind: 'plan.approval.asked', seq: 2, payload: { requestId: 'p1', plan: 'x' } });
+    expect(s.pending.map((p) => p.kind)).toEqual(['question', 'plan.approval']);
+  });
+
+  it('空 delta 不创建空气泡', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('text.delta', { text: '' }));
+    expect(streamRows(s)).toHaveLength(0);
+  });
+});
+
+describe('mergePending', () => {
+  const snap: PendingInteraction[] = [
+    { kind: 'permission', requestId: 'r1' },
+    { kind: 'question', requestId: 'q1' },
+  ];
+
+  it('快照在前，事件里的新项追加，重复 requestId 只留一份', () => {
+    const merged = mergePending(snap, [
+      { kind: 'permission', requestId: 'r1' },
+      { kind: 'permission', requestId: 'r2' },
+    ]);
+    expect(merged.map((p) => p.requestId)).toEqual(['r1', 'q1', 'r2']);
+  });
+
+  it('null 快照当空数组', () => {
+    expect(mergePending(null, [{ kind: 'permission', requestId: 'r1' }])).toHaveLength(1);
+  });
+});
+
+describe('markAnswered', () => {
+  it('答复后本地移除，避免卡片残留', () => {
+    const s = { ...emptyStream(), pending: [{ kind: 'permission' as const, requestId: 'r1' }] };
+    expect(markAnswered(s, 'r1').pending).toHaveLength(0);
+  });
+});
+
+describe('settledCovered', () => {
+  const user: Message = { role: 'user', content: 'q' };
+  const settled = [{ kind: 'assistant' as const, key: 'stream-t1', text: '答案' }];
+
+  it('本轮新增的助手消息包含同样正文 → 已追平', () => {
+    expect(settledCovered([user, { role: 'assistant', content: '\n\n答案' }], 1, settled)).toBe(true);
+  });
+
+  it('正文被拆成多条 assistant 消息：拼接后覆盖', () => {
+    const messages: Message[] = [
+      user,
+      { role: 'assistant', content: '先看目录。' },
+      { role: 'assistant', content: '结论：改这里。' },
+    ];
+    expect(
+      settledCovered(messages, 1, [
+        { kind: 'assistant', key: 'stream-t1', text: '先看目录。结论：改这里。' },
+      ]),
+    ).toBe(true);
+  });
+
+  it('多消息拼接时忽略空白差异', () => {
+    const messages: Message[] = [
+      user,
+      { role: 'assistant', content: '第一段\n\n' },
+      { role: 'assistant', content: '第二段' },
+    ];
+    expect(
+      settledCovered(messages, 1, [
+        { kind: 'assistant', key: 'stream-t1', text: '第一段\n\n第二段\n' },
+      ]),
+    ).toBe(true);
+  });
+
+  it('只有用户消息落盘 → 不算追平（这是条数判断会误判的场景）', () => {
+    expect(settledCovered([user, { role: 'user', content: '下一轮' }], 1, settled)).toBe(false);
+  });
+
+  it('同文助手消息出现在本轮之前 → 不算追平', () => {
+    expect(
+      settledCovered(
+        [{ role: 'assistant', content: '答案' }, user, { role: 'user', content: '下一轮' }],
+        1,
+        settled,
+      ),
+    ).toBe(false);
+  });
+
+  it('旧轮重放：整段历史里已有同样正文 → 判定已覆盖（用于丢弃重放轮）', () => {
+    expect(
+      settledCovered(
+        [{ role: 'assistant', content: 'ok' }, user],
+        0,
+        [{ kind: 'assistant', key: 'stream-old', text: 'ok' }],
+      ),
+    ).toBe(true);
+  });
+
+  it('只有工具调用时按 callId 判断', () => {    const rows = [
+      {
+        kind: 'assistant' as const,
+        key: 'stream-t1',
+        text: '',
+        tools: [{ callId: 'c1', name: 'Bash', input: '', output: 'x', isError: false }],
+      },
+    ];
+    const withCall: Message = {
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'c1', name: 'Bash' }],
+    };
+    expect(settledCovered([user, withCall], 1, rows)).toBe(true);
+    expect(settledCovered([user, { role: 'assistant', content: '' }], 1, rows)).toBe(false);
+  });
+
+  it('空的流式行（无正文无工具）不因快照而清除', () => {
+    expect(settledCovered([user], 1, [{ kind: 'assistant', key: 'k', text: '' }])).toBe(false);
+  });
+});
