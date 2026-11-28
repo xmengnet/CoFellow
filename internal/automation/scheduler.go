@@ -2,119 +2,308 @@ package automation
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
 
-// TaskRunner 自动化任务执行闭包 (对接 TurnLoop 或后台 Agent 执行)
+// TaskRunner 兼容旧版简单执行闭包 (单测与轻量调用使用)。
 type TaskRunner func(ctx context.Context, auto *Automation) (string, error)
 
-// Scheduler 持续任务调度引擎
+// RunDispatchRequest 描述一次已认领待执行的自动化 run 派发载荷。
+type RunDispatchRequest struct {
+	RunID          string
+	Trigger        RunTrigger
+	ScheduledAt    *time.Time
+	Automation     *Automation
+	ModelSelection *ModelSelection
+}
+
+// RunDispatchResult 描述一次执行的结果。
+type RunDispatchResult struct {
+	SessionID string
+	Output    string
+	Err       error
+	// Permanent 为 true 时不再重试（如目标工作区丢失或权限配置非法）。
+	Permanent bool
+	// Stopped 表示被用户/关闭上下文打断，不记作错误重试。
+	Stopped bool
+}
+
+// RunExecutor 生产级执行器接口（接通 service.Service、模型快照固定与工具隔离）。
+type RunExecutor func(ctx context.Context, req RunDispatchRequest) RunDispatchResult
+
+// OffPeakExecutor 闲时任务执行器接口。
+type OffPeakExecutor func(ctx context.Context, task *OffPeakTask) (sessionID, output string, permanent bool, err error)
+
+// Scheduler 持久化自动化调度引擎：
+//   - 通过 SQLite owner 租约保证同一数据目录仅一个实例运行调度循环；
+//   - 维护 misfire 宽限跳过、single-flight 认领、run 台账幂等结算与指数退避重试；
+//   - 可同时托管闲时任务的自动消费。
 type Scheduler struct {
 	mu            sync.Mutex
 	store         *Store
 	runner        TaskRunner
+	runExecutor   RunExecutor
+	offPeakQueue  *OffPeakQueue
+	offPeakExec   OffPeakExecutor
+	canRunIdle    func() bool
 	checkInterval time.Duration
-	stopChan      chan struct{}
-	running       bool
-	wg            sync.WaitGroup
-	// runCtx/cancel 是调度器自己的生命周期：Stop 时取消所有在跑任务，避免等模型超时。
-	runCtx       context.Context
-	cancel       context.CancelFunc
-	runningTasks map[string]bool
-	taskWG       sync.WaitGroup
+	misfireGrace  time.Duration
+	leaseTTL      time.Duration
+	ownerID       string
+	maxConcurrent int
+	sem           chan struct{}
+
+	stopChan chan struct{}
+	running  bool
+	wg       sync.WaitGroup
+	runCtx   context.Context
+	cancel   context.CancelFunc
+	taskWG   sync.WaitGroup
+	wakeCh   chan struct{}
+	// onFinished 在每次任务结算后回调（宿主发桌面通知用）。nil 时静默。
+	// 保留在调度器上而不是另立回调链：run 台账的终态是唯一结算点，
+	// 通知必须挂在同一个点上，否则会出现「通知说完成、台账仍是 running」。
+	onFinished func(a *Automation, output string, err error)
 }
 
-// NewScheduler 创建调度器
+// NewScheduler 创建调度器。
 func NewScheduler(store *Store, runner TaskRunner) *Scheduler {
+	maxConc := DefaultMaxConcurrentRuns
 	return &Scheduler{
 		store:         store,
 		runner:        runner,
 		checkInterval: 5 * time.Second,
+		misfireGrace:  DefaultMisfireGrace,
+		leaseTTL:      30 * time.Second,
+		ownerID:       fmt.Sprintf("sched_%s", randomHex(6)),
+		maxConcurrent: maxConc,
+		sem:           make(chan struct{}, maxConc),
 		stopChan:      make(chan struct{}),
-		runningTasks:  make(map[string]bool),
+		wakeCh:        make(chan struct{}, 1),
 	}
 }
 
-// SetRunner 注入任务执行器。Runtime 在 TurnLoop 装配完成后调用。
+// SetRunner 注入兼容旧签名的任务执行器。
 func (s *Scheduler) SetRunner(runner TaskRunner) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runner = runner
 }
 
-func (s *Scheduler) getRunner() TaskRunner {
+// SetOnFinished 注册「一次任务结算结束」回调（宿主用它发桌面通知）。
+//
+// 为什么需要：定时任务是无人值守的，执行结果只写 LastOutput/LastError 字段，
+// 用户不看列表就不知道跑没跑成功（automation-parity-spec A16）。
+// 回调在任务协程上同步调用，实现方不得阻塞。
+//
+// 与新的 run 台账（MarkRunOutcome）同源：两处都在 executeRun 的结算点上调用，
+// 保证「通知说完成」时台账也已经是终态。
+func (s *Scheduler) SetOnFinished(fn func(a *Automation, output string, err error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.runner
+	s.onFinished = fn
 }
 
-// SetCheckInterval 设置调度心跳间隔 (主要用于单元测试快速验证)
+func (s *Scheduler) getOnFinished() func(a *Automation, output string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.onFinished
+}
+
+// SetRunExecutor 注入完整执行器（包含 runId、固定模型快照与工作区路由）。
+//
+// 取代旧的 getRunner：执行器快照统一走 executorSnapshot，
+// 新旧签名可以并存（旧 TaskRunner 仍由 SetRunner 注入，供兼容路径使用）。
+func (s *Scheduler) SetRunExecutor(exec RunExecutor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runExecutor = exec
+}
+
+// SetOffPeakExecutor 注入闲时任务队列、执行器与系统空闲判定函数。
+func (s *Scheduler) SetOffPeakExecutor(q *OffPeakQueue, exec OffPeakExecutor, canRunIdle func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.offPeakQueue = q
+	s.offPeakExec = exec
+	s.canRunIdle = canRunIdle
+}
+
+// SetCheckInterval 设置轮询心跳间隔。
 func (s *Scheduler) SetCheckInterval(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.checkInterval = d
+	if d > 0 {
+		s.checkInterval = d
+	}
 }
 
-// CreateAutomation 根据配置创建并登记自动化任务
+// SetMisfireGrace 设置错过窗口宽限期（主要供测试自定义）。
+func (s *Scheduler) SetMisfireGrace(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d > 0 {
+		s.misfireGrace = d
+	}
+}
+
+// SetMaxConcurrent 设置最大并发自动化执行数。
+func (s *Scheduler) SetMaxConcurrent(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > 0 {
+		s.maxConcurrent = n
+		s.sem = make(chan struct{}, n)
+	}
+}
+
+func (s *Scheduler) hasExecutor() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runExecutor != nil || s.runner != nil
+}
+
+func (s *Scheduler) executorSnapshot() (RunExecutor, TaskRunner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runExecutor, s.runner
+}
+
+// CreateAutomation 校验调度规则、计算首次运行时间并在事务内检查 20 条上限后落库。
 func (s *Scheduler) CreateAutomation(opts CreateOptions) (*Automation, error) {
-	if opts.Prompt == "" {
+	prompt := strings.TrimSpace(opts.Prompt)
+	if prompt == "" {
 		return nil, fmt.Errorf("prompt cannot be empty")
 	}
-	if opts.Title == "" {
-		opts.Title = "Untitled Automation"
+	title := strings.TrimSpace(opts.Title)
+	if title == "" {
+		title = "Untitled Automation"
 	}
 
 	now := time.Now()
-	var nextRun time.Time
+	recurring := opts.Recurring
+	maxRuns := opts.MaxRuns
+	cronExpr := strings.TrimSpace(opts.Cron)
+	delayMinutes := opts.DelayMinutes
+	intervalMinutes := opts.IntervalMinutes
+	var rule *ScheduleRule
 
-	if opts.DelayMinutes > 0 {
-		nextRun = now.Add(time.Duration(opts.DelayMinutes) * time.Minute)
-	} else if opts.IntervalMinutes > 0 {
-		nextRun = now.Add(time.Duration(opts.IntervalMinutes) * time.Minute)
-	} else {
-		// 默认 1 分钟后触发
-		nextRun = now.Add(1 * time.Minute)
+	// 1. 相对延迟模式校验与归一化
+	if delayMinutes != 0 {
+		if delayMinutes < 1 || delayMinutes > MaxRelativeDelayMinutes {
+			return nil, fmt.Errorf("delay_minutes must be between 1 and %d", MaxRelativeDelayMinutes)
+		}
+		if recurring {
+			return nil, fmt.Errorf("relative delay_minutes requires recurring=false")
+		}
+		if maxRuns > 1 {
+			return nil, fmt.Errorf("relative delay_minutes runs once and cannot combine with max_runs > 1")
+		}
+		if opts.IntervalUnit != "" || opts.Interval != 0 || opts.ScheduleRule != nil {
+			return nil, fmt.Errorf("delay_minutes cannot combine with interval_unit or schedule_rule")
+		}
+		cronExpr, rule = BuildRelativeDelaySchedule(delayMinutes, now)
+		recurring = false
+		maxRuns = 1
+	} else if opts.IntervalUnit != "" || opts.Interval != 0 {
+		// 2. 会话侧自定义间隔 carrier 归一化
+		if opts.IntervalUnit == "" || opts.Interval == 0 {
+			return nil, fmt.Errorf("interval_unit and interval must be set together")
+		}
+		if opts.ScheduleRule != nil {
+			return nil, fmt.Errorf("interval_unit cannot combine with schedule_rule")
+		}
+		if !recurring && maxRuns == 0 && !opts.Recurring {
+			// 未强制禁止时，若调用方显式传 recurring=false 则拒绝，否则 carrier 默认无限循环。
+		}
+		if cronExpr == "" {
+			cronExpr = "* * * * *"
+		}
+		if !IsValidCronExpr(cronExpr) {
+			return nil, fmt.Errorf("invalid cron expression %q", cronExpr)
+		}
+		built, err := BuildIntervalScheduleRule(opts.IntervalUnit, opts.Interval, cronExpr, now)
+		if err != nil {
+			return nil, err
+		}
+		rule = built
+		recurring = true
+		maxRuns = 0
+		if opts.IntervalUnit == UnitMinute {
+			intervalMinutes = opts.Interval
+		}
+	} else if opts.ScheduleRule != nil {
+		if err := ValidateScheduleRule(opts.ScheduleRule); err != nil {
+			return nil, err
+		}
+		rule = opts.ScheduleRule.Clone()
+		rule.AnchorAt = now.UnixMilli()
+		if cronExpr != "" && !IsValidCronExpr(cronExpr) {
+			return nil, fmt.Errorf("invalid cron expression %q", cronExpr)
+		}
+	} else if cronExpr != "" {
+		if !IsValidCronExpr(cronExpr) {
+			return nil, fmt.Errorf("invalid cron expression %q", cronExpr)
+		}
+		rule = InferMinuteIntervalScheduleRule(cronExpr, now)
 	}
 
-	maxRuns := opts.MaxRuns
-	if maxRuns <= 0 {
-		if opts.Recurring {
-			maxRuns = 0 // 持续循环
-		} else {
-			maxRuns = 1 // 单次触发
-		}
+	if !recurring && maxRuns <= 0 {
+		maxRuns = 1
+	}
+	if recurring {
+		maxRuns = 0
+	}
+
+	nextRun, err := ComputeInitialNextRunAt(cronExpr, recurring, rule, intervalMinutes, now)
+	if err != nil {
+		return nil, err
+	}
+
+	status := StatusActive
+	enabled := true
+	if opts.EndAt != nil && !opts.EndAt.IsZero() && nextRun.After(*opts.EndAt) {
+		status = StatusCompleted
+		enabled = false
+		nextRun = time.Time{}
 	}
 
 	auto := &Automation{
 		ID:              generateAutoID(),
-		Title:           opts.Title,
-		Prompt:          opts.Prompt,
-		Recurring:       opts.Recurring,
-		DelayMinutes:    opts.DelayMinutes,
-		IntervalMinutes: opts.IntervalMinutes,
-		Cron:            opts.Cron,
+		Title:           title,
+		Prompt:          prompt,
+		Recurring:       recurring,
+		DelayMinutes:    delayMinutes,
+		IntervalMinutes: intervalMinutes,
+		Cron:            cronExpr,
+		ScheduleRule:    rule,
 		MaxRuns:         maxRuns,
+		EndAt:           opts.EndAt,
 		RunCount:        0,
+		Enabled:         enabled,
+		Status:          status,
 		NextRun:         nextRun,
-		Status:          StatusActive,
-		CreatedAt:       now,
-		PermissionMode:  opts.PermissionMode,
-		WorkspacePath:   opts.WorkspacePath,
+		DispatchStatus:  DispatchIdle,
+		PermissionMode:  strings.TrimSpace(opts.PermissionMode),
+		ModelSelection:  opts.ModelSelection.Clone(),
+		WorkspacePath:   NormalizeWorkspacePath(opts.WorkspacePath),
+		ProjectID:       strings.TrimSpace(opts.ProjectID),
 		TimeoutMinutes:  opts.TimeoutMinutes,
-		OriginSessionID: opts.OriginSessionID,
+		OriginSessionID: strings.TrimSpace(opts.OriginSessionID),
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 
-	if err := s.store.Add(auto); err != nil {
+	if err := s.store.CreateWithLimit(auto); err != nil {
 		return nil, err
 	}
 	return auto, nil
 }
 
-// Start 启动调度器轮询协程
+// Start 启动调度循环（仅在持有 SQLite owner 租约且执行器就绪后才认领到期任务）。
 func (s *Scheduler) Start(ctx context.Context) {
 	s.mu.Lock()
 	if s.running {
@@ -135,20 +324,33 @@ func (s *Scheduler) Start(ctx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
+		// 启动后立即尝试一轮（若已拿到租约且执行器就绪）。
+		s.tickWithLease(runCtx)
+
 		for {
 			select {
 			case <-stopChan:
 				return
 			case <-runCtx.Done():
 				return
+			case <-s.wakeCh:
+				s.tickWithLease(runCtx)
 			case <-ticker.C:
-				s.CheckAndRunDue(runCtx)
+				s.tickWithLease(runCtx)
 			}
 		}
 	}()
 }
 
-// Stop 停止调度器：先取消在跑任务，再等待它们退出，避免 Close 挂住。
+// Wake 立即唤醒调度循环（如创建/重启/立即运行后）。
+func (s *Scheduler) Wake() {
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// Stop 优雅停止调度器：先停止认领、取消在途任务并等待退出，最后释放 owner 租约。
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	wasRunning := s.running
@@ -167,41 +369,100 @@ func (s *Scheduler) Stop() {
 		s.wg.Wait()
 	}
 	s.taskWG.Wait()
+	if s.store != nil {
+		_ = s.store.ReleaseLease(s.ownerID)
+	}
 }
 
-// CheckAndRunDue 扫描并异步执行所有到期的任务，不阻塞 ticker。
-func (s *Scheduler) CheckAndRunDue(ctx context.Context) {
-	list := s.store.List()
-	now := time.Now()
+func (s *Scheduler) tickWithLease(ctx context.Context) {
+	if s.store == nil || !s.hasExecutor() {
+		return
+	}
+	isOwner, err := s.store.TryAcquireOrRenewLease(s.ownerID, time.Now(), s.leaseTTL)
+	if err != nil || !isOwner {
+		return
+	}
+	s.CheckAndRunDue(ctx)
+	s.tickOffPeak(ctx)
+}
 
-	for _, a := range list {
-		if a.Status != StatusActive || a.NextRun.IsZero() || now.Before(a.NextRun) {
+// CheckAndRunDue 扫描并认领所有到期的自动化任务（处理 misfire 跳过与并发上限）。
+func (s *Scheduler) CheckAndRunDue(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	now := time.Now()
+	claimed, err := s.store.ClaimDue(now)
+	if err != nil {
+		return
+	}
+
+	s.mu.Lock()
+	grace := s.misfireGrace
+	s.mu.Unlock()
+
+	for _, a := range claimed {
+		isRetry := a.DispatchAttempts > 0
+		if !isRetry && !a.NextRun.IsZero() && now.Sub(a.NextRun) > grace {
+			// 错过触发窗口：记录 skipped 台账；一次性任务直接终态，循环任务推到下一周期。
+			runID := fmt.Sprintf("%s:%d", a.ID, a.NextRun.UnixMilli())
+			schedAt := a.NextRun
+			oneShot := IsOneShotAutomation(a.Recurring, a.MaxRuns)
+			var nextRun *time.Time
+			if !oneShot {
+				if next, ok := ComputeAutomationNextRunAt(a, now); ok {
+					nextRun = &next
+				}
+			}
+			_ = s.store.SkipAndReschedule(
+				a.ID, runID, a.WorkspacePath, &schedAt,
+				"missed_window_or_app_not_running", nextRun, oneShot, now,
+			)
 			continue
 		}
-		s.startTask(ctx, a)
+
+		schedAt := a.NextRun
+		if schedAt.IsZero() && a.RetryAt != nil {
+			schedAt = *a.RetryAt
+		}
+		if schedAt.IsZero() {
+			schedAt = now
+		}
+		runID := fmt.Sprintf("%s:%d", a.ID, schedAt.UnixMilli())
+		_ = s.store.UpsertRunClaimed(runID, a.ID, a.WorkspacePath, &schedAt, TriggerSchedule, now)
+
+		s.spawnDispatch(ctx, RunDispatchRequest{
+			RunID:          runID,
+			Trigger:        TriggerSchedule,
+			ScheduledAt:    &schedAt,
+			Automation:     a,
+			ModelSelection: a.ModelSelection.Clone(),
+		})
 	}
 }
 
-// Trigger 手动立即触发某个任务运行（异步；重复触发返回错误）。
+// Trigger 手动立即触发一次执行（使用独立 manual runID 与 single-flight 锁，不破坏原定时节奏）。
 func (s *Scheduler) Trigger(ctx context.Context, id string) error {
-	a, ok := s.store.Get(id)
-	if !ok {
-		return fmt.Errorf("automation %q not found", id)
+	if s.store == nil {
+		return fmt.Errorf("automation store is nil")
 	}
-	if !s.startTask(ctx, a) {
-		return fmt.Errorf("automation %q is already running", id)
+	now := time.Now()
+	auto, run, err := s.store.RunNow(id, "", now)
+	if err != nil {
+		return err
 	}
+	s.spawnDispatch(ctx, RunDispatchRequest{
+		RunID:          run.RunID,
+		Trigger:        TriggerManual,
+		ScheduledAt:    run.ScheduledAt,
+		Automation:     auto,
+		ModelSelection: auto.ModelSelection.Clone(),
+	})
 	return nil
 }
 
-// startTask 启动一次异步执行；同一任务不允许重入。
-func (s *Scheduler) startTask(ctx context.Context, a *Automation) bool {
+func (s *Scheduler) spawnDispatch(ctx context.Context, req RunDispatchRequest) {
 	s.mu.Lock()
-	if s.runningTasks[a.ID] {
-		s.mu.Unlock()
-		return false
-	}
-	s.runningTasks[a.ID] = true
 	base := s.runCtx
 	if base == nil {
 		base = ctx
@@ -209,109 +470,218 @@ func (s *Scheduler) startTask(ctx context.Context, a *Automation) bool {
 	if base == nil {
 		base = context.Background()
 	}
+	sem := s.sem
 	s.mu.Unlock()
 
 	s.taskWG.Add(1)
 	go func() {
 		defer s.taskWG.Done()
-		defer func() {
-			s.mu.Lock()
-			delete(s.runningTasks, a.ID)
-			s.mu.Unlock()
-		}()
-		s.executeTask(base, a)
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-base.Done():
+			if req.Trigger == TriggerManual {
+				_ = s.store.ReleaseManualClaim(req.Automation.ID, time.Now())
+			} else {
+				_ = s.store.ReleaseClaim(req.Automation.ID, time.Now())
+			}
+			_ = s.store.MarkRunOutcome(req.RunID, OutcomeStopped, "", "", "scheduler stopped before dispatch", time.Now())
+			return
+		}
+		s.executeRun(base, req)
 	}()
-	return true
 }
 
-// executeTask 真正执行一次任务。runner 为空时明确记为失败，不再伪装成成功。
-func (s *Scheduler) executeTask(ctx context.Context, a *Automation) {
+func (s *Scheduler) executeRun(ctx context.Context, req RunDispatchRequest) {
+	a := req.Automation
 	now := time.Now()
-	a.LastRun = &now
-	a.RunCount++
+	_ = s.store.MarkRunOutcome(req.RunID, OutcomeRunning, "", "", "", now)
 
-	var (
-		output string
-		err    error
-	)
-	if runner := s.getRunner(); runner == nil {
-		err = fmt.Errorf("no runner attached")
-	} else {
-		timeout := time.Duration(a.TimeoutMinutes) * time.Minute
-		if timeout <= 0 {
-			timeout = 15 * time.Minute
+	// 手动 run 周期续租 single-flight 锁，防止长任务被僵尸回收。
+	var stopHeartbeat func()
+	if req.Trigger == TriggerManual {
+		hbCtx, hbCancel := context.WithCancel(ctx)
+		var hbWG sync.WaitGroup
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-t.C:
+					_ = s.store.TouchManualClaim(a.ID, time.Now())
+				}
+			}
+		}()
+		stopHeartbeat = func() {
+			hbCancel()
+			hbWG.Wait()
 		}
-		runCtx, cancel := context.WithTimeout(ctx, timeout)
-		output, err = runner(runCtx, a)
-		cancel()
+		defer stopHeartbeat()
 	}
 
-	if err != nil {
-		a.LastError = err.Error()
-		a.LastOutput = ""
-	} else {
-		a.LastOutput = output
-		a.LastError = ""
+	timeout := time.Duration(a.TimeoutMinutes) * time.Minute
+	if timeout <= 0 {
+		timeout = DefaultExecutionTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var res RunDispatchResult
+	execFn, legacyRunner := s.executorSnapshot()
+	switch {
+	case execFn != nil:
+		res = execFn(runCtx, req)
+	case legacyRunner != nil:
+		out, err := legacyRunner(runCtx, a.Clone())
+		res = RunDispatchResult{
+			SessionID: a.SessionID,
+			Output:    out,
+			Err:       err,
+			Permanent: err != nil && !IsRetryableDispatchError(err),
+			Stopped:   ctx.Err() != nil,
+		}
+	default:
+		res = RunDispatchResult{
+			Err:       fmt.Errorf("no runner attached"),
+			Permanent: true,
+		}
 	}
 
-	// 计算后续计划
-	if !a.Recurring {
-		if a.MaxRuns > 0 && a.RunCount >= a.MaxRuns {
-			if err != nil {
-				a.Status = StatusFailed
-			} else {
-				a.Status = StatusCompleted
+	doneAt := time.Now()
+	// 应用关闭导致的上下文取消：释放锁与标记 stopped，保留任务定义供下次恢复。
+	if res.Stopped && ctx.Err() != nil {
+		_ = s.store.MarkRunOutcome(req.RunID, OutcomeStopped, res.SessionID, res.Output, "interrupted on shutdown", doneAt)
+		if req.Trigger == TriggerManual {
+			_ = s.store.ReleaseManualClaim(a.ID, doneAt)
+		} else {
+			_ = s.store.ReleaseClaim(a.ID, doneAt)
+		}
+		return
+	}
+
+	if res.Err != nil {
+		errMsg := res.Err.Error()
+		outcome := OutcomeFailed
+		if res.Stopped {
+			outcome = OutcomeStopped
+		}
+		_ = s.store.MarkRunDispatch(req.RunID, RunDispatchFailed, res.SessionID, "", errMsg, doneAt)
+		_ = s.store.MarkRunOutcome(req.RunID, outcome, res.SessionID, "", errMsg, doneAt)
+
+		if req.Trigger == TriggerManual {
+			_ = s.store.ReleaseManualClaim(a.ID, doneAt)
+			s.notifyFinished(a, "", res.Err)
+			return
+		}
+		var nextAfterExhaust *time.Time
+		if a.Recurring {
+			if next, ok := ComputeAutomationNextRunAt(a, doneAt); ok {
+				nextAfterExhaust = &next
 			}
 		}
-	} else {
-		// 周期性任务安排下一次执行
-		intv := a.IntervalMinutes
-		if intv <= 0 {
-			intv = 60
-		}
-		a.NextRun = time.Now().Add(time.Duration(intv) * time.Minute)
+		_ = s.store.MarkDispatchFailed(a.ID, doneAt, errMsg, res.Permanent, nextAfterExhaust)
+		s.notifyFinished(a, "", res.Err)
+		return
 	}
 
-	_ = s.store.Update(a)
+	_ = s.store.MarkRunOutcome(req.RunID, OutcomeSucceeded, res.SessionID, res.Output, "", doneAt)
+
+	if req.Trigger == TriggerManual {
+		// manual 路径由 MarkManualRunDispatched 在单事务内把 run 标为 dispatched 并累加 run_count，
+		// 避免先写 dispatched 导致幂等守卫跳过 run_count 更新。
+		_ = s.store.MarkManualRunDispatched(a.ID, req.RunID, doneAt, res.SessionID, res.Output)
+		s.notifyFinished(a, res.Output, nil)
+		return
+	}
+
+	_ = s.store.MarkRunDispatch(req.RunID, RunDispatchDispatched, res.SessionID, res.Output, "", doneAt)
+
+	var nextRun *time.Time
+	if a.Recurring || (!a.Recurring && a.MaxRuns > 1) {
+		if next, ok := ComputeAutomationNextRunAt(a, doneAt); ok {
+			nextRun = &next
+		}
+	}
+	_ = s.store.MarkDispatched(a.ID, doneAt, nextRun, res.SessionID, res.Output)
+	s.notifyFinished(a, res.Output, nil)
 }
 
-// TogglePause 切换定时任务的启用/暂停状态，返回切换后的状态。
-// 恢复运行时若下次触发时间已过期，则顺延到下一个周期，避免恢复瞬间立即补跑。
+// notifyFinished 把一次任务的终态回传宿主（桌面通知）。
+//
+// 只在这三条「真正跑完」的路径上调用：成功、失败。应用关闭导致的
+// OutcomeStopped（ctx 被取消）不算任务结果，不打扰用户。
+// 调用点一律在台账已写终态之后：通知说「已完成」时，列表里查到的状态
+// 必须已经是完成，否则用户点开看到的是旧状态。
+// 回调在任务协程上同步调用，宿主实现负责切到自己的线程，不得阻塞。
+func (s *Scheduler) notifyFinished(a *Automation, output string, err error) {
+	if a == nil {
+		return
+	}
+	if fn := s.getOnFinished(); fn != nil {
+		fn(a, output, err)
+	}
+}
+
+func (s *Scheduler) tickOffPeak(ctx context.Context) {
+	s.mu.Lock()
+	q := s.offPeakQueue
+	exec := s.offPeakExec
+	canIdle := s.canRunIdle
+	s.mu.Unlock()
+
+	if q == nil || exec == nil {
+		return
+	}
+	if canIdle != nil && !canIdle() {
+		return
+	}
+	task, err := q.ClaimNext(time.Now())
+	if err != nil || task == nil {
+		return
+	}
+
+	s.taskWG.Add(1)
+	go func() {
+		defer s.taskWG.Done()
+		runCtx, cancel := context.WithTimeout(ctx, DefaultExecutionTimeout)
+		defer cancel()
+		sessID, out, perm, runErr := exec(runCtx, task)
+		now := time.Now()
+		if ctx.Err() != nil {
+			// 应用退出中断：回置 queued 以便下次启动续跑。
+			_, _ = q.RecoverInterrupted(now)
+			return
+		}
+		if runErr != nil {
+			_, _ = q.MarkFailed(task.ID, sessID, runErr.Error(), perm, now)
+			return
+		}
+		_, _ = q.MarkCompleted(task.ID, sessID, out, now)
+	}()
+}
+
+// TogglePause 切换定时任务的启用/暂停状态（completed / failed 终态禁止切换）。
 func (s *Scheduler) TogglePause(id string) (AutomationStatus, error) {
 	a, ok := s.store.Get(id)
 	if !ok {
-		return "", fmt.Errorf("automation %q not found", id)
+		return "", fmt.Errorf("%w: %q", ErrAutomationNotFound, id)
 	}
-
-	if a.Status == StatusPaused {
-		a.Status = StatusActive
-		if !a.NextRun.After(time.Now()) {
-			intv := a.IntervalMinutes
-			if intv <= 0 {
-				intv = 60
-			}
-			if a.Recurring {
-				a.NextRun = time.Now().Add(time.Duration(intv) * time.Minute)
-			} else {
-				a.NextRun = time.Now().Add(time.Minute)
-			}
-		}
-	} else {
-		a.Status = StatusPaused
+	if a.Status == StatusCompleted || a.Status == StatusFailed {
+		return "", fmt.Errorf("%w: cannot toggle %s automation", ErrInvalidLifecycle, a.Status)
 	}
-
-	if err := s.store.Update(a); err != nil {
-		return "", err
-	}
-	return a.Status, nil
+	return s.store.SetEnabled(id, a.Status == StatusPaused, "", time.Now())
 }
 
-// Store 获取底层存储
+// Store 获取底层存储。
 func (s *Scheduler) Store() *Store {
 	return s.store
 }
 
-// ListTasks 获取所有注册的调度任务列表
+// ListTasks 获取所有注册的调度任务列表（管理面跨工作区视角）。
 func (s *Scheduler) ListTasks() ([]*Automation, error) {
 	if s == nil || s.store == nil {
 		return nil, nil
@@ -319,7 +689,7 @@ func (s *Scheduler) ListTasks() ([]*Automation, error) {
 	return s.store.List(), nil
 }
 
-// DeleteTask 根据 ID 删除指定的调度任务
+// DeleteTask 根据 ID 删除指定的调度任务。
 func (s *Scheduler) DeleteTask(id string) error {
 	if s == nil || s.store == nil {
 		return nil
@@ -328,9 +698,5 @@ func (s *Scheduler) DeleteTask(id string) error {
 }
 
 func generateAutoID() string {
-	b := make([]byte, 6)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("auto_%d", time.Now().UnixNano())
-	}
-	return fmt.Sprintf("auto_%s", hex.EncodeToString(b))
+	return fmt.Sprintf("auto_%s", randomHex(6))
 }
