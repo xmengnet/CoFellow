@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	agentservice "zcode-go/internal/agent/service"
+	"zcode-go/internal/session"
 )
 
 // TestTopBarWindowControls 验证自绘窗口控制按钮把点击转发给注入的原生回调。
@@ -298,6 +301,147 @@ func TestTopBarSnapshot(t *testing.T) {
 		p := filepath.Join(os.TempDir(), "cofellow_sidepane_surface.png")
 		savePNG(t, p, img)
 		t.Logf("✨ Side pane surface snapshot: %s", p)
+	}
+}
+
+// TestTopBarDetailsPopoverStaysOpenUntilToggle 回归：详情浮层不再点外部收起。
+//
+// 用户要求：展开后只有再次点击顶栏同一个开关按钮才收起，点击别处面板一直展示。
+func TestTopBarDetailsPopoverStaysOpenUntilToggle(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if err := tt.Click("Toggle thread details"); err != nil {
+		t.Fatalf("failed to open details: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !app.DetailsOpen {
+		t.Fatalf("expected DetailsOpen after click")
+	}
+
+	// 点面板之外的其它按钮：面板必须保持展开，且仍正常展示内容。
+	if err := tt.Click("Toggle sidebar"); err != nil {
+		t.Fatalf("failed to click outside the panel: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !app.DetailsOpen {
+		t.Fatalf("details must stay open after clicking outside")
+	}
+	if _, ok := tt.Find("在文件管理器中打开"); !ok {
+		t.Errorf("details rows must still render after an outside click")
+	}
+
+	// 再点同一个开关按钮才收起。
+	if err := tt.Click("Toggle thread details"); err != nil {
+		t.Fatalf("failed to toggle details closed: %v", err)
+	}
+	tt.Frame()
+	if app.DetailsOpen {
+		t.Errorf("expected DetailsOpen=false after the second toggle click")
+	}
+	if _, ok := tt.Find("在文件管理器中打开"); ok {
+		t.Errorf("details rows must not render after closing")
+	}
+}
+
+// TestDetailsAutoExpandOnTodoWrite 验证对话创建待办时自动展开详情浮层：
+//   - 当前会话出现 TodoWrite 待办列表 → 自动展开；
+//   - 用户手动收起后，同一轮里的后续 TodoWrite 更新不再强行弹出；
+//   - 新的一轮开始时重新允许自动展开；
+//   - 后台会话的待办不会打扰当前界面。
+func TestDetailsAutoExpandOnTodoWrite(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	msg := &ChatMessageItem{ID: 1, Role: "assistant"}
+	app.Messages = []*ChatMessageItem{msg}
+	app.mu.Lock()
+	app.activeAssistMsg = msg
+	app.mu.Unlock()
+
+	todoInput := `{"todos":[{"content":"实现自动展开","status":"in_progress"}]}`
+	app.AppendToolStart("call_todo_1", "TodoWrite", todoInput)
+	if !app.DetailsOpen {
+		t.Fatalf("expected details to auto-open when TodoWrite creates todos")
+	}
+
+	// 用户点开关手动收起：本轮内不再自动弹出。
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Toggle thread details"); err != nil {
+		t.Fatalf("failed to close details: %v", err)
+	}
+	tt.Frame()
+	if app.DetailsOpen {
+		t.Fatalf("expected details closed after toggle click")
+	}
+	if !app.DetailsAutoSuppressed {
+		t.Fatalf("manual dismissal must suppress auto-expand for the turn")
+	}
+	app.AppendToolStart("call_todo_2", "TodoWrite", `{"todos":[{"content":"实现自动展开","status":"completed"}]}`)
+	if app.DetailsOpen {
+		t.Fatalf("details must stay closed after manual dismissal within the same turn")
+	}
+
+	// 后台会话的待办不属于当前展示会话：不自动展开。
+	app.CurrentSession = &session.Session{ID: "sess_current"}
+	backgroundMsg := &ChatMessageItem{ID: 99, Role: "assistant"}
+	app.mu.Lock()
+	app.setActiveAssistLocked("sess_other", backgroundMsg)
+	app.mu.Unlock()
+	app.AppendToolStartFor("sess_other", "call_todo_bg", "TodoWrite", todoInput)
+	if app.DetailsOpen {
+		t.Fatalf("background session todos must not auto-open the panel")
+	}
+
+	// 新的一轮开始：抑制解除，下一次创建待办重新自动展开。
+	app.onSubmissionStarted("", agentservice.Submission{ClientRef: "ref_new_turn"})
+	if app.DetailsAutoSuppressed {
+		t.Fatalf("a new turn must re-arm auto-expand")
+	}
+	app.AppendToolStart("call_todo_3", "TodoWrite", `{"todos":[{"content":"新任务","status":"pending"}]}`)
+	if !app.DetailsOpen {
+		t.Fatalf("expected details to auto-open again in the new turn")
+	}
+}
+
+// TestDetailsBranchMenuInsideOverlay 回归：详情浮层改成常驻 Overlay 后，
+// 面板内「分支」行的子菜单（PopoverBase 嵌套）仍然能正常锚定并展开。
+func TestDetailsBranchMenuInsideOverlay(t *testing.T) {
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/feature/demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", "main"), []byte("abcdef0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.DraftWorkspacePath = repo
+	app.DetailsOpen = true
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+
+	row, ok := tt.Find("feature/demo")
+	if !ok {
+		t.Fatalf("expected branch row in details panel")
+	}
+	tt.ClickAt(row.X+8, row.Y+8)
+	tt.Frame()
+	tt.Frame()
+	if !app.BranchMenuOpen {
+		t.Fatalf("expected branch sub menu to open from inside the overlay panel")
+	}
+	if _, ok := tt.Find("切换分支"); !ok {
+		t.Errorf("expected branch sub menu content to render")
 	}
 }
 

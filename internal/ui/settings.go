@@ -20,6 +20,10 @@ const (
 	SettingsSectionAppearance    SettingsSectionID = "appearance"
 	SettingsSectionModelProvider SettingsSectionID = "modelProvider"
 	SettingsSectionShortcuts     SettingsSectionID = "shortcuts"
+	// SettingsSectionRemote 移动端远程控制（扫码配对、设备管理）。
+	// 归在「基础设置」组：它与数据目录/应用行为一样是全局开关，
+	// 不属于 Agent 能力，也不属于统计。
+	SettingsSectionRemote SettingsSectionID = "remote"
 
 	// Agent 能力
 	SettingsSectionPersonalization SettingsSectionID = "personalization"
@@ -60,6 +64,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionAppearance, Label: "外观", Icon: lucide.Palette},
 			{ID: SettingsSectionModelProvider, Label: "模型设置", Icon: lucide.Box},
 			{ID: SettingsSectionShortcuts, Label: "键盘快捷键", Icon: lucide.Keyboard},
+			{ID: SettingsSectionRemote, Label: "远程设备", Icon: lucide.Smartphone},
 		},
 	},
 	{
@@ -99,21 +104,43 @@ func settingsSectionLabel(id SettingsSectionID) string {
 
 // SettingsModelDraft 模型新增/编辑弹窗草稿
 type SettingsModelDraft struct {
-	Open      bool
-	Provider  string // 目标供应商 ID
-	Editing   string // 正在编辑的模型 ID（空=新增）
-	ID        string
-	Name      string
-	Context   int
-	Output    int
-	Vision    bool
-	Tools     bool
+	Open     bool
+	Provider string // 目标供应商 ID
+	Editing  string // 正在编辑的模型 ID（空=新增）
+	ID       string
+	Name     string
+	Context  int
+	Output   int
+	Vision   bool
+	Tools    bool
+	// Reasoning 是「支持思考档位」开关，直接绑定 ReasoningLevels 是否非空。
+	//
+	// 它不再是唯一的档位表示：真正的档位列表在 ReasoningLevels 里，用户可以在
+	// 弹窗内增删改。取消勾选时清空列表（UI 语义），但保存时会保留磁盘上已有的
+	// 档位——见 CommitModelDialog 的说明。
 	Reasoning bool
 	// ReasoningLevels 是模型真实可用的档位列表（可含 none/max/xhigh/ultra）。
-	// Reasoning 仅表示“是否支持思考档位”，保存时以本列表为事实；
 	// 旧版本用它来强制写入 low/medium/high，导致四/五档模型被覆盖成三档。
 	ReasoningLevels []string
-	Error           string
+	// ReasoningSource 是这组档位的来源（provider/catalog/rule/manual），
+	// 用于弹窗里的「档位来源」说明与模型行徽标。
+	ReasoningSource string
+	// ReasoningMode 是能力形态；编辑时沿用，档位被改动后按新档位重算。
+	ReasoningMode string
+	// editingLevels 是打开弹窗时的档位快照，用于判断「用户是否真的改过档位」。
+	// 只看名字/上下文改动时不应把来源洗成 manual。
+	editingLevels []string
+	// ReasoningMap 是档位的下发形态（见 model.ReasoningMapOptions）。
+	// 空值 = 跟随协议默认。
+	ReasoningMap string
+	Error        string
+
+	// 档位 chip 的编辑态：EditingLevelIndex >= 0 表示正在编辑该下标的档位
+	// （等于 len(ReasoningLevels) 时是「新增」）。LevelInput 是该编辑框的内容。
+	EditingLevelIndex int
+	LevelInput        string
+	// levelEditingTracked 记录本帧是否已经给过初始焦点，避免每帧重复 AutoFocus。
+	levelEditingTracked bool
 
 	// ContextValue / OutputValue 是上面两个 int 的浮点镜像，仅供 field.InputNumber 绑定。
 	//
@@ -138,6 +165,95 @@ type SettingsModelDraft struct {
 	numbersTracked bool
 	contextFrame   float64
 	outputFrame    float64
+}
+
+// 档位 chip 编辑态：EditingLevelIndex 的哨兵值与操作方法。
+
+// levelEditNone 表示不在编辑任何档位。
+const levelEditNone = -1
+
+// EditingLevelsSnapshot 返回打开弹窗时的档位快照（副本）。
+//
+// 保存时用它判断「用户是否真的改过档位」：只改了名字或上下文时，
+// 档位来源不该被洗成 manual——那会让「来自 models.dev」的徽标在一次
+// 无关保存后消失，用户再也看不出这组值可不可信。
+func (d *SettingsModelDraft) EditingLevelsSnapshot() []string {
+	return append([]string(nil), d.editingLevels...)
+}
+
+// levelsDiffer 判断两组档位是否不同（忽略顺序敏感性：合并后已排序）。
+func levelsDiffer(a, b []string) bool {
+	merged := config.MergeReasoningLevels(a)
+	want := config.MergeReasoningLevels(b)
+	if len(merged) != len(want) {
+		return true
+	}
+	for i := range merged {
+		if merged[i] != want[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// BeginLevelEdit 进入档位编辑：index 等于 len(ReasoningLevels) 表示新增。
+func (d *SettingsModelDraft) BeginLevelEdit(index int, value string) {
+	d.EditingLevelIndex = index
+	d.LevelInput = value
+}
+
+// CancelLevelEdit 退出档位编辑，丢弃未提交的输入。
+func (d *SettingsModelDraft) CancelLevelEdit() {
+	d.EditingLevelIndex = levelEditNone
+	d.LevelInput = ""
+}
+
+// CommitLevelEdit 提交档位编辑。
+//
+// 校验：空值与非重复。重复时保持编辑态不提交（与设置页其他内联编辑一致：
+// 把错误留在用户眼前，而不是静默丢弃输入）。
+func (d *SettingsModelDraft) CommitLevelEdit() bool {
+	if d.EditingLevelIndex < 0 {
+		return true
+	}
+	value := strings.TrimSpace(d.LevelInput)
+	if value == "" {
+		d.CancelLevelEdit()
+		return true
+	}
+	for i, existing := range d.ReasoningLevels {
+		if i != d.EditingLevelIndex && strings.EqualFold(strings.TrimSpace(existing), value) {
+			return false // 重复：留在编辑态让用户改
+		}
+	}
+	if d.EditingLevelIndex >= len(d.ReasoningLevels) {
+		d.ReasoningLevels = append(d.ReasoningLevels, value)
+	} else {
+		d.ReasoningLevels[d.EditingLevelIndex] = value
+	}
+	d.Reasoning = len(d.ReasoningLevels) > 0
+	d.CancelLevelEdit()
+	return true
+}
+
+// RemoveLevel 删除某个档位；删空后自动关掉「支持思考档位」。
+func (d *SettingsModelDraft) RemoveLevel(index int) {
+	if index < 0 || index >= len(d.ReasoningLevels) {
+		return
+	}
+	d.ReasoningLevels = append(d.ReasoningLevels[:index], d.ReasoningLevels[index+1:]...)
+	d.Reasoning = len(d.ReasoningLevels) > 0
+	// 删掉的档位正好在编辑中：退出编辑，避免下标错位后写入到别的档位上。
+	if d.EditingLevelIndex >= 0 {
+		d.CancelLevelEdit()
+	}
+}
+
+// SetLevels 用一组预设档位整体替换当前列表。
+func (d *SettingsModelDraft) SetLevels(levels []string) {
+	d.ReasoningLevels = config.MergeReasoningLevels(levels)
+	d.Reasoning = len(d.ReasoningLevels) > 0
+	d.CancelLevelEdit()
 }
 
 // syncModelDialogNumbers 把 int 字段投影到浮点镜像（打开弹窗与渲染时调用）。
@@ -199,11 +315,25 @@ type SettingsDraft struct {
 	// 模型列表新增/编辑弹窗
 	ModelDialog SettingsModelDraft
 
-	// 连接测试与保存状态反馈
-	IsTestingConnection bool
-	TestResultSuccess   bool
-	TestResultMessage   string
-	SaveResultMessage   string
+	// 保存状态反馈
+	SaveResultMessage string
+	// 逐模型测试状态：key 是 providerID + "/" + modelID。
+	//
+	// 从「底部一个测试连接」改成「每行一个测试按钮」之后，同一时刻可能有多行
+	// 在测，所以状态必须是 map 而不是一组标量字段。失败的详细原因也只留在
+	// 该行 tooltip 里，避免每次失败都弹 toast 把用户刷屏。
+	TestingModels    map[string]bool
+	ModelTestResults map[string]ModelTestResult
+
+	// 协议探测状态：作用于当前选中的供应商。
+	IsProbingProtocol    bool
+	ProtocolProbeMessage string
+	// ProtocolProbeSuggest 是探测命中的协议；非空时界面上出现一条
+	// 「检测到该地址支持 X，是否切换？」的确认提示。
+	//
+	// 刻意不自动改写协议下拉：探测是启发式的（400/422 也算命中），
+	// 错判一次就把用户原本能用的配置改坏，代价远高于多点一次的收益。
+	ProtocolProbeSuggest string
 
 	// 在线拉取模型列表状态
 	IsFetchingModels   bool
@@ -218,6 +348,22 @@ type SettingsDraft struct {
 
 	// 外观设置（主题 / 字号 / 代码显示），保存时整体写回 config.Appearance
 	Appearance config.AppearanceConfig
+	// Notifications 通知偏好草稿。每次点击即写盘（SetNotificationSettings），
+	// 不随「保存外观」一起提交：它是即时生效的开关，不是表单字段。
+	Notifications NotificationSettingsDraft
+	// CloseAction 是「关闭主窗口时」的草稿值（写盘走 SetCloseBehavior）。
+	CloseAction string
+	// KeepAwake 是「保持电脑唤醒」的草稿值（写盘走 SetKeepAwake）。
+	// 与 CloseAction 一样是即时生效的开关，不随表单提交。
+	KeepAwake bool
+	// CtrlEnterSend 是「使用 Ctrl+Enter 发送」的草稿值（写盘走 SetComposerPreferences）。
+	CtrlEnterSend bool
+	// SendMode 是「运行中发送方式」的草稿值（取值见 config.SendMode*，
+	// 写盘同样走 SetComposerPreferences）。
+	SendMode string
+	// ToolLoadingDeferred 是「工具加载」的草稿值：true=按需加载（默认），
+	// false=全量下发。写盘走 SetToolLoading（即时生效，不随表单提交）。
+	ToolLoadingDeferred bool
 	// 快捷键设置（commandId -> 按键串），保存时写回 config.Shortcuts
 	Shortcuts     map[string]string
 	ShortcutQuery string // 快捷键列表过滤词
@@ -274,6 +420,7 @@ type MCPManagerState struct {
 	DraftScope           string // 作用域（"user" | "workspace"）
 	DraftProjectID       string // 绑定的项目 ID
 	DraftProjectName     string // 绑定的项目名称
+	DraftProjectPath     string // 绑定的项目绝对路径（运行时只认路径）
 	ProjectSubmenuOpen   bool   // 作用域下拉里的项目二级子菜单是否展开
 	ProjectSearchQuery   string // 作用域下拉里的项目搜索过滤词
 	TestingConnection    bool   // 是否正在测试连接
@@ -290,6 +437,8 @@ type MCPManagerState struct {
 	ImportJSON           string
 	ImportError          string
 	DeleteConfirm        string // 待删除的 MCP 服务器名称
+	// ToolsModalServer 非空时展示该 server 的工具清单（只读）。
+	ToolsModalServer string
 }
 
 // WebSearchUIState WebSearch 配置在 UI 中的展开与编辑状态
@@ -301,25 +450,29 @@ type WebSearchUIState struct {
 	BlockedDomainsStr string // 黑名单域名（逗号分隔）
 	MaxResultsStr     string // 最大结果数（字符串）
 	MCPMenuOpen       bool   // MCP 工具下拉选择是否打开
-	// ExpandedProviderID 是 MCP 页「联网搜索来源」列表中展开编辑的来源 ID；
+	// ExpandedProviderID 是「联网搜索来源」列表中展开编辑的来源 ID；
 	// 空表示全部收起。凭证仍唯一存放在 SettingsDraft.WebSearch.Providers。
 	ExpandedProviderID string
+	// SearchModalOpen 是内置插件「CoFellow 联网搜索」配置弹窗的展开状态。
+	SearchModalOpen bool
 }
 
 // HooksManagerState 是 Hooks 管理面板的临时 UI 状态。
 type HooksManagerState struct {
-	SearchQuery   string
-	SelectedEvent string // 过滤事件类型，空表示全部
-	EditModalOpen bool
-	IsNew         bool
-	EditingID     string
-	DraftEvent    string
-	DraftMatcher  string
-	DraftCommand  string
-	DraftTimeout  int
-	DraftDisabled bool
-	FormError     string
-	DeleteConfirm string // 待删除的 Hook ID
+	SearchQuery    string
+	SelectedEvent  string // 过滤事件类型，空表示全部
+	PresetMenuOpen bool
+	EditModalOpen  bool
+	IsNew          bool
+	EditingID      string
+	DraftEvent     string
+	DraftMatcher   string
+	DraftCommand   string
+	DraftTimeout   int
+	DraftTimeoutIn string
+	DraftDisabled  bool
+	FormError      string
+	DeleteConfirm  string // 待删除的 Hook ID
 }
 
 // Provider 返回当前选中的供应商（可能为 nil）。
@@ -445,12 +598,33 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		WorkspaceRoot:      workspaceRoot,
 		PermissionMode:     permission,
 		Appearance:         appearance,
-		Shortcuts:          config.NormalizeShortcuts(cfg.Shortcuts),
-		MCPServers:         mcpServers,
-		WebSearch:          webSearch,
-		WebSearchUI:        webSearchUI,
-		HooksConfig:        *hooksCfg,
+		// 通知偏好同样来自磁盘（LoadConfig 已 Normalize），不能在打开设置时重置。
+		Notifications: notificationDraftFromConfig(cfg),
+		// 应用行为偏好同样来自磁盘：关闭行为、保持唤醒、发送键与发送方式
+		// 都是即时生效的开关，打开设置页必须显示磁盘上的真实值。
+		CloseAction:         cfg.Behavior.CloseAction,
+		KeepAwake:           cfg.Behavior.IsKeepAwake(),
+		CtrlEnterSend:       cfg.Behavior.IsCtrlEnterSend(),
+		SendMode:            cfg.Behavior.SendMode(),
+		ToolLoadingDeferred: cfg.Behavior.ToolLoadingDeferred(),
+		Shortcuts:           config.NormalizeShortcuts(cfg.Shortcuts),
+		MCPServers:          mcpServers,
+		WebSearch:           webSearch,
+		WebSearchUI:         webSearchUI,
+		HooksConfig:         *hooksCfg,
 	}
+}
+
+// ModelTestResult 是单个模型的连接测试结果。
+type ModelTestResult struct {
+	Success bool
+	// Message 是一行摘要（成功带耗时与回复片段，失败带错误类型与原因）。
+	Message string
+}
+
+// modelTestKey 是逐模型测试状态在 map 里的 key。
+func modelTestKey(providerID, modelID string) string {
+	return providerID + "/" + modelID
 }
 
 // ReasoningLevelLabel 思考档位的中文展示名。
@@ -472,6 +646,10 @@ func ReasoningLevelLabel(level string) string {
 		return "最高"
 	case config.ReasoningUltra:
 		return "极致"
+	case config.ReasoningEnabled, "on", "true":
+		// toggle 形态的开启值。不给它一个「档位名」：
+		// 显示成「高」会让用户以为可调强度，实际只能开关。
+		return "开启"
 	}
 	return level
 }

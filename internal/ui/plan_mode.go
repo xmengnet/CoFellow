@@ -92,14 +92,23 @@ func (app *ChatApp) syncPermissionModeFromConfig() {
 	mode := config.DefaultPermissionMode
 	planEnabled := config.DefaultPlanEnabled
 	memoryEnabled := true
+	// 通知偏好同样只来自磁盘；LoadConfig 失败时按默认全开（与 Normalize 同口径）。
+	notifications := notificationDraftFromConfig(config.DefaultConfig())
+	closeAction := config.CloseActionUnset
 	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
 		mode = normalizePermissionMode(cfg.Permission.Mode)
 		planEnabled = cfg.Permission.PlanModeEnabled()
 		memoryEnabled = cfg.MemoryEnabled()
+		notifications = notificationDraftFromConfig(cfg)
+		// 关闭行为：未设置时保持未设置（首次关闭要询问），不能替用户选默认值。
+		closeAction = cfg.Behavior.CloseAction
 	}
 	app.PermissionMode = mode
 	app.PlanEnabled = planEnabled
 	app.MemoryEnabled = memoryEnabled
+	app.SettingsDraft.Notifications = notifications
+	app.CloseBehavior = config.BehaviorConfig{CloseAction: closeAction}
+	app.SettingsDraft.CloseAction = closeAction
 }
 
 // ApplyInitialPlanState 在 PlanCtrl 注入之后补一次计划运行态，让界面与控制器一致。

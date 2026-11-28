@@ -155,6 +155,101 @@ func TestSavedModelSurvivesNextPrepareRunner(t *testing.T) {
 	}
 }
 
+// 新会话的第一轮：Runner 由 Runtime.NewSessionRunner 用全局模型创建，
+// 身份与指纹都和全局一致。prepareRunner 不能因此跳过会话自己记录的模型，
+// 否则界面/会话记录显示模型 B，实际请求却发给全局模型 A。
+func TestPrepareRunnerAppliesSessionModelForFreshRunner(t *testing.T) {
+	app, store := newModelEffectApp(t)
+	sess, err := store.CreateSessionWithProject(t.TempDir(), "Task", "", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	sess.ProviderID = "custom-prov2"
+	sess.ModelID = "zz-effect-b"
+	sess.ReasoningLevel = "high"
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	var built []string
+	app.ModelClientFactory = func(cfg config.ModelConfig) loop.ModelClient {
+		built = append(built, cfg.ProviderID+"/"+cfg.ModelName)
+		return &countingModelClient{name: cfg.ModelName}
+	}
+
+	// 模拟 Runtime.NewSessionRunner：客户端、身份与指纹都来自全局模型。
+	globalCfg, err := config.LoadConfig()
+	if err != nil || globalCfg == nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	global, ok := globalCfg.ResolveSelection()
+	if !ok {
+		t.Fatal("global selection does not resolve")
+	}
+	runner := loop.NewTurnLoop(tools.NewRegistry(), &countingModelClient{name: "global"}, loop.TurnLoopOptions{})
+	runner.SetModelInfo(global.ProviderID, global.ModelName)
+	SetModelFingerprint(runner, global)
+	SetModelReasoningLevel(runner, global.ReasoningLevel)
+
+	app.prepareRunner(sess, runner)
+
+	if prov, modelID := runner.ModelIdentity(); prov != "custom-prov2" || modelID != "zz-effect-b" {
+		t.Fatalf("fresh runner ignored the session model: got %s/%s, want custom-prov2/zz-effect-b", prov, modelID)
+	}
+	if got := runner.ModelReasoningLevel(); got != "high" {
+		t.Fatalf("session reasoning level = %q, want high", got)
+	}
+	if len(built) != 1 || built[0] != "custom-prov2/zz-effect-b" {
+		t.Fatalf("rebuilt clients = %v, want [custom-prov2/zz-effect-b]", built)
+	}
+}
+
+// 外部工具（Magpie）热切全局模型后，Runtime 已把跟随全局的会话 Runner 切到新模型；
+// 这时 prepareRunner 不能用会话里的旧记录把它切回去。
+func TestPrepareRunnerKeepsExternallyRebasedGlobalModel(t *testing.T) {
+	app, store := newModelEffectApp(t)
+	sess, err := store.CreateSessionWithProject(t.TempDir(), "Task", "", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	// 会话记录是旧全局模型，外部切换后已过期。
+	sess.ProviderID = "custom-prov2"
+	sess.ModelID = "zz-effect-b"
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	var built int
+	app.ModelClientFactory = func(cfg config.ModelConfig) loop.ModelClient {
+		built++
+		return &countingModelClient{name: cfg.ModelName}
+	}
+
+	globalCfg, err := config.LoadConfig()
+	if err != nil || globalCfg == nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	global, ok := globalCfg.ResolveSelection()
+	if !ok {
+		t.Fatal("global selection does not resolve")
+	}
+	runner := loop.NewTurnLoop(tools.NewRegistry(), &countingModelClient{name: "global"}, loop.TurnLoopOptions{})
+	runner.SetModelInfo(global.ProviderID, global.ModelName)
+	SetModelFingerprint(runner, global)
+	// Runtime.ApplyConfig 在把跟随全局的 Runner 热切到新模型时打上的标记。
+	runner.SetModelFollowsGlobal(true)
+
+	app.prepareRunner(sess, runner)
+
+	if prov, modelID := runner.ModelIdentity(); prov != global.ProviderID || modelID != global.ModelName {
+		t.Fatalf("prepareRunner reverted the externally switched model: got %s/%s, want %s/%s",
+			prov, modelID, global.ProviderID, global.ModelName)
+	}
+	if built != 0 {
+		t.Fatalf("prepareRunner rebuilt %d clients for an externally switched global model, want 0", built)
+	}
+}
+
 // 会话内切换模型只改当前会话，不得把其他会话的 Runner 一起改写。
 func TestApplyModelSelectionDoesNotRewriteOtherSessions(t *testing.T) {
 	app, store := newModelEffectApp(t)

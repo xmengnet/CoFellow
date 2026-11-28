@@ -1,15 +1,16 @@
 package ui
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-
-	"zcode-go/internal/tools"
+	"zcode-go/internal/config"
 )
 
-// TestSettingsSkillsRendersBuiltinTools 验证技能与工具页展示内置工具、网络工具与扫描路径。
-func TestSettingsSkillsRendersBuiltinTools(t *testing.T) {
+// TestSettingsSkillsRendersSkillGroupsOnly 技能页只列技能：
+// 标题是「技能」，分组是「已安装」+ 扫描目录，绝不再出现运行时工具清单。
+func TestSettingsSkillsRendersSkillGroupsOnly(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SetSkillScope("user", "", "")
 	defer app.SetSkillScope("user", "", "")
@@ -18,40 +19,28 @@ func TestSettingsSkillsRendersBuiltinTools(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 1. 验证核心分组标题与原版对齐命名
 	for _, want := range []string{
-		"技能与工具",
+		"技能",
 		"技能扫描目录",
 		"已安装",
-		"内置工具",
 	} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("skills section missing group or title %q", want)
 		}
 	}
-
-	// 2. 验证关键内置核心工具的呈现（含新上线的原生 WebSearch）
-	for _, tool := range []string{
-		"read", "write", "edit", "diff",
-		"bash",
-		"glob", "grep",
-		"EnterPlanMode", "ExitPlanMode", "AskUserQuestion",
-		"TodoWrite", "TodoRead",
-		"Agent", "SendMessage", "TaskOutput", "TaskStop",
-		"CronCreate", "CronList", "CronDelete",
-		"OffPeakCreate", "OffPeakList",
-		"web_fetch",
-		"WebSearch",
-		"Skill",
-	} {
-		if !tt.HasText(tool) {
-			t.Errorf("builtin skills section missing tool %q", tool)
-		}
+	// 工具不是技能：本页不得出现「内置工具」组或任何运行时工具行。
+	// 只按标题/行名字精确查找，不用 HasText——HasText 是子串匹配，
+	// "read" 会命中「已加载」这类说明文本，产生假失败。
+	if _, ok := tt.Find("内置工具"); ok {
+		t.Error("skills page must not render the built-in tools group")
 	}
-
-	// 3. 验证网络与网页搜索工具
-	if !tt.HasText("WebFetch") || !tt.HasText("WebSearch") {
-		t.Error("skills section missing web tools (WebFetch/WebSearch)")
+	for _, tool := range []string{
+		"read", "write", "bash", "glob", "grep",
+		"EnterPlanMode", "TodoWrite", "CronCreate", "OffPeakCreate",
+	} {
+		if _, ok := tt.Find(tool); ok {
+			t.Errorf("skills page must not list tool %q", tool)
+		}
 	}
 }
 
@@ -85,28 +74,20 @@ func TestSettingsSkillsRendersCustomSkillCatalog(t *testing.T) {
 	if !tt.HasText("审查当前分支与提交差异") {
 		t.Error("custom skill description not rendered")
 	}
-	if !tt.HasText("浏览器操作") {
-		t.Error("browser-action category not rendered for agent-browser")
-	}
+	// 没有 PluginName 的技能一律进「已安装」：不再有按名称猜测的「浏览器操作」分组。
 	if !tt.HasText("agent-browser") {
-		t.Error("browser skill not rendered")
+		t.Error("custom skill agent-browser not rendered")
 	}
 }
 
-// TestSettingsSkillsReadOnlyExceptWebSearch 验证技能页不再提供假开关/删除入口，
-// 只有 WebSearch 这种有独立持久化配置的工具保留真实开关。
-func TestSettingsSkillsReadOnlyExceptWebSearch(t *testing.T) {
+// TestSettingsSkillsToggleDeleteAndPluginGrouping 技能行可启停/删除，
+// 插件技能按插件分组且只能随插件启停，直装技能进「已安装」。
+func TestSettingsSkillsToggleDeleteAndPluginGrouping(t *testing.T) {
 	withTempHome(t)
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SetSkillScope("user", "", "")
 	defer app.SetSkillScope("user", "", "")
-	app.BuiltinToolCatalog = func() []tools.ToolMetadata {
-		return []tools.ToolMetadata{
-			{Name: "read", Category: "代码操作", Description: "读取文件", Icon: "file-text", ReadOnly: true},
-			{Name: "WebSearch", Category: "网络检索", Description: "联网搜索", Icon: "search", ReadOnly: true},
-		}
-	}
 	app.SkillCatalog = func() []SkillItem {
 		return []SkillItem{
 			{
@@ -114,37 +95,45 @@ func TestSettingsSkillsReadOnlyExceptWebSearch(t *testing.T) {
 				Description: "Spin up a single agent as an advisor",
 				Path:        "/home/test/.cofellow/skills/paseo-advisor/SKILL.md",
 			},
+			{
+				Name:        "pdf-create",
+				Description: "生成 PDF 文档",
+				Path:        "/plugins/pdf/skills/pdf-create/SKILL.md",
+				PluginName:  "pdf",
+			},
 		}
 	}
 
 	app.OpenSettings(SettingsSectionSkill)
-	// OpenSettings 会从磁盘重载草稿；显式打开的初始状态必须放在重载之后。
-	app.SettingsDraft.WebSearch.Enabled = true
 	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	for _, absent := range []string{
-		"切换 paseo-advisor",
-		"删除技能: paseo-advisor",
-		"切换 read",
-	} {
-		if _, ok := tt.Find(absent); ok {
-			t.Errorf("read-only skill/tool row must not expose %q", absent)
-		}
+	// 用户级技能可以单独启停，也可以删除。
+	if _, ok := tt.Find("切换技能 paseo-advisor"); !ok {
+		t.Error("user skill should expose an enable switch")
+	}
+	if _, ok := tt.Find("删除技能: paseo-advisor"); !ok {
+		t.Error("user skill should expose a delete action")
+	}
+	// 插件技能没有单独开关，显示「随插件启停」。
+	if _, ok := tt.Find("随插件启停"); !ok {
+		t.Error("plugin skill should show plugin-managed hint")
+	}
+	if _, ok := tt.Find("切换技能 pdf-create"); ok {
+		t.Error("plugin skill must not expose an individual switch")
+	}
+	if _, ok := tt.Find("删除技能: pdf-create"); ok {
+		t.Error("plugin skill must not expose a delete action")
 	}
 	if _, ok := tt.Find("复制技能路径: paseo-advisor"); !ok {
 		t.Error("custom skill should expose a safe copy-path action")
 	}
-	if _, ok := tt.Find("切换 WebSearch"); !ok {
-		t.Fatal("WebSearch should keep its real persisted switch")
+	// 插件技能单独成组：组标题是插件名（目录缺失时回落原名），技能本身在组内。
+	if !tt.HasText("pdf") {
+		t.Error("plugin skill group title (pdf) not rendered")
 	}
-
-	if err := tt.Click("切换 WebSearch"); err != nil {
-		t.Fatalf("failed to click WebSearch switch: %v", err)
-	}
-	tt.Frame()
-	if app.SettingsDraft.WebSearch.Enabled {
-		t.Fatal("expected WebSearch switch to persist disabled state")
+	if !tt.HasText("pdf-create") {
+		t.Error("plugin skill not rendered")
 	}
 }
 
@@ -183,8 +172,8 @@ func TestSettingsSkillsScopeDropdownMenu(t *testing.T) {
 	}
 	app.SkillCatalog = func() []SkillItem {
 		return []SkillItem{
-			{Name: "user-skill", Description: "Global user skill", Path: "/home/user/.agents/skills/user-skill/SKILL.md"},
-			{Name: "zcode-skill", Description: "ZCode exclusive skill", Path: "/home/user/ZCode/.agents/skills/zcode-skill/SKILL.md"},
+			{Name: "user-skill", Description: "Global user skill", Path: "/home/user/.agents/skills/user-skill/SKILL.md", Source: "user-agents"},
+			{Name: "zcode-skill", Description: "ZCode exclusive skill", Path: "/home/user/ZCode/.agents/skills/zcode-skill/SKILL.md", Source: "project-agents"},
 		}
 	}
 
@@ -257,13 +246,13 @@ func TestSettingsSkillsHidesNewSkillButtonWithoutCreator(t *testing.T) {
 	if !app.SettingsOpen {
 		t.Fatal("settings should stay open when skill-creator is unavailable")
 	}
-	if app.StatusMessage != "未安装 skill-creator 技能" {
+	if app.StatusMessage != "未启用技能生成器" {
 		t.Fatalf("unexpected StatusMessage: %s", app.StatusMessage)
 	}
 }
 
 // TestSettingsSkillsOpenSkillCreator 验证 skill-creator 已加载时按钮可见，
-// 点击后切到新任务草稿态并填充 /skill-creator。
+// 点击后切到新任务草稿态并填充 $skill-creator。
 func TestSettingsSkillsOpenSkillCreator(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SkillCatalog = func() []SkillItem {
@@ -302,9 +291,9 @@ func TestSettingsSkillsOpenSkillCreator(t *testing.T) {
 		t.Fatalf("expected ActiveTab=0, got %d", app.ActiveTab)
 	}
 
-	// 验证输入框自动填充了 /skill-creator
-	if app.Input != "/skill-creator " {
-		t.Fatalf("expected composer Input to be '/skill-creator ', got %q", app.Input)
+	// 验证输入框自动填充了 $skill-creator
+	if app.Input != "$skill-creator " {
+		t.Fatalf("expected composer Input to be '$skill-creator ', got %q", app.Input)
 	}
 	if !app.pendingCaretSet || app.pendingCaret != len(app.Input) {
 		t.Fatalf("expected pendingCaret to be set to %d, got %d", len(app.Input), app.pendingCaret)
@@ -328,132 +317,160 @@ func TestSettingsSkillsReloadAndActions(t *testing.T) {
 	}
 }
 
-// TestSettingsSkillsDynamicBuiltinToolCatalog 验证从 Runtime 动态注入 BuiltinToolCatalog 时 UI 自动反射发现新工具
-func TestSettingsSkillsDynamicBuiltinToolCatalog(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
-	app.SetSkillScope("user", "", "")
-	defer app.SetSkillScope("user", "", "")
-
-	// 动态注入包含新自定义工具的元数据列表
-	app.BuiltinToolCatalog = func() []tools.ToolMetadata {
-		return []tools.ToolMetadata{
-			{
-				Name:        "dynamic_custom_tool",
-				Category:    "自动化测试",
-				Description: "动态注册的插件工具说明文本",
-				Icon:        "terminal",
-				ReadOnly:    true,
-			},
-		}
-	}
-
-	app.OpenSettings(SettingsSectionSkill)
-	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
-	tt.Frame()
-
-	// 1. 验证动态工具名称与描述已成功渲染
-	if !tt.HasText("dynamic_custom_tool") {
-		t.Fatal("expected dynamic_custom_tool to be rendered from BuiltinToolCatalog")
-	}
-	if !tt.HasText("动态注册的插件工具说明文本") {
-		t.Fatal("expected dynamic tool description to be rendered")
-	}
-	if !tt.HasText("自动化测试") {
-		t.Fatal("expected dynamic tool category to be rendered")
-	}
-
-	// 2. 验证搜索能命中动态工具
-	app.SetSkillSearchQuery("dynamic")
-	tt.Frame()
-	if !tt.HasText("dynamic_custom_tool") {
-		t.Fatal("expected dynamic_custom_tool to match search query 'dynamic'")
-	}
-
-	// 3. 验证未匹配时过滤掉
-	app.SetSkillSearchQuery("non_existent_tool_xyz")
-	tt.Frame()
-	if tt.HasText("dynamic_custom_tool") {
-		t.Fatal("expected dynamic_custom_tool to be filtered out")
-	}
-	app.SetSkillSearchQuery("")
-}
-
-// TestSettingsSkillsOrderStability 验证内置与扩展技能列表在多次渲染与并发轮询下的绝对顺序稳定性，防止乱跳
+// TestSettingsSkillsOrderStability 技能列表顺序稳定：同名技能在多次渲染中不跳位。
 func TestSettingsSkillsOrderStability(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SetSkillScope("user", "", "")
 	defer app.SetSkillScope("user", "", "")
 
-	firstList := app.getBuiltinToolList()
-	if len(firstList) == 0 {
-		t.Fatal("expected non-empty builtin tool list")
-	}
-
-	// 多次重复调用 getBuiltinToolList，验证排序绝对幂等一致
-	for i := 0; i < 50; i++ {
-		list := app.getBuiltinToolList()
-		if len(list) != len(firstList) {
-			t.Fatalf("iteration %d: tool count mismatch: %d vs %d", i, len(list), len(firstList))
+	app.SkillCatalog = func() []SkillItem {
+		names := []string{"zeta-skill", "alpha-skill", "mid-skill"}
+		out := make([]SkillItem, 0, len(names))
+		for _, name := range names {
+			out = append(out, SkillItem{Name: name, Description: name + " desc"})
 		}
-		for j := range firstList {
-			if list[j].Name != firstList[j].Name || list[j].Category != firstList[j].Category {
-				t.Fatalf("iteration %d: tool order shifted at index %d: %s vs %s",
-					i, j, list[j].Name, firstList[j].Name)
-			}
+		return out
+	}
+	app.InvalidateSkillsCache()
+
+	for i := 0; i < 20; i++ {
+		app.InvalidateSkillsCache()
+		app.OpenSettings(SettingsSectionSkill)
+		tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
+		tt.Frame()
+		if !tt.HasText("alpha-skill") || !tt.HasText("zeta-skill") {
+			t.Fatalf("iteration %d: expected skills to render", i)
 		}
 	}
 }
 
-// TestSettingsWebSearchSourceAndParametersConfig 验证 WebSearch 卡片折叠态，
-// 以及展开后只渲染来源勾选（详细参数在 MCP 页）。
-func TestSettingsWebSearchSourceAndParametersConfig(t *testing.T) {
+// TestSettingsSkillsShowsSourceLabelAndDetail 技能行必须显示来源标签，
+// 详情弹窗能看到 SKILL.md 正文（正文已随 SkillCatalog 快照加载，不再读盘）。
+func TestSettingsSkillsShowsSourceLabelAndDetail(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SetSkillScope("user", "", "")
 	defer app.SetSkillScope("user", "", "")
-	app.OpenSettings(SettingsSectionSkill)
+	defer func() {
+		skillDetailOpen = false
+		skillDetailItem = SkillItem{}
+	}()
 
-	// 1. 手动开启 WebSearch，并保持折叠
-	app.SettingsDraft.WebSearch.Enabled = true
-	app.SettingsDraft.WebSearchUI.ConfigExpanded = false
+	item := SkillItem{
+		Name:        "alpha",
+		Description: "alpha desc",
+		Path:        "/home/test/.agents/skills/alpha/SKILL.md",
+		Content:     "alpha skill body",
+		Source:      "user-agents",
+	}
+	app.SkillCatalog = func() []SkillItem { return []SkillItem{item} }
+	app.InvalidateSkillsCache()
+	app.OpenSettings(SettingsSectionSkill)
 
 	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 默认折叠时，展示配置按钮
-	if !tt.HasText("配置") {
-		t.Error("expected '配置' button when WebSearch card is collapsed")
+	if !tt.HasText("用户 · .agents") {
+		t.Fatal("source label '用户 · .agents' not rendered")
 	}
-	if tt.HasText("参与检索的来源") {
-		t.Error("expected config card to be hidden when collapsed")
+	if _, ok := tt.Find("查看技能: alpha"); !ok {
+		t.Fatal("skill detail action missing")
 	}
 
-	// 2. 展开配置卡片
-	app.SettingsDraft.WebSearchUI.ConfigExpanded = true
+	skillDetailItem = item
+	skillDetailOpen = true
 	tt.Frame()
+	if !tt.HasText("alpha skill body") {
+		t.Fatal("skill detail modal did not render SKILL.md body")
+	}
+	if !tt.HasText("用户 · .agents") {
+		t.Fatal("skill detail modal lost the source label")
+	}
+}
 
-	// 验证收起按钮展示
-	if !tt.HasText("收起") {
-		t.Error("expected '收起' button when WebSearch card is expanded")
+// TestSetSkillEnabledPersistsAndRefreshes 技能开关写盘后必须触发宿主重扫。
+func TestSetSkillEnabledPersistsAndRefreshes(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	reloaded := 0
+	app.OnSkillsReload = func() { reloaded++ }
+	path := filepath.Join(t.TempDir(), "alpha", "SKILL.md")
+	item := SkillItem{Name: "alpha", Path: path}
+
+	app.SetSkillEnabled(item, false)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	paths := cfg.DisabledSkillPaths()
+	if len(paths) != 1 || paths[0] != filepath.Clean(path) {
+		t.Fatalf("DisabledSkillPaths = %+v", paths)
+	}
+	if reloaded != 1 {
+		t.Fatalf("reload count = %d, want 1", reloaded)
 	}
 
-	// 技能页只保留来源勾选；凭证、时间范围与 MCP 兜底属于 MCP 页。
-	for _, want := range []string{
-		"参与检索的来源",
-		"Tavily",
-		"Brave Search",
-		"前往 MCP 服务器配置",
-	} {
-		if !tt.HasText(want) {
-			t.Errorf("expected WebSearch config text %q to render", want)
-		}
+	app.SetSkillEnabled(item, true)
+	cfg, err = config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig after enable: %v", err)
 	}
-	for _, unwanted := range []string{
-		"单次最大结果数 (Max Results)",
-		"MCP 搜索引擎兜底（可选）",
-		"API Key",
-	} {
-		if tt.HasText(unwanted) {
-			t.Errorf("skills WebSearch card must not render %q", unwanted)
-		}
+	if cfg.SkillOverrides != nil {
+		t.Fatalf("enabling must clear overrides, got %+v", cfg.SkillOverrides)
+	}
+	if reloaded != 2 {
+		t.Fatalf("reload count = %d, want 2", reloaded)
+	}
+}
+
+// TestSetSkillEnabledIgnoresPluginSkill 插件技能没有单独开关：
+// 调用必须是无副作用 no-op，避免配置里出现无法解释的插件技能关闭项。
+func TestSetSkillEnabledIgnoresPluginSkill(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	reloaded := 0
+	app.OnSkillsReload = func() { reloaded++ }
+	app.SetSkillEnabled(SkillItem{Name: "demo", PluginName: "demo", Path: "/plugins/demo/SKILL.md"}, false)
+	if reloaded != 0 {
+		t.Fatalf("plugin skill toggle must not reload, got %d", reloaded)
+	}
+	cfg, _ := config.LoadConfig()
+	if cfg != nil && len(cfg.DisabledSkillPaths()) != 0 {
+		t.Fatalf("plugin skill toggle must not write overrides: %+v", cfg.SkillOverrides)
+	}
+}
+
+// TestSkillCreatorUnavailableWhenDisabled 关闭的 skill-creator 不能再出现「新建」入口。
+func TestSkillCreatorUnavailableWhenDisabled(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{Name: "skill-creator", Disabled: true}}
+	}
+	if app.skillCreatorAvailable() {
+		t.Fatal("disabled skill-creator must not be treated as available")
+	}
+}
+
+// TestOpenPluginCreatorPrefillsDollarSkill 验证插件生成器入口也走 $ 技能预填，
+// 而不是把 /plugin-creator 当 slash 命令。
+func TestOpenPluginCreatorPrefillsDollarSkill(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{
+			Name:        "plugin-creator",
+			Description: "Create CoFellow plugins",
+			Path:        "/home/test/.cofellow/plugins/plugin-creator/SKILL.md",
+		}}
+	}
+	app.OpenPluginCreator()
+	if !app.Draft {
+		t.Fatal("expected plugin creator to open a new task draft")
+	}
+	if app.Input != "$plugin-creator " {
+		t.Fatalf("expected composer Input to be '$plugin-creator ', got %q", app.Input)
+	}
+	if !app.pendingCaretSet || app.pendingCaret != len(app.Input) {
+		t.Fatalf("expected pendingCaret to be set to %d, got %d", len(app.Input), app.pendingCaret)
 	}
 }

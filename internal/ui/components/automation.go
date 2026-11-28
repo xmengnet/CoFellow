@@ -2,12 +2,15 @@ package components
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/layout"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/nav"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/automation"
@@ -16,12 +19,30 @@ import (
 // AutomationActions 汇总自动化看板上的交互回调。
 // 回调为空时看板仍可只读渲染，便于快照测试与无运行时场景。
 type AutomationActions struct {
-	OnCreateCron    func()
-	OnCreateOffPeak func()
-	OnDeleteCron    func(id string)
-	OnTogglePause   func(id string)
-	OnRunNow        func(id string)
-	OnCancelOffPeak func(id string)
+	OnCreateCron     func()
+	OnCreateOffPeak  func()
+	OnOpenCron       func(id string)
+	OnDeleteCron     func(id string)
+	OnTogglePause    func(id string)
+	OnRunNow         func(id string)
+	OnRestart        func(id string)
+	OnCancelOffPeak  func(id string)
+	OnToggleOffPeak  func(id string)
+	OnRunNextOffPeak func()
+	OnOpenOffPeak    func(id string)
+	// OnSelectTab / OnSelectFilter 是列表页的页签与状态筛选（页面状态归 ChatApp）。
+	OnSelectTab    func(index int)
+	OnSelectFilter func(index int)
+}
+
+// AutomationListOptions 是列表页的视图状态（页签、状态筛选、提示条）。
+type AutomationListOptions struct {
+	Tab           int
+	PageTabLabels []string
+	Filter        int
+	FilterLabels  []string
+	Notice        string
+	NoticeIsError bool
 }
 
 // 自动化页面几何：与插件市场共用同一条居中内容列。
@@ -30,7 +51,10 @@ const (
 	automationRowHeight    float32 = 64
 )
 
-// AutomationView 自动化任务与闲时算力队列管理看板。
+// AutomationContentWidth 导出内容列宽度，供编辑页与列表页保持同一栅格。
+func AutomationContentWidth() float32 { return automationContentWidth }
+
+// AutomationView 自动化任务与闲时算力队列管理看板（列表页）。
 //
 // 布局对齐插件市场：标题、动作栏、分组标题与列表全部落在同一条居中内容列内，
 // 不再让内容铺满整个窗口宽度。
@@ -38,6 +62,7 @@ func AutomationView(
 	c *ui.Context,
 	cronTasks []*automation.Automation,
 	offPeakTasks []*automation.OffPeakTask,
+	opts AutomationListOptions,
 	actions AutomationActions,
 ) {
 	tk := theme.TokensOf(c)
@@ -45,201 +70,392 @@ func AutomationView(
 	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
-			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 32, 24).Children(func() {
+			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 36, 24).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(automationContentWidth).Gap(16).Children(func() {
-					renderAutomationHeader(c, tk, cronTasks, offPeakTasks, actions)
-					renderCronSection(c, tk, cronTasks, actions)
-					layout.Divider(c, layout.DividerProps{})
-					renderOffPeakSection(c, tk, offPeakTasks, actions)
+					renderAutomationHeader(c, tk, opts, len(offPeakTasks), actions)
+					if opts.Notice != "" {
+						renderAutomationNotice(c, tk, opts.Notice, opts.NoticeIsError)
+					}
+
+					switch opts.Tab {
+					case 1:
+						renderOffPeakSection(c, tk, offPeakTasks, actions)
+					default:
+						renderCronSection(c, tk, cronTasks, opts, actions)
+					}
 				})
 			})
 		})
 	})
 }
 
+// filterCronTasks 按状态筛选任务（筛选值由 UI 层枚举传入，这里只按语义匹配）。
+func filterCronTasks(tasks []*automation.Automation, filter int) []*automation.Automation {
+	if filter <= 0 {
+		return tasks
+	}
+	want := []automation.AutomationStatus{
+		"", // 全部
+		automation.StatusActive,
+		automation.StatusPaused,
+		automation.StatusCompleted,
+		automation.StatusFailed,
+	}
+	if filter >= len(want) {
+		return tasks
+	}
+	out := make([]*automation.Automation, 0, len(tasks))
+	for _, t := range tasks {
+		if t.Status == want[filter] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// countCronByFilter 计算各筛选状态下对应的任务数，用于筛选标签角标展示。
+func countCronByFilter(tasks []*automation.Automation, filter int) int {
+	return len(filterCronTasks(tasks, filter))
+}
+
+// renderAutomationNotice 页面顶部提示条（保存/运行/删除结果）。
+func renderAutomationNotice(c *ui.Context, tk *theme.Tokens, text string, isError bool) {
+	alertType := feedback.Success
+	if isError {
+		alertType = feedback.Error
+	}
+	feedback.Alert(c, text, feedback.AlertProps{
+		Type:    alertType,
+		Variant: feedback.Soft,
+	})
+}
+
 // renderAutomationHeader 标题与动作栏（内容列内，与列表同轴）。
-func renderAutomationHeader(
-	c *ui.Context,
-	tk *theme.Tokens,
-	cronTasks []*automation.Automation,
-	offPeakTasks []*automation.OffPeakTask,
-	actions AutomationActions,
-) {
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		// 与插件市场同一套头部：20px 标题在左，动作按钮群在右。
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Text(c, "自动化", display.TextProps{FontSize: FontPage, Strong: true})
+func renderAutomationHeader(c *ui.Context, tk *theme.Tokens, opts AutomationListOptions, offPeakCount int, actions AutomationActions) {
+	ui.Column(c).FillWidth().Gap(12).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				display.Text(c, "自动化", display.TextProps{FontSize: FontPage, Strong: true})
+				display.Text(c, "按计划自动执行的定时任务，以及排入低峰算力队列的闲时任务。",
+					display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+			})
 
-			ui.Spacer(c)
-
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				if actions.OnCreateCron != nil {
-					if headerActionButton(c, tk, "新建定时任务", lucide.Plus(), false).Clicked() {
+			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+				if opts.Tab == 1 {
+					if actions.OnRunNextOffPeak != nil {
+						runBtn := headerActionButton(c, tk, "运行下一个闲时", lucide.Play(), false)
+						if offPeakCount == 0 {
+							runBtn.Disabled(true)
+						}
+						if runBtn.Clicked() {
+							actions.OnRunNextOffPeak()
+						}
+					}
+					if actions.OnCreateOffPeak != nil {
+						if headerActionButton(c, tk, "新建闲时任务", lucide.Plus(), true).Clicked() {
+							actions.OnCreateOffPeak()
+						}
+					}
+				} else if actions.OnCreateCron != nil {
+					if headerActionButton(c, tk, "新建定时任务", lucide.Plus(), true).Clicked() {
 						actions.OnCreateCron()
 					}
 				}
-				if actions.OnCreateOffPeak != nil {
-					if headerActionButton(c, tk, "新建闲时任务", lucide.Plus(), true).Clicked() {
-						actions.OnCreateOffPeak()
-					}
+			})
+		})
+
+		if len(opts.PageTabLabels) > 0 {
+			selectedTab := opts.Tab
+			tabItems := make([]nav.TabItem, 0, len(opts.PageTabLabels))
+			for i, label := range opts.PageTabLabels {
+				var icon *ui.SVG
+				if i == 0 {
+					icon = lucide.CalendarClock()
+				} else if i == 1 {
+					icon = lucide.Moon()
 				}
-			})
-		})
-
-		display.Text(c, "按计划自动执行的定时任务，以及排入低峰算力队列的闲时任务。",
-			display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-	})
-}
-
-// headerActionButton 顶栏动作按钮（与插件市场「添加 / 插件管理」同规格）。
-func headerActionButton(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, emphasis bool) ui.Element {
-	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
-
-	textColor := tk.Text
-	if emphasis {
-		btn.Background(tk.Primary)
-		// 强调按钮必须成对设置前景色，否则深色主题下会退化成纯色块。
-		textColor = tk.PrimaryForeground
-		if btn.Hovered() {
-			btn.Background(tk.PrimaryHover)
-		}
-	} else {
-		btn.Background(tk.FillTertiary)
-		if btn.Hovered() {
-			btn.Background(tk.FillSecondary)
-		}
-	}
-
-	btn.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-			display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: emphasis}).TextColor(textColor)
-			if icon != nil {
-				display.Icon(c, icon, display.IconProps{Size: 13}).TextColor(textColor)
+				tabItems = append(tabItems, nav.TabItem{Label: label, Icon: icon})
 			}
-		})
+			nav.Tabs(c, &selectedTab, nav.TabsProps{
+				Items:   tabItems,
+				Variant: nav.TabsSquare,
+				Size:    theme.Middle,
+			}, nil)
+			if selectedTab != opts.Tab && actions.OnSelectTab != nil {
+				actions.OnSelectTab(selectedTab)
+			}
+		}
 	})
-	return btn
 }
 
-// sectionTitle 分组标题：名称 + 数量（对齐插件市场的「应用插件 / 开发者工具」）。
-func sectionTitle(c *ui.Context, name string, count int) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Text(c, name, display.TextProps{FontSize: FontTitle, Strong: true})
-		if count > 0 {
-			display.Text(c, fmt.Sprintf("%d", count), display.TextProps{
-				FontSize: FontSmall, Type: display.TextSecondary,
+// renderStatusFilterRow 状态筛选行（全部 / 进行中 / 已暂停 / 已完成 / 失败）。
+func renderStatusFilterRow(c *ui.Context, tk *theme.Tokens, tasks []*automation.Automation, opts AutomationListOptions, actions AutomationActions) {
+	if len(opts.FilterLabels) == 0 {
+		return
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+		for i, label := range opts.FilterLabels {
+			idx := i
+			selected := idx == opts.Filter
+			count := countCronByFilter(tasks, idx)
+
+			btn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
+				Cursor(ui.CursorPointer).Label(label)
+			if selected {
+				btn.Background(tk.BgContainer).Border(1, tk.Border)
+			} else {
+				btn.Background(tk.FillQuaternary)
+				if btn.Hovered() {
+					btn.Background(tk.FillTertiary)
+				}
+			}
+			btn.Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+					fg := tk.TextSecondary
+					if selected {
+						fg = tk.Text
+					}
+					display.Text(c, label, display.TextProps{FontSize: FontSmall, Strong: selected}).TextColor(fg)
+					if count > 0 {
+						display.Text(c, fmt.Sprintf("%d", count), display.TextProps{
+							FontSize: FontCaption,
+						}).TextColor(tk.TextTertiary)
+					}
+				})
 			})
+			if btn.Clicked() && actions.OnSelectFilter != nil && idx != opts.Filter {
+				actions.OnSelectFilter(idx)
+			}
 		}
 		ui.Spacer(c)
 	})
 }
 
-// renderCronSection 定时任务分组：标题 + 分割线 + 行式条目。
-func renderCronSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.Automation, actions AutomationActions) {
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		sectionTitle(c, "定时任务", len(tasks))
-		layout.Divider(c, layout.DividerProps{})
+// headerActionButton 顶栏动作按钮（基于 lobe-mygo action.Button 风格）。
+func headerActionButton(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, emphasis bool) ui.Element {
+	variant := action.Default
+	if emphasis {
+		variant = action.Primary
+	}
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: variant,
+		Size:    theme.Middle,
+	}).Label(label)
+	fg := tk.Text
+	if emphasis {
+		fg = tk.PrimaryForeground
+	}
+	btn.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			if icon != nil {
+				display.Icon(c, icon, display.IconProps{Size: 14}).TextColor(fg)
+			}
+			display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: emphasis}).TextColor(fg)
+		})
+	})
+	return btn
+}
 
-		if len(tasks) == 0 {
-			renderAutomationEmpty(c, tk, lucide.Clock(),
-				"暂无定时任务",
-				"点击「新建定时任务」设置周期与指令，或在对话中让 Agent 用 CronCreate 工具创建。")
+// sectionTitle 分组标题：名称 + 数量。
+func sectionTitle(c *ui.Context, name string, count int) {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		display.Text(c, name, display.TextProps{FontSize: FontTitle, Strong: true})
+		if count > 0 {
+			display.Tag(c, fmt.Sprintf("%d", count), display.TagProps{Size: theme.Small, Color: display.TagGray})
+		}
+		ui.Spacer(c)
+	})
+}
+
+// renderCronSection 定时任务分组：状态筛选 + 卡片网格。
+func renderCronSection(c *ui.Context, tk *theme.Tokens, allTasks []*automation.Automation, opts AutomationListOptions, actions AutomationActions) {
+	filtered := filterCronTasks(allTasks, opts.Filter)
+	total := len(allTasks)
+
+	ui.Column(c).FillWidth().Gap(12).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+			sectionTitle(c, "已创建任务", total)
+		})
+		renderStatusFilterRow(c, tk, allTasks, opts, actions)
+
+		if len(filtered) == 0 {
+			hint := "点击下方「新建定时任务」设置周期与指令，或在对话中让 Agent 用 CronCreate 工具创建。"
+			ctaLabel := "新建定时任务"
+			onCTA := actions.OnCreateCron
+			if total > 0 {
+				hint = "当前筛选条件下没有任务，换个状态试试。"
+				ctaLabel = ""
+				onCTA = nil
+			}
+			renderAutomationEmpty(c, tk, lucide.Clock(), "暂无定时任务", hint, ctaLabel, onCTA)
 			return
 		}
 
-		for _, item := range tasks {
-			renderCronRow(c, tk, item, actions)
-		}
+		// 两列卡片网格：宽屏一次看到更多任务，窄屏自然退化成单列。
+		ui.Grid(c).FillWidth().Columns(2).Gap(12).Children(func() {
+			for _, item := range filtered {
+				renderCronCard(c, tk, item, actions)
+			}
+		})
 	})
 }
 
-// renderCronRow 单条定时任务：图标 + 标题/调度摘要 + 状态 + 行内动作。
-func renderCronRow(c *ui.Context, tk *theme.Tokens, t *automation.Automation, actions AutomationActions) {
+// renderCronCard 单张定时任务卡（自适应高度，LobeUI 卡片规范）。
+func renderCronCard(c *ui.Context, tk *theme.Tokens, t *automation.Automation, actions AutomationActions) {
 	statusText, statusColor := cronStatusStyle(t.Status)
+	scheduleInfo := automation.DescribeSchedule(t)
 
-	scheduleInfo := t.Cron
-	switch {
-	case scheduleInfo != "":
-	case t.IntervalMinutes > 0:
-		scheduleInfo = fmt.Sprintf("每 %d 分钟", t.IntervalMinutes)
-	case t.DelayMinutes > 0:
-		scheduleInfo = fmt.Sprintf("%d 分钟后执行", t.DelayMinutes)
-	default:
-		scheduleInfo = "手动触发"
+	card := ui.Column(c).FillWidth().MinHeight(128).Padding(16).Gap(10).Radius(tk.BorderRadiusLG).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary)
+	if card.Hovered() {
+		card.Border(1, tk.Border)
 	}
-
-	meta := scheduleInfo
-	if !t.NextRun.IsZero() {
-		next := t.NextRun.Format("15:04")
-		if time.Until(t.NextRun) > 24*time.Hour {
-			next = t.NextRun.Format("01-02 15:04")
-		}
-		meta += " · 下次 " + next
+	if t.Status == automation.StatusCompleted {
+		card = card.Opacity(0.72)
 	}
-	meta += fmt.Sprintf(" · 已执行 %d 次", t.RunCount)
+	card.Children(func() {
+		// 顶行：标题 + 状态胶囊 + 紧凑图标操作组
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
+				display.Text(c, t.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				statusChip(c, statusText, statusColor)
+			})
 
-	ui.Row(c).FillWidth().MinHeight(automationRowHeight).Padding(8, 10).Radius(10).
-		AlignItems(ui.Center).Gap(10).Children(func() {
-		automationIconBadge(c, tk, lucide.Clock())
-
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				display.Text(c, t.Title, display.TextProps{FontSize: FontBody, Rows: 1})
-				statusPill(c, statusText, statusColor)
-				if t.Recurring {
-					display.Tag(c, "循环", display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
+			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
+				if actions.OnRunNow != nil && t.Status != automation.StatusCompleted && t.Status != automation.StatusFailed {
+					if action.ActionIcon(c, lucide.Play(), action.ActionIconProps{
+						Size: theme.Small, Title: "立即运行",
+					}).Clicked() {
+						actions.OnRunNow(t.ID)
+					}
+				}
+				if actions.OnTogglePause != nil {
+					switch t.Status {
+					case automation.StatusPaused:
+						if action.ActionIcon(c, lucide.Play(), action.ActionIconProps{
+							Size: theme.Small, Title: "恢复",
+						}).Clicked() {
+							actions.OnTogglePause(t.ID)
+						}
+					case automation.StatusActive:
+						if action.ActionIcon(c, lucide.Pause(), action.ActionIconProps{
+							Size: theme.Small, Title: "暂停",
+						}).Clicked() {
+							actions.OnTogglePause(t.ID)
+						}
+					}
+				}
+				if actions.OnRestart != nil && t.Status == automation.StatusFailed {
+					if action.ActionIcon(c, lucide.RotateCcw(), action.ActionIconProps{
+						Size: theme.Small, Title: "重新启动",
+					}).Clicked() {
+						actions.OnRestart(t.ID)
+					}
+				}
+				if actions.OnOpenCron != nil {
+					if action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
+						Size: theme.Small, Title: "编辑",
+					}).Clicked() {
+						actions.OnOpenCron(t.ID)
+					}
+				}
+				if actions.OnDeleteCron != nil {
+					if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+						Size: theme.Small, Title: "删除", Danger: true,
+					}).Clicked() {
+						actions.OnDeleteCron(t.ID)
+					}
 				}
 			})
-			display.Text(c, meta, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1})
-			switch {
-			case t.LastError != "":
-				display.Text(c, "上次错误："+t.LastError,
-					display.TextProps{FontSize: FontCaption, Type: display.TextDanger, Rows: 1})
-			case t.Prompt != "":
-				display.Text(c, t.Prompt, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
-			}
 		})
 
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-			if actions.OnRunNow != nil {
-				if rowButton(c, tk, "立即运行", "Run "+t.Title).Clicked() {
-					actions.OnRunNow(t.ID)
-				}
+		// 指令摘要：两行截断。
+		summary := strings.TrimSpace(t.Prompt)
+		if summary == "" {
+			summary = "未填写执行指令"
+		}
+		display.Text(c, summary, display.TextProps{
+			FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
+		})
+
+		if t.LastError != "" {
+			ui.Row(c).FillWidth().Padding(4, 8).Radius(tk.BorderRadiusSM).Background(tk.ErrorFillTertiary).Children(func() {
+				display.Text(c, "上次错误："+firstLine(t.LastError), display.TextProps{
+					FontSize: FontCaption, Type: display.TextDanger, Rows: 1,
+				})
+			})
+		}
+
+		ui.Spacer(c)
+
+		// 底行：调度徽标 + 下次运行 + 运行次数
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			scheduleBadge(c, tk, scheduleInfo)
+			if next := automationNextRunLabel(t); next != "" {
+				display.Text(c, next, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 			}
-			if actions.OnTogglePause != nil {
-				label := "暂停"
-				if t.Status == automation.StatusPaused {
-					label = "恢复"
-				}
-				if rowButton(c, tk, label, "Toggle "+t.Title).Clicked() {
-					actions.OnTogglePause(t.ID)
-				}
-			}
-			if actions.OnDeleteCron != nil {
-				if rowButton(c, tk, "删除", "Delete "+t.Title).Clicked() {
-					actions.OnDeleteCron(t.ID)
-				}
-			}
+			ui.Spacer(c)
+			display.Text(c, fmt.Sprintf("已运行 %d 次", t.RunCount), display.TextProps{
+				FontSize: FontCaption, Type: display.TextSecondary,
+			})
 		})
 	})
 }
 
-// renderOffPeakSection 闲时任务分组：标题 + 分割线 + 行式条目。
+// automationNextRunLabel 生成「下次 …」文案；终态与非活动任务不展示（它们不会再跑）。
+func automationNextRunLabel(t *automation.Automation) string {
+	if t.Status != automation.StatusActive || t.NextRun.IsZero() {
+		return ""
+	}
+	d := time.Until(t.NextRun)
+	if d < 0 {
+		return "等待调度"
+	}
+	if d < time.Minute {
+		return "下次 即将"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("下次 %d 分钟后", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("下次 %s", t.NextRun.Format("15:04"))
+	}
+	return fmt.Sprintf("下次 %s", t.NextRun.Format("01-02 15:04"))
+}
+
+// scheduleBadge 绿色调度徽标（频率摘要）。
+func scheduleBadge(c *ui.Context, tk *theme.Tokens, text string) {
+	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
+		Background(tk.SuccessFillTertiary).Children(func() {
+		display.Icon(c, lucide.Clock(), display.IconProps{Size: 11}).TextColor(tk.SuccessText)
+		display.Text(c, text, display.TextProps{FontSize: FontCaption}).TextColor(tk.SuccessText)
+	})
+}
+
+// statusChip 状态胶囊（语义色）。
+func statusChip(c *ui.Context, text string, color display.TagColor) {
+	display.Tag(c, text, display.TagProps{Size: theme.Small, Color: color, Round: true})
+}
+
+// renderOffPeakSection 闲时任务分组：标题 + 列表/空态。
 func renderOffPeakSection(c *ui.Context, tk *theme.Tokens, tasks []*automation.OffPeakTask, actions AutomationActions) {
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
+	ui.Column(c).FillWidth().Gap(12).Children(func() {
 		sectionTitle(c, "闲时任务", len(tasks))
-		layout.Divider(c, layout.DividerProps{})
 
 		if len(tasks) == 0 {
 			renderAutomationEmpty(c, tk, lucide.Moon(),
 				"暂无闲时任务",
-				"点击「新建闲时任务」把耗时工作排入低峰队列，或在对话中让 Agent 使用 OffPeakCreate 工具。")
+				"点击下方「新建闲时任务」把耗时工作排入低峰队列，或在对话中让 Agent 使用 OffPeakCreate 工具。",
+				"新建闲时任务",
+				actions.OnCreateOffPeak)
 			return
 		}
 
-		for _, item := range tasks {
-			renderOffPeakRow(c, tk, item, actions)
-		}
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			for _, item := range tasks {
+				renderOffPeakRow(c, tk, item, actions)
+			}
+		})
 	})
 }
 
@@ -248,75 +464,153 @@ func renderOffPeakRow(c *ui.Context, tk *theme.Tokens, t *automation.OffPeakTask
 	statusText, statusColor := offPeakStatusStyle(t.Status)
 
 	meta := fmt.Sprintf("权限 %s · 创建于 %s", t.PermissionMode, t.CreatedAt.Format("01-02 15:04"))
-	if t.Status == automation.OffPeakCompleted && t.Output != "" {
+	switch {
+	case t.Status == automation.OffPeakCompleted && t.Output != "":
 		meta = "输出：" + firstLine(t.Output)
-	}
-	if t.Status == automation.OffPeakFailed && t.Error != "" {
+	case t.Status == automation.OffPeakFailed && t.Error != "":
 		meta = "失败：" + firstLine(t.Error)
+	case t.Status == automation.OffPeakQueued && t.RetryAt != nil:
+		meta = fmt.Sprintf("等待重试（第 %d 次失败）· 权限 %s", t.AttemptCount, t.PermissionMode)
 	}
 
-	ui.Row(c).FillWidth().MinHeight(automationRowHeight).Padding(8, 10).Radius(10).
-		AlignItems(ui.Center).Gap(10).Children(func() {
+	row := ui.Row(c).FillWidth().MinHeight(automationRowHeight).Padding(12, 16).Radius(tk.BorderRadiusLG).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary).
+		AlignItems(ui.Center).Gap(12)
+	if row.Hovered() {
+		row.Border(1, tk.Border)
+	}
+	row.Children(func() {
 		automationIconBadge(c, tk, lucide.Moon())
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				display.Text(c, t.Title, display.TextProps{FontSize: FontBody, Rows: 1})
-				statusPill(c, statusText, statusColor)
+				display.Text(c, t.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				statusChip(c, statusText, statusColor)
 				display.Tag(c, "免配额", display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 			})
 			display.Text(c, meta, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1})
 			if t.Prompt != "" {
-				display.Text(c, t.Prompt, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				display.Text(c, t.Prompt, display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.TextTertiary)
 			}
 		})
 
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-			if t.Status == automation.OffPeakQueued && actions.OnCancelOffPeak != nil {
-				if rowButton(c, tk, "取消排队", "Cancel "+t.Title).Clicked() {
-					actions.OnCancelOffPeak(t.ID)
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
+			if actions.OnOpenOffPeak != nil &&
+				(t.Status == automation.OffPeakQueued || t.Status == automation.OffPeakPaused) {
+				if action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
+					Size: theme.Small, Title: "编辑",
+				}).Clicked() {
+					actions.OnOpenOffPeak(t.ID)
+				}
+			}
+			switch t.Status {
+			case automation.OffPeakQueued:
+				if actions.OnToggleOffPeak != nil {
+					if action.ActionIcon(c, lucide.Pause(), action.ActionIconProps{
+						Size: theme.Small, Title: "暂停",
+					}).Clicked() {
+						actions.OnToggleOffPeak(t.ID)
+					}
+				}
+				if actions.OnCancelOffPeak != nil {
+					if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+						Size: theme.Small, Title: "取消排队", Danger: true,
+					}).Clicked() {
+						actions.OnCancelOffPeak(t.ID)
+					}
+				}
+			case automation.OffPeakPaused:
+				if actions.OnToggleOffPeak != nil {
+					if action.ActionIcon(c, lucide.Play(), action.ActionIconProps{
+						Size: theme.Small, Title: "恢复",
+					}).Clicked() {
+						actions.OnToggleOffPeak(t.ID)
+					}
+				}
+				if actions.OnCancelOffPeak != nil {
+					if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+						Size: theme.Small, Title: "取消排队", Danger: true,
+					}).Clicked() {
+						actions.OnCancelOffPeak(t.ID)
+					}
 				}
 			}
 		})
 	})
 }
 
-// renderAutomationEmpty 分组空态（与插件市场空态同风格）。
-func renderAutomationEmpty(c *ui.Context, tk *theme.Tokens, icon *ui.SVG, title, hint string) {
-	ui.Column(c).FillWidth().Padding(20, 18).Radius(10).
-		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: 22}).TextColor(tk.TextTertiary)
-		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, hint, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+// renderAutomationEmpty 分组空态（LobeUI 虚线卡片 + display.Empty + 主行动按钮）。
+func renderAutomationEmpty(c *ui.Context, tk *theme.Tokens, icon *ui.SVG, title, hint, ctaLabel string, onCTA func()) {
+	ui.Column(c).FillWidth().Padding(32, 24).Radius(tk.BorderRadiusLG).
+		Background(tk.BgContainer).Border(1, tk.BorderSecondary).BorderStyle(ui.BorderDashed).
+		AlignItems(ui.Center).Children(func() {
+		var act func()
+		if ctaLabel != "" && onCTA != nil {
+			act = func() {
+				if headerActionButton(c, tk, ctaLabel, lucide.Plus(), false).Clicked() {
+					onCTA()
+				}
+			}
+		}
+		display.Empty(c, display.EmptyProps{
+			Icon:        icon,
+			Title:       title,
+			Description: hint,
+			Action:      act,
+		})
 	})
 }
 
 // automationIconBadge 36px 圆角图标块（与插件市场行图标同规格）。
 func automationIconBadge(c *ui.Context, tk *theme.Tokens, icon *ui.SVG) {
-	ui.Column(c).Size(36, 36).Shrink(0).Radius(10).
+	ui.Column(c).Size(36, 36).Shrink(0).Radius(tk.BorderRadiusLG).
 		Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: 17}).TextColor(tk.TextSecondary)
 	})
 }
 
-// statusPill 行内状态胶囊：统一用 Lobe Tag 的状态色，深浅主题都取当前令牌。
-func statusPill(c *ui.Context, text string, color display.TagColor) {
-	display.Tag(c, text, display.TagProps{Size: theme.Small, Color: color, Round: true})
-}
-
-// rowButton 行内小按钮（与插件市场行内按钮同规格）。
+// rowButton 行内小按钮（供编辑页等复用）。
 func rowButton(c *ui.Context, tk *theme.Tokens, label, accessibilityLabel string) ui.Element {
-	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(tk.BorderRadius).
-		Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
-	if btn.Hovered() {
-		btn.Background(tk.Fill)
-	}
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Filled,
+		Size:    theme.Small,
+	}).Label(accessibilityLabel)
 	btn.Children(func() {
-		display.Text(c, label, display.TextProps{FontSize: FontSmall, Strong: true})
+		display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
 	})
 	return btn
 }
+
+// RowButton 导出给同包的编辑页复用（同规格行内按钮）。
+func RowButton(c *ui.Context, tk *theme.Tokens, label, accessibilityLabel string) ui.Element {
+	return rowButton(c, tk, label, accessibilityLabel)
+}
+
+// HeaderActionButton 导出给编辑页复用（同规格头部按钮）。
+func HeaderActionButton(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG, emphasis bool) ui.Element {
+	return headerActionButton(c, tk, label, icon, emphasis)
+}
+
+// StatusChip / ScheduleBadge / SectionTitle / AutomationEmpty 供编辑页复用。
+func StatusChip(c *ui.Context, text string, color display.TagColor) { statusChip(c, text, color) }
+func ScheduleBadge(c *ui.Context, tk *theme.Tokens, text string)    { scheduleBadge(c, tk, text) }
+func SectionTitle(c *ui.Context, name string, count int)            { sectionTitle(c, name, count) }
+func AutomationEmpty(c *ui.Context, tk *theme.Tokens, icon *ui.SVG, title, hint string) {
+	renderAutomationEmpty(c, tk, icon, title, hint, "", nil)
+}
+
+// CronStatusStyle / OffPeakStatusStyle 导出状态样式（编辑页复用同一套语义色）。
+func CronStatusStyle(status automation.AutomationStatus) (string, display.TagColor) {
+	return cronStatusStyle(status)
+}
+
+func OffPeakStatusStyle(status automation.OffPeakStatus) (string, display.TagColor) {
+	return offPeakStatusStyle(status)
+}
+
+// NextRunLabel 导出「下次 …」文案。
+func NextRunLabel(t *automation.Automation) string { return automationNextRunLabel(t) }
 
 func cronStatusStyle(status automation.AutomationStatus) (string, display.TagColor) {
 	switch status {
@@ -339,6 +633,10 @@ func offPeakStatusStyle(status automation.OffPeakStatus) (string, display.TagCol
 		return "执行中", display.TagProcessing
 	case automation.OffPeakFailed:
 		return "已失败", display.TagError
+	case automation.OffPeakCancelled:
+		return "已取消", display.TagGray
+	case automation.OffPeakPaused:
+		return "已暂停", display.TagWarning
 	default:
 		return "排队中", display.TagWarning
 	}

@@ -23,6 +23,65 @@ import (
 	"zcode-go/internal/tools/mcp"
 )
 
+// MCPStatusItem 是运行时 MCP 状态快照的 UI 视图。
+//
+// State 取值与 agent.MCPServerStatus 保持一致：connecting/connected/failed/
+// disabled/out_of_scope。UI 不直接依赖 agent 包，避免把内核类型带进渲染层。
+type MCPStatusItem struct {
+	Name      string
+	State     string
+	ToolCount int
+	Tools     []string
+	Error     string
+}
+
+// NotifyMCPStatusChanged 由宿主在后台连接状态变化时调用，请求一帧重绘。
+func (app *ChatApp) NotifyMCPStatusChanged() {
+	if app == nil || app.Dispatcher == nil {
+		return
+	}
+	app.Dispatcher(func() {})
+}
+
+// mcpStatusFor 返回指定 server 的运行状态。
+func (app *ChatApp) mcpStatusFor(name string) (MCPStatusItem, bool) {
+	if app == nil || app.MCPStatusProvider == nil {
+		return MCPStatusItem{}, false
+	}
+	for _, st := range app.MCPStatusProvider() {
+		if st.Name == name {
+			return st, true
+		}
+	}
+	return MCPStatusItem{}, false
+}
+
+// mcpStatusTagLabel 把运行态映射成标签文案与颜色。
+func mcpStatusTagLabel(st MCPStatusItem, known, disabled bool) (string, display.TagColor) {
+	// 配置已停用时先显示「已停用」：热重载约有 1 秒延迟，不能让用户在
+	// 关掉开关后还看到「已连接」而以为没生效。
+	if disabled {
+		return "已停用", display.TagGray
+	}
+	if !known {
+		return "未连接", display.TagGray
+	}
+	switch st.State {
+	case "connected":
+		return fmt.Sprintf("已连接 · %d 个工具", st.ToolCount), display.TagGreen
+	case "connecting":
+		return "连接中…", display.TagBlue
+	case "failed":
+		return "连接失败", display.TagRed
+	case "disabled":
+		return "已停用", display.TagGray
+	case "out_of_scope":
+		return "不在当前项目", display.TagGray
+	default:
+		return "未连接", display.TagGray
+	}
+}
+
 // mcpTransportOption 是表单里的传输类型选项。HTTP 指 Streamable HTTP，
 // SSE 指 legacy HTTP+SSE；两者都需要 URL 与可选鉴权请求头。
 type mcpTransportOption struct {
@@ -77,15 +136,21 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 	if d.MCPServers == nil {
 		d.MCPServers = make(map[string]config.MCPServerConfig)
 	}
+	// 每帧只取一次运行态快照：逐行调用 provider 会重复复制整张状态表。
+	statusByName := make(map[string]MCPStatusItem, len(d.MCPServers))
+	if app.MCPStatusProvider != nil {
+		for _, st := range app.MCPStatusProvider() {
+			statusByName[st.Name] = st
+		}
+	}
 
 	app.settingsScrollBody(c, func() {
 		// 1. 页面标题与简述
 		settingsPageIntro(c, "MCP 服务器",
 			"通过标准 Model Context Protocol 扩展外部工具：支持本地 stdio、Streamable HTTP 与 legacy SSE。")
 
-		// 2. 联网搜索来源与搜索行为：凭证、优先级、MCP 兜底统一在这里配置。
-		app.renderWebSearchProviderList(c, tk, d)
-		app.renderWebSearchBehaviorCard(c, tk, d)
+		// 2. 联网搜索已收进内置插件：本页只保留入口，配置统一在插件弹窗里。
+		app.renderWebSearchPluginPointer(c, tk)
 
 		// 2. 顶部快捷操作栏：搜索 + 新增 + JSON 导入
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
@@ -96,16 +161,13 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 
-			addBtn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(tk.BorderRadius).
-				Background(tk.Primary).AlignItems(ui.Center).Justify(ui.Center).
-				Cursor(ui.CursorPointer).Label("Add MCP Server")
+			addBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+				Variant: action.Primary, Size: theme.Middle,
+			}).Label("Add MCP Server")
 			addBtn.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Icon(c, lucide.Plus(), display.IconProps{Size: 14}).TextColor(tk.PrimaryForeground)
-					display.Text(c, "添加服务器", display.TextProps{
-						FontSize: FontBody, Strong: true,
-					}).TextColor(tk.PrimaryForeground)
-				})
+				display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall})
+				display.Text(c, "添加服务器", display.TextProps{FontSize: FontBody}).
+					TextColor(tk.PrimaryForeground)
 			})
 			if addBtn.Clicked() {
 				d.MCPManager.EditModalOpen = true
@@ -123,6 +185,9 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 				d.MCPManager.DraftTimeoutStr = "30000"
 				d.MCPManager.DraftProtocolVersion = "auto"
 				d.MCPManager.DraftScope = "user"
+				d.MCPManager.DraftProjectID = ""
+				d.MCPManager.DraftProjectName = ""
+				d.MCPManager.DraftProjectPath = ""
 				d.MCPManager.DraftDisabled = false
 				d.MCPManager.DraftJSON = ""
 				d.MCPManager.FormError = ""
@@ -132,17 +197,12 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 				d.MCPManager.ScopeMenuOpen = false
 			}
 
-			importBtn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(tk.BorderRadius).
-				Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("Import MCP JSON")
-			if importBtn.Hovered() {
-				importBtn.Background(tk.FillSecondary)
-			}
+			importBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+				Variant: action.Filled, Size: theme.Middle,
+			}).Label("Import MCP JSON")
 			importBtn.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Icon(c, lucide.FileJson(), display.IconProps{Size: 14}).TextColor(tk.Text)
-					display.Text(c, "导入 JSON", display.TextProps{FontSize: FontBody})
-				})
+				display.Icon(c, lucide.FileJson(), display.IconProps{Size: display.IconSmall})
+				display.Text(c, "导入 JSON", display.TextProps{FontSize: FontBody})
 			})
 			if importBtn.Clicked() {
 				d.MCPManager.ImportModalOpen = true
@@ -168,10 +228,10 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 		settingsCardGroup(c, tk, fmt.Sprintf("已配置服务器 (%d)", len(d.MCPServers)),
 			"在此管理已注册的 MCP 进程配置。修改或启停后将即时保存并应用。", func() {
 				if len(keys) == 0 {
-					ui.Row(c).FillWidth().MinHeight(80).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						display.Text(c, "暂无配置的 MCP 服务器（点击上方「添加服务器」或「导入 JSON」创建）", display.TextProps{
-							Type: display.TextSecondary, FontSize: FontSmall,
-						})
+					display.Empty(c, display.EmptyProps{
+						Icon:        lucide.Plug(),
+						Title:       "暂无配置的 MCP 服务器",
+						Description: "点击上方「添加服务器」或「导入 JSON」创建。",
 					})
 					return
 				}
@@ -213,11 +273,9 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 										Size: theme.Small, Color: display.TagBlue,
 									})
 								}
-								if srv.Disabled {
-									display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
-								} else {
-									display.Tag(c, "运行中", display.TagProps{Size: theme.Small, Color: display.TagGreen})
-								}
+								status, hasStatus := statusByName[serverKey]
+								label, color := mcpStatusTagLabel(status, hasStatus, srv.Disabled)
+								display.Tag(c, label, display.TagProps{Size: theme.Small, Color: color})
 								if len(srv.Env) > 0 {
 									display.Text(c, fmt.Sprintf("· %d 个环境变量", len(srv.Env)), display.TextProps{
 										FontSize: FontCaption, Type: display.TextSecondary,
@@ -236,10 +294,38 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							display.Text(c, cmdPreview, display.TextProps{
 								FontSize: FontSmall, Type: display.TextSecondary, Rows: 1,
 							})
+							// 连接失败/初始化失败的真实原因必须留在列表里；否则用户只看到
+							// 一个「连接失败」标签，不知道该改命令还是改 URL。
+							if st, ok := statusByName[serverKey]; ok && strings.TrimSpace(st.Error) != "" && st.State != "out_of_scope" {
+								display.Text(c, st.Error, display.TextProps{
+									FontSize: FontCaption, Type: display.TextDanger, Rows: 2,
+								})
+							}
 						})
 
-						// 操作列：启停开关 + 编辑按钮 + 删除按钮
-						ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
+						// 操作列：工具清单 + 重连 + 启停开关 + 编辑按钮 + 删除按钮
+						ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
+							// 工具清单：只有连接成功且有工具时才展示，避免空弹窗。
+							if st, ok := statusByName[serverKey]; ok && st.State == "connected" && st.ToolCount > 0 {
+								if action.ActionIcon(c, lucide.Wrench(), action.ActionIconProps{
+									Size:  theme.Small,
+									Title: "查看 MCP 工具: " + serverKey,
+								}).Clicked() {
+									d.MCPManager.ToolsModalServer = serverKey
+								}
+							}
+
+							// 重连：失败/连接中都可手动触发；连接成功也保留，方便服务端换了工具后刷新。
+							if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
+								Size:  theme.Small,
+								Title: "重连 MCP 服务器: " + serverKey,
+							}).Clicked() {
+								if app.OnMCPReconnect != nil {
+									app.OnMCPReconnect(serverKey)
+									app.toast(feedback.ToastInfo, "正在重连 MCP 服务器", serverKey)
+								}
+							}
+
 							// 启停 Switch
 							enabled := !srv.Disabled
 							prevEnabled := enabled
@@ -300,6 +386,14 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 								}
 								d.MCPManager.DraftProjectID = srv.ProjectID
 								d.MCPManager.DraftProjectName = srv.ProjectName
+								d.MCPManager.DraftProjectPath = srv.ProjectPath
+								// 旧配置只有 ProjectID：趁编辑时按项目库补齐路径，
+								// 运行时只认路径，不能依赖 UI 的项目表。
+								if d.MCPManager.DraftProjectPath == "" && srv.ProjectID != "" {
+									if p := app.GetProject(srv.ProjectID); p != nil {
+										d.MCPManager.DraftProjectPath = p.Path
+									}
+								}
 								d.MCPManager.DraftDisabled = srv.Disabled
 								d.MCPManager.DraftJSON = ""
 								d.MCPManager.FormError = ""
@@ -340,6 +434,73 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 	if d.MCPManager.DeleteConfirm != "" {
 		app.renderMCPDeleteConfirm(c, tk)
 	}
+
+	// 7. 工具清单弹窗
+	if d.MCPManager.ToolsModalServer != "" {
+		app.renderMCPToolsModal(c, tk)
+	}
+
+	// 联网搜索插件的配置弹窗也可以从 MCP 页打开（与插件页共用同一份状态）。
+	app.renderSearchPluginConfigModal(c, tk)
+}
+
+// renderMCPToolsModal 展示单个 server 实际暴露的工具清单（只读）。
+//
+// 工具名是注册给模型的 mcp__<server>__<tool> 全名，和 ToolSearch/轨迹里的名字一致，
+// 用户排查「模型为什么看不到某个工具」时能直接对上号。
+func (app *ChatApp) renderMCPToolsModal(c *ui.Context, tk *theme.Tokens) {
+	m := &app.SettingsDraft.MCPManager
+	serverName := strings.TrimSpace(m.ToolsModalServer)
+	if serverName == "" {
+		return
+	}
+	st, ok := app.mcpStatusFor(serverName)
+	if !ok {
+		m.ToolsModalServer = ""
+		return
+	}
+
+	open := true
+	appModal(c, &open, 560, func() {
+		ui.Column(c).FillWidth().Gap(12).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					display.Text(c, "MCP 工具", display.TextProps{FontSize: FontTitle, Strong: true})
+					display.Text(c, fmt.Sprintf("%s · %d 个工具", serverName, st.ToolCount), display.TextProps{
+						FontSize: FontSmall, Type: display.TextSecondary,
+					})
+				})
+				closeBtn := iconButton(c, lucide.X(), iconButtonProps{
+					Label: "关闭工具清单", Tip: "关闭", Size: iconBtnSmall,
+				})
+				if closeBtn.Clicked() {
+					open = false
+				}
+			})
+
+			display.Text(c, "以下是注册给模型的工具全名（mcp__<server>__<tool>）：", display.TextProps{
+				FontSize: FontCaption, Type: display.TextSecondary,
+			})
+			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					for _, toolName := range st.Tools {
+						display.Text(c, toolName, display.TextProps{FontSize: FontSmall, Code: true, Rows: 1})
+					}
+				})
+			}).MaxHeight(420)
+
+			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				if action.Button(c, "关闭", action.ButtonProps{
+					Variant: action.Default, Size: theme.Middle,
+				}).Clicked() {
+					open = false
+				}
+			})
+		})
+	})
+	if !open {
+		m.ToolsModalServer = ""
+	}
 }
 
 // renderMCPScopeSelector 渲染弹窗右上角的作用域下拉选择（对齐原版图 4，无 emoji，支持选择具体项目）
@@ -358,14 +519,11 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Text(c, "作用域", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 
-		scopeBtn := ui.ButtonBase(c).Height(28).Radius(14).Padding(0, 10).
-			Background(tk.BgElevated).Border(1, tk.BorderSecondary).
-			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("MCP Scope Trigger")
-		if scopeBtn.Hovered() || m.ScopeMenuOpen {
-			scopeBtn.Background(tk.FillSecondary)
-		}
+		scopeBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+			Variant: action.Filled, Size: theme.Middle,
+		}).Label("MCP Scope Trigger")
 		scopeBtn.Children(func() {
-			display.Icon(c, scopeIcon(), display.IconProps{Size: 13}).TextColor(tk.TextSecondary)
+			display.Icon(c, scopeIcon(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 			display.Text(c, scopeLabel, display.TextProps{FontSize: FontSmall})
 			chevron := display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 			if m.ScopeMenuOpen {
@@ -381,10 +539,8 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 
 		ui.PopoverBase(c, scopeBtn, &m.ScopeMenuOpen, func(panel ui.Element) {
 			panel.AttachTo(scopeBtn, ui.AnchorBottomEnd, ui.AnchorTopEnd).
-				Margin(6, 0, 0, 0).AttachedOrigin().
-				Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
-				Border(1, tk.BorderSecondary).Padding(6)
-			tk.Elevate(panel, theme.BoxShadowSecondary)
+				Margin(6, 0, 0, 0).AttachedOrigin()
+			styleSettingsPopover(panel, tk, settingsPopoverStyle{})
 
 			panel.Children(func() {
 				ui.Row(c).Gap(0).Children(func() {
@@ -397,12 +553,11 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 
 						// 用户
 						isUser := m.DraftScope == "user" || m.DraftScope == ""
-						userRow := ui.ButtonBase(c).Height(32).Radius(tk.BorderRadiusSM).Padding(0, 8).
-							AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label("MCP Scope: User")
+						userRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+							Variant: action.Text, Size: theme.Middle,
+						}).Justify(ui.SpaceBetween).Label("MCP Scope: User")
 						if isUser {
 							userRow.Background(tk.FillTertiary)
-						} else if userRow.Hovered() {
-							userRow.Background(tk.FillQuaternary)
 						}
 						userRow.Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -417,6 +572,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 							m.DraftScope = "user"
 							m.DraftProjectID = ""
 							m.DraftProjectName = ""
+							m.DraftProjectPath = ""
 							m.ScopeMenuOpen = false
 							m.ProjectSubmenuOpen = false
 						}
@@ -424,12 +580,11 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 						// 项目
 						isProjectActive := m.DraftScope == "workspace" || m.ProjectSubmenuOpen
 						projCount := len(app.Projects)
-						projRow := ui.ButtonBase(c).Height(32).Radius(tk.BorderRadiusSM).Padding(0, 8).
-							AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label("MCP Scope: Project")
+						projRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+							Variant: action.Text, Size: theme.Middle,
+						}).Justify(ui.SpaceBetween).Label("MCP Scope: Project")
 						if isProjectActive {
 							projRow.Background(tk.FillTertiary)
-						} else if projRow.Hovered() {
-							projRow.Background(tk.FillQuaternary)
 						}
 						projRow.Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -460,7 +615,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 								Prefix:      lucide.Search(),
 							}).Label("搜索项目")
 
-							ui.Scroll(c).Vertical().MaxHeight(220).Children(func() {
+							layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 								ui.Column(c).FillWidth().Gap(2).Children(func() {
 									matchCount := 0
 									for _, p := range app.Projects {
@@ -470,12 +625,11 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 										}
 										matchCount++
 										isCur := m.DraftProjectID == project.ID
-										pRow := ui.ButtonBase(c).Height(30).Radius(tk.BorderRadiusSM).Padding(0, 8).
-											AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label("Project:" + project.Name)
+										pRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+											Variant: action.Text, Size: theme.Middle,
+										}).Justify(ui.SpaceBetween).Label("Project:" + project.Name)
 										if isCur {
 											pRow.Background(tk.FillTertiary)
-										} else if pRow.Hovered() {
-											pRow.Background(tk.FillQuaternary)
 										}
 										pRow.Children(func() {
 											ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -490,6 +644,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 											m.DraftScope = "workspace"
 											m.DraftProjectID = project.ID
 											m.DraftProjectName = project.Name
+											m.DraftProjectPath = project.Path
 											m.ScopeMenuOpen = false
 											m.ProjectSubmenuOpen = false
 										}
@@ -502,7 +657,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 										})
 									}
 								})
-							})
+							}).MaxHeight(220)
 						})
 					}
 				})
@@ -606,6 +761,14 @@ func (app *ChatApp) executeMCPTestConnection(m *MCPManagerState) {
 	timeoutMS := parseMCPTimeoutMS(m.DraftTimeoutStr)
 	m.DraftTimeoutMS = timeoutMS
 
+	// 连接测试在后台协程执行，UI 状态必须切回主线程写（MyGo 铁律 5）。
+	// 测试用例没有 Dispatcher 时退化为同步执行，保持无头可测。
+	protocolVersion := m.DraftProtocolVersion
+	dispatch := app.Dispatcher
+	if dispatch == nil {
+		dispatch = func(fn func()) { fn() }
+	}
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS)*time.Millisecond)
 		defer cancel()
@@ -618,20 +781,22 @@ func (app *ChatApp) executeMCPTestConnection(m *MCPManagerState) {
 			Headers:         headersMap,
 			Endpoint:        endpointURL,
 			Timeout:         time.Duration(timeoutMS) * time.Millisecond,
-			ProtocolVersion: m.DraftProtocolVersion,
+			ProtocolVersion: protocolVersion,
 		})
-		m.TestingConnection = false
-		if err != nil {
-			m.TestSuccess = false
-			m.TestMessage = fmt.Sprintf("连接测试失败: %v", err)
-		} else {
+		dispatch(func() {
+			m.TestingConnection = false
+			if err != nil {
+				m.TestSuccess = false
+				m.TestMessage = fmt.Sprintf("连接测试失败: %v", err)
+				return
+			}
 			m.TestSuccess = true
 			if len(tools) > 0 {
 				m.TestMessage = fmt.Sprintf("连接成功！已发现工具: %s", strings.Join(tools, ", "))
 			} else {
 				m.TestMessage = "连接成功！初始化握手通过（服务未暴露具体工具）"
 			}
-		}
+		})
 	}()
 }
 
@@ -657,56 +822,26 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 					display.Text(c, desc, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				})
 
-				// 模式切换胶囊：表单 / JSON
-				ui.Row(c).Shrink(0).Height(28).Radius(tk.BorderRadiusSM).Background(tk.FillSecondary).
-					Padding(2, 2).AlignItems(ui.Center).Children(func() {
-					// 表单模式 Tab
-					formTab := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(tk.BorderRadiusSM - 1).
-						AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("MCP Form Tab")
-					if m.Mode == 0 {
-						formTab.Background(tk.BgElevated).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.15))
-					}
-					formTab.Children(func() {
-						txtProps := display.TextProps{FontSize: FontSmall}
-						if m.Mode == 0 {
-							txtProps.Strong = true
-						} else {
-							txtProps.Type = display.TextSecondary
-						}
-						display.Text(c, "表单", txtProps)
-					})
-					if formTab.Clicked() && m.Mode != 0 {
+				// 模式切换：表单 / JSON
+				prevMode := m.Mode
+				action.Segmented(c, &m.Mode, []string{"表单", "JSON"},
+					action.SegmentedProps{Size: theme.Small})
+				if m.Mode != prevMode {
+					switch m.Mode {
+					case 0:
 						if strings.TrimSpace(m.DraftJSON) != "" {
 							if err := jsonToForm(m.DraftJSON, m); err != nil {
+								m.Mode = prevMode
 								m.FormError = fmt.Sprintf("JSON 解析失败: %v", err)
-								return
 							}
 						}
-						m.Mode = 0
-						m.FormError = ""
-					}
-
-					// JSON 模式 Tab
-					jsonTab := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(tk.BorderRadiusSM - 1).
-						AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("MCP JSON Tab")
-					if m.Mode == 1 {
-						jsonTab.Background(tk.BgElevated).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.15))
-					}
-					jsonTab.Children(func() {
-						txtProps := display.TextProps{FontSize: FontSmall}
-						if m.Mode == 1 {
-							txtProps.Strong = true
-						} else {
-							txtProps.Type = display.TextSecondary
-						}
-						display.Text(c, "JSON", txtProps)
-					})
-					if jsonTab.Clicked() && m.Mode != 1 {
+					case 1:
 						m.DraftJSON = formToJSON(m)
-						m.Mode = 1
+					}
+					if m.Mode != prevMode {
 						m.FormError = ""
 					}
-				})
+				}
 			})
 
 			if m.FormError != "" {
@@ -765,35 +900,24 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 					if current == "" {
 						current = "stdio"
 					}
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-						for _, option := range mcpTransportOptions {
-							item := option
-							active := current == item.ID
-							chip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-								Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("MCP Transport: " + item.ID)
-							if active {
-								chip.Background(tk.Primary).Border(1, tk.Primary)
-							} else if chip.Hovered() {
-								chip.Background(tk.FillSecondary)
-							}
-							chip.Children(func() {
-								color := tk.Text
-								if active {
-									color = tk.PrimaryForeground
-								}
-								display.Text(c, item.Label, display.TextProps{
-									FontSize: FontSmall, Strong: active,
-								}).TextColor(color)
-							})
-							if chip.Clicked() && !active {
-								m.DraftType = item.ID
-								m.FormError = ""
-								m.TestMessage = ""
-								m.TestSuccess = false
-							}
+					transportLabels := make([]string, len(mcpTransportOptions))
+					transportSelected := 0
+					for i, option := range mcpTransportOptions {
+						transportLabels[i] = option.Label
+						if option.ID == current {
+							transportSelected = i
 						}
-					})
+					}
+					action.Segmented(c, &transportSelected, transportLabels,
+						action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
+					if transportSelected >= 0 && transportSelected < len(mcpTransportOptions) {
+						if next := mcpTransportOptions[transportSelected].ID; next != current {
+							m.DraftType = next
+							m.FormError = ""
+							m.TestMessage = ""
+							m.TestSuccess = false
+						}
+					}
 					display.Text(c, mcpTransportHint(current), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					})
@@ -866,33 +990,22 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						if currentVersion == "" {
 							currentVersion = "auto"
 						}
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-							for _, option := range mcpProtocolOptions {
-								item := option
-								active := currentVersion == item.ID
-								chip := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(tk.BorderRadiusSM).
-									Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-									AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("MCP Protocol: " + item.ID)
-								if active {
-									chip.Background(tk.Primary).Border(1, tk.Primary)
-								} else if chip.Hovered() {
-									chip.Background(tk.FillSecondary)
-								}
-								chip.Children(func() {
-									color := tk.Text
-									if active {
-										color = tk.PrimaryForeground
-									}
-									display.Text(c, item.Label, display.TextProps{
-										FontSize: FontCaption, Strong: active,
-									}).TextColor(color)
-								})
-								if chip.Clicked() && !active {
-									m.DraftProtocolVersion = item.ID
-									m.FormError = ""
-								}
+						protocolLabels := make([]string, len(mcpProtocolOptions))
+						protocolSelected := 0
+						for i, option := range mcpProtocolOptions {
+							protocolLabels[i] = option.Label
+							if option.ID == currentVersion {
+								protocolSelected = i
 							}
-						})
+						}
+						action.Segmented(c, &protocolSelected, protocolLabels,
+							action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
+						if protocolSelected >= 0 && protocolSelected < len(mcpProtocolOptions) {
+							if next := mcpProtocolOptions[protocolSelected].ID; next != currentVersion {
+								m.DraftProtocolVersion = next
+								m.FormError = ""
+							}
+						}
 						display.Text(c, "自动协商会使用 2024-11-05；服务端要求固定版本时再手动选择。", display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary,
 						})
@@ -938,13 +1051,12 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				// 左侧操作组：删除（编辑模式）+ 测试连接
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 					if !m.IsNew && m.EditingKey != "" {
-						delBtn := ui.ButtonBase(c).Height(34).Padding(0, 8).Radius(tk.BorderRadius).
-							AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer).Label("Delete In Edit Modal")
-						if delBtn.Hovered() {
-							delBtn.Background(tk.ErrorFill)
-						}
+						delBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+							Variant: action.Text, Size: theme.Middle,
+						}).Label("Delete In Edit Modal")
 						delBtn.Children(func() {
-							display.Icon(c, lucide.Trash2(), display.IconProps{Size: 14}).TextColor(tk.ErrorText)
+							display.Icon(c, lucide.Trash2(), display.IconProps{Size: display.IconSmall}).
+								TextColor(tk.ErrorText)
 							display.Text(c, "删除", display.TextProps{
 								FontSize: FontSmall, Type: display.TextDanger,
 							})
@@ -956,18 +1068,16 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 					}
 
 					// 【⚡ 测试连接】按钮
-					testBtn := ui.ButtonBase(c).Height(34).Padding(0, 12).Radius(tk.BorderRadius).
-						Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-						AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("Test Connection")
-					if testBtn.Hovered() && !m.TestingConnection {
-						testBtn.Background(tk.FillSecondary)
-					}
+					testBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+						Variant: action.Filled, Size: theme.Middle,
+					}).Label("Test Connection")
 					testBtn.Children(func() {
 						iconFn := lucide.Zap
 						if m.TestingConnection {
 							iconFn = lucide.Loader2
 						}
-						display.Icon(c, iconFn(), display.IconProps{Size: 13}).TextColor(tk.Primary)
+						display.Icon(c, iconFn(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.Primary)
 						testLabel := "测试连接"
 						if m.TestingConnection {
 							testLabel = "测试中..."
@@ -981,30 +1091,18 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 
 				// 右侧操作组：取消 与 保存 明确并排，间距 12px
 				ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-					cancelBtn := ui.ButtonBase(c).Height(34).Padding(0, 18).Radius(tk.BorderRadius).
-						Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).
-						Cursor(ui.CursorPointer).Label("Cancel MCP Edit")
-					if cancelBtn.Hovered() {
-						cancelBtn.Background(tk.FillSecondary)
-					}
-					cancelBtn.Children(func() {
-						display.Text(c, "取消", display.TextProps{FontSize: FontBody})
-					})
+					cancelBtn := action.Button(c, "取消", action.ButtonProps{
+						Variant: action.Filled, Size: theme.Middle,
+					}).Label("Cancel MCP Edit")
 					if cancelBtn.Clicked() {
 						m.EditModalOpen = false
 						m.TestingConnection = false
 						m.TestMessage = ""
 					}
 
-					saveBtn := ui.ButtonBase(c).Height(34).Padding(0, 24).Radius(tk.BorderRadius).
-						Background(tk.Primary).AlignItems(ui.Center).Justify(ui.Center).
-						Cursor(ui.CursorPointer).Label("Save MCP")
-					saveBtn.Children(func() {
-						display.Text(c, "保存", display.TextProps{
-							FontSize: FontBody, Strong: true,
-						}).TextColor(tk.PrimaryForeground)
-					})
-					if saveBtn.Clicked() {
+					if action.Button(c, "保存", action.ButtonProps{
+						Variant: action.Primary, Size: theme.Middle,
+					}).Label("Save MCP").Clicked() {
 						if m.Mode == 1 {
 							// JSON 模式：先解析并同步到表单字段
 							if err := jsonToForm(m.DraftJSON, m); err != nil {
@@ -1055,6 +1153,20 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 							return
 						}
 
+						// 作用域归一：user 不保留项目绑定；workspace 必须落 ProjectPath，
+						// 运行时只认路径（不能依赖 UI 的项目库）。
+						scope := m.DraftScope
+						projectID, projectName, projectPath := "", "", ""
+						if scope == "workspace" {
+							projectID = m.DraftProjectID
+							projectName = m.DraftProjectName
+							projectPath = strings.TrimSpace(m.DraftProjectPath)
+							if projectPath == "" && projectID != "" {
+								if p := app.GetProject(projectID); p != nil {
+									projectPath = p.Path
+								}
+							}
+						}
 						d.MCPServers[name] = config.MCPServerConfig{
 							Type:            srvType,
 							URL:             strings.TrimSpace(m.DraftURL),
@@ -1064,9 +1176,10 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 							Headers:         headersMap,
 							TimeoutMS:       timeoutMS,
 							ProtocolVersion: m.DraftProtocolVersion,
-							Scope:           m.DraftScope,
-							ProjectID:       m.DraftProjectID,
-							ProjectName:     m.DraftProjectName,
+							Scope:           scope,
+							ProjectID:       projectID,
+							ProjectName:     projectName,
+							ProjectPath:     projectPath,
 							Disabled:        m.DraftDisabled,
 						}
 						app.SaveSettings()
@@ -1158,6 +1271,18 @@ func formToJSON(m *MCPManagerState) string {
 	if m.DraftDisabled {
 		cfg["disabled"] = true
 	}
+	if m.DraftScope == "workspace" {
+		cfg["scope"] = "workspace"
+		if m.DraftProjectID != "" {
+			cfg["projectId"] = m.DraftProjectID
+		}
+		if m.DraftProjectName != "" {
+			cfg["projectName"] = m.DraftProjectName
+		}
+		if m.DraftProjectPath != "" {
+			cfg["projectPath"] = m.DraftProjectPath
+		}
+	}
 
 	root := map[string]interface{}{
 		srvName: cfg,
@@ -1233,6 +1358,9 @@ func jsonToForm(raw string, m *MCPManagerState) error {
 	if m.DraftScope == "" {
 		m.DraftScope = "user"
 	}
+	m.DraftProjectID = srv.ProjectID
+	m.DraftProjectName = srv.ProjectName
+	m.DraftProjectPath = srv.ProjectPath
 
 	// 回填环境变量
 	if len(srv.Env) > 0 {
@@ -1297,23 +1425,16 @@ func (app *ChatApp) renderMCPImportModal(c *ui.Context, tk *theme.Tokens) {
 			layout.Divider(c, layout.DividerProps{})
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				cancelBtn := ui.ButtonBase(c).Height(32).Padding(0, 14).Radius(tk.BorderRadius).
-					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Cancel Import")
-				cancelBtn.Children(func() {
-					display.Text(c, "取消", display.TextProps{FontSize: FontBody})
-				})
+				cancelBtn := action.Button(c, "取消", action.ButtonProps{
+					Variant: action.Filled, Size: theme.Middle,
+				}).Label("Cancel Import")
 				if cancelBtn.Clicked() {
 					m.ImportModalOpen = false
 				}
 
-				importBtn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
-					Background(tk.Primary).Cursor(ui.CursorPointer).Label("Do Import")
-				importBtn.Children(func() {
-					display.Text(c, "导入并保存", display.TextProps{
-						FontSize: FontBody, Strong: true,
-					}).TextColor(tk.PrimaryForeground)
-				})
-				if importBtn.Clicked() {
+				if action.Button(c, "导入并保存", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Middle,
+				}).Label("Do Import").Clicked() {
 					raw := strings.TrimSpace(m.ImportJSON)
 					if raw == "" {
 						m.ImportError = "请粘贴 JSON 配置"

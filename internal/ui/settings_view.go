@@ -9,6 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/logging"
 )
 
 // 设置弹窗几何常量（宽高推导见 settings_geometry.go）。
@@ -64,18 +65,14 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).Width(settingsRailWidth).FillHeight().
 		Padding(12, 10).Gap(8).Children(func() {
 		// ← 返回工作区
-		back := ui.ButtonBase(c).FillWidth().Height(32).Shrink(0).Padding(0, 8).Radius(tk.BorderRadiusSM).
-			AlignItems(ui.Center).Justify(ui.Start).Gap(6).
-			Cursor(ui.CursorPointer).Label("返回工作区")
-		back.Background(tk.BgContainer)
+		back := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+			Variant: action.Text, Size: theme.Middle,
+		}).FillWidth().Shrink(0).Justify(ui.Start).Label("返回工作区")
 		back.Children(func() {
 			display.Icon(c, lucide.ArrowLeft(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "返回工作区", display.TextProps{Type: display.TextSecondary, FontSize: FontTitle})
+			display.Text(c, "返回工作区", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		})
-		if back.Hovered() {
-			back.Background(tk.FillTertiary)
-		}
 		if back.Clicked() {
 			app.CloseSettings()
 		}
@@ -111,9 +108,9 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 // settingsNavItem 单个导航项
 func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section SettingsSectionMeta) {
 	active := app.ActiveSettingsSection == section.ID
-	row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).
-		AlignItems(ui.Center).Justify(ui.Start).Gap(8).
-		Cursor(ui.CursorPointer).Label(section.Label)
+	row := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Text, Size: theme.Middle,
+	}).FillWidth().Justify(ui.Start).Label(section.Label)
 
 	// 打开设置或切换分区时把当前项滚进可视区：归档管理等末位分区在矮窗口里
 	// 默认会落在导航滚动区之外，用户看不到高亮项。只滚动一次，不干扰手动滚动。
@@ -122,11 +119,8 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 		app.SettingsDraft.NavScrolledTo = section.ID
 	}
 
-	row.Background(tk.BgContainer)
 	if active {
 		row.Background(tk.FillSecondary)
-	} else if row.Hovered() {
-		row.Background(tk.FillTertiary)
 	}
 
 	row.Children(func() {
@@ -136,7 +130,7 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 		} else {
 			icon.TextColor(tk.TextSecondary)
 		}
-		props := display.TextProps{FontSize: FontTitle}
+		props := display.TextProps{FontSize: FontBody}
 		if active {
 			props.Strong = true
 		} else {
@@ -191,6 +185,8 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderArchiveManagement(c, tk)
 		case SettingsSectionImport:
 			app.renderSettingsImport(c, tk)
+		case SettingsSectionRemote:
+			app.renderSettingsRemote(c, tk)
 		default:
 			// 未知分区或默认分区回退到常规设置
 			app.renderSettingsGeneral(c, tk)
@@ -231,7 +227,7 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "常规", "工作区与数据目录跟随当前任务自动切换；这里只展示真实生效的路径与执行策略。")
+		settingsPageIntro(c, "常规", "工作区与数据目录跟随当前任务自动切换；这里只展示真实生效的路径。")
 
 		settingsCardGroup(c, tk, "工作区", "工具读写文件、搜索与执行命令的目录；跟随任务与项目自动切换。", func() {
 			settingsCardInfoRow(c, tk, "当前工作区", d.WorkspaceRoot, func() {
@@ -255,38 +251,43 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 			settingsCardInfoRow(c, tk, "会话目录", config.SessionsDir(), func() {
 				c.WriteClipboard(config.SessionsDir())
 			})
-		})
-
-		settingsCardGroup(c, tk, "执行策略", "当前会话的默认工具权限档位。", func() {
-			settingsCardRow(c, "当前档位", permissionModeDescription(app.PermissionMode), func() {
-				display.Tag(c, permissionModeLabel(app.PermissionMode), display.TagProps{
-					Size: theme.Middle, Color: permissionModeTagColor(app.PermissionMode),
+			settingsCardDivider(c, tk)
+			// 日志目录：从图标启动时 stderr 没人接，排障只能靠这里的文件。
+			// 打开按钮直接用宿主文件管理器，不引入额外的导出流程。
+			settingsCardRow(c, "运行日志", "按天写入 JSONL，保留 7 天；记录轮次、模型请求与工具结算（不含对话正文）。目录："+logging.Dir(), func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					if action.Button(c, "导出", action.ButtonProps{
+						Variant: action.Default, Size: theme.Middle,
+					}).Clicked() {
+						if path, err := logging.ExportTo(""); err != nil {
+							app.StatusMessage = "导出日志失败: " + err.Error()
+						} else {
+							app.StatusMessage = "日志已导出: " + path
+							openInFileManager(path)
+						}
+					}
+					if action.Button(c, "打开目录", action.ButtonProps{
+						Variant: action.Default, Size: theme.Middle,
+					}).Clicked() {
+						openInFileManager(logging.Dir())
+						app.StatusMessage = "已在文件管理器中打开: " + logging.Dir()
+					}
 				})
 			})
 		})
+
+		app.renderNotificationSettings(c, tk)
+		app.renderToolLoadingSettings(c, tk)
+		app.renderComposerSettings(c, tk)
+		app.renderKeepAwakeSettings(c, tk)
+		app.renderCloseBehaviorSettings(c, tk)
 	})
 }
 
 // renderSettingsSkills 技能：实现见 settings_skills.go
+// renderSettingsPlugins 插件：实现见 settings_plugins.go
 
-// renderPluginSection 插件：跳转插件市场
-func (app *ChatApp) renderSettingsPlugins(c *ui.Context, tk *theme.Tokens) {
-	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "插件", "插件市场用于浏览、安装与导入本地插件，安装与管理在独立页面完成。")
-
-		settingsCardGroup(c, tk, "插件与市场", "插件浏览、安装与本地插件导入已在独立页面实现。", func() {
-			settingsCardRow(c, "插件市场", "打开插件列表，查看已安装插件与可更新的扩展。", func() {
-				openBtn := action.Button(c, "打开插件市场", action.ButtonProps{
-					Variant: action.Primary, Size: theme.Middle,
-				})
-				if openBtn.Clicked() {
-					app.CloseSettings()
-					app.OpenPluginStore()
-				}
-			})
-		})
-	})
-}
+// renderSettingsProjects 项目：管理侧栏项目清单（搜索 / 勾选 / 批量移除）
 
 // renderSettingsProjects 项目：管理侧栏项目清单（搜索 / 勾选 / 批量移除）
 func (app *ChatApp) renderSettingsProjects(c *ui.Context, tk *theme.Tokens) {
@@ -303,12 +304,12 @@ func (app *ChatApp) renderSettingsUsage(c *ui.Context, tk *theme.Tokens) {
 // settingsScrollBody 非模型分区的统一滚动容器。
 // 内容列按 Lobe 设置表单的阅读宽度收敛，避免 900px 以上的设置项横跨整块面板。
 func (app *ChatApp) settingsScrollBody(c *ui.Context, body func()) {
-	ui.Scroll(c).Vertical().Fill().Children(func() {
+	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 		ui.Column(c).FillWidth().Padding(settingsPagePadding).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(settingsContentMaxWidth).
 				Gap(16).Children(body)
 		})
-	})
+	}).Fill()
 }
 
 // settingsRailLabel 左栏分组标题

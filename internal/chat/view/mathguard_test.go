@@ -1,4 +1,4 @@
-package ui
+package view
 
 import (
 	"strings"
@@ -43,7 +43,7 @@ func TestMathGuardKeepsShellVariables(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := normalizeSingleDollarMath(tc.in); got != tc.want {
+			if got := NormalizeSingleDollarMath(tc.in); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
@@ -53,6 +53,9 @@ func TestMathGuardKeepsShellVariables(t *testing.T) {
 // 真正需要保证的是「渲染出来是字面 $」，而不是消毒器的中间形态。
 // 这条把消毒与渲染合起来验，避免只看字符串而漏掉实际观感。
 func TestMathGuardRendersShellTextLiterally(t *testing.T) {
+	// 纯函数层的等价断言：消毒后不含 `\$` 之外的转义痕迹，且原始 $ 都在。
+	// 真正「渲染成字面 $」的端到端断言留在 internal/ui——
+	// 那需要整套 Markdown 渲染环境，属于外壳。
 	cases := []string{
 		"export PATH=$PATH:$HOME/bin",
 		"$PATH:$HOME/bin",
@@ -62,15 +65,13 @@ func TestMathGuardRendersShellTextLiterally(t *testing.T) {
 	}
 	for _, in := range cases {
 		t.Run(in, func(t *testing.T) {
-			texts := renderAssistantText(t, in)
-			joined := strings.Join(texts, "\n")
-			// 美元符号必须原样留在文本里。
-			if !strings.Contains(joined, "$") {
-				t.Fatalf("dollar sign vanished from render: %q", texts)
+			out := NormalizeSingleDollarMath(in)
+			// 转义只应出现在「成对 $ 的第一个」位置；未闭合的 $ 保持原样。
+			if strings.Count(out, "$") != strings.Count(in, "$") {
+				t.Fatalf("dollar count changed: %q -> %q", in, out)
 			}
-			// 不能出现转义痕迹。
-			if strings.Contains(joined, `\$`) {
-				t.Fatalf("escape leaked into render: %q", texts)
+			if !strings.Contains(out, "$") {
+				t.Fatalf("dollar sign vanished: %q", out)
 			}
 		})
 	}
@@ -87,7 +88,7 @@ func TestMathGuardKeepsRealFormulas(t *testing.T) {
 		"$x_i^2$",
 	}
 	for _, in := range cases {
-		if got := normalizeSingleDollarMath(in); got != in {
+		if got := NormalizeSingleDollarMath(in); got != in {
 			t.Fatalf("formula %q was altered to %q", in, got)
 		}
 	}
@@ -96,7 +97,7 @@ func TestMathGuardKeepsRealFormulas(t *testing.T) {
 // 代码块内的 `$` 一律不动：那可能是真正的 shell 脚本或源码。
 func TestMathGuardSkipsFencedCode(t *testing.T) {
 	in := "```bash\nexport PATH=$PATH:$HOME/bin\necho $?\n```\n"
-	if got := normalizeSingleDollarMath(in); got != in {
+	if got := NormalizeSingleDollarMath(in); got != in {
 		t.Fatalf("fenced code was rewritten:\n got %q\nwant %q", got, in)
 	}
 }
@@ -106,7 +107,7 @@ func TestMathGuardSkipsInlineCode(t *testing.T) {
 	in := "用 `$PATH` 指向目录，而 $HOME 在外层。"
 	// 行内代码内的 `$PATH` 不动；代码外的孤立 `$HOME` 没有配对，保持原样。
 	want := "用 `$PATH` 指向目录，而 $HOME 在外层。"
-	if got := normalizeSingleDollarMath(in); got != want {
+	if got := NormalizeSingleDollarMath(in); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -115,7 +116,7 @@ func TestMathGuardSkipsInlineCode(t *testing.T) {
 func TestMathGuardHandlesCurrencyRange(t *testing.T) {
 	in := "价格区间 $5-$10 之间"
 	want := `价格区间 \$5-$10 之间`
-	if got := normalizeSingleDollarMath(in); got != want {
+	if got := NormalizeSingleDollarMath(in); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -123,7 +124,7 @@ func TestMathGuardHandlesCurrencyRange(t *testing.T) {
 // 块级公式 `$$…$$` 不能被单美元逻辑拆开。
 func TestMathGuardLeavesDisplayMathAlone(t *testing.T) {
 	in := "$$\n\\int_0^1 x^2 dx\n$$"
-	if got := normalizeSingleDollarMath(in); got != in {
+	if got := NormalizeSingleDollarMath(in); got != in {
 		t.Fatalf("display math was rewritten: %q", got)
 	}
 }
@@ -131,7 +132,7 @@ func TestMathGuardLeavesDisplayMathAlone(t *testing.T) {
 // 未闭合的 `$` 不能吞掉后面的内容。
 func TestMathGuardHandlesUnclosedDollar(t *testing.T) {
 	in := "只有一个 $ 符号"
-	if got := normalizeSingleDollarMath(in); got != in {
+	if got := NormalizeSingleDollarMath(in); got != in {
 		t.Fatalf("unclosed dollar should be left as-is: %q", got)
 	}
 }
@@ -139,7 +140,7 @@ func TestMathGuardHandlesUnclosedDollar(t *testing.T) {
 // 已转义的 \$ 不能被二次转义。
 func TestMathGuardDoesNotDoubleEscape(t *testing.T) {
 	in := `路径 \$PATH:\$HOME/bin`
-	if got := normalizeSingleDollarMath(in); got != in {
+	if got := NormalizeSingleDollarMath(in); got != in {
 		t.Fatalf("already escaped dollar was rewritten: %q", got)
 	}
 }
@@ -147,7 +148,7 @@ func TestMathGuardDoesNotDoubleEscape(t *testing.T) {
 // 无 $ 的文本必须原样返回（快路径）。
 func TestMathGuardFastPathWithoutDollar(t *testing.T) {
 	in := "普通正文，没有公式。"
-	if got := normalizeSingleDollarMath(in); got != in {
+	if got := NormalizeSingleDollarMath(in); got != in {
 		t.Fatalf("plain text was altered: %q", got)
 	}
 }

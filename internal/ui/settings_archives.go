@@ -202,14 +202,11 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 				})
 
 				if len(groups) == 0 {
-					ui.Column(c).FillWidth().Padding(32).AlignItems(ui.Center).Gap(8).Children(func() {
-						display.Icon(c, lucide.Archive(), display.IconProps{Size: 20}).TextColor(tk.TextTertiary)
-						message := "暂无归档会话"
-						if searching {
-							message = "没有匹配的归档会话"
-						}
-						display.Text(c, message, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-					})
+					message := "暂无归档会话"
+					if searching {
+						message = "没有匹配的归档会话"
+					}
+					display.Empty(c, display.EmptyProps{Icon: lucide.Archive(), Title: message})
 					return
 				}
 
@@ -268,7 +265,7 @@ func (app *ChatApp) renderArchiveGroup(c *ui.Context, tk *theme.Tokens, group ar
 		Background(tk.BgElevated).Children(func() {
 		for i, m := range group.sessions {
 			if i > 0 {
-				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+				layout.Divider(c, layout.DividerProps{})
 			}
 			app.renderArchiveSessionRow(c, tk, m, st)
 		}
@@ -309,11 +306,9 @@ func (app *ChatApp) renderArchiveSessionRow(c *ui.Context, tk *theme.Tokens, m s
 // archiveDeleteButton 归档页顶部的红色删除入口（全部删除 / 删除筛选结果）。
 func (app *ChatApp) archiveDeleteButton(c *ui.Context, tk *theme.Tokens, label string, count int, onClick func()) {
 	text := fmt.Sprintf("%s (%d)", label, count)
-	btn := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
-		Cursor(ui.CursorPointer).Label(text)
-	if btn.Hovered() {
-		btn.Background(tk.ErrorFillSecondary)
-	}
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Text, Size: theme.Small,
+	}).Label(text)
 	btn.Children(func() {
 		display.Icon(c, lucide.Trash2(), display.IconProps{Size: display.IconSmall}).TextColor(tk.ErrorText)
 		display.Text(c, text, display.TextProps{FontSize: FontSmall, Strong: true}).TextColor(tk.ErrorText)

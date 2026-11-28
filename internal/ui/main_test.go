@@ -3,7 +3,6 @@ package ui
 import (
 	"os"
 	"testing"
-	"time"
 
 	"zcode-go/internal/config"
 )
@@ -27,9 +26,12 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 
-	// 兜底吞掉退出瞬间仍在排队的写盘：给后台 goroutine 一点时间落完，
-	// 免得它们在下一次运行里落到别的路径。
-	time.Sleep(100 * time.Millisecond)
+	// 等全部后台异步写盘真正完成再删临时目录。
+	// 曾经用固定 time.Sleep(100ms) 兜底，一旦某个写盘路径变慢（例如
+	// 退出时多做一次 WAL checkpoint），就会在 RemoveAll 之后仍往里写，
+	// 表现为 TempDir cleanup 报 "directory not empty" 的偶发失败。
+	// WaitBackgroundWrites 是按完成信号等待，不依赖时长。
+	WaitBackgroundWrites()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

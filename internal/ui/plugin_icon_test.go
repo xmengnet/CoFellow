@@ -63,7 +63,8 @@ func TestInitialOf(t *testing.T) {
 	}
 }
 
-// 内置插件默认启用集合只保留通用 Office 能力，排除 ZCode/宿主强耦合项。
+// 内置插件默认启用集合只保留通用 Office 能力；创作者插件已由内置版取代，
+// 原版与 ZCode/宿主强耦合项都不再默认启用。
 func TestDefaultEnabledExcludesZCodeSpecificPlugins(t *testing.T) {
 	for _, name := range []string{
 		"image-search", "zcode-site", "computer-use", "node-repl-host",

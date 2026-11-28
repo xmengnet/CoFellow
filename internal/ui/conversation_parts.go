@@ -66,8 +66,9 @@ type assistantFoldState struct {
 
 // resolveAssistantFold 按轮次状态决定折叠标题与是否展开。
 //
-// 运行中强制展开：用户需要看见 Agent 正在做什么，收起会让界面看起来卡住。
-// 中断/失败强制展开：保留异常上下文，否则用户不知道为什么停下来。
+// 只有运行中强制展开：用户需要看见 Agent 正在做什么，收起会让界面看起来卡住。
+// 停止/失败不再强制展开——异常事实已经由「已停止 / 本轮失败」标题保留，
+// 过程是否展开交给用户（m.FoldOpen）；否则一轮长任务停掉后会永远占满一屏。
 //
 // 运行态只看该消息自身的 Done，绝不看全局 IsStreaming：
 // 后者在「本轮流式中」对**所有**历史消息都为真，会把早已完成的历史轮次
@@ -79,9 +80,9 @@ func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
 	case m.Failed && m.Stopped:
 		// 用户主动停止与执行失败必须分开：前者是用户自己按的停止键，
 		// 折叠区写「本轮失败」会让用户以为是程序出错。
-		return assistantFoldState{Label: "已停止", Open: true}
+		return assistantFoldState{Label: "已停止", Open: m.FoldOpen}
 	case m.Failed:
-		return assistantFoldState{Label: "本轮失败", Open: true}
+		return assistantFoldState{Label: "本轮失败", Open: m.FoldOpen}
 	default:
 		dur := m.turnElapsed()
 		durText := foldDurationLabel(dur)
@@ -114,7 +115,19 @@ func (m *ChatMessageItem) turnElapsed() time.Duration {
 func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 	live := !m.Done
 	if len(m.Parts) == 0 {
+		// 失败/停止轮可能一个 part 都没有（模型首个请求就失败，落盘只有退出原因）。
+		// 这类消息至少保留折叠标题，否则后续轮次一开始它就彻底消失了。
+		empty := strings.TrimSpace(m.Text) == "" && strings.TrimSpace(m.Reasoning) == "" && len(m.Tools) == 0
+		if empty && (m.Failed || m.Stopped) {
+			app.renderFoldedSection(c, m, resolveAssistantFold(m), nil)
+			return
+		}
 		app.renderLegacySegments(c, m, live)
+		// 回车后到首字之间 Parts 还是空的：这时也必须给出「工作中 X 秒」。
+		// 否则整条消息不渲染任何东西，界面看起来像请求没发出去（用户报障）。
+		if live {
+			app.renderWorkingStatusRow(c, m)
+		}
 		return
 	}
 
@@ -139,9 +152,11 @@ func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 	fold := resolveAssistantFold(m)
 
 	// 没有正文时整轮都是过程：仍给出折叠标题，点开即可查看。
+	// 失败/停止轮即使一个 part 都没有（模型首个请求就失败）也要保留标题：
+	// 否则一旦有后续轮次，历史里的失败轮会彻底消失，只剩一条用户气泡。
 	if idx < 0 {
 		nonRecall := filterOutMemoryRecall(m.Parts)
-		if len(nonRecall) > 0 {
+		if len(nonRecall) > 0 || m.Failed || m.Stopped {
 			app.renderFoldedSection(c, m, fold, nonRecall)
 		}
 		return
@@ -210,7 +225,7 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 				chevron.Rotate(90)
 			}
 		})
-		// 运行中与异常终态强制展开，点击不改变状态（避免用户误以为自己收起了正在跑的任务）。
+		// 只有运行中强制展开；停止/失败的折叠区允许用户自行收起。
 		if !isForcedOpen(m) {
 			if trigger.Clicked() {
 				m.FoldOpen = !m.FoldOpen
@@ -222,15 +237,44 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 		return
 	}
 	ui.Column(c).Gap(10).Padding(4, 0, 4, 12).BorderStartWidth(1.5).BorderColor(tk.BorderSecondary).Children(func() {
+		// 历史失败轮不再常驻红色错误卡（见 renderConversationRow），
+		// 失败原因放进折叠区：用户展开过程时仍然看得到为什么停。
+		if m.Failed && !m.Stopped && !app.isLatestAssistantTurn(m) {
+			app.renderFoldedErrorSummary(c, tk, m)
+		}
 		for _, p := range parts {
 			app.renderPart(c, m, p, false)
 		}
 	})
 }
 
-// isForcedOpen 报告该轮是否处于「必须展开」的终态（运行中或已失败）。
+// renderFoldedErrorSummary 在历史失败轮的折叠区里保留失败标题与供应商摘要。
+// 不用 errorCard 的红底大卡：那是「当前这一轮刚失败」的现场提示，
+// 后续轮次开始后继续顶着红色横幅会一直抢注意力。
+func (app *ChatApp) renderFoldedErrorSummary(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
+	title := strings.TrimSpace(m.ErrorTitle)
+	summary := strings.TrimSpace(m.ErrorSummary)
+	if title == "" && summary == "" {
+		return
+	}
+	ui.Column(c).Gap(2).Children(func() {
+		if title != "" {
+			display.Text(c, title, display.TextProps{
+				FontSize: FontCaption, Strong: true,
+			}).TextColor(tk.ErrorText)
+		}
+		if summary != "" {
+			display.Text(c, summary, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			}).Selectable()
+		}
+	})
+}
+
+// isForcedOpen 报告该轮是否处于「必须展开」的状态。
+// 只有运行中不可收起：停止/失败是终态，用户可以自行决定过程是否展开。
 func isForcedOpen(m *ChatMessageItem) bool {
-	return !m.Done || m.Failed
+	return !m.Done
 }
 
 // renderPart 渲染单个 part。

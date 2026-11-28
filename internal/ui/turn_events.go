@@ -26,7 +26,16 @@ import (
 // submitContent 的 defer 才是「轮次结束」的唯一写者，它还要冻结工时、
 // 清 activeAssist、续发队首。adapter 抢先清除会让排队消息在上一轮收尾前就开跑。
 func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
+	// 通知策略层先消费：它是旁路能力，判定出错绝不能影响下面的渲染分派。
+	// 内部只做判定与去重（平台调用由宿主 Sender 完成），不阻塞执行协程。
+	app.forwardTurnEventToNotifier(ev)
+
 	sessionID := ev.SessionID
+	// 辅助对话有独立展示渠道：增量写进它自己的 tab，不进主会话消息列表。
+	if tab := app.SideChatTabForSession(sessionID); tab != nil {
+		app.applySideChatEvent(tab, ev)
+		return
+	}
 	switch ev.Kind {
 	case types.EventText:
 		var p types.DeltaPayload
@@ -46,7 +55,7 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 	case types.EventToolEnd:
 		var p types.ToolEndPayload
 		if err := ev.DecodePayload(&p); err == nil {
-			app.AppendToolEndFor(sessionID, p.CallID, p.Name, p.Output, p.Err != "")
+			app.AppendToolEndWithArtifactsFor(sessionID, p.CallID, p.Name, p.Output, p.Artifacts, p.Err != "")
 		}
 	case types.EventContextCompacted:
 		var p types.ContextCompactedPayload
@@ -57,6 +66,12 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		var p types.MemoryRecalledPayload
 		if err := ev.DecodePayload(&p); err == nil && len(p.Items) > 0 {
 			app.AppendMemoryRecallFor(sessionID, p.Items)
+		}
+	case types.EventModelStep:
+		// 逐次模型调用结算：调用轨迹在整轮结束前就能显示真实耗时与用量。
+		var p types.StepUsage
+		if err := ev.DecodePayload(&p); err == nil {
+			app.AppendModelStepFor(sessionID, p)
 		}
 	case types.EventTurnStarted, types.EventTurnFinished:
 		// 轮次生命周期目前不需要额外渲染：状态文案与运行态由 submitContent 维护。

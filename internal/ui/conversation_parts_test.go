@@ -92,10 +92,11 @@ func TestFoldForcedOpenWhileRunning(t *testing.T) {
 	}
 }
 
-// 失败：强制展开并显示「本轮失败」，保留异常上下文。
-// 注意思考正文仍在它自己的折叠卡里（默认收起），所以这里验证的是
-// 「过程区的工具与旁白可见」，而不是思考正文本身。
-func TestFoldForcedOpenWhenFailed(t *testing.T) {
+// 失败：标题保留「本轮失败」，但过程默认收起且允许用户展开。
+//
+// 2026-11-27 报障：长任务失败/停止后折叠区被强制展开且点不动，一屏工具卡收不起来。
+// 异常上下文已经由标题与（最新一轮的）错误卡保留，过程区应当交还给用户。
+func TestFoldFailedDefaultsCollapsedButExpandable(t *testing.T) {
 	m := multiStepMessage(true)
 	m.Failed = true
 	m.ErrorTitle = "模型请求失败"
@@ -110,16 +111,31 @@ func TestFoldForcedOpenWhenFailed(t *testing.T) {
 	if strings.Contains(joined, "已停止") {
 		t.Fatalf("failure must not be labelled as user stop: %q", texts)
 	}
+	// 最新一轮失败仍显示红色错误卡（标题来自 ErrorTitle）。
+	if !strings.Contains(joined, "模型请求失败") {
+		t.Fatalf("latest failure must keep the error card: %q", texts)
+	}
+	// 过程默认收起：失败不再强制展开。
+	if strings.Contains(joined, "读完了，接下来跑测试") {
+		t.Fatalf("failed turn process must start collapsed: %q", texts)
+	}
+	if strings.Contains(joined, "终端") {
+		t.Fatalf("failed turn tool cards must start collapsed: %q", texts)
+	}
+
+	// 用户点开后必须能看到完整过程。
+	m.FoldOpen = true
+	joined = strings.Join(renderAssistant(t, m, false), "\n")
 	if !strings.Contains(joined, "读完了，接下来跑测试") {
-		t.Fatalf("failed turn must keep process visible: %q", texts)
+		t.Fatalf("expanded failed turn must show process: %q", joined)
 	}
 	if !strings.Contains(joined, "终端") {
-		t.Fatalf("failed turn must keep tool cards visible: %q", texts)
+		t.Fatalf("expanded failed turn must show tool cards: %q", joined)
 	}
 }
 
-// 用户主动停止：标题是「已停止」，与执行失败区分。
-func TestFoldShowsStoppedForUserCancel(t *testing.T) {
+// 用户主动停止：标题是「已停止」，不显示失败卡，过程可收起。
+func TestFoldStoppedIsCollapsible(t *testing.T) {
 	m := multiStepMessage(true)
 	m.Failed = true
 	m.Stopped = true
@@ -132,6 +148,86 @@ func TestFoldShowsStoppedForUserCancel(t *testing.T) {
 	}
 	if strings.Contains(joined, "本轮失败") {
 		t.Fatalf("user cancel must not be labelled as failure: %q", texts)
+	}
+	// 手动停止不是错误：错误卡标题不应出现。
+	if strings.Contains(joined, "已停止本轮响应") {
+		t.Fatalf("stopped turn must not render the error card: %q", texts)
+	}
+	// 过程默认收起。
+	if strings.Contains(joined, "读完了，接下来跑测试") {
+		t.Fatalf("stopped turn process must start collapsed: %q", texts)
+	}
+
+	m.FoldOpen = true
+	joined = strings.Join(renderAssistant(t, m, false), "\n")
+	if !strings.Contains(joined, "读完了，接下来跑测试") {
+		t.Fatalf("expanded stopped turn must show process: %q", joined)
+	}
+}
+
+// 模型首个请求就失败（没有任何过程 part）的历史失败轮，
+// 也要保留「本轮失败」标题，不能整条消息消失。
+func TestHistoricalFailureWithoutPartsKeepsHeader(t *testing.T) {
+	failed := &ChatMessageItem{
+		ID: 2, Role: types.RoleAssistant, Done: true,
+		Failed: true, ErrorTitle: "密钥无效或无权限",
+	}
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "hi", Done: true},
+		failed,
+		{ID: 3, Role: types.RoleUser, Text: "换了个模型", Done: true},
+		{ID: 4, Role: types.RoleAssistant, Done: true, Text: "好的"},
+	}
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+
+	if !strings.Contains(joined, "本轮失败") {
+		t.Fatalf("part-less historical failure must keep the fold header: %q", joined)
+	}
+	if strings.Contains(joined, "密钥无效或无权限") {
+		t.Fatalf("historical failure card must stay hidden: %q", joined)
+	}
+}
+
+// 历史失败轮不再常驻红色错误卡：只有最新一轮失败才显示现场提示。
+// 旧轮次保留「本轮失败」折叠标题，展开后仍能在折叠区里看到失败原因。
+func TestHistoricalFailureCardHidden(t *testing.T) {
+	failed := multiStepMessage(true)
+	failed.Failed = true
+	failed.ErrorTitle = "模型请求失败"
+	failed.ErrorSummary = "upstream 502"
+
+	laterUser := &ChatMessageItem{ID: 3, Role: types.RoleUser, Text: "继续", Done: true}
+	laterAssist := &ChatMessageItem{ID: 4, Role: types.RoleAssistant, Done: true, Text: "好的"}
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "跑一下", Done: true},
+		failed,
+		laterUser,
+		laterAssist,
+	}
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+
+	if strings.Contains(joined, "模型请求失败") {
+		t.Fatalf("historical failure must not keep the red card: %q", joined)
+	}
+	if !strings.Contains(joined, "本轮失败") {
+		t.Fatalf("historical failure must keep the fold header: %q", joined)
+	}
+
+	// 展开后原因仍可追溯。
+	failed.FoldOpen = true
+	tt = ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "模型请求失败") || !strings.Contains(joined, "upstream 502") {
+		t.Fatalf("expanded historical failure must show the reason: %q", joined)
 	}
 }
 
@@ -713,5 +809,49 @@ func TestMemoryRecallWithToolsKeepsRecallOutsideWorkFold(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Niri 环境配置") || tt.HasText("查阅") {
 		t.Fatalf("expanding memory recall must not expand work fold: %q", tt.Texts())
+	}
+}
+
+// 回归：回车后首字还没到时，轮次必须立刻给出「工作中 X 秒」。
+//
+// 旧实现在 Parts 为空时走 legacy 三段渲染：没有思考、工具和正文就什么都不画，
+// 于是从发送到首字之间界面看起来像卡住（用户报障）。
+func TestLiveAssistantWithoutOutputShowsWorkingStatus(t *testing.T) {
+	m := &ChatMessageItem{
+		ID:            2,
+		Role:          types.RoleAssistant,
+		Done:          false,
+		TurnStartedAt: time.Now().Add(-5 * time.Second),
+	}
+	texts := renderAssistant(t, m, true)
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "工作中") {
+		t.Fatalf("working status must show before the first token, texts: %q", texts)
+	}
+}
+
+// 轮尾指标行在 TPS / 缓存率之后追加首字时间。
+func TestAssistantMetricsShowsFirstTokenLatency(t *testing.T) {
+	metrics := types.ComputeTurnMetrics(types.TurnUsageRecord{
+		DurationMs:   2000,
+		InputTokens:  1000,
+		OutputTokens: 100,
+		CachedTokens: 800,
+		TTFTMs:       1234,
+	}, 0)
+	m := &ChatMessageItem{
+		ID:             2,
+		Role:           types.RoleAssistant,
+		Done:           true,
+		TurnDurationMs: 2 * time.Second,
+		Metrics:        &metrics,
+	}
+	texts := renderAssistant(t, m, false)
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "首字 1.2s") {
+		t.Fatalf("metrics row missing first-token latency: %q", texts)
+	}
+	if !strings.Contains(joined, "tok/s") || !strings.Contains(joined, "缓存") {
+		t.Fatalf("metrics row lost tps/cache: %q", texts)
 	}
 }

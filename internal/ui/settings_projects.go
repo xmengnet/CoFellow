@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
@@ -212,14 +213,11 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 // renderProjectTable 项目列表：表头全选 + 每行勾选 / 打开文件夹。
 func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects []*ProjectItem, stats map[string]projectSessionStats, st *ProjectManagerState) {
 	if len(projects) == 0 {
-		ui.Column(c).FillWidth().Padding(32).AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Icon(c, lucide.Folder(), display.IconProps{Size: 20}).TextColor(tk.TextTertiary)
-			message := "暂无项目"
-			if strings.TrimSpace(st.Query) != "" {
-				message = "没有匹配的项目"
-			}
-			display.Text(c, message, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-		})
+		message := "暂无项目"
+		if strings.TrimSpace(st.Query) != "" {
+			message = "没有匹配的项目"
+		}
+		display.Empty(c, display.EmptyProps{Icon: lucide.Folder(), Title: message})
 		return
 	}
 
@@ -241,17 +239,13 @@ func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects
 		Background(tk.BgElevated).Children(func() {
 		// 表头
 		ui.Row(c).FillWidth().Height(34).Padding(0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
-			selectAll := ui.CheckboxStateBase(c, &all).Label("全选可见项目")
-			selectAll.Children(func() {
-				projectCheckboxFace(c, tk, all)
-			})
-			if selectAll.Changed() {
+			selectAllOn := all == ui.CheckOn
+			choice.Checkbox(c, &selectAllOn, "", choice.CheckboxProps{
+				Indeterminate: all == ui.CheckMixed,
+			}).Label("全选可见项目")
+			if selectAllOn != (all == ui.CheckOn) {
 				for _, p := range projects {
-					if all == ui.CheckOn {
-						st.setSelected(p.ID, true)
-					} else {
-						st.setSelected(p.ID, false)
-					}
+					st.setSelected(p.ID, selectAllOn)
 				}
 			}
 			display.Text(c, "项目", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
@@ -263,7 +257,7 @@ func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects
 
 		for i, p := range projects {
 			if i > 0 {
-				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+				layout.Divider(c, layout.DividerProps{})
 			}
 			app.renderProjectRow(c, tk, p, stats[p.ID], st)
 		}
@@ -280,11 +274,8 @@ func (app *ChatApp) renderProjectRow(c *ui.Context, tk *theme.Tokens, p *Project
 
 	row.Children(func() {
 		checked := st.Selected[p.ID]
-		cb := ui.CheckboxBase(c, &checked).Label("选择项目 " + p.Name)
-		cb.Children(func() {
-			projectCheckboxFace(c, tk, checkedOfBool(checked))
-		})
-		if cb.Changed() {
+		choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label("选择项目 " + p.Name)
+		if checked != st.Selected[p.ID] {
 			st.setSelected(p.ID, checked)
 		}
 
@@ -383,33 +374,6 @@ func (app *ChatApp) renderProjectRemovalDialog(c *ui.Context, tk *theme.Tokens) 
 	if !st.ConfirmOpen {
 		st.PendingIDs = nil
 	}
-}
-
-// projectCheckboxFace 画 16px 复选框：选中为实心勾，半选为横杠。
-func projectCheckboxFace(c *ui.Context, tk *theme.Tokens, state ui.CheckState) {
-	box := ui.Box(c).Size(16, 16).Radius(4).Shrink(0).
-		AlignItems(ui.Center).Justify(ui.Center)
-	if state == ui.CheckOff {
-		box.Border(1, tk.Border).Background(tk.BgContainer)
-	} else {
-		box.Background(tk.Primary)
-	}
-	box.Children(func() {
-		switch state {
-		case ui.CheckOn:
-			display.Icon(c, lucide.Check(), display.IconProps{Size: 11}).TextColor(tk.BgContainer)
-		case ui.CheckMixed:
-			ui.Box(c).Size(8, 2).Radius(1).Background(tk.BgContainer)
-		}
-	})
-}
-
-// checkedOfBool 把布尔勾选转换成复选框状态。
-func checkedOfBool(checked bool) ui.CheckState {
-	if checked {
-		return ui.CheckOn
-	}
-	return ui.CheckOff
 }
 
 // projectColumnLabel 表头右对齐的列名。

@@ -96,19 +96,42 @@ func formatTokenCount(n int) string {
 	}
 }
 
-// modelMetaText 模型行的元数据摘要：上下文 · 输出 · 思考档位。
+// modelMetaText 模型行的元数据摘要：上下文 · 输出 · 思考能力。
 func modelMetaText(m config.ModelSpec) string {
 	parts := []string{"上下文 " + formatTokenCount(m.ContextWindow)}
 	if m.MaxOutputTokens > 0 {
 		parts = append(parts, "输出 "+formatTokenCount(m.MaxOutputTokens))
 	}
-	if len(m.ReasoningLevels) > 0 {
+	// 按能力形态给出不同措辞：toggle 不是「有档位」，说成档位会让用户
+	// 去找一个并不存在的强度滑杆。
+	switch config.EffectiveReasoningMode(m) {
+	case config.ModelReasoningModeToggle:
+		parts = append(parts, "思考开关")
+	case config.ModelReasoningModeAlways:
+		parts = append(parts, "始终思考")
+	case config.ModelReasoningModeBudget, config.ModelReasoningModeLevels:
 		parts = append(parts, "思考档位")
 	}
 	if !m.SupportsTools {
 		parts = append(parts, "无工具")
 	}
 	return strings.Join(parts, " · ")
+}
+
+// reasoningSourceLabel 返回结论来源的短标签，用于设置页徽标与 tooltip。
+//
+// 空白表示「没有信息来源」（手填或历史配置），此时不展示徽标——
+// 显示一个「手动」标签等于把「我没数据」当成一种来源。
+func reasoningSourceLabel(source string) string {
+	switch source {
+	case config.ReasoningSourceProvider:
+		return "供应商声明"
+	case config.ReasoningSourceCatalog:
+		return "models.dev"
+	case config.ReasoningSourceRule:
+		return "型号规则"
+	}
+	return ""
 }
 
 // presetModelText 预设卡片的副标题：列出前两个模型 ID。
@@ -133,7 +156,11 @@ func presetModelText(preset config.ProviderPreset) string {
 //
 // 只在本地字段为空/未开启时写入：用户手工填过的上下文、输出上限、视觉与工具开关
 // 都视为权威，重新「获取模型列表」不应该把它们冲掉。
-func fillMissingModelMeta(local *config.ModelSpec, remote config.ModelSpec) bool {
+//
+// 思考能力走两条路：
+//   - 远端声明了档位 → 合并（远端是权威，历史版本曾把 max 折叠成 high）；
+//   - 远端没声明 → 尝试目录/规则补全（中转普遍不返回档位，这是主要来源）。
+func fillMissingModelMeta(providerID string, local *config.ModelSpec, remote config.ModelSpec) bool {
 	changed := false
 	if local.Name == "" && remote.Name != "" {
 		local.Name = remote.Name
@@ -162,6 +189,23 @@ func fillMissingModelMeta(local *config.ModelSpec, remote config.ModelSpec) bool
 		merged := config.MergeReasoningLevels(local.ReasoningLevels, remote.ReasoningLevels)
 		if !sameReasoningLevels(local.ReasoningLevels, merged) {
 			local.ReasoningLevels = merged
+			changed = true
+		}
+		// 远端声明了档位，形态随之确定：两档开关值 → toggle，否则 → levels。
+		mode := config.EffectiveReasoningMode(config.ModelSpec{ReasoningLevels: merged})
+		if local.ReasoningMode != mode {
+			local.ReasoningMode = mode
+			changed = true
+		}
+		if local.ReasoningSource != config.ReasoningSourceProvider {
+			local.ReasoningSource = config.ReasoningSourceProvider
+			changed = true
+		}
+	} else {
+		// 远端没声明档位（中转的常态）：尝试目录/规则补全。
+		// EnrichModelReasoning 内部会自己判断「本地是否已有档位」，
+		// 因此手填值不会被覆盖。
+		if config.EnrichModelReasoning(providerID, local) {
 			changed = true
 		}
 	}

@@ -39,6 +39,13 @@ func (app *ChatApp) projectContextMenu(c *ui.Context, row ui.Element, p *Project
 			if menuRow(c, m.Item(), tk, "编辑项目", lucide.Pencil(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "edit_project")
 			}
+			// Worktrees 管理只在 Git 项目上出现：非 Git 目录没有 worktree 可管。
+			if app.canManageWorktrees(p.Path) {
+				if menuRow(c, m.Item(), tk, "Worktrees…", lucide.GitBranch(), "", false) {
+					app.WorktreeManagerProjectPath = p.Path
+					app.WorktreeManagerOpen = true
+				}
+			}
 			if menuRow(c, m.Item(), tk, "置顶", lucide.Pin(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "pin_project")
 			}

@@ -100,6 +100,31 @@ func settingsPanel(c *ui.Context, tk *theme.Tokens, body func()) {
 		Border(1, tk.BorderSecondary).Clip().Children(body)
 }
 
+// settingsPopoverStyle 设置页浮层的尺寸与间距。
+type settingsPopoverStyle struct {
+	Width     float32
+	MaxHeight float32
+	Gap       float32
+}
+
+// styleSettingsPopover 给浮层面板套上统一的 Lobe 面板皮：圆角 LG、BgElevated、
+// 1px BorderSecondary、BoxShadowSecondary。四个设置页下拉不再各自手写这套圆角/
+// 底色/描边/阴影，只有锚点位置与尺寸由调用方决定。
+func styleSettingsPopover(panel ui.Element, tk *theme.Tokens, p settingsPopoverStyle) {
+	panel.Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
+		Border(1, tk.BorderSecondary).Padding(6)
+	if p.Width > 0 {
+		panel.Width(p.Width)
+	}
+	if p.MaxHeight > 0 {
+		panel.MaxHeight(p.MaxHeight)
+	}
+	if p.Gap > 0 {
+		panel.Gap(p.Gap)
+	}
+	tk.Elevate(panel, theme.BoxShadowSecondary)
+}
+
 // settingsCardInfoRow 只读信息行：左侧标题，右侧等宽值与复制按钮。
 func settingsCardInfoRow(c *ui.Context, tk *theme.Tokens, label, value string, copyValue func()) {
 	ui.Row(c).FillWidth().MinHeight(settingsRowMinHeight).

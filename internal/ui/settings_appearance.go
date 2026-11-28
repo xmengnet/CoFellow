@@ -92,7 +92,7 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 			})
 
 			// 2. 代码设置
-			settingsCardGroup(c, tk, "代码设置", "设置代码内容的主题、字号和显示方式；代码字号在界面缩放之外单独设置。", func() {
+			settingsCardGroup(c, tk, "代码设置", "设置代码内容的主题、字号和显示方式；Lobe 跟随界面设计令牌，GitHub Light/Dark 为 GitHub 原生配色。", func() {
 				settingsCardRow(c, "浅色代码主题", "浅色界面下代码内容使用的高亮主题。", func() {
 					codeThemeSelect(c, &d.Appearance.CodeThemeLight)
 				})
@@ -167,9 +167,9 @@ func codeThemeSelect(c *ui.Context, value *string) {
 	field.Select(c, value, field.SelectProps{
 		Variant: field.InputOutlined, Size: formFieldSize,
 		Options: []field.SelectOption{
+			{Value: config.CodeThemeLobe, Label: "Lobe（默认）"},
 			{Value: config.CodeThemeGitHubLight, Label: "GitHub Light"},
 			{Value: config.CodeThemeGitHubDark, Label: "GitHub Dark"},
-			{Value: config.CodeThemeLobe, Label: "Lobe 默认"},
 		},
 	}).Width(180)
 }
@@ -181,7 +181,7 @@ func codeThemeLabel(v string) string {
 	case config.CodeThemeGitHubDark:
 		return "GitHub Dark"
 	case config.CodeThemeLobe:
-		return "Lobe 默认"
+		return "Lobe（默认）"
 	}
 	return v
 }
@@ -215,12 +215,9 @@ func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title
 		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
 			ui.Themed(c, theme.Default().Theme(dark)).Children(func() {
 				itk := Tokens(c)
+				// 预览直接用会话的 Markdown 参数（含 Lobe 代码块），看到的就是会话里的效果。
 				ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, itk.FillSecondary).Clip().Children(func() {
 					opts := app.markdownOptions(c)
-					// 预览卡去掉代码块的语言头与复制按钮，只留干净的代码面板。
-					opts.CodeBlock = func(c *ui.Context, b *mmd.CodeBlockView) {
-						ui.Column(c).FillWidth().Padding(8, 10).Children(func() { b.Body(c) })
-					}
 					mmd.View(c, appearancePreviewMarkdown, opts)
 				})
 			})

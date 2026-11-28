@@ -243,6 +243,7 @@ func TestComponents_AutomationView(t *testing.T) {
 			NextRun:   now.Add(1 * time.Hour),
 			RunCount:  5,
 			Recurring: true,
+			Prompt:    "scan the repo and report stale TODOs",
 		},
 	}
 	offPeakTasks := []*automation.OffPeakTask{
@@ -251,38 +252,100 @@ func TestComponents_AutomationView(t *testing.T) {
 			Title:     "Refactor Utils",
 			Status:    automation.OffPeakQueued,
 			CreatedAt: now,
+			Prompt:    "refactor utils and run the full test suite",
 		},
 	}
 
+	openedID := ""
 	deletedID := ""
 	pausedID := ""
 	ranID := ""
 	cancelledOffPeakID := ""
+	openedOffPeakID := ""
+	tabSelected := -1
+	filterSelected := -1
+	tab := 0
+
 	tt := ui.NewTester(func(c *ui.Context) {
-		AutomationView(c, cronTasks, offPeakTasks, AutomationActions{
+		AutomationView(c, cronTasks, offPeakTasks, AutomationListOptions{
+			Tab:           tab,
+			PageTabLabels: []string{"定时任务", "闲时任务"},
+			Filter:        0,
+			FilterLabels:  []string{"全部", "进行中", "已暂停", "已完成", "失败"},
+		}, AutomationActions{
 			OnCreateCron:    func() {},
 			OnCreateOffPeak: func() {},
-			OnDeleteCron: func(id string) {
-				deletedID = id
-			},
-			OnTogglePause: func(id string) {
-				pausedID = id
-			},
-			OnRunNow: func(id string) {
-				ranID = id
-			},
-			OnCancelOffPeak: func(id string) {
-				cancelledOffPeakID = id
-			},
+			OnOpenCron:      func(id string) { openedID = id },
+			OnOpenOffPeak:   func(id string) { openedOffPeakID = id },
+			OnDeleteCron:    func(id string) { deletedID = id },
+			OnTogglePause:   func(id string) { pausedID = id },
+			OnRunNow:        func(id string) { ranID = id },
+			OnCancelOffPeak: func(id string) { cancelledOffPeakID = id },
+			OnSelectTab:     func(i int) { tabSelected = i },
+			OnSelectFilter:  func(i int) { filterSelected = i },
 		})
-	}, 900, 620)
+	}, 900, 760)
 
 	tt.Frame()
-	if !tt.HasText("Health Check") || !tt.HasText("Refactor Utils") {
-		t.Errorf("expected automation titles in frame")
+	if !tt.HasText("Health Check") {
+		t.Fatalf("expected the scheduled task card in the list")
+	}
+	// 指令摘要与调度徽标都要出现（卡片的核心信息）。
+	if !tt.HasText("每 1 minute") && !tt.HasText("cron: 0 9 * * *") && !tt.HasText("已运行 5 次") {
+		t.Errorf("expected schedule summary and run count in the card")
+	}
+	if tt.HasText("Refactor Utils") {
+		t.Error("off-peak section must not render on the scheduled tab")
 	}
 
-	// 立即运行 / 暂停 / 删除三个入口都可用
+	// 状态筛选：点「失败」应把筛选值交给页面状态
+	if err := tt.Click("失败"); err != nil {
+		t.Fatalf("failed to click status filter: %v", err)
+	}
+	if filterSelected != 4 {
+		t.Errorf("filter callback got %d, want 4 (失败)", filterSelected)
+	}
+
+	// 页签切换
+	tt.Frame()
+	if err := tt.Click("闲时任务"); err != nil {
+		t.Fatalf("failed to click 闲时任务 tab: %v", err)
+	}
+	if tabSelected != 1 {
+		t.Errorf("tab callback got %d, want 1", tabSelected)
+	}
+
+	// 切到闲时页后渲染闲时任务行
+	tab = 1
+	tt.Frame()
+	if !tt.HasText("Refactor Utils") {
+		t.Fatalf("expected the off-peak task row after switching tab")
+	}
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("failed to click 编辑: %v", err)
+	}
+	if openedOffPeakID != "op_01" {
+		t.Errorf("expected op_01 opened, got %s", openedOffPeakID)
+	}
+	tt.Frame()
+	if err := tt.Click("取消排队"); err != nil {
+		t.Fatalf("failed to click 取消排队: %v", err)
+	}
+	if cancelledOffPeakID != "op_01" {
+		t.Errorf("expected op_01 cancelled, got %s", cancelledOffPeakID)
+	}
+
+	// 回到定时任务页，验证编辑 / 立即运行 / 暂停 / 删除四个入口
+	tab = 0
+	tt.Frame()
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatalf("failed to click 编辑: %v", err)
+	}
+	if openedID != "cron_01" {
+		t.Errorf("expected cron_01 opened, got %s", openedID)
+	}
+
+	tt.Frame()
 	if err := tt.Click("立即运行"); err != nil {
 		t.Fatalf("failed to click 立即运行: %v", err)
 	}
@@ -305,13 +368,56 @@ func TestComponents_AutomationView(t *testing.T) {
 	if deletedID != "cron_01" {
 		t.Errorf("expected cron_01 deleted, got %s", deletedID)
 	}
+}
 
-	// 闲时排队任务支持取消排队
-	tt.Frame()
-	if err := tt.Click("取消排队"); err != nil {
-		t.Fatalf("failed to click 取消排队: %v", err)
+// TestComponents_AutomationViewTerminalStates 验证终态任务不提供「立即运行/暂停」，
+// 失败任务提供「重新启动」（终态不可用 toggle 两步复活）。
+func TestComponents_AutomationViewTerminalStates(t *testing.T) {
+	now := time.Now()
+	failed := &automation.Automation{
+		ID: "cron_failed", Title: "Broken Task", Status: automation.StatusFailed,
+		Cron: "0 9 * * *", CreatedAt: now, LastError: "model not configured",
 	}
-	if cancelledOffPeakID != "op_01" {
-		t.Errorf("expected op_01 cancelled, got %s", cancelledOffPeakID)
+	completed := &automation.Automation{
+		ID: "cron_done", Title: "Finished Task", Status: automation.StatusCompleted,
+		Cron: "0 9 * * *", CreatedAt: now,
+	}
+
+	ranID := ""
+	restartedID := ""
+	tt := ui.NewTester(func(c *ui.Context) {
+		AutomationView(c, []*automation.Automation{failed, completed}, nil, AutomationListOptions{
+			Tab:           0,
+			PageTabLabels: []string{"定时任务", "闲时任务"},
+			Filter:        0,
+			FilterLabels:  []string{"全部", "进行中", "已暂停", "已完成", "失败"},
+		}, AutomationActions{
+			OnOpenCron:    func(string) {},
+			OnRunNow:      func(id string) { ranID = id },
+			OnTogglePause: func(string) {},
+			OnRestart:     func(id string) { restartedID = id },
+			OnDeleteCron:  func(string) {},
+		})
+	}, 900, 700)
+
+	tt.Frame()
+	if !tt.HasText("Broken Task") || !tt.HasText("Finished Task") {
+		t.Fatal("expected both terminal tasks rendered")
+	}
+	// 用精确定位而不是 HasText：状态胶囊文案「已完成 / 失败」与按钮文案会互相包含。
+	if _, ok := tt.Find("立即运行"); ok {
+		t.Error("terminal tasks must not offer 立即运行")
+	}
+	if _, ok := tt.Find("暂停"); ok {
+		t.Error("terminal tasks must not offer 暂停 (two-step revival)")
+	}
+	if err := tt.Click("重新启动"); err != nil {
+		t.Fatalf("failed task should offer 重新启动: %v", err)
+	}
+	if restartedID != "cron_failed" {
+		t.Errorf("restart callback got %q, want cron_failed", restartedID)
+	}
+	if ranID != "" {
+		t.Error("terminal tasks must not be triggered by run-now")
 	}
 }

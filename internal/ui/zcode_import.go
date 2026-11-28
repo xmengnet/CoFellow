@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -299,10 +300,12 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 
 		row.Children(func() {
 			// 三态勾选：控制该项目下的全部任务。
-			cb := ui.CheckboxStateBase(c, &state).Label("选择项目 " + b.Name)
-			cb.Children(func() { projectCheckboxFace(c, tk, state) })
-			if cb.Changed() {
-				app.ImportSelection.toggleBucketSessions(b, state == ui.CheckOn)
+			checked := state == ui.CheckOn
+			choice.Checkbox(c, &checked, "", choice.CheckboxProps{
+				Indeterminate: state == ui.CheckMixed,
+			}).Label("选择项目 " + b.Name)
+			if checked != (state == ui.CheckOn) {
+				app.ImportSelection.toggleBucketSessions(b, checked)
 			}
 
 			// 展开箭头：单独点击区域，避免和勾选冲突。
@@ -345,11 +348,9 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 					mrow.Background(tk.FillTertiary)
 				}
 				mrow.Children(func() {
-					memState := checkedOfBool(memOn)
-					cb := ui.CheckboxStateBase(c, &memState).Label("选择该项目记忆")
-					cb.Children(func() { projectCheckboxFace(c, tk, memState) })
-					if cb.Changed() {
-						app.ImportSelection.setMemory(b, memState == ui.CheckOn)
+					choice.Checkbox(c, &memOn, "", choice.CheckboxProps{}).Label("选择该项目记忆")
+					if memOn != app.ImportSelection.memoryOn(b) {
+						app.ImportSelection.setMemory(b, memOn)
 					}
 					display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
 						TextColor(tk.TextSecondary)
@@ -393,14 +394,14 @@ func (app *ChatApp) importSessionRow(c *ui.Context, tk *theme.Tokens, item zcode
 		} else if on {
 			state = ui.CheckOn
 		}
-		cb := ui.CheckboxStateBase(c, &state).Label("选择任务 " + item.Title)
+		checked := state == ui.CheckOn
+		cb := choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label("选择任务 " + item.Title)
 		if item.Imported {
 			cb.Disabled(true)
 		}
-		cb.Children(func() { projectCheckboxFace(c, tk, state) })
-		if cb.Changed() && !item.Imported {
+		if checked != (state == ui.CheckOn) && !item.Imported {
 			app.ImportSelection.ready()
-			if state == ui.CheckOn {
+			if checked {
 				app.ImportSelection.Sessions[item.ID] = true
 			} else {
 				delete(app.ImportSelection.Sessions, item.ID)
@@ -482,16 +483,9 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 				// 细粒度选择入口：引导页只放总开关，具体项目/任务去设置页。
 				if det.Found && (det.MemoryCount > 0 || det.SessionCount > 0) {
-					link := ui.ButtonBase(c).Height(24).Padding(0, 4).Radius(tk.BorderRadiusSM).
-						Cursor(ui.CursorPointer).Label("选择具体项目与任务")
-					link.Children(func() {
-						display.Text(c, "选择具体项目与任务…", display.TextProps{
-							FontSize: FontSmall, Type: display.TextSecondary,
-						})
-					})
-					if link.Hovered() {
-						link.Background(tk.FillTertiary)
-					}
+					link := action.Button(c, "选择具体项目与任务…", action.ButtonProps{
+						Variant: action.Text, Size: theme.Small,
+					}).Label("选择具体项目与任务")
 					if link.Clicked() {
 						app.completeOnboarding()
 						app.OpenSettings(SettingsSectionImport)
@@ -500,11 +494,9 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 				// 底部动作
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					skip := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
-						Cursor(ui.CursorPointer).Label("跳过引导")
-					skip.Children(func() {
-						display.Text(c, "跳过", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-					})
+					skip := action.Button(c, "跳过", action.ButtonProps{
+						Variant: action.Text, Size: theme.Middle,
+					}).Label("跳过引导")
 					if skip.Clicked() {
 						app.completeOnboarding()
 					}
@@ -646,15 +638,9 @@ func (app *ChatApp) importCheckbox(c *ui.Context, tk *theme.Tokens, label, hint 
 
 // importStartButton 渲染「开始使用」按钮：无数据可导时只结束引导。
 func (app *ChatApp) importStartButton(c *ui.Context, tk *theme.Tokens) {
-	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
-		Cursor(ui.CursorPointer).Label("开始使用").Background(tk.Primary)
-	if btn.Hovered() {
-		btn.Background(tk.PrimaryHover)
-	}
-	btn.Children(func() {
-		display.Text(c, "开始使用", display.TextProps{FontSize: FontBody, Strong: true}).
-			TextColor(tk.BgElevated)
-	})
+	btn := action.Button(c, "开始使用", action.ButtonProps{
+		Variant: action.Primary, Size: theme.Middle,
+	}).Label("开始使用")
 	if btn.Clicked() {
 		app.completeOnboarding()
 	}
@@ -662,23 +648,16 @@ func (app *ChatApp) importStartButton(c *ui.Context, tk *theme.Tokens) {
 
 // importActionButton 渲染导入/开始使用的主按钮。
 func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label string) {
-	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
+	shown := label
 	if app.ImportRunning {
-		btn.Background(tk.FillSecondary).Disabled(true)
-	} else {
-		btn.Background(tk.Primary)
+		shown = "正在导入…"
 	}
-	if btn.Hovered() && !app.ImportRunning {
-		btn.Background(tk.PrimaryHover)
+	btn := action.Button(c, shown, action.ButtonProps{
+		Variant: action.Primary, Size: theme.Middle,
+	}).Label(label)
+	if app.ImportRunning {
+		btn.Disabled(true)
 	}
-	btn.Children(func() {
-		fg := tk.BgElevated
-		if app.ImportRunning {
-			display.Text(c, "正在导入…", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-			return
-		}
-		display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: true}).TextColor(fg)
-	})
 
 	if !btn.Clicked() || app.ImportRunning {
 		return
@@ -760,22 +739,18 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			refresh := ui.ButtonBase(c).Height(32).Padding(0, 14).Radius(tk.BorderRadius).
-				Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label("重新检测")
-			refresh.Children(func() {
-				display.Text(c, "重新检测", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-			})
+			refresh := action.Button(c, "重新检测", action.ButtonProps{
+				Variant: action.Filled, Size: theme.Middle,
+			}).Label("重新检测")
 			if refresh.Clicked() {
 				app.RefreshZCodeDetection(true)
 			}
 
 			// 快捷选择：清空 / 全选记忆 / 全选任务。
 			if det.MemoryCount > 0 || det.SessionCount > 0 {
-				clear := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(tk.BorderRadius).
-					Cursor(ui.CursorPointer).Label("清空选择")
-				clear.Children(func() {
-					display.Text(c, "清空选择", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
-				})
+				clear := action.Button(c, "清空选择", action.ButtonProps{
+					Variant: action.Text, Size: theme.Middle,
+				}).Label("清空选择")
 				if clear.Clicked() {
 					app.ImportSelection.reset()
 				}

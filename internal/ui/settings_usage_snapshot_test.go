@@ -179,3 +179,128 @@ func TestUsagePageScrollShots(t *testing.T) {
 		t.Fatal("expected 其他模型 row for 7 models")
 	}
 }
+
+// TestUsageTrendCurveSnapshot 导出一张高窗口快照，让「每日 Token 趋势」
+// 完整落在首屏，便于人工确认曲线的平滑效果。
+func TestUsageTrendCurveSnapshot(t *testing.T) {
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	sess, err := store.CreateSession(".", "趋势样本")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	now := time.Now()
+	// 两条起伏明显的序列，刻意造峰谷来检验单调三次曲线。
+	seqA := []int{120, 60, 180, 40, 220, 90, 160}
+	seqB := []int{30, 150, 70, 190, 50, 130, 80}
+	for i := 0; i < len(seqA); i++ {
+		day := now.AddDate(0, 0, -(len(seqA) - 1 - i))
+		if err := store.RecordTurnUsage(sess.ID, types.TurnUsageRecord{
+			TurnID:      fmt.Sprintf("curve-%d", i),
+			StartedAt:   day.Add(-time.Minute),
+			CompletedAt: day,
+			TotalTokens: seqA[i] + seqB[i],
+			Steps: []types.StepUsage{
+				{StartedAt: day, ModelID: "model-a", TotalTokens: seqA[i]},
+				{StartedAt: day, ModelID: "model-b", TotalTokens: seqB[i]},
+			},
+		}); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.OpenSettings(SettingsSectionUsage)
+	st := &app.SettingsDraft.UsageStats
+	st.setRange(usage.Range7d)
+	app.startUsageScan(st)
+	waitScanDone(t, st)
+
+	tt := ui.NewTesterWith(app.View, 1180, 1500, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(30 * time.Millisecond)
+	tt.Frame()
+	if img := tt.Image(); img != nil {
+		savePNG(t, filepath.Join(os.TempDir(), "cofellow_usage_trend.png"), img)
+	}
+	if !tt.HasText("每日 Token 趋势") {
+		t.Fatal("trend section missing")
+	}
+
+	// 悬停到第 3 天：应出现指示线、数据点与数值浮层（日期 + 合计）。
+	start := now.AddDate(0, 0, -(len(seqA) - 1))
+	firstLabel := shortDate(start.Format("2006-01-02"))
+	lastLabel := shortDate(start.AddDate(0, 0, len(seqA)-1).Format("2006-01-02"))
+	midLabel := shortDate(start.AddDate(0, 0, 2).Format("2006-01-02"))
+
+	first, okFirst := tt.Find(firstLabel)
+	last, okLast := tt.Find(lastLabel)
+	if !okFirst || !okLast {
+		t.Fatalf("x-axis labels missing: %q=%v %q=%v", firstLabel, okFirst, lastLabel, okLast)
+	}
+	chartLeft, chartRight := first.X, last.X+last.W
+	hoverX := chartLeft + (chartRight-chartLeft)*2/float32(len(seqA)-1)
+	tt.Move(hoverX, first.Y-40)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText(midLabel) || !tt.HasText("合计") {
+		t.Fatalf("hover tooltip missing: date=%q hub=%v", midLabel, tt.HasText("合计"))
+	}
+	if img := tt.Image(); img != nil {
+		savePNG(t, filepath.Join(os.TempDir(), "cofellow_usage_trend_hover.png"), img)
+	}
+}
+
+// TestUsageEstimatedNoteSnapshot 导出含估算轮次的摘要条，核对「有 N 轮没有
+// 返回实际用量」这条说明的实际文案与换行。
+func TestUsageEstimatedNoteSnapshot(t *testing.T) {
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	sess, err := store.CreateSession(".", "估算样本")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	now := time.Now()
+	records := []types.TurnUsageRecord{
+		{TurnID: "real", StartedAt: now.Add(-2 * time.Minute), CompletedAt: now.Add(-time.Minute),
+			Status: types.TurnUsageCompleted, InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500,
+			CachedTokens: 800, Steps: []types.StepUsage{{
+				StartedAt: now.Add(-2 * time.Minute), ModelID: "model-a",
+				InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500, CachedTokens: 800,
+			}}},
+		{TurnID: "estimated", StartedAt: now.Add(-time.Hour), CompletedAt: now.Add(-time.Hour),
+			Status: types.TurnUsageCompleted, InputTokens: 900, TotalTokens: 900, Estimated: true,
+			Steps: []types.StepUsage{{
+				StartedAt: now.Add(-time.Hour), ModelID: "model-a",
+				InputTokens: 900, TotalTokens: 900, Estimated: true,
+			}}},
+	}
+	for _, rec := range records {
+		if err := store.RecordTurnUsage(sess.ID, rec); err != nil {
+			t.Fatalf("record %s: %v", rec.TurnID, err)
+		}
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.OpenSettings(SettingsSectionUsage)
+	st := &app.SettingsDraft.UsageStats
+	st.setRange(usage.Range7d)
+	app.startUsageScan(st)
+	waitScanDone(t, st)
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(30 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText("有 1 轮模型接口没有返回实际用量：这些轮的 token 按字数估算后计入总量；缓存命中率只用其余有真实用量的轮次计算。") {
+		t.Fatal("estimated note missing or reworded without updating the test")
+	}
+	if img := tt.Image(); img != nil {
+		savePNG(t, filepath.Join(os.TempDir(), "cofellow_usage_estimated.png"), img)
+	}
+}

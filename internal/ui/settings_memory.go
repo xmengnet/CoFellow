@@ -13,6 +13,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/field"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -101,7 +102,8 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 		settingsGroup(c, "存储位置", "记忆按项目哈希隔离保存在本机，不会上传到远端", func() {
 			app.settingsInfoRow(c, tk, "记忆根目录", config.MemoriesDir())
 
-			openBtn := action.Button(c, "在文件管理器中打开", action.ButtonProps{Size: theme.Middle})
+			openBtn := action.Button(c, "在文件管理器中打开", action.ButtonProps{Size: theme.Middle}).
+				AlignSelf(ui.Start)
 			if openBtn.Clicked() {
 				openInFileManager(config.MemoriesDir())
 			}
@@ -128,11 +130,11 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 
 	settingsSectionHeading(c, "已保存的工作区记忆", "选择一个项目查看它保存的全部记忆；列表只读，可打开文件或定位目录。", func() {
 		if len(st.Catalog) == 0 {
-			ui.Column(c).FillWidth().Padding(32).AlignItems(ui.Center).Gap(8).
-				Radius(tk.BorderRadiusLG).Border(1, tk.BorderSecondary).Children(func() {
-				display.Icon(c, lucide.Brain(), display.IconProps{Size: 20}).TextColor(tk.TextTertiary)
-				display.Text(c, "暂无已保存的工作区记忆", display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall,
+			ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).
+				Border(1, tk.BorderSecondary).Children(func() {
+				display.Empty(c, display.EmptyProps{
+					Icon:  lucide.Brain(),
+					Title: "暂无已保存的工作区记忆",
 				})
 			})
 			return
@@ -164,10 +166,11 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 
 		visible := filterMemoryFiles(ws.Files, st.Query)
 		if len(visible) == 0 {
-			ui.Column(c).FillWidth().Padding(28).AlignItems(ui.Center).Gap(6).
-				Radius(10).Border(1, tk.BorderSecondary).Children(func() {
-				display.Text(c, "没有匹配的记忆文件", display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall,
+			ui.Column(c).FillWidth().Radius(10).
+				Border(1, tk.BorderSecondary).Children(func() {
+				display.Empty(c, display.EmptyProps{
+					Icon:  lucide.FileSearch(),
+					Title: "没有匹配的记忆文件",
 				})
 			})
 			return
@@ -188,7 +191,7 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 
 			for i := range visible {
 				if i > 0 {
-					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+					layout.Divider(c, layout.DividerProps{})
 				}
 				app.renderMemoryFileRow(c, tk, visible[i], now)
 			}
@@ -214,13 +217,15 @@ const (
 //
 // 为什么不用 field.Select：它的弹层只设了 MaxHeight 而没有滚动容器，
 // 选项一多就整片溢出面板（36 个项目时有 21 个落到窗口外，2026-11-26 报障）。
-// 这里用 ui.PopoverBase 自建一层，显式给宽度上限、限高与 ui.Scroll，
+// 这里用 ui.PopoverBase 自建一层，显式给宽度上限、限高与 layout.ScrollArea，
 // 再加一个只在弹层里出现的搜索框——项目多到需要滚的时候，滚动本身就不够用了。
 func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState, ws *memoryWorkspace) {
-	trigger := ui.ButtonBase(c).Width(memoryWorkspacePickerWidth).MinHeight(32).Padding(0, 11).
-		Radius(tk.BorderRadius).AlignItems(ui.Center).Gap(8).
-		Cursor(ui.CursorPointer).Label("选择记忆项目")
-	styleMemoryPickerTrigger(trigger, tk, st.PickerOpen)
+	trigger := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Filled, Size: theme.Middle,
+	}).Width(memoryWorkspacePickerWidth).Label("选择记忆项目")
+	if st.PickerOpen {
+		trigger.Background(tk.FillSecondary)
+	}
 
 	trigger.Children(func() {
 		display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).
@@ -242,11 +247,11 @@ func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens,
 
 	ui.PopoverBase(c, trigger, &st.PickerOpen, func(panel ui.Element) {
 		panel.AttachTo(trigger, ui.AnchorBottomStart, ui.AnchorTopStart).
-			Margin(6, 0, 0, 0).AttachedOrigin().
-			Width(memoryWorkspacePopupWidth).
-			Radius(tk.BorderRadiusLG).Background(tk.BgElevated).
-			Border(1, tk.BorderSecondary).Padding(6).Gap(4)
-		tk.Elevate(panel, theme.BoxShadowSecondary)
+			Margin(6, 0, 0, 0).AttachedOrigin()
+		styleSettingsPopover(panel, tk, settingsPopoverStyle{
+			Width: memoryWorkspacePopupWidth,
+			Gap:   4,
+		})
 
 		panel.Children(func() {
 			// 搜索框始终显示：按需出现会让弹层高度跳变，也让「找不到某项」更难发现。
@@ -267,15 +272,13 @@ func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens,
 				return
 			}
 
-			ui.Scroll(c).Vertical().FillWidth().
-				MaxHeight(memoryWorkspacePopupMaxHeight).
-				Children(func() {
-					ui.Column(c).FillWidth().Gap(1).Children(func() {
-						for _, item := range matched {
-							app.renderMemoryWorkspaceOption(c, tk, st, item)
-						}
-					})
+			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+				ui.Column(c).FillWidth().Gap(1).Children(func() {
+					for _, item := range matched {
+						app.renderMemoryWorkspaceOption(c, tk, st, item)
+					}
 				})
+			}).FillWidth().MaxHeight(memoryWorkspacePopupMaxHeight)
 		})
 	})
 }
@@ -321,14 +324,6 @@ func memoryWorkspaceOptionDetail(item memoryWorkspace) string {
 		return item.Path
 	}
 	return fmt.Sprintf("%d 条记忆", len(item.Files))
-}
-
-// styleMemoryPickerTrigger 触发器外观，与 field.Select 的 InputFilled 对齐。
-func styleMemoryPickerTrigger(el ui.Element, tk *theme.Tokens, open bool) {
-	el.Background(tk.FillTertiary).Border(1, ui.Transparent).TextColor(tk.Text)
-	if open || el.Hovered() {
-		el.Background(tk.FillSecondary)
-	}
 }
 
 // filterMemoryWorkspaces 按名称与路径过滤项目，保持原有顺序（更新时间倒序）。
@@ -409,7 +404,9 @@ func (app *ChatApp) reloadMemoryCatalog(st *MemoryManagerState) {
 		return
 	}
 
-	currentHash := store.ComputeProjectHash(app.resolveCurrentWorkspaceRoot())
+	// 记忆库按项目主目录哈希；worktree 会话要回溯到源仓库，
+	// 否则设置页会对每个 worktree 列出一份空白记忆。
+	currentHash := store.ComputeProjectHash(app.resolveCurrentProjectRoot())
 	if _, ok := memoryCatalogItem(catalog, currentHash); ok {
 		st.SelectedWorkspace = currentHash
 		return

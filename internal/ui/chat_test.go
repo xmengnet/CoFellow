@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"encoding/base64"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -244,5 +246,130 @@ func TestChatApp_PlanModeApprovalAndReject(t *testing.T) {
 	}
 	if app.StatusMessage != "Plan approved" {
 		t.Fatalf("unexpected status message: %s", app.StatusMessage)
+	}
+}
+
+// TestChatApp_ToolCardShowsArtifactChip 工具卡要把产物（截图/文件）渲染成可点条目，
+// 不再只有一段文本输出。
+func TestChatApp_ToolCardShowsArtifactChip(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	toolItem := &ToolDisplayItem{
+		ToolCallID: "call_artifact_01",
+		ToolName:   "screenshot",
+		State:      types.ToolStateCompleted,
+		Output:     "saved screenshot",
+		Artifacts: []types.ToolArtifact{{
+			ID:    "a1",
+			Kind:  "file",
+			Path:  "/tmp/report.pdf",
+			Name:  "report.pdf",
+			MIME:  "application/pdf",
+			Bytes: 2048,
+			Label: "验收报告",
+		}},
+	}
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:    1,
+		Role:  types.RoleAssistant,
+		Text:  "已完成。",
+		Tools: []*ToolDisplayItem{toolItem},
+		Done:  true,
+	})
+
+	tt := ui.NewTester(app.View, 900, 700)
+	tt.Frame()
+	if !tt.HasText("验收报告") {
+		t.Fatal("artifact label must be visible in the tool card")
+	}
+	if !tt.HasText("2.0 KB") {
+		t.Fatal("artifact size must be visible in the tool card")
+	}
+}
+
+// TestChatApp_ToolCardRendersImageArtifactThumbnail 图片产物要能解码出缩略图，
+// 不能因为坏文件/解码失败把整张卡片打崩。
+func TestChatApp_ToolCardRendersImageArtifactThumbnail(t *testing.T) {
+	dir := t.TempDir()
+	// 1x1 PNG（透明像素）。
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	path := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(path, pngBytes, 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Text: "截图完成",
+		Tools: []*ToolDisplayItem{{
+			ToolCallID: "call_shot",
+			ToolName:   "browser",
+			State:      types.ToolStateCompleted,
+			Output:     "saved",
+			Artifacts: []types.ToolArtifact{{
+				ID: "a1", Kind: "image", Path: path, Name: "shot.png",
+				MIME: "image/png", Bytes: int64(len(pngBytes)), Label: "页面截图",
+			}},
+		}},
+		Done: true,
+	})
+
+	tt := ui.NewTester(app.View, 900, 700)
+	tt.Frame()
+	if !tt.HasText("页面截图") {
+		t.Fatal("image artifact label must be visible")
+	}
+}
+
+// TestChatApp_TurnMediaGalleryShowsToolImages 轮末图片汇总：
+// 本轮工具产生的图片必须固定显示在消息最下面，即使工具卡所在的折叠区收起。
+func TestChatApp_TurnMediaGalleryShowsToolImages(t *testing.T) {
+	dir := t.TempDir()
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	var artifacts []types.ToolArtifact
+	for _, name := range []string{"shot-a.png", "shot-b.png"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, pngBytes, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		artifacts = append(artifacts, types.ToolArtifact{
+			ID: name, Kind: "image", Path: path, Name: name,
+			MIME: "image/png", Bytes: int64(len(pngBytes)), Label: name,
+		})
+	}
+	// 非图片产物不应进入图片汇总。
+	artifacts = append(artifacts, types.ToolArtifact{
+		ID: "report", Kind: "file", Path: filepath.Join(dir, "report.pdf"),
+		Name: "report.pdf", MIME: "application/pdf", Bytes: 10,
+	})
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Text: "两轮截图完成",
+		Tools: []*ToolDisplayItem{{
+			ToolCallID: "call_shot", ToolName: "browser",
+			State: types.ToolStateCompleted, Artifacts: artifacts,
+		}},
+		Done: true,
+	})
+
+	tt := ui.NewTester(app.View, 1100, 900)
+	tt.Frame()
+	if !tt.HasText("本轮图片") {
+		t.Fatal("turn media gallery header missing")
+	}
+	if !tt.HasText("shot-a.png") || !tt.HasText("shot-b.png") {
+		t.Fatal("image labels missing from the turn gallery")
 	}
 }

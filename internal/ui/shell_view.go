@@ -32,6 +32,10 @@ import (
 //   - 任务项：相对时间、置顶标记、右键菜单（置顶/复制ID/删除）与“显示更多”；
 //   - 底部状态栏。
 
+// sidebarTaskPreviewLimit 侧栏任务列表默认展示条数（项目节点下与「任务」区共用）。
+// 超出部分通过「显示更多」展开，对齐原版 ProjectTaskRows 的 pageSize=5。
+const sidebarTaskPreviewLimit = 5
+
 // formatRelativeTime 格式化相对时间，精确对齐侧栏显示（如 22分、23分、11小时、昨天、2天前）
 func formatRelativeTime(t time.Time) string {
 	if t.IsZero() {
@@ -114,8 +118,20 @@ func (app *ChatApp) topBarBrand(c *ui.Context) {
 	})
 }
 
-// topBarTitle 顶栏中段：会话标题与 sessionID，同时充当窗口拖拽区。
+// topBarModelChipMaxWidth 顶栏模型胶囊的最大宽度（DIP）。
+// 窄窗口下动作区能占掉一半以上，160 既放得下常见模型 ID，
+// 又不至于把会话标题压到只剩几个字；超出部分省略，悬停可看全名。
+const topBarModelChipMaxWidth float32 = 160
+
+// topBarSessionIDMaxWidth 顶栏 sessionID 的最大宽度（DIP）：单行省略，
+// 避免长 ID 在窄窗口里折行。
+const topBarSessionIDMaxWidth float32 = 260
+
+// topBarTitle 顶栏中段：会话标题与元信息（sessionID + 模型），同时充当窗口拖拽区。
 // 插件市场（ActiveTab==3）自带大标题与动作栏，这里只保留拖拽区，避免标题重复。
+//
+// 标题独占第一行，模型胶囊和 sessionID 一起放第二行：两者都是元信息，
+// 挤在标题行里会互相抢宽度——长标题 + 长模型名时模型名只能折行。
 func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Gap(2).
@@ -123,25 +139,37 @@ func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 		if app.ActiveTab == 3 {
 			return
 		}
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-			modelLabel := app.CurrentModelLabel
-			if modelLabel == "" || modelLabel == "选择模型" {
-				modelLabel = app.CurrentModel
+		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+
+		modelLabel := app.CurrentModelLabel
+		if modelLabel == "" || modelLabel == "选择模型" {
+			modelLabel = app.CurrentModel
+		}
+		if sessionID == "" && modelLabel == "" {
+			return
+		}
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			if sessionID != "" {
+				// 单行截断：窗口窄时 ID 也不许折行撑破 48px 标题栏。
+				display.Text(c, sessionID, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Code: true, Rows: 1,
+				}).MaxWidth(topBarSessionIDMaxWidth)
 			}
 			if modelLabel != "" {
-				ui.Row(c).Height(18).Padding(0, 6).Radius(9).
-					Background(tk.FillTertiary).AlignItems(ui.Center).Gap(4).Children(func() {
+				// 模型名（如 deepseek-v4.1-flash）必须单行 + 宽度上限，
+				// 超出省略；悬停看全名。
+				chip := ui.Row(c).Height(18).Shrink(0).Padding(0, 6).Radius(9).
+					Background(tk.FillTertiary).AlignItems(ui.Center).Gap(4)
+				chip.Children(func() {
 					display.Text(c, modelLabel, display.TextProps{
 						Type:     display.TextSecondary,
 						FontSize: FontCaption,
-					})
+						Rows:     1,
+					}).MaxWidth(topBarModelChipMaxWidth)
 				})
+				overlay.Tooltip(c, chip, modelLabel, overlay.TooltipProps{Placement: overlay.Bottom})
 			}
 		})
-		if sessionID != "" {
-			display.Text(c, sessionID, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Code: true})
-		}
 	})
 }
 
@@ -243,14 +271,25 @@ func (app *ChatApp) detailsToggle(c *ui.Context) {
 	// 所以这里不传 Tip，单独挂。
 	overlay.Tooltip(c, trigger, "任务详情", overlay.TooltipProps{Placement: overlay.Bottom})
 
-	// 用 PopoverBase 而不是 overlay.Popover：后者自带 12px 内边距、圆角、底色，
-	// 并且已经用 Elevate 画了 1px 描边；再在内容里叠一层 Border + Elevate 就会
-	// 出现双层边框和双层阴影。这里只保留一份表面，与 composer 弹层同一套皮肤。
+	// 表面由这里独占一份（底色 + 1px 描边 + 阴影）：不能再叠 overlay.Popover，
+	// 它自带 12px 内边距、圆角、底色与 Elevate 描边，叠加后会出现双层边框和
+	// 双层阴影。与 composer 弹层同一套皮肤。
 	if trigger.Clicked() {
 		app.DetailsOpen = !app.DetailsOpen
+		if !app.DetailsOpen {
+			// 用户手动收起后，本轮内不再因 TodoWrite 自动展开（见 AppendToolStartFor）。
+			app.DetailsAutoSuppressed = true
+		}
 	}
-	ui.PopoverBase(c, trigger, &app.DetailsOpen, func(panel ui.Element) {
-		panel.AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+	// 常驻浮层：不用 PopoverBase —— 它的既定语义是「点面板外任意位置或按 Esc
+	// 就收起」。本面板要求只有再次点击同一个开关按钮才收起，点击别处继续正常
+	// 操作、面板一直展示，因此直接放进 Overlay。Overlay 面板自带命中区，
+	// 点在面板上不会穿透到下面的对话。
+	if !app.DetailsOpen {
+		return
+	}
+	ui.Overlay(c, func() {
+		panel := ui.Box(c).AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).
 			Margin(6, 0, 0, 0).AttachedOrigin().
 			Width(300).Padding(6).Gap(2).Radius(tk.BorderRadius).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
@@ -319,8 +358,7 @@ func (app *ChatApp) currentTodosLocked() []TodoItemParsed {
 		for j := len(msg.Parts) - 1; j >= 0; j-- {
 			part := msg.Parts[j]
 			if part.Kind == PartTool && part.Tool != nil {
-				name := strings.ToLower(part.Tool.ToolName)
-				if name == "todowrite" || strings.HasSuffix(name, ":todowrite") || strings.Contains(name, "todo") {
+				if isTodoToolName(part.Tool.ToolName) {
 					todos := parseTodoInput(part.Tool.Input)
 					if len(todos) == 0 {
 						todos = parseTodoInput(part.Tool.Output)
@@ -335,8 +373,7 @@ func (app *ChatApp) currentTodosLocked() []TodoItemParsed {
 		for j := len(msg.Tools) - 1; j >= 0; j-- {
 			t := msg.Tools[j]
 			if t != nil {
-				name := strings.ToLower(t.ToolName)
-				if name == "todowrite" || strings.HasSuffix(name, ":todowrite") || strings.Contains(name, "todo") {
+				if isTodoToolName(t.ToolName) {
 					todos := parseTodoInput(t.Input)
 					if len(todos) == 0 {
 						todos = parseTodoInput(t.Output)
@@ -469,6 +506,25 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	})
 	if changesRow.Clicked() {
 		app.OpenChangesTab()
+		app.DetailsOpen = false
+	}
+
+	// 图谱行：打开该工作区的 Git 提交图谱（与原版详情区入口一致）。
+	graphRow := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
+	if graphRow.Hovered() {
+		graphRow.Background(tk.FillTertiary)
+	}
+	graphRow.Children(func() {
+		display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "Git 图谱", display.TextProps{FontSize: FontBody})
+		ui.Spacer(c)
+		display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextTertiary)
+	})
+	if graphRow.Clicked() {
+		app.OpenGitGraphForPath(workspacePath)
 		app.DetailsOpen = false
 	}
 
@@ -781,6 +837,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				app.renderBuddySection(c, sessions, currentID)
 				app.sidebarRenderTaskViews(c, sessions, currentID)
 			})
 		})
@@ -797,6 +854,9 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			})
 		})
 		ui.Spacer(c)
+		// 手机远控图标与设置齿轮并排：两者都是「本机能力」入口，
+		// 放在同一行符合原版 ZCode 的信息架构（先看远控状态，再进设置）。
+		app.renderSidebarRemoteIcon(c, tk)
 		if action.ActionIcon(c, lucide.Settings(), action.ActionIconProps{
 			Size:  theme.Small,
 			Title: "应用设置 (Settings)",
@@ -813,7 +873,8 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 	// 折叠/展开头部
 	head := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Radius(4).
 		AlignItems(ui.Center).Gap(4)
-	if head.Hovered() {
+	hovered := head.Hovered()
+	if hovered {
 		head.Background(tk.FillTertiary)
 	}
 	head.Children(func() {
@@ -831,7 +892,10 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 
 		ui.Spacer(c)
 
-		// 快捷操作：折叠/展开全部项目（同一按钮切换）与 新建项目 (+)
+		// 快捷操作只在悬停时出现：折叠/展开全部项目（同一按钮切换）与 新建项目 (+)。
+		if !hovered {
+			return
+		}
 		// 原版 Fold 按钮是「有展开项就全收起，全收起再点就全展开」，图标随之切换。
 		anyExpanded := app.AnyProjectExpanded()
 		foldIcon := lucide.ChevronsDownUp()
@@ -893,7 +957,12 @@ func (app *ChatApp) projectsWithOrphansLocked(sessionProjects map[string][]sessi
 		}
 		orphans = append(orphans, &ProjectItem{ID: id, Name: id, Path: path})
 	}
-	return append(known, orphans...)
+	list := append(known, orphans...)
+	// 置顶区在列表顶部，组内保持项目自己的基础顺序（内存顺序）。
+	// LoadProjects 已按 sort_order 还原基础顺序；这里再排一次是为了让右键「置顶」
+	// 在当前这一帧就改变位置，而不是等重启后从数据库读回新顺序。
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Pinned && !list[j].Pinned })
+	return list
 }
 
 // renderTasksSection 渲染「任务」分类
@@ -903,7 +972,8 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 	// 折叠/展开头部
 	head := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Radius(4).
 		AlignItems(ui.Center).Gap(4)
-	if head.Hovered() {
+	hovered := head.Hovered()
+	if hovered {
 		head.Background(tk.FillTertiary)
 	}
 	head.Children(func() {
@@ -921,6 +991,10 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 
 		ui.Spacer(c)
 
+		// 新建任务只在悬停时出现，避免常驻的 + 图标干扰阅读。
+		if !hovered {
+			return
+		}
 		if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
 			Size:  theme.Small,
 			Title: "新建任务",
@@ -956,7 +1030,7 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 			return
 		}
 
-		limit := 5
+		limit := sidebarTaskPreviewLimit
 		displaySessions := standalone
 		if len(standalone) > limit && !app.ShowMoreTasks {
 			displaySessions = standalone[:limit]
@@ -987,22 +1061,50 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 	})
 }
 
-// workspacePathForSession 返回任务所属的工作区路径。
-// 规则（对齐原版项目/任务归属）：
-//   - 会话归属某个项目时，使用项目创建时绑定的物理路径（Project.Path），
-//     不再根据进程 cwd 或 .git 目录去猜测；
+// workspacePathForSession 返回任务所属的**执行目录**（工具、终端、Git 面板的基准）。
+//
+// 规则（对齐「worktree 只是会话 cwd」模型）：
+//   - worktree 任务：会话的 WorkspacePath 就是 worktree 里的 cwd，必须原样使用；
+//     不能用项目路径覆盖，否则工具会去改主 checkout；
+//   - 普通任务归属项目时，使用项目创建时绑定的物理路径（Project.Path）；
 //   - 独立任务使用会话自身记录的工作区路径；
-//   - 仅当会话没有记录路径（"." 或空）时，才回退到进程启动目录。
+//   - 仅当会话没有记录路径（"." 或空）时，才回退到默认工作区。
+//
+// 注意：项目身份/记忆库不走这个函数，见 projectPathForSession。
 func (app *ChatApp) workspacePathForSession(s session.SessionMeta) string {
-	if s.ProjectID != "" {
-		if p := app.GetProject(s.ProjectID); p != nil && strings.TrimSpace(p.Path) != "" {
-			return p.Path
+	if root := strings.TrimSpace(s.WorktreeRoot); root != "" {
+		if cwd := strings.TrimSpace(s.WorkspacePath); cwd != "" && cwd != "." {
+			return cwd
 		}
+		// 理论上不会发生（建会话时两者一起写）；回退到 worktree 根而不是项目目录，
+		// 避免让工具去改主 checkout。
+		return root
 	}
 	if p := strings.TrimSpace(s.WorkspacePath); p != "" && p != "." {
 		return p
 	}
+	if s.ProjectID != "" {
+		if proj := app.GetProject(s.ProjectID); proj != nil && strings.TrimSpace(proj.Path) != "" {
+			return proj.Path
+		}
+	}
 	return config.DefaultWorkspaceDir()
+}
+
+// projectPathForSession 返回任务的**项目主目录**（记忆库、项目设置与权限的归属）。
+//
+// worktree 任务与普通任务的区别正在这里：执行目录可能是 worktree，
+// 但记忆/设置必须仍然落在源仓库上，否则每个 worktree 都会有一份空白记忆。
+func (app *ChatApp) projectPathForSession(s session.SessionMeta) string {
+	if root := strings.TrimSpace(s.ProjectRoot); root != "" {
+		return root
+	}
+	if s.ProjectID != "" {
+		if proj := app.GetProject(s.ProjectID); proj != nil && strings.TrimSpace(proj.Path) != "" {
+			return proj.Path
+		}
+	}
+	return app.workspacePathForSession(s)
 }
 
 // renderTaskItemRow 渲染单个任务行，支持 1:1 对齐原版的右键菜单、高亮态、时间戳、悬停快捷归档与置顶标记
@@ -1027,6 +1129,10 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	// 子菜单条目来自真实会话的 GroupID（SidebarGroupOptions），并带「新建分组…」；
 	// 规范：docs/ui/sidebar-task-groups-spec.md。
 	app.taskContextMenu(c, itemRow, s, tk)
+
+	// 悬停卡片：整行是触发器，鼠标停留后在行右侧展开工作区/路径/最近活动/分支。
+	// 按项目、置顶、按分组、最近更新、按未读五种视图共用这一处渲染。
+	app.taskRowHoverCard(c, itemRow, s, tk)
 
 	itemRow.Children(func() {
 		// 运行中指示：该会话正在执行一轮。
@@ -1053,6 +1159,8 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			forkIcon.TextColor(tk.TextTertiary)
 			overlay.Tooltip(c, forkIcon, "从其他会话分支", overlay.TooltipProps{})
 		}
+		// 伙伴来源标记：由伙伴 SendToSession 开出的任务显示一个小机器人图标。
+		app.buddySourceBadge(c, s.ID, tk)
 
 		textProps := display.TextProps{FontSize: FontBody, Rows: 1}
 		if !isSelected {
@@ -1075,6 +1183,9 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			}
 			display.Text(c, title, textProps).FontWeight(500)
 		})
+
+		// worktree 标识：常驻显示（不随悬停切换成归档图标），悬停出信息面板。
+		app.renderWorktreeBadge(c, s, tk)
 
 		// 靠右：归档二次确认 > 悬停归档图标 > 相对时间
 		if app.ArchiveConfirmID == s.ID {
@@ -1238,7 +1349,14 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 
 			menuDivider(c, tk)
 
-			// 4. 物理删除（不可恢复）：走确认弹窗，与归档（软隐藏）区分开。
+			// 4. 调用轨迹：在右侧面板查看该任务的模型调用、工具往返与用量。
+			if menuRow(c, m.Item(), tk, "查看调用轨迹", lucide.Route(), "", false) {
+				app.OpenTraceTab(s.ID, s.Title)
+			}
+
+			menuDivider(c, tk)
+
+			// 5. 物理删除（不可恢复）：走确认弹窗，与归档（软隐藏）区分开。
 			if menuRow(c, m.Item(), tk, "删除任务", lucide.Trash2(), "", true) {
 				app.RequestDeleteSession(s.ID)
 			}
@@ -1409,10 +1527,39 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 
 		// 展开时缩进渲染该项目下的会话；空项目不写占位文案，保持列表克制
 		// （原版项目节点展开后没有任务时同样不渲染空行）。
+		//
+		// 任务多时默认只显示前 sidebarTaskPreviewLimit 条（对齐原版 ProjectTaskRows
+		// 的 pageSize=5），底部「显示更多 / 收起」切换全部与预览。
 		if isExpanded && len(pSessions) > 0 {
 			ui.Column(c).FillWidth().Padding(2, 0, 4, 12).Gap(2).Children(func() {
-				for _, s := range pSessions {
+				showAll := app.IsProjectTasksShowAll(p.ID)
+				visible := pSessions
+				if len(pSessions) > sidebarTaskPreviewLimit && !showAll {
+					visible = pSessions[:sidebarTaskPreviewLimit]
+				}
+				for _, s := range visible {
 					app.renderTaskItemRow(c, s, currentID == s.ID, tk)
+				}
+
+				if len(pSessions) > sidebarTaskPreviewLimit {
+					moreRow := ui.Row(c).FillWidth().Height(26).Padding(0, 8).
+						Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+					if moreRow.Hovered() {
+						moreRow.Background(tk.FillTertiary)
+					}
+					moreRow.Children(func() {
+						label := "显示更多"
+						if showAll {
+							label = "收起"
+						}
+						display.Text(c, label, display.TextProps{
+							Type:     display.TextSecondary,
+							FontSize: FontSmall,
+						})
+					})
+					if moreRow.Clicked() {
+						app.SetProjectTasksShowAll(p.ID, !showAll)
+					}
 				}
 			})
 		}
@@ -1432,10 +1579,24 @@ func (app *ChatApp) handleProjectContextMenuAction(c *ui.Context, p *ProjectItem
 		openInFileManager(p.Path)
 		app.StatusMessage = "已在文件管理器中打开: " + p.Path
 	case "edit_project":
-		app.StatusMessage = "编辑项目: " + p.Name
+		app.OpenEditProject(p.ID)
 	case "pin_project":
+		// 置顶是项目清单的事实，必须落盘；只改内存会让下次启动又回到原顺序。
+		// 保存后侧栏下一次渲染就会把它排到置顶区（projectsWithOrphansLocked）。
+		app.mu.Lock()
 		p.Pinned = !p.Pinned
-		app.StatusMessage = "已切换项目置顶: " + p.Name
+		projects := append([]*ProjectItem(nil), app.Projects...)
+		pinned := p.Pinned
+		app.mu.Unlock()
+		if err := SaveProjects(projects); err != nil {
+			app.StatusMessage = "项目置顶保存失败: " + err.Error()
+			break
+		}
+		if pinned {
+			app.StatusMessage = "已置顶项目: " + p.Name
+		} else {
+			app.StatusMessage = "已取消置顶: " + p.Name
+		}
 	case "delete_project":
 		app.RemoveProject(p.ID)
 	case "manage_projects":
@@ -1475,150 +1636,6 @@ func (app *ChatApp) renderRenameModal(c *ui.Context) {
 					app.RenameSession(app.RenamingTaskID, title)
 				}
 				app.RenameModalOpen = false
-			}
-		})
-	})
-}
-
-// renderCreateCronModal 渲染「新建定时任务」弹窗（标题、指令、执行周期、是否循环）。
-func (app *ChatApp) renderCreateCronModal(c *ui.Context) {
-	if !app.CreateCronModalOpen {
-		return
-	}
-	tk := theme.TokensOf(c)
-
-	// 周期快捷选项：分钟数 -> 展示文案
-	intervalOptions := []struct {
-		minutes int
-		label   string
-	}{
-		{15, "15 分钟"},
-		{30, "30 分钟"},
-		{60, "1 小时"},
-		{360, "6 小时"},
-		{1440, "每天"},
-	}
-
-	appModal(c, &app.CreateCronModalOpen, 460, func() {
-		display.Text(c, "新建定时任务", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "按固定间隔周期性执行指定指令，执行记录会保留在卡片上。", display.TextProps{
-			Type:     display.TextSecondary,
-			FontSize: FontSmall,
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "任务标题", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.TextInput(c, &app.NewCronTitle).FillWidth().Height(34).
-				Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.Border).Placeholder("例如：每日代码巡检")
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "任务指令（发送给 Agent 的完整 Prompt）", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.TextArea(c, &app.NewCronPrompt).FillWidth().Height(96).
-				Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.Border).AutoFocus()
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "执行间隔", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.Row(c).Gap(8).Children(func() {
-				for _, opt := range intervalOptions {
-					o := opt
-					selected := app.NewCronInterval == o.minutes
-					bg := tk.FillTertiary
-					fg := tk.Text
-					if selected {
-						bg = tk.Primary
-						fg = tk.PrimaryForeground
-					}
-					btn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(14).
-						Background(bg).Cursor(ui.CursorPointer)
-					btn.Children(func() {
-						ui.Text(c, o.label).FontSize(FontSmall).Bold().TextColor(fg)
-					})
-					if btn.Clicked() {
-						app.NewCronInterval = o.minutes
-					}
-				}
-			})
-		})
-
-		ui.Checkbox(c, &app.NewCronRecurring, "循环重复执行（关闭则仅执行一次）")
-
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
-				app.CreateCronModalOpen = false
-			}
-			if action.Button(c, "创建", action.ButtonProps{Variant: action.Primary}).Clicked() {
-				app.CreateCronTask(app.NewCronTitle, app.NewCronPrompt, app.NewCronInterval, app.NewCronRecurring)
-				app.CreateCronModalOpen = false
-			}
-		})
-	})
-}
-
-// renderCreateOffPeakModal 渲染「新建闲时任务」弹窗（标题、任务描述、权限模式）。
-func (app *ChatApp) renderCreateOffPeakModal(c *ui.Context) {
-	if !app.CreateOffPeakModalOpen {
-		return
-	}
-	tk := theme.TokensOf(c)
-
-	appModal(c, &app.CreateOffPeakModalOpen, 460, func() {
-		display.Text(c, "新建闲时任务", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "任务会排入低峰免配额队列，在系统空闲时异步执行。", display.TextProps{
-			Type:     display.TextSecondary,
-			FontSize: FontSmall,
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "任务标题", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.TextInput(c, &app.NewOffPeakTitle).FillWidth().Height(34).
-				Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.Border).Placeholder("例如：重构 utils 目录")
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "任务描述（闲时执行时使用的完整指令）", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.TextArea(c, &app.NewOffPeakPrompt).FillWidth().Height(96).
-				Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.Border).AutoFocus()
-		})
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "执行权限模式", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.Row(c).Gap(8).Children(func() {
-				// 档位选项与 Composer 菜单共用 availableModes，避免两处各维护一份
-				// 且漏掉「计划」档位。这里只改弹窗草稿，不动当前会话的执行策略。
-				for _, opt := range availableModes {
-					o := opt
-					selected := app.NewOffPeakPermissionMode == o.key
-					bg := tk.FillTertiary
-					fg := tk.Text
-					if selected {
-						bg = tk.Primary
-						fg = tk.PrimaryForeground
-					}
-					btn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(14).
-						Background(bg).Cursor(ui.CursorPointer)
-					btn.Children(func() {
-						ui.Text(c, o.title).FontSize(FontSmall).Bold().TextColor(fg)
-					})
-					if btn.Clicked() {
-						app.NewOffPeakPermissionMode = o.key
-					}
-				}
-			})
-		})
-
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
-				app.CreateOffPeakModalOpen = false
-			}
-			if action.Button(c, "加入队列", action.ButtonProps{Variant: action.Primary}).Clicked() {
-				app.CreateOffPeakTask(app.NewOffPeakTitle, app.NewOffPeakPrompt)
-				app.CreateOffPeakModalOpen = false
 			}
 		})
 	})

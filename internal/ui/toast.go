@@ -38,3 +38,15 @@ func (app *ChatApp) flushToasts(c *ui.Context) {
 	}
 	app.toasts = nil
 }
+
+// NotifySecondInstance 提示用户「程序已在运行，已切到前台」。
+//
+// 由宿主在 App.OnSecondInstance 回调里调用。该回调经 mygo 的 postMain
+// 投递到主线程，因此这里不取 app.mu（无竞争），但仍走 toast 队列，
+// 与其他一次性提示同一套呈现路径。
+//
+// 文案只讲用户关心的事：窗口已经到跟前了。不提「没有重复启动」这类
+// 进程层面的实现细节——用户不需要知道，读起来也像在解释自己。
+func (app *ChatApp) NotifySecondInstance() {
+	app.toast(feedback.ToastInfo, "CoFellow 已在运行", "已为你切换到前台")
+}

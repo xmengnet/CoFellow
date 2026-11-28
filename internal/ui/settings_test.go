@@ -52,6 +52,12 @@ func withTempHome(t *testing.T) {
 	config.SetCustomAppHome(tmp)
 	_ = config.EnsureDirectories()
 	t.Cleanup(func() {
+		// 先等本用例触发的后台写盘落完，再还原 AppHome 并删目录。
+		// 顺序反了会出现偶发失败：写盘 goroutine 在 SetCustomAppHome(prevHome)
+		// 之后才落盘，落到的是 TestMain 的共享隔离目录，而那个目录正在被
+		// RemoveAll，表现为 "TempDir cleanup: directory not empty"。
+		// 等待本身不依赖时长，写盘快慢都不会误判。
+		WaitBackgroundWrites()
 		// 还原到调用前的值，而不是 ResetAppHome()：后者会回落到真实 ~/.cofellow，
 		// 同一进程里其他用例的写盘就落到用户真实目录（TestMain 已钉住隔离目录）。
 		config.SetCustomAppHome(prevHome)
@@ -227,8 +233,21 @@ func TestSettingsUIOpenAndAddProvider(t *testing.T) {
 	if _, ok := tt.Find("添加供应商"); !ok {
 		t.Fatalf("expected 添加供应商 button in model section")
 	}
-	if _, ok := tt.Find("测试连接"); !ok {
-		t.Fatalf("expected 测试连接 button in model section")
+	// 测试入口不再是底栏的「测试连接」，改为模型行内的按钮（Title 形如「测试模型 <id>」）。
+	// 用 Texts 断言而不是 Access：ActionIcon 的 Title 只渲染成 tooltip 文本，
+	// 不参与角色的无障碍名匹配。
+	foundTestButton := false
+	for _, text := range tt.Texts() {
+		if strings.HasPrefix(text, "测试模型 ") {
+			foundTestButton = true
+			break
+		}
+	}
+	if !foundTestButton {
+		t.Fatalf("expected per-model test button in model section; texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("测试连接"); ok {
+		t.Fatalf("底栏的「测试连接」应已移除，测试入口下放到模型行")
 	}
 
 	app.SettingsAddProviderOpen = true
@@ -249,22 +268,25 @@ func TestSettingsUIOpenAndAddProvider(t *testing.T) {
 	tt.Frame()
 }
 
-// TestSettings_FooterOnlyInModelSection 测试连接属于模型分区，不应出现在其他分区。
+// TestSettings_FooterOnlyInModelSection 底栏（取消 / 保存并生效）只属于模型分区。
+//
+// 历史用例断言的是「测试连接」按钮；测试入口下放到模型行之后，底栏的可辨识
+// 标志改为「保存并生效」——它同样只在模型分区出现。
 func TestSettings_FooterOnlyInModelSection(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 
 	app.OpenSettings(SettingsSectionModelProvider)
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
-	if _, ok := tt.Find("测试连接"); !ok {
-		t.Fatalf("expected 测试连接 button in model provider section")
+	if _, ok := tt.Find("保存并生效"); !ok {
+		t.Fatalf("expected 保存并生效 button in model provider section")
 	}
 
 	for _, section := range []SettingsSectionID{SettingsSectionGeneral, SettingsSectionMemory, SettingsSectionUsage} {
 		app.ActiveSettingsSection = section
 		tt.Frame()
-		if _, ok := tt.Find("测试连接"); ok {
-			t.Fatalf("测试连接 must not appear in %s", section)
+		if _, ok := tt.Find("保存并生效"); ok {
+			t.Fatalf("保存并生效 must not appear in %s", section)
 		}
 	}
 }
@@ -285,9 +307,11 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	// 15 = 基础设置 4 + Agent 能力 7 + 数据与统计 4。
-	if total != 15 {
-		t.Errorf("expected 15 nav sections (4 + 7 + 4), got %d", total)
+	// 16 = 基础设置 5 + Agent 能力 7 + 数据与统计 4。
+	// 「远程设备」于 2026-11-27 加入基础设置组（手机远控落地，见
+	// docs/status/remote-control-implementation-plan-2026-11-27.md）。
+	if total != 16 {
+		t.Errorf("expected 16 nav sections (5 + 7 + 4), got %d", total)
 	}
 }
 
@@ -299,7 +323,9 @@ func TestSettingsNavOmitsUnimplementedSections(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	for _, removed := range []string{"浏览器控制", "远程设备", "电脑控制", "命令", "数据同步"} {
+	// 「远程设备」已不再是未实现分区：它现在有真实页面（开关、二维码、
+	// 设备列表）。其余四项仍未实现，保持不得渲染。
+	for _, removed := range []string{"浏览器控制", "电脑控制", "命令", "数据同步"} {
 		if _, ok := tt.Find(removed); ok {
 			t.Errorf("unimplemented settings section %q must not be rendered", removed)
 		}
@@ -315,7 +341,9 @@ func TestSettingsSectionTitleHierarchy(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	page, ok := tt.Find("技能与工具")
+	// 页面标题是「技能」：本页只列技能，运行时的工具清单不在这里
+	// （见 docs/config/settings-spec.md §12）。
+	page, ok := tt.Find("技能")
 	if !ok {
 		t.Fatal("page title missing")
 	}
@@ -323,7 +351,7 @@ func TestSettingsSectionTitleHierarchy(t *testing.T) {
 	if !ok {
 		t.Fatal("group title missing")
 	}
-	row, ok := tt.Find("工作区")
+	row, ok := tt.Find("项目私有")
 	if !ok {
 		t.Fatal("row title missing")
 	}

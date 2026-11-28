@@ -106,7 +106,11 @@ func TestPlanEnabledAndModeAreIndependent(t *testing.T) {
 // 切到另一个会话时必须清掉，不能把上一个会话的方案卡片带过去。
 // 档位与计划开关都是配置事实，不随会话切换重置。
 func TestSessionSwitchResetsPlanState(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
+	// 必须隔离 AppHome：切会话会把全局配置里的计划开关投影回界面
+	// （applyExecutionBaselineLocked，这是「计划开关属于配置事实」的正确实现），
+	// 不隔离时会读到真实 ~/.cofellow/config.json，上一个用例或用户的
+	// planEnabled 会让 PlanEnabled 被改写，表现为「切会话重置了配置事实」。
+	app, _, _ := newIsolatedChatApp(t)
 	app.PlanCtrl = plan.NewController()
 	app.PermissionMode = config.PermissionModeBuild
 	app.PlanEnabled = true

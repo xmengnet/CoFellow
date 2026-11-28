@@ -284,7 +284,11 @@ func (app *ChatApp) saveSidebarState() {
 // 直接在 goroutine 里读活 map 会与 UI 写竞态；提前拍快照又会被
 // 覆盖为过期状态（K2.5 实测缺陷），两者都不能要。
 func (app *ChatApp) saveSidebarStateAsync() {
+	// 登记到 backgroundWriteWG：否则测试清理临时 AppHome 时这次写盘可能还没落，
+	// 表现为 TempDir RemoveAll 报 directory not empty；进程退出时也会丢写。
+	backgroundWriteWG.Add(1)
 	go func() {
+		defer backgroundWriteWG.Done()
 		app.mu.Lock()
 		st := app.captureSidebarState()
 		app.mu.Unlock()

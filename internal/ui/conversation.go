@@ -93,6 +93,26 @@ func conversationContentWidthOf(windowWidth, sidebarWidth, sidePaneWidth float32
 // 没有这个上限时 TextArea 会跟着父列撑满，单行内容也能占掉半屏高度。
 const editTextareaMaxHeight float32 = 160
 
+// userBubbleCollapseLines 是用户气泡正文折叠的阈值（视觉行数）。
+//
+// 用户常常把整段日志/堆栈粘进来发送，若气泡按内容无限长，一条消息就能把
+// 整屏消息流挤掉，往回翻上下文时无从下手。超过这个行数时气泡默认只显示
+// 前若干行，并给出「展开全部」入口——内容不丢，只是先占少量版面。
+//
+// 取 12 行：低于它的普通提问（含几段说明、小段代码）完全不受影响，
+// 只有真正「贴了一坨输出」的消息才折叠。
+const userBubbleCollapseLines = 12
+
+// userBubbleCollapsedLines 是折叠态下显示的行数（约半屏的 1/3）。
+const userBubbleCollapsedLines = 8
+
+// userBubbleTextWidth 是用户气泡正文的排版宽度（减去内边距后的保守值）。
+//
+// 与气泡本身的 MaxWidth(min(contentWidth*0.85, 576)) 对应：这里取 576 的上限
+// 再扣掉左右内边距，用于估算折行数。宽度变窄时实际折行更多，估算会偏保守
+// （更早触发折叠），这是可接受的方向。
+const userBubbleTextWidth = 576 - 28
+
 // reasoningInlineMaxRunes 是标题行右侧实时思考摘要的字数上限。
 // 够长到能看出模型在想什么，又不至于把标题行挤成多行。
 const reasoningInlineMaxRunes = 120
@@ -235,7 +255,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						// 使用独立的可选容器包裹正文，让 MyGo 按容器作用域管理拖选、双击选词、
 						// Cmd/Ctrl+C 与右键复制菜单，同时不把上方的附件按钮并入正文选区。
 						ui.Column(c).Selectable().Children(func() {
-							display.Text(c, m.Text, display.TextProps{FontSize: app.chatFontSize()})
+							app.renderUserMessageText(c, m, tk)
 						})
 					}
 				})
@@ -244,8 +264,16 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(4, 0, 0, 0).Children(func() {
 					renderMessageTimestamp(c, tk, m.CreatedAt)
 
-					// 1. 编辑按钮：只允许最后一条用户消息，且必须有对应的会话历史。
-					if app.canEditUserMessage(m) {
+					// 1. 最新一轮的操作：重发与编辑。
+					// 能力上任意用户消息都可改，但入口只给最新一轮，避免用户点早期
+					// 轮次时误以为只改一句话、实际截掉后面全部对话。
+					if app.canEditUserMessage(m) && app.isLatestUserMessage(m) {
+						retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
+							Label: "Retry user message", Tip: "重新发送本轮对话", Size: iconBtnSmall,
+						})
+						if retryBtn.Clicked() {
+							app.retryLastTurn()
+						}
 						editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
 							Label: "Edit user message", Tip: "编辑这条消息", Size: iconBtnSmall,
 						})
@@ -276,6 +304,18 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						copyBtn.Jump("copied", 1)
 						app.StatusMessage = "Copied user message"
 					}
+
+					// 3. 删除：从这条用户消息起截断，后续所有消息一并删除，需二次确认。
+					// 图标默认与其它操作同色，破坏性由确认框里的危险按钮表达。
+					if app.canDeleteMessageFrom(m) {
+						delBtn := iconButton(c, lucide.Trash2(), iconButtonProps{
+							Label: "Delete message", Tip: "删除这条及之后的消息",
+							Size: iconBtnSmall,
+						})
+						if delBtn.Clicked() {
+							app.requestDeleteMessage(m)
+						}
+					}
 				})
 			})
 		})
@@ -287,7 +327,13 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 	// 否则工具详情 / diff 只会按内容收缩成窄条（Grow 在 Column 里是纵向的，不能用）。
 	ui.Column(c).Width(contentWidth).AlignItems(ui.Stretch).Gap(12).Children(func() {
 		// 0.1 失败卡片：模型/网络错误以结构化卡片呈现，并给出重试入口。
-		if m.Failed {
+		//
+		// 只在两种情况渲染：
+		//   - 是本轮最新一条助手消息：后续还没有新轮次，红色现场提示有意义；
+		//   - 不是用户主动停止：用户按了停止键不该再看到「本轮执行失败」。
+		// 一旦用户继续对话，旧失败轮只保留折叠标题「本轮失败」与折叠区里的
+		// 原因摘要，否则红色横幅会一直顶在历史里抢注意力。
+		if m.Failed && !m.Stopped && app.isLatestAssistantTurn(m) {
 			app.errorCard(c, m, tk)
 		}
 
@@ -298,6 +344,9 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 
 		// 3.5 本轮文件摘要：放在最终正文之后、操作栏之前（对齐原版 ConversationFileSummaryPanel）。
 		app.renderTurnFileSummary(c, m)
+
+		// 3.6 本轮图片汇总：工具产生的截图/图片集中放在最下面，避免被折叠区藏住。
+		app.renderTurnMedia(c, m)
 
 		// 4. 轮尾操作栏：只在本轮整个 Assistant 响应结束（末尾）且 Done 时渲染一次
 		if isLastAssistant && m.Done {
@@ -320,6 +369,167 @@ func (app *ChatApp) renderNoticeRow(c *ui.Context, tk *theme.Tokens, notice stri
 		})
 		ui.Box(c).Grow(1).Height(1).Background(tk.FillSecondary)
 	})
+}
+
+// renderUserMessageText 渲染用户气泡正文，超长内容默认折叠。
+//
+// 用户常把整段日志/堆栈粘进来发送。若不折叠，一条消息就能占掉整屏，
+// 来回翻上下文时很难定位。这里按**视觉行数**判断是否超长：
+//   - 未超长：原样渲染，与改造前完全一致（普通提问不受任何影响）；
+//   - 超长且未展开：只渲染前若干行，其后给「展开全部」；
+//   - 展开后：完整正文 + 「收起」。
+//
+// 不用 ui.Scroll + MaxHeight 截断：那会从视觉行中间切开，底部露出半行字的
+// 残影（实测观感很差）。折叠必须落在**行边界**上，所以这里按视觉行预算
+// 精确截取文本，渲染层拿到的就是完整行。
+func (app *ChatApp) renderUserMessageText(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens) {
+	if estimateVisualLines(m.Text, userBubbleTextWidth) <= userBubbleCollapseLines {
+		app.renderUserRichText(c, m.Text, tk)
+		return
+	}
+
+	if !m.TextOpen {
+		collapsed := collapseToVisualLines(m.Text, userBubbleCollapsedLines, userBubbleTextWidth)
+		app.renderUserRichText(c, collapsed, tk)
+		app.renderUserBubbleToggle(c, m, tk, len(m.Text), true)
+		return
+	}
+
+	app.renderUserRichText(c, m.Text, tk)
+	app.renderUserBubbleToggle(c, m, tk, len(m.Text), false)
+}
+
+// renderUserRichText 用 ui.RichText 渲染用户正文：`/命令` 紫、`@文件` 蓝，
+// 与输入框的高亮同源同色（composerRichSpans），其余文字沿用气泡正文样式。
+//
+// 不用 display.Text：它是单一样式元素，整段只能一个颜色；RichText 才支持
+// 在同一个段落里给 token 上色，并且仍按整段宽度折行。
+func (app *ChatApp) renderUserRichText(c *ui.Context, text string, tk *theme.Tokens) {
+	if text == "" {
+		return
+	}
+	ui.RichText(c, composerRichSpans(text, tk)...).
+		FontSize(app.chatFontSize()).
+		TextColor(tk.Text)
+}
+
+// renderUserBubbleToggle 渲染「展开全部 / 收起」行。
+//
+// 文案带总字符数，用户能判断值不值得展开（贴了 8000 字的日志与 200 字的
+// 多段说明，处理意愿完全不同）。
+func (app *ChatApp) renderUserBubbleToggle(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens, totalChars int, expand bool) {
+	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalChars))
+	if !expand {
+		label = "收起"
+	}
+	ui.Row(c).Padding(2, 0, 0, 0).Children(func() {
+		trigger := ui.ButtonBase(c).Row().Gap(4).Padding(2, 2, 2, 0).AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).Label(label)
+		textColor := tk.TextSecondary
+		iconColor := tk.TextTertiary
+		if trigger.Hovered() {
+			textColor = tk.Text
+			iconColor = tk.Text
+		}
+		trigger.Children(func() {
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(iconColor)
+			if !expand {
+				chevron.Rotate(90)
+			}
+			display.Text(c, label, display.TextProps{FontSize: FontSmall}).TextColor(textColor)
+		})
+		if trigger.Clicked() {
+			m.TextOpen = expand
+		}
+	})
+}
+
+// collapseToVisualLines 按视觉行预算截取文本，落在完整行边界上。
+//
+// 返回截取结果与已显示的逻辑行数。单行超长（粘贴压缩后的 JSON 之类）时，
+// 会把该行本身截断并补省略号——否则「一行 = 几千字」会让首屏仍然是半屏幕。
+func collapseToVisualLines(text string, maxVisualLines int, width float32) string {
+	perLine := visualLineCapacity(width)
+	logical := strings.Split(text, "\n")
+	kept := make([]string, 0, len(logical))
+	used := 0
+	for _, line := range logical {
+		runes := []rune(line)
+		need := (len(runes) + perLine - 1) / perLine
+		if need < 1 {
+			need = 1
+		}
+		if used+need > maxVisualLines {
+			// 这一行放不下：若还有剩余行数且本行超长，截断后放进来。
+			if remain := maxVisualLines - used; remain > 0 && len(runes) > remain*perLine {
+				kept = append(kept, truncateRunes(line, remain*perLine-1)+"…")
+				used = maxVisualLines
+			}
+			break
+		}
+		kept = append(kept, line)
+		used += need
+	}
+	if len(kept) == 0 {
+		// 极端兜底：预算连一行都放不下时给出首行截断，避免渲染空白。
+		kept = append(kept, truncateRunes(logical[0], perLine-1)+"…")
+	}
+	return strings.Join(kept, "\n")
+}
+
+// truncateRunes 按符文截断，避免切在 UTF-8 中间。
+func truncateRunes(s string, n int) string {
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	if n <= 0 {
+		return ""
+	}
+	return string(runes[:n])
+}
+
+// visualLineCapacity 估算每行可容纳的字符数（保守值，宁可早折行）。
+func visualLineCapacity(width float32) int {
+	perLine := int(width / 8)
+	if perLine < 20 {
+		perLine = 20
+	}
+	return perLine
+}
+
+// estimateVisualLines 估算文本在给定宽度下的视觉行数。
+//
+// 同时考虑两种溢出：换行符造成的逻辑行，以及单行过长按容器宽度折行。
+// 只求量级正确（用于「要不要折叠」的阈值判断），不追求像素级精确。
+func estimateVisualLines(text string, width float32) int {
+	if text == "" {
+		return 0
+	}
+	perLine := visualLineCapacity(width)
+	total := 0
+	for _, logical := range strings.Split(text, "\n") {
+		if logical == "" {
+			total++
+			continue
+		}
+		runes := []rune(logical)
+		wrapped := (len(runes) + perLine - 1) / perLine
+		if wrapped < 1 {
+			wrapped = 1
+		}
+		total += wrapped
+	}
+	return total
+}
+
+// humanizeRunes 把字符数格式化成易读的短串（1200 → "1.2k"）。
+func humanizeRunes(n int) string {
+	if n < 1000 {
+		return fmt.Sprintf("%d 字", n)
+	}
+	return fmt.Sprintf("%.1fk 字", float64(n)/1000)
 }
 
 // renderUserMessageAttachments 在用户气泡内渲染历史附件：
@@ -363,90 +573,6 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 			})
 		}
 	})
-}
-
-// openImagePreview 打开图片预览弹窗。保存附件本身而不是 bitmap，
-// 这样弹窗里每次渲染都复用同一份惰性解码结果。
-func (app *ChatApp) openImagePreview(a *Attachment) {
-	if a == nil || a.Kind != AttachmentImage {
-		return
-	}
-	app.mu.Lock()
-	app.PreviewImage = a
-	app.mu.Unlock()
-}
-
-// renderImagePreviewModal 渲染图片预览弹窗：遮罩 + 居中原图 + 文件名。
-//
-// 尺寸策略：按窗口可用空间等比缩放，限制在视口 80%（留出关闭按钮与文件名），
-// 小图不放大（避免模糊）。点击遮罩或按 Esc 关闭（DialogBase 自带遮罩点击关闭）。
-func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
-	app.mu.Lock()
-	img := app.PreviewImage
-	app.mu.Unlock()
-	if img == nil {
-		return
-	}
-
-	// 预览按视口上限解码：弹窗只显示到视口 80%，解更大纯属浪费。
-	// 必须走 previewBitmap 而不是 thumbnail——缩略图只有 264px，放大到全屏会糊。
-	viewW, viewH := c.Size()
-	maxSide := int(max(viewW, viewH) * 0.8)
-	bmp := img.previewBitmap(maxSide)
-	if bmp == nil {
-		return
-	}
-
-	tk := theme.TokensOf(c)
-	// 预览弹窗不套 appModal：那个外壳带固定宽度与内边距，图片需要按视口算尺寸。
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.78))
-
-		panel.Padding(0).Radius(12).Background(tk.BgElevated).
-			Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).Gap(0).AlignItems(ui.Stretch)
-
-		// 原图尺寸：按 bitmap 实际像素等比缩放到视口 80% 以内。
-		w, h := ui.ImageSize(bmp)
-		maxW, maxH := viewW*0.8, viewH*0.8
-		scale := float32(1)
-		if w > 0 && h > 0 {
-			if sw := maxW / w; sw < scale {
-				scale = sw
-			}
-			if sh := maxH / h; sh < scale {
-				scale = sh
-			}
-		}
-		displayW, displayH := w*scale, h*scale
-		if displayW <= 0 || displayH <= 0 {
-			displayW, displayH = 320, 240
-		}
-
-		panel.Children(func() {
-			ui.Image(c, bmp).Size(displayW, displayH)
-			// 文件名条：弱底色，贴在图片下方。
-			ui.Row(c).FillWidth().Padding(8, 12).AlignItems(ui.Center).Gap(8).
-				Background(tk.BgElevated).Children(func() {
-				display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, img.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
-				ui.Spacer(c)
-				display.Text(c, attachmentDisplaySize(img.Size), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption,
-				})
-			})
-		})
-	})
-
-	// DialogBase 的 open 由外部布尔控制；这里用「点击或 Esc 后清空状态」关闭。
-	if !open {
-		app.mu.Lock()
-		app.PreviewImage = nil
-		app.mu.Unlock()
-		// 预览位图是全尺寸量级，关窗即释放，不等消息被回收。
-		img.releasePreview()
-	}
 }
 
 // errorCard 渲染本轮失败卡片：标题 + 可展开详情 + 重试。
@@ -660,7 +786,7 @@ func renderMessageTimestamp(c *ui.Context, tk *theme.Tokens, t time.Time) {
 		overlay.TooltipProps{Placement: overlay.Top})
 }
 
-// renderAssistantMetrics 在轮尾右侧渲染速率与非零缓存命中率，悬停展示 token 明细。
+// renderAssistantMetrics 在轮尾右侧渲染速率、缓存命中率与首字时间，悬停展示 token 明细。
 func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
 	if m == nil || m.Metrics == nil {
 		return
@@ -668,7 +794,10 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 	met := m.Metrics
 	hasTPS := met.TPSText != "" && met.TPSText != "0.0 tok/s"
 	hasCache := met.CacheRateText != "" && met.CacheRateText != "0%"
-	if !hasTPS && !hasCache {
+	// 首字时间只在采集到时展示：第一步只出工具调用的轮次没有可信数字，
+	// 显示 0s 会让用户以为模型瞬间出字。
+	hasTTFT := met.TTFTText != ""
+	if !hasTPS && !hasCache && !hasTTFT {
 		return
 	}
 	var parts []string
@@ -677,6 +806,9 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 	}
 	if hasCache {
 		parts = append(parts, "缓存 "+met.CacheRateText)
+	}
+	if hasTTFT {
+		parts = append(parts, "首字 "+met.TTFTText)
 	}
 	row := ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 		if hasTPS {
@@ -688,23 +820,43 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 		}).TextColor(tk.TextTertiary).FontFeatures("tnum")
 	})
 	if met.TotalTokens > 0 || met.InputTokens > 0 || met.OutputTokens > 0 {
-		tip := fmt.Sprintf("输入 %s · 缓存 %s · 输出 %s · 总计 %s",
+		// tooltip 拆分缓存读/写：只看百分比无法判断缓存是否在工作——
+		// 刚写完缓存的那一轮命中率天然很低，读:写比值才是有效的诊断信号
+		// （Claude Code 的 /usage 也把这两项分开显示）。
+		cachePart := "缓存 " + formatTokens(met.CachedTokens)
+		if met.CacheWriteTokens > 0 {
+			cachePart = fmt.Sprintf("缓存 读 %s / 写 %s",
+				formatTokens(met.CachedTokens), formatTokens(met.CacheWriteTokens))
+		}
+		tip := fmt.Sprintf("输入 %s · %s · 输出 %s · 总计 %s",
 			formatTokens(met.InputTokens),
-			formatTokens(met.CachedTokens),
+			cachePart,
 			formatTokens(met.OutputTokens),
 			formatTokens(met.TotalTokens))
 		overlay.Tooltip(c, row, tip, overlay.TooltipProps{Placement: overlay.Top})
 	}
 }
 
-// canEditUserMessage 判断用户消息是否可内联编辑：
-// 只允许最后一条用户消息，且必须有可截断的会话历史；流式中禁止。
+// canEditUserMessage 判断用户消息是否具备内联编辑能力：
+// 任意用户消息都支持——保存后从该条截断后续历史并重新生成；流式中禁止。
+// 注意这只是「能力」，UI 入口只画在最新一轮（见 isLatestUserMessage）：
+// 早期轮次也允许改，但点下去会截掉后面全部对话，入口常驻容易误触。
 func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
 	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
 		return false
 	}
-	// 允许编辑任意历史用户消息：保存后截断该位置之后的历史并从该轮重新生成
 	return m.Role == types.RoleUser
+}
+
+// isLatestUserMessage 判断 m 是否当前会话最后一条用户消息。
+// UI 线程读取对话列表，调用方无需持锁；消息行渲染时用它给编辑入口收口。
+func (app *ChatApp) isLatestUserMessage(m *ChatMessageItem) bool {
+	for i := len(app.Messages) - 1; i >= 0; i-- {
+		if app.Messages[i].Role == types.RoleUser {
+			return app.Messages[i] == m
+		}
+	}
+	return false
 }
 
 // isLatestAssistantTurn 判断 m 是否是列表最后一条消息（即最后一轮）。
@@ -731,6 +883,21 @@ func (app *ChatApp) cancelMessageEdit(m *ChatMessageItem) {
 	m.Editing = false
 	m.EditText = ""
 	app.mu.Unlock()
+}
+
+// cancelAllMessageEditsLocked 收起所有内联编辑态（调用方持 app.mu）。
+//
+// 从底部输入框发送新消息意味着用户已经放弃正在编辑的草稿；
+// 不收起的话，那条消息的气泡会一直停在编辑态（用户反馈：
+// 点了编辑后直接在下方的输入框发送，上面的编辑框没有恢复）。
+func (app *ChatApp) cancelAllMessageEditsLocked() {
+	for _, m := range app.Messages {
+		if m == nil || !m.Editing {
+			continue
+		}
+		m.Editing = false
+		m.EditText = ""
+	}
 }
 
 // reasoningCard 推理折叠卡。
@@ -900,6 +1067,11 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	})
 	if summary.Clicked() {
 		tool.Expanded = !tool.Expanded
+	}
+
+	// 产物行：收起态也展示，截图是这次调用最直观的证据。
+	if len(tool.Artifacts) > 0 {
+		app.renderToolArtifacts(c, tool)
 	}
 
 	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {

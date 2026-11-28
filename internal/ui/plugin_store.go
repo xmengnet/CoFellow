@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"zcode-go/internal/plugin"
 )
@@ -28,6 +31,13 @@ const (
 	PluginSectionDev  = "开发者工具"
 )
 
+// pluginListPageSize 每个分组首屏渲染的条目数。
+//
+// 列表没有窗口化（mygo 的 Scroll 不提供虚拟化），把整份目录塞进一帧会把打开市场
+// 拖到秒级：官方目录 75 条、Claude 目录 317 条，双列就是 150+ 行。分页后单帧上限
+// 是 pluginListPageSize×分组数，用户点「显示更多」再逐页追加。
+const pluginListPageSize = 8
+
 // userConfigField 是配置弹窗里的一行 schema + key。
 type userConfigField struct {
 	Key  string
@@ -37,7 +47,6 @@ type userConfigField struct {
 // PluginStoreState 记录插件商店界面的交互与视图状态
 type PluginStoreState struct {
 	ViewMode         PluginStoreViewMode
-	ActiveSegment    int    // 0: 公开, 1: 社区, 2: 个人
 	SearchQuery      string // 搜索框输入
 	SelectedPluginID string
 	SelectedEntry    *plugin.MarketplaceEntry
@@ -79,8 +88,24 @@ type PluginStoreState struct {
 
 	// SectionCollapsed 记录各分类区块是否被用户折叠（默认全部展开）。
 	SectionCollapsed map[string]bool
+	// SectionLimit 记录各分组当前已展开到第几页（按 pluginListPageSize 递增）。
+	// 缺省表示只显示第一页；「显示更多」逐页追加，避免整份目录挤进一帧。
+	SectionLimit map[string]int
 	// AddMenuOpen 顶栏「添加」菜单的展开状态。
 	AddMenuOpen bool
+	// SourcesOpen 顶栏「市场源」弹窗是否展开。
+	SourcesOpen bool
+	// AddMarketOpen 「添加插件市场」弹窗是否展开。
+	AddMarketOpen bool
+	// AddMarketID / AddMarketURL 是新增市场表单的两个输入（ID 可留空，自动推导）。
+	AddMarketID  string
+	AddMarketURL string
+	// AddMarketError 表单校验/首次拉取失败原因（只显示在弹窗内）。
+	AddMarketError string
+	// AddMarketBusy 正在校验并首次拉取新增市场。
+	AddMarketBusy bool
+	// RefreshingSource 正在刷新的市场 id（该行显示刷新中）。
+	RefreshingSource string
 	// IsFetchingCatalogs 正在从公开源拉取市场目录。
 	IsFetchingCatalogs bool
 	// catalogFetchStarted 避免每次渲染重复触发自动拉取。
@@ -94,6 +119,24 @@ type PluginStoreState struct {
 
 // InitPluginStore 初始化插件商店后端存储与初始预设目录
 func (app *ChatApp) InitPluginStore() {
+	app.initPluginStoreLocal()
+
+	// 本地没有任何目录快照（例如机器上没装 ZCode）时，自动从公开源拉一次，
+	// 让新用户打开页面就能看到完整市场，而不是一片空白。
+	//
+	// 只有**市场页**该做这件事：设置页的插件/技能分组只读本地快照，
+	// 打开设置就联网取目录会让离线用户白等一个 90 秒超时，
+	// 也会让无头测试在结束后仍有写盘协程（TempDir cleanup 失败）。
+	if len(app.PluginStoreState.Catalogs) == 0 && !app.PluginStoreState.catalogFetchStarted {
+		app.PluginStoreState.catalogFetchStarted = true
+		app.FetchCatalogs()
+	}
+}
+
+// initPluginStoreLocal 只做本地初始化：store、目录快照、已安装索引与折叠态。
+//
+// 与 InitPluginStore 的差别是**不发网络请求**。设置页与本地面板只需要读盘事实。
+func (app *ChatApp) initPluginStoreLocal() {
 	if app.PluginStore == nil {
 		app.PluginStore = plugin.NewStore(plugin.DefaultPluginsDir())
 		_ = app.PluginStore.EnsureDirectories()
@@ -104,33 +147,37 @@ func (app *ChatApp) InitPluginStore() {
 		app.loadCatalogs()
 	}
 
-	// 本地没有任何目录快照（例如机器上没装 ZCode）时，自动从公开源拉一次，
-	// 让新用户打开页面就能看到完整市场，而不是一片空白。
-	if len(app.PluginStoreState.Catalogs) == 0 && !app.PluginStoreState.catalogFetchStarted {
-		app.PluginStoreState.catalogFetchStarted = true
-		app.FetchCatalogs()
-	}
 	if app.PluginStoreState.SectionCollapsed == nil {
 		app.PluginStoreState.SectionCollapsed = make(map[string]bool)
 	}
-	app.refreshInstalledIndex()
-	app.prefetchPluginIcons()
+	if app.PluginStoreState.SectionLimit == nil {
+		app.PluginStoreState.SectionLimit = make(map[string]int)
+	}
+	// 只在首次初始化时重建索引：设置页每帧都会调用本函数，重复 refresh 会
+	// 每帧触发 OnPluginsChanged → ReprojectPlugins，白白重建插件投影。
+	// 安装/启停/卸载等真实变更仍由各自入口显式 refreshInstalledIndex。
+	if app.PluginStoreState.installedIndex == nil {
+		app.refreshInstalledIndex()
+	}
 }
 
-// prefetchPluginIcons 预取列表里会出现的插件图标。
+// prefetchPluginIcons 预取列表首屏会渲染的插件图标。
 //
 // 图标是异步下载的，只在滚动到可见时才触发会让首屏一片首字母占位。
-// 打开插件市场时主动把这些条目排进下载队列（有并发上限，不会打满网络），
-// 用户通常还在看标题时图标就已经就位。
+// 打开插件市场时主动把这些条目排进下载队列（有并发上限，不会打满网络）。
+//
+// 只预热**当前渲染窗口**内的条目：整份目录预热会让打开市场瞬间排进几百个 HTTP
+// 请求（Claude 目录 317 条里 243 条带图标），既拖慢首屏也无谓占用带宽。
+// 后续「显示更多」时由渲染路径按需触发下载。
 func (app *ChatApp) prefetchPluginIcons() {
-	entries := app.PluginStoreState.scopedEntries()
-	if len(entries) == 0 {
-		return
-	}
-	// 只预热当前分段的条目，避免在「社区」分段时去下「公开」的上千个图标。
-	for _, item := range entries {
-		if url := iconURLOf(item.Entry); url != "" {
-			pluginIconBitmap(url, app.redrawAfterIcon)
+	for _, section := range app.PluginStoreState.GroupedPlugins() {
+		if section.Collapsed {
+			continue
+		}
+		for _, item := range section.Items {
+			if url := iconURLOf(item.Entry); url != "" {
+				pluginIconBitmap(url, app.redrawAfterIcon)
+			}
 		}
 	}
 }
@@ -138,6 +185,9 @@ func (app *ChatApp) prefetchPluginIcons() {
 // OpenPluginStore 切换至插件商店主视图
 func (app *ChatApp) OpenPluginStore() {
 	app.InitPluginStore()
+	// 图标预热只属于市场列表：它是 HTTP 下载，设置页不需要，
+	// 放在这里也避免「打开设置就开始拉图标」。
+	app.prefetchPluginIcons()
 	app.ActiveTab = 3 // 3: 插件市场主视图
 	app.PluginStoreState.ViewMode = PluginViewStore
 }
@@ -317,8 +367,7 @@ func (app *ChatApp) SavePluginUserConfig() {
 
 	name := state.UserConfigPluginID
 	app.ClosePluginUserConfig()
-	state.StatusNotice = fmt.Sprintf("已保存 %s 的配置", name)
-	state.NoticeIsError = false
+	app.flashSuccess("配置已保存", name)
 	app.refreshInstalledIndex()
 }
 
@@ -424,14 +473,6 @@ func (app *ChatApp) marketplaceOf(entry plugin.MarketplaceEntry) string {
 			}
 		}
 	}
-	switch app.PluginStoreState.ActiveSegment {
-	case 2:
-		for _, cat := range app.PluginStoreState.Catalogs {
-			if cat.ID != plugin.OfficialMarketplaceID {
-				return cat.ID
-			}
-		}
-	}
 	return plugin.OfficialMarketplaceID
 }
 
@@ -463,21 +504,18 @@ func (app *ChatApp) TogglePluginEnable(pluginID string) {
 			SourceType:  "builtin",
 		}
 		if err := app.PluginStore.SaveInstalled(record); err != nil {
-			app.PluginStoreState.StatusNotice = fmt.Sprintf("更新启用状态失败: %v", err)
-			app.PluginStoreState.NoticeIsError = true
+			app.flashError(fmt.Sprintf("更新启用状态失败: %v", err))
 			return
 		}
 		_ = app.PluginStore.SetPluginEnabledPersistent(pluginID, false)
-		app.PluginStoreState.StatusNotice = fmt.Sprintf("插件 %s 已停用", displayNameOf(entry))
-		app.PluginStoreState.NoticeIsError = false
+		app.flashSuccess("插件已停用", displayNameOf(entry))
 		app.refreshInstalledIndex()
 		return
 	}
 
 	newEnabled := !inst.Enabled
 	if err := app.PluginStore.SetPluginEnabledPersistent(pluginID, newEnabled); err != nil {
-		app.PluginStoreState.StatusNotice = fmt.Sprintf("更新启用状态失败: %v", err)
-		app.PluginStoreState.NoticeIsError = true
+		app.flashError(fmt.Sprintf("更新启用状态失败: %v", err))
 		return
 	}
 
@@ -485,8 +523,44 @@ func (app *ChatApp) TogglePluginEnable(pluginID string) {
 	if newEnabled {
 		state = "已启用"
 	}
-	app.PluginStoreState.StatusNotice = fmt.Sprintf("插件 %s %s", inst.Name, state)
-	app.PluginStoreState.NoticeIsError = false
+	app.flashSuccess("插件"+state, inst.Name)
+	app.refreshInstalledIndex()
+}
+
+// TogglePluginEnableForScope 按设置页当前 Scope 切换插件：
+// 用户 Scope 写全局 enabled_plugins.json；项目 Scope 写 workspace 覆盖。
+func (app *ChatApp) TogglePluginEnableForScope(p plugin.EffectivePlugin) {
+	if app.PluginStore == nil {
+		return
+	}
+	key := app.pluginScopeKey()
+	if key == "" {
+		app.TogglePluginEnable(p.ID)
+		return
+	}
+	next := !p.Enabled
+	if err := app.PluginStore.SetPluginEnabledForWorkspace(key, p.ID, next); err != nil {
+		app.flashError(fmt.Sprintf("更新项目插件状态失败: %v", err))
+		return
+	}
+	state := "已停用"
+	if next {
+		state = "已启用"
+	}
+	app.flashSuccess("插件"+state+"（本项目）", app.pluginDisplayName(p.Name))
+	app.refreshInstalledIndex()
+}
+
+// ClearPluginWorkspaceOverride 删除当前项目的启停覆盖，恢复用户默认。
+func (app *ChatApp) ClearPluginWorkspaceOverride(pluginID string) {
+	if app.PluginStore == nil || !app.pluginScopeIsProject() {
+		return
+	}
+	if err := app.PluginStore.ClearPluginWorkspaceOverrides(app.pluginScopeKey(), pluginID); err != nil {
+		app.flashError(fmt.Sprintf("恢复用户默认失败: %v", err))
+		return
+	}
+	app.flashSuccess("已恢复用户默认", "")
 	app.refreshInstalledIndex()
 }
 
@@ -540,14 +614,30 @@ func (app *ChatApp) installPlugin(entry plugin.MarketplaceEntry, updating bool) 
 				return
 			}
 			if updating {
-				state.StatusNotice = fmt.Sprintf("%s 已更新到 %s", displayNameOf(entry), entry.Version)
+				app.flashSuccess("插件已更新", fmt.Sprintf("%s 已更新到 %s", displayNameOf(entry), entry.Version))
 			} else {
-				state.StatusNotice = fmt.Sprintf("%s %s", displayNameOf(entry), outcome.Mode)
+				app.flashSuccess("插件已安装", fmt.Sprintf("%s：%s", displayNameOf(entry), outcome.Mode))
 			}
-			state.NoticeIsError = false
 			app.refreshInstalledIndex()
 		})
 	}()
+}
+
+// flashSuccess 用 Toast 报告一次成功操作。
+//
+// 成功类消息是一次性的：留在列表上方的常驻横幅里既占位置又要用户手动关掉
+// （截图里那条「市场目录已刷新」就是这么来的）。错误则相反，需要常驻可读，
+// 仍走 flashError 的内联横幅。
+func (app *ChatApp) flashSuccess(title, description string) {
+	app.PluginStoreState.StatusNotice = ""
+	app.PluginStoreState.NoticeIsError = false
+	app.toast(feedback.ToastSuccess, title, description)
+}
+
+// flashError 用内联横幅报告失败原因（错误需要留在页面上可读）。
+func (app *ChatApp) flashError(message string) {
+	app.PluginStoreState.StatusNotice = message
+	app.PluginStoreState.NoticeIsError = true
 }
 
 // UninstallPlugin 卸载指定插件
@@ -557,8 +647,7 @@ func (app *ChatApp) UninstallPlugin(pluginID string) {
 	}
 	_ = app.PluginStore.RemoveInstalled(pluginID)
 	_ = app.PluginStore.SetPluginEnabledPersistent(pluginID, false)
-	app.PluginStoreState.StatusNotice = fmt.Sprintf("已卸载插件: %s", pluginID)
-	app.PluginStoreState.NoticeIsError = false
+	app.flashSuccess("插件已卸载", pluginID)
 	app.refreshInstalledIndex()
 	if app.PluginStoreState.ViewMode == PluginViewDetail {
 		app.PluginStoreState.ViewMode = PluginViewStore
@@ -575,8 +664,7 @@ func (app *ChatApp) ScanExternalAgents() {
 		app.Dispatcher(func() {
 			app.PluginStoreState.DiscoveredLocal = results
 			app.PluginStoreState.IsScanningLocal = false
-			app.PluginStoreState.StatusNotice = fmt.Sprintf("扫描完成，发现 %d 个外部 Agent 本地插件", len(results))
-			app.PluginStoreState.NoticeIsError = false
+			app.flashSuccess("扫描完成", fmt.Sprintf("发现 %d 个外部 Agent 本地插件", len(results)))
 		})
 	}()
 }
@@ -586,13 +674,11 @@ func (app *ChatApp) ImportExternalPlugin(candidate plugin.DiscoveredLocalPlugin,
 	app.InitPluginStore()
 	rec, err := plugin.ImportLocalPlugin(app.PluginStore, candidate, mode)
 	if err != nil {
-		app.PluginStoreState.StatusNotice = fmt.Sprintf("导入失败: %v", err)
-		app.PluginStoreState.NoticeIsError = true
+		app.flashError(fmt.Sprintf("导入失败: %v", err))
 		return
 	}
 
-	app.PluginStoreState.StatusNotice = fmt.Sprintf("已成功导入插件 %s (%s 模式)", rec.Name, mode)
-	app.PluginStoreState.NoticeIsError = false
+	app.flashSuccess("插件已导入", fmt.Sprintf("%s（%s 模式）", rec.Name, mode))
 	app.refreshInstalledIndex()
 }
 
@@ -667,6 +753,295 @@ func (app *ChatApp) loadCatalogs() {
 	app.PluginStoreState.Catalogs = app.PluginStore.LoadAllCatalogs()
 }
 
+// --------------------------------- 市场源管理 --------------------------------
+
+// MarketplaceSourceItem 是「市场源」弹窗里的一行。
+type MarketplaceSourceItem struct {
+	ID          string
+	Name        string
+	PluginCount int
+	LastUpdated string
+	// Removable 表示用户可以删除：官方内置源不允许删（删了就没有插件可装）。
+	Removable bool
+}
+
+// MarketplaceSources 返回市场源列表，顺序与 known_marketplaces.json 一致。
+//
+// 插件数优先取本地目录快照的真实条数（目录可能比登记时的 pluginCount 新），
+// 没有快照时回落到登记的 pluginCount。
+func (app *ChatApp) MarketplaceSources() []MarketplaceSourceItem {
+	if app.PluginStore == nil {
+		return nil
+	}
+	loaded := make(map[string]int, len(app.PluginStoreState.Catalogs))
+	for _, cat := range app.PluginStoreState.Catalogs {
+		loaded[cat.ID] = len(cat.Catalog.Plugins)
+	}
+
+	records := app.PluginStore.ListMarketplaces()
+	items := make([]MarketplaceSourceItem, 0, len(records))
+	for _, r := range records {
+		count := r.PluginCount
+		if n, ok := loaded[r.ID]; ok {
+			count = n
+		}
+		items = append(items, MarketplaceSourceItem{
+			ID:          r.ID,
+			Name:        marketplaceDisplayName(r),
+			PluginCount: count,
+			LastUpdated: r.LastUpdated,
+			Removable:   r.ID != plugin.OfficialMarketplaceID,
+		})
+	}
+	return items
+}
+
+// marketplaceDisplayName 给市场一个可读标题。
+//
+// 登记名常是 id 的复制品（"zcode-plugins-official"），对用户没有意义；
+// 已知市场用固定中文名，其余按 id 原样显示——绝不编造。
+func marketplaceDisplayName(r plugin.KnownMarketplaceRecord) string {
+	switch r.ID {
+	case plugin.OfficialMarketplaceID:
+		return "ZCode 官方市场"
+	case plugin.ClaudeMarketplaceID:
+		return "Claude Code 插件"
+	}
+	if strings.TrimSpace(r.Name) != "" {
+		return r.Name
+	}
+	return r.ID
+}
+
+// RefreshMarketplaceSource 刷新单个市场源的目录快照。
+func (app *ChatApp) RefreshMarketplaceSource(id string) {
+	if app.PluginStore == nil || app.PluginStoreState.RefreshingSource != "" {
+		return
+	}
+	app.PluginStoreState.RefreshingSource = id
+
+	store := app.PluginStore
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		catalog, err := store.RefreshCatalog(ctx, id)
+
+		app.Dispatcher(func() {
+			app.PluginStoreState.RefreshingSource = ""
+			if err != nil {
+				app.flashError(fmt.Sprintf("刷新 %s 失败：%v", id, err))
+				return
+			}
+			app.loadCatalogs()
+			app.refreshInstalledIndex()
+			app.flashSuccess("市场源已刷新", fmt.Sprintf("%s（%d 个插件）", id, len(catalog.Plugins)))
+		})
+	}()
+}
+
+// RemoveMarketplaceSource 删除一个市场源及其目录快照。
+// 已安装的插件不受影响：卸载插件是「插件管理」里的独立动作。
+func (app *ChatApp) RemoveMarketplaceSource(id string) {
+	if app.PluginStore == nil {
+		return
+	}
+	if id == plugin.OfficialMarketplaceID {
+		app.flashError("官方内置市场不能删除")
+		return
+	}
+	if err := app.PluginStore.RemoveMarketplace(id); err != nil {
+		app.flashError(fmt.Sprintf("删除市场源失败：%v", err))
+		return
+	}
+	app.PluginStoreState.Catalogs = nil
+	app.loadCatalogs()
+	app.refreshInstalledIndex()
+	app.flashSuccess("市场源已删除", id)
+}
+
+// OpenAddMarketModal 打开「添加插件市场」弹窗并清空上次的输入与错误。
+func (app *ChatApp) OpenAddMarketModal() {
+	app.PluginStoreState.AddMarketOpen = true
+	app.PluginStoreState.AddMarketID = ""
+	app.PluginStoreState.AddMarketURL = ""
+	app.PluginStoreState.AddMarketError = ""
+	app.PluginStoreState.AddMarketBusy = false
+}
+
+// CloseAddMarketModal 关闭弹窗并清空草稿，避免残留上次失败的输入。
+func (app *ChatApp) CloseAddMarketModal() {
+	app.PluginStoreState.AddMarketOpen = false
+	app.PluginStoreState.AddMarketID = ""
+	app.PluginStoreState.AddMarketURL = ""
+	app.PluginStoreState.AddMarketError = ""
+	app.PluginStoreState.AddMarketBusy = false
+}
+
+// SubmitAddMarket 校验输入、登记市场并立即拉一次目录。
+//
+// 先拉目录再算成功：登记一个拉不到目录的地址只会让列表多一行空白，
+// 用户在弹窗里当场看到失败原因比事后排查便宜得多。
+func (app *ChatApp) SubmitAddMarket() {
+	state := &app.PluginStoreState
+	if app.PluginStore == nil || state.AddMarketBusy {
+		return
+	}
+
+	source, err := parseMarketplaceInput(state.AddMarketURL)
+	if err != nil {
+		state.AddMarketError = err.Error()
+		return
+	}
+
+	id := strings.TrimSpace(state.AddMarketID)
+	if id == "" {
+		id = deriveMarketplaceID(source)
+	}
+	if id == "" {
+		state.AddMarketError = "无法从地址推导市场 id，请手动填写"
+		return
+	}
+	for _, existing := range app.PluginStore.ListMarketplaces() {
+		if existing.ID == id {
+			state.AddMarketError = fmt.Sprintf("市场 id %q 已存在", id)
+			return
+		}
+	}
+
+	state.AddMarketBusy = true
+	state.AddMarketError = ""
+
+	store := app.PluginStore
+	record := plugin.KnownMarketplaceRecord{
+		ID:      id,
+		Name:    id,
+		Source:  source,
+		AddedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := store.AddMarketplace(record); err != nil {
+		state.AddMarketBusy = false
+		state.AddMarketError = fmt.Sprintf("登记市场失败：%v", err)
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		catalog, refreshErr := store.RefreshCatalog(ctx, id)
+
+		app.Dispatcher(func() {
+			state.AddMarketBusy = false
+			if refreshErr != nil {
+				// 登记成功但拉不到目录：保留记录会让用户看到一行永远空白的市场，
+				// 直接回滚更诚实——失败这件事在弹窗里已经说清楚了。
+				_ = store.RemoveMarketplace(id)
+				state.AddMarketError = fmt.Sprintf("无法读取市场目录：%v", refreshErr)
+				return
+			}
+			app.CloseAddMarketModal()
+			app.PluginStoreState.Catalogs = nil
+			app.loadCatalogs()
+			app.refreshInstalledIndex()
+			app.flashSuccess("市场源已添加", fmt.Sprintf("%s（%d 个插件）", id, len(catalog.Plugins)))
+		})
+	}()
+}
+
+// parseMarketplaceInput 把用户输入的地址解析成市场源描述。
+//
+// 支持三种输入：完整 http(s) 地址（直接取 marketplace.json）、
+// GitHub "owner/repo" 简写与仓库地址（按 raw.githubusercontent 约定探测）、
+// 以及以 file:// 或绝对路径给出的本地目录。
+func parseMarketplaceInput(raw string) (plugin.MarketplaceSource, error) {
+	input := strings.TrimSpace(raw)
+	if input == "" {
+		return plugin.MarketplaceSource{}, fmt.Errorf("请填写市场地址")
+	}
+
+	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
+		// GitHub 仓库地址走 github 源，才能按约定探测 .cofellow-plugin /
+		// .claude-plugin 与仓库根的 marketplace.json；其余按通用 URL 直接取目录文件。
+		if repo := githubRepoFromAddress(input); repo != "" {
+			return plugin.MarketplaceSource{Type: plugin.SourceTypeGitHub, Repo: repo}, nil
+		}
+		return plugin.MarketplaceSource{Type: plugin.SourceTypeURL, URL: input}, nil
+	}
+
+	// "owner/repo" 简写：不含协议、只有一个斜杠、不含空格。
+	if parts := strings.Split(input, "/"); len(parts) == 2 &&
+		!strings.Contains(input, " ") && parts[0] != "" && parts[1] != "" {
+		return plugin.MarketplaceSource{Type: plugin.SourceTypeGitHub, Repo: input}, nil
+	}
+
+	if path := strings.TrimPrefix(input, "file://"); filepath.IsAbs(path) {
+		return plugin.MarketplaceSource{
+			Type: plugin.SourceTypeDirectory,
+			URL:  path,
+			Path: path,
+		}, nil
+	}
+
+	return plugin.MarketplaceSource{}, fmt.Errorf(
+		"无法识别的地址：请填写 https 市场目录地址、GitHub 仓库（owner/repo）或本地绝对路径")
+}
+
+// deriveMarketplaceID 用地址推导一个稳定的市场 id。
+func deriveMarketplaceID(source plugin.MarketplaceSource) string {
+	base := source.Repo
+	if base == "" {
+		base = source.Path
+	}
+	if base == "" {
+		base = source.URL
+	}
+	base = strings.TrimSpace(base)
+	base = strings.TrimSuffix(base, "/")
+	base = strings.TrimPrefix(base, "file://")
+
+	// 取最后一段并去掉已知后缀，避免 id 变成整条 URL。
+	if idx := strings.LastIndexAny(base, "/:"); idx >= 0 && idx+1 < len(base) {
+		base = base[idx+1:]
+	}
+	base = strings.TrimSuffix(base, ".git")
+	base = strings.TrimSuffix(base, ".json")
+	if base == "marketplace" {
+		// ".../marketplace.json" 这类地址的最后一段没有区分度，回落到父目录名。
+		trimmed := strings.TrimSuffix(strings.TrimSuffix(source.URL, "/"), "/marketplace.json")
+		if idx := strings.LastIndex(trimmed, "/"); idx >= 0 && idx+1 < len(trimmed) {
+			base = trimmed[idx+1:]
+		}
+	}
+	return base
+}
+
+// githubRepoFromAddress 从 GitHub 地址解析 "owner/repo"，非 GitHub 返回空串。
+func githubRepoFromAddress(raw string) string {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), ".git")
+	trimmed = strings.TrimSuffix(trimmed, "/")
+
+	for _, prefix := range []string{
+		"https://github.com/", "http://github.com/",
+		"git@github.com:", "ssh://git@github.com/",
+	} {
+		if !strings.HasPrefix(trimmed, prefix) {
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(trimmed, prefix), "/")
+		if len(parts) < 2 {
+			return ""
+		}
+		return parts[0] + "/" + parts[1]
+	}
+	// raw.githubusercontent.com/owner/repo/ref/path
+	if rest, ok := strings.CutPrefix(trimmed, "https://raw.githubusercontent.com/"); ok {
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 2 {
+			return parts[0] + "/" + parts[1]
+		}
+	}
+	return ""
+}
+
 // FetchCatalogs 从已知市场的公开源拉取目录（无本地 ZCode 安装时的主要入口）。
 func (app *ChatApp) FetchCatalogs() {
 	if app.PluginStore == nil || app.PluginStoreState.IsFetchingCatalogs {
@@ -690,12 +1065,10 @@ func (app *ChatApp) FetchCatalogs() {
 			app.refreshInstalledIndex()
 
 			if refreshed == 0 {
-				app.PluginStoreState.StatusNotice = fmt.Sprintf("拉取市场目录失败：%v", err)
-				app.PluginStoreState.NoticeIsError = true
+				app.flashError(fmt.Sprintf("拉取市场目录失败：%v", err))
 				return
 			}
-			app.PluginStoreState.StatusNotice = fmt.Sprintf("已拉取 %d 个市场目录", refreshed)
-			app.PluginStoreState.NoticeIsError = false
+			app.flashSuccess("市场目录已拉取", fmt.Sprintf("%d 个市场", refreshed))
 		})
 	}()
 }
@@ -717,6 +1090,10 @@ func (app *ChatApp) refreshInstalledIndex() {
 		}
 	}
 	app.PluginStoreState.installedIndex = index
+
+	// 装完/启停插件后技能与 `/` 菜单都可能变化：清空 UI 快照缓存，
+	// 否则下一次打开 `/` 面板仍会展示旧的插件命令与已下线技能。
+	app.InvalidateSkillsCache()
 
 	// UI 状态变更后让宿主重建运行时投影，装完/启停后立刻真的能用。
 	if app.OnPluginsChanged != nil {
@@ -801,26 +1178,16 @@ func openable(entry plugin.MarketplaceEntry) bool {
 	return hasComponent(entry, "ui")
 }
 
-// scopedEntries 返回当前分段下带来源信息的条目。
+// scopedEntries 返回全部已装载市场的条目（带来源信息）。
+//
+// 不再按「公开 / 社区 / 个人」切分：那是照搬原版 ZCode 的信息架构，而 CoFellow
+// 只接自有市场 + 用户显式添加的源，分段只会把同一份目录切成三块让人找不到东西。
+// 现在是一个列表：官方的内置插件与用户添加的源按插件类别混排。
 func (state *PluginStoreState) scopedEntries() []sourcedEntry {
 	var out []sourcedEntry
 	for _, cat := range state.Catalogs {
-		isOfficialMarket := cat.ID == plugin.OfficialMarketplaceID
 		for _, p := range cat.Catalog.Plugins {
-			switch state.ActiveSegment {
-			case 0: // 公开：官方市场的 official 条目
-				if isOfficialMarket && (p.PublisherType == "official" || p.PublisherType == "") {
-					out = append(out, sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p})
-				}
-			case 1: // 社区：官方市场里的 community 条目
-				if isOfficialMarket && p.PublisherType == "community" {
-					out = append(out, sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p})
-				}
-			default: // 个人：官方市场之外的全部市场
-				if !isOfficialMarket {
-					out = append(out, sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p})
-				}
-			}
+			out = append(out, sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p})
 		}
 	}
 	return out
@@ -863,36 +1230,21 @@ func (state *PluginStoreState) FilterSourcedPlugins() []sourcedEntry {
 	return matched
 }
 
-// GroupedPlugins 按分组返回条目。
-// 公开/社区按「应用插件 / 开发者工具」分组；个人分段按市场名分组（对齐原版）。
+// GroupedPlugins 按「应用插件 / 开发者工具」分组返回条目，并按分页窗口截断。
+//
+// 每个分组带 Total（真实条目数）与 HasMore（是否还有未渲染的页），UI 据此渲染
+// 「显示更多（还剩 N）」。搜索时不分页：命中结果通常很少，且用户明确想要全部。
 func (state *PluginStoreState) GroupedPlugins() []PluginSection {
 	entries := state.FilterSourcedPlugins()
 	buckets := map[string][]sourcedEntry{}
 
 	for _, e := range entries {
 		key := groupOf(e.Entry)
-		if state.ActiveSegment == 2 {
-			key = e.MarketplaceName
-			if key == "" {
-				key = e.Marketplace
-			}
-		}
 		buckets[key] = append(buckets[key], e)
 	}
 
-	var order []string
-	if state.ActiveSegment == 2 {
-		for _, cat := range state.Catalogs {
-			if cat.ID == plugin.OfficialMarketplaceID {
-				continue
-			}
-			if _, ok := buckets[cat.Name]; ok {
-				order = append(order, cat.Name)
-			}
-		}
-	} else {
-		order = []string{PluginSectionApps, PluginSectionDev}
-	}
+	order := []string{PluginSectionApps, PluginSectionDev}
+	paginate := strings.TrimSpace(state.SearchQuery) == ""
 
 	sections := make([]PluginSection, 0, len(order))
 	for _, name := range order {
@@ -903,18 +1255,47 @@ func (state *PluginStoreState) GroupedPlugins() []PluginSection {
 		sort.SliceStable(items, func(i, j int) bool {
 			return strings.ToLower(displayNameOf(items[i].Entry)) < strings.ToLower(displayNameOf(items[j].Entry))
 		})
-		sections = append(sections, PluginSection{
+
+		section := PluginSection{
 			Name:      name,
 			Items:     items,
 			Collapsed: state.SectionCollapsed[name],
-		})
+			Total:     len(items),
+		}
+		if paginate {
+			limit := state.sectionLimit(name)
+			if limit < len(items) {
+				section.Items = items[:limit]
+				section.HasMore = true
+			}
+		}
+		sections = append(sections, section)
 	}
 	return sections
+}
+
+// sectionLimit 返回指定分组当前的渲染上限（至少一页）。
+func (state *PluginStoreState) sectionLimit(section string) int {
+	limit := state.SectionLimit[section]
+	if limit <= 0 {
+		limit = pluginListPageSize
+	}
+	return limit
+}
+
+// ShowMoreSection 「显示更多」：把该分组的渲染上限再推进一页。
+func (state *PluginStoreState) ShowMoreSection(section string) {
+	if state.SectionLimit == nil {
+		state.SectionLimit = make(map[string]int)
+	}
+	state.SectionLimit[section] = state.sectionLimit(section) + pluginListPageSize
 }
 
 // PluginSection 商店列表中的单个分类区块
 type PluginSection struct {
 	Name      string
-	Items     []sourcedEntry
+	Items     []sourcedEntry // 当前实际渲染的条目（可能被分页截断）
 	Collapsed bool
+	Total     int  // 该分组的真实条目总数
+	HasMore   bool // 是否还有未渲染的条目
 }

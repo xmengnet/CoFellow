@@ -32,17 +32,8 @@ import (
 
 // SubagentProgress 是一张子代理卡上除工具结果以外的运行时信息。
 // 由事件镜像填充，不进入会话历史（重启后从工具输出还原报告即可）。
-type SubagentProgress struct {
-	AgentID     string
-	Type        string
-	Description string
-	Status      string
-	Step        int
-	MaxSteps    int
-	RecentTool  string
-	// Activity 是子代理流式正文的尾部片段，只在展开态显示。
-	Activity []string
-}
+//
+// 类型定义在 internal/chat/model（原生客户端共用），这里只是别名，见 message_parts.go。
 
 // subagentCardOwner 记录「某个 agent ID 属于哪条 UI 消息的哪张工具卡」，
 // 让后续事件不必每次按 ParentCallID 搜索。

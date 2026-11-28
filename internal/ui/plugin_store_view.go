@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
@@ -15,6 +16,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/plugin"
@@ -61,6 +63,10 @@ func (app *ChatApp) renderPluginStoreMainView(c *ui.Context) {
 			})
 		})
 	})
+
+	// 弹窗挂在滚动容器之外：它们是 overlay 层，不该受内容区滚动影响。
+	app.renderMarketplaceSourcesModal(c)
+	app.renderAddMarketModal(c)
 }
 
 // renderPluginStoreHeader 标题与动作栏（在内容列内，与列表同轴）。
@@ -72,16 +78,12 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 		// 返回按钮只在详情/管理/导入页出现，商店列表页直接显示标题
 		if !inStore {
-			back := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(tk.BorderRadius).
-				Cursor(ui.CursorPointer).Label("Back to store")
-			if back.Hovered() {
-				back.Background(tk.FillSecondary)
-			}
+			back := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+				Variant: action.Text, Size: theme.Small,
+			}).Justify(ui.Start).Label("Back to store")
 			back.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-					display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-				})
+				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
+				display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 			if back.Clicked() {
 				app.PluginStoreState.ViewMode = PluginViewStore
@@ -105,18 +107,20 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 				if catalog := app.PluginStoreState.officialCatalog(); catalog != nil {
 					official = len(catalog.Plugins)
 				}
-				app.PluginStoreState.StatusNotice = fmt.Sprintf(
-					"市场目录已刷新：%d 个市场，官方市场 %d 个插件",
-					len(app.PluginStoreState.Catalogs), official)
-				app.PluginStoreState.NoticeIsError = official == 0
+				if official == 0 {
+					app.flashError("官方市场目录缺失，本地没有可用的插件条目")
+					return
+				}
+				app.flashSuccess("市场目录已刷新",
+					fmt.Sprintf("%d 个市场，官方市场 %d 个插件", len(app.PluginStoreState.Catalogs), official))
 			})
 
-			// 导入外部插件
-			app.pluginHeaderIconButton(c, lucide.Download(), "从外部 Agent 导入插件", func() {
-				app.ScanExternalAgents()
-			})
+			// 市场源：管理当前接入的市场（查看 / 单独刷新 / 删除）
+			if app.pluginHeaderTextButton(c, "市场源", nil, false).Clicked() {
+				app.PluginStoreState.SourcesOpen = !app.PluginStoreState.SourcesOpen
+			}
 
-			// 添加：弹出可执行的两种来源接入方式
+			// 添加：创建插件（走 plugin-creator 技能）或接入新的市场源
 			app.renderAddMenu(c)
 
 			// 插件管理：高对比强调按钮
@@ -127,91 +131,201 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 	})
 }
 
-// renderAddMenu 顶栏「添加」菜单：只放当前真正可执行的来源接入动作。
+// renderAddMenu 顶栏「添加」菜单：两项，都是用户真正会做的动作。
+//
+// 这里不放「刷新目录 / 打开目录」之类的维护动作——那些属于「市场源」弹窗；
+// 也不再提供「直接添加某个插件」：插件只能从已接入的市场里安装。
 func (app *ChatApp) renderAddMenu(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
-	// 标签如实反映菜单内容：这里提供的是「刷新目录 / 导入本地插件 / 打开目录」，
-	// 不是添加市场源（那需要输入一个市场地址，本版不做），不要写成 Add marketplace source。
-	trigger := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).
-		Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Plugin sources menu")
-	if trigger.Hovered() {
-		trigger.Background(tk.FillSecondary)
-	}
-	trigger.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-			display.Text(c, "添加", display.TextProps{FontSize: FontBody})
-			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 13}).TextColor(tk.Text)
-		})
-	})
-
-	// 不用 overlay.Popover：这个按钮位于 ui.Scroll 内部，弹层会被滚动容器裁剪而不绘制
-	// （mygo 的已知限制，见 .agents 记忆里的浮层条目）。改为按钮下方内联展开，
-	// 既在滚动内容流里、视觉上也更贴近原版的紧凑下拉。
-	open := &app.PluginStoreState.AddMenuOpen
-	var panel func()
-	panel = func() {
-		ui.Column(c).Width(240).Padding(4).Gap(2).Children(func() {
-			app.addMenuItem(c, "重新读取本地市场目录", lucide.RefreshCw(), func() {
-				app.ReloadCatalogs()
-				app.PluginStoreState.StatusNotice = fmt.Sprintf(
-					"已重新读取 %d 个市场目录", len(app.PluginStoreState.Catalogs))
-				app.PluginStoreState.NoticeIsError = false
-			})
-			app.addMenuItem(c, "从公开源拉取市场目录", lucide.CloudDownload(), func() {
-				app.FetchCatalogs()
-			})
-			app.addMenuItem(c, "从外部 Agent 导入插件…", lucide.Download(), func() {
-				app.ScanExternalAgents()
-			})
-			app.addMenuItem(c, "打开市场目录所在文件夹", lucide.FolderOpen(), func() {
-				if app.PluginStore == nil {
-					return
-				}
-				// 真的在文件管理器里打开，而不是只把路径写进状态栏。
-				openInFileManager(app.PluginStore.BaseDir())
-				app.PluginStoreState.StatusNotice = "已在文件管理器中打开：" + app.PluginStore.BaseDir()
-				app.PluginStoreState.NoticeIsError = false
+	chosen := overlay.DropdownMenu(c, &app.PluginStoreState.AddMenuOpen,
+		overlay.DropdownMenuProps{Items: []overlay.MenuItem{
+			{Key: "create", Label: "创建插件", Icon: lucide.WandSparkles()},
+			{Key: "add-market", Label: "添加插件市场", Icon: lucide.Plus()},
+		}},
+		func(t ui.Element) {
+			btn := action.StyleButton(c, t, "", action.ButtonProps{
+				Variant: action.Filled, Size: theme.Middle,
+			}).Label("Plugin sources menu")
+			btn.Children(func() {
+				display.Text(c, "添加", display.TextProps{FontSize: FontBody})
+				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 			})
 		})
-	}
 
-	if *open {
-		ui.Column(c).FillWidth().AlignItems(ui.End).Children(panel)
+	switch chosen {
+	case "create":
+		app.OpenPluginCreator()
+	case "add-market":
+		app.OpenAddMarketModal()
 	}
 }
 
-// addMenuItem 添加菜单里的一项。
-func (app *ChatApp) addMenuItem(c *ui.Context, label string, icon *ui.SVG, onClick func()) {
+// renderMarketplaceSourcesModal 市场源弹窗：列出当前接入的市场，逐行可刷新/删除。
+//
+// 对齐原版「市场源」浮层：只回答「我从哪些地方取插件」，
+// 不混入插件安装态（那是「插件管理」的职责）。
+func (app *ChatApp) renderMarketplaceSourcesModal(c *ui.Context) {
+	if !app.PluginStoreState.SourcesOpen {
+		return
+	}
 	tk := theme.TokensOf(c)
 
-	item := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(tk.BorderRadiusSM).
-		Cursor(ui.CursorPointer).Label(label)
-	if item.Hovered() {
-		item.Background(tk.FillSecondary)
-	}
-	item.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Icon(c, icon, display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-			display.Text(c, label, display.TextProps{FontSize: FontBody, Rows: 1})
+	appModal(c, &app.PluginStoreState.SourcesOpen, 520, func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			display.Text(c, "市场源", display.TextProps{FontSize: FontTitle, Strong: true})
+			closeBtn := iconButton(c, lucide.X(), iconButtonProps{
+				Label: "关闭市场源", Tip: "关闭", Size: iconBtnSmall,
+			})
+			if closeBtn.Clicked() {
+				app.PluginStoreState.SourcesOpen = false
+			}
+		})
+
+		sources := app.MarketplaceSources()
+		if len(sources) == 0 {
+			display.Text(c, "还没有接入任何市场源", display.TextProps{
+				Type: display.TextSecondary, FontSize: FontSmall,
+			})
+			return
+		}
+
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for _, src := range sources {
+				app.renderMarketplaceSourceRow(c, tk, src)
+			}
 		})
 	})
-	if item.Clicked() {
-		app.PluginStoreState.AddMenuOpen = false
-		onClick()
+}
+
+// renderMarketplaceSourceRow 市场源一行：名称 / 插件数 · 更新时间 / 刷新 / 删除。
+func (app *ChatApp) renderMarketplaceSourceRow(c *ui.Context, tk *theme.Tokens, src MarketplaceSourceItem) {
+	ui.Row(c).FillWidth().MinHeight(60).Padding(8, 0).
+		AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+			display.Text(c, src.Name, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			display.Text(c, marketplaceSourceSubtitle(src), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
+			})
+		})
+
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
+			if app.PluginStoreState.RefreshingSource == src.ID {
+				display.Text(c, "刷新中…", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			} else if btn := iconButton(c, lucide.RefreshCw(), iconButtonProps{
+				Label: "Refresh source " + src.ID, Tip: "刷新这个市场源", Size: iconBtnSmall,
+			}); btn.Clicked() {
+				app.RefreshMarketplaceSource(src.ID)
+			}
+
+			// 官方内置源不可删除：删掉就没有任何插件可装了。
+			if src.Removable {
+				if btn := iconButton(c, lucide.Trash2(), iconButtonProps{
+					Label: "Remove source " + src.ID, Tip: "删除这个市场源",
+					Size: iconBtnSmall, Danger: true,
+				}); btn.Clicked() {
+					app.RemoveMarketplaceSource(src.ID)
+				}
+			}
+		})
+	})
+}
+
+// marketplaceSourceSubtitle 拼「N 个插件 · 更新于 …」。
+func marketplaceSourceSubtitle(src MarketplaceSourceItem) string {
+	parts := []string{fmt.Sprintf("%d 个插件", src.PluginCount)}
+	if ts := strings.TrimSpace(src.LastUpdated); ts != "" {
+		parts = append(parts, "更新于 "+formatMarketplaceTime(ts))
 	}
+	return strings.Join(parts, " · ")
+}
+
+// formatMarketplaceTime 把 RFC3339 时间转成本地可读形式；解析失败时原样返回。
+func formatMarketplaceTime(ts string) string {
+	if t, err := time.Parse(time.RFC3339, ts); err == nil {
+		return t.Local().Format("2006/01/02 15:04:05")
+	}
+	return ts
+}
+
+// renderAddMarketModal 「添加插件市场」弹窗：输入地址 + id（可留空）+ 首次拉取校验。
+func (app *ChatApp) renderAddMarketModal(c *ui.Context) {
+	if !app.PluginStoreState.AddMarketOpen {
+		return
+	}
+	tk := theme.TokensOf(c)
+	state := &app.PluginStoreState
+
+	appModal(c, &state.AddMarketOpen, 460, func() {
+		display.Text(c, "添加插件市场", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, "填写市场目录地址、GitHub 仓库（owner/repo）或本机绝对路径。添加后会立即读取一次目录。",
+			display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+
+		address := ui.TextInput(c, &state.AddMarketURL).FillWidth().Height(36).
+			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+			Border(1, tk.Border).Placeholder("https://…/marketplace.json 或 owner/repo").AutoFocus()
+
+		idInput := ui.TextInput(c, &state.AddMarketID).FillWidth().Height(36).
+			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
+			Border(1, tk.Border).Placeholder("市场 id（留空自动推导）")
+
+		if state.AddMarketError != "" {
+			display.Text(c, state.AddMarketError, display.TextProps{
+				Type: display.TextDanger, FontSize: FontSmall,
+			})
+		}
+
+		submit := func() {
+			if state.AddMarketBusy {
+				return
+			}
+			app.SubmitAddMarket()
+		}
+		if address.Submitted() || idInput.Submitted() {
+			submit()
+		}
+
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
+			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+				app.CloseAddMarketModal()
+			}
+			label := "添加"
+			if state.AddMarketBusy {
+				label = "正在读取…"
+			}
+			if action.Button(c, label, action.ButtonProps{Variant: action.Primary}).Clicked() {
+				submit()
+			}
+		})
+	})
+}
+
+// OpenPluginCreator 通过 plugin-creator 技能进入「创建插件」草稿会话。
+//
+// 与技能页的「新建技能」同构：先确认技能真实存在（否则预填的 $plugin-creator
+// 会被当普通文本发给模型），再开一个草稿会话把命令填进输入框。
+func (app *ChatApp) OpenPluginCreator() {
+	if app == nil {
+		return
+	}
+	if !app.skillAvailable("plugin-creator") {
+		app.toast(feedback.ToastWarning, "未启用插件生成器",
+			"请在设置 → 插件 中启用「CoFellow 插件生成器」")
+		return
+	}
+	app.CloseSettings()
+	app.NewTask()
+	app.Input = "$plugin-creator "
+	app.pendingCaret = len(app.Input)
+	app.pendingCaretSet = true
+	app.StatusMessage = "使用 plugin-creator 创建插件"
+	app.toast(feedback.ToastInfo, "已打开创建插件草稿", "描述你要做的插件，Agent 会生成清单与目录")
 }
 
 // pluginHeaderIconButton 顶栏方形图标按钮。
 func (app *ChatApp) pluginHeaderIconButton(c *ui.Context, icon *ui.SVG, title string, onClick func()) {
-	tk := theme.TokensOf(c)
-	btn := ui.ButtonBase(c).Size(34, 34).Radius(tk.BorderRadius).Background(tk.FillTertiary).
-		Cursor(ui.CursorPointer).Label(title)
-	if btn.Hovered() {
-		btn.Background(tk.FillSecondary)
-	}
-	btn.Children(func() {
-		display.Icon(c, icon, display.IconProps{Size: 15}).TextColor(tk.TextSecondary)
+	btn := action.ActionIcon(c, icon, action.ActionIconProps{
+		Variant: action.ActionIconFilled, Size: theme.Middle, Title: title,
 	})
 	if btn.Clicked() {
 		onClick()
@@ -221,32 +335,24 @@ func (app *ChatApp) pluginHeaderIconButton(c *ui.Context, icon *ui.SVG, title st
 // pluginHeaderTextButton 顶栏文字按钮；emphasis 为真时使用主色强调填充。
 func (app *ChatApp) pluginHeaderTextButton(c *ui.Context, label string, icon *ui.SVG, emphasis bool) ui.Element {
 	tk := theme.TokensOf(c)
-	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(label)
 
+	variant := action.Filled
 	color := tk.Text
 	if emphasis {
-		btn.Background(tk.Primary)
-		// 关键：强调按钮的文字必须取主色前景，否则深色主题下会变成「黑底黑字」。
+		variant = action.Primary
 		color = tk.PrimaryForeground
-		if btn.Hovered() {
-			btn.Background(tk.PrimaryHover)
-		}
-	} else {
-		btn.Background(tk.FillTertiary)
-		if btn.Hovered() {
-			btn.Background(tk.FillSecondary)
-		}
 	}
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: variant, Size: theme.Middle,
+	}).Label(label)
 
 	btn.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-			// 前景色必须显式设置：emphasis 用主色前景，否则深色主题下
-			// Primary(近白) 底 + 默认近白字 = 只剩一个纯色块（曾出现黑块/白块）。
-			display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: emphasis}).TextColor(color)
-			if icon != nil {
-				display.Icon(c, icon, display.IconProps{Size: 13}).TextColor(color)
-			}
-		})
+		// 前景色必须显式设置：emphasis 用主色前景，否则深色主题下
+		// Primary(近白) 底 + 默认近白字 = 只剩一个纯色块（曾出现黑块/白块）。
+		display.Text(c, label, display.TextProps{FontSize: FontBody}).TextColor(color)
+		if icon != nil {
+			display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(color)
+		}
 	})
 	return btn
 }
@@ -278,13 +384,13 @@ func (app *ChatApp) renderPluginStoreNotice(c *ui.Context) {
 	})
 }
 
-// renderPluginListView 商店列表：分段筛选 + 搜索 + 分类分组双列卡片。
+// renderPluginListView 商店列表：搜索 + 分类分组双列卡片。
+//
+// 不再有「公开 / 社区 / 个人」分段：CoFellow 只接自有市场与用户显式添加的源，
+// 分段只会把同一份目录切碎。现在是一个列表，官方内置与用户来源按类别混排。
 func (app *ChatApp) renderPluginListView(c *ui.Context) {
-	tk := theme.TokensOf(c)
 
-	// 分段胶囊与搜索框同一行
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-		app.renderSegmentPills(c, []string{"公开", "社区", "个人"}, &app.PluginStoreState.ActiveSegment)
 		ui.Spacer(c)
 		ui.Column(c).Width(300).Children(func() {
 			field.Input(c, &app.PluginStoreState.SearchQuery, field.InputProps{
@@ -309,52 +415,25 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 
 	for i, section := range sections {
 		if i > 0 {
-			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+			layout.Divider(c, layout.DividerProps{})
 		}
 		app.renderPluginSection(c, section)
 	}
 }
 
-// renderSegmentPills 自绘胶囊分段控件（选中项使用填充背景）。
-func (app *ChatApp) renderSegmentPills(c *ui.Context, options []string, selected *int) {
-	tk := theme.TokensOf(c)
-
-	ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-		for i, label := range options {
-			index := i
-			active := *selected == index
-
-			pill := ui.ButtonBase(c).Height(30).Padding(0, 12).Radius(15).
-				Cursor(ui.CursorPointer).Label("Segment " + label)
-			textColor := tk.TextSecondary
-			switch {
-			case active:
-				pill.Background(tk.FillSecondary)
-				textColor = tk.Text
-			case pill.Hovered():
-				pill.Background(tk.FillTertiary)
-			}
-
-			pill.Children(func() {
-				display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: active, Type: display.TextDefault})
-			})
-			pill.TextColor(textColor)
-			if pill.Clicked() {
-				*selected = index
-			}
-		}
-	})
-}
-
-// renderPluginSection 渲染单个分类区块（标题 + 双列行式卡片 + 收起/展开）。
+// renderPluginSection 渲染单个分类区块（标题 + 双列行式卡片 + 显示更多 + 收起）。
 func (app *ChatApp) renderPluginSection(c *ui.Context, section PluginSection) {
-	tk := theme.TokensOf(c)
 
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		// 区块标题与分割线
+		// 区块标题与分割线：标题带真实总数，而不是当前渲染窗口的条数。
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			display.Text(c, section.Name, display.TextProps{FontSize: FontTitle, Strong: true})
-			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+			ui.Row(c).AlignItems(ui.Baseline).Gap(6).Children(func() {
+				display.Text(c, section.Name, display.TextProps{FontSize: FontTitle, Strong: true})
+				display.Text(c, fmt.Sprintf("%d", section.Total), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontBody,
+				})
+			})
+			layout.Divider(c, layout.DividerProps{})
 		})
 
 		if !section.Collapsed {
@@ -376,18 +455,27 @@ func (app *ChatApp) renderPluginSection(c *ui.Context, section PluginSection) {
 			}
 		}
 
-		// 收起 / 展开：与标题左缘对齐（图二把该项放在区块左下）。
+		// 底部操作行：「显示更多（还剩 N）」+ 收起/展开。
 		name := section.Name
 		collapseLabel := "收起"
 		if section.Collapsed {
 			collapseLabel = "展开"
 		}
-		ui.Row(c).FillWidth().Children(func() {
-			toggle := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				Cursor(ui.CursorPointer).Label("Toggle section " + name)
-			if toggle.Hovered() {
-				toggle.Background(tk.FillTertiary)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			if !section.Collapsed && section.HasMore {
+				remaining := section.Total - len(section.Items)
+				more := action.StyleButton(c, ui.ButtonBase(c),
+					fmt.Sprintf("显示更多（还剩 %d）", remaining), action.ButtonProps{
+						Variant: action.Filled, Size: theme.Small,
+					}).Label("Show more " + name)
+				if more.Clicked() {
+					app.PluginStoreState.ShowMoreSection(name)
+				}
 			}
+
+			toggle := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+				Variant: action.Text, Size: theme.Small,
+			}).Label("Toggle section " + name)
 			toggle.Children(func() {
 				display.Text(c, collapseLabel, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
@@ -475,17 +563,9 @@ func (app *ChatApp) openPluginSurface(entry plugin.MarketplaceEntry) {
 
 // pluginSmallButton 行内小胶囊按钮（与强调按钮共用前景色修正）。
 func (app *ChatApp) pluginSmallButton(c *ui.Context, label, accessibilityLabel string) ui.Element {
-	tk := theme.TokensOf(c)
-
-	btn := ui.ButtonBase(c).Height(26).Padding(0, 12).Radius(tk.BorderRadius).
-		Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
-	if btn.Hovered() {
-		btn.Background(tk.Fill)
-	}
-	btn.Children(func() {
-		display.Text(c, label, display.TextProps{FontSize: FontSmall, Strong: true})
-	})
-	return btn
+	return action.StyleButton(c, ui.ButtonBase(c), label, action.ButtonProps{
+		Variant: action.Filled, Size: theme.Small,
+	}).Label(accessibilityLabel)
 }
 
 // renderPluginCatalogMissing 没有任何市场目录时的空态：解释原因 + 一键拉取。
@@ -636,7 +716,6 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 		app.PluginStoreState.ViewMode = PluginViewStore
 		return
 	}
-	tk := theme.TokensOf(c)
 
 	marketplace := app.marketplaceOf(*entry)
 	installed, isInstalled := app.installedState(*entry, marketplace)
@@ -681,7 +760,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 		})
 	})
 
-	ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+	layout.Divider(c, layout.DividerProps{})
 
 	// 能力清单
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -757,11 +836,9 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 			display.Text(c, "示例提示词", display.TextProps{FontSize: FontTitle, Strong: true})
 			for _, prompt := range entry.Listing.ExamplePrompts {
 				promptText := prompt
-				btn := ui.ButtonBase(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadius).
-					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Prompt " + promptText)
-				if btn.Hovered() {
-					btn.Background(tk.FillSecondary)
-				}
+				btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+					Variant: action.Filled, Size: theme.Middle,
+				}).FillWidth().Label("Prompt " + promptText)
 				btn.Children(func() {
 					display.Text(c, promptText, display.TextProps{FontSize: FontBody})
 				})
@@ -911,18 +988,9 @@ const capabilityKindWidth float32 = 76
 
 // pluginPrimaryButton 详情页主操作按钮（强调色 + 主色前景）。
 func (app *ChatApp) pluginPrimaryButton(c *ui.Context, label, accessibilityLabel string) ui.Element {
-	tk := theme.TokensOf(c)
-
-	btn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(tk.BorderRadius).
-		Background(tk.Primary).Cursor(ui.CursorPointer).Label(accessibilityLabel)
-	if btn.Hovered() {
-		btn.Background(tk.PrimaryHover)
-	}
-	btn.Children(func() {
-		display.Text(c, label, display.TextProps{FontSize: FontBody, Strong: true}).
-			TextColor(tk.PrimaryForeground)
-	})
-	return btn
+	return action.StyleButton(c, ui.ButtonBase(c), label, action.ButtonProps{
+		Variant: action.Primary, Size: theme.Middle,
+	}).Label(accessibilityLabel)
 }
 
 // renderPluginImportView 本地外部 Agent 插件扫描与导入。
@@ -981,7 +1049,6 @@ func (app *ChatApp) renderPluginImportView(c *ui.Context) {
 
 // renderPluginManageView 插件管理：真实安装记录 + 内置插件两段，开关即真实生效。
 func (app *ChatApp) renderPluginManageView(c *ui.Context) {
-	tk := theme.TokensOf(c)
 	if app.PluginStore == nil {
 		app.renderPluginStoreEmpty(c, "插件存储未初始化")
 		return
@@ -1010,7 +1077,7 @@ func (app *ChatApp) renderPluginManageView(c *ui.Context) {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				display.Text(c, fmt.Sprintf("已安装 %d", len(installedRecords)),
 					display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+				layout.Divider(c, layout.DividerProps{})
 				for _, record := range installedRecords {
 					app.renderManageRow(c, record.ID, record.Name, record.Version,
 						record.Marketplace, record.InstallPath, record.Enabled, false)
@@ -1022,7 +1089,7 @@ func (app *ChatApp) renderPluginManageView(c *ui.Context) {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				display.Text(c, fmt.Sprintf("内置 %d", len(builtins)),
 					display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+				layout.Divider(c, layout.DividerProps{})
 				for _, p := range builtins {
 					app.renderManageRow(c, p.ID, p.Name, p.Version, p.Marketplace, p.InstallPath, p.Enabled, true)
 				}

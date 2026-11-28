@@ -4,24 +4,24 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	mmd "github.com/egoist/mygo/ui/markdown"
-	"github.com/egoist/mygo/ui/markdown/parser"
-	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"zcode-go/internal/chat/view"
 	"zcode-go/internal/config"
 )
 
-// 本文件把「外观」设置投影到会话正文的 Markdown 渲染：
-//   - 渲染器从 Lobe Markdown 换成 MyGo Markdown：支持 CodeColors（代码高亮主题）、
-//     WrapCode（长行换行）、SetZoom 全局缩放；
-//   - 字号/代码字号/代码主题/换行全部集中在这里，会话正文与外观预览共用同一套参数，
-//     保证「预览里看到的就是会话里渲染的」。
+// 本文件是 internal/chat/view 在外壳里的适配层。
+//
+// Markdown 的版式、代码块外观、公式、Mermaid 全部在 internal/chat/view——
+// 那是原生手机端也要复用的一层。这里只做两件事：
+//
+//  1. 把外壳的外观配置（app.Appearance）翻译成 view.Options；
+//  2. 把「点链接进侧栏」「SVG 动画卡片」这些**外壳行为**作为钩子注入。
 
 // effectiveAppearance 返回当前"正在生效"的外观配置：
-//   - 设置面板开启时用草稿实时渲染；修改时即时持久化到磁盘与 app.Appearance；
-//   - 其它时候用已保存的配置。
+// 设置面板开启时用草稿实时渲染；修改时即时持久化到磁盘与 app.Appearance；
+// 其它时候用已保存的配置。
 func (app *ChatApp) effectiveAppearance() *config.AppearanceConfig {
-	// UIScale > 0 说明草稿已经从磁盘装配过（OpenSettings 保证）。
 	if app.SettingsOpen && app.SettingsDraft.Appearance.UIScale > 0 {
 		return &app.SettingsDraft.Appearance
 	}
@@ -44,81 +44,59 @@ func (app *ChatApp) uiScale() float32 {
 	return float32(scale) / 100
 }
 
-// markdownOptions 会话正文的 Markdown 渲染参数。
-func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
-	tk := theme.TokensOf(c)
-	body := app.chatFontSize()
-	codeSize := app.codeFontSize() / body
-	if codeSize <= 0 || codeSize > 2 {
-		codeSize = 0.875
-	}
-
-	th := &mmd.Theme{
-		FontSize:       body,
-		CodeSize:       codeSize,
-		Text:           tk.Text,
-		Muted:          tk.TextSecondary,
-		Link:           tk.InfoText,
-		Strong:         tk.Text,
-		Code:           tk.Text,
-		CodeBackground: tk.FillSecondary,
-		// 代码块用叠加填充而不是容器底色：深色下能看出层次，浅色下是浅灰面板。
-		CodeBlockBackground: tk.FillSecondary,
-		CodeBlockBorder:     tk.BorderSecondary,
-		CodeColors:          app.codeColors(tk),
-	}
-
-	return &mmd.Options{
-		Theme: th,
-		// 代码保持横向滚动：换行会破坏缩进与列对齐，聊天里更难读。
-		// 这是产品规则，不再暴露为单模块外观开关。
-		WrapCode: false,
-		// 必须显式赋 Default：MyGo 约定 Extensions==0 才代表默认值，
-		// 而我们还要并上 ExtDollarMath（单美元行内公式，Web 端也开）。
-		// 若不写这一行只做 |=，会得到非零值，把表格/脚注/提醒块一起关掉。
-		Extensions: parser.Default | parser.ExtDollarMath,
-		// 公式走 untie 排版（见 markdown_math.go）；字体不可用时回调内部降级为原始 TeX。
-		InlineMath: app.mathInlineMath,
-		Math:       app.mathDisplayMath,
-		// Mermaid 流程图走纯 Go 自研引擎（见 markdown_mermaid.go 与 pkg/mermaid）；不支持时自动降级。
-		Code: map[string]func(c *ui.Context, b *mmd.CodeBlockView){
-			"mermaid": app.mermaidCodeBlock,
-			"svg":     app.svgCodeBlock,
-		},
-	}
-}
-
-// codeColors 按当前明暗选择用户配置的代码高亮主题。
-//   - lobe：跟随 Lobe 设计令牌；
-//   - github-light / github-dark：MyGo 的 editor.DefaultTheme 就是 GitHub 配色。
-func (app *ChatApp) codeColors(tk *theme.Tokens) *editor.Theme {
-	a := app.effectiveAppearance()
-	preset := a.CodeThemeDark
-	if !tk.Dark {
-		preset = a.CodeThemeLight
-	}
-
-	switch preset {
-	case config.CodeThemeGitHubLight:
-		return editor.DefaultTheme(theme.Default().Theme(false))
-	case config.CodeThemeGitHubDark:
-		return editor.DefaultTheme(theme.Default().Theme(true))
-	default: // config.CodeThemeLobe
-		return code.Theme(tk)
-	}
-}
-
-// renderMarkdown 按消息是否完成选择 Stream / View：
-// MyGo 的 Stream 负责逐字淡入（Reveal），完成后改 View 让解析延续。
+// markdownOptions 是外壳对外暴露的渲染参数入口。
 //
-// 入口先做单美元公式消毒（markdown_math_guard.go）：开了 ExtDollarMath 后
-// `$PATH` 这类正文会被误判为公式，必须在交给解析器之前转义。
-func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
-	opts := app.markdownOptions(c)
-	src = normalizeSingleDollarMath(src)
-	if done {
-		mmd.View(c, src, opts)
-		return
+// 设置页的外观预览要拿同一套参数画样张，所以保留这个名字；
+// 实际组装在 view 里。
+func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
+	return view.MarkdownOptions(c, app.viewOptions())
+}
+
+// viewOptions 把当前生效的外观设置翻译成渲染参数。
+//
+// 「生效」的判定留在外壳：设置面板打开时用草稿实时预览，
+// 其它时候用已保存的配置（见 effectiveAppearance）。
+func (app *ChatApp) viewOptions() view.Options {
+	a := app.effectiveAppearance()
+	return view.Options{
+		BodySize:       app.chatFontSize(),
+		CodeSize:       app.codeFontSize(),
+		CodeThemeLight: a.CodeThemeLight,
+		CodeThemeDark:  a.CodeThemeDark,
+		// 块级公式的折行宽度与消息列完全同源：已扣掉侧栏与右侧面板。
+		ContentWidth: app.conversationWidth,
+		OnLink:       app.openMarkdownLink,
+		LinkMenu:     app.markdownLinkMenu,
+		SVGBlock:     app.svgCodeBlock,
 	}
-	mmd.Stream(c, src, opts)
+}
+
+// codeColors 按当前明暗返回代码高亮主题。
+//
+// 保留这个外壳入口是因为侧面板、终端回显等地方也要同一份主题；
+// 缓存与构造都在 view 里，这里只传参数。
+func (app *ChatApp) codeColors(tk *theme.Tokens) *editor.Theme {
+	return view.CodeColors(tk, app.viewOptions())
+}
+
+// highlightCode 把源码切成带颜色的 Span（终端命令行回显等复用）。
+func (app *ChatApp) highlightCode(tk *theme.Tokens, lang, src string) []ui.Span {
+	return view.HighlightCode(tk, lang, src, app.viewOptions())
+}
+
+// renderMarkdown 渲染一条消息的正文：按是否完成选择 Stream / View。
+//
+// MyGo 的 Stream 负责逐字淡入（Reveal），完成后改 View 让解析延续。
+// 入口先做单美元公式消毒（view.NormalizeSingleDollarMath）：
+// 开了 ExtDollarMath 后 `$PATH` 这类正文会被误判为公式。
+func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
+	view.Markdown(c, src, done, app.viewOptions())
+}
+
+// markdownCodeBlock 是所有普通围栏代码块的渲染入口。
+//
+// Mermaid 与 SVG 由 view 的 Code 钩子接管；外壳的 SVG 卡片在三处降级分支里
+// 需要直接画原始代码，所以 view 把这个入口导出了。
+func (app *ChatApp) markdownCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
+	view.RenderCodeBlock(c, b, app.viewOptions())
 }

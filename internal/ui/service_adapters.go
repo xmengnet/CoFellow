@@ -44,6 +44,17 @@ func (app *ChatApp) nextClientRef() string {
 
 // onSubmissionStarted 渲染用户消息与回复占位（原 submitContent 的展示段）。
 func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submission) {
+	// 辅助对话的提交走独立展示渠道：主对话的 Messages/RunningSessionID 不能被动到。
+	app.mu.Lock()
+	if _, isSideChat := app.pendingSideChatByRef[sub.ClientRef]; isSideChat {
+		app.mu.Unlock()
+		// 用户消息与占位已在 SubmitSideChatPrompt 里即时追加，这里只需回读一次，
+		// 让「排队中等候起跑」的提交在起跑时切换到运行态。
+		app.dispatchUI(func() {})
+		return
+	}
+	app.mu.Unlock()
+
 	app.mu.Lock()
 	pt := app.pendingByRef[sub.ClientRef]
 	if pt == nil {
@@ -83,6 +94,9 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	app.ListState.ScrollToEnd()
 	app.ShowBackToBottom = false
 	app.setActiveAssistLocked(sessionID, assistMsg)
+	// 新的一轮开始：重新允许 TodoWrite 自动展开详情浮层
+	// （上一轮里用户手动收起过也不影响这一轮）。
+	app.DetailsAutoSuppressed = false
 	app.StatusMessage = "Thinking..."
 	pt.userMsg = userMsg
 	pt.assistMsg = assistMsg
@@ -99,6 +113,13 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 // onSubmissionFinished 收尾定稿（原 submitContent 的 defer + 错误尾 + 成功尾）。
 func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Submission, done agentservice.TurnDone) {
 	app.mu.Lock()
+	sideTurn, isSideChat := app.pendingSideChatByRef[sub.ClientRef]
+	if isSideChat {
+		delete(app.pendingSideChatByRef, sub.ClientRef)
+		app.mu.Unlock()
+		app.finishSideChatTurn(sideTurn, done)
+		return
+	}
 	pt := app.pendingByRef[sub.ClientRef]
 	delete(app.pendingByRef, sub.ClientRef)
 	app.mu.Unlock()
@@ -128,6 +149,8 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// 内核层统一计算呈现指标（工时、TPS、缓存命中率、工具分布与窗口水位）
 		metrics := types.ComputeTurnMetrics(done.Outcome.Detail, app.CurrentContextWindow)
 		assistMsg.Metrics = &metrics
+		// 调用轨迹需要逐步明细；运行中的实时段由 Parts 生成，结束后切到这份结算数据。
+		assistMsg.UsageSteps = append([]types.StepUsage(nil), done.Outcome.Detail.Steps...)
 		app.StatusMessage = "Ready"
 		// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫。
 		app.SettingsDraft.UsageStats.invalidate()
@@ -351,7 +374,10 @@ func (app *ChatApp) prepareRunner(sess *session.Session, runner agentsession.Tur
 	if sess.ProviderID != "" && sess.ModelID != "" && app.ModelClientFactory != nil {
 		curProv, curMod := runner.ModelIdentity()
 		cfg, err := config.LoadConfig()
-		if err == nil && cfg != nil && !runnerFollowsGlobal(runner, cfg) {
+		// runnerRebasedToGlobal 只在「外部工具刚把全局模型切到会话 Runner 上」时为真。
+		// 不能用「Runner 指纹等于全局指纹」判断：新建会话的 Runner 天生就是全局
+		// 模型建出来的，那样会把会话自己记录的模型静默丢掉（UI 显示 A、请求发 B）。
+		if err == nil && cfg != nil && !runnerRebasedToGlobal(runner) {
 			// 先解析一次，判断该会话记录的模型是否仍然有效。
 			// 模型已被删除/停用时不能把旧 Runner 晾着：它可能带着已失效的 Key
 			// 或旧参数继续发请求。此时回落到全局默认（Run 的配置），并同步会话记录。
@@ -395,6 +421,10 @@ func (app *ChatApp) prepareRunner(sess *session.Session, runner agentsession.Tur
 					SetModelFingerprint(runner, cfg.Model)
 					runner.SetModelInfo(sess.ProviderID, sess.ModelID)
 				}
+				// 走到这里说明本轮用的是会话自己的模型（或已确认一致的全局型），
+				// 不再是「外部热切换」状态；必须清掉标记，否则下一次外部改写后
+				// 的首次执行会被一直跳过。
+				SetModelFollowsGlobal(runner, false)
 				SetModelReasoningLevel(runner, reasoningLevel)
 			}
 		}
@@ -404,22 +434,28 @@ func (app *ChatApp) prepareRunner(sess *session.Session, runner agentsession.Tur
 	}
 }
 
-// runnerFollowsGlobal 报告 runner 已经按全局模型建好。
+// runnerRebasedToGlobal 报告 runner 的当前客户端是外部工具热切换全局模型的结果。
 //
-// 场景：Magpie 等外部工具热切换全局模型后，Runtime.ApplyConfig 已把
+// 场景：Magpie 等外部工具热切换全局模型后，Runtime.ApplyConfig 会把
 // 「跟随全局」的会话 runner 换成了新客户端；此时 prepareRunner 若再按
 // 会话里记录的旧模型重建，就会把刚生效的切换切回去。
-// 指纹相等即说明 runner 已跟随全局，跳过模型同步即可（身份/档位也已同步）。
-func runnerFollowsGlobal(runner agentsession.TurnRunner, cfg *config.AppConfig) bool {
-	if runner == nil || cfg == nil {
-		return false
+//
+// 判定不能只看「指纹是否等于全局」：Runtime 新建会话 runner 时本来就用全局
+// 模型与全局指纹（NewSessionRunner），按指纹判断会把**每个新会话第一次执行**
+// 都误判成外部热切换，从而丢掉会话自己记录的模型——表现就是界面显示模型 A、
+// 请求却发给全局模型 B。因此只认 Runtime 在真正切换时打的显式标记。
+func runnerRebasedToGlobal(runner agentsession.TurnRunner) bool {
+	if r, ok := runner.(interface{ ModelFollowsGlobal() bool }); ok {
+		return r.ModelFollowsGlobal()
 	}
-	global, ok := cfg.ResolveSelection()
-	if !ok {
-		return false
+	return false
+}
+
+// SetModelFollowsGlobal 标记 Runner 的当前客户端是否由外部全局切换写入（可选能力）。
+func SetModelFollowsGlobal(runner agentsession.TurnRunner, follows bool) {
+	if r, ok := runner.(interface{ SetModelFollowsGlobal(bool) }); ok {
+		r.SetModelFollowsGlobal(follows)
 	}
-	fp := modelFingerprintOf(runner)
-	return fp != "" && fp == config.ModelFingerprint(global)
 }
 
 // modelFingerprintOf 读取 Runner 的模型配置指纹；未实现该可选能力的桩返回空串，

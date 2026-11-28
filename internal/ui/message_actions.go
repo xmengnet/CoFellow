@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
@@ -63,24 +65,38 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			// system prompt 只给模型看，不能当成助手正文渲染。
 			flush()
 		case types.RoleUser:
+			if m.Synthetic {
+				// 工具截图回灌这类宿主注入消息只给模型看，不渲染成用户气泡。
+				continue
+			}
 			flush()
 			plainText := strings.TrimSpace(m.Content.PlainText())
 			if plainText == agentsession.InterruptNotice {
 				// 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户。
-				// 若上一条是助手消息，将其标记为已停止（Failed: true，让折叠标题显示为“已停止”）。
+				// 若上一条是助手消息，将其标记为已停止。Failed 与 Stopped 必须成对置位：
+				// resolveAssistantFold 用 Stopped 区分「用户按了停止」和「执行真的失败」，
+				// 只置 Failed 会让重开会话后的中断轮显示成「本轮失败」。
 				if len(app.Messages) > 0 {
 					last := app.Messages[len(app.Messages)-1]
 					if last.Role == types.RoleAssistant {
 						last.Failed = true
+						last.Stopped = true
 					}
 				}
 				continue
 			}
 			app.nextMsgID++
+			// DisplayText 是 /技能、插件命令提交时记下的命令原文；为空说明是普通
+			// 提问，直接用 Content 的正文。切回会话后气泡仍显示 `/name args`，
+			// 而不是被展开的整份技能正文。
+			text := m.DisplayText
+			if strings.TrimSpace(text) == "" {
+				text = m.Content.PlainText()
+			}
 			app.Messages = append(app.Messages, &ChatMessageItem{
 				ID:          app.nextMsgID,
 				Role:        types.RoleUser,
-				Text:        m.Content.PlainText(),
+				Text:        text,
 				Attachments: attachmentsFromContent(m.Content),
 				Done:        true,
 				SourceIndex: i,
@@ -125,6 +141,9 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			if tool := findToolItem(current, m.ToolCallID); tool != nil {
 				tool.Output = m.Content.Text
 				tool.State = types.ToolStateCompleted
+				if len(m.Artifacts) > 0 {
+					tool.Artifacts = append([]types.ToolArtifact(nil), m.Artifacts...)
+				}
 			} else {
 				// 旧数据可能把 tool 结果与调用拆到不同轮；补一张卡，避免输出丢失。
 				current.Parts = append(current.Parts, MessagePart{
@@ -133,6 +152,7 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 						ToolCallID: m.ToolCallID,
 						ToolName:   "tool",
 						Output:     m.Content.Text,
+						Artifacts:  append([]types.ToolArtifact(nil), m.Artifacts...),
 						State:      types.ToolStateCompleted,
 					},
 				})
@@ -158,10 +178,12 @@ func appendTextlessToolPart(m *ChatMessageItem, tc types.ModelToolCall) {
 	})
 }
 
-// lastUserMessageIndex 返回最后一条 user 消息的下标；没有时返回 -1。
+// lastUserMessageIndex 返回最后一条真实用户消息的下标；没有时返回 -1。
 func lastUserMessageIndex(history []types.ModelMessage) int {
 	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role == types.RoleUser {
+		// 动态上下文公告是 synthetic user，不是用户提问；SourceIndex 必须
+		// 指向真实提问，否则编辑/重试/分支会定位到公告消息。
+		if history[i].Role == types.RoleUser && !history[i].Synthetic {
 			return i
 		}
 	}
@@ -214,6 +236,9 @@ func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelM
 			if tool := findToolItem(assistMsg, m.ToolCallID); tool != nil {
 				tool.Output = m.Content.Text
 				tool.State = types.ToolStateCompleted
+				if len(m.Artifacts) > 0 {
+					tool.Artifacts = append([]types.ToolArtifact(nil), m.Artifacts...)
+				}
 			} else {
 				assistMsg.Parts = append(assistMsg.Parts, MessagePart{
 					Kind: PartTool,
@@ -221,6 +246,7 @@ func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelM
 						ToolCallID: m.ToolCallID,
 						ToolName:   "tool",
 						Output:     m.Content.Text,
+						Artifacts:  append([]types.ToolArtifact(nil), m.Artifacts...),
 						State:      types.ToolStateCompleted,
 					},
 				})
@@ -297,6 +323,10 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	app.draftPromptRecorded = false
 	app.ActiveTab = 0
 	app.ShowBackToBottom = false
+	// worktree 创建卡是会话级 UI 状态：切到新任务从「展开」开始看。
+	app.WorktreeCardCollapsed = false
+	// 导航轨的悬停/活动格属于「刚离开的那个会话」，新会话必须从零开始。
+	app.turnNavigator.reset()
 	// 子代理卡归属是按消息 ID 记的派生状态：切会话后旧 ID 会撞上新消息，
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
@@ -432,6 +462,8 @@ func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsage
 			m := types.ComputeTurnMetrics(u, contextWindow)
 			t.assist.Metrics = &m
 		}
+		// 调用轨迹按步展示；整轮汇总之外把逐步明细挂到消息上，切换会话后仍可回看。
+		t.assist.UsageSteps = append([]types.StepUsage(nil), u.Steps...)
 		if u.DurationMs > 0 {
 			t.assist.TurnDurationMs = time.Duration(u.DurationMs) * time.Millisecond
 		}
@@ -685,6 +717,19 @@ func (app *ChatApp) messageIndexLocked(target *ChatMessageItem) int {
 	return -1
 }
 
+// truncateTurnUsagesLocked 丢弃被截断轮次的用量记录（调用方持 app.mu）。
+//
+// 必须在截断 Messages 之前调用：轮数按前缀里的真实用户提问计算。
+// 只截消息不截用量的话，失败的旧轮会在下一次 hydrate 时被当成
+// 「孤儿失败轮」重新补一张错误卡（编辑重发后的常见现象）。
+func (app *ChatApp) truncateTurnUsagesLocked(index int) {
+	if app.CurrentSession == nil || index < 0 || index > len(app.CurrentSession.Messages) {
+		return
+	}
+	keep := session.CountUserTurns(app.CurrentSession.Messages[:index])
+	app.CurrentSession.TurnUsages = session.KeepTurnUsages(app.CurrentSession.TurnUsages, keep)
+}
+
 // isLastUserMessageLocked 判断 idx 之后不再有用户消息。
 func (app *ChatApp) isLastUserMessageLocked(idx int) bool {
 	for i := idx + 1; i < len(app.Messages); i++ {
@@ -734,6 +779,7 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 
 	// 全切片表达式让后续 append 重新分配，避免和截断前的底层数组共享。
 	attachments := append([]*Attachment(nil), m.Attachments...)
+	app.truncateTurnUsagesLocked(m.SourceIndex)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:m.SourceIndex:m.SourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	m.Editing = false
@@ -748,8 +794,85 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		_ = app.Service.TruncateAt(sessID, m.SourceIndex)
 	}
 
-	// 不动 Composer 草稿：用户是在气泡里提交的；附件随原消息保留。
-	app.submitContent(contentWithAttachments(text, attachments), text, attachments, false)
+	// 编辑后的文本按一次新的 Composer 提交处理：如果用户把它改成了 `/技能`，
+	// 仍要展开给模型；气泡继续显示改后的原文。
+	app.submitPromptWithAttachments(text, text, attachments, false, false)
+}
+
+// canDeleteMessageFrom 判断是否可以从 m 处截断删除：
+// 必须有已落盘的会话历史；流式中禁止，避免删掉正在执行的那一轮。
+func (app *ChatApp) canDeleteMessageFrom(m *ChatMessageItem) bool {
+	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
+		return false
+	}
+	return m.SourceIndex < len(app.CurrentSession.Messages)
+}
+
+// requestDeleteMessage 打开「删除这条及后续」的二次确认框。
+func (app *ChatApp) requestDeleteMessage(m *ChatMessageItem) {
+	if !app.canDeleteMessageFrom(m) {
+		return
+	}
+	app.deleteMessageTarget = m
+	app.DeleteMessageConfirmOpen = true
+}
+
+// renderDeleteMessageConfirm 渲染删除消息的确认框。
+func (app *ChatApp) renderDeleteMessageConfirm(c *ui.Context) {
+	if !app.DeleteMessageConfirmOpen {
+		app.deleteMessageTarget = nil
+		return
+	}
+	appConfirm(c, &app.DeleteMessageConfirmOpen, 420, appConfirmProps{
+		Title:        "删除这条消息及后续对话？",
+		Description:  "这条消息及其之后的全部消息都会被删除，且无法恢复。",
+		ConfirmLabel: "删除",
+		Danger:       true,
+		OnConfirm: func() {
+			target := app.deleteMessageTarget
+			app.deleteMessageTarget = nil
+			app.deleteMessageFrom(target)
+		},
+	})
+}
+
+// deleteMessageFrom 删除 m 及其后的所有消息：同时截断 UI 列表、内存会话与磁盘存储。
+func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
+	app.mu.Lock()
+	if app.isStreamingLocked() {
+		app.StatusMessage = "请先停止当前响应再删除"
+		app.mu.Unlock()
+		return
+	}
+	if m == nil || app.CurrentSession == nil {
+		app.mu.Unlock()
+		return
+	}
+	idx := app.messageIndexLocked(m)
+	if idx < 0 || m.SourceIndex < 0 || m.SourceIndex > len(app.CurrentSession.Messages) {
+		app.StatusMessage = "找不到要删除的消息"
+		app.mu.Unlock()
+		return
+	}
+
+	at := m.SourceIndex
+	app.truncateTurnUsagesLocked(at)
+	app.CurrentSession.Messages = app.CurrentSession.Messages[:at:at]
+	app.Messages = app.Messages[:idx:idx]
+	app.resetTurnMachineLocked()
+	sessID := app.CurrentSession.ID
+	// 没有 Service（极简宿主/测试）时直接落盘，避免只改内存副本。
+	if app.Service == nil && app.SessionStore != nil && !app.Draft {
+		session.InvalidateCompaction(app.CurrentSession)
+		_ = app.SessionStore.SaveSession(app.CurrentSession)
+	}
+	app.mu.Unlock()
+
+	// 内核执行时从存储取历史：只改内存副本会被旧历史覆盖，必须同步截断磁盘。
+	if app.Service != nil {
+		_ = app.Service.TruncateAt(sessID, at)
+	}
+	app.StatusMessage = "已删除该消息及其后续对话"
 }
 
 // retryLastTurn 重新生成最后一轮：删掉该轮 assistant 回复，保留原用户提问并重新执行。
@@ -786,8 +909,15 @@ func (app *ChatApp) retryLastTurn() {
 		return
 	}
 
-	prompt := user.Text
+	// 模型输入沿用历史里的 Content：/技能 与插件命令的正文只存在于那一份里，
+	// 用气泡上的 `/name args` 重发会让这一轮失去技能指令。气泡仍显示原文。
+	prompt := app.CurrentSession.Messages[user.SourceIndex].Content.PlainText()
+	if strings.TrimSpace(prompt) == "" {
+		prompt = user.Text
+	}
+	display := user.Text
 	attachments := append([]*Attachment(nil), user.Attachments...)
+	app.truncateTurnUsagesLocked(user.SourceIndex)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:user.SourceIndex:user.SourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	app.resetTurnMachineLocked()
@@ -800,7 +930,7 @@ func (app *ChatApp) retryLastTurn() {
 	}
 
 	// 重试必须恢复原消息的附件，不能只重放文本。
-	app.submitContent(contentWithAttachments(prompt, attachments), prompt, attachments, false)
+	app.submitContent(contentWithAttachments(prompt, attachments), display, attachments, false)
 }
 
 // BranchFromMessage 从指定 assistant 轮次分支到新会话：复制 fork 点及之前的全部历史。

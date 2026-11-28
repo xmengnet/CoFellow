@@ -84,7 +84,7 @@ func TestTerminalDrawerRunsRealShell(t *testing.T) {
 		t.Fatalf("expected a live terminal session")
 	}
 
-	prompt := waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	prompt := waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.TrimSpace(strings.ReplaceAll(s, "\n", "")) != ""
 	})
 	if strings.Contains(prompt, "暂无命令输出") {
@@ -121,7 +121,7 @@ func TestTerminalTypingReachesShell(t *testing.T) {
 	if tab == nil {
 		t.Fatalf("no terminal session")
 	}
-	waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.TrimSpace(strings.ReplaceAll(s, "\n", "")) != ""
 	})
 
@@ -135,7 +135,7 @@ func TestTerminalTypingReachesShell(t *testing.T) {
 	tt.TypeKey(0, ui.KeyEnter, "\r")
 	tt.Frame()
 
-	waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.Contains(s, "TERM_ECHO_OK")
 	})
 }
@@ -221,7 +221,7 @@ func TestTerminalSnapshot(t *testing.T) {
 	tt.Frame()
 
 	tab := app.ActiveTerminalSession()
-	waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.TrimSpace(s) != ""
 	})
 	tt.Frame()
@@ -236,6 +236,14 @@ func TestTerminalSnapshot(t *testing.T) {
 }
 
 // waitTerminalText 轮询终端屏幕文本直到满足条件或超时。
+// terminalTestTimeout 是等待真实 shell 给出输出的上限。
+//
+// 终端启动的是用户的登录 shell，会 source ~/.zshrc 等启动文件；装了 oh-my-zsh、
+// 版本管理器或大量插件的机器上，提示符出现要几秒。原先写死 8 秒，在本机
+// zsh 配置下全量跑测试时会间歇性超时——而屏内容为空，看起来像"终端坏了"，
+// 实际只是余量不够。放宽到 25 秒：正常机器仍在 1 秒内完成，慢环境不再误报。
+const terminalTestTimeout = 25 * time.Second
+
 func waitTerminalText(t *testing.T, tab *TerminalTab, timeout time.Duration, ok func(string) bool) string {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -322,7 +330,7 @@ func TestTerminalFocusOnOpen(t *testing.T) {
 		t.Fatalf("no terminal session")
 	}
 	// 等提示符
-	waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.TrimSpace(strings.ReplaceAll(s, "\n", "")) != ""
 	})
 
@@ -331,7 +339,7 @@ func TestTerminalFocusOnOpen(t *testing.T) {
 	tt.TypeKey(0, ui.KeyEnter, "\r")
 	tt.Frame()
 
-	waitTerminalText(t, tab, 8*time.Second, func(s string) bool {
+	waitTerminalText(t, tab, terminalTestTimeout, func(s string) bool {
 		return strings.Contains(s, "FOCUS_OK")
 	})
 

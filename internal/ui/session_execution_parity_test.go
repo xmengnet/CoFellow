@@ -57,6 +57,9 @@ func TestSessionIndependentExecutionPreferences(t *testing.T) {
 
 	app := NewChatApp(nil, store, nil, nil)
 	app.SessionStore = store
+	// 切会话会异步把偏好落盘；等它写完再交回测试析构，
+	// 否则 t.TempDir 清理与写盘竞争，报 "directory not empty"。
+	defer WaitBackgroundWrites()
 
 	// 创建属于同一项目 project1 的两个会话
 	sessA, err := store.CreateSessionWithProject("/tmp/proj1", "Task A", "proj1", "")

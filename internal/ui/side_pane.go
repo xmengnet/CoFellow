@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"zcode-go/internal/ui/components"
 
@@ -24,7 +25,55 @@ const (
 	// 不复用 Terminal Tab：终端卡渲染器按 `$` 前缀给行文本着色，
 	// 子代理报告会被误判成命令。
 	SidePaneTabSubagent SidePaneTabKind = "subagent"
+	// SidePaneTabSideChat 辅助侧栏对话（/side、/btw 与空面板入口共用）。
+	// 内容是父会话的稳定边界分叉 + 独立多轮输入，不进主任务列表。
+	SidePaneTabSideChat SidePaneTabKind = "side-chat"
+	// SidePaneTabTrace 模型调用轨迹：按次展示模型调用、工具往返与逐步用量。
+	// 数据不存快照，渲染时直接读当前会话与实时消息，因此运行中会自动刷新。
+	SidePaneTabTrace SidePaneTabKind = "trace"
 )
+
+// TraceTabData 调用轨迹标签页的载荷：只保存身份与展开态，不保存消息快照。
+// 轨迹内容每帧从 CurrentSession / app.Messages 重建，保证流式期间实时更新。
+type TraceTabData struct {
+	SessionID string
+	// Expanded 按调用 key 记录用户手动展开/收起；未记录的调用默认展开，
+	// 与原版一致：查看轨迹首先看到输入/输出，而不是一列折叠标题。
+	Expanded map[string]bool
+	// LiveStarts 记录运行中调用的首次出现时间，用于给每次调用单独计时。
+	// 已完成调用的时间来自 StepUsage，不依赖这里。
+	LiveStarts map[string]time.Time
+	// Collapsed 按消息行 key 记录单条消息的收起态（默认展开）。
+	Collapsed map[string]bool
+	// Full 按消息行 key 记录长内容是否展开全文（默认只显示预览）。
+	Full map[string]bool
+}
+
+// SideChatTabData 辅助对话标签页的数据载荷。
+//
+// 只保存展示需要的事实与身份，不持有运行时实例：tab 与 Session 生命周期解耦，
+// 关闭 tab 时按 sessionId 清理会话（见 CloseSidePaneTab）。
+type SideChatTabData struct {
+	// SessionID 是子会话 ID（tab identity 的唯一依据）。
+	SessionID string
+	// ParentSessionID 是父任务 ID（用于切回父任务时恢复该 tab）。
+	ParentSessionID string
+	// Input 是该 tab 自己的草稿输入（各辅助对话互不影响）。
+	Input string
+	// Messages 是本 tab 的展示消息（仅边界之后的新轮次）。
+	Messages []*ChatMessageItem
+	// Streaming 表示本 tab 有一轮正在执行（用于停止按钮与输入框状态）。
+	Streaming bool
+	// Error 是本 tab 最近一次的失败摘要（空表示正常）。
+	Error string
+	// nextMsgID 是 tab 内消息 ID 的分配计数器（与主会话 ID 空间无关）。
+	nextMsgID int
+}
+
+// SidePaneTabSideChatID 生成辅助对话 tab 的稳定 ID（按子会话唯一）。
+func SidePaneTabSideChatID(sessionID string) string {
+	return "side-chat:" + sessionID
+}
 
 // ChangesTabData 审查变更标签页的数据载荷（记录各文件折叠展开态与作用域）
 type ChangesTabData struct {
@@ -213,6 +262,10 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.ListTodo()
 	case SidePaneTabSubagent:
 		return lucide.Bot()
+	case SidePaneTabSideChat:
+		return lucide.MessagesSquare()
+	case SidePaneTabTrace:
+		return lucide.Route()
 	default:
 		return lucide.FileText()
 	}
@@ -305,16 +358,18 @@ func (app *ChatApp) ActivateSidePaneTab(id string) {
 // 想再次打开空态启动页时，点顶栏的面板开关即可（见 ToggleSidePane）。
 func (app *ChatApp) CloseSidePaneTab(id string) {
 	app.mu.Lock()
-	defer app.mu.Unlock()
 
 	idx := -1
+	var closing *SidePaneTab
 	for i, t := range app.SidePaneTabs {
 		if t.ID == id {
 			idx = i
+			closing = t
 			break
 		}
 	}
 	if idx == -1 {
+		app.mu.Unlock()
 		return
 	}
 
@@ -337,6 +392,14 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 	if len(app.SidePaneTabs) == 0 {
 		app.ActiveSidePaneTabID = ""
 		app.SidePaneOpen = false
+	}
+	app.mu.Unlock()
+
+	// 辅助对话 tab 关闭即销毁 child 会话（不保留、不进「最近关闭」）。
+	// 必须在解锁后执行：清理会回调宿主（DropSession/Revoke/Release），
+	// 持有 app.mu 时调用会与它们反向加锁形成死锁。
+	if data := sideChatTabData(closing); data != nil {
+		app.CloseSideChatSession(data.SessionID)
 	}
 }
 
@@ -522,6 +585,37 @@ func (app *ChatApp) OpenPlanTab(planText, status string) {
 			Status: status,
 		},
 	})
+}
+
+// OpenTraceTab 打开指定会话的模型调用轨迹。
+// 目标不是当前会话时先切过去：轨迹面板直接读 CurrentSession 与实时消息，
+// 只有当前会话才能拿到运行中的增量并自动刷新。
+func (app *ChatApp) OpenTraceTab(sessionID, title string) {
+	if sessionID == "" {
+		return
+	}
+	if app.CurrentSession == nil || app.CurrentSession.ID != sessionID {
+		app.SelectSession(sessionID)
+	}
+	if app.CurrentSession == nil || app.CurrentSession.ID != sessionID {
+		return
+	}
+	app.OpenSidePaneTab(&SidePaneTab{
+		ID:       "trace:" + sessionID,
+		Kind:     SidePaneTabTrace,
+		Title:    "调用轨迹",
+		Subtitle: title,
+		Closable: true,
+		Data:     &TraceTabData{SessionID: sessionID},
+	})
+}
+
+// OpenCurrentTraceTab 打开当前会话的调用轨迹（空面板入口使用）。
+func (app *ChatApp) OpenCurrentTraceTab() {
+	if app.CurrentSession == nil {
+		return
+	}
+	app.OpenTraceTab(app.CurrentSession.ID, app.CurrentSession.Title)
 }
 
 // GetChangesCount 统计本会话产生的代码变更文件数

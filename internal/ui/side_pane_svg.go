@@ -201,24 +201,24 @@ func (app *ChatApp) renderFileSource(c *ui.Context, data *FileTabData, lang stri
 }
 
 // svgCodeBlock 渲染 Markdown 中的 ```svg 代码块。
-// 流式期间保留源码，闭合后才解析；解析失败回退 DefaultCodeBlock，
+// 流式期间保留源码，闭合后才解析；解析失败回退 Lobe 代码块，
 // 与 Web 的 isLikelySvg + SvgBlock 行为对齐。
 func (app *ChatApp) svgCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 	lang := strings.ToLower(strings.TrimSpace(b.Language))
 	src := strings.TrimSpace(b.Code())
 	if b.Open || lang != "svg" || src == "" {
-		mmd.DefaultCodeBlock(c, b)
+		app.markdownCodeBlock(c, b)
 		return
 	}
 
 	svg, err := parseMarkdownSVG(src)
 	if err != nil || svg == nil {
-		mmd.DefaultCodeBlock(c, b)
+		app.markdownCodeBlock(c, b)
 		return
 	}
 	w, h := svg.Size()
 	if w <= 0 || h <= 0 {
-		mmd.DefaultCodeBlock(c, b)
+		app.markdownCodeBlock(c, b)
 		return
 	}
 

@@ -19,6 +19,7 @@ import (
 
 type gitCacheEntry struct {
 	branch   string
+	detached bool
 	headMod  time.Time
 	headSize int64
 	checked  time.Time
@@ -32,6 +33,30 @@ var (
 // workspaceRepoBranch 返回工作区当前 Git 分支（detached HEAD 时返回短提交号）。
 // 非 Git 仓库返回空字符串；读取失败也返回空，不影响 UI 渲染。
 func workspaceRepoBranch(workspacePath string) string {
+	branch, _, ok := workspaceHead(workspacePath)
+	if !ok {
+		return ""
+	}
+	return branch
+}
+
+// workspaceHeadLabel 返回悬停卡片里 HEAD 的展示文案：
+// 命名分支返回分支名，游离 HEAD 返回「游离 HEAD」，非 Git 仓库返回空串。
+// 口径对齐原版 resolveGitBranchTriggerLabel 的 detachedLabel。
+func workspaceHeadLabel(workspacePath string) string {
+	branch, detached, ok := workspaceHead(workspacePath)
+	if !ok {
+		return ""
+	}
+	if detached {
+		return "游离 HEAD"
+	}
+	return branch
+}
+
+// workspaceHead 读取工作区 HEAD。branch 在游离态是短提交号（Composer 的既有口径），
+// detached 单独标出游离态，供悬停卡片展示「游离 HEAD」而不是裸哈希。
+func workspaceHead(workspacePath string) (branch string, detached, ok bool) {
 	dir := workspacePath
 	if dir == "" || dir == "." {
 		if cwd, err := os.Getwd(); err == nil {
@@ -39,47 +64,50 @@ func workspaceRepoBranch(workspacePath string) string {
 		}
 	}
 	if dir == "" {
-		return ""
+		return "", false, false
 	}
 
 	gitDir, err := resolveGitDir(dir)
 	if err != nil || gitDir == "" {
-		return ""
+		return "", false, false
 	}
 
 	headPath := filepath.Join(gitDir, "HEAD")
 	st, err := os.Stat(headPath)
 	if err != nil {
-		return ""
+		return "", false, false
 	}
 
 	// 每帧都读 HEAD 是廉价的小文件读取；用 mtime+size 缓存避免重复解析。
 	gitCacheMu.Lock()
 	if entry, ok := gitCache[headPath]; ok && entry.headMod.Equal(st.ModTime()) && entry.headSize == st.Size() {
-		branch := entry.branch
 		gitCacheMu.Unlock()
-		return branch
+		return entry.branch, entry.detached, entry.branch != ""
 	}
 	gitCacheMu.Unlock()
 
 	data, err := os.ReadFile(headPath)
 	if err != nil {
-		return ""
+		return "", false, false
 	}
 	raw := strings.TrimSpace(string(data))
-	branch := ""
+	branch = ""
+	detached = false
 	if rest, ok := strings.CutPrefix(raw, "ref: "); ok {
 		branch = strings.TrimPrefix(rest, "refs/heads/")
 		branch = strings.TrimPrefix(branch, "refs/tags/")
 	} else if len(raw) >= 7 {
-		// detached HEAD：显示短提交号
+		// detached HEAD：保留短提交号（Composer 分支 chip 依赖这个展示）。
 		branch = raw[:7]
+		detached = true
 	}
 
 	gitCacheMu.Lock()
-	gitCache[headPath] = gitCacheEntry{branch: branch, headMod: st.ModTime(), headSize: st.Size(), checked: time.Now()}
+	gitCache[headPath] = gitCacheEntry{
+		branch: branch, detached: detached, headMod: st.ModTime(), headSize: st.Size(), checked: time.Now(),
+	}
 	gitCacheMu.Unlock()
-	return branch
+	return branch, detached, branch != ""
 }
 
 // resolveGitDir 找到工作区对应的 git 目录。

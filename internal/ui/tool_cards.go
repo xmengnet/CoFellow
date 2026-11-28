@@ -24,6 +24,12 @@ type TodoItemParsed struct {
 	Priority string `json:"priority"`
 }
 
+// isTodoToolName 判断工具名是否属于待办工具（内置 TodoWrite/TodoRead 或带
+// MCP 前缀的变体）。大小写不敏感，与历史实现保持同一判定口径。
+func isTodoToolName(name string) bool {
+	return strings.Contains(strings.ToLower(name), "todo")
+}
+
 // parseTodoInput 从 TodoWrite/TodoRead 的 Input 中解析出待办项列表
 func parseTodoInput(raw string) []TodoItemParsed {
 	if strings.TrimSpace(raw) == "" {
@@ -148,6 +154,31 @@ func parseBashCommand(rawInput string) string {
 		return strings.TrimPrefix(trimmed, "$ ")
 	}
 	return trimmed
+}
+
+// terminalActionLabel 是 Bash 卡片摘要行左侧的动作词：
+// 用「已执行 / 执行中 / 执行失败」替代固定的「终端」，让 description 成为主语。
+func terminalActionLabel(state types.ToolState) string {
+	switch state {
+	case types.ToolStatePending, types.ToolStateRunning:
+		return "执行中"
+	case types.ToolStateError:
+		return "执行失败"
+	default:
+		return "已执行"
+	}
+}
+
+// parseBashDescription 从 Bash 工具输入中提取面向用户的动作描述。
+// 原版 ZCode 新版本给 Bash 输入加了 description；旧会话/旧模型没有该字段时返回空。
+func parseBashDescription(rawInput string) string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawInput), &obj); err == nil {
+		if desc, ok := obj["description"].(string); ok {
+			return strings.TrimSpace(desc)
+		}
+	}
+	return ""
 }
 
 // parseSearchQuery 从搜索/目录类工具输入中提取查询或模式
@@ -685,6 +716,10 @@ var webSearchInlineLinkPattern = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^\
 
 // renderWebSearchResultsCard 渲染搜索摘要 + 候选卡片。
 // 摘要行只表达「查询/来源/数量/状态」，候选列表才是用户真正会点开的内容。
+//
+// 候选列表默认收起：一次搜索动辄 5–10 条，全部铺开会把聊天流挤满，
+// 而用户多数时候只想看查询和结果数。摘要行整行可点，点击展开/收起；
+// 零结果或失败时的 Notice 不参与折叠——那是「为什么没有结果」的唯一说明。
 func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
 	query := strings.TrimSpace(parseSearchQuery("websearch", tool.Input))
 	parsed := parseWebSearchOutput(query, tool.Output)
@@ -713,8 +748,15 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		statusLabel, statusColor = "未返回结果", display.TagGray
 	}
 
+	toggleLabel := "展开搜索结果"
+	if tool.Expanded {
+		toggleLabel = "收起搜索结果"
+	}
+
 	ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(4).Padding(2, 0).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).Children(func() {
+		summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).
+			Padding(4, 6).Cursor(ui.CursorPointer).Label(toggleLabel)
+		summary.Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
 			display.Text(c, "联网搜索", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
@@ -732,7 +774,14 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 				}).Shrink(0)
 			}
 			display.Tag(c, statusLabel, display.TagProps{Size: theme.Small, Color: statusColor}).Shrink(0)
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
+			if tool.Expanded {
+				chevron.Rotate(90)
+			}
 		})
+		if summary.Clicked() {
+			tool.Expanded = !tool.Expanded
+		}
 
 		if parsed.Notice != "" && len(parsed.Candidates) == 0 {
 			ui.Row(c).FillWidth().Padding(0, 8).Children(func() {
@@ -742,7 +791,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 			})
 		}
 
-		if len(parsed.Candidates) > 0 {
+		if tool.Expanded && len(parsed.Candidates) > 0 {
 			ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(0, 6, 4, 6).Gap(2).Children(func() {
 				for index, candidate := range parsed.Candidates {
 					app.renderWebSearchCandidate(c, tk, index+1, candidate)
@@ -930,6 +979,7 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 	if cmd == "" {
 		cmd = "bash"
 	}
+	desc := parseBashDescription(tool.Input)
 
 	toggleLabel := "Expand"
 	if tool.Expanded {
@@ -940,22 +990,35 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		Cursor(ui.CursorPointer).Label(toggleLabel)
 
 	summary.Children(func() {
-		// 左侧固定徽标：图标 + 标题，保持 Shrink(0)，绝不折行竖排
+		// 说明字段存在时用「已执行 + 一句话说明」做主摘要（对齐原版 ZCode）；
+		// 旧调用没有 description，保留原来的「终端 + $ 命令」回退。
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			display.Text(c, "终端", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			if desc != "" {
+				display.Text(c, terminalActionLabel(tool.State), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
+				})
+			} else {
+				display.Text(c, "终端", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			}
 		})
 
-		// 中间动态命令行：Grow(1).MinWidth(0).Clip()，自适应剩余宽度并单行截断
-		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			display.Text(c, "$ "+cmd, display.TextProps{
-				Type:     display.TextSecondary,
-				FontSize: FontSmall,
-				Rows:     1,
-				Code:     true,
+		if desc != "" {
+			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+				display.Text(c, desc, display.TextProps{FontSize: FontBody, Rows: 1})
 			})
-		})
+		} else {
+			// 中间动态命令行：Grow(1).MinWidth(0).Clip()，自适应剩余宽度并单行截断
+			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+				display.Text(c, "$ "+cmd, display.TextProps{
+					Type:     display.TextSecondary,
+					FontSize: FontSmall,
+					Rows:     1,
+					Code:     true,
+				})
+			})
+		}
 
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
 		if tool.Expanded {
@@ -967,20 +1030,25 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		tool.Expanded = !tool.Expanded
 	}
 
-	// 现代精致终端卡片 (深邃炭黑、macOS 窗标顶栏、一键复制、等宽字体与状态高亮)
+	// 终端输出沿用会话代码块的 Lobe 卡片：同一圆角、浅填充与等宽排版，
+	// 去掉以前那套写死的 macOS 窗标 + 深色终端皮，深浅主题下都能融进对话。
 	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
 		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			card := ui.Column(c).Clip().Radius(8).
-				Background(ui.RGB(18, 20, 24)).Border(1, ui.RGB(40, 44, 52))
+			card := ui.Column(c).Clip().Radius(tk.BorderRadius).
+				Background(tk.FillQuaternary).Role(ui.RoleGroup).Label("终端输出")
 
 			card.Children(func() {
-				// 终端窗口顶栏：macOS 三色圆点 + 复制操作
-				ui.Row(c).Height(26).FillWidth().Padding(0, 10).AlignItems(ui.Center).
-					Background(ui.RGB(25, 27, 32)).BorderWidth(0, 0, 1, 0).BorderColor(ui.RGB(38, 41, 48)).Children(func() {
+				// 顶栏：终端标识 + 复制；颜色全部走当前主题令牌。
+				ui.Row(c).Height(30).FillWidth().Padding(0, 8).AlignItems(ui.Center).
+					BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(239, 68, 68))
-						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(234, 179, 8))
-						ui.Box(c).Size(7, 7).Radius(4).Background(ui.RGB(34, 197, 94))
+						display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.TextTertiary)
+						display.Text(c, "终端输出", display.TextProps{
+							Type:     display.TextSecondary,
+							FontSize: FontCaption,
+							Rows:     1,
+						})
 					})
 
 					ui.Spacer(c)
@@ -988,11 +1056,11 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 					copyBtn := ui.ButtonBase(c).Row().Gap(4).Padding(2, 6).Radius(4).
 						AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("复制终端输出")
 					if copyBtn.Hovered() {
-						copyBtn.Background(ui.RGB(45, 48, 56))
+						copyBtn.Background(tk.FillTertiary)
 					}
 					copyBtn.Children(func() {
-						display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(ui.RGB(148, 163, 184))
-						ui.Text(c, "复制").FontSize(FontCaption).TextColor(ui.RGB(148, 163, 184))
+						display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(tk.TextSecondary)
+						ui.Text(c, "复制").FontSize(FontCaption).TextColor(tk.TextSecondary)
 					})
 					if copyBtn.Clicked() {
 						c.WriteClipboard(cmd + "\n" + tool.Output)
@@ -1000,30 +1068,33 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 					}
 				})
 
-				// 终端内容区 (命令行与等宽输出)
-				ui.Column(c).Padding(10, 12).Gap(6).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, "$").Font("monospace").FontSize(12).TextColor(ui.RGB(74, 222, 128)).Bold()
-						ui.Text(c, cmd).Font("monospace").FontSize(12).TextColor(ui.RGB(240, 246, 252)).Selectable()
-					})
-
+				// 内容区：命令行按 shell 高亮，输出保持原始文本，两者共用一个滚动区域。
+				ui.Column(c).Padding(10, 12).Children(func() {
 					ui.ScrollBoth(c).MaxHeight(320).FillWidth().Children(func() {
-						lines := strings.Split(tool.Output, "\n")
-						for _, l := range lines {
-							lineText := l
-							lineColor := ui.RGB(201, 209, 217)
-							switch {
-							case strings.HasPrefix(lineText, "Exit code") || strings.Contains(lineText, "error") || strings.Contains(lineText, "FAIL") || strings.Contains(lineText, "fatal:"):
-								lineColor = ui.RGB(248, 113, 113)
-							case strings.HasPrefix(lineText, "=== RUN") || strings.Contains(lineText, "warn"):
-								lineColor = ui.RGB(250, 204, 21)
-							case strings.HasPrefix(lineText, "--- PASS") || strings.HasPrefix(lineText, "ok  \t") || strings.Contains(lineText, "Success"):
-								lineColor = ui.RGB(74, 222, 128)
-							case strings.HasPrefix(strings.TrimSpace(lineText), "#") || strings.HasPrefix(strings.TrimSpace(lineText), "//"):
-								lineColor = ui.RGB(139, 148, 158)
-							}
-							ui.Text(c, lineText).Font("monospace").FontSize(12).LineHeight(1.45).TextColor(lineColor).Selectable()
-						}
+						col := ui.Column(c).Gap(6)
+						col.Children(func() {
+							spans := append([]ui.Span{{Text: "$ ", Color: tk.Success}},
+								app.highlightCode(tk, "sh", cmd)...)
+							ui.RichText(c, spans...).Font("monospace").FontSize(app.codeFontSize()).
+								LineHeight(1.8).NoWrap().Selectable().Label(cmd)
+							ui.Column(c).Children(func() {
+								for _, l := range strings.Split(tool.Output, "\n") {
+									lineColor := tk.Text
+									switch {
+									case strings.HasPrefix(l, "Exit code") || strings.Contains(l, "error") || strings.Contains(l, "FAIL") || strings.Contains(l, "fatal:"):
+										lineColor = tk.Error
+									case strings.HasPrefix(l, "=== RUN") || strings.Contains(l, "warn"):
+										lineColor = tk.Warning
+									case strings.HasPrefix(l, "--- PASS") || strings.HasPrefix(l, "ok  \t") || strings.Contains(l, "Success"):
+										lineColor = tk.Success
+									case strings.HasPrefix(strings.TrimSpace(l), "#") || strings.HasPrefix(strings.TrimSpace(l), "//"):
+										lineColor = tk.TextSecondary
+									}
+									ui.Text(c, l).Font("monospace").FontSize(app.codeFontSize()).
+										LineHeight(1.8).TextColor(lineColor).NoWrap().Selectable()
+								}
+							})
+						})
 					})
 				})
 			})

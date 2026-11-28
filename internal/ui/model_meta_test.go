@@ -15,7 +15,7 @@ func TestFillMissingModelMeta(t *testing.T) {
 			SupportsVision: true, SupportsTools: true,
 			ReasoningLevels: []string{"low", "medium", "high"},
 		}
-		if !fillMissingModelMeta(&local, remote) {
+		if !fillMissingModelMeta("custom-1", &local, remote) {
 			t.Fatal("expected change for empty local metadata")
 		}
 		if local.ContextWindow != 131072 || local.MaxOutputTokens != 8192 {
@@ -35,7 +35,7 @@ func TestFillMissingModelMeta(t *testing.T) {
 	t.Run("用户手改的值不被覆盖", func(t *testing.T) {
 		local := config.ModelSpec{ID: "m", Name: "我的名字", ContextWindow: 64000, MaxOutputTokens: 4096}
 		remote := config.ModelSpec{ID: "m", Name: "远端名", ContextWindow: 131072, MaxOutputTokens: 8192}
-		if fillMissingModelMeta(&local, remote) {
+		if fillMissingModelMeta("custom-1", &local, remote) {
 			t.Error("已填的字段不应改写，返回值应为 false")
 		}
 		if local.ContextWindow != 64000 || local.MaxOutputTokens != 4096 || local.Name != "我的名字" {
@@ -48,7 +48,7 @@ func TestFillMissingModelMeta(t *testing.T) {
 		// 这里必须补回 max，否则用户重新刷新模型后仍然只有两档。
 		local := config.ModelSpec{ID: "m", ReasoningLevels: []string{"low", "high"}}
 		remote := config.ModelSpec{ID: "m", ReasoningLevels: []string{"low", "high", "max"}}
-		if !fillMissingModelMeta(&local, remote) {
+		if !fillMissingModelMeta("custom-1", &local, remote) {
 			t.Fatal("expected reasoning levels to be refreshed")
 		}
 		want := []string{"low", "high", "max"}

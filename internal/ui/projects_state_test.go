@@ -115,3 +115,96 @@ func TestProjectsMigrateFromJSONToSqliteAndSurviveWithoutJSON(t *testing.T) {
 		t.Fatalf("modelId mismatch from SQLite: %+v", survived[0].Execution)
 	}
 }
+
+// 项目顺序是显式的展示偏好：新建项目前插，跨重启与任意一次整表保存都不能翻面。
+// 回归背景：旧实现每次保存都把 updated_at 改写成 now+i，读取端再按时间倒序，
+// 于是每保存一次/重启一次顺序就反一次，用户看到的就是「乱」。
+func TestProjectsKeepDisplayOrderAcrossRestart(t *testing.T) {
+	useTempAppHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.AddProject(&ProjectItem{ID: "a", Name: "A", Path: t.TempDir()})
+	app.AddProject(&ProjectItem{ID: "b", Name: "B", Path: t.TempDir()})
+
+	sameOrder := func(label string, got []*ProjectItem, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %d projects %v, want %v", label, len(got), projectIDs(got), want)
+		}
+		for i, id := range want {
+			if got[i].ID != id {
+				t.Fatalf("%s: got %v, want %v", label, projectIDs(got), want)
+			}
+		}
+	}
+
+	sameOrder("after add", app.Projects, "b", "a")
+
+	restarted := NewChatApp(nil, nil, nil, nil)
+	sameOrder("after restart", restarted.Projects, "b", "a")
+
+	// 再来一轮「新建 + 重写整表」：顺序仍然稳定，不会因为保存而反转。
+	restarted.AddProject(&ProjectItem{ID: "c", Name: "C", Path: t.TempDir()})
+	if err := SaveProjects(append([]*ProjectItem(nil), restarted.Projects...)); err != nil {
+		t.Fatalf("SaveProjects: %v", err)
+	}
+	again := NewChatApp(nil, nil, nil, nil)
+	sameOrder("after second restart", again.Projects, "c", "b", "a")
+}
+
+// 置顶项目排在置顶区最前；取消置顶后回到自己的显式位置。置顶状态必须落盘。
+func TestPinnedProjectLeadsAndPersists(t *testing.T) {
+	useTempAppHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.AddProject(&ProjectItem{ID: "a", Name: "A", Path: t.TempDir()})
+	app.AddProject(&ProjectItem{ID: "b", Name: "B", Path: t.TempDir()})
+	app.AddProject(&ProjectItem{ID: "c", Name: "C", Path: t.TempDir()})
+
+	// 置顶当前排在最后的 A。
+	if p := app.GetProject("a"); p != nil {
+		p.Pinned = true
+	}
+	if err := SaveProjects(append([]*ProjectItem(nil), app.Projects...)); err != nil {
+		t.Fatalf("SaveProjects: %v", err)
+	}
+
+	restarted := NewChatApp(nil, nil, nil, nil)
+	sameOrder := func(label string, got []*ProjectItem, want ...string) {
+		t.Helper()
+		ids := projectIDs(got)
+		if len(ids) != len(want) {
+			t.Fatalf("%s: got %v, want %v", label, ids, want)
+		}
+		for i := range want {
+			if ids[i] != want[i] {
+				t.Fatalf("%s: got %v, want %v", label, ids, want)
+			}
+		}
+	}
+	// 置顶只在展示层浮到顶部；基础顺序（ChatApp.Projects）仍是 c/b/a，
+	// 这样取消置顶后 A 才能回到原位。
+	if got := projectIDs(restarted.Projects); len(got) != 3 || got[0] != "c" || got[1] != "b" || got[2] != "a" {
+		t.Fatalf("base order should stay c/b/a, got %v", got)
+	}
+	sameOrder("sidebar projection", restarted.projectsWithOrphansLocked(nil), "a", "c", "b")
+
+	// 取消置顶后 A 回到原来的显式位置（最后，因为它是第一个创建的项目）。
+	if p := restarted.GetProject("a"); p != nil {
+		p.Pinned = false
+	}
+	if err := SaveProjects(append([]*ProjectItem(nil), restarted.Projects...)); err != nil {
+		t.Fatalf("SaveProjects unpin: %v", err)
+	}
+	third := NewChatApp(nil, nil, nil, nil)
+	sameOrder("unpinned after restart", third.Projects, "c", "b", "a")
+	sameOrder("unpinned sidebar", third.projectsWithOrphansLocked(nil), "c", "b", "a")
+}
+
+func projectIDs(projects []*ProjectItem) []string {
+	ids := make([]string, 0, len(projects))
+	for _, p := range projects {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}

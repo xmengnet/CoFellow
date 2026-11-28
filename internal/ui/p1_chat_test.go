@@ -24,30 +24,6 @@ import (
 	"zcode-go/internal/tools"
 )
 
-func TestComposerTokenDetection(t *testing.T) {
-	tests := []struct {
-		input string
-		caret int
-		kind  string
-		query string
-		ok    bool
-	}{
-		{"/", 1, "slash", "", true},
-		{"/rev", 4, "slash", "rev", true},
-		{"hello /rev", 10, "", "", false}, // / 只识别行首
-		{"look @main", 10, "mention", "main", true},
-		{"look @pkg/util.go next", 17, "mention", "pkg/util.go", true},
-		{"plain text", 5, "", "", false},
-	}
-	for _, tc := range tests {
-		kind, query, _, _, ok := composerToken(tc.input, tc.caret)
-		if kind != tc.kind || query != tc.query || ok != tc.ok {
-			t.Fatalf("composerToken(%q,%d) = (%q,%q,%v), want (%q,%q,%v)",
-				tc.input, tc.caret, kind, query, ok, tc.kind, tc.query, tc.ok)
-		}
-	}
-}
-
 func TestRefreshComposerMenus(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Input = "/"
@@ -62,6 +38,28 @@ func TestRefreshComposerMenus(t *testing.T) {
 	app.refreshComposerMenus()
 	if !app.MentionMenuOpen {
 		t.Fatal("mention menu should open for @token")
+	}
+
+	// 光标还停在触发符前面时不能当成活动 token；等光标跟上后再打开。
+	app.Input = "@"
+	app.composerCaret = 0
+	app.refreshComposerMenus()
+	if app.MentionMenuOpen {
+		t.Fatal("mention menu should stay closed while caret is before @")
+	}
+	app.composerCaret = 1
+	app.refreshComposerMenus()
+	if !app.MentionMenuOpen {
+		t.Fatal("mention menu should open once caret follows @")
+	}
+
+	// 选中候选后的下一帧：文本已经以 @ 开头，但光标可能被回读成 0。
+	// 这里不能 panic；候选已经写入并 dismiss，菜单也不该重新弹出来。
+	app.Input = "@aaa.go "
+	app.composerCaret = 0
+	app.refreshComposerMenus()
+	if app.SlashMenuOpen || app.MentionMenuOpen {
+		t.Fatal("menus should stay dismissed after a mention is inserted")
 	}
 
 	app.Input = "hello"
@@ -88,6 +86,33 @@ func TestMentionPathsAndWorkspaceResolution(t *testing.T) {
 
 	if _, ok := resolveWorkspaceFile(root, "../escape.txt"); ok {
 		t.Fatal("workspace escape must be rejected")
+	}
+}
+
+// TestMentionPathsUseTriggerBoundaries 锁住发送侧 @ 解析与输入框菜单同源：
+// 中文标点/汉字后能读到路径，汉字紧邻的域名形态和邮箱不误判。
+func TestMentionPathsUseTriggerBoundaries(t *testing.T) {
+	tests := []struct {
+		prompt string
+		want   []string
+	}{
+		{prompt: "看看，@main.go", want: []string{"main.go"}},
+		{prompt: "看看@main", want: []string{"main"}},
+		{prompt: "看看@main.go", want: nil},
+		{prompt: "邮箱 a@b.com", want: nil},
+		{prompt: "path @pkg/util.go", want: []string{"pkg/util.go"}},
+		{prompt: "@a@b", want: nil},
+	}
+	for _, tc := range tests {
+		got := mentionPaths(tc.prompt)
+		if len(got) != len(tc.want) {
+			t.Fatalf("mentionPaths(%q) = %v, want %v", tc.prompt, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("mentionPaths(%q) = %v, want %v", tc.prompt, got, tc.want)
+			}
+		}
 	}
 }
 
@@ -231,11 +256,14 @@ func TestHydrateUserAttachments(t *testing.T) {
 func TestComposerRendersAttachmentsAndQueue(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
-	app.Draft = true
+	app.Draft = false
+	sess := &session.Session{ID: "sess_queue_render"}
+	app.CurrentSession = sess
+	app.Messages = []*ChatMessageItem{{ID: 1, Role: types.RoleUser, Text: "hello", Done: true}}
 	app.PendingAttachments = []*Attachment{
 		{ID: "a", Name: "notes.txt", Kind: AttachmentText, Size: 5, Text: "hello"},
 	}
-	app.QueuedPrompts[draftKeyNewTask] = []QueuedPrompt{{ID: 1, Text: "next question"}}
+	app.QueuedPrompts[sess.ID] = []QueuedPrompt{{ID: 1, Text: "next question"}}
 
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
@@ -244,7 +272,10 @@ func TestComposerRendersAttachmentsAndQueue(t *testing.T) {
 		t.Fatalf("attachment chip not rendered; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("next question") {
-		t.Fatalf("queue chip not rendered; texts=%v", tt.Texts())
+		t.Fatalf("queue row not rendered; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("立即") {
+		t.Fatalf("queue send-now action not rendered; texts=%v", tt.Texts())
 	}
 }
 
@@ -374,24 +405,28 @@ func TestP1TurnFileSummarySnapshot(t *testing.T) {
 	savePNG(t, "/tmp/cofellow-p1-file-summary.png", tt.Image())
 }
 
-// TestSlashMenuSelectionInsertsCommand 验证点击候选项会把命令写回输入框。
+// TestSlashMenuSelectionInsertsCommand 验证点击技能候选会把命令写回输入框。
+// app command（/new、/model 等）是选中即执行，不走插入路径，另有用例覆盖。
 func TestSlashMenuSelectionInsertsCommand(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Draft = true
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{Name: "review", Description: "代码审查", Path: "/tmp/review/SKILL.md", Content: "# review"}}
+	}
 
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
-	tt.Type("/")
+	tt.Type("/rev")
 	tt.Frame()
 	if !app.SlashMenuOpen {
 		t.Fatal("slash menu did not open")
 	}
-	if err := tt.Click("slash:model"); err != nil {
-		t.Fatalf("click slash:model: %v", err)
+	if err := tt.Click("slash:review"); err != nil {
+		t.Fatalf("click slash:review: %v", err)
 	}
 	tt.Frame()
-	if !strings.HasPrefix(app.Input, "/model") {
+	if !strings.HasPrefix(app.Input, "/review") {
 		t.Fatalf("input not replaced: %q", app.Input)
 	}
 	tt.Type("abc")
@@ -401,8 +436,9 @@ func TestSlashMenuSelectionInsertsCommand(t *testing.T) {
 	}
 }
 
-// TestSlashMenuArrowSelection 验证方向键移动 + Enter 选中，且不会使用过期 Element。
-func TestSlashMenuArrowSelection(t *testing.T) {
+// TestSlashMenuArrowSelectionExecutesAppCommand 验证方向键移动 + Enter 选中
+// app command 时直接执行本地动作，不把 /model 插进输入框。
+func TestSlashMenuArrowSelectionExecutesAppCommand(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Draft = true
@@ -418,8 +454,34 @@ func TestSlashMenuArrowSelection(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if !strings.HasPrefix(app.Input, "/model") {
-		t.Fatalf("arrow selection did not insert /model: %q", app.Input)
+	if app.Input != "" {
+		t.Fatalf("app command should be removed from input, got %q", app.Input)
+	}
+	if !app.ModelMenuOpen {
+		t.Fatal("selecting /model should execute the model menu action")
+	}
+}
+
+// TestSlashMenuArrowSelectionInsertsSkill 验证方向键选中技能后仍走插入路径。
+func TestSlashMenuArrowSelectionInsertsSkill(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.SkillCatalog = func() []SkillItem {
+		return []SkillItem{{Name: "review", Description: "代码审查", Path: "/tmp/review/SKILL.md", Content: "# review"}}
+	}
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("/rev")
+	tt.Frame()
+	if !app.SlashMenuOpen {
+		t.Fatal("slash menu did not open")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !strings.HasPrefix(app.Input, "/review") {
+		t.Fatalf("arrow selection did not insert /review: %q", app.Input)
 	}
 }
 
@@ -446,6 +508,47 @@ func TestMentionMenuSelectionInsertsPath(t *testing.T) {
 	tt.Frame()
 	if !strings.Contains(app.Input, "@composer.go") {
 		t.Fatalf("input not replaced: %q", app.Input)
+	}
+	// 插入候选后光标必须落在新文本末尾：若停在 0，下一帧用 0 解析以 @ 开头的
+	// 输入就会越界（见 composerToken 的 caret 保护）。
+	if want := len([]rune(app.Input)); app.composerCaret != want {
+		t.Fatalf("caret after insert = %d, want %d (input %q)", app.composerCaret, want, app.Input)
+	}
+	// 再走一帧，确认 insert 之后的刷新不会 panic、也不会重新打开菜单。
+	tt.Frame()
+	if app.MentionMenuOpen {
+		t.Fatal("mention menu reopened after insertion")
+	}
+}
+
+// TestSelectAllKeepsComposerCaret 验证 Ctrl+A 全选后 composerCaret 不被记成 0。
+//
+// 曾经的写法取 TextSelection() 的 start 当光标：Ctrl+A 时 anchor=0、caret=len，
+// 排序后 start 就是 0，于是下一帧用 0 去解析以 @ 开头的输入，runes[1:0] 越界闪退。
+func TestSelectAllKeepsComposerCaret(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Type("@task-20261125-105556/pelican_bike.svg")
+	tt.Frame()
+	n := len([]rune(app.Input))
+	if app.composerCaret != n {
+		t.Fatalf("caret before select-all = %d, want %d", app.composerCaret, n)
+	}
+
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.Frame()
+	if app.composerCaret == 0 {
+		t.Fatal("composerCaret became 0 after Ctrl+A: selection start used as caret")
+	}
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+	}
+	if !strings.HasPrefix(app.Input, "@") {
+		t.Fatalf("input changed unexpectedly: %q", app.Input)
 	}
 }
 
@@ -677,4 +780,52 @@ func TestP1SlashMenuSnapshot(t *testing.T) {
 		t.Fatalf("slash menu did not open; input=%q caret=%d", app.Input, app.composerCaret)
 	}
 	savePNG(t, "/tmp/cofellow-p1-slash.png", tt.Image())
+}
+
+// TestSlashMenuDoesNotSqueezeComposer 验证 / 面板是浮在输入卡上方的独立弹层：
+// 打开后输入框的盒子（位置与高度）完全不变，面板整体位于输入框上方。
+// 旧实现把面板内联在输入卡里，展开时卡片被撑高、输入框被挤到面板下方。
+func TestSlashMenuDoesNotSqueezeComposer(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	before, ok := tt.Find("消息输入")
+	if !ok {
+		t.Fatal("composer input not found before opening the menu")
+	}
+
+	tt.Type("/")
+	tt.Frame()
+	tt.Frame()
+	if !app.SlashMenuOpen {
+		t.Fatalf("slash menu did not open; input=%q caret=%d", app.Input, app.composerCaret)
+	}
+
+	after, ok := tt.Find("消息输入")
+	if !ok {
+		t.Fatal("composer input not found after opening the menu")
+	}
+	if after != before {
+		t.Fatalf("opening the menu moved or resized the composer input: before=%+v after=%+v", before, after)
+	}
+
+	panel, ok := tt.Find("命令")
+	if !ok {
+		t.Fatal("slash panel command section header not found")
+	}
+	if panel.Y+panel.H > after.Y {
+		t.Fatalf("slash panel overlaps the composer input: panel=%+v input=%+v", panel, after)
+	}
+
+	// 点面板外部应关闭且下一帧不重开：关闭后必须记下「这次输入已忽略」，
+	// 否则 refreshComposerMenus 看到输入仍以 / 开头会立刻把面板弹回来。
+	tt.ClickAt(700, 90)
+	tt.Frame()
+	tt.Frame()
+	if app.SlashMenuOpen {
+		t.Fatal("clicking outside did not dismiss the slash menu")
+	}
 }

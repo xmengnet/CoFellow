@@ -41,17 +41,31 @@ func TestMermaidFlowchartIsRendered(t *testing.T) {
 	}
 }
 
-// TestMermaidFallbackOnUnsupported 验证非流程图语法优雅降级为代码块，不引发 panic
+// TestMermaidSequenceIsRendered 验证时序图被渲染为专用图表卡片
+func TestMermaidSequenceIsRendered(t *testing.T) {
+	doc := "时序如下：\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```\n\n结束。"
+	texts := renderAssistantText(t, doc)
+	joined := strings.Join(texts, "\n")
+
+	if !strings.Contains(joined, "Mermaid 时序图") {
+		t.Fatalf("expected 'Mermaid 时序图' in rendered card, got: %q", texts)
+	}
+	if strings.Contains(joined, "Alice->>Bob: Hello") {
+		t.Fatalf("sequence diagram should not fall back to source code, got: %q", texts)
+	}
+}
+
+// TestMermaidFallbackOnUnsupported 验证尚未支持的图表语法优雅降级为代码块，不引发 panic
 func TestMermaidFallbackOnUnsupported(t *testing.T) {
-	unsupportedDoc := "时序图：\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```\n\n结束。"
+	unsupportedDoc := "思维导图：\n\n```mermaid\nmindmap\n  root((主题))\n```\n\n结束。"
 	texts := renderAssistantText(t, unsupportedDoc)
 	joined := strings.Join(texts, "\n")
 
-	if !strings.Contains(joined, "时序图") || !strings.Contains(joined, "结束") {
+	if !strings.Contains(joined, "思维导图") || !strings.Contains(joined, "结束") {
 		t.Fatalf("surrounding text missing: %q", texts)
 	}
 	// 降级为 DefaultCodeBlock，源码文本正常展示
-	if !strings.Contains(joined, "sequenceDiagram") {
+	if !strings.Contains(joined, "mindmap") {
 		t.Fatalf("expected fallback code block with source text, got: %q", texts)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/ui/components"
 )
 
@@ -42,6 +43,15 @@ func (app *ChatApp) AppendToolStartFor(sessionID, callID, name, input string) {
 			return
 		}
 		upsertToolStart(msg, callID, name, input)
+		// 对话创建待办时自动展开「任务详情」浮层，让用户立刻看到进度。
+		// 只对当前展示的会话生效（后台会话自动弹面板会打断当前操作）；
+		// 用户本轮手动收起过则不再打扰（新的一轮开始时重置，见 onSubmissionStarted）。
+		if !app.DetailsAutoSuppressed && app.isCurrentDisplaySessionLocked(sessionID) &&
+			isTodoToolName(name) {
+			if todos := parseTodoInput(input); len(todos) > 0 {
+				app.DetailsOpen = true
+			}
+		}
 		rebuildDerived(msg)
 	})
 }
@@ -53,6 +63,18 @@ func (app *ChatApp) AppendToolEnd(callID, name, output string, failed bool) {
 
 // AppendToolEndFor 把工具结算事件写入指定会话的活跃 assistant 消息。
 func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, failed bool) {
+	app.AppendToolEndWithArtifactsFor(sessionID, callID, name, output, nil, failed)
+}
+
+// AppendToolArtifactsFor 给已结算的工具卡补产物元数据（截图/文件）。
+// tool.end 事件与历史回填共用；没有活跃消息时静默忽略。
+func (app *ChatApp) AppendToolArtifactsFor(sessionID, callID string, artifacts []types.ToolArtifact) {
+	app.AppendToolEndWithArtifactsFor(sessionID, callID, "", "", artifacts, false)
+}
+
+// AppendToolEndWithArtifactsFor 一次写入结算状态与产物，避免两帧闪烁。
+// name/output 为空时保留工具卡已有值（产物补写路径）。
+func (app *ChatApp) AppendToolEndWithArtifactsFor(sessionID, callID, name, output string, artifacts []types.ToolArtifact, failed bool) {
 	app.dispatchUI(func() {
 		app.mu.Lock()
 		defer app.mu.Unlock()
@@ -61,12 +83,15 @@ func (app *ChatApp) AppendToolEndFor(sessionID, callID, name, output string, fai
 		if msg == nil {
 			return
 		}
-		upsertToolEnd(msg, callID, name, output, failed)
+		if name != "" || output != "" || failed {
+			upsertToolEnd(msg, callID, name, output, failed)
+		}
+		setToolArtifacts(msg, callID, artifacts)
 		rebuildDerived(msg)
 
 		// 实时将代码修改或新建文件增量同步到 Artifacts：
 		// 仅当事件属于当前正在展示的会话时才更新工作副本；后台会话切回时由 rebuildArtifactsLocked 重建。
-		if !failed && isFileModificationTool(name) && app.isCurrentDisplaySessionLocked(sessionID) {
+		if name != "" && !failed && isFileModificationTool(name) && app.isCurrentDisplaySessionLocked(sessionID) {
 			input := ""
 			if t := findToolItem(msg, callID); t != nil {
 				input = t.Input

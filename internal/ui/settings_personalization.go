@@ -7,6 +7,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
@@ -129,8 +130,12 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 		}
 
 		// 编辑器：读取成功前禁用（没有基线就无法判定脏态）；Ctrl/Cmd+S 与保存按钮等价。
-		editor := ui.TextArea(c, &st.Draft).Lines(12, 24).FillWidth().
-			Placeholder("添加自定义指令…").
+		editor := field.TextArea(c, &st.Draft, field.TextAreaProps{
+			Variant:     field.InputOutlined,
+			Placeholder: "添加自定义指令…",
+			MinRows:     12,
+			MaxRows:     24,
+		}).FillWidth().
 			Label("个性化指令编辑器").
 			FontSize(FontBody).TextColor(tk.Text)
 		editor.Disabled(st.LoadError != "" || !st.Loaded)

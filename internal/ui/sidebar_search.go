@@ -66,8 +66,8 @@ func (app *ChatApp) renderSidebarSearch(c *ui.Context, metas []session.SessionMe
 func (app *ChatApp) hasBlockingModal() bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	return app.SettingsOpen || app.YoloConfirmOpen || app.CreateCronModalOpen ||
-		app.CreateOffPeakModalOpen || app.CreateProjectModalOpen || app.TrustFolderModalOpen ||
+	return app.SettingsOpen || app.YoloConfirmOpen ||
+		app.CreateProjectModalOpen || app.EditProjectModalOpen || app.TrustFolderModalOpen ||
 		app.RenameModalOpen || app.CreateGroupModalOpen || app.ArchiveConfirmID != "" || app.DeleteConfirmID != "" || app.PendingPermission != nil ||
 		app.PreviewImage != nil
 }

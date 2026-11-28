@@ -147,6 +147,10 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderPlanView(c, activeTab)
 	case SidePaneTabSubagent:
 		app.renderSubagentView(c, activeTab)
+	case SidePaneTabSideChat:
+		app.renderSideChatView(c, activeTab)
+	case SidePaneTabTrace:
+		app.renderTraceView(c, activeTab)
 	default:
 		app.renderSidePaneEmptyState(c)
 	}
@@ -172,6 +176,10 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 	entries := []surfaceEntry{
 		{Title: "审查", Desc: "查看代码变更与差异", Icon: lucide.GitCompare(), Key: "D", Open: app.OpenChangesTab},
 		{
+			Title: "Git 图谱", Desc: "查看仓库提交历史与分支走向", Icon: lucide.GitGraph(), Key: "G",
+			Open: app.OpenGitGraph,
+		},
+		{
 			Title: "文件", Desc: "从目录中选择一个文件", Icon: lucide.FileText(), Key: "F",
 			Disabled: app.CurrentSession == nil,
 			Open: func() {
@@ -196,6 +204,17 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 				}
 			},
 		},
+	}
+	// 调用轨迹只在有已落盘会话时可用：草稿态还没有模型调用。
+	if app.CurrentSession != nil {
+		entries = append(entries, surfaceEntry{
+			Title: "调用轨迹", Desc: "查看模型调用与工具往返", Icon: lucide.Route(),
+			Open: app.OpenCurrentTraceTab,
+		})
+	}
+	// 辅助对话入口只在有可继承的父会话时出现（草稿态与辅助对话自身都隐藏）。
+	if entry, ok := app.sideChatSurfaceEntry(); ok {
+		entries = append(entries, entry)
 	}
 
 	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {

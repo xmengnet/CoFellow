@@ -18,7 +18,13 @@ func newIsolatedChatApp(t *testing.T) (*ChatApp, *session.SessionStore, string) 
 	home := t.TempDir()
 	prev := config.AppHome()
 	config.SetCustomAppHome(home)
-	t.Cleanup(func() { config.SetCustomAppHome(prev) })
+	// 收尾顺序必须显式写在一个 Cleanup 里（t.Cleanup 是后进先出，
+	// 拆成两个反而会让「还原 AppHome」先跑，写盘就落到真实目录）：
+	//   1. 等后台写盘落完 → 2. 还原 AppHome → 3. t.TempDir 自行清理目录。
+	t.Cleanup(func() {
+		WaitBackgroundWrites()
+		config.SetCustomAppHome(prev)
+	})
 
 	store, err := session.NewSessionStore(filepath.Join(home, "sessions"))
 	if err != nil {

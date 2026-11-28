@@ -1,4 +1,4 @@
-package ui
+package view
 
 import (
 	"strings"
@@ -269,11 +269,11 @@ func markdownFence(line string) (marker byte, length int, ok bool) {
 	return ch, n, true
 }
 
-// normalizeSingleDollarMath 是入口：整篇 Markdown 的单美元公式消毒。
+// NormalizeSingleDollarMath 是入口：整篇 Markdown 的单美元公式消毒。
 //
 // 只在含 `$` 时处理；代码块（围栏）与行内代码一律原样保留——
 // 那里面的 `$` 可能是 shell 变量或真正的源码，不能被改写。
-func normalizeSingleDollarMath(markdown string) string {
+func NormalizeSingleDollarMath(markdown string) string {
 	if !strings.Contains(markdown, "$") {
 		return markdown
 	}

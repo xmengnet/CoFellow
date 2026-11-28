@@ -20,7 +20,7 @@ import (
 
 // setupInlineEditFixture 造一个「一条用户消息 + 一条回复」的会话，
 // 挂上 echoModel 让重新生成能正常收尾。
-func setupInlineEditFixture(t *testing.T) (*ChatApp, *session.SessionStore, *session.Session, *ui.Tester) {
+func setupInlineEditFixture(t *testing.T) (*ChatApp, *session.SessionStore, *session.Session, *testUIDispatcher, *ui.Tester) {
 	t.Helper()
 	app, store, _ := newIsolatedChatApp(t)
 
@@ -38,17 +38,23 @@ func setupInlineEditFixture(t *testing.T) (*ChatApp, *session.SessionStore, *ses
 
 	// echoModel 只回固定文本，让重新生成能闭环。
 	app.Runner = loop.NewTurnLoop(tools.NewRegistry(), &echoModel{}, loop.TurnLoopOptions{MaxSteps: 2})
-	app.Dispatcher = func(fn func()) { fn() }
+	// 真实点击会在后台轮次仍运行时继续渲染（tt.Click 内部 settle 一帧）。
+	// Dispatcher 必须保留生产的「后台只投递、UI 线程执行」语义，否则
+	// OnStarted/OnFinished 的闭包会在轮次协程上改消息，与测试主协程的渲染
+	// 并发读写（go test -race 实测）。直接执行闭包的旧夹具正是竞争来源。
+	disp := &testUIDispatcher{}
+	app.Dispatcher = disp.Post
 	app.SelectSession(sess.ID)
 
 	const winW, winH = 1180, 800
-	return app, store, sess, ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
+	tt := ui.NewTesterWith(disp.View(app.View), winW, winH, ui.TesterOptions{Dark: true})
+	return app, store, sess, disp, tt
 }
 
 // TestInlineEditSaveButtonActuallyRegenerates 真实点击保存按钮并验证：
 // 用户消息被改写、旧回复被截断、新一轮开始执行。
 func TestInlineEditSaveButtonActuallyRegenerates(t *testing.T) {
-	app, store, sess, tt := setupInlineEditFixture(t)
+	app, store, sess, disp, tt := setupInlineEditFixture(t)
 
 	// 进入内联编辑。
 	if err := tt.Click("Edit user message"); err != nil {
@@ -82,7 +88,7 @@ func TestInlineEditSaveButtonActuallyRegenerates(t *testing.T) {
 	}
 	tt.Frame()
 
-	waitForTurnIdle(t, app)
+	waitForTurnIdlePumping(t, app, disp.Drain)
 
 	app.mu.Lock()
 	editing := app.Messages[0].Editing
@@ -125,7 +131,7 @@ func TestInlineEditSaveButtonActuallyRegenerates(t *testing.T) {
 //
 // 旧实现在文本未变时直接退出编辑态并 return，看起来就是「按钮点了没反应」。
 func TestInlineEditSaveWithoutChangesStillRegenerates(t *testing.T) {
-	app, store, sess, tt := setupInlineEditFixture(t)
+	app, store, sess, disp, tt := setupInlineEditFixture(t)
 
 	if err := tt.Click("Edit user message"); err != nil {
 		t.Fatalf("click edit: %v", err)
@@ -138,7 +144,7 @@ func TestInlineEditSaveWithoutChangesStillRegenerates(t *testing.T) {
 	}
 	tt.Frame()
 
-	waitForTurnIdle(t, app)
+	waitForTurnIdlePumping(t, app, disp.Drain)
 
 	app.mu.Lock()
 	editing := app.Messages[0].Editing
@@ -167,9 +173,10 @@ func TestInlineEditSaveWithoutChangesStillRegenerates(t *testing.T) {
 	}
 }
 
-// TestInlineEditHistoricalUserMessageTruncatesAndRegenerates 验证非最后一轮的早期历史用户消息
-// 也可以编辑，保存后自动截断后续全部对话历史并重新生成。
-func TestInlineEditHistoricalUserMessageTruncatesAndRegenerates(t *testing.T) {
+// TestInlineEditOnlyLatestUserTurn 验证：
+// 能力上任意用户消息都可编辑（commitMessageEdit 按 SourceIndex 截断），
+// 但 UI 编辑入口只画在最新一轮，避免误点早期轮次截掉后面全部对话。
+func TestInlineEditOnlyLatestUserTurn(t *testing.T) {
 	app, store, _ := newIsolatedChatApp(t)
 
 	sess, err := store.CreateSession(".", "历史轮次编辑测试")
@@ -190,36 +197,63 @@ func TestInlineEditHistoricalUserMessageTruncatesAndRegenerates(t *testing.T) {
 	app.Dispatcher = func(fn func()) { fn() }
 	app.SelectSession(sess.ID)
 
-	// 验证第一条历史用户消息具备编辑资格
-	if !app.canEditUserMessage(app.Messages[0]) {
-		t.Fatal("expected earlier user message to be editable")
+	var firstUser, latestUser *ChatMessageItem
+	for _, m := range app.Messages {
+		if m.Role != types.RoleUser {
+			continue
+		}
+		if firstUser == nil {
+			firstUser = m
+		}
+		latestUser = m
+	}
+	if firstUser == nil || latestUser == nil || firstUser == latestUser {
+		t.Fatalf("fixture needs two user messages, got %+v", app.Messages)
 	}
 
-	// 执行编辑并提交
-	app.Messages[0].Editing = true
-	app.Messages[0].EditText = "改写后的第一轮问题"
-	app.commitMessageEdit(app.Messages[0])
-	waitForTurnIdle(t, app)
-
-	// 验证后续消息被截断，当前列表只剩下改写后的第一轮用户消息与新生成的回复
-	app.mu.Lock()
-	msgCount := len(app.Messages)
-	firstUserText := app.Messages[0].Text
-	app.mu.Unlock()
-
-	if msgCount < 2 {
-		t.Fatalf("expected at least 2 messages after resubmit, got %d", msgCount)
+	if !app.canEditUserMessage(firstUser) {
+		t.Fatal("editing capability must stay open to any user message")
 	}
-	if firstUserText != "改写后的第一轮问题" {
-		t.Fatalf("first user message text = %q, want 改写后的第一轮问题", firstUserText)
+	if app.isLatestUserMessage(firstUser) {
+		t.Fatal("earlier user message must not be treated as the latest turn")
+	}
+	if !app.canEditUserMessage(latestUser) || !app.isLatestUserMessage(latestUser) {
+		t.Fatal("latest user message must be editable and marked as the latest turn")
 	}
 
-	// 存储中的历史应被截断
-	saved, err := store.LoadSession(sess.ID)
-	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
+	// 渲染层只出现一个编辑 / 重试按钮（最新一轮），删除按钮则每条用户消息都有。
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	retryButtons, editButtons, deleteButtons := 0, 0, 0
+	for _, label := range tt.Texts() {
+		switch label {
+		case "Retry user message":
+			retryButtons++
+		case "Edit user message":
+			editButtons++
+		case "Delete message":
+			deleteButtons++
+		}
 	}
-	if len(saved.Messages) < 1 || saved.Messages[0].Content.Text != "改写后的第一轮问题" {
-		t.Fatalf("persisted messages not truncated or rewritten: %+v", saved.Messages)
+	if retryButtons != 1 {
+		t.Fatalf("retry buttons = %d, want only the latest turn", retryButtons)
+	}
+	if editButtons != 1 {
+		t.Fatalf("edit buttons = %d, want only the latest turn", editButtons)
+	}
+	if deleteButtons != 2 {
+		t.Fatalf("delete buttons = %d, want one on every user message", deleteButtons)
+	}
+	// 顺序：重试在编辑之前。
+	retryRect, ok := tt.Find("Retry user message")
+	if !ok {
+		t.Fatal("expected retry button")
+	}
+	editRect, ok := tt.Find("Edit user message")
+	if !ok {
+		t.Fatal("expected edit button")
+	}
+	if retryRect.X >= editRect.X {
+		t.Fatalf("retry x=%.1f should be before edit x=%.1f", retryRect.X, editRect.X)
 	}
 }

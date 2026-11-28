@@ -102,47 +102,43 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 			"子智能体由 Agent 工具在运行时按任务动态派生，在隔离上下文中执行多步探索或研发，只把最终报告交回主对话。")
 
 		// 1. 顶部操作栏与过滤
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Margin(0, 0, 10, 0).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Margin(0, 0, 10, 0).Children(func() {
 			// 搜索框
-			ui.Row(c).Width(240).Children(func() {
+			ui.Row(c).Width(280).Children(func() {
 				field.Input(c, &subagentSearchQuery, field.InputProps{
 					Placeholder: "搜索名称或描述...",
-					Size:        theme.Small,
+					Size:        theme.Middle,
 				})
 			})
 
+			ui.Spacer(c)
+
 			// 作用域标签
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				scopes := []struct{ id, label string }{
-					{"all", "全部"},
-					{subagent.ScopeBuiltin, "内置"},
-					{subagent.ScopeUser, "用户"},
-					{subagent.ScopeWorkspace, "工作区"},
+			scopes := []struct{ id, label string }{
+				{"all", "全部"},
+				{subagent.ScopeBuiltin, "内置"},
+				{subagent.ScopeUser, "用户"},
+				{subagent.ScopeWorkspace, "工作区"},
+			}
+			scopeLabels := make([]string, len(scopes))
+			scopeSelected := 0
+			for i, sc := range scopes {
+				scopeLabels[i] = sc.label
+				if subagentFilterScope == sc.id {
+					scopeSelected = i
 				}
-				for _, sc := range scopes {
-					selected := subagentFilterScope == sc.id
-					scopeID := sc.id
-					btn := ui.ButtonBase(c).Height(26).Radius(tk.BorderRadiusSM).Padding(0, 8).
-						AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(sc.label)
-					if selected {
-						btn.Background(tk.FillSecondary)
-					}
-					btn.Children(func() {
-						display.Text(c, sc.label, display.TextProps{
-							FontSize: FontCaption,
-							Strong:   selected,
-							Type:     display.TextSecondary,
-						})
-					})
-					if btn.Clicked() {
-						subagentFilterScope = scopeID
-					}
+			}
+			action.Segmented(c, &scopeSelected, scopeLabels,
+				action.SegmentedProps{Size: theme.Middle})
+			if scopeSelected >= 0 && scopeSelected < len(scopes) {
+				if id := scopes[scopeSelected].id; id != subagentFilterScope {
+					subagentFilterScope = id
 				}
-			})
+			}
 
 			// 新建按钮
 			newBtn := action.Button(c, "+ 新建子智能体", action.ButtonProps{
-				Size:    theme.Small,
+				Size:    theme.Middle,
 				Variant: action.Primary,
 			})
 			if newBtn.Clicked() {
@@ -453,11 +449,11 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
 				display.Text(c, "执行模型 (Model)", display.TextProps{FontSize: FontSmall, Strong: true})
 
-				trigger := ui.ButtonBase(c).FillWidth().Height(34).Radius(tk.BorderRadiusSM).
-					Padding(0, 10).Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
-					AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label("选择模型: " + currentLabel)
-				if trigger.Hovered() || subagentModelDropdownOpen {
-					trigger.Background(tk.FillTertiary)
+				trigger := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+					Variant: action.Filled, Size: theme.Middle,
+				}).FillWidth().Justify(ui.SpaceBetween).Label("选择模型: " + currentLabel)
+				if subagentModelDropdownOpen {
+					trigger.Background(tk.FillSecondary)
 				}
 				trigger.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -476,20 +472,20 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 
 				// 浮层下拉面板
 				ui.PopoverBase(c, trigger, &subagentModelDropdownOpen, func(panel ui.Element) {
-					panel.Width(440).MaxHeight(260).Radius(tk.BorderRadius).
-						Background(tk.BgElevated).Border(1, tk.Border).Padding(6).
-						Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.35))
+					styleSettingsPopover(panel, tk, settingsPopoverStyle{
+						Width:     440,
+						MaxHeight: 260,
+					})
 
 					panel.Children(func() {
 						layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 							ui.Column(c).FillWidth().Gap(4).Children(func() {
 								defSelected := subagentModelProvider == "" && subagentModelID == ""
-								defRow := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(tk.BorderRadiusXS).
-									AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label("继承主会话模型")
+								defRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+									Variant: action.Text, Size: theme.Middle,
+								}).FillWidth().Justify(ui.SpaceBetween).Label("继承主会话模型")
 								if defSelected {
 									defRow.Background(tk.FillSecondary)
-								} else if defRow.Hovered() {
-									defRow.Background(tk.FillTertiary)
 								}
 								defRow.Children(func() {
 									ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -510,18 +506,17 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 								}
 
 								if len(availableList) > 0 {
-									ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
+									layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
 								}
 
 								for _, item := range availableList {
 									mItem := item
 									isSelected := subagentModelProvider == mItem.ProviderID && subagentModelID == mItem.ModelID
-									mRow := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(tk.BorderRadiusXS).
-										AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).Label(mItem.ModelName)
+									mRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+										Variant: action.Text, Size: theme.Middle,
+									}).FillWidth().Justify(ui.SpaceBetween).Label(mItem.ModelName)
 									if isSelected {
 										mRow.Background(tk.FillSecondary)
-									} else if mRow.Hovered() {
-										mRow.Background(tk.FillTertiary)
 									}
 									mRow.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -563,34 +558,25 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 			if currentModelSpec != nil && len(currentModelSpec.ReasoningLevels) > 0 {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					display.Text(c, "思考强度 (Reasoning Level)", display.TextProps{FontSize: FontSmall, Strong: true})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						levels := append([]string{""}, currentModelSpec.ReasoningLevels...)
-						for _, lvl := range levels {
-							curLvl := lvl
-							label := curLvl
-							if label == "" {
-								label = "默认 (继承)"
-							}
-							isSel := strings.EqualFold(subagentModelReasoning, curLvl)
-							rBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(tk.BorderRadiusSM).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(label)
-							if isSel {
-								rBtn.Background(tk.FillSecondary)
-							} else if rBtn.Hovered() {
-								rBtn.Background(tk.FillTertiary)
-							}
-							rBtn.Children(func() {
-								display.Text(c, label, display.TextProps{
-									FontSize: FontCaption,
-									Strong:   isSel,
-									Type:     display.TextSecondary,
-								})
-							})
-							if rBtn.Clicked() {
-								subagentModelReasoning = curLvl
-							}
+					levels := append([]string{""}, currentModelSpec.ReasoningLevels...)
+					levelLabels := make([]string, len(levels))
+					levelSelected := 0
+					for i, lvl := range levels {
+						levelLabels[i] = lvl
+						if levelLabels[i] == "" {
+							levelLabels[i] = "默认 (继承)"
 						}
-					})
+						if strings.EqualFold(subagentModelReasoning, lvl) {
+							levelSelected = i
+						}
+					}
+					action.Segmented(c, &levelSelected, levelLabels,
+						action.SegmentedProps{Size: theme.Small})
+					if levelSelected >= 0 && levelSelected < len(levels) {
+						if lvl := levels[levelSelected]; !strings.EqualFold(subagentModelReasoning, lvl) {
+							subagentModelReasoning = lvl
+						}
+					}
 				})
 			} else if currentModelSpec != nil {
 				display.Text(c, "所选模型暂无独立思考强度档位，将以默认设置运行。", display.TextProps{
@@ -754,7 +740,11 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 系统提示词
 			display.Text(c, "系统提示词 (System Prompt)", display.TextProps{FontSize: FontSmall, Strong: true})
-			ui.TextArea(c, &subagentFormPrompt).Lines(4, 10).FillWidth()
+			field.TextArea(c, &subagentFormPrompt, field.TextAreaProps{
+				Variant: field.InputOutlined,
+				MinRows: 4,
+				MaxRows: 10,
+			}).FillWidth().Label("系统提示词")
 
 			// 操作按钮
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {

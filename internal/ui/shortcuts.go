@@ -114,30 +114,32 @@ func (app *ChatApp) handleGlobalShortcuts(c *ui.Context) {
 	// 2. 其它独占模态框打开时：优先响应 Esc 关闭
 	if app.hasBlockingModal() {
 		if app.matchShortcut(c, config.ShortcutCloseOverlay) {
+			// 预览弹窗的关闭要连带释放位图、复位缩放，走统一的清理路径；
+			// 它需要先解锁再调用，所以先记录再在锁外处理。
 			app.mu.Lock()
-			if app.PreviewImage != nil {
-				// Esc 关闭也要释放预览位图：它只在这里被置 nil，
-				// 漏掉就会让全尺寸位图跟着附件一直留着。
-				app.PreviewImage.releasePreview()
-				app.PreviewImage = nil
-			} else if app.CreateProjectModalOpen {
-				app.CreateProjectModalOpen = false
-			} else if app.CreateCronModalOpen {
-				app.CreateCronModalOpen = false
-			} else if app.CreateOffPeakModalOpen {
-				app.CreateOffPeakModalOpen = false
-			} else if app.TrustFolderModalOpen {
-				app.TrustFolderModalOpen = false
-			} else if app.RenameModalOpen {
-				app.RenameModalOpen = false
-			} else if app.ArchiveConfirmID != "" {
-				app.ArchiveConfirmID = ""
-			} else if app.DeleteConfirmID != "" {
-				app.DeleteConfirmID = ""
-			} else if app.YoloConfirmOpen {
-				app.YoloConfirmOpen = false
+			previewOpen := app.PreviewImage != nil
+			if !previewOpen {
+				if app.CreateProjectModalOpen {
+					app.CreateProjectModalOpen = false
+				} else if app.EditProjectModalOpen {
+					// 编辑弹窗有草稿字段，关闭要走同一条清理路径，避免残留上次的输入。
+					app.resetEditProjectLocked()
+				} else if app.TrustFolderModalOpen {
+					app.TrustFolderModalOpen = false
+				} else if app.RenameModalOpen {
+					app.RenameModalOpen = false
+				} else if app.ArchiveConfirmID != "" {
+					app.ArchiveConfirmID = ""
+				} else if app.DeleteConfirmID != "" {
+					app.DeleteConfirmID = ""
+				} else if app.YoloConfirmOpen {
+					app.YoloConfirmOpen = false
+				}
 			}
 			app.mu.Unlock()
+			if previewOpen {
+				app.closeImagePreview()
+			}
 		}
 		return
 	}

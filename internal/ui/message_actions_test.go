@@ -15,8 +15,19 @@ import (
 // 如果测试在轮次协程仍写 assistMsg 时立刻 Frame，会和 View 读同一字段触发 race。
 func waitForTurnIdle(t *testing.T, app *ChatApp) {
 	t.Helper()
+	waitForTurnIdlePumping(t, app, nil)
+}
+
+// waitForTurnIdlePumping 与 waitForTurnIdle 相同，但在每次轮询前调用 pump。
+// 使用 testUIDispatcher 的用例必须把队列里的收尾闭包跑起来：清 activeAssist
+// 的动作在投递闭包里，只轮询不排空会一直等到超时。
+func waitForTurnIdlePumping(t *testing.T, app *ChatApp, pump func()) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		if pump != nil {
+			pump()
+		}
 		app.mu.Lock()
 		noAssist := app.activeAssistMsg == nil
 		app.mu.Unlock()

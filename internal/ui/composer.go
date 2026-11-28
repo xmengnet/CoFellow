@@ -98,7 +98,14 @@ func (app *ChatApp) renderComposer(c *ui.Context, contentWidth float32, isDraft 
 
 	ui.Row(c).FillWidth().Padding(0, 16, 16, 16).AlignItems(ui.Center).Children(func() {
 		ui.Spacer(c)
-		app.composerCard(c, cardWidth, isDraft)
+		ui.Column(c).Width(cardWidth).Children(func() {
+			// 队列面板是输入卡上方的独立表面：它参与布局把输入卡顶上去，
+			// 但用负下边距让输入卡压住它的底边，形成原版「面板接在输入框上沿」的衔接。
+			if !isDraft {
+				app.renderQueuePanel(c)
+			}
+			app.composerCard(c, cardWidth, isDraft)
+		})
 		ui.Spacer(c)
 	})
 }
@@ -114,6 +121,13 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 
 	// 主输入卡片是输入区唯一的表面层级：不在这里叠多套阴影，也不让子输入控件再画边框。
 	card := composerSurface(ui.Column(c).Width(cardWidth), tk)
+
+	// / 与 @ 面板是浮在输入卡上方的独立弹层，不参与卡片布局。
+	// 旧实现把它们内联在卡片 Column 里，展开时整张卡被撑高、输入框被压到面板下方
+	// （空态最明显）。浮层只覆盖卡片上方的区域，输入框的位置与高度都不变。
+	// 开关由上一帧光标推导，必须在构建面板前刷新。
+	app.refreshComposerMenus()
+	app.renderComposerMenus(c, card, cardWidth, tk)
 
 	// 草稿态输入卡是垂直居中的；终端抽屉上拉时要用它的底边封顶
 	// （terminalDrawerCap）。取上一帧的布局盒，避免同一帧读到未定值。
@@ -138,24 +152,26 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			app.composerContextHeader(c, tk)
 		}
 
-		// 0.1 流式期间排队的消息（当前会话）
-		app.renderQueueChips(c, tk)
+		// 0. 排队消息原位编辑状态条：说明正在编辑哪条消息，并提供取消。
+		app.renderQueueEditBar(c, tk)
 
-		// 0.2 待发送附件 chip 行
+		// 0.1 待发送附件 chip 行
 		app.renderAttachmentRow(c, tk)
 
-		// 0.3 / 与 @ 面板：位于输入框上方（对齐 ZCode），用上一帧光标推导开关。
-		app.refreshComposerMenus()
-		app.renderComposerMenus(c, tk)
-
 		// 1. 多行文本编辑区域
+		// Key 固定包裹层与输入框的元素身份：mygo 的 state 按位置（父 id + 子序号）
+		// 复用，而附件行、排队 chip、草稿 context header 都会在输入框上方插入或移除节点。
+		// 位置一变，输入框就会继承同位置上文本段落的 editor（只读、caret=0），
+		// setText 只把光标 clamp 下来，下一帧 refreshComposerMenus 拿 0 解析以 @ 开头的输入就会错位。
+		c.Key("composer-input-wrap")
 		ui.Column(c).MinHeight(48).MaxHeight(160).FillWidth().Children(func() {
 			// TextAreaBase 不画自己的背景、边框和圆角；输入区的外观完全由外卡承担。
 			// 最小高度必须落在真正的 TextArea 上：只给父 Column 设 MinHeight 时，
 			// 输入控件仍只有一行高，点击 48px 区域的下半部分无法聚焦。
+			c.Key("composer-input")
 			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).MinHeight(48).FocusRing(false).
 				Label("消息输入").
-				Placeholder("提出任何问题，/ 唤起技能与工作流...").
+				Placeholder(app.composerPlaceholder()).
 				PlaceholderColor(tk.TextPlaceholder).
 				FontSize(FontInput).TextColor(tk.Text)
 			// 菜单导航与发送键统一走 ChatApp：流式中 Enter 会入队而不是丢弃。
@@ -168,6 +184,12 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			in.OnPaste(func(text string) bool {
 				return app.pasteClipboardImage(text)
 			})
+			// @文件 与 /技能 在输入框内直接上色（文件蓝、技能紫），
+			// 让「已附加了什么上下文」一眼可见——此前只有裸文本，
+			// 与图一的视觉层级差距很大。文本仍可正常编辑。
+			if ranges := composerHighlightRanges(app.Input, tk); len(ranges) > 0 {
+				in.TextRanges(ranges...)
+			}
 
 			if isDraft {
 				in.AutoFocus()
@@ -175,12 +197,23 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 
 			// 菜单选择写入 app.Input 后，在本帧恢复光标。
 			if app.pendingCaretSet {
+				// 点菜单行会把焦点移到行上（ButtonBase 可聚焦）。候选写回后
+				// 用户要继续打字，焦点必须交还输入框——不能指望面板关闭时
+				// 输入框重建带来的 AutoFocus 副作用，那正是加 Key 后消失的东西。
+				in.Focus()
 				in.SetTextSelection(app.pendingCaret, app.pendingCaret)
+				// 直接以 pendingCaret 为准，不再回读 TextSelection：这一帧编辑器
+				// 可能还没接住新文本（nativeDirty / 节点状态重建），回读会被 clamp
+				// 到旧长度，甚至在空缓冲区上读回 0——下一帧 refreshComposerMenus
+				// 就会拿 0 去解析以 @ 开头的输入，把触发符前的字符误当成 query。
+				app.composerCaret = app.pendingCaret
 				app.pendingCaretSet = false
-			}
-			// 用光标位置推导菜单开关。
-			if start, _ := in.TextSelection(); start >= 0 {
-				app.composerCaret = start
+			} else if _, caret := in.TextAnchorCaret(); caret >= 0 {
+				// 必须用 TextAnchorCaret 的 caret 而不是 TextSelection 的 start：
+				// 后者是排序后的选择区起点。Ctrl+A 全选时 anchor=0、caret=len，
+				// 取 start 会把 composerCaret 记成 0，下一帧解析以 @ 开头的输入
+				// 就会得到错误的空 token（用户实测的全选后状态错乱）。
+				app.composerCaret = caret
 			}
 		})
 
@@ -208,8 +241,20 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 	})
 }
 
-// composerContextHeader 草稿态的上下文条：项目 chip（文件夹 + 项目名 + 下拉箭头）、
-// Git 分支 chip（分支图标 + 分支名 + 下拉箭头）与「+」入口。
+// composerHeaderChip 草稿上下文条上的幽灵胶囊：默认无底色，悬停或菜单展开时才出现
+// 弱填充。原版 WorkspaceShellLayout 的项目/分支 chip 用 rounded-full + hover:bg-hover，
+// 常驻实心底会让头部比正文更抢眼（用户反馈「输入框上面太丑」）。
+func composerHeaderChip(c *ui.Context, tk *theme.Tokens, open bool, label string) ui.Element {
+	chip := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
+		Radius(composerControlHeight / 2).Cursor(ui.CursorPointer).Label(label)
+	if chip.Hovered() || open {
+		chip.Background(tk.FillTertiary)
+	}
+	return chip
+}
+
+// composerContextHeader 草稿态的上下文条，单行排布（对齐原版 contextHeader）：
+// 左起项目 chip、Git 分支 chip、「+」；右端是 worktree 开关。
 //
 // 独立任务（不属于任何项目）不渲染这一条：这类会话没有项目归属，项目 chip 只能
 // 回落到进程 cwd，展示出来会让用户误以为任务绑定到了某个项目。
@@ -221,16 +266,14 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 	projectName, workspacePath := app.draftProjectContext()
 	branch := workspaceRepoBranch(workspacePath)
 
-	ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Gap(6).Children(func() {
+	ui.Row(c).FillWidth().Height(composerControlHeight).AlignItems(ui.Center).Gap(2).Children(func() {
 		// 项目 chip：草稿归属项目（未归属时显示当前工作区目录名）
-		chipBg := tk.FillTertiary
-		projectChip := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(13).
-			Background(chipBg).Cursor(ui.CursorPointer)
+		projectChip := composerHeaderChip(c, tk, app.ComposerProjectMenuOpen, "切换项目")
 		projectChip.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, projectName, display.TextProps{FontSize: FontSmall, Strong: true})
-				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+				display.Text(c, projectName, display.TextProps{FontSize: FontBody})
+				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 			})
 		})
 		overlay.Popover(c, projectChip, &app.ComposerProjectMenuOpen, overlay.PopoverProps{Placement: overlay.Top}, func() {
@@ -260,13 +303,13 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 
 		// Git 分支 chip：只读展示当前分支；无 Git 仓库时显示「未初始化 Git」并禁用下拉。
 		if branch != "" {
-			branchChip := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(13).
-				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Git 分支")
+			branchChip := composerHeaderChip(c, tk, app.BranchMenuOpen, "Git 分支")
 			branchChip.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-					display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 					branchText := branch
-					display.Text(c, branchText, display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, branchText, display.TextProps{FontSize: FontBody})
+					display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 				})
 			})
 			overlay.Popover(c, branchChip, &app.BranchMenuOpen, overlay.PopoverProps{Placement: overlay.Top}, func() {
@@ -281,42 +324,98 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 						ui.Row(c).Padding(6, 8).Children(func() {
 							display.Text(c, "未检测到本地分支", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 						})
-						return
+					} else {
+						for _, b := range app.BranchChoices {
+							name := b
+							isCurrent := name == branch
+							row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+							if row.Hovered() {
+								row.Background(tk.FillTertiary)
+							}
+							if row.Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+									display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
+									display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: isCurrent})
+									ui.Spacer(c)
+									if isCurrent {
+										display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
+									}
+								})
+							}).Clicked() {
+								app.SwitchBranch(name)
+							}
+						}
 					}
-					for _, b := range app.BranchChoices {
-						name := b
-						isCurrent := name == branch
-						row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
-						if row.Hovered() {
-							row.Background(tk.FillTertiary)
-						}
-						if row.Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-								display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
-								display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: isCurrent})
-								ui.Spacer(c)
-								if isCurrent {
-									display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
-								}
-							})
-						}).Clicked() {
-							app.SwitchBranch(name)
-						}
+
+					// 底部「Git 图谱」：与原版 GitBranchSwitcher 一致，从这个菜单进图谱。
+					// 放在分支列表之后、与列表隔一条分割线，避免和切分支操作混在一起。
+					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
+					graphRow := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+					if graphRow.Hovered() {
+						graphRow.Background(tk.FillTertiary)
+					}
+					if graphRow.Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
+								TextColor(tk.TextSecondary)
+							display.Text(c, "Git 图谱", display.TextProps{FontSize: FontSmall})
+						})
+					}).Clicked() {
+						app.BranchMenuOpen = false
+						// 用本帧算出的 workspacePath，而不是 BranchTargetPath：
+						// 后者要等 RefreshBranches 写过才有值，菜单刚打开时会拿到空/旧目录。
+						app.OpenGitGraphForPath(workspacePath)
 					}
 				})
 			})
 		} else {
-			ui.Row(c).Height(26).Padding(0, 8).Radius(13).Background(tk.FillTertiary).AlignItems(ui.Center).Gap(5).Children(func() {
-				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "未初始化 Git", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			// 非 Git 目录：与「未初始化 Git」同形但不带悬停反馈，避免看起来可点击。
+			ui.Row(c).Height(composerControlHeight).Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
+				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+				display.Text(c, "未初始化 Git", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 		}
 
+		// 分支旁「+」：原版的 composer-edit-project，点开「编辑项目」弹窗。
+		// 只在草稿归属到真实项目时可点（独立任务没有可编辑的项目）。
+		app.renderComposerEditProjectButton(c, tk)
+
 		ui.Spacer(c)
 
-		// 右侧「+」：新建任务/添加上下文入口占位
-		action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{Size: theme.Small, Title: "添加项目或分支"})
+		// 右端 worktree 开关：与左侧 chip 同排，不在下方另起一行
+		// （旧实现把勾选项单独放一行并给它套实心底，头部因此高出一截且重心偏移）。
+		app.renderDraftWorktreeToggle(c, tk)
 	})
+}
+
+// renderComposerEditProjectButton 渲染草稿头部「+」：打开当前项目的编辑弹窗。
+//
+// 对应原版 ProjectComposerMenu 里的 composer-edit-project（`<Plus>` + 「编辑项目」）。
+// 草稿没有归属项目（独立任务）时不渲染：没有可编辑的对象，点开只会是一张空表单。
+func (app *ChatApp) renderComposerEditProjectButton(c *ui.Context, tk *theme.Tokens) {
+	app.mu.Lock()
+	projectID := app.DraftProjectID
+	if projectID == "" && app.CurrentSession != nil {
+		projectID = app.CurrentSession.ProjectID
+	}
+	app.mu.Unlock()
+	if projectID == "" {
+		return
+	}
+
+	btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
+		Radius(composerControlHeight / 2).AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorPointer).Label("编辑项目")
+	if btn.Hovered() {
+		btn.Background(tk.FillTertiary)
+	}
+	btn.Children(func() {
+		display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+	})
+	overlay.Tooltip(c, btn, "编辑项目", overlay.TooltipProps{Placement: overlay.Top})
+	if btn.Clicked() {
+		app.OpenEditProject(projectID)
+	}
 }
 
 // composerHasProject 判断当前 Composer 是否绑定到项目。
@@ -1111,7 +1210,17 @@ func (app *ChatApp) modelRowLevel(p *config.ProviderConfig, m config.ModelSpec, 
 	return ReasoningLevelLabel(levels[len(levels)-1])
 }
 
-// renderEffortSelector 推理强度选择器：大号档位 + 当前模型 + 可点击档位轨道。
+// renderEffortSelector 推理强度选择器。
+//
+// 按能力形态渲染不同控件（docs/config/model-catalog-spec.md §5.1）：
+//   - levels  → 现有宽滑杆
+//   - toggle  → 两档开关（关闭 / 开启），不画滑杆
+//   - budget  → 三档滑杆（低/中/高，请求层换算成 budget_tokens）
+//   - always  → 只读「始终思考（不可调）」
+//   - none    → 只读「当前模型不支持推理强度」
+//
+// 为什么不统一用滑杆：toggle 模型的档位值是 none/enabled，画成滑杆会让用户
+// 以为是强度分档，切到「开启」还期待「更用力思考」——实际只能开或关。
 func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 	provider := app.currentMenuProvider()
 	var (
@@ -1122,8 +1231,10 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		model, ok = provider.ModelByID(app.CurrentModel)
 	}
 	levels := []string(nil)
+	mode := config.ModelReasoningModeNone
 	if ok {
 		levels = config.ReasoningLevelsSorted(model.ReasoningLevels)
+		mode = config.EffectiveReasoningMode(model)
 	}
 
 	ui.Column(c).FillWidth().Padding(2, 2).Gap(4).Children(func() {
@@ -1132,9 +1243,16 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Text(c, "推理强度", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			ui.Spacer(c)
-			if len(levels) == 0 {
+			if !ok || len(levels) == 0 {
 				display.Text(c, "—", display.TextProps{FontSize: FontSmall, Strong: true}).
 					TextColor(tk.TextSecondary)
+				return
+			}
+			// toggle 形态没有「强度」，显示开/关而不是档位名。
+			if mode == config.ModelReasoningModeToggle {
+				display.Text(c, reasoningToggleLabel(app.ThoughtLevel), display.TextProps{
+					FontSize: FontSmall, Strong: true,
+				}).TextColor(tk.Text)
 				return
 			}
 			display.Text(c, app.ThoughtLevel, display.TextProps{FontSize: FontSmall, Strong: true}).
@@ -1150,6 +1268,22 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 			return
 		}
 
+		// 始终思考：只读，不给控件。给控件会让用户以为能关。
+		if mode == config.ModelReasoningModeAlways {
+			ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
+				display.Text(c, "该模型始终思考，无法关闭或调节强度", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall,
+				})
+			})
+			return
+		}
+
+		// toggle 形态：两档开关。复用滑杆配色，避免出现第二套视觉语言。
+		if mode == config.ModelReasoningModeToggle {
+			app.renderReasoningToggle(c, tk, provider.ID, model.ID, levels)
+			return
+		}
+
 		// 单一档位没有可调范围：不画滑杆，避免假装可调（对齐原版 isFixedThoughtLevel）。
 		if len(levels) == 1 {
 			return
@@ -1157,7 +1291,6 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 
 		// 宽滑杆（对齐 docs/ui-reference/13 §4.5）：轨道 + 档位圆点 + 白色滑块。
 		// 分级配色，最高档走绿→蓝渐变；切换档位时滑块位置带过渡动画。
-		// 旧实现是每段 3px 的细条，看不出层级也没有动效。
 		activeIndex := -1
 		for i, level := range levels {
 			if ReasoningLevelLabel(level) == app.ThoughtLevel {
@@ -1171,7 +1304,69 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 			// 与选模型同理：改档位不关面板。
 			app.ApplyModelSelection(provider.ID, model.ID, levels[index])
 		})
+	})
+}
 
+// reasoningToggleLabel 把档位值翻译成开关文案。
+//
+// toggle 形态的档位是 none/enabled，中文标签「关闭/开启」比「低/高」准确：
+// 用户要理解的是「有没有在思考」，不是「思考得多用力」。
+func reasoningToggleLabel(level string) string {
+	if strings.EqualFold(strings.TrimSpace(level), config.ReasoningNone) {
+		return "关闭"
+	}
+	return "开启"
+}
+
+// renderReasoningToggle 渲染思考开关（两段式，与滑杆同一配色体系）。
+//
+// levels 顺序来自模型声明（排序后 none 在前），因此 index 0 = 关闭、index 1 = 开启。
+// 点击只切换状态，不关面板；落盘走 ApplyModelSelection，与滑杆同一路径。
+func (app *ChatApp) renderReasoningToggle(c *ui.Context, tk *theme.Tokens, providerID, modelID string, levels []string) {
+	// 选中判定用标签比对：ThoughtLevel 存的是中文展示名（关闭/开启），
+	// 而 levels 是 none/enabled。两者经由 reasoningToggleLabel 对齐，
+	// 不引入第二个状态源。
+	activeIndex := 0
+	wantLabel := reasoningToggleLabel(app.ThoughtLevel)
+	for i, level := range levels {
+		if reasoningToggleLabel(level) == wantLabel {
+			activeIndex = i
+		}
+	}
+
+	ui.Row(c).FillWidth().Height(effortTrackHeight).Radius(effortTrackHeight/2).
+		Border(1, tk.BorderSecondary).Background(tk.FillTertiary).Children(func() {
+		for i, level := range levels {
+			idx := i
+			on := idx == activeIndex
+			segment := ui.ButtonBase(c).Grow(1).Basis(0).FillHeight().
+				Radius(effortTrackHeight / 2).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Label("思考" + reasoningToggleLabel(level))
+			// 选中段用自绘渐变：mygo 的 Element 没有渐变背景能力，
+			// 而 toggle 要沿用滑杆的配色体系（最高档绿→蓝），只能走 Draw。
+			if on {
+				from, to, isGradient := effortPalette(idx, len(levels))
+				segment.Draw(func(p *ui.Painter, r ui.Rect) {
+					if isGradient {
+						p.FillGradient(r, ui.LinearGradient{From: from, To: to, Angle: 90}, r.H/2)
+					} else {
+						p.Fill(r, from, r.H/2)
+					}
+				})
+			}
+			segment.Children(func() {
+				color := tk.Text
+				if on {
+					color = ui.RGB(255, 255, 255)
+				}
+				display.Text(c, reasoningToggleLabel(level), display.TextProps{
+					FontSize: FontSmall, Strong: on,
+				}).TextColor(color)
+			})
+			if segment.Clicked() && !on {
+				app.ApplyModelSelection(providerID, modelID, level)
+			}
+		}
 	})
 }
 
@@ -1256,6 +1451,13 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 				display.Icon(c, lucide.ArrowUp(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.PrimaryForeground)
 			})
+			// 按钮语义跟随「运行中发送方式」：排队不会立即执行，必须让用户
+			// 悬停时就能看出这次提交的去向，而不是点了才发现多出一条排队 chip。
+			sendTip := "排队发送：本轮结束后自动发送"
+			if app.SendMode == config.SendModeSteer {
+				sendTip = "实时引导：插进当前轮次，下一步模型推理时生效"
+			}
+			overlay.Tooltip(c, steerBtn, sendTip, overlay.TooltipProps{Placement: overlay.Top})
 			if steerBtn.Clicked() {
 				prompt := strings.TrimSpace(app.Input)
 				app.Input = ""
@@ -1303,8 +1505,8 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 //
 // 模态弹窗打开时不接管：确认流程里的按键应归弹窗，避免快捷键越过用户正在确认的操作。
 func (app *ChatApp) handleComposerShortcuts(c *ui.Context) {
-	if app.YoloConfirmOpen || app.CreateCronModalOpen || app.CreateOffPeakModalOpen ||
-		app.CreateProjectModalOpen || app.TrustFolderModalOpen || app.RenameModalOpen ||
+	if app.YoloConfirmOpen ||
+		app.CreateProjectModalOpen || app.EditProjectModalOpen || app.TrustFolderModalOpen || app.RenameModalOpen ||
 		app.SettingsOpen {
 		return
 	}

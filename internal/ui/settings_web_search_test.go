@@ -7,20 +7,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
 )
 
-// TestSettingsSkillsWebSearchOnlySelection 验证技能页只保留来源勾选，
-// 不再重复展示 Key、时间范围、MCP 兜底等详细配置。
-func TestSettingsSkillsWebSearchOnlySelection(t *testing.T) {
+// TestSettingsSkillsHasNoWebSearchCard 技能页不再承载 WebSearch 配置：
+// 技能页只列技能，工具级开关与来源勾选统一归 MCP 服务器页。
+func TestSettingsSkillsHasNoWebSearchCard(t *testing.T) {
 	withTempHome(t)
 
 	app := NewChatApp(nil, nil, nil, nil)
-	app.BuiltinToolCatalog = func() []tools.ToolMetadata {
-		return []tools.ToolMetadata{
-			{Name: "WebSearch", Category: "网络检索", Description: "联网搜索", Icon: "search", ReadOnly: true},
-		}
-	}
 	app.OpenSettings(SettingsSectionSkill)
 	app.SettingsDraft.WebSearch.Enabled = true
 	app.SettingsDraft.WebSearchUI.ConfigExpanded = true
@@ -28,47 +22,58 @@ func TestSettingsSkillsWebSearchOnlySelection(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1280, 2400, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	for _, want := range []string{
+	for _, unwanted := range []string{
 		"参与检索的来源",
-		"Tavily",
-		"Brave Search",
-		"Exa",
-		"Bocha",
-		"Google PSE",
-		"SearXNG",
-		"Search1API",
-		"Jina Search",
-		"Firecrawl",
-		"Kagi",
-		"Anspire 安思派",
-		"优先级 1",
 		"模式: 自动（推荐）",
 		"前往 MCP 服务器配置",
-	} {
-		if !tt.HasText(want) {
-			t.Errorf("skills WebSearch card missing %q", want)
-		}
-	}
-
-	for _, unwanted := range []string{
-		"单次最大结果数 (Max Results)",
-		"MCP 搜索引擎兜底（可选）",
-		"时间范围",
-		"API Key",
+		"切换 WebSearch",
 	} {
 		if tt.HasText(unwanted) {
-			t.Errorf("skills WebSearch card must not render %q", unwanted)
+			t.Errorf("skills page must not render WebSearch config %q", unwanted)
 		}
 	}
 }
 
-// TestSettingsMCPWebSearchSources 验证 MCP 页展示 11 个来源、帮助入口、
+// TestSettingsSearchPluginMasterSwitch 内置插件行的「联网搜索」开关
+// 绑定 WebSearch 总开关，点击落盘并即时生效（唯一持久化启停入口）。
+func TestSettingsSearchPluginMasterSwitch(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionPlugin)
+	app.SettingsDraft.WebSearch.Enabled = true
+	app.PluginStore = nil // 只测行渲染与开关，不依赖真实插件目录
+
+	tt := ui.NewTesterWith(app.View, 1280, 2400, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("CoFellow 联网搜索") {
+		t.Fatal("plugin page must render the built-in search plugin")
+	}
+	if err := tt.Click("切换联网搜索"); err != nil {
+		t.Fatalf("failed to click search master switch: %v", err)
+	}
+	tt.Frame()
+	if app.SettingsDraft.WebSearch.Enabled {
+		t.Fatal("expected master switch to persist disabled state")
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.WebSearch.Enabled {
+		t.Fatal("expected WebSearch.Enabled=false to be written to disk")
+	}
+}
+
+// TestSearchPluginConfigSources 验证搜索插件配置弹窗展示全部来源、帮助入口、
 // 搜索行为分组与展开后的凭证表单。
-func TestSettingsMCPWebSearchSources(t *testing.T) {
+func TestSearchPluginConfigSources(t *testing.T) {
 	withTempHome(t)
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 	app.SettingsDraft.WebSearchUI.ExpandedProviderID = config.WebSearchProviderTavily
 
 	tt := ui.NewTesterWith(app.View, 1400, 3400, ui.TesterOptions{Dark: true})
@@ -77,9 +82,10 @@ func TestSettingsMCPWebSearchSources(t *testing.T) {
 	for _, want := range []string{
 		"联网搜索来源",
 		"直连搜索服务",
-		"0 / 11 已启用",
+		"0 / 12 已启用",
 		"WebSearch 总开关关闭",
 		"查看 Key 获取方式",
+		"DeepSeek 搜索",
 		"Tavily",
 		"Brave Search",
 		"Exa",
@@ -116,6 +122,7 @@ func TestSettingsMCPWebSearchNoMCPHidesAutoSniff(t *testing.T) {
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 
 	tt := ui.NewTesterWith(app.View, 1400, 3200, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -135,6 +142,7 @@ func TestTavilyDepthLivesInProviderEditor(t *testing.T) {
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 	app.SettingsDraft.WebSearchUI.ExpandedProviderID = ""
 
 	tt := ui.NewTesterWith(app.View, 1400, 3200, ui.TesterOptions{Dark: true})
@@ -160,6 +168,7 @@ func TestSettingsWebSearchDocsLink(t *testing.T) {
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 
 	tt := ui.NewTesterWith(app.View, 1400, 1200, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -171,6 +180,29 @@ func TestSettingsWebSearchDocsLink(t *testing.T) {
 	opened := tt.OpenedURLs()
 	if len(opened) != 1 || opened[0] != lobeHubSearchDocsURL {
 		t.Fatalf("opened URLs = %v, want [%s]", opened, lobeHubSearchDocsURL)
+	}
+}
+
+// TestSettingsWebSearchDeepSeekDocsLink DeepSeek 不在 LobeHub 文档里，
+// 展开它的编辑器时按钮要指向 DeepSeek 官方 Search 指南。
+func TestSettingsWebSearchDeepSeekDocsLink(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+	app.SettingsDraft.WebSearchUI.ExpandedProviderID = config.WebSearchProviderDeepSeek
+
+	tt := ui.NewTesterWith(app.View, 1400, 2400, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Open Provider Docs DeepSeek 搜索"); err != nil {
+		t.Fatalf("click DeepSeek docs link: %v", err)
+	}
+	tt.Frame()
+
+	opened := tt.OpenedURLs()
+	if len(opened) != 1 || opened[0] != deepSeekSearchDocsURL {
+		t.Fatalf("opened URLs = %v, want [%s]", opened, deepSeekSearchDocsURL)
 	}
 }
 
@@ -257,6 +289,7 @@ func TestSettingsWebSearchDragReorder(t *testing.T) {
 
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 
 	tt := ui.NewTesterWith(app.View, 1400, 2800, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -285,8 +318,9 @@ func TestSettingsWebSearchDragReorder(t *testing.T) {
 	if len(providers) != len(config.DefaultWebSearchProviders()) {
 		t.Fatalf("provider count after drag = %d, want %d", len(providers), len(config.DefaultWebSearchProviders()))
 	}
-	if providerIDs(providers[:3]) != "brave,tavily,exa" {
-		t.Fatalf("order after drag = %s, want brave,tavily,exa", providerIDs(providers))
+	// DeepSeek 是默认列表第一项，拖动不涉及它；Tavily 落在 Brave 下半区即换到其后。
+	if providerIDs(providers[:3]) != "deepseek,brave,tavily" {
+		t.Fatalf("order after drag = %s, want deepseek,brave,tavily", providerIDs(providers))
 	}
 
 	loaded, err := config.LoadConfig()
@@ -296,8 +330,8 @@ func TestSettingsWebSearchDragReorder(t *testing.T) {
 	if len(loaded.WebSearch.Providers) < 3 {
 		t.Fatalf("persisted provider count = %d, want at least 3", len(loaded.WebSearch.Providers))
 	}
-	if got := providerIDs(loaded.WebSearch.Providers[:3]); got != "brave,tavily,exa" {
-		t.Fatalf("persisted order after drag = %s, want brave,tavily,exa", got)
+	if got := providerIDs(loaded.WebSearch.Providers[:3]); got != "deepseek,brave,tavily" {
+		t.Fatalf("persisted order after drag = %s, want deepseek,brave,tavily", got)
 	}
 }
 
@@ -307,4 +341,29 @@ func providerIDs(providers []config.WebSearchProviderConfig) string {
 		ids = append(ids, provider.ID)
 	}
 	return strings.Join(ids, ",")
+}
+
+// TestSettingsMCPHasSearchPluginPointer MCP 页保留联网搜索入口：
+// 点「打开配置」打开内置插件配置弹窗，而不是在本页重复渲染来源列表。
+func TestSettingsMCPHasSearchPluginPointer(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+
+	tt := ui.NewTesterWith(app.View, 1400, 1600, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if !tt.HasText("CoFellow 联网搜索") {
+		t.Fatal("MCP page must point to the built-in search plugin")
+	}
+	if err := tt.Click("打开配置"); err != nil {
+		t.Fatalf("click search plugin pointer: %v", err)
+	}
+	tt.Frame()
+	if !app.SettingsDraft.WebSearchUI.SearchModalOpen {
+		t.Fatal("clicking the pointer must open the search plugin modal")
+	}
+	if !tt.HasText("联网搜索来源") {
+		t.Fatal("search plugin modal must render provider list")
+	}
 }

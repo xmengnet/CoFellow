@@ -163,7 +163,9 @@ func (app *ChatApp) rememberProjectExecutionLocked(projectID string) {
 	p.Execution = &next
 
 	projects := append([]*ProjectItem(nil), app.Projects...)
-	go func() { _ = SaveProjects(projects) }()
+	// 走统一入口：写入会被登记到 projectsWriteWG，测试与退出路径可等待，
+	// 不会在临时目录被删之后才落盘。
+	SaveProjectsAsync(projects)
 }
 
 // recordProjectExecutionForCurrentContext 按当前上下文（打开会话或草稿）的项目归属
@@ -334,6 +336,7 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 							app.Runner.SetModel(client)
 							app.Runner.SetModelInfo(targetProvider, targetModel)
 							SetModelFingerprint(app.Runner, cfg.Model)
+							SetModelFollowsGlobal(app.Runner, false)
 							SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
 						}
 						if sess != nil && sess.ID != "" {
@@ -342,6 +345,7 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 								sessRunner.SetModel(client)
 								sessRunner.SetModelInfo(targetProvider, targetModel)
 								SetModelFingerprint(sessRunner, cfg.Model)
+								SetModelFollowsGlobal(sessRunner, false)
 								SetModelReasoningLevel(sessRunner, cfg.Selection.ReasoningLevel)
 							}
 						}

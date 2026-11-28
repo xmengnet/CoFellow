@@ -20,7 +20,14 @@ func useTempAppHome(t *testing.T) string {
 	dir := t.TempDir()
 	prev := config.AppHome()
 	config.SetCustomAppHome(dir)
-	t.Cleanup(func() { config.SetCustomAppHome(prev) })
+	// 收尾顺序必须显式写在一个 Cleanup 里（t.Cleanup 后进先出）：
+	//   1. 等后台写盘落完 → 2. 还原 AppHome → 3. t.TempDir 自行删目录。
+	// 不等待时写盘会落在目录被删之后，表现为
+	// "TempDir RemoveAll cleanup: directory not empty"。
+	t.Cleanup(func() {
+		WaitBackgroundWrites()
+		config.SetCustomAppHome(prev)
+	})
 	return dir
 }
 
@@ -317,6 +324,13 @@ func TestTasksSectionNewTaskButton(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
+
+	// 「+」只在悬停「任务」标题时出现。
+	if rect, ok := tt.Find("任务"); ok {
+		tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tt.Frame()
+		tt.Frame()
+	}
 
 	btn, ok := tt.AccessByRole(ui.RoleButton, "新建任务")
 	if !ok {

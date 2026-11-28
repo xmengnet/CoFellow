@@ -1,4 +1,4 @@
-package ui
+package view
 
 import (
 	"sync"
@@ -13,15 +13,14 @@ import (
 	"zcode-go/assets"
 )
 
-// 本文件把会话正文的 LaTeX 公式接到 untie（纯 Go TeX 排版器）。
+// 本文件把正文里的 LaTeX 公式接到 untie（纯 Go TeX 排版器）。
 //
-// 改造前：markdownOptions 只设了 Theme 与 WrapCode，没有装数学回调。
+// 改造前：markdown 选项只设了主题与 WrapCode，没有装数学回调。
 // MyGo 的解析器认得数学（parser.Default 含 ExtMath），但渲染回调为 nil 时
 // 直接吐原始 TeX——块级是等宽灰字横向滚动，行内退化成 muted 代码文本。
 //
 // 改造后：两处回调都装上，公式渲染成 MyGo 原生元素（可选中、可无障碍朗读）。
-// 接线点只有 markdown_render.go 的 markdownOptions，conversation.go / chat.go
-// 的渲染结构一行都不用改。
+// 接线点只有 view.go 的 mdOptions，调用方的渲染结构一行都不用改。
 
 var (
 	mathFontOnce sync.Once
@@ -51,7 +50,7 @@ func initMathFont() (*untie.FontSet, error) {
 
 // mathRendererFor 返回与正文字号匹配的适配器；字号变化才重建。
 // 字体加载失败时返回 nil，调用方须降级为原始 TeX。
-func (app *ChatApp) mathRendererFor(bodySize float32) *untiemygo.Renderer {
+func mathRendererFor(bodySize float32) *untiemygo.Renderer {
 	if bodySize <= 0 {
 		bodySize = 16
 	}
@@ -85,30 +84,33 @@ func (app *ChatApp) mathRendererFor(bodySize float32) *untiemygo.Renderer {
 	return r
 }
 
-// mathInlineMath 是 MyGo 的 Options.InlineMath 回调。
+// inlineMath 是 MyGo 的 Options.InlineMath 回调。
 // size 由所在文本的字号决定，天然跟随外观设置，不需要重建渲染器。
-func (app *ChatApp) mathInlineMath(tex string, size float32) (mmd.InlineObject, bool) {
-	r := app.mathRendererFor(app.chatFontSize())
+func inlineMath(tex string, size float32, opts Options) (mmd.InlineObject, bool) {
+	r := mathRendererFor(opts.bodySize())
 	if r == nil {
 		return mmd.InlineObject{}, false
 	}
 	return r.InlineMath(tex, size)
 }
 
-// mathDisplayMath 是 MyGo 的 Options.Math 回调（块级公式）。
+// displayMath 是 MyGo 的 Options.Math 回调（块级公式）。
 //
 // 走 DisplayMathWidth 而不是 BindMarkdown：后者装的是「整体等比缩小」语义，
 // 长公式在窄消息列里会被压成几像素高不可读；按宽度渲染会换成多行，字号正常。
-// 宽度取 conversationWidth（已扣侧栏与右侧面板），与消息列完全同源。
-func (app *ChatApp) mathDisplayMath(c *ui.Context, tex string) {
-	r := app.mathRendererFor(app.chatFontSize())
+// 宽度由调用方给出（桌面是已扣掉侧栏与侧面板的消息列宽），与正文完全同源。
+func displayMath(c *ui.Context, tex string, opts Options) {
+	r := mathRendererFor(opts.bodySize())
 	if r == nil {
-		app.mathFallback(c, tex)
+		mathFallback(c, tex, opts)
 		return
 	}
-	width := app.conversationWidth(c)
+	width := float32(0)
+	if opts.ContentWidth != nil {
+		width = opts.ContentWidth(c)
+	}
 	if width <= 0 {
-		app.mathFallback(c, tex)
+		mathFallback(c, tex, opts)
 		return
 	}
 	r.DisplayMathWidth(c, tex, width)
@@ -118,7 +120,7 @@ func (app *ChatApp) mathDisplayMath(c *ui.Context, tex string) {
 //
 // 为什么不静默隐藏：与 Web 端 KaTeX 的报错语义一致——宁可让用户看到源码，
 // 也不要让内容凭空消失（公式里可能承载关键信息）。
-func (app *ChatApp) mathFallback(c *ui.Context, tex string) {
+func mathFallback(c *ui.Context, tex string, opts Options) {
 	tk := theme.TokensOf(c)
-	ui.Text(c, tex).FontSize(app.chatFontSize()).TextColor(tk.Error)
+	ui.Text(c, tex).FontSize(opts.bodySize()).TextColor(tk.Error)
 }

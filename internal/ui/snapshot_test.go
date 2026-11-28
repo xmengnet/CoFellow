@@ -194,32 +194,32 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	t.Logf("✨ Rename modal snapshot exported successfully to: %s", renamePath)
 	app.RenameModalOpen = false
 
-	// 渲染 1b4: 新建定时任务弹窗 (Modal)
-	app.NewCronTitle = "每日代码巡检"
-	app.NewCronPrompt = "检查当前分支的未提交改动与失败测试，输出摘要"
-	app.NewCronInterval = 30
-	app.NewCronRecurring = true
-	app.CreateCronModalOpen = true
+	// 渲染 1b4: 新建定时任务页（整页，不再是弹窗）
 	app.ActiveTab = 2
+	app.OpenAutomationCreate()
+	app.automationPage.Draft.Title = "每日代码巡检"
+	app.automationPage.Draft.Prompt = "检查当前分支的未提交改动与失败测试，输出摘要"
+	app.automationPage.Draft.ScheduleKind = AutomationScheduleInterval
+	app.automationPage.Draft.IntervalUnit = automation.UnitMinute
+	app.automationPage.Draft.Interval = 30
 	ttCron := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	ttCron.Frame()
 	time.Sleep(50 * time.Millisecond)
 	ttCron.Frame()
-	savePNG(t, filepath.Join(os.TempDir(), "cofellow_create_cron_modal_snapshot.png"), ttCron.Image())
-	t.Logf("✨ Create cron modal snapshot exported")
-	app.CreateCronModalOpen = false
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_create_cron_page_snapshot.png"), ttCron.Image())
+	t.Logf("✨ Create cron page snapshot exported")
 
-	// 渲染 1b5: 新建闲时任务弹窗 (Modal)
-	app.NewOffPeakTitle = "重构 utils 目录"
-	app.NewOffPeakPrompt = "在低峰期重构 utils 目录并跑完整回归测试"
-	app.CreateOffPeakModalOpen = true
+	// 渲染 1b5: 新建闲时任务页
+	app.OpenOffPeakCreate()
+	app.automationPage.OffPeakDraft.Title = "重构 utils 目录"
+	app.automationPage.OffPeakDraft.Prompt = "在低峰期重构 utils 目录并跑完整回归测试"
 	ttOffPeak := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	ttOffPeak.Frame()
 	time.Sleep(50 * time.Millisecond)
 	ttOffPeak.Frame()
-	savePNG(t, filepath.Join(os.TempDir(), "cofellow_create_offpeak_modal_snapshot.png"), ttOffPeak.Image())
-	t.Logf("✨ Create off-peak modal snapshot exported")
-	app.CreateOffPeakModalOpen = false
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_create_offpeak_page_snapshot.png"), ttOffPeak.Image())
+	t.Logf("✨ Create off-peak page snapshot exported")
+	app.CloseAutomationEdit()
 	app.ActiveTab = 0
 
 	// 渲染 1b6: 新建项目弹窗（名称 + 设备 + 源文件夹）

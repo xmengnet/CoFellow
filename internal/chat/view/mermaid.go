@@ -1,4 +1,4 @@
-package ui
+package view
 
 import (
 	"fmt"
@@ -15,14 +15,18 @@ import (
 	"zcode-go/pkg/mermaid"
 )
 
-// 本文件把会话正文的 ```mermaid 代码块接到自研纯 Go Mermaid 流程图引擎（pkg/mermaid）。
+// 本文件把正文里的 ```mermaid 代码块接到自研纯 Go Mermaid 渲染引擎（pkg/mermaid）。
 //
 // 改造前：未配置 Options.Code["mermaid"]，退化为默认代码块展示原始 Mermaid 脚本。
 // 改造后：
-//   1. 流式输出未结束时（b.Open == true），平滑保留高亮代码文本，避免闪烁；
-//   2. 代码块闭合后，自动通过自研引擎完成拓扑排版并生成纯 SVG，交给 MyGo ui.Image 矢量渲染；
-//   3. 遭遇非流程图或解析失败时，静默优雅降级为 DefaultCodeBlock，不破坏消息布局；
-//   4. 带有轻量 LRU 内存缓存，避免重复帧对同一图表反复重新计算排版。
+//  1. 流式输出未结束时（b.Open == true），平滑保留高亮代码文本，避免闪烁；
+//  2. 代码块闭合后，自动通过自研引擎完成排版并生成纯 SVG，交给 MyGo ui.Image 矢量渲染；
+//  3. 支持 flowchart/sequence/class/state/ER/pie/gantt；未支持的图表或解析失败时，
+//     静默优雅降级为 Lobe 代码块，不破坏消息布局；
+//  4. 带有轻量 LRU 内存缓存，避免重复帧对同一图表反复重新计算排版。
+//
+// 引擎完全纯 Go（不含 C 依赖），因此原生手机端走同一条代码路径——
+// 这正是把它放进共享渲染层而不是留在桌面外壳的原因。
 
 const defaultMermaidMaxHeight float32 = 360
 
@@ -40,22 +44,22 @@ var (
 	mermaidCache   = make(map[string]*mermaidCacheEntry)
 )
 
-// mermaidCodeBlock 是 MyGo 的 Options.Code["mermaid"] 回调。
-func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
+// mermaidBlock 是 MyGo 的 Options.Code["mermaid"] 回调。
+func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 	// 1. 流式未结束时：保持代码展示，避免每次新字符都触发重绘与报错
-	if b.Open {
-		mmd.DefaultCodeBlock(c, b)
+	if b.Open || !isMermaidLanguage(b.Language) {
+		codeBlock(c, b, opts)
 		return
 	}
 
 	src := strings.TrimSpace(b.Code())
 	if src == "" {
-		mmd.DefaultCodeBlock(c, b)
+		codeBlock(c, b, opts)
 		return
 	}
 
 	tk := theme.TokensOf(c)
-	fontSize := float64(app.chatFontSize())
+	fontSize := float64(opts.bodySize())
 	cacheKey := fmt.Sprintf("%s|dark:%v|fs:%.1f", src, tk.Dark, fontSize)
 
 	// 2. 检查渲染缓存
@@ -72,9 +76,7 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 		themeOpts.FontSize = fontSize
 
 		svgStr, err := mermaid.Render(src, themeOpts)
-		newEntry := &mermaidCacheEntry{
-			lastUsed: time.Now(),
-		}
+		newEntry := &mermaidCacheEntry{lastUsed: time.Now()}
 
 		if err == nil {
 			parsed, parseErr := ui.ParseSVG([]byte(svgStr))
@@ -105,11 +107,13 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 		mermaidCacheMu.Unlock()
 	}
 
-	// 4. 解析失败或非流程图：优雅降级为默认代码块
+	// 4. 解析失败或非流程图：优雅降级为 Lobe 代码块
 	if entry.err != nil || entry.svgImg == nil {
-		mmd.DefaultCodeBlock(c, b)
+		codeBlock(c, b, opts)
 		return
 	}
+
+	body := opts.bodySize()
 
 	// 5. 渲染图表卡片
 	card := ui.Column(c).AlignSelf(ui.Stretch).Radius(tk.BorderRadius).
@@ -122,7 +126,7 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 			// 图标 + 标题
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
 				display.Icon(c, lucide.Workflow(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-				ui.Text(c, "Mermaid 流程图").FontSize(app.chatFontSize() * 0.85).TextColor(tk.TextSecondary)
+				ui.Text(c, mermaidLabel(src)).FontSize(body * 0.85).TextColor(tk.TextSecondary)
 			})
 
 			// 展开/收起完整高度切换（仅当图表超出限制高度时展示）
@@ -141,10 +145,10 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						if entry.expanded {
 							display.Icon(c, lucide.Minimize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-							ui.Text(c, "收起").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+							ui.Text(c, "收起").FontSize(body * 0.8).TextColor(tk.TextSecondary)
 						} else {
 							display.Icon(c, lucide.Maximize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-							ui.Text(c, "展开").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+							ui.Text(c, "展开").FontSize(body * 0.8).TextColor(tk.TextSecondary)
 						}
 					})
 				})
@@ -162,7 +166,7 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 			copyBtn.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-					ui.Text(c, "复制").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+					ui.Text(c, "复制").FontSize(body * 0.8).TextColor(tk.TextSecondary)
 				})
 			})
 		})
@@ -184,4 +188,29 @@ func (app *ChatApp) mermaidCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 			})
 		}
 	})
+}
+
+// mermaidLabel 返回图表类型对应的卡片标题。
+func mermaidLabel(src string) string {
+	switch mermaid.DetectKind(src) {
+	case mermaid.KindSequence:
+		return "Mermaid 时序图"
+	case mermaid.KindClass:
+		return "Mermaid 类图"
+	case mermaid.KindState:
+		return "Mermaid 状态图"
+	case mermaid.KindER:
+		return "Mermaid ER 图"
+	case mermaid.KindPie:
+		return "Mermaid 饼图"
+	case mermaid.KindGantt:
+		return "Mermaid 甘特图"
+	default:
+		return "Mermaid 流程图"
+	}
+}
+
+// isMermaidLanguage 判断围栏语言是否要走 mermaid 渲染。
+func isMermaidLanguage(lang string) bool {
+	return strings.EqualFold(strings.TrimSpace(lang), "mermaid")
 }

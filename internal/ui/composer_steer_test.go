@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	agentsession "zcode-go/internal/agent/session"
+	"zcode-go/internal/config"
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
@@ -48,6 +49,8 @@ var _ agentsession.TurnRunner = (*mockSteerRunner)(nil)
 func TestComposerSteerOrStopButtons(t *testing.T) {
 	runner := &mockSteerRunner{}
 	app := NewChatApp(runner, nil, nil, nil)
+	// 显式选择「插话」：默认值是排队，不能依赖本机 config.json。
+	app.SendMode = config.SendModeSteer
 	sess := &session.Session{ID: "sess_stream_1"}
 	app.CurrentSession = sess
 	app.RunningSessionID = sess.ID
@@ -90,5 +93,39 @@ func TestComposerSteerOrStopButtons(t *testing.T) {
 	}
 	if len(app.Messages) == 0 || app.Messages[len(app.Messages)-1].Text != "改变方向，优先修复单元测试" {
 		t.Fatal("expected steered user message to be appended to Messages list")
+	}
+}
+
+// 排队模式：运行中提交必须进队列（输入框上方的 chip），不能 Steer、
+// 也不能立刻往对话流插一条用户气泡。2026-11-27 报障：设置选了「排队」，
+// 实际仍被当成实时引导直接回答。
+func TestComposerQueueModeQueuesInsteadOfSteering(t *testing.T) {
+	runner := &mockSteerRunner{}
+	app := NewChatApp(runner, nil, nil, nil)
+	app.SendMode = config.SendModeQueue
+	sess := &session.Session{ID: "sess_queue_1"}
+	app.CurrentSession = sess
+	app.RunningSessionID = sess.ID
+
+	// 模拟 seat 正在运行
+	seat, _ := app.Seats.Seat(sess.ID)
+	_, _ = seat.Submit(agentsession.Submission{SessionID: sess.ID})
+	seat.SetActiveRunner(runner)
+
+	before := len(app.Messages)
+	app.SubmitSteerOrPrompt("你可以做什么")
+
+	if runner.isSteered {
+		t.Fatal("queue mode must not inject a realtime steer")
+	}
+	if got := len(app.Messages); got != before {
+		t.Fatalf("queue mode must not append a user bubble, messages %d → %d", before, got)
+	}
+	queued := app.queuedForCurrentLocked()
+	if len(queued) != 1 || queued[0].Text != "你可以做什么" {
+		t.Fatalf("expected one queued prompt above the composer, got %+v", queued)
+	}
+	if queued[0].ClientRef == "" {
+		t.Fatal("queued prompt must keep the kernel clientRef so it can be cancelled")
 	}
 }

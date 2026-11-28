@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,13 +14,16 @@ import (
 	"zcode-go/internal/plugin"
 )
 
-// fixturePlugin 构造一个与真实 ZCode 存储一致的插件存储根目录：
+// fixturePlugin 构造一个与 CoFellow 插件存储一致的目录：
 //
-//	<root>/config.json                          （plugins.enabledPlugins）
+//	<root>/plugins/enabled_plugins.json              （启用态，CoFellow 自有）
 //	<root>/plugins/known_marketplaces.json
 //	<root>/plugins/installed_plugins.json
 //	<root>/plugins/marketplaces/<id>/marketplace.json
 //	<root>/plugins/cache/<marketplace>/<name>/<version>/  （内置插件实体）
+//
+// 注意不再写 <root>/config.json：启用态已从原版 ZCode 的 config.json 迁到
+// CoFellow 自己的 enabled_plugins.json（见 internal/plugin/store.go）。
 func fixturePlugin(t *testing.T) string {
 	t.Helper()
 
@@ -27,7 +31,7 @@ func fixturePlugin(t *testing.T) string {
 	pluginRoot := filepath.Join(root, "plugins")
 	for _, dir := range []string{
 		filepath.Join(pluginRoot, "marketplaces", "zcode-plugins-official"),
-		filepath.Join(pluginRoot, "marketplaces", "claude-plugins-official"),
+		filepath.Join(pluginRoot, "marketplaces", "my-market"),
 		filepath.Join(pluginRoot, "cache", "zcode-plugins-official", "pdf", "0.2.2"),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -83,12 +87,13 @@ func fixturePlugin(t *testing.T) string {
 	  ]
 	}`)
 
-	// 个人来源市场：Claude 官方
-	writeFile(t, filepath.Join(pluginRoot, "marketplaces", "claude-plugins-official", "marketplace.json"), `{
-	  "name": "claude-plugins-official",
+	// 用户自己添加的第二个市场（不再是历史版本自动种入的 Claude 市场：
+	// 那个源已被 PruneAutoSeededMarketplaces 移除，用它会掩盖真实行为）。
+	writeFile(t, filepath.Join(pluginRoot, "marketplaces", "my-market", "marketplace.json"), `{
+	  "name": "my-market",
 	  "plugins": [
 	    {"name": "playwright", "category": "development", "description": "Browser automation.",
-	     "source": {"source": "git-subdir", "repo": "anthropics/claude-plugins-official", "path": "external_plugins/playwright"}}
+	     "source": {"source": "git-subdir", "repo": "example/plugins", "path": "plugins/playwright"}}
 	  ]
 	}`)
 
@@ -96,11 +101,11 @@ func fixturePlugin(t *testing.T) string {
 	  "version": 1,
 	  "marketplaces": [
 	    {"id": "zcode-plugins-official", "name": "zcode-plugins-official", "pluginCount": 3},
-	    {"id": "claude-plugins-official", "name": "claude-plugins-official", "pluginCount": 1}
+	    {"id": "my-market", "name": "my-market", "pluginCount": 1}
 	  ]
 	}`)
 
-	// 已安装：pdf（真实 ZCode 不写 enabled，启用态在 config.json）
+	// 已安装：pdf（安装记录只存安装事实；启用态在 enabled_plugins.json）
 	writeFile(t, filepath.Join(pluginRoot, "installed_plugins.json"), `{
 	  "version": 1,
 	  "plugins": [
@@ -109,7 +114,7 @@ func fixturePlugin(t *testing.T) string {
 	  ]
 	}`)
 
-	writeFile(t, filepath.Join(root, "config.json"), `{"plugins": {"enabledPlugins": {"pdf@zcode-plugins-official": true}}}`)
+	writeFile(t, filepath.Join(pluginRoot, "enabled_plugins.json"), `{"version": 1, "plugins": {"pdf@zcode-plugins-official": true}}`)
 
 	t.Setenv("COFELLOW_PLUGIN_DIR", pluginRoot)
 	prevHome := config.AppHome()
@@ -153,44 +158,101 @@ func TestPluginStore_LoadsRealCatalogs(t *testing.T) {
 		t.Fatalf("expected 3 official entries, got %d", len(official.Plugins))
 	}
 
-	// 公开分段只含 official；社区只含 community
-	app.PluginStoreState.ActiveSegment = 0
-	if got := len(app.PluginStoreState.FilterPlugins()); got != 2 {
-		t.Errorf("public segment should list 2 official plugins, got %d", got)
-	}
-	app.PluginStoreState.ActiveSegment = 1
-	if got := len(app.PluginStoreState.FilterPlugins()); got != 1 {
-		t.Errorf("community segment should list 1 plugin, got %d", got)
+	// 不再有「公开 / 社区 / 个人」分段：两个市场的条目全部出现在同一个列表里。
+	if got := len(app.PluginStoreState.FilterPlugins()); got != 4 {
+		t.Errorf("list should show all 4 entries across marketplaces, got %d", got)
 	}
 
-	// 个人分段来自官方市场之外的市场
-	app.PluginStoreState.ActiveSegment = 2
-	personal := app.PluginStoreState.FilterSourcedPlugins()
-	if len(personal) != 1 || personal[0].Marketplace != plugin.ClaudeMarketplaceID {
-		t.Fatalf("personal segment should list claude entry, got %+v", personal)
-	}
-
-	// 公开分段按「应用插件 / 开发者工具」分组
-	app.PluginStoreState.ActiveSegment = 0
-	names := map[string]bool{}
+	// 按插件类别分组：pdf(productivity) 进「应用插件」，其余三条进「开发者工具」。
+	groups := map[string]int{}
 	for _, s := range app.PluginStoreState.GroupedPlugins() {
-		names[s.Name] = true
+		groups[s.Name] = s.Total
 	}
-	if !names[PluginSectionApps] || !names[PluginSectionDev] {
-		t.Errorf("expected both sections, got %v", names)
+	if groups[PluginSectionApps] != 1 || groups[PluginSectionDev] != 3 {
+		t.Errorf("expected apps=1 dev=3, got %v", groups)
 	}
+}
+
+func TestPluginStore_SectionPagination(t *testing.T) {
+	app := newFixtureApp(t)
+
+	// 造一个超过一页的目录，确认首屏只渲染一页、Total 反映真实条数。
+	var plugins []plugin.MarketplaceEntry
+	for i := 0; i < pluginListPageSize*2+3; i++ {
+		plugins = append(plugins, plugin.MarketplaceEntry{
+			Name:     fmt.Sprintf("dev-%02d", i),
+			Category: "developer-tools",
+		})
+	}
+	app.PluginStoreState.Catalogs = []plugin.MarketplaceCatalog{{
+		ID:   plugin.OfficialMarketplaceID,
+		Name: "zcode-plugins-official",
+		Catalog: &plugin.MarketplaceManifest{
+			Name:    "zcode-plugins-official",
+			Plugins: plugins,
+		},
+	}}
+
+	section := findSection(t, app.PluginStoreState.GroupedPlugins(), PluginSectionDev)
+	if section.Total != pluginListPageSize*2+3 {
+		t.Fatalf("Total should be full count, got %d", section.Total)
+	}
+	if len(section.Items) != pluginListPageSize {
+		t.Fatalf("first page should render %d items, got %d", pluginListPageSize, len(section.Items))
+	}
+	if !section.HasMore {
+		t.Fatal("first page should report HasMore")
+	}
+
+	// 「显示更多」逐页追加。
+	app.PluginStoreState.ShowMoreSection(PluginSectionDev)
+	section = findSection(t, app.PluginStoreState.GroupedPlugins(), PluginSectionDev)
+	if len(section.Items) != pluginListPageSize*2 {
+		t.Fatalf("after one ShowMore expected %d items, got %d", pluginListPageSize*2, len(section.Items))
+	}
+
+	// 推进到超过总数的位置时全部展开且不再有更多。
+	app.PluginStoreState.ShowMoreSection(PluginSectionDev)
+	app.PluginStoreState.ShowMoreSection(PluginSectionDev)
+	section = findSection(t, app.PluginStoreState.GroupedPlugins(), PluginSectionDev)
+	if section.HasMore {
+		t.Fatal("all items rendered, HasMore should be false")
+	}
+	if len(section.Items) != section.Total {
+		t.Fatalf("expected %d items, got %d", section.Total, len(section.Items))
+	}
+
+	// 搜索不分页：命中结果全部返回（用户明确要全部结果）。
+	app.PluginStoreState.SearchQuery = "dev-"
+	section = findSection(t, app.PluginStoreState.GroupedPlugins(), PluginSectionDev)
+	if section.HasMore || len(section.Items) != section.Total {
+		t.Errorf("search results should not paginate, got %d/%d hasMore=%v",
+			len(section.Items), section.Total, section.HasMore)
+	}
+}
+
+// findSection 在分组结果里按名字取一段，缺失直接失败。
+func findSection(t *testing.T, sections []PluginSection, name string) PluginSection {
+	t.Helper()
+	for _, s := range sections {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("section %q not found", name)
+	return PluginSection{}
 }
 
 func TestPluginStore_InstalledStateFromRealStorage(t *testing.T) {
 	app := newFixtureApp(t)
 
-	// 已安装记录来自 installed_plugins.json，启用态来自 config.json
+	// 已安装记录来自 installed_plugins.json，启用态来自 enabled_plugins.json
 	inst, ok := app.IsPluginInstalled("pdf", plugin.OfficialMarketplaceID)
 	if !ok {
 		t.Fatal("expected pdf listed as installed")
 	}
 	if !inst.Enabled {
-		t.Error("expected pdf enabled from config.json enabledPlugins")
+		t.Error("expected pdf enabled from enabled_plugins.json")
 	}
 
 	// 详情页能从真实安装目录读到 skills
@@ -261,28 +323,25 @@ func TestPluginStore_TogglePersistsEnabledPlugins(t *testing.T) {
 		t.Fatal("expected pdf disabled after toggle")
 	}
 
-	configPath := filepath.Join(filepath.Dir(app.PluginStore.BaseDir()), "config.json")
-	data, err := os.ReadFile(configPath)
+	enabledPath := filepath.Join(app.PluginStore.BaseDir(), "enabled_plugins.json")
+	data, err := os.ReadFile(enabledPath)
 	if err != nil {
-		t.Fatalf("read config.json: %v", err)
+		t.Fatalf("read enabled_plugins.json: %v", err)
 	}
 	var cfg struct {
-		Plugins struct {
-			EnabledPlugins map[string]bool `json:"enabledPlugins"`
-		} `json:"plugins"`
+		Plugins map[string]bool `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		t.Fatalf("parse config.json: %v", err)
+		t.Fatalf("parse enabled_plugins.json: %v", err)
 	}
-	if cfg.Plugins.EnabledPlugins[id] {
-		t.Errorf("enabledPlugins should drop disabled plugin, got %v", cfg.Plugins.EnabledPlugins)
+	if cfg.Plugins[id] {
+		t.Errorf("enabled plugins should record disabled plugin as false, got %v", cfg.Plugins)
 	}
 }
 
 func TestPluginStore_SectionCollapseAndSearch(t *testing.T) {
 	app := newFixtureApp(t)
 
-	app.PluginStoreState.ActiveSegment = 0
 	app.PluginStoreState.ToggleSection(PluginSectionDev)
 	for _, s := range app.PluginStoreState.GroupedPlugins() {
 		if s.Name == PluginSectionDev && !s.Collapsed {

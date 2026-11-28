@@ -5,9 +5,51 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/core/types"
 )
+
+// TestTerminalCardShowsBashDescription 有 description 时摘要用「已执行 + 说明」，
+// 不再把原始命令当标题；命令仍保留在展开内容里。
+func TestTerminalCardShowsBashDescription(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tool := &ToolDisplayItem{
+		ToolName: "Bash",
+		Input:    `{"command":"git status --short","description":"Show working tree status"}`,
+		State:    types.ToolStateCompleted,
+	}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderTerminalCard(c, theme.TokensOf(c), tool)
+	}, 700, 160, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("已执行") {
+		t.Fatalf("action label missing; texts: %v", tt.Texts())
+	}
+	if !tt.HasText("Show working tree status") {
+		t.Fatalf("description missing; texts: %v", tt.Texts())
+	}
+}
+
+// TestTerminalCardFallsBackWithoutDescription 旧调用/旧模型没有 description，
+// 摘要保持原来的「终端 + $ 命令」。
+func TestTerminalCardFallsBackWithoutDescription(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tool := &ToolDisplayItem{
+		ToolName: "Bash",
+		Input:    `{"command":"git status --short"}`,
+		State:    types.ToolStateCompleted,
+	}
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderTerminalCard(c, theme.TokensOf(c), tool)
+	}, 700, 160, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("终端") || !tt.HasText("$ git status --short") {
+		t.Fatalf("fallback summary missing; texts: %v", tt.Texts())
+	}
+}
 
 // TestParseWebSearchOutput_ZCodeContract 钉住内置搜索输出解析：
 // 头部给出 query/source，列表行拆成 title/url/snippet。
@@ -56,7 +98,8 @@ Suggestion: 去设置里配置。`
 }
 
 // TestRenderWebSearchResultsCard 验证专属卡在真实 mygo 渲染树中出现
-// 查询、来源标签与候选标题，而不是落到通用工具名。
+// 查询、来源标签与候选标题，而不是落到通用工具名；候选列表默认收起，
+// 点摘要行展开、再点收起。
 func TestRenderWebSearchResultsCard(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Draft = false
@@ -80,10 +123,31 @@ func TestRenderWebSearchResultsCard(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1000, 700, ui.TesterOptions{})
 	tt.Frame()
 
-	for _, want := range []string{"联网搜索", "Tavily", "2 条", "Go 1.24", "Spec"} {
+	for _, want := range []string{"联网搜索", "Tavily", "2 条"} {
 		if !tt.HasText(want) {
 			t.Errorf("web search card missing %q", want)
 		}
+	}
+	if tt.HasText("Spec") {
+		t.Error("candidates must stay collapsed until the summary row is clicked")
+	}
+
+	if err := tt.Click("展开搜索结果"); err != nil {
+		t.Fatalf("click expand: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"Go 1.24", "Spec"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded web search card missing %q", want)
+		}
+	}
+
+	if err := tt.Click("收起搜索结果"); err != nil {
+		t.Fatalf("click collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Spec") {
+		t.Error("candidates must be hidden again after collapsing")
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 	"zcode-go/internal/config"
 	"zcode-go/internal/project"
+	"zcode-go/internal/sqliteutil"
 )
 
 // 项目清单持久化：新建项目要跨重启保留。
@@ -36,8 +39,7 @@ func openProjectsDBLocked() (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", filepath.ToSlash(dbPath))
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqliteutil.DSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
@@ -52,15 +54,19 @@ func openProjectsDBLocked() (*sql.DB, error) {
 		path TEXT NOT NULL,
 		pinned INTEGER NOT NULL DEFAULT 0,
 		execution_json TEXT,
+		sort_order INTEGER NOT NULL DEFAULT 0,
 		created_at TIMESTAMP NOT NULL,
 		updated_at TIMESTAMP NOT NULL
 	);
-	CREATE INDEX IF NOT EXISTS idx_projects_sort ON projects(pinned DESC, updated_at DESC);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init projects schema: %w", err)
 	}
+	// 旧库没有 sort_order；与内核 Store 共用同一次幂等迁移。
+	// 索引必须在补列之后建，否则旧表会在 CREATE INDEX 处直接报 no such column。
+	project.EnsureProjectSortOrder(db)
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_projects_sort ON projects(pinned DESC, sort_order ASC)`)
 	return db, nil
 }
 
@@ -87,10 +93,23 @@ func LoadProjects() []*ProjectItem {
 	store := project.NewStore()
 	list, err := store.ListProjects()
 	if err == nil && list != nil {
+		// Store 返回的是「展示顺序」（置顶优先）；ChatApp.Projects 保存的是基础顺序，
+		// 置顶只在侧栏渲染投影里浮到顶部。不在这里还原基础顺序的话，一次保存就会把
+		// 置顶造成的位移固化进 sort_order，取消置顶后回不到原位。
+		sort.SliceStable(list, func(i, j int) bool { return list[i].SortOrder < list[j].SortOrder })
 		return list
 	}
 	return loadProjectsFromLegacyJSONLocked()
 }
+
+// backgroundWriteWG 跟踪「后台异步写盘」的进行中数量。
+//
+// 为什么需要它：几处写盘为了不阻塞输入会丢进 goroutine（项目偏好、侧栏状态等）。
+// 但写盘是「最后一步」，进程退出或测试清理临时目录时它可能还没开始。表现就是
+// TempDir RemoveAll 报 directory not empty——文件在清理之后才写进去，或者退出时丢写。
+// 用一个可等待的计数器把这类写入纳入生命周期：测试 Cleanup 与宿主退出前调用
+// WaitBackgroundWrites，保证不丢写、不留残影。
+var backgroundWriteWG sync.WaitGroup
 
 // SaveProjects 原子写回项目清单到 SQLite。
 //
@@ -111,7 +130,33 @@ func SaveProjects(projects []*ProjectItem) error {
 	})
 }
 
-// saveProjectsToDBLocked 在事务内原子更新 projects 表
+// SaveProjectsAsync 在后台写回项目清单，并把这次写入登记到 projectsWriteWG。
+//
+// 调用方本来就要开 goroutine（不阻塞输入区）；统一走这里才能保证
+// WaitProjectsWrites 覆盖到全部异步写盘。
+func SaveProjectsAsync(projects []*ProjectItem) {
+	backgroundWriteWG.Add(1)
+	go func() {
+		defer backgroundWriteWG.Done()
+		_ = SaveProjects(projects)
+	}()
+}
+
+// WaitBackgroundWrites 等待全部后台异步写盘完成。
+//
+// 用途：测试 Cleanup 删除临时 AppHome 之前、宿主退出保存草稿之后。
+// 不等待时写入会落在「目录已被删掉」之后，表现为 TempDir cleanup 报
+// directory not empty，或进程退出时丢写。
+func WaitBackgroundWrites() {
+	backgroundWriteWG.Wait()
+}
+
+// saveProjectsToDBLocked 在事务内原子更新 projects 表。
+//
+// 内存里的切片顺序就是项目的基础顺序（置顶只在渲染投影里浮到顶部），
+// 落盘时写入 sort_order，读取端不再依赖 updated_at 猜顺序。时间戳按项目
+// 自身事实保留（新建时由 CreateProject/AddProject 填好），整表重插不再把
+// 它们统统改写成 now，否则「最近更新」这一列就失去意义。
 func saveProjectsToDBLocked(db *sql.DB, projects []*ProjectItem) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -124,7 +169,7 @@ func saveProjectsToDBLocked(db *sql.DB, projects []*ProjectItem) error {
 	}
 
 	now := time.Now()
-	stmt, err := tx.Prepare("INSERT INTO projects (id, name, path, pinned, execution_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+	stmt, err := tx.Prepare("INSERT INTO projects (id, name, path, pinned, execution_json, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		return err
 	}
@@ -141,8 +186,14 @@ func saveProjectsToDBLocked(db *sql.DB, projects []*ProjectItem) error {
 				execJSON = string(data)
 			}
 		}
-		itemTime := now.Add(time.Duration(i) * time.Millisecond)
-		if _, err := stmt.Exec(p.ID, p.Name, p.Path, pinnedInt, execJSON, itemTime, itemTime); err != nil {
+		createdAt, updatedAt := p.CreatedAt, p.UpdatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		if updatedAt.IsZero() {
+			updatedAt = now
+		}
+		if _, err := stmt.Exec(p.ID, p.Name, p.Path, pinnedInt, execJSON, i, createdAt, updatedAt); err != nil {
 			return err
 		}
 	}
@@ -253,4 +304,84 @@ func (app *ChatApp) RemoveProjects(ids []string) {
 	app.StatusMessage = fmt.Sprintf("已移除 %d 个项目", count)
 	app.mu.Unlock()
 	app.toast(feedback.ToastSuccess, "项目已移除", fmt.Sprintf("已移除 %d 个项目", count))
+}
+
+// UpdateProject 保存编辑项目弹窗的改动（名称与源文件夹），并同步所有引用点。
+//
+// 项目 ID 不变：会话归属、记忆哈希、worktree 布局都按 ID/路径引用项目，
+// 换 ID 等于把这些关系全断掉。改名只影响展示；换路径要连带把「会话用的就是旧路径」
+// 的那些会话一起迁到新目录，否则它们会挂着已不存在的 cwd。
+func (app *ChatApp) UpdateProject(id, name, path string) error {
+	name = strings.TrimSpace(name)
+	path = strings.TrimSpace(path)
+	if name == "" {
+		return fmt.Errorf("项目名称不能为空")
+	}
+	if path == "" {
+		return fmt.Errorf("源文件夹不能为空")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("无法解析源文件夹路径: %w", err)
+	}
+	path = abs
+	if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
+		return fmt.Errorf("源文件夹不存在或不是目录: %s", path)
+	}
+
+	app.mu.Lock()
+	var target *ProjectItem
+	for _, p := range app.Projects {
+		if p.ID == id {
+			target = p
+			continue
+		}
+		// 同一路径不允许被两个项目占用（与新建时的校验一致）。
+		if p.Path == path {
+			app.mu.Unlock()
+			return fmt.Errorf("该文件夹已属于项目「%s」", p.Name)
+		}
+	}
+	if target == nil {
+		app.mu.Unlock()
+		return fmt.Errorf("项目不存在")
+	}
+
+	oldName, oldPath := target.Name, target.Path
+	target.Name = name
+	target.Path = path
+	target.UpdatedAt = time.Now()
+
+	// 草稿正引用这个项目时，头部 chip 与提交路径都要跟着换。
+	if app.DraftProjectID == id {
+		app.DraftProjectName = name
+		app.DraftWorkspacePath = path
+	}
+	projects := append([]*ProjectItem(nil), app.Projects...)
+	app.mu.Unlock()
+
+	if err := SaveProjects(projects); err != nil {
+		return fmt.Errorf("保存项目失败: %w", err)
+	}
+
+	// 会话的工作目录是复制值，不随项目改动；只有「原来就指向旧路径」的会话才跟随迁移。
+	if oldPath != path && app.SessionStore != nil {
+		if list, err := app.SessionStore.ListSessions(); err == nil {
+			for _, m := range list {
+				if m.ProjectID == id && filepath.Clean(m.WorkspacePath) == filepath.Clean(oldPath) {
+					_ = app.SessionStore.UpdateSessionWorkspacePath(m.ID, path)
+				}
+			}
+		}
+	}
+
+	app.mu.Lock()
+	app.StatusMessage = "已更新项目 " + name
+	app.mu.Unlock()
+	if oldName != name {
+		app.toast(feedback.ToastSuccess, "项目已更新", oldName+" → "+name)
+	} else {
+		app.toast(feedback.ToastSuccess, "项目已更新", name)
+	}
+	return nil
 }

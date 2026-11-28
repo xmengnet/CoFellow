@@ -28,6 +28,15 @@ func TestSettingsMCPRendersServerList(t *testing.T) {
 			},
 		},
 	}
+	// 运行态来自宿主快照：只有 connected 才显示「已连接 · N 个工具」。
+	app.MCPStatusProvider = func() []MCPStatusItem {
+		return []MCPStatusItem{{
+			Name:      "sqlite",
+			State:     "connected",
+			ToolCount: 2,
+			Tools:     []string{"mcp__sqlite__query", "mcp__sqlite__list"},
+		}}
+	}
 
 	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -42,11 +51,21 @@ func TestSettingsMCPRendersServerList(t *testing.T) {
 	if _, ok := tt.Find("github"); !ok {
 		t.Errorf("expected github server to render")
 	}
-	if _, ok := tt.Find("运行中"); !ok {
-		t.Errorf("expected running tag to render")
+	if _, ok := tt.Find("已连接 · 2 个工具"); !ok {
+		t.Errorf("expected real connected status tag to render")
 	}
 	if _, ok := tt.Find("已停用"); !ok {
 		t.Errorf("expected disabled tag to render")
+	}
+	if _, ok := tt.Find("查看 MCP 工具: sqlite"); !ok {
+		t.Errorf("expected tool list action for connected server")
+	}
+
+	// 工具清单弹窗展示注册给模型的 mcp__<server>__<tool> 全名。
+	app.SettingsDraft.MCPManager.ToolsModalServer = "sqlite"
+	tt.Frame()
+	if !tt.HasText("mcp__sqlite__query") {
+		t.Errorf("expected tool list modal to render namespaced tool names")
 	}
 }
 

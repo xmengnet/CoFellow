@@ -145,7 +145,22 @@ func (app *ChatApp) renderUsageDailyTrend(c *ui.Context, tk *theme.Tokens, snap 
 				})
 
 				// 绘图区高 160：用 Draw 画网格与折线，坐标由 chart 换算。
-				ui.Box(c).FillWidth().Height(160).Draw(func(p *ui.Painter, r ui.Rect) {
+				// 悬停：指针位置换算到最近的日期。Bounds 取上一帧，首帧宽为 0
+				// 时不出读数；PointerPosition 会请求补帧，指针移动后自然出现。
+				chartBox := ui.Box(c).FillWidth().Height(160)
+				mx, _, over := chartBox.PointerPosition()
+				chartWidth := chartBox.Bounds().W
+				hoverIdx := -1
+				if over && chartWidth > 0 && len(days) > 1 {
+					hoverIdx = int(mx/chartWidth*float32(len(days)-1) + 0.5)
+					if hoverIdx < 0 {
+						hoverIdx = 0
+					} else if hoverIdx >= len(days) {
+						hoverIdx = len(days) - 1
+					}
+				}
+
+				chartBox.Draw(func(p *ui.Painter, r ui.Rect) {
 					ys := chart.NewLinear(0, float64(peak)).Nice(4)
 					// 横向网格 + Y 轴刻度
 					for _, tick := range ys.Ticks(4) {
@@ -160,7 +175,25 @@ func (app *ChatApp) renderUsageDailyTrend(c *ui.Context, tk *theme.Tokens, snap 
 					if len(otherSeries) > 0 {
 						drawUsageLine(p, r, otherSeries, ys, tk.TextTertiary)
 					}
+					if hoverIdx >= 0 {
+						// 竖向指示线 + 每条序列的数据点，配合浮层读数。
+						x := r.X + float32(hoverIdx)/float32(len(days)-1)*r.W
+						p.Line(x, r.Y, x, r.Y+r.H, 1, tk.Border)
+						for i, id := range modelIDs {
+							drawUsageDot(p, r, x, ys, series[id][hoverIdx], usageChartColor(tk, i), tk)
+						}
+						if len(otherSeries) > 0 {
+							drawUsageDot(p, r, x, ys, otherSeries[hoverIdx], tk.TextTertiary, tk)
+						}
+					}
 				})
+
+				if hoverIdx >= 0 {
+					chartBox.Children(func() {
+						usageTrendTooltip(c, tk, days, hoverIdx,
+							usageTrendModelIDs(snap), series, otherSeries, chartWidth)
+					})
+				}
 
 				// X 轴首尾日期标签（中间刻度省略，避免窄宽度下重叠）。
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
@@ -192,7 +225,76 @@ func drawUsageLine(p *ui.Painter, r ui.Rect, values []float32, ys chart.Linear, 
 	for i, v := range values {
 		yNorm[i] = ys.At(float64(v))
 	}
-	p.StrokePath(chart.Line(r, xs, yNorm, chart.CurveLinear), 1.5, color)
+	p.StrokePath(chart.Line(r, xs, yNorm, chart.CurveMonotone), 1.5, color)
+}
+
+// drawUsageDot 画一个数据点：外圈用卡片底色垫底，内圈是序列色，
+// 让交错的曲线在悬停指示线上仍然分得清。
+func drawUsageDot(p *ui.Painter, r ui.Rect, x float32, ys chart.Linear, v float32, color ui.Color, tk *theme.Tokens) {
+	y := chart.Y(r, ys.At(float64(v)))
+	p.Fill(ui.Rect{X: x - 4, Y: y - 4, W: 8, H: 8}, tk.BgElevated, 4)
+	p.Fill(ui.Rect{X: x - 3, Y: y - 3, W: 6, H: 6}, color, 3)
+}
+
+// usageTrendTooltip 悬停读数浮层：日期 + 各模型当日 Token + 合计。
+// 固定在绘图区顶部，靠近哪半边就贴哪边，避免超出图表宽度。
+func usageTrendTooltip(
+	c *ui.Context, tk *theme.Tokens,
+	days []usage.DayModels, idx int,
+	modelIDs []string, series map[string][]float32, other []float32,
+	chartWidth float32,
+) {
+	const tipWidth float32 = 224
+	x := float32(idx) / float32(len(days)-1) * chartWidth
+	left := x + 12
+	if left+tipWidth > chartWidth {
+		left = x - 12 - tipWidth
+	}
+	if left < 0 {
+		left = 0
+	}
+
+	tip := ui.Column(c).Absolute().Left(left).Top(4).Width(tipWidth).Gap(3).
+		Padding(8).Radius(tk.BorderRadius).Background(tk.BgElevated).
+		Border(1, tk.BorderSecondary)
+	tk.Elevate(tip, theme.BoxShadowSecondary)
+	tip.Children(func() {
+		display.Text(c, shortDate(days[idx].Date), display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+
+		valueRow := func(label string, value float32, color ui.Color) {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Box(c).Size(6, 6).Shrink(0).Radius(1.5).Background(color)
+				display.Text(c, label, display.TextProps{FontSize: FontCaption, Rows: 1}).
+					Grow(1).Basis(0).MinWidth(0)
+				display.Text(c, formatTokens(int(value)), display.TextProps{
+					FontSize: FontCaption, Strong: true,
+				})
+			})
+		}
+
+		total := float32(0)
+		hasOther := false
+		for _, v := range other {
+			if v > 0 {
+				hasOther = true
+				break
+			}
+		}
+		if len(other) > 0 {
+			total = other[idx]
+		}
+		for i, id := range modelIDs {
+			valueRow(usageModelLabel(id), series[id][idx], usageChartColor(tk, i))
+			total += series[id][idx]
+		}
+		if hasOther {
+			valueRow("其他模型", other[idx], tk.TextTertiary)
+		}
+		ui.Box(c).FillWidth().Height(1).Margin(1, 0).Background(tk.BorderSecondary)
+		valueRow("合计", total, tk.Primary)
+	})
 }
 
 // usageTrendModelIDs 趋势图展示的模型 ID（前 6 个，按 token 降序）。
@@ -317,35 +419,23 @@ func shortDate(date string) string {
 // activeRange 由调用方从本帧快照传入：渲染期间不重新读状态，避免一帧内
 // 出现「tab 已高亮但内容还是旧范围」的撕裂。
 func (app *ChatApp) renderUsageRangeTabs(c *ui.Context, tk *theme.Tokens, st *usageStatsState, activeRange usage.Range) {
-	ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(2).Radius(tk.BorderRadius).
-		Background(tk.FillQuaternary).Children(func() {
-		for _, r := range usageRanges {
-			r := r
-			active := activeRange == r
-			btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Justify(ui.Center).
-				Cursor(ui.CursorPointer).Label(usageRangeLabel(r))
-			if active {
-				btn.Background(tk.BgContainer).Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.12))
-			} else if btn.Hovered() {
-				btn.Background(tk.FillTertiary)
-			}
-			btn.Children(func() {
-				props := display.TextProps{FontSize: FontSmall}
-				if active {
-					props.Strong = true
-				} else {
-					props.Type = display.TextSecondary
-				}
-				display.Text(c, usageRangeLabel(r), props)
-			})
-			if btn.Clicked() && !active {
-				// 切范围 = 换一份聚合口径，必须重算快照。
-				st.setRange(r)
-				app.invalidateUsageStats()
-			}
+	rangeLabels := make([]string, len(usageRanges))
+	rangeSelected := 0
+	for i, r := range usageRanges {
+		rangeLabels[i] = usageRangeLabel(r)
+		if r == activeRange {
+			rangeSelected = i
 		}
-	})
+	}
+	action.Segmented(c, &rangeSelected, rangeLabels,
+		action.SegmentedProps{Size: theme.Small})
+	if rangeSelected >= 0 && rangeSelected < len(usageRanges) {
+		if r := usageRanges[rangeSelected]; r != activeRange {
+			// 切范围 = 换一份聚合口径，必须重算快照。
+			st.setRange(r)
+			app.invalidateUsageStats()
+		}
+	}
 }
 
 // renderUsageSummaryStrip 摘要条：5 项指标等分 + 1px 分隔线。
@@ -383,7 +473,13 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 				BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 				display.Icon(c, lucide.Info(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextTertiary)
-				display.Text(c, "部分轮次未拿到供应商用量，对应数字按字符估算",
+				// 必须说清「影响哪些指标」：用户看到命中率与账单对不上时，
+				// 第一件事就是怀疑这个数怎么来的。token 总量仍含估算轮，
+				// 但命中率不含——两者规则不同，这里逐项写出来。
+				// 带上排除轮数，比「部分轮次」更能让用户判断影响有多大。
+				display.Text(c, fmt.Sprintf(
+					"有 %d 轮模型接口没有返回实际用量：这些轮的 token 按字数估算后计入总量；缓存命中率只用其余有真实用量的轮次计算。",
+					s.CacheExcludedTurns),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 		}
@@ -394,16 +490,21 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 }
 
 // renderUsageSecondaryMetrics 第二行指标卡（会话、轮次、工具调用、缓存命中）。
+//
+// 缓存卡片的副标题不是装饰：命中率的分母口径（含缓存写入）与排除规则
+// （估算轮不计入）直接决定这个百分比能否与账单对得上。只给一个百分比，
+// 用户没法判断是该信还是该怀疑。
 func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens, s usage.Summary) {
 	cards := []struct {
 		label string
 		value string
+		hint  string
 	}{
-		{"会话数", fmt.Sprintf("%d", s.TotalSessions)},
-		{"对话轮次", fmt.Sprintf("%d", s.TotalTurns)},
-		{"活跃天数", fmt.Sprintf("%d", s.ActiveDays)},
-		{"工具调用", fmt.Sprintf("%d", s.ToolCallCount)},
-		{"缓存命中率", formatPercent(s.CacheHitRate)},
+		{"会话数", fmt.Sprintf("%d", s.TotalSessions), ""},
+		{"对话轮次", fmt.Sprintf("%d", s.TotalTurns), ""},
+		{"活跃天数", fmt.Sprintf("%d", s.ActiveDays), ""},
+		{"工具调用", fmt.Sprintf("%d", s.ToolCallCount), ""},
+		{"缓存命中率", cacheRateValue(s), cacheRateHint(s)},
 	}
 	ui.Row(c).FillWidth().Gap(8).Children(func() {
 		for _, card := range cards {
@@ -411,9 +512,42 @@ func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens,
 				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(3).Children(func() {
 				display.Text(c, card.label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
 				display.Text(c, card.value, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				if card.hint != "" {
+					display.Text(c, card.hint, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+					}).TextColor(tk.TextTertiary)
+				}
 			})
 		}
 	})
+}
+
+// cacheRateValue 返回缓存命中率的展示值。
+//
+// 没有实测数据时显示「暂无数据」而不是 0%：0% 是一个结论（「缓存完全没命中」），
+// 而真相是「我们没有供应商返回的用量」。Claude Code 的 statusline 同样在
+// 无数据时返回 null 而不是 0。
+func cacheRateValue(s usage.Summary) string {
+	if !s.CacheHitRateKnown {
+		return "暂无数据"
+	}
+	return formatPercent(s.CacheHitRate)
+}
+
+// cacheRateHint 返回命中率的口径说明，直接写在卡片里。
+//
+// 两段文案对应两个必须让用户知道的事实：
+//   - 分母含缓存写入（刚写进缓存不是命中，但它确实是输入）；
+//   - 估算轮被排除（否则会把真实命中率机械性拉低）。
+func cacheRateHint(s usage.Summary) string {
+	if !s.CacheHitRateKnown {
+		return "无供应商用量"
+	}
+	hint := "读/(读+写+未命中)"
+	if s.CacheExcludedTurns > 0 {
+		hint += fmt.Sprintf(" · 排除 %d 估算轮", s.CacheExcludedTurns)
+	}
+	return hint
 }
 
 // renderUsageHeatmap 52 周 Token 活动网格。

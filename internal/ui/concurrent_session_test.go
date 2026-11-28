@@ -38,6 +38,27 @@ func (m *gatedModel) Chat(ctx context.Context, _ []types.ModelMessage, _ []tools
 
 func (m *gatedModel) finish() { m.once.Do(func() { close(m.release) }) }
 
+// finishAndWait 放行模型后等待两个会话的轮次真正结束。
+//
+// 用例在断言完成时就返回（依赖 testing 的 TempDir 清理），但执行协程还持有该轮
+// 历史、随后才异步落盘。落盘晚于清理时 TempDir 报 "directory not empty"，
+// 表现为与本用例语义无关的偶发失败。这里显式等运行态归零再交回控制权。
+func finishAndWait(t *testing.T, app *ChatApp, model *gatedModel, sessions ...*session.Session) {
+	t.Helper()
+	model.finish()
+	for _, sess := range sessions {
+		if sess == nil {
+			continue
+		}
+		waitUntil(t, 3*time.Second, func() bool {
+			app.mu.Lock()
+			defer app.mu.Unlock()
+			return !app.isSessionRunningLocked(sess.ID)
+		})
+	}
+	WaitBackgroundWrites()
+}
+
 func newReproApp(t *testing.T, model loop.ModelClient) (*ChatApp, *session.SessionStore, *session.Session, *session.Session) {
 	t.Helper()
 	withTempHome(t)
@@ -95,9 +116,10 @@ func TestConcurrentSwitchAwayAndBackKeepsRunningMessage(t *testing.T) {
 	app.mu.Unlock()
 
 	if active != nil && !inList {
+		model.finish()
 		t.Fatal("active assist message is orphaned: stream deltas will never render")
 	}
-	model.finish()
+	finishAndWait(t, app, model, a, b)
 }
 
 // 停止必须真正终止轮次（回归：cancel 未登记导致 Stop 是空操作）。
@@ -191,9 +213,9 @@ func TestConcurrentNoRebindWhileAnySessionRuns(t *testing.T) {
 
 	var mu sync.Mutex
 	var rebound []string
-	app.OnWorkspaceChanged = func(path string) *store.MemoryStore {
+	app.OnWorkspaceChanged = func(executionDir, _ string) *store.MemoryStore {
 		mu.Lock()
-		rebound = append(rebound, path)
+		rebound = append(rebound, executionDir)
 		mu.Unlock()
 		return nil
 	}
@@ -444,9 +466,14 @@ func TestConcurrentSwitchAndNextTurnDoesNotOverwritePreviousTurn(t *testing.T) {
 	}
 	var nonSystem []types.ModelMessage
 	for _, m := range finalA.Messages {
-		if m.Role != types.RoleSystem {
-			nonSystem = append(nonSystem, m)
+		if m.Role == types.RoleSystem {
+			continue
 		}
+		// 动态上下文公告是 synthetic user，不属于问答轮次。
+		if m.Role == types.RoleUser && m.Synthetic {
+			continue
+		}
+		nonSystem = append(nonSystem, m)
 	}
 	if len(nonSystem) < 4 {
 		t.Fatalf("expected at least 4 non-system messages (2 full turns), got %d: %+v", len(nonSystem), nonSystem)

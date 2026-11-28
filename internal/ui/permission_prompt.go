@@ -118,6 +118,10 @@ func (app *ChatApp) settlePermissionDisplay(requestID string) {
 		app.PendingPermission = app.earliestPendingLocked()
 	}
 	app.mu.Unlock()
+	// 卡片已经不在了，对应的系统通知也要撤销：留着会让用户点进一个
+	// 已经没有待办的任务。答复可能来自任何 adapter，所以挂在结算点上，
+	// 而不是某一个按钮的回调里。
+	app.NotifyAskSettled(requestID)
 	app.dispatchUI(func() {})
 }
 

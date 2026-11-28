@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -220,9 +220,10 @@ func (a *Attachment) thumbnail() *ui.Bitmap {
 
 // previewBitmap 惰性解码预览弹窗用的位图，按视口上限解码。
 //
-// maxSide 由调用方按当前视口给出：弹窗只显示到视口 80%，超出这个像素数的
-// 部分永远看不见，却要按面积吃内存。传 <=0 时退回 maxPreviewDecodeSide。
-// 与 thumbnail 分开缓存：预览要清晰、缩略图要小，两者尺寸差一个数量级。
+// maxSide 由调用方按当前视口与缩放倍率给出（见 previewBitmapForView）：
+// 超出这个像素数的部分永远看不见，却要按面积吃内存。传 <=0 时退回
+// maxPreviewDecodeSide。与 thumbnail 分开缓存：预览要清晰、缩略图要小，
+// 两者尺寸差一个数量级。
 func (a *Attachment) previewBitmap(maxSide int) *ui.Bitmap {
 	if a == nil || a.Kind != AttachmentImage {
 		return nil
@@ -251,6 +252,31 @@ func (a *Attachment) previewBitmap(maxSide int) *ui.Bitmap {
 	}
 	a.preview = bmp
 	return bmp
+}
+
+// previewBitmapForView 按视口基准边长与缩放倍率取预览位图。
+//
+// 需求边长比缓存大 25% 以上才重新解码：滚轮缩放与窗口拖拽都是连续事件，
+// 每变一点就按新尺寸解一张大图会卡住主线程。缩小时沿用更大的缓存——
+// 画小只会更清晰，且不多占内存。
+func (a *Attachment) previewBitmapForView(fitSide, zoom float32) *ui.Bitmap {
+	if a == nil || a.Kind != AttachmentImage {
+		return nil
+	}
+	needed := int(fitSide*zoom) + 1
+	if needed < 1 {
+		needed = 1
+	}
+	if a.preview != nil {
+		// 缓存的边长够用，或只差四分之一以内（用绘制缩放补上），都不重解。
+		if a.previewMaxSide >= needed || a.previewMaxSide*4 >= needed*3 {
+			return a.preview
+		}
+	}
+	if needed > maxPreviewDecodeSide {
+		needed = maxPreviewDecodeSide
+	}
+	return a.previewBitmap(needed)
 }
 
 // releasePreview 释放预览弹窗占用的位图。关闭弹窗时调用：
@@ -423,23 +449,36 @@ func removeAttachment(list []*Attachment, id string) []*Attachment {
 // @ 提及
 // ---------------------------------------------------------------
 
-var mentionPattern = regexp.MustCompile(`(?:^|\s)@([^\s]+)`)
-
 // mentionPaths 从提示词里提取 @ 路径，去掉句尾标点。
+//
+// 边界规则与输入框菜单共用 composerTokenAt：行首/空白/汉字/中文标点后
+// 才算提及；汉字紧邻且 query 像域名（看看@main.go）不当成文件路径。
+// 这是「菜单能选」与「发送时能读到附件」保持一致的唯一入口。
 func mentionPaths(prompt string) []string {
-	matches := mentionPattern.FindAllStringSubmatch(prompt, -1)
-	seen := make(map[string]bool, len(matches))
+	runes := []rune(prompt)
+	seen := make(map[string]bool)
 	var out []string
-	for _, m := range matches {
-		if len(m) < 2 {
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '@' || !composerMentionBoundary(runes, i) {
 			continue
 		}
-		p := strings.TrimRight(m[1], ".,;:!?，。；：、)]}\"'")
-		if p == "" || seen[p] {
+		end := i + 1
+		for end < len(runes) && isComposerQueryRune("mention", runes[end]) {
+			end++
+		}
+		if end == i+1 || (end < len(runes) && !unicode.IsSpace(runes[end])) {
 			continue
 		}
-		seen[p] = true
-		out = append(out, p)
+		if i > 0 && isHanRune(runes[i-1]) && composerDomainLike(string(runes[i+1:end])) {
+			i = end - 1
+			continue
+		}
+		p := strings.TrimRight(string(runes[i+1:end]), ".,;:!?，。；：、)]}\"'")
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+		i = end - 1
 	}
 	return out
 }

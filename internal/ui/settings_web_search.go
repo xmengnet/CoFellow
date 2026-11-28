@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/field"
@@ -16,9 +17,37 @@ import (
 	"zcode-go/internal/config"
 )
 
-// LobeHub 的在线搜索文档列出了 11 个来源的环境变量与 Key 获取方式；
+// LobeHub 的在线搜索文档列出了各家来源的环境变量与 Key 获取方式；
 // 设置页只做跳转，不在本机复制会过期的第三方申请说明。
+// DeepSeek 是官方自带来源、不在该文档里，单独指向 DeepSeek 官方 Search 指南。
 const lobeHubSearchDocsURL = "https://lobehub.com/zh/docs/self-hosting/advanced/online-search"
+const deepSeekSearchDocsURL = "https://api-docs.deepseek.com/guides/search/"
+
+// renderWebSearchPluginPointer 在 MCP 页保留联网搜索入口。
+//
+// 配置本体已收进内置插件「CoFellow 联网搜索」：技能页能看到 web-search 技能，
+// 插件页能打开来源/引擎选择；MCP 页只负责把用户送过去，避免同一份配置三处编辑。
+func (app *ChatApp) renderWebSearchPluginPointer(c *ui.Context, tk *theme.Tokens) {
+	settingsCardGroup(c, tk, "联网搜索",
+		"已由内置插件「CoFellow 联网搜索」管理：搜索来源、总开关与回退顺序都在插件里配置。", func() {
+			ui.Row(c).FillWidth().Padding(12, 16).AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Row(c).Shrink(0).Size(32, 32).Radius(tk.BorderRadiusSM).
+					Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Icon(c, lucide.Search(), display.IconProps{Size: 15}).TextColor(tk.Primary)
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					display.Text(c, "搜索来源与 WebSearch 总开关", display.TextProps{FontSize: FontBody, Strong: true})
+					display.Text(c, "配置 Tavily / Brave / Exa / Bocha / SearXNG 等来源，或切换模型原生与 MCP 兜底。",
+						display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
+				})
+				if action.Button(c, "打开配置", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Middle,
+				}).Clicked() {
+					app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+				}
+			})
+		})
+}
 
 // webSearchProviderUI 是直连搜索来源在设置页的展示元数据。
 // 真正的请求参数与回退逻辑在 internal/tools/builtin。
@@ -33,9 +62,22 @@ type webSearchProviderUI struct {
 	ShowEndpoint     bool
 	ShowEngine       bool
 	EndpointRequired bool
+	// DocsURL 是该来源专用的 Key/接口说明地址；空表示用 LobeHub 在线搜索文档。
+	DocsURL string
 }
 
 var webSearchProviderUIMap = map[string]webSearchProviderUI{
+	config.WebSearchProviderDeepSeek: {
+		Name:         "DeepSeek 搜索",
+		Desc:         "DeepSeek 官方 Search API，中文与时效性检索质量好，可直接复用已有的 DeepSeek Key。",
+		Badge:        "官方直连",
+		KeyHint:      "DEEPSEEK_API_KEY，或直接粘贴 Key",
+		EndpointHint: "默认 https://api.deepseek.com/v1/tools/search",
+		Icon:         lucide.Sparkles,
+		ShowKey:      true,
+		ShowEndpoint: true,
+		DocsURL:      deepSeekSearchDocsURL,
+	},
 	config.WebSearchProviderTavily: {
 		Name:         "Tavily",
 		Desc:         "面向 AI 的搜索 API，返回摘要化正文，适合快速调研。",
@@ -160,7 +202,7 @@ var webSearchSourceOptions = []struct {
 
 var webSearchSourceDescriptions = map[string]string{
 	config.WebSearchSourceAuto:     "依次尝试模型原生搜索 API → 直连搜索服务 → MCP，任一失败或零结果自动回退。",
-	config.WebSearchSourceBuiltin:  "只使用模型供应商提供的搜索 API（当前支持 DeepSeek 兼容端点），不回退到其他来源。",
+	config.WebSearchSourceBuiltin:  "只使用当前模型的供应商搜索 API（DeepSeek 官方 /v1/tools/search），不回退到其他来源。",
 	config.WebSearchSourceProvider: "只使用下方直连搜索服务链，不调用模型原生接口或 MCP。",
 	config.WebSearchSourceMCP:      "只使用已注册的 MCP 搜索工具，适合已经配置了搜索类 MCP 服务器的场景。",
 }
@@ -174,33 +216,22 @@ func (app *ChatApp) renderWebSearchSourceSelector(c *ui.Context, tk *theme.Token
 
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		display.Text(c, "搜索来源模式", display.TextProps{FontSize: FontSmall, Strong: true})
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			for _, option := range webSearchSourceOptions {
-				item := option
-				active := current == item.ID
-				chip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-					Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("WebSearch Source: " + item.ID)
-				if active {
-					chip.Background(tk.Primary).Border(1, tk.Primary)
-				} else if chip.Hovered() {
-					chip.Background(tk.FillSecondary)
-				}
-				chip.Children(func() {
-					color := tk.Text
-					if active {
-						color = tk.PrimaryForeground
-					}
-					display.Text(c, item.Label, display.TextProps{
-						FontSize: FontSmall, Strong: active,
-					}).TextColor(color)
-				})
-				if chip.Clicked() && !active {
-					cfg.Source = item.ID
-					app.SaveSettings()
-				}
+		sourceLabels := make([]string, len(webSearchSourceOptions))
+		sourceSelected := 0
+		for i, option := range webSearchSourceOptions {
+			sourceLabels[i] = option.Label
+			if option.ID == current {
+				sourceSelected = i
 			}
-		})
+		}
+		action.Segmented(c, &sourceSelected, sourceLabels,
+			action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
+		if sourceSelected >= 0 && sourceSelected < len(webSearchSourceOptions) {
+			if next := webSearchSourceOptions[sourceSelected].ID; next != current {
+				cfg.Source = next
+				app.SaveSettings()
+			}
+		}
 		desc := webSearchSourceDescriptions[current]
 		if desc != "" {
 			display.Text(c, desc, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
@@ -256,12 +287,24 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					} else {
-						display.Text(c, "尚未启用可用来源；可先填写凭证，再到「技能与工具」打开 WebSearch。", display.TextProps{
+						display.Text(c, "尚未启用可用来源；可先填写凭证，再用右侧总开关打开 WebSearch。", display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					}
 				})
-				app.renderWebSearchDocsButton(c, tk, "查看 Key 获取方式")
+				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
+					app.renderWebSearchDocsButton(c, tk, "", "Open LobeHub Search Docs", "查看 Key 获取方式")
+					// 总开关是 WebSearch 的唯一持久化启停入口（config.WebSearch.Enabled）。
+					// 它从「技能与工具」页迁到这里：技能页只列技能，工具级开关归
+					// 它所属的配置页（与原版把工具行为放在行为/技能配置页一致）。
+					enabled := cfg.Enabled
+					sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Middle}).
+						Label("切换 WebSearch")
+					if sw.Changed() {
+						cfg.Enabled = enabled
+						app.SaveSettings()
+					}
+				})
 			})
 
 			dragID, dropID := "", ""
@@ -336,17 +379,13 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 						configureLabel = "收起"
 						chevron = lucide.ChevronUp
 					}
-					configBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-						Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-						AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer).
-						Label("Configure Search Provider " + meta.Name)
-					if configBtn.Hovered() {
-						configBtn.Background(tk.FillSecondary)
-					}
+					configBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+						Variant: action.Filled, Size: theme.Small,
+					}).Label("Configure Search Provider " + meta.Name)
 					configBtn.Children(func() {
-						display.Icon(c, lucide.Settings2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+						display.Icon(c, lucide.Settings2(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 						display.Text(c, configureLabel, display.TextProps{FontSize: FontCaption})
-						display.Icon(c, chevron(), display.IconProps{Size: 11}).TextColor(tk.TextTertiary)
+						display.Icon(c, chevron(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 					})
 					if configBtn.Clicked() {
 						if expanded {
@@ -384,7 +423,7 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			})
-			app.renderWebSearchDocsButton(c, tk, "Key 获取方式")
+			app.renderWebSearchDocsButton(c, tk, meta.DocsURL, "Open Provider Docs "+meta.Name, "Key 获取方式")
 		})
 
 		ui.Row(c).FillWidth().AlignItems(ui.End).Gap(12).Wrap().Children(func() {
@@ -490,15 +529,13 @@ func (app *ChatApp) renderWebSearchBehaviorCard(c *ui.Context, tk *theme.Tokens,
 // renderWebSearchMCPFallback 渲染 MCP 搜索工具兜底选择。
 func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, d *SettingsDraft) {
 	cfg := &d.WebSearch
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Icon(c, lucide.Search(), display.IconProps{Size: 14}).TextColor(tk.Primary)
-			display.Text(c, "MCP 搜索引擎兜底（可选）", display.TextProps{FontSize: FontSmall, Strong: true})
-		})
-		display.Text(c, "自动协商的最后一层", display.TextProps{
-			FontSize: FontCaption, Type: display.TextSecondary,
-		})
+
+	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Icon(c, lucide.Search(), display.IconProps{Size: 14}).TextColor(tk.Primary)
+		display.Text(c, "MCP 搜索引擎兜底（可选）", display.TextProps{FontSize: FontSmall, Strong: true})
 	})
+	display.Text(c, "自动协商的最后一层：模型原生与直连来源都无结果时，才调用这里选择的 MCP 工具。",
+		display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 
 	keys := make([]string, 0, len(d.MCPServers))
 	for key := range d.MCPServers {
@@ -508,103 +545,90 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 
 	// 没有任何 MCP 服务时，自动嗅探没有可发现的对象，展示它只会让人误以为
 	// 内置直连搜索也依赖 MCP。此时只显示说明与「添加 MCP 服务器」入口。
-	if len(keys) > 0 {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			isAuto := cfg.MCPToolName == "" || cfg.MCPToolName == "auto"
-			autoChip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("MCP Option: Auto")
+	if len(keys) == 0 {
+		display.Text(c, "尚未配置 MCP 搜索服务，兜底层暂时为空；可以只使用上方直连来源。", display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary,
+		})
+		jumpBtn := action.Button(c, "添加 MCP 服务器", action.ButtonProps{
+			Variant: action.Default, Size: theme.Small,
+		}).AlignSelf(ui.Start).Label("Jump to MCP Servers")
+		if jumpBtn.Clicked() {
+			d.MCPManager.EditModalOpen = true
+			d.MCPManager.IsNew = true
+			d.MCPManager.EditingKey = ""
+			d.MCPManager.Mode = 0
+			d.MCPManager.DraftName = ""
+			d.MCPManager.DraftType = "stdio"
+			d.MCPManager.DraftURL = ""
+			d.MCPManager.DraftCommand = ""
+			d.MCPManager.DraftArgs = ""
+			d.MCPManager.DraftEnv = ""
+			d.MCPManager.DraftHeaders = ""
+			d.MCPManager.DraftTimeoutMS = 30000
+			d.MCPManager.DraftTimeoutStr = "30000"
+			d.MCPManager.DraftProtocolVersion = "auto"
+			d.MCPManager.DraftScope = "user"
+			d.MCPManager.DraftDisabled = false
+			d.MCPManager.DraftJSON = ""
+			d.MCPManager.FormError = ""
+		}
+		return
+	}
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+		isAuto := cfg.MCPToolName == "" || cfg.MCPToolName == "auto"
+		autoVariant := action.Filled
+		if isAuto {
+			autoVariant = action.Primary
+		}
+		autoChip := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+			Variant: autoVariant, Size: theme.Small,
+		}).Label("MCP Option: Auto")
+		autoChip.Children(func() {
+			color := tk.Text
 			if isAuto {
-				autoChip.Background(tk.Primary).Border(1, tk.Primary)
-			} else if autoChip.Hovered() {
-				autoChip.Background(tk.FillSecondary)
+				color = tk.PrimaryForeground
 			}
-			autoChip.Children(func() {
+			display.Icon(c, lucide.Sparkles(), display.IconProps{Size: 12}).TextColor(color)
+			display.Text(c, "自动智能嗅探", display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
+		})
+		if autoChip.Clicked() {
+			cfg.MCPToolName = ""
+			app.SaveSettings()
+		}
+
+		for _, key := range keys {
+			srv := d.MCPServers[key]
+			toolCandidate := "mcp__" + key
+			isChosen := cfg.MCPToolName == toolCandidate || cfg.MCPToolName == key
+			chipVariant := action.Filled
+			if isChosen {
+				chipVariant = action.Primary
+			}
+			chip := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+				Variant: chipVariant, Size: theme.Small,
+			}).Label("Select MCP: " + key)
+			chip.Children(func() {
 				color := tk.Text
-				if isAuto {
+				if isChosen {
 					color = tk.PrimaryForeground
 				}
-				display.Icon(c, lucide.Sparkles(), display.IconProps{Size: 12}).TextColor(color)
-				display.Text(c, "自动智能嗅探", display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
+				display.Icon(c, lucide.Globe(), display.IconProps{Size: 12}).TextColor(color)
+				display.Text(c, key, display.TextProps{FontSize: FontSmall, Strong: isChosen}).TextColor(color)
+				if srv.Disabled {
+					display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+				}
 			})
-			if autoChip.Clicked() {
-				cfg.MCPToolName = ""
+			if chip.Clicked() {
+				if isChosen {
+					cfg.MCPToolName = ""
+				} else {
+					cfg.MCPToolName = toolCandidate
+				}
 				app.SaveSettings()
 			}
-		})
-	}
-
-	if len(keys) > 0 {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-			for _, key := range keys {
-				srv := d.MCPServers[key]
-				toolCandidate := "mcp__" + key
-				isChosen := cfg.MCPToolName == toolCandidate || cfg.MCPToolName == key
-				chip := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-					Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-					AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("Select MCP: " + key)
-				if isChosen {
-					chip.Background(tk.Primary).Border(1, tk.Primary)
-				} else if chip.Hovered() {
-					chip.Background(tk.FillSecondary)
-				}
-				chip.Children(func() {
-					color := tk.Text
-					if isChosen {
-						color = tk.PrimaryForeground
-					}
-					display.Icon(c, lucide.Globe(), display.IconProps{Size: 12}).TextColor(color)
-					display.Text(c, key, display.TextProps{FontSize: FontSmall, Strong: isChosen}).TextColor(color)
-					if srv.Disabled {
-						display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
-					}
-				})
-				if chip.Clicked() {
-					if isChosen {
-						cfg.MCPToolName = ""
-					} else {
-						cfg.MCPToolName = toolCandidate
-					}
-					app.SaveSettings()
-				}
-			}
-		})
-	}
-
-	if len(keys) == 0 {
-		ui.Row(c).FillWidth().Padding(10, 12).Radius(tk.BorderRadiusSM).
-			Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-			display.Text(c, "尚未配置 MCP 搜索服务；可以只使用上方直连来源。", display.TextProps{
-				FontSize: FontCaption, Type: display.TextSecondary,
-			})
-			jumpBtn := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(tk.BorderRadiusSM).
-				Background(tk.BgElevated).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("Jump to MCP Servers")
-			jumpBtn.Children(func() {
-				display.Text(c, "添加 MCP 服务器", display.TextProps{FontSize: FontCaption, Strong: true})
-			})
-			if jumpBtn.Clicked() {
-				d.MCPManager.EditModalOpen = true
-				d.MCPManager.IsNew = true
-				d.MCPManager.EditingKey = ""
-				d.MCPManager.Mode = 0
-				d.MCPManager.DraftName = ""
-				d.MCPManager.DraftType = "stdio"
-				d.MCPManager.DraftURL = ""
-				d.MCPManager.DraftCommand = ""
-				d.MCPManager.DraftArgs = ""
-				d.MCPManager.DraftEnv = ""
-				d.MCPManager.DraftHeaders = ""
-				d.MCPManager.DraftTimeoutMS = 30000
-				d.MCPManager.DraftTimeoutStr = "30000"
-				d.MCPManager.DraftProtocolVersion = "auto"
-				d.MCPManager.DraftScope = "user"
-				d.MCPManager.DraftDisabled = false
-				d.MCPManager.DraftJSON = ""
-				d.MCPManager.FormError = ""
-			}
-		})
-	}
+		}
+	})
 }
 
 // renderWebSearchDomainFilters 渲染域名白/黑名单。
@@ -612,8 +636,9 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 	cfg := &d.WebSearch
 	state := &d.WebSearchUI
 
-	filterToggle := ui.ButtonBase(c).Height(24).AlignItems(ui.Center).Gap(6).
-		Cursor(ui.CursorPointer).Label("Toggle Domain Filter")
+	filterToggle := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Text, Size: theme.Small,
+	}).AlignSelf(ui.Start).Label("Toggle Domain Filter")
 	filterToggle.Children(func() {
 		iconFn := lucide.ChevronRight
 		if state.FilterExpanded {
@@ -632,31 +657,36 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 		return
 	}
 
-	ui.Row(c).FillWidth().Gap(14).Children(func() {
-		ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-			display.Text(c, "允许域名 (逗号分隔)", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
-			prev := state.AllowedDomainsStr
-			field.Input(c, &state.AllowedDomainsStr, field.InputProps{
-				Placeholder: "如: github.com, docs.python.org",
-				Size:        formFieldSize,
+	ui.Column(c).FillWidth().Gap(6).Margin(2, 0, 0, 0).Children(func() {
+		ui.Row(c).FillWidth().Gap(16).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
+				display.Text(c, "允许域名", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				prev := state.AllowedDomainsStr
+				field.Input(c, &state.AllowedDomainsStr, field.InputProps{
+					Placeholder: "如: github.com, docs.python.org",
+					Size:        formFieldSize,
+				})
+				if prev != state.AllowedDomainsStr {
+					cfg.AllowedDomains = splitDomainList(state.AllowedDomainsStr)
+					app.SaveSettings()
+				}
 			})
-			if prev != state.AllowedDomainsStr {
-				cfg.AllowedDomains = splitDomainList(state.AllowedDomainsStr)
-				app.SaveSettings()
-			}
-		})
 
-		ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
-			display.Text(c, "排除域名 (逗号分隔)", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
-			prev := state.BlockedDomainsStr
-			field.Input(c, &state.BlockedDomainsStr, field.InputProps{
-				Placeholder: "如: adservice.google.com",
-				Size:        formFieldSize,
+			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
+				display.Text(c, "排除域名", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				prev := state.BlockedDomainsStr
+				field.Input(c, &state.BlockedDomainsStr, field.InputProps{
+					Placeholder: "如: adservice.google.com",
+					Size:        formFieldSize,
+				})
+				if prev != state.BlockedDomainsStr {
+					cfg.BlockedDomains = splitDomainList(state.BlockedDomainsStr)
+					app.SaveSettings()
+				}
 			})
-			if prev != state.BlockedDomainsStr {
-				cfg.BlockedDomains = splitDomainList(state.BlockedDomainsStr)
-				app.SaveSettings()
-			}
+		})
+		display.Text(c, "逗号分隔；留空表示不限制。", display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 	})
 }
@@ -711,33 +741,21 @@ func (app *ChatApp) renderSearchDepthChips(
 		{config.WebSearchDepthAdvanced, "advanced", "深度搜索，返回更多上下文"},
 	}
 	display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-		for _, option := range options {
-			item := option
-			active := current == item.value
-			chip := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(tk.BorderRadiusSM).
-				Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).
-				Label(labelPrefix + ": " + item.title)
-			if active {
-				chip.Background(tk.Primary).Border(1, tk.Primary)
-			} else if chip.Hovered() {
-				chip.Background(tk.FillSecondary)
-			}
-			chip.Children(func() {
-				color := tk.Text
-				if active {
-					color = tk.PrimaryForeground
-				}
-				display.Text(c, item.title, display.TextProps{
-					FontSize: FontCaption, Strong: active,
-				}).TextColor(color)
-			})
-			if chip.Clicked() && !active {
-				onChange(item.value)
-			}
+	depthLabels := make([]string, len(options))
+	depthSelected := 0
+	for i, option := range options {
+		depthLabels[i] = option.title
+		if option.value == current {
+			depthSelected = i
 		}
-	})
+	}
+	action.Segmented(c, &depthSelected, depthLabels,
+		action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start).Label(labelPrefix)
+	if depthSelected >= 0 && depthSelected < len(options) {
+		if next := options[depthSelected].value; next != current {
+			onChange(next)
+		}
+	}
 	selected := config.WebSearchDepthBasic + " — 快速搜索，返回简要结果"
 	for _, option := range options {
 		if option.value == current {
@@ -748,96 +766,23 @@ func (app *ChatApp) renderSearchDepthChips(
 	display.Text(c, selected, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 }
 
-// renderWebSearchSelectionCard 是「技能与工具」页的 WebSearch 精简卡片：
-// 只负责勾选哪些来源参与检索，凭证与顺序统一去 MCP 页配置。
-func (app *ChatApp) renderWebSearchSelectionCard(c *ui.Context, tk *theme.Tokens) {
-	d := &app.SettingsDraft
-	cfg := &d.WebSearch
-
-	ui.Column(c).FillWidth().Margin(0, 16, 12, 16).Padding(14, 16).Radius(tk.BorderRadiusLG).
-		Background(tk.FillQuaternary).Border(1, tk.Border).Gap(12).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				display.Text(c, "参与检索的来源", display.TextProps{FontSize: FontBody, Strong: true})
-				display.Text(c, "勾选即启用；顺序、凭证与搜索参数都在 MCP 服务器页配置。", display.TextProps{
-					FontSize: FontCaption, Type: display.TextSecondary,
-				})
-			})
-			display.Tag(c, "模式: "+webSearchSourceLabel(cfg.Source), display.TagProps{
-				Size: theme.Small, Color: display.TagBlue,
-			})
-		})
-
-		ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-			for i := range cfg.Providers {
-				provider := &cfg.Providers[i]
-				meta, ok := webSearchProviderUIMap[provider.ID]
-				if !ok {
-					continue
-				}
-				status, statusColor := webSearchProviderStatus(*provider)
-				ui.Column(c).Grow(1).Basis(250).MinWidth(210).Padding(8, 10).
-					Radius(tk.BorderRadiusSM).Background(tk.BgElevated).
-					Border(1, tk.BorderSecondary).Gap(4).Children(func() {
-					enabled := provider.Enabled
-					choice.Checkbox(c, &enabled, meta.Name, choice.CheckboxProps{}).
-						Label("参与检索 " + meta.Name)
-					if enabled != provider.Enabled {
-						provider.Enabled = enabled
-						app.SaveSettings()
-					}
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						display.Text(c, fmt.Sprintf("优先级 %d", i+1), display.TextProps{
-							FontSize: FontCaption, Type: display.TextSecondary,
-						})
-						display.Tag(c, status, display.TagProps{Size: theme.Small, Color: statusColor})
-					})
-				})
-			}
-		})
-
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-			if chain := webSearchProviderSearchHint(*cfg); chain != "" {
-				display.Text(c, "回退顺序: "+chain, display.TextProps{
-					FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
-				})
-			} else {
-				display.Text(c, "尚未启用任何来源；仅模型原生搜索可用。", display.TextProps{
-					FontSize: FontCaption, Type: display.TextSecondary,
-				})
-			}
-			jumpBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				Background(tk.BgElevated).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer).Label("Open MCP Search Config")
-			if jumpBtn.Hovered() {
-				jumpBtn.Background(tk.FillSecondary)
-			}
-			jumpBtn.Children(func() {
-				display.Icon(c, lucide.Settings2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-				display.Text(c, "前往 MCP 服务器配置", display.TextProps{FontSize: FontCaption, Strong: true})
-				display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 11}).TextColor(tk.TextTertiary)
-			})
-			if jumpBtn.Clicked() {
-				app.OpenSettings(SettingsSectionMCP)
-			}
-		})
-	})
-}
-
-// renderWebSearchDocsButton 打开 LobeHub 在线搜索文档，方便查看各服务 Key 的申请方式。
-func (app *ChatApp) renderWebSearchDocsButton(c *ui.Context, tk *theme.Tokens, label string) {
-	btn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(tk.BorderRadiusSM).
-		Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-		AlignItems(ui.Center).Gap(5).Cursor(ui.CursorPointer).Label("Open LobeHub Search Docs")
-	if btn.Hovered() {
-		btn.Background(tk.FillSecondary)
+// renderWebSearchDocsButton 打开各服务的 Key/接口说明文档。
+// docsURL 为空时用 LobeHub 在线搜索文档，带 URL 的来源（DeepSeek）用官方指南。
+// actionLabel 是给辅助技术/无头测试定位按钮用的动作名，同一页可能出现两个，
+// 必须由调用方给不同取值。
+func (app *ChatApp) renderWebSearchDocsButton(c *ui.Context, tk *theme.Tokens, docsURL, actionLabel, label string) {
+	if docsURL == "" {
+		docsURL = lobeHubSearchDocsURL
 	}
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Filled, Size: theme.Small,
+	}).Label(actionLabel)
 	btn.Children(func() {
-		display.Icon(c, lucide.ExternalLink(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+		display.Icon(c, lucide.ExternalLink(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 		display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
 	})
 	if btn.Clicked() {
-		c.OpenURL(lobeHubSearchDocsURL)
+		c.OpenURL(docsURL)
 	}
 }
 
@@ -922,33 +867,22 @@ func (app *ChatApp) renderWebSearchTimeRange(c *ui.Context, tk *theme.Tokens, cf
 	}
 	ui.Column(c).Gap(4).Children(func() {
 		display.Text(c, "时间范围", display.TextProps{FontSize: FontSmall, Strong: true})
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-			for _, option := range webSearchTimeRangeOptions {
-				item := option
-				active := current == item.ID
-				chip := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(tk.BorderRadiusSM).
-					Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("WebSearch TimeRange: " + item.ID)
-				if active {
-					chip.Background(tk.Primary).Border(1, tk.Primary)
-				} else if chip.Hovered() {
-					chip.Background(tk.FillSecondary)
-				}
-				chip.Children(func() {
-					color := tk.Text
-					if active {
-						color = tk.PrimaryForeground
-					}
-					display.Text(c, item.Label, display.TextProps{
-						FontSize: FontCaption, Strong: active,
-					}).TextColor(color)
-				})
-				if chip.Clicked() && !active {
-					cfg.TimeRange = item.ID
-					app.SaveSettings()
-				}
+		rangeLabels := make([]string, len(webSearchTimeRangeOptions))
+		rangeSelected := 0
+		for i, option := range webSearchTimeRangeOptions {
+			rangeLabels[i] = option.Label
+			if option.ID == current {
+				rangeSelected = i
 			}
-		})
+		}
+		action.Segmented(c, &rangeSelected, rangeLabels,
+			action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start).Label("WebSearch TimeRange")
+		if rangeSelected >= 0 && rangeSelected < len(webSearchTimeRangeOptions) {
+			if next := webSearchTimeRangeOptions[rangeSelected].ID; next != current {
+				cfg.TimeRange = next
+				app.SaveSettings()
+			}
+		}
 	})
 }
 
