@@ -112,10 +112,17 @@ export function ChatView() {
             {isDraft && <span className="ui-tag" style={{ marginLeft: 8, fontSize: 11 }}>草稿</span>}
           </div>
           <div className="chat-header__meta">
-            {workspace && (
+            {/*
+              项目名 + 工作区一起显示：手机上列表把所有项目的任务平铺在一起，
+              进到内容页如果只看到工作区路径，用户分不清这是单条任务
+              还是某个项目里的一条。项目名用正文色、路径用弱色，一眼能分开。
+            */}
+            {(projectName || workspace) && (
               <div className="chat-workspace" title={fullWorkspace}>
                 <Folder size={12} strokeWidth={1.5} />
-                <span>{workspace}</span>
+                {projectName && <span className="chat-workspace__project">{projectName}</span>}
+                {projectName && workspace && <span className="chat-workspace__sep">·</span>}
+                {workspace && <span className="chat-workspace__path">{workspace}</span>}
               </div>
             )}
             {isGenerating && <span className="chat-header__status">生成中…</span>}

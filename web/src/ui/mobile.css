@@ -1,0 +1,534 @@
+/*
+ * mobile.css —— 手机形态的适配层。
+ *
+ * 只写「桌面不需要、手机上必须」的规则，全部收在断点里，
+ * 避免把 ui.css / chat.css 已有的桌面样式改出连带影响。
+ *
+ * 断点沿用全项目既有的 900px（见 ui.css 与 chat.css 的同名查询），
+ * 不新增第二套阈值——两套断点迟早会漂移。
+ *
+ * 依据：docs/status/android-app-2026-11-28.md §2.1 的实测结论，
+ * 以及 docs/ui/ui-reference/08-web-mobile.md（原版 ZCode 的源码级规格）。
+ */
+
+/* ==========================================================================
+ * 安全区：刘海与手势条
+ *
+ * 需要 viewport-fit=cover（见 index.html）才会生效——没有它，
+ * 浏览器自己留白，env() 全返回 0，这里的规则不会造成双层留白。
+ *
+ * 但**原生 App 里不能再让一次**：mygo 在原生层已经把 WebView 的
+ * layout margin 让到了状态栏下方（insetsChanged 设置 topMargin），
+ * 此时 env() 再让一份就是双重留白——真机上表现为列表页顶部空出
+ * 一大片（实测约 65dp）。
+ *
+ * App 会在页面加载前注入 dataset.nativeSafeArea = '1'
+ * （见 cmd/mobile/main.go 的 nativeSafeAreaScript），
+ * 下面的 :not() 因此只对「浏览器直接打开」的形态生效。
+ * ========================================================================== */
+
+@supports (padding: env(safe-area-inset-top)) {
+  @media (max-width: 900px) {
+    /* 顶部：App 自己的 header 让到状态栏/刘海下面 */
+    html:not([data-native-safe-area]) .mobile-header {
+      height: auto;
+      min-height: 44px;
+      padding-top: env(safe-area-inset-top);
+    }
+
+    /* 底部：输入卡抬到手势条上方，否则发送按钮被系统的横条压住 */
+    html:not([data-native-safe-area]) .chat-root .composer-dock {
+      padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    }
+
+    /* 左侧抽屉：紧贴屏幕边缘，让开横屏时的圆角/刘海。
+       原生 App 里只保留底部与左右：顶部已由原生层让开。 */
+    html:not([data-native-safe-area]) .app-sidebar {
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      padding-left: env(safe-area-inset-left);
+    }
+
+    html[data-native-safe-area] .app-sidebar {
+      padding-bottom: env(safe-area-inset-bottom);
+      padding-left: env(safe-area-inset-left);
+    }
+
+    html:not([data-native-safe-area]) .main-shell {
+      padding-left: env(safe-area-inset-left);
+      padding-right: env(safe-area-inset-right);
+    }
+  }
+}
+
+/* ==========================================================================
+ * 输入字号：iOS 的自动放大
+ *
+ * iOS Safari 在 input/textarea 的 font-size < 16px 时，聚焦会强制放大整页，
+ * 且不会自动缩回——用户看到的是「点一下输入框，页面就变巨大」。
+ * 16px 是唯一可靠的下限（用 transform: scale 之类的偏方会破坏光标定位）。
+ *
+ * 只改字号，不改行高与内边距：视觉上几乎无差别，但不再触发放大。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  /* 输入框内部正文也一并抬到 16px；它有自己的类名，不会被上面的
+     通用选择器覆盖（chat.css 里有更具体的选择器）。 */
+  .chat-root .composer__textarea {
+    font-size: 16px;
+  }
+}
+
+/* ==========================================================================
+ * 触控目标：iOS HIG 要求 ≥ 44pt
+ *
+ * 桌面上 28–32px 的密集按钮在触屏上误触率很高——手指落点比鼠标粗得多。
+ * 这里只放大**纵向命中区**，横向保持原样，避免一行挤不下。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  .ui-nav-row {
+    height: 44px;
+  }
+
+  .chat-header__btn {
+    height: 40px;
+    padding: 0 10px;
+  }
+
+  .ui-icon-button {
+    /* 可见图标不变大，靠内边距把命中区撑到 44 见方 */
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* 列表行的右侧「…」操作在触屏上常显（见 ui.css 的 hover:none 分支），
+     常显之后必须给足命中区，否则很容易点错行。 */
+  .ui-nav-row__actions .ui-icon-button,
+  .ui-group-header__actions .ui-icon-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+/* ==========================================================================
+ * 按压反馈：触屏没有 hover，只有 :active
+ *
+ * 全项目的 :active 规则只有两处（ui.css / chat.css 各一），
+ * 所以手机上点大部分按钮「没有任何视觉回应」，这是最像网页的地方。
+ * 这里统一补一条：轻微变暗 + 极短过渡，接近原生按钮的按下态。
+ * ========================================================================== */
+
+@media (hover: none) {
+  button:active,
+  .ui-nav-row:active,
+  .ui-button:active,
+  .chat-header__btn:active,
+  .chat-prompt:active,
+  .side-pane-tab-btn:active {
+    opacity: 0.62;
+    /* 按下要「立刻」，回弹才需要过渡——两者用不同时长，
+       否则按下时会有一段可感知的延迟。 */
+    transition-duration: 60ms;
+  }
+
+  /* 侧栏抽屉里整行可点：整行给一点底色，比只变透明更明确 */
+  .ui-nav-row:active {
+    background: var(--color-fill-secondary);
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+ * 窄屏浮层：不能溢出屏幕
+ *
+ * 桌面上这些浮层有固定宽度（模型选择器 520px），在 360–430px 的手机上
+ * 会横向溢出、按钮点不到。统一改成「左右各留 12px，中间自适应」。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  .chat-root .model-picker-v2 {
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-height: min(60vh, 420px);
+  }
+
+  /* 两栏（左侧供应商列表 + 右侧模型列表）在窄屏改上下堆叠，
+     否则每栏不到 150px，模型名全被截断。 */
+  .chat-root .model-picker-v2__columns {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    max-height: min(50vh, 360px);
+  }
+
+  .chat-root .model-picker-v2__providers {
+    border-right: none;
+    border-bottom: 1px solid var(--color-border-secondary);
+    max-height: 96px;
+  }
+
+  .chat-root .slash-menu {
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-height: min(40vh, 300px);
+  }
+
+  /* 居中模态在手机上盈亏失衡：改成贴底，接近原生 sheet，
+     同时顺手避开手势条。 */
+  .ui-dialog-popup {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    transform: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border-bottom: none;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+
+  /* 入场/退场动画要跟着换：原来是从中心缩放，贴底之后应改为向上滑。 */
+  .ui-dialog-popup[data-starting-style],
+  .ui-dialog-popup[data-ending-style] {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* ==========================================================================
+ * 输入卡工具行：不能被长模型名撑破
+ *
+ * 实测 390px 视口下：模型按钮 205px + 权限按钮 77px + 发送 32px = 347px，
+ * 而可用宽度只有 337px —— 溢出 10px，模型名被挤成两行。
+ * 模型名（如 DeepSeek-V4.1-Flash）长度不可控，必须给它设上限并省略中段。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  /* 左右两组各自收缩，让中间空格（justify-content: space-between）来分配余量 */
+  .chat-root .composer__left-tools,
+  .chat-root .composer__right-tools {
+    min-width: 0;
+  }
+
+  .chat-root .composer__right-tools {
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+
+  .chat-root .composer__model-btn {
+    /* 上限按剩余空间给，不写死像素：不同宽度机型都能用 */
+    max-width: 42vw;
+    overflow: hidden;
+  }
+
+  .chat-root .composer__model-btn-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 权限模式标签在窄屏只留图标，文字省掉——
+     完整的四种模式在展开后的面板里仍然可选（那里空间足够）。 */
+  .chat-root .composer__perm-badge-btn span {
+    display: none;
+  }
+
+  .chat-root .composer__perm-badge-btn {
+    padding: 0 8px;
+  }
+}
+
+/* ==========================================================================
+ * 两页壳：列表页（home）与内容页（content）
+ *
+ * 手机上没有「侧栏」，只有两个平级的页面。切换由 #root 外的
+ * .app-shell[data-mobile-page] 控制——页面身份同时写进 history，
+ * 系统返回键因此能回到列表页（见 lib/useMobilePage.ts）。
+ *
+ * 桌面形态不会命中这些规则：整段包在 max-width: 900px 里。
+ * 单靠 JS 判断不够——视口变化与 React 重渲染之间有一帧间隙，
+ * 那一帧若让桌面吃到手机规则，侧栏会瞬间铺满整屏。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  .app-shell[data-mobile-page] {
+    display: block;
+    position: relative;
+    overflow: hidden;
+  }
+}
+
+.mobile-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-bg-layout);
+}
+
+/* 列表页：整页常显，不再是滑入抽屉。
+   必须在窄屏内：这条改写 .app-sidebar 的宽度与定位，
+   若在桌面残留会让侧栏瞬间铺满整屏（实测过）。 */
+@media (max-width: 900px) {
+  .app-shell[data-mobile-page] .mobile-page--home .app-sidebar {
+    position: static;
+    width: 100%;
+    max-width: none;
+    transform: none;
+    box-shadow: none;
+    /* 让侧栏铺满：原本 8px 的外边距在整页形态下是多余的空白 */
+    margin: 0;
+    border-radius: 0;
+  }
+}
+
+/* 内容页：全屏容器 */
+.mobile-page--content {
+  background: var(--color-bg-container);
+}
+
+.mobile-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 4px 0 4px;
+  border-bottom: 1px solid var(--color-border-secondary);
+  background: var(--color-bg-layout);
+}
+
+/* 安全区只在浏览器形态补：App 里 mygo 已把 WebView 让到状态栏下方
+   （见 data-native-safe-area 的说明）。漏掉这一层的表现就是设置页、
+   自动化页顶部凭空多出一条状态栏高度的空白。 */
+@supports (padding: env(safe-area-inset-top)) {
+  html:not([data-native-safe-area]) .mobile-nav {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+.mobile-nav__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mobile-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  /* 返回按钮（.mobile-back-floating）以它为定位基准 */
+  position: relative;
+  /* 底部安全区由各页面自己处理（聊天的输入卡、列表的末行），
+     这里不加 padding，否则会与页面内的避让叠成两层空白。 */
+}
+
+/* --------------------------------------------------------------------------
+ * 聊天视图的返回按钮：浮在 .chat-header 左侧同一行
+ *
+ * 为什么不另起一条导航栏：聊天视图自己的 header 已经有真实会话标题，
+ * 再加一层 45px 的导航就变成 93px 的双层 chrome，手机上浪费得离谱。
+ * 这里用绝对定位把按钮叠进 header 的左侧空白处，标题右移让位。
+ * -------------------------------------------------------------------------- */
+
+.mobile-back-floating {
+  position: absolute;
+  top: env(safe-area-inset-top);
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 48px; /* 与 .chat-header 同高，视觉上是一行 */
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+/* header 里的标题与元信息给按钮让出位置（仅窄屏）。
+   安全区同样只在浏览器形态补——App 里原生层已经让开，
+   再补一次就是聊天页顶部那条大空白（真机实测约 65dp）。 */
+@media (max-width: 900px) {
+  .app-shell[data-mobile-page] .mobile-page--content .chat-header {
+    padding-left: 44px;
+  }
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  @media (max-width: 900px) {
+    html:not([data-native-safe-area])
+      .app-shell[data-mobile-page]
+      .mobile-page--content
+      .chat-header {
+      padding-top: env(safe-area-inset-top);
+      height: calc(48px + env(safe-area-inset-top));
+    }
+  }
+}
+
+/*
+ * 页面切换：只做很短的淡入，不做滑动。
+ *
+ * 为什么不用左右滑：那是「导航栈」的视觉语言，而这两页是平级的
+ * （列表 ↔ 内容）。滑动会让人以为可以继续横滑到第三个页面。
+ * 120ms 足够让切换不显得生硬，又不会让人觉得在等动画。
+ */
+.app-shell[data-mobile-page='content'] .mobile-page--content {
+  animation: mobile-page-in 120ms var(--ease-out);
+}
+
+@keyframes mobile-page-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-mobile-page='content'] .mobile-page--content {
+    animation: none;
+  }
+}
+
+/* 只有当前页面可交互：另一页即便还在 DOM 里也点不到。 */
+.app-shell[data-mobile-page='home'] .mobile-page--content,
+.app-shell[data-mobile-page='content'] .mobile-page--home {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.app-shell[data-mobile-page='home'] .mobile-page--home,
+.app-shell[data-mobile-page='content'] .mobile-page--content {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+/* ==========================================================================
+ * 手机主层做减法
+ *
+ * 对齐 docs/status/android-app-2026-11-28.md §9 与 cindy 手机的同类裁决：
+ * 主层信息量不超过桌面主层，桌面专属入口在窄屏隐藏。
+ *
+ * 隐藏的两个入口及其理由：
+ *   - 终端：依赖物理键盘与鼠标选择，手机上几乎不可用（cindy 手机版
+ *     干脆没有终端）。留着只会让用户点进去退不出来。
+ *   - 右侧面板：宽 420px，在 390px 屏幕上会把聊天区挤成一条缝。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  .chat-header__actions .chat-header__btn {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+ * 主机名行：手机端回答「我连的是哪台电脑」
+ *
+ * 位置在导航最上方（新建任务之上），因为它描述的是**整个连接**，
+ * 而不是某一个操作。桌面端不显示：桌面就跑在那台机器上，
+ * 再说一遍主机名只会占掉一行的垂直空间。
+ *
+ * 这一行是纯展示，不可点（NavRow 传了 disabled），
+ * 所以视觉上要比其他行弱：标题不用正文字色，右侧是一个静态标记。
+ * ========================================================================== */
+
+@media (max-width: 900px) {
+  .app-sidebar__host {
+    margin-bottom: 2px;
+    /* 不可点：不抢焦点、不给按压反馈（它本来也不会触发 onClick） */
+    cursor: default;
+  }
+
+  .app-sidebar__host .ui-nav-row__title {
+    font-weight: 500;
+    color: var(--color-text-secondary);
+  }
+
+  .app-sidebar__host-badge {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--color-text-secondary);
+    background: var(--color-fill-secondary);
+  }
+}
+
+/* ==========================================================================
+ * 连接状态横幅
+ *
+ * 叠在内容之上而不是挤占布局：它一出现就推开内容会让整页文字跳一下，
+ * 那比断线本身更烦人。pointer-events: none 保证它永远不挡操作。
+ *
+ * 位置在顶部安全区之下、页面 header 之上，宽度自适应但不超过一屏减去边距。
+ * ========================================================================== */
+
+.connection-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 999px;
+  background: var(--color-bg-container);
+  box-shadow: var(--shadow-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  /* 不挡点击：横幅只做通知，任何操作都该穿透到底下的界面 */
+  pointer-events: none;
+  animation: connection-banner-in 160ms var(--ease-out);
+}
+
+/* 离线用警示色：它不是「等一下就好」，而是要用户注意的状态 */
+.connection-banner[data-state='offline'] {
+  color: var(--color-text);
+  border-color: var(--color-warning, var(--color-border-secondary));
+}
+
+.connection-banner__spin {
+  flex: none;
+  animation: connection-banner-spin 900ms linear infinite;
+}
+
+@keyframes connection-banner-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes connection-banner-in {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* 减少动态偏好下不转圈：图标本身已经能表达状态 */
+@media (prefers-reduced-motion: reduce) {
+  .connection-banner__spin { animation: none; }
+  .connection-banner { animation: none; }
+}

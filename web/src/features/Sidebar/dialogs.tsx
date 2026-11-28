@@ -89,3 +89,77 @@ export function ProjectFormDialog({
     </FormDialog>
   );
 }
+
+interface BuddyFormDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSubmit: (name: string, description: string) => Promise<void>;
+}
+
+/** 新建伙伴：名字必填，简介可选。创建成功后由调用方打开它的主会话。 */
+export function BuddyFormDialog({ open, onOpenChange, onSubmit }: BuddyFormDialogProps) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName('');
+    setDescription('');
+    setBusy(false);
+    setError(null);
+  }, [open]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('请输入伙伴名字');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(trimmed, description.trim());
+      onOpenChange(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建伙伴失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <FormDialog
+      description="伙伴有自己的项目、记忆与技能；创建后会自动开一条长期会话。"
+      error={error}
+      open={open}
+      submitLabel="创建"
+      submitting={busy}
+      title="新建伙伴"
+      onOpenChange={onOpenChange}
+      onSubmit={handleSubmit}
+    >
+      <label className="ui-field">
+        <span className="ui-field__label">名字</span>
+        <input
+          autoFocus
+          className="ui-input"
+          placeholder="例如 小满"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <label className="ui-field">
+        <span className="ui-field__label">简介（可选）</span>
+        <input
+          className="ui-input"
+          placeholder="它负责什么、怎么和你相处"
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </label>
+    </FormDialog>
+  );
+}

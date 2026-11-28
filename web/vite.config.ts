@@ -21,7 +21,9 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../internal/web/static',
+    // 产物落在 internal/webstatic/static：那个包只做 embed + 静态托管，
+    // 不依赖业务代码，WebView 宿主与 HTTP API 服务共用同一份。
+    outDir: '../internal/webstatic/static',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1600,
     rollupOptions: {

@@ -2,7 +2,10 @@ import {
   AttachmentMeta,
   AutomationCreateOptions,
   AutomationItem,
+  AutomationRun,
   AutomationStatus,
+  AutomationUpdateOptions,
+  BuddyProfile,
   EffectivePlugin,
   FileNode,
   GitDiffResponse,
@@ -11,6 +14,9 @@ import {
   MemoryDetail,
   MemoryFileInfo,
   ModelsResponse,
+  OffPeakCreateOptions,
+  OffPeakStatus,
+  OffPeakTask,
   PluginDiagnosticItem,
   PluginMarketplacesResponse,
   ProjectItem,
@@ -25,8 +31,15 @@ import {
   UsageSnapshot,
   UserInstructions,
 } from '../types';
+import { BASE_PATH } from '../lib/basePath';
 
-const BASE_URL = '';
+/**
+ * API 基址。
+ *
+ * 与图片等静态资源共用同一个前缀来源（见 lib/basePath.ts）：远程模式下
+ * 二者都必须带 `/c/<cap>/`，否则同样 404。分开维护会漂移。
+ */
+const BASE_URL = BASE_PATH;
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -93,6 +106,19 @@ export const api = {
   async deleteProject(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  // 伙伴（主助手）
+  async getBuddies(): Promise<BuddyProfile[]> {
+    const res = await request<{ buddies: BuddyProfile[] }>('/api/buddies');
+    return res.buddies || [];
+  },
+
+  async createBuddy(name: string, description?: string): Promise<BuddyProfile> {
+    return request<BuddyProfile>('/api/buddies', {
+      method: 'POST',
+      body: JSON.stringify({ name, description: description || '' }),
     });
   },
 
@@ -257,20 +283,42 @@ export const api = {
     return request<any>('/api/config');
   },
 
+  // 7.5 系统信息：手机端靠 hostname 显示「连的是哪台电脑」。
+  //
+  // 只取需要的字段而不是整份 /api/system：响应里有内存/协程数这类
+  // 诊断数据，界面不用，也不必让它们进缓存。
+  async getSystemHostname(): Promise<string> {
+    try {
+      const info = await request<{ hostname?: string }>('/api/system');
+      return info.hostname || '';
+    } catch {
+      // 取不到主机名不该让界面报错：它是展示信息，不是功能依赖。
+      return '';
+    }
+  },
+
   // 8. 使用量聚合统计 (v1.4)
   async getUsage(range: '7d' | '30d' | 'all' = '7d'): Promise<UsageSnapshot> {
     return request<UsageSnapshot>(`/api/usage?range=${range}`);
   },
 
   // 9. 计划与自动化任务 (v1.4)
-  async getAutomations(): Promise<AutomationItem[]> {
-    const res = await request<{ automations: AutomationItem[] }>('/api/automations');
+  async getAutomations(workspacePath?: string): Promise<AutomationItem[]> {
+    const qs = workspacePath ? `?workspace_path=${encodeURIComponent(workspacePath)}` : '';
+    const res = await request<{ automations: AutomationItem[] }>(`/api/automations${qs}`);
     return res.automations || [];
   },
 
   async createAutomation(opts: AutomationCreateOptions): Promise<AutomationItem> {
     return request<AutomationItem>('/api/automations', {
       method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  async updateAutomation(id: string, opts: AutomationUpdateOptions): Promise<AutomationItem> {
+    return request<AutomationItem>(`/api/automations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(opts),
     });
   },
@@ -282,8 +330,76 @@ export const api = {
     );
   },
 
+  /** 立即运行：独立 manual run，不改变原定时计划、不消耗有限次数额度。 */
+  async runAutomationNow(id: string): Promise<{ ok: boolean; id: string }> {
+    return request<{ ok: boolean; id: string }>(
+      `/api/automations/${encodeURIComponent(id)}/run`,
+      { method: 'POST', body: '{}' }
+    );
+  },
+
+  /** 失败任务重排（仅 failed 允许；completed 是有限计划的自然终态）。 */
+  async restartAutomation(id: string): Promise<AutomationItem> {
+    return request<AutomationItem>(`/api/automations/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  async getAutomationRuns(id: string): Promise<AutomationRun[]> {
+    const res = await request<{ runs: AutomationRun[] }>(
+      `/api/automations/${encodeURIComponent(id)}/runs`
+    );
+    return res.runs || [];
+  },
+
   async deleteAutomation(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/automations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // ---- 闲时任务（独立领域，不占定时任务的 20 条名额） ----
+
+  async getOffPeakTasks(workspacePath?: string): Promise<OffPeakTask[]> {
+    const qs = workspacePath ? `?workspace_path=${encodeURIComponent(workspacePath)}` : '';
+    const res = await request<{ tasks: OffPeakTask[] }>(`/api/offpeak/tasks${qs}`);
+    return res.tasks || [];
+  },
+
+  async createOffPeakTask(
+    opts: OffPeakCreateOptions
+  ): Promise<{ task: OffPeakTask; queuePosition: number }> {
+    return request<{ task: OffPeakTask; queuePosition: number }>('/api/offpeak/tasks', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  /** 手动消费队首闲时任务（自动消费只在没有用户轮次时进行）。 */
+  async runNextOffPeak(): Promise<{ ok: boolean; task: OffPeakTask | null; message?: string }> {
+    return request<{ ok: boolean; task: OffPeakTask | null; message?: string }>(
+      '/api/offpeak/tasks/run-next',
+      { method: 'POST', body: '{}' }
+    );
+  },
+
+  async cancelOffPeakTask(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/offpeak/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  async toggleOffPeakTask(id: string): Promise<{ id: string; status: OffPeakStatus }> {
+    return request<{ id: string; status: OffPeakStatus }>(
+      `/api/offpeak/tasks/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST', body: '{}' }
+    );
+  },
+
+  async deleteOffPeakTask(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/offpeak/tasks/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
   },
@@ -325,6 +441,19 @@ export const api = {
     return request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`);
   },
 
+  async setSkillEnabled(name: string, enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> {
+    return request<{ ok: boolean; enabled: boolean }>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  async deleteSkill(name: string): Promise<{ ok: boolean; name: string }> {
+    return request<{ ok: boolean; name: string }>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    });
+  },
+
   async getUserInstructions(): Promise<UserInstructions> {
     return request<UserInstructions>('/api/settings/user-instructions');
   },
@@ -342,6 +471,33 @@ export const api = {
   async getMcpServers(): Promise<MCPServerView[]> {
     const res = await request<{ servers: MCPServerView[] }>('/api/mcp/servers');
     return res.servers || [];
+  },
+
+  async saveMcpServer(name: string, server: Record<string, unknown>): Promise<{ ok: boolean; name: string }> {
+    return request<{ ok: boolean; name: string }>('/api/mcp/servers', {
+      method: 'PUT',
+      body: JSON.stringify({ name, server }),
+    });
+  },
+
+  async deleteMcpServer(name: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/mcp/servers?name=${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async testMcpServer(server: Record<string, unknown>): Promise<{ ok: boolean; tools?: string[]; error?: string }> {
+    return request<{ ok: boolean; tools?: string[]; error?: string }>('/api/mcp/servers/test', {
+      method: 'POST',
+      body: JSON.stringify({ server }),
+    });
+  },
+
+  async reconnectMcpServer(name: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/mcp/servers/reconnect', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
   },
 
   // 13. 多模态附件上传 (v1.2)
@@ -446,7 +602,7 @@ export const api = {
     onEvent: (event: TurnEvent) => void,
     onError?: (err: any) => void
   ): () => void {
-    const url = `/api/sessions/${encodeURIComponent(sessionId)}/events?fromSeq=${fromSeq}`;
+    const url = `${BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/events?fromSeq=${fromSeq}`;
     const eventSource = new EventSource(url);
 
     const handleMessage = (e: MessageEvent) => {
@@ -478,6 +634,9 @@ export const api = {
       // 压缩提示：服务端以 context.compacted 作为自定义 SSE 事件名推送。
       // 不加进白名单会被浏览器静默丢弃，用户就看不到「这里压缩过」。
       'context.compacted',
+      // 记忆召回：服务端在每轮开头推一条，说明这一轮带上了哪些记忆。
+      // 属于纯提示事件，漏掉不影响对话，但手机上看不到「它想起了什么」。
+      'memory.recalled',
     ];
 
     for (const evType of KNOWN_EVENT_TYPES) {
@@ -490,6 +649,50 @@ export const api = {
 
     return () => {
       for (const evType of KNOWN_EVENT_TYPES) {
+        eventSource.removeEventListener(evType, handleMessage as EventListener);
+      }
+      eventSource.close();
+    };
+  },
+
+  // 17. 跨会话关注事件订阅（浏览器通知的事实来源）
+  //
+  // 与会话级 subscribeEvents 的区别：那条只覆盖当前显示会话，
+  // 收不到「别的会话跑完了」；这条推所有会话的终态与三类交互请求。
+  // 不传 fromSeq：跨会话事件没有统一序号基准，重连后需要的状态从会话列表取。
+  subscribeNotableEvents(
+    onEvent: (event: TurnEvent) => void,
+    onError?: (err: any) => void
+  ): () => void {
+    const eventSource = new EventSource(`${BASE_URL}/api/notable-events`);
+
+    const handleMessage = (e: MessageEvent) => {
+      try {
+        onEvent(JSON.parse(e.data) as TurnEvent);
+      } catch (err) {
+        console.error('Failed to parse notable event data', err, e.data);
+      }
+    };
+
+    eventSource.onmessage = handleMessage;
+    // 与服务端 keep-alive 心跳区分：真实事件都带自定义 event 名，
+    // 必须逐个注册监听，否则浏览器会静默丢弃（同 subscribeEvents 的坑）。
+    const NOTABLE_EVENT_TYPES = [
+      'turn.finished',
+      'permission.asked',
+      'question.asked',
+      'plan.approval.asked',
+    ];
+    for (const evType of NOTABLE_EVENT_TYPES) {
+      eventSource.addEventListener(evType, handleMessage as EventListener);
+    }
+
+    eventSource.onerror = (e) => {
+      if (onError) onError(e);
+    };
+
+    return () => {
+      for (const evType of NOTABLE_EVENT_TYPES) {
         eventSource.removeEventListener(evType, handleMessage as EventListener);
       }
       eventSource.close();

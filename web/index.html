@@ -4,7 +4,23 @@
     <meta charset="UTF-8" />
     <link rel="icon" href="/cofellow-icon.svg" type="image/svg+xml" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      viewport-fit=cover：让页面铺到刘海与手势条下面，安全区交给 CSS env() 处理。
+      不加它时 iOS 会自己在上下留白，与我们的布局叠成两层空白。
+
+      interactive-widget=resizes-content：软键盘弹出时收缩**布局视口**而不是
+      盖在内容上。没有它，iOS Safari 上输入框会被键盘压住看不见
+      （Android WebView 一般自己处理，但声明了也无害）。
+    -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <!-- 状态栏/工具栏配色。值由下面的脚本按**实际主题**写入：
+         本应用允许用户手动覆盖系统偏好（localStorage 的 cofellow_theme），
+         所以不能用 media="(prefers-color-scheme: dark)" 静默判断，
+         那样手动选深色时状态栏会是浅色。 -->
+    <meta name="theme-color" content="#f8f8f8" />
     <title>CoFellow</title>
     <script>
       try {
@@ -16,6 +32,9 @@
               ? 'dark'
               : 'light';
         document.documentElement.dataset.theme = theme;
+        // 与 tokens.css 的 --color-bg-layout 保持一致：状态栏与页面同色。
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute('content', theme === 'dark' ? '#000000' : '#f8f8f8');
       } catch (error) {}
     </script>
   </head>

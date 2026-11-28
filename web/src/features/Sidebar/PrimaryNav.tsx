@@ -1,6 +1,8 @@
-import { BarChart3, Brain, CalendarClock, SquarePen, Store } from 'lucide-react';
+import { BarChart3, Brain, CalendarClock, Laptop, SquarePen, Store } from 'lucide-react';
 import type { AppView } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
 import { shortcutLabel } from '../../lib/format';
+import { useIsMobile } from '../../lib/useMediaQuery';
 import { NavRow } from '../../ui/primitives';
 
 interface PrimaryNavProps {
@@ -17,8 +19,27 @@ const VIEW_ITEMS: Array<{ view: AppView; label: string; icon: typeof BarChart3 }
 ];
 
 export function PrimaryNav({ activeView, onNavigate, onNewTask }: PrimaryNavProps) {
+  const hostname = useAppStore((state) => state.hostname);
+  const isMobile = useIsMobile();
+
   return (
     <nav className="app-sidebar__nav">
+      {/*
+        手机端在导航最上方显示主机名，用来回答「我现在连的是哪台电脑」。
+        手机上可能同时配了多台桌面，而列表页没有任何其他地方能区分它们；
+        桌面端不需要——它本来就跑在那台机器上。
+        主机名取不到（老版本后端 / 离线无缓存）时整行不渲染，而不是显示
+        「未知主机」：一行占位文字比不显示更容易让人以为连错了机器。
+      */}
+      {isMobile && hostname && (
+        <NavRow
+          className="app-sidebar__host"
+          disabled
+          icon={<Laptop size={18} strokeWidth={1.75} />}
+          meta={<span className="app-sidebar__host-badge">已连接</span>}
+          title={hostname}
+        />
+      )}
       <NavRow
         icon={<SquarePen size={18} strokeWidth={1.75} />}
         meta={<span className="ui-kbd">{shortcutLabel('N')}</span>}

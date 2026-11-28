@@ -1,6 +1,7 @@
 import { Moon, Settings, Sun } from 'lucide-react';
 import type { AppView } from '../../store/useAppStore';
 import { useAppStore } from '../../store/useAppStore';
+import { assetUrl } from '../../lib/basePath';
 import { IconButton } from '../../ui/primitives';
 
 interface SidebarFooterProps {
@@ -21,7 +22,7 @@ export function SidebarFooter({ activeView, onNavigate }: SidebarFooterProps) {
           type="button"
           onClick={() => onNavigate('chat')}
         >
-          <img alt="" height={24} src="/cofellow-icon.svg" width={24} />
+          <img alt="" height={24} src={assetUrl('/cofellow-icon.svg')} width={24} />
           <span className="app-sidebar__brand-text">
             <span className="app-sidebar__brand-name">CoFellow</span>
             <span className="app-sidebar__brand-sub">本地工作区</span>

@@ -1,5 +1,7 @@
 import clsx from 'clsx';
 
+import { assetUrl } from '../lib/basePath';
+
 export interface ProductAvatarProps {
   size?: number;
   className?: string;
@@ -15,7 +17,9 @@ export function ProductAvatar({ size = 28, className }: ProductAvatarProps) {
       className={clsx('product-avatar', className)}
       style={{ width: size, height: size, borderRadius: size >= 48 ? 12 : 8 }}
     >
-      <img alt="CoFellow" draggable={false} src="/cofellow-icon.svg" />
+      {/* 用 assetUrl 而不是写死 `/cofellow-icon.svg`：远程模式下页面在
+          `/c/<cap>/`，单斜杠路径会被解析成站点根，图片 404。 */}
+      <img alt="CoFellow" draggable={false} src={assetUrl('/cofellow-icon.svg')} />
     </span>
   );
 }

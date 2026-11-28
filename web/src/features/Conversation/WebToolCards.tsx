@@ -61,6 +61,7 @@ function hostOf(url: string): string {
 }
 
 export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
+  const [expanded, setExpanded] = useState(false);
   const input = (tool.input ?? {}) as Record<string, unknown>;
   const query = typeof input.query === 'string' ? input.query : '';
   const parsed = parseWebSearchOutput(query, tool.err || tool.output || '');
@@ -72,6 +73,9 @@ export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
         : parsed.notice
           ? '未返回结果'
           : '完成';
+  // 候选列表默认收起：一次搜索常有 5–10 条，全铺开会把聊天流挤满。
+  // 零结果的 notice 不参与折叠——那是用户唯一能看到的失败原因。
+  const hasCandidates = parsed.candidates.length > 0;
 
   return (
     <div className="chat-web-card">
@@ -80,17 +84,28 @@ export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
         <span className="chat-web-card__title">联网搜索</span>
         <span className="chat-web-card__target">{parsed.query || '联网搜索'}</span>
         {parsed.source && <span className="chat-web-card__tag">{parsed.source}</span>}
-        {parsed.candidates.length > 0 && (
+        {hasCandidates && (
           <span className="chat-web-card__meta">{parsed.candidates.length} 条</span>
         )}
         <span className="chat-web-card__tag" data-status={tool.status}>
           {status}
         </span>
+        {hasCandidates && (
+          <button
+            aria-expanded={expanded}
+            className="chat-web-card__toggle"
+            type="button"
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? '收起' : '展开'}
+            <ChevronRight className="chat-web-card__chevron" data-open={expanded} size={12} />
+          </button>
+        )}
       </div>
-      {parsed.notice && parsed.candidates.length === 0 && (
+      {parsed.notice && !hasCandidates && (
         <p className="chat-web-card__notice">{parsed.notice}</p>
       )}
-      {parsed.candidates.length > 0 && (
+      {expanded && hasCandidates && (
         <ol className="chat-web-card__results">
           {parsed.candidates.map((candidate, index) => (
             <li key={`${candidate.url}-${index}`}>

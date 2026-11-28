@@ -527,7 +527,6 @@ const CreateAutomationModal: React.FC<{
   const [recurring, setRecurring] = useState(true);
   const [intervalMinutes, setIntervalMinutes] = useState(1440);
   const [maxRuns, setMaxRuns] = useState(0);
-  const [permissionMode, setPermissionMode] = useState('guarded');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -538,15 +537,26 @@ const CreateAutomationModal: React.FC<{
     }
     setSubmitting(true);
     setError(null);
-    const opts: AutomationCreateOptions = {
-      title: title.trim(),
-      prompt: prompt.trim(),
-      recurring,
-      interval_minutes: recurring ? intervalMinutes : 0,
-      delay_minutes: recurring ? 0 : intervalMinutes,
-      max_runs: maxRuns,
-      permission_mode: permissionMode,
-    };
+    // 周期执行发 interval_unit + interval（后端 createAutomationRequest 只认这一对，
+    // internal/web/handlers_automation.go:19-32）；延迟一次发 delay_minutes。
+    // 权限模式不在这里传：它是授权边界，服务端从目标会话或全局配置注入
+    // （见 web/src/types/index.ts 对 AutomationCreateOptions 的说明）。
+    const opts: AutomationCreateOptions = recurring
+      ? {
+          title: title.trim(),
+          prompt: prompt.trim(),
+          recurring: true,
+          interval_unit: 'minute',
+          interval: intervalMinutes,
+          max_runs: maxRuns,
+        }
+      : {
+          title: title.trim(),
+          prompt: prompt.trim(),
+          recurring: false,
+          delay_minutes: intervalMinutes,
+          // 一次性任务跑完就结束，max_runs 对它没有意义，不传。
+        };
     try {
       const item = await api.createAutomation(opts);
       onCreated(item);
@@ -638,27 +648,23 @@ const CreateAutomationModal: React.FC<{
             />
           </Field>
 
-          <Field label="最大次数 (0=不限)" style={{ flex: 1, minWidth: 120 }}>
-            <input
-              type="number"
-              value={maxRuns}
-              min={0}
-              onChange={(e) => setMaxRuns(Math.max(0, Number(e.target.value) || 0))}
-              style={inputStyle}
-            />
-          </Field>
+          {/* 最大次数只对周期任务有意义：一次性任务跑完即结束。 */}
+          {recurring && (
+            <Field label="最大次数 (0=不限)" style={{ flex: 1, minWidth: 120 }}>
+              <input
+                type="number"
+                value={maxRuns}
+                min={0}
+                onChange={(e) => setMaxRuns(Math.max(0, Number(e.target.value) || 0))}
+                style={inputStyle}
+              />
+            </Field>
+          )}
         </div>
 
         <Field label="权限模式">
-          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            {['guarded', 'plan', 'yolo'].map((mode) => (
-              <ModeButton
-                key={mode}
-                active={permissionMode === mode}
-                onClick={() => setPermissionMode(mode)}
-                label={mode}
-              />
-            ))}
+          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', lineHeight: 1.6 }}>
+            由服务端按目标会话或全局配置决定，不在此处设置。
           </div>
         </Field>
 

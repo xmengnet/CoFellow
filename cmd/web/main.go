@@ -4,17 +4,20 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"syscall"
 	"time"
 
 	"zcode-go/internal/config"
-	"zcode-go/internal/web"
+	"zcode-go/internal/logging"
+	"zcode-go/internal/webapi"
 )
 
 const (
@@ -37,7 +40,7 @@ func defaultPort() int {
 			return p
 		}
 	}
-	return web.DefaultPort
+	return webapi.DefaultPort
 }
 
 func main() {
@@ -48,6 +51,20 @@ func main() {
 	openFlag := flag.Bool("open", true, "启动后自动在默认浏览器中打开页面")
 	flag.Parse()
 
+	// 内核结算日志落到 ~/.cofellow/logs；终端仍保留原有的彩色启动输出，
+	// 标准库 log 不重定向（web 端通常在前台跑，stderr 有人看）。
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	// 标准库 log 同时落文件与 stderr：前台运行时行为不变，事后还能回查。
+	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
+	logging.New("web").Info("server.started", "Web server starting", logging.Fields{
+		Context: map[string]any{
+			"host":      *hostFlag,
+			"port":      *portFlag,
+			"workspace": *wsFlag,
+		},
+	})
+
 	fmt.Printf("%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 	fmt.Printf("%s🌐 %s Web Server - AI Coding Partner%s\n", colorBold, config.AppName, colorReset)
 	fmt.Printf("   Pure Go Native | Port: %d | CGO_ENABLED=0\n", *portFlag)
@@ -56,7 +73,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	server, err := web.NewServer(ctx, web.ServerConfig{
+	server, err := webapi.NewServer(ctx, webapi.ServerConfig{
 		Host:          *hostFlag,
 		Port:          *portFlag,
 		WorkspacePath: *wsFlag,

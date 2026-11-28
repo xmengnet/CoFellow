@@ -20,22 +20,27 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { AttachmentMeta } from '../../types';
+import { AttachmentMeta, ReasoningMode } from '../../types';
 import { api } from '../../services/api';
 import { toast } from '../../ui/primitives';
 
 const REASONING_LABELS: Record<string, string> = {
   none: '关闭',
+  minimal: '极低',
   low: '低',
   medium: '中',
   high: '高',
   xhigh: '极高',
+  max: '最高',
   ultra: '极高',
+  enabled: '开启',
+  on: '开启',
+  true: '开启',
   default: '自动',
 };
 
 function reasoningLabel(level: string): string {
-  return REASONING_LABELS[level] || level;
+  return REASONING_LABELS[level?.toLowerCase?.()] || level;
 }
 
 function formatBytes(bytes: number): string {
@@ -307,6 +312,42 @@ export const ChatInput: React.FC = () => {
     return list;
   }, [currentModel]);
 
+  // 能力形态：优先用后端给的值；缺省时按档位回推，保证旧数据也能正确渲染。
+  // 这个回推与 Go 侧 config.EffectiveReasoningMode 判定一致，两端口径必须相同，
+  // 否则同一模型会在桌面端显示滑杆、在手机上显示开关。
+  const reasoningMode = useMemo<ReasoningMode>(() => {
+    const explicit = currentModel?.reasoningMode;
+    if (explicit) return explicit;
+    if (availableLevels.length === 0) return 'none';
+    const has = (v: string) => availableLevels.some((l) => l.toLowerCase() === v);
+    if (availableLevels.length === 2 && has('none') && (has('enabled') || has('on') || has('true'))) {
+      return 'toggle';
+    }
+    if (availableLevels.length === 1 && (has('enabled') || has('on') || has('true'))) {
+      return 'always';
+    }
+    return 'levels';
+  }, [currentModel, availableLevels]);
+
+  // toggle 形态没有可调强度：滑杆换两态开关，Ctrl+T 只切换开/关。
+  const isToggle = reasoningMode === 'toggle';
+  const isReadOnlyMode = reasoningMode === 'always' || reasoningMode === 'none';
+  const canAdjustReasoning = availableLevels.length > 0 && !isReadOnlyMode;
+  // toggle 的「开启」值：不同后端写法不一，统一按 none 之外的第一个值取。
+  const toggleOffLevel = useMemo(
+    () => availableLevels.find((l) => l.toLowerCase() === 'none') || availableLevels[0] || '',
+    [availableLevels]
+  );
+  const toggleOnLevel = useMemo(
+    () =>
+      availableLevels.find((l) => !['none', 'off', 'disabled'].includes(l.toLowerCase())) ||
+      availableLevels[availableLevels.length - 1] ||
+      '',
+    [availableLevels]
+  );
+  const reasoningEnabled =
+    currentReasoning !== '' && !['none', 'off', 'disabled'].includes(currentReasoning.toLowerCase());
+
   const currentProvider =
     modelsData?.providers.find((provider) => provider.id === currentProviderId) ||
     modelsData?.providers.find((provider) =>
@@ -322,6 +363,18 @@ export const ChatInput: React.FC = () => {
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
+        // toggle 形态只切换开/关，不做循环：在「关闭/开启」两态之间轮转
+        // 与「循环到下一个档位」在当前只有两个值时的效果一样，
+        // 但语义上更明确——用户按 Ctrl+T 期待的是翻开关，不是换档。
+        if (isToggle && currentProvider && currentModelId) {
+          const nextLevel = reasoningEnabled ? toggleOffLevel : toggleOnLevel;
+          if (isDraft) {
+            setDraftExecution({ reasoningLevel: nextLevel });
+          } else if (activeSessionId) {
+            void switchSessionModel(currentProvider.id, currentModelId, nextLevel);
+          }
+          return;
+        }
         if (availableLevels.length > 0 && currentProvider && currentModelId) {
           const curIdx = availableLevels.indexOf(currentReasoning);
           const nextIdx = (curIdx + 1) % availableLevels.length;
@@ -336,7 +389,11 @@ export const ChatInput: React.FC = () => {
     };
     window.addEventListener('keydown', handleGlobalShortcuts);
     return () => window.removeEventListener('keydown', handleGlobalShortcuts);
-  }, [availableLevels, currentProvider, currentModelId, currentReasoning, switchSessionModel, isDraft, activeSessionId, setDraftExecution]);
+  }, [
+    availableLevels, currentProvider, currentModelId, currentReasoning, switchSessionModel,
+    isDraft, activeSessionId, setDraftExecution,
+    isToggle, reasoningEnabled, toggleOffLevel, toggleOnLevel,
+  ]);
 
   // 当前权限模式
   const currentPermissionMode =
@@ -561,56 +618,109 @@ export const ChatInput: React.FC = () => {
               </div>
             </div>
 
-            {/* 思考强度滑杆（对齐图五：粗滑轨 + 准确等级刻度分割点 + 纯白大滑块） */}
+            {/* 思考控制面板：按能力形态换控件。
+                levels / budget → 滑杆；toggle → 两态开关；always → 只读说明。
+                统一用滑杆会让只能开关的模型看起来「可调强度」，
+                用户切到最高档却只是把它打开而已。 */}
             {availableLevels.length > 0 && currentProvider && currentModelId && (
               <div className="model-picker-v2__reasoning-panel">
                 <div className="model-picker-v2__reasoning-head">
                   <div className="model-picker-v2__reasoning-title-group">
-                    <span className="model-picker-v2__reasoning-title">思考强度</span>
+                    <span className="model-picker-v2__reasoning-title">
+                      {isToggle ? '思考' : '思考强度'}
+                    </span>
                     <span className="model-picker-v2__reasoning-current">
-                      {reasoningLabel(currentReasoning || availableLevels[0])}
+                      {isToggle
+                        ? reasoningEnabled
+                          ? '开启'
+                          : '关闭'
+                        : reasoningLabel(currentReasoning || availableLevels[0])}
                     </span>
                   </div>
-                  <span className="model-picker-v2__reasoning-badge">Ctrl+T</span>
+                  {canAdjustReasoning && (
+                    <span className="model-picker-v2__reasoning-badge">Ctrl+T</span>
+                  )}
                 </div>
-                <div className="model-picker-v2__slider-wrap">
-                  <div
-                    ref={sliderTrackRef}
-                    className="model-picker-v2__slider-track"
-                    onClick={handleSliderClick}
-                    title="点击或拖动调整思考强度（Ctrl+T 循环切换）"
-                  >
-                    <div
-                      className="model-picker-v2__slider-progress"
-                      style={{
-                        width: `${thumbPercentage}%`,
-                        background:
-                          thumbPercentage <= 0
-                            ? 'transparent'
-                            : thumbPercentage <= 50
-                            ? '#22c55e'
-                            : 'linear-gradient(90deg, #22c55e 0%, #06b6d4 50%, #3b82f6 100%)',
-                      }}
-                    />
-                    {availableLevels.map((lvl, idx) => {
-                      const pct =
-                        availableLevels.length > 1
-                          ? (idx / (availableLevels.length - 1)) * 100
-                          : 100;
+
+                {/* always：只读，不给控件。给控件会让用户以为能关掉。 */}
+                {reasoningMode === 'always' && (
+                  <div className="model-picker-v2__reasoning-note">
+                    该模型始终思考，无法关闭或调节强度
+                  </div>
+                )}
+
+                {/* toggle：两态开关（复用滑杆的配色体系，不引入第二套视觉语言）。 */}
+                {isToggle && availableLevels.length > 0 && (
+                  <div className="model-picker-v2__toggle-wrap">
+                    {[toggleOffLevel, toggleOnLevel].map((lvl) => {
+                      if (!lvl) return null;
+                      const on =
+                        reasoningEnabled
+                          ? lvl !== toggleOffLevel
+                          : lvl === toggleOffLevel;
                       return (
-                        <div
+                        <button
                           key={lvl}
-                          className="model-picker-v2__slider-tick"
-                          style={{ left: `${pct}%` }}
-                        />
+                          type="button"
+                          className="model-picker-v2__toggle-segment"
+                          data-active={on || undefined}
+                          onClick={() => {
+                            if (on) return;
+                            if (isDraft) {
+                              setDraftExecution({ reasoningLevel: lvl });
+                            } else if (activeSessionId) {
+                              void switchSessionModel(currentProvider.id, currentModelId, lvl);
+                            }
+                          }}
+                        >
+                          {lvl === toggleOffLevel ? '关闭' : '开启'}
+                        </button>
                       );
                     })}
-                    <div
-                      className="model-picker-v2__slider-thumb"
-                      style={{ left: `${thumbPercentage}%` }}
-                    />
                   </div>
-                </div>
+                )}
+
+                {/* levels / budget：滑杆。单档没有可调范围，不画（避免假装可调）。 */}
+                {!isToggle && reasoningMode !== 'always' && availableLevels.length > 1 && (
+                  <div className="model-picker-v2__slider-wrap">
+                    <div
+                      ref={sliderTrackRef}
+                      className="model-picker-v2__slider-track"
+                      onClick={handleSliderClick}
+                      title="点击或拖动调整思考强度（Ctrl+T 循环切换）"
+                    >
+                      <div
+                        className="model-picker-v2__slider-progress"
+                        style={{
+                          width: `${thumbPercentage}%`,
+                          background:
+                            thumbPercentage <= 0
+                              ? 'transparent'
+                              : thumbPercentage <= 50
+                              ? '#22c55e'
+                              : 'linear-gradient(90deg, #22c55e 0%, #06b6d4 50%, #3b82f6 100%)',
+                        }}
+                      />
+                      {availableLevels.map((lvl, idx) => {
+                        const pct =
+                          availableLevels.length > 1
+                            ? (idx / (availableLevels.length - 1)) * 100
+                            : 100;
+                        return (
+                          <div
+                            key={lvl}
+                            className="model-picker-v2__slider-tick"
+                            style={{ left: `${pct}%` }}
+                          />
+                        );
+                      })}
+                      <div
+                        className="model-picker-v2__slider-thumb"
+                        style={{ left: `${thumbPercentage}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

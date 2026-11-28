@@ -1,0 +1,124 @@
+package webstatic
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestHandlerExternalDir 验证外部目录优先于内嵌产物，且带 SPA 回退。
+func TestHandlerExternalDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>external</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "app-abc.js"), []byte("console.log(1)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Handler(Options{Dir: dir})
+
+	t.Run("root serves index", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "external") {
+			t.Fatalf("root = %d %q", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("unknown extensionless path falls back to index", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/some/spa/route", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "external") {
+			t.Fatalf("spa fallback = %d %q", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("index Cache-Control = %q, want no-cache", got)
+		}
+	})
+
+	t.Run("missing asset 404s instead of returning html", func(t *testing.T) {
+		// 带扩展名的缺失文件不能回落：脚本拿到 HTML 只会让浏览器
+		// 报 "Unexpected token '<'"，比 404 难查得多。
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("missing asset = %d, want 404", rec.Code)
+		}
+	})
+
+	t.Run("hashed asset is long cached", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("asset = %d", rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+			t.Errorf("asset Cache-Control = %q, want immutable", got)
+		}
+	})
+}
+
+// TestHandlerNotBuilt 验证产物缺失时给出提示页而不是 404/500。
+func TestHandlerNotBuilt(t *testing.T) {
+	// 目录不存在：既没有外部产物，内嵌产物也只有 .gitkeep。
+	h := Handler(Options{Dir: filepath.Join(t.TempDir(), "nope")})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("not-built status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "前端尚未构建") {
+		t.Fatalf("not-built body = %q", rec.Body.String())
+	}
+}
+
+// TestHandlerDirWithoutIndexFallsBack 验证「只有资源没有入口」的目录不算可用产物。
+//
+// 只有 assets/ 而没有 index.html 的目录会白屏，必须回落到内嵌产物或提示页。
+func TestHandlerDirWithoutIndexFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "a.js"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Options{Dir: dir, NotFoundBody: "<html>custom-not-built</html>"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), "custom-not-built") {
+		t.Fatalf("body = %q, want the not-built page", rec.Body.String())
+	}
+}
+
+// TestHandlerEmptyDirFallsBack 验证空目录不算可用产物。
+func TestHandlerEmptyDirFallsBack(t *testing.T) {
+	h := Handler(Options{Dir: t.TempDir(), NotFoundBody: "<html>custom-not-built</html>"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), "custom-not-built") {
+		t.Fatalf("body = %q, want the not-built page", rec.Body.String())
+	}
+}
+
+// TestHandlerEnvDir 验证环境变量作为 Dir 的兜底来源。
+func TestHandlerEnvDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>from-env</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvDir, dir)
+
+	rec := httptest.NewRecorder()
+	Handler(Options{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), "from-env") {
+		t.Fatalf("body = %q, want env dir content", rec.Body.String())
+	}
+}

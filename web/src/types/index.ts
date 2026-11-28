@@ -35,6 +35,19 @@ export interface ProjectItem {
   execution?: ProjectExecution;
 }
 
+// 伙伴（主助手）：与 /api/buddies 契约一致。主会话是普通 session，
+// canonicalSessionId 只是权威关联（buddy_session_links）的镜像。
+export interface BuddyProfile {
+  id: string;
+  displayName: string;
+  description: string;
+  avatar: string;
+  status: 'active' | 'paused' | 'archived';
+  canonicalSessionId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ModelMessage {
   id?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
@@ -53,6 +66,12 @@ export interface ModelMessage {
   createdAt?: string;
   reasoning?: string;
   durationMs?: number;
+  // displayText 是用户消息的展示原文：/技能 与插件命令的 content 是展开后的长提示词，
+  // 气泡应显示用户实际敲的 `/name args`。
+  displayText?: string;
+  // synthetic 标记宿主注入、不是用户真实输入的 user 消息（截图回灌、记忆索引
+  // 增量公告等）。它们只给模型看，不能渲染成用户气泡。
+  synthetic?: boolean;
 }
 
 export interface ToolStepItem {
@@ -123,6 +142,14 @@ export interface SnapshotResponse {
   pendingInteractions: PendingInteraction[];
   lastTurnId?: string;
   lastSeq: number;
+  /**
+   * 服务端此刻是否正在跑这一轮。
+   *
+   * 恢复钩子靠它校正 isGenerating：切后台时 SSE 会被系统杀掉，
+   * turn.finished 可能正好断在那个窗口里，只靠事件收尾会让界面
+   * 永久停在「生成中」。旧服务端不返回该字段，按 false 处理。
+   */
+  running?: boolean;
 }
 
 export type EventKind =
@@ -155,6 +182,9 @@ export interface SubmitResponse {
   queued: boolean;
 }
 
+/** 思考能力形态，决定 UI 控件与下发方式。 */
+export type ReasoningMode = 'none' | 'toggle' | 'levels' | 'budget' | 'always';
+
 export interface ModelInfo {
   id: string;
   name: string;
@@ -162,7 +192,16 @@ export interface ModelInfo {
   maxOutputTokens?: number;
   supportsVision?: boolean;
   supportsTools?: boolean;
+  /** 可用档位；toggle 形态为 ['none','enabled']。 */
   reasoningLevels?: string[];
+  /**
+   * 能力形态。缺省时按 reasoningLevels 回推：
+   * 空 → 不支持，两个值且含 none/enabled → toggle，其余 → levels。
+   * 因此前端不能只看 levels 是否存在来判断「可调档」。
+   */
+  reasoningMode?: ReasoningMode;
+  /** 结论来源：provider / catalog / rule / manual。 */
+  reasoningSource?: string;
 }
 
 export interface ProviderInfo {
@@ -183,6 +222,10 @@ export interface ModelsResponse {
     modelId: string;
     reasoningLevel: string;
   };
+  /**
+   * 已知档位词汇表（全配置的并集），不是「当前模型可用档位」。
+   * @deprecated 请读每个模型自己的 reasoningLevels / reasoningMode。
+   */
   reasoningLevels: string[];
 }
 
@@ -191,6 +234,9 @@ export interface SkillInfo {
   description: string;
   path?: string;
   scope?: string;
+  source?: string;
+  enabled?: boolean;
+  pluginName?: string;
 }
 
 export interface ToolInfo {
@@ -280,6 +326,27 @@ export interface UsageSnapshot {
 
 // ---------- v1.4 计划与自动化 ----------
 export type AutomationStatus = 'active' | 'paused' | 'completed' | 'failed';
+export type AutomationDispatchStatus = 'idle' | 'claimed' | 'dispatched' | 'failed_to_dispatch';
+export type AutomationScheduleUnit = 'minute' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+/** 结构化重复规则；存在时是「下次触发时间」的权威来源（cron 仅作展示）。 */
+export interface AutomationScheduleRule {
+  unit: AutomationScheduleUnit;
+  interval: number;
+  hour: number;
+  minute: number;
+  anchor_at: number;
+  weekdays?: number[];
+  month_days?: number[];
+  months?: number[];
+  monthly_mode?: 'date' | 'weekday';
+}
+
+export interface AutomationModelSelection {
+  provider_id?: string;
+  model_id?: string;
+  reasoning_level?: string;
+}
 
 export interface AutomationItem {
   id: string;
@@ -289,31 +356,112 @@ export interface AutomationItem {
   delay_minutes?: number;
   interval_minutes?: number;
   cron?: string;
+  /** 权威调度规则（自定义间隔 / 锚点分钟规则）。 */
+  schedule_rule?: AutomationScheduleRule | null;
   max_runs?: number;
+  end_at?: string | null;
   run_count: number;
+  /** 仅定时触发的派发次数；手动运行不消耗有限次数额度。 */
+  scheduled_run_count: number;
+  enabled: boolean;
   next_run: string;
   last_run?: string | null;
+  running: boolean;
+  dispatch_status?: AutomationDispatchStatus;
+  dispatch_attempts?: number;
+  retry_at?: string | null;
   last_output?: string;
   last_error?: string;
   status: AutomationStatus;
   created_at: string;
+  updated_at?: string;
   permission_mode?: string;
+  model_selection?: AutomationModelSelection | null;
   workspace_path?: string;
+  project_id?: string;
   session_id?: string;
   origin_session_id?: string;
   timeout_minutes?: number;
 }
 
+/** 一次触发的运行历史台账（runId 幂等）。 */
+export interface AutomationRun {
+  run_id: string;
+  automation_id: string;
+  workspace_path?: string;
+  scheduled_at?: string | null;
+  trigger: 'schedule' | 'manual';
+  model_selection?: AutomationModelSelection | null;
+  dispatch_status: 'claimed' | 'dispatched' | 'failed_to_dispatch' | 'skipped';
+  outcome?: 'running' | 'succeeded' | 'failed' | 'stopped';
+  session_id?: string;
+  output?: string;
+  error?: string;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * 创建入参。
+ *
+ * 权限与结果归属是授权边界，由宿主从会话上下文注入：这里刻意不接受
+ * permission_mode / origin_session_id。需要回投到某个会话时传 session_id，
+ * 由服务端校验该会话存在且未归档。
+ */
 export interface AutomationCreateOptions {
   title: string;
   prompt: string;
   recurring: boolean;
   delay_minutes?: number;
-  interval_minutes?: number;
+  /** 自定义循环单位，必须与 interval 配对（1..200）。 */
+  interval_unit?: AutomationScheduleUnit;
+  interval?: number;
+  cron?: string;
   max_runs?: number;
-  permission_mode?: string;
   workspace_path?: string;
   timeout_minutes?: number;
+  session_id?: string;
+}
+
+export interface AutomationUpdateOptions {
+  title?: string;
+  prompt?: string;
+  cron?: string;
+  interval_unit?: AutomationScheduleUnit;
+  interval?: number;
+  recurring?: boolean;
+  max_runs?: number;
+}
+
+// ---------- 闲时任务（独立领域，不占 20 条定时任务名额） ----------
+export type OffPeakStatus = 'queued' | 'paused' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface OffPeakTask {
+  id: string;
+  title: string;
+  prompt: string;
+  permission_mode?: string;
+  model_selection?: AutomationModelSelection | null;
+  workspace_path?: string;
+  origin_session_id?: string;
+  session_id?: string;
+  status: OffPeakStatus;
+  attempt_count?: number;
+  retry_at?: string | null;
+  output?: string;
+  error?: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+}
+
+export interface OffPeakCreateOptions {
+  title: string;
+  prompt: string;
+  session_id?: string;
+  workspace_path?: string;
 }
 
 // ---------- v1.4 长期记忆 ----------
@@ -354,6 +502,8 @@ export interface SkillDetail {
   description: string;
   path?: string;
   dir?: string;
+  source?: string;
+  enabled?: boolean;
   content: string;
   metadata?: Record<string, unknown>;
 }
@@ -368,10 +518,25 @@ export interface UserInstructions {
 
 export interface MCPServerView {
   name: string;
+  type?: string;
+  url?: string;
   command: string;
   args?: string[];
   envKeys?: string[];
+  headerKeys?: string[];
+  timeoutMs?: number;
+  protocolVersion?: string;
+  scope?: string;
+  projectId?: string;
+  projectName?: string;
+  projectPath?: string;
   disabled: boolean;
+  // state 来自运行时真实连接结果：connecting / connected / failed /
+  // disabled / out_of_scope；缺失表示运行时还没处理这条配置。
+  state?: string;
+  toolCount?: number;
+  tools?: string[];
+  error?: string;
 }
 
 export interface AttachmentMeta {
@@ -510,6 +675,9 @@ export function aggregateMessagesIntoTurns(
     if (msg.role === 'system') continue;
 
     if (msg.role === 'user') {
+      // synthetic 是宿主注入的模型专用提示（截图回灌、记忆索引增量公告），
+      // 不属于用户输入，不画气泡也不切断助手回合。
+      if (msg.synthetic) continue;
       const text = extractMessageText(msg.content);
       // 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户
       if (text.trim() === '[Request interrupted by user]') {

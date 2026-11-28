@@ -123,6 +123,9 @@ export function buildTurns(
     if (message.role === 'system') return;
 
     if (message.role === 'user') {
+      // synthetic 是宿主注入的模型专用提示（截图回灌、记忆索引增量公告），
+      // 不属于用户输入，不画气泡也不切断助手回合。
+      if (message.synthetic) return;
       const parts = extractContent(message.content);
       // 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户
       if (parts.text.trim() === '[Request interrupted by user]') {
@@ -135,7 +138,8 @@ export function buildTurns(
         role: 'user',
         createdAt: message.createdAt,
         messageIndex: index,
-        text: parts.text,
+        // /技能 与插件命令的 content 是展开后的长提示词；displayText 才是用户敲的原文。
+        text: message.displayText?.trim() ? message.displayText : parts.text,
         images: parts.images,
       });
       return;

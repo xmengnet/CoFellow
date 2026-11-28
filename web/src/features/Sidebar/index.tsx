@@ -12,7 +12,8 @@ import { SidebarFooter } from './SidebarFooter';
 import { ProjectGroup } from './ProjectGroup';
 import { SearchResults } from './SearchResults';
 import { SessionRow } from './SessionRow';
-import { ProjectFormDialog } from './dialogs';
+import { BuddySection } from './BuddySection';
+import { BuddyFormDialog, ProjectFormDialog } from './dialogs';
 import {
   buildSidebarModel,
   type GroupMode,
@@ -35,6 +36,7 @@ interface SidebarProps {
 
 type DialogState =
   | { type: 'create-project' }
+  | { type: 'create-buddy' }
   | { type: 'rename-project'; project: ProjectItem }
   | { type: 'delete-project'; project: ProjectItem }
   | { type: 'delete-session'; session: SessionMeta }
@@ -47,6 +49,8 @@ function errorMessage(error: unknown, fallback: string): string {
 export function Sidebar({ open, onClose }: SidebarProps) {
   const sessions = useAppStore((state) => state.sessions);
   const projects = useAppStore((state) => state.projects);
+  const buddies = useAppStore((state) => state.buddies);
+  const createBuddy = useAppStore((state) => state.createBuddy);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
   const activeView = useAppStore((state) => state.activeView);
   const sessionsLoading = useAppStore((state) => state.sessionsLoading);
@@ -81,9 +85,19 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
 
+  // 伙伴主会话只从「伙伴」区进入：任务列表里剔除，避免同一条会话出现两次。
+  const visibleSessions = useMemo(() => {
+    if (buddies.length === 0) return sessions;
+    const canonical = new Set(
+      buddies.map((buddy) => buddy.canonicalSessionId).filter((id): id is string => !!id)
+    );
+    if (canonical.size === 0) return sessions;
+    return sessions.filter((session) => !canonical.has(session.id));
+  }, [sessions, buddies]);
+
   const model = useMemo(
-    () => buildSidebarModel(sessions, projects, { groupMode, showArchived }),
-    [sessions, projects, groupMode, showArchived]
+    () => buildSidebarModel(visibleSessions, projects, { groupMode, showArchived }),
+    [visibleSessions, projects, groupMode, showArchived]
   );
 
   const activeSession = sessions.find((session) => session.id === activeSessionId);
@@ -160,6 +174,15 @@ export function Sidebar({ open, onClose }: SidebarProps) {
       }
     },
     [onClose, selectSession, setActiveView]
+  );
+
+  const handleCreateBuddy = useCallback(
+    async (name: string, description: string) => {
+      const buddy = await createBuddy(name, description);
+      toast(`伙伴「${buddy.displayName}」已创建`);
+      if (buddy.canonicalSessionId) await handleSelectSession(buddy.canonicalSessionId);
+    },
+    [createBuddy, handleSelectSession]
   );
 
   const handleRenameSession = useCallback(
@@ -355,6 +378,15 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         }}
       />
 
+      <BuddySection
+        buddies={buddies}
+        activeSessionId={activeSessionId}
+        onCreate={() => setDialog({ type: 'create-buddy' })}
+        onOpen={(buddy) => {
+          if (buddy.canonicalSessionId) void handleSelectSession(buddy.canonicalSessionId);
+        }}
+      />
+
       <TaskListHeader
         count={model.totalActive}
         groupMode={groupMode}
@@ -469,6 +501,14 @@ export function Sidebar({ open, onClose }: SidebarProps) {
       </div>
 
       <SidebarFooter activeView={activeView} onNavigate={handleNavigate} />
+
+      <BuddyFormDialog
+        open={dialog?.type === 'create-buddy'}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDialog(null);
+        }}
+        onSubmit={handleCreateBuddy}
+      />
 
       <ProjectFormDialog
         mode={projectDialogMode ?? 'create'}
