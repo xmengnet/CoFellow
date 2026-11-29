@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,7 @@ type ThemeOptions struct {
 	LineStroke   string
 	LineTextFill string
 	LineTextBg   string
+	Palette      []string // 分类配色（饼图、甘特图、序列图分组等），为空时用内置调色板
 }
 
 // DefaultThemeOptions 默认主题参数
@@ -68,7 +70,7 @@ func RenderSVG(res *LayoutResult, theme ThemeOptions) string {
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.1f %.1f %.1f %.1f" width="%.1f" height="%.1f" style="max-width:100%%;font-family:%s;">`+"\n",
 		res.MinX, res.MinY, w, h, w, h, html.EscapeString(theme.FontFamily))
 
-	// Defs: 箭头 Marker 与样式
+	// Defs: 箭头 / 圆点 / 叉号 Marker 与样式
 	fmt.Fprintf(&b, `<defs>
   <marker id="mermaid-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
     <path d="M 1 2 L 7 5 L 1 8 L 2.5 5 z" fill="%s"/>
@@ -76,8 +78,23 @@ func RenderSVG(res *LayoutResult, theme ThemeOptions) string {
   <marker id="mermaid-arrow-thick" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
     <path d="M 0.5 1.5 L 8 5 L 0.5 8.5 L 2 5 z" fill="%s"/>
   </marker>
+  <marker id="mermaid-circle" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+    <circle cx="5" cy="5" r="3.5" fill="none" stroke="%s" stroke-width="1.6"/>
+  </marker>
+  <marker id="mermaid-cross" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+    <path d="M 2 2 L 8 8 M 8 2 L 2 8" fill="none" stroke="%s" stroke-width="1.8"/>
+  </marker>
 </defs>
-`, theme.LineStroke, theme.LineStroke)
+`, theme.LineStroke, theme.LineStroke, theme.LineStroke, theme.LineStroke)
+
+	// 标题：排版阶段已在顶部预留空间
+	if strings.TrimSpace(res.Title) != "" {
+		titleSize := theme.FontSize * 1.1
+		if titleSize <= 0 {
+			titleSize = 14.3
+		}
+		svgText(&b, res.MinX+res.Width/2, res.MinY+10+titleSize*0.55, res.Title, theme.TextFill, titleSize, 600, "middle")
+	}
 
 	// 1. 渲染子图容器背景 (Subgraphs)
 	for _, sg := range res.Subgraphs {
@@ -126,26 +143,32 @@ func renderEdge(b *bytes.Buffer, e *LayoutEdge, th ThemeOptions) {
 	if e.Edge.Style == EdgeThick {
 		strokeWidth = 2.8
 	}
+	if n, err := strconv.ParseFloat(e.Edge.StrokeWidth, 64); err == nil && n > 0 {
+		strokeWidth = n
+	}
 
 	dashAttr := ""
 	if e.Edge.Style == EdgeDotted {
 		dashAttr = ` stroke-dasharray="4,4"`
 	}
 
-	markerAttr := ""
-	if e.Edge.Arrow {
-		if e.Edge.Style == EdgeThick {
-			markerAttr = ` marker-end="url(#mermaid-arrow-thick)"`
-		} else {
-			markerAttr = ` marker-end="url(#mermaid-arrow)"`
-		}
+	lineStroke := th.LineStroke
+	if e.Edge.Stroke != "" {
+		lineStroke = e.Edge.Stroke
 	}
+
+	endMarker := e.Edge.EndMarker
+	if endMarker == "" && e.Edge.Arrow {
+		endMarker = MarkerArrow
+	}
+	markerAttr := edgeMarkerAttr(e.Edge.StartMarker, e.Edge.Style == EdgeThick, "start") +
+		edgeMarkerAttr(endMarker, e.Edge.Style == EdgeThick, "end")
 
 	// 构建连线 Path（支持共线直连合并与平滑贝塞尔过渡）
 	pathData := buildEdgeSVGPath(e.Points, e.IsReversed)
 
 	fmt.Fprintf(b, `  <path d="%s" fill="none" stroke="%s" stroke-width="%.1f"%s%s/>`+"\n",
-		pathData, th.LineStroke, strokeWidth, dashAttr, markerAttr)
+		pathData, lineStroke, strokeWidth, dashAttr, markerAttr)
 
 	// 渲染连线标签
 	if e.Edge.Label != "" && e.LabelWidth > 0 {
@@ -223,6 +246,47 @@ func renderNode(b *bytes.Buffer, n *LayoutNode, classes map[string]*ClassDef, th
 		p6 := fmt.Sprintf("%.1f,%.1f", x, n.Y)
 		fmt.Fprintf(b, `  <polygon points="%s %s %s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n",
 			p1, p2, p3, p4, p5, p6, nodeFill, nodeStroke, strokeWidth)
+	case ShapeDoubleCircle:
+		fmt.Fprintf(b, `  <circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n",
+			n.X, n.Y, w/2, nodeFill, nodeStroke, strokeWidth)
+		fmt.Fprintf(b, `  <circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="%s" stroke-width="%.1f"/>`+"\n",
+			n.X, n.Y, math.Max(2, w/2-4), nodeStroke, strokeWidth)
+	case ShapeParallelogram:
+		skew := math.Min(16, w*0.18)
+		p1 := fmt.Sprintf("%.1f,%.1f", x+skew, y)
+		p2 := fmt.Sprintf("%.1f,%.1f", x+w, y)
+		p3 := fmt.Sprintf("%.1f,%.1f", x+w-skew, y+h)
+		p4 := fmt.Sprintf("%.1f,%.1f", x, y+h)
+		fmt.Fprintf(b, `  <polygon points="%s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n", p1, p2, p3, p4, nodeFill, nodeStroke, strokeWidth)
+	case ShapeParallelogramAlt:
+		skew := math.Min(16, w*0.18)
+		p1 := fmt.Sprintf("%.1f,%.1f", x, y)
+		p2 := fmt.Sprintf("%.1f,%.1f", x+w-skew, y)
+		p3 := fmt.Sprintf("%.1f,%.1f", x+w, y+h)
+		p4 := fmt.Sprintf("%.1f,%.1f", x+skew, y+h)
+		fmt.Fprintf(b, `  <polygon points="%s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n", p1, p2, p3, p4, nodeFill, nodeStroke, strokeWidth)
+	case ShapeTrapezoid:
+		skew := math.Min(16, w*0.18)
+		p1 := fmt.Sprintf("%.1f,%.1f", x+skew, y)
+		p2 := fmt.Sprintf("%.1f,%.1f", x+w-skew, y)
+		p3 := fmt.Sprintf("%.1f,%.1f", x+w, y+h)
+		p4 := fmt.Sprintf("%.1f,%.1f", x, y+h)
+		fmt.Fprintf(b, `  <polygon points="%s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n", p1, p2, p3, p4, nodeFill, nodeStroke, strokeWidth)
+	case ShapeTrapezoidAlt:
+		skew := math.Min(16, w*0.18)
+		p1 := fmt.Sprintf("%.1f,%.1f", x, y)
+		p2 := fmt.Sprintf("%.1f,%.1f", x+w, y)
+		p3 := fmt.Sprintf("%.1f,%.1f", x+w-skew, y+h)
+		p4 := fmt.Sprintf("%.1f,%.1f", x+skew, y+h)
+		fmt.Fprintf(b, `  <polygon points="%s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n", p1, p2, p3, p4, nodeFill, nodeStroke, strokeWidth)
+	case ShapeAsymmetric:
+		inset := math.Min(18, w*0.2)
+		p1 := fmt.Sprintf("%.1f,%.1f", x+inset, y)
+		p2 := fmt.Sprintf("%.1f,%.1f", x+w, y)
+		p3 := fmt.Sprintf("%.1f,%.1f", x+w, y+h)
+		p4 := fmt.Sprintf("%.1f,%.1f", x+inset, y+h)
+		p5 := fmt.Sprintf("%.1f,%.1f", x, n.Y)
+		fmt.Fprintf(b, `  <polygon points="%s %s %s %s %s" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n", p1, p2, p3, p4, p5, nodeFill, nodeStroke, strokeWidth)
 	case ShapeCylinder:
 		ch := 6.0
 		fmt.Fprintf(b, `  <path d="M %.1f %.1f a %.1f %.1f 0 0 0 %.1f 0 a %.1f %.1f 0 0 0 -%.1f 0 v %.1f a %.1f %.1f 0 0 0 %.1f 0 v -%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`+"\n",
@@ -232,22 +296,43 @@ func renderNode(b *bytes.Buffer, n *LayoutNode, classes map[string]*ClassDef, th
 			x, y, w, h, nodeFill, nodeStroke, strokeWidth)
 	}
 
-	// 绘制节点内多行居中文本
+	// 绘制节点内多行居中文本（不对称节点让出左侧尖角）
+	textX := n.X
+	if n.Node.Shape == ShapeAsymmetric {
+		textX += math.Min(18, w*0.2) / 2
+	}
 	lines := strings.Split(n.Node.Label, "\n")
 	lineH := th.FontSize * 1.35
 	startY := n.Y - (float64(len(lines)-1)*lineH)/2
 
 	fmt.Fprintf(b, `  <text x="%.1f" y="%.1f" fill="%s" font-size="%.1f" font-weight="500" text-anchor="middle" dominant-baseline="central">`+"\n",
-		n.X, startY, textFill, th.FontSize)
+		textX, startY, textFill, th.FontSize)
 
 	for i, l := range lines {
 		if i == 0 {
-			fmt.Fprintf(b, `    <tspan x="%.1f">%s</tspan>`+"\n", n.X, html.EscapeString(l))
+			fmt.Fprintf(b, `    <tspan x="%.1f">%s</tspan>`+"\n", textX, html.EscapeString(l))
 		} else {
-			fmt.Fprintf(b, `    <tspan x="%.1f" dy="%.1f">%s</tspan>`+"\n", n.X, lineH, html.EscapeString(l))
+			fmt.Fprintf(b, `    <tspan x="%.1f" dy="%.1f">%s</tspan>`+"\n", textX, lineH, html.EscapeString(l))
 		}
 	}
 	b.WriteString("  </text>\n")
+}
+
+// edgeMarkerAttr 返回 marker-start / marker-end 属性。
+func edgeMarkerAttr(m MarkerType, thick bool, pos string) string {
+	if m == "" || m == MarkerNone {
+		return ""
+	}
+	switch m {
+	case MarkerCircle:
+		return ` marker-` + pos + `="url(#mermaid-circle)"`
+	case MarkerCross:
+		return ` marker-` + pos + `="url(#mermaid-cross)"`
+	}
+	if thick {
+		return ` marker-` + pos + `="url(#mermaid-arrow-thick)"`
+	}
+	return ` marker-` + pos + `="url(#mermaid-arrow)"`
 }
 
 // isLightHexColor 检查颜色是否为高亮度颜色

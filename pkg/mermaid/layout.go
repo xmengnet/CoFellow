@@ -33,7 +33,7 @@ type LayoutEdge struct {
 	LabelPoint  Point   // 连线文本中心点
 	LabelWidth  float64
 	LabelHeight float64
-	IsReversed  bool    // 是否是环路回退边
+	IsReversed  bool // 是否是环路回退边
 	DummyNodes  []*LayoutNode
 }
 
@@ -49,6 +49,7 @@ type SubgraphLayout struct {
 // LayoutResult 完整图的排版结果
 type LayoutResult struct {
 	Direction Direction
+	Title     string
 	Nodes     []*LayoutNode
 	Edges     []*LayoutEdge
 	Subgraphs []*SubgraphLayout
@@ -66,6 +67,7 @@ type LayoutConfig struct {
 	NodeSpacing  float64 // 同层节点间距
 	LayerSpacing float64 // 层间距
 	FontSize     float64
+	Title        string // 图表标题（来自 Frontmatter 或 title 指令）
 }
 
 func DefaultLayoutConfig() LayoutConfig {
@@ -174,6 +176,9 @@ func Layout(g *Graph, cfg LayoutConfig) *LayoutResult {
 	// 5. 重心启发式层内排序（Crossing Reduction，使用包含虚拟通道的拓扑）
 	orderLayersWithVirtual(layers, virtualAdj, virtualRevAdj)
 
+	// 5.1 同一子图（复合状态/分组）的节点在层内聚拢，避免外部节点落进容器范围
+	orderLayersByCluster(layers, g.Subgraphs)
+
 	// 6. 坐标分配（Coordinate Assignment）
 	dir := g.Direction
 	if dir == "" {
@@ -188,6 +193,8 @@ func Layout(g *Graph, cfg LayoutConfig) *LayoutResult {
 	for _, le := range layoutEdges {
 		routeEdge(le, layoutNodes, dir)
 	}
+	// 7.1 同一侧的多条连线分散锚点，避免箭头/基数记号重叠
+	spreadEdgeEndpoints(layoutEdges, layoutNodes, dir)
 
 	// 8. 计算子图几何范围 (Subgraphs)
 	var subgraphLayouts []*SubgraphLayout
@@ -222,6 +229,9 @@ func Layout(g *Graph, cfg LayoutConfig) *LayoutResult {
 		if count > 0 {
 			padX := 14.0
 			padTop := 22.0
+			if sg.Label != "" {
+				padTop = 32.0 // 给容器标题留出更多空间，避免压住首层节点
+			}
 			padBottom := 12.0
 			subgraphLayouts = append(subgraphLayouts, &SubgraphLayout{
 				Subgraph: sg,
@@ -312,18 +322,28 @@ func Layout(g *Graph, cfg LayoutConfig) *LayoutResult {
 		}
 	}
 
-	// 增加四周外边距
+	// 增加四周外边距；有标题时在顶部再预留一行
 	pad := 20.0
 	minX -= pad
 	minY -= pad
 	maxX += pad
 	maxY += pad
+	if strings.TrimSpace(cfg.Title) != "" {
+		minY -= cfg.FontSize*1.1 + 14
+	}
 
 	totalW := math.Max(100, maxX-minX)
 	totalH := math.Max(50, maxY-minY)
+	if strings.TrimSpace(cfg.Title) != "" {
+		titleW := estimateTextWidth(cfg.Title, cfg.FontSize*1.1) + 40
+		if titleW > totalW {
+			totalW = titleW
+		}
+	}
 
 	return &LayoutResult{
 		Direction: dir,
+		Title:     cfg.Title,
 		Nodes:     nodeList,
 		Edges:     layoutEdges,
 		Subgraphs: subgraphLayouts,
@@ -337,6 +357,9 @@ func Layout(g *Graph, cfg LayoutConfig) *LayoutResult {
 
 // measureNodeSize 测量并估算节点大小
 func measureNodeSize(n *Node, cfg LayoutConfig) (float64, float64) {
+	if n.Width > 0 && n.Height > 0 {
+		return n.Width, n.Height
+	}
 	lines := strings.Split(n.Label, "\n")
 	maxLineLen := 0.0
 	for _, l := range lines {
@@ -369,6 +392,15 @@ func measureNodeSize(n *Node, cfg LayoutConfig) (float64, float64) {
 		w += 12
 	case ShapeCylinder:
 		h += 8
+	case ShapeDoubleCircle:
+		dia := math.Sqrt(w*w+h*h) * 0.78
+		dia = math.Max(dia, 46)
+		w = dia
+		h = dia
+	case ShapeParallelogram, ShapeParallelogramAlt, ShapeTrapezoid, ShapeTrapezoidAlt:
+		w += 22
+	case ShapeAsymmetric:
+		w += 20
 	}
 
 	return w, h
@@ -531,6 +563,54 @@ func orderLayersWithVirtual(layers [][]*LayoutNode, adj map[string][]string, rev
 	}
 }
 
+// orderLayersByCluster 让同一子图内的节点在每层相邻排列。
+func orderLayersByCluster(layers [][]*LayoutNode, subgraphs []*Subgraph) {
+	if len(subgraphs) == 0 {
+		return
+	}
+	clusterOf := make(map[string]string)
+	depthOf := make(map[string]int)
+	for _, sg := range subgraphs {
+		for _, id := range sg.NodeIDs {
+			if sg.Depth >= depthOf[id] {
+				clusterOf[id] = sg.ID
+				depthOf[id] = sg.Depth
+			}
+		}
+	}
+
+	sum := make(map[string]float64)
+	count := make(map[string]int)
+	for _, layer := range layers {
+		for idx, n := range layer {
+			if n.Node == nil {
+				continue
+			}
+			c := clusterOf[n.Node.ID]
+			sum[c] += float64(idx)
+			count[c]++
+		}
+	}
+	rank := make(map[string]float64, len(sum))
+	for c, v := range sum {
+		rank[c] = v / float64(count[c])
+	}
+
+	for _, layer := range layers {
+		sort.SliceStable(layer, func(i, j int) bool {
+			if layer[i].Node == nil || layer[j].Node == nil {
+				return false
+			}
+			ci := clusterOf[layer[i].Node.ID]
+			cj := clusterOf[layer[j].Node.ID]
+			if ci == cj {
+				return false
+			}
+			return rank[ci] < rank[cj]
+		})
+	}
+}
+
 func getBarycenter(n *LayoutNode, neighbors map[string][]string, posMap map[string]float64) float64 {
 	if n.Node == nil {
 		return 0
@@ -631,6 +711,77 @@ func assignCoordinates(layers [][]*LayoutNode, dir Direction, subgraphs []*Subgr
 	}
 }
 
+// spreadEdgeEndpoints 将同一节点同一侧的多条连线在节点边缘上均匀分散。
+func spreadEdgeEndpoints(edges []*LayoutEdge, nodes map[string]*LayoutNode, dir Direction) {
+	isHoriz := dir == DirectionLR || dir == DirectionRL
+	type groupKey struct {
+		node string
+		side int // 0 = 起点，1 = 终点
+	}
+	type entry struct {
+		le    *LayoutEdge
+		other float64
+	}
+	groups := make(map[groupKey][]entry)
+	for _, le := range edges {
+		if le.IsReversed || len(le.DummyNodes) > 0 || len(le.Points) != 4 {
+			continue
+		}
+		from := nodes[le.Edge.From]
+		to := nodes[le.Edge.To]
+		if from == nil || to == nil {
+			continue
+		}
+		if isHoriz {
+			groups[groupKey{le.Edge.From, 0}] = append(groups[groupKey{le.Edge.From, 0}], entry{le, to.Y})
+			groups[groupKey{le.Edge.To, 1}] = append(groups[groupKey{le.Edge.To, 1}], entry{le, from.Y})
+		} else {
+			groups[groupKey{le.Edge.From, 0}] = append(groups[groupKey{le.Edge.From, 0}], entry{le, to.X})
+			groups[groupKey{le.Edge.To, 1}] = append(groups[groupKey{le.Edge.To, 1}], entry{le, from.X})
+		}
+	}
+
+	for key, list := range groups {
+		if len(list) < 2 {
+			continue
+		}
+		n := nodes[key.node]
+		if n == nil {
+			continue
+		}
+		sort.SliceStable(list, func(i, j int) bool { return list[i].other < list[j].other })
+
+		span := math.Min(n.Width*0.55, 64)
+		if isHoriz {
+			span = math.Min(n.Height*0.55, 64)
+		}
+		step := span / float64(len(list)-1)
+		base := -span / 2
+		for i, e := range list {
+			offset := base + float64(i)*step
+			p := e.le.Points
+			if isHoriz {
+				if key.side == 0 {
+					p[0].Y += offset
+					p[1].Y = p[0].Y
+				} else {
+					last := len(p) - 1
+					p[last].Y += offset
+					p[last-1].Y = p[last].Y
+				}
+			} else {
+				if key.side == 0 {
+					p[0].X += offset
+					p[1].X = p[0].X
+				} else {
+					last := len(p) - 1
+					p[last].X += offset
+					p[last-1].X = p[last].X
+				}
+			}
+		}
+	}
+}
 
 // alignDummyChains 将跨层长边的所有虚节点强制对齐到同一列/行，使长连线垂直拉直，杜绝阶梯锯齿
 func alignDummyChains(edges []*LayoutEdge, nodes map[string]*LayoutNode, layers [][]*LayoutNode, cfg LayoutConfig, dir Direction) {
