@@ -2,7 +2,7 @@
 
 本目录按**领域**分类。新文档请放进对应子目录，不要在根目录新增散文件。
 
-先读：[../agent.md](../agent.md)（开发规范与五条不变式）、
+先读：[../AGENTS.md](../AGENTS.md)（开发规范与五条不变式）、
 [status/PROGRESS.md](status/PROGRESS.md)（当前进度与已知差距）。
 
 ---
@@ -23,6 +23,8 @@
 | [gateway-multi-device-spec.md](kernel/gateway-multi-device-spec.md) | 多设备网关与远程链路 |
 | [subagent-management-spec.md](kernel/subagent-management-spec.md) | 子代理并发分类、事件镜像、TaskOutput/TaskStop |
 | [builtin-tools-discovery-spec.md](kernel/builtin-tools-discovery-spec.md) | 内置工具发现与元数据 |
+| [tool-search-spec.md](kernel/tool-search-spec.md) | **工具搜索（按需加载）**：常驻/按需判定、ToolSearch、公告与提升、未提升调用拒绝 |
+| [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
 
 ## ui/ — 原生自绘 UI
 
@@ -34,6 +36,7 @@
 | [ui-shell-spec.md](ui/ui-shell-spec.md) | 外壳布局、侧栏、Side Pane、拖拽调宽 |
 | [ui-shell-handoff.md](ui/ui-shell-handoff.md) | 外壳交接记录与踩过的坑 |
 | [chat-usability-spec.md](ui/chat-usability-spec.md) | P1 聊天可用性：规则、状态所有者、验收场景 |
+| [composer-trigger-rules.md](ui/composer-trigger-rules.md) | Composer `/ @ $ #` 触发边界、分组面板、补全写回与已知限制 |
 | [message-stream-rendering-spec.md](ui/message-stream-rendering-spec.md) | 消息流与有序 parts 渲染 |
 | [ui-component-consolidation-spec.md](ui/ui-component-consolidation-spec.md) | 组件收口与复用 |
 | [tool-output-and-diff-review-spec.md](ui/tool-output-and-diff-review-spec.md) | 工具输出与 Diff 审查卡片 |
@@ -42,6 +45,8 @@
 | [svg-file-preview-spec.md](ui/svg-file-preview-spec.md) | Side Pane SVG 预览 |
 | [math-rendering-spec.md](ui/math-rendering-spec.md) | LaTeX 公式渲染 |
 | [mermaid-rendering-spec.md](ui/mermaid-rendering-spec.md) | Mermaid 图表渲染 |
+| [model-trajectory-spec.md](ui/model-trajectory-spec.md) | 调用轨迹侧栏：逐次模型调用、工具往返与实时刷新 |
+| [git-graph-spec.md](ui/git-graph-spec.md) | Git 图谱：泳道布局、桌面弹窗与手机面板 |
 
 ## web/ — Web 客户端与服务端 API
 
@@ -58,6 +63,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [plugin-marketplace-arch-and-compat-spec.md](plugin/plugin-marketplace-arch-and-compat-spec.md) | 插件市场架构与生态兼容 |
+| [workspace-plugin-scope-spec.md](plugin/workspace-plugin-scope-spec.md) | 项目级插件启停：全局安装 + 项目覆盖、存储与运行时语义 |
 | [plugin-mcp-process-lifecycle-spec.md](plugin/plugin-mcp-process-lifecycle-spec.md) | MCP 子进程生命周期与空闲回收 |
 
 ## config/ — 配置与统计
@@ -73,17 +79,32 @@
 | 文档 | 内容 |
 | --- | --- |
 | [PROGRESS.md](status/PROGRESS.md) | **当前进度看板**（先读这个） |
+| [layering-refactor-2026-11-29.md](status/layering-refactor-2026-11-29.md) | 目录分层重构：`webapi`/`webstatic` 拆分、手机端成层、`chat/model`+`chat/view` 抽出；含原生客户端落点与已知缺口 |
+| [mobile-rn-2026-11-29.md](status/mobile-rn-2026-11-29.md) | **手机端 React Native 重写**（进行中）：舍弃 mygo、复用 HTTP/SSE 契约、里程碑与构建踩坑记录 |
+| [mobile-composer-trigger-todos.md](status/mobile-composer-trigger-todos.md) | 移动端待补：`/ @ $ #` 触发、分组面板、文件/技能/会话数据源与发送侧展开 |
+| [mobile-native-2026-11-29.md](status/mobile-native-2026-11-29.md) | mygo 自绘手机客户端（**已被 RN 方案取代**）：连接/状态/渲染层与已知缺口 |
+| [notify-and-memory-recall-fix-2026-11-28.md](status/notify-and-memory-recall-fix-2026-11-28.md) | 通知点击提到前台、记忆召回会话级去重与跨项目串味修复（含 Wayland 边界与回归清单） |
+| [plugin-sidechat-worktree-plan-2026-11-27.md](status/plugin-sidechat-worktree-plan-2026-11-27.md) | 插件系统修复、`/side`/`/btw` 辅助侧栏对话与 Git Worktree 整改规划 |
 | [known-issues-2026-11-19.md](status/known-issues-2026-11-19.md) | 2026-11-19 复查发现的缺陷与修复记录 |
 | [review-composer-changes-2026-11-18.md](status/review-composer-changes-2026-11-18.md) | 输入栏改动评审（2026-11-18） |
 | [zcode-import-onboarding-spec.md](status/zcode-import-onboarding-spec.md) | 原生 ZCode 数据导入与首启引导 |
-| [buddy-assistant-spec.md](status/buddy-assistant-spec.md) | Buddy 个人助手（设计完成，未实现） |
+| [buddy-assistant-spec.md](status/buddy-assistant-spec.md) | 伙伴（主助手）V2 对齐规范与实施进度（Phase 1–2 已落地） |
 | [tui-cli-spec.md](status/tui-cli-spec.md) | TUI / CLI 交互规范 |
 
 ## learn/ — 上手材料
 
+面向「Go 只懂语法、没做过 Agent」的读者，按阶段推进；行号会漂移，全部教 `grep` 定位。
+
 | 文档 | 内容 |
 | --- | --- |
-| [learning-guide.md](learn/learning-guide.md) | 项目整体学习路径 |
+| [README.md](learn/README.md) | **从这里开始**：十分钟跑通、三条路线、全仓地图、检查点 |
+| [project-conventions.md](learn/project-conventions.md) | **项目规范**：代码放哪、Go 写法、Agent/UI/持久化约定、测试门禁、改动配方 |
+| [learning-guide.md](learn/learning-guide.md) | **总纲**：六阶段路线、三种走法、全仓地图、进度打勾表 |
+| [go-primer.md](learn/go-primer.md) | 阶段 0：读懂本仓库需要的 12 个 Go 语法点 + 三个易晕点 |
+| [kernel-main-path.md](learn/kernel-main-path.md) | 阶段 2：状态机 → 数据契约 → 工具 → 执行循环（主干） |
+| [kernel-guardrails.md](learn/kernel-guardrails.md) | 阶段 3：调度 / 权限 / 上下文 / 工具面 / 钩子（护栏） |
+| [wiring-and-extensions.md](learn/wiring-and-extensions.md) | 阶段 4–5：装配层、会话 Seat、模型协议、事件与 UI、全部子系统 |
+| [exercises.md](learn/exercises.md) | 十个动手练习：从跑测试到让真实模型调用你自己写的工具 |
 
 ## mygo-refactor/ — 早期架构设计
 

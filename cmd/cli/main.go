@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/importer/zcode"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/session"
 )
 
@@ -33,6 +37,13 @@ const (
 )
 
 func main() {
+	// CLI 的终端输出是给人看的；内核结算（轮次/模型/工具）另落一份
+	// ~/.cofellow/logs，与桌面/Web 用同一套字段，事后可跨端 grep。
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	// CLI 的终端观感不变；错误另落一份文件，便于事后与桌面端日志对照。
+	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
+
 	fmt.Printf("%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 	fmt.Printf("%s🚀 %s - AI Coding Partner (Pure Go Native)%s\n", colorBold, config.AppName, colorReset)
 	fmt.Printf("   Platform: Linux | CGO_ENABLED=0 | Zero C Dependency\n")
@@ -64,7 +75,7 @@ func main() {
 			colorDim, colorReset, colorBold, next.Model.ModelName, colorReset, next.Model.BaseURL)
 	})
 
-	skillsList := rt.SkillReg.List()
+	skillsList := rt.SkillRegistry().List()
 	if len(skillsList) > 0 {
 		fmt.Printf("✨ 已发现并加载技能 (%d 个): ", len(skillsList))
 		for i, s := range skillsList {
@@ -115,6 +126,10 @@ func main() {
 	rt.SetPermissionBroker(reqBroker)
 	rt.SetActiveSessionIDProvider(func() string { return currentSession.ID })
 
+	// 自动化/闲时任务复用同一套轮次编排与事件流；调度循环在装配完成后才启动。
+	rt.SetTurnService(svc)
+	rt.StartAutomation(ctx)
+
 	// 状态机流转监听
 	rt.TurnLoop.Machine().AddListener(func(from, to machine.TurnPhase) {
 		if to == machine.PhaseStreaming || to == machine.PhaseAwaitingModelResponse {
@@ -130,7 +145,7 @@ func main() {
 	// 处理单次直接命令行执行模式
 	if len(os.Args) > 1 {
 		oneShotPrompt := strings.Join(os.Args[1:], " ")
-		runTurn(svc, reader, currentSession, oneShotPrompt)
+		runTurn(svc, reader, currentSession, oneShotPrompt, oneShotPrompt)
 		return
 	}
 
@@ -157,7 +172,7 @@ func main() {
 			fmt.Printf("✨ 已创建新会话: %s\n", currentSession.ID)
 			continue
 		case input == "/skills":
-			list := rt.SkillReg.List()
+			list := rt.SkillRegistry().List()
 			fmt.Printf("📚 当前可用技能 (%d 个):\n", len(list))
 			for _, s := range list {
 				fmt.Printf("  • %s%s%s: %s\n", colorBold, s.Name, colorReset, s.Description)
@@ -173,13 +188,121 @@ func main() {
 				fmt.Printf("  • [%s] 类型: %s | 状态: %s | 描述: %s\n", inst.ID, inst.Type, inst.GetStatus(), inst.Description)
 			}
 			continue
-		case input == "/cron":
-			res, _ := automation.NewCronListTool(rt.Scheduler).Execute(ctx, nil)
-			fmt.Printf("⏰ 自动化调度列表:\n%s\n", res)
+		case strings.HasPrefix(input, "/cron"):
+			// /cron             列出当前工作区任务
+			// /cron run <id>    立即运行
+			// /cron pause <id>  暂停 / 恢复
+			// /cron del <id>    删除
+			// /cron history [id] 运行历史
+			args := strings.Fields(input)
+			sub := ""
+			if len(args) > 1 {
+				sub = args[1]
+			}
+			target := ""
+			if len(args) > 2 {
+				target = args[2]
+			}
+			switch sub {
+			case "":
+				res, _ := automation.NewCronListTool(rt.Scheduler).Execute(ctx, nil)
+				fmt.Printf("⏰ 自动化调度列表:\n%s\n", res)
+			case "run":
+				if target == "" {
+					fmt.Println("用法: /cron run <id>")
+					break
+				}
+				if err := rt.Scheduler.Trigger(ctx, target); err != nil {
+					fmt.Printf("⚠️ 立即运行失败: %v\n", err)
+				} else {
+					fmt.Println("✅ 已立即运行（不改变原定时计划）")
+				}
+			case "pause", "resume":
+				if target == "" {
+					fmt.Println("用法: /cron pause <id>")
+					break
+				}
+				status, err := rt.Scheduler.TogglePause(target)
+				if err != nil {
+					fmt.Printf("⚠️ 切换失败: %v\n", err)
+				} else {
+					fmt.Printf("✅ 任务状态已切换为 %s\n", status)
+				}
+			case "del":
+				if target == "" {
+					fmt.Println("用法: /cron del <id>")
+					break
+				}
+				if err := rt.Scheduler.DeleteTask(target); err != nil {
+					fmt.Printf("⚠️ 删除失败: %v\n", err)
+				} else {
+					fmt.Printf("✅ 已删除任务 %s\n", target)
+				}
+			case "history":
+				if target == "" {
+					fmt.Println("用法: /cron history <id>")
+					break
+				}
+				runs, err := rt.Scheduler.Store().ListRuns(target, 20)
+				if err != nil {
+					fmt.Printf("⚠️ 查询失败: %v\n", err)
+					break
+				}
+				if len(runs) == 0 {
+					fmt.Println("(暂无运行记录)")
+					break
+				}
+				for _, r := range runs {
+					sched := "—"
+					if r.ScheduledAt != nil {
+						sched = r.ScheduledAt.Format("01-02 15:04")
+					}
+					fmt.Printf("  • %s | %s | %s | %s | 会话 %s\n",
+						sched, r.Trigger, r.DispatchStatus, r.Outcome, r.SessionID)
+					if r.Error != "" {
+						fmt.Printf("    错误: %s\n", r.Error)
+					}
+				}
+			default:
+				fmt.Println("用法: /cron [run|pause|del|history] [id]")
+			}
 			continue
-		case input == "/offpeak":
-			res, _ := automation.NewOffPeakListTool(rt.OffPeakQueue).Execute(ctx, nil)
-			fmt.Printf("🌙 闲时/低峰任务队列:\n%s\n", res)
+		case strings.HasPrefix(input, "/offpeak"):
+			args := strings.Fields(input)
+			sub := ""
+			if len(args) > 1 {
+				sub = args[1]
+			}
+			target := ""
+			if len(args) > 2 {
+				target = args[2]
+			}
+			switch sub {
+			case "":
+				res, _ := automation.NewOffPeakListTool(rt.OffPeakQueue).Execute(ctx, nil)
+				fmt.Printf("🌙 闲时/低峰任务队列:\n%s\n", res)
+			case "run":
+				task, err := rt.RunNextOffPeak(ctx)
+				if err != nil {
+					fmt.Printf("⚠️ 消费失败: %v\n", err)
+				} else if task == nil {
+					fmt.Println("(队列为空)")
+				} else {
+					fmt.Printf("✅ 已执行 %s，状态 %s\n", task.ID, task.Status)
+				}
+			case "cancel":
+				if target == "" {
+					fmt.Println("用法: /offpeak cancel <id>")
+					break
+				}
+				if !rt.OffPeakQueue.Cancel(target) {
+					fmt.Println("⚠️ 该任务已在执行或已结束，无法取消")
+				} else {
+					fmt.Printf("✅ 已取消 %s\n", target)
+				}
+			default:
+				fmt.Println("用法: /offpeak [run|cancel] [id]")
+			}
 			continue
 		case input == "/plan":
 			content, prompts, status := planCtrlFor(currentSession.ID).GetPlan()
@@ -242,27 +365,30 @@ func main() {
 			continue
 		case strings.HasPrefix(input, "/"):
 			cmdName := strings.TrimPrefix(strings.Fields(input)[0], "/")
-			if sk, ok := rt.SkillReg.Get(cmdName); ok {
+			if sk, ok := rt.SkillRegistry().Get(cmdName); ok {
 				fmt.Printf("📖 装载技能 [%s]...\n", sk.Name)
 				args := strings.TrimSpace(strings.TrimPrefix(input, "/"+cmdName))
 				prompt := fmt.Sprintf("Load and execute skill %q (path: %s).\nArguments: %s\n\nInstructions:\n%s",
 					sk.Name, sk.Path, args, sk.Content)
-				runTurn(svc, reader, currentSession, prompt)
+				runTurn(svc, reader, currentSession, prompt, input)
 				continue
 			}
 		}
 
-		runTurn(svc, reader, currentSession, input)
+		runTurn(svc, reader, currentSession, input, input)
 	}
 }
 
 // runTurn 通过内核服务层执行一轮：CLI 只做「事件 → 终端渲染」与「输入 → Submission」。
 // 轮次编排、准入排队、落盘、用量与错误分类全部在 service（§10.3），
 // 与桌面 / Bot / 手机走同一条路径。
-func runTurn(svc *service.Service, reader *bufio.Reader, sess *session.Session, prompt string) {
+func runTurn(svc *service.Service, reader *bufio.Reader, sess *session.Session, prompt, display string) {
 	if sess == nil {
 		fmt.Println("⚠️ 没有可用会话")
 		return
+	}
+	if strings.TrimSpace(display) == "" {
+		display = prompt
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -312,7 +438,7 @@ func runTurn(svc *service.Service, reader *bufio.Reader, sess *session.Session, 
 	done, err := svc.Execute(ctx, service.Submission{
 		SessionID:   sess.ID,
 		Content:     types.NewTextContent(prompt),
-		DisplayText: prompt,
+		DisplayText: display,
 		Origin:      "cli",
 		Delivery:    agentsession.DeliveryQueue,
 	})

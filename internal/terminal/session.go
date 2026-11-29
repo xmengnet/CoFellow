@@ -157,7 +157,17 @@ func shellEnv() []string {
 
 // readLoop 持续把 PTY 输出喂给 VT 解析器。
 func (s *Session) readLoop() {
-	reader := bufio.NewReaderSize(s.pty, 32*1024)
+	// pty 必须在锁内取快照：New 返回后调用方可能立刻 Close（例如
+	// TestSessionCloseIsIdempotent），Close 会在锁内把 s.pty 置 nil。
+	// 裸读 s.pty 与该写并发会被 -race 判为数据竞争（读到的还是旧指针，
+	// 功能上碰巧没事，但不是可以依赖的语义）。
+	s.mu.Lock()
+	ptmx := s.pty
+	s.mu.Unlock()
+	if ptmx == nil {
+		return
+	}
+	reader := bufio.NewReaderSize(ptmx, 32*1024)
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := reader.Read(buf)

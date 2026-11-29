@@ -35,6 +35,7 @@ provider 对象同构），不再使用数组：
           "supportsVision": false,
           "supportsTools": true,
           "reasoningLevels": ["low", "medium", "high"],
+          "reasoningMap": "thinking.adaptive",
           "enabled": true
         }
       }
@@ -68,6 +69,9 @@ provider 对象同构），不再使用数组：
 5. **`model` 段是派生字段**：正常保存时由 `selection` 解析而来；热重载时
    `ApplyConfig` 也按 `selection` 重新解析。外部工具若要冷启动也生效，需同时写
    `model` 段（见下）。
+6. **`protocol` 取值**：`"openai"`（Chat Completions）/ `"responses"`（OpenAI Responses）/
+   `"anthropic"`（Messages）。见 §1.7；未知值按 `openai` 处理，不会报错。
+7. **`reasoningMap` 可缺省**：缺省等于「按协议取默认形态」，老配置无需迁移。取值见 §1.7 表格。
 
 ### 0.1 外部工具（Magpie agent 插件）写入契约
 
@@ -161,16 +165,19 @@ ChatApp.SaveSettings
 3. **刷新以远端为准**：重新获取模型列表时，远端声明了档位就覆盖本地旧集合
    （合并后仍保持完整集合），避免历史版本折叠过的两档数据一直残留；用户原先选择
    若已不在新集合中，回落到该模型的最高档。
-4. **请求原值透传**：OpenAI 兼容端点把当前档位原样写入 `reasoning_effort`
-   （仅当该值在模型声明列表内）；Anthropic 的 `budget_tokens` 按档位在完整
-   声明列表中的相对位置逐级递增，`none` 不启用思考。
-   若端点返回 400 且错误体明确提到 `reasoning`，而当前档位是 `xhigh/max/ultra`，
-   则降为 `high` 重试一次——网关目录可能声明了扩展档位但中转只接受官方三档。
-   其它 400 必须照常暴露，不能为了兼容吞掉真实参数错误。
-5. **设置页不再选档**：设置页模型详情只展示能力元数据；思考强度只由对话页
-   模型面板选择。设置页底部不得出现第二个档位选择入口。
-6. `Reasoning: true` 但没有档位列表时，仍按 `low/medium/high` 兜底——这是
-   “没声明”时的默认，不是对已声明档位的裁剪。
+4. **请求原值透传**：下发的字段形态由 `ModelSpec.ReasoningMap` 决定（见 §1.7）。
+   默认映射下：OpenAI 兼容端点把当前档位原样写入 `reasoning_effort`（仅当该值在模型
+   声明列表内）；Anthropic 旧模型把档位换算成 `budget_tokens`，自适应型号改发
+   `thinking.adaptive + output_config.effort`。
+   **不再有「400 提到 reasoning 就降档重试」**：档位是用户明确选择，静默换档会让人
+   以为设置生效了却实际没生效（见 `internal/model/openai.go` 的注释）。
+5. **设置页可以编辑档位，但不做第二份「本轮档位选择器」**：模型弹窗里编辑的是
+   「这个模型声称支持哪些档位」（能力声明），对话页模型面板选的是「本轮用哪一档」
+   （会话意图）。两者不同源，设置页不出现「当前档位」选择器。
+6. `Reasoning: true` 但没有档位列表时**不兜底造 `low/medium/high`**。
+   空列表表示「会思考但档位不可调」，请求层因此不发任何思考字段——
+   凭空造档位等于宣称模型可调强度，随后真的下发 `reasoning_effort` 会让严格校验的
+   上游直接 400（`internal/model/remote_models.go` 与 `CommitModelDialog` 一致如此）。
 
 验收：
 
@@ -178,7 +185,93 @@ ChatApp.SaveSettings
 - `internal/model/remote_models_test.go::TestListRemoteModelsKeepsWideReasoningLevels`
 - `internal/model/reasoning_test.go::TestOpenAIReasoningEffortPassesThroughExtendedLevels`
 - `internal/model/reasoning_test.go::TestAnthropicThinkingBudgetExtendedLevels`
+- `internal/model/reasoningmap_test.go`（映射预设、自适应判定、关闭档语义）
+- `internal/ui/settings_model_reasoning_test.go`（chip 编辑、保存不清空档位）
 - `internal/ui/model_meta_test.go::TestFillMissingModelMeta`（含刷新补回 `max`）
+
+### 1.7 协议矩阵与推理参数映射
+
+**协议取值**（`config.ProtocolOpenAI` / `ProtocolResponses` / `ProtocolAnthropic`）与
+原版 ZCode 的 `providerApiType` 一一对应，无 Gemini、无 System One：
+
+| 配置值 | 展示名 | 生成端点 | 目录端点 | 输出上限字段 |
+| --- | --- | --- | --- | --- |
+| `openai` | OpenAI 兼容 | `{base}/chat/completions` | `{base}/models` | `max_tokens` |
+| `responses` | OpenAI Responses | `{base}/responses` | `{base}/models` | `max_output_tokens` |
+| `anthropic` | Anthropic 原生 | `{base}/v1/messages` | `{base}/v1/models` | `max_tokens` |
+
+Responses 与 Chat Completions 的三处硬差别（`internal/model/responses.go`）：
+
+1. 工具定义是扁平结构 `{type,name,description,parameters}`，**没有** `function` 嵌套层；
+2. 工具结果是独立的 input 项 `{type:"function_call_output", call_id, output}`，
+   不是 user 消息里的 content 块；历史工具调用回放成 `{type:"function_call"}` 项；
+3. system 消息就是 `input` 数组的第一条，没有独立的 `system` 字段。
+
+**规范化的两条规则**（`config.NormalizeProtocol` / `config.EffectiveProtocol`）：
+
+1. 非空的 `protocol` 一律按 `NormalizeProtocol` 收敛，未知值回落到 `openai`；
+   一旦显式写了协议，**不再**按 URL 里的 "anthropic" 改道——用户显式选择被地址字符串
+   推翻是最难排查的一类问题。
+2. 空的 `protocol` 保留历史行为：URL 含 `anthropic` / `/api/anthropic` 或模型名以
+   `claude-` 开头时按 Anthropic 处理，否则 Chat Completions。Claude 中转常配
+   `xxx/anthropic` 却漏填 protocol，这条兜底不能删。
+
+**推理参数映射**（`ModelSpec.ReasoningMap`，空值 = 按协议取默认）：
+
+| 预设 | 生成字段 | 用于 |
+| --- | --- | --- |
+| `""`（跟随协议默认） | 按上表取 `reasoning_effort` / `reasoning.effort` / `thinking.budget` | 绝大多数情况 |
+| `reasoning_effort` | `{"reasoning_effort": level}` | Chat Completions |
+| `reasoning.effort` | `{"reasoning": {"effort": level}}` | Responses |
+| `thinking.budget` | `{"thinking": {"type":"enabled","budget_tokens": N}}` | Anthropic 旧模型 |
+| `thinking.adaptive` | `{"thinking":{"type":"adaptive"},"output_config":{"effort":level}}` | Claude 4.8+/5 系列 |
+| `thinking.toggle` | `{"thinking": {"type": "enabled" 或 "disabled"}}` | 只认开关的端点 |
+| `enable_thinking` | `{"enable_thinking": true 或 false}` | Qwen 系中转 |
+| `none` | 不下发任何字段 | 排查 400、声明「可点但不下发」 |
+
+规则：
+
+1. 映射只在模型**声明了档位**时生效；空档位列表一律不发字段（见 §1.6 规则 6）。
+2. 显式映射优先于模型名判定：`thinking.adaptive` 与 `thinking.budget` 各自直接给出结果。
+   早期实现让 budget 分支 fallthrough 到型号判定，导致「自适应型号 + 显式选 budget」
+   仍发 adaptive，用户的选择被静默吞掉。
+3. **Anthropic 自适应型号**（`claude-opus-4.8` / `claude-opus-5` / Sonnet 5 /
+   `claude-fable-5*` / `claude-mythos-5*`，判定见 `anthropicAdaptiveModel`）默认走
+   adaptive：`thinking:{type:"adaptive",display:"summarized"}` + `output_config:{effort}`；
+   档位为 `none` 时发 `thinking:{type:"disabled"}`（不能只是省略 effort，否则模型仍按
+   默认强度思考）。
+4. 映射参与 `ModelFingerprint`：改映射必须触发客户端重建，否则请求体形态不会变。
+
+**协议探测**（`internal/model/protocol_probe.go`）：
+
+按 `openai → responses → anthropic` 串行探测，取第一个命中的：
+
+- 2xx → 命中；
+- **400 / 422 → 也算命中**（路径对了，只是探测请求体的模型名/参数不被接受）；
+- 404 / 405 / 501 → 端点不存在，换下一个；
+- 401 / 403 → 端点存在但 Key 不对：**不算命中**，但原因里必须点名「鉴权失败」，
+  否则用户看到「三种协议都不通」会以为地址错了。
+
+命中后**不自动改写** `protocol`：界面给出「检测到 X，是否切换？」的确认条，用户点
+「切换」才改。探测是启发式的（400 也算命中），自动改写会在错判时破坏原本可用的配置。
+
+### 1.8 逐模型连接测试
+
+测试入口在每个模型行的闪电图标上，底栏**没有**「测试连接」。
+
+| 状态 | 图标 | 含义 |
+| --- | --- | --- |
+| 未测 | `Zap`（灰） | 还没点过 |
+| 测中 | `LoaderCircle` | 正在请求 |
+| 成功 | `CheckCircle`（绿） | `title` 带耗时与回复片段 |
+| 失败 | `XCircle`（红） | `title` 带耗时与错误原因 |
+
+- 状态按 `providerID + "/" + modelID` 存进 `SettingsDraft.TestingModels` /
+  `ModelTestResults`（map 而非单布尔：多行可同时测，单布尔会让「A 测完」把
+  「B 还在测」一起清掉）。
+- 失败**不弹 toast**：一行一个按钮时失败会很频繁，toast 会刷屏；原因只进 tooltip。
+- 无 API Key 且非本地地址时直接拒绝测试——`NewProvider` 此时会退回本地引导实现
+  （不发网络请求），测下去会假成功。
 
 ## 2. API Key 的展示与存储
 
@@ -213,7 +306,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | `uiScale` | 80–150（百分比，整窗缩放） | 100 |
 | `chatFontSize` | 11–22 px | 14 |
 | `codeFontSize` | 10–20 px | 12 |
-| `codeThemeLight` / `codeThemeDark` | `lobe` / `github-light` / `github-dark` | GitHub 亮/暗 |
+| `codeThemeLight` / `codeThemeDark` | `lobe` / `github-light` / `github-dark` | `lobe` |
 
 `Normalize()` 在 `LoadConfig` 与 `SaveConfig` 各执行一次：空值回落默认、越界收敛、
 未知枚举回落到安全值。
@@ -263,10 +356,11 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 
 ### 3.4.1 底栏与反馈
 
-- 底栏固定布局：左侧「测试连接」，右侧「取消 / 保存并生效」；按钮位置不随提示变化。
-- 保存结果、连接测试结果统一走 Toast（`ui/toast.go` → `feedback.ToastHost`，顶部居中），
+- 底栏固定布局：右对齐「取消 / 保存并生效」；按钮位置不随提示变化。
+- 保存结果统一走 Toast（`ui/toast.go` → `feedback.ToastHost`，顶部居中），
   不再在按钮左侧插入文字。
-- 未配置 API Key 时「测试连接」直接提示，不再落到本地引导实现造成"假成功"。
+- 逐模型测试结果**不进 Toast**：失败频繁时会把屏幕刷满，结果只在该行 tooltip（§1.8）。
+- 未配置 API Key 时点测试直接提示，不再落到本地引导实现造成「假成功」。
 
 ### 3.4.2 设置页反馈层级
 
@@ -752,12 +846,30 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
    理由：窄面板里右对齐定宽控件会把长 URL 挤成一串省略号。
 5. **模型目录是卡片列表**：每个模型一行卡片（`BgElevated` + 1px `BorderSecondary` +
    8 圆角 + 8px 内距），行内从左到右：开关（32px）→ ID（等宽 13px 可截断）→
-   元标签（上下文 / 输出 / 视觉 / 思考）→ 操作（编辑铅笔、删除垃圾桶，仅行悬停时明显）。
+   元标签（上下文 / 输出 / 视觉 / 思考）→ **测试闪电** → 操作（编辑铅笔、删除垃圾桶）。
+   测试按钮的颜色随状态变化（未测灰 / 测中主色 / 成功绿 / 失败红），见 §1.8。
 6. **添加供应商是整页二级视图**，与详情共用同一区域；顶部有「← 返回」，下面是
    两列卡片栅格（每卡 64px 高：logo 32 + 名称 + 协议标签 + 模型摘要），
    卡片文字允许两行截断，不允许溢出卡片。
-7. **底栏固定**：模型分区才有底栏（测试连接 / 取消 / 保存并生效）；其他分区没有底栏，
+7. **底栏固定**：模型分区才有底栏（取消 / 保存并生效）；其他分区没有底栏，
    避免出现无意义的「取消 / 保存」（那些分区都是点击即生效或只读）。
+   **底栏没有「测试连接」**：测试入口在每张模型卡片上（见 §1.8），一个供应商挂
+   十几个模型时底部单按钮只能测「当前选中」那一个。
+8. **接口协议下拉右侧带「检测」按钮**：就地探测该地址支持哪种协议，
+   命中后出一行「检测到 X，是否切换？」的确认条（不自动改写，见 §1.7）。
+9. **模型弹窗的思考档位区**（勾上「支持思考档位」后展开）：
+
+   ```
+   推理等级（从低到高）              [常用档位 ▾]
+   [low ✕] [medium ✕] [high ✕] [+]
+   推理参数映射  [thinking.adaptive ▾]
+   请求体：{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}
+   ```
+
+   - chip 只显示档位值（等宽小字），中文展示名进 tooltip：双段写法会把六档模型
+     撑成三行，chip 行失去可扫读性；
+   - `+` 与 chip 同高（26）：高度不一致时 `Wrap` 会把按钮单独挤到下一行；
+   - 映射下拉只用短名，JSON 结构由下方「请求体」预览行独占整行展示。
 
 ### 11.3 字号与间距
 
@@ -804,62 +916,95 @@ Agent 能力：个性化 / 记忆 / 子智能体 / 插件 / MCP 服务器 / 技�
 
 ### 12.2 页面命名与内容
 
-- 页面标题与说明使用「技能与工具」，导航短标签继续使用「技能」。
-- 已加载的 `SKILL.md` 归入「已安装 / 浏览器操作」；运行时注册的
-  `ToolMetadata` 归入「内置工具」。工具不是技能，不得把两组混称。
-- 顶部计数为“技能与工具”总数；项目作用域下不计入全局内置工具。
+本版（2026-11-28）对齐原版 ZCode：**技能页只列技能**，运行时工具清单不再出现在这里。
 
-### 12.3 只读与真实开关边界
+- 页面标题与导航标签都是「技能」。
+- 已加载的 `SKILL.md` 分两组：`PluginName` 为空（用户/工作区直装）进「已安装」；
+  其余按插件名分组，组标题取市场展示名（缺失时回落插件名）。归属来自
+  `skills.Skill.PluginName`，由插件投影器在注册时标注。
+- 顶部计数为技能总数（`技能 N`）。
+- **不得**把运行时 `ToolMetadata` 渲染成任何列表：过去「内置工具」组把插件 MCP
+  工具也算进去，装几个插件就有 80+ 条，既不是技能也不是用户能操作的对象。
+  工具的归属与启停在「插件」与「MCP 服务器」两页。
+
+### 12.3 插件页（设置 → 插件）
+
+真实列表，对齐原版 `PluginsSection`：
+
+- 动作行：`插件市场`（跳市场视图）、`从外部 Agent 导入`、`刷新`（重新读盘）。
+- Scope 选择器：`本机 · 用户` / `本机 · <项目>`。用户视图写 `enabled_plugins.json`；
+  项目视图写 `workspace_plugin_overrides.json`，只覆盖启停，安装/更新/卸载仍是本机级。
+  项目覆盖行显示「项目覆盖」与「恢复用户默认」；所选项目不是当前运行绑定时不展示运行诊断。
+- 两组：**已安装**（`EffectivePlugins` 中 `Builtin=false`）与**内置**（`Builtin=true`）；
+  空组不渲染，避免「内置 0」的噪声区块。
+- 每行：图标 + 展示名 + 版本 + 市场 + 描述 + 开关（用户 Scope 走 `TogglePluginEnable`，
+  项目 Scope 走 `TogglePluginEnableForScope`）+ 用户插件的「卸载」+ 有新版本时的「更新」。
+- 打开页面必须先 `InitPluginStore()`：旧版页面从不初始化 store，导致用户在市场
+  里启用插件后回到这里仍是一片空白。
+- 底部展示 `PluginDiagnostics()` 的运行诊断（缺依赖、缺必填配置、投影失败）。
+  项目 Scope 下仅当选中项目就是当前运行项目时展示。
+
+### 12.4 只读与真实开关边界
 
 | 对象 | UI 能力 | 依据 |
 | --- | --- | --- |
 | 自定义技能 | 只读；可复制路径，不提供启停或删除 | 当前没有持久化的技能启停模型，也没有安全的宿主删除契约 |
-| 内置工具 | 只读；展示名称、分类、只读/执行徽标 | 工具是否注册由 Runtime 决定 |
-| WebSearch | 可启停并配置来源 | 唯一已落盘的工具级偏好：`config.WebSearch` |
+| 插件 | 用户级可启停/卸载（内置只能停用）；项目级只覆盖启停 | `enabled_plugins.json` + `installed_plugins.json` + `workspace_plugin_overrides.json` |
+| WebSearch | 可启停（总开关在 MCP 服务器页的「联网搜索来源」头部）且可配置来源 | 唯一已落盘的工具级偏好：`config.WebSearch` |
+| 工具加载（按需/全量） | 可切换，即时生效 | `config.Behavior.ToolLoading`（见 [tool-search-spec.md](../kernel/tool-search-spec.md)） |
 
 禁止用包级 `map[string]bool` 假装技能或工具开关：它既不持久化，也不影响
 Runtime、工具注册表或 `SkillCatalog`，刷新后会与实际能力不一致。
 
-### 12.4 新建技能入口
+### 12.5 新建技能入口
 
-「+ 新建」只在当前 `SkillCatalog` 已加载 `skill-creator` 时出现，点击后
-进入新任务草稿并预填 `/skill-creator `。技能未安装或插件被停用时，按钮隐藏；
-直接调用 `OpenSkillCreator` 也必须拒绝并给出状态提示，不能把普通文本误发给模型。
+「+ 新建」只在当前 `SkillCatalog` 已加载 `skill-creator` 时出现（由内置插件
+`cofellow-skill-creator` 提供），点击后进入新任务草稿并预填 `/skill-creator `。
+技能随插件停用或缺失时，按钮隐藏；直接调用 `OpenSkillCreator` 也必须拒绝并
+给出状态提示，不能把普通文本误发给模型。
 
-### 12.5 验收
+### 12.6 验收
 
-- `internal/ui/settings_test.go::TestSettings_NavGroupsCoverAllSections`：导航共 15 项且无重复。
+- `internal/ui/settings_test.go::TestSettings_NavGroupsCoverAllSections`：导航共 16 项且无重复。
 - `internal/ui/settings_test.go::TestSettingsNavOmitsUnimplementedSections`：
-  五个占位标题不得出现在设置页。
-- `internal/ui/settings_skills_test.go::TestSettingsSkillsRendersBuiltinTools`：
-  标题为「技能与工具」，内置工具组标题为「内置工具」。
-- `internal/ui/settings_skills_test.go::TestSettingsSkillsReadOnlyExceptWebSearch`：
-  自定义技能与普通内置工具没有假开关/删除入口，WebSearch 保留真实开关。
+  四个占位标题不得出现在设置页。
+- `internal/ui/settings_test.go::TestSettingsSectionTitleHierarchy`：页面标题「技能」、
+  分组标题、条目行三级字号递增。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsRendersSkillGroupsOnly`：
+  技能页只有「技能 / 技能扫描目录 / 已安装」，不出现「内置工具」组或任何工具行。
+- `internal/ui/settings_skills_test.go::TestSettingsSkillsReadOnlyAndPluginGrouping`：
+  技能行没有假开关/删除入口；插件技能按插件名成组。
 - `internal/ui/settings_skills_test.go::TestSettingsSkillsHidesNewSkillButtonWithoutCreator`：
   未加载 `skill-creator` 时不显示「+ 新建」。
 - `internal/ui/settings_skills_test.go::TestSettingsSkillsOpenSkillCreator`：
   已加载 `skill-creator` 时按钮可进入草稿并预填命令。
+- `internal/ui/settings_plugins_test.go`：插件页渲染真实条目、开关写
+  `enabled_plugins.json`、内置插件无卸载、空组省略、工具加载两档写盘。
+- `internal/ui/settings_web_search_test.go::TestSettingsMCPWebSearchMasterSwitch`：
+  MCP 页的 WebSearch 总开关点击落盘；`TestSettingsSkillsHasNoWebSearchCard`：
+  技能页不再渲染任何 WebSearch 配置。
 
-### 12.6 WebSearch 来源链
+### 12.7 WebSearch 来源链
 
 `config.WebSearch` 是唯一所有者，来源模式与优先级如下：
 
 | 模式 | 行为 |
 | --- | --- |
 | `auto`（默认） | 模型原生搜索 API → 直连搜索服务链 → MCP 搜索工具，任一环节报错或零结果自动继续下一个 |
-| `builtin` | 只用模型供应商搜索 API（当前为 DeepSeek 兼容端点），不回退 |
+| `builtin` | 只用模型供应商搜索 API（DeepSeek 官方 `POST /v1/tools/search`），不回退 |
 | `provider` | 只用 `providers` 中已配置的直连服务，不调用原生接口或 MCP |
 | `mcp` | 只用已注册的 MCP 搜索工具 |
 
-直连服务默认顺序与 LobeHub `SEARCH_PROVIDERS` 对齐：
-`tavily → brave → exa → bocha → google → searxng → search1api → jina →
-firecrawl → kagi → anspire`。列表顺序即优先级，设置页通过拖动行调整，
-首个「已启用且已配置」的来源显示「默认」标记。
+直连服务默认顺序：`deepseek → tavily → brave → exa → bocha → google → searxng →
+search1api → jina → firecrawl → kagi → anspire`。`tavily` 及其后与 LobeHub
+`SEARCH_PROVIDERS` 一致；`deepseek` 是官方 Search API 来源，排最前因为它复用
+已有的 DeepSeek Key、中文与时效性检索质量好。列表顺序即优先级，设置页通过拖动行
+调整，首个「已启用且已配置」的来源显示「默认」标记。
 
 **默认关闭**：`WebSearch.Enabled` 与全部直连来源的 `Enabled` 首次生成时均为
 `false`。`Normalize` 用 `defaultsRevision` 记录一次性默认值迁移：
 
-- 旧版没有 `providers` 段（总开关默认为开），或过渡版本 11 个来源全开但没有
+- 旧版没有 `providers` 段（总开关默认为开），或过渡版本全部来源全开但没有
   任何凭证：视为“从未配置”，统一收敛为总开关与来源全关，并写入 revision 1；
 - 已填写 Key / Endpoint / Engine ID、改过来源模式/结果数/时间范围、配置过 MCP
   兜底或域名过滤的配置，保留用户开关与顺序，只补齐缺失来源（补入项默认关闭）；
@@ -867,18 +1012,21 @@ firecrawl → kagi → anspire`。列表顺序即优先级，设置页通过拖�
 
 **设置页归属**：
 
-- 「技能与工具 → WebSearch」只提供总开关与「勾选参与检索的来源」；勾选即写
-  `providers[].enabled`，不在这里展示 Key、Endpoint、Engine ID。
+- WebSearch 的全部配置都在「MCP 服务器」页：总开关（`WebSearch.Enabled`）在
+  「联网搜索来源」组头部，来源勾选/凭证/顺序与搜索行为在同一页。
 - 「MCP 服务器 → 联网搜索来源」是凭证与优先级唯一编辑入口：列表按回退顺序展示
-  11 个来源，支持拖动排序、逐项启停与展开编辑 Key / Endpoint / Engine ID。
+  12 个来源，支持拖动排序、逐项启停与展开编辑 Key / Endpoint / Engine ID。
 - 搜索模式、单次最大结果数、时间范围、MCP 兜底工具与域名过滤同样归入 MCP 页的
-  「搜索行为」分组，避免技能页出现第二套搜索配置。
+  「搜索行为」分组。
+- 技能页不承载任何 WebSearch 配置（技能页只列技能，见 §12.2）。
 - 「联网搜索来源」标题右侧提供「查看 Key 获取方式」入口，打开
   `https://lobehub.com/zh/docs/self-hosting/advanced/online-search`；每个来源的
-  展开编辑器也提供同一入口。
+  展开编辑器也提供同一入口（DeepSeek 来源不在该文档内，端点与 Key 说明直接写在
+  来源行里）。
 
 凭证判断规则：
 
+- DeepSeek 只需要 API Key，端点默认 `https://api.deepseek.com/v1/tools/search`；
 - Tavily / Brave / Exa / Bocha 需要 API Key；
 - Google PSE 需要 API Key 与 Engine ID；
 - SearXNG 只需要实例地址，调用时自动补 `/search?format=json`；
@@ -896,7 +1044,7 @@ firecrawl → kagi → anspire`。列表顺序即优先级，设置页通过拖�
 Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtime.SetWebSearchConfig`
 热更新，下一次工具调用立即生效。
 
-### 12.7 MCP 传输与请求头
+### 12.8 MCP 传输与请求头
 
 - 用户自建 MCP 支持 `stdio`、Streamable HTTP（`http`）与 legacy SSE（`sse`）；
   历史配置只有 `url` 且没有 `command` 时按 HTTP 处理。设置页表单提供传输类型
@@ -913,13 +1061,14 @@ Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtim
 - 单个 MCP 服务失败只跳过自身，不影响其他服务与内置工具注册。插件懒启动模式
   对显式 `http`/`sse` 类型直接连接，不因为没有 `command` 就漏掉远程工具。
 
-### 12.8 WebSearch / MCP 回归
+### 12.9 WebSearch / MCP 回归
 
-- `internal/config/web_search_config_test.go`：11 个来源的默认顺序、顺序保持、
+- `internal/config/web_search_config_test.go`：来源默认顺序（含 DeepSeek）、顺序保持、
   默认关闭、凭证判断与环境变量兜底。
 - `internal/tools/builtin/web_search_providers_test.go`：来源回退、鉴权头、
   Brave 时间参数、SearXNG 自动补路径、无配置提示、零结果降参重试、
-  全部来源为空与 Search1API / Jina / Firecrawl / Kagi / Anspire 直连。
+  全部来源为空与 DeepSeek / Search1API / Jina / Firecrawl / Kagi / Anspire 直连
+  （DeepSeek 校验 `count` 字段与 `after:` 时间算子）。
 - `internal/tools/mcp/client_test.go::TestHTTPClientCustomHeaders` /
   `TestSSEClientCustomHeaders`：请求头与协议头覆盖所有远程请求。
 - `internal/agent/mcp_mount_test.go`：仅 URL/Headers 的 HTTP MCP 能被运行时挂载。
@@ -927,12 +1076,13 @@ Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtim
   插件 HTTP MCP 的 `headers` 能从 userConfig 与宿主环境展开。
 - `internal/ui/settings_mcp_test.go`：传输类型、超时、协议版本与请求头字段渲染，
   保存/测试共用超时解析。
-- `internal/ui/settings_web_search_test.go`：技能页只保留来源勾选、MCP 页展示
-  11 个来源与帮助入口、展开编辑器，以及真实 `Press/Move/Release` 拖动排序
-  并落盘；`TestSettingsWebSearchDocsLink` 校验帮助入口打开 LobeHub 文档。
+- `internal/ui/settings_web_search_test.go`：MCP 页展示全部来源与帮助入口、
+  展开编辑器、真实 `Press/Move/Release` 拖动排序并落盘、总开关点击落盘；
+  技能页不含 WebSearch 配置；`TestSettingsWebSearchDocsLink` 校验帮助入口
+  打开 LobeHub 文档。
 - `internal/ui/settings_snapshot_test.go::TestSettingsSearchVisualSnapshots`：
-  用 mygo `Tester` 导出 MCP 页来源列表、展开凭证、搜索行为与技能页勾选卡片，
-  作为布局与间距的视觉回归基准。
+  用 mygo `Tester` 导出 MCP 页来源列表、展开凭证、搜索行为、技能页插件技能分组
+  与常规页「工具加载」两档，作为布局与间距的视觉回归基准。
 
 ## 13. 配置文件外部改写热重载（2026-11-26）
 

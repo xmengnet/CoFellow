@@ -1,21 +1,204 @@
 # CoFellow (ZCode-Go) 研发进度与完整生产级架构规范
 
-> **Buddy 个人智能助手**：对齐 Cindy Buddy 的设计规范见
-> [buddy-assistant-spec.md](buddy-assistant-spec.md)。状态：设计完成，未实现；
-> 实施前必须先完成该 spec 的 Stage 0（TurnID 同源、持久幂等、workspace 记忆隔离）。
+> **Buddy 个人智能助手（伙伴）**：对齐 Cindy V2 的规范见
+> [buddy-assistant-spec.md](buddy-assistant-spec.md)。状态：**Phase 1 + 三端入口已落地**——
+> `internal/buddy`（Profile/Home/canonical 会话/生命周期）、跨会话工具
+> （SendToSession / GetTaskDigest / ReportToBuddy 等）、会话覆盖层、TurnID 同源；
+> 桌面侧栏「伙伴」区、创建与身份编辑、任务来源标记、`/api/buddies` 管理接口、
+> Web 与手机端伙伴入口；**持久幂等表已落地（跨重启的平台重投去重）**；
+> **手机端伙伴管理已补**（长按菜单：暂停/恢复、编辑身份、删除）。
+> **默认伙伴 + 创建页已补（2026-11-30）**：首次启动播种「小满」（删除不复活）；
+> 创建弹窗可选 LobeHub 预设头像与伙伴专属模型；侧栏三个分区的快捷操作改为悬停显示。
+> IM adapter 已拍板暂缓（单用户场景由三端 + 通知覆盖；持久幂等已就绪，要接再加 adapter）。
+> 伙伴 = 普通项目 + 主会话 + 受控跨会话工具，执行仍走 `AgentService`。
 
 > **定位**：脱离重型 Electron 框架，基于纯 Go 语言（`CGO_ENABLED=0`）自研的现代化 GPU 自绘 AI 智能结对编程助理与自动化 Agent 引擎。
 >
 > **能力对齐状态**：本页记录的是已落地的基础架构。与原版 ZCode 编排层的差距、实施顺序与验收场景见
 > [agent-orchestration-parity-spec.md](../kernel/agent-orchestration-parity-spec.md)。权限审批链（内核 + UI 审批卡 +
-> Desktop 接线）、Plan 只读闸门、定时任务的**基础执行骨架**、中断闭合、待办工具与子代理权限继承已落地；
-> 自动化调度 owner、cron 真实语义、run 台账、工作区/归档会话归属边界与执行轮工具面仍未完成；
-> 见 [automation-parity-spec.md](../kernel/automation-parity-spec.md)。Hooks、模型总结式压缩与 CLI 交互审批器仍待实施。
-> 下表中相关「✅ 已就绪」仅代表骨架/存储层就绪；带 ⚠️ 的自动化入口只代表基础 CRUD。
+> Desktop 接线）、Plan 只读闸门、中断闭合、待办工具与子代理权限继承已落地。
 >
-> M8/M9 原先把自动化标成「100% 完成」，
-> 2026-11-25 复查已下调为「基础骨架完成（非生产可用）」；自动化能力的唯一进度索引是
-> [automation-parity-spec.md](../kernel/automation-parity-spec.md)。
+> **自动化（2026-11-27 更新）**：后端语义已追平原版——SQLite 权威存储、owner 租约、5 段 cron +
+> 结构化 `ScheduleRule`、`runId` 台账与幂等结算、misfire 跳过、派发退避重试、20 条全局上限、
+> 工作区/模型/权限快照固化、归档联动暂停、执行轮工具隔离、闲时任务 SQLite 队列与自动消费、
+> Web CRUD/立即运行/历史/重排、CLI 子命令均已实施并通过单测 + `-race`。
+> **原生 UI（2026-11-27 第二轮）**已完成：列表卡片 + 编辑页（调度三形态 / 指令 / 权限）+ 运行历史 +
+> 状态筛选 + 闲时任务页；旧的「新建弹窗」两条入口已删除。仍缺 Web 管理页交互、任务模板与结构化调度日志。
+> 自动化能力的唯一进度索引是 [automation-parity-spec.md](../kernel/automation-parity-spec.md) §10。
+>
+> 生命周期 Hooks（`internal/core/hooks`）、模型总结式压缩（`newModelSummarizer`）与
+> CLI 交互审批器（`cmd/cli` 处理 permission/question/plan.approval 事件）均已落地；
+> 旧版此处「仍待实施」的写法已过时（2026-11-30 复核）。
+
+---
+
+## 2026-11-30 内核补口：后台 bash / 思考落盘 / MCP 刷新
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **后台 bash** | `bash` 新增 `run_in_background`：进程脱离当前轮次运行，输出写 `~/.cofellow/background/<session>/`；退出后把短 `<task-notification>` 注入该会话下一次模型请求，完整输出由模型按需 `Read`。Runtime.Close 统一终止进程组 | 管理器/工具/循环单测；bash/loop/agent 套件通过 |
+| **思考落盘** | `messages` 表新增 `reasoning` 列与存量迁移。此前思考只活在流式事件与内存消息里，切会话/重启后历史卡片会把「思考」整段丢掉（用户看到的只是当前进程内存态） | SQLite 往返单测 |
+| **MCP 动态刷新** | 每轮开始异步探测已连接 server 的 `tools/list`，按名差量 Replace/Remove；配置不变也能看到 server 端新增/下线的工具，同名工具的描述与 schema 也会更新 | 动态 fake MCP 测试 |
+| **滞留分支合并** | `feat/runtime-logging`（结构化 JSONL 日志）与 `feat/queue-panel-actions`（排队消息面板/原位编辑）合入 main；`main` 此前确实漏了这两个分支 | 相关包测试通过 |
+
+> 手机端 APK 瘦身（R8 + shrinkResources + 按 ABI 出包）见
+> [mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §32。
+
+---
+
+## 2026-11-30 手机端 M3 流式（RN 线）
+
+> 详细方案、契约、里程碑与踩坑：[mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §13
+> 上一阶段（M1/M2 与构建踩坑）见同文档 §5/§6。
+
+| 主题 | 变更 | 状态 |
+| :--- | :--- | :--- |
+| **SSE 订阅** | 新增 `src/api/sse.ts`：`react-native-sse` 显式注册全部事件名；4xx 停止重试，网络错误由页面退避重连 | M3 完成 |
+| **流式归约** | 新增 `src/chat/stream.ts` 纯函数：同轮追加正文/思考/工具卡，换轮开新行，去重键 `(turnId, seq)`（seq 换轮归零） | 21 条 vitest |
+| **聊天页** | 去掉 1.5s 轮询；事件驱动；乐观用户气泡；`turn.finished` 等落盘后再对账（按内容覆盖判定，不按消息条数） | 完成 |
+| **审批卡** | 三种交互事件（permission / question / plan.approval）都进 pending；question 支持选项/多选/自由输入，plan 支持批准/拒绝 | 完成 |
+| **续订** | 服务端新增可选 `turnId` 重放作用域：running 时整轮重放补全增量，空闲时从 `lastSeq` 续订；不再带回更早的完整轮次 | 2 条 Go 测试 |
+| **前后台** | 后台断开长连接省电；回前台先拉快照校准 `running` 再续订，不再「永远转圈」 | 完成 |
+| **键盘避让** | edge-to-edge 下 `adjustResize` 不缩窗口（M1 遗留）：改为自行监听键盘高度补 padding，输入框不再被遮挡 | 完成 |
+| **模型切换** | 聊天页模型 chip → 底部面板：供应商筛选 + 模型列表 + 思考档位（levels/toggle/always 按能力渲染）；走 `GET /api/models` 与 `POST /api/sessions/{id}/model`，无原生依赖 | 16 条 vitest + 模拟器实测 |
+| **内部提示过滤** | `[System Note: …]`、`<system-reminder>`、中断标记不再渲染成用户气泡（内核会把它们持久化成 user 消息） | 2 条 vitest |
+| **新建任务草稿** | 顶部「新建任务」先进入草稿页（不建会话）；草稿页可选项目/模型，首次发送才创建并替换路由 | 模拟器实测 |
+| **失败原因** | `turn.finished` 的 errorTitle/errorMessage 显示在对话上方，不再「没反应」；用户停止显示「已停止」 | 2 条 vitest + 实测 |
+| **模型一致性** | 运行中芯片优先显示 `turn.started` 带来的真实模型；打开面板同时校准快照与目录 | 模拟器实测 |
+| **轮次折叠** | 历史按「提问 + 助手回合」聚合：最终正文常驻，思考/中途旁白/工具卡收进「已工作 N 秒」（运行中「工作中 N 秒」） | 13 条 vitest |
+| **消息操作** | 每条消息支持复制；用户消息可编辑（truncate + 重发）；可删除该条及之后；最新回复可重试 | 完成 |
+| **列表实时化** | 列表可见时订阅 `/api/notable-events`，终态/审批到达自动刷新；回前台与返回列表也校准；网关无需升级 | 模拟器实测 |
+| **已读与在线态** | 服务端 PATCH 会话新增 `unread`，手机打开会话即清未读；主机名右侧显示在线绿点 | Go 单测 + 实测 |
+| **长按菜单** | 会话：置顶/重命名/移动项目/归档/删除；项目：置顶/重命名/移除项目 | 模拟器实测 |
+| **图标与滚动** | 手机图标改用项目 logo；进入会话自动落到最新消息 | 实测 |
+| **首轮标题生成** | 生成逻辑下沉 `internal/sessiontitle`，桌面与 webapi 共用；手机建会话先带派生标题，首轮后服务端异步生成并用 CAS 写回 | Go 单测 + 端到端 |
+| **Mermaid 渲染** | ` ```mermaid ` 代码块用 `react-native-webview` 单块渲染（mermaid 11 CDN），高度按内容回报；加载失败自动回退源码卡 | 4 条 vitest + 模拟器实测 |
+| **本地通知** | Notifee 前台服务保活（connectedDevice），常驻通知按「已连接 / 工作中 / 等输入 / 多任务」聚合；完成/失败 HIGH 告警；通知栏「停止本轮」；后台保持会话 SSE | 模拟器实测 |
+| **Release 闪退修复** | R8 minify 裁掉 Notifee→WorkManager→Room 的反射类，启动即崩；关闭 release minify 并预置 keep 规则 | 模拟器复现 + 修复验证 |
+| **超级岛（Live Updates）** | 原生 Kotlin 模块发 Android 16 提升常驻通知（PROMOTED_ONGOING + shortCriticalText），API<36 回退 Notifee；有岛时 FGS 通知降 MIN 通道去重 | dumpsys + 模拟器实测 |
+| **验证** | 隔离 `COFELLOW_HOME` + `cmd/web` 起本机服务，模拟器（debug）直连跑通：真实模型逐字流、思考增量、终态、工具卡、前后台恢复、模型/档位切换、草稿建会话、失败提示、折叠/操作/长按/自动刷新、标题生成、Mermaid、前台服务保活/后台进度/完成告警/通知栏停止/超级岛标记 | 124 条 vitest + Go 测试 |
+| **横向滚动手势** | 代码块/表格只在内容溢出时启用横向滚动（`horizontal-scroll.ts` 纯函数），并开 `nestedScrollEnabled`；短块不再抢竖向手势 | 3 条 vitest + 模拟器实测（横滑可滚、在长代码块上竖滑列表正常滚动） |
+| **下一步** | KaTeX、APK 瘦身、离线发送队列 | 待做 |
+
+手机端构建：`make mobile-rn`（脚本内固定 JDK 21 / Android SDK / Maven 镜像 / 两个 ABI）。
+已知：电脑名称与桌面版本依赖 `/api/system` 的 `hostname`（桌面端需用当前 main 重新构建）。
+**桌面端必须用 ≥ `1d474e7`（2026-11-30 10:47）重编**，否则新会话首轮仍会把会话模型丢掉、改用全局模型（已复现：界面 WorkBuddy、请求实际发 CodeArts）。
+
+记忆提炼已改为跟随**本轮实际生效的模型**（`loop.ModelAwareMemoryExtractor`，2026-11-30）：
+会话选 kiro 时不再向全局模型多发一次提炼请求。语义召回的 selector 仍绑定全局模型，
+但它默认关闭（`memory.semanticRecall=false`），只有显式开启才生效。
+
+---
+
+## 2026-11-30 手机端 M4/M5+：连接态 / 列表结构 / 附件 / 输入区 / 计划 / 离线
+
+> 详细记录与踩坑：[mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §23–§28。
+
+| 主题 | 变更 | 状态 |
+| :--- | :--- | :--- |
+| **真实在线态** | `online` 与配对 `status` 分离：Client 每次请求回写可达性 + 根布局心跳（前台在线 10s/离线 3s、后台 30s）+ notable SSE 退避重连；网关纯文本 404 归类为断线；全局重连气泡替代页面内联提示；常驻通知如实显示「已连接/已断开」 | 模拟器实测（停/起 mock 桌面） |
+| **列表结构** | 未归类「任务」沉底并改成小标题；「项目」箭头折叠**整段项目区块**；项目行 ⋯ 菜单（置顶/重命名/移除）+ ＋；worktree 会话显示 FolderGit2；伙伴区与 canonical 过滤保留 | 模拟器实测 |
+| **聊天附件** | `expo-document-picker` + 输入框内 ＋；上传 `POST /api/attachments`（RN 原生 XHR，绕开 expo/fetch 不支持 RN 文件段的限制）；附件胶囊、移除、submit 携带完整 `attachments`、草稿支持 | 模拟器实测（multipart 与 submit JSON 校验） |
+| **新输入区** | 单卡片 + 底部工具栏：左 ＋/审批权限，右 上下文圆环/模型/发送；上下文按 `turnUsages.contextTokens` + 模型 `contextWindow` 算占用，面板含来源拆分；权限三档 + 完全访问二次确认 | 模拟器实测 |
+| **计划模式** | 计划是独立布尔（非权限档位）：service 在 `Origin=web` 轮次起跑时切 PlanCtrl 只读闸门；PATCH 立即生效；旧 Web `mode=plan` 兼容拆解；手机菜单首行计划开关 + 计划胶囊 + 草稿 PATCH + 待审提示 | Go 单测 4 条 + 模拟器 PATCH 实测 |
+| **状态胶囊** | 输入框上方「计划 / 处理中 x/y / N 个文件变更 +A -D / 子智能体」，全部从工具卡推导；点击打开待办/文件/子智能体明细 | 6 条 vitest + 模拟器实测 |
+| **离线缓存** | AsyncStorage 缓存列表/项目/伙伴/设备 + 每会话最近快照（最多 20，剥图片 base64）；断网冷启动进列表、打开缓存会话看历史；恢复在线自动刷新；换设备清分区（capability 哈希，不存明文） | 6 条 vitest + 模拟器断网冷启动/恢复实测 |
+| **流式收尾/表格/贴底** | 结算覆盖支持一轮正文拆成多条 assistant 消息；表格统一列宽 + 完整网格；贴底只认用户拖动 + 流式 80ms 节流补滚 | 183 条 vitest + 模拟器长流式/宽表格实测 |
+| **验证** | `pnpm test` **183 条**、`pnpm typecheck`；`CGO_ENABLED=0 go build ./...`、`go vet ./...`；模拟器逐项端到端 | 全绿 |
+| **注意** | 计划只读闸门是 Go 改动，桌面端需用当前 main 重编/重启才生效；离线为只读（发送仍需联网）；图片不落缓存 | — |
+| **下一步建议** | KaTeX；APK 瘦身；离线发送队列；附件历史缩略图/下载卡；项目文件侧栏（图三）与项目排序；计划方案历史面板 | 待做 |
+
+---
+
+## 2026-11-27 对话页体验修复（停止/失败折叠、运行中排队、本地文件链接）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **停止/失败轮次可收起** | `isForcedOpen` 只对运行中返回 true；`已停止` / `本轮失败` 默认收起、点击可展开。手动停止不再渲染红色错误卡；错误卡只挂在最新一轮助手消息上，后续轮次开始后历史失败轮只在折叠标题与折叠区保留原因 | `conversation_parts_test.go`: `TestFoldFailedDefaultsCollapsedButExpandable`、`TestFoldStoppedIsCollapsible`、`TestHistoricalFailureCardHidden` |
+| **重开会话的中断轮不再误标失败** | `hydrateMessagesLocked` 遇到 `InterruptNotice` 同时置 `Failed` 与 `Stopped`，折叠标题稳定显示「已停止」 | 同上 + `go test ./internal/ui` 全绿 |
+| **「排队」发送方式真正生效** | `SubmitSteerOrPrompt` 按 `Behavior.SendMode` 分流：排队走 `SubmitPrompt` → 内核队列（只在输入框上方显示 chip，不插对话气泡，本轮结束自动续发）；插话才 `Steer`，失败回退排队。运行中发送按钮 Tooltip 随模式变化，入队弹 toast | `composer_steer_test.go`: `TestComposerQueueModeQueuesInsteadOfSteering`；内核续发由 `TestQueuedSubmissionAutoContinues` 覆盖 |
+| **Ctrl+Enter 发送偏好生效** | 开启后 Enter 换行、Ctrl/Cmd+Enter 发送；设置页文案同步说明两种模式 | `go test ./internal/ui ./internal/config` |
+| **Markdown 本地文件链接可点击** | `markdownOptions` 接入 `OnLink`/`LinkMenu`：`file:///…`、绝对/工作区相对路径、`path:line` 解析为真实文件；单击进右侧只读预览（二进制/目录交给系统），右键提供「在侧栏中打开 / 在文件管理器中打开 / 复制路径」 | `markdown_links_test.go` 3 例，含真实点击渲染帧到侧栏 Tab 的端到端用例 |
+
+---
+
+## 2026-11-27 手机远控 R1：网关 + 隧道 + 桌面内嵌服务
+
+> 规划：[remote-control-implementation-plan-2026-11-27.md](remote-control-implementation-plan-2026-11-27.md)（含联调实录与部署指引）
+> 差距调研：[remote-control-gap-analysis-2026-11-27.md](remote-control-gap-analysis-2026-11-27.md)
+> 部署：[gateway-deployment-2026-11-27.md](gateway-deployment-2026-11-27.md)
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **凭据层 (`internal/remote`)** | capability（32 字节 base64url，43 字符）生成/轮换/吊销；`~/.cofellow/remote.json` 0600 原子写；与 `config.json` 分文件（那边会被插件与热更新频繁改写） | `capability_test.go` 16 例、`agent_secret_test.go` 2 例 |
+| **隧道协议 (`internal/remote`)** | `TunnelFrame` 七种帧：`register` / `http.request` / `http.response.{start,chunk,end,error}` / `http.abort`。HTTP 也是帧化的——网关到达不了 NAT 后面的桌面，替代 TCP 反代 | `tunnel_proto.go`，网关侧集成测试覆盖 |
+| **桌面出站客户端 (`internal/remote`)** | `TunnelClient`：一条 WS 承载多路并发请求（按 ID 关联）；断线退避 1s→30s；`OnConnState` 供 UI 区分「开着但连不上」 | 7 例网关集成测试（真 TCP + 真 WS） |
+| **网关 (`internal/gateway`)** | capability 路由 + 双索引（`caps` 路由 / `live` 运维计数）+ 手机侧 HTTP/SSE 代理 + 心跳保活。**零预置凭据**：capability 就是唯一凭据，任何桌面可注册 | `server_test.go` 12 例（含多桌面隔离） |
+| **桌面内嵌服务 (`internal/remotehost`)** | `NewServerWithRuntime` 复用宿主已有的 Runtime/Service（**不另建一份**，避免双写 `~/.cofellow` 的 last-write-wins）；随机端口 + `endpoint.json`；开关语义与设备管理 | `controller_test.go` 9 例、`pairing_test.go` 4 例、`manager_test.go` 2 例 |
+| **编译期注入 (`internal/buildinfo`)** | 网关地址走 ldflags 而非 config.json（它是部署事实，不是用户偏好）；未注入时回落默认值保证 `go build ./...` 恒可编 | `buildinfo_test.go` 2 例 |
+| **桌面 UI (`internal/ui/remote_control.go`)** | 侧栏手机图标（灰=关/黄=开）+ 设置「基础设置 → 远程设备」分区 + 配对浮层（二维码/链接/停止）。状态轮询节流 1s 且仅在可见时 | 设置导航测试更新为 16 分区 |
+| **路径改写（远程可用性的关键）** | 网关转发 HTML 时注入 `window.__COFELLOW_BASE__` 并改写 `src`/`href`；改写 CSS 的 `url()`。前端 `assetUrl()` 统一拼前缀 | `TestGateway_HTMLInjectsBasePath`、`TestGateway_CSSFontURLsGetPrefix` |
+| **打包** | `scripts/package-gateway.sh`（nfpm）产出 deb + Arch `.pkg.tar.zst`；systemd 单元 `DynamicUser` + 最小权限；无需凭据文件 | 两包实测产出，Debian 2.9 MB / Arch 2.9 MB |
+| **入口** | `cmd/gateway`（网关，10 MB）、`cmd/remote`（无 GUI 桌面远控宿主，联调用） | 均 `CGO_ENABLED=0` 静态编译 |
+
+### 修掉的 5 个真实缺陷（都由联调/测试暴露）
+
+| # | 缺陷 | 根因 | 修法 |
+| :-- | :--- | :--- | :--- |
+| 1 | 桌面「网关离线」但开关显示已开启 | 隧道 ctx 绑在调用方 20s 启动超时上，超时即退出 | `Start()` 去掉 ctx 参数；隧道绑 Manager 自己的取消函数 |
+| 2 | 点「开启」界面卡死 | `Start` 持 `m.mu` 后调 `instanceID()` 再次加锁（`sync.Mutex` 不可重入） | 新增 `instanceIDLocked()`，持锁路径专用 |
+| 3 | 网关内存里留死连接 | `agentPingLoop` 出错只 `return` 不 `Close` | 补 `ac.conn.Close()` |
+| 4 | 手机白屏（静态资源 404） | SPA 用站点根绝对路径，经 `/c/<cap>/` 访问丢前缀 | 网关注入 base 变量 + 改写 HTML/CSS |
+| 5 | 手机所有 API 404 | 同 4，但请求由 JS 运行时发出，HTML 改写够不到 | 前端 `assetUrl()`/`BASE_PATH` 读取注入值 |
+
+### 联调实录（真实服务器 `cofellow-gateway.your-domain.example`）
+
+```
+网关 healthz:  {"ok":true,"agents":1,"devices":1,"capabilities":1}
+静态页 / API:  HTTP 200
+SSE 流式:      turn.started → text.delta → turn.finished
+45 秒后:       agents 仍为 1（连接不因启动超时断开）
+多桌面:        agents:2, devices:2, capabilities:2，两台会话互相隔离
+```
+
+### 明确未做（后续期次）
+
+- 手机侧 WebSocket 透传（`/c/<cap>/ws` 目前显式 501）→ 终端远程是 R2/R3
+- 快照分页与字节预算、事件持久化（重启后的重放窗口）
+- 推送（APNs/FCM）与两页式手机壳层
+- `Snapshot` 待审批卡片的前后端结构不一致（`service.go:149-155` vs `types/index.ts:81-101`）仍未修，冷启动看不到审批卡
+
+---
+
+## 2026-11-27 桌面通知（`internal/notify` + 宿主 `internal/hostnotify`）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **通知策略层 (`internal/notify`)** | 新增纯 Go 策略包：`Decide(ev, Input)` 是纯函数判定（可表驱动测试）；`Notifier` 负责 3 秒去重、`RequestID` 级去重与 `Sender` 平台抽象。内核与 `internal/ui` 都不依赖 mygo 的通知 API | `policy_test.go` 14 例、`notifier_test.go` 10 例全绿 |
+| **四类触发点** | ① 轮次终态（完成 / 失败；cancelled 与用户主动停止不打扰）② 工具审批 ③ 澄清提问 ④ 方案待批准；定时任务终态走独立 `AutomationFinished` 入口（补齐 automation-parity-spec A16） | `TestDecide_*` 覆盖焦点抑制、当前会话抑制、跨会话必弹 |
+| **抑制与去重规则** | 窗口在前台时不弹终态；交互请求仅在「前台 + 正是当前会话」时静默（别的会话的阻塞即使前台也弹，否则那一轮会一直空等）；同一会话的终态通知复用同一 ID（系统侧替换而非堆叠） | `TestNotifier_TerminalRewritesSameNotificationID`、`TestDecide_PermissionAsked_*` |
+| **通知生命周期** | 用户答复后撤销对应通知（挂在 RequestID 结算点，覆盖所有 adapter）；轮次收尾时撤销该会话全部待办通知；回到前台清空通知中心 | `TestNotifier_OnAnswered`、`TestNotifier_TurnFinishedClearsPendingAsks`、`TestNotifier_ClearAll` |
+| **配置与设置页** | `config.NotificationConfig`（总开关 / 提示音 / 审批提醒 / 自动化，全指针 + `Normalize`）进 `config.json` 与 `appConfigWire`；设置页「常规 → 桌面通知」四个即时生效开关，点击即写盘并热应用；外部改写 config.json 同步热更新 | `notification_config_test.go` 4 例、`notifications_test.go` 10 例、设置页快照 |
+| **宿主接线 (`internal/hostnotify`)** | mygo Sender（`NotificationsSupported` 失败静默跳过）；`TrackWindowFocus` 用 `OnFocus/OnBlur` 维护焦点快照（不轮询 `IsFocused`），并在 `OnFocus` 时清空通知中心（Linux 后端不实现 `App.OnDidBecomeActive`，只挂那一个在 Linux 上是死代码）；点击通知先把主窗口 `Restore→Show→Focus` 再路由，统一走 `App.OnNotificationClick`（per-notification 监听在进程重启后失效，兜不住跨进程残留通知）；自动化通知按 Topic 落到自动化页 | `CGO_ENABLED=0 go build ./...`、桌面二进制与 Web 二进制编译通过 |
+
+### P1 / P2 追加（同日）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **轮次终态自动置未读** | `notify.ShouldMarkUnread` 纯判定（完成/失败 + 用户没在看该会话）；`Notifier.SetOnUnread` 回调派发，**不受通知总开关影响**（关掉通知后侧栏蓝点仍工作）；UI 落库并刷新角标 | `policy_test.go` 6 例、`notifications_unread_test.go` 5 例（含端到端） |
+| **应用角标** | `ChatApp.OnUnreadCountChanged` 上报未读总数（排除已归档）；归档 / 手动标记未读 / 打开会话清除未读三处都会刷新；宿主经 `App.SetBadgeCount` 写入 Dock badge 与 Linux launcher 徽标，启动时播种 | `TestUnreadSessionCount_ExcludesArchived`、`TestSelectSession_ClearsUnreadAndUpdatesBadge` |
+| **Web 端浏览器通知** | 新增跨会话 SSE 端点 `GET /api/notable-events`（`Service.SubscribeNotable` 只扇出终态 + 三类交互请求，不重放历史）；前端 `lib/webNotifications.ts` 复刻 Go 侧策略（`visibilityState`/`hasFocus` 抑制、3 秒去重、同会话终态同 tag 替换、点击切会话）；设置页新增「浏览器通知」开关与权限请求 | `internal/agent/service/notable_test.go` 5 例、`handlers_notable_test.go` 3 例、`tsc --noEmit` 与 `vite build` 通过 |
+
+### 托盘常驻与关闭行为（同日）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **状态栏图标（`internal/hostnotify/tray.go`）** | `mygo.NewTray` 常驻图标（图标 `go:embed` 进二进制，不依赖资源目录）；菜单动态重建：最近任务（≤5 条，运行中显示「运行中」副标题、未读显示 ● 徽标）、新建任务、打开窗口、退出。Linux 走 `libayatana-appindicator3`，缺失时降级为无托盘（不阻断启动） | `tray_test.go` 3 例；本机实际运行无报错 |
+| **关闭主窗口行为** | 新增 `config.BehaviorConfig{CloseAction}` 三态（未设置 / 最小化 / 退出，用字符串而非 bool 是为了保留「未设置」）。首次关闭弹询问，选择写盘后静默执行；自绘 ✕ 与系统关闭按钮（Alt+F4、窗口管理器）走同一套 `HandleWindowRequest` 判定 | `behavior_config_test.go` 4 例、`close_behavior_test.go` 8 例 |
+| **常驻后台** | 选「最小化」时 `PreventDefault` + `Hide()`，正在跑的轮次与定时任务不受影响；托盘菜单可唤回窗口并直接切到某个任务 | `TestHandleCloseRequest_MinimizeHidesWithoutAsking` |
+| **设置页对齐图一** | 「常规 → 通知」分组文案改为「任务完成、出错或需要你回复时提醒。普通任务仅在窗口处于后台时通知。」；首行改为「系统通知」；新增「应用行为 → 关闭主窗口时」分段控件（最小化窗口 / 退出 CoFellow） | 设置页快照 |
+
+**已知边界**：闲时队列尚无自动消费（A10），只在用户点「运行下一个」时执行——那时用户在场，不发通知，同一入口等派发落地后复用。Web 端浏览器通知依赖 `Notification` API，非 HTTPS/localhost 环境不可用（前端显式降级提示）。
 
 ---
 
@@ -48,7 +231,7 @@
 | **Web API v1.1 扩展能力交付** | 新增模型与提供商列表与全局/会话级切换（`GET/POST /api/models`、`POST /api/sessions/{id}/model`）、会话任意节点分叉（`POST /api/sessions/{id}/fork`）、能力集查询（`GET /api/skills`、`GET /api/tools`）、工作区沙箱文件树与文件安全读取（`GET /api/workspace/tree`、`GET /api/workspace/file`） | `server_test.go` 5 个集成用例 100% 通过，单二进制内嵌验证通过 |
 | **Web API v1.2 扩展能力交付** | 新增 Git 状态统计与 Diff 对比（`GET /api/git/status`、`GET /api/git/diff`）、多模态附件上传与静态读取（`POST /api/attachments`、`GET /api/attachments/{id}`）、系统诊断与健康探针（`GET /api/health`、`GET /api/system`） | `server_test.go` 7 个集成测试全覆盖通过（耗时 8.2s），独立单二进制编译测试通过 |
 | **Web API v1.3 项目与会话联动** | 新增项目领域核心 `internal/project` 并打通统一 SQLite 持久化；交付 `/api/projects` 全套 CRUD（支持统计 sessionCount 与模型预设）；`GET /api/sessions` 支持 `?projectId=` 与归档状态过滤；创建会话自动继承项目物理工作区与模型偏好；会话快照完整呈现消息、TurnUsages 逐轮用量与上下文 Breakdown 拆解 | `server_test.go` 8 个集成套件全部通过（项目生命周期、会话绑定、项目偏好继承断言验证） |
-| **Web API v1.4 统计、自动化与长期记忆（基础 CRUD）** | 新增使用量聚合统计 `GET /api/usage`（复用纯函数 `internal/usage`，返回摘要/热力图/模型与工具排行）；新增自动化任务基础 CRUD `GET/POST /api/automations`、`GET/DELETE /api/automations/{id}`、`POST /api/automations/{id}/toggle`；新增长期记忆 `GET /api/memory`（支持 `?query=` 检索）、`GET/DELETE /api/memory/{name}`（删除同步清理 MEMORY.md 索引）。自动化端点只做到基础执行状态，调度语义见 `automation-parity-spec.md` | `server_test.go` 9 个集成套件全部通过（含使用量、自动化基础生命周期与记忆检索断言），耗时约 60s |
+| **Web API v1.4 统计、自动化与长期记忆（基础 CRUD）** | 新增使用量聚合统计 `GET /api/usage`（复用纯函数 `internal/usage`，返回摘要/热力图/模型与工具排行）；新增自动化任务基础 CRUD `GET/POST /api/automations`、`GET/DELETE /api/automations/{id}`、`POST /api/automations/{id}/toggle`（2026-11-27 已扩展为完整管理面：`PATCH` 编辑、`/run` 立即运行、`/restart` 重排、`/runs` 历史，并新增 `/api/offpeak/tasks` 全套闲时任务接口）；新增长期记忆 `GET /api/memory`（支持 `?query=` 检索）、`GET/DELETE /api/memory/{name}`（删除同步清理 MEMORY.md 索引）。自动化端点只做到基础执行状态，调度语义见 `automation-parity-spec.md` | `server_test.go` 9 个集成套件全部通过（含使用量、自动化基础生命周期与记忆检索断言），耗时约 60s |
 | **Web API v1.5 编辑回退、检索与设置项** | 新增 `POST /api/sessions/{id}/truncate`（走内核 `service.TruncateAt`，支撑「编辑消息后重发」）、`GET /api/sessions/search`（标题优先 + 正文 UTF-8 安全摘要）、`GET /api/skills/{name}`（技能详情）、`GET/PUT /api/settings/user-instructions`（AGENTS.md 个性化指令，超 100 KiB 返回 413）、`GET /api/mcp/servers`（只暴露环境变量键名，绝不返回值）；`PATCH /api/sessions/{id}` 新增 `projectId`/`groupId`（侧栏分组「移动走 PATCH」，目标不存在返回 400、空串移回「任务」组） | `handlers_v15_test.go` 3 组集成测试（截断/检索/技能/指令/超限/MCP、会话移动项目）与全量 `go vet`、`gofmt` 通过 |
 | **Web API v1.6 插件生态与嵌入式 PTY 终端** | 新增插件生态全套 Web 接口：`GET /api/plugins/marketplaces`（市场全景与多维搜索）、`POST /api/plugins/marketplaces/refresh`、`GET /api/plugins/installed`、`POST /api/plugins/install`（在线免 git 安装并热重载 `ReprojectPlugins`）、`POST /api/plugins/{id}/toggle`（持久化启停）、`DELETE /api/plugins/{id}`（卸载并热重载）、`GET /api/plugins/diagnostics`；新增嵌入式 PTY 终端 WebSocket 双向通道：`/api/sessions/{id}/terminal`（会话工作区对齐）与 `/api/terminal/ws`（工作区/独立终端，尺寸自适应与进程生命周期回收）；`POST /api/sessions` 补充 `projectId` 校验（不存在返回 400 对齐 PATCH） | `handlers_v16_test.go` 2 组集成测试（插件全生命周期、PTY WebSocket 握手/回显/resize/exit）全通过，单二进制编译冒烟成功 |
 
@@ -185,7 +368,8 @@
    - 技能与扩展：`Skill`（自动加载 `.agents/skills` 等目录）、动态 `MCP` 外部插件接入
    - 交互与规划：`EnterPlanMode`, `ExitPlanMode`, `AskUserQuestion`
    - 多智能体体系：`Agent`（隔离上下文执行）、`SendMessage`、`TaskOutput`（不阻塞读进度）、`TaskStop`（停止后台子代理）
-   - 自动化引擎：`CronCreate`, `CronList`, `CronDelete`, `OffPeakCreate`, `OffPeakList`（基础骨架，调度语义未完成）
+   - 自动化引擎：`CronCreate`, `CronList`, `CronUpdate`, `CronDelete`, `CronPauseSelf`, `OffPeakCreate`, `OffPeakList`
+     （后端语义已对齐原版：cron/ScheduleRule 计算、run 台账、退避重试、misfire 跳过、工作区作用域、执行轮工具隔离）
 3. **大模型推理引擎**：统一适配 OpenAI 协议标准分块合并 (`ToolCallAccumulator`) 与 Claude 原生分块事件；
 4. **记忆全生命周期挂载**：在单轮执行前后自动执行相关度召回与异步沉淀；
 5. **双向流式管道**：实时分发思考 Token (`OnReasoning`) 与最终回复 Token (`OnText`)。

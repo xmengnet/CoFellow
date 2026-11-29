@@ -1,6 +1,6 @@
-# 会话正文 Mermaid 流程图纯 Go 原生渲染规范（路线 A）
+# 会话正文 Mermaid 图表纯 Go 原生渲染规范（路线 A）
 
-> 日期：2026-11-23 ｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 `pkg/mermaid` 库 ｜ 状态：**规划与实现中**
+> 日期：2026-11-23（2026-11-30 扩展多图表类型）｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 `pkg/mermaid` 库 ｜ 状态：**已实现**
 >
 > 关联文档：[math-rendering-spec.md](math-rendering-spec.md)（LaTeX 接入规范）、
 > [message-stream-rendering-spec.md](message-stream-rendering-spec.md)（消息流呈现）、
@@ -63,8 +63,26 @@ AI 助手在对话中生成的 Mermaid 超过 80% 为流程图（Flowchart）。
 
 ### 1.5 多节点链式声明与注释
 - 链式连线：`A --> B --> C`
+- 多节点分组：`A & B --> C & D`
 - 注释行过滤：`%% 注释内容`
-- 节点内换行与转义：`<br/>`、`\n`、特殊字符容错
+- 节点内换行与转义：`<br/>`、`\n`、特殊字符与 `#quot;` 等实体容错
+- 嵌套 subgraph、`style` 节点内联样式、`linkStyle` 连线样式
+
+### 1.6 其它图表类型（2026-11-30 新增）
+
+`Render` 会先通过首个有效行判定图表类型，再分派到各自的解析器 / 排版器 / SVG 生成器：
+
+| 类型 | 支持范围 |
+| --- | --- |
+| `sequenceDiagram` | participant/actor 与别名、7 种消息箭头、Note、激活条、autonumber、loop/alt/opt/par/critical/break/rect 分组、else/and/option 分支、box 分组 |
+| `classDiagram` | 类体成员、`<<interface>>` 等注解、继承/实现/组合/聚合/关联/依赖、基数、关系标签、类便签、`direction` |
+| `stateDiagram(-v2)` | `[*]` 起止伪状态、普通/复合状态、choice/fork/join、迁移标签、状态描述、便签 |
+| `erDiagram` | 实体属性与 PK/FK/UK、实体关系、鸦爪基数记号、标识/非标识关系、关系标签 |
+| `pie` | `showData`、`title`、扇区百分比、图例 |
+| `gantt` | `dateFormat`/`axisFormat`、section、标签、`after` 依赖、时长、里程碑、`excludes weekends`、今日标线 |
+
+未实现的类型（journey / mindmap / timeline / gitGraph / quadrantChart / xychart / sankey 等）
+仍返回 `ErrUnsupportedChartType`，由调用方降级为代码块。
 
 ---
 
@@ -107,7 +125,7 @@ AI 助手在对话中生成的 Mermaid 超过 80% 为流程图（Flowchart）。
 ## 3. 错误处理与降级原则
 
 1. **流式生成安全**：`if b.Open { markdown.DefaultCodeBlock(c, b); return }`。生成中一律保留高亮代码文本，防止流式过程频繁解析不完整语法引起闪烁或崩溃。
-2. **非流程图优雅降级**：若用户或模型输出的是时序图（`sequenceDiagram`）等尚未支持的图表类型，解析器返回特定错误，直接平滑降级为 `markdown.DefaultCodeBlock` 源码高亮，不给用户呈现突兀的红屏或空白。
+2. **未支持图表优雅降级**：若用户或模型输出的是 journey / mindmap / timeline 等尚未支持的图表类型，解析器返回 `ErrUnsupportedChartType`，直接平滑降级为 `markdown.DefaultCodeBlock` 源码高亮，不给用户呈现突兀的红屏或空白。
 3. **容错机制**：忽略无效的配置指令，尽可能提取节点间的逻辑联系；对于无法完全排版的孤立节点予以排版保底。
 
 ---

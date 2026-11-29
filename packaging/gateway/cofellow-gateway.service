@@ -1,0 +1,36 @@
+[Unit]
+Description=CoFellow Gateway (phone remote control relay)
+Documentation=https://cofellow.your-domain.example
+# 网关只做出站/入站 WebSocket 转发，不依赖其它本地服务。
+# 但需要等网络就绪：桌面连接可能在启动瞬间就到来，
+# 那时网络栈还没好会让它退避重连（能恢复，只是多绕几秒）。
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 不需要任何凭据：capability 串本身就是唯一凭据，
+# 网关只按它路由（详见 internal/gateway/auth.go）。
+ExecStart=/usr/local/bin/cofellow-gateway -addr 127.0.0.1:5745
+Restart=always
+RestartSec=3
+
+# 只监听回环：对外暴露由 Nginx 终止 TLS 后转发。
+# 网关自己不做 TLS，直接暴露会让 capability 在链路上明文传输。
+#
+# 最小权限：
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# 网关只需要出站/入站 TCP，不需要原始套接字或其它特权能力。
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

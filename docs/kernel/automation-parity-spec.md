@@ -1,6 +1,6 @@
 # Go 自动化能力对齐规范（对照原版 ZCode）
 
-> 日期：2026-11-25 ｜ 范围：`apps/zcode-go`（Desktop / Web / CLI 共享内核）｜ 状态：待实施
+> 日期：2026-11-25 ｜ 范围：`apps/zcode-go`（Desktop / Web / CLI 共享内核）｜ 状态：**后端 Phase 0/1/2 已实施**（2026-11-27），GUI 面待补
 >
 > 关联文档：[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)（P0-4 总索引）、
 > [gateway-multi-device-spec.md](gateway-multi-device-spec.md)（会话归属与回投）、
@@ -10,6 +10,11 @@
 >
 > 本文是 Go 版「定时任务 + 闲时任务」追平原版的唯一实施索引。原版 TypeScript 文档描述的是
 > 跨端产品语义，不能直接当作 Go 已实现证据；完成一项后在这里补源码位置和验收证据。
+>
+> **2026-11-27 更新**：A0–A17、A20、A22–A24 的后端语义已落地（见 §10 实施记录）。
+> A18（原生 mygo UI）已于 2026-11-27 完成：列表卡片 + 编辑页（设置/历史）+ 状态筛选 +
+> 闲时任务页，旧的「新建弹窗」两条入口已删除。A19（Web UI 管理页）仍待实施——
+> HTTP 契约与前端 API 封装已就绪，只差页面。
 
 ---
 
@@ -35,31 +40,31 @@ P2 = 体验与管理能力补齐。
 
 | ID | 优先级 | 能力 | Go 当前事实 | 目标语义 | 状态 |
 | --- | :---: | --- | --- | --- | :---: |
-| A0 | P0 | 调度所有权 | 每个 Runtime 各建一份 Store/Scheduler 并 `Start`，但都指向同一数据目录 | 一个数据目录只有一个调度 owner | 待实施 |
-| A1 | P0 | 持久化与并发安全 | SQLite + JSON 双写；进程内 map 为权威 | 只以事务数据库为权威，多入口可安全认领 | 待实施 |
-| A2 | P0 | Cron 真实语义 | `Cron` 字段只保存不计算，全部退化为 interval | 五段 cron + 自定义规则统一计算 | 待实施 |
-| A3 | P0 | 运行台账与幂等 | 只有单任务最后状态，没有 run 记录 | `runId` 台账、认领、重试、幂等结算 | 待实施 |
-| A4 | P0 | 错过窗口 | 重启后把任意过期任务立刻补跑 | 宽限内执行；超出窗口记 skipped；一次性任务终态 | 待实施 |
-| A5 | P0 | 生命周期 | `MaxRuns`/`Recurring`/`Status` 相互覆盖 | 定义、调度、执行、派发四层状态分离 | 待实施 |
-| A6 | P0 | 归档联动 | 归档会话不暂停绑定任务，也不会重建执行会话 | 归档暂停绑定任务；恢复后按规则重建 | 待实施 |
-| A7 | P0 | 会话归属 | Web API 可直接提交 `origin_session_id`；绑定到已归档旧会话时仍可继续写入 | 归属只由宿主身份注入，且执行前复核会话有效 | 待实施 |
-| A8 | P0 | 工作区绑定 | 任务保存 `WorkspacePath`，执行仍用 Runtime 当前工作区 | 派发按任务快照工作区执行 | 待实施 |
-| A9 | P0 | 执行轮权限边界 | 执行轮可继续 `CronCreate` 形成递归定时任务 | 执行轮隐藏写工具，只保留 `CronList` 和自暂停 | 待实施 |
-| A10 | P0 | 闲时队列 | 纯内存、无自动消费、无持久化、无归档/工作区 | SQLite 队列、自动派发、恢复中断任务 | 待实施 |
-| A11 | P0 | 启动窗口与执行工作区 | 调度循环早于 `SetRunner`；自动化工具按全局数据操作，执行仍按 Runtime 默认目录 | 装配完成后才启动；工具按执行 workspace 作用域 | 待实施 |
-| A12 | P1 | 创建上限 | 无上限 | 全生命周期合计 20 条，事务内校验 | 待实施 |
-| A13 | P1 | 编辑与重跑 | 无 Update API；失败任务无法重排 | 编辑定义、重算下次时间；仅 failed 可 restart | 待实施 |
-| A14 | P1 | 运行历史 | 只有 `LastOutput`/`LastError` | 每次 run 的触发、派发、结果、会话可查 | 待实施 |
-| A15 | P1 | 模型/权限/思考快照 | 创建参数可带，但执行不固定模型选择 | 首次派发固定，重试复用同一 run 选择 | 待实施 |
-| A16 | P1 | 执行中通知 | 结果静默写字段，UI 不刷新 | 执行完成刷新/未读/可选 Bot 回投 | 待实施 |
-| A17 | P1 | 并发上限 | 到期任务全部无界起 goroutine | 明确的并发上限与排队策略 | 待实施 |
-| A18 | P2 | 原生 UI | 仅行式列表 + 新建弹窗 | 列表、编辑页、历史、模板、状态筛选 | 待实施 |
+| A0 | P0 | 调度所有权 | 每个 Runtime 各建一份 Store/Scheduler 并 `Start`，但都指向同一数据目录 | 一个数据目录只有一个调度 owner | 已完成 |
+| A1 | P0 | 持久化与并发安全 | SQLite + JSON 双写；进程内 map 为权威 | 只以事务数据库为权威，多入口可安全认领 | 已完成 |
+| A2 | P0 | Cron 真实语义 | `Cron` 字段只保存不计算，全部退化为 interval | 五段 cron + 自定义规则统一计算 | 已完成 |
+| A3 | P0 | 运行台账与幂等 | 只有单任务最后状态，没有 run 记录 | `runId` 台账、认领、重试、幂等结算 | 已完成 |
+| A4 | P0 | 错过窗口 | 重启后把任意过期任务立刻补跑 | 宽限内执行；超出窗口记 skipped；一次性任务终态 | 已完成 |
+| A5 | P0 | 生命周期 | `MaxRuns`/`Recurring`/`Status` 相互覆盖 | 定义、调度、执行、派发四层状态分离 | 已完成 |
+| A6 | P0 | 归档联动 | 归档会话不暂停绑定任务，也不会重建执行会话 | 归档暂停绑定任务；恢复后按规则重建 | 已完成 |
+| A7 | P0 | 会话归属 | Web API 可直接提交 `origin_session_id`；绑定到已归档旧会话时仍可继续写入 | 归属只由宿主身份注入，且执行前复核会话有效 | 已完成 |
+| A8 | P0 | 工作区绑定 | 任务保存 `WorkspacePath`，执行仍用 Runtime 当前工作区 | 派发按任务快照工作区执行 | 已完成 |
+| A9 | P0 | 执行轮权限边界 | 执行轮可继续 `CronCreate` 形成递归定时任务 | 执行轮隐藏写工具，只保留 `CronList` 和自暂停 | 已完成 |
+| A10 | P0 | 闲时队列 | 纯内存、无自动消费、无持久化、无归档/工作区 | SQLite 队列、自动派发、恢复中断任务 | 已完成 |
+| A11 | P0 | 启动窗口与执行工作区 | 调度循环早于 `SetRunner`；自动化工具按全局数据操作，执行仍按 Runtime 默认目录 | 装配完成后才启动；工具按执行 workspace 作用域 | 已完成 |
+| A12 | P1 | 创建上限 | 无上限 | 全生命周期合计 20 条，事务内校验 | 已完成 |
+| A13 | P1 | 编辑与重跑 | 无 Update API；失败任务无法重排 | 编辑定义、重算下次时间；仅 failed 可 restart | 已完成 |
+| A14 | P1 | 运行历史 | 只有 `LastOutput`/`LastError` | 每次 run 的触发、派发、结果、会话可查 | 已完成 |
+| A15 | P1 | 模型/权限/思考快照 | 创建参数可带，但执行不固定模型选择 | 首次派发固定，重试复用同一 run 选择 | 已完成 |
+| A16 | P1 | 执行中通知 | 结果静默写字段，UI 不刷新 | 执行完成刷新/未读/可选 Bot 回投 | 已完成 |
+| A17 | P1 | 并发上限 | 到期任务全部无界起 goroutine | 明确的并发上限与排队策略 | 已完成 |
+| A18 | P2 | 原生 UI | 列表 + 编辑页（设置/历史）+ 状态筛选 + 卡片网格 | 列表、编辑页、历史、模板、状态筛选 | 已完成（模板待补） |
 | A19 | P2 | Web UI | 仅 CRUD + toggle | 对齐原版管理页与错误反馈 | 待实施 |
-| A20 | P2 | CLI/工具面 | 只有 Create/List/Delete | 增加 Update、PauseSelf、统一错误码 | 待实施 |
-| A21 | P2 | 观测与诊断 | 无结构化调度日志 | 认领/跳过/重试/结算可追踪 | 待实施 |
-| A22 | P0 | 无人值守权限档位 | 模型可通过 `CronCreate`/`OffPeakCreate.permission_mode` 提交 `yolo`；闲时空权限默认也是 `yolo`；Web API 还能直接写 `permission_mode` | 权限档位只能由用户/宿主注入，模型不可提权 | 待实施 |
-| A23 | P1 | 来源辨识 | 执行消息没有 automation 来源标记；工具卡不能跳转到任务详情 | 执行轮消息带来源、任务卡直达管理页 | 待实施 |
-| A24 | P1 | 闲时任务会话归属 | 每次执行都新建「闲时任务」会话，不绑定创建会话；任务本身不保存 `SessionID` | 会话内创建回原会话，独立任务创建专属会话 | 待实施 |
+| A20 | P2 | CLI/工具面 | 只有 Create/List/Delete | 增加 Update、PauseSelf、统一错误码 | 已完成 |
+| A21 | P2 | 观测与诊断 | 无结构化调度日志 | 认领/跳过/重试/结算可追踪 | 部分完成 |
+| A22 | P0 | 无人值守权限档位 | 模型可通过 `CronCreate`/`OffPeakCreate.permission_mode` 提交 `yolo`；闲时空权限默认也是 `yolo`；Web API 还能直接写 `permission_mode` | 权限档位只能由用户/宿主注入，模型不可提权 | 已完成 |
+| A23 | P1 | 来源辨识 | 执行消息没有 automation 来源标记；工具卡不能跳转到任务详情 | 执行轮消息带来源、任务卡直达管理页 | 已完成 |
+| A24 | P1 | 闲时任务会话归属 | 每次执行都新建「闲时任务」会话，不绑定创建会话；任务本身不保存 `SessionID` | 会话内创建回原会话，独立任务创建专属会话 | 已完成 |
 
 ---
 
@@ -647,3 +652,107 @@ queued --claim--> running --success--> completed
 - 已执行：`git diff --check -- apps/zcode-go/docs docs/status/PROGRESS.md`（通过）
 - 未能执行：`pnpm architecture:check --changed`，根目录缺少 `node_modules`，解析不到 `typescript`
 - 未能执行：`pnpm typecheck` / `pnpm lint`，同上原因；本次没有改代码，仍如实记录未运行
+| 2026-11-27 | **后端实施**：A0–A17、A20、A22–A24 落地（SQLite 权威 + owner 租约 + cron/ScheduleRule 计算 + run 台账 + misfire/退避 + 归档联动 + 工作区与模型固化 + 执行轮工具隔离 + 闲时 SQLite 队列与自动消费 + Web CRUD/run/history/restart + CLI 子命令）。A18/A19（UI 管理页）与 A21 的可观测日志仍待补，详见 §10 |
+
+---
+
+## 10. 2026-11-27 后端实施记录
+
+### 10.1 落地清单（源码位置）
+
+| 能力 | 实现位置 | 要点 |
+| --- | --- | --- |
+| SQLite 权威存储 | `internal/automation/store.go`、`store_state.go` | `db.sqlite` 唯一真源；旧 `automations.json` 只做一次性幂等导入；`BEGIN IMMEDIATE` 写事务 |
+| owner 租约 | `Store.TryAcquireOrRenewLease` / `ReleaseLease`、`scheduler_owner` 表 | 同一数据目录只有一个调度循环；崩溃后租约过期可被接管 |
+| 调度规则计算 | `internal/automation/schedule.go` | `robfig/cron` 解析 5 段 cron；`ScheduleRule`（minute/hourly/daily/weekly/monthly/yearly）以 `anchor_at` 推进，不随 tick 漂移；一次性过期识别 |
+| run 台账与幂等 | `automation_runs` 表 + `UpsertRunClaimed`/`MarkRunDispatch`/`MarkRunOutcome` | `runId = automationId:scheduledAt` 与 `:manual:uuid`；迟到 running 不覆盖终态 |
+| misfire 跳过 | `Scheduler.CheckAndRunDue` + `SkipAndReschedule` | 宽限 5min 内执行；超出记 `skipped`，一次性转 completed，循环跳下一周期 |
+| 退避重试 | `ComputeBackoff` + `MarkDispatchFailed` | 30s→60s→120s→240s→480s（上限 15min），5 次后循环跳周期 / 一次性 failed |
+| 生命周期 | `SetEnabled` / `Restart` / `UpdateDefinition` | 只有 active↔paused；completed 不可复活；restart 仅 failed；`scheduled_run_count` 与 `run_count` 分离 |
+| 创建上限 | `CreateWithLimit` | 事务内全状态计数 >= 20 拒绝，错误码 `AUTOMATION_CREATE_LIMIT_REACHED` |
+| 工作区作用域 | 全部工具实现 `CloneWithRoot` | `CronList`/`CronDelete`/`CronUpdate`/`OffPeak*` 按本轮 workspace 过滤 |
+| 权限注入 | `ToolContextProviders`（`internal/agent/runtime.go`） | `permission_mode` 只能来自宿主；模型传入被显式拒绝 |
+| 执行轮工具隔离 | `TurnLoopOptions.DisallowedTools` + `Registry.Without` + 工具 ctx | 定时轮隐藏三个写工具、开放 `CronPauseSelf`；闲时轮额外隐藏 `OffPeakCreate`/`SendMessage`/`Agent`；执行器再兜底拒绝 |
+| 会话归属 | `sessionForAutomation` / `sessionForOffPeak` | 执行会话 → 创建会话 → 新建专属会话；删除「最近活跃会话」回退；执行前复核归档态 |
+| 归档联动 | `SqliteSessionStore.SetSessionArchived` | 同一事务暂停绑定任务；仅「未归档→归档」跃迁触发；取消归档不自动恢复 |
+| 统一轮次编排 | `service.ExecuteCancellable` + `Submission.RunnerOverride` | 后台轮次走 seat 队列，与用户对话互斥；完成后置未读 |
+| 模型快照 | `newAutomationRunner` + `FixRunModelSelection` | 首次派发固化；重试复用；不可用时报永久错误而非静默跟随默认 |
+| 闲时队列 | `internal/automation/offpeak.go`、`off_peak_tasks` 表 | 持久化、串行消费、`RecoverInterrupted`、退避重试、队列上限 100 |
+| Web API | `internal/web/handlers_automation.go` | CRUD + `/run` + `/restart` + `/runs` + `/toggle`；`/api/offpeak/tasks` 全套 |
+| CLI | `cmd/cli/main.go` | `/cron [run|pause|del|history]`、`/offpeak [run|cancel]` |
+
+### 10.2 验收证据
+
+| 层 | 用例 | 结果 |
+| --- | --- | --- |
+| 单测 | `TestAutomation_CronDrivesNextRun`（cron 真实参与计算） | 通过 |
+| 单测 | `TestScheduleRuleComputation`（锚点不漂移 / 日历 / 溢出守卫） | 通过 |
+| 单测 | `TestInitialNextRunStaleOneShot`（<60s 立即执行、60s..30m 拒绝） | 通过 |
+| 单测 | `TestSchedulerLeaseIsExclusive`（多实例互斥 + 过期接管） | 通过 |
+| 单测 | `TestSchedulerMisfireSkipsInsteadOfCatchingUp`（一次性终态 / 循环跳一轮） | 通过 |
+| 单测 | `TestDispatchFailureBackoff`（退避序列 + 上限收口 + permanent） | 通过 |
+| 单测 | `TestRunLedgerIdempotency` / `TestRunModelSelectionIsPinned` | 通过 |
+| 单测 | `TestMarkDispatchedDoesNotResurrectPaused`（派发窗口内暂停不被复活） | 通过 |
+| 单测 | `TestAutomation_CreateLimitIsGlobal`（第 21 条拒绝且不落库） | 通过 |
+| 单测 | `TestCronCreateRejectsModelSuppliedPermissionMode` / `TestCronCreateInheritsHostPermission` | 通过 |
+| 单测 | `TestCronCreateRejectedDuringAutomationTurn` / `TestCronCreateRejectedInBoundSession` | 通过 |
+| 单测 | `TestCronPauseSelfRequiresAutomationContext` / `TestCronPauseSelfNoArgsAndNoTerminalRewrite` | 通过 |
+| 单测 | `TestOffPeakStateMachine` / `TestOffPeakRecoverInterrupted` / `TestOffPeakRetryBackoff` / `TestOffPeakQueueLimit` | 通过 |
+| 单测 | `TestArchivePausesBoundAutomations` / `TestArchiveIsIdempotent` | 通过 |
+| 单测 | `TestAutomationTurnHidesMutationTools` / `TestUserTurnHidesCronPauseSelf` / `TestOffPeakTurnHidesDerivationTools` / `TestHiddenToolsAreNotResolvable` | 通过 |
+| 集成 | `TestRuntime_AutomationRunnerExecutes`（真跑一轮 + 台账 + 手动不推进计划） | 通过 |
+| 集成 | `TestAutomationBindsToOriginSession` / `TestAutomationCreatesOwnSessionWhenNothingUsable` / `TestAutomationSkipsArchivedSessions` / `TestAutomationSessionUsesTaskWorkspace` | 通过 |
+| Web | `TestWebAPI_AutomationLifecycle`（CRUD + run + runs + toggle + delete） | 通过 |
+| Web | `TestWebAPI_AutomationTerminalCannotBeRevived` / `TestWebAPI_AutomationIgnoresClientSuppliedOrigin` / `TestWebAPI_AutomationValidatesBoundSession` | 通过 |
+| Web | `TestWebAPI_OffPeakLifecycle` / `TestWebAPI_OffPeakDoesNotConsumeAutomationQuota` | 通过 |
+| 门禁 | `CGO_ENABLED=0 go build ./...` / `go vet ./...` | 通过 |
+| 门禁 | `CGO_ENABLED=1 go test -race ./internal/{automation,agent,core/loop,web,session}/...` | 通过 |
+
+### 10.3 原生 UI 实施记录（2026-11-27 第二轮）
+
+| 文件 | 职责 |
+| --- | --- |
+| `internal/ui/automation_state.go` | 页面状态（视图模式/页签/筛选/编辑草稿/历史缓存）与全部业务动作（保存/立即运行/重排/删除/加载历史/闲时消费） |
+| `internal/ui/automation_edit_view.go` | 定时任务编辑页：面包屑返回、状态行、标题、调度三形态（每 N 单位 / cron / 延迟一次）、指令、权限卡片、运行历史表 |
+| `internal/ui/automation_offpeak_view.go` | 闲时任务编辑页：标题/指令/权限 + 只读队列状态 |
+| `internal/ui/components/automation.go` | 列表页：页签、状态筛选、卡片网格（132px）、调度徽标、行内动作、空态 |
+| `internal/ui/chat.go` | Tab 2 路由到 `renderAutomationMainView`；删除旧的 `CreateCronModal` / `CreateOffPeakModal` 状态与渲染 |
+| `cmd/app/main.go` | 注入 `chatApp.RunNextOffPeak = rt.RunNextOffPeak` |
+
+关键交互规则：
+
+1. **调度三形态**共用一个草稿，`ScheduleEdited` 标记是否真的动过调度——只改标题/指令不会重算 `anchor_at`，
+   否则「每 10 分钟」会被悄悄重新计时。
+2. **终态不可复活**：`completed` / `failed` 卡片不提供「立即运行」「暂停」，失败任务只提供「重新启动」。
+3. **权限只能由用户选择**：编辑页的权限卡片把档位写进任务定义；模型工具路径仍不接受 `permission_mode`。
+4. **删除二次确认**：列表/编辑页的删除都先写 `DeleteConfirmID`，确认框确认后才真正删库。
+5. **运行历史**：切到历史页时按需 `ListRuns`，显示触发时间、来源（定时/手动）、派发状态、执行结果、
+   绑定会话与错误首行。
+6. **闲时任务**：新建后自动跳到闲时页签；排队/暂停状态可编辑，运行中拒绝编辑。
+
+UI 验收证据：
+
+| 用例 | 结果 |
+| --- | --- |
+| `TestAutomationListRendersCardsAndCreateEntry` | 通过 |
+| `TestAutomationEditLoadsAndSaves`（只改标题不重算 NextRun） | 通过 |
+| `TestAutomationEditSwitchToDelayOnce`（改成一次性 + ~12 分钟后） | 通过 |
+| `TestAutomationEditValidation`（空标题/空指令/非法 cron 全部拒绝且不落库） | 通过 |
+| `TestAutomationCreateSavesAndReturnsToList`（归属注入当前会话） | 通过 |
+| `TestAutomationHistoryRendersRuns` / `TestAutomationHistoryEmptyForNewDraft` | 通过 |
+| `TestAutomationDeleteRequiresConfirmation` | 通过 |
+| `TestAutomationListTerminalActions`（终态无运行/暂停，失败可重启） | 通过 |
+| `TestAutomationListFilterAndTabs` | 通过 |
+| `TestOffPeakCreateSavesIntoQueue`（不隐式提权 yolo） | 通过 |
+| `TestAutomationCreatePersistsChosenPermission` | 通过 |
+| `TestComponents_AutomationView` / `TestComponents_AutomationViewTerminalStates` | 通过 |
+
+### 10.4 仍未完成
+
+1. **A18 模板**：原版有「定时任务模板 / 闲时任务模板」卡片区，当前未实现（需要模板目录来源）。
+2. **A19 Web UI**：`web/src/features/Automations` 仍只有基础 CRUD 卡片；`api.ts` 已暴露
+   `updateAutomation`/`runAutomationNow`/`restartAutomation`/`getAutomationRuns` 与整套 off-peak 接口，页面尚未消费。
+3. **A21 观测**：只有台账可查，没有结构化日志（认领/跳过/重试/结算）。
+4. **Bot 回投**：CoFellow 无 Bot 通道，暂不实现。
+5. ~~模型选择器~~：已完成。项目/权限/模型/思考四项作为「指令复合框」下方工具栏 chip
+   呈现（与原版一致），定时任务与闲时任务共用同一组组件。

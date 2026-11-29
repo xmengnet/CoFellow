@@ -1,0 +1,73 @@
+GATEWAY_URL ?= wss://cofellow-gateway.your-domain.example/agent
+VERSION ?= 0.1.0
+
+LDFLAGS := -s -w -X 'zcode-go/internal/buildinfo.Version=$(VERSION)' -X 'zcode-go/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
+
+.PHONY: help app dev gateway gateway-pkg remote cli web mobile-rn build test clean catalog
+
+help:
+	@echo "可用目标:"
+	@echo "  make app          构建桌面端 (通过 mygo build，输出至 build/)"
+	@echo "  make dev          启动桌面端开发模式 (mygo dev)"
+	@echo "  make gateway      构建中继网关 (输出至 dist/cofellow-gateway)"
+	@echo "  make gateway-pkg  打包网关 deb/rpm (调用 scripts/package-gateway.sh)"
+	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
+	@echo "  make cli          构建 CLI 客户端 (输出至 dist/cofellow-cli)"
+	@echo "  make web          构建 Web 端 (输出至 dist/cofellow-web)"
+	@echo "  make mobile-rn       构建 React Native 手机端 APK"
+	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
+	@echo "  make test         运行全量测试 (go test ./...)"
+	@echo "  make catalog      从 models.dev 重新生成模型能力目录快照"
+	@echo "  make clean        清理 build/ 和 dist/ 构建产物"
+	@echo ""
+	@echo "可选变量 (可命令行覆盖):"
+	@echo "  GATEWAY_URL=$(GATEWAY_URL)"
+	@echo "  VERSION=$(VERSION)"
+	@echo "示例: make app GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0"
+
+app:
+	MYGO_LDFLAGS="$(LDFLAGS)" mygo build
+
+dev:
+	MYGO_LDFLAGS="$(LDFLAGS)" mygo dev
+
+gateway:
+	@mkdir -p dist
+	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-gateway ./cmd/gateway
+
+gateway-pkg:
+	VERSION="$(VERSION)" GATEWAY_URL="$(GATEWAY_URL)" ./scripts/package-gateway.sh
+
+remote:
+	@mkdir -p dist
+	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-remote ./cmd/remote
+
+cli:
+	@mkdir -p dist
+	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-cli ./cmd/cli
+
+web:
+	@mkdir -p dist
+	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-web ./cmd/web
+
+# 手机端（React Native）：出 release APK。
+# JDK 21 与 Android SDK 由脚本内部固定，见 mobile/scripts/build-android.sh。
+mobile-rn:
+	cd mobile && ./scripts/build-android.sh release
+
+build:
+	CGO_ENABLED=0 go build ./...
+
+test:
+	go test ./...
+
+clean:
+	rm -rf build dist
+
+# 重新生成模型能力目录快照（内部 modelcatalog 包的内嵌数据源）。
+#
+# 产物 pkg/modelcatalog/catalog.json.gz 要提交进仓库：运行时完全离线，
+# 构建不依赖网络。只在需要跟进 models.dev 新模型时手动跑一次，
+# 并让快照的 diff 进入代码评审（档位结论的变化应当在评审里看得见）。
+catalog:
+	node scripts/gen-model-catalog.mjs

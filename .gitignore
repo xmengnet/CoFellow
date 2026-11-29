@@ -1,5 +1,10 @@
 /build/
-/.mygo/
+# `go build ./cmd/app` 的默认产物落在这里，不能进版本库。
+/app
+# mygo 的构建工作区。带前导斜杠只匹配仓库根，而 `mygo build` 会在
+# **每个 cmd 目录**下各建一个（如 cmd/mobile-native/.mygo/），所以用
+# 无锚点的 `.mygo/` 覆盖全部层级。
+.mygo/
 /bin/
 mygo_windows_*.syso
 
@@ -10,17 +15,38 @@ mygo_windows_*.syso
 web/node_modules/
 node_modules/
 dist/
+# 两个手机端的 APK/AAB 产物（cmd/mobile-webview 与 cmd/mobile-native 的 out）
+dist-mobile/
+dist-mobile-native/
 *.tsbuildinfo
 web/bun.lockb
-/internal/web/static/assets/
-/internal/web/static/index.html
-/internal/web/static/cofellow-icon.svg
-!/internal/web/static/.gitkeep
+/internal/webstatic/static/assets/
+/internal/webstatic/static/index.html
+/internal/webstatic/static/cofellow-icon.svg
+!/internal/webstatic/static/.gitkeep
+# 旧的前端产物位置（web → webstatic 迁移前构建的），一并忽略：
+# 目录已不再被任何代码读取，留着只会让 git status 变脏。
+/internal/web/static/
 
 # 编辑器与系统噪声
 .DS_Store
 .idea/
 .zed/
+# ZCode 工具自身的计划与旧仓库备份（后者含 100MB+ 的 bundle），不进版本库
+.zcode/
 .cache
 coverage/
 *.log
+
+# 打包产物（scripts/package-gateway.sh 输出）
+dist/gateway/
+
+# go build 未带 -o 时落在仓库根目录的二进制；
+# 也覆盖本地临时验证产物（它们体积达数十 MB，不该进版本控制）。
+/remote
+/gateway
+/cofellow-gateway
+/cofellow-remote
+
+# 手机端入口名与二进制同名：`go build ./cmd/mobile-native` 会在仓库根产出它。
+/mobile-native

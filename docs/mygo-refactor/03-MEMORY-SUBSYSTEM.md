@@ -11,13 +11,17 @@ Go 重构版必须在文件格式、路径规则和决策逻辑上与 ZCode 保�
 ### 1.1 目录拓扑
 ```text
 ~/.zcode/cli/memories/projects/<project-hash>/memory/
-├── MEMORY.md                   # 记忆索引文件 (每次启动加载进 Prompt)
+├── MEMORY.md                   # 记忆索引（每会话注入系统提示，见 §2.4）
 ├── user-role.md                # 独立事实文件 1
 ├── code-style-preference.md    # 独立事实文件 2
 ├── .consolidate-lock           # 闲时睡眠整理文件锁
 ```
 
 - **路径计算**：`project-hash` 采用工作区真实路径的哈希值（Sha256 前 16 位），例如 `zcode-cc98cee34f2ddf49`。
+- **隔离键是项目主目录，不是执行目录**：`ComputeProjectHash(项目主目录)`。
+  worktree 会话的执行目录是 worktree cwd，但记忆库必须回溯源仓库那一份，
+  否则每个 worktree 都会得到一份空白记忆（语义同「worktree 只是 cwd」）。
+  实现见 `agent.Runtime.projectRootForSession` + `memoryClientsFor`。
 
 ### 1.2 单个记忆文件格式（Frontmatter + 正文）
 每个 `.md` 文件记录一个独立事实：
@@ -53,13 +57,24 @@ metadata:
 
 ## 2. 两阶段检索（Two-stage Recall）
 
+> **默认关闭。** 对齐原版 ZCode 的默认分支：只注入 Memory 说明 + `MEMORY.md` 索引，
+> 由模型按需用 `Read`/`Grep` 查记忆正文。要启用本节的两阶段自动召回，在
+> `~/.cofellow/config.json` 里写 `"memory": { "semanticRecall": true }`。
+> 没有该字段（旧配置）一律按关闭处理。
+
 ### 2.1 触发条件
-- 用户的 Prompt 属于真实用户非平凡输入（非 `<system-reminder>`，字数大于等于 3 个单词）。
+- 用户的 Prompt 属于真实用户非平凡输入（非 `<system-reminder>`，去空白后长度 ≥ 4）。
+- 记忆总开关开启，且会话已绑定记忆库。
+- **本会话尚未召回到字符预算上限**（`MemoryRecallSessionCharLimit = 61440`，见 §2.5）。
+- 候选清单里**还有未召回过的文件**（全部召回完则直接短路，不再花模型调用）。
 
 ### 2.2 两阶段流程
 ```
 [用户提交 Query]
        │
+       ▼
+[阶段 0: 从候选清单中剔除本会话已召回的文件]
+       │   （去重发生在 Selector 之前，不是先选后滤——见 §2.5）
        ▼
 [阶段 1: 扫描内存目录 Manifest]
   读取 memory 目录下所有 .md 文件的 Frontmatter:
@@ -76,7 +91,10 @@ metadata:
 [挑选出 <= 5 个最相关的 memory 文件]
        │
        ▼
-[读取文件正文，组装为 <system-reminder> 注入当前 Turn 上下文]
+[读取文件正文，组装为 <system-reminder> 追加到本会话的累积召回块]
+       │
+       ▼
+[累积召回块整段注入系统提示词（无新命中时逐字不变）]
 ```
 
 ### 2.3 Selector 提示词与 JSON 契约
@@ -97,6 +115,56 @@ type MemorySelectorResponse struct {
 	SelectedMemories []string `json:"selected_memories"`
 }
 ```
+
+> 提示词里那句「Do not re-select memories you already returned for an earlier query」
+> 只是软约束；**硬去重靠实现**（见 §2.5）。不能指望模型自己记住选过哪些。
+
+### 2.4 MEMORY.md 索引注入
+
+索引与召回是**两个层次**的信息，两者都进系统提示词：
+
+| | 内容 | 作用 |
+| --- | --- | --- |
+| MEMORY.md 索引 | 一行一条指针（标题 + 链接 + 一句话描述） | 让模型知道**有哪些记忆存在**，可主动用 `Read` 去取 |
+| 两阶段召回 | 按 query 精选的 ≤5 条正文 | 替模型**预先挑几条**最可能相关的 |
+
+- **注入时机**：每个会话首次组装配系统提示词时读取一次，之后**缓存**在
+  `loop.recallState.index`，不再重读。
+  缓存而非每轮重读的理由：索引在会话中途几乎不变，且外部改写（Extraction/Dream）
+  会让系统提示词在会话中途变化，破坏前缀缓存。
+- **格式化口径**（`store.FormatMemoryIndexContent`，对齐原版 `index-content.ts`）：
+  - 剥离开头的 YAML frontmatter 与顶层 HTML 注释（对模型无意义）；
+  - 上限 200 行 / 25 000 字节；超限截断并附 `> WARNING: ...` 说明被截掉了多少，
+    避免模型误以为「某条记忆不存在」；
+  - **必须确定性**：同一份文件多次格式化结果逐字相同，否则前缀缓存失效。
+- 读失败或缺文件按「没有索引」处理，绝不因为索引问题让本轮失败。
+
+### 2.5 会话级去重与累积（关键语义）
+
+同一份记忆在**一个会话里只注入一次**。状态记在 `loop.recallState`（每会话
+TurnLoop 一个实例，天然按会话隔离，由 `turnMu` 串行保护）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `files` | 本会话已注入过的记忆文件名集合 |
+| `block` | 累积的 `<system-reminder>` 召回正文 |
+| `chars` | `block` 的字符数，对抗 61440 预算上限 |
+| `index` / `indexLoaded` | 索引正文与其「已读取」标记 |
+
+规则：
+1. **去重必须发生在 Selector 之前**。把已召回的文件从候选清单里摘掉
+   （`RecallExcluding`），而不是「先让 Selector 选完再过滤」。
+   > 易错点：先选后滤会让 Selector 每轮都选中同一批「明显相关」的文件，
+   > 过滤后得到空集，表现为「明明有记忆却永远召不到新的」。
+2. **累积而非替换**。新命中的块追加到 `block`，旧的保留（模型不该忘掉已知信息）。
+3. **无新命中时 `block` 逐字不变** → 系统提示词逐字不变 → 整条对话的前缀缓存持续命中。
+   这是「每轮都在获取记忆」与「缓存命中率断崖」两个现象的共同根因修复。
+4. **`SetMemory` 只在检索器真的变化时清空状态**。换库（切项目 / 记忆开关 / 模型热更）
+   必须清，否则项目 A 的正文会留在项目 B 提示词里；但 `PrepareRunner` 等路径会带着
+   同一份检索器重复调用，无条件清空会让会话去重每轮失效——等于没做。
+
+**UI 表现**：召回事件（`EventMemoryRecalled`）只上报本轮**新增**条目，
+渲染成默认收起的「已参考 N 条记忆」。没有新命中的轮次不出现该行。
 
 ---
 

@@ -2,7 +2,7 @@
 
 > **适用范围**：`apps/zcode-go` 内核工具系统与桌面设置 UI  
 > **文档状态**：已批准 / 实施中  
-> **关联规范**：[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)、[agent.md](../../agent.md)
+> **关联规范**：[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)、[AGENTS.md](../../AGENTS.md)
 
 ---
 
@@ -20,8 +20,13 @@
 ### 1.2 改造目标
 * **单一事实源（Single Source of Truth）**：工具的所有元数据（名称、描述、分类、只读、破坏性、图标标识）由工具自身定义（`Tool.Metadata()`）。
 * **动态发现与反射（Dynamic Discovery）**：UI 设置页通过 `ChatApp.BuiltinToolCatalog` 动态从内核 `Runtime.Tools()`（`tools.Registry.List()`）获取已注册工具列表，彻底移除 UI 侧的静态硬编码切片。
-* **零维护成本**：内核只要注册了任何内置工具，UI 设置页自动呈现卡片、分类徽标与说明；
-  工具默认只读展示，只有具备独立持久化配置的能力（如 WebSearch）才提供真实开关。
+* **零维护成本**：内核只要注册了任何内置工具，运行时即可按 `ToolMetadata` 动态发现
+  并（按需加载时）通过 `ToolSearch` 取回其 schema，见
+  [tool-search-spec.md](tool-search-spec.md)。
+* **工具元数据不再进入设置页**（2026-11-28 修订）：本规格第 4 节原文提到的
+  「设置页自动呈现卡片」已撤销——技能页只列 `SKILL.md`，工具清单（含插件 MCP 工具）
+  既不是技能也不是用户可操作的配置项。工具归属与启停在「插件」与「MCP 服务器」两页，
+  上下文预算由「常规 → 工具加载」控制。
 
 ---
 

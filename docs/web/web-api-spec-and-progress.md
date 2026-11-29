@@ -45,11 +45,22 @@
 | **系统状态** | `GET /api/health` | ✅ 已就绪 (v1.2) | 轻量健康探针（返回状态、时间与应用标识） |
 | | `GET /api/system` | ✅ 已就绪 (v1.2) | 系统诊断信息（系统架构、Go运行时、内存分配MB、Goroutine数、运行时间） |
 | **使用统计** | `GET /api/usage` | ✅ 已就绪 (v1.4) | 使用量聚合快照（`?range=7d\|30d\|all`，含摘要、热力图、模型与工具排行） |
-| **计划与自动化** | `GET /api/automations` | ⚠️ 基础 CRUD (v1.4) | 获取全部定时/持续任务列表与最后执行状态；无 run 历史 |
-| | `POST /api/automations` | ⚠️ 基础 CRUD (v1.4) | 创建新的定时/持续自动化任务；cron/workspace/归属语义未对齐 |
-| | `GET /api/automations/{id}` | ⚠️ 基础 CRUD (v1.4) | 获取单个自动化任务详情 |
-| | `DELETE /api/automations/{id}` | ⚠️ 基础 CRUD (v1.4) | 删除自动化任务 |
-| | `POST /api/automations/{id}/toggle` | ⚠️ 基础 CRUD (v1.4) | 切换任务启用/暂停状态；终态任务不可恢复 |
+| **计划与自动化** | `GET /api/automations` | ✅ 已就绪 (v1.7) | 任务列表（`?workspace_path=` 按工作区过滤）；含调度状态、下次运行、运行次数 |
+| | `POST /api/automations` | ✅ 已就绪 (v1.7) | 创建任务：支持 5 段 `cron`、`delay_minutes` 相对延迟、`interval_unit`+`interval`(1..200)；权限与归属由宿主注入，客户端自填 `permission_mode`/`origin_session_id` 无效 |
+| | `GET /api/automations/{id}` | ✅ 已就绪 (v1.7) | 任务详情 |
+| | `PATCH /api/automations/{id}` | ✅ 已就绪 (v1.7) | 编辑定义（标题/指令/cron/间隔/循环），重算下次运行时间 |
+| | `DELETE /api/automations/{id}` | ✅ 已就绪 (v1.7) | 删除任务及其运行台账 |
+| | `POST /api/automations/{id}/toggle` | ✅ 已就绪 (v1.7) | 暂停/恢复；`completed`/`failed` 终态返回 409，不可复活 |
+| | `POST /api/automations/{id}/run` | ✅ 已就绪 (v1.7) | 立即运行：独立 manual run，不推进原定时计划、不消耗有限次数额度 |
+| | `POST /api/automations/{id}/restart` | ✅ 已就绪 (v1.7) | 失败任务重排（仅 `failed` 允许） |
+| | `GET /api/automations/{id}/runs` | ✅ 已就绪 (v1.7) | 运行历史台账（触发来源、派发/执行状态、绑定会话、错误） |
+| **闲时任务** | `GET /api/offpeak/tasks` | ✅ 已就绪 (v1.7) | 闲时任务列表（独立领域，不占 20 条定时任务名额） |
+| | `POST /api/offpeak/tasks` | ✅ 已就绪 (v1.7) | 创建并排队；空权限收敛到 `build`，绝不隐式提权到 `yolo` |
+| | `GET /api/offpeak/tasks/{id}` | ✅ 已就绪 (v1.7) | 单个闲时任务详情 |
+| | `POST /api/offpeak/tasks/run-next` | ✅ 已就绪 (v1.7) | 手动消费队首任务（自动消费仅在无用户轮次时进行） |
+| | `POST /api/offpeak/tasks/{id}/cancel` | ✅ 已就绪 (v1.7) | 取消排队/暂停中的任务 |
+| | `POST /api/offpeak/tasks/{id}/toggle` | ✅ 已就绪 (v1.7) | 暂停/恢复排队中的任务 |
+| | `DELETE /api/offpeak/tasks/{id}` | ✅ 已就绪 (v1.7) | 删除非运行中的任务记录 |
 | **长期记忆** | `GET /api/memory` | ✅ 已就绪 (v1.4) | 查询记忆列表（支持 `?query=` 关键字模糊检索） |
 | | `GET /api/memory/{name}` | ✅ 已就绪 (v1.4) | 获取单条记忆详情（Frontmatter + 正文） |
 | | `DELETE /api/memory/{name}` | ✅ 已就绪 (v1.4) | 遗忘删除记忆并同步清理 MEMORY.md 索引 |

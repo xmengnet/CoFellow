@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# 把 cofellow-gateway 打成 deb 与 Arch Linux 包（.pkg.tar.zst）。
+#
+# 用 nfpm 而不是手写 deb 目录 / makepkg：
+#   - nfpm 一个配置同时产出 deb 与 Arch 包，两者内容（二进制、systemd 单元、
+#     凭据模板、安装脚本）保持同源，不会因为两份手写脚本而漂移；
+#   - 不需要 dpkg-deb（Debian 专属）也不需要 Arch 环境（makepkg 只能在 Arch 上跑），
+#     因此在任何有 Go 的机器上都能出包。
+#
+# 用法：
+#   scripts/package-gateway.sh              # 当前架构，版本取 buildinfo 默认
+#   VERSION=1.2.3 scripts/package-gateway.sh
+#   GOARCH=arm64 scripts/package-gateway.sh # 交叉编译
+#
+# 产物：dist/gateway/
+#   cofellow-gateway_<ver>_<arch>.deb
+#   cofellow-gateway-<ver>-1-<arch>.pkg.tar.zst
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+VERSION="${VERSION:-0.1.0}"
+GOARCH="${GOARCH:-$(go env GOARCH)}"
+GOOS="${GOOS:-linux}"
+DIST="dist/gateway"
+
+# 网关地址在编译期注入：它是部署事实，不该来自运行时配置
+# （详见 internal/buildinfo/buildinfo.go 的注释）。
+GATEWAY_URL="${GATEWAY_URL:-wss://cofellow-gateway.your-domain.example/agent}"
+
+if ! command -v nfpm >/dev/null 2>&1; then
+    echo "❌ 需要 nfpm：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest" >&2
+    exit 1
+fi
+
+echo "▸ 版本 $VERSION  架构 $GOOS/$GOARCH  网关 $GATEWAY_URL"
+
+mkdir -p "$DIST"
+
+# 纯 Go 静态编译：网关不需要 CGO，也不该在生产机上依赖 glibc 版本。
+echo "▸ 编译…"
+CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+    go build \
+    -trimpath \
+    -ldflags "-s -w -X 'zcode-go/internal/buildinfo.Version=$VERSION' -X 'zcode-go/internal/buildinfo.GatewayURL=$GATEWAY_URL'" \
+    -o "$DIST/cofellow-gateway" \
+    ./cmd/gateway
+
+echo "▸ 产物大小：$(du -h "$DIST/cofellow-gateway" | cut -f1)"
+
+export VERSION GOARCH
+
+echo "▸ 打 deb…"
+nfpm package -f packaging/gateway/nfpm.yaml -p deb -t "$DIST"
+
+echo "▸ 打 Arch 包…"
+nfpm package -f packaging/gateway/nfpm.yaml -p archlinux -t "$DIST"
+
+# go_arch_to_pkgname 把 Go 的 GOARCH 映射成 Arch 包惯用的架构名。
+#
+# 两者对同一架构用不同拼写（amd64 vs x86_64、arm64 vs aarch64），
+# 而 nfpm 产出 Arch 包时用的是后者——提示里给错名字会让用户复制粘贴失败。
+go_arch_to_pkgname() {
+    case "$1" in
+        amd64) echo "x86_64" ;;
+        arm64) echo "aarch64" ;;
+        arm)   echo "armv7h" ;;
+        386)   echo "i686" ;;
+        *)     echo "$1" ;;
+    esac
+}
+
+echo ""
+echo "✅ 完成，产物在 $DIST："
+ls -lh "$DIST" | grep -E '\.deb$|\.pkg\.tar\.zst$' || true
+echo ""
+# Arch 与 Debian 对同一架构用不同名字（x86_64 vs amd64），
+# 因此安装提示要按实际产物文件名给出，不能统一用 GOARCH。
+ARCH_PKG_NAME="$(go_arch_to_pkgname "$GOARCH")"
+
+echo "安装："
+echo "  Debian/Ubuntu: sudo dpkg -i $DIST/cofellow-gateway_${VERSION}_${GOARCH}.deb"
+echo "  Arch:          sudo pacman -U $DIST/cofellow-gateway-${VERSION}-1-${ARCH_PKG_NAME}.pkg.tar.zst"
+echo ""
+echo "安装后直接 systemctl enable --now cofellow-gateway 即可，无需任何凭据。"

@@ -104,7 +104,7 @@ type ChatMessageItem struct {
 │   两路检索报告如下：…                                          │
 └─────────────────────────────────────────────────────────────┘
    ↑ 运行中：强制展开，标题显示「工作中 N 秒」
-   ↑ 中断/失败：强制展开，标题显示「已停止」
+   ↑ 中断/失败：默认收起，可点开；标题显示「已停止 / 本轮失败」
 ```
 
 ### 思考卡标题行的进行中态
@@ -272,9 +272,10 @@ idx == -1                    → 全部进折叠区，无常驻正文
 
 | 轮次状态 | 标题 | 默认展开 |
 | --- | --- | --- |
-| 运行中（`!m.Done`） | `工作中 N 秒` | 强制展开 |
+| 运行中（`!m.Done`） | `工作中 N 秒` | 强制展开（不可收起） |
 | 完成 | `已工作 N 秒` | 收起（用户可点开，状态记在 `m.FoldOpen`） |
-| 中断 / 失败 | `已停止` | 强制展开（保留异常上下文） |
+| 用户停止 | `已停止` | 收起（用户可点开；不渲染红色错误卡） |
+| 执行失败 | `本轮失败` | 收起（用户可点开；只有最新一轮失败才渲染错误卡） |
 
 工时：`ChatMessageItem` 新增 `TurnStartedAt time.Time`（`submitContent` 里赋值），
 结束时用 `time.Since` 冻结为 `TurnDurationMs`。不跨包取 `TurnLoop` 内部计时，
@@ -337,7 +338,7 @@ idx == -1                    → 全部进折叠区，无常驻正文
 5. 最后切换 `conversation.go` 的单处渲染接缝。
 
 验收：一轮多步对话默认显示「已工作 N 秒 + 最终答复」；点开后过程按真实时序展开；
-中断轮次强制展开并显示「已停止」。
+中断/失败轮次默认收起、可点开，标题分别显示「已停止」/「本轮失败」。
 
 ### P2（可选，与页面显示线协调后再说）
 
@@ -495,12 +496,13 @@ CGO_ENABLED=1 go test -race ./internal/model/      # 通过
 
 1. **折叠触发器仅保留过程耗时与紧随其后的箭头**：
    - 运行中：`工作中 <时长>`；异常/中断：`已停止`；完成：`已工作 <时长>`。
+   - **首字未到也必须显示**：Parts 为空时仍渲染「工作中 <时长>」状态行，否则回车到首字之间整条消息不渲染任何元素，界面看起来像请求没发出去。
    - 去掉 `ui.Spacer(c)`，将 `12px` `lucide.ChevronRight()`（`TextTertiary`）紧贴文案右侧（`Gap(4)`）；悬停时文案与箭头同步提亮至 `tk.Text`。
    - **移除收起态通栏 `1px` 底线**（不再渲染 `ui.Box(c).Height(1).Background(tk.BorderSecondary)`）；展开过程区保持轻量左引导与垂直间距。
 2. **性能指标下沉至助手轮尾操作栏最右侧**：
-   - `assistantMessageActions` 采用左右分布：`[复制][重试][分叉] [完成时间]  <Spacer>  [lucide.Zap 11px] xx.x tok/s · 缓存 xx.x%`。
+   - `assistantMessageActions` 采用左右分布：`[复制][重试][分叉] [完成时间]  <Spacer>  [lucide.Zap 11px] xx.x tok/s · 缓存 xx.x% · 首字 x.xs`。
    - 去掉系统 Emoji `⚡`，统一采用 `lucide.Zap()`（11px）+ `FontCaption`（11px）+ `tk.TextTertiary` + `.FontFeatures("tnum")` 弱化呈现，悬停可展示本轮 token 明细 Tooltip。
-   - 仅当 `TPSText` 非空且非 `"0.0 tok/s"` 时渲染速率部分；仅当 `CacheRateText` 非空且非 `"0%"` 时渲染缓存部分。
+   - 仅当 `TPSText` 非空且非 `"0.0 tok/s"` 时渲染速率部分；仅当 `CacheRateText` 非空且非 `"0%"` 时渲染缓存部分；仅当 `TTFTText` 非空时渲染首字部分（第一次模型请求没有正文/思考增量的轮次不显示，绝不显示成 0s）。
 
 ### 10.2 消息时间戳持久化与展示规则
 
@@ -550,3 +552,43 @@ CGO_ENABLED=1 go test -race ./internal/model/      # 通过
 2. 未启用记忆或无命中时，不显示 `已参考 0 条记忆 >`。
 3. 仅包含记忆召回 + 最终答复的普通问答轮次结束后，不出现多余的 `已工作 0 秒 >`。
 4. 并发会话下按 `SessionID` 路由 `EventMemoryRecalled`，不会串入其它会话。
+
+---
+
+## 12. 对话页体验修复：停止/失败折叠、运行中排队、本地文件链接（2026-11-27）
+
+### 12.1 停止 / 失败轮次不再强制展开
+
+- **旧行为**：`isForcedOpen` 对 `Failed` 一律返回 true，用户手动停止或任务失败后折叠区点不动；
+  `errorCard` 只判断 `m.Failed`，手动停止也会渲染红色「本轮执行失败」。
+- **新行为**：
+  - 只有运行中（`!m.Done`）强制展开；`已停止` / `本轮失败` 默认收起，`m.FoldOpen` 由点击切换。
+  - 用户主动停止（`m.Stopped`，来自 `IsInterruptError` 或落盘的 `cancelled`）不渲染错误卡。
+  - 错误卡只在「最新一条助手消息」上渲染；后续轮次开始后，历史失败轮只保留
+    `本轮失败 >` 折叠标题，展开时在折叠区顶部显示错误标题与供应商摘要。
+  - 重开会话时，`InterruptNotice` 同时置 `Failed` 与 `Stopped`，不再把用户停止显示成「本轮失败」。
+- 测试：`TestFoldFailedDefaultsCollapsedButExpandable`、`TestFoldStoppedIsCollapsible`、
+  `TestHistoricalFailureCardHidden`。
+
+### 12.2 「运行中发送方式 = 排队」真正走排队
+
+- **旧行为**：`SubmitSteerOrPrompt` 无视 `config.Behavior.SendMode`，运行中永远先 `Steer`，
+  设置选「排队」也会立刻把用户消息插进当前轮次。
+- **新行为**：
+  - `SendModeQueue`（默认）：走正常 `SubmitPrompt` → `service.Submit` 排队；输入只显示为
+    输入框上方的待发送 chip，本轮结束后由内核自动续发，**不往对话流插用户气泡**。
+  - `SendModeSteer`：注入当前轮次（下一步模型推理生效）；注入失败时回退到排队。
+  - 运行中发送按钮的 Tooltip 随模式变化；入队成功弹「已加入队列」toast。
+  - 同时接上「使用 Ctrl+Enter 发送」偏好：开启后 Enter 换行、Ctrl/Cmd+Enter 发送。
+- 测试：`TestComposerQueueModeQueuesInsteadOfSteering`、`TestComposerSteerOrStopButtons`。
+
+### 12.3 Markdown 本地文件链接可点击
+
+- `markdownOptions` 接入 `mmd.Options.OnLink` / `LinkMenu`（`internal/ui/markdown_links.go`）：
+  - `file:///…`、绝对路径、`~/…`、工作区相对路径、`path:line` 均解析为真实磁盘路径
+    （相对路径按当前会话工作区展开，路径必须存在）。
+  - 单击：文本/代码/SVG 进右侧只读预览；目录或二进制文件交给文件管理器/默认程序。
+  - 右键：`在侧栏中打开 / 在文件管理器中打开 / 复制路径`；http(s)/mailto 仍走系统浏览器。
+  - `#heading` 纯锚点保持无操作（聊天正文没有跨块锚点；避免误开文件）。
+- 测试：`TestMarkdownFileLinkPath`、`TestResolveMarkdownFileLink`、
+  `TestMarkdownFileLinkClickOpensSidePane`。

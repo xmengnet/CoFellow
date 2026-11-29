@@ -6,6 +6,9 @@
 > **仓库定位变更**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录，2026-11-26
 > 通过 `git subtree split` 独立成库，180 个提交的作者、时间与提交信息均原样保留。
 > 因此本文档中出现的 `apps/zcode-go` 历史路径指的就是当前仓库根目录。
+>
+> **学习入口**：第一次接手先读 [docs/learn/README.md](docs/learn/README.md)；
+> 代码放置与日常写法见 [docs/learn/project-conventions.md](docs/learn/project-conventions.md)。
 
 ---
 
@@ -91,8 +94,11 @@ CGO_ENABLED=0 go build ./...
 # 3. 静态语法与代码规范扫描
 go vet ./...
 
-# 4. 执行全量单元测试 (带详细输出)
-CGO_ENABLED=0 go test -v -race ./...
+# 4. 分层/依赖方向规则（pkg 不得依赖 internal，内核不得依赖 UI/HTTP）
+go test ./test/arch/ -v
+
+# 5. 执行全量单元测试 (带详细输出；-race 需 CGO_ENABLED=1)
+CGO_ENABLED=1 go test -v -race ./...
 ```
 
 ### 第五步：规范 Git 提交
@@ -115,38 +121,84 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 
 ## 4. 目录结构与各包职责
 
+分层原则：**内核 / 传输 / 客户端 / 表现**四层，依赖只能自上而下。
+判断一个新包该放哪：先问「它知道 HTTP 吗」「它知道窗口吗」——两个都不知道的属于内核。
+
 ```text
 .
-├── cmd/
-│   ├── app/                    # 桌面 GUI 启动入口 (基于 mygo 与 package ui)
-│   └── cli/                    # 终端交互式 CLI 入口 (用于自动化与无头测试)
+├── cmd/                              # 每个目录一个可执行程序
+│   ├── app/                          # 桌面 GUI（mygo + package ui）
+│   ├── cli/                          # 终端交互式 CLI（无 GUI 的完整客户端）
+│   ├── web/                          # Web 端（JSON + SSE，内嵌前端产物）
+│   ├── remote/                       # 无头远程宿主（起 webapi + 连网关）
+│   └── gateway/                      # 远控中继网关
+├── mobile/                           # React Native 手机端（Expo，独立 Node 工程）
 ├── internal/
-│   ├── core/                   # Agent 执行内核
-│   │   ├── types/              # 协议核心数据结构 (ModelToolCall, ToolPart 等)
-│   │   ├── machine/            # Turn 状态机与生命周期
-│   │   ├── loop/               # Turn Loop 执行主循环
-│   │   └── context/            # Token 预算管理与 Microcompact 微压缩
-│   ├── memory/                 # 记忆子系统 (100% 兼容 ZCode 记忆格式)
-│   │   ├── store/              # Frontmatter 解析与 MEMORY.md 维护
-│   │   ├── recall/             # 两阶段 Selector 辅助模型召回
-│   │   ├── extraction/         # 后台异步记忆提取子 Agent
-│   │   └── dream/              # 闲时文件锁与冗余整理
-│   ├── tools/                  # 工具系统
-│   │   ├── registry/           # 工具注册中心与元数据定义
-│   │   ├── scheduler/          # DAG 并发调度器 (只读并发，写串行)
-│   │   ├── builtin/            # 核心只读与写入工具 (Read, Write, Edit, Grep, Glob)
-│   │   └── bash/               # 基于 AST 的 Shell 命令只读安全审计与执行
-│   ├── model/                  # LLM API 客户端 (支持流式 SSE、Reasoning 标签)
-│   └── ui/                     # 基于 MyGo package ui 的原生自绘组件
-└── test/                       # 端到端集成测试与跨平台用例
+│   │
+│   ├── ── 内核层：不知道 HTTP，也不知道窗口 ──
+│   ├── core/                         # Agent 执行内核
+│   │   ├── types/                  # 协议核心数据结构 (ModelToolCall, TurnEvent 等)
+│   │   ├── machine/                # Turn 状态机与生命周期
+│   │   ├── loop/                   # Turn Loop 执行主循环
+│   │   ├── context/                # Token 预算管理与 Microcompact 微压缩
+│   │   ├── permission/             # 审批请求表与风险分级
+│   │   ├── plan/                   # 计划模式控制器
+│   │   ├── subagent/               # 子代理编排
+│   │   └── hooks/                  # 生命周期钩子
+│   ├── agent/                        # Runtime 装配 + Service 编排层
+│   ├── memory/                       # 记忆子系统 (100% 兼容 ZCode 记忆格式)
+│   ├── tools/                        # 工具系统（内置 / MCP / DAG 调度）
+│   ├── model/                        # LLM API 客户端 (流式 SSE、Reasoning 标签)
+│   ├── session/ project/ worktree/   # 会话 / 项目 / worktree 持久化
+│   ├── config/ skills/               # 配置 / 技能
+│   ├── usage/ automation/ plugin/    # 用量 / 自动化 / 插件
+│   ├── sqliteutil/ buildinfo/ powermgr/ terminal/ notify/ importer/
+│   │
+│   ├── ── 传输层：知道 HTTP，不知道窗口 ──
+│   ├── webapi/                       # JSON + SSE 接口（会话/项目/工具/设置/事件流）
+│   ├── webstatic/                    # 前端产物的 embed + 静态托管 + SPA 回退
+│   ├── gateway/                      # 手机 ↔ 桌面的中继（只搬字节，不懂业务）
+│   ├── remote/                       # 隧道协议与桌面侧隧道客户端
+│   └── remotehost/                   # 远控设备与配对管理
+│   │
+│   ├── ── 客户端层：手机侧，不依赖渲染框架 ──
+│   ├── mobile/
+│   │   ├── link/                     # 配对链接解析（纯函数）
+│   │   ├── cache/                    # 离线缓存（SQLite）
+│   │   └── policy/                   # 缓存白名单（纯函数）
+│   └── legacy/webview/               # WebView 手机客户端（待原生版取代后整体删除）
+│   │
+│   ├── ── 表现层：知道怎么画，不知道连的是谁 ──
+│   ├── chat/
+│   │   ├── model/                    # 消息片段模型 + 顺序推导（纯数据）
+│   │   └── view/                     # Markdown / 代码块 / 公式 / Mermaid 渲染
+│   └── ui/                           # 桌面外壳：窗口、顶栏、侧栏、设置、模态
+│   └── hostnotify/                   # 桌面托盘与系统通知
+├── pkg/                              # 可独立复用的纯内核（不依赖 internal）
+│   ├── mermaid/                      # Mermaid 图表解析、排版与 SVG 生成
+│   ├── gitgraph/                     # Git 提交图谱读取与泳道布局
+│   └── modelcatalog/                 # 内嵌模型能力目录（models.dev 快照）
+└── test/                             # 端到端集成测试与跨平台用例
 ```
+
+**三条必须守住的依赖方向**（都有测试或 go list 可查）：
+
+| 规则 | 原因 |
+| --- | --- |
+| `chat/model`、`chat/view` 不导入 `internal/ui` | 原生手机端要复用它们；一旦反向依赖，手机端就得把 44k 行桌面外壳一起链进去 |
+| `webstatic` 不导入 `webapi`，也不导入任何内核包 | 它是纯静态托管；WebView 客户端只该为 embed 付这个代价，不该链进整个 Agent |
+| 内核层不导入 `webapi` / `ui` / `legacy` | 反向依赖会让 CLI 与无头部署被迫带上 GUI 或 HTTP |
+| `pkg/*` 不导入 `internal/*` | 纯内核要能单独测试、单独开源；反向依赖会把产品代码拖进来 |
+
+以上四条由 `test/arch` 自动检查；新增边界时同步补规则。
 
 ---
 
 ## 5. 常见陷阱与避坑准则
 
 1. **绝对不要向 `MEMORY.md` 写入正文**：
-   `MEMORY.md` 必须保持纯索引（`- [标题](slug.md) — 一句话描述`），因为它是每次对话启动时全量注入模型系统提示的，正文写入会导致系统提示迅速膨胀爆上下文。
+   `MEMORY.md` 必须保持纯索引（`- [标题](slug.md) — 一句话描述`），因为它在每个会话首次组装配系统提示词时被注入（上限 200 行 / 25KB，超限截断并警告），正文写入会导致系统提示迅速膨胀、并把更靠后的索引条目挤出上下文。
+   详见 [docs/mygo-refactor/03-MEMORY-SUBSYSTEM.md](docs/mygo-refactor/03-MEMORY-SUBSYSTEM.md) §2.4。
 2. **`Edit` 工具的字符串替换必须唯一**：
    在实现 `Edit` 工具时，如果 `old_string` 在目标文件中出现 0 次或超过 1 次，必须直接返回明确错误，绝对不能盲目猜测或强制替换第一处。
 3. **Bash 命令审计必须用 AST，禁止正则**：

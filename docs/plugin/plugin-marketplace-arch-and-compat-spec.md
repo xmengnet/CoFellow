@@ -76,9 +76,11 @@ flowchart TD
 
 ### 4.1 Manifest 兼容层优先级
 当扫描或解压插件目录时，按以下优先级识别清单文件：
-1. `.zcode-plugin/plugin.json`（原生标准）
-2. `.claude-plugin/plugin.json`（Claude Code 标准）
-3. `.codex-plugin/plugin.json`（ChatGPT / Codex 标准）
+1. `.cofellow-plugin/plugin.json`（CoFellow 原生标准；同一目录有多份时优先）
+2. `.zcode-plugin/plugin.json`（ZCode 标准，兼容导入）
+3. `.claude-plugin/plugin.json`（Claude Code 标准）
+4. `.codex-plugin/plugin.json`（ChatGPT / Codex 标准）
+5. 根级 `plugin.json`（通用兜底）
 
 ### 4.2 统一结构体定义 (`internal/plugin/types.go`)
 
@@ -269,8 +271,9 @@ type InstalledRecord struct {
 | --- | --- | --- |
 | `documents` / `pdf` / `presentations` / `spreadsheets` | 开启 | 通用 Office/文档 MCP，可脱离 ZCode 运行 |
 | `browser-use` | 关闭 | 技能依赖 `agent.browsers`，Go 版当前没有对应浏览器自动化后端 |
-| `skill-creator` | 关闭 | 创建 ZCode 风格 SKILL.md；由用户按需启用，不作为默认能力 |
-| `plugin-creator` | 关闭 | 生成 ZCode 插件清单与本地市场，和 Go 版插件模型不一致 |
+| `skill-creator` | 关闭 | 原版只讲 `~/.zcode/skills`；已由内置插件 `cofellow-skill-creator` 取代并跳过投影 |
+| `plugin-creator` | 关闭 | 原版只生成 ZCode 品牌与 `.zcode-plugin` 清单；已由内置 `cofellow-plugin-creator` 取代 |
+| `android-emulator` | 关闭 | 依赖 ZCode 桌面端的模拟器宿主，本机无 emulator 时流程不可用 |
 | `zcode-guide` | 关闭 | 只讲解 ZCode 的命令、Hooks、MCP、插件与技能配置 |
 | `image-search` / `zcode-site` / `computer-use` / `node-repl-host` | 关闭 | 依赖 ZCode 账号、云端服务或 CUA broker |
 

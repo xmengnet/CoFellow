@@ -36,6 +36,9 @@ type TurnUsageRecord struct {
     CompletedAt  time.Time    `json:"completedAt"`
     Status       string       `json:"status"` // completed | error | cancelled
     DurationMs   int64        `json:"durationMs"`
+    // TTFTMs 是本轮第一次模型请求的首字耗时（请求发出 → 第一个正文/思考增量）；
+    // 该请求没有可见输出（例如只返回工具调用）时为 0，UI 不渲染。
+    TTFTMs       int64        `json:"ttftMs,omitempty"`
     Steps        []StepUsage  `json:"steps"`
     InputTokens  int          `json:"inputTokens"`
     OutputTokens int          `json:"outputTokens"`
@@ -56,6 +59,8 @@ type TurnUsageRecord struct {
 type StepUsage struct {
     StartedAt        time.Time `json:"startedAt"`
     DurationMs       int64     `json:"durationMs"`
+    // TTFTMs 是本次请求的首字耗时；只出工具调用的步骤为 0。
+    TTFTMs           int64     `json:"ttftMs,omitempty"`
     ProviderID       string    `json:"providerId"`
     ModelID          string    `json:"modelId"`
     InputTokens      int       `json:"inputTokens"`
@@ -87,6 +92,10 @@ type ToolCallStat struct {
   宁缺失也不让分支出身带上时间错乱的用量。
 - 删除会话：记录随会话 JSON 一起删除，无独立清理路径。
 - 保留期：本机不限；聚合页以 52 周网格与 range 过滤呈现。
+- 首字时间（TTFT）：`TurnLoop` 在每次模型请求前给 ctx 里的 `TurnSink` 套一层观测装饰，
+  收到第一个 `text.delta` / `reasoning.delta` 时记下耗时，写进该步 `StepUsage.TTFTMs`；
+  整轮取第一次请求的值（`TurnUsageRecord.TTFTMs`）。`tool.start` 在整段响应解析完之后才发，
+  不计入首字；第一次请求只出工具调用时保持 0，轮尾指标行不渲染该字段（不显示 0s）。
 
 ### 2.2 身份字段来源
 
@@ -244,7 +253,6 @@ type Snapshot struct {
 
 | 项 | 现状 | 说明 |
 | --- | --- | --- |
-| 首 token 延迟（TTFT） | 不采集 | 原版 App 页也不渲染该字段，留待流式回调扩展 |
 | reasoning tokens | 不采集 | OpenAI 流未解析 `reasoning_tokens`；Anthropic 无独立计数 |
 | cache_creation 拆分 | 计入 `InputTokens`，另记 `CacheWriteTokens` | 写入缓存不是命中，不能进入 CacheHitRate 分子 |
 | 子智能体用量 | 不落库 | `core/subagent` 无会话归属；计入会污染主会话时长与模型占比 |

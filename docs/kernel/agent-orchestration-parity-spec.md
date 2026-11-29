@@ -3,7 +3,7 @@
 > 日期：2026-11-18 ｜ 范围：`apps/zcode-go`（单机版） ｜ 状态：待实施
 >
 > 关联文档：[runtime-flow-spec.md](runtime-flow-spec.md)（工具事件 / 提问 / 工作区绑定）、
-> [ui-shell-spec.md](../ui/ui-shell-spec.md)、[settings-spec.md](../config/settings-spec.md)、[agent.md](../../agent.md)
+> [ui-shell-spec.md](../ui/ui-shell-spec.md)、[settings-spec.md](../config/settings-spec.md)、[AGENTS.md](../../AGENTS.md)
 >
 > 本文是「Go 版 Agent 编排层追平原版 ZCode」的总索引；自动化子系统已单独拆出到
 > [automation-parity-spec.md](automation-parity-spec.md)。每完成一项，把状态从
@@ -1050,7 +1050,7 @@ child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不
 
 ### 11.4 P2-4 事件溯源（待决策）
 
-现状：`types.SessionEvent` 定义但全仓库无使用；`agent.md` 铁律 3 要求
+现状：`types.SessionEvent` 定义但全仓库无使用；`AGENTS.md` 铁律 3 要求
 `reduce(transcript) ≡ reduce(events)`。
 
 两个选项：
@@ -1149,7 +1149,7 @@ M4  P2-1 → P2-2 → P2-3 → P2-5 → P2-6
 | D2 | 会话 always-allow 是否持久化 | 内存 / 会话 JSON | v1 内存，v2 再评估 |
 | D3 | OffPeak 队列是否落盘 | 内存 / JSON | v1 内存；若用户抱怨重启丢失再做 |
 | D4 | 自动化是否独立模型客户端 | 共享 / 独立 | 共享 ModelClient，独立 TurnLoop；避免 turnMu 互相阻塞 |
-| D5 | 事件溯源 A/B | 审计日志 / 全量 reducer | A；同时修订 agent.md 铁律 3 |
+| D5 | 事件溯源 A/B | 审计日志 / 全量 reducer | A；同时修订 AGENTS.md 铁律 3 |
 | D6 | 子代理默认能否并行写 | 否 / 是 | 否；只有 explore/code-search 并行，general-purpose 串行 |
 | D7 | reasoning 是否回放给模型 | 否 / 是 | 否；只做 UI 恢复，避免 Anthropic 签名块问题 |
 

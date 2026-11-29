@@ -68,7 +68,8 @@ for p in <pid...>; do awk '/Rss|Pss|Anonymous/{print FILENAME, $1, $2}' /proc/$p
 
 ### 2.1 插件的 MCP 声明形态
 
-`<插件缓存>/.zcode-plugin/plugin.json`（由 `internal/plugin/manifest.go:13` 的 `LoadManifestFromDir` 解析）：
+`<插件缓存>/.cofellow-plugin/plugin.json`（由 `internal/plugin/manifest.go` 的 `LoadManifestFromDir` 解析；
+`.zcode-plugin` / `.claude-plugin` / `.codex-plugin` 与根级 `plugin.json` 作为兼容格式同样识别）：
 
 ```json
 {
@@ -591,7 +592,8 @@ P5 idle   hosts=0              # 空闲回收归零
 | --- | --- | --- | --- |
 | `documents` / `spreadsheets` / `presentations` / `pdf` | `dist/server.mjs` 自包含 bundle | **能**（系统 node 22 实测 47 工具全部列举成功，`get_view` 返回真实业务响应；无外部二进制依赖） | 默认启用 |
 | `browser-use` | 无 MCP，6 个 skills | 能 | 默认启用 |
-| `skill-creator` / `plugin-creator` / `zcode-guide` | 无 MCP，纯 skills | 能 | 默认启用 |
+| `skill-creator` / `plugin-creator` | 无 MCP，纯 skills | 能，但只讲 ZCode 口径 | 跳过投影；改用内置 `cofellow-skill-creator` / `cofellow-plugin-creator` |
+| `zcode-guide` | 无 MCP，纯 skills | 能，但只讲 `~/.zcode` | 跳过投影；改用内置 `cofellow-guide` |
 | `zcode-site` | `zcode.cjs __zcode-plugin-host` + `auth: zcode_official` | **不能**：调用恒返回 `official_auth_unavailable` | 默认关闭 + 诊断 |
 | `image-search` | 纯 HTTP 指向 `zcode.z.ai` + `auth: zcode_official` | 不能：同上 | 默认关闭 + 诊断 |
 | `computer-use` | wrapper 需恢复 CUA broker 凭据并校验 plugin id | 不能：且纯原生版无 CUA 执行入口 | 默认关闭 + 诊断 |
@@ -623,7 +625,21 @@ Office 四件套目前依赖插件自带的 `dist/server.mjs`（Node bundle）�
 结论：优先保持 plugins 路径（已有完整能力）；原生实现只在「完全去掉 Node 依赖」
 成为硬要求时启动，且应只做读取与文本提取。
 
-### 10.5 已知的 ZCode 前端语法残留
+### 10.5 面板绑定 MCP 的处置（2026-11-30）
+
+清单 `ui.surfaces[].server` 指向的 MCP 在 CoFellow 中**跳过投影**，配套的
+`*-viewer` 技能也不注册，只保留制作类技能（pdf/docx/pptx/xlsx）。
+
+原因：这类 server 只服务侧栏面板，而 CoFellow 没有面板宿主；它们的 `command`
+通常是 ZCode 桌面端二进制（`/opt/ZCode/zcode … __zcode-plugin-host`），保留就会把
+「没装 ZCode 就用不了」变成隐性运行依赖。实测制作类技能不调用这些 MCP：它们用
+技能目录内的 Python 脚本 + 系统 LibreOffice，`zcode-python` / `zcode-soffice`
+只是可选入口，缺失时自动回落 `python3` / `soffice`。
+
+诊断给 `info`（不是失败）：说明跳过几个面板 MCP、制作类技能不受影响。未来若做
+原生 viewer，按 surface 的 `server` 字段与 `resourceUri` 反向接回即可。
+
+### 10.6 已知的 ZCode 前端语法残留
 
 Office 插件的 `SKILL.md` 里含 `::zcode-file-citation{path=...}` 这类内联指令
 （ZCode 前端用来渲染文件卡片）。原生 markdown renderer 会把它当字面文本显示，
@@ -657,7 +673,7 @@ Office 插件的 `SKILL.md` 里含 `::zcode-file-citation{path=...}` 这类内�
 | 技能 | `SKILL.md` frontmatter 的 `name` + `description`（`renderSkillCapabilityRow`），技能目录是集合时逐个列出 |
 | MCP 服务 | 名称 + 启动命令或 URL |
 | 斜杠命令 | `manifest.Commands` |
-| 界面组件 | 声明 `ui.surfaces` 时提示「仅桌面 Web 端支持 · 当前为降级展示」 |
+| 界面组件 | 声明 `ui.surfaces` 时提示「当前无面板宿主 · 面板 MCP 与 *-viewer 技能已跳过」 |
 
 技能清单不缓存：文件很小且只在详情页读取，用户改完 `SKILL.md` 刷新就能看到。
 

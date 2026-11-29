@@ -93,6 +93,7 @@
 
 ```text
 ComposerCard (BgElevated + 1px BorderSecondary + 16px radius)
+├─ context header（仅草稿态）：[项目 chip] [分支 chip] [+] … [☐ worktree]
 ├─ queue chips
 ├─ attachment row
 ├─ TextAreaBase (transparent, no border, no inner radius)
@@ -107,6 +108,20 @@ Overlay (BgElevated + 1px BorderSecondary + 10px radius)
    ├─ row: transparent / hover FillTertiary / selected FillQuaternary
    └─ row: 6px radius, 28–32px height
 ```
+
+### 4.1 草稿 context header（单行）
+
+| 项 | 值 | 说明 |
+| --- | --- | --- |
+| 行高 | `28px` | 与工具栏控件同高，整条不额外撑高卡片 |
+| 排布 | 单行：项目、分支、`+` 靠左；worktree 开关靠右 | 右端用 `ui.Spacer(c)` 吃掉中间空间 |
+| 项目 / 分支 chip | 透明底；hover 或菜单展开 `FillTertiary`；`28px` 高、全圆角 | 常驻实心底会让头部比正文抢眼 |
+| chip 文字 | `FontBody`，默认 `Text`；图标与箭头 `TextTertiary` | 不放大、不加粗 |
+| `+` | 紧跟分支 chip 的 `28×28` 圆形幽灵按钮，tooltip「编辑项目」 | 对齐原版 `composer-edit-project`：打开编辑项目弹窗。只在草稿归属到真实项目时渲染 |
+| worktree 开关 | `16px` 方框 + `worktree` 文案，同一行右端；勾选时方框 `Primary` 实心 + 对勾 | 不再单独占一行，也不加说明副标题 |
+| worktree 方框描边 | `TextTertiary` 45% 透明度 | 深色主题 `BorderSecondary` 与 `BgElevated` 同为 `#1a1a1a`，直接用等于没画 |
+
+行为约束：头部只在草稿态出现；独立任务（无项目归属）整条不渲染。
 
 ## 5. 状态规则
 

@@ -4,22 +4,111 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/agent"
+	"zcode-go/internal/buildinfo"
+	"zcode-go/internal/buddy"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/subagent"
+	"zcode-go/internal/hostnotify"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/memory/store"
+	"zcode-go/internal/notify"
+	"zcode-go/internal/powermgr"
+	"zcode-go/internal/profiling"
+	"zcode-go/internal/remotehost"
 	internalui "zcode-go/internal/ui"
+	"zcode-go/internal/webapi"
 )
 
 func main() {
+	// 单实例锁必须放在最前面，早于 Runtime/数据库初始化。
+	//
+	// 为什么位置这么关键：第二个实例若先打开了 db.sqlite 才被拦下，
+	// 它就已经参与 WAL 读写了。实测两个实例同时写同一个库会让 WAL
+	// 无限膨胀（曾到 3.6GB），退出时刷盘把 UI 卡死。
+	// 拿不到锁时 mygo 会把命令行与工作目录转发给已在运行的实例，
+	// 并由那个实例借 Wayland activation token 把窗口提到前台，
+	// 所以这里直接返回即可——用户看到的是「旧窗口被唤起」，符合直觉。
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
+	// 运行日志：从图标启动时 .desktop 是 Terminal=false，stderr 没有接收方，
+	// 内核/启动期的 log.Printf 全都会丢。这里统一落到 ~/.cofellow/logs，
+	// 顺手把标准库 log 接进同一份 JSONL，让既有调用点不必逐个改写。
+	// COFELLOW_LOG_CONSOLE=1 时可同时在终端看到（make dev 排障用）。
+	appLog := logging.New("app")
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	log.SetOutput(logging.StdLogWriter())
+	appLog.Info("app.started", "CoFellow started", logging.Fields{
+		Context: map[string]any{
+			"version": buildinfo.EffectiveVersion(),
+			"logDir":  logging.Dir(),
+			"home":    config.AppHome(),
+		},
+	})
+
+	// 内存/CPU 排障端点：默认关闭，只有显式设置 COFELLOW_PPROF 才启动，
+	// 且只监听回环地址（见 internal/profiling）。发布版保持零开销；环境
+	// 变量写错时只记日志，不能阻断应用启动。
+	if prof, err := profiling.StartFromEnv(); err != nil {
+		log.Printf("pprof: %v", err)
+	} else if prof != nil {
+		log.Printf("pprof: listening on http://%s/debug/pprof/ (heap: go tool pprof -http=:8081 http://%s/debug/pprof/heap)", prof.Addr, prof.Addr)
+		defer prof.Close()
+	}
+
 	var win *mygo.Window
 	var chatApp *internalui.ChatApp
+	// tray 在 App.WhenReady 里创建（NewTray 要求应用已就绪）。
+	// 平台不支持托盘时为 nil：应用照常可用，只是没有常驻图标。
+	var tray *hostnotify.Tray
+
+	// 窗口就绪前可能已经有第二次启动到达（用户连点两下图标、脚本快速重跑）：
+	// mygo 的 socket 从拿到锁的那刻就在收，而监听器不缓存已发生的事件，
+	// 所以在 WhenReady 里才注册就会漏掉它们。这里先用一个标记接住，
+	// 就绪后再补一次唤起动作。
+	var (
+		secondInstanceMu    sync.Mutex
+		secondInstanceEarly bool
+	)
+	showMainWindow := func() {
+		if win == nil {
+			return
+		}
+		if win.IsMinimized() {
+			win.Restore()
+		}
+		if !win.IsVisible() {
+			win.Show()
+		}
+		win.Focus()
+	}
+	mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		secondInstanceMu.Lock()
+		if win == nil {
+			secondInstanceEarly = true
+			secondInstanceMu.Unlock()
+			return
+		}
+		secondInstanceMu.Unlock()
+		showMainWindow()
+		// 明确告诉用户「这次启动被合并了」，而不是让静默退出的第二实例
+		// 看起来像程序打不开。
+		if chatApp != nil {
+			chatApp.NotifySecondInstance()
+		}
+	})
 
 	dispatcher := func(fn func()) {
 		if win != nil {
@@ -53,6 +142,9 @@ func main() {
 	defer rt.Close()
 
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// 桌面端开启「首轮标题模型命名」：会话创建先用本地派生标题，首轮后异步用
+	// 会话当前模型生成正式标题（用户手动重命名后不再覆盖）。
+	chatApp.TitleGenerationEnabled = true
 	// 每会话一个 TurnRunner：共用一个实例时第二个会话会阻塞在 TurnLoop.turnMu 上，
 	// 界面停在 Thinking... 且无任何提示。按工作区取实例后，不同工作区的会话可并行，
 	// 同工作区的会话仍共用（turnMu 让它们排队，这是安全且符合直觉的）。
@@ -68,6 +160,17 @@ func main() {
 		}
 	}
 	chatApp.ReleaseRunner = rt.ReleaseSessionRunner
+	// 伙伴（主助手）：伙伴 = 普通项目 + 主会话 + 受控跨会话工具。
+	// 服务装配失败不阻断启动（伙伴是可选能力），但要在日志里留痕；
+	// 成功后把「会话覆盖层」交给 Runtime，伙伴会话才会用伙伴的提示词与工具。
+	buddySvc, buddyErr := openBuddyService(rt, chatApp)
+	if buddyErr != nil {
+		log.Printf("buddy: %v", buddyErr)
+	} else if buddySvc != nil {
+		// 侧栏「伙伴」区的渲染投影：启动时算一次，创建/删除后再刷新。
+		chatApp.BuddyService = buddySvc
+		chatApp.ReloadBuddies()
+	}
 	chatApp.PlanCtrl = rt.PlanCtrl
 	chatApp.PlanReg = rt.PlanReg
 	chatApp.Scheduler = rt.Scheduler
@@ -113,12 +216,35 @@ func main() {
 		}
 		return data, nil
 	}
+	// 图片预览的「保存」：系统保存对话框选目标路径，写入原图字节。
+	chatApp.OnSaveImage = func(name string, data []byte) (string, error) {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Title:       "保存图片",
+			DefaultPath: name,
+			Filters:     []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+		})
+		if err != nil || path == "" {
+			return path, err
+		}
+		// 用户可能把文件名改得没有扩展名：沿用原附件的扩展名，
+		// 避免存出一个系统认不出类型的文件。
+		if filepath.Ext(path) == "" {
+			if ext := filepath.Ext(name); ext != "" {
+				path += ext
+			}
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
 	// / 菜单技能快照：UI 只读副本，不持有 skills.Registry 指针。
 	chatApp.SkillCatalog = func() []internalui.SkillItem {
-		if rt.SkillReg == nil {
+		reg := rt.SkillRegistry()
+		if reg == nil {
 			return nil
 		}
-		list := rt.SkillReg.List()
+		list := reg.List()
 		out := make([]internalui.SkillItem, 0, len(list))
 		for _, s := range list {
 			out = append(out, internalui.SkillItem{
@@ -126,17 +252,49 @@ func main() {
 				Description: s.Description,
 				Path:        s.Path,
 				Content:     s.Content,
+				Source:      string(s.Source),
+				Disabled:    !s.Enabled,
+				PluginName:  s.PluginName,
 			})
 		}
 		return out
 	}
 	// 内置工具快照：从 Runtime.Tools() (Registry) 动态反射元数据，UI 零硬编码
 	chatApp.BuiltinToolCatalog = rt.Tools
+	// 插件斜杠命令快照：/ 菜单的第三类候选（commands/*.md 投影）。
+	chatApp.PluginCommandCatalog = rt.PluginCommands
 	chatApp.OnSkillsReload = func() {
 		rt.ReloadSkills()
 		chatApp.InvalidateSkillsCache()
 	}
+	// 技能目录监听在后台重扫后通知 UI 清缓存：Agent 新建的 SKILL.md 要能
+	// 立刻出现在 / 菜单与技能页，而不是等用户手动点刷新。
+	// 回调发生在监听协程，必须经 Dispatcher 切回 UI 线程再改 UI 状态。
+	rt.SetOnSkillsChanged(func() {
+		dispatch := func() { chatApp.InvalidateSkillsCache() }
+		if chatApp.Dispatcher != nil {
+			chatApp.Dispatcher(dispatch)
+			return
+		}
+		dispatch()
+	})
+	// 技能开关保存后立即用新配置快照重扫，不等配置文件监听器换指针。
+	chatApp.OnSkillOverridesChanged = func(cfg *config.AppConfig) {
+		rt.ReloadSkillsWithConfig(cfg)
+		chatApp.InvalidateSkillsCache()
+	}
+	// 删除非插件技能：Runtime 负责受控根校验与注册表重扫。
+	chatApp.OnSkillDelete = func(name, path string) error {
+		if err := rt.DeleteSkill(name, path); err != nil {
+			return err
+		}
+		chatApp.InvalidateSkillsCache()
+		return nil
+	}
 	chatApp.OffPeakQueue = rt.OffPeakQueue
+	// 闲时任务「运行下一个」：真实执行在 Runtime（隔离 runner + service 轮次编排），
+	// UI 只持有这个入口，不依赖 Runtime 类型。
+	chatApp.RunNextOffPeak = rt.RunNextOffPeak
 	// 启动时套用已保存的外观偏好（主题/字号），避免每次打开都回到默认值。
 	if rt.Config != nil {
 		chatApp.Appearance = rt.Config.Appearance
@@ -185,6 +343,10 @@ func main() {
 	chatApp.OnMemoryEnabledChanged = func(enabled bool) {
 		rt.SetMemoryEnabled(enabled)
 	}
+	// 工具加载策略：设置页切档后热应用到主循环、全部会话 runner 与子代理管理器。
+	chatApp.OnToolLoadingChanged = func(deferred bool) {
+		rt.SetToolLoading(deferred)
+	}
 	// 执行档位：初始状态同样来自磁盘配置（NewChatApp 已读盘投影），
 	// 用户切换档位时 UI 先写盘、再回调这里把权限服务切到新档位。
 	chatApp.OnPermissionModeChanged = func(mode string) {
@@ -205,10 +367,40 @@ func main() {
 	// PlanCtrl 已在上面注入；补一次初始运行态，让界面与控制器保持一致。
 	// 构造期 app.PlanCtrl 还是 nil，syncPermissionModeFromConfig 无法进入计划态。
 	chatApp.ApplyInitialPlanState()
+	// 桌面通知：策略层（internal/notify）接进 UI，平台能力由 hostnotify 提供。
+	// 事件转发在 applyTurnEvent 里完成；这里只装配 Sender、点击路由和前台清空。
+	// 必须在 App.Run 之前调用（OnDidBecomeActive 的监听要求）。
+	notifier := hostnotify.Mount(chatApp, showMainWindow)
+	// 定时任务与闲时任务没有轮次事件，走显式上报入口。
+	// 这两个路径原本执行完只写字段、界面无任何提示（automation-parity-spec A16）。
+	rt.SetAutomationFinished(func(id, title string, err error) {
+		if notifier != nil {
+			notifier.AutomationFinished(notify.AutomationResult{ID: id, Title: title, Err: err})
+		}
+	})
+	// 保持电脑唤醒：行为层（internal/powermgr）接进 UI，平台能力由 mygo 提供。
+	// 只有真实应用装配它；Web / CLI / 无头测试的 chatApp.PowerMgr 为 nil，整体惰性。
+	powerMgr := powermgr.New(powerKeeper{})
+	chatApp.PowerMgr = powerMgr
+	// 启动时按磁盘上的开关状态播种：用户上次开着就继续持锁，否则不碰系统电源策略。
+	if kh, err := config.LoadConfig(); err == nil && kh != nil {
+		powerMgr.SetEnabled(kh.Behavior.IsKeepAwake())
+	}
+	// 外部改写 config.json 后通知偏好也要热更新（与 ApplyExternalConfig 同一链路）。
+	chatApp.OnNotificationPreferencesChanged = func(cfg config.NotificationSettingsView) {
+		if notifier != nil {
+			notifier.UpdateSettings(notify.Settings{
+				Enabled:      cfg.Enabled,
+				Sound:        cfg.Sound,
+				OnAsk:        cfg.OnAsk,
+				OnAutomation: cfg.OnAutomation,
+			})
+		}
+	}
 	// 会话/项目切换：把运行时的工具根、提示词与记忆库绑到新工作区。
-	chatApp.OnWorkspaceChanged = func(path string) *store.MemoryStore {
-		if err := rt.SetWorkspace(path); err != nil {
-			log.Printf("set workspace %q: %v", path, err)
+	chatApp.OnWorkspaceChanged = func(executionDir, projectRoot string) *store.MemoryStore {
+		if err := rt.SetWorkspaceFor(executionDir, projectRoot); err != nil {
+			log.Printf("set workspace %q (project %q): %v", executionDir, projectRoot, err)
 			return nil
 		}
 		return rt.MemStore
@@ -225,8 +417,74 @@ func main() {
 	}
 	// 插件投影诊断：详情页/管理页据此显示 MCP 启动失败、缺依赖、缺配置等真实原因。
 	chatApp.PluginDiagnostics = rt.PluginDiagnostics
+	// 用户 MCP 服务器：设置页读取真实连接状态，并可按单个 server 重连。
+	chatApp.MCPStatusProvider = func() []internalui.MCPStatusItem {
+		list := rt.MCPStatus()
+		out := make([]internalui.MCPStatusItem, 0, len(list))
+		for _, st := range list {
+			out = append(out, internalui.MCPStatusItem{
+				Name:      st.Name,
+				State:     string(st.State),
+				ToolCount: st.ToolCount,
+				Tools:     st.Tools,
+				Error:     st.Error,
+			})
+		}
+		return out
+	}
+	chatApp.OnMCPReconnect = func(name string) {
+		go rt.ReconnectMCPServer(name)
+	}
+	// 后台连接/重连完成时请求重绘；否则设置页要等下一次交互才更新状态。
+	rt.SetMCPStatusCallback(chatApp.NotifyMCPStatusChanged)
+
+	// 手机远控（内嵌 web + 网关隧道）。
+	//
+	// 关键在于 Mounted 用的是**宿主已有的** rt 与 chatApp.Service：
+	// 让 web 服务借道同一份 Runtime/Service，手机与桌面才会看到同一个会话世界。
+	// 各建一份会让两者同时写 ~/.cofellow（internal/session 只有进程内锁），
+	// 表现为「手机上发的消息把桌面的回复覆盖掉」这类静默丢数据。
+	//
+	// 起停由用户在设置页控制，这里只装配控制器——Started=false 时不监听任何端口。
+	remoteCtrl := remotehost.NewController(webapi.Mounted{
+		Runtime: rt,
+		Service: chatApp.Service,
+		Broker:  chatApp.Requests,
+		Buddies: buddySvc,
+	}, "", defaultWs, nil)
+	if _, err := remoteCtrl.LoadState(); err != nil {
+		// 读凭据失败不阻断启动：远控是可选功能，
+		// 用户的桌面不该因为一个 remote.json 损坏而打不开。
+		log.Printf("remote: load state: %v", err)
+	}
+	chatApp.SetRemoteController(remoteCtrl)
+	// 若上次退出时远控是开启的，按用户意图恢复（与关闭行为/电源偏好同一语义）。
+	//
+	// 用 context.Background 而不是带超时的 ctx：SetEnabled 会启动隧道，
+	// 而隧道的存活不该受「启动超时」约束（那会让它在 20 秒后悄悄死掉，
+	// 界面显示「网关离线」）。详见 internal/remotehost/manager.go 的 Start 注释。
+	if st := remoteCtrl.State(); st.Enabled {
+		go func() {
+			if _, err := remoteCtrl.SetEnabled(context.Background(), true); err != nil {
+				log.Printf("remote: resume: %v", err)
+			}
+		}()
+	}
+	// 进程退出时关掉内嵌 web 与隧道，避免留下占着端口的 goroutine。
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = remoteCtrl.Shutdown(shutdown)
+	}()
 	// 退出时结束所有 PTY 会话，避免遗留 shell 进程。
 	defer chatApp.CloseAllTerminals()
+
+	// 自动化/闲时任务复用同一套轮次编排（seat 队列 + 落盘 + 事件流）：
+	// 后台轮次因此不会与用户对话并发写同一份会话历史，前端也能实时看到输出。
+	rt.SetTurnService(chatApp.Service)
+	// 调度循环在全部装配（服务层/执行器/权限 Broker）完成后才启动；
+	// 构造期启动会在「runner 还是 nil」的窗口里把到期任务误判成业务失败。
+	rt.StartAutomation(ctx)
 
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -255,6 +513,38 @@ func main() {
 		// 外壳圆角由 UI 绘制，窗口管理器的最大化/全屏状态必须同步给它。
 		chatApp.WindowMaximized = win.IsMaximized()
 		chatApp.WindowFullScreen = win.IsFullScreen()
+		// 通知策略需要知道窗口焦点：用它判断「用户是不是就在看」，
+		// 从而抑制前台任务的终态通知。订阅 OnFocus/OnBlur 而不是轮询 IsFocused。
+		hostnotify.TrackWindowFocus(win, chatApp)
+
+		// 状态栏图标：把主窗口交给托盘（菜单要唤回它），并订阅「关窗到后台」链路。
+		// 托盘在建窗之后才创建：菜单里的「打开窗口」需要窗口已存在。
+		tray = hostnotify.MountTray(chatApp)
+		if tray != nil {
+			tray.AttachWindow(win)
+			// 询问弹窗里用户选完 → 执行（隐藏到托盘 / 真正退出）。
+			chatApp.OnCloseChoiceResolved = func(action string) {
+				hostnotify.ResolveCloseChoice(chatApp, win, tray, action)
+			}
+			// 原生关闭（窗口管理器 ✕、Alt+F4、系统关窗）：按用户设置隐藏或退出。
+			win.OnClose(func(e *mygo.CloseEvent) {
+				if tray.HandleWindowClose(chatApp) {
+					e.PreventDefault()
+				}
+			})
+		}
+
+		// 再次启动（双击图标 / 命令行再跑一次）时把窗口提到前台，而不是
+		// 让第二个实例去抢同一个 SQLite 库。回调本身在文件开头注册（见
+		// secondInstanceEarly 的说明），这里只补处理「窗口就绪前就到达」的那次。
+		secondInstanceMu.Lock()
+		early := secondInstanceEarly
+		secondInstanceEarly = false
+		secondInstanceMu.Unlock()
+		if early {
+			showMainWindow()
+			chatApp.NotifySecondInstance()
+		}
 		win.OnMaximize(func() {
 			win.Update(func() { chatApp.WindowMaximized = true })
 		})
@@ -276,7 +566,14 @@ func main() {
 			win.ToggleMaximize()
 		}
 		chatApp.OnClose = func() {
-			// 按会话草稿：自绘关闭按钮退出前落盘，下次启动恢复每个会话自己的输入。
+			// 自绘 ✕ 与系统关闭按钮走同一套判定：最小化到托盘 / 退出 / 首次询问。
+			// 不能直接 win.Close()——那会绕过用户的「关闭主窗口时」设置。
+			if tray != nil {
+				if tray.HandleWindowClose(chatApp) {
+					return
+				}
+			}
+			// 没有托盘（平台不支持常驻图标）时退回原行为：落盘草稿后真正关闭。
 			chatApp.SaveDrafts()
 			win.Close()
 		}
@@ -285,4 +582,51 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatalf("MyGo App runtime error: %v", err)
 	}
+
+	// Run 返回即进程即将结束：此前排队的后台写盘（项目偏好、侧栏状态）
+	// 可能还没落完，等它们写完再退出，避免最后一次改动丢失。
+	internalui.WaitBackgroundWrites()
+	appLog.Info("app.stopped", "CoFellow stopped", logging.Fields{})
+}
+
+// openBuddyService 装配伙伴领域服务，并把它的 runner 覆盖层接进 Runtime。
+//
+// 伙伴服务失败是可选能力缺失，不是致命错误：调用方只记日志。
+func openBuddyService(rt *agent.Runtime, app *internalui.ChatApp) (*buddy.Service, error) {
+	if rt == nil || app == nil || app.Service == nil || rt.SessStore == nil {
+		return nil, fmt.Errorf("runtime or agent service is not ready")
+	}
+	store, err := buddy.OpenStore(config.DBPath())
+	if err != nil {
+		return nil, err
+	}
+	svc, err := buddy.NewService(buddy.Config{
+		Store:        store,
+		Sessions:     rt.SessStore,
+		Agent:        app.Service,
+		Projects:     app.ProjectStore,
+		GlobalSkills: rt.SkillRegistry,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	// 首次启动播种一个默认伙伴（对齐 Cindy 的 cindy-default）；失败不阻断宿主。
+	_, _ = svc.EnsureDefault(context.Background())
+	rt.SetSessionOverlayProvider(svc.RunnerOverlay)
+	return svc, nil
+}
+
+// powerKeeper 把 mygo 的「阻止休眠」能力包成 powermgr.Keeper。
+//
+// 为什么单独抽一层：powermgr 是纯 Go 的行为层，不能直接依赖 mygo——
+// Web 与 CLI 端没有「本机电源」这个概念，它们注入 nil Keeper 即可整体惰性。
+// 只有 mygo 宿主需要这个适配器，平台差异由 mygo.Power 自己处理
+// （macOS 的 IOPMAssertion、Windows 的 SetThreadExecutionState、Linux 的 d-bus inhibit）。
+type powerKeeper struct{}
+
+func (powerKeeper) Acquire(reason string) func() {
+	// display=false：只阻止系统休眠，仍允许关闭显示器与锁屏
+	// （设置项描述里承诺的行为）。用户离开电脑时显示器本就该熄。
+	return mygo.Power.KeepAwake(reason, false)
 }
