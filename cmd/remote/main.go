@@ -1,0 +1,225 @@
+// Command remote 是「桌面远控宿主」的独立入口，用于在没有 GUI 的情况下
+// 跑起内嵌 web 服务并连上网关——联调与服务器部署都用它。
+//
+// # 它为什么存在
+//
+// 联调阶段需要一条「不开 GUI 也能验证整条链路」的路径。GUI 接线涉及窗口、
+// 托盘、设置页，一套改下来才看到「手机能不能连」；这里只要一条命令就能验证。
+//
+// # 与 cmd/app 的关系
+//
+// 两者都从 ~/.cofellow 读同一份 remote.json，因此**不能同时运行**：
+// 它们各自持有 agent.Runtime，而 internal/session 的落盘只有进程内互斥，
+// 同时跑会 last-write-wins（手机发的消息覆盖桌面回复之类的静默丢数据）。
+// 本命令启动时会打印这条提醒。
+//
+// 这也是它用 webapi.NewServer（自建 Runtime）而不是 NewServerWithRuntime 的原因：
+// 本进程没有宿主 Runtime 可复用，自己就是宿主。
+//
+// 用法：
+//
+//	cofellow-remote -workspace /path/to/repo \
+//	  -gateway wss://cofellow-gateway.your-domain.example/agent
+//
+// 首次运行会生成一台设备与它的 capability，并打印配对链接。
+// 网关不需要任何预置凭据——capability 本身就是唯一凭据（见 internal/gateway/auth.go）。
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"zcode-go/internal/config"
+	"zcode-go/internal/logging"
+	"zcode-go/internal/remote"
+	"zcode-go/internal/remotehost"
+	"zcode-go/internal/webapi"
+)
+
+func main() {
+	workspaceFlag := flag.String("workspace", ".", "工作区目录（会话与终端的默认根）")
+	gatewayFlag := flag.String("gateway", remotehost.DefaultGatewayURL, "网关控制端点")
+	staticFlag := flag.String("static-dir", "", "外部前端构建产物目录（可选，为空用内嵌）")
+	listenFlag := flag.String("listen", "127.0.0.1:0", "本地 web 监听地址（0 端口表示自动分配）")
+	flag.Parse()
+
+	// 无头宿主的运行日志：部署在服务器时 stderr 常进 journald，
+	// 但内核结算（轮次/模型/工具）只有落到 ~/.cofellow/logs 才能按会话查。
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	// 无头宿主通常由 systemd/脚本托管：stderr 照旧，另落一份文件。
+	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
+	logging.New("remote").Info("host.started", "Remote host starting", logging.Fields{
+		Context: map[string]any{
+			"listen":    *listenFlag,
+			"workspace": *workspaceFlag,
+			"gateway":   *gatewayFlag,
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1) 读凭据状态，确保至少有一台设备（capability 就是唯一凭据）。
+	st, err := loadOrInitState(*gatewayFlag)
+	if err != nil {
+		log.Fatalf("❌ 初始化凭据失败: %v", err)
+	}
+
+	// 2) 起 web（自建 Runtime：本进程就是宿主）。
+	ln, err := net.Listen("tcp", *listenFlag)
+	if err != nil {
+		log.Fatalf("❌ 监听 %s 失败: %v", *listenFlag, err)
+	}
+	addr := ln.Addr().String()
+
+	srv, err := webapi.NewServer(ctx, webapi.ServerConfig{
+		Host:          "127.0.0.1",
+		Port:          0,
+		WorkspacePath: *workspaceFlag,
+		StaticDir:     *staticFlag,
+	})
+	if err != nil {
+		log.Fatalf("❌ 初始化 Web 服务失败: %v", err)
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil {
+			log.Printf("web serve: %v", err)
+		}
+	}()
+
+	localBase := "http://" + addr
+	_ = remotehost.WriteEndpointFile(remotehost.Endpoint{
+		Addr:      addr,
+		BaseURL:   localBase,
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC(),
+	})
+
+	// 3) 起隧道（连网关）。
+	if st.Gateway != "" {
+		host, _ := os.Hostname()
+		tunnel := &remote.TunnelClient{
+			GatewayURL: st.Gateway,
+			InstanceID: host,
+			Label:      host,
+			LocalBase:  localBase,
+			Devices: func() []remote.RegisteredDevice {
+				return registeredDevices(st)
+			},
+		}
+		go func() {
+			if err := tunnel.Run(ctx); err != nil {
+				log.Printf("tunnel: %v", err)
+			}
+		}()
+	}
+
+	printPairingInfo(st, localBase)
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+	fmt.Println("\n👋 正在关闭...")
+	remotehost.RemoveEndpointFile()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	_ = srv.Stop(shutdownCtx)
+}
+
+// loadOrInitState 读 remote.json；缺设备就建一台，缺网关地址就写入。
+func loadOrInitState(gatewayURL string) (remote.State, error) {
+	st, err := remote.Load()
+	if err != nil {
+		return remote.State{}, err
+	}
+	changed := false
+	if len(st.Devices) == 0 {
+		if st, _, err = remote.AddDevice(st, ""); err != nil {
+			return remote.State{}, err
+		}
+		changed = true
+	}
+	if st.Gateway == "" && gatewayURL != "" {
+		st.Gateway = gatewayURL
+		changed = true
+	}
+	if changed {
+		if err := remote.Save(st); err != nil {
+			return remote.State{}, err
+		}
+	}
+	return st, nil
+}
+
+// registeredDevices 把状态里的设备表转成隧道 register 帧需要的形态。
+func registeredDevices(st remote.State) []remote.RegisteredDevice {
+	out := make([]remote.RegisteredDevice, 0, len(st.Devices))
+	for _, d := range st.Devices {
+		out = append(out, remote.RegisteredDevice{
+			DeviceID:   d.DeviceID,
+			Capability: d.Capability,
+			Generation: d.Generation,
+			Label:      d.Label,
+		})
+	}
+	return out
+}
+
+// printPairingInfo 打印手机扫码需要的全部信息。
+func printPairingInfo(st remote.State, localBase string) {
+	fmt.Println("==================================================")
+	fmt.Printf("🌐 本地 Web:  %s\n", localBase)
+
+	fmt.Printf("🛰  网关:      %s\n", st.Gateway)
+	for _, d := range st.Devices {
+		fmt.Printf("📱 设备 %s (%s)\n", d.DeviceID, orDefault(d.Label, "未命名"))
+		fmt.Printf("   配对链接: %s\n", pairingURL(st.Gateway, d.Capability))
+	}
+	fmt.Println("==================================================")
+	fmt.Println("⚠️  本进程自建 Runtime，请勿与桌面版同时运行（会双写 ~/.cofellow）")
+	fmt.Printf("   配置目录: %s\n", config.AppHome())
+	fmt.Println("   按 Ctrl+C 退出")
+}
+
+// pairingURL 拼出手机扫描的完整 URL（网关域名 + capability 路径）。
+func pairingURL(gateway, capability string) string {
+	base := ""
+	switch {
+	case len(gateway) > 6 && gateway[:6] == "wss://":
+		base = "https://" + trimSlash(gateway[6:])
+	case len(gateway) > 5 && gateway[:5] == "ws://":
+		base = "http://" + trimSlash(gateway[5:])
+	}
+	if base == "" {
+		return "（未配置网关）"
+	}
+	return base + "/c/" + capability + "/"
+}
+
+// trimSlash 截掉第一个 '/' 之后的部分。
+func trimSlash(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// orDefault 返回 v，空值时返回 def。
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
