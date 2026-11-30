@@ -347,7 +347,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	s.listener = ln
 	s.httpServer = &http.Server{
-		Handler:      s.logMiddleware(s.corsMiddleware(s.phonePresenceMiddleware(s.mux))),
+		Handler:      s.corsMiddleware(s.phonePresenceMiddleware(s.mux)),
 		ReadTimeout:  120 * time.Second,
 		WriteTimeout: 0, // SSE 长连接不设全局写超时
 		IdleTimeout:  60 * time.Second,

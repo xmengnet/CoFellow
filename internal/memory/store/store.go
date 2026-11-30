@@ -40,12 +40,12 @@ type MemoryFrontmatter struct {
 
 // MemoryEntry 完整记忆实体
 type MemoryEntry struct {
-	Filename    string     // 如 "prefer-pure-go.md"
-	Name        string     // slug，如 "prefer-pure-go"
-	Description string     // 摘要
-	Type        MemoryType // 分类
-	Content     string     // Markdown 正文
-	Title       string     // 在 MEMORY.md 索引中展示的中文/英文标题
+	Filename    string     `json:"filename"`    // 如 "prefer-pure-go.md"
+	Name        string     `json:"name"`        // slug，如 "prefer-pure-go"
+	Description string     `json:"description"` // 摘要
+	Type        MemoryType `json:"type"`        // 分类
+	Content     string     `json:"content"`     // Markdown 正文
+	Title       string     `json:"title"`       // 在 MEMORY.md 索引中展示的中文/英文标题
 }
 
 // MemoryManifestItem 供轻量 Selector 模型评估的条目摘要
@@ -60,13 +60,13 @@ type MemoryManifestItem struct {
 // 与 MemoryManifestItem 的区别：带标题、更新时间与绝对路径，供 UI 排序/展示/打开，
 // 不参与召回评估，因此不替换 ListManifest。
 type MemoryFileInfo struct {
-	Filename    string
-	Name        string
-	Title       string
-	Description string
-	Type        MemoryType
-	UpdatedAt   time.Time
-	Path        string
+	Filename    string     `json:"filename"`
+	Name        string     `json:"name"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Type        MemoryType `json:"type"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	Path        string     `json:"path"`
 }
 
 // MemoryStore 统一管理项目记忆的本地文件化存储

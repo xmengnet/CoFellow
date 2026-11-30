@@ -15,7 +15,9 @@ import {
   setHostOnline,
 } from '../src/notify/notifications';
 import { useAppStore } from '../src/store/app';
+import { usePreferencesStore } from '../src/settings/preferences';
 import { ConnectionBubble } from '../src/ui/connection-bubble';
+import { useTheme } from '../src/ui/theme';
 
 // 根布局：启动时读配对（security store）、注册 Stack 路由、维护全局通知。
 //
@@ -28,6 +30,9 @@ import { ConnectionBubble } from '../src/ui/connection-bubble';
 // 结果写进 store.online，列表绿点、设备页、常驻通知和全局气泡共用一份事实。
 
 export default function RootLayout() {
+  const theme = useTheme();
+  const preferencesHydrated = usePreferencesStore((s) => s.hydrated);
+  const hydratePreferences = usePreferencesStore((s) => s.hydrate);
   const hydrate = useAppStore((s) => s.hydrate);
   const client = useAppStore((s) => s.client);
   const status = useAppStore((s) => s.status);
@@ -35,6 +40,10 @@ export default function RootLayout() {
   const system = useAppStore((s) => s.system);
   const refreshSessions = useAppStore((s) => s.refreshSessions);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    void hydratePreferences();
+  }, [hydratePreferences]);
 
   useEffect(() => {
     void hydrate();
@@ -221,9 +230,15 @@ export default function RootLayout() {
     };
   }, [client, status, refreshSessions]);
 
+  // 偏好没读完前先不渲染路由：深色系统 + 浅色偏好的用户会看到一帧白闪。
+  // 读 AsyncStorage 是毫秒级；失败时 hydrate 也会置 hydrated，不会卡在占位。
+  if (!preferencesHydrated) {
+    return <View style={{ flex: 1, backgroundColor: theme.layout }} />;
+  }
+
   return (
-    <View style={{ flex: 1 }}>
-      <StatusBar style="auto" />
+    <View style={{ flex: 1, backgroundColor: theme.layout }}>
+      <StatusBar style={theme.dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right' }} />
       <ConnectionBubble />
     </View>

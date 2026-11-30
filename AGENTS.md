@@ -6,9 +6,6 @@
 > **仓库定位变更**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录，2026-11-26
 > 通过 `git subtree split` 独立成库，180 个提交的作者、时间与提交信息均原样保留。
 > 因此本文档中出现的 `apps/zcode-go` 历史路径指的就是当前仓库根目录。
->
-> **学习入口**：第一次接手先读 [docs/learn/README.md](docs/learn/README.md)；
-> 代码放置与日常写法见 [docs/learn/project-conventions.md](docs/learn/project-conventions.md)。
 
 ---
 
@@ -94,11 +91,8 @@ CGO_ENABLED=0 go build ./...
 # 3. 静态语法与代码规范扫描
 go vet ./...
 
-# 4. 分层/依赖方向规则（pkg 不得依赖 internal，内核不得依赖 UI/HTTP）
-go test ./test/arch/ -v
-
-# 5. 执行全量单元测试 (带详细输出；-race 需 CGO_ENABLED=1)
-CGO_ENABLED=1 go test -v -race ./...
+# 4. 执行全量单元测试 (带详细输出)
+CGO_ENABLED=0 go test -v -race ./...
 ```
 
 ### 第五步：规范 Git 提交
@@ -188,9 +182,6 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 | `chat/model`、`chat/view` 不导入 `internal/ui` | 原生手机端要复用它们；一旦反向依赖，手机端就得把 44k 行桌面外壳一起链进去 |
 | `webstatic` 不导入 `webapi`，也不导入任何内核包 | 它是纯静态托管；WebView 客户端只该为 embed 付这个代价，不该链进整个 Agent |
 | 内核层不导入 `webapi` / `ui` / `legacy` | 反向依赖会让 CLI 与无头部署被迫带上 GUI 或 HTTP |
-| `pkg/*` 不导入 `internal/*` | 纯内核要能单独测试、单独开源；反向依赖会把产品代码拖进来 |
-
-以上四条由 `test/arch` 自动检查；新增边界时同步补规则。
 
 ---
 

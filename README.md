@@ -25,19 +25,6 @@
 
 ---
 
-## 学习与贡献
-
-第一次接手这个仓库，不建议直接读 `internal/ui`（44k 行）。先走这三步：
-
-- **十分钟跑通**：[docs/learn/README.md](docs/learn/README.md)（构建、测试、三条阅读路线）
-- **代码放哪 / 怎么写 / 怎么验证**：[docs/learn/project-conventions.md](docs/learn/project-conventions.md)
-- **Agent 内核课程**：[docs/learn/learning-guide.md](docs/learn/learning-guide.md)（状态机 → 主循环 → 护栏 → 接线）
-
-提交前至少跑：`CGO_ENABLED=0 go build ./...`、`go test ./test/arch/`，
-以及你改动包的单元测试。分层规则见 `test/arch/arch_test.go`。
-
----
-
 ## 环境要求
 
 - **Go**：`1.27.3` 及以上（参见 [`go.mod`](./go.mod)）

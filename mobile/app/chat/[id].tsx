@@ -29,7 +29,6 @@ import {
   FileDiff,
   FileText,
   Folder,
-  GitFork,
   GitGraph,
   Hand,
   Image as ImageIcon,
@@ -60,13 +59,11 @@ import {
   type Snapshot,
 } from '../../src/api/types';
 import { buildHistory, formatWorkDuration, type HistoryRow, type ToolView } from '../../src/chat/history';
-import { buddyProjectIds } from '../../src/chat/buddies';
 import { Markdown } from '../../src/chat/markdown';
 import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
 import { ProjectSheet } from '../../src/chat/project-sheet';
 import { deriveTitle } from '../../src/chat/session-title';
-import { formatMessageTime } from '../../src/chat/time';
 import { breakdownRows, formatTokenCount, sessionContextUsage } from '../../src/chat/context-usage';
 import {
   currentTurnFileChanges,
@@ -97,6 +94,7 @@ import {
   type StreamState,
 } from '../../src/chat/stream';
 import { useAppStore } from '../../src/store/app';
+import { usePreferencesStore } from '../../src/settings/preferences';
 import { loadSnapshotCache, saveSnapshotCache } from '../../src/storage/cache';
 import { useTheme, type Theme } from '../../src/ui/theme';
 import { ErrorNote, PrimaryButton, SecondaryButton, Spinner } from '../../src/ui/components';
@@ -138,8 +136,6 @@ export default function ChatScreen() {
   const theme = useTheme();
   const client = useAppStore((s) => s.client);
   const projects = useAppStore((s) => s.projects);
-  const buddies = useAppStore((s) => s.buddies);
-  const listSessions = useAppStore((s) => s.sessions);
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStream);
@@ -199,14 +195,6 @@ export default function ChatScreen() {
   const streamState = useRef<StreamState>(emptyStream());
   /** 用户是否贴在底部：只有贴底时才随增量自动滚动（否则会抢用户滚动）。 */
   const stick = useRef(true);
-  /**
-   * 用户是否正在手动滚动（拖拽/惯性）。
-   * 程序触发的 scrollToEnd 也会产生 onScroll；若不加区分，大段内容下
-   * 一次没滚到底的距离就会把 stick 误判成 false，之后再也不跟随。
-   */
-  const userScrolling = useRef(false);
-  /** 流式跟随的节流定时器（内容布局变化不一定触发 onContentSizeChange）。 */
-  const followTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 首次进入会话要直接落到最新消息，不能停在顶部。 */
   const didInitialScroll = useRef(false);
   /** 虚拟列表首帧只测到部分高度：进入后 1s 内继续贴底，直到行都渲染出来。 */
@@ -615,9 +603,6 @@ export default function ChatScreen() {
     setSending(true);
     setDraft('');
     setAttachments([]);
-    // 用户主动发消息：无论之前翻到哪里，都回到贴底跟随。
-    stick.current = true;
-    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: false }));
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     // 草稿态：首次发送才真正创建会话（取消/返回不会在桌面留下空会话）。
@@ -720,24 +705,6 @@ export default function ChatScreen() {
     return () => clearInterval(timer);
   }, [running, stream.turnId]);
 
-  // 流式跟底：Markdown/表格/代码块的高度变化不一定让 FlatList 触发
-  // onContentSizeChange；用户贴底时每 80ms 补一次 scrollToEnd。
-  // 定时器不复位（节流而非防抖），否则连续 delta 会让它永远不触发。
-  useEffect(() => {
-    if (!running || !stick.current || followTimer.current) return;
-    followTimer.current = setTimeout(() => {
-      followTimer.current = null;
-      if (stick.current) listRef.current?.scrollToEnd({ animated: false });
-    }, 80);
-  }, [running, stream.text, stream.reasoning, stream.tools]);
-
-  useEffect(
-    () => () => {
-      if (followTimer.current) clearTimeout(followTimer.current);
-    },
-    [],
-  );
-
   // 打开会话即标记已读：桌面端一直在本机读，手机/Web 需要显式 PATCH。
   useEffect(() => {
     if (isDraft || !client || !id || !snap?.session?.unread || readMarked.current === id) {
@@ -780,12 +747,6 @@ export default function ChatScreen() {
     levelsOf(currentModel).length && currentLevel ? reasoningLabel(currentLevel) : '';
   const draftProject = projects.find((p) => p.id === draftProjectId);
   const draftProjectName = draftProject?.name || draftProjectId || '任务';
-  // 伙伴工作区不是普通项目：草稿页不提供「把新任务放进伙伴项目」，
-  // 伙伴对话只从列表页的「伙伴」区进入。
-  const projectOptions = useMemo(() => {
-    const hidden = buddyProjectIds(buddies, listSessions);
-    return projects.filter((p) => !hidden.has(p.id));
-  }, [projects, buddies, listSessions]);
 
   // 审批权限：草稿本地选择优先，会话读快照；都没有时跟随桌面默认配置
   // （再兜底到 config.DefaultPermissionMode = build）。
@@ -965,29 +926,6 @@ export default function ChatScreen() {
     void Haptics.selectionAsync();
   }, []);
 
-  /**
-   * 分支到新聊天：复制该轮（含）之前的历史到新会话，并直接切过去。
-   *
-   * 与桌面 BranchFromMessage 同语义：只看已落盘的回合，流式中/运行中禁用；
-   * throughMessage 用回合末尾（endIndex），否则会切在工具调用中间。
-   */
-  const forkRow = useCallback(
-    async (row: HistoryRow) => {
-      if (!client || !id || running || row.kind !== 'assistant' || row.endIndex == null) return;
-      try {
-        const branch = await client.forkSession(id, row.endIndex);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        resetStreamState();
-        setPending([]);
-        didInitialScroll.current = false;
-        router.replace({ pathname: '/chat/[id]', params: { id: branch.id } });
-      } catch (e) {
-        setError(errText(e));
-      }
-    },
-    [client, id, running, resetStreamState, setPending],
-  );
-
   const startEdit = useCallback(
     (row: HistoryRow) => {
       if (running || row.kind !== 'user' || row.sourceIndex == null) return;
@@ -1135,22 +1073,7 @@ export default function ChatScreen() {
           keyExtractor={(row) => row.key}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
-          onScrollBeginDrag={() => {
-            userScrolling.current = true;
-          }}
-          onScrollEndDrag={() => {
-            userScrolling.current = false;
-          }}
-          onMomentumScrollBegin={() => {
-            userScrolling.current = true;
-          }}
-          onMomentumScrollEnd={() => {
-            userScrolling.current = false;
-          }}
           onScroll={(e) => {
-            // 只有用户自己拖动时才更新「贴底」意图；程序 scrollToEnd 的
-            // onScroll 不参与判断，否则大段内容滚不到底时会误关跟随。
-            if (!userScrolling.current) return;
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
             const distance = contentSize.height - layoutMeasurement.height - contentOffset.y;
             stick.current = distance < 80;
@@ -1158,16 +1081,14 @@ export default function ChatScreen() {
           scrollEventThrottle={100}
           onContentSizeChange={() => {
             // 首次进入直接落到最新消息：虚拟列表是分批测量的，单次 scrollToEnd
-            // 只能到当时的底部；进入后 2s 内每次尺寸变化都继续贴底。
+            // 只能到当时的底部；进入后 1s 内每次尺寸变化都继续贴底。
             if (Date.now() < initialScrollUntil.current) {
-              stick.current = true;
               listRef.current?.scrollToEnd({ animated: false });
               return;
             }
             if (!didInitialScroll.current && rows.length > 0) {
               didInitialScroll.current = true;
-              initialScrollUntil.current = Date.now() + 2000;
-              stick.current = true;
+              initialScrollUntil.current = Date.now() + 1000;
               listRef.current?.scrollToEnd({ animated: false });
               return;
             }
@@ -1188,7 +1109,6 @@ export default function ChatScreen() {
               onCopy={copyRow}
               onEdit={startEdit}
               onDelete={deleteRow}
-              onFork={(row) => void forkRow(row)}
               onRetry={() => void retryTurn()}
             />
           )}
@@ -1668,7 +1588,7 @@ export default function ChatScreen() {
         visible={projectSheetOpen}
         onClose={() => setProjectSheetOpen(false)}
         theme={theme}
-        projects={projectOptions}
+        projects={projects}
         selectedId={draftProjectId}
         onSelect={(projectId) => {
           setDraftProjectId(projectId);
@@ -1698,7 +1618,6 @@ const HistoryRowView = memo(function HistoryRowView({
   onCopy,
   onEdit,
   onDelete,
-  onFork,
   onRetry,
 }: {
   row: HistoryRow;
@@ -1709,18 +1628,27 @@ const HistoryRowView = memo(function HistoryRowView({
   onCopy: (row: HistoryRow) => void;
   onEdit: (row: HistoryRow) => void;
   onDelete: (row: HistoryRow) => void;
-  onFork: (row: HistoryRow) => void;
   onRetry: () => void;
 }) {
+  // 用户气泡与助手正文用同一档字号：阅读时两者不该一大一小。
+  const chatFontSize = usePreferencesStore((s) => s.chatFontSize);
+
   if (row.kind === 'user') {
     return (
       <View style={styles.userRow}>
         <View style={[styles.userBubble, { backgroundColor: theme.fillSecondary }]}>
-          <Text style={{ color: theme.text, fontSize: 15, lineHeight: 22 }}>{row.text}</Text>
+          <Text
+            style={{
+              color: theme.text,
+              fontSize: chatFontSize,
+              lineHeight: Math.round(chatFontSize * 1.47),
+            }}
+          >
+            {row.text}
+          </Text>
         </View>
         {row.sourceIndex != null ? (
           <View style={[styles.actions, styles.actionsRight]}>
-            <MessageTime theme={theme} iso={row.createdAt} />
             <ActionButton label="复制" theme={theme} onPress={() => onCopy(row)}>
               <Copy color={theme.textTertiary} size={15} />
             </ActionButton>
@@ -1787,20 +1715,9 @@ const HistoryRowView = memo(function HistoryRowView({
               <RotateCcw color={theme.textTertiary} size={15} />
             </ActionButton>
           ) : null}
-          {row.endIndex != null ? (
-            <ActionButton
-              label="分支到新聊天"
-              theme={theme}
-              disabled={busy}
-              onPress={() => onFork(row)}
-            >
-              <GitFork color={theme.textTertiary} size={15} />
-            </ActionButton>
-          ) : null}
           <ActionButton label="删除" theme={theme} disabled={busy} onPress={() => onDelete(row)}>
             <Trash2 color={theme.textTertiary} size={15} />
           </ActionButton>
-          <MessageTime theme={theme} iso={row.createdAt} />
         </View>
       ) : null}
     </View>
@@ -1834,13 +1751,6 @@ function ActionButton({
       {children}
     </Pressable>
   );
-}
-
-/** 气泡下方的消息时间：格式对齐桌面，弱化到第三级文字色。 */
-function MessageTime({ iso, theme }: { iso?: string; theme: Theme }) {
-  const label = formatMessageTime(iso);
-  if (!label) return null;
-  return <Text style={[styles.actionTime, { color: theme.textTertiary }]}>{label}</Text>;
 }
 
 /** 审批权限图标：与桌面 availableModes 的图标一一对应。 */
@@ -2280,12 +2190,10 @@ const styles = StyleSheet.create({
     paddingLeft: 10,
     marginLeft: 2,
   },
-  // 操作图标贴紧排列（桌面消息栏 Gap 2–4）：间距过大时一排小图标会显得散。
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+  actions: { flexDirection: 'row', gap: 16, marginTop: 2 },
   actionsLeft: { justifyContent: 'flex-start' },
   actionsRight: { justifyContent: 'flex-end' },
   actionButton: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
-  actionTime: { fontSize: 12, paddingHorizontal: 4 },
   toolCard: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   toolHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8 },
   toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 4 },

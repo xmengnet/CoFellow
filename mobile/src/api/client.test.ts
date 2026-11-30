@@ -219,21 +219,3 @@ describe('Client 附件', () => {
     expect(JSON.parse(String(init.body))).not.toHaveProperty('attachments');
   });
 });
-
-describe('Client 分支', () => {
-  it('forkSession 提交 throughMessage，返回新会话实体', async () => {
-    const fetchMock = vi.fn(async () =>
-      jsonResponse(201, { id: 'sess_branch', title: '分支 · 原会话' }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    const client = new Client(target, 1000);
-
-    const branch = await client.forkSession('sess_1', 7);
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/sessions/sess_1/fork`);
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toEqual({ throughMessage: 7 });
-    expect(branch.id).toBe('sess_branch');
-  });
-});

@@ -185,7 +185,6 @@ func (s *SqliteSessionStore) initSchema() error {
 		artifacts_json TEXT,
 		synthetic INTEGER NOT NULL DEFAULT 0,
 		display_text TEXT NOT NULL DEFAULT '',
-		reasoning TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL,
 		FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
@@ -252,9 +251,6 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 工具产物与宿主注入消息标记：旧库补空值，读取时按空产物/非合成处理。
 		"ALTER TABLE messages ADD COLUMN artifacts_json TEXT",
 		"ALTER TABLE messages ADD COLUMN synthetic INTEGER NOT NULL DEFAULT 0",
-		// 思考内容：此前只活在流式事件里，切会话/重启后丢失；随消息落盘，
-		// 历史卡片才能回放。旧库补空值，未落盘的旧消息保持为空。
-		"ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -437,8 +433,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	insertMsgSQL := `
 	INSERT INTO messages (
 		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id,
-		artifacts_json, synthetic, display_text, reasoning, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		artifacts_json, synthetic, display_text, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	msgStmt, err := tx.Prepare(insertMsgSQL)
 	if err != nil {
@@ -498,7 +494,6 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			artifactsJSON,
 			synthetic,
 			m.DisplayText,
-			m.Reasoning,
 			createdAtNano,
 		)
 		if err != nil {
@@ -612,7 +607,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -631,10 +626,9 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			artifactsJSON sql.NullString
 			synthetic     int
 			displayText   string
-			reasoning     string
 			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &msgCreatedAt); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -660,7 +654,6 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			Artifacts:   artifacts,
 			Synthetic:   synthetic != 0,
 			DisplayText: displayText,
-			Reasoning:   reasoning,
 		}
 		if msgCreatedAt > 0 {
 			m.CreatedAt = time.Unix(0, msgCreatedAt)
@@ -1035,30 +1028,6 @@ func (s *SqliteSessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsa
 	}
 
 	return tx.Commit()
-}
-
-// TruncateTurnUsages 删除 turn_index >= keep 的逐轮用量。
-//
-// 消息被 TruncateAt 截断时必须同步调用：残留的 error/cancelled 记录
-// 会在 hydrate 时被当成孤儿失败轮补回对话（用户反馈的「编辑重发后
-// 旧失败卡还在」）。
-func (s *SqliteSessionStore) TruncateTurnUsages(sessionID string, keep int) error {
-	if sessionID == "" {
-		return nil
-	}
-	if keep < 0 {
-		keep = 0
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, err := s.db.Exec(
-		`DELETE FROM turn_usages WHERE session_id = ? AND turn_index >= ?`,
-		sessionID, keep,
-	); err != nil {
-		return fmt.Errorf("truncate turn usages: %w", err)
-	}
-	return nil
 }
 
 // ForkSideChatSession 从父会话最近稳定边界分叉出辅助侧栏对话。

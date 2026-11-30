@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/logging"
 	"zcode-go/internal/skills"
 	"zcode-go/internal/tools"
 	"zcode-go/internal/tools/mcp"
@@ -453,21 +452,8 @@ func (p *Projector) snapshotProjectedToolNames(projected []tools.Tool) {
 // recordDiagnostic 并发投影期间安全地追加诊断。
 func (p *Projector) recordDiagnostic(item DiagnosticItem) {
 	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
 	p.diagnostics = append(p.diagnostics, item)
-	p.diagMu.Unlock()
-
-	fields := logging.Fields{Context: map[string]any{
-		"pluginId": item.PluginID,
-		"severity": item.Severity,
-	}}
-	switch item.Severity {
-	case "error":
-		pluginLog.Error("plugin.diagnostic", item.Message, nil, fields)
-	case "warning":
-		pluginLog.Warn("plugin.diagnostic", item.Message, fields)
-	default:
-		pluginLog.Debug("plugin.diagnostic", item.Message, fields)
-	}
 }
 
 // checkRequiredUserConfig 检查 manifest 声明的必填配置是否已填写。

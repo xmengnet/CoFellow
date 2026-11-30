@@ -74,4 +74,14 @@ func TestRuntimeMemoryToggleGatesRecallAndExtraction(t *testing.T) {
 	if rt.Retriever == nil || rt.Extractor == nil {
 		t.Fatal("re-enabling memory after a workspace switch should wire the new store")
 	}
+
+	// 自动语义召回的热开关：配置与循环选项必须同步。
+	rt.SetMemorySemanticRecallEnabled(true)
+	if rt.Config == nil || !rt.Config.MemorySemanticRecallEnabled() {
+		t.Fatal("semantic recall should be reflected in runtime config")
+	}
+	rt.SetMemorySemanticRecallEnabled(false)
+	if rt.Config == nil || rt.Config.MemorySemanticRecallEnabled() {
+		t.Fatal("disabling semantic recall should update runtime config")
+	}
 }

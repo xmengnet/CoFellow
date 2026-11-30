@@ -24,12 +24,6 @@ import { AppState, Platform } from 'react-native';
 import { router } from 'expo-router';
 
 import { hideLiveUpdate, liveUpdateAvailable, showLiveUpdate } from './live-update';
-import {
-  buildResidentView,
-  type ResidentOutcome,
-  type ResidentSession,
-  type ResidentView,
-} from './resident';
 
 const ENABLED_KEY = 'notify.enabled';
 const PENDING_SESSION_KEY = 'notify.pendingSession';
@@ -41,8 +35,13 @@ const ALERT_CHANNEL = 'alerts-v1';
 const ALERT_DONE_ID = 'alert-done';
 const ALERT_WAITING_ID = 'alert-waiting';
 
-/** 面向通知推导的会话投影（文案规则见 resident.ts）。 */
-type ActiveSession = ResidentSession;
+interface ActiveSession {
+  id: string;
+  title: string;
+  state: 'running' | 'waiting';
+  detail: string;
+  preview?: string;
+}
 
 let enabled = true;
 let initialized = false;
@@ -56,8 +55,6 @@ let hostname = '';
 let stopHandler: ((sessionId: string) => void) | null = null;
 
 const active = new Map<string, ActiveSession>();
-/** 最近一轮的终态：上岛显示「已完成/发送失败」；下轮开始或用户停止时清空。 */
-let lastOutcome: ResidentOutcome | null = null;
 /** 同一 turn.finished 可能同时来自会话 SSE 与 notable 流：按 turnId 去重。 */
 const finishedTurns = new Set<string>();
 /** 同一 requestId 的审批只提醒一次。 */
@@ -180,9 +177,6 @@ export function setConnection(isConnected: boolean, host = ''): void {
     void stopResident();
     return;
   }
-  // ready 的前提是刚探活成功；先按可达处理，真实心跳失败会再纠正。
-  // 不这样做的话，启动瞬间会先闪一下「重连中」再消失。
-  hostOnline = true;
   void refreshResident();
 }
 
@@ -209,8 +203,7 @@ export function notificationTurnStarted(sessionId: string, sessionTitle: string)
     state: 'running',
     detail: '正在思考…',
   });
-  // 新轮开始：旧的「任务完成/需要确认」提醒与上岛终态都已过期，撤掉。
-  lastOutcome = null;
+  // 新轮开始：旧的「任务完成/需要确认」提醒已经过期，撤掉。
   void notifee.cancelNotification(ALERT_DONE_ID);
   scheduleResident(true);
 }
@@ -283,23 +276,7 @@ export function notificationTurnFinished(params: {
     if (first) finishedTurns.delete(first);
   }
 
-  const current = active.get(params.sessionId);
   active.delete(params.sessionId);
-  // 终态留在超级岛上：参考 zcode-remote-app 的状态集合，完成/失败都要可感知。
-  // 用户主动停止没有「回来看结果」的语义；正在看这个会话时也不重复提示。
-  const watching = appActive && activeSessionId === params.sessionId;
-  if (params.status === 'cancelled' || watching) {
-    lastOutcome = null;
-  } else {
-    lastOutcome = {
-      title: params.sessionTitle || current?.title || '任务',
-      body: params.ok
-        ? truncate(current?.preview || '任务已完成', 60)
-        : truncate(params.message || '任务失败', 60),
-      sessionId: params.sessionId,
-      ok: params.ok,
-    };
-  }
   scheduleResident(true);
   if (!enabled) return;
   // 用户主动停止不是失败：不弹红色告警，并撤掉上一轮的完成提醒。
@@ -307,7 +284,7 @@ export function notificationTurnFinished(params: {
     void notifee.cancelNotification(ALERT_DONE_ID);
     return;
   }
-  if (watching) return;
+  if (appActive && activeSessionId === params.sessionId) return;
   const body = params.ok
     ? truncate(params.sessionTitle, 40)
     : `${truncate(params.sessionTitle, 40)}${params.message ? `\n${truncate(params.message)}` : ''}`;
@@ -352,8 +329,6 @@ async function stopResident(): Promise<void> {
     clearTimeout(refreshTimer);
     refreshTimer = null;
   }
-  // 断开/关闭通知后旧终态不再有意义，避免下次连上突然挂着一条「已完成」。
-  lastOutcome = null;
   void hideLiveUpdate();
   try {
     await notifee.stopForegroundService();
@@ -378,26 +353,43 @@ async function refreshResident(): Promise<void> {
   }
 
   const sessions = [...active.values()];
-  const view: ResidentView = buildResidentView({
-    sessions,
-    hostname,
-    hostOnline,
-    outcome: lastOutcome,
-  });
-  // 有 Live Updates（超级岛）可见时，FGS 通知降到 MIN 通道：
+  const running = sessions.filter((s) => s.state === 'running').length;
+  const waiting = sessions.filter((s) => s.state === 'waiting').length;
+  // 有 Live Updates（超级岛）时，FGS 通知降到 MIN 通道：
   // 岛/胶囊负责可见展示，避免通知栏出现两份同样内容。
   const live = await liveUpdateAvailable();
-  const residentChannel = live && view.island ? RESIDENT_MIN_CHANNEL : RESIDENT_CHANNEL;
-  const actions =
-    sessions.length === 1 && sessions[0].state === 'running'
-      ? [{ title: '停止本轮', pressAction: { id: 'stop' } }]
-      : undefined;
+  const residentChannel = live && sessions.length > 0 ? RESIDENT_MIN_CHANNEL : RESIDENT_CHANNEL;
+
+  let title = 'CoFellow';
+  const link = hostname ? `${hostname} · ` : '';
+  let body = `${link}${hostOnline ? '已连接' : '已断开'}`;
+  let sessionId = '';
+  let actions: { title: string; pressAction: { id: string } }[] | undefined;
+  let chip = '';
+
+  if (sessions.length === 1) {
+    const only = sessions[0];
+    title = only.title;
+    body = only.preview || only.detail;
+    sessionId = only.id;
+    chip = only.state === 'waiting' ? '等输入' : '工作中';
+    if (only.state === 'running') {
+      actions = [{ title: '停止本轮', pressAction: { id: 'stop' } }];
+    }
+  } else if (sessions.length > 1) {
+    title = '任务列表';
+    const parts: string[] = [];
+    if (running) parts.push(`${running} 个工作中`);
+    if (waiting) parts.push(`${waiting} 个等输入`);
+    body = parts.join(' · ') || '有任务进行中';
+    chip = waiting ? '等输入' : '工作中';
+  }
 
   try {
     await notifee.displayNotification({
       id: RESIDENT_ID,
-      title: view.title,
-      body: view.body,
+      title,
+      body,
       android: {
         channelId: residentChannel,
         smallIcon: 'ic_notification',
@@ -419,21 +411,17 @@ async function refreshResident(): Promise<void> {
         pressAction: { id: 'default', launchActivity: 'default' },
         actions,
       },
-      data: { sessionId: view.sessionId, kind: 'resident', chip: view.chip },
+      // chip 目前仅作数据留存：P1 的 Live Updates 原生模块会读它上岛。
+      data: { sessionId, kind: 'resident', chip },
     });
   } catch {
     /* 前台服务启动失败不影响聊天 */
   }
 
-  // Android 16 Live Updates（超级岛）：运行中/等输入/已完成/发送失败/重连中；
+  // Android 16 Live Updates（超级岛）：有任务时发一条提升的常驻通知；
   // 空闲时撤掉。API < 36 由原生模块返回 false，自动回退普通通知。
-  if (view.island && view.chip) {
-    void showLiveUpdate({
-      title: view.title,
-      body: view.body,
-      chip: view.chip,
-      sessionId: view.sessionId,
-    });
+  if (sessions.length > 0 && chip) {
+    void showLiveUpdate({ title, body, chip, sessionId });
   } else {
     void hideLiveUpdate();
   }

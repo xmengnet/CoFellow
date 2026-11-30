@@ -98,14 +98,7 @@ func (app *ChatApp) renderComposer(c *ui.Context, contentWidth float32, isDraft 
 
 	ui.Row(c).FillWidth().Padding(0, 16, 16, 16).AlignItems(ui.Center).Children(func() {
 		ui.Spacer(c)
-		ui.Column(c).Width(cardWidth).Children(func() {
-			// 队列面板是输入卡上方的独立表面：它参与布局把输入卡顶上去，
-			// 但用负下边距让输入卡压住它的底边，形成原版「面板接在输入框上沿」的衔接。
-			if !isDraft {
-				app.renderQueuePanel(c)
-			}
-			app.composerCard(c, cardWidth, isDraft)
-		})
+		app.composerCard(c, cardWidth, isDraft)
 		ui.Spacer(c)
 	})
 }
@@ -152,10 +145,10 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			app.composerContextHeader(c, tk)
 		}
 
-		// 0. 排队消息原位编辑状态条：说明正在编辑哪条消息，并提供取消。
-		app.renderQueueEditBar(c, tk)
+		// 0.1 流式期间排队的消息（当前会话）
+		app.renderQueueChips(c, tk)
 
-		// 0.1 待发送附件 chip 行
+		// 0.2 待发送附件 chip 行
 		app.renderAttachmentRow(c, tk)
 
 		// 1. 多行文本编辑区域
@@ -171,7 +164,7 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			c.Key("composer-input")
 			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).MinHeight(48).FocusRing(false).
 				Label("消息输入").
-				Placeholder(app.composerPlaceholder()).
+				Placeholder("提出任何问题，/ 唤起技能与工作流...").
 				PlaceholderColor(tk.TextPlaceholder).
 				FontSize(FontInput).TextColor(tk.Text)
 			// 菜单导航与发送键统一走 ChatApp：流式中 Enter 会入队而不是丢弃。

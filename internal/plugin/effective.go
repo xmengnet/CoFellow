@@ -78,19 +78,19 @@ func IsZCodeCoupledPlugin(name string) (string, bool) {
 // EffectivePlugin 运行时真正可用的插件视图：
 // 既有真实安装记录，也包含目录里带 cachePath 的内置插件。
 type EffectivePlugin struct {
-	ID          string
-	Name        string
-	Marketplace string
-	Version     string
-	InstallPath string
-	Enabled     bool
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Marketplace string `json:"marketplace"`
+	Version     string `json:"version"`
+	InstallPath string `json:"installPath"`
+	Enabled     bool   `json:"enabled"`
 	// EnabledSource 表示当前 Enabled 的来源：user（用户级/默认）或 workspace
 	// （项目级覆盖）。设置页据此显示「项目覆盖」与「恢复用户默认」。
 	EnabledSource string `json:"enabledSource"`
 	// UserConfig 该插件的用户配置（来自安装记录；内置插件通常为空）。
-	UserConfig map[string]string
+	UserConfig map[string]string `json:"userConfig,omitempty"`
 	// Builtin 表示这是随应用分发的内置插件（未写入 installed_plugins.json）。
-	Builtin bool
+	Builtin bool `json:"builtin"`
 }
 
 // EffectivePlugins 汇总「实际可加载」的插件集合：

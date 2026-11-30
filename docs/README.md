@@ -97,8 +97,6 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [README.md](learn/README.md) | **从这里开始**：十分钟跑通、三条路线、全仓地图、检查点 |
-| [project-conventions.md](learn/project-conventions.md) | **项目规范**：代码放哪、Go 写法、Agent/UI/持久化约定、测试门禁、改动配方 |
 | [learning-guide.md](learn/learning-guide.md) | **总纲**：六阶段路线、三种走法、全仓地图、进度打勾表 |
 | [go-primer.md](learn/go-primer.md) | 阶段 0：读懂本仓库需要的 12 个 Go 语法点 + 三个易晕点 |
 | [kernel-main-path.md](learn/kernel-main-path.md) | 阶段 2：状态机 → 数据契约 → 工具 → 执行循环（主干） |

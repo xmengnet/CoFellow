@@ -72,10 +72,6 @@ type Service struct {
 	mu   sync.Mutex
 	idem map[string]string            // 幂等键(sessionID\x00key) → submissionID
 	recs map[string]*submissionRecord // submissionID → 记录（完成即删）
-	// drainMu 串行化「轮次收尾 + 队列续发」与用户触发的 kickDrain。
-	// 没有它时，编辑解锁恰好落在 FinishTurn 与 OnFinished 之间，会在上一轮
-	// 的 UI 收尾回调之前起跑下一轮，导致 RunningSessionID 被旧轮清空。
-	drainMu sync.Mutex
 	// memSessions 是无 Store 模式下的进程内会话表（多轮历史可积累）。
 	memSessions map[string]*session.Session
 }

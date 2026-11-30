@@ -256,14 +256,11 @@ func TestHydrateUserAttachments(t *testing.T) {
 func TestComposerRendersAttachmentsAndQueue(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
-	app.Draft = false
-	sess := &session.Session{ID: "sess_queue_render"}
-	app.CurrentSession = sess
-	app.Messages = []*ChatMessageItem{{ID: 1, Role: types.RoleUser, Text: "hello", Done: true}}
+	app.Draft = true
 	app.PendingAttachments = []*Attachment{
 		{ID: "a", Name: "notes.txt", Kind: AttachmentText, Size: 5, Text: "hello"},
 	}
-	app.QueuedPrompts[sess.ID] = []QueuedPrompt{{ID: 1, Text: "next question"}}
+	app.QueuedPrompts[draftKeyNewTask] = []QueuedPrompt{{ID: 1, Text: "next question"}}
 
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
@@ -272,10 +269,7 @@ func TestComposerRendersAttachmentsAndQueue(t *testing.T) {
 		t.Fatalf("attachment chip not rendered; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("next question") {
-		t.Fatalf("queue row not rendered; texts=%v", tt.Texts())
-	}
-	if !tt.HasText("立即") {
-		t.Fatalf("queue send-now action not rendered; texts=%v", tt.Texts())
+		t.Fatalf("queue chip not rendered; texts=%v", tt.Texts())
 	}
 }
 

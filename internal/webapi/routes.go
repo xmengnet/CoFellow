@@ -79,8 +79,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/plugins/diagnostics", s.handlePluginDiagnostics)
 	s.mux.HandleFunc("/api/plugins/", s.handlePluginByID)
 
-	// 设置项：个性化指令与 MCP 服务器清单
+	// 设置项：个性化指令、记忆开关与 MCP 服务器清单
 	s.mux.HandleFunc("/api/settings/user-instructions", s.handleUserInstructions)
+	s.mux.HandleFunc("/api/settings/memory", s.handleMemorySettings)
 	s.mux.HandleFunc("/api/mcp/servers", s.handleMCPServers)
 	s.mux.HandleFunc("/api/mcp/servers/test", s.handleMCPTest)
 	s.mux.HandleFunc("/api/mcp/servers/reconnect", s.handleMCPReconnect)

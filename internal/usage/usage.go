@@ -70,31 +70,31 @@ type turn struct {
 
 // Snapshot 是页面所需的全部派生数据。
 type Snapshot struct {
-	Range           Range
-	TimeZone        string
-	GeneratedAt     time.Time
-	Summary         Summary
-	Heatmap         Heatmap
-	DailyModelUsage []DayModels
-	Models          []ModelUsage
-	Tools           []ToolUsage
+	Range           Range        `json:"range"`
+	TimeZone        string       `json:"timeZone"`
+	GeneratedAt     time.Time    `json:"generatedAt"`
+	Summary         Summary      `json:"summary"`
+	Heatmap         Heatmap      `json:"heatmap"`
+	DailyModelUsage []DayModels  `json:"dailyModelUsage"`
+	Models          []ModelUsage `json:"models"`
+	Tools           []ToolUsage  `json:"tools"`
 	// HasEstimated 表示参与聚合的记录里含估算值（供应商未返回 usage）。
-	HasEstimated bool
+	HasEstimated bool `json:"hasEstimated"`
 	// HasData 表示 range 内是否存在任何轮次记录，用于区分空态。
-	HasData bool
+	HasData bool `json:"hasData"`
 }
 
 // Summary 摘要条指标。
 type Summary struct {
-	TotalTokens   int
-	InputTokens   int
-	OutputTokens  int
-	CacheHitRate  float64 // 0..1；无实测输入 token 时为 0
-	TotalSessions int
-	TotalTurns    int
-	ToolCallCount int
-	ToolErrorRate float64 // 0..1
-	ActiveDays    int
+	TotalTokens   int     `json:"totalTokens"`
+	InputTokens   int     `json:"inputTokens"`
+	OutputTokens  int     `json:"outputTokens"`
+	CacheHitRate  float64 `json:"cacheHitRate"` // 0..1；无实测输入 token 时为 0
+	TotalSessions int     `json:"totalSessions"`
+	TotalTurns    int     `json:"totalTurns"`
+	ToolCallCount int     `json:"toolCallCount"`
+	ToolErrorRate float64 `json:"toolErrorRate"` // 0..1
+	ActiveDays    int     `json:"activeDays"`
 
 	// === 缓存命中率的构成（用于在 UI 上把口径说清楚）===
 	//
@@ -107,71 +107,71 @@ type Summary struct {
 	//   - 分母包含缓存写入：刚写进缓存不是命中，但它确实是这次请求的输入；
 	//   - 只统计供应商真实返回用量的轮次，估算轮被排除（否则机械性拉低命中率）；
 	//   - 没有任何实测轮次时命中率「未知」，不能显示成 0%。
-	CacheReadTokens int
+	CacheReadTokens int `json:"cacheReadTokens"`
 	// CacheWriteTokens 是写入缓存的输入，计入分母、不计入分子。
-	CacheWriteTokens int
+	CacheWriteTokens int `json:"cacheWriteTokens"`
 	// CacheMeasuredTurns 是贡献命中率的实测轮次数。
-	CacheMeasuredTurns int
+	CacheMeasuredTurns int `json:"cacheMeasuredTurns"`
 	// CacheExcludedTurns 是因缺少供应商 usage 被排除出命中率的轮次数。
-	CacheExcludedTurns int
+	CacheExcludedTurns int `json:"cacheExcludedTurns"`
 	// CacheHitRateKnown 表示命中率有真实数据支撑。
 	// false 时 UI 必须显示「暂无数据」而不是 0%。
-	CacheHitRateKnown bool
+	CacheHitRateKnown bool `json:"cacheHitRateKnown"`
 
 	// CurrentStreakDays 从「今天」往回连续有记录的天数；今天没有记录时为 0。
-	CurrentStreakDays int
-	LongestStreakDays int
-	PeakDayTokens     int
-	LongestSessionMs  int64
-	AvgTurnDurationMs int64
-	FavoriteModel     *ModelUsage
+	CurrentStreakDays int         `json:"currentStreakDays"`
+	LongestStreakDays int         `json:"longestStreakDays"`
+	PeakDayTokens     int         `json:"peakDayTokens"`
+	LongestSessionMs  int64       `json:"longestSessionMs"`
+	AvgTurnDurationMs int64       `json:"avgTurnDurationMs"`
+	FavoriteModel     *ModelUsage `json:"favoriteModel"`
 }
 
 // Heatmap 52 周 Token 活动网格。
 type Heatmap struct {
-	StartDate string // 首列周日日期
-	EndDate   string // 末列周六日期
-	MaxTokens int    // 单日峰值，用于分级
-	Weeks     []HeatmapWeek
+	StartDate string        `json:"startDate"` // 首列周日日期
+	EndDate   string        `json:"endDate"`   // 末列周六日期
+	MaxTokens int           `json:"maxTokens"` // 单日峰值，用于分级
+	Weeks     []HeatmapWeek `json:"weeks"`
 }
 
 // HeatmapWeek 一周 7 格；日期超出数据范围时补零格，不出现 nil。
 type HeatmapWeek struct {
-	WeekIndex int
-	Days      [7]HeatmapCell
+	WeekIndex int            `json:"weekIndex"`
+	Days      [7]HeatmapCell `json:"days"`
 }
 
 // HeatmapCell 单日格子。
 type HeatmapCell struct {
-	Date      string
-	Level     int // 0..4
-	Tokens    int
-	Turns     int
-	ToolCalls int
+	Date      string `json:"date"`
+	Level     int    `json:"level"` // 0..4
+	Tokens    int    `json:"tokens"`
+	Turns     int    `json:"turns"`
+	ToolCalls int    `json:"toolCalls"`
 	// Empty 表示该日期没有任何记录（level=0 但可能是真实的 0 token）。
-	Empty bool
+	Empty bool `json:"empty"`
 }
 
 // DayModels 某一天按模型的 token 分布。
 type DayModels struct {
-	Date   string
-	Models []ModelTokens
-	Total  int
+	Date   string        `json:"date"`
+	Models []ModelTokens `json:"models"`
+	Total  int           `json:"total"`
 }
 
 // ModelTokens 单模型单日的 token。
 type ModelTokens struct {
-	ModelID string
-	Tokens  int
+	ModelID string `json:"modelId"`
+	Tokens  int    `json:"tokens"`
 }
 
 // ModelUsage 区间内单模型汇总。
 type ModelUsage struct {
-	ModelID  string
-	Tokens   int
-	Input    int
-	Output   int
-	Requests int // 步骤数
+	ModelID  string `json:"modelId"`
+	Tokens   int    `json:"tokens"`
+	Input    int    `json:"input"`
+	Output   int    `json:"output"`
+	Requests int    `json:"requests"` // 步骤数
 }
 
 // Share 返回占区间总量的比例。
@@ -184,10 +184,10 @@ func (m ModelUsage) Share(total int) float64 {
 
 // ToolUsage 区间内单工具汇总。
 type ToolUsage struct {
-	Name        string
-	Calls       int
-	Errors      int
-	TotalTimeMs int64
+	Name        string `json:"name"`
+	Calls       int    `json:"calls"`
+	Errors      int    `json:"errors"`
+	TotalTimeMs int64  `json:"totalTimeMs"`
 }
 
 // ErrorRate 返回失败率（0..1）。

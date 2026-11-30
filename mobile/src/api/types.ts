@@ -263,6 +263,115 @@ export interface ModelsResponse {
   selection?: ModelSelection;
 }
 
+// 技能（GET /api/skills、GET /api/skills/{name}）。
+// source/scope 来自 Go 侧 skills.Source：user/project/plugin/builtin。
+export interface SkillItem {
+  name: string;
+  description: string;
+  path: string;
+  source: string;
+  scope: string;
+  pluginName?: string;
+  enabled: boolean;
+}
+
+export interface SkillsResponse {
+  skills: SkillItem[] | null;
+  count: number;
+}
+
+export interface SkillDetail extends SkillItem {
+  dir?: string;
+  content?: string;
+  metadata?: unknown;
+}
+
+// 使用统计（GET /api/usage?range=7d|30d|all）。
+// Go 侧已补 camelCase json tag；字段可缺省（空区间时数组为 null）。
+export type UsageRange = '7d' | '30d' | 'all';
+
+export interface UsageModel {
+  modelId: string;
+  tokens: number;
+  input: number;
+  output: number;
+  requests: number;
+}
+
+export interface UsageTool {
+  name: string;
+  calls: number;
+  errors: number;
+  totalTimeMs: number;
+}
+
+export interface UsageSummary {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+  totalSessions: number;
+  totalTurns: number;
+  toolCallCount: number;
+  toolErrorRate: number;
+  activeDays: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheMeasuredTurns: number;
+  cacheExcludedTurns: number;
+  cacheHitRateKnown: boolean;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  peakDayTokens: number;
+  longestSessionMs: number;
+  avgTurnDurationMs: number;
+  favoriteModel?: UsageModel | null;
+}
+
+export interface UsageSnapshot {
+  range: string;
+  timeZone?: string;
+  generatedAt?: string;
+  summary: UsageSummary;
+  models?: UsageModel[] | null;
+  tools?: UsageTool[] | null;
+  hasEstimated?: boolean;
+  hasData?: boolean;
+}
+
+// 记忆偏好（GET/PATCH /api/settings/memory）。
+export interface MemorySettings {
+  enabled: boolean;
+  semanticRecall: boolean;
+}
+
+// 记忆条目（GET /api/memory、GET /api/memory/{filename}）。
+export interface MemoryItem {
+  filename: string;
+  name: string;
+  title: string;
+  description: string;
+  type: string;
+  updatedAt?: string;
+  path?: string;
+}
+
+export interface MemoryEntry extends MemoryItem {
+  content: string;
+}
+
+// 已安装插件（GET /api/plugins/installed?scope=user）。
+export interface PluginItem {
+  id: string;
+  name: string;
+  marketplace: string;
+  version: string;
+  installPath?: string;
+  enabled: boolean;
+  enabledSource?: string;
+  builtin?: boolean;
+}
+
 /** contentToText 把两种形态的 content 折成纯文本（M2 之前先用它渲染）。 */
 export function contentToText(content: MessageContent): string {
   if (content == null) return '';

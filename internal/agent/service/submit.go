@@ -334,12 +334,6 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *s
 
 	outcome, historyBefore, historyAfter, err := s.runTurnOnce(ctx, rec, seat)
 	done := TurnDone{Outcome: outcome, Err: err, HistoryBefore: historyBefore, HistoryAfter: historyAfter}
-
-	// 收尾与续发在同一把锁里：编辑解锁触发的 kickDrain 必须等 OnFinished
-	// 跑完才能起跑下一轮，否则旧轮的 UI 收尾会把新一轮的运行态清掉。
-	s.drainMu.Lock()
-	defer s.drainMu.Unlock()
-
 	// OnStarted/OnFinished 是本地宿主快路径（UI 消息定稿）；远端看事件流。
 	// ExecuteTurn 正常路径会经 FinishTurnWith 收尾 seat；早返回
 	// （runner 缺失等）没走到那一步，必须显式收——否则 seat 卡在 running，
@@ -534,18 +528,30 @@ func (s *Service) Steer(sessionID string, content types.ModelMessageContent) err
 }
 
 // CancelQueued 移除一条排队中的提交（按 ClientRef）。正在跑的轮次不受影响。
-// 冻结项（composer 正在原位编辑）拒绝删除，返回 false。
 func (s *Service) CancelQueued(clientRef string) bool {
-	rec := s.queuedRecord(clientRef)
-	if rec == nil {
+	if clientRef == "" {
 		return false
 	}
-	seat := s.deps.Seats.Get(rec.in.SessionID)
-	if seat == nil || !seat.RemoveQueued(rec.id) {
+	s.mu.Lock()
+	var target *submissionRecord
+	for _, rec := range s.recs {
+		if rec.in.ClientRef == clientRef && rec.turnID == "" {
+			target = rec
+			break
+		}
+	}
+	s.mu.Unlock()
+	if target == nil {
 		return false
 	}
-	s.forget(rec.id)
-	s.kickDrain(seat)
+	seat := s.deps.Seats.Get(target.in.SessionID)
+	if seat == nil {
+		return false
+	}
+	if !seat.RemoveQueued(target.id) {
+		return false
+	}
+	s.forget(target.id)
 	return true
 }
 

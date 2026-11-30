@@ -628,10 +628,10 @@ func TestWebServer_UsageAutomationsAndMemory(t *testing.T) {
 		t.Errorf("expected 200 OK for usage, got %d", usageResp.StatusCode)
 	}
 	var usageSnapshot struct {
-		Range   string `json:"Range"`
+		Range   string `json:"range"`
 		Summary struct {
-			TotalTokens int `json:"TotalTokens"`
-		} `json:"Summary"`
+			TotalTokens int `json:"totalTokens"`
+		} `json:"summary"`
 	}
 	if err := json.NewDecoder(usageResp.Body).Decode(&usageSnapshot); err != nil {
 		t.Fatalf("decode usage snapshot failed: %v", err)

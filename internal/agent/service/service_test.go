@@ -87,16 +87,6 @@ func (r *stubRunner) TurnAddedMessages() []types.ModelMessage {
 
 func (r *stubRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
 
-// CompactNow 让 /compact 的服务层测试无需真实模型摘要器。
-func (r *stubRunner) CompactNow(_ context.Context, _ []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
-	return []types.ModelMessage{
-		{Role: types.RoleSystem, Content: types.NewTextContent("manual summary")},
-	}, &types.CompactBoundary{
-		ID: "cmp_test", Summary: "manual summary",
-		PreTokens: 100, PostTokens: 10, Trigger: "manual",
-	}, nil
-}
-
 func (r *stubRunner) lastContentText() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

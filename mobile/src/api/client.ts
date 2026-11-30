@@ -13,19 +13,36 @@ import type {
   BuddyProfile,
   BuddyUpdate,
   GitGraphResponse,
+  MemoryEntry,
+  MemoryItem,
+  MemorySettings,
+  ModelSelection,
   ModelsResponse,
   PendingInteraction,
+  PluginItem,
   ProjectItem,
   ProjectsResponse,
   Session,
   SessionMeta,
   SessionsResponse,
+  SkillDetail,
+  SkillItem,
+  SkillsResponse,
   Snapshot,
   SubmitResult,
   SystemInfo,
   UploadFile,
+  UsageRange,
+  UsageSnapshot,
 } from './types';
 import { targetPrefix, type Target } from './link';
+import {
+  normalizeMemoryEntry,
+  normalizeMemoryItems,
+  normalizeMemorySettings,
+  normalizePlugins,
+  normalizeUsageSnapshot,
+} from './normalize';
 
 export class APIError extends Error {
   constructor(
@@ -216,6 +233,105 @@ export class Client {
     return this.request<ModelsResponse>('/api/models');
   }
 
+  /** listSkills 取桌面端当前已加载的技能清单。 */
+  async listSkills(): Promise<SkillItem[]> {
+    const res = await this.request<SkillsResponse>('/api/skills');
+    return res.skills ?? [];
+  }
+
+  /** getSkill 取单个技能详情（含 SKILL.md 正文）。 */
+  async getSkill(name: string): Promise<SkillDetail> {
+    return this.request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`);
+  }
+
+  /**
+   * setSkillEnabled 启停一个用户技能。
+   *
+   * 插件技能由 API 直接拒绝（随插件启停），调用方应先按 pluginName 禁用开关。
+   */
+  async setSkillEnabled(name: string, enabled: boolean): Promise<void> {
+    await this.request<unknown>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  /** getUsage 取使用量聚合快照；range 缺省为最近 7 天。 */
+  async getUsage(range: UsageRange = '7d'): Promise<UsageSnapshot> {
+    const raw = await this.request<unknown>(`/api/usage?range=${range}`);
+    return normalizeUsageSnapshot(raw);
+  }
+
+  /** getMemorySettings 读记忆总开关与自动语义召回。 */
+  async getMemorySettings(): Promise<MemorySettings> {
+    const raw = await this.request<unknown>('/api/settings/memory');
+    return normalizeMemorySettings(raw);
+  }
+
+  /** updateMemorySettings 只改 memory 段；服务端保存后立即热应用。 */
+  async updateMemorySettings(patch: Partial<MemorySettings>): Promise<MemorySettings> {
+    const raw = await this.request<unknown>('/api/settings/memory', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return normalizeMemorySettings(raw);
+  }
+
+  /** listMemories 列出当前工作区的记忆文件（可按关键词过滤）。 */
+  async listMemories(query = ''): Promise<MemoryItem[]> {
+    const q = query.trim();
+    const raw = await this.request<unknown>(
+      `/api/memory${q ? `?query=${encodeURIComponent(q)}` : ''}`,
+    );
+    return normalizeMemoryItems(raw);
+  }
+
+  /** getMemory 取单条记忆正文。 */
+  async getMemory(filename: string): Promise<MemoryEntry> {
+    const raw = await this.request<unknown>(`/api/memory/${encodeURIComponent(filename)}`);
+    return normalizeMemoryEntry(raw);
+  }
+
+  /** deleteMemory 忘记一条记忆（桌面端会删除对应 Markdown 文件）。 */
+  async deleteMemory(filename: string): Promise<void> {
+    await this.request<unknown>(`/api/memory/${encodeURIComponent(filename)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** listPlugins 取用户级已安装插件（内置插件也会列出）。 */
+  async listPlugins(): Promise<PluginItem[]> {
+    const raw = await this.request<unknown>('/api/plugins/installed?scope=user');
+    return normalizePlugins(raw);
+  }
+
+  /** togglePlugin 全局启停一个插件；服务端会同步重新投影技能/MCP。 */
+  async togglePlugin(id: string, enabled: boolean): Promise<void> {
+    await this.request<unknown>(`/api/plugins/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled, scope: 'user' }),
+    });
+  }
+
+  /** listArchivedSessions 取归档会话列表。 */
+  async listArchivedSessions(): Promise<SessionMeta[]> {
+    const res = await this.request<SessionsResponse>('/api/sessions?archived=true');
+    return res.sessions ?? [];
+  }
+
+  /** setGlobalModel 改桌面全局默认模型（影响新建会话）。 */
+  async setGlobalModel(next: {
+    providerId?: string;
+    modelId?: string;
+    reasoningLevel?: string;
+  }): Promise<ModelSelection> {
+    const res = await this.request<{ selection?: ModelSelection }>('/api/models', {
+      method: 'POST',
+      body: JSON.stringify(next),
+    });
+    return res.selection ?? {};
+  }
+
   /**
    * setSessionModel 切换当前会话的模型/思考档位。
    *
@@ -364,19 +480,6 @@ export class Client {
     await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/retry`, {
       method: 'POST',
       body: '{}',
-    });
-  }
-
-  /**
-   * forkSession 从指定会话分叉出新会话：复制 fork 点（含）之前的全部历史。
-   *
-   * throughMessage 是 session.messages 的下标；传最后一轮末尾等价于复制
-   * 整个会话。返回的是新会话实体（带 id/title），不是快照。
-   */
-  async forkSession(sessionId: string, throughMessage: number): Promise<Session> {
-    return this.request<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
-      method: 'POST',
-      body: JSON.stringify({ throughMessage }),
     });
   }
 

@@ -269,27 +269,9 @@ export function settledCovered(messages: Message[], from: number, rows: HistoryR
     if (text) assistantTexts.push(text);
     for (const call of m.toolCalls ?? []) callIds.add(call.id);
   }
-
-  // 一轮正文可能被落盘拆成多条 assistant 消息（中间夹工具/旁白），
-  // 而流式行把它们拼成了一整段；只逐条比对会永远判不中，结算行残留、
-  // 与快照行重复显示。这里额外把本轮助手正文拼起来，按去空白后的
-  // 全文/后缀比对一次。
-  const joinedSquashed = assistantTexts.join('\n\n').replace(/\s+/g, '');
-  const squash = (text: string) => text.replace(/\s+/g, '');
-
   return rows.every((row) => {
     const text = row.text.trim();
-    if (text) {
-      if (assistantTexts.some((t) => t === text || t.endsWith(text))) return true;
-      const needle = squash(text);
-      if (!needle || !joinedSquashed) return false;
-      return (
-        joinedSquashed === needle ||
-        joinedSquashed.endsWith(needle) ||
-        // 正文较长时允许是拼接全文的一部分（例如快照多了收尾提示）。
-        (needle.length >= 16 && joinedSquashed.includes(needle))
-      );
-    }
+    if (text) return assistantTexts.some((t) => t === text || t.endsWith(text));
     if (row.tools?.length) return row.tools.every((tool) => callIds.has(tool.callId));
     return false;
   });

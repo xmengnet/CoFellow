@@ -64,6 +64,71 @@ func (s *Server) handleUserInstructions(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+// handleMemorySettings 读取或更新记忆偏好（总开关 / 自动语义召回）。
+//
+// 只改 memory 段：写入前先读盘上最新配置，避免手机端保存一个开关时
+// 把桌面刚改的供应商/密钥覆盖掉（与桌面设置页同一顺序）。
+// 保存成功后立即热应用运行时，下一轮生效；失败时不改运行时与响应。
+func (s *Server) handleMemorySettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":        cfg.MemoryEnabled(),
+			"semanticRecall": cfg.MemorySemanticRecallEnabled(),
+		})
+
+	case http.MethodPatch, http.MethodPost:
+		var req struct {
+			Enabled        *bool `json:"enabled"`
+			SemanticRecall *bool `json:"semanticRecall"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if req.Enabled == nil && req.SemanticRecall == nil {
+			writeError(w, http.StatusBadRequest, "enabled or semanticRecall is required")
+			return
+		}
+
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+		if req.Enabled != nil {
+			cfg.Memory.Enabled = req.Enabled
+		}
+		if req.SemanticRecall != nil {
+			cfg.Memory.SemanticRecall = req.SemanticRecall
+		}
+		cfg.Memory.Normalize()
+		if err := config.SaveConfig(cfg); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if s.runtime != nil {
+			if req.Enabled != nil {
+				s.runtime.SetMemoryEnabled(*req.Enabled)
+			}
+			if req.SemanticRecall != nil {
+				s.runtime.SetMemorySemanticRecallEnabled(*req.SemanticRecall)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"enabled":        cfg.MemoryEnabled(),
+			"semanticRecall": cfg.MemorySemanticRecallEnabled(),
+		})
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
 // handleMCPServers MCP 服务器管理：GET 列表 / POST·PUT 新增或更新 / DELETE 删除。
 //
 // 读取时只暴露环境变量与请求头的键名，绝不返回值：MCP 环境里常放 API Key，

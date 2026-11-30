@@ -109,52 +109,6 @@ describe('buildHistory', () => {
     expect(rows[1].durationMs).toBe(5000);
   });
 
-  it('用户行带提问时间，助手行取最后一条 assistant 的完成时间', () => {
-    const rows = buildHistory([
-      { role: 'user', content: 'q', createdAt: '2026-11-30T10:00:00Z' },
-      { role: 'assistant', content: '第一步', createdAt: '2026-11-30T10:00:05Z', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
-      { role: 'tool', toolCallId: 'c1', content: 'out', createdAt: '2026-11-30T10:00:08Z' },
-      { role: 'assistant', content: '答', createdAt: '2026-11-30T10:00:12Z' },
-    ]);
-    expect(rows[0].createdAt).toBe('2026-11-30T10:00:00Z');
-    expect(rows[1].createdAt).toBe('2026-11-30T10:00:12Z');
-  });
-
-  it('助手行记录回合末尾下标（含工具结果），供分支复制到本轮结束', () => {
-    const rows = buildHistory([
-      user,
-      { role: 'assistant', content: '看看', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
-      { role: 'tool', toolCallId: 'c1', content: 'ok' },
-      { role: 'assistant', content: '答案' },
-      { role: 'user', content: '下一问' },
-    ]);
-    const turn = rows[1];
-    expect(turn.sourceIndex).toBe(1);
-    expect(turn.endIndex).toBe(3);
-    expect(rows[2].endIndex).toBeUndefined();
-  });
-
-  it('回合以工具结果收尾时，末尾下标落在工具消息上', () => {
-    const rows = buildHistory([
-      user,
-      { role: 'assistant', content: '查一下', toolCalls: [{ id: 'c1', name: 'Read', input: {} }] },
-      { role: 'tool', toolCallId: 'c1', content: '内容' },
-    ]);
-    expect(rows[1].endIndex).toBe(2);
-  });
-
-  it('迟到的旧工具结果不会推进新回合的末尾下标', () => {
-    const rows = buildHistory([
-      { role: 'user', content: 'q1' },
-      { role: 'assistant', content: 'a1', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
-      { role: 'user', content: 'q2' },
-      { role: 'assistant', content: 'a2' },
-      { role: 'tool', toolCallId: 'c1', content: 'late' },
-    ]);
-    expect(rows[1].endIndex).toBe(1);
-    expect(rows[3].endIndex).toBe(3);
-  });
-
   it('空的助手消息不生成空气泡', () => {
     const rows = buildHistory([{ role: 'assistant', content: '' }]);
     expect(rows).toHaveLength(0);

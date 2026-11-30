@@ -9,7 +9,6 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
 )
 
 // 设置弹窗几何常量（宽高推导见 settings_geometry.go）。
@@ -250,29 +249,6 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 			settingsCardDivider(c, tk)
 			settingsCardInfoRow(c, tk, "会话目录", config.SessionsDir(), func() {
 				c.WriteClipboard(config.SessionsDir())
-			})
-			settingsCardDivider(c, tk)
-			// 日志目录：从图标启动时 stderr 没人接，排障只能靠这里的文件。
-			// 打开按钮直接用宿主文件管理器，不引入额外的导出流程。
-			settingsCardRow(c, "运行日志", "按天写入 JSONL，保留 7 天；记录轮次、模型请求与工具结算（不含对话正文）。目录："+logging.Dir(), func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					if action.Button(c, "导出", action.ButtonProps{
-						Variant: action.Default, Size: theme.Middle,
-					}).Clicked() {
-						if path, err := logging.ExportTo(""); err != nil {
-							app.StatusMessage = "导出日志失败: " + err.Error()
-						} else {
-							app.StatusMessage = "日志已导出: " + path
-							openInFileManager(path)
-						}
-					}
-					if action.Button(c, "打开目录", action.ButtonProps{
-						Variant: action.Default, Size: theme.Middle,
-					}).Clicked() {
-						openInFileManager(logging.Dir())
-						app.StatusMessage = "已在文件管理器中打开: " + logging.Dir()
-					}
-				})
 			})
 		})
 

@@ -4,19 +4,16 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"syscall"
 	"time"
 
 	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
 	"zcode-go/internal/webapi"
 )
 
@@ -50,20 +47,6 @@ func main() {
 	staticFlag := flag.String("static-dir", "", "外部前端构建产物目录 (可选，为空时使用内嵌前端)")
 	openFlag := flag.Bool("open", true, "启动后自动在默认浏览器中打开页面")
 	flag.Parse()
-
-	// 内核结算日志落到 ~/.cofellow/logs；终端仍保留原有的彩色启动输出，
-	// 标准库 log 不重定向（web 端通常在前台跑，stderr 有人看）。
-	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
-	defer closeLog()
-	// 标准库 log 同时落文件与 stderr：前台运行时行为不变，事后还能回查。
-	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
-	logging.New("web").Info("server.started", "Web server starting", logging.Fields{
-		Context: map[string]any{
-			"host":      *hostFlag,
-			"port":      *portFlag,
-			"workspace": *wsFlag,
-		},
-	})
 
 	fmt.Printf("%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 	fmt.Printf("%s🌐 %s Web Server - AI Coding Partner%s\n", colorBold, config.AppName, colorReset)

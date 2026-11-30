@@ -32,20 +32,6 @@
 
 ---
 
-## 2026-11-30 内核补口：后台 bash / 思考落盘 / MCP 刷新
-
-| 主题 | 变更 | 验证 |
-| :--- | :--- | :--- |
-| **后台 bash** | `bash` 新增 `run_in_background`：进程脱离当前轮次运行，输出写 `~/.cofellow/background/<session>/`；退出后把短 `<task-notification>` 注入该会话下一次模型请求，完整输出由模型按需 `Read`。Runtime.Close 统一终止进程组 | 管理器/工具/循环单测；bash/loop/agent 套件通过 |
-| **思考落盘** | `messages` 表新增 `reasoning` 列与存量迁移。此前思考只活在流式事件与内存消息里，切会话/重启后历史卡片会把「思考」整段丢掉（用户看到的只是当前进程内存态） | SQLite 往返单测 |
-| **MCP 动态刷新** | 每轮开始异步探测已连接 server 的 `tools/list`，按名差量 Replace/Remove；配置不变也能看到 server 端新增/下线的工具，同名工具的描述与 schema 也会更新 | 动态 fake MCP 测试 |
-| **滞留分支合并** | `feat/runtime-logging`（结构化 JSONL 日志）与 `feat/queue-panel-actions`（排队消息面板/原位编辑）合入 main；`main` 此前确实漏了这两个分支 | 相关包测试通过 |
-
-> 手机端 APK 瘦身（R8 + shrinkResources + 按 ABI 出包）见
-> [mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §32。
-
----
-
 ## 2026-11-30 手机端 M3 流式（RN 线）
 
 > 详细方案、契约、里程碑与踩坑：[mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §13
@@ -78,7 +64,7 @@
 | **超级岛（Live Updates）** | 原生 Kotlin 模块发 Android 16 提升常驻通知（PROMOTED_ONGOING + shortCriticalText），API<36 回退 Notifee；有岛时 FGS 通知降 MIN 通道去重 | dumpsys + 模拟器实测 |
 | **验证** | 隔离 `COFELLOW_HOME` + `cmd/web` 起本机服务，模拟器（debug）直连跑通：真实模型逐字流、思考增量、终态、工具卡、前后台恢复、模型/档位切换、草稿建会话、失败提示、折叠/操作/长按/自动刷新、标题生成、Mermaid、前台服务保活/后台进度/完成告警/通知栏停止/超级岛标记 | 124 条 vitest + Go 测试 |
 | **横向滚动手势** | 代码块/表格只在内容溢出时启用横向滚动（`horizontal-scroll.ts` 纯函数），并开 `nestedScrollEnabled`；短块不再抢竖向手势 | 3 条 vitest + 模拟器实测（横滑可滚、在长代码块上竖滑列表正常滚动） |
-| **下一步** | KaTeX、APK 瘦身、离线发送队列 | 待做 |
+| **下一步** | KaTeX、离线缓存、附件、APK 瘦身 | 待做 |
 
 手机端构建：`make mobile-rn`（脚本内固定 JDK 21 / Android SDK / Maven 镜像 / 两个 ABI）。
 已知：电脑名称与桌面版本依赖 `/api/system` 的 `hostname`（桌面端需用当前 main 重新构建）。
@@ -87,26 +73,6 @@
 记忆提炼已改为跟随**本轮实际生效的模型**（`loop.ModelAwareMemoryExtractor`，2026-11-30）：
 会话选 kiro 时不再向全局模型多发一次提炼请求。语义召回的 selector 仍绑定全局模型，
 但它默认关闭（`memory.semanticRecall=false`），只有显式开启才生效。
-
----
-
-## 2026-11-30 手机端 M4/M5+：连接态 / 列表结构 / 附件 / 输入区 / 计划 / 离线
-
-> 详细记录与踩坑：[mobile-rn-2026-11-29.md](mobile-rn-2026-11-29.md) §23–§28。
-
-| 主题 | 变更 | 状态 |
-| :--- | :--- | :--- |
-| **真实在线态** | `online` 与配对 `status` 分离：Client 每次请求回写可达性 + 根布局心跳（前台在线 10s/离线 3s、后台 30s）+ notable SSE 退避重连；网关纯文本 404 归类为断线；全局重连气泡替代页面内联提示；常驻通知如实显示「已连接/已断开」 | 模拟器实测（停/起 mock 桌面） |
-| **列表结构** | 未归类「任务」沉底并改成小标题；「项目」箭头折叠**整段项目区块**；项目行 ⋯ 菜单（置顶/重命名/移除）+ ＋；worktree 会话显示 FolderGit2；伙伴区与 canonical 过滤保留 | 模拟器实测 |
-| **聊天附件** | `expo-document-picker` + 输入框内 ＋；上传 `POST /api/attachments`（RN 原生 XHR，绕开 expo/fetch 不支持 RN 文件段的限制）；附件胶囊、移除、submit 携带完整 `attachments`、草稿支持 | 模拟器实测（multipart 与 submit JSON 校验） |
-| **新输入区** | 单卡片 + 底部工具栏：左 ＋/审批权限，右 上下文圆环/模型/发送；上下文按 `turnUsages.contextTokens` + 模型 `contextWindow` 算占用，面板含来源拆分；权限三档 + 完全访问二次确认 | 模拟器实测 |
-| **计划模式** | 计划是独立布尔（非权限档位）：service 在 `Origin=web` 轮次起跑时切 PlanCtrl 只读闸门；PATCH 立即生效；旧 Web `mode=plan` 兼容拆解；手机菜单首行计划开关 + 计划胶囊 + 草稿 PATCH + 待审提示 | Go 单测 4 条 + 模拟器 PATCH 实测 |
-| **状态胶囊** | 输入框上方「计划 / 处理中 x/y / N 个文件变更 +A -D / 子智能体」，全部从工具卡推导；点击打开待办/文件/子智能体明细 | 6 条 vitest + 模拟器实测 |
-| **离线缓存** | AsyncStorage 缓存列表/项目/伙伴/设备 + 每会话最近快照（最多 20，剥图片 base64）；断网冷启动进列表、打开缓存会话看历史；恢复在线自动刷新；换设备清分区（capability 哈希，不存明文） | 6 条 vitest + 模拟器断网冷启动/恢复实测 |
-| **流式收尾/表格/贴底** | 结算覆盖支持一轮正文拆成多条 assistant 消息；表格统一列宽 + 完整网格；贴底只认用户拖动 + 流式 80ms 节流补滚 | 183 条 vitest + 模拟器长流式/宽表格实测 |
-| **验证** | `pnpm test` **183 条**、`pnpm typecheck`；`CGO_ENABLED=0 go build ./...`、`go vet ./...`；模拟器逐项端到端 | 全绿 |
-| **注意** | 计划只读闸门是 Go 改动，桌面端需用当前 main 重编/重启才生效；离线为只读（发送仍需联网）；图片不落缓存 | — |
-| **下一步建议** | KaTeX；APK 瘦身；离线发送队列；附件历史缩略图/下载卡；项目文件侧栏（图三）与项目排序；计划方案历史面板 | 待做 |
 
 ---
 

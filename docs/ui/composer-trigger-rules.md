@@ -98,7 +98,7 @@
 
 ### 5.4 app 命令
 
-`/new`、`/model`、`/settings`、`/skills`、`/stop`、`/side`、`/btw`、`/clear`、`/compact` 标记为 `AppCommand`：
+`/new`、`/model`、`/settings`、`/skills`、`/stop`、`/side`、`/btw` 标记为 `AppCommand`：
 
 - 选中即执行本地动作，从输入框移除 `/xxx`，不插入文本、不发送模型请求。
 - 选中后不把焦点抢回主输入框，避免 `/side` 打开的辅助对话被反抢焦点。

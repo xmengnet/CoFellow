@@ -120,9 +120,6 @@ type Runtime struct {
 	Permission   *permission.Service
 	Scheduler    *automation.Scheduler
 	OffPeakQueue *automation.OffPeakQueue
-	// Background 持有 run_in_background 的 Bash 进程与输出文件。
-	// 与 BashTool 副本共享；Runtime.Close 时统一终止，避免留下孤儿进程。
-	Background *bash.BackgroundManager
 	// automationCtx 向 CronCreate / OffPeakCreate 提供宿主侧权限与模型快照，
 	// 模型因此无法通过工具入参自行提权（A22）。
 	automationCtx *automation.ToolContextProviders
@@ -185,12 +182,9 @@ type Runtime struct {
 	//
 	// mcpApplyMu 串行化「重挂」操作（避免两次配置变更同时关闭/建立同一 client）；
 	// mcpMu 只保护下面的快照字段，不能被网络/子进程 IO 长时间持有。
-	mcpApplyMu sync.Mutex
-	mcpMu      sync.Mutex
-	mcpClosed  bool
-	// mcpRefreshing 防止回合边界刷新重叠：一次 tools/list 可能涉及多个远端，
-	// 每轮都并发重入会把设置页状态搅乱。
-	mcpRefreshing   bool
+	mcpApplyMu      sync.Mutex
+	mcpMu           sync.Mutex
+	mcpClosed       bool
 	mcpClients      map[string]*mcp.Client
 	mcpToolNames    map[string][]string
 	mcpFingerprints map[string]string
@@ -316,9 +310,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(&diff.DiffTool{})
 
 	// 4.3 AST 安全 Shell (1)
-	// 后台命令的输出文件放应用数据目录，不污染用户仓库；关闭时统一清理进程。
-	bgManager := bash.NewBackgroundManager(filepath.Join(config.AppHome(), "background"))
-	bashTool := &bash.BashTool{WorkDir: workspaceRoot, Background: bgManager}
+	bashTool := &bash.BashTool{WorkDir: workspaceRoot}
 	_ = reg.Register(bashTool)
 
 	// 4.4 极速代码检索 (2)
@@ -579,9 +571,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(cfg),
 		BudgetOpts: deriveBudgetOptions(cfg),
-		// Summarizer 在 loop 构造后换成跟随 GetModel 的 provider（见下）。
-		Retriever: loopRetriever,
-		Extractor: loopExtractor,
+		Summarizer: newModelSummarizer(modelClient),
+		Retriever:  loopRetriever,
+		Extractor:  loopExtractor,
 		// 语义召回默认关闭：只注入 MEMORY.md 索引，模型按需读取。
 		SemanticRecall:          cfg.MemorySemanticRecallEnabled(),
 		MemoryRoot:              memoryRoot,
@@ -598,13 +590,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		SystemPrompt:    systemPrompt,
 		ErrorClassifier: classifyTurnErrorForLoop,
 		Hooks:           hooksRunner,
-		BackgroundTasks: bgManager,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
-	// 摘要器跟随「此刻」的模型：ApplyConfig 热切换 SetModel 后，压缩仍用新客户端。
-	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
-		o.Summarizer = newModelSummarizerFor(agentLoop.GetModel)
-	})
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
 	agentLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 	agentLoop.SetModelFingerprint(config.ModelFingerprint(cfg.Model))
@@ -627,7 +614,6 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		HooksRunner:        hooksRunner,
 		Scheduler:          autoSched,
 		OffPeakQueue:       offpeakQueue,
-		Background:         bgManager,
 		automationCtx:      automationCtx,
 		MemStore:           memStore,
 		SessStore:          sessStore,
@@ -650,11 +636,6 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
-	// 回合边界动态刷新 MCP 工具面：配置没变但 server 端工具集变了时，
-	// 下一轮请求也能看到新工具。刷新在后台协程里跑，不阻塞本轮。
-	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
-		o.OnTurnStart = runtime.RefreshMCPToolsAsync
-	})
 	// 宿主侧上下文捕获：CronCreate/OffPeakCreate 的权限、模型与工作区只从这里取，
 	// 模型入参里没有这些字段（A22/A7）。
 	automationCtx.DefaultWorkspace = func() string { return runtime.workspacePath }
@@ -1250,6 +1231,7 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 			r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 				o.MaxSteps = maxStepsOf(next)
 				o.BudgetOpts = deriveBudgetOptions(next)
+				o.Summarizer = newModelSummarizer(newClient)
 				o.ToolImages = next.Model.SupportsVision
 			})
 		}
@@ -1280,6 +1262,7 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 				o.BudgetOpts = deriveBudgetOptions(next)
 				o.ToolLoading = toolLoadingMode(next)
 				if followsGlobal {
+					o.Summarizer = newModelSummarizer(newClient)
 					o.ToolImages = next.Model.SupportsVision
 				}
 			})
@@ -1407,10 +1390,11 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		r.TurnLoop.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
 		r.TurnLoop.SetModelFingerprint(config.ModelFingerprint(modelCfg))
 		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
-		// 摘要器由动态 provider 跟随 TurnLoop.GetModel，这里不再重复写入。
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
+			// 摘要器必须跟随当前模型，否则压缩仍走旧客户端（可能已失效的 key/窗口）。
+			o.Summarizer = newModelSummarizer(newClient)
 			o.ToolImages = latest.Model.SupportsVision
 		})
 	}
@@ -1439,6 +1423,7 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
 			if followsGlobal {
+				o.Summarizer = newModelSummarizer(newClient)
 				o.ToolImages = latest.Model.SupportsVision
 			}
 		})
@@ -1573,6 +1558,32 @@ func (r *Runtime) SetMemoryEnabled(enabled bool) {
 		r.Config.Memory.Enabled = &enabled
 	}
 	r.rebindMemoryClients()
+}
+
+// SetMemorySemanticRecallEnabled 热切换自动语义召回。
+//
+// 与 ApplyConfig 里的同段逻辑一致：
+//   - 关闭时清空已注入的召回正文，否则看起来「关了还在召回」；
+//   - 正在跑的会话 runner 也要同步，否则它们仍按旧选项召回。
+//
+// 持久化由调用方（设置页 / Web API）负责。
+func (r *Runtime) SetMemorySemanticRecallEnabled(enabled bool) {
+	if r == nil {
+		return
+	}
+	if r.Config != nil {
+		r.Config.Memory.SemanticRecall = &enabled
+	}
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetSemanticRecall(enabled)
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		if setter, ok := runner.(interface{ SetSemanticRecall(bool) }); ok {
+			setter.SetSemanticRecall(enabled)
+			return
+		}
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.SemanticRecall = enabled })
+	})
 }
 
 // WebSearchConfig 返回当前生效的联网搜索配置（设置页保存后可热更新）。
@@ -1908,10 +1919,6 @@ func (r *Runtime) Close() {
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.CancelAll()
 	}
-	// 后台 Bash 进程同理：应用退出后不能留下仍在写文件/占端口的孤儿命令。
-	if r.Background != nil {
-		r.Background.Close()
-	}
 	r.pluginMu.Lock()
 	proj := r.PluginProj
 	r.PluginProj = nil
@@ -2034,8 +2041,8 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	opts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(r.Config),
 		BudgetOpts: deriveBudgetOptions(r.Config),
-		// 摘要器在 runner 构造后换成跟随 GetModel 的 provider：prepareRunner
-		// 会把 runner 切到会话自己的模型，静态摘要器会继续用全局模型。
+		// 每会话独立摘要器：复用当前模型客户端（与 runner 所用的同一份配置）。
+		Summarizer:              newModelSummarizer(r.ModelClient),
 		Retriever:               retriever,
 		Extractor:               extractor,
 		SemanticRecall:          r.Config.MemorySemanticRecallEnabled(),
@@ -2055,8 +2062,6 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		PermissionBroker: r.permissionBroker,
 		ErrorClassifier:  classifyTurnErrorForLoop,
 		Hooks:            r.HooksRunner,
-		BackgroundTasks:  r.Background,
-		OnTurnStart:      r.RefreshMCPToolsAsync,
 	}
 	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
 	registry := r.Registry
@@ -2075,11 +2080,6 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		return existing
 	}
 	runner := loop.NewTurnLoop(registry, r.ModelClient, opts)
-	// 压缩摘要必须用该会话「此刻」的模型：prepareRunner 通过 SetModel 切到会话
-	// 自己的模型后，构造期绑定的全局摘要器会让压缩请求仍打到全局模型。
-	runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
-		o.Summarizer = newModelSummarizerFor(runner.GetModel)
-	})
 	if r.Config != nil {
 		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
 		runner.SetModelFingerprint(config.ModelFingerprint(r.Config.Model))

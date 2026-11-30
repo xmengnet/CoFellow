@@ -321,7 +321,8 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 		case "response.failed", "error":
 			// 200 的 SSE 里报错必须立刻终止：继续读完只会得到空响应，
 			// 上层会把「没有正文」误判成成功。
-			return partial(), newAPIError("model", 0, responsesStreamErrorBody(ev), 0)
+			body := responsesStreamErrorBody(ev)
+			return partial(), &APIError{Provider: "model", StatusCode: 0, Body: body}
 		}
 	}
 

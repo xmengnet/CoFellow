@@ -14,6 +14,7 @@ import { highlightCode, codeLanguage } from './highlight';
 import { isHorizontallyScrollable } from './horizontal-scroll';
 import { MermaidBlock } from './mermaid';
 import { isMermaidLang } from './mermaid-html';
+import { usePreferencesStore } from '../settings/preferences';
 import type { Theme } from '../ui/theme';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
@@ -38,24 +39,54 @@ type Tok = {
 };
 
 export const Markdown = memo(function Markdown({ text, theme }: { text: string; theme: Theme }) {
+  // 字号来自本地偏好：Markdown 是聊天正文的唯一入口，在这里读一次即可，
+  // 不必让每个调用方都把字号一路传下来。
+  const fontSize = usePreferencesStore((s) => s.chatFontSize);
+  const codeFontSize = usePreferencesStore((s) => s.codeFontSize);
   const tokens = useMemo(() => marked.lexer(text ?? '', { gfm: true, breaks: true }) as unknown as Tok[], [text]);
   return (
     <View style={{ gap: 8 }}>
       {tokens.map((token, i) => (
-        <Block key={i} token={token} theme={theme} depth={0} />
+        <Block
+          key={i}
+          token={token}
+          theme={theme}
+          depth={0}
+          fontSize={fontSize}
+          codeFontSize={codeFontSize}
+        />
       ))}
     </View>
   );
 });
 
-function Block({ token, theme, depth }: { token: Tok; theme: Theme; depth: number }) {
+function Block({
+  token,
+  theme,
+  depth,
+  fontSize,
+  codeFontSize,
+}: {
+  token: Tok;
+  theme: Theme;
+  depth: number;
+  fontSize: number;
+  codeFontSize: number;
+}) {
   switch (token.type) {
     case 'space':
       return null;
 
     case 'heading': {
       const level = Number((token as { depth?: number }).depth ?? 1);
-      const size = level <= 1 ? 22 : level === 2 ? 20 : level === 3 ? 18 : 16;
+      const size =
+        level <= 1
+          ? fontSize + 7
+          : level === 2
+            ? fontSize + 5
+            : level === 3
+              ? fontSize + 3
+              : fontSize + 1;
       return (
         <Text
           style={{
@@ -63,38 +94,57 @@ function Block({ token, theme, depth }: { token: Tok; theme: Theme; depth: numbe
             fontSize: size,
             fontWeight: '700',
             marginTop: level <= 2 ? 10 : 6,
-            lineHeight: size * 1.35,
+            lineHeight: Math.round(size * 1.35),
           }}
         >
-          {renderInline(token.tokens, theme)}
+          {renderInline(token.tokens, theme, codeFontSize)}
         </Text>
       );
     }
 
     case 'paragraph':
-      return <Text style={{ color: theme.text, fontSize: 15, lineHeight: 23 }}>{renderInline(token.tokens, theme)}</Text>;
+      return (
+        <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+          {renderInline(token.tokens, theme, codeFontSize)}
+        </Text>
+      );
 
     case 'code':
       return isMermaidLang(token.lang) ? (
         <MermaidBlock code={(token.text ?? '').replace(/\n$/, '')} theme={theme} />
       ) : (
-        <CodeBlock token={token} theme={theme} />
+        <CodeBlock token={token} theme={theme} codeFontSize={codeFontSize} />
       );
 
     case 'blockquote':
       return (
         <View style={{ borderLeftWidth: 2, borderLeftColor: theme.border, paddingLeft: 10, gap: 6 }}>
           {(token.tokens ?? []).map((child, i) => (
-            <Block key={i} token={child} theme={theme} depth={depth} />
+            <Block
+              key={i}
+              token={child}
+              theme={theme}
+              depth={depth}
+              fontSize={fontSize}
+              codeFontSize={codeFontSize}
+            />
           ))}
         </View>
       );
 
     case 'list':
-      return <ListBlock token={token} theme={theme} depth={depth} />;
+      return (
+        <ListBlock
+          token={token}
+          theme={theme}
+          depth={depth}
+          fontSize={fontSize}
+          codeFontSize={codeFontSize}
+        />
+      );
 
     case 'table':
-      return <TableBlock token={token} theme={theme} />;
+      return <TableBlock token={token} theme={theme} fontSize={fontSize} codeFontSize={codeFontSize} />;
 
     case 'hr':
       return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.border, marginVertical: 4 }} />;
@@ -103,24 +153,49 @@ function Block({ token, theme, depth }: { token: Tok; theme: Theme; depth: numbe
       // agent 偶尔输出 <details>/<summary> 之类的 HTML；RN 渲染不了，
       // 原样给出（等宽、次要色），保证信息不丢。
       return (
-        <Text style={{ color: theme.textSecondary, fontSize: 12, fontFamily: MONO }}>
+        <Text
+          style={{
+            color: theme.textSecondary,
+            fontSize: Math.max(10, fontSize - 3),
+            fontFamily: MONO,
+          }}
+        >
           {(token.raw ?? '').trim()}
         </Text>
       );
 
     default:
       if (token.tokens) {
-        return <Text style={{ color: theme.text, fontSize: 15, lineHeight: 23 }}>{renderInline(token.tokens, theme)}</Text>;
+        return (
+          <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+            {renderInline(token.tokens, theme, codeFontSize)}
+          </Text>
+        );
       }
       return token.raw ? (
-        <Text style={{ color: theme.text, fontSize: 15, lineHeight: 23 }}>{token.raw}</Text>
+        <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+          {token.raw}
+        </Text>
       ) : null;
   }
 }
 
-function ListBlock({ token, theme, depth }: { token: Tok; theme: Theme; depth: number }) {
+function ListBlock({
+  token,
+  theme,
+  depth,
+  fontSize,
+  codeFontSize,
+}: {
+  token: Tok;
+  theme: Theme;
+  depth: number;
+  fontSize: number;
+  codeFontSize: number;
+}) {
   const items = token.items ?? [];
   const start = Number(token.start ?? 1);
+  const lineHeight = Math.round(fontSize * 1.47);
   return (
     <View style={{ gap: 4, paddingLeft: depth > 0 ? 14 : 0 }}>
       {items.map((item, idx) => {
@@ -128,22 +203,47 @@ function ListBlock({ token, theme, depth }: { token: Tok; theme: Theme; depth: n
         const children = item.tokens ?? [];
         return (
           <View key={idx} style={{ flexDirection: 'row', gap: 6 }}>
-            <Text style={{ color: theme.textTertiary, fontSize: 15, lineHeight: 22, minWidth: token.ordered ? 20 : 10 }}>
+            <Text
+              style={{
+                color: theme.textTertiary,
+                fontSize,
+                lineHeight,
+                minWidth: token.ordered ? 20 : 10,
+              }}
+            >
               {marker}
             </Text>
             <View style={{ flex: 1, gap: 4 }}>
               {children.map((child, i) => {
                 if (child.type === 'text' && child.tokens) {
                   return (
-                    <Text key={i} style={{ color: theme.text, fontSize: 15, lineHeight: 22 }}>
-                      {renderInline(child.tokens, theme)}
+                    <Text key={i} style={{ color: theme.text, fontSize, lineHeight }}>
+                      {renderInline(child.tokens, theme, codeFontSize)}
                     </Text>
                   );
                 }
                 if (child.type === 'list') {
-                  return <ListBlock key={i} token={child} theme={theme} depth={depth + 1} />;
+                  return (
+                    <ListBlock
+                      key={i}
+                      token={child}
+                      theme={theme}
+                      depth={depth + 1}
+                      fontSize={fontSize}
+                      codeFontSize={codeFontSize}
+                    />
+                  );
                 }
-                return <Block key={i} token={child} theme={theme} depth={depth + 1} />;
+                return (
+                  <Block
+                    key={i}
+                    token={child}
+                    theme={theme}
+                    depth={depth + 1}
+                    fontSize={fontSize}
+                    codeFontSize={codeFontSize}
+                  />
+                );
               })}
             </View>
           </View>
@@ -153,103 +253,61 @@ function ListBlock({ token, theme, depth }: { token: Tok; theme: Theme; depth: n
   );
 }
 
-function TableBlock({ token, theme }: { token: Tok; theme: Theme }) {
+function TableBlock({
+  token,
+  theme,
+  fontSize,
+  codeFontSize,
+}: {
+  token: Tok;
+  theme: Theme;
+  fontSize: number;
+  codeFontSize: number;
+}) {
   const header = token.header ?? [];
   const rows = token.rows ?? [];
+  // 列宽平均分配；超宽时横向滚动，而不是把字挤成竖排。
   const cols = Math.max(header.length, ...rows.map((r) => r.length), 1);
-
-  // 固定列宽：表头与每一行必须共用同一组列宽，否则长内容会把某些行撑宽、
-  // 右边框/竖线错位（旧实现的 minWidth 让每行各算各的）。按内容估算列宽
-  // （CJK 记 2），限制在 72~240；整体超宽时由 HorizontalScroll 横向滚动。
-  const colWidths = Array.from({ length: cols }, (_, index) => {
-    let maxUnits = 0;
-    for (const cell of [header[index], ...rows.map((row) => row[index])]) {
-      if (!cell) continue;
-      maxUnits = Math.max(maxUnits, visualWidth(inlinePlainText(cell.tokens)));
-    }
-    return Math.min(240, Math.max(72, maxUnits * 7 + 20));
-  });
-  const tableWidth = colWidths.reduce((sum, width) => sum + width, 0);
-
-  // 外框只画上/左；每个单元格画右/下，拼成一张完整网格，避免相邻单元格
-  // 各画一圈边框造成双线，也保证最右列一定有右边框。
+  const cellSize = Math.max(11, fontSize - 2);
   const cellStyle = {
     borderColor: theme.border,
-    borderRightWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 8,
     paddingVertical: 6,
-    justifyContent: 'center' as const,
+    minWidth: Math.max(72, Math.floor(560 / cols)),
   };
-  const renderCell = (cell: Tok | undefined, index: number, isHeader: boolean) => (
-    <View
-      key={index}
-      style={[
-        cellStyle,
-        { width: colWidths[index] },
-        isHeader ? { backgroundColor: theme.fillSecondary } : null,
-      ]}
-    >
-      <Text
-        style={{
-          color: theme.text,
-          fontSize: 13,
-          lineHeight: 19,
-          fontWeight: isHeader ? '600' : '400',
-        }}
-      >
-        {renderInline(cell?.tokens, theme)}
-      </Text>
-    </View>
-  );
-
   return (
     <HorizontalScroll>
-      <View
-        style={{
-          width: tableWidth,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          borderLeftWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.border,
-          borderRadius: 8,
-          overflow: 'hidden',
-        }}
-      >
+      <View>
         <View style={{ flexDirection: 'row' }}>
-          {Array.from({ length: cols }, (_, index) => renderCell(header[index], index, true))}
+          {header.map((cell, i) => (
+            <View key={i} style={[cellStyle, { backgroundColor: theme.fillSecondary }]}>
+              <Text style={{ color: theme.text, fontSize: cellSize, fontWeight: '600' }}>
+                {renderInline(cell.tokens, theme, codeFontSize)}
+              </Text>
+            </View>
+          ))}
         </View>
-        {rows.map((row, rowIndex) => (
-          <View key={rowIndex} style={{ flexDirection: 'row' }}>
-            {Array.from({ length: cols }, (_, index) => renderCell(row[index], index, false))}
+        {rows.map((row, ri) => (
+          <View key={ri} style={{ flexDirection: 'row' }}>
+            {row.map((cell, ci) => (
+              <View key={ci} style={cellStyle}>
+                <Text
+                  style={{
+                    color: theme.text,
+                    fontSize: cellSize,
+                    lineHeight: Math.round(cellSize * 1.45),
+                  }}
+                >
+                  {renderInline(cell.tokens, theme, codeFontSize)}
+                </Text>
+              </View>
+            ))}
           </View>
         ))}
       </View>
     </HorizontalScroll>
   );
-}
-
-/** inlinePlainText 把行内 token 折成纯文本，只用于估算列宽。 */
-function inlinePlainText(tokens: Tok[] | undefined): string {
-  if (!tokens) return '';
-  return tokens
-    .map((token) => {
-      if (token.tokens?.length) return inlinePlainText(token.tokens);
-      return String(token.text ?? token.raw ?? '');
-    })
-    .join('');
-}
-
-/** visualWidth 估算显示宽度：CJK/全角按 2 个字符位计。 */
-function visualWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    width += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(
-      ch,
-    )
-      ? 2
-      : 1;
-  }
-  return width;
 }
 
 // HorizontalScroll 只在内容真的溢出时启用横向滚动。
@@ -277,7 +335,15 @@ function HorizontalScroll({ children }: { children: ReactNode }) {
   );
 }
 
-function CodeBlock({ token, theme }: { token: Tok; theme: Theme }) {
+function CodeBlock({
+  token,
+  theme,
+  codeFontSize,
+}: {
+  token: Tok;
+  theme: Theme;
+  codeFontSize: number;
+}) {
   const code = (token.text ?? '').replace(/\n$/, '');
   const rawLang = (token.lang ?? '').trim();
   const lang = codeLanguage(rawLang);
@@ -300,7 +366,14 @@ function CodeBlock({ token, theme }: { token: Tok; theme: Theme }) {
         </Pressable>
       </View>
       <HorizontalScroll>
-        <Text selectable style={styles.codeText}>
+        <Text
+          selectable
+          style={{
+            ...styles.codeText,
+            fontSize: codeFontSize,
+            lineHeight: Math.round(codeFontSize * 1.45),
+          }}
+        >
           {spans.map((span, i) => (
             <Text key={i} style={{ color: colorFor(span.cls, theme) }}>
               {span.text}
@@ -349,24 +422,48 @@ function colorFor(cls: string, theme: Theme): string {
 }
 
 /** renderInline 把行内 token 渲染成可嵌套的 Text 片段。 */
-function renderInline(tokens: Tok[] | undefined, theme: Theme): ReactNode[] {
+function renderInline(tokens: Tok[] | undefined, theme: Theme, codeFontSize = 13): ReactNode[] {
   if (!tokens) return [];
   return tokens.map((token, i) => {
     switch (token.type) {
       case 'text':
-        if (token.tokens?.length) return <InlineFragment key={i} tokens={token.tokens} theme={theme} />;
+        if (token.tokens?.length) {
+          return (
+            <InlineFragment key={i} tokens={token.tokens} theme={theme} codeFontSize={codeFontSize} />
+          );
+        }
         return <Text key={i}>{token.text ?? ''}</Text>;
       case 'escape':
         return <Text key={i}>{token.text ?? ''}</Text>;
       case 'strong':
         return (
-          <InlineFragment key={i} tokens={token.tokens} theme={theme} style={{ fontWeight: '700' }} />
+          <InlineFragment
+            key={i}
+            tokens={token.tokens}
+            theme={theme}
+            codeFontSize={codeFontSize}
+            style={{ fontWeight: '700' }}
+          />
         );
       case 'em':
-        return <InlineFragment key={i} tokens={token.tokens} theme={theme} style={{ fontStyle: 'italic' }} />;
+        return (
+          <InlineFragment
+            key={i}
+            tokens={token.tokens}
+            theme={theme}
+            codeFontSize={codeFontSize}
+            style={{ fontStyle: 'italic' }}
+          />
+        );
       case 'del':
         return (
-          <InlineFragment key={i} tokens={token.tokens} theme={theme} style={{ textDecorationLine: 'line-through' }} />
+          <InlineFragment
+            key={i}
+            tokens={token.tokens}
+            theme={theme}
+            codeFontSize={codeFontSize}
+            style={{ textDecorationLine: 'line-through' }}
+          />
         );
       case 'codespan':
         return (
@@ -374,7 +471,7 @@ function renderInline(tokens: Tok[] | undefined, theme: Theme): ReactNode[] {
             key={i}
             style={{
               fontFamily: MONO,
-              fontSize: 13,
+              fontSize: Math.max(11, codeFontSize),
               color: theme.text,
               backgroundColor: theme.fillSecondary,
             }}
@@ -392,7 +489,7 @@ function renderInline(tokens: Tok[] | undefined, theme: Theme): ReactNode[] {
               if (href) void Linking.openURL(href);
             }}
           >
-            {token.tokens ? renderInline(token.tokens, theme) : String(token.text ?? '')}
+            {token.tokens ? renderInline(token.tokens, theme, codeFontSize) : String(token.text ?? '')}
           </Text>
         );
       case 'image':
@@ -414,12 +511,14 @@ function InlineFragment({
   tokens,
   theme,
   style,
+  codeFontSize,
 }: {
   tokens: Tok[] | undefined;
   theme: Theme;
   style?: object;
+  codeFontSize: number;
 }) {
-  return <Text style={style}>{renderInline(tokens, theme)}</Text>;
+  return <Text style={style}>{renderInline(tokens, theme, codeFontSize)}</Text>;
 }
 
 const styles = StyleSheet.create({
@@ -434,8 +533,6 @@ const styles = StyleSheet.create({
   },
   codeText: {
     fontFamily: MONO,
-    fontSize: 12.5,
-    lineHeight: 18,
     padding: 10,
   },
 });

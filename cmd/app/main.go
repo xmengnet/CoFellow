@@ -13,13 +13,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/agent"
-	"zcode-go/internal/buildinfo"
 	"zcode-go/internal/buddy"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/subagent"
 	"zcode-go/internal/hostnotify"
-	"zcode-go/internal/logging"
 	"zcode-go/internal/memory/store"
 	"zcode-go/internal/notify"
 	"zcode-go/internal/powermgr"
@@ -41,22 +39,6 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-
-	// 运行日志：从图标启动时 .desktop 是 Terminal=false，stderr 没有接收方，
-	// 内核/启动期的 log.Printf 全都会丢。这里统一落到 ~/.cofellow/logs，
-	// 顺手把标准库 log 接进同一份 JSONL，让既有调用点不必逐个改写。
-	// COFELLOW_LOG_CONSOLE=1 时可同时在终端看到（make dev 排障用）。
-	appLog := logging.New("app")
-	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
-	defer closeLog()
-	log.SetOutput(logging.StdLogWriter())
-	appLog.Info("app.started", "CoFellow started", logging.Fields{
-		Context: map[string]any{
-			"version": buildinfo.EffectiveVersion(),
-			"logDir":  logging.Dir(),
-			"home":    config.AppHome(),
-		},
-	})
 
 	// 内存/CPU 排障端点：默认关闭，只有显式设置 COFELLOW_PPROF 才启动，
 	// 且只监听回环地址（见 internal/profiling）。发布版保持零开销；环境
@@ -586,7 +568,6 @@ func main() {
 	// Run 返回即进程即将结束：此前排队的后台写盘（项目偏好、侧栏状态）
 	// 可能还没落完，等它们写完再退出，避免最后一次改动丢失。
 	internalui.WaitBackgroundWrites()
-	appLog.Info("app.stopped", "CoFellow stopped", logging.Fields{})
 }
 
 // openBuddyService 装配伙伴领域服务，并把它的 runner 覆盖层接进 Runtime。

@@ -34,11 +34,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case http.MethodPost:
-		// 切换全局默认模型
+		// 切换全局默认模型。
+		//
+		// 用指针区分「未提供」与「显式清空」：换到一个没有思考档位的模型时，
+		// 客户端需要把旧档位清掉，否则会继续下发上一个模型的值。
 		var req struct {
-			ProviderID     string `json:"providerId"`
-			ModelID        string `json:"modelId"`
-			ReasoningLevel string `json:"reasoningLevel"`
+			ProviderID     *string `json:"providerId"`
+			ModelID        *string `json:"modelId"`
+			ReasoningLevel *string `json:"reasoningLevel"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -50,14 +53,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			cfg = config.DefaultConfig()
 		}
 
-		if req.ProviderID != "" {
-			cfg.Selection.ProviderID = req.ProviderID
+		if req.ProviderID != nil {
+			cfg.Selection.ProviderID = *req.ProviderID
 		}
-		if req.ModelID != "" {
-			cfg.Selection.ModelID = req.ModelID
+		if req.ModelID != nil {
+			cfg.Selection.ModelID = *req.ModelID
 		}
-		if req.ReasoningLevel != "" {
-			cfg.Selection.ReasoningLevel = req.ReasoningLevel
+		if req.ReasoningLevel != nil {
+			cfg.Selection.ReasoningLevel = *req.ReasoningLevel
 		}
 
 		if err := config.SaveConfig(cfg); err != nil {

@@ -476,29 +476,6 @@ func (s *SessionStore) RecordTurnUsage(sessionID string, rec types.TurnUsageReco
 	return s.saveLocked(sess)
 }
 
-// TruncateTurnUsages 丢弃前 keep 轮之后的用量记录（JSON 实现的 Store 契约）。
-func (s *SessionStore) TruncateTurnUsages(sessionID string, keep int) error {
-	if sessionID == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	sess, err := s.loadLocked(sessionID)
-	if err != nil {
-		return err
-	}
-	if keep < 0 {
-		keep = 0
-	}
-	if keep >= len(sess.TurnUsages) {
-		return nil
-	}
-	sess.TurnUsages = KeepTurnUsages(sess.TurnUsages, keep)
-	sess.UpdatedAt = time.Now()
-	return s.saveLocked(sess)
-}
-
 // sessionToMeta 从完整 Session 提炼轻量级列表展示元数据
 func sessionToMeta(sess *Session) SessionMeta {
 	return SessionMeta{

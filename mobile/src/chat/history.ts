@@ -40,21 +40,8 @@ export interface HistoryRow {
   tools?: ToolView[];
   /** 本轮工时（毫秒），来自 assistant 消息的 durationMs。 */
   durationMs?: number;
-  /**
-   * 这一行的时间（ISO 字符串）。
-   * 用户行取提问时间；助手行取回合里最后一条 assistant 的完成时间，
-   * 与桌面「完成时间」同口径。
-   */
-  createdAt?: string;
   /** 该行对应消息在 session.messages 里的起点，编辑/删除用。 */
   sourceIndex?: number;
-  /**
-   * 助手回合在 session.messages 里的最后一条下标（含工具结果），分支用。
-   *
-   * 与 sourceIndex 的区别：sourceIndex 指向回合起点，截断/删除要从这里切；
-   * 分支要「复制到本轮结束」，必须用回合末尾，否则会切在工具调用中间。
-   */
-  endIndex?: number;
   /** 流式活动行（尚未落盘）：没有操作栏，折叠区默认展开。 */
   streaming?: boolean;
 }
@@ -124,7 +111,6 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
         key: m.id ?? `u${i}`,
         text,
         sourceIndex: i,
-        createdAt: m.createdAt,
       });
       const started = m.createdAt ? Date.parse(m.createdAt) : NaN;
       turnStartedAt = Number.isFinite(started) ? started : null;
@@ -140,10 +126,6 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
           sourceIndex: i,
         };
       }
-      // 分支要复制到本轮结束：每遇到一条 assistant/tool 都推进回合末尾。
-      current.endIndex = i;
-      // 完成时间总是取最后一条 assistant 的 createdAt。
-      if (m.createdAt) current.createdAt = m.createdAt;
       const text = contentToText(m.content);
       if (text.trim()) {
         // 同回合内更早的正文是「过程旁白」；最后一段才是常驻答案。
@@ -182,10 +164,6 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
     if (m.role === 'tool') {
       const view = m.toolCallId ? toolsByCall.get(m.toolCallId) : undefined;
       if (!view) continue;
-      // 只有属于当前回合的工具结果才推进末尾，避免迟到的旧结果把分支点拉长。
-      if (current?.tools?.some((tool) => tool.callId === m.toolCallId)) {
-        current.endIndex = i;
-      }
       const out = messageText(m);
       view.output = out;
       // 工具结果是错误时后端会把错误也写成正文；没有结构化标记时

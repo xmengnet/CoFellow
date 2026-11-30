@@ -4,6 +4,8 @@
 
 import { useColorScheme } from 'react-native';
 
+import { resolveDarkMode, usePreferencesStore } from '../settings/preferences';
+
 export interface Theme {
   dark: boolean;
   /** 页面底色（列表/聊天的整体背景）。 */
@@ -70,5 +72,7 @@ const dark: Theme = {
 };
 
 export function useTheme(): Theme {
-  return useColorScheme() === 'dark' ? dark : light;
+  const scheme = useColorScheme();
+  const mode = usePreferencesStore((s) => s.themeMode);
+  return resolveDarkMode(mode, scheme) ? dark : light;
 }

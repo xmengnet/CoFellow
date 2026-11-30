@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-
-	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/memory/store"
 )
@@ -164,32 +162,4 @@ func (r *MemoryRetriever) Recall(ctx context.Context, query string) (string, []s
 		files = append(files, item.Filename)
 	}
 	return block, files, nil
-}
-
-// withModel 返回一个把选择器换成指定模型客户端的副本；原 Retriever 不变。
-//
-// 记忆客户端按项目共享，但同一项目下不同会话可能各选各的模型；选择器
-// 只在调用期使用，克隆一份最便宜，也不会把 A 会话的模型泄漏给 B。
-func (r *MemoryRetriever) withModel(model loop.ModelClient) *MemoryRetriever {
-	if r == nil || model == nil {
-		return r
-	}
-	clone := *r
-	clone.selector = NewModelSelector(model)
-	return &clone
-}
-
-// RecallExcludingWithModel 是 RecallExcluding 的「用指定模型做选择器」版本。
-func (r *MemoryRetriever) RecallExcludingWithModel(ctx context.Context, query string, exclude map[string]bool, model loop.ModelClient) (string, []types.RecalledMemoryItem, error) {
-	return r.withModel(model).RecallExcluding(ctx, query, exclude)
-}
-
-// RecallDetailsWithModel 是 RecallDetails 的「用指定模型做选择器」版本。
-func (r *MemoryRetriever) RecallDetailsWithModel(ctx context.Context, query string, model loop.ModelClient) (string, []types.RecalledMemoryItem, error) {
-	return r.withModel(model).RecallDetails(ctx, query)
-}
-
-// RecallWithModel 是 Recall 的「用指定模型做选择器」版本。
-func (r *MemoryRetriever) RecallWithModel(ctx context.Context, query string, model loop.ModelClient) (string, []string, error) {
-	return r.withModel(model).Recall(ctx, query)
 }

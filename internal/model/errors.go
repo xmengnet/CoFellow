@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,11 +18,6 @@ type APIError struct {
 	StatusCode int
 	Body       string
 	RetryAfter time.Duration
-	// ErrorType / ErrorCode 是从错误体里解析出的供应商分类
-	// （如 invalid_request_error / context_length_exceeded）。
-	// 错误体形状各家不同，解析不到时留空；日志靠 Code() 至少能带上 HTTP 状态。
-	ErrorType string
-	ErrorCode string
 }
 
 func (e *APIError) Error() string {
@@ -32,76 +26,6 @@ func (e *APIError) Error() string {
 		body = body[:500] + "…"
 	}
 	return fmt.Sprintf("%s api returned error (status %d): %s", e.Provider, e.StatusCode, body)
-}
-
-// Code 让结构化日志的 error.code 带上可聚合的分类：
-// 优先错误体里的 code/type，其次 HTTP 状态（http_400）。
-// 日志的 newErrorInfo 通过这个接口取值，因此各协议客户端不必各写一套。
-func (e *APIError) Code() string {
-	if e == nil {
-		return ""
-	}
-	if e.ErrorCode != "" {
-		return e.ErrorCode
-	}
-	if e.ErrorType != "" {
-		return e.ErrorType
-	}
-	if e.StatusCode > 0 {
-		return "http_" + strconv.Itoa(e.StatusCode)
-	}
-	return ""
-}
-
-// newAPIError 构造 APIError 并顺带解析错误体分类。
-// 各协议客户端（OpenAI / Responses / Anthropic）与 HTTP 层共用，
-// 避免某条路径忘了填 ErrorType/ErrorCode，日志里就只能看到状态码。
-func newAPIError(provider string, statusCode int, body string, retryAfter time.Duration) *APIError {
-	e := &APIError{
-		Provider:   provider,
-		StatusCode: statusCode,
-		Body:       body,
-		RetryAfter: retryAfter,
-	}
-	e.ErrorType, e.ErrorCode = parseAPIErrorBody([]byte(body))
-	return e
-}
-
-// parseAPIErrorBody 从错误体提取供应商分类。兼容常见形状：
-//
-//	{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}
-//	{"type":"error","error":{"type":"rate_limit_error"}}
-//	{"error":"plain text"}                  → 无分类
-//	{"code":400,"message":"..."}            → code 可能是数字
-//
-// 解析失败不是错误：错误体常常是纯文本或网关自造的 JSON。
-func parseAPIErrorBody(body []byte) (typ, code string) {
-	var payload map[string]any
-	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
-		return "", ""
-	}
-	if nested, ok := payload["error"].(map[string]any); ok {
-		return stringField(nested["type"]), codeField(nested["code"])
-	}
-	return stringField(payload["type"]), codeField(payload["code"])
-}
-
-func stringField(value any) string {
-	if s, ok := value.(string); ok {
-		return strings.TrimSpace(s)
-	}
-	return ""
-}
-
-func codeField(value any) string {
-	switch v := value.(type) {
-	case string:
-		return strings.TrimSpace(v)
-	case float64:
-		// 有些网关把错误码写成数字；整数化后再转字符串。
-		return strconv.FormatInt(int64(v), 10)
-	}
-	return ""
 }
 
 // Retryable 判断该状态码是否值得在读取流之前自动重试。

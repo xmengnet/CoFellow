@@ -4,10 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io"
-	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +18,6 @@ import (
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/importer/zcode"
-	"zcode-go/internal/logging"
 	"zcode-go/internal/session"
 )
 
@@ -37,13 +33,6 @@ const (
 )
 
 func main() {
-	// CLI 的终端输出是给人看的；内核结算（轮次/模型/工具）另落一份
-	// ~/.cofellow/logs，与桌面/Web 用同一套字段，事后可跨端 grep。
-	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
-	defer closeLog()
-	// CLI 的终端观感不变；错误另落一份文件，便于事后与桌面端日志对照。
-	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
-
 	fmt.Printf("%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 	fmt.Printf("%s🚀 %s - AI Coding Partner (Pure Go Native)%s\n", colorBold, config.AppName, colorReset)
 	fmt.Printf("   Platform: Linux | CGO_ENABLED=0 | Zero C Dependency\n")

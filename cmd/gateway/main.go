@@ -19,19 +19,15 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
-	"zcode-go/internal/config"
 	"zcode-go/internal/gateway"
-	"zcode-go/internal/logging"
 )
 
 // DefaultAddr 是网关的默认监听地址。
@@ -44,17 +40,6 @@ const DefaultAddr = "127.0.0.1:5745"
 func main() {
 	addrFlag := flag.String("addr", defaultAddr(), "监听地址 (默认 127.0.0.1:5745，仅回环)")
 	flag.Parse()
-
-	// 网关由 systemd 管理时 stderr 进 journald；再落一份按天 JSONL，
-	// 便于「上周手机连不上」这类跨天问题回查。文件默认在运行用户
-	// 的 ~/.cofellow/logs（可用 COFELLOW_HOME / COFELLOW_LOG_DIR 覆盖）。
-	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
-	defer closeLog()
-	// 标准库 log 同时写文件与 stderr：journald 的既有用法保持不变。
-	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
-	logging.New("gateway").Info("gateway.started", "Gateway starting", logging.Fields{
-		Context: map[string]any{"addr": *addrFlag},
-	})
 
 	srv := gateway.NewServer()
 

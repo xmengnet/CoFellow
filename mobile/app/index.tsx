@@ -30,11 +30,11 @@ import {
 } from 'lucide-react-native';
 
 import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../src/api/types';
-import { BuddyAvatar } from '../src/chat/buddy-avatar';
 import {
+  buddyAvatarText,
   buddyMenuActions,
   buddySubtitle,
-  visibleTaskLists,
+  filterBuddyCanonical,
   type BuddyMenuKey,
 } from '../src/chat/buddies';
 import { BuddyIdentitySheet } from '../src/chat/buddy-identity-sheet';
@@ -114,15 +114,14 @@ export default function SessionsScreen() {
     return () => sub.remove();
   }, [refresh]);
 
-  // 伙伴主会话与伙伴工作区只从「伙伴」区进入：任务列表/项目区里不再重复，
-  // 否则助手看起来就像一条普通对话、一个普通项目。
-  const visible = useMemo(
-    () => visibleTaskLists(sessions, projects, buddies),
-    [sessions, projects, buddies],
+  // 伙伴主会话只从「伙伴」区进入，不在任务列表里重复出现。
+  const visibleSessions = useMemo(
+    () => filterBuddyCanonical(sessions, buddies),
+    [sessions, buddies],
   );
   const groups = useMemo(
-    () => groupSessions(visible.sessions, visible.projects, { query, pinnedOnly, unreadOnly }),
-    [visible, query, pinnedOnly, unreadOnly],
+    () => groupSessions(visibleSessions, projects, { query, pinnedOnly, unreadOnly }),
+    [visibleSessions, projects, query, pinnedOnly, unreadOnly],
   );
   // 项目区块收起时只保留「任务」分组：原版图一就是「项目 >」下面直接接任务。
   const visibleGroups = useMemo(
@@ -483,7 +482,14 @@ export default function SessionsScreen() {
                 { backgroundColor: theme.fillSecondary, borderColor: theme.border },
               ]}
             >
-              <BuddyAvatar buddy={buddy} size={32} theme={theme} />
+              <View
+                style={[
+                  styles.buddyAvatar,
+                  { backgroundColor: theme.container, borderColor: theme.border },
+                ]}
+              >
+                <Text style={{ fontSize: 16 }}>{buddyAvatarText(buddy)}</Text>
+              </View>
               <View style={styles.flex}>
                 <Text
                   numberOfLines={1}
@@ -637,7 +643,7 @@ export default function SessionsScreen() {
         visible={moveSession != null}
         onClose={() => setMoveSession(null)}
         theme={theme}
-        projects={visible.projects}
+        projects={projects}
         selectedId={moveSession?.projectId ?? ''}
         onSelect={(projectId) => void submitMove(projectId)}
       />
@@ -924,6 +930,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 8,
+  },
+  buddyAvatar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   buddyEmpty: {
     marginHorizontal: 16,
