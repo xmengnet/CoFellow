@@ -8,6 +8,7 @@
 // 事实来源（不新建任何状态）：
 //   - 轮次终态：types.EventTurnFinished（Status / ErrTitle）
 //   - 阻塞等人：types.EventPermissionAsked / EventQuestionAsked / EventPlanApprovalAsked
+//   - 交互结算：*Settled 三种（撤掉已答复的审批通知，答复可来自任意 adapter）
 //
 // 触发点由宿主（或 UI 适配层）转发事件进来；本包只做判定、去重与路由。
 package notify
@@ -186,6 +187,16 @@ func (n *Notifier) HandleEvent(ev types.TurnEvent) {
 		return
 	}
 	switch ev.Kind {
+	case types.EventPermissionSettled, types.EventQuestionSettled,
+		types.EventPlanApprovalSettled:
+		// 撤通知：答复可能来自任何 adapter（桌面卡片、Web、手机、CLI），
+		// 统一在结算事件上撤，而不是只挂在某一个按钮的回调里。
+		var p types.InteractionSettledPayload
+		if err := ev.DecodePayload(&p); err != nil {
+			return
+		}
+		n.ClearAsk(p.RequestID)
+		return
 	case types.EventTurnFinished, types.EventPermissionAsked,
 		types.EventQuestionAsked, types.EventPlanApprovalAsked:
 	default:

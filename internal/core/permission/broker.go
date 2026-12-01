@@ -102,11 +102,20 @@ func (b *RequestBroker) AskPermission(ctx context.Context, req Request) (Decisio
 	onSettled := b.onSettled
 	b.mu.Unlock()
 
+	// outcome 记录本次等待的结局，供 settled 事件使用（defer 里读）。
+	outcome := types.SettleOutcomeCancelled
 	defer func() {
 		b.remove(snap.RequestID)
 		if onSettled != nil {
 			onSettled(snap.RequestID)
 		}
+		// 结算事件必须在所有退出路径上发出：答复、ctx 取消（停止轮次）都走
+		// 这个 defer。远端订阅者据此撤卡；顺序上晚于 asked，Seq 继续单调。
+		types.EmitTurnEvent(ctx, types.EventPermissionSettled, types.InteractionSettledPayload{
+			RequestID: snap.RequestID,
+			SessionID: snap.SessionID,
+			Outcome:   outcome,
+		})
 	}()
 
 	// 事件先于展示回调：远端订阅者与本地卡片看到同一事实。
@@ -124,6 +133,12 @@ func (b *RequestBroker) AskPermission(ctx context.Context, req Request) (Decisio
 
 	select {
 	case d := <-entry.answer:
+		// 允许 = 作答；拒绝 = 用户明确不批准（declined）。
+		if d.Kind == Deny {
+			outcome = types.SettleOutcomeDeclined
+		} else {
+			outcome = types.SettleOutcomeAnswered
+		}
 		return d, nil
 	case <-ctx.Done():
 		return Decision{}, ctx.Err()

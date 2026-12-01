@@ -100,6 +100,30 @@ func TestSubscribeNotable_ReceivesAllAskKinds(t *testing.T) {
 	}
 }
 
+// TestSubscribeNotable_SkipsSettledEvents 交互结算事件不进关注流：
+// 它表示「这张卡不用管了」，跨会话广播只会让前端为过期事实多做一次刷新。
+func TestSubscribeNotable_SkipsSettledEvents(t *testing.T) {
+	h := newEventHub()
+	sub := h.subscribeNotable()
+	defer h.unsubscribeNotable(sub)
+
+	for _, kind := range []types.EventKind{
+		types.EventPermissionSettled, types.EventQuestionSettled,
+		types.EventPlanApprovalSettled,
+	} {
+		emitNotable(h, kind, "sess_a", types.InteractionSettledPayload{
+			RequestID: "req_1", SessionID: "sess_a", Outcome: types.SettleOutcomeAnswered,
+		})
+	}
+
+	select {
+	case ev := <-sub.ch:
+		t.Fatalf("settled event leaked into the notable stream: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+		// 预期：一条都没有
+	}
+}
+
 // TestSubscribeNotable_CloseStopsDelivery Close 之后不再投递，且不 panic。
 func TestSubscribeNotable_CloseStopsDelivery(t *testing.T) {
 	h := newEventHub()

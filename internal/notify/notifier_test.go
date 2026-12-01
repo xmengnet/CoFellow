@@ -131,6 +131,41 @@ func TestNotifier_OnAnswered(t *testing.T) {
 	}
 }
 
+// TestNotifier_SettledEventClosesAskNotification 结算事件（而非某个按钮的回调）
+// 必须撤销对应通知：答复可能来自桌面、Web、手机或 CLI 任一端。
+func TestNotifier_SettledEventClosesAskNotification(t *testing.T) {
+	for _, kind := range []types.EventKind{
+		types.EventPermissionSettled, types.EventQuestionSettled,
+		types.EventPlanApprovalSettled,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			fake := &recordingSender{}
+			n := New(fake)
+			n.UpdateSettings(enabledSettings())
+			n.SetInput(func() Input { return Input{Focused: false} })
+
+			// 先弹出一条待办通知。
+			n.HandleEvent(buildEvent(t, types.EventPermissionAsked, "sess_1", types.PermissionAskedPayload{
+				RequestID: "req_1", SessionID: "sess_1", ToolName: "bash",
+			}))
+			if len(fake.shown) != 1 {
+				t.Fatalf("ask notification was not shown: %+v", fake.shown)
+			}
+
+			// 结算事件到达：撤通知；且不产生任何新通知（settled 不是关注事件）。
+			n.HandleEvent(buildEvent(t, kind, "sess_1", types.InteractionSettledPayload{
+				RequestID: "req_1", SessionID: "sess_1", Outcome: types.SettleOutcomeAnswered,
+			}))
+			if len(fake.closed) != 1 || fake.closed[0] != fake.shown[0].ID {
+				t.Fatalf("settled event should close the ask notification, closed=%v", fake.closed)
+			}
+			if len(fake.shown) != 1 {
+				t.Fatalf("settled event must not raise a new notification, shown=%d", len(fake.shown))
+			}
+		})
+	}
+}
+
 // TestNotifier_ClearAll 回到应用时清空全部通知（原版用法）。
 func TestNotifier_ClearAll(t *testing.T) {
 	fake := &recordingSender{}

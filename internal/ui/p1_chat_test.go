@@ -177,7 +177,7 @@ func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {
 	sess := &session.Session{ID: "sess_queue_test", Title: "queue test"}
 	app.mu.Lock()
 	app.CurrentSession = sess
-	app.setRunningTurnLocked(sess.ID, func() {})
+	app.setRunningTurnLocked(sess.ID, func(error) {})
 	app.mu.Unlock()
 	app.Input = "queued question"
 

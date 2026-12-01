@@ -33,6 +33,10 @@ export const SESSION_EVENT_KINDS = [
   'permission.asked',
   'question.asked',
   'plan.approval.asked',
+  // 交互结算：与 asked 成对，漏注册会让「已答复的卡片」永远收不到撤卡信号。
+  'permission.settled',
+  'question.settled',
+  'plan.approval.settled',
   'context.compacted',
   'memory.recalled',
   'subagent',

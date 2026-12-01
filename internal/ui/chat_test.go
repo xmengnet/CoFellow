@@ -48,7 +48,7 @@ func TestChatApp_HeadlessUIRenderAndSend(t *testing.T) {
 	// 4. 测试流式中的 Stop 按钮
 	// 运行态的唯一事实是 RunningSessionID；直接写 IsStreaming 已无效（它是派生值）。
 	app.mu.Lock()
-	app.setRunningTurnLocked(app.CurrentSession.ID, func() {})
+	app.setRunningTurnLocked(app.CurrentSession.ID, func(error) {})
 	app.mu.Unlock()
 	tt.Frame() // 触发重新计算，此时界面应展示 "Stop" 按钮
 

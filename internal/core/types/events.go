@@ -50,6 +50,17 @@ const (
 	EventPermissionAsked   EventKind = "permission.asked"
 	EventQuestionAsked     EventKind = "question.asked"
 	EventPlanApprovalAsked EventKind = "plan.approval.asked"
+	// 三种交互请求的收口事件（与上面的 asked 一一对应）。
+	//
+	// 为什么必须有：asked 只说明「有一张卡在等」，结算原本只走嵌入式宿主的
+	// 本地回调（permission.RequestBroker.SetOnSettled / plan.Controller 的 notify），
+	// 这些回调不进事件流。于是 PC 答复后，手机/Web 永远收不到「这单已经结束」，
+	// 归约只能「加」不能「减」，卡片挂着不走；重放整轮时旧的 asked 还会被
+	// 当成新请求塞回去。settled 与 asked 留在同一 (sessionId, turnId) 事件环里，
+	// 重放按 seq 顺序抵消，旧卡片不会再复活。
+	EventPermissionSettled   EventKind = "permission.settled"
+	EventQuestionSettled     EventKind = "question.settled"
+	EventPlanApprovalSettled EventKind = "plan.approval.settled"
 	// EventSubagent 子代理执行过程事件（步数/最近工具/正文/终态）。
 	EventSubagent EventKind = "subagent"
 )
@@ -197,6 +208,35 @@ type PlanApprovalAskedPayload struct {
 	SessionID      string                 `json:"sessionId,omitempty"`
 	Plan           string                 `json:"plan"`
 	AllowedPrompts []AllowedPromptPayload `json:"allowedPrompts,omitempty"`
+}
+
+// settleOutcome 说明交互请求的结局（settled 事件的 outcome 取值）。
+//
+// 为什么不像 Risk 那样用 string 常量列表定义：这些值只进事件契约，
+// 由内核直接给字面量，消费方按同一组字符串判定即可。
+const (
+	// SettleOutcomeAnswered 用户明确作答（批准/驳回/提交答案）。
+	SettleOutcomeAnswered = "answered"
+	// SettleOutcomeDeclined 用户主动忽略（原版 decline）：看过问题但不回答。
+	SettleOutcomeDeclined = "declined"
+	// SettleOutcomeAuto 超时自动继续（提问窗口到点，空答案收口）。
+	SettleOutcomeAuto = "auto"
+	// SettleOutcomeCancelled 请求被取消（停止轮次 / 会话回收 / 离开计划模式）。
+	SettleOutcomeCancelled = "cancelled"
+)
+
+// InteractionSettledPayload 三类交互请求（permission / question / plan.approval）
+// 收口事件的公共负载。
+//
+// 一个结构覆盖三种事件：RequestID 是唯一的对账键，Kind 只用于断言与日志。
+// 客户端据此把 pending 里同 RequestID 的卡片移除——不靠「当前显示」猜。
+type InteractionSettledPayload struct {
+	RequestID string `json:"requestId"`
+	SessionID string `json:"sessionId,omitempty"`
+	// Outcome 取值见 SettleOutcome* 常量：answered / declined / auto / cancelled。
+	Outcome string `json:"outcome,omitempty"`
+	// Reason 人类可读补充（例如驳回原因、取消来源），可空。
+	Reason string `json:"reason,omitempty"`
 }
 
 // TurnSink 一轮事件的目的地。

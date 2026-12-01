@@ -60,6 +60,10 @@ describe('SESSION_EVENT_KINDS', () => {
       'permission.asked',
       'question.asked',
       'plan.approval.asked',
+      // 结算事件漏注册 = 已答复的卡片在手机上永远撤不掉。
+      'permission.settled',
+      'question.settled',
+      'plan.approval.settled',
     ]) {
       expect(SESSION_EVENT_KINDS).toContain(kind);
     }

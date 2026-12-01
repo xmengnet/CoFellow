@@ -97,6 +97,7 @@ import { DiffView } from '../../src/chat/diff-view';
 import { FileViewer, type FileViewerTab } from '../../src/chat/file-viewer';
 import { localPathFromHref } from '../../src/chat/file-links';
 import { ImageViewer } from '../../src/chat/image-viewer';
+import { newestFirst } from '../../src/chat/list-order';
 import { Markdown, MarkdownFileLinkContext } from '../../src/chat/markdown';
 import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
@@ -127,6 +128,7 @@ import {
   failureText,
   markAnswered,
   mergePending,
+  reconcilePending,
   settledCovered,
   streamApplyEvent,
   streamIsRunning,
@@ -136,6 +138,7 @@ import {
 } from '../../src/chat/stream';
 import { useAppStore } from '../../src/store/app';
 import { usePreferencesStore } from '../../src/settings/preferences';
+import { snapshotIsFresh } from '../../src/chat/snapshot-freshness';
 import { loadSnapshotCache, saveSnapshotCache } from '../../src/storage/cache';
 import { useTheme, type Theme } from '../../src/ui/theme';
 import { ErrorNote, PrimaryButton, SecondaryButton, Spinner } from '../../src/ui/components';
@@ -280,20 +283,15 @@ export default function ChatScreen() {
   /** 本轮开始前的快照条数：只在「本轮新增消息」里找已结算行，避免同文混淆。 */
   const settleBase = useRef(0);
   const streamState = useRef<StreamState>(emptyStream());
-  /** 用户是否贴在底部：只有贴底时才随增量自动滚动（否则会抢用户滚动）。 */
-  const stick = useRef(true);
   /**
-   * 用户是否正在手动滚动（拖拽/惯性）。
-   * 程序触发的 scrollToEnd 也会产生 onScroll；若不加区分，大段内容下
-   * 一次没滚到底的距离就会把 stick 误判成 false，之后再也不跟随。
+   * 已收到 settled 的 RequestID（本次页面会话内）。
+   *
+   * 为什么界面之外还要单独记一份：applySnapshot 拿到的快照可能是「结算之前」
+   * 取的（在途/缓存/另一个端点先答了），里面的 pendingInteractions 还带着
+   * 这张卡。RequestID 每次请求新生成、不会复用，所以只要收过 settled，
+   * 就说明这单已经结束——快照里的同 ID 项一律视为过期。
    */
-  const userScrolling = useRef(false);
-  /** 流式跟随的节流定时器（内容布局变化不一定触发 onContentSizeChange）。 */
-  const followTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** 首次进入会话要直接落到最新消息，不能停在顶部。 */
-  const didInitialScroll = useRef(false);
-  /** 虚拟列表首帧只测到部分高度：进入后 1s 内继续贴底，直到行都渲染出来。 */
-  const initialScrollUntil = useRef(0);
+  const settledRequests = useRef<Set<string>>(new Set());
   /** 已把哪个会话标成已读，避免 PATCH 循环。 */
   const readMarked = useRef<string | null>(null);
   /** 标题由服务端异步生成：收尾后再延迟拉一次快照，把新标题带回来。 */
@@ -338,15 +336,46 @@ export default function ChatScreen() {
     setPendingUsers(next);
   }, []);
 
+  /**
+   * dropPendingInteraction 从快照待办里摘掉一个 RequestID。
+   *
+   * 卡片渲染是 mergePending(快照, 流式事件) 合并出来的，手机打开会话时
+   * 卡片通常来自先到的**快照**（pendingInteractions）而不是事件流。
+   * 只删 stream.pending 会留下快照那份，表现为「PC 答完了，手机停在页面上
+   * 卡片还在，只能重进/等下次快照」。所以结算时两边都要摘。
+   */
+  const dropPendingInteraction = useCallback((requestId: string) => {
+    // 以 snapRef 为源而不是在 setSnap 的 updater 里改 ref：updater 必须是纯函数
+    // （React 可能重复调用），副作用放到外面。
+    const prev = snapRef.current;
+    if (!prev) return;
+    const list = prev.pendingInteractions ?? [];
+    if (!list.some((p) => p.requestId === requestId)) return;
+    const next = {
+      ...prev,
+      pendingInteractions: list.filter((p) => p.requestId !== requestId),
+    };
+    // 先写 ref 再写 state：openStream/load 读的是 ref，别让它把已撤的卡带回来。
+    snapRef.current = next;
+    setSnap(next);
+  }, []);
+
   const applySnapshot = useCallback(
-    (next: Snapshot) => {
-      snapRef.current = next;
-      setSnap(next);
+    (next: Snapshot, requestStartedAt = 0) => {
+      const settled = settledRequests.current;
+      // 已收过 settled 的请求永远不再是待办（RequestID 每次请求新生成，
+      // 不会复用）：即使快照是在结算之前取的、里面还带着旧卡，也要滤掉。
+      const pendingInteractions = (next.pendingInteractions ?? []).filter(
+        (item) => !settled.has(item.requestId),
+      );
+      const merged: Snapshot = { ...next, pendingInteractions };
+      snapRef.current = merged;
+      setSnap(merged);
       // 乐观用户气泡：快照里已经出现对应条数就移除，避免和正式消息重复。
       // 按文字计数，连发两条相同内容也不会误删还没落盘的那条。
       const pending = pendingUsersRef.current;
       if (pending.length) {
-        const msgs = next.session?.messages ?? [];
+        const msgs = merged.session?.messages ?? [];
         const need = new Map<string, number>();
         for (const p of pending) need.set(p.text, (need.get(p.text) ?? 0) + 1);
         const have = new Map<string, number>();
@@ -365,12 +394,16 @@ export default function ChatScreen() {
         if (keep.length !== pending.length) setPending(keep);
       }
       // 已结算的流式行：只有快照里真的出现了这轮内容才移除，避免落盘延迟导致闪空。
-      const msgs = next.session?.messages ?? [];
-      updateStream((prev) =>
-        prev.settled.length && settledCovered(msgs, settleBase.current, prev.settled)
-          ? { ...prev, settled: [] }
-          : prev,
-      );
+      const msgs = merged.session?.messages ?? [];
+      updateStream((prev) => {
+        const settledRows =
+          prev.settled.length && settledCovered(msgs, settleBase.current, prev.settled)
+            ? { ...prev, settled: [] }
+            : prev;
+        // 待办对账：快照是权威事实，但只删「请求发出前就已收到、快照里却没有」
+        // 的流式项——快照在途期间新到的事件不能被误删（否则卡片会闪一下消失）。
+        return reconcilePending(settledRows, pendingInteractions, requestStartedAt);
+      });
     },
     [setPending, updateStream],
   );
@@ -388,36 +421,56 @@ export default function ChatScreen() {
     }
   }, [client, id, isDraft]);
 
-  const load = useCallback(async (): Promise<Snapshot | null> => {
-    if (!client || !id) return null;
-    const target = useAppStore.getState().target;
-    try {
-      const next = await client.getSession(id);
-      applySnapshot(next);
-      setError(null);
-      void refreshQueue();
-      // 在线成功顺手落一份离线快照（图片 base64 在 cache 层剥离）。
-      if (target) void saveSnapshotCache(target, id, next);
-      return next;
-    } catch (e) {
-      if (isPendingApproval(e)) {
-        setError('这台设备已被取消允许，请回列表页重新检查。');
-      } else if (isOfflineError(e)) {
-        // 断线：优先回落本地快照，离线也能翻看历史；没有缓存时交给全局气泡。
-        const cached = target ? await loadSnapshotCache(target, id) : null;
-        if (cached) {
+  /**
+   * load 取会话快照；cacheFirst 时先用本地缓存渲染再联网。
+   *
+   * 长会话（500+ 条、1MB+）一次 GET 要经网关搬整份 JSON，首屏要么空白要么
+   * 转菊花。缓存优先把「进入会话」变成两步：立刻有内容（哪怕是一分钟前的）、
+   * 网络回来再原地替换。离线时这条路径同时承担了原有回落逻辑。
+   */
+  const load = useCallback(
+    async (opts?: { cacheFirst?: boolean }): Promise<Snapshot | null> => {
+      if (!client || !id) return null;
+      const target = useAppStore.getState().target;
+      // 记下请求发起时刻：应用快照时只对账「此刻之前就已收到」的流式待办，
+      // 在途期间新到的事件不能被「快照里没有」误删。
+      const requestStartedAt = Date.now();
+      if (opts?.cacheFirst && !snapRef.current && target) {
+        const cached = await loadSnapshotCache(target, id);
+        if (cached && !snapRef.current) {
           applySnapshot(cached);
-          setError(null);
-          return cached;
+          setLoading(false);
         }
-      } else {
-        setError(errText(e));
       }
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, [applySnapshot, client, id, refreshQueue]);
+      try {
+        const next = await client.getSession(id);
+        applySnapshot(next, requestStartedAt);
+        setError(null);
+        void refreshQueue();
+        // 在线成功顺手落一份离线快照（图片 base64 在 cache 层剥离）。
+        if (target) void saveSnapshotCache(target, id, next);
+        return next;
+      } catch (e) {
+        if (isPendingApproval(e)) {
+          setError('这台设备已被取消允许，请回列表页重新检查。');
+        } else if (isOfflineError(e)) {
+          // 断线：优先回落本地快照，离线也能翻看历史；没有缓存时交给全局气泡。
+          const cached = snapRef.current ?? (target ? await loadSnapshotCache(target, id) : null);
+          if (cached) {
+            applySnapshot(cached);
+            setError(null);
+            return cached;
+          }
+        } else {
+          setError(errText(e));
+        }
+        return null;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applySnapshot, client, id, refreshQueue],
+  );
 
   /** loadModels 拉模型目录；失败只记录在菜单里，不影响聊天主流程。 */
   const loadModels = useCallback(async () => {
@@ -531,6 +584,21 @@ export default function ChatScreen() {
         const name = payloadString(ev.payload, 'name');
         const failed = payloadString(ev.payload, 'error') !== '';
         if (name) notificationActivity(id, failed ? `工具 ${name} 失败` : `工具 ${name} 完成`);
+      } else if (
+        ev.kind === 'permission.settled' ||
+        ev.kind === 'question.settled' ||
+        ev.kind === 'plan.approval.settled'
+      ) {
+        // 交互结算（可能来自 PC/Web/CLI 任一端）：撤卡 + 把常驻通知从
+        // 「等待中」拉回运行中。快照与流式两份待办都要摘：卡片可能来自
+        // 先到的那份快照，只删事件侧会留下它。
+        // 记进 settledRequests，让之后到手的旧快照也不能把这张卡带回来。
+        const requestId = payloadString(ev.payload, 'requestId');
+        if (requestId) {
+          settledRequests.current.add(requestId);
+          dropPendingInteraction(requestId);
+          if (!isDraft) notificationAnswered(id);
+        }
       }
 
       // 上一轮的 turn.finished 漏收（断线/重放缺口）时，新轮开始也要按同样规则结算。
@@ -590,7 +658,16 @@ export default function ChatScreen() {
         void refreshAfterFinish();
       }
     },
-    [id, notifyTitle, refreshAfterFinish, refreshQueue, scheduleTitleRefresh, updateStream],
+    [
+      id,
+      isDraft,
+      notifyTitle,
+      dropPendingInteraction,
+      refreshAfterFinish,
+      refreshQueue,
+      scheduleTitleRefresh,
+      updateStream,
+    ],
   );
 
   const scheduleReconnect = useCallback(() => {
@@ -660,7 +737,8 @@ export default function ChatScreen() {
     };
   }, []);
 
-  // 首屏：快照打底 → 订阅；卸载时关闭连接。草稿态没有会话可订阅。
+  // 首屏：先画本地缓存（有就直接出内容）→ 网络快照替换 → 订阅；
+  // 卸载时关闭连接。草稿态没有会话可订阅。
   useEffect(() => {
     mounted.current = true;
     if (isDraft) {
@@ -671,7 +749,7 @@ export default function ChatScreen() {
       };
     }
     void (async () => {
-      await load();
+      await load({ cacheFirst: true });
       if (mounted.current) openStream();
     })();
     return () => {
@@ -685,12 +763,19 @@ export default function ChatScreen() {
   }, [isDraft, load, openStream, closeStream]);
 
   // 前后台：后台断开长连接省电；回前台先校准快照再续订。
+  //
+  // 回前台不再无条件拉整份快照：列表元数据（notable SSE 持续刷新）已经能
+  // 说明「有没有新消息 / 是不是在跑 / 有没有待确认」，三项都对得上时只续订
+  // 事件流。长会话每次回前台全量重拉 1MB JSON 是实打实的浪费。
   useEffect(() => {
     if (isDraft) return;
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void (async () => {
-          await load();
+          const meta = useAppStore.getState().sessions.find((s) => s.id === id);
+          if (!snapshotIsFresh(snapRef.current, meta)) {
+            await load();
+          }
           if (mounted.current) openStream();
         })();
       } else if (
@@ -797,9 +882,9 @@ export default function ChatScreen() {
     setSending(true);
     setDraftText('');
     setAttachments([]);
-    // 用户主动发消息：无论之前翻到哪里，都回到贴底跟随。
-    stick.current = true;
-    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: false }));
+    // 用户主动发消息：无论之前翻到哪段历史，都回到最新一条。
+    // 倒序列表里最新内容在 offset 0，滚回顶部就是贴底。
+    requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     // 草稿态：首次发送才真正创建会话（取消/返回不会在桌面留下空会话）。
@@ -940,18 +1025,12 @@ export default function ChatScreen() {
   };
 
   const onAnswered = (requestId: string) => {
+    settledRequests.current.add(requestId);
     updateStream((prev) => markAnswered(prev, requestId));
     if (!isDraft) notificationAnswered(id);
-    setSnap((prev) =>
-      prev
-        ? {
-            ...prev,
-            pendingInteractions: (prev.pendingInteractions ?? []).filter(
-              (p) => p.requestId !== requestId,
-            ),
-          }
-        : prev,
-    );
+    // 与远端结算事件同一条撤卡路径：快照那份也要摘，否则本端答复后
+    // 只要还没拉到新快照，卡片会继续挂在 mergePending 的结果里。
+    dropPendingInteraction(requestId);
     void load();
   };
 
@@ -991,23 +1070,8 @@ export default function ChatScreen() {
     return () => clearInterval(timer);
   }, [running, stream.turnId, snap?.turnStartedAt, snap?.running, snap?.lastTurnId]);
 
-  // 流式跟底：Markdown/表格/代码块的高度变化不一定让 FlatList 触发
-  // onContentSizeChange；用户贴底时每 80ms 补一次 scrollToEnd。
-  // 定时器不复位（节流而非防抖），否则连续 delta 会让它永远不触发。
-  useEffect(() => {
-    if (!running || !stick.current || followTimer.current) return;
-    followTimer.current = setTimeout(() => {
-      followTimer.current = null;
-      if (stick.current) listRef.current?.scrollToEnd({ animated: false });
-    }, 80);
-  }, [running, stream.parts]);
-
-  useEffect(
-    () => () => {
-      if (followTimer.current) clearTimeout(followTimer.current);
-    },
-    [],
-  );
+  // 流式跟底不需要定时器：列表是倒序的，最新内容长在 offset 0 处，
+  // 用户正贴着底时它天然可见；用户上翻后 offset > 0，新增内容不会把人拽走。
 
   // 打开会话即标记已读：桌面端一直在本机读，手机/Web 需要显式 PATCH。
   useEffect(() => {
@@ -1276,7 +1340,6 @@ export default function ChatScreen() {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         resetStreamState();
         setPending([]);
-        didInitialScroll.current = false;
         router.replace({ pathname: '/chat/[id]', params: { id: branch.id } });
       } catch (e) {
         setError(errText(e));
@@ -1761,6 +1824,14 @@ export default function ChatScreen() {
     ...steerUsers.map((s) => ({ kind: 'user' as const, key: s.key, text: s.text, steered: true })),
   ];
   const pendings = mergePending(snap?.pendingInteractions, stream.pending);
+  /**
+   * 列表按「最新在前」喂给 inverted FlatList：offset 0 就是最新一条，
+   * 进入会话天然落在底部，新内容也长在手指停留的位置。
+   *
+   * 派生逻辑（待办/变更/子智能体）必须继续用正序的 rows：它们按
+   * 「本轮第一个 user 之后」切片，倒序会让「本轮」永远匹配不上。
+   */
+  const listRows = newestFirst(rows);
   // 与桌面一致：权限审批 → 提问 → 方案审批；同一时刻只展示一张。
   const orderedPendings = [...pendings].sort((a, b) => pendingRank(a) - pendingRank(b));
   const currentPending = orderedPendings[0];
@@ -1864,86 +1935,61 @@ export default function ChatScreen() {
         ) : null}
 
         <MarkdownFileLinkContext.Provider value={openFileLink}>
-          <FlatList
-            ref={listRef}
-          data={rows}
-          keyExtractor={(row) => row.key}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.listContent}
-          onScrollBeginDrag={() => {
-            userScrolling.current = true;
-          }}
-          onScrollEndDrag={() => {
-            userScrolling.current = false;
-          }}
-          onMomentumScrollBegin={() => {
-            userScrolling.current = true;
-          }}
-          onMomentumScrollEnd={() => {
-            userScrolling.current = false;
-          }}
-          onScroll={(e) => {
-            // 只有用户自己拖动时才更新「贴底」意图；程序 scrollToEnd 的
-            // onScroll 不参与判断，否则大段内容滚不到底时会误关跟随。
-            if (!userScrolling.current) return;
-            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            const distance = contentSize.height - layoutMeasurement.height - contentOffset.y;
-            stick.current = distance < 80;
-          }}
-          scrollEventThrottle={100}
-          onContentSizeChange={() => {
-            // 首次进入直接落到最新消息：虚拟列表是分批测量的，单次 scrollToEnd
-            // 只能到当时的底部；进入后 2s 内每次尺寸变化都继续贴底。
-            if (Date.now() < initialScrollUntil.current) {
-              stick.current = true;
-              listRef.current?.scrollToEnd({ animated: false });
-              return;
-            }
-            if (!didInitialScroll.current && rows.length > 0) {
-              didInitialScroll.current = true;
-              initialScrollUntil.current = Date.now() + 2000;
-              stick.current = true;
-              listRef.current?.scrollToEnd({ animated: false });
-              return;
-            }
-            if (stick.current) listRef.current?.scrollToEnd({ animated: false });
-          }}
-          ListEmptyComponent={
-            <Text style={{ color: theme.textSecondary, textAlign: 'center', marginTop: 40 }}>
-              说点什么开始吧
-            </Text>
-          }
-          renderItem={({ item }) => (
-            <HistoryRowView
-              row={item}
-              theme={theme}
-              busy={running}
-              liveElapsedMs={elapsedMs}
-              sessionId={snap?.session?.id ?? id}
-              isLastAssistant={item.kind === 'assistant' && item.key === lastAssistantKey}
-              onCopy={copyRow}
-              onEdit={startEdit}
-              onDelete={deleteRow}
-              onFork={(row) => void forkRow(row)}
-              onRetry={() => void retryTurn()}
-              onPreviewImage={previewImageAt}
-              onOpenFile={openFileAt}
+          {/*
+            倒序 + inverted：offset 0 就是视觉底部 = 最新一条。
+            进入会话天然停在最新消息；新内容长在 offset 0，用户贴着底时直接可见，
+            上翻历史（offset > 0）后也不会被拽回——不需要首屏补滚、不需要贴底定时器。
+            这里刻意不挂 maintainVisibleContentPosition：本页不做「加载更早」分页，
+            而它会把新消息插入也当成锚点位移，反而压掉贴底时的自动跟随。
+          */}
+          {listRows.length === 0 ? (
+            // 空态不能走 ListEmptyComponent：inverted 会把它的内容翻过来。
+            // 外层撑满剩余高度，输入区仍然贴底。
+            <View style={styles.flex}>
+              <Text style={{ color: theme.textSecondary, textAlign: 'center', marginTop: 40 }}>
+                说点什么开始吧
+              </Text>
+            </View>
+          ) : (
+            <FlatList
+              ref={listRef}
+              data={listRows}
+              inverted
+              keyExtractor={(row) => row.key}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.listContent}
+              renderItem={({ item }) => (
+                <HistoryRowView
+                  row={item}
+                  theme={theme}
+                  busy={running}
+                  liveElapsedMs={elapsedMs}
+                  sessionId={snap?.session?.id ?? id}
+                  isLastAssistant={item.kind === 'assistant' && item.key === lastAssistantKey}
+                  onCopy={copyRow}
+                  onEdit={startEdit}
+                  onDelete={deleteRow}
+                  onFork={(row) => void forkRow(row)}
+                  onRetry={() => void retryTurn()}
+                  onPreviewImage={previewImageAt}
+                  onOpenFile={openFileAt}
+                />
+              )}
             />
           )}
-          />
+          {/* PendingCard 放进 Provider：计划正文里的本地文件链接交给工作区预览。 */}
+          {currentPending ? (
+            <PendingCard
+              key={currentPending.requestId}
+              pending={currentPending}
+              sessionId={snap?.session?.id ?? id}
+              theme={theme}
+              position={1}
+              total={orderedPendings.length}
+              onAnswered={() => onAnswered(currentPending.requestId)}
+            />
+          ) : null}
         </MarkdownFileLinkContext.Provider>
-
-        {currentPending ? (
-          <PendingCard
-            key={currentPending.requestId}
-            pending={currentPending}
-            sessionId={snap?.session?.id ?? id}
-            theme={theme}
-            position={1}
-            total={orderedPendings.length}
-            onAnswered={() => onAnswered(currentPending.requestId)}
-          />
-        ) : null}
 
         {running ? (
           <View style={[styles.runningBar, { borderTopColor: theme.border }]}>
@@ -3262,36 +3308,15 @@ function PendingCard({
   } else if (pending.kind === 'plan.approval') {
     const plan = payloadStringOf(pending.payload, 'plan');
     body = (
-      <View style={{ gap: 10 }}>
-        <Text style={{ color: theme.text, fontSize: 14, fontWeight: '600' }}>方案待批准</Text>
-        {plan ? (
-          <ScrollView style={{ maxHeight: 180 }}>
-            <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 19 }}>{plan}</Text>
-          </ScrollView>
-        ) : null}
-        <View style={styles.cardButtons}>
-          <View style={styles.flex}>
-            <PrimaryButton
-              label="批准"
-              disabled={busy}
-              theme={theme}
-              onPress={() =>
-                void run(() => client.respondPlanApproval(sessionId, pending.requestId, true))
-              }
-            />
-          </View>
-          <View style={styles.flex}>
-            <SecondaryButton
-              label="拒绝"
-              disabled={busy}
-              theme={theme}
-              onPress={() =>
-                void run(() => client.respondPlanApproval(sessionId, pending.requestId, false))
-              }
-            />
-          </View>
-        </View>
-      </View>
+      <PlanApprovalBody
+        plan={plan}
+        theme={theme}
+        busy={busy}
+        onStop={() => void client.interrupt(sessionId)}
+        onSubmit={(approved, reason) =>
+          void run(() => client.respondPlanApproval(sessionId, pending.requestId, approved, reason))
+        }
+      />
     );
   } else {
     const toolName = payloadStringOf(pending.payload, 'toolName');
@@ -3372,6 +3397,119 @@ function PendingCard({
       ) : null}
     </View>
   );
+}
+
+/**
+ * PlanApprovalBody 对齐 Web 端 PlanApprovalCard 的结构：
+ * 标题+说明 → Markdown 方案正文 → 底部「停止 / 提出修改意见 / 批准执行」。
+ * 拒绝时先展开输入框填修改意见，随拒绝一起提交给模型。
+ */
+function PlanApprovalBody({
+  plan,
+  theme,
+  busy,
+  onStop,
+  onSubmit,
+}: {
+  plan: string;
+  theme: Theme;
+  busy: boolean;
+  onStop: () => void;
+  onSubmit: (approved: boolean, reason?: string) => void;
+}) {
+  const [showReject, setShowReject] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={{ gap: 4 }}>
+        <Text style={{ color: theme.text, fontSize: 14, fontWeight: '600' }}>计划待确认</Text>
+        <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+          Agent 已制定执行步骤，请确认是否准许开始执行
+        </Text>
+      </View>
+
+      {plan ? (
+        <View style={[styles.planBody, { backgroundColor: theme.fillSecondary }]}>
+          <ScrollView nestedScrollEnabled style={styles.planScroll}>
+            <Markdown text={plan} theme={theme} />
+          </ScrollView>
+        </View>
+      ) : null}
+
+      {showReject ? (
+        <View style={[styles.planRejectInput, { borderColor: theme.border }]}>
+          <TextInput
+            autoFocus
+            value={rejectReason}
+            onChangeText={setRejectReason}
+            placeholder="说明需要调整的地方（提交继续）…"
+            placeholderTextColor={theme.textTertiary}
+            multiline
+            style={{ color: theme.text, fontSize: 13, padding: 0 }}
+          />
+        </View>
+      ) : null}
+
+      <View style={[styles.planFooter, { borderTopColor: theme.border }]}>
+        <View style={styles.planFooterLeft}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={onStop}
+            style={({ pressed }) => [styles.planGhostBtn, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Square size={13} color={theme.textSecondary} />
+            <Text style={{ color: theme.textSecondary, fontSize: 12 }}>停止</Text>
+          </Pressable>
+          {!showReject ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => setShowReject(true)}
+              style={({ pressed }) => [styles.planGhostBtn, { opacity: pressed ? 0.7 : 1 }]}
+            >
+              <Text style={{ color: theme.textSecondary, fontSize: 12 }}>提出修改意见</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        {showReject ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => onSubmit(false, rejectReason.trim() || undefined)}
+            style={({ pressed }) => [
+              styles.planSubmitBtn,
+              { backgroundColor: theme.primary, opacity: disabledOpacity(busy, pressed) },
+            ]}
+          >
+            <Text style={{ color: theme.onPrimary, fontSize: 13, fontWeight: '500' }}>
+              提交修改意见
+            </Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => onSubmit(true)}
+            style={({ pressed }) => [
+              styles.planSubmitBtn,
+              { backgroundColor: theme.primary, opacity: disabledOpacity(busy, pressed) },
+            ]}
+          >
+            <Text style={{ color: theme.onPrimary, fontSize: 13, fontWeight: '500' }}>
+              批准执行
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+/** disabledOpacity 统一主按钮的禁用/按压透明度。 */
+function disabledOpacity(disabled: boolean, pressed: boolean): number {
+  return disabled ? 0.4 : pressed ? 0.88 : 1;
 }
 
 interface QuestionItem {
@@ -3532,7 +3670,9 @@ const styles = StyleSheet.create({
   },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   title: { flex: 1, fontSize: 16, fontWeight: '600' },
-  listContent: { padding: 16, gap: 14, paddingBottom: 24 },
+  // inverted 列表用 scaleY 翻转内容，paddingTop/Bottom 的视觉位置也跟着互换：
+  // paddingTop 落在视觉底部（最新消息与输入区之间），paddingBottom 落在顶部。
+  listContent: { padding: 16, gap: 14, paddingTop: 24 },
   userRow: { alignItems: 'flex-end' },
   userBubble: { maxWidth: '82%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
   messageImages: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
@@ -3736,6 +3876,44 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   cardButtons: { flexDirection: 'row', gap: 10 },
+  planBody: {
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  planScroll: { maxHeight: 280 },
+  planRejectInput: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  planFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 2,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  planFooterLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  planGhostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  planSubmitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 32,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+  },
   optionRow: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 8,

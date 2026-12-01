@@ -62,6 +62,12 @@ type TurnUsageRecord struct {
 	ErrorSummary string `json:"errorSummary,omitempty"`
 	ErrorDetail  string `json:"errorDetail,omitempty"`
 	Retryable    bool   `json:"retryable,omitempty"`
+	// InterruptReason 是取消来源的可读标记（如 "desktop-stop-button"、"mobile-stop"、
+	// "automation-timeout"）。为什么必须落盘：所有取消路径最终都表现为 ctx 被取消，
+	// 事后只有一句 "turn interrupted by user"，无法区分是用户点停止、手机端操作、
+	// 自动化超时还是会话回收——排查「没打断却被中断」类问题时无据可查。
+	// omitempty 让成功轮次与旧记录保持原样，无需迁移。
+	InterruptReason string `json:"interruptReason,omitempty"`
 
 	// Estimated 表示至少一步没有拿到供应商 usage，token 由字符估算补齐。
 	// 聚合页据此标注「含估算值」，避免把估算当成账单数据。

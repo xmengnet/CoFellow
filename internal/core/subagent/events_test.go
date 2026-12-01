@@ -289,8 +289,19 @@ func TestSpawnRespectsLiveInstanceLimit(t *testing.T) {
 		t.Fatalf("expected limit error, got: %v", lastErr)
 	}
 
-	// 取消后名额必须归还：否则一次打满就永久不能派发。
+	// 父 ctx 取消不应影响后台子智能体：与原版 ZCode 的 detachParent 语义一致，
+	// 后台实例只随 StopTask / CancelAll 结束。
 	cancel()
+	time.Sleep(50 * time.Millisecond)
+	mgr.liveMu.Lock()
+	liveAfterParentCancel := mgr.live
+	mgr.liveMu.Unlock()
+	if liveAfterParentCancel != maxLiveInstances {
+		t.Fatalf("parent cancel released background slots: live=%d, want %d", liveAfterParentCancel, maxLiveInstances)
+	}
+
+	// 显式取消后名额必须归还：否则一次打满就永久不能派发。
+	mgr.CancelAll()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		mgr.liveMu.Lock()
@@ -301,7 +312,7 @@ func TestSpawnRespectsLiveInstanceLimit(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("live instance slots were not released after cancellation")
+	t.Fatal("live instance slots were not released after CancelAll")
 }
 
 // TestAddSinkSupportsMultipleSubscribers 验证多订阅：后注册者不再覆盖先注册者。

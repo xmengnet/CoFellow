@@ -301,3 +301,140 @@ func TestOnAskedWorksWithoutSink(t *testing.T) {
 		t.Fatal("onAsked was not called")
 	}
 }
+
+// settledOutcomes 返回收集到的 permission.settled 事件（与 asked 分开断言）。
+func settledEvents(s *captureSink) []types.TurnEvent {
+	var out []types.TurnEvent
+	for _, ev := range s.events() {
+		if ev.Kind == types.EventPermissionSettled {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// 答复后必须发出 permission.settled（answered），且 seq 晚于 asked。
+func TestAskPermission_SettledOnAnswer(t *testing.T) {
+	b, s := brokerWithSink()
+	done := make(chan struct{})
+	go func() {
+		_, _ = b.AskPermission(sinkCtx(s), askReq("sess_a", "bash"))
+		close(done)
+	}()
+
+	var id string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if p := b.Pending(); len(p) == 1 {
+			id = p[0].RequestID
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if id == "" {
+		t.Fatal("request was never registered")
+	}
+	if !b.RespondPermission(id, Decision{Kind: Allow}) {
+		t.Fatal("respond should succeed")
+	}
+	<-done
+
+	set := settledEvents(s)
+	if len(set) != 1 {
+		t.Fatalf("expected 1 permission.settled, got %d (%+v)", len(set), s.events())
+	}
+	var p types.InteractionSettledPayload
+	if err := set[0].DecodePayload(&p); err != nil {
+		t.Fatalf("decode settled payload: %v", err)
+	}
+	if p.RequestID != id || p.Outcome != types.SettleOutcomeAnswered || p.SessionID != "sess_a" {
+		t.Fatalf("settled payload mismatch: %+v", p)
+	}
+	evs := s.events()
+	if len(evs) != 2 || evs[0].Kind != types.EventPermissionAsked {
+		t.Fatalf("expected asked then settled, got %+v", evs)
+	}
+	if evs[0].Seq >= evs[1].Seq {
+		t.Fatalf("settled seq must follow asked: asked=%d settled=%d", evs[0].Seq, evs[1].Seq)
+	}
+}
+
+// 拒绝答复记为 declined；ctx 取消（停止轮次）记为 cancelled。
+func TestAskPermission_SettledOutcomeDenyAndCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deny   bool
+		cancel bool
+		want   string
+	}{
+		{name: "deny", deny: true, want: types.SettleOutcomeDeclined},
+		{name: "cancel", cancel: true, want: types.SettleOutcomeCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, s := brokerWithSink()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				_, _ = b.AskPermission(types.WithTurnSink(ctx, &types.SeqSink{OnEvent: s.Emit}), askReq("sess_a", "bash"))
+				close(done)
+			}()
+
+			var id string
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if p := b.Pending(); len(p) == 1 {
+					id = p[0].RequestID
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if id == "" {
+				t.Fatal("request was never registered")
+			}
+			if tc.cancel {
+				cancel()
+			} else if !b.RespondPermission(id, Decision{Kind: Deny}) {
+				t.Fatal("respond should succeed")
+			}
+			<-done
+
+			set := settledEvents(s)
+			if len(set) != 1 {
+				t.Fatalf("expected 1 permission.settled, got %d", len(set))
+			}
+			var p types.InteractionSettledPayload
+			if err := set[0].DecodePayload(&p); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if p.RequestID != id || p.Outcome != tc.want {
+				t.Fatalf("settled = %+v, want outcome %q", p, tc.want)
+			}
+		})
+	}
+}
+
+// 未被答复也不能凭空发 settled：请求仍在等待时事件表里只有 asked。
+func TestAskPermission_NoSettledWhilePending(t *testing.T) {
+	b, s := brokerWithSink()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		_, _ = b.AskPermission(types.WithTurnSink(ctx, &types.SeqSink{OnEvent: s.Emit}), askReq("sess_a", "bash"))
+		close(done)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(b.Pending()) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := settledEvents(s); len(got) != 0 {
+		t.Fatalf("pending request must not emit settled: %+v", got)
+	}
+	cancel()
+	<-done
+}

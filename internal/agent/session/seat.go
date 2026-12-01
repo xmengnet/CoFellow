@@ -97,8 +97,10 @@ type Seat struct {
 	// grants 是会话级授权（「本会话始终允许」+ 方案批准的 allowed_prompts）。
 	// 生命周期跟随 seat：不落盘、不跨 seat、不跨进程（规范 §4.1 已确认 A 方案）。
 	grants map[string]bool
-	// cancel 是当前轮次的取消函数；只有 running 时非 nil。
-	cancel context.CancelFunc
+	// cancel 是当前轮次的取消函数（WithCancelCause，可携带取消原因）；
+	// 只有 running 时非 nil。原因经 context.Cause 取出后落盘到
+	// TurnUsageRecord.InterruptReason，见 executor.go 的收尾。
+	cancel context.CancelCauseFunc
 	// activeRunner 是当前正在执行的轮次执行器；只有 running 时非 nil。
 	activeRunner TurnRunner
 }
@@ -442,7 +444,9 @@ func (s *Seat) FinishTurn(turnID string) bool {
 
 // SetCancel 登记当前轮次的取消函数（由执行侧在起跑前调用）。
 // 非 running 状态下的调用被忽略：没有轮次可取消。
-func (s *Seat) SetCancel(cancel context.CancelFunc) {
+// cancel 必须是 WithCancelCause 派生的：InterruptWithReason 依赖 context.Cause
+// 把取消来源带给收尾落盘。
+func (s *Seat) SetCancel(cancel context.CancelCauseFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != SeatRunning {
@@ -455,7 +459,7 @@ func (s *Seat) SetCancel(cancel context.CancelFunc) {
 //
 // 供 adapter 做「拒绝并停止本轮」这类需要拿到底层取消函数的动作。
 // 正常情况下应该用 Interrupt——它会检查 running 状态。
-func (s *Seat) CancelFunc() context.CancelFunc {
+func (s *Seat) CancelFunc() context.CancelCauseFunc {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != SeatRunning {
@@ -470,6 +474,16 @@ func (s *Seat) CancelFunc() context.CancelFunc {
 // （落盘半轮、追加中断标记、发 turn.finished{cancelled}）。
 // 提前置 idle 会让下一次 Submit 在上一轮尚未落盘时就起跑。
 func (s *Seat) Interrupt() bool {
+	return s.InterruptWithReason("")
+}
+
+// InterruptWithReason 取消当前轮次并登记取消来源。
+//
+// reason 是取消来源的可读标记（如 "desktop-stop-button"、"mobile-stop"），
+// 经 context.WithCancelCause 传给执行侧，最终落盘到
+// TurnUsageRecord.InterruptReason；传空串时退化为普通取消。
+// 返回 false 表示没有可取消的轮次。
+func (s *Seat) InterruptWithReason(reason string) bool {
 	s.mu.Lock()
 	cancel := s.cancel
 	running := s.state == SeatRunning
@@ -477,9 +491,36 @@ func (s *Seat) Interrupt() bool {
 	if !running || cancel == nil {
 		return false
 	}
-	cancel()
+	if reason != "" {
+		cancel(errors.New(reason))
+	} else {
+		cancel(nil)
+	}
 	return true
 }
+
+// 取消来源标记：InterruptWithReason / StopTurnWithReason 的 reason 取值。
+// 集中定义避免各调用点自造字符串，落盘后才能稳定检索。
+const (
+	// InterruptReasonDesktopStop 桌面端停止按钮或 /stop 命令。
+	InterruptReasonDesktopStop = "desktop-stop"
+	// InterruptReasonMobileStop 手机/Web 端的停止接口。
+	InterruptReasonMobileStop = "mobile-stop"
+	// InterruptReasonPermissionReject 审批卡「拒绝并停止本轮」。
+	InterruptReasonPermissionReject = "permission-reject"
+	// InterruptReasonStartNow 新提交以 StartNow 策略打断当前轮。
+	InterruptReasonStartNow = "start-now-submission"
+	// InterruptReasonSendQueuedNow 「立即发送」排队项时打断当前轮。
+	InterruptReasonSendQueuedNow = "send-queued-now"
+	// InterruptReasonSessionDropped 会话被删除/回收时打断在跑轮次。
+	InterruptReasonSessionDropped = "session-dropped"
+	// InterruptReasonShutdown 应用退出收尾。
+	InterruptReasonShutdown = "shutdown"
+	// InterruptReasonWaitCaller 同步等待方（ExecuteCancellable）的 ctx 结束。
+	InterruptReasonWaitCaller = "wait-caller-cancelled"
+	// InterruptReasonBuddyStop 伙伴（Buddy）停止任务轮次。
+	InterruptReasonBuddyStop = "buddy-stop"
+)
 
 // SetActiveRunner 设置当前正在执行的执行器（running 时登记，收尾置 nil）。
 func (s *Seat) SetActiveRunner(r TurnRunner) {

@@ -7,6 +7,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/core/plan"
@@ -60,8 +61,9 @@ func PlanCard(c *ui.Context, planContent string, status string, prompts []plan.A
 		if isExp && planContent != "" {
 			ui.Column(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
 				Border(1, tk.BorderSecondary).Children(func() {
-				display.Text(c, planContent, display.TextProps{FontSize: FontCaption}).
-					TextColor(tk.TextSecondary).Selectable()
+				// Markdown 渲染方案正文（与右侧面板 renderPlanView 同款），文本默认可选中复制
+				markdown.Markdown(c, planContent, markdown.MarkdownProps{Variant: markdown.Chat}).
+					TextColor(tk.TextSecondary)
 			})
 		}
 

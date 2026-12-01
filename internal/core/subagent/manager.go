@@ -189,8 +189,8 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		Name:         "explore",
 		Type:         TypeExplore,
 		Description:  "代码与文件探索只读子智能体，仅具备只读工具权限，杜绝副作用污染",
-		SystemPrompt: "You are an exploration subagent. Search and inspect the files or code thoroughly, synthesize your findings, and provide a clear structured summary without modifying any files.",
-		AllowedTools: []string{"read", "diff"},
+		SystemPrompt: "You are an exploration subagent. Search and inspect the files or code thoroughly, synthesize your findings, and provide a clear structured summary without modifying any files. Use glob for broad file pattern matching, grep for searching file contents, and bash only for read-only commands (ls, git status, git log, git diff, find, cat, head, tail). Prefer parallel tool calls for grepping and reading files.",
+		AllowedTools: []string{"read", "diff", "bash", "glob", "grep", "web_fetch", "WebSearch", "TodoWrite"},
 		Scope:        ScopeBuiltin,
 		Source:       SourceBuiltin,
 		Enabled:      true,
@@ -203,8 +203,8 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		Name:         "code-search",
 		Type:         TypeCodeSearch,
 		Description:  "代码符号与结构搜索子智能体",
-		SystemPrompt: "You are a code search subagent. Locate the target symbols, definitions, and references, and report exact file paths and line numbers.",
-		AllowedTools: []string{"read", "diff"},
+		SystemPrompt: "You are a code search subagent. Locate the target symbols, definitions, and references, and report exact file paths and line numbers. Use glob to find candidate files, grep to search symbols and references, and bash only for read-only commands (ls, git status, git log, git diff, find, cat, head, tail).",
+		AllowedTools: []string{"read", "diff", "bash", "glob", "grep"},
 		Scope:        ScopeBuiltin,
 		Source:       SourceBuiltin,
 		Enabled:      true,
@@ -434,9 +434,12 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	})
 
 	if opts.RunInBackground {
-		// 后台异步执行：ctx 必须与父级生命周期绑定且可被 StopTask 取消。
-		// 旧实现用 context.Background()，用户点「停止本轮」后子代理仍在后台改文件。
-		bgCtx, cancel := context.WithCancel(ctx)
+		// 后台异步执行：与原版 ZCode 的 detachParent 语义一致——
+		// 后台子智能体不随父 turn 结束或「停止本轮」而取消，只能通过
+		// StopTask（Cancel）或进程退出（CancelAll）显式停止。
+		// 旧实现绑定父 ctx，父 turn 一结束子代理就被误杀（活不过一轮）。
+		// WithoutCancel 保留父 ctx 的 values（trace、stream scope），只断开取消传播。
+		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		m.trackRunning(agentID, cancel)
 		bgCtx = types.WithStreamScope(bgCtx, agentID)
 		go func() {

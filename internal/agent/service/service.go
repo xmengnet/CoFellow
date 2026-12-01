@@ -72,6 +72,9 @@ type Deps struct {
 	// SetModeFor / SetModelFor 切换会话级权限档位与模型选择（宿主注入）。
 	SetModeFor  func(sessionID, mode string)
 	SetModelFor func(sessionID, providerID, modelID, reasoning string)
+	// CheckpointInterval 是轮次进行中的中途落盘间隔（<= 0 用默认值，
+	// 显式负数关闭）。见 agentsession.DefaultCheckpointInterval。
+	CheckpointInterval time.Duration
 }
 
 // Service 实现 Agent 服务层。并发安全。
@@ -124,6 +127,25 @@ func (s *Service) SetSubagentNotifications(src SubagentNotificationSource) {
 
 // Seats 暴露运行态注册表（宿主查询「谁在跑」用，与 UI 的 seat 视图同源）。
 func (s *Service) Seats() *agentsession.Registry { return s.deps.Seats }
+
+// checkpointInterval 决定本服务的中途落盘间隔。
+//
+// 三条规则：
+//   - 宿主显式给了正数 → 用它；
+//   - 显式负数 → 关闭（测试用，避免 ticker 干扰断言）；
+//   - 零值（未设置）→ 有存储时用默认值，没有存储时不落盘。
+func (s *Service) checkpointInterval() time.Duration {
+	if s.deps.CheckpointInterval < 0 {
+		return 0
+	}
+	if s.deps.CheckpointInterval > 0 {
+		return s.deps.CheckpointInterval
+	}
+	if s.deps.Store == nil {
+		return 0
+	}
+	return agentsession.DefaultCheckpointInterval
+}
 
 // Broker 暴露审批请求表（宿主接线 SetPermissionBroker 用）。
 func (s *Service) Broker() *permission.RequestBroker { return s.deps.Broker }

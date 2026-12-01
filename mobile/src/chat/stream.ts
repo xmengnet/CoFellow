@@ -43,6 +43,15 @@ export interface StreamState {
   settled: HistoryRow[];
   /** 事件里出现的待处理交互，与快照合并去重。 */
   pending: PendingInteraction[];
+  /**
+   * 每个 requestId 进入 pending 的**接收时刻**（毫秒，单调递增的本地时钟）。
+   *
+   * 用途只有一处：快照对账。快照的 pendingInteractions 是服务端实时状态，
+   * 但它是在「请求发出那一刻」取到的——快照在途期间新到的事件不能因为
+   * 「快照里没有」就被删掉，否则卡片会闪一下消失、随后又要等事件重放才回来。
+   * 对账时只丢「快照请求发起前就已经收到」的项。
+   */
+  pendingSeenAt: Record<string, number>;
   /** 最近一轮的失败原因；新一轮开始时清空。 */
   failure: TurnFailure | null;
 }
@@ -55,6 +64,7 @@ export function emptyStream(): StreamState {
     parts: [],
     settled: [],
     pending: [],
+    pendingSeenAt: {},
     failure: null,
   };
 }
@@ -94,13 +104,33 @@ export function streamText(state: StreamState): string {
  *
  * 交互请求（permission/question/plan）先处理：它们可能不属于任何一轮，
  * 被 turnId 过滤掉就会让用户永远看不到审批卡。
+ *
+ * asked → settled 成对消费：settled 按 RequestID 移除卡片，不依赖「当前显示」。
+ * 两者都在同一 (turnId, seq) 重放环里，重进页面重放整轮时
+ * asked → settled 自然抵消，已结算的旧卡片不会被当成新请求复活。
  */
 export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState {
+  if (ev.kind === 'permission.settled' || ev.kind === 'question.settled' || ev.kind === 'plan.approval.settled') {
+    const requestId = payloadString(ev.payload, 'requestId');
+    if (!requestId) return state;
+    if (!state.pending.some((p) => p.requestId === requestId)) return state;
+    const { [requestId]: _dropped, ...pendingSeenAt } = state.pendingSeenAt;
+    return {
+      ...state,
+      pending: state.pending.filter((p) => p.requestId !== requestId),
+      pendingSeenAt,
+    };
+  }
+
   if (ev.kind === 'permission.asked' || ev.kind === 'question.asked' || ev.kind === 'plan.approval.asked') {
     const pending = pendingFromEvent(ev);
     if (!pending) return state;
     if (state.pending.some((p) => p.requestId === pending.requestId)) return state;
-    return { ...state, pending: [...state.pending, pending] };
+    return {
+      ...state,
+      pending: [...state.pending, pending],
+      pendingSeenAt: { ...state.pendingSeenAt, [pending.requestId]: nextPendingStamp() },
+    };
   }
 
   const turnId = ev.turnId || state.turnId;
@@ -183,6 +213,7 @@ function beginTurn(state: StreamState, turnId: string): StreamState {
     parts: [],
     settled: carry ? [...state.settled, carry] : state.settled,
     pending: state.pending,
+    pendingSeenAt: state.pendingSeenAt,
     failure: null,
   };
 }
@@ -315,7 +346,66 @@ export function mergePending(
 
 /** markAnswered 答复成功后本地移除卡片，不等快照刷新。 */
 export function markAnswered(state: StreamState, requestId: string): StreamState {
-  return { ...state, pending: state.pending.filter((p) => p.requestId !== requestId) };
+  if (!state.pending.some((p) => p.requestId === requestId)) return state;
+  const { [requestId]: _dropped, ...pendingSeenAt } = state.pendingSeenAt;
+  return {
+    ...state,
+    pending: state.pending.filter((p) => p.requestId !== requestId),
+    pendingSeenAt,
+  };
+}
+
+/**
+ * nextPendingStamp 返回当前时刻作为「pending 项接收时间」的标记。
+ *
+ * 用单调递增的本地读数而不是数组下标/序号：对账要回答的是
+ * 「它是在快照请求之前还是之后到的」，必须能和 Date.now() 直接比较。
+ * 同毫秒内连续收到两条事件时自增 1，保证严格递增（不会出现两项同刻、
+ * 对账时被一起误判）。
+ */
+let lastPendingStamp = 0;
+export function nextPendingStamp(): number {
+  const now = Date.now();
+  lastPendingStamp = now > lastPendingStamp ? now : lastPendingStamp + 1;
+  return lastPendingStamp;
+}
+
+/**
+ * reconcilePending 用快照做权威对账（手机端打开会话 / 前后台切换 / 轮末刷新）。
+ *
+ * 规则：
+ *   - 快照返回的 pendingInteractions 是事实：快照里有的保留；
+ *   - 快照里**没有**的流式项，只有当它是在 `requestStartedAt` 之前收到的才丢弃
+ *     —— 快照在途期间新到的事件不能被误删（否则卡片会闪一下消失）；
+ *   - `requestStartedAt` ≤ 0 表示调用方没给出请求发起时刻：此时不删不确定项
+ *     （保守模式），结算交给 settled 事件与后续带时间戳的快照。
+ *
+ * 返回的 state.pending 仍是「事件侧」的投影；快照项由调用方在渲染时
+ * 与 mergePending 合并（保持既有的「快照在前」展示顺序）。
+ */
+export function reconcilePending(
+  state: StreamState,
+  snapshot: PendingInteraction[] | null | undefined,
+  requestStartedAt: number,
+): StreamState {
+  const known = new Set((snapshot ?? []).map((item) => item.requestId));
+  const keep: PendingInteraction[] = [];
+  const pendingSeenAt: Record<string, number> = {};
+  let changed = false;
+  for (const item of state.pending) {
+    const seenAt = state.pendingSeenAt[item.requestId] ?? 0;
+    const settleBeforeSnapshot = requestStartedAt > 0 && seenAt < requestStartedAt;
+    // 已知项一律保留（快照已确认它还在等）；只有「请求发出前就已收到、
+    // 快照里却没有」的项才判为已结算。
+    if (known.has(item.requestId) || !settleBeforeSnapshot) {
+      keep.push(item);
+      pendingSeenAt[item.requestId] = seenAt;
+    } else {
+      changed = true;
+    }
+  }
+  if (!changed) return state;
+  return { ...state, pending: keep, pendingSeenAt };
 }
 
 /**

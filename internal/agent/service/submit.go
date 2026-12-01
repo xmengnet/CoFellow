@@ -203,7 +203,7 @@ func (s *Service) ExecuteCancellable(ctx context.Context, in Submission) (TurnDo
 			s.mu.Unlock()
 		}
 		if seat != nil && turnID != "" && seat.TurnID() == turnID {
-			_ = seat.Interrupt()
+			_ = seat.InterruptWithReason(agentsession.InterruptReasonWaitCaller)
 		}
 		timer := time.NewTimer(2 * time.Second)
 		defer timer.Stop()
@@ -294,7 +294,7 @@ func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, 
 	// 取消记为 cancelled + interruptNotice（半轮保留），随后队首立即续发。
 	// 对 seat 永远按 Queue 提交：排队后的续发由 runTurn 的收尾负责。
 	if in.Delivery == agentsession.DeliveryStartNow {
-		_ = seat.Interrupt()
+		_ = seat.InterruptWithReason(agentsession.InterruptReasonStartNow)
 	}
 	turnID, serr := seat.Submit(agentsession.Submission{
 		SessionID:   in.SessionID,
@@ -371,7 +371,10 @@ func (s *Service) start(parent context.Context, rec *submissionRecord, seat *age
 		_ = s.deps.IdemStore.SetIdempotentTurn(rec.in.SessionID, rec.in.IdempotencyKey, turnID)
 	}
 
-	ctx, cancel := context.WithCancel(parent)
+	// WithCancelCause：取消时携带来源原因（谁触发了打断），轮次收尾经
+	// context.Cause 取出落盘到 TurnUsageRecord.InterruptReason——
+	// 否则所有取消路径事后都只剩一句 "turn interrupted by user"，无法排查。
+	ctx, cancel := context.WithCancelCause(parent)
 	seat.SetCancel(cancel)
 	if s.deps.OnStarted != nil {
 		s.deps.OnStarted(rec.in.SessionID, rec.in)
@@ -380,9 +383,10 @@ func (s *Service) start(parent context.Context, rec *submissionRecord, seat *age
 }
 
 // runTurn 执行一轮：装配 sink → 建 runner → seat.ExecuteTurn（含收尾落盘）→ 续发队首。
-func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *submissionRecord, seat *agentsession.Seat, turnID string) {
+func (s *Service) runTurn(ctx context.Context, cancel context.CancelCauseFunc, rec *submissionRecord, seat *agentsession.Seat, turnID string) {
 	sessionID := rec.in.SessionID
-	defer cancel()
+	// 正常收尾的 cancel 不带原因：中断原因只由 InterruptWithReason 等显式路径登记。
+	defer cancel(nil)
 
 	// 事件归属：sink 从 ctx 决定正文归属（P0 契约）。
 	// 事件经 hub 入环 + 扇出（远端订阅），同时走 OnEvent 本地快路径（宿主直渲染）。
@@ -567,6 +571,9 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		History:      activeHistory,
 		AutomationID: rec.in.AutomationID,
 		OffPeakID:    rec.in.OffPeakID,
+		// 中途检查点只在有真实存储时开启：纯内存模式（无 Store）没有可落的盘，
+		// 而测试桩通过负数显式关掉它，避免 ticker 干扰断言。
+		CheckpointInterval: s.checkpointInterval(),
 	})
 	if rec2 != nil && sess != nil {
 		rec2.ApplyTo(sess)
@@ -599,12 +606,19 @@ func messageDisplayText(display string, content types.ModelMessageContent) strin
 
 // Interrupt 请求停止某会话的当前轮次。只发取消信号；
 // 收尾（半轮落盘 + interruptNotice + cancelled 终态）由 ExecuteTurn 完成。
+// reason 是取消来源的可读标记，落盘到 TurnUsageRecord.InterruptReason 供事后排查。
 func (s *Service) Interrupt(sessionID string) error {
+	return s.InterruptWithReason(sessionID, "")
+}
+
+// InterruptWithReason 同 Interrupt，并登记取消来源（落盘到
+// TurnUsageRecord.InterruptReason，供事后排查「被谁中断」）。
+func (s *Service) InterruptWithReason(sessionID, reason string) error {
 	seat := s.deps.Seats.Get(sessionID)
 	if seat == nil {
 		return fmt.Errorf("no seat for session %q", sessionID)
 	}
-	if !seat.Interrupt() {
+	if !seat.InterruptWithReason(reason) {
 		return fmt.Errorf("session %q has no running turn", sessionID)
 	}
 	return nil
@@ -644,7 +658,7 @@ func (s *Service) CancelQueued(clientRef string) bool {
 // 在跑轮次的收尾照常走（落盘半轮），只是不再续发队列。
 func (s *Service) DropSession(sessionID string) {
 	if seat := s.deps.Seats.Get(sessionID); seat != nil {
-		_ = seat.Interrupt()
+		_ = seat.InterruptWithReason(agentsession.InterruptReasonSessionDropped)
 		seat.DrainQueue()
 	}
 	s.deps.Seats.Close(sessionID)

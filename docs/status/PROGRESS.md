@@ -45,6 +45,36 @@
 
 ---
 
+## 2026-12-01 关软件丢整轮输出、进会话不到底与会话秒开
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **轮次中途检查点落盘** | 新增 `agent/session/checkpoint.go`：轮次进行中每 10s（`DefaultCheckpointInterval`）把「轮次开始时的 transcript + 已产生增量」落盘，只写稳定前缀（`StablePrefix` 在未闭合 tool call 处截断，守住铁律 2），无新增不写；终态前先停检查点并等在途写入结束，`FinishTurnWith` 的全量覆盖写必然胜出。`TurnLoop.noteAdded` 补轮次内稳定 ID（`<turnID>_a<n>`）并由 `addedMu` 保护，中途快照与终态写出同一批消息身份 | `checkpoint_test.go` 3 例（无新增不写 / 悬空调用不落 / StablePrefix 截断） |
+| **退出前收尾在跑轮次** | 新增 `Service.ShutdownTurns(ctx)`：对所有 running seat 先暂停队列再发 `Interrupt`，轮询等到全部 idle；`cmd/app` 在 `App.Run` 返回后调用（5s 上限）。走停止按钮同一条路，半轮输出落盘并追加中断标记——此前托盘退出/✕/系统关窗直接结束进程，本轮输出全丢 | `shutdown_test.go` 2 例（中断并收敛 / 无轮次立即返回） |
+| **手机聊天列表倒序渲染** | `inverted` FlatList + `newestFirst`：offset 0 即最新一条，进入会话天然到底、新内容长在手指停留处、上翻不被拽回；删除首屏 2s 补滚与 80ms 流式补滚（倒序后不存在「估算没滚到底」这个失败模式）。空态移出 `ListEmptyComponent`，`paddingBottom` 改 `paddingTop`（scaleY 翻转） | `list-order.test.ts` 3 条；`vitest` 350 条、`tsc --noEmit` |
+| **手机会话秒开与按需刷新** | `load({cacheFirst:true})`：先渲染本地快照再联网替换，断线复用内存快照；回前台按 `snapshotIsFresh`（`messageCount` / `running` / `awaitingInteraction` 三项对账，不比 `updatedAt`——检查点每 10s 推一次会让它退化成每次都拉）判定，新鲜则只续订事件流。服务端快照分页仍未做 | `snapshot-freshness.test.ts` 6 条 |
+
+---
+
+## 2026-12-01 跨端交互结算：已答复的卡片不再挂在其他端
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **问题** | PC 答复「需要你确认」卡片（权限 / 澄清提问 / 方案审批）后，手机端同一会话的卡片一直不消失，重进、切前后台都清不掉，而轮次其实已经继续跑 | 用户截图（澄清提问）+ 复现路径 |
+| **根因** | ① 协议只有 `*.asked` 没有结算事件，桌面靠内核本地回调 `permission.RequestBroker.SetOnSettled` / plan 的 notify 收卡，**不进事件流**；② 手机/Web 归约只加不减；③ 重进页面时 `fromSeq=0` 整轮重放，旧 `asked` 又当新请求塞回 `pending`，之后没有任何路径能删掉 | 代码走查（`service.go:293` 的快照其实是对的） |
+| **内核** | 新增 `permission.settled` / `question.settled` / `plan.approval.settled`，payload `InteractionSettledPayload{requestId, sessionId, outcome, reason?}`，`outcome ∈ answered/declined/auto/cancelled`。统一在**等待函数退出处**发（`AskPermission`、`AskQuestionsOutcome`、`AwaitApproval` 的 defer），天然覆盖作答 / 忽略 / 超时自动继续 / ctx 取消（停止轮次）/ 离开计划模式；与 asked 同处 `(sessionId, turnId)` 事件环，经 TurnSink 盖 Seq，重放时按 seq 抵消 | `broker_test.go` 3 例、`plan/settled_test.go` 6 个子用例、`service/settled_replay_test.go`（快照清空 + 环内 asked→settled 且 seq 递增） |
+| **不放进关注流** | `service.isNotable` 不放行 settled（跨会话通知/角标只为「需要你处理」服务）；`notify.Notifier.HandleEvent` 只拿它撤掉已弹出的待办通知（答复可来自任一端） | `notable_test.go`、`notifier_test.go` 各补 1 例 |
+| **手机端** | `stream.ts` 消费三种 settled（按 `requestId` 删 `pending`）；`applySnapshot` 用快照做权威对账（新增 `pendingSeenAt` 接收时刻 + `reconcilePending`，只删「快照请求发起前收到、快照里没有」的项，在途新事件不误删）；页面在 settled 到达时同时摘快照与事件两份待办（卡片可能来自先到的快照），`settledRequests` 记住已结算 ID，晚到的旧快照不能把卡带回来 | 新增 9 条 vitest（settled 删除 / 重放不复活 / 对账不误删新事件），全量 341 条通过 |
+| **Web 端** | `useAppStore` 消费三种 settled 走既有 `removePendingInteraction`；`types/index.ts` 补事件类型；`api.ts` 注册 SSE 事件名（漏注册 = 事件静默丢弃） | `tsc -b` 通过（无 reducer 测试基建，靠类型 + 事件注册表） |
+| **安全语义不变** | `RespondPermission` / `SubmitAnswersByID` / `ApprovePlanByID` 仍按 RequestID 严格匹配，绝不投给「当前」等待者；本次只补通知性事件与客户端撤卡 | 既有按 ID 路由测试全绿 |
+| **验证** | `CGO_ENABLED=0 go build ./...`、`go vet ./...`、`go test ./internal/core/... ./internal/agent/... ./internal/webapi/ ./test/arch/`；mobile `tsc --noEmit` + vitest 341 条；web `tsc -b` | 全绿（未跑真机，见下） |
+| **未做 / 需要重编** | 手机端与 Web 端要看到撤卡，**桌面端必须用本次改动重编重启**（settled 事件由内核发出）；真机/浏览器手工验证（PC 作答 → 手机重进 / 停留）留待用户按验收清单跑 | 待验证 |
+
+协议文档同步：[web-api-spec-and-progress.md §3.3 事件字典](../web/web-api-spec-and-progress.md)、
+[kernel-ui-decoupling-spec.md §3 / §10.2](../kernel/kernel-ui-decoupling-spec.md)。
+
+---
+
 ## 2026-12-01 文件图标换成 Material Icon Theme 原色素材
 
 | 主题 | 变更 | 验证 |

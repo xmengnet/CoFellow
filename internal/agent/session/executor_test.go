@@ -120,3 +120,69 @@ func TestSeatExecuteTurnInterrupted(t *testing.T) {
 		t.Fatalf("expected seat to return to idle after interrupted turn")
 	}
 }
+
+// TestSeatExecuteTurnInterruptReasonPersisted 验证取消来源落盘：
+// InterruptWithReason 登记的来源经 WithCancelCause 随 ctx 传来，
+// 收尾时必须写进 Detail.InterruptReason；无标记取消保持空串不伪造来源。
+func TestSeatExecuteTurnInterruptReasonPersisted(t *testing.T) {
+	seat := NewSeat("sess_exec_reason")
+	_, _ = seat.Submit(Submission{SessionID: "sess_exec_reason"})
+
+	// runner 模拟「执行中 ctx 被取消」：返回取消错误，与真实 TurnLoop 一致。
+	runner := &mockRunner{err: errors.New("turn interrupted by user")}
+	repo := &fakeRepo{}
+	rec := &SessionRecord{ID: "sess_exec_reason"}
+
+	// 起跑后立刻带原因打断（模拟桌面停止按钮）。
+	ctx, cancel := context.WithCancelCause(context.Background())
+	seat.SetCancel(cancel)
+	_ = seat.InterruptWithReason(InterruptReasonDesktopStop)
+
+	out, err := seat.ExecuteTurn(ctx, TurnExecutionInput{
+		Runner:  runner,
+		Repo:    repo,
+		Record:  rec,
+		Content: types.NewTextContent("q"),
+	})
+	if err == nil {
+		t.Fatalf("expected interrupted err")
+	}
+	if out.Detail.Status != types.TurnUsageCancelled {
+		t.Fatalf("expected cancelled status, got %s", out.Detail.Status)
+	}
+	if out.Detail.InterruptReason != InterruptReasonDesktopStop {
+		t.Fatalf("expected interruptReason %q, got %q", InterruptReasonDesktopStop, out.Detail.InterruptReason)
+	}
+}
+
+// TestSeatExecuteTurnInterruptReasonEmptyWithoutMark 无标记取消（cancel(nil) 或
+// 父 ctx 自行取消）不伪造来源：InterruptReason 保持空串。
+func TestSeatExecuteTurnInterruptReasonEmptyWithoutMark(t *testing.T) {
+	seat := NewSeat("sess_exec_noreason")
+	_, _ = seat.Submit(Submission{SessionID: "sess_exec_noreason"})
+
+	runner := &mockRunner{err: errors.New("turn interrupted by user")}
+	repo := &fakeRepo{}
+	rec := &SessionRecord{ID: "sess_exec_noreason"}
+
+	// 无标记取消：cancel(nil)，与父 ctx 直接取消同语义。
+	ctx, cancel := context.WithCancelCause(context.Background())
+	seat.SetCancel(cancel)
+	cancel(nil)
+
+	out, err := seat.ExecuteTurn(ctx, TurnExecutionInput{
+		Runner:  runner,
+		Repo:    repo,
+		Record:  rec,
+		Content: types.NewTextContent("q"),
+	})
+	if err == nil {
+		t.Fatalf("expected interrupted err")
+	}
+	if out.Detail.Status != types.TurnUsageCancelled {
+		t.Fatalf("expected cancelled status, got %s", out.Detail.Status)
+	}
+	if out.Detail.InterruptReason != "" {
+		t.Fatalf("expected empty interruptReason without mark, got %q", out.Detail.InterruptReason)
+	}
+}

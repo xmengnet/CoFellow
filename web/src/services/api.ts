@@ -629,6 +629,10 @@ export const api = {
       'permission.asked',
       'question.asked',
       'plan.approval.asked',
+      // 交互结算：漏注册 = 已答复的卡片在页面上永远撤不掉。
+      'permission.settled',
+      'question.settled',
+      'plan.approval.settled',
       'subagent',
       'turn.finished',
       // 压缩提示：服务端以 context.compacted 作为自定义 SSE 事件名推送。

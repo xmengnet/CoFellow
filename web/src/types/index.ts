@@ -162,6 +162,11 @@ export type EventKind =
   | 'permission.asked'
   | 'question.asked'
   | 'plan.approval.asked'
+  // 交互结算：与 asked 成对出现，按 requestId 撤掉对应卡片。
+  // 缺这三个类型，Web 只能「加」不能「减」，PC 答复后卡片永远挂着。
+  | 'permission.settled'
+  | 'question.settled'
+  | 'plan.approval.settled'
   | 'turn.finished'
   // 上下文压缩提示：用户必须知道模型上下文被压缩过，
   // 否则会误以为「历史丢了 / 它忘了刚才说的话」。

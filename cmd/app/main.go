@@ -611,6 +611,18 @@ func main() {
 		log.Fatalf("MyGo App runtime error: %v", err)
 	}
 
+	// 退出前先把在跑的轮次收尾：否则本轮输出只存在 TurnLoop 的内存增量里，
+	// 进程一结束就丢（用户实测「关掉软件，最后那一整轮回答没了」）。
+	// 走 Interrupt 同一条路：TurnLoop 返回已产生的历史，seat 落盘半轮 +
+	// 中断标记，重启后能看到内容而不是空的提问。
+	if chatApp != nil && chatApp.Service != nil {
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+		if !chatApp.Service.ShutdownTurns(drainCtx) {
+			appLog.Info("turn.shutdown_timeout", "running turns did not settle before exit", logging.Fields{})
+		}
+		cancelDrain()
+	}
+
 	// Run 返回即进程即将结束：此前排队的后台写盘（项目偏好、侧栏状态）
 	// 可能还没落完，等它们写完再退出，避免最后一次改动丢失。
 	internalui.WaitBackgroundWrites()

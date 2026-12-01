@@ -46,7 +46,7 @@ func historyOf(n int) []types.ModelMessage {
 func TestFinishTurnSavesBeforeUsage(t *testing.T) {
 	seat := NewSeat("sess_a")
 	turnID, _ := seat.Submit(Submission{SessionID: "sess_a"})
-	seat.SetCancel(func() {})
+	seat.SetCancel(func(error) {})
 
 	repo := &fakeRepo{}
 	rec := &SessionRecord{ID: "sess_a"}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
@@ -18,6 +19,11 @@ type TurnExecutionInput struct {
 	History      []types.ModelMessage
 	AutomationID string
 	OffPeakID    string
+	// CheckpointInterval 是轮次进行中的中途落盘间隔；<= 0 时关闭。
+	//
+	// 有它，进程被强杀时只丢最近一个间隔内的输出；没有它，整轮输出只在
+	// 收尾时落盘，异常退出即整轮丢失（见 checkpoint.go 的说明）。
+	CheckpointInterval time.Duration
 }
 
 // ExecuteTurn 在当前 Seat 上执行一轮完整交互，由 Seat 作为唯一编排者与持久化写者：
@@ -66,8 +72,16 @@ func (s *Seat) ExecuteTurn(
 		history = in.Record.Messages
 	}
 
+	// 中途检查点：轮次进行中周期性把已产生的稳定前缀落盘。
+	// 必须在 FinishTurnWith 之前停掉并等在途写入结束，否则检查点可能
+	// 在终态覆盖写之后又写回一份不含 InterruptNotice 的旧快照。
+	stopCheckpoint, waitCheckpoint := checkpointLoop(in.CheckpointInterval, in.Record, in.Runner, in.Repo)
+
 	// 调度底层执行循环
 	newHistory, err := in.Runner.ExecuteTurnWithContent(ctx, in.Content, history)
+
+	stopCheckpoint()
+	waitCheckpoint()
 
 	status := types.TurnUsageCompleted
 	if err != nil {
@@ -91,6 +105,15 @@ func (s *Seat) ExecuteTurn(
 	// 退出原因在落盘前写进明细：FinishTurnWith 里的 RecordTurnUsage 是
 	// 这份记录唯一的持久化机会，事后再补就丢了一次写入。
 	ApplyTurnError(&out.Detail, err)
+	// 取消来源（谁触发了打断）经 WithCancelCause 随 ctx 传来：
+	// seat.InterruptWithReason / StopTurnWithReason 登记的来源标记在这里取出落盘。
+	// context.Cause 在无标记取消时返回 context.Canceled 本身——排除它，
+	// 没有显式标记时保持空串，不把「context canceled」伪造成来源。
+	if status == types.TurnUsageCancelled {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+			out.Detail.InterruptReason = cause.Error()
+		}
+	}
 
 	// 统一走 Seat 收尾：先写回会话、再落盘、再追加用量、最后置 Idle
 	s.FinishTurnWith(out, in.Record, in.Repo)

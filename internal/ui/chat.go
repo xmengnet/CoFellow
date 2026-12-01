@@ -1067,7 +1067,7 @@ func (app *ChatApp) runningCountLocked() int {
 
 // cancelForCurrentLocked 返回当前显示会话的轮次取消函数；没有在跑时返回 nil。
 // 调用方需持有 app.mu。
-func (app *ChatApp) cancelForCurrentLocked() context.CancelFunc {
+func (app *ChatApp) cancelForCurrentLocked() context.CancelCauseFunc {
 	if app.CurrentSession == nil {
 		return app.cancelForSessionLocked(anonymousTurnKey)
 	}
@@ -1083,7 +1083,7 @@ func (app *ChatApp) syncStreamingFlagsLocked() {
 
 // setRunningTurnLocked 声明「会话 sessionID 开始执行一轮」。
 // 调用方需持有 app.mu。
-func (app *ChatApp) setRunningTurnLocked(sessionID string, cancel context.CancelFunc) {
+func (app *ChatApp) setRunningTurnLocked(sessionID string, cancel context.CancelCauseFunc) {
 	key := sessionID
 	if key == "" {
 		// 无会话身份的轮次（无头测试）单独占一个槽，避免与真实会话互相覆盖。
@@ -2377,11 +2377,12 @@ func (app *ChatApp) StopCurrentTurn() {
 	// Stop 走 service：除了取消信号，还要暂停自动续发（原版 setAutoDrain(false)）。
 	// 只有本端确实有排队项时才暂停：内核队列可能还有手机端的提交，
 	// 那些项在桌面没有面板，暂停后用户找不到恢复入口。
-	if app.Service != nil && sessionID != "" && app.Service.StopTurn(sessionID, hasLocalQueue) {
+	if app.Service != nil && sessionID != "" &&
+		app.Service.StopTurnWithReason(sessionID, hasLocalQueue, agentsession.InterruptReasonDesktopStop) {
 		return
 	}
 	if cancel != nil {
-		cancel()
+		cancel(errors.New(agentsession.InterruptReasonDesktopStop))
 	}
 }
 

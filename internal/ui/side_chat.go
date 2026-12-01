@@ -318,7 +318,7 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 			if send.Clicked() {
 				if data.Streaming {
 					// 只停止本 tab 的 child，不影响主对话。
-					_ = app.Service.Interrupt(data.SessionID)
+					_ = app.Service.InterruptWithReason(data.SessionID, agentsession.InterruptReasonDesktopStop)
 				} else if text := strings.TrimSpace(data.Input); text != "" {
 					app.SubmitSideChatPrompt(tab, text)
 				}

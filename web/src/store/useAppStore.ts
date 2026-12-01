@@ -1051,6 +1051,16 @@ function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
       break;
     }
 
+    case 'permission.settled':
+    case 'question.settled':
+    case 'plan.approval.settled': {
+      // 交互结算：按 RequestID 撤卡，与答复来自哪一端无关
+      // （桌面答复后 Web 停在页面上也必须立刻消失，不能等重进页面）。
+      // 快照里若还带着这张卡（结算前取的），这次结算事件就是权威事实。
+      removePendingInteraction(event.payload.requestId, set, get);
+      break;
+    }
+
     case 'turn.finished': {
       // 结束本轮
       const finalMsg = get().streamingMessage;

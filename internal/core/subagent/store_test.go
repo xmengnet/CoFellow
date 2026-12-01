@@ -218,3 +218,44 @@ description: "工作区专用测试者"
 		t.Errorf("expected 4 specs after deletion, got %d", len(specs))
 	}
 }
+
+// TestStore_LoadAll_BuiltinSearchTools 锁定内置搜索类子智能体的工具面。
+//
+// 原版 ZCode 的 Explore 具备 Glob/Grep/Bash（只读命令）等检索能力；
+// 这里防止回归成只有 read/diff、导致探索类子智能体无法列目录或搜索。
+func TestStore_LoadAll_BuiltinSearchTools(t *testing.T) {
+	tempHome := t.TempDir()
+	tempWs := t.TempDir()
+	store := NewStore(tempHome, tempWs)
+
+	specs, err := store.LoadAll()
+	if err != nil {
+		t.Fatalf("failed to load specs: %v", err)
+	}
+
+	byName := make(map[string]SubagentSpec, len(specs))
+	for _, s := range specs {
+		byName[s.Name] = s
+	}
+
+	for _, name := range []string{"explore", "code-search"} {
+		spec, ok := byName[name]
+		if !ok {
+			t.Fatalf("builtin spec %q not found", name)
+		}
+		allowed := make(map[string]bool, len(spec.AllowedTools))
+		for _, tool := range spec.AllowedTools {
+			allowed[tool] = true
+		}
+		for _, want := range []string{"read", "glob", "grep", "bash"} {
+			if !allowed[want] {
+				t.Errorf("%s should allow %q, got %v", name, want, spec.AllowedTools)
+			}
+		}
+		for _, forbidden := range []string{"write", "edit"} {
+			if allowed[forbidden] {
+				t.Errorf("%s must not allow %q, got %v", name, forbidden, spec.AllowedTools)
+			}
+		}
+	}
+}

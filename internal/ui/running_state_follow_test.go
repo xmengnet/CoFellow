@@ -87,7 +87,7 @@ func TestStaleTeardownDoesNotClearNewTurn(t *testing.T) {
 	app, running, other := newAppWithSessions(t)
 
 	app.mu.Lock()
-	app.setRunningTurnLocked(other.ID, func() {})
+	app.setRunningTurnLocked(other.ID, func(error) {})
 	// 旧轮次（running）的 defer 迟到一步：它不该清掉 other 的归属。
 	app.clearRunningTurnLocked(running.ID)
 	owner := app.RunningSessionID
@@ -162,7 +162,7 @@ func TestAdmissionIsPerSession(t *testing.T) {
 
 	// 两个会话可以同时处于运行态。
 	app.mu.Lock()
-	app.setRunningTurnLocked(other.ID, func() {})
+	app.setRunningTurnLocked(other.ID, func(error) {})
 	count := app.runningCountLocked()
 	aRunning := app.isSessionRunningLocked(running.ID)
 	bRunning := app.isSessionRunningLocked(other.ID)
@@ -191,7 +191,7 @@ func TestQueueStaysPerSession(t *testing.T) {
 
 	// B 自己跑起来之后，再发才排队。
 	app.mu.Lock()
-	app.setRunningTurnLocked(other.ID, func() {})
+	app.setRunningTurnLocked(other.ID, func(error) {})
 	app.enqueuePromptLocked("ref_b2", "second in B", nil)
 	queued := app.queuedForCurrentLocked()
 	app.mu.Unlock()

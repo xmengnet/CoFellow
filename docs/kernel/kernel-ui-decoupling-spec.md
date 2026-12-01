@@ -121,6 +121,11 @@ const (
     EventPermissionAsked EventKind = "permission.asked" // payload: PermissionAskedPayload{RequestID, ToolName, Risk, Input, Reason}
     EventQuestionAsked EventKind = "question.asked" // payload: QuestionAskedPayload{RequestID, Questions}
     EventPlanApprovalAsked EventKind = "plan.approval.asked"
+    // 收口事件：与上面三个 asked 一一对应，按 RequestID 撤卡。
+    // 与 asked 同处一条 (sessionId, turnId) 事件环 → 重放时自然抵消。
+    EventPermissionSettled   EventKind = "permission.settled"   // payload: InteractionSettledPayload{RequestID, SessionID, Outcome, Reason}
+    EventQuestionSettled     EventKind = "question.settled"
+    EventPlanApprovalSettled EventKind = "plan.approval.settled"
     EventSubagent      EventKind = "subagent"       // payload: 现有 subagent.SubagentEvent 的结构镜像
     EventTurnFinished  EventKind = "turn.finished"  // payload: TurnFinishedPayload{Status, ErrTitle/Detail/Retryable, Usage, Breakdown}
 )
@@ -633,6 +638,16 @@ type CredentialStore interface { ... } // API Key 与配置分离，便于网关
 
 双通道说明：`OnAsked` 是嵌入式 UI 的本地快路径（无 sink 的直调/测试场景也出卡）；
 事件是远端订阅通道。展示态按 RequestID 键控，双通道幂等。
+
+**补充（2026-12-01 跨端结算）**：`OnSettled` 与 plan 的 notify 只服务嵌入式宿主，
+不进事件流，于是 PC 答复后手机/Web 收不到「这单结束了」，卡片只能加不能减。现在
+`permission.asked / question.asked / plan.approval.asked` 各有配套的
+`*.settled`（payload `InteractionSettledPayload{RequestID, SessionID, Outcome, Reason}`），
+在**等待函数退出处**统一发（`AskPermission` / `AskQuestionsOutcome` / `AwaitApproval`
+的 defer，天然覆盖作答 / 忽略 / 超时自动继续 / ctx 取消 / 离开计划模式），
+与 asked 同处一条事件环，重放按 seq 抵消。resolver 同步路径不发 asked，也不发 settled。
+settled **不是** notable 事件（`isNotable` 与 `notify.Decide` 都不放行），
+`notify.Notifier.HandleEvent` 只拿它撤掉对应通知。
 
 **实施记录**：`internal/core/permission/broker.go`（RequestBroker）、
 `internal/core/types/{events.go,request_id.go}`（三个 asked 负载 + `NewRequestID`）、

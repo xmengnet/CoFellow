@@ -309,6 +309,12 @@ type TurnLoop struct {
 	// 为什么需要它：模型请求里携带的历史会被 EnforceBudget 裁剪，
 	// 不能拿裁剪后的数组去覆盖会话 transcript（否则压缩即永久删除原文）。
 	// seat 只用这里的增量往 transcript 追加，投影由 Session.ActiveContext 单独维护。
+	//
+	// 由 addedMu 单独保护（而不是只靠 turnMu）：轮次进行中 seat 的检查点协程
+	// 会周期性读取它，把已产生的半轮落盘——进程被杀时不至于丢掉整轮输出。
+	// 锁顺序：turnMu → addedMu（轮次入口持 turnMu 写入，检查点只碰 addedMu）。
+	addedMu   sync.Mutex
+	addedSeq  int
 	turnAdded []types.ModelMessage
 
 	// compactBoundary 是本轮产生的压缩边界（如果有）。
@@ -674,7 +680,10 @@ func (l *TurnLoop) turnIDSnapshot() string {
 
 // resetTurnAdded 清空本轮新增消息的收集器（由 turnMu 串行保护）。
 func (l *TurnLoop) resetTurnAdded() {
+	l.addedMu.Lock()
 	l.turnAdded = nil
+	l.addedSeq = 0
+	l.addedMu.Unlock()
 	l.compactBoundary = nil
 	l.rapidRefillCount = 0
 	l.toolBatchSinceCompact = 0
@@ -688,15 +697,30 @@ func (l *TurnLoop) resetTurnAdded() {
 //
 // 只收「本轮新增」而不是整个请求历史：请求历史里可能混着 system 提示词
 // 与压缩裁剪后的投影，把它们写回 transcript 会污染完整历史。
+//
+// 这里补一个轮次内稳定的 ID：中途检查点落盘与终态覆盖写必须写出同一批
+// 消息 ID，否则「检查点已存半轮、终态再全量覆盖」会让消息身份漂移，
+// 压缩边界（按 ID 定位保留段）与编辑/删除的 sourceIndex 都会对不上。
 func (l *TurnLoop) noteAdded(msg types.ModelMessage) {
+	// 先取 ID（turnID 由 usageMu 保护），再进 addedMu：
+	// 顺序固定为 usageMu → addedMu，检查点只取 addedMu，不会形成环。
+	turnID := l.turnIDSnapshot()
+	l.addedMu.Lock()
+	defer l.addedMu.Unlock()
+	if msg.ID == "" {
+		msg.ID = fmt.Sprintf("%s_a%d", turnID, l.addedSeq)
+	}
+	l.addedSeq++
 	l.turnAdded = append(l.turnAdded, msg)
 }
 
 // TurnAddedMessages 返回本轮新产生的消息（不含调用方传入的历史）。
 //
-// 调用方只能在轮次结束后读取；返回值是副本，避免调用方 append 污染内部切片。
-// 中断轮同样包含已产生的内容——半轮输出不能丢。
+// 可在轮次进行中调用（seat 的中途检查点）：返回值是副本，
+// 避免调用方 append 污染内部切片。中断轮同样包含已产生的内容——半轮输出不能丢。
 func (l *TurnLoop) TurnAddedMessages() []types.ModelMessage {
+	l.addedMu.Lock()
+	defer l.addedMu.Unlock()
 	return append([]types.ModelMessage(nil), l.turnAdded...)
 }
 

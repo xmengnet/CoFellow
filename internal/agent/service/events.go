@@ -57,6 +57,10 @@ func newEventHub() *eventHub {
 // isNotable 判断事件是否值得跨会话关注（供通知/未读/角标）。
 //
 // 正文增量与工具事件是高频的，全局广播它们既浪费带宽，也超出通知语义。
+//
+// settled（permission/question/plan.approval）**不是**关注事件：它表示
+// 「这张卡已经不用管了」，跨会话广播它只会让前端为一条过期事实多做一次
+// 无效提醒/刷新。撤卡靠会话级订阅（重放环里 asked → settled 抵消）。
 func isNotable(kind types.EventKind) bool {
 	switch kind {
 	case types.EventTurnFinished, types.EventPermissionAsked,

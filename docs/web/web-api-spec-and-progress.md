@@ -416,6 +416,9 @@ interface TurnEvent {
 | `permission.asked` | `{ requestId: string, toolName: string, risk: string, reason: string, input: any }` | **阻塞型卡片**：弹出权限审批（见下文交互说明） |
 | `question.asked` | `{ requestId: string, questions: Array<{ question: string, header?: string, options?: any[] }> }` | **阻塞型卡片**：弹出 Agent 澄清提问选项或输入框 |
 | `plan.approval.asked` | `{ requestId: string, plan: string, allowedPrompts: any[] }` | **阻塞型卡片**：弹出实施方案确认与权限授权卡片 |
+| `permission.settled` | `{ requestId: string, sessionId: string, outcome: "answered"\|"declined"\|"auto"\|"cancelled", reason?: string }` | **撤卡**：按 `requestId` 从待办里移除。与 `permission.asked` 成对落在同一 `(sessionId, turnId)` 事件环，断线重放按 seq 顺序自然抵消（旧卡不复活） |
+| `question.settled` | 同上 | **撤卡**：澄清提问已作答 / 被忽略 / 超时自动继续 / 轮次被取消 |
+| `plan.approval.settled` | 同上 | **撤卡**：方案已批准 / 驳回 / 取消 |
 | `turn.finished` | `{ status: "completed"\|"error"\|"cancelled", usage?: any, errTitle?: string, errDetail?: string }` | 结束打字机状态，展示 Token 消耗或错误提示条 |
 
 ---

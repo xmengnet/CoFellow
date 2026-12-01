@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -195,7 +194,7 @@ func TestSeatInterruptOnlyCancels(t *testing.T) {
 	}
 
 	var cancelled int32
-	seat.SetCancel(func() { atomic.AddInt32(&cancelled, 1) })
+	seat.SetCancel(func(error) { atomic.AddInt32(&cancelled, 1) })
 	if !seat.Interrupt() {
 		t.Fatal("Interrupt should succeed once a cancel func is registered")
 	}
@@ -348,7 +347,7 @@ func TestRegistryCloseAllStopsNewSeats(t *testing.T) {
 func TestSeatSetCancelIgnoredWhenIdle(t *testing.T) {
 	seat := NewSeat("sess_a")
 	var called bool
-	seat.SetCancel(context.CancelFunc(func() { called = true }))
+	seat.SetCancel(func(error) { called = true })
 	if seat.Interrupt() {
 		t.Fatal("idle seat should not interrupt")
 	}

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/permission"
 )
 
@@ -130,7 +132,7 @@ func (app *ChatApp) settlePermissionDisplay(requestID string) {
 func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scope, reason string, stopTurn bool) {
 	app.mu.Lock()
 	state := app.PendingPermission
-	var cancel context.CancelFunc
+	var cancel context.CancelCauseFunc
 	if state != nil {
 		cancel = app.cancelForSessionLocked(state.SessionID)
 	}
@@ -151,7 +153,7 @@ func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scop
 		// 「拒绝并停止本轮」：先投递拒绝结果（保证 ToolResult 闭合），再取消 ctx。
 		// 取消的是**发起这次审批的会话**的轮次，而不是当前显示的会话——
 		// 用户可能在别处点到了这张卡。
-		cancel()
+		cancel(errors.New(agentsession.InterruptReasonPermissionReject))
 	}
 }
 
@@ -163,7 +165,7 @@ func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scop
 func (app *ChatApp) SubmitPermissionByID(requestID string, kind permission.Kind, scope permission.Scope, reason string, stopTurn bool) bool {
 	app.mu.Lock()
 	state := app.PendingPermissions[requestID]
-	var cancel context.CancelFunc
+	var cancel context.CancelCauseFunc
 	if state != nil {
 		cancel = app.cancelForSessionLocked(state.SessionID)
 	}
@@ -176,7 +178,7 @@ func (app *ChatApp) SubmitPermissionByID(requestID string, kind permission.Kind,
 	app.settlePermissionDisplay(requestID)
 
 	if stopTurn && cancel != nil {
-		cancel()
+		cancel(errors.New(agentsession.InterruptReasonPermissionReject))
 	}
 	return true
 }
@@ -393,7 +395,7 @@ func permissionRiskTagColor(risk permission.Risk) display.TagColor {
 //
 // 与 cancelForCurrentLocked 的区别：审批卡可能属于**别的**会话
 // （用户切换会话后旧卡还在），停止轮次必须停发起方，不是当前显示的那个。
-func (app *ChatApp) cancelForSessionLocked(sessionID string) context.CancelFunc {
+func (app *ChatApp) cancelForSessionLocked(sessionID string) context.CancelCauseFunc {
 	if app.Seats == nil {
 		return nil
 	}

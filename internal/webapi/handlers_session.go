@@ -472,7 +472,7 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 		PauseQueue bool `json:"pauseQueue"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if !s.service.StopTurn(id, req.PauseQueue) {
+	if !s.service.StopTurnWithReason(id, req.PauseQueue, agentsession.InterruptReasonMobileStop) {
 		writeError(w, http.StatusBadRequest, "当前没有正在执行的轮次")
 		return
 	}

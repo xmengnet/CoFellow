@@ -60,10 +60,18 @@ type Controller struct {
 	// 与「作答」和「超时自动继续」是三件不同的事：模型必须知道用户看过但没有回答，
 	// 而不是拿到一个空答案或一句「用户已作答」。
 	askDeclined bool
+	// askAborted 表示本批提问因离开计划模式/会话回收被强制解除等待。
+	// 它只影响 settled 事件的 outcome（cancelled），不参与工具层文案判定。
+	askAborted bool
 }
 
 // DefaultAskAutoContinueDelay 是提问自动继续的等待窗口（与原版一致：5 分钟）。
 const DefaultAskAutoContinueDelay = 5 * time.Minute
+
+// leavePlanModeAbortReason 是「退出计划模式 / 会话回收」强制解除审批等待时
+// 投递的 Reason。用常量而不是各写一遍字面量：AwaitApproval 要据此把
+// settled 事件的 outcome 归为 cancelled（而不是误记成用户驳回 declined）。
+const leavePlanModeAbortReason = "plan mode left before approval"
 
 // NewController 创建计划模式控制器
 func NewController() *Controller {
@@ -146,6 +154,9 @@ func (c *Controller) LeavePlanMode() {
 	c.askAutoResolved = false
 	if ch := c.answerCh; ch != nil {
 		c.answerCh = nil
+		// 标记「被强制解除」：等待方据此把 settled 事件的 outcome 记为 cancelled，
+		// 与用户主动忽略（declined）区分开。
+		c.askAborted = true
 		select {
 		case ch <- map[string]string{}:
 		default:
@@ -159,7 +170,7 @@ func (c *Controller) LeavePlanMode() {
 	if ch := c.approvalCh; ch != nil {
 		c.approvalCh = nil
 		select {
-		case ch <- Approval{Approved: false, Reason: "plan mode left before approval"}:
+		case ch <- Approval{Approved: false, Reason: leavePlanModeAbortReason}:
 		default:
 		}
 	}
@@ -293,10 +304,31 @@ func (c *Controller) AwaitApproval(ctx context.Context) (Approval, error) {
 		AllowedPrompts: allowedPromptPayloads(allowed),
 	})
 
+	// 收口事件：批准 / 驳回 / 取消（含 LeavePlanMode 的解除）都在这里统一发出。
+	// 只在这条阻塞路径注册——resolver 同步路径没有发 asked，也不该发 settled。
+	// 事件与 asked 同一 (sessionId, turnId) 序，远端重放时自然抵消，旧卡片不复活。
+	outcome := types.SettleOutcomeCancelled
+	defer func() {
+		types.EmitTurnEvent(ctx, types.EventPlanApprovalSettled, types.InteractionSettledPayload{
+			RequestID: requestID,
+			SessionID: sessionID,
+			Outcome:   outcome,
+		})
+	}()
+
 	select {
 	case approval := <-ch:
 		c.clearApproval()
 		c.applyGrants(approval, grantHandler)
+		switch {
+		case approval.Approved:
+			outcome = types.SettleOutcomeAnswered
+		case approval.Reason == leavePlanModeAbortReason:
+			// 不是用户驳回，而是计划模式被关闭/会话被回收导致的强制解除。
+			outcome = types.SettleOutcomeCancelled
+		default:
+			outcome = types.SettleOutcomeDeclined
+		}
 		return approval, nil
 	case <-ctx.Done():
 		// 取消后回到方案制定态：下一轮可以重新提交，不会卡在「无人等待的待审」。
@@ -525,6 +557,7 @@ func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Questi
 	c.askAutoSnoozed = false
 	c.askAutoResolved = false
 	c.askDeclined = false
+	c.askAborted = false
 	c.stopAskTimerLocked()
 	autoAt := time.Time{}
 	if c.askAutoContinue {
@@ -554,6 +587,18 @@ func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Questi
 	// 事件先于展示回调：远端订阅者与本地提问卡看到同一事实。
 	types.EmitTurnEvent(ctx, types.EventQuestionAsked, payload)
 
+	// 收口事件：作答 / 忽略 / 超时自动继续 / ctx 取消 / 离开计划模式，
+	// 五条退出路径都汇到这一个 defer。顺序上晚于 asked，Seq 继续单调；
+	// 远端重放整轮时 asked → settled 自然抵消，旧卡片不会复活。
+	settleOutcome := types.SettleOutcomeCancelled
+	defer func() {
+		types.EmitTurnEvent(ctx, types.EventQuestionSettled, types.InteractionSettledPayload{
+			RequestID: requestID,
+			SessionID: sessionID,
+			Outcome:   settleOutcome,
+		})
+	}()
+
 	// 先让 UI 看到提问卡，再进入阻塞等待。
 	if notify != nil {
 		notify()
@@ -577,8 +622,20 @@ func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Questi
 	}
 	autoResolved := c.askAutoResolved
 	declined := c.askDeclined
+	aborted := c.askAborted
 	notify = c.notify
 	c.mu.Unlock()
+	// settled 的 outcome 优先级：忽略 > 超时 > 强制解除 > 作答。
+	// 三条「非作答」路径互斥（前两者都会清掉 answerCh，aborted 只会发生在它仍在时）。
+	if aborted {
+		settleOutcome = types.SettleOutcomeCancelled
+	} else if declined {
+		settleOutcome = types.SettleOutcomeDeclined
+	} else if autoResolved {
+		settleOutcome = types.SettleOutcomeAuto
+	} else {
+		settleOutcome = types.SettleOutcomeAnswered
+	}
 	if notify != nil {
 		notify()
 	}

@@ -14,6 +14,7 @@ import (
 
 	"zcode-go/internal/agent"
 	agentservice "zcode-go/internal/agent/service"
+	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/project"
@@ -399,7 +400,7 @@ func (s *Service) Interrupt(ctx context.Context, buddyID string) error {
 	if err != nil {
 		return err
 	}
-	return s.agent.Interrupt(link.SessionID)
+	return s.agent.InterruptWithReason(link.SessionID, agentsession.InterruptReasonBuddyStop)
 }
 
 // Pause 暂停伙伴：置状态并停掉它所有会话的当前轮，历史与 Home 全保留。
@@ -436,11 +437,11 @@ func (s *Service) Resume(ctx context.Context, buddyID string) error {
 
 func (s *Service) interruptAll(ctx context.Context, buddyID string) {
 	if link, err := s.store.CanonicalLink(ctx, buddyID); err == nil {
-		_ = s.agent.Interrupt(link.SessionID)
+		_ = s.agent.InterruptWithReason(link.SessionID, agentsession.InterruptReasonBuddyStop)
 	}
 	if links, err := s.store.Links(ctx, buddyID, RoleDelegation); err == nil {
 		for _, l := range links {
-			_ = s.agent.Interrupt(l.SessionID)
+			_ = s.agent.InterruptWithReason(l.SessionID, agentsession.InterruptReasonBuddyStop)
 		}
 	}
 }

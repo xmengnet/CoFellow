@@ -23,7 +23,7 @@ func markSessionRunning(app *ChatApp, sess *session.Session) *session.Session {
 		sess = &session.Session{ID: "sess_test_running", Title: "running"}
 		app.CurrentSession = sess
 	}
-	app.setRunningTurnLocked(sess.ID, func() {})
+	app.setRunningTurnLocked(sess.ID, func(error) {})
 	return sess
 }
 

@@ -389,7 +389,7 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("target_session_id is required")
 	}
-	return s.agent.Interrupt(sessionID)
+	return s.agent.InterruptWithReason(sessionID, agentsession.InterruptReasonBuddyStop)
 }
 
 // Report 把任务结果发回伙伴主会话。

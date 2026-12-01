@@ -12,6 +12,8 @@ import {
   failureText,
   markAnswered,
   mergePending,
+  nextPendingStamp,
+  reconcilePending,
   settledCovered,
   streamApplyEvent,
   streamRows,
@@ -286,6 +288,106 @@ describe('streamApplyEvent', () => {
     s = streamApplyEvent(s, ev('turn.started'));
     s = streamApplyEvent(s, ev('text.delta', { text: '' }));
     expect(streamRows(s)).toHaveLength(0);
+  });
+});
+
+describe('交互结算事件', () => {
+  it('settled 按 requestId 移除 pending，三类都覆盖', () => {
+    let s = emptyStream();
+    s = streamApplyEvent(s, { kind: 'permission.asked', seq: 1, payload: { requestId: 'r1' } });
+    s = streamApplyEvent(s, { kind: 'question.asked', seq: 2, payload: { requestId: 'q1' } });
+    s = streamApplyEvent(s, { kind: 'plan.approval.asked', seq: 3, payload: { requestId: 'p1' } });
+    expect(s.pending).toHaveLength(3);
+
+    s = streamApplyEvent(s, { kind: 'permission.settled', seq: 4, payload: { requestId: 'r1' } });
+    s = streamApplyEvent(s, { kind: 'question.settled', seq: 5, payload: { requestId: 'q1', outcome: 'auto' } });
+    s = streamApplyEvent(s, { kind: 'plan.approval.settled', seq: 6, payload: { requestId: 'p1' } });
+    expect(s.pending).toHaveLength(0);
+    expect(s.pendingSeenAt).toEqual({});
+  });
+
+  it('settled 只删对应 ID：别的卡片不受影响', () => {
+    let s = emptyStream();
+    s = streamApplyEvent(s, { kind: 'permission.asked', seq: 1, payload: { requestId: 'r1' } });
+    s = streamApplyEvent(s, { kind: 'permission.asked', seq: 2, payload: { requestId: 'r2' } });
+    s = streamApplyEvent(s, { kind: 'permission.settled', seq: 3, payload: { requestId: 'r1' } });
+    expect(s.pending.map((p) => p.requestId)).toEqual(['r2']);
+  });
+
+  it('settled 在 asked 之前到达（乱序/重放缺口）时是无操作，不抛错', () => {
+    let s = emptyStream();
+    s = streamApplyEvent(s, { kind: 'permission.settled', seq: 1, payload: { requestId: 'r1' } });
+    expect(s.pending).toHaveLength(0);
+    // 缺 payload 的 settled 同样忽略（adapter 必须容忍畸形事件）。
+    s = streamApplyEvent(s, { kind: 'permission.settled', seq: 2, payload: {} });
+    expect(s.pending).toHaveLength(0);
+  });
+
+  it('重进页面重放整轮：asked → settled 抵消，旧卡片不复活', () => {
+    // 服务端从 fromSeq=0 重放整轮：先 asked 后 settled，两条都会到达。
+    let s = emptyStream();
+    s = streamApplyEvent(s, { kind: 'turn.started', turnId: 't1', seq: 1, payload: {} });
+    s = streamApplyEvent(s, { kind: 'question.asked', turnId: 't1', seq: 2, payload: { requestId: 'q1' } });
+    s = streamApplyEvent(s, { kind: 'question.settled', turnId: 't1', seq: 3, payload: { requestId: 'q1' } });
+    s = streamApplyEvent(s, { kind: 'text.delta', turnId: 't1', seq: 4, payload: { text: '继续执行' } });
+    expect(s.pending).toHaveLength(0);
+    // 正在跑的新提问仍然正常出卡。
+    s = streamApplyEvent(s, { kind: 'question.asked', turnId: 't1', seq: 5, payload: { requestId: 'q2' } });
+    expect(s.pending.map((p) => p.requestId)).toEqual(['q2']);
+  });
+});
+
+describe('reconcilePending', () => {
+  const snapshot: PendingInteraction[] = [{ kind: 'permission', requestId: 'keep' }];
+
+  it('请求发起前收到的项、快照里没有 → 丢弃（已结算）', () => {
+    const stamp = nextPendingStamp();
+    let s = emptyStream();
+    s = { ...s, pending: [{ kind: 'question', requestId: 'old' }], pendingSeenAt: { old: stamp } };
+    s = reconcilePending(s, snapshot, stamp + 1);
+    expect(s.pending).toHaveLength(0);
+  });
+
+  it('快照在途期间新到的项不被误删', () => {
+    const started = Date.now();
+    const late = nextPendingStamp();
+    let s = emptyStream();
+    s = { ...s, pending: [{ kind: 'question', requestId: 'fresh' }], pendingSeenAt: { fresh: late } };
+    // 新项晚于快照请求发起时刻：快照不可能包含它，不能删。
+    s = reconcilePending(s, [], started);
+    expect(s.pending.map((p) => p.requestId)).toEqual(['fresh']);
+  });
+
+  it('快照里仍存在的项一律保留（哪怕它是更早收到的）', () => {
+    const stamp = nextPendingStamp();
+    let s = emptyStream();
+    s = { ...s, pending: [{ kind: 'permission', requestId: 'keep' }], pendingSeenAt: { keep: stamp } };
+    s = reconcilePending(s, snapshot, stamp + 1);
+    expect(s.pending.map((p) => p.requestId)).toEqual(['keep']);
+  });
+
+  it('没给请求发起时刻时保守处理：不确定的项不删', () => {
+    const stamp = nextPendingStamp();
+    let s = emptyStream();
+    s = { ...s, pending: [{ kind: 'permission', requestId: 'x' }], pendingSeenAt: { x: stamp } };
+    s = reconcilePending(s, [], 0);
+    expect(s.pending.map((p) => p.requestId)).toEqual(['x']);
+  });
+
+  it('两种来源混合：只删确认已结算的旧项', () => {
+    const oldStamp = nextPendingStamp();
+    const newStamp = nextPendingStamp();
+    let s = emptyStream();
+    s = {
+      ...s,
+      pending: [
+        { kind: 'permission', requestId: 'spent' },
+        { kind: 'question', requestId: 'live' },
+      ],
+      pendingSeenAt: { spent: oldStamp, live: oldStamp },
+    };
+    s = reconcilePending(s, [{ kind: 'question', requestId: 'live' }], newStamp);
+    expect(s.pending.map((p) => p.requestId)).toEqual(['live']);
   });
 });
 

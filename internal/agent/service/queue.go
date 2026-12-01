@@ -78,7 +78,14 @@ func (s *Service) QueueHeld(clientRef string) bool {
 // StopTurn 停止当前轮。pauseQueue 由调用方按「本端是否还有可见的排队项」决定：
 // 内核队列可能包含其他端（手机）的提交，那些项在本端没有面板可展示，
 // 盲目暂停会让用户找不到恢复入口。
+// reason 是取消来源的可读标记，落盘到 TurnUsageRecord.InterruptReason 供事后排查。
 func (s *Service) StopTurn(sessionID string, pauseQueue bool) bool {
+	return s.StopTurnWithReason(sessionID, pauseQueue, "")
+}
+
+// StopTurnWithReason 同 StopTurn，并登记取消来源（落盘到
+// TurnUsageRecord.InterruptReason，供事后排查「被谁中断」）。
+func (s *Service) StopTurnWithReason(sessionID string, pauseQueue bool, reason string) bool {
 	if sessionID == "" {
 		return false
 	}
@@ -90,7 +97,7 @@ func (s *Service) StopTurn(sessionID string, pauseQueue bool) bool {
 	if pauseQueue && seat.QueueLen() > 0 {
 		seat.Pause()
 	}
-	seat.Interrupt()
+	seat.InterruptWithReason(reason)
 	return true
 }
 
@@ -136,7 +143,7 @@ func (s *Service) SendQueuedNow(clientRef string) bool {
 	}
 	if seat.State() == agentsession.SeatRunning {
 		// 打断只是发取消信号；收尾与续发由 runTurn 统一负责。
-		_ = seat.Interrupt()
+		_ = seat.InterruptWithReason(agentsession.InterruptReasonSendQueuedNow)
 		return true
 	}
 	return s.kickDrain(seat)
