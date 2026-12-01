@@ -1,15 +1,24 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   Switch,
   Text,
   View,
 } from 'react-native';
-import { Archive, Brain, ChartBar, Cpu, Palette, Plug, Smartphone, Sparkles } from 'lucide-react-native';
+import {
+  Archive,
+  Brain,
+  CalendarClock,
+  ChartBar,
+  Cpu,
+  Palette,
+  Plug,
+  Smartphone,
+  Sparkles,
+} from 'lucide-react-native';
 
 import { targetLabel } from '../../src/api/link';
 import {
@@ -27,8 +36,9 @@ import {
   SettingsSection,
 } from '../../src/settings/ui';
 import { useAppStore } from '../../src/store/app';
+import { SystemIcon } from '../../src/ui/system-icon';
 import { useTheme, type Theme } from '../../src/ui/theme';
-import { PrimaryButton, SecondaryButton } from '../../src/ui/components';
+import { SecondaryButton } from '../../src/ui/components';
 
 // 设置首页：设备与连接 + 各设置分组入口。
 //
@@ -44,11 +54,8 @@ export default function SettingsHomeScreen() {
   const connected = useAppStore((s) => s.online);
   const unpair = useAppStore((s) => s.unpair);
   const loadSystem = useAppStore((s) => s.loadSystem);
-  const refresh = useAppStore((s) => s.refreshSessions);
   const themeMode = usePreferencesStore((s) => s.themeMode);
 
-  const [busy, setBusy] = useState(false);
-  const [checked, setChecked] = useState(false);
   const [notifyOn, setNotifyOn] = useState(true);
 
   // 进入页面就刷新一次设备信息：用户很可能是刚在电脑上换过版本/改过名。
@@ -59,18 +66,6 @@ export default function SettingsHomeScreen() {
   useEffect(() => {
     void getNotificationsEnabled().then(setNotifyOn);
   }, []);
-
-  const reconnect = useCallback(async () => {
-    setBusy(true);
-    try {
-      await useAppStore.getState().hydrate();
-      await refresh();
-      await loadSystem();
-      setChecked(true);
-    } finally {
-      setBusy(false);
-    }
-  }, [refresh, loadSystem]);
 
   const name = system?.hostname?.trim();
   const version = system?.version?.trim();
@@ -85,6 +80,10 @@ export default function SettingsHomeScreen() {
           online={online}
           pending={status === 'pending'}
           version={version || '桌面端需更新后才能读取'}
+          osId={system?.osId}
+          os={system?.os}
+          osName={system?.osName}
+          arch={system?.arch}
           targetLabelText={target ? targetLabel(target) : '未配对'}
           address={target ? target.base : '—'}
           workspace={system?.workspacePath || '—'}
@@ -145,6 +144,13 @@ export default function SettingsHomeScreen() {
           right={<Brain color={theme.textTertiary} size={18} />}
           onPress={() => router.push('/settings/memory')}
         />
+        <SettingsDivider />
+        <SettingsRow
+          label="自动化"
+          description="查看定时任务、暂停/恢复、立即运行与历史"
+          right={<CalendarClock color={theme.textTertiary} size={18} />}
+          onPress={() => router.push('/settings/automations')}
+        />
       </SettingsSection>
 
       <SettingsSection title="数据">
@@ -164,19 +170,8 @@ export default function SettingsHomeScreen() {
       </SettingsSection>
 
       <View style={{ gap: 10 }}>
-        <PrimaryButton
-          label={busy ? '检查中…' : '重新连接并刷新'}
-          onPress={() => void reconnect()}
-          disabled={busy}
-          theme={theme}
-        />
-        {busy ? <ActivityIndicator color={theme.textTertiary} /> : null}
-        {checked && !busy ? (
-          <Text style={{ color: theme.textTertiary, fontSize: 12, textAlign: 'center' }}>
-            已重新检查连接
-          </Text>
-        ) : null}
-
+        {/* 断线只由根布局的全局气泡表达（与首页同一套），这里不再放第二套
+            「重新连接并刷新」按钮和成功文案，避免同一个状态两处不同样式。 */}
         <SecondaryButton
           label="换一台电脑（重新配对）"
           onPress={() => {
@@ -199,6 +194,10 @@ function DeviceCard({
   online,
   pending,
   version,
+  osId,
+  os,
+  osName,
+  arch,
   targetLabelText,
   address,
   workspace,
@@ -208,6 +207,10 @@ function DeviceCard({
   online: boolean;
   pending: boolean;
   version: string;
+  osId?: string;
+  os?: string;
+  osName?: string;
+  arch?: string;
   targetLabelText: string;
   address: string;
   workspace: string;
@@ -216,7 +219,11 @@ function DeviceCard({
     <View style={{ padding: 14, gap: 10 }}>
       <View style={styles.cardHead}>
         <View style={[styles.deviceIcon, { borderColor: theme.border }]}>
-          <Smartphone color={theme.textSecondary} size={20} />
+          {osId ? (
+            <SystemIcon osId={osId} platform={os} theme={theme} size={24} />
+          ) : (
+            <Smartphone color={theme.textSecondary} size={20} />
+          )}
         </View>
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={{ color: theme.text, fontSize: 18, fontWeight: '600' }}>
@@ -242,6 +249,12 @@ function DeviceCard({
 
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
+      <InfoRow
+        label="系统"
+        value={[osName, arch].filter(Boolean).join(' · ') || '—'}
+        theme={theme}
+        numberOfLines={1}
+      />
       <InfoRow label="软件版本" value={version} theme={theme} />
       <InfoRow label="连接方式" value={targetLabelText} theme={theme} />
       <InfoRow label="地址" value={address} theme={theme} numberOfLines={1} />

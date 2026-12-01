@@ -52,6 +52,16 @@ type Manager struct {
 	// liveMu/live 是同时存活（pending/running）的实例计数，用于实例上限。
 	liveMu sync.Mutex
 	live   int
+	// alwaysBackground 决定 Agent 工具是否隐藏 run_in_background 并强制后台。
+	// 由 Runtime 按 App 设置注入；默认 false 只影响直接构造 Manager 的内核测试。
+	alwaysBackground bool
+	// notifyMu 保护父会话的完成通知队列。队列只在内存中：子代理进程
+	// 完成才产生通知，跨进程重启没有可恢复的后台实例。
+	notifyMu      sync.Mutex
+	notifications map[string][]string
+	// backgroundWake 在队列新增通知时唤醒父会话（Runtime → Service）。
+	// 回调在 Manager 锁外调用；实现方必须自行异步化，不能长阻塞。
+	backgroundWake func(sessionID string)
 }
 
 // SetPermission 注入父级权限判定与审批器；子代理循环会带上它们。
@@ -152,11 +162,12 @@ func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec) string {
 // NewManager 创建子智能体管理器并注册默认规格
 func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager {
 	m := &Manager{
-		specs:        make(map[SubagentType]SubagentSpec),
-		instances:    make(map[string]*SubagentInstance),
-		baseRegistry: baseReg,
-		modelClient:  modelClient,
-		running:      make(map[string]context.CancelFunc),
+		specs:         make(map[SubagentType]SubagentSpec),
+		instances:     make(map[string]*SubagentInstance),
+		baseRegistry:  baseReg,
+		modelClient:   modelClient,
+		running:       make(map[string]context.CancelFunc),
+		notifications: make(map[string][]string),
 	}
 
 	// 注册默认子智能体规格
@@ -368,14 +379,16 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	}
 
 	inst := &SubagentInstance{
-		ID:           agentID,
-		Type:         spec.Type,
-		Description:  opts.Description,
-		Status:       StatusPending,
-		Prompt:       opts.Prompt,
-		CreatedAt:    time.Now(),
-		doneChan:     make(chan struct{}),
-		ParentCallID: opts.ParentCallID,
+		ID:               agentID,
+		Type:             spec.Type,
+		Description:      opts.Description,
+		Status:           StatusPending,
+		Prompt:           opts.Prompt,
+		CreatedAt:        time.Now(),
+		doneChan:         make(chan struct{}),
+		ParentCallID:     opts.ParentCallID,
+		ParentSessionID:  opts.ParentSessionID,
+		NotifyOnComplete: opts.NotifyOnComplete,
 	}
 
 	// 初始系统消息注入：基础规格提示词 + 用户级默认指令。
@@ -428,13 +441,13 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		bgCtx = types.WithStreamScope(bgCtx, agentID)
 		go func() {
 			defer m.untrackRunning(agentID)
-			m.runInstance(bgCtx, inst, opts.Prompt, childLoop)
+			m.runInstance(bgCtx, inst, opts.Prompt, childLoop, opts.NotifyOnComplete)
 		}()
 		return inst, nil
 	}
 
 	// 同步执行
-	m.runInstance(types.WithStreamScope(ctx, agentID), inst, opts.Prompt, childLoop)
+	m.runInstance(types.WithStreamScope(ctx, agentID), inst, opts.Prompt, childLoop, false)
 	return inst, nil
 }
 
@@ -622,7 +635,7 @@ func (m *Manager) CancelAll() int {
 //  1. 先把状态改成终态并释放存活名额；
 //  2. 再发 Finished 事件（订阅方读到的 Status 与事件一致）；
 //  3. 最后关闭 doneChan——等待方被唤醒时状态一定已落定。
-func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, prompt string, childLoop *loop.TurnLoop) {
+func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, prompt string, childLoop *loop.TurnLoop, notifyOnComplete bool) {
 	inst.mu.Lock()
 	inst.Status = StatusRunning
 	inst.mu.Unlock()
@@ -655,6 +668,7 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	now := time.Now()
 	inst.FinishedAt = &now
 	parentCallID := inst.ParentCallID
+	parentSessionID := inst.ParentSessionID
 	agentID := inst.ID
 	subType := inst.Type
 	desc := inst.Description
@@ -674,6 +688,14 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 		Err:          errText,
 		Status:       status,
 	})
+	// 后台完成通知：父会话正忙时由下一次模型步取走；空闲时唤醒一个新回合。
+	// 用户停止本轮/应用退出会取消子代理 ctx：这是「不继续」的明确意图，
+	// 不能再凭空起一个回合去处理失败结果。
+	notify := notifyOnComplete && parentSessionID != "" && !isCanceledSubagentRun(err)
+	if notify {
+		m.enqueueBackgroundNotification(parentSessionID,
+			formatSubagentNotification(agentID, status, desc, report, errText))
+	}
 	close(doneChan)
 	m.pruneInstances()
 }
@@ -730,7 +752,7 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		Status:       StatusRunning,
 	})
 
-	m.runInstance(types.WithStreamScope(ctx, agentID), inst, message, childLoop)
+	m.runInstance(types.WithStreamScope(ctx, agentID), inst, message, childLoop, false)
 
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()

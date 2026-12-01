@@ -141,6 +141,8 @@ func (s *Store) initDB() error {
 		project_id TEXT NOT NULL DEFAULT '',
 		session_id TEXT NOT NULL DEFAULT '',
 		origin_session_id TEXT NOT NULL DEFAULT '',
+		execution_scope TEXT NOT NULL DEFAULT '',
+		template TEXT NOT NULL DEFAULT '',
 		timeout_minutes INTEGER NOT NULL DEFAULT 0,
 		payload_json TEXT NOT NULL DEFAULT '{}',
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -233,6 +235,8 @@ func (s *Store) initDB() error {
 		"ALTER TABLE automations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE automations ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE automations ADD COLUMN origin_session_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE automations ADD COLUMN execution_scope TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE automations ADD COLUMN template TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE automations ADD COLUMN timeout_minutes INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE off_peak_tasks ADD COLUMN project_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE automations ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -499,6 +503,25 @@ func (s *Store) ListByWorkspace(workspacePath string) []*Automation {
 	return list
 }
 
+// ListByOriginSession 返回某个会话创建的定时任务（含其它工作区）。
+//
+// 助手创建跨项目任务后，CronList 只在当前工作区找会「看不见」它；
+// 这个查询让创建者至少能读到自己的任务（更新/删除仍按工作区授权）。
+func (s *Store) ListByOriginSession(sessionID string) []*Automation {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	all := s.List()
+	out := make([]*Automation, 0, len(all))
+	for _, a := range all {
+		if a != nil && a.OriginSessionID == sessionID {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // TryAcquireOrRenewLease 使用 SQLite 租约保证同一数据目录只有一个进程运行调度循环。
 func (s *Store) TryAcquireOrRenewLease(ownerID string, now time.Time, ttl time.Duration) (bool, error) {
 	if ownerID == "" {
@@ -562,7 +585,8 @@ SELECT
 	enabled, status, next_run_at_ms, last_run_at_ms, running, claimed_at_ms,
 	dispatch_status, dispatch_attempts, retry_at_ms, last_output, last_error,
 	permission_mode, model_selection_json, workspace_path, project_id,
-	session_id, origin_session_id, timeout_minutes, created_at_ms, updated_at_ms
+	session_id, origin_session_id, execution_scope, template, timeout_minutes,
+	created_at_ms, updated_at_ms
 FROM automations`
 
 type rowScanner interface {
@@ -593,7 +617,8 @@ func scanAutomationRow(s rowScanner) (*Automation, error) {
 		&enabledInt, &statusStr, &nextRunMs, &lastRunMs, &runningInt, &claimedAtMs,
 		&dispatchStr, &a.DispatchAttempts, &retryAtMs, &a.LastOutput, &a.LastError,
 		&a.PermissionMode, &modelJSON, &a.WorkspacePath, &a.ProjectID,
-		&a.SessionID, &a.OriginSessionID, &a.TimeoutMinutes, &createdAtMs, &updatedAtMs,
+		&a.SessionID, &a.OriginSessionID, &a.ExecutionScope, &a.Template,
+		&a.TimeoutMinutes, &createdAtMs, &updatedAtMs,
 	)
 	if err != nil {
 		return nil, err
@@ -708,8 +733,8 @@ func upsertAutomationExec(ctx context.Context, q sqlExecer, a *Automation) error
 		enabled, status, next_run_at_ms, last_run_at_ms, running, claimed_at_ms,
 		dispatch_status, dispatch_attempts, retry_at_ms, last_output, last_error,
 		permission_mode, model_selection_json, workspace_path, project_id,
-		session_id, origin_session_id, timeout_minutes, payload_json,
-		created_at, updated_at, created_at_ms, updated_at_ms
+		session_id, origin_session_id, execution_scope, template, timeout_minutes,
+		payload_json, created_at, updated_at, created_at_ms, updated_at_ms
 	) VALUES (
 		?, ?, ?, ?, ?, ?, ?,
 		?, ?, ?, ?, ?,
@@ -717,6 +742,7 @@ func upsertAutomationExec(ctx context.Context, q sqlExecer, a *Automation) error
 		?, ?, ?, ?, ?,
 		?, ?, ?, ?,
 		?, ?, ?, ?,
+		?, ?,
 		?, ?, ?, ?
 	)
 	ON CONFLICT(id) DO UPDATE SET
@@ -748,6 +774,8 @@ func upsertAutomationExec(ctx context.Context, q sqlExecer, a *Automation) error
 		project_id = excluded.project_id,
 		session_id = excluded.session_id,
 		origin_session_id = excluded.origin_session_id,
+		execution_scope = excluded.execution_scope,
+		template = excluded.template,
 		timeout_minutes = excluded.timeout_minutes,
 		payload_json = excluded.payload_json,
 		updated_at = excluded.updated_at,
@@ -758,7 +786,8 @@ func upsertAutomationExec(ctx context.Context, q sqlExecer, a *Automation) error
 		enabledInt, string(a.Status), nextRunMs, lastRunMs, runningInt, claimedAtMs,
 		string(a.DispatchStatus), a.DispatchAttempts, retryAtMs, a.LastOutput, a.LastError,
 		a.PermissionMode, modelJSON, a.WorkspacePath, a.ProjectID,
-		a.SessionID, a.OriginSessionID, a.TimeoutMinutes, string(payloadBytes),
+		a.SessionID, a.OriginSessionID, a.ExecutionScope, a.Template,
+		a.TimeoutMinutes, string(payloadBytes),
 		a.CreatedAt, a.UpdatedAt, createdMs, updatedMs,
 	)
 	return err

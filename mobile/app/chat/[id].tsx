@@ -8,6 +8,7 @@ import {
   Alert,
   AppState,
   FlatList,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -29,6 +30,7 @@ import {
   FileDiff,
   FileText,
   Folder,
+  GitFork,
   GitGraph,
   Hand,
   Image as ImageIcon,
@@ -45,6 +47,7 @@ import {
   Users,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react-native';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -54,16 +57,46 @@ import { subscribeSessionEvents, type SessionStream } from '../../src/api/sse';
 import {
   messageText,
   type AttachmentMeta,
+  type ContentImage,
+  type MessageAttachment,
   type ModelsResponse,
   type PendingInteraction,
+  type PluginCommandItem,
+  type QueueResponse,
+  type SkillItem,
   type Snapshot,
+  type WorkspaceFileEntry,
 } from '../../src/api/types';
+import {
+  filesToCandidates,
+  filterAppCommands,
+  filterPluginCommands,
+  filterSessions,
+  filterSkills,
+  parseAppCommand,
+} from '../../src/chat/composer-candidates';
+import {
+  applyCandidate,
+  scanTokens,
+  tokenAt,
+  type ComposerToken,
+} from '../../src/chat/composer-trigger';
 import { buildHistory, formatWorkDuration, type HistoryRow, type ToolView } from '../../src/chat/history';
-import { Markdown } from '../../src/chat/markdown';
+import { buddyProjectIds, canonicalIds } from '../../src/chat/buddies';
+import { ArtifactStrip } from '../../src/chat/artifact-strip';
+import { BashCard } from '../../src/chat/bash-card';
+import { isBashTool } from '../../src/chat/bash';
+import { diffStats, isUnifiedDiffText } from '../../src/chat/diff';
+import { DiffView } from '../../src/chat/diff-view';
+import { FileViewer, type FileViewerTab } from '../../src/chat/file-viewer';
+import { localPathFromHref } from '../../src/chat/file-links';
+import { ImageViewer } from '../../src/chat/image-viewer';
+import { Markdown, MarkdownFileLinkContext } from '../../src/chat/markdown';
 import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
 import { ProjectSheet } from '../../src/chat/project-sheet';
 import { deriveTitle } from '../../src/chat/session-title';
+import { formatMessageTime } from '../../src/chat/time';
 import { breakdownRows, formatTokenCount, sessionContextUsage } from '../../src/chat/context-usage';
 import {
   currentTurnFileChanges,
@@ -98,6 +131,11 @@ import { usePreferencesStore } from '../../src/settings/preferences';
 import { loadSnapshotCache, saveSnapshotCache } from '../../src/storage/cache';
 import { useTheme, type Theme } from '../../src/ui/theme';
 import { ErrorNote, PrimaryButton, SecondaryButton, Spinner } from '../../src/ui/components';
+import {
+  ComposerPanel,
+  type ComposerRow,
+  type ComposerSection,
+} from '../../src/ui/composer-panel';
 import { PromptSheet, InfoSheet, MenuSheet, type MenuAction } from '../../src/ui/sheets';
 import {
   clearSessionNotification,
@@ -136,6 +174,8 @@ export default function ChatScreen() {
   const theme = useTheme();
   const client = useAppStore((s) => s.client);
   const projects = useAppStore((s) => s.projects);
+  const buddies = useAppStore((s) => s.buddies);
+  const listSessions = useAppStore((s) => s.sessions);
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStream);
@@ -147,7 +187,31 @@ export default function ChatScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  // 输入框触发：光标位置只在 ref 里跟踪；selectionOverride 仅在应用候选后
+  // 受控移动一次光标，平时不控制 selection，避免和原生光标打架。
+  const [selectionOverride, setSelectionOverride] = useState<{ start: number; end: number } | null>(
+    null,
+  );
+  const [composerToken, setComposerToken] = useState<ComposerToken | null>(null);
+  const [composerDismissed, setComposerDismissed] = useState('');
+  const [composerSkills, setComposerSkills] = useState<SkillItem[]>([]);
+  const [composerCommands, setComposerCommands] = useState<PluginCommandItem[]>([]);
+  const [composerCatalogLoaded, setComposerCatalogLoaded] = useState(false);
+  const [composerCatalogError, setComposerCatalogError] = useState<string | null>(null);
+  const [composerFiles, setComposerFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [composerFilesLoading, setComposerFilesLoading] = useState(false);
+  const [composerFilesError, setComposerFilesError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // /clear 与 /compact 是会话级动作：请求期间禁用发送并显示一行状态。
+  const [contextBusy, setContextBusy] = useState<'clear' | 'compact' | null>(null);
+  // 运行中队列、插话、图片/文件查看器。
+  const [queue, setQueue] = useState<QueueResponse | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueBusy, setQueueBusy] = useState<string | null>(null);
+  const [steerUsers, setSteerUsers] = useState<{ key: string; text: string }[]>([]);
+  const [steering, setSteering] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ uri: string; title: string } | null>(null);
+  const [fileViewer, setFileViewer] = useState<{ path: string; tab: FileViewerTab } | null>(null);
   // 附件：先传 /api/attachments，拿到桌面返回的元数据，发送时整份带回 submit。
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -195,6 +259,14 @@ export default function ChatScreen() {
   const streamState = useRef<StreamState>(emptyStream());
   /** 用户是否贴在底部：只有贴底时才随增量自动滚动（否则会抢用户滚动）。 */
   const stick = useRef(true);
+  /**
+   * 用户是否正在手动滚动（拖拽/惯性）。
+   * 程序触发的 scrollToEnd 也会产生 onScroll；若不加区分，大段内容下
+   * 一次没滚到底的距离就会把 stick 误判成 false，之后再也不跟随。
+   */
+  const userScrolling = useRef(false);
+  /** 流式跟随的节流定时器（内容布局变化不一定触发 onContentSizeChange）。 */
+  const followTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 首次进入会话要直接落到最新消息，不能停在顶部。 */
   const didInitialScroll = useRef(false);
   /** 虚拟列表首帧只测到部分高度：进入后 1s 内继续贴底，直到行都渲染出来。 */
@@ -204,6 +276,11 @@ export default function ChatScreen() {
   /** 标题由服务端异步生成：收尾后再延迟拉一次快照，把新标题带回来。 */
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
+  /** 输入框文本/光标的最新值；onChangeText 与 onSelectionChange 各拿一半。 */
+  const composerTextRef = useRef('');
+  const composerCaretRef = useRef(0);
+  /** 文本不变、光标仍在 token 内时复用 query，避免每次移动光标都重算。 */
+  const composerSnapRef = useRef<{ text: string; token: ComposerToken } | null>(null);
   const listRef = useRef<FlatList<HistoryRow>>(null);
 
   /** updateStream 同步维护 ref：SSE 事件连续到达，不能等 React 提交后再读状态。 */
@@ -255,6 +332,19 @@ export default function ChatScreen() {
     [setPending, updateStream],
   );
 
+  /** refreshQueue 取当前会话排队项；失败静默（断线时保留上一次投影）。 */
+  const refreshQueue = useCallback(async () => {
+    if (!client || !id || isDraft) {
+      setQueue(null);
+      return;
+    }
+    try {
+      setQueue(normalizeQueue(await client.getQueue(id)));
+    } catch {
+      // 离线/旧桌面没有队列接口：不打断聊天，排队区自然消失。
+    }
+  }, [client, id, isDraft]);
+
   const load = useCallback(async (): Promise<Snapshot | null> => {
     if (!client || !id) return null;
     const target = useAppStore.getState().target;
@@ -262,6 +352,7 @@ export default function ChatScreen() {
       const next = await client.getSession(id);
       applySnapshot(next);
       setError(null);
+      void refreshQueue();
       // 在线成功顺手落一份离线快照（图片 base64 在 cache 层剥离）。
       if (target) void saveSnapshotCache(target, id, next);
       return next;
@@ -283,7 +374,7 @@ export default function ChatScreen() {
     } finally {
       setLoading(false);
     }
-  }, [applySnapshot, client, id]);
+  }, [applySnapshot, client, id, refreshQueue]);
 
   /** loadModels 拉模型目录；失败只记录在菜单里，不影响聊天主流程。 */
   const loadModels = useCallback(async () => {
@@ -386,6 +477,8 @@ export default function ChatScreen() {
       // 状态通知：开始/工具/正文三个可见阶段；完成在下方统一结算。
       if (ev.kind === 'turn.started') {
         notificationTurnStarted(id, notifyTitle());
+        // 队首可能已经开始跑，排队面板要立刻少一条。
+        void refreshQueue();
       } else if (ev.kind === 'tool.start') {
         const name = payloadString(ev.payload, 'name');
         if (name) notificationActivity(id, `正在执行 ${name}`);
@@ -418,6 +511,9 @@ export default function ChatScreen() {
       }
       if (ev.kind === 'turn.finished') {
         setLiveModel(null);
+        // 插话气泡不落盘，轮次结束后移除；队列在收尾后可能续发下一条。
+        setSteerUsers([]);
+        void refreshQueue();
         scheduleTitleRefresh();
         const payload = isRecord(ev.payload) ? ev.payload : {};
         const ok = payload.status === 'completed';
@@ -447,7 +543,7 @@ export default function ChatScreen() {
         void refreshAfterFinish();
       }
     },
-    [id, notifyTitle, refreshAfterFinish, scheduleTitleRefresh, updateStream],
+    [id, notifyTitle, refreshAfterFinish, refreshQueue, scheduleTitleRefresh, updateStream],
   );
 
   const scheduleReconnect = useCallback(() => {
@@ -567,7 +663,7 @@ export default function ChatScreen() {
 
   /** 选文件 → 上传到桌面附件目录。上传失败不动输入框，只提示。 */
   const pickAttachments = async () => {
-    if (!client || uploading || sending) return;
+    if (!client || uploading || sending || contextBusy) return;
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
@@ -593,16 +689,48 @@ export default function ChatScreen() {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
+  /** 同步 TextInput 的受控值、光标与触发状态；发送/回滚都走这里。 */
+  const setDraftText = (text: string) => {
+    setDraft(text);
+    composerTextRef.current = text;
+    composerCaretRef.current = text.length;
+    composerSnapRef.current = null;
+    setComposerToken(null);
+    setComposerDismissed('');
+    setSelectionOverride(null);
+  };
+
   const send = async () => {
     const text = draft.trim();
     const files = attachments;
-    if ((!text && files.length === 0) || sending || uploading || !client || !id) return;
+    if ((!text && files.length === 0) || sending || uploading || contextBusy || !client || !id)
+      return;
+
+    // 手输的本地命令也走本地动作：服务端会把 /clear、/compact 当成 app command
+    // 直接 400，不能把原文提交出去。未知名称仍按普通文本/插件命令发送。
+    const appCommand = parseAppCommand(text);
+    if (appCommand) {
+      if (appCommand.name === 'new' && buddyCanonical) {
+        Alert.alert(
+          '伙伴对话不能直接新建任务',
+          '让伙伴在对应项目里开任务，或回到任务列表新建。',
+        );
+        return;
+      }
+      setDraftText('');
+      executeAppCommand(appCommand.name);
+      return;
+    }
+
     // 附件-only 时服务端的 displayText 是「[附件] a, b」；乐观气泡用同一格式，
     // 快照回来才能按文字对上、不会闪出重复的一条。
     const display = text || `[附件] ${files.map((a) => a.name).join(', ')}`;
     setSending(true);
-    setDraft('');
+    setDraftText('');
     setAttachments([]);
+    // 用户主动发消息：无论之前翻到哪里，都回到贴底跟随。
+    stick.current = true;
+    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: false }));
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     // 草稿态：首次发送才真正创建会话（取消/返回不会在桌面留下空会话）。
@@ -626,7 +754,7 @@ export default function ChatScreen() {
           params: { id: sess.id, initialUser: display },
         });
       } catch (e) {
-        setDraft(text);
+        setDraftText(text);
         setAttachments(files);
         setError(errText(e));
         setSending(false);
@@ -642,10 +770,11 @@ export default function ChatScreen() {
     try {
       // 订阅在首屏就开着，turn.started 不会漏；这里只提交与补一次快照。
       await client.submit(id, text, undefined, files);
+      void refreshQueue();
       await loadIfStreamClosed();
     } catch (e) {
       setPending(pendingUsersRef.current.filter((p) => p.key !== optimistic.key));
-      setDraft(text);
+      setDraftText(text);
       setAttachments(files);
       setError(errText(e));
     } finally {
@@ -664,9 +793,78 @@ export default function ChatScreen() {
   const interrupt = async () => {
     if (!client || !id) return;
     try {
-      await client.interrupt(id);
+      await client.interrupt(id, true);
+      void refreshQueue();
     } catch (e) {
       setError(errText(e));
+    }
+  };
+
+  const removeQueued = async (ref: string) => {
+    if (!client || !id || queueBusy) return;
+    setQueueBusy(ref);
+    try {
+      setQueue(normalizeQueue(await client.removeQueued(id, ref)));
+    } catch (e) {
+      Alert.alert('删除排队消息失败', errText(e));
+    } finally {
+      setQueueBusy(null);
+    }
+  };
+
+  const sendQueuedNow = async (ref: string) => {
+    if (!client || !id || queueBusy) return;
+    setQueueBusy(ref);
+    try {
+      setQueue(normalizeQueue(await client.sendQueuedNow(id, ref)));
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch (e) {
+      Alert.alert('立即发送失败', errText(e));
+    } finally {
+      setQueueBusy(null);
+    }
+  };
+
+  const resumeQueue = async () => {
+    if (!client || !id || queueBusy) return;
+    setQueueBusy('resume');
+    try {
+      setQueue(normalizeQueue(await client.resumeQueue(id)));
+    } catch (e) {
+      Alert.alert('恢复队列失败', errText(e));
+    } finally {
+      setQueueBusy(null);
+    }
+  };
+
+  /** 运行中「插话」：注入当前轮次；轮次刚好结束则回落为普通排队。 */
+  const steerNow = async () => {
+    const text = draft.trim();
+    if (!text || !client || !id || isDraft || !running || steering) return;
+    // 插话接口只收文本；有附件时按普通发送排队，避免附件丢失。
+    if (attachments.length) {
+      void send();
+      return;
+    }
+    setSteering(true);
+    try {
+      await client.steerSession(id, text);
+      setDraftText('');
+      setSteerUsers((prev) => [
+        ...prev,
+        { key: `steer-${Date.now().toString(36)}`, text },
+      ]);
+      setError(null);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {
+      if (e instanceof APIError && e.status === 400) {
+        // 轮次刚好收尾：插话窗口关闭，按排队发送。
+        void send();
+      } else {
+        setError(errText(e));
+      }
+    } finally {
+      setSteering(false);
     }
   };
 
@@ -704,6 +902,24 @@ export default function ChatScreen() {
     const timer = setInterval(() => setElapsedMs(Date.now() - started), 1000);
     return () => clearInterval(timer);
   }, [running, stream.turnId]);
+
+  // 流式跟底：Markdown/表格/代码块的高度变化不一定让 FlatList 触发
+  // onContentSizeChange；用户贴底时每 80ms 补一次 scrollToEnd。
+  // 定时器不复位（节流而非防抖），否则连续 delta 会让它永远不触发。
+  useEffect(() => {
+    if (!running || !stick.current || followTimer.current) return;
+    followTimer.current = setTimeout(() => {
+      followTimer.current = null;
+      if (stick.current) listRef.current?.scrollToEnd({ animated: false });
+    }, 80);
+  }, [running, stream.text, stream.reasoning, stream.tools]);
+
+  useEffect(
+    () => () => {
+      if (followTimer.current) clearTimeout(followTimer.current);
+    },
+    [],
+  );
 
   // 打开会话即标记已读：桌面端一直在本机读，手机/Web 需要显式 PATCH。
   useEffect(() => {
@@ -747,6 +963,19 @@ export default function ChatScreen() {
     levelsOf(currentModel).length && currentLevel ? reasoningLabel(currentLevel) : '';
   const draftProject = projects.find((p) => p.id === draftProjectId);
   const draftProjectName = draftProject?.name || draftProjectId || '任务';
+  // 伙伴工作区不是普通项目：草稿页不提供「把新任务放进伙伴项目」，
+  // 伙伴对话只从列表页的「伙伴」区进入。
+  const projectOptions = useMemo(() => {
+    const hidden = buddyProjectIds(buddies, listSessions);
+    return projects.filter((p) => !hidden.has(p.id));
+  }, [projects, buddies, listSessions]);
+
+  // 伙伴主会话：/new 会绕开 send_to_session 的任务归属与 ReportToBuddy，
+  // 菜单里直接隐藏，发送侧再兜一层（手输命令也拦住）。
+  const buddyCanonical = useMemo(
+    () => !isDraft && canonicalIds(buddies).has(id),
+    [buddies, id, isDraft],
+  );
 
   // 审批权限：草稿本地选择优先，会话读快照；都没有时跟随桌面默认配置
   // （再兜底到 config.DefaultPermissionMode = build）。
@@ -926,6 +1155,45 @@ export default function ChatScreen() {
     void Haptics.selectionAsync();
   }, []);
 
+  /** Markdown 本地文件链接：交给工作区文件预览；外链仍走系统浏览器。 */
+  const openFileLink = useCallback((href: string) => {
+    const path = localPathFromHref(href);
+    if (!path) return false;
+    setFileViewer({ path, tab: 'file' });
+    return true;
+  }, []);
+
+  const previewImageAt = useCallback((uri: string, title: string) => {
+    setPreviewImage({ uri, title });
+  }, []);
+
+  const openFileAt = useCallback((path: string, tab: FileViewerTab = 'file') => {
+    setFileViewer({ path, tab });
+  }, []);
+
+  /**
+   * 分支到新聊天：复制该轮（含）之前的历史到新会话，并直接切过去。
+   *
+   * 与桌面 BranchFromMessage 同语义：只看已落盘的回合，流式中/运行中禁用；
+   * throughMessage 用回合末尾（endIndex），否则会切在工具调用中间。
+   */
+  const forkRow = useCallback(
+    async (row: HistoryRow) => {
+      if (!client || !id || running || row.kind !== 'assistant' || row.endIndex == null) return;
+      try {
+        const branch = await client.forkSession(id, row.endIndex);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        resetStreamState();
+        setPending([]);
+        didInitialScroll.current = false;
+        router.replace({ pathname: '/chat/[id]', params: { id: branch.id } });
+      } catch (e) {
+        setError(errText(e));
+      }
+    },
+    [client, id, running, resetStreamState, setPending],
+  );
+
   const startEdit = useCallback(
     (row: HistoryRow) => {
       if (running || row.kind !== 'user' || row.sourceIndex == null) return;
@@ -987,6 +1255,387 @@ export default function ChatScreen() {
     }
   };
 
+  // ---------------------------------------------------------------
+  // Composer 触发：/ 命令、$ 技能、@ 文件、# 会话
+  // ---------------------------------------------------------------
+
+  const refreshComposerToken = useCallback((text: string, caret: number) => {
+    composerTextRef.current = text;
+    const snap = composerSnapRef.current;
+    if (snap && snap.text === text && caret > snap.token.start && caret <= snap.token.caret) {
+      setComposerToken(snap.token);
+      return;
+    }
+    const token = tokenAt(text, caret);
+    composerSnapRef.current = token ? { text, token } : null;
+    setComposerToken((prev) => (sameComposerToken(prev, token) ? prev : token));
+  }, []);
+
+  const onChangeDraft = useCallback(
+    (text: string) => {
+      setDraft(text);
+      refreshComposerToken(text, composerCaretRef.current);
+    },
+    [refreshComposerToken],
+  );
+
+  const onSelectionChange = useCallback(
+    (event: { nativeEvent: { selection: { start: number; end: number } } }) => {
+      const caret = event.nativeEvent.selection.end;
+      composerCaretRef.current = caret;
+      if (selectionOverride && caret === selectionOverride.start) {
+        setSelectionOverride(null);
+      }
+      refreshComposerToken(composerTextRef.current, caret);
+    },
+    [refreshComposerToken, selectionOverride],
+  );
+
+  // 技能与插件命令目录：首次打开 / 或 $ 面板时加载一次。
+  useEffect(() => {
+    if (!client) return;
+    if (!composerToken || (composerToken.kind !== 'slash' && composerToken.kind !== 'skill')) return;
+    if (composerCatalogLoaded) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const skills = await client.listSkills();
+        if (!cancelled) setComposerSkills(skills);
+      } catch (e) {
+        if (!cancelled) setComposerCatalogError(errText(e));
+      }
+      try {
+        // 旧桌面没有 /api/commands；没有插件命令不影响技能面板。
+        const commands = await client.listCommands();
+        if (!cancelled) setComposerCommands(commands);
+      } catch {
+        if (!cancelled) setComposerCommands([]);
+      } finally {
+        if (!cancelled) setComposerCatalogLoaded(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, composerToken?.kind, composerCatalogLoaded]);
+
+  // @ 文件索引：按 query 防抖查询服务端扁平索引（服务端自带 3 秒缓存）。
+  useEffect(() => {
+    if (!client || !composerToken || composerToken.kind !== 'mention') return;
+
+    let cancelled = false;
+    setComposerFiles([]);
+    setComposerFilesError(null);
+    setComposerFilesLoading(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const files = await client.listWorkspaceFiles({
+            sessionId: isDraft ? undefined : id,
+            projectId: isDraft
+              ? draftProjectId || undefined
+              : snap?.session?.projectId || undefined,
+            query: composerToken.query,
+            limit: 50,
+          });
+          if (!cancelled) setComposerFiles(files);
+        } catch (e) {
+          if (!cancelled) setComposerFilesError(errText(e));
+        } finally {
+          if (!cancelled) setComposerFilesLoading(false);
+        }
+      })();
+    }, 140);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [client, composerToken?.kind, composerToken?.query, isDraft, id, draftProjectId, snap?.session?.projectId]);
+
+  // 换会话时清空触发状态，别把上一个任务的 token 带过去。
+  useEffect(() => {
+    composerSnapRef.current = null;
+    composerTextRef.current = '';
+    composerCaretRef.current = 0;
+    setComposerToken(null);
+    setComposerDismissed('');
+    setSelectionOverride(null);
+    setQueue(null);
+    setSteerUsers([]);
+    setFileViewer(null);
+    setPreviewImage(null);
+    // router.replace 复用同一个页面实例时，草稿/附件/乐观气泡属于上一个会话，
+    // 必须清掉；返回键离开时的草稿持久化另做（当前不落盘）。
+    setDraftText('');
+    setAttachments([]);
+    setPending([]);
+  }, [id]);
+
+  const composerDismissedSignature =
+    composerToken != null ? composerSignature(composerToken) : '';
+  const composerPanelVisible =
+    composerToken != null && composerDismissed !== composerDismissedSignature;
+  const composerPanelLoading =
+    composerToken?.kind === 'mention'
+      ? composerFilesLoading
+      : composerToken?.kind === 'slash' || composerToken?.kind === 'skill'
+        ? !composerCatalogLoaded
+        : false;
+  const composerPanelError =
+    composerToken?.kind === 'mention' ? composerFilesError : composerCatalogError;
+
+  const composerSections = useMemo<ComposerSection[]>(() => {    const token = composerToken;
+    if (!token) return [];
+    const query = token.query;
+
+    if (token.kind === 'slash') {
+      const commands: ComposerRow[] = [
+        ...filterAppCommands(query, { hideNew: buddyCanonical }).map((command) => ({
+          key: `app:${command.name}`,
+          kind: 'app' as const,
+          label: `/${command.name}`,
+          description: command.description,
+          tag: command.tag,
+          value: command.name,
+        })),
+        ...filterPluginCommands(composerCommands, query).map((command) => ({
+          key: `command:${command.name}`,
+          kind: 'command' as const,
+          label: `/${command.name}`,
+          description: command.description,
+          tag: command.tag,
+          value: command.name,
+        })),
+      ];
+      const skills: ComposerRow[] = filterSkills(composerSkills, query).map((skill) => ({
+        key: `slash-skill:${skill.name}`,
+        kind: 'skill' as const,
+        label: `/${skill.name}`,
+        description: skill.description,
+        tag: '技能',
+        value: skill.name,
+      }));
+      return [
+        { title: '命令', rows: commands },
+        { title: '技能', rows: skills },
+      ];
+    }
+
+    if (token.kind === 'skill') {
+      return [
+        {
+          title: '技能',
+          rows: filterSkills(composerSkills, query).map((skill) => ({
+            key: `skill:${skill.name}`,
+            kind: 'skill' as const,
+            label: `$${skill.name}`,
+            description: skill.description,
+            tag: '技能',
+            value: skill.name,
+          })),
+        },
+      ];
+    }
+
+    if (token.kind === 'mention') {
+      return [
+        {
+          title: '文件与文件夹',
+          rows: filesToCandidates(composerFiles).map((file) => ({
+            key: `file:${file.path}`,
+            kind: file.isDir ? ('folder' as const) : ('file' as const),
+            label: file.isDir ? `${file.path}/` : file.path,
+            tag: file.isDir ? '文件夹' : undefined,
+            value: file.path,
+          })),
+        },
+      ];
+    }
+
+    return [
+      {
+        title: '对话',
+        rows: filterSessions(listSessions, query, isDraft ? undefined : id).map((session) => ({
+          key: `session:${session.id}`,
+          kind: 'session' as const,
+          label: `#${session.title}`,
+          description: session.description,
+          tag: '对话',
+          value: session.id,
+        })),
+      },
+    ];
+  }, [
+    composerToken,
+    composerCommands,
+    composerSkills,
+    composerFiles,
+    listSessions,
+    isDraft,
+    id,
+    buddyCanonical,
+  ]);
+
+  // 输入框不支持下划线/多色（RN TextInput 无富文本），面板关闭后在输入卡上方
+  // 用彩色 token 胶囊提示已插入的 @文件 / /命令 / $技能 / #会话。
+  const draftTokenSpans = useMemo(() => scanTokens(draft), [draft]);
+
+  const applyComposerResult = (text: string, caret: number) => {
+    setDraft(text);
+    composerTextRef.current = text;
+    composerCaretRef.current = caret;
+    composerSnapRef.current = null;
+    setComposerToken(null);
+    setComposerDismissed('');
+    setSelectionOverride({ start: caret, end: caret });
+  };
+
+  /** 真正执行 /clear：清空后用接口返回的快照整份替换本地投影。 */
+  const runClearContext = async () => {
+    if (!client || !id || contextBusy) return;
+    setContextBusy('clear');
+    try {
+      const next = await client.clearSession(id);
+      setPending([]);
+      resetStreamState();
+      applySnapshot(next);
+    } catch (e) {
+      Alert.alert('清空失败', errText(e));
+    } finally {
+      setContextBusy(null);
+    }
+  };
+
+  /** /clear 不可撤销，先确认；运行中由内核与这里双重拒绝。 */
+  const clearContext = () => {
+    if (!client || !id || contextBusy) return;
+    if (isDraft || !snap?.session) {
+      Alert.alert('当前没有会话', '先发送一条消息创建任务，再清空上下文。');
+      return;
+    }
+    if (running) {
+      Alert.alert('请先停止当前响应', '当前轮次还在执行，结束后再清空上下文。');
+      return;
+    }
+    Alert.alert(
+      '清空当前会话？',
+      '会清除消息、用量与上下文统计；任务本身、标题和工作区保留。',
+      [
+        { text: '取消', style: 'cancel' },
+        { text: '清空', style: 'destructive', onPress: () => void runClearContext() },
+      ],
+    );
+  };
+
+  /** /compact：摘要调用可能几十秒，期间显示进度并禁用发送。 */
+  const compactContext = async () => {
+    if (!client || !id || contextBusy) return;
+    if (isDraft || !snap?.session) {
+      Alert.alert('当前没有会话', '先发送一条消息创建任务，再压缩上下文。');
+      return;
+    }
+    if (running) {
+      Alert.alert('请先停止当前响应', '当前轮次还在执行，结束后再压缩上下文。');
+      return;
+    }
+    setContextBusy('compact');
+    try {
+      const res = await client.compactSession(id);
+      resetStreamState();
+      applySnapshot(res.snapshot);
+      Alert.alert(
+        '上下文已压缩',
+        `${formatTokenCount(res.preTokens)} → ${formatTokenCount(res.postTokens)} tokens`,
+      );
+    } catch (e) {
+      Alert.alert('压缩失败', errText(e));
+    } finally {
+      setContextBusy(null);
+    }
+  };
+
+  const executeAppCommand = (name: string) => {
+    switch (name) {
+      case 'new':
+        if (buddyCanonical) {
+          Alert.alert(
+            '伙伴对话不能直接新建任务',
+            '让伙伴在对应项目里开任务，或回到任务列表新建。',
+          );
+          return;
+        }
+        if (isDraft) {
+          setDraft('');
+          setAttachments([]);
+        } else {
+          router.replace({
+            pathname: '/chat/[id]',
+            params: {
+              id: 'new',
+              ...(snap?.session?.projectId ? { projectId: snap.session.projectId } : {}),
+            },
+          });
+        }
+        break;
+      case 'model':
+        setModelSheetOpen(true);
+        if (!isDraft) void load();
+        void loadModels();
+        break;
+      case 'settings':
+        router.push('/settings');
+        break;
+      case 'skills':
+        router.push('/settings/skills');
+        break;
+      case 'stop':
+        void interrupt();
+        break;
+      case 'clear':
+        clearContext();
+        break;
+      case 'compact':
+        void compactContext();
+        break;
+    }
+  };
+
+  const selectComposerRow = (row: ComposerRow) => {
+    const token = composerToken;
+    if (!token) return;
+
+    if (row.kind === 'app') {
+      const result = applyCandidate(draft, token, '', row.value);
+      applyComposerResult(result.text, result.caret);
+      executeAppCommand(row.value);
+      return;
+    }
+
+    let replacement = '';
+    switch (row.kind) {
+      case 'command':
+        replacement = `/${row.value} `;
+        break;
+      case 'skill':
+        replacement = `${token.kind === 'skill' ? '$' : '/'}${row.value} `;
+        break;
+      case 'file':
+        replacement = `@${row.value} `;
+        break;
+      case 'folder':
+        replacement = `@${row.value}/ `;
+        break;
+      case 'session':
+        replacement = `#${row.value} `;
+        break;
+    }
+    const result = applyCandidate(draft, token, replacement, row.value);
+    applyComposerResult(result.text, result.caret);
+  };
+
   if (!id) return null;
 
   if (loading && !snap && !isDraft) {
@@ -1001,8 +1650,13 @@ export default function ChatScreen() {
     ...historyRows,
     ...pendingUsers.map((p) => ({ kind: 'user' as const, key: p.key, text: p.text })),
     ...streamRows(stream),
+    // 插话发生在当前轮次进行中：气泡放在正在生成的回复之后，才符合时间顺序。
+    ...steerUsers.map((s) => ({ kind: 'user' as const, key: s.key, text: s.text, steered: true })),
   ];
   const pendings = mergePending(snap?.pendingInteractions, stream.pending);
+  // 与桌面一致：权限审批 → 提问 → 方案审批；同一时刻只展示一张。
+  const orderedPendings = [...pendings].sort((a, b) => pendingRank(a) - pendingRank(b));
+  const currentPending = orderedPendings[0];
   const lastAssistantKey = [...rows].reverse().find((row) => row.kind === 'assistant')?.key;
   // 输入框上方状态胶囊：计划 / 待办 / 本轮文件变更 / 子智能体。
   // 数据都从渲染行里的工具卡推导，不新增接口字段。
@@ -1011,7 +1665,13 @@ export default function ChatScreen() {
   const statusSubagents = currentTurnSubagents(rows);
   const hasPendingPlan = pendings.some((p) => p.kind === 'plan.approval');
   const showStatusRow = Boolean(
-    planEnabled || hasPendingPlan || statusTodos || statusChanges || statusSubagents,
+    planEnabled ||
+      hasPendingPlan ||
+      statusTodos ||
+      statusChanges ||
+      statusSubagents ||
+      queue?.items.length ||
+      queue?.paused,
   );
 
   return (
@@ -1067,13 +1727,29 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
-        <FlatList
-          ref={listRef}
+        <MarkdownFileLinkContext.Provider value={openFileLink}>
+          <FlatList
+            ref={listRef}
           data={rows}
           keyExtractor={(row) => row.key}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
+          onScrollBeginDrag={() => {
+            userScrolling.current = true;
+          }}
+          onScrollEndDrag={() => {
+            userScrolling.current = false;
+          }}
+          onMomentumScrollBegin={() => {
+            userScrolling.current = true;
+          }}
+          onMomentumScrollEnd={() => {
+            userScrolling.current = false;
+          }}
           onScroll={(e) => {
+            // 只有用户自己拖动时才更新「贴底」意图；程序 scrollToEnd 的
+            // onScroll 不参与判断，否则大段内容滚不到底时会误关跟随。
+            if (!userScrolling.current) return;
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
             const distance = contentSize.height - layoutMeasurement.height - contentOffset.y;
             stick.current = distance < 80;
@@ -1081,14 +1757,16 @@ export default function ChatScreen() {
           scrollEventThrottle={100}
           onContentSizeChange={() => {
             // 首次进入直接落到最新消息：虚拟列表是分批测量的，单次 scrollToEnd
-            // 只能到当时的底部；进入后 1s 内每次尺寸变化都继续贴底。
+            // 只能到当时的底部；进入后 2s 内每次尺寸变化都继续贴底。
             if (Date.now() < initialScrollUntil.current) {
+              stick.current = true;
               listRef.current?.scrollToEnd({ animated: false });
               return;
             }
             if (!didInitialScroll.current && rows.length > 0) {
               didInitialScroll.current = true;
-              initialScrollUntil.current = Date.now() + 1000;
+              initialScrollUntil.current = Date.now() + 2000;
+              stick.current = true;
               listRef.current?.scrollToEnd({ animated: false });
               return;
             }
@@ -1105,22 +1783,29 @@ export default function ChatScreen() {
               theme={theme}
               busy={running}
               liveElapsedMs={elapsedMs}
+              sessionId={snap?.session?.id ?? id}
               isLastAssistant={item.kind === 'assistant' && item.key === lastAssistantKey}
               onCopy={copyRow}
               onEdit={startEdit}
               onDelete={deleteRow}
+              onFork={(row) => void forkRow(row)}
               onRetry={() => void retryTurn()}
+              onPreviewImage={previewImageAt}
+              onOpenFile={openFileAt}
             />
           )}
-        />
+          />
+        </MarkdownFileLinkContext.Provider>
 
-        {pendings.length ? (
+        {currentPending ? (
           <PendingCard
-            key={pendings[0].requestId}
-            pending={pendings[0]}
+            key={currentPending.requestId}
+            pending={currentPending}
             sessionId={snap?.session?.id ?? id}
             theme={theme}
-            onAnswered={() => onAnswered(pendings[0].requestId)}
+            position={1}
+            total={orderedPendings.length}
+            onAnswered={() => onAnswered(currentPending.requestId)}
           />
         ) : null}
 
@@ -1168,6 +1853,26 @@ export default function ChatScreen() {
               style={styles.statusScroll}
               contentContainerStyle={styles.statusRow}
             >
+              {queue?.items.length || queue?.paused ? (
+                <ComposerStatusChip
+                  label="排队消息"
+                  theme={theme}
+                  onPress={() => setQueueOpen(true)}
+                >
+                  <Clock color={queue?.paused ? theme.warning : theme.textTertiary} size={13} />
+                  <Text
+                    style={{
+                      color: queue?.paused ? theme.warning : theme.textSecondary,
+                      fontSize: 12,
+                    }}
+                  >
+                    {queue?.paused
+                      ? `队列已暂停 · ${queue?.items.length ?? 0} 条`
+                      : `已排队 ${queue?.items.length ?? 0} 条`}
+                  </Text>
+                </ComposerStatusChip>
+              ) : null}
+
               {planEnabled || hasPendingPlan ? (
                 <ComposerStatusChip
                   label={hasPendingPlan ? '计划待确认' : '取消计划模式'}
@@ -1236,6 +1941,51 @@ export default function ChatScreen() {
             </ScrollView>
           ) : null}
 
+          {!composerPanelVisible && draftTokenSpans.length ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.tokenScroll}
+              contentContainerStyle={styles.tokenRow}
+            >
+              {draftTokenSpans.map((span, index) => {
+                const color = composerTokenColor(span.kind, theme);
+                return (
+                  <View
+                    key={`${span.start}:${span.end}:${index}`}
+                    style={[styles.tokenChip, { borderColor: color }]}
+                  >
+                    <Text style={{ color, fontSize: 11 }}>
+                      {draft.slice(span.start, span.end)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+
+          {composerPanelVisible && composerToken ? (
+            <ComposerPanel
+              kind={composerToken.kind}
+              query={composerToken.query}
+              sections={composerSections}
+              theme={theme}
+              loading={composerPanelLoading}
+              error={composerPanelError}
+              onSelect={selectComposerRow}
+              onDismiss={() => setComposerDismissed(composerDismissedSignature)}
+            />
+          ) : null}
+
+          {contextBusy ? (
+            <View style={styles.contextBusyRow}>
+              <ActivityIndicator size="small" color={theme.textTertiary} />
+              <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
+                {contextBusy === 'compact' ? '正在压缩上下文…' : '正在清空上下文…'}
+              </Text>
+            </View>
+          ) : null}
+
           <View style={[styles.composerCard, { backgroundColor: theme.container, borderColor: theme.border }]}>
             {attachments.length || uploading ? (
               <ScrollView
@@ -1282,7 +2032,11 @@ export default function ChatScreen() {
 
             <TextInput
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={onChangeDraft}
+              onSelectionChange={onSelectionChange}
+              selection={selectionOverride ?? undefined}
+              selectionColor={theme.link}
+              cursorColor={theme.text}
               placeholder="发消息给 CoFellow…"
               placeholderTextColor={theme.textTertiary}
               multiline
@@ -1294,10 +2048,12 @@ export default function ChatScreen() {
               <Pressable
                 accessibilityLabel="添加附件"
                 onPress={() => void pickAttachments()}
-                disabled={uploading || sending}
+                disabled={uploading || sending || contextBusy !== null}
                 style={({ pressed }) => [
                   styles.toolButton,
-                  { opacity: uploading || sending ? 0.4 : pressed ? 0.6 : 1 },
+                  {
+                    opacity: uploading || sending || contextBusy ? 0.4 : pressed ? 0.6 : 1,
+                  },
                 ]}
               >
                 {uploading ? (
@@ -1359,16 +2115,47 @@ export default function ChatScreen() {
                 <ChevronDown color={theme.textTertiary} size={12} />
               </Pressable>
 
+              {running && draft.trim() && attachments.length === 0 ? (
+                <Pressable
+                  accessibilityLabel="插话"
+                  onPress={() => void steerNow()}
+                  disabled={steering || contextBusy !== null}
+                  style={({ pressed }) => [
+                    styles.steerChip,
+                    {
+                      borderColor: theme.warning,
+                      backgroundColor: theme.fillSecondary,
+                      opacity: steering || contextBusy ? 0.4 : pressed ? 0.7 : 1,
+                    },
+                  ]}
+                >
+                  {steering ? (
+                    <ActivityIndicator size="small" color={theme.warning} />
+                  ) : (
+                    <Zap color={theme.warning} size={12} />
+                  )}
+                  <Text style={{ color: theme.warning, fontSize: 12 }}>插话</Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 accessibilityLabel="发送"
                 onPress={() => void send()}
-                disabled={(!draft.trim() && attachments.length === 0) || sending || uploading}
+                disabled={
+                  (!draft.trim() && attachments.length === 0) ||
+                  sending ||
+                  uploading ||
+                  contextBusy !== null
+                }
                 style={({ pressed }) => [
                   styles.sendButton,
                   {
                     backgroundColor: theme.primary,
                     opacity:
-                      (!draft.trim() && attachments.length === 0) || sending || uploading
+                      (!draft.trim() && attachments.length === 0) ||
+                      sending ||
+                      uploading ||
+                      contextBusy
                         ? 0.35
                         : pressed
                           ? 0.8
@@ -1541,7 +2328,18 @@ export default function ChatScreen() {
               </Text>
             </View>
             {statusChanges.files.map((file) => (
-              <View key={file.path} style={styles.contextRow}>
+              <Pressable
+                key={file.path}
+                accessibilityLabel={`查看 ${file.path} 的 diff`}
+                onPress={() => {
+                  setStatusSheet(null);
+                  setFileViewer({ path: file.path, tab: 'diff' });
+                }}
+                style={({ pressed }) => [
+                  styles.contextRow,
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
                 <FileDiff color={theme.textTertiary} size={13} />
                 <Text
                   numberOfLines={1}
@@ -1551,7 +2349,8 @@ export default function ChatScreen() {
                 </Text>
                 <Text style={{ color: theme.success, fontSize: 12 }}>+{file.added}</Text>
                 <Text style={{ color: theme.error, fontSize: 12 }}>-{file.removed}</Text>
-              </View>
+                <Text style={{ color: theme.link, fontSize: 11 }}>Diff</Text>
+              </Pressable>
             ))}
           </View>
         ) : null}
@@ -1576,6 +2375,100 @@ export default function ChatScreen() {
         ) : null}
       </InfoSheet>
 
+      <InfoSheet
+        visible={queueOpen}
+        title={`排队消息${queue?.items.length ? ` · ${queue.items.length}` : ''}`}
+        theme={theme}
+        onClose={() => setQueueOpen(false)}
+      >
+        <View style={{ gap: 12, paddingHorizontal: 16, paddingBottom: 8 }}>
+          {queue?.paused ? (
+            <View
+              style={{
+                gap: 8,
+                padding: 10,
+                borderRadius: 10,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.warning,
+                backgroundColor: theme.fillSecondary,
+              }}
+            >
+              <Text style={{ color: theme.warning, fontSize: 12 }}>
+                队列已暂停：点过停止后，排队的消息不会自动发送。
+              </Text>
+              <SecondaryButton
+                label={queueBusy === 'resume' ? '恢复中…' : '继续队列'}
+                disabled={queueBusy != null}
+                theme={theme}
+                onPress={() => void resumeQueue()}
+              />
+            </View>
+          ) : null}
+
+          {queue?.items.length ? (
+            queue.items.map((item, index) => (
+              <View
+                key={item.ref}
+                style={{
+                  gap: 6,
+                  paddingBottom: 10,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: theme.border,
+                }}
+              >
+                <Text style={{ color: theme.text, fontSize: 13, lineHeight: 19 }}>
+                  {index + 1}. {item.displayText || '[附件]'}
+                </Text>
+                {item.attachments?.length ? (
+                  <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11 }}>
+                    附件：{item.attachments.join(', ')}
+                  </Text>
+                ) : null}
+                {item.held ? (
+                  <Text style={{ color: theme.warning, fontSize: 11 }}>
+                    另一端正编辑这条消息，暂不可操作
+                  </Text>
+                ) : null}
+                <View style={{ flexDirection: 'row', gap: 16 }}>
+                  <Pressable
+                    accessibilityLabel="立即发送"
+                    disabled={queueBusy != null || item.held}
+                    onPress={() => void sendQueuedNow(item.ref)}
+                    hitSlop={6}
+                  >
+                    <Text
+                      style={{
+                        color: queueBusy != null || item.held ? theme.textTertiary : theme.primary,
+                        fontSize: 12,
+                      }}
+                    >
+                      立即发送
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel="删除排队消息"
+                    disabled={queueBusy != null || item.held}
+                    onPress={() => void removeQueued(item.ref)}
+                    hitSlop={6}
+                  >
+                    <Text
+                      style={{
+                        color: queueBusy != null || item.held ? theme.textTertiary : theme.error,
+                        fontSize: 12,
+                      }}
+                    >
+                      删除
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))
+          ) : (
+            <Text style={{ color: theme.textTertiary, fontSize: 13 }}>没有排队消息</Text>
+          )}
+        </View>
+      </InfoSheet>
+
       <GitGraphSheet
         visible={gitGraphOpen}
         client={client}
@@ -1588,7 +2481,7 @@ export default function ChatScreen() {
         visible={projectSheetOpen}
         onClose={() => setProjectSheetOpen(false)}
         theme={theme}
-        projects={projects}
+        projects={projectOptions}
         selectedId={draftProjectId}
         onSelect={(projectId) => {
           setDraftProjectId(projectId);
@@ -1604,31 +2497,122 @@ export default function ChatScreen() {
         onCancel={() => setEditingRow(null)}
         onSubmit={(text) => void submitEdit(text)}
       />
+
+      <FileViewer
+        visible={fileViewer != null}
+        sessionId={snap?.session?.id ?? id}
+        path={fileViewer?.path ?? ''}
+        initialTab={fileViewer?.tab ?? 'file'}
+        theme={theme}
+        onClose={() => setFileViewer(null)}
+      />
+
+      <ImageViewer
+        visible={previewImage != null}
+        uri={previewImage?.uri ?? ''}
+        title={previewImage?.title}
+        theme={theme}
+        onClose={() => setPreviewImage(null)}
+      />
     </SafeAreaView>
   );
 }
 
-/** 单行渲染：历史行与流式行共用。React.memo 让流式增量只重画活动行。 */
-const HistoryRowView = memo(function HistoryRowView({
+/** normalizeQueue 兼容旧桌面没有队列接口时返回的快照（没有 items 字段）。 */
+function normalizeQueue(next: QueueResponse | null | undefined): QueueResponse {
+  return {
+    items: Array.isArray(next?.items) ? next.items : [],
+    paused: Boolean(next?.paused),
+  };
+}
+
+function sameComposerToken(a: ComposerToken | null, b: ComposerToken | null): boolean {  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.kind === b.kind && a.query === b.query && a.start === b.start && a.caret === b.caret;
+}
+
+function composerSignature(token: ComposerToken): string {
+  return `${token.kind}:${token.query}`;
+}
+
+function composerTokenColor(kind: ComposerToken['kind'], theme: Theme): string {
+  switch (kind) {
+    case 'slash':
+    case 'skill':
+      return theme.purple;
+    case 'session':
+      return theme.cyan;
+    default:
+      return theme.link;
+  }
+}
+
+/** 用户气泡里的 @/ / $ / # 高亮；输入框受 TextInput 限制，用胶囊代替。 */
+function HighlightedPromptText({
+  text,
+  theme,
+  fontSize,
+}: {
+  text: string;
+  theme: Theme;
+  fontSize: number;
+}) {
+  const spans = useMemo(() => scanTokens(text), [text]);
+  const style = {
+    color: theme.text,
+    fontSize,
+    lineHeight: Math.round(fontSize * 1.47),
+  };
+  if (spans.length === 0) {
+    return <Text style={style}>{text}</Text>;
+  }
+
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  spans.forEach((span, index) => {
+    if (span.start > cursor) parts.push(text.slice(cursor, span.start));
+    parts.push(
+      <Text
+        key={`token-${index}`}
+        style={{ color: composerTokenColor(span.kind, theme), fontWeight: '600' }}
+      >
+        {text.slice(span.start, span.end)}
+      </Text>,
+    );
+    cursor = span.end;
+  });
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return <Text style={style}>{parts}</Text>;
+}
+
+/** 单行渲染：历史行与流式行共用。React.memo 让流式增量只重画活动行。 */const HistoryRowView = memo(function HistoryRowView({
   row,
   theme,
   busy,
   liveElapsedMs,
+  sessionId,
   isLastAssistant,
   onCopy,
   onEdit,
   onDelete,
+  onFork,
   onRetry,
+  onPreviewImage,
+  onOpenFile,
 }: {
   row: HistoryRow;
   theme: Theme;
   busy: boolean;
   liveElapsedMs: number;
+  sessionId: string;
   isLastAssistant: boolean;
   onCopy: (row: HistoryRow) => void;
   onEdit: (row: HistoryRow) => void;
   onDelete: (row: HistoryRow) => void;
+  onFork: (row: HistoryRow) => void;
   onRetry: () => void;
+  onPreviewImage: (uri: string, title: string) => void;
+  onOpenFile: (path: string, tab?: FileViewerTab) => void;
 }) {
   // 用户气泡与助手正文用同一档字号：阅读时两者不该一大一小。
   const chatFontSize = usePreferencesStore((s) => s.chatFontSize);
@@ -1637,18 +2621,23 @@ const HistoryRowView = memo(function HistoryRowView({
     return (
       <View style={styles.userRow}>
         <View style={[styles.userBubble, { backgroundColor: theme.fillSecondary }]}>
-          <Text
-            style={{
-              color: theme.text,
-              fontSize: chatFontSize,
-              lineHeight: Math.round(chatFontSize * 1.47),
-            }}
-          >
-            {row.text}
-          </Text>
+          {row.attachments?.length ? (
+            <AttachmentGrid
+              attachments={row.attachments}
+              theme={theme}
+              onPreview={onPreviewImage}
+            />
+          ) : null}
+          {row.text ? (
+            <HighlightedPromptText text={row.text} theme={theme} fontSize={chatFontSize} />
+          ) : null}
+          {row.steered ? (
+            <Text style={{ color: theme.warning, fontSize: 11 }}>插话 · 当前轮次内生效</Text>
+          ) : null}
         </View>
         {row.sourceIndex != null ? (
           <View style={[styles.actions, styles.actionsRight]}>
+            <MessageTime theme={theme} iso={row.createdAt} />
             <ActionButton label="复制" theme={theme} onPress={() => onCopy(row)}>
               <Copy color={theme.textTertiary} size={15} />
             </ActionButton>
@@ -1698,11 +2687,21 @@ const HistoryRowView = memo(function HistoryRowView({
           {row.reasoning ? <ReasoningBlock text={row.reasoning} theme={theme} /> : null}
           {row.processText ? <Markdown text={row.processText} theme={theme} /> : null}
           {(row.tools ?? []).map((tool) => (
-            <ToolCard key={tool.callId} tool={tool} theme={theme} />
+            <ToolCard
+              key={tool.callId}
+              tool={tool}
+              theme={theme}
+              sessionId={sessionId}
+              onPreviewImage={onPreviewImage}
+              onOpenFile={onOpenFile}
+            />
           ))}
         </View>
       ) : null}
 
+      {row.images?.length ? (
+        <MessageImages images={row.images} theme={theme} onPreview={onPreviewImage} />
+      ) : null}
       {row.text ? <Markdown text={row.text} theme={theme} /> : null}
 
       {row.sourceIndex != null ? (
@@ -1715,9 +2714,20 @@ const HistoryRowView = memo(function HistoryRowView({
               <RotateCcw color={theme.textTertiary} size={15} />
             </ActionButton>
           ) : null}
+          {row.endIndex != null ? (
+            <ActionButton
+              label="分支到新聊天"
+              theme={theme}
+              disabled={busy}
+              onPress={() => onFork(row)}
+            >
+              <GitFork color={theme.textTertiary} size={15} />
+            </ActionButton>
+          ) : null}
           <ActionButton label="删除" theme={theme} disabled={busy} onPress={() => onDelete(row)}>
             <Trash2 color={theme.textTertiary} size={15} />
           </ActionButton>
+          <MessageTime theme={theme} iso={row.createdAt} />
         </View>
       ) : null}
     </View>
@@ -1751,6 +2761,13 @@ function ActionButton({
       {children}
     </Pressable>
   );
+}
+
+/** 气泡下方的消息时间：格式对齐桌面，弱化到第三级文字色。 */
+function MessageTime({ iso, theme }: { iso?: string; theme: Theme }) {
+  const label = formatMessageTime(iso);
+  if (!label) return null;
+  return <Text style={[styles.actionTime, { color: theme.textTertiary }]}>{label}</Text>;
 }
 
 /** 审批权限图标：与桌面 availableModes 的图标一一对应。 */
@@ -1830,8 +2847,130 @@ function ReasoningBlock({ text, theme }: { text: string; theme: Theme }) {
   );
 }
 
-/** 工具卡：名字 + 状态，展开看参数与输出。 */
-const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme: Theme }) {
+/** MessageImages 是消息里的图片缩略图；点击进入全屏预览。 */
+function MessageImages({
+  images,
+  theme,
+  onPreview,
+}: {
+  images: ContentImage[];
+  theme: Theme;
+  onPreview: (uri: string, title: string) => void;
+}) {
+  return (
+    <View style={styles.messageImages}>
+      {images.map((image, index) => (
+        <Pressable
+          key={`${index}:${image.uri.slice(0, 24)}`}
+          accessibilityLabel={`预览图片 ${image.name ?? index + 1}`}
+          onPress={() => onPreview(image.uri, image.name ?? `图片 ${index + 1}`)}
+          style={[styles.messageImage, { borderColor: theme.border }]}
+        >
+          <Image source={{ uri: image.uri }} style={styles.messageImageInner} resizeMode="cover" />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+/** 用户气泡里的附件：图片直接显示缩略图，文件显示名称与类型。 */
+function AttachmentGrid({
+  attachments,
+  theme,
+  onPreview,
+}: {
+  attachments: MessageAttachment[];
+  theme: Theme;
+  onPreview: (uri: string, title: string) => void;
+}) {
+  return (
+    <View style={styles.attachmentGrid}>
+      {attachments.map((attachment, index) => {
+        // 用户图片只认 dataUrl：uri 是桌面本地路径，手机无法读取；
+        // 超过服务端内嵌上限的图片退化成文件卡，至少不显示破图。
+        const uri = attachment.dataUrl;
+        if (attachment.kind === 'image' && uri) {
+          return (
+            <Pressable
+              key={`${index}-${attachment.name}`}
+              accessibilityLabel={`查看图片 ${attachment.name}`}
+              onPress={() => onPreview(uri, attachment.name)}
+            >
+              <Image source={{ uri }} style={styles.attachmentImage} resizeMode="cover" />
+            </Pressable>
+          );
+        }
+        return (
+          <View
+            key={`${index}-${attachment.name}`}
+            style={[
+              styles.attachmentFile,
+              { borderColor: theme.border, backgroundColor: theme.container },
+            ]}
+          >
+            <FileText color={theme.textTertiary} size={16} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12 }}>
+                {attachment.name}
+              </Text>
+              {attachment.mimeType ? (
+                <Text style={{ color: theme.textTertiary, fontSize: 10 }}>
+                  {attachment.mimeType}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+const FILE_TOOL_NAMES = new Set([
+  'edit',
+  'write',
+  'diff',
+  'write_to_file',
+  'create_file',
+  'apply_patch',
+  'patch',
+]);
+
+function isFileTool(name: string): boolean {
+  return FILE_TOOL_NAMES.has((name ?? '').trim().toLowerCase());
+}
+
+/** toolFilePath 从编辑/写入类工具参数里取文件路径。 */
+function toolFilePath(input: string): string {
+  if (!input) return '';
+  try {
+    const parsed = JSON.parse(input);
+    if (!parsed || typeof parsed !== 'object') return '';
+    const obj = parsed as Record<string, unknown>;
+    for (const key of ['file_path', 'filePath', 'path', 'target_file', 'filename']) {
+      const value = obj[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  } catch {
+    // 非 JSON 参数不猜路径。
+  }
+  return '';
+}
+
+/** 通用工具卡：Bash 走专用终端卡，编辑/写入类优先画 Diff。 */
+const ToolCard = memo(function ToolCard({
+  tool,
+  theme,
+  sessionId,
+  onPreviewImage,
+  onOpenFile,
+}: {
+  tool: ToolView;
+  theme: Theme;
+  sessionId: string;
+  onPreviewImage: (uri: string, title: string) => void;
+  onOpenFile: (path: string, tab?: FileViewerTab) => void;
+}) {
   const [open, setOpen] = useState(false);
   // 历史消息没有结构化状态，只能按「有没有输出」推断；流式行用事件里的真实状态。
   const label =
@@ -1844,6 +2983,28 @@ const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme
           : '运行中';
   const statusColor =
     label === '失败' ? theme.error : label === '完成' ? theme.success : theme.textTertiary;
+  const artifacts = (
+    <ArtifactStrip
+      sessionId={sessionId}
+      callId={tool.callId}
+      artifacts={tool.artifacts}
+      theme={theme}
+      onPreview={onPreviewImage}
+    />
+  );
+
+  if (isBashTool(tool.name, tool.output)) {
+    return (
+      <View style={{ gap: 4 }}>
+        <BashCard tool={tool} theme={theme} />
+        {tool.artifacts?.length ? artifacts : null}
+      </View>
+    );
+  }
+
+  const filePath = toolFilePath(tool.input);
+  const diffOutput = isUnifiedDiffText(tool.output, tool.name) || isFileTool(tool.name);
+  const stats = diffOutput ? diffStats(tool.output) : null;
 
   return (
     <View style={[styles.toolCard, { backgroundColor: theme.fillSecondary, borderColor: theme.border }]}>
@@ -1852,6 +3013,11 @@ const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme
         <Text numberOfLines={1} style={{ color: theme.text, fontSize: 13, fontFamily: MONO, flex: 1 }}>
           {tool.name}
         </Text>
+        {stats ? (
+          <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
+            +{stats.added} −{stats.removed}
+          </Text>
+        ) : null}
         <Text style={{ color: statusColor, fontSize: 12 }}>{label}</Text>
         <ChevronDown
           color={theme.textTertiary}
@@ -1859,12 +3025,25 @@ const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
         />
       </Pressable>
+      {tool.artifacts?.length ? <View style={styles.toolArtifacts}>{artifacts}</View> : null}
       {open ? (
         <View style={[styles.toolBody, { borderTopColor: theme.border }]}>
+          {filePath ? (
+            <Pressable
+              onPress={() => onOpenFile(filePath, 'file')}
+              style={[styles.toolFileRow, { borderColor: theme.border }]}
+            >
+              <FileText color={theme.textTertiary} size={13} />
+              <Text numberOfLines={1} style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
+                {filePath}
+              </Text>
+              <Text style={{ color: theme.link, fontSize: 12 }}>查看文件</Text>
+            </Pressable>
+          ) : null}
           {tool.input ? (
             <>
               <Text style={styles.toolLabel}>参数</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <ScrollView style={styles.toolInputScroll} nestedScrollEnabled>
                 <Text selectable style={[styles.toolText, { color: theme.textSecondary }]}>
                   {tool.input}
                 </Text>
@@ -1874,14 +3053,18 @@ const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme
           {tool.output ? (
             <>
               <Text style={styles.toolLabel}>输出</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <Text
-                  selectable
-                  style={[styles.toolText, { color: tool.isError ? theme.error : theme.textSecondary }]}
-                >
-                  {tool.output}
-                </Text>
-              </ScrollView>
+              {diffOutput && isUnifiedDiffText(tool.output, tool.name) ? (
+                <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
+              ) : (
+                <ScrollView style={styles.toolOutputScroll} nestedScrollEnabled>
+                  <Text
+                    selectable
+                    style={[styles.toolText, { color: tool.isError ? theme.error : theme.textSecondary }]}
+                  >
+                    {tool.output}
+                  </Text>
+                </ScrollView>
+              )}
             </>
           ) : null}
           {!tool.input && !tool.output ? (
@@ -1895,15 +3078,26 @@ const ToolCard = memo(function ToolCard({ tool, theme }: { tool: ToolView; theme
 
 // ── 待处理交互卡（事件或快照提供，答复后立即移除） ───────────────────────────
 
+/** pendingRank 对齐桌面的阻塞卡优先级：权限 → 提问 → 方案审批。 */
+function pendingRank(pending: PendingInteraction): number {
+  if (pending.kind === 'permission') return 0;
+  if (pending.kind === 'question') return 1;
+  return 2;
+}
+
 function PendingCard({
   pending,
   sessionId,
   theme,
+  position,
+  total,
   onAnswered,
 }: {
   pending: PendingInteraction;
   sessionId: string;
   theme: Theme;
+  position: number;
+  total: number;
   onAnswered: () => void;
 }) {
   const client = useAppStore((s) => s.client);
@@ -1975,11 +3169,19 @@ function PendingCard({
     const toolName = payloadStringOf(pending.payload, 'toolName');
     const reason = payloadStringOf(pending.payload, 'reason');
     const risk = payloadStringOf(pending.payload, 'risk');
+    const input = payloadStringOf(pending.payload, 'input');
     body = (
       <View style={{ gap: 10 }}>
-        <Text style={{ color: theme.text, fontSize: 14, fontWeight: '600' }}>
-          需要授权{risk === 'dangerous' || risk === 'destructive' ? '（高风险）' : ''}
-        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Text style={{ color: theme.text, fontSize: 14, fontWeight: '600' }}>
+            需要授权{risk === 'dangerous' || risk === 'destructive' ? '（高风险）' : ''}
+          </Text>
+          {total > 1 ? (
+            <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
+              {position}/{total}
+            </Text>
+          ) : null}
+        </View>
         {toolName ? (
           <Text style={{ color: theme.textSecondary, fontSize: 13, fontFamily: MONO }}>
             {toolName}
@@ -1988,23 +3190,47 @@ function PendingCard({
         {reason ? (
           <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 19 }}>{reason}</Text>
         ) : null}
-        <View style={styles.cardButtons}>
-          <View style={styles.flex}>
-            <PrimaryButton
-              label="允许"
-              disabled={busy}
-              theme={theme}
-              onPress={() => void run(() => client.respondPermission(pending.requestId, true))}
-            />
-          </View>
-          <View style={styles.flex}>
-            <SecondaryButton
-              label="拒绝"
-              disabled={busy}
-              theme={theme}
-              onPress={() => void run(() => client.respondPermission(pending.requestId, false))}
-            />
-          </View>
+        {input ? (
+          <ScrollView
+            style={{ maxHeight: 140 }}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+          >
+            <Text
+              selectable
+              style={{
+                color: theme.textSecondary,
+                fontSize: 11,
+                lineHeight: 16,
+                fontFamily: MONO,
+                backgroundColor: theme.fillSecondary,
+                borderRadius: 8,
+                padding: 8,
+              }}
+            >
+              {input}
+            </Text>
+          </ScrollView>
+        ) : null}
+        <View style={{ gap: 8 }}>
+          <PrimaryButton
+            label="允许执行"
+            disabled={busy}
+            theme={theme}
+            onPress={() => void run(() => client.respondPermission(pending.requestId, true))}
+          />
+          <SecondaryButton
+            label="本会话始终允许"
+            disabled={busy}
+            theme={theme}
+            onPress={() => void run(() => client.respondPermission(pending.requestId, true, true))}
+          />
+          <SecondaryButton
+            label="拒绝"
+            disabled={busy}
+            theme={theme}
+            onPress={() => void run(() => client.respondPermission(pending.requestId, false))}
+          />
         </View>
       </View>
     );
@@ -2181,6 +3407,27 @@ const styles = StyleSheet.create({
   listContent: { padding: 16, gap: 14, paddingBottom: 24 },
   userRow: { alignItems: 'flex-end' },
   userBubble: { maxWidth: '82%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
+  messageImages: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
+  attachmentGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
+  attachmentImage: { width: 148, height: 110, borderRadius: 8, backgroundColor: '#00000010' },
+  attachmentFile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: 220,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+  },
+  messageImage: {
+    width: 120,
+    height: 120,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  messageImageInner: { width: '100%', height: '100%' },
   assistantRow: { gap: 8 },
   reasoningHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   foldHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -2190,13 +3437,28 @@ const styles = StyleSheet.create({
     paddingLeft: 10,
     marginLeft: 2,
   },
-  actions: { flexDirection: 'row', gap: 16, marginTop: 2 },
+  // 操作图标贴紧排列（桌面消息栏 Gap 2–4）：间距过大时一排小图标会显得散。
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   actionsLeft: { justifyContent: 'flex-start' },
   actionsRight: { justifyContent: 'flex-end' },
   actionButton: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  actionTime: { fontSize: 12, paddingHorizontal: 4 },
   toolCard: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   toolHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8 },
   toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 4 },
+  toolArtifacts: { paddingHorizontal: 10, paddingBottom: 8 },
+  toolFileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    marginBottom: 4,
+  },
+  toolInputScroll: { maxHeight: 140 },
+  toolOutputScroll: { maxHeight: 320 },
   toolLabel: { color: '#8a8a92', fontSize: 11 },
   toolText: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
   runningBar: {
@@ -2225,6 +3487,19 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
   },
   statusScroll: { flexGrow: 0, marginBottom: 6 },
+  tokenScroll: { flexGrow: 0, marginBottom: 6 },
+  tokenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  tokenChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2250,6 +3525,13 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
     gap: 4,
   },
+  contextBusyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 4,
+    paddingBottom: 6,
+  },
   composerToolbar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2272,6 +3554,15 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 150,
+  },
+  steerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   composerInput: {
     minHeight: 44,

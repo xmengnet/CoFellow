@@ -139,6 +139,12 @@ type ChatApp struct {
 	// QueuedPrompts 按会话 key 保存流式期间的待发送消息；唯一写入入口是 enqueue helper。
 	QueuedPrompts map[string][]QueuedPrompt
 	nextQueueID   int
+	// QueueEdit 是「排队消息原位编辑」的 UI 状态；nil 表示没有编辑中的项。
+	// 队列项本身仍留在内核队列里（被 HoldQueued 冻结），提交时原地替换。
+	QueueEdit *QueueEditState
+	// pendingQueueEditRestore 保存「编辑目标已失效、发送作为普通新消息」时要
+	// 恢复的原草稿；正常编辑提交不走这条路径。
+	pendingQueueEditRestore *queueEditRestore
 
 	// Composer 弹出面板状态：/ 命令/技能、$ 技能、@ 文件/文件夹、# 对话、+ 附件菜单。
 	PlusMenuOpen     bool
@@ -641,6 +647,15 @@ type ChatApp struct {
 	// OnToolLoadingChanged 通知宿主把「工具加载」策略热应用到 Runtime。
 	// 参数是 deferred（按需加载）；只有策略真的变化时才回调，避免每帧写盘。
 	OnToolLoadingChanged func(deferred bool)
+	// OnReplyLanguageChanged 通知宿主把回复语言热应用到 Runtime；
+	// 空串表示清除语言公告。
+	OnReplyLanguageChanged func(language string)
+	// OnAskAutoContinueChanged 通知宿主切换「提问自动继续」；
+	// 关闭时必须立即撤销运行中提问的计时器。
+	OnAskAutoContinueChanged func(enabled bool)
+	// OnAgentAlwaysBackgroundChanged 通知宿主切换「子智能体总在后台运行」；
+	// 只影响下一次 Agent 调用，已派发的子代理按原形态跑完。
+	OnAgentAlwaysBackgroundChanged func(enabled bool)
 	// Notifier 是桌面通知策略层（internal/notify）。由宿主注入（含平台 Sender），
 	// UI 只负责把轮次事件转发进去，并在需要静默/清空时告知它。
 	// 为 nil 时通知整体关闭（CLI、Web 与全部无头测试都是这种情况）。
@@ -694,8 +709,11 @@ type ChatApp struct {
 	RemoteStatus remotehost.Status
 	// RemotePairing 是缓存的二维码与配对 URL（按 URL 变化才重算，见 remotePairingStale）。
 	RemotePairing remotehost.Pairing
-	// remotePairingAt 记录二维码生成时间（便于将来做过期策略；当前只用于诊断）。
+	// remotePairingAt 是上一次「完整远控刷新」的时间（面板/设置页刷新节流）。
 	remotePairingAt time.Time
+	// remotePresenceAt 是上一次「手机在线状态」刷新的时间。
+	// 侧栏手机图标始终可见，不能只在面板打开时才更新这个位。
+	remotePresenceAt time.Time
 	// RemoteDevices 是设备列表的展示快照（含人读的最后活跃文案）。
 	RemoteDevices []remoteDeviceView
 	// RemotePanelOpen 是轻量远控浮层是否打开（侧栏图标点开）。
@@ -1379,7 +1397,22 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 		if len(questions) > 0 {
 			ui.Row(c).FillWidth().Children(func() {
 				ui.Spacer(c)
-				ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
+				ui.Column(c).Width(contentWidth).Padding(4, 0).Gap(6).Children(func() {
+					// 自动继续倒计时提示：只在计时器真实存在时显示，
+					// 关闭开关后 Controller 会撤掉 deadline，提示随之消失。
+					if deadline, ok := ctrl.PendingAskAutoResolveAt(); ok {
+						hint := "即将自动继续"
+						if remaining := time.Until(deadline); remaining > 0 {
+							minutes := int((remaining + time.Minute - 1) / time.Minute)
+							if minutes < 1 {
+								minutes = 1
+							}
+							hint = fmt.Sprintf("若 %d 分钟内未作答，Agent 将自动继续", minutes)
+						}
+						display.Text(c, hint, display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption,
+						})
+					}
 					components.QuestionCard(c, questions, app.QuestionFlow.Index, app.SelectedAnswers, func(qText, label string, multi bool) {
 						if app.SelectedAnswers == nil {
 							app.SelectedAnswers = make(map[string]string)
@@ -1978,8 +2011,14 @@ func (app *ChatApp) SubmitSteerOrPrompt(prompt string) {
 	sess := app.CurrentSession
 	isStreaming := app.isStreamingLocked()
 	sendMode := app.SendMode
+	editingQueued := app.queueEditForCurrentLocked() != nil
 	app.mu.Unlock()
 
+	if editingQueued {
+		// 正在原位编辑排队消息：发送必须回到 editQueueItem，不能被当成实时引导。
+		app.SubmitPrompt(prompt)
+		return
+	}
 	if !isStreaming || sendMode != config.SendModeSteer || sess == nil {
 		app.SubmitPrompt(prompt)
 		return
@@ -2019,6 +2058,11 @@ func (app *ChatApp) SubmitSteerOrPrompt(prompt string) {
 
 // SubmitPrompt 提交用户问题并启动后台 Agent 轮次（Composer 入口）。
 func (app *ChatApp) SubmitPrompt(prompt string) {
+	// 发送意图先收起内联编辑：纯命令（/new、/settings 等）不会走到
+	// submitContent，若不在这里清，返回旧会话时编辑气泡还挂在编辑态。
+	app.mu.Lock()
+	app.cancelAllMessageEditsLocked()
+	app.mu.Unlock()
 	// 命令先于附件消费处理：/new 等命令不应把待发送附件一起清掉。
 	if handled, expanded := app.resolveSlashPrompt(prompt); handled {
 		if expanded != "" {
@@ -2069,6 +2113,15 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		return
 	}
 
+	// 排队消息原位编辑：提交先走 editQueueItem 的原地替换，不产生新用户气泡。
+	// 目标已失效时继续普通发送，并在返回后恢复编辑前的草稿。
+	if fromComposer {
+		if app.trySubmitQueueEdit(content, displayText, attachments) {
+			return
+		}
+		defer app.restorePendingQueueEdit()
+	}
+
 	// 草稿态：首条 Prompt 才真正创建会话，避免空任务。
 	titleSource := displayText
 	if strings.TrimSpace(titleSource) == "" {
@@ -2082,6 +2135,9 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 	}
 
 	app.mu.Lock()
+	// 任何真实发送都意味着放弃正在编辑的内联草稿：从底部输入框直接发送时，
+	// 原先点开的编辑气泡必须同步退出编辑态，不能继续挂在对话里。
+	app.cancelAllMessageEditsLocked()
 	// 队列消息出队时可能仍处于草稿态（用户还没发送过首条），同样要创建会话。
 	app.ensureSessionForSubmitContent(content, titleSource)
 	sessionAtStart := app.CurrentSession
@@ -2174,6 +2230,11 @@ func (app *ChatApp) StopCurrentTurn() {
 		return
 	}
 	cancel := app.cancelForCurrentLocked()
+	sessionID := ""
+	if app.CurrentSession != nil {
+		sessionID = app.CurrentSession.ID
+	}
+	hasLocalQueue := len(app.queuedForCurrentLocked()) > 0
 	// 只取消信号，不清运行态：执行协程的 defer 会走完整收尾
 	// （落盘半轮、追加中断标记、清 activeAssist、续发队首）。
 	// 提前清掉归属会让收尾时的 clearRunningTurnLocked 变成空操作，
@@ -2181,6 +2242,12 @@ func (app *ChatApp) StopCurrentTurn() {
 	app.StatusMessage = "Stopped"
 	app.mu.Unlock()
 
+	// Stop 走 service：除了取消信号，还要暂停自动续发（原版 setAutoDrain(false)）。
+	// 只有本端确实有排队项时才暂停：内核队列可能还有手机端的提交，
+	// 那些项在桌面没有面板，暂停后用户找不到恢复入口。
+	if app.Service != nil && sessionID != "" && app.Service.StopTurn(sessionID, hasLocalQueue) {
+		return
+	}
 	if cancel != nil {
 		cancel()
 	}

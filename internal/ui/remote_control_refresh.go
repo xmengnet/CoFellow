@@ -9,8 +9,9 @@ package ui
 // 如果只在开关时读，「手机已连接」这件事永远不会显示出来。
 //
 // 因此：渲染只读缓存（RemoteStatus / RemotePairing / RemoteDevices），
-// 刷新由一个显式的 Tick 驱动，且**只在需要时轮询**——
-// 面板打开或设置页停在「远程设备」时才轮询，其它时候完全静默。
+// 刷新由一个显式的 Tick 驱动，分两级——
+//   - 面板或设置页可见：1s 完整刷新（状态 + 二维码 + 设备列表）；
+//   - 否则：2s 只同步「手机是否在线」，因为侧栏图标始终可见。
 
 import (
 	"time"
@@ -19,29 +20,58 @@ import (
 	"zcode-go/internal/webapi"
 )
 
-// remoteRefreshDue 判断是否该刷新（按 remoteStatusRefresh 节流）。
+// remoteRefreshDue 判断是否该做「完整刷新」（按 remoteStatusRefresh 节流）。
+//
+// 完整刷新会重建设备列表与二维码，只在面板/设置页可见时做；
+// 侧栏图标需要的「手机在线」位由 remoteRefreshPresence 单独低频同步。
 func (app *ChatApp) remoteRefreshDue() bool {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	if app.RemoteCtrl == nil {
 		return false
 	}
-	// 只有「用户正在看」的两种情形才值得每秒轮询。
+	// 只有「用户正在看」的两种情形才值得每秒完整刷新。
 	if !app.RemotePanelOpen && app.ActiveSettingsSection != SettingsSectionRemote {
 		return false
 	}
 	return time.Since(app.remotePairingAt) >= remoteStatusRefresh
 }
 
-// TickRemoteControl 由主循环按帧调用：到点就刷新一次状态。
+// TickRemoteControl 由主循环按帧调用：按需刷新远控状态。
 //
-// 幂等且非阻塞：刷新只读 ctrl 的缓存（Status 内部只有短锁 + 内存读取），
-// 不做网络请求，因此可以在渲染线程里安全调用。
+// 两条路径：
+//   - 面板/设置页打开：完整刷新（状态 + 二维码 + 设备列表），1s 一次；
+//   - 都没有打开：只同步「手机是否在线」，2s 一次。侧栏图标始终可见，
+//     如果只在面板打开时刷新，手机连上了图标也一直是黄色。
 func (app *ChatApp) TickRemoteControl() {
-	if !app.remoteRefreshDue() {
+	if app.remoteRefreshDue() {
+		app.remoteRefreshNow()
 		return
 	}
-	app.remoteRefreshNow()
+
+	app.mu.Lock()
+	ctrl := app.RemoteCtrl
+	panelVisible := app.RemotePanelOpen || app.ActiveSettingsSection == SettingsSectionRemote
+	lastPresence := app.remotePresenceAt
+	app.mu.Unlock()
+	if ctrl == nil || panelVisible {
+		return
+	}
+	if time.Since(lastPresence) >= remotePresenceRefresh {
+		app.remoteRefreshPresence()
+	}
+}
+
+// remoteRefreshPresence 只同步「手机在线」这一个位。
+//
+// webapi.PhoneOnline 是一次短锁 + 时间比较，没有 IO；渲染仍然只读缓存，
+// 因此可以安全地在主循环里低频调用。
+func (app *ChatApp) remoteRefreshPresence() {
+	online := webapi.PhoneOnline()
+	app.mu.Lock()
+	app.RemoteStatus.PhoneOnline = online
+	app.remotePresenceAt = time.Now()
+	app.mu.Unlock()
 }
 
 // remoteRefreshNow 刷新状态、二维码与设备列表快照。
@@ -76,11 +106,13 @@ func (app *ChatApp) remoteRefreshAll() {
 
 	devices := app.remoteDeviceViews(ctrl)
 
+	now := time.Now()
 	app.mu.Lock()
 	app.RemoteStatus = status
 	app.RemotePairing = pair
 	app.RemoteDevices = devices
-	app.remotePairingAt = time.Now()
+	app.remotePairingAt = now
+	app.remotePresenceAt = now
 	app.mu.Unlock()
 }
 

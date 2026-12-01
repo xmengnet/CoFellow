@@ -172,7 +172,7 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 		deleteLabel = "全部删除"
 	}
 
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {

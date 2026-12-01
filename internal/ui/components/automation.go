@@ -20,6 +20,7 @@ import (
 // 回调为空时看板仍可只读渲染，便于快照测试与无运行时场景。
 type AutomationActions struct {
 	OnCreateCron     func()
+	OnCreateMemory   func()
 	OnCreateOffPeak  func()
 	OnOpenCron       func(id string)
 	OnDeleteCron     func(id string)
@@ -43,6 +44,10 @@ type AutomationListOptions struct {
 	FilterLabels  []string
 	Notice        string
 	NoticeIsError bool
+	// ProjectNames / CreatorNames 是 UI 层解析后的展示文案：
+	// 项目 ID → 项目名、自动化 ID → 创建者（助手名）。
+	ProjectNames map[string]string
+	CreatorNames map[string]string
 }
 
 // 自动化页面几何：与插件市场共用同一条居中内容列。
@@ -157,6 +162,12 @@ func renderAutomationHeader(c *ui.Context, tk *theme.Tokens, opts AutomationList
 						}
 					}
 				} else if actions.OnCreateCron != nil {
+					if actions.OnCreateMemory != nil {
+						memBtn := headerActionButton(c, tk, "记忆整理", lucide.Sparkles(), false)
+						if memBtn.Clicked() {
+							actions.OnCreateMemory()
+						}
+					}
 					if headerActionButton(c, tk, "新建定时任务", lucide.Plus(), true).Clicked() {
 						actions.OnCreateCron()
 					}
@@ -294,14 +305,20 @@ func renderCronSection(c *ui.Context, tk *theme.Tokens, allTasks []*automation.A
 		// 两列卡片网格：宽屏一次看到更多任务，窄屏自然退化成单列。
 		ui.Grid(c).FillWidth().Columns(2).Gap(12).Children(func() {
 			for _, item := range filtered {
-				renderCronCard(c, tk, item, actions)
+				renderCronCard(c, tk, item, actions, opts.ProjectNames, opts.CreatorNames)
 			}
 		})
 	})
 }
 
 // renderCronCard 单张定时任务卡（自适应高度，LobeUI 卡片规范）。
-func renderCronCard(c *ui.Context, tk *theme.Tokens, t *automation.Automation, actions AutomationActions) {
+func renderCronCard(
+	c *ui.Context,
+	tk *theme.Tokens,
+	t *automation.Automation,
+	actions AutomationActions,
+	projectNames, creatorNames map[string]string,
+) {
 	statusText, statusColor := cronStatusStyle(t.Status)
 	scheduleInfo := automation.DescribeSchedule(t)
 
@@ -319,6 +336,9 @@ func renderCronCard(c *ui.Context, tk *theme.Tokens, t *automation.Automation, a
 			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
 				display.Text(c, t.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 				statusChip(c, statusText, statusColor)
+				if t.Template != "" {
+					statusChip(c, automationTemplateLabel(t.Template), display.TagProcessing)
+				}
 			})
 
 			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
@@ -369,8 +389,11 @@ func renderCronCard(c *ui.Context, tk *theme.Tokens, t *automation.Automation, a
 			})
 		})
 
-		// 指令摘要：两行截断。
+		// 指令摘要：两行截断。模板任务显示模板说明，不把宿主占位 prompt 当正文。
 		summary := strings.TrimSpace(t.Prompt)
+		if t.Template != "" {
+			summary = automationTemplateDescription(t.Template)
+		}
 		if summary == "" {
 			summary = "未填写执行指令"
 		}
@@ -388,8 +411,18 @@ func renderCronCard(c *ui.Context, tk *theme.Tokens, t *automation.Automation, a
 
 		ui.Spacer(c)
 
-		// 底行：调度徽标 + 下次运行 + 运行次数
+		// 底行：来源/项目 + 调度徽标 + 下次运行 + 运行次数
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			if creator := creatorNames[t.ID]; creator != "" {
+				display.Text(c, creator, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
+			}
+			if project := projectNames[t.ProjectID]; project != "" {
+				display.Text(c, "项目 "+project, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
+			} else if t.ProjectID != "" {
+				display.Text(c, "项目 "+t.ProjectID, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
+			} else {
+				display.Text(c, "未归属项目", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
+			}
 			scheduleBadge(c, tk, scheduleInfo)
 			if next := automationNextRunLabel(t); next != "" {
 				display.Text(c, next, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
@@ -611,6 +644,25 @@ func OffPeakStatusStyle(status automation.OffPeakStatus) (string, display.TagCol
 
 // NextRunLabel 导出「下次 …」文案。
 func NextRunLabel(t *automation.Automation) string { return automationNextRunLabel(t) }
+
+// cronStatusStyle / automationTemplateLabel / automationTemplateDescription
+func automationTemplateLabel(template string) string {
+	switch automation.NormalizeTemplate(template) {
+	case automation.TemplateMemoryMaintenance:
+		return "记忆整理"
+	default:
+		return "模板任务"
+	}
+}
+
+func automationTemplateDescription(template string) string {
+	switch automation.NormalizeTemplate(template) {
+	case automation.TemplateMemoryMaintenance:
+		return "读取本项目最近会话，经记忆提炼后写入项目记忆库（自动维护 MEMORY.md）；不读取应用数据库。"
+	default:
+		return "内置模板任务。"
+	}
+}
 
 func cronStatusStyle(status automation.AutomationStatus) (string, display.TagColor) {
 	switch status {

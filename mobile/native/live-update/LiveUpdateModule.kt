@@ -1,112 +1,81 @@
 package cc.liyp.cofellow.liveupdate
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 
-import cc.liyp.cofellow.MainActivity
-import cc.liyp.cofellow.R
+import java.lang.ref.WeakReference
 
 /**
- * Android 16 Live Updates（HyperOS 3 的超级岛/状态栏胶囊）通知。
+ * 常驻通知 / 超级岛的 JS 桥。
  *
- * 为什么不用 Notifee：Notifee 9.1.8 没有暴露
- * setRequestPromotedOngoing / setShortCriticalText；这里直接用
- * android.app.Notification.Builder（compileSdk 36）发一条提升的常驻通知。
- * API < 36 时 show() 返回 false，JS 继续用 Notifee 普通常驻通知。
+ * 2026-12-01 起不再「另发一条提升通知」：show() 更新 ResidentState 后
+ * 由 ResidentService 用同一条前台服务通知承载状态、提升请求与胶囊短文本。
+ * 这样通知栏只有一条，HyperOS 也能正常把它渲染成超级岛。
  *
- * 该通知只负责「上岛」的展示与点击导航；真正的前台服务/保活仍由 Notifee
- * 的 resident 通知承担，两者并存。
+ * 与 zcode-remote-app 的实现对齐（只借思路，未拷代码）。
  */
 class LiveUpdateModule(private val ctx: ReactApplicationContext) :
   ReactContextBaseJavaModule(ctx) {
 
+  init {
+    activeContext = WeakReference(ctx)
+  }
+
   override fun getName(): String = "LiveUpdate"
 
-  private val manager: NotificationManager
-    get() = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-  private fun ensureChannel() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-    manager.createNotificationChannel(
-      NotificationChannel(CHANNEL_ID, "任务实况", NotificationManager.IMPORTANCE_LOW).apply {
-        setShowBadge(false)
-        setSound(null, null)
-        enableVibration(false)
-      },
-    )
-  }
-
   @ReactMethod
-  fun isSupported(promise: Promise) {
-    promise.resolve(Build.VERSION.SDK_INT >= 36)
-  }
-
-  @ReactMethod
-  fun show(title: String, body: String, chip: String, sessionId: String, promise: Promise) {
-    if (Build.VERSION.SDK_INT < 36) {
-      promise.resolve(false)
-      return
-    }
+  fun show(
+    title: String,
+    body: String,
+    chip: String,
+    sessionId: String,
+    canStop: Boolean,
+    promise: Promise,
+  ) {
     try {
-      ensureChannel()
-      val target = if (sessionId.isNotEmpty()) "cofellow://chat/$sessionId" else "cofellow://"
-      val intent = Intent(ctx, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse(target)
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-      }
-      val pending = PendingIntent.getActivity(
+      ensureResidentChannel(ctx)
+      ResidentService.publish(
         ctx,
-        sessionId.hashCode(),
-        intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ResidentState(
+          title = title,
+          body = body,
+          chip = chip,
+          sessionId = sessionId,
+          canStop = canStop,
+        ),
       )
-
-      @Suppress("DEPRECATION")
-      val builder = Notification.Builder(ctx, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(title)
-        .setContentText(body)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setAutoCancel(false)
-        .setCategory(Notification.CATEGORY_PROGRESS)
-        .setShowWhen(true)
-        .setContentIntent(pending)
-        .setProgress(0, 0, true)
-        .setRequestPromotedOngoing(true)
-      if (chip.isNotEmpty()) {
-        builder.setShortCriticalText(chip)
-      }
-      manager.notify(NOTIFICATION_ID, builder.build())
       promise.resolve(true)
     } catch (t: Throwable) {
-      promise.reject("live_update_failed", t)
+      promise.reject("resident_show_failed", t)
     }
   }
 
   @ReactMethod
   fun hide(promise: Promise) {
     try {
-      manager.cancel(NOTIFICATION_ID)
+      ResidentService.stop(ctx)
       promise.resolve(true)
     } catch (t: Throwable) {
-      promise.reject("live_update_hide_failed", t)
+      promise.reject("resident_hide_failed", t)
     }
   }
 
   companion object {
-    private const val CHANNEL_ID = "live-update-v1"
-    private const val NOTIFICATION_ID = 0xCF11
+    /**
+     * 动作接收器要发 JS 事件，但它是系统创建的，拿不到模块实例；
+     * 用弱引用指回当前的 ReactApplicationContext，进程/实例消失后自然失效。
+     */
+    @Volatile
+    private var activeContext: WeakReference<ReactApplicationContext>? = null
+
+    fun emitStopTurn(sessionId: String) {
+      try {
+        activeContext?.get()?.emitDeviceEvent(EVENT_STOP_TURN, sessionId)
+      } catch (_: Throwable) {
+        // JS 未就绪（例如进程刚被重建）：忽略，用户回应用后仍可手动停止。
+      }
+    }
   }
 }

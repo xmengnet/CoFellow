@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { APIError, Client, isOfflineError } from './client';
+import { APIError, Client, isOfflineError, PHONE_CLIENT_HEADER } from './client';
 import type { AttachmentMeta } from './types';
 import type { Target } from './link';
 
@@ -101,6 +101,21 @@ describe('Client 可达性归类', () => {
 
     expect(onReachable).toHaveBeenCalledTimes(1);
   });
+  it('每个 REST 请求都带手机标识头（桌面据此显示手机在线）', async () => {
+    let seen: Record<string, string> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        seen = init?.headers as Record<string, string>;
+        return jsonResponse(200, {});
+      }),
+    );
+    const client = new Client(target, 1000);
+
+    await client.health();
+
+    expect(seen?.[PHONE_CLIENT_HEADER]).toBe('rn');
+  });
 });
 
 describe('Client 附件', () => {
@@ -157,6 +172,36 @@ describe('Client 附件', () => {
 
     xhr?.respond(201, JSON.stringify({ attachments: [att], count: 1 }));
     await expect(pending).resolves.toEqual([att]);
+  });
+
+  it('附件上传也带手机标识头', async () => {
+    class RecordingXHR {
+      static last: RecordingXHR | null = null;
+      headers: Record<string, string> = {};
+      status = 201;
+      responseText = JSON.stringify({ attachments: [], count: 0 });
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+
+      open() {
+        RecordingXHR.last = this;
+      }
+      setRequestHeader(key: string, value: string) {
+        this.headers[key] = value;
+      }
+      send() {
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', RecordingXHR);
+    const client = new Client(target, 1000);
+
+    await client.uploadAttachments([
+      { uri: 'file:///cache/a.png', name: 'a.png', mimeType: 'image/png' },
+    ]);
+
+    expect(RecordingXHR.last?.headers[PHONE_CLIENT_HEADER]).toBe('rn');
   });
 
   it('uploadAttachments 的网关纯文本 404 也归为断线', async () => {
@@ -217,5 +262,58 @@ describe('Client 附件', () => {
 
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).not.toHaveProperty('attachments');
+  });
+});
+
+describe('Client 项目', () => {
+  it('createProject 提交名称与桌面路径', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(201, { id: 'proj_1', name: 'CoFellow', path: '/srv/cofellow' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const project = await client.createProject({
+      name: ' CoFellow ',
+      path: ' /srv/cofellow ',
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/projects`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      name: 'CoFellow',
+      path: '/srv/cofellow',
+    });
+    expect(project.id).toBe('proj_1');
+  });
+
+  it('路径留空时不发 path，让桌面使用当前工作区', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(201, { id: 'proj_2', name: 'Demo' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    await client.createProject({ name: 'Demo', path: '   ' });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ name: 'Demo' });
+  });
+});
+
+describe('Client 分支', () => {
+  it('forkSession 提交 throughMessage，返回新会话实体', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(201, { id: 'sess_branch', title: '分支 · 原会话' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const branch = await client.forkSession('sess_1', 7);
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/sessions/sess_1/fork`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ throughMessage: 7 });
+    expect(branch.id).toBe('sess_branch');
   });
 });

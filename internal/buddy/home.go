@@ -52,6 +52,28 @@ func OpenHome(buddyID string) *Home {
 	}
 }
 
+// IsHomeWorkspace 报告某个目录是否位于伙伴 Home 区（buddies/<id>/workspace）。
+//
+// 伙伴项目是普通项目，但它同时是助手身份/记忆的家，不应被普通项目选择器
+// （例如定时任务的项目归属）当成工作目标。调用方据此标注或过滤。
+func IsHomeWorkspace(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	abs = filepath.Clean(abs)
+	root, err := filepath.Abs(filepath.Join(config.AppHome(), "buddies"))
+	if err != nil {
+		root = filepath.Join(config.AppHome(), "buddies")
+	}
+	root = filepath.Clean(root)
+	return abs == root || strings.HasPrefix(abs, root+string(filepath.Separator))
+}
+
 // safePathSegment 把 id 收敛成安全的路径段：拒绝 ..、分隔符与控制字符。
 func safePathSegment(id string) string {
 	trimmed := strings.TrimSpace(id)

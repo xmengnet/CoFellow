@@ -42,7 +42,8 @@ func TestSidebarBuddySectionOpensCanonicalSession(t *testing.T) {
 	t.Cleanup(func() { _ = bstore.Close() })
 	ctx := context.Background()
 	if err := bstore.CreateProfile(ctx, &buddy.Profile{
-		ID: "buddy_ui", DisplayName: "小满", Avatar: "🤖", Status: buddy.StatusActive,
+		ID: "buddy_ui", DisplayName: "小满", Description: "Review a pull request",
+		Avatar: "agent:12:1", Status: buddy.StatusActive,
 	}); err != nil {
 		t.Fatalf("profile: %v", err)
 	}
@@ -73,6 +74,17 @@ func TestSidebarBuddySectionOpensCanonicalSession(t *testing.T) {
 	if !tt.HasText("小满") {
 		t.Fatalf("missing buddy name, texts=%v", tt.Texts())
 	}
+	if !tt.HasText("Review a pull request") {
+		t.Fatalf("buddy card should show its description as the second line, texts=%v", tt.Texts())
+	}
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_buddy_card_dark.png"), tt.Image())
+	app.SelectSession(canonical.ID)
+	selected := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	selected.Frame()
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_buddy_card_selected.png"), selected.Image())
+	light := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{})
+	light.Frame()
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_buddy_card_light.png"), light.Image())
 	// 主会话只出现在「伙伴」区，不在任务列表里重复一份。
 	nameCount := 0
 	for _, text := range tt.Texts() {

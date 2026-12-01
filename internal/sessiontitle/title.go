@@ -64,23 +64,34 @@ func ShouldGenerate(seed string) bool {
 }
 
 // Generate 调一次模型生成标题；任何失败都返回空串（调用方保留本地标题）。
+//
+// 标题语言跟随「行为与工具 → 回复语言」：用户明确指定语言时，标题也用该语言；
+// 留空时沿用 system prompt 里的「跟随用户主语言」规则。
 func Generate(providerID, modelID, reasoningLevel, seed string) string {
 	modelCfg, ok := resolveModelConfig(providerID, modelID, reasoningLevel)
 	if !ok {
 		return ""
 	}
+	language := ""
+	if appCfg, err := config.LoadConfig(); err == nil && appCfg != nil {
+		language = appCfg.Behavior.ReplyLanguageValue()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
-	return GenerateWithClient(ctx, model.NewProvider(modelCfg, nil), seed)
+	return generateWithClient(ctx, model.NewProvider(modelCfg, nil), seed, language)
 }
 
 // GenerateWithClient 用给定客户端完成一次标题调用与清洗。
 func GenerateWithClient(ctx context.Context, client loop.ModelClient, seed string) string {
+	return generateWithClient(ctx, client, seed, "")
+}
+
+func generateWithClient(ctx context.Context, client loop.ModelClient, seed, language string) string {
 	if client == nil {
 		return ""
 	}
 	// 剥离 TurnSink：标题请求与首轮并行，流事件不能串进对话气泡。
-	resp, err := client.Chat(types.WithoutTurnSink(ctx), buildMessages(seed), nil)
+	resp, err := client.Chat(types.WithoutTurnSink(ctx), buildMessages(seed, language), nil)
 	if err != nil || resp == nil {
 		return ""
 	}
@@ -134,11 +145,17 @@ func resolveModelConfig(providerID, modelID, reasoningLevel string) (config.Mode
 }
 
 // buildMessages 组装标题请求：system 约束 + 首条输入（截断）。
-func buildMessages(seed string) []types.ModelMessage {
+// language 非空时在 system 末尾追加一行明确的输出语言要求。
+func buildMessages(seed, language string) []types.ModelMessage {
+	system := SystemPrompt
+	if language = config.NormalizeReplyLanguage(language); language != "" {
+		system += "\n\nThe user has set the reply language to " + language +
+			". Write the title in " + language + "."
+	}
 	return []types.ModelMessage{
 		{
 			Role:    types.RoleSystem,
-			Content: types.ModelMessageContent{IsText: true, Text: SystemPrompt},
+			Content: types.ModelMessageContent{IsText: true, Text: system},
 		},
 		{
 			Role:    types.RoleUser,

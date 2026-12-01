@@ -18,6 +18,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"zcode-go/internal/automation"
+	"zcode-go/internal/buddy"
 )
 
 // AutomationViewMode 是自动化主视图的页面模式（列表 / 编辑定时任务 / 编辑闲时任务）。
@@ -127,6 +128,11 @@ type AutomationEditDraft struct {
 	Title string
 	// Prompt 是执行指令正文。
 	Prompt string
+	// ExecutionScope 决定结果写进哪个会话：session / project / assistant。
+	// 从助手主会话新建时默认 assistant；项目任务由模板或显式选择决定。
+	ExecutionScope string
+	// Template 是内置任务模板；非空时指令正文只作说明，执行器按模板运行。
+	Template string
 	// automationContextDraft 是「执行上下文」四项（项目/权限/模型/思考）。
 	// 定时任务与闲时任务共用同一组 chip 组件，因此字段也必须共用同一份定义，
 	// 否则两页会出现「看起来一样、实际写不同字段」的分叉。
@@ -267,6 +273,8 @@ func loadAutomationDraftFrom(a *automation.Automation) AutomationEditDraft {
 		ID:             a.ID,
 		Title:          a.Title,
 		Prompt:         a.Prompt,
+		ExecutionScope: a.ExecutionScope,
+		Template:       a.Template,
 		PermissionMode: a.PermissionMode,
 		ProjectID:      a.ProjectID,
 		WorkspacePath:  a.WorkspacePath,
@@ -328,8 +336,12 @@ func validateAutomationDraft(d AutomationEditDraft) error {
 	if strings.TrimSpace(d.Title) == "" {
 		return fmt.Errorf("任务标题不能为空")
 	}
-	if strings.TrimSpace(d.Prompt) == "" {
+	template := automation.NormalizeTemplate(d.Template)
+	if template == "" && strings.TrimSpace(d.Prompt) == "" {
 		return fmt.Errorf("执行指令不能为空")
+	}
+	if template != "" && strings.TrimSpace(d.ProjectID) == "" {
+		return fmt.Errorf("「记忆整理」必须选择一个项目")
 	}
 	switch d.ScheduleKind {
 	case AutomationScheduleInterval:
@@ -378,7 +390,48 @@ func (app *ChatApp) OpenAutomationCreate() {
 	if strings.TrimSpace(defaultPerm) == "" {
 		defaultPerm = "build"
 	}
-	app.automationPage.Draft = newAutomationDraft(defaultPerm, app.automationWorkspace(), app.automationProjectID())
+	draft := newAutomationDraft(defaultPerm, app.automationWorkspace(), app.automationProjectID())
+	// 助手主会话是控制面：从这里新建的任务默认是助手自己的提醒/日程，
+	// 显式标 assistant；要做项目工作，用户在项目 chip 里选项目后由保存校验改 scope。
+	if app.automationIsAssistantSession() {
+		draft.ExecutionScope = automation.ExecutionScopeAssistant
+	}
+	app.automationPage.Draft = draft
+	app.automationPage.View = AutomationViewEditCron
+	app.automationPage.EditTab = AutomationEditTabSettings
+	app.automationPage.History = automationRunHistoryState{}
+	app.automationPage.resetAutomationNotice()
+}
+
+// OpenAutomationCreateTemplate 打开新建任务页并预置内置模板。
+func (app *ChatApp) OpenAutomationCreateTemplate(template string) {
+	template = automation.NormalizeTemplate(template)
+	if template == "" {
+		app.OpenAutomationCreate()
+		return
+	}
+	defaultPerm := app.PermissionMode
+	if strings.TrimSpace(defaultPerm) == "" {
+		defaultPerm = "build"
+	}
+	draft := newAutomationDraft(defaultPerm, app.automationWorkspace(), app.automationProjectID())
+	draft.Template = template
+	draft.ExecutionScope = automation.ExecutionScopeProject
+	draft.Title = "整理项目记忆"
+	draft.Prompt = automation.TemplatePrompt(template)
+	if strings.TrimSpace(draft.ProjectID) == "" {
+		// 模板必须选项目：优先取第一个非助手项目，让用户少点一次。
+		for _, p := range app.automationProjects() {
+			if p != nil && p.ID != "" && !app.isAssistantProject(p) {
+				draft.ProjectID = p.ID
+				if strings.TrimSpace(p.Path) != "" {
+					draft.WorkspacePath = p.Path
+				}
+				break
+			}
+		}
+	}
+	app.automationPage.Draft = draft
 	app.automationPage.View = AutomationViewEditCron
 	app.automationPage.EditTab = AutomationEditTabSettings
 	app.automationPage.History = automationRunHistoryState{}
@@ -402,7 +455,13 @@ func (app *ChatApp) automationWorkspace() string {
 }
 
 // automationProjectID 返回新任务默认归属的项目：跟随当前会话的项目。
+//
+// 助手主会话的项目是伙伴 Home，不是工作目标；从助手对话新建任务时
+// 不默认选它，避免又出现「项目自动化落在小满空间」。
 func (app *ChatApp) automationProjectID() string {
+	if app.automationIsAssistantSession() {
+		return ""
+	}
 	if app.CurrentSession != nil && strings.TrimSpace(app.CurrentSession.ProjectID) != "" {
 		return app.CurrentSession.ProjectID
 	}
@@ -417,6 +476,72 @@ func (app *ChatApp) automationProjects() []*ProjectItem {
 		}
 	}
 	return app.Projects
+}
+
+// automationIsAssistantSession 报告当前会话是不是某个伙伴的主会话。
+//
+// 优先用侧栏已加载的投影，避免每帧查库；投影还没就绪时回落到服务查询。
+func (app *ChatApp) automationIsAssistantSession() bool {
+	if app.CurrentSession == nil || strings.TrimSpace(app.CurrentSession.ID) == "" {
+		return false
+	}
+	for _, p := range app.Buddies {
+		if p != nil && p.CanonicalSessionID == app.CurrentSession.ID {
+			return true
+		}
+	}
+	if app.BuddyService != nil {
+		return app.BuddyService.IsCanonicalSession(app.CurrentSession.ID)
+	}
+	return false
+}
+
+// isAssistantProject 报告项目目录是否属于助手 Home 区。
+//
+// 助手项目仍是普通项目（列表/任务可见），但自动化把它当成工作目标会让
+// 后台任务落进助手对话；项目选择器据此把它单列或过滤。
+func (app *ChatApp) isAssistantProject(p *ProjectItem) bool {
+	if p == nil {
+		return false
+	}
+	return buddy.IsHomeWorkspace(p.Path)
+}
+
+// automationProjectNames 返回项目 ID → 展示名，供列表卡显示归属。
+//
+// 用侧栏缓存的 Projects 而不是每帧查 ProjectStore：列表卡每帧重绘，
+// 一次 ListProjects 就是每帧一次 SQLite 查询。
+func (app *ChatApp) automationProjectNames() map[string]string {
+	out := make(map[string]string)
+	for _, p := range app.Projects {
+		if p != nil && p.ID != "" {
+			out[p.ID] = p.Name
+		}
+	}
+	return out
+}
+
+// automationCreatorNames 把「来源会话是某个助手的主会话」翻译成展示文案。
+func (app *ChatApp) automationCreatorNames(tasks []*automation.Automation) map[string]string {
+	out := make(map[string]string)
+	if len(tasks) == 0 || len(app.Buddies) == 0 {
+		return out
+	}
+	bySession := make(map[string]string)
+	for _, p := range app.Buddies {
+		if p != nil && p.CanonicalSessionID != "" {
+			bySession[p.CanonicalSessionID] = p.DisplayName
+		}
+	}
+	for _, t := range tasks {
+		if t == nil || t.OriginSessionID == "" {
+			continue
+		}
+		if name := bySession[t.OriginSessionID]; name != "" {
+			out[t.ID] = "由 " + name + " 创建"
+		}
+	}
+	return out
 }
 
 // resolveProjectWorkspace 把项目 ID 解析成工作区根目录；空项目返回当前会话工作区。
@@ -465,10 +590,24 @@ func (app *ChatApp) SaveAutomationDraft() {
 	defer func() { app.automationPage.Draft.Saving = false }()
 
 	if draft.IsNew {
+		template := automation.NormalizeTemplate(draft.Template)
 		projectID := strings.TrimSpace(draft.ProjectID)
+		scope := automation.NormalizeExecutionScope(draft.ExecutionScope)
+		if template != "" {
+			scope = automation.ExecutionScopeProject
+		} else if projectID != "" && scope == automation.ExecutionScopeAssistant {
+			// 从助手对话里显式选了项目：这是项目工作，不能继续写回助手对话。
+			scope = automation.ExecutionScopeProject
+		}
+		if scope == automation.ExecutionScopeAssistant && app.automationOriginSession() == "" {
+			app.automationPage.Draft.Error = "当前没有可用的助手会话，无法创建助手提醒"
+			return
+		}
 		opts := automation.CreateOptions{
 			Title:          strings.TrimSpace(draft.Title),
 			Prompt:         strings.TrimSpace(draft.Prompt),
+			ExecutionScope: scope,
+			Template:       template,
 			PermissionMode: draft.PermissionMode,
 			// 归属：选了项目就用项目根目录，否则落到当前会话工作区（独立任务）。
 			WorkspacePath:   app.resolveProjectWorkspace(projectID),
@@ -509,7 +648,7 @@ func (app *ChatApp) SaveAutomationDraft() {
 	if title := strings.TrimSpace(draft.Title); title != "" {
 		opts.Title = &title
 	}
-	if prompt := strings.TrimSpace(draft.Prompt); prompt != "" {
+	if prompt := strings.TrimSpace(draft.Prompt); prompt != "" && automation.NormalizeTemplate(draft.Template) == "" {
 		opts.Prompt = &prompt
 	}
 	perm := draft.PermissionMode
@@ -519,6 +658,11 @@ func (app *ChatApp) SaveAutomationDraft() {
 		ws := app.resolveProjectWorkspace(projectID)
 		opts.ProjectID = &projectID
 		opts.WorkspacePath = &ws
+		scope := automation.NormalizeExecutionScope(draft.ExecutionScope)
+		if automation.NormalizeTemplate(draft.Template) != "" || projectID != "" {
+			scope = automation.ExecutionScopeProject
+		}
+		opts.ExecutionScope = &scope
 	}
 	if draft.ModelEdited {
 		if sel := draftModelSelection(draft); sel != nil {

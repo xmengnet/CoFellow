@@ -163,3 +163,43 @@ func TestTurnLoop_NoAnnouncementWithoutChange(t *testing.T) {
 		t.Fatalf("expected exactly one context announcement, got %d", announcements)
 	}
 }
+
+// TestSessionContextReplyLanguage 回复语言只在变化时公告；清空要撤销，压缩后要重述。
+func TestSessionContextReplyLanguage(t *testing.T) {
+	var st sessionContextState
+	day := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+
+	opts := TurnLoopOptions{ReplyLanguage: "简体中文"}
+	got := st.announcements(opts, "", "", day)
+	for _, want := range []string{"reply language", "Always respond in 简体中文", "Technical terms"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("first announcement missing %q:\n%s", want, got)
+		}
+	}
+	if again := st.announcements(opts, "", "", day); again != "" {
+		t.Fatalf("unchanged language must not be re-announced, got:\n%s", again)
+	}
+
+	opts.ReplyLanguage = "English"
+	got = st.announcements(opts, "", "", day)
+	if !strings.Contains(got, "Always respond in English") {
+		t.Fatalf("language change missing from announcement:\n%s", got)
+	}
+
+	opts.ReplyLanguage = ""
+	got = st.announcements(opts, "", "", day)
+	if !strings.Contains(got, "reply language setting was cleared") {
+		t.Fatalf("clearing language must produce a removal announcement:\n%s", got)
+	}
+
+	// 模拟压缩：游标清零后，即使值没变也要重述一次。
+	opts.ReplyLanguage = "日本語"
+	if got := st.announcements(opts, "", "", day); !strings.Contains(got, "Always respond in 日本語") {
+		t.Fatalf("re-set language missing:\n%s", got)
+	}
+	st.resetReplyLanguage()
+	got = st.announcements(opts, "", "", day)
+	if !strings.Contains(got, "Always respond in 日本語") {
+		t.Fatalf("compaction must re-announce the language:\n%s", got)
+	}
+}

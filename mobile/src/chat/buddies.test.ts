@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import type { BuddyFiles, BuddyProfile, SessionMeta } from '../api/types';
+import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
 import {
   buddyAvatarText,
   buddyMenuActions,
+  buddyProjectIds,
   buddySubtitle,
   buildBuddyFilesPatch,
   canonicalIds,
   filterBuddyCanonical,
+  parseAgentAvatar,
+  visibleTaskLists,
 } from './buddies';
 
 function session(id: string, title = id): SessionMeta {
@@ -56,15 +59,90 @@ describe('filterBuddyCanonical', () => {
 
 describe('buddy presentation', () => {
   it('状态文案', () => {
-    expect(buddySubtitle(buddy('a'))).toBe('伙伴');
+    expect(buddySubtitle(buddy('a'))).toBe('开始对话');
     expect(buddySubtitle(buddy('a', undefined, 'paused'))).toBe('已暂停');
     expect(buddySubtitle(buddy('a', undefined, 'archived'))).toBe('已归档');
   });
 
-  it('空头像与桌面预设 token 回落到机器人', () => {
+  it('优先显示伙伴描述，未读时让位给新消息', () => {
+    const described = { ...buddy('a'), description: 'Review a pull request' };
+    expect(buddySubtitle(described)).toBe('Review a pull request');
+    expect(buddySubtitle(described, { ...session('main'), unread: true })).toBe('有新消息');
+  });
+
+  it('空头像回落到机器人；预设 token 交给矢量头像渲染', () => {
     expect(buddyAvatarText({ ...buddy('a'), avatar: '' })).toBe('🤖');
     expect(buddyAvatarText({ ...buddy('a'), avatar: '🧭' })).toBe('🧭');
-    expect(buddyAvatarText({ ...buddy('a'), avatar: 'agent:12:1' })).toBe('🤖');
+    expect(buddyAvatarText({ ...buddy('a'), avatar: 'agent:12:1' })).toBe('');
+  });
+});
+
+describe('parseAgentAvatar', () => {
+  it('解析合法 token', () => {
+    expect(parseAgentAvatar('agent:12:1')).toEqual({ shape: 12, color: 1 });
+    expect(parseAgentAvatar(' agent:1:7 ')).toEqual({ shape: 1, color: 7 });
+  });
+
+  it('越界、格式不符与非数字都回落到字符头像', () => {
+    expect(parseAgentAvatar('agent:0:1')).toBeNull();
+    expect(parseAgentAvatar('agent:13:1')).toBeNull();
+    expect(parseAgentAvatar('agent:1:0')).toBeNull();
+    expect(parseAgentAvatar('agent:1:8')).toBeNull();
+    expect(parseAgentAvatar('agent:1')).toBeNull();
+    expect(parseAgentAvatar('agent:1:2:3')).toBeNull();
+    expect(parseAgentAvatar('agent:1x:2')).toBeNull();
+    expect(parseAgentAvatar('robot:1:2')).toBeNull();
+    expect(parseAgentAvatar('🤖')).toBeNull();
+    expect(parseAgentAvatar('')).toBeNull();
+    expect(parseAgentAvatar(undefined)).toBeNull();
+  });
+});
+
+describe('buddyProjectIds / visibleTaskLists', () => {
+  function project(id: string, name = id): ProjectItem {
+    return { id, name };
+  }
+
+  it('主会话的 projectId 与 proj_<buddyId> 都算伙伴项目', () => {
+    const sessions: SessionMeta[] = [
+      { ...session('main'), projectId: 'custom_project' },
+      session('task'),
+    ];
+    const ids = buddyProjectIds([buddy('a', 'main')], sessions);
+    expect(ids.has('proj_a')).toBe(true);
+    expect(ids.has('custom_project')).toBe(true);
+    expect(ids.has('task')).toBe(false);
+  });
+
+  it('没有主会话时只靠 id 前缀兜底', () => {
+    const ids = buddyProjectIds([buddy('a')], []);
+    expect([...ids]).toEqual(['proj_a']);
+  });
+
+  it('没有伙伴时原样返回两份列表', () => {
+    const sessions = [session('task')];
+    const projects = [project('p1')];
+    const out = visibleTaskLists(sessions, projects, []);
+    expect(out.sessions).toBe(sessions);
+    expect(out.projects).toBe(projects);
+  });
+
+  it('剔除伙伴主会话与伙伴项目；工作区里的委派任务落到「任务」收件箱', () => {
+    const sessions: SessionMeta[] = [
+      { ...session('main'), projectId: 'proj_a' },
+      { ...session('buddyWork'), projectId: 'proj_a' },
+      { ...session('task'), projectId: 'repo' },
+      session('inbox'),
+    ];
+    const projects = [project('proj_a', '小满'), project('repo')];
+    const out = visibleTaskLists(sessions, projects, [buddy('a', 'main')]);
+    expect(out.sessions.map((s) => s.id)).toEqual(['buddyWork', 'task', 'inbox']);
+    // 委派任务仍在列表，但不再挂在伙伴项目下（否则「小满」会重新出现在项目区）。
+    expect(out.sessions[0].projectId).toBeUndefined();
+    expect(out.sessions[1].projectId).toBe('repo');
+    expect(out.projects.map((p) => p.id)).toEqual(['repo']);
+    // 不修改入参。
+    expect(sessions[1].projectId).toBe('proj_a');
   });
 });
 

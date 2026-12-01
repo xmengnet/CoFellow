@@ -853,3 +853,28 @@ func TestBuddyMemoryIsolatedFromOtherProject(t *testing.T) {
 		t.Fatalf("buddy memory bucket collides with a normal project: %q", buddyBucket)
 	}
 }
+
+// IsCanonicalSession 只认当前有效的 canonical 关联：助手主会话不能被
+// 调度器当成普通任务执行现场复用。
+func TestService_IsCanonicalSession(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	profile, err := env.svc.Create(ctx, CreateInput{DisplayName: "小满"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !env.svc.IsCanonicalSession(profile.CanonicalSessionID) {
+		t.Fatal("canonical session should be recognized")
+	}
+
+	other, err := env.sess.CreateSession(t.TempDir(), "普通任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if env.svc.IsCanonicalSession(other.ID) {
+		t.Fatal("ordinary task must not be treated as canonical")
+	}
+	if env.svc.IsCanonicalSession("") {
+		t.Fatal("empty session id must be false")
+	}
+}

@@ -274,13 +274,13 @@ streamLoop:
 			if event.Error != nil && event.Error.Message != "" {
 				// APIError 让上层统一拿到结构化错误：普通字符串会被分类成「网络失败」或
 				// 「本轮失败」，丢失供应商原始原因与状态上下文。
-				return partialResp, &APIError{
-					Provider:   "anthropic",
-					StatusCode: 0,
-					Body:       fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message),
+				apiErr := newAPIError("anthropic", 0, fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message), 0)
+				if apiErr.ErrorType == "" {
+					apiErr.ErrorType = event.Error.Type
 				}
+				return partialResp, apiErr
 			}
-			return partialResp, &APIError{Provider: "anthropic", Body: "anthropic stream error"}
+			return partialResp, newAPIError("anthropic", 0, "anthropic stream error", 0)
 		}
 	}
 

@@ -98,11 +98,16 @@
 
 ### 5.4 app 命令
 
-`/new`、`/model`、`/settings`、`/skills`、`/stop`、`/side`、`/btw` 标记为 `AppCommand`：
+`/new`、`/model`、`/settings`、`/skills`、`/stop`、`/side`、`/btw`、`/clear`、`/compact` 标记为 `AppCommand`：
 
 - 选中即执行本地动作，从输入框移除 `/xxx`，不插入文本、不发送模型请求。
 - 选中后不把焦点抢回主输入框，避免 `/side` 打开的辅助对话被反抢焦点。
 - 手动输入 `/new` 后直接按 Enter（面板仍开着）也走选中即执行。
+- 伙伴主会话（canonical）里 `/new` 不展示，手输也拒绝：任务必须由伙伴用
+  `send_to_session` 开，才会带上归属与 `ReportToBuddy` 回报。
+- 移动端已对齐 `/clear`、`/compact`：webapi 提供 `POST /api/sessions/{id}/clear`
+  与 `/compact`，手机端负责确认/进度/结果；手输本机命令在发送侧解析，
+  未知名称仍按普通文本/插件命令交给服务端展开。
 
 ## 6. 已知限制：含空格的路径
 
@@ -126,7 +131,8 @@
 
 - 桌面端：本文规则，已实现。
 - Web：`web/src/features/ChatInput/index.tsx` 仍是另一套规则；**后续会舍弃，不再投入**。
-- 移动端：尚无 `/ @ $ #` 触发、分组面板与发送侧展开。待补清单见
+- 移动端：已接入 `/ @ $ #` 触发、分组面板与发送侧展开；本机命令在发送侧解析，
+  `/clear`、`/compact` 走 webapi 接口。剩余差异见
   [mobile-composer-trigger-todos.md](../status/mobile-composer-trigger-todos.md)。
 
 ## 8. 测试

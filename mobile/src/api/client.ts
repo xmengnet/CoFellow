@@ -8,10 +8,17 @@
 import type {
   AttachmentMeta,
   AttachmentsResponse,
+  Automation,
+  AutomationRun,
+  AutomationRunsResponse,
+  AutomationsResponse,
   BuddiesResponse,
   BuddyFiles,
   BuddyProfile,
   BuddyUpdate,
+  CompactContextResult,
+  CompactStatus,
+  GitDiffResponse,
   GitGraphResponse,
   MemoryEntry,
   MemoryItem,
@@ -19,9 +26,11 @@ import type {
   ModelSelection,
   ModelsResponse,
   PendingInteraction,
+  PluginCommandItem,
   PluginItem,
   ProjectItem,
   ProjectsResponse,
+  QueueResponse,
   Session,
   SessionMeta,
   SessionsResponse,
@@ -34,14 +43,18 @@ import type {
   UploadFile,
   UsageRange,
   UsageSnapshot,
+  WorkspaceFileEntry,
+  WorkspaceFileResponse,
 } from './types';
 import { targetPrefix, type Target } from './link';
 import {
+  normalizeCommands,
   normalizeMemoryEntry,
   normalizeMemoryItems,
   normalizeMemorySettings,
   normalizePlugins,
   normalizeUsageSnapshot,
+  normalizeWorkspaceFiles,
 } from './normalize';
 
 export class APIError extends Error {
@@ -80,6 +93,16 @@ export interface ClientHooks {
 /** 网关用 403 + 这个码表示「capability 有效，但设备还没被本机批准」。 */
 export const PENDING_APPROVAL_CODE = 'device-pending-approval';
 
+/**
+ * 手机标识头：桌面端据此判断「手机是否在线」。
+ *
+ * 值不参与校验，只看存在（与 Go 侧 webapi.phoneClientHeader 保持一致）。
+ * 为什么不用 UA：UA 可被任意客户端伪造，而这个头标记的是「请求来自
+ * CoFellow 手机 App」；桌面侧栏的手机图标靠它变绿。
+ */
+export const PHONE_CLIENT_HEADER = 'X-CoFellow-Phone';
+const PHONE_CLIENT_VALUE = 'rn';
+
 export function isPendingApproval(err: unknown): boolean {
   if (!(err instanceof APIError)) return false;
   return err.code === PENDING_APPROVAL_CODE || err.status === 403;
@@ -113,6 +136,7 @@ export class Client {
     try {
       const headers: Record<string, string> = {
         Accept: 'application/json',
+        [PHONE_CLIENT_HEADER]: PHONE_CLIENT_VALUE,
         ...(init?.headers as Record<string, string> | undefined),
       };
       if (init?.body) headers['Content-Type'] = 'application/json';
@@ -186,6 +210,29 @@ export class Client {
     return res.projects ?? [];
   }
 
+  /**
+   * createProject 新建项目。
+   *
+   * path 是**桌面本机**的绝对路径：留空时服务端使用桌面当前工作区，
+   * 填了则按该路径创建（不存在会建目录）。手机无法浏览桌面文件系统，
+   * 因此 UI 只能让用户手填，并明确提示这是电脑上的路径。
+   */
+  async createProject(input: {
+    name: string;
+    path?: string;
+    pinned?: boolean;
+  }): Promise<ProjectItem> {
+    const path = input.path?.trim();
+    return this.request<ProjectItem>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name.trim(),
+        ...(path ? { path } : {}),
+        ...(input.pinned ? { pinned: true } : {}),
+      }),
+    });
+  }
+
   /** listBuddies 取伙伴列表（信封 {buddies, count}）。 */
   async listBuddies(): Promise<BuddyProfile[]> {
     const res = await this.request<BuddiesResponse>('/api/buddies');
@@ -245,6 +292,31 @@ export class Client {
   }
 
   /**
+   * listWorkspaceFiles 取 @ 提及用的扁平工作区索引。
+   *
+   * sessionId 让服务端按会话绑定的 workspace 解析；draft 新任务可传 projectId
+   * 或留空走服务默认工作区。query 由服务端过滤并排序。
+   */
+  async listWorkspaceFiles(
+    opts: { sessionId?: string; projectId?: string; query?: string; limit?: number } = {},
+  ): Promise<WorkspaceFileEntry[]> {
+    const sp = new URLSearchParams();
+    if (opts.sessionId) sp.set('sessionId', opts.sessionId);
+    if (opts.projectId) sp.set('projectId', opts.projectId);
+    if (opts.query?.trim()) sp.set('query', opts.query.trim());
+    if (opts.limit) sp.set('limit', String(opts.limit));
+    const qs = sp.toString();
+    const raw = await this.request<unknown>(`/api/workspace/files${qs ? `?${qs}` : ''}`);
+    return normalizeWorkspaceFiles(raw);
+  }
+
+  /** listCommands 取已启用插件提供的斜杠命令（app 命令由客户端本地维护）。 */
+  async listCommands(): Promise<PluginCommandItem[]> {
+    const raw = await this.request<unknown>('/api/commands');
+    return normalizeCommands(raw);
+  }
+
+  /**
    * setSkillEnabled 启停一个用户技能。
    *
    * 插件技能由 API 直接拒绝（随插件启停），调用方应先按 pluginName 禁用开关。
@@ -260,6 +332,36 @@ export class Client {
   async getUsage(range: UsageRange = '7d'): Promise<UsageSnapshot> {
     const raw = await this.request<unknown>(`/api/usage?range=${range}`);
     return normalizeUsageSnapshot(raw);
+  }
+
+  /** listAutomations 取全部定时任务（手机看全局，不按工作区过滤）。 */
+  async listAutomations(): Promise<Automation[]> {
+    const res = await this.request<AutomationsResponse>('/api/automations');
+    return res.automations ?? [];
+  }
+
+  /** toggleAutomation 暂停/恢复；已完成/失败的终态任务由服务端拒绝。 */
+  async toggleAutomation(id: string): Promise<string> {
+    const res = await this.request<{ status?: string }>(
+      `/api/automations/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST' },
+    );
+    return res.status ?? '';
+  }
+
+  /** runAutomation 立即执行一次（独立 manual run，不消耗定时配额）。 */
+  async runAutomation(id: string): Promise<void> {
+    await this.request<unknown>(`/api/automations/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    });
+  }
+
+  /** listAutomationRuns 取运行历史（服务端最多 50 条）。 */
+  async listAutomationRuns(id: string): Promise<AutomationRun[]> {
+    const res = await this.request<AutomationRunsResponse>(
+      `/api/automations/${encodeURIComponent(id)}/runs`,
+    );
+    return res.runs ?? [];
   }
 
   /** getMemorySettings 读记忆总开关与自动语义召回。 */
@@ -441,6 +543,7 @@ export class Client {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', this.url('/api/attachments'));
       xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader(PHONE_CLIENT_HEADER, PHONE_CLIENT_VALUE);
       xhr.onload = () => {
         const text = xhr.responseText ?? '';
         if (xhr.status >= 200 && xhr.status < 300) {
@@ -467,12 +570,69 @@ export class Client {
     });
   }
 
-  /** interrupt 打断当前轮次。 */
-  async interrupt(sessionId: string): Promise<void> {
+  /** interrupt 打断当前轮次；pauseQueue=true 时同时暂停队列（新客户端）。 */
+  async interrupt(sessionId: string, pauseQueue = false): Promise<void> {
     await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify({ pauseQueue }),
     });
+  }
+
+  /** steerSession 向正在运行的轮次注入一条实时引导（下一步推理生效）。 */
+  async steerSession(sessionId: string, prompt: string): Promise<void> {
+    await this.request<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    });
+  }
+
+  /** getQueue 取当前会话的排队项与暂停态。 */
+  async getQueue(sessionId: string): Promise<QueueResponse> {
+    return this.request<QueueResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`);
+  }
+
+  /** removeQueued 删除一条排队消息（按 getQueue 返回的 ref）。 */
+  async removeQueued(sessionId: string, ref: string): Promise<QueueResponse> {
+    return this.request<QueueResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/remove`,
+      { method: 'POST', body: JSON.stringify({ ref }) },
+    );
+  }
+
+  /** sendQueuedNow 把一条排队消息提到队首并立即打断当前轮。 */
+  async sendQueuedNow(sessionId: string, ref: string): Promise<QueueResponse> {
+    return this.request<QueueResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/send`,
+      { method: 'POST', body: JSON.stringify({ ref }) },
+    );
+  }
+
+  /** resumeQueue 恢复被 Stop 暂停的队列并立即续发队首。 */
+  async resumeQueue(sessionId: string): Promise<QueueResponse> {
+    return this.request<QueueResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/resume`,
+      { method: 'POST', body: '{}' },
+    );
+  }
+
+  /** getGitDiff 读取某文件在工作区的 diff；path 为空表示全量。 */
+  async getGitDiff(sessionId: string, path = ''): Promise<GitDiffResponse> {
+    const qs = new URLSearchParams({ sessionId });
+    if (path) qs.set('path', path);
+    return this.request<GitDiffResponse>(`/api/git/diff?${qs.toString()}`);
+  }
+
+  /** getWorkspaceFile 读取工作区文件正文（最多 2MB）。 */
+  async getWorkspaceFile(sessionId: string, path: string): Promise<WorkspaceFileResponse> {
+    const qs = new URLSearchParams({ sessionId, path });
+    return this.request<WorkspaceFileResponse>(`/api/workspace/file?${qs.toString()}`);
+  }
+
+  /** artifactUrl 拼工具产物的可访问 URL（capability 已在 target 前缀里）。 */
+  artifactUrl(sessionId: string, callId: string, artifactId: string): string {
+    return this.url(
+      `/api/artifacts/${encodeURIComponent(sessionId)}/${encodeURIComponent(callId)}/${encodeURIComponent(artifactId)}`,
+    );
   }
 
   /** retrySession 重新生成最后一轮（保留原用户提问）。 */
@@ -483,12 +643,58 @@ export class Client {
     });
   }
 
+  /**
+   * forkSession 从指定会话分叉出新会话：复制 fork 点（含）之前的全部历史。
+   *
+   * throughMessage 是 session.messages 的下标；传最后一轮末尾等价于复制
+   * 整个会话。返回的是新会话实体（带 id/title），不是快照。
+   */
+  async forkSession(sessionId: string, throughMessage: number): Promise<Session> {
+    return this.request<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ throughMessage }),
+    });
+  }
+
   /** truncateSession 截断到 index（不含）：编辑重发与删除消息共用。 */
   async truncateSession(sessionId: string, index: number): Promise<Snapshot> {
     return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/truncate`, {
       method: 'POST',
       body: JSON.stringify({ index }),
     });
+  }
+
+  /** clearSession 原地清空上下文（/clear）：保留会话、标题与工作区。 */
+  async clearSession(sessionId: string): Promise<Snapshot> {
+    return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/clear`, {
+      method: 'POST',
+    });
+  }
+
+  /**
+   * compactSession 手动压缩上下文（/compact）。
+   *
+   * 摘要是一次模型调用，可能几十秒；网关还有 15s 响应头超时，
+   * 所以 POST 只启动任务，之后每秒轮询 GET 直到出结果或超时。
+   */
+  async compactSession(sessionId: string): Promise<CompactContextResult> {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/compact`;
+    await this.request<{ running: boolean }>(path, { method: 'POST' });
+
+    const deadline = Date.now() + 180_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const status = await this.request<CompactStatus>(path);
+      if (status.running) continue;
+      if (status.error) throw new APIError(400, status.error);
+      if (!status.snapshot) throw new APIError(500, '压缩结果缺失');
+      return {
+        snapshot: status.snapshot,
+        preTokens: status.preTokens ?? 0,
+        postTokens: status.postTokens ?? 0,
+      };
+    }
+    throw new APIError(504, '压缩超时，请稍后重试');
   }
 
   /** updateSession 改会话元信息：标题/置顶/归档/未读/项目归属。 */

@@ -174,6 +174,20 @@ func (s *Scheduler) executorSnapshot() (RunExecutor, TaskRunner) {
 
 // CreateAutomation 校验调度规则、计算首次运行时间并在事务内检查 20 条上限后落库。
 func (s *Scheduler) CreateAutomation(opts CreateOptions) (*Automation, error) {
+	template := NormalizeTemplate(opts.Template)
+	if strings.TrimSpace(opts.Template) != "" && template == "" {
+		return nil, fmt.Errorf("unknown automation template %q", opts.Template)
+	}
+	scope := NormalizeExecutionScope(opts.ExecutionScope)
+	if template == TemplateMemoryMaintenance {
+		// 记忆整理必须以某个项目为作用域：没有项目就不知道读哪个记忆库、
+		// 写哪个 MEMORY.md，绝不能落成「不归属项目」的后台任务。
+		if strings.TrimSpace(opts.ProjectID) == "" {
+			return nil, fmt.Errorf("memory-maintenance requires a project")
+		}
+		scope = ExecutionScopeProject
+		opts.Prompt = TemplatePrompt(template)
+	}
 	prompt := strings.TrimSpace(opts.Prompt)
 	if prompt == "" {
 		return nil, fmt.Errorf("prompt cannot be empty")
@@ -275,6 +289,8 @@ func (s *Scheduler) CreateAutomation(opts CreateOptions) (*Automation, error) {
 		ID:              generateAutoID(),
 		Title:           title,
 		Prompt:          prompt,
+		ExecutionScope:  scope,
+		Template:        template,
 		Recurring:       recurring,
 		DelayMinutes:    delayMinutes,
 		IntervalMinutes: intervalMinutes,

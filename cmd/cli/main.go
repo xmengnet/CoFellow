@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +21,8 @@ import (
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/importer/zcode"
+	"zcode-go/internal/logging"
+	"zcode-go/internal/project"
 	"zcode-go/internal/session"
 )
 
@@ -33,6 +38,13 @@ const (
 )
 
 func main() {
+	// CLI 的终端输出是给人看的；内核结算（轮次/模型/工具）另落一份
+	// ~/.cofellow/logs，与桌面/Web 用同一套字段，事后可跨端 grep。
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	// CLI 的终端观感不变；错误另落一份文件，便于事后与桌面端日志对照。
+	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
+
 	fmt.Printf("%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 	fmt.Printf("%s🚀 %s - AI Coding Partner (Pure Go Native)%s\n", colorBold, config.AppName, colorReset)
 	fmt.Printf("   Platform: Linux | CGO_ENABLED=0 | Zero C Dependency\n")
@@ -52,6 +64,16 @@ func main() {
 		return
 	}
 	defer rt.Close()
+
+	// 定时任务的项目归属：CLI 没有伙伴，但项目解析与桌面/Web 保持一致，
+	// CronCreate 的 project_path 才能落到已登记项目。
+	targetByPath, targetByID := agent.NewProjectTargetResolvers(project.NewStore(), func() string {
+		if rt.Config != nil {
+			return rt.Config.Permission.Mode
+		}
+		return ""
+	})
+	rt.SetAutomationProjectResolvers(targetByPath, targetByID)
 
 	fmt.Printf("%s[Config]%s AppHome: %s | Model: %s%s%s | BaseURL: %s\n",
 		colorDim, colorReset, config.AppHome(), colorBold, rt.Config.Model.ModelName, colorReset, rt.Config.Model.BaseURL)

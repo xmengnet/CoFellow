@@ -456,15 +456,29 @@ automation_runs
 
 ### 4.5 会话归属与归档
 
-优先级固定为：
+归属先看任务显式 `ExecutionScope`（2026-11-30 起）：
 
-1. 任务当前 `SessionID` 且未被归档 → 复用；
-2. `OriginSessionID` 且未被归档 → 首次绑定后固化；
-3. **新建任务执行会话**；
-4. 删除“投到该 workspace 最近活跃会话”这条隐式回退。
+| scope | 执行会话 |
+| --- | --- |
+| `project` | 只复用「专属执行会话」（`SessionID` 且不等于 `OriginSessionID`）；否则新建「自动化 · 标题」 |
+| `assistant` | 复用助手主会话（`OriginSessionID`），只用于助手自己的提醒/日程；主会话归档时明确失败 |
+| `session` / 空 | 旧行为：`SessionID` → `OriginSessionID` → 新建 |
 
-理由：最近活跃会话是用户可能正在看的其它任务，投进去既无法解释来源，也让日常对话被
-后台输出污染。宁可创建一个明确命名的执行会话，并在 UI 上链接过去。
+`project` 任务的工具根、记忆库、权限与模型都按目标项目取；不允许继承创建它的
+助手会话的 yolo。跨项目任务由 `CronCreate.project_path` 指定，路径必须是宿主
+已登记项目。
+
+内置模板（`Template=memory-maintenance`）强制 `project` scope，必须带
+`project_path`；执行器 `internal/agent/automation_memory.go` 直接调用
+MemoryExtractor/MemoryStore，不接受自由 prompt，也不读取 `db.sqlite`。
+
+旧数据兜底：若任务没有项目归属、来源会话是助手主会话、且 `SessionID` 为空或等于
+`OriginSessionID`，下一次调度明确失败并提示补项目/改用 `assistant`，不能继续把
+后台轮次写回助手对话。
+
+「投到该 workspace 最近活跃会话」这条隐式回退仍然删除：最近活跃会话是用户可能
+正在看的其它任务，投进去既无法解释来源，也让日常对话被后台输出污染。宁可创建
+一个明确命名的执行会话，并在 UI 上链接过去。
 
 归档联动：
 

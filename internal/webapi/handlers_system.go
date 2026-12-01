@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"time"
 
+	"zcode-go/internal/buildinfo"
 	"zcode-go/internal/config"
 )
 
@@ -37,12 +38,18 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 
 	uptimeSeconds := int64(time.Since(serverStartTime).Seconds())
 
+	// 手机端按发行版显示品牌图标：runtime.GOOS 只能区分 linux/darwin/windows，
+	// 这里额外给出 os-release 的 ID 与人读名称。
+	osID, osName, osPlatform := detectOSIdentity()
+
 	info := map[string]any{
 		"appName":       config.AppName,
-		"version":       "1.0.0",
+		"version":       buildinfo.EffectiveVersion(),
 		"hostname":      hostnameOrEmpty(),
 		"goVersion":     runtime.Version(),
-		"os":            runtime.GOOS,
+		"os":            osPlatform,
+		"osId":          osID,
+		"osName":        osName,
 		"arch":          runtime.GOARCH,
 		"numCPU":        runtime.NumCPU(),
 		"numGoroutines": runtime.NumGoroutine(),

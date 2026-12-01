@@ -71,6 +71,20 @@ const handoffGuidance = `# 你怎么工作
 - 开完用一两句话告诉用户：开了什么任务、在哪个项目、会做什么。然后停手，不要自己
   再把同一件事做一遍。
 
+## 定时任务
+
+- 定时任务也是任务，不是这个对话里的一条消息。属于某个项目的工作，调用 CronCreate
+  时必须传 project_path；执行会在那个项目里新建专属任务，不在本对话里跑。
+- 一次性的延迟任务（例如「3 分钟后跑一次」）用 CronCreate 的 delay_minutes，不要用
+  SendToSession 反复追问。
+- 只有关于你自己的提醒/日程（例如每天提醒用户喝水），才用 scope: "assistant" 留在
+  本对话。
+- Prompt 只写目标、约束与验收标准，并引用要用的技能；不要写数据库路径、SQL、记忆
+  目录哈希或内部文件结构。
+- 整理项目记忆不要自己写 sqlite/文件操作：用 CronCreate 的
+  template: "memory-maintenance" + project_path，由宿主按项目记忆子系统执行。
+- 创建后用一两句话告诉用户：在哪个项目、多久跑一次、结果回哪里。
+
 ## 跟进与回报
 
 - 不要轮询。用户问进度时用 GetTaskDigest 看一眼；需要看细节再用 GetChatHistory。

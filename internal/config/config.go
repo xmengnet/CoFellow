@@ -699,6 +699,17 @@ type BehaviorConfig struct {
 	// 为什么默认按需：开几个官方插件就能让工具面涨到 80+，每轮 schema
 	// 都要付一遍 token，且这些工具在一个会话里通常只用一两个。
 	ToolLoading string `json:"toolLoading,omitempty"`
+	// ReplyLanguage 是 Agent 回复语言（自由文本，例如「简体中文」「English」）。
+	// 留空表示跟随对话语言。它不进 system prompt，而是在值变化时以一条
+	// 尾部公告下发，避免破坏前缀缓存（对齐原版 ZCode 的 language 附件）。
+	ReplyLanguage string `json:"replyLanguage,omitempty"`
+	// AskAutoContinue 控制澄清提问是否在 5 分钟未作答后自动继续。
+	// 缺失时默认开启（与其它「新增字段默认开启」的开关同一口径）。
+	AskAutoContinue *bool `json:"askAutoContinue,omitempty"`
+	// AgentAlwaysBackground 控制子智能体是否总在后台运行。
+	// 缺失时默认开启：模型无法选择前台阻塞，Agent 调用立即返回，
+	// 完成后以 task-notification 在之后的回合送回结果。
+	AgentAlwaysBackground *bool `json:"agentAlwaysBackground,omitempty"`
 }
 
 // BrowserConfig 是 browser 工具的本地偏好。
@@ -734,6 +745,9 @@ func (b *BehaviorConfig) Normalize() {
 	default:
 		b.ToolLoading = ToolLoadingDefer
 	}
+	// 回复语言只做去掉首尾空白、折叠内部空白与长度截断；
+	// 手改配置写入空串等价于「未设置」。
+	b.ReplyLanguage = NormalizeReplyLanguage(b.ReplyLanguage)
 }
 
 // ShouldQuit 报告关窗时是否应真正退出。
@@ -766,6 +780,23 @@ func (b BehaviorConfig) SendMode() string {
 // 缺失或未知值按按需处理，与 Normalize 的收敛方向一致。
 func (b BehaviorConfig) ToolLoadingDeferred() bool {
 	return b.ToolLoading != ToolLoadingFull
+}
+
+// ReplyLanguageValue 返回已规范化的回复语言；空串表示跟随对话语言。
+func (b BehaviorConfig) ReplyLanguageValue() string {
+	return NormalizeReplyLanguage(b.ReplyLanguage)
+}
+
+// IsAskAutoContinue 报告澄清提问是否应在超时后自动继续。
+// 缺失字段按开启处理（原版默认开启；旧配置没有该字段时升级后行为一致）。
+func (b BehaviorConfig) IsAskAutoContinue() bool {
+	return b.AskAutoContinue == nil || *b.AskAutoContinue
+}
+
+// IsAgentAlwaysBackground 报告子智能体是否总在后台运行。
+// 缺失字段按开启处理（原版默认开启）。
+func (b BehaviorConfig) IsAgentAlwaysBackground() bool {
+	return b.AgentAlwaysBackground == nil || *b.AgentAlwaysBackground
 }
 
 // AppConfig 应用全局配置实体

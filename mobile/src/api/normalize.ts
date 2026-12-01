@@ -8,10 +8,12 @@ import type {
   MemoryEntry,
   MemoryItem,
   MemorySettings,
+  PluginCommandItem,
   PluginItem,
   UsageModel,
   UsageSnapshot,
   UsageTool,
+  WorkspaceFileEntry,
 } from './types';
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -177,4 +179,40 @@ export function normalizePlugins(raw: unknown): PluginItem[] {
   return list
     .map(normalizePlugin)
     .filter((item): item is PluginItem => item !== null);
+}
+
+/** normalizeWorkspaceFiles 接受信封 {files} 或裸数组。 */
+export function normalizeWorkspaceFiles(raw: unknown): WorkspaceFileEntry[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : asArray(pick(asRecord(raw), 'files', 'Files'));
+  const out: WorkspaceFileEntry[] = [];
+  for (const value of list) {
+    const item = asRecord(value);
+    const path = str(pick(item, 'path', 'Path'));
+    if (!path) continue;
+    out.push({ path, isDir: bool(pick(item, 'isDir', 'IsDir')) });
+  }
+  return out;
+}
+
+/** normalizeCommands 接受信封 {commands} 或裸数组。 */
+export function normalizeCommands(raw: unknown): PluginCommandItem[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : asArray(pick(asRecord(raw), 'commands', 'Commands'));
+  const out: PluginCommandItem[] = [];
+  for (const value of list) {
+    const item = asRecord(value);
+    const fullName = str(pick(item, 'fullName', 'FullName')) || str(pick(item, 'name', 'Name'));
+    if (!fullName) continue;
+    out.push({
+      name: str(pick(item, 'name', 'Name')) || fullName,
+      fullName,
+      description: str(pick(item, 'description', 'Description')),
+      argumentHint: str(pick(item, 'argumentHint', 'ArgumentHint')) || undefined,
+      pluginId: str(pick(item, 'pluginId', 'PluginID')) || undefined,
+    });
+  }
+  return out;
 }

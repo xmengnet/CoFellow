@@ -7,6 +7,7 @@
 //
 // 口径尽量对齐桌面 internal/ui/tool_cards.go 与 turn_file_changes.go。
 
+import { diffStats, isUnifiedDiffText } from './diff';
 import type { HistoryRow, ToolView } from './history';
 
 // ── 待办 ─────────────────────────────────────────────────────────────────────
@@ -70,6 +71,8 @@ export interface FileChangeView {
   path: string;
   added: number;
   removed: number;
+  /** 本轮的 unified diff 正文；有值时手机可点开查看具体改动。 */
+  diff?: string;
 }
 
 export interface FileChangesSummary {
@@ -107,6 +110,7 @@ export function currentTurnFileChanges(rows: HistoryRow[]): FileChangesSummary |
         path,
         added: stats.added,
         removed: stats.removed,
+        diff: isUnifiedDiffText(output) ? output : undefined,
       });
     }
   }
@@ -132,7 +136,7 @@ function lastUserRowIndex(rows: HistoryRow[]): number {
 function isSuccessfulWrite(name: string, output: string): boolean {
   const lower = output.trim().toLowerCase();
   if (!lower) return false;
-  if (isUnifiedDiff(output)) return true;
+  if (isUnifiedDiffText(output)) return true;
   switch (name) {
     case 'write':
     case 'write_to_file':
@@ -152,10 +156,6 @@ function isSuccessfulWrite(name: string, output: string): boolean {
   }
 }
 
-function isUnifiedDiff(output: string): boolean {
-  return output.includes('@@') || /^diff --git /m.test(output);
-}
-
 function parseWritePath(input: string, output: string): string {
   try {
     const obj = JSON.parse(input) as Record<string, unknown>;
@@ -173,18 +173,6 @@ function parseWritePath(input: string, output: string): string {
   const first = output.split('\n', 1)[0];
   if (first?.startsWith('--- ')) return first.slice(4).trim();
   return '';
-}
-
-function diffStats(output: string): { added: number; removed: number } | null {
-  if (!isUnifiedDiff(output)) return null;
-  let added = 0;
-  let removed = 0;
-  for (const line of output.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue;
-    if (line.startsWith('+')) added++;
-    else if (line.startsWith('-')) removed++;
-  }
-  return added || removed ? { added, removed } : null;
 }
 
 function inputStats(name: string, input: string): { added: number; removed: number } | null {

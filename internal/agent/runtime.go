@@ -120,9 +120,20 @@ type Runtime struct {
 	Permission   *permission.Service
 	Scheduler    *automation.Scheduler
 	OffPeakQueue *automation.OffPeakQueue
+	// Background 持有 run_in_background 的 Bash 进程与输出文件。
+	// 与 BashTool 副本共享；Runtime.Close 时统一终止，避免留下孤儿进程。
+	Background *bash.BackgroundManager
+	// backgroundNotifier 合并后台命令与后台子代理的完成通知，
+	// 由主 TurnLoop / 会话 runner / 自动化 runner 共用。
+	backgroundNotifier loop.BackgroundTaskNotifier
 	// automationCtx 向 CronCreate / OffPeakCreate 提供宿主侧权限与模型快照，
 	// 模型因此无法通过工具入参自行提权（A22）。
 	automationCtx *automation.ToolContextProviders
+	// automationCfgMu 保护解析器的首次注入：桌面启动后再挂载 Web/远控时
+	// Mount 会重复调用 Set*，只接受第一次，避免运行期写函数字段的竞态。
+	automationCfgMu        sync.Mutex
+	automationProjectSet   bool
+	automationAssistantSet bool
 	// turnService 是 Agent 服务层（轮次编排唯一入口）。自动化/闲时执行必须走它，
 	// 否则后台轮次会绕开 seat 队列，与前端对话并发写同一份会话历史。
 	turnService *service.Service
@@ -182,9 +193,12 @@ type Runtime struct {
 	//
 	// mcpApplyMu 串行化「重挂」操作（避免两次配置变更同时关闭/建立同一 client）；
 	// mcpMu 只保护下面的快照字段，不能被网络/子进程 IO 长时间持有。
-	mcpApplyMu      sync.Mutex
-	mcpMu           sync.Mutex
-	mcpClosed       bool
+	mcpApplyMu sync.Mutex
+	mcpMu      sync.Mutex
+	mcpClosed  bool
+	// mcpRefreshing 防止回合边界刷新重叠：一次 tools/list 可能涉及多个远端，
+	// 每轮都并发重入会把设置页状态搅乱。
+	mcpRefreshing   bool
 	mcpClients      map[string]*mcp.Client
 	mcpToolNames    map[string][]string
 	mcpFingerprints map[string]string
@@ -310,7 +324,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(&diff.DiffTool{})
 
 	// 4.3 AST 安全 Shell (1)
-	bashTool := &bash.BashTool{WorkDir: workspaceRoot}
+	// 后台命令的输出文件放应用数据目录，不污染用户仓库；关闭时统一清理进程。
+	bgManager := bash.NewBackgroundManager(filepath.Join(config.AppHome(), "background"))
+	bashTool := &bash.BashTool{WorkDir: workspaceRoot, Background: bgManager}
 	_ = reg.Register(bashTool)
 
 	// 4.4 极速代码检索 (2)
@@ -416,6 +432,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	planCtrl := plan.NewController()
 	planCtrl.SetPlanDirectory(plansDir)
 	planReg.SetFallback(planCtrl)
+	// 提问自动继续：默认开启；已有与之后创建的 Controller 都继承同一开关。
+	planReg.SetAskAutoContinue(cfg.Behavior.IsAskAutoContinue())
 
 	// 4.6.1 权限服务：模式/规则来自配置，bash 风险交给 AST 分析。
 	// 默认不挂到 TurnLoop：UI 审批器接线前 dangerous 命令会因无人应答被拒绝，
@@ -451,6 +469,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 
 	// 4.7 子智能体架构 (4)
 	subagentMgr = subagent.NewManager(reg, modelClient)
+	subagentMgr.SetAlwaysBackground(cfg.Behavior.IsAgentAlwaysBackground())
 	// 用户级默认指令同样适用于子智能体（对齐原版子智能体上下文）。
 	subagentMgr.SetUserInstructions(userInstructionsContent())
 	// 子代理提示词里的 Working Directory 必须与工具根一致：工具实例复用父级
@@ -472,6 +491,12 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
 	// TaskOutput / TaskStop：父 Agent 不阻塞地读取进度、停止跑偏的后台子代理。
 	_ = reg.Register(subagent.NewTaskOutputTool(subagentMgr))
+	// TaskStop / TaskOutput 需要与主循环共用通知源：后台命令与后台子代理
+	// 的完成通知在下一个模型步前一起被取走。
+	backgroundNotifier := loop.BackgroundTaskNotifier(bgManager)
+	if subagentMgr != nil {
+		backgroundNotifier = compositeBackgroundNotifier{bgManager, subagentMgr}
+	}
 	_ = reg.Register(subagent.NewTaskStopTool(subagentMgr))
 
 	// 4.8 自动化调度与闲时计算 (7)
@@ -571,9 +596,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(cfg),
 		BudgetOpts: deriveBudgetOptions(cfg),
-		Summarizer: newModelSummarizer(modelClient),
-		Retriever:  loopRetriever,
-		Extractor:  loopExtractor,
+		// Summarizer 在 loop 构造后换成跟随 GetModel 的 provider（见下）。
+		Retriever: loopRetriever,
+		Extractor: loopExtractor,
 		// 语义召回默认关闭：只注入 MEMORY.md 索引，模型按需读取。
 		SemanticRecall:          cfg.MemorySemanticRecallEnabled(),
 		MemoryRoot:              memoryRoot,
@@ -581,6 +606,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           rcfg.WorkspacePath,
 		SkillsPrompt:            skillReg.FormatSkillsPrompt(),
+		ReplyLanguage:           cfg.Behavior.ReplyLanguageValue(),
 		ToolImages:              cfg.Model.SupportsVision,
 		// 工具加载策略：默认按需（MCP/插件工具只公告名称，模型用 ToolSearch 取回）。
 		ToolLoading: toolLoadingMode(cfg),
@@ -590,8 +616,13 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		SystemPrompt:    systemPrompt,
 		ErrorClassifier: classifyTurnErrorForLoop,
 		Hooks:           hooksRunner,
+		BackgroundTasks: backgroundNotifier,
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
+	// 摘要器跟随「此刻」的模型：ApplyConfig 热切换 SetModel 后，压缩仍用新客户端。
+	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.Summarizer = newModelSummarizerFor(agentLoop.GetModel)
+	})
 	// 模型身份只用于使用统计的模型归属（不参与网络请求）。
 	agentLoop.SetModelInfo(cfg.Selection.ProviderID, cfg.Selection.ModelID)
 	agentLoop.SetModelFingerprint(config.ModelFingerprint(cfg.Model))
@@ -614,6 +645,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		HooksRunner:        hooksRunner,
 		Scheduler:          autoSched,
 		OffPeakQueue:       offpeakQueue,
+		Background:         bgManager,
+		backgroundNotifier: backgroundNotifier,
 		automationCtx:      automationCtx,
 		MemStore:           memStore,
 		SessStore:          sessStore,
@@ -636,6 +669,11 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
+	// 回合边界动态刷新 MCP 工具面：配置没变但 server 端工具集变了时，
+	// 下一轮请求也能看到新工具。刷新在后台协程里跑，不阻塞本轮。
+	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.OnTurnStart = runtime.RefreshMCPToolsAsync
+	})
 	// 宿主侧上下文捕获：CronCreate/OffPeakCreate 的权限、模型与工作区只从这里取，
 	// 模型入参里没有这些字段（A22/A7）。
 	automationCtx.DefaultWorkspace = func() string { return runtime.workspacePath }
@@ -671,6 +709,17 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 			}
 		}
 		return nil
+	}
+	// 会话已有的项目归属是工作区兜底：worktree 会话的 workspace 是 worktree
+	// 目录，按路径匹配不到项目根，但会话记录的 ProjectID 仍然可靠。
+	automationCtx.ProjectIDForSession = func(sessionID string) string {
+		if runtime.SessStore == nil || sessionID == "" {
+			return ""
+		}
+		if sess, err := runtime.SessStore.LoadSession(sessionID); err == nil && sess != nil {
+			return sess.ProjectID
+		}
+		return ""
 	}
 
 	// 执行器必须在构造期就位：手动「立即运行」和 UI/CLI 的显式 Trigger 不依赖
@@ -714,6 +763,16 @@ func (r *Runtime) SetAutomationFinished(fn func(id, title string, err error)) {
 // seat 队列与落盘收尾，会与用户正在进行的对话并发写同一份会话。
 func (r *Runtime) SetTurnService(svc *service.Service) {
 	r.turnService = svc
+	if svc == nil || r.SubagentMgr == nil {
+		return
+	}
+	// 子代理完成通知的两个方向：
+	//   - 父轮运行中：TurnLoop 经 backgroundNotifier 在下一步前取走；
+	//   - 父会话空闲：Manager 回调 Runtime，由 Service 起一个合成回合唤醒。
+	svc.SetSubagentNotifications(r.SubagentMgr)
+	r.SubagentMgr.SetBackgroundWake(func(sessionID string) {
+		r.wakeSubagent(sessionID)
+	})
 }
 
 // StartAutomation 启动调度循环（在手/CLI/Web 宿主装配完成后调用）。
@@ -1185,6 +1244,9 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 	// 上一份已应用的配置：用来判断会话 runner 是否仍跟随全局模型。
 	prev := r.Config
 	prevProvider, prevModel := modelIdentity(prev)
+	prevReplyLanguage := prev.Behavior.ReplyLanguageValue()
+	prevAskAutoContinue := prev.Behavior.IsAskAutoContinue()
+	prevAgentAlwaysBackground := prev.Behavior.IsAgentAlwaysBackground()
 
 	// 先按 selection 解析出运行时 ModelConfig。
 	//
@@ -1231,7 +1293,6 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 			r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 				o.MaxSteps = maxStepsOf(next)
 				o.BudgetOpts = deriveBudgetOptions(next)
-				o.Summarizer = newModelSummarizer(newClient)
 				o.ToolImages = next.Model.SupportsVision
 			})
 		}
@@ -1262,7 +1323,6 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 				o.BudgetOpts = deriveBudgetOptions(next)
 				o.ToolLoading = toolLoadingMode(next)
 				if followsGlobal {
-					o.Summarizer = newModelSummarizer(newClient)
 					o.ToolImages = next.Model.SupportsVision
 				}
 			})
@@ -1289,6 +1349,20 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 	})
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetToolLoading(toolLoadingMode(next))
+	}
+
+	// 回复语言：只改循环选项，不重建客户端；下一轮请求的尾部公告会体现新值。
+	if language := next.Behavior.ReplyLanguageValue(); language != prevReplyLanguage {
+		r.SetReplyLanguage(language)
+	}
+	// 提问自动继续：关闭时要立刻撤销当前所有等待中提问的计时器（原版语义），
+	// 重新开启只影响之后新注册的提问。
+	if enabled := next.Behavior.IsAskAutoContinue(); enabled != prevAskAutoContinue {
+		r.SetAskAutoContinue(enabled)
+	}
+	// 子智能体后台策略：只影响下一次 Agent 调用，已派发的实例按原形态跑完。
+	if enabled := next.Behavior.IsAgentAlwaysBackground(); enabled != prevAgentAlwaysBackground {
+		r.SetAgentAlwaysBackground(enabled)
 	}
 
 	// 2) 权限档位与规则。
@@ -1390,11 +1464,10 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		r.TurnLoop.SetModelInfo(latest.Selection.ProviderID, latest.Selection.ModelID)
 		r.TurnLoop.SetModelFingerprint(config.ModelFingerprint(modelCfg))
 		// 模型窗口变化后预算与步数要跟着更新；旧配置的 64000 不再覆盖大窗口模型。
+		// 摘要器由动态 provider 跟随 TurnLoop.GetModel，这里不再重复写入。
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
-			// 摘要器必须跟随当前模型，否则压缩仍走旧客户端（可能已失效的 key/窗口）。
-			o.Summarizer = newModelSummarizer(newClient)
 			o.ToolImages = latest.Model.SupportsVision
 		})
 	}
@@ -1423,7 +1496,6 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 			o.MaxSteps = maxStepsOf(latest)
 			o.BudgetOpts = deriveBudgetOptions(latest)
 			if followsGlobal {
-				o.Summarizer = newModelSummarizer(newClient)
 				o.ToolImages = latest.Model.SupportsVision
 			}
 		})
@@ -1640,6 +1712,71 @@ func (r *Runtime) SetToolLoading(deferred bool) {
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetToolLoading(mode)
 	}
+}
+
+// SetReplyLanguage 热更新 Agent 回复语言。
+//
+// 与工具加载同一思路：只改循环选项，不重建客户端、不重启会话。新值会在
+// 下一次上下文组装时通过 sessionContext 的尾部公告下发；值没变时公告不会重发。
+func (r *Runtime) SetReplyLanguage(language string) {
+	if r == nil {
+		return
+	}
+	language = config.NormalizeReplyLanguage(language)
+	if r.Config != nil {
+		r.Config.Behavior.ReplyLanguage = language
+	}
+	if r.TurnLoop != nil {
+		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) { o.ReplyLanguage = language })
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.ReplyLanguage = language })
+	})
+}
+
+// SetAskAutoContinue 热更新「提问自动继续」。
+//
+// 关闭必须立即作用于所有正在等待的提问：Registry 会停止各 Controller 的
+// 计时器并把这些提问转为永久等待；重新开启只影响之后新注册的提问。
+func (r *Runtime) SetAskAutoContinue(enabled bool) {
+	if r == nil {
+		return
+	}
+	if r.Config != nil {
+		value := enabled
+		r.Config.Behavior.AskAutoContinue = &value
+	}
+	if r.PlanReg != nil {
+		r.PlanReg.SetAskAutoContinue(enabled)
+	}
+}
+
+// SetAgentAlwaysBackground 热更新「子智能体总在后台运行」。
+//
+// 只改 Agent 工具的 schema 与 Spawn 形态，不重启任何会话；正在运行的
+// 前台子代理继续按原形态跑完，下一次 Agent 调用生效。
+func (r *Runtime) SetAgentAlwaysBackground(enabled bool) {
+	if r == nil {
+		return
+	}
+	if r.Config != nil {
+		value := enabled
+		r.Config.Behavior.AgentAlwaysBackground = &value
+	}
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetAlwaysBackground(enabled)
+	}
+}
+
+// wakeSubagent 在后台子代理完成后唤醒父会话。
+//
+// Manager 的回调可能来自子代理执行协程；Service 的合成提交是异步的，
+// 这里只做一次轻量转发，不阻塞子代理收尾。
+func (r *Runtime) wakeSubagent(sessionID string) {
+	if r == nil || r.turnService == nil || sessionID == "" {
+		return
+	}
+	r.turnService.WakeWithSubagentNotifications(sessionID)
 }
 
 // SetPermissionBroker 接入交互式审批器并启用权限判定。
@@ -1917,7 +2054,13 @@ func (r *Runtime) Close() {
 	}
 	// 后台子代理必须一起取消：否则进程退出后它们仍在改工作区文件。
 	if r.SubagentMgr != nil {
+		// 先摘掉唤醒回调：取消触发的收尾不应在退出过程中再起新回合。
+		r.SubagentMgr.SetBackgroundWake(nil)
 		r.SubagentMgr.CancelAll()
+	}
+	// 后台 Bash 进程同理：应用退出后不能留下仍在写文件/占端口的孤儿命令。
+	if r.Background != nil {
+		r.Background.Close()
 	}
 	r.pluginMu.Lock()
 	proj := r.PluginProj
@@ -2041,8 +2184,8 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	opts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(r.Config),
 		BudgetOpts: deriveBudgetOptions(r.Config),
-		// 每会话独立摘要器：复用当前模型客户端（与 runner 所用的同一份配置）。
-		Summarizer:              newModelSummarizer(r.ModelClient),
+		// 摘要器在 runner 构造后换成跟随 GetModel 的 provider：prepareRunner
+		// 会把 runner 切到会话自己的模型，静态摘要器会继续用全局模型。
 		Retriever:               retriever,
 		Extractor:               extractor,
 		SemanticRecall:          r.Config.MemorySemanticRecallEnabled(),
@@ -2051,6 +2194,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           toolRoot,
 		SkillsPrompt:            r.skillPrompt(),
+		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            sysPrompt,
 		ToolImages:              r.Config.Model.SupportsVision,
 		ToolLoading:             toolLoadingMode(r.Config),
@@ -2062,6 +2206,8 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		PermissionBroker: r.permissionBroker,
 		ErrorClassifier:  classifyTurnErrorForLoop,
 		Hooks:            r.HooksRunner,
+		BackgroundTasks:  r.backgroundNotifier,
+		OnTurnStart:      r.RefreshMCPToolsAsync,
 	}
 	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
 	registry := r.Registry
@@ -2080,6 +2226,11 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		return existing
 	}
 	runner := loop.NewTurnLoop(registry, r.ModelClient, opts)
+	// 压缩摘要必须用该会话「此刻」的模型：prepareRunner 通过 SetModel 切到会话
+	// 自己的模型后，构造期绑定的全局摘要器会让压缩请求仍打到全局模型。
+	runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
+		o.Summarizer = newModelSummarizerFor(runner.GetModel)
+	})
 	if r.Config != nil {
 		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
 		runner.SetModelFingerprint(config.ModelFingerprint(r.Config.Model))

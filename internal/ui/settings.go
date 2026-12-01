@@ -27,12 +27,15 @@ const (
 
 	// Agent 能力
 	SettingsSectionPersonalization SettingsSectionID = "personalization"
-	SettingsSectionMemory          SettingsSectionID = "memory"
-	SettingsSectionSubagents       SettingsSectionID = "subagents"
-	SettingsSectionPlugin          SettingsSectionID = "plugin"
-	SettingsSectionMCP             SettingsSectionID = "mcp"
-	SettingsSectionSkill           SettingsSectionID = "skill"
-	SettingsSectionHooks           SettingsSectionID = "hooks"
+	// SettingsSectionAgentBehavior 汇集 Agent 的工具策略、消息输入与提问行为
+	// （原版「行为与工具」分区）。这些设置以前散落在「常规」页。
+	SettingsSectionAgentBehavior SettingsSectionID = "agentBehavior"
+	SettingsSectionMemory        SettingsSectionID = "memory"
+	SettingsSectionSubagents     SettingsSectionID = "subagents"
+	SettingsSectionPlugin        SettingsSectionID = "plugin"
+	SettingsSectionMCP           SettingsSectionID = "mcp"
+	SettingsSectionSkill         SettingsSectionID = "skill"
+	SettingsSectionHooks         SettingsSectionID = "hooks"
 
 	// 数据与统计
 	SettingsSectionUsage    SettingsSectionID = "usage"
@@ -71,6 +74,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 		Title: "Agent 能力",
 		Sections: []SettingsSectionMeta{
 			{ID: SettingsSectionPersonalization, Label: "个性化", Icon: lucide.User},
+			{ID: SettingsSectionAgentBehavior, Label: "行为与工具", Icon: lucide.SlidersVertical},
 			{ID: SettingsSectionMemory, Label: "记忆", Icon: lucide.Brain},
 			{ID: SettingsSectionSubagents, Label: "子智能体", Icon: lucide.Users},
 			{ID: SettingsSectionPlugin, Label: "插件", Icon: lucide.Plug},
@@ -364,6 +368,16 @@ type SettingsDraft struct {
 	// ToolLoadingDeferred 是「工具加载」的草稿值：true=按需加载（默认），
 	// false=全量下发。写盘走 SetToolLoading（即时生效，不随表单提交）。
 	ToolLoadingDeferred bool
+	// ReplyLanguage 是「回复语言」的输入框草稿；replyLanguageSaved 是磁盘上
+	// 已保存值的副本，用于失焦时判断「是否真的改过」（避免每帧写盘）。
+	ReplyLanguage        string
+	replyLanguageSaved   string
+	replyLanguageFocused bool
+	// AskAutoContinue 是「提问自动继续」的草稿值（写盘走 SetAskAutoContinue）。
+	AskAutoContinue bool
+	// AgentAlwaysBackground 是「子智能体总在后台运行」的草稿值
+	// （写盘走 SetAgentAlwaysBackground）。
+	AgentAlwaysBackground bool
 	// 快捷键设置（commandId -> 按键串），保存时写回 config.Shortcuts
 	Shortcuts     map[string]string
 	ShortcutQuery string // 快捷键列表过滤词
@@ -602,16 +616,20 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		Notifications: notificationDraftFromConfig(cfg),
 		// 应用行为偏好同样来自磁盘：关闭行为、保持唤醒、发送键与发送方式
 		// 都是即时生效的开关，打开设置页必须显示磁盘上的真实值。
-		CloseAction:         cfg.Behavior.CloseAction,
-		KeepAwake:           cfg.Behavior.IsKeepAwake(),
-		CtrlEnterSend:       cfg.Behavior.IsCtrlEnterSend(),
-		SendMode:            cfg.Behavior.SendMode(),
-		ToolLoadingDeferred: cfg.Behavior.ToolLoadingDeferred(),
-		Shortcuts:           config.NormalizeShortcuts(cfg.Shortcuts),
-		MCPServers:          mcpServers,
-		WebSearch:           webSearch,
-		WebSearchUI:         webSearchUI,
-		HooksConfig:         *hooksCfg,
+		CloseAction:           cfg.Behavior.CloseAction,
+		KeepAwake:             cfg.Behavior.IsKeepAwake(),
+		CtrlEnterSend:         cfg.Behavior.IsCtrlEnterSend(),
+		SendMode:              cfg.Behavior.SendMode(),
+		ToolLoadingDeferred:   cfg.Behavior.ToolLoadingDeferred(),
+		ReplyLanguage:         cfg.Behavior.ReplyLanguageValue(),
+		replyLanguageSaved:    cfg.Behavior.ReplyLanguageValue(),
+		AskAutoContinue:       cfg.Behavior.IsAskAutoContinue(),
+		AgentAlwaysBackground: cfg.Behavior.IsAgentAlwaysBackground(),
+		Shortcuts:             config.NormalizeShortcuts(cfg.Shortcuts),
+		MCPServers:            mcpServers,
+		WebSearch:             webSearch,
+		WebSearchUI:           webSearchUI,
+		HooksConfig:           *hooksCfg,
 	}
 }
 

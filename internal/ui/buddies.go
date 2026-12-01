@@ -55,6 +55,23 @@ func (app *ChatApp) buddyTaskOwner(sessionID string) string {
 	return app.BuddyTaskOwners[sessionID]
 }
 
+// currentSessionIsBuddyCanonical 报告当前显示的会话是不是某个伙伴的主会话。
+//
+// 只读侧栏投影，供每帧渲染的 / 菜单过滤，不做服务层回查；
+// 执行入口再用 automationIsAssistantSession 兜底（防手输/快捷键）。
+func (app *ChatApp) currentSessionIsBuddyCanonical() bool {
+	if app == nil || app.CurrentSession == nil {
+		return false
+	}
+	id := app.CurrentSession.ID
+	for _, p := range app.Buddies {
+		if p != nil && p.CanonicalSessionID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // filterBuddyCanonical 把伙伴主会话从普通任务列表里剔除。
 //
 // 伙伴聊天由侧栏「伙伴」区承载；同一条会话再出现在任务列表里会形成
@@ -95,6 +112,12 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 	app.mu.Lock()
 	buddies := append([]*buddy.Profile(nil), app.Buddies...)
 	expanded := app.BuddySectionExpanded
+	running := make(map[string]bool, len(buddies))
+	for _, p := range buddies {
+		if p != nil && p.CanonicalSessionID != "" {
+			running[p.ID] = app.isSessionRunningLocked(p.CanonicalSessionID)
+		}
+	}
 	app.mu.Unlock()
 
 	tk := theme.TokensOf(c)
@@ -149,7 +172,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 		return
 	}
 
-	ui.Column(c).FillWidth().Padding(0, 0, 2, 8).Gap(2).Children(func() {
+	ui.Column(c).FillWidth().Padding(0, 0, 2, 8).Gap(4).Children(func() {
 		if len(buddies) == 0 {
 			display.Text(c, "还没有伙伴。点上方 + 创建一个。", display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
@@ -161,22 +184,56 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 				continue
 			}
 			profile := p
-			row := ui.Row(c).FillWidth().Height(34).Padding(0, 8).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).
-				Label("伙伴 " + profile.DisplayName)
+			meta, hasMeta := activity[profile.CanonicalSessionID]
+			isRunning := running[profile.ID]
+			unread := hasMeta && meta.Unread
+			paused := profile.Status == buddy.StatusPaused
+			archived := profile.Status == buddy.StatusArchived
 			selected := currentID != "" && currentID == profile.CanonicalSessionID
+			accent := buddyAccentColor(profile, tk)
+
+			row := ui.Row(c).FillWidth().MinHeight(60).Padding(4, 8).Radius(10).
+				AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer).
+				Label("伙伴 " + profile.DisplayName)
 			if selected {
 				row.Background(tk.FillSecondary)
 			} else if row.Hovered() {
 				row.Background(tk.FillTertiary)
 			}
+			if paused || archived {
+				row.Opacity(0.58)
+			}
 			openedSettings := false
 			row.Children(func() {
-				app.renderBuddyAvatar(c, profile, tk)
-				display.Text(c, profile.DisplayName, display.TextProps{
-					FontSize: FontBody, Rows: 1, Strong: selected,
+				// 选中竖条用伙伴自己的头像色：暗色主题里比单纯填充更容易定位。
+				if selected {
+					ui.Box(c).Width(3).Height(36).Shrink(0).Radius(2).Background(accent)
+				}
+				app.renderBuddyAvatarSized(c, profile, tk, 40,
+					buddyAvatarState(isRunning, unread, paused || archived), !paused && !archived)
+
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						display.Text(c, profile.DisplayName, display.TextProps{
+							FontSize: FontBody, Rows: 1, Strong: selected,
+						}).TextColor(tk.Text)
+						if unread && !paused && !archived && !isRunning {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(tk.Primary)
+						}
+					})
+					subtitle, live := buddySubtitle(profile, meta, hasMeta, isRunning, paused, archived)
+					subtitleColor := tk.TextSecondary
+					if live {
+						subtitleColor = tk.Text
+					}
+					if paused {
+						subtitleColor = tk.Warning
+					}
+					display.Text(c, subtitle, display.TextProps{
+						FontSize: FontCaption, Rows: 1,
+					}).TextColor(subtitleColor)
 				})
-				ui.Spacer(c)
+
 				if row.Hovered() {
 					if action.ActionIcon(c, lucide.Settings(), action.ActionIconProps{
 						Size: theme.Small, Title: "伙伴设置",
@@ -186,18 +243,8 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 					}
 					return
 				}
-				switch {
-				case profile.Status == buddy.StatusPaused:
-					display.Text(c, "已暂停", display.TextProps{
-						Type: display.TextSecondary, FontSize: FontCaption,
-					})
-				case profile.CanonicalSessionID != "":
-					if meta, ok := activity[profile.CanonicalSessionID]; ok {
-						display.Text(c, formatRelativeTime(meta.UpdatedAt), display.TextProps{
-							Type: display.TextSecondary, FontSize: FontCaption,
-						})
-					}
-				}
+				display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
 			})
 			if row.Clicked() && !openedSettings && profile.CanonicalSessionID != "" {
 				app.SelectSession(profile.CanonicalSessionID)
@@ -206,30 +253,114 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 	})
 }
 
-// renderBuddyAvatar 画一个圆形头像块。
+// buddyAvatarState 把侧栏状态映射成 AgentAvatar 的动效状态。
+func buddyAvatarState(running, unread, paused bool) display.AgentState {
+	switch {
+	case paused:
+		return display.AgentIdle
+	case running:
+		return display.AgentThinking
+	case unread:
+		return display.AgentWaiting
+	default:
+		return display.AgentIdle
+	}
+}
+
+// buddySubtitle 返回第二行文案；live 表示这是实时状态（用更强的文字色）。
+func buddySubtitle(
+	profile *buddy.Profile,
+	meta session.SessionMeta,
+	hasMeta, running, paused, archived bool,
+) (string, bool) {
+	if archived {
+		return "已归档", false
+	}
+	if paused {
+		return "已暂停", false
+	}
+	if running {
+		return "正在思考…", true
+	}
+	if hasMeta && meta.Unread {
+		return "有新消息", true
+	}
+	if desc := strings.TrimSpace(profile.Description); desc != "" {
+		return desc, false
+	}
+	if hasMeta && !meta.UpdatedAt.IsZero() {
+		return "开始对话 · " + formatRelativeTime(meta.UpdatedAt), false
+	}
+	return "开始对话", false
+}
+
+// buddyAccentColor 把 AgentAvatar 的颜色预设映射到主题色，用作选中竖条/光晕。
+func buddyAccentColor(p *buddy.Profile, tk *theme.Tokens) ui.Color {
+	if _, color, ok := buddy.ParseAgentAvatar(p.Avatar); ok {
+		switch display.AgentColor(color) {
+		case display.AgentOrange:
+			return tk.Orange9
+		case display.AgentGeekblue:
+			return tk.Geekblue9
+		case display.AgentVolcano:
+			return tk.Volcano9
+		case display.AgentMagenta:
+			return tk.Magenta9
+		case display.AgentInk:
+			return tk.Text
+		case display.AgentGray:
+			return tk.TextSecondary
+		default:
+			return tk.Purple9
+		}
+	}
+	return tk.TextTertiary
+}
+
+// renderBuddyAvatarSized 画带状态动效的伙伴头像。
 //
 // 头像字段支持两种形态（对齐 Cindy）：
 //   - "agent:<shape>:<color>"：LobeHub 程序化 AgentAvatar 预设；
 //   - 其它非空字符串：emoji/字符，旧数据保持原样。
-func (app *ChatApp) renderBuddyAvatar(c *ui.Context, p *buddy.Profile, tk *theme.Tokens) {
+//
+// 预设头像用一层很淡的同色光晕承接动态；emoji 没有主题色可用，退回填充底色。
+func (app *ChatApp) renderBuddyAvatarSized(
+	c *ui.Context,
+	p *buddy.Profile,
+	tk *theme.Tokens,
+	size float32,
+	state display.AgentState,
+	animated bool,
+) {
 	avatar := strings.TrimSpace(p.Avatar)
-	if shape, color, ok := buddy.ParseAgentAvatar(avatar); ok {
-		display.AgentAvatar(c, display.AgentAvatarProps{
-			Shape:  display.AgentShape(shape),
-			Color:  display.AgentColor(color),
-			Size:   22,
-			NoTilt: true,
-			Name:   p.DisplayName,
+	halo := tk.FillTertiary
+	if _, _, ok := buddy.ParseAgentAvatar(avatar); ok {
+		accent := buddyAccentColor(p, tk)
+		halo = ui.RGBA(accent.R, accent.G, accent.B, 0.12)
+	}
+	wrap := ui.Row(c).Size(size+4, size+4).Shrink(0).Radius((size + 4) / 2).
+		AlignItems(ui.Center).Justify(ui.Center).Background(halo)
+	wrap.Children(func() {
+		if shape, color, ok := buddy.ParseAgentAvatar(avatar); ok {
+			display.AgentAvatar(c, display.AgentAvatarProps{
+				Seed:     p.ID,
+				Shape:    display.AgentShape(shape),
+				Color:    display.AgentColor(color),
+				Size:     size,
+				NoTilt:   true,
+				State:    state,
+				Animated: animated,
+			})
+			return
+		}
+		if avatar == "" {
+			avatar = "🤖"
+		}
+		box := ui.Row(c).Size(size, size).Shrink(0).Radius(size / 2).
+			AlignItems(ui.Center).Justify(ui.Center).Background(tk.FillTertiary)
+		box.Children(func() {
+			display.Text(c, avatar, display.TextProps{FontSize: size * 0.5, Rows: 1})
 		})
-		return
-	}
-	if avatar == "" {
-		avatar = "🤖"
-	}
-	box := ui.Row(c).Size(22, 22).Shrink(0).Radius(11).AlignItems(ui.Center).
-		Justify(ui.Center).Background(tk.FillTertiary)
-	box.Children(func() {
-		display.Text(c, avatar, display.TextProps{FontSize: FontSmall, Rows: 1})
 	})
 }
 

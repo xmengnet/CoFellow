@@ -44,6 +44,14 @@ type Server struct {
 	listener   net.Listener
 	mux        *http.ServeMux
 	mu         sync.Mutex
+	// fileCache 是 @ 提及的扁平工作区索引，按工作区路径缓存 3 秒：
+	// 手机上每次输入都会查，不能每个请求都遍历整棵目录树。
+	fileCacheMu sync.Mutex
+	fileCache   map[string]workspaceFileCache
+	// compacts 是手动压缩的后台任务状态。手机经网关的连接有 15s 响应头超时，
+	// 同步压缩会被网关提前掐断，所以 POST 只启动任务、GET 轮询结果。
+	compactMu sync.Mutex
+	compacts  map[string]*compactJob
 	// ownsRuntime 表示关闭 Server 时是否要关掉 Runtime。
 	// 桌面内嵌形态为 false——Runtime 的生命周期归宿主（ChatApp）。
 	ownsRuntime bool
@@ -90,6 +98,15 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 
 	// 3. 构建核心 Service 编排层
 	projects := project.NewStore()
+	// 定时任务目标解析：与桌面端同一套规则（项目默认权限/模型，不继承
+	// 创建会话的档位）。Web/手机提交 CronCreate 时也按项目归属落库。
+	targetByPath, targetByID := agent.NewProjectTargetResolvers(projects, func() string {
+		if rt.Config != nil {
+			return rt.Config.Permission.Mode
+		}
+		return ""
+	})
+	rt.SetAutomationProjectResolvers(targetByPath, targetByID)
 	// 计划开关的生效值：会话显式值 → 项目覆盖 → 全局配置（默认开启）。
 	// 会话没有显式写过的旧数据也要能正确回落，不能只看 PlanEnabled 指针。
 	planEnabledFor := func(sess *session.Session) bool {
@@ -149,6 +166,7 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 	// 伙伴会话（canonical / delegation）走自己的提示词、技能与工具面；
 	// 普通会话不受影响。
 	rt.SetSessionOverlayProvider(buddySvc.RunnerOverlay)
+	rt.SetAssistantSessionResolver(buddySvc.IsCanonicalSession)
 
 	s := &Server{
 		cfg:          cfg,
@@ -203,6 +221,17 @@ func NewServerWithRuntime(cfg ServerConfig, m Mounted) (*Server, error) {
 	if store == nil {
 		store = project.NewStore()
 	}
+	// 定时任务的项目目标解析：内嵌 Web 也必须与桌面一致，否则 CronCreate
+	// 又会落出「不归属项目」的后台任务。
+	if m.Runtime != nil {
+		targetByPath, targetByID := agent.NewProjectTargetResolvers(store, func() string {
+			if m.Runtime.Config != nil {
+				return m.Runtime.Config.Permission.Mode
+			}
+			return ""
+		})
+		m.Runtime.SetAutomationProjectResolvers(targetByPath, targetByID)
+	}
 
 	// 伙伴服务：宿主传入就复用（桌面与内嵌 Web 必须看到同一份 Profile/关联）；
 	// 没传则尽力自建，让「只嵌入 Web、不带桌面伙伴服务」的宿主也有管理接口。
@@ -220,6 +249,7 @@ func NewServerWithRuntime(cfg ServerConfig, m Mounted) (*Server, error) {
 				buddies = svc
 				closeBuddies = true
 				m.Runtime.SetSessionOverlayProvider(svc.RunnerOverlay)
+				m.Runtime.SetAssistantSessionResolver(svc.IsCanonicalSession)
 			} else {
 				_ = buddyStore.Close()
 			}
@@ -347,7 +377,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
 	s.listener = ln
 	s.httpServer = &http.Server{
-		Handler:      s.corsMiddleware(s.phonePresenceMiddleware(s.mux)),
+		Handler:      s.logMiddleware(s.corsMiddleware(s.phonePresenceMiddleware(s.mux))),
 		ReadTimeout:  120 * time.Second,
 		WriteTimeout: 0, // SSE 长连接不设全局写超时
 		IdleTimeout:  60 * time.Second,

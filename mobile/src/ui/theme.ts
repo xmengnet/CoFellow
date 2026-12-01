@@ -28,6 +28,12 @@ export interface Theme {
   errorBg: string;
   success: string;
   warning: string;
+  /** 链接/文件提及（@）。 */
+  link: string;
+  /** 命令/技能（/、$）。 */
+  purple: string;
+  /** 会话引用（#）。 */
+  cyan: string;
   /** 圆角。 */
   radius: number;
   radiusSmall: number;
@@ -48,6 +54,9 @@ const light: Theme = {
   errorBg: '#fdecea',
   success: '#1a7f45',
   warning: '#a15c00',
+  link: '#1d4ed8',
+  purple: '#7c3aed',
+  cyan: '#0e7490',
   radius: 14,
   radiusSmall: 10,
 };
@@ -67,6 +76,9 @@ const dark: Theme = {
   errorBg: '#3a1d1b',
   success: '#4ac26b',
   warning: '#e3b341',
+  link: '#82aaff',
+  purple: '#c792ea',
+  cyan: '#67e8f9',
   radius: 14,
   radiusSmall: 10,
 };

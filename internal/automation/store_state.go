@@ -182,6 +182,9 @@ func (s *Store) UpdateDefinition(id, workspaceScope string, opts UpdateOptions, 
 		if opts.ProjectID != nil {
 			cur.ProjectID = strings.TrimSpace(*opts.ProjectID)
 		}
+		if opts.ExecutionScope != nil {
+			cur.ExecutionScope = NormalizeExecutionScope(*opts.ExecutionScope)
+		}
 		if opts.WorkspacePath != nil {
 			nextWs := NormalizeWorkspacePath(*opts.WorkspacePath)
 			if nextWs == "" {

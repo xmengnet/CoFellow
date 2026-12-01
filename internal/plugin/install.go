@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"zcode-go/internal/logging"
 )
 
 // InstallOutcome 描述一次安装的结果来源，供 UI 提示与诊断使用。
@@ -31,7 +33,37 @@ func InstallFromCatalog(
 	marketplace string,
 	entry MarketplaceEntry,
 	progress func(string),
-) (*InstallOutcome, error) {
+) (outcome *InstallOutcome, err error) {
+	// 安装失败的原因（下载 404、校验不符、解压失败、缺执行位）只回给 UI 的
+	// 一次提示；落日志才能在用户事后反馈时还原。成功也记一条，便于对时间线。
+	defer func() {
+		if err == nil {
+			if outcome != nil {
+				pluginLog.Info("plugin.install.completed", "Plugin installed", logging.Fields{
+					Status: "completed",
+					Context: map[string]any{
+						"plugin":      entry.Name,
+						"marketplace": marketplace,
+						"mode":        outcome.Mode,
+					},
+				})
+			}
+			return
+		}
+		sourceType := ""
+		if entry.Source != nil {
+			sourceType = string(entry.Source.Type)
+		}
+		pluginLog.Error("plugin.install.failed", "Plugin install failed", err, logging.Fields{
+			Status: "failed",
+			Context: map[string]any{
+				"plugin":      entry.Name,
+				"marketplace": marketplace,
+				"sourceType":  sourceType,
+			},
+		})
+	}()
+
 	if store == nil {
 		return nil, fmt.Errorf("plugin store is nil")
 	}

@@ -7,7 +7,14 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { marked } from 'marked';
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { highlightCode, codeLanguage } from './highlight';
@@ -18,6 +25,12 @@ import { usePreferencesStore } from '../settings/preferences';
 import type { Theme } from '../ui/theme';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
+/**
+ * MarkdownFileLinkContext 让聊天页接管本地文件链接（工作区路径 / file://）。
+ * 返回 true 表示已由页面打开文件预览，不再交给系统浏览器。
+ */
+export const MarkdownFileLinkContext = createContext<((href: string) => boolean) | null>(null);
 
 // marked 的 Token 联合类型在版本间会漂移；这里用一个宽松结构 + type 分派，
 // 避免为了类型体操把渲染逻辑写得难读。所有未知类型都按文本/raw 兜底。
@@ -266,48 +279,101 @@ function TableBlock({
 }) {
   const header = token.header ?? [];
   const rows = token.rows ?? [];
-  // 列宽平均分配；超宽时横向滚动，而不是把字挤成竖排。
   const cols = Math.max(header.length, ...rows.map((r) => r.length), 1);
   const cellSize = Math.max(11, fontSize - 2);
+
+  // 固定列宽：表头与每一行必须共用同一组列宽，否则长内容会把某些行撑宽、
+  // 右边框/竖线错位（旧实现的 minWidth 让每行各算各的）。按内容估算列宽
+  // （CJK 记 2），限制在 72~240；整体超宽时由 HorizontalScroll 横向滚动。
+  const colWidths = Array.from({ length: cols }, (_, index) => {
+    let maxUnits = 0;
+    for (const cell of [header[index], ...rows.map((row) => row[index])]) {
+      if (!cell) continue;
+      maxUnits = Math.max(maxUnits, visualWidth(inlinePlainText(cell.tokens)));
+    }
+    return Math.min(240, Math.max(72, maxUnits * 7 + 20));
+  });
+  const tableWidth = colWidths.reduce((sum, width) => sum + width, 0);
+
+  // 外框只画上/左；每个单元格画右/下，拼成一张完整网格，避免相邻单元格
+  // 各画一圈边框造成双线，也保证最右列一定有右边框。
   const cellStyle = {
     borderColor: theme.border,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 8,
     paddingVertical: 6,
-    minWidth: Math.max(72, Math.floor(560 / cols)),
+    justifyContent: 'center' as const,
   };
+  const renderCell = (cell: Tok | undefined, index: number, isHeader: boolean) => (
+    <View
+      key={index}
+      style={[
+        cellStyle,
+        { width: colWidths[index] },
+        isHeader ? { backgroundColor: theme.fillSecondary } : null,
+      ]}
+    >
+      <Text
+        style={{
+          color: theme.text,
+          fontSize: cellSize,
+          lineHeight: Math.round(cellSize * 1.45),
+          fontWeight: isHeader ? '600' : '400',
+        }}
+      >
+        {renderInline(cell?.tokens, theme, codeFontSize)}
+      </Text>
+    </View>
+  );
+
   return (
     <HorizontalScroll>
-      <View>
+      <View
+        style={{
+          width: tableWidth,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderLeftWidth: StyleSheet.hairlineWidth,
+          borderColor: theme.border,
+          borderRadius: 8,
+          overflow: 'hidden',
+        }}
+      >
         <View style={{ flexDirection: 'row' }}>
-          {header.map((cell, i) => (
-            <View key={i} style={[cellStyle, { backgroundColor: theme.fillSecondary }]}>
-              <Text style={{ color: theme.text, fontSize: cellSize, fontWeight: '600' }}>
-                {renderInline(cell.tokens, theme, codeFontSize)}
-              </Text>
-            </View>
-          ))}
+          {Array.from({ length: cols }, (_, index) => renderCell(header[index], index, true))}
         </View>
-        {rows.map((row, ri) => (
-          <View key={ri} style={{ flexDirection: 'row' }}>
-            {row.map((cell, ci) => (
-              <View key={ci} style={cellStyle}>
-                <Text
-                  style={{
-                    color: theme.text,
-                    fontSize: cellSize,
-                    lineHeight: Math.round(cellSize * 1.45),
-                  }}
-                >
-                  {renderInline(cell.tokens, theme, codeFontSize)}
-                </Text>
-              </View>
-            ))}
+        {rows.map((row, rowIndex) => (
+          <View key={rowIndex} style={{ flexDirection: 'row' }}>
+            {Array.from({ length: cols }, (_, index) => renderCell(row[index], index, false))}
           </View>
         ))}
       </View>
     </HorizontalScroll>
   );
+}
+
+/** inlinePlainText 把行内 token 折成纯文本，只用于估算列宽。 */
+function inlinePlainText(tokens: Tok[] | undefined): string {
+  if (!tokens) return '';
+  return tokens
+    .map((token) => {
+      if (token.tokens?.length) return inlinePlainText(token.tokens);
+      return String(token.text ?? token.raw ?? '');
+    })
+    .join('');
+}
+
+/** visualWidth 估算显示宽度：CJK/全角按 2 个字符位计。 */
+function visualWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(
+      ch,
+    )
+      ? 2
+      : 1;
+  }
+  return width;
 }
 
 // HorizontalScroll 只在内容真的溢出时启用横向滚动。
@@ -386,7 +452,7 @@ function CodeBlock({
 }
 
 /** colorFor 把 highlight.js 的语义类名映射成颜色。 */
-function colorFor(cls: string, theme: Theme): string {
+export function colorFor(cls: string, theme: Theme): string {
   const key = cls.replace(/^hljs-/, '');
   switch (key) {
     case 'keyword':
@@ -419,6 +485,31 @@ function colorFor(cls: string, theme: Theme): string {
     default:
       return theme.text;
   }
+}
+
+/** MarkdownLink 先交给页面处理本地文件，再回落到系统浏览器。 */
+function MarkdownLink({
+  href,
+  theme,
+  children,
+}: {
+  href: string;
+  theme: Theme;
+  children: ReactNode;
+}) {
+  const openFile = useContext(MarkdownFileLinkContext);
+  return (
+    <Text
+      style={{ color: theme.dark ? '#82aaff' : '#1d4ed8', textDecorationLine: 'underline' }}
+      onPress={() => {
+        if (!href) return;
+        if (openFile?.(href)) return;
+        void Linking.openURL(href);
+      }}
+    >
+      {children}
+    </Text>
+  );
 }
 
 /** renderInline 把行内 token 渲染成可嵌套的 Text 片段。 */
@@ -481,16 +572,9 @@ function renderInline(tokens: Tok[] | undefined, theme: Theme, codeFontSize = 13
         );
       case 'link':
         return (
-          <Text
-            key={i}
-            style={{ color: theme.dark ? '#82aaff' : '#1d4ed8', textDecorationLine: 'underline' }}
-            onPress={() => {
-              const href = String(token.href ?? '');
-              if (href) void Linking.openURL(href);
-            }}
-          >
+          <MarkdownLink key={i} href={String(token.href ?? '')} theme={theme}>
             {token.tokens ? renderInline(token.tokens, theme, codeFontSize) : String(token.text ?? '')}
-          </Text>
+          </MarkdownLink>
         );
       case 'image':
         // 图片不直接加载：agent 输出里的图片链接多为临时地址，失败时白框更难看。

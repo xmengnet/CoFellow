@@ -205,3 +205,163 @@ func TestAutomationRebuildsSessionAfterWorkspaceChange(t *testing.T) {
 		t.Fatalf("rebuilt session workspace = %q, want %q", sess.WorkspacePath, newWs)
 	}
 }
+
+// project scope 不允许复用创建会话：即使工作区相同，也要新建专属执行会话。
+func TestAutomationProjectScopeCreatesDedicatedSession(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, err := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	if err != nil {
+		t.Fatalf("create origin session: %v", err)
+	}
+	auto := &automation.Automation{
+		ID:              "auto_proj_scope",
+		Title:           "项目任务",
+		ExecutionScope:  automation.ExecutionScopeProject,
+		OriginSessionID: origin.ID,
+		ProjectID:       "proj_buddy",
+	}
+	sess, err := rt.sessionForAutomation(auto, rt.workspacePath)
+	if err != nil {
+		t.Fatalf("sessionForAutomation failed: %v", err)
+	}
+	if sess.ID == origin.ID {
+		t.Fatal("project scope must not execute in the origin conversation")
+	}
+	if auto.SessionID != sess.ID {
+		t.Fatalf("binding = %q, want %q", auto.SessionID, sess.ID)
+	}
+	if sess.ProjectID != "proj_buddy" {
+		t.Fatalf("session project = %q, want proj_buddy", sess.ProjectID)
+	}
+}
+
+// project scope 的后续运行复用已经创建的专属会话，不每次新建。
+func TestAutomationProjectScopeReusesDedicatedSession(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	exec, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "自动化 · 项目任务", "proj_buddy", "")
+	auto := &automation.Automation{
+		ID:              "auto_proj_reuse",
+		Title:           "项目任务",
+		ExecutionScope:  automation.ExecutionScopeProject,
+		OriginSessionID: origin.ID,
+		SessionID:       exec.ID,
+		ProjectID:       "proj_buddy",
+	}
+	sess, err := rt.sessionForAutomation(auto, rt.workspacePath)
+	if err != nil {
+		t.Fatalf("sessionForAutomation failed: %v", err)
+	}
+	if sess.ID != exec.ID {
+		t.Fatalf("should reuse dedicated session %q, got %q", exec.ID, sess.ID)
+	}
+}
+
+// 旧数据把 SessionID 写成 OriginSessionID：project scope 必须忽略它并重建。
+func TestAutomationProjectScopeRebuildsLegacyOriginBinding(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	auto := &automation.Automation{
+		ID:              "auto_proj_legacy",
+		Title:           "项目任务",
+		ExecutionScope:  automation.ExecutionScopeProject,
+		OriginSessionID: origin.ID,
+		SessionID:       origin.ID,
+		ProjectID:       "proj_buddy",
+	}
+	sess, err := rt.sessionForAutomation(auto, rt.workspacePath)
+	if err != nil {
+		t.Fatalf("sessionForAutomation failed: %v", err)
+	}
+	if sess.ID == origin.ID {
+		t.Fatal("legacy origin binding must be rebuilt into a dedicated session")
+	}
+}
+
+// assistant scope 是助手自己的提醒，继续复用主会话。
+func TestAutomationAssistantScopeReusesOrigin(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	auto := &automation.Automation{
+		ID:              "auto_assistant",
+		Title:           "喝水提醒",
+		ExecutionScope:  automation.ExecutionScopeAssistant,
+		OriginSessionID: origin.ID,
+		ProjectID:       "proj_buddy",
+	}
+	sess, err := rt.sessionForAutomation(auto, rt.workspacePath)
+	if err != nil {
+		t.Fatalf("sessionForAutomation failed: %v", err)
+	}
+	if sess.ID != origin.ID {
+		t.Fatalf("assistant scope should reuse origin %q, got %q", origin.ID, sess.ID)
+	}
+}
+
+// assistant scope 的主会话已归档时明确失败，不能偷偷改投别的会话。
+func TestAutomationAssistantScopeRejectsArchivedOrigin(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	if err := rt.SessStore.SetSessionArchived(origin.ID, true); err != nil {
+		t.Fatalf("archive failed: %v", err)
+	}
+	auto := &automation.Automation{
+		ID:              "auto_assistant_archived",
+		Title:           "喝水提醒",
+		ExecutionScope:  automation.ExecutionScopeAssistant,
+		OriginSessionID: origin.ID,
+	}
+	if _, err := rt.sessionForAutomation(auto, rt.workspacePath); err == nil {
+		t.Fatal("archived assistant origin must fail loudly")
+	}
+}
+
+// 旧数据：助手对话里创建、没有项目归属的 session-scope 任务不能继续执行。
+func TestAutomationLegacyAssistantBindingFailsLoudly(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, err := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	if err != nil {
+		t.Fatalf("create origin session: %v", err)
+	}
+	rt.SetAssistantSessionResolver(func(sessionID string) bool { return sessionID == origin.ID })
+
+	auto := &automation.Automation{
+		ID:              "auto_legacy_assistant",
+		Title:           "旧任务",
+		OriginSessionID: origin.ID,
+		SessionID:       origin.ID,
+	}
+	if _, err := rt.sessionForAutomation(auto, rt.workspacePath); err == nil {
+		t.Fatal("legacy assistant binding without a project must fail loudly")
+	}
+}
+
+// 同样的旧数据，一旦补上项目归属，就必须重建到专属会话。
+func TestAutomationLegacyAssistantBindingWithProjectRebuilds(t *testing.T) {
+	rt := newTestRuntime(t)
+
+	origin, _ := rt.SessStore.CreateSessionWithProject(rt.workspacePath, "小满", "proj_buddy", "")
+	rt.SetAssistantSessionResolver(func(sessionID string) bool { return sessionID == origin.ID })
+
+	auto := &automation.Automation{
+		ID:              "auto_legacy_project",
+		Title:           "旧任务",
+		ExecutionScope:  automation.ExecutionScopeProject,
+		OriginSessionID: origin.ID,
+		SessionID:       origin.ID,
+		ProjectID:       "proj_work",
+	}
+	sess, err := rt.sessionForAutomation(auto, rt.workspacePath)
+	if err != nil {
+		t.Fatalf("sessionForAutomation failed: %v", err)
+	}
+	if sess.ID == origin.ID {
+		t.Fatal("project-scoped legacy task must move to a dedicated session")
+	}
+}

@@ -5,7 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"zcode-go/internal/logging"
 )
+
+// modelLog 记录 HTTP 层的重试与最终失败。模型响应本身由 core.loop 结算；
+// 这里补的是「重试了几次、被什么状态码挡回」——最终成功时上层日志看不到
+// 中间失败，而 429/5xx 的排查恰恰依赖尝试级的证据。
+var modelLog = logging.New("adapters.model")
 
 const (
 	// streamMaxAttempts 单次模型请求的最大尝试次数（含首次）。
@@ -42,14 +49,7 @@ func postStream(ctx context.Context, client *http.Client, provider string, build
 	var lastErr error
 	for attempt := 0; attempt < streamMaxAttempts; attempt++ {
 		if attempt > 0 {
-			delay := streamRetryBase << (attempt - 1)
-			var apiErr *APIError
-			if errors.As(lastErr, &apiErr) && apiErr.RetryAfter > 0 {
-				delay = apiErr.RetryAfter
-			}
-			if delay > streamRetryCap {
-				delay = streamRetryCap
-			}
+			delay := streamRetryDelay(attempt, lastErr)
 			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
@@ -74,6 +74,12 @@ func postStream(ctx context.Context, client *http.Client, provider string, build
 			if !networkRetryable(err) {
 				return nil, netErr
 			}
+			if attempt+1 < streamMaxAttempts {
+				modelLog.Log(logging.LevelWarn, "model.http.retry", "Retrying model request after network error", netErr, logging.Fields{
+					Status:  "waiting",
+					Context: map[string]any{"provider": provider, "attempt": attempt + 1, "maxAttempts": streamMaxAttempts, "retryInMs": streamRetryDelay(attempt, netErr).Milliseconds()},
+				})
+			}
 			continue
 		}
 
@@ -83,18 +89,40 @@ func postStream(ctx context.Context, client *http.Client, provider string, build
 
 		body := limitedReadAll(resp.Body)
 		_ = resp.Body.Close()
-		apiErr := &APIError{
-			Provider:   provider,
-			StatusCode: resp.StatusCode,
-			Body:       string(body),
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
-		}
+		apiErr := newAPIError(provider, resp.StatusCode, string(body), parseRetryAfter(resp.Header.Get("Retry-After")))
 		if !apiErr.Retryable() {
 			return nil, apiErr
+		}
+		if attempt+1 < streamMaxAttempts {
+			modelLog.Log(logging.LevelWarn, "model.http.retry", "Retrying model request after HTTP error", apiErr, logging.Fields{
+				Status: "waiting",
+				Context: map[string]any{
+					"provider":    provider,
+					"statusCode":  resp.StatusCode,
+					"attempt":     attempt + 1,
+					"maxAttempts": streamMaxAttempts,
+					"retryInMs":   streamRetryDelay(attempt, apiErr).Milliseconds(),
+					"bodyBytes":   len(body),
+				},
+			})
 		}
 		lastErr = apiErr
 	}
 	return nil, lastErr
+}
+
+// streamRetryDelay 计算第 attempt 次失败后到下一次尝试的退避。
+// attempt 是已经失败的尝试序号（0 表示首次失败）。
+func streamRetryDelay(attempt int, lastErr error) time.Duration {
+	delay := streamRetryBase << attempt
+	var apiErr *APIError
+	if errors.As(lastErr, &apiErr) && apiErr.RetryAfter > 0 {
+		delay = apiErr.RetryAfter
+	}
+	if delay > streamRetryCap {
+		delay = streamRetryCap
+	}
+	return delay
 }
 
 // networkRetryable 判断连接层错误是否值得重试。

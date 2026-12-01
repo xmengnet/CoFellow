@@ -43,7 +43,23 @@ type Controller struct {
 	notify func()
 	// askGate 串行化同一 Controller 上并发到达的交互式提问，避免后者覆盖前者的 answerCh。
 	askGate chan struct{}
+	// askAutoContinue 是「提问超时自动继续」开关；由 Registry / Runtime 注入。
+	askAutoContinue bool
+	// askAutoDelay 是超时窗口；0 表示使用 DefaultAskAutoContinueDelay。
+	// 测试可以直接改这个字段缩短等待，不必改产品常量。
+	askAutoDelay time.Duration
+	// askTimer 是当前等待中提问的自动继续计时器；nil 表示没有计时。
+	askTimer *time.Timer
+	// askDeadline 是当前提问自动继续的绝对时间；零值表示没有计时。
+	askDeadline time.Time
+	// askAutoSnoozed 表示本批提问已因开关关闭而永久暂停，重新开启不得复活。
+	askAutoSnoozed bool
+	// askAutoResolved 表示本批提问是被超时自动收口的（而不是用户作答）。
+	askAutoResolved bool
 }
+
+// DefaultAskAutoContinueDelay 是提问自动继续的等待窗口（与原版一致：5 分钟）。
+const DefaultAskAutoContinueDelay = 5 * time.Minute
 
 // NewController 创建计划模式控制器
 func NewController() *Controller {
@@ -121,6 +137,9 @@ func (c *Controller) LeavePlanMode() {
 	c.planContent = ""
 	c.allowedPrompts = nil
 	c.pendingQuestions = nil
+	c.stopAskTimerLocked()
+	c.askAutoSnoozed = false
+	c.askAutoResolved = false
 	if ch := c.answerCh; ch != nil {
 		c.answerCh = nil
 		select {
@@ -420,15 +439,33 @@ func (c *Controller) GetPlan() (string, []AllowedPrompt, PlanStatus) {
 	return c.planContent, c.allowedPrompts, c.status
 }
 
-// AskQuestions 发布提问并等待用户作答。
+// AskOutcome 是一批澄清提问的收口结果。
+//
+// AutoResolved 为 true 表示用户没有在窗口内作答，Controller 以空答案自动继续；
+// 工具层据此给模型一条明确的结果文案，而不是伪造用户选择。
+type AskOutcome struct {
+	Answers      map[string]string
+	AutoResolved bool
+}
+
+// AskQuestions 发布提问并等待用户作答，返回答案。
+//
+// 保留两返回值入口给既有调用方；需要区分「用户作答」与「超时自动继续」时
+// 用 AskQuestionsOutcome。
+func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (map[string]string, error) {
+	outcome, err := c.AskQuestionsOutcome(ctx, questions)
+	return outcome.Answers, err
+}
+
+// AskQuestionsOutcome 发布提问并等待用户作答或超时自动继续。
 //
 // 语义变更（修复）：旧实现没有 resolver 时会直接返回「第一个选项」，模型拿到的是
 // 伪造的回答，UI 上的提问卡只是装饰。现在改为：
 //   - 设置了 answerResolver（CLI/自动化）时同步取答案，不阻塞；
-//   - 否则把问题挂到 pendingQuestions，阻塞等待 SubmitAnswers 或 ctx 取消。
-func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (map[string]string, error) {
+//   - 否则把问题挂到 pendingQuestions，阻塞等待 SubmitAnswers、超时或 ctx 取消。
+func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Question) (AskOutcome, error) {
 	if len(questions) == 0 {
-		return nil, fmt.Errorf("questions list cannot be empty")
+		return AskOutcome{}, fmt.Errorf("questions list cannot be empty")
 	}
 
 	c.mu.Lock()
@@ -442,7 +479,7 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 		}
 		c.pendingQuestions = nil
 		c.mu.Unlock()
-		return results, nil
+		return AskOutcome{Answers: results}, nil
 	}
 	c.mu.Unlock()
 
@@ -452,11 +489,11 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	select {
 	case <-gate:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return AskOutcome{}, ctx.Err()
 	}
 	defer func() { gate <- struct{}{} }()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return AskOutcome{}, err
 	}
 
 	c.mu.Lock()
@@ -469,7 +506,7 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 		}
 		c.pendingQuestions = nil
 		c.mu.Unlock()
-		return results, nil
+		return AskOutcome{Answers: results}, nil
 	}
 
 	answerCh := make(chan map[string]string, 1)
@@ -478,16 +515,37 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	// 盖新的 RequestID：上一批提问的答复（或伪造的旧 ID）必须在本批失效。
 	c.askRequestID = types.NewRequestID()
 	requestID := c.askRequestID
+	// 每一批新提问都重新获得计时资格：上一批的 snoozed/autoResolved 不得继承。
+	c.askAutoSnoozed = false
+	c.askAutoResolved = false
+	c.stopAskTimerLocked()
+	autoAt := time.Time{}
+	if c.askAutoContinue {
+		delay := c.askAutoDelay
+		if delay <= 0 {
+			delay = DefaultAskAutoContinueDelay
+		}
+		autoAt = time.Now().Add(delay)
+		c.askDeadline = autoAt
+		requestIDForTimer := requestID
+		c.askTimer = time.AfterFunc(delay, func() {
+			c.autoResolveAsk(requestIDForTimer)
+		})
+	}
 	sessionID := c.currentSessionID()
 	notify := c.notify
-	c.mu.Unlock()
-
-	// 事件先于展示回调：远端订阅者与本地提问卡看到同一事实。
-	types.EmitTurnEvent(ctx, types.EventQuestionAsked, types.QuestionAskedPayload{
+	payload := types.QuestionAskedPayload{
 		RequestID: requestID,
 		SessionID: sessionID,
 		Questions: questionPayloads(questions),
-	})
+	}
+	if !autoAt.IsZero() {
+		payload.AutoResolveAt = autoAt.UnixMilli()
+	}
+	c.mu.Unlock()
+
+	// 事件先于展示回调：远端订阅者与本地提问卡看到同一事实。
+	types.EmitTurnEvent(ctx, types.EventQuestionAsked, payload)
 
 	// 先让 UI 看到提问卡，再进入阻塞等待。
 	if notify != nil {
@@ -499,7 +557,7 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	case results = <-answerCh:
 	case <-ctx.Done():
 		c.finishAsk()
-		return nil, ctx.Err()
+		return AskOutcome{}, ctx.Err()
 	}
 
 	c.finishAsk()
@@ -510,12 +568,45 @@ func (c *Controller) AskQuestions(ctx context.Context, questions []Question) (ma
 	for k, v := range results {
 		c.answers[k] = v
 	}
+	autoResolved := c.askAutoResolved
 	notify = c.notify
 	c.mu.Unlock()
 	if notify != nil {
 		notify()
 	}
-	return results, nil
+	return AskOutcome{Answers: results, AutoResolved: autoResolved}, nil
+}
+
+// autoResolveAsk 在计时器到点时收口当前提问。
+//
+// 只处理自己发起的那一批（RequestID 匹配）：用户已答复、离开计划模式或开了
+// 新一批提问时，旧计时器必须是无操作。开关在等待期间被关闭时不清空提问，
+// 而是把本批标记为永久暂停（原版 snoozed 语义），重新开启也不会复活。
+func (c *Controller) autoResolveAsk(requestID string) {
+	c.mu.Lock()
+	if requestID == "" || requestID != c.askRequestID || c.answerCh == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.askTimer = nil
+	if !c.askAutoContinue || c.askAutoSnoozed {
+		c.askDeadline = time.Time{}
+		notify := c.notify
+		c.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return
+	}
+	c.askAutoResolved = true
+	c.askDeadline = time.Time{}
+	notify := c.notify
+	// 复用正常收口路径：清空 pendingQuestions/answerCh 并向等待者投递空答案。
+	c.submitAnswersLocked(map[string]string{})
+	c.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
 // finishAsk 清理当前等待态并请求一次重绘（让卡片消失、输入框恢复）。
@@ -523,11 +614,53 @@ func (c *Controller) finishAsk() {
 	c.mu.Lock()
 	c.pendingQuestions = nil
 	c.answerCh = nil
+	c.stopAskTimerLocked()
 	notify := c.notify
 	c.mu.Unlock()
 	if notify != nil {
 		notify()
 	}
+}
+
+// stopAskTimerLocked 停止自动继续计时器并清空 deadline。调用方需持有 c.mu。
+//
+// 不重置 askAutoResolved：AskQuestionsOutcome 在 finishAsk 之后还要读它。
+func (c *Controller) stopAskTimerLocked() {
+	if c.askTimer != nil {
+		c.askTimer.Stop()
+		c.askTimer = nil
+	}
+	c.askDeadline = time.Time{}
+}
+
+// SetAskAutoContinue 更新自动继续开关。
+//
+// 关闭时停止所有等待中提问的计时器并标记 snoozed：它们继续等待用户作答，
+// 且之后重新开启也不会恢复计时（原版：关闭期间注册/已存在的提问永久等待）。
+// 重新开启只影响之后新注册的提问。
+func (c *Controller) SetAskAutoContinue(enabled bool) {
+	c.mu.Lock()
+	c.askAutoContinue = enabled
+	if !enabled && c.answerCh != nil {
+		c.stopAskTimerLocked()
+		c.askAutoSnoozed = true
+	}
+	notify := c.notify
+	c.mu.Unlock()
+	if !enabled && notify != nil {
+		notify()
+	}
+}
+
+// PendingAskAutoResolveAt 返回当前提问的自动继续时刻；没有等待中的提问或
+// 未开启计时时返回零值与 false。UI 用它显示「N 分钟内未作答将自动继续」。
+func (c *Controller) PendingAskAutoResolveAt() (time.Time, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.answerCh == nil || c.askDeadline.IsZero() {
+		return time.Time{}, false
+	}
+	return c.askDeadline, true
 }
 
 // GetPendingQuestions 获取当前待回答的问题列表
@@ -569,6 +702,7 @@ func (c *Controller) submitAnswersLocked(answers map[string]string) {
 		c.answers[k] = v
 	}
 
+	c.stopAskTimerLocked()
 	ch := c.answerCh
 	c.pendingQuestions = nil
 	c.answerCh = nil

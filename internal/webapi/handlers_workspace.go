@@ -7,7 +7,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"zcode-go/internal/tools/search"
 )
+
+// workspaceFileCacheTTL 是扁平索引的缓存时长。桌面端 @ 菜单也有 3 秒缓存，
+// 两端保持一致的口径。
+const workspaceFileCacheTTL = 3 * time.Second
+
+type workspaceFileCache struct {
+	entries []search.WorkspaceEntry
+	at      time.Time
+}
 
 type FileNode struct {
 	Name     string      `json:"name"`
@@ -191,4 +203,61 @@ func (s *Server) buildTreeUnder(wsDir, dirPath string, currentDepth, maxDepth in
 	}
 
 	return node, nil
+}
+
+// handleWorkspaceFiles 返回 @ 提及用的扁平文件/文件夹索引。
+//
+// 与递归 tree 分开：手机每次输入都只查这个接口，服务端按工作区缓存 3 秒，
+// 避免每个按键都遍历整棵目录树。query 为空时文件优先、按路径排序。
+func (s *Server) handleWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	wsDir := s.resolveRequestWorkspace(r)
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	limit := 50
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+		limit = v
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	entries := search.FilterWorkspaceEntries(s.workspaceFileEntries(wsDir), query, limit)
+	files := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		files = append(files, map[string]any{
+			"path":  entry.Path,
+			"isDir": entry.IsDir,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"files":         files,
+		"count":         len(files),
+		"workspacePath": wsDir,
+	})
+}
+
+// workspaceFileEntries 返回带 3 秒缓存的工作区扁平索引。
+func (s *Server) workspaceFileEntries(root string) []search.WorkspaceEntry {
+	s.fileCacheMu.Lock()
+	defer s.fileCacheMu.Unlock()
+
+	now := time.Now()
+	if s.fileCache == nil {
+		s.fileCache = make(map[string]workspaceFileCache)
+	}
+	if cached, ok := s.fileCache[root]; ok && now.Sub(cached.at) < workspaceFileCacheTTL {
+		return cached.entries
+	}
+
+	entries := search.ListWorkspaceEntries(root, search.DefaultFileListLimit)
+	if entries == nil {
+		entries = []search.WorkspaceEntry{}
+	}
+	s.fileCache[root] = workspaceFileCache{entries: entries, at: now}
+	return entries
 }

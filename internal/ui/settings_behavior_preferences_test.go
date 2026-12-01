@@ -10,7 +10,7 @@ import (
 	"zcode-go/internal/powermgr"
 )
 
-// 设置页「常规」必须包含新增的两组，且「执行策略」已删除。
+// 设置页「常规」保留应用级行为；Agent 行为已迁往「行为与工具」。
 func TestGeneralSettingsGroups(t *testing.T) {
 	app, _, _ := newIsolatedChatApp(t)
 	app.OpenSettings(SettingsSectionGeneral)
@@ -19,13 +19,121 @@ func TestGeneralSettingsGroups(t *testing.T) {
 	tt.Frame()
 	// 新增分组在页面下部，滚动到底才能收集到全部文本。
 	joined := settingsAllText(tt)
-	for _, want := range []string{"离开电脑时", "保持电脑唤醒", "消息输入", "运行中发送方式"} {
+	for _, want := range []string{"离开电脑时", "保持电脑唤醒"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("设置页缺少 %q", want)
 		}
 	}
 	if strings.Contains(joined, "执行策略") {
 		t.Error("执行策略分组应已删除")
+	}
+	if strings.Contains(joined, "运行中发送方式") {
+		t.Error("运行中发送方式应已迁到「行为与工具」")
+	}
+}
+
+// 「行为与工具」分区必须包含工具加载、消息输入与 Agent 行为三组。
+func TestAgentBehaviorSettingsGroups(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	tt := ui.NewTester(app.View, 1180, 1200)
+	tt.Frame()
+	joined := settingsAllText(tt)
+	for _, want := range []string{
+		"Agent 工具", "工具加载", "按需加载", "全量下发",
+		"消息输入", "运行中发送方式",
+		"Agent 行为", "回复语言", "提问自动继续", "子智能体总在后台运行",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("行为与工具页缺少 %q", want)
+		}
+	}
+}
+
+// 子智能体总在后台运行：写盘后投影到草稿，并回调宿主。
+func TestSetAgentAlwaysBackgroundWritesAndProjects(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	var got []bool
+	app.OnAgentAlwaysBackgroundChanged = func(enabled bool) { got = append(got, enabled) }
+
+	app.SetAgentAlwaysBackground(false)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Behavior.IsAgentAlwaysBackground() {
+		t.Fatal("disk agentAlwaysBackground should be false")
+	}
+	if app.SettingsDraft.AgentAlwaysBackground {
+		t.Fatal("draft agentAlwaysBackground should be false")
+	}
+	if len(got) != 1 || got[0] != false {
+		t.Fatalf("callback = %v, want [false]", got)
+	}
+
+	app.SetAgentAlwaysBackground(true)
+	if !app.SettingsDraft.AgentAlwaysBackground {
+		t.Fatal("draft agentAlwaysBackground should be true")
+	}
+}
+
+// 回复语言：写盘后规范化、清空会删除字段，并同步草稿。
+func TestSetReplyLanguageWritesAndProjects(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	app.SetReplyLanguage("  简体中文  ")
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := cfg.Behavior.ReplyLanguageValue(); got != "简体中文" {
+		t.Fatalf("replyLanguage = %q, want 简体中文", got)
+	}
+	if app.SettingsDraft.ReplyLanguage != "简体中文" || app.SettingsDraft.replyLanguageSaved != "简体中文" {
+		t.Fatalf("draft not projected: language=%q saved=%q",
+			app.SettingsDraft.ReplyLanguage, app.SettingsDraft.replyLanguageSaved)
+	}
+
+	app.SetReplyLanguage("")
+	cfg, _ = config.LoadConfig()
+	if got := cfg.Behavior.ReplyLanguageValue(); got != "" {
+		t.Fatalf("replyLanguage = %q, want empty", got)
+	}
+	if app.SettingsDraft.ReplyLanguage != "" {
+		t.Fatalf("draft reply language = %q, want empty", app.SettingsDraft.ReplyLanguage)
+	}
+}
+
+// 提问自动继续：写盘后投影到草稿，并回调宿主。
+func TestSetAskAutoContinueWritesAndProjects(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	var got []bool
+	app.OnAskAutoContinueChanged = func(enabled bool) { got = append(got, enabled) }
+
+	app.SetAskAutoContinue(false)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Behavior.IsAskAutoContinue() {
+		t.Fatal("disk askAutoContinue should be false")
+	}
+	if app.SettingsDraft.AskAutoContinue {
+		t.Fatal("draft ask auto continue should be false")
+	}
+	if len(got) != 1 || got[0] != false {
+		t.Fatalf("callback = %v, want [false]", got)
+	}
+
+	app.SetAskAutoContinue(true)
+	if !app.SettingsDraft.AskAutoContinue {
+		t.Fatal("draft ask auto continue should be true")
 	}
 }
 

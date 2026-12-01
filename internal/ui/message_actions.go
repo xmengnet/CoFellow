@@ -717,6 +717,19 @@ func (app *ChatApp) messageIndexLocked(target *ChatMessageItem) int {
 	return -1
 }
 
+// truncateTurnUsagesLocked 丢弃被截断轮次的用量记录（调用方持 app.mu）。
+//
+// 必须在截断 Messages 之前调用：轮数按前缀里的真实用户提问计算。
+// 只截消息不截用量的话，失败的旧轮会在下一次 hydrate 时被当成
+// 「孤儿失败轮」重新补一张错误卡（编辑重发后的常见现象）。
+func (app *ChatApp) truncateTurnUsagesLocked(index int) {
+	if app.CurrentSession == nil || index < 0 || index > len(app.CurrentSession.Messages) {
+		return
+	}
+	keep := session.CountUserTurns(app.CurrentSession.Messages[:index])
+	app.CurrentSession.TurnUsages = session.KeepTurnUsages(app.CurrentSession.TurnUsages, keep)
+}
+
 // isLastUserMessageLocked 判断 idx 之后不再有用户消息。
 func (app *ChatApp) isLastUserMessageLocked(idx int) bool {
 	for i := idx + 1; i < len(app.Messages); i++ {
@@ -766,6 +779,7 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 
 	// 全切片表达式让后续 append 重新分配，避免和截断前的底层数组共享。
 	attachments := append([]*Attachment(nil), m.Attachments...)
+	app.truncateTurnUsagesLocked(m.SourceIndex)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:m.SourceIndex:m.SourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	m.Editing = false
@@ -842,6 +856,7 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	}
 
 	at := m.SourceIndex
+	app.truncateTurnUsagesLocked(at)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:at:at]
 	app.Messages = app.Messages[:idx:idx]
 	app.resetTurnMachineLocked()
@@ -902,6 +917,7 @@ func (app *ChatApp) retryLastTurn() {
 	}
 	display := user.Text
 	attachments := append([]*Attachment(nil), user.Attachments...)
+	app.truncateTurnUsagesLocked(user.SourceIndex)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:user.SourceIndex:user.SourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	app.resetTurnMachineLocked()

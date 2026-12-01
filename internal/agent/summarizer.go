@@ -17,8 +17,12 @@ import (
 //  2. ctx 不挂 TurnSink，模型输出因此静默，不会把摘要刷进聊天流
 //     （model 层对无 sink 的调用是 fail-closed，见 openai.go 的 emitText）；
 //  3. 模型返回 tool call 一律判失败，即使 provider 忽略了「不要调工具」的指令。
+//
+// client 与 provider 二选一：每会话 runner 用 provider 取「此刻」的模型，
+// SetModel 热切换后摘要也跟着走；静态 client 只用于模型固定的宿主（自动化）。
 type modelSummarizer struct {
-	client loop.ModelClient
+	client   loop.ModelClient
+	provider func() loop.ModelClient
 }
 
 func newModelSummarizer(client loop.ModelClient) *modelSummarizer {
@@ -28,13 +32,34 @@ func newModelSummarizer(client loop.ModelClient) *modelSummarizer {
 	return &modelSummarizer{client: client}
 }
 
+// newModelSummarizerFor 创建跟随 provider 的摘要器（provider 每次调用时解析）。
+func newModelSummarizerFor(provider func() loop.ModelClient) *modelSummarizer {
+	if provider == nil {
+		return nil
+	}
+	return &modelSummarizer{provider: provider}
+}
+
+func (s *modelSummarizer) clientNow() loop.ModelClient {
+	if s == nil {
+		return nil
+	}
+	if s.provider != nil {
+		if client := s.provider(); client != nil {
+			return client
+		}
+	}
+	return s.client
+}
+
 func (s *modelSummarizer) Summarize(ctx context.Context, messages []types.ModelMessage) (string, error) {
-	if s == nil || s.client == nil {
+	client := s.clientNow()
+	if client == nil {
 		return "", fmt.Errorf("no model client for compaction")
 	}
 	// 静默：显式剥离 sink，避免调用方 ctx 里残留的订阅把摘要当正文播出去。
 	ctx = types.WithoutTurnSink(ctx)
-	resp, err := s.client.Chat(ctx, corecontext.CompactMessages(messages), corecontext.ToolDefsForSummary())
+	resp, err := client.Chat(ctx, corecontext.CompactMessages(messages), corecontext.ToolDefsForSummary())
 	if err != nil {
 		return "", fmt.Errorf("compaction model request failed: %w", err)
 	}

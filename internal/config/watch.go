@@ -172,6 +172,11 @@ func intentSource(cfg *AppConfig) string {
 	appendField(cfg.Permission.Mode)
 	// 工具加载策略决定每轮请求的工具面，设置页保存后必须即时生效。
 	appendField(boolText(cfg.Behavior.ToolLoadingDeferred()))
+	// 回复语言与提问自动继续也是运行时意图：外部改写 config.json 后
+	// 下一轮/下一个提问就要拿到新值。
+	appendField(cfg.Behavior.ReplyLanguageValue())
+	appendField(boolText(cfg.Behavior.IsAskAutoContinue()))
+	appendField(boolText(cfg.Behavior.IsAgentAlwaysBackground()))
 	appendField(cfg.Plugins.MCPRuntime())
 	appendField(boolText(cfg.MemoryEnabled()))
 	appendField(boolText(cfg.WebSearch.Enabled))

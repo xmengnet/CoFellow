@@ -31,6 +31,10 @@ type Registry struct {
 	// 第一个参数是会话 ID：授权必须授给**批准方案的那个会话**，
 	// 否则并行的两个会话会互相放行对方的工具。
 	grantHandler func(sessionID string, grants []AllowedPrompt)
+	// askAutoContinue 是「提问超时自动继续」的应用级开关；新 Controller
+	// 创建时继承它，已在等待中的 Controller 由 SetAskAutoContinue 统一更新。
+	// 零值 false 是刻意的：只装配 Registry 的内核测试不应凭空获得 5 分钟计时器。
+	askAutoContinue bool
 }
 
 // NewRegistry 创建 registry。factory 可为 nil。
@@ -143,9 +147,29 @@ func (r *Registry) applyCommonLocked(c *Controller, sessionID string) {
 		handler := r.grantHandler
 		c.SetGrantHandler(func(grants []AllowedPrompt) { handler(sid, grants) })
 	}
+	// 自动继续开关是应用级偏好：新建 Controller 必须继承注册时已知的值。
+	c.SetAskAutoContinue(r.askAutoContinue)
 	// 方案落盘按会话分文件：否则两个会话的方案会互相覆盖。
 	// setSessionID 对空串不生效，兜底实例保持「由 provider 决定」的默认语义。
 	c.setSessionID(sessionID)
+}
+
+// SetAskAutoContinue 统一更新所有 Controller 的「提问自动继续」开关。
+//
+// 关闭时 Controller 会停止当前提问的计时器并让它们继续等待（原版语义：
+// 关闭后当前和之后注册的提问都永久等待）；重新开启只影响之后新注册的提问。
+func (r *Registry) SetAskAutoContinue(enabled bool) {
+	r.mu.Lock()
+	r.askAutoContinue = enabled
+	list := make([]*Controller, 0, len(r.controllers))
+	for _, c := range r.controllers {
+		list = append(list, c)
+	}
+	r.mu.Unlock()
+
+	for _, c := range list {
+		c.SetAskAutoContinue(enabled)
+	}
 }
 
 // SetGrantHandler 注入方案批准后的授权回调（带会话 ID）。

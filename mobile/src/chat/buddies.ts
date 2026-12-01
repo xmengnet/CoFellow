@@ -4,7 +4,7 @@
 // 重复出现两次会让人以为是两个任务。委派任务（buddy_task）保留在任务列表，
 // 它们是普通任务，只是由伙伴开出。
 
-import type { BuddyFiles, BuddyProfile, SessionMeta } from '../api/types';
+import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
 
 /** BuddyMenuKey 是伙伴长按菜单的动作标识。 */
 export type BuddyMenuKey = 'pause' | 'resume' | 'identity' | 'delete';
@@ -74,21 +74,107 @@ export function filterBuddyCanonical(
   return kept.length === sessions.length ? sessions : kept;
 }
 
-/** buddySubtitle 是伙伴卡片右侧/下方的一行状态。 */
-export function buddySubtitle(buddy: BuddyProfile): string {
+/** buddySubtitle 是伙伴卡片名字下方的一行说明。 */
+export function buddySubtitle(
+  buddy: BuddyProfile,
+  meta?: SessionMeta,
+): string {
   if (buddy.status === 'paused') return '已暂停';
   if (buddy.status === 'archived') return '已归档';
-  return '伙伴';
+  if (meta?.unread) return '有新消息';
+  const description = (buddy.description || '').trim();
+  if (description) return description;
+  return '开始对话';
 }
 
 /**
- * buddyAvatarText 是圆形头像块里的字符。
+ * buddyAvatarText 是头像块里的回退字符。
  *
- * 桌面端新增了 "agent:<shape>:<color>" 的 LobeHub 预设头像；手机端不渲染
- * 那套矢量造型，统一回落到机器人，别把 token 原文画出来。
+ * "agent:<shape>:<color>" 预设由 BuddyAvatar 组件按矢量绘制（与桌面
+ * display.AgentAvatar 同一套造型/配色），这里返回空串表示「交给矢量渲染」；
+ * 空头像回落到机器人，其它值（emoji/字符，旧数据）原样显示。
  */
 export function buddyAvatarText(buddy: BuddyProfile): string {
   const avatar = (buddy.avatar || '').trim();
-  if (!avatar || avatar.toLowerCase().startsWith('agent:')) return '🤖';
+  if (parseAgentAvatar(avatar)) return '';
+  if (!avatar) return '🤖';
   return avatar;
+}
+
+/** AgentAvatarPreset 是桌面 LobeHub 程序化头像 token 的解析结果。 */
+export interface AgentAvatarPreset {
+  /** 造型 1..12（AgentFace..AgentCat）。 */
+  shape: number;
+  /** 配色 1..7（AgentPurple..AgentGray）。 */
+  color: number;
+}
+
+/**
+ * parseAgentAvatar 解析 "agent:<shape>:<color>"，区间与桌面
+ * internal/buddy/avatar.go 的 ParseAgentAvatar 完全一致。
+ * 非该格式、非纯数字或越界都返回 null（按字符头像处理）。
+ */
+export function parseAgentAvatar(avatar: string | undefined): AgentAvatarPreset | null {
+  const raw = (avatar ?? '').trim();
+  if (!raw.startsWith('agent:')) return null;
+  const parts = raw.slice('agent:'.length).split(':');
+  if (parts.length !== 2) return null;
+  if (!/^\d+$/.test(parts[0]) || !/^\d+$/.test(parts[1])) return null;
+  const shape = Number(parts[0]);
+  const color = Number(parts[1]);
+  if (shape < 1 || shape > 12) return null;
+  if (color < 1 || color > 7) return null;
+  return { shape, color };
+}
+
+/**
+ * buddyProjectIds 返回伙伴工作区对应的项目 id。
+ *
+ * 主会话的 projectId 是权威来源（项目可能被复用/改过名）；桌面自动创建的
+ * 项目 id 固定是 `proj_<buddyId>`，作为主会话缺失（已归档/未同步）时的兜底。
+ */
+export function buddyProjectIds(
+  buddies: BuddyProfile[],
+  sessions: SessionMeta[] = [],
+): Set<string> {
+  const ids = new Set<string>();
+  if (buddies.length === 0) return ids;
+  const canonical = canonicalIds(buddies);
+  for (const buddy of buddies) ids.add(`proj_${buddy.id}`);
+  if (canonical.size === 0) return ids;
+  for (const session of sessions) {
+    if (session.projectId && canonical.has(session.id)) ids.add(session.projectId);
+  }
+  return ids;
+}
+
+/**
+ * visibleTaskLists 计算任务页真正要渲染的会话与项目：
+ *   1. 剔除伙伴主会话——它只从「伙伴」区进入，任务列表里不重复出现；
+ *   2. 剔除伙伴工作区项目——伙伴不是普通项目，列进「项目」区就等于
+ *      把助手当成了一个普通对话/仓库；
+ *   3. 落在伙伴工作区里的委派任务仍然要能被看到（桌面端也留在任务列表），
+ *      它们不属于用户的项目，清掉 projectId 落到「任务」收件箱。
+ *
+ * 没有伙伴时原样返回；调用方据此跳过无谓的重新分组。
+ */
+export function visibleTaskLists(
+  sessions: SessionMeta[],
+  projects: ProjectItem[],
+  buddies: BuddyProfile[],
+): { sessions: SessionMeta[]; projects: ProjectItem[] } {
+  if (buddies.length === 0) return { sessions, projects };
+  const hidden = buddyProjectIds(buddies, sessions);
+  const canonical = canonicalIds(buddies);
+  const keptSessions: SessionMeta[] = [];
+  for (const session of sessions) {
+    if (canonical.has(session.id)) continue;
+    if (session.projectId && hidden.has(session.projectId)) {
+      keptSessions.push({ ...session, projectId: undefined });
+      continue;
+    }
+    keptSessions.push(session);
+  }
+  const keptProjects = projects.filter((project) => !hidden.has(project.id));
+  return { sessions: keptSessions, projects: keptProjects };
 }

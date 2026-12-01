@@ -53,8 +53,14 @@ type remoteDeviceView struct {
 //
 // 1 秒的理由：配对是一次性动作，用户点开面板 → 扫码 → 手机连上，
 // 整个过程希望「连上」这件事在 UI 上立刻反映出来。
-// 面板关闭时不轮询（见 remoteControlTick 的调用点）。
+// 面板关闭时不完整刷新（见 TickRemoteControl：只同步手机在线位）。
 const remoteStatusRefresh = time.Second
+
+// remotePresenceRefresh 是侧栏图标「手机在线」位的刷新间隔。
+//
+// 侧栏图标始终可见，不能只在面板打开时才更新；2 秒既能让连上/断开
+// 很快变色，又不必每帧读全局状态或重建二维码/设备列表。
+const remotePresenceRefresh = 2 * time.Second
 
 // remoteControlClose 关闭远程控制面板。
 func (app *ChatApp) remoteControlClose() {

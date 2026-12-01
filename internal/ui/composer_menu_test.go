@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"zcode-go/internal/buddy"
 	"zcode-go/internal/session"
 )
 
@@ -258,6 +259,48 @@ func TestComposerSkillMenuSnapshot(t *testing.T) {
 		t.Fatalf("skill menu did not open; input=%q caret=%d", app.Input, app.composerCaret)
 	}
 	savePNG(t, "/tmp/cofellow-skill-menu.png", tt.Image())
+}
+
+// TestBuddyCanonicalHidesAndBlocksNewTask 验证伙伴主会话里的 /new：
+// 菜单不展示，手输也拒绝；普通会话不受影响。
+func TestBuddyCanonicalHidesAndBlocksNewTask(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_buddy", WorkspacePath: t.TempDir()}
+	app.Draft = false
+	app.Buddies = []*buddy.Profile{{
+		ID:                 "buddy_test",
+		DisplayName:        "小满",
+		CanonicalSessionID: "sess_buddy",
+	}}
+
+	for _, c := range app.slashCandidatesFor("", false) {
+		if c.Name == "new" {
+			t.Fatal("/new should be hidden in buddy canonical session")
+		}
+	}
+	if handled, _ := app.resolveSlashPrompt("/new"); !handled {
+		t.Fatal("/new should be handled")
+	}
+	if app.Draft || app.CurrentSession == nil || app.CurrentSession.ID != "sess_buddy" {
+		t.Fatalf("/new must not leave buddy session: draft=%v session=%+v", app.Draft, app.CurrentSession)
+	}
+
+	// 普通任务仍可 /new。
+	app.CurrentSession = &session.Session{ID: "sess_normal", WorkspacePath: t.TempDir()}
+	app.Draft = false
+	found := false
+	for _, c := range app.slashCandidatesFor("", false) {
+		if c.Name == "new" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("/new should remain for normal sessions")
+	}
+	if handled, _ := app.resolveSlashPrompt("/new"); !handled || !app.Draft {
+		t.Fatal("/new should enter draft for normal sessions")
+	}
 }
 
 // TestSlashNewAppCommandCreatesDraft 验证 /new 选中即执行：清空输入并进入新任务草稿。

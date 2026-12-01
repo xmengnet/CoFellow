@@ -355,3 +355,132 @@ func TestSeatSetCancelIgnoredWhenIdle(t *testing.T) {
 		t.Fatal("cancel func registered on idle seat must not be retained")
 	}
 }
+
+// 队列操作：快照、提升、原位重排都只影响排队项，并且按 Ref 而不是内容定位。
+func TestSeatQueuedPromoteAndMove(t *testing.T) {
+	seat := NewSeat("sess_a")
+	seat.Submit(newSubmission("sess_a"))
+
+	for _, ref := range []string{"a", "b", "c"} {
+		in := newSubmission("sess_a")
+		in.Ref = ref
+		in.DisplayText = ref
+		if _, err := seat.Submit(in); err != nil {
+			t.Fatalf("queue %s: %v", ref, err)
+		}
+	}
+	assertOrder := func(want ...string) {
+		t.Helper()
+		queued := seat.Queued()
+		if len(queued) != len(want) {
+			t.Fatalf("queue len = %d, want %d", len(queued), len(want))
+		}
+		for i, ref := range want {
+			if queued[i].Ref != ref {
+				t.Fatalf("queue[%d] = %q, want %q", i, queued[i].Ref, ref)
+			}
+		}
+	}
+	assertOrder("a", "b", "c")
+
+	if !seat.PromoteQueued("c") {
+		t.Fatal("promote c failed")
+	}
+	assertOrder("c", "a", "b")
+
+	if !seat.MoveQueued("c", "a") {
+		t.Fatal("move c before a failed")
+	}
+	assertOrder("c", "a", "b")
+
+	if !seat.MoveQueued("c", "") {
+		t.Fatal("move c to tail failed")
+	}
+	assertOrder("a", "b", "c")
+
+	if seat.MoveQueued("missing", "a") {
+		t.Fatal("moving a missing item must fail")
+	}
+	if seat.MoveQueued("a", "missing") {
+		t.Fatal("moving before a missing anchor must fail")
+	}
+	if seat.MoveQueued("a", "a") {
+		t.Fatal("moving an item before itself must fail")
+	}
+}
+
+// 冻结队首时自动续发必须停在它前面；解冻后 NextQueued 才能取到它。
+func TestSeatHoldQueuedBlocksNextQueued(t *testing.T) {
+	seat := NewSeat("sess_a")
+	first, _ := seat.Submit(newSubmission("sess_a"))
+
+	queued := newSubmission("sess_a")
+	queued.Ref = "q1"
+	if _, err := seat.Submit(queued); err != nil {
+		t.Fatal(err)
+	}
+	if !seat.HoldQueued("q1") || !seat.QueueHeld("q1") {
+		t.Fatal("hold q1 failed")
+	}
+	seat.FinishTurn(first)
+	if _, _, ok := seat.NextQueued(); ok {
+		t.Fatal("NextQueued must stop before a held head")
+	}
+	if !seat.ReleaseQueued("q1") || seat.QueueHeld("q1") {
+		t.Fatal("release q1 failed")
+	}
+	in, _, ok := seat.NextQueued()
+	if !ok || in.Ref != "q1" {
+		t.Fatalf("NextQueued after release = %+v ok=%v", in, ok)
+	}
+}
+
+// 冻结项不能被删除、重排或立即提升（原版 guard.queueItemEditLocked）。
+func TestSeatHeldQueuedRejectsMutations(t *testing.T) {
+	seat := NewSeat("sess_a")
+	seat.Submit(newSubmission("sess_a"))
+	for _, ref := range []string{"a", "b"} {
+		in := newSubmission("sess_a")
+		in.Ref = ref
+		seat.Submit(in)
+	}
+	if !seat.HoldQueued("a") {
+		t.Fatal("hold a failed")
+	}
+	if seat.RemoveQueued("a") {
+		t.Fatal("held item must not be removed")
+	}
+	if seat.PromoteQueued("a") {
+		t.Fatal("held item must not be promoted")
+	}
+	if seat.MoveQueued("a", "") {
+		t.Fatal("held item must not be moved")
+	}
+	if !seat.UpdateQueued("a", types.NewTextContent("edited"), "edited") {
+		t.Fatal("held item should accept in-place update")
+	}
+	if got := seat.Queued()[0]; got.DisplayText != "edited" {
+		t.Fatalf("updated display text = %q", got.DisplayText)
+	}
+}
+
+// Stop 之后队列暂停：NextQueued 不再消费，Resume 后恢复。
+func TestSeatPauseBlocksNextQueued(t *testing.T) {
+	seat := NewSeat("sess_a")
+	first, _ := seat.Submit(newSubmission("sess_a"))
+	in := newSubmission("sess_a")
+	in.Ref = "q1"
+	seat.Submit(in)
+	seat.Pause()
+	seat.FinishTurn(first)
+	if _, _, ok := seat.NextQueued(); ok {
+		t.Fatal("paused queue must not hand out work")
+	}
+	if !seat.Paused() {
+		t.Fatal("seat should report paused")
+	}
+	seat.Resume()
+	if _, _, ok := seat.NextQueued(); !ok {
+		t.Fatal("resumed queue should hand out the head")
+	}
+}

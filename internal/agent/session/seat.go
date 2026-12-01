@@ -79,6 +79,12 @@ type Seat struct {
 	state  SeatState
 	queue  []Submission
 	closed bool
+	// held 是队列项的冻结集合（按 Submission.Ref）。冻结项不能被删除、重排
+	// 或立即发送，且自动续发走到它前面就停下——composer 正在原位编辑它。
+	held map[string]bool
+	// paused 表示用户 Stop 之后队列被暂停：自动续发不再消费队首，
+	// 直到 Resume（原版 setAutoDrain(false) 的语义）。
+	paused bool
 	// turnID 是当前（或最近一轮）的轮次 ID，由 seat 生成而不是调用方。
 	// adapter 的 Submit 返回值就是它，用于事件关联与幂等重放。
 	turnID string
@@ -98,6 +104,7 @@ func NewSeat(sessionID string) *Seat {
 		sessionID: sessionID,
 		state:     SeatIdle,
 		grants:    make(map[string]bool),
+		held:      make(map[string]bool),
 	}
 }
 
@@ -116,6 +123,27 @@ func (s *Seat) TurnID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turnID
+}
+
+// Pause 暂停队列的自动续发（用户 Stop 后）。已在跑的轮次不受影响。
+func (s *Seat) Pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = true
+}
+
+// Resume 恢复队列自动续发。
+func (s *Seat) Resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
+}
+
+// Paused 报告队列是否处于暂停状态。
+func (s *Seat) Paused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.paused
 }
 
 // QueueLen 返回排队中的提交数量（供侧栏/诊断显示）。
@@ -183,6 +211,14 @@ func (s *Seat) NextQueued() (Submission, string, bool) {
 	if s.closed || s.state == SeatRunning || len(s.queue) == 0 {
 		return Submission{}, "", false
 	}
+	if s.paused {
+		return Submission{}, "", false
+	}
+	// 队首被冻结（composer 正在编辑）时停在它前面：后面的项保持顺序等待，
+	// 不能越过冻结项先跑，否则用户提交编辑时会发现目标已被消费。
+	if s.held[s.queue[0].Ref] {
+		return Submission{}, "", false
+	}
 	in := s.queue[0]
 	s.queue = s.queue[1:]
 	s.state = SeatRunning
@@ -192,12 +228,16 @@ func (s *Seat) NextQueued() (Submission, string, bool) {
 
 // RemoveQueued 按 Ref 移除一条排队中的提交（用户在队列里删除该项）。
 // 只影响尚未起跑的排队项；正在跑的轮次不受影响。
+// 冻结项（composer 正在编辑）不允许删除，与原版 guard.queueItemEditLocked 一致。
 func (s *Seat) RemoveQueued(ref string) bool {
 	if ref == "" {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.held[ref] {
+		return false
+	}
 	for i, in := range s.queue {
 		if in.Ref == ref {
 			s.queue = append(s.queue[:i], s.queue[i+1:]...)
@@ -207,12 +247,147 @@ func (s *Seat) RemoveQueued(ref string) bool {
 	return false
 }
 
+// Queued 返回队列快照（按发送顺序）。调用方只读，不得修改返回的 Content 切片。
+func (s *Seat) Queued() []Submission {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Submission(nil), s.queue...)
+}
+
+// PromoteQueued 把指定排队项移到队首（「立即发送」的前置动作）。
+// 冻结项返回 false：编辑中的消息不能被提升执行。
+func (s *Seat) PromoteQueued(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held[ref] {
+		return false
+	}
+	idx := s.queueIndexLocked(ref)
+	if idx < 0 {
+		return false
+	}
+	if idx == 0 {
+		return true
+	}
+	in := s.queue[idx]
+	copy(s.queue[1:idx+1], s.queue[:idx])
+	s.queue[0] = in
+	return true
+}
+
+// MoveQueued 把 ref 移到 beforeRef 之前；beforeRef 为空表示移到队尾。
+// 冻结项不可重排；目标或锚点不存在、ref==beforeRef 时返回 false。
+func (s *Seat) MoveQueued(ref, beforeRef string) bool {
+	if ref == "" || ref == beforeRef {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held[ref] {
+		return false
+	}
+	from := s.queueIndexLocked(ref)
+	if from < 0 {
+		return false
+	}
+	in := s.queue[from]
+	rest := append(append([]Submission(nil), s.queue[:from]...), s.queue[from+1:]...)
+	if beforeRef == "" {
+		s.queue = append(rest, in)
+		return true
+	}
+	to := -1
+	for i, q := range rest {
+		if q.Ref == beforeRef {
+			to = i
+			break
+		}
+	}
+	if to < 0 {
+		return false
+	}
+	rest = append(rest, Submission{})
+	copy(rest[to+1:], rest[to:])
+	rest[to] = in
+	s.queue = rest
+	return true
+}
+
+// UpdateQueued 原地替换排队项的正文（composer 原位编辑提交）。
+// 只改排队中的项；返回 false 表示它已经起跑或被移除。
+func (s *Seat) UpdateQueued(ref string, content types.ModelMessageContent, displayText string) bool {
+	if ref == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.queueIndexLocked(ref)
+	if idx < 0 {
+		return false
+	}
+	s.queue[idx].Content = content
+	s.queue[idx].DisplayText = displayText
+	return true
+}
+
+// HoldQueued 冻结一条排队项（composer 进入原位编辑）。
+// 冻结期间自动续发停在它前面，删除/重排/立即发送都会被拒绝。
+func (s *Seat) HoldQueued(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.queueIndexLocked(ref) < 0 {
+		return false
+	}
+	s.held[ref] = true
+	return true
+}
+
+// ReleaseQueued 解除冻结。返回 false 表示该项已不在队列里。
+func (s *Seat) ReleaseQueued(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.queueIndexLocked(ref) < 0 {
+		delete(s.held, ref)
+		return false
+	}
+	delete(s.held, ref)
+	return true
+}
+
+// QueueHeld 报告排队项是否处于冻结状态。
+func (s *Seat) QueueHeld(ref string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[ref]
+}
+
+// queueIndexLocked 返回 ref 在队列中的位置；调用方需持有 s.mu。
+func (s *Seat) queueIndexLocked(ref string) int {
+	for i, in := range s.queue {
+		if in.Ref == ref {
+			return i
+		}
+	}
+	return -1
+}
+
 // DrainQueue 清空排队中的提交（会话删除/回收时用），返回被丢弃的条数。
 func (s *Seat) DrainQueue() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(s.queue)
 	s.queue = nil
+	s.held = make(map[string]bool)
+	s.paused = false
 	return n
 }
 
@@ -330,6 +505,8 @@ func (s *Seat) Close() {
 	defer s.mu.Unlock()
 	s.closed = true
 	s.queue = nil
+	s.held = make(map[string]bool)
+	s.paused = false
 	s.grants = make(map[string]bool)
 }
 

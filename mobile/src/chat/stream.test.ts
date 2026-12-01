@@ -163,12 +163,67 @@ describe('streamApplyEvent', () => {
     expect(failed).toMatchObject({ status: 'error', isError: true });
   });
 
+  it('tool.end 携带 artifacts 时挂到对应工具卡', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('tool.start', { step: 1, callId: 'c1', name: 'browser', input: '{}' }));
+    s = streamApplyEvent(
+      s,
+      ev('tool.end', {
+        step: 1,
+        callId: 'c1',
+        name: 'browser',
+        output: 'saved',
+        artifacts: [
+          { id: 'a1', kind: 'image', name: 'shot.png', mime: 'image/png', width: 800, height: 600 },
+          { id: '' },
+          'bad',
+        ],
+      }),
+    );
+    const tool = streamRows(s)[0].tools?.[0];
+    expect(tool?.artifacts).toEqual([
+      {
+        id: 'a1',
+        kind: 'image',
+        path: undefined,
+        name: 'shot.png',
+        mime: 'image/png',
+        bytes: undefined,
+        width: 800,
+        height: 600,
+        label: undefined,
+      },
+    ]);
+  });
+
   it('工具结束找不到 callId 时不新增工具卡', () => {
     resetSeq();
     let s = emptyStream();
     s = streamApplyEvent(s, ev('turn.started'));
     s = streamApplyEvent(s, ev('tool.end', { callId: 'gone', name: 'Bash', output: 'x' }));
     expect(streamRows(s)).toHaveLength(0);
+  });
+
+  it('tool.end 带 artifacts 时挂到工具卡', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('tool.start', { callId: 'c1', name: 'browser', input: {} }));
+    s = streamApplyEvent(
+      s,
+      ev('tool.end', {
+        callId: 'c1',
+        name: 'browser',
+        output: 'ok',
+        artifacts: [{ id: 'a1', kind: 'image', name: 'shot.png' }],
+      }),
+    );
+    expect(streamRows(s)[0].tools?.[0].artifacts?.[0]).toMatchObject({
+      id: 'a1',
+      kind: 'image',
+    });
   });
 
   it('没有 turnId 的事件沿用当前轮', () => {
@@ -246,6 +301,32 @@ describe('settledCovered', () => {
 
   it('本轮新增的助手消息包含同样正文 → 已追平', () => {
     expect(settledCovered([user, { role: 'assistant', content: '\n\n答案' }], 1, settled)).toBe(true);
+  });
+
+  it('正文被拆成多条 assistant 消息：拼接后覆盖', () => {
+    const messages: Message[] = [
+      user,
+      { role: 'assistant', content: '先看目录。' },
+      { role: 'assistant', content: '结论：改这里。' },
+    ];
+    expect(
+      settledCovered(messages, 1, [
+        { kind: 'assistant', key: 'stream-t1', text: '先看目录。结论：改这里。' },
+      ]),
+    ).toBe(true);
+  });
+
+  it('多消息拼接时忽略空白差异', () => {
+    const messages: Message[] = [
+      user,
+      { role: 'assistant', content: '第一段\n\n' },
+      { role: 'assistant', content: '第二段' },
+    ];
+    expect(
+      settledCovered(messages, 1, [
+        { kind: 'assistant', key: 'stream-t1', text: '第一段\n\n第二段\n' },
+      ]),
+    ).toBe(true);
   });
 
   it('只有用户消息落盘 → 不算追平（这是条数判断会误判的场景）', () => {

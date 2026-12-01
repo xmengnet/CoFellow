@@ -95,11 +95,24 @@ func (s *Service) TruncateAt(sessionID string, index int) error {
 	if index < 0 || index > len(sess.Messages) {
 		return fmt.Errorf("truncate index %d out of range (0..%d)", index, len(sess.Messages))
 	}
+	// 用量记录必须与消息一起截断：残留的 error/cancelled 记录会在 hydrate
+	// 时被当成孤儿失败轮补回对话（编辑重发后旧「本轮失败」卡还在）。
+	keepTurns := session.CountUserTurns(sess.Messages[:index])
+	sess.TurnUsages = session.KeepTurnUsages(sess.TurnUsages, keepTurns)
 	sess.Messages = sess.Messages[:index:index]
 	// 截断可能落回压缩边界之前：此时摘要覆盖的内容已经不存在，
 	// 必须失效，否则模型会带着「摘要说做过」但实际被删掉的上下文继续执行。
 	session.InvalidateCompaction(sess)
 	if s.deps.Store != nil {
+		// 先删用量再写消息：SQLite 的 SaveSession 不处理 turn_usages，
+		// 反过来会让失败卡在库里多留一轮。
+		if truncater, ok := s.deps.Store.(interface {
+			TruncateTurnUsages(sessionID string, keep int) error
+		}); ok {
+			if err := truncater.TruncateTurnUsages(sessionID, keepTurns); err != nil {
+				return fmt.Errorf("truncate turn usages for %q: %w", sessionID, err)
+			}
+		}
 		if err := s.deps.Store.SaveSession(sess); err != nil {
 			return fmt.Errorf("save truncated session %q: %w", sessionID, err)
 		}

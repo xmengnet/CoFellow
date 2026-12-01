@@ -165,11 +165,67 @@ func (m *ModelSelection) IsValid() bool {
 	return m != nil && strings.TrimSpace(m.ProviderID) != "" && strings.TrimSpace(m.ModelID) != ""
 }
 
+// 执行归属：决定结果写进哪个会话。
+//
+//   - session：复用创建任务的会话（原行为，正常项目对话内创建）；
+//   - project：在任务所属项目里新建/复用专属执行会话。助手主会话不能作为
+//     工作任务的执行现场，所有「活儿」都走这个 scope；
+//   - assistant：复用助手主会话，只用于助手自己的提醒/日程。
+const (
+	ExecutionScopeSession   = "session"
+	ExecutionScopeProject   = "project"
+	ExecutionScopeAssistant = "assistant"
+)
+
+// 内置任务模板。模板任务不依赖模型自己写 prompt，执行器按模板走受控流程。
+const (
+	// TemplateMemoryMaintenance 是「整理项目记忆」：读取项目最近会话，经
+	// MemoryExtractor 提炼后写入项目记忆库，不碰 db.sqlite，也不手改记忆文件。
+	TemplateMemoryMaintenance = "memory-maintenance"
+)
+
+// NormalizeExecutionScope 收敛执行归属；旧数据空值按 session 处理。
+func NormalizeExecutionScope(scope string) string {
+	switch strings.TrimSpace(scope) {
+	case ExecutionScopeProject:
+		return ExecutionScopeProject
+	case ExecutionScopeAssistant:
+		return ExecutionScopeAssistant
+	default:
+		return ExecutionScopeSession
+	}
+}
+
+// NormalizeTemplate 收敛内置模板名；未知模板返回空串。
+func NormalizeTemplate(name string) string {
+	switch strings.TrimSpace(name) {
+	case TemplateMemoryMaintenance:
+		return TemplateMemoryMaintenance
+	default:
+		return ""
+	}
+}
+
+// TemplatePrompt 返回模板任务的固定指令。模板执行器不依赖这段文本，但
+// Automation.Prompt 仍需要一个可读的占位，供列表/编辑页展示与旧客户端兼容。
+func TemplatePrompt(template string) string {
+	switch NormalizeTemplate(template) {
+	case TemplateMemoryMaintenance:
+		return "整理本项目长期记忆：读取最近会话，提炼值得长期保留的事实，合并重复与过期条目。"
+	default:
+		return ""
+	}
+}
+
 // Automation 持续调度/自动化任务定义、调度状态与运行摘要。
 type Automation struct {
-	ID                string           `json:"id"`
-	Title             string           `json:"title"`
-	Prompt            string           `json:"prompt"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+	// ExecutionScope 决定结果写回哪个会话；空值/ session 是旧行为。
+	ExecutionScope string `json:"execution_scope,omitempty"`
+	// Template 是内置任务模板；非空时由执行器按模板运行，Prompt 仅作展示。
+	Template          string           `json:"template,omitempty"`
 	Recurring         bool             `json:"recurring"`
 	DelayMinutes      int              `json:"delay_minutes,omitempty"`
 	IntervalMinutes   int              `json:"interval_minutes,omitempty"`
@@ -262,8 +318,12 @@ func (r *AutomationRun) Clone() *AutomationRun {
 
 // CreateOptions 创建自动化任务的领域入参（PermissionMode / OriginSessionID / WorkspacePath / ModelSelection 均由宿主注入）。
 type CreateOptions struct {
-	Title           string          `json:"title"`
-	Prompt          string          `json:"prompt"`
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+	// ExecutionScope 由宿主按目标选择；模型不能通过工具入参直接指定 assistant。
+	ExecutionScope string `json:"execution_scope,omitempty"`
+	// Template 是内置任务模板名；非空时 Prompt 会被模板固定指令覆盖。
+	Template        string          `json:"template,omitempty"`
 	Recurring       bool            `json:"recurring"`
 	DelayMinutes    int             `json:"delay_minutes,omitempty"`
 	IntervalMinutes int             `json:"interval_minutes,omitempty"`
@@ -308,7 +368,10 @@ type UpdateOptions struct {
 	// 两者因此总是一起变更，不会出现「项目是 A、工作区是 B」。
 	// 改归属会让已绑定的执行会话失效（它属于旧工作区），Store 会清空 SessionID，
 	// 下次执行按新工作区重建会话。
-	ProjectID      *string
-	WorkspacePath  *string
+	ProjectID     *string
+	WorkspacePath *string
+	// ExecutionScope 允许把任务从「跟随会话」改为「项目专属」或反之。
+	// 为空表示不变；改项目归属时宿主会一起提交。
+	ExecutionScope *string
 	TimeoutMinutes *int
 }

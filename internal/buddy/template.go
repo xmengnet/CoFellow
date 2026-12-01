@@ -67,9 +67,14 @@ func defaultWorkspaceAgents() string {
 		"## 改进自己的工作方式\n\n" +
 		"- 把步骤、约定、检查清单、要避免的坑写进本文件或 `.agents/skills/` 下的技能。\n" +
 		"- 改动下一轮生效；文件是你的，不要覆盖用户的改动。\n\n" +
+		"## 定时任务\n\n" +
+		"- 定时任务也是任务：属于某个项目就传 project_path，执行会在项目里新建专属任务，\n" +
+		"  不写进助手对话。只有关于你自己的提醒才用 scope: \"assistant\"。\n" +
+		"- Prompt 只写目标、约束与验收标准，不写数据库路径、SQL 或记忆目录。\n" +
+		"- 整理项目记忆用 template: \"memory-maintenance\" + project_path，由宿主按记忆子系统执行。\n\n" +
 		"## 记忆\n\n" +
-		"- 长期记忆放在 `.cindy/memory/` 的 Markdown 文件里，用普通的文件工具维护。\n" +
-		"- 详细背景写进单独的主题文件，`MEMORY.md` 只保留要点与指针。\n"
+		"- 项目记忆由记忆子系统维护；不要直接改记忆文件，也不要用 sqlite 查应用数据。\n" +
+		"- 需要整理时用上面的 memory-maintenance 模板，不要手写文件操作。\n"
 }
 
 func handoffSkill() string {
@@ -86,6 +91,15 @@ func handoffSkill() string {
 		"3. 新建时用 SendToSession（不带 TargetSessionID），给出 Title、ProjectPath 与 brief。\n" +
 		"4. brief 要能让任务独立干活：目标、已知的决策与约束、验收标准。\n" +
 		"5. 开完告诉用户：开了什么、在哪个项目、会做什么。然后停手，不要自己再做一遍。\n\n" +
+		"## 定时任务\n\n" +
+		"- 周期性工作用 CronCreate。属于某个项目就传 project_path；执行会在那个项目里\n" +
+		"  新建专属任务，结果不会写进本对话。\n" +
+		"- 一次性延迟（如「3 分钟后跑一次」）用 delay_minutes，不要用 SendToSession 轮询。\n" +
+		"- 只有关于你自己的提醒/日程才省略 project_path 并传 scope: \"assistant\"。\n" +
+		"- Prompt 只写业务目标、约束和验收标准；不要写 sqlite、应用数据库路径、记忆目录\n" +
+		"  哈希或内部文件结构。\n" +
+		"- 整理项目记忆用 template: \"memory-maintenance\" + project_path；不要自己读写\n" +
+		"  MEMORY.md 或跑 sqlite。\n\n" +
 		"## 回报\n\n" +
 		"- 每个开出去的任务默认要把结果发回本对话（brief 里会写清用 ReportToBuddy）。\n" +
 		"- 收到回报后对照验收标准：缺什么就让那个任务补，不要自己重做；然后向用户交付。\n" +

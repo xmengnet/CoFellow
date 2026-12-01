@@ -885,6 +885,21 @@ func (app *ChatApp) cancelMessageEdit(m *ChatMessageItem) {
 	app.mu.Unlock()
 }
 
+// cancelAllMessageEditsLocked 收起所有内联编辑态（调用方持 app.mu）。
+//
+// 从底部输入框发送新消息意味着用户已经放弃正在编辑的草稿；
+// 不收起的话，那条消息的气泡会一直停在编辑态（用户反馈：
+// 点了编辑后直接在下方的输入框发送，上面的编辑框没有恢复）。
+func (app *ChatApp) cancelAllMessageEditsLocked() {
+	for _, m := range app.Messages {
+		if m == nil || !m.Editing {
+			continue
+		}
+		m.Editing = false
+		m.EditText = ""
+	}
+}
+
 // reasoningCard 推理折叠卡。
 // 原版用 Brain 图标 + 摘要行 + chevron，内容 max-h 限制；这里用 ui.CollapsibleBase
 // 的触发器语义（可键盘 Enter/Space），视觉用 Lobe Block 承载。

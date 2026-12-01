@@ -6,42 +6,43 @@
 //   - 完成与等输入走 HIGH 渠道横幅提醒，只在「从运行中转出」时触发；
 //   - 通知可直接回到对应会话，运行中提供「停止本轮」动作。
 //
-// 边界（docs/status/mobile-rn-2026-11-29.md §19）：
-//   - Android 16 Live Updates（超级岛）需要 setRequestPromotedOngoing +
-//     setShortCriticalText，Notifee 9.1.8 未暴露，P1 用本地原生模块补；
+// 常驻通知只有一条：由 native/live-update 的 ResidentService 发布，同时
+// 承担 startForeground、Android 16 Live Updates（超级岛）与点击导航。
+// Notifee 只负责 HIGH 告警，不再创建前台服务通知——两条常驻通知会让
+// 通知栏出现重复条目，HyperOS 也不会把非前台服务的那条上岛。
+//
+// 边界（docs/status/mobile-rn-2026-11-29.md §19/§21）：
 //   - 厂商私有实时通知 SDK 不在通用包范围内；
 //   - iOS 灵动岛需要 ActivityKit 原生扩展，暂无 iOS 工程。
 
 import notifee, {
-  AndroidCategory,
-  AndroidForegroundServiceType,
   AndroidImportance,
   AuthorizationStatus,
   EventType,
 } from '@notifee/react-native';
 import * as SecureStore from 'expo-secure-store';
-import { AppState, Platform } from 'react-native';
+import { AppState, DeviceEventEmitter, Platform } from 'react-native';
 import { router } from 'expo-router';
 
-import { hideLiveUpdate, liveUpdateAvailable, showLiveUpdate } from './live-update';
+import { hideResident, showResident } from './resident-native';
+import {
+  buildResidentView,
+  type ResidentOutcome,
+  type ResidentSession,
+  type ResidentView,
+} from './resident';
 
 const ENABLED_KEY = 'notify.enabled';
 const PENDING_SESSION_KEY = 'notify.pendingSession';
 
-const RESIDENT_ID = 'cofellow-resident';
-const RESIDENT_CHANNEL = 'resident-v1';
-const RESIDENT_MIN_CHANNEL = 'resident-min-v1';
+/** 原生动作接收器发来的「停止本轮」事件（见 ResidentActionReceiver.kt）。 */
+const STOP_TURN_EVENT = 'cofellow:stopTurn';
 const ALERT_CHANNEL = 'alerts-v1';
 const ALERT_DONE_ID = 'alert-done';
 const ALERT_WAITING_ID = 'alert-waiting';
 
-interface ActiveSession {
-  id: string;
-  title: string;
-  state: 'running' | 'waiting';
-  detail: string;
-  preview?: string;
-}
+/** 面向通知推导的会话投影（文案规则见 resident.ts）。 */
+type ActiveSession = ResidentSession;
 
 let enabled = true;
 let initialized = false;
@@ -55,6 +56,8 @@ let hostname = '';
 let stopHandler: ((sessionId: string) => void) | null = null;
 
 const active = new Map<string, ActiveSession>();
+/** 最近一轮的终态：上岛显示「已完成/发送失败」；下轮开始或用户停止时清空。 */
+let lastOutcome: ResidentOutcome | null = null;
 /** 同一 turn.finished 可能同时来自会话 SSE 与 notable 流：按 turnId 去重。 */
 const finishedTurns = new Set<string>();
 /** 同一 requestId 的审批只提醒一次。 */
@@ -71,22 +74,6 @@ export async function initNotifications(): Promise<void> {
     enabled = saved !== '0';
     if (Platform.OS === 'android') {
       await notifee.createChannel({
-        id: RESIDENT_CHANNEL,
-        name: '任务状态',
-        importance: AndroidImportance.LOW,
-        vibration: false,
-        sound: undefined,
-        badge: false,
-      });
-      await notifee.createChannel({
-        id: RESIDENT_MIN_CHANNEL,
-        name: '任务状态（超级岛）',
-        importance: AndroidImportance.MIN,
-        vibration: false,
-        sound: undefined,
-        badge: false,
-      });
-      await notifee.createChannel({
         id: ALERT_CHANNEL,
         name: '任务提醒',
         importance: AndroidImportance.HIGH,
@@ -102,25 +89,24 @@ export async function initNotifications(): Promise<void> {
     if (appActive) void drainPendingTap();
   });
 
+  // 常驻通知的「停止本轮」由原生接收器转发到这里；应用在前台/后台都能处理，
+  // 因为前台服务保活时 JS 仍在运行。
+  DeviceEventEmitter.addListener(STOP_TURN_EVENT, (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId) stopHandler?.(sessionId);
+  });
+
   notifee.onForegroundEvent(({ type, detail }) => {
+    if (type !== EventType.PRESS) return;
     const sessionId = detail.notification?.data?.sessionId;
-    if (type === EventType.PRESS) {
-      if (typeof sessionId === 'string' && sessionId) {
-        router.push(`/chat/${sessionId}`);
-      } else {
-        router.push('/');
-      }
-      return;
-    }
-    if (type === EventType.ACTION_PRESS) {
-      if (detail.pressAction?.id === 'stop' && typeof sessionId === 'string' && sessionId) {
-        stopHandler?.(sessionId);
-      }
+    if (typeof sessionId === 'string' && sessionId) {
+      router.push(`/chat/${sessionId}`);
+    } else {
+      router.push('/');
     }
   });
 }
 
-/** registerStopHandler 由根布局注册：通知栏「停止本轮」在应用前台时直接打断。 */
+/** registerStopHandler 由根布局注册：通知栏「停止本轮」转成 JS 后直接打断。 */
 export function registerStopHandler(handler: ((sessionId: string) => void) | null): void {
   stopHandler = handler;
 }
@@ -177,6 +163,9 @@ export function setConnection(isConnected: boolean, host = ''): void {
     void stopResident();
     return;
   }
+  // ready 的前提是刚探活成功；先按可达处理，真实心跳失败会再纠正。
+  // 不这样做的话，启动瞬间会先闪一下「重连中」再消失。
+  hostOnline = true;
   void refreshResident();
 }
 
@@ -203,7 +192,8 @@ export function notificationTurnStarted(sessionId: string, sessionTitle: string)
     state: 'running',
     detail: '正在思考…',
   });
-  // 新轮开始：旧的「任务完成/需要确认」提醒已经过期，撤掉。
+  // 新轮开始：旧的「任务完成/需要确认」提醒与上岛终态都已过期，撤掉。
+  lastOutcome = null;
   void notifee.cancelNotification(ALERT_DONE_ID);
   scheduleResident(true);
 }
@@ -276,7 +266,23 @@ export function notificationTurnFinished(params: {
     if (first) finishedTurns.delete(first);
   }
 
+  const current = active.get(params.sessionId);
   active.delete(params.sessionId);
+  // 终态留在超级岛上：参考 zcode-remote-app 的状态集合，完成/失败都要可感知。
+  // 用户主动停止没有「回来看结果」的语义；正在看这个会话时也不重复提示。
+  const watching = appActive && activeSessionId === params.sessionId;
+  if (params.status === 'cancelled' || watching) {
+    lastOutcome = null;
+  } else {
+    lastOutcome = {
+      title: params.sessionTitle || current?.title || '任务',
+      body: params.ok
+        ? truncate(current?.preview || '任务已完成', 60)
+        : truncate(params.message || '任务失败', 60),
+      sessionId: params.sessionId,
+      ok: params.ok,
+    };
+  }
   scheduleResident(true);
   if (!enabled) return;
   // 用户主动停止不是失败：不弹红色告警，并撤掉上一轮的完成提醒。
@@ -284,7 +290,7 @@ export function notificationTurnFinished(params: {
     void notifee.cancelNotification(ALERT_DONE_ID);
     return;
   }
-  if (appActive && activeSessionId === params.sessionId) return;
+  if (watching) return;
   const body = params.ok
     ? truncate(params.sessionTitle, 40)
     : `${truncate(params.sessionTitle, 40)}${params.message ? `\n${truncate(params.message)}` : ''}`;
@@ -329,17 +335,13 @@ async function stopResident(): Promise<void> {
     clearTimeout(refreshTimer);
     refreshTimer = null;
   }
-  void hideLiveUpdate();
-  try {
-    await notifee.stopForegroundService();
-    await notifee.cancelNotification(RESIDENT_ID);
-  } catch {
-    /* ignore */
-  }
+  // 断开/关闭通知后旧终态不再有意义，避免下次连上突然挂着一条「已完成」。
+  lastOutcome = null;
+  await hideResident();
 }
 
 /**
- * refreshResident 重绘常驻通知（同时是前台服务通知）。
+ * refreshResident 重绘常驻通知（同时是前台服务通知与超级岛）。
  *
  * 内容优先级：单个会话 → 会话名 + 动作/预览；多个 → 任务列表 + 计数；
  * 空闲 → 主机名 · 已连接。只有已连接且通知开启时才是前台服务。
@@ -353,78 +355,23 @@ async function refreshResident(): Promise<void> {
   }
 
   const sessions = [...active.values()];
-  const running = sessions.filter((s) => s.state === 'running').length;
-  const waiting = sessions.filter((s) => s.state === 'waiting').length;
-  // 有 Live Updates（超级岛）时，FGS 通知降到 MIN 通道：
-  // 岛/胶囊负责可见展示，避免通知栏出现两份同样内容。
-  const live = await liveUpdateAvailable();
-  const residentChannel = live && sessions.length > 0 ? RESIDENT_MIN_CHANNEL : RESIDENT_CHANNEL;
+  const view: ResidentView = buildResidentView({
+    sessions,
+    hostname,
+    hostOnline,
+    outcome: lastOutcome,
+  });
+  // 只有运行中的单个会话提供「停止本轮」；停止由原生接收器转成 JS 事件。
+  const canStop = sessions.length === 1 && sessions[0].state === 'running';
 
-  let title = 'CoFellow';
-  const link = hostname ? `${hostname} · ` : '';
-  let body = `${link}${hostOnline ? '已连接' : '已断开'}`;
-  let sessionId = '';
-  let actions: { title: string; pressAction: { id: string } }[] | undefined;
-  let chip = '';
-
-  if (sessions.length === 1) {
-    const only = sessions[0];
-    title = only.title;
-    body = only.preview || only.detail;
-    sessionId = only.id;
-    chip = only.state === 'waiting' ? '等输入' : '工作中';
-    if (only.state === 'running') {
-      actions = [{ title: '停止本轮', pressAction: { id: 'stop' } }];
-    }
-  } else if (sessions.length > 1) {
-    title = '任务列表';
-    const parts: string[] = [];
-    if (running) parts.push(`${running} 个工作中`);
-    if (waiting) parts.push(`${waiting} 个等输入`);
-    body = parts.join(' · ') || '有任务进行中';
-    chip = waiting ? '等输入' : '工作中';
-  }
-
-  try {
-    await notifee.displayNotification({
-      id: RESIDENT_ID,
-      title,
-      body,
-      android: {
-        channelId: residentChannel,
-        smallIcon: 'ic_notification',
-        ongoing: true,
-        onlyAlertOnce: true,
-        autoCancel: false,
-        asForegroundService: true,
-        foregroundServiceTypes: [
-          AndroidForegroundServiceType.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-        ],
-        category: AndroidCategory.PROGRESS,
-        progress: {
-          max: 100,
-          current: 100,
-          indeterminate: sessions.length > 0,
-        },
-        showTimestamp: true,
-        timestamp: Date.now(),
-        pressAction: { id: 'default', launchActivity: 'default' },
-        actions,
-      },
-      // chip 目前仅作数据留存：P1 的 Live Updates 原生模块会读它上岛。
-      data: { sessionId, kind: 'resident', chip },
-    });
-  } catch {
-    /* 前台服务启动失败不影响聊天 */
-  }
-
-  // Android 16 Live Updates（超级岛）：有任务时发一条提升的常驻通知；
-  // 空闲时撤掉。API < 36 由原生模块返回 false，自动回退普通通知。
-  if (sessions.length > 0 && chip) {
-    void showLiveUpdate({ title, body, chip, sessionId });
-  } else {
-    void hideLiveUpdate();
-  }
+  await showResident({
+    title: view.title,
+    body: view.body,
+    // 空闲时 chip 为空 → 不请求提升，仍保留普通常驻通知。
+    chip: view.island ? view.chip : '',
+    sessionId: view.sessionId,
+    canStop,
+  });
 }
 
 async function fireAlert(

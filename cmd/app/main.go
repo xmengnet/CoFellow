@@ -14,10 +14,12 @@ import (
 
 	"zcode-go/internal/agent"
 	"zcode-go/internal/buddy"
+	"zcode-go/internal/buildinfo"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/subagent"
 	"zcode-go/internal/hostnotify"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/memory/store"
 	"zcode-go/internal/notify"
 	"zcode-go/internal/powermgr"
@@ -39,6 +41,22 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+
+	// 运行日志：从图标启动时 .desktop 是 Terminal=false，stderr 没有接收方，
+	// 内核/启动期的 log.Printf 全都会丢。这里统一落到 ~/.cofellow/logs，
+	// 顺手把标准库 log 接进同一份 JSONL，让既有调用点不必逐个改写。
+	// COFELLOW_LOG_CONSOLE=1 时可同时在终端看到（make dev 排障用）。
+	appLog := logging.New("app")
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	log.SetOutput(logging.StdLogWriter())
+	appLog.Info("app.started", "CoFellow started", logging.Fields{
+		Context: map[string]any{
+			"version": buildinfo.EffectiveVersion(),
+			"logDir":  logging.Dir(),
+			"home":    config.AppHome(),
+		},
+	})
 
 	// 内存/CPU 排障端点：默认关闭，只有显式设置 COFELLOW_PPROF 才启动，
 	// 且只监听回环地址（见 internal/profiling）。发布版保持零开销；环境
@@ -142,6 +160,15 @@ func main() {
 		}
 	}
 	chatApp.ReleaseRunner = rt.ReleaseSessionRunner
+	// 定时任务的目标解析：项目路径/ID → ProjectTarget（含项目默认权限与模型）。
+	// 必须在开始服务前注入，CronCreate 才能拒绝未登记项目、按目标项目取档位。
+	targetByPath, targetByID := agent.NewProjectTargetResolvers(chatApp.ProjectStore, func() string {
+		if rt.Config != nil {
+			return rt.Config.Permission.Mode
+		}
+		return ""
+	})
+	rt.SetAutomationProjectResolvers(targetByPath, targetByID)
 	// 伙伴（主助手）：伙伴 = 普通项目 + 主会话 + 受控跨会话工具。
 	// 服务装配失败不阻断启动（伙伴是可选能力），但要在日志里留痕；
 	// 成功后把「会话覆盖层」交给 Runtime，伙伴会话才会用伙伴的提示词与工具。
@@ -152,6 +179,8 @@ func main() {
 		// 侧栏「伙伴」区的渲染投影：启动时算一次，创建/删除后再刷新。
 		chatApp.BuddyService = buddySvc
 		chatApp.ReloadBuddies()
+		// 助手主会话是控制面：CronCreate 据此强制显式 project/assistant scope。
+		rt.SetAssistantSessionResolver(buddySvc.IsCanonicalSession)
 	}
 	chatApp.PlanCtrl = rt.PlanCtrl
 	chatApp.PlanReg = rt.PlanReg
@@ -328,6 +357,18 @@ func main() {
 	// 工具加载策略：设置页切档后热应用到主循环、全部会话 runner 与子代理管理器。
 	chatApp.OnToolLoadingChanged = func(deferred bool) {
 		rt.SetToolLoading(deferred)
+	}
+	// 回复语言：写入尾部公告，下一轮请求生效。
+	chatApp.OnReplyLanguageChanged = func(language string) {
+		rt.SetReplyLanguage(language)
+	}
+	// 提问自动继续：关闭时立即撤销所有等待中提问的计时器。
+	chatApp.OnAskAutoContinueChanged = func(enabled bool) {
+		rt.SetAskAutoContinue(enabled)
+	}
+	// 子智能体总在后台运行：只影响下一次 Agent 调用。
+	chatApp.OnAgentAlwaysBackgroundChanged = func(enabled bool) {
+		rt.SetAgentAlwaysBackground(enabled)
 	}
 	// 执行档位：初始状态同样来自磁盘配置（NewChatApp 已读盘投影），
 	// 用户切换档位时 UI 先写盘、再回调这里把权限服务切到新档位。
@@ -568,6 +609,7 @@ func main() {
 	// Run 返回即进程即将结束：此前排队的后台写盘（项目偏好、侧栏状态）
 	// 可能还没落完，等它们写完再退出，避免最后一次改动丢失。
 	internalui.WaitBackgroundWrites()
+	appLog.Info("app.stopped", "CoFellow stopped", logging.Fields{})
 }
 
 // openBuddyService 装配伙伴领域服务，并把它的 runner 覆盖层接进 Runtime。

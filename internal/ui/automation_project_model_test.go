@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/automation"
+	"zcode-go/internal/buddy"
+	"zcode-go/internal/config"
 	"zcode-go/internal/project"
 )
 
@@ -463,5 +466,97 @@ func TestAutomationModelChipResetsThoughtLevel(t *testing.T) {
 	// 没有配置任何模型时至少要有「跟随默认模型」这一项可选，不能是空白菜单。
 	if _, ok := tt.Find("跟随默认模型"); !ok {
 		t.Error("model menu must always offer the follow-default option")
+	}
+}
+
+// 助手空间不是项目自动化的目标：从助手主会话新建默认 assistant scope，
+// 项目选择器不再把助手项目列成普通选项。
+func TestAutomationAssistantProjectIsNotSelectable(t *testing.T) {
+	app, _, _ := newAutomationTestApp(t)
+
+	buddyWS := filepath.Join(config.AppHome(), "buddies", "buddy_test", "workspace")
+	seedProject(t, app, "proj_buddy", "小满", buddyWS)
+	normalPath := t.TempDir()
+	seedProject(t, app, "proj_normal", "正常项目", normalPath)
+
+	app.CurrentSession.ID = "sess_buddy"
+	app.CurrentSession.ProjectID = "proj_buddy"
+	app.CurrentSession.WorkspacePath = buddyWS
+	app.Buddies = []*buddy.Profile{{ID: "buddy_test", DisplayName: "小满", CanonicalSessionID: "sess_buddy"}}
+
+	if got := app.automationProjectID(); got != "" {
+		t.Fatalf("assistant session must not default a project, got %q", got)
+	}
+	if !app.isAssistantProject(&project.ProjectItem{ID: "proj_buddy", Path: buddyWS}) {
+		t.Fatal("buddy home workspace should be recognized as assistant project")
+	}
+
+	app.OpenAutomationCreate()
+	if app.automationPage.Draft.ExecutionScope != automation.ExecutionScopeAssistant {
+		t.Fatalf("draft scope = %q, want assistant", app.automationPage.Draft.ExecutionScope)
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 1000, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("选择项目"); err != nil {
+		t.Fatalf("click project chip: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("小满") {
+		t.Error("assistant project must not be offered as a project automation target")
+	}
+	if !tt.HasText("正常项目") {
+		t.Error("normal projects should remain selectable")
+	}
+}
+
+// 「记忆整理」模板默认落到第一个非助手项目，并强制 project scope。
+func TestAutomationMemoryTemplatePreselectsNormalProject(t *testing.T) {
+	app, _, _ := newAutomationTestApp(t)
+
+	buddyWS := filepath.Join(config.AppHome(), "buddies", "buddy_test", "workspace")
+	seedProject(t, app, "proj_buddy", "小满", buddyWS)
+	normalPath := t.TempDir()
+	seedProject(t, app, "proj_normal", "正常项目", normalPath)
+
+	app.OpenAutomationCreateTemplate(automation.TemplateMemoryMaintenance)
+
+	draft := app.automationPage.Draft
+	if draft.Template != automation.TemplateMemoryMaintenance {
+		t.Fatalf("template = %q", draft.Template)
+	}
+	if draft.ExecutionScope != automation.ExecutionScopeProject {
+		t.Fatalf("scope = %q, want project", draft.ExecutionScope)
+	}
+	if draft.ProjectID != "proj_normal" {
+		t.Fatalf("project = %q, want first normal project", draft.ProjectID)
+	}
+	if draft.Prompt == "" {
+		t.Fatal("template draft should carry the canonical prompt placeholder")
+	}
+}
+
+// 列表页「记忆整理」入口打开模板草稿，而不是普通自定义任务。
+func TestAutomationListMemoryTemplateEntry(t *testing.T) {
+	app, _, _ := newAutomationTestApp(t)
+	seedProject(t, app, "proj_work", "工作项目", t.TempDir())
+
+	tt := ui.NewTesterWith(app.View, 1180, 860, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if !tt.HasText("记忆整理") {
+		t.Fatal("automation list should expose the memory maintenance template entry")
+	}
+	if err := tt.Click("记忆整理"); err != nil {
+		t.Fatalf("click 记忆整理: %v", err)
+	}
+	draft := app.automationPage.Draft
+	if !draft.IsNew || draft.Template != automation.TemplateMemoryMaintenance {
+		t.Fatalf("memory entry should open a template draft, got %+v", draft)
+	}
+	if draft.ExecutionScope != automation.ExecutionScopeProject {
+		t.Fatalf("scope = %q, want project", draft.ExecutionScope)
+	}
+	if draft.ProjectID == "" {
+		t.Fatal("template draft should preselect a normal project")
 	}
 }

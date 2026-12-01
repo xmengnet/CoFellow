@@ -348,11 +348,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 					partialResp.Usage = &usage
 				}
 			}
-			return partialResp, &APIError{
-				Provider:   "model",
-				StatusCode: 0,
-				Body:       openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code),
-			}
+			return partialResp, newAPIError("model", 0, openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code), 0)
 		}
 
 		// usage-only chunk 的 choices 为空，必须在下面的空 choices 判断之前处理。

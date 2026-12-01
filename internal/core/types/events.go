@@ -180,6 +180,9 @@ type QuestionAskedPayload struct {
 	RequestID string            `json:"requestId"`
 	SessionID string            `json:"sessionId,omitempty"`
 	Questions []QuestionPayload `json:"questions"`
+	// AutoResolveAt 是自动继续的绝对时间（Unix 毫秒）；0 表示本次提问不计时。
+	// 桌面/手机用它显示「N 分钟内未作答将自动继续」，不靠客户端本地推算窗口。
+	AutoResolveAt int64 `json:"autoResolveAt,omitempty"`
 }
 
 // AllowedPromptPayload 方案申请的授权项（镜像 plan.AllowedPrompt）。

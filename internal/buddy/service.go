@@ -296,6 +296,18 @@ func (s *Service) Get(ctx context.Context, buddyID string) (*Profile, error) {
 	return p, nil
 }
 
+// IsCanonicalSession 报告某个会话当前是否是某个伙伴的主会话。
+//
+// 供 Runtime 的 CronCreate 判定「助手控制面」：助手会话里创建定时任务
+// 必须显式选择项目或 assistant scope，不能默认把后台轮次写回对话。
+func (s *Service) IsCanonicalSession(sessionID string) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	ok, err := s.store.IsCanonicalSession(context.Background(), sessionID)
+	return err == nil && ok
+}
+
 // TaskOwners 返回 delegation 任务 → 伙伴显示名，供侧栏画来源标记。
 func (s *Service) TaskOwners(ctx context.Context) (map[string]string, error) {
 	return s.store.TaskOwners(ctx)

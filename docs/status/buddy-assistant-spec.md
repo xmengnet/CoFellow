@@ -646,6 +646,10 @@ type reportToBuddyInput struct {
 ### Phase 2（桌面入口已实现，2026-11-30）
 
 - **已完成**：侧栏「伙伴」区（头像/名字/暂停态/最近活跃，点击打开主会话）；
+  **2026-12-01 视觉升级**：桌面改为 60px 两行卡（40px 动态 `display.AgentAvatar`
+  + 名称/描述/运行中/未读/暂停状态 + 选中竖条），手机端用 `react-native-svg`
+  在 `mobile/src/chat/agent-avatar.tsx` 复刻同一套 12 造型/7 色与呼吸、眨眼、
+  思考气泡动画；两端的头像 token 与几何同源；
   「+」创建伙伴（名字 + 简介）；伙伴身份编辑（SOUL / 用户画像 / overlay，
   下一轮生效）；暂停/恢复/删除（删除二次确认，保留 Home 与工作区）；
   任务行「由伙伴 X 开启」来源标记；伙伴主会话从普通任务列表剔除（不重复出现）；
@@ -676,10 +680,30 @@ type reportToBuddyInput struct {
 
 ### Phase 3（按需）
 
-- 定时任务绑定伙伴会话（复用 `OriginSessionID`，加 `BuddyID` 展示字段）；
-  **2026-11-30 已补**：后台（定时/闲时）runner 也应用会话覆盖层，
-  伙伴的定时轮次不再换回普通任务提示词（`agent.overlay.applySessionOverlay`，
-  与台前 runner 共用）。
+- **定时任务归属（2026-11-30 修正，取代「复用 OriginSessionID」）**：
+  原实现把 `OriginSessionID` 直接当执行会话，导致伙伴对话里创建的定时任务
+  在小满主会话里执行、且没有项目归属。现在按显式 `ExecutionScope` 路由：
+  - `project`：在目标项目新建/复用「自动化 · 标题」专属任务，结果不写回助手对话；
+  - `assistant`：只用于助手自己的提醒/日程，才复用主会话；
+  - `session`：普通项目会话内创建的旧行为。
+  `CronCreate` 增加 `project_path` / `scope` / `template`；助手会话里创建任务
+  必须显式二选一，未登记项目直接拒绝。目标项目的权限/模型从项目 `Execution`
+  取，不再继承助手会话的 yolo。旧数据里「助手会话 + 无项目 + SessionID 即
+  OriginSessionID」会在下一次调度时明确失败并提示补项目，不会继续写回对话。
+  项目任务完成后，宿主向创建它的助手会话追加一条 assistant 报告（标题、
+  项目、执行会话、结果摘要），不额外跑模型；助手会话正在执行用户轮次时跳过，
+  避免并发覆盖。后台（定时/闲时）runner 仍应用会话覆盖层；`assistant` scope
+  下伙伴的定时轮次保持伙伴提示词（`agent.overlay.applySessionOverlay`）。
+- **项目记忆整理模板（2026-11-30）**：`CronCreate` 增加
+  `template: "memory-maintenance"` + `project_path`。执行器
+  `internal/agent/automation_memory.go` 直接列目标项目最近会话 → 经
+  `MemoryExtractor` 提炼 → `MemoryStore` 写项目记忆库并维护 `MEMORY.md`，
+  不读取 `db.sqlite`、不直接改写记忆文件。`CronCreate` 同时拒绝 prompt 里
+  出现应用数据库/记忆目录路径，把这类需求指回模板。
+- **伙伴交接技能补齐 `Scheduled work` 段**：`internal/buddy/template.go` 的
+  workspace AGENTS.md 与 `.agents/skills/hand-off/SKILL.md` 现在明确：
+  定时任务也要传 `project_path`；只有助手自己的提醒用 `scope: "assistant"`；
+  prompt 不写 SQL/数据库路径/记忆目录；记忆整理用模板。
 - **持久幂等表（已落地，2026-11-30）**：`db.sqlite` 新增
   `submission_idempotency`（`session_id, key → submission_id, turn_id, created_at`，
   7 天 TTL，写入时顺带清理过期行）。`agent/service` 在进程内 map miss 后查持久层，

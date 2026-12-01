@@ -4,5 +4,8 @@
   "version": "0.1.0",
   "main": "./cmd/app",
   "icon": "assets/icon/cofellow-icon.png",
-  "out": "build"
+  "out": "build",
+  "linux": {
+    "comment": "基于纯 Go 的跨端 AI 编程助手"
+  }
 }

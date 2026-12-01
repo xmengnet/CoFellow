@@ -226,14 +226,20 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, rawInput json.RawMess
 		return "", fmt.Errorf("invalid AskUserQuestion input: %w", err)
 	}
 
-	answers, err := t.controllerFor(ctx).AskQuestions(ctx, input.Questions)
+	outcome, err := t.controllerFor(ctx).AskQuestionsOutcome(ctx, input.Questions)
 	if err != nil {
 		return "", err
+	}
+	if outcome.AutoResolved {
+		// 明确告诉模型这是「无人作答」，不是用户选择了空答案：
+		// 模型应使用最佳判断继续，并把假设写出来供用户事后纠正。
+		return "No answer was provided within the 5-minute window. The question was automatically dismissed. " +
+			"Proceed using your best judgment and clearly state any assumptions you make.", nil
 	}
 
 	var sb strings.Builder
 	sb.WriteString("User responses collected:\n")
-	for q, a := range answers {
+	for q, a := range outcome.Answers {
 		sb.WriteString(fmt.Sprintf("- Q: %s\n  A: %s\n", q, a))
 	}
 

@@ -46,6 +46,18 @@ func (s *Server) registerRoutes() {
 			s.handleSessionModel(w, r)
 		case strings.HasSuffix(path, "/truncate"):
 			s.handleTruncate(w, r)
+		case strings.HasSuffix(path, "/clear"):
+			s.handleClearSession(w, r)
+		case strings.HasSuffix(path, "/compact"):
+			s.handleCompactSession(w, r)
+		case strings.HasSuffix(path, "/queue/remove"):
+			s.handleQueueRemove(w, r)
+		case strings.HasSuffix(path, "/queue/send"):
+			s.handleQueueSend(w, r)
+		case strings.HasSuffix(path, "/queue/resume"):
+			s.handleQueueResume(w, r)
+		case strings.HasSuffix(path, "/queue"):
+			s.handleQueue(w, r)
 		case strings.HasSuffix(path, "/events"):
 			s.handleSessionEvents(w, r)
 		case strings.HasSuffix(path, "/terminal"):
@@ -70,6 +82,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/skills", s.handleSkills)
 	s.mux.HandleFunc("/api/skills/", s.handleSkillByName)
 	s.mux.HandleFunc("/api/tools", s.handleTools)
+	// 插件斜杠命令（/ 面板用）；app 命令由客户端本地维护
+	s.mux.HandleFunc("/api/commands", s.handleCommands)
 
 	// 插件市场与插件生态体系 (v1.6)
 	s.mux.HandleFunc("/api/plugins/marketplaces", s.handleMarketplaces)
@@ -88,6 +102,7 @@ func (s *Server) registerRoutes() {
 
 	// 工作区文件树与文件安全读取
 	s.mux.HandleFunc("/api/workspace/tree", s.handleWorkspaceTree)
+	s.mux.HandleFunc("/api/workspace/files", s.handleWorkspaceFiles)
 	s.mux.HandleFunc("/api/workspace/file", s.handleWorkspaceFile)
 
 	// Git 仓库状态与变更差异

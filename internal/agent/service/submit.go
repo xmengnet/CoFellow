@@ -41,6 +41,9 @@ type Submission struct {
 	OffPeakID    string
 	// RunnerOverride 允许自动化轮次提供隔离好工作区/固定模型/禁用工具面的专属 runner。
 	RunnerOverride agentsession.TurnRunner
+	// Synthetic 表示这条提交由内核生成（后台子代理完成唤醒），不是用户输入。
+	// 它的 Content 在起跑时由待投递通知填充，UI 不渲染用户气泡。
+	Synthetic bool
 }
 
 // SubmitResult 描述提交去向。
@@ -101,6 +104,61 @@ func (s *Service) Submit(_ context.Context, in Submission) (SubmitResult, error)
 		s.mu.Unlock()
 	}
 	return res, nil
+}
+
+// WakeWithSubagentNotifications 在父会话空闲时起一个合成轮次，把后台子代理的
+// 完成通知送回模型。
+//
+// 只负责「空闲唤醒」：父会话正在跑或已有排队项时不额外插一轮——通知会由
+// TurnLoop 的 BackgroundTasks 在下一次模型步前取走，或在轮次收尾后再次尝试唤醒。
+func (s *Service) WakeWithSubagentNotifications(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+
+	s.mu.Lock()
+	src := s.subagentNotes
+	if src == nil || s.wakeQueued[sessionID] || !src.HasPendingSubagentNotifications(sessionID) {
+		s.mu.Unlock()
+		return
+	}
+	s.wakeQueued[sessionID] = true
+	s.mu.Unlock()
+
+	seat := s.deps.Seats.Get(sessionID)
+	if seat != nil && (seat.State() != agentsession.SeatIdle || seat.QueueLen() > 0) {
+		// 父会话还有活：把通知留给正在跑/排队的轮次，不争抢轮次边界。
+		s.clearWakeQueued(sessionID)
+		return
+	}
+
+	_, err := s.Submit(context.Background(), Submission{
+		SessionID: sessionID,
+		Origin:    "subagent",
+		Delivery:  agentsession.DeliveryQueue,
+		Synthetic: true,
+	})
+	if err != nil {
+		s.clearWakeQueued(sessionID)
+	}
+}
+
+// drainSubagentNotes 取走后台子代理的完成通知（合成轮次起跑时调用）。
+func (s *Service) drainSubagentNotes(sessionID string) []string {
+	s.mu.Lock()
+	src := s.subagentNotes
+	s.mu.Unlock()
+	if src == nil {
+		return nil
+	}
+	return src.DrainSubagentNotifications(sessionID)
+}
+
+// clearWakeQueued 清除会话的唤醒占位，允许下一条通知再触发一次唤醒。
+func (s *Service) clearWakeQueued(sessionID string) {
+	s.mu.Lock()
+	delete(s.wakeQueued, sessionID)
+	s.mu.Unlock()
 }
 
 // Execute 同步执行：等待本轮完成后返回结果（排队的提交等它真正跑完）。
@@ -197,8 +255,15 @@ func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, 
 			return old, started, nil
 		}
 	}
+	recID := fmt.Sprintf("sub_%d", time.Now().UnixNano())
+	// ClientRef 是队列操作的稳定标识：桌面会显式传入，Web/手机没有 UI 侧
+	// 关联引用时用 submission id 兜底，否则 Queued() 返回空 ref，远端
+	// 既不能删除也不能「立即发送」。
+	if in.ClientRef == "" {
+		in.ClientRef = recID
+	}
 	rec := &submissionRecord{
-		id:   fmt.Sprintf("sub_%d", time.Now().UnixNano()),
+		id:   recID,
 		in:   in,
 		done: make(chan TurnDone, 1),
 	}
@@ -334,6 +399,12 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *s
 
 	outcome, historyBefore, historyAfter, err := s.runTurnOnce(ctx, rec, seat)
 	done := TurnDone{Outcome: outcome, Err: err, HistoryBefore: historyBefore, HistoryAfter: historyAfter}
+
+	// 收尾与续发在同一把锁里：编辑解锁触发的 kickDrain 必须等 OnFinished
+	// 跑完才能起跑下一轮，否则旧轮的 UI 收尾会把新一轮的运行态清掉。
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+
 	// OnStarted/OnFinished 是本地宿主快路径（UI 消息定稿）；远端看事件流。
 	// ExecuteTurn 正常路径会经 FinishTurnWith 收尾 seat；早返回
 	// （runner 缺失等）没走到那一步，必须显式收——否则 seat 卡在 running，
@@ -356,6 +427,13 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, rec *s
 			// 停止语义走 Interrupt，与「排队提交是独立轮次」一致。
 			s.start(context.Background(), nextRec, seat, nextTurnID)
 		}
+	} else if !agentsession.IsInterruptError(done.Err) {
+		// 本轮结束后仍有未投递的子代理通知（例如模型在子代理完成前就收尾）：
+		// 空闲时起一个合成轮次送回结果。用户主动停止的轮次不自动续跑。
+		s.clearWakeQueued(sessionID)
+		go s.WakeWithSubagentNotifications(sessionID)
+	} else if rec.in.Synthetic {
+		s.clearWakeQueued(sessionID)
 	}
 }
 
@@ -387,6 +465,20 @@ func (s *Service) applyPlanGate(sessionID string, sess *sessionstore.Session) {
 func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *agentsession.Seat) (agentsession.TurnOutcome, []types.ModelMessage, []types.ModelMessage, error) {
 	sessionID := rec.in.SessionID
 
+	// 合成轮次：Content 由待投递的后台子代理通知填充。TurnLoop 看到历史末尾
+	// 已有同内容的消息，不会重复追加；UI 按 Synthetic 跳过用户气泡。
+	content := rec.in.Content
+	if rec.in.Synthetic {
+		notes := s.drainSubagentNotes(sessionID)
+		text := strings.TrimSpace(strings.Join(notes, "\n\n"))
+		if text == "" {
+			text = "Background subagent task completed."
+		}
+		content = types.NewTextContent(text)
+		// OnFinished 需要用它定位本轮起点（synthetic user 消息的下标）。
+		rec.in.Content = content
+	}
+
 	// 用户消息在起跑时才进历史（与 UI 队列语义一致——排队中的输入不落盘，
 	// 真正执行时才追加并保存）。幂等追加：草稿态会话的首条消息可能已被
 	// 宿主写入（UI 的会话引导），按内容比较跳过重复。
@@ -399,21 +491,25 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	if sess != nil {
 		// Content 可能是 /技能 或插件命令展开后的长提示词；DisplayText 记用户原文，
 		// 供气泡/标题/恢复快照展示（模型仍读 Content）。
-		display := messageDisplayText(rec.in.DisplayText, rec.in.Content)
+		display := messageDisplayText(rec.in.DisplayText, content)
 		// 动态上下文公告是 synthetic user，可能紧跟在上一条用户消息之后；
-		// 判断幂等时要越过它们看最后一条真实用户消息。
+		// 判断幂等时要越过它们看最后一条真实用户消息。合成唤醒轮次例外：
+		// 它的通知本身就是 synthetic，必须与它自己比较，否则每轮都会重复追加。
 		lastIdx := len(sess.Messages) - 1
-		for lastIdx >= 0 && sess.Messages[lastIdx].Role == types.RoleUser && sess.Messages[lastIdx].Synthetic {
-			lastIdx--
+		if !rec.in.Synthetic {
+			for lastIdx >= 0 && sess.Messages[lastIdx].Role == types.RoleUser && sess.Messages[lastIdx].Synthetic {
+				lastIdx--
+			}
 		}
 		lastIsSame := lastIdx >= 0 &&
 			sess.Messages[lastIdx].Role == types.RoleUser &&
-			types.EqualContent(sess.Messages[lastIdx].Content, rec.in.Content)
+			types.EqualContent(sess.Messages[lastIdx].Content, content)
 		if !lastIsSame {
 			sess.Messages = append(sess.Messages, types.ModelMessage{
 				Role:        types.RoleUser,
-				Content:     rec.in.Content,
+				Content:     content,
 				DisplayText: display,
+				Synthetic:   rec.in.Synthetic,
 				CreatedAt:   time.Now(),
 			})
 			if s.deps.Store != nil {
@@ -467,7 +563,7 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		Runner:       runner,
 		Repo:         repo,
 		Record:       rec2,
-		Content:      rec.in.Content,
+		Content:      content,
 		History:      activeHistory,
 		AutomationID: rec.in.AutomationID,
 		OffPeakID:    rec.in.OffPeakID,
@@ -528,30 +624,18 @@ func (s *Service) Steer(sessionID string, content types.ModelMessageContent) err
 }
 
 // CancelQueued 移除一条排队中的提交（按 ClientRef）。正在跑的轮次不受影响。
+// 冻结项（composer 正在原位编辑）拒绝删除，返回 false。
 func (s *Service) CancelQueued(clientRef string) bool {
-	if clientRef == "" {
+	rec := s.queuedRecord(clientRef)
+	if rec == nil {
 		return false
 	}
-	s.mu.Lock()
-	var target *submissionRecord
-	for _, rec := range s.recs {
-		if rec.in.ClientRef == clientRef && rec.turnID == "" {
-			target = rec
-			break
-		}
-	}
-	s.mu.Unlock()
-	if target == nil {
+	seat := s.deps.Seats.Get(rec.in.SessionID)
+	if seat == nil || !seat.RemoveQueued(rec.id) {
 		return false
 	}
-	seat := s.deps.Seats.Get(target.in.SessionID)
-	if seat == nil {
-		return false
-	}
-	if !seat.RemoveQueued(target.id) {
-		return false
-	}
-	s.forget(target.id)
+	s.forget(rec.id)
+	s.kickDrain(seat)
 	return true
 }
 

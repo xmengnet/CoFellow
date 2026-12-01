@@ -17,10 +17,16 @@ import (
 	"zcode-go/internal/core/machine"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/tools"
 	"zcode-go/internal/tools/scheduler"
 	"zcode-go/pkg/modelcatalog"
 )
+
+// loopLog 记录内核结算事实（轮次、模型请求、工具调用）。
+// 只记元数据与耗时，不记 prompt 正文和工具输入输出——正文归会话库所有，
+// 日志一旦落盘就难以撤回。轮次/模型/工具结算默认 info，逐条 started 为 debug。
+var loopLog = logging.New("core.loop")
 
 // ModelStepResponse 模型单步推理输出
 type ModelStepResponse struct {
@@ -97,6 +103,16 @@ type SessionMemoryRetriever interface {
 	RecallExcluding(ctx context.Context, query string, exclude map[string]bool) (string, []types.RecalledMemoryItem, error)
 }
 
+// ModelAwareSessionMemoryRetriever 是 SessionMemoryRetriever 的可选扩展：
+// 用调用方传入的模型客户端做选择器，而不是构造期绑定的全局模型。
+//
+// 同一项目下不同会话可能各选各的模型；记忆客户端按项目共享，若不把当前
+// 模型传进来，A 会话的召回会用到 B 会话（或全局）的模型。
+type ModelAwareSessionMemoryRetriever interface {
+	SessionMemoryRetriever
+	RecallExcludingWithModel(ctx context.Context, query string, exclude map[string]bool, model ModelClient) (string, []types.RecalledMemoryItem, error)
+}
+
 // MemoryExtractor 记忆异步提取器解耦接口
 type MemoryExtractor interface {
 	TriggerAsync(history []types.ModelMessage)
@@ -110,6 +126,15 @@ type MemoryExtractor interface {
 // 20~30s 后被 499 的请求。loop 在触发提炼时优先走本接口。
 type ModelAwareMemoryExtractor interface {
 	TriggerAsyncWithModel(history []types.ModelMessage, model ModelClient)
+}
+
+// BackgroundTaskNotifier 提供后台命令的终态通知（短文本）。
+//
+// 实现方按会话 ID 路由：会话 A 拉起的后台命令，只应把完成通知交给
+// 会话 A 的下一次模型请求。返回的每条文本已经格式化好
+// （<task-notification> 包裹），loop 不再解析内容。
+type BackgroundTaskNotifier interface {
+	DrainBackgroundNotifications(sessionID, workspace string) []string
 }
 
 // ToolEvent 一次工具调用的生命周期事件，供 UI 实时渲染工具卡状态。
@@ -154,6 +179,10 @@ type TurnLoopOptions struct {
 	SystemPrompt            string
 	WorkspacePath           string
 	SkillsPrompt            string
+	// ReplyLanguage 是用户设置的 Agent 回复语言（空=跟随对话语言）。
+	// 它不进 system prompt，而是在值变化时以尾部公告下发（见 session_context.go），
+	// 避免每一次语言切换都让整条请求的前缀缓存失效。
+	ReplyLanguage string
 	// ToolImages 表示当前模型支持图片输入（模型配置里的 SupportsVision）。
 	// 为 true 时，工具结算后把产物图片作为合成 user 消息回灌；查不到配置时
 	// 由 loop 再用 modelcatalog 的能力位兜底。
@@ -176,6 +205,13 @@ type TurnLoopOptions struct {
 	// DisallowedTools 本轮禁止暴露给模型及禁止执行的工具名列表
 	// （如定时/闲时执行轮防递归创建边界）。
 	DisallowedTools []string
+	// BackgroundTasks 为 nil 时不注入后台命令通知（无头测试/旧调用路径）。
+	// 非 nil 时每一步模型请求前取走本会话已结束的后台命令短通知。
+	BackgroundTasks BackgroundTaskNotifier
+	// OnTurnStart 在每轮真正开始前同步调用（可能来自执行协程）。
+	// 宿主用它做回合边界维护：例如重新探测 MCP tools/list。实现方必须
+	// 自己保证不长时间阻塞——网络探测应另起协程。
+	OnTurnStart func()
 	// ToolLoading 决定每轮请求的工具面：
 	//   - ToolLoadingFull（默认零值）：注册表全量 schema 都发给模型（旧行为）；
 	//   - ToolLoadingDefer：只发常驻工具，Deferrable 工具仅公告名称，
@@ -652,6 +688,36 @@ func (l *TurnLoop) TurnCompactBoundary() *types.CompactBoundary {
 	return &b
 }
 
+// CompactNow 手动压缩一次（/compact 的内核入口）。
+//
+// 与自动压缩共用 CompactWithSummary 与当前摘要器；不改内部历史，只返回
+// 「模型下一轮应看到的投影」与边界，由 service 写回会话。拿 turnMu 是为了
+// 避免摘要期间起跑新轮次；调用方仍需先确认会话空闲。
+func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
+	l.turnMu.Lock()
+	defer l.turnMu.Unlock()
+
+	l.stateMu.RLock()
+	opts := l.opts
+	l.stateMu.RUnlock()
+
+	if opts.Summarizer == nil {
+		return nil, nil, errors.New("当前模型没有可用的摘要器")
+	}
+	if len(history) == 0 {
+		return nil, nil, errors.New("会话为空，无需压缩")
+	}
+	projected, boundary, err := corecontext.CompactWithSummary(ctx, history, opts.BudgetOpts, opts.Summarizer, "manual")
+	if err != nil {
+		return nil, nil, err
+	}
+	if boundary == nil {
+		return nil, nil, errors.New("历史太短，无需压缩")
+	}
+	l.sessionCtx.resetReplyLanguage()
+	return projected, boundary, nil
+}
+
 // noteCompactTrim 把预算裁剪转换成压缩边界。
 //
 // 当前阶段还没有模型摘要：先用固定提示作为 summary（与原 EnforceBudget
@@ -692,6 +758,7 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 		)
 		if err == nil && boundary != nil {
 			l.compactBoundary = boundary
+			l.sessionCtx.resetReplyLanguage()
 			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -705,6 +772,7 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 	trimmed, trim, _ := corecontext.EnforceBudgetWithTrim(history, opts.BudgetOpts)
 	if trim != nil {
 		l.noteCompactTrim(trim)
+		l.sessionCtx.resetReplyLanguage()
 		if l.compactBoundary != nil {
 			l.compactBoundary.Trigger = "local"
 			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
@@ -787,6 +855,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 		if boundary != nil {
 			l.compactBoundary = boundary
 			l.toolBatchSinceCompact = 0
+			l.sessionCtx.resetReplyLanguage()
 			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -816,6 +885,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 		CreatedAt:       time.Now(),
 	}
 	l.toolBatchSinceCompact = 0
+	l.sessionCtx.resetReplyLanguage()
 	types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 		Trigger:    "reactive",
 		PreTokens:  trim.PreTokens,
@@ -861,6 +931,34 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 		if classify := l.optionsSnapshot().ErrorClassifier; classify != nil {
 			payload.ErrTitle, payload.ErrDetail, payload.Retryable = classify(turnErr)
 		}
+	}
+	// 轮次结算是排障的第一现场：耗时、步数、工具失败率与错误原文都落在
+	// 一行里，跨会话可 grep。turn_usages 只按会话可查，不能替代全局日志。
+	fields := logging.Fields{
+		SessionID: tools.SessionFromContext(ctx),
+		TurnID:    turnID,
+		Status:    string(status),
+		Duration:  time.Duration(rec.DurationMs) * time.Millisecond,
+		Context: map[string]any{
+			"steps":            len(rec.Steps),
+			"toolCalls":        rec.ToolCalls,
+			"toolErrors":       rec.ToolErrors,
+			"ttftMs":           rec.TTFTMs,
+			"inputTokens":      rec.InputTokens,
+			"outputTokens":     rec.OutputTokens,
+			"cachedTokens":     rec.CachedTokens,
+			"cacheWriteTokens": rec.CacheWriteTokens,
+			"totalTokens":      rec.TotalTokens,
+			"contextTokens":    rec.ContextTokens,
+			"estimated":        rec.Estimated,
+			"errorTitle":       payload.ErrTitle,
+			"retryable":        payload.Retryable,
+		},
+	}
+	if turnErr != nil {
+		loopLog.Error("turn.finished", "Turn failed", turnErr, fields)
+	} else {
+		loopLog.Info("turn.finished", "Turn finished", fields)
 	}
 	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, payload)
 }
@@ -1006,6 +1104,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	l.resetUsage(ctx)
 	l.resetTurnAdded()
 	opts := l.optionsSnapshot()
+	if opts.OnTurnStart != nil {
+		opts.OnTurnStart()
+	}
 	if opts.WorkspacePath != "" {
 		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)
 	}
@@ -1046,6 +1147,18 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}
 
 	userPrompt := userContent.PlainText()
+	// 轮次开始也落日志：与 turn.finished 成对，进程崩溃时能看出最后跑到哪一轮。
+	// inputChars 只记长度，不记正文——正文归会话库所有。
+	loopLog.Info("turn.started", "Turn started", logging.Fields{
+		SessionID: tools.SessionFromContext(ctx),
+		TurnID:    turnID,
+		Status:    "started",
+		Context: map[string]any{
+			"providerId": providerID,
+			"modelId":    modelID,
+			"inputChars": len(userPrompt),
+		},
+	})
 
 	// 1.5 会话与提交生命周期钩子（SessionStart / UserPromptSubmit）
 	hookContexts, hookErr := l.runPreTurnHooks(ctx, opts, userPrompt, history, userContent)
@@ -1064,7 +1177,12 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	if opts.SemanticRecall && opts.Retriever != nil && !l.recall.exhausted() {
 		// 记忆召回是内部辅助调用，剥离 TurnSink 避免选择器流式输出污染父轮正文。
 		recallCtx := types.WithoutTurnSink(ctx)
-		if detailed, ok := opts.Retriever.(SessionMemoryRetriever); ok {
+		if aware, ok := opts.Retriever.(ModelAwareSessionMemoryRetriever); ok {
+			// 选择器用该会话此刻的模型；记忆客户端本身仍按项目共享。
+			recalled, items, _ := aware.RecallExcludingWithModel(recallCtx, userPrompt, l.recall.excludeSet(), l.GetModel())
+			recalledBlock = recalled
+			recalledItems = items
+		} else if detailed, ok := opts.Retriever.(SessionMemoryRetriever); ok {
 			recalled, items, _ := detailed.RecallExcluding(recallCtx, userPrompt, l.recall.excludeSet())
 			recalledBlock = recalled
 			recalledItems = items
@@ -1268,10 +1386,37 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if !stepLimitNoticed && opts.MaxSteps > 0 && stepCount > opts.MaxSteps {
 			stepLimitNoticed = true
 			history = append(history, stepLimitReminderMessage(stepCount, opts.MaxSteps))
+			// 软提醒只插一次，但「跑到第几步才触发」是判断长任务/死循环的依据。
+			loopLog.Warn("step.limit", "Step reminder threshold exceeded", logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "waiting",
+				Context: map[string]any{
+					"steps":     stepCount,
+					"threshold": opts.MaxSteps,
+				},
+			})
 		}
 		if pendingReminder != "" {
 			history = append(history, loopGuardReminderMessage(pendingReminder))
 			pendingReminder = ""
+		}
+		// 后台命令终态通知：只在请求前注入短文本（任务 ID/状态/输出路径），
+		// 完整输出留在文件里由模型按需 Read。与 steer 一样落盘，
+		// 避免下一次请求的前缀与本次不一致而击穿 prompt 缓存。
+		if opts.BackgroundTasks != nil {
+			for _, note := range opts.BackgroundTasks.DrainBackgroundNotifications(
+				tools.SessionFromContext(ctx), opts.WorkspacePath,
+			) {
+				msg := types.ModelMessage{
+					Role:      types.RoleUser,
+					Content:   types.NewTextContent(note),
+					Synthetic: true,
+					CreatedAt: time.Now(),
+				}
+				history = append(history, msg)
+				l.noteAdded(msg)
+			}
 		}
 		// 按需加载公告：模型唯一能知道「这些工具存在、但 schema 未加载」的渠道。
 		// 只在有新出现的延迟工具时插入一次，已有记录的不重复（每轮重播会把
@@ -1354,6 +1499,25 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				history = append(history, assistantMsg)
 				l.noteAdded(assistantMsg)
 			}
+			// 模型请求失败/被打断都要留证据：重试次数、耗时与错误原文只在
+			// 这里能看到，UI 只显示分类后的文案。
+			event, status := "model.request.failed", "failed"
+			level := logging.LevelError
+			if errors.Is(err, context.Canceled) || errors.Is(err, ErrInterrupted) {
+				event, status = "model.request.cancelled", "cancelled"
+				level = logging.LevelWarn
+			}
+			loopLog.Log(level, event, "Model request ended with error", err, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    status,
+				Duration:  stepDuration,
+				Context: map[string]any{
+					"providerId": providerID,
+					"modelId":    modelID,
+					"step":       stepCount,
+				},
+			})
 			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
 		}
 		// 2xx 但没有正文、工具调用和 usage：供应商可能返回了空 choices，
@@ -1366,6 +1530,18 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			if trimmed := strings.TrimSpace(resp.FinishReason); trimmed != "" {
 				reason += "；finish_reason=" + trimmed
 			}
+			loopLog.Log(logging.LevelWarn, "model.response.empty", "Model returned an empty response", nil, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "failed",
+				Duration:  stepDuration,
+				Context: map[string]any{
+					"providerId":   providerID,
+					"modelId":      modelID,
+					"step":         stepCount,
+					"finishReason": resp.FinishReason,
+				},
+			})
 			return history, fmt.Errorf("%s", reason)
 		}
 		l.recordUsage(resp.Usage)
@@ -1374,6 +1550,29 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 逐次调用结算先于整轮结算发出：调用轨迹在轮次运行中就能显示
 		// IN/OUT、模型与真实耗时，而不是等 turn.finished 才有数字。
 		types.EmitTurnEventFor(ctx, turnID, types.EventModelStep, step)
+		// 模型请求结算落日志：耗时/首字/用量/重试后成败，排查 400/429 与
+		// 「模型轮次很慢」时不必再临时加 print。
+		loopLog.Info("model.request.completed", "Model request completed", logging.Fields{
+			SessionID: tools.SessionFromContext(ctx),
+			TurnID:    turnID,
+			Status:    "completed",
+			Duration:  time.Duration(step.DurationMs) * time.Millisecond,
+			Context: map[string]any{
+				"providerId":       step.ProviderID,
+				"modelId":          step.ModelID,
+				"step":             stepCount,
+				"ttftMs":           step.TTFTMs,
+				"inputTokens":      step.InputTokens,
+				"outputTokens":     step.OutputTokens,
+				"cachedTokens":     step.CachedTokens,
+				"cacheWriteTokens": step.CacheWriteTokens,
+				"contextTokens":    step.ContextTokens,
+				"totalTokens":      step.TotalTokens,
+				"toolCallCount":    step.ToolCallCount,
+				"estimated":        step.Estimated,
+				"finishReason":     resp.FinishReason,
+			},
+		})
 
 		// 重复调用只提醒、不熔断。
 		//
@@ -1474,6 +1673,18 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		//     并行时不会串台（UI 用 SessionID 区分）。
 		// 子代理的 child loop 没有 sink，所以不会重复上报到父会话。
 		for _, c := range resp.ToolCalls {
+			// 逐条 started 只在 debug 打开：一批只读工具会瞬间刷出十几条，
+			// 默认 info 下用 completed 的 duration 就足以定位慢调用。
+			loopLog.Debug("tool.call.started", "Tool call started", logging.Fields{
+				SessionID:  tools.SessionFromContext(ctx),
+				TurnID:     turnID,
+				ToolCallID: c.ID,
+				Status:     "started",
+				Context: map[string]any{
+					"toolName": c.Name,
+					"step":     stepCount,
+				},
+			})
 			if opts.OnToolStart != nil {
 				opts.OnToolStart(ToolEvent{
 					Step:   stepCount,
@@ -1836,6 +2047,24 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		// 工具结算写入本轮明细：调用次数与失败率/耗时都从这里来，
 		// 与 UI 的 OnToolEnd 回调分开记录（回调可缺失，统计不能因此丢数据）。
 		l.recordToolResult(res.ToolName, res.Error != nil, res.DurationMs)
+		// 工具结算落日志：只记工具名、耗时和错误，不记入参与输出。
+		toolFields := logging.Fields{
+			SessionID:  tools.SessionFromContext(ctx),
+			TurnID:     turnID,
+			ToolCallID: res.ToolCallID,
+			Status:     "completed",
+			Duration:   time.Duration(res.DurationMs) * time.Millisecond,
+			Context: map[string]any{
+				"toolName": res.ToolName,
+				"step":     step,
+			},
+		}
+		if res.Error != nil {
+			toolFields.Status = "failed"
+			loopLog.Log(logging.LevelWarn, "tool.call.failed", "Tool call failed", res.Error, toolFields)
+		} else {
+			loopLog.Info("tool.call.completed", "Tool call completed", toolFields)
+		}
 		toolMsg := types.ModelMessage{
 			Role:       types.RoleTool,
 			ToolCallID: res.ToolCallID,

@@ -35,34 +35,44 @@ func (t *AgentTool) Metadata() tools.ToolMetadata {
 		}
 	}
 
+	alwaysBackground := t.manager != nil && t.manager.AlwaysBackground()
+	properties := map[string]interface{}{
+		"description": map[string]interface{}{
+			"type":        "string",
+			"description": "任务的简短概述 (3-5个词)",
+		},
+		"prompt": map[string]interface{}{
+			"type":        "string",
+			"description": "子智能体需要执行的完整详细任务提示词",
+		},
+		"subagent_type": map[string]interface{}{
+			"type":        "string",
+			"description": subagentDesc,
+		},
+	}
+	description := "启动专门的子智能体在隔离上下文中执行复杂的多步探索或研发任务，返回精简提炼的成果总结，杜绝主上下文膨胀。"
+	if alwaysBackground {
+		// 开启「总在后台」时从模型可见 schema 里彻底移除 run_in_background：
+		// 保留字段但忽略会让模型以为能选前台，描述与实际行为不一致。
+		description += " 子智能体总在后台运行，完成后结果会在之后的回合送回。"
+	} else {
+		properties["run_in_background"] = map[string]interface{}{
+			"type":        "boolean",
+			"description": "是否在后台异步运行。若为 true，立即返回 Agent 实例 ID",
+		}
+	}
+
 	return tools.ToolMetadata{
 		Name:         "Agent",
 		Category:     "多智能体",
 		DisplayTitle: "Agent",
 		Icon:         "bot",
-		Description:  "启动专门的子智能体在隔离上下文中执行复杂的多步探索或研发任务，返回精简提炼的成果总结，杜绝主上下文膨胀。",
-		ReadOnly:     false,
+		Description:  description,
+		ReadOnly:     alwaysBackground,
 		Parameters: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"description": map[string]interface{}{
-					"type":        "string",
-					"description": "任务的简短概述 (3-5个词)",
-				},
-				"prompt": map[string]interface{}{
-					"type":        "string",
-					"description": "子智能体需要执行的完整详细任务提示词",
-				},
-				"subagent_type": map[string]interface{}{
-					"type":        "string",
-					"description": subagentDesc,
-				},
-				"run_in_background": map[string]interface{}{
-					"type":        "boolean",
-					"description": "是否在后台异步运行。若为 true，立即返回 Agent 实例 ID",
-				},
-			},
-			"required": []string{"description", "prompt"},
+			"type":       "object",
+			"properties": properties,
+			"required":   []string{"description", "prompt"},
 		},
 	}
 }
@@ -79,6 +89,15 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	// 子代理据此挂回「是哪一次 Agent 调用派生的」那张工具卡，UI 才能在
 	// 调用进入 Running 的瞬间显示子代理进度。
 	opts.ParentCallID = tools.CallIDFromContext(ctx)
+	// 父会话 ID 只从可信执行上下文取，不能来自模型入参。
+	opts.ParentSessionID = tools.SessionFromContext(ctx)
+	if t.manager.AlwaysBackground() {
+		// 模型即使从旧历史里学着传 run_in_background=false，也一律后台。
+		opts.RunInBackground = true
+	}
+	if opts.RunInBackground {
+		opts.NotifyOnComplete = true
+	}
 
 	inst, err := t.manager.Spawn(ctx, opts)
 	if err != nil {
@@ -86,7 +105,7 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	}
 
 	if opts.RunInBackground {
-		return fmt.Sprintf("Subagent [%s] (%s) launched in background.\nUse TaskOutput with agent_id %q to read progress, or SendMessage to interact.", inst.ID, inst.Type, inst.ID), nil
+		return fmt.Sprintf("Subagent [%s] (%s) launched in background.\nYou will be notified when it completes. Use TaskOutput with agent_id %q to read progress, or SendMessage to interact.", inst.ID, inst.Type, inst.ID), nil
 	}
 
 	report, subErr := inst.GetReport()
@@ -108,6 +127,10 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 // 注意：后台启动「并发安全」指的是父轮不会被它阻塞，不代表子代理之间
 // 对文件系统安全——子代理自己的工具调用仍走各自的串行/并发判定。
 func (t *AgentTool) ClassifyCall(input json.RawMessage) (readOnly, concurrentSafe bool) {
+	if t.manager != nil && t.manager.AlwaysBackground() {
+		// 总在后台：父轮只负责启动，所有角色都可并发，与是否写文件无关。
+		return true, true
+	}
 	var opts SpawnOptions
 	if err := json.Unmarshal(input, &opts); err != nil {
 		// 参数解析不了时按最保守的语义处理：不让它并发。

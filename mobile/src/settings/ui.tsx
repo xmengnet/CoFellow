@@ -6,12 +6,23 @@
 import { router } from 'expo-router';
 import { ArrowLeft, ChevronRight } from 'lucide-react-native';
 import type { ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useTheme } from '../ui/theme';
 
-export function SettingsPage({ title, children }: { title: string; children: ReactNode }) {
+export function SettingsPage({
+  title,
+  children,
+  onRefresh,
+  refreshing,
+}: {
+  title: string;
+  children: ReactNode;
+  /** 可选下拉刷新：自动化等需要实时查看状态的页面用。 */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+}) {
   const theme = useTheme();
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.layout }]} edges={['top', 'bottom']}>
@@ -23,7 +34,20 @@ export function SettingsPage({ title, children }: { title: string; children: Rea
           {title}
         </Text>
       </View>
-      <ScrollView contentContainerStyle={styles.body}>{children}</ScrollView>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={Boolean(refreshing)}
+              onRefresh={onRefresh}
+              tintColor={theme.textTertiary}
+            />
+          ) : undefined
+        }
+      >
+        {children}
+      </ScrollView>
     </SafeAreaView>
   );
 }

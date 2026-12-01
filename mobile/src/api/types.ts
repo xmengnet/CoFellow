@@ -78,6 +78,14 @@ export interface SystemInfo {
   version?: string;
   hostname?: string;
   workspacePath?: string;
+  /** 平台：linux / darwin / windows。 */
+  os?: string;
+  /** 发行版标识：cachyos / arch / ubuntu / opensuse-tumbleweed / macos / windows… */
+  osId?: string;
+  /** 人读系统名：CachyOS / Ubuntu 24.04.3 LTS / macOS / Windows。 */
+  osName?: string;
+  /** 架构：x86_64 / arm64。 */
+  arch?: string;
 }
 
 export interface SessionsResponse {
@@ -102,6 +110,19 @@ export interface ToolCall {
   input?: unknown;
 }
 
+/** ToolArtifact 是工具产出的截图/文件；图片通过 /api/artifacts 读取。 */
+export interface ToolArtifact {
+  id: string;
+  kind: 'image' | 'file' | string;
+  path?: string;
+  name?: string;
+  mime?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  label?: string;
+}
+
 export type Role = 'user' | 'assistant' | 'tool' | 'system';
 
 export interface Message {
@@ -111,12 +132,53 @@ export interface Message {
   toolCalls?: ToolCall[];
   toolCallId?: string;
   reasoning?: string;
+  /** 工具产出的截图/文件；只出现在 role=tool 的消息上。 */
+  artifacts?: ToolArtifact[] | null;
   /** 助手消息的耗时（桌面端折算的「已工作 N 秒」）。 */
   durationMs?: number;
   createdAt?: string;
   displayText?: string;
   /** 宿主注入、不是用户真实输入的 user 消息（截图回灌、记忆索引公告等）。 */
   synthetic?: boolean;
+}
+
+/**
+ * MessageAttachment 是用户消息里可直接展示的附件。
+ *
+ * 图片来自 ContentBlock.dataUrl（服务端 ≤4MB 会内嵌）；文件只有本地路径，
+ * 手机不提供按路径读取，因此只展示名称与类型。
+ */
+export interface MessageAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  mimeType?: string;
+  dataUrl?: string;
+  uri?: string;
+}
+
+/** messageAttachments 从内容块里提取图片与文件附件。 */
+export function messageAttachments(msg: Message): MessageAttachment[] {
+  if (!Array.isArray(msg.content)) return [];
+  const out: MessageAttachment[] = [];
+  for (const block of msg.content) {
+    if (block.type === 'image') {
+      out.push({
+        kind: 'image',
+        name: block.name || '图片',
+        mimeType: block.mediaType,
+        dataUrl: block.dataUrl,
+        uri: block.uri,
+      });
+    } else if (block.type === 'file') {
+      out.push({
+        kind: 'file',
+        name: block.name || '附件',
+        mimeType: block.mediaType,
+        uri: block.uri,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -191,6 +253,58 @@ export interface Snapshot {
   lastTurnId?: string;
   lastSeq?: number;
   running?: boolean;
+}
+
+/** CompactContextResult 是手动压缩的回执：快照 + 压缩前后 token。 */
+export interface CompactContextResult {
+  snapshot: Snapshot;
+  preTokens: number;
+  postTokens: number;
+}
+
+/**
+ * CompactStatus 是 /compact 的轮询状态。
+ *
+ * 压缩可能跑几十秒，手机经网关有 15s 响应头超时，所以接口是
+ * POST 启动 + GET 轮询：running=true 时继续等，结束时带结果或 error。
+ */
+export interface CompactStatus {
+  running: boolean;
+  error?: string;
+  preTokens?: number;
+  postTokens?: number;
+  snapshot?: Snapshot;
+}
+
+/** QueuedItem 是一条运行中排队的消息（只回展示文案，不回图片 base64）。 */
+export interface QueuedItem {
+  ref: string;
+  displayText: string;
+  origin?: string;
+  submittedAt?: string;
+  held?: boolean;
+  attachments?: string[];
+}
+
+export interface QueueResponse {
+  items: QueuedItem[];
+  paused: boolean;
+}
+
+/** GET /api/git/diff 的响应。 */
+export interface GitDiffResponse {
+  path?: string;
+  staged?: boolean;
+  diff: string;
+}
+
+/** GET /api/workspace/file 的响应。 */
+export interface WorkspaceFileResponse {
+  path: string;
+  name: string;
+  size: number;
+  content: string;
+  truncated: boolean;
 }
 
 export interface SubmitResult {
@@ -372,6 +486,32 @@ export interface PluginItem {
   builtin?: boolean;
 }
 
+/** @ 提及用的工作区扁平条目（GET /api/workspace/files）。 */
+export interface WorkspaceFileEntry {
+  path: string;
+  isDir: boolean;
+}
+
+export interface WorkspaceFilesResponse {
+  files: WorkspaceFileEntry[] | null;
+  count: number;
+  workspacePath?: string;
+}
+
+/** 插件斜杠命令（GET /api/commands）。app 命令由移动端本地维护。 */
+export interface PluginCommandItem {
+  name: string;
+  fullName: string;
+  description: string;
+  argumentHint?: string;
+  pluginId?: string;
+}
+
+export interface CommandsResponse {
+  commands: PluginCommandItem[] | null;
+  count: number;
+}
+
 /** contentToText 把两种形态的 content 折成纯文本（M2 之前先用它渲染）。 */
 export function contentToText(content: MessageContent): string {
   if (content == null) return '';
@@ -381,6 +521,25 @@ export function contentToText(content: MessageContent): string {
     if (block.type === 'text' && block.text) parts.push(block.text);
   }
   return parts.join('\n\n');
+}
+
+export interface ContentImage {
+  uri: string;
+  mediaType?: string;
+  name?: string;
+}
+
+/** contentImages 提取 content 里的图片块；dataUrl 优先于 uri。 */
+export function contentImages(content: MessageContent): ContentImage[] {
+  if (!Array.isArray(content)) return [];
+  const out: ContentImage[] = [];
+  for (const block of content) {
+    if (block.type !== 'image') continue;
+    const uri = block.dataUrl || block.uri || '';
+    if (!uri) continue;
+    out.push({ uri, mediaType: block.mediaType, name: block.name });
+  }
+  return out;
 }
 
 /** messageText 优先用 displayText，其次折叠 content（与桌面口径一致）。 */
@@ -425,4 +584,88 @@ export interface GitGraphResponse {
   isRepo: boolean;
   commits: GitGraphCommit[] | null;
   hasMore: boolean;
+}
+
+// 自动化任务（GET /api/automations）。字段按 Go 侧 JSON tag 原样保留
+// snake_case：automation.Automation 没有 camelCase 映射，改小写会让
+// 列表全部读不到值。
+export interface AutomationScheduleRule {
+  unit: string;
+  interval: number;
+  hour: number;
+  minute: number;
+  anchor_at: number;
+  weekdays?: number[] | null;
+  month_days?: number[] | null;
+  months?: number[] | null;
+  monthly_mode?: string;
+}
+
+export interface AutomationModelSelection {
+  provider_id?: string;
+  model_id?: string;
+  reasoning_level?: string;
+}
+
+export interface Automation {
+  id: string;
+  title: string;
+  prompt: string;
+  execution_scope?: string;
+  template?: string;
+  recurring: boolean;
+  delay_minutes?: number;
+  interval_minutes?: number;
+  cron?: string;
+  schedule_rule?: AutomationScheduleRule | null;
+  max_runs?: number;
+  end_at?: string | null;
+  run_count: number;
+  scheduled_run_count: number;
+  enabled: boolean;
+  status: string;
+  next_run: string;
+  last_run?: string | null;
+  running: boolean;
+  dispatch_status?: string;
+  dispatch_attempts?: number;
+  retry_at?: string | null;
+  last_output?: string;
+  last_error?: string;
+  permission_mode?: string;
+  model_selection?: AutomationModelSelection | null;
+  workspace_path?: string;
+  project_id?: string;
+  session_id?: string;
+  origin_session_id?: string;
+  timeout_minutes?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationsResponse {
+  automations: Automation[] | null;
+  count: number;
+}
+
+export interface AutomationRun {
+  run_id: string;
+  automation_id: string;
+  workspace_path?: string;
+  scheduled_at?: string | null;
+  trigger: string;
+  model_selection?: AutomationModelSelection | null;
+  dispatch_status: string;
+  outcome?: string;
+  session_id?: string;
+  output?: string;
+  error?: string;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationRunsResponse {
+  runs: AutomationRun[] | null;
+  count: number;
 }

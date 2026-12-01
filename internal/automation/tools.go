@@ -5,11 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"zcode-go/internal/tools"
 )
+
+// ProjectTarget 是宿主解析出的项目目标：项目身份、物理根目录，以及该项目
+// 默认的执行权限与模型。模型只能给 project_path，不能直接给权限/模型。
+type ProjectTarget struct {
+	ID             string
+	Path           string
+	PermissionMode string
+	Model          *ModelSelection
+}
 
 // ToolContextProviders 由宿主（Runtime / Service）注入，用于安全捕获创建期的会话权限、模型和工作区上下文，
 // 避免模型通过工具参数伪造权限档位或结果归属。
@@ -17,6 +27,16 @@ type ToolContextProviders struct {
 	DefaultWorkspace     func() string
 	PermissionForSession func(sessionID, workspacePath string) string
 	ModelForSession      func(sessionID, workspacePath string) *ModelSelection
+
+	// IsAssistantSession 报告某个会话是否是助手主会话（控制面，不是执行现场）。
+	IsAssistantSession func(sessionID string) bool
+	// ResolveProjectPath / ResolveProjectID 把项目目录或 ID 解析成宿主登记的项目；
+	// 路径不存在或未登记时返回 false，工具会拒绝创建而不是落到「不归属项目」。
+	ResolveProjectPath func(path string) (*ProjectTarget, bool)
+	ResolveProjectID   func(projectID string) (*ProjectTarget, bool)
+	// ProjectIDForSession 在无法按路径解析时，用会话已有的项目归属兜底
+	// （worktree 会话的 workspace 是 worktree，不是项目根）。
+	ProjectIDForSession func(sessionID string) string
 }
 
 // CronCreateTool 创建持久化调度任务或延迟自动化任务（按工作区隔离、上下文捕获权限与会话归属）。
@@ -48,8 +68,11 @@ func (t *CronCreateTool) Metadata() tools.ToolMetadata {
 		Category:     "计划自动化",
 		DisplayTitle: "CronCreate",
 		Icon:         "clock",
-		Description:  "创建持久化调度任务或延迟自动化任务。支持 5 段 cron、相对延迟 (delay_minutes) 与自定义间隔 (interval_unit + interval)。应用重启依然保持生效。",
-		ReadOnly:     false,
+		Description: "创建持久化调度任务或延迟自动化任务。属于某个项目的活儿必须传 project_path，" +
+			"任务会在该项目里新建专属执行会话，结果不会写进当前助手对话。只有关于助手自己的提醒/日程才用 " +
+			"scope=assistant。prompt 只写目标、约束与验收标准，禁止写应用数据库路径、SQL 或记忆目录。" +
+			"整理项目记忆请使用 template=memory-maintenance，不要自己写 sqlite/文件操作。",
+		ReadOnly: false,
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -58,8 +81,25 @@ func (t *CronCreateTool) Metadata() tools.ToolMetadata {
 					"description": "任务的清晰名称，尽量保留用户原始时间表达 (如 '每20分钟构建检查')",
 				},
 				"prompt": map[string]interface{}{
+					"type": "string",
+					"description": "到期触发时要完成的业务目标、约束与验收标准。跨项目工作必须同时传 project_path；" +
+						"不要写数据库路径、SQL、记忆目录哈希等实现细节。使用 template 时可省略。",
+				},
+				"project_path": map[string]interface{}{
+					"type": "string",
+					"description": "任务所属项目的已登记根目录（必须是宿主已注册的绝对路径）。" +
+						"属于某个项目的工作必须传；只有助手自己的提醒才省略并配 scope=assistant。",
+				},
+				"scope": map[string]interface{}{
+					"type": "string",
+					"enum": []string{"session", "project", "assistant"},
+					"description": "执行归属：project 在目标项目新建专属任务；assistant 只用于助手自己的提醒，" +
+						"在助手主会话执行；session 跟随当前会话。助手会话里创建任务时必须显式二选一。",
+				},
+				"template": map[string]interface{}{
 					"type":        "string",
-					"description": "到期触发时完整需要执行的 Agent 指令与任务要求",
+					"enum":        []string{TemplateMemoryMaintenance},
+					"description": "内置任务模板。memory-maintenance 会读取项目最近会话并通过记忆子系统整理项目记忆；使用模板时仍需传 project_path。",
 				},
 				"cron": map[string]interface{}{
 					"type":        "string",
@@ -91,7 +131,7 @@ func (t *CronCreateTool) Metadata() tools.ToolMetadata {
 					"description": "单次执行超时分钟数，默认 15。",
 				},
 			},
-			"required":             []string{"title", "prompt"},
+			"required":             []string{"title"},
 			"additionalProperties": false,
 		},
 	}
@@ -100,7 +140,10 @@ func (t *CronCreateTool) Metadata() tools.ToolMetadata {
 // CronCreateInput 模型可见入参契约（禁止模型传 permission_mode / origin_session_id）。
 type CronCreateInput struct {
 	Title          string       `json:"title"`
-	Prompt         string       `json:"prompt"`
+	Prompt         string       `json:"prompt,omitempty"`
+	ProjectPath    string       `json:"project_path,omitempty"`
+	Scope          string       `json:"scope,omitempty"`
+	Template       string       `json:"template,omitempty"`
 	Cron           string       `json:"cron,omitempty"`
 	DelayMinutes   int          `json:"delay_minutes,omitempty"`
 	IntervalUnit   ScheduleUnit `json:"interval_unit,omitempty"`
@@ -126,14 +169,125 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		return "", fmt.Errorf("invalid CronCreate input: %w", err)
 	}
 
+	template := NormalizeTemplate(in.Template)
+	if strings.TrimSpace(in.Template) != "" && template == "" {
+		return "", fmt.Errorf("unknown automation template %q", in.Template)
+	}
+
 	sessionID := tools.SessionFromContext(ctx)
 	ws := t.workspacePath
+	if ws == "" && t.contextCapture != nil && t.contextCapture.DefaultWorkspace != nil {
+		ws = t.contextCapture.DefaultWorkspace()
+	}
+	ws = NormalizeWorkspacePath(ws)
+
+	projectPath := strings.TrimSpace(in.ProjectPath)
+	var target *ProjectTarget
+	var projectID string
+	if projectPath != "" {
+		if t.contextCapture == nil || t.contextCapture.ResolveProjectPath == nil {
+			return "", fmt.Errorf("project_path is not supported by this host")
+		}
+		resolved, ok := t.contextCapture.ResolveProjectPath(projectPath)
+		if !ok || resolved == nil || strings.TrimSpace(resolved.ID) == "" {
+			return "", fmt.Errorf("project_path %q is not a registered project; choose an existing project", projectPath)
+		}
+		target = resolved
+		projectID = strings.TrimSpace(resolved.ID)
+		if strings.TrimSpace(resolved.Path) != "" {
+			ws = NormalizeWorkspacePath(resolved.Path)
+		} else {
+			ws = NormalizeWorkspacePath(projectPath)
+		}
+	} else {
+		// 没传 project_path 时仍尽量把当前工作区登记的项目写进任务，
+		// 这样 UI 不会显示「不归属项目」；但权限/模型仍按当前会话取。
+		if t.contextCapture != nil && t.contextCapture.ResolveProjectPath != nil && ws != "" {
+			if resolved, ok := t.contextCapture.ResolveProjectPath(ws); ok && resolved != nil {
+				target = resolved
+				projectID = strings.TrimSpace(resolved.ID)
+			}
+		}
+		if projectID == "" && sessionID != "" && t.contextCapture != nil && t.contextCapture.ProjectIDForSession != nil {
+			if id := strings.TrimSpace(t.contextCapture.ProjectIDForSession(sessionID)); id != "" {
+				projectID = id
+				if t.contextCapture.ResolveProjectID != nil {
+					target, _ = t.contextCapture.ResolveProjectID(id)
+				}
+			}
+		}
+	}
+
+	isAssistant := sessionID != "" && t.contextCapture != nil &&
+		t.contextCapture.IsAssistantSession != nil && t.contextCapture.IsAssistantSession(sessionID)
+
+	requestedScope := strings.TrimSpace(in.Scope)
+	if requestedScope != "" {
+		switch requestedScope {
+		case ExecutionScopeSession, ExecutionScopeProject, ExecutionScopeAssistant:
+		default:
+			return "", fmt.Errorf("invalid scope %q (want session, project or assistant)", requestedScope)
+		}
+	}
+
+	scope := ExecutionScopeSession
+	switch {
+	case template != "":
+		if projectPath == "" {
+			return "", fmt.Errorf("template %q requires an explicit project_path", template)
+		}
+		if projectID == "" || target == nil {
+			return "", fmt.Errorf("template %q requires project_path of a registered project", template)
+		}
+		if requestedScope != "" && requestedScope != ExecutionScopeProject {
+			return "", fmt.Errorf("template %q must use scope=project", template)
+		}
+		scope = ExecutionScopeProject
+	case projectPath != "":
+		if requestedScope == ExecutionScopeAssistant {
+			return "", fmt.Errorf("scope=assistant cannot combine with project_path")
+		}
+		scope = ExecutionScopeProject
+	case isAssistant:
+		if requestedScope != ExecutionScopeAssistant {
+			return "", fmt.Errorf("assistant sessions must pass project_path for project work, " +
+				"or scope=assistant for a personal reminder; refusing to create an unattributed background task")
+		}
+		scope = ExecutionScopeAssistant
+	default:
+		if requestedScope == ExecutionScopeAssistant {
+			return "", fmt.Errorf("scope=assistant is only valid inside an assistant session")
+		}
+		if requestedScope == ExecutionScopeProject {
+			return "", fmt.Errorf("scope=project requires project_path")
+		}
+		scope = ExecutionScopeSession
+	}
+
+	// 3. 会话绑定守卫：只有「回当前会话」的任务才需要检查；
+	// 项目任务有自己的专属执行会话，不会被已有绑定串味。
+	if scope != ExecutionScopeProject && sessionID != "" && t.scheduler != nil && t.scheduler.Store() != nil {
+		bound, err := t.scheduler.Store().HasSessionBinding(ws, sessionID)
+		if err != nil {
+			return "", fmt.Errorf("failed to verify session automation binding: %w", err)
+		}
+		if bound {
+			return "", fmt.Errorf("%w: start a new chat to create another scheduled automation", ErrBoundSessionConflict)
+		}
+	}
+
 	permMode := ""
 	var modelSel *ModelSelection
-	if t.contextCapture != nil {
-		if ws == "" && t.contextCapture.DefaultWorkspace != nil {
-			ws = t.contextCapture.DefaultWorkspace()
+	if scope == ExecutionScopeProject {
+		// 项目任务用目标项目的默认档位/模型；绝不能继承助手会话的 yolo。
+		if target != nil {
+			permMode = strings.TrimSpace(target.PermissionMode)
+			modelSel = target.Model.Clone()
 		}
+		if permMode == "" && t.contextCapture != nil && t.contextCapture.PermissionForSession != nil {
+			permMode = t.contextCapture.PermissionForSession("", ws)
+		}
+	} else if t.contextCapture != nil {
 		if t.contextCapture.PermissionForSession != nil {
 			permMode = t.contextCapture.PermissionForSession(sessionID, ws)
 		}
@@ -142,14 +296,12 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		}
 	}
 
-	// 3. 已绑定某定时任务的会话内，普通用户轮也不允许再创建新定时任务（fail-closed）。
-	if sessionID != "" && t.scheduler != nil && t.scheduler.Store() != nil {
-		bound, err := t.scheduler.Store().HasSessionBinding(ws, sessionID)
-		if err != nil {
-			return "", fmt.Errorf("failed to verify session automation binding: %w", err)
+	if template == "" {
+		if strings.TrimSpace(in.Prompt) == "" {
+			return "", fmt.Errorf("prompt cannot be empty unless template is set")
 		}
-		if bound {
-			return "", fmt.Errorf("%w: start a new chat to create another scheduled automation", ErrBoundSessionConflict)
+		if err := rejectInternalPathPrompt(in.Prompt); err != nil {
+			return "", err
 		}
 	}
 
@@ -166,6 +318,8 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 	opts := CreateOptions{
 		Title:           in.Title,
 		Prompt:          in.Prompt,
+		ExecutionScope:  scope,
+		Template:        template,
 		Recurring:       recurring,
 		DelayMinutes:    in.DelayMinutes,
 		Cron:            in.Cron,
@@ -176,6 +330,7 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		PermissionMode:  permMode,
 		ModelSelection:  modelSel,
 		WorkspacePath:   ws,
+		ProjectID:       projectID,
 		OriginSessionID: sessionID,
 	}
 
@@ -187,8 +342,41 @@ func (t *CronCreateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		return "", fmt.Errorf("failed to create automation: %w", err)
 	}
 
-	return fmt.Sprintf("Successfully scheduled automation [%s] %q (%s).\nNext run: %s",
-		auto.ID, auto.Title, DescribeSchedule(auto), auto.NextRun.Format(time.RFC3339)), nil
+	targetLabel := "当前会话"
+	if projectID != "" {
+		targetLabel = projectID
+		if target != nil && strings.TrimSpace(target.Path) != "" {
+			targetLabel += " (" + target.Path + ")"
+		}
+	}
+	if scope == ExecutionScopeProject {
+		targetLabel += " · 专属执行任务"
+	} else if scope == ExecutionScopeAssistant {
+		targetLabel = "助手主会话"
+	}
+	return fmt.Sprintf("Successfully scheduled automation [%s] %q (%s).\nTarget: %s\nNext run: %s",
+		auto.ID, auto.Title, DescribeSchedule(auto), targetLabel, auto.NextRun.Format(time.RFC3339)), nil
+}
+
+// rejectInternalPathPrompt 拦住「让后台模型直接操作应用内部数据库/记忆目录」
+// 的提示词。这不是通用安全边界，而是把常见错误指回受控入口：项目记忆整理
+// 用 template=memory-maintenance，普通项目工作用项目工具。
+func rejectInternalPathPrompt(prompt string) error {
+	lower := strings.ToLower(prompt)
+	for _, needle := range []string{
+		".cofellow/db.sqlite",
+		".cofellow\\db.sqlite",
+		"cofellow/db.sqlite",
+		"cofellow\\db.sqlite",
+		"memories/projects/",
+		"memories\\projects\\",
+	} {
+		if strings.Contains(lower, needle) {
+			return fmt.Errorf("automation prompt must not access app internal storage directly (%q); "+
+				"use template=%s for project memory maintenance, or a project-scoped tool", needle, TemplateMemoryMaintenance)
+		}
+	}
+	return nil
 }
 
 // CronListTool 列出当前工作空间中的计划任务。
@@ -215,7 +403,7 @@ func (t *CronListTool) Metadata() tools.ToolMetadata {
 		Category:       "计划自动化",
 		DisplayTitle:   "CronList",
 		Icon:           "calendar-days",
-		Description:    "列出当前工作空间中所有已持久化的自动化调度任务及运行状态。",
+		Description:    "列出当前工作空间中的自动化任务，以及本会话创建的跨项目任务（只读）；项目任务会显示 Project。",
 		ReadOnly:       true,
 		Destructive:    false,
 		ConcurrentSafe: true,
@@ -223,10 +411,26 @@ func (t *CronListTool) Metadata() tools.ToolMetadata {
 }
 
 func (t *CronListTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
-	list := t.scheduler.Store().ListByWorkspace(t.workspacePath)
-	if len(list) == 0 {
+	byID := make(map[string]*Automation)
+	add := func(list []*Automation) {
+		for _, a := range list {
+			if a != nil {
+				byID[a.ID] = a
+			}
+		}
+	}
+	add(t.scheduler.Store().ListByWorkspace(t.workspacePath))
+	// 助手创建跨项目任务后，工作区过滤会让它看不见自己的任务；
+	// 把「本会话创建」的任务补进来，只读展示，不扩大写权限。
+	add(t.scheduler.Store().ListByOriginSession(tools.SessionFromContext(ctx)))
+	if len(byID) == 0 {
 		return "No automations scheduled in workspace.", nil
 	}
+	list := make([]*Automation, 0, len(byID))
+	for _, a := range byID {
+		list = append(list, a)
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Active Automations (%d):\n", len(list)))
@@ -235,8 +439,12 @@ func (t *CronListTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 		if !a.NextRun.IsZero() {
 			nextStr = a.NextRun.Format("2006-01-02 15:04:05")
 		}
-		sb.WriteString(fmt.Sprintf("- [%s] %q | Schedule: %s | Status: %s | Runs: %d | Next: %s\n",
-			a.ID, a.Title, DescribeSchedule(a), a.Status, a.RunCount, nextStr))
+		project := strings.TrimSpace(a.ProjectID)
+		if project == "" {
+			project = "unassigned"
+		}
+		sb.WriteString(fmt.Sprintf("- [%s] %q | Project: %s | Schedule: %s | Status: %s | Runs: %d | Next: %s\n",
+			a.ID, a.Title, project, DescribeSchedule(a), a.Status, a.RunCount, nextStr))
 	}
 	return strings.TrimRight(sb.String(), "\n"), nil
 }
@@ -335,6 +543,14 @@ func (t *CronUpdateTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 	}
 	if strings.TrimSpace(in.ID) == "" {
 		return "", fmt.Errorf("id cannot be empty")
+	}
+	if in.Prompt != nil {
+		if err := rejectInternalPathPrompt(*in.Prompt); err != nil {
+			return "", err
+		}
+		if existing, ok := t.scheduler.Store().Get(in.ID); ok && existing.Template != "" {
+			return "", fmt.Errorf("template tasks do not accept prompt updates; change the schedule or recreate the task")
+		}
 	}
 
 	opts := UpdateOptions{

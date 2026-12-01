@@ -25,6 +25,24 @@ import (
 	"zcode-go/internal/session"
 )
 
+// lastSyntheticUserMessageIndex 找与内容匹配的最后一条 synthetic user 消息。
+//
+// 合成唤醒轮次没有用户气泡；本轮助手回复的提取范围必须从通知消息开始，
+// 否则会把上一轮的真实提问当成起点，文件变更/正文都会被重复计算。
+func lastSyntheticUserMessageIndex(history []types.ModelMessage, content types.ModelMessageContent) int {
+	wanted := content.PlainText()
+	for i := len(history) - 1; i >= 0; i-- {
+		msg := history[i]
+		if msg.Role != types.RoleUser || !msg.Synthetic {
+			continue
+		}
+		if wanted == "" || msg.Content.PlainText() == wanted {
+			return i
+		}
+	}
+	return lastUserMessageIndex(history)
+}
+
 // pendingTurnUI 是一条提交的展示上下文（按 ClientRef 关联）。
 // 只存渲染需要的事实；历史真相在内核 service。
 type pendingTurnUI struct {
@@ -56,6 +74,12 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	app.mu.Unlock()
 
 	app.mu.Lock()
+	// 合成唤醒轮次只服务于它自己的会话：用户正看着别的会话时，
+	// 不能把「子智能体已完成」的提示插进当前对话流。
+	if sub.Synthetic && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID) {
+		app.mu.Unlock()
+		return
+	}
 	pt := app.pendingByRef[sub.ClientRef]
 	if pt == nil {
 		pt = &pendingTurnUI{}
@@ -64,16 +88,30 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	// 排队展示行在起跑时移除；立即起跑的提交没有展示行。
 	app.removeQueuedDisplayLocked(sub.ClientRef)
 
-	app.nextMsgID++
 	now := time.Now()
-	userMsg := &ChatMessageItem{
-		ID:          app.nextMsgID,
-		Role:        types.RoleUser,
-		Text:        sub.DisplayText,
-		Attachments: pt.attachments,
-		Done:        true,
-		SourceIndex: -1,
-		CreatedAt:   now,
+	var userMsg *ChatMessageItem
+	if !sub.Synthetic {
+		app.nextMsgID++
+		userMsg = &ChatMessageItem{
+			ID:          app.nextMsgID,
+			Role:        types.RoleUser,
+			Text:        sub.DisplayText,
+			Attachments: pt.attachments,
+			Done:        true,
+			SourceIndex: -1,
+			CreatedAt:   now,
+		}
+		app.Messages = append(app.Messages, userMsg)
+	} else {
+		// 合成轮次没有用户气泡；用一条不可持久化的分隔提示告诉用户
+		// 「Agent 收到后台结果后会继续工作」，否则界面看起来像凭空开始回答。
+		app.nextMsgID++
+		app.Messages = append(app.Messages, &ChatMessageItem{
+			ID:     app.nextMsgID,
+			Role:   types.RoleSystem,
+			Notice: "子智能体任务完成，继续处理结果",
+			Done:   true,
+		})
 	}
 	app.nextMsgID++
 	assistMsg := &ChatMessageItem{
@@ -89,7 +127,7 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		// 折叠标题「已工作 N 秒」的起点。OnFinished 冻结成 TurnDurationMs。
 		TurnStartedAt: now,
 	}
-	app.Messages = append(app.Messages, userMsg, assistMsg)
+	app.Messages = append(app.Messages, assistMsg)
 	app.ListState.FollowEnd = true
 	app.ListState.ScrollToEnd()
 	app.ShowBackToBottom = false
@@ -168,6 +206,11 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			}
 		}
 		turnStart := lastUserMessageIndex(newHistory)
+		if sub.Synthetic {
+			// 合成轮次的起点是那条 synthetic user 通知，而不是上一个真实提问；
+			// 用内容匹配，避免把本轮助手回复算进上一轮的文件变更与正文提取。
+			turnStart = lastSyntheticUserMessageIndex(newHistory, sub.Content)
+		}
 		if userMsg != nil && turnStart >= 0 {
 			userMsg.SourceIndex = turnStart
 			if userMsg.CreatedAt.IsZero() && !newHistory[turnStart].CreatedAt.IsZero() {

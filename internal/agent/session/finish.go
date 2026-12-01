@@ -24,7 +24,7 @@ import (
 //
 // 用 user 角色而不是 assistant：它是「用户叫停」这件事的陈述，
 // 模型下一轮看到它就知道上条回复没有说完，不必继续被截断的思路。
-const InterruptNotice = "[Request interrupted by user]"
+const InterruptNotice = types.InterruptNotice
 
 // SessionRepo 是 seat 落盘所需的最小存储接口。
 //

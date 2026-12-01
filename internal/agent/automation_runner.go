@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	agentservice "zcode-go/internal/agent/service"
 	agentsession "zcode-go/internal/agent/session"
@@ -64,6 +65,12 @@ func (r *Runtime) executeAutomationRun(ctx context.Context, req automation.RunDi
 		sess = reloaded
 	}
 
+	// 内置模板走受控执行器：不把模板展开成自由 prompt，也不让模型直接
+	// 操作 db.sqlite/记忆文件。记忆整理只在目标项目内读写记忆库。
+	if automation.NormalizeTemplate(a.Template) == automation.TemplateMemoryMaintenance {
+		return r.executeMemoryMaintenance(ctx, a, sess, ws)
+	}
+
 	selection := req.ModelSelection
 	if selection == nil || !selection.IsValid() {
 		selection = a.ModelSelection
@@ -90,7 +97,76 @@ func (r *Runtime) executeAutomationRun(ctx context.Context, req automation.RunDi
 			Permanent: !automation.IsRetryableDispatchError(turnErr),
 		}
 	}
-	return automation.RunDispatchResult{SessionID: sess.ID, Output: truncateDetachedOutput(output)}
+	output = truncateDetachedOutput(output)
+	r.reportAutomationToAssistant(a, sess, output)
+	return automation.RunDispatchResult{SessionID: sess.ID, Output: output}
+}
+
+// reportAutomationToAssistant 把项目任务的终态结果追加到创建它的助手主会话。
+//
+// 为什么不直接让小满再跑一轮模型：自动回投只需要「结果可见」，额外一轮模型
+// 既贵又可能触发新的任务创建。这里由宿主追加一条 assistant 报告消息，用户
+// 下次进入对话就能看到摘要，模型后续轮次也有完整上下文。
+func (r *Runtime) reportAutomationToAssistant(a *automation.Automation, execSess *session.Session, output string) {
+	if a == nil || execSess == nil || r.SessStore == nil {
+		return
+	}
+	if automation.NormalizeExecutionScope(a.ExecutionScope) != automation.ExecutionScopeProject {
+		return
+	}
+	originID := strings.TrimSpace(a.OriginSessionID)
+	if originID == "" || originID == execSess.ID || !r.isAssistantSession(originID) {
+		return
+	}
+	// 助手会话正在跑用户轮次时不能直接写盘：服务层持有它自己的历史副本，
+	// 两边并发 SaveSession 会互相覆盖。这种窗口下放弃追加，自动化页与通知
+	// 仍然能看到结果。
+	if r.turnService != nil {
+		if snap, err := r.turnService.Snapshot(originID); err == nil && snap.Running {
+			return
+		}
+	}
+	origin, err := r.SessStore.LoadSession(originID)
+	if err != nil || origin == nil || origin.Archived {
+		return
+	}
+	report := buildAssistantAutomationReport(a, execSess, output)
+	_ = appendSessionMessages(origin,
+		types.ModelMessage{
+			Role:      types.RoleAssistant,
+			Content:   types.NewTextContent(report),
+			CreatedAt: time.Now(),
+		},
+	)
+	origin.Unread = true
+	_ = r.SessStore.SaveSession(origin)
+}
+
+func buildAssistantAutomationReport(a *automation.Automation, execSess *session.Session, output string) string {
+	var b strings.Builder
+	b.WriteString("**自动化报告：")
+	if a != nil && strings.TrimSpace(a.Title) != "" {
+		b.WriteString(strings.TrimSpace(a.Title))
+	} else {
+		b.WriteString("定时任务")
+	}
+	b.WriteString(" 已完成**\n\n")
+	if a != nil && strings.TrimSpace(a.ProjectID) != "" {
+		b.WriteString("- 项目：" + strings.TrimSpace(a.ProjectID) + "\n")
+	}
+	if execSess != nil && execSess.ID != "" {
+		b.WriteString("- 执行会话：" + execSess.ID + "\n")
+	}
+	body := strings.TrimSpace(output)
+	if body == "" {
+		body = "任务已完成，但没有返回正文。"
+	}
+	const maxReportChars = 4000
+	if len(body) > maxReportChars {
+		body = body[:maxReportChars] + "\n…（已截断，完整内容见执行会话）"
+	}
+	b.WriteString("\n" + body)
+	return b.String()
 }
 
 // executeOffPeakTask 是注入闲时队列的执行器。
@@ -135,10 +211,11 @@ func (r *Runtime) executeOffPeakTask(ctx context.Context, task *automation.OffPe
 
 // sessionForAutomation 决定 unattended 执行写进哪个会话（automation-parity-spec §4.5）。
 //
-// 优先级固定为：
-//  1. 任务当前执行会话（SessionID）且未归档、且工作区与任务一致；
-//  2. 创建它的会话（OriginSessionID）且未归档、且工作区与任务一致 → 首次绑定后固化；
-//  3. 新建明确命名的执行会话。
+// 归属先看任务显式的 ExecutionScope，再看旧数据的三级回退：
+//
+//	project：只复用「专属执行会话」（SessionID 且不等于创建会话），否则新建；
+//	assistant：复用助手主会话（OriginSessionID），只用于助手自己的提醒；
+//	session/空：执行会话 → 创建会话 → 新建（旧行为）。
 //
 // 「投到该 workspace 最近活跃会话」这条隐式回退已删除：最近活跃会话是用户
 // 可能正在看的其它任务，投进去既无法解释来源，也会让日常对话被后台输出污染。
@@ -148,14 +225,49 @@ func (r *Runtime) executeOffPeakTask(ctx context.Context, task *automation.OffPe
 // 后台轮次的工具根在那里、模型历史却是另一个项目的内容，两边都对不上。
 func (r *Runtime) sessionForAutomation(a *automation.Automation, workspacePath string) (*session.Session, error) {
 	targetWs := automation.NormalizeWorkspacePath(workspacePath)
+	scope := automation.NormalizeExecutionScope(a.ExecutionScope)
 
-	if a.SessionID != "" {
+	switch scope {
+	case automation.ExecutionScopeProject:
+		// 项目任务只能在专属执行会话里跑。SessionID == OriginSessionID 是
+		// 旧数据「创建会话即执行会话」的痕迹，不能继续复用，否则又回到
+		// 把后台输出写进用户/助手对话的老问题。
+		if a.SessionID != "" && a.SessionID != a.OriginSessionID && !r.isAssistantSession(a.SessionID) {
+			if sess, ok := r.usableSessionFor(a.SessionID, targetWs); ok {
+				return sess, nil
+			}
+		}
+		return r.createAutomationSession(a, targetWs)
+
+	case automation.ExecutionScopeAssistant:
+		// 助手主会话是控制面；只有显式 assistant scope 才允许把轮次写进去。
+		if a.OriginSessionID != "" {
+			if sess, ok := r.usableSessionFor(a.OriginSessionID, targetWs); ok {
+				a.SessionID = sess.ID
+				r.persistAutomationBinding(a)
+				return sess, nil
+			}
+			return nil, fmt.Errorf("assistant session %q is archived or unavailable; recreate the assistant or change the task scope", a.OriginSessionID)
+		}
+		return nil, fmt.Errorf("assistant scope requires an origin assistant session")
+	}
+
+	// 旧数据兜底：助手对话里创建、又没有项目归属的任务，不能让下一次调度
+	// 继续写回助手主会话（这正是 2026-11-30 「小满执行记忆整理」的形态）。
+	// 明确失败一次，让任务停在可诊断的 LastError，用户编辑时补项目即可。
+	if (a.SessionID == "" || a.SessionID == a.OriginSessionID) &&
+		strings.TrimSpace(a.ProjectID) == "" && r.isAssistantSession(a.OriginSessionID) {
+		return nil, fmt.Errorf("legacy automation %q was created in an assistant conversation without a project; "+
+			"edit it and select a project, or recreate it with project_path/scope=assistant", a.ID)
+	}
+
+	if a.SessionID != "" && !r.isAssistantSession(a.SessionID) {
 		if sess, ok := r.usableSessionFor(a.SessionID, targetWs); ok {
 			return sess, nil
 		}
 	}
 
-	if a.OriginSessionID != "" {
+	if a.OriginSessionID != "" && !r.isAssistantSession(a.OriginSessionID) {
 		if sess, ok := r.usableSessionFor(a.OriginSessionID, targetWs); ok {
 			a.SessionID = sess.ID
 			r.persistAutomationBinding(a)
@@ -163,6 +275,19 @@ func (r *Runtime) sessionForAutomation(a *automation.Automation, workspacePath s
 		}
 	}
 
+	return r.createAutomationSession(a, targetWs)
+}
+
+// isAssistantSession 报告会话是否是助手主会话（宿主未接解析器时恒为 false）。
+func (r *Runtime) isAssistantSession(sessionID string) bool {
+	if r == nil || r.automationCtx == nil || r.automationCtx.IsAssistantSession == nil || sessionID == "" {
+		return false
+	}
+	return r.automationCtx.IsAssistantSession(sessionID)
+}
+
+// createAutomationSession 新建一个明确命名的专属执行会话，并写回任务绑定。
+func (r *Runtime) createAutomationSession(a *automation.Automation, workspacePath string) (*session.Session, error) {
 	title := strings.TrimSpace(a.Title)
 	if title == "" {
 		title = "自动化任务"
@@ -307,6 +432,7 @@ func (r *Runtime) newAutomationRunner(
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           workspacePath,
 		SkillsPrompt:            r.skillPrompt(),
+		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            r.currentSystemPrompt(),
 		ToolImages:              toolImages,
 		// 后台轮次同样跟随全局工具加载策略：定时任务的上下文也要付 schema 成本。
@@ -318,6 +444,8 @@ func (r *Runtime) newAutomationRunner(
 		DisallowedTools:  denylist,
 		ErrorClassifier:  classifyTurnErrorForLoop,
 		Hooks:            r.HooksRunner,
+		BackgroundTasks:  r.backgroundNotifier,
+		OnTurnStart:      r.RefreshMCPToolsAsync,
 	}
 	// 伙伴的定时/闲时轮次也要用伙伴身份与工具面：否则调度器一触发，
 	// 同一个 canonical 会话就换回普通任务提示词。denylist 仍由 TurnLoop

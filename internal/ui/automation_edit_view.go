@@ -73,8 +73,11 @@ func (app *ChatApp) renderAutomationListView(c *ui.Context) {
 		FilterLabels:  automationStatusFilterLabels,
 		Notice:        page.Notice,
 		NoticeIsError: page.NoticeIsError,
+		ProjectNames:  app.automationProjectNames(),
+		CreatorNames:  app.automationCreatorNames(cronTasks),
 	}, components.AutomationActions{
 		OnCreateCron:     app.OpenAutomationCreate,
+		OnCreateMemory:   func() { app.OpenAutomationCreateTemplate(automation.TemplateMemoryMaintenance) },
 		OnCreateOffPeak:  app.OpenOffPeakCreate,
 		OnOpenCron:       app.OpenAutomationEdit,
 		OnOpenOffPeak:    app.OpenOffPeakEdit,
@@ -236,6 +239,12 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						text, color := components.CronStatusStyle(a.Status)
 						components.StatusChip(c, text, color)
+						if a.Template != "" {
+							components.StatusChip(c, "记忆整理", display.TagProcessing)
+						}
+						if creator := app.automationCreatorNames([]*automation.Automation{a})[a.ID]; creator != "" {
+							display.Text(c, creator, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+						}
 						if a.Running {
 							display.Text(c, "正在执行", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 						}
@@ -271,7 +280,11 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 		// 指令复合框：正文在上，项目/权限/模型/思考作为工具栏 chip 在下
 		// （对齐原版编辑页：这四项是执行上下文，不是独立表单字段）。
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			fieldLabel(c, "指令", "到点后发给 Agent 的完整 Prompt")
+			label, hint := "指令", "到点后发给 Agent 的完整 Prompt"
+			if automation.NormalizeTemplate(draft.Template) != "" {
+				label, hint = "执行方式", "内置模板，无需填写指令"
+			}
+			fieldLabel(c, label, hint)
 			app.renderInstructionsComposer(c, tk)
 		})
 
@@ -292,6 +305,16 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 						display.Text(c, sessionLabel, display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
+					})
+					scopeLabel := "跟随创建会话"
+					switch automation.NormalizeExecutionScope(a.ExecutionScope) {
+					case automation.ExecutionScopeProject:
+						scopeLabel = "项目专属执行（结果不写回创建对话）"
+					case automation.ExecutionScopeAssistant:
+						scopeLabel = "助手对话执行（助手自己的提醒/日程）"
+					}
+					display.Text(c, "归属："+scopeLabel, display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 					})
 				})
 			}
@@ -896,12 +919,25 @@ func (app *ChatApp) renderInstructionsComposer(c *ui.Context, tk *theme.Tokens) 
 	// 外层复合框：surface + 细描边表达层级，内部 textarea 不再画边框。
 	ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Background(tk.FillTertiary).
 		Border(1, tk.BorderSecondary).Children(func() {
-		ui.Column(c).FillWidth().Padding(0, 0).Children(func() {
-			ui.TextArea(c, &draft.Prompt).FillWidth().Height(116).MinHeight(116).
-				Padding(12, 12).Radius(0).Border(0, ui.Color{}).
-				Background(ui.Color{}).
-				Placeholder("例如：Review 最近 24 小时的提交，总结可能引入的 bug 和修复建议")
-		})
+		if template := automation.NormalizeTemplate(draft.Template); template != "" {
+			ui.Column(c).FillWidth().Padding(12, 12).Gap(6).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Icon(c, lucide.Sparkles(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+					display.Text(c, "内置模板：整理项目记忆", display.TextProps{FontSize: FontSmall, Strong: true})
+				})
+				display.Text(c, "读取本项目最近会话，经记忆提炼后写入项目记忆库（自动维护 MEMORY.md）；"+
+					"不读取应用数据库，也不会直接改写记忆文件。", display.TextProps{
+					FontSize: FontCaption, Type: display.TextSecondary, Rows: 3,
+				})
+			})
+		} else {
+			ui.Column(c).FillWidth().Padding(0, 0).Children(func() {
+				ui.TextArea(c, &draft.Prompt).FillWidth().Height(116).MinHeight(116).
+					Padding(12, 12).Radius(0).Border(0, ui.Color{}).
+					Background(ui.Color{}).
+					Placeholder("例如：Review 最近 24 小时的提交，总结可能引入的 bug 和修复建议")
+			})
+		}
 
 		// 正文与工具栏之间用 1px 分隔线分层（原版同样靠这条线表达「同一框内两区」）。
 		ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
@@ -950,8 +986,19 @@ func automationPopover(c *ui.Context, anchor ui.Element, open *bool, alignEnd bo
 // renderAutomationProjectChip 项目 chip：文件夹图标 + 项目名 + 下箭头。
 func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens, draft *automationContextDraft) {
 	projects := app.automationProjects()
+	isCronEdit := app.automationPage.View == AutomationViewEditCron
 
-	const followLabel = "不归属项目"
+	template := ""
+	if isCronEdit {
+		template = automation.NormalizeTemplate(app.automationPage.Draft.Template)
+	}
+	followLabel := "不归属项目"
+	if isCronEdit && app.automationPage.Draft.ExecutionScope == automation.ExecutionScopeAssistant {
+		followLabel = "助手对话"
+	}
+	if template != "" {
+		followLabel = "选择项目（必填）"
+	}
 	name := followLabel
 	for _, p := range projects {
 		if p != nil && p.ID == draft.ProjectID {
@@ -980,9 +1027,21 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 				ID   string
 				Name string
 				Hint string
-			}{{ID: "", Name: followLabel, Hint: app.automationWorkspace()}}
+			}{}
+			if template == "" {
+				rows = append(rows, struct {
+					ID   string
+					Name string
+					Hint string
+				}{ID: "", Name: followLabel, Hint: app.automationWorkspace()})
+			}
 			for _, p := range projects {
 				if p == nil || p.ID == "" {
+					continue
+				}
+				// 助手空间不是工作目标：已有任务仍显示当前项目，便于编辑迁移；
+				// 新建/换项目时不再把它列成普通选项。
+				if app.isAssistantProject(p) && p.ID != draft.ProjectID {
 					continue
 				}
 				rows = append(rows, struct {
@@ -1018,6 +1077,19 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 						}).Clicked() {
 							draft.ProjectID = item.ID
 							draft.ProjectEdited = true
+							// 选项目 = 项目任务；清空 = 跟随当前会话。助手会话里
+							// 清空仍表示「留在助手对话」，所以 scope 回 assistant。
+							// 闲时任务复用同一 chip，但没有 ExecutionScope 字段，
+							// 不能改到定时任务草稿上。
+							if isCronEdit {
+								if item.ID != "" {
+									app.automationPage.Draft.ExecutionScope = automation.ExecutionScopeProject
+								} else if app.automationIsAssistantSession() {
+									app.automationPage.Draft.ExecutionScope = automation.ExecutionScopeAssistant
+								} else {
+									app.automationPage.Draft.ExecutionScope = automation.ExecutionScopeSession
+								}
+							}
 							app.automationPage.ProjectMenuOpen = false
 						}
 					}

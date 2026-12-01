@@ -212,11 +212,10 @@ func TestSettingsSearchVisualSnapshots(t *testing.T) {
 			}
 			app.InvalidateSkillsCache()
 		}},
-		// 常规页快照：工具加载两档与工具面统计。
-		// 往下滚到「Agent 工具」：常规页前两组路径卡片占了首屏。
-		{"cofellow_settings_tool_loading.png", 1280, 1100, 900, func() {
+		// 行为与工具页快照：工具加载两档与工具面统计。
+		{"cofellow_settings_tool_loading.png", 1280, 1100, 0, func() {
 			app.SkillCatalog = nil
-			app.OpenSettings(SettingsSectionGeneral)
+			app.OpenSettings(SettingsSectionAgentBehavior)
 		}},
 	}
 

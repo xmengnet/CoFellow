@@ -111,6 +111,23 @@ describe('currentTurnFileChanges', () => {
     expect(summary?.removed).toBe(1);
   });
 
+  it('保留 unified diff 正文，供手机点开查看', () => {
+    const diff = '@@ -1,2 +1,3 @@\n a\n b\n+c';
+    const rows: HistoryRow[] = [
+      user(),
+      assistant([
+        tool({
+          callId: 'e1',
+          name: 'edit',
+          input: JSON.stringify({ file_path: '/repo/a.go', old_string: 'a', new_string: 'a\nc' }),
+          output: diff,
+        }),
+      ]),
+    ];
+    const file = currentTurnFileChanges(rows)?.files[0];
+    expect(file?.diff).toBe(diff);
+  });
+
   it('失败的工具不计入', () => {
     const rows: HistoryRow[] = [
       user(),

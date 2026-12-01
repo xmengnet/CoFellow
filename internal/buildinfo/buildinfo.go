@@ -17,6 +17,8 @@
 // （AGENTS.md 铁律 1 的验证命令不能因为缺 ldflags 而失败）。
 package buildinfo
 
+import "strings"
+
 // Version 是应用版本，可由 ldflags 覆盖。
 // 留空时由调用方回落到 "dev"（见 EffectiveVersion）。
 var Version = ""
@@ -32,4 +34,21 @@ func EffectiveVersion() string {
 		return "dev"
 	}
 	return Version
+}
+
+// DisplayVersion 返回带 v 前缀的展示版本。
+//
+// 为什么单独一个函数：桌面设置页、关于页与手机设置页都要显示版本，
+// 但 ldflags 注入的可能是 "0.2.0" 也可能是 "v0.2.0"。集中在这里去掉
+// 重复前缀，避免各处分叉（此前是两处硬编码 "v0.1.0" / "1.0.0"）。
+// dev 构建不补前缀，显示 "dev" 比 "vdev" 更易读。
+func DisplayVersion() string {
+	v := strings.TrimSpace(EffectiveVersion())
+	if v == "" || v == "dev" {
+		return "dev"
+	}
+	if strings.HasPrefix(v, "v") {
+		return v
+	}
+	return "v" + v
 }

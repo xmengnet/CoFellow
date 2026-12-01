@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -444,6 +445,32 @@ func (s *Store) CanonicalLink(ctx context.Context, buddyID string) (*Link, error
 	return l, nil
 }
 
+// IsCanonicalSession 报告某个会话当前是否是某个伙伴的主会话。
+//
+// 调度器需要它来区分「助手控制面」与「普通任务」：助手主会话不能被后台
+// 定时任务当作执行现场复用。
+func (s *Store) IsCanonicalSession(ctx context.Context, sessionID string) (bool, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return false, nil
+	}
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM buddy_session_links
+		WHERE session_id = ? AND role = 'canonical' AND archived_at IS NULL LIMIT 1`, sessionID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("buddy store: canonical session: %w", err)
+	}
+	return true, nil
+}
+
 // Links 返回伙伴指定角色的有效关联。
 func (s *Store) Links(ctx context.Context, buddyID string, role LinkRole) ([]*Link, error) {
 	s.mu.Lock()
@@ -471,6 +498,11 @@ func (s *Store) Links(ctx context.Context, buddyID string, role LinkRole) ([]*Li
 func (s *Store) LinkForSession(ctx context.Context, sessionID string) (*Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		// 关闭后的迟到调用（后台调度 goroutine）只能当作「没有关联」，
+		// 不能对 nil *sql.DB 调 QueryRowContext 直接 panic。
+		return nil, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `SELECT `+linkColumns+` FROM buddy_session_links
 		WHERE session_id = ? AND archived_at IS NULL`, sessionID)
 	l, err := scanLink(row)

@@ -7,13 +7,15 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
 	"zcode-go/internal/tools"
 )
 
-// 本文件承担「设置 → 常规」里两组新偏好，外观照参考图：
+// 本文件承担「设置 → 行为与工具」及「常规 → 离开电脑时」的偏好卡片。
+// 外观沿用现有设置页的 Lobe 卡片/行/分段控件，不照搬原版桌面端样式：
 //
 //	离开电脑时
 //	┌───────────────────────────────────────────────────────────┐
@@ -43,6 +45,155 @@ var sendModeValues = []string{config.SendModeQueue, config.SendModeSteer}
 // 工具加载策略的界面取值。deferred=true 是默认（按需加载），
 // 第二个选项保留全量下发以便对照与回退。
 var toolLoadingOptions = []string{"按需加载", "全量下发"}
+
+// renderSettingsAgentBehavior 渲染「行为与工具」分区。
+//
+// 这里集中 Agent 的工具策略、消息输入与提问行为：它们以前散落在「常规」页，
+// 与数据目录、通知等应用级设置混在一起。分组和控件全部复用现有 Lobe 版式，
+// 不引入原版桌面端的专属外观。
+func (app *ChatApp) renderSettingsAgentBehavior(c *ui.Context, tk *theme.Tokens) {
+	app.settingsScrollBody(c, func() {
+		settingsPageIntro(c, "行为与工具",
+			"Agent 每轮怎么加载工具、输入怎么发送、提问多久自动继续、子智能体在前台还是后台；修改即时生效。")
+
+		app.renderToolLoadingSettings(c, tk)
+		app.renderComposerSettings(c, tk)
+		app.renderAgentInteractionSettings(c, tk)
+	})
+}
+
+// renderAgentInteractionSettings 「Agent 行为」分组：回复语言与提问自动继续。
+func (app *ChatApp) renderAgentInteractionSettings(c *ui.Context, tk *theme.Tokens) {
+	d := &app.SettingsDraft
+
+	settingsCardGroup(c, tk, "Agent 行为", "", func() {
+		settingsCardRow(c, "回复语言",
+			"Agent 用这个语言回复。留空时跟随对话语言。技术术语与代码标识保持原样。", func() {
+				input := field.Input(c, &d.ReplyLanguage, field.InputProps{
+					Variant:     field.InputOutlined,
+					Size:        formFieldSize,
+					Placeholder: "例如：简体中文、English、日本語",
+				}).Width(260)
+
+				// 回车立即保存；失焦时若内容真的变了也保存。
+				// 用 saved 副本判断而不是每帧写盘：输入框每帧都重新生成，
+				// 拿 Focused 的跳变做触发即可，不需要额外的 key 事件。
+				if input.Submitted() {
+					app.SetReplyLanguage(d.ReplyLanguage)
+				}
+				focused := input.Focused()
+				if d.replyLanguageFocused && !focused && d.ReplyLanguage != d.replyLanguageSaved {
+					app.SetReplyLanguage(d.ReplyLanguage)
+				}
+				d.replyLanguageFocused = focused
+			})
+
+		settingsCardDivider(c, tk)
+
+		settingsCardRow(c, "提问自动继续",
+			"开启后，Agent 提问 5 分钟未回答会自动继续；关闭后，当前和后续提问会一直等待你的回答。", func() {
+				settingsToggle(c, tk, d.AskAutoContinue, "提问自动继续开关", func() {
+					app.SetAskAutoContinue(!d.AskAutoContinue)
+				})
+			})
+
+		settingsCardDivider(c, tk)
+
+		settingsCardRow(c, "子智能体总在后台运行",
+			"子智能体总在后台启动，结果在之后的回合送回，运行期间可以继续交代其他工作。"+
+				"关闭后由模型选择：默认前台运行，模型要求时才在后台运行。", func() {
+				settingsToggle(c, tk, d.AgentAlwaysBackground, "子智能体总在后台运行开关", func() {
+					app.SetAgentAlwaysBackground(!d.AgentAlwaysBackground)
+				})
+			})
+	})
+}
+
+// SetReplyLanguage 保存回复语言并热应用到运行时。
+//
+// 写盘失败时恢复草稿为磁盘上的值，避免界面显示「已改」但实际没生效；
+// 空串表示清除语言公告（config 里删除该字段）。
+func (app *ChatApp) SetReplyLanguage(raw string) {
+	value := config.NormalizeReplyLanguage(raw)
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+	if value == cfg.Behavior.ReplyLanguageValue() {
+		app.mu.Lock()
+		app.SettingsDraft.ReplyLanguage = value
+		app.SettingsDraft.replyLanguageSaved = value
+		app.mu.Unlock()
+		return
+	}
+
+	cfg.Behavior.ReplyLanguage = value
+	if err := config.SaveConfig(cfg); err != nil {
+		app.mu.Lock()
+		app.SettingsDraft.ReplyLanguage = app.SettingsDraft.replyLanguageSaved
+		app.mu.Unlock()
+		app.toast(feedback.ToastError, "保存回复语言失败", err.Error())
+		return
+	}
+
+	app.mu.Lock()
+	app.SettingsDraft.ReplyLanguage = value
+	app.SettingsDraft.replyLanguageSaved = value
+	onChanged := app.OnReplyLanguageChanged
+	app.mu.Unlock()
+
+	// 在锁外回调：宿主会遍历所有会话 runner，反向取 UI 锁会死锁。
+	if onChanged != nil {
+		onChanged(value)
+	}
+}
+
+// SetAskAutoContinue 保存「提问自动继续」并热应用到所有会话的提问控制器。
+func (app *ChatApp) SetAskAutoContinue(enabled bool) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+	on := enabled
+	cfg.Behavior.AskAutoContinue = &on
+	if err := config.SaveConfig(cfg); err != nil {
+		app.toast(feedback.ToastError, "保存提问自动继续设置失败", err.Error())
+		return
+	}
+
+	app.mu.Lock()
+	app.SettingsDraft.AskAutoContinue = enabled
+	onChanged := app.OnAskAutoContinueChanged
+	app.mu.Unlock()
+
+	if onChanged != nil {
+		onChanged(enabled)
+	}
+}
+
+// SetAgentAlwaysBackground 保存「子智能体总在后台运行」并热应用到 Manager。
+func (app *ChatApp) SetAgentAlwaysBackground(enabled bool) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+	on := enabled
+	cfg.Behavior.AgentAlwaysBackground = &on
+	if err := config.SaveConfig(cfg); err != nil {
+		app.toast(feedback.ToastError, "保存子智能体后台设置失败", err.Error())
+		return
+	}
+
+	app.mu.Lock()
+	app.SettingsDraft.AgentAlwaysBackground = enabled
+	onChanged := app.OnAgentAlwaysBackgroundChanged
+	app.mu.Unlock()
+
+	if onChanged != nil {
+		onChanged(enabled)
+	}
+}
 
 // renderToolLoadingSettings 「Agent 工具」分组：每轮请求把多少工具 schema 发给模型。
 //

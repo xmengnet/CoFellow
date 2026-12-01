@@ -237,6 +237,112 @@ export function PromptSheet({
   );
 }
 
+/**
+ * CreateProjectSheet 新建项目：名称必填，路径选填。
+ *
+ * 路径是电脑上的绝对路径，手机无法浏览桌面文件系统；留空时服务端使用
+ * 桌面当前工作区。提示必须写清楚，否则用户会以为填的是手机目录。
+ */
+export function CreateProjectSheet({
+  visible,
+  theme,
+  submitting,
+  onCancel,
+  onSubmit,
+}: {
+  visible: boolean;
+  theme: Theme;
+  submitting?: boolean;
+  onCancel: () => void;
+  onSubmit: (input: { name: string; path: string }) => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [name, setName] = useState('');
+  const [path, setPath] = useState('');
+
+  useEffect(() => {
+    if (visible) {
+      setName('');
+      setPath('');
+    }
+  }, [visible]);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={styles.backdropCenter}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="关闭" />
+        <View
+          style={[
+            styles.dialog,
+            {
+              backgroundColor: theme.container,
+              borderColor: theme.border,
+              marginBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>新建项目</Text>
+          <TextInput
+            value={name}
+            onChangeText={setName}
+            placeholder="项目名称（例如 CoFellow）"
+            placeholderTextColor={theme.textTertiary}
+            autoFocus
+            style={[
+              styles.input,
+              styles.singleLineInput,
+              { color: theme.text, backgroundColor: theme.fillSecondary },
+            ]}
+          />
+          <TextInput
+            value={path}
+            onChangeText={setPath}
+            placeholder="电脑上的绝对路径（可留空）"
+            placeholderTextColor={theme.textTertiary}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={[
+              styles.input,
+              styles.singleLineInput,
+              { color: theme.text, backgroundColor: theme.fillSecondary },
+            ]}
+          />
+          <Text style={{ color: theme.textTertiary, fontSize: 12, lineHeight: 17 }}>
+            路径是电脑上的目录；留空时使用桌面当前工作区。目录不存在会自动创建。
+          </Text>
+          <View style={styles.buttons}>
+            <Pressable
+              onPress={onCancel}
+              style={({ pressed }) => [
+                styles.button,
+                { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={{ color: theme.textSecondary, fontSize: 15 }}>取消</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => onSubmit({ name: name.trim(), path: path.trim() })}
+              disabled={!name.trim() || submitting}
+              style={({ pressed }) => [
+                styles.button,
+                {
+                  backgroundColor: theme.primary,
+                  borderColor: theme.primary,
+                  opacity: !name.trim() || submitting ? 0.4 : pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Text style={{ color: theme.onPrimary, fontSize: 15, fontWeight: '600' }}>
+                {submitting ? '创建中…' : '创建'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
   backdropCenter: {
@@ -285,6 +391,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     textAlignVertical: 'top',
   },
+  singleLineInput: { minHeight: 44, maxHeight: 44, textAlignVertical: 'center' },
   buttons: { flexDirection: 'row', gap: 10 },
   button: {
     flex: 1,

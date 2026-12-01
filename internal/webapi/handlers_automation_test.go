@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"zcode-go/internal/automation"
+	"zcode-go/internal/project"
 )
 
 // 本文件覆盖 Web 端自动化/闲时 API 的完整生命周期与安全边界：
@@ -386,4 +387,46 @@ func TestWebAPI_OffPeakDoesNotConsumeAutomationQuota(t *testing.T) {
 		t.Fatalf("off-peak create status = %d, want 201 (independent quota)", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+// Web 创建入口也要把 workspace_path 解析成已登记项目，并落 ProjectID/scope；
+// 不能像旧实现那样留下「不归属项目」的后台任务。
+func TestWebAPI_AutomationResolvesProjectFromWorkspace(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	projectPath := t.TempDir()
+	if err := server.projects.CreateProject(&project.ProjectItem{
+		ID:   "proj_web",
+		Name: "Web 项目",
+		Path: projectPath,
+		Execution: &project.ProjectExecution{
+			PermissionMode: "guarded",
+		},
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	ts := httptest.NewServer(server.mux)
+	defer ts.Close()
+
+	body := fmt.Sprintf(`{"title":"接口任务","prompt":"do it","cron":"0 9 * * *","workspace_path":%q}`, projectPath)
+	resp, err := http.Post(ts.URL+"/api/automations", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201", resp.StatusCode)
+	}
+	var created automation.Automation
+	decodeJSON(t, resp, &created)
+	if created.ProjectID != "proj_web" {
+		t.Fatalf("project = %q, want proj_web", created.ProjectID)
+	}
+	if created.ExecutionScope != automation.ExecutionScopeProject {
+		t.Fatalf("scope = %q, want project", created.ExecutionScope)
+	}
+	if created.PermissionMode != "guarded" {
+		t.Fatalf("permission = %q, want project default guarded", created.PermissionMode)
+	}
 }

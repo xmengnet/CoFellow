@@ -307,11 +307,12 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	// 16 = 基础设置 5 + Agent 能力 7 + 数据与统计 4。
+	// 17 = 基础设置 5 + Agent 能力 8 + 数据与统计 4。
 	// 「远程设备」于 2026-11-27 加入基础设置组（手机远控落地，见
-	// docs/status/remote-control-implementation-plan-2026-11-27.md）。
-	if total != 16 {
-		t.Errorf("expected 16 nav sections (5 + 7 + 4), got %d", total)
+	// docs/status/remote-control-implementation-plan-2026-11-27.md）；
+	// 「行为与工具」于 2026-12-01 加入 Agent 能力组。
+	if total != 17 {
+		t.Errorf("expected 17 nav sections (5 + 8 + 4), got %d", total)
 	}
 }
 

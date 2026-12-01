@@ -419,3 +419,49 @@ func TestTurnLoop_MemoryRecallEmptyDoesNotEmitMemoryEvent(t *testing.T) {
 		}
 	}
 }
+
+// modelAwareRetriever 只实现 ModelAwareSessionMemoryRetriever，记录 loop 传入的模型。
+type modelAwareRetriever struct {
+	mu       sync.Mutex
+	model    ModelClient
+	recalled string
+}
+
+func (r *modelAwareRetriever) Recall(context.Context, string) (string, []string, error) {
+	return r.recalled, []string{"mock.md"}, nil
+}
+
+func (r *modelAwareRetriever) RecallExcluding(context.Context, string, map[string]bool) (string, []types.RecalledMemoryItem, error) {
+	return r.recalled, nil, nil
+}
+
+func (r *modelAwareRetriever) RecallExcludingWithModel(_ context.Context, _ string, _ map[string]bool, model ModelClient) (string, []types.RecalledMemoryItem, error) {
+	r.mu.Lock()
+	r.model = model
+	r.mu.Unlock()
+	return r.recalled, nil, nil
+}
+
+func TestTurnLoop_MemoryRecallUsesSessionModel(t *testing.T) {
+	reg := tools.NewRegistry()
+	globalModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "global"}}}
+	retriever := &modelAwareRetriever{recalled: "<system-reminder>memory</system-reminder>"}
+	loop := NewTurnLoop(reg, globalModel, TurnLoopOptions{
+		MaxSteps:       3,
+		SemanticRecall: true,
+		Retriever:      retriever,
+		SystemPrompt:   "You are CoFellow.",
+	})
+	sessionModel := &mockModelClient{steps: []*ModelStepResponse{{Text: "session"}}}
+	loop.SetModel(sessionModel)
+
+	if _, err := loop.ExecuteTurn(context.Background(), "how should we build this project?", nil); err != nil {
+		t.Fatalf("ExecuteTurn failed: %v", err)
+	}
+
+	retriever.mu.Lock()
+	defer retriever.mu.Unlock()
+	if retriever.model != sessionModel {
+		t.Fatal("memory recall must use the session model, got the construction-time one")
+	}
+}

@@ -29,14 +29,17 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/remote"
 	"zcode-go/internal/remotehost"
 	"zcode-go/internal/webapi"
@@ -48,6 +51,20 @@ func main() {
 	staticFlag := flag.String("static-dir", "", "外部前端构建产物目录（可选，为空用内嵌）")
 	listenFlag := flag.String("listen", "127.0.0.1:0", "本地 web 监听地址（0 端口表示自动分配）")
 	flag.Parse()
+
+	// 无头宿主的运行日志：部署在服务器时 stderr 常进 journald，
+	// 但内核结算（轮次/模型/工具）只有落到 ~/.cofellow/logs 才能按会话查。
+	closeLog := logging.Init(logging.Options{Dir: filepath.Join(config.AppHome(), "logs")})
+	defer closeLog()
+	// 无头宿主通常由 systemd/脚本托管：stderr 照旧，另落一份文件。
+	log.SetOutput(io.MultiWriter(logging.StdLogWriter(), os.Stderr))
+	logging.New("remote").Info("host.started", "Remote host starting", logging.Fields{
+		Context: map[string]any{
+			"listen":    *listenFlag,
+			"workspace": *workspaceFlag,
+			"gateway":   *gatewayFlag,
+		},
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

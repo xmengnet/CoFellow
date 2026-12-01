@@ -64,9 +64,13 @@ export default function RootLayout() {
   }, [status, online]);
 
   // 离线时列表/聊天读的是本地缓存；桌面回来后主动拉一次，避免用户还要手动刷新。
+  // 系统信息也一起刷新：桌面版本/发行版可能刚升级过，品牌图标与版本行要跟着变。
   const wasOnline = useRef(online);
   useEffect(() => {
-    if (online && !wasOnline.current && status === 'ready') void refreshSessions();
+    if (online && !wasOnline.current && status === 'ready') {
+      void refreshSessions();
+      void useAppStore.getState().loadSystem();
+    }
     wasOnline.current = online;
   }, [online, status, refreshSessions]);
 

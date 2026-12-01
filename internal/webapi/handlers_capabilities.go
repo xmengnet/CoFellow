@@ -56,3 +56,35 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 		"count": len(res),
 	})
 }
+
+// handleCommands 返回已启用插件提供的斜杠命令。
+//
+// app 命令（/new、/settings…）是客户端本地动作，不在这里返回；移动端自己
+// 维护一份并合并展示。未知/停用插件不会出现（Runtime 已按工作区过滤）。
+func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.runtime == nil {
+		writeError(w, http.StatusServiceUnavailable, "runtime unavailable")
+		return
+	}
+
+	commands := s.runtime.PluginCommands()
+	res := make([]map[string]any, 0, len(commands))
+	for _, cmd := range commands {
+		res = append(res, map[string]any{
+			"name":         cmd.Name,
+			"fullName":     cmd.FullName,
+			"description":  cmd.Description,
+			"argumentHint": cmd.ArgumentHint,
+			"pluginId":     cmd.PluginID,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"commands": res,
+		"count":    len(res),
+	})
+}

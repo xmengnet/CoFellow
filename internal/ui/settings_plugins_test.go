@@ -116,7 +116,7 @@ func TestSettingsToolLoadingTogglesConfig(t *testing.T) {
 	withTempHome(t)
 
 	app := NewChatApp(nil, nil, nil, nil)
-	app.OpenSettings(SettingsSectionGeneral)
+	app.OpenSettings(SettingsSectionAgentBehavior)
 
 	tt := ui.NewTesterWith(app.View, 1400, 2400, ui.TesterOptions{Dark: true})
 	tt.Frame()

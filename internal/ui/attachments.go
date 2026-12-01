@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
+	"zcode-go/internal/composer"
 	"zcode-go/internal/core/types"
 )
 
@@ -451,36 +451,10 @@ func removeAttachment(list []*Attachment, id string) []*Attachment {
 
 // mentionPaths 从提示词里提取 @ 路径，去掉句尾标点。
 //
-// 边界规则与输入框菜单共用 composerTokenAt：行首/空白/汉字/中文标点后
-// 才算提及；汉字紧邻且 query 像域名（看看@main.go）不当成文件路径。
+// 边界规则在 internal/composer，与输入框菜单、webapi 发送侧共用同一套；
 // 这是「菜单能选」与「发送时能读到附件」保持一致的唯一入口。
 func mentionPaths(prompt string) []string {
-	runes := []rune(prompt)
-	seen := make(map[string]bool)
-	var out []string
-	for i := 0; i < len(runes); i++ {
-		if runes[i] != '@' || !composerMentionBoundary(runes, i) {
-			continue
-		}
-		end := i + 1
-		for end < len(runes) && isComposerQueryRune("mention", runes[end]) {
-			end++
-		}
-		if end == i+1 || (end < len(runes) && !unicode.IsSpace(runes[end])) {
-			continue
-		}
-		if i > 0 && isHanRune(runes[i-1]) && composerDomainLike(string(runes[i+1:end])) {
-			i = end - 1
-			continue
-		}
-		p := strings.TrimRight(string(runes[i+1:end]), ".,;:!?，。；：、)]}\"'")
-		if p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-		i = end - 1
-	}
-	return out
+	return composer.MentionPaths(prompt)
 }
 
 // resolveWorkspaceFile 把相对路径解析到工作区内；越界路径返回 false。

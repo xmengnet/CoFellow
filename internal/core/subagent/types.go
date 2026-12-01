@@ -87,6 +87,10 @@ type SubagentInstance struct {
 	// UI 用它把子代理进度挂到「发送 Agent 那次调用」的工具卡上；为空说明
 	// 实例不是经调度器派生的（例如 CLI 直接调用 Manager）。
 	ParentCallID string `json:"parent_call_id,omitempty"`
+	// ParentSessionID 是父会话 ID；后台完成通知回投的目标。
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// NotifyOnComplete 标记本次执行完成后是否回投通知（后台派发为 true）。
+	NotifyOnComplete bool `json:"-"`
 	// Steps / RecentTools / StreamedText 是事件镜像产生的进度快照，
 	// 只用于展示与 TaskOutput，不参与子代理自身的推理。
 	Steps        int      `json:"steps,omitempty"`
@@ -124,4 +128,10 @@ type SpawnOptions struct {
 	RunInBackground bool         `json:"run_in_background"`
 	// ParentCallID 是派生本实例的父级工具调用 ID，由 AgentTool 从 ctx 读取填入。
 	ParentCallID string `json:"-"`
+	// ParentSessionID 是父会话 ID：后台完成后把 task-notification 送回该会话。
+	// 不从模型输入反序列化（json:"-"），避免模型伪造目标会话。
+	ParentSessionID string `json:"-"`
+	// NotifyOnComplete 决定完成后是否向父会话发送通知。
+	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
+	NotifyOnComplete bool `json:"-"`
 }

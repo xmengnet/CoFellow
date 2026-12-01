@@ -21,6 +21,7 @@ import {
   Clock,
   Folder,
   FolderGit2,
+  FolderPlus,
   MoreHorizontal,
   Pin,
   Plus,
@@ -30,11 +31,11 @@ import {
 } from 'lucide-react-native';
 
 import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../src/api/types';
+import { BuddyAvatar } from '../src/chat/buddy-avatar';
 import {
-  buddyAvatarText,
   buddyMenuActions,
   buddySubtitle,
-  filterBuddyCanonical,
+  visibleTaskLists,
   type BuddyMenuKey,
 } from '../src/chat/buddies';
 import { BuddyIdentitySheet } from '../src/chat/buddy-identity-sheet';
@@ -43,8 +44,14 @@ import { buildRows, groupSessions, UNGROUPED_ID, type ListRow } from '../src/cha
 import { formatRelativeTime } from '../src/chat/time';
 import { useAppStore } from '../src/store/app';
 import { useTheme, type Theme } from '../src/ui/theme';
+import { SystemIcon } from '../src/ui/system-icon';
 import { ErrorNote, PrimaryButton, Spinner } from '../src/ui/components';
-import { MenuSheet, PromptSheet, type MenuAction } from '../src/ui/sheets';
+import {
+  CreateProjectSheet,
+  MenuSheet,
+  PromptSheet,
+  type MenuAction,
+} from '../src/ui/sheets';
 
 // 会话列表：按 ZCode 手机端的形态（用户给的参考图）重做。
 //
@@ -87,6 +94,8 @@ export default function SessionsScreen() {
   const [menuBuddy, setMenuBuddy] = useState<BuddyProfile | null>(null);
   const [identityBuddy, setIdentityBuddy] = useState<BuddyProfile | null>(null);
   const [identityFiles, setIdentityFiles] = useState<BuddyFiles | null>(null);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
 
   // 长按菜单与改名/移动弹层。
   const [menuSession, setMenuSession] = useState<SessionMeta | null>(null);
@@ -114,14 +123,21 @@ export default function SessionsScreen() {
     return () => sub.remove();
   }, [refresh]);
 
-  // 伙伴主会话只从「伙伴」区进入，不在任务列表里重复出现。
-  const visibleSessions = useMemo(
-    () => filterBuddyCanonical(sessions, buddies),
-    [sessions, buddies],
+  // 伙伴主会话与伙伴工作区只从「伙伴」区进入：任务列表/项目区里不再重复，
+  // 否则助手看起来就像一条普通对话、一个普通项目。
+  const visible = useMemo(
+    () => visibleTaskLists(sessions, projects, buddies),
+    [sessions, projects, buddies],
   );
+  // 伙伴卡片的状态文案用主会话的未读/更新时间；只建一次 map，避免卡片里 O(n) 查找。
+  const sessionMetaById = useMemo(() => {
+    const map = new Map<string, SessionMeta>();
+    for (const session of sessions) map.set(session.id, session);
+    return map;
+  }, [sessions]);
   const groups = useMemo(
-    () => groupSessions(visibleSessions, projects, { query, pinnedOnly, unreadOnly }),
-    [visibleSessions, projects, query, pinnedOnly, unreadOnly],
+    () => groupSessions(visible.sessions, visible.projects, { query, pinnedOnly, unreadOnly }),
+    [visible, query, pinnedOnly, unreadOnly],
   );
   // 项目区块收起时只保留「任务」分组：原版图一就是「项目 >」下面直接接任务。
   const visibleGroups = useMemo(
@@ -160,6 +176,26 @@ export default function SessionsScreen() {
       if (buddy.canonicalSessionId) router.push(`/chat/${buddy.canonicalSessionId}`);
     } catch (e) {
       fail(e);
+    }
+  };
+
+  // 新建项目：路径留空时由桌面使用当前工作区；创建成功后刷新列表。
+  const submitCreateProject = async (input: { name: string; path: string }) => {
+    const client = useAppStore.getState().client;
+    if (!client || creatingProject) return;
+    if (!input.name.trim()) {
+      Alert.alert('请输入项目名称');
+      return;
+    }
+    setCreatingProject(true);
+    try {
+      await client.createProject({ name: input.name, path: input.path || undefined });
+      setCreateProjectOpen(false);
+      await refresh();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setCreatingProject(false);
     }
   };
 
@@ -406,7 +442,13 @@ export default function SessionsScreen() {
         accessibilityLabel="设备与连接"
       >
         <View style={[styles.workspaceLogo, { borderColor: theme.border }]}>
-          <Text style={{ color: theme.textSecondary, fontSize: 15, fontWeight: '700' }}>C</Text>
+          <SystemIcon
+            osId={system?.osId}
+            platform={system?.os}
+            theme={theme}
+            size={18}
+            fallbackText={hostname}
+          />
         </View>
         <Text numberOfLines={1} style={[styles.workspaceName, { color: theme.text }]}>
           {hostname || '本机'}
@@ -468,47 +510,60 @@ export default function SessionsScreen() {
           style={styles.buddyScroller}
           contentContainerStyle={styles.buddyStrip}
         >
-          {buddies.map((buddy) => (
-            <Pressable
-              accessibilityLabel={`伙伴 ${buddy.displayName}`}
-              key={buddy.id}
-              onPress={() => {
-                if (buddy.canonicalSessionId) router.push(`/chat/${buddy.canonicalSessionId}`);
-              }}
-              onLongPress={() => setMenuBuddy(buddy)}
-              delayLongPress={350}
-              style={[
-                styles.buddyCard,
-                { backgroundColor: theme.fillSecondary, borderColor: theme.border },
-              ]}
-            >
-              <View
+          {buddies.map((buddy) => {
+            const meta = buddy.canonicalSessionId
+              ? sessionMetaById.get(buddy.canonicalSessionId)
+              : undefined;
+            return (
+              <Pressable
+                accessibilityLabel={`伙伴 ${buddy.displayName}`}
+                key={buddy.id}
+                onPress={() => {
+                  if (buddy.canonicalSessionId) router.push(`/chat/${buddy.canonicalSessionId}`);
+                }}
+                onLongPress={() => setMenuBuddy(buddy)}
+                delayLongPress={350}
                 style={[
-                  styles.buddyAvatar,
-                  { backgroundColor: theme.container, borderColor: theme.border },
+                  styles.buddyCard,
+                  {
+                    backgroundColor: theme.fillSecondary,
+                    borderColor: theme.border,
+                    opacity: buddy.status === 'paused' ? 0.6 : 1,
+                  },
                 ]}
               >
-                <Text style={{ fontSize: 16 }}>{buddyAvatarText(buddy)}</Text>
-              </View>
-              <View style={styles.flex}>
-                <Text
-                  numberOfLines={1}
-                  style={{ color: theme.text, fontSize: 15, fontWeight: '600' }}
-                >
-                  {buddy.displayName}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: buddy.status === 'paused' ? theme.warning : theme.textTertiary,
-                    fontSize: 12,
-                  }}
-                >
-                  {buddySubtitle(buddy)}
-                </Text>
-              </View>
-            </Pressable>
-          ))}
+                <BuddyAvatar
+                  buddy={buddy}
+                  size={40}
+                  theme={theme}
+                  state={meta?.unread ? 'waiting' : 'idle'}
+                  animated={buddy.status === 'active'}
+                />
+                <View style={styles.flex}>
+                  <View style={styles.buddyNameRow}>
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: theme.text, fontSize: 15, fontWeight: '600' }}
+                    >
+                      {buddy.displayName}
+                    </Text>
+                    {meta?.unread ? (
+                      <View style={[styles.buddyUnreadDot, { backgroundColor: theme.primary }]} />
+                    ) : null}
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: buddy.status === 'paused' ? theme.warning : theme.textTertiary,
+                      fontSize: 12,
+                    }}
+                  >
+                    {buddySubtitle(buddy, meta)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </ScrollView>
       )}
 
@@ -561,6 +616,13 @@ export default function SessionsScreen() {
         </Pressable>
         <View style={styles.flex} />
         <Pressable
+          accessibilityLabel="新建项目"
+          onPress={() => setCreateProjectOpen(true)}
+          style={styles.iconButton}
+        >
+          <FolderPlus color={theme.textSecondary} size={18} />
+        </Pressable>
+        <Pressable
           accessibilityLabel="新建任务（不属于任何项目）"
           onPress={() => void onNewTask()}
           style={styles.iconButton}
@@ -611,9 +673,13 @@ export default function SessionsScreen() {
       {/* 底部账号条：本机 + 设置 */}
       <View style={[styles.footer, { borderTopColor: theme.border }]}>
         <View style={[styles.avatar, { borderColor: theme.border }]}>
-          <Text style={{ color: theme.textSecondary, fontSize: 14 }}>
-            {(hostname || 'C').slice(0, 1).toUpperCase()}
-          </Text>
+          <SystemIcon
+            osId={system?.osId}
+            platform={system?.os}
+            theme={theme}
+            size={18}
+            fallbackText={hostname}
+          />
         </View>
         <Text numberOfLines={1} style={{ color: theme.text, fontSize: 15, flex: 1 }}>
           {hostname || '本机'}
@@ -643,7 +709,7 @@ export default function SessionsScreen() {
         visible={moveSession != null}
         onClose={() => setMoveSession(null)}
         theme={theme}
-        projects={projects}
+        projects={visible.projects}
         selectedId={moveSession?.projectId ?? ''}
         onSelect={(projectId) => void submitMove(projectId)}
       />
@@ -654,6 +720,15 @@ export default function SessionsScreen() {
         theme={theme}
         onCancel={() => setRenameTarget(null)}
         onSubmit={(name) => void submitRename(name)}
+      />
+      <CreateProjectSheet
+        visible={createProjectOpen}
+        theme={theme}
+        submitting={creatingProject}
+        onCancel={() => {
+          if (!creatingProject) setCreateProjectOpen(false);
+        }}
+        onSubmit={(input) => void submitCreateProject(input)}
       />
       <PromptSheet
         visible={buddyCreateOpen}
@@ -920,25 +995,19 @@ const styles = StyleSheet.create({
   // ScrollView 默认 flexGrow:1，会把横向伙伴条拉满剩余高度（卡片变成一大块空白）。
   // 显式只占内容高度；内容按顶部对齐，卡片保持自身 padding 的高度。
   buddyScroller: { flexGrow: 0, flexShrink: 0 },
-  buddyStrip: { paddingHorizontal: 16, paddingBottom: 8, gap: 10, alignItems: 'center' },
+  buddyStrip: { paddingHorizontal: 16, paddingBottom: 10, gap: 12, alignItems: 'center' },
   buddyCard: {
-    width: 170,
+    width: 190,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  buddyAvatar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  buddyNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  buddyUnreadDot: { width: 6, height: 6, borderRadius: 3 },
   buddyEmpty: {
     marginHorizontal: 16,
     marginBottom: 8,

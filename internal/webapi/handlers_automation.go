@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"zcode-go/internal/automation"
+	"zcode-go/internal/project"
+	"zcode-go/internal/session"
 )
 
 // createAutomationRequest 是 Web 创建定时任务的入参。
@@ -27,6 +30,8 @@ type createAutomationRequest struct {
 	MaxRuns        int    `json:"max_runs,omitempty"`
 	WorkspacePath  string `json:"workspace_path,omitempty"`
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
+	// Template 是内置任务模板；memory-maintenance 必须带已登记项目的 workspace_path。
+	Template string `json:"template,omitempty"`
 	// SessionID 是可选的目标会话：带上时结果回投该会话，且归属由宿主校验。
 	SessionID string `json:"session_id,omitempty"`
 }
@@ -75,6 +80,7 @@ func (s *Server) handleAutomations(w http.ResponseWriter, r *http.Request) {
 
 		// 归属与权限由宿主注入：绑定会话存在且未归档才允许回投。
 		originSession := strings.TrimSpace(req.SessionID)
+		var origin *session.Session
 		permMode := ""
 		var modelSel *automation.ModelSelection
 		if originSession != "" {
@@ -87,6 +93,7 @@ func (s *Server) handleAutomations(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "target session is archived")
 				return
 			}
+			origin = sess
 			if ws == "" || ws == "." {
 				ws = sess.WorkspacePath
 			}
@@ -99,6 +106,46 @@ func (s *Server) handleAutomations(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+
+		template := automation.NormalizeTemplate(req.Template)
+		if strings.TrimSpace(req.Template) != "" && template == "" {
+			writeError(w, http.StatusBadRequest, "unknown automation template: "+req.Template)
+			return
+		}
+
+		// 项目归属：先按目标工作区解析，再退到创建会话已有的项目。
+		// 项目任务的权限/模型必须来自目标项目，不能继承创建会话的 yolo。
+		target := s.projectTargetForWorkspace(ws)
+		if target == nil && origin != nil {
+			target = s.projectTargetForID(origin.ProjectID)
+		}
+		projectID := ""
+		if target != nil {
+			projectID = target.ID
+		} else if origin != nil {
+			projectID = strings.TrimSpace(origin.ProjectID)
+		}
+		scope := automation.ExecutionScopeSession
+		if template != "" {
+			if target == nil {
+				writeError(w, http.StatusBadRequest, "template "+template+" requires a registered project")
+				return
+			}
+			scope = automation.ExecutionScopeProject
+		} else if target != nil {
+			sameWorkspace := origin != nil && sameWorkspacePath(origin.WorkspacePath, ws)
+			if !sameWorkspace {
+				scope = automation.ExecutionScopeProject
+			}
+		}
+		if scope == automation.ExecutionScopeProject && target != nil {
+			if target.PermissionMode != "" {
+				permMode = target.PermissionMode
+			} else if s.runtime.Config != nil {
+				permMode = s.runtime.Config.Permission.Mode
+			}
+			modelSel = target.Model.Clone()
+		}
 		if permMode == "" && s.runtime.Config != nil {
 			permMode = s.runtime.Config.Permission.Mode
 		}
@@ -106,6 +153,8 @@ func (s *Server) handleAutomations(w http.ResponseWriter, r *http.Request) {
 		opts := automation.CreateOptions{
 			Title:           req.Title,
 			Prompt:          req.Prompt,
+			ExecutionScope:  scope,
+			Template:        template,
 			Recurring:       req.Recurring,
 			DelayMinutes:    req.DelayMinutes,
 			IntervalUnit:    automation.ScheduleUnit(strings.TrimSpace(req.IntervalUnit)),
@@ -116,6 +165,7 @@ func (s *Server) handleAutomations(w http.ResponseWriter, r *http.Request) {
 			PermissionMode:  permMode,
 			ModelSelection:  modelSel,
 			WorkspacePath:   ws,
+			ProjectID:       projectID,
 			OriginSessionID: originSession,
 		}
 		auto, err := s.runtime.Scheduler.CreateAutomation(opts)
@@ -445,4 +495,91 @@ func writeAutomationError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
 	}
+}
+
+// projectTargetForWorkspace 把工作区路径解析成已登记项目；未登记返回 nil。
+func (s *Server) projectTargetForWorkspace(path string) *automation.ProjectTarget {
+	if s.projects == nil {
+		return nil
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	abs = filepath.Clean(abs)
+	list, err := s.projects.ListProjects()
+	if err != nil {
+		return nil
+	}
+	for _, item := range list {
+		if item == nil || strings.TrimSpace(item.Path) == "" {
+			continue
+		}
+		itemAbs, err := filepath.Abs(item.Path)
+		if err != nil {
+			itemAbs = item.Path
+		}
+		if filepath.Clean(itemAbs) == abs {
+			return projectTargetOf(item)
+		}
+	}
+	return nil
+}
+
+// projectTargetForID 按项目 ID 解析目标；未登记返回 nil。
+func (s *Server) projectTargetForID(projectID string) *automation.ProjectTarget {
+	if s.projects == nil {
+		return nil
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+	item, err := s.projects.GetProject(projectID)
+	if err != nil || item == nil {
+		return nil
+	}
+	return projectTargetOf(item)
+}
+
+func projectTargetOf(item *project.ProjectItem) *automation.ProjectTarget {
+	if item == nil || strings.TrimSpace(item.ID) == "" {
+		return nil
+	}
+	target := &automation.ProjectTarget{
+		ID:   strings.TrimSpace(item.ID),
+		Path: strings.TrimSpace(item.Path),
+	}
+	if item.Execution != nil {
+		target.PermissionMode = strings.TrimSpace(item.Execution.PermissionMode)
+		if strings.TrimSpace(item.Execution.ProviderID) != "" && strings.TrimSpace(item.Execution.ModelID) != "" {
+			target.Model = &automation.ModelSelection{
+				ProviderID:     strings.TrimSpace(item.Execution.ProviderID),
+				ModelID:        strings.TrimSpace(item.Execution.ModelID),
+				ReasoningLevel: strings.TrimSpace(item.Execution.ReasoningLevel),
+			}
+		}
+	}
+	return target
+}
+
+func sameWorkspacePath(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	absA, errA := filepath.Abs(a)
+	if errA != nil {
+		absA = a
+	}
+	absB, errB := filepath.Abs(b)
+	if errB != nil {
+		absB = b
+	}
+	return filepath.Clean(absA) == filepath.Clean(absB)
 }

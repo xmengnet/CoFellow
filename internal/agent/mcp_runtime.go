@@ -13,8 +13,14 @@ import (
 	"time"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/tools/mcp"
 )
+
+// mcpLog 记录 MCP 连接生命周期。设置页能看到的只有最终状态，
+// 失败原因与耗时只在连接协程里可得；不落日志时用户报「MCP 连不上」
+// 只能靠复现。
+var mcpLog = logging.New("adapters.mcp")
 
 // MCP 运行态管理。
 //
@@ -184,6 +190,185 @@ func (r *Runtime) ReloadMCPServers() {
 		return
 	}
 	go r.reloadMCPServers(context.Background(), servers, projectRoot)
+}
+
+// RefreshMCPToolsAsync 在回合边界重新探测已连接 server 的 tools/list。
+//
+// 配置没变但 server 端工具集变了（远端 MCP 升级、插件热更新了工具声明）时，
+// 旧实现只有手动「重连」才能看到新工具。回合边界做一次异步刷新，
+// 模型下一轮就能拿到最新工具面，不必重启应用。
+//
+// 不阻塞轮次：网络探测在后台协程完成；同一时刻只允许一次刷新。
+func (r *Runtime) RefreshMCPToolsAsync() {
+	if r == nil {
+		return
+	}
+	r.mcpMu.Lock()
+	if r.mcpClosed || r.mcpRefreshing || len(r.mcpClients) == 0 {
+		r.mcpMu.Unlock()
+		return
+	}
+	clients := make(map[string]*mcp.Client, len(r.mcpClients))
+	for name, client := range r.mcpClients {
+		clients[name] = client
+	}
+	r.mcpRefreshing = true
+	r.mcpMu.Unlock()
+
+	go func() {
+		defer func() {
+			r.mcpMu.Lock()
+			r.mcpRefreshing = false
+			r.mcpMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		r.refreshMCPTools(ctx, clients)
+	}()
+}
+
+// refreshMCPTools 并发探测各 server 的工具清单；单个失败不影响其它 server。
+func (r *Runtime) refreshMCPTools(ctx context.Context, clients map[string]*mcp.Client) {
+	type refreshResult struct {
+		name   string
+		client *mcp.Client
+		tools  []mcp.DiscoveredTool
+		err    error
+	}
+	results := make(chan refreshResult, len(clients))
+	sem := make(chan struct{}, mcpMountConcurrency)
+	var wg sync.WaitGroup
+	for name, client := range clients {
+		name, client := name, client
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			discovered, err := client.ListTools(ctx)
+			results <- refreshResult{name: name, client: client, tools: discovered, err: err}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	for res := range results {
+		if res.err != nil {
+			// 探测失败不改状态：连接本身还在，下一次回合边界会再试。
+			mcpLog.Warn("mcp.tools.refresh_failed", "MCP tools/list refresh failed", logging.Fields{
+				Status: "failed",
+				Context: map[string]any{
+					"server": res.name,
+					"error":  res.err.Error(),
+				},
+			})
+			continue
+		}
+		r.applyRefreshedMCPTools(res.name, res.client, res.tools)
+	}
+}
+
+// applyRefreshedMCPTools 把一次 tools/list 的结果差量写回注册表与状态快照。
+//
+// 先 Replace 再 Remove：刷新窗口内同名工具始终可用；只有真正消失的
+// 工具才会被摘掉，不会出现「先清空再补」的空档。
+func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, discovered []mcp.DiscoveredTool) {
+	if r.Registry == nil {
+		return
+	}
+	names := make([]string, 0, len(discovered))
+	seen := make(map[string]bool, len(discovered))
+	for _, dt := range discovered {
+		exposed := mcpExposedToolName(server, dt.Name)
+		if seen[exposed] {
+			continue
+		}
+		seen[exposed] = true
+		names = append(names, exposed)
+	}
+
+	r.mcpMu.Lock()
+	if r.mcpClients[server] != client {
+		r.mcpMu.Unlock()
+		return
+	}
+	old := append([]string(nil), r.mcpToolNames[server]...)
+	r.mcpMu.Unlock()
+
+	// 名字没变也要 Replace：工具描述/参数 schema 可能在 server 端改过，
+	// 下一轮请求必须拿到最新定义。只有名字集合变化才更新状态并通知 UI。
+	nameSetChanged := !sameStringSet(old, names)
+
+	for _, dt := range discovered {
+		exposed := mcpExposedToolName(server, dt.Name)
+		_ = r.Registry.Replace(mcp.NewToolAdapterAs(client, exposed, dt))
+	}
+	nextSet := make(map[string]bool, len(names))
+	for _, name := range names {
+		nextSet[name] = true
+	}
+	var removed []string
+	for _, name := range old {
+		if !nextSet[name] {
+			r.Registry.Remove(name)
+			removed = append(removed, name)
+		}
+	}
+	if !nameSetChanged {
+		return
+	}
+	oldSet := make(map[string]bool, len(old))
+	for _, name := range old {
+		oldSet[name] = true
+	}
+	var added []string
+	for _, name := range names {
+		if !oldSet[name] {
+			added = append(added, name)
+		}
+	}
+
+	r.mcpMu.Lock()
+	// 连接可能在探测期间被重连替换；不要用旧 client 的结果覆盖新快照。
+	if r.mcpClosed || r.mcpClients[server] != client {
+		r.mcpMu.Unlock()
+		return
+	}
+	r.mcpToolNames[server] = append([]string(nil), names...)
+	r.mcpStatuses[server] = MCPServerStatus{
+		Name:      server,
+		State:     MCPStateConnected,
+		ToolCount: len(names),
+		Tools:     append([]string(nil), names...),
+	}
+	r.mcpMu.Unlock()
+	r.notifyMCPStatus()
+	mcpLog.Info("mcp.tools.refreshed", "MCP tool list refreshed", logging.Fields{
+		Status: "completed",
+		Context: map[string]any{
+			"server":  server,
+			"added":   len(added),
+			"removed": len(removed),
+		},
+	})
+}
+
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, s := range a {
+		set[s] = true
+	}
+	for _, s := range b {
+		if !set[s] {
+			return false
+		}
+	}
+	return true
 }
 
 // ReconnectMCPServer 强制重连单个 server（设置页「重连」按钮）。
@@ -368,6 +553,13 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 
 	for res := range results {
 		if res.err != nil {
+			mcpLog.Error("mcp.server.failed", "MCP server failed to connect", res.err, logging.Fields{
+				Status: "failed",
+				Context: map[string]any{
+					"server":    res.name,
+					"transport": mcpTransport(res.cfg),
+				},
+			})
 			r.setMCPStatus(MCPServerStatus{Name: res.name, State: MCPStateFailed, Error: res.err.Error()})
 			r.notifyMCPStatus()
 			continue
@@ -398,6 +590,14 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			Tools:     append([]string(nil), names...),
 		}
 		r.mcpMu.Unlock()
+		mcpLog.Info("mcp.server.connected", "MCP server connected", logging.Fields{
+			Status: "completed",
+			Context: map[string]any{
+				"server":    res.name,
+				"transport": mcpTransport(res.cfg),
+				"toolCount": len(names),
+			},
+		})
 		r.notifyMCPStatus()
 	}
 }

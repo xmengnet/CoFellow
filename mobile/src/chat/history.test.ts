@@ -109,6 +109,52 @@ describe('buildHistory', () => {
     expect(rows[1].durationMs).toBe(5000);
   });
 
+  it('用户行带提问时间，助手行取最后一条 assistant 的完成时间', () => {
+    const rows = buildHistory([
+      { role: 'user', content: 'q', createdAt: '2026-11-30T10:00:00Z' },
+      { role: 'assistant', content: '第一步', createdAt: '2026-11-30T10:00:05Z', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
+      { role: 'tool', toolCallId: 'c1', content: 'out', createdAt: '2026-11-30T10:00:08Z' },
+      { role: 'assistant', content: '答', createdAt: '2026-11-30T10:00:12Z' },
+    ]);
+    expect(rows[0].createdAt).toBe('2026-11-30T10:00:00Z');
+    expect(rows[1].createdAt).toBe('2026-11-30T10:00:12Z');
+  });
+
+  it('助手行记录回合末尾下标（含工具结果），供分支复制到本轮结束', () => {
+    const rows = buildHistory([
+      user,
+      { role: 'assistant', content: '看看', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
+      { role: 'tool', toolCallId: 'c1', content: 'ok' },
+      { role: 'assistant', content: '答案' },
+      { role: 'user', content: '下一问' },
+    ]);
+    const turn = rows[1];
+    expect(turn.sourceIndex).toBe(1);
+    expect(turn.endIndex).toBe(3);
+    expect(rows[2].endIndex).toBeUndefined();
+  });
+
+  it('回合以工具结果收尾时，末尾下标落在工具消息上', () => {
+    const rows = buildHistory([
+      user,
+      { role: 'assistant', content: '查一下', toolCalls: [{ id: 'c1', name: 'Read', input: {} }] },
+      { role: 'tool', toolCallId: 'c1', content: '内容' },
+    ]);
+    expect(rows[1].endIndex).toBe(2);
+  });
+
+  it('迟到的旧工具结果不会推进新回合的末尾下标', () => {
+    const rows = buildHistory([
+      { role: 'user', content: 'q1' },
+      { role: 'assistant', content: 'a1', toolCalls: [{ id: 'c1', name: 'Bash', input: {} }] },
+      { role: 'user', content: 'q2' },
+      { role: 'assistant', content: 'a2' },
+      { role: 'tool', toolCallId: 'c1', content: 'late' },
+    ]);
+    expect(rows[1].endIndex).toBe(1);
+    expect(rows[3].endIndex).toBe(3);
+  });
+
   it('空的助手消息不生成空气泡', () => {
     const rows = buildHistory([{ role: 'assistant', content: '' }]);
     expect(rows).toHaveLength(0);
@@ -142,6 +188,61 @@ describe('buildHistory', () => {
     const rows = buildHistory([{ role: 'user', content: 'System Note 是什么？' }]);
     expect(rows).toHaveLength(1);
   });
+
+  it('纯附件用户消息不再被丢掉，图片/文件都带出', () => {
+    const rows = buildHistory([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            name: '设计稿.png',
+            mediaType: 'image/png',
+            dataUrl: 'data:image/png;base64,AAA',
+          },
+          { type: 'file', name: '规格.pdf', mediaType: 'application/pdf', uri: '/tmp/a.pdf' },
+        ],
+        displayText: '',
+      },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].text).toBe('');
+    expect(rows[0].attachments).toEqual([
+      {
+        kind: 'image',
+        name: '设计稿.png',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AAA',
+        uri: undefined,
+      },
+      {
+        kind: 'file',
+        name: '规格.pdf',
+        mimeType: 'application/pdf',
+        uri: '/tmp/a.pdf',
+      },
+    ]);
+  });
+
+  it('工具产出的 artifacts 回填到对应工具卡', () => {
+    const rows = buildHistory([
+      user,
+      {
+        role: 'assistant',
+        content: '看看',
+        toolCalls: [{ id: 'c1', name: 'browser', input: {} }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: 'screenshot saved',
+        artifacts: [{ id: 'a1', kind: 'image', name: 'shot.png', mime: 'image/png' }],
+      },
+    ]);
+    expect(rows[1].tools?.[0].artifacts).toEqual([
+      { id: 'a1', kind: 'image', name: 'shot.png', mime: 'image/png' },
+    ]);
+  });
 });
 
 describe('formatWorkDuration', () => {
@@ -150,5 +251,50 @@ describe('formatWorkDuration', () => {
     expect(formatWorkDuration(800)).toBe('不到 1 秒');
     expect(formatWorkDuration(5200)).toBe('5 秒');
     expect(formatWorkDuration(65000)).toBe('1 分 5 秒');
+  });
+});
+
+describe('buildHistory 多模态与产物', () => {
+  it('用户消息保留图片/文件附件，纯图片消息不丢弃', () => {
+    const rows = buildHistory([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '看这张' },
+          { type: 'image', dataUrl: 'data:image/png;base64,AAA', name: 'a.png' },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'image', dataUrl: 'data:image/png;base64,BBB' }],
+      },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].attachments?.[0]).toMatchObject({
+      kind: 'image',
+      dataUrl: 'data:image/png;base64,AAA',
+      name: 'a.png',
+    });
+    expect(rows[1].text).toBe('');
+    expect(rows[1].attachments).toHaveLength(1);
+  });
+
+  it('助手图片块挂到回合行；工具 artifacts 挂到 ToolView', () => {
+    const rows = buildHistory([
+      user,
+      {
+        role: 'assistant',
+        content: [{ type: 'image', dataUrl: 'data:image/png;base64,CCC' }],
+        toolCalls: [{ id: 'c1', name: 'browser', input: {} }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: 'ok',
+        artifacts: [{ id: 'a1', kind: 'image', name: 'shot.png' }],
+      },
+    ]);
+    expect(rows[1].images).toHaveLength(1);
+    expect(rows[1].tools?.[0].artifacts?.[0]).toMatchObject({ id: 'a1', name: 'shot.png' });
   });
 });

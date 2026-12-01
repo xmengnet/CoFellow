@@ -25,6 +25,15 @@ import (
 // RunnerFactory 按会话取/建 TurnRunner（每会话一个实例，见 Runtime.NewSessionRunner）。
 type RunnerFactory func(sessionID, workspacePath string) agentsession.TurnRunner
 
+// SubagentNotificationSource 提供后台子代理的完成通知。
+// 由 Runtime 在装配完成后注入（Service 不依赖 subagent 包）。
+type SubagentNotificationSource interface {
+	// DrainSubagentNotifications 取走并清空指定会话的通知。
+	DrainSubagentNotifications(sessionID string) []string
+	// HasPendingSubagentNotifications 报告是否还有未投递的通知。
+	HasPendingSubagentNotifications(sessionID string) bool
+}
+
 // Deps 是 Service 的构造依赖，由宿主（Runtime / 测试桩）注入。
 type Deps struct {
 	// Seats 运行态所有者（每会话一个 seat）。nil 时内部自建。
@@ -72,6 +81,14 @@ type Service struct {
 	mu   sync.Mutex
 	idem map[string]string            // 幂等键(sessionID\x00key) → submissionID
 	recs map[string]*submissionRecord // submissionID → 记录（完成即删）
+	// drainMu 串行化「轮次收尾 + 队列续发」与用户触发的 kickDrain。
+	// 没有它时，编辑解锁恰好落在 FinishTurn 与 OnFinished 之间，会在上一轮
+	// 的 UI 收尾回调之前起跑下一轮，导致 RunningSessionID 被旧轮清空。
+	drainMu sync.Mutex
+	// subagentNotes 是后台子代理完成通知来源，由 Runtime.SetTurnService 注入。
+	// wakeQueued 防止多个子代理同时完成时为同一会话重复提交唤醒轮次。
+	subagentNotes SubagentNotificationSource
+	wakeQueued    map[string]bool
 	// memSessions 是无 Store 模式下的进程内会话表（多轮历史可积累）。
 	memSessions map[string]*session.Session
 }
@@ -88,11 +105,20 @@ func New(deps Deps) *Service {
 		}
 	}
 	return &Service{
-		deps: deps,
-		hub:  newEventHub(),
-		idem: make(map[string]string),
-		recs: make(map[string]*submissionRecord),
+		deps:       deps,
+		hub:        newEventHub(),
+		idem:       make(map[string]string),
+		recs:       make(map[string]*submissionRecord),
+		wakeQueued: make(map[string]bool),
 	}
+}
+
+// SetSubagentNotifications 注入后台子代理完成通知来源。
+// 必须在服务开始接收子代理完成事件之前调用（Runtime.SetTurnService 里完成）。
+func (s *Service) SetSubagentNotifications(src SubagentNotificationSource) {
+	s.mu.Lock()
+	s.subagentNotes = src
+	s.mu.Unlock()
 }
 
 // Seats 暴露运行态注册表（宿主查询「谁在跑」用，与 UI 的 seat 视图同源）。
@@ -272,6 +298,9 @@ func (s *Service) pendingInteractions(sessionID string) []PendingInteraction {
 					RequestID: ctrl.CurrentAskRequestID(),
 					SessionID: sessionID,
 					Questions: questionPayloads(qs),
+				}
+				if deadline, ok := ctrl.PendingAskAutoResolveAt(); ok {
+					payload.AutoResolveAt = deadline.UnixMilli()
 				}
 				out = append(out, PendingInteraction{
 					Kind:      "question",

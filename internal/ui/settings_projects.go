@@ -176,7 +176,7 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 	visible := filterProjects(app.Projects, st.Query)
 	selected := st.selectedIn(visible)
 
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				display.Text(c,

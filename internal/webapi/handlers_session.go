@@ -1,11 +1,10 @@
 package webapi
 
 import (
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -13,8 +12,10 @@ import (
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/plugin"
 	"zcode-go/internal/project"
 	"zcode-go/internal/session"
+	"zcode-go/internal/skills"
 )
 
 // writeJSON 统一输出 JSON 格式响应
@@ -354,56 +355,41 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var content types.ModelMessageContent
+	text := req.Text
+	if startsComposerTrigger(text) {
+		var skillList []*skills.Skill
+		var pluginCommands []plugin.ProjectedCommand
+		if s.runtime != nil {
+			if registry := s.runtime.SkillRegistry(); registry != nil {
+				skillList = registry.List()
+			}
+			pluginCommands = s.runtime.PluginCommands()
+		}
+		expanded, expandErr := expandComposerPrompt(text, skillList, pluginCommands)
+		if expandErr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(expandErr, errComposerSkillDisabled) {
+				status = http.StatusConflict
+			}
+			writeError(w, status, expandErr.Error())
+			return
+		}
+		text = expanded
+	}
+
+	mentions := resolveComposerMentions(s.resolveRequestWorkspace(r), text)
+	content := buildComposerContent(text, req.Attachments, mentions)
+
 	displayText := req.Text
-
-	if len(req.Attachments) == 0 {
-		content = types.NewTextContent(req.Text)
-	} else {
-		// 构造多模态内容块，打通前端附件上传到模型对话的闭环
-		blocks := make([]types.ContentBlock, 0, len(req.Attachments)+1)
-		if strings.TrimSpace(req.Text) != "" {
-			blocks = append(blocks, types.ContentBlock{
-				Type: types.BlockText,
-				Text: req.Text,
-			})
-		}
+	if strings.TrimSpace(displayText) == "" {
+		names := make([]string, 0, len(req.Attachments)+len(mentions))
 		for _, a := range req.Attachments {
-			if strings.HasPrefix(strings.ToLower(a.MimeType), "image/") {
-				block := types.ContentBlock{
-					Type:      types.BlockImage,
-					MediaType: a.MimeType,
-					Name:      a.Name,
-					URI:       a.Path,
-				}
-				// 尝试读取本地图片嵌入 DataURL，便于模型多模态解析
-				if a.Path != "" {
-					if data, err := os.ReadFile(a.Path); err == nil && len(data) <= 4*1024*1024 {
-						block.DataURL = fmt.Sprintf("data:%s;base64,%s", a.MimeType, base64.StdEncoding.EncodeToString(data))
-					}
-				}
-				blocks = append(blocks, block)
-			} else {
-				blocks = append(blocks, types.ContentBlock{
-					Type:      types.BlockFile,
-					MediaType: a.MimeType,
-					Name:      a.Name,
-					URI:       a.Path,
-				})
-			}
+			names = append(names, a.Name)
 		}
-
-		if len(blocks) == 0 {
-			content = types.NewTextContent(req.Text)
-		} else {
-			content = types.ModelMessageContent{IsText: false, Blocks: blocks}
+		for _, m := range mentions {
+			names = append(names, m.Name)
 		}
-
-		if strings.TrimSpace(displayText) == "" {
-			names := make([]string, 0, len(req.Attachments))
-			for _, a := range req.Attachments {
-				names = append(names, a.Name)
-			}
+		if len(names) > 0 {
 			displayText = "[附件] " + strings.Join(names, ", ")
 		}
 	}
@@ -449,8 +435,14 @@ func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.service.Interrupt(id); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	// pauseQueue 由新客户端显式请求：手机有「排队消息」面板，Stop 时希望
+	// 连队列一起暂停；旧客户端不带该字段，保持只停当前轮，避免队列无人恢复。
+	var req struct {
+		PauseQueue bool `json:"pauseQueue"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !s.service.StopTurn(id, req.PauseQueue) {
+		writeError(w, http.StatusBadRequest, "当前没有正在执行的轮次")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"interrupted": true})

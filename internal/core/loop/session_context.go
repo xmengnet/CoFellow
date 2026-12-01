@@ -32,6 +32,8 @@ type sessionContextState struct {
 	instructionsPath string
 	// skills 是已公告的技能清单。
 	skills string
+	// replyLanguage 是已公告的回复语言；空串表示当前没有语言公告。
+	replyLanguage string
 	// recallChars 是已公告的召回正文长度；召回块只追加，取后缀即增量。
 	recallChars int
 }
@@ -89,13 +91,32 @@ func (s *sessionContextState) announcements(opts TurnLoopOptions, recalled, memo
 		s.skills = skills
 	}
 
-	// 4. 日期：跨天时宣告一次，不再写进 system。
+	// 4. 回复语言：只在值变化时公告；清空时明确撤销上一条公告。
+	// 文本放在尾部公告而不是 system，保持前缀稳定、prompt cache 可命中。
+	language := strings.TrimSpace(opts.ReplyLanguage)
+	if language != s.replyLanguage {
+		switch {
+		case language == "" && s.replyLanguage != "":
+			blocks = append(blocks, "[System Note: The reply language setting was cleared. Reply in the language the user writes in.]")
+		case language != "":
+			header := "[System Note: The reply language was updated; this replaces the earlier setting.]"
+			if !s.loaded {
+				header = "[System Note: The user has set the reply language for this session.]"
+			}
+			blocks = append(blocks, header+"\n\nAlways respond in "+language+
+				". Use "+language+" for all explanations, comments, and communications with the user. "+
+				"Technical terms and code identifiers should remain in their original form.")
+		}
+		s.replyLanguage = language
+	}
+
+	// 5. 日期：跨天时宣告一次，不再写进 system。
 	if date := now.Format("2006-01-02"); date != s.date {
 		blocks = append(blocks, "[System Note: The current date is "+date+".]")
 		s.date = date
 	}
 
-	// 5. 召回正文：只发新增的部分（累积块只追加）。
+	// 6. 召回正文：只发新增的部分（累积块只追加）。
 	if len(recalled) < s.recallChars {
 		// 记忆库被切换（recall.reset）后块从 0 重新累积。
 		s.recallChars = 0
@@ -122,6 +143,17 @@ func (s *sessionContextState) resetMemory() {
 	}
 	s.memorySection = ""
 	s.recallChars = 0
+}
+
+// resetReplyLanguage 让下一次 announcements 重新公告当前回复语言。
+//
+// 压缩会丢弃较早的尾部公告，语言设置若不再公告，模型可能忘记用户指定
+// 的语言（原版在 compaction 后也会重述最近一次语言公告）。
+func (s *sessionContextState) resetReplyLanguage() {
+	if s == nil {
+		return
+	}
+	s.replyLanguage = ""
 }
 
 // reset 丢弃全部已公告状态，下一次调用 announcements 会重新发全量。
