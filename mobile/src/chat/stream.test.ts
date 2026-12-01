@@ -46,6 +46,26 @@ describe('streamApplyEvent', () => {
     expect(s.phase).toBe('running');
   });
 
+  it('流式片段按到达顺序交错：正文 → 工具 → 正文', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '想' }));
+    s = streamApplyEvent(s, ev('text.delta', { text: '我先看看' }));
+    s = streamApplyEvent(s, ev('tool.start', { callId: 'c1', name: 'Bash', input: '{}' }));
+    s = streamApplyEvent(s, ev('tool.end', { callId: 'c1', name: 'Bash', output: 'ok' }));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '再想' }));
+    s = streamApplyEvent(s, ev('text.delta', { text: '答案' }));
+
+    const row = streamRows(s)[0];
+    expect(
+      row.parts?.map((part) => (part.kind === 'tool' ? `tool:${part.tool.callId}` : part.kind)),
+    ).toEqual(['reasoning', 'text', 'tool:c1', 'reasoning', 'text']);
+    // 最后一段正文是常驻答案，前面的正文落进过程旁白。
+    expect(row.text).toBe('答案');
+    expect(row.processText).toBe('我先看看');
+  });
+
   it('turn.finished 结算活动行，界面不再显示「生成中」', () => {
     resetSeq();
     let s = emptyStream();

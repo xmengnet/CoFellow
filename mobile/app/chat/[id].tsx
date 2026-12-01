@@ -81,7 +81,13 @@ import {
   tokenAt,
   type ComposerToken,
 } from '../../src/chat/composer-trigger';
-import { buildHistory, formatWorkDuration, type HistoryRow, type ToolView } from '../../src/chat/history';
+import {
+  buildHistory,
+  formatWorkDuration,
+  rowParts,
+  type HistoryRow,
+  type ToolView,
+} from '../../src/chat/history';
 import { buddyProjectIds, canonicalIds } from '../../src/chat/buddies';
 import { ArtifactStrip } from '../../src/chat/artifact-strip';
 import { BashCard } from '../../src/chat/bash-card';
@@ -96,6 +102,7 @@ import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
 import { ProjectSheet } from '../../src/chat/project-sheet';
 import { deriveTitle } from '../../src/chat/session-title';
+import { resolveWorkingStart, type WorkingStart } from '../../src/chat/working-start';
 import { formatMessageTime } from '../../src/chat/time';
 import { breakdownRows, formatTokenCount, sessionContextUsage } from '../../src/chat/context-usage';
 import {
@@ -124,6 +131,7 @@ import {
   streamApplyEvent,
   streamIsRunning,
   streamRows,
+  streamText,
   type StreamState,
 } from '../../src/chat/stream';
 import { useAppStore } from '../../src/store/app';
@@ -164,13 +172,24 @@ interface PendingUser {
 // 回前台先校准快照（running/lastSeq），再按 lastSeq 续订，避免「永远转圈」。
 
 export default function ChatScreen() {
-  const {
-    id,
-    projectId: initialProjectId,
-    initialUser,
-  } = useLocalSearchParams<{ id: string; projectId?: string; initialUser?: string }>();
-  // 「新建任务」进入时不创建会话：id='new' 是草稿态，首次发送才真正建会话。
-  const isDraft = id === 'new';
+  // 草稿页不需要额外的 initialUser 参数：转正后就地挂乐观气泡，不再走 replace。
+  const { id: routeId, projectId: initialProjectId } = useLocalSearchParams<{
+    id: string;
+    projectId?: string;
+  }>();
+  /**
+   * 草稿页首次发送后「原地转正」得到的真实会话 id。
+   *
+   * 为什么不 replace 到 /chat/<真实 id>：那会换掉整个页面实例——标题闪成「会话」、
+   * 重新拉一次快照、刚发出去的气泡消失一瞬，观感上就是「用户点了发送却新开了一页」。
+   * 现在草稿页自己记住 id，订阅/发送/标题全部就地接上，与 PC「同一条输入框直接开跑」一致。
+   */
+  const [promotedId, setPromotedId] = useState('');
+  /** 转正时先本地派生的标题：快照回来前标题栏也不闪。 */
+  const [promotedTitle, setPromotedTitle] = useState('');
+  const id = routeId === 'new' ? promotedId : routeId;
+  // 「新建任务」进入时不创建会话：没有 id 即草稿态，首次发送才真正建会话。
+  const isDraft = !id;
   const theme = useTheme();
   const client = useAppStore((s) => s.client);
   const projects = useAppStore((s) => s.projects);
@@ -179,11 +198,8 @@ export default function ChatScreen() {
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStream);
-  const [pendingUsers, setPendingUsers] = useState<PendingUser[]>(() =>
-    typeof initialUser === 'string' && initialUser
-      ? [{ key: 'initial', text: initialUser }]
-      : [],
-  );
+  // 乐观用户气泡：本地先挂、快照追上后按文字对账移除。
+  const [pendingUsers, setPendingUsers] = useState<PendingUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -210,6 +226,13 @@ export default function ChatScreen() {
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [steerUsers, setSteerUsers] = useState<{ key: string; text: string }[]>([]);
   const [steering, setSteering] = useState(false);
+  /**
+   * 运行中发送方式：与桌面「设置 → 常规 → 运行中发送方式」一致。
+   *
+   * 主按钮在运行中且输入非空时，点下去是「排队」还是「插话」由它决定；
+   * 手机不能自造语义，否则 PC 上选排队、手机上一点就插进当前轮次。
+   */
+  const [sendMode, setSendMode] = useState<'queue' | 'steer'>('queue');
   const [previewImage, setPreviewImage] = useState<{ uri: string; title: string } | null>(null);
   const [fileViewer, setFileViewer] = useState<{ path: string; tab: FileViewerTab } | null>(null);
   // 附件：先传 /api/attachments，拿到桌面返回的元数据，发送时整份带回 submit。
@@ -282,6 +305,26 @@ export default function ChatScreen() {
   /** 文本不变、光标仍在 token 内时复用 query，避免每次移动光标都重算。 */
   const composerSnapRef = useRef<{ text: string; token: ComposerToken } | null>(null);
   const listRef = useRef<FlatList<HistoryRow>>(null);
+  /**
+   * turn.started 的服务端时间（事件 at）与它所属的轮次。
+   *
+   * 「工作中 N 秒」优先用它再回落快照 turnStartedAt：整轮重放保留原值，
+   * 手机上打开 PC 早就在跑的任务时读数与桌面一致。
+   * 连轮次身份一起记：事件流断了没收本轮 turn.started 时，不能把上一轮的
+   * 时间当成这一轮的起点（那会让读数直接跳到上个任务的时长）。
+   */
+  const eventTurnStart = useRef<{ turnId: string | null; at?: string } | null>(null);
+  /** 本端已定下的工时起点：同一轮内复用，快照刷新不让计时回跳。 */
+  const workingStart = useRef<WorkingStart | null>(null);
+  /** 本端最近一次确认轮次收尾的时刻：挡住上一轮残留的起点。 */
+  const finishMark = useRef(0);
+  /**
+   * 草稿转正引起的那次 id 变化要跳过「换会话」清理。
+   *
+   * 清理逻辑是为切换会话准备的；本地转正不是换会话，清掉会把刚发出的
+   * 乐观气泡一起抹掉，看起来就像消息丢了。
+   */
+  const selfPromotion = useRef(false);
 
   /** updateStream 同步维护 ref：SSE 事件连续到达，不能等 React 提交后再读状态。 */
   const updateStream = useCallback((update: (prev: StreamState) => StreamState) => {
@@ -394,19 +437,21 @@ export default function ChatScreen() {
     void loadModels();
   }, [loadModels]);
 
-  // 草稿没有会话的权限/计划值，用桌面 /api/config 的默认值兜底。
+  // 草稿没有会话的权限/计划值，用桌面 /api/config 的默认值兜底；
+  // 运行中发送方式也一起读：主按钮点下去是排队还是插话必须与 PC 一致。
   useEffect(() => {
     if (!client) return;
     let alive = true;
     void client
-      .getPermissionDefaults()
+      .getComposerDefaults()
       .then((defaults) => {
         if (!alive) return;
         if (defaults.mode) setDefaultPermissionMode(defaults.mode);
         setDefaultPlanEnabled(defaults.planEnabled);
+        setSendMode(defaults.sendMode);
       })
       .catch(() => {
-        /* 读不到就回落到文档默认值：build + 计划开启 */
+        /* 读不到就回落到文档默认值：build + 计划开启 + 排队 */
       });
     return () => {
       alive = false;
@@ -497,6 +542,8 @@ export default function ChatScreen() {
       // 本轮实际用的模型可能与会话记录不同（桌面端热切换/旧 Runner）。
       // 芯片在运行中优先显示真实模型，避免「界面显示 A、请求发给 B」。
       if (ev.kind === 'turn.started') {
+        // 记下服务端盖章的发射时刻（连同轮次身份），供「工作中 N 秒」取真实起点。
+        eventTurnStart.current = { turnId: ev.turnId ?? null, at: ev.at };
         const payload = ev.payload;
         if (isRecord(payload)) {
           const providerId = typeof payload.providerId === 'string' ? payload.providerId : '';
@@ -506,7 +553,7 @@ export default function ChatScreen() {
       }
       updateStream((prev) => streamApplyEvent(prev, ev));
       if (ev.kind === 'text.delta') {
-        const preview = streamState.current.text.slice(-120);
+        const preview = streamText(streamState.current).slice(-120);
         if (preview) notificationActivity(id, '正在生成回复…', preview);
       }
       if (ev.kind === 'turn.finished') {
@@ -689,6 +736,28 @@ export default function ChatScreen() {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
+  /**
+   * promoteDraft 把草稿页原地转成真实会话页。
+   *
+   * 只换本页持有的 id，不 router.replace：换路由会销毁本实例，标题回到
+   * 「会话」、重新拉快照、乐观气泡消失再出现，用户看到的就是「点了发送却跳页」。
+   * 这里的顺序很讲究——先落 bubble，再切 id，避免 id 变化触发的清理把气泡抹掉。
+   */
+  const promoteDraft = (sessionId: string, firstUserText: string) => {
+    selfPromotion.current = true;
+    setPending([{ key: 'initial', text: firstUserText }]);
+    // 转正后的首屏不该再走「正在加载会话」：本地已有气泡，快照随后补齐。
+    setLoading(false);
+    setPromotedId(sessionId);
+    // 路由参数也改成真实 id：页面被系统恢复/重建时仍然是这个会话，而不是一张草稿。
+    // setParams 只更新参数、不重建实例，所以不会闪 loading。
+    try {
+      router.setParams({ id: sessionId });
+    } catch {
+      /* 路由尚未挂载时忽略：本地 state 已经接管 */
+    }
+  };
+
   /** 同步 TextInput 的受控值、光标与触发状态；发送/回滚都走这里。 */
   const setDraftText = (text: string) => {
     setDraft(text);
@@ -703,8 +772,8 @@ export default function ChatScreen() {
   const send = async () => {
     const text = draft.trim();
     const files = attachments;
-    if ((!text && files.length === 0) || sending || uploading || contextBusy || !client || !id)
-      return;
+    // 草稿态还没有会话 id（id 为空串），不能用 !id 判死；只看客户端是否就绪。
+    if ((!text && files.length === 0) || sending || uploading || contextBusy || !client) return;
 
     // 手输的本地命令也走本地动作：服务端会把 /clear、/compact 当成 app command
     // 直接 400，不能把原文提交出去。未知名称仍按普通文本/插件命令发送。
@@ -736,8 +805,9 @@ export default function ChatScreen() {
     // 草稿态：首次发送才真正创建会话（取消/返回不会在桌面留下空会话）。
     if (isDraft) {
       try {
+        const title = deriveTitle(text || files[0]?.name || '新任务');
         const sess = await client.createSession(
-          deriveTitle(text || files[0]?.name || '新任务'),
+          title,
           undefined,
           draftProjectId || undefined,
         );
@@ -749,10 +819,11 @@ export default function ChatScreen() {
         // 保证与芯片显示一致；不选就沿用桌面默认时这里写的就是同一个值。
         await client.updateSession(sess.id, { permissionMode, planEnabled });
         await client.submit(sess.id, text, undefined, files);
-        router.replace({
-          pathname: '/chat/[id]',
-          params: { id: sess.id, initialUser: display },
-        });
+        // 原地转正：先落下标题与 id，再把刚发的内容作为乐观气泡接管，
+        // 不 replace 页面——不做替换就不会闪 loading、不会重置滚动位置。
+        setPromotedTitle(title);
+        setSending(false);
+        promoteDraft(sess.id, display);
       } catch (e) {
         setDraftText(text);
         setAttachments(files);
@@ -891,17 +962,34 @@ export default function ChatScreen() {
 
   const running = streamIsRunning(stream, Boolean(snap?.running), snap?.lastTurnId);
 
-  // 运行中每秒钟更新一次「工作中 N 秒」。
+  // 「工作中 N 秒」的起点取服务端的真实轮次起跑时刻，不是本端进入页面的时刻：
+  // PC 上已经跑了两分钟，手机点进来不该从 0 重新数。
   useEffect(() => {
     if (!running) {
+      // 收尾要记住「本端确认到这一轮结束」，下一轮的起点不能早于它。
+      finishMark.current = Date.now();
+      workingStart.current = null;
       setElapsedMs(0);
       return;
     }
-    const started = Date.now();
-    setElapsedMs(0);
-    const timer = setInterval(() => setElapsedMs(Date.now() - started), 1000);
+    const event = eventTurnStart.current;
+    const start = resolveWorkingStart({
+      turnId: stream.turnId,
+      // 只有轮次身份对得上才是这一轮的起点；对不上（事件流断了）就当没收过。
+      eventStartedAt:
+        event && (event.turnId === null || event.turnId === stream.turnId) ? event.at : undefined,
+      snapshotStartedAt: snap?.turnStartedAt,
+      previous: workingStart.current,
+      lastFinished: finishMark.current,
+      now: Date.now(),
+    });
+    workingStart.current = start;
+    setElapsedMs(Math.max(0, Date.now() - start.at));
+    const timer = setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - start.at));
+    }, 1000);
     return () => clearInterval(timer);
-  }, [running, stream.turnId]);
+  }, [running, stream.turnId, snap?.turnStartedAt, snap?.running, snap?.lastTurnId]);
 
   // 流式跟底：Markdown/表格/代码块的高度变化不一定让 FlatList 触发
   // onContentSizeChange；用户贴底时每 80ms 补一次 scrollToEnd。
@@ -912,7 +1000,7 @@ export default function ChatScreen() {
       followTimer.current = null;
       if (stick.current) listRef.current?.scrollToEnd({ animated: false });
     }, 80);
-  }, [running, stream.text, stream.reasoning, stream.tools]);
+  }, [running, stream.parts]);
 
   useEffect(
     () => () => {
@@ -1148,6 +1236,9 @@ export default function ChatScreen() {
     streamState.current = next;
     setStream(next);
     settleBase.current = 0;
+    // 旧事件已失效：工时起点与事件时间一并作废，否则重试后会被旧起点撑大读数。
+    eventTurnStart.current = null;
+    workingStart.current = null;
   }, []);
 
   const copyRow = useCallback((row: HistoryRow) => {
@@ -1357,6 +1448,18 @@ export default function ChatScreen() {
 
   // 换会话时清空触发状态，别把上一个任务的 token 带过去。
   useEffect(() => {
+    if (selfPromotion.current) {
+      // 草稿 → 真实会话是同一页内的延续：输入框已清空、气泡刚挂上，
+      // 这里再清一遍会把乐观气泡抹掉。只重置触发/查看器状态。
+      selfPromotion.current = false;
+      composerSnapRef.current = null;
+      composerTextRef.current = '';
+      composerCaretRef.current = 0;
+      setComposerToken(null);
+      setComposerDismissed('');
+      setSelectionOverride(null);
+      return;
+    }
     composerSnapRef.current = null;
     composerTextRef.current = '';
     composerCaretRef.current = 0;
@@ -1372,6 +1475,10 @@ export default function ChatScreen() {
     setDraftText('');
     setAttachments([]);
     setPending([]);
+    // 工时起点属于旧会话的轮次，换会话必须一并作废。
+    eventTurnStart.current = null;
+    workingStart.current = null;
+    finishMark.current = 0;
   }, [id]);
 
   const composerDismissedSignature =
@@ -1636,7 +1743,7 @@ export default function ChatScreen() {
     applyComposerResult(result.text, result.caret);
   };
 
-  if (!id) return null;
+  // 草稿（id 为空）同样要渲染：整页是「新任务」输入框，不能因为没会话就直接 return。
 
   if (loading && !snap && !isDraft) {
     return (
@@ -1674,6 +1781,38 @@ export default function ChatScreen() {
       queue?.paused,
   );
 
+  // 输入区主按钮的语义（与桌面「运行中发送方式」同口径）：
+  //   空闲                → 发送
+  //   运行中且输入为空     → 停止
+  //   运行中且有输入      → 排队 vs 插话由桌面配置决定（sendMode）
+  // 带附件时不走插话：插话接口只收文本，附件会丢（steerNow 内部也按排队兜底）。
+  // 顶栏不再放停止键：停止只留在这一个主按钮上，窄屏也不会把发送键挤出屏幕。
+  const hasComposerInput = Boolean(draft.trim()) || attachments.length > 0;
+  const canSendNow = hasComposerInput && !sending && !uploading && contextBusy === null;
+  const primaryAction: 'send' | 'stop' | 'steer' =
+    running && !hasComposerInput
+      ? 'stop'
+      : running && sendMode === 'steer' && attachments.length === 0
+        ? 'steer'
+        : 'send';
+  const primaryActionLabel =
+    primaryAction === 'stop'
+      ? '停止'
+      : primaryAction === 'steer'
+        ? '插话（立即注入当前轮次）'
+        : running
+          ? '发送（本轮结束后自动发送）'
+          : '发送';
+  // 运行中用「发送/插话」主按钮时，长按仍可停止：极简单按钮不能牺牲「边跑边能停」。
+  const canStopByLongPress = primaryAction !== 'stop' && running;
+  // 主按钮何时不可点：发送看输入与在途请求；插话额外看 steering；停止只看会话级忙碌。
+  const primaryDisabled =
+    primaryAction === 'send'
+      ? !canSendNow
+      : primaryAction === 'steer'
+        ? steering || contextBusy !== null
+        : contextBusy !== null;
+
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.layout }]} edges={['top', 'bottom']}>
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
@@ -1681,9 +1820,11 @@ export default function ChatScreen() {
           <ArrowLeft color={theme.text} size={22} />
         </Pressable>
         <Text numberOfLines={1} style={[styles.title, { color: theme.text }]}>
-          {isDraft
-            ? '新任务'
-            : displayTitle(snap?.session?.title ?? '会话', snap?.session?.projectId)}
+          {/* 转正后标题用本地派生的首条输入兜底：快照回来前标题栏也不闪成「会话」。 */}
+          {displayTitle(
+            snap?.session?.title || promotedTitle || (isDraft ? '新任务' : '会话'),
+            snap?.session?.projectId ?? (draftProjectId || undefined),
+          )}
         </Text>
         {!isDraft ? (
           <Pressable
@@ -1692,11 +1833,6 @@ export default function ChatScreen() {
             style={styles.iconButton}
           >
             <GitGraph color={theme.textSecondary} size={19} />
-          </Pressable>
-        ) : null}
-        {running ? (
-          <Pressable accessibilityLabel="停止" onPress={() => void interrupt()} style={styles.iconButton}>
-            <Square color={theme.text} size={18} />
           </Pressable>
         ) : (
           <View style={{ width: 44 }} />
@@ -2043,7 +2179,7 @@ export default function ChatScreen() {
               style={[styles.composerInput, { color: theme.text }]}
             />
 
-            {/* 底部工具栏：左侧 ＋/审批权限，右侧 上下文/模型/发送（桌面同款） */}
+            {/* 底部工具栏：左侧 ＋/审批权限，右侧 上下文/模型/主按钮（桌面同款） */}
             <View style={styles.composerToolbar}>
               <Pressable
                 accessibilityLabel="添加附件"
@@ -2115,55 +2251,32 @@ export default function ChatScreen() {
                 <ChevronDown color={theme.textTertiary} size={12} />
               </Pressable>
 
-              {running && draft.trim() && attachments.length === 0 ? (
-                <Pressable
-                  accessibilityLabel="插话"
-                  onPress={() => void steerNow()}
-                  disabled={steering || contextBusy !== null}
-                  style={({ pressed }) => [
-                    styles.steerChip,
-                    {
-                      borderColor: theme.warning,
-                      backgroundColor: theme.fillSecondary,
-                      opacity: steering || contextBusy ? 0.4 : pressed ? 0.7 : 1,
-                    },
-                  ]}
-                >
-                  {steering ? (
-                    <ActivityIndicator size="small" color={theme.warning} />
-                  ) : (
-                    <Zap color={theme.warning} size={12} />
-                  )}
-                  <Text style={{ color: theme.warning, fontSize: 12 }}>插话</Text>
-                </Pressable>
-              ) : null}
-
+              {/* 主按钮：空闲=发送，运行中=停止，运行中有输入=按「运行中发送方式」发送/插话 */}
               <Pressable
-                accessibilityLabel="发送"
-                onPress={() => void send()}
-                disabled={
-                  (!draft.trim() && attachments.length === 0) ||
-                  sending ||
-                  uploading ||
-                  contextBusy !== null
-                }
+                accessibilityLabel={primaryActionLabel}
+                accessibilityHint={canStopByLongPress ? '长按可停止当前轮次' : undefined}
+                onPress={() => {
+                  if (primaryAction === 'stop') void interrupt();
+                  else if (primaryAction === 'steer') void steerNow();
+                  else void send();
+                }}
+                onLongPress={canStopByLongPress ? () => void interrupt() : undefined}
+                disabled={primaryDisabled}
                 style={({ pressed }) => [
-                  styles.sendButton,
+                  styles.primaryButton,
                   {
-                    backgroundColor: theme.primary,
-                    opacity:
-                      (!draft.trim() && attachments.length === 0) ||
-                      sending ||
-                      uploading ||
-                      contextBusy
-                        ? 0.35
-                        : pressed
-                          ? 0.8
-                          : 1,
+                    backgroundColor: primaryAction === 'stop' ? theme.error : theme.primary,
+                    opacity: primaryDisabled ? 0.35 : pressed ? 0.8 : 1,
                   },
                 ]}
               >
-                <Send color={theme.onPrimary} size={17} />
+                {primaryAction === 'stop' ? (
+                  <Square color={theme.onPrimary} size={14} />
+                ) : primaryAction === 'steer' ? (
+                  <Zap color={theme.onPrimary} size={17} />
+                ) : (
+                  <Send color={theme.onPrimary} size={17} />
+                )}
               </Pressable>
             </View>
           </View>
@@ -2659,7 +2772,18 @@ function HighlightedPromptText({
     if (!row.streaming) setFoldOpen(false);
   }, [row.streaming]);
 
-  const hasProcess = Boolean(row.reasoning || row.processText || row.tools?.length);
+  // 片段按真实到达顺序（思考 / 旁白 / 工具卡交错）；最后一段正文是常驻答案，
+  // 画在折叠区外，其余片段留在折叠区里，顺序不再被重排成「思考在上工具在下」。
+  const parts = rowParts(row);
+  let answerIndex = -1;
+  parts.forEach((part, index) => {
+    if (part.kind === 'text') answerIndex = index;
+  });
+  const processParts = answerIndex >= 0 ? parts.filter((_, index) => index !== answerIndex) : parts;
+  const answerPart = answerIndex >= 0 ? parts[answerIndex] : null;
+  const answer = answerPart && answerPart.kind === 'text' ? answerPart.text : '';
+
+  const hasProcess = processParts.length > 0;
   const duration = formatWorkDuration(row.durationMs);
   const liveDuration = formatWorkDuration(liveElapsedMs) || '不到 1 秒';
   const label = row.streaming
@@ -2684,25 +2808,29 @@ function HighlightedPromptText({
 
       {hasProcess && foldOpen ? (
         <View style={[styles.foldBody, { borderLeftColor: theme.border }]}>
-          {row.reasoning ? <ReasoningBlock text={row.reasoning} theme={theme} /> : null}
-          {row.processText ? <Markdown text={row.processText} theme={theme} /> : null}
-          {(row.tools ?? []).map((tool) => (
-            <ToolCard
-              key={tool.callId}
-              tool={tool}
-              theme={theme}
-              sessionId={sessionId}
-              onPreviewImage={onPreviewImage}
-              onOpenFile={onOpenFile}
-            />
-          ))}
+          {processParts.map((part, index) =>
+            part.kind === 'reasoning' ? (
+              <ReasoningBlock key={`r${index}`} text={part.text} theme={theme} />
+            ) : part.kind === 'text' ? (
+              <Markdown key={`t${index}`} text={part.text} theme={theme} />
+            ) : (
+              <ToolCard
+                key={`tool-${part.tool.callId}`}
+                tool={part.tool}
+                theme={theme}
+                sessionId={sessionId}
+                onPreviewImage={onPreviewImage}
+                onOpenFile={onOpenFile}
+              />
+            ),
+          )}
         </View>
       ) : null}
 
       {row.images?.length ? (
         <MessageImages images={row.images} theme={theme} onPreview={onPreviewImage} />
       ) : null}
-      {row.text ? <Markdown text={row.text} theme={theme} /> : null}
+      {answer ? <Markdown text={answer} theme={theme} /> : null}
 
       {row.sourceIndex != null ? (
         <View style={[styles.actions, styles.actionsLeft]}>
@@ -3553,16 +3681,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+    // 模型名可长可短：窄屏上先压它，而不是把主按钮挤出屏幕。
+    flexShrink: 1,
     maxWidth: 150,
   },
-  steerChip: {
-    flexDirection: 'row',
+  // 主按钮是输入区唯一「不可被挤压」的元素：flexShrink:0 + 固定 34px。
+  // 运行中它承载停止/发送/插话三种语义（见 primaryAction），所以不能再有
+  // 旁边的独立「插话」胶囊——那个胶囊正是把发送键挤出屏幕的原因。
+  primaryButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
-    gap: 4,
-    height: 30,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   composerInput: {
     minHeight: 44,
@@ -3591,7 +3723,6 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingVertical: 6,
   },
-  sendButton: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   contextHead: { flexDirection: 'row', alignItems: 'center' },
   contextTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
   contextRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

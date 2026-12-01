@@ -30,6 +30,18 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
+// sessionListEntry 是列表项：落盘元数据 + 进程内实时活动。
+//
+// 活动字段不塞进 session.SessionMeta：那是会写回磁盘的元数据，运行态/待确认
+// 落盘会在异常退出后留下假状态。手机/Web 只是把它们当同一份 JSON 读。
+type sessionListEntry struct {
+	session.SessionMeta
+	// Running 表示该会话此刻有轮次在跑（手机列表画转圈）。
+	Running bool `json:"running,omitempty"`
+	// AwaitingInteraction 表示该会话在等用户审批/回答（手机列表画待确认）。
+	AwaitingInteraction bool `json:"awaitingInteraction,omitempty"`
+}
+
 // handleSessions 处理会话列表与创建
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -68,9 +80,28 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			list = filtered
 		}
 
+		// 拼上实时活动：手机端按秒轮询列表，靠它画「运行中 / 待确认」。
+		// 信号只来自进程内（seat + 交互请求表），与桌面侧栏的判断同源。
+		entries := make([]sessionListEntry, len(list))
+		index := make(map[string]int, len(list))
+		ids := make([]string, len(list))
+		for i, m := range list {
+			entries[i] = sessionListEntry{SessionMeta: m}
+			index[m.ID] = i
+			ids[i] = m.ID
+		}
+		if s.service != nil {
+			for id, act := range s.service.Activities(ids) {
+				if i, ok := index[id]; ok {
+					entries[i].Running = act.Running
+					entries[i].AwaitingInteraction = act.AwaitingInteraction
+				}
+			}
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
-			"sessions": list,
-			"count":    len(list),
+			"sessions": entries,
+			"count":    len(entries),
 		})
 
 	case http.MethodPost:

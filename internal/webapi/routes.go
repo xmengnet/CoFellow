@@ -133,6 +133,9 @@ func (s *Server) registerRoutes() {
 	// 伙伴（主助手）：Profile、主会话消息、身份文件与生命周期
 	if s.buddies != nil {
 		s.mux.HandleFunc("/api/buddies", s.handleBuddies)
+		// 预设头像清单必须显式注册整条路径：否则会落到 /api/buddies/ 的
+		// {id} 兜底分支，被当成 id 为 "avatar-presets" 的伙伴查询。
+		s.mux.HandleFunc("/api/buddies/avatar-presets", s.handleBuddyAvatarPresets)
 		s.mux.HandleFunc("/api/buddies/", s.handleBuddyByID)
 	}
 

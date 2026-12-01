@@ -662,3 +662,43 @@ func TestSubmitResultTurnIDMatchesEvent(t *testing.T) {
 		t.Fatalf("turn id mismatch: submit=%q started=%q finished=%q", res.TurnID, started, finished)
 	}
 }
+
+// TestSnapshotCarriesTurnStartedAt 锁定快照里的轮次起跑时刻。
+//
+// 手机端「工作中 N 秒」必须读这个绝对起点，否则「进会话才开始数」——
+// 桌面已经跑了两分钟，手机点进去却显示 3 秒。
+func TestSnapshotCarriesTurnStartedAt(t *testing.T) {
+	runner := &stubRunner{gate: make(chan struct{})}
+	svc := newTestService(runner)
+
+	if _, err := svc.Submit(context.Background(), newSub("sess_a", "hi")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitStart(t, runner, 1)
+
+	snap, err := svc.Snapshot("sess_a")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if !snap.Running || snap.TurnStartedAt.IsZero() {
+		t.Fatalf("running snapshot must carry a turn start time, got running=%v at=%v",
+			snap.Running, snap.TurnStartedAt)
+	}
+
+	close(runner.gate)
+	// 等收尾：running 与起跑时刻必须一起清掉，否则空闲页会显示一直在跑。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err = svc.Snapshot("sess_a")
+		if err == nil && !snap.Running {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if snap.Running {
+		t.Fatal("snapshot must report idle after the turn finishes")
+	}
+	if !snap.TurnStartedAt.IsZero() {
+		t.Fatalf("idle snapshot must not carry a start time, got %v", snap.TurnStartedAt)
+	}
+}

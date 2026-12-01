@@ -20,6 +20,13 @@ export interface SessionMeta {
   archived?: boolean;
   messageCount: number;
   updatedAt: string;
+  /**
+   * running / awaitingInteraction 不是落盘字段，而是列表接口拼上的实时活动
+   * （与桌面侧栏同源：seat 状态 + 交互请求表）。只在进程内有效；
+   * 旧桌面不返回时按 false 处理。
+   */
+  running?: boolean;
+  awaitingInteraction?: boolean;
   providerId?: string;
   modelId?: string;
   reasoningLevel?: string;
@@ -63,6 +70,36 @@ export interface BuddyUpdate {
   description?: string;
   avatar?: string;
   status?: 'active' | 'paused';
+}
+
+/**
+ * BuddyCreateInput 是新建伙伴的完整入参（POST /api/buddies）。
+ *
+ * 只有 name 必填：头像留空由桌面落 DefaultAvatar，模型三件套留空表示
+ * 这位伙伴的主会话跟随全局默认模型（与桌面创建弹窗同一口径）。
+ */
+export interface BuddyCreateInput {
+  name: string;
+  description?: string;
+  avatar?: string;
+  providerId?: string;
+  modelId?: string;
+  reasoningLevel?: string;
+}
+
+/** 预设头像（GET /api/buddies/avatar-presets 的一项）。 */
+export interface AvatarPreset {
+  /** "agent:<shape>:<color>"，BuddyAvatar 按它画矢量头像。 */
+  token: string;
+  shape: number;
+  color: number;
+}
+
+export interface AvatarPresetsResponse {
+  presets: AvatarPreset[] | null;
+  /** 桌面默认头像 token（创建页的初始选中项）。 */
+  default: string;
+  count: number;
 }
 
 // BuddyFiles 是伙伴身份槽位，与 GET/PUT /api/buddies/{id}/files 契约一致。
@@ -253,6 +290,14 @@ export interface Snapshot {
   lastTurnId?: string;
   lastSeq?: number;
   running?: boolean;
+  /**
+   * turnStartedAt 是当前轮次的真实起跑时刻（桌面 seat 记录的绝对时间）。
+   *
+   * 「工作中 N 秒」必须以它为准，不能从「我这次进入页面的时刻」起算：
+   * 桌面已经跑了两分钟，手机点进去还是从 0 数，看起来像刚开始。
+   * 空闲时服务端不返回该字段。
+   */
+  turnStartedAt?: string;
 }
 
 /** CompactContextResult 是手动压缩的回执：快照 + 压缩前后 token。 */

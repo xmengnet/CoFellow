@@ -67,6 +67,27 @@ type ModelClient interface {
 	Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*ModelStepResponse, error)
 }
 
+// abnormalFinishReason 判断 finish_reason 是否表示「本轮输出不可用/不完整」。
+//
+// 只认明确的失败语义：各家中转还会自创取值（stop / end_turn / normal…），
+// 未知词一律按正常收尾，免得把兼容端点误判成本轮失败。length/max_tokens
+// 属于「被截断但有内容」，保持既有行为（正常收尾）。content_filter 只在
+// 没有产出任何正文时才算失败——兼容层有时给出完整回答也带这个值。
+func abnormalFinishReason(resp *ModelStepResponse) string {
+	if resp == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(resp.FinishReason)) {
+	case "error", "refusal":
+		return resp.FinishReason
+	case "content_filter":
+		if strings.TrimSpace(resp.Text) == "" {
+			return resp.FinishReason
+		}
+	}
+	return ""
+}
+
 // MemoryRetriever 记忆检索器解耦接口
 type MemoryRetriever interface {
 	Recall(ctx context.Context, query string) (string, []string, error)
@@ -1519,6 +1540,45 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				},
 			})
 			return history, fmt.Errorf("model chat failed: %w", interruptErr(err))
+		}
+		// 2xx 但上游用失败语义收尾（finish_reason=error / content_filter / refusal）：
+		// 即使已经收到半轮思考或正文，也不能当成功轮次结束。曾经的现场是网关把
+		// 超过生成时限的流补了一个 finish_reason=error，界面上只留下「已工作
+		// 7 分 54 秒」和半截思考、没有任何错误卡片，用户看起来像卡死。
+		if resp != nil {
+			if reason := abnormalFinishReason(resp); reason != "" {
+				_ = l.machine.Transition(machine.PhaseError)
+				// 半轮输出仍进历史：与网络中断路径一致，用户能看到模型想到/写到了哪里。
+				if resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0 {
+					assistantMsg := types.ModelMessage{
+						Role:       types.RoleAssistant,
+						Content:    types.NewTextContent(resp.Text),
+						ToolCalls:  resp.ToolCalls,
+						Reasoning:  resp.Reasoning,
+						DurationMs: time.Since(turnStart).Milliseconds(),
+						CreatedAt:  time.Now(),
+					}
+					history = append(history, assistantMsg)
+					l.noteAdded(assistantMsg)
+				}
+				abortErr := &types.StreamAbortError{ProviderID: providerID, FinishReason: resp.FinishReason}
+				loopLog.Log(logging.LevelWarn, "model.response.aborted", "Model stream ended with a failed finish reason", abortErr, logging.Fields{
+					SessionID: tools.SessionFromContext(ctx),
+					TurnID:    turnID,
+					Status:    "failed",
+					Duration:  stepDuration,
+					Context: map[string]any{
+						"providerId":   providerID,
+						"modelId":      modelID,
+						"step":         stepCount,
+						"finishReason": resp.FinishReason,
+						"textChars":    len(resp.Text),
+						"reasonChars":  len(resp.Reasoning),
+						"toolCalls":    len(resp.ToolCalls),
+					},
+				})
+				return history, abortErr
+			}
 		}
 		// 2xx 但没有正文、工具调用和 usage：供应商可能返回了空 choices，
 		// 或把错误写进了一个当前协议不认识的字段。不能把它当成功收尾，

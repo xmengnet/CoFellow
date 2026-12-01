@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -69,6 +71,32 @@ fun ensureResidentChannel(ctx: Context) {
 }
 
 /**
+ * 通知头图（彩色应用图标）的位图缓存。
+ *
+ * 只设置 smallIcon 时，HyperOS 超级岛会把小图标当遮罩画在浅色圆底上；旧版
+ * 小图标是一块实心圆角方块（从图标深色底板误提取的剪影），岛头像就显示成
+ * 「浅蓝圆底 + 深色方块」。补上 largeIcon 后：大通知展示彩色图标，岛的展开
+ * 形态也有可用的头图。位图按图标尺寸缓存，状态刷新不会反复解码。
+ */
+private var cachedAppIcon: Bitmap? = null
+
+private fun appIconBitmap(ctx: Context): Bitmap? {
+  cachedAppIcon?.let { return it }
+  return try {
+    val drawable = ctx.packageManager.getApplicationIcon(ctx.packageName)
+    val side = (96 * ctx.resources.displayMetrics.density).toInt().coerceIn(96, 512)
+    val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    drawable.setBounds(0, 0, side, side)
+    drawable.draw(canvas)
+    cachedAppIcon = bitmap
+    bitmap
+  } catch (_: Throwable) {
+    null
+  }
+}
+
+/**
  * 构建唯一的那条常驻通知。
  *
  * 提升请求与胶囊短文本在 API < 36 只写入无害 extras（NotificationCompat
@@ -92,6 +120,7 @@ fun buildResidentNotification(ctx: Context, state: ResidentState): Notification 
 
   val builder = NotificationCompat.Builder(ctx, RESIDENT_CHANNEL_ID)
     .setSmallIcon(R.drawable.ic_notification)
+    .setLargeIcon(appIconBitmap(ctx))
     .setContentTitle(state.title)
     .setContentText(state.body)
     .setOngoing(true)

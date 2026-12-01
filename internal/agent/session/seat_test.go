@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"zcode-go/internal/core/types"
 )
@@ -482,5 +483,59 @@ func TestSeatPauseBlocksNextQueued(t *testing.T) {
 	seat.Resume()
 	if _, _, ok := seat.NextQueued(); !ok {
 		t.Fatal("resumed queue should hand out the head")
+	}
+}
+
+// TestSeatStartedAt 锁定轮次起跑时刻的生命周期。
+//
+// 手机/Web 的「工作中 N 秒」用它当绝对起点；若这里出错（例如队列项
+// 按取出时刻而不是提交时刻记），手机进入会话看到的读数和桌面就对不上。
+func TestSeatStartedAt(t *testing.T) {
+	seat := NewSeat("sess_a")
+	if !seat.StartedAt().IsZero() {
+		t.Fatal("idle seat must not report a started-at time")
+	}
+
+	in := newSubmission("sess_a")
+	submitted := time.Now().Add(-90 * time.Second)
+	in.SubmittedAt = submitted
+	turnID, err := seat.Submit(in)
+	if err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	if got := seat.StartedAt(); !got.Equal(submitted) {
+		t.Fatalf("StartedAt = %v, want the submission time %v", got, submitted)
+	}
+
+	// 收尾后清零：空闲时快照不该再报一个「起跑中」的时间点。
+	if !seat.FinishTurn(turnID) {
+		t.Fatal("FinishTurn with the current turn id should succeed")
+	}
+	if !seat.StartedAt().IsZero() {
+		t.Fatal("StartedAt must be cleared once the turn finishes")
+	}
+}
+
+// TestSeatStartedAtQueuedSubmission 验证续发按队列项自己的提交时刻起算。
+//
+// 排队 30 秒后才开跑的消息，工时应该从它自己提交那刻算：用户看到的是
+// 「我那条消息什么时候发的」，而不是「队列什么时候轮到它」。
+func TestSeatStartedAtQueuedSubmission(t *testing.T) {
+	seat := NewSeat("sess_a")
+	first, _ := seat.Submit(newSubmission("sess_a"))
+
+	queued := newSubmission("sess_a")
+	queuedAt := time.Now().Add(-30 * time.Second)
+	queued.SubmittedAt = queuedAt
+	if _, err := seat.Submit(queued); err != nil {
+		t.Fatalf("queueing should not fail: %v", err)
+	}
+
+	seat.FinishTurn(first)
+	if _, _, ok := seat.NextQueued(); !ok {
+		t.Fatal("NextQueued should return the queued submission")
+	}
+	if got := seat.StartedAt(); !got.Equal(queuedAt) {
+		t.Fatalf("StartedAt = %v, want the queued submission time %v", got, queuedAt)
 	}
 }

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -35,7 +37,7 @@ func (app *ChatApp) resetPlanStateLocked() {
 		app.PlanCtrl.LeavePlanMode()
 	}
 	app.PlanExpanded = false
-	app.SelectedAnswers = make(map[string]string)
+	app.resetQuestionAnswers()
 	app.QuestionFlow = QuestionFlowState{}
 }
 
@@ -60,7 +62,7 @@ func (app *ChatApp) prepareQuestionFlow(requestID string, questions []plan.Quest
 	}
 	if app.QuestionFlow.RequestID != requestID {
 		app.QuestionFlow = QuestionFlowState{RequestID: requestID, Index: 0}
-		app.SelectedAnswers = make(map[string]string)
+		app.resetQuestionAnswers()
 	}
 	if app.QuestionFlow.Index < 0 {
 		app.QuestionFlow.Index = 0
@@ -69,6 +71,94 @@ func (app *ChatApp) prepareQuestionFlow(requestID string, questions []plan.Quest
 		app.QuestionFlow.Index = len(questions) - 1
 	}
 	return questions
+}
+
+// resetQuestionAnswers 清空一批提问的全部作答（选项 + 手输 + 输入缓冲）。
+// 提交、忽略与换批都走这里，避免三处各清一半导致下一批复用上一批的答案。
+func (app *ChatApp) resetQuestionAnswers() {
+	app.SelectedAnswers = make(map[string]string)
+	app.QuestionCustomAnswers = make(map[string]string)
+	app.QuestionCustomText = ""
+	app.QuestionCustomFor = ""
+}
+
+// clearQuestionCustomLocked 丢掉某题的手输答案。调用方是单选题的「点选项」路径：
+// 原版同题内选项与手输互斥，选了选项就要把输入框一起清掉。
+func (app *ChatApp) clearQuestionCustomLocked(question string) {
+	if app.QuestionCustomAnswers != nil {
+		delete(app.QuestionCustomAnswers, question)
+	}
+	app.QuestionCustomText = ""
+	app.QuestionCustomFor = ""
+}
+
+// applyQuestionCustomChange 记录某题的手输答案，并在单选题里让它与选项互斥。
+//
+// 互斥规则来自原版 ElicitationDialog：单选题的选项与自定义输入是同一个「值」的
+// 两种来源，输入了就清掉选项；多选题则允许两者并存（会以 ", " 拼接提交）。
+func (app *ChatApp) applyQuestionCustomChange(question, text string, multiSelect bool) {
+	if app.QuestionCustomAnswers == nil {
+		app.QuestionCustomAnswers = make(map[string]string)
+	}
+	// 原样保存（含中间态的空格），只在完全清空时删除：组件每帧用
+	// 「绑定缓冲 vs 已存答案」判断是否有变化，若把 " " 规范成空串，
+	// 用户敲空格时会每帧都回报一次相同的变化。
+	if text == "" {
+		delete(app.QuestionCustomAnswers, question)
+	} else {
+		app.QuestionCustomAnswers[question] = text
+	}
+	if strings.TrimSpace(text) == "" || multiSelect || app.SelectedAnswers == nil {
+		return
+	}
+	delete(app.SelectedAnswers, question)
+}
+
+// syncQuestionCustomBuffer 在换题/换批时把输入缓冲同步成该题已存的手输答案。
+//
+// 输入框绑定的是同一个字符串（它把指针存在 editor 上跨帧写入），所以必须在
+// 归属变化时显式改写它，否则上一题的手输内容会跟着翻页残留、也不会有回填。
+func (app *ChatApp) syncQuestionCustomBuffer(requestID string, questions []plan.Question) {
+	if len(questions) == 0 {
+		return
+	}
+	index := app.QuestionFlow.Index
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(questions) {
+		index = len(questions) - 1
+	}
+	key := requestID + "\x00" + questions[index].Question
+	if app.QuestionCustomFor == key {
+		return
+	}
+	app.QuestionCustomFor = key
+	app.QuestionCustomText = ""
+	if app.QuestionCustomAnswers != nil {
+		app.QuestionCustomText = app.QuestionCustomAnswers[questions[index].Question]
+	}
+}
+
+// composeQuestionAnswers 把选项与手输答案合并成提交给内核的 map（题面 → 答案）。
+//
+// 两者都存在时用 ", " 连接（多选会自然形成一列答案）；完全没有作答的题目省略，
+// 让模型看到的是「用户只答了哪几题」而不是一串空字符串。
+func composeQuestionAnswers(questions []plan.Question, selected, custom map[string]string) map[string]string {
+	out := make(map[string]string, len(questions))
+	for _, q := range questions {
+		parts := make([]string, 0, 2)
+		if v := strings.TrimSpace(selected[q.Question]); v != "" {
+			parts = append(parts, v)
+		}
+		if v := strings.TrimSpace(custom[q.Question]); v != "" {
+			parts = append(parts, v)
+		}
+		if len(parts) > 0 {
+			out[q.Question] = strings.Join(parts, ", ")
+		}
+	}
+	return out
 }
 
 // normalizePermissionMode 把任意输入收敛为合法档位，空值/未知值回落到配置默认。

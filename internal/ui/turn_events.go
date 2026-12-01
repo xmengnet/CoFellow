@@ -73,8 +73,12 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendModelStepFor(sessionID, p)
 		}
-	case types.EventTurnStarted, types.EventTurnFinished:
+	case types.EventTurnStarted:
 		// 轮次生命周期目前不需要额外渲染：状态文案与运行态由 submitContent 维护。
 		// 保留分支是为了让「收到但暂不处理」与「根本不认识」在代码里可区分。
+	case types.EventTurnFinished:
+		// 轮次结束会改会话的 message_count/updated_at/未读态，侧栏元数据缓存
+		// 必须立刻失效，否则要等 TTL 到期才显示最新排序与角标。
+		app.invalidateSessionMetaCache()
 	}
 }

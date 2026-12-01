@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -130,6 +132,163 @@ func TestPasteTextWinsOverImage(t *testing.T) {
 	}
 	if attachments != 0 {
 		t.Errorf("text-first paste must not add an image attachment, got %d", attachments)
+	}
+}
+
+// 在文件管理器里「复制」图片文件后粘贴：剪贴板给的是一段 file:// URI 文本
+// （KDE 系工具把它同时写进 text/plain），应把文件收成图片附件，而不是把路径
+// 原样插进正文。回归背景：用户在文件管理器里复制截图后粘贴，输入框里出现
+// `file:///home/dev/Downloads/xxx.jpg` 这样的裸文本。
+func TestPasteFileURIAttachesImageInsteadOfText(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	// 复制文件时剪贴板里没有位图，只有 URI 文本；这里明确返回空图。
+	app.OnPasteImage = func() ([]byte, error) { return nil, nil }
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shot with space.png")
+	if err := os.WriteFile(path, testPNG(t), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+	uri := "file://" + strings.ReplaceAll(filepath.ToSlash(path), " ", "%20")
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	tt.SetClipboard(uri)
+	if err := tt.Click("消息输入"); err != nil {
+		t.Fatalf("focus editor: %v", err)
+	}
+	tt.TypeKey(ui.Ctrl, ui.KeyV, "")
+	tt.Frame()
+
+	app.mu.Lock()
+	text := app.Input
+	attachments := append([]*Attachment(nil), app.PendingAttachments...)
+	app.mu.Unlock()
+
+	if text != "" {
+		t.Errorf("file URI paste must not insert the URI into the text, got %q", text)
+	}
+	if len(attachments) != 1 {
+		t.Fatalf("file URI paste should become one attachment, got %d", len(attachments))
+	}
+	if attachments[0].Kind != AttachmentImage {
+		t.Errorf("image file paste should attach as image, got kind %q", attachments[0].Kind)
+	}
+	if attachments[0].Name != "shot with space.png" {
+		t.Errorf("attachment name = %q, want %q", attachments[0].Name, "shot with space.png")
+	}
+}
+
+// 一次粘贴多个文件（CRLF 分隔的 URI 列表）应全部收成附件，正文保持为空。
+func TestPasteFileURIListAttachesEveryFile(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.OnPasteImage = func() ([]byte, error) { return nil, nil }
+
+	dir := t.TempDir()
+	img := filepath.Join(dir, "a.png")
+	txt := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(img, testPNG(t), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+	if err := os.WriteFile(txt, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write text: %v", err)
+	}
+	list := "file://" + filepath.ToSlash(img) + "\r\nfile://" + filepath.ToSlash(txt) + "\r\n"
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	tt.SetClipboard(list)
+	if err := tt.Click("消息输入"); err != nil {
+		t.Fatalf("focus editor: %v", err)
+	}
+	tt.TypeKey(ui.Ctrl, ui.KeyV, "")
+	tt.Frame()
+
+	app.mu.Lock()
+	text := app.Input
+	count := len(app.PendingAttachments)
+	app.mu.Unlock()
+
+	if text != "" {
+		t.Errorf("file URI list paste must not insert text, got %q", text)
+	}
+	if count != 2 {
+		t.Fatalf("file URI list paste should attach both files, got %d", count)
+	}
+}
+
+// GNOME 系复制文件时 text/plain 是空的、剪贴板里也没有位图：只能靠宿主给出
+// 的文件列表认出这次粘贴的是文件。
+func TestPasteFileListFromHostAttachesFiles(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.OnPasteImage = func() ([]byte, error) { return nil, nil }
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "copied.png")
+	if err := os.WriteFile(path, testPNG(t), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+	app.OnPasteFiles = func() ([]string, error) { return []string{path}, nil }
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	tt.SetClipboard("")
+	if err := tt.Click("消息输入"); err != nil {
+		t.Fatalf("focus editor: %v", err)
+	}
+	tt.TypeKey(ui.Ctrl, ui.KeyV, "")
+	tt.Frame()
+
+	app.mu.Lock()
+	text := app.Input
+	count := len(app.PendingAttachments)
+	app.mu.Unlock()
+
+	if text != "" {
+		t.Errorf("file list paste must not insert text, got %q", text)
+	}
+	if count != 1 {
+		t.Fatalf("file list paste should become one attachment, got %d", count)
+	}
+}
+
+// URI 指向的文件不存在时不能吞掉粘贴：用户可能只是想贴一段链接。
+func TestPasteFileURIMissingFilePastesText(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.OnPasteImage = func() ([]byte, error) { return nil, nil }
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	missing := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "gone.png"))
+	tt.SetClipboard(missing)
+	if err := tt.Click("消息输入"); err != nil {
+		t.Fatalf("focus editor: %v", err)
+	}
+	tt.TypeKey(ui.Ctrl, ui.KeyV, "")
+	tt.Frame()
+
+	app.mu.Lock()
+	text := app.Input
+	count := len(app.PendingAttachments)
+	app.mu.Unlock()
+
+	if !strings.Contains(text, "gone.png") {
+		t.Errorf("missing file URI should paste as text, got %q", text)
+	}
+	if count != 0 {
+		t.Errorf("missing file URI must not create attachments, got %d", count)
 	}
 }
 

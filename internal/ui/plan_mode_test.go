@@ -11,6 +11,7 @@ import (
 	"zcode-go/internal/config"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
 )
 
@@ -303,7 +304,7 @@ func TestInteractionDockShowsOneCardAtATime(t *testing.T) {
 	if err := tt.Click("Fast"); err != nil {
 		t.Fatalf("click option: %v", err)
 	}
-	if err := tt.Click("提交答案"); err != nil {
+	if err := tt.Click("提交"); err != nil {
 		t.Fatalf("submit question: %v", err)
 	}
 	<-qDone
@@ -356,5 +357,202 @@ func TestSessionSwitchWithRegistryKeepsBackgroundPlan(t *testing.T) {
 	}
 	if app.PlanReg.For(sessB.ID).IsInPlanMode() {
 		t.Fatal("session B must not inherit session A's plan mode")
+	}
+}
+
+// TestQuestionCustomAnswerMergesAndClearsOption 验证「输入你的回答」与原版一致的语义：
+// 单选题里输入自定义回答会清掉已选选项，提交时按题面合并成一条答案。
+func TestQuestionCustomAnswerMergesAndClearsOption(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	questions := []plan.Question{
+		{Question: "用哪种方案？", Options: []plan.QuestionOption{{Label: "A"}, {Label: "B"}}},
+		{Question: "注意事项？", Options: []plan.QuestionOption{{Label: "无"}}},
+	}
+
+	// 先选选项，再输入：单选应互斥。
+	app.SelectedAnswers["用哪种方案？"] = "A"
+	app.applyQuestionCustomChange("用哪种方案？", "用一个自定义方案", false)
+	if _, ok := app.SelectedAnswers["用哪种方案？"]; ok {
+		t.Fatalf("typing a custom answer must clear the single-select option, got %+v", app.SelectedAnswers)
+	}
+
+	// 多选允许并存。
+	app.SelectedAnswers["注意事项？"] = "无"
+	app.applyQuestionCustomChange("注意事项？", "记得跑测试", true)
+	if app.SelectedAnswers["注意事项？"] != "无" {
+		t.Fatalf("multi-select option must survive custom input, got %+v", app.SelectedAnswers)
+	}
+
+	merged := composeQuestionAnswers(questions, app.SelectedAnswers, app.QuestionCustomAnswers)
+	if merged["用哪种方案？"] != "用一个自定义方案" {
+		t.Fatalf("single-select answer = %q, want the custom text", merged["用哪种方案？"])
+	}
+	if merged["注意事项？"] != "无, 记得跑测试" {
+		t.Fatalf("multi-select answer = %q, want option and custom joined", merged["注意事项？"])
+	}
+
+	// 完全未作答的题目不能以空字符串出现在答案里。
+	empty := composeQuestionAnswers(questions, map[string]string{}, map[string]string{})
+	if len(empty) != 0 {
+		t.Fatalf("unanswered questions must be omitted, got %+v", empty)
+	}
+
+	// 换批必须清空手输答案与缓冲，避免下一批复用。
+	app.resetQuestionAnswers()
+	if len(app.QuestionCustomAnswers) != 0 || app.QuestionCustomText != "" || app.QuestionCustomFor != "" {
+		t.Fatalf("resetQuestionAnswers left state: custom=%+v text=%q for=%q",
+			app.QuestionCustomAnswers, app.QuestionCustomText, app.QuestionCustomFor)
+	}
+}
+
+// TestQuestionCustomBufferFollowsQuestion 验证手输缓冲按「批次 + 题面」回填：
+// 翻页时换成该题已存的答案，同一题不重置（否则每次敲字都被覆盖）。
+func TestQuestionCustomBufferFollowsQuestion(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	questions := []plan.Question{
+		{Question: "第一题", Options: []plan.QuestionOption{{Label: "A"}}},
+		{Question: "第二题", Options: []plan.QuestionOption{{Label: "B"}}},
+	}
+	app.QuestionCustomAnswers = map[string]string{"第二题": "已存答案"}
+
+	app.syncQuestionCustomBuffer("req_1", questions)
+	if app.QuestionCustomText != "" {
+		t.Fatalf("first question has no saved answer, buffer = %q", app.QuestionCustomText)
+	}
+
+	// 用户在第一题输入，然后翻到第二题：缓冲换成第二题已存答案。
+	app.QuestionCustomText = "第一题的输入"
+	app.QuestionFlow.Index = 1
+	app.syncQuestionCustomBuffer("req_1", questions)
+	if app.QuestionCustomText != "已存答案" {
+		t.Fatalf("buffer should follow the question, got %q", app.QuestionCustomText)
+	}
+
+	// 同一题重复渲染不重置缓冲（否则每帧都把用户正在敲的字覆盖掉）。
+	app.QuestionCustomText = "正在输入"
+	app.syncQuestionCustomBuffer("req_1", questions)
+	if app.QuestionCustomText != "正在输入" {
+		t.Fatalf("same question must keep the live buffer, got %q", app.QuestionCustomText)
+	}
+}
+
+// TestQuestionDockHidesComposer 验证提问卡出现时不再挂载输入卡：
+// 卡片自带「输入你的回答...」，两张输入框并排会让人不知道往哪写。
+func TestQuestionDockHidesComposer(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+
+	ctrl := plan.NewController()
+	app.PlanCtrl = ctrl
+	app.Messages = []*ChatMessageItem{{ID: 1, Role: types.RoleUser, Text: "hi", Done: true}}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderChatWorkflow(c)
+	}, 900, 640, ui.TesterOptions{Dark: true})
+	// 输入卡的占位文案不是一段文本（它是编辑器的属性），只能从可访问树读；
+	// 用「多行输入框 + 该占位符」判定 Composer 是否真的挂上了。
+	composerVisible := func() bool {
+		want := app.composerPlaceholder()
+		for _, a := range tt.AccessAll() {
+			if a.Multiline && a.Placeholder == want {
+				return true
+			}
+		}
+		return false
+	}
+	tt.Frame()
+	if !composerVisible() {
+		t.Fatalf("composer should render without a pending question, texts=%v", tt.Texts())
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = ctrl.AskQuestions(context.Background(), []plan.Question{{
+			Header:   "确认",
+			Question: "选哪个方向？",
+			Options:  []plan.QuestionOption{{Label: "左"}, {Label: "右"}},
+		}})
+		close(done)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(ctrl.GetPendingQuestions()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	tt.Frame()
+	if !tt.HasText("选哪个方向？") {
+		t.Fatalf("question card should render, texts=%v", tt.Texts())
+	}
+	if composerVisible() {
+		t.Fatal("composer must be hidden while the question card is shown")
+	}
+
+	// 忽略提问：卡片消失、输入卡回归，且内核收到的是 decline 而不是空答案。
+	if err := tt.Click("忽略"); err != nil {
+		t.Fatalf("click 忽略: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("忽略 did not unblock the pending question")
+	}
+	tt.Frame()
+	if tt.HasText("选哪个方向？") {
+		t.Fatal("question card should disappear after 忽略")
+	}
+	if !composerVisible() {
+		t.Fatalf("composer should come back after 忽略, texts=%v", tt.Texts())
+	}
+}
+
+// TestQuestionCardKeyboardSelection 验证截图里写明的键盘路径：
+// Tab 进入选项、↓ 移动、空格选中（mygo 对聚焦的可点击元素内建 Space/Enter 激活）。
+func TestQuestionCardKeyboardSelection(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	ctrl := plan.NewController()
+	app.PlanCtrl = ctrl
+	app.Messages = []*ChatMessageItem{{ID: 1, Role: types.RoleUser, Text: "hi", Done: true}}
+
+	go func() {
+		_, _ = ctrl.AskQuestions(context.Background(), []plan.Question{{
+			Question: "选哪个方向？",
+			Options:  []plan.QuestionOption{{Label: "左"}, {Label: "右"}},
+		}})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(ctrl.GetPendingQuestions()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.renderChatWorkflow(c)
+	}, 900, 640, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// Tab 从卡片外进入焦点组，↓ 在选项间移动，空格选中。
+	// 焦点顺序：输入卡工具条 → 卡片内的选项组；逐个 Tab 直到落在选项上。
+	reached := false
+	for i := 0; i < 20 && !reached; i++ {
+		tt.Key(0, ui.KeyTab)
+		// 焦点组按 Tab 进入最后一个焦点项（首项），↓ 走到第二个选项。
+		for j := 0; j < 4; j++ {
+			if tt.Focused("左") {
+				reached = true
+				break
+			}
+			tt.Key(0, ui.KeyDown)
+		}
+	}
+	if !reached {
+		t.Fatal("Tab/↓ could not reach the option")
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+
+	if app.SelectedAnswers["选哪个方向？"] != "左" {
+		t.Fatalf("keyboard selection did not land in SelectedAnswers, got %+v", app.SelectedAnswers)
 	}
 }

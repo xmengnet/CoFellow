@@ -56,6 +56,10 @@ type Controller struct {
 	askAutoSnoozed bool
 	// askAutoResolved 表示本批提问是被超时自动收口的（而不是用户作答）。
 	askAutoResolved bool
+	// askDeclined 表示本批提问被用户主动忽略（原版 ElicitationDialog 的 decline）。
+	// 与「作答」和「超时自动继续」是三件不同的事：模型必须知道用户看过但没有回答，
+	// 而不是拿到一个空答案或一句「用户已作答」。
+	askDeclined bool
 }
 
 // DefaultAskAutoContinueDelay 是提问自动继续的等待窗口（与原版一致：5 分钟）。
@@ -442,10 +446,12 @@ func (c *Controller) GetPlan() (string, []AllowedPrompt, PlanStatus) {
 // AskOutcome 是一批澄清提问的收口结果。
 //
 // AutoResolved 为 true 表示用户没有在窗口内作答，Controller 以空答案自动继续；
-// 工具层据此给模型一条明确的结果文案，而不是伪造用户选择。
+// Declined 为 true 表示用户主动点了「忽略」（原版 decline）。两者都带空答案，
+// 但语义相反：一个是「没来得及」，一个是「不想答」，工具层据此给模型不同文案。
 type AskOutcome struct {
 	Answers      map[string]string
 	AutoResolved bool
+	Declined     bool
 }
 
 // AskQuestions 发布提问并等待用户作答，返回答案。
@@ -515,9 +521,10 @@ func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Questi
 	// 盖新的 RequestID：上一批提问的答复（或伪造的旧 ID）必须在本批失效。
 	c.askRequestID = types.NewRequestID()
 	requestID := c.askRequestID
-	// 每一批新提问都重新获得计时资格：上一批的 snoozed/autoResolved 不得继承。
+	// 每一批新提问都重新获得计时资格：上一批的 snoozed/autoResolved/declined 不得继承。
 	c.askAutoSnoozed = false
 	c.askAutoResolved = false
+	c.askDeclined = false
 	c.stopAskTimerLocked()
 	autoAt := time.Time{}
 	if c.askAutoContinue {
@@ -569,12 +576,13 @@ func (c *Controller) AskQuestionsOutcome(ctx context.Context, questions []Questi
 		c.answers[k] = v
 	}
 	autoResolved := c.askAutoResolved
+	declined := c.askDeclined
 	notify = c.notify
 	c.mu.Unlock()
 	if notify != nil {
 		notify()
 	}
-	return AskOutcome{Answers: results, AutoResolved: autoResolved}, nil
+	return AskOutcome{Answers: results, AutoResolved: autoResolved, Declined: declined}, nil
 }
 
 // autoResolveAsk 在计时器到点时收口当前提问。
@@ -693,6 +701,22 @@ func (c *Controller) SubmitAnswersByID(requestID string, answers map[string]stri
 		return false
 	}
 	c.submitAnswersLocked(answers)
+	return true
+}
+
+// DeclineAnswersByID 按 RequestID 忽略整批提问（原版 ElicitationDialog 的 decline）。
+//
+// 语义与「提交空答案」不同：空答案意味着用户作答了但什么都没选，会被当成有效答复；
+// 忽略明确表示用户看过这些问题、选择不回答。Controller 记录 askDeclined 后按空答案
+// 收口，工具层据 Declined 给模型另一条文案。ID 过期/不匹配时返回 false。
+func (c *Controller) DeclineAnswersByID(requestID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requestID == "" || requestID != c.askRequestID || c.answerCh == nil {
+		return false
+	}
+	c.askDeclined = true
+	c.submitAnswersLocked(map[string]string{})
 	return true
 }
 

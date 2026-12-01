@@ -30,10 +30,14 @@ const (
 )
 
 // AvatarPreset 是一个可点的预设头像。
+//
+// 带 JSON tag 是因为它经 GET /api/buddies/avatar-presets 直接下发：
+// 手机端不复制这份 shape×color 循环（复制一份就必然与桌面漂移），
+// 只按 token 让 BuddyAvatar 解析后再画。
 type AvatarPreset struct {
-	Token string
-	Shape int
-	Color int
+	Token string `json:"token"`
+	Shape int    `json:"shape"`
+	Color int    `json:"color"`
 }
 
 // AvatarPresets 返回创建弹窗里的预设头像列表。

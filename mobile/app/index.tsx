@@ -2,6 +2,7 @@ import { Redirect, router, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   AppState,
   FlatList,
@@ -30,7 +31,15 @@ import {
   SlidersHorizontal,
 } from 'lucide-react-native';
 
-import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../src/api/types';
+import type {
+  AvatarPreset,
+  BuddyCreateInput,
+  BuddyFiles,
+  BuddyProfile,
+  ModelsResponse,
+  ProjectItem,
+  SessionMeta,
+} from '../src/api/types';
 import { BuddyAvatar } from '../src/chat/buddy-avatar';
 import {
   buddyMenuActions,
@@ -38,9 +47,10 @@ import {
   visibleTaskLists,
   type BuddyMenuKey,
 } from '../src/chat/buddies';
+import { BuddyCreateSheet } from '../src/chat/buddy-create-sheet';
 import { BuddyIdentitySheet } from '../src/chat/buddy-identity-sheet';
 import { ProjectSheet } from '../src/chat/project-sheet';
-import { buildRows, groupSessions, UNGROUPED_ID, type ListRow } from '../src/chat/sessions';
+import { buildRows, groupSessions, sessionRowStatus, UNGROUPED_ID, type ListRow } from '../src/chat/sessions';
 import { formatRelativeTime } from '../src/chat/time';
 import { useAppStore } from '../src/store/app';
 import { useTheme, type Theme } from '../src/ui/theme';
@@ -77,6 +87,7 @@ export default function SessionsScreen() {
   const loading = useAppStore((s) => s.sessionsLoading);
   const listError = useAppStore((s) => s.sessionsError);
   const refresh = useAppStore((s) => s.refreshSessions);
+  const refreshActivity = useAppStore((s) => s.refreshActivity);
   const online = useAppStore((s) => s.online);
 
   const [query, setQuery] = useState('');
@@ -90,6 +101,17 @@ export default function SessionsScreen() {
   // 不是逐个项目的会话内容；单项目内容的展开/收起由项目行自己控制。
   const [projectsCollapsed, setProjectsCollapsed] = useState(false);
   const [buddyCreateOpen, setBuddyCreateOpen] = useState(false);
+  const [creatingBuddy, setCreatingBuddy] = useState(false);
+  // 新建伙伴弹层的数据源：预设头像与模型目录都只在打开时拉一次
+  // （旧桌面没有 avatar-presets 接口时静默隐藏头像区）。
+  const [avatarPresets, setAvatarPresets] = useState<AvatarPreset[] | null>(null);
+  const [avatarPresetsError, setAvatarPresetsError] = useState<string | null>(null);
+  // 默认头像 token 也由桌面下发：手机端不写死 "agent:12:1"，否则桌面改默认后
+  // 手机弹层仍高亮旧的那一个。
+  const [defaultBuddyAvatar, setDefaultBuddyAvatar] = useState('');
+  const [buddyModels, setBuddyModels] = useState<ModelsResponse | null>(null);
+  const [buddyModelsLoading, setBuddyModelsLoading] = useState(false);
+  const [buddyModelsError, setBuddyModelsError] = useState<string | null>(null);
   // 伙伴长按菜单与身份编辑：files 为 null 表示还在读取。
   const [menuBuddy, setMenuBuddy] = useState<BuddyProfile | null>(null);
   const [identityBuddy, setIdentityBuddy] = useState<BuddyProfile | null>(null);
@@ -109,10 +131,24 @@ export default function SessionsScreen() {
 
   // 列表获得焦点时校准一次；跨会话的实时事件与通知由根布局统一订阅
   // （避免列表/聊天/根布局各开一条 notable SSE）。
+  //
+  // 聚焦期间再按秒轮询活动信号：notable 流按设计只发终态与交互请求，
+  // 桌面刚发起一轮时手机收不到任何事件——没有轮询就看不到「运行中/待确认」，
+  // 只能等跑完刷新列表。内容没变时 store 不替换 sessions，不引起重绘。
   useFocusEffect(
     useCallback(() => {
       void refresh();
-    }, [refresh]),
+      let inflight = false;
+      const timer = setInterval(() => {
+        // 离线时不打空请求：在线态由根布局心跳与请求钩子维护。
+        if (inflight || !useAppStore.getState().online) return;
+        inflight = true;
+        void refreshActivity().finally(() => {
+          inflight = false;
+        });
+      }, 3000);
+      return () => clearInterval(timer);
+    }, [refresh, refreshActivity]),
   );
 
   // 回到前台时再校准一次（后台期间的事件由根布局的订阅处理）。
@@ -163,19 +199,46 @@ export default function SessionsScreen() {
     Alert.alert('操作失败', e instanceof Error ? e.message : String(e));
   };
 
+  // 打开新建伙伴弹层：同时刷新预设头像与模型目录。
+  //
+  // 两处都只要一次请求，但一个失败不能连累另一个：
+  //   - 预设头像失败（多为旧桌面没有该接口）→ 隐藏头像区，让桌面落默认头像；
+  //   - 模型目录失败 → 表单仍可提交，主会话跟随全局默认模型。
+  const openBuddyCreate = () => {
+    const client = useAppStore.getState().client;
+    setBuddyCreateOpen(true);
+    setAvatarPresets(null);
+    setAvatarPresetsError(null);
+    setBuddyModelsError(null);
+    if (!client) return;
+    setBuddyModelsLoading(true);
+    client
+      .listBuddyAvatarPresets()
+      .then((res) => {
+        setAvatarPresets(res.presets ?? []);
+        setDefaultBuddyAvatar(res.default ?? '');
+      })
+      .catch((e) => setAvatarPresetsError(errText(e)));
+    client
+      .listModels()
+      .then((res) => setBuddyModels(res))
+      .catch((e) => setBuddyModelsError(errText(e)))
+      .finally(() => setBuddyModelsLoading(false));
+  };
+
   // 创建伙伴并直接进入它的主会话：桌面已把项目与 canonical 会话一并建好。
-  const submitCreateBuddy = async (text: string) => {
-    setBuddyCreateOpen(false);
-    const name = text.split('\n')[0]?.trim() ?? '';
-    if (!name) {
-      Alert.alert('请输入伙伴名字');
-      return;
-    }
+  const submitCreateBuddy = async (input: BuddyCreateInput) => {
+    if (creatingBuddy) return;
+    setCreatingBuddy(true);
     try {
-      const buddy = await createBuddy(name);
+      const buddy = await createBuddy(input);
+      setBuddyCreateOpen(false);
       if (buddy.canonicalSessionId) router.push(`/chat/${buddy.canonicalSessionId}`);
     } catch (e) {
+      // 失败时保留弹层与已填草稿：重建一次等于让用户重挑头像和模型。
       fail(e);
+    } finally {
+      setCreatingBuddy(false);
     }
   };
 
@@ -487,7 +550,7 @@ export default function SessionsScreen() {
         <View style={styles.flex} />
         <Pressable
           accessibilityLabel="新建伙伴"
-          onPress={() => setBuddyCreateOpen(true)}
+          onPress={openBuddyCreate}
           style={styles.iconButton}
         >
           <Plus color={theme.textSecondary} size={18} />
@@ -496,7 +559,7 @@ export default function SessionsScreen() {
       {buddies.length === 0 ? (
         <Pressable
           accessibilityLabel="创建一个长期伙伴"
-          onPress={() => setBuddyCreateOpen(true)}
+          onPress={openBuddyCreate}
           style={[styles.buddyEmpty, { borderColor: theme.border }]}
         >
           <Text style={{ color: theme.textTertiary, fontSize: 13 }}>
@@ -536,7 +599,14 @@ export default function SessionsScreen() {
                   buddy={buddy}
                   size={40}
                   theme={theme}
-                  state={meta?.unread ? 'waiting' : 'idle'}
+                  // 头像动效与桌面同源：等待确认/未读 → waiting，运行中 → thinking。
+                  state={
+                    meta?.awaitingInteraction || meta?.unread
+                      ? 'waiting'
+                      : meta?.running
+                        ? 'thinking'
+                        : 'idle'
+                  }
                   animated={buddy.status === 'active'}
                 />
                 <View style={styles.flex}>
@@ -547,7 +617,9 @@ export default function SessionsScreen() {
                     >
                       {buddy.displayName}
                     </Text>
-                    {meta?.unread ? (
+                    {meta?.awaitingInteraction ? (
+                      <View style={[styles.buddyUnreadDot, { backgroundColor: theme.warning }]} />
+                    ) : meta?.unread ? (
                       <View style={[styles.buddyUnreadDot, { backgroundColor: theme.primary }]} />
                     ) : null}
                   </View>
@@ -730,14 +802,21 @@ export default function SessionsScreen() {
         }}
         onSubmit={(input) => void submitCreateProject(input)}
       />
-      <PromptSheet
+      <BuddyCreateSheet
         visible={buddyCreateOpen}
-        title="新建伙伴"
-        placeholder="伙伴名字（例如 小满）"
-        initial=""
         theme={theme}
-        onCancel={() => setBuddyCreateOpen(false)}
-        onSubmit={(name) => void submitCreateBuddy(name)}
+        submitting={creatingBuddy}
+        presets={avatarPresets}
+        presetsLoading={buddyCreateOpen && !avatarPresets && !avatarPresetsError}
+        presetsError={avatarPresetsError}
+        defaultAvatar={defaultBuddyAvatar}
+        models={buddyModels}
+        modelsLoading={buddyModelsLoading}
+        modelsError={buddyModelsError}
+        onCancel={() => {
+          if (!creatingBuddy) setBuddyCreateOpen(false);
+        }}
+        onSubmit={(input) => void submitCreateBuddy(input)}
       />
       <MenuSheet
         visible={menuBuddy != null}
@@ -890,6 +969,8 @@ function SessionRow({
   onLongPress: () => void;
 }) {
   const archive = useAppStore((s) => s.archiveSession);
+  // 行首只画一个状态：待确认 > 运行中 > 未读 > 置顶 > 空圈。
+  const status = sessionRowStatus(session);
 
   const onArchive = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -908,11 +989,25 @@ function SessionRow({
       delayLongPress={350}
       style={({ pressed }) => [styles.sessionRow, pressed && { backgroundColor: theme.fillSecondary }]}
     >
-      {/* 左侧状态：未读实心点 / 置顶图钉 / 其余空圈 */}
+      {/*
+        左侧状态（互斥）：
+          awaiting  —— 审批/提问在等用户，seat 仍是 running，但这是唯一能推进的动作
+          running   —— 该会话正在执行一轮（与桌面侧栏同一个 seat 事实）
+          unread    —— 未读实心点
+          pinned    —— 置顶图钉
+          plain     —— 空圈
+      */}
       <View style={styles.statusSlot}>
-        {session.unread ? (
+        {status === 'awaiting' ? (
+          <View
+            accessibilityLabel="等待你确认"
+            style={[styles.unreadDot, { backgroundColor: theme.warning }]}
+          />
+        ) : status === 'running' ? (
+          <ActivityIndicator size={12} color={theme.textTertiary} accessibilityLabel="运行中" />
+        ) : status === 'unread' ? (
           <View style={[styles.unreadDot, { backgroundColor: theme.text }]} />
-        ) : session.pinned ? (
+        ) : status === 'pinned' ? (
           <Pin color={theme.textTertiary} size={13} />
         ) : (
           <View style={[styles.hollowDot, { borderColor: theme.border }]} />
@@ -947,6 +1042,11 @@ function displayTitle(s: SessionMeta): string {
   const title = s.title || '未命名任务';
   const prefix = s.projectId ? `${s.projectId} · ` : '';
   return prefix && title.startsWith(prefix) ? title.slice(prefix.length) : title;
+}
+
+/** errText 只取错误的可读文案（新建伙伴弹层的次级错误行用）。 */
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 const styles = StyleSheet.create({

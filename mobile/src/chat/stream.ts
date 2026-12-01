@@ -18,7 +18,8 @@ import {
   type PendingKind,
   type ToolArtifact,
 } from '../api/types';
-import type { HistoryRow, ToolView } from './history';
+import type { HistoryRow, RowPart, ToolView } from './history';
+import { deriveRowBuckets } from './history';
 
 export type StreamPhase = 'idle' | 'running' | 'finished';
 
@@ -36,10 +37,8 @@ export interface StreamState {
   /** 当前轮已应用的最大 seq；换轮归零。 */
   lastSeq: number;
   phase: StreamPhase;
-  /** 正在生成的助手行（按到达顺序聚合）。 */
-  text: string;
-  reasoning: string;
-  tools: ToolView[];
+  /** 正在生成的助手行：片段按真实到达顺序（思考 / 正文 / 工具卡交错）。 */
+  parts: RowPart[];
   /** 已结束、但快照还没追上的行：等下一次快照确认后由页面清空。 */
   settled: HistoryRow[];
   /** 事件里出现的待处理交互，与快照合并去重。 */
@@ -53,9 +52,7 @@ export function emptyStream(): StreamState {
     turnId: null,
     lastSeq: 0,
     phase: 'idle',
-    text: '',
-    reasoning: '',
-    tools: [],
+    parts: [],
     settled: [],
     pending: [],
     failure: null,
@@ -64,21 +61,32 @@ export function emptyStream(): StreamState {
 
 function activeRow(state: StreamState): HistoryRow | null {
   if (!state.turnId) return null;
-  if (!state.text && !state.reasoning && state.tools.length === 0) return null;
-  return {
+  if (state.parts.length === 0) return null;
+  const row: HistoryRow = {
     kind: 'assistant',
     key: `stream-${state.turnId}`,
-    text: state.text,
-    reasoning: state.reasoning || undefined,
-    tools: state.tools.length ? state.tools : undefined,
+    text: '',
+    parts: state.parts,
     streaming: true,
   };
+  // 与历史行走同一套派生：最后一段正文是常驻答案，其余进折叠区。
+  deriveRowBuckets(row);
+  return row;
 }
 
 /** streamRows 返回「已结算的流式行 + 当前活动行」，历史行由调用方拼在前面。 */
 export function streamRows(state: StreamState): HistoryRow[] {
   const row = activeRow(state);
   return row ? [...state.settled, row] : state.settled;
+}
+
+/** streamText 返回当前轮流式正文全文（含旁白），通知预览等场景用。 */
+export function streamText(state: StreamState): string {
+  let out = '';
+  for (const part of state.parts) {
+    if (part.kind === 'text') out += part.text;
+  }
+  return out;
 }
 
 /**
@@ -109,20 +117,38 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
   switch (ev.kind) {
     case 'turn.started':
       return { ...base, turnId, lastSeq, phase: 'running', failure: null };
-    case 'text.delta':
-      return { ...base, turnId, lastSeq, phase: 'running', text: base.text + deltaText(ev.payload) };
-    case 'reasoning.delta':
+    case 'text.delta': {
+      const text = deltaText(ev.payload);
+      if (!text) return { ...base, turnId, lastSeq };
       return {
         ...base,
         turnId,
         lastSeq,
         phase: 'running',
-        reasoning: base.reasoning + deltaText(ev.payload),
+        parts: appendDelta(base.parts, { kind: 'text', text }),
       };
+    }
+    case 'reasoning.delta': {
+      const text = deltaText(ev.payload);
+      if (!text) return { ...base, turnId, lastSeq };
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        phase: 'running',
+        parts: appendDelta(base.parts, { kind: 'reasoning', text }),
+      };
+    }
     case 'tool.start':
-      return { ...base, turnId, lastSeq, phase: 'running', tools: [...base.tools, toolStart(ev)] };
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        phase: 'running',
+        parts: [...base.parts, { kind: 'tool', tool: toolStart(ev) }],
+      };
     case 'tool.end':
-      return { ...base, turnId, lastSeq, phase: 'running', tools: toolEnd(base.tools, ev) };
+      return { ...base, turnId, lastSeq, phase: 'running', parts: toolEnd(base.parts, ev) };
     case 'turn.finished':
       return finishTurn({ ...base, turnId, lastSeq }, failureOf(ev));
     default:
@@ -132,6 +158,21 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
   }
 }
 
+/**
+ * appendDelta 把增量拼到最后一个同类片段上；类型切换（正文 ↔ 思考 ↔ 工具）
+ * 就开新片段。与历史行不同，增量之间是**直接相连**的，不能插分隔符。
+ */
+function appendDelta(parts: RowPart[], part: RowPart): RowPart[] {
+  const last = parts[parts.length - 1];
+  if (last?.kind === 'reasoning' && part.kind === 'reasoning') {
+    return [...parts.slice(0, -1), { kind: 'reasoning', text: last.text + part.text }];
+  }
+  if (last?.kind === 'text' && part.kind === 'text') {
+    return [...parts.slice(0, -1), { kind: 'text', text: last.text + part.text }];
+  }
+  return [...parts, part];
+}
+
 /** beginTurn 处理换轮：上一轮漏收 turn.finished 时先把它结算，避免内容混进新行。 */
 function beginTurn(state: StreamState, turnId: string): StreamState {
   const carry = state.phase === 'running' ? settledRow(state) : null;
@@ -139,9 +180,7 @@ function beginTurn(state: StreamState, turnId: string): StreamState {
     turnId,
     lastSeq: 0,
     phase: 'running',
-    text: '',
-    reasoning: '',
-    tools: [],
+    parts: [],
     settled: carry ? [...state.settled, carry] : state.settled,
     pending: state.pending,
     failure: null,
@@ -160,9 +199,7 @@ function finishTurn(state: StreamState, failure: TurnFailure | null): StreamStat
   return {
     ...state,
     phase: 'finished',
-    text: '',
-    reasoning: '',
-    tools: [],
+    parts: [],
     settled: row ? [...state.settled, row] : state.settled,
     failure,
   };
@@ -202,26 +239,27 @@ function toolStart(ev: TurnEvent): ToolView {
   };
 }
 
-function toolEnd(tools: ToolView[], ev: TurnEvent): ToolView[] {
+function toolEnd(parts: RowPart[], ev: TurnEvent): RowPart[] {
   const callId = payloadString(ev.payload, 'callId');
-  if (!callId) return tools;
+  if (!callId) return parts;
   const output = payloadString(ev.payload, 'output');
   const err = payloadString(ev.payload, 'error');
   const artifacts = toolArtifacts(ev.payload);
   let matched = false;
-  const next = tools.map((tool) => {
-    if (tool.callId !== callId) return tool;
+  const next = parts.map((part) => {
+    if (part.kind !== 'tool' || part.tool.callId !== callId) return part;
     matched = true;
-    return {
-      ...tool,
+    const tool: ToolView = {
+      ...part.tool,
       output: err ? output || err : output,
       isError: Boolean(err),
-      status: err ? ('error' as const) : ('done' as const),
+      status: err ? 'error' : 'done',
       ...(artifacts ? { artifacts } : {}),
     };
+    return { kind: 'tool' as const, tool };
   });
   // 结果先于调用到达（历史被截断/事件丢失）：丢弃，不凭空造卡。
-  return matched ? next : tools;
+  return matched ? next : parts;
 }
 
 /** toolArtifacts 解析 tool.end 里的产物清单；畸形项逐条丢弃。 */

@@ -12,7 +12,9 @@ import type {
   AutomationRun,
   AutomationRunsResponse,
   AutomationsResponse,
+  AvatarPresetsResponse,
   BuddiesResponse,
+  BuddyCreateInput,
   BuddyFiles,
   BuddyProfile,
   BuddyUpdate,
@@ -239,11 +241,30 @@ export class Client {
     return res.buddies ?? [];
   }
 
+  /**
+   * listBuddyAvatarPresets 取创建页的预设头像清单。
+   *
+   * 由桌面下发而不是手机端自己拼：预设是 avatar.go 里「12 造型 + 颜色循环」
+   * 的计算结果，手机端复制一份就会与桌面漂移。
+   */
+  async listBuddyAvatarPresets(): Promise<AvatarPresetsResponse> {
+    return this.request<AvatarPresetsResponse>('/api/buddies/avatar-presets');
+  }
+
   /** createBuddy 新建伙伴；桌面同时创建它的项目与主会话。 */
-  async createBuddy(name: string, description?: string): Promise<BuddyProfile> {
+  async createBuddy(input: BuddyCreateInput): Promise<BuddyProfile> {
+    const name = input.name.trim();
+    // 空串一律不发送：桌面按 omitempty 处理，显式空串会把「跟随全局模型」
+    // 表达成「指定了空模型」，与 PATCH 的语义不一致。
+    const body: Record<string, string> = { name };
+    if (input.description?.trim()) body.description = input.description.trim();
+    if (input.avatar?.trim()) body.avatar = input.avatar.trim();
+    if (input.providerId?.trim()) body.providerId = input.providerId.trim();
+    if (input.modelId?.trim()) body.modelId = input.modelId.trim();
+    if (input.reasoningLevel?.trim()) body.reasoningLevel = input.reasoningLevel.trim();
     return this.request<BuddyProfile>('/api/buddies', {
       method: 'POST',
-      body: JSON.stringify({ name, description: description ?? '' }),
+      body: JSON.stringify(body),
     });
   }
 
@@ -456,19 +477,29 @@ export class Client {
   }
 
   /**
-   * getPermissionDefaults 读桌面的权限默认值（/api/config）。
+   * getComposerDefaults 读桌面的输入区默认值（/api/config）。
    *
    * mode：会话没有显式 permissionMode 时的全局档位。
    * planEnabled：计划模式开关；config 缺省时与 internal/config.DefaultPlanEnabled
    * 一致（默认开启），只有显式 false 才关闭。
+   * sendMode：任务运行中发送的语义（queue 排队 / steer 插话）。手机主按钮
+   * 必须与它一致，否则 PC 上选「排队」、手机点了却插进当前轮次，行为对不上。
    */
-  async getPermissionDefaults(): Promise<{ mode: string; planEnabled: boolean }> {
+  async getComposerDefaults(): Promise<{
+    mode: string;
+    planEnabled: boolean;
+    sendMode: 'queue' | 'steer';
+  }> {
     const res = await this.request<{
-      config?: { permission?: { mode?: string; planEnabled?: boolean } };
+      config?: {
+        permission?: { mode?: string; planEnabled?: boolean };
+        behavior?: { sendMode?: string };
+      };
     }>('/api/config');
     return {
       mode: res.config?.permission?.mode || '',
       planEnabled: res.config?.permission?.planEnabled !== false,
+      sendMode: res.config?.behavior?.sendMode === 'steer' ? 'steer' : 'queue',
     };
   }
 

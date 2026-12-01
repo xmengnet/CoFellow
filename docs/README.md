@@ -43,6 +43,7 @@
 | [sidebar-search-filter-spec.md](ui/sidebar-search-filter-spec.md) | 侧栏搜索与视图筛选 |
 | [sidebar-task-groups-spec.md](ui/sidebar-task-groups-spec.md) | 任务分组与项目归属 |
 | [svg-file-preview-spec.md](ui/svg-file-preview-spec.md) | Side Pane SVG 预览 |
+| [file-type-icons-spec.md](ui/file-type-icons-spec.md) | 文件类型图标：Material Icon Theme 子集、选图规则、尺寸与缓存 |
 | [math-rendering-spec.md](ui/math-rendering-spec.md) | LaTeX 公式渲染 |
 | [mermaid-rendering-spec.md](ui/mermaid-rendering-spec.md) | Mermaid 图表渲染 |
 | [model-trajectory-spec.md](ui/model-trajectory-spec.md) | 调用轨迹侧栏：逐次模型调用、工具往返与实时刷新 |

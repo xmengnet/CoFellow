@@ -106,6 +106,72 @@ func TestTurnLoop_EmptyModelResponseFails(t *testing.T) {
 	}
 }
 
+// TestTurnLoop_AbnormalFinishReasonFailsEvenWithPartialOutput 确认上游用失败语义
+// 收尾（finish_reason=error）时不会被当成成功轮次。
+//
+// 现场：网关把超过生成时限的流补了 finish_reason=error，半轮思考已经收到、
+// usage 也非零，于是「空响应」守卫和正常收尾两条路都放过了它，界面上只剩
+// 「已工作 7 分 54 秒」和半截思考、没有任何错误卡片。
+func TestTurnLoop_AbnormalFinishReasonFailsEvenWithPartialOutput(t *testing.T) {
+	usage := &types.TokenUsage{CompletionTokens: 128}
+	model := &scriptedModelClient{steps: []scriptedStep{
+		{resp: &ModelStepResponse{Reasoning: "想了很久", FinishReason: "error", Usage: usage}},
+		{resp: &ModelStepResponse{Text: "recovered"}},
+	}}
+	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})
+
+	history, err := l.ExecuteTurn(context.Background(), "first", nil)
+	if err == nil {
+		t.Fatal("finish_reason=error must fail the turn even with partial output")
+	}
+	var abortErr *types.StreamAbortError
+	if !errors.As(err, &abortErr) || abortErr.FinishReason != "error" {
+		t.Fatalf("expected StreamAbortError with finish_reason=error, got %v", err)
+	}
+	// 半轮思考仍进历史，用户能看到模型想到哪里。
+	if len(history) == 0 || history[len(history)-1].Reasoning != "想了很久" {
+		t.Fatalf("partial reasoning should stay in history, got %+v", history)
+	}
+	if got := l.Machine().Phase(); got != machine.PhaseError {
+		t.Fatalf("expected PhaseError after aborted stream, got %s", got)
+	}
+
+	// 下一轮仍能正常恢复（状态机走错误自愈）。
+	next, err := l.ExecuteTurn(context.Background(), "second", nil)
+	if err != nil {
+		t.Fatalf("second turn must recover, got %v", err)
+	}
+	if got := next[len(next)-1].Content.Text; got != "recovered" {
+		t.Fatalf("recovery reply = %q", got)
+	}
+}
+
+// TestTurnLoop_LengthFinishReasonStillCompletes 确认只把明确的失败语义当失败：
+// length 这类「有内容但被截断」的收尾维持原行为，避免误判兼容端点。
+func TestTurnLoop_LengthFinishReasonStillCompletes(t *testing.T) {
+	model := &scriptedModelClient{steps: []scriptedStep{
+		{resp: &ModelStepResponse{Text: "被截断但可用", FinishReason: "length"}},
+	}}
+	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})
+
+	if _, err := l.ExecuteTurn(context.Background(), "truncated", nil); err != nil {
+		t.Fatalf("length finish reason should not fail the turn: %v", err)
+	}
+}
+
+// TestTurnLoop_ContentFilterWithTextCompletes 确认兼容层「给出完整回答但带
+// content_filter」时不被整轮作废：只有没有任何正文才算失败。
+func TestTurnLoop_ContentFilterWithTextCompletes(t *testing.T) {
+	model := &scriptedModelClient{steps: []scriptedStep{
+		{resp: &ModelStepResponse{Text: "完整回答", FinishReason: "content_filter"}},
+	}}
+	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})
+
+	if _, err := l.ExecuteTurn(context.Background(), "filtered", nil); err != nil {
+		t.Fatalf("content_filter with usable text should not fail the turn: %v", err)
+	}
+}
+
 // TestTurnLoop_RecoversAfterCanceledTurn 验证用户取消后同样能继续下一轮。
 func TestTurnLoop_RecoversAfterCanceledTurn(t *testing.T) {
 	model := &scriptedModelClient{steps: []scriptedStep{

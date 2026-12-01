@@ -39,9 +39,27 @@ export interface ToolView {
   status?: 'running' | 'done' | 'error';
 }
 
+/**
+ * 回合内的片段，按真实到达顺序排列。
+ *
+ * 以前行模型只有 text / processText / reasoning / tools 四个桶，渲染层再按
+ * 「思考 → 旁白 → 全部工具卡 → 正文」的固定顺序画，于是思考永远堆在上面、
+ * 工具永远在下面，与模型真实的「想一会 → 调一次 → 再想」错位。片段列表是
+ * 唯一保留顺序的地方，渲染只按它走。
+ */
+export type RowPart =
+  | { kind: 'reasoning'; text: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; tool: ToolView };
+
 export interface HistoryRow {
   kind: 'user' | 'assistant';
   key: string;
+  /**
+   * 片段按真实到达顺序（思考 / 正文 / 工具卡交错）。
+   * 渲染层以它为准；下面的 text/processText/reasoning/tools 都是派生缓存。
+   */
+  parts?: RowPart[];
   /** 常驻正文（助手回合的最后一段文本；用户消息的展示原文）。 */
   text: string;
   /** 折叠区里的中途旁白（同一回合内较早的 assistant 文本）。 */
@@ -100,13 +118,51 @@ export function isInternalUserMessage(message: Message): boolean {
 
 function hasContent(row: HistoryRow): boolean {
   return Boolean(
-    row.text ||
+    row.parts?.length ||
+      row.text ||
       row.processText ||
       row.reasoning ||
       row.tools?.length ||
       row.images?.length ||
       row.attachments?.length,
   );
+}
+
+/**
+ * deriveRowBuckets 从有序片段回填派生缓存：
+ *   - text：最后一段正文（常驻答案）
+ *   - processText：更早的正文（折叠区旁白）
+ *   - reasoning：全部思考拼接（折叠区）
+ *   - tools：工具卡按调用顺序
+ * 统计（status.ts）与「已结算行是否追平」（stream.ts）读的都是这些字段。
+ */
+export function deriveRowBuckets(row: HistoryRow): void {
+  const texts: string[] = [];
+  const reasonings: string[] = [];
+  const tools: ToolView[] = [];
+  for (const part of row.parts ?? []) {
+    if (part.kind === 'text') texts.push(part.text);
+    else if (part.kind === 'reasoning') reasonings.push(part.text);
+    else tools.push(part.tool);
+  }
+  row.text = texts.length ? texts[texts.length - 1] : '';
+  row.processText = texts.slice(0, -1).join('\n\n') || undefined;
+  row.reasoning = reasonings.join('\n\n') || undefined;
+  row.tools = tools.length ? tools : undefined;
+}
+
+/**
+ * rowParts 返回行的有序片段；缺 parts 的旧行按「思考 → 旁白 → 工具 → 正文」
+ * 的旧顺序兜底，避免渲染层两套分支。
+ */
+export function rowParts(row: HistoryRow): RowPart[] {
+  if (row.parts) return row.parts;
+  const parts: RowPart[] = [];
+  if (row.reasoning) parts.push({ kind: 'reasoning', text: row.reasoning });
+  if (row.processText) parts.push({ kind: 'text', text: row.processText });
+  for (const tool of row.tools ?? []) parts.push({ kind: 'tool', tool });
+  if (row.text) parts.push({ kind: 'text', text: row.text });
+  return parts;
 }
 
 /**
@@ -129,6 +185,7 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
         const approx = lastReplyAt - turnStartedAt;
         if (approx > 0) current.durationMs = approx;
       }
+      deriveRowBuckets(current);
       if (hasContent(current)) rows.push(current);
     }
     current = null;
@@ -171,22 +228,14 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
       current.endIndex = i;
       // 完成时间总是取最后一条 assistant 的 createdAt。
       if (m.createdAt) current.createdAt = m.createdAt;
-      const text = contentToText(m.content);
-      if (text.trim()) {
-        // 同回合内更早的正文是「过程旁白」；最后一段才是常驻答案。
-        if (current.text) {
-          current.processText = current.processText
-            ? `${current.processText}\n\n${current.text}`
-            : current.text;
-        }
-        current.text = text;
-      }
+      // 片段顺序 = 模型真实产出顺序：先思考，再正文，再这批工具调用。
+      // 注意这里不合并相邻同类型片段：每条 assistant 消息是独立一步，
+      // 合并会把上一步的旁白并进最后答案。跨片段的拼接只发生在派生字段里。
+      let parts = current.parts ?? [];
       const reasoning = m.reasoning?.trim() ? m.reasoning : '';
-      if (reasoning) {
-        current.reasoning = current.reasoning
-          ? `${current.reasoning}\n\n${reasoning}`
-          : reasoning;
-      }
+      if (reasoning) parts = [...parts, { kind: 'reasoning', text: reasoning }];
+      const text = contentToText(m.content);
+      if (text.trim()) parts = [...parts, { kind: 'text', text }];
       const images = contentImages(m.content);
       if (images.length) {
         current.images = current.images ? [...current.images, ...images] : images;
@@ -199,9 +248,10 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
           output: '',
           isError: false,
         };
-        current.tools = current.tools ? [...current.tools, view] : [view];
+        parts = [...parts, { kind: 'tool', tool: view }];
         toolsByCall.set(call.id, view);
       }
+      current.parts = parts;
       if (m.durationMs && m.durationMs > 0) {
         current.durationMs = m.durationMs;
       }
@@ -214,7 +264,9 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
       const view = m.toolCallId ? toolsByCall.get(m.toolCallId) : undefined;
       if (!view) continue;
       // 只有属于当前回合的工具结果才推进末尾，避免迟到的旧结果把分支点拉长。
-      if (current?.tools?.some((tool) => tool.callId === m.toolCallId)) {
+      if (
+        current?.parts?.some((part) => part.kind === 'tool' && part.tool.callId === m.toolCallId)
+      ) {
         current.endIndex = i;
       }
       const out = messageText(m);

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/permission"
@@ -222,6 +223,12 @@ type Snapshot struct {
 	PendingInteractions []PendingInteraction `json:"pendingInteractions"`
 	LastTurnID          string               `json:"lastTurnId,omitempty"`
 	LastSeq             uint64               `json:"lastSeq,omitempty"`
+	// TurnStartedAt 是当前轮次的真实起跑时刻（seat 记录的绝对时间）。
+	//
+	// 没有它，客户端「工作中 N 秒」只能从「我这次进入页面的时刻」起算：
+	// 桌面已经跑了两分钟，手机点进去却从 0 开始数，看起来像刚起跑。
+	// 有了它，桌面 / Web / 手机 / 断线重连都读到同一个起点。空闲时省略。
+	TurnStartedAt time.Time `json:"turnStartedAt,omitzero"`
 	// Running 报告此刻是否有轮次正在执行。
 	//
 	// 手机端必须有这个字段才能自愈：切后台时 SSE 会断，而 turn.finished
@@ -247,9 +254,25 @@ func (s *Service) Snapshot(sessionID string) (Snapshot, error) {
 		PendingInteractions: s.pendingInteractions(sessionID),
 		LastTurnID:          turnID,
 		LastSeq:             seq,
+		TurnStartedAt:       s.turnStartedAt(sessionID),
 		Running:             s.isRunning(sessionID),
 	}
 	return snap, nil
+}
+
+// turnStartedAt 返回当前轮次的起跑时刻；没有 seat 或没有在跑时为零值。
+//
+// 与 isRunning 同源（都读 seat），所以 running=true 时这里必然有一个有效时间，
+// 客户端不必自己判断「读到 running 但没有起点」这种半态。
+func (s *Service) turnStartedAt(sessionID string) time.Time {
+	if s.deps.Seats == nil {
+		return time.Time{}
+	}
+	seat := s.deps.Seats.Get(sessionID)
+	if seat == nil {
+		return time.Time{}
+	}
+	return seat.StartedAt()
 }
 
 // isRunning 报告该会话是否正在执行一轮。
@@ -351,6 +374,24 @@ func (s *Service) RespondQuestions(sessionID, requestID string, answers map[stri
 		requestID = ctrl.CurrentAskRequestID()
 	}
 	if !ctrl.SubmitAnswersByID(requestID, answers) {
+		return fmt.Errorf("question request %q is stale or unknown", requestID)
+	}
+	return nil
+}
+
+// DeclineQuestions 按 RequestID 忽略澄清提问（用户点「忽略」，原文案的 decline）。
+//
+// 与 RespondQuestions(空 answers) 区分：空答案表示用户作答但未选任何项，
+// 忽略表示用户放弃这一批澄清。内核据 Declined 给模型不同文案。
+func (s *Service) DeclineQuestions(sessionID, requestID string) error {
+	ctrl := s.controllerFor(sessionID)
+	if ctrl == nil {
+		return fmt.Errorf("no plan controller for session %q", sessionID)
+	}
+	if requestID == "" {
+		requestID = ctrl.CurrentAskRequestID()
+	}
+	if !ctrl.DeclineAnswersByID(requestID) {
 		return fmt.Errorf("question request %q is stale or unknown", requestID)
 	}
 	return nil

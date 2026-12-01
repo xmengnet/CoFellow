@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -970,7 +971,9 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 // ---------------------------------------------------------------
 
 // addAttachmentPaths 读取并追加附件；超限/失败静默忽略，最多保留上限数量。
-func (app *ChatApp) addAttachmentPaths(paths []string) {
+// 返回真正读取成功的文件数（去重后没增加附件也算成功），粘贴路径据此决定
+// 是否吞掉这次输入。
+func (app *ChatApp) addAttachmentPaths(paths []string) int {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	var loaded []*Attachment
@@ -987,6 +990,7 @@ func (app *ChatApp) addAttachmentPaths(paths []string) {
 	if len(loaded) > 0 {
 		app.StatusMessage = fmt.Sprintf("已添加 %d 个附件", len(loaded))
 	}
+	return len(loaded)
 }
 
 // addPastedImage 把剪贴板图片加入附件。
@@ -1325,12 +1329,13 @@ func composerMenuPanel(panel, anchor ui.Element, width float32, tk *theme.Tokens
 	panel.Radius(tk.BorderRadiusLG).Width(width)
 }
 
-// pasteClipboardImage 处理输入框的粘贴事件：剪贴板里有图片时收成附件并吞掉这次粘贴。
+// pasteClipboardImage 处理输入框的粘贴事件：剪贴板里是图片或文件列表时收成附件，
+// 并吞掉这次粘贴。
 //
 // 为什么不复用 OnPasteImage 钩子：那个钩子（mygo.Clipboard.ReadImage）只在「+」菜单里
 // 被显式调用，走的是"按钮点一下就读一次剪贴板"。输入框的 Ctrl+V 需要的是"粘贴发生时
-// 判断剪贴板里是文本还是图片"——纯图片时 mygo 给出的 text 是空串，此时必须主动
-// 去读图片数据，否则用户会看到「按了 Ctrl+V 但什么都没发生」。
+// 判断剪贴板里是文本还是图片/文件"——纯图片或纯文件列表时 mygo 给出的 text 是空串，
+// 此时必须主动去读剪贴板，否则用户会看到「按了 Ctrl+V 但什么都没发生」。
 //
 // 返回值遵循 mygo OnPaste 契约：true = 已接管这次粘贴（不插入任何文本），
 // false = 交给输入框按默认行为粘贴文本。
@@ -1338,18 +1343,72 @@ func composerMenuPanel(panel, anchor ui.Element, width float32, tk *theme.Tokens
 // 注意：该回调在帧与帧之间运行，此时 Element 已经失效，因此这里只改 app 状态，
 // 不碰任何 UI 元素；附件行会在下一帧按新状态重建。
 func (app *ChatApp) pasteClipboardImage(text string) bool {
+	// 文件管理器里「复制」文件给出的是 URI：KDE 系工具把 file:// 列表同时写进
+	// text/plain，GNOME 只给 text/uri-list（此时 text 为空，走下面的兜底分支）。
+	// 这段文本不是用户想写进正文的内容，收成附件，否则输入框里会留下一串
+	// `file:///home/dev/Downloads/xxx.jpg`。
+	if paths, ok := localFilePaths(text); ok {
+		if app.addAttachmentPaths(paths) > 0 {
+			return true
+		}
+		// 读盘失败（不存在/超限/无权限）：不吞这次粘贴，让 URI 作为文本落下来，
+		// 至少用户能看到粘贴确实发生了。
+		return false
+	}
 	// 有文本就按默认粘贴走：截图工具常会同时放文本与图片，此时尊重用户的文本意图。
 	if strings.TrimSpace(text) != "" {
 		return false
 	}
-	if app.OnPasteImage == nil {
-		return false
+	if app.OnPasteImage != nil {
+		data, err := app.OnPasteImage()
+		if err == nil && len(data) > 0 {
+			app.addPastedImage(data)
+			return true
+		}
 	}
-	data, err := app.OnPasteImage()
-	if err != nil || len(data) == 0 {
-		// 剪贴板没有图片（例如复制的是空白）：让默认粘贴继续，不吞事件。
-		return false
+	// 既没有正文也没有位图：GNOME 系复制文件时只剩 text/uri-list，
+	// 交给宿主读文件列表。
+	if app.OnPasteFiles != nil {
+		if files, err := app.OnPasteFiles(); err == nil && len(files) > 0 {
+			if app.addAttachmentPaths(files) > 0 {
+				return true
+			}
+		}
 	}
-	app.addPastedImage(data)
-	return true
+	// 剪贴板没有可用内容（例如复制的是空白）：让默认粘贴继续，不吞事件。
+	return false
+}
+
+// localFilePaths 把一段粘贴文本解析成本地文件路径列表。
+//
+// 判定刻意收得很窄：整段文本必须都是 file:// URI（多文件按 RFC 2483 用 CRLF
+// 分隔，空行与 # 注释忽略），且每个目标都真实存在、不是目录。普通正文里
+// 恰好提到一个 file:// 链接时仍按文本粘贴，不会被吞成附件。
+func localFilePaths(text string) ([]string, bool) {
+	if strings.TrimSpace(text) == "" {
+		return nil, false
+	}
+	var paths []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(line), "file:") {
+			return nil, false
+		}
+		path, ok := fileURLPath(line)
+		if !ok {
+			return nil, false
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			return nil, false
+		}
+		paths = append(paths, path)
+	}
+	if len(paths) == 0 {
+		return nil, false
+	}
+	return paths, true
 }

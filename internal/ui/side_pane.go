@@ -33,8 +33,8 @@ const (
 	SidePaneTabTrace SidePaneTabKind = "trace"
 )
 
-// TraceTabData 调用轨迹标签页的载荷：只保存身份与展开态，不保存消息快照。
-// 轨迹内容每帧从 CurrentSession / app.Messages 重建，保证流式期间实时更新。
+// TraceTabData 调用轨迹标签页的载荷：保存身份、展开态与短缓存。
+// 轨迹内容从 CurrentSession / app.Messages 投影，运行中按 200ms 刷新。
 type TraceTabData struct {
 	SessionID string
 	// Expanded 按调用 key 记录用户手动展开/收起；未记录的调用默认展开，
@@ -47,6 +47,17 @@ type TraceTabData struct {
 	Collapsed map[string]bool
 	// Full 按消息行 key 记录长内容是否展开全文（默认只显示预览）。
 	Full map[string]bool
+	// Calls 是 buildTraceCalls 的短缓存：每帧把整条会话重新投影一遍
+	// （含全部工具输入输出）既费 CPU 又制造垃圾；诊断视图 200ms 刷新足够。
+	Calls        []traceCall
+	CallsAt      time.Time
+	CallsSession string
+	// CallsSig 是投影所依据的消息/片段长度快照。运行中的 Parts 直接增长时
+	// 同一帧就能发现并重建，不必等 TTL；纯粹的时间戳变化仍由 TTL 兜底。
+	CallsSig uint64
+	// List 是虚拟化后的调用列表状态：只建可见行，避免长会话把每次调用
+	// 都建成元素（实测 141 条消息的会话单帧约 13MB 元素状态）。
+	List ui.ListState
 }
 
 // SideChatTabData 辅助对话标签页的数据载荷。
@@ -102,6 +113,12 @@ type FileTabData struct {
 	SVGError string
 	// SVGSource 表示是否展示源码；false 时优先渲染 SVG 预览。
 	SVGSource bool
+	// Image 是位图预览载荷（PNG/JPEG/GIF/WebP/BMP）；非空时渲染图片而不是源码。
+	// 以前图片也会走文本预览，点「在侧栏预览」看到的是二进制乱码。
+	Image *Attachment
+	// ImageError 记录图片读取失败原因（文件过大/不存在）；非空且 Image 为空时
+	// 明确提示，而不是把二进制当源码画出来。
+	ImageError string
 }
 
 // TerminalTabData 终端/命令输出标签页的数据载荷
@@ -395,6 +412,12 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 	}
 	app.mu.Unlock()
 
+	// 图片预览标签页关闭后释放解码位图：侧栏预览按窗口尺寸解码，
+	// 是几十 MB 量级的常驻内存，不该被一个已经关掉的标签页占着。
+	if data, ok := closing.Data.(*FileTabData); ok && data != nil && data.Image != nil {
+		data.Image.releasePreview()
+	}
+
 	// 辅助对话 tab 关闭即销毁 child 会话（不保留、不进「最近关闭」）。
 	// 必须在解锁后执行：清理会回调宿主（DropSession/Revoke/Release），
 	// 持有 app.mu 时调用会与它们反向加锁形成死锁。
@@ -492,6 +515,33 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 	if idx := strings.LastIndex(path, "/"); idx >= 0 && idx < len(path)-1 {
 		title = path[idx+1:]
 	}
+
+	// 位图先分流：直接把二进制塞进 Content 当源码画出来，就是用户看到的
+	// 「点预览打开的是乱码」；这里按磁盘文件解码成位图交给图片视图。
+	if isRasterImagePath(path) {
+		data := &FileTabData{Path: path, LineCount: 1}
+		resolved := app.resolveLocalPath(path)
+		if img, err := loadAttachment(resolved); err != nil {
+			data.ImageError = err.Error()
+		} else if img != nil && img.Kind == AttachmentImage {
+			data.Image = img
+			if img.Name != "" {
+				title = img.Name
+			}
+		} else {
+			data.ImageError = "不是可预览的图片"
+		}
+		app.OpenSidePaneTab(&SidePaneTab{
+			ID:       "file:" + path,
+			Kind:     SidePaneTabFile,
+			Title:    title,
+			Subtitle: path,
+			Closable: true,
+			Data:     data,
+		})
+		return
+	}
+
 	if content == "" && path != "" {
 		if data, err := os.ReadFile(path); err == nil {
 			content = string(data)
@@ -528,6 +578,21 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 		Closable: true,
 		Data:     data,
 	})
+}
+
+// resolveLocalPath 把工作区相对路径解析成可读的路径：工作区里有就用它，
+// 否则保留原路径（测试与无工作区场景按进程目录解析）。
+func (app *ChatApp) resolveLocalPath(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if root := app.resolveCurrentWorkspaceRoot(); root != "" {
+		resolved := filepath.Join(root, path)
+		if _, err := os.Stat(resolved); err == nil {
+			return resolved
+		}
+	}
+	return path
 }
 
 // readSVGSource 读取 SVG 的磁盘原文。

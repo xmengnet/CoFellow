@@ -317,3 +317,37 @@ describe('Client 分支', () => {
     expect(branch.id).toBe('sess_branch');
   });
 });
+
+describe('Client 输入区默认值', () => {
+  it('getComposerDefaults 同时读取权限默认值与运行中发送方式', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, {
+        config: {
+          permission: { mode: 'guarded', planEnabled: false },
+          behavior: { sendMode: 'steer' },
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const defaults = await client.getComposerDefaults();
+
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/config`);
+    expect(defaults).toEqual({ mode: 'guarded', planEnabled: false, sendMode: 'steer' });
+  });
+
+  it('发送方式缺失或未知时按排队处理（与 desktop config.Normalize 同口径）', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { config: {} }));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const defaults = await client.getComposerDefaults();
+
+    expect(defaults.sendMode).toBe('queue');
+    // planEnabled 缺省视为开启，与 internal/config.DefaultPlanEnabled 一致。
+    expect(defaults.planEnabled).toBe(true);
+    expect(defaults.mode).toBe('');
+  });
+});

@@ -9,6 +9,10 @@
 > **手机端伙伴管理已补**（长按菜单：暂停/恢复、编辑身份、删除）。
 > **默认伙伴 + 创建页已补（2026-11-30）**：首次启动播种「小满」（删除不复活）；
 > 创建弹窗可选 LobeHub 预设头像与伙伴专属模型；侧栏三个分区的快捷操作改为悬停显示。
+> **手机端创建页补齐头像与模型（2026-12-01）**：新增
+> `GET /api/buddies/avatar-presets`（下发 `AvatarPresets()` 与默认头像），
+> 手机端建伙伴弹层可挑预设头像、可指定伙伴专属模型与思考档位；预设清单只由
+> 桌面维护一次，手机端不复制数组。
 > IM adapter 已拍板暂缓（单用户场景由三端 + 通知覆盖；持久幂等已就绪，要接再加 adapter）。
 > 伙伴 = 普通项目 + 主会话 + 受控跨会话工具，执行仍走 `AgentService`。
 
@@ -38,6 +42,30 @@
 > 生命周期 Hooks（`internal/core/hooks`）、模型总结式压缩（`newModelSummarizer`）与
 > CLI 交互审批器（`cmd/cli` 处理 permission/question/plan.approval 事件）均已落地；
 > 旧版此处「仍待实施」的写法已过时（2026-11-30 复核）。
+
+---
+
+## 2026-12-01 文件图标换成 Material Icon Theme 原色素材
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **素材内嵌** | `internal/ui/assets/material-icons/` 放 102 个 SVG（65 KB，Material Icon Theme，MIT，`LICENSES/MaterialIconTheme-MIT.txt` 登记），`go:embed` 进二进制。原版 ZCode 有 1146 个，这里只挑选图表引用到的子集 | 桌面端二进制 +76 KB（38,273,287 → 38,351,111） |
+| **选图语义照搬原版** | `file_icon.go` 的 `resolveFileIconName` 复刻 `fileDisplayHelpers.ts` 的 `resolveIconName`：完整文件名别名 → 多段 stem 逐级回退（`tsconfig.base.json`、`.env.local`）→ 扩展名别名（`tsx`→`react_ts`、`sh`→`console`、`xlsx`→`table`）→ 扩展名直通 → `document` 兜底。别名表与原版逐条对齐 | `file_icon_test.go` 7 例（含 Windows 路径、多段 stem、表覆盖完整性、原色像素） |
+| **原色渲染** | `ui.Image` + `ParseSVG`，**不**走按文字色染色的 `display.Icon`；工具卡 16px，变更列表 / 侧栏 Tab / 预览顶栏 14px（原版 `FileDisplayIcon` 尺寸）。**已定（2026-12-01）**：变更列表维持 14px、预览顶栏保留「语言药丸 + N 行」，不再调整 | `ui.Render` 离屏截图（1x/2x、深浅两版、102 图标全表）人工比对 |
+| **解析缓存** | `material_icons.go` 用 `sync.Once` 在首次使用时把 102 个 SVG 全部解析进 `map[string]*ui.SVG`，之后只读；缺图就地收敛到 `document`，不会破图 | `TestMaterialIcons_AllEmbeddedAssetsParse` 校验每个素材都解析成功且尺寸非零 |
+
+规范与素材来源见 [file-type-icons-spec.md](../ui/file-type-icons-spec.md)。
+
+---
+
+## 2026-12-01 手机端任务列表实时活动（运行中 / 待确认）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **列表附加实时活动** | `GET /api/sessions` 每条附 `running` / `awaitingInteraction`。`running` 读 seat 权威状态（与桌面侧栏同源，不看事件印象）；`awaitingInteraction` 读审批请求表 + 计划控制器（待提问 / 待批方案）。两者刻意不进 `session.SessionMeta`：那是落盘元数据，写进去会在异常退出后留下永远亮着的假状态 | `handlers_activity_test.go`、`activity_test.go` |
+| **手机端指示** | 会话行首互斥状态：待确认（琥珀点）> 运行中（小转圈）> 未读 > 置顶 > 空圈。等审批时 seat 仍是 running，但待确认压过运行中——用户唯一能推进的动作是去点确认。伙伴卡片头像运行中变 `thinking`，副标题显示「正在工作 / 等待你确认」 | `sessions.test.ts`、`buddies.test.ts` |
+| **列表轮询** | 列表页聚焦期间每 3s 静默 `refreshActivity`。原因：notable 流按设计只发终态与三类交互请求（`turn.started` 明确不进），桌面刚发起的轮次手机收不到任何事件。轮询比对 `sessionActivitySignature`，内容没变不替换 store；离线不打空请求，失败静默 | `tsc --noEmit` + vitest 全量 |
+| **Web 端不跟进** | 按既定方向 Web 端后续舍弃，本次只补手机端；Web 侧栏仍只有当前会话的 `isGenerating` | — |
 
 ---
 

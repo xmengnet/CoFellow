@@ -50,6 +50,7 @@ func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 		app.toast(feedback.ToastError, "移动到分组失败", err.Error())
 		return false
 	}
+	app.invalidateSessionMetaCache()
 	if app.CurrentSession != nil && app.CurrentSession.ID == id {
 		app.CurrentSession.GroupID = group
 	}
@@ -93,6 +94,7 @@ func (app *ChatApp) MoveSessionToProject(id, projectID string) bool {
 		app.toast(feedback.ToastError, "移动到项目失败", err.Error())
 		return false
 	}
+	app.invalidateSessionMetaCache()
 
 	if app.CurrentSession != nil && app.CurrentSession.ID == id {
 		app.CurrentSession.ProjectID = projectID

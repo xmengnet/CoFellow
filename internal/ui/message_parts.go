@@ -67,6 +67,46 @@ func appendReasoning(m *ChatMessageItem, chunk string) { model.AppendReasoning(m
 // appendText 把增量并进末尾的 text part；末尾不是同类则新建。
 func appendText(m *ChatMessageItem, chunk string) { model.AppendText(m, chunk) }
 
+// onlyTextPartText 返回当且仅当消息只有一段正文时的该段文本。
+//
+// 流式正文的派生字段 m.Text 与 part.Text 在「只有一段正文」时完全相等，
+// 可以直接赋引用而不是 m.Text += chunk 再复制一遍整段。工具调用把正文
+// 切成多段后不再成立，调用方回退到 += / rebuildDerived。
+func onlyTextPartText(m *ChatMessageItem) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	text, found := "", false
+	for i := range m.Parts {
+		if m.Parts[i].Kind != PartText {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		text, found = m.Parts[i].Text, true
+	}
+	return text, found
+}
+
+// onlyReasoningPartText 返回当且仅当消息只有一段思考时的该段文本。
+func onlyReasoningPartText(m *ChatMessageItem) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	text, found := "", false
+	for i := range m.Parts {
+		if m.Parts[i].Kind != PartReasoning {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		text, found = m.Parts[i].Text, true
+	}
+	return text, found
+}
+
 // upsertToolStart 建立或复用一张 Running 态工具卡。
 func upsertToolStart(m *ChatMessageItem, callID, name, input string) {
 	model.UpsertToolStart(m, callID, name, input)

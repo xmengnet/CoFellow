@@ -196,6 +196,10 @@ interface SnapshotResponse {
   pendingInteractions: PendingInteraction[]; // 当前会话正等待用户审批/决策的卡片
   lastTurnId?: string;
   lastSeq: number;                  // 当前会话最新事件游标 (可直接作为 SSE fromSeq 续传断点)
+  running?: boolean;                // 该会话此刻是否有轮次在跑（列表/恢复钩子自愈用）
+  turnStartedAt?: string;           // 当前轮的真实起跑时刻（ISO 8601），空闲时不返回。
+                                   // 「工作中 N 秒」必须按它起算，不能按客户端进入页面的时刻，
+                                   // 否则 PC 已经跑了两分钟、手机打开却从 0 数。
 }
 ```
 

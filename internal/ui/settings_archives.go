@@ -365,6 +365,7 @@ func (app *ChatApp) restoreArchivedSession(id string) {
 		app.toast(feedback.ToastError, "恢复归档会话失败", err.Error())
 		return
 	}
+	app.invalidateSessionMetaCache()
 	app.StatusMessage = "已恢复归档会话"
 	app.toast(feedback.ToastSuccess, "已恢复归档会话", "")
 }
@@ -381,6 +382,7 @@ func (app *ChatApp) restoreArchivedSessions(ids []string) int {
 		}
 	}
 	if restored > 0 {
+		app.invalidateSessionMetaCache()
 		app.StatusMessage = fmt.Sprintf("已恢复 %d 个归档会话", restored)
 		app.toast(feedback.ToastSuccess, "归档会话已恢复", fmt.Sprintf("已恢复 %d 个归档会话", restored))
 	}
@@ -432,6 +434,7 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 	if deleted == 0 {
 		return 0
 	}
+	app.invalidateSessionMetaCache()
 
 	if app.CurrentSession != nil && deletedIDs[app.CurrentSession.ID] {
 		app.CurrentSession = nil

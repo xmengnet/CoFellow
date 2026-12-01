@@ -1168,7 +1168,12 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		}
 
 		// 标题可用宽度：侧栏宽 - 左右内边距 - 左侧标记 - 右侧时间/确认按钮。
+		// 等待确认胶囊比时间戳宽，按同一套基准额外让出它的宽度。
 		titleWidth := app.SidebarWidth - 118
+		awaiting := app.isSessionAwaiting(s.ID)
+		if awaiting {
+			titleWidth -= 44
+		}
 		hovered := itemRow.Hovered()
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
@@ -1187,7 +1192,10 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		// worktree 标识：常驻显示（不随悬停切换成归档图标），悬停出信息面板。
 		app.renderWorktreeBadge(c, s, tk)
 
-		// 靠右：归档二次确认 > 悬停归档图标 > 相对时间
+		// 靠右：归档二次确认 > 等待确认胶囊 > 悬停归档图标 > 相对时间
+		//
+		// 「等待确认」压过时间与悬停图标：这是一条阻塞事实（审批/提问/方案在等），
+		// 与手机端会话列表的优先级一致；归档图标悬停仍可用，只是让位给胶囊。
 		if app.ArchiveConfirmID == s.ID {
 			confirm := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
 				Background(ui.RGBA(239, 68, 68, 0.9)).Cursor(ui.CursorPointer).Label("确认归档")
@@ -1202,6 +1210,12 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 				app.ArchiveConfirmID = ""
 				app.mu.Unlock()
 			}
+		} else if awaiting {
+			// 绿色胶囊：不抢眼但能扫到，和手机端「等待确认」同一语义与同一颜色。
+			display.Tag(c, "等待确认", display.TagProps{
+				Size:  theme.Small,
+				Color: display.TagSuccess,
+			})
 		} else if hovered {
 			if action.ActionIcon(c, lucide.Archive(), action.ActionIconProps{
 				Size:  theme.Small,

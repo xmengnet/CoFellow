@@ -163,6 +163,11 @@ func TestClassifyTurnError(t *testing.T) {
 	if streamErr.Title != "模型流返回错误" || !strings.Contains(streamErr.Detail, "unsupported model gpt-x") {
 		t.Fatalf("unexpected stream error classification: %+v", streamErr)
 	}
+	// 上游用 finish_reason=error 提前终止：要有独立标题与原因，不能只留半截内容。
+	abort := classifyTurnError(&types.StreamAbortError{ProviderID: "magpie", FinishReason: "error"})
+	if abort.Title != "模型流被上游中断" || !abort.Retryable || !strings.Contains(abort.Detail, "finish_reason=error") {
+		t.Fatalf("unexpected stream abort classification: %+v", abort)
+	}
 }
 
 func TestSubmitPromptQueuesWhileStreaming(t *testing.T) {

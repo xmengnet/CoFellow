@@ -230,6 +230,12 @@ func (t *AskUserQuestionTool) Execute(ctx context.Context, rawInput json.RawMess
 	if err != nil {
 		return "", err
 	}
+	if outcome.Declined {
+		// 用户主动点了「忽略」：既不是作答也不是超时。模型必须知道用户看过问题、
+		// 选择不指定方向，否则会把「没有答案」误读成「用户同意任意方案」。
+		return "The user dismissed the question without answering. " +
+			"Proceed using your best judgment, and state the assumption you made so the user can correct it.", nil
+	}
 	if outcome.AutoResolved {
 		// 明确告诉模型这是「无人作答」，不是用户选择了空答案：
 		// 模型应使用最佳判断继续，并把假设写出来供用户事后纠正。

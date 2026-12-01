@@ -160,6 +160,25 @@ describe('buildHistory', () => {
     expect(rows).toHaveLength(0);
   });
 
+  it('回合内片段保持真实到达顺序：思考/工具/正文交错，不再全部堆在上下面', () => {
+    const rows = buildHistory([
+      user,
+      { role: 'assistant', content: '', reasoning: '先想一步' },
+      { role: 'assistant', content: '我先看看', toolCalls: [{ id: 'c1', name: 'Read', input: {} }] },
+      { role: 'tool', toolCallId: 'c1', content: 'A' },
+      { role: 'assistant', content: '', reasoning: '再想一步' },
+      { role: 'assistant', content: '最终答案' },
+    ]);
+    const turn = rows[1];
+    expect(
+      turn.parts?.map((part) => (part.kind === 'tool' ? `tool:${part.tool.callId}` : part.kind)),
+    ).toEqual(['reasoning', 'text', 'tool:c1', 'reasoning', 'text']);
+    // 派生缓存仍与旧口径一致：最后一段是常驻答案，其余正文进过程旁白。
+    expect(turn.text).toBe('最终答案');
+    expect(turn.processText).toBe('我先看看');
+    expect(turn.tools?.map((t) => t.callId)).toEqual(['c1']);
+  });
+
   it('顺序保持：用户与助手交替', () => {
     const rows = buildHistory([
       { role: 'user', content: 'q1' },

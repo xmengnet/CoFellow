@@ -198,34 +198,6 @@ func parseSearchQuery(toolName, rawInput string) string {
 	return trimmed
 }
 
-// formatExtBadge 根据文件扩展名返回原版风格的语言小药丸（如 -GO, -TS, -MD）
-func formatExtBadge(path string) string {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".go":
-		return "-GO"
-	case ".ts", ".tsx":
-		return "-TS"
-	case ".js", ".jsx":
-		return "-JS"
-	case ".json":
-		return "-JSON"
-	case ".md":
-		return "-MD"
-	case ".css":
-		return "-CSS"
-	case ".html":
-		return "-HTML"
-	case ".sh", ".bash", ".zsh":
-		return "-SH"
-	default:
-		if len(ext) > 1 {
-			return "-" + strings.ToUpper(ext[1:])
-		}
-		return "-FILE"
-	}
-}
-
 // renderCustomToolCard 针对待办、代码编辑、文件查阅、终端执行等核心工具的高保真渲染
 func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) bool {
 	tk := theme.TokensOf(c)
@@ -391,7 +363,6 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 	} else if !strings.HasSuffix(dirPath, "/") {
 		dirPath += "/"
 	}
-	extBadge := formatExtBadge(fullPath)
 	add, del := calcDiffStats(tool.Output)
 	isWrite := isWriteTool(tool.ToolName, tool.Output)
 
@@ -423,25 +394,20 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	var openInSidePane bool
 
-	// 摘要行：✎ 编辑/新建 -GO chat.go apps/zcode-go/internal/ui/ +3 -3 ⌵  [在侧栏预览]
+	// 摘要行：✎ 编辑/新建 <类型图标> chat.go apps/zcode-go/internal/ui/ +3 -3 ⌵  [在侧栏预览]
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 		summary := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Padding(4, 6).
 			Cursor(ui.CursorPointer).Label(toggleLabel)
 
 		summary.Children(func() {
 			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-				icon := lucide.Pencil()
+				// 原色的文件类型图标（Material Icon Theme），对齐原版工具卡的 16px。
+				renderFileTypeIcon(c, fullPath, fileIconSizeCard)
 				badgeText := "编辑"
 				if isWrite {
-					icon = lucide.FilePlus()
 					badgeText = "新建"
 				}
-				display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextTertiary)
 				display.Text(c, badgeText, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-				if extBadge != "" {
-					display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagProcessing})
-				}
 			})
 
 			ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -569,8 +535,6 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	} else if !strings.HasSuffix(dirPath, "/") {
 		dirPath += "/"
 	}
-	extBadge := formatExtBadge(fullPath)
-
 	// 对齐原版：只读文件不展开海量代码，保持单行紧凑。
 	// 点击整行可在右侧 Side Pane 优雅打开文件只读预览。
 	row := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
@@ -578,12 +542,9 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 
 	row.Children(func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.TextTertiary)
+			// 原色类型图标：截图/脚本/源码一眼可分。
+			renderFileTypeIcon(c, fullPath, fileIconSizeCard)
 			display.Text(c, "查阅", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-			if extBadge != "" {
-				display.Tag(c, extBadge, display.TagProps{Size: theme.Small, Color: display.TagGray})
-			}
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {

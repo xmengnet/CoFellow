@@ -227,6 +227,11 @@ func main() {
 		}
 		return data, nil
 	}
+	// 剪贴板文件列表：文件管理器里「复制」的文件只给 text/uri-list，既没有文本
+	// 也没有位图，Ctrl+V 时靠它认出粘贴的是一批文件。
+	chatApp.OnPasteFiles = func() ([]string, error) {
+		return mygo.Clipboard.ReadFiles()
+	}
 	// 图片预览的「保存」：系统保存对话框选目标路径，写入原图字节。
 	chatApp.OnSaveImage = func(name string, data []byte) (string, error) {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{

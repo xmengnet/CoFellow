@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -227,5 +228,33 @@ func TestIntentSourceIncludesMCPServers(t *testing.T) {
 	changedHeader := intentHash(cfg)
 	if added == changedHeader {
 		t.Fatal("changing an MCP credential must change the intent hash")
+	}
+}
+
+// TestWatcherSkipsReadWhenStatUnchanged 确认文件没变时不再每 800ms 整份读盘。
+//
+// 背景：config.json 约 83KB，旧实现每次轮询都 os.ReadFile，pprof 实测
+// 120s 分配约 15MB；改成 stat 先行后常态路径只读一次。
+func TestWatcherSkipsReadWhenStatUnchanged(t *testing.T) {
+	dir := useTempAppHome(t)
+	writeConfigFile(t, dir, "model-a")
+
+	w := NewConfigWatcher(50 * time.Millisecond)
+	var reads int32
+	w.readFile = func(path string) ([]byte, error) {
+		atomic.AddInt32(&reads, 1)
+		return os.ReadFile(path)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx, func(*AppConfig) {})
+
+	// 等基线读 + 几轮 stat 检查；50ms × 2 轮，离 fullCheckEvery=10 还很远。
+	time.Sleep(120 * time.Millisecond)
+	cancel()
+
+	if got := atomic.LoadInt32(&reads); got != 1 {
+		t.Fatalf("readFile calls = %d, want 1 (only the baseline read)", got)
 	}
 }

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProjectItem, SessionMeta } from '../api/types';
-import { buildRows, GROUP_PAGE_SIZE, groupSessions, UNGROUPED_ID } from './sessions';
+import { buildRows, GROUP_PAGE_SIZE, groupSessions, sessionActivitySignature, sessionRowStatus, UNGROUPED_ID } from './sessions';
 
 const projects: ProjectItem[] = [
   { id: 'p1', name: 'CoFellow' },
@@ -95,5 +95,56 @@ describe('buildRows', () => {
     const rows = buildRows(groups);
     const p1 = rows.filter((r) => r.kind === 'session' && r.session.projectId === 'p1');
     expect(p1.map((r) => r.kind === 'session' && r.session.id)).toEqual(['b', 'a']);
+  });
+});
+
+describe('sessionRowStatus', () => {
+  it('待确认压过运行中：等审批时 seat 仍在跑，但用户唯一能推进的是去点确认', () => {
+    expect(sessionRowStatus(meta('a', undefined, { running: true, awaitingInteraction: true }))).toBe(
+      'awaiting',
+    );
+  });
+
+  it('运行中压过未读与置顶', () => {
+    expect(sessionRowStatus(meta('a', undefined, { running: true, unread: true, pinned: true }))).toBe(
+      'running',
+    );
+  });
+
+  it('未读压过置顶，其余为空状态', () => {
+    expect(sessionRowStatus(meta('a', undefined, { unread: true, pinned: true }))).toBe('unread');
+    expect(sessionRowStatus(meta('a', undefined, { pinned: true }))).toBe('pinned');
+    expect(sessionRowStatus(meta('a'))).toBe('plain');
+  });
+
+  it('旧桌面不返回活动字段时按普通状态处理', () => {
+    expect(sessionRowStatus(meta('a', undefined, { running: undefined }))).toBe('plain');
+  });
+});
+
+describe('sessionActivitySignature', () => {
+  it('活动信号变化时签名变化', () => {
+    const base = [meta('a')];
+    expect(sessionActivitySignature([meta('a', undefined, { running: true })])).not.toBe(
+      sessionActivitySignature(base),
+    );
+    expect(sessionActivitySignature([meta('a', undefined, { awaitingInteraction: true })])).not.toBe(
+      sessionActivitySignature(base),
+    );
+    expect(sessionActivitySignature([meta('a', undefined, { unread: true })])).not.toBe(
+      sessionActivitySignature(base),
+    );
+  });
+
+  it('内容相同则签名相同（轮询不替换 store 的依据）', () => {
+    expect(sessionActivitySignature([meta('a'), meta('b', 'p1')])).toBe(
+      sessionActivitySignature([meta('a'), meta('b', 'p1')]),
+    );
+  });
+
+  it('顺序变化也算变化：服务端排序本身就是列表事实', () => {
+    expect(sessionActivitySignature([meta('a'), meta('b')])).not.toBe(
+      sessionActivitySignature([meta('b'), meta('a')]),
+    );
   });
 });

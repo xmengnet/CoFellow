@@ -151,3 +151,47 @@ function matches(s: SessionMeta, opts: GroupOptions): boolean {
   if (!q) return true;
   return (s.title || '').toLowerCase().includes(q);
 }
+
+/**
+ * SessionRowStatus 是会话行首状态槽的取值。各状态互斥，只画一个图标。
+ *
+ * 与桌面侧栏同一套优先级：运行中/待确认是「现场状态」，压过未读与置顶。
+ */
+export type SessionRowStatus = 'running' | 'awaiting' | 'unread' | 'pinned' | 'plain';
+
+/**
+ * sessionRowStatus 决定行首画什么。
+ *
+ * 待确认排在运行中之前：等审批时 seat 仍是 running（内核阻塞在审批上），
+ * 但用户唯一能推进的动作是去点确认——画转圈会让人觉得它自己在动。
+ */
+export function sessionRowStatus(session: SessionMeta): SessionRowStatus {
+  if (session.awaitingInteraction) return 'awaiting';
+  if (session.running) return 'running';
+  if (session.unread) return 'unread';
+  if (session.pinned) return 'pinned';
+  return 'plain';
+}
+
+/**
+ * sessionActivitySignature 是列表轮询的比对键。
+ *
+ * 轮询每几秒拉一次 /api/sessions；内容没变就不替换 store，
+ * 避免整表重绘（FlatList 每帧重算行样式），也避免覆盖用户正在做的
+ * 本地动作（改名/移动提交后紧跟着的旧响应）。
+ */
+export function sessionActivitySignature(sessions: SessionMeta[]): string {
+  return sessions
+    .map((s) =>
+      [
+        s.id,
+        s.updatedAt,
+        s.messageCount,
+        s.unread ? 'u' : '',
+        s.pinned ? 'p' : '',
+        s.running ? 'r' : '',
+        s.awaitingInteraction ? 'a' : '',
+      ].join(':'),
+    )
+    .join('|');
+}

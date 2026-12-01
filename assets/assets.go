@@ -27,10 +27,17 @@ var (
 	appIconBitmap *ui.Bitmap
 )
 
-// AppIconBitmap 返回已解码的高清应用图标 Bitmap（单例缓存）
+// appIconDecodeSide 是顶栏图标的解码边长。
+//
+// 顶栏只画 22 DIP：即使 4x 缩放再叠加 150% 界面缩放也只有 132px。
+// 原图 1024×1024 直接解码会常驻 4MB RGBA + 1.2MB mip，而实际显示
+// 区域只有 22×22；按 128 解码后不足 100KB。
+const appIconDecodeSide = 128
+
+// AppIconBitmap 返回按顶栏显示尺寸解码的应用图标（单例缓存）。
 func AppIconBitmap() *ui.Bitmap {
 	appIconOnce.Do(func() {
-		bm, err := ui.DecodeBitmap(AppIconPNG)
+		bm, err := ui.DecodeBitmapScaled(AppIconPNG, appIconDecodeSide)
 		if err == nil {
 			appIconBitmap = bm
 		}

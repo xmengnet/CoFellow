@@ -6,6 +6,7 @@ import {
   buddyMenuActions,
   buddyProjectIds,
   buddySubtitle,
+  buildBuddyCreateInput,
   buildBuddyFilesPatch,
   canonicalIds,
   filterBuddyCanonical,
@@ -74,6 +75,17 @@ describe('buddy presentation', () => {
     expect(buddyAvatarText({ ...buddy('a'), avatar: '' })).toBe('🤖');
     expect(buddyAvatarText({ ...buddy('a'), avatar: '🧭' })).toBe('🧭');
     expect(buddyAvatarText({ ...buddy('a'), avatar: 'agent:12:1' })).toBe('');
+  });
+
+  it('运行中/等待确认压过描述与未读', () => {
+    const described = { ...buddy('a'), description: 'Review a pull request' };
+    expect(buddySubtitle(described, { ...session('main'), running: true })).toBe('正在工作');
+    expect(
+      buddySubtitle(described, { ...session('main'), running: true, awaitingInteraction: true }),
+    ).toBe('等待你确认');
+    expect(
+      buddySubtitle(described, { ...session('main'), unread: true, awaitingInteraction: true }),
+    ).toBe('等待你确认');
   });
 });
 
@@ -156,6 +168,43 @@ describe('buddyMenuActions', () => {
   it('已暂停伙伴显示恢复，不重复出现暂停', () => {
     const keys = buddyMenuActions(buddy('a', undefined, 'paused')).map((a) => a.key);
     expect(keys).toEqual(['resume', 'identity', 'delete']);
+  });
+});
+
+describe('buildBuddyCreateInput', () => {
+  it('只有名字时只发 name：头像与模型都由桌面兜底', () => {
+    expect(buildBuddyCreateInput({ name: '  小满  ' })).toEqual({ name: '小满' });
+    expect(buildBuddyCreateInput({ name: '小满', avatar: '   ' })).toEqual({ name: '小满' });
+  });
+
+  it('模型三件套齐了才发（providerId/modelId 缺一就整组丢掉）', () => {
+    const full = buildBuddyCreateInput({
+      name: '小满',
+      avatar: 'agent:3:2',
+      model: { providerId: 'kiro', modelId: 'm2.1', reasoningLevel: 'medium' },
+    });
+    expect(full).toEqual({
+      name: '小满',
+      avatar: 'agent:3:2',
+      providerId: 'kiro',
+      modelId: 'm2.1',
+      reasoningLevel: 'medium',
+    });
+    expect(
+      buildBuddyCreateInput({ name: '小满', model: { providerId: 'kiro', modelId: '' } }),
+    ).toEqual({ name: '小满' });
+    expect(
+      buildBuddyCreateInput({ name: '小满', model: { providerId: '', modelId: 'm2.1' } }),
+    ).toEqual({ name: '小满' });
+  });
+
+  it('没有显式档位时不发 reasoningLevel（让桌面按模型能力取默认）', () => {
+    const input = buildBuddyCreateInput({
+      name: '小满',
+      model: { providerId: 'kiro', modelId: 'm2.1' },
+    });
+    expect(input).toEqual({ name: '小满', providerId: 'kiro', modelId: 'm2.1' });
+    expect('reasoningLevel' in input).toBe(false);
   });
 });
 

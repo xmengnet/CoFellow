@@ -88,6 +88,12 @@ type Seat struct {
 	// turnID 是当前（或最近一轮）的轮次 ID，由 seat 生成而不是调用方。
 	// adapter 的 Submit 返回值就是它，用于事件关联与幂等重放。
 	turnID string
+	// startedAt 是当前轮次真实起跑的时刻（准入成功或队列项被取出那一刻）。
+	//
+	// 「工作中 N 秒」必须以它为准：客户端只能在进入会话时本地起算，
+	// PC 上已经跑了两分钟、手机点进去却从 3 秒重新数，看起来像刚开始。
+	// 只在 running 时有效，收尾即清零，避免空闲时继续涨。
+	startedAt time.Time
 	// grants 是会话级授权（「本会话始终允许」+ 方案批准的 allowed_prompts）。
 	// 生命周期跟随 seat：不落盘、不跨 seat、不跨进程（规范 §4.1 已确认 A 方案）。
 	grants map[string]bool
@@ -123,6 +129,18 @@ func (s *Seat) TurnID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turnID
+}
+
+// StartedAt 返回当前轮次起跑时刻；没有在跑时返回零值。
+//
+// 供快照下发「工作中 N 秒」的绝对起点，使手机/Web 与桌面看到同一个读数。
+func (s *Seat) StartedAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != SeatRunning {
+		return time.Time{}
+	}
+	return s.startedAt
 }
 
 // Pause 暂停队列的自动续发（用户 Stop 后）。已在跑的轮次不受影响。
@@ -198,6 +216,9 @@ func (s *Seat) Submit(in Submission) (string, error) {
 
 	s.state = SeatRunning
 	s.turnID = newTurnID(s.sessionID, in.SubmittedAt)
+	// 起跑时刻按提交时刻记：是最贴近「用户按下发送」的时刻，
+	// 与 turn.started 事件之间的排队/装配耗时不该算进工时。
+	s.startedAt = in.SubmittedAt
 	return s.turnID, nil
 }
 
@@ -222,7 +243,15 @@ func (s *Seat) NextQueued() (Submission, string, bool) {
 	in := s.queue[0]
 	s.queue = s.queue[1:]
 	s.state = SeatRunning
-	s.turnID = newTurnID(s.sessionID, time.Now())
+	// 队列项起跑时刻同样按自己的 SubmittedAt：一条等了 30 秒的排队消息
+	// 真正开跑时工时应该从它自己提交那刻算，而不是从被取出那一刻。
+	// 绕过 Submit 直接塞进队列的（测试、内部续发）没有提交时刻，退回当前时间。
+	started := in.SubmittedAt
+	if started.IsZero() {
+		started = time.Now()
+	}
+	s.turnID = newTurnID(s.sessionID, started)
+	s.startedAt = started
 	return in, s.turnID, true
 }
 
@@ -406,6 +435,8 @@ func (s *Seat) FinishTurn(turnID string) bool {
 	}
 	s.state = SeatIdle
 	s.cancel = nil
+	// 起跑时刻随轮次一起清掉：空闲时快照不该再报一个「起跑中」的时间点。
+	s.startedAt = time.Time{}
 	return true
 }
 

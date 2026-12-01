@@ -702,9 +702,10 @@ func (app *ChatApp) ReloadWorkspaceSessions() {
 	if app.SessionStore == nil {
 		return
 	}
-	// ListSessions 每帧本来就会重新读取（见 View），这里显式触发一次让宿主
-	// 在导入完成的同一帧就能看到新条目；连续检测缓存也一并失效。
+	// ListSessions 结果由 sessionMetasCached 缓存；导入绕过正常 UI 写路径，
+	// 这里显式失效，宿主在导入完成的同一帧就能看到新条目。
 	app.ImportDetectAt = time.Time{}
+	app.invalidateSessionMetaCache()
 }
 
 // completeOnboarding 结束引导并持久化，保证下次启动不再出现。

@@ -41,6 +41,22 @@ func ClassifyTurnError(err error) TurnErrorInfo {
 		return TurnErrorInfo{Title: "请求超时", Detail: "等待模型响应超时，请重试或换用更快的模型。", Retryable: true}
 	}
 
+	// 上游用失败语义结束了流（finish_reason=error / content_filter / refusal）：
+	// 半轮内容仍然保留在历史里，但这一轮没有正常完成，必须让用户看到原因，
+	// 而不是只留下一句「已工作 N 分」和半截思考。
+	var abortErr *types.StreamAbortError
+	if errors.As(err, &abortErr) {
+		return TurnErrorInfo{
+			Title:   "模型流被上游中断",
+			Summary: "上游在生成过程中终止了流，本轮输出不完整。",
+			Detail: fmt.Sprintf(
+				"finish_reason=%s；已收到的内容保留在本轮历史里，可重试或换用其他模型。",
+				abortErr.FinishReason,
+			),
+			Retryable: true,
+		}
+	}
+
 	var apiErr *model.APIError
 	if errors.As(err, &apiErr) {
 		detail := compactErrorBody(apiErr.Body)

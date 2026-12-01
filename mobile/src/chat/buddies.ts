@@ -4,7 +4,7 @@
 // 重复出现两次会让人以为是两个任务。委派任务（buddy_task）保留在任务列表，
 // 它们是普通任务，只是由伙伴开出。
 
-import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
+import type { BuddyCreateInput, BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
 
 /** BuddyMenuKey 是伙伴长按菜单的动作标识。 */
 export type BuddyMenuKey = 'pause' | 'resume' | 'identity' | 'delete';
@@ -29,6 +29,32 @@ export function buddyMenuActions(buddy: BuddyProfile): BuddyMenuAction[] {
     { key: 'identity', label: '编辑身份' },
     { key: 'delete', label: '删除伙伴', danger: true },
   ];
+}
+
+/**
+ * buildBuddyCreateInput 把新建弹层的草稿折成 POST /api/buddies 的入参。
+ *
+ * 两条硬规则（都由桌面契约决定）：
+ *   - 头像为空就不发 avatar：桌面 NormalizeAvatar 会落它自己的默认预设，
+ *     手机端不写死 token（否则桌面换默认头像后手机还在传旧的那一个）；
+ *   - 模型三件套要么一起发，要么都不发：只给 providerId 不给 modelId 会让
+ *     canonical 会话落进「有供应商、没模型」的非法组合。
+ */
+export function buildBuddyCreateInput(draft: {
+  name: string;
+  avatar?: string;
+  model?: { providerId: string; modelId: string; reasoningLevel?: string } | null;
+}): BuddyCreateInput {
+  const input: BuddyCreateInput = { name: draft.name.trim() };
+  const avatar = (draft.avatar ?? '').trim();
+  if (avatar) input.avatar = avatar;
+  const model = draft.model;
+  if (model && model.providerId.trim() && model.modelId.trim()) {
+    input.providerId = model.providerId.trim();
+    input.modelId = model.modelId.trim();
+    if (model.reasoningLevel?.trim()) input.reasoningLevel = model.reasoningLevel.trim();
+  }
+  return input;
 }
 
 /**
@@ -81,6 +107,10 @@ export function buddySubtitle(
 ): string {
   if (buddy.status === 'paused') return '已暂停';
   if (buddy.status === 'archived') return '已归档';
+  // 「等待确认」压过「运行中」：等审批的 seat 仍是 running，但用户能推进的
+  // 动作只有去点确认，文案要说这件事。
+  if (meta?.awaitingInteraction) return '等待你确认';
+  if (meta?.running) return '正在工作';
   if (meta?.unread) return '有新消息';
   const description = (buddy.description || '').trim();
   if (description) return description;

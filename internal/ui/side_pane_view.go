@@ -68,8 +68,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 
 					tabBtn.Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							display.Icon(c, tab.TabIcon(), display.IconProps{Size: display.IconSmall}).
-								TextColor(textColor)
+							renderTabIcon(c, tk, tab, textColor)
 
 							display.Text(c, tab.Title, display.TextProps{
 								FontSize: FontSmall,
@@ -283,6 +282,20 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 }
 
 // renderChangesView 全量代码变更列表与审查 (Review) - 类似 GitHub Pull Request / 原版 Review 视面
+//
+// itemPathOrTitle 取用于判定文件类型的路径：优先完整路径（带扩展名），
+// 缺失时退回标题——变更项来自不同上游，两者总有一个可用。
+func itemPathOrTitle(item *components.ArtifactItem) string {
+	if item == nil {
+		return ""
+	}
+	if strings.TrimSpace(item.Path) != "" {
+		return item.Path
+	}
+	return item.Title
+}
+
+// renderChangesView 审查变更视图
 func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
 	changesData, _ := tab.Data.(*ChangesTabData)
@@ -396,8 +409,8 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 
 						header.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-								display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).
-									TextColor(tk.TextSecondary)
+								// 彩色类型图标，与会话流里的工具卡同一套。
+								renderFileTypeIcon(c, itemPathOrTitle(item), fileIconSizeTab)
 
 								display.Text(c, item.Title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 
@@ -463,7 +476,7 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 		// 顶栏：文件路径 + 统计
 		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.GitCommit(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
 			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
 			if data.AddCount > 0 {
@@ -538,6 +551,27 @@ func detectCodeLanguage(filePath string) string {
 	}
 }
 
+// renderTabIcon 画标签页图标：文件/差异页用原色文件类型图标（14px，对齐原版
+// SidePaneTabTrigger 的 size={14}），其余页沿用各自的通用图标与当前配色。
+func renderTabIcon(c *ui.Context, tk *theme.Tokens, tab *SidePaneTab, color ui.Color) {
+	if tab == nil {
+		return
+	}
+	switch data := tab.Data.(type) {
+	case *FileTabData:
+		if data != nil && data.Path != "" {
+			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
+			return
+		}
+	case *DiffTabData:
+		if data != nil && data.Path != "" {
+			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
+			return
+		}
+	}
+	display.Icon(c, tab.TabIcon(), display.IconProps{Size: display.IconSmall}).TextColor(color)
+}
+
 // renderFileView 单文件代码预览视图
 func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
@@ -552,13 +586,23 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		return
 	}
 
+	// 位图：侧栏直接预览，不再把二进制画成源码。
+	if data.Image != nil {
+		app.renderImageFileView(c, data)
+		return
+	}
+	if data.ImageError != "" {
+		app.renderFileTabNotice(c, data.Path, "无法预览图片："+data.ImageError)
+		return
+	}
+
 	lang := detectCodeLanguage(data.Path)
 
 	ui.Column(c).Fill().Children(func() {
 		// 顶栏：文件路径 + 语言药丸 + 行数
 		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.FileCode(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
 			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
 			if lang != "" {
@@ -569,6 +613,63 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 
 		// 代码展示区（带语法高亮）
 		app.renderFileSource(c, data, lang)
+	})
+}
+
+// imageTabDecodeSide 是侧栏图片预览的位图解码上限（像素）。
+// 侧栏最宽也就一千多 DIP，按窗口长边 ×2 取再收到这个上限：4K 截图也能看清，
+// 位图内存压在 ~23MB 以内，关闭标签页即释放。
+const imageTabDecodeSide = 2400
+
+// renderImageFileView 在侧栏预览位图：等比完整可见，可一键进弹窗缩放/保存。
+func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
+	tk := theme.TokensOf(c)
+	img := data.Image
+
+	winW, winH := c.Size()
+	side := float32(max(int(max(winW, winH)), 640) * 2)
+	if side > imageTabDecodeSide {
+		side = imageTabDecodeSide
+	}
+	bmp := img.previewBitmapForView(side, 1)
+
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).Shrink(0).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
+			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			ui.Spacer(c)
+			display.Text(c, attachmentDisplaySize(img.Size), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			if action.Button(c, "弹窗查看", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+				app.openImagePreview(img)
+			}
+		})
+
+		if bmp == nil {
+			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
+				display.Icon(c, lucide.ImageOff(), display.IconProps{Size: 24}).TextColor(tk.TextTertiary)
+				display.Text(c, "图片解码失败", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			})
+			return
+		}
+
+		grid := ui.Grid(c).Fill().Columns(1).RowTracks(ui.Fr(1)).Padding(16).
+			Background(tk.BgLayout).JustifyItems(ui.Center).AlignItems(ui.Center)
+		grid.Children(func() {
+			// 网格单元格给图片确定的宽高，Fill + Contain 保证不拉伸、完整可见。
+			ui.Image(c, bmp).Fill().Fit(ui.Contain).MaxWidthPercent(100).MaxHeightPercent(100).
+				Radius(tk.BorderRadiusSM).Role(ui.RoleImage).Label("图片预览 " + filepath.Base(data.Path))
+		})
+	})
+}
+
+// renderFileTabNotice 是文件标签页的居中提示（图片过大/无法读取等）：
+// 明确说明读不出来的原因，而不是把二进制当源码画出来。
+func (app *ChatApp) renderFileTabNotice(c *ui.Context, path, message string) {
+	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Padding(24).Children(func() {
+		renderFileTypeIcon(c, path, fileIconSizeNotice)
+		display.Text(c, filepath.Base(path), display.TextProps{FontSize: FontBody, Strong: true})
+		display.Text(c, message, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 	})
 }
 

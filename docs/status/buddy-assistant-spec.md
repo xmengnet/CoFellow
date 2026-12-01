@@ -590,6 +590,7 @@ type reportToBuddyInput struct {
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/buddies` | 列表（含 canonicalSessionID、状态、最近活跃） |
+| GET | `/api/buddies/avatar-presets` | 创建页预设头像清单 `{presets:[{token,shape,color}], default, count}`；真源是 `internal/buddy/avatar.go` 的 `AvatarPresets()`，手机端只搬数据不复制数组 |
 | POST | `/api/buddies` | 创建 `{name, description, avatar, providerId?, modelId?, reasoningLevel?}`；模型为空跟随全局 |
 | GET | `/api/buddies/{id}` | 详情（含 Home 路径与文件内容摘要） |
 | PATCH | `/api/buddies/{id}` | 改名/简介/头像/状态 |
@@ -676,6 +677,14 @@ type reportToBuddyInput struct {
   测试 `internal/ui/buddies_ui_test.go`、`internal/ui/sidebar_state_test.go`、
   `internal/buddy/{service,avatar}_test.go`、
   `mobile/src/chat/buddies.test.ts`（菜单动作、增量补丁、预设头像回落）。
+  **手机端创建页补齐头像与模型（2026-12-01）**：桌面新增
+  `GET /api/buddies/avatar-presets`（下发 `AvatarPresets()` 的 token/shape/color
+  与 `DefaultAvatar`），手机端 `mobile/src/chat/buddy-create-sheet.tsx` 用它渲染
+  12 个预设网格 + 内嵌模型/思考档位选择（`ModelPicker` 从 `model-sheet.tsx`
+  抽出，聊天页的 `ModelSheet` 复用同一份）。为什么不由手机端自己拼预设数组：
+  那份「12 造型 × 7 色循环」只在 `avatar.go` 里定义一次，复制一份必然与桌面漂移。
+  头像留空即让桌面落默认头像，模型三件套要么一起发要么都不发
+  （`buildBuddyCreateInput` 在 `mobile/src/chat/buddies.ts` 里做折算与单测）。
 - 待做：`create_teammate`（第一版明确不做）。
 
 ### Phase 3（按需）

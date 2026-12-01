@@ -47,6 +47,25 @@ func (s *Server) handleBuddies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleBuddyAvatarPresets 下发创建页可选的预设头像。
+//
+// 为什么由桌面下发而不是手机端自己拼：预设是「12 造型 × 7 色循环」这段
+// 代码的结果（internal/buddy/avatar.go），手机端复制一份数组就一定会与
+// 桌面漂移——桌面加造型、改默认头像后手机还在画旧的一组。这里只搬数据，
+// 渲染仍按 token 走 BuddyAvatar 的矢量解析。
+func (s *Server) handleBuddyAvatarPresets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	presets := buddy.AvatarPresets()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"presets": presets,
+		"default": buddy.DefaultAvatar,
+		"count":   len(presets),
+	})
+}
+
 func (s *Server) handleBuddyByID(w http.ResponseWriter, r *http.Request) {
 	if s.buddies == nil {
 		writeError(w, http.StatusServiceUnavailable, "buddy service is not configured")

@@ -196,3 +196,128 @@ func TestAskUserQuestionToolReportsAutoResolution(t *testing.T) {
 		t.Fatalf("tool result must not pretend the user answered: %q", out)
 	}
 }
+
+// 用户点「忽略」时按空答案收口，但必须标记 Declined 而不是 AutoResolved：
+// 两者在模型侧是相反的事实（「没来得及」vs「不想答」）。
+func TestAskQuestionsDeclineMarksOutcome(t *testing.T) {
+	ctrl := NewController()
+	type result struct {
+		outcome AskOutcome
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := ctrl.AskQuestionsOutcome(context.Background(), testQuestions())
+		done <- result{out, err}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && ctrl.CurrentAskRequestID() == "" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	reqID := ctrl.CurrentAskRequestID()
+	if reqID == "" {
+		t.Fatal("question was never registered")
+	}
+	if !ctrl.DeclineAnswersByID(reqID) {
+		t.Fatal("DeclineAnswersByID rejected a live request")
+	}
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("AskQuestionsOutcome: %v", r.err)
+		}
+		if !r.outcome.Declined {
+			t.Fatal("expected Declined=true")
+		}
+		if r.outcome.AutoResolved {
+			t.Fatal("decline must not be reported as the timeout auto-resolution")
+		}
+		if len(r.outcome.Answers) != 0 {
+			t.Fatalf("declined answers = %v, want empty", r.outcome.Answers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("DeclineAnswersByID did not unblock AskQuestions")
+	}
+
+	// 过期 ID 必须拒绝：不能把「忽略」投给后面新的一批提问。
+	if ctrl.DeclineAnswersByID(reqID) {
+		t.Fatal("DeclineAnswersByID accepted a stale request ID")
+	}
+}
+
+// 下一批提问不得继承上一批的 Declined 标记。
+func TestAskQuestionsDeclineDoesNotLeakIntoNextBatch(t *testing.T) {
+	ctrl := NewController()
+	outcomeCh := make(chan AskOutcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			out, _ := ctrl.AskQuestionsOutcome(context.Background(), testQuestions())
+			outcomeCh <- out
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && len(ctrl.GetPendingQuestions()) == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		reqID := ctrl.CurrentAskRequestID()
+		if i == 0 {
+			if !ctrl.DeclineAnswersByID(reqID) {
+				t.Fatal("decline of the first batch was rejected")
+			}
+			first := <-outcomeCh
+			if !first.Declined {
+				t.Fatal("first batch should be declined")
+			}
+			continue
+		}
+		if !ctrl.SubmitAnswersByID(reqID, map[string]string{"先做哪一部分？": "后端"}) {
+			t.Fatal("answering the second batch was rejected")
+		}
+		second := <-outcomeCh
+		if second.Declined {
+			t.Fatal("second batch inherited Declined from the previous one")
+		}
+		if second.Answers["先做哪一部分？"] != "后端" {
+			t.Fatalf("second batch answers = %v", second.Answers)
+		}
+	}
+}
+
+// AskUserQuestion 工具在用户忽略时给模型明确文案，而不是「User responses collected」。
+func TestAskUserQuestionToolReportsDecline(t *testing.T) {
+	reg := NewRegistry(nil)
+	ctrl := reg.For("sess-decline")
+	tool := NewAskUserQuestionToolWithRegistry(reg)
+	ctx := tools.ContextWithSession(context.Background(), "sess-decline")
+
+	done := make(chan string, 1)
+	go func() {
+		out, err := tool.Execute(ctx, []byte(`{"questions":[{"header":"范围","question":"先做哪一部分？","options":[{"label":"后端","description":"先实现内核"}]}]}`))
+		if err != nil {
+			done <- "error: " + err.Error()
+			return
+		}
+		done <- out
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(ctrl.GetPendingQuestions()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !ctrl.DeclineAnswersByID(ctrl.CurrentAskRequestID()) {
+		t.Fatal("decline was rejected")
+	}
+
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "dismissed the question without answering") {
+			t.Fatalf("tool result = %q, want decline notice", out)
+		}
+		if strings.Contains(out, "User responses collected") {
+			t.Fatalf("tool result must not pretend the user answered: %q", out)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("tool did not return after decline")
+	}
+}

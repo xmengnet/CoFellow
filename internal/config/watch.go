@@ -40,6 +40,30 @@ type ConfigWatcher struct {
 	// 进程内热更新路径写盘后必须调用 MarkApplied，否则监听器会把
 	// 自己写的变更当成外部修改，多触发一次客户端重建。
 	lastIntentHash string
+	// lastInfo 是上次成功读取时的文件状态。轮询先比 mtime+size+inode，
+	// 没变就不读文件：config.json 有几十 KB，按 800ms 全量读一年会白白
+	// 产生几百 MB 垃圾（pprof 实测 120s 约 15MB），而外部改写几乎不可能
+	// 同时保持这三者不变。
+	lastInfo os.FileInfo
+	// polls 是自上次读取以来的轮询次数。极端情况下外部工具原地覆盖且
+	// 长度、mtime、inode 都没变，靠每 fullCheckEvery 次强制读一次兜底。
+	polls int
+	// readFile 可替换，测试用来统计实际读盘次数。
+	readFile func(string) ([]byte, error)
+}
+
+// fullCheckEvery 是「即使 stat 没变也强制读一次」的轮询间隔。
+//
+// 800ms × 10 ≈ 8 秒：比原来每次都读省掉 99% 的读盘，又能兜住
+// 「内容变了但 mtime/size/inode 都没变」的病态写入。
+const fullCheckEvery = 10
+
+// read 读配置文件，测试可替换 readFile。
+func (w *ConfigWatcher) read() ([]byte, error) {
+	if w.readFile != nil {
+		return w.readFile(w.path)
+	}
+	return os.ReadFile(w.path)
 }
 
 // NewConfigWatcher 创建监听器。interval <= 0 时取 800ms。
@@ -75,6 +99,33 @@ func (w *ConfigWatcher) MarkApplied(cfg *AppConfig) {
 	w.mu.Unlock()
 }
 
+// statUnchanged 报告文件状态是否与上次读取一致。
+//
+// 每 fullCheckEvery 次轮询强制返回 false，兜住 mtime/size/inode 都不变的
+// 病态原地覆盖；否则外部改写一定会改变其中至少一项。
+func (w *ConfigWatcher) statUnchanged(info os.FileInfo) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.polls++
+	if w.polls >= fullCheckEvery {
+		return false
+	}
+	if info == nil || w.lastInfo == nil {
+		return false
+	}
+	return info.Size() == w.lastInfo.Size() &&
+		info.ModTime().Equal(w.lastInfo.ModTime()) &&
+		os.SameFile(info, w.lastInfo)
+}
+
+// rememberInfo 记录一次成功读取对应的文件状态，并复位强制读计数。
+func (w *ConfigWatcher) rememberInfo(info os.FileInfo) {
+	w.mu.Lock()
+	w.lastInfo = info
+	w.polls = 0
+	w.mu.Unlock()
+}
+
 // Run 阻塞轮询直到 ctx 结束。检测到「运行时意图」变化时串行调用 onChange。
 //
 // onChange 拿到的是从磁盘重新解析（含 Normalize 与 EnsureProviders）的配置，
@@ -86,7 +137,12 @@ func (w *ConfigWatcher) Run(ctx context.Context, onChange func(*AppConfig)) {
 		return
 	}
 	// 启动时对齐基线：进程刚起来，磁盘上的内容就是已经生效的那份。
-	if data, err := os.ReadFile(w.path); err == nil {
+	// 先 stat 再 read：如果两者之间文件又变了，下一次 stat 会不同，还能补读。
+	info, statErr := os.Stat(w.path)
+	if statErr == nil {
+		w.rememberInfo(info)
+	}
+	if data, err := w.read(); err == nil {
 		w.mu.Lock()
 		w.lastRawHash = hashBytes(data)
 		w.mu.Unlock()
@@ -95,6 +151,8 @@ func (w *ConfigWatcher) Run(ctx context.Context, onChange func(*AppConfig)) {
 			w.lastIntentHash = intentHash(cfg)
 			w.mu.Unlock()
 		}
+	} else {
+		w.rememberInfo(nil)
 	}
 
 	ticker := time.NewTicker(w.interval)
@@ -107,7 +165,13 @@ func (w *ConfigWatcher) Run(ctx context.Context, onChange func(*AppConfig)) {
 		case <-ticker.C:
 		}
 
-		data, err := os.ReadFile(w.path)
+		info, statErr := os.Stat(w.path)
+		if statErr == nil && w.statUnchanged(info) {
+			// 文件没动：跳过整份读取。配置有几十 KB，这是常态路径。
+			continue
+		}
+
+		data, err := w.read()
 		if err != nil {
 			// 文件被删除/暂时读不到：保留状态，等它回来再按内容判断。
 			continue
@@ -117,6 +181,10 @@ func (w *ConfigWatcher) Run(ctx context.Context, onChange func(*AppConfig)) {
 		unchanged := raw == w.lastRawHash
 		w.mu.Unlock()
 		if unchanged {
+			// 内容没变（touch 或强制读兜底）：只推进 stat 基线。
+			if statErr == nil {
+				w.rememberInfo(info)
+			}
 			continue
 		}
 
@@ -129,6 +197,8 @@ func (w *ConfigWatcher) Run(ctx context.Context, onChange func(*AppConfig)) {
 
 		w.mu.Lock()
 		w.lastRawHash = raw
+		w.lastInfo = info
+		w.polls = 0
 		sameIntent := intent == w.lastIntentHash
 		w.lastIntentHash = intent
 		w.mu.Unlock()

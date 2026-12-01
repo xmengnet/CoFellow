@@ -221,7 +221,16 @@ type ChatApp struct {
 	// ReleaseRunner 由宿主注入：删除会话时丢弃它专属的 TurnRunner。
 	ReleaseRunner func(sessionID string)
 	SessionStore  session.Store
-	ProjectStore  project.Store
+	// sessionMeta* 是侧栏与搜索共用的会话元数据缓存。
+	//
+	// 为什么必须缓存：View 每帧都要把会话列表交给侧栏与搜索；SQLite 的
+	// ListSessions 每次都会跑一条全表 SELECT 并扫描十几列，每帧调用等于
+	// 在 UI 线程上做 60 次/秒的数据库查询与字符串分配（pprof 实测约
+	// 150–220KB/次）。这里按 TTL 复用，会话增删改后再显式失效。
+	sessionMetaMu    sync.Mutex
+	sessionMetaCache []session.SessionMeta
+	sessionMetaAt    time.Time
+	ProjectStore     project.Store
 	// BuddyService 是伙伴领域服务（列表/创建/身份文件）。nil 表示宿主没有伙伴能力。
 	BuddyService *buddy.Service
 	// Buddies / BuddyTaskOwners 是侧栏渲染投影，由 ReloadBuddies 从服务重算。
@@ -280,11 +289,23 @@ type ChatApp struct {
 	SelectedArtifactID string
 	ActiveTab          int // 0: 💬 Chat, 1: 📑 Changes & Files, 2: ⏱ Automations
 	SelectedAnswers    map[string]string
-	QuestionFlow       QuestionFlowState
-	Dispatcher         UpdateDispatcher
-	StatusMessage      string
+	// QuestionCustomAnswers 是澄清提问的手输答案（题面 → 文本）。
+	// 与 SelectedAnswers 分开存：单选题里「输入」会清掉已选选项，两者互斥但不互相覆盖。
+	QuestionCustomAnswers map[string]string
+	// QuestionCustomText 是末行输入框的绑定缓冲。必须跨帧稳定（TextInput 把指针
+	// 存在 editor 上并跨帧写入），因此挂在 ChatApp 上而不是每次渲染新建局部变量。
+	QuestionCustomText string
+	// QuestionCustomFor 标识缓冲当前归属（requestID + 题面），换题/换批时用它
+	// 判断是否要把缓冲同步成该题已存的手输答案。
+	QuestionCustomFor string
+	QuestionFlow      QuestionFlowState
+	Dispatcher        UpdateDispatcher
+	StatusMessage     string
 	// toasts 是待展示的一次性轻提示队列（见 toast.go），每帧 View 末尾交给 ToastHost。
 	toasts []uiToast
+	// awaitingSessions 是「正在等用户确认/回答」的会话集合（见 interaction_badge.go）。
+	// 每帧 View 帧首重算一次，侧栏任务行只做 map 查询，不再逐行扫请求表。
+	awaitingSessions awaitingSessions
 
 	// 外壳状态：原版侧栏 264px（默认=最小），可收起至 0。
 	// 所有者是 ChatApp 自身；view 只用 sidebarWidth(c) 读换算后的渲染宽度，
@@ -466,6 +487,10 @@ type ChatApp struct {
 	OnSaveImage func(name string, data []byte) (string, error)
 	// OnPasteImage 由桌面入口注入：读取剪贴板图片（PNG）；无图片返回空。
 	OnPasteImage func() ([]byte, error)
+	// OnPasteFiles 由桌面入口注入：读取剪贴板里的文件/URI 列表（在文件管理器里
+	// 「复制」得到的路径）。GNOME 系只给 text/uri-list，Ctrl+V 拿到的文本是空串，
+	// 位图也读不到，只能靠它认出「粘贴的是一批文件」。
+	OnPasteFiles func() ([]string, error)
 	// SkillCatalog 返回当前工作区技能快照，供 / 菜单展示与展开。
 	SkillCatalog func() []SkillItem
 	// PluginCommandCatalog 返回已启用插件提供的斜杠命令快照。
@@ -1115,6 +1140,54 @@ func (app *ChatApp) clearRunningTurnLocked(sessionID string) {
 	app.syncStreamingFlagsLocked()
 }
 
+// sessionMetaCacheTTL 是会话元数据缓存的复用窗口。
+//
+// 侧栏的置顶/未读/消息数需要及时反映，但没必要每帧查库；500ms 足够
+// 让「刚跑完一轮」「刚改名」在一个交互帧内出现，又把查询次数从
+// 60 次/秒压到 2 次/秒。显式写操作仍会立即失效缓存。
+const sessionMetaCacheTTL = 500 * time.Millisecond
+
+// sessionMetasCached 返回侧栏与搜索使用的会话元数据。
+//
+// 调用方（View）不得直接查库：SQLite 的 ListSessions 每次都会执行全表
+// SELECT。查询失败时保留上一份快照，侧栏短暂显示旧数据好过整列消失。
+func (app *ChatApp) sessionMetasCached() []session.SessionMeta {
+	app.sessionMetaMu.Lock()
+	if !app.sessionMetaAt.IsZero() && time.Since(app.sessionMetaAt) < sessionMetaCacheTTL {
+		list := app.sessionMetaCache
+		app.sessionMetaMu.Unlock()
+		return list
+	}
+	stale := app.sessionMetaCache
+	app.sessionMetaMu.Unlock()
+
+	if app.SessionStore == nil {
+		return stale
+	}
+	list, err := app.SessionStore.ListSessions()
+	if err != nil {
+		// 查询失败也进入 TTL 冷却：数据库短暂不可用时不能变成每帧重试。
+		app.sessionMetaMu.Lock()
+		app.sessionMetaAt = time.Now()
+		app.sessionMetaMu.Unlock()
+		return stale
+	}
+	app.sessionMetaMu.Lock()
+	app.sessionMetaCache = list
+	app.sessionMetaAt = time.Now()
+	app.sessionMetaMu.Unlock()
+	return list
+}
+
+// invalidateSessionMetaCache 让下一次读取重新查库。
+//
+// 使用独立 mutex，允许在已持有 app.mu 的会话写路径里调用，不会重入死锁。
+func (app *ChatApp) invalidateSessionMetaCache() {
+	app.sessionMetaMu.Lock()
+	app.sessionMetaAt = time.Time{}
+	app.sessionMetaMu.Unlock()
+}
+
 // View 顶层界面构建函数。
 // 外层按原版 docs/ui-reference/01-app-shell.md 复刻：自绘标题栏 → 横向分栏
 // （264px 侧栏 | 会话列）。窗口顶部没有工作区 tab 条；Chat/Files/Automations
@@ -1155,6 +1228,9 @@ func (app *ChatApp) View(c *ui.Context) {
 	isStreaming := app.IsStreaming
 	app.mu.Unlock()
 
+	// 侧栏「等待确认」胶囊：帧首集中算一次，行渲染只查集合。
+	app.awaitingSessions = app.refreshAwaitingInteractions()
+
 	// 智能吸底：流式中如果用户没有向上翻动（仍处于底部），跟随最新输出吸底；
 	// 如果用户主动向上翻动查看历史（!AtEnd()），立即停止强制吸底并呈现「回到底部」悬浮按钮，
 	// 避免每一帧吐字把用户的视线强行拽回底部。点击「回到底部」或发送新消息时重新吸底。
@@ -1171,11 +1247,9 @@ func (app *ChatApp) View(c *ui.Context) {
 
 	var sessions []session.SessionMeta
 	if app.SessionStore != nil {
-		sList, err := app.SessionStore.ListSessions()
-		if err == nil {
-			// 伙伴主会话由「伙伴」区承载，不在普通任务列表里重复出现。
-			sessions = app.filterBuddyCanonical(sList)
-		}
+		// 伙伴主会话由「伙伴」区承载，不在普通任务列表里重复出现。
+		// 缓存的是过滤前的原始列表，伙伴过滤仍每帧做，伙伴变化立即生效。
+		sessions = app.filterBuddyCanonical(app.sessionMetasCached())
 	}
 
 	currID := ""
@@ -1368,12 +1442,31 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 		app.renderBackToBottomButton(c)
 
 		// 2. 输入框正上方统一交互 Dock：方案审批、工具权限审批、澄清提问统一呈现
-		app.renderInteractionDock(c, contentWidth)
+		dock := app.renderInteractionDock(c, contentWidth)
 
-		// 3. 会话态：输入卡贴底（草稿态已在居中块内渲染，不重复挂载）
+		// 3. 会话态：输入卡贴底（草稿态已在居中块内渲染，不重复挂载）。
+		// 提问卡出现时不挂输入卡：卡片自带「输入你的回答...」行，
+		// 两张输入框上下并列既抢焦点也让人不知道该往哪写（对齐原版
+		// ConversationComposer 在 blockingRequestId 时隐藏编辑器的做法）。
+		if dock == dockQuestion {
+			return
+		}
 		app.renderComposer(c, contentWidth, false)
 	}
 }
+
+// interactionDockKind 是交互坞本帧实际渲染的卡片种类。
+//
+// 为什么要回报种类：提问卡按原版语义要**取代**输入框（卡片自带手输行），
+// 而权限卡与计划卡仍与输入框并存。渲染方据此决定是否挂载 Composer。
+type interactionDockKind int
+
+const (
+	dockNone interactionDockKind = iota
+	dockPermission
+	dockQuestion
+	dockPlan
+)
 
 // renderInteractionDock 在输入框正上方渲染统一交互条（对齐原版 v4 底部交互坞）。
 // 单槽互斥展示：同一时刻只渲染最优先的一张阻塞卡片，审批或提交后再展示下一张，
@@ -1381,10 +1474,10 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 //  1. 工具执行权限审批（build/guarded 模式确认）
 //  2. 方案澄清多轮问答（AskUserQuestion 阻塞等待作答）
 //  3. 方案审批卡片（ExitPlanMode 阻塞等待或计划预览）
-func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
+func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) interactionDockKind {
 	// 1. 工具调用权限确认条（build 模式变更确认或 guarded 敏感命令）
 	if app.renderPermissionPromptDock(c, contentWidth) {
-		return
+		return dockPermission
 	}
 
 	ctrl := app.currentPlanCtrlLocked()
@@ -1393,11 +1486,13 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 	// 多题不整批铺开：prepareQuestionFlow 按 RequestID 维护当前题号，
 	// QuestionCard 只渲染其中的当前题。
 	if ctrl != nil {
-		questions := app.prepareQuestionFlow(ctrl.CurrentAskRequestID(), ctrl.GetPendingQuestions())
+		requestID := ctrl.CurrentAskRequestID()
+		questions := app.prepareQuestionFlow(requestID, ctrl.GetPendingQuestions())
 		if len(questions) > 0 {
+			app.syncQuestionCustomBuffer(requestID, questions)
 			ui.Row(c).FillWidth().Children(func() {
 				ui.Spacer(c)
-				ui.Column(c).Width(contentWidth).Padding(4, 0).Gap(6).Children(func() {
+				ui.Column(c).Width(contentWidth).Padding(4, 16, 16, 16).Gap(6).Children(func() {
 					// 自动继续倒计时提示：只在计时器真实存在时显示，
 					// 关闭开关后 Controller 会撤掉 deadline，提示随之消失。
 					if deadline, ok := ctrl.PendingAskAutoResolveAt(); ok {
@@ -1413,37 +1508,65 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 					}
-					components.QuestionCard(c, questions, app.QuestionFlow.Index, app.SelectedAnswers, func(qText, label string, multi bool) {
-						if app.SelectedAnswers == nil {
-							app.SelectedAnswers = make(map[string]string)
-						}
-						if multi {
-							app.SelectedAnswers[qText] = toggleMultiAnswer(app.SelectedAnswers[qText], label)
-						} else {
+					components.QuestionCard(c, components.QuestionCardProps{
+						Questions:   questions,
+						Index:       app.QuestionFlow.Index,
+						Selected:    app.SelectedAnswers,
+						Custom:      app.QuestionCustomAnswers,
+						CustomDraft: &app.QuestionCustomText,
+						OnSelect: func(qText, label string, multi bool) {
+							if app.SelectedAnswers == nil {
+								app.SelectedAnswers = make(map[string]string)
+							}
+							if multi {
+								app.SelectedAnswers[qText] = toggleMultiAnswer(app.SelectedAnswers[qText], label)
+								return
+							}
+							// 单选：点选项即放弃同题的手输答案（对齐原版 updateDraftForOption）。
 							app.SelectedAnswers[qText] = label
-						}
-					}, func(next int) {
-						if next < 0 || next >= len(questions) {
-							return
-						}
-						app.QuestionFlow.Index = next
-					}, func() {
-						// 撤回提问的通知：卡片已经应答，通知还挂着会让用户点进无待办的任务。
-						askID := ctrl.CurrentAskRequestID()
-						if app.Service != nil && app.CurrentSession != nil {
-							_ = app.Service.RespondQuestions(app.CurrentSession.ID, askID, app.SelectedAnswers)
-						} else if ctrl != nil {
-							ctrl.SubmitAnswers(app.SelectedAnswers)
-						}
-						app.NotifyAskSettled(askID)
-						// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
-						app.SelectedAnswers = make(map[string]string)
-						app.StatusMessage = "Answers submitted"
+							app.clearQuestionCustomLocked(qText)
+						},
+						OnCustomChange: func(qText, text string, multi bool) {
+							app.applyQuestionCustomChange(qText, text, multi)
+						},
+						OnIndexChange: func(next int) {
+							if next < 0 || next >= len(questions) {
+								return
+							}
+							app.QuestionFlow.Index = next
+						},
+						OnSubmit: func() {
+							answers := composeQuestionAnswers(questions, app.SelectedAnswers, app.QuestionCustomAnswers)
+							// 撤回提问的通知：卡片已经应答，通知还挂着会让用户点进无待办的任务。
+							askID := ctrl.CurrentAskRequestID()
+							if app.Service != nil && app.CurrentSession != nil {
+								_ = app.Service.RespondQuestions(app.CurrentSession.ID, askID, answers)
+							} else if ctrl != nil {
+								ctrl.SubmitAnswers(answers)
+							}
+							app.NotifyAskSettled(askID)
+							// 清空已提交的选择，避免下一轮提问复用上一轮的答案。
+							app.resetQuestionAnswers()
+							app.StatusMessage = "Answers submitted"
+						},
+						OnDismiss: func() {
+							// 「忽略」是 decline，不是提交空答案：模型要能区分
+							// 「用户看过但不答」与「用户答了但没选」。
+							askID := ctrl.CurrentAskRequestID()
+							if app.Service != nil && app.CurrentSession != nil {
+								_ = app.Service.DeclineQuestions(app.CurrentSession.ID, askID)
+							} else if ctrl != nil {
+								ctrl.DeclineAnswersByID(askID)
+							}
+							app.NotifyAskSettled(askID)
+							app.resetQuestionAnswers()
+							app.StatusMessage = "Question dismissed"
+						},
 					})
 				})
 				ui.Spacer(c)
 			})
-			return
+			return dockQuestion
 		}
 	}
 
@@ -1476,8 +1599,10 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) {
 				})
 				ui.Spacer(c)
 			})
+			return dockPlan
 		}
 	}
+	return dockNone
 }
 
 // toggleMultiAnswer 精确切换逗号分隔的多选答案，避免子串误删或残留多余逗号。
@@ -1594,6 +1719,7 @@ func (app *ChatApp) SelectSession(id string) {
 		_ = app.SessionStore.SetSessionUnread(sess.ID, false)
 		sess.Unread = false
 		clearedUnread = true
+		app.invalidateSessionMetaCache()
 	}
 	if app.ArchiveConfirmID != "" {
 		app.ArchiveConfirmID = ""
@@ -1749,6 +1875,7 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		// 不能再把「已有分组的第一个」当默认值凭空写进会话（见 docs/ui/sidebar-task-groups-spec.md §2.2）。
 		sess, err := app.SessionStore.CreateSessionWithProject(wsPath, title, app.DraftProjectID, "")
 		if err == nil {
+			app.invalidateSessionMetaCache()
 			// worktree 会话：WorkspacePath 已是 worktree cwd，项目主目录仍是源仓库。
 			if app.DraftWorktreeUsed {
 				app.ApplyWorktreeToSession(sess, projectPath, wsPath, worktreeLog)
@@ -1843,6 +1970,7 @@ func (app *ChatApp) ArchiveSession(id string) {
 		app.StatusMessage = "归档失败: " + err.Error()
 		return
 	}
+	app.invalidateSessionMetaCache()
 	app.mu.Lock()
 	if app.ArchiveConfirmID == id {
 		app.ArchiveConfirmID = ""
@@ -1883,6 +2011,7 @@ func (app *ChatApp) DeleteSession(id string) {
 		return
 	}
 	_ = app.SessionStore.DeleteSession(id)
+	app.invalidateSessionMetaCache()
 	// 会话删除后不能再把它的右侧面板状态留给同 ID 重建的会话。
 	app.dropSidePaneOwnerLocked(id)
 	// 会话被删后统计页快照失真，下次进入重扫。
@@ -1938,6 +2067,7 @@ func (app *ChatApp) MarkSessionUnread(id string) {
 		app.StatusMessage = "标记未读失败: " + err.Error()
 		return
 	}
+	app.invalidateSessionMetaCache()
 	app.refreshUnreadBadge()
 	app.StatusMessage = "已标记为未读"
 }
@@ -1952,6 +2082,7 @@ func (app *ChatApp) TogglePinSession(id string) {
 	}
 	pinned, err := app.SessionStore.TogglePinSession(id)
 	if err == nil {
+		app.invalidateSessionMetaCache()
 		if pinned {
 			app.StatusMessage = "Session pinned"
 		} else {
@@ -1969,6 +2100,7 @@ func (app *ChatApp) RenameSession(id, newTitle string) {
 		return
 	}
 	if err := app.SessionStore.RenameSession(id, newTitle); err == nil {
+		app.invalidateSessionMetaCache()
 		if app.CurrentSession != nil && app.CurrentSession.ID == id {
 			app.CurrentSession.Title = newTitle
 			app.CurrentSession.TitleSource = session.TitleSourceCustom
@@ -2290,7 +2422,11 @@ func (app *ChatApp) AppendReasoningStreamFor(sessionID, chunk string) {
 		defer app.mu.Unlock()
 		if msg := app.activeAssistFor(sessionID); msg != nil {
 			appendReasoning(msg, chunk)
-			msg.Reasoning += chunk
+			if text, ok := onlyReasoningPartText(msg); ok {
+				msg.Reasoning = text
+			} else {
+				msg.Reasoning += chunk
+			}
 		}
 	})
 }
@@ -2317,7 +2453,13 @@ func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
 		continues := len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Kind == PartText
 		appendText(m, chunk)
 		if continues {
-			m.Text += chunk
+			// 只有一段正文时 m.Text 与 part.Text 相等，直接取引用即可，
+			// 避免每 token 把累积正文再复制一遍；多段（工具之后）才需要 +=。
+			if text, ok := onlyTextPartText(m); ok {
+				m.Text = text
+			} else {
+				m.Text += chunk
+			}
 		} else {
 			rebuildDerived(m)
 		}

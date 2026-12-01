@@ -69,8 +69,11 @@ func (app *ChatApp) renderDraftCenter(c *ui.Context, contentWidth float32) {
 
 		ui.Box(c).Height(20)
 
-		// 交互 Dock（草稿态若有方案待审批、权限确认或提问，同样呈现在输入卡上方）
-		app.renderInteractionDock(c, cardWidth)
+		// 交互 Dock（草稿态若有方案待审批、权限确认或提问，同样呈现在输入卡上方）。
+		// 提问卡自带手输行，出现时不挂 Composer，理由与会话态一致（见 renderChatWorkflow）。
+		if dock := app.renderInteractionDock(c, cardWidth); dock == dockQuestion {
+			return
+		}
 
 		// 2. Composer 输入卡（草稿态，含 context header）
 		app.composerCard(c, cardWidth, true)

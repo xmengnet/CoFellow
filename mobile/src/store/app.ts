@@ -8,7 +8,15 @@ import { create } from 'zustand';
 
 import { Client, APIError, isPendingApproval } from '../api/client';
 import { parseLink, targetLabel, type Target } from '../api/link';
-import type { BuddyProfile, BuddyUpdate, ProjectItem, SessionMeta, SystemInfo } from '../api/types';
+import type {
+  BuddyCreateInput,
+  BuddyProfile,
+  BuddyUpdate,
+  ProjectItem,
+  SessionMeta,
+  SystemInfo,
+} from '../api/types';
+import { sessionActivitySignature } from '../chat/sessions';
 import { clearCache, loadListCache, saveListCache } from '../storage/cache';
 import { clearPairing, loadPairing, savePairing } from '../storage/secure';
 
@@ -39,8 +47,13 @@ interface AppState {
   hydrate: () => Promise<void>;
   pair: (raw: string) => Promise<void>;
   refreshSessions: () => Promise<void>;
+  /**
+   * refreshActivity 只刷新列表的实时活动（运行中/待确认/未读/更新时间）：
+   * 静默、不亮下拉菊花，内容没变就不替换 store。列表页聚焦时按秒轮询它。
+   */
+  refreshActivity: () => Promise<void>;
   /** createBuddy 新建伙伴，返回完整 Profile（含主会话 id）。 */
-  createBuddy: (name: string, description?: string) => Promise<BuddyProfile>;
+  createBuddy: (input: BuddyCreateInput) => Promise<BuddyProfile>;
   /** updateBuddy 更新伙伴资料或状态（暂停/恢复），返回最新 Profile。 */
   updateBuddy: (id: string, patch: BuddyUpdate) => Promise<BuddyProfile>;
   /** deleteBuddy 删除伙伴并归档主会话；Home 与工作区由桌面保留。 */
@@ -162,6 +175,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  /**
+   * refreshActivity 静默刷新列表实时信号。
+   *
+   * 与 refreshSessions 的区别：
+   *   - 不置 sessionsLoading（轮询若亮下拉菊花会像一直有人在拉）；
+   *   - 不重拉项目/伙伴（它们不随时间变化，只有活动信号会变）；
+   *   - 签名不变就不替换 sessions，避免 FlatList 每 3 秒整表重绘。
+   * 失败静默：在线态由请求钩子与根布局心跳维护，这里不重复打扰用户。
+   */
+  refreshActivity: async () => {
+    const client = get().client;
+    if (!client || get().status !== 'ready') return;
+    try {
+      const sessions = await client.listSessions();
+      if (sessionActivitySignature(get().sessions) === sessionActivitySignature(sessions)) return;
+      set({ sessions });
+    } catch {
+      /* 心跳负责在线态，轮询失败不弹错 */
+    }
+  },
+
   /** loadSystem 失败静默：设备页/顶部少一块信息，不影响任何功能。 */
   loadSystem: async () => {
     const client = get().client;
@@ -186,10 +220,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   /** createSession 新建后插入列表最前，由调用方决定是否跳转。 */
   /** createBuddy 新建伙伴：桌面会同时建项目与主会话，这里只刷新列表。 */
-  createBuddy: async (name, description) => {
+  createBuddy: async (input) => {
     const client = get().client;
     if (!client) throw new Error('未连接');
-    const buddy = await client.createBuddy(name, description);
+    const buddy = await client.createBuddy(input);
     await get().refreshSessions();
     return buddy;
   },

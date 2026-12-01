@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -23,7 +23,8 @@ import (
 //
 // 数据来源刻意不做磁盘快照：CurrentSession.Messages 提供已落盘的完整输入输出，
 // ChatMessageItem.UsageSteps 提供逐步用量，app.Messages 提供运行中的实时 Parts。
-// 侧栏每帧重建，所以流式期间会自动刷新，不需要额外订阅或轮询。
+// 投影结果按 200ms 短缓存复用，列表只建可见行；流式计时仍每帧更新，
+// 不需要额外订阅或轮询。
 
 // traceCall 是一次模型调用在界面上的投影。
 type traceCall struct {
@@ -395,6 +396,71 @@ func formatTraceModel(providerID, modelID string) string {
 	}
 }
 
+// traceCallsCacheTTL 是调用轨迹投影的刷新间隔。
+//
+// 轨迹是诊断视图，不需要每帧重建整条会话（含全部工具输入输出）；
+// 200ms 足够让流式正文与计时看起来连续，又把投影次数从 60 次/秒
+// 降到 5 次/秒。计时本身仍由 applyLiveTraceTimings 每帧更新。
+const traceCallsCacheTTL = 200 * time.Millisecond
+
+// traceStaleRowKey 是 List 行数比 calls 短时的占位行身份。
+//
+// 与会话列表的 staleRowKey 同理：mygo 的 List 在行数变短后仍会用旧下标
+// 回调 ItemKey，直接索引 calls[i] 会越界 panic；独立类型保证它不会
+// 误命中任何真实 key。
+type traceStaleRowKey int
+
+// traceCallsSignature 是轨迹投影的廉价版本号：只哈希身份与长度，
+// 不复制、也不哈希大段正文。运行中的正文/片段/工具输出一旦增长，
+// 同一帧就会变化；时间戳等纯数值变化仍由 TTL 兜底。
+func traceCallsSignature(app *ChatApp) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	add := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	addString := func(s string) {
+		add(uint64(len(s)))
+		for i := 0; i < len(s); i++ {
+			add(uint64(s[i]))
+		}
+	}
+	if app.CurrentSession != nil {
+		addString(app.CurrentSession.ID)
+		add(uint64(len(app.CurrentSession.Messages)))
+	}
+	add(uint64(len(app.Messages)))
+	for _, m := range app.Messages {
+		if m == nil {
+			add(0)
+			continue
+		}
+		add(uint64(m.ID))
+		add(uint64(len(m.Text)))
+		add(uint64(len(m.Reasoning)))
+		add(uint64(len(m.Parts)))
+		add(uint64(len(m.UsageSteps)))
+		if m.Done {
+			add(1)
+		}
+		for _, p := range m.Parts {
+			addString(string(p.Kind))
+			add(uint64(len(p.Text)))
+			if p.Tool != nil {
+				addString(p.Tool.ToolCallID)
+				add(uint64(len(p.Tool.Input)))
+				add(uint64(len(p.Tool.Output)))
+				addString(string(p.Tool.State))
+			}
+		}
+	}
+	return h
+}
+
 // renderTraceView 渲染调用轨迹侧栏。
 func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 	tk := theme.TokensOf(c)
@@ -407,8 +473,27 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 		data.Expanded = make(map[string]bool)
 	}
 
-	calls := app.buildTraceCalls()
-	applyLiveTraceTimings(data, calls, time.Now())
+	sessionID := ""
+	if app.CurrentSession != nil {
+		sessionID = app.CurrentSession.ID
+	}
+	now := time.Now()
+	sig := traceCallsSignature(app)
+	if data.CallsAt.IsZero() || data.CallsSession != sessionID ||
+		data.CallsSig != sig || now.Sub(data.CallsAt) >= traceCallsCacheTTL {
+		data.Calls = app.buildTraceCalls()
+		data.CallsAt = now
+		data.CallsSig = sig
+		if data.CallsSession != sessionID {
+			// 展开态按调用序号作 key；换会话后序号会从头开始，必须清掉，
+			// 否则上一会话展开的第 3 条会把新会话第 3 条也展开。
+			data.Expanded = make(map[string]bool)
+			data.List = ui.ListState{}
+		}
+		data.CallsSession = sessionID
+	}
+	calls := data.Calls
+	applyLiveTraceTimings(data, calls, now)
 	title := ""
 	if app.CurrentSession != nil {
 		title = strings.TrimSpace(app.CurrentSession.Title)
@@ -487,13 +572,20 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-			ui.Column(c).FillWidth().Children(func() {
-				for _, call := range calls {
-					app.renderTraceCall(c, tk, data, call)
-					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
-				}
-			})
+		// 只建可见的调用行：长会话（141 条消息、几十次调用）全量构建时
+		// 单帧元素状态可达十几 MB，而且每帧重建。List 的 key 用调用序号，
+		// 与 Expanded 的 key 一致；行数变短时用独立类型兜住旧下标。
+		ui.List(c, &data.List, len(calls), func(i int) {
+			if i < 0 || i >= len(calls) {
+				return
+			}
+			app.renderTraceCall(c, tk, data, calls[i])
+			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
+		}).ItemKey(func(i int) any {
+			if i < 0 || i >= len(calls) {
+				return traceStaleRowKey(i)
+			}
+			return calls[i].Key
 		}).Fill()
 	})
 }
@@ -784,12 +876,37 @@ func traceRowMeta(call traceCall, createdAt time.Time) string {
 	return strings.Join(parts, " · ")
 }
 
+// traceBytePrefix 返回 s 的前缀：至少覆盖 n 个 rune（若有足够内容），
+// 且最多 4n 字节。UTF-8 每个 rune 最多 4 字节，所以大工具输出不需要
+// 整段转 []rune 就能安全截断；返回值总落在 rune 边界上。
+func traceBytePrefix(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	cut := n * 4
+	if cut > len(s) {
+		cut = len(s)
+	}
+	for cut > 0 && cut < len(s) && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // traceSingleLine 把多行内容压成单行摘要。
 func traceSingleLine(text string) string {
-	line := strings.Join(strings.Fields(text), " ")
-	runes := []rune(line)
-	if len(runes) > 120 {
+	// 先按字节取足以覆盖 120 rune 的前缀：1.4MB 的工具输出不能整段
+	// Fields/Split 再截断，那是每帧数 MB 的纯浪费。
+	prefix := traceBytePrefix(text, 120)
+	line := strings.Join(strings.Fields(prefix), " ")
+	if runes := []rune(line); len(runes) > 120 {
 		return string(runes[:120]) + "…"
+	}
+	if len(prefix) < len(text) {
+		return line + "…"
 	}
 	return line
 }
@@ -798,7 +915,13 @@ const tracePreviewRunes = 600
 
 // traceNeedsFull 判断正文是否超过预览长度，需要「展开全文」。
 func traceNeedsFull(text string) bool {
-	return len([]rune(strings.TrimSpace(text))) > tracePreviewRunes
+	text = strings.TrimSpace(text)
+	// 大于 4×limit 字节时必然超过 limit 个 rune（UTF-8 每 rune 至多 4 字节），
+	// 直接返回，避免为了一个判定把整段大输出转成 []rune。
+	if len(text) > tracePreviewRunes*4 {
+		return true
+	}
+	return utf8.RuneCountInString(text) > tracePreviewRunes
 }
 
 // traceTextForDisplay 按预览/全文返回展示文本；全文仍受 12k 总上限保护。
@@ -807,9 +930,18 @@ func traceTextForDisplay(text string, full bool) string {
 	if full {
 		return truncateTraceText(text)
 	}
-	runes := []rune(text)
+	if len(text) <= tracePreviewRunes*4 {
+		runes := []rune(text)
+		if len(runes) <= tracePreviewRunes {
+			return text
+		}
+		return string(runes[:tracePreviewRunes]) + "…"
+	}
+	prefix := traceBytePrefix(text, tracePreviewRunes)
+	runes := []rune(prefix)
 	if len(runes) <= tracePreviewRunes {
-		return text
+		// 非法 UTF-8 等极端情况：仍然只展示前缀。
+		return prefix + "…"
 	}
 	return string(runes[:tracePreviewRunes]) + "…"
 }
@@ -894,9 +1026,17 @@ func prettyTraceJSON(src string) string {
 // 截断只影响展示，复制/原始数据仍在会话历史里。
 func truncateTraceText(text string) string {
 	const limit = 12000
-	runes := []rune(text)
-	if len(runes) <= limit {
+	if len(text) <= limit {
 		return text
+	}
+	prefix := traceBytePrefix(text, limit)
+	runes := []rune(prefix)
+	if len(runes) <= limit {
+		// 字节超限但 rune 没超（多字节文本），或前缀已经覆盖全文。
+		if len(prefix) >= len(text) {
+			return text
+		}
+		return prefix + "\n…（已截断）"
 	}
 	return string(runes[:limit]) + "\n…（已截断）"
 }

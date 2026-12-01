@@ -38,6 +38,17 @@ if [ ! -d android ]; then
   npx expo prebuild -p android
 fi
 
+# 通知小图标只是资源文件：android/ 已存在时不会再跑 withNotificationIcon
+# 插件，改了 assets/notification-icon.png 就会一直是旧的（超级岛头像画成
+# 一块空白圆角方块），所以每次构建前同步一次。
+mkdir -p android/app/src/main/res/drawable
+cp -f assets/notification-icon.png android/app/src/main/res/drawable/ic_notification.png
+
+# 原生模块（Live Updates）同理：withLiveUpdateModule 也只在 prebuild 时把
+# native/live-update/*.kt 拷进 android 工程，复用 android/ 时改动不会生效。
+mkdir -p android/app/src/main/java/cc/liyp/cofellow/liveupdate
+cp -f native/live-update/*.kt android/app/src/main/java/cc/liyp/cofellow/liveupdate/
+
 cd android
 TASK="assemble$(tr '[:lower:]' '[:upper:]' <<< "${VARIANT:0:1}")${VARIANT:1}"
 if [ -n "$ABI" ]; then

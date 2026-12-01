@@ -294,6 +294,7 @@ func (app *ChatApp) RemoveProjects(ids []string) {
 					_ = app.SessionStore.UpdateSessionProjectAndGroup(m.ID, "", m.GroupID)
 				}
 			}
+			app.invalidateSessionMetaCache()
 		}
 	}
 
@@ -372,6 +373,7 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 					_ = app.SessionStore.UpdateSessionWorkspacePath(m.ID, path)
 				}
 			}
+			app.invalidateSessionMetaCache()
 		}
 	}
 

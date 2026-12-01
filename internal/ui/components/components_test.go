@@ -69,42 +69,82 @@ func TestComponents_QuestionCard(t *testing.T) {
 		},
 	}
 
-	answers := make(map[string]string)
+	selected := make(map[string]string)
+	custom := make(map[string]string)
+	draft := ""
 	submitted := false
+	dismissed := false
 	questionIndex := 0
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
-			QuestionCard(c, questions, questionIndex, answers, func(qText, label string, multi bool) {
-				answers[qText] = label
-			}, func(index int) {
-				questionIndex = index
-			}, func() {
-				submitted = true
+			QuestionCard(c, QuestionCardProps{
+				Questions:   questions,
+				Index:       questionIndex,
+				Selected:    selected,
+				Custom:      custom,
+				CustomDraft: &draft,
+				OnSelect: func(qText, label string, multi bool) {
+					selected[qText] = label
+				},
+				OnCustomChange: func(qText, text string, multi bool) {
+					custom[qText] = text
+				},
+				OnIndexChange: func(index int) { questionIndex = index },
+				OnSubmit:      func() { submitted = true },
+				OnDismiss:     func() { dismissed = true },
 			})
 		})
-	}, 600, 400)
+	}, 640, 420)
 
 	tt.Frame()
 	if !tt.HasText("Which authentication method?") {
 		t.Errorf("expected question text in frame")
+	}
+	// 截图版式：末行固定是自定义输入，底部有键盘提示与忽略/提交。
+	// 占位符不在 Texts() 里（它是 editor 的属性，不是一段文本），
+	// 但屏幕阅读器能读到，也因此是可测试的事实。
+	customRow := false
+	for _, a := range tt.AccessAll() {
+		if a.Placeholder == QuestionCustomAnswerPlaceholder && a.Multiline == false {
+			customRow = true
+			break
+		}
+	}
+	if !customRow {
+		t.Errorf("expected custom answer input with placeholder %q", QuestionCustomAnswerPlaceholder)
+	}
+	if !tt.HasText("使用 Tab / 上下键选择，回车或空格选中") {
+		t.Errorf("expected keyboard hint, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("3."); !ok {
+		t.Errorf("custom row should continue the option numbering, texts=%v", tt.Texts())
 	}
 
 	// 点击选项
 	if err := tt.Click("OAuth2"); err != nil {
 		t.Fatalf("failed to click OAuth2 option: %v", err)
 	}
-	if answers["Which authentication method?"] != "OAuth2" {
-		t.Errorf("expected OAuth2 selected, got %q", answers["Which authentication method?"])
+	if selected["Which authentication method?"] != "OAuth2" {
+		t.Errorf("expected OAuth2 selected, got %q", selected["Which authentication method?"])
 	}
 
 	// 点击提交
 	tt.Frame()
-	if err := tt.Click("提交答案"); err != nil {
-		t.Fatalf("failed to click 提交答案: %v", err)
+	if err := tt.Click("提交"); err != nil {
+		t.Fatalf("failed to click 提交: %v", err)
 	}
 	if !submitted {
 		t.Errorf("expected submitted to be true")
+	}
+
+	// 忽略是独立动作（decline），不是提交。
+	tt.Frame()
+	if err := tt.Click("忽略"); err != nil {
+		t.Fatalf("failed to click 忽略: %v", err)
+	}
+	if !dismissed {
+		t.Errorf("expected dismissed to be true")
 	}
 }
 
@@ -121,21 +161,32 @@ func TestComponents_QuestionCardStepsThroughMultipleQuestions(t *testing.T) {
 			Options:  []plan.QuestionOption{{Label: "Local"}, {Label: "Remote"}},
 		},
 	}
-	answers := make(map[string]string)
+	selected := make(map[string]string)
+	custom := make(map[string]string)
+	draft := ""
 	questionIndex := 0
 	submitted := 0
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
-			QuestionCard(c, questions, questionIndex, answers, func(qText, label string, multi bool) {
-				answers[qText] = label
-			}, func(index int) {
-				questionIndex = index
-			}, func() {
-				submitted++
+			QuestionCard(c, QuestionCardProps{
+				Questions:   questions,
+				Index:       questionIndex,
+				Selected:    selected,
+				Custom:      custom,
+				CustomDraft: &draft,
+				OnSelect: func(qText, label string, multi bool) {
+					selected[qText] = label
+				},
+				OnCustomChange: func(qText, text string, multi bool) {
+					custom[qText] = text
+				},
+				OnIndexChange: func(index int) { questionIndex = index },
+				OnSubmit:      func() { submitted++ },
+				OnDismiss:     func() {},
 			})
 		})
-	}, 640, 520)
+	}, 680, 560)
 
 	tt.Frame()
 	if !tt.HasText("Choose a scope") {
@@ -144,44 +195,41 @@ func TestComponents_QuestionCardStepsThroughMultipleQuestions(t *testing.T) {
 	if tt.HasText("Choose storage") {
 		t.Fatal("second question must not be stacked in the first page")
 	}
-	if !tt.HasText("第 1 / 2 题") {
-		t.Fatal("progress badge should show the first step")
+	if !tt.HasText("1 / 2") {
+		t.Fatalf("progress counter should show the first step, texts=%v", tt.Texts())
 	}
-	if _, ok := tt.Find("提交答案"); ok {
+	if _, ok := tt.Find("提交"); ok {
 		t.Fatal("non-final step must not expose submit")
 	}
 
 	if err := tt.Click("Small"); err != nil {
 		t.Fatalf("select first answer: %v", err)
 	}
-	if err := tt.Click("下一题"); err != nil {
+	if err := tt.Click("继续"); err != nil {
 		t.Fatalf("go to next question: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Choose storage") || tt.HasText("Choose a scope") {
 		t.Fatal("only the second question should be visible after advancing")
 	}
-	if !tt.HasText("第 2 / 2 题") {
-		t.Fatal("progress badge should show the second step")
-	}
-	if _, ok := tt.Find("下一题"); ok {
-		t.Fatal("final step must not expose next")
+	if !tt.HasText("2 / 2") {
+		t.Fatalf("progress counter should show the second step, texts=%v", tt.Texts())
 	}
 
 	if err := tt.Click("Remote"); err != nil {
 		t.Fatalf("select second answer: %v", err)
 	}
-	if err := tt.Click("提交答案"); err != nil {
+	if err := tt.Click("提交"); err != nil {
 		t.Fatalf("submit answers: %v", err)
 	}
 	if submitted != 1 {
 		t.Fatalf("submit called %d times, want 1", submitted)
 	}
-	if answers["Choose a scope"] != "Small" || answers["Choose storage"] != "Remote" {
-		t.Fatalf("answers lost while stepping: %+v", answers)
+	if selected["Choose a scope"] != "Small" || selected["Choose storage"] != "Remote" {
+		t.Fatalf("answers lost while stepping: %+v", selected)
 	}
 
-	// 返回上一题时已选答案仍在。
+	// 头部翻页按钮可回到上一题，已选答案仍在。
 	tt.Frame()
 	if err := tt.Click("上一题"); err != nil {
 		t.Fatalf("go to previous question: %v", err)

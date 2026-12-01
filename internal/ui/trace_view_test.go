@@ -2,8 +2,10 @@ package ui
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -307,5 +309,112 @@ func TestApplyLiveTraceTimingsPerCall(t *testing.T) {
 	applyLiveTraceTimings(data, completed, base.Add(9*time.Second))
 	if completed[0].DurationMs != 0 || completed[0].Active {
 		t.Fatalf("completed call must not get live timing: %+v", completed[0])
+	}
+}
+
+// TestTracePaneVirtualizesCalls 确认轨迹列表只构建可见的调用行。
+//
+// 回归背景：旧实现用 ScrollArea + Column + for range calls，141 条消息的
+// 会话单帧会建出上万个元素（pprof 实测 context.alloc + lookState 约 13.8MB）。
+func TestTracePaneVirtualizesCalls(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+	sess, err := store.CreateSession(".", "轨迹虚拟化测试")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.SelectSession(sess.ID)
+
+	const calls = 80
+	msgs := make([]*ChatMessageItem, 0, calls*2)
+	for i := 0; i < calls; i++ {
+		msgs = append(msgs,
+			&ChatMessageItem{ID: i*2 + 1, Role: types.RoleUser, Text: "问题", Done: true, SourceIndex: -1},
+			&ChatMessageItem{
+				ID: i*2 + 2, Role: types.RoleAssistant, Done: true, SourceIndex: -1,
+				Parts: []MessagePart{{Kind: PartText, Text: "回答"}},
+			},
+		)
+	}
+	app.Messages = msgs
+	app.nextMsgID = len(msgs) + 1
+	app.OpenTraceTab(sess.ID, sess.Title)
+
+	tt := ui.NewTesterWith(app.View, 1280, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+
+	built := 0
+	for _, text := range tt.Texts() {
+		if strings.HasPrefix(text, "Toggle call ") {
+			built++
+		}
+	}
+	if built == 0 {
+		t.Fatalf("no trace rows built; texts: %v", tt.Texts())
+	}
+	if built >= calls {
+		t.Fatalf("trace pane built %d/%d rows: virtualization is gone", built, calls)
+	}
+}
+
+// TestTraceTextForDisplay_BoundsLargeText 确认大工具输出只转换前缀，
+// 展示长度仍被限制在预览/12k 上限内。
+func TestTraceTextForDisplay_BoundsLargeText(t *testing.T) {
+	huge := strings.Repeat("汉", 200000) // 600KB，远超 4×limit
+
+	preview := traceTextForDisplay(huge, false)
+	if got := utf8.RuneCountInString(preview); got != tracePreviewRunes+1 {
+		t.Fatalf("preview runes = %d, want %d (600 + ellipsis)", got, tracePreviewRunes+1)
+	}
+	if !strings.HasSuffix(preview, "…") {
+		t.Fatal("preview must end with an ellipsis")
+	}
+
+	full := traceTextForDisplay(huge, true)
+	const suffix = "\n…（已截断）"
+	if !strings.Contains(full, "已截断") {
+		t.Fatal("full view must mark truncation")
+	}
+	if got, limit := utf8.RuneCountInString(full), 12000+utf8.RuneCountInString(suffix); got > limit {
+		t.Fatalf("full runes = %d, want <= %d", got, limit)
+	}
+
+	if !traceNeedsFull(huge) {
+		t.Fatal("huge text must report needs-full")
+	}
+}
+
+// TestTraceNeedsFull_MultiByteBoundary 确认 CJK 文本按 rune 判断而不是按字节。
+func TestTraceNeedsFull_MultiByteBoundary(t *testing.T) {
+	exact := strings.Repeat("汉", tracePreviewRunes)
+	if traceNeedsFull(exact) {
+		t.Fatalf("%d CJK runes must fit the preview", tracePreviewRunes)
+	}
+	over := strings.Repeat("汉", tracePreviewRunes+1)
+	if !traceNeedsFull(over) {
+		t.Fatalf("%d CJK runes must need full view", tracePreviewRunes+1)
+	}
+}
+
+// TestTraceSingleLine_BoundsLargeText 确认单行摘要把大输出先按字节截前缀。
+func TestTraceSingleLine_BoundsLargeText(t *testing.T) {
+	got := traceSingleLine(strings.Repeat("word ", 100000))
+	if n := utf8.RuneCountInString(got); n > 121 {
+		t.Fatalf("single line runes = %d, want <= 121", n)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatal("truncated single line must end with an ellipsis")
+	}
+}
+
+// TestTruncateTraceText_BoundsLargeText 确认全文模式仍受 12k rune 上限保护。
+func TestTruncateTraceText_BoundsLargeText(t *testing.T) {
+	got := truncateTraceText(strings.Repeat("a", 50000))
+	const suffix = "\n…（已截断）"
+	if n, limit := utf8.RuneCountInString(got), 12000+utf8.RuneCountInString(suffix); n > limit {
+		t.Fatalf("truncated runes = %d, want <= %d", n, limit)
 	}
 }
