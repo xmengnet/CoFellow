@@ -35,6 +35,12 @@ type Store interface {
 	// 主任务列表（侧栏/统计/搜索）用 ListSessions，本方法只给按 ID 反查、
 	// 级联清理与「谁占用了这个 worktree」这类内部统计使用。
 	ListSessionsIncludingSideChats() ([]SessionMeta, error)
+	// ListSubagentSessions 列出某个父会话派生的全部子智能体子会话（按创建时间正序）。
+	//
+	// 与 ListSessionsIncludingSideChats 的区别：这里按 ParentSessionID + task_type
+	// 精确筛选，供「子智能体列表」接口使用；父会话为空时返回空切片（不做全表扫描），
+	// 避免调用方传空串时把所有子会话都捞出来。
+	ListSubagentSessions(parentSessionID string) ([]SessionMeta, error)
 	DeleteSession(id string) error
 }
 

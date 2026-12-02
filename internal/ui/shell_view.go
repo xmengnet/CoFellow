@@ -136,7 +136,7 @@ func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Gap(2).
 		Padding(0, 12, 0, 12).Children(func() {
-		if app.ActiveTab == 3 {
+		if app.ActiveTab == 2 {
 			return
 		}
 		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
@@ -218,16 +218,17 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 		// 插件市场（ActiveTab==3）自带页面级 Header 与动作栏，这里不再重复提供
 		// Chat/Files/Automations 切换，避免顶栏出现两套并列导航。
 		//
-		// 该控件只有 0..2 三段，若把 &app.ActiveTab 直接交给它，Segmented 会把 3
-		// 夹回 2，打开插件市场后一帧就被切回自动化页，因此用局部值接点击。
+		// 该控件只有 0..1 两段，若把 &app.ActiveTab 直接交给它，Segmented 会把 3
+		// 夹回 1，打开插件市场后一帧就被切回自动化页，因此用局部值接点击。
+		// 「文件与变更」已并入文件变更胶囊与侧栏 Review，不再占一个 Tab。
 		if app.ActiveTab != 3 {
 			segment := app.ActiveTab
-			if segment < 0 || segment > 2 {
+			if segment < 0 || segment > 1 {
 				segment = 0
 			}
 			before := segment
 			action.Segmented(c, &segment,
-				[]string{"对话", "文件与变更", "自动化"},
+				[]string{"对话", "自动化"},
 				action.SegmentedProps{Size: theme.Small},
 			)
 			if segment != before {
@@ -235,8 +236,8 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 			}
 		}
 
-		// 4. 三个面板开关（对齐图二右侧三按钮）
-		app.detailsToggle(c)
+		// 4. 面板开关（对齐图二右侧两按钮）：任务详情已改为 composer 上方
+		// 常驻状态胶囊行（见 composer_status.go），不再占用顶栏按钮。
 		app.terminalToggle(c)
 		app.sidePaneToggle(c)
 
@@ -257,88 +258,6 @@ func (app *ChatApp) sidebarToggle(c *ui.Context) {
 	}).Clicked() {
 		app.SidebarOpen = !app.SidebarOpen
 	}
-}
-
-// detailsToggle 面板开关一：线程/任务详情浮层（图三 Toggle thread details）。
-func (app *ChatApp) detailsToggle(c *ui.Context) {
-	tk := theme.TokensOf(c)
-
-	trigger, fg := iconButtonLook(c, iconButtonProps{
-		Label: "Toggle thread details", Size: iconBtnLarge, Toggle: true, Active: app.DetailsOpen,
-	})
-	iconButtonWithIcon(c, trigger, lucide.AlignLeft(), iconBtnLarge, fg)
-	// tooltip 需要 Bottom 方位且可带快捷键，与 iconButtonLook 默认的 Top 不同，
-	// 所以这里不传 Tip，单独挂。
-	overlay.Tooltip(c, trigger, "任务详情", overlay.TooltipProps{Placement: overlay.Bottom})
-
-	// 表面由这里独占一份（底色 + 1px 描边 + 阴影）：不能再叠 overlay.Popover，
-	// 它自带 12px 内边距、圆角、底色与 Elevate 描边，叠加后会出现双层边框和
-	// 双层阴影。与 composer 弹层同一套皮肤。
-	if trigger.Clicked() {
-		app.DetailsOpen = !app.DetailsOpen
-		if !app.DetailsOpen {
-			// 用户手动收起后，本轮内不再因 TodoWrite 自动展开（见 AppendToolStartFor）。
-			app.DetailsAutoSuppressed = true
-		}
-	}
-	// 常驻浮层：不用 PopoverBase —— 它的既定语义是「点面板外任意位置或按 Esc
-	// 就收起」。本面板要求只有再次点击同一个开关按钮才收起，点击别处继续正常
-	// 操作、面板一直展示，因此直接放进 Overlay。Overlay 面板自带命中区，
-	// 点在面板上不会穿透到下面的对话。
-	if !app.DetailsOpen {
-		return
-	}
-	ui.Overlay(c, func() {
-		panel := ui.Box(c).AttachTo(trigger, ui.AnchorBottomEnd, ui.AnchorTopEnd).
-			Margin(6, 0, 0, 0).AttachedOrigin().
-			Width(300).Padding(6).Gap(2).Radius(tk.BorderRadius).
-			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
-		tk.Elevate(panel, theme.BoxShadowSecondary)
-
-		panel.Children(func() {
-			// 当前工作区（项目）行：名称 + 打开目录图标
-			projectName, projectPath := app.currentProject()
-			head := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch)
-			head.Children(func() {
-				display.Icon(c, lucide.Monitor(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, projectName, display.TextProps{FontSize: FontBody, Rows: 1})
-				ui.Spacer(c)
-				if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{
-					Size: theme.Small, Title: "Open project folder",
-				}).Clicked() {
-					openInFileManager(projectPath)
-					app.DetailsOpen = false
-				}
-			})
-
-			// 在文件管理器中打开
-			row := ui.Row(c).Padding(6, 8).MinHeight(32).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Gap(10).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
-			if row.Hovered() {
-				row.Background(tk.FillTertiary)
-			}
-			row.Children(func() {
-				display.Icon(c, lucide.FolderOpen(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, "在文件管理器中打开", display.TextProps{FontSize: FontBody})
-			})
-			if row.Clicked() {
-				openInFileManager(projectPath)
-				app.DetailsOpen = false
-			}
-
-			// 待办事项区块（对齐原版 ConversationStatusPanel 的「待办」分区）：
-			// 实时展示会话中 TodoWrite 工具生成的未完成与已完成任务。
-			app.detailsTodoSection(c, tk)
-
-			// Git 状态卡（对齐原版 ConversationStatusPanel 的「Git 工具」分区）：
-			// 更改 +/- 行数、当前分支、提交/推送入口。原来的「添加项目脚本」「初始化 Git
-			// 仓库」两个入口点了只会弹状态文案，属于假入口，直接删掉。
-			app.detailsGitSection(c, tk, projectPath)
-		})
-	})
 }
 
 // CurrentTodos 获取当前会话最新的待办事项列表（倒序查找最新一条 TodoWrite 工具调用）。
@@ -506,7 +425,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	})
 	if changesRow.Clicked() {
 		app.OpenChangesTab()
-		app.DetailsOpen = false
+		app.closeStatusCapsules()
 	}
 
 	// 图谱行：打开该工作区的 Git 提交图谱（与原版详情区入口一致）。
@@ -525,7 +444,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	})
 	if graphRow.Clicked() {
 		app.OpenGitGraphForPath(workspacePath)
-		app.DetailsOpen = false
+		app.closeStatusCapsules()
 	}
 
 	// 分支行：悬停时列出本地分支，点击切分支。
@@ -603,7 +522,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	})
 	if commitRow.Clicked() {
 		app.StatusMessage = "提交与推送需在终端执行：git commit / git push"
-		app.DetailsOpen = false
+		app.closeStatusCapsules()
 	}
 }
 
@@ -789,17 +708,17 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		if layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
 			Label("Automations").Children(func() {
 			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
-			if app.ActiveTab == 2 {
+			if app.ActiveTab == 1 {
 				row.Background(tk.FillSecondary)
 			} else if row.Hovered() {
 				row.Background(tk.FillTertiary)
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Clock(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "自动化", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 2})
+				display.Text(c, "自动化", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 1})
 			})
 		}).Clicked() {
-			app.ActiveTab = 2
+			app.ActiveTab = 1
 		}
 
 		// 🧩 插件市场
@@ -807,14 +726,14 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			Label("Plugins")
 		if pluginBtn.Children(func() {
 			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
-			if app.ActiveTab == 3 {
+			if app.ActiveTab == 2 {
 				row.Background(tk.FillSecondary)
 			} else if row.Hovered() {
 				row.Background(tk.FillTertiary)
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Blocks(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 3})
+				display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 2})
 			})
 		}).Clicked() {
 			app.OpenPluginStore()
@@ -1522,7 +1441,7 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 						Size: theme.Small, Title: "查看文件",
 					}).Clicked() {
 						hoverActionClicked = true
-						app.ActiveTab = 1
+						app.OpenChangesTab()
 						app.StatusMessage = "查看项目文件: " + p.Name
 					}
 					if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
@@ -1591,7 +1510,7 @@ func (app *ChatApp) handleProjectContextMenuAction(c *ui.Context, p *ProjectItem
 		app.NewTaskWithProject(p.ID, p.Name, p.Path)
 		app.SetProjectExpanded(p.ID, true)
 	case "view_files":
-		app.ActiveTab = 1
+		app.OpenChangesTab()
 		app.StatusMessage = "查看项目文件: " + p.Name
 	case "open_fm":
 		openInFileManager(p.Path)

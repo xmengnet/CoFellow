@@ -137,8 +137,11 @@ type PlanTabData struct {
 }
 
 // SubagentTabData 子智能体标签页的数据载荷。
-// 保存渲染所需的全部事实（类型/描述/状态/步数/最近活动/报告），
-// 不持有 Runtime 的实例指针——侧栏与实例生命周期解耦，关闭标签页不取消子代理。
+//
+// 主体是 ChildSessionID：子智能体的完整对话被落盘成一条只读子会话
+// （TaskType=subagent），侧栏按它的历史 + 事件流渲染，与主对话同构。
+// 其余字段是「子会话里看不到的运行期信息」：类型、步数、实时输出尾部，
+// 只在子会话尚未落盘或读不到时作为兜底展示。
 type SubagentTabData struct {
 	AgentID      string
 	SubagentType string
@@ -150,6 +153,17 @@ type SubagentTabData struct {
 	RecentText   string
 	Report       string
 	Error        string
+	// ChildSessionID 是落盘的只读子会话 ID；为空表示这次执行没有记录
+	// （落盘失败 / 旧数据），此时侧栏退回摘要视图。
+	ChildSessionID string
+	// Messages 是子会话还原出的 UI 消息（与主对话同一套聚合规则）。
+	// 运行中由事件增量追加，终态后按快照全量替换。
+	Messages []*ChatMessageItem
+	// Streaming 表示子智能体仍在执行（决定是否显示加载指示与增量订阅）。
+	Streaming bool
+	// nextMsgID 是本 tab 独立的消息 ID 分配器：子会话消息不能与主会话
+	// 共用计数，否则两处行 key 相撞会让 MyGo 复用错误的元素状态。
+	nextMsgID int
 }
 
 // sidePaneOwnerState 是一个会话（或新任务草稿）离开右侧面板时的快照。

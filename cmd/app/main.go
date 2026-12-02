@@ -186,6 +186,8 @@ func main() {
 	chatApp.PlanReg = rt.PlanReg
 	chatApp.Scheduler = rt.Scheduler
 	chatApp.HooksRunner = rt.HooksRunner
+	// 后台任务胶囊：状态行展示运行中的 run_in_background bash（对齐原版「活跃」）。
+	chatApp.BackgroundTasks = rt.Background
 	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
 	chatApp.EnableOnboarding()
 	// 导入完成后刷新侧栏，让刚导入的 ZCode 会话立刻出现在任务列表里。

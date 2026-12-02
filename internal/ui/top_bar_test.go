@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,8 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentservice "zcode-go/internal/agent/service"
 	"zcode-go/internal/session"
+	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/bash"
 )
 
 // TestTopBarWindowControls 验证自绘窗口控制按钮把点击转发给注入的原生回调。
@@ -97,121 +99,16 @@ func TestTopBarTerminalDrawerToggle(t *testing.T) {
 	}
 }
 
-// TestTopBarDetailsPopover 验证第一个面板按钮打开线程/项目详情浮层。
-func TestTopBarDetailsPopover(t *testing.T) {
+// TestTopBarNoDetailsToggle 回归：任务详情已改为 composer 上方状态胶囊行，
+// 顶栏不再渲染「Toggle thread details」按钮。
+func TestTopBarNoDetailsToggle(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	if _, ok := tt.Find("Toggle thread details"); !ok {
-		t.Fatalf("expected details toggle to be rendered")
-	}
-	if _, ok := tt.Find("在文件管理器中打开"); ok {
-		t.Errorf("details popover must not render while closed")
-	}
-
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to click details toggle: %v", err)
-	}
-	tt.Frame()
-	time.Sleep(20 * time.Millisecond)
-	tt.Frame()
-
-	if !app.DetailsOpen {
-		t.Fatalf("expected DetailsOpen after click")
-	}
-	if _, ok := tt.Find("在文件管理器中打开"); !ok {
-		t.Errorf("expected details popover rows to render when open")
-	}
-	// 旧实现的「添加项目脚本」「初始化 Git 仓库」是点不动的假入口，已删除。
-	// 现在 Git 信息由真实状态区块提供；非 Git 目录下不渲染该区块。
-	if _, ok := tt.Find("添加项目脚本"); ok {
-		t.Errorf("placeholder row 添加项目脚本 must be removed")
-	}
-	if _, ok := tt.Find("初始化 Git 仓库"); ok {
-		t.Errorf("placeholder row 初始化 Git 仓库 must be removed")
-	}
-}
-
-// TestDetailsPopoverSingleBorder 回归：详情浮层只能有一层描边。
-//
-// 旧实现用 overlay.Popover（自带 12px 内边距 + 圆角 + Elevate 描边），
-// 又在内容里套了一层 Border + Elevate，视觉上出现双层边框和双层阴影。
-// 现在改用 ui.PopoverBase，表面由调用方独占一份。
-//
-// 判据：在面板内边距处横向扫描，亮度的跃变只应出现两组（左描边、右描边）；
-// 双层边框会产生四组。扫描线取第一行菜单项上方 6px 的纯内边距区域，避开文字。
-func TestDetailsPopoverSingleBorder(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
-	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
-	tt.Frame()
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to click details toggle: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-
-	row, ok := tt.Find("在文件管理器中打开")
-	if !ok {
-		t.Fatal("details popover rows not rendered")
-	}
-	img := tt.Image()
-	if img == nil {
-		t.Skip("no headless image")
-	}
-
-	y := int(row.Y) - 8 // 行上方的内边距，这一带只有面板底色与描边
-	if y < 1 || y >= img.Bounds().Dy() {
-		t.Skip("scan line outside image")
-	}
-	lum := func(x int) int {
-		c := img.RGBAAt(x, y)
-		return (int(c.R) + int(c.G) + int(c.B)) / 3
-	}
-
-	// 横向扫过弹窗左右各 120px：面板外的背景是平的，只有面板左右各一条 1px
-	// 描边会造成亮度跃变。双层边框会在每侧产生两条，总数变成 4。
-	// 扫描窗口按触发按钮定位：面板宽 300、右缘与按钮右缘对齐（见 detailsToggle）。
-	// 不扫全窗口宽度——侧栏分隔线等其它 1px 线也会被计入。
-	trigger, ok := tt.Find("Toggle thread details")
-	if !ok {
-		t.Fatal("details trigger not found")
-	}
-	start := int(trigger.X) - 400
-	end := int(trigger.X) + 32
-	if start < 1 {
-		start = 1
-	}
-	if end >= img.Bounds().Dx() {
-		end = img.Bounds().Dx() - 1
-	}
-	var edges []int
-	prev := lum(start)
-	for x := start + 1; x <= end; x++ {
-		v := lum(x)
-		delta := v - prev
-		if delta < 0 {
-			delta = -delta
-		}
-		// 噪声地板压掉抗锯齿与阴影渐变，只认真正的描边跃变。
-		if delta >= 10 {
-			edges = append(edges, x)
-		}
-		prev = v
-	}
-	// 把相距很近的跃变合并成一条边（描边描在子像素上会跨两列）。
-	var groups int
-	last := -10
-	for _, x := range edges {
-		if x-last > 3 {
-			groups++
-		}
-		last = x
-	}
-
-	if groups != 2 {
-		t.Fatalf("details popover shows %d border edges across the window (positions %v), want exactly 2 (single border)", groups, edges)
+	if _, ok := tt.Find("Toggle thread details"); ok {
+		t.Errorf("details toggle must be removed from the top bar")
 	}
 }
 
@@ -263,20 +160,7 @@ func absF32(v float32) float32 {
 func TestTopBarSnapshot(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 
-	// 1. 线程详情浮层展开
-	app.DetailsOpen = true
-	ttDetails := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
-	ttDetails.Frame()
-	time.Sleep(30 * time.Millisecond)
-	ttDetails.Frame()
-	if img := ttDetails.Image(); img != nil {
-		p := filepath.Join(os.TempDir(), "cofellow_topbar_details.png")
-		savePNG(t, p, img)
-		t.Logf("✨ Top bar details snapshot: %s", p)
-	}
-	app.DetailsOpen = false
-
-	// 2. 底部终端抽屉展开
+	// 1. 底部终端抽屉展开
 	app.TerminalDrawerOpen = true
 	ttTerm := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	ttTerm.Frame()
@@ -304,55 +188,9 @@ func TestTopBarSnapshot(t *testing.T) {
 	}
 }
 
-// TestTopBarDetailsPopoverStaysOpenUntilToggle 回归：详情浮层不再点外部收起。
-//
-// 用户要求：展开后只有再次点击顶栏同一个开关按钮才收起，点击别处面板一直展示。
-func TestTopBarDetailsPopoverStaysOpenUntilToggle(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
-	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
-	tt.Frame()
-
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to open details: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if !app.DetailsOpen {
-		t.Fatalf("expected DetailsOpen after click")
-	}
-
-	// 点面板之外的其它按钮：面板必须保持展开，且仍正常展示内容。
-	if err := tt.Click("Toggle sidebar"); err != nil {
-		t.Fatalf("failed to click outside the panel: %v", err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if !app.DetailsOpen {
-		t.Fatalf("details must stay open after clicking outside")
-	}
-	if _, ok := tt.Find("在文件管理器中打开"); !ok {
-		t.Errorf("details rows must still render after an outside click")
-	}
-
-	// 再点同一个开关按钮才收起。
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to toggle details closed: %v", err)
-	}
-	tt.Frame()
-	if app.DetailsOpen {
-		t.Errorf("expected DetailsOpen=false after the second toggle click")
-	}
-	if _, ok := tt.Find("在文件管理器中打开"); ok {
-		t.Errorf("details rows must not render after closing")
-	}
-}
-
-// TestDetailsAutoExpandOnTodoWrite 验证对话创建待办时自动展开详情浮层：
-//   - 当前会话出现 TodoWrite 待办列表 → 自动展开；
-//   - 用户手动收起后，同一轮里的后续 TodoWrite 更新不再强行弹出；
-//   - 新的一轮开始时重新允许自动展开；
-//   - 后台会话的待办不会打扰当前界面。
-func TestDetailsAutoExpandOnTodoWrite(t *testing.T) {
+// TestComposerStatusTodoCapsule 验证 composer 上方的待办胶囊：
+// 会话出现 TodoWrite 待办后显示「处理中 X/Y」，点击展开待办列表。
+func TestComposerStatusTodoCapsule(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	msg := &ChatMessageItem{ID: 1, Role: "assistant"}
 	app.Messages = []*ChatMessageItem{msg}
@@ -360,168 +198,112 @@ func TestDetailsAutoExpandOnTodoWrite(t *testing.T) {
 	app.activeAssistMsg = msg
 	app.mu.Unlock()
 
-	todoInput := `{"todos":[{"content":"实现自动展开","status":"in_progress"}]}`
-	app.AppendToolStart("call_todo_1", "TodoWrite", todoInput)
-	if !app.DetailsOpen {
-		t.Fatalf("expected details to auto-open when TodoWrite creates todos")
-	}
-
-	// 用户点开关手动收起：本轮内不再自动弹出。
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to close details: %v", err)
-	}
-	tt.Frame()
-	if app.DetailsOpen {
-		t.Fatalf("expected details closed after toggle click")
-	}
-	if !app.DetailsAutoSuppressed {
-		t.Fatalf("manual dismissal must suppress auto-expand for the turn")
-	}
-	app.AppendToolStart("call_todo_2", "TodoWrite", `{"todos":[{"content":"实现自动展开","status":"completed"}]}`)
-	if app.DetailsOpen {
-		t.Fatalf("details must stay closed after manual dismissal within the same turn")
+
+	// 无待办时不渲染胶囊。
+	if _, ok := tt.Find("待处理"); ok {
+		t.Errorf("todo capsule must not render when there are no todos")
 	}
 
-	// 后台会话的待办不属于当前展示会话：不自动展开。
-	app.CurrentSession = &session.Session{ID: "sess_current"}
-	backgroundMsg := &ChatMessageItem{ID: 99, Role: "assistant"}
+	// 模拟对话中调用 TodoWrite（in_progress → 「处理中」）。
+	app.AppendToolStart("call_todo_1", "TodoWrite",
+		`{"todos":[{"content":"接入待办胶囊","status":"completed"},{"content":"执行单测","status":"in_progress"}]}`)
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	if _, ok := tt.Find("处理中"); !ok {
+		t.Errorf("expected todo capsule label 处理中 to render")
+	}
+	if _, ok := tt.Find("1/2"); !ok {
+		t.Errorf("expected progress ratio 1/2 to render")
+	}
+}
+
+// TestComposerStatusCapsuleToggle 回归：胶囊点击展开详情后，再次点击同一胶囊收起。
+func TestComposerStatusCapsuleToggle(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	msg := &ChatMessageItem{ID: 1, Role: "assistant"}
+	app.Messages = []*ChatMessageItem{msg}
 	app.mu.Lock()
-	app.setActiveAssistLocked("sess_other", backgroundMsg)
+	app.activeAssistMsg = msg
 	app.mu.Unlock()
-	app.AppendToolStartFor("sess_other", "call_todo_bg", "TodoWrite", todoInput)
-	if app.DetailsOpen {
-		t.Fatalf("background session todos must not auto-open the panel")
-	}
 
-	// 新的一轮开始：抑制解除，下一次创建待办重新自动展开。
-	app.onSubmissionStarted("", agentservice.Submission{ClientRef: "ref_new_turn"})
-	if app.DetailsAutoSuppressed {
-		t.Fatalf("a new turn must re-arm auto-expand")
-	}
-	app.AppendToolStart("call_todo_3", "TodoWrite", `{"todos":[{"content":"新任务","status":"pending"}]}`)
-	if !app.DetailsOpen {
-		t.Fatalf("expected details to auto-open again in the new turn")
-	}
-}
-
-// TestDetailsBranchMenuInsideOverlay 回归：详情浮层改成常驻 Overlay 后，
-// 面板内「分支」行的子菜单（PopoverBase 嵌套）仍然能正常锚定并展开。
-func TestDetailsBranchMenuInsideOverlay(t *testing.T) {
-	repo := t.TempDir()
-	gitDir := filepath.Join(repo, ".git")
-	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/feature/demo\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", "main"), []byte("abcdef0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	app := NewChatApp(nil, nil, nil, nil)
-	app.Draft = true
-	app.DraftWorkspacePath = repo
-	app.DetailsOpen = true
+	app.AppendToolStart("call_todo_1", "TodoWrite",
+		`{"todos":[{"content":"胶囊开关回归","status":"in_progress"}]}`)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
-	tt.Frame()
-	tt.Frame()
-
-	row, ok := tt.Find("feature/demo")
-	if !ok {
-		t.Fatalf("expected branch row in details panel")
-	}
-	tt.ClickAt(row.X+8, row.Y+8)
-	tt.Frame()
-	tt.Frame()
-	if !app.BranchMenuOpen {
-		t.Fatalf("expected branch sub menu to open from inside the overlay panel")
-	}
-	if _, ok := tt.Find("切换分支"); !ok {
-		t.Errorf("expected branch sub menu content to render")
-	}
-}
-
-// TestTopBarDetailsTodoSection 验证任务详情浮层在对话调用 TodoWrite 后正确展示已完成和未完成任务及进度。
-func TestTopBarDetailsTodoSection(t *testing.T) {
-	app := NewChatApp(nil, nil, nil, nil)
-
-	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
-	tt.Frame()
-
-	// 1. 无待办任务时，详情浮层中不应展示待办事项分区
-	if err := tt.Click("Toggle thread details"); err != nil {
-		t.Fatalf("failed to click details toggle: %v", err)
-	}
 	tt.Frame()
 	time.Sleep(20 * time.Millisecond)
 	tt.Frame()
 
-	if _, ok := tt.Find("待办事项"); ok {
-		t.Errorf("expected no todo section when there are no todos")
+	// 点击胶囊展开详情（详情里有「待办事项」分区标题）。
+	if err := tt.Click("处理中"); err != nil {
+		t.Fatalf("failed to click todo capsule: %v", err)
 	}
-
-	// 2. 模拟对话中调用 TodoWrite
-	app.Messages = []*ChatMessageItem{
-		{
-			ID:   1,
-			Role: "assistant",
-			Parts: []MessagePart{
-				{
-					Kind: PartTool,
-					Tool: &ToolDisplayItem{
-						ToolName: "TodoWrite",
-						Input:    `{"todos":[{"content":"接入任务详情待办分区","status":"completed"},{"content":"执行单测与回归验证","status":"in_progress"},{"content":"交付用户确认","status":"pending"}]}`,
-					},
-				},
-			},
-		},
-	}
-
-	todos := app.CurrentTodos()
-	if len(todos) != 3 {
-		t.Fatalf("expected 3 parsed todos, got %d", len(todos))
-	}
-	if todos[0].Status != "completed" || todos[1].Status != "in_progress" || todos[2].Status != "pending" {
-		t.Fatalf("unexpected todo status: %+v", todos)
-	}
-
 	tt.Frame()
-	time.Sleep(20 * time.Millisecond)
 	tt.Frame()
-
-	// 3. 验证浮层已打通展示
+	if !app.StatusTodoOpen {
+		t.Fatalf("expected StatusTodoOpen after clicking the capsule")
+	}
 	if _, ok := tt.Find("待办事项"); !ok {
-		t.Errorf("expected '待办事项' section header to be rendered")
-	}
-	if _, ok := tt.Find("1/3"); !ok {
-		t.Errorf("expected progress ratio '1/3' to be rendered")
-	}
-	for _, expectedText := range []string{"接入任务详情待办分区", "执行单测与回归验证", "交付用户确认"} {
-		if _, ok := tt.Find(expectedText); !ok {
-			t.Errorf("expected todo item %q to be rendered", expectedText)
-		}
+		t.Errorf("expected todo details to render after expanding the capsule")
 	}
 
-	// 4. 更新待办为全量完成
-	app.Messages = append(app.Messages, &ChatMessageItem{
-		ID:   2,
-		Role: "assistant",
-		Tools: []*ToolDisplayItem{
-			{
-				ToolName: "builtin:TodoWrite",
-				Input:    `{"todos":[{"content":"接入任务详情待办分区","status":"completed"},{"content":"执行单测与回归验证","status":"completed"}]}`,
-			},
-		},
-	})
+	// 再点同一胶囊收起。
+	if err := tt.Click("处理中"); err != nil {
+		t.Fatalf("failed to click todo capsule again: %v", err)
+	}
 	tt.Frame()
-	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+	if app.StatusTodoOpen {
+		t.Errorf("expected StatusTodoOpen=false after second click")
+	}
+	if _, ok := tt.Find("待办事项"); ok {
+		t.Errorf("todo details must not render after collapsing")
+	}
+}
+
+// TestComposerStatusActivityIncludesBackgroundBash 验证「活跃中」胶囊
+// 把运行中的后台 bash 任务计入，并且详情里有任务行与停止入口。
+func TestComposerStatusActivityIncludesBackgroundBash(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_bg"}
+	// 有消息才不是草稿态：状态胶囊行只在会话态渲染。
+	app.Messages = []*ChatMessageItem{{ID: 1, Role: "assistant"}}
+
+	mgr := bash.NewBackgroundManager(t.TempDir())
+	defer mgr.Close()
+	ctx := tools.ContextWithSession(context.Background(), "sess_bg")
+	task, err := mgr.Start(ctx, "sleep 30", "长任务", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = mgr.Stop(task.ID) }()
+	app.BackgroundTasks = mgr
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	if _, ok := tt.Find("2/2"); !ok {
-		t.Errorf("expected progress ratio '2/2' to be rendered when all completed")
+	// 胶囊计数：1 个后台 bash。
+	if _, ok := tt.Find("活跃中"); !ok {
+		t.Fatalf("expected activity capsule to render for running background bash")
+	}
+	if _, ok := tt.Find("1"); !ok {
+		t.Errorf("expected activity count 1")
+	}
+
+	// 展开详情：任务行 + 停止入口。
+	if err := tt.Click("活跃中"); err != nil {
+		t.Fatalf("failed to click activity capsule: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("长任务"); !ok {
+		t.Errorf("expected background task title in activity details")
+	}
+	if _, ok := tt.Find("停止后台任务"); !ok {
+		t.Errorf("expected stop control in activity details")
 	}
 }

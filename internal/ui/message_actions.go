@@ -30,10 +30,48 @@ const draftKeyNewTask = "__new_task__"
 // hydrateMessagesLocked 把持久化的 ModelMessage 序列还原成按轮次聚合的 UI 消息。
 // 调用方需持有 app.mu。
 func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
-	app.Messages = nil
+	app.nextMsgID = 0
+	items := hydrateMessages(history, hydrateOptions{
+		nextMsgID: func() int {
+			app.nextMsgID++
+			return app.nextMsgID
+		},
+		turnFileChanges: func(turnStart int) []*TurnFileChange {
+			return buildTurnFileChanges(app, history, turnStart)
+		},
+	})
+	app.Messages = items
+}
+
+// hydrateOptions 是 hydrateMessages 的宿主钩子。
+//
+// 为什么要外置这两件事：
+//   - nextMsgID 属于宿主状态（主会话用一个自增计数，子智能体详情页需要
+//     独立的 ID 空间，避免两处消息 ID 相撞）；
+//   - turnFileChanges 需要 ChatApp 才能统计本轮改动的文件，而子智能体详情页
+//     不需要这一栏（子会话没有对应的 FileChanges 语义）。
+//
+// 除了这两个钩子，其余聚合规则（轮次边界、中断标记、parts 顺序）完全一致——
+// 这正是复用主对话渲染的前提。
+type hydrateOptions struct {
+	nextMsgID       func() int
+	turnFileChanges func(turnStart int) []*TurnFileChange
+}
+
+// hydrateMessages 是 hydrateMessagesLocked 的纯实现：不依赖 ChatApp 状态。
+//
+// 同一份规则同时服务「主对话」「辅助侧栏对话」「子智能体详情」三处，
+// 否则同一个历史会在三个视图里呈现出不同的轮次切分。
+func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatMessageItem {
+	nextID := opts.nextMsgID
+	if nextID == nil {
+		var seq int
+		nextID = func() int { seq++; return seq }
+	}
+
+	messages := make([]*ChatMessageItem, 0, len(history))
 
 	var current *ChatMessageItem
-	var textParts []string
 	// turnStart 是当前正在聚合的 assistant 轮的 user 下标；
 	// 历史文件摘要按它切本轮，避免把上一轮的改动挂到当前回复。
 	turnStart := -1
@@ -47,15 +85,14 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			return
 		}
 		// Text/Reasoning/Tools 由 parts 派生，是唯一同步点（message_parts.go）。
-		// textParts 仍保留：它按「整段原文」保留空行分隔语义，与 rebuildDerived
-		// 对 text part 的处理一致，两者结果相同。
 		rebuildDerived(current)
-		current.FileChanges = buildTurnFileChanges(app, history, currentTurnStart)
+		if opts.turnFileChanges != nil {
+			current.FileChanges = opts.turnFileChanges(currentTurnStart)
+		}
 		current.Done = len(pending) == 0
-		app.Messages = append(app.Messages, current)
+		messages = append(messages, current)
 		current = nil
 		currentTurnStart = -1
-		textParts = nil
 		pending = make(map[string]struct{})
 	}
 
@@ -76,8 +113,8 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				// 若上一条是助手消息，将其标记为已停止。Failed 与 Stopped 必须成对置位：
 				// resolveAssistantFold 用 Stopped 区分「用户按了停止」和「执行真的失败」，
 				// 只置 Failed 会让重开会话后的中断轮显示成「本轮失败」。
-				if len(app.Messages) > 0 {
-					last := app.Messages[len(app.Messages)-1]
+				if len(messages) > 0 {
+					last := messages[len(messages)-1]
 					if last.Role == types.RoleAssistant {
 						last.Failed = true
 						last.Stopped = true
@@ -85,7 +122,6 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				}
 				continue
 			}
-			app.nextMsgID++
 			// DisplayText 是 /技能、插件命令提交时记下的命令原文；为空说明是普通
 			// 提问，直接用 Content 的正文。切回会话后气泡仍显示 `/name args`，
 			// 而不是被展开的整份技能正文。
@@ -93,8 +129,8 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			if strings.TrimSpace(text) == "" {
 				text = m.Content.PlainText()
 			}
-			app.Messages = append(app.Messages, &ChatMessageItem{
-				ID:          app.nextMsgID,
+			messages = append(messages, &ChatMessageItem{
+				ID:          nextID(),
 				Role:        types.RoleUser,
 				Text:        text,
 				Origin:      m.Origin,
@@ -106,9 +142,8 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			turnStart = i
 		case types.RoleAssistant:
 			if current == nil {
-				app.nextMsgID++
 				current = &ChatMessageItem{
-					ID:          app.nextMsgID,
+					ID:          nextID(),
 					Role:        types.RoleAssistant,
 					Done:        true,
 					SourceIndex: -1,
@@ -119,7 +154,6 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 			// 模型历史本身就是这个顺序（assistant 的 content + tool_calls 属于同一条消息），
 			// 所以切走会话再回来，交错关系仍能保住。
 			if text := strings.TrimSpace(m.Content.Text); text != "" {
-				textParts = append(textParts, text)
 				appendText(current, text)
 			}
 			for _, tc := range m.ToolCalls {
@@ -163,6 +197,7 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 		}
 	}
 	flush()
+	return messages
 }
 
 // appendTextlessToolPart 把一条历史 ToolCall 追加成 tool part。

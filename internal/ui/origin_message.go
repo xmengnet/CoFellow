@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -21,22 +23,32 @@ import (
 //
 // 卡片头部只用于归属：不进入复制文本，也不携带编辑 / 重发入口。
 
+// 伙伴回报的折叠阈值。
+//
+// 两道闸：行数决定「有多长」，字符数兜住「单行超长」（伙伴常把一整段
+// 报告压成一行）。任一超限就折叠，两者都满足才原样展开。
+const (
+	originCardCollapseLines = 3
+	originCardCollapseRunes = 200
+)
+
 // renderOriginMessageRow 渲染一条带来源的 user 消息。
+//
+// 视觉分三层（对齐「伙伴回报应当像一张交付卡，而不是一段引用的聊天」）：
+//  1. 卡片本体：BgElevated + 细描边 + 轻微阴影，从消息流里「浮」出来；
+//  2. 左侧 3px 来源色竖条：伙伴派活用 Primary、回报用 Success，
+//     一眼分辨方向（谁派给谁），也把卡片与普通消息区分开；
+//  3. 头部徽章 + 正文 Markdown。
 func (app *ChatApp) renderOriginMessageRow(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, contentWidth float32) {
 	cardWidth := min(contentWidth*0.85, 576)
 	ui.Row(c).Width(contentWidth).Children(func() {
-		ui.Column(c).MaxWidth(cardWidth).Padding(10, 12).Radius(12, 12, 12, 2).
-			Background(tk.FillSecondary).Children(func() {
-			app.renderOriginCardHeader(c, tk, m)
-
-			if strings.TrimSpace(m.Text) != "" {
-				ui.Column(c).Padding(2, 0, 0, 0).Selectable().Children(func() {
-					app.renderUserMessageText(c, m, tk)
-				})
-			}
-			if len(m.Attachments) > 0 {
-				app.renderUserMessageAttachments(c, m, tk)
-			}
+		ui.Column(c).MaxWidth(cardWidth).Children(func() {
+			card := ui.Column(c).Radius(12).Background(tk.BgElevated).
+				Border(1, tk.BorderSecondary).
+				Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.18))
+			card.Children(func() {
+				app.renderOriginCardBody(c, tk, m)
+			})
 		})
 
 		// 时间戳贴在卡片右侧：与右对齐气泡的时间同列，视线不必来回跳。
@@ -46,20 +58,137 @@ func (app *ChatApp) renderOriginMessageRow(c *ui.Context, tk *theme.Tokens, m *C
 	})
 }
 
+// renderOriginCardBody 画卡片内容：左侧来源色竖条 + 头部 + 正文。
+//
+// 竖条用绝对定位贴在卡片左缘：它不占布局宽度，卡片内边距保持不变。
+func (app *ChatApp) renderOriginCardBody(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
+	accent := originAccentColor(tk, m.Origin)
+	ui.Row(c).Children(func() {
+		ui.Column(c).Padding(11, 13).Gap(8).Children(func() {
+			app.renderOriginCardHeader(c, tk, m)
+			if strings.TrimSpace(m.Text) != "" {
+				ui.Column(c).Selectable().Children(func() {
+					app.renderOriginCardText(c, tk, m)
+				})
+			}
+			if len(m.Attachments) > 0 {
+				app.renderUserMessageAttachments(c, m, tk)
+			}
+		})
+		// 3px 竖条：Absolute 贴左，不参与布局。
+		ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(3).Background(accent)
+	})
+}
+
+// renderOriginCardText 渲染伙伴回报正文：长内容默认折叠成单行摘要。
+//
+// 为什么必须折叠：伙伴回报常常是几百字的交付说明（结论/改动/验证），
+// 一条就占掉整屏。聊天流的主线是「对话」，回报属于细节，默认只该占一行。
+//
+// 折叠态是**单行摘要 + 胶囊按钮**（不是多行截断）：
+//   - 单行让一屏能放下更多轮对话，这是用户抱怨「太长」的直接解法；
+//   - 胶囊本身是点击目标，比「展开全部」文字链接更明确。
+//
+// 展开后仍走 Markdown，标题/列表/代码块正常呈现。
+func (app *ChatApp) renderOriginCardText(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
+	text := m.Text
+	lines := strings.Split(text, "\n")
+	if m.TextOpen {
+		app.renderMarkdown(c, text, true)
+		app.renderOriginCollapseCapsule(c, tk, m, false, len(text))
+		return
+	}
+	// 短回报不折叠：只有一两行的回报本来就不占地方，加胶囊反而多一个控件。
+	if len(lines) <= originCardCollapseLines && utf8.RuneCountInString(text) <= originCardCollapseRunes {
+		app.renderMarkdown(c, text, true)
+		return
+	}
+
+	// 折叠态：取第一行有内容的文本作摘要，压成单行。
+	summary := originCardSummary(lines)
+	ui.Text(c, summary).FontSize(app.chatFontSize()).TextColor(tk.Text).MaxLines(1)
+	app.renderOriginCollapseCapsule(c, tk, m, true, len(text))
+}
+
+// originCardSummary 取回报的首行摘要。跳过纯 markdown 结构行（空行、分隔线）。
+func originCardSummary(lines []string) string {
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "---") {
+			continue
+		}
+		// 去掉标题标记与前导列表符号，摘要里不该出现 `##`。
+		t = strings.TrimLeft(t, "#> ")
+		t = strings.TrimPrefix(t, "- ")
+		if t != "" {
+			return t
+		}
+	}
+	return "（伙伴回报）"
+}
+
+// renderOriginCollapseCapsule 渲染圆角胶囊形的展开/收起按钮。
+//
+// 与正文同一行右侧排列：胶囊不另起一行，避免「折叠省下的高度又被按钮吃回去」。
+func (app *ChatApp) renderOriginCollapseCapsule(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, collapsed bool, totalRunes int) {
+	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalRunes))
+	icon := lucide.ChevronDown()
+	if !collapsed {
+		label = "收起"
+		icon = lucide.ChevronUp()
+	}
+	ui.Row(c).Padding(4, 0, 0, 0).Children(func() {
+		pill := ui.ButtonBase(c).Row().Gap(4).AlignItems(ui.Center).
+			Padding(3, 9, 3, 7).Radius(999).
+			Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+			Cursor(ui.CursorPointer).Label(label)
+		if pill.Hovered() {
+			pill.Background(tk.FillSecondary)
+		}
+		pill.Children(func() {
+			display.Text(c, label, display.TextProps{FontSize: FontSmall}).TextColor(tk.TextSecondary)
+			display.Icon(c, icon, display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
+		})
+		if pill.Clicked() {
+			m.TextOpen = collapsed
+		}
+	})
+}
+
+// originAccentColor 返回来源方向的标识色。
+//
+// 派活（我 → 伙伴）用主色，回报（伙伴 → 我）用成功色：
+// 用户扫一眼左侧竖条就知道这条是「我派出去的」还是「干完回来的」。
+func originAccentColor(tk *theme.Tokens, origin *types.MessageOrigin) ui.Color {
+	if origin != nil && origin.Kind == types.OriginKindBuddyReport {
+		return tk.Success
+	}
+	return tk.Primary
+}
+
 // renderOriginCardHeader 画卡片头部：来源头像/图标 + 身份 + 角色词 + 跳转。
 func (app *ChatApp) renderOriginCardHeader(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
 	origin := m.Origin
 	if origin == nil {
 		return
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 6, 0).Children(func() {
-		// 伙伴派活用程序化头像；委派回报用箭头图标，避免「伙伴自己回报自己」的错觉。
-		if profile := app.buddyProfile(origin.BuddyID); profile != nil && origin.Kind == types.OriginKindBuddyDispatch {
-			app.renderBuddyAvatarSized(c, profile, tk, 16, display.AgentIdle, false)
-		} else {
-			display.Icon(c, lucide.CornerDownLeft(), display.IconProps{Size: 13}).
-				TextColor(tk.TextTertiary)
-		}
+	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+		// 头像/图标统一装进 22px 圆角徽章：比裸图标更有「这是一张卡」的实体感，
+		// 也让头部在长标题下仍有稳定的视觉锚点。
+		accent := originAccentColor(tk, origin)
+		ui.Box(c).Size(22, 22).Radius(7).Background(accent.Alpha(0.16)).
+			AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			// 伙伴派活用程序化头像；委派回报用箭头图标，避免「伙伴自己回报自己」的错觉。
+			if profile := app.buddyProfile(origin.BuddyID); profile != nil && origin.Kind == types.OriginKindBuddyDispatch {
+				app.renderBuddyAvatarSized(c, profile, tk, 16, display.AgentIdle, false)
+			} else {
+				icon := lucide.CornerDownLeft()
+				if origin.Kind == types.OriginKindBuddyReport {
+					icon = lucide.CircleCheck()
+				}
+				display.Icon(c, icon, display.IconProps{Size: 13}).TextColor(accent)
+			}
+		})
 
 		label, detail := originCardLabels(origin)
 		ui.Text(c, label).FontSize(FontSmall).TextColor(tk.Text).MaxLines(1)

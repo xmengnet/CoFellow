@@ -195,7 +195,7 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	app.RenameModalOpen = false
 
 	// 渲染 1b4: 新建定时任务页（整页，不再是弹窗）
-	app.ActiveTab = 2
+	app.ActiveTab = 1
 	app.OpenAutomationCreate()
 	app.automationPage.Draft.Title = "每日代码巡检"
 	app.automationPage.Draft.Prompt = "检查当前分支的未提交改动与失败测试，输出摘要"
@@ -315,23 +315,8 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 	t.Logf("✨ Empty draft snapshot exported successfully to: %s", draftPath)
 	app.Messages = origMsgs
 
-	// 渲染 2: 代码与产物变更视图 (Tab 1: 📑 Files & Changes)
+	// 渲染 2: 自动化管理看板视图（原「文件与变更」Tab 已移除，Tab 1 即自动化）
 	app.ActiveTab = 1
-	ttArtifact := ui.NewTesterWith(app.View, 1150, 750, ui.TesterOptions{Dark: true})
-	ttArtifact.Frame()
-	time.Sleep(50 * time.Millisecond)
-	ttArtifact.Frame()
-
-	imgArtifact := ttArtifact.Image()
-	if imgArtifact == nil {
-		t.Fatal("expected non-nil framebuffer image from ttArtifact")
-	}
-	artifactPath := filepath.Join(os.TempDir(), "cofellow_artifacts_snapshot.png")
-	savePNG(t, artifactPath, imgArtifact)
-	t.Logf("✨ Artifact snapshot exported successfully to: %s", artifactPath)
-
-	// 渲染 3: 自动化管理看板视图 (Tab 2: ⏱ Automations)
-	app.ActiveTab = 2
 	ttAuto := ui.NewTesterWith(app.View, 1150, 750, ui.TesterOptions{Dark: true})
 	ttAuto.Frame()
 	time.Sleep(50 * time.Millisecond)
@@ -347,7 +332,7 @@ func TestChatApp_ExportVisualSnapshot(t *testing.T) {
 
 	// 自动化页不再有「返回对话」按钮（与插件市场头部一致），
 	// 返回入口由顶栏视图切换与侧栏会话承担；这里验证侧栏会话切回主对话视图。
-	app.ActiveTab = 2
+	app.ActiveTab = 1
 	app.SelectSession(s1.ID)
 	if app.ActiveTab != 0 {
 		t.Errorf("expected ActiveTab to be 0 after SelectSession, got %d", app.ActiveTab)

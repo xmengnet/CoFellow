@@ -188,7 +188,7 @@ func (app *ChatApp) OpenPluginStore() {
 	// 图标预热只属于市场列表：它是 HTTP 下载，设置页不需要，
 	// 放在这里也避免「打开设置就开始拉图标」。
 	app.prefetchPluginIcons()
-	app.ActiveTab = 3 // 3: 插件市场主视图
+	app.ActiveTab = 2 // 2: 插件市场主视图
 	app.PluginStoreState.ViewMode = PluginViewStore
 }
 

@@ -94,6 +94,12 @@ func (m *Manager) DrainBackgroundNotifications(sessionID, _ string) []string {
 	return m.DrainSubagentNotifications(sessionID)
 }
 
+// HasPendingBackgroundNotifications 实现 loop.BackgroundTaskNotifier 的唤醒查询侧。
+// 与 HasPendingSubagentNotifications 同义：Service 空闲唤醒统一走这个名字。
+func (m *Manager) HasPendingBackgroundNotifications(sessionID string) bool {
+	return m.HasPendingSubagentNotifications(sessionID)
+}
+
 // HasPendingSubagentNotifications 报告指定会话是否还有未投递的完成通知。
 func (m *Manager) HasPendingSubagentNotifications(sessionID string) bool {
 	if m == nil || sessionID == "" {

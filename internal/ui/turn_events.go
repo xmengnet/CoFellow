@@ -31,6 +31,12 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 	app.forwardTurnEventToNotifier(ev)
 
 	sessionID := ev.SessionID
+	// 子智能体的执行有自己的子会话：增量只进它的侧栏 tab，
+	// 绝不能落进主对话（否则用户会在主回答里看到子智能体的碎碎念）。
+	if tab := app.SubagentTabForSession(sessionID); tab != nil {
+		app.applySubagentSessionEvent(tab, ev)
+		return
+	}
 	// 辅助对话有独立展示渠道：增量写进它自己的 tab，不进主会话消息列表。
 	if tab := app.SideChatTabForSession(sessionID); tab != nil {
 		app.applySideChatEvent(tab, ev)

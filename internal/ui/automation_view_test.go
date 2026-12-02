@@ -49,7 +49,7 @@ func newAutomationTestApp(t *testing.T) (*ChatApp, *automation.Scheduler, *autom
 	app.Scheduler = sched
 	app.OffPeakQueue = offPeak
 	app.SelectSession(sess.ID)
-	app.ActiveTab = 2
+	app.ActiveTab = 1
 	return app, sched, offPeak
 }
 

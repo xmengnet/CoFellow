@@ -106,6 +106,12 @@ const userBubbleCollapseLines = 12
 // userBubbleCollapsedLines 是折叠态下显示的行数（约半屏的 1/3）。
 const userBubbleCollapsedLines = 8
 
+// userBubbleExpandButtonSize 是折叠态圆形展开按钮的直径。
+//
+// 同时用作浮层容器的高度：按钮 Absolute 贴在正文底边，容器高度等于直径，
+// 保证圆形完整落在正文范围内（不会被父容器裁掉半截）。
+const userBubbleExpandButtonSize float32 = 32
+
 // userBubbleTextWidth 是用户气泡正文的排版宽度（减去内边距后的保守值）。
 //
 // 与气泡本身的 MaxWidth(min(contentWidth*0.85, 576)) 对应：这里取 576 的上限
@@ -395,9 +401,36 @@ func (app *ChatApp) renderUserMessageText(c *ui.Context, m *ChatMessageItem, tk 
 	}
 
 	if !m.TextOpen {
+		// 折叠态：正文底部淡出，圆形箭头按钮**浮在正文之上**。
+		//
+		// 为什么按钮要覆盖而不是另起一行：另起一行会多占约 38px，对「贴了一坨
+		// 日志」这种本来就该省空间的消息来说，等于折叠省下的版面又被按钮吃回去。
+		// 浮在淡出带上既不增加高度，也天然抓住视线——参考设计就是如此。
+		//
+		// 淡出用 mygo 原生 MaskLinearGradient（等价 CSS mask-image）：按 alpha
+		// 遮罩「已绘制的内容」，不需要知道气泡底色。手写 FillGradient 的版本
+		// 正是因为把 tk.FillSecondary 当成底色（与实际合成值不符）而多出一道硬边。
 		collapsed := collapseToVisualLines(m.Text, userBubbleCollapsedLines, userBubbleTextWidth)
-		app.renderUserRichText(c, collapsed, tk)
-		app.renderUserBubbleToggle(c, m, tk, len(m.Text), true)
+		ui.Box(c).FillWidth().Children(func() {
+			ui.Box(c).FillWidth().MaskLinearGradient(ui.LinearGradient{
+				Angle: 180, // 上 → 下
+				Stops: []ui.GradientStop{
+					{Color: ui.RGB(0, 0, 0), At: 0},
+					// 前 40% 完全清晰；末行既要淡出、又要让按钮压得住，所以
+					// 淡出带比「另起一行」版本更长（兄弟按钮要盖在淡出的字上）。
+					{Color: ui.RGB(0, 0, 0), At: 0.40},
+					{Color: ui.Transparent, At: 1},
+				},
+			}).Children(func() {
+				app.renderUserRichText(c, collapsed, tk)
+			})
+			// Absolute 让按钮脱离文档流叠在正文上：Bottom(0) 贴正文底边，
+			// 不占高度。容器与正文同宽，靠 Justify(Center) 让圆钮水平居中。
+			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(userBubbleExpandButtonSize).
+				Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+				app.renderUserBubbleExpandButton(c, m, tk, len(m.Text))
+			})
+		})
 		return
 	}
 
@@ -417,6 +450,32 @@ func (app *ChatApp) renderUserRichText(c *ui.Context, text string, tk *theme.Tok
 	ui.RichText(c, composerRichSpans(text, tk)...).
 		FontSize(app.chatFontSize()).
 		TextColor(tk.Text)
+}
+
+// renderUserBubbleExpandButton 渲染折叠态底部居中的圆形展开按钮。
+//
+// 参考设计：一个深色圆形里放向下箭头，浮在渐隐的正文之上。
+// 用圆形而不是文字链接：箭头是「还有更多」的通用符号，半径 16 的点击区
+// 也比一行小字好点中；气泡本身是右对齐块，按钮居中放在它下方最不打断阅读。
+func (app *ChatApp) renderUserBubbleExpandButton(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens, totalChars int) {
+	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalChars))
+	// 尺寸由调用方的浮层容器负责居中与高度；这里只画圆钮本身。
+	btn := ui.ButtonBase(c).Size(userBubbleExpandButtonSize, userBubbleExpandButtonSize).
+		Radius(userBubbleExpandButtonSize / 2).
+		Background(tk.FillTertiary).
+		Border(1, tk.BorderSecondary).
+		AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorPointer).Label(label)
+	if btn.Hovered() {
+		btn.Background(tk.FillSecondary)
+	}
+	btn.Children(func() {
+		display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 16}).
+			TextColor(tk.TextSecondary)
+	})
+	if btn.Clicked() {
+		m.TextOpen = true
+	}
 }
 
 // renderUserBubbleToggle 渲染「展开全部 / 收起」行。

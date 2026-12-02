@@ -40,6 +40,16 @@ func (s *stubSubagentSource) HasPendingSubagentNotifications(sessionID string) b
 	return len(s.notes[sessionID]) > 0
 }
 
+// DrainBackgroundNotifications / HasPendingBackgroundNotifications 实现
+// BackgroundWakeSource：空闲唤醒统一走组合源接口，测试桩同源转发。
+func (s *stubSubagentSource) DrainBackgroundNotifications(sessionID, _ string) []string {
+	return s.DrainSubagentNotifications(sessionID)
+}
+
+func (s *stubSubagentSource) HasPendingBackgroundNotifications(sessionID string) bool {
+	return s.HasPendingSubagentNotifications(sessionID)
+}
+
 // waitSeatIdle 等会话 seat 回到 idle（最多 3 秒）。
 func waitSeatIdle(t *testing.T, svc *Service, sessionID string) {
 	t.Helper()
@@ -59,6 +69,7 @@ func TestWakeWithSubagentNotificationsStartsSyntheticTurn(t *testing.T) {
 	svc := newTestService(runner)
 	src := newStubSubagentSource()
 	svc.SetSubagentNotifications(src)
+	svc.SetBackgroundWakeSource(src)
 
 	const note = "<task-notification><status>completed</status><result>child done</result></task-notification>"
 	src.add("sess_wake", note)
@@ -97,6 +108,7 @@ func TestWakeWithSubagentNotificationsWaitsForBusySession(t *testing.T) {
 	svc := newTestService(runner)
 	src := newStubSubagentSource()
 	svc.SetSubagentNotifications(src)
+	svc.SetBackgroundWakeSource(src)
 
 	if _, err := svc.Submit(context.Background(), newSub("sess_busy", "user work")); err != nil {
 		t.Fatalf("Submit: %v", err)
@@ -130,6 +142,7 @@ func TestWakeWithSubagentNotificationsNoPendingIsNoop(t *testing.T) {
 	runner := &stubRunner{}
 	svc := newTestService(runner)
 	svc.SetSubagentNotifications(newStubSubagentSource())
+	svc.SetBackgroundWakeSource(newStubSubagentSource())
 
 	svc.WakeWithSubagentNotifications("sess_empty")
 	time.Sleep(50 * time.Millisecond)

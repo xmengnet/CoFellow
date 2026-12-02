@@ -389,9 +389,9 @@ func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.Ses
 	app.sidebarGroupNames = SidebarGroupOptions(sessions)
 
 	activeSessionID := currentID
-	// 当处于非会话相关主页面（如自动化 ActiveTab==2、插件市场 ActiveTab==3）或草稿态时，
+	// 当处于非会话相关主页面（如自动化 ActiveTab==1、插件市场 ActiveTab==2）或草稿态时，
 	// 会话列表不再显示选中高亮，避免同时存在多个选中态造成视觉混乱。
-	if app.ActiveTab >= 2 || app.Draft {
+	if app.ActiveTab >= 1 || app.Draft {
 		activeSessionID = ""
 	}
 

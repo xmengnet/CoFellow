@@ -300,6 +300,28 @@ export interface PendingInteraction {
   payload?: unknown;
 }
 
+/**
+ * SubagentListItem 是某个会话派生的一个子智能体。
+ *
+ * 服务端形状对齐原版 listSessionSubagents：childSessionId 是只读子会话 ID，
+ * 直接打开 /chat/{childSessionId}?readOnly=1 就能看到完整对话。
+ */
+export interface SubagentListItem {
+  /** 内核实例 ID（agent_xxx）；历史数据可能缺失。 */
+  agentId?: string;
+  childSessionId: string;
+  subagentType?: string;
+  title?: string;
+  /** completed / failed / running / pending */
+  status: string;
+  /** 列表第二行的短描述（最终报告首行）。 */
+  summary?: string;
+  startedAt?: string;
+  endedAt?: string;
+  parentToolCallId?: string;
+  running?: boolean;
+}
+
 export interface Snapshot {
   session: Session | null;
   pendingInteractions: PendingInteraction[] | null;
@@ -314,6 +336,13 @@ export interface Snapshot {
    * 空闲时服务端不返回该字段。
    */
   turnStartedAt?: string;
+  /**
+   * readOnly 表示这是子智能体的执行记录：客户端必须隐藏输入区，
+   * 并跳过 markRead / 提交 / 编辑 / 删除 / 重试等交互入口。
+   *
+   * 由服务端按 taskType 判定后下发，客户端不解析会话类型常量。
+   */
+  readOnly?: boolean;
 }
 
 /** CompactContextResult 是手动压缩的回执：快照 + 压缩前后 token。 */

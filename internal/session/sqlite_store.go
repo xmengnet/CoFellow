@@ -168,7 +168,10 @@ func (s *SqliteSessionStore) initSchema() error {
 			fork_boundary_count INTEGER NOT NULL DEFAULT 0,
 			project_root TEXT NOT NULL DEFAULT '',
 			worktree_root TEXT NOT NULL DEFAULT '',
-			worktree_log TEXT NOT NULL DEFAULT ''
+			worktree_log TEXT NOT NULL DEFAULT '',
+			subagent_id TEXT NOT NULL DEFAULT '',
+			subagent_type TEXT NOT NULL DEFAULT '',
+			parent_tool_call_id TEXT NOT NULL DEFAULT ''
 		);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_sort ON sessions(pinned DESC, updated_at DESC);
@@ -237,6 +240,11 @@ func (s *SqliteSessionStore) initSchema() error {
 		// fork_boundary_count 记录继承自父会话的历史条数（UI 只展示边界之后的部分）。
 		"ALTER TABLE sessions ADD COLUMN task_type TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN fork_boundary_count INTEGER NOT NULL DEFAULT 0",
+		// 子智能体子会话：task_type=subagent 时记录 agent_id / 类型 / 派生它的工具调用 ID。
+		// 三条都是查询与反查用的索引字段，旧库补空值即可，不参与历史消息读取。
+		"ALTER TABLE sessions ADD COLUMN subagent_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN subagent_type TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN parent_tool_call_id TEXT NOT NULL DEFAULT ''",
 		// worktree 只是会话 cwd：project_root 保存项目主目录（源仓库），
 		// worktree_root 非空表示该会话运行在受管 worktree 中。
 		"ALTER TABLE sessions ADD COLUMN project_root TEXT NOT NULL DEFAULT ''",
@@ -370,8 +378,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		pinned, unread, archived, message_count, created_at, updated_at,
 		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
 		provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
-		task_type, fork_boundary_count, project_root, worktree_root, worktree_log
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
+		subagent_id, subagent_type, parent_tool_call_id
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		title_source = excluded.title_source,
@@ -397,7 +406,10 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		fork_boundary_count = excluded.fork_boundary_count,
 		project_root = excluded.project_root,
 		worktree_root = excluded.worktree_root,
-		worktree_log = excluded.worktree_log;
+		worktree_log = excluded.worktree_log,
+		subagent_id = excluded.subagent_id,
+		subagent_type = excluded.subagent_type,
+		parent_tool_call_id = excluded.parent_tool_call_id;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
@@ -428,6 +440,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.ProjectRoot,
 		sess.WorktreeRoot,
 		sess.WorktreeLog,
+		sess.SubagentID,
+		sess.SubagentType,
+		sess.ParentToolCallID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -533,7 +548,8 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
        pinned, unread, archived, created_at, updated_at, usage_json, last_breakdown_json,
        active_context_json, compact_boundary_json,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
-       task_type, fork_boundary_count, project_root, worktree_root, worktree_log
+       task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
+       subagent_id, subagent_type, parent_tool_call_id
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -579,6 +595,9 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&sess.ProjectRoot,
 		&sess.WorktreeRoot,
 		&sess.WorktreeLog,
+		&sess.SubagentID,
+		&sess.SubagentType,
+		&sess.ParentToolCallID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -746,7 +765,8 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
        pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
-       task_type, project_root, worktree_root
+       task_type, project_root, worktree_root,
+       subagent_id, subagent_type, parent_tool_call_id
 	FROM sessions
 	ORDER BY pinned DESC, updated_at DESC;
 	`
@@ -758,56 +778,75 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 
 	var list []SessionMeta
 	for rows.Next() {
-		var (
-			m              SessionMeta
-			pinnedInt      int
-			unreadInt      int
-			archivedInt    int
-			planEnabledInt int
-			createdAtNano  int64
-			updatedAtNano  int64
-		)
-		err := rows.Scan(
-			&m.ID,
-			&m.Title,
-			&m.WorkspacePath,
-			&m.ProjectID,
-			&m.GroupID,
-			&m.ParentSessionID,
-			&pinnedInt,
-			&unreadInt,
-			&archivedInt,
-			&m.MessageCount,
-			&createdAtNano,
-			&updatedAtNano,
-			&m.ProviderID,
-			&m.ModelID,
-			&m.ReasoningLevel,
-			&m.PermissionMode,
-			&planEnabledInt,
-			&m.TaskType,
-			&m.ProjectRoot,
-			&m.WorktreeRoot,
-		)
+		m, err := scanSessionMeta(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan session meta: %w", err)
+			return nil, err
 		}
-		m.Pinned = pinnedInt == 1
-		m.Unread = unreadInt == 1
-		m.Archived = archivedInt == 1
-		m.CreatedAt = time.Unix(0, createdAtNano)
-		m.UpdatedAt = time.Unix(0, updatedAtNano)
-		if planEnabledInt >= 0 {
-			val := planEnabledInt == 1
-			m.PlanEnabled = &val
-		}
-		if filter == listMainTasksOnly && m.IsSideChat() {
+		if filter == listMainTasksOnly && m.IsAuxiliary() {
 			continue
 		}
 		list = append(list, m)
 	}
 
 	return list, nil
+}
+
+// sessionMetaScanner 是 rows 与 row 的最小公共扫描接口。
+type sessionMetaScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanSessionMeta 从一行「列表查询」结果扫描出 SessionMeta。
+//
+// 抽成函数是为了让 ListSessions / ListSubagentSessions 共用同一份列顺序与
+// 布尔转换：加一列时只需改这里，不会出现「列表有值、子会话查询为空白」。
+func scanSessionMeta(row sessionMetaScanner) (SessionMeta, error) {
+	var (
+		m              SessionMeta
+		pinnedInt      int
+		unreadInt      int
+		archivedInt    int
+		planEnabledInt int
+		createdAtNano  int64
+		updatedAtNano  int64
+	)
+	if err := row.Scan(
+		&m.ID,
+		&m.Title,
+		&m.WorkspacePath,
+		&m.ProjectID,
+		&m.GroupID,
+		&m.ParentSessionID,
+		&pinnedInt,
+		&unreadInt,
+		&archivedInt,
+		&m.MessageCount,
+		&createdAtNano,
+		&updatedAtNano,
+		&m.ProviderID,
+		&m.ModelID,
+		&m.ReasoningLevel,
+		&m.PermissionMode,
+		&planEnabledInt,
+		&m.TaskType,
+		&m.ProjectRoot,
+		&m.WorktreeRoot,
+		&m.SubagentID,
+		&m.SubagentType,
+		&m.ParentToolCallID,
+	); err != nil {
+		return SessionMeta{}, fmt.Errorf("scan session meta: %w", err)
+	}
+	m.Pinned = pinnedInt == 1
+	m.Unread = unreadInt == 1
+	m.Archived = archivedInt == 1
+	m.CreatedAt = time.Unix(0, createdAtNano)
+	m.UpdatedAt = time.Unix(0, updatedAtNano)
+	if planEnabledInt >= 0 {
+		val := planEnabledInt == 1
+		m.PlanEnabled = &val
+	}
+	return m, nil
 }
 
 // sessionListFilter 控制 ListSessions 是否包含辅助侧栏对话。
@@ -1000,13 +1039,62 @@ func (s *SqliteSessionStore) UpdateSessionWorkspacePath(id, workspacePath string
 	return err
 }
 
-// DeleteSession 删除会话（由 ON DELETE CASCADE 自动清理级联 messages 与 turn_usages）
+// DeleteSession 删除会话（由 ON DELETE CASCADE 自动清理级联 messages 与 turn_usages）。
+//
+// 同时删除该会话派生的子智能体子会话：语义与 JSON 实现一致（见 SessionStore.DeleteSession）。
+// 这里用一条子查询完成，不需要先读回 ID 列表再逐个删。
 func (s *SqliteSessionStore) DeleteSession(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	_, err := s.db.Exec("DELETE FROM sessions WHERE id = ?", id)
-	return err
+	if _, err := s.db.Exec(
+		"DELETE FROM sessions WHERE id = ? OR (task_type = ? AND parent_session_id = ?)",
+		id, SubagentTaskType, id,
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ListSubagentSessions 列出某个父会话派生的子智能体子会话（按创建时间正序）。
+//
+// 直接按 (task_type, parent_session_id) 过滤后复用 listSessions 的扫描逻辑：
+// 这样 meta 字段（含三个 subagent 字段）只有一处 Scan，加列时不会漏。
+func (s *SqliteSessionStore) ListSubagentSessions(parentSessionID string) ([]SessionMeta, error) {
+	if strings.TrimSpace(parentSessionID) == "" {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	querySQL := `
+	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
+       pinned, unread, archived, message_count, created_at, updated_at,
+       provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
+       task_type, project_root, worktree_root,
+       subagent_id, subagent_type, parent_tool_call_id
+	FROM sessions
+	WHERE task_type = ? AND parent_session_id = ?
+	ORDER BY created_at ASC;
+	`
+	rows, err := s.db.Query(querySQL, SubagentTaskType, parentSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list subagent sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var list []SessionMeta
+	for rows.Next() {
+		m, err := scanSessionMeta(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list subagent sessions: %w", err)
+	}
+	return list, nil
 }
 
 // RecordTurnUsage 追加一轮用量并同步更新会话级总用量

@@ -83,11 +83,25 @@ func (m *Manager) AddSink(fn func(SubagentEvent)) (remove func()) {
 // 在 Manager 锁内做快照后调用，避免订阅方回调时再次进锁造成死锁。
 //
 // 单个订阅者 panic 被隔离：一条渲染链路的 bug 不能让其它订阅方也失去事件。
+//
+// 除了本地订阅者，这里还负责把事件镜像成子会话的 TurnEvent（见 turn_events.go）：
+// 放在 observe 一处，是因为所有事件（含 SendMessage 续跑、后台完成）都从这里发出，
+// 分散到各发射点会漏掉后续新增的事件类型。
 func (m *Manager) observe(ev SubagentEvent) {
 	m.mu.RLock()
 	sinks := make([]func(SubagentEvent), len(m.observers))
 	copy(sinks, m.observers)
+	turnSink := m.turnSinks[ev.AgentID]
 	m.mu.RUnlock()
+
+	if turnSink != nil {
+		// 子会话事件是旁路：映射失败不能影响本地订阅者。
+		func() {
+			defer func() { _ = recover() }()
+			turnSink.emit(ev)
+		}()
+	}
+
 	for _, fn := range sinks {
 		if fn == nil {
 			continue

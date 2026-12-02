@@ -84,29 +84,9 @@ func checkpointLoop(interval time.Duration, rec *SessionRecord, runner TurnRunne
 
 // StablePrefix 返回可安全落盘的前缀长度（不含未闭合的工具调用）。
 //
-// 与 internal/session.StableForkBoundary 同一条规则，但不跨包依赖：
-// seat 属于内核编排层，只认识 types 里的协议结构；复制这十几行
-// 比让 seat 依赖具体存储包更便宜。返回 0 表示整段都不稳定（调用方跳过本次检查点）。
+// 实现在 internal/core/types：子智能体子会话落盘用的是同一条规则，
+// 复制一份会让两处随时间漂移（一处修了 ProviderExecuted，另一处忘了）。
+// 保留这个薄包装是为了让本包内的调用点读起来仍是「检查点语义」。
 func StablePrefix(messages []types.ModelMessage) int {
-	pending := make(map[string]struct{})
-	last := 0
-	for i, m := range messages {
-		switch m.Role {
-		case types.RoleAssistant:
-			for _, call := range m.ToolCalls {
-				// Provider 端已经执行完的调用永远不会补 tool 消息，
-				// 把它们算作「未闭合」会让前缀永远停在这一条之前。
-				if call.ProviderExecuted != nil && *call.ProviderExecuted {
-					continue
-				}
-				pending[call.ID] = struct{}{}
-			}
-		case types.RoleTool:
-			delete(pending, m.ToolCallID)
-		}
-		if len(pending) == 0 {
-			last = i + 1
-		}
-	}
-	return last
+	return types.StablePrefix(messages)
 }

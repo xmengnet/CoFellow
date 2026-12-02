@@ -302,8 +302,9 @@ func TestProjectHoverActionsDoNotOpenContextMenu(t *testing.T) {
 
 	// 正向断言：动作确实生效，证明点击命中的是悬停图标而不是别处。
 	// 否则「点击落空」也能让下面「菜单没开」通过，测试就空转了。
-	if app.ActiveTab != 1 {
-		t.Fatalf("clicking 查看文件 should switch to files tab, ActiveTab = %d", app.ActiveTab)
+	// 「查看文件」现在打开侧栏 Review（OpenChangesTab），不再切换主视图 Tab。
+	if !app.SidePaneOpen {
+		t.Fatalf("clicking 查看文件 should open the side pane review")
 	}
 	if tt.HasText("移除项目") || tt.HasText("管理项目...") {
 		t.Fatalf("clicking 查看文件 must not open the project context menu; texts: %v", tt.Texts())

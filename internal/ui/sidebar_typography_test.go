@@ -12,7 +12,7 @@ import (
 
 // TestSidebarSelectionExclusivity 验证侧栏选中态唯一性与导航/会话切换行为：
 // 1. 在对话主视图下，当前会话在侧栏展示；
-// 2. 切到自动化（ActiveTab=2）或插件市场（ActiveTab=3）时，任务列表不高亮任何会话，消除双选中混乱；
+// 2. 切到自动化（ActiveTab=1）或插件市场（ActiveTab=2）时，任务列表不高亮任何会话，消除双选中混乱；
 // 3. 新建任务草稿态不高亮任何历史会话。
 func TestSidebarSelectionExclusivity(t *testing.T) {
 	dir := t.TempDir()
@@ -43,22 +43,22 @@ func TestSidebarSelectionExclusivity(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 切换到自动化：ActiveTab 应为 2
+	// 切换到自动化：ActiveTab 应为 1
 	if err := tt.Click("Automations"); err != nil {
 		t.Fatalf("click Automations: %v", err)
 	}
 	tt.Frame()
-	if app.ActiveTab != 2 {
-		t.Fatalf("expected ActiveTab=2 after clicking Automations, got %d", app.ActiveTab)
+	if app.ActiveTab != 1 {
+		t.Fatalf("expected ActiveTab=1 after clicking Automations, got %d", app.ActiveTab)
 	}
 
-	// 切换到插件市场：ActiveTab 应为 3
+	// 切换到插件市场：ActiveTab 应为 2
 	if err := tt.Click("Plugins"); err != nil {
 		t.Fatalf("click Plugins: %v", err)
 	}
 	tt.Frame()
-	if app.ActiveTab != 3 {
-		t.Fatalf("expected ActiveTab=3 after clicking Plugins, got %d", app.ActiveTab)
+	if app.ActiveTab != 2 {
+		t.Fatalf("expected ActiveTab=2 after clicking Plugins, got %d", app.ActiveTab)
 	}
 
 	// 点击新建任务：进入草稿态，ActiveTab 切回 0

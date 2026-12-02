@@ -27,6 +27,7 @@ import {
   Copy,
   Cpu,
   FileDiff,
+  ArrowDown,
   FileText,
   Folder,
   GitFork,
@@ -48,6 +49,7 @@ import {
   Zap,
 } from 'lucide-react-native';
 import Svg, { Circle } from 'react-native-svg';
+import { collapseUserText, userTextSizeLabel } from '../../src/chat/user-bubble-collapse';
 
 import { APIError, isOfflineError, isPendingApproval } from '../../src/api/client';
 import { isRecord, payloadString, type TurnEvent } from '../../src/api/events';
@@ -64,6 +66,7 @@ import {
   type SkillItem,
   type Snapshot,
   type WorkspaceFileEntry,
+  SubagentListItem,
 } from '../../src/api/types';
 import {
   filesToCandidates,
@@ -101,7 +104,7 @@ import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
 import { ProjectSheet } from '../../src/chat/project-sheet';
 import { deriveTitle } from '../../src/chat/session-title';
 import { resolveWorkingStart, type WorkingStart } from '../../src/chat/working-start';
-import { formatMessageTime } from '../../src/chat/time';
+import { formatMessageTime, formatRelativeTime } from '../../src/chat/time';
 import {
   breakdownRows,
   contextBreakdown,
@@ -128,7 +131,9 @@ import {
 import {
   emptyStream,
   failureText,
+  liveActivityLabel,
   markAnswered,
+  mergeLiveIntoHistory,
   mergePending,
   reconcilePending,
   settledCovered,
@@ -178,9 +183,15 @@ interface PendingUser {
 
 export default function ChatScreen() {
   // 草稿页不需要额外的 initialUser 参数：转正后就地挂乐观气泡，不再走 replace。
-  const { id: routeId, projectId: initialProjectId } = useLocalSearchParams<{
+  const {
+    id: routeId,
+    projectId: initialProjectId,
+    readOnly: readOnlyParam,
+  } = useLocalSearchParams<{
     id: string;
     projectId?: string;
+    /** '1' 表示只读详情（子智能体执行记录）：隐藏输入区与所有交互入口。 */
+    readOnly?: string;
   }>();
   /**
    * 草稿页首次发送后「原地转正」得到的真实会话 id。
@@ -195,6 +206,15 @@ export default function ChatScreen() {
   const id = routeId === 'new' ? promotedId : routeId;
   // 「新建任务」进入时不创建会话：没有 id 即草稿态，首次发送才真正建会话。
   const isDraft = !id;
+  /**
+   * readOnly 只在「服务端确认是子会话」或「URL 显式带 readOnly=1」时生效。
+   *
+   * 两者都要：URL 参数让入口能立即以只读形态渲染（不必等快照），
+   * 快照字段则保证用户手改 URL 打开普通会话时不会被误锁成只读。
+   * 取或而不是取且：入口传了参数就按只读渲染，服务端字段负责兜底。
+   */
+  const [snapReadOnly, setSnapReadOnly] = useState(false);
+  const readOnly = readOnlyParam === '1' || snapReadOnly;
   const theme = useTheme();
   const client = useAppStore((s) => s.client);
   const projects = useAppStore((s) => s.projects);
@@ -306,6 +326,15 @@ export default function ChatScreen() {
   const composerSnapRef = useRef<{ text: string; token: ComposerToken } | null>(null);
   const listRef = useRef<FlatList<HistoryRow>>(null);
   /**
+   * 是否显示「回到底部」浮钮。
+   *
+   * 列表是 inverted 的，offset 0 就是视觉底部（最新一条）。上翻历史后
+   * offset 变大，此时新内容会不断长在看不见的底部——没有这个入口，
+   * 用户只能靠反复下拉找回来。
+   * 阈值取 320：小于一屏多的高度变化不值得弹按钮，避免轻微滚动就闪烁。
+   */
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  /**
    * turn.started 的服务端时间（事件 at）与它所属的轮次。
    *
    * 「工作中 N 秒」优先用它再回落快照 turnStartedAt：整轮重放保留原值，
@@ -373,6 +402,9 @@ export default function ChatScreen() {
       const merged: Snapshot = { ...next, pendingInteractions };
       snapRef.current = merged;
       setSnap(merged);
+      // 服务端说这是子会话就锁成只读：即使入口没带参数（例如从通知打开），
+      // 也不能让用户往一条执行记录里发消息。
+      setSnapReadOnly(next.readOnly === true);
       // 乐观用户气泡：快照里已经出现对应条数就移除，避免和正式消息重复。
       // 按文字计数，连发两条相同内容也不会误删还没落盘的那条。
       const pending = pendingUsersRef.current;
@@ -1075,9 +1107,42 @@ export default function ChatScreen() {
   // 流式跟底不需要定时器：列表是倒序的，最新内容长在 offset 0 处，
   // 用户正贴着底时它天然可见；用户上翻后 offset > 0，新增内容不会把人拽走。
 
+  /**
+   * 拉取子智能体列表：只读页不需要（子会话里不会再派生子智能体），
+   * 其余情况在进入会话、本轮开始/结束时刷新。
+   *
+   * 刷新时机跟 running 与最后一条消息数挂钩：子智能体在轮次中途派发，
+   * 只有轮次结束时才必然发生变化；用 running 的下降沿覆盖「刚跑完」这一刻。
+   */
+  useEffect(() => {
+    if (!client || !id || isDraft || readOnly) {
+      setSubagentItems([]);
+      return;
+    }
+    let cancelled = false;
+    setSubagentsLoading(true);
+    client
+      .listSubagents(id)
+      .then((items) => {
+        if (!cancelled) setSubagentItems(items);
+      })
+      .catch(() => {
+        // 列表是旁路能力：拉不到就保持上一次结果，不打断对话。
+      })
+      .finally(() => {
+        if (!cancelled) setSubagentsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // 依赖用「快照里的消息条数」而不是 rows：rows 在本组件里声明得更晚，
+    // 在依赖数组里读它会触发 TDZ（Cannot access 'rows' before initialization）。
+  }, [client, id, isDraft, readOnly, running, snap?.session?.messages?.length]);
+
   // 打开会话即标记已读：桌面端一直在本机读，手机/Web 需要显式 PATCH。
   useEffect(() => {
-    if (isDraft || !client || !id || !snap?.session?.unread || readMarked.current === id) {
+    // 只读详情不改未读态：子会话是附属记录，不该影响主任务列表的角标。
+    if (readOnly || isDraft || !client || !id || !snap?.session?.unread || readMarked.current === id) {
       return;
     }
     readMarked.current = id;
@@ -1087,7 +1152,7 @@ export default function ChatScreen() {
     void client.updateSession(id, { unread: false }).catch(() => {
       readMarked.current = null;
     });
-  }, [client, id, isDraft, snap?.session?.unread]);
+  }, [client, id, isDraft, readOnly, snap?.session?.unread]);
 
   // 当前模型：会话级覆盖优先，其次全局选择；草稿态只认本地选择。
   // 目录没加载出来时也要能显示原始 modelId（不能因为一次请求失败把状态藏起来）。
@@ -1833,10 +1898,22 @@ export default function ChatScreen() {
     );
   }
 
+  // 快照可能已经包含当前轮的部分消息（10s 检查点落盘）：最后一条历史助手行
+  // 与流式活动行是同一轮，必须合并，否则同一轮会出现「已工作 N 秒」+ 操作按钮
+  // + 「工作中 M 秒」两段。合成轮刚起跑、快照还停在上一轮收尾时不合并。
+  const liveRows = streamRows(stream);
+  const liveRow = liveRows.find((row) => row.streaming) ?? null;
+  const sameTurn = Boolean(
+    liveRow && snap?.running && stream.turnId && snap.lastTurnId === stream.turnId,
+  );
+  const merged = sameTurn
+    ? mergeLiveIntoHistory(historyRows, liveRow, snap?.session?.messages ?? [])
+    : { history: historyRows, live: liveRow };
   const rows: HistoryRow[] = [
-    ...historyRows,
+    ...merged.history,
     ...pendingUsers.map((p) => ({ kind: 'user' as const, key: p.key, text: p.text })),
-    ...streamRows(stream),
+    ...liveRows.filter((row) => row !== liveRow),
+    ...(merged.live ? [merged.live] : []),
     // 插话发生在当前轮次进行中：气泡放在正在生成的回复之后，才符合时间顺序。
     ...steerUsers.map((s) => ({ kind: 'user' as const, key: s.key, text: s.text, steered: true })),
   ];
@@ -1858,6 +1935,15 @@ export default function ChatScreen() {
   const statusTodos = latestTodos(rows);
   const statusChanges = currentTurnFileChanges(rows);
   const statusSubagents = currentTurnSubagents(rows);
+  /**
+   * 子智能体列表来自服务端接口，而不是从工具卡推导。
+   *
+   * 工具卡只能给出「叫什么、在跑没在跑」，拿不到 childSessionId，
+   * 也就无法点开详情；服务端列表还覆盖了历史轮次（工具卡只在内存里
+   * 保留最近 50 个子智能体）。
+   */
+  const [subagentItems, setSubagentItems] = useState<SubagentListItem[]>([]);
+  const [subagentsLoading, setSubagentsLoading] = useState(false);
   const hasPendingPlan = pendings.some((p) => p.kind === 'plan.approval');
   const showStatusRow = Boolean(
     planEnabled ||
@@ -1975,6 +2061,12 @@ export default function ChatScreen() {
               keyExtractor={(row) => row.key}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.listContent}
+              onScroll={(e) => {
+                // offset 0 = 贴底（最新）。阈值内视为「仍贴着底」，不弹按钮。
+                const nearBottom = e.nativeEvent.contentOffset.y <= 320;
+                setShowJumpToLatest((prev) => (prev === !nearBottom ? prev : !nearBottom));
+              }}
+              scrollEventThrottle={64}
               renderItem={({ item }) => (
                 <HistoryRowView
                   row={item}
@@ -2008,11 +2100,36 @@ export default function ChatScreen() {
           ) : null}
         </MarkdownFileLinkContext.Provider>
 
+        {showJumpToLatest ? (
+          <View pointerEvents="box-none" style={styles.jumpToLatest}>
+            <Pressable
+              accessibilityLabel="回到底部"
+              accessibilityRole="button"
+              onPress={() =>
+                listRef.current?.scrollToOffset({ offset: 0, animated: true })
+              }
+              style={({ pressed }) => [
+                styles.jumpToLatestButton,
+                {
+                  backgroundColor: theme.fillSecondary,
+                  borderColor: theme.border,
+                  opacity: pressed ? 0.7 : 1,
+                },
+              ]}
+            >
+              <ArrowDown color={theme.textSecondary} size={18} />
+            </Pressable>
+          </View>
+        ) : null}
+
         {running ? (
           <View style={[styles.runningBar, { borderTopColor: theme.border }]}>
             <ActivityIndicator size="small" color={theme.textTertiary} />
             <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
-              工作中 {formatWorkDuration(elapsedMs) || '不到 1 秒'}
+              {/* 工时由消息折叠头承担（「工作中 N 秒」），这里只说明「现在在跑什么」，
+                  否则同一个数字会在屏幕上出现两次。重试期间仍优先显示重试文案：
+                  429 退避最长 60s、断流恢复也可能等很久，只显示活动会让用户以为卡死。 */}
+              {stream.retrying ?? liveActivityLabel(stream.parts) ?? '工作中'}
             </Text>
           </View>
         ) : null}
@@ -2043,6 +2160,16 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
+        {readOnly ? (
+          // 只读详情（子智能体执行记录）：隐藏整个输入区，换成一句说明。
+          // 不渲染禁用态输入框——那会让用户反复尝试点击，以为是自己点错了。
+          <View style={[styles.readOnlyBar, { borderTopColor: theme.border }]}>
+            <Users color={theme.textTertiary} size={14} />
+            <Text style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
+              这是子智能体的执行记录，仅供回看。
+            </Text>
+          </View>
+        ) : (
         <View style={styles.composer}>
           {showStatusRow ? (
             <ScrollView
@@ -2124,7 +2251,7 @@ export default function ChatScreen() {
                 </ComposerStatusChip>
               ) : null}
 
-              {statusSubagents ? (
+              {subagentItems.length || statusSubagents ? (
                 <ComposerStatusChip
                   label="子智能体"
                   theme={theme}
@@ -2132,8 +2259,15 @@ export default function ChatScreen() {
                 >
                   <Users color={theme.textTertiary} size={13} />
                   <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
-                    子智能体 {statusSubagents.total}
-                    {statusSubagents.running ? ` · ${statusSubagents.running} 运行中` : ''}
+                    子智能体 {subagentItems.length || statusSubagents?.total || 0}
+                    {(subagentItems.filter((item) => item.running).length ||
+                      statusSubagents?.running ||
+                      0) > 0
+                      ? ` · ${
+                          subagentItems.filter((item) => item.running).length ||
+                          statusSubagents?.running
+                        } 运行中`
+                      : ''}
                   </Text>
                 </ComposerStatusChip>
               ) : null}
@@ -2344,6 +2478,7 @@ export default function ChatScreen() {
             </View>
           </View>
         </View>
+        )}
       </KeyboardAvoidingView>
 
       <ModelSheet
@@ -2531,22 +2666,74 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
-        {statusSheet === 'subagents' && statusSubagents ? (
+        {statusSheet === 'subagents' ? (
           <View style={{ gap: 10 }}>
-            {statusSubagents.items.map((item, index) => (
-              <View key={`${index}-${item.name}`} style={styles.contextRow}>
-                <Users color={theme.textTertiary} size={13} />
-                <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>{item.name}</Text>
-                <Text
-                  style={{
-                    color: item.status === 'running' ? theme.primary : theme.textTertiary,
-                    fontSize: 12,
+            {subagentItems.length ? (
+              subagentItems.map((item) => (
+                <Pressable
+                  key={item.childSessionId || item.agentId || item.title}
+                  accessibilityLabel={`查看子智能体 ${item.title ?? item.subagentType ?? ''}`}
+                  disabled={!item.childSessionId}
+                  onPress={() => {
+                    if (!item.childSessionId) return;
+                    setStatusSheet(null);
+                    // 全屏只读详情：复用聊天页的渲染（Markdown/工具卡/折叠思考），
+                    // 只是隐藏输入区并跳过所有交互入口。
+                    router.push(
+                      `/chat/${encodeURIComponent(item.childSessionId)}?readOnly=1` as never,
+                    );
                   }}
+                  style={({ pressed }) => [
+                    styles.subagentRow,
+                    { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
+                  ]}
                 >
-                  {item.status === 'running' ? '运行中' : '已结束'}
-                </Text>
-              </View>
-            ))}
+                  <View style={styles.subagentRowHead}>
+                    <Users
+                      color={item.running ? theme.primary : theme.textTertiary}
+                      size={13}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: theme.text, fontSize: 13, flex: 1 }}
+                    >
+                      {item.title || subagentTypeLabel(item.subagentType)}
+                    </Text>
+                    <Text
+                      style={{
+                        color: item.running ? theme.primary : theme.textTertiary,
+                        fontSize: 12,
+                      }}
+                    >
+                      {subagentStatusLabel(item.status)}
+                    </Text>
+                  </View>
+                  {item.summary ? (
+                    <Text
+                      numberOfLines={2}
+                      style={{ color: theme.textSecondary, fontSize: 12, lineHeight: 17 }}
+                    >
+                      {item.summary}
+                    </Text>
+                  ) : null}
+                  <View style={styles.subagentRowFoot}>
+                    <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
+                      {subagentTypeLabel(item.subagentType)}
+                      {item.startedAt ? ` · ${formatClock(item.startedAt)}` : ''}
+                    </Text>
+                    {item.childSessionId ? (
+                      <Text style={{ color: theme.link, fontSize: 11 }}>查看对话</Text>
+                    ) : (
+                      <Text style={{ color: theme.textTertiary, fontSize: 11 }}>无记录</Text>
+                    )}
+                  </View>
+                </Pressable>
+              ))
+            ) : (
+              <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                本轮还没有子智能体。
+              </Text>
+            )}
           </View>
         ) : null}
       </InfoSheet>
@@ -2761,6 +2948,54 @@ function HighlightedPromptText({
   return <Text style={style}>{parts}</Text>;
 }
 
+/**
+ * 用户气泡正文：超长内容默认折叠，底部给「展开全部」。
+ *
+ * 为什么用户气泡要折叠：用户常把整段日志/堆栈粘进来发送，一条消息就能
+ * 占满整屏，往回翻上下文时无从下手。阈值见 collapseUserText（12 逻辑行）——
+ * 低于它的普通提问完全不受影响。
+ *
+ * 折叠态用行数截断而非 maxHeight：后者会在视觉行中间切开，底部露出半行字的
+ * 残影。展开态不记忆，切走再回来恢复默认折叠（与桌面一致）。
+ */
+function CollapsibleUserText({
+  text,
+  theme,
+  fontSize,
+}: {
+  text: string;
+  theme: Theme;
+  fontSize: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const collapsed = useMemo(() => collapseUserText(text), [text]);
+  if (!collapsed) {
+    return <HighlightedPromptText text={text} theme={theme} fontSize={fontSize} />;
+  }
+  return (
+    <View>
+      <HighlightedPromptText
+        text={open ? text : collapsed.preview}
+        theme={theme}
+        fontSize={fontSize}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={open ? '收起' : '展开全部'}
+        onPress={() => setOpen((v) => !v)}
+        style={({ pressed }) => [
+          styles.userTextToggle,
+          { opacity: pressed ? 0.6 : 1 },
+        ]}
+      >
+        <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+          {open ? '收起' : `展开全部（共 ${userTextSizeLabel(text.length)}）`}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 /** 单行渲染：历史行与流式行共用。React.memo 让流式增量只重画活动行。 */const HistoryRowView = memo(function HistoryRowView({
   row,
   theme,
@@ -2822,7 +3057,11 @@ function HighlightedPromptText({
             />
           ) : null}
           {row.text ? (
-            <HighlightedPromptText text={row.text} theme={theme} fontSize={chatFontSize} />
+            <CollapsibleUserText
+              text={row.text}
+              theme={theme}
+              fontSize={chatFontSize}
+            />
           ) : null}
           {row.steered ? (
             <Text style={{ color: theme.warning, fontSize: 11 }}>插话 · 当前轮次内生效</Text>
@@ -2938,7 +3177,9 @@ function HighlightedPromptText({
       ) : null}
       {answer ? <Markdown text={answer} theme={theme} /> : null}
 
-      {row.sourceIndex != null ? (
+      {/* 合并行在流式期间不挂操作按钮：这一轮还没结束，按钮出现在中间会
+          让人以为轮次已经收尾。轮末快照追平后 streaming 消失，按钮自然出现。 */}
+      {row.sourceIndex != null && !row.streaming ? (
         <View style={[styles.actions, styles.actionsLeft]}>
           <ActionButton label="复制" theme={theme} onPress={() => onCopy(row)}>
             <Copy color={theme.textTertiary} size={15} />
@@ -3541,6 +3782,44 @@ function payloadStringOf(payload: unknown, key: string): string {
 }
 
 /** displayTitle 去掉「项目 · 」前缀。 */
+/** subagentStatusLabel 把服务端状态译成手机端文案。 */
+function subagentStatusLabel(status: string): string {
+  switch (status) {
+    case 'running':
+      return '运行中';
+    case 'pending':
+      return '准备中';
+    case 'failed':
+      return '失败';
+    case 'completed':
+      return '已结束';
+    default:
+      return status || '已结束';
+  }
+}
+
+/** subagentTypeLabel 把子智能体类型译成可读名称；空值返回「子智能体」。 */
+function subagentTypeLabel(type?: string): string {
+  switch (type) {
+    case 'explore':
+      return '探索';
+    case 'code-search':
+      return '代码搜索';
+    case 'general-purpose':
+      return '通用';
+    case '':
+    case undefined:
+      return '子智能体';
+    default:
+      return type;
+  }
+}
+
+/** formatClock 只显示时分：列表里子智能体通常是「今天的某个时刻」。 */
+function formatClock(iso?: string): string {
+  return formatRelativeTime(iso);
+}
+
 function displayTitle(title: string, projectId?: string): string {
   const prefix = projectId ? `${projectId} · ` : '';
   return prefix && title.startsWith(prefix) ? title.slice(prefix.length) : title;
@@ -3557,6 +3836,38 @@ function errText(e: unknown): string {
 }
 
 const styles = StyleSheet.create({
+  /**
+   * 「回到底部」浮钮容器。
+   *
+   * 绝对定位贴在列表右下角之上：用 pointerEvents="box-none" 让容器本身不拦截触摸，
+   * 只有圆形按钮可点，避免它挡住列表的滚动与长按。
+   * bottom 抬高一点，避免压住底部输入区上沿。
+   */
+  /** 用户气泡内「展开全部 / 收起」链接：贴着正文左下，不抢视觉重心。 */
+  userTextToggle: {
+    marginTop: 6,
+    alignSelf: 'flex-start',
+  },
+  jumpToLatest: {
+    position: 'absolute',
+    right: 16,
+    bottom: 84,
+    zIndex: 10,
+  },
+  jumpToLatestButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    // 阴影让它在正文上「浮」起来；Android 只认 elevation。
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
   root: { flex: 1 },
   flex: { flex: 1 },
   header: {
@@ -3627,6 +3938,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     maxWidth: '100%',
+  },
+  subagentRow: {
+    gap: 4,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  subagentRowHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  subagentRowFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  // 只读详情底部的说明条：与输入区同高，避免内容区高度突变。
+  readOnlyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   composer: {
     paddingHorizontal: 10,

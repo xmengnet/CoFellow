@@ -21,6 +21,7 @@ import {
 } from '../api/types';
 import type { HistoryRow, RowPart, ToolView } from './history';
 import { deriveRowBuckets } from './history';
+import { toolTitle } from './work-groups';
 
 export type StreamPhase = 'idle' | 'running' | 'finished';
 
@@ -142,6 +143,101 @@ export function streamText(state: StreamState): string {
   let out = '';
   for (const part of state.parts) {
     if (part.kind === 'text') out += part.text;
+  }
+  return out;
+}
+
+/**
+ * liveActivityLabel 把当前轮的最后一个片段折成一句「现在在跑什么」。
+ *
+ * 只给输入框上方的运行条用：工时已经由消息折叠头承担（「工作中 N 秒」），
+ * 运行条再显示同一个数字就是重复。返回 null 表示还没有可描述的活动
+ * （轮次刚起跑、事件流未重放、模型正在写正文），调用方回退到「工作中」。
+ */
+export function liveActivityLabel(parts: RowPart[]): string | null {
+  const last = parts[parts.length - 1];
+  if (!last) return null;
+  if (last.kind === 'reasoning') return '正在思考';
+  if (last.kind === 'tool' && last.tool.status === 'running') {
+    return `正在执行 ${toolTitle(last.tool)}`;
+  }
+  return null;
+}
+
+/**
+ * mergeLiveIntoHistory 把快照里「当前轮的部分消息」与流式活动行合并。
+ *
+ * 为什么需要：轮次进行中每 10 秒检查点落盘，手机端拉到的快照可能已经包含
+ * 当前轮的前几步（assistant 消息）。buildHistory 会把它画成一条历史行，
+ * 而事件流还在生成同一条轮次的活动行——不合并就会出现「已工作 N 秒」+
+ * 操作按钮 + 「工作中 M 秒」两段，看起来像同一轮被拆开。
+ *
+ * 只合并「最后一条助手行落在最后一条用户消息之后」的情况：合成轮刚起跑、
+ * 快照还停在上一轮收尾时，最后一条助手行属于上一轮，不能并进来。
+ *
+ * 合并后的行沿用活动行的 streaming 标记与实时工时；操作按钮等轮末快照
+ * 追平后再出现。片段按工具 callId 与文本内容去重（事件环可能重放过同一批）。
+ */
+export function mergeLiveIntoHistory(
+  history: HistoryRow[],
+  live: HistoryRow | null,
+  messages: Message[],
+): { history: HistoryRow[]; live: HistoryRow | null } {
+  if (!live) return { history, live: null };
+
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      lastUser = i;
+      break;
+    }
+  }
+  let index = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].kind === 'assistant') {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return { history, live };
+  const base = history[index];
+  if (base.sourceIndex == null || base.sourceIndex <= lastUser) {
+    return { history, live };
+  }
+
+  const merged: HistoryRow = {
+    ...live,
+    // 轮末操作（编辑/分支/删除）仍要定位到快照里的真实消息。
+    sourceIndex: base.sourceIndex,
+    endIndex: base.endIndex,
+    createdAt: base.createdAt ?? live.createdAt,
+    parts: mergeParts(base.parts ?? [], live.parts ?? []),
+  };
+  deriveRowBuckets(merged);
+  return {
+    history: [...history.slice(0, index), merged, ...history.slice(index + 1)],
+    live: null,
+  };
+}
+
+/** mergeParts 拼接两段片段，按工具 callId 与文本内容去重。 */
+function mergeParts(earlier: RowPart[], later: RowPart[]): RowPart[] {
+  const out = [...earlier];
+  const callIds = new Set<string>();
+  const texts = new Set<string>();
+  for (const part of earlier) {
+    if (part.kind === 'tool') callIds.add(part.tool.callId);
+    else texts.add(part.text);
+  }
+  for (const part of later) {
+    if (part.kind === 'tool') {
+      if (callIds.has(part.tool.callId)) continue;
+      callIds.add(part.tool.callId);
+    } else {
+      if (texts.has(part.text)) continue;
+      texts.add(part.text);
+    }
+    out.push(part);
   }
   return out;
 }

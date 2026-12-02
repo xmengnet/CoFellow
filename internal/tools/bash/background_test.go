@@ -139,3 +139,52 @@ func TestBashTool_BackgroundRequiresManager(t *testing.T) {
 		t.Fatalf("want background-unavailable error, got %v", err)
 	}
 }
+
+// TestBackgroundManager_Snapshot 验证 UI 状态胶囊拿到的任务快照：
+// 运行中 / 已结束、时长边界与会话过滤。
+func TestBackgroundManager_Snapshot(t *testing.T) {
+	m := NewBackgroundManager(t.TempDir())
+	defer m.Close()
+
+	ctx := tools.ContextWithSession(context.Background(), "sess_snap")
+	done, err := m.Start(ctx, "printf done", "quick task", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitBackgroundDone(t, done)
+
+	running, err := m.Start(ctx, "sleep 30", "long task", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = m.Stop(running.ID) }()
+
+	all := m.Snapshot("sess_snap")
+	if len(all) != 2 {
+		t.Fatalf("Snapshot returned %d tasks, want 2", len(all))
+	}
+	for _, snap := range all {
+		switch snap.ID {
+		case done.ID:
+			if snap.Running {
+				t.Errorf("finished task reported as running")
+			}
+			if snap.FinishedAt.IsZero() {
+				t.Errorf("finished task missing FinishedAt")
+			}
+			if snap.Description != "quick task" {
+				t.Errorf("description = %q, want quick task", snap.Description)
+			}
+		case running.ID:
+			if !snap.Running {
+				t.Errorf("running task reported as finished")
+			}
+			if snap.Command != "sleep 30" {
+				t.Errorf("command = %q, want sleep 30", snap.Command)
+			}
+		}
+	}
+	if other := m.Snapshot("other_session"); len(other) != 0 {
+		t.Errorf("other session sees %d tasks, want 0", len(other))
+	}
+}

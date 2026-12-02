@@ -62,6 +62,13 @@ type Manager struct {
 	// backgroundWake 在队列新增通知时唤醒父会话（Runtime → Service）。
 	// 回调在 Manager 锁外调用；实现方必须自行异步化，不能长阻塞。
 	backgroundWake func(sessionID string)
+	// recorder 把每次执行落盘成可回看的子会话（见 recorder.go）。
+	// 为 nil 时不落盘：CLI 与无头测试保持原行为。
+	recorder SessionRecorder
+	// turnSinkFactory 按子会话 ID 造事件 sink（见 turn_events.go）。
+	turnSinkFactory func(sessionID string) types.TurnSink
+	// turnSinks 是 agentID → 子会话事件转发器（只在已落盘时存在）。
+	turnSinks map[string]*subagentTurnSink
 }
 
 // SetPermission 注入父级权限判定与审批器；子代理循环会带上它们。
@@ -168,6 +175,7 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		modelClient:   modelClient,
 		running:       make(map[string]context.CancelFunc),
 		notifications: make(map[string][]string),
+		turnSinks:     make(map[string]*subagentTurnSink),
 	}
 
 	// 注册默认子智能体规格
@@ -423,6 +431,21 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	}
 	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(maxSteps, inst, opts))
 
+	// 子会话落盘：把这次执行变成一条可回看的会话记录。
+	//
+	// 必须在 Started 事件之前绑定：Started 会触发新轮次的 turn.started，
+	// 绑定晚了第一轮的开场事件就会丢，客户端会少一轮对话骨架。
+	// 失败时 bindSubagentSession 返回空串，后续记录器调用全部跳过。
+	m.bindSubagentSession(SubagentSessionInfo{
+		AgentID:          agentID,
+		SubagentType:     spec.Type,
+		Title:            opts.Description,
+		Prompt:           opts.Prompt,
+		ParentSessionID:  opts.ParentSessionID,
+		ParentToolCallID: opts.ParentCallID,
+		WorkspacePath:    m.snapshotWorkspacePath(),
+	})
+
 	// 发布 Started：UI 立刻能把进度挂到派生它的那张 Agent 工具卡上。
 	m.observe(SubagentEvent{
 		Kind:         EventStarted,
@@ -459,6 +482,13 @@ func (m *Manager) clientSnapshot() loop.ModelClient {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.modelClient
+}
+
+// snapshotWorkspacePath 取当前工作目录（锁内读，供子会话记录器写入）。
+func (m *Manager) snapshotWorkspacePath() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.workspacePath
 }
 
 // childOptions 构造子代理的循环配置。
@@ -643,7 +673,14 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	inst.Status = StatusRunning
 	inst.mu.Unlock()
 
+	// 运行中的增量落盘：子智能体可能跑很久，只在终态写一次的话，
+	// 用户点进详情看到的永远是空白，进程被强杀还会整段丢失。
+	// 语义与主会话的 checkpoint 一致——只写稳定前缀，绝不落悬空工具调用。
+	stopPersist := m.startSubagentPersist(inst)
+
 	history, err := childLoop.ExecuteTurn(ctx, prompt, inst.History)
+
+	stopPersist()
 
 	inst.mu.Lock()
 	inst.History = history
@@ -681,6 +718,12 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	// 名额在终态落定后立即归还：完成实例仍可 SendMessage 追问，
 	// 但那一次续跑会重新 acquireSlot（见 SendMessage），不会重复占位。
 	m.releaseSlot()
+
+	// 终态落盘：全量 transcript + 状态。放在 Finished 事件之前，
+	// 保证订阅方收到 turn.finished 后立刻回拉快照就能读到完整记录
+	// （否则最后一段正文会晚一个写周期才出现）。
+	m.finishSubagentSession(agentID, inst, status, history, report, errText)
+
 	m.observe(SubagentEvent{
 		Kind:         EventFinished,
 		AgentID:      agentID,
@@ -782,6 +825,79 @@ func (m *Manager) List() []*SubagentInstance {
 		list = append(list, inst)
 	}
 	return list
+}
+
+// LiveInstance 是实例表对外暴露的只读快照（服务层列表用）。
+//
+// 不直接返回 *SubagentInstance：调用方拿到指针会绕过 mu 读字段（data race），
+// 而且服务层只需要的「有哪些、什么状态、归属哪个父会话」，不需要 History。
+type LiveInstance struct {
+	AgentID          string
+	SubagentType     string
+	Title            string
+	Status           string
+	Summary          string
+	StartedAt        string
+	ParentSessionID  string
+	ParentToolCallID string
+	// SessionID 是记录器分配的子会话 ID（空表示尚未落盘）。
+	SessionID string
+}
+
+// ListLiveInstances 返回实例表的只读快照（新的在前，与服务层列表口径一致）。
+func (m *Manager) ListLiveInstances() []LiveInstance {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	instances := make([]*SubagentInstance, 0, len(m.instances))
+	for _, inst := range m.instances {
+		instances = append(instances, inst)
+	}
+	turnSinks := make(map[string]*subagentTurnSink, len(m.turnSinks))
+	for k, v := range m.turnSinks {
+		turnSinks[k] = v
+	}
+	m.mu.RUnlock()
+
+	out := make([]LiveInstance, 0, len(instances))
+	for _, inst := range instances {
+		inst.mu.RLock()
+		item := LiveInstance{
+			AgentID:          inst.ID,
+			SubagentType:     string(inst.Type),
+			Title:            inst.Description,
+			Status:           string(inst.Status),
+			Summary:          firstLine(inst.FinalReport),
+			StartedAt:        inst.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			ParentSessionID:  inst.ParentSessionID,
+			ParentToolCallID: inst.ParentCallID,
+		}
+		if inst.Error != "" && item.Summary == "" {
+			item.Summary = firstLine(inst.Error)
+		}
+		inst.mu.RUnlock()
+		if sink := turnSinks[inst.ID]; sink != nil {
+			item.SessionID = sink.sessionID
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// firstLine 取首行作为列表的第二行摘要。
+func firstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = text[:i]
+	}
+	if len(text) > 120 {
+		text = text[:120] + "…"
+	}
+	return text
 }
 
 // buildScopedRegistry 根据白名单构建安全的子级工具集，默认剔除 Agent 工具避免无底深渊递归

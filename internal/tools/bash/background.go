@@ -31,6 +31,22 @@ type BackgroundManager struct {
 	mu     sync.Mutex
 	tasks  map[string]*BackgroundTask
 	closed bool
+
+	// onTaskFinished 在一条后台命令退出时回调（Runtime 用它唤醒父会话）。
+	// 与子代理 Manager 的 SetBackgroundWake 同一模型：后台 bash 此前只有被动
+	// drain（父轮运行中每步取走），父轮结束后完成的通知永远没人取、也没人
+	// 唤醒空闲的父会话——用户看到的「后台任务完成后主会话不继续」即此缺口。
+	onTaskFinished func(sessionID string)
+}
+
+// SetWake 注册「有后台命令退出」回调；nil 表示撤销（Runtime 关闭时）。
+func (m *BackgroundManager) SetWake(fn func(sessionID string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onTaskFinished = fn
+	m.mu.Unlock()
 }
 
 // BackgroundTask 是一条已启动的后台命令。
@@ -44,15 +60,67 @@ type BackgroundTask struct {
 	StartedAt   time.Time
 	PID         int
 
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	finished bool
-	canceled bool
-	exitCode int
-	waitErr  error
-	notified bool
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	finished   bool
+	canceled   bool
+	exitCode   int
+	waitErr    error
+	notified   bool
+	finishedAt time.Time
 
 	done chan struct{}
+}
+
+// BackgroundTaskSnapshot 是后台任务的只读快照（UI 状态胶囊用）。
+// 运行时字段都在 task.mu 下读取，避免 UI 直接触碰进程句柄。
+type BackgroundTaskSnapshot struct {
+	ID          string
+	Command     string
+	Description string
+	SessionID   string
+	OutputPath  string
+	StartedAt   time.Time
+	FinishedAt  time.Time // 零值表示仍在运行
+	Running     bool
+	Canceled    bool
+	ExitCode    int
+}
+
+// Snapshot 列出指定会话的后台任务快照（运行中 + 最近结束的）。
+// sessionID 为空时返回全部（无头/测试场景）。
+func (m *BackgroundManager) Snapshot(sessionID string) []BackgroundTaskSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	tasks := make([]*BackgroundTask, 0, len(m.tasks))
+	for _, task := range m.tasks {
+		if sessionID == "" || task.SessionID == sessionID {
+			tasks = append(tasks, task)
+		}
+	}
+	m.mu.Unlock()
+
+	out := make([]BackgroundTaskSnapshot, 0, len(tasks))
+	for _, task := range tasks {
+		task.mu.Lock()
+		snap := BackgroundTaskSnapshot{
+			ID:          task.ID,
+			Command:     task.Command,
+			Description: task.Description,
+			SessionID:   task.SessionID,
+			OutputPath:  task.OutputPath,
+			StartedAt:   task.StartedAt,
+			FinishedAt:  task.finishedAt,
+			Running:     !task.finished,
+			Canceled:    task.canceled,
+			ExitCode:    task.exitCode,
+		}
+		task.mu.Unlock()
+		out = append(out, snap)
+	}
+	return out
 }
 
 // NewBackgroundManager 创建后台任务管理器；dir 是所有输出文件的根目录。
@@ -151,8 +219,27 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 		},
 	})
 
-	go task.wait()
+	go func() {
+		task.wait()
+		// 退出后唤醒父会话：被取消的任务不通知（与子代理通知同一口径），
+		// 其余情况由 Service 判断会话空闲后起合成轮次取走通知。
+		if !task.wasCanceled() && task.SessionID != "" {
+			m.mu.Lock()
+			wake := m.onTaskFinished
+			m.mu.Unlock()
+			if wake != nil {
+				wake(task.SessionID)
+			}
+		}
+	}()
 	return task, nil
+}
+
+// wasCanceled 报告任务是否被用户取消（wait 结算后读取）。
+func (t *BackgroundTask) wasCanceled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.canceled
 }
 
 // wait 在进程退出后结算状态；不等待后代进程，也不依赖调用方 ctx。
@@ -164,6 +251,7 @@ func (t *BackgroundTask) wait() {
 	}
 	t.mu.Lock()
 	t.finished = true
+	t.finishedAt = time.Now()
 	t.exitCode = code
 	t.waitErr = err
 	canceled := t.canceled
@@ -270,6 +358,28 @@ func (m *BackgroundManager) DrainBackgroundNotifications(sessionID, workspace st
 </task-notification>`, task.ID, status, task.Summary(), task.OutputPath))
 	}
 	return notes
+}
+
+// HasPendingBackgroundNotifications 报告指定会话是否有未投递的完成通知。
+// 实现 loop.BackgroundTaskNotifier 的唤醒查询侧；Service 空闲唤醒据此
+// 判断「后台 bash 跑完了但没人取」时要不要起合成轮次。
+func (m *BackgroundManager) HasPendingBackgroundNotifications(sessionID string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, task := range m.tasks {
+		if task.SessionID == sessionID {
+			task.mu.Lock()
+			pending := task.finished && !task.canceled && !task.notified
+			task.mu.Unlock()
+			if pending {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Stop 取消一条后台命令；进程组会被整体终止。

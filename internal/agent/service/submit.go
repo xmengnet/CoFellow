@@ -113,8 +113,8 @@ func (s *Service) Submit(_ context.Context, in Submission) (SubmitResult, error)
 	return res, nil
 }
 
-// WakeWithSubagentNotifications 在父会话空闲时起一个合成轮次，把后台子代理的
-// 完成通知送回模型。
+// WakeWithSubagentNotifications 在父会话空闲时起一个合成轮次，把后台任务
+// （子代理 / 后台 bash）的完成通知送回模型。
 //
 // 只负责「空闲唤醒」：父会话正在跑或已有排队项时不额外插一轮——通知会由
 // TurnLoop 的 BackgroundTasks 在下一次模型步前取走，或在轮次收尾后再次尝试唤醒。
@@ -124,8 +124,8 @@ func (s *Service) WakeWithSubagentNotifications(sessionID string) {
 	}
 
 	s.mu.Lock()
-	src := s.subagentNotes
-	if src == nil || s.wakeQueued[sessionID] || !src.HasPendingSubagentNotifications(sessionID) {
+	src := s.bgWakeSource
+	if src == nil || s.wakeQueued[sessionID] || !src.HasPendingBackgroundNotifications(sessionID) {
 		s.mu.Unlock()
 		return
 	}
@@ -150,15 +150,16 @@ func (s *Service) WakeWithSubagentNotifications(sessionID string) {
 	}
 }
 
-// drainSubagentNotes 取走后台子代理的完成通知（合成轮次起跑时调用）。
+// drainSubagentNotes 取走后台任务（子代理 / 后台 bash）的完成通知
+// （合成轮次起跑时调用）。
 func (s *Service) drainSubagentNotes(sessionID string) []string {
 	s.mu.Lock()
-	src := s.subagentNotes
+	src := s.bgWakeSource
 	s.mu.Unlock()
 	if src == nil {
 		return nil
 	}
-	return src.DrainSubagentNotifications(sessionID)
+	return src.DrainBackgroundNotifications(sessionID, "")
 }
 
 // clearWakeQueued 清除会话的唤醒占位，允许下一条通知再触发一次唤醒。

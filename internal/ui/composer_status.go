@@ -1,0 +1,413 @@
+package ui
+
+import (
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"zcode-go/internal/core/subagent"
+	"zcode-go/internal/tools/bash"
+)
+
+// 本文件承载 composer 上方的常驻状态胶囊行（对齐原版 ZCode 最新版的
+// ComposerStatusRow / ConversationStatusPanel）。
+//
+// 改造前：任务详情是顶栏按钮触发的右上角浮层（detailsToggle），待办与 Git
+// 状态藏在浮层里，运行中用户不点按钮就看不到进度。
+//
+// 改造后：浮层整体移除，改为输入框上方一排状态胶囊，运行中常驻可见：
+//   - 待办胶囊：「处理中 X/Y」（TodoWrite 生成待办时出现）；
+//   - 文件变更胶囊：「N 个文件变更 +A -M」（工作区有未提交改动时出现）；
+//   - 活跃胶囊：「活跃中 N」（有运行中的子代理时出现）。
+//
+// 每个胶囊点击弹出对应详情（待办列表 / 变更文件列表 / 子代理列表），
+// 详情内容与原浮层同源，只是入口从顶栏移到了胶囊上。
+//
+// 数据源全部复用现有只读派生：currentTodosLocked / workspaceDiffStats /
+// Messages 里的 Subagent 进度，不新增内核状态。
+
+// 三枚胶囊的展开状态（同一时刻最多展开一个，由 statusCapsuleOpen 统一互斥）。
+// PopoverBase 需要 *bool，所以不用单个 string；切换入口统一走 toggleStatusCapsule。
+
+// renderComposerStatusRow 在输入卡上方渲染状态胶囊行。
+// 由 renderComposer 在队列面板之后、输入卡之前调用。
+// 胶囊组整体居中（对齐原版：胶囊行在输入卡上方水平居中）；
+// 没有任何胶囊时本行不渲染子节点，不占视觉空间。
+func (app *ChatApp) renderComposerStatusRow(c *ui.Context) {
+	tk := theme.TokensOf(c)
+
+	ui.Row(c).FillWidth().Padding(0, 16, 6, 16).AlignItems(ui.Center).Children(func() {
+		ui.Spacer(c)
+		app.todoCapsule(c, tk)
+		app.fileChangeCapsule(c, tk)
+		app.activityCapsule(c, tk)
+		ui.Spacer(c)
+	})
+}
+
+// statusCapsuleShell 画一枚胶囊的公共外壳：圆角、边框、悬停反馈与点击展开。
+// 点击经 toggleStatusCapsule 互斥切换：打开这枚就收起其它两枚。
+func (app *ChatApp) statusCapsuleShell(c *ui.Context, open *bool) ui.Element {
+	tk := theme.TokensOf(c)
+	pill := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(13).
+		Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
+		Margin(0, 3, 0, 3)
+	if pill.Hovered() {
+		pill.Background(tk.FillTertiary)
+	}
+	if pill.Clicked() {
+		app.toggleStatusCapsule(open)
+	}
+	return pill
+}
+
+// toggleStatusCapsule 互斥地切换一枚胶囊的展开态：打开它就收起其它两枚。
+func (app *ChatApp) toggleStatusCapsule(open *bool) {
+	if *open {
+		*open = false
+		return
+	}
+	app.closeStatusCapsules()
+	*open = true
+}
+
+// closeStatusCapsules 收起全部状态胶囊详情（新一轮开始、打开 Review 等场景调用）。
+func (app *ChatApp) closeStatusCapsules() {
+	app.StatusTodoOpen = false
+	app.StatusFilesOpen = false
+	app.StatusActivityOpen = false
+}
+
+// todoCapsule 待办胶囊：「处理中 X/Y」。没有待办时不渲染。
+func (app *ChatApp) todoCapsule(c *ui.Context, tk *theme.Tokens) {
+	todos := app.currentTodosLocked()
+	if len(todos) == 0 {
+		return
+	}
+	var completed int
+	for _, it := range todos {
+		if it.Status == "completed" {
+			completed++
+		}
+	}
+	label := "待处理"
+	if completed >= len(todos) {
+		label = "已完成"
+	} else {
+		for _, it := range todos {
+			if it.Status == "in_progress" || it.Status == "inProgress" {
+				label = "处理中"
+				break
+			}
+		}
+	}
+
+	pill := app.statusCapsuleShell(c, &app.StatusTodoOpen)
+	pill.Children(func() {
+		icon := lucide.ListTodo()
+		if completed >= len(todos) {
+			icon = lucide.CheckCircle2()
+		}
+		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, label, display.TextProps{FontSize: FontCaption})
+		display.Text(c, fmt.Sprintf("%d/%d", completed, len(todos)), display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary,
+		})
+	})
+
+	// 展开的详情：待办列表（复用原浮层的待办区块）。
+	if app.StatusTodoOpen {
+		app.statusCapsulePanel(c, tk, pill, &app.StatusTodoOpen, func() {
+			app.detailsTodoSection(c, tk)
+		})
+	}
+}
+
+// fileChangeCapsule 文件变更胶囊：「N 个文件变更 +A -M」。
+// 工作区没有未提交改动时不渲染。
+func (app *ChatApp) fileChangeCapsule(c *ui.Context, tk *theme.Tokens) {
+	_, projectPath := app.currentProject()
+	if projectPath == "" {
+		return
+	}
+	add, del, files := workspaceDiffStats(projectPath)
+	if add == 0 && del == 0 && files == 0 {
+		return
+	}
+
+	pill := app.statusCapsuleShell(c, &app.StatusFilesOpen)
+	pill.Children(func() {
+		display.Icon(c, lucide.FileDiff(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, fmt.Sprintf("%d 个文件变更", files), display.TextProps{FontSize: FontCaption})
+		if add > 0 {
+			display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
+				TextColor(tk.Success)
+		}
+		if del > 0 {
+			display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
+				TextColor(tk.Error)
+		}
+	})
+
+	// 展开的详情：变更文件列表（每文件 +/- 行数）+ Git 操作入口。
+	if app.StatusFilesOpen {
+		app.statusCapsulePanel(c, tk, pill, &app.StatusFilesOpen, func() {
+			app.fileChangeDetails(c, tk, projectPath)
+			app.detailsGitSection(c, tk, projectPath)
+		})
+	}
+}
+
+// fileChangeDetails 文件变更胶囊的详情：逐文件列出 +/- 行数，点击打开 Review。
+func (app *ChatApp) fileChangeDetails(c *ui.Context, tk *theme.Tokens, projectPath string) {
+	changes := workspaceDiffFiles(projectPath)
+	if len(changes) == 0 {
+		return
+	}
+	ui.Scroll(c).Vertical().MaxHeight(260).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for _, ch := range changes {
+				row := ui.Row(c).Padding(4, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
+					AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
+				row.Children(func() {
+					display.Text(c, ch.Path, display.TextProps{FontSize: FontSmall, Rows: 1})
+					ui.Spacer(c)
+					if ch.Add > 0 {
+						display.Text(c, fmt.Sprintf("+%d", ch.Add), display.TextProps{
+							FontSize: FontCaption, Strong: true,
+						}).TextColor(tk.Success)
+					}
+					if ch.Del > 0 {
+						display.Text(c, fmt.Sprintf("-%d", ch.Del), display.TextProps{
+							FontSize: FontCaption, Strong: true,
+						}).TextColor(tk.Error)
+					}
+				})
+			}
+		})
+	})
+}
+
+// activityCapsule 活跃胶囊：「活跃中 N」= 运行中的子代理 + 后台 bash。
+// 两类都没有运行中任务时不渲染（已结束的摘要随胶囊一起消失，
+// 与原版「保留到下次发送边界」相比是简化实现）。
+func (app *ChatApp) activityCapsule(c *ui.Context, tk *theme.Tokens) {
+	bgTasks := app.runningBackgroundTasks()
+	running := app.runningSubagentCountLocked() + len(bgTasks)
+	if running == 0 {
+		return
+	}
+
+	pill := app.statusCapsuleShell(c, &app.StatusActivityOpen)
+	pill.Children(func() {
+		display.Icon(c, lucide.MonitorActivity(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "活跃中", display.TextProps{FontSize: FontCaption})
+		display.Text(c, fmt.Sprintf("%d", running), display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary,
+		})
+	})
+
+	// 展开的详情：后台 bash 任务 + 运行中的子代理。
+	if app.StatusActivityOpen {
+		app.statusCapsulePanel(c, tk, pill, &app.StatusActivityOpen, func() {
+			app.activityCapsuleDetails(c, tk)
+		})
+	}
+}
+
+// capsuleSessionID 返回状态胶囊使用的会话 ID（空串=无会话归属）。
+func (app *ChatApp) capsuleSessionID() string {
+	if app.CurrentSession == nil {
+		return ""
+	}
+	return app.CurrentSession.ID
+}
+
+// backgroundTaskSnapshots 列出当前会话的后台 bash 任务快照。
+// BackgroundTasks 由宿主注入；未接线（测试/无头）时返回 nil。
+// 无会话归属时返回 nil：Snapshot 的空串语义是「全部任务」，
+// 直接透传会把别的会话的任务画进当前界面。
+func (app *ChatApp) backgroundTaskSnapshots() []bash.BackgroundTaskSnapshot {
+	if app.BackgroundTasks == nil {
+		return nil
+	}
+	sessionID := app.capsuleSessionID()
+	if sessionID == "" {
+		return nil
+	}
+	return app.BackgroundTasks.Snapshot(sessionID)
+}
+
+// runningBackgroundTasks 只保留运行中的后台 bash 任务快照。
+func (app *ChatApp) runningBackgroundTasks() []bash.BackgroundTaskSnapshot {
+	all := app.backgroundTaskSnapshots()
+	running := make([]bash.BackgroundTaskSnapshot, 0, len(all))
+	for _, snap := range all {
+		if snap.Running {
+			running = append(running, snap)
+		}
+	}
+	return running
+}
+
+// runningSubagentCountLocked 统计当前会话消息里处于 running 状态的子代理数。
+// 调用方必须持有 app.mu。
+func (app *ChatApp) runningSubagentCountLocked() int {
+	count := 0
+	for _, msg := range app.Messages {
+		if msg == nil {
+			continue
+		}
+		for _, item := range msg.Tools {
+			if item == nil || item.Subagent == nil {
+				continue
+			}
+			if item.Subagent.Status == string(subagent.StatusRunning) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// activityCapsuleDetails 活跃胶囊的详情：后台 bash 任务 + 运行中的子代理。
+// 对齐原版「活跃」胶囊：每行任务标题、时长、停止入口。
+func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
+	hasRow := false
+	ui.Column(c).FillWidth().Gap(2).Children(func() {
+		// 1. 后台 bash：运行中优先，最近结束的跟在后面（最多 3 条）。
+		snapshots := app.backgroundTaskSnapshots()
+		sort.Slice(snapshots, func(i, j int) bool {
+			if snapshots[i].Running != snapshots[j].Running {
+				return snapshots[i].Running
+			}
+			return snapshots[i].StartedAt.After(snapshots[j].StartedAt)
+		})
+		endedShown := 0
+		for _, snap := range snapshots {
+			if !snap.Running {
+				if endedShown >= 3 {
+					continue
+				}
+				endedShown++
+			}
+			app.backgroundTaskRow(c, tk, snap)
+			hasRow = true
+		}
+
+		// 2. 运行中的子代理。
+		for _, msg := range app.Messages {
+			if msg == nil {
+				continue
+			}
+			for _, item := range msg.Tools {
+				if item == nil || item.Subagent == nil ||
+					item.Subagent.Status != string(subagent.StatusRunning) {
+					continue
+				}
+				row := ui.Row(c).Padding(6, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
+					AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
+				row.Children(func() {
+					display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
+						TextColor(tk.TextSecondary)
+					desc := item.Subagent.Description
+					if desc == "" {
+						desc = item.Subagent.Type
+					}
+					if desc == "" {
+						desc = "子代理"
+					}
+					display.Text(c, desc, display.TextProps{FontSize: FontSmall, Rows: 1})
+					ui.Spacer(c)
+					if step := item.Subagent.Step; step > 0 {
+						display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption,
+						})
+					}
+				})
+				hasRow = true
+			}
+		}
+
+		if !hasRow {
+			display.Text(c, "当前没有运行中的任务", display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
+		}
+	})
+}
+
+// backgroundTaskRow 渲染一条后台 bash 任务：标题 / 时长 / 状态 / 停止按钮。
+func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash.BackgroundTaskSnapshot) {
+	row := ui.Row(c).Padding(6, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
+	row.Children(func() {
+		display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+
+		label := snap.Description
+		if label == "" {
+			label = snap.Command
+		}
+		label = truncateRunes(label, 40)
+		display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
+		ui.Spacer(c)
+
+		// 时长：运行中用「至今」，结束后用「总耗时」。
+		elapsed := time.Since(snap.StartedAt)
+		if !snap.Running && !snap.FinishedAt.IsZero() {
+			elapsed = snap.FinishedAt.Sub(snap.StartedAt)
+		}
+		display.Text(c, workingDurationLabel(elapsed), display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+
+		if snap.Running {
+			if action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
+				Size: theme.Small, Title: "停止后台任务",
+			}).Clicked() {
+				if app.BackgroundTasks != nil {
+					if err := app.BackgroundTasks.Stop(snap.ID); err != nil {
+						app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
+					}
+				}
+			}
+		} else {
+			status := "已完成"
+			switch {
+			case snap.Canceled:
+				status = "已停止"
+			case snap.ExitCode != 0:
+				status = fmt.Sprintf("失败 %d", snap.ExitCode)
+			}
+			display.Text(c, status, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
+		}
+	})
+}
+
+// statusCapsulePanel 胶囊详情浮层的公共外壳：锚定在胶囊下方，与原浮层同一套皮肤。
+// 用 PopoverBase 而不是 Overlay：它的既定语义是「点击面板外任意位置或按 Esc
+// 就收起」（见 mygo base.go popover），与原版 ZCode 状态胶囊的交互一致。
+// open 由调用方持有（每枚胶囊一个 bool），收起时 PopoverBase 自动写回 false。
+func (app *ChatApp) statusCapsulePanel(c *ui.Context, tk *theme.Tokens, anchor ui.Element, open *bool, body func()) {
+	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			Margin(6, 0, 0, 0).AttachedOrigin().
+			Width(300).Padding(6).Gap(2).Radius(tk.BorderRadius).
+			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
+		tk.Elevate(panel, theme.BoxShadowSecondary)
+		panel.Children(body)
+	})
+}

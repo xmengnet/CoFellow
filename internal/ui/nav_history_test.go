@@ -115,7 +115,7 @@ func TestNavigationHistoryTabSwitch(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	app.ActiveTab = 2
+	app.ActiveTab = 1
 	tt.Frame()
 	if err := tt.Click("Back"); err != nil {
 		t.Fatalf("click Back: %v", err)
@@ -129,7 +129,7 @@ func TestNavigationHistoryTabSwitch(t *testing.T) {
 		t.Fatalf("click Forward: %v", err)
 	}
 	tt.Frame()
-	if app.ActiveTab != 2 {
+	if app.ActiveTab != 1 {
 		t.Fatalf("forward should restore automations tab, got %d", app.ActiveTab)
 	}
 }
@@ -249,7 +249,8 @@ func TestStandaloneEmptySessionHidesContextHeader(t *testing.T) {
 	}
 }
 
-// TestDetailsPopoverStandaloneName 验证线程详情浮层对独立任务不拿目录名冒充项目名。
+// TestDetailsPopoverStandaloneName 验证独立任务在状态胶囊行所在区域
+// 不拿目录名冒充项目名（原详情浮层的项目名规则延续到会话标题展示）。
 func TestDetailsPopoverStandaloneName(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.CurrentSession = &session.Session{
@@ -257,20 +258,11 @@ func TestDetailsPopoverStandaloneName(t *testing.T) {
 		Title:         "独立任务",
 		WorkspacePath: "/tmp/standalone-details-xyz",
 	}
-	app.DetailsOpen = true
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
-	time.Sleep(20 * time.Millisecond)
-	tt.Frame()
 
-	if !tt.HasText("在文件管理器中打开") {
-		t.Fatalf("expected details popover to render, got texts=%v", tt.Texts())
-	}
-	if !tt.HasText("独立任务") {
-		t.Fatalf("details popover should label standalone session as 独立任务, got texts=%v", tt.Texts())
-	}
 	if tt.HasText("standalone-details-xyz") {
-		t.Fatalf("details popover must not show workspace basename as project name")
+		t.Fatalf("standalone session must not show workspace basename as project name")
 	}
 }

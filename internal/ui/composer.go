@@ -104,6 +104,8 @@ func (app *ChatApp) renderComposer(c *ui.Context, contentWidth float32, isDraft 
 			// 但用负下边距让输入卡压住它的底边，形成原版「面板接在输入框上沿」的衔接。
 			if !isDraft {
 				app.renderQueuePanel(c)
+				// 状态胶囊行（对齐原版 ComposerStatusRow）：待办/文件变更/活跃子代理。
+				app.renderComposerStatusRow(c)
 			}
 			app.composerCard(c, cardWidth, isDraft)
 		})

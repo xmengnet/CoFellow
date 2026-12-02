@@ -40,6 +40,7 @@ import type {
   SkillItem,
   SkillsResponse,
   Snapshot,
+  SubagentListItem,
   SubmitResult,
   SystemInfo,
   UploadFile,
@@ -531,6 +532,19 @@ export class Client {
   /** getSession 取会话快照：完整历史 + 待处理交互 + 续订点。 */
   async getSession(id: string): Promise<Snapshot> {
     return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * listSubagents 取某个会话派生的全部子智能体。
+   *
+   * 每项带 childSessionId：手机端用它打开只读详情页
+   * （/chat/{id}?readOnly=1），不需要子智能体专用事件协议。
+   */
+  async listSubagents(sessionId: string): Promise<SubagentListItem[]> {
+    const res = await this.request<{ items?: SubagentListItem[] | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents`,
+    );
+    return res?.items ?? [];
   }
 
   /**

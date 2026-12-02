@@ -372,6 +372,16 @@ func (s *Scheduler) runSingleTask(ctx context.Context, t executionTask) Executio
 		}
 	}
 
+	// 单条输出上限：上钩子之后统一裁剪。
+	//
+	// 放在钩子之后而不是工具内部：PostToolUse 需要看到**完整**输出才能做
+	// 正确的判断（例如 grep 某个报错是否出现），裁剪是给模型的上下文减负，
+	// 不应该影响钩子的语义。
+	//
+	// 只裁剪 Output（会进历史的正文），Artifacts 与 Error 不动：
+	// 前者是附件引用、后者是错误分类，都不占对话上下文。
+	res.Output = capToolOutput(res.Output)
+
 	// 若是 read 工具且执行成功，在会话中标记该路径已读
 	if t.call.Name == "read" && err == nil {
 		var readPayload struct {

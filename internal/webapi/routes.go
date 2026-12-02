@@ -60,6 +60,10 @@ func (s *Server) registerRoutes() {
 			s.handleQueue(w, r)
 		case strings.HasSuffix(path, "/events"):
 			s.handleSessionEvents(w, r)
+		case strings.HasSuffix(path, "/subagents"):
+			// 子智能体列表：返回该会话派生的只读子会话（含运行态）。
+			// 必须排在 {id} 兜底之前，否则会被当成 id 以 /subagents 结尾的会话。
+			s.handleSessionSubagents(w, r)
 		case strings.HasSuffix(path, "/terminal"):
 			s.handleTerminalWS(w, r)
 		default:

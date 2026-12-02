@@ -173,9 +173,8 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	app.ListState.ScrollToEnd()
 	app.ShowBackToBottom = false
 	app.setActiveAssistLocked(sessionID, assistMsg)
-	// 新的一轮开始：重新允许 TodoWrite 自动展开详情浮层
-	// （上一轮里用户手动收起过也不影响这一轮）。
-	app.DetailsAutoSuppressed = false
+	// 新的一轮开始：收起上一轮的状态胶囊详情，避免旧详情跨轮残留。
+	app.closeStatusCapsules()
 	app.StatusMessage = "Thinking..."
 	pt.userMsg = userMsg
 	pt.assistMsg = assistMsg

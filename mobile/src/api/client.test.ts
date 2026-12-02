@@ -351,3 +351,45 @@ describe('Client 输入区默认值', () => {
     expect(defaults.mode).toBe('');
   });
 });
+
+describe('Client.listSubagents', () => {
+  it('解析子智能体列表：childSessionId 与运行态都要拿到', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, {
+        items: [
+          {
+            agentId: 'agent_1',
+            childSessionId: 'sess_sub_1',
+            subagentType: 'explore',
+            title: '调研子智能体查看方式',
+            status: 'running',
+            summary: '正在读取文件',
+            startedAt: '2026-12-01T10:00:00Z',
+            running: true,
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new Client(target);
+    const items = await client.listSubagents('sess_parent');
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      agentId: 'agent_1',
+      childSessionId: 'sess_sub_1',
+      subagentType: 'explore',
+      status: 'running',
+      running: true,
+    });
+    const url = String((fetchMock.mock.calls[0] as unknown[])[0]);
+    expect(url).toContain('/api/sessions/sess_parent/subagents');
+  });
+
+  it('items 为 null 时返回空数组（服务端空列表的两种形态都要能消化）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(200, { items: null })));
+    const client = new Client(target);
+    await expect(client.listSubagents('sess_parent')).resolves.toEqual([]);
+  });
+});

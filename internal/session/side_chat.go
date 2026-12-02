@@ -19,6 +19,16 @@ import (
 // SideChatTaskType 是辅助侧栏对话的 TaskType 取值。
 const SideChatTaskType = "selection_side_chat"
 
+// SubagentTaskType 是子智能体子会话的 TaskType 取值。
+//
+// 与 SideChatTaskType 的区别：
+//   - 辅助对话是用户主动开的并行提问，继承父会话历史；
+//   - 子会话是 Agent 工具派生的一次执行记录，不继承父历史（子智能体有自己的
+//     system prompt 与隔离上下文），只读回看，且随父会话删除。
+//
+// 两者都「不属于主任务列表」，因此 ListSessions 用同一个 IsAuxiliary 统一排除。
+const SubagentTaskType = "subagent"
+
 // SideChatBoundaryReminder 是插在继承历史与新问题之间的模型可见边界说明。
 //
 // 为什么用 user 角色的 <system-reminder> 而不是 system 消息：
@@ -36,6 +46,20 @@ const SideChatBoundaryReminder = "<system-reminder>\n" +
 // IsSideChat 报告该会话是否是辅助侧栏对话（应出现在右侧面板而非主任务列表）。
 func (sess *Session) IsSideChat() bool {
 	return sess != nil && sess.TaskType == SideChatTaskType
+}
+
+// IsSubagent 报告该会话是否是子智能体的执行记录子会话。
+func (sess *Session) IsSubagent() bool {
+	return sess != nil && sess.TaskType == SubagentTaskType
+}
+
+// IsAuxiliary 报告该会话是否属于「附属会话」：辅助对话或子智能体会话。
+//
+// 主任务列表、项目统计、未读角标、用量统计、归档列表与会话搜索都必须排除它们。
+// 判定集中在这里，是因为之前只有 side chat 一个变体时，各处写的都是 IsSideChat；
+// 加了子会话后如果继续逐处判断，漏一处就会有子会话跑到任务列表里。
+func (sess *Session) IsAuxiliary() bool {
+	return sess != nil && (sess.IsSideChat() || sess.IsSubagent())
 }
 
 // ProjectPath 返回会话所属项目的真实目录。
@@ -64,6 +88,17 @@ func (m SessionMeta) ProjectPath() string {
 // IsSideChat 报告该会话元数据是否代表辅助侧栏对话。
 func (m SessionMeta) IsSideChat() bool {
 	return m.TaskType == SideChatTaskType
+}
+
+// IsSubagent 报告该会话元数据是否代表子智能体执行记录。
+func (m SessionMeta) IsSubagent() bool {
+	return m.TaskType == SubagentTaskType
+}
+
+// IsAuxiliary 报告该元数据是否代表附属会话（辅助对话或子智能体）。
+// 语义与 Session.IsAuxiliary 一致：ListSessions 的过滤只认这一个判定。
+func (m SessionMeta) IsAuxiliary() bool {
+	return m.IsSideChat() || m.IsSubagent()
 }
 
 // ApplyWorktreePlacement 把一个会话标记为「运行在受管 worktree 中」。

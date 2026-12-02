@@ -26,9 +26,19 @@ type Session struct {
 	GroupID       string `json:"groupId,omitempty"`   // 归属分组名称（用户创建，空表示未分组）
 	// ParentSessionID 记录分支来源；空值表示普通会话。软归档字段与本字段都只增不改旧 JSON。
 	ParentSessionID string `json:"parentSessionId,omitempty"`
-	// TaskType 区分普通任务与辅助侧栏对话（SideTaskTypeSelectionSideChat）。
+	// TaskType 区分普通任务与辅助会话（辅助侧栏对话 / 子智能体）。
 	// 空值与 "interactive" 都按普通任务处理：旧数据没有该字段时不受影响。
 	TaskType string `json:"taskType,omitempty"`
+	// SubagentID / SubagentType / ParentToolCallID 只在 TaskType=subagent 时有值，
+	// 用来把「一条子会话」反查回派生它的那次 Agent 工具调用。
+	//
+	// 为什么要落成真会话而不是只存在实例表里：原版的子智能体详情就是
+	// 「子会话 + 只读 SessionPane」，重启后仍能回看完整对话；只在内存里
+	// 保留实例（maxRetainedInstances=50）会让历史轮次的子智能体永远只剩
+	// 一张摘要卡。
+	SubagentID       string `json:"subagentId,omitempty"`
+	SubagentType     string `json:"subagentType,omitempty"`
+	ParentToolCallID string `json:"parentToolCallId,omitempty"`
 	// ForkBoundaryCount 是辅助对话从父会话继承的历史消息条数。
 	// 侧栏只展示「边界之后」的新轮次；发给模型的历史仍包含整段继承内容。
 	// 普通任务恒为 0。
@@ -119,6 +129,10 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parentSessionId,omitempty"`
 	// TaskType 与 Session.TaskType 同义：侧栏据此过滤辅助侧栏对话。
 	TaskType string `json:"taskType,omitempty"`
+	// Subagent 身份（TaskType=subagent 时有值）：工具卡靠 SubagentID 反查子会话。
+	SubagentID       string `json:"subagentId,omitempty"`
+	SubagentType     string `json:"subagentType,omitempty"`
+	ParentToolCallID string `json:"parentToolCallId,omitempty"`
 	// ProjectRoot / WorktreeRoot 与 Session 同义：项目主目录与受管 worktree 根。
 	ProjectRoot  string    `json:"projectRoot,omitempty"`
 	WorktreeRoot string    `json:"worktreeRoot,omitempty"`
@@ -506,20 +520,24 @@ func (s *SessionStore) TruncateTurnUsages(sessionID string, keep int) error {
 // sessionToMeta 从完整 Session 提炼轻量级列表展示元数据
 func sessionToMeta(sess *Session) SessionMeta {
 	return SessionMeta{
-		ID:              sess.ID,
-		Title:           sess.Title,
-		WorkspacePath:   sess.WorkspacePath,
-		ProjectID:       sess.ProjectID,
-		GroupID:         sess.GroupID,
-		ParentSessionID: sess.ParentSessionID,
-		TaskType:        sess.TaskType,
-		ProjectRoot:     sess.ProjectRoot,
-		WorktreeRoot:    sess.WorktreeRoot,
-		Pinned:          sess.Pinned,
-		Unread:          sess.Unread,
-		Archived:        sess.Archived,
-		MessageCount:    len(sess.Messages),
-		UpdatedAt:       sess.UpdatedAt,
+		ID:               sess.ID,
+		Title:            sess.Title,
+		WorkspacePath:    sess.WorkspacePath,
+		ProjectID:        sess.ProjectID,
+		GroupID:          sess.GroupID,
+		ParentSessionID:  sess.ParentSessionID,
+		TaskType:         sess.TaskType,
+		SubagentID:       sess.SubagentID,
+		SubagentType:     sess.SubagentType,
+		ParentToolCallID: sess.ParentToolCallID,
+		ProjectRoot:      sess.ProjectRoot,
+		WorktreeRoot:     sess.WorktreeRoot,
+		Pinned:           sess.Pinned,
+		Unread:           sess.Unread,
+		Archived:         sess.Archived,
+		MessageCount:     len(sess.Messages),
+		CreatedAt:        sess.CreatedAt,
+		UpdatedAt:        sess.UpdatedAt,
 	}
 }
 
@@ -798,6 +816,44 @@ func (s *SessionStore) ListSessionsIncludingSideChats() ([]SessionMeta, error) {
 	return s.listSessions(listIncludingSideChats)
 }
 
+// ListSubagentSessions 列出某个父会话派生的子智能体子会话（按创建时间正序）。
+//
+// 实现走内存索引，不需要读盘；排序用 UpdatedAt 正序，让 UI 的列表与
+// 「父轮里 Agent 工具出现的先后」一致（子会话在 Spawn 时创建，之后只被
+// 自己续跑更新，不会因父会话变动而乱序）。
+func (s *SessionStore) ListSubagentSessions(parentSessionID string) ([]SessionMeta, error) {
+	if strings.TrimSpace(parentSessionID) == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.ensureCacheLoadedLocked(); err != nil {
+		return nil, err
+	}
+
+	list := make([]SessionMeta, 0, 4)
+	for _, m := range s.metaCache {
+		if m.IsSubagent() && m.ParentSessionID == parentSessionID {
+			list = append(list, m)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		// 子会话按创建时间正序：与父轮里 Agent 工具调用的先后一致。
+		// CreatedAt 是后补字段，旧数据为零值时用 UpdatedAt 兜底，
+		// 否则所有历史子会话会挤在 0001-01-01 同一秒，顺序变成随机的。
+		ti, tj := list[i].CreatedAt, list[j].CreatedAt
+		if ti.IsZero() {
+			ti = list[i].UpdatedAt
+		}
+		if tj.IsZero() {
+			tj = list[j].UpdatedAt
+		}
+		return ti.Before(tj)
+	})
+	return list, nil
+}
+
 func (s *SessionStore) listSessions(filter sessionListFilter) ([]SessionMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -808,7 +864,7 @@ func (s *SessionStore) listSessions(filter sessionListFilter) ([]SessionMeta, er
 
 	list := make([]SessionMeta, 0, len(s.metaCache))
 	for _, m := range s.metaCache {
-		if filter == listMainTasksOnly && m.IsSideChat() {
+		if filter == listMainTasksOnly && m.IsAuxiliary() {
 			continue
 		}
 		list = append(list, m)
@@ -825,11 +881,38 @@ func (s *SessionStore) listSessions(filter sessionListFilter) ([]SessionMeta, er
 	return list, nil
 }
 
-// DeleteSession 删除指定会话
+// DeleteSession 删除指定会话，并级联删除它派生的子智能体子会话。
+//
+// 为什么要级联：子会话是「父会话某次 Agent 调用的执行记录」，父会话没了
+// 它既没有入口也没有意义，留一堆孤儿 JSON 会让下次启动的索引扫描变慢。
+// 辅助侧栏对话不在这里级联——它的生命周期由关闭 tab 单独管理。
 func (s *SessionStore) DeleteSession(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.ensureCacheLoadedLocked(); err != nil {
+		return err
+	}
+	children := make([]string, 0, 4)
+	for _, m := range s.metaCache {
+		if m.IsSubagent() && m.ParentSessionID == id {
+			children = append(children, m.ID)
+		}
+	}
+	for _, childID := range children {
+		if err := s.deleteSessionLocked(childID); err != nil {
+			return err
+		}
+	}
+	return s.deleteSessionLocked(id)
+}
+
+// deleteSessionLocked 删除单个会话文件与它占用的全部内存索引项。
+// 调用方需持有 s.mu。
+func (s *SessionStore) deleteSessionLocked(id string) error {
+	if id == "" {
+		return nil
+	}
 	filePath := filepath.Join(s.baseDir, id+".json")
 	err := os.Remove(filePath)
 	if err != nil && !os.IsNotExist(err) {

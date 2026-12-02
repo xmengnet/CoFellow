@@ -224,6 +224,21 @@ func workspaceBranches(workspacePath string) []string {
 	return branches
 }
 
+// diffStatsCache 缓存工作区 diff 统计 1 秒：状态胶囊行每帧都读它，
+// 直接跑 git status/diff 会在每次重绘执行两条 git 进程，大仓库上明显卡顿。
+// TTL 取 1 秒，兼顾「工具写完文件后胶囊尽快更新」与「不在每帧起进程」。
+type diffStatsCacheEntry struct {
+	add, del, files int
+	fetchedAt       time.Time
+}
+
+var (
+	diffStatsCacheMu sync.Mutex
+	diffStatsCache   = map[string]diffStatsCacheEntry{}
+)
+
+const diffStatsCacheTTL = time.Second
+
 // workspaceDiffStats 统计工作区的未提交改动（add / del 行数与变更文件数）。
 //
 // 实现方式是只读解析：先读 .git/index 拿已跟踪文件，再逐个与 HEAD 版本比对
@@ -243,6 +258,14 @@ func workspaceDiffStats(workspacePath string) (add, del, files int) {
 	if _, err := resolveGitDir(dir); err != nil {
 		return 0, 0, 0
 	}
+
+	// 每帧调用者先查 1 秒缓存，避免每次重绘起两条 git 进程。
+	diffStatsCacheMu.Lock()
+	if entry, ok := diffStatsCache[dir]; ok && time.Since(entry.fetchedAt) < diffStatsCacheTTL {
+		diffStatsCacheMu.Unlock()
+		return entry.add, entry.del, entry.files
+	}
+	diffStatsCacheMu.Unlock()
 
 	// 1. 变更文件数：status --porcelain 的条目行数（含未跟踪文件）。
 	if out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output(); err == nil {
@@ -269,7 +292,71 @@ func workspaceDiffStats(workspacePath string) (add, del, files int) {
 			del += d
 		}
 	}
+
+	diffStatsCacheMu.Lock()
+	diffStatsCache[dir] = diffStatsCacheEntry{add: add, del: del, files: files, fetchedAt: time.Now()}
+	diffStatsCacheMu.Unlock()
 	return add, del, files
+}
+
+// workspaceFileChange 是一枚变更文件的摘要（文件变更胶囊的详情列表用）。
+type workspaceFileChange struct {
+	Path string // 工作区相对路径
+	Add  int
+	Del  int
+}
+
+// diffFilesCache 缓存逐文件明细 1 秒：文件变更胶囊的详情浮层打开时每帧调用，
+// 与 diffStatsCache 同一理由（见 workspaceDiffStats）。
+type diffFilesCacheEntry struct {
+	changes   []workspaceFileChange
+	fetchedAt time.Time
+}
+
+var (
+	diffFilesCacheMu sync.Mutex
+	diffFilesCache   = map[string]diffFilesCacheEntry{}
+)
+
+// workspaceDiffFiles 列出工作区每个变更文件的 +/- 行数（git diff --numstat 口径）。
+// 机器上没有 git 时返回 nil。
+func workspaceDiffFiles(workspacePath string) []workspaceFileChange {
+	dir := strings.TrimSpace(workspacePath)
+	if dir == "" || dir == "." {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = cwd
+		}
+	}
+	if _, err := resolveGitDir(dir); err != nil {
+		return nil
+	}
+
+	diffFilesCacheMu.Lock()
+	if entry, ok := diffFilesCache[dir]; ok && time.Since(entry.fetchedAt) < diffStatsCacheTTL {
+		diffFilesCacheMu.Unlock()
+		return entry.changes
+	}
+	diffFilesCacheMu.Unlock()
+
+	var changes []workspaceFileChange
+	if out, err := exec.Command("git", "-C", dir, "diff", "--numstat", "HEAD").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			a, errA := strconv.Atoi(fields[0])
+			d, errD := strconv.Atoi(fields[1])
+			if errA != nil || errD != nil {
+				continue // 二进制文件显示为 "-"，不是行数
+			}
+			changes = append(changes, workspaceFileChange{Path: fields[2], Add: a, Del: d})
+		}
+	}
+	diffFilesCacheMu.Lock()
+	diffFilesCache[dir] = diffFilesCacheEntry{changes: changes, fetchedAt: time.Now()}
+	diffFilesCacheMu.Unlock()
+	return changes
 }
 
 // switchWorkspaceBranch 在指定工作区切换 Git 分支。

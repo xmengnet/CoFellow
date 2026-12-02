@@ -48,6 +48,10 @@ func (f *fakeBGNotifier) DrainBackgroundNotifications(_, _ string) []string {
 	return nil
 }
 
+func (f *fakeBGNotifier) HasPendingBackgroundNotifications(_ string) bool {
+	return false
+}
+
 func TestTurnLoop_InjectsBackgroundTaskNotification(t *testing.T) {
 	reg := tools.NewRegistry()
 	_ = reg.Register(&dummyTool{})

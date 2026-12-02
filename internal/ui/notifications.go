@@ -292,8 +292,8 @@ func (app *ChatApp) FocusSessionFromNotification(sessionID string) {
 func (app *ChatApp) FocusAutomationFromNotification() {
 	app.Dispatcher(func() {
 		app.mu.Lock()
-		// Tab 2 是自动化主视图（0 对话 / 1 变更 / 2 自动化 / 3 插件市场）。
-		app.ActiveTab = 2
+		// Tab 1 是自动化主视图（0 对话 / 1 自动化 / 2 插件市场）。
+		app.ActiveTab = 1
 		// 进入自动化页要先退出可能的列表/编辑子态，落到列表而不是上次的编辑草稿。
 		app.CloseAutomationEdit()
 		app.mu.Unlock()

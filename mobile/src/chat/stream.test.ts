@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   emptyStream,
   failureText,
+  liveActivityLabel,
   markAnswered,
+  mergeLiveIntoHistory,
   mergePending,
   nextPendingStamp,
   reconcilePending,
@@ -20,6 +22,7 @@ import {
 } from './stream';
 import type { TurnEvent } from '../api/events';
 import type { Message, PendingInteraction } from '../api/types';
+import type { HistoryRow, RowPart, ToolView } from './history';
 
 let seq = 0;
 
@@ -626,5 +629,115 @@ describe('思考时长', () => {
       .filter((part) => part.kind === 'reasoning')
       .map((part) => (part.kind === 'reasoning' ? part.durationMs : undefined));
     expect(durations).toEqual([1000, 4000]);
+  });
+});
+
+describe('liveActivityLabel', () => {
+  function tool(status: ToolView['status'], input = '{"command":"ls -la"}'): ToolView {
+    return { callId: 'c1', name: 'Bash', input, output: '', isError: false, status };
+  }
+
+  it('没有片段时返回 null（调用方回退「工作中」）', () => {
+    expect(liveActivityLabel([])).toBeNull();
+  });
+
+  it('最后一段是思考：正在思考', () => {
+    const parts: RowPart[] = [{ kind: 'reasoning', text: '想' }];
+    expect(liveActivityLabel(parts)).toBe('正在思考');
+  });
+
+  it('最后一条工具仍在跑：正在执行 <标题>', () => {
+    const parts: RowPart[] = [{ kind: 'tool', tool: tool('running') }];
+    expect(liveActivityLabel(parts)).toBe('正在执行 ls -la');
+  });
+
+  it('最后一条工具已结束：不再声称在执行', () => {
+    const parts: RowPart[] = [{ kind: 'tool', tool: tool('done') }];
+    expect(liveActivityLabel(parts)).toBeNull();
+  });
+
+  it('最后一段是正文：模型在写答案，没有具体活动', () => {
+    const parts: RowPart[] = [{ kind: 'text', text: '答案' }];
+    expect(liveActivityLabel(parts)).toBeNull();
+  });
+});
+
+describe('mergeLiveIntoHistory', () => {
+  const messages: Message[] = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: '第一段' },
+  ];
+
+  function historyRow(parts: RowPart[], sourceIndex = 1): HistoryRow {
+    return { kind: 'assistant', key: 'a1', text: '', parts, sourceIndex, endIndex: sourceIndex };
+  }
+
+  function liveRow(parts: RowPart[]): HistoryRow {
+    return { kind: 'assistant', key: 'live', text: '', parts, streaming: true };
+  }
+
+  it('快照已含当前轮部分消息：合并成一行，沿用流式标记与实时工时', () => {
+    const result = mergeLiveIntoHistory(
+      [historyRow([{ kind: 'text', text: '第一段' }])],
+      liveRow([{ kind: 'text', text: '第二段' }]),
+      messages,
+    );
+    expect(result.live).toBeNull();
+    expect(result.history).toHaveLength(1);
+    expect(result.history[0]).toMatchObject({
+      key: 'live',
+      streaming: true,
+      sourceIndex: 1,
+      endIndex: 1,
+    });
+    expect(result.history[0].parts).toEqual([
+      { kind: 'text', text: '第一段' },
+      { kind: 'text', text: '第二段' },
+    ]);
+  });
+
+  it('合成轮刚起跑、快照还停在上一轮收尾：不合并', () => {
+    const withSynthetic: Message[] = [
+      ...messages,
+      { role: 'user', content: '后台任务完成', synthetic: true },
+    ];
+    const live = liveRow([{ kind: 'text', text: '继续' }]);
+    const result = mergeLiveIntoHistory(
+      [historyRow([{ kind: 'text', text: '第一段' }])],
+      live,
+      withSynthetic,
+    );
+    expect(result.live).toBe(live);
+    expect(result.history).toHaveLength(1);
+  });
+
+  it('没有历史助手行：不合并', () => {
+    const live = liveRow([{ kind: 'text', text: '答案' }]);
+    const result = mergeLiveIntoHistory([], live, messages);
+    expect(result.live).toBe(live);
+  });
+
+  it('重复片段按工具 callId 与文本内容去重', () => {
+    const tool: ToolView = {
+      callId: 'c1',
+      name: 'Bash',
+      input: '{}',
+      output: '',
+      isError: false,
+    };
+    const result = mergeLiveIntoHistory(
+      [historyRow([{ kind: 'tool', tool }, { kind: 'text', text: '同一段' }])],
+      liveRow([
+        { kind: 'tool', tool },
+        { kind: 'text', text: '同一段' },
+        { kind: 'text', text: '新一段' },
+      ]),
+      messages,
+    );
+    expect(result.history[0].parts).toEqual([
+      { kind: 'tool', tool },
+      { kind: 'text', text: '同一段' },
+      { kind: 'text', text: '新一段' },
+    ]);
   });
 });

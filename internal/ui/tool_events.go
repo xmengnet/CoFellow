@@ -43,15 +43,6 @@ func (app *ChatApp) AppendToolStartFor(sessionID, callID, name, input string) {
 			return
 		}
 		upsertToolStart(msg, callID, name, input)
-		// 对话创建待办时自动展开「任务详情」浮层，让用户立刻看到进度。
-		// 只对当前展示的会话生效（后台会话自动弹面板会打断当前操作）；
-		// 用户本轮手动收起过则不再打扰（新的一轮开始时重置，见 onSubmissionStarted）。
-		if !app.DetailsAutoSuppressed && app.isCurrentDisplaySessionLocked(sessionID) &&
-			isTodoToolName(name) {
-			if todos := parseTodoInput(input); len(todos) > 0 {
-				app.DetailsOpen = true
-			}
-		}
 		rebuildDerived(msg)
 	})
 }

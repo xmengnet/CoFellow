@@ -157,6 +157,10 @@ type ModelAwareMemoryExtractor interface {
 // （<task-notification> 包裹），loop 不再解析内容。
 type BackgroundTaskNotifier interface {
 	DrainBackgroundNotifications(sessionID, workspace string) []string
+
+	// HasPendingBackgroundNotifications 报告该来源是否还有未投递的通知。
+	// Service 的空闲唤醒用它判断「要不要起合成轮次」。
+	HasPendingBackgroundNotifications(sessionID string) bool
 }
 
 // ToolEvent 一次工具调用的生命周期事件，供 UI 实时渲染工具卡状态。

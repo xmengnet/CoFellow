@@ -35,6 +35,13 @@ type SubagentNotificationSource interface {
 	HasPendingSubagentNotifications(sessionID string) bool
 }
 
+// BackgroundWakeSource 是空闲唤醒的通知源抽象：后台子代理与后台 bash
+// 各自实现。Service 的空闲唤醒对两类来源一视同仁。
+type BackgroundWakeSource interface {
+	DrainBackgroundNotifications(sessionID, workspace string) []string
+	HasPendingBackgroundNotifications(sessionID string) bool
+}
+
 // Deps 是 Service 的构造依赖，由宿主（Runtime / 测试桩）注入。
 type Deps struct {
 	// Seats 运行态所有者（每会话一个 seat）。nil 时内部自建。
@@ -92,9 +99,15 @@ type Service struct {
 	// subagentNotes 是后台子代理完成通知来源，由 Runtime.SetTurnService 注入。
 	// wakeQueued 防止多个子代理同时完成时为同一会话重复提交唤醒轮次。
 	subagentNotes SubagentNotificationSource
-	wakeQueued    map[string]bool
+	// bgWakeSource 是空闲唤醒的完整通知源（子代理 + 后台 bash 的组合视图），
+	// 由 Runtime.SetTurnService 一并注入；nil 时唤醒只看 subagentNotes。
+	bgWakeSource BackgroundWakeSource
+	wakeQueued   map[string]bool
 	// memSessions 是无 Store 模式下的进程内会话表（多轮历史可积累）。
 	memSessions map[string]*session.Session
+	// subagentLister 提供子智能体实例表的只读视图，由 Runtime 注入。
+	// 为 nil 时列表只返回存储层的历史记录（CLI / 测试场景）。
+	subagentLister SubagentInstanceSource
 }
 
 // New 创建服务层实例。
@@ -122,6 +135,16 @@ func New(deps Deps) *Service {
 func (s *Service) SetSubagentNotifications(src SubagentNotificationSource) {
 	s.mu.Lock()
 	s.subagentNotes = src
+	s.mu.Unlock()
+}
+
+// SetBackgroundWakeSource 注入空闲唤醒的完整通知源（子代理 + 后台 bash）。
+// 后台 bash 此前只有被动 drain：父轮结束后完成的通知没人取、也没人唤醒
+// 空闲的父会话。注入组合视图后，WakeWithSubagentNotifications 对两类
+// 通知一视同仁。
+func (s *Service) SetBackgroundWakeSource(src BackgroundWakeSource) {
+	s.mu.Lock()
+	s.bgWakeSource = src
 	s.mu.Unlock()
 }
 
@@ -203,6 +226,20 @@ func (s *Service) SubscribeTurn(sessionID, turnID string, fromSeq uint64) *Subsc
 	return &Subscription{svc: s, sessionID: sessionID, sub: sub}
 }
 
+// EmitTurnEvent 把一条外部产生的事件送进会话事件环。
+//
+// 用途：子智能体的执行发生在自己的 child loop 里，事件不走本服务的
+// runTurn（那里只盖章主轮次的 sink）。Runtime 注入的 sink 工厂用它把
+// 子会话的增量转发进来，手机 / Web / 桌面因此能按子会话 ID 订阅到实时输出。
+//
+// 事件的 SessionID / Seq 已由调用方的 SeqSink 盖好；这里只负责入库与扇出。
+func (s *Service) EmitTurnEvent(ev types.TurnEvent) {
+	if s == nil || ev.SessionID == "" {
+		return
+	}
+	s.hub.emit(ev)
+}
+
 // NotableStream 是一条跨会话的关注事件流（只含终态与交互请求）。
 //
 // 前端用它做全局通知/未读/角标：这些事实必须跨会话可见，
@@ -258,6 +295,12 @@ type Snapshot struct {
 	// 用户回到前台看到的是一个永远转不完的圈。
 	// 有了它，恢复钩子重连后按真实状态校正 isGenerating。
 	Running bool `json:"running"`
+	// ReadOnly 表示这是一个只读会话（子智能体执行记录），客户端应隐藏输入区，
+	// 并跳过 markRead / 提交 / 编辑 / 删除 / 重试等交互入口。
+	//
+	// 放在快照里而不是让客户端自己判断 session.taskType：手机端只认字段，
+	// 让它去解析 TaskType 常量等于把内核语义复制到客户端。
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // Snapshot 返回会话快照：消息历史 + 待处理交互 + 续订点 (lastTurnID, lastSeq)。
@@ -278,6 +321,7 @@ func (s *Service) Snapshot(sessionID string) (Snapshot, error) {
 		LastSeq:             seq,
 		TurnStartedAt:       s.turnStartedAt(sessionID),
 		Running:             s.isRunning(sessionID),
+		ReadOnly:            sess != nil && sess.IsSubagent(),
 	}
 	return snap, nil
 }

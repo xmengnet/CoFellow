@@ -20,6 +20,7 @@ import (
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/subagent"
+	"zcode-go/internal/core/types"
 	"zcode-go/internal/memory/extraction"
 	"zcode-go/internal/memory/recall"
 	"zcode-go/internal/memory/store"
@@ -773,6 +774,64 @@ func (r *Runtime) SetTurnService(svc *service.Service) {
 	r.SubagentMgr.SetBackgroundWake(func(sessionID string) {
 		r.wakeSubagent(sessionID)
 	})
+	// 后台 bash 与子代理共用空闲唤醒：bash 完成时也走同一条合成轮次链路。
+	if r.backgroundNotifier != nil {
+		svc.SetBackgroundWakeSource(r.backgroundNotifier)
+	}
+	// 后台 bash 退出时主动唤醒空闲父会话（此前只有被动 drain，父轮结束后
+	// 完成的通知永远没人取——「后台任务完成后主会话不继续」的根因）。
+	if r.Background != nil {
+		r.Background.SetWake(func(sessionID string) {
+			r.wakeSubagent(sessionID)
+		})
+	}
+
+	// 子智能体的完整对话落盘成只读子会话，并把它的执行事件转发进
+	// 服务层事件环——手机 / Web / 桌面因此能用同一套
+	// /api/sessions/{id} 与 /api/sessions/{id}/events 看实时输出。
+	//
+	// 放在这里而不是构造期：事件环属于 Service，Service 由宿主在
+	// Runtime 装配完成后注入（桌面/Web/远控共用同一条装配路径）。
+	if r.SessStore != nil {
+		r.SubagentMgr.SetSessionRecorder(newSubagentSessionRecorder(r.SessStore))
+	}
+	r.SubagentMgr.SetTurnSinkFactory(func(sessionID string) types.TurnSink {
+		return &types.SeqSink{SessionID: sessionID, OnEvent: svc.EmitTurnEvent}
+	})
+	// 实例表只读视图：列表接口用它补上「刚派发、尚未落盘」的子智能体，
+	// 以及进程内才准确知道的 failed 终态。
+	svc.SetSubagentInstanceSource(subagentInstanceAdapter{mgr: r.SubagentMgr})
+}
+
+// subagentInstanceAdapter 把 subagent.Manager 的实例快照翻译成服务层类型。
+//
+// 为什么不直接让 service 依赖 core/subagent：服务层只需要「有哪些、什么状态」，
+// 让它认识子智能体的执行细节会让 CLI 与测试被迫构造一个真实 Manager。
+type subagentInstanceAdapter struct {
+	mgr *subagent.Manager
+}
+
+// ListSubagentInstances 实现 service.SubagentInstanceSource。
+func (a subagentInstanceAdapter) ListSubagentInstances() []service.LiveSubagentInstance {
+	if a.mgr == nil {
+		return nil
+	}
+	instances := a.mgr.ListLiveInstances()
+	out := make([]service.LiveSubagentInstance, 0, len(instances))
+	for _, inst := range instances {
+		out = append(out, service.LiveSubagentInstance{
+			AgentID:          inst.AgentID,
+			SubagentType:     inst.SubagentType,
+			Title:            inst.Title,
+			Status:           inst.Status,
+			Summary:          inst.Summary,
+			StartedAt:        inst.StartedAt,
+			ParentSessionID:  inst.ParentSessionID,
+			ParentToolCallID: inst.ParentToolCallID,
+			SessionID:        inst.SessionID,
+		})
+	}
+	return out
 }
 
 // StartAutomation 启动调度循环（在手/CLI/Web 宿主装配完成后调用）。

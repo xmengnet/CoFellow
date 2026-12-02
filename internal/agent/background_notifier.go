@@ -19,3 +19,13 @@ func (c compositeBackgroundNotifier) DrainBackgroundNotifications(sessionID, wor
 	}
 	return out
 }
+
+// HasPendingBackgroundNotifications 报告任一来源是否还有未投递的通知。
+func (c compositeBackgroundNotifier) HasPendingBackgroundNotifications(sessionID string) bool {
+	for _, n := range c {
+		if n != nil && n.HasPendingBackgroundNotifications(sessionID) {
+			return true
+		}
+	}
+	return false
+}

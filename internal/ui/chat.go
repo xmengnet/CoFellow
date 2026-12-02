@@ -37,6 +37,7 @@ import (
 	"zcode-go/internal/remotehost"
 	"zcode-go/internal/session"
 	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/bash"
 	"zcode-go/internal/tools/search"
 	"zcode-go/internal/ui/components"
 )
@@ -295,9 +296,12 @@ type ChatApp struct {
 	// RunNextOffPeak 由宿主注入：手动消费队首闲时任务（真实执行在 Runtime）。
 	// UI 不直接持有 Runtime，避免反向依赖。
 	RunNextOffPeak     func(ctx context.Context) (*automation.OffPeakTask, error)
-	Artifacts          []*components.ArtifactItem
+	// BackgroundTasks 由宿主注入（Runtime.Background）：状态胶囊行据此展示
+	// 运行中的后台 bash 任务（对齐原版「活跃」胶囊）。nil 时只显示子代理。
+	BackgroundTasks *bash.BackgroundManager
+	Artifacts       []*components.ArtifactItem
 	SelectedArtifactID string
-	ActiveTab          int // 0: 💬 Chat, 1: 📑 Changes & Files, 2: ⏱ Automations
+	ActiveTab          int // 0: 💬 Chat, 1: ⏱ Automations, 2: 🧩 Plugins（原「文件与变更」Tab 已并入状态胶囊与侧栏 Review）
 	SelectedAnswers    map[string]string
 	// QuestionCustomAnswers 是澄清提问的手输答案（题面 → 文本）。
 	// 与 SelectedAnswers 分开存：单选题里「输入」会清掉已选选项，两者互斥但不互相覆盖。
@@ -411,11 +415,16 @@ type ChatApp struct {
 	// 默认关闭：Web/CLI/Bot 不经过 ChatApp，测试与无头场景也不应发起额外模型请求。
 	TitleGenerationEnabled bool
 
-	// 顶栏右侧三大抽屉/面板控制状态（对齐图二、三、四、五）
-	DetailsOpen           bool    // 按钮一：线程/任务详情浮层开关（图三 Toggle thread details）
-	DetailsAutoSuppressed bool    // 本轮用户手动收起过详情浮层：TodoWrite 不再自动展开
+	// 顶栏右侧抽屉/面板控制状态（对齐图二、四、五）。
+	// 任务详情浮层已移除：改为 composer 上方常驻状态胶囊行（composer_status.go）。
 	TerminalDrawerOpen    bool    // 按钮二：底部终端抽屉开关（图四 Toggle terminal drawer）
 	TerminalDrawerHeight  float32 // 底部终端抽屉高度（默认见 defaultTerminalDrawerHeight）
+
+	// 三枚状态胶囊的展开态（composer_status.go）。同一时刻最多展开一个，
+	// 由 toggleStatusCapsule 互斥保证；详情浮层用 PopoverBase，点外部/Escape 自动收起。
+	StatusTodoOpen     bool
+	StatusFilesOpen    bool
+	StatusActivityOpen bool
 
 	// 终端抽屉拖拽的瞬时状态（与侧栏同一套越界记账）。
 	terminalDragging  bool
@@ -1315,23 +1324,15 @@ func (app *ChatApp) View(c *ui.Context) {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(minColWidth).FillHeight().
 				Background(tk.BgContainer).Children(func() {
 				content := func() {
-					if app.ActiveTab == 3 {
-						// Tab 3: 插件市场主视图（自包含 48px 面包屑与 896px 限宽）
+					if app.ActiveTab == 2 {
+						// Tab 2: 插件市场主视图（自包含 48px 面包屑与 896px 限宽）
 						app.renderPluginStoreMainView(c)
 						return
 					}
 
 					switch app.ActiveTab {
 					case 1:
-						// 兼容全屏代码变更与产物查看器。
-						// Markdown 主题与会话正文同源（markdownOptions 已按外观设置装配），
-						// 不再用固定的深色 Markdown 调色板。
-						components.ArtifactViewer(c, app.Artifacts, app.SelectedArtifactID, func(id string) {
-							app.SelectedArtifactID = id
-						}, app.markdownOptions(c).Theme)
-
-					case 2:
-						// Tab 2: 自动化主视图（列表 / 编辑 / 运行历史三态）。
+						// Tab 1: 自动化主视图（列表 / 编辑 / 运行历史三态）。
 						app.renderAutomationMainView(c)
 
 					default:
