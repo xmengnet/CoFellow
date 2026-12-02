@@ -1,0 +1,486 @@
+// 过程渲染项：分组头、单条工具摘要、思考行。
+//
+// 对齐原版 ZCode 4.0 的三级结构（docs/ui/conversation-work-hierarchy-spec.md）：
+//   - WorkGroup：组头「已执行 N 命令」，展开后组内单行摘要 + 左侧导线 + 限高滚动；
+//   - ToolSummaryRow：单行「已执行 <标题>」，展开看命令/参数/输出；
+//   - ReasoningRow：单行「思考」，展开看正文。
+//
+// 收起态不挂载详情：长历史里几十条工具的输出文本不应该参与布局。
+
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import { useMemo, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Brain,
+  ChevronDown,
+  Copy,
+  FileText,
+  ListTodo,
+  Pencil,
+  Search,
+  Terminal,
+} from 'lucide-react-native';
+
+import { ArtifactStrip } from './artifact-strip';
+import { bashInfo, bashLines, isBashTool } from './bash';
+import { diffStats, isUnifiedDiffText } from './diff';
+import { DiffView } from './diff-view';
+import type { ToolView } from './history';
+import {
+  formatGroupStatistics,
+  groupIconCategory,
+  toolActionLabel,
+  toolCategory,
+  toolTitle,
+  type WorkCategory,
+  type WorkEntry,
+} from './work-groups';
+import type { Theme } from '../ui/theme';
+
+const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
+/** 组内最大高度：约 16 行摘要，超出后组内滚动，不撑长整页。 */
+const GROUP_MAX_HEIGHT = 360;
+
+function CategoryIcon({
+  category,
+  color,
+  size = 14,
+}: {
+  category: WorkCategory | 'reasoning';
+  color: string;
+  size?: number;
+}) {
+  switch (category) {
+    case 'explore':
+      return <Search color={color} size={size} />;
+    case 'run':
+      return <Terminal color={color} size={size} />;
+    case 'change':
+      return <Pencil color={color} size={size} />;
+    case 'session':
+      return <ListTodo color={color} size={size} />;
+    default:
+      return <Brain color={color} size={size} />;
+  }
+}
+
+/** WorkGroup 是「已执行 N 命令」组头 + 组内单行摘要。 */
+export function WorkGroup({
+  entries,
+  theme,
+  sessionId,
+  onPreviewImage,
+  onOpenFile,
+  running = false,
+}: {
+  entries: WorkEntry[];
+  theme: Theme;
+  sessionId: string;
+  onPreviewImage: (uri: string, title: string) => void;
+  onOpenFile: (path: string, tab?: 'file' | 'diff') => void;
+  /** 该组是整轮尾组且轮仍在运行：收起时组头显示最后一条活动项，而不是统计。 */
+  running?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const statistics = useMemo(() => formatGroupStatistics(entries), [entries]);
+  const category = useMemo(() => groupIconCategory(entries), [entries]);
+  // 运行中收起时显示「执行中 <标题>」：统计数字会随每条命令跳动，
+  // 用户更关心「现在在跑什么」。结构闭合后回到统计文案（与原版一致）。
+  const active = entries[entries.length - 1];
+  const activeLabel =
+    active?.part.kind === 'tool'
+      ? `${toolActionLabel(active.part.tool)} ${toolTitle(active.part.tool)}`
+      : active?.part.kind === 'reasoning'
+        ? '正在思考'
+        : statistics;
+  const headLabel = running && !open ? activeLabel : statistics;
+
+  return (
+    <View style={styles.group}>
+      <Pressable
+        accessibilityLabel={headLabel}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={styles.groupHead}
+      >
+        <CategoryIcon category={category} color={theme.textTertiary} />
+        <Text numberOfLines={1} style={[styles.groupTitle, { color: theme.textSecondary }]}>
+          {headLabel}
+        </Text>
+        <ChevronDown
+          color={theme.textTertiary}
+          size={14}
+          style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+        />
+      </Pressable>
+      {open ? (
+        <ScrollView
+          nestedScrollEnabled
+          showsVerticalScrollIndicator={false}
+          style={[styles.groupBody, { borderLeftColor: theme.border }]}
+          contentContainerStyle={styles.groupBodyContent}
+        >
+          {entries.map((entry, entryIndex) =>
+            entry.part.kind === 'reasoning' ? (
+              <ReasoningRow
+                key={`r${entry.index}`}
+                text={entry.part.text}
+                theme={theme}
+                streaming={running && entryIndex === entries.length - 1}
+                durationMs={entry.part.durationMs}
+              />
+            ) : entry.part.kind === 'tool' ? (
+              <ToolSummaryRow
+                key={`t${entry.index}`}
+                tool={entry.part.tool}
+                theme={theme}
+                sessionId={sessionId}
+                onPreviewImage={onPreviewImage}
+                onOpenFile={onOpenFile}
+              />
+            ) : null,
+          )}
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+/** ReasoningRow 是单行「思考」，展开看正文。 */
+export function ReasoningRow({
+  text,
+  theme,
+  streaming = false,
+  durationMs,
+}: {
+  text: string;
+  theme: Theme;
+  streaming?: boolean;
+  /** 这段思考的耗时；历史消息没有该字段，降级为「持续了几秒」。 */
+  durationMs?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const label = streaming ? '正在思考' : '思考';
+  const durationLabel = streaming
+    ? ''
+    : durationMs == null
+      ? '持续了几秒'
+      : `持续了 ${Math.max(1, Math.round(durationMs / 1000))} 秒`;
+
+  return (
+    <View>
+      <Pressable
+        accessibilityLabel={`${label} ${durationLabel}`.trim()}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={styles.rowHead}
+      >
+        <Brain color={theme.textTertiary} size={13} />
+        <Text style={[styles.rowLabel, { color: theme.textTertiary }]}>{label}</Text>
+        {durationLabel ? (
+          <Text style={[styles.rowDuration, { color: theme.textTertiary }]}>{durationLabel}</Text>
+        ) : null}
+        <ChevronDown
+          color={theme.textTertiary}
+          size={14}
+          style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+        />
+      </Pressable>
+      {open ? (
+        <Text selectable style={[styles.reasoningText, { color: theme.textSecondary }]}>
+          {text}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** ToolSummaryRow 是单行「已执行 <标题>」，展开看详情。 */
+export function ToolSummaryRow({
+  tool,
+  theme,
+  sessionId,
+  onPreviewImage,
+  onOpenFile,
+}: {
+  tool: ToolView;
+  theme: Theme;
+  sessionId: string;
+  onPreviewImage: (uri: string, title: string) => void;
+  onOpenFile: (path: string, tab?: 'file' | 'diff') => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const category = toolCategory(tool.name) ?? 'run';
+  const title = useMemo(() => toolTitle(tool), [tool]);
+  const action = toolActionLabel(tool);
+  const failed = tool.status === 'error' || tool.isError;
+  const running = tool.status === 'running';
+  const actionColor = failed ? theme.error : running ? theme.textTertiary : theme.textTertiary;
+
+  return (
+    <View>
+      <Pressable
+        accessibilityLabel={`${action} ${title}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={styles.rowHead}
+      >
+        <CategoryIcon category={category} color={theme.textTertiary} size={13} />
+        <Text style={[styles.rowLabel, { color: actionColor }]}>{action}</Text>
+        <Text numberOfLines={1} style={[styles.rowTitle, { color: theme.text }]}>
+          {title}
+        </Text>
+        <ChevronDown
+          color={theme.textTertiary}
+          size={14}
+          style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+        />
+      </Pressable>
+      {open ? (
+        <ToolDetail
+          tool={tool}
+          theme={theme}
+          sessionId={sessionId}
+          onPreviewImage={onPreviewImage}
+          onOpenFile={onOpenFile}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** ToolDetail 是展开后的详情：Bash 走命令 + 着色输出，其余走文件/参数/输出。 */
+function ToolDetail({
+  tool,
+  theme,
+  sessionId,
+  onPreviewImage,
+  onOpenFile,
+}: {
+  tool: ToolView;
+  theme: Theme;
+  sessionId: string;
+  onPreviewImage: (uri: string, title: string) => void;
+  onOpenFile: (path: string, tab?: 'file' | 'diff') => void;
+}) {
+  const artifacts = (
+    <ArtifactStrip
+      sessionId={sessionId}
+      callId={tool.callId}
+      artifacts={tool.artifacts}
+      theme={theme}
+      onPreview={onPreviewImage}
+    />
+  );
+
+  if (isBashTool(tool.name, tool.output)) {
+    return (
+      <View style={styles.detail}>
+        <BashDetail tool={tool} theme={theme} />
+        {tool.artifacts?.length ? artifacts : null}
+      </View>
+    );
+  }
+
+  const filePath = toolFilePath(tool.input);
+  const diffOutput = isUnifiedDiffText(tool.output, tool.name) || isFileTool(tool.name);
+  const stats = diffOutput ? diffStats(tool.output) : null;
+
+  return (
+    <View style={styles.detail}>
+      {stats ? (
+        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
+          +{stats.added} −{stats.removed}
+        </Text>
+      ) : null}
+      {filePath ? (
+        <Pressable
+          onPress={() => onOpenFile(filePath, 'file')}
+          style={[styles.fileRow, { borderColor: theme.border }]}
+        >
+          <FileText color={theme.textTertiary} size={13} />
+          <Text numberOfLines={1} style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
+            {filePath}
+          </Text>
+          <Text style={{ color: theme.link, fontSize: 12 }}>查看文件</Text>
+        </Pressable>
+      ) : null}
+      {tool.input ? (
+        <>
+          <Text style={[styles.detailLabel, { color: theme.textTertiary }]}>参数</Text>
+          <ScrollView style={styles.inputScroll} nestedScrollEnabled>
+            <Text selectable style={[styles.monoText, { color: theme.textSecondary }]}>
+              {tool.input}
+            </Text>
+          </ScrollView>
+        </>
+      ) : null}
+      {tool.output ? (
+        <>
+          <Text style={[styles.detailLabel, { color: theme.textTertiary }]}>输出</Text>
+          {diffOutput && isUnifiedDiffText(tool.output, tool.name) ? (
+            <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
+          ) : (
+            <ScrollView style={styles.outputScroll} nestedScrollEnabled>
+              <Text
+                selectable
+                style={[
+                  styles.monoText,
+                  { color: tool.isError ? theme.error : theme.textSecondary },
+                ]}
+              >
+                {tool.output}
+              </Text>
+            </ScrollView>
+          )}
+        </>
+      ) : null}
+      {!tool.input && !tool.output ? (
+        <Text style={[styles.monoText, { color: theme.textTertiary }]}>没有输出</Text>
+      ) : null}
+      {tool.artifacts?.length ? artifacts : null}
+    </View>
+  );
+}
+
+/** BashDetail 是 Bash 展开后的命令与着色输出。 */
+function BashDetail({ tool, theme }: { tool: ToolView; theme: Theme }) {
+  const info = useMemo(() => bashInfo(tool.input), [tool.input]);
+  const lines = useMemo(() => bashLines(tool.output), [tool.output]);
+
+  const copy = () => {
+    if (!tool.output) return;
+    void Clipboard.setStringAsync(tool.output).then(() =>
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+    );
+  };
+
+  return (
+    <View style={styles.bashDetail}>
+      {info.command ? (
+        <Text selectable style={[styles.monoText, { color: theme.text }]}>
+          $ {info.command}
+        </Text>
+      ) : null}
+      {info.cwd ? (
+        <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11, fontFamily: MONO }}>
+          cwd: {info.cwd}
+        </Text>
+      ) : null}
+      <View style={styles.outputHead}>
+        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>输出</Text>
+        <Pressable onPress={copy} hitSlop={8} style={styles.copy}>
+          <Copy color={theme.textTertiary} size={12} />
+          <Text style={{ color: theme.textSecondary, fontSize: 11 }}>复制</Text>
+        </Pressable>
+      </View>
+      {isUnifiedDiffText(tool.output, tool.name) ? (
+        <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
+      ) : lines.length ? (
+        <ScrollView style={styles.outputScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+          {lines.map((line, index) => (
+            <Text
+              key={`${index}:${line.kind}`}
+              selectable
+              style={{
+                fontFamily: MONO,
+                fontSize: 11,
+                lineHeight: 17,
+                color:
+                  line.kind === 'error'
+                    ? theme.error
+                    : line.kind === 'warning'
+                      ? theme.warning
+                      : line.kind === 'command'
+                        ? theme.link
+                        : theme.textSecondary,
+              }}
+            >
+              {line.text || ' '}
+            </Text>
+          ))}
+        </ScrollView>
+      ) : (
+        <Text style={{ color: theme.textTertiary, fontSize: 12 }}>没有输出</Text>
+      )}
+    </View>
+  );
+}
+
+/** isFileTool 判断工具是否以文件为操作对象（用于 diff 展示）。 */
+function isFileTool(name: string): boolean {
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return ['read', 'readfile', 'write', 'writefile', 'edit', 'editfile', 'applypatch'].includes(key);
+}
+
+/** toolFilePath 从工具输入里取文件路径。 */
+function toolFilePath(input: string): string {
+  if (!input) return '';
+  try {
+    const value = JSON.parse(input);
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      for (const key of ['file_path', 'path']) {
+        const candidate = record[key];
+        if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+      }
+    }
+  } catch {
+    // 非 JSON 输入没有可靠路径，交给详情里的参数区展示。
+  }
+  return '';
+}
+
+const styles = StyleSheet.create({
+  group: { gap: 2 },
+  groupHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  groupTitle: { fontSize: 12, flexShrink: 1 },
+  groupBody: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    marginLeft: 6,
+    paddingLeft: 10,
+    maxHeight: GROUP_MAX_HEIGHT,
+  },
+  groupBodyContent: { gap: 2, paddingVertical: 2 },
+  rowHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  rowLabel: { fontSize: 12 },
+  rowDuration: { fontSize: 12, opacity: 0.8 },
+  rowTitle: { fontSize: 13, flex: 1 },
+  reasoningText: { fontSize: 13, lineHeight: 20, paddingVertical: 4, paddingLeft: 19 },
+  detail: {
+    gap: 6,
+    paddingLeft: 19,
+    paddingBottom: 6,
+  },
+  bashDetail: { gap: 6 },
+  detailLabel: { fontSize: 11 },
+  fileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  inputScroll: { maxHeight: 140 },
+  outputScroll: { maxHeight: 320 },
+  monoText: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
+  outputHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  copy: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+});

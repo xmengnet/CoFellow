@@ -5,7 +5,7 @@
 //   2. 重连会重放（react-native-sse 用同一个 fromSeq 重连），同一 (turnId, seq) 必须幂等；
 //   3. 一条助手行内正文/思考/工具卡按真实到达顺序聚合，turn.finished 时结算。
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   emptyStream,
@@ -289,6 +289,74 @@ describe('streamApplyEvent', () => {
     s = streamApplyEvent(s, ev('text.delta', { text: '' }));
     expect(streamRows(s)).toHaveLength(0);
   });
+
+  it('model.step 实时更新上下文水位与分类', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('model.step', {
+        contextTokens: 12000,
+        inputTokens: 12000,
+        breakdown: { messages: 9000, systemPrompt: 3000, total: 12000 },
+      }),
+    );
+    expect(s.liveUsage).toEqual({
+      contextTokens: 12000,
+      breakdown: { messages: 9000, systemPrompt: 3000, total: 12000 },
+    });
+  });
+
+  it('model.step 的零值/畸形字段不覆盖已有水位', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('model.step', { contextTokens: 8000, breakdown: { messages: 8000, total: 8000 } }),
+    );
+    // contextTokens 缺失、breakdown 全零：保留上一步的值。
+    s = streamApplyEvent(s, ev('model.step', { contextTokens: 0, breakdown: { total: 0 } }));
+    expect(s.liveUsage).toEqual({
+      contextTokens: 8000,
+      breakdown: { messages: 8000, total: 8000 },
+    });
+  });
+
+  it('context.compacted 立即回落水位并作废分类', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('model.step', { contextTokens: 90000, breakdown: { messages: 90000, total: 90000 } }),
+    );
+    s = streamApplyEvent(s, ev('context.compacted', { trigger: 'auto', preTokens: 90000, postTokens: 12000 }));
+    expect(s.liveUsage).toEqual({ contextTokens: 12000, breakdown: null });
+  });
+
+  it('blocked 压缩通知（postTokens=0）不动水位', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('model.step', { contextTokens: 50000 }));
+    s = streamApplyEvent(s, ev('context.compacted', { trigger: 'blocked' }));
+    expect(s.liveUsage?.contextTokens).toBe(50000);
+  });
+
+  it('换轮保留水位；同一事件重放幂等', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    const step = ev('model.step', { contextTokens: 7000 });
+    s = streamApplyEvent(s, step);
+    const replay = streamApplyEvent(s, step);
+    expect(replay).toBe(s);
+    // 新一轮第一步 model.step 到来前，圆环继续显示上一轮最后一步。
+    s = streamApplyEvent(s, ev('turn.started', undefined, 't2'));
+    expect(s.liveUsage?.contextTokens).toBe(7000);
+  });
 });
 
 describe('交互结算事件', () => {
@@ -494,5 +562,69 @@ describe('settledCovered', () => {
 
   it('空的流式行（无正文无工具）不因快照而清除', () => {
     expect(settledCovered([user], 1, [{ kind: 'assistant', key: 'k', text: '' }])).toBe(false);
+  });
+});
+
+describe('思考时长', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function reasoningDuration(state: ReturnType<typeof emptyStream>): number | undefined {
+    const part = state.parts.find((candidate) => candidate.kind === 'reasoning');
+    return part?.kind === 'reasoning' ? part.durationMs : undefined;
+  }
+
+  it('正文开始意味着思考结束：结算耗时', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '想' }));
+    vi.advanceTimersByTime(3000);
+    s = streamApplyEvent(s, ev('text.delta', { text: '答' }));
+    expect(reasoningDuration(s)).toBe(3000);
+  });
+
+  it('工具开始意味着思考结束：结算耗时', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '想' }));
+    vi.advanceTimersByTime(1500);
+    s = streamApplyEvent(s, ev('tool.start', { callId: 'c1', name: 'Bash', input: {} }));
+    expect(reasoningDuration(s)).toBe(1500);
+  });
+
+  it('轮末结算最后一段思考', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '想' }));
+    vi.advanceTimersByTime(2000);
+    s = streamApplyEvent(s, ev('turn.finished', { status: 'completed' }));
+    const settled = s.settled.at(-1);
+    const part = settled?.parts?.find((candidate) => candidate.kind === 'reasoning');
+    expect(part?.kind === 'reasoning' ? part.durationMs : undefined).toBe(2000);
+  });
+
+  it('多段思考各自结算，互不覆盖', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '第一段' }));
+    vi.advanceTimersByTime(1000);
+    s = streamApplyEvent(s, ev('tool.start', { callId: 'c1', name: 'Bash', input: {} }));
+    s = streamApplyEvent(s, ev('reasoning.delta', { text: '第二段' }));
+    vi.advanceTimersByTime(4000);
+    s = streamApplyEvent(s, ev('text.delta', { text: '答' }));
+    const durations = s.parts
+      .filter((part) => part.kind === 'reasoning')
+      .map((part) => (part.kind === 'reasoning' ? part.durationMs : undefined));
+    expect(durations).toEqual([1000, 4000]);
   });
 });

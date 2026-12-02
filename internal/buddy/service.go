@@ -198,7 +198,7 @@ func (s *Service) createCanonicalSession(ctx context.Context, p *Profile, home *
 		WorkspacePath: home.Workspace,
 		Title:         p.DisplayName,
 		ProjectID:     projectID,
-		Origin:        "buddy",
+		Channel:       "buddy",
 	})
 	if err != nil {
 		return nil, err
@@ -386,7 +386,7 @@ func (s *Service) Send(ctx context.Context, buddyID, text string) (SendResult, e
 		SessionID:   sess.ID,
 		Content:     types.NewTextContent(text),
 		DisplayText: text,
-		Origin:      "buddy",
+		Channel:     "buddy",
 	})
 	if err != nil {
 		return SendResult{}, err

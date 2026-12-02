@@ -21,12 +21,18 @@ import (
 )
 
 type queueItemPayload struct {
-	Ref         string   `json:"ref"`
-	DisplayText string   `json:"displayText"`
-	Origin      string   `json:"origin,omitempty"`
-	SubmittedAt string   `json:"submittedAt,omitempty"`
-	Held        bool     `json:"held"`
-	Attachments []string `json:"attachments,omitempty"`
+	Ref         string `json:"ref"`
+	DisplayText string `json:"displayText"`
+	// Origin 是**通道**（desktop/web/mobile/…）。键名沿用 `origin` 是为不破坏
+	// 已有客户端契约（mobile/src/api/types.ts 的 QueuedItem.origin），
+	// 语义上它对应内核的 Channel。
+	Origin string `json:"origin,omitempty"`
+	// MessageOrigin 是结构化来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。
+	// 与 Origin 是两个维度：同一通道既可能是用户敲的，也可能是伙伴注入的。
+	MessageOrigin *types.MessageOrigin `json:"messageOrigin,omitempty"`
+	SubmittedAt   string               `json:"submittedAt,omitempty"`
+	Held          bool                 `json:"held"`
+	Attachments   []string             `json:"attachments,omitempty"`
 }
 
 type queuePayload struct {
@@ -38,11 +44,12 @@ func (s *Server) queueItemsPayload(id string) queuePayload {
 	items := []queueItemPayload{}
 	for _, q := range s.service.Queued(id) {
 		item := queueItemPayload{
-			Ref:         q.ClientRef,
-			DisplayText: q.DisplayText,
-			Origin:      q.Origin,
-			Held:        q.Held,
-			Attachments: queueAttachmentNames(q.Content),
+			Ref:           q.ClientRef,
+			DisplayText:   q.DisplayText,
+			Origin:        q.Channel,
+			MessageOrigin: q.Origin,
+			Held:          q.Held,
+			Attachments:   queueAttachmentNames(q.Content),
 		}
 		if !q.SubmittedAt.IsZero() {
 			item.SubmittedAt = q.SubmittedAt.Format(time.RFC3339Nano)

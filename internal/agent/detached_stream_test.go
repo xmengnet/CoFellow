@@ -87,7 +87,7 @@ func TestDetachedTurnDoesNotLeakIntoInteractiveSink(t *testing.T) {
 		SessionID:      detachedSession.ID,
 		Content:        types.NewTextContent(prompt),
 		DisplayText:    prompt,
-		Origin:         "automation",
+		Channel:        "automation",
 		AutomationID:   "auto_test",
 		RunnerOverride: runner,
 	}); err != nil {

@@ -150,6 +150,42 @@ func sortSidebarSessions(metas []session.SessionMeta) {
 	})
 }
 
+// sortSidebarSessionsWithRunning 是侧栏任务行的两层排序（对齐原版
+// compareTaskListItemsWithRunningFirst）：
+//
+//  1. 置顶优先：CoFellow 的置顶是用户显式偏好，原版由更上层处理；
+//  2. 运行中的会话整体置顶，运行层内按创建时间倒序，**禁止用 UpdatedAt 决胜**——
+//     运行中的会话每步工具调用都会刷新 updated_at，按它排会让同一批运行中的
+//     任务互相换位（用户看到的「每次调用工具就改顺序」）；
+//  3. 非运行会话按 UpdatedAt 倒序：最近完成的在前，用户中途给较早的会话发消息
+//     会先进入运行层拍到上面，完成后按新的完成时间回到非运行层。
+//
+// isRunning 为 nil 时退化为纯时间排序，方便测试与无运行态的调用方。
+func sortSidebarSessionsWithRunning(metas []session.SessionMeta, isRunning func(string) bool) {
+	sort.SliceStable(metas, func(i, j int) bool {
+		a, b := metas[i], metas[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		aRunning := isRunning != nil && isRunning(a.ID)
+		bRunning := isRunning != nil && isRunning(b.ID)
+		if aRunning != bRunning {
+			return aRunning
+		}
+		if aRunning {
+			if !a.CreatedAt.Equal(b.CreatedAt) {
+				return a.CreatedAt.After(b.CreatedAt)
+			}
+			// 运行层禁止以 UpdatedAt 决胜；ID 是不会随事件变化的稳定 tie-break。
+			return a.ID > b.ID
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		return a.ID > b.ID
+	})
+}
+
 // buildSearchSnippets 以匹配点为中心截窗，返回最多 searchSnippetLimit 条摘要。
 // 与命中窗口重叠的后续命中被跳过，避免几条摘要几乎一样。
 func buildSearchSnippets(text, query string) []string {
@@ -282,8 +318,9 @@ func PinnedSidebarSessions(metas []session.SessionMeta) []session.SessionMeta {
 }
 
 // GroupSidebarSessions 按 GroupID 分组：有分组的按组名排序，未分组的排在最后。
-// 组内按更新时间倒序；归档与置顶会话都不进分组（置顶由 PinnedSidebarSessions 单独渲染）。
-func GroupSidebarSessions(metas []session.SessionMeta) []SidebarGroup {
+// 组内走两层排序（运行中置顶 + 创建时间稳定 / 非运行按完成时间）；
+// 归档与置顶会话都不进分组（置顶由 PinnedSidebarSessions 单独渲染）。
+func GroupSidebarSessions(metas []session.SessionMeta, isRunning func(string) bool) []SidebarGroup {
 	byKey := make(map[string][]session.SessionMeta)
 	var order []string
 	for _, meta := range metas {
@@ -300,7 +337,7 @@ func GroupSidebarSessions(metas []session.SessionMeta) []SidebarGroup {
 	groups := make([]SidebarGroup, 0, len(order))
 	for _, key := range order {
 		list := byKey[key]
-		sortSidebarSessions(list)
+		sortSidebarSessionsWithRunning(list, isRunning)
 		title := key
 		if title == "" {
 			title = "未分组"

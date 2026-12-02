@@ -649,6 +649,23 @@ func (l *TurnLoop) LastContextBreakdown() ContextBreakdown {
 	return l.lastBreakdown
 }
 
+// emitTurnEvent 向 ctx 里的 TurnSink 发一条轮次事件；子代理轮次静默丢弃。
+//
+// 为什么需要这层守卫：子代理的 childLoop 继承父轮 ctx（含 TurnSink 与
+// 父 turnID），它发出的 model.step / tool.* / turn.* 事件会带着父会话 ID
+// 进父会话事件流。UI 的上下文容量面板改为「每步实时更新」后，这些事件会把
+// 子代理的 token 水位写进主会话面板；调用轨迹也会混入子代理的调用记录。
+// 原版 ZCode 在 product-projection.ts 用 isMainTurn 守卫 contextWindowState，
+// 这里对齐：StreamScope 非空（子代理/内部辅助调用）一律不发。
+// 子代理自己的进度走 subagent.Manager 的 observe 通道（OnToolStart/OnToolEnd
+// 回调与 OnScopedText），不依赖 TurnSink。
+func emitTurnEvent(ctx context.Context, turnID string, kind types.EventKind, payload any) {
+	if types.StreamScope(ctx) != "" {
+		return
+	}
+	types.EmitTurnEventFor(ctx, turnID, kind, payload)
+}
+
 // resetUsage 开始新一轮的用量统计，并确定本轮 turnID。
 //
 // turnID 优先取 ctx 里 seat 注入的值：SubmitResult、事件流与落盘用量必须是同一个
@@ -804,7 +821,7 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 		if err == nil && boundary != nil {
 			l.compactBoundary = boundary
 			l.sessionCtx.resetReplyLanguage()
-			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
 				PostTokens: boundary.PostTokens,
@@ -820,7 +837,7 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 		l.sessionCtx.resetReplyLanguage()
 		if l.compactBoundary != nil {
 			l.compactBoundary.Trigger = "local"
-			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    l.compactBoundary.Trigger,
 				PreTokens:  l.compactBoundary.PreTokens,
 				PostTokens: l.compactBoundary.PostTokens,
@@ -872,7 +889,7 @@ func isContextOverflowError(err error) bool {
 func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history []types.ModelMessage, opts TurnLoopOptions) ([]types.ModelMessage, bool) {
 	l.rapidRefillCount++
 	if l.rapidRefillCount >= 3 && l.toolBatchSinceCompact < 3 {
-		types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+		emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 			Trigger: "blocked",
 		})
 		return nil, false
@@ -901,7 +918,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 			l.compactBoundary = boundary
 			l.toolBatchSinceCompact = 0
 			l.sessionCtx.resetReplyLanguage()
-			types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
 				PostTokens: boundary.PostTokens,
@@ -931,7 +948,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 	}
 	l.toolBatchSinceCompact = 0
 	l.sessionCtx.resetReplyLanguage()
-	types.EmitTurnEventFor(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+	emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 		Trigger:    "reactive",
 		PreTokens:  trim.PreTokens,
 		PostTokens: trim.PostTokens,
@@ -1005,14 +1022,16 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 	} else {
 		loopLog.Info("turn.finished", "Turn finished", fields)
 	}
-	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, payload)
+	emitTurnEvent(ctx, turnID, types.EventTurnFinished, payload)
 }
 
 // recordStep 记录一次模型步骤的用量与归属。
 //
 // 供应商未返回 usage 时按历史估算补齐并标记 Estimated：统计页据此区分
 // 「真实账单数据」与「估算值」，不允许两者混为一档而不标注。
-func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, providerID, modelID string, resp *ModelStepResponse, history []types.ModelMessage) types.StepUsage {
+// breakdown 是与该步同一次请求算出的分类占用，随步骤一起下发，
+// UI 的上下文容量面板才能在 model.step 事件里同步刷新分类占比。
+func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, providerID, modelID string, resp *ModelStepResponse, history []types.ModelMessage, breakdown ContextBreakdown) types.StepUsage {
 	if resp == nil {
 		return types.StepUsage{}
 	}
@@ -1023,6 +1042,7 @@ func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, provider
 		ProviderID:    providerID,
 		ModelID:       modelID,
 		ToolCallCount: len(resp.ToolCalls),
+		Breakdown:     &breakdown,
 	}
 	if usage := resp.Usage; usage != nil && !usage.IsZero() {
 		n := usage.Normalize()
@@ -1181,7 +1201,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}()
 	// 一轮只发一次 started。模型身份用于 adapter 渲染模型胶囊。
 	_, providerID, modelID := l.modelSnapshot()
-	types.EmitTurnEventFor(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{
+	emitTurnEvent(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{
 		ModelID:    modelID,
 		ProviderID: providerID,
 	})
@@ -1253,7 +1273,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			// 已召回的文件名不再计入本轮，避免累积块里出现同一份正文两遍。
 			recalledItems = l.recall.filterNew(recalledItems)
 			l.recall.add(recalledBlock, recalledItems)
-			types.EmitTurnEventFor(ctx, turnID, types.EventMemoryRecalled, types.MemoryRecalledPayload{
+			emitTurnEvent(ctx, turnID, types.EventMemoryRecalled, types.MemoryRecalledPayload{
 				Items: recalledItems,
 			})
 		}
@@ -1629,11 +1649,12 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			return history, fmt.Errorf("%s", reason)
 		}
 		l.recordUsage(resp.Usage)
-		l.setBreakdown(computeContextBreakdown(history, toolDefs, opts, resp.Usage))
-		step := l.recordStep(stepStart, stepDuration, firstToken.duration(stepStart), providerID, modelID, resp, history)
+		breakdown := computeContextBreakdown(history, toolDefs, opts, resp.Usage)
+		l.setBreakdown(breakdown)
+		step := l.recordStep(stepStart, stepDuration, firstToken.duration(stepStart), providerID, modelID, resp, history, breakdown)
 		// 逐次调用结算先于整轮结算发出：调用轨迹在轮次运行中就能显示
 		// IN/OUT、模型与真实耗时，而不是等 turn.finished 才有数字。
-		types.EmitTurnEventFor(ctx, turnID, types.EventModelStep, step)
+		emitTurnEvent(ctx, turnID, types.EventModelStep, step)
 		// 模型请求结算落日志：耗时/首字/用量/重试后成败，排查 400/429 与
 		// 「模型轮次很慢」时不必再临时加 print。
 		loopLog.Info("model.request.completed", "Model request completed", logging.Fields{
@@ -1777,7 +1798,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					Input:  string(c.Input),
 				})
 			}
-			types.EmitTurnEventFor(ctx, turnID, types.EventToolStart, types.ToolStartPayload{
+			emitTurnEvent(ctx, turnID, types.EventToolStart, types.ToolStartPayload{
 				Step:   stepCount,
 				CallID: c.ID,
 				Name:   c.Name,
@@ -1839,7 +1860,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 不会因为任何新的提前返回路径被打破。
 		execResults, schedErr := l.scheduler.ExecuteCallsWith(ctx, turnRegistry, allowedCalls)
 		if len(execResults) != len(allowedCalls) {
-			execResults = fillInterruptedResults(allowedCalls, execResults, schedErr)
+			execResults = fillInterruptedResults(ctx, allowedCalls, execResults, schedErr)
 		}
 		for j, res := range execResults {
 			results[allowedIndex[j]] = res
@@ -2096,7 +2117,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		// 完全没有结算信息的调用（结果切片短于调用列表）按中断处理，
 		// 不能让模型看到一条空正文的 ToolResult。
 		if res.Output == "" && res.Error == nil {
-			res.Output = scheduler.InterruptedOutput
+			res.Output = scheduler.InterruptedOutputWithReason(scheduler.InterruptReason(ctx))
 			res.Error = ErrInterrupted
 		}
 		if res.Output == "" && res.Error != nil {
@@ -2119,7 +2140,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		}
 		// 与 start 同一原则：回调给宿主（子代理卡），事件给这条流的目的地。
 		// 这里必须放在 recordToolResult 之前——事件是旁路能力，不能影响统计。
-		types.EmitTurnEventFor(ctx, turnID, types.EventToolEnd, types.ToolEndPayload{
+		emitTurnEvent(ctx, turnID, types.EventToolEnd, types.ToolEndPayload{
 			Step:       step,
 			CallID:     res.ToolCallID,
 			Name:       res.ToolName,
@@ -2260,16 +2281,21 @@ func interruptedResults(calls []types.ModelToolCall, err error) []scheduler.Exec
 }
 
 // fillInterruptedResults 补齐调度器提前返回时缺失的结果，避免出现悬空 ToolCall。
-func fillInterruptedResults(calls []types.ModelToolCall, results []scheduler.ExecutionResult, err error) []scheduler.ExecutionResult {
+func fillInterruptedResults(ctx context.Context, calls []types.ModelToolCall, results []scheduler.ExecutionResult, err error) []scheduler.ExecutionResult {
 	if len(results) != len(calls) {
 		results = make([]scheduler.ExecutionResult, len(calls))
 	}
+	reason := scheduler.InterruptReason(ctx)
 	for i := range results {
 		if results[i].ToolCallID == "" {
+			output := scheduler.InterruptedOutputWithReason(reason)
+			if err != nil {
+				output = err.Error()
+			}
 			results[i] = scheduler.ExecutionResult{
 				ToolCallID: calls[i].ID,
 				ToolName:   calls[i].Name,
-				Output:     err.Error(),
+				Output:     output,
 				Error:      err,
 			}
 		}

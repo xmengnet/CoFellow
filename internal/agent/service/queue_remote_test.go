@@ -40,7 +40,7 @@ func TestRemoteQueueItemsGetStableClientRef(t *testing.T) {
 	if _, err := svc.Submit(ctx, Submission{
 		SessionID: sess.ID,
 		Content:   types.NewTextContent("first"),
-		Origin:    "web",
+		Channel:   "web",
 	}); err != nil {
 		t.Fatalf("first submit: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestRemoteQueueItemsGetStableClientRef(t *testing.T) {
 		SessionID:   sess.ID,
 		Content:     types.NewTextContent("queued"),
 		DisplayText: "queued",
-		Origin:      "web",
+		Channel:     "web",
 	}); err != nil {
 		t.Fatalf("queued submit: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestRemoteQueueResumeAfterStop(t *testing.T) {
 	if _, err := svc.Submit(ctx, Submission{
 		SessionID: sess.ID,
 		Content:   types.NewTextContent("first"),
-		Origin:    "web",
+		Channel:   "web",
 	}); err != nil {
 		t.Fatalf("first submit: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRemoteQueueResumeAfterStop(t *testing.T) {
 		SessionID:   sess.ID,
 		Content:     types.NewTextContent("queued"),
 		DisplayText: "queued",
-		Origin:      "web",
+		Channel:     "web",
 	}); err != nil {
 		t.Fatalf("queued submit: %v", err)
 	}

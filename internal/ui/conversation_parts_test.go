@@ -242,24 +242,29 @@ func TestFoldUserExpandedShowsProcess(t *testing.T) {
 	if !strings.Contains(joined, "读完了，接下来跑测试") {
 		t.Fatalf("expanded narration missing: %q", texts)
 	}
-	// 工具卡也要出现。
-	if !strings.Contains(joined, "查阅") || !strings.Contains(joined, "终端") {
-		t.Fatalf("expanded tool cards missing: %q", texts)
+	// 思考 + 查阅合并成组：组头统计可见，组内工具默认收起。
+	if !strings.Contains(joined, "已探索 1 项") {
+		t.Fatalf("work group header missing: %q", texts)
+	}
+	// Bash 前后都是正文边界，退化为单条摘要行，直接可见。
+	// 旧调用没有 description，终端卡回退为「终端 + $ 命令」（与原版一致）。
+	if !strings.Contains(joined, "go test") {
+		t.Fatalf("single tool summary missing: %q", texts)
 	}
 }
 
 // 顺序：工具与旁白交错呈现，而不是先全部工具再全部文字。
 //
-// 判定方式：查阅卡 → 旁白 → 终端卡 → 最终答复 的相对位置。
+// 判定方式：工具组头 → 旁白 → 单条 Bash → 最终答复 的相对位置。
 // 旧实现按三段平铺，会得到「查阅、终端、旁白、最终答复」，本条会失败。
 func TestFoldExpandedKeepsInterleavedOrder(t *testing.T) {
 	m := multiStepMessage(true)
 	m.FoldOpen = true
 	texts := renderAssistant(t, m, false)
 
-	readIdx := indexOfText(texts, "查阅")
+	readIdx := indexOfText(texts, "已探索 1 项")
 	narrationIdx := indexOfText(texts, "读完了，接下来跑测试")
-	bashIdx := indexOfText(texts, "终端")
+	bashIdx := indexOfText(texts, "go test")
 	finalIdx := indexOfText(texts, "测试全部通过")
 
 	if readIdx < 0 || narrationIdx < 0 || bashIdx < 0 || finalIdx < 0 {

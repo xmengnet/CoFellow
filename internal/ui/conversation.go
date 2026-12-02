@@ -164,6 +164,12 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 		return
 	}
 
+	// 跨会话消息不走用户气泡：右对齐等于宣称「这是我说的话」。
+	if m.Role == types.RoleUser && m.Origin != nil {
+		app.renderOriginMessageRow(c, tk, m, contentWidth)
+		return
+	}
+
 	if m.Role == types.RoleUser {
 		// 原版 user 气泡：在 contentWidth 消息列内右对齐，rounded-xl 且右上角 2px（rounded-tr-xs）。
 		// 必须设置 Width(contentWidth)，否则外层 Row 的 Spacer 会使未定宽的内部气泡居中坍缩。
@@ -845,6 +851,11 @@ func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
 	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
 		return false
 	}
+	// 伙伴派来 / 任务回报的消息不是用户敲的：改它等于替别人重写请求，
+	// 而且「改完重新生成」对别人的话没有意义（origin spec §5.1 第 4 条）。
+	if m.Origin != nil {
+		return false
+	}
 	return m.Role == types.RoleUser
 }
 
@@ -1020,7 +1031,18 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	}
 
 	tk := theme.TokensOf(c)
-	label, tone := toolStatePresentation(tool.State)
+	// 单条摘要行对齐原版 4.0：「已执行/已探索/已修改 + 标题」。
+	// 标题优先取 description，其次命令/路径/查询；状态由动作词表达，
+	// 不再额外挂一个英文 Tag（Pending/Running/Success 对用户没有信息量）。
+	action := toolActionLabel(tool)
+	title := toolSummaryTitle(tool)
+	actionColor := tk.TextSecondary
+	switch tool.State {
+	case types.ToolStatePending, types.ToolStateRunning:
+		actionColor = tk.TextTertiary
+	case types.ToolStateError:
+		actionColor = tk.ErrorText
+	}
 
 	icon := lucide.Terminal()
 	var toneIcon *ui.SVG
@@ -1055,10 +1077,11 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	summary.Children(func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(iconColor)
-			display.Text(c, tool.ToolName, display.TextProps{FontSize: FontBody, Strong: tool.Expanded, Rows: 1})
-			display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
+			display.Text(c, action, display.TextProps{FontSize: FontBody, Rows: 1}).TextColor(actionColor)
 		})
-		ui.Spacer(c)
+		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
+			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: tool.Expanded, Rows: 1})
+		})
 
 		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).Shrink(0)
 		if tool.Expanded {
@@ -1138,23 +1161,6 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 			}
 		})
 	})
-}
-
-// toolStatePresentation 工具状态 → 徽标文案与配色。
-// 原版：running 用扫光文字，failed/denied/stopped 各有文案；这里映射到 Lobe Tag 的语义色。
-func toolStatePresentation(state types.ToolState) (string, display.TagColor) {
-	switch state {
-	case types.ToolStatePending:
-		return "Pending", display.TagWarning
-	case types.ToolStateRunning:
-		return "Running", display.TagProcessing
-	case types.ToolStateCompleted:
-		return "Success", display.TagSuccess
-	case types.ToolStateError:
-		return "Failed", display.TagError
-	default:
-		return string(state), display.TagGray
-	}
 }
 
 // isDiffOutput 判断输出是否为统一 diff（原版按 tool identity 选择 renderer）。

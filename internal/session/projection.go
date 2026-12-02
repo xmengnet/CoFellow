@@ -10,6 +10,37 @@ import "zcode-go/internal/core/types"
 //  2. 模型只能看到 ProjectActiveContext 的结果；
 //  3. 没有任何压缩时，投影必须与旧行为逐条一致（否则等于静默改历史）。
 
+// OriginWireNotePrefix 是写给模型的来源说明前缀：固定开头让模型一眼把
+// 「宿主补的来源」和用户正文分开（口径同 Cindy 的 `[消息来源]`）。
+const OriginWireNotePrefix = "[消息来源] "
+
+// WithOriginWireNotes 返回一份「模型可见」的历史副本：给带来源的 user 消息
+// 前置一句事实说明，其余消息原样复制。
+//
+// 为什么单独一个函数、而不改 ProjectActiveContext：
+//   - transcript（落盘）必须保留干净正文——用户气泡要显示原文；
+//   - 压缩摘要读的是「模型真正看到的东西」，所以压缩路径仍用纯投影，
+//     由调用方决定要不要带说明（见 origin spec §4.2）；
+//   - UI 只需要估算 token，不应看到这段宿主文案。
+//
+// 返回切片总是新分配，调用方可自由追加而不污染会话记录。
+func WithOriginWireNotes(messages []types.ModelMessage) []types.ModelMessage {
+	if len(messages) == 0 {
+		return messages
+	}
+	out := make([]types.ModelMessage, len(messages))
+	copy(out, messages)
+	for i := range out {
+		note := out[i].Origin.WireNote()
+		if note == "" || out[i].Role != types.RoleUser {
+			continue
+		}
+		// Content 是模型真正读到的那份；DisplayText 保持原样（UI 仍显示原文）。
+		out[i].Content = types.NewTextContent(OriginWireNotePrefix + note + "\n" + out[i].Content.PlainText())
+	}
+	return out
+}
+
 // ProjectActiveContext 返回模型本轮应当看到的历史。
 //
 // 优先级：

@@ -125,8 +125,12 @@ type SessionMeta struct {
 	Pinned       bool      `json:"pinned,omitempty"`
 	Unread       bool      `json:"unread,omitempty"`
 	Archived     bool      `json:"archived,omitempty"`
-	MessageCount int       `json:"messageCount"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	MessageCount int `json:"messageCount"`
+	// CreatedAt 是会话创建时间。侧栏运行层用它做稳定排序：
+	// 运行中的会话每步工具调用都会刷新 UpdatedAt，按 UpdatedAt 排会让
+	// 同一批运行中的任务互相换位。UpdatedAt 仍用于非运行层的「最近完成」排序。
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 
 	ProviderID     string `json:"providerId,omitempty"`
 	ModelID        string `json:"modelId,omitempty"`

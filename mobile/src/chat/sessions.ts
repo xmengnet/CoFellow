@@ -140,8 +140,43 @@ export function buildRows(groups: SessionGroup[], opts: GroupOptions = {}): List
   return rows;
 }
 
+function timeValue(value?: string): number {
+  if (!value) return 0;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+/**
+ * 组内任务行两层排序（对齐原版 compareTaskListItemsWithRunningFirst）：
+ *
+ * 1. 置顶优先：CoFellow 的置顶是用户显式偏好；
+ * 2. 运行中的会话整体置顶，运行层内按创建时间倒序，**禁止用 updatedAt 决胜**——
+ *    运行中的会话每步工具调用都会刷新 updated_at，按它排会让同一批运行中的
+ *    任务互相换位（用户看到的「每次调用工具就改顺序」）；
+ * 3. 非运行会话按 updatedAt 倒序：最近完成的在前。用户中途给较早的会话发消息
+ *    会先进入运行层拍到上面，完成后按新的完成时间回到非运行层。
+ *
+ * 旧桌面不返回 createdAt：运行层退化为保持服务端顺序（stable sort 返回 0），
+ * 不拿 updatedAt 决胜，避免把顺序打乱成 id 倒序。
+ */
 function sortInGroup(list: SessionMeta[]): SessionMeta[] {
-  return [...list].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+  return [...list].sort((a, b) => {
+    const pinnedDelta = Number(!!b.pinned) - Number(!!a.pinned);
+    if (pinnedDelta !== 0) return pinnedDelta;
+    const aRunning = a.running === true;
+    const bRunning = b.running === true;
+    if (aRunning !== bRunning) return aRunning ? -1 : 1;
+    if (aRunning) {
+      const aCreated = timeValue(a.createdAt);
+      const bCreated = timeValue(b.createdAt);
+      if (aCreated !== bCreated) return bCreated - aCreated;
+      if (aCreated === 0) return 0;
+      return b.id.localeCompare(a.id);
+    }
+    const updatedDelta = timeValue(b.updatedAt) - timeValue(a.updatedAt);
+    if (updatedDelta !== 0) return updatedDelta;
+    return b.id.localeCompare(a.id);
+  });
 }
 
 function matches(s: SessionMeta, opts: GroupOptions): boolean {

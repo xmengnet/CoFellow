@@ -97,6 +97,7 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 				ID:          app.nextMsgID,
 				Role:        types.RoleUser,
 				Text:        text,
+				Origin:      m.Origin,
 				Attachments: attachmentsFromContent(m.Content),
 				Done:        true,
 				SourceIndex: i,
@@ -358,6 +359,8 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 		app.LastTotalInputTokens = 0
 		app.LastCachedTokens = 0
 	}
+	// 切会话显示的是落盘的整轮结算：单步缓存口径作废，命中率回到整轮平均。
+	app.clearStepUsageLocked()
 	app.LastBreakdown = breakdownForSession(sess)
 	app.restoreInputLocked()
 	app.restoreAttachmentsLocked()
@@ -608,6 +611,11 @@ func applyTurnExitReason(item *ChatMessageItem, u types.TurnUsageRecord) {
 	}
 	if item.ErrorSummary == "" {
 		item.ErrorSummary = u.ErrorSummary
+	}
+	// 取消来源：落盘的 interruptReason 是排查「没打断却被中断」的唯一线索。
+	// 只在 cancelled 且没有供应商摘要时展示，避免覆盖真实错误信息。
+	if u.Status == types.TurnUsageCancelled && u.InterruptReason != "" && item.ErrorSummary == "" {
+		item.ErrorSummary = "取消来源: " + u.InterruptReason
 	}
 	if item.ErrorDetail == "" {
 		item.ErrorDetail = u.ErrorDetail

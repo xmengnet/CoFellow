@@ -61,6 +61,9 @@ type ChatMessageItem struct {
 	// FoldOpen 是过程折叠区的用户展开态；只有运行中强制展开、忽略此值，
 	// 停止/失败与正常完成一样由用户决定是否展开。
 	FoldOpen bool
+	// WorkGroupOpen 是折叠区内「已执行 N 命令」分组的展开态，key 是组首片段下标。
+	// 与 FoldOpen 同一口径：只是展示态，不持久化；切回会话按默认收起重新开始。
+	WorkGroupOpen map[int]bool
 	// TurnStartedAt / TurnDurationMs 是本轮工时，折叠标题「已工作 N 秒」用。
 	// 不读 TurnLoop 内部计时，避免与用量统计形成第二份事实。
 	TurnStartedAt  time.Time
@@ -103,6 +106,13 @@ type ChatMessageItem struct {
 	// Notice 是对话流里的状态分隔行（目前用于「上下文已压缩」）。
 	// 它不是模型消息，也不写进 Session.Messages：只解释「历史为什么变短了」。
 	Notice string
+	// Origin 是这条 user 消息的结构化来源（伙伴派活 / 委派回报）；
+	// nil 表示本机用户亲手输入。与 types.ModelMessage.Origin 同源，
+	// 只由两条渲染路径从内核复制，不在 UI 侧猜。
+	//
+	// 带来源的消息**不渲染成右对齐用户气泡**，而是左对齐来源卡：用户的话在右、
+	// 别人发来的在左，这是最省认知成本的一条线索（origin spec §5.1）。
+	Origin *types.MessageOrigin
 	// FileChanges 是本轮工具调用产生的文件变更摘要（按路径去重）。
 	// 从本轮 assistant ToolCalls + ToolResult 派生，不持久化；切回历史时按轮重建。
 	FileChanges     []*TurnFileChange
@@ -499,7 +509,14 @@ type ChatApp struct {
 	// BuiltinToolCatalog 返回运行时注册的内置工具元数据列表，供设置页动态展示与反射。
 	BuiltinToolCatalog func() []tools.ToolMetadata
 	// LastPromptTokens 是最近一轮最后一个模型步骤的输入 token 数，用于上下文占用展示。
+	// 运行中由 model.step 事件逐步刷新（单步口径），整轮收尾由 onSubmissionFinished 定稿。
 	LastPromptTokens int
+	// LastStepCachedTokens / LastStepInputTokens 是最近一次模型调用的缓存命中与
+	// 输入（单步口径）。为什么单独存：LastCachedTokens/LastTotalInputTokens 是
+	// 整轮累加口径，收尾后缓存命中率要恢复成整轮平均；运行中则按单步刷新，
+	// 两个口径并存互不覆盖（见 cachedRatio）。
+	LastStepCachedTokens int
+	LastStepInputTokens  int
 	// LastTotalInputTokens 是最近一轮所有步骤累加的总输入 token 数（用于准确计算整轮平均缓存命中率）。
 	LastTotalInputTokens int
 	LastCachedTokens     int
@@ -1796,6 +1813,7 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.LastPromptTokens = 0
 	app.LastTotalInputTokens = 0
 	app.LastCachedTokens = 0
+	app.clearStepUsageLocked()
 	app.LastMetrics = nil
 	app.LastBreakdown = loop.ContextBreakdown{}
 	// 项目内新建任务时继承该项目的执行偏好（模型/档位）；未归类任务沿用全局配置。
@@ -2314,7 +2332,7 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		SessionID:   runSessionID,
 		Content:     content,
 		DisplayText: displayText,
-		Origin:      "desktop",
+		Channel:     "desktop",
 		Delivery:    agentsession.DeliveryQueue,
 		ClientRef:   clientRef,
 	}

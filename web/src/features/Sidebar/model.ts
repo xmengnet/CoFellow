@@ -58,20 +58,43 @@ function sortSessions(sessions: SessionMeta[]): SessionMeta[] {
   return [...sessions].sort((a, b) => timeValue(b.updatedAt) - timeValue(a.updatedAt));
 }
 
+/**
+ * 任务行两层排序（对齐原版 compareTaskListItemsWithRunningFirst）：
+ *
+ * 1. 运行中的会话整体置顶，运行层内按创建时间倒序，**禁止用 updatedAt 决胜**——
+ *    运行中的会话每步工具调用都会刷新 updated_at，按它排会让同一批运行中的
+ *    任务互相换位（用户看到的「每次调用工具就改顺序」）；
+ * 2. 非运行会话按 updatedAt 倒序：最近完成的在前。用户中途给较早的会话发消息
+ *    会先进入运行层拍到上面，完成后按新的完成时间回到非运行层。
+ *
+ * 旧服务端不返回 createdAt：运行层退化为保持原顺序（stable sort 返回 0），
+ * 不拿 updatedAt 决胜，避免把顺序打乱成 id 倒序。
+ */
+function sortSessionsWithRunning(sessions: SessionMeta[]): SessionMeta[] {
+  return [...sessions].sort((a, b) => {
+    const aRunning = a.running === true;
+    const bRunning = b.running === true;
+    if (aRunning !== bRunning) return aRunning ? -1 : 1;
+    if (aRunning) {
+      const aCreated = timeValue(a.createdAt);
+      const bCreated = timeValue(b.createdAt);
+      if (aCreated !== bCreated) return bCreated - aCreated;
+      if (aCreated === 0) return 0;
+      // 运行层禁止以 updatedAt 决胜；id 是不会随事件变化的稳定 tie-break。
+      return b.id.localeCompare(a.id);
+    }
+    const updatedDelta = timeValue(b.updatedAt) - timeValue(a.updatedAt);
+    if (updatedDelta !== 0) return updatedDelta;
+    return b.id.localeCompare(a.id);
+  });
+}
+
 function orphanName(projectId: string, sessions: SessionMeta[]): string {
   const workspacePath = sessions.find((item) => item.workspacePath)?.workspacePath;
   const base = baseName(workspacePath);
   if (base && base !== '.' && base !== '/') return base;
   if (projectId && !projectId.startsWith('proj_')) return projectId;
   return '项目已移除';
-}
-
-function groupLatestTime(group: SidebarGroup): number {
-  const latestSession = group.sessions.reduce(
-    (max, session) => Math.max(max, timeValue(session.updatedAt)),
-    0
-  );
-  return latestSession || timeValue(group.project?.updatedAt);
 }
 
 function buildTimeGroups(sessions: SessionMeta[], now: Date): SidebarGroup[] {
@@ -173,30 +196,28 @@ export function buildSidebarModel(
     orphanGroup.sessions.push(session);
   }
 
+  // 项目分组顺序固定：置顶优先，其余保持 /api/projects 的服务端顺序
+  // （服务端按 sort_order 排，新项目前插）。不能按组内最新会话时间排——
+  // 会话运行中每 10s 检查点落盘都会刷新 updated_at，项目分组会跟着反复跳动。
   const sortedProjectGroups = [...projectGroups.values()]
     .map((group) => ({
       ...group,
-      sessions: sortSessions(group.sessions),
+      sessions: sortSessionsWithRunning(group.sessions),
       count: group.sessions.length,
     }))
     .sort((a, b) => {
       const pinnedDelta = Number(b.project?.pinned ?? false) - Number(a.project?.pinned ?? false);
-      if (pinnedDelta !== 0) return pinnedDelta;
-      // 空项目排在非空项目之后，避免刚创建的项目把活跃项目挤出视野。
-      const emptyDelta = Number(a.sessions.length === 0) - Number(b.sessions.length === 0);
-      if (emptyDelta !== 0) return emptyDelta;
-      const latestDelta = groupLatestTime(b) - groupLatestTime(a);
-      if (latestDelta !== 0) return latestDelta;
-      return a.name.localeCompare(b.name, 'zh-CN');
+      return pinnedDelta;
     });
 
+  // 孤儿项目没有创建时间/服务端顺序可依，按名称固定排序，避免随会话活动跳动。
   const sortedOrphanGroups = [...orphanGroups.values()]
     .map((group) => ({
       ...group,
-      sessions: sortSessions(group.sessions),
+      sessions: sortSessionsWithRunning(group.sessions),
       count: group.sessions.length,
     }))
-    .sort((a, b) => groupLatestTime(b) - groupLatestTime(a));
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
 
   const groups: SidebarGroup[] = [...sortedProjectGroups, ...sortedOrphanGroups];
 
@@ -205,7 +226,7 @@ export function buildSidebarModel(
       id: TASKS_GROUP_ID,
       kind: 'tasks',
       name: '任务',
-      sessions: sortSessions(tasks),
+      sessions: sortSessionsWithRunning(tasks),
       count: tasks.length,
     });
   }

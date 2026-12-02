@@ -25,6 +25,7 @@
 | [builtin-tools-discovery-spec.md](kernel/builtin-tools-discovery-spec.md) | 内置工具发现与元数据 |
 | [tool-search-spec.md](kernel/tool-search-spec.md) | **工具搜索（按需加载）**：常驻/按需判定、ToolSearch、公告与提升、未提升调用拒绝 |
 | [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
+| [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（待实施） |
 
 ## ui/ — 原生自绘 UI
 
@@ -38,6 +39,7 @@
 | [chat-usability-spec.md](ui/chat-usability-spec.md) | P1 聊天可用性：规则、状态所有者、验收场景 |
 | [composer-trigger-rules.md](ui/composer-trigger-rules.md) | Composer `/ @ $ #` 触发边界、分组面板、补全写回与已知限制 |
 | [message-stream-rendering-spec.md](ui/message-stream-rendering-spec.md) | 消息流与有序 parts 渲染 |
+| [conversation-work-hierarchy-spec.md](ui/conversation-work-hierarchy-spec.md) | **对话过程三级折叠**：已工作 → 已执行 N 命令 → 单条摘要（对齐原版 4.0，待实施） |
 | [ui-component-consolidation-spec.md](ui/ui-component-consolidation-spec.md) | 组件收口与复用 |
 | [tool-output-and-diff-review-spec.md](ui/tool-output-and-diff-review-spec.md) | 工具输出与 Diff 审查卡片 |
 | [sidebar-search-filter-spec.md](ui/sidebar-search-filter-spec.md) | 侧栏搜索与视图筛选 |

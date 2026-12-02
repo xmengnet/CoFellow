@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -159,5 +160,29 @@ func TestExecuteCallsKeepsSettledResultsOnCancel(t *testing.T) {
 	}
 	if results[1].ToolCallID != "interrupted" {
 		t.Errorf("interrupted id = %q, want interrupted", results[1].ToolCallID)
+	}
+}
+
+// TestExecuteCallsCancelWithReason 验证带取消来源的 ctx 取消时，
+// 工具输出带上真实来源，而不是固定写「by user」。
+func TestExecuteCallsCancelWithReason(t *testing.T) {
+	reg := tools.NewRegistry()
+	_ = reg.Register(&noopTool{name: "noop"})
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errors.New("mobile-stop"))
+
+	calls := []types.ModelToolCall{
+		{ID: "a", Name: "noop", Input: json.RawMessage(`{}`)},
+	}
+	results, err := NewScheduler(reg, nil).ExecuteCalls(ctx, calls)
+	if err == nil {
+		t.Fatal("cancelled batch must return an error")
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if results[0].Output != "[interrupted: mobile-stop]" {
+		t.Errorf("output = %q, want reason marker", results[0].Output)
 	}
 }

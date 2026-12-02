@@ -10,7 +10,13 @@ export interface SessionMeta {
   unread?: boolean;
   archived?: boolean;
   messageCount: number;
+  /** 会话创建时间：运行层用它做稳定排序，避免工具调用刷新 updatedAt 后换位。 */
+  createdAt?: string;
   updatedAt: string;
+  /** 服务端拼上的实时活动：此刻有轮次在跑。 */
+  running?: boolean;
+  /** 服务端拼上的实时活动：在等用户审批/回答。 */
+  awaitingInteraction?: boolean;
   providerId?: string;
   modelId?: string;
   reasoningLevel?: string;
@@ -72,6 +78,19 @@ export interface ModelMessage {
   // synthetic 标记宿主注入、不是用户真实输入的 user 消息（截图回灌、记忆索引
   // 增量公告等）。它们只给模型看，不能渲染成用户气泡。
   synthetic?: boolean;
+  // origin 是这条 user 消息的结构化来源（伙伴派活 / 委派回报）；
+  // 缺席表示本机用户亲手输入。带来源的消息不渲染成右对齐气泡
+  // （见 docs/kernel/cross-session-message-origin-spec.md §5.3）。
+  origin?: MessageOrigin;
+}
+
+/** 跨会话消息来源，与 Go 侧 types.MessageOrigin 同形。 */
+export interface MessageOrigin {
+  kind: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  buddyId?: string;
+  buddyName?: string;
 }
 
 export interface ToolStepItem {

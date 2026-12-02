@@ -148,7 +148,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		sess, err := s.service.CreateSession(r.Context(), service.CreateSessionRequest{
 			WorkspacePath: ws,
 			Title:         title,
-			Origin:        "web",
+			Channel:       "web",
 			ProjectID:     cleanProjID,
 			DisplayText:   title,
 		})
@@ -429,7 +429,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		SessionID:      id,
 		Content:        content,
 		DisplayText:    displayText,
-		Origin:         "web",
+		Channel:        "web",
 		Delivery:       agentsession.DeliveryQueue,
 		IdempotencyKey: req.IdempotencyKey,
 		ClientRef:      req.ClientRef,

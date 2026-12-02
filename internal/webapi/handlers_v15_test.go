@@ -26,7 +26,7 @@ func TestWebServer_TruncateAndSearch(t *testing.T) {
 	sessA, err := server.service.CreateSession(t.Context(), service.CreateSessionRequest{
 		WorkspacePath: server.cfg.WorkspacePath,
 		Title:         "重构登录弹窗",
-		Origin:        "web",
+		Channel:       "web",
 	})
 	if err != nil {
 		t.Fatalf("CreateSession A: %v", err)
@@ -34,7 +34,7 @@ func TestWebServer_TruncateAndSearch(t *testing.T) {
 	sessB, err := server.service.CreateSession(t.Context(), service.CreateSessionRequest{
 		WorkspacePath: server.cfg.WorkspacePath,
 		Title:         "无关标题",
-		Origin:        "web",
+		Channel:       "web",
 	})
 	if err != nil {
 		t.Fatalf("CreateSession B: %v", err)

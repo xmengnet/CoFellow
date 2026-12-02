@@ -1453,6 +1453,10 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 		p := project
 		isExpanded := app.IsProjectExpanded(p.ID)
 		pSessions := projectSessions[p.ID]
+		// 项目内任务行走两层排序：运行中置顶且按创建时间稳定，非运行按完成时间。
+		// 不能直接用服务端的 updated_at 顺序——运行中的会话每步工具调用都会刷新它，
+		// 同一批任务会在项目里反复换位。
+		sortSidebarSessionsWithRunning(pSessions, app.isSessionRunningLocked)
 
 		// 项目文件夹行（对齐原版：悬停操作与右键上下文菜单）
 		row := ui.Row(c).FillWidth().Height(28).Padding(0, 6).Radius(tk.BorderRadiusSM).

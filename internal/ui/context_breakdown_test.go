@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
+	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	sessionstore "zcode-go/internal/session"
 )
@@ -53,6 +56,39 @@ func TestBreakdownSurvivesSessionSwitch(t *testing.T) {
 	}
 	if b.Messages != 8000 || b.SystemPrompt != 1200 || b.SystemTools != 3000 {
 		t.Errorf("落盘的分类数值没有被恢复: %+v", b)
+	}
+}
+
+// TestContextUsagePanelRenderDoesNotMutateBreakdown 守卫「View 无副作用」。
+//
+// 旧会话的分类之和可能超过真实 Total，展示前必须归一；但归一结果只能在本帧
+// 局部持有。旧实现把 Normalize() 写回 app.LastBreakdown，于是渲染线程会与
+// 后台收尾协程（onSubmissionFinished）并发写同一字段（-race 实测），
+// 也会把展示口径污染成下一次请求的事实来源。
+func TestContextUsagePanelRenderDoesNotMutateBreakdown(t *testing.T) {
+	app := newQueuePanelTestApp(t)
+	// 分类之和 30000 > Total 12000：触发 Normalize 的等比缩放分支。
+	app.LastBreakdown = loop.ContextBreakdown{
+		Messages:     20000,
+		SystemPrompt: 4000,
+		SystemTools:  4000,
+		Skills:       2000,
+		Total:        12000,
+	}
+	app.CurrentContextWindow = 200000
+	before := app.LastBreakdown
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	app.ContextMenuOpen = true // 展开弹层，让分段条与分类行也参与渲染
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("上下文容量") {
+		t.Fatalf("上下文容量面板未渲染，守卫失去意义; texts=%v", tt.Texts())
+	}
+	if app.LastBreakdown != before {
+		t.Fatalf("渲染上下文容量面板改写了应用状态: before=%+v after=%+v", before, app.LastBreakdown)
 	}
 }
 

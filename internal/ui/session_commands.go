@@ -41,6 +41,7 @@ func (app *ChatApp) ClearCurrentSession() {
 	app.Messages = nil
 	app.LastPromptTokens = 0
 	app.LastBreakdown = types.ContextBreakdown{}
+	app.clearStepUsageLocked()
 	app.resetTurnMachineLocked()
 	app.StatusMessage = "已清空当前会话上下文"
 	app.mu.Unlock()
@@ -102,6 +103,8 @@ func (app *ChatApp) CompactCurrentSession() {
 				app.LastPromptTokens = res.PostTokens
 				// 分类占用按旧上下文算的，压缩后立即作废；下一轮重新采集。
 				app.LastBreakdown = types.ContextBreakdown{}
+				// 压缩前后水位不可比：单步缓存口径一并作废（与事件路径同语义）。
+				app.clearStepUsageLocked()
 			}
 			app.StatusMessage = "上下文已压缩"
 			app.toast(feedback.ToastSuccess, "上下文已压缩",

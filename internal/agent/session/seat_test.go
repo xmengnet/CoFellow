@@ -23,7 +23,7 @@ func newSubmission(sessionID string) Submission {
 		SessionID:   sessionID,
 		Content:     types.NewTextContent("hi"),
 		DisplayText: "hi",
-		Origin:      "desktop",
+		Channel:     "desktop",
 		Delivery:    DeliveryQueue,
 	}
 }

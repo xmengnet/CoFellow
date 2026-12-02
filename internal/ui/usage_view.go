@@ -189,12 +189,28 @@ func (app *ChatApp) contextUsage() (used, window int, pct float64) {
 }
 
 // cachedRatio 返回最近一轮的缓存命中率；没有缓存用量时返回 -1。
+//
+// 双口径：轮次运行中按单步刷新（LastStep*，随 model.step 事件更新）；
+// 整轮收尾后按整轮平均（LastMetrics 或 LastTotalInputTokens+LastCachedTokens）。
+// 判定依据：LastStepInputTokens 只在 step 事件里写入，收尾时被清零——
+// 非零即「运行中刚收到过 step」，单步口径优先。
 func (app *ChatApp) cachedRatio() float64 {
+	// 运行中：单步口径（该步 cached / 该步 input）。
+	if app.LastStepInputTokens > 0 {
+		if app.LastStepCachedTokens <= 0 {
+			return -1
+		}
+		ratio := float64(app.LastStepCachedTokens) / float64(app.LastStepInputTokens) * 100
+		if ratio > 100 {
+			ratio = 100
+		}
+		return ratio
+	}
 	// 优先使用内核统一计算的本轮 Metrics（整轮多步总 Cached / 总 Input）
 	if app.LastMetrics != nil && app.LastMetrics.InputTokens > 0 && app.LastMetrics.CachedTokens > 0 {
 		return app.LastMetrics.CacheRate * 100
 	}
-	// 统一统计维度：整轮总 cached 比整轮总 input；无整轮总输入时（如单步测试用例），回退使用 LastPromptTokens
+	// 统一统计维度：整轮总 cached 比整轮总输入；无整轮总输入时（如单步测试用例），回退使用 LastPromptTokens
 	denom := app.LastTotalInputTokens
 	if denom <= 0 {
 		denom = app.LastPromptTokens
@@ -216,10 +232,19 @@ func (app *ChatApp) cachedRatio() float64 {
 // 分类超量。UI 必须用真实总量归一，而不是用分类和自己当分母——后者会把
 // 「消息估算过大」直接显示成接近 100%，与顶部 used/window 自相矛盾。
 func (app *ChatApp) contextBreakdownDenom() int {
-	if app.LastBreakdown.Total > 0 {
-		return app.LastBreakdown.Total
+	return contextBreakdownDenomOf(app.LastBreakdown)
+}
+
+// contextBreakdownDenomOf 是 contextBreakdownDenom 的纯函数形态。
+//
+// 渲染路径用「本帧归一后的局部 breakdown」算分母，不读也不写应用状态：
+// View 里读 app.LastBreakdown 会与后台收尾协程的写入并发（-race 实测），
+// 写回更是把展示口径污染成下一次请求的事实来源。
+func contextBreakdownDenomOf(b loop.ContextBreakdown) int {
+	if b.Total > 0 {
+		return b.Total
 	}
-	if n := app.LastBreakdown.Sum(); n > 0 {
+	if n := b.Sum(); n > 0 {
 		return n
 	}
 	return 0

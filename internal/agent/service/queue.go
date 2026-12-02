@@ -20,9 +20,12 @@ type QueuedSubmission struct {
 	ClientRef    string
 	SessionID    string
 	DisplayText  string
-	Origin       string
-	SubmittedAt  time.Time
-	Content      types.ModelMessageContent
+	// Channel 是输入通道（desktop/web/mobile/…），回答「从哪个入口来的」。
+	Channel string
+	// Origin 是结构化来源；nil 表示本机用户亲手输入。
+	Origin      *types.MessageOrigin
+	SubmittedAt time.Time
+	Content     types.ModelMessageContent
 	// Held 表示该项正被某个 composer 原位编辑冻结。
 	Held bool
 }
@@ -56,6 +59,7 @@ func (s *Service) Queued(sessionID string) []QueuedSubmission {
 			ClientRef:    rec.in.ClientRef,
 			SessionID:    rec.in.SessionID,
 			DisplayText:  rec.in.DisplayText,
+			Channel:      rec.in.Channel,
 			Origin:       rec.in.Origin,
 			SubmittedAt:  in.SubmittedAt,
 			Content:      rec.in.Content,

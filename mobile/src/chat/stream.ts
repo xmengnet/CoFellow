@@ -13,6 +13,7 @@
 import { deltaText, isRecord, payloadString, type TurnEvent } from '../api/events';
 import {
   messageText,
+  type ContextBreakdown,
   type Message,
   type PendingInteraction,
   type PendingKind,
@@ -30,6 +31,29 @@ export interface TurnFailure {
   title?: string;
   message?: string;
   retryable?: boolean;
+}
+
+/**
+ * 运行中的上下文水位（model.step / context.compacted 事件）。
+ *
+ * 为什么放在流式归约里：容量面板要随每次模型调用刷新，而快照只在
+ * turn.finished 后更新。事件归约天然带 (turnId, seq) 去重与重放幂等，
+ * 比页面自己挂一个「最近一条 model.step」的 ref 更不容易在重连后错位。
+ *
+ * 口径与桌面 internal/ui/context_usage_live.go 一致：
+ *   - contextTokens 取该步真实发送的输入 token（= 当前上下文占用）；
+ *   - breakdown 是该步输入分类；压缩后置 null（作废，等下一步重估）。
+ */
+export interface LiveContextUsage {
+  contextTokens: number;
+  /**
+   * 该步输入分类。
+   *   - undefined：尚未收到拆解（旧版桌面的 model.step 不带该字段），
+   *     展示层可回落快照的 lastBreakdown；
+   *   - null：压缩后已作废，不能回落快照（那是压缩前的旧投影）；
+   *   - 对象：该步的真实拆解。
+   */
+  breakdown?: ContextBreakdown | null;
 }
 
 export interface StreamState {
@@ -52,8 +76,20 @@ export interface StreamState {
    * 对账时只丢「快照请求发起前就已经收到」的项。
    */
   pendingSeenAt: Record<string, number>;
+  /**
+   * 当前这段思考的起始时刻（本地毫秒）。思考结束（正文/工具/轮末）时
+   * 结算到对应 reasoning 片段的 durationMs，渲染层据此显示「思考 持续了 N 秒」。
+   * 历史消息没有这个字段，降级为「思考 持续了几秒」。
+   */
+  reasoningStartedAt: number | null;
   /** 最近一轮的失败原因；新一轮开始时清空。 */
   failure: TurnFailure | null;
+  /**
+   * 运行中的上下文水位；跨轮保留（新一轮第一步 model.step 到来前，
+   * 圆环继续显示上一轮最后一步的值，与桌面 LastPromptTokens 语义一致）。
+   * 换会话 / /clear / /compact 时由页面重置。
+   */
+  liveUsage: LiveContextUsage | null;
 }
 
 export function emptyStream(): StreamState {
@@ -65,7 +101,9 @@ export function emptyStream(): StreamState {
     settled: [],
     pending: [],
     pendingSeenAt: {},
+    reasoningStartedAt: null,
     failure: null,
+    liveUsage: null,
   };
 }
 
@@ -155,7 +193,12 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
-        parts: appendDelta(base.parts, { kind: 'text', text }),
+        // 正文开始意味着上一段思考结束：结算耗时，供「思考 持续了 N 秒」。
+        parts: appendDelta(
+          settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
+          { kind: 'text', text },
+        ),
+        reasoningStartedAt: null,
       };
     }
     case 'reasoning.delta': {
@@ -166,6 +209,7 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
+        reasoningStartedAt: base.reasoningStartedAt ?? Date.now(),
         parts: appendDelta(base.parts, { kind: 'reasoning', text }),
       };
     }
@@ -175,15 +219,38 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
-        parts: [...base.parts, { kind: 'tool', tool: toolStart(ev) }],
+        parts: [
+          ...settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
+          { kind: 'tool', tool: toolStart(ev) },
+        ],
+        reasoningStartedAt: null,
       };
     case 'tool.end':
       return { ...base, turnId, lastSeq, phase: 'running', parts: toolEnd(base.parts, ev) };
+    case 'model.step':
+      // 每次模型调用结束即刷新水位：一轮跑几分钟时圆环不再全程不动。
+      return { ...base, turnId, lastSeq, liveUsage: applyStepUsage(base.liveUsage, ev.payload) };
+    case 'context.compacted':
+      // 压缩成功立即回落；blocked（postTokens<=0）表示压缩被拒绝，不动水位。
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        liveUsage: applyCompactionUsage(base.liveUsage, ev.payload),
+      };
     case 'turn.finished':
-      return finishTurn({ ...base, turnId, lastSeq }, failureOf(ev));
+      return finishTurn(
+        {
+          ...base,
+          turnId,
+          lastSeq,
+          parts: settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
+          reasoningStartedAt: null,
+        },
+        failureOf(ev),
+      );
     default:
-      // 其余事件（context.compacted / memory.recalled / subagent / model.step …）
-      // 只推进序号，不进入行模型。
+      // 其余事件（memory.recalled / subagent …）只推进序号，不进入行模型。
       return { ...base, turnId, lastSeq };
   }
 }
@@ -195,12 +262,30 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
 function appendDelta(parts: RowPart[], part: RowPart): RowPart[] {
   const last = parts[parts.length - 1];
   if (last?.kind === 'reasoning' && part.kind === 'reasoning') {
-    return [...parts.slice(0, -1), { kind: 'reasoning', text: last.text + part.text }];
+    // 展开保留 durationMs：思考结束后仍可能收到迟到的增量。
+    return [...parts.slice(0, -1), { ...last, text: last.text + part.text }];
   }
   if (last?.kind === 'text' && part.kind === 'text') {
     return [...parts.slice(0, -1), { kind: 'text', text: last.text + part.text }];
   }
   return [...parts, part];
+}
+
+/**
+ * settleReasoning 给最后一段未结算的思考补上耗时。
+ *
+ * 只在「思考 → 正文/工具/轮末」的边界调用；没有起始时刻（历史行或
+ * 思考还没开始）时原样返回，渲染层降级为「思考 持续了几秒」。
+ */
+function settleReasoning(
+  parts: RowPart[],
+  startedAt: number | null,
+  now: number,
+): RowPart[] {
+  if (startedAt == null) return parts;
+  const last = parts[parts.length - 1];
+  if (last?.kind !== 'reasoning' || last.durationMs != null) return parts;
+  return [...parts.slice(0, -1), { ...last, durationMs: Math.max(0, now - startedAt) }];
 }
 
 /** beginTurn 处理换轮：上一轮漏收 turn.finished 时先把它结算，避免内容混进新行。 */
@@ -214,7 +299,11 @@ function beginTurn(state: StreamState, turnId: string): StreamState {
     settled: carry ? [...state.settled, carry] : state.settled,
     pending: state.pending,
     pendingSeenAt: state.pendingSeenAt,
+    reasoningStartedAt: null,
     failure: null,
+    // 水位跨轮保留：新一轮第一步 model.step 到来前，圆环继续显示上一轮
+    // 最后一步的值，而不是闪回更早的快照记录。
+    liveUsage: state.liveUsage,
   };
 }
 
@@ -256,6 +345,69 @@ export function failureText(failure?: TurnFailure | null): string {
   if (!failure) return '';
   if (failure.status === 'cancelled') return '已停止';
   return failure.message || failure.title || '本轮失败';
+}
+
+/** positiveNumber 读 payload 里的正数字段；缺失/畸形/非正数一律给 0。 */
+function positiveNumber(payload: unknown, key: string): number {
+  if (!isRecord(payload)) return 0;
+  const value = payload[key];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * breakdownOf 解析 model.step 里的输入分类。
+ *
+ * 全零视为「没有可展示的分类」（与 Go 侧 ContextBreakdown.IsZero 一致）：
+ * 返回 null 让调用方保留旧值，避免一帧空拆解把占比条清空。
+ */
+function breakdownOf(payload: unknown): ContextBreakdown | null {
+  if (!isRecord(payload)) return null;
+  const out: ContextBreakdown = {};
+  let sum = 0;
+  for (const key of ['messages', 'systemTools', 'mcpTools', 'skills', 'systemPrompt', 'other'] as const) {
+    const value = positiveNumber(payload, key);
+    if (value <= 0) continue;
+    out[key] = value;
+    sum += value;
+  }
+  if (sum <= 0) return null;
+  const total = positiveNumber(payload, 'total');
+  if (total > 0) out.total = total;
+  return out;
+}
+
+/**
+ * applyStepUsage 把一次模型调用的用量折进水位。
+ *
+ * 与桌面 applyModelStepUsageLocked 同口径：contextTokens<=0（畸形事件）
+ * 不覆盖现有水位；breakdown 缺失/全零时保留旧值（分类是慢变量）。
+ */
+function applyStepUsage(prev: LiveContextUsage | null, payload: unknown): LiveContextUsage | null {
+  if (!isRecord(payload)) return prev;
+  const contextTokens = positiveNumber(payload, 'contextTokens');
+  const breakdown = breakdownOf(payload.breakdown);
+  if (contextTokens <= 0 && !breakdown) return prev;
+  return {
+    contextTokens: contextTokens > 0 ? contextTokens : (prev?.contextTokens ?? 0),
+    // 缺拆解时保留旧值（含 undefined / 压缩后的 null），不凭空造分类。
+    breakdown: breakdown ?? prev?.breakdown,
+  };
+}
+
+/**
+ * applyCompactionUsage 在压缩完成后立即回落水位。
+ *
+ * postTokens<=0 的通知（如 rapid-refill 熔断的 blocked 提示）不动水位：
+ * 那类事件表示「压缩被拒绝」，上下文没有变小。压缩后的分类按压缩前算，
+ * 立即作废，等下一步 model.step 带来新投影。
+ */
+function applyCompactionUsage(
+  prev: LiveContextUsage | null,
+  payload: unknown,
+): LiveContextUsage | null {
+  const postTokens = positiveNumber(payload, 'postTokens');
+  if (postTokens <= 0) return prev;
+  return { contextTokens: postTokens, breakdown: null };
 }
 
 function toolStart(ev: TurnEvent): ToolView {

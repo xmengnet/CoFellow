@@ -25,8 +25,15 @@ type Submission struct {
 	Content types.ModelMessageContent
 	// DisplayText 用于历史与标题回显，可为空（纯附件提交）。
 	DisplayText string
-	// Origin 来源："desktop" | "cli" | "mobile" | "bot:telegram" 等。
-	Origin string
+	// Channel 是输入进来的通道："desktop" | "cli" | "mobile" | "web" |
+	// "bot:telegram" | "automation" | "offpeak" 等。
+	//
+	// 它回答「从哪个入口来的」，与 Origin 回答的「谁发的」是两件事：
+	// 同一通道（desktop）既可能是用户亲手敲的，也可能是伙伴经工具注入的。
+	Channel string
+	// Origin 是本条提交的结构化来源；nil 表示本机用户亲手输入。
+	// 由宿主在调用 Submit 前填写，模型与远端客户端都不能设置。
+	Origin *types.MessageOrigin
 	// Delivery busy 时的投递策略：Queue（排队续发）| StartNow（打断后立即开始）。
 	// 空值按 Queue 处理（桌面/手机默认）。
 	Delivery agentsession.Delivery
@@ -134,7 +141,7 @@ func (s *Service) WakeWithSubagentNotifications(sessionID string) {
 
 	_, err := s.Submit(context.Background(), Submission{
 		SessionID: sessionID,
-		Origin:    "subagent",
+		Channel:   "subagent",
 		Delivery:  agentsession.DeliveryQueue,
 		Synthetic: true,
 	})
@@ -300,6 +307,7 @@ func (s *Service) admit(ctx context.Context, in Submission) (*submissionRecord, 
 		SessionID:   in.SessionID,
 		Content:     in.Content,
 		DisplayText: in.DisplayText,
+		Channel:     in.Channel,
 		Origin:      in.Origin,
 		Delivery:    agentsession.DeliveryQueue,
 		SubmittedAt: time.Now(),
@@ -489,7 +497,7 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	sess := s.loadSession(sessionID)
 	// 远端提交（Web/手机）在真正起跑时应用计划开关；排队期间改开关也以
 	// 起跑时的最新值为准。桌面本机提交由 ChatApp 自己切 PlanCtrl 运行态。
-	if rec.in.Origin == "web" {
+	if rec.in.Channel == "web" {
 		s.applyPlanGate(sessionID, sess)
 	}
 	if sess != nil {
@@ -514,7 +522,11 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 				Content:     content,
 				DisplayText: display,
 				Synthetic:   rec.in.Synthetic,
-				CreatedAt:   time.Now(),
+				// 来源随消息落盘：切会话/重启后仍能区分「谁发的」。
+				// 幂等比较不看它——同一条消息重投时内容相同即同一轮，
+				// 不能因为来源字段差异多铺一条（见 origin spec §3.2）。
+				Origin:    rec.in.Origin,
+				CreatedAt: time.Now(),
 			})
 			if s.deps.Store != nil {
 				_ = s.deps.Store.SaveSession(sess)
@@ -537,6 +549,10 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		// 明确「前面是父对话背景，只回答接下来的新问题」。提醒只进本轮请求，
 		// 不写回 transcript（会话落盘仍是纯用户内容）。
 		activeHistory = sessionstore.ApplySideChatBoundary(sess, activeHistory)
+		// 跨会话来源说明只在模型这一侧前置：落盘正文保持干净，用户气泡显示原文。
+		// 走投影副本而不是改 transcript——否则下一次 SaveSession 会把 [消息来源]
+		// 也写进历史，UI 与后续轮次都会看到那段宿主文案。
+		activeHistory = sessionstore.WithOriginWireNotes(activeHistory)
 	}
 
 	workspacePath := ""
@@ -711,7 +727,7 @@ func (s *Service) Retry(ctx context.Context, sessionID string) (SubmitResult, er
 		SessionID:   sessionID,
 		Content:     last.Content,
 		DisplayText: display,
-		Origin:      "retry",
+		Channel:     "retry",
 		Delivery:    agentsession.DeliveryQueue,
 	})
 }

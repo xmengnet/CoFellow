@@ -19,6 +19,8 @@ export interface SessionMeta {
   unread?: boolean;
   archived?: boolean;
   messageCount: number;
+  /** 会话创建时间：运行层用它做稳定排序，避免工具调用刷新 updatedAt 后换位。 */
+  createdAt?: string;
   updatedAt: string;
   /**
    * running / awaitingInteraction 不是落盘字段，而是列表接口拼上的实时活动
@@ -177,6 +179,20 @@ export interface Message {
   displayText?: string;
   /** 宿主注入、不是用户真实输入的 user 消息（截图回灌、记忆索引公告等）。 */
   synthetic?: boolean;
+  /** 跨会话来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。 */
+  origin?: MessageOrigin;
+}
+
+/**
+ * MessageOrigin 是「这条 user 消息不是我敲的」的结构化来源。
+ * 与 Go 侧 types.MessageOrigin 同形（docs/kernel/cross-session-message-origin-spec.md §2.1）。
+ */
+export interface MessageOrigin {
+  kind: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  buddyId?: string;
+  buddyName?: string;
 }
 
 /**

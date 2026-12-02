@@ -22,7 +22,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
-  Brain,
   ChevronDown,
   Clock,
   Copy,
@@ -45,7 +44,6 @@ import {
   Square,
   Trash2,
   Users,
-  Wrench,
   X,
   Zap,
 } from 'lucide-react-native';
@@ -84,16 +82,15 @@ import {
 import {
   buildHistory,
   formatWorkDuration,
+  originHint,
+  originLabel,
   rowParts,
   type HistoryRow,
   type ToolView,
 } from '../../src/chat/history';
 import { buddyProjectIds, canonicalIds } from '../../src/chat/buddies';
-import { ArtifactStrip } from '../../src/chat/artifact-strip';
-import { BashCard } from '../../src/chat/bash-card';
-import { isBashTool } from '../../src/chat/bash';
-import { diffStats, isUnifiedDiffText } from '../../src/chat/diff';
-import { DiffView } from '../../src/chat/diff-view';
+import { groupWorkParts } from '../../src/chat/work-groups';
+import { ReasoningRow, ToolSummaryRow, WorkGroup } from '../../src/chat/work-items';
 import { FileViewer, type FileViewerTab } from '../../src/chat/file-viewer';
 import { localPathFromHref } from '../../src/chat/file-links';
 import { ImageViewer } from '../../src/chat/image-viewer';
@@ -105,7 +102,12 @@ import { ProjectSheet } from '../../src/chat/project-sheet';
 import { deriveTitle } from '../../src/chat/session-title';
 import { resolveWorkingStart, type WorkingStart } from '../../src/chat/working-start';
 import { formatMessageTime } from '../../src/chat/time';
-import { breakdownRows, formatTokenCount, sessionContextUsage } from '../../src/chat/context-usage';
+import {
+  breakdownRows,
+  contextBreakdown,
+  formatTokenCount,
+  sessionContextUsage,
+} from '../../src/chat/context-usage';
 import {
   currentTurnFileChanges,
   currentTurnSubagents,
@@ -1147,9 +1149,13 @@ export default function ChatScreen() {
   const planEnabled =
     (isDraft ? draftPlanEnabled : snap?.session?.planEnabled) ?? defaultPlanEnabled;
 
-  // 上下文占用：最近一轮最后一步的输入 token / 当前模型窗口。
-  const contextUsage = sessionContextUsage(snap?.session, currentModel?.contextWindow ?? 0);
-  const contextRows = breakdownRows(snap?.session?.lastBreakdown);
+  // 上下文占用：运行中随 model.step 实时更新，空闲时回落快照的最近一轮。
+  const contextUsage = sessionContextUsage(
+    snap?.session,
+    currentModel?.contextWindow ?? 0,
+    stream.liveUsage,
+  );
+  const contextRows = breakdownRows(contextBreakdown(snap?.session, stream.liveUsage));
   const contextBreakdownTotal = contextRows.reduce((sum, row) => sum + row.value, 0);
   const permissionActions: MenuAction[] = [
     {
@@ -1538,11 +1544,14 @@ export default function ChatScreen() {
     setDraftText('');
     setAttachments([]);
     setPending([]);
+    // 流式行与实时水位都属于旧会话：router.replace 复用页面实例时
+    // 不清会把上一个会话的圆环读数带过来。
+    resetStreamState();
     // 工时起点属于旧会话的轮次，换会话必须一并作废。
     eventTurnStart.current = null;
     workingStart.current = null;
     finishMark.current = 0;
-  }, [id]);
+  }, [id, resetStreamState]);
 
   const composerDismissedSignature =
     composerToken != null ? composerSignature(composerToken) : '';
@@ -1715,6 +1724,14 @@ export default function ChatScreen() {
     try {
       const res = await client.compactSession(id);
       resetStreamState();
+      // 压缩后的水位立即生效：快照的 turnUsages 仍是压缩前的记录，
+      // 不写这一笔，圆环会一直显示压缩前的旧占用。
+      if (res.postTokens > 0) {
+        updateStream((prev) => ({
+          ...prev,
+          liveUsage: { contextTokens: res.postTokens, breakdown: null },
+        }));
+      }
       applySnapshot(res.snapshot);
       Alert.alert(
         '上下文已压缩',
@@ -2416,7 +2433,7 @@ export default function ChatScreen() {
           ) : null}
 
           <Text style={{ color: theme.textTertiary, fontSize: 11, lineHeight: 16 }}>
-            「已用」取最近一轮最后一步的输入 token；来源拆分是字符估算，用于判断谁在吃上下文。
+            「已用」随每次模型调用实时更新（取该步真实发送的输入 token）；来源拆分是字符估算，用于判断谁在吃上下文。
           </Text>
         </View>
       </InfoSheet>
@@ -2777,8 +2794,25 @@ function HighlightedPromptText({
   const chatFontSize = usePreferencesStore((s) => s.chatFontSize);
 
   if (row.kind === 'user') {
+    // 跨会话消息（伙伴派活 / 委派回报）左对齐并加一行来源标签：
+    // 右对齐在本页面的语义就是「这是我说的话」，伙伴派来的任务沿用它会被误认
+    // （docs/kernel/cross-session-message-origin-spec.md §5.3 的降级要求）。
+    const fromElsewhere = Boolean(row.origin);
     return (
-      <View style={styles.userRow}>
+      <View style={[styles.userRow, fromElsewhere ? styles.userRowOrigin : null]}>
+        {fromElsewhere ? (
+          <View style={styles.originHead}>
+            <Text
+              style={[styles.originName, { color: theme.text }]}
+              numberOfLines={1}
+            >
+              {originLabel(row.origin)}
+            </Text>
+            <Text style={[styles.originHint, { color: theme.textTertiary }]} numberOfLines={1}>
+              {originHint(row.origin)}
+            </Text>
+          </View>
+        ) : null}
         <View style={[styles.userBubble, { backgroundColor: theme.fillSecondary }]}>
           {row.attachments?.length ? (
             <AttachmentGrid
@@ -2795,17 +2829,22 @@ function HighlightedPromptText({
           ) : null}
         </View>
         {row.sourceIndex != null ? (
-          <View style={[styles.actions, styles.actionsRight]}>
+          <View style={[styles.actions, fromElsewhere ? styles.actionsLeft : styles.actionsRight]}>
             <MessageTime theme={theme} iso={row.createdAt} />
             <ActionButton label="复制" theme={theme} onPress={() => onCopy(row)}>
               <Copy color={theme.textTertiary} size={15} />
             </ActionButton>
-            <ActionButton label="编辑" theme={theme} disabled={busy} onPress={() => onEdit(row)}>
-              <Pencil color={theme.textTertiary} size={15} />
-            </ActionButton>
-            <ActionButton label="删除" theme={theme} disabled={busy} onPress={() => onDelete(row)}>
-              <Trash2 color={theme.textTertiary} size={15} />
-            </ActionButton>
+            {/* 别人的话不能改也不能删：编辑/删除针对的是用户自己的请求。 */}
+            {fromElsewhere ? null : (
+              <>
+                <ActionButton label="编辑" theme={theme} disabled={busy} onPress={() => onEdit(row)}>
+                  <Pencil color={theme.textTertiary} size={15} />
+                </ActionButton>
+                <ActionButton label="删除" theme={theme} disabled={busy} onPress={() => onDelete(row)}>
+                  <Trash2 color={theme.textTertiary} size={15} />
+                </ActionButton>
+              </>
+            )}
           </View>
         ) : null}
       </View>
@@ -2830,6 +2869,9 @@ function HighlightedPromptText({
   const answer = answerPart && answerPart.kind === 'text' ? answerPart.text : '';
 
   const hasProcess = processParts.length > 0;
+  // 三级结构：连续思考/工具合并成「已执行 N 命令」组，正文与子智能体是边界。
+  // 分组是纯函数派生，渲染层只按结果画，不再自己判断哪些工具能合并。
+  const workItems = groupWorkParts(processParts);
   const duration = formatWorkDuration(row.durationMs);
   const liveDuration = formatWorkDuration(liveElapsedMs) || '不到 1 秒';
   const label = row.streaming
@@ -2853,16 +2895,34 @@ function HighlightedPromptText({
       ) : null}
 
       {hasProcess && foldOpen ? (
-        <View style={[styles.foldBody, { borderLeftColor: theme.border }]}>
-          {processParts.map((part, index) =>
-            part.kind === 'reasoning' ? (
-              <ReasoningBlock key={`r${index}`} text={part.text} theme={theme} />
-            ) : part.kind === 'text' ? (
-              <Markdown key={`t${index}`} text={part.text} theme={theme} />
+        <View style={styles.foldBody}>
+          {workItems.map((item, itemIndex) =>
+            item.kind === 'group' ? (
+              <WorkGroup
+                key={item.key}
+                entries={item.entries}
+                theme={theme}
+                sessionId={sessionId}
+                onPreviewImage={onPreviewImage}
+                onOpenFile={onOpenFile}
+                // 只有整轮尾组在运行中才显示实时摘要；前面的组已经闭合。
+                running={Boolean(row.streaming) && itemIndex === workItems.length - 1}
+              />
+            ) : item.entry.part.kind === 'reasoning' ? (
+              <ReasoningRow
+                key={item.key}
+                text={item.entry.part.text}
+                theme={theme}
+                // 只有「流式中且是最后一段」才是正在思考；思考后面出现工具/正文即已结束。
+                streaming={Boolean(row.streaming) && item.entry.index === processParts.length - 1}
+                durationMs={item.entry.part.durationMs}
+              />
+            ) : item.entry.part.kind === 'text' ? (
+              <Markdown key={item.key} text={item.entry.part.text} theme={theme} />
             ) : (
-              <ToolCard
-                key={`tool-${part.tool.callId}`}
-                tool={part.tool}
+              <ToolSummaryRow
+                key={item.key}
+                tool={item.entry.part.tool}
                 theme={theme}
                 sessionId={sessionId}
                 onPreviewImage={onPreviewImage}
@@ -3008,19 +3068,6 @@ function ComposerStatusChip({
   );
 }
 
-/** 思考过程：放在「已工作」折叠区里，不再单独折叠一层。 */
-function ReasoningBlock({ text, theme }: { text: string; theme: Theme }) {
-  return (
-    <View style={{ gap: 4 }}>
-      <View style={styles.reasoningHead}>
-        <Brain color={theme.textTertiary} size={13} />
-        <Text style={{ color: theme.textTertiary, fontSize: 12 }}>思考过程</Text>
-      </View>
-      <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 20 }}>{text}</Text>
-    </View>
-  );
-}
-
 /** MessageImages 是消息里的图片缩略图；点击进入全屏预览。 */
 function MessageImages({
   images,
@@ -3100,155 +3147,6 @@ function AttachmentGrid({
   );
 }
 
-const FILE_TOOL_NAMES = new Set([
-  'edit',
-  'write',
-  'diff',
-  'write_to_file',
-  'create_file',
-  'apply_patch',
-  'patch',
-]);
-
-function isFileTool(name: string): boolean {
-  return FILE_TOOL_NAMES.has((name ?? '').trim().toLowerCase());
-}
-
-/** toolFilePath 从编辑/写入类工具参数里取文件路径。 */
-function toolFilePath(input: string): string {
-  if (!input) return '';
-  try {
-    const parsed = JSON.parse(input);
-    if (!parsed || typeof parsed !== 'object') return '';
-    const obj = parsed as Record<string, unknown>;
-    for (const key of ['file_path', 'filePath', 'path', 'target_file', 'filename']) {
-      const value = obj[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
-    }
-  } catch {
-    // 非 JSON 参数不猜路径。
-  }
-  return '';
-}
-
-/** 通用工具卡：Bash 走专用终端卡，编辑/写入类优先画 Diff。 */
-const ToolCard = memo(function ToolCard({
-  tool,
-  theme,
-  sessionId,
-  onPreviewImage,
-  onOpenFile,
-}: {
-  tool: ToolView;
-  theme: Theme;
-  sessionId: string;
-  onPreviewImage: (uri: string, title: string) => void;
-  onOpenFile: (path: string, tab?: FileViewerTab) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  // 历史消息没有结构化状态，只能按「有没有输出」推断；流式行用事件里的真实状态。
-  const label =
-    tool.status === 'running'
-      ? '运行中'
-      : tool.status === 'error' || tool.isError
-        ? '失败'
-        : tool.status === 'done' || tool.output
-          ? '完成'
-          : '运行中';
-  const statusColor =
-    label === '失败' ? theme.error : label === '完成' ? theme.success : theme.textTertiary;
-  const artifacts = (
-    <ArtifactStrip
-      sessionId={sessionId}
-      callId={tool.callId}
-      artifacts={tool.artifacts}
-      theme={theme}
-      onPreview={onPreviewImage}
-    />
-  );
-
-  if (isBashTool(tool.name, tool.output)) {
-    return (
-      <View style={{ gap: 4 }}>
-        <BashCard tool={tool} theme={theme} />
-        {tool.artifacts?.length ? artifacts : null}
-      </View>
-    );
-  }
-
-  const filePath = toolFilePath(tool.input);
-  const diffOutput = isUnifiedDiffText(tool.output, tool.name) || isFileTool(tool.name);
-  const stats = diffOutput ? diffStats(tool.output) : null;
-
-  return (
-    <View style={[styles.toolCard, { backgroundColor: theme.fillSecondary, borderColor: theme.border }]}>
-      <Pressable style={styles.toolHead} onPress={() => setOpen((v) => !v)}>
-        <Wrench color={theme.textSecondary} size={13} />
-        <Text numberOfLines={1} style={{ color: theme.text, fontSize: 13, fontFamily: MONO, flex: 1 }}>
-          {tool.name}
-        </Text>
-        {stats ? (
-          <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
-            +{stats.added} −{stats.removed}
-          </Text>
-        ) : null}
-        <Text style={{ color: statusColor, fontSize: 12 }}>{label}</Text>
-        <ChevronDown
-          color={theme.textTertiary}
-          size={14}
-          style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}
-        />
-      </Pressable>
-      {tool.artifacts?.length ? <View style={styles.toolArtifacts}>{artifacts}</View> : null}
-      {open ? (
-        <View style={[styles.toolBody, { borderTopColor: theme.border }]}>
-          {filePath ? (
-            <Pressable
-              onPress={() => onOpenFile(filePath, 'file')}
-              style={[styles.toolFileRow, { borderColor: theme.border }]}
-            >
-              <FileText color={theme.textTertiary} size={13} />
-              <Text numberOfLines={1} style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
-                {filePath}
-              </Text>
-              <Text style={{ color: theme.link, fontSize: 12 }}>查看文件</Text>
-            </Pressable>
-          ) : null}
-          {tool.input ? (
-            <>
-              <Text style={styles.toolLabel}>参数</Text>
-              <ScrollView style={styles.toolInputScroll} nestedScrollEnabled>
-                <Text selectable style={[styles.toolText, { color: theme.textSecondary }]}>
-                  {tool.input}
-                </Text>
-              </ScrollView>
-            </>
-          ) : null}
-          {tool.output ? (
-            <>
-              <Text style={styles.toolLabel}>输出</Text>
-              {diffOutput && isUnifiedDiffText(tool.output, tool.name) ? (
-                <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
-              ) : (
-                <ScrollView style={styles.toolOutputScroll} nestedScrollEnabled>
-                  <Text
-                    selectable
-                    style={[styles.toolText, { color: tool.isError ? theme.error : theme.textSecondary }]}
-                  >
-                    {tool.output}
-                  </Text>
-                </ScrollView>
-              )}
-            </>
-          ) : null}
-          {!tool.input && !tool.output ? (
-            <Text style={[styles.toolText, { color: theme.textTertiary }]}>没有输出</Text>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-});
 
 // ── 待处理交互卡（事件或快照提供，答复后立即移除） ───────────────────────────
 
@@ -3674,6 +3572,11 @@ const styles = StyleSheet.create({
   // paddingTop 落在视觉底部（最新消息与输入区之间），paddingBottom 落在顶部。
   listContent: { padding: 16, gap: 14, paddingTop: 24 },
   userRow: { alignItems: 'flex-end' },
+  // 来源行改左对齐：手机屏幕窄，左对齐 + 一行标签已经足够表达「不是我发的」。
+  userRowOrigin: { alignItems: 'flex-start' },
+  originHead: { flexDirection: 'row', alignItems: 'baseline', gap: 6, maxWidth: '86%' },
+  originName: { fontSize: 12, flexShrink: 1 },
+  originHint: { fontSize: 12 },
   userBubble: { maxWidth: '82%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
   messageImages: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
   attachmentGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
@@ -3697,38 +3600,14 @@ const styles = StyleSheet.create({
   },
   messageImageInner: { width: '100%', height: '100%' },
   assistantRow: { gap: 8 },
-  reasoningHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   foldHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  foldBody: {
-    gap: 8,
-    borderLeftWidth: 2,
-    paddingLeft: 10,
-    marginLeft: 2,
-  },
+  foldBody: { gap: 8 },
   // 操作图标贴紧排列（桌面消息栏 Gap 2–4）：间距过大时一排小图标会显得散。
   actions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   actionsLeft: { justifyContent: 'flex-start' },
   actionsRight: { justifyContent: 'flex-end' },
   actionButton: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   actionTime: { fontSize: 12, paddingHorizontal: 4 },
-  toolCard: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  toolHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8 },
-  toolBody: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 4 },
-  toolArtifacts: { paddingHorizontal: 10, paddingBottom: 8 },
-  toolFileRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    marginBottom: 4,
-  },
-  toolInputScroll: { maxHeight: 140 },
-  toolOutputScroll: { maxHeight: 320 },
-  toolLabel: { color: '#8a8a92', fontSize: 11 },
-  toolText: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
   runningBar: {
     flexDirection: 'row',
     alignItems: 'center',

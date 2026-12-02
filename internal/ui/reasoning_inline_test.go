@@ -181,7 +181,12 @@ func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
 	}, 800, 400, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
-	// 1. 初始状态：两张卡片均处于闭合状态，详情文字均未渲染
+	// 1. 初始状态：两段连续思考合并成「思考」组，组内卡片均闭合。
+	//    先展开组，才能看到各段思考的标题行。
+	if err := tt.Click("思考"); err != nil {
+		t.Fatalf("failed to expand reasoning group: %v", err)
+	}
+	tt.Frame()
 	if r1.Open || r2.Open {
 		t.Fatalf("expected both cards collapsed initially; r1=%v, r2=%v", r1.Open, r2.Open)
 	}

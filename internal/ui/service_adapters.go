@@ -80,6 +80,18 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		app.mu.Unlock()
 		return
 	}
+	// 跨会话派活（伙伴在会话 A 里给会话 B 发消息）起跑时，B 的气泡不能落进
+	// 正在显示的 A 的对话流。合成分支此前已有守卫，普通分支没有——
+	// 这正是 origin spec §5.2 记录的那个既有缺陷。
+	//
+	// 判断依据是「有没有真实来源」而不是「通道」：用户自己切到别的会话时，
+	// 本机提交仍要照常进入后台会话的状态（activeAssist 等），只是不画行。
+	//
+	// 守卫只拦「画行」，不拦「登记」：pendingByRef 是收尾时找回展示上下文的
+	// 唯一凭据（onSubmissionFinished 按 ClientRef 查），提前 return 会让后台
+	// 会话的收尾静默丢弃——那才是「任务输出串到伙伴会话」的真正成因。
+	background := sub.Origin != nil && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID)
+
 	pt := app.pendingByRef[sub.ClientRef]
 	if pt == nil {
 		pt = &pendingTurnUI{}
@@ -90,12 +102,41 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 
 	now := time.Now()
 	var userMsg *ChatMessageItem
+	if background {
+		// 不画行，但助手占位必须登记：后台会话的流式增量与收尾都靠它。
+		app.nextMsgID++
+		assistMsg := &ChatMessageItem{
+			ID:            app.nextMsgID,
+			Role:          types.RoleAssistant,
+			Text:          "",
+			Done:          false,
+			SourceIndex:   -1,
+			TurnStartedAt: now,
+		}
+		// 这里已持有 app.mu（setActiveAssistLocked 会再次加锁，直接写 map）。
+		//
+		// 只登记到「会话 → 活跃助手消息」表；**不能**碰 activeAssistMsg。
+		// 后者是「当前显示会话」的快捷访问（chat.go:792 的约定），后台轮次抢走它
+		// 会让渲染层把任务的输出画进伙伴会话——图上「任务结果出现在伙伴对话里」
+		// 就是这么来的。
+		if app.activeAssist == nil {
+			app.activeAssist = make(map[string]*ChatMessageItem)
+		}
+		if sessionID != "" {
+			app.activeAssist[sessionID] = assistMsg
+		}
+		pt.assistMsg = assistMsg
+		// 后台会话的展示状态到此为止：不追行、不滚屏、不改 Thinking 文案。
+		app.mu.Unlock()
+		return
+	}
 	if !sub.Synthetic {
 		app.nextMsgID++
 		userMsg = &ChatMessageItem{
 			ID:          app.nextMsgID,
 			Role:        types.RoleUser,
 			Text:        sub.DisplayText,
+			Origin:      sub.Origin,
 			Attachments: pt.attachments,
 			Done:        true,
 			SourceIndex: -1,
@@ -172,6 +213,14 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		app.mu.Lock()
 		defer app.mu.Unlock()
 
+		// onScreen 表示这一轮就发生在用户正看着的会话里。
+		//
+		// 只有 onScreen 的轮次才能改「当前视图」的全局投影（状态文案、窗口水位、
+		// 指标、ContextWindow）。后台会话（伙伴派活到别的任务、自动化）收尾时
+		// 若照样写这些字段，用户眼前这一轮的水位与状态会被别人的数据覆盖——
+		// 表现就是「明明在等回复，状态却跳成 Ready、数字变成另一场的」。
+		onScreen := app.CurrentSession != nil && app.CurrentSession.ID == sessionID
+
 		// 展示运行态收尾（seat 状态由 service 的 FinishTurnWith 收）。
 		if app.RunningSessionID == sessionID {
 			app.RunningSessionID = ""
@@ -189,8 +238,11 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		assistMsg.Metrics = &metrics
 		// 调用轨迹需要逐步明细；运行中的实时段由 Parts 生成，结束后切到这份结算数据。
 		assistMsg.UsageSteps = append([]types.StepUsage(nil), done.Outcome.Detail.Steps...)
-		app.StatusMessage = "Ready"
+		if onScreen {
+			app.StatusMessage = "Ready"
+		}
 		// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫。
+		// 这是全局缓存，与哪个会话跑完无关。
 		app.SettingsDraft.UsageStats.invalidate()
 
 		// SourceIndex 对齐：系统提示词本轮首次插入时，旧 item 的索引整体 +1。
@@ -299,29 +351,36 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		}
 
 		// 用量快照（错误轮也要记：中断的半轮同样消耗 token）。
-		if tokens := done.Outcome.LastPromptTokens; tokens > 0 {
-			app.LastPromptTokens = tokens
-		} else {
-			// 供应商不返回 usage 时用「模型实际看到的投影」估算兜底；
-			// 不能用完整 transcript，否则压缩后的会话又会被算回超窗。
-			contextHistory := newHistory
-			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID &&
-				len(app.CurrentSession.ActiveContext) > 0 {
-				contextHistory = app.CurrentSession.ActiveContext
+		//
+		// 这些字段是「眼前这一轮」的投影：后台会话（伙伴派活到别的任务、自动化）
+		// 写完会覆盖用户正看着的那一轮，表现就是状态跳成 Ready、水位与指标变成
+		// 另一场的数据。所以只在 onScreen 时写。
+		if onScreen {
+			if tokens := done.Outcome.LastPromptTokens; tokens > 0 {
+				app.LastPromptTokens = tokens
+			} else {
+				// 供应商不返回 usage 时用「模型实际看到的投影」估算兜底；
+				// 不能用完整 transcript，否则压缩后的会话又会被算回超窗。
+				contextHistory := newHistory
+				if len(app.CurrentSession.ActiveContext) > 0 {
+					contextHistory = app.CurrentSession.ActiveContext
+				}
+				app.LastPromptTokens = estimateContextTokens(contextHistory)
 			}
-			app.LastPromptTokens = estimateContextTokens(contextHistory)
-		}
-		app.LastMetrics = &metrics
-		app.LastTotalInputTokens = done.Outcome.Detail.InputTokens
-		app.LastCachedTokens = done.Outcome.Detail.CachedTokens
-		app.LastBreakdown = done.Outcome.Breakdown
-		if app.LastBreakdown.Sum() == 0 {
-			contextHistory := newHistory
-			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID &&
-				len(app.CurrentSession.ActiveContext) > 0 {
-				contextHistory = app.CurrentSession.ActiveContext
+			app.LastMetrics = &metrics
+			// 单步缓存口径只在轮次运行中生效：收尾后命中率回到整轮平均
+			// （LastMetrics / LastTotalInputTokens+LastCachedTokens）。
+			app.clearStepUsageLocked()
+			app.LastTotalInputTokens = done.Outcome.Detail.InputTokens
+			app.LastCachedTokens = done.Outcome.Detail.CachedTokens
+			app.LastBreakdown = done.Outcome.Breakdown
+			if app.LastBreakdown.Sum() == 0 {
+				contextHistory := newHistory
+				if len(app.CurrentSession.ActiveContext) > 0 {
+					contextHistory = app.CurrentSession.ActiveContext
+				}
+				app.LastBreakdown = estimatedBreakdown(contextHistory)
 			}
-			app.LastBreakdown = estimatedBreakdown(contextHistory)
 		}
 
 		// 文件摘要按本轮真实工具调用重建；错误轮也要保留失败前已经完成的改文件操作，

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -137,11 +138,12 @@ func (s *Scheduler) ExecuteCallsWith(ctx context.Context, registry *tools.Regist
 	// interrupted 为所有尚未结算的调用补齐中断结果：已结算的保留原值，
 	// 保证「已成功的调用不会被后来的取消覆盖成失败」。
 	interrupted := func(err error) ([]ExecutionResult, error) {
+		reason := InterruptReason(ctx)
 		for i := range results {
 			if results[i].ToolCallID != "" || results[i].Error != nil {
 				continue
 			}
-			results[i] = interruptedResult(calls[i], err)
+			results[i] = interruptedResult(calls[i], err, reason)
 		}
 		return results, err
 	}
@@ -219,12 +221,37 @@ func (s *Scheduler) ExecuteCallsWith(ctx context.Context, registry *tools.Regist
 // 用显式标记而不是空串：模型读到它才知道调用没执行过，避免自行脑补结果。
 const InterruptedOutput = "[interrupted by user]"
 
+// InterruptedOutputWithReason 返回带取消来源的中断正文。
+//
+// reason 来自 context.Cause（如 "mobile-stop"、"session-dropped"）；
+// 空串或 context.Canceled 时退回固定文案，不伪造来源。
+// 为什么需要：所有取消路径最终都表现为 ctx 被取消，固定写「by user」会让
+// 「没打断却被中断」类问题无法从工具结果里直接看出是谁触发的。
+func InterruptedOutputWithReason(reason string) string {
+	if reason == "" || reason == context.Canceled.Error() {
+		return InterruptedOutput
+	}
+	return "[interrupted: " + reason + "]"
+}
+
+// InterruptReason 从 ctx 提取取消来源；无显式标记时返回空串。
+//
+// 与 executor.go 的落盘口径一致：context.Cause 在无标记取消时返回
+// context.Canceled 本身，排除它，不把「context canceled」伪造成来源。
+func InterruptReason(ctx context.Context) string {
+	cause := context.Cause(ctx)
+	if cause == nil || errors.Is(cause, context.Canceled) {
+		return ""
+	}
+	return cause.Error()
+}
+
 // interruptedResult 为未执行的调用构造一条可读的中断结果。
-func interruptedResult(call types.ModelToolCall, err error) ExecutionResult {
+func interruptedResult(call types.ModelToolCall, err error, reason string) ExecutionResult {
 	return ExecutionResult{
 		ToolCallID: call.ID,
 		ToolName:   call.Name,
-		Output:     InterruptedOutput,
+		Output:     InterruptedOutputWithReason(reason),
 		Error:      err,
 	}
 }
@@ -244,7 +271,7 @@ func (s *Scheduler) runConcurrentBatch(ctx context.Context, batch []executionTas
 			case <-ctx.Done():
 				// 并发批次里也可能是半路被打断：与串行路径保持一致，
 				// 写入可读的中断标记，而不是一条空 Output 的错误结果。
-				results[task.index] = interruptedResult(task.call, ctx.Err())
+				results[task.index] = interruptedResult(task.call, ctx.Err(), InterruptReason(ctx))
 				return
 			}
 

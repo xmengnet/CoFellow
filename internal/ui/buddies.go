@@ -190,7 +190,6 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 			paused := profile.Status == buddy.StatusPaused
 			archived := profile.Status == buddy.StatusArchived
 			selected := currentID != "" && currentID == profile.CanonicalSessionID
-			accent := buddyAccentColor(profile, tk)
 
 			row := ui.Row(c).FillWidth().MinHeight(60).Padding(4, 8).Radius(10).
 				AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer).
@@ -205,10 +204,6 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 			}
 			openedSettings := false
 			row.Children(func() {
-				// 选中竖条用伙伴自己的头像色：暗色主题里比单纯填充更容易定位。
-				if selected {
-					ui.Box(c).Width(3).Height(36).Shrink(0).Radius(2).Background(accent)
-				}
 				app.renderBuddyAvatarSized(c, profile, tk, 40,
 					buddyAvatarState(isRunning, unread, paused || archived), !paused && !archived)
 
@@ -294,7 +289,7 @@ func buddySubtitle(
 	return "开始对话", false
 }
 
-// buddyAccentColor 把 AgentAvatar 的颜色预设映射到主题色，用作选中竖条/光晕。
+// buddyAccentColor 把 AgentAvatar 的颜色预设映射到主题色，用作头像光晕。
 func buddyAccentColor(p *buddy.Profile, tk *theme.Tokens) ui.Color {
 	if _, color, ok := buddy.ParseAgentAvatar(p.Avatar); ok {
 		switch display.AgentColor(color) {

@@ -61,6 +61,13 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		var p types.ContextCompactedPayload
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendCompactionNoticeFor(sessionID, p)
+			// 压缩成功后水位立即回落（对齐原版 :6033）：不能等整轮收尾，
+			// 否则压缩后到收尾前的几分钟里圆环仍显示压缩前的巨大占用。
+			app.dispatchUI(func() {
+				app.mu.Lock()
+				defer app.mu.Unlock()
+				app.applyCompactionUsageLocked(sessionID, p)
+			})
 		}
 	case types.EventMemoryRecalled:
 		var p types.MemoryRecalledPayload
@@ -72,6 +79,13 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		var p types.StepUsage
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendModelStepFor(sessionID, p)
+			// 容量快照同步刷新（对齐原版 ModelComplete 直接写 usedTokens）：
+			// 圆环与分类占比随每次模型调用实时变化，不再等整轮收尾。
+			app.dispatchUI(func() {
+				app.mu.Lock()
+				defer app.mu.Unlock()
+				app.applyModelStepUsageLocked(sessionID, p)
+			})
 		}
 	case types.EventTurnStarted:
 		// 轮次生命周期目前不需要额外渲染：状态文案与运行态由 submitContent 维护。

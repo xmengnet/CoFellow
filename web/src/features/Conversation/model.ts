@@ -1,4 +1,4 @@
-import type { ModelMessage, ToolStepItem } from '../../types';
+import type { MessageOrigin, ModelMessage, ToolStepItem } from '../../types';
 
 export type ChatBlock =
   | { kind: 'reasoning'; id: string; text: string; streaming: boolean }
@@ -13,6 +13,8 @@ export interface UserTurn {
   messageIndex: number;
   text: string;
   images: string[];
+  /** 跨会话来源；缺席表示用户亲手输入。 */
+  origin?: MessageOrigin;
 }
 
 export interface AssistantTurn {
@@ -141,6 +143,7 @@ export function buildTurns(
         // /技能 与插件命令的 content 是展开后的长提示词；displayText 才是用户敲的原文。
         text: message.displayText?.trim() ? message.displayText : parts.text,
         images: parts.images,
+        origin: message.origin,
       });
       return;
     }

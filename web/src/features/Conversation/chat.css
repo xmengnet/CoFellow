@@ -1960,3 +1960,51 @@
   text-align: center;
   line-height: 1.4;
 }
+
+/*
+ * 跨会话消息（伙伴派活 / 委派回报）：改为左对齐并加头部来源标签。
+ *
+ * 右对齐在本页面的语义就是「这是我说的话」。伙伴派来的任务若沿用同一形态，
+ * 用户第一眼会误认成自己发的——左对齐是零成本、跨语言都成立的线索
+ * （docs/kernel/cross-session-message-origin-spec.md §5.3）。
+ */
+.chat-user--origin {
+  justify-content: flex-start;
+}
+
+.chat-user--origin .chat-user__content {
+  align-items: flex-start;
+}
+
+.chat-user--origin .chat-user__bubble {
+  border-top-left-radius: 2px;
+}
+
+.chat-user--origin .chat-user__images {
+  justify-content: flex-start;
+}
+
+.chat-user--origin .chat-message__actions {
+  justify-content: flex-start;
+}
+
+.chat-origin-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chat-origin-head__name {
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-origin-head__hint {
+  flex: none;
+  color: var(--color-text-tertiary);
+}

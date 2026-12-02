@@ -1,10 +1,12 @@
 // 聊天输入框右侧的「上下文」数据。
 //
-// 口径与桌面一致：used 取最近一轮的 ContextTokens（最后一步真正发送的输入
-// token），没有时退回最近一次请求的输入分类 Total；窗口取模型目录里的
-// contextWindow。窗口未知时不做百分比推导，避免伪造占用。
+// 口径与桌面一致：运行中优先用 model.step / context.compacted 事件带来的
+// 实时水位（LiveContextUsage），没有时退回最近一轮的 ContextTokens（最后一步
+// 真正发送的输入 token），再退回最近一次请求的输入分类 Total；窗口取模型
+// 目录里的 contextWindow。窗口未知时不做百分比推导，避免伪造占用。
 
 import type { ContextBreakdown, Session } from '../api/types';
+import type { LiveContextUsage } from './stream';
 
 export interface ContextUsage {
   used: number;
@@ -13,20 +15,47 @@ export interface ContextUsage {
 }
 
 /** sessionContextUsage 计算当前会话的上下文水位。 */
-export function sessionContextUsage(session?: Session | null, window = 0): ContextUsage {
+export function sessionContextUsage(
+  session?: Session | null,
+  window = 0,
+  live?: LiveContextUsage | null,
+): ContextUsage {
   let used = 0;
-  const turns = session?.turnUsages ?? [];
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const value = turns[i]?.contextTokens ?? 0;
-    if (value > 0) {
-      used = value;
-      break;
+  if (live && live.contextTokens > 0) {
+    // 运行中：该步真实发送的输入就是当前上下文占用。
+    used = live.contextTokens;
+  } else {
+    const turns = session?.turnUsages ?? [];
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const value = turns[i]?.contextTokens ?? 0;
+      if (value > 0) {
+        used = value;
+        break;
+      }
     }
+    if (used <= 0) used = session?.lastBreakdown?.total ?? 0;
   }
-  if (used <= 0) used = session?.lastBreakdown?.total ?? 0;
   const cap = window > 0 ? window : 0;
   const pct = cap > 0 ? Math.min(100, (used / cap) * 100) : 0;
   return { used, window: cap, pct };
+}
+
+/**
+ * contextBreakdown 返回当前应展示的输入分类。
+ *
+ * 运行中优先事件里的拆解；压缩后 live.breakdown 为 null 表示「已作废」，
+ * 此时不能回落快照的 lastBreakdown（那是压缩前的旧投影），直接不展示，
+ * 等下一步 model.step 重估。undefined 表示旧版桌面没下发拆解，回落快照。
+ */
+export function contextBreakdown(
+  session?: Session | null,
+  live?: LiveContextUsage | null,
+): ContextBreakdown | null {
+  if (live && live.contextTokens > 0) {
+    if (live.breakdown === undefined) return session?.lastBreakdown ?? null;
+    return live.breakdown;
+  }
+  return session?.lastBreakdown ?? null;
 }
 
 /** formatTokenCount 把 token 数折成 12.3k / 1.2M（只用于展示）。 */

@@ -151,7 +151,7 @@ func TestGroupSidebarSessions(t *testing.T) {
 		searchMeta("e", "置顶任务", now, func(m *session.SessionMeta) { m.Pinned = true }),
 	}
 
-	groups := GroupSidebarSessions(metas)
+	groups := GroupSidebarSessions(metas, nil)
 	if len(groups) != 2 {
 		t.Fatalf("expected two groups (归档/置顶 excluded), got %d", len(groups))
 	}
@@ -224,5 +224,58 @@ func TestNormalizeSidebarView(t *testing.T) {
 		if got := NormalizeSidebarView(raw); got != want {
 			t.Errorf("NormalizeSidebarView(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+// 两层排序：运行中整体置顶，运行层按创建时间稳定（不看 UpdatedAt），
+// 非运行层按完成时间倒序。对齐原版 compareTaskListItemsWithRunningFirst。
+func TestSortSidebarSessionsWithRunning(t *testing.T) {
+	now := time.Now()
+	metas := []session.SessionMeta{
+		searchMeta("done-old", "已完成旧任务", now.Add(-4*time.Hour), nil),
+		searchMeta("done-new", "已完成新任务", now.Add(-time.Hour), nil),
+		// 运行中的旧任务：UpdatedAt 比 done-new 还新（工具调用刚刷新过），
+		// 但它必须留在运行层，而不是按 UpdatedAt 混进非运行层。
+		searchMeta("run-old", "运行中旧任务", now.Add(-30*time.Minute), func(m *session.SessionMeta) {
+			m.CreatedAt = now.Add(-3 * time.Hour)
+		}),
+		searchMeta("run-new", "运行中新任务", now.Add(-10*time.Minute), func(m *session.SessionMeta) {
+			m.CreatedAt = now.Add(-2 * time.Hour)
+		}),
+	}
+	running := map[string]bool{"run-old": true, "run-new": true}
+	sortSidebarSessionsWithRunning(metas, func(id string) bool { return running[id] })
+
+	got := make([]string, len(metas))
+	for i, m := range metas {
+		got[i] = m.ID
+	}
+	want := []string{"run-new", "run-old", "done-new", "done-old"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("two-layer order mismatch: got %v, want %v", got, want)
+	}
+}
+
+// 运行层内 UpdatedAt 变化不能改变顺序：模拟工具调用刷新 updated_at。
+func TestSortSidebarSessionsWithRunning_StableAcrossToolCalls(t *testing.T) {
+	now := time.Now()
+	metas := []session.SessionMeta{
+		searchMeta("a", "任务 A", now.Add(-time.Minute), func(m *session.SessionMeta) {
+			m.CreatedAt = now.Add(-2 * time.Hour)
+		}),
+		searchMeta("b", "任务 B", now.Add(-2*time.Minute), func(m *session.SessionMeta) {
+			m.CreatedAt = now.Add(-time.Hour)
+		}),
+	}
+	running := func(string) bool { return true }
+	sortSidebarSessionsWithRunning(metas, running)
+	if metas[0].ID != "b" || metas[1].ID != "a" {
+		t.Fatalf("running layer must sort by createdAt desc, got %v", []string{metas[0].ID, metas[1].ID})
+	}
+	// 模拟 A 的工具调用刷新 updated_at：顺序必须不变。
+	metas[1].UpdatedAt = now.Add(time.Minute)
+	sortSidebarSessionsWithRunning(metas, running)
+	if metas[0].ID != "b" || metas[1].ID != "a" {
+		t.Fatalf("tool-call updatedAt bump must not reorder running layer, got %v", []string{metas[0].ID, metas[1].ID})
 	}
 }

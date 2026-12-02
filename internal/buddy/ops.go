@@ -39,6 +39,42 @@ const reportRequestSuffix = "\n\n---\n" +
 	"完成后请调用 ReportToBuddy 把结果发回开启本任务的伙伴对话：" +
 	"结论一句话、改了什么（文件/链接）、怎么验证、还剩什么或需要谁拍板。"
 
+// dispatchOrigin 组装「伙伴派活」的消息来源。
+//
+// 来源由宿主盖章，模型改不了：工具入参里没有来源字段（见 tools.go SendToSessionInput）。
+// SessionID 记伙伴主会话，便于 UI 跳回；名字与标题用当前 Profile 快照，
+// 伙伴改名或删除后标签仍可读（docs/kernel/cross-session-message-origin-spec.md §2.1）。
+func (s *Service) dispatchOrigin(ctx context.Context, buddyID string) *types.MessageOrigin {
+	origin := &types.MessageOrigin{Kind: types.OriginKindBuddyDispatch, BuddyID: buddyID}
+	// 取不到身份不是失败：宁可少一个名字，也不能让派活本身失败。
+	if p, err := s.Get(ctx, buddyID); err == nil && p != nil {
+		origin.BuddyName = p.DisplayName
+		origin.SessionTitle = p.DisplayName
+		origin.SessionID = p.CanonicalSessionID
+	}
+	return origin
+}
+
+// reportOrigin 组装「委派任务回报」的消息来源。
+//
+// 回报的发送方是那件任务本身，所以 SessionID/Title 指向任务会话；
+// 伙伴身份保留下来，供伙伴侧标签显示它属于哪位伙伴。
+func (s *Service) reportOrigin(ctx context.Context, buddyID, taskSessionID string) *types.MessageOrigin {
+	origin := &types.MessageOrigin{
+		Kind:      types.OriginKindBuddyReport,
+		SessionID: taskSessionID,
+		BuddyID:   buddyID,
+	}
+	if p, err := s.Get(ctx, buddyID); err == nil && p != nil {
+		origin.BuddyName = p.DisplayName
+	}
+	// 任务会话标题用快照：任务随后可能被改名或归档。
+	if sess, err := s.sessions.LoadSession(taskSessionID); err == nil && sess != nil {
+		origin.SessionTitle = sess.Title
+	}
+	return origin
+}
+
 // SendToSession 实现“发消息 / 开任务”。
 func (s *Service) SendToSession(ctx context.Context, buddyID, defaultWorkspace string, in SendToSessionInput) (SendToSessionResult, error) {
 	message := strings.TrimSpace(in.Message)
@@ -59,7 +95,8 @@ func (s *Service) SendToSession(ctx context.Context, buddyID, defaultWorkspace s
 			SessionID:   target,
 			Content:     types.NewTextContent(message),
 			DisplayText: message,
-			Origin:      "buddy:" + buddyID,
+			Channel:     "buddy:" + buddyID,
+			Origin:      s.dispatchOrigin(ctx, buddyID),
 		})
 		if err != nil {
 			return SendToSessionResult{}, err
@@ -95,7 +132,7 @@ func (s *Service) SendToSession(ctx context.Context, buddyID, defaultWorkspace s
 		WorkspacePath: ws,
 		Title:         title,
 		ProjectID:     projectID,
-		Origin:        "buddy:" + buddyID,
+		Channel:       "buddy:" + buddyID,
 		DisplayText:   message,
 	})
 	if err != nil {
@@ -116,10 +153,12 @@ func (s *Service) SendToSession(ctx context.Context, buddyID, defaultWorkspace s
 	}
 
 	res, err := s.agent.Submit(ctx, agentservice.Submission{
-		SessionID:   sess.ID,
+		SessionID: sess.ID,
+		// Content 带回报要求（模型读），DisplayText 只放原文（UI 与标题读）。
 		Content:     types.NewTextContent(message + reportRequestSuffix),
 		DisplayText: message,
-		Origin:      "buddy:" + buddyID,
+		Channel:     "buddy:" + buddyID,
+		Origin:      s.dispatchOrigin(ctx, buddyID),
 	})
 	if err != nil {
 		return SendToSessionResult{TargetSessionID: sess.ID, Title: title, Created: true, Workspace: ws},
@@ -394,8 +433,10 @@ func (s *Service) Stop(ctx context.Context, sessionID string) error {
 
 // Report 把任务结果发回伙伴主会话。
 //
-// 正文带来源标记；幂等键由「任务 id + 回报内容哈希」生成，同一回报在进程内
-// 重试不会产生两条消息（跨重启的持久幂等在接 IM 前不做）。
+// 正文只放回报原文，**不再**拼 `[来自任务 xxx]`：来源改由 Origin 承载，
+// 写给模型的说明由内核在派发那一刻前置（wire-only，见 origin spec §4.2）。
+// 幂等键由「任务 id + 回报内容哈希」生成，同一回报在进程内重试不会产生
+// 两条消息（跨重启的持久幂等在接 IM 前不做）。
 func (s *Service) Report(ctx context.Context, buddyID, canonicalSessionID, taskSessionID string, in ReportToBuddyInput) error {
 	summary := strings.TrimSpace(in.Summary)
 	if summary == "" {
@@ -407,9 +448,6 @@ func (s *Service) Report(ctx context.Context, buddyID, canonicalSessionID, taskS
 	}
 
 	var b strings.Builder
-	b.WriteString("[来自任务 ")
-	b.WriteString(taskSessionID)
-	b.WriteString("]\n\n")
 	b.WriteString(summary)
 	if len(artifacts) > 0 {
 		b.WriteString("\n\n产物：\n")
@@ -436,7 +474,8 @@ func (s *Service) Report(ctx context.Context, buddyID, canonicalSessionID, taskS
 		SessionID:      canonicalSessionID,
 		Content:        types.NewTextContent(body),
 		DisplayText:    summary,
-		Origin:         "buddy-report",
+		Channel:        "buddy-report",
+		Origin:         s.reportOrigin(ctx, buddyID, taskSessionID),
 		Delivery:       agentsession.DeliveryQueue,
 		IdempotencyKey: "report:" + taskSessionID + ":" + hex.EncodeToString(sum[:8]),
 	})

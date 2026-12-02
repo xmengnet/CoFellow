@@ -18,6 +18,7 @@ import {
   type ContentImage,
   type Message,
   type MessageAttachment,
+  type MessageOrigin,
   type ToolArtifact,
 } from '../api/types';
 
@@ -48,7 +49,15 @@ export interface ToolView {
  * 唯一保留顺序的地方，渲染只按它走。
  */
 export type RowPart =
-  | { kind: 'reasoning'; text: string }
+  | {
+      kind: 'reasoning';
+      text: string;
+      /**
+       * 这段思考的耗时（毫秒）。只有流式行能记录（事件到达时刻）；
+       * 历史消息没有该字段，渲染层降级为「思考 持续了几秒」。
+       */
+      durationMs?: number;
+    }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; tool: ToolView };
 
@@ -72,6 +81,8 @@ export interface HistoryRow {
   images?: ContentImage[];
   /** 用户消息附带的图片/文件（图片带 dataUrl，文件只有名称与类型）。 */
   attachments?: MessageAttachment[];
+  /** 跨会话来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。 */
+  origin?: MessageOrigin;
   /** 运行中插话的临时气泡：不落盘，轮次结束后移除。 */
   steered?: boolean;
   /** 本轮工时（毫秒），来自 assistant 消息的 durationMs。 */
@@ -207,6 +218,7 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
         key: m.id ?? `u${i}`,
         text,
         attachments: attachments.length ? attachments : undefined,
+        origin: m.origin,
         sourceIndex: i,
         createdAt: m.createdAt,
       });
@@ -292,4 +304,25 @@ export function formatWorkDuration(ms?: number): string {
   const total = Math.floor(ms / 1000);
   if (total < 60) return `${total} 秒`;
   return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+}
+
+/**
+ * originLabel 返回来源行的身份文案：伙伴名优先，退回会话标题快照，再退回通用文案。
+ * 与桌面 origin_message.go 的 originCardLabels 同口径。
+ */
+export function originLabel(origin?: MessageOrigin): string {
+  if (!origin) return '';
+  if (origin.kind === 'buddy_report') {
+    const title = origin.sessionTitle?.trim();
+    return title ? `任务「${title}」` : '任务回报';
+  }
+  return origin.buddyName?.trim() || origin.sessionTitle?.trim() || '伙伴派来的任务';
+}
+
+/** originHint 返回来源行的角色词。 */
+export function originHint(origin?: MessageOrigin): string {
+  if (!origin) return '';
+  if (origin.kind === 'buddy_report') return '回报结果';
+  if (origin.kind === 'buddy_dispatch') return '由伙伴派来的任务';
+  return '来自其他会话';
 }

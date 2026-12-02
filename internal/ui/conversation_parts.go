@@ -242,10 +242,81 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 		if m.Failed && !m.Stopped && !app.isLatestAssistantTurn(m) {
 			app.renderFoldedErrorSummary(c, tk, m)
 		}
-		for _, p := range parts {
-			app.renderPart(c, m, p, false)
+		// 三级结构：连续思考/工具合并成「已执行 N 命令」组，正文与子智能体是边界。
+		// 分组是纯函数派生，渲染层只按结果画，不再自己判断哪些工具能合并。
+		for _, item := range groupWorkParts(parts) {
+			if item.Group {
+				app.renderWorkGroup(c, m, item)
+				continue
+			}
+			app.renderPart(c, m, item.Entries[0].Part, false)
 		}
 	})
+}
+
+// renderWorkGroup 渲染「已执行 N 命令」组头与组内单条。
+//
+// 组头收起时只画统计行，**不构建**组内元素：与折叠区同一性能约束，
+// 长历史里几十条工具的输出文本不应该参与布局。
+func (app *ChatApp) renderWorkGroup(c *ui.Context, m *ChatMessageItem, item WorkRenderItem) {
+	tk := theme.TokensOf(c)
+	statistics := formatWorkGroupStatistics(item.Entries)
+	category := workGroupIconCategory(item.Entries)
+	open := m.WorkGroupOpen[item.Key]
+
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		trigger := ui.ButtonBase(c).Row().Gap(5).Padding(2, 2, 2, 0).AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).Label(statistics)
+		textColor := tk.TextSecondary
+		iconColor := tk.TextTertiary
+		if trigger.Hovered() {
+			textColor = tk.Text
+			iconColor = tk.Text
+		}
+		trigger.Children(func() {
+			display.Icon(c, workCategoryIcon(category), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(iconColor)
+			display.Text(c, statistics, display.TextProps{FontSize: FontSmall}).TextColor(textColor)
+			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
+				FontSize(FontSmall).TextColor(iconColor)
+			if open {
+				chevron.Rotate(90)
+			}
+		})
+		if trigger.Clicked() {
+			if m.WorkGroupOpen == nil {
+				m.WorkGroupOpen = make(map[int]bool)
+			}
+			m.WorkGroupOpen[item.Key] = !open
+		}
+	})
+
+	if !open {
+		return
+	}
+	// 组内只缩进、不再画第二层导线：外层折叠区已经有一条过程边界，
+	// 双层竖线会让窄窗口里的正文显得被反复挤压。
+	ui.Column(c).Gap(8).Padding(2, 0, 2, 10).Children(func() {
+		for _, entry := range item.Entries {
+			app.renderPart(c, m, entry.Part, false)
+		}
+	})
+}
+
+// workCategoryIcon 选组头代表图标：修改 > 执行 > 探索 > 思考。
+func workCategoryIcon(category WorkCategory) *ui.SVG {
+	switch category {
+	case WorkCategoryExplore:
+		return lucide.Search()
+	case WorkCategoryRun:
+		return lucide.Terminal()
+	case WorkCategoryChange:
+		return lucide.Pencil()
+	case WorkCategorySession:
+		return lucide.ListTodo()
+	default:
+		return lucide.Brain()
+	}
 }
 
 // renderFoldedErrorSummary 在历史失败轮的折叠区里保留失败标题与供应商摘要。

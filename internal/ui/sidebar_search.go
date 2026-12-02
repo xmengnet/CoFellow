@@ -414,7 +414,7 @@ func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.Ses
 func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := theme.TokensOf(c)
 	pinned := PinnedSidebarSessions(sessions)
-	groups := GroupSidebarSessions(sessions)
+	groups := GroupSidebarSessions(sessions, app.isSessionRunningLocked)
 
 	if len(pinned) == 0 && len(groups) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无任务")

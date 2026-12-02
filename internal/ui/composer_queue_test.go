@@ -508,10 +508,16 @@ func TestQueuePanel_ButtonClicks(t *testing.T) {
 }
 
 // Stop 后面板显示暂停横幅；点「继续」恢复自动续发。
+//
+// 线程模型必须与生产一致：生产 dispatcher 是 win.Update(fn)，收尾闭包永远
+// 落在 UI 线程；这里用 testUIDispatcher 把「后台轮次写状态」与「渲染读状态」
+// 串到同一协程，否则 nil dispatcher 会让收尾闭包直接跑在 service 协程上，
+// 与 headless 渲染线程并发读写 app.LastBreakdown / LastPromptTokens。
 func TestQueuePanel_StopPausesAndResumeBanner(t *testing.T) {
 	withTempHome(t)
 	runner := &gatedQueueRunner{gate: make(chan struct{})}
-	app := NewChatApp(runner, nil, nil, nil)
+	disp := &testUIDispatcher{}
+	app := NewChatApp(runner, nil, nil, disp.Post)
 	app.Draft = false
 	sess := &session.Session{ID: "sess_queue_pause"}
 	app.CurrentSession = sess
@@ -525,11 +531,13 @@ func TestQueuePanel_StopPausesAndResumeBanner(t *testing.T) {
 	close(runner.gate)
 	waitRunnerText(t, runner, "first")
 	time.Sleep(100 * time.Millisecond)
+	// 收尾闭包在测试协程执行完，之后读展示态才与生产同序。
+	disp.Drain()
 	if got := app.queuedForCurrentLocked(); len(got) != 1 {
 		t.Fatalf("queue should stay paused, got %+v", got)
 	}
 
-	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt := ui.NewTesterWith(disp.View(app.View), 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("由于你中断了当前响应，队列已暂停") {

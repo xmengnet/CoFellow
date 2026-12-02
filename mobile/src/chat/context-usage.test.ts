@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Session } from '../api/types';
-import { breakdownRows, formatTokenCount, sessionContextUsage } from './context-usage';
+import { breakdownRows, contextBreakdown, formatTokenCount, sessionContextUsage } from './context-usage';
 import {
   DEFAULT_PERMISSION_MODE,
   isRiskyPermissionMode,
@@ -50,6 +50,55 @@ describe('sessionContextUsage', () => {
       128000,
     );
     expect(usage.pct).toBe(100);
+  });
+
+  it('运行中优先用 model.step 的实时水位，而不是快照', () => {
+    const usage = sessionContextUsage(
+      session({ turnUsages: [{ contextTokens: 5000 }] }),
+      10000,
+      { contextTokens: 8000, breakdown: null },
+    );
+    expect(usage.used).toBe(8000);
+    expect(usage.pct).toBeCloseTo(80);
+  });
+
+  it('实时水位为 0 时回落快照', () => {
+    const usage = sessionContextUsage(
+      session({ turnUsages: [{ contextTokens: 5000 }] }),
+      10000,
+      { contextTokens: 0, breakdown: null },
+    );
+    expect(usage.used).toBe(5000);
+  });
+});
+
+describe('contextBreakdown', () => {
+  it('运行中优先事件里的分类', () => {
+    const live = { contextTokens: 8000, breakdown: { messages: 8000, total: 8000 } };
+    expect(contextBreakdown(session({ lastBreakdown: { total: 5000 } }), live)).toEqual({
+      messages: 8000,
+      total: 8000,
+    });
+  });
+
+  it('压缩后分类作废：不回落快照的旧拆解', () => {
+    const live = { contextTokens: 3000, breakdown: null };
+    expect(
+      contextBreakdown(session({ lastBreakdown: { total: 9000, messages: 9000 } }), live),
+    ).toBeNull();
+  });
+
+  it('旧版桌面没下发拆解时回落快照', () => {
+    const live = { contextTokens: 3000 };
+    expect(
+      contextBreakdown(session({ lastBreakdown: { total: 9000, messages: 9000 } }), live),
+    ).toEqual({ total: 9000, messages: 9000 });
+  });
+
+  it('没有实时水位时回落快照', () => {
+    expect(contextBreakdown(session({ lastBreakdown: { total: 9000 } }), null)).toEqual({
+      total: 9000,
+    });
   });
 });
 

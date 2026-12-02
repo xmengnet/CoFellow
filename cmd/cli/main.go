@@ -450,7 +450,7 @@ func runTurn(svc *service.Service, reader *bufio.Reader, sess *session.Session, 
 		SessionID:   sess.ID,
 		Content:     types.NewTextContent(prompt),
 		DisplayText: display,
-		Origin:      "cli",
+		Channel:     "cli",
 		Delivery:    agentsession.DeliveryQueue,
 	})
 	elapsed := time.Since(start)

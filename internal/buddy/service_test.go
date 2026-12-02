@@ -363,15 +363,18 @@ func TestReportToBuddyIsIdempotent(t *testing.T) {
 	})
 
 	var bodies []string
+	var origins []*types.MessageOrigin
 	waitFor(t, "canonical message persisted", func() bool {
 		sess, err := env.sess.LoadSession(canonical)
 		if err != nil || sess == nil {
 			return false
 		}
 		bodies = bodies[:0]
+		origins = origins[:0]
 		for _, m := range sess.Messages {
-			if m.Role == types.RoleUser && strings.Contains(m.Content.Text, "[来自任务 ") {
+			if m.Role == types.RoleUser && m.Origin != nil && m.Origin.Kind == types.OriginKindBuddyReport {
 				bodies = append(bodies, m.Content.Text)
+				origins = append(origins, m.Origin)
 			}
 		}
 		return len(bodies) >= 1
@@ -379,8 +382,16 @@ func TestReportToBuddyIsIdempotent(t *testing.T) {
 	if len(bodies) != 1 {
 		t.Fatalf("duplicate report produced %d messages: %v", len(bodies), bodies)
 	}
-	if !strings.Contains(bodies[0], task.ID) || !strings.Contains(bodies[0], "已修复并自测通过") {
-		t.Fatalf("report body missing provenance or summary: %q", bodies[0])
+	// 正文必须干净：来源改由 Origin 承载，不再拼 `[来自任务 xxx]`。
+	if strings.Contains(bodies[0], "[来自任务 ") {
+		t.Fatalf("report body must not carry host provenance text: %q", bodies[0])
+	}
+	if !strings.Contains(bodies[0], "已修复并自测通过") {
+		t.Fatalf("report body missing summary: %q", bodies[0])
+	}
+	// 来源要能定位回那件任务，UI 才有得跳。
+	if got := origins[0].SessionID; got != task.ID {
+		t.Fatalf("report origin sessionId = %q, want %q", got, task.ID)
 	}
 }
 
@@ -605,7 +616,7 @@ func TestReportToBuddyToolRejectsForeignSession(t *testing.T) {
 			return false
 		}
 		for _, m := range sess.Messages {
-			if strings.Contains(m.Content.Text, "[来自任务 ") {
+			if m.Role == types.RoleUser && m.Origin != nil && m.Origin.Kind == types.OriginKindBuddyReport {
 				return true
 			}
 		}
@@ -877,4 +888,106 @@ func TestService_IsCanonicalSession(t *testing.T) {
 	if env.svc.IsCanonicalSession("") {
 		t.Fatal("empty session id must be false")
 	}
+}
+
+// 派活消息必须自带结构化来源：目标会话 UI 靠它区分「伙伴发的」与「用户发的」，
+// 而不是靠正文里的文案（docs/kernel/cross-session-message-origin-spec.md §3）。
+func TestSendToSession_StampsDispatchOrigin(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	profile, err := env.svc.Create(ctx, CreateInput{DisplayName: "盖章"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	res, err := env.svc.SendToSession(ctx, profile.ID, OpenHome(profile.ID).Workspace, SendToSessionInput{
+		Message: "查一下构建为什么失败",
+	})
+	if err != nil {
+		t.Fatalf("send_to_session: %v", err)
+	}
+
+	var origin *types.MessageOrigin
+	waitFor(t, "dispatch origin persisted", func() bool {
+		sess, err := env.sess.LoadSession(res.TargetSessionID)
+		if err != nil || sess == nil {
+			return false
+		}
+		for _, m := range sess.Messages {
+			if m.Role != types.RoleUser || m.Origin == nil {
+				continue
+			}
+			origin = m.Origin
+			return true
+		}
+		return false
+	})
+
+	if origin.Kind != types.OriginKindBuddyDispatch {
+		t.Fatalf("kind = %q, want %q", origin.Kind, types.OriginKindBuddyDispatch)
+	}
+	if origin.BuddyID != profile.ID || origin.BuddyName != "盖章" {
+		t.Fatalf("伙伴身份不符: %+v", origin)
+	}
+	// SessionID 指向伙伴主会话，UI 才有得跳转。
+	if origin.SessionID != profile.CanonicalSessionID {
+		t.Fatalf("origin sessionId = %q, want canonical %q", origin.SessionID, profile.CanonicalSessionID)
+	}
+	// 正文里的回报要求是给模型看的提示，不能出现在 DisplayText（UI 读它）。
+	for _, m := range mustLoad(t, env, res.TargetSessionID).Messages {
+		if m.Role == types.RoleUser && m.DisplayText != "" && strings.Contains(m.DisplayText, "ReportToBuddy") {
+			t.Fatalf("DisplayText 被宿主文案污染: %q", m.DisplayText)
+		}
+	}
+}
+
+// 给已有任务发消息同样要盖章：否则「伙伴插话」在目标会话里仍像用户自己说的。
+func TestSendToSessionToExistingTask_StampsDispatchOrigin(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	profile, err := env.svc.Create(ctx, CreateInput{DisplayName: "插话"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	target, err := env.sess.CreateSessionWithProject(t.TempDir(), "已有任务", "", "")
+	if err != nil {
+		t.Fatalf("target: %v", err)
+	}
+
+	res, err := env.svc.SendToSession(ctx, profile.ID, OpenHome(profile.ID).Workspace, SendToSessionInput{
+		TargetSessionID: target.ID,
+		Message:         "顺带把测试也补上",
+	})
+	if err != nil {
+		t.Fatalf("send_to_session: %v", err)
+	}
+	if res.Created {
+		t.Fatal("jump 分支不该新建任务")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sess, err := env.sess.LoadSession(target.ID)
+		if err == nil && sess != nil {
+			for _, m := range sess.Messages {
+				if m.Role == types.RoleUser && m.Origin != nil &&
+					m.Origin.Kind == types.OriginKindBuddyDispatch &&
+					m.Origin.BuddyID == profile.ID {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("插话消息缺少派活来源")
+}
+
+// mustLoad 读会话，失败直接终止测试。
+func mustLoad(t *testing.T, env *testEnv, id string) *session.Session {
+	t.Helper()
+	sess, err := env.sess.LoadSession(id)
+	if err != nil || sess == nil {
+		t.Fatalf("load session %q: %v", id, err)
+	}
+	return sess
 }

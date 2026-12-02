@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/loop"
 )
 
 // composer 视觉常量：完整规则见 docs/ui-reference/12-go-composer-layout-spec.md。
@@ -674,7 +675,7 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 	}
 
 	breakdown := app.LastBreakdown
-	denom := app.contextBreakdownDenom()
+	denom := contextBreakdownDenomOf(breakdown)
 	if denom == 0 {
 		// 没有分类数据时至少把已知占用归入「消息」。
 		breakdown.Messages = used
@@ -683,8 +684,12 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 	}
 	// 旧会话的分类可能超过真实 Total：展示与条形都必须按真实总量归一，
 	// 否则会出现「消息 99.3%」但顶部占用只有 5% 的自相矛盾。
-	app.LastBreakdown = breakdown.Normalize()
-	denom = app.contextBreakdownDenom()
+	//
+	// 归一结果只在本帧局部持有，绝不写回 app.LastBreakdown：View 是纯投影，
+	// 渲染线程写应用状态会与后台收尾协程（onSubmissionFinished）并发写同一字段，
+	// 也会把「展示口径」污染成下一次请求的事实来源。
+	breakdown = breakdown.Normalize()
+	denom = contextBreakdownDenomOf(breakdown)
 
 	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
 		Radius(composerControlRadius).AlignItems(ui.Center).Justify(ui.Center).
@@ -713,8 +718,8 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 			if totalCap <= 0 {
 				totalCap = denom
 			}
-			app.renderContextBreakdownBar(c, tk, totalCap)
-			app.renderContextBreakdownRows(c, tk, denom)
+			renderContextBreakdownBar(c, tk, breakdown, totalCap)
+			renderContextBreakdownRows(c, tk, breakdown, denom)
 
 			// 缓存命中率：只有明显收益（≥78%）时才展示，低命中率不干扰容量判断。
 			if cache := formatCacheHitRate(app.cachedRatio()); cache != "" {
@@ -802,11 +807,14 @@ func contextSourceColor(tk *theme.Tokens, i int) ui.Color {
 //
 // 旧实现是单色 + 透明度阶梯，占比小的段几乎看不见；现在每段取不同色相，
 // 与下方圆点行同色，读者可以横向对照「这段是谁」。
-func (app *ChatApp) renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, totalCap int) {
+//
+// breakdown 由调用方传入本帧归一后的值：渲染函数只读参数，不读也不写
+// app.LastBreakdown（View 必须无副作用）。
+func renderContextBreakdownBar(c *ui.Context, tk *theme.Tokens, breakdown loop.ContextBreakdown, totalCap int) {
 	if totalCap <= 0 {
 		return
 	}
-	rows := app.contextBreakdownRows()
+	rows := contextBreakdownRows(breakdown)
 	segments := make([]float32, 0, len(rows))
 	for _, row := range rows {
 		if row.tokens <= 0 {
@@ -861,8 +869,7 @@ type contextBreakdownRow struct {
 
 // contextBreakdownRows 返回按占比降序排列的来源列表。
 // 排序必须在「已知占用归入消息」的兜底之后做，否则单来源兜底会排在首位之外。
-func (app *ChatApp) contextBreakdownRows() []contextBreakdownRow {
-	b := app.LastBreakdown
+func contextBreakdownRows(b loop.ContextBreakdown) []contextBreakdownRow {
 	rows := []contextBreakdownRow{
 		{"消息", b.Messages},
 		{"系统提示词", b.SystemPrompt},
@@ -877,7 +884,7 @@ func (app *ChatApp) contextBreakdownRows() []contextBreakdownRow {
 
 // renderContextBreakdownRows 渲染来源分类行（圆点 + 名称 + 右侧占比，无背景）。
 // 圆点颜色与进度条分段一一对应：同序取 contextSourceColor，读者才能横向对照。
-func (app *ChatApp) renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, denom int) {
+func renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, breakdown loop.ContextBreakdown, denom int) {
 	if denom <= 0 {
 		ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
 			display.Text(c, "还没有可用的用量数据", display.TextProps{
@@ -886,7 +893,7 @@ func (app *ChatApp) renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, 
 		})
 		return
 	}
-	rows := app.contextBreakdownRows()
+	rows := contextBreakdownRows(breakdown)
 	// 色标索引只在「实际画出的行」上递增，与进度条里 segments 的索引口径一致：
 	// 跳过的 0 值行不占颜色位，否则条形与圆点会错位。
 	colorIdx := 0

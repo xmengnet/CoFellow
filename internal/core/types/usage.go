@@ -98,6 +98,12 @@ type StepUsage struct {
 	ToolCallCount int `json:"toolCallCount,omitempty"`
 	// Estimated 表示该步 token 来自估算而非供应商 usage。
 	Estimated bool `json:"estimated,omitempty"`
+	// Breakdown 是该步输入的分类占用（系统提示词/工具/技能/消息…）。
+	//
+	// 为什么放在步骤上：上下文容量面板改为「每步实时更新」后，UI 在
+	// model.step 事件里就能拿到与该步同源的分类拆解，不必等 turn.finished。
+	// omitempty 保证旧记录与未采集时保持原样，落盘与协议均向后兼容。
+	Breakdown *ContextBreakdown `json:"breakdown,omitempty"`
 }
 
 // ToolCallStat 单次工具调用的结算。

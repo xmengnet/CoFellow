@@ -157,3 +157,20 @@ func TestApplyTurnUsages_RestoresReasonOnMatchedTurn(t *testing.T) {
 		t.Fatalf("detail = %q", assist.ErrorDetail)
 	}
 }
+
+// TestApplyTurnExitReason_ShowsInterruptReason cancelled 轮次展示落盘的取消来源，
+// 让「没打断却被中断」在折叠区能直接看出是谁触发的。
+func TestApplyTurnExitReason_ShowsInterruptReason(t *testing.T) {
+	item := &ChatMessageItem{Role: types.RoleAssistant, Done: true}
+	applyTurnExitReason(item, types.TurnUsageRecord{
+		Status:          types.TurnUsageCancelled,
+		InterruptReason: "mobile-stop",
+	})
+
+	if !item.Stopped {
+		t.Fatal("cancelled 轮次必须标记 Stopped")
+	}
+	if !strings.Contains(item.ErrorSummary, "mobile-stop") {
+		t.Fatalf("summary = %q, want interrupt reason", item.ErrorSummary)
+	}
+}

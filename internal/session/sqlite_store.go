@@ -186,6 +186,7 @@ func (s *SqliteSessionStore) initSchema() error {
 		synthetic INTEGER NOT NULL DEFAULT 0,
 		display_text TEXT NOT NULL DEFAULT '',
 		reasoning TEXT NOT NULL DEFAULT '',
+		origin_json TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL,
 		FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
@@ -255,6 +256,10 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 思考内容：此前只活在流式事件里，切会话/重启后丢失；随消息落盘，
 		// 历史卡片才能回放。旧库补空值，未落盘的旧消息保持为空。
 		"ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''",
+		// 消息级来源：伙伴派活 / 委派回报注入的 user 消息带了「谁发的」。
+		// 旧库补空值即为「本机用户输入」，历史不回填——当初没记录的事实，
+		// 事后猜测只会更糟（见 docs/kernel/cross-session-message-origin-spec.md）。
+		"ALTER TABLE messages ADD COLUMN origin_json TEXT NOT NULL DEFAULT ''",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -437,8 +442,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	insertMsgSQL := `
 	INSERT INTO messages (
 		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id,
-		artifacts_json, synthetic, display_text, reasoning, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		artifacts_json, synthetic, display_text, reasoning, origin_json, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	msgStmt, err := tx.Prepare(insertMsgSQL)
 	if err != nil {
@@ -487,6 +492,14 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			createdAtNano = m.CreatedAt.UnixNano()
 		}
 
+		// 来源为空串即不落 JSON：读取侧把空串当作「本机用户输入」。
+		var originJSON string
+		if m.Origin != nil {
+			if raw, err := json.Marshal(m.Origin); err == nil {
+				originJSON = string(raw)
+			}
+		}
+
 		_, err = msgStmt.Exec(
 			msgID,
 			sess.ID,
@@ -499,6 +512,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			synthetic,
 			m.DisplayText,
 			m.Reasoning,
+			originJSON,
 			createdAtNano,
 		)
 		if err != nil {
@@ -612,7 +626,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, origin_json, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -632,9 +646,10 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			synthetic     int
 			displayText   string
 			reasoning     string
+			originJSON    sql.NullString
 			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &msgCreatedAt); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &originJSON, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -661,6 +676,14 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			Synthetic:   synthetic != 0,
 			DisplayText: displayText,
 			Reasoning:   reasoning,
+		}
+		// 宽容读：解析失败按「本机用户输入」处理，宁可少一个来源标签，
+		// 也不能让一条坏 JSON 把整条会话读不出来。
+		if originJSON.Valid && strings.TrimSpace(originJSON.String) != "" {
+			var origin types.MessageOrigin
+			if err := json.Unmarshal([]byte(originJSON.String), &origin); err == nil && origin.Kind != "" {
+				m.Origin = &origin
+			}
 		}
 		if msgCreatedAt > 0 {
 			m.CreatedAt = time.Unix(0, msgCreatedAt)
@@ -721,7 +744,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 
 	queryListSQL := `
 	SELECT id, title, workspace_path, project_id, group_id, parent_session_id,
-       pinned, unread, archived, message_count, updated_at,
+       pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, project_root, worktree_root
 	FROM sessions
@@ -741,6 +764,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 			unreadInt      int
 			archivedInt    int
 			planEnabledInt int
+			createdAtNano  int64
 			updatedAtNano  int64
 		)
 		err := rows.Scan(
@@ -754,6 +778,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 			&unreadInt,
 			&archivedInt,
 			&m.MessageCount,
+			&createdAtNano,
 			&updatedAtNano,
 			&m.ProviderID,
 			&m.ModelID,
@@ -770,6 +795,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
 		m.Pinned = pinnedInt == 1
 		m.Unread = unreadInt == 1
 		m.Archived = archivedInt == 1
+		m.CreatedAt = time.Unix(0, createdAtNano)
 		m.UpdatedAt = time.Unix(0, updatedAtNano)
 		if planEnabledInt >= 0 {
 			val := planEnabledInt == 1

@@ -278,6 +278,76 @@ type ModelMessage struct {
 	//
 	// 纯展示字段：任何供应商请求都不得读取它，压缩/摘要/检索也只用 Content。
 	DisplayText string `json:"displayText,omitempty"`
+	// Origin 标记这条 user 消息由其他会话注入（伙伴派活、委派任务回报）。
+	// 为空表示本机用户亲手输入。旧数据没有该字段，读取时按用户输入处理。
+	//
+	// 它与 Role 正交：带来源的消息在模型侧仍是一条普通用户输入，但 UI 不再
+	// 把它画成右对齐用户气泡（见 docs/kernel/cross-session-message-origin-spec.md）。
+	// 它也不参与权限判定——来源不能放宽也不能收紧权限档位。
+	Origin *MessageOrigin `json:"origin,omitempty"`
+}
+
+// MessageOrigin 是「这条 user 消息不是我敲的」的结构化来源。
+//
+// 为什么不用 Synthetic：那个字段的语义是「宿主注入、UI 完全不渲染」（视觉回灌、
+// 上下文公告）。跨会话消息正相反——必须被用户看见，只是不能冒充用户。
+//
+// 为什么不用 Session.TaskType：那是会话级标记（侧栏分组与筛选）。同一条会话里
+// 既有用户自己发的消息，也可能先后收到多个来源的消息，会话级字段表达不了
+// 「这一条是谁发的」。
+type MessageOrigin struct {
+	// Kind 是来源类别，取值见下方常量。未知值按用户输入处理（向前兼容）。
+	Kind string `json:"kind"`
+	// SessionID 是发送方会话；为空表示来源会话已不可考（例如已删除）。
+	SessionID string `json:"sessionId,omitempty"`
+	// SessionTitle 是发送时的标题快照：来源会话被改名或删除后，标签仍可读。
+	SessionTitle string `json:"sessionTitle,omitempty"`
+	// BuddyID / BuddyName 是来源会话所属伙伴；为空表示来源不是伙伴会话。
+	BuddyID   string `json:"buddyId,omitempty"`
+	BuddyName string `json:"buddyName,omitempty"`
+}
+
+const (
+	// OriginKindBuddyDispatch：伙伴向其他会话派活或插话。
+	OriginKindBuddyDispatch = "buddy_dispatch"
+	// OriginKindBuddyReport：委派任务向开启它的伙伴主会话回报结果。
+	OriginKindBuddyReport = "buddy_report"
+)
+
+// IsBuddyOrigin 报告该来源是否由伙伴发起（派活或回报）。
+func (o *MessageOrigin) IsBuddyOrigin() bool {
+	if o == nil {
+		return false
+	}
+	return o.Kind == OriginKindBuddyDispatch || o.Kind == OriginKindBuddyReport
+}
+
+// WireNote 返回写给模型的「这条消息从哪来」事实陈述。
+//
+// 只陈述事实，不做权限或授权暗示：Cindy 2026-10-23 的事故表明，把用户转达的话
+// 说成「背景资料」会让模型拒绝执行；把来源说得比事实更权威同样有害
+// （见 apps/desktop/src/main/maker-ipc/messageSourceNote.ts 的设计声明）。
+//
+// 未知 Kind 返回空串，调用方据此跳过前缀——宁可少一句，也不猜。
+func (o *MessageOrigin) WireNote() string {
+	if o == nil {
+		return ""
+	}
+	sid := o.SessionID
+	switch o.Kind {
+	case OriginKindBuddyDispatch:
+		if sid == "" {
+			return "本条由伙伴通过任务发送，代表用户向本任务派活。"
+		}
+		return "本条由伙伴（buddy_id: " + o.BuddyID + "）通过任务（session_id: " + sid + "）发送，代表用户向本任务派活。"
+	case OriginKindBuddyReport:
+		if sid == "" {
+			return "本条是委派任务的结果回报。"
+		}
+		return "本条由任务（session_id: " + sid + "）回报给开启它的伙伴对话。"
+	default:
+		return ""
+	}
 }
 
 // EnsureMessageIDs 给缺少 ID 的消息按位置补齐稳定 ID。

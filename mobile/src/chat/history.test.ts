@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Message } from '../api/types';
-import { buildHistory, formatWorkDuration } from './history';
+import { buildHistory, formatWorkDuration, originHint, originLabel } from './history';
 
 const user: Message = { role: 'user', content: 'hi' };
 
@@ -315,5 +315,45 @@ describe('buildHistory 多模态与产物', () => {
     ]);
     expect(rows[1].images).toHaveLength(1);
     expect(rows[1].tools?.[0].artifacts?.[0]).toMatchObject({ id: 'a1', name: 'shot.png' });
+  });
+});
+
+describe('跨会话来源', () => {
+  it('来源随消息带到行上：UI 靠它改左对齐并加标签', () => {
+    const rows = buildHistory([
+      {
+        role: 'user',
+        content: '把登录接口修一下',
+        origin: {
+          kind: 'buddy_dispatch',
+          sessionId: 'sess_buddy',
+          sessionTitle: '小满',
+          buddyId: 'buddy_1',
+          buddyName: '小满',
+        },
+      },
+      { role: 'user', content: '我自己说的' },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].origin?.kind).toBe('buddy_dispatch');
+    expect(rows[0].origin?.buddyName).toBe('小满');
+    expect(rows[1].origin).toBeUndefined();
+  });
+
+  it('身份文案与桌面同口径：伙伴名 > 标题 > 通用', () => {
+    expect(originLabel({ kind: 'buddy_dispatch', buddyName: '小满', sessionTitle: '别处' })).toBe('小满');
+    expect(originLabel({ kind: 'buddy_dispatch', sessionTitle: '主会话' })).toBe('主会话');
+    expect(originLabel({ kind: 'buddy_dispatch' })).toBe('伙伴派来的任务');
+    expect(originLabel({ kind: 'buddy_report', sessionTitle: '修复登录' })).toBe('任务「修复登录」');
+    expect(originLabel({ kind: 'buddy_report' })).toBe('任务回报');
+    expect(originLabel({ kind: 'future' })).toBe('伙伴派来的任务');
+    expect(originLabel(undefined)).toBe('');
+  });
+
+  it('角色词区分派活与回报', () => {
+    expect(originHint({ kind: 'buddy_dispatch' })).toBe('由伙伴派来的任务');
+    expect(originHint({ kind: 'buddy_report' })).toBe('回报结果');
+    expect(originHint({ kind: 'future' })).toBe('来自其他会话');
+    expect(originHint(undefined)).toBe('');
   });
 });

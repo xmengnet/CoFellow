@@ -60,8 +60,15 @@ type Submission struct {
 	Content types.ModelMessageContent
 	// DisplayText 用于历史与标题回显，可为空（纯附件提交）。
 	DisplayText string
-	// Origin 来源，"desktop" | "cli" | "mobile" | "bot:telegram" 等。
-	Origin string
+	// Channel 是输入进来的通道："desktop" | "cli" | "mobile" | "web" |
+	// "bot:telegram" | "automation" | "offpeak" 等。
+	//
+	// 它回答「从哪个入口来的」，与 Origin 回答的「谁发的」是两件事：
+	// 同一通道（desktop）既可能是用户亲手敲的，也可能是伙伴经工具注入的。
+	Channel string
+	// Origin 是本条提交的结构化来源；nil 表示本机用户亲手输入。
+	// 由宿主在调用 Submit 前填写，模型与远端客户端都不能设置。
+	Origin *types.MessageOrigin
 	// Delivery busy 时的投递策略。
 	Delivery Delivery
 	// SubmittedAt 提交时刻，用于队列排序与诊断。

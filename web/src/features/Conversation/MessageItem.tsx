@@ -8,11 +8,30 @@ import { ToolCallRow } from './ToolCallRow';
 import { WorkingStatusRow } from './WorkingStatusRow';
 import { formatWorkDuration, turnText } from './model';
 import type { AssistantTurn, ChatTurn, UserTurn } from './model';
+import type { MessageOrigin } from '../../types';
 
 interface MessageItemProps {
   turn: ChatTurn;
   isGenerating: boolean;
   onEditResend: (messageIndex: number, newText: string) => Promise<void>;
+}
+
+/** 来源身份：伙伴名优先，退回会话标题快照，再退回通用文案（与桌面同口径）。 */
+function originLabel(origin: MessageOrigin | undefined): string {
+  if (!origin) return '';
+  const name = origin.buddyName?.trim() || origin.sessionTitle?.trim();
+  if (origin.kind === 'buddy_report') {
+    const title = origin.sessionTitle?.trim();
+    return title ? `任务「${title}」` : '任务回报';
+  }
+  return name || '伙伴派来的任务';
+}
+
+function originHint(origin: MessageOrigin | undefined): string {
+  if (!origin) return '';
+  if (origin.kind === 'buddy_report') return '回报结果';
+  if (origin.kind === 'buddy_dispatch') return '由伙伴派来的任务';
+  return '来自其他会话';
 }
 
 function formatClock(value?: string): string {
@@ -47,7 +66,9 @@ function UserMessage({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(turn.text);
   const [copied, setCopied] = useState(false);
-  const canEdit = typeof turn.messageIndex === 'number' && !isGenerating;
+  // 跨会话消息不是用户敲的：不提供「编辑并重发」（替别人重写请求没有意义）。
+  const fromElsewhere = Boolean(turn.origin);
+  const canEdit = typeof turn.messageIndex === 'number' && !isGenerating && !fromElsewhere;
 
   const copy = () => {
     if (!turn.text) return;
@@ -63,9 +84,17 @@ function UserMessage({
     await onEditResend(turn.messageIndex, text);
   };
 
+  // 带来源的消息左对齐并加一行头部标签：右对齐皱纹等于宣称「这是我说的话」。
+  // 这里是最小降级形态（不新建组件），与桌面来源卡同一语义。
   return (
-    <div className="chat-user">
+    <div className={fromElsewhere ? 'chat-user chat-user--origin' : 'chat-user'}>
       <div className="chat-user__content">
+        {fromElsewhere && (
+          <div className="chat-origin-head">
+            <span className="chat-origin-head__name">{originLabel(turn.origin)}</span>
+            <span className="chat-origin-head__hint">{originHint(turn.origin)}</span>
+          </div>
+        )}
         {turn.images.length > 0 && (
           <div className="chat-user__images">
             {turn.images.map((src, index) => (

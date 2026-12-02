@@ -85,7 +85,7 @@ func (r *Runtime) executeAutomationRun(ctx context.Context, req automation.RunDi
 		SessionID:      sess.ID,
 		Content:        types.NewTextContent(a.Prompt),
 		DisplayText:    a.Prompt,
-		Origin:         "automation",
+		Channel:        "automation",
 		AutomationID:   a.ID,
 		RunnerOverride: runner,
 	})
@@ -198,7 +198,7 @@ func (r *Runtime) executeOffPeakTask(ctx context.Context, task *automation.OffPe
 		SessionID:      sess.ID,
 		Content:        types.NewTextContent(task.Prompt),
 		DisplayText:    task.Prompt,
-		Origin:         "offpeak",
+		Channel:        "offpeak",
 		OffPeakID:      task.ID,
 		RunnerOverride: runner,
 	})

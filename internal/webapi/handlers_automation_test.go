@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -274,8 +275,26 @@ func TestWebAPI_AutomationValidatesBoundSession(t *testing.T) {
 
 // 闲时任务：创建、列表、暂停/恢复、取消、删除，以及空权限不提权。
 func TestWebAPI_OffPeakLifecycle(t *testing.T) {
-	ts, client, cleanup := automationTestClient(t)
+	server, cleanup := setupTestServer(t)
 	defer cleanup()
+	// 调度器启动后的第一轮 tick 与 enqueue 存在竞态：-race 下 goroutine 被拖慢，
+	// 首轮 tick 可能晚于本测试的创建请求，于是任务被立即认领成 running，
+	// toggle 便返回 409（「不能暂停运行中的任务」）。
+	//
+	// 这是产品语义（系统空闲时消费闲时任务）而非缺陷，被打破的是测试假设
+	// 「任务会一直停在 queued」。这里用调度器自带的 canRunIdle 开关表达
+	// 「本次不消费」，执行器接线保持原样，测的就还是 HTTP 生命周期本身。
+	server.runtime.Scheduler.SetOffPeakExecutor(
+		server.runtime.OffPeakQueue,
+		func(context.Context, *automation.OffPeakTask) (string, string, bool, error) {
+			t.Fatal("off-peak task must not run in the lifecycle test")
+			return "", "", false, nil
+		},
+		func() bool { return false },
+	)
+	ts := httptest.NewServer(server.mux)
+	defer ts.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
 
 	body := `{"title":"重构 utils","prompt":"refactor utils dir"}`
 	resp, err := client.Post(ts.URL+"/api/offpeak/tasks", "application/json", strings.NewReader(body))

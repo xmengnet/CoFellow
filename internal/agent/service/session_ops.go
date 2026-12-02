@@ -18,8 +18,9 @@ type CreateSessionRequest struct {
 	WorkspacePath string
 	// Title 为空时按首条输入派生（DeriveTitle）。
 	Title string
-	// Origin 来源（"bot:telegram" 等），进审计与回投路由。
-	Origin string
+	// Channel 是创建入口的通道（"bot:telegram" | "web" 等），进审计与回投路由。
+	// 与消息级 Origin（谁发的）分开：通道回答「从哪进来」，来源回答「谁写的」。
+	Channel string
 	// ProjectID / GroupID 项目与分组归属，可空。
 	ProjectID string
 	GroupID   string

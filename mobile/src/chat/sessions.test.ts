@@ -33,10 +33,43 @@ describe('groupSessions', () => {
     expect(groups.find((g) => g.id === 'p1')?.project).toBe(true);
   });
 
-  it('组内保持服务端顺序', () => {
-    const sessions = [meta('new', 'p1'), meta('old', 'p1')];
+  it('组内非运行会话按完成时间倒序', () => {
+    const sessions = [
+      meta('old', 'p1', { updatedAt: '2026-11-29T09:00:00Z' }),
+      meta('new', 'p1', { updatedAt: '2026-11-29T11:00:00Z' }),
+    ];
     const groups = groupSessions(sessions, projects);
     expect(groups.find((g) => g.id === 'p1')?.sessions.map((s) => s.id)).toEqual(['new', 'old']);
+  });
+
+  it('运行中会话置顶且按创建时间稳定，工具调用刷新 updatedAt 不换位', () => {
+    const sessions = [
+      meta('done', 'p1', { updatedAt: '2026-11-29T12:00:00Z' }),
+      meta('run-old', 'p1', {
+        running: true,
+        createdAt: '2026-11-29T08:00:00Z',
+        updatedAt: '2026-11-29T11:00:00Z',
+      }),
+      meta('run-new', 'p1', {
+        running: true,
+        createdAt: '2026-11-29T09:00:00Z',
+        updatedAt: '2026-11-29T10:00:00Z',
+      }),
+    ];
+    const groups = groupSessions(sessions, projects);
+    expect(groups.find((g) => g.id === 'p1')?.sessions.map((s) => s.id)).toEqual([
+      'run-new',
+      'run-old',
+      'done',
+    ]);
+    // 模拟 run-old 的工具调用刷新 updatedAt：顺序必须不变。
+    sessions[1].updatedAt = '2026-11-29T13:00:00Z';
+    const after = groupSessions(sessions, projects);
+    expect(after.find((g) => g.id === 'p1')?.sessions.map((s) => s.id)).toEqual([
+      'run-new',
+      'run-old',
+      'done',
+    ]);
   });
 
   it('会话引用了已不存在的项目：单独成组，不丢', () => {
