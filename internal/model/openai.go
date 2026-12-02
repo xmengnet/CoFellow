@@ -245,8 +245,12 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	}
 
 	url := fmt.Sprintf("%s/chat/completions", c.cfg.BaseURL)
+	// 看门狗子 ctx 必须在构造请求**之前**派生：go 的正文读取只认构造请求时
+	// 绑定的 ctx，读到一半再取消别的 ctx 不会打断阻塞中的 ReadString。
+	readCtx, watchdog := newIdleWatchdog(ctx, streamIdleTimeout)
+	defer watchdog.Close()
 	build := func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody))
+		httpReq, err := http.NewRequestWithContext(readCtx, http.MethodPost, url, bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create http request: %w", err)
 		}
@@ -288,7 +292,13 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	}
 	defer resp.Body.Close()
 
-	// SSE 流式解析与聚合
+	// SSE 流式解析与聚合。
+	//
+	// 拿到 200 之后才启动空闲计时：响应头阶段由 ResponseHeaderTimeout 兜底，
+	// 属于 adapter 的重试范畴，不该算成「流空闲」。
+	// TCP 与网关都不会主动通知「流已经死了」——半开连接、中间设备静默丢弃、
+	// 上游挂住都会让下面的 ReadString 无限阻塞，而本轮 ctx 往往没有任何超时。
+	watchdog.Arm()
 	reader := bufio.NewReader(resp.Body)
 	var finalReasoning strings.Builder
 	var finalText strings.Builder
@@ -298,6 +308,10 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 
 	for {
 		line, readErr := reader.ReadString('\n')
+		if readErr == nil {
+			// 读到任何一行都算「流还活着」，重置空闲计时。
+			watchdog.touch()
+		}
 		if readErr != nil {
 			if readErr == io.EOF {
 				break
@@ -314,6 +328,9 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				if !usage.IsZero() {
 					partialResp.Usage = &usage
 				}
+			}
+			if idleErr := classifyStreamReadError(readErr, watchdog); idleErr != readErr {
+				return partialResp, idleErr
 			}
 			return partialResp, &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
 		}

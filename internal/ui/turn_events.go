@@ -57,6 +57,20 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendToolEndWithArtifactsFor(sessionID, p.CallID, p.Name, p.Output, p.Artifacts, p.Err != "")
 		}
+	case types.EventRetrying:
+		// 原版对这两级分别显示「正在重试模型流...」与「正在恢复中断的模型流...」
+		// （i18n/locales/zh-CN.ts:281/283）。不显示的话，429 退避最长 60s，
+		// 用户看到的就是「思考中」卡住不动。
+		var p types.RetryingPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			app.SetRetryingFor(sessionID, p)
+		}
+	case types.EventStreamDiscarded:
+		// 断流恢复：新流会从头吐，先撕掉已画出的半截输出。
+		var p types.StreamDiscardedPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			app.DiscardTurnTailFor(sessionID, p.DiscardedTextChars, p.DiscardedReasoningChars)
+		}
 	case types.EventContextCompacted:
 		var p types.ContextCompactedPayload
 		if err := ev.DecodePayload(&p); err == nil {

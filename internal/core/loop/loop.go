@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	corecontext "zcode-go/internal/core/context"
 	"zcode-go/internal/core/hooks"
@@ -879,6 +880,117 @@ func isContextOverflowError(err error) bool {
 		(strings.Contains(msg, "too long") || strings.Contains(msg, "exceed"))
 }
 
+// streamRecoveryMaxAttempts 单个 step 的流恢复预算（对齐原版 ZCode
+// runtime/methods/streaming-recovery.ts 的 STREAM_RECOVERY_MAX_RETRIES = 10）。
+//
+// 为什么单独一档而不复用 adapter 的重试次数：adapter 的 postStream 只覆盖
+// 「尚未开始读流」阶段，一旦 200 已返回、正文开始流式输出，之后任何一次读失败
+// （unexpected EOF / incomplete_response / 流空闲 stall）都在 adapter 之外，
+// 只能由内核从安全锚点重开。中转渠道一次长任务断流四五次是常态，
+// 预算太小等于没有恢复。
+const streamRecoveryMaxAttempts = 10
+
+// isRetryableStreamError 判断模型错误是否属于「流中途断开、重开即可恢复」。
+//
+// 与 isContextOverflowError 互斥：超窗要先压缩再重放，走另一条分支。
+// 判定刻意放宽到「没读到完整收尾」这一类，而不是只认某个错误码——
+// 中转渠道把断流包成 200 里的 finish_reason=error、或 half-closed 连接上的
+// unexpected EOF，各家形态都不一样（实测 magpie 会给出
+// "The model stream was interrupted before it completed. (type: incomplete_response)"）。
+// 但只要满足下列任一条件，重开流都是有意义的：
+//   - 连接/读取层失败（NetworkError）
+//   - 200 但流内错误（状态码 0 的 APIError）
+//   - 上游用失败语义收尾（StreamAbortError）
+func isRetryableStreamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	// 显式声明可恢复的错误优先：流空闲超时是靠取消子 ctx 打断读取实现的，
+	// 底层错误就是 context.Canceled，若先走下面的取消判定会被误判成「用户停止」。
+	// 各协议包用结构化接口声明语义，内核不必 import 它们的实现。
+	var recoverable interface{ StreamRecoverable() bool }
+	if errors.As(err, &recoverable) && recoverable.StreamRecoverable() {
+		return true
+	}
+	// 用户中断、调用方超时不是「抖动」：重开只会把用户按下的停止变成继续跑。
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var abortErr *types.StreamAbortError
+	if errors.As(err, &abortErr) {
+		return true
+	}
+	// 流内错误的特征是 StatusCode == 0：真正的 HTTP 级失败（401/429/5xx）
+	// 已在 adapter 的 postStream 里按各自策略处理过，到这里再重开没有意义，
+	// 还会把「密钥无效」变成十次无谓重试。
+	if status, ok := apiStatusOf(err); ok {
+		return status == 0
+	}
+	return true
+}
+
+// streamRecoveryReason 给恢复事件一个可检索的失败类别。
+func streamRecoveryReason(err error) string {
+	// 声明可恢复的具体类别优先：空闲超时与「对端断开」在运维上要能分开看，
+	// 前者指向网络/上游卡住，后者指向连接被切断。
+	var kind interface{ StreamRecoveryKind() string }
+	if errors.As(err, &kind) {
+		if k := kind.StreamRecoveryKind(); k != "" {
+			return k
+		}
+	}
+	var abortErr *types.StreamAbortError
+	if errors.As(err, &abortErr) {
+		return "upstream_aborted"
+	}
+	if status, ok := apiStatusOf(err); ok && status == 0 {
+		return "stream_error_payload"
+	}
+	return "read_stream_failed"
+}
+
+// apiStatusOf 读取错误的 HTTP 状态码。
+//
+// 走结构化接口而不是类型断言 model.APIError：loop 是 model 的调用方，
+// 反向 import 会成环（见 model.APIError.StatusCodeValue 的注释）。
+// ok=false 表示这个错误不携带状态码（连接层失败等）。
+func apiStatusOf(err error) (int, bool) {
+	var s interface{ StatusCodeValue() int }
+	if errors.As(err, &s) {
+		return s.StatusCodeValue(), true
+	}
+	return 0, false
+}
+
+// textCharsOf / reasonCharsOf / toolsCountOf 安全读取一次失败响应的规模。
+//
+// 断流时 resp 可能为 nil（连接都没建立），也可能是只吐了几个字的半截响应；
+// 日志与恢复事件都要能无条件取值，不用每处再写一遍 nil 判断。
+//
+// 字符数必须按 rune 而非字节：payload 里的 DiscardedTextChars 会被 UI 用来
+// 从消息末尾倒摘对应数量的字符，而 UI 按 rune 切（Go 的 []rune / JS 的码点）。
+// 用 len() 会把一个中文字算成 3 个，界面就会多摘掉两倍的内容。
+func textCharsOf(resp *ModelStepResponse) int {
+	if resp == nil {
+		return 0
+	}
+	return utf8.RuneCountInString(resp.Text)
+}
+
+func reasonCharsOf(resp *ModelStepResponse) int {
+	if resp == nil {
+		return 0
+	}
+	return utf8.RuneCountInString(resp.Reasoning)
+}
+
+func toolsCountOf(resp *ModelStepResponse) int {
+	if resp == nil {
+		return 0
+	}
+	return len(resp.ToolCalls)
+}
+
 // reactiveCompact 在超窗后压缩一次历史，返回是否成功。
 //
 // 顺序：先摘要压缩；没有摘要器或摘要失败时回退本地裁剪。
@@ -1214,6 +1326,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	userPrompt := userContent.PlainText()
 	// 轮次开始也落日志：与 turn.finished 成对，进程崩溃时能看出最后跑到哪一轮。
 	// inputChars 只记长度，不记正文——正文归会话库所有。
+	//
+	// scope 非空表示这是子智能体的 childLoop：它的 ctx 由父轮派生，turnID 也继承父轮，
+	// 所以日志里若照抄父轮的 turn.started/turn.finished，会出现「同一个 turnID 有两次
+	// started、两个并行 step 计数器」的假象（2026-12-01 实际排查过：一条 183 步的轮次
+	// 被读成两条独立执行）。事件流没有这个问题——emitTurnEvent 早已按 scope 静默，
+	// 只有日志漏了同一个守卫。
+	streamScope := types.StreamScope(ctx)
 	loopLog.Info("turn.started", "Turn started", logging.Fields{
 		SessionID: tools.SessionFromContext(ctx),
 		TurnID:    turnID,
@@ -1222,6 +1341,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			"providerId": providerID,
 			"modelId":    modelID,
 			"inputChars": len(userPrompt),
+			"scope":      streamScope,
 		},
 	})
 
@@ -1382,6 +1502,10 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	// reactiveAttempted 是「本 step 已做过一次超窗压缩重试」的闩锁。
 	// 放在 step 级而不是整轮：工具批次结束后进入新 step，允许再次恢复。
 	reactiveAttempted := false
+	// streamRecoveryAttempts 是本 step 已用掉的流恢复次数。
+	// 与 reactiveAttempted 一样是 step 级：工具批次推进到下一步后重新获得预算。
+	// 断流恢复不改变请求内容（安全锚点重发同一请求），所以不需要重置历史。
+	streamRecoveryAttempts := 0
 	// 本轮工具快照：文件/检索/命令工具的根绑定在实例上，并行会话必须各自一份
 	// （kernel-ui-decoupling-spec.md §5 方案 A）。工作区相同与否都取快照——
 	// 判定「是否同工作区」会让两条路径的语义分叉，而拷贝 20 余项可以忽略。
@@ -1547,6 +1671,62 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				stepCount--
 				continue
 			}
+		}
+		// 流中途断线恢复（对齐原版 streaming-recovery.ts）。
+		//
+		// 为什么必须有：adapter 的 postStream 只覆盖「尚未开始读流」阶段。
+		// 200 已返回、正文开始流式输出之后，任何一次读失败（unexpected EOF /
+		// incomplete_response / 上游用 finish_reason=error 收尾）都不在它的重试
+		// 范围内，改造前会直接结束整轮——用户在长任务里看到的就是「跑着跑着自动停了」。
+		//
+		// 安全锚点：只丢弃**尚未提交**的助手尾巴。已回灌的工具结果与更早的完整
+		// 轮次都已在 history 里，本步的 resp 还没有写进 history（写历史在下面的
+		// 致命分支里），所以直接重发同一个请求就是安全的——不需要回滚历史。
+		if err != nil && streamRecoveryAttempts < streamRecoveryMaxAttempts &&
+			isRetryableStreamError(err) && !isContextOverflowError(err) {
+			streamRecoveryAttempts++
+			// 先撕掉界面上已画出的半截输出：新流会从头开始吐，
+			// 不丢弃就会出现「断掉的前半段 + 重来的完整内容」拼接。
+			// 事件必须在重发请求**之前**发出，否则新增量会先到达。
+			emitTurnEvent(ctx, turnID, types.EventRetrying, types.RetryingPayload{
+				Kind:        "stream_recovery",
+				Attempt:     streamRecoveryAttempts,
+				MaxAttempts: streamRecoveryMaxAttempts,
+				Reason:      streamRecoveryReason(err),
+			})
+			emitTurnEvent(ctx, turnID, types.EventStreamDiscarded, types.StreamDiscardedPayload{
+				Step:                    stepCount,
+				Attempt:                 streamRecoveryAttempts,
+				MaxAttempts:             streamRecoveryMaxAttempts,
+				DiscardedTextChars:      textCharsOf(resp),
+				DiscardedReasoningChars: reasonCharsOf(resp),
+				Reason:                  streamRecoveryReason(err),
+			})
+			loopLog.Log(logging.LevelWarn, "model.stream.recovery", "Recovering model stream from a partial failure", err, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "waiting",
+				Duration:  stepDuration,
+				Context: map[string]any{
+					"providerId":         providerID,
+					"modelId":            modelID,
+					"step":               stepCount,
+					"attempt":            streamRecoveryAttempts,
+					"maxAttempts":        streamRecoveryMaxAttempts,
+					"discardedChars":     textCharsOf(resp) + reasonCharsOf(resp),
+					"discardedToolCalls": toolsCountOf(resp),
+					"reason":             streamRecoveryReason(err),
+				},
+			})
+			// 状态机不允许 awaiting_model_response 直接回 processing_input，
+			// 沿用 reactive compact 的「错误后自愈」路径：回 Idle 再重新进入。
+			_ = l.machine.Transition(machine.PhaseError)
+			l.machine.Reset()
+			if terr := l.machine.Transition(machine.PhaseProcessingInput); terr != nil {
+				return history, terr
+			}
+			stepCount--
+			continue
 		}
 		if err != nil {
 			_ = l.machine.Transition(machine.PhaseError)
@@ -2166,6 +2346,20 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		}
 		if res.Error != nil {
 			toolFields.Status = "failed"
+			// 取消来源是排查「没按停止却被中断」的唯一直接证据：
+			// 工具结果里的 [interrupted by user] 是无 reason 的后备文案，
+			// 光看它无法区分「用户点了停止」「会话被回收」「上层 ctx 到期」。
+			// ctx 还活着时 context.Cause 只能拿到取消原因的快照，
+			// 因此在失败路径上无条件带上；ctx 未取消时留空，不制造假信息。
+			if reason := scheduler.InterruptReason(ctx); reason != "" {
+				toolFields.Context["interruptReason"] = reason
+			}
+			// 同时记录 ctx 自身状态与是否被本轮判为中断，三者口径不同：
+			//   ctxErr：ctx 现在是否已取消（含本轮结束后才取消的竞态）
+			//   interruptReason：取消来源标记（空 = 无显式来源）
+			if ctx.Err() != nil {
+				toolFields.Context["ctxErr"] = ctx.Err().Error()
+			}
 			loopLog.Log(logging.LevelWarn, "tool.call.failed", "Tool call failed", res.Error, toolFields)
 		} else {
 			loopLog.Info("tool.call.completed", "Tool call completed", toolFields)

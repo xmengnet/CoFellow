@@ -27,8 +27,18 @@ pnpm typecheck
 ./scripts/build-android.sh release  # release（未配签名时用 debug key）
 ```
 
-产物在 `android/app/build/outputs/apk/`。`android/` 由 `expo prebuild` 生成，
-**不入库**——改原生配置请改 `app.json`，别直接改生成物。
+也可以从仓库根走 Makefile（透传 VARIANT/ABI 给上面的脚本）：
+
+```bash
+make mobile-rn                        # release 双架构（arm64-v8a + x86_64）
+make mobile-rn MOBILE_ABI=arm64-v8a   # 只打真机架构，APK 更小
+make mobile-rn MOBILE_VARIANT=debug   # debug 包
+```
+
+产物在 `android/app/build/outputs/apk/`，同时会拷贝一份到 `mobile/dist/`
+（文件名带日期与 ABI 后缀，`dist/` 在 `.gitignore` 里）。
+`android/` 由 `expo prebuild` 生成，**不入库**——改原生配置请改 `app.json`，
+别直接改生成物。
 
 ## 结构
 

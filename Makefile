@@ -1,5 +1,9 @@
 GATEWAY_URL ?= wss://cofellow-gateway.your-domain.example/agent
 VERSION ?= 0.1.0
+# 手机端构建参数：VARIANT 是 debug/release，ABI 留空打双架构，
+# 也可只打单架构（arm64-v8a 真机 / x86_64 模拟器），见 mobile/scripts/build-android.sh
+MOBILE_VARIANT ?= release
+MOBILE_ABI ?=
 
 LDFLAGS := -s -w -X 'zcode-go/internal/buildinfo.Version=$(VERSION)' -X 'zcode-go/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
 
@@ -14,7 +18,7 @@ help:
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
 	@echo "  make cli          构建 CLI 客户端 (输出至 dist/cofellow-cli)"
 	@echo "  make web          构建 Web 端 (输出至 dist/cofellow-web)"
-	@echo "  make mobile-rn       构建 React Native 手机端 APK"
+	@echo "  make mobile-rn       构建 React Native APK（默认 release 双架构）"
 	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
 	@echo "  make test         运行全量测试 (go test ./...)"
 	@echo "  make catalog      从 models.dev 重新生成模型能力目录快照"
@@ -23,7 +27,9 @@ help:
 	@echo "可选变量 (可命令行覆盖):"
 	@echo "  GATEWAY_URL=$(GATEWAY_URL)"
 	@echo "  VERSION=$(VERSION)"
+	@echo "  MOBILE_VARIANT=$(MOBILE_VARIANT) MOBILE_ABI=$(MOBILE_ABI)"
 	@echo "示例: make app GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0"
+	@echo "      make mobile-rn MOBILE_ABI=arm64-v8a   # 只打真机架构"
 
 app:
 	MYGO_LDFLAGS="$(LDFLAGS)" mygo build
@@ -50,16 +56,18 @@ web:
 	@mkdir -p dist
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-web ./cmd/web
 
-# 手机端（React Native）：出 release APK。
+# 手机端（React Native）：出 APK，默认 release 双架构。
+# VARIANT/ABI 可覆盖：make mobile-rn MOBILE_ABI=arm64-v8a 只打真机架构。
 # JDK 21 与 Android SDK 由脚本内部固定，见 mobile/scripts/build-android.sh。
 mobile-rn:
-	cd mobile && ./scripts/build-android.sh release
+	cd mobile && ./scripts/build-android.sh "$(MOBILE_VARIANT)" "$(MOBILE_ABI)"
 
 build:
 	CGO_ENABLED=0 go build ./...
 
 test:
-	go test ./...
+	# 与 AGENTS.md 门禁一致：-race 需要 CGO（铁律 1 只约束构建产物，不约束测试）
+	CGO_ENABLED=1 go test -race ./...
 
 clean:
 	rm -rf build dist

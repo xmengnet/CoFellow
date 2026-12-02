@@ -189,8 +189,12 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 	}
 
 	url := c.cfg.BaseURL + "/responses"
+	// 看门狗子 ctx 必须在构造请求之前派生：go 的正文读取只认构造请求时
+	// 绑定的 ctx，读到一半再取消别的 ctx 不会打断阻塞中的 ReadString。
+	readCtx, watchdog := newIdleWatchdog(ctx, streamIdleTimeout)
+	defer watchdog.Close()
 	build := func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody))
+		httpReq, err := http.NewRequestWithContext(readCtx, http.MethodPost, url, bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create http request: %w", err)
 		}
@@ -219,6 +223,8 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 	}
 	defer resp.Body.Close()
 
+	// 拿到 200 之后才启动空闲计时（响应头阶段由 ResponseHeaderTimeout 兜底）。
+	watchdog.Arm()
 	reader := bufio.NewReader(resp.Body)
 	var finalReasoning strings.Builder
 	var finalText strings.Builder
@@ -249,9 +255,15 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 
 	for {
 		line, readErr := reader.ReadString('\n')
+		if readErr == nil {
+			watchdog.touch()
+		}
 		if readErr != nil {
 			if readErr == io.EOF {
 				break
+			}
+			if idleErr := classifyStreamReadError(readErr, watchdog); idleErr != readErr {
+				return partial(), idleErr
 			}
 			return partial(), &NetworkError{Provider: "model", Op: "read stream", Err: readErr}
 		}

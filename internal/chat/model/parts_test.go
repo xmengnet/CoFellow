@@ -210,3 +210,69 @@ func TestReasoningDurationSettlesOnce(t *testing.T) {
 		t.Errorf("duration changed on second settle: %v -> %v", first, got)
 	}
 }
+
+// TestDiscardTail_TrimsUncommittedTail 验证断流恢复时按字符数精确倒摘。
+//
+// 口径必须与内核一致：内核算 rune，界面也按 rune 摘。曾经用 len() 的版本
+// 会把 4 个中文字算成 12 个字符，界面因此多摘两倍内容。
+func TestDiscardTail_TrimsUncommittedTail(t *testing.T) {
+	m := &fakeItem{}
+	AppendReasoning(m, "思考一下")
+	AppendText(m, "前半段")
+	AppendText(m, "后半段")
+
+	// "前半段" + "后半段" 会合并成同一段（追加时末尾都是正文），共 6 个字符；
+	// 摘掉最后 3 个后剩 "前半段"。
+	DiscardTail(m, 3, 4)
+
+	if got := m.text; got != "前半段" {
+		t.Errorf("text = %q, want %q", got, "前半段")
+	}
+	if got := m.reasoning; got != "" {
+		t.Errorf("reasoning = %q, want empty", got)
+	}
+	// 被摘空的思考片段必须移除，否则末尾判定会出错。
+	for _, p := range m.parts {
+		if p.Kind == PartReasoning {
+			t.Errorf("空思考片段未移除: %+v", p)
+		}
+	}
+}
+
+// TestDiscardTail_SpansMultipleParts 验证半截输出跨段时逐段倒摘。
+func TestDiscardTail_SpansMultipleParts(t *testing.T) {
+	m := &fakeItem{}
+	AppendText(m, "aa")
+	UpsertToolStart(m, "c1", "Read", "{}")
+	UpsertToolEnd(m, "c1", "Read", "ok", false)
+	AppendText(m, "bb")
+
+	// 摘 3 个字符：先摘掉 "bb" 的 2 个，再往前摘 "aa" 的 1 个。
+	DiscardTail(m, 3, 0)
+
+	if got := m.text; got != "a" {
+		t.Errorf("text = %q, want %q", got, "a")
+	}
+	// 工具卡不受影响：半截工具调用从未结算，已结算的卡必须保留。
+	var tools int
+	for _, p := range m.parts {
+		if p.Kind == PartTool {
+			tools++
+		}
+	}
+	if tools != 1 {
+		t.Errorf("工具卡数量 = %d, want 1", tools)
+	}
+}
+
+// TestDiscardTail_NoopOnZero 验证 0 字符时不改动任何片段。
+func TestDiscardTail_NoopOnZero(t *testing.T) {
+	m := &fakeItem{}
+	AppendText(m, "keep")
+	DiscardTail(m, 0, 0)
+	// 断言片段本身而不是派生缓存：AppendText 只写片段，派生缓存由 RebuildDerived 填充，
+	// 而 DiscardTail 在 0 字符时直接返回、不应触发一次无谓的重建。
+	if len(m.parts) != 1 || m.parts[0].Text != "keep" {
+		t.Errorf("片段被改动: %+v", m.parts)
+	}
+}

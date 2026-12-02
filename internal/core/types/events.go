@@ -43,6 +43,21 @@ const (
 	// EventModelStep 一次模型调用结束：payload 为 StepUsage。
 	// 供调用轨迹在整轮结算前展示逐次 IN/OUT、模型与耗时；其他消费者可忽略。
 	EventModelStep EventKind = "model.step"
+	// EventStreamDiscarded 本步已收到的半截助手输出被丢弃，即将重开流。
+	// payload 为 StreamDiscardedPayload。
+	//
+	// 为什么必须让 UI 知道：正文/思考增量在流式阶段就已写进正在生成的那一行，
+	// 断流后从安全锚点重发请求，新流的输出会从头开始——不先撕掉旧的半截，
+	// 界面就会出现「断掉的前半段 + 重来的完整内容」拼在一起。
+	EventStreamDiscarded EventKind = "stream.discarded"
+	// EventRetrying 模型请求进入重试等待（含 adapter 层的 HTTP 重试与内核的
+	// 断流恢复）。payload 为 RetryingPayload。
+	//
+	// 为什么必须有：429/5xx 的退避按原版对齐后最长可等 60s，界面上如果只写
+	// 「思考中...」，用户看到的是「卡住了」而不是「在等上游」。
+	// 原版对这两种情况分别显示「正在重试模型流...」与「正在恢复中断的模型流...」
+	// （i18n/locales/zh-CN.ts:281/283）。
+	EventRetrying EventKind = "model.retrying"
 
 	// 以下三种属于交互请求，契约先定，P1 的 SessionSeat 里才真正发出。
 	// 现在定义常量与 payload，是为了让 adapter 侧可以先把订阅逻辑写好，
@@ -96,6 +111,40 @@ type TurnStartedPayload struct {
 // DeltaPayload 流式增量。Reasoning 与 Text 共用同一结构，靠 Kind 区分通道。
 type DeltaPayload struct {
 	Text string `json:"text"`
+}
+
+// RetryingPayload 模型请求进入重试等待的上下文。
+type RetryingPayload struct {
+	// Kind 重试类型：adapter_retry（尚未读到流）| stream_recovery（流中途恢复）。
+	Kind string `json:"kind"`
+	// Attempt / MaxAttempts 本次重试序号与预算（从 1 开始计）。
+	Attempt     int `json:"attempt"`
+	MaxAttempts int `json:"maxAttempts"`
+	// WaitMs 计划等待时长（退避或 Retry-After）。0 表示立即重试。
+	WaitMs int64 `json:"waitMs,omitempty"`
+	// Reason 失败类别，如 http_429 / read_stream_failed / stream_idle_timeout。
+	Reason string `json:"reason,omitempty"`
+	// StatusCode 供应商 HTTP 状态码；0 表示流内错误或连接层失败。
+	StatusCode int `json:"statusCode,omitempty"`
+}
+
+// StreamDiscardedPayload 一次流中途断线后丢弃未提交输出的记录。
+//
+// 语义边界：只丢弃**尚未提交**的助手尾巴（本轮还没有对应的 ToolResult、
+// 也没有被写进会话历史的那部分）。已提交的工具结果与更早的完整轮次不受影响，
+// 因此请求历史不需要回滚——重发同一个请求即可，这正是安全锚点。
+type StreamDiscardedPayload struct {
+	// Step 当前 step 序号（从 1 开始），与 model.step 同一口径。
+	Step int `json:"step"`
+	// Attempt 这是本步的第几次恢复（从 1 开始）。
+	Attempt int `json:"attempt"`
+	// MaxAttempts 本步恢复预算。
+	MaxAttempts int `json:"maxAttempts"`
+	// DiscardedTextChars / DiscardedReasoningChars 被丢弃的字符数，便于排查误判。
+	DiscardedTextChars      int `json:"discardedTextChars"`
+	DiscardedReasoningChars int `json:"discardedReasoningChars"`
+	// Reason 触发恢复的失败类别（如 read_stream_failed / stream_idle_timeout）。
+	Reason string `json:"reason,omitempty"`
 }
 
 // ToolStartPayload 工具开始执行。

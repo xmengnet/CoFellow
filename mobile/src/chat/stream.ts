@@ -85,6 +85,14 @@ export interface StreamState {
   /** 最近一轮的失败原因；新一轮开始时清空。 */
   failure: TurnFailure | null;
   /**
+   * 当前正在重试的说明（如「正在重试模型请求…（2/10）」）。
+   *
+   * 为什么需要：429/5xx 退避对齐原版后最长可等 60 秒，流空闲超时更是 600 秒。
+   * 没有这个提示，用户看到的是「正在思考」长时间不动，会以为卡死。
+   * 收到正文/工具增量或轮末时清空。
+   */
+  retrying: string | null;
+  /**
    * 运行中的上下文水位；跨轮保留（新一轮第一步 model.step 到来前，
    * 圆环继续显示上一轮最后一步的值，与桌面 LastPromptTokens 语义一致）。
    * 换会话 / /clear / /compact 时由页面重置。
@@ -103,6 +111,7 @@ export function emptyStream(): StreamState {
     pendingSeenAt: {},
     reasoningStartedAt: null,
     failure: null,
+    retrying: null,
     liveUsage: null,
   };
 }
@@ -184,7 +193,7 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
 
   switch (ev.kind) {
     case 'turn.started':
-      return { ...base, turnId, lastSeq, phase: 'running', failure: null };
+      return { ...base, turnId, lastSeq, phase: 'running', failure: null, retrying: null };
     case 'text.delta': {
       const text = deltaText(ev.payload);
       if (!text) return { ...base, turnId, lastSeq };
@@ -193,6 +202,7 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
+        retrying: null,
         // 正文开始意味着上一段思考结束：结算耗时，供「思考 持续了 N 秒」。
         parts: appendDelta(
           settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
@@ -209,6 +219,7 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
+        retrying: null,
         reasoningStartedAt: base.reasoningStartedAt ?? Date.now(),
         parts: appendDelta(base.parts, { kind: 'reasoning', text }),
       };
@@ -219,6 +230,7 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         turnId,
         lastSeq,
         phase: 'running',
+        retrying: null,
         parts: [
           ...settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
           { kind: 'tool', tool: toolStart(ev) },
@@ -230,6 +242,37 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
     case 'model.step':
       // 每次模型调用结束即刷新水位：一轮跑几分钟时圆环不再全程不动。
       return { ...base, turnId, lastSeq, liveUsage: applyStepUsage(base.liveUsage, ev.payload) };
+    case 'model.retrying': {
+      const p = (ev.payload ?? {}) as Record<string, unknown>;
+      const kind = typeof p.kind === 'string' ? p.kind : '';
+      const attempt = typeof p.attempt === 'number' ? p.attempt : 0;
+      const maxAttempts = typeof p.maxAttempts === 'number' ? p.maxAttempts : 0;
+      const waitMs = typeof p.waitMs === 'number' ? p.waitMs : 0;
+      let msg = kind === 'stream_recovery' ? '正在恢复中断的模型流…' : '正在重试模型请求…';
+      if (attempt > 0 && maxAttempts > 0) msg += `（${attempt}/${maxAttempts}）`;
+      if (waitMs >= 1000) msg += `，${Math.round(waitMs / 1000)} 秒后重试`;
+      return { ...base, turnId, lastSeq, phase: 'running', retrying: msg };
+    }
+    case 'stream.discarded': {
+      // 断流恢复：内核即将从安全锚点重发同一请求，新流会从头开始吐。
+      // 先按内核统计的字符数倒摘掉已画出的半截正文/思考，否则两段会拼在一起。
+      const p = (ev.payload ?? {}) as Record<string, unknown>;
+      const textChars = typeof p.discardedTextChars === 'number' ? p.discardedTextChars : 0;
+      const reasoningChars =
+        typeof p.discardedReasoningChars === 'number' ? p.discardedReasoningChars : 0;
+      if (textChars <= 0 && reasoningChars <= 0) {
+        return { ...base, turnId, lastSeq };
+      }
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        phase: 'running',
+        // 思考已被摘下，本段计时随之作废：重来的思考是新的段。
+        reasoningStartedAt: reasoningChars > 0 ? null : base.reasoningStartedAt,
+        parts: discardTail(base.parts, textChars, reasoningChars),
+      };
+    }
     case 'context.compacted':
       // 压缩成功立即回落；blocked（postTokens<=0）表示压缩被拒绝，不动水位。
       return {
@@ -246,6 +289,8 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
           lastSeq,
           parts: settleReasoning(base.parts, base.reasoningStartedAt, Date.now()),
           reasoningStartedAt: null,
+          // 轮末不再有「重试中」语义：留着会让失败轮显示一个矛盾的提示。
+          retrying: null,
         },
         failureOf(ev),
       );
@@ -288,6 +333,49 @@ function settleReasoning(
   return [...parts.slice(0, -1), { ...last, durationMs: Math.max(0, now - startedAt) }];
 }
 
+/**
+ * discardTail 从末尾按字符数摘掉未提交的流式输出（断流恢复专用）。
+ *
+ * 与内核 model.DiscardTail 同一语义：正文与思考各按自己的字符数倒摘，
+ * 摘不满就继续往前一段摘；工具卡不在范围内（半截工具调用从未结算）。
+ * JS 的 string.length 是 UTF-16 码元，而内核按 Go 的 rune（码点）计数——
+ * 含 emoji 时两者会差 1~2 个字符，因此这里显式按码点切，避免把代理对切坏。
+ */
+function discardTail(parts: RowPart[], textChars: number, reasoningChars: number): RowPart[] {
+  let textLeft = textChars;
+  let reasoningLeft = reasoningChars;
+  const out = parts.slice();
+  for (let i = out.length - 1; i >= 0 && (textLeft > 0 || reasoningLeft > 0); i--) {
+    const p = out[i];
+    if (p.kind === 'text' && textLeft > 0) {
+      const kept = trimTailCodePoints(p.text, textLeft);
+      textLeft -= codePointLength(p.text) - codePointLength(kept);
+      out[i] = { ...p, text: kept };
+    } else if (p.kind === 'reasoning' && reasoningLeft > 0) {
+      const kept = trimTailCodePoints(p.text, reasoningLeft);
+      reasoningLeft -= codePointLength(p.text) - codePointLength(kept);
+      out[i] = { ...p, text: kept };
+    }
+  }
+  // 摘空的片段直接移除：留下空段会让 appendDelta 误判「末尾仍是同类」。
+  return out.filter(
+    (p) => !((p.kind === 'text' || p.kind === 'reasoning') && p.text === ''),
+  );
+}
+
+/** codePointLength 按 Unicode 码点计数，与内核 Go 的 rune 口径一致。 */
+function codePointLength(s: string): number {
+  return Array.from(s).length;
+}
+
+/** trimTailCodePoints 从末尾摘掉最多 n 个码点。 */
+function trimTailCodePoints(s: string, n: number): string {
+  if (n <= 0) return s;
+  const runes = Array.from(s);
+  if (n >= runes.length) return '';
+  return runes.slice(0, runes.length - n).join('');
+}
+
 /** beginTurn 处理换轮：上一轮漏收 turn.finished 时先把它结算，避免内容混进新行。 */
 function beginTurn(state: StreamState, turnId: string): StreamState {
   const carry = state.phase === 'running' ? settledRow(state) : null;
@@ -301,6 +389,8 @@ function beginTurn(state: StreamState, turnId: string): StreamState {
     pendingSeenAt: state.pendingSeenAt,
     reasoningStartedAt: null,
     failure: null,
+    // 换轮即作废：上一轮的「重试中」不能带到新一轮。
+    retrying: null,
     // 水位跨轮保留：新一轮第一步 model.step 到来前，圆环继续显示上一轮
     // 最后一步的值，而不是闪回更早的快照记录。
     liveUsage: state.liveUsage,

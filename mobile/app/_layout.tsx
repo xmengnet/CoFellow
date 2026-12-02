@@ -5,10 +5,14 @@ import { AppState, View } from 'react-native';
 
 import { isRecord, payloadString, type TurnEvent } from '../src/api/events';
 import { subscribeNotableEvents } from '../src/api/sse';
+import type { SessionMeta } from '../src/api/types';
 import {
+  clearSessionNotification,
   handleInitialNotification,
   initNotifications,
+  notificationReconciled,
   notificationTurnFinished,
+  notificationTurnStarted,
   notificationWaiting,
   registerStopHandler,
   setConnection,
@@ -18,6 +22,16 @@ import { useAppStore } from '../src/store/app';
 import { usePreferencesStore } from '../src/settings/preferences';
 import { ConnectionBubble } from '../src/ui/connection-bubble';
 import { useTheme } from '../src/ui/theme';
+
+/** 取 question.asked 的第一道题干（通知正文用；取不到时回落到固定文案）。 */
+function firstQuestion(payload: unknown): string {
+  if (!isRecord(payload)) return '';
+  const questions = payload.questions;
+  if (!Array.isArray(questions) || questions.length === 0) return '';
+  const first = questions[0];
+  if (!isRecord(first)) return '';
+  return typeof first.question === 'string' ? first.question : '';
+}
 
 // 根布局：启动时读配对（security store）、注册 Stack 路由、维护全局通知。
 //
@@ -38,6 +52,7 @@ export default function RootLayout() {
   const status = useAppStore((s) => s.status);
   const online = useAppStore((s) => s.online);
   const system = useAppStore((s) => s.system);
+  const sessions = useAppStore((s) => s.sessions);
   const refreshSessions = useAppStore((s) => s.refreshSessions);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -62,6 +77,19 @@ export default function RootLayout() {
   useEffect(() => {
     setHostOnline(status === 'ready' && online);
   }, [status, online]);
+
+  // 列表的 running/awaitingInteraction 是进程内实时信号：notable 流只发终态，
+  // 桌面刚发起一轮时手机收不到 turn.started。用列表信号补齐常驻通知的
+  // 「工作中/等输入」，避免只有打开过聊天页才显示。
+  useEffect(() => {
+    for (const session of sessions) {
+      if (session.running) {
+        notificationTurnStarted(session.id, session.title);
+      } else if (!session.awaitingInteraction) {
+        clearSessionNotification(session.id);
+      }
+    }
+  }, [sessions]);
 
   // 离线时列表/聊天读的是本地缓存；桌面回来后主动拉一次，避免用户还要手动刷新。
   // 系统信息也一起刷新：桌面版本/发行版可能刚升级过，品牌图标与版本行要跟着变。
@@ -124,6 +152,37 @@ export default function RootLayout() {
     let stream: ReturnType<typeof subscribeNotableEvents> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryDelay = 1500;
+    // 断线瞬间的会话列表快照：重连后用它判断「断线期间哪些会话有了新产出」。
+    // notable 流不重放，没有这份快照就只能等用户自己发现任务跑完了。
+    let lostSnapshot: SessionMeta[] | null = null;
+
+    /**
+     * reconcileAfterReconnect 重连后对账补提醒。
+     *
+     * 只补「不在运行且列表有变化」的会话：running 说明还在跑，等终态事件；
+     * 列表没变化说明断线期间没有新产出。文案保持中性（列表元数据没有
+     * 成功/失败状态），不写上岛终态，避免把失败误报成已完成。
+     */
+    const reconcileAfterReconnect = async (before: SessionMeta[]) => {
+      await refreshSessions();
+      const after = useAppStore.getState().sessions;
+      for (const session of after) {
+        if (session.running) continue;
+        const prev = before.find((item) => item.id === session.id);
+        if (
+          prev &&
+          prev.updatedAt === session.updatedAt &&
+          prev.messageCount === session.messageCount
+        ) {
+          continue;
+        }
+        notificationReconciled({
+          sessionId: session.id,
+          sessionTitle: session.title,
+          turnKey: `${session.updatedAt}-${session.messageCount}`,
+        });
+      }
+    };
 
     const scheduleRefresh = () => {
       if (refreshTimer.current) return;
@@ -154,10 +213,13 @@ export default function RootLayout() {
         return;
       }
       if (ev.kind === 'permission.asked') {
+        // 正文优先用审批原因，其次工具名：用户能直接从通知判断要不要现在处理。
+        const toolName = payloadString(ev.payload, 'toolName');
+        const reason = payloadString(ev.payload, 'reason');
         notificationWaiting(
           sessionId,
           sessionTitle,
-          '工具调用等待授权',
+          reason || toolName || '工具调用等待授权',
           payloadString(ev.payload, 'requestId'),
         );
         scheduleRefresh();
@@ -167,7 +229,7 @@ export default function RootLayout() {
         notificationWaiting(
           sessionId,
           sessionTitle,
-          '有一个问题需要回答',
+          firstQuestion(ev.payload) || '有一个问题需要回答',
           payloadString(ev.payload, 'requestId'),
         );
         scheduleRefresh();
@@ -204,8 +266,16 @@ export default function RootLayout() {
           if (next === 'open') {
             retryDelay = 1500;
             useAppStore.getState().setOnline(true);
+            // 断线重连：对账补发断线期间完成的任务（notable 流不重放）。
+            if (lostSnapshot) {
+              const before = lostSnapshot;
+              lostSnapshot = null;
+              void reconcileAfterReconnect(before);
+            }
             return;
           }
+          // 记录断线瞬间的列表：重连后与最新列表对比，找出断线期间的新产出。
+          if (!lostSnapshot) lostSnapshot = useAppStore.getState().sessions;
           stream?.close();
           stream = null;
           // 403 是设备待批准/被吊销：状态交给 refreshSessions 切到 pending，

@@ -7,8 +7,13 @@ import (
 	"time"
 
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/logging"
 	"zcode-go/internal/tools"
 )
+
+// sessionLog 记录轮次收尾的关键事实（取消来源、异常收尾）。
+// 与 core.loop 的日志分开命名模块，便于按层排查。
+var sessionLog = logging.New("agent.session")
 
 // TurnExecutionInput 描述一次轮次执行的完整输入。
 type TurnExecutionInput struct {
@@ -113,10 +118,35 @@ func (s *Seat) ExecuteTurn(
 		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 			out.Detail.InterruptReason = cause.Error()
 		}
+		// 没有显式来源的取消是最难排查的一类：工具结果里只剩一句
+		// 「interrupted by user」，但用户可能根本没按停止。
+		// 这里落一条 warn，把「哪一轮、跑到第几步、ctx 怎么说」固定下来，
+		// 下次再出现时不必靠推测。
+		if out.Detail.InterruptReason == "" {
+			sessionLog.Log(logging.LevelWarn, "turn.cancelled.unattributed",
+				"Turn cancelled without an explicit interrupt reason", err, logging.Fields{
+					SessionID: s.sessionID,
+					TurnID:    turnID,
+					Status:    "cancelled",
+					Context: map[string]any{
+						"steps":  len(out.Detail.Steps),
+						"ctxErr": ctxErrText(ctx),
+					},
+				})
+		}
 	}
 
 	// 统一走 Seat 收尾：先写回会话、再落盘、再追加用量、最后置 Idle
 	s.FinishTurnWith(out, in.Record, in.Repo)
 
 	return out, err
+}
+
+// ctxErrText 返回 ctx 的错误文案，未取消时为空串。
+// 取消来源缺失时它是唯一能说明「ctx 到底有没有被取消」的证据。
+func ctxErrText(ctx context.Context) string {
+	if err := ctx.Err(); err != nil {
+		return err.Error()
+	}
+	return ""
 }

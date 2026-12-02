@@ -41,6 +41,12 @@ export const SESSION_EVENT_KINDS = [
   'memory.recalled',
   'subagent',
   'model.step',
+  // 断流恢复：内核丢弃半截输出后会重发同一请求，手机端必须撕掉已画出的尾巴，
+  // 否则新流会从头再吐一遍，界面变成「断掉的前半段 + 重来的完整内容」。
+  'stream.discarded',
+  // 重试提示：429/5xx 退避与流空闲超时都可能让界面静默很久，
+  // 注册后归约层能显示「正在重试…（2/10）」而不是让用户以为卡死。
+  'model.retrying',
 ] as const;
 
 export type SessionEventKind = (typeof SESSION_EVENT_KINDS)[number];

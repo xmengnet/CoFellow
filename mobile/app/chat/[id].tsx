@@ -599,7 +599,7 @@ export default function ChatScreen() {
         if (requestId) {
           settledRequests.current.add(requestId);
           dropPendingInteraction(requestId);
-          if (!isDraft) notificationAnswered(id);
+          if (!isDraft) notificationAnswered(id, requestId);
         }
       }
 
@@ -1029,7 +1029,7 @@ export default function ChatScreen() {
   const onAnswered = (requestId: string) => {
     settledRequests.current.add(requestId);
     updateStream((prev) => markAnswered(prev, requestId));
-    if (!isDraft) notificationAnswered(id);
+    if (!isDraft) notificationAnswered(id, requestId);
     // 与远端结算事件同一条撤卡路径：快照那份也要摘，否则本端答复后
     // 只要还没拉到新快照，卡片会继续挂在 mergePending 的结果里。
     dropPendingInteraction(requestId);

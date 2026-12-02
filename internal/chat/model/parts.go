@@ -246,6 +246,67 @@ func AppendText(m Parts, chunk string) {
 	m.SetPartsList(append(parts, MessagePart{Kind: PartText, Text: chunk}))
 }
 
+// DiscardTail 丢弃本步尚未提交的流式尾巴：从末尾按字符数倒着摘掉
+// `textChars` 个正文字符与 `reasoningChars` 个思考字符。
+//
+// 为什么按字符数而不是「清空最后一段」：同一步里正文可能被工具调用切成多段，
+// 断流时半截输出也可能横跨两段。字符数是内核在断流那一刻统计的权威值
+// （见 types.StreamDiscardedPayload），按它倒摘才能与内核视角严格一致。
+// 工具卡不在丢弃范围内：工具调用只有在整段响应解析完成后才结算，
+// 断流时的半截工具调用根本没有提交，也就没有卡片可撕。
+func DiscardTail(m Parts, textChars, reasoningChars int) {
+	if m == nil || (textChars <= 0 && reasoningChars <= 0) {
+		return
+	}
+	parts := m.PartsList()
+	for i := len(parts) - 1; i >= 0 && (textChars > 0 || reasoningChars > 0); i-- {
+		switch parts[i].Kind {
+		case PartText:
+			if textChars <= 0 {
+				continue
+			}
+			// 先算「这段实际能被摘掉多少」，再减：截断后的长度不等于摘掉的量。
+			// 内核的字符数是权威值，摘不满就继续往前一段摘。
+			trimmed := trimTailChars(parts[i].Text, textChars)
+			textChars -= len([]rune(parts[i].Text)) - len([]rune(trimmed))
+			parts[i].Text = trimmed
+		case PartReasoning:
+			if reasoningChars <= 0 {
+				continue
+			}
+			trimmed := trimTailChars(parts[i].Text, reasoningChars)
+			reasoningChars -= len([]rune(parts[i].Text)) - len([]rune(trimmed))
+			parts[i].Text = trimmed
+			if parts[i].Reasoning != nil && parts[i].Text == "" {
+				parts[i].Reasoning = nil
+			}
+		}
+	}
+	// 清掉被摘空的片段：留下空 text part 会让 RebuildDerived 之外的地方
+	// 以为「这里还有一段」，后续 AppendText 也会误判为「末尾仍是正文」。
+	kept := parts[:0]
+	for _, p := range parts {
+		if (p.Kind == PartText || p.Kind == PartReasoning) && p.Text == "" {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	m.SetPartsList(kept)
+	RebuildDerived(m)
+}
+
+// trimTailChars 从字符串末尾摘掉最多 n 个字符（按 rune 计数，避免切坏多字节字符）。
+func trimTailChars(s string, n int) string {
+	if n <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if n >= len(runes) {
+		return ""
+	}
+	return string(runes[:len(runes)-n])
+}
+
 // UpsertToolStart 建立或复用一张 Running 态工具卡。
 func UpsertToolStart(m Parts, callID, name, input string) {
 	if m == nil || callID == "" {

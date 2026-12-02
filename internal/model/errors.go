@@ -34,6 +34,19 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s api returned error (status %d): %s", e.Provider, e.StatusCode, body)
 }
 
+// StatusCodeValue 实现内部状态码访问器，让内核层在**不 import 本包**的前提下
+// 判断「这是 HTTP 级失败还是流内错误」。
+//
+// 为什么需要解耦：loop 是 model 的调用方（model 依赖 loop 的 ModelStepResponse），
+// 反向 import 会成环。用结构化接口（有 StatusCodeValue 的错误）替代类型断言，
+// 内核只看「状态码是几」，不需要知道 APIError 的实现细节。
+func (e *APIError) StatusCodeValue() int {
+	if e == nil {
+		return 0
+	}
+	return e.StatusCode
+}
+
 // Code 让结构化日志的 error.code 带上可聚合的分类：
 // 优先错误体里的 code/type，其次 HTTP 状态（http_400）。
 // 日志的 newErrorInfo 通过这个接口取值，因此各协议客户端不必各写一套。
@@ -107,7 +120,12 @@ func codeField(value any) string {
 // Retryable 判断该状态码是否值得在读取流之前自动重试。
 //
 // 与上层展示用的「可重试」不是一回事（那个只决定是否给用户一个重试按钮）：
-//   - 429：供应商明确要求降速，自动重试只会加重限流，直接停手交给用户。
+//   - 429：**可重试**（对齐原版 failure-classifier.ts:198）。
+//     供应商要求降速，但它同时会给出 Retry-After；按该时长等待是唯一正确的
+//     响应方式，直接失败只是把限流转成「整轮白跑」。改造前这里返回 false，
+//     中转渠道一次并发限流就能打断几分钟的长任务。
+//     例外是配额/套餐类终止码（见 isTerminalRateLimit），它们不是「稍后再试」，
+//     重试到天亮也不会成功，必须立刻交给用户。
 //   - 408 与 5xx：典型瞬时故障，按指数退避重试。
 //   - 400 不在这里处理：网关会把上游瞬时故障包成 400，这类值得再试一次，
 //     但同一个状态码也涵盖 stream_options 不兼容等确定性参数错（需要换请求体，
@@ -119,11 +137,71 @@ func (e *APIError) Retryable() bool {
 	}
 	switch e.StatusCode {
 	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
 		http.StatusInternalServerError, http.StatusBadGateway,
 		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
+		return !isTerminalRateLimit(e)
 	}
 	return e.StatusCode >= 500
+}
+
+// terminalRateLimitCodes 是「限流语义但不可恢复」的供应商终止码与错误码。
+//
+// 对齐原版 failure-provider-business-codes.ts 的 TERMINAL_RATE_LIMIT_MAPPING：
+// 配额耗尽、套餐用尽、组织/项目级别的消费上限都不属于「稍后重试」，
+// 它们要用户充值或改套餐。把这类当成普通 429 重试，会连撞 10 次、白等几分钟，
+// 最后仍然失败，用户看到的还只是一句含糊的「请求过于频繁」。
+var terminalRateLimitCodes = []string{
+	// OpenAI 系
+	"insufficient_quota",
+	"credit_balance_exhausted",
+	"organization_spend_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"exceeded_current_quota_error",
+	// 智谱 / BigModel 系
+	"2056", "20097",
+	// DeepSeek / 其他中转
+	"1316", "1317", "1318", "1319", "1320", "1321",
+}
+
+// isTerminalRateLimit 判断一个 429 是否属于「重试也没用」的配额类终止。
+//
+// 判定读结构化字段（ErrorCode / ErrorType）与响应体文本两条路径：
+// 不同中转把同一个终止码放在不同位置，只认一个会漏。
+// 只看 429：同样的 code 出现在别的状态码下语义不同（例如超窗也复用 1316 系列）。
+func isTerminalRateLimit(e *APIError) bool {
+	if e == nil || e.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	candidates := []string{e.ErrorCode, e.ErrorType}
+	for _, c := range candidates {
+		c = strings.TrimSpace(strings.ToLower(c))
+		if c == "" {
+			continue
+		}
+		for _, terminal := range terminalRateLimitCodes {
+			if c == terminal {
+				return true
+			}
+		}
+	}
+	// 响应体兜底：部分中转不回结构化字段，只在 message 里带原文。
+	// 刻意不匹配裸 "quota"：它在中转文案里出现得太随意（"quota exceeded, retry later"
+	// 恰恰是可恢复的并发限流），误判会把该等的限流转成直接失败。
+	lower := strings.ToLower(e.Body)
+	for _, key := range []string{
+		"insufficient_quota",
+		"credit_balance",
+		"spend_limit",
+		"usage_limit_exceeded",
+		"exceeded_current_quota",
+	} {
+		if strings.Contains(lower, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // retryableBadRequest 判断一个 400 是否值得原样重发。

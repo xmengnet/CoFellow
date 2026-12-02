@@ -56,9 +56,12 @@ func (noopReadTool) Execute(ctx context.Context, input json.RawMessage) (string,
 
 // TestTurnLoop_RecoversAfterModelError 验证模型错误把状态机留在 PhaseError 后，
 // 下一条用户消息仍能正常执行（修复前会在第一步 Transition 直接失败）。
+//
+// 这里必须用**不可恢复**的错误（HTTP 401）：流中途断线现在会自动重开
+// （见 stream_recovery_test.go），拿它当失败样本会变成恢复成功、断言失效。
 func TestTurnLoop_RecoversAfterModelError(t *testing.T) {
 	model := &scriptedModelClient{steps: []scriptedStep{
-		{err: errors.New("upstream 502")},
+		{err: &statusErr{code: 401}},
 		{resp: &ModelStepResponse{Text: "recovered"}},
 	}}
 	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})
@@ -201,10 +204,12 @@ func TestTurnLoop_RecoversAfterCanceledTurn(t *testing.T) {
 }
 
 // TestTurnLoop_RecoversAfterRepeatedErrors 验证连续失败不会累积脏状态，第三轮仍可成功。
+//
+// 同样用不可恢复错误（401）：可恢复的断流会被自动重开，不会留下 PhaseError。
 func TestTurnLoop_RecoversAfterRepeatedErrors(t *testing.T) {
 	model := &scriptedModelClient{steps: []scriptedStep{
-		{err: errors.New("first failure")},
-		{err: errors.New("second failure")},
+		{err: &statusErr{code: 401}},
+		{err: &statusErr{code: 403}},
 		{resp: &ModelStepResponse{Text: "third time works"}},
 	}}
 	l := NewTurnLoop(tools.NewRegistry(), model, TurnLoopOptions{})

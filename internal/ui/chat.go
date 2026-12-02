@@ -2485,6 +2485,52 @@ func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
 	})
 }
 
+// SetRetryingFor 在状态栏显示「正在重试 / 正在恢复」。
+//
+// 只对当前显示的会话生效：后台会话（伙伴派活、自动化）的重试不该盖掉
+// 用户眼前这一轮的状态文案。这与 onSubmissionFinished 里 onScreen 的口径一致。
+func (app *ChatApp) SetRetryingFor(sessionID string, p types.RetryingPayload) {
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if app.CurrentSession == nil || app.CurrentSession.ID != sessionID {
+			return
+		}
+		msg := "正在重试模型请求…"
+		if p.Kind == "stream_recovery" {
+			msg = "正在恢复中断的模型流…"
+		}
+		if p.Attempt > 0 && p.MaxAttempts > 0 {
+			msg += fmt.Sprintf("（%d/%d）", p.Attempt, p.MaxAttempts)
+		}
+		// 等待时长只在有意义时显示：429 的 Retry-After 可能长达几十秒，
+		// 明确告诉用户在等多久，比一个静止的「重试中」更不焦虑。
+		if p.WaitMs >= 1000 {
+			msg += fmt.Sprintf("，%d 秒后重试", p.WaitMs/1000)
+		}
+		app.StatusMessage = msg
+	})
+}
+
+// DiscardTurnTailFor 丢弃指定会话本轮尚未提交的流式尾巴。
+//
+// 断流恢复（stream.discarded）专用：内核即将从安全锚点重发同一个请求，
+// 新流会从头开始吐。不先撕掉界面上已画出的半截，用户会看到
+// 「断掉的前半段 + 重来的完整内容」拼在一起。
+// 正文与思考各按内核统计的字符数倒摘，工具卡不受影响（半截工具调用从未结算）。
+func (app *ChatApp) DiscardTurnTailFor(sessionID string, textChars, reasoningChars int) {
+	if textChars <= 0 && reasoningChars <= 0 {
+		return
+	}
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if msg := app.activeAssistFor(sessionID); msg != nil {
+			discardTurnTail(msg, textChars, reasoningChars)
+		}
+	})
+}
+
 // AppendModelStepFor 把一次模型调用的结算挂到该会话运行中的 assistant 消息上。
 // 调用轨迹据此在 turn.finished 之前显示逐次 IN/OUT、模型与真实耗时。
 func (app *ChatApp) AppendModelStepFor(sessionID string, step types.StepUsage) {

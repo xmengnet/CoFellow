@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"zcode-go/internal/core/types"
 )
@@ -67,16 +68,59 @@ func TestOpenAIUsageDeepSeekCacheFields(t *testing.T) {
 	}
 }
 
-// TestOpenAIRateLimitNotRetried 确认 429 直接交给上层，不在读取流之前自动重发。
+// TestOpenAIRateLimitRetried 确认普通 429 会按重试预算自动重发。
 //
-// 429 是供应商明确要求降速，自动重试只会加重限流；上层据此停止本轮并提示用户，
-// 由用户决定何时再试。
-func TestOpenAIRateLimitNotRetried(t *testing.T) {
+// 对齐原版 failure-classifier.ts:198：供应商要求降速，但它会给出 Retry-After，
+// 按该时长等待是唯一正确的响应方式。改造前这里直接失败，中转渠道一次并发限流
+// 就能把几分钟的长任务整轮打断。
+// 配额类终止码不在此列，见 TestOpenAIRateLimitQuotaNotRetried。
+func TestOpenAIRateLimitRetried(t *testing.T) {
+	// 缩短退避基数：本用例要验证的是「会不会重试」，不是退避时长。
+	// 用生产值 2s 会让这一个用例跑十几秒。
+	oldBase := streamRetryBase
+	streamRetryBase = time.Millisecond
+	t.Cleanup(func() { streamRetryBase = oldBase })
+
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n < 3 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":"rate limited"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "mock"}, nil)
+	resp, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("429 应被重试后成功, got %v", err)
+	}
+	if resp == nil || resp.Text != "ok" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("attempts = %d, want 3（两次限流 + 一次成功）", got)
+	}
+}
+
+// TestOpenAIRateLimitQuotaNotRetried 确认配额/套餐类 429 直接失败。
+//
+// 这类不是「稍后再试」：要用户充值或改套餐。当成普通限流重试会连撞十次、
+// 白等几分钟，最后仍然失败，用户看到的还只是一句含糊的「请求过于频繁」。
+func TestOpenAIRateLimitQuotaNotRetried(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, `{"error":"rate limited"}`)
+		fmt.Fprint(w, `{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}`)
 	}))
 	defer server.Close()
 
@@ -85,14 +129,38 @@ func TestOpenAIRateLimitNotRetried(t *testing.T) {
 		{Role: types.RoleUser, Content: types.NewTextContent("hello")},
 	}, nil)
 	if err == nil {
-		t.Fatal("expected 429 to surface")
+		t.Fatal("配额类 429 应直接失败")
 	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 APIError, got %v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("429 must not be retried automatically, got %d attempts", got)
+		t.Fatalf("配额类 429 不应重试, got %d attempts", got)
+	}
+}
+
+// TestIsTerminalRateLimit 覆盖终止码判定的边界。
+func TestIsTerminalRateLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *APIError
+		want bool
+	}{
+		{"普通限流", &APIError{StatusCode: 429, Body: `{"error":"rate limit reached"}`}, false},
+		{"可重试文案不误判", &APIError{StatusCode: 429, Body: `{"error":"quota exceeded, retry later"}`}, false},
+		{"结构化 insufficient_quota", &APIError{StatusCode: 429, ErrorCode: "insufficient_quota"}, true},
+		{"结构化 2056", &APIError{StatusCode: 429, ErrorCode: "2056"}, true},
+		{"响应体兜底", &APIError{StatusCode: 429, Body: "credit_balance_exhausted"}, true},
+		// 同样的 code 出现在别的状态码下语义不同，不按终止处理。
+		{"非 429 不看 code", &APIError{StatusCode: 500, ErrorCode: "insufficient_quota"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := isTerminalRateLimit(c.err); got != c.want {
+				t.Fatalf("isTerminalRateLimit = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

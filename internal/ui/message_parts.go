@@ -67,6 +67,12 @@ func appendReasoning(m *ChatMessageItem, chunk string) { model.AppendReasoning(m
 // appendText 把增量并进末尾的 text part；末尾不是同类则新建。
 func appendText(m *ChatMessageItem, chunk string) { model.AppendText(m, chunk) }
 
+// discardTurnTail 丢弃本步尚未提交的流式尾巴（断流恢复前调用）。
+// 语义见 model.DiscardTail：按内核给出的字符数倒着摘。
+func discardTurnTail(m *ChatMessageItem, textChars, reasoningChars int) {
+	model.DiscardTail(m, textChars, reasoningChars)
+}
+
 // onlyTextPartText 返回当且仅当消息只有一段正文时的该段文本。
 //
 // 流式正文的派生字段 m.Text 与 part.Text 在「只有一段正文」时完全相等，

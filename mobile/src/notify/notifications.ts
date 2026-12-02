@@ -38,8 +38,23 @@ const PENDING_SESSION_KEY = 'notify.pendingSession';
 /** 原生动作接收器发来的「停止本轮」事件（见 ResidentActionReceiver.kt）。 */
 const STOP_TURN_EVENT = 'cofellow:stopTurn';
 const ALERT_CHANNEL = 'alerts-v1';
-const ALERT_DONE_ID = 'alert-done';
-const ALERT_WAITING_ID = 'alert-waiting';
+
+/**
+ * 完成/失败告警按会话区分：同一会话复用同一 ID（新终态替换旧通知），
+ * 不同会话各占一条。全局单条 ID 会让后完成的会话覆盖先完成的，
+ * 也会被任意会话的 turn.started 误撤。
+ */
+function alertDoneId(sessionId: string): string {
+  return `alert-done-${sessionId}`;
+}
+
+/**
+ * 等待告警按 requestId 区分：多个会话同时等待时互不覆盖，
+ * 答复/轮次收尾时能精确撤销对应那一条。
+ */
+function alertWaitingId(requestId: string): string {
+  return `alert-waiting-${requestId}`;
+}
 
 /** 面向通知推导的会话投影（文案规则见 resident.ts）。 */
 type ActiveSession = ResidentSession;
@@ -47,6 +62,8 @@ type ActiveSession = ResidentSession;
 let enabled = true;
 let initialized = false;
 let permissionChecked = false;
+/** 最近一次权限检查结果；false 时不再尝试展示，前台服务也不启动。 */
+let permissionGranted: boolean | null = null;
 let appActive = AppState.currentState === 'active';
 let activeSessionId: string | null = null;
 let connected = false;
@@ -62,6 +79,8 @@ let lastOutcome: ResidentOutcome | null = null;
 const finishedTurns = new Set<string>();
 /** 同一 requestId 的审批只提醒一次。 */
 const alertedRequests = new Set<string>();
+/** 已展示的等待告警：requestId → 通知 ID + 所属会话（答复/轮次收尾时精确撤销）。 */
+const waitingAlerts = new Map<string, { id: string; sessionId: string }>();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActivityAt = 0;
 
@@ -115,11 +134,12 @@ async function ensurePermission(): Promise<boolean> {
   try {
     const settings = await notifee.requestPermission();
     permissionChecked = true;
-    return (
+    permissionGranted =
       settings.authorizationStatus === AuthorizationStatus.AUTHORIZED ||
-      settings.authorizationStatus === AuthorizationStatus.PROVISIONAL
-    );
+      settings.authorizationStatus === AuthorizationStatus.PROVISIONAL;
+    return permissionGranted;
   } catch {
+    permissionGranted = false;
     return false;
   }
 }
@@ -133,6 +153,8 @@ export async function setNotificationsEnabled(value: boolean): Promise<void> {
       if (connected) await refreshResident();
     } else {
       await stopResident();
+      // 通知中心已被清空，撤销表也要跟着清，避免下次开启后拿着旧 ID 空撤。
+      waitingAlerts.clear();
       await notifee.cancelAllNotifications();
     }
   } catch {
@@ -186,15 +208,22 @@ export function setHostOnline(value: boolean): void {
 
 export function notificationTurnStarted(sessionId: string, sessionTitle: string): void {
   const previous = active.get(sessionId);
+  // 已经是 running 说明这是重放/重复信号（聊天页 SSE 重连、列表轮询补齐）：
+  // 只刷新标题与动作，不再撤上一轮的完成提醒——否则用户还没看到的通知会被撤掉。
+  const alreadyRunning = previous?.state === 'running';
   active.set(sessionId, {
     id: sessionId,
     title: sessionTitle || previous?.title || '任务',
     state: 'running',
-    detail: '正在思考…',
+    detail: alreadyRunning ? previous?.detail || '正在思考…' : '正在思考…',
   });
-  // 新轮开始：旧的「任务完成/需要确认」提醒与上岛终态都已过期，撤掉。
-  lastOutcome = null;
-  void notifee.cancelNotification(ALERT_DONE_ID);
+  if (!alreadyRunning) {
+    // 新轮开始：该会话上一轮的「任务完成/需要确认」提醒与上岛终态都已过期。
+    // 只撤自己的：别的会话的完成通知不能被这一轮开始误撤。
+    if (lastOutcome?.sessionId === sessionId) lastOutcome = null;
+    clearWaitingAlertsForSession(sessionId);
+    void notifee.cancelNotification(alertDoneId(sessionId));
+  }
   scheduleResident(true);
 }
 
@@ -230,11 +259,22 @@ export function notificationWaiting(
   });
   scheduleResident(true);
 
+  // 用户正看着这个会话：卡片就在眼前，不再弹横幅（常驻通知仍显示「等输入」）。
+  // 别的会话的阻塞即使 App 在前台也要弹，否则那一轮会一直空等。
+  if (appActive && activeSessionId === sessionId) return;
+
   const key = requestId || `${sessionId}:${label}`;
   if (alertedRequests.has(key)) return;
   alertedRequests.add(key);
+  // requestId 唯一，正常不会重复；加个上限防止长命进程里无限增长。
+  if (alertedRequests.size > 200) {
+    const first = alertedRequests.values().next().value;
+    if (first) alertedRequests.delete(first);
+  }
+  const id = alertWaitingId(key);
+  waitingAlerts.set(key, { id, sessionId });
   void fireAlert(
-    ALERT_WAITING_ID,
+    id,
     '需要你的确认',
     `${truncate(active.get(sessionId)?.title || '任务', 40)}\n${label}`,
     sessionId,
@@ -242,12 +282,23 @@ export function notificationWaiting(
   );
 }
 
-/** notificationAnswered 用户答复后把会话状态拉回运行中。 */
-export function notificationAnswered(sessionId: string): void {
+/**
+ * notificationAnswered 用户答复后把会话状态拉回运行中，并撤掉对应的等待告警。
+ *
+ * requestId 可选：本端答复与 settled 事件都带它，能精确撤一条；
+ * 只有会话 ID 时（旧调用点）退化为撤该会话的全部等待告警。
+ */
+export function notificationAnswered(sessionId: string, requestId?: string): void {
   const current = active.get(sessionId);
-  if (!current || current.state !== 'waiting') return;
-  active.set(sessionId, { ...current, state: 'running', detail: '正在处理…' });
-  scheduleResident(true);
+  if (current && current.state === 'waiting') {
+    active.set(sessionId, { ...current, state: 'running', detail: '正在处理…' });
+    scheduleResident(true);
+  }
+  if (requestId) {
+    clearWaitingAlert(requestId);
+  } else {
+    clearWaitingAlertsForSession(sessionId);
+  }
 }
 
 export function notificationTurnFinished(params: {
@@ -258,7 +309,10 @@ export function notificationTurnFinished(params: {
   turnId?: string;
   status?: string;
 }): void {
-  const dedupeKey = params.turnId || `${params.sessionId}:finished`;
+  // turnId 缺失时用 3 秒窗口兜底：同一轮的双源事件仍去重，但不会把
+  // 同一会话后续轮次永久挡住（固定 key 会让第二次完成起就再也不弹）。
+  const dedupeKey =
+    params.turnId || `${params.sessionId}:finished:${Math.floor(Date.now() / 3000)}`;
   if (finishedTurns.has(dedupeKey)) return;
   finishedTurns.add(dedupeKey);
   if (finishedTurns.size > 50) {
@@ -268,11 +322,14 @@ export function notificationTurnFinished(params: {
 
   const current = active.get(params.sessionId);
   active.delete(params.sessionId);
+  // 轮次收尾：该会话的等待告警一定失效（等待者随 ctx 退出，卡片已消失）。
+  clearWaitingAlertsForSession(params.sessionId);
   // 终态留在超级岛上：参考 zcode-remote-app 的状态集合，完成/失败都要可感知。
   // 用户主动停止没有「回来看结果」的语义；正在看这个会话时也不重复提示。
   const watching = appActive && activeSessionId === params.sessionId;
   if (params.status === 'cancelled' || watching) {
-    lastOutcome = null;
+    // 只清自己的上岛终态：别的会话的「已完成」不能被这一轮收尾抹掉。
+    if (lastOutcome?.sessionId === params.sessionId) lastOutcome = null;
   } else {
     lastOutcome = {
       title: params.sessionTitle || current?.title || '任务',
@@ -285,17 +342,21 @@ export function notificationTurnFinished(params: {
   }
   scheduleResident(true);
   if (!enabled) return;
-  // 用户主动停止不是失败：不弹红色告警，并撤掉上一轮的完成提醒。
+  // 用户主动停止不是失败：不弹红色告警，并撤掉该会话上一轮的完成提醒。
   if (params.status === 'cancelled') {
-    void notifee.cancelNotification(ALERT_DONE_ID);
+    void notifee.cancelNotification(alertDoneId(params.sessionId));
     return;
   }
-  if (watching) return;
+  if (watching) {
+    // 用户正在看这个会话：撤掉该会话上一轮的完成提醒，不弹新的。
+    void notifee.cancelNotification(alertDoneId(params.sessionId));
+    return;
+  }
   const body = params.ok
     ? truncate(params.sessionTitle, 40)
     : `${truncate(params.sessionTitle, 40)}${params.message ? `\n${truncate(params.message)}` : ''}`;
   void fireAlert(
-    ALERT_DONE_ID,
+    alertDoneId(params.sessionId),
     params.ok ? '任务完成' : '任务失败',
     body,
     params.sessionId,
@@ -303,10 +364,62 @@ export function notificationTurnFinished(params: {
   );
 }
 
-/** clearSessionNotification 由聊天页在快照显示没有待处理交互时调用。 */
+/**
+ * notificationReconciled 补发「断线期间完成」的提醒。
+ *
+ * notable 流按设计不重放，SSE 断线期间完成的轮次不会补发事件；重连后
+ * 用会话列表对账，对「不在运行且列表有变化」的会话补一条中性提醒。
+ * 列表元数据没有成功/失败状态，文案不写「完成/失败」，也不写上岛终态，
+ * 避免把失败误报成已完成。turnKey 用于去重（同一份列表快照只补一次）。
+ */
+export function notificationReconciled(params: {
+  sessionId: string;
+  sessionTitle: string;
+  turnKey: string;
+}): void {
+  const dedupeKey = `reconcile-${params.sessionId}-${params.turnKey}`;
+  if (finishedTurns.has(dedupeKey)) return;
+  finishedTurns.add(dedupeKey);
+  if (finishedTurns.size > 50) {
+    const first = finishedTurns.values().next().value;
+    if (first) finishedTurns.delete(first);
+  }
+  if (!enabled) return;
+  // 用户正看着这个会话：结果就在眼前，不补提醒。
+  if (appActive && activeSessionId === params.sessionId) return;
+  void fireAlert(
+    alertDoneId(params.sessionId),
+    '任务已结束',
+    truncate(params.sessionTitle, 40),
+    params.sessionId,
+    '#2f6feb',
+  );
+}
+
+/** clearSessionNotification 由聊天页/列表对账在会话空闲时调用。 */
 export function clearSessionNotification(sessionId: string): void {
+  // 没有登记过状态就不必重绘常驻通知：列表每次刷新都会遍历全部会话，
+  // 无脑 scheduleResident 会让通知栏跟着列表刷新频率抖动。
+  if (!active.has(sessionId)) return;
   active.delete(sessionId);
   scheduleResident(true);
+}
+
+/** clearWaitingAlert 撤销一条等待告警（答复或请求被取消后调用）。幂等。 */
+function clearWaitingAlert(requestId: string): void {
+  const entry = waitingAlerts.get(requestId);
+  if (!entry) return;
+  waitingAlerts.delete(requestId);
+  void notifee.cancelNotification(entry.id);
+}
+
+/** clearWaitingAlertsForSession 撤销某会话的全部等待告警（轮次收尾/新一轮开始）。 */
+function clearWaitingAlertsForSession(sessionId: string): void {
+  for (const [key, entry] of waitingAlerts) {
+    if (entry.sessionId !== sessionId) continue;
+    waitingAlerts.delete(key);
+    void notifee.cancelNotification(entry.id);
+  }
 }
 
 // ── 常驻通知 / 前台服务 ─────────────────────────────────────────────────────
@@ -348,6 +461,8 @@ async function stopResident(): Promise<void> {
  */
 async function refreshResident(): Promise<void> {
   if (!enabled || !connected || Platform.OS !== 'android') return;
+  // 权限被拒绝后不再启动前台服务：通知不可见，服务只会白占电量。
+  if (permissionGranted === false) return;
   if (!permissionChecked) {
     const granted = await ensurePermission();
     // 没有通知权限时前台服务通知也不可见；不强行占用电量。
@@ -382,6 +497,8 @@ async function fireAlert(
   color: string,
 ): Promise<void> {
   if (!enabled) return;
+  // 权限被拒绝后不再尝试展示：系统会静默丢弃，调用只是空转。
+  if (permissionGranted === false) return;
   try {
     if (!permissionChecked) {
       const granted = await ensurePermission();
@@ -438,3 +555,32 @@ async function drainPendingTap(): Promise<void> {
 
 /** index.js 的后台任务也用这个键（避免把 capability 写进通知 data）。 */
 export { PENDING_SESSION_KEY };
+
+/**
+ * __resetForTest 重置模块级状态，避免用例之间互相污染。
+ *
+ * 生产代码不调用；导出而不是用 vi.resetModules，是因为 notifee 等原生模块
+ * 的 mock 在模块重载后需要重新接线，测试会变得难读。
+ */
+export function __resetForTest(): void {
+  enabled = true;
+  initialized = false;
+  permissionChecked = false;
+  permissionGranted = null;
+  appActive = true;
+  activeSessionId = null;
+  connected = false;
+  hostOnline = false;
+  hostname = '';
+  stopHandler = null;
+  active.clear();
+  lastOutcome = null;
+  finishedTurns.clear();
+  alertedRequests.clear();
+  waitingAlerts.clear();
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+  lastActivityAt = 0;
+}

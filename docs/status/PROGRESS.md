@@ -147,7 +147,7 @@
 | **横向滚动手势** | 代码块/表格只在内容溢出时启用横向滚动（`horizontal-scroll.ts` 纯函数），并开 `nestedScrollEnabled`；短块不再抢竖向手势 | 3 条 vitest + 模拟器实测（横滑可滚、在长代码块上竖滑列表正常滚动） |
 | **下一步** | KaTeX、APK 瘦身、离线发送队列 | 待做 |
 
-手机端构建：`make mobile-rn`（脚本内固定 JDK 21 / Android SDK / Maven 镜像 / 两个 ABI）。
+手机端构建：`make mobile-rn`（脚本内固定 JDK 21 / Android SDK / Maven 镜像；默认双 ABI，`MOBILE_ABI=arm64-v8a` 可只打真机架构）。
 已知：电脑名称与桌面版本依赖 `/api/system` 的 `hostname`（桌面端需用当前 main 重新构建）。
 **桌面端必须用 ≥ `1d474e7`（2026-11-30 10:47）重编**，否则新会话首轮仍会把会话模型丢掉、改用全局模型（已复现：界面 WorkBuddy、请求实际发 CodeArts）。
 
