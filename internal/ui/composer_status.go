@@ -397,13 +397,19 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 	})
 }
 
-// statusCapsulePanel 胶囊详情浮层的公共外壳：锚定在胶囊下方，与原浮层同一套皮肤。
+// statusCapsulePanel 胶囊详情浮层的公共外壳：水平居中地挂在胶囊旁
+// （输入框贴近窗口底部，实际翻到胶囊正上方）。
+// 与原浮层同一套皮肤。用居中的物理锚点（AnchorBottom/AnchorTop）而不是
+// End 对齐：胶囊靠近输入框右侧时，右对齐会把 300px 宽的面板整体甩到左边，
+// 看起来不像从这枚胶囊弹出的。窗口底部放不下时 mygo 会自动翻到上方，
+// 居中关系保持不变。
+//
 // 用 PopoverBase 而不是 Overlay：它的既定语义是「点击面板外任意位置或按 Esc
 // 就收起」（见 mygo base.go popover），与原版 ZCode 状态胶囊的交互一致。
 // open 由调用方持有（每枚胶囊一个 bool），收起时 PopoverBase 自动写回 false。
 func (app *ChatApp) statusCapsulePanel(c *ui.Context, tk *theme.Tokens, anchor ui.Element, open *bool, body func()) {
 	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		panel.AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+		panel.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).
 			Margin(6, 0, 0, 0).AttachedOrigin().
 			Width(300).Padding(6).Gap(2).Radius(tk.BorderRadius).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary)

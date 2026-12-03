@@ -110,3 +110,41 @@ func TestExecuteTurn_RecordsCancelledReasonOnInterrupt(t *testing.T) {
 		t.Fatal("中断轮也要有可读原因")
 	}
 }
+
+// provider 在流内主动停止（循环保护/内容策略）不是可重试的网络抖动：
+// 错误卡不能给重试按钮，否则用户一点就把同一段失败上下文再发一遍。
+func TestApplyTurnError_ProviderStreamBusinessIsNotRetryable(t *testing.T) {
+	rec := &types.TurnUsageRecord{Status: types.TurnUsageError}
+	ApplyTurnError(rec, &model.ProviderStreamError{
+		Provider:  "model",
+		ErrorType: "api_error",
+		ErrorCode: "502",
+		Message:   "模型的推理陷入了循环，最近 180 行和句子在重复同一段 45 行的内容",
+	})
+	if rec.ErrorTitle != "模型流被上游停止" {
+		t.Fatalf("title = %q, want 模型流被上游停止", rec.ErrorTitle)
+	}
+	if rec.Retryable {
+		t.Fatal("provider business stop must not be retryable")
+	}
+	if !strings.Contains(rec.ErrorSummary, "推理陷入了循环") {
+		t.Fatalf("summary should carry provider message, got %q", rec.ErrorSummary)
+	}
+}
+
+// 显式可恢复的流内错误（限流/过载）才保留重试入口。
+func TestApplyTurnError_ProviderStreamTransientIsRetryable(t *testing.T) {
+	rec := &types.TurnUsageRecord{Status: types.TurnUsageError}
+	ApplyTurnError(rec, &model.ProviderStreamError{
+		Provider:  "model",
+		ErrorType: "overloaded_error",
+		Message:   "provider overloaded",
+		Retryable: true,
+	})
+	if rec.ErrorTitle != "模型流暂时中断" {
+		t.Fatalf("title = %q, want 模型流暂时中断", rec.ErrorTitle)
+	}
+	if !rec.Retryable {
+		t.Fatal("transient provider stream error should stay retryable")
+	}
+}

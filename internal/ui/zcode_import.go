@@ -139,6 +139,9 @@ const importInternalWorkspacePrefix = "/.zcode/workspace/"
 //
 // 返回的回调在导入协程里被逐个会话调用，因此内部只读快照 + 命中即缓存，
 // 新建项目通过 Dispatcher 之外的 AddProject 完成（AddProject 自身加锁/写盘）。
+//
+// 兜底项目只在真正命中内部工作区时才登记：提前无条件登记会让「会话全部落到
+// 真实项目」的导入在侧栏留下一个空壳项目（旧实现的做法，2026-12-03 报障）。
 func (app *ChatApp) importProjectResolver() func(string) string {
 	// 快照当前项目路径 → ID，避免导入期间用户在 UI 上改项目导致并发读写。
 	byPath := make(map[string]string, len(app.Projects))
@@ -152,6 +155,7 @@ func (app *ChatApp) importProjectResolver() func(string) string {
 	return func(sourcePath string) string {
 		key := normalizeImportPath(sourcePath)
 		if key == "" || key == "." {
+			app.ensureImportFallbackProject()
 			return importedSessionsProject
 		}
 		if id, ok := resolved[key]; ok {
@@ -161,6 +165,7 @@ func (app *ChatApp) importProjectResolver() func(string) string {
 		id, ok := byPath[key]
 		if !ok {
 			if isZCodeInternalWorkspace(key) {
+				app.ensureImportFallbackProject()
 				id = importedSessionsProject
 			} else {
 				id = app.ensureImportProjectForPath(key)
@@ -236,11 +241,52 @@ func (app *ChatApp) ensureImportFallbackProject() {
 	})
 }
 
+// pruneEmptyImportFallbackProject 移除历史遗留的「空兜底项目」。
+//
+// 旧实现只要导入会话就无条件登记兜底项目，即使会话全部归属真实项目，
+// 也会在侧栏留下一个空的「已导入的 ZCode 会话」（2026-12-03 报障）。
+// 现在改为 resolver 命中内部工作区时才登记，这里在启动首帧把旧版本留下的
+// 空壳一次性移除；兜底项目名下确实有会话时绝不触碰（那是真实数据）。
+//
+// 只在 UI 线程（View 首帧）调用一次；SessionStore 未就绪时不置标记，
+// 留到之后的帧再试。
+func (app *ChatApp) pruneEmptyImportFallbackProject() {
+	if app.importFallbackPruned || app.SessionStore == nil {
+		return
+	}
+	app.mu.Lock()
+	exists := app.GetProject(importedSessionsProject) != nil
+	app.mu.Unlock()
+	if !exists {
+		app.importFallbackPruned = true
+		return
+	}
+	list, err := app.SessionStore.ListSessions()
+	if err != nil {
+		// 读库失败时不做判断，下一帧再试，避免把有会话的项目误删。
+		return
+	}
+	for _, m := range list {
+		if m.ProjectID == importedSessionsProject {
+			app.importFallbackPruned = true
+			return
+		}
+	}
+	app.importFallbackPruned = true
+	app.RemoveProject(importedSessionsProject)
+}
+
 // ---------------------------------------------------------------- 项目/任务树
 
 // importExpandedBuckets 记录设置页里展开的项目（按桶键）。
 // 与勾选状态分开：展开只是浏览偏好，不影响导入内容。
-const importBucketRowLimit = 200
+const (
+	importBucketRowLimit = 200
+	// importBucketMaxHeight 给项目树一个固定视口。ZCode 数据多时（实测 100+
+	// 个项目），不限高会把设置页拉成好几屏，「开始导入」按钮被推到很远，
+	// 用户既看不到全貌也没法快速跳到操作区。树内部滚动，页首/页尾保持可见。
+	importBucketMaxHeight float32 = 400
+)
 
 // importBucketTree 渲染「项目 → 任务 + 记忆」二级勾选树。
 //
@@ -270,18 +316,24 @@ func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.
 			})
 		})
 
-		shown := 0
-		for _, bucket := range det.Projects {
-			if shown >= importBucketRowLimit {
-				display.Text(c, fmt.Sprintf("仅显示前 %d 个项目，其余项目可通过勾选全部任务导入",
-					importBucketRowLimit), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption,
-				})
-				break
-			}
-			shown++
-			app.importBucketRow(c, tk, bucket)
-		}
+		// 项目树单独滚动：表头「按项目选择 / 已选 N」常驻，列表高度封顶，
+		// 避免项目多时整页被拉长。
+		ui.Scroll(c).Vertical().MaxHeight(importBucketMaxHeight).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				shown := 0
+				for _, bucket := range det.Projects {
+					if shown >= importBucketRowLimit {
+						display.Text(c, fmt.Sprintf("仅显示前 %d 个项目，其余项目可通过勾选全部任务导入",
+							importBucketRowLimit), display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption,
+						})
+						break
+					}
+					shown++
+					app.importBucketRow(c, tk, bucket)
+				}
+			})
+		})
 	})
 }
 
@@ -670,10 +722,8 @@ func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label st
 		app.toast(feedback.ToastWarning, "还没有选择导入内容", hint)
 		return
 	}
-	// 登记兜底项目：内部工作区的会话会归到这里，项目不登记侧栏就看不见。
-	if sel.Sessions {
-		app.ensureImportFallbackProject()
-	}
+	// 兜底项目「已导入的 ZCode 会话」不在这里预登记：只有会话真的落在 ZCode
+	// 内部工作区时，importProjectResolver 才按需登记，避免留下空壳项目。
 	// 引导页上点「导入并开始使用」意味着引导结束；设置页里 re-enter 不会重复写盘。
 	app.completeOnboarding()
 	app.StartZCodeImport(sel)

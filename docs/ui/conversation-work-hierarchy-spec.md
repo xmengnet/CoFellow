@@ -429,3 +429,40 @@ CUA（0）> node-repl（1）> change（2）> run（3）> explore（4）。
 | 思考行 | `packages/ui/src/components/ai-elements/reasoning.tsx` |
 | 工时格式化 | `packages/ui/src/v4/conversationWorkDuration.ts` |
 | 中文文案 | `packages/ui/src/i18n/locales/zh-CN.ts`（`chat.history.*` / `chat.summaryGroup.*` / `chat.reasoning.*` / `chat.toolCall.*`） |
+
+---
+
+## 10. 桌面端视觉语法（行骨架）
+
+三级结构（轮 → 组 → 单条）的**视觉**规则集中在一个文件里：
+`internal/ui/work_row.go`。新增工具卡时复用这些助手，不要各写一套 Padding。
+
+| 层级 | 字号 / 字重 | 颜色 | 容器 |
+| --- | --- | --- | --- |
+| 轮级「已工作 N」 | 13px / Strong | `TextSecondary` | 整行可点，箭头紧跟文字 |
+| 组级「已探索 N 项」 | 12px / Strong | `Text` + 分类色图标 | 胶囊：`FillTertiary`，hover `FillSecondary` |
+| 单条工具 / 思考 | 12px / Regular | 标题 `TextSecondary`，动作词 11px `TextTertiary` | hover `FillTertiary`，120ms `AnimateColor` |
+
+固定规则：
+
+1. **行高 28、左右内边距 6、圆角 6**：`workRow` 统一给出，避免行首漂移。
+2. **右侧状态槽固定 56px**（`workTrailing`）：对勾 / 箭头 / 计数落在同一竖线。
+3. **状态用图标不用徽标**：完成 `Check`（弱色）、运行 `LoaderCircle`（旋转）、
+   失败 `X`（错误色）；每行一个绿色「完成」Tag 会把过程流变成满屏色块。
+4. **导线分两级，但同类只画一条**：折叠区左边 `BorderStartWidth(1)` + `FillSecondary`；
+   组内单独画时间轴左槽（见规则 6），不再叠加第二条竖线。
+5. **深色主题不要用 `BorderSecondary` 画导线**（`#1A1A1A` 对 `#0D0D0D` 约 1.1:1，
+   等于没画）；导线用 `FillSecondary`，次要文字最低用 `TextTertiary`，
+   不要用 `TextQuaternary` 配 11px。
+6. **组内时间轴左槽固定 16px**（`workRailBox`）：竖线 + 6px 节点，
+   末行竖线止于节点中心（`last=true`）；导线画在行容器上而不是卡片里，
+   这样展开思考正文时导线能随行高连续。
+7. **展开/收起用 200ms 裁高动画**：触发器用 `workRowAnimated` 拿 0→1 进度，
+   箭头转 `90*progress`，面板用 `collapsiblePanel`（复刻 mygo
+   `CollapsibleBase.Panel`：`ClipY().Height(progress*inner.Bounds().H)`）。
+   不要用 `ui.CollapsibleBase`——它不导出 `Panel` / `Progress`，套不进自定义行骨架。
+8. **路径先收目录再让文件名完整**：`compactDirPath` 只留末两级目录，
+   文件名 `Shrink(0)` 不参与压缩。
+
+视觉快照：`TestWorkFlowSnapshot` 导出深色 / 悬停 / 展开中 / 展开完成 / 浅色 / 窄窗
+六张 PNG 到 `/tmp`，改完行骨架后跑一次人工核对（项目不做 golden image 对比）。

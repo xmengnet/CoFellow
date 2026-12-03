@@ -240,17 +240,38 @@ type statusErr struct {
 func (e *statusErr) Error() string        { return "api error" }
 func (e *statusErr) StatusCodeValue() int { return e.code }
 
+// streamRecoverableErr 模拟 adapter 的 ProviderStreamError/NetworkError：
+// 只有它显式声明 true 时才允许恢复。
+type streamRecoverableErr struct {
+	recoverable bool
+	message     string
+}
+
+func (e *streamRecoverableErr) Error() string { return e.message }
+func (e *streamRecoverableErr) StreamRecoverable() bool {
+	return e.recoverable
+}
+
 // TestIsRetryableStreamError_HTTPStatus 验证 HTTP 级失败不进入流恢复：
 // 401/429/5xx 已在 adapter 层处理过，重开只会把明确失败变成十次无用重试。
+// 状态码 0 的未知流内错误也必须 fail-closed：provider 会用它表达循环保护、
+// 内容策略、配额终止等业务错误，不能一律当成抖动。
 func TestIsRetryableStreamError_HTTPStatus(t *testing.T) {
 	for _, code := range []int{400, 401, 429, 500, 502} {
 		if isRetryableStreamError(&statusErr{code: code}) {
 			t.Fatalf("HTTP %d 不应进入流恢复", code)
 		}
 	}
-	// 状态码 0 = 200 响应里的流内错误，属于可恢复。
-	if !isRetryableStreamError(&statusErr{code: 0}) {
-		t.Fatal("流内错误（status 0）应当可恢复")
+	if isRetryableStreamError(&statusErr{code: 0}) {
+		t.Fatal("未知 status 0 流内错误必须 fail-closed")
+	}
+	// 显式声明可恢复（限流/过载/网络）才重试。
+	if !isRetryableStreamError(&streamRecoverableErr{recoverable: true, message: "rate limited"}) {
+		t.Fatal("显式可恢复的流内错误应当重试")
+	}
+	// 显式声明不可恢复优先，即使文本里带 timeout 也不能翻案。
+	if isRetryableStreamError(&streamRecoverableErr{recoverable: false, message: "provider stopped after timeout"}) {
+		t.Fatal("显式不可恢复的流内错误不得被文本兜底翻案")
 	}
 }
 
@@ -314,5 +335,35 @@ func TestStreamRecoveryPayload_Fields(t *testing.T) {
 	}
 	if back != p {
 		t.Fatalf("payload 往返不一致: %+v != %+v", back, p)
+	}
+}
+
+// nonRecoverableStreamErr 模拟 ProviderStreamError 的业务停止分支：
+// 显式声明不可恢复，内核必须立刻失败，不能再做 10 次流恢复。
+type nonRecoverableStreamErr struct{ message string }
+
+func (e *nonRecoverableStreamErr) Error() string           { return e.message }
+func (e *nonRecoverableStreamErr) StreamRecoverable() bool { return false }
+
+// TestTurnLoop_ProviderBusinessStopDoesNotRetry 钉住 fail-closed：
+// provider 主动停止（循环保护/内容策略）只调用一次模型，半轮输出标
+// Incomplete 留给 UI，不能反复重发同一段上下文。
+func TestTurnLoop_ProviderBusinessStopDoesNotRetry(t *testing.T) {
+	m := &flakyStreamModel{
+		failures: []error{&nonRecoverableStreamErr{message: "provider stopped: repetition loop"}},
+		partials: []*ModelStepResponse{{Reasoning: "repeated thought"}},
+	}
+
+	tl := NewTurnLoop(tools.NewRegistry(), m, TurnLoopOptions{MaxSteps: 20})
+	history, err := tl.ExecuteTurn(context.Background(), "hello", nil)
+	if err == nil {
+		t.Fatal("provider business stop must fail the turn")
+	}
+	calls, _ := m.counts()
+	if calls != 1 {
+		t.Fatalf("model calls = %d, want 1（业务停止不得流恢复）", calls)
+	}
+	if len(history) == 0 || !history[len(history)-1].Incomplete {
+		t.Fatalf("partial assistant should be marked Incomplete: %+v", history)
 	}
 }

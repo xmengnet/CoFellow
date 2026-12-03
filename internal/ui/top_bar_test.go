@@ -265,6 +265,59 @@ func TestComposerStatusCapsuleToggle(t *testing.T) {
 	}
 }
 
+// TestComposerStatusCapsulePanelCentered 回归：状态胶囊详情浮层必须与胶囊
+// 水平居中对齐，而不是把 300px 宽的面板右对齐到胶囊右缘、整体甩到一侧
+// （用户截图反馈「弹出的没有居中胶囊」）。
+func TestComposerStatusCapsulePanelCentered(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	msg := &ChatMessageItem{ID: 1, Role: "assistant"}
+	app.Messages = []*ChatMessageItem{msg}
+	app.mu.Lock()
+	app.activeAssistMsg = msg
+	app.mu.Unlock()
+
+	app.AppendToolStart("call_todo_center", "TodoWrite",
+		`{"todos":[{"content":"确认运行中的二进制包含修复","status":"completed"},{"content":"验证后台 bash 唤醒链路","status":"completed"},{"content":"补上 SetWake 接线","status":"completed"},{"content":"验证胶囊弹窗点击外部收起","status":"in_progress"}]}`)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	if err := tt.Click("处理中"); err != nil {
+		t.Fatalf("failed to click todo capsule: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	capsule, ok := tt.Find("处理中")
+	if !ok {
+		t.Fatal("expected the todo capsule to render")
+	}
+	header, ok := tt.Find("待办事项")
+	if !ok {
+		t.Fatal("expected the todo panel to render")
+	}
+
+	// 面板宽 300（statusCapsulePanel），从「待办事项」左缘反推面板中心：
+	// 面板内边距 6 + 分区行左内边距 8 + 图标 12 + 间距 6 = 32。
+	const headerInset = 32
+	panelCenter := header.X - headerInset + 150
+	capsuleCenter := capsule.X + capsule.W/2
+	t.Logf("capsule=%+v header=%+v panelCenter=%.1f capsuleCenter=%.1f",
+		capsule, header, panelCenter, capsuleCenter)
+	if d := panelCenter - capsuleCenter; d < -24 || d > 24 {
+		t.Fatalf("panel should be centered on the capsule, off by %.1fpx", d)
+	}
+
+	// 导出快照，便于人工核对圆角、间距与阴影（项目不做 golden image 对比）。
+	if img := tt.Image(); img != nil {
+		p := filepath.Join(os.TempDir(), "cofellow_status_popover.png")
+		savePNG(t, p, img)
+		t.Logf("✨ Status popover snapshot: %s", p)
+	}
+}
+
 // TestComposerStatusActivityIncludesBackgroundBash 验证「活跃中」胶囊
 // 把运行中的后台 bash 任务计入，并且详情里有任务行与停止入口。
 func TestComposerStatusActivityIncludesBackgroundBash(t *testing.T) {

@@ -637,6 +637,9 @@ type ChatApp struct {
 	ImportResult *zcode.ImportResult
 	// ImportRunning 表示导入正在后台执行，用于禁用按钮并展示进度文案。
 	ImportRunning bool
+	// importFallbackPruned 表示已执行过一次「空兜底项目」清理。
+	// 只在 UI 线程（View 首帧）读写，不需要额外加锁。
+	importFallbackPruned bool
 	// OnImportFinished 通知宿主导入完成后刷新侧栏会话列表。
 	OnImportFinished func()
 	// onboardingDone 是首启引导的完成标记，唯一写入口是 completeOnboarding。
@@ -1220,6 +1223,9 @@ func (app *ChatApp) invalidateSessionMetaCache() {
 // 的切换移到会话区 48px Header 右侧（原版 Side Pane 之外的唯一 tab 语义在 Header 动作区）。
 func (app *ChatApp) View(c *ui.Context) {
 	app.applyTheme(c)
+	// 首帧一次性清理旧版本遗留的空「已导入的 ZCode 会话」兜底项目。
+	// 放在帧首而不是加载项目时：这里会话存储已就绪，能判断项目下是否真有会话。
+	app.pruneEmptyImportFallbackProject()
 	// 帧首记录导航位置：所有能改变「会话/草稿/视图 tab」的入口都会被集中捕获。
 	app.syncNavigationHistory()
 
@@ -1456,20 +1462,22 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 		// 挂在 List 里会被滚动一起吃走。这里用一个零高度的包装 Box 承接它。
 		app.renderTurnNavigator(c)
 
-		// 回到底部悬浮小圆钮 (原版 ConversationBackToBottomButton，水平绝对同轴居中)
-		app.renderBackToBottomButton(c)
-
 		// 2. 输入框正上方统一交互 Dock：方案审批、工具权限审批、澄清提问统一呈现
-		dock := app.renderInteractionDock(c, contentWidth)
-
 		// 3. 会话态：输入卡贴底（草稿态已在居中块内渲染，不重复挂载）。
 		// 提问卡出现时不挂输入卡：卡片自带「输入你的回答...」行，
 		// 两张输入框上下并列既抢焦点也让人不知道该往哪写（对齐原版
 		// ConversationComposer 在 blockingRequestId 时隐藏编辑器的做法）。
-		if dock == dockQuestion {
-			return
-		}
-		app.renderComposer(c, contentWidth, false)
+		//
+		// Dock 与输入卡包进同一个 Column：「回到底部」浮层以 BottomPercent(100)
+		// 挂在整块底部区域上方，既不吃布局高度，也不会压住 Dock 卡片。
+		ui.Column(c).Children(func() {
+			dock := app.renderInteractionDock(c, contentWidth)
+			app.renderBackToBottomButton(c)
+			if dock == dockQuestion {
+				return
+			}
+			app.renderComposer(c, contentWidth, false)
+		})
 	}
 }
 
@@ -1645,8 +1653,11 @@ func toggleMultiAnswer(curr, label string) string {
 	return strings.Join(kept, ", ")
 }
 
-// renderBackToBottomButton 渲染回到底部小圆钮（当向上翻滚离开底部时显式展示）
-// 使用 FillWidth + 左右 Spacer，保证与输入卡片保持 100% 相同轴线水平居中。
+// renderBackToBottomButton 渲染「回到底部」悬浮胶囊。
+//
+// 必须挂在输入区 Column 的绝对层里（renderComposer 调用），BottomPercent(100)
+// 让胶囊底边贴着输入区顶沿：它是浮层，不参与布局。改造前它是一条 FillWidth
+// 的普通行，虽然只有胶囊有背景，但整行都占掉 38px，消息区被白白顶高。
 func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 	if len(app.Messages) == 0 {
 		return
@@ -1656,8 +1667,8 @@ func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 		return
 	}
 	tk := theme.TokensOf(c)
-	ui.Row(c).FillWidth().Padding(0, 0, 8, 0).Children(func() {
-		ui.Spacer(c)
+	ui.Row(c).Absolute().Left(0).Right(0).BottomPercent(100).
+		Margin(0, 0, 8, 0).Justify(ui.Center).Children(func() {
 		btn := ui.ButtonBase(c).Height(30).Radius(15).Padding(0, 12).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary).
 			AlignItems(ui.Center).Justify(ui.Center).Gap(4).
@@ -1680,7 +1691,6 @@ func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 			app.ShowBackToBottom = false
 			app.StatusMessage = "Scrolled to bottom"
 		}
-		ui.Spacer(c)
 	})
 }
 
@@ -2135,11 +2145,10 @@ func (app *ChatApp) RenameSession(id, newTitle string) {
 // 转换成显式 Selection（见 zcode_import_selection.go）。
 func (app *ChatApp) TriggerImportZCode() {
 	app.ImportSelection.ready()
-	sel := app.ImportSelection.toImportSelection(app.ImportDetect)
-	if sel.Sessions {
-		app.ensureImportFallbackProject()
-	}
-	app.StartZCodeImport(sel)
+	// 兜底项目「已导入的 ZCode 会话」由 importProjectResolver 在真正命中
+	// ZCode 内部工作区时按需登记，这里不再无条件预登记（否则会话全部归到
+	// 真实项目的导入也会留下一个空壳项目）。
+	app.StartZCodeImport(app.ImportSelection.toImportSelection(app.ImportDetect))
 }
 
 // SubmitSteerOrPrompt 在流式运行期间由 Composer 提交。

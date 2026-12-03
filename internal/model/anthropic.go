@@ -167,7 +167,23 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 
 	resp, err := postStream(ctx, c.httpClient, "anthropic", build)
 	if err != nil {
-		return nil, err
+		// provider 明确拒绝历史 thinking/signature（400）时，剥掉 reasoning
+		// 重试一次；与具体供应商无关。
+		if isReasoningRejectionError(err) {
+			emitRetrying(ctx, "anthropic", types.RetryingPayload{
+				Kind:        "reasoning_repair",
+				Attempt:     1,
+				MaxAttempts: 1,
+				Reason:      "reasoning_rejected",
+			})
+			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs); err != nil {
+				return nil, fmt.Errorf("failed to build anthropic request body without reasoning: %w", err)
+			}
+			resp, err = postStream(ctx, c.httpClient, "anthropic", build)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 
@@ -284,15 +300,16 @@ streamLoop:
 				}
 			}
 			if event.Error != nil && event.Error.Message != "" {
-				// APIError 让上层统一拿到结构化错误：普通字符串会被分类成「网络失败」或
-				// 「本轮失败」，丢失供应商原始原因与状态上下文。
-				apiErr := newAPIError("anthropic", 0, fmt.Sprintf("anthropic stream error (%s): %s", event.Error.Type, event.Error.Message), 0)
-				if apiErr.ErrorType == "" {
-					apiErr.ErrorType = event.Error.Type
-				}
-				return partialResp, apiErr
+				// 流内 error event 是 provider 主动停止，不是断流：只有明确的
+				// 限流/过载/超时才会被标成可恢复，其余默认 fail-closed。
+				return partialResp, newProviderStreamError(
+					"anthropic",
+					event.Error.Type,
+					event.Error.Type,
+					event.Error.Message,
+				)
 			}
-			return partialResp, newAPIError("anthropic", 0, "anthropic stream error", 0)
+			return partialResp, newProviderStreamError("anthropic", "", "", "anthropic stream error")
 		}
 	}
 
@@ -345,6 +362,9 @@ func assembleAnthropicToolCalls(toolsMap map[int]*anthropicToolAccum) []types.Mo
 }
 
 func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
+	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
+	// Anthropic 当前不回放 reasoning，但失败轮与空消息同样不能进入请求。
+	messages = projectHistoryMessages(messages, c.cfg)
 	var anthropicMsgs []anthropicMessage
 	var systemText strings.Builder
 

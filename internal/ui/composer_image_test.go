@@ -392,6 +392,102 @@ func TestNonImageAttachmentHasNoPreviewEntry(t *testing.T) {
 	}
 }
 
+// TestComposerImageChipHidesNameAndOpensPreview 回归两件事：
+//  1. 图片附件 chip 不再显示文件名（剪贴板名或超长原始名会把 chip 拉宽）；
+//  2. 待发送图片的缩略图可点击预览（此前只有发送后的消息里能点开，
+//     粘贴的截图在发送前完全无法放大，属于实现缺失）。
+func TestComposerImageChipHidesNameAndOpensPreview(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{{ID: 1, Role: types.RoleAssistant, Text: "hi", Done: true}}
+	raw := testPNG(t)
+	app.PendingAttachments = []*Attachment{{
+		ID:        "clip",
+		Name:      "clipboard.png",
+		MediaType: "image/png",
+		Kind:      AttachmentImage,
+		Size:      int64(len(raw)),
+		DataURL:   "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw),
+	}}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	// 可见文本里不能再出现完整文件名（Label 里仍保留名字供读屏使用）。
+	for _, s := range tt.Texts() {
+		if s == "clipboard.png" {
+			t.Fatalf("image chip must not show the file name, texts=%v", tt.Texts())
+		}
+	}
+	// 去掉文件名后，大小仍是 chip 里保留的信息。
+	if want := attachmentDisplaySize(int64(len(raw))); !tt.HasText(want) {
+		t.Errorf("image chip should keep the size label %q, texts=%v", want, tt.Texts())
+	}
+
+	if err := tt.Click("预览图片 clipboard.png"); err != nil {
+		t.Fatalf("click composer thumbnail: %v", err)
+	}
+	tt.Frame()
+	app.mu.Lock()
+	preview := app.PreviewImage
+	app.mu.Unlock()
+	if preview == nil {
+		t.Fatal("clicking the composer thumbnail should open the preview")
+	}
+
+	// 关掉预览，导出 chip 快照人工核对。
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if img := tt.Image(); img != nil {
+		p := filepath.Join(os.TempDir(), "cofellow_attachment_chip.png")
+		savePNG(t, p, img)
+		t.Logf("✨ Attachment chip snapshot: %s", p)
+	}
+}
+
+// TestBackToBottomFloatsWithoutShiftingComposer 回归：「回到底部」是浮层，
+// 不参与布局。改造前它是一条 FillWidth 普通行，整行占掉约 38px，
+// 有无按钮时输入框的位置会明显跳变。
+func TestBackToBottomFloatsWithoutShiftingComposer(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{{
+		ID: 1, Role: types.RoleAssistant, Text: "一些历史内容", Done: true,
+	}}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	before, ok := tt.Find("消息输入")
+	if !ok {
+		t.Fatalf("expected composer input label, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("回到底部"); ok {
+		t.Fatal("back-to-bottom must stay hidden at the end of the list")
+	}
+
+	app.ShowBackToBottom = true
+	tt.Frame()
+	after, ok := tt.Find("消息输入")
+	if !ok {
+		t.Fatal("expected composer input after showing back-to-bottom")
+	}
+	if before.Y != after.Y || before.H != after.H {
+		t.Fatalf("back-to-bottom must not take layout space: input before=%+v after=%+v", before, after)
+	}
+	btn, ok := tt.Find("回到底部")
+	if !ok {
+		t.Fatal("expected back-to-bottom to show")
+	}
+	if btn.Y+btn.H > before.Y {
+		t.Fatalf("back-to-bottom should float above the composer: btn=%+v input=%+v", btn, before)
+	}
+
+	if img := tt.Image(); img != nil {
+		p := filepath.Join(os.TempDir(), "cofellow_back_to_bottom_float.png")
+		savePNG(t, p, img)
+		t.Logf("✨ Back-to-bottom float snapshot: %s", p)
+	}
+}
+
 // largeTestPNG 生成一张 w×h 的 PNG，用于检验解码尺寸上限。
 func largeTestPNG(t *testing.T, w, h int) []byte {
 	t.Helper()

@@ -461,7 +461,7 @@ func (app *ChatApp) renderUserBubbleExpandButton(c *ui.Context, m *ChatMessageIt
 	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalChars))
 	// 尺寸由调用方的浮层容器负责居中与高度；这里只画圆钮本身。
 	btn := ui.ButtonBase(c).Size(userBubbleExpandButtonSize, userBubbleExpandButtonSize).
-		Radius(userBubbleExpandButtonSize / 2).
+		Radius(userBubbleExpandButtonSize/2).
 		Background(tk.FillTertiary).
 		Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Justify(ui.Center).
@@ -1025,16 +1025,16 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 	}
 
 	// 摘要行即折叠触发器：整行可点，含图标 + 文案 + 实时思考摘要 + 右侧 chevron。
-	trigger := ui.ButtonBase(c).Row().Gap(8).PaddingX(4).AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).Label(label)
-	trigger.Children(func() {
+	var progress float32
+	trigger := workRowAnimated(c, tk, label, false, open, func(p float32) {
+		progress = p
 		// 进行中不再让图标自转（截图反馈：旋转与整体观感不搭）。
 		// 改用原版的渐变扫光：文字本身做一条高亮带循环扫过（docs/ui-reference/
 		// 00-design-tokens.md「渐变扫光」；Lobe 的 TextProps.Shiny 即该效果）。
 		display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextTertiary)
 		display.Text(c, label, display.TextProps{
-			Type: display.TextSecondary, FontSize: FontBody, Shiny: streaming,
+			Type: display.TextSecondary, FontSize: FontSmall, Shiny: streaming,
 		})
 
 		// 进行中：标题行右侧带一段实时思考内容，用户不用展开就能看到模型在想什么。
@@ -1042,7 +1042,7 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		if streaming {
 			if tail := reasoningTail(text, reasoningInlineMaxRunes); tail != "" {
 				display.Text(c, tail, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontBody, Rows: 1,
+					Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
 				}).Grow(1).Basis(0).MinWidth(0)
 			} else {
 				ui.Spacer(c)
@@ -1051,11 +1051,11 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 			ui.Spacer(c)
 		}
 
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall})
-		// 收起时箭头指向右、展开转向下，与原版 rotate-90 一致。
-		if open {
-			chevron.Rotate(90)
-		}
+		workTrailing(c, func() {
+			// 收起时箭头指向右、展开转向下，与原版 rotate-90 一致；
+			// 角度取自展开进度，与正文裁高同速。
+			workChevronAt(c, tk, 90*p)
+		})
 	})
 	if trigger.Clicked() {
 		if reasoning != nil {
@@ -1066,9 +1066,11 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 	}
 
 	// 展开态：左侧竖线 + 弱色正文，限高滚动（原版 max-h-60 = 240px）。
-	if open {
+	// 与折叠区一致用裁高动画；竖线改用 FillSecondary，BorderSecondary 在
+	// 深色背景上几乎不可见。
+	collapsiblePanel(c, open, progress, func() {
 		ui.Row(c).Gap(12).Padding(2, 0, 4, 6).Children(func() {
-			ui.Box(c).Width(2).Shrink(0).Background(tk.BorderSecondary)
+			ui.Box(c).Width(2).Shrink(0).AlignSelf(ui.Stretch).Background(tk.FillSecondary)
 			ui.Scroll(c).MaxHeight(240).FillWidth().Children(func() {
 				displayText := text
 				if streaming {
@@ -1079,7 +1081,7 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 				}).Selectable()
 			})
 		})
-	}
+	})
 }
 
 // toolCard 工具调用卡。
@@ -1127,25 +1129,18 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	if tool.Expanded {
 		toggleLabel = "Collapse"
 	}
-	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).
-		Cursor(ui.CursorPointer).Label(toggleLabel)
-	iconColor := tk.TextSecondary
-	if tool.Expanded {
-		iconColor = tk.Text
-	}
-	summary.Children(func() {
+	summary := workRow(c, tk, toggleLabel, false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(iconColor)
-			display.Text(c, action, display.TextProps{FontSize: FontBody, Rows: 1}).TextColor(actionColor)
+			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary)
+			display.Text(c, action, display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(actionColor)
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: tool.Expanded, Rows: 1})
+			workRowTitle(c, tk, title, tool.Expanded)
 		})
 
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).Shrink(0)
-		if tool.Expanded {
-			chevron.Rotate(90)
-		}
+		workTrailing(c, func() {
+			workChevron(c, tk, tool.Expanded)
+		})
 	})
 	if summary.Clicked() {
 		tool.Expanded = !tool.Expanded

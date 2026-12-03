@@ -244,6 +244,13 @@ func (e *NetworkError) Error() string {
 
 func (e *NetworkError) Unwrap() error { return e.Err }
 
+// StreamRecoverable 声明网络层失败属于可重开的断流。
+// 用户主动取消/调用方超时的 context.Canceled 会在内核侧先被拦下，
+// 不会因为这里返回 true 而被误恢复。
+func (e *NetworkError) StreamRecoverable() bool { return true }
+
+func (e *NetworkError) StreamRecoveryKind() string { return "network_error" }
+
 // Timeout 判断是否超时（供 UI 区分“网络失败”和“等待过久”）。
 func (e *NetworkError) Timeout() bool {
 	var ne net.Error

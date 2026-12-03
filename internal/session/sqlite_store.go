@@ -190,6 +190,9 @@ func (s *SqliteSessionStore) initSchema() error {
 		display_text TEXT NOT NULL DEFAULT '',
 		reasoning TEXT NOT NULL DEFAULT '',
 		origin_json TEXT NOT NULL DEFAULT '',
+		incomplete INTEGER NOT NULL DEFAULT 0,
+		provider_id TEXT NOT NULL DEFAULT '',
+		model_id TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL,
 		FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 	);
@@ -268,6 +271,12 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 旧库补空值即为「本机用户输入」，历史不回填——当初没记录的事实，
 		// 事后猜测只会更糟（见 docs/kernel/cross-session-message-origin-spec.md）。
 		"ALTER TABLE messages ADD COLUMN origin_json TEXT NOT NULL DEFAULT ''",
+		// 失败轮的半轮输出：旧库补 0（完整消息）。请求投影据此排除
+		// 失败推理，避免它进入下一轮上下文。
+		"ALTER TABLE messages ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0",
+		// 生成该条 assistant 的模型：切换模型后投影不再回放旧模型的 reasoning。
+		"ALTER TABLE messages ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE messages ADD COLUMN model_id TEXT NOT NULL DEFAULT ''",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -457,8 +466,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	insertMsgSQL := `
 	INSERT INTO messages (
 		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id,
-		artifacts_json, synthetic, display_text, reasoning, origin_json, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		artifacts_json, synthetic, display_text, reasoning, origin_json,
+		incomplete, provider_id, model_id, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	msgStmt, err := tx.Prepare(insertMsgSQL)
 	if err != nil {
@@ -501,6 +511,10 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		if m.Synthetic {
 			synthetic = 1
 		}
+		incomplete := 0
+		if m.Incomplete {
+			incomplete = 1
+		}
 
 		var createdAtNano int64
 		if !m.CreatedAt.IsZero() {
@@ -528,6 +542,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			m.DisplayText,
 			m.Reasoning,
 			originJSON,
+			incomplete,
+			m.ProviderID,
+			m.ModelID,
 			createdAtNano,
 		)
 		if err != nil {
@@ -645,7 +662,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, origin_json, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, origin_json, incomplete, provider_id, model_id, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -666,9 +683,12 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			displayText   string
 			reasoning     string
 			originJSON    sql.NullString
+			incomplete    int
+			providerID    string
+			modelID       string
 			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &originJSON, &msgCreatedAt); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &originJSON, &incomplete, &providerID, &modelID, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -695,6 +715,9 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			Synthetic:   synthetic != 0,
 			DisplayText: displayText,
 			Reasoning:   reasoning,
+			Incomplete:  incomplete != 0,
+			ProviderID:  providerID,
+			ModelID:     modelID,
 		}
 		// 宽容读：解析失败按「本机用户输入」处理，宁可少一个来源标签，
 		// 也不能让一条坏 JSON 把整条会话读不出来。

@@ -267,6 +267,20 @@ export default function ChatScreen() {
   const [modeSheetOpen, setModeSheetOpen] = useState(false);
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
   const [statusSheet, setStatusSheet] = useState<'todos' | 'changes' | 'subagents' | null>(null);
+  /**
+   * 子智能体列表来自服务端接口，而不是从工具卡推导。
+   *
+   * 工具卡只能给出「叫什么、在跑没在跑」，拿不到 childSessionId，
+   * 也就无法点开详情；服务端列表还覆盖了历史轮次（工具卡只在内存里
+   * 保留最近 50 个子智能体）。
+   *
+   * 必须和其它 useState 一起放在「加载中提前 return」之前：首帧 loading
+   * 走早退时这两个 Hook 不会执行，上面的拉取 effect 却在挂载后立刻调用
+   * 尚未初始化的 setter（release 包表现为「undefined is not a function」闪退）；
+   * 快照回来后的下一次渲染还会因 Hook 数量不一致再次抛错。
+   */
+  const [subagentItems, setSubagentItems] = useState<SubagentListItem[]>([]);
+  const [subagentsLoading, setSubagentsLoading] = useState(false);
   const [draftPermissionMode, setDraftPermissionMode] = useState<string | null>(null);
   const [defaultPermissionMode, setDefaultPermissionMode] = useState('');
   // 计划模式是独立布尔开关（不是权限档位）；缺省跟随桌面配置（默认开启）。
@@ -1935,15 +1949,6 @@ export default function ChatScreen() {
   const statusTodos = latestTodos(rows);
   const statusChanges = currentTurnFileChanges(rows);
   const statusSubagents = currentTurnSubagents(rows);
-  /**
-   * 子智能体列表来自服务端接口，而不是从工具卡推导。
-   *
-   * 工具卡只能给出「叫什么、在跑没在跑」，拿不到 childSessionId，
-   * 也就无法点开详情；服务端列表还覆盖了历史轮次（工具卡只在内存里
-   * 保留最近 50 个子智能体）。
-   */
-  const [subagentItems, setSubagentItems] = useState<SubagentListItem[]>([]);
-  const [subagentsLoading, setSubagentsLoading] = useState(false);
   const hasPendingPlan = pendings.some((p) => p.kind === 'plan.approval');
   const showStatusRow = Boolean(
     planEnabled ||

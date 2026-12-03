@@ -187,6 +187,9 @@ func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
 		t.Fatalf("failed to expand reasoning group: %v", err)
 	}
 	tt.Frame()
+	// 分组展开是 200ms 裁高动画：等它走完，组内行才有可点击区域。
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
 	if r1.Open || r2.Open {
 		t.Fatalf("expected both cards collapsed initially; r1=%v, r2=%v", r1.Open, r2.Open)
 	}
@@ -201,6 +204,7 @@ func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
 	if err := tt.Click("思考 · 持续了 3 秒"); err != nil {
 		t.Fatalf("failed to click first card: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
 	// 断言：仅卡片 1 展开，卡片 2 保持闭合（无联动 Bug）
@@ -221,6 +225,7 @@ func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
 	if err := tt.Click("思考 · 持续了 8 秒"); err != nil {
 		t.Fatalf("failed to click second card: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
 	// 断言：两张卡片均已展开
@@ -235,6 +240,7 @@ func TestMultipleReasoningCardsExpandIndependently(t *testing.T) {
 	if err := tt.Click("思考 · 持续了 3 秒"); err != nil {
 		t.Fatalf("failed to click first card to collapse: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
 	// 断言：卡片 1 关闭，卡片 2 仍然保持展开（关闭一个不会联动关闭全部）

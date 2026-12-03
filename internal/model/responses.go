@@ -210,11 +210,26 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 
 	resp, err := postStream(ctx, c.httpClient, "model", build)
 	if err != nil {
+		reasoningRepaired := false
+		// provider 明确拒绝历史 reasoning（400）时，剥掉 reasoning 重试一次。
+		if isReasoningRejectionError(err) {
+			reasoningRepaired = true
+			emitRetrying(ctx, "model", types.RetryingPayload{
+				Kind:        "reasoning_repair",
+				Attempt:     1,
+				MaxAttempts: 1,
+				Reason:      "reasoning_rejected",
+			})
+			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs); err != nil {
+				return nil, fmt.Errorf("failed to build responses request body without reasoning: %w", err)
+			}
+			resp, err = postStream(ctx, c.httpClient, "model", build)
+		}
 		// 笼统 400（网关把上游故障包成无字段名的 400）原样再试一次。
 		// 与 openai.go 同一套判定：改名重发对 Responses 同样成立，因为请求体没有
 		// 需要裁剪的可选字段——对方的 400 只可能是瞬时故障或真实参数错误。
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && retryableBadRequest(apiErr) {
+		if err != nil && !reasoningRepaired && errors.As(err, &apiErr) && retryableBadRequest(apiErr) {
 			resp, err = postStream(ctx, c.httpClient, "model", build)
 		}
 		if err != nil {
@@ -332,8 +347,10 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 
 		case "response.failed", "error":
 			// 200 的 SSE 里报错必须立刻终止：继续读完只会得到空响应，
-			// 上层会把「没有正文」误判成成功。
-			return partial(), newAPIError("model", 0, responsesStreamErrorBody(ev), 0)
+			// 上层会把「没有正文」误判成成功。流内 error 默认不可恢复，
+			// 只有明确的限流/过载/超时才会被标成可重试。
+			code, typ, message := responsesStreamErrorFields(ev)
+			return partial(), newProviderStreamError("model", code, typ, message)
 		}
 	}
 
@@ -462,6 +479,8 @@ func responsesToolCalls(acc map[int]*toolCallAccumulator, final map[string]types
 // buildRequestBody 构造 /responses 请求体。
 func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
 	cfg := c.cfg
+	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
+	messages = projectHistoryMessages(messages, cfg)
 	items := make([]responsesInputItem, 0, len(messages))
 
 	// system 文本单独收集一份，只用于派生 prompt_cache_key
@@ -600,17 +619,17 @@ func responsesMessageContent(c types.ModelMessageContent) any {
 	return parts
 }
 
-// responsesStreamErrorBody 把事件里的错误信息保真成可展示文本。
-func responsesStreamErrorBody(ev responsesStreamEvent) string {
-	message := strings.TrimSpace(ev.Message)
-	typ := ""
-	var code any
+// responsesStreamErrorFields 把事件里的错误信息拆成结构化字段。
+// message/type/code 可能出现在事件顶层、ev.Error 或 ev.Response.Error，
+// 按同一优先级取第一个非空值。
+func responsesStreamErrorFields(ev responsesStreamEvent) (code, typ, message string) {
+	message = strings.TrimSpace(ev.Message)
 	if ev.Error != nil {
 		if message == "" {
 			message = strings.TrimSpace(ev.Error.Message)
 		}
 		typ = ev.Error.Type
-		code = ev.Error.Code
+		code = providerCodeString(ev.Error.Code)
 	}
 	if ev.Response != nil && ev.Response.Error != nil {
 		if message == "" {
@@ -619,14 +638,14 @@ func responsesStreamErrorBody(ev responsesStreamEvent) string {
 		if typ == "" {
 			typ = ev.Response.Error.Type
 		}
-		if code == nil {
-			code = ev.Response.Error.Code
+		if code == "" {
+			code = providerCodeString(ev.Response.Error.Code)
 		}
 	}
 	if message == "" {
 		message = "responses stream returned an error"
 	}
-	return openAIStreamErrorBody(message, typ, code)
+	return code, typ, message
 }
 
 // nilIfZero / nilIfZeroFloat 让可选字段在零值时从请求体里消失（omitempty 语义）。

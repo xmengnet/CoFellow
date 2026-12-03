@@ -33,6 +33,8 @@ func ModelFingerprint(cfg ModelConfig) string {
 	// ReasoningMap 改变请求体形态（同一档位可能变成 reasoning_effort 或 thinking.budget），
 	// 属于「会影响一次请求的事实」，必须进指纹，否则改完映射不会重建客户端。
 	writeFingerprintField(&b, cfg.ReasoningMap)
+	// ReasoningReplay 改变历史投影范围，同样会影响下一次请求的历史内容。
+	writeFingerprintField(&b, cfg.ReasoningReplay)
 
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])

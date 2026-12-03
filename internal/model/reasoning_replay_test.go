@@ -64,13 +64,60 @@ func TestOpenAIRequestReplaysMiMoReasoningByProvider(t *testing.T) {
 		BaseURL: "http://example.com/v1", Model: "some-alias", ProviderID: "mimo",
 	}, nil)
 	body, err := client.buildRequestBody([]types.ModelMessage{
-		{Role: types.RoleAssistant, Content: types.NewTextContent("a"), Reasoning: "mimo thought"},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.NewTextContent("a"),
+			Reasoning: "mimo thought",
+			ToolCalls: []types.ModelToolCall{{ID: "c1", Name: "read", Input: []byte(`{}`)}},
+		},
+		{Role: types.RoleTool, ToolCallID: "c1", Content: types.NewTextContent("ok")},
 	}, nil, false)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
 	if !strings.Contains(string(body), `"reasoning_content":"mimo thought"`) {
 		t.Fatalf("mimo reasoning_content missing: %s", body)
+	}
+}
+
+// 没有 tool call 的最终回答不需要 reasoning_content：回放它只会让模型
+// 在下一轮读到自己以前的思考，增加复读/跑偏的概率。
+func TestOpenAIRequestDoesNotReplayReasoningWithoutToolCall(t *testing.T) {
+	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
+	body, err := client.buildRequestBody([]types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("answer"), Reasoning: "old thought"},
+		{Role: types.RoleUser, Content: types.NewTextContent("q2")},
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if strings.Contains(string(body), "reasoning_content") || strings.Contains(string(body), "old thought") {
+		t.Fatalf("plain assistant reasoning must not be replayed: %s", body)
+	}
+}
+
+// 已完成轮次的 tool-call reasoning 也不再回放：DeepSeek 的续轮契约只需要
+// 当前轮，跨轮回放会把长会话变成模型自己的旧思考展览。
+func TestOpenAIRequestDoesNotReplayPreviousTurnReasoning(t *testing.T) {
+	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
+	body, err := client.buildRequestBody([]types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.NewTextContent(""),
+			Reasoning: "previous turn thought",
+			ToolCalls: []types.ModelToolCall{{ID: "c1", Name: "read", Input: []byte(`{}`)}},
+		},
+		{Role: types.RoleTool, ToolCallID: "c1", Content: types.NewTextContent("ok")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("done")},
+		{Role: types.RoleUser, Content: types.NewTextContent("q2")},
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if strings.Contains(string(body), "previous turn thought") {
+		t.Fatalf("previous turn reasoning must not be replayed: %s", body)
 	}
 }
 
@@ -95,5 +142,27 @@ func TestAnthropicRequestDoesNotReplayReasoning(t *testing.T) {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatalf("unmarshal: %v", err)
+	}
+}
+
+// 上一轮的 tool-call assistant 即使原本没有 reasoning，也不该补空字段：
+// “没有该字段”和“空 reasoning_content”在部分 provider 上语义不同。
+func TestOpenAIRequestDoesNotSendEmptyReasoningForPreviousTurn(t *testing.T) {
+	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
+	body, err := client.buildRequestBody([]types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.NewTextContent(""),
+			ToolCalls: []types.ModelToolCall{{ID: "c1", Name: "read", Input: []byte(`{}`)}},
+		},
+		{Role: types.RoleTool, ToolCallID: "c1", Content: types.NewTextContent("ok")},
+		{Role: types.RoleUser, Content: types.NewTextContent("q2")},
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if strings.Contains(string(body), "reasoning_content") {
+		t.Fatalf("previous-turn empty reasoning must not be sent: %s", body)
 	}
 }

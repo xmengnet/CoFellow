@@ -1059,7 +1059,13 @@ func (app *ChatApp) restoreAttachmentsLocked() {
 // Composer 附件 / 队列 / 菜单渲染
 // ---------------------------------------------------------------
 
-// renderAttachmentRow 渲染待发送附件 chip；图片显示缩略图，文本/二进制显示文件名。
+// renderAttachmentRow 渲染待发送附件 chip。
+//
+// 图片 chip 只显示缩略图与大小，不显示文件名：截图/剪贴板粘贴出来的名字
+// （clipboard.png 或用户原始的超长文件名）对识别内容没有帮助，却会把 chip
+// 拉得很宽。缩略图本身就是预览入口——此前图片 chip 完全不可点，粘贴的截图
+// 只能等发送后才能放大，属于实现缺失。
+// 文本/二进制仍显示文件名与大小：没有缩略图时，名字是唯一的识别信息。
 func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 	app.mu.Lock()
 	items := append([]*Attachment(nil), app.PendingAttachments...)
@@ -1077,19 +1083,31 @@ func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 			chip.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					if bmp := att.thumbnail(); bmp != nil {
-						ui.Image(c, bmp).Size(32, 32).Radius(tk.BorderRadiusSM)
+						// 缩略图本身是按钮：点击打开预览弹窗。用 ButtonBase 而不是
+						// 给 Image 挂回调，保证键盘焦点与可点击语义一致。
+						thumb := ui.ButtonBase(c).Size(32, 32).Radius(tk.BorderRadiusSM).
+							Cursor(ui.CursorPointer).Label("预览图片 " + att.Name)
+						thumb.Children(func() {
+							ui.Image(c, bmp).Size(32, 32).Radius(tk.BorderRadiusSM)
+						})
+						if thumb.Clicked() {
+							app.openImagePreview(att)
+						}
+						display.Text(c, attachmentDisplaySize(att.Size), display.TextProps{
+							Type: display.TextSecondary, FontSize: FontCaption,
+						})
 					} else {
 						ui.Box(c).Size(32, 32).Radius(tk.BorderRadiusSM).Background(tk.FillSecondary).
 							AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall})
 						})
-					}
-					ui.Column(c).Gap(1).Children(func() {
-						display.Text(c, att.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
-						display.Text(c, attachmentDisplaySize(att.Size), display.TextProps{
-							Type: display.TextSecondary, FontSize: FontCaption,
+						ui.Column(c).Gap(1).Children(func() {
+							display.Text(c, att.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
+							display.Text(c, attachmentDisplaySize(att.Size), display.TextProps{
+								Type: display.TextSecondary, FontSize: FontCaption,
+							})
 						})
-					})
+					}
 					remove := ui.ButtonBase(c).Size(20, 20).Radius(10).AlignItems(ui.Center).
 						Justify(ui.Center).Cursor(ui.CursorPointer).Label("remove-attachment:" + att.Name)
 					remove.Children(func() {

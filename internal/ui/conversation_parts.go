@@ -201,42 +201,35 @@ func (app *ChatApp) renderLegacySegments(c *ui.Context, m *ChatMessageItem, live
 
 // renderFoldedSection 渲染「已工作 N 秒」折叠区。
 //
-// 收起时只画标题行，**不构建**内部元素：这是 spec §3.3 的硬要求，
-// 否则每帧都会为看不见的历史付排版成本。
+// 收起时只画标题行，不构建内部元素：这是 spec §3.3 的硬要求，
+// 否则每帧都会为看不见的历史付排版成本。展开/收起用 200ms 裁高动画，
+// 与 mygo Collapsible 的原生手感一致。
 func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold assistantFoldState, parts []MessagePart) {
 	tk := theme.TokensOf(c)
 
-	ui.Row(c).AlignItems(ui.Center).Children(func() {
-		trigger := ui.ButtonBase(c).Row().Gap(4).Padding(2, 2, 2, 0).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).Label("Toggle work history")
-		textColor := tk.TextSecondary
-		chevronColor := tk.TextTertiary
-		if trigger.Hovered() {
-			textColor = tk.Text
-			chevronColor = tk.Text
-		}
-		trigger.Children(func() {
-			display.Text(c, fold.Label, display.TextProps{
-				FontSize: FontSmall,
-			}).TextColor(textColor)
-			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
-				FontSize(FontSmall).TextColor(chevronColor)
-			if fold.Open {
-				chevron.Rotate(90)
-			}
-		})
-		// 只有运行中强制展开；停止/失败的折叠区允许用户自行收起。
-		if !isForcedOpen(m) {
-			if trigger.Clicked() {
-				m.FoldOpen = !m.FoldOpen
-			}
-		}
+	var progress float32
+	trigger := workRowAnimated(c, tk, "Toggle work history", false, fold.Open, func(p float32) {
+		progress = p
+		// 折叠标题是这一段的主语，用 13px 中等字重压住组头的 12px；
+		// 改造前它比下面的工具行还小，层级是反的。
+		display.Text(c, fold.Label, display.TextProps{
+			FontSize: FontBody,
+			Strong:   true,
+		}).TextColor(tk.TextSecondary)
+		// 轮级标题是「一句摘要」而不是带状态的行：箭头紧跟文字，
+		// 不要像分组头那样被推到整行最右端。
+		workChevronAt(c, tk, 90*p)
 	})
-
-	if !fold.Open {
-		return
+	// 只有运行中强制展开；停止/失败的折叠区允许用户自行收起。
+	if !isForcedOpen(m) {
+		if trigger.Clicked() {
+			m.FoldOpen = !m.FoldOpen
+		}
 	}
-	ui.Column(c).Gap(10).Padding(4, 0, 4, 12).BorderStartWidth(1.5).BorderColor(tk.BorderSecondary).Children(func() {
+
+	// 折叠区左侧导线改用 FillSecondary：深色主题里 BorderSecondary（#1A1A1A）
+	// 压在 #0D0D0D 背景上只有约 1.1:1，等于没画；FillSecondary 才是可见的弱线。
+	panel := collapsiblePanel(c, fold.Open, progress, func() {
 		// 历史失败轮不再常驻红色错误卡（见 renderConversationRow），
 		// 失败原因放进折叠区：用户展开过程时仍然看得到为什么停。
 		if m.Failed && !m.Stopped && !app.isLatestAssistantTurn(m) {
@@ -252,11 +245,14 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 			app.renderPart(c, m, item.Entries[0].Part, false)
 		}
 	})
+	if panel.Valid() {
+		panel.Gap(2).Padding(4, 0, 4, 12).BorderStartWidth(1).BorderColor(tk.FillSecondary)
+	}
 }
 
 // renderWorkGroup 渲染「已执行 N 命令」组头与组内单条。
 //
-// 组头收起时只画统计行，**不构建**组内元素：与折叠区同一性能约束，
+// 组头收起时只画统计行，不构建组内元素：与折叠区同一性能约束，
 // 长历史里几十条工具的输出文本不应该参与布局。
 func (app *ChatApp) renderWorkGroup(c *ui.Context, m *ChatMessageItem, item WorkRenderItem) {
 	tk := theme.TokensOf(c)
@@ -264,43 +260,36 @@ func (app *ChatApp) renderWorkGroup(c *ui.Context, m *ChatMessageItem, item Work
 	category := workGroupIconCategory(item.Entries)
 	open := m.WorkGroupOpen[item.Key]
 
-	ui.Row(c).AlignItems(ui.Center).Children(func() {
-		trigger := ui.ButtonBase(c).Row().Gap(5).Padding(2, 2, 2, 0).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).Label(statistics)
-		textColor := tk.TextSecondary
-		iconColor := tk.TextTertiary
-		if trigger.Hovered() {
-			textColor = tk.Text
-			iconColor = tk.Text
-		}
-		trigger.Children(func() {
-			display.Icon(c, workCategoryIcon(category), display.IconProps{Size: display.IconInherit}).
-				FontSize(FontSmall).TextColor(iconColor)
-			display.Text(c, statistics, display.TextProps{FontSize: FontSmall}).TextColor(textColor)
-			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
-				FontSize(FontSmall).TextColor(iconColor)
-			if open {
-				chevron.Rotate(90)
-			}
+	var progress float32
+	trigger := workRowAnimated(c, tk, statistics, true, open, func(p float32) {
+		progress = p
+		display.Icon(c, workCategoryIcon(category), display.IconProps{Size: display.IconSmall}).
+			TextColor(workCategoryTone(tk, category))
+		display.Text(c, statistics, display.TextProps{FontSize: FontSmall, Strong: true}).
+			TextColor(tk.Text)
+		ui.Spacer(c)
+		workTrailing(c, func() {
+			workChevronAt(c, tk, 90*p)
 		})
-		if trigger.Clicked() {
-			if m.WorkGroupOpen == nil {
-				m.WorkGroupOpen = make(map[int]bool)
-			}
-			m.WorkGroupOpen[item.Key] = !open
-		}
 	})
-
-	if !open {
-		return
+	if trigger.Clicked() {
+		if m.WorkGroupOpen == nil {
+			m.WorkGroupOpen = make(map[int]bool)
+		}
+		m.WorkGroupOpen[item.Key] = !open
 	}
-	// 组内只缩进、不再画第二层导线：外层折叠区已经有一条过程边界，
-	// 双层竖线会让窄窗口里的正文显得被反复挤压。
-	ui.Column(c).Gap(8).Padding(2, 0, 2, 10).Children(func() {
-		for _, entry := range item.Entries {
-			app.renderPart(c, m, entry.Part, false)
+
+	// 组内用时间轴左槽而不是再缩进一层：竖线把同一组的工具串起来，
+	// 末行止于节点中心。外层折叠区那条线表达「这一轮的历史」，组内这条
+	// 表达「组内的先后」，两级分工不同；不要再叠第三层平行线。
+	panel := collapsiblePanel(c, open, progress, func() {
+		for i, entry := range item.Entries {
+			app.renderPartOnRail(c, m, entry.Part, i == len(item.Entries)-1)
 		}
 	})
+	if panel.Valid() {
+		panel.Gap(0).Padding(2, 0, 2, 0)
+	}
 }
 
 // workCategoryIcon 选组头代表图标：修改 > 执行 > 探索 > 思考。

@@ -131,9 +131,13 @@ func TestTurnLoop_AbnormalFinishReasonFailsEvenWithPartialOutput(t *testing.T) {
 	if !errors.As(err, &abortErr) || abortErr.FinishReason != "error" {
 		t.Fatalf("expected StreamAbortError with finish_reason=error, got %v", err)
 	}
-	// 半轮思考仍进历史，用户能看到模型想到哪里。
+	// 半轮思考仍进历史，用户能看到模型想到哪里；但它必须标成 Incomplete，
+	// 下一次模型请求的投影才能把这段失败推理排除。
 	if len(history) == 0 || history[len(history)-1].Reasoning != "想了很久" {
 		t.Fatalf("partial reasoning should stay in history, got %+v", history)
+	}
+	if !history[len(history)-1].Incomplete {
+		t.Fatal("partial assistant from failed stream must be marked Incomplete")
 	}
 	if got := l.Machine().Phase(); got != machine.PhaseError {
 		t.Fatalf("expected PhaseError after aborted stream, got %s", got)

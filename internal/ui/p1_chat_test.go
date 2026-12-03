@@ -158,9 +158,16 @@ func TestClassifyTurnError(t *testing.T) {
 	if !strings.Contains(badReq.Title, "HTTP 400") || !strings.Contains(badReq.Detail, "Invalid value for temperature") {
 		t.Fatalf("400 detail lost: %+v", badReq)
 	}
-	// 200 SSE error 走 StatusCode=0，仍应展示为「模型流返回错误」并保留原因。
-	streamErr := classifyTurnError(&model.APIError{Body: "unsupported model gpt-x (code: model_not_found)"})
-	if streamErr.Title != "模型流返回错误" || !strings.Contains(streamErr.Detail, "unsupported model gpt-x") {
+	// 200 SSE error 是 provider 主动停止：业务错误不展示重试按钮，
+	// 避免用户一点又把同一段失败上下文发回去。
+	streamErr := classifyTurnError(&model.ProviderStreamError{
+		Provider:  "model",
+		ErrorType: "invalid_request_error",
+		ErrorCode: "model_not_found",
+		Message:   "unsupported model gpt-x",
+	})
+	if streamErr.Title != "模型流被上游停止" || streamErr.Retryable ||
+		!strings.Contains(streamErr.Detail, "unsupported model gpt-x") {
 		t.Fatalf("unexpected stream error classification: %+v", streamErr)
 	}
 	// 上游用 finish_reason=error 提前终止：要有独立标题与原因，不能只留半截内容。

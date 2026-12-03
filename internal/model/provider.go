@@ -98,6 +98,7 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		ReasoningLevels: append([]string(nil), cfg.ReasoningLevels...),
 		ReasoningMode:   cfg.ReasoningMode,
 		ReasoningMap:    cfg.ReasoningMap,
+		ReasoningReplay: cfg.ReasoningReplay,
 	}
 
 	// 协议判定统一走 config.EffectiveProtocol：

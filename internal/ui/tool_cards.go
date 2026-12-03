@@ -292,27 +292,22 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	}
 
 	// 摘要行：📋 待办 <进行中内容> 0/4 ⌵
-	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
-		Cursor(ui.CursorPointer).Label(toggleLabel)
-
-	summary.Children(func() {
+	summary := workRow(c, tk, toggleLabel, false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			display.Text(c, "待办", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			workActionText(c, tk, "待办")
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			display.Text(c, inProgressItem, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1})
+			workRowTitle(c, tk, inProgressItem, false)
 		})
-		display.Text(c, fmt.Sprintf("%d/%d", completedCount, len(todos)), display.TextProps{
-			Type:     display.TextSecondary,
-			FontSize: FontSmall,
-			Rows:     1,
-		}).TextColor(tk.TextTertiary).Shrink(0)
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
-		if tool.Expanded {
-			chevron.Rotate(90)
-		}
+		workTrailing(c, func() {
+			display.Text(c, fmt.Sprintf("%d/%d", completedCount, len(todos)), display.TextProps{
+				FontSize: FontCaption,
+				Rows:     1,
+			}).TextColor(tk.TextTertiary)
+			workChevron(c, tk, tool.Expanded)
+		})
 	})
 
 	if summary.Clicked() {
@@ -357,12 +352,7 @@ func (app *ChatApp) renderTodoListItem(c *ui.Context, tk *theme.Tokens, item Tod
 func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
 	fullPath := parseFilePath(tool.ToolName, tool.Input, tool.Output)
 	fileName := filepath.Base(fullPath)
-	dirPath := filepath.Dir(fullPath)
-	if dirPath == "." {
-		dirPath = ""
-	} else if !strings.HasSuffix(dirPath, "/") {
-		dirPath += "/"
-	}
+	dirPath := compactDirPath(filepath.Dir(fullPath))
 	add, del := calcDiffStats(tool.Output)
 	isWrite := isWriteTool(tool.ToolName, tool.Output)
 
@@ -396,8 +386,12 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	// 摘要行：✎ 编辑/新建 <类型图标> chat.go apps/zcode-go/internal/ui/ +3 -3 ⌵  [在侧栏预览]
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-		summary := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Padding(4, 6).
+		summary := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).MinHeight(workRowHeight).
+			Gap(8).AlignItems(ui.Center).PaddingX(6).Radius(tk.BorderRadiusSM).
 			Cursor(ui.CursorPointer).Label(toggleLabel)
+		if summary.Hovered() {
+			summary.Background(tk.FillTertiary)
+		}
 
 		summary.Children(func() {
 			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
@@ -407,13 +401,14 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 				if isWrite {
 					badgeText = "新建"
 				}
-				display.Text(c, badgeText, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				workActionText(c, tk, badgeText)
 			})
 
 			ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
-				display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				display.Text(c, fileName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+					TextColor(tk.Text)
 				if dirPath != "" {
-					display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
+					display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
 						TextColor(tk.TextTertiary)
 				}
 			})
@@ -444,11 +439,11 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 		// 右侧快捷按钮：在侧栏打开/预览
 		sideBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
-			Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
+			Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
 		sideBtn.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-				display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-				display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
+				display.Text(c, "在侧栏预览", display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.TextTertiary)
 			})
 		})
 		if sideBtn.Clicked() {
@@ -529,34 +524,32 @@ func (app *ChatApp) openToolFileInSidePane(fullPath string, tool *ToolDisplayIte
 func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) {
 	fullPath := parseFilePath(tool.ToolName, tool.Input, tool.Output)
 	fileName := filepath.Base(fullPath)
-	dirPath := filepath.Dir(fullPath)
-	if dirPath == "." {
-		dirPath = ""
-	} else if !strings.HasSuffix(dirPath, "/") {
-		dirPath += "/"
-	}
+	dirPath := compactDirPath(filepath.Dir(fullPath))
 	// 对齐原版：只读文件不展开海量代码，保持单行紧凑。
 	// 点击整行可在右侧 Side Pane 优雅打开文件只读预览。
-	row := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
-		Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
-
-	row.Children(func() {
+	row := workRow(c, tk, "在侧栏打开 "+fileName, false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			// 原色类型图标：截图/脚本/源码一眼可分。
 			renderFileTypeIcon(c, fullPath, fileIconSizeCard)
-			display.Text(c, "查阅", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			workActionText(c, tk, "查阅")
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, fileName, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			// 文件名先占位、不参与压缩；目录是次要信息，超宽时由它截断。
+			display.Text(c, fileName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+				TextColor(tk.Text).Shrink(0)
 			if dirPath != "" {
-				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1}).
-					TextColor(tk.TextTertiary)
+				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
+					TextColor(tk.TextTertiary).Grow(1).Basis(0).MinWidth(0)
 			}
 		})
 
-		display.Text(c, "在侧栏预览", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
-			TextColor(tk.TextQuaternary).Shrink(0)
+		// 「在侧栏预览」原来是一行 11px 的 TextQuaternary 文字，深色下对比度
+		// 只有约 3.7:1；改成 12px 的侧栏图标，含义更直接，也不再和标题抢宽度。
+		workTrailing(c, func() {
+			display.Icon(c, lucide.PanelRight(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextTertiary)
+		})
 	})
 
 	if row.Clicked() {
@@ -588,18 +581,23 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 		title = "列出目录"
 	}
 
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).Children(func() {
+	ui.Row(c).FillWidth().MinHeight(workRowHeight).Gap(8).PaddingX(6).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			workActionText(c, tk, title)
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true})
+			display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true})
 		})
 
-		display.Tag(c, "完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess}).Shrink(0)
+		// 状态收进固定右槽：完成是弱色对勾，运行中是旋转 loader，
+		// 不再每行挂一个绿色「完成」Tag。
+		workTrailing(c, func() {
+			workStateIcon(c, tk, tool.State)
+		})
 	})
 }
 
@@ -947,10 +945,7 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		toggleLabel = "Collapse"
 	}
 
-	summary := ui.ButtonBase(c).Row().FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 6).
-		Cursor(ui.CursorPointer).Label(toggleLabel)
-
-	summary.Children(func() {
+	summary := workRow(c, tk, toggleLabel, false, func() {
 		// 说明字段存在时用「已执行 + 一句话说明」做主摘要（对齐原版 ZCode）；
 		// 旧调用没有 description，保留原来的「终端 + $ 命令」回退。
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
@@ -958,16 +953,16 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 				TextColor(tk.TextTertiary)
 			if desc != "" {
 				display.Text(c, terminalActionLabel(tool.State), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
-				})
+					FontSize: FontCaption, Rows: 1,
+				}).TextColor(tk.TextTertiary)
 			} else {
-				display.Text(c, "终端", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				workActionText(c, tk, "终端")
 			}
 		})
 
 		if desc != "" {
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-				display.Text(c, desc, display.TextProps{FontSize: FontBody, Rows: 1})
+				workRowTitle(c, tk, desc, false)
 			})
 		} else {
 			// 中间动态命令行：Grow(1).MinWidth(0).Clip()，自适应剩余宽度并单行截断
@@ -981,10 +976,9 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 			})
 		}
 
-		chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).Shrink(0)
-		if tool.Expanded {
-			chevron.Rotate(90)
-		}
+		workTrailing(c, func() {
+			workChevron(c, tk, tool.Expanded)
+		})
 	})
 
 	if summary.Clicked() {

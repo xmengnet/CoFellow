@@ -53,6 +53,11 @@ type ModelConfig struct {
 	ReasoningMode string `json:"reasoningMode,omitempty"`
 	// ReasoningMap 是档位的下发形态（空=按协议取默认），来自 ModelSpec.ReasoningMap。
 	ReasoningMap string `json:"reasoningMap,omitempty"`
+	// ReasoningReplay 是历史 reasoning 的回放范围：
+	// none / current-turn / tool-round / all。空值按模型能力自动判定
+	// （DeepSeek V4 / MiMo 默认 current-turn，其余 none）。
+	// 高级配置可显式覆盖；正常用户不需要改。
+	ReasoningReplay string `json:"reasoningReplay,omitempty"`
 }
 
 // BudgetConfig 上下文预算与截断配置

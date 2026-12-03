@@ -41,6 +41,9 @@ type Config struct {
 	ReasoningMode string `json:"reasoningMode,omitempty"`
 	// ReasoningMap 是档位的下发形态（见 reasoningmap.go）；空值按协议取默认。
 	ReasoningMap string `json:"reasoningMap,omitempty"`
+	// ReasoningReplay 是历史 reasoning 的回放范围（none/current-turn/
+	// tool-round/all）；空值按模型能力自动判定（见 history_projection.go）。
+	ReasoningReplay string `json:"reasoningReplay,omitempty"`
 }
 
 // StreamHandler 流式回调处理器。
@@ -267,6 +270,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	if err != nil {
 		// 部分 OpenAI 兼容端点不认 stream_options：去掉后重发一次，避免用量采集拖垮主流程。
 		var apiErr *APIError
+		reasoningRepaired := false
 		if includeUsage && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
 			strings.Contains(strings.ToLower(apiErr.Body), "stream_options") {
 			includeUsage = false
@@ -275,12 +279,28 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
 		}
+		// provider 明确拒绝历史 reasoning（400）时，剥掉 reasoning 重试一次。
+		// 这是协议能力差异，不是供应商适配：任何一家说“不要 reasoning_content /
+		// thinking / signature”，都用同一份投影重试。
+		if err != nil && isReasoningRejectionError(err) {
+			reasoningRepaired = true
+			emitRetrying(ctx, "model", types.RetryingPayload{
+				Kind:        "reasoning_repair",
+				Attempt:     1,
+				MaxAttempts: 1,
+				Reason:      "reasoning_rejected",
+			})
+			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs, includeUsage); err != nil {
+				return nil, fmt.Errorf("failed to build request body without reasoning: %w", err)
+			}
+			resp, err = postStream(ctx, c.httpClient, "model", build)
+		}
 		// 400 原样再试一次：网关/中转常把上游瞬时故障包成不点名字段的 400
 		// （如 magpie 的 upstream_error「The request could not be completed.」），
 		// 且实测这类错误体无法与确定性参数错区分（temperature 越界返回同一句文案），
 		// 所以不按内容过滤，统一重发一次。放在这里而不是 postStream 里，
 		// 是为了让 400 先经过上面「需要换请求体」的兜底，改完 body 仍有问题才原样重试。
-		if err != nil && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
+		if err != nil && !reasoningRepaired && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
 			retryableBadRequest(apiErr) {
 			resp, err = postStream(ctx, c.httpClient, "model", build)
 		}
@@ -365,7 +385,14 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 					partialResp.Usage = &usage
 				}
 			}
-			return partialResp, newAPIError("model", 0, openAIStreamErrorBody(chunk.Error.Message, chunk.Error.Type, chunk.Error.Code), 0)
+			// 流内 error event 是 provider 主动停止，不是断流：只有明确的
+			// 限流/过载/超时才会被标成可恢复，其余默认 fail-closed。
+			return partialResp, newProviderStreamError(
+				"model",
+				providerCodeString(chunk.Error.Code),
+				chunk.Error.Type,
+				chunk.Error.Message,
+			)
 		}
 
 		// usage-only chunk 的 choices 为空，必须在下面的空 choices 判断之前处理。
@@ -441,24 +468,6 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	return respPayload, nil
 }
 
-// openAIStreamErrorBody 把 SSE error 的 message/type/code 保真成可展示文本。
-// code 在不同中转里可能是字符串或数字，因此不能直接断言 string。
-func openAIStreamErrorBody(message, typ string, code any) string {
-	body := strings.TrimSpace(message)
-	if body == "" {
-		body = "model stream returned an error"
-	}
-	if typ = strings.TrimSpace(typ); typ != "" {
-		body += " (type: " + typ + ")"
-	}
-	if code != nil {
-		if raw, err := json.Marshal(code); err == nil && string(raw) != "null" {
-			body += " (code: " + string(raw) + ")"
-		}
-	}
-	return body
-}
-
 func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.ModelToolCall {
 	indices := make([]int, 0, len(toolMap))
 	for idx := range toolMap {
@@ -484,6 +493,9 @@ func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.Model
 
 func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
 	cfg := c.cfg
+	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
+	// 放在协议转换之前，所有调用方（主轮、摘要、记忆提炼）共享同一套规则。
+	messages = projectHistoryMessages(messages, cfg)
 	var openAIMsgs []openAIMessage
 	for _, m := range messages {
 		oMsg := openAIMessage{

@@ -57,6 +57,23 @@ func ClassifyTurnError(err error) TurnErrorInfo {
 		}
 	}
 
+	// provider 在 200 流内主动报错（循环保护、内容策略、限流等）：
+	// 只有显式可重试的瞬时错误才给重试按钮；业务停止默认不可重试，
+	// 避免用户一点重试又把同一段失败上下文发回去。
+	var streamErr *model.ProviderStreamError
+	if errors.As(err, &streamErr) {
+		title := "模型流被上游停止"
+		if streamErr.Retryable {
+			title = "模型流暂时中断"
+		}
+		return TurnErrorInfo{
+			Title:     title,
+			Summary:   compactErrorBody(streamErr.Message),
+			Detail:    compactErrorBody(streamErr.Error()),
+			Retryable: streamErr.Retryable,
+		}
+	}
+
 	var apiErr *model.APIError
 	if errors.As(err, &apiErr) {
 		detail := compactErrorBody(apiErr.Body)
@@ -93,7 +110,9 @@ func ClassifyTurnError(err error) TurnErrorInfo {
 			HTTPStatus: status,
 			Summary:    summary,
 			Detail:     detail,
-			Retryable:  status == 0,
+			// 未知的流内错误也 fail-closed：新的流内错误统一走
+			// ProviderStreamError 的显式 Retryable，这里不再猜。
+			Retryable: false,
 		}
 	}
 

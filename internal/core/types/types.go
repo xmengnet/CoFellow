@@ -260,15 +260,28 @@ type ModelMessage struct {
 	// 需要看工具截图时补的一条图片消息）。它照常发给模型，但 UI 历史回填
 	// 不能把它渲染成用户气泡。
 	Synthetic bool `json:"synthetic,omitempty"`
+	// Incomplete 标记这条 assistant 消息是模型流失败/中断时的半轮输出。
+	// 它仍随会话落盘供 UI 回看，但请求投影会把它排除，避免失败轮的
+	// 半截推理污染下一次模型调用。
+	Incomplete bool `json:"incomplete,omitempty"`
+	// ProviderID / ModelID 记录生成这条 assistant 消息的模型。
+	// 切换模型后，请求投影不再回放旧模型产生的 reasoning。
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
 	// Reasoning 是模型返回的思考文本，供 UI 回看与落盘。
-	// 是否回放给模型由 model 包按协议与供应商能力决定：
+	// 是否回放给模型由 model 包的请求投影按协议与供应商能力决定：
 	//   - OpenAI 官方：历史 assistant 没有标准 reasoning_content 字段，不回放；
-	//   - DeepSeek V4 / MiMo（OpenAI-compatible）：多轮 tool-call 历史需要回放；
+	//   - DeepSeek V4 / MiMo（OpenAI-compatible）：只回放当前轮 tool-call 的
+	//     reasoning；失败轮（Incomplete）、跨轮、跨模型的推理会被投影剔除；
 	//   - Anthropic extended thinking：需要签名块，Go 当前未保存，不回放。
 	// 绝不能把它拼进 Content 当普通正文。
-	Reasoning  string    `json:"reasoning,omitempty"`
-	DurationMs int64     `json:"durationMs,omitempty"`
-	CreatedAt  time.Time `json:"createdAt,omitzero"`
+	Reasoning string `json:"reasoning,omitempty"`
+	// ReasoningOmitted 是请求投影的临时标记：本次请求不要回放 reasoning。
+	// 不落盘；用于区分「原本就没有 reasoning」和「被投影主动剥掉」，
+	// 避免给 tool-call 消息补一个空的 reasoning_content。
+	ReasoningOmitted bool      `json:"-"`
+	DurationMs       int64     `json:"durationMs,omitempty"`
+	CreatedAt        time.Time `json:"createdAt,omitzero"`
 	// DisplayText 是这条用户消息在界面上回显的原文（可为空，等同 Content.PlainText()）。
 	//
 	// 存在的理由：/技能 与插件命令提交时会把 Content 展开成很长的提示词模板

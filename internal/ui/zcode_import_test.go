@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/importer/zcode"
 	"zcode-go/internal/session"
 )
@@ -233,6 +237,50 @@ func TestSettingsImportShowsBucketTree(t *testing.T) {
 	}
 }
 
+// TestSettingsImportTreeHeightCapped 回归：项目很多时（实测 105 个），
+// 项目树必须在自己内部滚动，而不是把设置页拉成几屏、把「开始导入」推出窗口。
+func TestSettingsImportTreeHeightCapped(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.onboardingDone = true
+	const projects = 40
+	buckets := make([]zcode.ProjectBucket, 0, projects)
+	for i := 0; i < projects; i++ {
+		buckets = append(buckets, zcode.ProjectBucket{
+			Key:          fmt.Sprintf("proj-%02d", i),
+			Name:         fmt.Sprintf("项目 %02d", i),
+			Path:         fmt.Sprintf("/tmp/proj-%02d", i),
+			SessionCount: 1,
+			Sessions:     []zcode.SessionItem{{ID: "s", Title: "任务", UpdatedAt: time.Now()}},
+		})
+	}
+	det := zcode.Detection{Found: true, SessionCount: projects, Projects: buckets}
+	app.ImportDetect = det
+	app.ImportDetectAt = time.Now()
+	app.ImportSelection = defaultImportSelection(det)
+	app.OpenSettings(SettingsSectionImport)
+
+	const height = 900
+	tt := ui.NewTesterWith(app.View, 1180, height, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	// 项目树的滚动视口封顶后，页尾的「开始导入」仍在窗口内。
+	btn, ok := tt.Find("开始导入")
+	if !ok {
+		t.Fatalf("expected import action button, texts=%v", tt.Texts())
+	}
+	if btn.Y+btn.H > height {
+		t.Fatalf("import button pushed below the window: %+v (window height %d)", btn, height)
+	}
+
+	if img := tt.Image(); img != nil {
+		p := filepath.Join(os.TempDir(), "cofellow_settings_import_tree.png")
+		savePNG(t, p, img)
+		t.Logf("✨ Settings import tree snapshot: %s", p)
+	}
+}
+
 // TestImportSelectionSummary 验证勾选汇总：任务按条计数、记忆按条计数。
 func TestImportSelectionSummary(t *testing.T) {
 	det := zcode.Detection{Projects: []zcode.ProjectBucket{
@@ -313,8 +361,14 @@ func TestImportProjectResolver(t *testing.T) {
 	if id := resolve("/tmp/known"); id != "known" {
 		t.Errorf("known project = %q, want known（尾斜杠应归一化）", id)
 	}
+	if app.GetProject(importedSessionsProject) != nil {
+		t.Error("命真实项目时不得预先登记兜底项目（旧实现会留下空壳项目）")
+	}
 	if id := resolve("/home/u/.zcode/workspace/default"); id != importedSessionsProject {
 		t.Errorf("internal workspace = %q, want %q", id, importedSessionsProject)
+	}
+	if app.GetProject(importedSessionsProject) == nil {
+		t.Error("命中内部工作区时必须登记兜底项目，否则侧栏看不见导入的会话")
 	}
 	fresh := resolve("/tmp/brand-new")
 	if fresh == "" || fresh == importedSessionsProject {
@@ -354,6 +408,47 @@ func TestEnsureImportFallbackProject(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("fallback project registered %d times, want 1", n)
+	}
+}
+
+// TestPruneEmptyImportFallbackProject 验证历史遗留的空兜底项目被清理，
+// 而名下确实有会话的兜底项目保持不动。
+func TestPruneEmptyImportFallbackProject(t *testing.T) {
+	home := t.TempDir()
+	prev := config.AppHome()
+	config.SetCustomAppHome(home)
+	defer config.SetCustomAppHome(prev)
+
+	store, err := session.NewSqliteSessionStore(filepath.Join(home, "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	newApp := func() *ChatApp {
+		app := NewChatApp(nil, store, nil, nil)
+		app.SessionStore = store
+		app.Projects = []*ProjectItem{{
+			ID: importedSessionsProject, Name: "已导入的 ZCode 会话", Path: ".",
+		}}
+		return app
+	}
+
+	empty := newApp()
+	empty.pruneEmptyImportFallbackProject()
+	if empty.GetProject(importedSessionsProject) != nil {
+		t.Fatal("没有会话的兜底项目应被清理")
+	}
+
+	// 兜底项目名下真有会话时不能动：那是导入的内部工作区会话。
+	if _, err := store.CreateSessionWithProject(
+		"/home/u/.zcode/workspace/default", "内部任务", importedSessionsProject, ""); err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	kept := newApp()
+	kept.pruneEmptyImportFallbackProject()
+	if kept.GetProject(importedSessionsProject) == nil {
+		t.Fatal("有会话的兜底项目不能被清理")
 	}
 }
 

@@ -215,12 +215,16 @@ func TestOpenAIStreamErrorEventSurfaces(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected stream error to surface")
 	}
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("expected APIError, got %T: %v", err, err)
+	var streamErr *ProviderStreamError
+	if !errors.As(err, &streamErr) {
+		t.Fatalf("expected ProviderStreamError, got %T: %v", err, err)
 	}
-	if !strings.Contains(apiErr.Body, "unsupported model gpt-x") || !strings.Contains(apiErr.Body, "model_not_found") {
-		t.Fatalf("stream error body lost provider detail: %q", apiErr.Body)
+	if !strings.Contains(streamErr.Message, "unsupported model gpt-x") ||
+		streamErr.ErrorCode != "model_not_found" {
+		t.Fatalf("stream error lost provider detail: %+v", streamErr)
+	}
+	if streamErr.Retryable {
+		t.Fatal("invalid_request_error must not be retryable")
 	}
 }
 

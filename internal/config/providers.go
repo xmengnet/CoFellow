@@ -487,6 +487,8 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		ReasoningLevel:  ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
 		ReasoningMode:   EffectiveReasoningMode(model),
 		ReasoningMap:    model.ReasoningMap,
+		// 全局高级覆盖；空值由 model 包按模型能力自动判定。
+		ReasoningReplay: c.Model.ReasoningReplay,
 	}
 	if cfg.Temperature <= 0 {
 		cfg.Temperature = 0.2

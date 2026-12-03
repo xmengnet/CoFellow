@@ -897,40 +897,69 @@ const streamRecoveryMaxAttempts = 10
 // isRetryableStreamError 判断模型错误是否属于「流中途断开、重开即可恢复」。
 //
 // 与 isContextOverflowError 互斥：超窗要先压缩再重放，走另一条分支。
-// 判定刻意放宽到「没读到完整收尾」这一类，而不是只认某个错误码——
-// 中转渠道把断流包成 200 里的 finish_reason=error、或 half-closed 连接上的
-// unexpected EOF，各家形态都不一样（实测 magpie 会给出
-// "The model stream was interrupted before it completed. (type: incomplete_response)"）。
-// 但只要满足下列任一条件，重开流都是有意义的：
-//   - 连接/读取层失败（NetworkError）
-//   - 200 但流内错误（状态码 0 的 APIError）
-//   - 上游用失败语义收尾（StreamAbortError）
+// 判定原则是 fail-closed：只有**显式的瞬时证据**才恢复——
+//   - 连接/读取层失败（NetworkError）与流空闲超时（StreamIdleTimeoutError）；
+//   - provider 在流内错误里明确给出限流/过载/超时语义（ProviderStreamError）；
+//   - 裸的 finish_reason=error（StreamAbortError，没有 error event 可判）；
+//   - 未知错误文本里出现 read stream/unexpected EOF/timeout 这类断流特征。
+//
+// 不能把所有 status 0 的流内错误都当成抖动：provider 也用它表达
+// 循环保护、内容策略、配额终止等业务错误。把它们重试十次只会把一次
+// 失败放大成十分钟等待，而且每次都会带着同一段失败上下文再发一遍。
 func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	// 显式声明可恢复的错误优先：流空闲超时是靠取消子 ctx 打断读取实现的，
-	// 底层错误就是 context.Canceled，若先走下面的取消判定会被误判成「用户停止」。
-	// 各协议包用结构化接口声明语义，内核不必 import 它们的实现。
-	var recoverable interface{ StreamRecoverable() bool }
-	if errors.As(err, &recoverable) && recoverable.StreamRecoverable() {
-		return true
-	}
 	// 用户中断、调用方超时不是「抖动」：重开只会把用户按下的停止变成继续跑。
+	// 放在显式接口之前：NetworkError 会 Unwrap 原始错误，读流时若底层是
+	// context.Canceled，不能被 NetworkError.StreamRecoverable() 覆盖。
+	// 流空闲超时的 Cause 刻意不进错误链（见 StreamIdleTimeoutError），
+	// 因此不会被这里误判。
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	// 显式声明优先：无论 true 还是 false 都是最终结论。ProviderStreamError
+	// 用它把 provider 的业务停止（包括循环保护）钉成不可恢复，不能再被
+	// 下面的文本兜底翻案。
+	var recoverable interface{ StreamRecoverable() bool }
+	if errors.As(err, &recoverable) {
+		return recoverable.StreamRecoverable()
 	}
 	var abortErr *types.StreamAbortError
 	if errors.As(err, &abortErr) {
 		return true
 	}
-	// 流内错误的特征是 StatusCode == 0：真正的 HTTP 级失败（401/429/5xx）
-	// 已在 adapter 的 postStream 里按各自策略处理过，到这里再重开没有意义，
-	// 还会把「密钥无效」变成十次无谓重试。
-	if status, ok := apiStatusOf(err); ok {
-		return status == 0
+	// HTTP 级失败（401/429/5xx）已在 adapter 的 postStream 里按各自策略处理过，
+	// 到这里再重开没有意义。未知的 status 0 APIError 也按 fail-closed 处理。
+	if _, ok := apiStatusOf(err); ok {
+		return false
 	}
-	return true
+	return isTransientStreamFailureMessage(err.Error())
+}
+
+// isTransientStreamFailureMessage 是给「没有结构化接口的未知错误」的最后一道
+// 正向证据：只有文本明确像断流时才恢复。它只服务传输层，不用于识别 provider
+// 的业务错误——业务错误必须由 ProviderStreamError 显式声明。
+func isTransientStreamFailureMessage(message string) bool {
+	m := strings.ToLower(message)
+	for _, token := range []string{
+		"unexpected eof",
+		"connection reset",
+		"broken pipe",
+		"econnreset",
+		"epipe",
+		"etimedout",
+		"stream idle",
+		"stream stalled",
+		"stream interrupted",
+		"timed out",
+		"timeout",
+	} {
+		if strings.Contains(m, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // streamRecoveryReason 给恢复事件一个可检索的失败类别。
@@ -1735,13 +1764,17 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if err != nil {
 			_ = l.machine.Transition(machine.PhaseError)
 			// 流式中异常停止或被用户中断：已收到的文本与工具调用仍追加至历史，
-			// 避免丢弃半轮输出导致退出后历史丢失。
+			// 避免丢弃半轮输出导致退出后历史丢失。Incomplete 让它只进 transcript/UI，
+			// 下一次模型请求的投影会把它排除，避免半截推理变成下一轮的上下文毒药。
 			if resp != nil && (resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0) {
 				assistantMsg := types.ModelMessage{
 					Role:       types.RoleAssistant,
 					Content:    types.NewTextContent(resp.Text),
 					ToolCalls:  resp.ToolCalls,
 					Reasoning:  resp.Reasoning,
+					ProviderID: providerID,
+					ModelID:    modelID,
+					Incomplete: true,
 					DurationMs: time.Since(turnStart).Milliseconds(),
 					CreatedAt:  time.Now(),
 				}
@@ -1777,12 +1810,16 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			if reason := abnormalFinishReason(resp); reason != "" {
 				_ = l.machine.Transition(machine.PhaseError)
 				// 半轮输出仍进历史：与网络中断路径一致，用户能看到模型想到/写到了哪里。
+				// Incomplete 让它只进 transcript/UI，请求投影不会再回放这段失败推理。
 				if resp.Text != "" || resp.Reasoning != "" || len(resp.ToolCalls) > 0 {
 					assistantMsg := types.ModelMessage{
 						Role:       types.RoleAssistant,
 						Content:    types.NewTextContent(resp.Text),
 						ToolCalls:  resp.ToolCalls,
 						Reasoning:  resp.Reasoning,
+						ProviderID: providerID,
+						ModelID:    modelID,
+						Incomplete: true,
 						DurationMs: time.Since(turnStart).Milliseconds(),
 						CreatedAt:  time.Now(),
 					}
@@ -1895,6 +1932,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					Text:   resp.Text,
 				},
 				Reasoning:  resp.Reasoning,
+				ProviderID: providerID,
+				ModelID:    modelID,
 				DurationMs: time.Since(turnStart).Milliseconds(),
 				CreatedAt:  time.Now(),
 			}
@@ -1929,6 +1968,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			},
 			ToolCalls:  resp.ToolCalls,
 			Reasoning:  resp.Reasoning,
+			ProviderID: providerID,
+			ModelID:    modelID,
 			DurationMs: stepDuration.Milliseconds(),
 			CreatedAt:  time.Now(),
 		}
