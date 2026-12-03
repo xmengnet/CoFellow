@@ -146,8 +146,9 @@ func newFixtureApp(t *testing.T) *ChatApp {
 func TestPluginStore_LoadsRealCatalogs(t *testing.T) {
 	app := newFixtureApp(t)
 
-	if got := len(app.PluginStoreState.Catalogs); got != 2 {
-		t.Fatalf("expected 2 marketplaces loaded, got %d", got)
+	// 两个用户市场 + 随二进制分发、启动时自动登记的 CoFellow 内置与云端市场。
+	if got := len(app.PluginStoreState.Catalogs); got != 4 {
+		t.Fatalf("expected 4 marketplaces loaded, got %d", got)
 	}
 
 	official := app.PluginStoreState.officialCatalog()
@@ -158,18 +159,36 @@ func TestPluginStore_LoadsRealCatalogs(t *testing.T) {
 		t.Fatalf("expected 3 official entries, got %d", len(official.Plugins))
 	}
 
-	// 不再有「公开 / 社区 / 个人」分段：两个市场的条目全部出现在同一个列表里。
-	if got := len(app.PluginStoreState.FilterPlugins()); got != 4 {
-		t.Errorf("list should show all 4 entries across marketplaces, got %d", got)
+	// 同一发布者的同名插件只在优先级最高的来源里出现一次：
+	// ZCode 官方的 github、内置市场的 7 条都被云端目录覆盖，不再重复列出。
+	// 可见条目 = 云端 10 条 + ZCode 官方 2 条（pdf/autoresearch）+ 用户市场 1 条。
+	entries := app.PluginStoreState.FilterSourcedPlugins()
+	if got := len(entries); got != 13 {
+		t.Errorf("list should show 13 deduped entries across marketplaces, got %d", got)
+	}
+	githubSources := 0
+	for _, item := range entries {
+		if item.Entry.Name == "github" {
+			githubSources++
+			if item.Marketplace != plugin.CloudMarketplaceID {
+				t.Errorf("github should come from cloud marketplace, got %s", item.Marketplace)
+			}
+		}
+	}
+	if githubSources != 1 {
+		t.Errorf("github should appear exactly once, got %d", githubSources)
 	}
 
-	// 按插件类别分组：pdf(productivity) 进「应用插件」，其余三条进「开发者工具」。
+	// 推荐分组由云端 featured 列表驱动，命中 7 条且不再重复出现在类别分组里。
 	groups := map[string]int{}
 	for _, s := range app.PluginStoreState.GroupedPlugins() {
 		groups[s.Name] = s.Total
 	}
-	if groups[PluginSectionApps] != 1 || groups[PluginSectionDev] != 3 {
-		t.Errorf("expected apps=1 dev=3, got %v", groups)
+	if groups[PluginSectionFeatured] != 7 {
+		t.Errorf("expected 7 featured entries, got %d", groups[PluginSectionFeatured])
+	}
+	if groups[PluginSectionApps] != 2 || groups[PluginSectionDev] != 4 {
+		t.Errorf("expected apps=2 dev=4, got %v", groups)
 	}
 }
 
@@ -475,5 +494,131 @@ func TestPluginUserConfigRoundTrip(t *testing.T) {
 	}
 	if record.UserConfig["apiKey"] != "key-123" || record.UserConfig["port"] != "9090" {
 		t.Errorf("unexpected persisted config: %+v", record.UserConfig)
+	}
+}
+
+// TestPluginStore_HidesZCodeCoupledEntries 官方目录里跑不起来的条目默认不进列表：
+// 它们能装但装上无效，展示出来只会变成「假开关」。用户自建市场里的同名插件不受影响。
+func TestPluginStore_HidesZCodeCoupledEntries(t *testing.T) {
+	app := newFixtureApp(t)
+	state := &app.PluginStoreState
+	state.Catalogs = []plugin.MarketplaceCatalog{
+		{
+			ID:   plugin.OfficialMarketplaceID,
+			Name: "zcode-plugins-official",
+			Catalog: &plugin.MarketplaceManifest{
+				Name: "zcode-plugins-official",
+				Plugins: []plugin.MarketplaceEntry{
+					{Name: "documents", Category: "productivity", Description: "DOCX skills"},
+					{Name: "browser-use", Category: "developer-tools", Description: "Browser automation"},
+				},
+			},
+		},
+		{
+			ID:   "my-market",
+			Name: "my-market",
+			Catalog: &plugin.MarketplaceManifest{
+				Name: "my-market",
+				Plugins: []plugin.MarketplaceEntry{
+					// 同名但由用户自建市场提供：判定只看官方目录，不能按名字误伤。
+					{Name: "browser-use", Category: "developer-tools", Description: "DIY browser plugin"},
+				},
+			},
+		},
+	}
+
+	visible := state.FilterSourcedPlugins()
+	names := make([]string, 0, len(visible))
+	for _, item := range visible {
+		names = append(names, item.Marketplace+"/"+item.Entry.Name)
+		if item.Incompatible {
+			t.Errorf("hidden entry leaked into list: %s", names[len(names)-1])
+		}
+	}
+	if len(visible) != 2 {
+		t.Fatalf("visible entries = %v, want official/documents + my-market/browser-use", names)
+	}
+	if got := state.HiddenIncompatibleCount(); got != 1 {
+		t.Fatalf("HiddenIncompatibleCount = %d, want 1", got)
+	}
+
+	// 打开开关后条目可见，并带原因，供用户核对。
+	state.ShowIncompatible = true
+	var found *sourcedEntry
+	shown := state.FilterSourcedPlugins()
+	for i := range shown {
+		if shown[i].Marketplace == plugin.OfficialMarketplaceID && shown[i].Entry.Name == "browser-use" {
+			found = &shown[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("incompatible entry should be visible when ShowIncompatible is on")
+	}
+	if !found.Incompatible || found.Reason == "" {
+		t.Fatalf("incompatible entry missing flag/reason: %+v", *found)
+	}
+	if got := state.HiddenIncompatibleCount(); got != 0 {
+		t.Errorf("HiddenIncompatibleCount with toggle on = %d, want 0", got)
+	}
+}
+
+// TestPluginStore_DedupesOfficialSources 同名插件只在优先级最高的官方来源出现一次，
+// 用户自建市场里的同名条目属于另一个发布者，原样保留。
+func TestPluginStore_DedupesOfficialSources(t *testing.T) {
+	state := &PluginStoreState{Catalogs: []plugin.MarketplaceCatalog{
+		{ID: plugin.CloudMarketplaceID, Name: "cloud", Catalog: &plugin.MarketplaceManifest{
+			Name: "cloud", Plugins: []plugin.MarketplaceEntry{{Name: "github", Version: "0.2.0"}},
+		}},
+		{ID: plugin.OfficialMarketplaceID, Name: "official", Catalog: &plugin.MarketplaceManifest{
+			Name: "official", Plugins: []plugin.MarketplaceEntry{
+				{Name: "github", Version: "0.1.4"},
+				{Name: "pdf", Version: "0.2.2"},
+			},
+		}},
+		{ID: plugin.BuiltinMarketplaceID, Name: "builtin", Catalog: &plugin.MarketplaceManifest{
+			Name: "builtin", Plugins: []plugin.MarketplaceEntry{
+				{Name: "github", Version: "0.1.0"},
+				{Name: "cofellow-git", Version: "0.1.0"},
+			},
+		}},
+		{ID: "my-market", Name: "my-market", Catalog: &plugin.MarketplaceManifest{
+			Name: "my-market", Plugins: []plugin.MarketplaceEntry{{Name: "github", Version: "9.9.9"}},
+		}},
+	}}
+
+	seen := map[string][]string{}
+	for _, item := range state.FilterSourcedPlugins() {
+		seen[item.Entry.Name] = append(seen[item.Entry.Name], item.Marketplace+":"+item.Entry.Version)
+	}
+	if got := seen["github"]; len(got) != 2 ||
+		got[0] != plugin.CloudMarketplaceID+":0.2.0" ||
+		got[1] != "my-market:9.9.9" {
+		t.Fatalf("github should keep cloud + custom copies, got %v", got)
+	}
+	if got := seen["pdf"]; len(got) != 1 || got[0] != plugin.OfficialMarketplaceID+":0.2.2" {
+		t.Fatalf("pdf should come from official marketplace, got %v", got)
+	}
+	if got := seen["cofellow-git"]; len(got) != 1 || got[0] != plugin.BuiltinMarketplaceID+":0.1.0" {
+		t.Fatalf("cofellow-git should fall back to builtin, got %v", got)
+	}
+}
+
+// TestPluginStore_InstalledStateFallsBackAcrossOfficialChannels 内置版已装时，
+// 云端同名条目要表现为「已安装」，并且仍识别为内置（只给开关、不给卸载）。
+func TestPluginStore_InstalledStateFallsBackAcrossOfficialChannels(t *testing.T) {
+	app := newFixtureApp(t)
+	entry := plugin.MarketplaceEntry{Name: "cofellow-guide", Version: "0.1.0"}
+
+	record, ok := app.installedState(entry, plugin.CloudMarketplaceID)
+	if !ok || record == nil {
+		t.Fatal("cloud entry should fall back to the builtin install")
+	}
+	if !isBuiltinInstall(record) {
+		t.Fatalf("fallback record should stay builtin, got %+v", record)
+	}
+
+	// 用户自建市场不参与官方通道回退：同名只是巧合。
+	if _, ok := app.installedState(entry, "my-market"); ok {
+		t.Fatal("custom marketplace must not inherit official install state")
 	}
 }

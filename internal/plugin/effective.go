@@ -27,29 +27,13 @@ var DefaultEnabledOfficialPlugins = map[string]bool{
 }
 
 // zcodeCoupledPluginNames 是与 ZCode 宿主强耦合、CoFellow 无法提供其运行底座的插件。
-// 命中后不但默认关闭，ProjectAll 还会**跳过投影**其 skills / commands / agents / hooks / MCP：
+//
+// 命中后不仅默认关闭，ProjectAll 还会**跳过投影**其 skills / commands / agents / hooks / MCP：
 // 投影出来只会让模型和用户看到一个注定失败的入口（如 browser-use 的 control-browser
 // 技能要求 mcp__node_repl__js 与 agent.browsers，纯 Go 端两者都不存在）。
-// unsupportedBuiltinPluginNames 是官方随包内置、但纯 Go 端当前不可用的插件。
 //
-// 它们仍可能出现在市场目录里，但不进入「设置 → 插件 → 内置」列表：
-// 列出只会让用户看到一个注定失败的开关。后续逐个验证可用后再从名单移除。
-var unsupportedBuiltinPluginNames = map[string]bool{
-	"visualize":               true, // 依赖 ZCode 会话内的交互视图/前端协议
-	"node-repl-host":          true, // 依赖 ZCode 桌面端 node_repl 宿主
-	"android-emulator":        true, // 依赖 Android 模拟器宿主能力
-	"browser-use":             true, // 依赖 agent.browsers / node_repl
-	"image-search":            true, // 需要 ZCode 账号鉴权
-	"ios-simulator":           true, // 依赖 iOS 模拟器宿主能力
-	"restore-legacy-sessions": true, // 只处理 ZCode 旧版 ACP 会话
-	"zcode-guide":             true, // 只讲 ~/.zcode 路径；CoFellow 有内置 cofellow-guide
-	"plugin-creator":          true, // 只生成 ZCode 品牌与 .zcode-plugin 清单；CoFellow 有内置版
-	"skill-creator":           true, // 只讲 ~/.zcode/skills 路径；CoFellow 有内置版
-	"design":                  true, // 依赖 UI 工作区/前端协议，尚未适配
-	"computer-use":            true, // 依赖 ZCode CUA broker
-	"zcode-site":              true, // 需要 ZCode 账号与云端站点服务
-}
-
+// 这份名单同时是商店的「不可用」判定来源：市场目录里仍会出现这些条目，
+// 但它们不再作为可安装项展示，避免用户装了才发现跑不起来。
 var zcodeCoupledPluginNames = map[string]string{
 	"browser-use":    "浏览器自动化依赖 ZCode 桌面端注入的 node_repl 与 agent.browsers 运行时",
 	"image-search":   "需要 ZCode 账号鉴权（HTTP MCP 指向 zcode.z.ai）",
@@ -66,10 +50,15 @@ var zcodeCoupledPluginNames = map[string]string{
 	// CoFellow 已内置同名技能，投影原版会与内置版同名冲突并给出错误路径。
 	"plugin-creator": "只生成 ZCode 品牌与 .zcode-plugin 清单；请使用内置的 CoFellow 插件生成器",
 	"skill-creator":  "只教 ~/.zcode/skills 的写法；请使用内置的 CoFellow 技能生成器",
+	// 其余随包内置条目同样依赖 ZCode 宿主或前端协议。
+	"visualize":               "依赖 ZCode 会话内的交互视图与前端协议；纯 Go 端没有对应渲染宿主",
+	"restore-legacy-sessions": "只处理 ZCode 旧版 ACP 会话数据",
+	"ios-simulator":           "依赖 ZCode 桌面端的 iOS 模拟器宿主",
+	"design":                  "依赖 ZCode 的 UI 工作区与前端协议，尚未适配",
 }
 
 // IsZCodeCoupledPlugin 报告插件是否属于「纯 Go 端无法运行」的 ZCode 强耦合集合。
-// 供投影层跳过、UI 诊断复用同一份名单，避免两处口径漂移。
+// 供投影层跳过、商店过滤与 UI 诊断复用同一份名单，避免多处口径漂移。
 func IsZCodeCoupledPlugin(name string) (string, bool) {
 	reason, ok := zcodeCoupledPluginNames[name]
 	return reason, ok
@@ -95,9 +84,9 @@ type EffectivePlugin struct {
 
 // EffectivePlugins 汇总「实际可加载」的插件集合：
 //
-//  1. installed_plugins.json 里的安装记录（启用态来自 config.json enabledPlugins）；
-//  2. 官方目录中带 cachePath 且目录存在的内置插件 —— 未显式停用时按
-//     DefaultEnabledOfficialPlugins 决定默认启用与否。
+//  1. installed_plugins.json 里的安装记录（启用态来自 enabled_plugins.json）；
+//  2. 市场目录中带 cachePath 且目录存在的内置插件 —— CoFellow 官方内置默认启用，
+//     ZCode 官方内置按 DefaultEnabledOfficialPlugins 决定。
 //
 // 这是投影层（skills / MCP）和 UI 开关共用的唯一事实来源。
 func (s *Store) EffectivePlugins() []EffectivePlugin {
@@ -130,7 +119,7 @@ func (s *Store) EffectivePlugins() []EffectivePlugin {
 			if entry.CachePath == "" {
 				continue
 			}
-			if unsupportedBuiltinPluginNames[entry.Name] {
+			if _, coupled := IsZCodeCoupledPlugin(entry.Name); coupled {
 				// 纯 Go 端用不了的官方内置：不从内置列表里展示，避免假开关。
 				continue
 			}
@@ -141,10 +130,14 @@ func (s *Store) EffectivePlugins() []EffectivePlugin {
 			enabled := false
 			if explicit, ok := enabledState[id]; ok {
 				enabled = explicit
+			} else if catalog.ID == BuiltinMarketplaceID {
+				// CoFellow 官方内置插件开箱即用。
+				enabled = true
 			} else if catalog.ID == OfficialMarketplaceID {
 				enabled = DefaultEnabledOfficialPlugins[entry.Name]
 			}
 
+			byID[id] = struct{}{}
 			out = append(out, EffectivePlugin{
 				ID:            id,
 				Name:          entry.Name,
@@ -158,10 +151,10 @@ func (s *Store) EffectivePlugins() []EffectivePlugin {
 		}
 	}
 
-	// 随二进制分发的内置插件（使用指南、联网搜索、插件/技能生成器）。
-	// 它们不在市场目录里，但和 catalog builtin 一样参与投影与启停。
+	// 兜底：市场快照缺失或写盘失败时，仍让内置插件可用。
+	// 正常情况下上面的目录循环已经登记过，byID 会让这里全部跳过。
 	for _, builtin := range s.builtinPlugins() {
-		id := builtin.Name + "@cofellow-builtin"
+		id := builtin.Name + "@" + BuiltinMarketplaceID
 		if _, ok := byID[id]; ok {
 			continue
 		}
@@ -169,15 +162,43 @@ func (s *Store) EffectivePlugins() []EffectivePlugin {
 		if explicit, ok := enabledState[id]; ok {
 			enabled = explicit
 		}
+		byID[id] = struct{}{}
 		out = append(out, EffectivePlugin{
 			ID:            id,
 			Name:          builtin.Name,
+			Marketplace:   BuiltinMarketplaceID,
 			Version:       builtin.Version,
 			InstallPath:   builtin.Dir,
 			Enabled:       enabled,
 			EnabledSource: "user",
 			Builtin:       true,
 		})
+	}
+
+	// 官方来源同名去重：云端 > ZCode 官方 > 内置快照。
+	//
+	// 云端安装记录与内置快照会同时存在（用户把内置版更新到云端版后），
+	// 两份都投影会让同名技能注册两次、启停互相打架。这里只保留优先级最高的
+	// 一份；用户卸载云端版后，内置版自然重新成为唯一可用项。
+	best := make(map[string]int, len(out))
+	for _, p := range out {
+		priority := OfficialMarketplacePriority(p.Marketplace)
+		if priority < 0 {
+			continue
+		}
+		if current, ok := best[p.Name]; !ok || priority < current {
+			best[p.Name] = priority
+		}
+	}
+	if len(best) > 0 {
+		filtered := out[:0]
+		for _, p := range out {
+			if priority := OfficialMarketplacePriority(p.Marketplace); priority >= 0 && best[p.Name] != priority {
+				continue
+			}
+			filtered = append(filtered, p)
+		}
+		out = filtered
 	}
 
 	return out

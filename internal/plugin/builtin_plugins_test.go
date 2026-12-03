@@ -145,3 +145,92 @@ func TestEffectivePluginsHidesUnsupportedBuiltins(t *testing.T) {
 		t.Fatal("supported documents must remain in builtin plugins")
 	}
 }
+
+// TestBuiltinGitPluginProjectsSkills 内置 Git 工作流插件必须把四个技能
+// 全部投影出来，且技能来源归属到 cofellow-git。
+func TestBuiltinGitPluginProjectsSkills(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("COFELLOW_PLUGIN_DIR", filepath.Join(tmpDir, "store"))
+	store := NewStore(filepath.Join(tmpDir, "store"))
+	if err := store.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories: %v", err)
+	}
+
+	reg := skills.NewRegistry()
+	LoadPluginSkills(store, reg)
+
+	for _, name := range []string{"git-commit", "git-clean-branches", "git-worktree", "git-rollback"} {
+		sk, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("skill %s not registered from cofellow-git", name)
+		}
+		if sk.PluginName != "cofellow-git" {
+			t.Fatalf("skill %s plugin = %q, want cofellow-git", name, sk.PluginName)
+		}
+		if !sk.Enabled {
+			t.Fatalf("skill %s should be enabled by default", name)
+		}
+	}
+}
+
+// TestBuiltinReviewPluginProjectsSkills 内置代码审查插件必须注册 code-review 技能，
+// 并带上按需读取的审查清单。
+func TestBuiltinReviewPluginProjectsSkills(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("COFELLOW_PLUGIN_DIR", filepath.Join(tmpDir, "store"))
+	store := NewStore(filepath.Join(tmpDir, "store"))
+	if err := store.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories: %v", err)
+	}
+
+	reg := skills.NewRegistry()
+	LoadPluginSkills(store, reg)
+
+	sk, ok := reg.Get("code-review")
+	if !ok {
+		t.Fatal("code-review skill not registered from cofellow-review")
+	}
+	if sk.PluginName != "cofellow-review" {
+		t.Fatalf("code-review plugin = %q, want cofellow-review", sk.PluginName)
+	}
+	if !sk.Enabled {
+		t.Fatal("code-review should be enabled by default")
+	}
+
+	checklist := filepath.Join(store.BaseDir(), "builtin", "cofellow-review", "0.1.0",
+		"skills", "code-review", "references", "review-checklist.md")
+	if _, err := os.Stat(checklist); err != nil {
+		t.Fatalf("review checklist not extracted: %v", err)
+	}
+}
+
+// TestBuiltinProjectDoctorPluginProjectsSkills 内置项目体检插件必须注册
+// project-doctor 技能，并带上按需读取的命令矩阵。
+func TestBuiltinProjectDoctorPluginProjectsSkills(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("COFELLOW_PLUGIN_DIR", filepath.Join(tmpDir, "store"))
+	store := NewStore(filepath.Join(tmpDir, "store"))
+	if err := store.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories: %v", err)
+	}
+
+	reg := skills.NewRegistry()
+	LoadPluginSkills(store, reg)
+
+	sk, ok := reg.Get("project-doctor")
+	if !ok {
+		t.Fatal("project-doctor skill not registered from cofellow-project-doctor")
+	}
+	if sk.PluginName != "cofellow-project-doctor" {
+		t.Fatalf("project-doctor plugin = %q, want cofellow-project-doctor", sk.PluginName)
+	}
+	if !sk.Enabled {
+		t.Fatal("project-doctor should be enabled by default")
+	}
+
+	checks := filepath.Join(store.BaseDir(), "builtin", "cofellow-project-doctor", "0.1.0",
+		"skills", "project-doctor", "references", "health-checks.md")
+	if _, err := os.Stat(checks); err != nil {
+		t.Fatalf("health checks reference not extracted: %v", err)
+	}
+}

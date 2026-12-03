@@ -52,13 +52,28 @@ func (m *Manager) SetBackgroundWake(fn func(sessionID string)) {
 	m.notifyMu.Unlock()
 }
 
+// pendingNotification 是队列里的一条通知。
+//
+// valid 在出队时重新校验：停滞提醒可能在入队后、父会话消费前就已失效
+// （子代理恰好完成或被停止）。不在出队时校验，模型会收到「它卡住了」的
+// 过时消息，随后又收到完成通知，上下文自相矛盾。
+type pendingNotification struct {
+	text  string
+	valid func() bool
+}
+
 // enqueueBackgroundNotification 把一条完成通知挂到父会话队列，并唤醒父会话。
 func (m *Manager) enqueueBackgroundNotification(sessionID, note string) {
+	m.enqueueValidatedNotification(sessionID, note, nil)
+}
+
+// enqueueValidatedNotification 入队一条通知；valid 为 nil 表示无条件有效。
+func (m *Manager) enqueueValidatedNotification(sessionID, note string, valid func() bool) {
 	if m == nil || sessionID == "" || strings.TrimSpace(note) == "" {
 		return
 	}
 	m.notifyMu.Lock()
-	queue := append(m.notifications[sessionID], note)
+	queue := append(m.notifications[sessionID], pendingNotification{text: note, valid: valid})
 	if len(queue) > maxPendingNotificationsPerSession {
 		// 丢最旧的：新完成结果比旧结果更可能仍然相关。
 		queue = queue[len(queue)-maxPendingNotificationsPerSession:]
@@ -80,12 +95,24 @@ func (m *Manager) DrainSubagentNotifications(sessionID string) []string {
 	}
 	m.notifyMu.Lock()
 	defer m.notifyMu.Unlock()
-	notes := m.notifications[sessionID]
-	if len(notes) == 0 {
+	queued := m.notifications[sessionID]
+	if len(queued) == 0 {
 		return nil
 	}
 	delete(m.notifications, sessionID)
-	return append([]string(nil), notes...)
+
+	notes := make([]string, 0, len(queued))
+	for _, item := range queued {
+		// 重新校验失效提醒（见 pendingNotification.valid）。
+		if item.valid != nil && !item.valid() {
+			continue
+		}
+		notes = append(notes, item.text)
+	}
+	if len(notes) == 0 {
+		return nil
+	}
+	return notes
 }
 
 // DrainBackgroundNotifications 实现 loop.BackgroundTaskNotifier。
@@ -127,7 +154,7 @@ func isCanceledSubagentRun(err error) bool {
 }
 
 // formatSubagentNotification 生成模型可见的短通知。
-func formatSubagentNotification(agentID string, status SubagentStatus, description, report, errText string) string {
+func formatSubagentNotification(agentID string, status SubagentStatus, description, report, errText string, usage SubagentUsage) string {
 	description = strings.TrimSpace(description)
 	if description == "" {
 		description = "subagent task"
@@ -144,6 +171,11 @@ func formatSubagentNotification(agentID string, status SubagentStatus, descripti
 		}
 	} else if report = strings.TrimSpace(report); report != "" {
 		sb.WriteString("<result>" + truncateNotificationText(report) + "</result>\n")
+	}
+	// 用量随完成通知一起回投：父模型不需要额外 TaskOutput 就能评估这次委派的成本。
+	if block := formatAgentUsage(usage); block != "" {
+		sb.WriteString(block)
+		sb.WriteString("\n")
 	}
 	sb.WriteString("</task-notification>")
 	return sb.String()

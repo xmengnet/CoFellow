@@ -3,6 +3,8 @@ package subagent
 import (
 	"sync"
 	"time"
+
+	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 )
 
@@ -78,6 +80,27 @@ func (s *SubagentSpec) ShouldInjectAgentsMd() bool {
 	return s.InjectAgentsMd == nil || *s.InjectAgentsMd
 }
 
+// SubagentUsage 是一次子智能体执行的用量汇总（多次续跑累加）。
+//
+// 字段与 TurnLoop.LastTurnDetail 对齐，只在内存与快照中使用；
+// 父模型通过 hand-back 的 <usage> 块看到它（对齐原版 formatAgentUsage）。
+type SubagentUsage struct {
+	InputTokens  int `json:"inputTokens,omitempty"`
+	OutputTokens int `json:"outputTokens,omitempty"`
+	TotalTokens  int `json:"totalTokens,omitempty"`
+	// ToolCalls 是工具调用次数（原版 tool_uses）。
+	ToolCalls  int    `json:"toolUses,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
+}
+
+// IsZero 报告用量是否完全未采集（不渲染 <usage> 块）。
+func (u SubagentUsage) IsZero() bool {
+	return u.InputTokens == 0 && u.OutputTokens == 0 && u.TotalTokens == 0 &&
+		u.ToolCalls == 0 && u.DurationMs == 0
+}
+
 // SubagentInstance 子智能体运行时实例
 type SubagentInstance struct {
 	ID          string               `json:"id"`
@@ -103,9 +126,20 @@ type SubagentInstance struct {
 	Steps        int      `json:"steps,omitempty"`
 	RecentTools  []string `json:"recent_tools,omitempty"`
 	StreamedText string   `json:"-"`
+	// Usage 是跨续跑累加的用量（TaskOutput 与 hand-back 展示）。
+	Usage SubagentUsage `json:"usage,omitempty"`
 
 	mu       sync.RWMutex
 	doneChan chan struct{}
+	// currentLoop 是本次执行所用的子循环；运行中 SendMessage 据此投递引导。
+	// 只在 Status == running 期间非 nil，受 mu 保护，轮次结束时清空。
+	currentLoop *loop.TurnLoop
+	// lastProgressAt 是最后一次真实进度的时刻（模型步完成 / 工具开始或结束）。
+	// 停滞监听按它判断「多久没动了」；轮次启动时重置。
+	lastProgressAt time.Time
+	// permissionWaiting 表示当前正阻塞在用户审批上。等待用户不是停滞：
+	// 监听必须跳过，否则会在用户还没看到弹窗时就催「子代理卡住了」。
+	permissionWaiting bool
 }
 
 // Done 返回等待子智能体完成的只读通道
@@ -125,6 +159,74 @@ func (inst *SubagentInstance) GetReport() (string, string) {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
 	return inst.FinalReport, inst.Error
+}
+
+// noteProgress 记录一次真实进度（模型步完成 / 工具开始或结束）。
+// 停滞监听据此判断空闲时长，进度发生即重置退避。
+func (inst *SubagentInstance) noteProgress() {
+	inst.mu.Lock()
+	inst.lastProgressAt = time.Now()
+	inst.mu.Unlock()
+}
+
+// lastProgress 返回最后一次进度的时刻；从未记录时返回创建时间。
+func (inst *SubagentInstance) lastProgress() time.Time {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	if inst.lastProgressAt.IsZero() {
+		return inst.CreatedAt
+	}
+	return inst.lastProgressAt
+}
+
+// setPermissionWaiting 标记/清除「正在等用户审批」。
+func (inst *SubagentInstance) setPermissionWaiting(waiting bool) {
+	inst.mu.Lock()
+	inst.permissionWaiting = waiting
+	if !waiting {
+		// 审批结束也算一次进度：用户刚答完，不该立刻被判停滞。
+		inst.lastProgressAt = time.Now()
+	}
+	inst.mu.Unlock()
+}
+
+// isPermissionWaiting 报告实例是否阻塞在审批上。
+func (inst *SubagentInstance) isPermissionWaiting() bool {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.permissionWaiting
+}
+
+// usageSnapshot 返回用量副本（调用方不持有实例锁）。
+func (inst *SubagentInstance) usageSnapshot() SubagentUsage {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.Usage
+}
+
+// addUsage 把一轮的用量累加到实例上。
+//
+// 续跑会开启新的 TurnLoop，因此每次完成后追加而不是覆盖：
+// TaskOutput 与 hand-back 展示的是「这个子代理总共花了多少」。
+func (inst *SubagentInstance) addUsage(detail types.TurnUsageRecord) {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	u := inst.Usage
+	u.InputTokens += detail.InputTokens
+	u.OutputTokens += detail.OutputTokens
+	u.TotalTokens += detail.TotalTokens
+	u.ToolCalls += detail.ToolCalls
+	u.DurationMs += detail.DurationMs
+	if n := len(detail.Steps); n > 0 {
+		last := detail.Steps[n-1]
+		if last.ModelID != "" {
+			u.ModelID = last.ModelID
+		}
+		if last.ProviderID != "" {
+			u.ProviderID = last.ProviderID
+		}
+	}
+	inst.Usage = u
 }
 
 // SpawnOptions 子智能体启动参数

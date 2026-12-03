@@ -163,6 +163,9 @@ func (t *WriteTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	}
 	input.FilePath = tools.ResolvePath(t.Root, input.FilePath)
 
+	// 写前镜像：撤销依赖它还原到本轮开始前的状态（未配置 sink 时是空操作）。
+	tools.CapturePreImage(ctx, input.FilePath)
+
 	dir := filepath.Dir(input.FilePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory %q: %w", dir, err)

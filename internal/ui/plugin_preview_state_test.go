@@ -57,23 +57,22 @@ func TestOpenPluginDetailStartsPreviewForUninstalled(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenPluginStore()
 
-	var entry plugin.MarketplaceEntry
-	found := false
-	for _, c := range app.PluginStoreState.Catalogs {
-		for i := range c.Catalog.Plugins {
-			p := c.Catalog.Plugins[i]
-			if p.CachePath == "" && p.Source != nil && p.Source.URL != "" {
-				entry, found = p, true
-				break
-			}
-		}
-		if found {
-			break
-		}
+	// 用合成条目而不是从真实目录里挑：真实目录里的云端条目可能按名字回退到
+	// 内置安装（已安装，不该进预览），挑中哪条取决于用户机器的状态。
+	entry := plugin.MarketplaceEntry{
+		Name:     "uninstalled-preview-fixture",
+		Category: "developer-tools",
+		Source: &plugin.MarketplaceSource{
+			Type:        plugin.SourceTypeURL,
+			URL:         "https://example.invalid/preview.zip",
+			ArchiveType: "zip",
+		},
 	}
-	if !found {
-		t.Skip("没有可预览的未安装插件")
-	}
+	app.PluginStoreState.Catalogs = []plugin.MarketplaceCatalog{{
+		ID: "my-market", Name: "my-market",
+		Catalog: &plugin.MarketplaceManifest{Name: "my-market",
+			Plugins: []plugin.MarketplaceEntry{entry}},
+	}}
 
 	app.OpenPluginDetail(entry)
 	if !app.PluginStoreState.PreviewLoading {

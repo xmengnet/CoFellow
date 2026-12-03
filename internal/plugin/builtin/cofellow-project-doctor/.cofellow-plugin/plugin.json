@@ -1,0 +1,10 @@
+{
+  "name": "cofellow-project-doctor",
+  "version": "0.1.0",
+  "description": "CoFellow 项目体检：识别项目类型与工具链，按项目自己的入口跑构建、静态检查、测试与架构规则，输出按阻塞程度排序的健康报告。",
+  "author": {
+    "name": "CoFellow"
+  },
+  "license": "MIT",
+  "skills": "skills"
+}

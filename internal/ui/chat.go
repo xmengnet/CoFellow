@@ -27,6 +27,7 @@ import (
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/filecheckpoint"
 	"zcode-go/internal/importer/zcode"
 	"zcode-go/internal/memory/store"
 	"zcode-go/internal/model"
@@ -118,6 +119,9 @@ type ChatMessageItem struct {
 	// 从本轮 assistant ToolCalls + ToolResult 派生，不持久化；切回历史时按轮重建。
 	FileChanges     []*TurnFileChange
 	FileChangesOpen bool
+	// UndoState 是摘要的撤销态：有写前快照才显示「撤销」，撤销后转为「已撤销」。
+	// 只在构建摘要时按快照索引计算，不参与逐帧渲染。
+	UndoState TurnUndoState
 }
 
 // TurnFileChange 是一轮对话里单个文件的最终变更摘要。
@@ -140,6 +144,8 @@ type ChatApp struct {
 	// pendingCompactionNotices 按会话缓存「压缩提示」：事件到达时会话未显示，
 	// 等用户切回该会话再补进对话流，避免提示丢失或被画到别的会话上。
 	pendingCompactionNotices map[string][]string
+	// undoTurn 是「撤销本轮文件修改」的待确认请求；只在确认弹窗展示期间非空。
+	undoTurn undoTurnTarget
 	// InputDrafts 按 sessionId 保存 Composer 草稿；新任务草稿态使用 draftKeyNewTask。
 	// 唯一写入口是 stash/restore/clear helper，切换会话与窗口关闭时随 ui-state.json 落盘。
 	InputDrafts map[string]string
@@ -295,11 +301,11 @@ type ChatApp struct {
 	automationPage automationPageState
 	// RunNextOffPeak 由宿主注入：手动消费队首闲时任务（真实执行在 Runtime）。
 	// UI 不直接持有 Runtime，避免反向依赖。
-	RunNextOffPeak     func(ctx context.Context) (*automation.OffPeakTask, error)
+	RunNextOffPeak func(ctx context.Context) (*automation.OffPeakTask, error)
 	// BackgroundTasks 由宿主注入（Runtime.Background）：状态胶囊行据此展示
 	// 运行中的后台 bash 任务（对齐原版「活跃」胶囊）。nil 时只显示子代理。
-	BackgroundTasks *bash.BackgroundManager
-	Artifacts       []*components.ArtifactItem
+	BackgroundTasks    *bash.BackgroundManager
+	Artifacts          []*components.ArtifactItem
 	SelectedArtifactID string
 	ActiveTab          int // 0: 💬 Chat, 1: ⏱ Automations, 2: 🧩 Plugins（原「文件与变更」Tab 已并入状态胶囊与侧栏 Review）
 	SelectedAnswers    map[string]string
@@ -417,8 +423,8 @@ type ChatApp struct {
 
 	// 顶栏右侧抽屉/面板控制状态（对齐图二、四、五）。
 	// 任务详情浮层已移除：改为 composer 上方常驻状态胶囊行（composer_status.go）。
-	TerminalDrawerOpen    bool    // 按钮二：底部终端抽屉开关（图四 Toggle terminal drawer）
-	TerminalDrawerHeight  float32 // 底部终端抽屉高度（默认见 defaultTerminalDrawerHeight）
+	TerminalDrawerOpen   bool    // 按钮二：底部终端抽屉开关（图四 Toggle terminal drawer）
+	TerminalDrawerHeight float32 // 底部终端抽屉高度（默认见 defaultTerminalDrawerHeight）
 
 	// 三枚状态胶囊的展开态（composer_status.go）。同一时刻最多展开一个，
 	// 由 toggleStatusCapsule 互斥保证；详情浮层用 PopoverBase，点外部/Escape 自动收起。
@@ -982,6 +988,10 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		PrepareRunner: app.prepareRunner,
 	})
 
+	// 写前镜像：桌面端启用轮次撤销。只配置在 UI 持有的 seat 注册表上，
+	// CLI / Web 端没有撤销入口，不产生额外读写。
+	app.Seats.SetPreImageSink(filecheckpoint.Default())
+
 	// 侧栏视图默认「按项目」：零值空串会让筛选菜单里没有任何一项打勾。
 	// 随后 loadSidebarState 覆盖为用户上次的选择。
 	app.SidebarFilter.View = SidebarViewProjects
@@ -1388,6 +1398,8 @@ func (app *ChatApp) View(c *ui.Context) {
 		app.renderDeleteSessionModal(c)
 		// 消息删除确认：删除该条及其后续全部对话，先二次确认再截断。
 		app.renderDeleteMessageConfirm(c)
+		// 撤销本轮文件修改：破坏性覆盖磁盘内容，必须先确认。
+		app.renderUndoTurnConfirm(c)
 		// Worktrees 管理弹窗：从项目右键菜单打开，与其它模态同一层级。
 		app.renderWorktreeManager(c, theme.TokensOf(c))
 		// 「关闭主窗口时」首次询问：位置在设置弹窗之前，避免被设置页盖住。

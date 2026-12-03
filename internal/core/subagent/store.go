@@ -60,6 +60,27 @@ func (s *Store) SetWorkspacePath(p string) {
 	s.workspacePath = p
 }
 
+// WatchDirs 返回需要热监听的子代理定义目录（用户 / 工作区 / 插件）。
+//
+// 只给监听器用来算指纹；目录可能不存在（用户从未创建），指纹函数会按空处理。
+// 插件目录随投影整体替换，因此每次读取都取当前快照。
+func (s *Store) WatchDirs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	dirs := []string{s.userAgentsDir()}
+	if ws := s.workspaceAgentsDir(); ws != "" {
+		dirs = append(dirs, ws)
+	}
+	dirs = append(dirs, s.pluginAgentDirs...)
+	return dirs
+}
+
+// StatePath 返回启用/模型覆盖状态文件路径（监听器一并纳入指纹：
+// 设置页切换启用态后，外部进程改写该文件也应触发重载）。
+func (s *Store) StatePath() string {
+	return s.stateFilePath()
+}
+
 func (s *Store) userAgentsDir() string {
 	return filepath.Join(s.appHome, "agents")
 }

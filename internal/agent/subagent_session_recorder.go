@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"zcode-go/internal/core/subagent"
@@ -27,6 +29,51 @@ type subagentSessionRecorder struct {
 
 // compile-time 断言：接口契约变化时在编译期暴露，而不是运行期静默降级。
 var _ subagent.SessionRecorder = (*subagentSessionRecorder)(nil)
+var _ subagent.OutputFileProvider = (*subagentSessionRecorder)(nil)
+
+// subagentOutputDirName 是子代理可读 transcript 的输出目录（相对会话库根目录）。
+const subagentOutputDirName = "subagent-output"
+
+// SubagentOutputFile 返回子会话的可读文本路径。
+//
+// 与子会话 JSON/SQLite 记录分开：父模型拿到的是普通 Markdown 文件，
+// 可以直接用 Read 工具读，不必理解会话存储格式。
+func (r *subagentSessionRecorder) SubagentOutputFile(sessionID string) (string, bool) {
+	if r == nil || r.store == nil || sessionID == "" {
+		return "", false
+	}
+	path := filepath.Join(r.store.BaseDir(), subagentOutputDirName, sessionID+".md")
+	if _, err := os.Stat(path); err != nil {
+		return "", false
+	}
+	return path, true
+}
+
+// writeOutputFile 把当前 transcript 渲染成 Markdown 覆盖写入输出文件。
+//
+// 这是旁路能力：磁盘错误不能打断子代理执行或影响会话落盘，因此错误直接忽略；
+// 文件不存在时 SubagentOutputFile 会如实返回 false，工具文案随之退化。
+func (r *subagentSessionRecorder) writeOutputFile(sessionID string, messages []types.ModelMessage) {
+	if r == nil || r.store == nil || sessionID == "" {
+		return
+	}
+	dir := filepath.Join(r.store.BaseDir(), subagentOutputDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# Subagent %s\n\n", sessionID)
+	for _, msg := range messages {
+		if text := strings.TrimSpace(msg.Content.PlainText()); text != "" {
+			fmt.Fprintf(&sb, "## %s\n\n%s\n\n", msg.Role, text)
+		}
+		for _, call := range msg.ToolCalls {
+			input := strings.TrimSpace(string(call.Input))
+			fmt.Fprintf(&sb, "### tool call: %s\n\n```json\n%s\n```\n\n", call.Name, input)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, sessionID+".md"), []byte(sb.String()), 0o644)
+}
 
 // newSubagentSessionRecorder 创建记录器；store 为 nil 时返回 nil（不落盘）。
 func newSubagentSessionRecorder(store session.Store) subagent.SessionRecorder {
@@ -74,6 +121,7 @@ func (r *subagentSessionRecorder) Start(info subagent.SubagentSessionInfo) (stri
 		_ = r.store.DeleteSession(sess.ID)
 		return "", fmt.Errorf("save subagent session: %w", err)
 	}
+	r.writeOutputFile(sess.ID, sess.Messages)
 	return sess.ID, nil
 }
 
@@ -95,7 +143,11 @@ func (r *subagentSessionRecorder) Append(sessionID string, messages []types.Mode
 		return fmt.Errorf("session %q is not a subagent session", sessionID)
 	}
 	sess.Messages = messages
-	return r.store.SaveSession(sess)
+	if err := r.store.SaveSession(sess); err != nil {
+		return err
+	}
+	r.writeOutputFile(sessionID, messages)
+	return nil
 }
 
 // Finish 写入终态：全量 transcript + 报告 / 错误。
@@ -132,5 +184,9 @@ func (r *subagentSessionRecorder) Finish(sessionID string, status subagent.Subag
 			Content: types.NewTextContent(label + strings.TrimSpace(errText)),
 		})
 	}
-	return r.store.SaveSession(sess)
+	if err := r.store.SaveSession(sess); err != nil {
+		return err
+	}
+	r.writeOutputFile(sessionID, sess.Messages)
+	return nil
 }

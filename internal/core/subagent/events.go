@@ -1,6 +1,10 @@
 package subagent
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+	"time"
+)
 
 // 本文件定义「子代理执行过程如何被父界面看见」的事件契约（parity spec §10.4）。
 //
@@ -25,6 +29,9 @@ const (
 	EventToolEnd SubagentEventKind = "tool_end"
 	// EventFinished 实例结算（completed / failed / killed）。
 	EventFinished SubagentEventKind = "finished"
+	// EventSteered 一条引导消息被投递给运行中的实例（运行中 SendMessage）。
+	// Text 是投递的正文；它不产生新的轮次，只会在当前轮的下一个模型步生效。
+	EventSteered SubagentEventKind = "steered"
 )
 
 // SubagentEvent 一条子代理执行事件。
@@ -120,6 +127,8 @@ func (m *Manager) OnScopedText(scope, chunk string) {
 		return
 	}
 	if inst, ok := m.Get(scope); ok {
+		// 流式正文/思考增量也是真实进度：长时间流式输出不该被判成停滞。
+		inst.noteProgress()
 		inst.appendStreamedText(chunk)
 	}
 	m.observe(SubagentEvent{Kind: EventText, AgentID: scope, Text: chunk})
@@ -143,6 +152,13 @@ type InstanceSnapshot struct {
 	RecentTools []string
 	// RecentText 最近的流式正文尾部，供「查看进度」时给出去到哪了的线索。
 	RecentText string
+	// Usage 是跨续跑累加的用量。
+	Usage SubagentUsage
+	// LastActivity 是距最后一次真实进度的可读时长（如 "12s"、"3m"）；
+	// 停滞排查时判断「它是不是卡住了」的第一手线索。
+	LastActivity string
+	// WaitingForPermission 表示正在等用户审批（此时空闲不算停滞）。
+	WaitingForPermission bool
 }
 
 // Snapshot 读取实例的只读快照（内部加锁）。
@@ -165,7 +181,30 @@ func (inst *SubagentInstance) Snapshot() InstanceSnapshot {
 	if inst.FinishedAt != nil {
 		snap.FinishedAt = inst.FinishedAt.Format("15:04:05")
 	}
+	snap.Usage = inst.Usage
+	snap.WaitingForPermission = inst.permissionWaiting
+	last := inst.lastProgressAt
+	if last.IsZero() {
+		last = inst.CreatedAt
+	}
+	if !last.IsZero() {
+		snap.LastActivity = subagentIdleLabel(time.Since(last))
+	}
 	return snap
+}
+
+// subagentIdleLabel 把空闲时长渲染成紧凑的 "45s" / "3m12s" / "2h5m"。
+func subagentIdleLabel(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
 // maxRecentTools 是「最近工具」保留条数：卡上只显示最近一行，多存几条给侧栏。

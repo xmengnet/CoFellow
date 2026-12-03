@@ -106,19 +106,30 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	}
 
 	if opts.RunInBackground {
-		return fmt.Sprintf("Subagent [%s] (%s) launched in background.\nYou will be notified when it completes. Use TaskOutput with agent_id %q to read progress, or SendMessage to interact.", inst.ID, inst.Type, inst.ID), nil
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "Subagent [%s] (%s) launched in background.\nYou will be notified when it completes.", inst.ID, inst.Type)
+		// 对齐原版 output_file / canReadOutputFile 两分支：能给出可读 transcript
+		// 时鼓励父模型直接 Read，否则退回 TaskOutput 轮询。
+		if path, ok := t.manager.SubagentOutputFile(inst.ID); ok {
+			fmt.Fprintf(&sb, "\n<output_file>%s</output_file>\nIts transcript is written there; read it with the Read tool.", path)
+			fmt.Fprintf(&sb, " Use TaskOutput with agent_id %q for status, or SendMessage to interact.", inst.ID)
+		} else {
+			fmt.Fprintf(&sb, "\nUse TaskOutput with agent_id %q to read progress, or SendMessage to interact.", inst.ID)
+		}
+		return sb.String(), nil
 	}
 
 	report, subErr := inst.GetReport()
+	usage := inst.usageSnapshot()
 	if subErr != "" {
 		// 失败也把已产生的部分报告交给模型，并把本次工具调用标记为失败：
 		// 旧实现返回 nil error，工具卡显示成功、子代理卡显示失败，两处口径矛盾，
 		// 模型也拿不到「已经做到哪一步」的线索。
-		return formatHandback(inst.ID, "failed: "+subErr, report),
+		return formatHandbackWithUsage(inst.ID, "failed: "+subErr, report, usage),
 			fmt.Errorf("subagent %s failed: %s", inst.ID, subErr)
 	}
 
-	return formatHandback(inst.ID, "finished", report), nil
+	return formatHandbackWithUsage(inst.ID, "finished", report, usage), nil
 }
 
 // formatHandback 用与原版一致的 hand-back 框架包裹子智能体产出。
@@ -140,6 +151,30 @@ func formatHandback(agentID, headline, body string) string {
 		sb.WriteString("\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
+}
+
+// formatHandbackWithUsage 在 hand-back 末尾追加结构化用量块（对齐原版 formatAgentUsage）。
+func formatHandbackWithUsage(agentID, headline, body string, usage SubagentUsage) string {
+	out := formatHandback(agentID, headline, body)
+	if block := formatAgentUsage(usage); block != "" {
+		out += "\n" + block
+	}
+	return out
+}
+
+// formatAgentUsage 渲染 <usage> 块：父模型据此知道这次委派实际花了多少。
+// 完全未采集时返回空串，不伪造零值。
+func formatAgentUsage(u SubagentUsage) string {
+	if u.IsZero() {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("<usage>\n")
+	fmt.Fprintf(&sb, "subagent_tokens: %d\n", u.TotalTokens)
+	fmt.Fprintf(&sb, "tool_uses: %d\n", u.ToolCalls)
+	fmt.Fprintf(&sb, "duration_ms: %d\n", u.DurationMs)
+	sb.WriteString("</usage>")
+	return sb.String()
 }
 
 // ClassifyCall 让调度器按**本次入参**决定并发语义（tools.CallClassifier）。
@@ -210,7 +245,7 @@ func (t *SendMessageTool) Metadata() tools.ToolMetadata {
 		Category:     "多智能体",
 		DisplayTitle: "SendMessage",
 		Icon:         "message-square",
-		Description:  "向指定 ID 的子智能体发送消息，继续对话或追问结果。",
+		Description:  "向指定 ID 的子智能体发送消息。运行中会作为引导在下一个模型步生效（不打断当前轮）；已结束时在后台开启新一轮并立即返回，结果会以 task-notification 送回。",
 		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",

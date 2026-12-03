@@ -103,6 +103,34 @@ func TestApplySubagentEventFallsBackToLatestAgentCard(t *testing.T) {
 	}
 }
 
+// TestApplySubagentEventSteeredShowsGuidance 验证运行中追问会以「用户引导」出现，
+// 且不会把实例状态改成非运行态。
+func TestApplySubagentEventSteeredShowsGuidance(t *testing.T) {
+	app := newSubagentTestApp(t)
+
+	app.ApplySubagentEvent(subagent.SubagentEvent{
+		Kind:         subagent.EventSteered,
+		AgentID:      "agent_x",
+		ParentCallID: "call_agent_1",
+		Text:         "改用方案 B",
+	})
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+
+	progress := app.Messages[1].Tools[0].Subagent
+	if progress == nil {
+		t.Fatal("steer event not attached")
+	}
+	if progress.Status != string(subagent.StatusRunning) {
+		t.Errorf("status = %q, want running", progress.Status)
+	}
+	joined := strings.Join(progress.Activity, "")
+	if !strings.Contains(joined, "用户引导") || !strings.Contains(joined, "改用方案 B") {
+		t.Errorf("steer text missing from activity: %q", joined)
+	}
+}
+
 // TestApplySubagentEventFinishedSetsTerminalStatus 验证终态事件覆盖运行态。
 func TestApplySubagentEventFinishedSetsTerminalStatus(t *testing.T) {
 	app := newSubagentTestApp(t)

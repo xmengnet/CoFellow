@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/tools"
 )
 
 // 本文件定义 SessionSeat：一个会话（= sessionID）的轮次状态所有者
@@ -110,6 +111,9 @@ type Seat struct {
 	cancel context.CancelCauseFunc
 	// activeRunner 是当前正在执行的轮次执行器；只有 running 时非 nil。
 	activeRunner TurnRunner
+	// preImages 是写前镜像接收器（轮次撤销用）。nil 表示宿主未启用，
+	// 工具照常执行，只是不产生可撤销快照。
+	preImages tools.PreImageSink
 }
 
 // NewSeat 创建一个空闲 seat。sessionID 必须非空——没有身份的 seat 无法
@@ -121,6 +125,19 @@ func NewSeat(sessionID string) *Seat {
 		grants:    make(map[string]bool),
 		held:      make(map[string]bool),
 	}
+}
+
+// SetPreImageSink 配置写前镜像接收器。
+//
+// 只影响之后开始的轮次：正在执行的轮次已经拿走了自己的 ctx，
+// 中途替换会让同一轮里前几个工具没有被快照，撤销结果不完整。
+func (s *Seat) SetPreImageSink(sink tools.PreImageSink) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preImages = sink
 }
 
 // SessionID 返回 seat 绑定的会话 ID（只读）。

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,9 @@ import (
 
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/filecheckpoint"
 	"zcode-go/internal/session"
+	"zcode-go/internal/tools"
 	"zcode-go/internal/ui/components"
 )
 
@@ -42,6 +45,10 @@ func TestBuildTurnFileChangesScopesToCurrentTurn(t *testing.T) {
 	}
 	if changes[0].Added != 1 || changes[0].Removed != 1 {
 		t.Fatalf("expected final +1/-1, got +%d/-%d", changes[0].Added, changes[0].Removed)
+	}
+	// 撤销按调用 ID 找写前镜像：同一路径的每次成功写入都要保留。
+	if got := strings.Join(changes[0].ToolCallIDs, ","); got != "new1,new2" {
+		t.Fatalf("tool call ids = %q, want new1,new2", got)
 	}
 
 	// 按第一轮的 user 下标重建时只能看到 old.go，不能把第二轮的 new.go 带进来。
@@ -104,7 +111,7 @@ func TestTurnFileSummaryRendersAndExpands(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(joined, "已编辑 1 个文件") {
+	if !strings.Contains(joined, "1 个文件已更改") {
 		t.Fatalf("missing file summary: %q", tt.Texts())
 	}
 	if !tt.HasText("查看变更") || !tt.HasText("internal/ui/chat.go") {
@@ -136,7 +143,7 @@ func TestTurnFileSummaryCollapsesOverflowToTop3AndToggles(t *testing.T) {
 	tt := ui.NewTester(app.View, 1180, 900)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("已编辑 5 个文件") || !tt.HasText("再显示 2 个文件") {
+	if !tt.HasText("5 个文件已更改") || !tt.HasText("再显示 2 个文件") {
 		t.Fatalf("expected summary header and overflow toggle: %q", tt.Texts())
 	}
 	if !tt.HasText("composer.go") || !tt.HasText("usage_view.go") || !tt.HasText("usage.go") {
@@ -230,5 +237,78 @@ func TestTurnFileSummaryViewChangesOpensTurnScopedSidePane(t *testing.T) {
 	tt.Frame()
 	if app.ActiveSidePaneTabID != "sidepane:changes" || !tt.HasText("审查变更 (1)") || !tt.HasText("old_other_turn.go") {
 		t.Fatalf("global OpenChangesTab broken after turn-scoped view: active=%q texts=%q", app.ActiveSidePaneTabID, tt.Texts())
+	}
+}
+
+// TestTurnFileSummaryUndoRestoresPreImage 验证「撤销」完整链路：
+// 有写前快照时摘要出现撤销按钮，确认后文件还原、按钮转为「已撤销」。
+func TestTurnFileSummaryUndoRestoresPreImage(t *testing.T) {
+	withTempHome(t)
+	ws := t.TempDir()
+	path := filepath.Join(ws, "undo_me.go")
+	if err := os.WriteFile(path, []byte("package v1\n"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// 模拟工具落盘前捕获写前镜像，随后文件被改写。
+	ctx := tools.ContextWithSession(context.Background(), "sess_undo")
+	ctx = tools.ContextWithCallID(ctx, "call_undo")
+	filecheckpoint.Default().CapturePreImage(ctx, tools.PreImage{
+		Path: path, Data: []byte("package v1\n"), Existed: true, Mode: 0o644,
+	})
+	if err := os.WriteFile(path, []byte("package v2\n"), 0o644); err != nil {
+		t.Fatalf("write edited: %v", err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_undo", WorkspacePath: ws}
+	app.Messages = []*ChatMessageItem{
+		{Role: types.RoleUser, Text: "改一下", Done: true},
+		{
+			ID: 2, Role: types.RoleAssistant, Done: true,
+			Parts: []MessagePart{{Kind: PartText, Text: "完成"}},
+			FileChanges: []*TurnFileChange{{
+				Path: "undo_me.go", FileName: "undo_me.go", Operation: "edited",
+				Added: 1, Removed: 1, ToolCallIDs: []string{"call_undo"},
+			}},
+		},
+	}
+	app.Messages[1].UndoState = app.computeTurnUndoState(app.Messages[1].FileChanges)
+	if app.Messages[1].UndoState != TurnUndoAvailable {
+		t.Fatalf("expected undo available, got %v", app.Messages[1].UndoState)
+	}
+
+	tt := ui.NewTester(app.View, 1180, 800)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("撤销") || !tt.HasText("审查") || !tt.HasText("打开") {
+		t.Fatalf("expected undo/review/open actions: %q", tt.Texts())
+	}
+
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("click 撤销: %v", err)
+	}
+	tt.Frame()
+	if !app.undoTurn.Open || !tt.HasText("撤销本轮文件修改？") {
+		t.Fatalf("expected confirm dialog, texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("撤销修改"); err != nil {
+		t.Fatalf("click 撤销修改: %v", err)
+	}
+	tt.Frame()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read restored: %v", err)
+	}
+	if string(data) != "package v1\n" {
+		t.Fatalf("content = %q, want pre-image", data)
+	}
+	if app.Messages[1].UndoState != TurnUndoDone {
+		t.Fatalf("expected undo done, got %v", app.Messages[1].UndoState)
+	}
+	if !tt.HasText("已撤销") {
+		t.Fatalf("expected undone hint: %q", tt.Texts())
 	}
 }

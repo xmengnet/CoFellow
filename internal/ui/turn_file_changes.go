@@ -24,6 +24,8 @@ type turnFileChangeDraft struct {
 	// sawDiff 记录该文件在本轮是否至少有过一份 unified diff；
 	// 同一路径后来失败/无 diff 的调用不能把之前的真实变更覆盖掉。
 	sawDiff bool
+	// callIDs 记录本轮所有成功写入该文件的工具调用，供撤销定位写前镜像。
+	callIDs []string
 }
 
 // buildTurnFileChanges 从 history 里 lastUserIndex 之后的本轮消息提炼文件变更。
@@ -76,14 +78,20 @@ func buildTurnFileChanges(app *ChatApp, history []types.ModelMessage, lastUserIn
 				if isUnifiedDiff(output) {
 					draft.sawDiff = true
 				}
+				draft.callIDs = append(draft.callIDs, tc.ID)
 				continue
 			}
-			byPath[key] = &turnFileChangeDraft{change: change, sawDiff: isUnifiedDiff(output)}
+			byPath[key] = &turnFileChangeDraft{
+				change:  change,
+				sawDiff: isUnifiedDiff(output),
+				callIDs: []string{tc.ID},
+			}
 		}
 	}
 
 	changes := make([]*TurnFileChange, 0, len(byPath))
 	for _, draft := range byPath {
+		draft.change.ToolCallIDs = draft.callIDs
 		changes = append(changes, draft.change)
 	}
 	sort.SliceStable(changes, func(i, j int) bool {

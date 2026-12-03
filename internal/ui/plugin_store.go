@@ -27,8 +27,9 @@ const (
 
 // 商店列表的两个分类区块（对齐原版「应用插件 / 开发者工具」分组）。
 const (
-	PluginSectionApps = "应用插件"
-	PluginSectionDev  = "开发者工具"
+	PluginSectionFeatured = "推荐"
+	PluginSectionApps     = "应用插件"
+	PluginSectionDev      = "开发者工具"
 )
 
 // pluginListPageSize 每个分组首屏渲染的条目数。
@@ -86,6 +87,9 @@ type PluginStoreState struct {
 	// UserConfigError 表单校验错误（只显示在弹窗内）。
 	UserConfigError string
 
+	// ShowIncompatible 是否显示与 ZCode 强耦合、纯 Go 端跑不起来的条目。
+	// 默认隐藏：它们能点安装但装上无效，是商店里最主要的「假插件」来源。
+	ShowIncompatible bool
 	// SectionCollapsed 记录各分类区块是否被用户折叠（默认全部展开）。
 	SectionCollapsed map[string]bool
 	// SectionLimit 记录各分组当前已展开到第几页（按 pluginListPageSize 递增）。
@@ -121,13 +125,19 @@ type PluginStoreState struct {
 func (app *ChatApp) InitPluginStore() {
 	app.initPluginStoreLocal()
 
-	// 本地没有任何目录快照（例如机器上没装 ZCode）时，自动从公开源拉一次，
-	// 让新用户打开页面就能看到完整市场，而不是一片空白。
+	// ZCode 官方目录还没有快照（例如机器上没装 ZCode）时，自动从公开源拉一次，
+	// 让新用户打开页面就能看到完整市场，而不是只剩内置插件。
+	//
+	// 判据必须是「官方目录缺失」而不是「所有目录为空」：CoFellow 官方市场随
+	// 二进制分发，永远存在；用 len(Catalogs)==0 会让新机器永远不拉 ZCode 源。
 	//
 	// 只有**市场页**该做这件事：设置页的插件/技能分组只读本地快照，
 	// 打开设置就联网取目录会让离线用户白等一个 90 秒超时，
 	// 也会让无头测试在结束后仍有写盘协程（TempDir cleanup 失败）。
-	if len(app.PluginStoreState.Catalogs) == 0 && !app.PluginStoreState.catalogFetchStarted {
+	//
+	// 云端市场不在这里自动拉取：EnsureDefaultMarketplaces 会写入一份本地种子
+	// 目录，首次打开就能看到条目；远端更新由「刷新市场源」显式触发。
+	if app.PluginStoreState.officialCatalog() == nil && !app.PluginStoreState.catalogFetchStarted {
 		app.PluginStoreState.catalogFetchStarted = true
 		app.FetchCatalogs()
 	}
@@ -208,6 +218,10 @@ func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 	if manifest != nil {
 		return
 	}
+	// 不可用条目不必下载预览：装上也跑不起来，拉包只会浪费带宽。
+	if incompatible, _ := entryIncompatibility(app.marketplaceOf(entry), entry); incompatible {
+		return
+	}
 	// 未安装且本地没有缓存目录：后台按需下载插件包、解析清单、清理临时文件。
 	// 这是「不安装也能看到功能」的路径，与原版 describe 语义一致。
 	app.startPluginPreview(entry)
@@ -249,8 +263,10 @@ func (app *ChatApp) startPluginPreview(entry plugin.MarketplaceEntry) {
 
 // manifestForEntry 读取插件的真实清单（安装目录 / 内置 cachePath）。
 func (app *ChatApp) manifestForEntry(entry plugin.MarketplaceEntry) *plugin.Manifest {
-	// 1) 已安装：读安装目录里的真实清单
-	if inst, ok := app.IsPluginInstalled(entry.Name, app.marketplaceOf(entry)); ok {
+	// 1) 已安装：读安装目录里的真实清单。
+	// 用 installedState 而不是 IsPluginInstalled：云端条目在内置版已装时应复用
+	// 内置目录里的清单，否则详情页会白白下载一遍同版本的包。
+	if inst, ok := app.installedState(entry, app.marketplaceOf(entry)); ok {
 		if m, err := plugin.LoadManifestFromDir(inst.InstallPath); err == nil {
 			return m
 		}
@@ -683,6 +699,14 @@ func (app *ChatApp) ImportExternalPlugin(candidate plugin.DiscoveredLocalPlugin,
 }
 
 // installedRecord 把 EffectivePlugin 适配成 UI 用的安装记录。
+// isBuiltinInstall 判断安装态是否来自随应用分发的内置插件。
+//
+// installedRecord 已经用 SourceType 区分来源（builtin / installed），
+// 内置插件不能卸载：删掉目录下次启动也会重新解包。
+func isBuiltinInstall(record *plugin.InstalledPluginRecord) bool {
+	return record != nil && record.SourceType == "builtin"
+}
+
 func installedRecord(p plugin.EffectivePlugin) *plugin.InstalledPluginRecord {
 	return &plugin.InstalledPluginRecord{
 		ID:          p.ID,
@@ -703,6 +727,23 @@ func (app *ChatApp) installedState(entry plugin.MarketplaceEntry, marketplace st
 	id := fmt.Sprintf("%s@%s", entry.Name, marketplace)
 	if p, ok := app.PluginStoreState.installedIndex[id]; ok {
 		return installedRecord(p), true
+	}
+	if !plugin.IsTrustedOfficialMarketplace(marketplace) {
+		return nil, false
+	}
+	// 官方三条通道共享同一个插件身份：内置版安装了、云端有更新时，
+	// 云端条目必须表现为「已安装 + 可更新」，而不是再装一份。
+	for _, candidate := range []string{
+		plugin.CloudMarketplaceID,
+		plugin.OfficialMarketplaceID,
+		plugin.BuiltinMarketplaceID,
+	} {
+		if candidate == marketplace {
+			continue
+		}
+		if p, ok := app.PluginStoreState.installedIndex[entry.Name+"@"+candidate]; ok {
+			return installedRecord(p), true
+		}
 	}
 	return nil, false
 }
@@ -790,7 +831,7 @@ func (app *ChatApp) MarketplaceSources() []MarketplaceSourceItem {
 			Name:        marketplaceDisplayName(r),
 			PluginCount: count,
 			LastUpdated: r.LastUpdated,
-			Removable:   r.ID != plugin.OfficialMarketplaceID,
+			Removable:   !plugin.IsProtectedMarketplace(r.ID),
 		})
 	}
 	return items
@@ -802,6 +843,8 @@ func (app *ChatApp) MarketplaceSources() []MarketplaceSourceItem {
 // 已知市场用固定中文名，其余按 id 原样显示——绝不编造。
 func marketplaceDisplayName(r plugin.KnownMarketplaceRecord) string {
 	switch r.ID {
+	case plugin.BuiltinMarketplaceID:
+		return "CoFellow 官方市场"
 	case plugin.OfficialMarketplaceID:
 		return "ZCode 官方市场"
 	case plugin.ClaudeMarketplaceID:
@@ -845,7 +888,7 @@ func (app *ChatApp) RemoveMarketplaceSource(id string) {
 	if app.PluginStore == nil {
 		return
 	}
-	if id == plugin.OfficialMarketplaceID {
+	if plugin.IsProtectedMarketplace(id) {
 		app.flashError("官方内置市场不能删除")
 		return
 	}
@@ -1111,6 +1154,16 @@ func (state *PluginStoreState) officialCatalog() *plugin.MarketplaceManifest {
 	return nil
 }
 
+// cloudCatalog 返回 CoFellow 云端官方目录快照（未拉取时为 nil）。
+func (state *PluginStoreState) cloudCatalog() *plugin.MarketplaceManifest {
+	for _, c := range state.Catalogs {
+		if c.ID == plugin.CloudMarketplaceID {
+			return c.Catalog
+		}
+	}
+	return nil
+}
+
 // CatalogDiagnostic 返回当前目录装载状态，用于空态提示。
 func (state *PluginStoreState) CatalogDiagnostic() string {
 	if len(state.Catalogs) == 0 {
@@ -1187,8 +1240,39 @@ func (state *PluginStoreState) scopedEntries() []sourcedEntry {
 	var out []sourcedEntry
 	for _, cat := range state.Catalogs {
 		for _, p := range cat.Catalog.Plugins {
-			out = append(out, sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p})
+			item := sourcedEntry{Marketplace: cat.ID, MarketplaceName: cat.Name, Entry: p}
+			item.Incompatible, item.Reason = entryIncompatibility(item.Marketplace, p)
+			out = append(out, item)
 		}
+	}
+	return dedupeOfficialEntries(out)
+}
+
+// dedupeOfficialEntries 合并可信官方来源的同名条目：云端 > ZCode 官方 > 内置快照。
+//
+// 只处理同一个发布者的三条分发通道；用户自建市场里的同名插件原样保留，
+// 因为那是另一个发布者，不能按名字吃掉。
+func dedupeOfficialEntries(entries []sourcedEntry) []sourcedEntry {
+	best := make(map[string]int, len(entries))
+	for _, item := range entries {
+		priority := plugin.OfficialMarketplacePriority(item.Marketplace)
+		if priority < 0 {
+			continue
+		}
+		if current, ok := best[item.Entry.Name]; !ok || priority < current {
+			best[item.Entry.Name] = priority
+		}
+	}
+	if len(best) == 0 {
+		return entries
+	}
+
+	out := make([]sourcedEntry, 0, len(entries))
+	for _, item := range entries {
+		if priority := plugin.OfficialMarketplacePriority(item.Marketplace); priority >= 0 && best[item.Entry.Name] != priority {
+			continue
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -1198,6 +1282,38 @@ type sourcedEntry struct {
 	Marketplace     string
 	MarketplaceName string
 	Entry           plugin.MarketplaceEntry
+	// Incompatible 表示该条目在当前纯 Go 运行时跑不起来；Reason 是给用户看的原因。
+	Incompatible bool
+	Reason       string
+}
+
+// entryIncompatibility 判定商店条目能否在当前运行时真正工作。
+//
+// 只对 ZCode 官方目录生效：同名插件如果是用户自建市场提供的，按名字一刀切
+// 会误伤（用户完全可以自己写一个叫 design 的插件）。
+func entryIncompatibility(marketplaceID string, entry plugin.MarketplaceEntry) (bool, string) {
+	if marketplaceID != plugin.OfficialMarketplaceID {
+		return false, ""
+	}
+	reason, coupled := plugin.IsZCodeCoupledPlugin(entry.Name)
+	if !coupled {
+		return false, ""
+	}
+	return true, reason
+}
+
+// HiddenIncompatibleCount 返回因强耦合而被隐藏的条目数（不受搜索与分页影响）。
+func (state *PluginStoreState) HiddenIncompatibleCount() int {
+	if state.ShowIncompatible {
+		return 0
+	}
+	count := 0
+	for _, item := range state.scopedEntries() {
+		if item.Incompatible {
+			count++
+		}
+	}
+	return count
 }
 
 // FilterPlugins 按搜索关键字过滤当前分段条目。
@@ -1212,7 +1328,14 @@ func (state *PluginStoreState) FilterPlugins() []plugin.MarketplaceEntry {
 
 // FilterSourcedPlugins 返回带来源的过滤结果。
 func (state *PluginStoreState) FilterSourcedPlugins() []sourcedEntry {
-	entries := state.scopedEntries()
+	all := state.scopedEntries()
+	entries := make([]sourcedEntry, 0, len(all))
+	for _, item := range all {
+		if item.Incompatible && !state.ShowIncompatible {
+			continue
+		}
+		entries = append(entries, item)
+	}
 
 	query := strings.ToLower(strings.TrimSpace(state.SearchQuery))
 	if query == "" {
@@ -1230,6 +1353,53 @@ func (state *PluginStoreState) FilterSourcedPlugins() []sourcedEntry {
 	return matched
 }
 
+// featuredPluginNames 汇总各市场目录声明的推荐插件名（按目录优先级去重）。
+//
+// 目录已经按官方来源优先级排序，云端市场的 featured 先出现，因此推荐位
+// 可以随云端目录更新，而不需要跟客户端发版。
+func (state *PluginStoreState) featuredPluginNames() []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, cat := range state.Catalogs {
+		if cat.Catalog == nil {
+			continue
+		}
+		for _, name := range cat.Catalog.Featured {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// featuredEntries 按推荐顺序挑出条目，并标记它们已被推荐位消费。
+func (state *PluginStoreState) featuredEntries(entries []sourcedEntry) ([]sourcedEntry, []bool) {
+	used := make([]bool, len(entries))
+	names := state.featuredPluginNames()
+	if len(names) == 0 {
+		return nil, used
+	}
+
+	first := make(map[string]int, len(entries))
+	for i, e := range entries {
+		if _, ok := first[e.Entry.Name]; !ok {
+			first[e.Entry.Name] = i
+		}
+	}
+
+	out := make([]sourcedEntry, 0, len(names))
+	for _, name := range names {
+		if i, ok := first[name]; ok {
+			out = append(out, entries[i])
+			used[i] = true
+		}
+	}
+	return out, used
+}
+
 // GroupedPlugins 按「应用插件 / 开发者工具」分组返回条目，并按分页窗口截断。
 //
 // 每个分组带 Total（真实条目数）与 HasMore（是否还有未渲染的页），UI 据此渲染
@@ -1238,7 +1408,13 @@ func (state *PluginStoreState) GroupedPlugins() []PluginSection {
 	entries := state.FilterSourcedPlugins()
 	buckets := map[string][]sourcedEntry{}
 
-	for _, e := range entries {
+	// 推荐分组由市场目录的 featured 列表驱动（云端市场可远程调整），
+	// 命中的条目从普通分组里移走，避免同一插件在首屏出现两次。
+	featured, used := state.featuredEntries(entries)
+	for i, e := range entries {
+		if used[i] {
+			continue
+		}
 		key := groupOf(e.Entry)
 		buckets[key] = append(buckets[key], e)
 	}
@@ -1246,7 +1422,15 @@ func (state *PluginStoreState) GroupedPlugins() []PluginSection {
 	order := []string{PluginSectionApps, PluginSectionDev}
 	paginate := strings.TrimSpace(state.SearchQuery) == ""
 
-	sections := make([]PluginSection, 0, len(order))
+	sections := make([]PluginSection, 0, len(order)+1)
+	if len(featured) > 0 {
+		sections = append(sections, PluginSection{
+			Name:      PluginSectionFeatured,
+			Items:     featured,
+			Collapsed: state.SectionCollapsed[PluginSectionFeatured],
+			Total:     len(featured),
+		})
+	}
 	for _, name := range order {
 		items := buckets[name]
 		if len(items) == 0 {

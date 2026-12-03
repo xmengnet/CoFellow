@@ -80,6 +80,33 @@ injectAgentsMd: true
 2. **严防静默降级**：调用未知或已禁用的 `subagent_type` 时，明确返回错误及当前可用列表，不再静默回退为 `general-purpose`。
 3. **上下文提示词注入**：
    - 顺序：基础 Spec 系统提示词 → (若 `InjectAgentsMd` 为真) 工作区 `AGENTS.md` → 全局用户指令 (`~/.cofellow/AGENTS.md`)。
+4. **运行中消息（引导）**：`SendMessage` 命中运行中的实例时不做新轮次，而是调用
+   `TurnLoop.Steer` 把正文投递给当前轮，在下一个模型步开始前追加为 user 消息
+   （对齐原版 `message-steering.ts` 的 `delivery: "guide"`）。投递前等待轮次跨过起点
+   （200ms 窗口），超时如实报错，不假装送达。
+5. **冷恢复**：实例表纯内存。`SendMessage` 遇到未知 `agentID` 时先通过
+   `SessionLoader` 从持久化子会话恢复历史、身份与终态，再走正常续跑；
+   续跑的事件与落盘写回**同一条**子会话，不新建。存储无记录时保持 `not found`。
+6. **已结束实例的异步恢复**：有父会话时，`SendMessage` 命中终态实例立即返回
+   ack（`resuming in the background`），续跑在后台协程执行，结果通过
+   `task-notification` 回到父会话；没有父会话（CLI 直接调用）时保持同步返回。
+   后台续跑不随父轮取消，只能由 `TaskStop` / 进程退出显式停止。
+7. **结构化用量**：每轮结束用 `TurnLoop.LastTurnDetail` 采集 token、工具调用数
+   与耗时，按实例跨续跑累加。同步 hand-back、完成通知与 `TaskOutput` 都输出
+   `<usage>`（`subagent_tokens` / `tool_uses` / `duration_ms`）；
+   `TaskOutput` 另带 `Last activity` 与是否在等审批。
+8. **可读输出文件**：记录器为每个子会话写
+   `<会话库根>/subagent-output/<sessionID>.md`（Markdown transcript），
+   后台启动消息以 `<output_file>` 交给父模型，可直接用 `Read` 读取；
+   文件不可用时退化为纯 `TaskOutput` 指引（对应原版 `canReadOutputFile` 分支）。
+9. **停滞提醒**：后台实例首次 15 分钟无真实进度（模型步完成 / 工具开始或结束）
+   即向父会话投递 `<background-agent-stall>`，之后每次翻倍、上限 4 小时；
+   任何进度重置节奏，等待用户审批期间不发提醒。提醒在出队时重新校验实例
+   仍在运行，已完成/已停止的过时提醒直接丢弃。
+10. **定义目录热监听**：Runtime 以 2 秒轮询用户 `{AppHome}/agents`、
+    工作区 `.zcode/agents`、插件投影目录与 `agents-state.json` 的指纹；
+    外部编辑 Markdown 或切换启用态后自动 `Manager.Reload()`，
+    下一次派发即使用新规格，无需重启。运行中的实例保留各自规格快照。
 
 ---
 

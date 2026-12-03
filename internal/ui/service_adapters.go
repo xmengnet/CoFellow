@@ -385,6 +385,7 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// 文件摘要按本轮真实工具调用重建；错误轮也要保留失败前已经完成的改文件操作，
 		// 否则用户看不到「这一轮到底动了什么」。只取最后一条 user 之后的消息。
 		assistMsg.FileChanges = buildTurnFileChanges(app, newHistory, turnStart)
+		assistMsg.UndoState = app.computeTurnUndoStateFor(sessionID, assistMsg.FileChanges)
 
 		if done.Err != nil {
 			return

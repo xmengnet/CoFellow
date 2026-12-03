@@ -3,6 +3,8 @@ package session
 import (
 	"fmt"
 	"sync"
+
+	"zcode-go/internal/tools"
 )
 
 // Registry 按 sessionID 管理 seat（kernel-ui-decoupling-spec.md §4 的 O2）。
@@ -14,6 +16,8 @@ import (
 type Registry struct {
 	mu    sync.Mutex
 	seats map[string]*Seat
+	// preImages 会下发给每个新建 seat；nil 表示宿主不启用轮次撤销。
+	preImages tools.PreImageSink
 	// closed 之后不再创建新 seat。用于应用退出时明确「不再接单」，
 	// 而不是让调用方在 shutdown 与 Submit 之间竞态。
 	closed bool
@@ -52,8 +56,26 @@ func (r *Registry) Seat(sessionID string) (*Seat, error) {
 		return s, nil
 	}
 	s := NewSeat(sessionID)
+	s.SetPreImageSink(r.preImages)
 	r.seats[sessionID] = s
 	return s, nil
+}
+
+// SetPreImageSink 配置写前镜像接收器，并同步到已创建的 seat。
+//
+// 已存在的 seat 也要设置：桌面端可能在恢复历史会话之后才拿到存储实例，
+// 只作用于新建 seat 会让「先打开的会话」永远不可撤销。
+func (r *Registry) SetPreImageSink(sink tools.PreImageSink) {
+	r.mu.Lock()
+	r.preImages = sink
+	seats := make([]*Seat, 0, len(r.seats))
+	for _, s := range r.seats {
+		seats = append(seats, s)
+	}
+	r.mu.Unlock()
+	for _, s := range seats {
+		s.SetPreImageSink(sink)
+	}
 }
 
 // Get 只取不建；不存在时返回 nil。

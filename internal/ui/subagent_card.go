@@ -146,10 +146,12 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 		}
 	case subagent.EventText:
 		// 只保留最近几段：卡上不展示全文，隔离上下文的原则同样适用于 UI。
-		progress.Activity = append(progress.Activity, ev.Text)
-		const maxActivity = 40
-		if len(progress.Activity) > maxActivity {
-			progress.Activity = progress.Activity[len(progress.Activity)-maxActivity:]
+		appendSubagentActivity(progress, ev.Text)
+	case subagent.EventSteered:
+		// 运行中追问是「用户插话」，与模型输出视觉上要能区分。
+		progress.Status = string(subagent.StatusRunning)
+		if ev.Text != "" {
+			appendSubagentActivity(progress, "\n→ 用户引导："+ev.Text+"\n")
 		}
 	case subagent.EventFinished:
 		progress.Status = string(ev.Status)
@@ -194,6 +196,16 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 				data.Report = strings.Join(progress.Activity, "")
 			}
 		}
+	}
+}
+
+// appendSubagentActivity 追加一段活动文本，只保留最近几段：
+// 卡上不展示全文，隔离上下文的原则同样适用于 UI。
+func appendSubagentActivity(progress *SubagentProgress, text string) {
+	progress.Activity = append(progress.Activity, text)
+	const maxActivity = 40
+	if len(progress.Activity) > maxActivity {
+		progress.Activity = progress.Activity[len(progress.Activity)-maxActivity:]
 	}
 }
 

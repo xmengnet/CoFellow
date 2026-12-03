@@ -40,6 +40,31 @@ func (m *Manager) SetSessionRecorder(rec SessionRecorder) {
 	m.recorder = rec
 }
 
+// SetSessionLoader 注入子会话冷恢复入口（见 recorder.go）。
+// 为 nil 时未知 agentID 仍按 not found 处理。
+func (m *Manager) SetSessionLoader(loader SessionLoader) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessionLoader = loader
+}
+
+// SubagentOutputFile 返回子代理 transcript 的可读输出文件路径。
+//
+// 只在记录器实现了 OutputFileProvider 时可用；未落盘、未实现或文件尚未
+// 生成时返回 ok=false，调用方据此退化为 TaskOutput 指引。
+func (m *Manager) SubagentOutputFile(agentID string) (string, bool) {
+	sessionID := m.subagentSessionID(agentID)
+	if sessionID == "" {
+		return "", false
+	}
+	rec, _ := m.recorderSnapshot()
+	provider, ok := rec.(OutputFileProvider)
+	if !ok || provider == nil {
+		return "", false
+	}
+	return provider.SubagentOutputFile(sessionID)
+}
+
 // recorderSnapshot 取当前记录器与 sink 工厂（锁内一次读完，避免调用点各自加锁）。
 func (m *Manager) recorderSnapshot() (SessionRecorder, func(string) types.TurnSink) {
 	m.mu.RLock()
@@ -61,7 +86,20 @@ func (m *Manager) bindSubagentSession(info SubagentSessionInfo) string {
 		return ""
 	}
 
-	sink := &subagentTurnSink{sessionID: sessionID}
+	m.registerTurnSink(info.AgentID, sessionID, 0, factory)
+	return sessionID
+}
+
+// registerTurnSink 把实例的事件接到一条已有子会话上。
+//
+// turnBase 是轮次序号的起点：新会话从 0 开始；冷恢复的会话已经有过若干轮，
+// 调用方必须传入一个不小于历史轮数的下界，否则续跑会复用旧 TurnID，
+// 客户端会把两次执行合并成同一轮。
+func (m *Manager) registerTurnSink(agentID, sessionID string, turnBase int, factory func(string) types.TurnSink) {
+	if sessionID == "" {
+		return
+	}
+	sink := &subagentTurnSink{sessionID: sessionID, turnSeq: turnBase}
 	if factory != nil {
 		// 工厂返回的是通用 TurnSink；这里只接受 SeqSink（它顺便负责
 		// 盖章 Seq 与 TurnID），其它实现退化为「只落盘、不广播」。
@@ -74,9 +112,8 @@ func (m *Manager) bindSubagentSession(info SubagentSessionInfo) string {
 	if m.turnSinks == nil {
 		m.turnSinks = make(map[string]*subagentTurnSink)
 	}
-	m.turnSinks[info.AgentID] = sink
+	m.turnSinks[agentID] = sink
 	m.mu.Unlock()
-	return sessionID
 }
 
 // subagentSessionID 返回某个实例当前的子会话 ID（空表示未落盘）。

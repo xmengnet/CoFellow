@@ -198,6 +198,18 @@ func formatSnapshot(snap InstanceSnapshot) string {
 	if snap.FinishedAt != "" {
 		sb.WriteString(fmt.Sprintf("Finished: %s\n", snap.FinishedAt))
 	}
+	// 最后活动时间与用量是「它是不是卡住了 / 花了多少」的第一手信号。
+	if snap.LastActivity != "" {
+		sb.WriteString(fmt.Sprintf("Last activity: %s ago\n", snap.LastActivity))
+	}
+	if snap.WaitingForPermission {
+		sb.WriteString("Waiting for: user permission\n")
+	}
+	if !snap.Usage.IsZero() {
+		sb.WriteString(fmt.Sprintf("Usage: %d tokens (in %d / out %d), %d tool uses, %dms\n",
+			snap.Usage.TotalTokens, snap.Usage.InputTokens, snap.Usage.OutputTokens,
+			snap.Usage.ToolCalls, snap.Usage.DurationMs))
+	}
 	if snap.Error != "" {
 		sb.WriteString(fmt.Sprintf("Error: %s\n", snap.Error))
 	}
@@ -276,10 +288,8 @@ func (t *TaskStopTool) Execute(_ context.Context, rawInput json.RawMessage) (str
 		return fmt.Sprintf("Subagent [%s] is not running (status: %s); nothing to stop.", id, inst.GetStatus()), nil
 	}
 
-	// 先取消 ctx，再写状态：状态是终态标记，必须与已发生的取消一致。
-	// 真正的状态收敛由 runInstance 在循环退出后完成；这里先写成 killed，
-	// 是为了让同一轮里的 TaskOutput 立刻读到「已停止」而不是还停在 running。
-	inst.markStopped("stopped by user")
+	// Manager.Cancel 在断开 ctx 之前已写入 killed 终态：保证执行协程退出时
+	// 不会把「用户主动停止」误判成 failed，同一轮的 TaskOutput 也能立刻读到。
 	return fmt.Sprintf("Subagent [%s] stopped by user.", id), nil
 }
 

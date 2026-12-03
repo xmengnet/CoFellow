@@ -63,13 +63,16 @@ type Manager struct {
 	// notifyMu 保护父会话的完成通知队列。队列只在内存中：子代理进程
 	// 完成才产生通知，跨进程重启没有可恢复的后台实例。
 	notifyMu      sync.Mutex
-	notifications map[string][]string
+	notifications map[string][]pendingNotification
 	// backgroundWake 在队列新增通知时唤醒父会话（Runtime → Service）。
 	// 回调在 Manager 锁外调用；实现方必须自行异步化，不能长阻塞。
 	backgroundWake func(sessionID string)
 	// recorder 把每次执行落盘成可回看的子会话（见 recorder.go）。
 	// 为 nil 时不落盘：CLI 与无头测试保持原行为。
 	recorder SessionRecorder
+	// sessionLoader 从持久化子会话冷恢复实例（进程重启后的 SendMessage）。
+	// 为 nil 时未知 agentID 仍返回 not found。
+	sessionLoader SessionLoader
 	// turnSinkFactory 按子会话 ID 造事件 sink（见 turn_events.go）。
 	turnSinkFactory func(sessionID string) types.TurnSink
 	// turnSinks 是 agentID → 子会话事件转发器（只在已落盘时存在）。
@@ -244,7 +247,7 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		baseRegistry:  baseReg,
 		modelClient:   modelClient,
 		running:       make(map[string]context.CancelFunc),
-		notifications: make(map[string][]string),
+		notifications: make(map[string][]pendingNotification),
 		turnSinks:     make(map[string]*subagentTurnSink),
 	}
 
@@ -559,6 +562,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		m.trackRunning(agentID, cancel)
 		bgCtx = types.WithStreamScope(bgCtx, agentID)
+		go m.watchStall(bgCtx, inst)
 		go func() {
 			defer m.untrackRunning(agentID)
 			m.runInstance(bgCtx, inst, opts.Prompt, childLoop, opts.NotifyOnComplete)
@@ -609,7 +613,14 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 	subType := inst.Type
 	description := inst.Description
 
+	// 审批等待不算停滞：包一层 broker，把「正在等用户」的状态记到实例上。
+	// 否则用户还没看到审批弹窗，停滞提醒就先报「子代理卡住了」。
+	if broker != nil {
+		broker = &progressTrackingBroker{base: broker, inst: inst}
+	}
+
 	onToolStart := func(ev loop.ToolEvent) {
+		inst.noteProgress()
 		inst.noteToolActivity(ev.Step, ev.Name)
 		m.observe(SubagentEvent{
 			Kind:         EventToolStart,
@@ -623,6 +634,7 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 		})
 	}
 	onToolEnd := func(ev loop.ToolEvent) {
+		inst.noteProgress()
 		errText := ""
 		if ev.Err != nil {
 			errText = ev.Err.Error()
@@ -650,7 +662,24 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 		ToolLoading:      toolLoading,
 		OnToolStart:      onToolStart,
 		OnToolEnd:        onToolEnd,
+		// 模型步完成也是真实进度：长时间只思考不调工具时，
+		// 停滞监听不能把「模型仍在出结果」误判成卡死。
+		OnStepFinish: func(int, *loop.ModelStepResponse) { inst.noteProgress() },
 	}
+}
+
+// progressTrackingBroker 在审批阻塞期间标记实例，供停滞监听跳过。
+type progressTrackingBroker struct {
+	base permission.Broker
+	inst *SubagentInstance
+}
+
+var _ permission.Broker = (*progressTrackingBroker)(nil)
+
+func (b *progressTrackingBroker) AskPermission(ctx context.Context, req permission.Request) (permission.Decision, error) {
+	b.inst.setPermissionWaiting(true)
+	defer b.inst.setPermissionWaiting(false)
+	return b.base.AskPermission(ctx, req)
 }
 
 // maxLiveInstances 是同时存活的子代理上限。
@@ -715,6 +744,9 @@ func (m *Manager) pruneInstances() {
 			break
 		}
 		delete(m.instances, e.id)
+		// 子会话登记随实例一起清掉：否则保留表滚动时 turnSinks 会无限增长，
+		// 冷恢复新增的登记尤其明显。
+		delete(m.turnSinks, e.id)
 	}
 }
 
@@ -743,6 +775,11 @@ func (m *Manager) Cancel(id string) bool {
 	m.cancelMu.Unlock()
 	if !ok {
 		return false
+	}
+	// 先写终态再断 ctx：执行协程可能立刻从 ExecuteTurn 返回，晚一步写标记
+	// 就会与 runInstance 的状态判定赛跑，把用户主动停止误报成 failed。
+	if inst, ok := m.Get(id); ok {
+		inst.markStopped("stopped by user")
 	}
 	cancel()
 	// 取消只断开 ctx 对前台命令的传播；后台 bash 是刻意脱离 ctx 的，
@@ -784,7 +821,16 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	ctx = tools.ContextWithTaskOwner(ctx, inst.ID)
 	inst.mu.Lock()
 	inst.Status = StatusRunning
+	inst.currentLoop = childLoop
+	inst.lastProgressAt = time.Now()
 	inst.mu.Unlock()
+	// 终态或早退都要摘掉循环引用：否则保留在实例表里的已完成实例会一直
+	// 持有整轮子循环（注册表、工具定义、历史快照）。
+	defer func() {
+		inst.mu.Lock()
+		inst.currentLoop = nil
+		inst.mu.Unlock()
+	}()
 
 	// 运行中的增量落盘：子智能体可能跑很久，只在终态写一次的话，
 	// 用户点进详情看到的永远是空白，进程被强杀还会整段丢失。
@@ -834,6 +880,17 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	doneChan := inst.doneChan
 	inst.mu.Unlock()
 
+	// 用量累加：子代理可能被多次续跑，每次都要把这一轮的 token/工具/耗时
+	// 汇入实例，TaskOutput 与 hand-back 才能给出「总共花了多少」。
+	usageStatus := types.TurnUsageCompleted
+	switch status {
+	case StatusFailed:
+		usageStatus = types.TurnUsageError
+	case StatusKilled:
+		usageStatus = types.TurnUsageCancelled
+	}
+	inst.addUsage(childLoop.LastTurnDetail(usageStatus))
+
 	// 名额在终态落定后立即归还：完成实例仍可 SendMessage 追问，
 	// 但那一次续跑会重新 acquireSlot（见 SendMessage），不会重复占位。
 	m.releaseSlot()
@@ -859,28 +916,80 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	notify := notifyOnComplete && parentSessionID != "" && !isCanceledSubagentRun(err)
 	if notify {
 		m.enqueueBackgroundNotification(parentSessionID,
-			formatSubagentNotification(agentID, status, desc, report, errText))
+			formatSubagentNotification(agentID, status, desc, report, errText, inst.usageSnapshot()))
 	}
 	close(doneChan)
 	m.pruneInstances()
 }
 
-// SendMessage 向已存在的子智能体发送消息进行追加交互或恢复执行
+// steerDeliveryWindow 是「投递给运行中实例」的等待窗口。
+//
+// TurnLoop 在进入运行态之前会清空 steer 队列（防止上一轮的残留引导串轮），
+// 恰好在这个窗口内到达的消息必须等它跨过起点再投，否则会被静默吃掉。
+// 200ms 与原版一致（message-steering.ts：20 × 10ms），超时如实报错，
+// 绝不假装送达——父模型会据此决定重试还是等它结束。
+const (
+	steerDeliveryWindow = 200 * time.Millisecond
+	steerPollInterval   = 10 * time.Millisecond
+)
+
+// steerRunning 把消息作为引导投递给运行中的实例，不开启新轮次。
+//
+// 语义对齐原版（message-steering.ts 的 delivery: "guide"）：消息在当前轮
+// 下一个模型步开始前追加进与会话历史，模型像处理用户插话一样处理它。
+func (m *Manager) steerRunning(agentID, parentCallID string, subType SubagentType, current *loop.TurnLoop, message string) (string, error) {
+	if current == nil {
+		return "", fmt.Errorf("subagent %q is starting up; retry in a moment", agentID)
+	}
+	deadline := time.Now().Add(steerDeliveryWindow)
+	for {
+		if current.Running() {
+			if err := current.Steer(types.NewTextContent(message)); err == nil {
+				m.observe(SubagentEvent{
+					Kind:         EventSteered,
+					AgentID:      agentID,
+					ParentCallID: parentCallID,
+					Subagent:     subType,
+					Text:         message,
+				})
+				return fmt.Sprintf("Message delivered to running subagent %s; it will see it before its next step.", agentID), nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("subagent %q is finishing its current turn; retry after it settles", agentID)
+		}
+		time.Sleep(steerPollInterval)
+	}
+}
+
+// SendMessage 向已存在的子智能体发送消息。
+//
+// 运行中：作为引导投递给当前轮，在下一个模型步生效（不阻塞、不新开轮次）。
+// 已结束：同步续跑一轮并返回其报告。
 func (m *Manager) SendMessage(ctx context.Context, agentID string, message string) (string, error) {
 	m.mu.RLock()
 	inst, exists := m.instances[agentID]
 	m.mu.RUnlock()
 
 	if !exists {
-		return "", fmt.Errorf("subagent %q not found", agentID)
+		// 进程重启后实例表是空的：能从子会话冷恢复就先恢复，再走续跑。
+		restored, err := m.restoreInstance(agentID)
+		if err != nil {
+			return "", err
+		}
+		if restored == nil {
+			return "", fmt.Errorf("subagent %q not found", agentID)
+		}
+		inst = restored
 	}
 
 	inst.mu.Lock()
 	if inst.Status == StatusRunning {
+		current := inst.currentLoop
+		parentCallID := inst.ParentCallID
+		subType := inst.Type
 		inst.mu.Unlock()
-		// Running 时明确告知调用方：不排队、不插入，避免父轮以为消息已送达。
-		// steer 队列属于 P1-3（运行中 steering），本版不提供。
-		return "", fmt.Errorf("subagent %q is currently busy running; wait for it to finish or use TaskOutput to read progress", agentID)
+		return m.steerRunning(agentID, parentCallID, subType, current, message)
 	}
 	if inst.Status == StatusPending {
 		inst.mu.Unlock()
@@ -888,6 +997,9 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 	}
 	inst.Status = StatusRunning
 	inst.doneChan = make(chan struct{})
+	// 续跑重置进度时钟：否则停滞监听会拿上一轮结束时的旧时间戳，
+	// 在后台协程真正启动前就判「已空闲数小时」。
+	inst.lastProgressAt = time.Now()
 	inst.mu.Unlock()
 
 	// 续跑同样要占名额：否则「并发上限」只约束首次派发，
@@ -917,6 +1029,24 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		Status:       StatusRunning,
 	})
 
+	// 有父会话时后台恢复：立即 ack，结果通过 task-notification 回到父会话。
+	// 对齐原版「已结束子代理异步恢复」语义——父模型不该被一次续跑阻塞住，
+	// 尤其当它同时还在处理别的工具结果时。
+	if parentSessionID := inst.ParentSessionID; parentSessionID != "" {
+		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		m.trackRunning(agentID, cancel)
+		bgCtx = types.WithStreamScope(bgCtx, agentID)
+		go m.watchStall(bgCtx, inst)
+		go func() {
+			defer m.untrackRunning(agentID)
+			m.runInstance(bgCtx, inst, message, childLoop, true)
+		}()
+		return fmt.Sprintf("Message sent to subagent %s; it is resuming in the background. "+
+			"Its reply will arrive as a task notification. Use TaskOutput with agent_id %q to check progress.",
+			agentID, agentID), nil
+	}
+
+	// 无父会话（CLI 直接调用）：没有通知回投目标，只能同步返回结果。
 	m.runInstance(types.WithStreamScope(ctx, agentID), inst, message, childLoop, false)
 
 	inst.mu.RLock()
@@ -925,6 +1055,65 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		return "", fmt.Errorf("subagent execution failed: %s", inst.Error)
 	}
 	return inst.FinalReport, nil
+}
+
+// restoreInstance 尝试从持久化子会话冷恢复一个实例。
+//
+// 只在 SendMessage 遇到未知 agentID 时调用：正常路径下实例表就是权威。
+// 恢复出的实例是终态（不可能是 running/pending），因此不占存活名额；
+// History 直接来自子会话 transcript——落盘只写稳定前缀（无悬空工具调用），
+// 满足铁律 2，可以安全地继续追加。
+func (m *Manager) restoreInstance(agentID string) (*SubagentInstance, error) {
+	m.mu.RLock()
+	loader := m.sessionLoader
+	m.mu.RUnlock()
+	if loader == nil {
+		return nil, nil
+	}
+
+	cold, ok, err := loader.LoadSubagentInstance(agentID)
+	if err != nil {
+		return nil, fmt.Errorf("restore subagent %q: %w", agentID, err)
+	}
+	if !ok || cold.AgentID == "" {
+		return nil, nil
+	}
+
+	status := cold.Status
+	switch status {
+	case StatusFailed, StatusKilled:
+		// 保留真实终态：续跑成功后 runInstance 会覆盖成 completed。
+	default:
+		// 空值 = 早期记录或运行中被强杀；按列表接口的口径视为 completed。
+		status = StatusCompleted
+	}
+
+	inst := &SubagentInstance{
+		ID:              agentID,
+		Type:            cold.SubagentType,
+		Description:     cold.Description,
+		Status:          status,
+		History:         cold.History,
+		CreatedAt:       time.Now(),
+		ParentCallID:    cold.ParentCallID,
+		ParentSessionID: cold.ParentSessionID,
+		doneChan:        make(chan struct{}),
+	}
+	close(inst.doneChan) // 已结算：Done() 立即可读
+
+	m.mu.Lock()
+	if existing, found := m.instances[agentID]; found {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	m.instances[agentID] = inst
+	m.mu.Unlock()
+
+	// 续跑的事件写回同一条子会话。轮次序号下界取历史长度：
+	// 冷恢复拿不到原来的轮次数，但任何 ≥ 历史长度的值都不会与旧 TurnID 重合。
+	_, factory := m.recorderSnapshot()
+	m.registerTurnSink(agentID, cold.SessionID, len(cold.History), factory)
+	return inst, nil
 }
 
 // Get 获取子智能体实例

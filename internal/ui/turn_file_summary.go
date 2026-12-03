@@ -2,12 +2,14 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
@@ -25,7 +27,7 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 	tk := theme.TokensOf(c)
 
 	added, removed := turnFileTotals(m.FileChanges)
-	label := fmt.Sprintf("已编辑 %d 个文件", len(m.FileChanges))
+	label := fmt.Sprintf("%d 个文件已更改", len(m.FileChanges))
 	hasOverflow := len(m.FileChanges) > maxCollapsedTurnFiles
 	visibleCount := len(m.FileChanges)
 	if hasOverflow && !m.FileChangesOpen {
@@ -49,6 +51,22 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 			})
 
 			ui.Spacer(c)
+
+			// 撤销：只在有写前快照时出现。确认框由根视图渲染，
+			// 这里只登记请求，避免在行渲染里直接做破坏性磁盘操作。
+			switch m.UndoState {
+			case TurnUndoAvailable:
+				undoBtn := action.Button(c, "撤销", action.ButtonProps{
+					Variant: action.Default,
+					Size:    theme.Small,
+				}).Height(28).PaddingX(12).Radius(tk.BorderRadius)
+				if undoBtn.Clicked() {
+					app.RequestUndoTurn(m)
+				}
+			case TurnUndoDone:
+				display.Text(c, "已撤销", display.TextProps{FontSize: FontSmall, Rows: 1}).
+					TextColor(tk.TextTertiary)
+			}
 
 			viewBtn := action.Button(c, "查看变更", action.ButtonProps{
 				Variant: action.Default,
@@ -140,30 +158,75 @@ func (app *ChatApp) renderTurnFileChangeRow(c *ui.Context, tk *theme.Tokens, cha
 		dir += "/"
 	}
 
-	row := ui.ButtonBase(c).FillWidth().Height(36).Padding(0, 14).
-		Cursor(ui.CursorPointer).Label("打开文件变更 " + change.Path)
-	if row.Hovered() {
-		row.Background(tk.FillQuaternary)
-	}
-	row.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-			spans := make([]ui.Span, 0, 2)
-			if dir != "" {
-				spans = append(spans, ui.Span{Text: dir, Color: tk.TextTertiary})
-			}
-			spans = append(spans, ui.Span{Text: fileName, Color: tk.Text})
-			ui.RichText(c, spans...).FontSize(FontBody).SingleLine().TruncateStart().
-				Grow(1).Basis(0).MinWidth(0)
+	ui.Row(c).FillWidth().Height(36).Padding(0, 14).AlignItems(ui.Center).Gap(8).Children(func() {
+		// 文件名区域整块可点，等价于「审查」：保留原先的行点击习惯。
+		nameBtn := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(32).Padding(0, 6).
+			Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label("审查 " + change.Path)
+		if nameBtn.Hovered() {
+			nameBtn.Background(tk.FillQuaternary)
+		}
+		nameBtn.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+				spans := make([]ui.Span, 0, 2)
+				if dir != "" {
+					spans = append(spans, ui.Span{Text: dir, Color: tk.TextTertiary})
+				}
+				spans = append(spans, ui.Span{Text: fileName, Color: tk.Text})
+				ui.RichText(c, spans...).FontSize(FontBody).SingleLine().TruncateStart().
+					Grow(1).Basis(0).MinWidth(0)
 
-			renderTurnDiffStats(c, tk, change.Added, change.Removed)
+				renderTurnDiffStats(c, tk, change.Added, change.Removed)
+			})
+		})
+		if nameBtn.Clicked() {
+			app.openTurnChangeReview(change)
+		}
+
+		app.renderTurnChangeAction(c, tk, "审查", "审查 "+change.Path, func() {
+			app.openTurnChangeReview(change)
+		})
+		app.renderTurnChangeAction(c, tk, "打开", "用系统默认程序打开 "+change.Path, func() {
+			app.openTurnChangeInSystem(change)
 		})
 	})
-	if row.Clicked() {
-		path := resolveTurnChangePath(app.resolveCurrentWorkspaceRoot(), change.Path)
-		if isUnifiedDiff(change.Diff) {
-			app.OpenDiffTab(path, change.Diff)
-		} else {
-			app.OpenFileTab(path, "")
-		}
+}
+
+// renderTurnChangeAction 渲染摘要行尾的小按钮（审查 / 打开）。
+func (app *ChatApp) renderTurnChangeAction(c *ui.Context, tk *theme.Tokens, label, hint string, onClick func()) {
+	btn := action.Button(c, label, action.ButtonProps{
+		Variant: action.Default,
+		Size:    theme.Small,
+	}).Height(26).PaddingX(10).Radius(tk.BorderRadius)
+	btn.Label(hint)
+	if btn.Clicked() {
+		onClick()
 	}
+}
+
+// openTurnChangeReview 打开单文件变更审查：有 unified diff 走 Myers 视图，
+// 否则按当前磁盘内容生成只读预览（与摘要行原行为一致）。
+func (app *ChatApp) openTurnChangeReview(change *TurnFileChange) {
+	if change == nil {
+		return
+	}
+	path := resolveTurnChangePath(app.resolveCurrentWorkspaceRoot(), change.Path)
+	if isUnifiedDiff(change.Diff) {
+		app.OpenDiffTab(path, change.Diff)
+		return
+	}
+	app.OpenFileTab(path, "")
+}
+
+// openTurnChangeInSystem 用系统默认程序打开文件（原版「打开」的语义：
+// 交给编辑器，而不是在应用内只读预览）。
+func (app *ChatApp) openTurnChangeInSystem(change *TurnFileChange) {
+	if change == nil {
+		return
+	}
+	path := resolveTurnChangePath(app.resolveCurrentWorkspaceRoot(), change.Path)
+	if _, err := os.Stat(path); err != nil {
+		app.toast(feedback.ToastWarning, "文件不存在", path)
+		return
+	}
+	openFileInDefaultApp(path)
 }

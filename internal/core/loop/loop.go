@@ -2243,14 +2243,27 @@ func (l *TurnLoop) optionsSnapshot() TurnLoopOptions {
 	return l.opts
 }
 
-// Steer 向正在执行中的轮次注入实时引导（用户消息）。
-// 若当前非运行阶段返回错误；若正在运行则加入 steer 队列，在下一步开始前追加到会话历史。
-func (l *TurnLoop) Steer(content types.ModelMessageContent) error {
+// Running 报告当前是否存在可接受 steer 的活跃轮次。
+//
+// 判定口径与 Steer 一致：Idle / Error / Completing 都不接受引导。
+// 子代理宿主在投递运行中消息前用它等待「轮次真正开始」——ExecuteTurnWithContent
+// 在进入运行态之前会清空 steer 队列，不等待就投会静默丢失。
+func (l *TurnLoop) Running() bool {
 	l.stateMu.RLock()
 	phase := l.machine.Phase()
 	l.stateMu.RUnlock()
 
-	if phase == machine.PhaseIdle || phase == machine.PhaseError || phase == machine.PhaseCompleting {
+	switch phase {
+	case machine.PhaseIdle, machine.PhaseError, machine.PhaseCompleting:
+		return false
+	}
+	return true
+}
+
+// Steer 向正在执行中的轮次注入实时引导（用户消息）。
+// 若当前非运行阶段返回错误；若正在运行则加入 steer 队列，在下一步开始前追加到会话历史。
+func (l *TurnLoop) Steer(content types.ModelMessageContent) error {
+	if !l.Running() {
 		return errors.New("cannot steer: turn loop is not running")
 	}
 

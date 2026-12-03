@@ -259,7 +259,7 @@ type InstalledRecord struct {
 
 ### 9.5 空态与失败处理
 
-- 无本地快照：进入插件市场时自动后台拉取两个公开源，空态卡片同时提供「拉取市场目录」按钮；
+- 无本地快照：进入插件市场时自动后台拉取 ZCode 官方源，空态卡片同时提供「拉取市场目录」按钮；
 - 拉取失败：提示错误原因，保留旧快照，不伪造条目；
 - 插件启动失败：给可执行诊断（缺执行位提示 `chmod +x <path>`、缺 Node/Python 提示安装运行时）。
 
@@ -282,11 +282,176 @@ type InstalledRecord struct {
 1. 默认值只影响“没有显式启用记录”的内置插件；用户在
    `config.json.plugins.enabledPlugins` 的显式 `true/false` 始终优先。
 2. 默认关闭不等于从市场删除；用户仍可在插件详情页主动启用，并看到对应诊断。
+   但命中 §9.8 强耦合名单的条目不是「默认关闭」而是「不可用」：列表默认隐藏、
+   不提供安装与开关，只有用户显式展开后才能看到原因。
 3. 新增默认可信插件前，必须证明它不依赖 ZCode 账号、Electron 前端、CUA broker
    或 Go 版不存在的宿主工具。
 
 验收：`internal/ui/plugin_icon_test.go::TestDefaultEnabledExcludesZCodeSpecificPlugins`
-同时断言 Office 四件套默认开启、其余八个 ZCode/宿主强耦合插件仍关闭。
+同时断言 Office 四件套默认开启、其余 ZCode/宿主强耦合插件不在默认启用集合里。
+
+### 9.7 CoFellow 官方内嵌市场（2026-12-03）
+
+除兼容源之外，二进制自带一个 `cofellow-builtin` 市场，把随应用分发的插件
+（使用指南、Git 工作流、代码审查、项目体检、联网搜索、插件/技能生成器）放进商店，而不是只藏在设置页：
+
+| 层 | 行为 |
+| --- | --- |
+| 解包 | `internal/plugin/builtin/<name>/` 随二进制 embed，启动时解包到 `<baseDir>/builtin/<name>/<version>/` |
+| 目录 | 解包同时生成 `<baseDir>/builtin/marketplace.json`，条目为 `filesystem` + `cachePath` |
+| 登记 | `EnsureDefaultMarketplaces` 把它登记为本地 `directory` 源，并重写 `marketplaces/cofellow-builtin/marketplace.json` 快照 |
+| 运行时 | 插件 ID 固定为 `<name>@cofellow-builtin`，与历史启用态兼容；`EffectivePlugins` 去重后只出现一次 |
+| 默认态 | 全部默认启用；用户显式停用后写回 `enabled_plugins.json`/安装记录，不会被默认值重新拉起 |
+| 删除 | 与 ZCode 官方源一样受保护（`plugin.IsProtectedMarketplace`） |
+
+新增内置插件只需三步：把源码放进 `internal/plugin/builtin/<name>/`、在
+`builtinPluginDefs` 登记名称/版本/展示元数据、更新 `//go:embed` 列表。
+商店的展示字段（displayName/category/components）属于市场条目，不写进 `plugin.json`。
+
+### 9.8 强耦合条目门控（2026-12-03，P0）
+
+ZCode 官方目录里有 13 个插件在纯 Go 端没有运行底座（浏览器自动化、CUA、模拟器宿主、
+账号鉴权服务等）。此前它们照常展示「安装」和启用开关，装上后 `ProjectAll` 跳过投影，
+用户得到的是一个**空投影 + 假开关**。现在统一按「不可用」处理：
+
+| 层 | 行为 |
+| --- | --- |
+| 名单 | `plugin.zcodeCoupledPluginNames` 是唯一事实来源，`IsZCodeCoupledPlugin(name)` 同时供投影、商店与测试复用 |
+| 判定 | 只对 `zcode-plugins-official` 目录生效（`entryIncompatibility`）；用户自建市场里的同名插件不误伤 |
+| 列表 | 默认隐藏，顶部提示「已隐藏 N 个与 ZCode 强耦合、当前不可用的插件」，可一键展开 |
+| 行内 | 展开后显示「不可用」标签；无安装按钮；历史安装记录只保留「卸载」 |
+| 详情 | 标题旁「不可用」标签 + 正文原因（缺哪个宿主/服务），不渲染安装/更新/开关，也不下载预览包 |
+| 投影 | `EffectivePlugins` 与 `ProjectAll` 仍跳过这些名字，双重兜底 |
+
+判定标准是「装上后能否真正工作」，不是「是否 ZCode 出品」：Office 四件套、GitHub、
+`documents` 等可在 Go 端独立运行的官方插件不受影响。
+
+验收：`internal/ui/plugin_store_test.go::TestPluginStore_HidesZCodeCoupledEntries`、
+`internal/ui/plugin_store_visual_test.go::TestPluginListMarksIncompatibleEntries`、
+`TestPluginDetailExplainsIncompatibility`，以及
+`internal/plugin/builtin_plugins_test.go::TestEffectivePluginsHidesUnsupportedBuiltins`。
+
+### 9.9 云端官方市场（2026-12-03）
+
+目标：官方插件的更新不再绑定客户端发版。客户端只保留一份内嵌快照作为离线兜底，
+正式分发走 HTTPS 静态市场。
+
+**生成**
+
+```bash
+make marketplace MARKETPLACE_URL=https://cofellow.your-domain.example
+# 等价于
+go run ./cmd/pluginmarket -out dist/plugin-marketplace -base-url https://cofellow.your-domain.example
+```
+
+产物是可直接作为静态站点根目录发布的文件夹：
+
+| 路径 | 用途 |
+| --- | --- |
+| `index.html` | 市场首页：列出插件与客户端接入地址 |
+| `plugins/marketplace.json` | 客户端 `RefreshCatalog` 拉取的目录 |
+| `plugins/pkgs/<name>-<version>.zip` | 插件包，条目里带 SHA256 |
+| `.nojekyll` | 跳过 GitHub Pages 的 Jekyll 处理 |
+
+约束：
+
+1. **可复现**：zip 内路径排序、mtime 固定为 1980-01-01，相同源码重复构建字节一致，
+   哈希不变；否则每次发布都会制造一个假版本。
+2. **单一来源**：打包内容直接来自 `builtinPluginFS`，与二进制内嵌内容同源；
+   清单 `name/version` 必须与 `builtinPluginDefs` 登记一致，不一致直接构建失败。
+3. **绝对地址**：条目下载地址由 `-base-url` 拼出，客户端不做相对路径解析。
+
+**托管**
+
+已落地为独立公开仓库（不放本仓库，避免插件发布与客户端发版耦合）：
+
+```text
+xmengnet/cofellow-marketplace
+├── marketplace.config.json      # 唯一需要手改的配置（条目 / 推荐位 / 外部包哈希）
+├── packages/*.zip               # 仓库内托管的插件包（<name>-<version>.zip）
+├── scripts/build_marketplace.py # 站点生成脚本（仅标准库）
+├── .github/workflows/pages.yml  # push 到 main 自动构建并部署 GitHub Pages
+└── README.md
+```
+
+- 站点与目录：`https://xmengnet.github.io/cofellow-marketplace/` 与
+  `/plugins/marketplace.json`。CI 从配置生成整站，生成的目录、首页与插件包副本
+  都只存在于 `_site/`，不入库。
+- `build_marketplace.py` 负责校验与计算：包名必须等于 `<name>-<version>.zip`、
+  配置版本与文件名一致、`packages/` 不得有未登记文件、外部托管条目必须登记
+  64 位 SHA256；仓库内包的哈希在构建时现算，避免手写哈希与包体不一致。
+- 自定义域名就绪后，只改仓库变量 `MARKETPLACE_BASE_URL`
+  （默认 `https://xmengnet.github.io/cofellow-marketplace`）并重新运行工作流；
+  市场 ID 由目录 URL 推导，下载地址变化不会改变已登记的市场。
+
+发布流程（插件包仍由本仓库的 `make marketplace` 产出）：
+
+1. `make marketplace MARKETPLACE_URL=https://xmengnet.github.io/cofellow-marketplace`
+   生成插件包与本地预览目录；
+2. 把新的 `<name>-<version>.zip` 复制到市场仓库 `packages/`，删除旧包；
+3. 更新 `marketplace.config.json` 中对应条目的 `version`，按需调整推荐位；
+4. 提交推送 `main`，GitHub Actions 构建并部署，Pages 自动更新。
+
+本仓库的 `make marketplace` 产物仍按上表布局生成，用于本地预览、离线种子与
+「同一版本逐字节一致」验证；线上站点以市场仓库的配置为准。
+
+**推荐第三方插件**
+
+云端目录除自有插件外，还收录少量「纯 skills」第三方插件（`curatedCloudPlugins`）：
+
+| 插件 | 版本 | 来源 |
+| --- | --- | --- |
+| `github` | 0.1.4 | ZCode CDN `plugin.zip` |
+| `gitlab` | 0.1.3 | ZCode CDN `plugin.zip` |
+| `obsidian` | 0.1.2 | ZCode CDN `plugin.zip` |
+
+只收不依赖 ZCode 桌面宿主 / UI 面板 / 账号服务的条目，装进纯 Go 端即可被
+`ProjectAll` 投影；包仍由原发布者 CDN 提供，本仓库只维护目录元数据，不重新托管
+第三方产物。收录时需登记 `source.url` 与 `sha256`，构建期不校验远端包。
+
+**推荐分组**
+
+目录清单的 `featured` 字段决定商店首屏「推荐」分组的条目与顺序
+（当前为 4 个 CoFellow 插件 + `github` / `gitlab` / `obsidian`）。分组由云端
+目录驱动，调整推荐位只需改站点清单并重新发布，不必发客户端。
+
+**客户端接入**
+
+云端市场已作为默认源自动登记（`CloudMarketplaceID = cofellow-official`，
+`EnsureDefaultMarketplaces` 写入 `known_marketplaces.json`）：
+
+- 首次启动时 `SeedCloudCatalog` 在本地没有快照的情况下写入一份与站点同源的
+  `buildCloudCatalog` 目录，离线也能看到官方插件与推荐条目；
+- 已有快照时绝不覆盖：远端更新由用户点「刷新市场源」显式触发，避免启动联网与
+  网络抖动把可用目录换成半截内容；
+- 市场记录受保护（`IsProtectedMarketplace`），与 ZCode 官方、内置市场一样不可删除。
+
+**同名去重**
+
+云端、ZCode 官方、内置快照是同一发布者的三条分发通道，同名插件只展示一条：
+
+| 优先级 | 市场 ID | 说明 |
+| --- | --- | --- |
+| 0 | `cofellow-official` | 云端目录，更新最快 |
+| 1 | `zcode-plugins-official` | ZCode 兼容源 |
+| 2 | `cofellow-builtin` | 随二进制分发的内嵌快照 |
+
+- 列表侧 `dedupeOfficialEntries` 按 `OfficialMarketplacePriority` 只保留最高优先级
+  条目；用户自建市场的同名插件属于另一个发布者，原样保留。
+- `EffectivePlugins` 在装配运行投影时做同样的去重，避免同一插件被投影两次。
+- 安装态按名字跨官方通道回退（`installedState`）：内置版已装时，云端条目显示
+  「已安装」并可启停，而不是再装一份。用户市场不参与回退。
+
+**内置插件不可卸载**
+
+内置插件随应用分发，删除目录下次启动也会重新解包。商店详情页与设置页都只对
+非内置安装渲染「卸载」（`isBuiltinInstall` / `p.Builtin`），内置插件只保留启停开关。
+
+**版本升级**
+
+改 `internal/plugin/builtin/<name>/.cofellow-plugin/plugin.json` 的 `version`，
+同步 `builtinPluginDefs`，重新 `make marketplace` 发布即可。客户端按同市场条目
+`Version` 做更新检测。
 
 ---
 

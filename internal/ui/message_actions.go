@@ -41,6 +41,9 @@ func (app *ChatApp) hydrateMessagesLocked(history []types.ModelMessage) {
 		},
 	})
 	app.Messages = items
+	// 撤销态按快照索引重算：持久化会话里没有这个字段，每次加载都应反映
+	// 「现在还能不能撤销」，而不是历史某一刻的结论。
+	app.refreshUndoStates(items)
 }
 
 // hydrateOptions 是 hydrateMessages 的宿主钩子。

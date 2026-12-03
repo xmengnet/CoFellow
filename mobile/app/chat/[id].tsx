@@ -2747,66 +2747,58 @@ export default function ChatScreen() {
         {statusSheet === 'subagents' ? (
           <View style={{ gap: 10 }}>
             {subagentItems.length ? (
-              subagentItems.map((item) => (
-                <Pressable
-                  key={item.childSessionId || item.agentId || item.title}
-                  accessibilityLabel={`查看子智能体 ${item.title ?? item.subagentType ?? ''}`}
-                  disabled={!item.childSessionId}
-                  onPress={() => {
-                    if (!item.childSessionId) return;
-                    setStatusSheet(null);
-                    // 全屏只读详情：复用聊天页的渲染（Markdown/工具卡/折叠思考），
-                    // 只是隐藏输入区并跳过所有交互入口。
-                    router.push(
-                      `/chat/${encodeURIComponent(item.childSessionId)}?readOnly=1` as never,
-                    );
-                  }}
-                  style={({ pressed }) => [
-                    styles.subagentRow,
-                    { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
-                  ]}
-                >
-                  <View style={styles.subagentRowHead}>
-                    <Users
-                      color={item.running ? theme.primary : theme.textTertiary}
-                      size={13}
-                    />
+              <>
+                {/* 摘要行与待办/文件变更面板同款：总数在左，运行中状态在右。 */}
+                <View style={styles.contextHead}>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
+                    {subagentItems.length} 个子智能体
+                  </Text>
+                  {subagentItems.filter((item) => item.running).length > 0 ? (
+                    <Text style={{ color: theme.primary, fontSize: 12 }}>
+                      {subagentItems.filter((item) => item.running).length} 运行中
+                    </Text>
+                  ) : null}
+                </View>
+                {subagentItems.map((item) => (
+                  <Pressable
+                    key={item.childSessionId || item.agentId || item.title}
+                    accessibilityLabel={`查看子智能体 ${item.title ?? item.subagentType ?? ''}`}
+                    disabled={!item.childSessionId}
+                    onPress={() => {
+                      if (!item.childSessionId) return;
+                      setStatusSheet(null);
+                      // 全屏只读详情：复用聊天页的渲染（Markdown/工具卡/折叠思考），
+                      // 只是隐藏输入区并跳过所有交互入口。
+                      router.push(
+                        `/chat/${encodeURIComponent(item.childSessionId)}?readOnly=1` as never,
+                      );
+                    }}
+                    style={({ pressed }) => [
+                      styles.contextRow,
+                      { opacity: pressed ? 0.7 : 1 },
+                    ]}
+                  >
+                    <Users color={theme.textTertiary} size={13} />
                     <Text
                       numberOfLines={1}
-                      style={{ color: theme.text, fontSize: 13, flex: 1 }}
+                      style={{ color: theme.text, fontSize: 12, flex: 1 }}
                     >
                       {item.title || subagentTypeLabel(item.subagentType)}
                     </Text>
                     <Text
                       style={{
                         color: item.running ? theme.primary : theme.textTertiary,
-                        fontSize: 12,
+                        fontSize: 11,
                       }}
                     >
                       {subagentStatusLabel(item.status)}
                     </Text>
-                  </View>
-                  {item.summary ? (
-                    <Text
-                      numberOfLines={2}
-                      style={{ color: theme.textSecondary, fontSize: 12, lineHeight: 17 }}
-                    >
-                      {item.summary}
-                    </Text>
-                  ) : null}
-                  <View style={styles.subagentRowFoot}>
-                    <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
-                      {subagentTypeLabel(item.subagentType)}
-                      {item.startedAt ? ` · ${formatClock(item.startedAt)}` : ''}
-                    </Text>
                     {item.childSessionId ? (
-                      <Text style={{ color: theme.link, fontSize: 11 }}>查看对话</Text>
-                    ) : (
-                      <Text style={{ color: theme.textTertiary, fontSize: 11 }}>无记录</Text>
-                    )}
-                  </View>
-                </Pressable>
-              ))
+                      <Text style={{ color: theme.link, fontSize: 11 }}>查看</Text>
+                    ) : null}
+                  </Pressable>
+                ))}
+              </>
             ) : (
               <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
                 本轮还没有子智能体。
@@ -4017,15 +4009,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     maxWidth: '100%',
   },
-  subagentRow: {
-    gap: 4,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  subagentRowHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  subagentRowFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   // 只读详情底部的说明条：与输入区同高，避免内容区高度突变。
   readOnlyBar: {
     flexDirection: 'row',

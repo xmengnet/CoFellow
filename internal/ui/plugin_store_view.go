@@ -402,6 +402,8 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 		})
 	})
 
+	app.renderIncompatibleNotice(c)
+
 	sections := app.PluginStoreState.GroupedPlugins()
 	if len(sections) == 0 {
 		// 区分「没装市场目录」与「搜索没命中」：前者给出可执行的下一步。
@@ -419,6 +421,37 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 		}
 		app.renderPluginSection(c, section)
 	}
+}
+
+// renderIncompatibleNotice 说明被隐藏的强耦合条目，并允许用户临时查看。
+//
+// 默认隐藏是为了消除「能安装、装上无效」；保留开关是为了透明——用户知道
+// 这些条目存在，也能看到具体原因，而不是以为商店漏了插件。
+func (app *ChatApp) renderIncompatibleNotice(c *ui.Context) {
+	state := &app.PluginStoreState
+	hidden := state.HiddenIncompatibleCount()
+	if hidden == 0 && !state.ShowIncompatible {
+		return
+	}
+
+	label := fmt.Sprintf("已隐藏 %d 个与 ZCode 强耦合、当前不可用的插件", hidden)
+	if state.ShowIncompatible {
+		label = "以下条目标记为不可用：依赖 ZCode 宿主或前端协议，安装后无法运行"
+	}
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		display.Text(c, label, display.TextProps{
+			Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
+		})
+		ui.Spacer(c)
+		buttonLabel := "显示不可用条目"
+		if state.ShowIncompatible {
+			buttonLabel = "隐藏不可用条目"
+		}
+		if app.pluginSmallButton(c, buttonLabel, buttonLabel).Clicked() {
+			state.ShowIncompatible = !state.ShowIncompatible
+		}
+	})
 }
 
 // renderPluginSection 渲染单个分类区块（标题 + 双列行式卡片 + 显示更多 + 收起）。
@@ -506,7 +539,16 @@ func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 		app.renderPluginIconBadge(c, entry)
 
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			display.Text(c, displayNameOf(entry), display.TextProps{FontSize: FontBody, Rows: 1})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				display.Text(c, displayNameOf(entry), display.TextProps{FontSize: FontBody, Rows: 1})
+				if item.Incompatible {
+					// 「不可用」是事实而非建议：条目在这个运行时里没有执行底座，
+					// 装上只会得到空投影，所以不给安装入口。
+					display.Tag(c, "不可用", display.TagProps{
+						Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
+					})
+				}
+			})
 			// 描述统一单行截断：真实目录的描述是长段英文，多行会把行高撑乱。
 			display.Text(c, entry.Description, display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
@@ -521,6 +563,14 @@ func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 					label = "更新中…"
 				}
 				display.Text(c, label, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+
+			case item.Incompatible:
+				// 已装上的历史条目留一个卸载出口；开关与更新都没有意义。
+				if isInstalled {
+					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(entry)).Clicked() {
+						app.UninstallPlugin(installed.ID)
+					}
+				}
 
 			case isInstalled:
 				if entryUpdateAvailable(entry, installed) {
@@ -719,6 +769,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 
 	marketplace := app.marketplaceOf(*entry)
 	installed, isInstalled := app.installedState(*entry, marketplace)
+	incompatible, reason := entryIncompatibility(marketplace, *entry)
 	manifest := app.PluginStoreState.SelectedManifest
 
 	// 头部：大图标 + 名称 + 版本 + 描述 + 主操作
@@ -731,12 +782,26 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 				if entry.Version != "" {
 					display.Tag(c, entry.Version, display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				}
+				if incompatible {
+					display.Tag(c, "不可用", display.TagProps{
+						Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
+					})
+				}
 			})
 			display.Text(c, entry.Description, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		})
 
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
-			if isInstalled {
+			switch {
+			case incompatible:
+				// 不给安装/更新/开关：这些操作只会产生一个空投影。
+				// 历史安装记录保留卸载出口（内置插件除外——它随应用分发，删了也会回来）。
+				if isInstalled && !isBuiltinInstall(installed) {
+					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(*entry)).Clicked() {
+						app.UninstallPlugin(installed.ID)
+					}
+				}
+			case isInstalled:
 				if entryUpdateAvailable(*entry, installed) {
 					if app.pluginPrimaryButton(c, "更新到 "+entry.Version, "Update "+displayNameOf(*entry)).Clicked() {
 						app.UpdatePlugin(*entry)
@@ -747,20 +812,34 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 						app.OpenPluginUserConfig(*entry)
 					}
 				}
-				if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(*entry)).Clicked() {
-					app.UninstallPlugin(installed.ID)
+				// 内置插件随应用分发，只保留启停；删除会让它在下次启动回来，
+				// 给一个必然失效的按钮只会误导用户。
+				if !isBuiltinInstall(installed) {
+					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(*entry)).Clicked() {
+						app.UninstallPlugin(installed.ID)
+					}
 				}
 				on := installed.Enabled
 				if choice.Switch(c, &on, choice.SwitchProps{Size: theme.Middle}).Changed() {
 					app.TogglePluginEnable(installed.ID)
 				}
-			} else if app.pluginPrimaryButton(c, "安装", "Install "+displayNameOf(*entry)).Clicked() {
-				app.InstallPlugin(*entry)
+			default:
+				if app.pluginPrimaryButton(c, "安装", "Install "+displayNameOf(*entry)).Clicked() {
+					app.InstallPlugin(*entry)
+				}
 			}
 		})
 	})
 
 	layout.Divider(c, layout.DividerProps{})
+
+	// 不可用原因写在详情页正文，而不是只挂一个标签：
+	// 用户需要知道是「缺执行底座」而不是「插件坏了」。
+	if incompatible && reason != "" {
+		display.Text(c, "当前不可用："+reason, display.TextProps{
+			FontSize: FontBody, Type: display.TextWarning,
+		})
+	}
 
 	// 能力清单
 	ui.Column(c).FillWidth().Gap(8).Children(func() {

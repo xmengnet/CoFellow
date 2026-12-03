@@ -8,6 +8,7 @@ import {
   FlatList,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -150,7 +151,15 @@ export function InfoSheet({
               <X color={theme.textSecondary} size={18} />
             </Pressable>
           </View>
-          {children}
+          {/* 内容可能超过 70% 高度（子智能体/文件列表），必须可滚动，
+              否则末尾条目会被容器裁掉且无法查看。 */}
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            style={styles.sheetScroll}
+            contentContainerStyle={styles.sheetBody}
+          >
+            {children}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -360,6 +369,10 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     gap: 10,
   },
+  // 滚动容器必须能收缩，否则内容过长会顶破 70% 高度上限而不是滚动。
+  sheetScroll: { flexShrink: 1 },
+  // 滚动内容沿用外层 10 的纵向间距。
+  sheetBody: { gap: 10 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   closeButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   list: { maxHeight: 360 },

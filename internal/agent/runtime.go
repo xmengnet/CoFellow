@@ -742,6 +742,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 时不启动，避免测试进程留下永久 ticker。
 	if ctx.Done() != nil {
 		runtime.WatchSkills(ctx, 0)
+		// 子代理定义目录同理：外部编辑 agents/*.md 或切换启用态后，
+		// 下一次派发即可看到新规格，不必重启应用。
+		runtime.WatchSubagents(ctx, 0)
 	}
 	return runtime, nil
 }
@@ -800,6 +803,9 @@ func (r *Runtime) SetTurnService(svc *service.Service) {
 	// Runtime 装配完成后注入（桌面/Web/远控共用同一条装配路径）。
 	if r.SessStore != nil {
 		r.SubagentMgr.SetSessionRecorder(newSubagentSessionRecorder(r.SessStore))
+		// 冷恢复：进程重启后对历史子智能体的 SendMessage 可以从子会话续跑，
+		// 而不是只能报 not found。
+		r.SubagentMgr.SetSessionLoader(newSubagentSessionLoader(r.SessStore))
 	}
 	r.SubagentMgr.SetTurnSinkFactory(func(sessionID string) types.TurnSink {
 		return &types.SeqSink{SessionID: sessionID, OnEvent: svc.EmitTurnEvent}

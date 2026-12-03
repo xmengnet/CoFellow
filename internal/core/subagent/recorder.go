@@ -49,3 +49,38 @@ type SessionRecorder interface {
 	// Finish 写入终态：全量 transcript + 状态 + 报告/错误。
 	Finish(sessionID string, status SubagentStatus, messages []types.ModelMessage, report, errText string) error
 }
+
+// OutputFileProvider 是 SessionRecorder 的可选能力：给出子会话的可读文本路径。
+//
+// 后台派发时 Agent 工具把该路径交给父模型：它可以直接用 Read 读完整 transcript，
+// 不必反复 TaskOutput 轮询。记录器不实现该接口时，工具文案退化为纯 TaskOutput 指引。
+type OutputFileProvider interface {
+	// SubagentOutputFile 返回输出文件绝对路径；第二个返回值表示文件当前是否存在。
+	SubagentOutputFile(sessionID string) (string, bool)
+}
+
+// SessionLoader 在实例表里找不到 agentID 时，从持久化子会话冷恢复。
+//
+// 为什么需要：实例表纯内存，进程重启后 SendMessage 只能报 "not found"，
+// 用户对历史子智能体的追问被迫从头再来。子会话本身已经是完整的
+// transcript（见 SessionRecorder），把它读回来就能续跑同一段对话。
+// 与 SessionRecorder 一样由 Runtime 注入；为 nil 时保持原有 not found 行为。
+type SessionLoader interface {
+	// LoadSubagentInstance 按 agent_xxx 查找历史子会话。
+	// 未找到时返回 ok=false 且 err=nil；只有存储错误才返回 err。
+	LoadSubagentInstance(agentID string) (ColdSubagent, bool, error)
+}
+
+// ColdSubagent 是一次冷恢复所需的最小事实集。
+type ColdSubagent struct {
+	SessionID       string
+	AgentID         string
+	SubagentType    SubagentType
+	Description     string
+	ParentSessionID string
+	ParentCallID    string
+	// Status 是落盘时的终态。空值表示早期记录或运行中被强杀：
+	// 按 completed 处理（与列表接口的口径一致），续跑成功后会覆盖为真实终态。
+	Status  SubagentStatus
+	History []types.ModelMessage
+}

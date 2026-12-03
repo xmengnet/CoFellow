@@ -292,70 +292,109 @@ func (app *ChatApp) runningSubagentCountLocked() int {
 }
 
 // activityCapsuleDetails 活跃胶囊的详情：后台 bash 任务 + 运行中的子代理。
-// 对齐原版「活跃」胶囊：每行任务标题、时长、停止入口。
+// 皮肤与待办/文件变更详情完全一致：1px 分隔线 + 分区标题 + 限高滚动列表；
+// 每行 Padding(4,8)/MinHeight(26)，悬停高亮，点击进入对应详情
+// （bash 打开输出面板，子代理打开右侧子会话标签页）。
 func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
-	hasRow := false
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
-		// 1. 后台 bash：运行中优先，最近结束的跟在后面（最多 3 条）。
-		snapshots := app.backgroundTaskSnapshots()
-		sort.Slice(snapshots, func(i, j int) bool {
-			if snapshots[i].Running != snapshots[j].Running {
-				return snapshots[i].Running
-			}
-			return snapshots[i].StartedAt.After(snapshots[j].StartedAt)
-		})
-		endedShown := 0
-		for _, snap := range snapshots {
-			if !snap.Running {
-				if endedShown >= 3 {
-					continue
-				}
-				endedShown++
-			}
-			app.backgroundTaskRow(c, tk, snap)
-			hasRow = true
+	// 1. 后台 bash：运行中优先，最近结束的跟在后面（最多 3 条）。
+	snapshots := app.backgroundTaskSnapshots()
+	sort.Slice(snapshots, func(i, j int) bool {
+		if snapshots[i].Running != snapshots[j].Running {
+			return snapshots[i].Running
 		}
-
-		// 2. 运行中的子代理。
-		for _, msg := range app.Messages {
-			if msg == nil {
+		return snapshots[i].StartedAt.After(snapshots[j].StartedAt)
+	})
+	visible := make([]bash.BackgroundTaskSnapshot, 0, len(snapshots))
+	endedShown := 0
+	for _, snap := range snapshots {
+		if !snap.Running {
+			if endedShown >= 3 {
 				continue
 			}
-			for _, item := range msg.Tools {
-				if item == nil || item.Subagent == nil ||
-					item.Subagent.Status != string(subagent.StatusRunning) {
-					continue
-				}
-				row := ui.Row(c).Padding(6, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
-					AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
-				row.Children(func() {
-					display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
-						TextColor(tk.TextSecondary)
-					desc := item.Subagent.Description
-					if desc == "" {
-						desc = item.Subagent.Type
-					}
-					if desc == "" {
-						desc = "子代理"
-					}
-					display.Text(c, desc, display.TextProps{FontSize: FontSmall, Rows: 1})
-					ui.Spacer(c)
-					if step := item.Subagent.Step; step > 0 {
-						display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
-							Type: display.TextSecondary, FontSize: FontCaption,
-						})
-					}
-				})
-				hasRow = true
-			}
+			endedShown++
 		}
+		visible = append(visible, snap)
+	}
+	running := len(app.runningBackgroundTasks())
 
-		if !hasRow {
-			display.Text(c, "当前没有运行中的任务", display.TextProps{
+	// 2. 运行中的子代理。
+	var subs []*ToolDisplayItem
+	for _, msg := range app.Messages {
+		if msg == nil {
+			continue
+		}
+		for _, item := range msg.Tools {
+			if item == nil || item.Subagent == nil ||
+				item.Subagent.Status != string(subagent.StatusRunning) {
+				continue
+			}
+			subs = append(subs, item)
+		}
+	}
+	running += len(subs)
+
+	if len(visible) == 0 && len(subs) == 0 {
+		display.Text(c, "当前没有运行中的任务", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+		return
+	}
+
+	// 分区标题：与待办/文件变更详情同款分隔线与标题行。
+	ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
+	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Icon(c, lucide.MonitorActivity(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "活跃任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		ui.Spacer(c)
+		display.Text(c, fmt.Sprintf("%d 运行中", running), display.TextProps{
+			FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
+		})
+	})
+
+	ui.Scroll(c).Vertical().MaxHeight(260).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for _, snap := range visible {
+				app.backgroundTaskRow(c, tk, snap)
+			}
+			for _, sub := range subs {
+				app.subagentActivityRow(c, tk, sub)
+			}
+		})
+	})
+}
+
+// subagentActivityRow 渲染一条运行中的子代理：与待办/文件行同款尺寸与悬停，
+// 点击收起浮层并打开子会话详情标签页。
+func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *ToolDisplayItem) {
+	row := ui.ButtonBase(c).Padding(4, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch).
+		Cursor(ui.CursorPointer).Label("查看子代理详情")
+	if row.Hovered() {
+		row.Background(tk.FillTertiary)
+	}
+	row.Children(func() {
+		display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		desc := item.Subagent.Description
+		if desc == "" {
+			desc = item.Subagent.Type
+		}
+		if desc == "" {
+			desc = "子代理"
+		}
+		display.Text(c, desc, display.TextProps{FontSize: FontSmall, Rows: 1})
+		ui.Spacer(c)
+		if step := item.Subagent.Step; step > 0 {
+			display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
 	})
+	if row.Clicked() {
+		app.StatusActivityOpen = false
+		app.OpenSubagentTab(item)
+	}
 }
 
 // backgroundTaskRow 渲染一条后台 bash 任务：点击查看实时输出，

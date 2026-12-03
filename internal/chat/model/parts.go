@@ -115,6 +115,9 @@ type TurnFileChange struct {
 	Added     int
 	Removed   int
 	Diff      string
+	// ToolCallIDs 是本轮对该文件成功写入的工具调用 ID（按发生顺序）。
+	// 撤销按调用 ID 找到写前镜像，因此它必须来自 transcript 而不是展示层假设。
+	ToolCallIDs []string
 }
 
 // Parts 是「消息的有序片段」这一契约的操作集合。

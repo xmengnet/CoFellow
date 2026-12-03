@@ -4,10 +4,13 @@ VERSION ?= 0.1.0
 # 也可只打单架构（arm64-v8a 真机 / x86_64 模拟器），见 mobile/scripts/build-android.sh
 MOBILE_VARIANT ?= release
 MOBILE_ABI ?=
+# 云端插件市场：产物是可直接发布的静态站点（目录 + 插件包 + 首页）。
+MARKETPLACE_URL ?= https://cofellow.your-domain.example
+MARKETPLACE_OUT ?= dist/plugin-marketplace
 
 LDFLAGS := -s -w -X 'zcode-go/internal/buildinfo.Version=$(VERSION)' -X 'zcode-go/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
 
-.PHONY: help app dev gateway gateway-pkg remote cli web mobile-rn build test clean catalog
+.PHONY: help app dev gateway gateway-pkg remote cli web mobile-rn build test clean catalog marketplace
 
 help:
 	@echo "可用目标:"
@@ -22,12 +25,14 @@ help:
 	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
 	@echo "  make test         运行全量测试 (go test ./...)"
 	@echo "  make catalog      从 models.dev 重新生成模型能力目录快照"
+	@echo "  make marketplace  生成云端插件市场静态站点（dist/plugin-marketplace）"
 	@echo "  make clean        清理 build/ 和 dist/ 构建产物"
 	@echo ""
 	@echo "可选变量 (可命令行覆盖):"
 	@echo "  GATEWAY_URL=$(GATEWAY_URL)"
 	@echo "  VERSION=$(VERSION)"
 	@echo "  MOBILE_VARIANT=$(MOBILE_VARIANT) MOBILE_ABI=$(MOBILE_ABI)"
+	@echo "  MARKETPLACE_URL=$(MARKETPLACE_URL) MARKETPLACE_OUT=$(MARKETPLACE_OUT)"
 	@echo "示例: make app GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0"
 	@echo "      make mobile-rn MOBILE_ABI=arm64-v8a   # 只打真机架构"
 
@@ -79,3 +84,8 @@ clean:
 # 并让快照的 diff 进入代码评审（档位结论的变化应当在评审里看得见）。
 catalog:
 	node scripts/gen-model-catalog.mjs
+
+# 生成云端插件市场静态站点：目录、插件包（确定性 zip + SHA256）与首页。
+# 产物在 dist/plugin-marketplace，可直接同步到 GitHub Pages 仓库。
+marketplace:
+	CGO_ENABLED=0 go run ./cmd/pluginmarket -out "$(MARKETPLACE_OUT)" -base-url "$(MARKETPLACE_URL)"

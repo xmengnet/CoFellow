@@ -56,6 +56,14 @@ func (s *Seat) ExecuteTurn(
 
 	// 注入会话与后台执行身份进工具执行上下文（定时任务回投、防递归工具隔离等均依赖 ctx）
 	ctx = tools.ContextWithSession(ctx, s.sessionID)
+
+	// 写前镜像通道：配置了接收器时，写文件工具会把原内容存起来供轮次撤销。
+	s.mu.Lock()
+	sink := s.preImages
+	s.mu.Unlock()
+	if sink != nil {
+		ctx = tools.WithPreImageSink(ctx, sink)
+	}
 	if in.AutomationID != "" {
 		ctx = tools.ContextWithAutomationID(ctx, in.AutomationID)
 	}

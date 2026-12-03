@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,44 @@ const (
 	OfficialMarketplaceCDNURL = "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json"
 	ClaudeMarketplaceGitHub   = "anthropics/claude-plugins-official"
 )
+
+// CoFellow 云端官方市场：插件随市场独立更新，不再绑定客户端发版。
+//
+// 域名 cofellow.your-domain.example 尚未解析时先指向 GitHub Pages；DNS 与 CNAME 就绪后
+// 只改这里（以及市场产物里的下载地址）即可，市场 ID 不变，不影响已登记用户。
+const (
+	CloudMarketplaceID  = "cofellow-official"
+	CloudMarketplaceURL = "https://xmengnet.github.io/cofellow-marketplace/plugins/marketplace.json"
+)
+
+// OfficialMarketplacePriority 返回可信官方来源的优先级（越小越优先），
+// 非官方来源返回 -1。
+//
+// 同一插件可能同时出现在云端、ZCode 兼容源与内置快照里：它们共享发布者，
+// 商店只展示优先级最高的一条，避免同名重复与「装了两份」。
+func OfficialMarketplacePriority(id string) int {
+	switch id {
+	case CloudMarketplaceID:
+		return 0
+	case OfficialMarketplaceID:
+		return 1
+	case BuiltinMarketplaceID:
+		return 2
+	default:
+		return -1
+	}
+}
+
+// IsTrustedOfficialMarketplace 报告市场是否属于同一个官方发布者的分发通道。
+func IsTrustedOfficialMarketplace(id string) bool {
+	return OfficialMarketplacePriority(id) >= 0
+}
+
+// IsProtectedMarketplace 报告市场源是否随应用分发、不允许用户删除。
+// CoFellow 官方市场、云端市场与 ZCode 兼容源都是内置事实来源，删掉会直接让商店失去内容。
+func IsProtectedMarketplace(id string) bool {
+	return IsTrustedOfficialMarketplace(id)
+}
 
 // Store 负责插件市场与已安装插件的元数据持久化。
 //
@@ -164,10 +203,23 @@ var autoSeededMarketplaceIDs = map[string]bool{
 	ClaudeMarketplaceID: true,
 }
 
-// EnsureDefaultMarketplaces 确保默认插件市场（ZCode 官方 CDN）存在。
+// EnsureDefaultMarketplaces 确保默认插件市场存在：
+//
+//  1. CoFellow 官方市场（随二进制分发，本地 directory 源）；
+//  2. ZCode 官方 CDN 市场（兼容源）；
+//  3. CoFellow 云端市场（插件独立更新；首次启动写入本地种子目录）。
 //
 // 不再自动添加 Claude 官方市场：它由用户在「添加」菜单里显式接入。
 func (s *Store) EnsureDefaultMarketplaces() error {
+	// 先解包内置插件：官方市场目录引用的是解包后的绝对路径。
+	// 这一步不持 s.mu（只碰 builtinMu 与磁盘），避免在锁内做文件遍历。
+	builtinsDir := filepath.Join(s.baseDir, "builtin")
+	builtins := s.builtinPlugins()
+	var builtinCatalog *MarketplaceManifest
+	if builtins != nil {
+		builtinCatalog = buildBuiltinMarketplace(builtinsDir)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -179,6 +231,20 @@ func (s *Store) EnsureDefaultMarketplaces() error {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	changed := false
+
+	if !existing[BuiltinMarketplaceID] {
+		records = append(records, KnownMarketplaceRecord{
+			ID:          BuiltinMarketplaceID,
+			Name:        "CoFellow 官方市场",
+			Description: "随应用分发、开箱即用的官方插件",
+			Source: MarketplaceSource{
+				Type: SourceTypeDirectory,
+				Path: builtinsDir,
+			},
+			AddedAt: now,
+		})
+		changed = true
+	}
 
 	if !existing[OfficialMarketplaceID] {
 		records = append(records, KnownMarketplaceRecord{
@@ -194,10 +260,37 @@ func (s *Store) EnsureDefaultMarketplaces() error {
 		changed = true
 	}
 
-	if changed {
-		return s.saveKnownMarketplacesLocked(records)
+	if !existing[CloudMarketplaceID] {
+		records = append(records, KnownMarketplaceRecord{
+			ID:          CloudMarketplaceID,
+			Name:        "CoFellow 云端市场",
+			Description: "CoFellow 官方插件市场：插件随市场独立更新",
+			Source: MarketplaceSource{
+				Type: SourceTypeURL,
+				URL:  CloudMarketplaceURL,
+			},
+			AddedAt: now,
+		})
+		changed = true
 	}
-	return nil
+
+	if changed {
+		if err := s.saveKnownMarketplacesLocked(records); err != nil {
+			return err
+		}
+	}
+
+	// 每次启动都重写快照：二进制升级后内置插件版本立即反映到商店，
+	// 不依赖用户手动「刷新市场源」。
+	if builtinCatalog != nil {
+		if err := s.SaveMarketplaceCatalog(BuiltinMarketplaceID, builtinCatalog); err != nil {
+			return err
+		}
+	}
+
+	// 云端目录只在没有快照时写种子：用户刷新过之后以远端为准，
+	// 不能用本地种子反向覆盖已发布的更新。
+	return s.SeedCloudCatalog()
 }
 
 // PruneAutoSeededMarketplaces 移除旧版本自动写入、现在不再默认提供的市场源。
@@ -487,6 +580,10 @@ func (s *Store) builtinEnabledLocked(record *InstalledPluginRecord) bool {
 	if state, ok := s.loadEnabledPluginsLocked()[record.ID]; ok {
 		return state
 	}
+	// CoFellow 官方内置插件开箱即用；ZCode 官方内置按白名单默认启用。
+	if record.Marketplace == BuiltinMarketplaceID {
+		return true
+	}
 	if record.Marketplace == OfficialMarketplaceID {
 		return DefaultEnabledOfficialPlugins[record.Name]
 	}
@@ -660,6 +757,18 @@ func (s *Store) LoadAllCatalogs() []MarketplaceCatalog {
 			Catalog: catalog,
 		})
 	}
+	// 官方来源按优先级排前：调用方常按名称反查条目（marketplaceOf），
+	// 同名时必须是云端条目优先，否则会安装到错误的来源。
+	sort.SliceStable(catalogs, func(i, j int) bool {
+		pi, pj := OfficialMarketplacePriority(catalogs[i].ID), OfficialMarketplacePriority(catalogs[j].ID)
+		if pi < 0 {
+			pi = 99
+		}
+		if pj < 0 {
+			pj = 99
+		}
+		return pi < pj
+	})
 	return catalogs
 }
 
