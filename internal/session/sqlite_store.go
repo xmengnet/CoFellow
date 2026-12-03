@@ -171,7 +171,8 @@ func (s *SqliteSessionStore) initSchema() error {
 			worktree_log TEXT NOT NULL DEFAULT '',
 			subagent_id TEXT NOT NULL DEFAULT '',
 			subagent_type TEXT NOT NULL DEFAULT '',
-			parent_tool_call_id TEXT NOT NULL DEFAULT ''
+			parent_tool_call_id TEXT NOT NULL DEFAULT '',
+			subagent_status TEXT NOT NULL DEFAULT ''
 		);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_sort ON sessions(pinned DESC, updated_at DESC);
@@ -248,6 +249,8 @@ func (s *SqliteSessionStore) initSchema() error {
 		"ALTER TABLE sessions ADD COLUMN subagent_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN subagent_type TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN parent_tool_call_id TEXT NOT NULL DEFAULT ''",
+		// 子会话终态：completed / failed / killed。旧库补空值，读取时按 completed 处理。
+		"ALTER TABLE sessions ADD COLUMN subagent_status TEXT NOT NULL DEFAULT ''",
 		// worktree 只是会话 cwd：project_root 保存项目主目录（源仓库），
 		// worktree_root 非空表示该会话运行在受管 worktree 中。
 		"ALTER TABLE sessions ADD COLUMN project_root TEXT NOT NULL DEFAULT ''",
@@ -388,8 +391,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
 		provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
 		task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-		subagent_id, subagent_type, parent_tool_call_id
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		subagent_id, subagent_type, parent_tool_call_id, subagent_status
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		title_source = excluded.title_source,
@@ -418,7 +421,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		worktree_log = excluded.worktree_log,
 		subagent_id = excluded.subagent_id,
 		subagent_type = excluded.subagent_type,
-		parent_tool_call_id = excluded.parent_tool_call_id;
+		parent_tool_call_id = excluded.parent_tool_call_id,
+		subagent_status = excluded.subagent_status;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
@@ -452,6 +456,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.SubagentID,
 		sess.SubagentType,
 		sess.ParentToolCallID,
+		sess.SubagentStatus,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -566,7 +571,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
        active_context_json, compact_boundary_json,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-       subagent_id, subagent_type, parent_tool_call_id
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -615,6 +620,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&sess.SubagentID,
 		&sess.SubagentType,
 		&sess.ParentToolCallID,
+		&sess.SubagentStatus,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -789,7 +795,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
        pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, project_root, worktree_root,
-       subagent_id, subagent_type, parent_tool_call_id
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status
 	FROM sessions
 	ORDER BY pinned DESC, updated_at DESC;
 	`
@@ -857,6 +863,7 @@ func scanSessionMeta(row sessionMetaScanner) (SessionMeta, error) {
 		&m.SubagentID,
 		&m.SubagentType,
 		&m.ParentToolCallID,
+		&m.SubagentStatus,
 	); err != nil {
 		return SessionMeta{}, fmt.Errorf("scan session meta: %w", err)
 	}
@@ -1095,7 +1102,7 @@ func (s *SqliteSessionStore) ListSubagentSessions(parentSessionID string) ([]Ses
        pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, project_root, worktree_root,
-       subagent_id, subagent_type, parent_tool_call_id
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status
 	FROM sessions
 	WHERE task_type = ? AND parent_session_id = ?
 	ORDER BY created_at ASC;

@@ -138,7 +138,7 @@ func formatSubagentNotification(agentID string, status SubagentStatus, descripti
 	sb.WriteString("<task-id>" + agentID + "</task-id>\n")
 	sb.WriteString("<status>" + string(status) + "</status>\n")
 	sb.WriteString("<summary>" + escapeNotificationText(description) + "</summary>\n")
-	if status == StatusFailed {
+	if status == StatusFailed || status == StatusKilled {
 		if errText = strings.TrimSpace(errText); errText != "" {
 			sb.WriteString("<error>" + truncateNotificationText(errText) + "</error>\n")
 		}

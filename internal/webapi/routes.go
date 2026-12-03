@@ -60,6 +60,10 @@ func (s *Server) registerRoutes() {
 			s.handleQueue(w, r)
 		case strings.HasSuffix(path, "/events"):
 			s.handleSessionEvents(w, r)
+		case strings.Contains(path, "/background-tasks"):
+			// 后台 bash 任务：列表 / 输出尾读 / 停止（手机端胶囊与输出面板）。
+			// 子路径（/{taskId}/output、/{taskId}/stop）由 handler 自己拆。
+			s.handleSessionBackgroundTasks(w, r)
 		case strings.HasSuffix(path, "/subagents"):
 			// 子智能体列表：返回该会话派生的只读子会话（含运行态）。
 			// 必须排在 {id} 兜底之前，否则会被当成 id 以 /subagents 结尾的会话。

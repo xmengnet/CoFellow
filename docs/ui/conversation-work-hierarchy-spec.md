@@ -463,6 +463,19 @@ CUA（0）> node-repl（1）> change（2）> run（3）> explore（4）。
    不要用 `ui.CollapsibleBase`——它不导出 `Panel` / `Progress`，套不进自定义行骨架。
 8. **路径先收目录再让文件名完整**：`compactDirPath` 只留末两级目录，
    文件名 `Shrink(0)` 不参与压缩。
+9. **展开正文用 `workBody` 挂钩**：终端块、差异块等展开内容包在
+   `workBody` 里（左侧 2px `FillSecondary` 导线 + 12px 间距），让正文
+   在视觉上属于上面的过程行，而不是凭空插入的浮卡。
+10. **颜色只表达状态，不解读内容**：终端输出不再按 `error` / `warn` /
+    `FAIL` 等关键词逐行上色（grep 到的源码行会被误染），整块颜色只由
+    `tool.State` 决定（失败 `ErrorText`，其余 `TextSecondary`）。
+11. **终端块分三区**：顶栏（`终端输出` + 复制）、命令回显（`FillTertiary`
+    底色、`$` 提示符、不做 shell 语法高亮）、输出（单块等宽 `Text`，
+    横向滚动，`MaxHeight 320`）。命令与输出不要再共用一个滚动区。
+12. **差异卡内隐藏文件头**：摘要行已给出文件名，卡内用
+    `DiffViewWith(..., DiffViewOptions{HideFileHeaders: true})`；
+    侧栏全文差异仍用默认 `DiffView`。行号槽只保留单列（删除行显示旧行号）。
 
 视觉快照：`TestWorkFlowSnapshot` 导出深色 / 悬停 / 展开中 / 展开完成 / 浅色 / 窄窗
-六张 PNG 到 `/tmp`，改完行骨架后跑一次人工核对（项目不做 golden image 对比）。
+六张 PNG 到 `/tmp`；`TestExportExpandedTerminalAndDiffSnapshot` 导出组内展开的
+终端块与差异块。改完行骨架后跑一次人工核对（项目不做 golden image 对比）。

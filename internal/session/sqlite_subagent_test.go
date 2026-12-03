@@ -64,6 +64,37 @@ func TestSqliteSessionStore_SubagentSessionsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSqliteSessionStore_SubagentStatusRoundTrip 验证子会话终态能落盘并出现在列表里：
+// 进程重启后列表不能把 failed/killed 的历史子代理都显示成 completed。
+func TestSqliteSessionStore_SubagentStatusRoundTrip(t *testing.T) {
+	store := openTestSqliteStore(t)
+	parent, err := store.CreateSession(t.TempDir(), "父任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	child := createSqliteSubagentSession(t, store, parent.ID, "agent_k", "general-purpose", "call_k")
+	child.SubagentStatus = "killed"
+	if err := store.SaveSession(child); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	loaded, err := store.LoadSession(child.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if loaded.SubagentStatus != "killed" {
+		t.Fatalf("SubagentStatus = %q, want killed", loaded.SubagentStatus)
+	}
+
+	metas, err := store.ListSubagentSessions(parent.ID)
+	if err != nil {
+		t.Fatalf("ListSubagentSessions: %v", err)
+	}
+	if len(metas) != 1 || metas[0].SubagentStatus != "killed" {
+		t.Fatalf("meta status not scanned: %+v", metas)
+	}
+}
+
 // TestSqliteSessionStore_ListSubagentSessions 覆盖按父会话筛选与主列表排除。
 func TestSqliteSessionStore_ListSubagentSessions(t *testing.T) {
 	store := openTestSqliteStore(t)

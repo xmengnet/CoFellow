@@ -759,3 +759,40 @@ export interface AutomationRunsResponse {
   runs: AutomationRun[] | null;
   count: number;
 }
+
+/**
+ * BackgroundTask 是一条后台 bash 任务的快照
+ * （GET /api/sessions/{id}/background-tasks）。
+ *
+ * 字段与 Go 版 webapi handlers_background_tasks.go 的线上契约一一对应：
+ * 时间是 RFC3339Nano 字符串；running 为 false 时 finishedAt 才有值，
+ * canceled 表示用户主动停止，exitCode 是最终退出码（运行中为 0）。
+ */
+export interface BackgroundTask {
+  id: string;
+  command: string;
+  description?: string;
+  sessionId: string;
+  outputPath?: string;
+  startedAt: string;
+  finishedAt?: string;
+  running: boolean;
+  canceled?: boolean;
+  exitCode: number;
+}
+
+export interface BackgroundTasksResponse {
+  items: BackgroundTask[] | null;
+}
+
+export interface BackgroundTaskOutputResponse {
+  output: string;
+  /** true 表示只返回了最近 32 KiB，更早的输出被截断。 */
+  truncated: boolean;
+}
+
+export interface StopBackgroundTaskResponse {
+  /** false 表示任务在点击前已经结束（幂等，不是错误）。 */
+  stopped: boolean;
+  task?: BackgroundTask;
+}

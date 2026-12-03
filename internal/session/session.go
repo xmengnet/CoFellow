@@ -39,6 +39,9 @@ type Session struct {
 	SubagentID       string `json:"subagentId,omitempty"`
 	SubagentType     string `json:"subagentType,omitempty"`
 	ParentToolCallID string `json:"parentToolCallId,omitempty"`
+	// SubagentStatus 是子会话的终态（completed / failed / killed）。
+	// 空值兼容旧数据：服务层把空值按 completed 处理，与引入该字段前的行为一致。
+	SubagentStatus string `json:"subagentStatus,omitempty"`
 	// ForkBoundaryCount 是辅助对话从父会话继承的历史消息条数。
 	// 侧栏只展示「边界之后」的新轮次；发给模型的历史仍包含整段继承内容。
 	// 普通任务恒为 0。
@@ -133,13 +136,15 @@ type SessionMeta struct {
 	SubagentID       string `json:"subagentId,omitempty"`
 	SubagentType     string `json:"subagentType,omitempty"`
 	ParentToolCallID string `json:"parentToolCallId,omitempty"`
+	// SubagentStatus 与 Session.SubagentStatus 同义：空值按 completed 处理。
+	SubagentStatus string `json:"subagentStatus,omitempty"`
 	// ProjectRoot / WorktreeRoot 与 Session 同义：项目主目录与受管 worktree 根。
-	ProjectRoot  string    `json:"projectRoot,omitempty"`
-	WorktreeRoot string    `json:"worktreeRoot,omitempty"`
-	Pinned       bool      `json:"pinned,omitempty"`
-	Unread       bool      `json:"unread,omitempty"`
-	Archived     bool      `json:"archived,omitempty"`
-	MessageCount int `json:"messageCount"`
+	ProjectRoot  string `json:"projectRoot,omitempty"`
+	WorktreeRoot string `json:"worktreeRoot,omitempty"`
+	Pinned       bool   `json:"pinned,omitempty"`
+	Unread       bool   `json:"unread,omitempty"`
+	Archived     bool   `json:"archived,omitempty"`
+	MessageCount int    `json:"messageCount"`
 	// CreatedAt 是会话创建时间。侧栏运行层用它做稳定排序：
 	// 运行中的会话每步工具调用都会刷新 UpdatedAt，按 UpdatedAt 排会让
 	// 同一批运行中的任务互相换位。UpdatedAt 仍用于非运行层的「最近完成」排序。
@@ -530,6 +535,7 @@ func sessionToMeta(sess *Session) SessionMeta {
 		SubagentID:       sess.SubagentID,
 		SubagentType:     sess.SubagentType,
 		ParentToolCallID: sess.ParentToolCallID,
+		SubagentStatus:   sess.SubagentStatus,
 		ProjectRoot:      sess.ProjectRoot,
 		WorktreeRoot:     sess.WorktreeRoot,
 		Pinned:           sess.Pinned,

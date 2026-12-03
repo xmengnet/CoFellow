@@ -26,7 +26,7 @@ type SubagentSummary struct {
 	ChildSessionID string `json:"childSessionId"`
 	SubagentType   string `json:"subagentType,omitempty"`
 	Title          string `json:"title,omitempty"`
-	// Status 取值 completed / failed / running / pending。
+	// Status 取值 completed / failed / killed / running / pending。
 	Status string `json:"status"`
 	// Summary 是给列表第二行用的短描述（最终报告的首行）。
 	Summary string `json:"summary,omitempty"`
@@ -62,15 +62,18 @@ func (s *Service) ListSubagents(parentSessionID string) ([]SubagentSummary, erro
 			return nil, err
 		}
 		for _, m := range metas {
-			// 元数据里没有状态字段：完成为默认值，运行中/失败的由实例表覆盖。
-			// 失败原因写在子会话 transcript 末尾（记录器追加的失败说明），
-			// 列表不为此多读一次正文——详情页点开就能看到。
+			// 终态由记录器随子会话落盘；旧数据没有该字段时按 completed 处理
+			// （引入字段前的行为）。运行中的以实例表为准，见下方覆盖。
+			status := m.SubagentStatus
+			if status == "" {
+				status = "completed"
+			}
 			item := SubagentSummary{
 				AgentID:          m.SubagentID,
 				ChildSessionID:   m.ID,
 				SubagentType:     m.SubagentType,
 				Title:            m.Title,
-				Status:           "completed",
+				Status:           status,
 				ParentToolCallID: m.ParentToolCallID,
 				StartedAt:        m.CreatedAt.UTC().Format(timeLayout),
 				EndedAt:          m.UpdatedAt.UTC().Format(timeLayout),

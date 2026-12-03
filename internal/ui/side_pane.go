@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"zcode-go/internal/tools/bash"
 	"zcode-go/internal/ui/components"
 
 	"github.com/egoist/mygo/ui"
@@ -20,7 +21,11 @@ const (
 	SidePaneTabDiff     SidePaneTabKind = "diff"     // 单文件 Myers Diff 详细对比
 	SidePaneTabFile     SidePaneTabKind = "file"     // 代码/文件查看器 (Code/File Viewer)
 	SidePaneTabTerminal SidePaneTabKind = "terminal" // 终端命令执行与任务输出 (Terminal/Bash)
-	SidePaneTabPlan     SidePaneTabKind = "plan"     // 计划模式步骤与详情 (Plan Detail)
+	// SidePaneTabBashOutput 后台 bash 任务的实时输出。
+	// 与 Terminal Tab 的区别：Terminal 是一次已完成工具调用的静态快照，
+	// 这里按任务 ID 每帧向 BackgroundManager 取最新状态并回读输出文件尾部。
+	SidePaneTabBashOutput SidePaneTabKind = "bash-output"
+	SidePaneTabPlan       SidePaneTabKind = "plan" // 计划模式步骤与详情 (Plan Detail)
 	// SidePaneTabSubagent 子智能体详情（parity spec §10.4）。
 	// 不复用 Terminal Tab：终端卡渲染器按 `$` 前缀给行文本着色，
 	// 子代理报告会被误判成命令。
@@ -127,6 +132,34 @@ type TerminalTabData struct {
 	Output   string
 	ExitCode int
 	Status   string // "Running", "Success", "Failed"
+}
+
+// BashOutputTabData 后台 bash 任务输出标签页的数据载荷。
+//
+// 身份字段（TaskID/OutputPath）从打开时的快照写入；运行态字段每帧向
+// BackgroundManager 重新取，保证停止/退出后不用重开面板就能看到终态。
+// 输出正文按 (size, modTime) 缓存，文件没变时复用上一帧的文本，
+// 避免每帧都从磁盘回读。
+type BashOutputTabData struct {
+	TaskID      string
+	Command     string
+	Description string
+	OutputPath  string
+	StartedAt   time.Time
+	FinishedAt  time.Time
+	Running     bool
+	Canceled    bool
+	ExitCode    int
+
+	cached     bool
+	output     string
+	outputSize int64
+	outputMod  time.Time
+	outputErr  string
+	truncated  bool
+	// scroll 保存输出区的滚动位置：运行中若用户仍在底部就跟随最新输出，
+	// 用户主动往上翻后停止跟随（与原版日志面板一致）。
+	scroll ui.ScrollState
 }
 
 // PlanTabData 计划模式标签页的数据载荷
@@ -287,7 +320,7 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.GitCommit()
 	case SidePaneTabFile:
 		return lucide.FileCode()
-	case SidePaneTabTerminal:
+	case SidePaneTabTerminal, SidePaneTabBashOutput:
 		return lucide.Terminal()
 	case SidePaneTabPlan:
 		return lucide.ListTodo()
@@ -647,6 +680,34 @@ func (app *ChatApp) OpenTerminalTab(id, cmd, output, status string, exitCode int
 			Output:   output,
 			ExitCode: exitCode,
 			Status:   status,
+		},
+	})
+}
+
+// OpenBashOutputTab 打开或聚焦一条后台 bash 任务（含前台超时转后台）
+// 的实时输出。同一任务复用同一个 tab，重复点击只是切回它。
+func (app *ChatApp) OpenBashOutputTab(snap bash.BackgroundTaskSnapshot) {
+	title := snap.Description
+	if title == "" {
+		title = snap.Command
+	}
+	title = truncateRunes(title, 24)
+	app.OpenSidePaneTab(&SidePaneTab{
+		ID:       "bash:" + snap.ID,
+		Kind:     SidePaneTabBashOutput,
+		Title:    title,
+		Subtitle: snap.Command,
+		Closable: true,
+		Data: &BashOutputTabData{
+			TaskID:      snap.ID,
+			Command:     snap.Command,
+			Description: snap.Description,
+			OutputPath:  snap.OutputPath,
+			StartedAt:   snap.StartedAt,
+			FinishedAt:  snap.FinishedAt,
+			Running:     snap.Running,
+			Canceled:    snap.Canceled,
+			ExitCode:    snap.ExitCode,
 		},
 	})
 }

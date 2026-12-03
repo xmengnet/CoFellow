@@ -459,8 +459,16 @@ func TestGateway_MultipleDesktops(t *testing.T) {
 		return body.Agents
 	}
 
-	if got := health(); got != 2 {
-		t.Fatalf("agents = %d after two desktops registered, want 2", got)
+	// 注册走 WebSocket 且由网关异步处理：startFakeDesktop 返回时连接
+	// 可能还没完成注册，必须等两台都出现在 healthz 再断言路由。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if got := health(); got == 2 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("agents = %d after two desktops registered, want 2", got)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// 两个 capability 都必须能通——且各自路由到自己的桌面。

@@ -40,6 +40,26 @@ func TestListRemoteModelsOpenAI(t *testing.T) {
 	}
 }
 
+// TestListRemoteModelsPreservesUpstreamOrder 验证保留供应商返回的顺序，
+// 设置页同步时会按这个顺序重排本地模型清单。
+func TestListRemoteModelsPreservesUpstreamOrder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"z-model"},{"id":"a-model"}]}`))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(models) != 2 || models[0].ID != "z-model" || models[1].ID != "a-model" {
+		t.Fatalf("upstream order must be preserved, got %+v", models)
+	}
+}
+
 func TestListRemoteModelsAnthropic(t *testing.T) {
 	var gotPath, gotKey, gotVersion string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -133,7 +133,7 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			Category:     "多智能体",
 			DisplayTitle: "TaskOutput",
 			Icon:         "file-text",
-			Description:  "查看子智能体或后台任务的当前状态、步数与最近输出（不阻塞等待）。用 agent_id 指定目标；省略时列出全部实例。",
+			Description:  "查看子智能体或后台 bash 任务的当前状态与最近输出（不阻塞等待）。用 agent_id 或 task_id 指定目标；都省略时列出全部实例。",
 			ReadOnly:     true,
 		},
 		{
@@ -141,7 +141,7 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			Category:     "多智能体",
 			DisplayTitle: "TaskStop",
 			Icon:         "circle-stop",
-			Description:  "停止指定的子智能体（取消其执行 ctx，状态置为 failed，原因 stopped by user）。仅对运行中的实例有效。",
+			Description:  "停止指定的子智能体（agent_id）或后台 bash 任务（task_id）。仅对运行中的实例有效。",
 			ReadOnly:     false,
 		},
 

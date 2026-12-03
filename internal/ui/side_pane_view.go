@@ -142,6 +142,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderFileView(c, activeTab)
 	case SidePaneTabTerminal:
 		app.renderTerminalView(c, activeTab)
+	case SidePaneTabBashOutput:
+		app.renderBashOutputView(c, activeTab)
 	case SidePaneTabPlan:
 		app.renderPlanView(c, activeTab)
 	case SidePaneTabSubagent:

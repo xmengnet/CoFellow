@@ -67,24 +67,34 @@ func TestAskEmitsEventAndRespondResolves(t *testing.T) {
 		errCh <- err
 	}()
 
-	// 等登记
+	// 等登记与 asked 事件：登记发生在发事件之前，只等 Pending 会读到 0 条事件。
 	deadline := time.Now().Add(2 * time.Second)
 	var snap AskedSnapshot
 	for time.Now().Before(deadline) {
-		if p := b.Pending(); len(p) == 1 {
+		if p := b.Pending(); len(p) == 1 && len(s.events()) == 1 {
 			snap = p[0]
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	if snap.RequestID == "" {
-		t.Fatal("request was never registered")
+		t.Fatal("request or its asked event never became visible")
 	}
 	if snap.SessionID != "sess_a" || snap.ToolName != "bash" || snap.Risk != RiskNormal {
 		t.Fatalf("snapshot mismatch: %+v", snap)
 	}
 
-	evs := s.events()
+	// AskPermission 先登记再发事件：观察到 Pending 时 asked 事件可能还没
+	// 落到 sink（两者在同一 goroutine 内相邻，但观察者是另一个 goroutine）。
+	// 这里等事件出现再断言，避免把正常的登记→发送窗口当成失败。
+	deadline = time.Now().Add(2 * time.Second)
+	var evs []types.TurnEvent
+	for time.Now().Before(deadline) {
+		if evs = s.events(); len(evs) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if len(evs) != 1 {
 		t.Fatalf("expected 1 event, got %d", len(evs))
 	}

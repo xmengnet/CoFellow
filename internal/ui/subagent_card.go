@@ -346,6 +346,8 @@ func subagentPresentation(tool *ToolDisplayItem, progress *SubagentProgress) (st
 		return "Success", display.TagSuccess
 	case string(subagent.StatusFailed):
 		return "Failed", display.TagError
+	case string(subagent.StatusKilled):
+		return "Stopped", display.TagWarning
 	case string(subagent.StatusPending):
 		return "Pending", display.TagWarning
 	}
@@ -408,15 +410,28 @@ func parseAgentInput(rawInput string) (toolType, description string) {
 
 // subagentReport 从工具输出里取出报告正文。
 //
-// AgentTool 的输出格式有两种：
-//   - 同步：`=== Subagent [agent_x] Report ===\n<正文>`
+// AgentTool 的输出格式有三种（前两种是当前格式，第三种仅存在于历史数据）：
+//   - 同步：`[Subagent hand-back] agent …\n<说明行>\n  缩进正文`
 //   - 后台：`Subagent [agent_x] (type) launched in background.\n...`
+//   - 旧同步：`=== Subagent [agent_x] Report ===\n<正文>`
 //
 // 后台那几行不是报告，展开时不该当成正文显示（正文此时还没产生）。
 func subagentReport(output string) string {
 	out := strings.TrimSpace(output)
 	if out == "" {
 		return ""
+	}
+	if strings.HasPrefix(out, "[Subagent hand-back]") {
+		lines := strings.Split(out, "\n")
+		// 头部固定两行：来源声明 + 「下面是报告」说明；其余是缩进正文。
+		if len(lines) <= 2 {
+			return ""
+		}
+		var body []string
+		for _, line := range lines[2:] {
+			body = append(body, strings.TrimPrefix(line, "  "))
+		}
+		return strings.TrimSpace(strings.Join(body, "\n"))
 	}
 	if strings.HasPrefix(out, "=== Subagent") {
 		if idx := strings.Index(out, "===\n"); idx >= 0 {

@@ -3138,8 +3138,9 @@ func (app *ChatApp) SettingsFetchState() (loading bool, success bool, message st
 	return app.SettingsDraft.IsFetchingModels, app.SettingsDraft.FetchSuccess, app.SettingsDraft.FetchResultMessage
 }
 
-// FetchProviderModels 在线拉取供应商的模型列表并合并进草稿目录。
-// 已存在的模型保留原有元数据（上下文/输出/视觉/思考档位），只补新增项。
+// FetchProviderModels 在线拉取供应商的模型列表，并以远端目录为准全量对齐草稿。
+// 已存在的模型保留原有元数据（上下文/输出/视觉/思考档位），新增项按远端顺序插入，
+// 远端已下架的条目从本地移除。
 func (app *ChatApp) FetchProviderModels(providerID string) {
 	app.mu.Lock()
 	if app.SettingsDraft.IsFetchingModels {
@@ -3184,43 +3185,59 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				return
 			}
 
+			// 远端目录是权威来源：按远端顺序重建模型清单。已存在的模型沿用本地
+			// 元数据（不覆盖用户手改的值），新模型按远端顺序插入，本地独有的条目
+			// 视为上游已下架并移除。
+			remoteSeen := make(map[string]bool, len(remote))
+			next := make([]config.ModelSpec, 0, len(remote))
 			added, enriched := 0, 0
 			for _, remote := range remote {
-				found := false
-				for i := range p.Models {
-					if p.Models[i].ID != remote.ID {
-						continue
-					}
-					found = true
+				remoteSeen[remote.ID] = true
+				if local, ok := p.ModelByID(remote.ID); ok {
 					// 已存在的模型：只补本地还空着的字段，不覆盖用户手改过的值。
-					// 必须按下标改切片元素——ModelByID 返回的是副本。
-					if fillMissingModelMeta(p.ID, &p.Models[i], remote) {
+					if fillMissingModelMeta(p.ID, &local, remote) {
 						enriched++
 					}
-					break
-				}
-				if found {
+					next = append(next, local)
 					continue
 				}
 				// 新增模型：远端没给档位时用目录/规则补全，避免「刚拉进来就是空档位」。
 				// 这一步必须在这里做，而不是等下次加载配置——用户点完「获取模型列表」
 				// 就想立刻看到档位，重启才算补全等于没补。
 				config.EnrichModelReasoning(p.ID, &remote)
-				p.Models = append(p.Models, remote)
+				next = append(next, remote)
 				added++
 			}
-			// 档位集合以远端为准后，旧选择可能已不存在（例如历史只存了 high，
-			// 远端改成 low/high/max 且用户原来选的是被折叠前的 max）。
-			// 统一走 ClampReasoningLevel：它会在档位失效时回落到最接近中档的值，
-			// 而不是静默拉满到最高档——刷新模型列表不该改变推理强度。
-			if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); ok &&
-				app.SettingsDraft.Selection.ProviderID == p.ID &&
-				len(m.ReasoningLevels) > 0 {
-				app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
-					m.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
+			removed := 0
+			for _, m := range p.Models {
+				if !remoteSeen[m.ID] {
+					removed++
+				}
+			}
+			p.Models = next
+
+			// 选择可能指向已被移除的模型，或档位集合已随远端变化（例如历史只存了
+			// high，远端改成 low/high/max 且用户原来选的是被折叠前的 max）。
+			// 前者回落到第一个模型，后者统一走 ClampReasoningLevel：它会在档位
+			// 失效时回落到最接近中档的值，而不是静默拉满到最高档。
+			if app.SettingsDraft.Selection.ProviderID == p.ID {
+				if _, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); !ok {
+					app.SettingsDraft.Selection.ModelID = ""
+					if len(p.Models) > 0 {
+						app.SettingsDraft.Selection.ModelID = p.Models[0].ID
+					}
+				}
+				if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); ok &&
+					len(m.ReasoningLevels) > 0 {
+					app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+						m.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
+				}
 			}
 			app.SettingsDraft.FetchSuccess = true
 			msg := fmt.Sprintf("获取成功: 共 %d 个模型，新增 %d 个", len(remote), added)
+			if removed > 0 {
+				msg += fmt.Sprintf("，移除 %d 个已下架模型", removed)
+			}
 			if enriched > 0 {
 				msg += fmt.Sprintf("，补全 %d 个已有模型的元数据", enriched)
 			}

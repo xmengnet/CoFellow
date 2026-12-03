@@ -27,6 +27,31 @@ func TestComponents_BadgeAndDiffView(t *testing.T) {
 	}
 }
 
+// TestComponents_DiffViewHideFileHeaders 验证卡内视图可隐藏文件头，
+// 侧栏全文差异（默认选项）仍保留。
+func TestComponents_DiffViewHideFileHeaders(t *testing.T) {
+	diffText := "--- a.go\n+++ b.go\n@@ -1 +1 @@\n-old\n+new"
+	tt := ui.NewTester(func(c *ui.Context) {
+		DiffViewWith(c, diffText, DiffViewOptions{HideFileHeaders: true})
+	}, 400, 200)
+	tt.Frame()
+
+	if tt.HasText("--- a.go") || tt.HasText("+++ b.go") {
+		t.Fatalf("file headers must be hidden; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("old") || !tt.HasText("new") {
+		t.Errorf("diff body must stay visible; texts=%v", tt.Texts())
+	}
+
+	plain := ui.NewTester(func(c *ui.Context) {
+		DiffView(c, diffText)
+	}, 400, 200)
+	plain.Frame()
+	if !plain.HasText("--- a.go") || !plain.HasText("+++ b.go") {
+		t.Errorf("default DiffView must keep file headers; texts=%v", plain.Texts())
+	}
+}
+
 func TestComponents_PlanCard(t *testing.T) {
 	approved := false
 	expanded := false

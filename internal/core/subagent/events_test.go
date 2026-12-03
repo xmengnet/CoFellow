@@ -172,7 +172,7 @@ func TestTaskOutputReportsState(t *testing.T) {
 		t.Fatalf("spawn failed: %v", err)
 	}
 
-	out, err := NewTaskOutputTool(mgr).Execute(context.Background(),
+	out, err := NewTaskOutputTool(mgr, nil).Execute(context.Background(),
 		json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, inst.ID)))
 	if err != nil {
 		t.Fatalf("TaskOutput failed: %v", err)
@@ -188,7 +188,7 @@ func TestTaskOutputReportsState(t *testing.T) {
 // 否则父模型会以为查询成功。
 func TestTaskOutputUnknownAgent(t *testing.T) {
 	mgr := NewManager(tools.NewRegistry(), &recordingModel{})
-	if _, err := NewTaskOutputTool(mgr).Execute(context.Background(),
+	if _, err := NewTaskOutputTool(mgr, nil).Execute(context.Background(),
 		json.RawMessage(`{"agent_id":"agent_nope"}`)); err == nil {
 		t.Fatal("TaskOutput on unknown agent should error")
 	}
@@ -215,7 +215,7 @@ func TestTaskStopCancelsBackgroundAgent(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	stopOut, err := NewTaskStopTool(mgr).Execute(context.Background(),
+	stopOut, err := NewTaskStopTool(mgr, nil).Execute(context.Background(),
 		json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, inst.ID)))
 	if err != nil {
 		t.Fatalf("TaskStop failed: %v", err)
@@ -229,8 +229,8 @@ func TestTaskStopCancelsBackgroundAgent(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("TaskStop did not cancel the background subagent")
 	}
-	if inst.GetStatus() != StatusFailed {
-		t.Errorf("status after stop = %q, want failed", inst.GetStatus())
+	if inst.GetStatus() != StatusKilled {
+		t.Errorf("status after stop = %q, want killed", inst.GetStatus())
 	}
 }
 
@@ -248,7 +248,7 @@ func TestTaskStopOnFinishedAgentIsNoop(t *testing.T) {
 		t.Fatalf("spawn failed: %v", err)
 	}
 
-	out, err := NewTaskStopTool(mgr).Execute(context.Background(),
+	out, err := NewTaskStopTool(mgr, nil).Execute(context.Background(),
 		json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, inst.ID)))
 	if err != nil {
 		t.Fatalf("TaskStop on finished agent should not error: %v", err)

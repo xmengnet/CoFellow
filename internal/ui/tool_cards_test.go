@@ -51,6 +51,64 @@ func TestTerminalCardFallsBackWithoutDescription(t *testing.T) {
 	}
 }
 
+// TestTerminalOutputColorIgnoresContent 回归：输出颜色只由工具终态决定，
+// 不再因为文本里出现 error/warn/FAIL 就逐行染色。
+//
+// 回归背景：grep/read 类命令的输出里本来就常有这些字样，旧实现把
+// 源码行染成红色，看起来像命令报错。
+func TestTerminalOutputColorIgnoresContent(t *testing.T) {
+	var completed, failed ui.Color
+	var tk *theme.Tokens
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		tk = theme.TokensOf(c)
+		completed = terminalOutputColor(tk, types.ToolStateCompleted)
+		failed = terminalOutputColor(tk, types.ToolStateError)
+	}, 100, 100, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if completed != tk.TextSecondary {
+		t.Errorf("completed output color = %v, want TextSecondary (内容里的 error/warn 不得影响颜色)", completed)
+	}
+	if failed != tk.ErrorText {
+		t.Errorf("failed output color = %v, want ErrorText", failed)
+	}
+}
+
+// TestEditDiffCardHidesFileHeaders 回归：编辑卡摘要已经显示文件名，
+// 展开后的 diff 不应再画 `--- chat.go` / `+++ chat.go` 两行文件头。
+func TestEditDiffCardHidesFileHeaders(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "改一下", Done: true},
+		{
+			ID:   2,
+			Role: types.RoleAssistant,
+			Done: true,
+			Tools: []*ToolDisplayItem{{
+				ToolCallID: "edit-1",
+				ToolName:   "Edit",
+				Input:      `{"file_path":"internal/ui/chat.go"}`,
+				Output:     "--- internal/ui/chat.go\n+++ internal/ui/chat.go\n@@ -1,2 +1,2 @@\n-old line\n+new line\n context line\n",
+				State:      types.ToolStateCompleted,
+				Expanded:   true,
+			}},
+		},
+	}
+	tt := ui.NewTesterWith(app.View, 1000, 700, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "--- ") || strings.HasPrefix(s, "+++ ") {
+			t.Fatalf("edit card must hide file header rows, found %q; texts=%v", s, tt.Texts())
+		}
+	}
+	for _, want := range []string{"new line", "old line", "context line"} {
+		if !tt.HasText(want) {
+			t.Errorf("diff body missing %q", want)
+		}
+	}
+}
+
 // TestParseWebSearchOutput_ZCodeContract 钉住内置搜索输出解析：
 // 头部给出 query/source，列表行拆成 title/url/snippet。
 func TestParseWebSearchOutput_ZCodeContract(t *testing.T) {

@@ -13,6 +13,9 @@ import type {
   AutomationRunsResponse,
   AutomationsResponse,
   AvatarPresetsResponse,
+  BackgroundTask,
+  BackgroundTaskOutputResponse,
+  BackgroundTasksResponse,
   BuddiesResponse,
   BuddyCreateInput,
   BuddyFiles,
@@ -40,6 +43,7 @@ import type {
   SkillItem,
   SkillsResponse,
   Snapshot,
+  StopBackgroundTaskResponse,
   SubagentListItem,
   SubmitResult,
   SystemInfo,
@@ -634,6 +638,42 @@ export class Client {
   /** getQueue 取当前会话的排队项与暂停态。 */
   async getQueue(sessionId: string): Promise<QueueResponse> {
     return this.request<QueueResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`);
+  }
+
+  /** listBackgroundTasks 取会话内后台 bash 任务（运行中 + 最近结束的）。 */
+  async listBackgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
+    const res = await this.request<BackgroundTasksResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/background-tasks`,
+    );
+    return res.items ?? [];
+  }
+
+  /** getBackgroundTaskOutput 读任务输出尾部（服务端最多回 32 KiB）。 */
+  async getBackgroundTaskOutput(
+    sessionId: string,
+    taskId: string,
+  ): Promise<BackgroundTaskOutputResponse> {
+    return this.request<BackgroundTaskOutputResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(
+        taskId,
+      )}/output`,
+    );
+  }
+
+  /**
+   * stopBackgroundTask 终止运行中的后台任务。
+   * 任务在点击前已结束时返回 stopped=false（幂等），不抛错。
+   */
+  async stopBackgroundTask(
+    sessionId: string,
+    taskId: string,
+  ): Promise<StopBackgroundTaskResponse> {
+    return this.request<StopBackgroundTaskResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(
+        taskId,
+      )}/stop`,
+      { method: 'POST', body: '{}' },
+    );
   }
 
   /** removeQueued 删除一条排队消息（按 getQueue 返回的 ref）。 */

@@ -100,6 +100,58 @@ ok  	zcode-go/internal/ui	0.157s`,
 	t.Logf("✨ Rich tool cards snapshot exported successfully to: %s", outPath)
 }
 
+// TestExportExpandedTerminalAndDiffSnapshot 导出组内展开的终端块与差异块，
+// 用于核对命令/输出分块、导线关联与 diff 行号槽。
+func TestExportExpandedTerminalAndDiffSnapshot(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "看下 store 层并改一下错误处理", Done: true},
+		{
+			ID:             2,
+			Role:           types.RoleAssistant,
+			Done:           true,
+			FoldOpen:       true,
+			WorkGroupOpen:  map[int]bool{0: true},
+			TurnDurationMs: 12 * time.Second,
+			Parts: []MessagePart{
+				{Kind: PartTool, Tool: &ToolDisplayItem{
+					ToolCallID: "bash-1",
+					ToolName:   "Bash",
+					Input:      `{"command":"cd /home/dev/VSCode/relaywatch && grep -n \"type Channel struct\" -A 15 internal/store/models.go && grep -n \"func (h *ChannelHandler) List\" -A 20 internal/http/handlers.go | head -40","description":"Read Channel model and list handler"}`,
+					Output:     "210:type Channel struct {\n211-\tID      int64\n212-\tOwnerID *int64 // NULL = 全局共享渠道（admin 建，所有用户可引用）\n213-\tName    string\n214-\tType    string // telegram | webhook | ...\n215-\tConfig  string // JSON, 敏感字段（M4 加密）\n216-\tTemplate string // 自定义模板，空则用默认\n217-\tEnabled bool\n218-\tCreatedAt time.Time\n219-\tUpdatedAt time.Time\n220-}\n--\n// error handling: warn on missing owner\n",
+					State:      types.ToolStateCompleted,
+					Expanded:   true,
+				}},
+				{Kind: PartTool, Tool: &ToolDisplayItem{
+					ToolCallID: "edit-1",
+					ToolName:   "Edit",
+					Input:      `{"file_path":"internal/store/models.go"}`,
+					Output:     "--- internal/store/models.go\n+++ internal/store/models.go\n@@ -208,7 +208,9 @@\n type Channel struct {\n \tID      int64\n-\tOwnerID *int64\n+\tOwnerID *int64 // NULL = 全局共享渠道（admin 建，所有用户可引用）\n+\tCreatedBy string\n \tName    string\n \tType    string\n \tConfig  string\n",
+					State:      types.ToolStateCompleted,
+					Expanded:   true,
+				}},
+				{Kind: PartText, Text: "看完了，字段含义已经补上注释。"},
+			},
+		},
+	}
+
+	tt := ui.NewTesterWith(app.View, 1000, 980, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(50 * time.Millisecond)
+	tt.Frame()
+	out := filepath.Join(os.TempDir(), "cofellow_expanded_terminal_diff.png")
+	savePNG(t, out, tt.Image())
+	t.Logf("✨ Expanded terminal/diff snapshot: %s", out)
+
+	light := ui.NewTesterWith(app.View, 1000, 980, ui.TesterOptions{Dark: false})
+	light.Frame()
+	time.Sleep(50 * time.Millisecond)
+	light.Frame()
+	lightOut := filepath.Join(os.TempDir(), "cofellow_expanded_terminal_diff_light.png")
+	savePNG(t, lightOut, light.Image())
+	t.Logf("✨ Expanded terminal/diff light snapshot: %s", lightOut)
+}
+
 // 验证在超长命令场景下，终端卡片标题保持完整水平展示，展开后具备顶栏复制按钮与等宽输出
 func TestTerminalCardLongCommandLayoutAndStyle(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)

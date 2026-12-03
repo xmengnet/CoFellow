@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -84,7 +85,23 @@ func TestWatcherIgnoresMarkApplied(t *testing.T) {
 	dir := useTempAppHome(t)
 	writeConfigFile(t, dir, "model-a")
 
+	sawSelf := make(chan struct{}, 1)
+	release := make(chan struct{})
 	w := NewConfigWatcher(20 * time.Millisecond)
+	w.readFile = func(path string) ([]byte, error) {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(data), "model-self") {
+			// 轮询已经读到自写内容：卡住它，等测试完成 MarkApplied。
+			// 这样「写盘 → 轮询读到 → 标记已应用」与 20ms 周期无关，
+			// 断言的是抑制语义而不是抢跑时机。
+			select {
+			case sawSelf <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return data, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -98,12 +115,20 @@ func TestWatcherIgnoresMarkApplied(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 
 	// 模拟进程内热更新：先写盘，再把这份配置标记为「已应用」。
+	// 生产路径就是这个顺序（markConfigApplied 在落盘之后），这里用
+	// readFile 闸门保证标记发生在轮询判定回调之前。
 	writeConfigFile(t, dir, "model-self")
+	select {
+	case <-sawSelf:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher never observed the self-written config")
+	}
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 	w.MarkApplied(cfg)
+	close(release)
 
 	time.Sleep(200 * time.Millisecond)
 	mu.Lock()

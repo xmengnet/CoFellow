@@ -77,6 +77,10 @@ func TestRemoteQueueItemsGetStableClientRef(t *testing.T) {
 		t.Fatalf("queue not empty after cancel: %+v", got)
 	}
 	close(gate)
+	// 等轮次收尾落盘结束再返回：否则 t.TempDir 的 RemoveAll 会与后台
+	// SaveSession 并发，偶发 "directory not empty"。seat 回到 idle 是
+	// FinishTurnWith 完成「写回→落盘→用量」之后的事实。
+	waitSeatIdle(t, svc, sess.ID)
 }
 
 func TestRemoteQueueResumeAfterStop(t *testing.T) {
@@ -111,4 +115,6 @@ func TestRemoteQueueResumeAfterStop(t *testing.T) {
 		t.Fatal("queue still paused after resume")
 	}
 	close(gate)
+	// ResumeQueue 可能已续发队首；同样要等它收尾落盘结束再返回。
+	waitSeatIdle(t, svc, sess.ID)
 }

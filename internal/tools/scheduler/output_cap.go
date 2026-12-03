@@ -4,21 +4,15 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"zcode-go/internal/tools"
 )
 
 // toolOutputCapBytes 是单条工具结果进入上下文的上限。
 //
-// 对齐 cindy 的 TOOL_RESULT_PERSIST_CONTENT_LIMIT = 8 * 1024
-// （apps/desktop/src/shared/toolResultPersistCap.ts:22）。
-//
-// 为什么必须有：一次 `read` 大文件、一次 `grep` 命中几百行、一次 `bash` 打印
-// 整个构建日志，动辄几千上万 token。这些内容在对话里的二次利用率极低——
-// 模型看完就需要它做判断，判断完这段正文再也不会被引用，却会跟着历史
-// 一路重发到每一轮请求里，把上下文挤爆并持续推高成本。
-//
-// 8KB ≈ 2000~2700 个中文字 / 8000 个 ASCII 字符，足以容纳「一个文件的
-// 相关片段」「一次命令的关键输出」，而把「整个文件」「整份日志」挡在外面。
-const toolOutputCapBytes = 8 * 1024
+// 具体数值与说明见 tools.ToolOutputCapBytes：Bash 前台落盘复用同一个预算，
+// 避免两处阈值漂移。
+const toolOutputCapBytes = tools.ToolOutputCapBytes
 
 // headKeepRatio 决定截断后保留头部与尾部的比例。
 //

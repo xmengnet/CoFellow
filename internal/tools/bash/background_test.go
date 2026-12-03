@@ -56,6 +56,69 @@ func TestBackgroundManager_StartWritesOutputAndNotifies(t *testing.T) {
 	}
 }
 
+// TestBackgroundManager_NotificationCarriesToolUseID 对齐原版通知格式：
+// 从调度器上下文拿到的工具调用 ID 以可选 <tool-use-id> 附带，便于前端把通知挂回工具卡。
+func TestBackgroundManager_NotificationCarriesToolUseID(t *testing.T) {
+	m := NewBackgroundManager(t.TempDir())
+	defer m.Close()
+
+	ctx := tools.ContextWithSession(context.Background(), "sess_bg")
+	ctx = tools.ContextWithCallID(ctx, "call_bg_1")
+	task, err := m.Start(ctx, "printf hi", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitBackgroundDone(t, task)
+
+	notes := m.DrainBackgroundNotifications("sess_bg", "")
+	if len(notes) != 1 {
+		t.Fatalf("got %d notifications, want 1", len(notes))
+	}
+	if !strings.Contains(notes[0], "<tool-use-id>call_bg_1</tool-use-id>") {
+		t.Fatalf("notification missing tool-use-id:\n%s", notes[0])
+	}
+
+	// 没有调用 ID（例如用户直接从 UI 启动）时不输出空标签。
+	plain, err := m.Start(tools.ContextWithSession(context.Background(), "sess_bg"), "printf hi", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitBackgroundDone(t, plain)
+	for _, note := range m.DrainBackgroundNotifications("sess_bg", "") {
+		if strings.Contains(note, "<tool-use-id>") {
+			t.Fatalf("notification without call id must omit tool-use-id:\n%s", note)
+		}
+	}
+}
+
+// TestBackgroundManager_SnapshotByIDAndReadOutput 覆盖供 TaskOutput 与手机端使用的按 ID 查询。
+func TestBackgroundManager_SnapshotByIDAndReadOutput(t *testing.T) {
+	m := NewBackgroundManager(t.TempDir())
+	defer m.Close()
+
+	task, err := m.Start(tools.ContextWithSession(context.Background(), "sess_bg"), "printf 'tail-text'", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitBackgroundDone(t, task)
+
+	snap, ok := m.SnapshotByID(task.ID)
+	if !ok || snap.ID != task.ID || snap.Running {
+		t.Fatalf("SnapshotByID = %+v, %v", snap, ok)
+	}
+	if _, ok := m.SnapshotByID("missing"); ok {
+		t.Fatal("SnapshotByID(missing) should be false")
+	}
+
+	text, truncated, err := m.ReadOutput(task.ID, 1024)
+	if err != nil || truncated || text != "tail-text" {
+		t.Fatalf("ReadOutput = %q, %v, %v", text, truncated, err)
+	}
+	if _, _, err := m.ReadOutput("missing", 1024); err == nil {
+		t.Fatal("ReadOutput(missing) should fail")
+	}
+}
+
 func TestBackgroundManager_FailedCommandIsReported(t *testing.T) {
 	m := NewBackgroundManager(t.TempDir())
 	defer m.Close()

@@ -15,7 +15,9 @@ import (
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/permission"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/skills"
 	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/bash"
 )
 
 // Manager 管理子智能体的定义、创建、生命周期与消息派发
@@ -38,6 +40,9 @@ type Manager struct {
 	toolLoading loop.ToolLoadingMode
 	// grants 由父级方案的 allowed_prompts 与用户规则构成，子代理共享同一份会话授权。
 	broker permission.Broker
+	// skillRegistry 供规格的 `skills` 字段预加载技能正文。
+	// 为 nil 时只是不预加载，子代理仍可通过 Skill 工具按需装载（若工具池允许）。
+	skillRegistry *skills.Registry
 	// cancelMu 保护 running 的取消函数：后台子代理必须能被父轮次一起取消，
 	// 否则「停止本轮」之后它仍在后台改文件（旧实现用 context.Background() 跑）。
 	cancelMu sync.Mutex
@@ -69,6 +74,26 @@ type Manager struct {
 	turnSinkFactory func(sessionID string) types.TurnSink
 	// turnSinks 是 agentID → 子会话事件转发器（只在已落盘时存在）。
 	turnSinks map[string]*subagentTurnSink
+	// bg 是后台 bash 管理器：子代理被取消时按 owner 收掉它派生的后台命令。
+	// 为 nil 时不清理（无头测试/未装配后台执行）。
+	bg *bash.BackgroundManager
+}
+
+// SetBackgroundManager 注入后台 bash 管理器，用于取消子代理时清理其后台命令。
+func (m *Manager) SetBackgroundManager(bg *bash.BackgroundManager) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bg = bg
+}
+
+// stopOwnedBackground 终止某个子代理派生的所有运行中后台命令。
+func (m *Manager) stopOwnedBackground(agentID string) {
+	m.mu.RLock()
+	bg := m.bg
+	m.mu.RUnlock()
+	if bg != nil {
+		bg.StopOwner(agentID)
+	}
 }
 
 // SetPermission 注入父级权限判定与审批器；子代理循环会带上它们。
@@ -89,6 +114,14 @@ func (m *Manager) SetModelClient(client loop.ModelClient) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.modelClient = client
+}
+
+// SetSkillRegistry 注入技能注册表：规格声明了 skills 时，Spawn 会把对应技能正文
+// 预加载进子代理的系统提示词（对齐原版 ZCode 的「skills 预加载为 meta 用户消息」）。
+func (m *Manager) SetSkillRegistry(reg *skills.Registry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.skillRegistry = reg
 }
 
 // SetUserInstructions 更新子智能体使用的用户级默认指令。
@@ -162,8 +195,45 @@ func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec) string {
 		}
 	}
 
+	// 2. 预加载规格显式声明的技能：子代理没有父级的技能清单会话状态，
+	// 若不在派生时注入，`skills:` 字段就是一条被静默忽略的配置。
+	if section := m.renderSkillSections(spec.Skills); section != "" {
+		sections = append(sections, section)
+	}
+
 	combined := strings.Join(sections, "\n\n")
 	return m.composeSystemPrompt(combined)
+}
+
+// renderSkillSections 把规格声明的技能正文渲染成系统提示词片段。
+// 技能不存在或已停用时跳过——配置错误不应该让派生直接失败。
+func (m *Manager) renderSkillSections(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	m.mu.RLock()
+	reg := m.skillRegistry
+	m.mu.RUnlock()
+	if reg == nil {
+		return ""
+	}
+
+	var sb strings.Builder
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		sk, ok := reg.Get(name)
+		if !ok || !sk.Enabled {
+			continue
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("## Preloaded Skills\n\nThe following skills are pinned for this task; follow their instructions.\n")
+		}
+		fmt.Fprintf(&sb, "\n<skill-instructions name=%q path=%q>\n%s\n</skill-instructions>\n", sk.Name, sk.Path, sk.Content)
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 // NewManager 创建子智能体管理器并注册默认规格
@@ -339,6 +409,27 @@ func (m *Manager) availableTypeNames() []string {
 	return names
 }
 
+// resolveSpec 解析子智能体类型：先按小写精确匹配，再回退到原样。
+// 空类型按 general-purpose 处理，与 Spawn 的默认语义一致。
+func (m *Manager) resolveSpec(t SubagentType) (SubagentSpec, bool) {
+	if strings.TrimSpace(string(t)) == "" {
+		t = TypeGeneralPurpose
+	}
+	spec, ok := m.GetSpec(SubagentType(strings.ToLower(string(t))))
+	if !ok {
+		spec, ok = m.GetSpec(t)
+	}
+	return spec, ok
+}
+
+// SpecBackground 报告该规格是否声明了 background: true。
+// AgentTool 用它决定返回「已后台启动」还是同步报告；Spawn 内部还会再强制一次，
+// 保证 CLI 直接调用 Manager 时行为一致。
+func (m *Manager) SpecBackground(t SubagentType) bool {
+	spec, ok := m.resolveSpec(t)
+	return ok && spec.Background
+}
+
 // Spawn 启动子智能体实例 (支持同步等待交付或后台异步运行)
 func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstance, error) {
 	subType := opts.SubagentType
@@ -346,16 +437,19 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		subType = TypeGeneralPurpose
 	}
 
-	lookupType := SubagentType(strings.ToLower(string(subType)))
-	spec, exists := m.GetSpec(lookupType)
-	if !exists {
-		spec, exists = m.GetSpec(subType)
-	}
+	spec, exists := m.resolveSpec(subType)
 	if !exists {
 		return nil, fmt.Errorf("unknown subagent type %q; available types: %s", subType, strings.Join(m.availableTypeNames(), ", "))
 	}
 	if !spec.Enabled {
 		return nil, fmt.Errorf("subagent %q is currently disabled in settings", subType)
+	}
+
+	// 角色级 background: true：该规格一律后台运行，模型显式传 false 也不改变
+	// （与全局 alwaysBackground 的优先级语义一致——配置意图高于单次入参）。
+	if spec.Background {
+		opts.RunInBackground = true
+		opts.NotifyOnComplete = true
 	}
 
 	// 实例上限：模型可以在同一轮里连续派发多个子代理，没有上限时
@@ -378,8 +472,8 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	agentID := generateAgentID()
 
-	// 构建子智能体隔离的工具注册中心 (防止嵌套无限递归 Spawn，并遵循白名单)
-	childReg := m.buildScopedRegistry(spec.AllowedTools)
+	// 构建子智能体隔离的工具注册中心（屏蔽共享状态工具、遵循允许/禁用清单）
+	childReg := m.buildScopedRegistry(spec)
 
 	maxSteps := spec.MaxSteps
 	if maxSteps <= 0 {
@@ -429,7 +523,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 			}
 		}
 	}
-	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(maxSteps, inst, opts))
+	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts))
 
 	// 子会话落盘：把这次执行变成一条可回看的会话记录。
 	//
@@ -496,14 +590,20 @@ func (m *Manager) snapshotWorkspacePath() string {
 // 子代理继承父级的权限判定与审批器（parity spec P1-5）：
 // 否则它在 plan 模式下也能写文件、在 build 档也不会请求确认，
 // 等于用一次 Agent 调用绕过整个档位约束。
-// 子代理不继承 Memory 召回/提炼，也不带技能清单——保持隔离上下文、避免父级记忆被污染。
+// 子代理不继承 Memory 召回/提炼，也不注入父级全量技能清单——保持隔离上下文；
+// 只有规格显式声明的 skills 会在派生时预加载（见 composeSpecSystemPrompt）。
 // 工具事件镜像到 observer：父界面据此显示步数与最近工具，而不是只看到一张静止的卡。
-func (m *Manager) childOptions(maxSteps int, inst *SubagentInstance, opts SpawnOptions) loop.TurnLoopOptions {
+func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions) loop.TurnLoopOptions {
 	m.mu.RLock()
 	checker, broker := m.permission, m.broker
 	workspace := m.workspacePath
 	toolLoading := m.toolLoading
 	m.mu.RUnlock()
+
+	// 规格级 permissionMode 只能在父级档位上收紧（见 modeScopedChecker）。
+	if mode := permissionModeForSpec(spec); mode != "" && checker != nil {
+		checker = modeScopedChecker{base: checker, mode: mode}
+	}
 
 	agentID := inst.ID
 	subType := inst.Type
@@ -601,7 +701,7 @@ func (m *Manager) pruneInstances() {
 	finished := make([]entry, 0, len(m.instances))
 	for id, inst := range m.instances {
 		inst.mu.RLock()
-		done := inst.Status == StatusCompleted || inst.Status == StatusFailed
+		done := inst.Status == StatusCompleted || inst.Status == StatusFailed || inst.Status == StatusKilled
 		at := inst.CreatedAt
 		inst.mu.RUnlock()
 		if done {
@@ -645,19 +745,29 @@ func (m *Manager) Cancel(id string) bool {
 		return false
 	}
 	cancel()
+	// 取消只断开 ctx 对前台命令的传播；后台 bash 是刻意脱离 ctx 的，
+	// 必须按 owner 显式收掉（原版 subagent_child scope 的清理合同）。
+	m.stopOwnedBackground(id)
 	return true
 }
 
 // CancelAll 取消所有后台子代理；Runtime.Close 与「停止本轮」的级联清理使用。
 func (m *Manager) CancelAll() int {
 	m.cancelMu.Lock()
+	ids := make([]string, 0, len(m.running))
 	cancels := make([]context.CancelFunc, 0, len(m.running))
-	for _, c := range m.running {
+	for id, c := range m.running {
+		ids = append(ids, id)
 		cancels = append(cancels, c)
 	}
 	m.cancelMu.Unlock()
 	for _, c := range cancels {
 		c()
+	}
+	// CancelAll 是「应用退出 / 停止整轮」：每个被取消的子代理都要带走
+	// 自己派生的后台 bash，不能只取消它们的轮次。
+	for _, id := range ids {
+		m.stopOwnedBackground(id)
 	}
 	return len(cancels)
 }
@@ -669,6 +779,9 @@ func (m *Manager) CancelAll() int {
 //  2. 再发 Finished 事件（订阅方读到的 Status 与事件一致）；
 //  3. 最后关闭 doneChan——等待方被唤醒时状态一定已落定。
 func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, prompt string, childLoop *loop.TurnLoop, notifyOnComplete bool) {
+	// 这轮工具执行 owner 是本子代理：后台 bash 因此获得 1 小时上限，
+	// 并在 Cancel/CancelAll 时被按 owner 清理。
+	ctx = tools.ContextWithTaskOwner(ctx, inst.ID)
 	inst.mu.Lock()
 	inst.Status = StatusRunning
 	inst.mu.Unlock()
@@ -684,22 +797,28 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 
 	inst.mu.Lock()
 	inst.History = history
+	// 最后一段助手正文在成功与失败路径下都是「部分报告」：失败时父模型据此
+	// 判断已经做到哪一步，而不是只收到一句错误、必须从头再来。
+	if partial := lastAssistantText(history); partial != "" {
+		inst.FinalReport = partial
+	}
 	var status SubagentStatus
 	var errText, report string
 	if err != nil {
-		inst.Status = StatusFailed
-		inst.Error = err.Error()
-		status, errText = StatusFailed, err.Error()
+		// TaskStop 先写下的 killed 终态不能被循环返回的 ctx 取消错误覆盖成 failed。
+		if inst.Status == StatusKilled {
+			status = StatusKilled
+		} else {
+			inst.Status = StatusFailed
+			status = StatusFailed
+		}
+		if inst.Error == "" {
+			inst.Error = err.Error()
+		}
+		errText = inst.Error
+		report = inst.FinalReport
 	} else {
 		inst.Status = StatusCompleted
-		// 提取最终助手回复作为简报 (不把海量工具调用过程原样回传父上下文)
-		for i := len(history) - 1; i >= 0; i-- {
-			msg := history[i]
-			if msg.Role == types.RoleAssistant && msg.Content.Text != "" {
-				inst.FinalReport = msg.Content.Text
-				break
-			}
-		}
 		if inst.FinalReport == "" {
 			inst.FinalReport = "Task executed successfully (no text output returned)."
 		}
@@ -781,9 +900,9 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		return "", err
 	}
 
-	spec, _ := m.GetSpec(inst.Type)
-	childReg := m.buildScopedRegistry(spec.AllowedTools)
-	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(spec.MaxSteps, inst, SpawnOptions{
+	spec, _ := m.resolveSpec(inst.Type)
+	childReg := m.buildScopedRegistry(spec)
+	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(spec, spec.MaxSteps, inst, SpawnOptions{
 		Description:  inst.Description,
 		SubagentType: inst.Type,
 		ParentCallID: inst.ParentCallID,
@@ -885,6 +1004,18 @@ func (m *Manager) ListLiveInstances() []LiveInstance {
 	return out
 }
 
+// lastAssistantText 取 transcript 里最后一段非空助手正文。
+// 成功时它就是最终报告；失败/被停止时它是失败前的部分成果。
+func lastAssistantText(history []types.ModelMessage) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		msg := history[i]
+		if msg.Role == types.RoleAssistant && strings.TrimSpace(msg.Content.Text) != "" {
+			return msg.Content.Text
+		}
+	}
+	return ""
+}
+
 // firstLine 取首行作为列表的第二行摘要。
 func firstLine(text string) string {
 	text = strings.TrimSpace(text)
@@ -900,25 +1031,63 @@ func firstLine(text string) string {
 	return text
 }
 
-// buildScopedRegistry 根据白名单构建安全的子级工具集，默认剔除 Agent 工具避免无底深渊递归
-func (m *Manager) buildScopedRegistry(allowed []string) *tools.Registry {
+// blockedChildTools 是子代理永远拿不到的工具。
+//
+// 这些工具都以**父会话**为作用域读写共享状态，子代理拿到它们不是「多一个能力」，
+// 而是把父会话的状态改坏：
+//   - Agent：递归派生，实例表无界增长；
+//   - SendMessage / TaskOutput / TaskStop：实例表是进程级全局的，子代理能窥探甚至
+//     停止与它无关的兄弟实例；
+//   - EnterPlanMode / ExitPlanMode：子代理与父会话共享 SessionFromContext，
+//     会改掉父会话的计划状态（原版 Tool Pool 同样强制剔除 plan 工具）；
+//   - AskUserQuestion：以父会话身份弹窗并阻塞父轮；
+//   - TodoRead / TodoWrite：TodoStore 是进程级单例，子代理会覆盖父会话的待办。
+//
+// 黑名单优先于规格白名单：即使 md 里显式列出这些工具也不放行。
+var blockedChildTools = map[string]bool{
+	"Agent":           true,
+	"SendMessage":     true,
+	"TaskOutput":      true,
+	"TaskStop":        true,
+	"EnterPlanMode":   true,
+	"ExitPlanMode":    true,
+	"AskUserQuestion": true,
+	"TodoRead":        true,
+	"TodoWrite":       true,
+}
+
+// buildScopedRegistry 按规格构建子级工具集：
+// 黑名单永远剔除 → disallowedTools 剔除 → 非空白名单只保留名单内工具。
+func (m *Manager) buildScopedRegistry(spec SubagentSpec) *tools.Registry {
 	childReg := tools.NewRegistry()
 	if m.baseRegistry == nil {
 		return childReg
 	}
 
-	allowedMap := make(map[string]bool)
+	allowed := spec.AllowedTools
+	allowedMap := make(map[string]bool, len(allowed))
 	for _, a := range allowed {
-		allowedMap[a] = true
+		allowedMap[strings.ToLower(strings.TrimSpace(a))] = true
+	}
+	disallowedMap := make(map[string]bool, len(spec.DisallowedTools))
+	for _, d := range spec.DisallowedTools {
+		disallowedMap[strings.ToLower(strings.TrimSpace(d))] = true
+	}
+	// 声明了 skills 的规格需要 Skill 工具来按需装载其余技能；
+	// 白名单模式下不自动补上，`skills:` 就只在派生时生效、运行中不可用。
+	if len(spec.Skills) > 0 && len(allowed) > 0 {
+		allowedMap["skill"] = true
 	}
 
 	for _, meta := range m.baseRegistry.List() {
-		// 严防子 Agent 自我递归调用 Agent 工具导致资源耗尽
-		if meta.Name == "Agent" {
+		if blockedChildTools[meta.Name] {
 			continue
 		}
-		// 若指定白名单，仅放行名单内的工具
-		if len(allowed) > 0 && !allowedMap[meta.Name] {
+		name := strings.ToLower(meta.Name)
+		if disallowedMap[name] {
+			continue
+		}
+		if len(allowed) > 0 && !allowedMap[name] {
 			continue
 		}
 		if t, ok := m.baseRegistry.Get(meta.Name); ok {
@@ -926,6 +1095,37 @@ func (m *Manager) buildScopedRegistry(allowed []string) *tools.Registry {
 		}
 	}
 	return childReg
+}
+
+// permissionModeForSpec 把规格里的 permissionMode 收敛为合法档位。
+// 空串或未知值表示不覆盖，子代理完全继承父级档位。
+func permissionModeForSpec(spec SubagentSpec) permission.Mode {
+	raw := permission.Mode(strings.ToLower(strings.TrimSpace(spec.PermissionMode)))
+	switch raw {
+	case permission.ModeYolo, permission.ModeGuarded, permission.ModeBuild, permission.ModeEdit:
+		return raw
+	default:
+		return ""
+	}
+}
+
+// modeScopedChecker 在继承的父级 Checker 上叠加规格声明的档位。
+//
+// 权限层只做「收紧」：规格不能把父级的 guarded 放宽成 yolo，
+// 只能让子代理比父会话更保守（原版子代理权限规则的同一约束）。
+type modeScopedChecker struct {
+	base permission.Checker
+	mode permission.Mode
+}
+
+func (c modeScopedChecker) Check(ctx context.Context, req permission.Request) (permission.Decision, error) {
+	mode := c.mode
+	req.ModeOverride = &mode
+	return c.base.Check(ctx, req)
+}
+
+func (c modeScopedChecker) Remember(req permission.Request, d permission.Decision) {
+	c.base.Remember(req, d)
 }
 
 // generateAgentID 生成类似 agent_a1b2c3d4e5f67890 的唯一标识符

@@ -61,7 +61,12 @@ func (t *BashTool) Metadata() tools.ToolMetadata {
 			"properties": map[string]interface{}{
 				"command":     map[string]interface{}{"type": "string", "description": "要执行的 shell 命令行"},
 				"description": map[string]interface{}{"type": "string", "description": bashDescriptionFieldPrompt},
-				"timeout":     map[string]interface{}{"type": "integer", "description": "执行超时时间 (毫秒)，默认 60000"},
+				"timeout": map[string]interface{}{
+					"type": "integer",
+					// 文案里的上限与 Bash 实际策略保持一致（前台等待预算；后台提交后失效）。
+					"description": "Foreground wait budget in milliseconds, default 120000, max 600000 for a foreground command. " +
+						"Ignored once the command is committed to the background.",
+				},
 				"run_in_background": map[string]interface{}{
 					"type": "boolean",
 					"description": "Runs the command in the background: returns a task ID and an output file path immediately, " +
@@ -98,13 +103,31 @@ func (t *BashTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 		return task.StartupMessage(), nil
 	}
 
-	timeoutMs := input.Timeout
-	if timeoutMs <= 0 {
-		timeoutMs = 60000
+	// 前台等待固定时长的长 sleep 会占住整个 turn：等条件用后台 until 循环，
+	// 等已启动的命令用 run_in_background。后台命令不受此限制。
+	if t.Background != nil {
+		if err := checkForegroundSleep(input.Command); err != nil {
+			return "", err
+		}
 	}
+
+	timeoutMs := clampForegroundTimeout(input.Timeout)
 
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
+
+	// 前台输出也落盘：stdout/stderr 直接写文件，父进程不持有完整输出，
+	// 命令结束后只回读有界头部，完整内容永远可以通过文件路径取回。
+	// 这条路径自己管理 timeout：到点后可把仍在运行的进程移交给后台，
+	// 因此不能使用会自动杀进程的 exec.CommandContext。
+	// 宿主未注入 BackgroundManager 时退回内存缓冲（测试/无头路径），保持旧行为。
+	if t.Background != nil {
+		cmd := exec.Command("bash", "-c", input.Command)
+		if t.WorkDir != "" {
+			cmd.Dir = t.WorkDir
+		}
+		return t.runForeground(ctx, cmd, timeoutMs, input.Command, input.Description)
+	}
 
 	cmd := exec.CommandContext(execCtx, "bash", "-c", input.Command)
 	if t.WorkDir != "" {

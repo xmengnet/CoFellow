@@ -43,6 +43,7 @@ import {
   Shield,
   ShieldAlert,
   Square,
+  Terminal,
   Trash2,
   Users,
   X,
@@ -57,6 +58,7 @@ import { subscribeSessionEvents, type SessionStream } from '../../src/api/sse';
 import {
   messageText,
   type AttachmentMeta,
+  type BackgroundTask,
   type ContentImage,
   type MessageAttachment,
   type ModelsResponse,
@@ -95,6 +97,8 @@ import { buddyProjectIds, canonicalIds } from '../../src/chat/buddies';
 import { groupWorkParts } from '../../src/chat/work-groups';
 import { ReasoningRow, ToolSummaryRow, WorkGroup } from '../../src/chat/work-items';
 import { FileViewer, type FileViewerTab } from '../../src/chat/file-viewer';
+import { BackgroundTaskSheet } from '../../src/chat/background-task-sheet';
+import { runningBackgroundTaskCount } from '../../src/chat/background-tasks';
 import { localPathFromHref } from '../../src/chat/file-links';
 import { ImageViewer } from '../../src/chat/image-viewer';
 import { newestFirst } from '../../src/chat/list-order';
@@ -281,6 +285,11 @@ export default function ChatScreen() {
    */
   const [subagentItems, setSubagentItems] = useState<SubagentListItem[]>([]);
   const [subagentsLoading, setSubagentsLoading] = useState(false);
+  // 后台 bash 任务（run_in_background / 前台超时转后台）：胶囊与输出面板共用。
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTask[]>([]);
+  const [backgroundTaskSheetOpen, setBackgroundTaskSheetOpen] = useState(false);
+  // 打开面板那一刻决定直接看哪条任务；面板开着时轮询新增任务不能把用户踢回列表。
+  const [backgroundTaskInitialId, setBackgroundTaskInitialId] = useState('');
   const [draftPermissionMode, setDraftPermissionMode] = useState<string | null>(null);
   const [defaultPermissionMode, setDefaultPermissionMode] = useState('');
   // 计划模式是独立布尔开关（不是权限档位）；缺省跟随桌面配置（默认开启）。
@@ -1153,6 +1162,38 @@ export default function ChatScreen() {
     // 在依赖数组里读它会触发 TDZ（Cannot access 'rows' before initialization）。
   }, [client, id, isDraft, readOnly, running, snap?.session?.messages?.length]);
 
+  /**
+   * 后台 bash 任务走轮询而不是事件流：后台进程不产生 SessionEvent，
+   * 桌面也是直接读 BackgroundManager。轮次运行中同样要轮询——命令可能
+   * 刚被转后台，列表里得先出现，胶囊才有东西可点。
+   */
+  const refreshBackgroundTasks = useCallback(async () => {
+    if (!client || !id || isDraft) return;
+    try {
+      setBackgroundTasks(await client.listBackgroundTasks(id));
+    } catch {
+      // 旁路能力：拉不到保持上一次结果，不打断对话。
+    }
+  }, [client, id, isDraft]);
+
+  useEffect(() => {
+    if (!client || !id || isDraft || readOnly) {
+      setBackgroundTasks([]);
+      return;
+    }
+    void refreshBackgroundTasks();
+  }, [client, id, isDraft, readOnly, refreshBackgroundTasks, running]);
+
+  const backgroundRunningCount = runningBackgroundTaskCount(backgroundTasks);
+  useEffect(() => {
+    if (!client || !id || isDraft || readOnly) return;
+    // 没有运行中的轮次、也没有运行中的任务时停止轮询；任务结束后
+    // 上面那个 effect 会再拉一次，把最终状态与退出码落下来。
+    if (!running && backgroundRunningCount === 0) return;
+    const timer = setInterval(() => void refreshBackgroundTasks(), 2000);
+    return () => clearInterval(timer);
+  }, [client, id, isDraft, readOnly, running, backgroundRunningCount, refreshBackgroundTasks]);
+
   // 打开会话即标记已读：桌面端一直在本机读，手机/Web 需要显式 PATCH。
   useEffect(() => {
     // 只读详情不改未读态：子会话是附属记录，不该影响主任务列表的角标。
@@ -1956,6 +1997,7 @@ export default function ChatScreen() {
       statusTodos ||
       statusChanges ||
       statusSubagents ||
+      backgroundTasks.length ||
       queue?.items.length ||
       queue?.paused,
   );
@@ -2276,6 +2318,27 @@ export default function ChatScreen() {
                   </Text>
                 </ComposerStatusChip>
               ) : null}
+
+              {!readOnly && backgroundTasks.length ? (
+                <ComposerStatusChip
+                  label="后台任务"
+                  theme={theme}
+                  onPress={() => {
+                    // 只有一条任务时直接进详情：桌面上点胶囊也是直接看输出。
+                    setBackgroundTaskInitialId(
+                      backgroundTasks.length === 1 ? backgroundTasks[0].id : '',
+                    );
+                    setBackgroundTaskSheetOpen(true);
+                  }}
+                >
+                  <Terminal color={theme.textTertiary} size={13} />
+                  <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                    {backgroundRunningCount > 0
+                      ? `${backgroundRunningCount} 个后台任务运行中`
+                      : `后台任务 ${backgroundTasks.length}`}
+                  </Text>
+                </ComposerStatusChip>
+              ) : null}
             </ScrollView>
           ) : null}
 
@@ -2511,6 +2574,16 @@ export default function ChatScreen() {
         theme={theme}
         onClose={() => setModeSheetOpen(false)}
         onSelect={(key) => selectModeAction(key)}
+      />
+
+      <BackgroundTaskSheet
+        visible={backgroundTaskSheetOpen}
+        sessionId={id ?? ''}
+        tasks={backgroundTasks}
+        initialTaskId={backgroundTaskInitialId}
+        theme={theme}
+        onClose={() => setBackgroundTaskSheetOpen(false)}
+        onRefresh={() => void refreshBackgroundTasks()}
       />
 
       <InfoSheet

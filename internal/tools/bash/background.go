@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,18 +60,33 @@ type BackgroundTask struct {
 	OutputPath  string
 	StartedAt   time.Time
 	PID         int
+	// ToolCallID 是发起该命令的模型工具调用 ID（可为空）。
+	// 完成通知里带上 <tool-use-id>，客户端才能把失败提示挂回对应的工具卡。
+	ToolCallID string
+	// Owner 是后台命令的所有者（子智能体 ID）；主会话命令为空。
+	// owner 非空时任务受 1 小时上限约束，并在 owner 取消时被清理。
+	Owner string
 
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	finished   bool
-	canceled   bool
-	exitCode   int
-	waitErr    error
-	notified   bool
-	finishedAt time.Time
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	finished    bool
+	canceled    bool
+	outputLimit bool
+	exitCode    int
+	waitErr     error
+	notified    bool
+	finishedAt  time.Time
+	// ownerTimer 是 owner scope 的最长运行定时器；终态时停掉。
+	ownerTimer *time.Timer
 
 	done chan struct{}
 }
+
+// subagentBackgroundMaxRuntime 是子代理派生后台命令的默认最长运行时间。
+// 与原版 ZCode 的 subagent_child scope 一致：detached 只脱离前台 deadline
+// 与父轮次，不脱离 owner；否则一个卡死的后台命令会永久占着子代理。
+// 设为变量是为了测试能把等待缩到毫秒级。
+var subagentBackgroundMaxRuntime = time.Hour
 
 // BackgroundTaskSnapshot 是后台任务的只读快照（UI 状态胶囊用）。
 // 运行时字段都在 task.mu 下读取，避免 UI 直接触碰进程句柄。
@@ -123,9 +139,93 @@ func (m *BackgroundManager) Snapshot(sessionID string) []BackgroundTaskSnapshot 
 	return out
 }
 
+// SnapshotByID 返回指定任务的当前快照。
+func (m *BackgroundManager) SnapshotByID(id string) (BackgroundTaskSnapshot, bool) {
+	if m == nil || id == "" {
+		return BackgroundTaskSnapshot{}, false
+	}
+	m.mu.Lock()
+	task := m.tasks[id]
+	m.mu.Unlock()
+	if task == nil {
+		return BackgroundTaskSnapshot{}, false
+	}
+	task.mu.Lock()
+	snap := BackgroundTaskSnapshot{
+		ID:          task.ID,
+		Command:     task.Command,
+		Description: task.Description,
+		SessionID:   task.SessionID,
+		OutputPath:  task.OutputPath,
+		StartedAt:   task.StartedAt,
+		FinishedAt:  task.finishedAt,
+		Running:     !task.finished,
+		Canceled:    task.canceled,
+		ExitCode:    task.exitCode,
+	}
+	task.mu.Unlock()
+	return snap, true
+}
+
+// ReadOutput 读取一条任务输出文件的末尾至多 limit 字节。
+// truncated 表示前面还有内容被省略；任务不存在时返回错误。
+func (m *BackgroundManager) ReadOutput(id string, limit int64) (text string, truncated bool, err error) {
+	snap, ok := m.SnapshotByID(id)
+	if !ok {
+		return "", false, fmt.Errorf("background task %q not found", id)
+	}
+	if snap.OutputPath == "" {
+		return "", false, fmt.Errorf("background task %q has no output file", id)
+	}
+	text, _, truncated, err = ReadOutputTail(snap.OutputPath, limit)
+	return text, truncated, err
+}
+
 // NewBackgroundManager 创建后台任务管理器；dir 是所有输出文件的根目录。
 func NewBackgroundManager(dir string) *BackgroundManager {
-	return &BackgroundManager{dir: dir, tasks: make(map[string]*BackgroundTask)}
+	m := &BackgroundManager{dir: dir, tasks: make(map[string]*BackgroundTask)}
+	m.cleanupStaleOutputs()
+	return m
+}
+
+// outputFileRetention 是无人引用的输出文件最长保留时间。
+// 任务表只在内存里，进程重启后旧 .log 全部无人引用；没有这条清理，
+// 每次前后台执行都会在后台目录里留一份日志，长期运行会持续吃盘。
+const outputFileRetention = 7 * 24 * time.Hour
+
+// cleanupStaleOutputs 删除超过保留期、且不被当前任务引用的 .log 文件。
+// 清理失败静默忽略：文件可能是别的进程正在写的，不能因此阻断启动。
+func (m *BackgroundManager) cleanupStaleOutputs() {
+	if m == nil || m.dir == "" {
+		return
+	}
+	cutoff := time.Now().Add(-outputFileRetention)
+	_ = filepath.WalkDir(m.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".log") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			return nil
+		}
+		if m.outputInUse(path) {
+			return nil
+		}
+		_ = os.Remove(path)
+		return nil
+	})
+}
+
+// outputInUse 报告文件是否仍被某个任务持有（运行中或等待通知）。
+func (m *BackgroundManager) outputInUse(path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, task := range m.tasks {
+		if task.OutputPath == path {
+			return true
+		}
+	}
+	return false
 }
 
 // Start 启动一条后台命令，并立即返回任务句柄。
@@ -159,19 +259,13 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 	if workspace == "" {
 		workspace = workDir
 	}
-	id, err := newBackgroundID()
+	id, err := newTaskID("bg")
 	if err != nil {
 		return nil, err
 	}
-
-	taskDir := filepath.Join(m.dir, safeTaskSegment(sessionID))
-	if err := os.MkdirAll(taskDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create background output dir: %w", err)
-	}
-	outputPath := filepath.Join(taskDir, id+".log")
-	f, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	outputPath, f, err := m.createOutputFile(sessionID, id)
 	if err != nil {
-		return nil, fmt.Errorf("create background output file: %w", err)
+		return nil, err
 	}
 
 	cmd := exec.Command("bash", "-c", command)
@@ -182,6 +276,7 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 
 	if err := cmd.Start(); err != nil {
 		_ = f.Close()
+		_ = os.Remove(outputPath)
 		return nil, fmt.Errorf("start background command: %w", err)
 	}
 	// 子进程已拿到自己的 fd，父进程这份可以立刻关闭，避免长跑任务泄漏句柄。
@@ -196,6 +291,8 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 		OutputPath:  outputPath,
 		StartedAt:   time.Now(),
 		PID:         cmd.Process.Pid,
+		ToolCallID:  tools.CallIDFromContext(ctx),
+		Owner:       tools.TaskOwnerFromContext(ctx),
 		cmd:         cmd,
 		done:        make(chan struct{}),
 	}
@@ -204,10 +301,16 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 	if m.closed {
 		m.mu.Unlock()
 		killBackgroundProcess(cmd)
+		_ = os.Remove(outputPath)
 		return nil, fmt.Errorf("background execution is shutting down")
 	}
 	m.tasks[id] = task
 	m.mu.Unlock()
+
+	// 输出文件软上限：超过 5GB 终止整棵进程树，并把终态通知照常送回模型。
+	// 前后台共用同一个 watchdog，避免长跑命令把磁盘写满。
+	m.watchOutputLimit(task)
+	m.scheduleOwnerLimit(task)
 
 	bgLog.Info("tool.bash.process.started", "Background command started", logging.Fields{
 		SessionID:  sessionID,
@@ -223,16 +326,144 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 		task.wait()
 		// 退出后唤醒父会话：被取消的任务不通知（与子代理通知同一口径），
 		// 其余情况由 Service 判断会话空闲后起合成轮次取走通知。
-		if !task.wasCanceled() && task.SessionID != "" {
-			m.mu.Lock()
-			wake := m.onTaskFinished
-			m.mu.Unlock()
-			if wake != nil {
-				wake(task.SessionID)
-			}
-		}
+		m.notifyFinished(task)
 	}()
 	return task, nil
+}
+
+// AdoptOptions 描述一次「前台进程移交后台」。
+type AdoptOptions struct {
+	ID          string
+	Cmd         *exec.Cmd
+	OutputPath  string
+	Command     string
+	Description string
+	WorkDir     string
+	StartedAt   time.Time
+	Wait        <-chan error
+}
+
+// Adopt 接管一个已经在运行的前台进程，登记为后台任务。
+//
+// 不重开输出文件、不重启进程：只移交所有权。后续终态结算、5GB watchdog、
+// 完成通知与空闲唤醒与显式后台任务完全一致。
+func (m *BackgroundManager) Adopt(ctx context.Context, opts AdoptOptions) (*BackgroundTask, error) {
+	if m == nil || opts.Cmd == nil || opts.Cmd.Process == nil {
+		return nil, fmt.Errorf("background execution is not available")
+	}
+	if opts.Wait == nil {
+		return nil, fmt.Errorf("background execution requires a wait channel")
+	}
+	if strings.TrimSpace(opts.ID) == "" {
+		return nil, fmt.Errorf("background task id cannot be empty")
+	}
+	workspace := tools.WorkspaceFromContext(ctx)
+	if workspace == "" {
+		workspace = opts.WorkDir
+	}
+
+	task := &BackgroundTask{
+		ID:          opts.ID,
+		Command:     opts.Command,
+		Description: strings.TrimSpace(opts.Description),
+		SessionID:   tools.SessionFromContext(ctx),
+		Workspace:   workspace,
+		OutputPath:  opts.OutputPath,
+		StartedAt:   opts.StartedAt,
+		PID:         opts.Cmd.Process.Pid,
+		ToolCallID:  tools.CallIDFromContext(ctx),
+		Owner:       tools.TaskOwnerFromContext(ctx),
+		cmd:         opts.Cmd,
+		done:        make(chan struct{}),
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("background execution is shutting down")
+	}
+	m.pruneLocked()
+	m.tasks[task.ID] = task
+	m.mu.Unlock()
+
+	m.watchOutputLimit(task)
+	m.scheduleOwnerLimit(task)
+	go func() {
+		task.settle(<-opts.Wait)
+		m.notifyFinished(task)
+	}()
+	return task, nil
+}
+
+// scheduleOwnerLimit 为子代理派生的后台命令启动 1 小时上限。
+// 主会话命令 Owner 为空，不受此限制。
+func (m *BackgroundManager) scheduleOwnerLimit(task *BackgroundTask) {
+	if task.Owner == "" {
+		return
+	}
+	timer := time.AfterFunc(subagentBackgroundMaxRuntime, func() {
+		// Stop 对已结束任务返回错误；定时器与进程退出竞争时静默忽略。
+		_ = m.Stop(task.ID)
+	})
+	task.mu.Lock()
+	if task.finished {
+		task.mu.Unlock()
+		timer.Stop()
+		return
+	}
+	task.ownerTimer = timer
+	task.mu.Unlock()
+}
+
+// StopOwner 终止某个 owner（子智能体）派生的全部运行中后台命令，
+// 返回实际终止的数量。owner 为空时不做任何事。
+func (m *BackgroundManager) StopOwner(owner string) int {
+	if m == nil || owner == "" {
+		return 0
+	}
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.tasks))
+	for id, task := range m.tasks {
+		task.mu.Lock()
+		match := !task.finished && task.Owner == owner
+		task.mu.Unlock()
+		if match {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+
+	stopped := 0
+	for _, id := range ids {
+		if err := m.Stop(id); err == nil {
+			stopped++
+		}
+	}
+	return stopped
+}
+
+// watchOutputLimit 为一条任务启动输出文件大小 watchdog。
+func (m *BackgroundManager) watchOutputLimit(task *BackgroundTask) {
+	go watchOutputFile(task.OutputPath, task.cmd, task.done, outputCheckInterval, maxOutputFileBytes, func() {
+		task.mu.Lock()
+		if !task.finished {
+			task.outputLimit = true
+		}
+		task.mu.Unlock()
+	})
+}
+
+// notifyFinished 在任务结束后唤醒父会话；被取消的任务不通知。
+func (m *BackgroundManager) notifyFinished(task *BackgroundTask) {
+	if task == nil || task.wasCanceled() || task.SessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	wake := m.onTaskFinished
+	m.mu.Unlock()
+	if wake != nil {
+		wake(task.SessionID)
+	}
 }
 
 // wasCanceled 报告任务是否被用户取消（wait 结算后读取）。
@@ -244,7 +475,12 @@ func (t *BackgroundTask) wasCanceled() bool {
 
 // wait 在进程退出后结算状态；不等待后代进程，也不依赖调用方 ctx。
 func (t *BackgroundTask) wait() {
-	err := t.cmd.Wait()
+	t.settle(t.cmd.Wait())
+}
+
+// settle 使用已经拿到的 Wait 结果完成结算。前台超时转后台时，
+// Wait 由前台协程持有，这里只消费结果，不能再次调用 cmd.Wait。
+func (t *BackgroundTask) settle(err error) {
 	code := -1
 	if t.cmd.ProcessState != nil {
 		code = t.cmd.ProcessState.ExitCode()
@@ -255,7 +491,13 @@ func (t *BackgroundTask) wait() {
 	t.exitCode = code
 	t.waitErr = err
 	canceled := t.canceled
+	outputLimit := t.outputLimit
+	ownerTimer := t.ownerTimer
+	t.ownerTimer = nil
 	t.mu.Unlock()
+	if ownerTimer != nil {
+		ownerTimer.Stop()
+	}
 
 	status := "completed"
 	if canceled {
@@ -268,8 +510,9 @@ func (t *BackgroundTask) wait() {
 		Status:    status,
 		Duration:  time.Since(t.StartedAt),
 		Context: map[string]any{
-			"pid":      t.PID,
-			"exitCode": code,
+			"pid":         t.PID,
+			"exitCode":    code,
+			"outputLimit": outputLimit,
 		},
 	})
 	close(t.done)
@@ -286,10 +529,18 @@ func (t *BackgroundTask) StartupMessage() string {
 	)
 }
 
+// BackgroundedMessage 是前台超时转后台后模型看到的即时结果。
+func (t *BackgroundTask) BackgroundedMessage(timeoutMs int) string {
+	return fmt.Sprintf(
+		"Command exceeded its %dms foreground timeout and is now running in background (ID: %s).\nOutput is being written to %s; use Read to inspect it while the command runs. You will be notified when it completes.",
+		timeoutMs, t.ID, t.OutputPath,
+	)
+}
+
 // Summary 是一条给模型看的短摘要，不含 stdout/stderr 正文。
 func (t *BackgroundTask) Summary() string {
 	t.mu.Lock()
-	finished, canceled, code, err := t.finished, t.canceled, t.exitCode, t.waitErr
+	finished, canceled, outputLimit, code, err := t.finished, t.canceled, t.outputLimit, t.exitCode, t.waitErr
 	t.mu.Unlock()
 
 	label := t.Description
@@ -300,6 +551,8 @@ func (t *BackgroundTask) Summary() string {
 	switch {
 	case canceled:
 		return fmt.Sprintf("Background command %q was cancelled", label)
+	case outputLimit:
+		return fmt.Sprintf("Background command %q failed: output file exceeded 5GB", label)
 	case !finished:
 		return fmt.Sprintf("Background command %q is still running", label)
 	case code == 0 && err == nil:
@@ -350,12 +603,17 @@ func (m *BackgroundManager) DrainBackgroundNotifications(sessionID, workspace st
 		} else if task.waitErr != nil || task.exitCode != 0 {
 			status = "failed"
 		}
+		// tool-use-id 可省略：让客户端把完成/失败提示挂回发起它的工具卡。
+		toolUse := ""
+		if task.ToolCallID != "" {
+			toolUse = fmt.Sprintf("\n<tool-use-id>%s</tool-use-id>", task.ToolCallID)
+		}
 		notes = append(notes, fmt.Sprintf(`<task-notification>
-<task-id>%s</task-id>
+<task-id>%s</task-id>%s
 <status>%s</status>
 <summary>%s</summary>
 <output-file>%s</output-file>
-</task-notification>`, task.ID, status, task.Summary(), task.OutputPath))
+</task-notification>`, task.ID, toolUse, status, task.Summary(), task.OutputPath))
 	}
 	return notes
 }
@@ -458,15 +716,36 @@ func (m *BackgroundManager) pruneLocked() {
 	}
 	if oldest != nil {
 		delete(m.tasks, oldest.ID)
+		// 任务记录被淘汰后文件就再也不会被引用：随记录一起删除，
+		// 否则 100 条之后的每次执行都在盘上留一份永久日志。
+		if oldest.OutputPath != "" {
+			_ = os.Remove(oldest.OutputPath)
+		}
 	}
 }
 
-func newBackgroundID() (string, error) {
+// createOutputFile 在会话目录下创建一份新的输出文件。
+// 前后台命令共用同一布局：<root>/<session>/<id>.log，便于按会话清理与排查。
+func (m *BackgroundManager) createOutputFile(sessionID, id string) (string, *os.File, error) {
+	taskDir := filepath.Join(m.dir, safeTaskSegment(sessionID))
+	if err := os.MkdirAll(taskDir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create background output dir: %w", err)
+	}
+	path := filepath.Join(taskDir, id+".log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|outputNoFollowFlag, 0o600)
+	if err != nil {
+		return "", nil, fmt.Errorf("create background output file: %w", err)
+	}
+	return path, f, nil
+}
+
+// newTaskID 生成前后台共用的任务/输出文件 ID。
+func newTaskID(prefix string) (string, error) {
 	var buf [4]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		return "", fmt.Errorf("generate background task id: %w", err)
+		return "", fmt.Errorf("generate %s task id: %w", prefix, err)
 	}
-	return fmt.Sprintf("bg_%d_%s", time.Now().UnixNano(), hex.EncodeToString(buf[:])), nil
+	return fmt.Sprintf("%s_%d_%s", prefix, time.Now().UnixNano(), hex.EncodeToString(buf[:])), nil
 }
 
 func safeTaskSegment(sessionID string) string {

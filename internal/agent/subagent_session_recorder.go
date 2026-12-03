@@ -117,12 +117,19 @@ func (r *subagentSessionRecorder) Finish(sessionID string, status subagent.Subag
 	}
 
 	sess.Messages = messages
-	// 失败时把错误追加成一条可见的说明：否则用户点进去只看到「对话戛然而止」，
-	// 不知道是超时、被停止还是真的跑完了。
-	if status == subagent.StatusFailed && strings.TrimSpace(errText) != "" {
+	// 终态随子会话落盘：进程重启后列表仍能显示 failed/killed，
+	// 而不是把所有历史子代理都当成 completed。
+	sess.SubagentStatus = string(status)
+	// 失败/被停止时把原因追加成一条可见的说明：否则用户点进去只看到
+	// 「对话戛然而止」，不知道是超时、被停止还是真的跑完了。
+	if (status == subagent.StatusFailed || status == subagent.StatusKilled) && strings.TrimSpace(errText) != "" {
+		label := "子智能体执行失败："
+		if status == subagent.StatusKilled {
+			label = "子智能体已被停止："
+		}
 		sess.Messages = append(sess.Messages, types.ModelMessage{
 			Role:    types.RoleAssistant,
-			Content: types.NewTextContent("子智能体执行失败：" + strings.TrimSpace(errText)),
+			Content: types.NewTextContent(label + strings.TrimSpace(errText)),
 		})
 	}
 	return r.store.SaveSession(sess)

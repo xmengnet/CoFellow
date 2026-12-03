@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -107,7 +106,8 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 		return nil, fmt.Errorf("返回内容里没有模型条目")
 	}
 
-	sort.SliceStable(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	// 保留供应商返回的顺序：设置页「获取模型列表」按远端顺序对齐，
+	// 这里再按 ID 排序会让用户看到的顺序与上游不一致。
 	return models, nil
 }
 

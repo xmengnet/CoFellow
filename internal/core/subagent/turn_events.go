@@ -215,8 +215,12 @@ func (s *subagentTurnSink) emit(ev SubagentEvent) {
 	case EventFinished:
 		kind = types.EventTurnFinished
 		status := "completed"
-		if ev.Status == StatusFailed {
+		switch ev.Status {
+		case StatusFailed:
 			status = "error"
+		case StatusKilled:
+			// 被显式停止不是「跑挂了」：子会话详情按取消收尾，不显示成红色错误。
+			status = "cancelled"
 		}
 		payload = types.TurnFinishedPayload{
 			Status:     status,

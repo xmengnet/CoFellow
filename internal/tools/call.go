@@ -82,6 +82,32 @@ func SessionFromContext(ctx context.Context) string {
 	return ""
 }
 
+// taskOwnerKey 标记这轮工具执行的后台任务所有者（当前是子智能体 ID）。
+//
+// 后台命令脱离前台 deadline 与父轮次取消，但**不脱离 owner 生命周期**：
+// 子代理被取消时，它派生的后台 bash 必须一起收掉，否则用户点了停止，
+// 进程还在后台跑并继续写日志。归属同样由执行者通过 ctx 注入，模型无法伪造。
+type taskOwnerKey struct{}
+
+// ContextWithTaskOwner 把当前执行者设为后台任务所有者。
+func ContextWithTaskOwner(ctx context.Context, owner string) context.Context {
+	if owner == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, taskOwnerKey{}, owner)
+}
+
+// TaskOwnerFromContext 读取后台任务所有者；主会话/无头路径返回空串。
+func TaskOwnerFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if owner, ok := ctx.Value(taskOwnerKey{}).(string); ok {
+		return owner
+	}
+	return ""
+}
+
 type automationIDKey struct{}
 
 // ContextWithAutomationID 标记当前执行轮是由哪个定时任务派发的。

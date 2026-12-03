@@ -140,6 +140,18 @@ func (app *ChatApp) renderPartOnRail(c *ui.Context, m *ChatMessageItem, p Messag
 	})
 }
 
+// workBody 把展开正文挂在过程行下方，并用左侧 2px 导线连回父级。
+//
+// 改造前终端块与差异块是一张独立浮卡：卡片左边与上面的过程行没有任何
+// 视觉连接，看起来像凭空插进来的一段内容。导线与思考正文同色（FillSecondary，
+// 深色下约 10% 白），比 BorderSecondary 更可靠地可见。
+func workBody(c *ui.Context, tk *theme.Tokens, body func()) {
+	ui.Row(c).Gap(12).Padding(2, 0, 4, 6).AlignItems(ui.Stretch).Children(func() {
+		ui.Box(c).Width(2).Shrink(0).AlignSelf(ui.Stretch).Background(tk.FillSecondary)
+		ui.Column(c).Grow(1).MinWidth(0).Children(body)
+	})
+}
+
 // collapsiblePanel 复刻 mygo CollapsibleBase.Panel 的裁高展开。
 //
 // 不能直接用 ui.CollapsibleBase：它不导出 Panel 与 Progress，而过程行

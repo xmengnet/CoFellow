@@ -93,6 +93,9 @@ type Request struct {
 	Meta     tools.ToolMetadata
 	// PlanMode 允许调用方覆盖 Service 上的 Plan 状态（测试/子代理使用）。
 	PlanMode bool
+	// ModeOverride 允许调用方按规格收紧本轮档位（子代理 permissionMode）。
+	// 只能更严格：Check 会取它与当前生效档位中更严的一个，不能用来放宽。
+	ModeOverride *Mode
 	// SessionID 是本次调用所属的会话。
 	//
 	// 会话级授权（「本会话始终允许」与方案批准的 allowed_prompts）必须按它隔离：
@@ -263,6 +266,8 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 	allowRule, allowOK := matchRule(s.allow, req)
 	s.mu.RUnlock()
 
+	mode = stricterMode(mode, req.ModeOverride)
+
 	// 按会话优先：有身份时看该会话自己的计划状态，避免 A 的计划模式拦住 B。
 	planMode := req.PlanMode
 	if !planMode {
@@ -357,6 +362,35 @@ func (s *Service) Check(ctx context.Context, req Request) (Decision, error) {
 
 	default:
 		return Decision{Kind: Deny, Reason: "unknown permission mode; denied by default"}, nil
+	}
+}
+
+// stricterMode 返回 base 与 override 中更严格的一个；override 为空时原样返回 base。
+//
+// 严格程度：yolo < edit < build < guarded。guarded 连文件修改都要确认，
+// build 对所有非只读调用都要确认，edit 静默放行文件修改，yolo 全部放行。
+func stricterMode(base Mode, override *Mode) Mode {
+	if override == nil || *override == "" {
+		return base
+	}
+	if modeStrictness(*override) > modeStrictness(base) {
+		return ParseMode(string(*override))
+	}
+	return base
+}
+
+func modeStrictness(m Mode) int {
+	switch ParseMode(string(m)) {
+	case ModeYolo:
+		return 0
+	case ModeEdit:
+		return 1
+	case ModeBuild:
+		return 2
+	case ModeGuarded:
+		return 3
+	default:
+		return 3
 	}
 }
 

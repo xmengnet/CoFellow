@@ -470,6 +470,12 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 
 	// 4.7 子智能体架构 (4)
 	subagentMgr = subagent.NewManager(reg, modelClient)
+	// 子代理派生的后台 bash 由它自己持有：取消子代理时要按 owner 收掉，
+	// 否则「停止」只停了轮次，进程还在后台跑（原版 subagent_child scope）。
+	subagentMgr.SetBackgroundManager(bgManager)
+	// 规格里的 `skills:` 由 Manager 在派生时预加载技能正文；不注入注册表，
+	// 该字段就是一条被静默忽略的配置。技能热重扫后会在 reloadSkillsNow 里同步。
+	subagentMgr.SetSkillRegistry(skillReg)
 	subagentMgr.SetAlwaysBackground(cfg.Behavior.IsAgentAlwaysBackground())
 	// 用户级默认指令同样适用于子智能体（对齐原版子智能体上下文）。
 	subagentMgr.SetUserInstructions(userInstructionsContent())
@@ -491,14 +497,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
 	// TaskOutput / TaskStop：父 Agent 不阻塞地读取进度、停止跑偏的后台子代理。
-	_ = reg.Register(subagent.NewTaskOutputTool(subagentMgr))
+	_ = reg.Register(subagent.NewTaskOutputTool(subagentMgr, bgManager))
 	// TaskStop / TaskOutput 需要与主循环共用通知源：后台命令与后台子代理
 	// 的完成通知在下一个模型步前一起被取走。
 	backgroundNotifier := loop.BackgroundTaskNotifier(bgManager)
 	if subagentMgr != nil {
 		backgroundNotifier = compositeBackgroundNotifier{bgManager, subagentMgr}
 	}
-	_ = reg.Register(subagent.NewTaskStopTool(subagentMgr))
+	_ = reg.Register(subagent.NewTaskStopTool(subagentMgr, bgManager))
 
 	// 4.8 自动化调度与闲时计算 (7)
 	//
@@ -1003,6 +1009,9 @@ func (r *Runtime) reloadSkillsNow() {
 	r.setSkillRegistry(skillReg)
 	if r.skillTool != nil {
 		r.skillTool.SetRegistry(skillReg)
+	}
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetSkillRegistry(skillReg)
 	}
 	skillsPrompt := skillReg.FormatSkillsPrompt()
 	if r.TurnLoop != nil {

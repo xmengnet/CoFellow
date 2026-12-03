@@ -23,7 +23,7 @@ const (
 	EventToolStart SubagentEventKind = "tool_start"
 	// EventToolEnd 子代理的一个工具执行完成。
 	EventToolEnd SubagentEventKind = "tool_end"
-	// EventFinished 实例结算（completed / failed）。
+	// EventFinished 实例结算（completed / failed / killed）。
 	EventFinished SubagentEventKind = "finished"
 )
 

@@ -137,6 +137,11 @@ func ParseSubagentMarkdown(content, filePath, scope string) (*SubagentSpec, erro
 		PermissionMode:  fm.PermissionMode,
 	}
 
+	// background 是「该角色一律后台」的角色级设置；nil 表示未声明，保持前台默认。
+	if fm.Background != nil {
+		spec.Background = *fm.Background
+	}
+
 	return spec, nil
 }
 
@@ -151,6 +156,11 @@ func SerializeSubagentMarkdown(spec SubagentSpec) ([]byte, error) {
 		Skills:          spec.Skills,
 		PermissionMode:  spec.PermissionMode,
 		InjectAgentsMd:  spec.InjectAgentsMd,
+	}
+
+	if spec.Background {
+		background := true
+		fm.Background = &background
 	}
 
 	if spec.MaxSteps > 0 {

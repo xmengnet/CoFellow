@@ -5,8 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"zcode-go/internal/tools"
+	"zcode-go/internal/tools/bash"
 )
+
+// taskOutputTailBytes 是 TaskOutput 读取后台 bash 输出文件的尾部上限。
+// 与面板一致取 8 KiB：看一眼最近发生了什么，完整内容用 Read 打开文件。
+const taskOutputTailBytes = 8 * 1024
 
 // 本文件提供 parity spec §10.2 的 TaskOutput / TaskStop：
 //
@@ -14,14 +20,16 @@ import (
 // 单独停掉某个跑偏的子代理（只能停整轮）。两者都只操作 Manager 的实例表，
 // 不阻塞等待——TaskOutput 是「看一眼现在到哪了」，不是「等它结束」。
 
-// TaskOutputTool 读取子智能体的当前状态与最近输出（不阻塞）。
+// TaskOutputTool 读取子智能体或后台 bash 任务的当前状态与最近输出（不阻塞）。
 type TaskOutputTool struct {
 	manager *Manager
+	// bg 为 nil 时只支持子智能体（无头/未装配后台执行的宿主）。
+	bg *bash.BackgroundManager
 }
 
 // NewTaskOutputTool 创建 TaskOutput 工具。
-func NewTaskOutputTool(manager *Manager) *TaskOutputTool {
-	return &TaskOutputTool{manager: manager}
+func NewTaskOutputTool(manager *Manager, bg *bash.BackgroundManager) *TaskOutputTool {
+	return &TaskOutputTool{manager: manager, bg: bg}
 }
 
 // Metadata 声明只读：读实例快照没有副作用，可以和别的只读调用并发。
@@ -31,7 +39,7 @@ func (t *TaskOutputTool) Metadata() tools.ToolMetadata {
 		Category:     "多智能体",
 		DisplayTitle: "TaskOutput",
 		Icon:         "file-text",
-		Description:  "查看子智能体或后台任务的当前状态、步数与最近输出（不阻塞等待）。用 agent_id 指定目标；省略时列出全部实例。",
+		Description:  "查看子智能体或后台 bash 任务的当前状态与最近输出（不阻塞等待）。用 agent_id 或 task_id 指定目标；都省略时列出全部实例。",
 		ReadOnly:     true,
 		Parameters: map[string]interface{}{
 			"type": "object",
@@ -40,20 +48,29 @@ func (t *TaskOutputTool) Metadata() tools.ToolMetadata {
 					"type":        "string",
 					"description": "目标子智能体 ID（如 agent_xxxx）。省略则列出全部实例摘要。",
 				},
+				"task_id": map[string]interface{}{
+					"type":        "string",
+					"description": "后台 bash 任务 ID（如 bg_xxxx / fg_xxxx，来自 Bash 的启动或转后台结果）。",
+				},
 			},
 		},
 	}
 }
 
 // Execute 读取快照并格式化。
-func (t *TaskOutputTool) Execute(_ context.Context, rawInput json.RawMessage) (string, error) {
+func (t *TaskOutputTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
 	var input struct {
 		AgentID string `json:"agent_id"`
+		TaskID  string `json:"task_id"`
 	}
 	if len(rawInput) > 0 {
 		if err := json.Unmarshal(rawInput, &input); err != nil {
 			return "", fmt.Errorf("invalid TaskOutput input: %w", err)
 		}
+	}
+
+	if id := strings.TrimSpace(input.TaskID); id != "" {
+		return t.formatBackgroundTask(id)
 	}
 
 	if id := strings.TrimSpace(input.AgentID); id != "" {
@@ -65,17 +82,102 @@ func (t *TaskOutputTool) Execute(_ context.Context, rawInput json.RawMessage) (s
 	}
 
 	list := t.manager.List()
-	if len(list) == 0 {
-		return "No subagent instances.", nil
+	bgTasks := t.backgroundTasks(ctx)
+	if len(list) == 0 && len(bgTasks) == 0 {
+		return "No subagent instances or background tasks.", nil
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Subagent instances (%d):\n", len(list)))
-	for _, inst := range list {
-		snap := inst.Snapshot()
-		sb.WriteString(fmt.Sprintf("- [%s] %s | %s | steps %d | %s\n",
-			snap.ID, snap.Type, snap.Status, snap.Steps, snap.Description))
+	if len(list) > 0 {
+		sb.WriteString(fmt.Sprintf("Subagent instances (%d):\n", len(list)))
+		for _, inst := range list {
+			snap := inst.Snapshot()
+			sb.WriteString(fmt.Sprintf("- [%s] %s | %s | steps %d | %s\n",
+				snap.ID, snap.Type, snap.Status, snap.Steps, snap.Description))
+		}
+	}
+	if len(bgTasks) > 0 {
+		sb.WriteString(fmt.Sprintf("Background bash tasks (%d):\n", len(bgTasks)))
+		for _, snap := range bgTasks {
+			sb.WriteString(fmt.Sprintf("- [%s] %s | %s\n",
+				snap.ID, backgroundTaskStatus(snap), truncateTaskLabel(snap.Command)))
+		}
 	}
 	return sb.String(), nil
+}
+
+// formatBackgroundTask 渲染一条后台 bash 任务：状态、命令与输出尾部。
+func (t *TaskOutputTool) formatBackgroundTask(id string) (string, error) {
+	if t.bg == nil {
+		return "", fmt.Errorf("background tasks are not available")
+	}
+	snap, ok := t.bg.SnapshotByID(id)
+	if !ok {
+		return "", fmt.Errorf("background task %q not found", id)
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Background task [%s]\n", snap.ID))
+	sb.WriteString(fmt.Sprintf("Command: %s\n", snap.Command))
+	if snap.Description != "" {
+		sb.WriteString(fmt.Sprintf("Description: %s\n", snap.Description))
+	}
+	sb.WriteString(fmt.Sprintf("Status: %s\n", backgroundTaskStatus(snap)))
+	if !snap.Running && !snap.FinishedAt.IsZero() {
+		sb.WriteString(fmt.Sprintf("Duration: %s\n", snap.FinishedAt.Sub(snap.StartedAt).Round(time.Second)))
+	}
+	sb.WriteString(fmt.Sprintf("Output file: %s\n", snap.OutputPath))
+
+	output, truncated, err := t.bg.ReadOutput(id, taskOutputTailBytes)
+	if err != nil {
+		sb.WriteString(fmt.Sprintf("\n=== Output unavailable ===\n%v\n", err))
+		return sb.String(), nil
+	}
+	if strings.TrimSpace(output) == "" {
+		sb.WriteString("\n=== Output ===\n(no output yet)\n")
+		return sb.String(), nil
+	}
+	header := "=== Output (tail) ==="
+	if truncated {
+		header = fmt.Sprintf("=== Output (last %d bytes; earlier output omitted) ===", taskOutputTailBytes)
+	}
+	sb.WriteString("\n" + header + "\n")
+	sb.WriteString(output)
+	if !strings.HasSuffix(output, "\n") {
+		sb.WriteString("\n")
+	}
+	return sb.String(), nil
+}
+
+// backgroundTasks 列出当前会话的后台 bash 任务（列表模式用）。
+func (t *TaskOutputTool) backgroundTasks(ctx context.Context) []bash.BackgroundTaskSnapshot {
+	if t.bg == nil {
+		return nil
+	}
+	return t.bg.Snapshot(tools.SessionFromContext(ctx))
+}
+
+// backgroundTaskStatus 把快照折成模型可读的状态词。
+func backgroundTaskStatus(snap bash.BackgroundTaskSnapshot) string {
+	switch {
+	case snap.Running:
+		return "running"
+	case snap.Canceled:
+		return "cancelled"
+	case snap.ExitCode != 0:
+		return fmt.Sprintf("failed (exit code %d)", snap.ExitCode)
+	default:
+		return "completed"
+	}
+}
+
+// truncateTaskLabel 截短命令，避免列表行过长。
+func truncateTaskLabel(command string) string {
+	const max = 120
+	runes := []rune(command)
+	if len(runes) <= max {
+		return command
+	}
+	return string(runes[:max]) + "…"
 }
 
 // formatSnapshot 把实例快照渲染成模型可读的文本。
@@ -111,14 +213,15 @@ func formatSnapshot(snap InstanceSnapshot) string {
 	return sb.String()
 }
 
-// TaskStopTool 取消一个正在运行的子智能体。
+// TaskStopTool 取消一个正在运行的子智能体或后台 bash 任务。
 type TaskStopTool struct {
 	manager *Manager
+	bg      *bash.BackgroundManager
 }
 
 // NewTaskStopTool 创建 TaskStop 工具。
-func NewTaskStopTool(manager *Manager) *TaskStopTool {
-	return &TaskStopTool{manager: manager}
+func NewTaskStopTool(manager *Manager, bg *bash.BackgroundManager) *TaskStopTool {
+	return &TaskStopTool{manager: manager, bg: bg}
 }
 
 // Metadata 声明非只读：它改变实例状态，必须与其它写操作串行。
@@ -128,7 +231,7 @@ func (t *TaskStopTool) Metadata() tools.ToolMetadata {
 		Category:     "多智能体",
 		DisplayTitle: "TaskStop",
 		Icon:         "circle-stop",
-		Description:  "停止指定的子智能体（取消其执行 ctx，状态置为 failed，原因 stopped by user）。仅对运行中的实例有效。",
+		Description:  "停止指定的子智能体（agent_id，状态置为 killed，原因 stopped by user）或后台 bash 任务（task_id）。仅对运行中的实例有效。",
 		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
@@ -137,23 +240,30 @@ func (t *TaskStopTool) Metadata() tools.ToolMetadata {
 					"type":        "string",
 					"description": "要停止的子智能体 ID",
 				},
+				"task_id": map[string]interface{}{
+					"type":        "string",
+					"description": "要停止的后台 bash 任务 ID（如 bg_xxxx / fg_xxxx）",
+				},
 			},
-			"required": []string{"agent_id"},
 		},
 	}
 }
 
-// Execute 取消实例并把状态写为 failed。
+// Execute 取消实例并把状态写为 killed；task_id 指向后台 bash 任务时终止其进程树。
 func (t *TaskStopTool) Execute(_ context.Context, rawInput json.RawMessage) (string, error) {
 	var input struct {
 		AgentID string `json:"agent_id"`
+		TaskID  string `json:"task_id"`
 	}
 	if err := json.Unmarshal(rawInput, &input); err != nil {
 		return "", fmt.Errorf("invalid TaskStop input: %w", err)
 	}
+	if taskID := strings.TrimSpace(input.TaskID); taskID != "" {
+		return t.stopBackgroundTask(taskID)
+	}
 	id := strings.TrimSpace(input.AgentID)
 	if id == "" {
-		return "", fmt.Errorf("'agent_id' cannot be empty")
+		return "", fmt.Errorf("'agent_id' or 'task_id' is required")
 	}
 
 	inst, ok := t.manager.Get(id)
@@ -167,20 +277,38 @@ func (t *TaskStopTool) Execute(_ context.Context, rawInput json.RawMessage) (str
 	}
 
 	// 先取消 ctx，再写状态：状态是终态标记，必须与已发生的取消一致。
-	// 真正的状态收敛由 runInstance 在循环退出后完成；这里先写成 failed，
+	// 真正的状态收敛由 runInstance 在循环退出后完成；这里先写成 killed，
 	// 是为了让同一轮里的 TaskOutput 立刻读到「已停止」而不是还停在 running。
 	inst.markStopped("stopped by user")
 	return fmt.Sprintf("Subagent [%s] stopped by user.", id), nil
+}
+
+// stopBackgroundTask 终止一条后台 bash 任务；已结束的任务按幂等处理。
+func (t *TaskStopTool) stopBackgroundTask(id string) (string, error) {
+	if t.bg == nil {
+		return "", fmt.Errorf("background tasks are not available")
+	}
+	snap, ok := t.bg.SnapshotByID(id)
+	if !ok {
+		return "", fmt.Errorf("background task %q not found", id)
+	}
+	if !snap.Running {
+		return fmt.Sprintf("Background task [%s] is not running (%s); nothing to stop.", id, backgroundTaskStatus(snap)), nil
+	}
+	if err := t.bg.Stop(id); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Background task [%s] stopped.", id), nil
 }
 
 // markStopped 标记实例被用户停止。
 func (inst *SubagentInstance) markStopped(reason string) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	if inst.Status == StatusCompleted || inst.Status == StatusFailed {
+	if inst.Status == StatusCompleted || inst.Status == StatusFailed || inst.Status == StatusKilled {
 		return
 	}
-	inst.Status = StatusFailed
+	inst.Status = StatusKilled
 	if inst.Error == "" {
 		inst.Error = reason
 	}

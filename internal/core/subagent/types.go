@@ -23,6 +23,10 @@ const (
 	StatusRunning   SubagentStatus = "running"
 	StatusCompleted SubagentStatus = "completed"
 	StatusFailed    SubagentStatus = "failed"
+	// StatusKilled 是「被显式停止」的终态（用户 TaskStop、停止本轮级联取消）。
+	// 与 StatusFailed 分开：失败说明子代理自己跑挂了，被停止说明是调用方主动收手，
+	// UI 与父模型对这两者的处理不同（前者该排查，后者是预期行为）。
+	StatusKilled SubagentStatus = "killed"
 )
 
 // ModelSelection 定义按角色或规格覆盖的模型参数
@@ -44,26 +48,29 @@ const (
 
 // SubagentSpec 子智能体规格定义 (角色/工具白名单/系统提示词)
 type SubagentSpec struct {
-	ID              string          `json:"id,omitempty"`
-	Name            string          `json:"name,omitempty"`
-	Type         SubagentType `json:"type"`
-	Description  string       `json:"description"`
-	SystemPrompt string       `json:"system_prompt"`
-	Color           string          `json:"color,omitempty"`
-	AllowedTools []string     `json:"allowed_tools,omitempty"` // 为空表示继承父级所有安全工具
-	DisallowedTools []string        `json:"disallowed_tools,omitempty"`
+	ID              string       `json:"id,omitempty"`
+	Name            string       `json:"name,omitempty"`
+	Type            SubagentType `json:"type"`
+	Description     string       `json:"description"`
+	SystemPrompt    string       `json:"system_prompt"`
+	Color           string       `json:"color,omitempty"`
+	AllowedTools    []string     `json:"allowed_tools,omitempty"` // 为空表示继承父级所有安全工具
+	DisallowedTools []string     `json:"disallowed_tools,omitempty"`
 	// MaxSteps 是子代理的步数提醒阈值，不是硬上限：超过后子代理只收到
 	// 一次「该收尾了」的提醒，仍可继续工作（与主循环同一语义）。
-	MaxSteps     int          `json:"max_steps,omitempty"`
-	InjectAgentsMd  *bool           `json:"inject_agents_md,omitempty"` // 默认 true
-	ModelSelection  *ModelSelection `json:"model_selection,omitempty"`
-	Scope           string          `json:"scope,omitempty"`
-	Source          string          `json:"source,omitempty"`
-	Enabled         bool            `json:"enabled"`
-	ReadOnly        bool            `json:"read_only"`
-	Path            string          `json:"path,omitempty"`
-	Skills          []string        `json:"skills,omitempty"`
-	PermissionMode  string          `json:"permission_mode,omitempty"`
+	MaxSteps       int             `json:"max_steps,omitempty"`
+	InjectAgentsMd *bool           `json:"inject_agents_md,omitempty"` // 默认 true
+	ModelSelection *ModelSelection `json:"model_selection,omitempty"`
+	Scope          string          `json:"scope,omitempty"`
+	Source         string          `json:"source,omitempty"`
+	Enabled        bool            `json:"enabled"`
+	ReadOnly       bool            `json:"read_only"`
+	Path           string          `json:"path,omitempty"`
+	Skills         []string        `json:"skills,omitempty"`
+	PermissionMode string          `json:"permission_mode,omitempty"`
+	// Background 表示该规格派发的实例一律后台运行（frontmatter `background: true`）。
+	// 与全局 alwaysBackground 设置的关系是「或」：任一为真即后台。
+	Background bool `json:"background,omitempty"`
 }
 
 // ShouldInjectAgentsMd 返回是否应该注入工作区 AGENTS.md（默认 true）

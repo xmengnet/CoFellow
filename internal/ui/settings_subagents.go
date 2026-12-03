@@ -57,6 +57,17 @@ func (app *ChatApp) getSubagentStore() *subagent.Store {
 	return subagent.NewStore("", ws)
 }
 
+// reloadSubagentSpecs 让 Manager 重新读取磁盘上的规格。
+//
+// 设置页每次写盘（新建/编辑/删除/启停/模型覆盖）后都必须调用：Manager 在
+// 构造/切工作区时缓存了一份规格快照，不重读的话新 Agent 在 Agent 工具里是
+// 「unknown subagent type」，已删除/停用的还继续可派发——开关形同虚设。
+func (app *ChatApp) reloadSubagentSpecs() {
+	if app != nil && app.SubagentReload != nil {
+		app.SubagentReload()
+	}
+}
+
 func subagentColorTag(color string) display.TagColor {
 	switch strings.ToLower(strings.TrimSpace(color)) {
 	case "red":
@@ -209,7 +220,9 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 								enabledVal := spec.Enabled
 								sw := choice.Switch(c, &enabledVal, choice.SwitchProps{Size: theme.Small})
 								if sw.Changed() {
-									_ = store.SetAgentEnabled(spec.ID, enabledVal)
+									if err := store.SetAgentEnabled(spec.ID, enabledVal); err == nil {
+										app.reloadSubagentSpecs()
+									}
 								}
 							}
 						})
@@ -282,7 +295,9 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 									Size: theme.Small,
 								})
 								if delBtn.Clicked() {
-									_ = store.DeleteUserAgent(spec.Name)
+									if err := store.DeleteUserAgent(spec.Name); err == nil {
+										app.reloadSubagentSpecs()
+									}
 								}
 							}
 						})
@@ -589,9 +604,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				clearBtn := action.Button(c, "恢复默认", action.ButtonProps{Size: theme.Small})
 				if clearBtn.Clicked() {
 					_ = store.SetBuiltInModelOverride(subagentModelTargetType, subagent.ModelSelection{})
-					if app.SubagentReload != nil {
-						app.SubagentReload()
-					}
+					app.reloadSubagentSpecs()
 					subagentModelModalOpen = false
 					subagentModelDropdownOpen = false
 				}
@@ -615,9 +628,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 						})
 						// Manager 在构造时缓存了规格快照；不重载的话，
 						// 设置页写进去的模型覆盖要到下次重启才生效。
-						if app.SubagentReload != nil {
-							app.SubagentReload()
-						}
+						app.reloadSubagentSpecs()
 						subagentModelModalOpen = false
 						subagentModelDropdownOpen = false
 					}
@@ -625,6 +636,32 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 			})
 		})
 	})
+}
+
+// carryOverSubagentExtras 把磁盘上同路径规格里「表单未覆盖」的字段带回待保存规格。
+// 找不到同路径规格（例如文件已被外部删除）时保持零值，交给 UpdateUserAgent 重建。
+func carryOverSubagentExtras(store *subagent.Store, spec *subagent.SubagentSpec) {
+	if store == nil || spec == nil || spec.Path == "" {
+		return
+	}
+	specs, err := store.LoadAll()
+	if err != nil {
+		return
+	}
+	for _, existing := range specs {
+		if existing.Path != spec.Path {
+			continue
+		}
+		spec.DisallowedTools = existing.DisallowedTools
+		spec.Skills = existing.Skills
+		spec.PermissionMode = existing.PermissionMode
+		spec.Background = existing.Background
+		if existing.ModelSelection != nil {
+			sel := *existing.ModelSelection
+			spec.ModelSelection = &sel
+		}
+		return
+	}
 }
 
 // renderSubagentFormModal 新建/编辑自定义子智能体统一弹窗
@@ -792,6 +829,10 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 					var saveErr error
 					if subagentIsEditing {
+						// 表单没有编辑入口的 frontmatter 字段（disallowedTools / skills /
+						// permissionMode / background / model）必须原样保留：直接序列化
+						// 零值会把用户手写的配置清空。
+						carryOverSubagentExtras(store, &spec)
 						saveErr = store.UpdateUserAgent(spec)
 					} else {
 						saveErr = store.CreateUserAgent(spec)
@@ -800,6 +841,7 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 					if saveErr != nil {
 						subagentFormError = saveErr.Error()
 					} else {
+						app.reloadSubagentSpecs()
 						subagentFormOpen = false
 						subagentFormError = ""
 					}

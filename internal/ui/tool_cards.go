@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/tools/bash"
 	"zcode-go/internal/ui/components"
 )
 
@@ -478,10 +479,11 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 				diffBody = buildNewFileDiff(fullPath, fileContent)
 			}
 		}
-		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			ui.Scroll(c).Vertical().MaxHeight(360).Radius(10).
-				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
-				components.DiffView(c, diffBody)
+		workBody(c, tk, func() {
+			ui.Scroll(c).Vertical().MaxHeight(360).FillWidth().Children(func() {
+				// 摘要行已经写明文件名，卡内再画 `--- a/x.go` / `+++ b/x.go`
+				// 只是两行噪声；侧栏的全文差异视图仍保留文件头。
+				components.DiffViewWith(c, diffBody, components.DiffViewOptions{HideFileHeaders: true})
 			})
 		})
 	}
@@ -939,6 +941,19 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		cmd = "bash"
 	}
 	desc := parseBashDescription(tool.Input)
+	running := tool.State == types.ToolStateRunning || tool.State == types.ToolStatePending
+	// 运行中按工具调用 ID 读输出文件尾部：命令把 stdout 直写文件，
+	// 不必等工具结束。折叠态不渲染正文（只看摘要与状态），展开态显示
+	// 最近至多 100 行；终态由工具结果接管，预览随之消失。
+	livePreview := bash.ForegroundPreview{}
+	liveView := false
+	if tool.Expanded && tool.State == types.ToolStateRunning && strings.EqualFold(tool.ToolName, "bash") {
+		livePreview, liveView = bash.RunningOutputPreview(tool.ToolCallID)
+	}
+	output := tool.Output
+	if liveView {
+		output = livePreview.Text
+	}
 
 	toggleLabel := "Expand"
 	if tool.Expanded {
@@ -949,7 +964,13 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 		// 说明字段存在时用「已执行 + 一句话说明」做主摘要（对齐原版 ZCode）；
 		// 旧调用没有 description，保留原来的「终端 + $ 命令」回退。
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+			// 运行中用旋转图标：除了表达「执行中」，Spin 的 Loop 动画也让
+			// 立即模式界面持续出帧，展开的实时输出无需额外定时器即可刷新。
+			icon := lucide.Terminal()
+			if running {
+				icon = lucide.LoaderCircle()
+			}
+			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: running}).
 				TextColor(tk.TextTertiary)
 			if desc != "" {
 				display.Text(c, terminalActionLabel(tool.State), display.TextProps{
@@ -987,72 +1008,92 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	// 终端输出沿用会话代码块的 Lobe 卡片：同一圆角、浅填充与等宽排版，
 	// 去掉以前那套写死的 macOS 窗标 + 深色终端皮，深浅主题下都能融进对话。
-	if tool.Expanded && strings.TrimSpace(tool.Output) != "" {
-		ui.Column(c).Padding(2, 4, 6, 4).Children(func() {
-			card := ui.Column(c).Clip().Radius(tk.BorderRadius).
-				Background(tk.FillQuaternary).Role(ui.RoleGroup).Label("终端输出")
-
-			card.Children(func() {
-				// 顶栏：终端标识 + 复制；颜色全部走当前主题令牌。
-				ui.Row(c).Height(30).FillWidth().Padding(0, 8).AlignItems(ui.Center).
-					BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
-							TextColor(tk.TextTertiary)
-						display.Text(c, "终端输出", display.TextProps{
-							Type:     display.TextSecondary,
-							FontSize: FontCaption,
-							Rows:     1,
-						})
-					})
-
-					ui.Spacer(c)
-
-					copyBtn := ui.ButtonBase(c).Row().Gap(4).Padding(2, 6).Radius(4).
-						AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("复制终端输出")
-					if copyBtn.Hovered() {
-						copyBtn.Background(tk.FillTertiary)
-					}
-					copyBtn.Children(func() {
-						display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(tk.TextSecondary)
-						ui.Text(c, "复制").FontSize(FontCaption).TextColor(tk.TextSecondary)
-					})
-					if copyBtn.Clicked() {
-						c.WriteClipboard(cmd + "\n" + tool.Output)
-						app.StatusMessage = "已复制终端输出"
-					}
-				})
-
-				// 内容区：命令行按 shell 高亮，输出保持原始文本，两者共用一个滚动区域。
-				ui.Column(c).Padding(10, 12).Children(func() {
-					ui.ScrollBoth(c).MaxHeight(320).FillWidth().Children(func() {
-						col := ui.Column(c).Gap(6)
-						col.Children(func() {
-							spans := append([]ui.Span{{Text: "$ ", Color: tk.Success}},
-								app.highlightCode(tk, "sh", cmd)...)
-							ui.RichText(c, spans...).Font("monospace").FontSize(app.codeFontSize()).
-								LineHeight(1.8).NoWrap().Selectable().Label(cmd)
-							ui.Column(c).Children(func() {
-								for _, l := range strings.Split(tool.Output, "\n") {
-									lineColor := tk.Text
-									switch {
-									case strings.HasPrefix(l, "Exit code") || strings.Contains(l, "error") || strings.Contains(l, "FAIL") || strings.Contains(l, "fatal:"):
-										lineColor = tk.Error
-									case strings.HasPrefix(l, "=== RUN") || strings.Contains(l, "warn"):
-										lineColor = tk.Warning
-									case strings.HasPrefix(l, "--- PASS") || strings.HasPrefix(l, "ok  \t") || strings.Contains(l, "Success"):
-										lineColor = tk.Success
-									case strings.HasPrefix(strings.TrimSpace(l), "#") || strings.HasPrefix(strings.TrimSpace(l), "//"):
-										lineColor = tk.TextSecondary
-									}
-									ui.Text(c, l).Font("monospace").FontSize(app.codeFontSize()).
-										LineHeight(1.8).TextColor(lineColor).NoWrap().Selectable()
-								}
-							})
-						})
-					})
-				})
-			})
+	outputLabel := "终端输出"
+	if liveView {
+		outputLabel = "实时输出"
+	}
+	if tool.Expanded && strings.TrimSpace(output) != "" {
+		workBody(c, tk, func() {
+			app.renderTerminalBody(c, tk, tool, cmd, output, outputLabel)
 		})
 	}
+}
+
+// terminalOutputColor 决定终端输出整块的颜色。
+//
+// 只看工具终态，绝不解读输出内容：改造前按 error/warn/FAIL 等关键词
+// 逐行猜色，grep 到的源码行、日志里的路径只要含这些字样就被染红，
+// 用户无法预判颜色的含义。现在颜色只有一种语义——这次执行是否失败。
+func terminalOutputColor(tk *theme.Tokens, state types.ToolState) ui.Color {
+	if state == types.ToolStateError {
+		return tk.ErrorText
+	}
+	return tk.TextSecondary
+}
+
+// renderTerminalBody 渲染展开后的终端块：顶栏、命令回显、输出三个分区。
+//
+// 改造前命令与输出挤在同一个滚动区里，颜色还是按 error/warn/FAIL 关键词
+// 猜出来的——grep 到的源码行只要含 error 就被染红，用户完全无法预判。
+// 现在命令单色回显、输出单色（工具失败时整块用 ErrorText），颜色只表达
+// 工具的最终状态，不再对输出内容做语义猜测；命令与输出用两档底色明确分块。
+func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem, cmd, output, label string) {
+	card := ui.Column(c).Clip().Radius(tk.BorderRadiusSM).
+		Background(tk.FillQuaternary).Role(ui.RoleGroup).Label(label)
+
+	card.Children(func() {
+		// 顶栏：终端标识 + 复制。分隔线用 FillSecondary：深色主题里
+		// BorderSecondary 与卡片底色几乎同色，等于没画。
+		ui.Row(c).Height(28).FillWidth().Padding(0, 10).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.FillSecondary).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
+				display.Text(c, label, display.TextProps{
+					FontSize: FontCaption,
+					Rows:     1,
+				}).TextColor(tk.TextTertiary)
+			})
+
+			ui.Spacer(c)
+
+			copyBtn := ui.ButtonBase(c).Row().Gap(4).Padding(2, 6).Radius(4).
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("复制终端输出")
+			if copyBtn.Hovered() {
+				copyBtn.Background(tk.FillTertiary)
+			}
+			copyBtn.Children(func() {
+				display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(tk.TextSecondary)
+				ui.Text(c, "复制").FontSize(FontCaption).TextColor(tk.TextSecondary)
+			})
+			if copyBtn.Clicked() {
+				c.WriteClipboard(cmd + "\n" + output)
+				app.StatusMessage = "已复制终端输出"
+			}
+		})
+
+		// 命令回显：独立一档底色，与输出明确分成两块。
+		// 不再做 shell 语法高亮：`-A 30`、路径里的 `go`/`source` 会被词法器
+		// 染成数字红、关键字蓝，看起来像报错，纯属误导。
+		ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Start).
+			Background(tk.FillTertiary).Children(func() {
+			display.Text(c, "$", display.TextProps{FontSize: app.codeFontSize(), Code: true}).
+				TextColor(tk.Success)
+			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
+				display.Text(c, cmd, display.TextProps{FontSize: app.codeFontSize(), Code: true}).
+					TextColor(tk.Text).LineHeight(1.6).Selectable()
+			})
+		})
+
+		// 输出：整块一个 Text，长行交给横向滚动，不再逐行判断关键词上色。
+		outputColor := terminalOutputColor(tk, tool.State)
+		ui.ScrollBoth(c).MaxHeight(320).FillWidth().Children(func() {
+			ui.Column(c).Padding(8, 10).Children(func() {
+				display.Text(c, strings.TrimRight(output, "\n"), display.TextProps{
+					FontSize: app.codeFontSize(),
+					Code:     true,
+				}).TextColor(outputColor).LineHeight(1.7).NoWrap().Selectable()
+			})
+		})
+	})
 }

@@ -248,6 +248,17 @@ func (app *ChatApp) backgroundTaskSnapshots() []bash.BackgroundTaskSnapshot {
 	return app.BackgroundTasks.Snapshot(sessionID)
 }
 
+// backgroundTaskSnapshot 按任务 ID 取当前会话下的快照。
+// 输出面板用它把标签页同步到任务的最新状态（结束/停止/退出码）。
+func (app *ChatApp) backgroundTaskSnapshot(id string) (bash.BackgroundTaskSnapshot, bool) {
+	for _, snap := range app.backgroundTaskSnapshots() {
+		if snap.ID == id {
+			return snap, true
+		}
+	}
+	return bash.BackgroundTaskSnapshot{}, false
+}
+
 // runningBackgroundTasks 只保留运行中的后台 bash 任务快照。
 func (app *ChatApp) runningBackgroundTasks() []bash.BackgroundTaskSnapshot {
 	all := app.backgroundTaskSnapshots()
@@ -347,30 +358,44 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
-// backgroundTaskRow 渲染一条后台 bash 任务：标题 / 时长 / 状态 / 停止按钮。
+// backgroundTaskRow 渲染一条后台 bash 任务：点击查看实时输出，
+// 右侧是停止入口（运行中）或终态文字（已结束）。
 func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash.BackgroundTaskSnapshot) {
-	row := ui.Row(c).Padding(6, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
-		AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
-	row.Children(func() {
-		display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextSecondary)
-
-		label := snap.Description
-		if label == "" {
-			label = snap.Command
+	ui.Row(c).Padding(4, 4).MinHeight(26).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(4).AlignSelf(ui.Stretch).Children(func() {
+		// 左半区整体是按钮：任务标题与时长都是「查看输出」的点击目标。
+		// 停止按钮作为兄弟节点叠在右侧，避免嵌套按钮把点击事件吞掉。
+		open := ui.ButtonBase(c).FillWidth().Height(24).Padding(2, 4).Radius(tk.BorderRadiusSM).
+			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("查看后台任务输出")
+		if open.Hovered() {
+			open.Background(tk.FillTertiary)
 		}
-		label = truncateRunes(label, 40)
-		display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
-		ui.Spacer(c)
+		open.Children(func() {
+			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextSecondary)
 
-		// 时长：运行中用「至今」，结束后用「总耗时」。
-		elapsed := time.Since(snap.StartedAt)
-		if !snap.Running && !snap.FinishedAt.IsZero() {
-			elapsed = snap.FinishedAt.Sub(snap.StartedAt)
-		}
-		display.Text(c, workingDurationLabel(elapsed), display.TextProps{
-			Type: display.TextSecondary, FontSize: FontCaption,
+			label := snap.Description
+			if label == "" {
+				label = snap.Command
+			}
+			label = truncateRunes(label, 40)
+			display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
+			ui.Spacer(c)
+
+			// 时长：运行中用「至今」，结束后用「总耗时」。
+			elapsed := time.Since(snap.StartedAt)
+			if !snap.Running && !snap.FinishedAt.IsZero() {
+				elapsed = snap.FinishedAt.Sub(snap.StartedAt)
+			}
+			display.Text(c, workingDurationLabel(elapsed), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
 		})
+		if open.Clicked() {
+			// 先收起详情浮层再开侧栏：浮层只是入口，任务内容由面板承载。
+			app.StatusActivityOpen = false
+			app.OpenBashOutputTab(snap)
+		}
 
 		if snap.Running {
 			if action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
