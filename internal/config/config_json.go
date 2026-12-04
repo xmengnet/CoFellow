@@ -54,6 +54,7 @@ type appConfigWire struct {
 	SkillOverrides map[string]SkillOverride   `json:"skillOverrides,omitempty"`
 	Shortcuts      map[string]string          `json:"shortcuts,omitempty"`
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`
+	Knowledge      KnowledgeConfig            `json:"knowledge,omitempty"`
 }
 
 // providerJSON 是单个 provider 在磁盘上的形状；ID 是外层 map 的 key。
@@ -85,7 +86,9 @@ type modelJSON struct {
 	ReasoningSource string `json:"reasoningSource,omitempty"`
 	// ReasoningMap 是档位的下发形态（空=按协议取默认）。
 	ReasoningMap string `json:"reasoningMap,omitempty"`
-	Enabled      bool   `json:"enabled"`
+	// Kind 区分对话/嵌入模型；空值按对话处理，旧配置无需迁移。
+	Kind    string `json:"kind,omitempty"`
+	Enabled bool   `json:"enabled"`
 }
 
 // providerJSONIn 读盘用：Enabled 缺失按 true 处理，只有显式 false 才关闭。
@@ -112,6 +115,7 @@ type modelJSONIn struct {
 	ReasoningMode       string   `json:"reasoningMode"`
 	ReasoningSource     string   `json:"reasoningSource"`
 	ReasoningMap        string   `json:"reasoningMap"`
+	Kind                string   `json:"kind"`
 	Enabled             *bool    `json:"enabled"`
 }
 
@@ -138,6 +142,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		SkillOverrides: c.SkillOverrides,
 		Shortcuts:      c.Shortcuts,
 		WebSearch:      c.WebSearch,
+		Knowledge:      c.Knowledge,
 	}
 	return json.Marshal(wire)
 }
@@ -349,6 +354,7 @@ func marshalModelMap(models []ModelSpec) (json.RawMessage, error) {
 			ReasoningMode:       m.ReasoningMode,
 			ReasoningSource:     m.ReasoningSource,
 			ReasoningMap:        m.ReasoningMap,
+			Kind:                m.Kind,
 			Enabled:             !m.Disabled,
 		})
 		if err != nil {
@@ -465,6 +471,7 @@ func unmarshalModelMap(raw []byte) ([]ModelSpec, error) {
 			ReasoningMode:       in.ReasoningMode,
 			ReasoningSource:     in.ReasoningSource,
 			ReasoningMap:        in.ReasoningMap,
+			Kind:                NormalizeModelKind(in.Kind),
 			Disabled:            in.Enabled != nil && !*in.Enabled,
 		})
 	}

@@ -1,0 +1,184 @@
+package knowledge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"zcode-go/internal/config"
+)
+
+// OpenAIEmbedder 调用 OpenAI 兼容的 /v1/embeddings 端点。
+//
+// Ollama 从 0.2 起也提供同形状接口（/v1/embeddings），因此不需要单独实现：
+// 只要 BaseURL 指向 http://localhost:11434/v1 即可。
+type OpenAIEmbedder struct {
+	cfg        EmbeddingConfig
+	httpClient *http.Client
+}
+
+// NewOpenAIEmbedder 构造 OpenAI 兼容嵌入客户端。
+// BaseURL 为空时退回 OpenAI 官方端点；Dims 为 0 时按首次返回推断。
+func NewOpenAIEmbedder(cfg EmbeddingConfig) *OpenAIEmbedder {
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "https://api.openai.com/v1"
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = 16
+	}
+	return &OpenAIEmbedder{
+		cfg:        cfg,
+		httpClient: &http.Client{Timeout: 120 * time.Second},
+	}
+}
+
+// ModelID 直接用模型名：它是向量的语义身份，也是界面展示的值。
+// 同一模型换供应商理论上可能得到不同向量；换供应商后界面会提示重建，
+// 重建会先清空旧向量，因此不会出现新旧混用。
+func (e *OpenAIEmbedder) ModelID() string {
+	return e.cfg.Model
+}
+
+func (e *OpenAIEmbedder) Dims() int { return e.cfg.Dims }
+
+type embeddingRequest struct {
+	Model string   `json:"model"`
+	Input []string `json:"input"`
+	// EncodingFormat=float 是 OpenAI 官方默认；显式传出让中转实现也按 float 返回。
+	EncodingFormat string `json:"encoding_format"`
+}
+
+type embeddingResponse struct {
+	Data []struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	} `json:"data"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+// Embed 分批调用嵌入端点，保持输入顺序返回。
+func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	out := make([][]float32, 0, len(texts))
+	for start := 0; start < len(texts); start += e.cfg.BatchSize {
+		end := start + e.cfg.BatchSize
+		if end > len(texts) {
+			end = len(texts)
+		}
+		batch, err := e.embedBatch(ctx, texts[start:end])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
+}
+
+func (e *OpenAIEmbedder) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	body, err := json.Marshal(embeddingRequest{
+		Model:          e.cfg.Model,
+		Input:          texts,
+		EncodingFormat: "float",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode embedding request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.BaseURL+"/embeddings", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create embedding request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+	if e.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.cfg.APIKey)
+	}
+
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("embedding request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read embedding response: %w", err)
+	}
+
+	var parsed embeddingResponse
+	if jerr := json.Unmarshal(raw, &parsed); jerr != nil && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, briefText(raw))
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := briefText(raw)
+		if parsed.Error != nil && parsed.Error.Message != "" {
+			msg = parsed.Error.Message
+		}
+		return nil, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, msg)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return nil, fmt.Errorf("embedding error: %s", parsed.Error.Message)
+	}
+	if len(parsed.Data) != len(texts) {
+		return nil, fmt.Errorf("embedding returned %d vectors for %d inputs", len(parsed.Data), len(texts))
+	}
+
+	out := make([][]float32, len(texts))
+	for _, item := range parsed.Data {
+		if item.Index < 0 || item.Index >= len(out) {
+			return nil, fmt.Errorf("embedding returned out-of-range index %d", item.Index)
+		}
+		if len(item.Embedding) == 0 {
+			return nil, fmt.Errorf("embedding returned an empty vector at index %d", item.Index)
+		}
+		if e.cfg.Dims > 0 && len(item.Embedding) != e.cfg.Dims {
+			return nil, fmt.Errorf("embedding dimension %d does not match configured %d", len(item.Embedding), e.cfg.Dims)
+		}
+		out[item.Index] = normalizeVector(item.Embedding)
+	}
+	for i := range out {
+		if out[i] == nil {
+			return nil, fmt.Errorf("embedding returned no vector for input %d", i)
+		}
+	}
+	// 首次成功调用后把真实维度记下来：知识库创建时可能还不知道维度。
+	if e.cfg.Dims == 0 {
+		e.cfg.Dims = len(out[0])
+	}
+	return out, nil
+}
+
+// ProbeEmbedder 用一条短文本验证配置是否可用，并返回实际维度。
+// 创建知识库前的「测试连接」与配置校验都走它，避免保存必失败的配置。
+func ProbeEmbedder(ctx context.Context, cfg EmbeddingConfig) (int, error) {
+	emb := NewOpenAIEmbedder(cfg)
+	vecs, err := emb.Embed(ctx, []string{"ping"})
+	if err != nil {
+		return 0, err
+	}
+	if len(vecs) != 1 || len(vecs[0]) == 0 {
+		return 0, fmt.Errorf("embedding probe returned no vector")
+	}
+	return len(vecs[0]), nil
+}
+
+// briefText 截断错误响应体，避免把整页 HTML 塞进错误信息。
+func briefText(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) > 500 {
+		s = s[:500] + "…"
+	}
+	return s
+}

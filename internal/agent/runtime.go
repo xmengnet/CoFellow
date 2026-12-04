@@ -21,6 +21,7 @@ import (
 	"zcode-go/internal/core/plan"
 	"zcode-go/internal/core/subagent"
 	"zcode-go/internal/core/types"
+	"zcode-go/internal/knowledge"
 	"zcode-go/internal/memory/extraction"
 	"zcode-go/internal/memory/recall"
 	"zcode-go/internal/memory/store"
@@ -139,11 +140,18 @@ type Runtime struct {
 	// 否则后台轮次会绕开 seat 队列，与前端对话并发写同一份会话历史。
 	turnService *service.Service
 	MemStore    *store.MemoryStore
-	SessStore   session.Store
-	ModelClient loop.ModelClient
-	TurnLoop    *loop.TurnLoop
-	Retriever   *recall.MemoryRetriever
-	Extractor   *extraction.MemoryExtractor
+	// Knowledge 是用户导入资料的知识库（纯 Go SQLite + FTS5）。
+	// 与 MemStore 的自动记忆相互独立：记忆由模型提炼，知识库由用户导入。
+	Knowledge *knowledge.Service
+	// knowledgeScope 返回某会话启用的知识库 ID；nil 表示不限制。
+	// 由 UI 通过 SetKnowledgeScope 注入，工具执行期按 sessionID 读取。
+	knowledgeScope   func(sessionID string) []string
+	knowledgeScopeMu sync.RWMutex
+	SessStore        session.Store
+	ModelClient      loop.ModelClient
+	TurnLoop         *loop.TurnLoop
+	Retriever        *recall.MemoryRetriever
+	Extractor        *extraction.MemoryExtractor
 	// memoryEnabled 是记忆总开关：关闭时 Retriever/Extractor 不接入 TurnLoop，
 	// 已沉淀的记忆文件保留，重新开启后立即恢复召回与异步提炼。
 	memoryEnabled bool
@@ -297,6 +305,28 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		return nil, fmt.Errorf("failed to init memory store: %w", err)
 	}
 
+	// 知识库是新增的只读资料面：初始化失败不应阻塞启动，仅让 kb_* 工具缺席。
+	knowledgeSvc, kerr := knowledge.Open(config.KnowledgeDBPath())
+	if kerr != nil {
+		fmt.Fprintf(os.Stderr, "warning: knowledge base disabled: %v\n", kerr)
+	}
+	// 启动时把上次中断的索引标成 interrupted：不自动重跑付费的嵌入调用，
+	// 由用户决定是否重建（规范 §9）。
+	if knowledgeSvc != nil {
+		_, _ = knowledgeSvc.RecoverInterrupted(ctx)
+	}
+	// 嵌入模型来自配置（供应商连接信息 + 模型名）；未配置时知识库保持纯 BM25。
+	var knowledgeEmbedder knowledge.Embedder
+	if knowledgeSvc != nil {
+		knowledgeEmbedder = knowledgeEmbedderFromConfig(cfg)
+		if knowledgeEmbedder != nil {
+			knowledgeSvc.SetEmbedder(knowledgeEmbedder)
+		}
+		if reranker := knowledgeRerankerFromConfig(cfg); reranker != nil {
+			knowledgeSvc.SetReranker(reranker)
+		}
+	}
+
 	// 3. 构建模型客户端 (多 Provider 工厂)
 	//
 	// 子代理事件订阅在 4.7 才建立，但 StreamHandler 必须现在构造（客户端按它建）。
@@ -345,6 +375,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	todoStore := builtin.NewTodoStore()
 	_ = reg.Register(builtin.NewTodoWriteTool(todoStore))
 	_ = reg.Register(builtin.NewTodoReadTool(todoStore))
+
+	// 4.4.1.1 知识库工具在 runtimeRef 就绪后注册（见下方「4.4.5」）：
+	// 它们的作用域需要读取 Runtime 上的按会话启用项，构造期还没有 Runtime。
 
 	// 4.4.2 网页内容抓取与正文提炼 (1)
 	// webSearchTool 的闭包引用 runtimeRef，必须先声明；web_fetch 只用到配置读取，
@@ -656,6 +689,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		backgroundNotifier: backgroundNotifier,
 		automationCtx:      automationCtx,
 		MemStore:           memStore,
+		Knowledge:          knowledgeSvc,
 		SessStore:          sessStore,
 		ModelClient:        modelClient,
 		TurnLoop:           agentLoop,
@@ -676,6 +710,33 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
+	// 4.4.5 知识库检索、读取与目录 (3)
+	//
+	// 必须在 runtimeRef 就绪后注册：作用域按会话读取运行时状态（输入框启用哪些库），
+	// 用闭包而不是构造期快照，会话切换与启用项变化都能立刻生效。
+	if knowledgeSvc != nil {
+		scope := func(sessionID string) []string {
+			runtime.knowledgeScopeMu.RLock()
+			fn := runtime.knowledgeScope
+			runtime.knowledgeScopeMu.RUnlock()
+			if fn == nil {
+				return nil
+			}
+			return fn(sessionID)
+		}
+		searchTool := builtin.NewKnowledgeSearchTool(knowledgeSvc)
+		searchTool.Scope = scope
+		readTool := builtin.NewKnowledgeReadTool(knowledgeSvc)
+		readTool.Scope = scope
+		listTool := builtin.NewKnowledgeListTool(knowledgeSvc)
+		listTool.Scope = scope
+		manageTool := builtin.NewKnowledgeManageTool(knowledgeSvc)
+		manageTool.Scope = scope
+		_ = reg.Register(searchTool)
+		_ = reg.Register(readTool)
+		_ = reg.Register(listTool)
+		_ = reg.Register(manageTool)
+	}
 	// 回合边界动态刷新 MCP 工具面：配置没变但 server 端工具集变了时，
 	// 下一轮请求也能看到新工具。刷新在后台协程里跑，不阻塞本轮。
 	agentLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
@@ -1449,6 +1510,13 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 	if enabled != r.memoryEnabled {
 		r.SetMemoryEnabled(enabled)
 	}
+
+	// 3.5) 知识库嵌入模型：外部改写 knowledge 段后，下一页检索就用新模型。
+	// 旧向量按 model_id 隔离，不会与新模型混用。
+	if r.Knowledge != nil {
+		r.Knowledge.SetEmbedder(knowledgeEmbedderFromConfig(next))
+		r.Knowledge.SetReranker(knowledgeRerankerFromConfig(next))
+	}
 	// 3.1) 自动语义召回开关：换开关必须清空旧召回正文，否则关闭后
 	// 历史召回内容还会留在系统提示词里，看起来像「关了还在召回」。
 	semanticRecall := next.MemorySemanticRecallEnabled()
@@ -2136,6 +2204,9 @@ func (r *Runtime) Close() {
 	if r.Background != nil {
 		r.Background.Close()
 	}
+	if r.Knowledge != nil {
+		_ = r.Knowledge.Close()
+	}
 	r.pluginMu.Lock()
 	proj := r.PluginProj
 	r.PluginProj = nil
@@ -2510,4 +2581,57 @@ func newStreamHandler(mgr func() *subagent.Manager) *model.StreamHandler {
 			}
 		},
 	}
+}
+
+// knowledgeEmbedderFromConfig 按配置构造知识库嵌入客户端。
+//
+// 复用模型供应商的连接信息：用户在模型设置里配过的 BaseURL/APIKey 直接可用，
+// 只需要再填一个嵌入模型名。Ollama 与 OpenAI 兼容端点共用同一个实现。
+// 未配置模型名时返回 nil，知识库保持纯 BM25。
+func knowledgeEmbedderFromConfig(cfg *config.AppConfig) knowledge.Embedder {
+	if cfg == nil {
+		return nil
+	}
+	baseURL, apiKey, model, ok := cfg.ResolveKnowledgeEmbedding()
+	if !ok {
+		return nil
+	}
+	return knowledge.NewOpenAIEmbedder(knowledge.EmbeddingConfig{
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+		Model:   model,
+	})
+}
+
+// SetKnowledgeScope 注入会话级知识库作用域（UI 在构造期或启用项变化时调用）。
+func (r *Runtime) SetKnowledgeScope(fn func(sessionID string) []string) {
+	if r == nil {
+		return
+	}
+	r.knowledgeScopeMu.Lock()
+	r.knowledgeScope = fn
+	r.knowledgeScopeMu.Unlock()
+}
+
+// knowledgeRerankerFromConfig 按配置构造重排器；未配置时返回 nil。
+func knowledgeRerankerFromConfig(cfg *config.AppConfig) knowledge.Reranker {
+	if cfg == nil {
+		return nil
+	}
+	baseURL, apiKey, model, path, ok := cfg.ResolveKnowledgeRerank()
+	if !ok {
+		return nil
+	}
+	return knowledge.NewOpenAIReranker(knowledge.RerankConfig{
+		BaseURL: baseURL, APIKey: apiKey, Model: model, Path: path,
+	})
+}
+
+// SetKnowledgeEmbedding 按新配置热替换知识库嵌入模型（设置页保存后调用）。
+// 已建立的向量按 model_id 隔离：换模型后旧向量不参与检索，界面提示重建。
+func (r *Runtime) SetKnowledgeEmbedding(cfg *config.AppConfig) {
+	if r == nil || r.Knowledge == nil {
+		return
+	}
+	r.Knowledge.SetEmbedder(knowledgeEmbedderFromConfig(cfg))
 }

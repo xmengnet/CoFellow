@@ -4,6 +4,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"zcode-go/internal/plugin"
 )
 
 // 本文件回归「后台预览回填与界面渲染的数据竞争」。
@@ -94,5 +96,23 @@ func TestPluginPreviewSnapshot_MatchesState(t *testing.T) {
 	}
 	if snap.Error != "" {
 		t.Errorf("Error = %q, want empty", snap.Error)
+	}
+}
+
+// TestPluginPreviewTokenInvalidatedOnSwitch 切换插件后旧预览 token 必须失效。
+//
+// 串台判断从普通字段 SelectedPluginID 换成原子 previewToken：原字段读方是
+// 后台协程、写方是主线程，nil dispatcher 下会被 -race 抓到（本包并发用例覆盖）。
+func TestPluginPreviewTokenInvalidatedOnSwitch(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenPluginStore()
+
+	entry := plugin.MarketplaceEntry{Name: "preview-token-fixture"}
+	app.startPluginPreview(entry)
+	staleToken := app.PluginStoreState.previewToken.Load()
+
+	app.OpenPluginDetail(plugin.MarketplaceEntry{Name: "another-plugin"})
+	if got := app.PluginStoreState.previewToken.Load(); got == staleToken {
+		t.Fatal("switching plugins must invalidate the in-flight preview token")
 	}
 }

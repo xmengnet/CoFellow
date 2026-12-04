@@ -878,6 +878,86 @@ type AppConfig struct {
 	Shortcuts map[string]string `json:"shortcuts,omitempty"`
 	// WebSearch 联网检索来源与行为偏好配置
 	WebSearch WebSearchConfig `json:"webSearch,omitempty"`
+	// Knowledge 知识库的嵌入模型配置。缺省表示纯 BM25（默认行为）。
+	Knowledge KnowledgeConfig `json:"knowledge,omitempty"`
+}
+
+// KnowledgeConfig 知识库嵌入模型配置。
+//
+// 复用模型供应商的连接信息（BaseURL/APIKey/ProviderID），只记录用户选择的
+// 嵌入模型名。维度在首次成功调用后由知识库自身记录，不在这里手填：
+// 用户不知道也不需要知道 768/1024 这类细节，猜错只会让每次检索都失败。
+type KnowledgeConfig struct {
+	// ProviderID 供应商 ID（用于展示名称与协议）；空表示手填 BaseURL。
+	ProviderID string `json:"providerId,omitempty"`
+	BaseURL    string `json:"baseUrl,omitempty"`
+	APIKey     string `json:"apiKey,omitempty"`
+	// Model 嵌入模型名，例如 text-embedding-3-small / nomic-embed-text。
+	// 空表示不使用嵌入，知识库保持纯 BM25。
+	Model string `json:"model,omitempty"`
+	// RerankModel 重排模型名（OpenAI 兼容 /rerank）。空表示不重排。
+	RerankModel string `json:"rerankModel,omitempty"`
+	// RerankPath 重排端点路径，默认 /rerank。
+	RerankPath string `json:"rerankPath,omitempty"`
+}
+
+// Enabled 报告是否配置了嵌入模型：只有模型名决定是否启用嵌入。
+func (k KnowledgeConfig) Enabled() bool {
+	return k.Model != ""
+}
+
+// ResolveKnowledgeEmbedding 把知识库嵌入配置解析成可直接建客户端的连接参数。
+//
+// 优先用 ProviderID 对应供应商的 BaseURL/APIKey（用户已经在模型设置里配过），
+// 其次用知识库自己的字段（允许指向一个没有登记为供应商的嵌入端点）。
+// 返回 ok=false 表示未配置嵌入模型，调用方应保持纯 BM25。
+func (c *AppConfig) ResolveKnowledgeEmbedding() (baseURL, apiKey, model string, ok bool) {
+	if c == nil {
+		return "", "", "", false
+	}
+	k := c.Knowledge
+	model = strings.TrimSpace(k.Model)
+	if model == "" {
+		return "", "", "", false
+	}
+	baseURL = strings.TrimSpace(k.BaseURL)
+	apiKey = strings.TrimSpace(k.APIKey)
+	if strings.TrimSpace(k.ProviderID) != "" {
+		if p, found := c.FindProvider(k.ProviderID); found {
+			if baseURL == "" {
+				baseURL = p.BaseURL
+			}
+			if apiKey == "" {
+				apiKey = p.APIKey
+			}
+		}
+	}
+	return baseURL, apiKey, model, true
+}
+
+// ResolveKnowledgeRerank 解析重排配置；ok=false 表示未配置重排。
+func (c *AppConfig) ResolveKnowledgeRerank() (baseURL, apiKey, model, path string, ok bool) {
+	if c == nil {
+		return "", "", "", "", false
+	}
+	k := c.Knowledge
+	model = strings.TrimSpace(k.RerankModel)
+	if model == "" {
+		return "", "", "", "", false
+	}
+	baseURL = strings.TrimSpace(k.BaseURL)
+	apiKey = strings.TrimSpace(k.APIKey)
+	if strings.TrimSpace(k.ProviderID) != "" {
+		if p, found := c.FindProvider(k.ProviderID); found {
+			if baseURL == "" {
+				baseURL = p.BaseURL
+			}
+			if apiKey == "" {
+				apiKey = p.APIKey
+			}
+		}
+	}
+	return baseURL, apiKey, model, strings.TrimSpace(k.RerankPath), true
 }
 
 // MemoryEnabled 返回记忆开关状态（缺失字段按开启处理）。

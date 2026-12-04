@@ -123,6 +123,9 @@ type SettingsModelDraft struct {
 	// 不能当对话模型使用。用于 gpt-image-1 / DALL·E 等没有 chat 接口的模型。
 	ImageGeneration bool
 	Tools           bool
+	// Embedding 把该模型标记为嵌入模型：它只用于知识库向量化，
+	// 不进聊天页模型菜单，也不参与对话模型选择。
+	Embedding bool
 	// Reasoning 是「支持思考档位」开关，直接绑定 ReasoningLevels 是否非空。
 	//
 	// 它不再是唯一的档位表示：真正的档位列表在 ReasoningLevels 里，用户可以在

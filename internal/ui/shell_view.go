@@ -137,7 +137,7 @@ func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 	tk := theme.TokensOf(c)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Gap(2).
 		Padding(0, 12, 0, 12).Children(func() {
-		if app.ActiveTab == 2 {
+		if app.ActiveTab == 2 || app.ActiveTab == 3 {
 			return
 		}
 		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
@@ -216,13 +216,13 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 		}
 
 		// 3. 视图切换 Segmented。
-		// 插件市场（ActiveTab==3）自带页面级 Header 与动作栏，这里不再重复提供
-		// Chat/Files/Automations 切换，避免顶栏出现两套并列导航。
+		// 插件市场（ActiveTab==2）与知识库（ActiveTab==3）自带页面级 Header 与动作栏，
+		// 这里不再重复提供 Chat/Files/Automations 切换，避免顶栏出现两套并列导航。
 		//
-		// 该控件只有 0..1 两段，若把 &app.ActiveTab 直接交给它，Segmented 会把 3
-		// 夹回 1，打开插件市场后一帧就被切回自动化页，因此用局部值接点击。
+		// 该控件只有 0..1 两段，若把 &app.ActiveTab 直接交给它，Segmented 会把 2/3
+		// 夹回 1，打开对应页面后一帧就被切回自动化页，因此用局部值接点击。
 		// 「文件与变更」已并入文件变更胶囊与侧栏 Review，不再占一个 Tab。
-		if app.ActiveTab != 3 {
+		if app.ActiveTab != 2 && app.ActiveTab != 3 {
 			segment := app.ActiveTab
 			if segment < 0 || segment > 1 {
 				segment = 0
@@ -738,6 +738,23 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			})
 		}).Clicked() {
 			app.OpenPluginStore()
+		}
+
+		// 📚 知识库
+		if layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
+			Label("Knowledge").Children(func() {
+			row := ui.Row(c).Height(32).Padding(0, 8).Radius(tk.BorderRadiusSM).Gap(8).AlignItems(ui.Center)
+			if app.ActiveTab == 3 {
+				row.Background(tk.FillSecondary)
+			} else if row.Hovered() {
+				row.Background(tk.FillTertiary)
+			}
+			row.Children(func() {
+				display.Icon(c, lucide.Library(), display.IconProps{Size: display.IconSmall})
+				display.Text(c, "知识库", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 3})
+			})
+		}).Clicked() {
+			app.OpenKnowledgePage()
 		}
 	})
 

@@ -48,8 +48,65 @@ type ModelSpec struct {
 	// 用户选了一个非默认预设时，请求层改按该预设生成字段——原版 ZCode 用
 	// CEL option map 表达同一件事，这里用固定枚举替代，覆盖已知的协议方言。
 	ReasoningMap string `json:"reasoningMap,omitempty"`
+	// Kind 区分模型用途："" / "chat" 是对话模型，"embedding" 是嵌入模型。
+	//
+	// 嵌入模型只用于知识库向量化，不能出现在聊天模型菜单，也不能被选为对话模型；
+	// 知识库设置页只列这一类。旧配置没有该字段，零值即对话模型，行为不变。
+	Kind string `json:"kind,omitempty"`
 	// Disabled 关闭的模型不出现在聊天页模型菜单，也不参与选择解析。
 	Disabled bool `json:"disabled,omitempty"`
+}
+
+// 模型用途取值。
+const (
+	ModelKindChat      = "chat"
+	ModelKindEmbedding = "embedding"
+)
+
+// IsEmbedding 报告该模型是否用于嵌入（知识库向量化）。
+//
+// 同时认两种来源：显式 kind 字段，以及旧配置里手填的常见嵌入模型名。
+// 后者让「升级前就加进供应商列表的 text-embedding-*」立即从聊天菜单消失，
+// 不需要用户手工改 JSON。
+func (m ModelSpec) IsEmbedding() bool {
+	if m.Kind == ModelKindEmbedding {
+		return true
+	}
+	return m.Kind == "" && LooksLikeEmbeddingModel(m.ID)
+}
+
+// LooksLikeEmbeddingModel 按模型 ID 判断是否为嵌入模型。
+//
+// 用于两个场景：供应商 /models 没声明类型时的自动归类，以及把已保存的嵌入
+// 模型从聊天菜单里隐藏（此前手填的条目没有 kind 字段）。
+// 只做保守匹配：命中常见命名族即返回 true，宁可漏判也不误伤对话模型——
+// 误判会让模型从聊天菜单里"消失"，而漏判只会多显示一行。
+func LooksLikeEmbeddingModel(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	if lower == "" {
+		return false
+	}
+	// 取最后一段：网关常以 provider/model 形式返回。
+	if i := strings.LastIndexAny(lower, "/:"); i >= 0 {
+		lower = lower[i+1:]
+	}
+	patterns := []string{
+		"embed", "embedding", "embeddings",
+		"bge-m3", "bge-large", "bge-base", "bge-small",
+		"text-embedding",
+		"nomic-embed",
+		"jina-embed",
+		"voyage-",
+		"gte-",
+		"e5-",
+		"m3e-",
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // DisplayName 返回展示名，未配置时回落到 ID。
@@ -160,7 +217,18 @@ func (p ProviderConfig) ModelByID(id string) (ModelSpec, bool) {
 func (p ProviderConfig) EnabledModels() []ModelSpec {
 	var out []ModelSpec
 	for _, m := range p.Models {
-		if !m.Disabled {
+		if !m.Disabled && !m.IsEmbedding() {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// EnabledEmbeddingModels 返回该供应商启用的嵌入模型。
+func (p ProviderConfig) EnabledEmbeddingModels() []ModelSpec {
+	var out []ModelSpec
+	for _, m := range p.Models {
+		if !m.Disabled && m.IsEmbedding() {
 			out = append(out, m)
 		}
 	}
@@ -430,7 +498,7 @@ func (c *AppConfig) FindProviderByModelID(modelID string) (ProviderConfig, Model
 		if p.Disabled {
 			continue
 		}
-		if m, ok := p.ModelByID(modelID); ok && !m.Disabled {
+		if m, ok := p.ModelByID(modelID); ok && !m.Disabled && !m.IsEmbedding() {
 			return p, m, true
 		}
 	}
@@ -473,7 +541,9 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		return ModelConfig{}, false
 	}
 	model, ok := p.ModelByID(c.Selection.ModelID)
-	if !ok || model.Disabled {
+	// 嵌入模型不能当对话模型用：手改配置把 Selection 指到 embedding 时
+	// 必须回落到下一个可用对话模型，否则每次请求都会拿它去调 /chat/completions。
+	if !ok || model.Disabled || model.IsEmbedding() {
 		enabled := p.EnabledModels()
 		if len(enabled) == 0 {
 			return ModelConfig{}, false
@@ -762,4 +832,13 @@ func normalizeReasoningLevelValue(raw string) string {
 		return "enabled"
 	}
 	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// NormalizeModelKind 把未知/空的模型用途收敛为对话模型。
+// 嵌入是新增能力，旧配置没有该字段；严格白名单避免手写错值把模型藏起来。
+func NormalizeModelKind(kind string) string {
+	if strings.EqualFold(strings.TrimSpace(kind), ModelKindEmbedding) {
+		return ModelKindEmbedding
+	}
+	return ""
 }

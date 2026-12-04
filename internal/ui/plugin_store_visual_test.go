@@ -401,6 +401,10 @@ func TestPluginDetailDownloadedPluginCanUninstall(t *testing.T) {
 // 详情页必须渲染元信息（分类 / 许可证 / 外链 / 标签），不能只显示描述。
 func TestPluginDetailRendersMetadata(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
+	// 未安装插件的详情页会在后台下载清单；结果必须经派发器回到 UI 线程。
+	// 无派发器时后台写 Preview* 与 Tester 渲染并发（go test -race 实测）。
+	disp := &testUIDispatcher{}
+	app.Dispatcher = disp.Post
 	app.OpenPluginStore()
 
 	entry := plugin.MarketplaceEntry{
@@ -421,7 +425,7 @@ func TestPluginDetailRendersMetadata(t *testing.T) {
 	}
 	app.OpenPluginDetail(entry)
 
-	tt := ui.NewTester(app.View, 1180, 900)
+	tt := ui.NewTester(disp.View(app.View), 1180, 900)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), " ¶ ")
 

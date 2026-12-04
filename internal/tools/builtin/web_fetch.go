@@ -25,9 +25,14 @@ const (
 
 // WebFetchInput 输入参数
 type WebFetchInput struct {
-	URL      string `json:"url"`
-	Prompt   string `json:"prompt,omitempty"`
-	MaxBytes int    `json:"max_bytes,omitempty"`
+	URL    string `json:"url"`
+	Prompt string `json:"prompt,omitempty"`
+	// MaxBytes 限制从网络读取的响应体字节数，与输出字符窗口无关。
+	MaxBytes int `json:"max_bytes,omitempty"`
+	// OffsetChars 分页起点（字符下标，从 0 开始），用于续读超长正文。
+	OffsetChars int `json:"offset_chars,omitempty"`
+	// MaxChars 单次返回的字符窗口，默认 80000，上限 200000。
+	MaxChars int `json:"max_chars,omitempty"`
 }
 
 // WebFetchTool 网页内容抓取与正文提取工具
@@ -58,7 +63,7 @@ func (t *WebFetchTool) Metadata() tools.ToolMetadata {
 		Category:       "网络检索",
 		DisplayTitle:   "web_fetch",
 		Icon:           "globe",
-		Description:    "获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本，内置防 SSRF 与 15 分钟缓存。",
+		Description:    "获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本；超长正文按 offset_chars 分页续读，内置防 SSRF 与 15 分钟缓存。",
 		ReadOnly:       true,
 		Destructive:    false,
 		ConcurrentSafe: true,
@@ -75,7 +80,15 @@ func (t *WebFetchTool) Metadata() tools.ToolMetadata {
 				},
 				"max_bytes": map[string]interface{}{
 					"type":        "integer",
-					"description": "可选：最大读取字节限制，默认 2097152 (2MB)，最大 5242880 (5MB)",
+					"description": "可选：从网络读取的响应体字节上限，默认 2097152 (2MB)，最大 5242880 (5MB)；与输出字符窗口无关",
+				},
+				"offset_chars": map[string]interface{}{
+					"type":        "integer",
+					"description": "可选：分页起点（字符下标，从 0 开始）。上次结果提示「继续读取请传 offset_chars=N」时填 N 读下一段",
+				},
+				"max_chars": map[string]interface{}{
+					"type":        "integer",
+					"description": "可选：单次返回的正文窗口字符数，默认 80000，上限 200000；正文未超过窗口时一次返回全文",
 				},
 			},
 			"required": []string{"url"},
@@ -108,18 +121,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 		}
 	}
 
-	// 2. 检查 15 分钟内存缓存
+	// 2. 检查 15 分钟内存缓存。缓存保存的是全文，分页在渲染输出时应用，
+	//    因此同一 URL 的后续 offset_chars 请求不会再打网络。
 	if cached, ok := t.cache.Get(targetURL); ok {
-		var b strings.Builder
-		b.WriteString(fmt.Sprintf("[Cache Hit - %s]\n", cached.CachedAt.Format("15:04:05")))
-		b.WriteString(fmt.Sprintf("URL: %s\n", cached.FinalURL))
-		b.WriteString(fmt.Sprintf("Content-Type: %s\n", cached.ContentType))
-		if input.Prompt != "" {
-			b.WriteString(fmt.Sprintf("Prompt/Focus: %s\n", input.Prompt))
-		}
-		b.WriteString("\n")
-		b.WriteString(cached.Content)
-		return b.String(), nil
+		return t.renderCached(cached, input), nil
 	}
 
 	// 3. 计算大小上限
@@ -177,31 +182,52 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("页面正文为空，未提取到可读内容"))
 	}
 
-	// 安全截断字符数（防止几百 KB 文本全部灌入 prompt）
-	truncatedContent, _ := TruncateContent(extracted, defaultMaxOutputChars)
-
-	// 6. 写入内存缓存
+	// 6. 缓存保存全文而非窗口：同一 URL 的续读请求（offset_chars）才不会重复抓取，
+	//    也不会因为先读第 1 页就丢掉后面的内容。
 	finalURL := resp.Request.URL.String()
 	t.cache.Put(targetURL, CachedWebFetchResult{
 		FinalURL:    finalURL,
 		Status:      resp.StatusCode,
 		ContentType: contentType,
-		Content:     truncatedContent,
+		Content:     extracted,
 		CachedAt:    time.Now(),
 	})
 
-	// 7. 组织最终输出
+	// 7. 组织最终输出：按 offset_chars/max_chars 切出本次窗口
+	return t.renderContent(finalURL, resp.StatusCode, contentType, extracted, input), nil
+}
+
+// renderCached 用缓存全文渲染本次窗口，命中缓存时在头部标注时间。
+func (t *WebFetchTool) renderCached(cached CachedWebFetchResult, input WebFetchInput) string {
+	out := t.renderContent(cached.FinalURL, cached.Status, cached.ContentType, cached.Content, input)
+	if cached.CachedAt.IsZero() {
+		return out
+	}
+	return fmt.Sprintf("[Cache Hit - %s]\n%s", cached.CachedAt.Format("15:04:05"), out)
+}
+
+// renderContent 组装工具输出：元信息头 + 正文窗口。
+// 分页提示由 SliceContent 附在正文尾部，这里只负责头部字段与窗口选择。
+func (t *WebFetchTool) renderContent(finalURL string, status int, contentType, fullContent string, input WebFetchInput) string {
+	maxChars := input.MaxChars
+	if maxChars <= 0 {
+		maxChars = defaultMaxOutputChars
+	}
+	maxChars = min(max(maxChars, minMaxOutputChars), maxAllowedOutputChars)
+
+	window := SliceContent(fullContent, input.OffsetChars, maxChars)
+
 	var out strings.Builder
 	out.WriteString(fmt.Sprintf("URL: %s\n", finalURL))
-	out.WriteString(fmt.Sprintf("Status: %d\n", resp.StatusCode))
+	out.WriteString(fmt.Sprintf("Status: %d\n", status))
 	out.WriteString(fmt.Sprintf("Content-Type: %s\n", contentType))
+	out.WriteString(fmt.Sprintf("Chars: %d-%d / %d\n", window.Offset, window.EndChar, window.TotalChars))
 	if input.Prompt != "" {
 		out.WriteString(fmt.Sprintf("Prompt/Focus: %s\n", input.Prompt))
 	}
 	out.WriteString("\n")
-	out.WriteString(truncatedContent)
-
-	return out.String(), nil
+	out.WriteString(window.Content)
+	return out.String()
 }
 
 // extractWithTavily 在直连抓取失败时改用 Tavily Extract 兜底。
@@ -288,25 +314,16 @@ func (t *WebFetchTool) extractWithTavily(ctx context.Context, targetURL string, 
 		return "", fmt.Errorf("%w（Tavily Extract 未返回正文）", directErr)
 	}
 
-	truncated, _ := TruncateContent(content, defaultMaxOutputChars)
+	// 缓存全文，分页在渲染时应用，Tavily 兜底同样支持 offset_chars 续读。
 	t.cache.Put(targetURL, CachedWebFetchResult{
 		FinalURL:    finalURL,
 		Status:      resp.StatusCode,
 		ContentType: "text/markdown",
-		Content:     truncated,
+		Content:     content,
 		CachedAt:    time.Now(),
 	})
 
-	var out strings.Builder
-	out.WriteString(fmt.Sprintf("URL: %s\n", finalURL))
-	out.WriteString(fmt.Sprintf("Status: %d\n", resp.StatusCode))
-	out.WriteString("Content-Type: text/markdown (Tavily Extract fallback)\n")
-	if input.Prompt != "" {
-		out.WriteString(fmt.Sprintf("Prompt/Focus: %s\n", input.Prompt))
-	}
-	out.WriteString("\n")
-	out.WriteString(truncated)
-	return out.String(), nil
+	return t.renderContent(finalURL, resp.StatusCode, "text/markdown (Tavily Extract fallback)", content, input), nil
 }
 
 // findProvider 返回指定 ID 的来源配置；找不到时返回空配置（仍可通过环境变量取 Key）。

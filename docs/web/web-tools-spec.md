@@ -84,11 +84,35 @@ Tavily 请求支持两个深度参数：
 ### 2.1 抓取流程
 
 1. 校验 URL 协议与字面量主机：只允许 `http`/`https`，拒绝 `localhost`、单段主机名与私网 IP 字面量。
-2. 检查 15 分钟内存缓存。
+2. 检查 15 分钟内存缓存（缓存保存**全文**，分页在渲染输出时应用）。
 3. 发起带 SSRF 防护的 HTTP 请求，限制响应大小与超时。
-4. 按 `Content-Type` 提取正文并转换为 Markdown。
+4. 按 `Content-Type` 与声明的字符集解码正文，转换为 Markdown。
 5. 直连失败时，若已配置 Tavily Key，调用 Tavily Extract 兜底。
-6. 成功结果写入缓存，并返回 URL、状态、内容类型与正文。
+6. 成功结果写入缓存，并返回 URL、状态、内容类型、字符区间与正文窗口。
+
+### 2.1.1 字符集
+
+响应体先经 `golang.org/x/net/html/charset` 按 `Content-Type` 的 `charset` 参数与
+HTML `<meta charset>` 转为 UTF-8，再交给 HTML 解析器。中文站点常见的 GBK/GB18030、
+Big5 不再解析成乱码；无声明时按 UTF-8 处理，解码失败则原样透传，宁可乱码也不丢内容。
+
+### 2.1.2 正文分页
+
+单次返回的正文窗口默认 80000 字符，可由 `max_chars` 调整（1000–200000）。超长正文
+**不再截断丢弃尾部**，而是返回可续读的窗口：
+
+| 输入 | 含义 |
+| --- | --- |
+| `offset_chars` | 分页起点（字符下标，从 0 开始），默认 0 |
+| `max_chars` | 本次窗口字符数，默认 80000，上限 200000 |
+
+- 输出头 `Chars: <start>-<end> / <total>` 给出本次区间与正文总长。
+- 截断点优先回退到最近的段落空行或行尾，最多回退 2000 字符，避免切断代码块与表格。
+- 正文尾部附分页提示 `[WebFetch 分页：…… 继续读取请用同一 URL 传 offset_chars=N 读下一段。]`。
+- 续读请求命中缓存全文，不重复抓取网络；Tavily Extract 兜底结果同样支持分页。
+- `max_bytes` 只约束从网络读取的响应体字节数，与输出窗口无关。
+- 缓存改为保存全文后受两层约束：条数上限 100 条与总字节预算 24MB，
+  超限时淘汰过期与最接近过期的条目；单个页面大到放不进预算时不缓存，不挤掉其他条目。
 
 ### 2.2 DNS 与 fake-IP
 
@@ -115,7 +139,8 @@ Clash/Mihomo 的 fake-IP 模式会把公网域名解析到 `198.18.0.0/15`（RFC
 
 - 摘要行：网页图标、`读取网页`、域名/路径、成功/缓存命中/失败标签。
 - 展开区：URL、状态、内容类型与正文摘要（限高）。
-- 提供「在侧栏查看全文」入口，把已抓取正文作为只读文本打开，避免在聊天流中刷屏。
+- 提供「在侧栏查看正文」入口，把**本次返回的正文窗口**作为只读文本打开，避免在聊天流中刷屏；
+  分页后的完整内容按窗口分别查看，续读靠 `offset_chars`。
 - 失败时显示可读错误，不展开原始 HTML。
 
 ## 3. 验收
@@ -125,7 +150,11 @@ Clash/Mihomo 的 fake-IP 模式会把公网域名解析到 `198.18.0.0/15`（RFC
 - `internal/tools/builtin/web_search_providers_test.go`：DeepSeek `count` 字段与
   `after:` 时间算子、Tavily `search_depth` 透传。
 - `internal/tools/builtin/web_fetch_guard_test.go`：fake-IP 放行与真实私网拦截。
-- `internal/tools/builtin/web_fetch_test.go`：Tavily Extract 兜底成功与失败保留根因。
+- `internal/tools/builtin/web_fetch_test.go`：Tavily Extract 兜底成功与失败保留根因；
+  长文 `offset_chars` 分页读完全文且续读命中缓存。
+- `internal/tools/builtin/web_fetch_extract_test.go`：分页窗口、段落边界回退、
+  越界偏移，以及 GBK 站点解码为可读 UTF-8。
+- `internal/tools/builtin/web_fetch_cache_test.go`：全文缓存的总字节预算与覆盖写不虚增。
 - `internal/ui/tool_cards_test.go`：搜索结果卡与网页卡解析、空结果/失败态，
   以及候选列表默认收起→点摘要行展开→再点收起。
 - `internal/ui/conversation_tools_snapshot_test.go`：导出两张卡片的视觉快照。

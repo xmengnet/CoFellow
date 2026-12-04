@@ -38,14 +38,7 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	// 显式协议优先；为空时按地址/模型名推断，与请求层同一套判定，
 	// 否则会出现「列表走 Anthropic、请求走 Chat」的错配。
 	protocol := config.EffectiveProtocol(cfg.Protocol, baseURL, cfg.ModelName)
-	url := baseURL + "/models"
-	if protocol == config.ProtocolAnthropic {
-		if strings.HasSuffix(baseURL, "/v1") {
-			url = baseURL + "/models"
-		} else {
-			url = baseURL + "/v1/models"
-		}
-	}
+	url := modelsURL(protocol, baseURL, false)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -103,6 +96,20 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 		add(config.ModelSpec{ID: strings.TrimSpace(id)})
 	}
 
+	// 网关（Magpie / New-API）的 /models 默认只返回对话模型，嵌入模型需要
+	// ?kind=embedding 再取一次。这里做一次可选探测：端点不认这个参数时
+	// 会忽略它并返回同一批数据，按 ID 去重后不会产生副作用。
+	//
+	// 通用性优先：不按供应商 ID 特判，任何 OpenAI 兼容端点都走这条路径。
+	embeddingURL := modelsURL(protocol, baseURL, true)
+	if embeddingURL != url {
+		if extra, err := fetchModelList(ctx, embeddingURL, cfg); err == nil {
+			for _, item := range extra {
+				add(item.spec())
+			}
+		}
+	}
+
 	if len(models) == 0 {
 		return nil, fmt.Errorf("返回内容里没有模型条目")
 	}
@@ -110,6 +117,60 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	// 保留供应商返回的顺序：设置页「获取模型列表」按远端顺序对齐，
 	// 这里再按 ID 排序会让用户看到的顺序与上游不一致。
 	return models, nil
+}
+
+// modelsURL 拼接模型列表地址。embeddingOnly 时附加通用的 kind=embedding 过滤。
+//
+// Anthropic 原生协议的 /models 不支持用途过滤，返回原地址（调用方会跳过）。
+func modelsURL(protocol, baseURL string, embeddingOnly bool) string {
+	url := baseURL + "/models"
+	if protocol == config.ProtocolAnthropic {
+		if !strings.HasSuffix(baseURL, "/v1") {
+			url = baseURL + "/v1/models"
+		}
+		if embeddingOnly {
+			return url // 不支持按用途过滤
+		}
+		return url
+	}
+	if embeddingOnly {
+		return url + "?kind=embedding"
+	}
+	return url
+}
+
+// fetchModelList 请求一个模型列表地址并解析；失败返回错误由调用方决定是否忽略。
+func fetchModelList(ctx context.Context, url string, cfg config.ModelConfig) ([]remoteModelEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []remoteModelEntry `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Data, nil
 }
 
 // remoteModelEntry 是 /models 返回的单条模型。字段按各家常见命名收集，
@@ -146,6 +207,12 @@ type remoteModelEntry struct {
 	SupportsTools       bool     `json:"supports_tools"`
 	SupportedParameters []string `json:"supported_parameters"`
 
+	// Type / Object 声明条目类型：embedding 表示嵌入模型。
+	Type   string `json:"type"`
+	Object string `json:"object"`
+	// Kind 是部分网关（Magpie / New-API）给模型打的用途标签，值 "embedding"。
+	Kind string `json:"kind"`
+
 	// 思考档位：reasoning=true 但没有档位列表时按 low/medium/high 处理。
 	Reasoning               bool     `json:"reasoning"`
 	ReasoningLevels         []string `json:"reasoning_levels"`
@@ -180,6 +247,11 @@ func (e remoteModelEntry) spec() config.ModelSpec {
 		ImageGeneration: modelcatalog.ImageGenerationSupported("", id),
 		SupportsTools:   e.supportsTools(),
 		ReasoningLevels: e.reasoningLevels(),
+	}
+	// 远端很少声明模型用途；按命名族与「没有对话能力元数据」兜底归类。
+	// 归类错误的代价是模型从聊天菜单消失，因此只在明确信号下判定。
+	if e.declaresEmbedding() || config.LooksLikeEmbeddingModel(id) {
+		spec.Kind = config.ModelKindEmbedding
 	}
 	// 展示名与 ID 相同时不重复存，省掉一份冗余数据。
 	if spec.Name == spec.ID {
@@ -267,4 +339,20 @@ func brief(s string) string {
 		return "(空响应)"
 	}
 	return s
+}
+
+// declaresEmbedding 判断远端条目是否声明了自己是嵌入模型。
+// 兼容 OpenAI 的 object=model + type、网关的 kind 标签、OpenRouter 的
+// architecture，以及部分实现直接给的 embedding 字段。
+func (e remoteModelEntry) declaresEmbedding() bool {
+	if strings.EqualFold(strings.TrimSpace(e.Kind), "embedding") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Type), "embedding") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Object), "embedding") {
+		return true
+	}
+	return false
 }

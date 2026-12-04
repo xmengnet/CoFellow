@@ -17,7 +17,24 @@
   或把 `IsStreaming` 收进一个原子字段；注意 `View` 已在 UI 线程、`Dispatcher` 回调也在 UI 线程，
   竞争来自「协程里的 defer 直接读写字段而未经过 Dispatcher 统一时序」。
 
-## 2. 数据竞态：自动化 runner 测试 —— 已修复（2026-11-21）
+## 2. 数据竞态：插件预览回填与渲染 —— 已修复（2026-12-04）
+
+- **症状**：`CGO_ENABLED=1 go test -race ./internal/ui/` 报
+  `TestPluginDetailRendersMetadata` DATA RACE，读方是详情页渲染
+  （`PreviewLoading/PreviewError`），写方是后台预览回填。
+- **根因**：预览结果以多个平铺字段分区更新，后台协程与渲染线程没有同步。
+  生产环境 `Dispatcher = win.Update` 让两者天然串行，但
+  `NewChatApp(..., nil)` 的兜底 dispatcher 是就地执行，后台协程直接写渲染态。
+- **第一轮（commit `40d9ed4`）**：预览四件套收进 `previewMu`，渲染侧改为
+  `pluginPreviewSnapshot()` 持读锁读取。
+- **残留（本次补完）**：串台判断仍用普通字段 `SelectedPluginID`——后台协程读、
+  主线程在 `OpenPluginDetail` 写，`-race` 仍可复现
+  （`plugin_store.go:330` 读 / `:294` 写）。改为原子 `previewToken`：
+  打开详情与发起预览都递增，后台结果只在 token 未变时回填；该字段随之删除。
+- **回归**：`plugin_preview_race_test.go` 增加 token 失效断言；
+  `go test -race ./internal/ui/ -run 'TestPlugin|TestStartPluginPreview' -count=2` 通过。
+
+## 3. 数据竞态：自动化 runner 测试 —— 已修复（2026-11-21）
 
 - **根因**：`internal/automation/store.go` 的 `Get/List` 把活 `*Automation` 交给读方，
   `scheduler.executeTask` 在任务协程里原地改字段（`LastRun/Status/RunCount/...`），
@@ -31,11 +48,11 @@
   `go test -race -count=5 ./internal/agent/ -run TestRuntime_AutomationRunnerExecutes` 全绿
   （2026-11-21 验证）。
 
-## 3. 用户反馈的 UI 问题（2026-11-19 已全部修复）
+## 4. 用户反馈的 UI 问题（2026-11-19 已全部修复）
 
 > 三条均已修复并有回归测试，细节见下方各小节；原先「待确认」的描述已改写为根因与修复记录。
 
-## 4. 第二轮反馈（2026-11-19 晚）
+## 5. 第二轮反馈（2026-11-19 晚）
 
 ### 4.1 模型标签一律显示 ID —— 已修复
 

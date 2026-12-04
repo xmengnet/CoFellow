@@ -228,6 +228,12 @@ func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) b
 		app.renderWebFetchCard(c, tk, tool)
 		return true
 
+	case isKBSearchTool(name):
+		if app.renderKBCitationCard(c, tk, tool) {
+			return true
+		}
+		return false
+
 	case name == "search" || name == "grep" || name == "glob" || name == "list_files" || name == "listfiles":
 		app.renderSearchCard(c, tk, tool)
 		return true
@@ -877,12 +883,12 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 			}
 			if bodyText != "" && tool.State != types.ToolStateError {
 				openBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
-					Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏查看网页全文")
+					Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏查看本次抓到的正文")
 				openBtn.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).
 							TextColor(tk.TextSecondary)
-						display.Text(c, "在侧栏查看", display.TextProps{
+						display.Text(c, "在侧栏查看正文", display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 						})
 					})

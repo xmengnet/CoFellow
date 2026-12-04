@@ -3,6 +3,8 @@ package builtin
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestExtractContent_PlainTextAndJSON(t *testing.T) {
@@ -102,25 +104,99 @@ func TestExtractContent_HTMLToMarkdown(t *testing.T) {
 	}
 }
 
-func TestTruncateContent(t *testing.T) {
-	content := "1234567890abcdefghij"
-	truncated, wasTruncated := TruncateContent(content, 10)
-	if !wasTruncated {
-		t.Errorf("expected truncated to be true")
+// TestSliceContent_PaginatesWholeArticle 钉住长文可通过 offset 续读拿到全文。
+func TestSliceContent_PaginatesWholeArticle(t *testing.T) {
+	// 三段各 10 字符，用空行分隔。
+	content := "AAAAAAAAAA\n\nBBBBBBBBBB\n\nCCCCCCCCCC"
+
+	first := SliceContent(content, 0, 10)
+	if !first.Truncated {
+		t.Fatal("expected first window to be truncated")
 	}
-	if !strings.HasPrefix(truncated, "1234567890") {
-		t.Errorf("expected prefix '1234567890', got %q", truncated)
+	if first.EndChar <= first.Offset {
+		t.Fatalf("first window made no progress: %+v", first)
 	}
-	if !strings.Contains(truncated, "[WebFetch 内容已截断") {
-		t.Errorf("expected truncation suffix, got %q", truncated)
+	if !strings.Contains(first.Content, "offset_chars=") {
+		t.Fatalf("first window missing next offset: %q", first.Content)
+	}
+	if first.TotalChars != len([]rune(content)) {
+		t.Fatalf("TotalChars = %d, want %d", first.TotalChars, len([]rune(content)))
 	}
 
-	// 不超限时不截断
-	notTruncated, wasTruncated2 := TruncateContent(content, 100)
-	if wasTruncated2 {
-		t.Errorf("expected wasTruncated to be false")
+	// 模拟模型按提示续读：用上一窗口的 EndChar 作为下一次 offset。
+	second := SliceContent(content, first.EndChar, 10)
+	if second.Offset != first.EndChar {
+		t.Fatalf("second window offset = %d, want %d", second.Offset, first.EndChar)
 	}
-	if notTruncated != content {
-		t.Errorf("expected original content, got %q", notTruncated)
+
+	// 一页页翻到底，把每页正文拼起来（去掉分页提示），忽略被吞掉的边界空行。
+	var joined strings.Builder
+	offset := 0
+	for i := 0; i < 100; i++ {
+		w := SliceContent(content, offset, 10)
+		body := w.Content
+		if idx := strings.Index(body, "\n\n[WebFetch 分页"); idx >= 0 {
+			body = body[:idx]
+		}
+		joined.WriteString(body)
+		if !w.Truncated {
+			break
+		}
+		if w.EndChar <= offset {
+			t.Fatalf("pagination stalled at %d", offset)
+		}
+		offset = w.EndChar
+	}
+
+	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	if got, want := squash(joined.String()), squash(content); got != want {
+		t.Fatalf("paginated read lost content:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestSliceContent_PrefersParagraphBoundary 截断点优先落在空行，而不是词中间。
+func TestSliceContent_PrefersParagraphBoundary(t *testing.T) {
+	content := strings.Repeat("a", 50) + "\n\n" + strings.Repeat("b", 50)
+	w := SliceContent(content, 0, 56)
+	body := w.Content
+	if idx := strings.Index(body, "\n\n[WebFetch 分页"); idx >= 0 {
+		body = body[:idx]
+	}
+	if strings.Contains(body, "b") {
+		t.Fatalf("expected cut at paragraph boundary, got %q", body)
+	}
+	if len(body) != 50 {
+		t.Fatalf("expected 50 chars before boundary, got %d", len(body))
+	}
+}
+
+// TestSliceContent_OffsetBeyondEnd 越界 offset 不应 panic，返回空正文。
+func TestSliceContent_OffsetBeyondEnd(t *testing.T) {
+	w := SliceContent("short", 999, 10)
+	if w.Truncated {
+		t.Fatal("out-of-range offset should not report more content")
+	}
+	if strings.TrimSpace(w.Content) != "" {
+		t.Fatalf("expected empty content, got %q", w.Content)
+	}
+}
+
+// TestExtractContent_DecodesGBK 中文站点常用 GBK，提取结果必须是可读 UTF-8。
+func TestExtractContent_DecodesGBK(t *testing.T) {
+	plain := `<html><head><meta charset="gbk"></head><body><p>中文正文</p></body></html>`
+	gbkBody, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(plain))
+	if err != nil {
+		t.Fatalf("encode gbk: %v", err)
+	}
+
+	out, err := ExtractContent(gbkBody, "text/html")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(out, "�") {
+		t.Fatalf("decoded content contains replacement chars: %q", out)
+	}
+	if !strings.Contains(out, "中文正文") {
+		t.Fatalf("expected decoded Chinese text, got %q", out)
 	}
 }

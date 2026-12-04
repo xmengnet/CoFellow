@@ -158,7 +158,10 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 		// 0. 排队消息原位编辑状态条：说明正在编辑哪条消息，并提供取消。
 		app.renderQueueEditBar(c, tk)
 
-		// 0.1 待发送附件 chip 行
+		// 0.1 已启用知识库常驻胶囊（本轮对话可检索的资料范围）
+		app.renderKnowledgeEnabledRow(c, tk)
+
+		// 0.2 待发送附件 chip 行
 		app.renderAttachmentRow(c, tk)
 
 		// 1. 多行文本编辑区域

@@ -172,7 +172,8 @@ func (s *SqliteSessionStore) initSchema() error {
 			subagent_id TEXT NOT NULL DEFAULT '',
 			subagent_type TEXT NOT NULL DEFAULT '',
 			parent_tool_call_id TEXT NOT NULL DEFAULT '',
-			subagent_status TEXT NOT NULL DEFAULT ''
+			subagent_status TEXT NOT NULL DEFAULT '',
+			knowledge_base_ids TEXT NOT NULL DEFAULT ''
 		);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_sort ON sessions(pinned DESC, updated_at DESC);
@@ -251,6 +252,7 @@ func (s *SqliteSessionStore) initSchema() error {
 		"ALTER TABLE sessions ADD COLUMN parent_tool_call_id TEXT NOT NULL DEFAULT ''",
 		// 子会话终态：completed / failed / killed。旧库补空值，读取时按 completed 处理。
 		"ALTER TABLE sessions ADD COLUMN subagent_status TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE sessions ADD COLUMN knowledge_base_ids TEXT NOT NULL DEFAULT ''",
 		// worktree 只是会话 cwd：project_root 保存项目主目录（源仓库），
 		// worktree_root 非空表示该会话运行在受管 worktree 中。
 		"ALTER TABLE sessions ADD COLUMN project_root TEXT NOT NULL DEFAULT ''",
@@ -391,8 +393,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
 		provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
 		task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-		subagent_id, subagent_type, parent_tool_call_id, subagent_status
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		title_source = excluded.title_source,
@@ -422,7 +424,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		subagent_id = excluded.subagent_id,
 		subagent_type = excluded.subagent_type,
 		parent_tool_call_id = excluded.parent_tool_call_id,
-		subagent_status = excluded.subagent_status;
+		subagent_status = excluded.subagent_status,
+		knowledge_base_ids = excluded.knowledge_base_ids;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
@@ -457,6 +460,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.SubagentType,
 		sess.ParentToolCallID,
 		sess.SubagentStatus,
+		strings.Join(sess.KnowledgeBaseIDs, ","),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -571,7 +575,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
        active_context_json, compact_boundary_json,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-       subagent_id, subagent_type, parent_tool_call_id, subagent_status
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -588,6 +592,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		lastBreakdownJSON   sql.NullString
 		activeContextJSON   sql.NullString
 		compactBoundaryJSON sql.NullString
+		knowledgeBaseIDs    string
 	)
 
 	err := row.Scan(
@@ -621,6 +626,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&sess.SubagentType,
 		&sess.ParentToolCallID,
 		&sess.SubagentStatus,
+		&knowledgeBaseIDs,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -629,6 +635,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		return nil, fmt.Errorf("load session %q: %w", id, err)
 	}
 
+	sess.KnowledgeBaseIDs = splitKnowledgeBaseIDs(knowledgeBaseIDs)
 	sess.Pinned = pinnedInt == 1
 	sess.Unread = unreadInt == 1
 	sess.Archived = archivedInt == 1
@@ -1365,4 +1372,20 @@ func (s *SqliteSessionStore) replaceTurnUsages(sessionID string, usages []types.
 		}
 	}
 	return tx.Commit()
+}
+
+// splitKnowledgeBaseIDs 解析逗号分隔的知识库 ID。
+func splitKnowledgeBaseIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

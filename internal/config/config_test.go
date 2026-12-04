@@ -103,3 +103,24 @@ func TestConfig_EnsureProvidersFallbackWhenProviderDisabled(t *testing.T) {
 		t.Fatalf("expected selection to fall back to custom-local/local-coder, got %+v", cfg.Selection)
 	}
 }
+
+func TestResolveKnowledgeRerank(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Providers = []ProviderConfig{{
+		ID: "gw", Name: "GW", BaseURL: "http://localhost:1/v1", APIKey: "k",
+	}}
+	cfg.Knowledge = KnowledgeConfig{ProviderID: "gw", Model: "embed", RerankModel: "rerank-1"}
+
+	baseURL, apiKey, model, path, ok := cfg.ResolveKnowledgeRerank()
+	if !ok || model != "rerank-1" {
+		t.Fatalf("ResolveKnowledgeRerank = %q %q %q %v", baseURL, apiKey, model, ok)
+	}
+	if baseURL != "http://localhost:1/v1" || apiKey != "k" || path != "" {
+		t.Errorf("resolved = %q %q %q", baseURL, apiKey, path)
+	}
+
+	cfg.Knowledge.RerankModel = ""
+	if _, _, _, _, ok := cfg.ResolveKnowledgeRerank(); ok {
+		t.Error("empty rerank model must disable reranking")
+	}
+}

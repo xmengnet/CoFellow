@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1296,8 +1297,9 @@ func (app *ChatApp) renderQueueEditBar(c *ui.Context, tk *theme.Tokens) {
 // renderPlusMenu 渲染「+」附件菜单（选择文件 / 粘贴图片 / 清空附件）。
 func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.Tokens) {
 	composerPopover(c, trigger, &app.PlusMenuOpen, func() {
-		panel := ui.Column(c).Width(220).Gap(2)
+		panel := ui.Column(c).Width(240).Gap(2)
 		panel.Children(func() {
+			app.renderPlusMenuKnowledgeRow(c, tk)
 			row := ui.ButtonBase(c)
 			if menuRow(c, row, tk, "选择文件…", lucide.Paperclip(), "", false) {
 				app.PlusMenuOpen = false
@@ -1429,4 +1431,112 @@ func localFilePaths(text string) ([]string, bool) {
 		return nil, false
 	}
 	return paths, true
+}
+
+// renderPlusMenuKnowledgeRow 在「+」菜单里插入可展开的「知识库」分组。
+//
+// 不用 mygo 的 SubmenuItem：子菜单需要宿主 MenuParts，而「+」本身是一个
+// Popover；在里面再套一个 ContextMenuBase 并共用同一个 open 指针，会让
+// 悬停/点击互相把对方关掉（实测点不开）。这里改成菜单内联展开，
+// 交互更稳，也更容易在无头测试里点击验证。
+func (app *ChatApp) renderPlusMenuKnowledgeRow(c *ui.Context, tk *theme.Tokens) {
+	if app.Knowledge == nil {
+		return
+	}
+	expanded := app.KnowledgePage.KnowledgeMenuOpen
+	label := "知识库"
+	if expanded {
+		label = "知识库 ▾"
+	} else {
+		label = "知识库 ▸"
+	}
+	row := ui.ButtonBase(c).Label("切换知识库分组")
+	if menuRow(c, row, tk, label, lucide.BookOpen(), "", false) {
+		app.KnowledgePage.KnowledgeMenuOpen = !expanded
+	}
+	if !expanded {
+		return
+	}
+	// 展开后把库列表缩进画在菜单里，勾选即启用/停用。
+	ui.Column(c).FillWidth().Padding(0, 6, 4, 12).Gap(1).Children(func() {
+		app.renderKnowledgeEnableMenu(c, tk)
+	})
+	menuDivider(c, tk)
+}
+
+// renderKnowledgeEnableMenu 渲染「知识库」子菜单内容：勾选即启用/停用。
+//
+// 这个勾选不是全局设置：它只影响当前会话（草稿态随首条提交写入），
+// 作用域会传给 kb_search / kb_read / kb_list。
+func (app *ChatApp) renderKnowledgeEnableMenu(c *ui.Context, tk *theme.Tokens) {
+	bases, err := app.Knowledge.ListBases(context.Background())
+	if err != nil || len(bases) == 0 {
+		display.Text(c, "还没有知识库", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontSmall,
+		})
+		return
+	}
+
+	enabled := make(map[string]struct{}, len(app.KnowledgePage.EnabledBaseIDs))
+	for _, id := range app.KnowledgePage.EnabledBaseIDs {
+		enabled[id] = struct{}{}
+	}
+
+	ui.Column(c).FillWidth().Gap(1).Children(func() {
+		for _, base := range bases {
+			base := base
+			_, on := enabled[base.ID]
+			label := base.Name
+			if on {
+				label = "✓ " + base.Name
+			}
+			if menuRow(c, ui.ButtonBase(c).Label("启用知识库 "+base.Name), tk, label, nil, "", false) {
+				app.ToggleKnowledgeBaseEnabled(base.ID)
+			}
+		}
+	})
+}
+
+// renderKnowledgeEnabledRow 输入框上方的常驻「已启用知识库」胶囊行。
+//
+// 与 Cherry Studio 一致：一旦在「+ → 知识库」里勾选，就常驻显示，提示模型
+// 本轮可以检索哪些资料；点胶囊上的 × 直接停用，不用再进菜单。
+func (app *ChatApp) renderKnowledgeEnabledRow(c *ui.Context, tk *theme.Tokens) {
+	app.mu.Lock()
+	ids := append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
+	names := append([]string(nil), app.KnowledgePage.EnabledNames...)
+	app.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+
+	ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+		for i, id := range ids {
+			baseID := id
+			name := baseID
+			if i < len(names) && names[i] != "" {
+				name = names[i]
+			}
+			// 整块可点：点了打开该知识库的详情页（用户想「看看里面有什么」是
+			// 最自然的动作）。× 单独处理停用，两者命中区不重叠。
+			chip := ui.ButtonBase(c).Height(knowledgeChipHeight).Padding(0, knowledgeChipPaddingX).Radius(knowledgeChipHeight/2).
+				Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("打开知识库 " + name)
+			chip.Children(func() {
+				display.Icon(c, lucide.BookOpen(), display.IconProps{Size: 12}).TextColor(tk.Primary)
+				display.Text(c, name, display.TextProps{FontSize: FontCaption, Rows: 1})
+				remove := ui.ButtonBase(c).Size(16, 16).Radius(8).AlignItems(ui.Center).
+					Justify(ui.Center).Cursor(ui.CursorPointer).Label("停用知识库 " + name)
+				remove.Children(func() {
+					display.Icon(c, lucide.X(), display.IconProps{Size: 10}).TextColor(tk.TextTertiary)
+				})
+				if remove.Clicked() {
+					app.ToggleKnowledgeBaseEnabled(baseID)
+				}
+			})
+			if chip.Clicked() {
+				app.OpenKnowledgeBase(baseID)
+			}
+		}
+	})
 }

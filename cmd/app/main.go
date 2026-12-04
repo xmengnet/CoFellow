@@ -142,6 +142,37 @@ func main() {
 	defer rt.Close()
 
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// 知识库服务与工具由同一个 Runtime 持有：页面读写与 Agent 检索看到同一份数据。
+	chatApp.Knowledge = rt.Knowledge
+	// 会话级知识库作用域：输入框启用哪些库，kb_search 等工具就只在这些库里查。
+	chatApp.OnKnowledgeScopeChanged = func() {
+		rt.SetKnowledgeScope(chatApp.KnowledgeScopeForSession)
+	}
+	rt.SetKnowledgeScope(chatApp.KnowledgeScopeForSession)
+	// 嵌入模型热替换：Runtime 按配置重建嵌入器，已建向量按 model_id 隔离。
+	chatApp.OnKnowledgeEmbeddingChanged = func() {
+		cfg, err := config.LoadConfig()
+		if err != nil || cfg == nil {
+			return
+		}
+		rt.SetKnowledgeEmbedding(cfg)
+	}
+	// 知识库导入只接受纯文本类；文件过滤与 internal/knowledge 的扩展名表保持一致。
+	chatApp.OnPickKnowledgeFiles = func() ([]string, error) {
+		return mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:    "导入到知识库",
+			Multiple: true,
+			Filters: []mygo.FileFilter{{
+				Name: "文本与代码",
+				Extensions: []string{
+					"md", "mdx", "markdown", "txt", "text", "docx", "pdf",
+					"go", "ts", "tsx", "js", "jsx", "py", "rs", "java", "c", "h", "cc", "cpp",
+					"sql", "sh", "bash", "zsh", "json", "yaml", "yml", "toml", "ini", "csv",
+					"html", "htm", "xml",
+				},
+			}},
+		})
+	}
 	// 桌面端开启「首轮标题模型命名」：会话创建先用本地派生标题，首轮后异步用
 	// 会话当前模型生成正式标题（用户手动重命名后不再覆盖）。
 	chatApp.TitleGenerationEnabled = true

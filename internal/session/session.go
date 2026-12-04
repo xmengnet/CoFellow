@@ -46,6 +46,10 @@ type Session struct {
 	// 侧栏只展示「边界之后」的新轮次；发给模型的历史仍包含整段继承内容。
 	// 普通任务恒为 0。
 	ForkBoundaryCount int `json:"forkBoundaryCount,omitempty"`
+	// KnowledgeBaseIDs 是本会话启用的知识库（输入框「+ → 知识库」勾选项）。
+	// 空表示未启用任何库：kb_search 等工具不做作用域限制。
+	// 只增字段，旧会话 JSON 没有它时按空处理。
+	KnowledgeBaseIDs []string `json:"knowledgeBaseIds,omitempty"`
 	// ProjectRoot 是会话所属项目的主目录（源仓库）。
 	//
 	// 它是「worktree 只是 cwd」这条模型的关键：WorkspacePath 是执行目录

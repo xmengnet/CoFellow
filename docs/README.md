@@ -27,6 +27,14 @@
 | [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
 | [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（待实施） |
 
+## knowledge/ — 知识库与资料库
+
+用户导入资料的解析、分块、检索与 Agent 工具。与 `internal/memory` 的自动记忆相互独立。
+
+| 文档 | 内容 |
+| --- | --- |
+| [knowledge-base-spec.md](knowledge/knowledge-base-spec.md) | **知识库总体规范**：数据模型、结构感知分块、FTS5 + RRF 检索、工具面、UI 设计语言与组件选型、P0–P3 路线与推进方式 |
+
 ## ui/ — 原生自绘 UI
 
 桌面端界面规范、交互语义与渲染细节。`ui-reference/` 与 `web-ui/`

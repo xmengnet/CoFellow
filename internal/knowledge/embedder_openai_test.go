@@ -1,0 +1,109 @@
+package knowledge
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// httptest 桩：验证请求形状、批处理、顺序回填与错误处理。
+func TestOpenAIEmbedder_SplitsBatchesAndKeepsOrder(t *testing.T) {
+	var batches [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			t.Errorf("path = %q, want /v1/embeddings", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("authorization = %q", got)
+		}
+		var req embeddingRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		batches = append(batches, req.Input)
+		data := make([]map[string]any, len(req.Input))
+		for i := range req.Input {
+			// 故意按倒序返回，验证实现按 index 回填而不是依赖响应顺序。
+			data[len(req.Input)-1-i] = map[string]any{
+				"index":     len(req.Input) - 1 - i,
+				"embedding": []float32{float32(i + 1), 0, 0},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "test-key", Model: "test-embed", BatchSize: 2,
+	})
+	vecs, err := emb.Embed(context.Background(), []string{"a", "b", "c"})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if len(batches) != 2 || len(batches[0]) != 2 || len(batches[1]) != 1 {
+		t.Fatalf("batches = %v, want [[a b] [c]]", batches)
+	}
+	if len(vecs) != 3 {
+		t.Fatalf("vectors = %d, want 3", len(vecs))
+	}
+	// 每个向量都被归一化：x 分量为 1。
+	for i, v := range vecs {
+		if len(v) != 3 || v[0] != 1 {
+			t.Errorf("vector %d = %v, want unit vector on x", i, v)
+		}
+	}
+	if emb.Dims() != 3 {
+		t.Errorf("dims = %d, want 3 (inferred)", emb.Dims())
+	}
+}
+
+func TestOpenAIEmbedder_RejectsDimensionMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+			{"index": 0, "embedding": []float32{1, 2}},
+		}})
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m", Dims: 3})
+	if _, err := emb.Embed(context.Background(), []string{"x"}); err == nil {
+		t.Fatal("expected dimension mismatch error")
+	}
+}
+
+func TestOpenAIEmbedder_SurfacesAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": "invalid key"}})
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	_, err := emb.Embed(context.Background(), []string{"x"})
+	if err == nil || err.Error() == "" {
+		t.Fatal("expected an API error")
+	}
+	if !strings.Contains(err.Error(), "invalid key") {
+		t.Errorf("error should carry the API message, got %v", err)
+	}
+}
+
+func TestProbeEmbedder_ReturnsDims(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+			{"index": 0, "embedding": []float32{1, 2, 3, 4}},
+		}})
+	}))
+	defer srv.Close()
+
+	dims, err := ProbeEmbedder(context.Background(), EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	if err != nil {
+		t.Fatalf("ProbeEmbedder: %v", err)
+	}
+	if dims != 4 {
+		t.Errorf("dims = %d, want 4", dims)
+	}
+}

@@ -210,7 +210,7 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			Category:     "网络检索",
 			DisplayTitle: "web_fetch",
 			Icon:         "globe",
-			Description:  "WebFetch：获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本，内置防 SSRF 与 15 分钟缓存。",
+			Description:  "WebFetch：获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本；长文可用 offset_chars 分页续读，内置防 SSRF 与 15 分钟缓存。",
 			ReadOnly:     true,
 		},
 		{

@@ -162,6 +162,11 @@ func presetModelText(preset config.ProviderPreset) string {
 //   - 远端没声明 → 尝试目录/规则补全（中转普遍不返回档位，这是主要来源）。
 func fillMissingModelMeta(providerID string, local *config.ModelSpec, remote config.ModelSpec) bool {
 	changed := false
+	// 用途以远端声明为准：本地空值时补上，避免「远端明确是 embedding、本地仍出现在聊天菜单」。
+	if local.Kind == "" && remote.Kind != "" {
+		local.Kind = remote.Kind
+		changed = true
+	}
 	if local.Name == "" && remote.Name != "" {
 		local.Name = remote.Name
 		changed = true

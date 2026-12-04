@@ -111,6 +111,12 @@ func DBPath() string {
 	return SessionsDBPath()
 }
 
+// KnowledgeDBPath 获取知识库 SQLite 数据库路径（~/.cofellow/knowledge.db）。
+// P0 单库存储元数据、分块与 FTS 索引；规模上来后可拆为 per-base 索引。
+func KnowledgeDBPath() string {
+	return filepath.Join(AppHome(), "knowledge.db")
+}
+
 // MemoriesDir 获取记忆持久化根目录
 func MemoriesDir() string {
 	return filepath.Join(AppHome(), "memories")

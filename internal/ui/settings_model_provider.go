@@ -474,8 +474,38 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 		}
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			// 嵌入模型单独成组：它们不是对话模型的「另一种」，混排会让用户
+			// 在聊天菜单里找不到某个模型时无从判断是被折叠还是被删了。
+			chatModels := make([]config.ModelSpec, 0, len(p.Models))
+			embeddingModels := make([]config.ModelSpec, 0, len(p.Models))
 			for _, model := range p.Models {
-				app.settingsModelCard(c, tk, model)
+				if model.IsEmbedding() {
+					embeddingModels = append(embeddingModels, model)
+					continue
+				}
+				chatModels = append(chatModels, model)
+			}
+
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				for _, model := range chatModels {
+					app.settingsModelCard(c, tk, model)
+				}
+			})
+
+			if len(embeddingModels) > 0 {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Text(c, fmt.Sprintf("嵌入模型（%d）", len(embeddingModels)), display.TextProps{
+						FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
+					})
+					display.Text(c, "不出现在聊天模型菜单，供知识库向量化使用", display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary,
+					})
+				})
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					for _, model := range embeddingModels {
+						app.settingsModelCard(c, tk, model)
+					}
+				})
 			}
 		})
 	})
@@ -530,7 +560,11 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 			})
 		}
 
-		app.settingsModelTestButton(c, tk, provider.ID, model.ID)
+		// 嵌入模型没有对话接口，连接测试只会得到误导性的失败；
+		// 它的真实可用性由知识库弹窗的「保存并验证」用 /v1/embeddings 校验。
+		if !model.IsEmbedding() {
+			app.settingsModelTestButton(c, tk, provider.ID, model.ID)
+		}
 
 		if action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
 			Size: theme.Small, Title: "编辑模型 " + model.ID,
@@ -608,6 +642,11 @@ func modelMetaName(m config.ModelSpec) string {
 // 该不该信——它也是排障时的第一手信息。
 func modelBadges(m config.ModelSpec) []string {
 	var out []string
+	if m.IsEmbedding() {
+		// 嵌入模型不是「缺能力」的对话模型：先给出用途标签，再跳过对话能力标签，
+		// 否则会显示成「无工具 + 上下文 0」，看起来像坏掉的条目。
+		return []string{"嵌入模型"}
+	}
 	if m.ContextWindow > 0 {
 		out = append(out, "上下文 "+formatTokenCount(m.ContextWindow))
 	}
@@ -1171,6 +1210,7 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				{"支持生成图片", &d.ImageOutput},
 				{"纯图片模型（独立图片端点）", &d.ImageGeneration},
 				{"支持工具调用", &d.Tools},
+				{"嵌入模型（仅用于知识库，不在聊天菜单显示）", &d.Embedding},
 			}
 			for i, row := range rows {
 				if i > 0 {

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"sync"
+	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -60,4 +62,23 @@ func (d *testUIDispatcher) View(view func(*ui.Context)) func(*ui.Context) {
 		d.Drain()
 		view(c)
 	}
+}
+
+// WaitPending 等待后台协程把闭包投递进来并执行，直到队列为空。
+// 用于「导入」这类真正在 goroutine 里干活、完成后才 dispatch 的路径：
+// Drain 只消费此刻已入队的闭包，后台还没跑完时会立即返回。
+func (d *testUIDispatcher) WaitPending(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		d.mu.Lock()
+		pending := len(d.pending)
+		d.mu.Unlock()
+		if pending > 0 {
+			d.Drain()
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for dispatched callback")
 }

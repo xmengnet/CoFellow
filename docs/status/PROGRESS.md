@@ -68,6 +68,98 @@
 
 ---
 
+## 2026-12-04 知识库 P0：纯 Go + FTS5 的可检索资料库
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **定位** | 新增与「记忆」并列的「知识库」子系统：记忆由模型自动提炼，知识库由用户主动导入、可反复检索并带来源。设计与路线见 [knowledge-base-spec.md](../knowledge/knowledge-base-spec.md) | — |
+| **存储** | `internal/knowledge`：单库 `~/.cofellow/knowledge.db`（`KnowledgeDBPath()`），表 `knowledge_bases / knowledge_items / knowledge_chunks` + FTS5 外部内容表 `knowledge_chunks_fts`（`tokenize='trigram'`）。代理列 `fts_rowid` 保证 VACUUM 后索引不错位；触发器维护增删改 | `service_test.go`/`reader_test.go` 走真实 SQLite |
+| **分块** | 移植 Cherry Studio 的结构感知切分：1024/200 token 默认、标题/代码围栏/分隔线/段落打分、22% 回看窗口、代码围栏内禁止切分、结构断点不重叠。输出 UTF-8 字节偏移，锁定 `source[start:end] == text` | `chunker_test.go` 5 例（偏移/标题/围栏/重叠/CJK token） |
+| **检索** | 长 CJK 串切重叠三元组进 `MATCH`，1~2 字短词退化为 `LIKE` 过滤；无可索引词时纯 `LIKE` 扫描；`bm25()` 取负统一为「越大越相关」 | `ftsquery_test.go` 4 例、`service_test.go` 4 例 |
+| **导入** | `ImportText` / `ImportFile`（md/txt/代码/json/yaml/csv/html，去 BOM、CRLF→LF、拒绝目录/符号链接/非 UTF-8/32MB+），导入即建索引 | `reader_test.go` 2 例 |
+| **工具** | 注册只读 `kb_search`（带 `[cite:chunkID]`）、`kb_read`（字节分页 + pattern 定位，单次 20KB）、`kb_list`（库/条目目录）；结果带 base/item ID 供继续读取。P0 无条件注册，P1 再接 Agent 绑定门禁 | `builtin/knowledge_test.go` 2 例 |
+| **未做** | 嵌入模型/混合检索/RRF、异步任务与崩溃恢复、rerank、DOCX/PDF、`kb_manage`、桌面与 Web 的「知识库」页面和导入入口 | 下一里程碑 |
+
+### 同日补充：桌面「知识库」UI 入口
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **入口** | 侧栏与自动化、插件市场并列新增「知识库」（`ActiveTab == 3`），`OpenKnowledgePage` / `OpenKnowledgeBase` 两个入口；顶栏在 Tab 3 隐去会话标题与视图分段，与插件市场同规则 | `TestKnowledgePage_SidebarEntry` |
+| **列表页** | 新建知识库弹窗（名称 + 描述 + 默认分块口径概览），空库给可执行引导 | `TestKnowledgePage_RendersBaseList` |
+| **条目页** | 导入文件（系统多选，扩展名与 `knowledge.IsTextPath` 一致）、新建 Markdown 笔记、删除二次确认；状态与错误原因直接画在行上 | `TestKnowledgePage_CreateAndNoteImport`、`_DeleteItem` |
+| **召回测试** | 固定问题检索 → 片段、片段号、分数、耗时；片段截断到 320 字，完整内容仍由 `kb_read` 读取 | `TestKnowledgePage_DetailShowsItemsAndRecall` |
+| **接线** | `cmd/app/main.go` 注入 `chatApp.Knowledge = rt.Knowledge` 与 `OnPickKnowledgeFiles`（mygo 原生多选对话框）；导入在后台协程执行，结果经 Dispatcher 回 UI 线程 | `TestKnowledgePage_PickFilesWithoutHost` |
+| **未做** | 知识库元数据的编辑/重建、Web 端与管理接口、异步导入进度、嵌入配置表单 | P1 与 Web 端 |
+
+### 同日补充：嵌入混合检索（P1）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **存储** | 新表 `knowledge_embeddings`（chunk_id 主键、kb_id/model_id/dims/text_hash、float32 BLOB）。不建 ANN：桌面规模用 Go 内余弦扫描；`sqlite-vec` 是 CGO 扩展，违反铁律 1 | `embed_test.go` 走真实 SQLite |
+| **嵌入客户端** | `internal/knowledge/embed.go` + `embedder_openai.go`：`Embedder` 接口与 OpenAI 兼容 `/v1/embeddings` 实现（Ollama ≥0.2 同形状，指 baseURL 即可）。批大小 16，响应按 `index` 回填，校验数量/维度/空向量，保存前归一化 | `TestOpenAIEmbedder_*`（httptest：分批、乱序回填、维度不符、401） |
+| **混合检索** | `service_embeddings.go`：BM25 与余弦各取 `topK*5`（上限 200）候选，RRF（k=60，α=0.5）融合。查询向量嵌入失败时降级为纯 BM25，不阻断检索；库里没有该模型向量时直接走 BM25 | `TestService_HybridSearchWithEmbedder`、`TestService_EmbeddingFailureDoesNotBlockBM25` |
+| **模型生命周期** | 首次建向量把 `embedding_model + dims` 固化到库；换模型后旧向量按 `model_id` 隔离、不参与检索；`RebuildEmbeddings` 先清空再重建，失败保留提示供重试 | `TestService_RebuildEmbeddingsSwitchesModel`、`_DeleteItemRemovesVectors` |
+| **配置** | `config.KnowledgeConfig`（providerId/baseUrl/apiKey/model）写入 `config.json` 的 `knowledge` 段与 wire schema；`ResolveKnowledgeEmbedding()` 复用供应商连接信息。Runtime 构造与 `ApplyConfig` 热更新时重建嵌入器 | `config` 包构建与既有测试 |
+| **UI** | 条目页新增「向量索引状态条」（全文/混合 + 已索引 N/M）与「嵌入模型」弹窗：选供应商、填模型名、保存前 `ProbeEmbedder` 实测，失败不写盘；「重建索引」在后台协程执行 | `TestKnowledgePage_EmbeddingModal`、`_SaveEmbedding`、`_SaveEmbeddingProbeFails`、`_RebuildWithoutEmbedder` |
+| **工具输出** | `kb_search` 每条结果追加 `（bm25/vector/hybrid）`，便于模型和用户判断命中来源 | 既有工具测试 |
+
+> **降级语义**：未配置嵌入模型 = 纯 BM25，与 P0 完全一致；嵌入失败 = 条目照常导入、BM25 可检索，页面显示索引缺口。没有任何路径会让「知识库变不可用」。
+
+> **本地网关实测（2026-12-04）**：用 `http://127.0.0.1:3425/v1` 的 Magpie 网关跑通端到端，
+> 模型 `mistral/mistral-embed`（1024 维）。语义问法（「住酒店一晚最多能报多少钱」）混合检索
+> top1 命中《差旅制度》，纯 BM25 在该语料上 0 命中；3/3 语义问题都靠向量补齐。
+> 注意网关只认 `provider/model` 形式的嵌入模型名，裸名（`text-embedding-3-small`）返回 404。
+> 回归入口：`COFELLOW_EMBED_E2E=1 ... go test ./internal/knowledge/ -run TestE2E -v`。
+
+> **模型用途与嵌入标记（同日补）**：`ModelSpec.Kind` 区分对话/嵌入模型，写入 `config.json`；
+> `EnabledModels()` 不再返回嵌入模型，因此**聊天模型菜单不会出现嵌入模型**。
+> 模型编辑弹窗新增「嵌入模型」勾选框，供应商设置页把嵌入模型单独成组；
+> 「获取模型列表」会按远端 `type/object` 与命名族自动归类。
+> 知识库「嵌入模型」弹窗支持从已标记条目下拉选择，并可「探测可用嵌入模型」：
+> 按供应商给出常见模型名逐个实测，成功的自动补进模型目录。
+> 本机网关实测：`mistral/mistral-embed`（1024 维）探测成功并自动登记。
+
+> **三处实测缺陷修复（2026-12-04）**：
+> ① 导入不再卡死——此前把「读文件 + 分块 + 逐块嵌入」整段派发回 UI 线程，
+> 80KB 文档 48 个分块会阻塞主线程数秒；现在只有状态写回经 Dispatcher 回 UI。
+> ② 嵌入模型可自动发现——OpenAI 兼容端点补发 `?kind=embedding`（网关支持，
+> 不支持的端点返回同一批数据、按 ID 去重无副作用；Anthropic 不发），
+> 并识别远端 `kind=embedding` 标签；本机网关 53→58 条，识别出 5 个嵌入模型。
+> ③ 「获取列表」不再删嵌入模型——远端目录重建时保留本地嵌入模型，选择回落只挑对话模型；
+> 知识库弹窗默认落到当前供应商、候选为空时后台拉一次目录，保存时登记进供应商目录并刷新设置草稿。
+
+> **交互对齐 Cherry Studio（2026-12-04）**：资料列表改表格并显示真实嵌入进度
+> （`knowledge_items.progress`，按批上报）；行菜单补「预览原文 / 查看 Chunks / 重新索引 / 删除」；
+> 输入框「+」新增「知识库」分组，勾选后常驻胶囊，作用域写入 `session.knowledgeBaseIds`
+> 并限制 `kb_search/kb_read/kb_list`；嵌入模型弹窗收敛为「供应商 + 模型」两项。
+> 截图见 `docs/knowledge/knowledge-base-spec.md` §7.4。
+
+> **UI 改用 lobe-mygo 组件（2026-12-04）**：此前页面只用了 `theme` + `display.Text`，
+> 其余全是手搓 `ui.Row`/`ui.Column` 与写死尺寸，设计语言没有落地。现在：
+> 详情页拆 `nav.Tabs` 三页签（资料 / 召回测试 / 参数）；空态 `display.Empty`、
+> 加载态 `display.Skeleton`、状态与条目数 `display.Tag`；参数表单 `form.View` +
+> `form.Group` + `form.Field`（字段级校验，失败不写库）；下拉统一 `field.Select`，
+> 召回输入 `field.SearchBar`；尺寸集中到 `internal/ui/knowledge_metrics.go`。
+
+> **两个交互缺陷修复（2026-12-04）**：
+> ① 输入框「+ → 知识库」点不开——`SubmenuItem` 嵌在 Popover 里又共用同一个 open 指针，
+> 悬停/点击互相关闭；改为菜单内联展开，并给每行唯一无障碍标签（避免与侧栏同名项冲突）。
+> ② 常驻胶囊只有 × 可点；现在整块点击进该库详情页，× 仍只负责停用。
+> 两个问题各补了一条回归测试。
+
+> **实现审计与 DOCX 补齐（2026-12-04）**：逐条对照知识库规范后补了 DOCX 导入
+> （纯 Go：`archive/zip` + `encoding/xml` 读取 `word/document.xml`，段落之间留空行供结构分块）。
+> 规范里的后端能力已全部补齐（2026-12-04）：
+> `kb_manage`（create/update/delete/add/reindex）、异步导入任务与崩溃恢复
+> （`importQueue`，重启把做了一半的条目标为 interrupted）、可选 rerank + 阈值
+> （OpenAI 兼容 `/rerank`，失败降级）、纯 Go PDF 文本提取（扫描件提示 OCR）、
+> 知识库参数编辑弹窗、`kb_search` 引用渲染为可点入口。
+> 仍未做：外部文档处理器接口（OCR/版面还原，规范里本就是可选项）。
+> 界面已按 lobe-mygo 改过一轮，剩余细节见规范 §11.5「已知遗留」。
+> 详见 [knowledge-base-spec.md §实现审计](../knowledge/knowledge-base-spec.md)。
+
+---
+
 ## 2026-12-01 关软件丢整轮输出、进会话不到底与会话秒开
 
 | 主题 | 变更 | 验证 |

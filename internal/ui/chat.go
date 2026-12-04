@@ -29,6 +29,7 @@ import (
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/filecheckpoint"
 	"zcode-go/internal/importer/zcode"
+	"zcode-go/internal/knowledge"
 	"zcode-go/internal/memory/store"
 	"zcode-go/internal/model"
 	"zcode-go/internal/notify"
@@ -323,7 +324,7 @@ type ChatApp struct {
 	BackgroundTasks    *bash.BackgroundManager
 	Artifacts          []*components.ArtifactItem
 	SelectedArtifactID string
-	ActiveTab          int // 0: 💬 Chat, 1: ⏱ Automations, 2: 🧩 Plugins（原「文件与变更」Tab 已并入状态胶囊与侧栏 Review）
+	ActiveTab          int // 0: 💬 Chat, 1: ⏱ Automations, 2: 🧩 Plugins, 3: 📚 Knowledge（原「文件与变更」Tab 已并入状态胶囊与侧栏 Review）
 	SelectedAnswers    map[string]string
 	// QuestionCustomAnswers 是澄清提问的手输答案（题面 → 文本）。
 	// 与 SelectedAnswers 分开存：单选题里「输入」会清掉已选选项，两者互斥但不互相覆盖。
@@ -336,7 +337,11 @@ type ChatApp struct {
 	QuestionCustomFor string
 	QuestionFlow      QuestionFlowState
 	Dispatcher        UpdateDispatcher
-	StatusMessage     string
+	// asyncDispatcher 报告 Dispatcher 是否真的会把闭包投递到 UI 线程（宿主注入了
+	// win.Update / postMain）。为 false 时构造期填入的是同步兜底实现：此时若在
+	// 后台协程里写 UI 状态，就会与渲染线程竞争，只能同步执行。
+	asyncDispatcher bool
+	StatusMessage   string
 	// toasts 是待展示的一次性轻提示队列（见 toast.go），每帧 View 末尾交给 ToastHost。
 	toasts []uiToast
 	// awaitingSessions 是「正在等用户确认/回答」的会话集合（见 interaction_badge.go）。
@@ -831,6 +836,18 @@ type ChatApp struct {
 	PluginStore      *plugin.Store
 	PluginStoreState PluginStoreState
 
+	// Knowledge 是知识库服务（用户主动导入、可检索的资料库）。
+	// 与 MemStore 的自动记忆相互独立；nil 表示宿主未启用知识库。
+	Knowledge     *knowledge.Service
+	KnowledgePage knowledgePageState
+	// OnPickKnowledgeFiles 由桌面入口注入：多选知识库文件；取消返回空。
+	OnPickKnowledgeFiles func() ([]string, error)
+	// OnKnowledgeEmbeddingChanged 由宿主注入：嵌入模型配置保存后重建 Runtime 的嵌入器。
+	// 未注入时页面直接设置到 Knowledge 服务（无头测试）。
+	OnKnowledgeEmbeddingChanged func()
+	// OnKnowledgeScopeChanged 由宿主注入：会话启用项变化后刷新 Runtime 作用域。
+	OnKnowledgeScopeChanged func()
+
 	// HooksRunner 全局生命周期与工具执行钩子执行器
 	HooksRunner *hooks.Runner
 
@@ -926,6 +943,7 @@ func (app *ChatApp) currentPlanCtrlLocked() *plan.Controller {
 
 // NewChatApp 创建 ChatApp
 func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStore *store.MemoryStore, dispatcher UpdateDispatcher) *ChatApp {
+	asyncDispatcher := dispatcher != nil
 	if dispatcher == nil {
 		dispatcher = func(fn func()) { fn() }
 	}
@@ -935,6 +953,7 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		ProjectStore:             project.NewStore(),
 		MemoryStore:              memStore,
 		Dispatcher:               dispatcher,
+		asyncDispatcher:          asyncDispatcher,
 		StatusMessage:            "Ready",
 		SelectedAnswers:          make(map[string]string),
 		PlanExpanded:             true,
@@ -1368,6 +1387,11 @@ func (app *ChatApp) View(c *ui.Context) {
 						app.renderPluginStoreMainView(c)
 						return
 					}
+					if app.ActiveTab == 3 {
+						// Tab 3: 知识库主视图（列表 / 条目 / 召回测试）
+						app.renderKnowledgeMainView(c)
+						return
+					}
 
 					switch app.ActiveTab {
 					case 1:
@@ -1795,10 +1819,12 @@ func (app *ChatApp) SelectSession(id string) {
 	if clearedUnread {
 		unreadCount = app.refreshUnreadBadgeLocked()
 	}
+	app.KnowledgePage.EnabledBaseIDs = append([]string(nil), sess.KnowledgeBaseIDs...)
 	app.mu.Unlock()
 	if clearedUnread {
 		app.notifyUnreadCount(unreadCount)
 	}
+	app.RefreshKnowledgeEnabledNames()
 
 	// 异步持久化侧栏与草稿状态，杜绝阻塞 UI 会话切换主链路。
 	app.saveSidebarStateAsync()
@@ -1830,6 +1856,9 @@ func (app *ChatApp) NewTaskWithProject(projectID, projectName, projectPath strin
 // enterDraft 重置界面进入草稿态，记录提交时要写入的项目归属与工作区。
 func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.mu.Lock()
+	// 新任务沿用当前启用项：Cherry Studio 的知识库绑定在「助手」上，新话题继承；
+	// CoFellow 没有助手概念，按用户直觉处理——勾过一次就常驻，直到手动取消。
+	// 启用项随首条提交写入新会话，因此每个任务仍有自己的快照。
 
 	// 离开当前会话前先暂存它的 Composer 草稿；新任务态使用独立草稿键，
 	// 这样从「新任务」切到历史会话再点回来不会丢用户已经写的内容。
@@ -1964,6 +1993,9 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 					app.OnSessionPermissionModeChanged(app.CurrentSession.ID, app.PermissionMode)
 				}
 			}
+			// 草稿态里勾选的知识库随首条提交写入会话：作用域是会话级状态，
+			// 不能在创建时丢掉，否则用户勾了却检索不到。
+			app.CurrentSession.KnowledgeBaseIDs = append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
 			app.CurrentSession.Messages = append(app.CurrentSession.Messages, types.ModelMessage{
 				Role:      types.RoleUser,
 				Content:   content,
@@ -3254,11 +3286,22 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				next = append(next, remote)
 				added++
 			}
+			// 嵌入模型不随远端目录增删：网关的 /models 未必列出它们（部分端点
+			// 不认 kind 过滤），而嵌入模型是用户手工标记/探测出来的长期配置。
+			// 把它们留在列表尾部，否则每次「获取列表」都会把知识库依赖的嵌入
+			// 模型删掉，表现为「配置好的嵌入模型突然消失」。
 			removed := 0
+			keptEmbedding := 0
 			for _, m := range p.Models {
-				if !remoteSeen[m.ID] {
-					removed++
+				if remoteSeen[m.ID] {
+					continue
 				}
+				if m.IsEmbedding() {
+					next = append(next, m)
+					keptEmbedding++
+					continue
+				}
+				removed++
 			}
 			p.Models = next
 
@@ -3267,10 +3310,10 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 			// 前者回落到第一个模型，后者统一走 ClampReasoningLevel：它会在档位
 			// 失效时回落到最接近中档的值，而不是静默拉满到最高档。
 			if app.SettingsDraft.Selection.ProviderID == p.ID {
-				if _, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); !ok {
+				if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); !ok || m.IsEmbedding() {
 					app.SettingsDraft.Selection.ModelID = ""
-					if len(p.Models) > 0 {
-						app.SettingsDraft.Selection.ModelID = p.Models[0].ID
+					if enabled := p.EnabledModels(); len(enabled) > 0 {
+						app.SettingsDraft.Selection.ModelID = enabled[0].ID
 					}
 				}
 				if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); ok &&
@@ -3286,6 +3329,9 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 			}
 			if enriched > 0 {
 				msg += fmt.Sprintf("，补全 %d 个已有模型的元数据", enriched)
+			}
+			if keptEmbedding > 0 {
+				msg += fmt.Sprintf("，保留 %d 个本地嵌入模型", keptEmbedding)
 			}
 			if missing := missingModelMetaCount(p.Models); missing > 0 {
 				msg += fmt.Sprintf("；%d 个模型未提供上下文/输出，请在模型行点铅笔补充", missing)
@@ -3358,6 +3404,12 @@ func (app *ChatApp) RemoveDraftProvider(id string) {
 func (app *ChatApp) SelectDraftModel(providerID, modelID string) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	// 嵌入模型不是对话模型：即便调用方误点，也不能被设为当前选择。
+	if p := app.SettingsDraft.ProviderByID(providerID); p != nil {
+		if m, ok := p.ModelByID(modelID); ok && m.IsEmbedding() {
+			return
+		}
+	}
 	app.SettingsDraft.Selection.ProviderID = providerID
 	app.SettingsDraft.Selection.ModelID = modelID
 	if p := app.SettingsDraft.ProviderByID(providerID); p != nil {
@@ -3391,6 +3443,7 @@ func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 			draft.ImageOutput = m.SupportsImageOutput
 			draft.ImageGeneration = m.ImageGeneration
 			draft.Tools = m.SupportsTools
+			draft.Embedding = m.IsEmbedding()
 			draft.Reasoning = len(m.ReasoningLevels) > 0
 			draft.ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
 			draft.editingLevels = append([]string(nil), m.ReasoningLevels...)
@@ -3446,6 +3499,9 @@ func (app *ChatApp) CommitModelDialog() {
 		SupportsTools:       d.Tools,
 		ReasoningMap:        d.ReasoningMap,
 	}
+	if d.Embedding {
+		spec.Kind = config.ModelKindEmbedding
+	}
 	// 档位列表是唯一事实：勾选框与 chip 列表绑定，清空所有 chip 才是「不支持」。
 	//
 	// 不再把「勾选框未勾」直接当成 nil：旧实现在编辑模型时取消勾选会把磁盘上
@@ -3477,10 +3533,13 @@ func (app *ChatApp) CommitModelDialog() {
 			if p.Models[i].ID == d.Editing {
 				p.Models[i] = spec
 				app.SettingsDraft.ModelDialog = SettingsModelDraft{}
-				app.SettingsDraft.Selection.ProviderID = p.ID
-				app.SettingsDraft.Selection.ModelID = spec.ID
-				app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
-					spec.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
+				// 嵌入模型不能成为对话选择：编到一个 embedding 上时保持原选择不变。
+				if !spec.IsEmbedding() {
+					app.SettingsDraft.Selection.ProviderID = p.ID
+					app.SettingsDraft.Selection.ModelID = spec.ID
+					app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
+						spec.ReasoningLevels, app.SettingsDraft.Selection.ReasoningLevel)
+				}
 				return
 			}
 		}
@@ -3496,6 +3555,10 @@ func (app *ChatApp) CommitModelDialog() {
 		p.Models = append(p.Models, spec)
 	}
 	app.SettingsDraft.ModelDialog = SettingsModelDraft{}
+	if spec.IsEmbedding() {
+		// 嵌入模型只进目录，不抢占对话选择。
+		return
+	}
 	app.SettingsDraft.Selection.ProviderID = p.ID
 	app.SettingsDraft.Selection.ModelID = spec.ID
 	app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
@@ -3518,8 +3581,8 @@ func (app *ChatApp) DeleteDraftModel(providerID, modelID string) {
 	}
 	if app.SettingsDraft.Selection.ProviderID == providerID && app.SettingsDraft.Selection.ModelID == modelID {
 		app.SettingsDraft.Selection.ModelID = ""
-		if len(p.Models) > 0 {
-			app.SettingsDraft.Selection.ModelID = p.Models[0].ID
+		if enabled := p.EnabledModels(); len(enabled) > 0 {
+			app.SettingsDraft.Selection.ModelID = enabled[0].ID
 		}
 	}
 }
@@ -3542,6 +3605,12 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return
+	}
+	// 嵌入模型不能成为会话的对话模型；菜单不会列出它，这里防的是旧状态/外部数据。
+	if p, ok := cfg.FindProvider(providerID); ok {
+		if m, ok := p.ModelByID(modelID); ok && m.IsEmbedding() {
+			return
+		}
 	}
 	reasoningLevel = resolveReasoningLevelForModel(cfg, providerID, modelID, reasoningLevel)
 	cfg.Selection = config.Selection{

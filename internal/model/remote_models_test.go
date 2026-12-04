@@ -351,3 +351,87 @@ func TestListRemoteModelsOpenRouterArchitecture(t *testing.T) {
 		t.Errorf("gpt-4o = vision:%v output:%v，应只读不写", gpt.SupportsVision, gpt.SupportsImageOutput)
 	}
 }
+
+// 远端没有 type 字段时按命名族归类；显式声明优先。
+func TestListRemoteModelsClassifiesEmbeddingModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"glm-4-flash","object":"model"},
+			{"id":"mistral/mistral-embed","object":"model"},
+			{"id":"something-unknown","object":"model","type":"embedding"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, ModelName: "glm-4-flash",
+	})
+	if err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	byID := map[string]config.ModelSpec{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	if byID["glm-4-flash"].Kind != "" {
+		t.Errorf("glm-4-flash should stay a chat model, got kind %q", byID["glm-4-flash"].Kind)
+	}
+	if byID["mistral/mistral-embed"].Kind != config.ModelKindEmbedding {
+		t.Error("mistral-embed should be classified by name")
+	}
+	if byID["something-unknown"].Kind != config.ModelKindEmbedding {
+		t.Error("explicit type=embedding should win")
+	}
+}
+
+// 网关的 kind 字段与 ?kind=embedding 过滤：嵌入模型必须能被自动发现。
+func TestListRemoteModelsDiscoversEmbeddingKind(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		if r.URL.Query().Get("kind") == "embedding" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"mistral/mistral-embed","kind":"embedding"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"auto/glm-5.2"}]}`))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	var emb []string
+	for _, m := range models {
+		if m.IsEmbedding() {
+			emb = append(emb, m.ID)
+		}
+	}
+	if len(emb) != 1 || emb[0] != "mistral/mistral-embed" {
+		t.Fatalf("embedding models = %v, want [mistral/mistral-embed]", emb)
+	}
+	if len(paths) != 2 || !strings.Contains(paths[1], "kind=embedding") {
+		t.Errorf("requests = %v, want a second request with kind=embedding", paths)
+	}
+}
+
+// Anthropic 原生协议不支持用途过滤，不应多发一次请求。
+func TestListRemoteModelsSkipsEmbeddingProbeForAnthropic(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+	}))
+	defer srv.Close()
+
+	if _, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "anthropic",
+	}); err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	if len(paths) != 1 {
+		t.Errorf("requests = %v, want exactly one for Anthropic", paths)
+	}
+}

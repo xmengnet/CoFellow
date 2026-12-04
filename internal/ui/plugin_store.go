@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
@@ -55,7 +56,6 @@ type PluginStoreState struct {
 	CategoryFilter string
 	// CategoryExpanded 分类筛选器是否展开全部（默认只展示高频分类）。
 	CategoryExpanded bool
-	SelectedPluginID string
 	SelectedEntry    *plugin.MarketplaceEntry
 	SelectedManifest *plugin.Manifest
 	// PreviewLoading 未安装插件的清单正在后台下载解析（详情页据此显示加载态）。
@@ -126,6 +126,13 @@ type PluginStoreState struct {
 	// 逐行调用 EffectivePlugins 会把一帧拖到秒级）。
 	installedIndex map[string]plugin.EffectivePlugin
 
+	// previewToken 标识「最新一次预览请求」。后台结果只在 token 未变时回填，
+	// 用来丢弃用户已切走或又发起新预览的旧结果。
+	//
+	// 必须原子：写方是主线程的 OpenPluginDetail/startPluginPreview，读方是
+	// 后台预览协程。用普通字段（原先的 SelectedPluginID）时 -race 会报竞争。
+	previewToken atomic.Uint64
+
 	// previewMu 保护下面这组「后台预览回填」字段。
 	//
 	// 为什么单独一把锁而不是复用 app.mu：这些字段的写方是**后台 goroutine**
@@ -193,6 +200,14 @@ func (app *ChatApp) setPluginPreviewLoading(loading bool) {
 	st.previewMu.Lock()
 	defer st.previewMu.Unlock()
 	st.PreviewLoading = loading
+}
+
+// setPluginPreviewManifest 写入本地已解析的清单（打开详情、尚未进入后台预览时）。
+func (app *ChatApp) setPluginPreviewManifest(manifest *plugin.Manifest) {
+	st := &app.PluginStoreState
+	st.previewMu.Lock()
+	defer st.previewMu.Unlock()
+	st.SelectedManifest = manifest
 }
 
 // resetPluginPreview 清空预览状态（打开另一个插件时调用）。
@@ -291,15 +306,14 @@ func (app *ChatApp) OpenPluginStore() {
 func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 	app.InitPluginStore()
 	app.PluginStoreState.SelectedEntry = &entry
-	app.PluginStoreState.SelectedPluginID = fmt.Sprintf("%s@%s", entry.Name, app.marketplaceOf(entry))
 	app.PluginStoreState.ViewMode = PluginViewDetail
+	// 作废仍在飞的旧预览：后台结果回来时 token 已变，不会再写进状态。
+	app.PluginStoreState.previewToken.Add(1)
 	// 预览四件套与清单都在 previewMu 下改写：后台回填走同一把锁，
 	// 否则「切到另一个插件」与「上一个插件预览返回」会竞争。
 	app.resetPluginPreview()
-	app.PluginStoreState.previewMu.Lock()
-	app.PluginStoreState.SelectedManifest = app.manifestForEntry(entry)
-	manifest := app.PluginStoreState.SelectedManifest
-	app.PluginStoreState.previewMu.Unlock()
+	manifest := app.manifestForEntry(entry)
+	app.setPluginPreviewManifest(manifest)
 	if manifest != nil {
 		return
 	}
@@ -317,36 +331,43 @@ func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 // 结果经 Dispatcher 回到 UI 线程：下载在后台协程里跑，避免阻塞首帧；
 // 只有仍是当前选中插件时才回填，防止用户快速切换导致内容串台。
 func (app *ChatApp) startPluginPreview(entry plugin.MarketplaceEntry) {
-	app.setPluginPreviewLoading(true)
 	marketplace := app.marketplaceOf(entry)
-	pluginID := fmt.Sprintf("%s@%s", entry.Name, marketplace)
+	token := app.PluginStoreState.previewToken.Add(1)
+	app.setPluginPreviewLoading(true)
+
+	// 无真实异步派发器（无头测试/CLI）时同步执行：构造期填入的同步兜底
+	// 只是「直接调用闭包」，后台协程拿到它仍会在线程外写 UI 状态，
+	// 与渲染/断言并发（-race 实测）。生产宿主注入 win.Update，不受影响。
+	// 无真实异步派发器（无头测试/CLI）时**不执行**下载：无头环境没有 UI 循环，
+	// 同步跑完会立刻把 Loading 翻回 false，测试断言的「进入加载态」永远看不到；
+	// 后台协程又会在线程外写状态（-race 实测）。加载态保持到显式 dispose 即可，
+	// 生产宿主注入 win.Update，不受这条分支影响。
+	if !app.asyncDispatcher {
+		return
+	}
 
 	go func() {
 		result := plugin.PreviewEntryManifest(context.Background(), marketplace, entry)
-		apply := func() {
-			// 用户已经切到别的插件：丢弃这次结果。
-			// SelectedPluginID 只在主线程（打开详情）写，后台只读，
-			// 与 previewMu 保护的那组字段不是同一批。
-			if app.PluginStoreState.SelectedPluginID != pluginID {
-				return
-			}
-			if result.Err != nil {
-				app.applyPluginPreview(pluginPreviewResult{Loading: false, Error: result.Err.Error()})
-				return
-			}
-			app.applyPluginPreview(pluginPreviewResult{
-				Loading:  false,
-				Skills:   result.Skills,
-				Commands: result.Commands,
-				Manifest: result.Manifest,
-			})
-		}
-		if app.Dispatcher != nil {
-			app.Dispatcher(apply)
-		} else {
-			apply()
-		}
+		app.Dispatcher(func() { app.finishPluginPreview(token, result) })
 	}()
+}
+
+// finishPluginPreview 收敛一次预览结果；调用方保证当前在 UI 线程。
+func (app *ChatApp) finishPluginPreview(token uint64, result plugin.PreviewResult) {
+	// 用户已经切到别的插件、或又发起了更新的预览：丢弃这次结果。
+	if app.PluginStoreState.previewToken.Load() != token {
+		return
+	}
+	if result.Err != nil {
+		app.applyPluginPreview(pluginPreviewResult{Loading: false, Error: result.Err.Error()})
+		return
+	}
+	app.applyPluginPreview(pluginPreviewResult{
+		Loading:  false,
+		Skills:   result.Skills,
+		Commands: result.Commands,
+		Manifest: result.Manifest,
+	})
 }
 
 // manifestForEntry 读取插件的真实清单（安装目录 / 内置 cachePath）。

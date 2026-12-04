@@ -1,0 +1,254 @@
+package knowledge
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestService(t *testing.T) *Service {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	svc, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
+}
+
+func TestService_ImportSearchAndRead(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	base, err := svc.CreateBase(ctx, "员工手册", "公司制度与流程")
+	if err != nil {
+		t.Fatalf("CreateBase() error = %v", err)
+	}
+
+	content := "# 差旅制度\n\n员工出差住宿费标准为每晚 600 元。\n\n# 年假制度\n\n入职满一年的员工享有 5 天年假。"
+	item, err := svc.ImportText(ctx, base.ID, "员工手册.md", content)
+	if err != nil {
+		t.Fatalf("ImportText() error = %v", err)
+	}
+	if item.Status != StatusReady {
+		t.Errorf("item status = %q, want %q", item.Status, StatusReady)
+	}
+
+	// 2 字中文词：trigram 无法索引，必须走短词 LIKE。
+	hits, err := svc.Search(ctx, "年假", SearchOptions{BaseIDs: []string{base.ID}, TopK: 5})
+	if err != nil {
+		t.Fatalf("Search(年假) error = %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("expected a hit for the 2-char CJK query")
+	}
+	if !strings.Contains(hits[0].Text, "年假") {
+		t.Errorf("top hit does not contain 年假: %q", hits[0].Text)
+	}
+
+	// 长句：trigram MATCH。
+	hits, err = svc.Search(ctx, "住宿费标准", SearchOptions{BaseIDs: []string{base.ID}, TopK: 5})
+	if err != nil {
+		t.Fatalf("Search(住宿费标准) error = %v", err)
+	}
+	if len(hits) == 0 || !strings.Contains(hits[0].Text, "住宿费") {
+		t.Fatalf("expected a hit containing 住宿费, got %+v", hits)
+	}
+
+	// 读取全文。
+	got, err := svc.ReadItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ReadItem() error = %v", err)
+	}
+	if got.Content != content {
+		t.Errorf("ReadItem content mismatch")
+	}
+}
+
+func TestService_ChunksKeepSourceOffsets(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "偏移测试", "")
+	if err != nil {
+		t.Fatalf("CreateBase() error = %v", err)
+	}
+	content := strings.Repeat("# 小节\n\n这是正文内容，用于验证分块偏移。\n\n", 60)
+	if _, err := svc.ImportText(ctx, base.ID, "offset.md", content); err != nil {
+		t.Fatalf("ImportText() error = %v", err)
+	}
+
+	chunks, err := svc.ListChunks(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("ListChunks() error = %v", err)
+	}
+	if len(chunks) == 0 {
+		t.Fatal("expected chunks")
+	}
+	for i, chunk := range chunks {
+		if got := content[chunk.CharStart:chunk.CharEnd]; got != chunk.Text {
+			t.Fatalf("chunk %d violates slice invariant\n got: %q\nwant: %q", i, got, chunk.Text)
+		}
+	}
+}
+
+func TestService_DeleteCascadesSearch(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "删除测试", "")
+	if err != nil {
+		t.Fatalf("CreateBase() error = %v", err)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "delete.md", "这是一段会被删除的独特内容：蓝鲸计划。")
+	if err != nil {
+		t.Fatalf("ImportText() error = %v", err)
+	}
+
+	if err := svc.DeleteItem(ctx, item.ID); err != nil {
+		t.Fatalf("DeleteItem() error = %v", err)
+	}
+	hits, err := svc.Search(ctx, "蓝鲸计划", SearchOptions{BaseIDs: []string{base.ID}, TopK: 5})
+	if err != nil {
+		t.Fatalf("Search() after delete error = %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("deleted item still searchable: %+v", hits)
+	}
+}
+
+func TestService_ReopenPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "knowledge.db")
+	svc, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "持久化", "")
+	if err != nil {
+		t.Fatalf("CreateBase() error = %v", err)
+	}
+	if _, err := svc.ImportText(ctx, base.ID, "persist.md", "持久化测试：翠鸟协议。"); err != nil {
+		t.Fatalf("ImportText() error = %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	svc2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen error = %v", err)
+	}
+	defer svc2.Close()
+
+	hits, err := svc2.Search(ctx, "翠鸟协议", SearchOptions{BaseIDs: []string{base.ID}, TopK: 5})
+	if err != nil {
+		t.Fatalf("Search() after reopen error = %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("expected persisted chunks to remain searchable after reopen")
+	}
+}
+
+func TestService_UpdateBase(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "原名", "旧描述")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+
+	name, desc, topK := "新名", "新描述", 12
+	updated, err := svc.UpdateBase(ctx, base.ID, BasePatch{Name: &name, Description: &desc, TopK: &topK})
+	if err != nil {
+		t.Fatalf("UpdateBase: %v", err)
+	}
+	if updated.Name != "新名" || updated.Description != "新描述" || updated.TopK != 12 {
+		t.Fatalf("updated = %+v", updated)
+	}
+
+	reloaded, err := svc.GetBase(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("GetBase: %v", err)
+	}
+	if reloaded.Name != "新名" || reloaded.TopK != 12 {
+		t.Fatalf("persisted = %+v", reloaded)
+	}
+
+	empty := "  "
+	if _, err := svc.UpdateBase(ctx, base.ID, BasePatch{Name: &empty}); err == nil {
+		t.Error("empty name should be rejected")
+	}
+	badOverlap := base.ChunkSize
+	if _, err := svc.UpdateBase(ctx, base.ID, BasePatch{ChunkOverlap: &badOverlap}); err == nil {
+		t.Error("overlap >= chunk_size should be rejected")
+	}
+}
+
+func TestService_DeleteBase(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, _ := svc.CreateBase(ctx, "待删", "")
+	if _, err := svc.ImportText(ctx, base.ID, "a.md", "内容：白鹭。"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.DeleteBase(ctx, base.ID); err != nil {
+		t.Fatalf("DeleteBase: %v", err)
+	}
+	if _, err := svc.GetBase(ctx, base.ID); err == nil {
+		t.Error("base should be gone")
+	}
+	hits, err := svc.Search(ctx, "白鹭", SearchOptions{BaseIDs: []string{base.ID}, TopK: 3})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("deleted base still searchable: %+v", hits)
+	}
+	// FTS 侧也要干净：用无 base 限定的检索确认没有孤儿片段。
+	all, err := svc.Search(ctx, "白鹭", SearchOptions{TopK: 3})
+	if err != nil {
+		t.Fatalf("Search all: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("orphan chunks left after base delete: %+v", all)
+	}
+}
+
+func TestService_AddItemFromPath(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, _ := svc.CreateBase(ctx, "目录导入", "")
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("# A\n\n甲"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "b.md"), []byte("# B\n\n乙"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skip.bin"), []byte("binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	added, failed, err := svc.AddItemFromPath(ctx, base.ID, dir)
+	if err != nil {
+		t.Fatalf("AddItemFromPath: %v", err)
+	}
+	if added != 2 || len(failed) != 0 {
+		t.Fatalf("added=%d failed=%v", added, failed)
+	}
+	items, err := svc.ListItems(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %d", len(items))
+	}
+}

@@ -3,9 +3,11 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -245,4 +247,115 @@ func TestWebFetchTool_TavilyFallbackKeepsRootCause(t *testing.T) {
 	if strings.Contains(err.Error(), "Tavily") {
 		t.Fatalf("must not mention Tavily without a key: %v", err)
 	}
+}
+
+// TestWebFetchTool_Execute_PaginationReadsWholeLongPage 钉住长文可以靠 offset_chars
+// 分页读完，并且第二次请求命中缓存、不再打网络。
+func TestWebFetchTool_Execute_PaginationReadsWholeLongPage(t *testing.T) {
+	paragraphs := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		paragraphs = append(paragraphs, fmt.Sprintf("PARAGRAPH-%02d %s", i, strings.Repeat("x", 100)))
+	}
+	page := strings.Join(paragraphs, "\n\n")
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer ts.Close()
+
+	tool := NewWebFetchTool()
+	tool.allowPrivateForTest = true
+	ctx := context.Background()
+
+	// 第一页：窗口 500 字符，必然被分页。
+	firstJSON, _ := json.Marshal(map[string]interface{}{
+		"url":       ts.URL + "/long",
+		"max_chars": 500,
+	})
+	first, err := tool.Execute(ctx, firstJSON)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if !strings.Contains(first, "Chars: 0-") {
+		t.Fatalf("first page missing Chars header: %q", first)
+	}
+	offset := parseNextOffset(t, first)
+	if offset <= 0 {
+		t.Fatalf("first page missing usable next offset: %q", first)
+	}
+	if strings.Contains(first, "PARAGRAPH-39") {
+		t.Fatal("first page unexpectedly contains the tail")
+	}
+
+	// 第二页：从提示的 offset 续读，必须命中缓存并读到后段内容。
+	secondJSON, _ := json.Marshal(map[string]interface{}{
+		"url":          ts.URL + "/long",
+		"max_chars":    500,
+		"offset_chars": offset,
+	})
+	second, err := tool.Execute(ctx, secondJSON)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	if !strings.Contains(second, "[Cache Hit") {
+		t.Errorf("pagination should reuse the cached full text, got %q", second)
+	}
+	if strings.Contains(second, "PARAGRAPH-00") {
+		t.Errorf("second page must not restart from the head: %q", second)
+	}
+	if hits != 1 {
+		t.Errorf("server should be hit once, got %d", hits)
+	}
+
+	// 一路翻到底必须能拿到最后一段。
+	seenTail := strings.Contains(second, "PARAGRAPH-39")
+	cursor := offset
+	for i := 0; i < 50 && !seenTail; i++ {
+		body, _ := json.Marshal(map[string]interface{}{
+			"url":          ts.URL + "/long",
+			"max_chars":    500,
+			"offset_chars": cursor,
+		})
+		out, err := tool.Execute(ctx, body)
+		if err != nil {
+			t.Fatalf("page at %d: %v", cursor, err)
+		}
+		if strings.Contains(out, "PARAGRAPH-39") {
+			seenTail = true
+			break
+		}
+		next := parseNextOffset(t, out)
+		if next <= cursor {
+			t.Fatalf("pagination stalled at %d", cursor)
+		}
+		cursor = next
+	}
+	if !seenTail {
+		t.Fatal("paging never reached the final paragraph")
+	}
+}
+
+// parseNextOffset 从分页提示里取出 offset_chars=N。
+func parseNextOffset(t *testing.T, output string) int {
+	t.Helper()
+	const marker = "offset_chars="
+	idx := strings.LastIndex(output, marker)
+	if idx < 0 {
+		return 0
+	}
+	rest := output[idx+len(marker):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		t.Fatalf("bad offset %q: %v", rest[:end], err)
+	}
+	return n
 }
