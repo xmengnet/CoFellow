@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"zcode-go/pkg/sysproc"
 )
 
 // 本包是受管 Git worktree 的最小封装。
@@ -154,6 +156,7 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	args := []string{"worktree", "add", "--detach", opts.Target, headSHA}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoRoot
+	sysproc.HideConsole(cmd)
 	var combined bytes.Buffer
 	cmd.Stdout = &combined
 	cmd.Stderr = &combined
@@ -454,6 +457,7 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 func gitOutputWithArgs(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	sysproc.HideConsole(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -467,6 +471,7 @@ func gitOutputStdin(ctx context.Context, dir, stdin string, args ...string) (str
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
+	sysproc.HideConsole(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

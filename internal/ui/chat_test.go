@@ -373,3 +373,75 @@ func TestChatApp_TurnMediaGalleryShowsToolImages(t *testing.T) {
 		t.Fatal("image labels missing from the turn gallery")
 	}
 }
+
+// TestChatApp_TurnMediaHiddenWhileRunning 验证执行中不渲染轮末图片汇总：
+// 工具图片随结算增量出现会把正文不断顶走，轮次结束后再统一展示。
+func TestChatApp_TurnMediaHiddenWhileRunning(t *testing.T) {
+	dir := t.TempDir()
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	path := filepath.Join(dir, "shot-running.png")
+	if err := os.WriteFile(path, pngBytes, 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Text: "还在跑",
+		Tools: []*ToolDisplayItem{{
+			ToolCallID: "call_shot", ToolName: "browser", State: types.ToolStateCompleted,
+			Artifacts: []types.ToolArtifact{{
+				ID: "shot", Kind: "image", Path: path, Name: "shot-running.png",
+				MIME: "image/png", Bytes: int64(len(pngBytes)),
+			}},
+		}},
+		Done: false,
+	})
+
+	tt := ui.NewTester(app.View, 1100, 900)
+	tt.Frame()
+	if tt.HasText("本轮图片") {
+		t.Fatal("turn media gallery must stay hidden while the turn is still running")
+	}
+}
+
+// TestChatApp_GeneratedImagesShownInline 验证模型直出图片渲染在正文之后，
+// 并且不混入「本轮图片」工具汇总。
+func TestChatApp_GeneratedImagesShownInline(t *testing.T) {
+	dir := t.TempDir()
+	pngBytes, err := base64.StdEncoding.DecodeString(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	path := filepath.Join(dir, "generated-1.png")
+	if err := os.WriteFile(path, pngBytes, 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Messages = append(app.Messages, &ChatMessageItem{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Text: "画好了",
+		GeneratedImages: []types.ToolArtifact{{
+			ID: "gen-1", Kind: "image", Path: path, Name: "generated-1.png",
+			MIME: "image/png", Bytes: int64(len(pngBytes)), Label: "模型生成图片",
+		}},
+		Done: true,
+	})
+
+	tt := ui.NewTester(app.View, 900, 700)
+	tt.Frame()
+	if !tt.HasText("生成图片") {
+		t.Fatal("generated image section missing from the assistant message")
+	}
+	if tt.HasText("本轮图片") {
+		t.Fatal("generated images must not be aggregated into the tool turn gallery")
+	}
+}

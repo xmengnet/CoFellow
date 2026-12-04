@@ -11,7 +11,18 @@ import (
 	"time"
 
 	"zcode-go/internal/config"
+	"zcode-go/pkg/sysproc"
 )
+
+// gitOutputQuiet 执行只读 git 命令并取 stdout。
+//
+// 统一走这里的理由：Composer 的状态胶囊每秒可能读一次 diff 统计，
+// Windows 桌面的宿主没有控制台，不加 CREATE_NO_WINDOW 就会持续闪黑窗。
+func gitOutputQuiet(args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	sysproc.HideConsole(cmd)
+	return cmd.Output()
+}
 
 // 本文件提供只读的 Git 仓库信息读取，用于草稿态 Composer 的分支展示。
 // 不依赖 CGO，也不调用 git 可执行文件：直接解析 .git/HEAD 与 refs，
@@ -268,7 +279,7 @@ func workspaceDiffStats(workspacePath string) (add, del, files int) {
 	diffStatsCacheMu.Unlock()
 
 	// 1. 变更文件数：status --porcelain 的条目行数（含未跟踪文件）。
-	if out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output(); err == nil {
+	if out, err := gitOutputQuiet("-C", dir, "status", "--porcelain"); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.TrimSpace(line) != "" {
 				files++
@@ -277,7 +288,7 @@ func workspaceDiffStats(workspacePath string) (add, del, files int) {
 	}
 
 	// 2. 行数统计：diff --numstat 对未跟踪文件不计入，符合原版「更改」口径。
-	if out, err := exec.Command("git", "-C", dir, "diff", "--numstat", "HEAD").Output(); err == nil {
+	if out, err := gitOutputQuiet("-C", dir, "diff", "--numstat", "HEAD"); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 3 {
@@ -339,7 +350,7 @@ func workspaceDiffFiles(workspacePath string) []workspaceFileChange {
 	diffFilesCacheMu.Unlock()
 
 	var changes []workspaceFileChange
-	if out, err := exec.Command("git", "-C", dir, "diff", "--numstat", "HEAD").Output(); err == nil {
+	if out, err := gitOutputQuiet("-C", dir, "diff", "--numstat", "HEAD"); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 3 {
@@ -373,6 +384,7 @@ func switchWorkspaceBranch(workspacePath, branch string) error {
 		return fmt.Errorf("分支名为空")
 	}
 	cmd := exec.Command("git", "-C", dir, "checkout", branch)
+	sysproc.HideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

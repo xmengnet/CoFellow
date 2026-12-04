@@ -1,4 +1,5 @@
-import type { MessageOrigin, ModelMessage, ToolStepItem } from '../../types';
+import { assetUrl } from '../../lib/basePath';
+import type { MessageOrigin, ModelMessage, ToolArtifact, ToolStepItem } from '../../types';
 
 export type ChatBlock =
   | { kind: 'reasoning'; id: string; text: string; streaming: boolean }
@@ -101,9 +102,34 @@ function toolCallStatus(call: {
  * 按 reasoning → text → images → toolCalls 的稳定顺序重建；不能还原
  * “文本 → 工具 → 文本”的任意交错。Go 侧落有序块后，这里改为直接消费 blocks。
  */
+/**
+ * 模型直出图片的浏览器地址。
+ *
+ * assistant 消息的 Artifacts 里只有主机绝对路径，浏览器取不到；
+ * 必须走 /api/artifacts/{session}/{generated}/{artifactID}（见 Go 侧
+ * handlers_artifacts.go）。会话 ID 缺失时宁可不展示，也不拼一个必然 404 的地址。
+ */
+function generatedImageSources(
+  sessionId: string | undefined,
+  artifacts: ToolArtifact[] | undefined
+): string[] {
+  if (!sessionId || !artifacts) return [];
+  const out: string[] = [];
+  for (const artifact of artifacts) {
+    if (artifact.kind !== 'image' || !artifact.id) continue;
+    out.push(
+      assetUrl(
+        `/api/artifacts/${encodeURIComponent(sessionId)}/generated/${encodeURIComponent(artifact.id)}`
+      )
+    );
+  }
+  return out;
+}
+
 export function buildTurns(
   messages: ModelMessage[],
-  streamingMessage: ModelMessage | null
+  streamingMessage: ModelMessage | null,
+  sessionId?: string
 ): ChatTurn[] {
   const turns: ChatTurn[] = [];
   let currentAssistant: AssistantTurn | null = null;
@@ -169,6 +195,11 @@ export function buildTurns(
       }
       if (parts.images.length > 0) {
         turn.blocks.push({ kind: 'images', id: `images_${index}`, images: parts.images });
+      }
+      // 模型直出图片在 Artifacts 侧通道；属于回复内容，紧跟正文展示。
+      const generated = generatedImageSources(sessionId, message.artifacts);
+      if (generated.length > 0) {
+        turn.blocks.push({ kind: 'images', id: `generated_${index}`, images: generated });
       }
 
       for (const [toolIndex, call] of (message.toolCalls || []).entries()) {

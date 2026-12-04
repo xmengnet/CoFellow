@@ -44,6 +44,10 @@ type Config struct {
 	// ReasoningReplay 是历史 reasoning 的回放范围（none/current-turn/
 	// tool-round/all）；空值按模型能力自动判定（见 history_projection.go）。
 	ReasoningReplay string `json:"reasoningReplay,omitempty"`
+	// SupportsImageOutput 表示模型能在对话响应里产出图片。
+	// Chat Completions 据此在请求体里补 modalities；不支持的模型绝不发该字段，
+	// 否则部分中转会直接 400。
+	SupportsImageOutput bool `json:"supportsImageOutput,omitempty"`
 }
 
 // StreamHandler 流式回调处理器。
@@ -177,9 +181,12 @@ type openAIStreamOptions struct {
 }
 
 type openAIChatRequest struct {
-	Model         string               `json:"model"`
-	Messages      []openAIMessage      `json:"messages"`
-	Tools         []openAIToolDef      `json:"tools,omitempty"`
+	Model    string          `json:"model"`
+	Messages []openAIMessage `json:"messages"`
+	Tools    []openAIToolDef `json:"tools,omitempty"`
+	// Modalities 只在模型声明了输出图片能力时下发（OpenRouter 等）；
+	// 普通文本模型绝不能带这个字段，部分兼容端点会直接 400。
+	Modalities    []string             `json:"modalities,omitempty"`
 	Stream        bool                 `json:"stream"`
 	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
 	Temperature   *float32             `json:"temperature,omitempty"`
@@ -187,6 +194,16 @@ type openAIChatRequest struct {
 	// 思考字段刻意不在此结构里：它由 applyReasoningMap 按模型配置补进请求体 map，
 	// 因为同一协议下不同中转要的字段名并不统一（reasoning_effort / thinking /
 	// enable_thinking）。写死一个字段会让另外两种方言永远发不出去。
+}
+
+// openAIImagePart 是图片增量/最终消息里的一项。
+// OpenRouter 的流式与非流式都使用 image_url.url；这里只关心 URL，
+// type 字段保留用于排障（部分中转会写 "image_url"）。
+type openAIImagePart struct {
+	Type     string `json:"type,omitempty"`
+	ImageURL struct {
+		URL string `json:"url"`
+	} `json:"image_url"`
 }
 
 // 流式响应 Chunk 定义
@@ -213,6 +230,9 @@ type openAIStreamChunk struct {
 					Arguments string `json:"arguments"`
 				} `json:"function"`
 			} `json:"tool_calls"`
+			// Images 是 OpenRouter 等兼容端点的图片增量块。
+			// 形状与最终 message.images 一致：image_url.url 是 data URL。
+			Images []openAIImagePart `json:"images"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -325,6 +345,28 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	var usage types.TokenUsage
 	toolMap := make(map[int]*toolCallAccumulator)
 	finishReason := ""
+	// 图片按 URL 去重：部分端点会在多个 chunk 里重复下发同一张图。
+	var finalImages []types.ContentBlock
+	imageSeen := make(map[string]bool)
+	collectImages := func(parts []openAIImagePart) {
+		for _, part := range parts {
+			url := strings.TrimSpace(part.ImageURL.URL)
+			if url == "" || imageSeen[url] {
+				continue
+			}
+			imageSeen[url] = true
+			mediaType, _ := splitDataURL(url)
+			if mediaType == "" {
+				mediaType = "image/png"
+			}
+			finalImages = append(finalImages, types.ContentBlock{
+				Type:      types.BlockImage,
+				MediaType: mediaType,
+				DataURL:   url,
+				Name:      fmt.Sprintf("generated-%d", len(finalImages)+1),
+			})
+		}
+	}
 
 	for {
 		line, readErr := reader.ReadString('\n')
@@ -338,11 +380,12 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			}
 			// 异常中止时返回已收到的半轮输出，避免会话丢失已生成的文本
 			var partialResp *loop.ModelStepResponse
-			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
+			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 || len(finalImages) > 0 {
 				partialResp = &loop.ModelStepResponse{
 					Reasoning:    finalReasoning.String(),
 					Text:         finalText.String(),
 					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					Images:       finalImages,
 					FinishReason: finishReason,
 				}
 				if !usage.IsZero() {
@@ -374,11 +417,12 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		// 上层会把「没有正文」误判成成功。状态码未知时用 0，分类层按响应体给标题。
 		if chunk.Error != nil {
 			var partialResp *loop.ModelStepResponse
-			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 {
+			if finalText.Len() > 0 || len(toolMap) > 0 || finalReasoning.Len() > 0 || len(finalImages) > 0 {
 				partialResp = &loop.ModelStepResponse{
 					Reasoning:    finalReasoning.String(),
 					Text:         finalText.String(),
 					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					Images:       finalImages,
 					FinishReason: finishReason,
 				}
 				if !usage.IsZero() {
@@ -435,6 +479,11 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			c.handler.emitText(ctx, delta.Content)
 		}
 
+		// 2.1 处理图片增量（OpenRouter 等把生成结果放在 delta.images）。
+		if len(delta.Images) > 0 {
+			collectImages(delta.Images)
+		}
+
 		// 3. 处理流式工具切片聚合
 		for _, tc := range delta.ToolCalls {
 			acc, exists := toolMap[tc.Index]
@@ -460,6 +509,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		Reasoning:    finalReasoning.String(),
 		Text:         finalText.String(),
 		ToolCalls:    finalToolCalls,
+		Images:       finalImages,
 		FinishReason: finishReason,
 	}
 	if !usage.IsZero() {
@@ -549,6 +599,11 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 	}
 	if len(openAITools) > 0 {
 		req.Tools = openAITools
+	}
+	// OpenRouter 等端点要求显式声明输出模态才会真正返回图片；
+	// 能力来自模型目录/远端 /models 的 modalities.output，不靠猜。
+	if c.cfg.SupportsImageOutput {
+		req.Modalities = []string{"image", "text"}
 	}
 	if c.cfg.Temperature > 0 {
 		req.Temperature = &c.cfg.Temperature

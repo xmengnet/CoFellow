@@ -617,6 +617,12 @@ func modelBadges(m config.ModelSpec) []string {
 	if m.SupportsVision {
 		out = append(out, "视觉")
 	}
+	if m.SupportsImageOutput {
+		out = append(out, "图片生成")
+	}
+	if m.ImageGeneration {
+		out = append(out, "纯图片模型")
+	}
 	switch config.EffectiveReasoningMode(m) {
 	case config.ModelReasoningModeToggle:
 		out = append(out, "思考开关")
@@ -1162,6 +1168,8 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				value *bool
 			}{
 				{"支持视觉", &d.Vision},
+				{"支持生成图片", &d.ImageOutput},
+				{"纯图片模型（独立图片端点）", &d.ImageGeneration},
 				{"支持工具调用", &d.Tools},
 			}
 			for i, row := range rows {

@@ -98,12 +98,18 @@ function compactModel(model) {
 	const limits = model?.limit ?? {};
 	const modalities = model?.modalities ?? {};
 	const input = Array.isArray(modalities.input) ? modalities.input : [];
+	const output = Array.isArray(modalities.output) ? modalities.output : [];
+	const hasImage = (list) =>
+		list.some((m) => typeof m === "string" && (m === "image" || m.startsWith("image/")));
 
 	const entry = {
 		name: typeof model?.name === "string" && model.name ? model.name : undefined,
 		context: Number.isFinite(limits.context) && limits.context > 0 ? limits.context : undefined,
 		output: Number.isFinite(limits.output) && limits.output > 0 ? limits.output : undefined,
-		image: input.some((m) => typeof m === "string" && (m === "image" || m.startsWith("image/"))),
+		// image 是输入模态（能看图），imageOutput 是输出模态（能出图）。
+		// 两者独立，不能互相推导：许多视觉模型只能看图，图片模型只写不读。
+		image: hasImage(input),
+		imageOutput: hasImage(output),
 		tools: caps.tools?.supported === true,
 	};
 

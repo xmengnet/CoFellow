@@ -81,6 +81,9 @@ type ChatMessageItem struct {
 	UsageSteps []types.StepUsage
 	// Attachments 是用户消息携带的图片/文件（历史消息从 ContentBlock 还原）。
 	Attachments []*Attachment
+	// GeneratedImages 是模型在本轮回复里直接生成的图片（来自 assistant 消息的
+	// Artifacts）。它属于回复内容，紧跟正文渲染；工具截图仍走轮末汇总，两者不混。
+	GeneratedImages []types.ToolArtifact
 	// SourceIndex 指向 CurrentSession.Messages 的下标，用于编辑/重试/分支定位；
 	// -1 表示这条消息还没有对应的持久化历史（例如流式中或执行失败后未落盘）。
 	SourceIndex int
@@ -264,6 +267,19 @@ type ChatApp struct {
 	NewBuddyModelID       string
 	NewBuddyReasoning     string
 	NewBuddyModelMenuOpen bool
+	// 自定义头像：用户选图后先进入圆形裁剪弹窗，确认后把 256×256 的
+	// PNG data URL 写回 NewBuddyAvatar。位图与原始字节只在弹窗打开期间持有。
+	BuddyAvatarCropOpen  bool
+	BuddyAvatarCropZoom  float64
+	BuddyAvatarCropPanX  float32
+	BuddyAvatarCropPanY  float32
+	buddyAvatarCropBmp   *ui.Bitmap
+	buddyAvatarCropRaw   []byte
+	buddyAvatarCropName  string
+	buddyAvatarCropDrag  bool
+	buddyAvatarCropDragX float32
+	buddyAvatarCropDragY float32
+	buddyAvatarBitmaps   map[string]*ui.Bitmap
 	// 伙伴身份编辑弹窗（SOUL / 用户画像 / overlay）。
 	BuddySettingsOpen   bool
 	BuddySettingsID     string
@@ -441,6 +457,11 @@ type ChatApp struct {
 	// 上拉时输入框不动，终端最多拉到输入卡下沿。
 	composerBottom float32
 
+	// TerminalShell 是「集成终端 Shell」偏好的界面投影（唯一事实在
+	// config.json 的 terminal.shell 段）。空串表示自动选择。
+	// 新建终端时按它解析实际 shell；已在跑的会话不重启（与真实终端一致）。
+	TerminalShell string
+
 	// 终端会话（真实 PTY）：每个标签一个 shell 进程
 	Terminals        []*TerminalTab
 	ActiveTerminalID string
@@ -507,6 +528,8 @@ type ChatApp struct {
 	OnPickFolder func() (string, error)
 	// OnPickFiles 由桌面入口注入：多选文件作为附件；取消返回空。
 	OnPickFiles func() ([]string, error)
+	// OnPickImage 由桌面入口注入：单选一张图片（自定义伙伴头像）；取消返回空。
+	OnPickImage func() (string, error)
 	// OnSaveImage 由桌面入口注入：弹出系统保存对话框并把图片写盘，
 	// 返回保存路径；用户取消时返回空路径。写入的是原图字节，不是重新编码的结果。
 	OnSaveImage func(name string, data []byte) (string, error)
@@ -1389,6 +1412,7 @@ func (app *ChatApp) View(c *ui.Context) {
 		app.renderImagePreviewModal(c)
 		app.renderCreateProjectModal(c)
 		app.renderCreateBuddyModal(c)
+		app.renderBuddyAvatarCropModal(c)
 		app.renderBuddySettingsModal(c)
 		app.renderDeleteBuddyConfirm(c)
 		// Git 图谱弹窗：从分支菜单或详情浮层的 Git 工具区打开。
@@ -2740,6 +2764,14 @@ func (app *ChatApp) TestModelConnection(providerID, modelID string) {
 		return
 	}
 
+	// 纯图片模型没有对话接口，拿 Chat 探测只会得到一个误导性的失败。
+	// 直接提示用户改用提示词验证，避免"连接测试失败"被误判成密钥/地址错误。
+	if draftCfg.ImageGeneration {
+		app.mu.Unlock()
+		app.toast(feedback.ToastWarning, "纯图片模型", "该模型没有对话接口，请直接发送提示词验证图片生成")
+		return
+	}
+
 	app.SettingsDraft.TestingModels[key] = true
 	delete(app.SettingsDraft.ModelTestResults, key)
 	app.mu.Unlock()
@@ -2807,19 +2839,21 @@ func (app *ChatApp) draftModelConfigForLocked(providerID, modelID string) (confi
 		return config.ModelConfig{}, false
 	}
 	return config.ModelConfig{
-		BaseURL:         strings.TrimSpace(p.BaseURL),
-		APIKey:          strings.TrimSpace(p.APIKey),
-		Protocol:        p.Protocol,
-		ModelName:       m.ID,
-		Temperature:     0.1,
-		MaxTokens:       64,
-		ContextWindow:   m.ContextWindow,
-		MaxOutputTokens: m.MaxOutputTokens,
-		SupportsVision:  m.SupportsVision,
-		SupportsTools:   m.SupportsTools,
-		ReasoningLevels: m.ReasoningLevels,
-		ReasoningLevel:  app.SettingsDraft.Selection.ReasoningLevel,
-		ReasoningMap:    m.ReasoningMap,
+		BaseURL:             strings.TrimSpace(p.BaseURL),
+		APIKey:              strings.TrimSpace(p.APIKey),
+		Protocol:            p.Protocol,
+		ModelName:           m.ID,
+		Temperature:         0.1,
+		MaxTokens:           64,
+		ContextWindow:       m.ContextWindow,
+		MaxOutputTokens:     m.MaxOutputTokens,
+		SupportsVision:      m.SupportsVision,
+		SupportsImageOutput: m.SupportsImageOutput,
+		ImageGeneration:     m.ImageGeneration,
+		SupportsTools:       m.SupportsTools,
+		ReasoningLevels:     m.ReasoningLevels,
+		ReasoningLevel:      app.SettingsDraft.Selection.ReasoningLevel,
+		ReasoningMap:        m.ReasoningMap,
 	}, true
 }
 
@@ -3354,6 +3388,8 @@ func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 			draft.Context = m.ContextWindow
 			draft.Output = m.MaxOutputTokens
 			draft.Vision = m.SupportsVision
+			draft.ImageOutput = m.SupportsImageOutput
+			draft.ImageGeneration = m.ImageGeneration
 			draft.Tools = m.SupportsTools
 			draft.Reasoning = len(m.ReasoningLevels) > 0
 			draft.ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
@@ -3400,13 +3436,15 @@ func (app *ChatApp) CommitModelDialog() {
 	}
 
 	spec := config.ModelSpec{
-		ID:              id,
-		Name:            strings.TrimSpace(d.Name),
-		ContextWindow:   d.Context,
-		MaxOutputTokens: d.Output,
-		SupportsVision:  d.Vision,
-		SupportsTools:   d.Tools,
-		ReasoningMap:    d.ReasoningMap,
+		ID:                  id,
+		Name:                strings.TrimSpace(d.Name),
+		ContextWindow:       d.Context,
+		MaxOutputTokens:     d.Output,
+		SupportsVision:      d.Vision,
+		SupportsImageOutput: d.ImageOutput,
+		ImageGeneration:     d.ImageGeneration,
+		SupportsTools:       d.Tools,
+		ReasoningMap:        d.ReasoningMap,
 	}
 	// 档位列表是唯一事实：勾选框与 chip 列表绑定，清空所有 chip 才是「不支持」。
 	//
@@ -3750,6 +3788,10 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	app.KeepAwake = cfg.Behavior.IsKeepAwake()
 	app.CtrlEnterSend = cfg.Behavior.IsCtrlEnterSend()
 	app.SendMode = cfg.Behavior.SendMode()
+	// 终端 shell 偏好：只影响下一次新建的终端，已在跑的 shell 不重启
+	// （真实终端也不会在设置变化时杀掉正在运行的会话）。
+	app.TerminalShell = cfg.Terminal.ShellValue()
+	app.SettingsDraft.TerminalShell = cfg.Terminal.ShellValue()
 	powerMgr, keepAwake := app.PowerMgr, cfg.Behavior.IsKeepAwake()
 
 	app.StatusMessage = "配置已从磁盘热更新"

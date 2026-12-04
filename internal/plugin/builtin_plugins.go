@@ -35,6 +35,9 @@ type builtinPluginDef struct {
 	DisplayName string
 	Category    string
 	Components  []string
+	// Tags 是商店搜索/展示用的关键词：用户常按「能干什么」找插件，
+	// 名称与描述里未必出现那个词（例如用「提交」找不到 Git 插件）。
+	Tags []string
 }
 
 // builtinPluginDefs 是随二进制分发的内置插件清单。
@@ -43,19 +46,26 @@ type builtinPluginDef struct {
 // 在 plugin.json 里写 name/version，并在这里登记（版本号必须与 manifest 一致）。
 var builtinPluginDefs = []builtinPluginDef{
 	{Name: "cofellow-guide", Version: "0.1.0", SourceDir: "builtin/cofellow-guide",
-		DisplayName: "CoFellow 使用指南", Category: "utilities", Components: []string{"skill"}},
+		DisplayName: "CoFellow 使用指南", Category: "utilities", Components: []string{"skill"},
+		Tags: []string{"docs", "guide", "diagnostics", "mcp", "hooks"}},
 	{Name: "cofellow-git", Version: "0.1.0", SourceDir: "builtin/cofellow-git",
-		DisplayName: "CoFellow Git 工作流", Category: "developer-tools", Components: []string{"skill"}},
+		DisplayName: "CoFellow Git 工作流", Category: "developer-tools", Components: []string{"skill"},
+		Tags: []string{"git", "commit", "branch", "worktree", "rollback"}},
 	{Name: "cofellow-review", Version: "0.1.0", SourceDir: "builtin/cofellow-review",
-		DisplayName: "CoFellow 代码审查", Category: "developer-tools", Components: []string{"skill"}},
+		DisplayName: "CoFellow 代码审查", Category: "developer-tools", Components: []string{"skill"},
+		Tags: []string{"review", "code-quality", "concurrency", "tests"}},
 	{Name: "cofellow-project-doctor", Version: "0.1.0", SourceDir: "builtin/cofellow-project-doctor",
-		DisplayName: "CoFellow 项目体检", Category: "developer-tools", Components: []string{"skill"}},
+		DisplayName: "CoFellow 项目体检", Category: "developer-tools", Components: []string{"skill"},
+		Tags: []string{"health-check", "build", "tests", "toolchain"}},
 	{Name: "cofellow-search", Version: "0.1.0", SourceDir: "builtin/cofellow-search",
-		DisplayName: "CoFellow 联网搜索", Category: "utilities", Components: []string{"skill"}},
+		DisplayName: "CoFellow 联网搜索", Category: "utilities", Components: []string{"skill"},
+		Tags: []string{"search", "web", "news", "docs"}},
 	{Name: "cofellow-plugin-creator", Version: "0.1.0", SourceDir: "builtin/cofellow-plugin-creator",
-		DisplayName: "CoFellow 插件生成器", Category: "developer-tools", Components: []string{"skill"}},
+		DisplayName: "CoFellow 插件生成器", Category: "developer-tools", Components: []string{"skill"},
+		Tags: []string{"plugin", "scaffold", "marketplace"}},
 	{Name: "cofellow-skill-creator", Version: "0.1.0", SourceDir: "builtin/cofellow-skill-creator",
-		DisplayName: "CoFellow 技能生成器", Category: "developer-tools", Components: []string{"skill"}},
+		DisplayName: "CoFellow 技能生成器", Category: "developer-tools", Components: []string{"skill"},
+		Tags: []string{"skill", "workflow", "prompt"}},
 }
 
 // BuiltinPlugin 是已解包的内置插件。
@@ -150,16 +160,29 @@ func buildBuiltinMarketplace(destRoot string) *MarketplaceManifest {
 		if manifest, err := LoadManifestFromDir(dir); err == nil && manifest != nil {
 			description = manifest.Description
 		}
+		// 图标是商店展示元数据（和 displayName/category 同类），不属于插件能力，
+		// 因此内嵌在二进制里而不是塞进插件包：往包里加文件会改变 zip 的
+		// SHA256 却不动版本号，已安装用户既拿不到「有更新」，又与目录登记的
+		// 哈希不一致。
+		icon := BuiltinIconRef(def.Name)
 		entries = append(entries, MarketplaceEntry{
 			Name:           def.Name,
 			Version:        def.Version,
 			Description:    description,
 			DisplayName:    def.DisplayName,
 			Category:       def.Category,
+			Icon:           icon,
 			ComponentTypes: def.Components,
+			Tags:           append([]string(nil), def.Tags...),
 			CachePath:      dir,
 			Source:         &MarketplaceSource{Type: SourceTypeFile},
 			PublisherType:  "official",
+			Listing: &StoreListing{
+				DisplayName:    def.DisplayName,
+				Icon:           icon,
+				Category:       def.Category,
+				ComponentTypes: def.Components,
+			},
 		})
 	}
 	return &MarketplaceManifest{

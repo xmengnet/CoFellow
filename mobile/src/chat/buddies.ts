@@ -4,7 +4,14 @@
 // 重复出现两次会让人以为是两个任务。委派任务（buddy_task）保留在任务列表，
 // 它们是普通任务，只是由伙伴开出。
 
-import type { BuddyCreateInput, BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
+import type {
+  AvatarCrop,
+  BuddyCreateInput,
+  BuddyFiles,
+  BuddyProfile,
+  ProjectItem,
+  SessionMeta,
+} from '../api/types';
 
 /** BuddyMenuKey 是伙伴长按菜单的动作标识。 */
 export type BuddyMenuKey = 'pause' | 'resume' | 'identity' | 'delete';
@@ -37,17 +44,27 @@ export function buddyMenuActions(buddy: BuddyProfile): BuddyMenuAction[] {
  * 两条硬规则（都由桌面契约决定）：
  *   - 头像为空就不发 avatar：桌面 NormalizeAvatar 会落它自己的默认预设，
  *     手机端不写死 token（否则桌面换默认头像后手机还在传旧的那一个）；
+ *   - 自定义头像优先于预设：传了 avatarImagePath 就不再传 avatar，桌面会
+ *     按裁剪框生成最终 data URL；
  *   - 模型三件套要么一起发，要么都不发：只给 providerId 不给 modelId 会让
  *     canonical 会话落进「有供应商、没模型」的非法组合。
  */
 export function buildBuddyCreateInput(draft: {
   name: string;
   avatar?: string;
+  avatarImagePath?: string;
+  avatarCrop?: AvatarCrop;
   model?: { providerId: string; modelId: string; reasoningLevel?: string } | null;
 }): BuddyCreateInput {
   const input: BuddyCreateInput = { name: draft.name.trim() };
-  const avatar = (draft.avatar ?? '').trim();
-  if (avatar) input.avatar = avatar;
+  const imagePath = (draft.avatarImagePath ?? '').trim();
+  if (imagePath) {
+    input.avatarImagePath = imagePath;
+    input.avatarCrop = draft.avatarCrop ?? { centerX: 0.5, centerY: 0.5, radius: 0.5 };
+  } else {
+    const avatar = (draft.avatar ?? '').trim();
+    if (avatar) input.avatar = avatar;
+  }
   const model = draft.model;
   if (model && model.providerId.trim() && model.modelId.trim()) {
     input.providerId = model.providerId.trim();
@@ -127,8 +144,16 @@ export function buddySubtitle(
 export function buddyAvatarText(buddy: BuddyProfile): string {
   const avatar = (buddy.avatar || '').trim();
   if (parseAgentAvatar(avatar)) return '';
+  // 自定义头像由 BuddyAvatar 用 <Image> 画，不能把 data URL 当文字。
+  if (avatar.startsWith('data:image/')) return '';
   if (!avatar) return '🤖';
   return avatar;
+}
+
+/** buddyAvatarImage 返回自定义头像的 data URL；不是图片时返回 null。 */
+export function buddyAvatarImage(avatar: string | undefined): string | null {
+  const raw = (avatar ?? '').trim();
+  return raw.startsWith('data:image/') ? raw : null;
 }
 
 /** AgentAvatarPreset 是桌面 LobeHub 程序化头像 token 的解析结果。 */

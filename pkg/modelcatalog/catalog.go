@@ -93,14 +93,17 @@ type Provider struct {
 // 所有字段都可缺失：快照是第三方数据，schema 标 experimental，
 // 缺字段必须按「未知」处理而不是零值当真值。
 type Model struct {
-	Name      string `json:"name,omitempty"`
-	Context   int    `json:"context,omitempty"`
-	Output    int    `json:"output,omitempty"`
-	Image     bool   `json:"image,omitempty"`
-	Tools     bool   `json:"tools,omitempty"`
-	Reasoning *Cap   `json:"reasoning,omitempty"`
-	Canonical string `json:"canonical,omitempty"`
-	Status    string `json:"status,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Context int    `json:"context,omitempty"`
+	Output  int    `json:"output,omitempty"`
+	Image   bool   `json:"image,omitempty"`
+	// ImageOutput 表示输出模态含 image（模型能在回复里直接出图）。
+	// 与 Image（输入模态）独立：看图与出图是两条能力。
+	ImageOutput bool   `json:"imageOutput,omitempty"`
+	Tools       bool   `json:"tools,omitempty"`
+	Reasoning   *Cap   `json:"reasoning,omitempty"`
+	Canonical   string `json:"canonical,omitempty"`
+	Status      string `json:"status,omitempty"`
 }
 
 // Cap 是模型的思考能力声明。
@@ -199,6 +202,39 @@ func ImageSupported(providerID, modelID string) bool {
 		return image
 	}
 	return false
+}
+
+// ImageOutputSupported 判断某供应商下的模型是否能在对话响应里直接产出图片。
+//
+// 查找顺序：供应商精确 → 家族规则 → 全局归一化。查不到按不支持处理：
+// 把 modalities 塞给不认识的模型会让部分 OpenAI 兼容端点直接 400。
+func ImageOutputSupported(providerID, modelID string) bool {
+	idx, err := load()
+	if err != nil || idx == nil {
+		if ruleImageOutput(modelID) {
+			return true
+		}
+		return false
+	}
+	if m, ok := idx.providerModelEntry(providerID, modelID); ok {
+		return m.ImageOutput
+	}
+	if ruleImageOutput(modelID) {
+		return true
+	}
+	if image, ok := idx.normalizedImageOutput(modelID); ok {
+		return image
+	}
+	return false
+}
+
+// ImageGenerationSupported 判断模型是否只能通过独立图片端点使用。
+//
+// 与 ImageOutputSupported 互斥：前者是「没有对话接口的纯图片模型」，
+// 后者是「能在对话回复里出图」。命中纯图片规则即返回 true；目录快照不
+// 区分这两类能力，因此这里只信任家族规则与用户的显式配置（调用方合并）。
+func ImageGenerationSupported(providerID, modelID string) bool {
+	return ruleImageGeneration(modelID)
 }
 
 // ProviderModels 返回某供应商在快照里的全部模型 ID，供设置页做

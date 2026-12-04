@@ -45,6 +45,29 @@
 
 ---
 
+## 2026-12-04 Windows 可用性：shell 解析层、ConPTY 与方言安全分级
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **shell 解析收口到 `pkg/shell`** | 新增 `pkg/shell`（纯内核，内核层可 import）：`Resolve()` 按平台挑执行命令文本的 shell——Windows 依次 Git Bash → pwsh → Windows PowerShell → `ComSpec`/`cmd.exe`，非 Windows 为 `$SHELL` → bash → sh；`ResolvePOSIX()` 只给需要 sh 语义的调用方（Hooks），Windows 无 Git Bash 时返回 `false` 而不是跑错方言；`ResolveTerminal()` 对齐桌面终端（mygo 插件）的选择顺序（Windows 优先 pwsh），保证标题栏 shell 名与实际网格一致。Git Bash 发现顺序：固定安装目录 → PATH 中 `git.exe` 反推 → `ProgramFiles*` → `GIT_INSTALL_ROOT`；原版的注册表/Scoop/Chocolatey 探测刻意不收（收益集中在少数包管理器安装，每次命令都探测代价过高，且有 pwsh/cmd 兜底） | `pkg/shell/shell_test.go` 8 例（argv 形状、$SHELL 优先、POSIX 必可用、路径有效性） |
+| **Bash 工具不再硬编码 bash** | `bash.go` 两处、`background.go` 一处 `exec.Command("bash", "-c", …)` 改为 `shell.NewCommand{,Context}`。此前 Windows 未装 Git Bash 时 Agent 第一条命令就 `executable file not found`，整个会话不可用 | `internal/tools/bash` 全量测试（含 `-race`） |
+| **Hooks 需要 sh 时明确报错** | `hooks.executeHook` 的 `sh -c` 改为 `ResolvePOSIX()`；Windows 未装 Git Bash 时返回可操作错误（提示安装 Git Bash），而不是让 `exec` 抛 `file not found` 被当成 Hook 崩溃 | `internal/core/hooks` 测试 |
+| **Web 终端支持 Windows（ConPTY）** | 把 `internal/terminal` 的 PTY 抽象成 `ptyProc` 接口，拆 `ptyproc_unix.go`（creack/pty）与 `ptyproc_windows.go`（kernel32 `CreatePseudoConsole` + `STARTUPINFOEX` + `CreateProcess`，纯 syscall 无 CGO）。此前 `creack/pty` 在 Windows 只有返回 `ErrUnsupported` 的桩，Web 端终端在 Windows 完全起不来 | Linux/Windows 交叉编译；`internal/terminal` 测试（含 `-race`） |
+| **安全分级按 shell 方言** | `AnalyzeCommandSafety` 按 `Resolve()` 的方言分流：POSIX 仍走 mvdan AST；PowerShell/cmd 用「只读白名单 + 管道/语句首 token + 高危模式」判定。此前 PowerShell 命令交给 sh 解析器必然 SyntaxError，一律落到 `SafetyNeedConfirm`——Windows 上每条只读命令都弹审批，Agent 无法自主工作。递归删根/格式化盘仍判 `SafetyStrictDeny` | `safety_dialect_test.go` 7 组（只读安全 / 写需确认 / 灾难硬拒 / 管道与引号） |
+| **终端测试按平台跳过** | `TestTerminalWheelScrollsBack` 的命令是 POSIX 语法，Windows 默认 shell 跑不了，按 `runtime.GOOS` 跳过；同时修正了它「数据源是 internal/terminal 的 SnapshotAt」的过期注释（桌面端回看走 libghostty-vt 的 scrollback） | `internal/ui` 测试 |
+
+### 追加：集成终端 Shell 设置、运行态一致性与 Windows 环境清洗
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **「集成终端 Shell」可配置** | 新增 `config.TerminalConfig`（磁盘字段 `terminal.shell`，已加进 `appConfigWire`，`TestAppConfigWireCoversAllFields` 反射兜底）。取值是稳定 ID 而非绝对路径：`auto`（空串）/ Windows 的 `git-bash`·`pwsh`·`powershell`·`cmd` / 其它平台的 shell 名；手改成绝对路径也认。设置页在「行为与工具 → 终端」给出下拉（含「自动选择」），写盘成功后才翻转界面事实 | `terminal_config_test.go` 8 例（归一化 / JSON 字段 / 往返 / 自动选择清空） |
+| **偏好解析与回落** | `pkg/shell` 新增 `ResolvePreference` 与 `List`：选中的 shell 不可用（被卸载、换盘、写错 ID）时**静默回落到自动选择**，终端照常能开，符合「绝不设启动门槛」。`List` 第一项固定是自动选择，不可用的选项也照样列出（标 `Supported=false`），设置页能解释「这台机器没装 Git Bash」。`Options` 支持注入 GOOS/LookPath/Stat，Windows 分支可在 Linux 上单测 | `options_test.go` 10 例（自动顺序 / 指定生效 / 回落 / 绝对路径 / 列表顺序与缺项） |
+| **三处终端共用同一份偏好** | 桌面终端（mygo `Options.Command`）、Web 终端（`internal/terminal.startPTY`）与标题栏显示都走 `shell.ResolvePreference(cfg.Terminal.ShellValue())`。标题栏改为显示该标签**实际启动**的 shell（`TerminalTab.ShellPath`），不再重新解析——否则偏好在建会话后变化时，标题会和网格不符。已在跑的会话不因设置变化重启 | `TestStartTerminalSession_UsesPreference`（端到端断言 ShellPath 与标题） |
+| **热更新链路** | `intentSource` 纳入 `cfg.Terminal.ShellValue()`，外部改写 config.json 会触发 `ApplyConfig`；`ApplyExternalConfig` 同步 `app.TerminalShell` 与设置草稿 | `TestApplyExternalConfig_ProjectsTerminalShell` |
+| **Windows 宿主环境清洗** | 新增 `shell.SanitizeEnv`：从 Git Bash / WSL 启动 Windows 版时，宿主带着 `SHELL=/usr/bin/bash` 与 `/c/...` 形式的 PATH，MCP 子进程与 Hook 子进程会找不到解释器与 npx。清洗规则：POSIX 形状的 `SHELL` 换成 `ComSpec`/`cmd.exe`；PATH 里的 `/c/x` → `C:\x`、`/cygdrive/d/x` → `D:\x`，纯 POSIX 目录丢弃；同时兼容 Git Bash 的**冒号分隔** PATH（盘符冒号不误判）。POSIX 平台完全不动 | `env_test.go` 12 例（noop / 替换 / 保留 / 兜底 / MSYS / Cygwin / 丢条目 / 大小写 / 盘符冒号 / 混合分隔） |
+
+---
+
 ## 2026-12-01 关软件丢整轮输出、进会话不到底与会话秒开
 
 | 主题 | 变更 | 验证 |

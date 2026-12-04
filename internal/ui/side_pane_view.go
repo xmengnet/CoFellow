@@ -39,18 +39,53 @@ func (app *ChatApp) sidePane(c *ui.Context) {
 	})
 }
 
+// 页签宽度上下限对齐原版 ZCode（packages/ui/src/app-shell/SidePaneTabTrigger.tsx:
+// flex-[1_1_9.75rem] min-w-15 max-w-39）：
+// 每个页签先按 156px 等宽排布，空间不足时平均收缩到 60px，
+// 只有最小宽度之和仍超出可视区时才由 tab 条横向滚动承接。
+//
+// 为什么必须有上限：页签此前按内容自撑，一个 Windows 长路径就能把它撑到
+// 400px+，后面的页签整枚被挤出面板（连同关闭按钮），用户看到的就是
+// 「手动拉窄之后关闭按钮没了」。
+const (
+	sidePaneTabMaxWidth float32 = 156
+	sidePaneTabMinWidth float32 = 60
+	sidePaneTabGap      float32 = 4
+	// sidePaneTabActionsWidth 是右侧动作组（+ 与收起面板两枚 24px 图标 + gap）占的宽度。
+	sidePaneTabActionsWidth float32 = 2*24 + 4 + 8
+)
+
 // sidePaneTabStrip 48px 顶部标签条（原版 docs/ui-reference/05-side-pane.md §5）
 func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
+	// 页签可视区宽度：面板宽 − 左右 PaddingX(8) − 右侧动作组。
+	// 必须显式算出来：mygo 的 ScrollHorizontal 会把主轴设成无限宽，而原版是
+	// 「外层 overflow-x-auto + 内层 w-full」—— 先用有限宽度让页签收缩，
+	// 只有最小宽度之和撑不下时才滚动。不给内容行有限宽度，页签就恒为 156px，
+	// 窄面板下第二个页签会被整枚裁掉（连同关闭按钮）。
+	viewport := max(app.sidePaneWidth(c)-2*8-sidePaneTabActionsWidth, sidePaneTabMinWidth)
+	n := float32(len(app.SidePaneTabs))
+	// 内容行宽度：视口足够宽时取视口宽（页签在 156→60 之间等分收缩），
+	// 最小宽度之和撑不下时取最小之和，由 ScrollHorizontal 承接滚动。
+	// 上限是每个页签都排满 156px 的宽度，再多就是空白而不是拉宽页签。
+	contentWidth := max(viewport, n*sidePaneTabMinWidth+max(n-1, 0)*sidePaneTabGap)
+	if n > 0 {
+		contentWidth = min(contentWidth, n*(sidePaneTabMaxWidth+sidePaneTabGap))
+	}
+
 	ui.Row(c).Height(SidePaneTabHeight).Shrink(0).AlignItems(ui.Center).
 		PaddingX(8).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 
-		// 左侧 Tabs 区域
-		ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(4).Children(func() {
-			if len(app.SidePaneTabs) == 0 {
-				display.Text(c, "右侧面板", display.TextProps{FontSize: FontBody, Strong: true})
-			} else {
+		// 左侧 Tabs 区域：溢出交给横向滚动，右侧操作按钮始终留在可视区。
+		ui.ScrollHorizontal(c).Shrink(0).Width(viewport).Height(SidePaneTabHeight).
+			ScrollbarAxes(true, false).Children(func() {
+			ui.Row(c).Width(contentWidth).Height(SidePaneTabHeight).AlignItems(ui.Center).
+				Gap(sidePaneTabGap).Children(func() {
+				if len(app.SidePaneTabs) == 0 {
+					display.Text(c, "右侧面板", display.TextProps{FontSize: FontBody, Strong: true})
+					return
+				}
 				for _, t := range app.SidePaneTabs {
 					tab := t
 					isActive := tab.ID == app.ActiveSidePaneTabID
@@ -62,24 +97,33 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 						textColor = tk.Text
 					}
 
-					tabBtn := ui.ButtonBase(c).Height(30).PaddingX(8).Radius(tk.BorderRadiusSM).
-						Background(bg).AlignItems(ui.Center).Justify(ui.Center).
-						Cursor(ui.CursorPointer).Label(tab.Title)
+					// Shrink(1) 必须显式写：ui.ButtonBase 默认 Shrink(0)，
+					// 页签不参与收缩，窄面板下就只能被裁切。
+					tabBtn := ui.ButtonBase(c).Height(30).Grow(1).Shrink(1).Basis(sidePaneTabMaxWidth).
+						MinWidth(sidePaneTabMinWidth).MaxWidth(sidePaneTabMaxWidth).PaddingX(8).
+						Radius(tk.BorderRadiusSM).Background(bg).AlignItems(ui.Center).
+						Justify(ui.Start).Clip().Cursor(ui.CursorPointer).Label(tab.Title).
+						Tooltip(tab.Title)
 
 					tabBtn.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
 							renderTabIcon(c, tk, tab, textColor)
 
-							display.Text(c, tab.Title, display.TextProps{
+							// 标题是唯一可收缩的部分：图标与关闭按钮 Shrink(0)，
+							// 否则面板变窄时 flex 会先把它们压成 0 宽，页签就
+							// 只剩一截被截断的标题，✕ 消失。
+							title := display.Text(c, tab.Title, display.TextProps{
 								FontSize: FontSmall,
 								Strong:   isActive,
 								Rows:     1,
 							})
+							title.Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
 
 							if tab.Closable {
 								closeBtn := iconButton(c, lucide.X(), iconButtonProps{
 									Label: "Close tab", Tip: "关闭标签", Size: iconBtnSmall,
 								})
+								closeBtn.Shrink(0)
 								if closeBtn.Clicked() {
 									app.CloseSidePaneTab(tab.ID)
 								}
@@ -91,7 +135,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 						app.ActivateSidePaneTab(tab.ID)
 					}
 				}
-			}
+			})
 		})
 
 		// 右侧操作按钮组：+ 新增/切换视图、收起面板

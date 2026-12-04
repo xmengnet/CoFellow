@@ -9,6 +9,7 @@ import (
 	"zcode-go/internal/core/loop"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
+	"zcode-go/pkg/modelcatalog"
 )
 
 // HelperClient 当用户未配置有效 APIKey 时，提供友好的本地辅助指引响应
@@ -94,11 +95,23 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		MaxTokens:   cfg.MaxTokens,
 		// 思考档位必须随配置进客户端：此前这里只传四类基础参数，
 		// 导致 Composer 胶囊上的「高/中/低」纯属装饰，请求体里没有任何思考字段。
-		ReasoningLevel:  cfg.ReasoningLevel,
-		ReasoningLevels: append([]string(nil), cfg.ReasoningLevels...),
-		ReasoningMode:   cfg.ReasoningMode,
-		ReasoningMap:    cfg.ReasoningMap,
-		ReasoningReplay: cfg.ReasoningReplay,
+		ReasoningLevel:      cfg.ReasoningLevel,
+		ReasoningLevels:     append([]string(nil), cfg.ReasoningLevels...),
+		ReasoningMode:       cfg.ReasoningMode,
+		ReasoningMap:        cfg.ReasoningMap,
+		ReasoningReplay:     cfg.ReasoningReplay,
+		SupportsImageOutput: cfg.SupportsImageOutput,
+	}
+	// 已有配置里的模型可能是在能力字段上线前保存的；按内嵌模型目录补一次。
+	// 与 loop 的视觉兜底同一口径：目录不认识就不加，绝不凭模型名瞎猜。
+	if !modelCfg.SupportsImageOutput && modelcatalog.ImageOutputSupported(cfg.ProviderID, modelName) {
+		modelCfg.SupportsImageOutput = true
+	}
+
+	// 纯图片模型（gpt-image-1 / DALL·E 等）没有对话接口，改走独立图片端点。
+	// 优先信任用户显式配置，其次按家族规则识别；两者都不命中仍走普通对话客户端。
+	if cfg.ImageGeneration || modelcatalog.ImageGenerationSupported(cfg.ProviderID, modelName) {
+		return NewImageClient(modelCfg)
 	}
 
 	// 协议判定统一走 config.EffectiveProtocol：

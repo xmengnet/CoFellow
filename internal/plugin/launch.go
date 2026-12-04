@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zcode-go/pkg/sysproc"
 )
 
 // PluginHostCommand 是原版 ZCode 注入的插件宿主隐藏子命令。
@@ -227,7 +229,10 @@ func detectNodeVersion(nodePath string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), nodeVersionProbeTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, nodePath, "-v").Output()
+	cmd := exec.CommandContext(ctx, nodePath, "-v")
+	// 探测在应用启动阶段执行；Windows 无控制台宿主会为它弹一次黑窗。
+	sysproc.HideConsole(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

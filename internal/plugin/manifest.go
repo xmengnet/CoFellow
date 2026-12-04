@@ -317,6 +317,10 @@ func parseCatalogEntry(data json.RawMessage) (MarketplaceEntry, error) {
 		Tags           []string        `json:"tags"`
 		Listing        *StoreListing   `json:"listing"`
 		Dependencies   []string        `json:"dependencies"`
+		Homepage       string          `json:"homepage"`
+		Repository     string          `json:"repository"`
+		License        string          `json:"license"`
+		ExamplePrompts []string        `json:"examplePrompts"`
 	}
 	if err := json.Unmarshal(data, &env); err != nil {
 		return MarketplaceEntry{}, err
@@ -335,7 +339,7 @@ func parseCatalogEntry(data json.RawMessage) (MarketplaceEntry, error) {
 		CachePath:      env.CachePath,
 		ComponentTypes: env.ComponentTypes,
 		PublisherType:  env.PublisherType,
-		Tags:           append(append([]string{}, env.Tags...), env.Keywords...),
+		Tags:           mergeTags(env.Tags, env.Keywords),
 		Dependencies:   env.Dependencies,
 		Listing:        env.Listing,
 		Raw:            append(json.RawMessage(nil), data...),
@@ -358,6 +362,20 @@ func parseCatalogEntry(data json.RawMessage) (MarketplaceEntry, error) {
 	}
 	if len(entry.Listing.ComponentTypes) == 0 {
 		entry.Listing.ComponentTypes = entry.ComponentTypes
+	}
+	// 官方 ZCode 目录把 homepage/repository/license/examplePrompts 放在条目顶层，
+	// 云端市场则写进 listing。两边都要能用：详情页只读 listing。
+	if entry.Listing.Homepage == "" {
+		entry.Listing.Homepage = env.Homepage
+	}
+	if entry.Listing.Repository == "" {
+		entry.Listing.Repository = env.Repository
+	}
+	if entry.Listing.License == "" {
+		entry.Listing.License = env.License
+	}
+	if len(entry.Listing.ExamplePrompts) == 0 {
+		entry.Listing.ExamplePrompts = env.ExamplePrompts
 	}
 	for _, t := range entry.ComponentTypes {
 		if t == "ui" {
@@ -439,4 +457,24 @@ func parseCatalogSource(raw json.RawMessage) *MarketplaceSource {
 		src.ArchiveType = obj.Type
 	}
 	return src
+}
+
+// mergeTags 合并 tags 与 keywords 两路关键词，去空、去重并保持首次出现顺序。
+//
+// 两个键同时存在是刻意的：官方 ZCode 目录只写 keywords，我们导出的云端市场
+// 为了兼容两端两种都写。合并时去重，否则详情页会把同一标签画两遍。
+func mergeTags(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range groups {
+		for _, tag := range group {
+			tag = strings.TrimSpace(tag)
+			if tag == "" || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	return out
 }

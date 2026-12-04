@@ -47,8 +47,8 @@ export function ChatView() {
   const hasPending = pendingInteractions.length > 0;
 
   const turns = useMemo(
-    () => buildTurns(messages, streamingMessage),
-    [messages, streamingMessage]
+    () => buildTurns(messages, streamingMessage, activeSessionId ?? undefined),
+    [messages, streamingMessage, activeSessionId]
   );
 
   const { scrollRef, atBottom, onScroll, scrollToBottom } = useAutoScroll(

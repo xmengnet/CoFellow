@@ -128,7 +128,7 @@ func TestListRemoteModelsParsesMetadata(t *testing.T) {
 	const body = `{"data":[
 		{"id":"auto/deepseek-v4.1-flash","display_name":"DeepSeek V4.1 Flash",
 		 "context_length":1048576,"max_input_tokens":1048576,"max_output_tokens":384000,
-		 "modalities":{"input":["text","image"],"output":["text"]},
+		 "modalities":{"input":["text","image"],"output":["text","image"]},
 		 "reasoning":true,"reasoning_levels":["low","high","max"],
 		 "supported_parameters":["tools","tool_choice","reasoning"],"tool_call":true},
 		{"id":"plain-model"},
@@ -163,7 +163,10 @@ func TestListRemoteModelsParsesMetadata(t *testing.T) {
 		t.Errorf("max output = %d, want 384000", rich.MaxOutputTokens)
 	}
 	if !rich.SupportsVision {
-		t.Error("modalities 含 image，应识别为支持视觉")
+		t.Error("modalities.input 含 image，应识别为支持视觉")
+	}
+	if !rich.SupportsImageOutput {
+		t.Error("modalities.output 含 image，应识别为支持出图")
 	}
 	if !rich.SupportsTools {
 		t.Error("tool_call / supported_parameters 含 tools，应识别为支持工具")
@@ -186,7 +189,7 @@ func TestListRemoteModelsParsesMetadata(t *testing.T) {
 
 	// 只给 id 的模型：不能编造能力，全部留零值。
 	plain := byID["plain-model"]
-	if plain.ContextWindow != 0 || plain.MaxOutputTokens != 0 || plain.SupportsTools || plain.SupportsVision {
+	if plain.ContextWindow != 0 || plain.MaxOutputTokens != 0 || plain.SupportsTools || plain.SupportsVision || plain.SupportsImageOutput {
 		t.Errorf("plain model must not get invented metadata: %+v", plain)
 	}
 
@@ -308,5 +311,43 @@ func TestListRemoteModelsKeepsWideReasoningLevels(t *testing.T) {
 				t.Fatalf("%s levels[%d] = %q, want %q (all=%v)", id, i, got[i], expected[i], got)
 			}
 		}
+	}
+}
+
+// TestListRemoteModelsOpenRouterArchitecture 验证 OpenRouter 的
+// architecture.output_modalities 也能识别出图能力（字段名与 NewAPI 不同）。
+func TestListRemoteModelsOpenRouterArchitecture(t *testing.T) {
+	const body = `{"data":[
+		{"id":"google/gemini-2.5-flash-image-preview",
+		 "architecture":{"input_modalities":["text","image"],"output_modalities":["image","text"]}},
+		{"id":"openai/gpt-4o",
+		 "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}}
+	]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, APIKey: "sk-test", Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	byID := map[string]config.ModelSpec{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	gemini := byID["google/gemini-2.5-flash-image-preview"]
+	if !gemini.SupportsImageOutput {
+		t.Error("output_modalities 含 image，应识别为支持出图")
+	}
+	if !gemini.SupportsVision {
+		t.Error("input_modalities 含 image，应识别为支持视觉")
+	}
+	gpt := byID["openai/gpt-4o"]
+	if !gpt.SupportsVision || gpt.SupportsImageOutput {
+		t.Errorf("gpt-4o = vision:%v output:%v，应只读不写", gpt.SupportsVision, gpt.SupportsImageOutput)
 	}
 }

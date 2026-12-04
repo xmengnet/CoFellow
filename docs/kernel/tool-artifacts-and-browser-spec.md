@@ -47,6 +47,12 @@ Tool.Execute(ctx, input) string
   「已工作 N 秒」折叠区里默认收起，轮末 gallery 保证截图仍然一眼可见。
   说明：原版 ZCode 只在 browser 轮次结束时自动截一张图放到轮末，普通工具图片仍
   留在工具卡里；CoFellow 按需求把本轮所有工具图片都汇总到底部，范围更全。
+- **只在轮次结束后渲染**（2026-12-04 调整）：执行中工具图片会随结算逐张冒出、
+  把正文不断顶走，因此 `Done=false` 时不渲染轮末 gallery；运行中要看图可展开
+  工具卡，轮次结束再统一汇总。
+- **模型直出图片不走轮末汇总**：assistant 消息 `Artifacts` 里的生成图片渲染在
+  该轮正文之后（两列、Contain 不裁切、最多 4 张），对齐 LobeHub 的 `imageList`
+  位置；两者数据源与语义不同，不混排、不重复。
 
 ## 4. 视觉模型图片回灌
 
@@ -87,3 +93,44 @@ Tool.Execute(ctx, input) string
   后续走 Chrome 扩展桥。
 - 不自动下载浏览器：保持安装包体积；后续可在设置页做「一键下载便携 Chromium」。
 - 截图回灌的图片会作为 base64 随会话落盘（受 6MB 上限约束），长会话需要关注体积。
+
+## 7. 模型直出图片（MVP，2026-12-04）
+
+模型在回复里直接产图（而不是通过工具）走同一条产物侧通道：
+
+| 环节 | 实现 |
+| --- | --- |
+| 能力识别 | `ModelSpec.SupportsImageOutput`（输出模态含 `image`）。来源优先级：用户配置 / 远端 `/models`（`modalities.output` 或 OpenRouter `architecture.output_modalities`）→ `pkg/modelcatalog` 目录 `imageOutput` → 家族规则 |
+| Chat Completions | 能力为真时请求体带 `modalities:["image","text"]`，解析 `delta.images[].image_url.url`（data URL），按 URL 去重 |
+| Responses | 能力为真时追加宿主工具 `{"type":"image_generation"}`，解析 `image_generation_call.result`（裸 base64）+ `output_format` |
+| 落盘 | `tools.SaveGeneratedImage` 只接受 base64 data URL（不发起外网请求，规避 SSRF），单图 ≤ 20MB，写入 `config.ArtifactsDir(sessionID)`；同名文件追加 `-2`、`-3` 后缀，绝不覆盖历史产物 |
+| 承载 | 图片挂在 assistant 消息的 `Artifacts`，不进正文、不进 `tool_result`，不参与模型请求转换 |
+
+- 空响应守卫把「只有图片」的回复视为有效产出，不判失败。
+- 中途步骤先出图再继续调工具时，图片同样即时落盘挂在当条 assistant 上，不等最终轮。
+- 远程 URL 形式的结果 MVP 不下载，只记录告警并跳过。
+- **UI 展示已落地**（2026-12-04）：实时轮在收尾时从整轮历史收集 assistant
+  图片（多步任务中途出图也不丢），历史回填从 `ModelMessage.Artifacts` 还原，
+  渲染在该轮正文之后（`renderGeneratedImages`）。
+- **辅助对话与子智能体**：子智能体详情复用主对话的渲染；side chat 收尾时
+  按「最后一条 user 之后」取回本轮图片，使用同一 `renderGeneratedImages` 渲染。
+- **Web 端**：会话快照原样带 `artifacts`；前端按
+  `/api/artifacts/{sessionID}/generated/{artifactID}` 取图（`callID` 位置为约定值
+  `generated`），渲染在正文之后。设置页模型编辑新增「支持生成图片」开关，
+  模型卡显示「图片生成」徽标。
+### 7.1 独立图片端点（纯图片模型，2026-12-04）
+
+纯图片模型（gpt-image-1、DALL·E、Imagen 等）没有 Chat Completions/Responses
+接口，因此单独走 `POST {baseURL}/images/generations`：
+
+| 环节 | 实现 |
+| --- | --- |
+| 能力识别 | `ModelSpec.ImageGeneration`（设置页「纯图片模型（独立图片端点）」开关）。未手填时按家族规则兜底：`gpt-image-*` / `chatgpt-image-*` / `dall-e-*`；Imagen 等非 OpenAI 原生端点的模型请手动勾选 |
+| 客户端 | `internal/model.ImageClient`：`Chat` 明确报错；`GenerateImages` 发独立请求并解析 `data[].b64_json` |
+| 请求体 | `{model, prompt, n:1, response_format?: "b64_json"}`；gpt-image 系列不带 `response_format`（始终返回 b64），DALL·E 显式要 b64 |
+| 路由 | 客户端实现 `loop.ImageGenerator` 时，`ExecuteTurn` 跳过记忆召回与工具循环，走 `executeImageTurn`；状态机仍走完整合法链路 |
+| 落盘 | 复用 `tools.SaveGeneratedImage` 写入会话产物目录，挂在 assistant 消息 `Artifacts`，与 §7 的 UI/Web/侧栏展示路径完全一致 |
+
+- 响应只给远程 URL 时不下载（与工具产物的 SSRF 取舍一致），本轮报错提示。
+- 仍未实现：`/images/edits`（参考图编辑）、`size/quality` 等生成参数的设置 UI，
+  以及智谱等异步轮询端点（`/async/...`）。

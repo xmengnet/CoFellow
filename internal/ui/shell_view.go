@@ -21,6 +21,7 @@ import (
 	"zcode-go/assets"
 	"zcode-go/internal/config"
 	"zcode-go/internal/session"
+	"zcode-go/pkg/sysproc"
 )
 
 // 本文件承担原版「窗口外壳」的几何：自绘标题栏、264px 侧栏、48px Header。
@@ -1316,7 +1317,7 @@ func openInFileManager(targetPath string) {
 	case "darwin":
 		_ = exec.Command("open", "-R", targetPath).Start()
 	case "windows":
-		_ = exec.Command("explorer", targetPath).Start()
+		_ = startHidden("explorer", targetPath)
 	default: // linux / unix
 		dir := targetPath
 		if fi, err := os.Stat(targetPath); err == nil && !fi.IsDir() {
@@ -1324,6 +1325,16 @@ func openInFileManager(targetPath string) {
 		}
 		_ = exec.Command("xdg-open", dir).Start()
 	}
+}
+
+// startHidden 启动一个「只起到转交作用」的外部程序（explorer / cmd start）。
+//
+// 这类命令本身不显示输出，但它会短暂继承宿主的控制台状态；在 -H=windowsgui
+// 构建下系统会为它新分配控制台窗口，表现为闪一下黑框。用 HideConsole 抑制。
+func startHidden(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	sysproc.HideConsole(cmd)
+	return cmd.Start()
 }
 
 // openFileInDefaultApp 用系统默认程序打开单个文件（区别于 openInFileManager 只定位目录）。
@@ -1337,7 +1348,7 @@ func openFileInDefaultApp(targetPath string) {
 		_ = exec.Command("open", targetPath).Start()
 	case "windows":
 		// start 的第一个参数是窗口标题，必须留空，否则带空格的路径会被当成标题。
-		_ = exec.Command("cmd", "/c", "start", "", targetPath).Start()
+		_ = startHidden("cmd", "/c", "start", "", targetPath)
 	default: // linux / unix
 		_ = exec.Command("xdg-open", targetPath).Start()
 	}

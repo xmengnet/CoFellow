@@ -86,8 +86,10 @@ type responsesContentPart struct {
 
 // responsesTool 是工具定义：扁平结构，没有 Chat 的 function 嵌套层。
 type responsesTool struct {
-	Type        string `json:"type"` // 固定 "function"
-	Name        string `json:"name"`
+	// Type 是 "function" 或宿主工具（如 "image_generation"）。
+	Type string `json:"type"`
+	// Name 只在 function 工具上出现；宿主工具没有名字，必须 omitempty。
+	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
 	Parameters  any    `json:"parameters,omitempty"`
 }
@@ -156,6 +158,10 @@ type responsesOutputItem struct {
 	} `json:"summary,omitempty"`
 	// Status 是单项状态；incomplete 表示被截断。
 	Status string `json:"status,omitempty"`
+	// Result / OutputFormat 只用于 type=image_generation_call：
+	// result 是裸 base64，output_format 是 png/jpeg/webp。
+	Result       string `json:"result,omitempty"`
+	OutputFormat string `json:"output_format,omitempty"`
 }
 
 // responsesResponsePayload 是 response.completed 等事件的主负载。
@@ -250,16 +256,42 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 	toolCalls := make(map[int]*toolCallAccumulator)
 	// 从 completed 事件的 output 里回填的工具调用（部分中转不发 output_item.done）。
 	finalItems := make(map[string]types.ModelToolCall)
+	// image_generation_call 的结果是裸 base64；按 data URL 去重后汇总。
+	var finalImages []types.ContentBlock
+	imageSeen := make(map[string]bool)
+	collectImageItems := func(items []responsesOutputItem) {
+		for _, item := range items {
+			if item.Type != "image_generation_call" || strings.TrimSpace(item.Result) == "" {
+				continue
+			}
+			mime := strings.TrimSpace(item.OutputFormat)
+			if mime == "" {
+				mime = "png"
+			}
+			url := "data:image/" + mime + ";base64," + item.Result
+			if imageSeen[url] {
+				continue
+			}
+			imageSeen[url] = true
+			finalImages = append(finalImages, types.ContentBlock{
+				Type:      types.BlockImage,
+				MediaType: "image/" + mime,
+				DataURL:   url,
+				Name:      fmt.Sprintf("generated-%d.%s", len(finalImages)+1, mime),
+			})
+		}
+	}
 
 	// partial 把已收到的半轮结果与错误一起返回：异常中止时不能丢已生成的正文。
 	partial := func() *loop.ModelStepResponse {
-		if finalText.Len() == 0 && finalReasoning.Len() == 0 && len(toolCalls) == 0 && len(finalItems) == 0 {
+		if finalText.Len() == 0 && finalReasoning.Len() == 0 && len(toolCalls) == 0 && len(finalItems) == 0 && len(finalImages) == 0 {
 			return nil
 		}
 		respPayload := &loop.ModelStepResponse{
 			Reasoning:    finalReasoning.String(),
 			Text:         finalText.String(),
 			ToolCalls:    responsesToolCalls(toolCalls, finalItems),
+			Images:       finalImages,
 			FinishReason: finishReason,
 		}
 		if !usage.IsZero() {
@@ -324,25 +356,30 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 			}
 
 		case "response.output_item.added", "response.output_item.done":
-			if ev.Item != nil && ev.Item.Type == "function_call" {
-				acc := c.accToolCall(toolCalls, ev.OutputIndex)
-				if ev.Item.CallID != "" {
-					acc.id = ev.Item.CallID
+			if ev.Item != nil {
+				if ev.Item.Type == "function_call" {
+					acc := c.accToolCall(toolCalls, ev.OutputIndex)
+					if ev.Item.CallID != "" {
+						acc.id = ev.Item.CallID
+					}
+					if ev.Item.Name != "" {
+						acc.name = ev.Item.Name
+					}
+					if ev.Item.Arguments != "" && acc.arguments.Len() == 0 {
+						acc.arguments.WriteString(ev.Item.Arguments)
+					}
+					if ev.Item.Status == "incomplete" {
+						finishReason = "length"
+					}
 				}
-				if ev.Item.Name != "" {
-					acc.name = ev.Item.Name
-				}
-				if ev.Item.Arguments != "" && acc.arguments.Len() == 0 {
-					acc.arguments.WriteString(ev.Item.Arguments)
-				}
-				if ev.Item.Status == "incomplete" {
-					finishReason = "length"
-				}
+				// image_generation_call 的 result 通常只在 done/completed 里完整出现。
+				collectImageItems([]responsesOutputItem{*ev.Item})
 			}
 
 		case "response.completed", "response.incomplete":
 			if ev.Response != nil {
 				c.applyFinalResponse(ev.Response, &usage, finalItems, &finishReason)
+				collectImageItems(ev.Response.Output)
 			}
 
 		case "response.failed", "error":
@@ -358,6 +395,7 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 		Reasoning:    finalReasoning.String(),
 		Text:         finalText.String(),
 		ToolCalls:    responsesToolCalls(toolCalls, finalItems),
+		Images:       finalImages,
 		FinishReason: finishReason,
 	}
 	if !usage.IsZero() {
@@ -547,6 +585,12 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 			Parameters:  toolParameters(t),
 		})
 		toolNames = append(toolNames, t.Name)
+	}
+	// Responses 的出图是宿主工具而不是函数：模型声明了图片输出能力时补上，
+	// 让它在需要时直接调用；不支持该工具的模型不会拿到这个字段。
+	if cfg.SupportsImageOutput {
+		tools = append(tools, responsesTool{Type: "image_generation"})
+		toolNames = append(toolNames, "image_generation")
 	}
 
 	maxTokens := cfg.MaxTokens

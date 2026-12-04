@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"zcode-go/internal/config"
+	"zcode-go/pkg/modelcatalog"
 )
 
 // ListRemoteModels 向供应商拉取可用模型列表。
@@ -127,9 +128,18 @@ type remoteModelEntry struct {
 	MaxTokens       int `json:"max_tokens"` // 少数实现沿用 OpenAI 请求体字段名
 
 	// Modalities 形如 {"input":["text","image"],"output":["text"]}。
+	// input 含 image = 能看图；output 含 image = 能在回复里直接出图。
+	// 两者必须分开判断：能看图的模型不一定能出图。
 	Modalities struct {
-		Input []string `json:"input"`
+		Input  []string `json:"input"`
+		Output []string `json:"output"`
 	} `json:"modalities"`
+	// Architecture 是 OpenRouter 的等价声明：input_modalities / output_modalities。
+	// 两家字段名不同，必须都读；否则 OpenRouter 的图片模型永远识别不出来。
+	Architecture struct {
+		InputModalities  []string `json:"input_modalities"`
+		OutputModalities []string `json:"output_modalities"`
+	} `json:"architecture"`
 
 	// 工具能力：显式 tool_call=true，或在 supported_parameters 里列了 tools。
 	ToolCall            bool     `json:"tool_call"`
@@ -159,11 +169,15 @@ func (e remoteModelEntry) spec() config.ModelSpec {
 	maxOutput := firstPositive(e.MaxOutputTokens, e.MaxTokens)
 
 	spec := config.ModelSpec{
-		ID:              id,
-		Name:            displayName,
-		ContextWindow:   contextWindow,
-		MaxOutputTokens: maxOutput,
-		SupportsVision:  e.supportsVision(),
+		ID:                  id,
+		Name:                displayName,
+		ContextWindow:       contextWindow,
+		MaxOutputTokens:     maxOutput,
+		SupportsVision:      e.supportsVision(),
+		SupportsImageOutput: e.supportsImageOutput(),
+		// 远端 /models 不区分「对话里出图」与「纯图片端点」，按家族规则补一次：
+		// gpt-image / DALL·E 等没有 chat 接口，必须走独立图片端点。
+		ImageGeneration: modelcatalog.ImageGenerationSupported("", id),
 		SupportsTools:   e.supportsTools(),
 		ReasoningLevels: e.reasoningLevels(),
 	}
@@ -175,7 +189,17 @@ func (e remoteModelEntry) spec() config.ModelSpec {
 }
 
 func (e remoteModelEntry) supportsVision() bool {
-	for _, m := range e.Modalities.Input {
+	return hasImageModality(e.Modalities.Input) || hasImageModality(e.Architecture.InputModalities)
+}
+
+// supportsImageOutput 判断输出模态是否含 image。
+// 只认 output，不拿 input 推导：看图与出图是两条独立能力。
+func (e remoteModelEntry) supportsImageOutput() bool {
+	return hasImageModality(e.Modalities.Output) || hasImageModality(e.Architecture.OutputModalities)
+}
+
+func hasImageModality(list []string) bool {
+	for _, m := range list {
 		if strings.EqualFold(strings.TrimSpace(m), "image") {
 			return true
 		}

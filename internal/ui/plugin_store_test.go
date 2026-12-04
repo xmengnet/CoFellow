@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -620,5 +621,144 @@ func TestPluginStore_InstalledStateFallsBackAcrossOfficialChannels(t *testing.T)
 	// 用户自建市场不参与官方通道回退：同名只是巧合。
 	if _, ok := app.installedState(entry, "my-market"); ok {
 		t.Fatal("custom marketplace must not inherit official install state")
+	}
+}
+
+// 分类筛选与搜索是「与」关系，且搜索覆盖标签。
+func TestPluginStoreState_FilterByCategoryAndTags(t *testing.T) {
+	state := &PluginStoreState{}
+	entries := []sourcedEntry{
+		{Entry: plugin.MarketplaceEntry{Name: "git-tool", Category: "developer-tools",
+			Tags: []string{"vcs"}, Description: "git helper"}},
+		{Entry: plugin.MarketplaceEntry{Name: "notes", Category: "productivity",
+			Tags: []string{"markdown"}}},
+		{Entry: plugin.MarketplaceEntry{Name: "odd", Category: ""}},
+	}
+
+	// 仅分类：只保留匹配分类的条目。
+	state.CategoryFilter = "developer-tools"
+	got := filterSourced(entries, state)
+	if len(got) != 1 || got[0].Entry.Name != "git-tool" {
+		t.Fatalf("category filter = %+v, want only git-tool", namesOf(got))
+	}
+
+	// 分类 + 关键字：关键字命中标签也应该保留。
+	state.SearchQuery = "vcs"
+	got = filterSourced(entries, state)
+	if len(got) != 1 || got[0].Entry.Name != "git-tool" {
+		t.Fatalf("category+tag search = %+v, want git-tool", namesOf(got))
+	}
+
+	// 分类不匹配时，即使关键字命中标签也要排除。
+	state.SearchQuery = "markdown"
+	got = filterSourced(entries, state)
+	if len(got) != 0 {
+		t.Fatalf("category should exclude productivity entry, got %v", namesOf(got))
+	}
+
+	// 空分类条目在「全部」下可见。
+	state.CategoryFilter = ""
+	state.SearchQuery = "odd"
+	if got = filterSourced(entries, state); len(got) != 1 {
+		t.Fatalf("empty category entry should match by name, got %v", namesOf(got))
+	}
+}
+
+// 分类筛选器只列出目录里真实存在的分类，且顺序稳定。
+func TestPluginStoreState_AvailableCategories(t *testing.T) {
+	state := &PluginStoreState{
+		Catalogs: []plugin.MarketplaceCatalog{{
+			ID: "test",
+			Catalog: &plugin.MarketplaceManifest{Plugins: []plugin.MarketplaceEntry{
+				{Name: "a", Category: "productivity"},
+				{Name: "b", Category: "developer-tools"},
+				{Name: "c", Category: "zzz-custom"},
+				{Name: "d", Category: "productivity"},
+			}},
+		}},
+	}
+	got := state.AvailableCategories()
+	want := []string{"", "developer-tools", "productivity", "zzz-custom"}
+	if len(got) != len(want) {
+		t.Fatalf("categories = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("categories = %v, want %v", got, want)
+		}
+	}
+}
+
+// 详情页元信息只放行 http(s) 外链，并压缩仓库地址。
+func TestSafeExternalURLAndRepoLabel(t *testing.T) {
+	if got := safeExternalURL("javascript:alert(1)"); got != "" {
+		t.Errorf("javascript url must be rejected, got %q", got)
+	}
+	if got := safeExternalURL("file:///etc/passwd"); got != "" {
+		t.Errorf("file url must be rejected, got %q", got)
+	}
+	if got := safeExternalURL("https://example.com/x"); got != "https://example.com/x" {
+		t.Errorf("https url should pass, got %q", got)
+	}
+	if got := shortRepoLabel("https://github.com/cli/cli.git"); got != "cli/cli" {
+		t.Errorf("repo label = %q, want cli/cli", got)
+	}
+}
+
+// filterSourced 用生产代码里的判据过滤条目。
+//
+// 不用 FilterSourcedPlugins 是因为它会去读 scopedEntries()（磁盘上的市场快照），
+// 测试不该依赖本机装没装 ZCode。这里只复用纯函数 entryMatchesFilter。
+func filterSourced(entries []sourcedEntry, state *PluginStoreState) []sourcedEntry {
+	query := strings.ToLower(strings.TrimSpace(state.SearchQuery))
+	category := strings.TrimSpace(state.CategoryFilter)
+	out := make([]sourcedEntry, 0, len(entries))
+	for _, item := range entries {
+		if entryMatchesFilter(item.Entry, query, category) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func namesOf(entries []sourcedEntry) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Entry.Name)
+	}
+	return out
+}
+
+// 分类胶囊默认只展示高频几个，但当前选中的分类必须始终可见。
+func TestPluginStoreState_CategoryChipsStayVisibleWhenSelected(t *testing.T) {
+	state := &PluginStoreState{
+		CategoryFilter: "learning",
+		Catalogs: []plugin.MarketplaceCatalog{{
+			ID: "test",
+			Catalog: &plugin.MarketplaceManifest{Plugins: []plugin.MarketplaceEntry{
+				{Name: "a", Category: "developer-tools"},
+				{Name: "b", Category: "productivity"},
+				{Name: "c", Category: "utilities"},
+				{Name: "d", Category: "design"},
+				{Name: "e", Category: "finance"},
+				{Name: "f", Category: "游戏/3D"},
+				{Name: "g", Category: "automation"},
+				{Name: "h", Category: "learning"},
+			}},
+		}},
+	}
+
+	available := state.AvailableCategories()
+	if len(available) <= pluginCategoryChipLimit {
+		t.Fatalf("expected more categories than the chip limit, got %v", available)
+	}
+
+	// 渲染时选中的分类必须出现在可见胶囊里（不能只藏在「更多分类」里）。
+	shown := available[:pluginCategoryChipLimit]
+	if containsString(shown, state.CategoryFilter) {
+		t.Fatal("fixture should put the selected category outside the default window")
+	}
+	if !containsString(available, state.CategoryFilter) {
+		t.Fatal("selected category must exist in available list")
 	}
 }

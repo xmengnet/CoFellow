@@ -16,6 +16,7 @@ import (
 
 	"zcode-go/internal/logging"
 	"zcode-go/internal/tools"
+	"zcode-go/pkg/shell"
 )
 
 var bgLog = logging.New("tools.bash")
@@ -268,7 +269,9 @@ func (m *BackgroundManager) Start(ctx context.Context, command, description, wor
 		return nil, err
 	}
 
-	cmd := exec.Command("bash", "-c", command)
+	// shell.NewCommand 已标记「无控制台窗口」：Windows 桌面端没有控制台，
+	// 后台命令同样不能弹出黑色窗口。
+	cmd := shell.NewCommand(command)
 	cmd.Dir = workDir
 	cmd.Stdout = f
 	cmd.Stderr = f

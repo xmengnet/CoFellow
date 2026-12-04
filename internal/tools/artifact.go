@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"image"
 	_ "image/gif"  // 注册尺寸解析
@@ -13,7 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
+	"zcode-go/internal/config"
 	"zcode-go/internal/core/types"
 )
 
@@ -146,6 +149,120 @@ func NewFileArtifact(path, label string) (types.ToolArtifact, error) {
 		}
 	}
 	return artifact, nil
+}
+
+// maxGeneratedImageBytes 限制单张模型生成图片的落盘大小。
+// 与工具图片回灌上限分开：这里先落盘，超大文件直接丢弃比写满磁盘更安全。
+const maxGeneratedImageBytes = 20 << 20
+
+// SaveGeneratedImage 把模型返回的 data URL 图片落到会话产物目录，返回产物元数据。
+//
+// 只接受 data URL：远程 URL 需要额外下载，且会把「模型输出」变成一次不受控的
+// 外网请求（SSRF 面），MVP 不处理。落盘路径与会话绑定，便于逐会话清理。
+func SaveGeneratedImage(ctx context.Context, dataURL, name string) (types.ToolArtifact, error) {
+	mediaType, payload := splitImageDataURL(dataURL)
+	if payload == "" {
+		return types.ToolArtifact{}, fmt.Errorf("不支持的图片数据格式")
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return types.ToolArtifact{}, fmt.Errorf("解码图片 base64: %w", err)
+	}
+	if len(raw) == 0 {
+		return types.ToolArtifact{}, fmt.Errorf("图片内容为空")
+	}
+	if len(raw) > maxGeneratedImageBytes {
+		return types.ToolArtifact{}, fmt.Errorf("图片超过 %d MB 上限", maxGeneratedImageBytes>>20)
+	}
+
+	ext := imageExtForMIME(mediaType)
+	if ext == "" {
+		mediaType = "image/png"
+		ext = ".png"
+	}
+	base := strings.TrimSpace(filepath.Base(filepath.Clean(name)))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = "generated-" + time.Now().Format("20060102-150405.000")
+	}
+	if filepath.Ext(base) == "" {
+		base += ext
+	} else if !strings.HasPrefix(strings.ToLower(base), ".") {
+		// 模型给的扩展名可能与实际 MIME 不一致；以 MIME 为准，避免预览解码失败。
+		base = strings.TrimSuffix(base, filepath.Ext(base)) + ext
+	}
+
+	dir := config.ArtifactsDir(SessionFromContext(ctx))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return types.ToolArtifact{}, fmt.Errorf("创建产物目录: %w", err)
+	}
+	path := uniqueArtifactPath(dir, base)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return types.ToolArtifact{}, fmt.Errorf("写入图片: %w", err)
+	}
+	artifact, err := NewFileArtifact(path, "模型生成图片")
+	if err != nil {
+		return types.ToolArtifact{}, err
+	}
+	// 生成图片没有工具调用可挂靠，NewFileArtifact 也不分配 ID；
+	// Web/手机端要按 artifactID 取图，用目录内唯一的文件名作 ID。
+	artifact.ID = filepath.Base(path)
+	return artifact, nil
+}
+
+// uniqueArtifactPath 在目录内为 base 找一个尚未占用的文件名。
+//
+// 模型给的文件名高度重复（每轮都是 generated-1.png），直接覆盖会让历史消息里
+// 更早的产物指向后来的图片。冲突时依次尝试 name-2.png、name-3.png……，
+// 后缀插在扩展名之前。
+func uniqueArtifactPath(dir, base string) string {
+	path := filepath.Join(dir, base)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return path
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 2; ; i++ {
+		candidate := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+}
+
+// splitImageDataURL 拆分 data URL；只接受 base64 编码。
+func splitImageDataURL(dataURL string) (mediaType, payload string) {
+	raw := strings.TrimSpace(dataURL)
+	if !strings.HasPrefix(raw, "data:") {
+		return "", ""
+	}
+	rest := strings.TrimPrefix(raw, "data:")
+	comma := strings.Index(rest, ",")
+	if comma < 0 {
+		return "", ""
+	}
+	meta := rest[:comma]
+	if !strings.Contains(meta, "base64") {
+		return "", ""
+	}
+	if semi := strings.Index(meta, ";"); semi >= 0 {
+		meta = meta[:semi]
+	}
+	return strings.TrimSpace(meta), strings.TrimSpace(rest[comma+1:])
+}
+
+// imageExtForMIME 把常见图片 MIME 映射为扩展名；未知类型返回空。
+func imageExtForMIME(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	}
+	return ""
 }
 
 // ArtifactKindForMIME 把 MIME 归类为 UI 需要的两种呈现：image / file。

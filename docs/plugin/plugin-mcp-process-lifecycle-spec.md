@@ -7,8 +7,9 @@
 > 修改这部分行为时**不需要再回查原版 TypeScript 仓库**。
 > 改动前先改本文，再改实现。
 >
-> **实现状态（2026-11-19）**：P0（启动命令归一化）、P1（懒启动 + 引用计数 + 空闲回收）、
-> P2 的 env 合并 / cwd / 进程收尸已落地，见 §5 与 §9。P2 的 node shim 与官方鉴权尚未实现。
+> **实现状态（2026-12-04）**：P0（启动命令归一化）、P1（懒启动 + 引用计数 + 空闲回收）、
+> P2 的 env 合并 / cwd / 进程收尸已落地，见 §5 与 §9；Windows 的隐藏控制台与 `.cmd` 启动见 §5.4。
+> P2 的 node shim 与官方鉴权尚未实现。
 
 ---
 
@@ -408,6 +409,51 @@ func (a *LazyToolAdapter) Execute(ctx context.Context, input json.RawMessage) (s
    `Client` 发送时把 `params._meta` 注入 `com.zcode/official-mcp-auth`。
    在拿到登录态（JWT / Coding Plan 凭据）之前，`ok:false, reason:"official_auth_unavailable"` 也必须显式下发，
    不要静默省略——插件侧会把它翻译成可给用户看的原因。
+
+### 5.4 Windows：控制台窗口与批处理启动（已落地）
+
+桌面端在 Windows 上以 `-H=windowsgui` 构建，进程**没有控制台**。这类进程再启动任何控制台程序
+（`node`、`git`、`npx`、`sh`……）时 Windows 会为其新分配一个可见 console 窗口，
+用户看到的就是「MCP 服务器一启动就弹出一个黑色窗口」，以及 Composer 的 Git 统计
+（每秒读一次 `git status --porcelain`）持续闪窗。
+
+两个必须同时处理的问题：
+
+| 问题 | 现象 | 修复 |
+| --- | --- | --- |
+| 无控制台宿主拉起控制台程序 | 每次启动/重连 MCP server、每次 git 轮询都闪黑窗 | `pkg/sysproc.HideConsole(cmd)` 给子进程加 `CREATE_NO_WINDOW`；Unix 上是空操作 |
+| `npx`/`uvx` 实际是 `.cmd` 脚本 | `CreateProcess` 不能直接执行批处理，Start 直接失败 | 解析 `LookPath` 后若扩展名为 `.cmd`/`.bat`，改经 `cmd.exe /d /s /c <命令行>` 执行 |
+
+批处理的命令行**必须自己拼**，不能写 `exec.Command("cmd.exe", "/c", script, args...)`：
+Go 按 `CommandLineToArgvW` 规则加引号，而 `cmd.exe` 在 `/c` 后会剥掉最外层引号，
+参数含空格/引号时命令被拼坏（CVE-2024-24576 同类问题）。
+实现见 `internal/tools/mcp/cmdline.go` 的 `buildCmdExeLine`（cross-spawn 口径）：
+参数整体加引号后前置 `^` 转义 cmd 元字符，脚本路径作为命令只转义元字符，
+经 `SysProcAttr.CmdLine` 传给 `CreateProcess`。
+
+`HideConsole` 的调用点（全部是「桌面宿主不直接显示输出」的子进程）：
+`internal/tools/mcp/subprocess_windows.go`、`internal/plugin/launch.go`（`node -v` 探测）、
+`internal/worktree/worktree.go`、`internal/webapi/handlers_git.go`、`internal/ui/gitinfo.go`、
+`pkg/gitgraph/gitgraph.go`、`internal/ui/shell_view.go`（explorer / `cmd start`）、
+`internal/tools/bash/background_proc_windows.go`（`taskkill`）。
+
+**执行用户命令文本**的路径不逐个调用 `HideConsole`，而是收敛在 `pkg/shell`：
+`shell.NewCommand` / `NewCommandContext` / `Spec.Cmd` / `Spec.CmdContext` 内部统一打标，
+Bash 工具与 Hook runner 都走它。这样后续新增的「跑命令文本」调用点自动继承该属性，
+不会再出现漏加。`internal/tools/bash/{bash,background}.go` 与 `internal/core/hooks/hooks.go`
+因此不含 `sysproc` 导入。
+
+**明确不做**：不尝试 `AllocConsole`/`AttachConsole` 给宿主补一个控制台——
+这会把「闪窗」换成「常驻一个空窗口」，且与 GUI 构建的意图冲突。
+
+回归测试：
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `pkg/sysproc/sysproc_windows_test.go` | 必须加 `CREATE_NO_WINDOW`；不覆盖调用方已设的 `CreationFlags` |
+| `pkg/sysproc/sysproc_other_test.go` | 非 Windows 上不改动 `SysProcAttr`（不破坏后台命令的 `Setpgid`） |
+| `pkg/shell/console_windows_test.go` / `console_test.go` | `NewCommand` 与 `Spec.Cmd` 带 `CREATE_NO_WINDOW`；非 Windows 不改 `SysProcAttr` |
+| `internal/tools/mcp/cmdline_test.go` | 脚本路径与参数含空格/引号/结尾反斜杠时的命令行拼装 |
 
 ---
 

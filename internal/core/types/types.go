@@ -252,9 +252,10 @@ type ModelMessage struct {
 	Content    ModelMessageContent `json:"content"`
 	ToolCalls  []ModelToolCall     `json:"toolCalls,omitempty"`
 	ToolCallID string              `json:"toolCallId,omitempty"` // 当 Role 为 RoleTool 时必填
-	// Artifacts 只出现在 RoleTool 消息上：工具产出的截图/文件清单。
-	// 它不参与模型请求（provider 转换只读 Content），但随会话持久化，
-	// 历史回填时据此恢复工具卡上的产物缩略图。
+	// Artifacts 是可见产物的侧通道，随会话持久化、不参与模型请求
+	// （provider 转换只读 Content）：
+	//   - RoleTool：工具产出的截图/文件，历史回填时恢复工具卡缩略图；
+	//   - RoleAssistant：模型在回复里直接生成的图片，供 UI 展示。
 	Artifacts []ToolArtifact `json:"artifacts,omitempty"`
 	// Synthetic 标记宿主注入、不是用户真实输入的 user 消息（例如视觉模型
 	// 需要看工具截图时补的一条图片消息）。它照常发给模型，但 UI 历史回填

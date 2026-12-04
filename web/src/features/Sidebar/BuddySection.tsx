@@ -2,6 +2,49 @@ import { Bot, Plus } from 'lucide-react';
 import type { BuddyProfile } from '../../types';
 import { IconButton, NavRow } from '../../ui/primitives';
 
+/**
+ * BuddyAvatarMark 画侧栏头像：自定义图片直接用 data URL，程序化预设
+ * （agent:<shape>:<color>）没有 Web 版矢量实现，回落到机器人图标；
+ * 其它值按 emoji/字符显示。data URL 绝不能当文字渲染——它会把整行撑爆。
+ */
+function BuddyAvatarMark({ avatar }: { avatar?: string }) {
+  const value = (avatar || '').trim();
+  if (value.startsWith('data:image/')) {
+    return (
+      <img
+        alt=""
+        draggable={false}
+        src={value}
+        style={{
+          borderRadius: '50%',
+          height: 18,
+          objectFit: 'cover',
+          width: 18,
+        }}
+      />
+    );
+  }
+  if (!value || value.startsWith('agent:')) {
+    return <Bot size={18} strokeWidth={1.75} />;
+  }
+  return (
+    <span
+      style={{
+        alignItems: 'center',
+        background: 'var(--ui-surface-tertiary, rgba(127,127,127,0.16))',
+        borderRadius: '50%',
+        display: 'inline-flex',
+        fontSize: 12,
+        height: 18,
+        justifyContent: 'center',
+        width: 18,
+      }}
+    >
+      {value}
+    </span>
+  );
+}
+
 interface BuddySectionProps {
   buddies: BuddyProfile[];
   activeSessionId: string | null;
@@ -46,26 +89,7 @@ export function BuddySection({ buddies, activeSessionId, onOpen, onCreate }: Bud
         {buddies.map((buddy) => (
           <NavRow
             active={!!buddy.canonicalSessionId && buddy.canonicalSessionId === activeSessionId}
-            icon={
-              buddy.avatar ? (
-                <span
-                  style={{
-                    alignItems: 'center',
-                    background: 'var(--ui-surface-tertiary, rgba(127,127,127,0.16))',
-                    borderRadius: '50%',
-                    display: 'inline-flex',
-                    fontSize: 12,
-                    height: 18,
-                    justifyContent: 'center',
-                    width: 18,
-                  }}
-                >
-                  {buddy.avatar}
-                </span>
-              ) : (
-                <Bot size={18} strokeWidth={1.75} />
-              )
-            }
+            icon={<BuddyAvatarMark avatar={buddy.avatar} />}
             key={buddy.id}
             meta={
               buddy.status === 'paused' ? <span>已暂停</span> : undefined

@@ -6,7 +6,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"zcode-go/pkg/sysproc"
 )
+
+// newGitCmd 构造只读 git 命令。
+//
+// Web 端进程可能是无控制台的桌面宿主（Windows 用 `-H=windowsgui`），
+// 不给子进程加 CREATE_NO_WINDOW 就会在每次状态轮询时闪出控制台窗口。
+func newGitCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	sysproc.HideConsole(cmd)
+	return cmd
+}
 
 type GitFileStatus struct {
 	Path   string `json:"path"`
@@ -33,7 +45,7 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	wsDir := s.resolveRequestWorkspace(r)
 
 	// 1. 检查是否为 git 仓库
-	checkCmd := exec.Command("git", "-C", wsDir, "rev-parse", "--is-inside-work-tree")
+	checkCmd := newGitCmd("-C", wsDir, "rev-parse", "--is-inside-work-tree")
 	if out, err := checkCmd.Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
 		writeJSON(w, http.StatusOK, GitStatusResponse{
 			IsRepo:        false,
@@ -47,20 +59,20 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 
 	// 2. 获取当前分支名称
 	branch := ""
-	branchCmd := exec.Command("git", "-C", wsDir, "branch", "--show-current")
+	branchCmd := newGitCmd("-C", wsDir, "branch", "--show-current")
 	if bOut, err := branchCmd.Output(); err == nil {
 		branch = strings.TrimSpace(string(bOut))
 	}
 	if branch == "" {
 		// detached HEAD
-		headCmd := exec.Command("git", "-C", wsDir, "rev-parse", "--short", "HEAD")
+		headCmd := newGitCmd("-C", wsDir, "rev-parse", "--short", "HEAD")
 		if hOut, err := headCmd.Output(); err == nil {
 			branch = strings.TrimSpace(string(hOut))
 		}
 	}
 
 	// 3. 读取 git status --porcelain
-	statusCmd := exec.Command("git", "-C", wsDir, "status", "--porcelain")
+	statusCmd := newGitCmd("-C", wsDir, "status", "--porcelain")
 	statusOut, err := statusCmd.Output()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "git status command failed")
@@ -153,7 +165,7 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		args = append(args, "--", filepath.ToSlash(rel))
 	}
 
-	diffCmd := exec.Command("git", args...)
+	diffCmd := newGitCmd(args...)
 	var stdout, stderr bytes.Buffer
 	diffCmd.Stdout = &stdout
 	diffCmd.Stderr = &stderr

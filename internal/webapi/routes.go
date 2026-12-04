@@ -99,6 +99,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/plugins/installed", s.handleInstalledPlugins)
 	s.mux.HandleFunc("/api/plugins/install", s.handleInstallPlugin)
 	s.mux.HandleFunc("/api/plugins/diagnostics", s.handlePluginDiagnostics)
+	// 内置插件的品牌图标：目录里给的是 builtin:<name> 伪 URL（二进制内嵌资源），
+	// 浏览器不能直接解析，由这里转成真实字节。
+	s.mux.HandleFunc("/api/plugins/icon/", s.handlePluginBuiltinIcon)
 	s.mux.HandleFunc("/api/plugins/", s.handlePluginByID)
 
 	// 设置项：个性化指令、记忆开关与 MCP 服务器清单

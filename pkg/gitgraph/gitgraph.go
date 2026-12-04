@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zcode-go/pkg/sysproc"
 )
 
 // RefKind 是提交上附着的引用类型。
@@ -111,6 +113,7 @@ func Load(ctx context.Context, dir string, skip, max int) (Result, error) {
 		"--format=%H%x00%P%x00%an%x00%at%x00%s%x00%D%x1e",
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	sysproc.HideConsole(cmd)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

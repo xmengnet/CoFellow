@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
@@ -47,8 +48,13 @@ type userConfigField struct {
 
 // PluginStoreState 记录插件商店界面的交互与视图状态
 type PluginStoreState struct {
-	ViewMode         PluginStoreViewMode
-	SearchQuery      string // 搜索框输入
+	ViewMode    PluginStoreViewMode
+	SearchQuery string // 搜索框输入
+	// CategoryFilter 当前选中的分类（空串表示「全部」）。
+	// 与搜索框是「与」关系：先按分类收窄，再在结果里匹配关键字。
+	CategoryFilter string
+	// CategoryExpanded 分类筛选器是否展开全部（默认只展示高频分类）。
+	CategoryExpanded bool
 	SelectedPluginID string
 	SelectedEntry    *plugin.MarketplaceEntry
 	SelectedManifest *plugin.Manifest
@@ -119,6 +125,85 @@ type PluginStoreState struct {
 	// 由 refreshInstalledIndex 重建；渲染期只读，避免每行都重扫目录（317 行插件时
 	// 逐行调用 EffectivePlugins 会把一帧拖到秒级）。
 	installedIndex map[string]plugin.EffectivePlugin
+
+	// previewMu 保护下面这组「后台预览回填」字段。
+	//
+	// 为什么单独一把锁而不是复用 app.mu：这些字段的写方是**后台 goroutine**
+	// （startPluginPreview 下载完清单后回填），读方是主渲染协程。生产环境里
+	// Dispatcher 是 win.Update，两者天然串行；但 NewChatApp 的兜底 dispatcher
+	// 是 func(fn func()) { fn() }（就地执行），此时后台协程与渲染直接并发，
+	// -race 会报 PreviewLoading / PreviewError 的读写竞争。
+	//
+	// 锁粒度刻意只覆盖这几个字段：渲染期高频读取它们（详情页每帧），
+	// 用 app.mu 会与其它 UI 状态争锁；这里只保证「后台写 / 前台读」的可见性。
+	previewMu sync.RWMutex
+}
+
+// pluginPreviewSnapshot 是预览状态的一致性快照（渲染侧只读它，不直接读字段）。
+type pluginPreviewSnapshot struct {
+	Loading  bool
+	Error    string
+	Skills   []plugin.PreviewSkill
+	Commands []string
+	Manifest *plugin.Manifest
+}
+
+// pluginPreviewResult 是一次预览回填的内容。
+type pluginPreviewResult struct {
+	Loading  bool
+	Error    string
+	Skills   []plugin.PreviewSkill
+	Commands []string
+	Manifest *plugin.Manifest
+}
+
+// pluginPreviewSnapshot 返回预览状态快照。渲染协程每帧调用，持读锁。
+func (app *ChatApp) pluginPreviewSnapshot() pluginPreviewSnapshot {
+	app.PluginStoreState.previewMu.RLock()
+	defer app.PluginStoreState.previewMu.RUnlock()
+	st := &app.PluginStoreState
+	return pluginPreviewSnapshot{
+		Loading:  st.PreviewLoading,
+		Error:    st.PreviewError,
+		Skills:   st.PreviewSkills,
+		Commands: st.PreviewCommands,
+		Manifest: st.SelectedManifest,
+	}
+}
+
+// applyPluginPreview 回填一次预览结果（后台协程可调用），持写锁。
+func (app *ChatApp) applyPluginPreview(r pluginPreviewResult) {
+	st := &app.PluginStoreState
+	st.previewMu.Lock()
+	defer st.previewMu.Unlock()
+	st.PreviewLoading = r.Loading
+	st.PreviewError = r.Error
+	st.PreviewSkills = r.Skills
+	st.PreviewCommands = r.Commands
+	// Manifest 为 nil 表示这次结果不带清单（如仅更新加载态），保留原值：
+	// 下载完成前已经解析出的清单不该被一次 Loading=true 的回填抹掉。
+	if r.Manifest != nil {
+		st.SelectedManifest = r.Manifest
+	}
+}
+
+// setPluginPreviewLoading 只翻转加载态（withLock=false 的路径由调用方保证串行）。
+func (app *ChatApp) setPluginPreviewLoading(loading bool) {
+	st := &app.PluginStoreState
+	st.previewMu.Lock()
+	defer st.previewMu.Unlock()
+	st.PreviewLoading = loading
+}
+
+// resetPluginPreview 清空预览状态（打开另一个插件时调用）。
+func (app *ChatApp) resetPluginPreview() {
+	st := &app.PluginStoreState
+	st.previewMu.Lock()
+	defer st.previewMu.Unlock()
+	st.PreviewLoading = false
+	st.PreviewError = ""
+	st.PreviewSkills = nil
+	st.PreviewCommands = nil
 }
 
 // InitPluginStore 初始化插件商店后端存储与初始预设目录
@@ -208,13 +293,13 @@ func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 	app.PluginStoreState.SelectedEntry = &entry
 	app.PluginStoreState.SelectedPluginID = fmt.Sprintf("%s@%s", entry.Name, app.marketplaceOf(entry))
 	app.PluginStoreState.ViewMode = PluginViewDetail
-	app.PluginStoreState.PreviewError = ""
-	app.PluginStoreState.PreviewLoading = false
-	app.PluginStoreState.PreviewSkills = nil
-	app.PluginStoreState.PreviewCommands = nil
-
-	manifest := app.manifestForEntry(entry)
-	app.PluginStoreState.SelectedManifest = manifest
+	// 预览四件套与清单都在 previewMu 下改写：后台回填走同一把锁，
+	// 否则「切到另一个插件」与「上一个插件预览返回」会竞争。
+	app.resetPluginPreview()
+	app.PluginStoreState.previewMu.Lock()
+	app.PluginStoreState.SelectedManifest = app.manifestForEntry(entry)
+	manifest := app.PluginStoreState.SelectedManifest
+	app.PluginStoreState.previewMu.Unlock()
 	if manifest != nil {
 		return
 	}
@@ -232,7 +317,7 @@ func (app *ChatApp) OpenPluginDetail(entry plugin.MarketplaceEntry) {
 // 结果经 Dispatcher 回到 UI 线程：下载在后台协程里跑，避免阻塞首帧；
 // 只有仍是当前选中插件时才回填，防止用户快速切换导致内容串台。
 func (app *ChatApp) startPluginPreview(entry plugin.MarketplaceEntry) {
-	app.PluginStoreState.PreviewLoading = true
+	app.setPluginPreviewLoading(true)
 	marketplace := app.marketplaceOf(entry)
 	pluginID := fmt.Sprintf("%s@%s", entry.Name, marketplace)
 
@@ -240,18 +325,21 @@ func (app *ChatApp) startPluginPreview(entry plugin.MarketplaceEntry) {
 		result := plugin.PreviewEntryManifest(context.Background(), marketplace, entry)
 		apply := func() {
 			// 用户已经切到别的插件：丢弃这次结果。
+			// SelectedPluginID 只在主线程（打开详情）写，后台只读，
+			// 与 previewMu 保护的那组字段不是同一批。
 			if app.PluginStoreState.SelectedPluginID != pluginID {
 				return
 			}
-			app.PluginStoreState.PreviewLoading = false
 			if result.Err != nil {
-				app.PluginStoreState.PreviewError = result.Err.Error()
+				app.applyPluginPreview(pluginPreviewResult{Loading: false, Error: result.Err.Error()})
 				return
 			}
-			app.PluginStoreState.PreviewError = ""
-			app.PluginStoreState.PreviewSkills = result.Skills
-			app.PluginStoreState.PreviewCommands = result.Commands
-			app.PluginStoreState.SelectedManifest = result.Manifest
+			app.applyPluginPreview(pluginPreviewResult{
+				Loading:  false,
+				Skills:   result.Skills,
+				Commands: result.Commands,
+				Manifest: result.Manifest,
+			})
 		}
 		if app.Dispatcher != nil {
 			app.Dispatcher(apply)
@@ -1186,6 +1274,91 @@ func displayNameOf(entry plugin.MarketplaceEntry) string {
 	return entry.Name
 }
 
+// categoryOf 返回条目的原始分类（条目字段优先，其次 listing）。
+func categoryOf(entry plugin.MarketplaceEntry) string {
+	category := strings.TrimSpace(entry.Category)
+	if category == "" && entry.Listing != nil {
+		category = strings.TrimSpace(entry.Listing.Category)
+	}
+	return category
+}
+
+// pluginCategoryChipLimit 是分类筛选器默认展示的胶囊数。
+//
+// 真实官方目录有 18 个分类；全铺开会把插件列表挤到首屏之外，
+// 默认给高频的几个，其余折进「更多分类」。
+const pluginCategoryChipLimit = 7
+
+// pluginCategoryLabels 是商店分类筛选器的固定顺序：中文标签 → 目录里的分类值。
+//
+// 顺序是特意排的：日常使用频率高的（开发者工具、生产力）在前，
+// 「其它」兜底放最后。分类值来自官方 ZCode 目录与云端市场，两边一致。
+var pluginCategoryLabels = []struct {
+	Key   string
+	Label string
+}{
+	{"", "全部"},
+	{"developer-tools", "开发者工具"},
+	{"productivity", "生产力"},
+	{"utilities", "实用工具"},
+	{"design", "设计"},
+	{"finance", "金融"},
+	{"游戏/3D", "游戏 / 3D"},
+}
+
+// pluginCategoryLabel 把分类值翻成中文标签；未知分类原样返回。
+func pluginCategoryLabel(category string) string {
+	for _, item := range pluginCategoryLabels {
+		if item.Key == category {
+			return item.Label
+		}
+	}
+	return category
+}
+
+// AvailableCategories 返回当前目录里真实存在的分类（含开头的「全部」空串）。
+//
+// 顺序：先用固定高频分类（pluginCategoryLabels），再接目录里的其它分类
+// （按条数降序，同数按字典序）。真实官方目录有 18 个分类，全按字母序排会把
+// 「developer-tools」这种最常用的挤出首屏，按条数排至少让密度高的靠前。
+// 只返回实际有条目的分类：摆一个点不出任何东西的分类，等于告诉用户筛选坏了。
+func (state *PluginStoreState) AvailableCategories() []string {
+	counts := make(map[string]int)
+	for _, item := range state.scopedEntries() {
+		if item.Incompatible && !state.ShowIncompatible {
+			continue
+		}
+		if c := categoryOf(item.Entry); c != "" {
+			counts[c]++
+		}
+	}
+
+	available := []string{""}
+	seen := make(map[string]bool, len(counts))
+	for _, item := range pluginCategoryLabels {
+		if item.Key == "" {
+			continue
+		}
+		if counts[item.Key] > 0 {
+			available = append(available, item.Key)
+			seen[item.Key] = true
+		}
+	}
+	extra := make([]string, 0, len(counts))
+	for c := range counts {
+		if !seen[c] {
+			extra = append(extra, c)
+		}
+	}
+	sort.Slice(extra, func(i, j int) bool {
+		if counts[extra[i]] != counts[extra[j]] {
+			return counts[extra[i]] > counts[extra[j]]
+		}
+		return extra[i] < extra[j]
+	})
+	return append(available, extra...)
+}
+
 // groupOf 返回条目所属展示分组：应用插件（有 UI 面板或生产力类）与开发者工具。
 func groupOf(entry plugin.MarketplaceEntry) string {
 	category := entry.Category
@@ -1338,19 +1511,59 @@ func (state *PluginStoreState) FilterSourcedPlugins() []sourcedEntry {
 	}
 
 	query := strings.ToLower(strings.TrimSpace(state.SearchQuery))
-	if query == "" {
+	category := strings.TrimSpace(state.CategoryFilter)
+	if query == "" && category == "" {
 		return entries
 	}
 
 	matched := make([]sourcedEntry, 0, len(entries))
 	for _, item := range entries {
-		if strings.Contains(strings.ToLower(item.Entry.Name), query) ||
-			strings.Contains(strings.ToLower(item.Entry.Description), query) ||
-			strings.Contains(strings.ToLower(displayNameOf(item.Entry)), query) {
+		if entryMatchesFilter(item.Entry, query, category) {
 			matched = append(matched, item)
 		}
 	}
 	return matched
+}
+
+// entryMatchesFilter 是筛选的唯一判据（分类为硬性收窄，关键字覆盖标签等）。
+//
+// 抽成纯函数是为了让「分类 + 搜索」的组合语义能被单测直接验证，
+// 而不必依赖磁盘上的真实市场快照。
+func entryMatchesFilter(entry plugin.MarketplaceEntry, query, category string) bool {
+	// 分类是硬性收窄：选了「开发者工具」就不该出现生产力插件，
+	// 即使它的描述里恰好含有关键字。
+	if category != "" && !strings.EqualFold(categoryOf(entry), category) {
+		return false
+	}
+	if query == "" {
+		return true
+	}
+	return entryMatchesQuery(entry, query)
+}
+
+// entryMatchesQuery 判断条目是否命中搜索关键字。
+//
+// 覆盖名称、展示名、描述、分类、作者与标签：目录里作者和标签是最容易被
+// 用来找插件的信息（「哪个插件能看 pdf」往往命中标签而不是描述）。
+func entryMatchesQuery(entry plugin.MarketplaceEntry, query string) bool {
+	fields := []string{
+		entry.Name,
+		displayNameOf(entry),
+		entry.Description,
+		categoryOf(entry),
+		entry.Author,
+	}
+	for _, f := range fields {
+		if f != "" && strings.Contains(strings.ToLower(f), query) {
+			return true
+		}
+	}
+	for _, tag := range entry.Tags {
+		if strings.Contains(strings.ToLower(tag), query) {
+			return true
+		}
+	}
+	return false
 }
 
 // featuredPluginNames 汇总各市场目录声明的推荐插件名（按目录优先级去重）。

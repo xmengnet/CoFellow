@@ -47,28 +47,48 @@ func CloudMarketplaceBaseURL() string {
 // 只收「纯 skills」条目：不依赖 ZCode 桌面宿主、UI 面板或账号服务，装进纯 Go 端
 // 就能被 ProjectAll 投影。包仍由原发布者的 CDN 提供，这里只维护目录元数据，
 // 不重新托管第三方产物。
+//
+// 品牌图标直接指向原发布者 CDN 上的 assets 目录（不是 plugins 目录）：
+// 前者是长期稳定的素材地址，后者只在插件版本目录下，版本一升就 404。
+const (
+	githubIconURL   = "https://cdn-zcode.z.ai/zcode/official-plugin/assets/github/icon.png"
+	gitlabIconURL   = "https://cdn-zcode.z.ai/zcode/official-plugin/assets/gitlab/icon.png"
+	obsidianIconURL = "https://cdn-zcode.z.ai/zcode/official-plugin/assets/obsidian/icon.png"
+)
+
 var curatedCloudPlugins = []MarketplaceEntry{
 	{
 		Name:           "github",
 		Version:        "0.1.4",
 		DisplayName:    "GitHub",
 		Category:       "developer-tools",
+		Icon:           githubIconURL,
 		Description:    "基于 GitHub CLI 的 GitHub 工作流，覆盖提交、Pull Request、Issue、Release、Actions、仓库与 Codespaces。",
 		ComponentTypes: []string{"skill"},
 		PublisherType:  "official",
+		Tags: []string{"git", "pull-request", "issue", "release", "actions"},
 		Source: &MarketplaceSource{
 			Type:        SourceTypeURL,
 			URL:         "https://cdn-zcode.z.ai/zcode/official-plugin/plugins/github/0.1.4/plugin.zip",
 			SHA256:      "cf6b899331709398421b670e61f6cb2cb2aaefc31fae95330da66a9cfecdc8fe",
 			ArchiveType: "zip",
 		},
-		Listing: &StoreListing{DisplayName: "GitHub", Category: "developer-tools", ComponentTypes: []string{"skill"}},
+		Listing: &StoreListing{
+			DisplayName:    "GitHub",
+			Icon:           githubIconURL,
+			Category:       "developer-tools",
+			ComponentTypes: []string{"skill"},
+			Homepage:       "https://cli.github.com",
+			Repository:     "https://github.com/cli/cli",
+			License:        "MIT",
+		},
 	},
 	{
 		Name:           "gitlab",
 		Version:        "0.1.3",
 		DisplayName:    "GitLab",
 		Category:       "developer-tools",
+		Icon:           gitlabIconURL,
 		Description:    "基于官方 GitLab CLI 的 Merge Request、Issue、CI/CD、仓库、Release 与 API 工作流。",
 		ComponentTypes: []string{"skill"},
 		PublisherType:  "official",
@@ -78,13 +98,21 @@ var curatedCloudPlugins = []MarketplaceEntry{
 			SHA256:      "398816e8782b1aa40b8f1f920805242c3a8688764c3073ef4576f0ae1d602c8a",
 			ArchiveType: "zip",
 		},
-		Listing: &StoreListing{DisplayName: "GitLab", Category: "developer-tools", ComponentTypes: []string{"skill"}},
+		Tags:    []string{"gitlab", "merge-request", "ci", "pipeline"},
+		Listing: &StoreListing{
+			DisplayName:    "GitLab",
+			Icon:           gitlabIconURL,
+			Category:       "developer-tools",
+			ComponentTypes: []string{"skill"},
+			Homepage:       "https://gitlab.com",
+		},
 	},
 	{
 		Name:           "obsidian",
 		Version:        "0.1.2",
 		DisplayName:    "Obsidian",
 		Category:       "productivity",
+		Icon:           obsidianIconURL,
 		Description:    "Obsidian 创作技能：Markdown 笔记、Bases 视图、JSON Canvas、库操作、网页正文提取与 Mermaid/Excalidraw 图表。",
 		ComponentTypes: []string{"skill"},
 		PublisherType:  "official",
@@ -94,7 +122,14 @@ var curatedCloudPlugins = []MarketplaceEntry{
 			SHA256:      "16ce018f2249ba4f6f4ff838dd964f0bfcdcd730118cca49242259e39eb60a3f",
 			ArchiveType: "zip",
 		},
-		Listing: &StoreListing{DisplayName: "Obsidian", Category: "productivity", ComponentTypes: []string{"skill"}},
+		Tags:    []string{"notes", "markdown", "canvas", "knowledge-base"},
+		Listing: &StoreListing{
+			DisplayName:    "Obsidian",
+			Icon:           obsidianIconURL,
+			Category:       "productivity",
+			ComponentTypes: []string{"skill"},
+			Homepage:       "https://obsidian.md",
+		},
 	},
 }
 
@@ -134,9 +169,35 @@ func BuildOfficialMarketplace(outDir, baseURL string) (*MarketplaceManifest, err
 		}
 	}
 
+	// 内置图标随站点一起托管：目录里给客户端的是 builtin:<name>（二进制内嵌），
+	// 但站点的访问者、以及把这份目录当成第三方源接入的其它客户端都读不到
+	// 二进制，所以导出时改写成站点内的绝对 URL。
+	iconDir := filepath.Join(outDir, "plugins", "icons")
+	if err := os.MkdirAll(iconDir, 0o755); err != nil {
+		return nil, fmt.Errorf("创建图标目录失败: %w", err)
+	}
+
 	catalog, err := buildCloudCatalog(base)
 	if err != nil {
 		return nil, err
+	}
+	for i := range catalog.Plugins {
+		name := BuiltinIconName(catalog.Plugins[i].Icon)
+		if name == "" {
+			continue
+		}
+		data, ok := BuiltinIconBytes(name)
+		if !ok {
+			return nil, fmt.Errorf("内置图标 %s 缺失", name)
+		}
+		if err := os.WriteFile(filepath.Join(iconDir, name+".png"), data, 0o644); err != nil {
+			return nil, fmt.Errorf("写入内置图标 %s 失败: %w", name, err)
+		}
+		url := base + "/plugins/icons/" + name + ".png"
+		catalog.Plugins[i].Icon = url
+		if catalog.Plugins[i].Listing != nil {
+			catalog.Plugins[i].Listing.Icon = url
+		}
 	}
 	if err := writeMarketplaceCatalog(filepath.Join(outDir, "plugins", "marketplace.json"), catalog); err != nil {
 		return nil, err
@@ -177,13 +238,16 @@ func buildCloudCatalog(base string) (*MarketplaceManifest, error) {
 		if err != nil {
 			return nil, fmt.Errorf("打包 %s 失败: %w", def.Name, err)
 		}
+		icon := BuiltinIconRef(def.Name)
 		entries = append(entries, MarketplaceEntry{
 			Name:           def.Name,
 			Version:        def.Version,
 			Description:    manifest.Description,
 			DisplayName:    def.DisplayName,
 			Category:       def.Category,
+			Icon:           icon,
 			ComponentTypes: def.Components,
+			Tags:           append([]string(nil), def.Tags...),
 			PublisherType:  "official",
 			Source: &MarketplaceSource{
 				Type:        SourceTypeURL,
@@ -193,6 +257,7 @@ func buildCloudCatalog(base string) (*MarketplaceManifest, error) {
 			},
 			Listing: &StoreListing{
 				DisplayName:    def.DisplayName,
+				Icon:           icon,
 				Category:       def.Category,
 				ComponentTypes: def.Components,
 			},

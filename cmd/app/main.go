@@ -221,6 +221,17 @@ func main() {
 			Multiple: true,
 		})
 	}
+	// 自定义伙伴头像：只选一张图片，后续由 UI 进入圆形裁剪弹窗。
+	chatApp.OnPickImage = func() (string, error) {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:   "选择头像图片",
+			Filters: []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			return "", err
+		}
+		return paths[0], nil
+	}
 	// 剪贴板图片（PNG）；没有图片时返回空。
 	chatApp.OnPasteImage = func() ([]byte, error) {
 		data := mygo.Clipboard.ReadImage()
@@ -413,9 +424,14 @@ func main() {
 	powerMgr := powermgr.New(powerKeeper{})
 	chatApp.PowerMgr = powerMgr
 	// 启动时按磁盘上的开关状态播种：用户上次开着就继续持锁，否则不碰系统电源策略。
-	if kh, err := config.LoadConfig(); err == nil && kh != nil {
-		powerMgr.SetEnabled(kh.Behavior.IsKeepAwake())
-	}
+	//
+	// 必须推迟到 WhenReady：mygo.Power.KeepAwake 要求 App.Run 之后调用，
+	// 在装配段直接驱动会触发 needsApp panic（Windows 上进程以退出码 2
+	// 静默退出，窗口还没创建，用户看到的是「双击没反应」）。
+	applyKeepAwakeOnReady(powerMgr, mygo.App.WhenReady, func() bool {
+		kh, err := config.LoadConfig()
+		return err == nil && kh != nil && kh.Behavior.IsKeepAwake()
+	})
 	// 外部改写 config.json 后通知偏好也要热更新（与 ApplyExternalConfig 同一链路）。
 	chatApp.OnNotificationPreferencesChanged = func(cfg config.NotificationSettingsView) {
 		if notifier != nil {
@@ -657,6 +673,15 @@ func openBuddyService(rt *agent.Runtime, app *internalui.ChatApp) (*buddy.Servic
 	_, _ = svc.EnsureDefault(context.Background())
 	rt.SetSessionOverlayProvider(svc.RunnerOverlay)
 	return svc, nil
+}
+
+// applyKeepAwakeOnReady 把「保持电脑唤醒」的启动播种推迟到应用就绪之后。
+//
+// mygo 的 Power.KeepAwake 有硬性前置条件：必须在 App.Run 之后调用，提前
+// 调用会被 needsApp 直接 panic。把调度入口作为参数注入，测试就能在不启动
+// mygo 事件循环的前提下锁定这条顺序约束（见 main_test.go）。
+func applyKeepAwakeOnReady(mgr *powermgr.Manager, whenReady func(func()), enabled func() bool) {
+	whenReady(func() { mgr.SetEnabled(enabled()) })
 }
 
 // powerKeeper 把 mygo 的「阻止休眠」能力包成 powermgr.Keeper。

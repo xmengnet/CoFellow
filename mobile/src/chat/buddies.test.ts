@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { BuddyFiles, BuddyProfile, ProjectItem, SessionMeta } from '../api/types';
 import {
+  buddyAvatarImage,
   buddyAvatarText,
   buddyMenuActions,
   buddyProjectIds,
@@ -75,6 +76,14 @@ describe('buddy presentation', () => {
     expect(buddyAvatarText({ ...buddy('a'), avatar: '' })).toBe('🤖');
     expect(buddyAvatarText({ ...buddy('a'), avatar: '🧭' })).toBe('🧭');
     expect(buddyAvatarText({ ...buddy('a'), avatar: 'agent:12:1' })).toBe('');
+  });
+
+  it('自定义头像交给 Image 渲染，不当文字显示', () => {
+    const avatar = 'data:image/png;base64,AAAA';
+    expect(buddyAvatarText({ ...buddy('a'), avatar })).toBe('');
+    expect(buddyAvatarImage(avatar)).toBe(avatar);
+    expect(buddyAvatarImage('agent:12:1')).toBeNull();
+    expect(buddyAvatarImage('🧭')).toBeNull();
   });
 
   it('运行中/等待确认压过描述与未读', () => {
@@ -175,6 +184,30 @@ describe('buildBuddyCreateInput', () => {
   it('只有名字时只发 name：头像与模型都由桌面兜底', () => {
     expect(buildBuddyCreateInput({ name: '  小满  ' })).toEqual({ name: '小满' });
     expect(buildBuddyCreateInput({ name: '小满', avatar: '   ' })).toEqual({ name: '小满' });
+  });
+
+  it('自定义头像优先：传了图片路径就不再传预设 token', () => {
+    const crop = { centerX: 0.4, centerY: 0.6, radius: 0.3 };
+    expect(
+      buildBuddyCreateInput({
+        name: '小满',
+        avatar: 'agent:3:2',
+        avatarImagePath: '/home/u/attachments/a.png',
+        avatarCrop: crop,
+      }),
+    ).toEqual({
+      name: '小满',
+      avatarImagePath: '/home/u/attachments/a.png',
+      avatarCrop: crop,
+    });
+    // 没有裁剪框时落默认居中裁剪，避免桌面收到一个空矩形。
+    expect(
+      buildBuddyCreateInput({ name: '小满', avatarImagePath: '/tmp/a.png' }),
+    ).toEqual({
+      name: '小满',
+      avatarImagePath: '/tmp/a.png',
+      avatarCrop: { centerX: 0.5, centerY: 0.5, radius: 0.5 },
+    });
   });
 
   it('模型三件套齐了才发（providerId/modelId 缺一就整组丢掉）', () => {

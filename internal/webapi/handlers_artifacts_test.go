@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"zcode-go/internal/core/types"
 )
 
 func TestPathWithinRoot(t *testing.T) {
@@ -37,5 +39,30 @@ func TestPathWithinRoot(t *testing.T) {
 	}
 	if pathWithinRoot(inside, filepath.Join(root, "nope")) {
 		t.Fatal("missing root must be rejected")
+	}
+}
+
+// TestFindSessionArtifactAssistantImages 验证模型直出图片可按约定 callID 找到，
+// 且不会与工具产物互相串：Web 端拼 URL 时不会误取工具截图。
+func TestFindSessionArtifactAssistantImages(t *testing.T) {
+	generated := types.ToolArtifact{ID: "generated-1.png", Kind: "image", Path: "/tmp/generated-1.png"}
+	shot := types.ToolArtifact{ID: "shot-1.png", Kind: "image", Path: "/tmp/shot-1.png"}
+	history := []types.ModelMessage{
+		{Role: types.RoleAssistant, Artifacts: []types.ToolArtifact{generated}},
+		{Role: types.RoleTool, ToolCallID: "call_shot", Artifacts: []types.ToolArtifact{shot}},
+	}
+
+	got, ok := findSessionArtifact(history, assistantArtifactCallID, "generated-1.png")
+	if !ok || got.Path != generated.Path {
+		t.Fatalf("assistant artifact = %+v, ok=%v", got, ok)
+	}
+	if _, ok := findSessionArtifact(history, assistantArtifactCallID, "shot-1.png"); ok {
+		t.Fatal("tool artifact must not be reachable through the generated callID")
+	}
+	if _, ok := findSessionArtifact(history, "call_shot", "generated-1.png"); ok {
+		t.Fatal("assistant artifact must not be reachable through a tool callID")
+	}
+	if _, ok := findSessionArtifact(history, "call_shot", "shot-1.png"); !ok {
+		t.Fatal("tool artifact must still resolve through its own callID")
 	}
 }

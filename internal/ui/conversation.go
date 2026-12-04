@@ -354,6 +354,10 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 		// 没有 Parts 的消息在 renderAssistantParts 内部回退到旧的三段平铺。
 		app.renderAssistantParts(c, m)
 
+		// 3.4 模型直出图片：属于回复内容，紧跟正文（对齐 LobeHub 的 imageList 位置）。
+		// 不与轮末工具图片汇总混排，也不受「工具图延迟到轮末」的约束。
+		app.renderGeneratedImages(c, m, tk)
+
 		// 3.5 本轮文件摘要：放在最终正文之后、操作栏之前（对齐原版 ConversationFileSummaryPanel）。
 		app.renderTurnFileSummary(c, m)
 

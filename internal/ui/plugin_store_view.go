@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -402,6 +403,7 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 		})
 	})
 
+	app.renderCategoryFilter(c)
 	app.renderIncompatibleNotice(c)
 
 	sections := app.PluginStoreState.GroupedPlugins()
@@ -421,6 +423,78 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 		}
 		app.renderPluginSection(c, section)
 	}
+}
+
+// renderCategoryFilter 分类筛选 chips。
+//
+// 只渲染目录里真实出现过的分类（见 AvailableCategories）；真实官方目录有 18 个，
+// 默认只展示前 pluginCategoryChipLimit 个 + 「更多」，避免筛选器占掉半屏。
+// 当前选中的分类即使在折叠区里也一定要显示，否则用户看不到自己筛了什么。
+func (app *ChatApp) renderCategoryFilter(c *ui.Context) {
+	state := &app.PluginStoreState
+	available := state.AvailableCategories()
+	if len(available) <= 1 {
+		return
+	}
+
+	selected := strings.TrimSpace(state.CategoryFilter)
+	limit := pluginCategoryChipLimit
+	if state.CategoryExpanded || limit >= len(available) {
+		limit = len(available)
+	}
+
+	shown := available[:limit]
+	// 选中的分类被折叠时补到可见集合里（追加在末尾，保持原顺序不乱）。
+	if selected != "" && !containsString(shown, selected) && containsString(available, selected) {
+		shown = append(shown, selected)
+	}
+
+	app.renderCategoryChips(c, shown, selected)
+
+	if limit < len(available) {
+		label := fmt.Sprintf("更多分类（+%d）", len(available)-limit)
+		if state.CategoryExpanded {
+			label = "收起分类"
+		}
+		if app.pluginSmallButton(c, label, "Toggle categories").Clicked() {
+			state.CategoryExpanded = !state.CategoryExpanded
+		}
+	}
+}
+
+// renderCategoryChips 画一行分类胶囊。
+func (app *ChatApp) renderCategoryChips(c *ui.Context, categories []string, selected string) {
+	state := &app.PluginStoreState
+	tk := theme.TokensOf(c)
+
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+		for _, category := range categories {
+			key := category
+			label := pluginCategoryLabel(key)
+			active := selected == key
+
+			btn := action.StyleButton(c, ui.ButtonBase(c), label, action.ButtonProps{
+				Variant: action.Filled, Size: theme.Small,
+			}).Label("Category " + label)
+			if active {
+				// 选中态必须明显：只靠 hover 区分不了「当前筛选」和「鼠标在这里」。
+				btn.Background(tk.FillTertiary).Border(1, tk.Primary)
+			}
+			if btn.Clicked() {
+				state.CategoryFilter = key
+			}
+		}
+	})
+}
+
+// containsString 判断切片是否含某值（分类列表去重时用）。
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 // renderIncompatibleNotice 说明被隐藏的强耦合条目，并允许用户临时查看。
@@ -454,70 +528,179 @@ func (app *ChatApp) renderIncompatibleNotice(c *ui.Context) {
 	})
 }
 
-// renderPluginSection 渲染单个分类区块（标题 + 双列行式卡片 + 显示更多 + 收起）。
+// renderPluginSection 渲染单个分类区块（标题 + 卡片 + 显示更多 + 收起）。
+//
+// 「推荐」分组用大卡片，其余分组用紧凑双列行：首屏要像商店，往下又要能
+// 一屏扫过更多条目，两种密度共存比统一成一种更实用。
 func (app *ChatApp) renderPluginSection(c *ui.Context, section PluginSection) {
-
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		// 区块标题与分割线：标题带真实总数，而不是当前渲染窗口的条数。
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Baseline).Gap(6).Children(func() {
-				display.Text(c, section.Name, display.TextProps{FontSize: FontTitle, Strong: true})
-				display.Text(c, fmt.Sprintf("%d", section.Total), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontBody,
-				})
-			})
-			layout.Divider(c, layout.DividerProps{})
-		})
+		app.renderSectionHeader(c, section)
 
 		if !section.Collapsed {
-			for i := 0; i < len(section.Items); i += 2 {
-				left := section.Items[i]
-				var right *sourcedEntry
-				if i+1 < len(section.Items) {
-					right = &section.Items[i+1]
+			if section.Name == PluginSectionFeatured {
+				for _, item := range section.Items {
+					app.renderFeaturedRow(c, item)
 				}
+			} else {
+				for i := 0; i < len(section.Items); i += 2 {
+					left := section.Items[i]
+					var right *sourcedEntry
+					if i+1 < len(section.Items) {
+						right = &section.Items[i+1]
+					}
 
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					app.renderPluginRow(c, left)
-					if right != nil {
-						app.renderPluginRow(c, *right)
-					} else {
-						ui.Box(c).Grow(1).Basis(0)
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						app.renderPluginRow(c, left)
+						if right != nil {
+							app.renderPluginRow(c, *right)
+						} else {
+							ui.Box(c).Grow(1).Basis(0)
+						}
+					})
+				}
+			}
+		}
+
+		app.renderSectionFooter(c, section)
+	})
+}
+
+// renderSectionHeader 区块标题与分割线：标题带真实总数，而不是当前渲染窗口的条数。
+func (app *ChatApp) renderSectionHeader(c *ui.Context, section PluginSection) {
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).AlignItems(ui.Baseline).Gap(6).Children(func() {
+			display.Text(c, section.Name, display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, fmt.Sprintf("%d", section.Total), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontBody,
+			})
+		})
+		layout.Divider(c, layout.DividerProps{})
+	})
+}
+
+// renderSectionFooter 底部操作行：「显示更多（还剩 N）」+ 收起/展开。
+func (app *ChatApp) renderSectionFooter(c *ui.Context, section PluginSection) {
+	name := section.Name
+	collapseLabel := "收起"
+	if section.Collapsed {
+		collapseLabel = "展开"
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		if !section.Collapsed && section.HasMore {
+			remaining := section.Total - len(section.Items)
+			more := action.StyleButton(c, ui.ButtonBase(c),
+				fmt.Sprintf("显示更多（还剩 %d）", remaining), action.ButtonProps{
+					Variant: action.Filled, Size: theme.Small,
+				}).Label("Show more " + name)
+			if more.Clicked() {
+				app.PluginStoreState.ShowMoreSection(name)
+			}
+		}
+
+		toggle := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+			Variant: action.Text, Size: theme.Small,
+		}).Label("Toggle section " + name)
+		toggle.Children(func() {
+			display.Text(c, collapseLabel, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+		})
+		if toggle.Clicked() {
+			app.PluginStoreState.ToggleSection(name)
+		}
+		ui.Spacer(c)
+	})
+}
+
+// renderFeaturedRow 推荐位大卡片：64px 图标 + 名称/版本 + 两行描述 + 标签 + 主操作按钮。
+//
+// 推荐位是用户第一眼看到的东西，只画一行紧凑行会让「推荐」失去意义；
+// 这里给描述两行空间，并把标签露出来帮助判断是否相关。
+func (app *ChatApp) renderFeaturedRow(c *ui.Context, item sourcedEntry) {
+	entry := item.Entry
+	tk := theme.TokensOf(c)
+	installed, isInstalled := app.installedState(entry, item.Marketplace)
+
+	card := ui.ButtonBase(c).FillWidth().Padding(14).Radius(tk.BorderRadius).
+		AlignItems(ui.Start).Gap(14).Cursor(ui.CursorPointer).
+		Label("Featured " + displayNameOf(entry))
+	if card.Hovered() {
+		card.Background(tk.FillTertiary)
+	} else {
+		card.Background(tk.FillSecondary)
+	}
+
+	card.Children(func() {
+		app.renderPluginIcon(c, entry, 64, 14, 30)
+
+		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				display.Text(c, displayNameOf(entry), display.TextProps{
+					FontSize: FontTitle, Strong: true, Rows: 1,
+				})
+				if entry.Version != "" {
+					display.Tag(c, entry.Version, display.TagProps{
+						Size: theme.Small, Variant: display.TagBorderless,
+					})
+				}
+			})
+			if desc := strings.TrimSpace(entry.Description); desc != "" {
+				display.Text(c, desc, display.TextProps{
+					FontSize: FontBody, Type: display.TextSecondary, Rows: 2,
+				})
+			}
+			if tags := visibleTags(entry, 4); len(tags) > 0 {
+				ui.Row(c).Gap(6).Wrap().Children(func() {
+					for _, tag := range tags {
+						display.Tag(c, tag, display.TagProps{
+							Size: theme.Small, Variant: display.TagBorderless,
+						})
 					}
 				})
 			}
-		}
+		})
 
-		// 底部操作行：「显示更多（还剩 N）」+ 收起/展开。
-		name := section.Name
-		collapseLabel := "收起"
-		if section.Collapsed {
-			collapseLabel = "展开"
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			if !section.Collapsed && section.HasMore {
-				remaining := section.Total - len(section.Items)
-				more := action.StyleButton(c, ui.ButtonBase(c),
-					fmt.Sprintf("显示更多（还剩 %d）", remaining), action.ButtonProps{
-						Variant: action.Filled, Size: theme.Small,
-					}).Label("Show more " + name)
-				if more.Clicked() {
-					app.PluginStoreState.ShowMoreSection(name)
+		ui.Column(c).Shrink(0).Justify(ui.Center).Children(func() {
+			switch {
+			case item.Incompatible:
+				display.Tag(c, "不可用", display.TagProps{
+					Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
+				})
+			case isInstalled:
+				if entryUpdateAvailable(entry, installed) {
+					if app.pluginSmallButton(c, "更新", "Update "+displayNameOf(entry)).Clicked() {
+						app.UpdatePlugin(entry)
+					}
+				} else if app.pluginSmallButton(c, "打开", "Open "+displayNameOf(entry)).Clicked() {
+					app.openPluginSurface(entry)
+				}
+			default:
+				if app.pluginSmallButton(c, "安装", "Install "+displayNameOf(entry)).Clicked() {
+					app.InstallPlugin(entry)
 				}
 			}
-
-			toggle := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
-				Variant: action.Text, Size: theme.Small,
-			}).Label("Toggle section " + name)
-			toggle.Children(func() {
-				display.Text(c, collapseLabel, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
-			})
-			if toggle.Clicked() {
-				app.PluginStoreState.ToggleSection(name)
-			}
-			ui.Spacer(c)
 		})
 	})
+
+	if card.Clicked() {
+		app.OpenPluginDetail(entry)
+	}
+}
+
+// visibleTags 返回要展示的标签（去空、去重、截断）。
+func visibleTags(entry plugin.MarketplaceEntry, limit int) []string {
+	seen := make(map[string]bool, len(entry.Tags))
+	out := make([]string, 0, min(len(entry.Tags), limit))
+	for _, tag := range entry.Tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 // renderPluginRow 渲染一条插件行：图标 + 名称/描述 + 安装/打开 + 开关。
@@ -748,6 +931,127 @@ func pluginIcon(entry plugin.MarketplaceEntry) *ui.SVG {
 	return lucide.Puzzle()
 }
 
+// renderPluginMetaRow 详情页元信息区：作者 / 分类 / 许可证 + 官网、仓库外链 + 标签。
+//
+// 只在真有数据时渲染对应的项：官方目录里不少条目没有 license 或 homepage，
+// 摆一排「—」比不显示更吵。
+func (app *ChatApp) renderPluginMetaRow(c *ui.Context, entry plugin.MarketplaceEntry) {
+	tk := theme.TokensOf(c)
+	listing := entry.Listing
+
+	var policies []pluginMetaItem
+	if author := strings.TrimSpace(entry.Author); author != "" {
+		policies = append(policies, pluginMetaItem{Label: "作者", Value: author})
+	}
+	if category := categoryOf(entry); category != "" {
+		policies = append(policies, pluginMetaItem{Label: "分类", Value: pluginCategoryLabel(category)})
+	}
+	if listing != nil {
+		if license := strings.TrimSpace(listing.License); license != "" {
+			policies = append(policies, pluginMetaItem{Label: "许可证", Value: license})
+		}
+	}
+
+	var links []pluginMetaItem
+	if listing != nil {
+		if href := safeExternalURL(listing.Homepage); href != "" {
+			links = append(links, pluginMetaItem{Label: "官网", Value: href, Href: href})
+		}
+		if href := safeExternalURL(listing.Repository); href != "" {
+			links = append(links, pluginMetaItem{Label: "仓库", Value: shortRepoLabel(href), Href: href})
+		}
+	}
+
+	tags := visibleTags(entry, 8)
+	if len(policies) == 0 && len(links) == 0 && len(tags) == 0 {
+		return
+	}
+
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		if len(policies) > 0 {
+			ui.Row(c).Gap(18).Wrap().Children(func() {
+				for _, item := range policies {
+					app.renderMetaLabelValue(c, item)
+				}
+			})
+		}
+
+		if len(links) > 0 {
+			ui.Row(c).AlignItems(ui.Center).Gap(14).Wrap().Children(func() {
+				for _, item := range links {
+					href := item.Href
+					btn := ui.ButtonBase(c).Padding(0).Cursor(ui.CursorPointer).
+						Label(item.Label + " " + item.Value)
+					btn.Children(func() {
+						display.Text(c, item.Label+" ", display.TextProps{
+							FontSize: FontBody, Type: display.TextSecondary,
+						})
+						display.Text(c, item.Value, display.TextProps{FontSize: FontBody}).
+							TextColor(tk.Primary)
+					})
+					if btn.Clicked() {
+						c.OpenURL(href)
+					}
+				}
+			})
+		}
+
+		if len(tags) > 0 {
+			ui.Row(c).Gap(6).Wrap().Children(func() {
+				for _, tag := range tags {
+					display.Tag(c, tag, display.TagProps{
+						Size: theme.Small, Variant: display.TagBorderless,
+					})
+				}
+			})
+		}
+	})
+}
+
+// pluginMetaItem 是元信息区的一项（标签 + 值，可选外链）。
+type pluginMetaItem struct {
+	Label string
+	Value string
+	Href  string
+}
+
+// renderMetaLabelValue 渲染「标签 值」这类只读元信息。
+func (app *ChatApp) renderMetaLabelValue(c *ui.Context, item pluginMetaItem) {
+	ui.Row(c).AlignItems(ui.Baseline).Gap(6).Children(func() {
+		display.Text(c, item.Label, display.TextProps{
+			FontSize: FontBody, Type: display.TextSecondary,
+		})
+		display.Text(c, item.Value, display.TextProps{FontSize: FontBody})
+	})
+}
+
+// safeExternalURL 只放行 http(s)：目录是外部数据，别把 file:// 或 javascript:
+// 变成可点击入口（c.OpenURL 会交给系统打开）。
+func safeExternalURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
+// shortRepoLabel 把仓库地址缩成「owner/repo」，比整条 URL 更适合放在按钮里。
+func shortRepoLabel(href string) string {
+	u, err := url.Parse(href)
+	if err != nil {
+		return href
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), ".git")
+	if trimmed == "" {
+		return u.Host
+	}
+	return trimmed
+}
+
 // renderPluginStoreEmpty 通用空态：统一用 Lobe 的 display.Empty，
 // 图标 / 标题 / 说明的间距与其它页空态一致（旧实现每处各画一套）。
 func (app *ChatApp) renderPluginStoreEmpty(c *ui.Context, message string) {
@@ -770,7 +1074,10 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 	marketplace := app.marketplaceOf(*entry)
 	installed, isInstalled := app.installedState(*entry, marketplace)
 	incompatible, reason := entryIncompatibility(marketplace, *entry)
-	manifest := app.PluginStoreState.SelectedManifest
+	// 预览态与清单统一从快照读：后台回填在另一条协程上写这组字段
+	// （见 PluginStoreState.previewMu），直接读字段会被 -race 抓到。
+	preview := app.pluginPreviewSnapshot()
+	manifest := preview.Manifest
 
 	// 头部：大图标 + 名称 + 版本 + 描述 + 主操作
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14).Children(func() {
@@ -841,6 +1148,9 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 		})
 	}
 
+	// 元信息：作者、分类、许可证、官网/仓库外链、标签。
+	app.renderPluginMetaRow(c, *entry)
+
 	// 能力清单
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		display.Text(c, "能力清单", display.TextProps{FontSize: FontTitle, Strong: true})
@@ -849,7 +1159,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 			if manifest != nil {
 				// 技能：显示真实描述（读 SKILL.md 的 frontmatter），没有描述才退回目录名。
 				// 未安装插件的技能摘要在预览阶段就解析好了（临时目录已被删除）。
-				if previewed := app.PluginStoreState.PreviewSkills; len(previewed) > 0 {
+				if previewed := preview.Skills; len(previewed) > 0 {
 					for _, sk := range previewed {
 						label := sk.Name
 						if label == "" {
@@ -868,7 +1178,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 				for name, srv := range manifest.MCPServers {
 					app.renderCapabilityRow(c, lucide.Cpu(), "MCP 服务", mcpServerLabel(name, srv))
 				}
-				if previewed := app.PluginStoreState.PreviewCommands; len(previewed) > 0 {
+				if previewed := preview.Commands; len(previewed) > 0 {
 					for _, cmd := range previewed {
 						app.renderCapabilityRow(c, lucide.Terminal(), "斜杠命令", "/"+cmd)
 					}
@@ -882,11 +1192,11 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 				}
 			}
 			switch {
-			case manifest == nil && app.PluginStoreState.PreviewLoading:
+			case manifest == nil && preview.Loading:
 				// 未安装插件正在下载、解析清单：给出可感知的进度，而不是一片空白。
 				app.renderCapabilityPlaceholder(c, "正在读取插件能力（下载插件包并解析清单）…", false)
-			case manifest == nil && app.PluginStoreState.PreviewError != "":
-				app.renderCapabilityPlaceholder(c, "无法读取插件能力："+app.PluginStoreState.PreviewError, true)
+			case manifest == nil && preview.Error != "":
+				app.renderCapabilityPlaceholder(c, "无法读取插件能力："+preview.Error, true)
 			case manifest == nil && !isInstalled:
 				app.renderCapabilityPlaceholder(c, "该插件暂不提供能力预览", false)
 			case manifest == nil:

@@ -24,6 +24,9 @@ func ModelFingerprint(cfg ModelConfig) string {
 	writeFingerprintField(&b, strconv.Itoa(cfg.ContextWindow))
 	writeFingerprintField(&b, strconv.Itoa(cfg.MaxOutputTokens))
 	writeFingerprintField(&b, strconv.FormatBool(cfg.SupportsVision))
+	// 出图能力决定请求体是否带 modalities，必须进指纹。
+	writeFingerprintField(&b, strconv.FormatBool(cfg.SupportsImageOutput))
+	writeFingerprintField(&b, strconv.FormatBool(cfg.ImageGeneration))
 	writeFingerprintField(&b, strconv.FormatBool(cfg.SupportsTools))
 	writeFingerprintField(&b, strings.Join(cfg.ReasoningLevels, ","))
 	writeFingerprintField(&b, cfg.ReasoningLevel)

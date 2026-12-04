@@ -362,6 +362,7 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 		if body := m.Text; body != "" {
 			display.Text(c, body, display.TextProps{FontSize: FontBody})
 		}
+		app.renderGeneratedImages(c, m, tk)
 	})
 }
 
@@ -448,6 +449,10 @@ func (app *ChatApp) finishSideChatTurn(turn *pendingSideChatTurn, done agentserv
 			if final != "" {
 				turn.assistMsg.Text = final
 			}
+			// 与主对话同一口径：模型直出图片挂在消息上，历史里取回后内联渲染。
+			// HistoryAfter 是整段历史（辅助对话还继承了父会话），只取本轮
+			// （最后一条 user 之后），否则会把父会话的历史图片挂到这条回复上。
+			syncGeneratedImagesFromHistory(turn.assistMsg, done.HistoryAfter, lastUserMessageIndex(done.HistoryAfter))
 			if done.Err != nil {
 				turn.assistMsg.Failed = true
 				turn.assistMsg.Stopped = agentsession.IsInterruptError(done.Err)

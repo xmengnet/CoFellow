@@ -42,9 +42,15 @@ type ModelConfig struct {
 	// 为空时由 model.EffectiveProtocol 按 URL 与模型名推断（历史 Claude 中转依赖这条）。
 	Protocol string `json:"protocol,omitempty"`
 	// ContextWindow / MaxOutputTokens / SupportsVision 来自模型目录元数据。
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	SupportsVision  bool     `json:"supportsVision,omitempty"`
+	ContextWindow   int  `json:"contextWindow,omitempty"`
+	MaxOutputTokens int  `json:"maxOutputTokens,omitempty"`
+	SupportsVision  bool `json:"supportsVision,omitempty"`
+	// SupportsImageOutput 表示模型能在对话响应里直接产出图片。
+	// 与 SupportsVision 独立：能看图的模型不一定能出图，反之亦然。
+	SupportsImageOutput bool `json:"supportsImageOutput,omitempty"`
+	// ImageGeneration 表示模型是纯图片生成模型，只能走独立图片端点。
+	// 运行时据此构造 ImageClient，而不是 Chat/Responses 客户端。
+	ImageGeneration bool     `json:"imageGeneration,omitempty"`
 	SupportsTools   bool     `json:"supportsTools,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
 	ReasoningLevel  string   `json:"reasoningLevel,omitempty"`
@@ -717,6 +723,40 @@ type BehaviorConfig struct {
 	AgentAlwaysBackground *bool `json:"agentAlwaysBackground,omitempty"`
 }
 
+// TerminalConfig 是「集成终端」的本地偏好。
+type TerminalConfig struct {
+	// Shell 是用户选定的终端 shell，取 pkg/shell.Option.ID：
+	// "auto"（或空）表示自动选择；Windows 上是 "git-bash" / "pwsh" /
+	// "powershell" / "cmd"；其它平台是 shell 名（"zsh" / "bash" …）。
+	//
+	// 存 ID 而不是绝对路径：路径会随升级/换盘变化（Git 换盘、Homebrew
+	// 换前缀），存路径会让一个有效选择在升级后变成失效选择。
+	// 手改成绝对路径也认（见 shell.ResolvePreference），兼容旧写法。
+	Shell string `json:"shell,omitempty"`
+}
+
+// Normalize 收敛到合法取值。
+//
+// 只做最小校验（长度与字符集）：某个 ID 在本机是否可用取决于 PATH 与
+// 安装情况，那是 pkg/shell 在解析时的判断；这里若按当前机器过滤，
+// 配置会被「换一台机器就丢选择」的行为污染。
+// 解析时不可用则静默回落到自动选择（同样在 pkg/shell 里）。
+func (t *TerminalConfig) Normalize() {
+	t.Shell = strings.TrimSpace(t.Shell)
+	if len(t.Shell) > 260 {
+		t.Shell = t.Shell[:260]
+	}
+	if t.Shell == "auto" {
+		t.Shell = ""
+	}
+}
+
+// ShellValue 返回已规范化的终端 shell 偏好；空串表示自动选择。
+func (t TerminalConfig) ShellValue() string {
+	t.Normalize()
+	return t.Shell
+}
+
 // BrowserConfig 是 browser 工具的本地偏好。
 type BrowserConfig struct {
 	// Executable 是用户手动指定的 Chrome/Chromium 路径。
@@ -826,6 +866,8 @@ type AppConfig struct {
 	Notifications NotificationConfig `json:"notifications,omitempty"`
 	// Behavior 应用行为偏好（关闭主窗口时最小化还是退出）。
 	Behavior BehaviorConfig `json:"behavior,omitempty"`
+	// Terminal 集成终端偏好（shell 选择）。
+	Terminal TerminalConfig `json:"terminal,omitempty"`
 	// Browser 浏览器工具偏好（手动指定可执行文件路径）。
 	Browser BrowserConfig `json:"browser,omitempty"`
 	// Plugins 插件 MCP 子进程的运行策略（懒启动/空闲回收/运行时选择）。
@@ -972,6 +1014,8 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Notifications.Normalize()
 	// 关闭行为收敛：未知值或缺失都回落为「未设置」（首次关闭时询问）。
 	cfg.Behavior.Normalize()
+	// 终端 shell 偏好收敛：只去掉首尾空白与 "auto"，可用性留给解析期判断。
+	cfg.Terminal.Normalize()
 	// 插件运行策略收敛：旧配置没有 plugins 段时回落到懒启动 + auto 运行时。
 	cfg.Plugins.Normalize()
 	// 技能启停覆盖收敛：只保留绝对路径 + 显式 enable=false。
@@ -1079,6 +1123,8 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.Notifications.Normalize()
 	// 关闭行为同样收敛后再写。
 	cfg.Behavior.Normalize()
+	// 终端 shell 偏好同样收敛后再写。
+	cfg.Terminal.Normalize()
 	// 插件运行策略同样收敛后再写。
 	cfg.Plugins.Normalize()
 	// 技能启停覆盖同样收敛后再写：开启态删除 override，只在磁盘保留关闭项。

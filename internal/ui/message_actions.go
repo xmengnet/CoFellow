@@ -165,6 +165,11 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 					pending[tc.ID] = struct{}{}
 				}
 			}
+			// assistant 的 Artifacts 是模型直出的图片（不是工具产物）：
+			// 挂到该轮消息上，切回会话后仍渲染在正文之后。
+			if len(m.Artifacts) > 0 {
+				current.GeneratedImages = appendGeneratedImages(current.GeneratedImages, m.Artifacts)
+			}
 			current.SourceIndex = i
 			if !m.CreatedAt.IsZero() {
 				current.CreatedAt = m.CreatedAt
@@ -293,6 +298,47 @@ func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelM
 		}
 	}
 	rebuildDerived(assistMsg)
+}
+
+// syncGeneratedImagesFromHistory 从本轮历史里收集模型直出的图片。
+//
+// 与 syncTurnPartsFromHistory 分开：Parts 非空（有流式事件）时后者不会执行，
+// 而图片只在轮末随 assistant 消息落盘，必须独立同步，否则实时轮看不到图片。
+// 用整轮扫描而不是只看最后一条：多步任务可能中途某一步先出图再继续调工具。
+func syncGeneratedImagesFromHistory(assistMsg *ChatMessageItem, history []types.ModelMessage, after int) {
+	if assistMsg == nil {
+		return
+	}
+	var images []types.ToolArtifact
+	for i := after + 1; i < len(history); i++ {
+		m := history[i]
+		if m.Role != types.RoleAssistant || len(m.Artifacts) == 0 {
+			continue
+		}
+		images = appendGeneratedImages(images, m.Artifacts)
+	}
+	// 整份替换而不是追加：收尾可能执行多次，追加会重复出图。
+	assistMsg.GeneratedImages = images
+}
+
+// appendGeneratedImages 追加模型直出图片并按路径去重。
+// 只收图片产物：assistant 侧通道目前只承载生成图片，别的类型不应出现在正文下。
+func appendGeneratedImages(dst []types.ToolArtifact, artifacts []types.ToolArtifact) []types.ToolArtifact {
+	seen := make(map[string]struct{}, len(dst))
+	for _, a := range dst {
+		seen[a.Path] = struct{}{}
+	}
+	for _, a := range artifacts {
+		if a.Kind != "image" || strings.TrimSpace(a.Path) == "" {
+			continue
+		}
+		if _, ok := seen[a.Path]; ok {
+			continue
+		}
+		seen[a.Path] = struct{}{}
+		dst = append(dst, a)
+	}
+	return dst
 }
 
 // currentDraftKeyLocked 返回 Composer 草稿槽的键；调用方需持有 app.mu。

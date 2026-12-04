@@ -285,6 +285,9 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			assistCreatedAt = time.Now()
 		}
 		assistMsg.CreatedAt = assistCreatedAt
+		// 模型直出图片只随 assistant 历史消息落盘，实时轮在这里补进消息。
+		// 放在失败分支之前：中断/报错前已经生成的图片也要显示。
+		syncGeneratedImagesFromHistory(assistMsg, newHistory, turnStart)
 
 		if done.Err != nil {
 			// 失败以错误卡片区分标题/详情/是否可重试（分类来自内核 ClassifyTurnError）。

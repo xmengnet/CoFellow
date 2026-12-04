@@ -160,6 +160,7 @@ ReasoningSource string `json:"reasoningSource,omitempty"`
           "context": 1050000,
           "output": 128000,
           "image": true,
+          "imageOutput": true,
           "tools": true,
           "reasoning": { "effort": ["none","low","medium","high","xhigh","max"] },
           "canonical": "openai/gpt-6-luna"
@@ -172,6 +173,10 @@ ReasoningSource string `json:"reasoningSource,omitempty"`
 
 - `reasoning` 缺省 = 不可思考；`{"toggle": true}` = 仅开关；`{"budget": {"min":1024}}` = 仅预算；
   带 `effort` 数组 = 可调档（`toggle` 与 `effort` 并存时两者都记）。
+- `image` 来自 `modalities.input`（能看图），`imageOutput` 来自 `modalities.output`
+  （能在回复里直接出图）；两者独立，不能互相推导。查找链为
+  「供应商精确 → 家族规则 → 全局归一化」，规则覆盖 `gpt-image-*`、`imagen-*`、
+  `gemini-*-image`、`flux`、`seedream`、`qwen/glm/mai/kling*-image` 等。
 - 只保留 `type == "chat"` 的条目。
 - 产物 `pkg/modelcatalog/catalog.json.gz` 提交仓库；`make catalog` 只在需要更新时跑。
 

@@ -10,11 +10,17 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 工具产物读取：/api/artifacts/{sessionID}/{callID}/{artifactID}
+// 产物读取：/api/artifacts/{sessionID}/{callID}/{artifactID}
+//
+// callID 正常是工具调用 ID；模型直出的图片没有工具调用，约定用
+// "generated" 定位 assistant 消息上的 Artifacts（见 assistantArtifactCallID）。
 //
 // 只允许读取会话产物目录（~/.cofellow/artifacts/<sessionID>）下的文件：
 // 工具可以把任意工作区文件登记成产物，但 Web/手机端不该因此获得一个
 // 「按路径读主机任意文件」的接口。桌面端直接走本地路径预览，不经过这里。
+
+// assistantArtifactCallID 是模型直出图片在 URL 里的占位 callID。
+const assistantArtifactCallID = "generated"
 
 func (s *Server) handleArtifactByID(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -61,7 +67,12 @@ func (s *Server) handleArtifactByID(w http.ResponseWriter, r *http.Request) {
 
 func findSessionArtifact(messages []types.ModelMessage, callID, artifactID string) (types.ToolArtifact, bool) {
 	for _, m := range messages {
-		if m.Role != types.RoleTool || m.ToolCallID != callID {
+		if callID == assistantArtifactCallID {
+			// 模型直出图片挂在 assistant 消息上；同一轮可能有多个步骤各出图。
+			if m.Role != types.RoleAssistant {
+				continue
+			}
+		} else if m.Role != types.RoleTool || m.ToolCallID != callID {
 			continue
 		}
 		for _, a := range m.Artifacts {

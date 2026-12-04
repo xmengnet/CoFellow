@@ -75,15 +75,33 @@ export interface BuddyUpdate {
 }
 
 /**
+ * AvatarCrop 是自定义头像的归一化方形裁剪框。
+ *
+ * CenterX/CenterY 是圆心相对原图宽高的位置（0..1），Radius 是半径相对
+ * 短边的比例（0..0.5）。手机只回传裁剪框，真正的缩放与编码在桌面完成，
+ * 避免把原图整张塞进 JSON。
+ */
+export interface AvatarCrop {
+  centerX: number;
+  centerY: number;
+  radius: number;
+}
+
+/**
  * BuddyCreateInput 是新建伙伴的完整入参（POST /api/buddies）。
  *
  * 只有 name 必填：头像留空由桌面落 DefaultAvatar，模型三件套留空表示
  * 这位伙伴的主会话跟随全局默认模型（与桌面创建弹窗同一口径）。
+ *
+ * 自定义头像走 avatarImagePath + avatarCrop：path 必须是手机先上传到
+ * 桌面附件目录的文件，桌面会校验并用它裁出最终头像。
  */
 export interface BuddyCreateInput {
   name: string;
   description?: string;
   avatar?: string;
+  avatarImagePath?: string;
+  avatarCrop?: AvatarCrop;
   providerId?: string;
   modelId?: string;
   reasoningLevel?: string;

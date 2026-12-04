@@ -163,3 +163,43 @@ func TestParseMarketplaceManifest(t *testing.T) {
 		t.Errorf("unexpected plugins: %+v", catalog.Plugins)
 	}
 }
+
+// tags 与 keywords 两路关键词必须去重合并（云端市场两种都写）。
+func TestMergeTags_DedupesAcrossKeys(t *testing.T) {
+	data := []byte(`{"plugins":[{"name":"x","tags":["git","commit"],"keywords":["commit","branch"," git "]}]}`)
+	catalog, err := ParseMarketplaceCatalog(data)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := catalog.Plugins[0].Tags
+	want := []string{"git", "commit", "branch"}
+	if len(got) != len(want) {
+		t.Fatalf("tags = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("tags = %v, want %v", got, want)
+		}
+	}
+}
+
+// 条目顶层的 homepage/repository/license/examplePrompts 要下沉到 listing。
+func TestParseCatalogEntry_TopLevelMetadataFlowsIntoListing(t *testing.T) {
+	data := []byte(`{"plugins":[{"name":"x","homepage":"https://a.example",
+		"repository":"https://github.com/o/r","license":"MIT","examplePrompts":["do a thing"]}]}`)
+	catalog, err := ParseMarketplaceCatalog(data)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	listing := catalog.Plugins[0].Listing
+	if listing == nil {
+		t.Fatal("listing should not be nil")
+	}
+	if listing.Homepage != "https://a.example" || listing.Repository != "https://github.com/o/r" ||
+		listing.License != "MIT" {
+		t.Fatalf("listing metadata not populated: %+v", listing)
+	}
+	if len(listing.ExamplePrompts) != 1 || listing.ExamplePrompts[0] != "do a thing" {
+		t.Fatalf("example prompts not populated: %+v", listing.ExamplePrompts)
+	}
+}

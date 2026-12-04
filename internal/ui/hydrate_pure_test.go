@@ -120,3 +120,56 @@ func TestHydrateMessages_SkipsInterruptNoticeBubble(t *testing.T) {
 		}
 	}
 }
+
+// TestHydrateMessages_RestoresGeneratedImages 验证切回会话后模型直出图片仍在：
+// 它们来自 assistant 消息的 Artifacts，属于回复内容，不能混进工具卡。
+func TestHydrateMessages_RestoresGeneratedImages(t *testing.T) {
+	gen := types.ToolArtifact{
+		ID: "gen-1", Kind: "image", Path: "/tmp/cofellow/gen-1.png",
+		Name: "gen-1.png", MIME: "image/png", Label: "模型生成图片",
+	}
+	history := []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("画只猫")},
+		{
+			Role:      types.RoleAssistant,
+			Content:   types.NewTextContent("画好了"),
+			Artifacts: []types.ToolArtifact{gen},
+		},
+	}
+	items := hydrateMessages(history, hydrateOptions{})
+	if len(items) != 2 {
+		t.Fatalf("got %d rows, want 2", len(items))
+	}
+	assist := items[1]
+	if len(assist.GeneratedImages) != 1 || assist.GeneratedImages[0].Path != gen.Path {
+		t.Fatalf("generated images = %+v, want %+v", assist.GeneratedImages, gen)
+	}
+	for _, p := range assist.Parts {
+		if p.Kind == PartTool {
+			t.Fatalf("assistant artifact must not become a tool part: %+v", p)
+		}
+	}
+}
+
+// TestSyncGeneratedImagesFromHistory_CollectsEveryStep 验证模型在中间步骤出图、
+// 随后继续调工具时，图片仍归到该轮（不能只看最后一条 assistant 消息）。
+func TestSyncGeneratedImagesFromHistory_CollectsEveryStep(t *testing.T) {
+	first := types.ToolArtifact{ID: "g1", Kind: "image", Path: "/tmp/g1.png", Name: "g1.png"}
+	second := types.ToolArtifact{ID: "g2", Kind: "image", Path: "/tmp/g2.png", Name: "g2.png"}
+	history := []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("先画图再写文件")},
+		{Role: types.RoleAssistant, Artifacts: []types.ToolArtifact{first}},
+		{Role: types.RoleTool, ToolCallID: "c1", Content: types.NewTextContent("ok")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("完成"), Artifacts: []types.ToolArtifact{second}},
+	}
+	msg := &ChatMessageItem{Role: types.RoleAssistant}
+	syncGeneratedImagesFromHistory(msg, history, 0)
+	if len(msg.GeneratedImages) != 2 {
+		t.Fatalf("generated images = %+v, want 2", msg.GeneratedImages)
+	}
+	// 重复收尾必须整份替换，不能叠加出重复图片。
+	syncGeneratedImagesFromHistory(msg, history, 0)
+	if len(msg.GeneratedImages) != 2 {
+		t.Fatalf("re-sync duplicated images: %+v", msg.GeneratedImages)
+	}
+}

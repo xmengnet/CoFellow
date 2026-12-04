@@ -397,3 +397,110 @@ func TestPluginDetailDownloadedPluginCanUninstall(t *testing.T) {
 		t.Fatal("已安装的下载插件应保留卸载按钮")
 	}
 }
+
+// 详情页必须渲染元信息（分类 / 许可证 / 外链 / 标签），不能只显示描述。
+func TestPluginDetailRendersMetadata(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenPluginStore()
+
+	entry := plugin.MarketplaceEntry{
+		Name:        "meta-plugin",
+		DisplayName: "Meta Plugin",
+		Description: "元信息测试",
+		Category:    "developer-tools",
+		Author:      "ACME",
+		Icon:        plugin.BuiltinIconRef("cofellow-git"),
+		Tags:        []string{"alpha", "beta"},
+		Listing: &plugin.StoreListing{
+			DisplayName: "Meta Plugin",
+			Category:    "developer-tools",
+			Homepage:    "https://example.com/home",
+			Repository:  "https://github.com/acme/meta-plugin",
+			License:     "Apache-2.0",
+		},
+	}
+	app.OpenPluginDetail(entry)
+
+	tt := ui.NewTester(app.View, 1180, 900)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ¶ ")
+
+	for _, want := range []string{"作者", "ACME", "分类", "开发者工具", "许可证", "Apache-2.0",
+		"官网", "仓库", "acme/meta-plugin", "alpha", "beta"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("详情页缺少元信息 %q", want)
+		}
+	}
+}
+
+// 推荐位大卡片必须同时渲染描述与标签（普通行只有一行描述）。
+func TestPluginFeaturedRowRendersTags(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenPluginStore()
+	app.PluginStoreState.Catalogs = []plugin.MarketplaceCatalog{{
+		ID: "test-market",
+		Catalog: &plugin.MarketplaceManifest{
+			Featured: []string{"featured-one"},
+			Plugins: []plugin.MarketplaceEntry{{
+				Name:        "featured-one",
+				DisplayName: "Featured One",
+				Description: "推荐位描述",
+				Category:    "utilities",
+				Tags:        []string{"tag-alpha", "tag-beta"},
+				Listing:     &plugin.StoreListing{DisplayName: "Featured One", Category: "utilities"},
+			}},
+		},
+	}}
+
+	tt := ui.NewTester(app.View, 1180, 900)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ¶ ")
+
+	if !strings.Contains(joined, "推荐") {
+		t.Error("缺少推荐分组标题")
+	}
+	if !strings.Contains(joined, "Featured One") {
+		t.Error("推荐位未渲染插件名")
+	}
+	if !strings.Contains(joined, "tag-alpha") {
+		t.Error("推荐位未渲染标签")
+	}
+}
+
+// 内置插件的 builtin: 图标应能直接解码成位图（不联网、不落盘）。
+func TestBuiltinIconBitmapDecodes(t *testing.T) {
+	ref := plugin.BuiltinIconRef("cofellow-review")
+	if ref == "" {
+		t.Fatal("builtin icon ref empty")
+	}
+	bmp := pluginIconBitmap(ref, nil)
+	if bmp == nil {
+		t.Fatal("builtin icon should decode synchronously")
+	}
+	if w, h := bmp.Size(); w <= 0 || h <= 0 {
+		t.Fatalf("decoded bitmap has zero size: %dx%d", w, h)
+	}
+}
+
+// 分类 chips 只在目录里真有多个分类时出现，并且点击可切换筛选。
+func TestPluginCategoryFilterRendersChips(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenPluginStore()
+	app.PluginStoreState.Catalogs = []plugin.MarketplaceCatalog{{
+		ID: "test-market",
+		Catalog: &plugin.MarketplaceManifest{Plugins: []plugin.MarketplaceEntry{
+			{Name: "dev-a", DisplayName: "Dev A", Category: "developer-tools"},
+			{Name: "prod-a", DisplayName: "Prod A", Category: "productivity"},
+		}},
+	}}
+
+	tt := ui.NewTester(app.View, 1180, 900)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ¶ ")
+	if !strings.Contains(joined, "开发者工具") || !strings.Contains(joined, "生产力") {
+		t.Fatalf("分类 chips 未渲染，文本=%q", joined)
+	}
+	if !strings.Contains(joined, "全部") {
+		t.Error("缺少「全部」chip")
+	}
+}

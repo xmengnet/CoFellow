@@ -149,3 +149,43 @@ func TestIsProtectedMarketplace(t *testing.T) {
 		t.Fatal("user marketplace must be removable")
 	}
 }
+
+// 内置插件目录必须带品牌图标，且图标引用是内置伪 URL（不走网络）。
+func TestBuiltinMarketplace_IconsPresent(t *testing.T) {
+	catalog := buildBuiltinMarketplace(t.TempDir())
+	if len(catalog.Plugins) == 0 {
+		t.Fatal("empty builtin catalog")
+	}
+	for _, entry := range catalog.Plugins {
+		if entry.Icon == "" {
+			t.Errorf("%s: missing icon", entry.Name)
+			continue
+		}
+		if !HasBuiltinIcon(entry.Icon) {
+			t.Errorf("%s: icon %q should be a builtin ref", entry.Name, entry.Icon)
+		}
+		name := BuiltinIconName(entry.Icon)
+		data, ok := BuiltinIconBytes(name)
+		if !ok || len(data) == 0 {
+			t.Errorf("%s: embedded icon bytes missing", entry.Name)
+		}
+		if entry.Listing == nil || entry.Listing.Icon != entry.Icon {
+			t.Errorf("%s: listing icon out of sync", entry.Name)
+		}
+	}
+}
+
+// 非内嵌引用不能被误判为内置图标。
+func TestBuiltinIconName_RejectsExternalURLs(t *testing.T) {
+	cases := map[string]string{
+		"https://cdn.example.com/a.png": "",
+		"":                              "",
+		"builtin:cofellow-git":          "cofellow-git",
+		"  builtin:cofellow-review  ":    "cofellow-review",
+	}
+	for ref, want := range cases {
+		if got := BuiltinIconName(ref); got != want {
+			t.Errorf("BuiltinIconName(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}

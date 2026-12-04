@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"zcode-go/internal/tools"
+	"zcode-go/pkg/shell"
 )
 
 // JSONRPCRequest 请求结构
@@ -240,9 +241,17 @@ func StartSubprocessClient(command string, args []string, env map[string]string)
 
 // StartSubprocessClientSpec 按完整规格启动子进程。
 func StartSubprocessClientSpec(spec SubprocessSpec) (*Client, error) {
-	cmd := exec.Command(spec.Command, spec.Args...)
+	// buildSubprocessCmd 按平台处理两件 Windows 专属的事：
+	// - `npx` 这类 .cmd 包装脚本必须交给 cmd.exe 才能执行；
+	// - 桌面端以 -H=windowsgui 构建、自身没有控制台，必须给子进程加 CREATE_NO_WINDOW，
+	//   否则每次启动/重连 MCP 服务器都会弹出一个黑色控制台窗口。
+	cmd := buildSubprocessCmd(spec.Command, spec.Args)
 	// 必须先把宿主环境整份带上，再追加声明变量；否则子进程只有插件自己声明的几个键。
-	cmd.Env = append(os.Environ(), formatEnv(spec.Env)...)
+	//
+	// Windows 上先清洗一遍：从 Git Bash / WSL 启动时，宿主环境里带着
+	// SHELL=/usr/bin/bash 与 /c/... 形式的 PATH，子进程（npx、node、git）
+	// 会因此找不到解释器或可执行文件。POSIX 平台原样透传。
+	cmd.Env = append(shell.SanitizeEnv(os.Environ()), formatEnv(spec.Env)...)
 	if dir := strings.TrimSpace(spec.Cwd); dir != "" {
 		cmd.Dir = dir
 	}

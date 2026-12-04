@@ -5,9 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"time"
+
 	"zcode-go/internal/tools"
+	"zcode-go/pkg/shell"
 )
 
 type BashTool struct {
@@ -122,14 +123,16 @@ func (t *BashTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 	// 因此不能使用会自动杀进程的 exec.CommandContext。
 	// 宿主未注入 BackgroundManager 时退回内存缓冲（测试/无头路径），保持旧行为。
 	if t.Background != nil {
-		cmd := exec.Command("bash", "-c", input.Command)
+		// shell.NewCommand 已给子进程标记「无控制台窗口」，
+		// 否则 Windows 上每次命令都会闪一个黑窗。
+		cmd := shell.NewCommand(input.Command)
 		if t.WorkDir != "" {
 			cmd.Dir = t.WorkDir
 		}
 		return t.runForeground(ctx, cmd, timeoutMs, input.Command, input.Description)
 	}
 
-	cmd := exec.CommandContext(execCtx, "bash", "-c", input.Command)
+	cmd := shell.NewCommandContext(execCtx, input.Command)
 	if t.WorkDir != "" {
 		cmd.Dir = t.WorkDir
 	}

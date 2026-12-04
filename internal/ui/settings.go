@@ -116,7 +116,13 @@ type SettingsModelDraft struct {
 	Context  int
 	Output   int
 	Vision   bool
-	Tools    bool
+	// ImageOutput 表示模型能在回复里直接生成图片（输出模态），与 Vision
+	// （看图能力）独立。目录/远端没声明时，用户可以在这里手动补齐。
+	ImageOutput bool
+	// ImageGeneration 表示模型是纯图片生成模型，只能走 /images/generations，
+	// 不能当对话模型使用。用于 gpt-image-1 / DALL·E 等没有 chat 接口的模型。
+	ImageGeneration bool
+	Tools           bool
 	// Reasoning 是「支持思考档位」开关，直接绑定 ReasoningLevels 是否非空。
 	//
 	// 它不再是唯一的档位表示：真正的档位列表在 ReasoningLevels 里，用户可以在
@@ -368,6 +374,9 @@ type SettingsDraft struct {
 	// ToolLoadingDeferred 是「工具加载」的草稿值：true=按需加载（默认），
 	// false=全量下发。写盘走 SetToolLoading（即时生效，不随表单提交）。
 	ToolLoadingDeferred bool
+	// TerminalShell 是「集成终端 Shell」的下拉选中值（pkg/shell.Option.ID 或
+	// "auto"）。写盘走 SetTerminalShell；新建终端时按它解析，已在跑的会话不重启。
+	TerminalShell string
 	// ReplyLanguage 是「回复语言」的输入框草稿；replyLanguageSaved 是磁盘上
 	// 已保存值的副本，用于失焦时判断「是否真的改过」（避免每帧写盘）。
 	ReplyLanguage        string
@@ -621,6 +630,7 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		CtrlEnterSend:         cfg.Behavior.IsCtrlEnterSend(),
 		SendMode:              cfg.Behavior.SendMode(),
 		ToolLoadingDeferred:   cfg.Behavior.ToolLoadingDeferred(),
+		TerminalShell:         cfg.Terminal.ShellValue(),
 		ReplyLanguage:         cfg.Behavior.ReplyLanguageValue(),
 		replyLanguageSaved:    cfg.Behavior.ReplyLanguageValue(),
 		AskAutoContinue:       cfg.Behavior.IsAskAutoContinue(),

@@ -348,6 +348,10 @@ func (app *ChatApp) renderBuddyAvatarSized(
 			})
 			return
 		}
+		if bmp := app.buddyAvatarBitmap(avatar); bmp != nil {
+			renderBuddyAvatarImage(c, bmp, size)
+			return
+		}
 		if avatar == "" {
 			avatar = "🤖"
 		}
@@ -373,6 +377,8 @@ func (app *ChatApp) OpenCreateBuddyModal() {
 	app.NewBuddyModelID = ""
 	app.NewBuddyReasoning = ""
 	app.NewBuddyModelMenuOpen = false
+	app.BuddyAvatarCropOpen = false
+	app.releaseBuddyAvatarCropLocked()
 	app.mu.Unlock()
 	app.RefreshMenuProviders()
 }
@@ -387,6 +393,8 @@ func (app *ChatApp) resetCreateBuddyDraftLocked() {
 	app.NewBuddyModelID = ""
 	app.NewBuddyReasoning = ""
 	app.NewBuddyModelMenuOpen = false
+	app.BuddyAvatarCropOpen = false
+	app.releaseBuddyAvatarCropLocked()
 }
 
 // buddyCreateModelLabel 返回创建弹窗模型触发器上的文字。
@@ -484,6 +492,10 @@ func (app *ChatApp) renderBuddyCreateAvatarPreview(c *ui.Context, tk *theme.Toke
 		})
 		return
 	}
+	if bmp := app.buddyAvatarBitmap(app.NewBuddyAvatar); bmp != nil {
+		renderBuddyAvatarImage(c, bmp, 56)
+		return
+	}
 	avatar := strings.TrimSpace(app.NewBuddyAvatar)
 	if avatar == "" {
 		avatar = "🤖"
@@ -533,9 +545,11 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 			})
 		})
 
-		// 头像是 12 个 LobeHub 预设（形状 × 颜色）。
+		// 头像是 12 个 LobeHub 预设（形状 × 颜色），末尾一个「+」上传自定义图片。
+		// 13 个 30px 格子 + 4px 间距 = 438，刚好放满 440 的内容宽度。
 		display.Text(c, "头像", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+			customAvatar := buddy.IsDataAvatar(app.NewBuddyAvatar)
 			for _, preset := range buddy.AvatarPresets() {
 				p := preset
 				selected := app.NewBuddyAvatar == p.Token
@@ -562,20 +576,54 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 					app.NewBuddyAvatar = p.Token
 				}
 			}
+
+			custom := ui.ButtonBase(c).Size(30, 30).Radius(15).Shrink(0).
+				Cursor(ui.CursorPointer).Label("上传自定义头像")
+			custom.Children(func() {
+				if customAvatar {
+					if bmp := app.buddyAvatarBitmap(app.NewBuddyAvatar); bmp != nil {
+						renderBuddyAvatarImage(c, bmp, 28)
+						return
+					}
+				}
+				display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
+			})
+			switch {
+			case customAvatar:
+				custom.Border(2, tk.Primary)
+			case custom.Hovered():
+				custom.Background(tk.FillTertiary)
+				custom.Border(1, tk.Border)
+			default:
+				custom.Border(1, tk.Border)
+			}
+			if custom.Clicked() {
+				app.pickBuddyAvatarImage()
+			}
 		})
 
 		// 模型：默认跟随全局，也可以只给这位伙伴指定。
+		//
+		// 「模型」标签必须 Shrink(0)：模型名很长时，触发器会按内容撑开，
+		// 可伸缩的标签被挤到只剩一个汉字宽度，中文就会竖排。触发器自己
+		// Grow(1)+MinWidth(0)，让长名称在单行内截断而不是挤压邻居。
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "模型", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-			trigger := ui.ButtonBase(c).Height(32).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				Cursor(ui.CursorPointer).Label("选择伙伴模型")
+			display.Text(c, "模型", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).Shrink(0)
+			modelLabel := app.buddyCreateModelLabel()
+			trigger := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(32).Padding(0, 10).
+				Radius(tk.BorderRadiusSM).Justify(ui.Start).
+				Cursor(ui.CursorPointer).Label("选择伙伴模型").Tooltip(modelLabel)
 			if trigger.Hovered() {
 				trigger.Background(tk.FillTertiary)
 			}
 			trigger.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Text(c, app.buddyCreateModelLabel(), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
-					display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Row(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+						display.Text(c, modelLabel, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+					})
+					display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).
+						TextColor(tk.TextTertiary).Shrink(0)
 				})
 			})
 			composerPopover(c, trigger, &app.NewBuddyModelMenuOpen, func() {

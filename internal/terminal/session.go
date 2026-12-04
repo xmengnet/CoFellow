@@ -12,13 +12,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/creack/pty"
 	"github.com/hinshun/vt10x"
+
+	"zcode-go/internal/config"
+	"zcode-go/pkg/shell"
 )
 
 // DefaultCols/DefaultRows 会话创建时的初始网格尺寸，随后由 UI 按面板尺寸 Resize。
@@ -68,9 +69,10 @@ type Snapshot struct {
 
 // Session 是一个运行中的 PTY 终端会话。
 type Session struct {
-	mu     sync.Mutex
-	pty    *os.File
-	cmd    *exec.Cmd
+	mu sync.Mutex
+	// proc 是该平台的终端后端：POSIX 实现是 /dev/ptmx，Windows 实现是
+	// ConPTY。抽象成接口后，上层（快照/滚动/WebSocket）不再关心平台。
+	proc   ptyProc
 	vt     vt10x.Terminal
 	title  string
 	exited bool
@@ -89,14 +91,14 @@ type Session struct {
 }
 
 // Shell 返回当前环境使用的 shell 可执行文件。
+//
+// 非 Windows：$SHELL，缺失时 /bin/bash、/bin/sh（原有行为）。
+// Windows：没有 $SHELL 的语义（Git Bash 会注入无效的 /usr/bin/bash），
+// 用 pkg/shell.ResolveTerminal 挑一个——它与桌面终端（mygo 插件）的
+// 选择顺序一致，因此标题显示的 shell 就是实际在跑的那个。
+// 此前 Windows 上这里会拼出 "/bin/sh" 这种不存在的路径。
 func Shell() string {
-	if sh := os.Getenv("SHELL"); sh != "" {
-		return sh
-	}
-	if _, err := os.Stat("/bin/bash"); err == nil {
-		return "/bin/bash"
-	}
-	return "/bin/sh"
+	return shell.ResolveTerminal().Path
 }
 
 // ShellName 返回 shell 的短名（如 zsh、bash），用于终端标题。
@@ -105,8 +107,25 @@ func ShellName(shell string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
+// shellPreference 读取「集成终端 Shell」偏好（config.terminal.shell）。
+//
+// 为什么在这里读盘而不是让调用方传入：桌面端由 ChatApp 直接持有偏好，
+// 但 Web 端（cmd/web 与桌面内嵌 webapi）走的是 http handler → New 的路径，
+// 没有 ChatApp 可问。两边共用同一个落盘事实，行为才不会分叉。
+// 读盘失败按自动选择处理：终端不该因为配置读不出来就打不开。
+func shellPreference() string {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		return ""
+	}
+	return cfg.Terminal.ShellValue()
+}
+
 // New 在 dir 目录下启动一个新的 shell 会话。
 // cols/rows 是初始网格尺寸；dir 为空时使用进程当前目录。
+//
+// 平台差异在这里收敛：POSIX 用 /dev/ptmx（ptyproc_unix.go），
+// Windows 用 ConPTY（ptyproc_windows.go）。上层只看到 ptyProc。
 func New(dir string, cols, rows int) (*Session, error) {
 	if cols <= 0 {
 		cols = DefaultCols
@@ -118,20 +137,13 @@ func New(dir string, cols, rows int) (*Session, error) {
 		dir = "."
 	}
 
-	shell := Shell()
-	cmd := exec.Command(shell, "-l")
-	cmd.Dir = dir
-	// TERM 若沿用宿主的 dumb/空值，shell 会关掉颜色与行编辑，这里给一个稳定的 xterm 值。
-	cmd.Env = shellEnv()
-
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	proc, err := startPTY(dir, cols, rows, shellPreference())
 	if err != nil {
-		return nil, fmt.Errorf("terminal: start %s: %w", shell, err)
+		return nil, fmt.Errorf("terminal: start %s: %w", Shell(), err)
 	}
 
 	s := &Session{
-		pty:       ptmx,
-		cmd:       cmd,
+		proc:      proc,
 		vt:        vt10x.New(vt10x.WithSize(cols, rows)),
 		listeners: make(map[uint64]func([]byte)),
 	}
@@ -142,7 +154,10 @@ func New(dir string, cols, rows int) (*Session, error) {
 
 // shellEnv 继承当前环境，但强制一个支持颜色的 TERM 与 UTF-8 locale。
 func shellEnv() []string {
-	env := os.Environ()
+	// Windows 上先清洗宿主环境：从 Git Bash / WSL 启动时会带着
+	// SHELL=/usr/bin/bash 与 /c/... 形式的 PATH，终端里的 shell 拉起的
+	// 子进程（node、git、npx）会找不到。POSIX 平台原样透传。
+	env := shell.SanitizeEnv(os.Environ())
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		switch {
@@ -157,17 +172,17 @@ func shellEnv() []string {
 
 // readLoop 持续把 PTY 输出喂给 VT 解析器。
 func (s *Session) readLoop() {
-	// pty 必须在锁内取快照：New 返回后调用方可能立刻 Close（例如
-	// TestSessionCloseIsIdempotent），Close 会在锁内把 s.pty 置 nil。
-	// 裸读 s.pty 与该写并发会被 -race 判为数据竞争（读到的还是旧指针，
+	// proc 必须在锁内取快照：New 返回后调用方可能立刻 Close（例如
+	// TestSessionCloseIsIdempotent），Close 会在锁内把 s.proc 置 nil。
+	// 裸读 s.proc 与该写并发会被 -race 判为数据竞争（读到的还是旧接口，
 	// 功能上碰巧没事，但不是可以依赖的语义）。
 	s.mu.Lock()
-	ptmx := s.pty
+	proc := s.proc
 	s.mu.Unlock()
-	if ptmx == nil {
+	if proc == nil {
 		return
 	}
-	reader := bufio.NewReaderSize(ptmx, 32*1024)
+	reader := bufio.NewReaderSize(proc, 32*1024)
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := reader.Read(buf)
@@ -234,13 +249,13 @@ func (s *Session) AddOutputListener(listener func([]byte)) func() {
 // Write 把按键字节写入 PTY（相当于用户在终端里敲键盘）。
 func (s *Session) Write(b []byte) error {
 	s.mu.Lock()
-	ptmx := s.pty
+	proc := s.proc
 	closed := s.closed || s.exited
 	s.mu.Unlock()
-	if closed || ptmx == nil {
+	if closed || proc == nil {
 		return nil
 	}
-	_, err := ptmx.Write(b)
+	_, err := proc.Write(b)
 	return err
 }
 
@@ -251,7 +266,7 @@ func (s *Session) Resize(cols, rows int) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.exited || s.pty == nil {
+	if s.closed || s.exited || s.proc == nil {
 		return
 	}
 	curCols, curRows := s.vt.Size()
@@ -259,7 +274,7 @@ func (s *Session) Resize(cols, rows int) {
 		return
 	}
 	s.vt.Resize(cols, rows)
-	_ = pty.Setsize(s.pty, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	_ = s.proc.Resize(cols, rows)
 }
 
 // Snapshot 返回当前屏幕的可渲染快照（光标在实时位置）。
@@ -508,17 +523,12 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
-	ptmx := s.pty
-	cmd := s.cmd
-	s.pty = nil
+	proc := s.proc
+	s.proc = nil
 	s.mu.Unlock()
 
-	if ptmx != nil {
-		_ = ptmx.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+	if proc != nil {
+		_ = proc.Close()
 	}
 }
 

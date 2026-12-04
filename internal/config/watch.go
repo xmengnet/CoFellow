@@ -247,6 +247,9 @@ func intentSource(cfg *AppConfig) string {
 	appendField(cfg.Behavior.ReplyLanguageValue())
 	appendField(boolText(cfg.Behavior.IsAskAutoContinue()))
 	appendField(boolText(cfg.Behavior.IsAgentAlwaysBackground()))
+	// 终端 shell 偏好：外部改写 config.json 后，下一次新建终端要用新值。
+	// 不放进指纹则界面投影收不到通知（已在跑的会话本就不该重启）。
+	appendField(cfg.Terminal.ShellValue())
 	appendField(cfg.Plugins.MCPRuntime())
 	appendField(boolText(cfg.MemoryEnabled()))
 	appendField(boolText(cfg.WebSearch.Enabled))

@@ -232,3 +232,70 @@ func TestResponsesToolsFromCompletedOnly(t *testing.T) {
 		t.Fatalf("tool calls = %+v", resp.ToolCalls)
 	}
 }
+
+// TestResponsesImageGenerationCall 验证 Responses 出图工具的输出解析。
+//
+// 图片结果在 output_item.done 与 response.completed.output 里可能各出现一次，
+// 必须按 data URL 去重；同时请求体要自动带上 image_generation 宿主工具。
+func TestResponsesImageGenerationCall(t *testing.T) {
+	gotBody := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		gotBody <- body
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		events := []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"image_generation_call","id":"ig_1","status":"completed","result":"QUJD","output_format":"png"}}`,
+			`{"type":"response.completed","response":{"status":"completed","output":[{"type":"image_generation_call","id":"ig_1","result":"QUJD","output_format":"png"}]}}`,
+		}
+		for _, ev := range events {
+			fmt.Fprintf(w, "data: %s\n\n", ev)
+			flusher.Flush()
+		}
+	}))
+	defer server.Close()
+
+	client := NewResponsesClient(Config{
+		BaseURL:             server.URL,
+		APIKey:              "sk-test",
+		Model:               "gpt-5.5",
+		Protocol:            config.ProtocolResponses,
+		SupportsImageOutput: true,
+	}, nil)
+
+	resp, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("画只猫")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+
+	body := <-gotBody
+	rawTools, _ := json.Marshal(body["tools"])
+	var parsedTools []map[string]any
+	_ = json.Unmarshal(rawTools, &parsedTools)
+	foundImageTool := false
+	for _, tool := range parsedTools {
+		if tool["type"] == "image_generation" {
+			foundImageTool = true
+		}
+	}
+	if !foundImageTool {
+		t.Fatalf("tools = %v，缺少 image_generation 宿主工具", parsedTools)
+	}
+
+	if len(resp.Images) != 1 {
+		t.Fatalf("images = %d, want 1（两个事件里的同一张图应去重）", len(resp.Images))
+	}
+	img := resp.Images[0]
+	if img.Type != types.BlockImage || img.MediaType != "image/png" {
+		t.Errorf("image block = %+v", img)
+	}
+	if img.DataURL != "data:image/png;base64,QUJD" {
+		t.Errorf("data url = %q", img.DataURL)
+	}
+}

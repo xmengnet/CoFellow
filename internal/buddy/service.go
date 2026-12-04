@@ -99,11 +99,50 @@ type CreateInput struct {
 	DisplayName string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Avatar      string `json:"avatar,omitempty"`
+	// AvatarImagePath / AvatarCrop 用于手机端上传自定义头像：手机把原图
+	// 传到附件目录后只回传路径与裁剪框，由桌面裁剪成 256×256 的 data URL，
+	// 避免把几 MB 的原图塞进 JSON 与 Profile 行。
+	AvatarImagePath string      `json:"avatarImagePath,omitempty"`
+	AvatarCrop      *AvatarCrop `json:"avatarCrop,omitempty"`
 	// ProviderID / ModelID / ReasoningLevel 是这位伙伴主会话的模型选择；
 	// 为空表示跟随全局默认（与 Cindy 创建页的「跟随伙伴默认模型」一致）。
 	ProviderID     string `json:"providerId,omitempty"`
 	ModelID        string `json:"modelId,omitempty"`
 	ReasoningLevel string `json:"reasoningLevel,omitempty"`
+}
+
+// resolveAvatar 把创建入参折成 Profile.Avatar。
+//
+// AvatarImagePath 只接受附件目录里的文件：这个字段来自 HTTP 请求，如果不加
+// 限制，手机端就能让桌面读取任意路径并把内容编码回头像。
+func (s *Service) resolveAvatar(in CreateInput) (string, error) {
+	path := strings.TrimSpace(in.AvatarImagePath)
+	if path == "" {
+		return NormalizeAvatar(in.Avatar), nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("buddy: resolve avatar image: %w", err)
+	}
+	attachments, err := filepath.Abs(filepath.Join(config.AppHome(), "attachments"))
+	if err != nil {
+		return "", fmt.Errorf("buddy: resolve attachments dir: %w", err)
+	}
+	if abs != attachments && !strings.HasPrefix(abs, attachments+string(filepath.Separator)) {
+		return "", fmt.Errorf("buddy: avatar image must be an uploaded attachment")
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("buddy: read avatar image: %w", err)
+	}
+	if info.IsDir() || info.Size() > maxAvatarSourceBytes {
+		return "", fmt.Errorf("buddy: avatar image is too large")
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return "", fmt.Errorf("buddy: read avatar image: %w", err)
+	}
+	return RenderAvatarDataURL(raw, in.AvatarCrop)
 }
 
 // Create 创建伙伴：Home + 项目 + canonical 会话 + 关联。
@@ -115,6 +154,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Profile, error) 
 	if len([]rune(name)) > 64 {
 		return nil, fmt.Errorf("buddy: name is too long (max 64)")
 	}
+	avatar, err := s.resolveAvatar(in)
+	if err != nil {
+		return nil, err
+	}
 	id := newBuddyID()
 	home := OpenHome(id)
 	if err := home.Ensure(name); err != nil {
@@ -125,7 +168,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Profile, error) 
 		ID:          id,
 		DisplayName: name,
 		Description: strings.TrimSpace(in.Description),
-		Avatar:      NormalizeAvatar(in.Avatar),
+		Avatar:      avatar,
 		Status:      StatusActive,
 		Version:     1,
 	}

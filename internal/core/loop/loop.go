@@ -34,6 +34,9 @@ type ModelStepResponse struct {
 	Reasoning string
 	Text      string
 	ToolCalls []types.ModelToolCall
+	// Images 是本次响应里模型直接产出的图片（data URL 或远程 URL）。
+	// 它只在模型支持输出图片时非空；由执行循环落盘为产物，不进入 tool_result。
+	Images []types.ContentBlock
 	// Usage 是本次模型调用的 token 用量；供应商未返回时为空。
 	Usage *types.TokenUsage
 	// FinishReason 是供应商的结束原因（如 stop/length/content_filter）。
@@ -66,6 +69,13 @@ func interruptErr(err error) error {
 // ModelClient 模型提供商统一接口
 type ModelClient interface {
 	Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*ModelStepResponse, error)
+}
+
+// ImageGenerator 是纯图片模型客户端的可选能力：实现它的客户端没有可用的
+// 对话接口，ExecuteTurn 会改走独立图片端点（/images/generations），
+// 只产出图片、不进入工具循环。普通对话客户端不实现它，因此不受影响。
+type ImageGenerator interface {
+	GenerateImages(ctx context.Context, prompt string) ([]types.ContentBlock, error)
 }
 
 // abnormalFinishReason 判断 finish_reason 是否表示「本轮输出不可用/不完整」。
@@ -1345,7 +1355,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		l.emitTurnFinished(ctx, turnID, status, err)
 	}()
 	// 一轮只发一次 started。模型身份用于 adapter 渲染模型胶囊。
-	_, providerID, modelID := l.modelSnapshot()
+	modelClient, providerID, modelID := l.modelSnapshot()
 	emitTurnEvent(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{
 		ModelID:    modelID,
 		ProviderID: providerID,
@@ -1385,6 +1395,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		return history, hookErr
 	}
 	shouldRunStopHook = true
+
+	// 纯图片模型（gpt-image-1 / DALL·E 等）没有对话接口：跳过记忆召回与工具循环，
+	// 直接调用独立图片端点。客户端实现 ImageGenerator 才走这条分支，
+	// 普通对话客户端（含「回复里附带图片」的模型）不受影响。
+	if gen, ok := modelClient.(ImageGenerator); ok {
+		return l.executeImageTurn(ctx, turnID, opts, providerID, modelID, userPrompt, history, gen)
+	}
 
 	// 2. 记忆两阶段检索 (Pre-turn Memory Recall)
 	//
@@ -1848,8 +1865,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 2xx 但没有正文、工具调用和 usage：供应商可能返回了空 choices，
 		// 或把错误写进了一个当前协议不认识的字段。不能把它当成功收尾，
 		// 否则 UI 只留下一轮空白，用户无法排查。保留 finish_reason 作为证据。
+		// 图片也是有效产出：纯图片回复（没有正文/tool call）不能判成空响应。
 		if resp != nil && strings.TrimSpace(resp.Text) == "" && strings.TrimSpace(resp.Reasoning) == "" &&
-			len(resp.ToolCalls) == 0 && resp.Usage == nil {
+			len(resp.ToolCalls) == 0 && len(resp.Images) == 0 && resp.Usage == nil {
 			_ = l.machine.Transition(machine.PhaseError)
 			reason := "模型返回了空响应（没有正文、工具调用或用量）"
 			if trimmed := strings.TrimSpace(resp.FinishReason); trimmed != "" {
@@ -1931,6 +1949,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					IsText: true,
 					Text:   resp.Text,
 				},
+				Artifacts:  persistGeneratedImages(ctx, resp.Images),
 				Reasoning:  resp.Reasoning,
 				ProviderID: providerID,
 				ModelID:    modelID,
@@ -1966,7 +1985,10 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				IsText: true,
 				Text:   resp.Text,
 			},
-			ToolCalls:  resp.ToolCalls,
+			ToolCalls: resp.ToolCalls,
+			// 中途步骤也可能先出图再继续调工具；图片同样挂在这条 assistant 上，
+			// 不能等最终轮才收，否则多步任务的图片会丢。
+			Artifacts:  persistGeneratedImages(ctx, resp.Images),
 			Reasoning:  resp.Reasoning,
 			ProviderID: providerID,
 			ModelID:    modelID,
@@ -2451,12 +2473,110 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 	}
 }
 
+// executeImageTurn 是纯图片模型的一轮执行：单次调用独立图片端点，
+// 把结果落盘为 assistant 产物后结束。没有工具、没有多步推理。
+//
+// 状态机仍走完整合法链路（ProcessingInput -> AwaitingModelResponse ->
+// Streaming -> Completing -> Idle），保证事件流与用量明细和普通轮次同构。
+func (l *TurnLoop) executeImageTurn(ctx context.Context, turnID string, opts TurnLoopOptions, providerID, modelID, prompt string, history []types.ModelMessage, gen ImageGenerator) ([]types.ModelMessage, error) {
+	if err := l.machine.Transition(machine.PhaseAwaitingModelResponse); err != nil {
+		return history, err
+	}
+	stepStart := time.Now()
+	blocks, err := gen.GenerateImages(ctx, prompt)
+	if err != nil {
+		_ = l.machine.Transition(machine.PhaseError)
+		return history, fmt.Errorf("图片生成失败: %w", err)
+	}
+	stepDuration := time.Since(stepStart)
+
+	resp := &ModelStepResponse{Images: blocks, FinishReason: "stop"}
+	step := l.recordStep(stepStart, stepDuration, 0, providerID, modelID, resp, history, ContextBreakdown{})
+	emitTurnEvent(ctx, turnID, types.EventModelStep, step)
+	loopLog.Info("model.image.completed", "Image generation completed", logging.Fields{
+		SessionID: tools.SessionFromContext(ctx),
+		TurnID:    turnID,
+		Status:    "completed",
+		Duration:  stepDuration,
+		Context: map[string]any{
+			"providerId": providerID,
+			"modelId":    modelID,
+			"images":     len(blocks),
+		},
+	})
+
+	if err := l.machine.Transition(machine.PhaseStreaming); err != nil {
+		return history, err
+	}
+	if opts.OnStepFinish != nil {
+		opts.OnStepFinish(1, resp)
+	}
+
+	artifacts := persistGeneratedImages(ctx, blocks)
+	if len(artifacts) == 0 {
+		// 生成了图片却一张都没落盘（目录不可写/内容非法）：不能留下一条空回复。
+		_ = l.machine.Transition(machine.PhaseError)
+		return history, fmt.Errorf("图片已生成但保存失败")
+	}
+
+	assistantMsg := types.ModelMessage{
+		Role:       types.RoleAssistant,
+		Content:    types.ModelMessageContent{IsText: true},
+		Artifacts:  artifacts,
+		ProviderID: providerID,
+		ModelID:    modelID,
+		DurationMs: stepDuration.Milliseconds(),
+		CreatedAt:  time.Now(),
+	}
+	history = append(history, assistantMsg)
+	l.noteAdded(assistantMsg)
+
+	if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
+		return history, err
+	}
+	_ = l.machine.Transition(machine.PhaseIdle)
+	return history, nil
+}
+
 const (
 	// maxToolImagesPerCall 限制一次工具结算回灌的图片数量，避免多图任务烧预算。
 	maxToolImagesPerCall = 2
 	// maxToolImageBytes 限制单张图片大小；超过则只保留产物卡，不发给模型。
 	maxToolImageBytes = 6 << 20
 )
+
+// persistGeneratedImages 把模型直接产出的图片落到会话产物目录。
+// 图片不进正文、也不进 tool_result：它走与工具产物相同的侧通道，
+// 由 assistant 消息的 Artifacts 承载（UI 后续据此渲染，模型请求不读该字段）。
+// 单张失败只跳过该张，不影响本轮正文与其它图片。
+func persistGeneratedImages(ctx context.Context, blocks []types.ContentBlock) []types.ToolArtifact {
+	if len(blocks) == 0 {
+		return nil
+	}
+	out := make([]types.ToolArtifact, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Type != types.BlockImage {
+			continue
+		}
+		dataURL := strings.TrimSpace(b.DataURL)
+		if dataURL == "" {
+			dataURL = strings.TrimSpace(b.URI)
+		}
+		if dataURL == "" {
+			continue
+		}
+		artifact, err := tools.SaveGeneratedImage(ctx, dataURL, b.Name)
+		if err != nil {
+			loopLog.Log(logging.LevelWarn, "image.generated.save_failed", "Save generated image failed", err, logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				Context:   map[string]any{"mediaType": b.MediaType},
+			})
+			continue
+		}
+		out = append(out, artifact)
+	}
+	return out
+}
 
 // buildToolImageMessage 把工具产物里的图片拼成一条合成 user 消息。
 // 只有图片产物、文件存在且不超过大小上限时才生成；否则返回 false。

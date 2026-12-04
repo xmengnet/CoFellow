@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
 	"zcode-go/internal/terminal"
+	"zcode-go/pkg/shell"
 )
 
 // 本文件承担底部终端抽屉（参考 finallyshell，使用 mygo 的 Ghostty VT 终端插件）：
@@ -34,6 +35,9 @@ type TerminalTab struct {
 	Term  *mygoterm.Terminal
 	// focusPending 置位时，下一帧把键盘焦点交给这个终端网格。
 	focusPending bool
+	// ShellPath 是这个会话实际启动的 shell。标题栏显示它而不是重新解析
+	// 偏好：偏好可能在建会话之后改过，也可能因为被卸载而回落。
+	ShellPath string
 }
 
 // Text 返回终端屏幕与回看缓冲区文本。
@@ -65,6 +69,15 @@ func defaultTerminalTheme() *mygoterm.Theme {
 		return th
 	}
 	return mygoterm.DarkTheme()
+}
+
+// activeTerminalShellName 返回激活会话实际运行的 shell 短名；
+// 没有会话时显示偏好解析结果（与「点击 + 时会启动什么」一致）。
+func (app *ChatApp) activeTerminalShellName() string {
+	if tab := app.ActiveTerminalSession(); tab != nil && tab.ShellPath != "" {
+		return tab.ShellPath
+	}
+	return shell.ResolvePreference(app.TerminalShell).Path
 }
 
 // ActiveTerminalSession 返回当前激活的终端标签，没有则返回 nil。
@@ -102,7 +115,14 @@ func (app *ChatApp) StartTerminalSession() *TerminalTab {
 	tab.Title = app.uniqueTerminalTitle(title)
 
 	th := defaultTerminalTheme()
+	// shell 偏好来自 config.terminal.shell：解析成具体 spec，再换成 mygo
+	// 终端要的 argv（Options.Command，argv[0] 是程序名）。
+	// 偏好失效（shell 被卸载/写错）时 ResolvePreference 静默回落到自动选择，
+	// 终端照常能开——这与「绝不设启动门槛」的基线一致。
+	shellSpec := shell.ResolvePreference(app.TerminalShell)
+	tab.ShellPath = shellSpec.Path
 	opts := mygoterm.Options{
+		Command:     append([]string{shellSpec.Path}, shellSpec.Args...),
 		Dir:         dir,
 		Theme:       th,
 		DarkTheme:   th,
@@ -430,7 +450,9 @@ func (app *ChatApp) terminalHeader(c *ui.Context) {
 				TextColor(ui.RGB(140, 148, 164))
 			display.Text(c, "终端", display.TextProps{FontSize: FontSmall, Strong: true}).
 				TextColor(ui.RGB(226, 232, 240))
-			display.Text(c, terminal.ShellName(terminal.Shell()), display.TextProps{FontSize: FontSmall}).
+			// 显示当前激活会话真正在跑的 shell：偏好可能在建会话之后改过，
+			// 也可能因为 shell 被卸载而回落，重新解析一次会与实际进程不符。
+			display.Text(c, terminal.ShellName(app.activeTerminalShellName()), display.TextProps{FontSize: FontSmall}).
 				TextColor(ui.RGB(120, 128, 144))
 		})
 

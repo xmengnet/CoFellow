@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -177,10 +178,15 @@ func TestTerminalIMESnapshot(t *testing.T) {
 }
 
 // TestTerminalWheelScrollsBack 滚轮向上翻看历史，按键后回到实时屏幕。
-// 数据源是 internal/terminal 的滚动回溯（SnapshotAt），UI 侧只负责改 offset。
+// 数据源是 mygo 终端插件自己的 scrollback（由 libghostty-vt 维护），UI 侧只负责
+// 把滚轮事件交给终端；internal/terminal 的 SnapshotAt 只服务 Web 终端。
+// 测试命令是 POSIX 语法，Windows 默认 shell（PowerShell/cmd）跑不了，按平台跳过。
 func TestTerminalWheelScrollsBack(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("types POSIX shell syntax; the desktop terminal runs PowerShell/cmd on Windows")
 	}
 	app := NewChatApp(nil, nil, nil, nil)
 	defer app.CloseAllTerminals()

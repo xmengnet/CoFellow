@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"zcode-go/pkg/shell"
 )
 
 // 支持的生命周期与工具事件常量
@@ -225,13 +227,25 @@ func (r *Runner) executeHook(ctx context.Context, h HookDefinition, payload Hook
 	defer cancel()
 
 	cmdStr := os.ExpandEnv(h.Command)
-	cmd := exec.CommandContext(execCtx, "sh", "-c", cmdStr)
+	// Hook 脚本按 sh 语义编写（POSIX）。Windows 上没有 sh，只有 Git Bash 能跑；
+	// 未安装时明确报错，而不是让 exec 抛 "executable file not found"——
+	// 后者会被当成 Hook 崩了，用户不知道该装什么。
+	shSpec, ok := shell.ResolvePOSIX()
+	if !ok {
+		return nil, errors.New("hooks need a POSIX shell; install Git Bash for Windows " +
+			"(https://git-scm.com/download/win) to run command hooks")
+	}
+	// shSpec.CmdContext 已标记「无控制台窗口」：桌面端（Windows 上
+	// -H=windowsgui）没有控制台，否则每个生命周期钩子都会闪一个黑窗。
+	cmd := shSpec.CmdContext(execCtx, cmdStr)
 	if payload.CWD != "" {
 		cmd.Dir = payload.CWD
 	}
 
-	// 注入环境变量
-	cmd.Env = append(os.Environ(),
+	// 注入环境变量。
+	// Windows 上先清洗宿主环境：从 Git Bash / WSL 启动时会带着
+	// SHELL=/usr/bin/bash 与 /c/... 形式的 PATH，Hook 子进程会找不到 sh 与工具。
+	cmd.Env = append(shell.SanitizeEnv(os.Environ()),
 		"ZCODE_TOOL_NAME="+payload.ToolName,
 		"ZCODE_SESSION_ID="+payload.SessionID,
 		"ZCODE_CWD="+payload.CWD,

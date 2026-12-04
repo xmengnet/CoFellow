@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"zcode-go/internal/config"
+	"zcode-go/internal/plugin"
 )
 
 // 插件图标缓存：目录里给的是 CDN 的 png 地址，而 mygo 的 ui.Image 只吃本地 Bitmap/SVG，
@@ -92,6 +93,20 @@ func pluginIconBitmap(url string, onLoaded func()) *ui.Bitmap {
 		pluginIconMu.Unlock()
 		return bmp
 	}
+
+	// 内置插件的图标在二进制里：同步解码即可，不涉及网络与磁盘缓存，
+	// 也不会失败重试（数据随版本固定）。
+	if name := plugin.BuiltinIconName(url); name != "" {
+		pluginIconMu.Unlock()
+		bmp := builtinIconBitmap(name)
+		if bmp != nil {
+			pluginIconMu.Lock()
+			cachePluginIcon(key, bmp)
+			pluginIconMu.Unlock()
+		}
+		return bmp
+	}
+
 	// 失败的条目在重试窗口内不再尝试；窗口过后允许重试（网络恢复后能自愈）。
 	if failedAt, missed := pluginIconMiss[key]; missed && time.Since(failedAt) < pluginIconRetryAfter {
 		pluginIconMu.Unlock()
@@ -181,6 +196,19 @@ func fetchPluginIcon(url, key string) *ui.Bitmap {
 	// 落盘失败不影响本次显示。
 	if dirErr := os.MkdirAll(pluginIconDir(), 0755); dirErr == nil {
 		_ = os.WriteFile(filepath.Join(pluginIconDir(), key+".png"), data, 0644)
+	}
+	return bmp
+}
+
+// builtinIconBitmap 解码二进制内嵌的内置插件图标（128px 上限，够 56px 详情页用）。
+func builtinIconBitmap(name string) *ui.Bitmap {
+	data, ok := plugin.BuiltinIconBytes(name)
+	if !ok {
+		return nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(data, 128)
+	if err != nil {
+		return nil
 	}
 	return bmp
 }

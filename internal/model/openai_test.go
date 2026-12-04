@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,90 @@ import (
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/tools"
 )
+
+// TestClient_StreamingImageGeneration 验证 OpenRouter 形态的图片输出：
+// 请求体带 modalities，delta.images 被解析成 ContentBlock。
+func TestClient_StreamingImageGeneration(t *testing.T) {
+	gotBody := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		gotBody <- body
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`{"choices":[{"delta":{"role":"assistant","content":"画好了："}}]}`,
+			`{"choices":[{"delta":{"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}]}`,
+			`{"choices":[{"delta":{"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}}]}`,
+		}
+		for _, ch := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", ch)
+			flusher.Flush()
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:             server.URL,
+		Model:               "google/gemini-2.5-flash-image-preview",
+		SupportsImageOutput: true,
+	}, nil)
+
+	resp, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("画只猫")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+
+	requestBody := <-gotBody
+	modalities, _ := requestBody["modalities"].([]any)
+	if len(modalities) != 2 || modalities[0] != "image" || modalities[1] != "text" {
+		t.Fatalf("modalities = %v, want [image text]", requestBody["modalities"])
+	}
+	if len(resp.Images) != 1 {
+		t.Fatalf("images = %d, want 1（重复 URL 应去重）", len(resp.Images))
+	}
+	img := resp.Images[0]
+	if img.Type != types.BlockImage || img.MediaType != "image/png" {
+		t.Errorf("image block = %+v", img)
+	}
+	if img.DataURL != "data:image/png;base64,QUJD" {
+		t.Errorf("data url = %q", img.DataURL)
+	}
+}
+
+// TestClient_NoModalitiesWithoutCapability 验证普通文本模型不会收到 modalities。
+func TestClient_NoModalitiesWithoutCapability(t *testing.T) {
+	gotBody := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		gotBody <- body
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, Model: "gpt-4o-mini"}, nil)
+	if _, err := client.Chat(context.Background(), []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hi")},
+	}, nil); err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	requestBody := <-gotBody
+	if _, ok := requestBody["modalities"]; ok {
+		t.Fatalf("不支持出图的模型不应带 modalities: %v", requestBody["modalities"])
+	}
+}
 
 func TestClient_StreamingAndToolCallsCoalescing(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

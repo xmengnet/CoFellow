@@ -5,6 +5,8 @@ package bash
 import (
 	"os/exec"
 	"strconv"
+
+	"zcode-go/pkg/sysproc"
 )
 
 // Windows 没有 POSIX 进程组：用 taskkill /T 按进程树终止，
@@ -17,6 +19,9 @@ func killBackgroundProcess(cmd *exec.Cmd) {
 	}
 	pid := cmd.Process.Pid
 	// /T：连同子进程一起终止；/F：强制。忽略错误：进程可能已经退出。
-	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
+	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	// 桌面端无控制台，taskkill 同样会弹窗。
+	sysproc.HideConsole(kill)
+	_ = kill.Run()
 	_ = cmd.Process.Kill()
 }

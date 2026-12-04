@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"zcode-go/pkg/shell"
 )
 
 // SafetyLevel 命令安全等级枚举
@@ -43,8 +45,25 @@ var rawDiskPrefixes = []string{
 	"/dev/md", "/dev/dm-", "/dev/mapper/",
 }
 
-// AnalyzeCommandSafety 基于 POSIX Shell 抽象语法树（AST）静态分析命令安全性
+// AnalyzeCommandSafety 静态分析命令安全性。
+//
+// 分级规则按 shell 方言分开：POSIX 走 mvdan.cc/sh 的 AST（精确到参数）；
+// PowerShell 没有等价的纯 Go 解析器，用词法白名单 + 高危模式识别。
+//
+// 为什么必须分方言：PowerShell 命令（Get-ChildItem、Remove-Item -Recurse）
+// 交给 sh 解析器必然 SyntaxError，原实现会一律落到「需用户确认」——
+// 在 Windows 上等于每条只读命令都弹审批，Agent 无法自主工作。
 func AnalyzeCommandSafety(cmdStr string) (SafetyLevel, string) {
+	return analyzeCommandSafety(cmdStr, shellDialect())
+}
+
+// shellDialect 返回当前平台执行命令文本的方言。
+func shellDialect() shell.Kind {
+	_, kind := shell.Resolve()
+	return kind
+}
+
+func analyzeCommandSafety(cmdStr string, dialect shell.Kind) (SafetyLevel, string) {
 	trimmed := strings.TrimSpace(cmdStr)
 	if trimmed == "" {
 		return SafetyReadOnlySafe, "空命令"
@@ -54,6 +73,13 @@ func AnalyzeCommandSafety(cmdStr string) (SafetyLevel, string) {
 		if strings.Contains(trimmed, pattern) {
 			return SafetyStrictDeny, fmt.Sprintf("命中严格禁止的高危破坏性指令: %s", pattern)
 		}
+	}
+
+	if dialect == shell.PowerShell {
+		return analyzePowerShellSafety(trimmed)
+	}
+	if dialect == shell.Cmd {
+		return analyzeCmdSafety(trimmed)
 	}
 
 	parser := syntax.NewParser()

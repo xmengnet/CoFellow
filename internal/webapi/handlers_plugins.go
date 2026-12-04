@@ -119,7 +119,7 @@ func (s *Server) handleMarketplaces(w http.ResponseWriter, r *http.Request) {
 					Category:       entry.Category,
 					Marketplace:    cat.ID,
 					Version:        entry.Version,
-					Icon:           entry.Icon,
+					Icon:           webIconURL(entry.Icon, r),
 					ComponentTypes: entry.ComponentTypes,
 					Tags:           entry.Tags,
 					PublisherType:  entry.PublisherType,
@@ -127,7 +127,7 @@ func (s *Server) handleMarketplaces(w http.ResponseWriter, r *http.Request) {
 					Enabled:        isInstalled && eff.Enabled,
 					Builtin:        isInstalled && eff.Builtin,
 					InstallPath:    eff.InstallPath,
-					Listing:        entry.Listing,
+					Listing:        webListing(entry.Listing, r),
 				}
 				if item.DisplayName == "" {
 					item.DisplayName = item.Name
@@ -506,4 +506,62 @@ func (s *Server) handlePluginDiagnostics(w http.ResponseWriter, r *http.Request)
 		"count": len(diag),
 		"items": diag,
 	})
+}
+
+// handlePluginBuiltinIcon 返回内置插件的品牌图标（二进制内嵌 PNG）。
+//
+// 目录条目里内置插件的 icon 是 builtin:<name> —— 桌面端自己解析成内嵌资源，
+// 浏览器不能，所以 Web 端需要这个端点把伪 URL 换成真实字节。
+// 图标很小且随版本固定，给长缓存；URL 里带插件名，换图标必然换 URL。
+func (s *Server) handlePluginBuiltinIcon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/plugins/icon/"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "missing plugin name")
+		return
+	}
+	data, ok := plugin.BuiltinIconBytes(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "icon not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	_, _ = w.Write(data)
+}
+
+// webIconURL 把内置插件的 builtin:<name> 伪 URL 换成 Web 可访问的图标端点。
+//
+// 桌面端在内核里直接读内嵌资源，浏览器读不到；Web 端统一走 /api/plugins/icon/<name>。
+// 外部 URL（第三方插件）原样返回。
+func webIconURL(icon string, r *http.Request) string {
+	name := plugin.BuiltinIconName(icon)
+	if name == "" {
+		return icon
+	}
+	scheme := "http"
+	if r != nil && r.TLS != nil {
+		scheme = "https"
+	}
+	host := ""
+	if r != nil {
+		host = r.Host
+	}
+	return scheme + "://" + host + "/api/plugins/icon/" + name
+}
+
+// webListing 复制清单并把其中的内置图标引用一并改写。
+//
+// 返回副本而不是原地改：entry.Listing 指向市场目录快照里的结构，改它会污染
+// 后续请求与桌面端读到的数据。
+func webListing(listing *plugin.StoreListing, r *http.Request) *plugin.StoreListing {
+	if listing == nil {
+		return nil
+	}
+	clone := *listing
+	clone.Icon = webIconURL(clone.Icon, r)
+	return &clone
 }

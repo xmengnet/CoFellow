@@ -261,9 +261,11 @@ export class Client {
     const name = input.name.trim();
     // 空串一律不发送：桌面按 omitempty 处理，显式空串会把「跟随全局模型」
     // 表达成「指定了空模型」，与 PATCH 的语义不一致。
-    const body: Record<string, string> = { name };
+    const body: Record<string, unknown> = { name };
     if (input.description?.trim()) body.description = input.description.trim();
     if (input.avatar?.trim()) body.avatar = input.avatar.trim();
+    if (input.avatarImagePath?.trim()) body.avatarImagePath = input.avatarImagePath.trim();
+    if (input.avatarCrop) body.avatarCrop = input.avatarCrop;
     if (input.providerId?.trim()) body.providerId = input.providerId.trim();
     if (input.modelId?.trim()) body.modelId = input.modelId.trim();
     if (input.reasoningLevel?.trim()) body.reasoningLevel = input.reasoningLevel.trim();

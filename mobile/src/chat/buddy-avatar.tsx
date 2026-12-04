@@ -11,12 +11,12 @@
 // internal/ui/buddies.go 的 renderBuddyAvatarSized 相同。
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Image, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, ClipPath, Defs, G, Path } from 'react-native-svg';
 
 import type { BuddyProfile } from '../api/types';
 import type { Theme } from '../ui/theme';
-import { buddyAvatarText, parseAgentAvatar } from './buddies';
+import { buddyAvatarImage, buddyAvatarText, parseAgentAvatar } from './buddies';
 
 export type BuddyAvatarState = 'idle' | 'thinking' | 'waiting' | 'done';
 
@@ -285,6 +285,7 @@ export function BuddyAvatar({
   accessible?: boolean;
 }) {
   const preset = parseAgentAvatar(buddy.avatar);
+  const image = buddyAvatarImage(buddy.avatar);
   const text = buddyAvatarText(buddy);
   const uid = useMemo(() => `buddy-avatar-${++avatarSeq}`, []);
   const body = useRef(new Animated.Value(0)).current;
@@ -357,6 +358,23 @@ export function BuddyAvatar({
       if (blinkTimer.current) clearTimeout(blinkTimer.current);
     };
   }, [animated, preset, state]);
+
+  // 自定义头像是一张静态图：不做呼吸/眨眼动画，保留统一的圆形裁切。
+  if (image) {
+    return (
+      <Image
+        accessible={accessible}
+        accessibilityLabel={accessible ? buddy.displayName : undefined}
+        source={{ uri: image }}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: theme.fillSecondary,
+        }}
+      />
+    );
+  }
 
   if (!preset) {
     return (

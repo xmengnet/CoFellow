@@ -534,13 +534,31 @@ func (app *ChatApp) OpenTurnChangesTab(changes []*TurnFileChange) {
 	})
 }
 
+// sidePaneTabTitle 取路径的尾段作为页签标题，语义照搬原版
+// packages/ui/src/lib/path.ts 的 getPathLeaf：先把反斜杠归一化成 `/`、
+// 去掉结尾分隔符，再取最后一段。
+//
+// 为什么不能只按 `/` 切：Windows 路径（C:\Users\...）一个 `/` 都没有，
+// 旧实现会直接退化成整条路径，页签标题变成上千 px 的长文本，
+// 撑爆 tab 条并把后面的关闭按钮挤出可视区。
+func sidePaneTabTitle(path string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(path), `\`, "/")
+	normalized = strings.TrimRight(normalized, "/")
+	if idx := strings.LastIndex(normalized, "/"); idx >= 0 && idx < len(normalized) {
+		if leaf := normalized[idx+1:]; leaf != "" {
+			return leaf
+		}
+	}
+	if normalized != "" {
+		return normalized
+	}
+	return path
+}
+
 // OpenDiffTab 打开或聚焦单文件 Myers Diff 详情
 func (app *ChatApp) OpenDiffTab(path, diffText string) {
 	add, del := calcDiffStats(diffText)
-	title := path
-	if idx := strings.LastIndex(path, "/"); idx >= 0 && idx < len(path)-1 {
-		title = path[idx+1:]
-	}
+	title := sidePaneTabTitle(path)
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "diff:" + path,
 		Kind:     SidePaneTabDiff,
@@ -558,10 +576,7 @@ func (app *ChatApp) OpenDiffTab(path, diffText string) {
 
 // OpenFileTab 打开或聚焦代码文件只读预览
 func (app *ChatApp) OpenFileTab(path, content string) {
-	title := path
-	if idx := strings.LastIndex(path, "/"); idx >= 0 && idx < len(path)-1 {
-		title = path[idx+1:]
-	}
+	title := sidePaneTabTitle(path)
 
 	// 位图先分流：直接把二进制塞进 Content 当源码画出来，就是用户看到的
 	// 「点预览打开的是乱码」；这里按磁盘文件解码成位图交给图片视图。

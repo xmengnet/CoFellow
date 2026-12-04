@@ -36,7 +36,7 @@ func TestLookupByProvider(t *testing.T) {
 		{"zai", "glm-5.3-flash", ModeLevels, []string{"low", "high", "max"}},
 		{"zai", "GLM-5.3-Flash", ModeLevels, []string{"low", "high", "max"}}, // 大小写不敏感
 		{"openai", "gpt-6-luna", ModeLevels, []string{"none", "low", "medium", "high", "xhigh", "max"}},
-		{"anthropic", "claude-sonnet-4-5", ModeBudget, []string{"none", "low", "medium", "high"}},
+		{"anthropic", "claude-haiku-4-5", ModeBudget, []string{"none", "low", "medium", "high"}},
 		{"moonshotai", "kimi-k2.7-code", ModeAlways, []string{LevelEnabled}},
 	}
 	for _, c := range cases {
@@ -269,4 +269,31 @@ func sameLevels(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// TestImageOutputSupported 验证「看图」与「出图」两条能力互不推导。
+func TestImageOutputSupported(t *testing.T) {
+	cases := []struct {
+		name            string
+		provider, model string
+		wantInput       bool
+		wantOutput      bool
+	}{
+		// 视觉输入强、输出纯文本：不能因为 image=true 就发 modalities。
+		{name: "vision only", provider: "openai", model: "gpt-4o", wantInput: true, wantOutput: false},
+		// 快照里没有的图片模型：家族规则兜底。
+		{name: "gemini image rule", provider: "openrouter", model: "google/gemini-2.5-flash-image-preview", wantOutput: true},
+		{name: "gpt-image rule", provider: "custom-1", model: "gpt-image-1", wantOutput: true},
+		{name: "unknown plain", provider: "custom-1", model: "my-chat-model"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ImageSupported(c.provider, c.model); got != c.wantInput {
+				t.Errorf("ImageSupported = %v, want %v", got, c.wantInput)
+			}
+			if got := ImageOutputSupported(c.provider, c.model); got != c.wantOutput {
+				t.Errorf("ImageOutputSupported = %v, want %v", got, c.wantOutput)
+			}
+		})
+	}
 }

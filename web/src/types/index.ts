@@ -69,6 +69,11 @@ export interface ModelMessage {
     durationMs?: number;
   }>;
   toolCallId?: string; // 当 role 为 tool 时使用
+  // artifacts 是可见产物侧通道（不进模型请求）：
+  //   - role=tool：工具产出的截图/文件；
+  //   - role=assistant：模型在回复里直接生成的图片。
+  // Web 端只消费后者（kind=image），通过 /api/artifacts/... 取文件。
+  artifacts?: ToolArtifact[];
   createdAt?: string;
   reasoning?: string;
   durationMs?: number;
@@ -91,6 +96,19 @@ export interface MessageOrigin {
   sessionTitle?: string;
   buddyId?: string;
   buddyName?: string;
+}
+
+/** 与 Go 侧 types.ToolArtifact 同形（只保留前端用得到的字段）。 */
+export interface ToolArtifact {
+  id: string;
+  kind: 'image' | 'file' | string;
+  path?: string;
+  name?: string;
+  mime?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  label?: string;
 }
 
 export interface ToolStepItem {

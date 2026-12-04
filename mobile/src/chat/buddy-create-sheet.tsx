@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Keyboard,
   Modal,
   Pressable,
@@ -26,9 +27,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { X } from 'lucide-react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import { Plus, X } from 'lucide-react-native';
 
 import type {
+  AvatarCrop,
   AvatarPreset,
   BuddyCreateInput,
   BuddyProfile,
@@ -38,6 +41,8 @@ import { ModelPicker, type ModelSelectionState } from './model-sheet';
 import { flattenModels, nextReasoningLevel, type ModelListItem } from './models';
 import { buildBuddyCreateInput } from './buddies';
 import { BuddyAvatar } from './buddy-avatar';
+import { BuddyAvatarCropSheet } from './buddy-avatar-crop';
+import { useAppStore } from '../store/app';
 import type { Theme } from '../ui/theme';
 
 /** 预设头像网格里用完整 BuddyProfile 形状渲染，这里只造一个最小占位。 */
@@ -82,9 +87,19 @@ export function BuddyCreateSheet({
 }) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
+  const client = useAppStore((s) => s.client);
   const [name, setName] = useState('');
   // 空串表示「跟随桌面默认头像」：不在手机端写死 agent:12:1。
   const [avatar, setAvatar] = useState('');
+  // 自定义头像：先上传原图拿到桌面路径，再由裁剪弹层回传归一化裁剪框。
+  const [customAvatar, setCustomAvatar] = useState<{
+    path: string;
+    uri: string;
+    crop: AvatarCrop;
+  } | null>(null);
+  const [cropTarget, setCropTarget] = useState<{ path: string; uri: string } | null>(null);
+  const [pickingAvatar, setPickingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [selection, setSelection] = useState<ModelSelectionState>({
     providerId: '',
     modelId: '',
@@ -96,10 +111,15 @@ export function BuddyCreateSheet({
   useEffect(() => {
     if (!visible) {
       setKeyboardHeight(0);
+      setCropTarget(null);
       return;
     }
     setName('');
     setAvatar('');
+    setCustomAvatar(null);
+    setCropTarget(null);
+    setAvatarError(null);
+    setPickingAvatar(false);
     setSelection({ providerId: '', modelId: '', reasoningLevel: '' });
     const show = Keyboard.addListener('keyboardDidShow', (e) => {
       setKeyboardHeight(e.endCoordinates.height);
@@ -133,7 +153,10 @@ export function BuddyCreateSheet({
     onSubmit(
       buildBuddyCreateInput({
         name: trimmedName,
-        avatar,
+        // 自定义头像优先：传了 path 就不再传预设 token。
+        avatar: customAvatar ? '' : avatar,
+        avatarImagePath: customAvatar?.path,
+        avatarCrop: customAvatar?.crop,
         model: currentModel
           ? {
               providerId: currentModel.providerId,
@@ -143,6 +166,56 @@ export function BuddyCreateSheet({
           : null,
       }),
     );
+  };
+
+  // pickCustomAvatar 选图并上传到桌面附件目录；裁剪弹层只负责裁剪框。
+  const pickCustomAvatar = async () => {
+    if (pickingAvatar || submitting) return;
+    if (!client) {
+      setAvatarError('未连接电脑，无法上传头像');
+      return;
+    }
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: 'image/*',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      setPickingAvatar(true);
+      setAvatarError(null);
+      const asset = picked.assets[0];
+      const uploaded = await client.uploadAttachments([
+        {
+          uri: asset.uri,
+          name: asset.name || 'avatar.jpg',
+          mimeType: asset.mimeType || 'image/jpeg',
+        },
+      ]);
+      const attachment = uploaded[0];
+      if (!attachment) throw new Error('上传图片失败');
+      setCropTarget({ path: attachment.path, uri: client.url(attachment.url) });
+    } catch (e) {
+      setAvatarError(e instanceof Error ? e.message : '选择图片失败');
+    } finally {
+      setPickingAvatar(false);
+    }
+  };
+
+  // 再次点击已选中的自定义头像可以重新裁剪；没有自定义头像时选图。
+  const openCustomAvatar = () => {
+    if (customAvatar) {
+      setCropTarget({ path: customAvatar.path, uri: customAvatar.uri });
+      return;
+    }
+    void pickCustomAvatar();
+  };
+
+  const applyCrop = (crop: AvatarCrop) => {
+    if (!cropTarget) return;
+    setCustomAvatar({ ...cropTarget, crop });
+    setAvatar('');
+    setCropTarget(null);
   };
 
   const selectModel = (item: ModelListItem) => {
@@ -160,7 +233,9 @@ export function BuddyCreateSheet({
   );
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
+    <>
+    {/* 裁剪时暂时收起创建弹层：iOS/Android 都不适合同时叠两个 Modal。 */}
+    <Modal visible={visible && cropTarget == null} transparent animationType="slide" onRequestClose={onCancel}>
       <View style={styles.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="关闭" />
         <View
@@ -205,25 +280,28 @@ export function BuddyCreateSheet({
               ]}
             />
 
-            {/* 头像：桌面下发的预设，点一次就选中；默认项由 desktop 标出。 */}
+            {/* 头像：桌面下发的预设 + 末尾的自定义上传入口。 */}
             {presetsLoading && !presets ? (
               <View style={styles.center}>
                 <ActivityIndicator color={theme.textSecondary} />
               </View>
-            ) : presets && presets.length > 0 ? (
+            ) : (
               <View style={styles.section}>
                 <Text style={{ color: theme.textSecondary, fontSize: 13 }}>头像</Text>
                 <View style={styles.avatarRow}>
-                  {presets.map((preset) => {
-                    const selected = avatar
+                  {(presets ?? []).map((preset) => {
+                    const selected = !customAvatar && (avatar
                       ? avatar === preset.token
-                      : preset.token === defaultAvatar;
+                      : preset.token === defaultAvatar);
                     return (
                       <Pressable
                         key={preset.token}
                         accessibilityRole="button"
                         accessibilityLabel={`选择头像 ${preset.token}`}
-                        onPress={() => setAvatar(preset.token)}
+                        onPress={() => {
+                          setCustomAvatar(null);
+                          setAvatar(preset.token);
+                        }}
                         style={[
                           styles.avatarCell,
                           { borderColor: selected ? theme.primary : theme.border },
@@ -240,17 +318,47 @@ export function BuddyCreateSheet({
                       </Pressable>
                     );
                   })}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="上传自定义头像"
+                    onPress={openCustomAvatar}
+                    disabled={pickingAvatar}
+                    style={[
+                      styles.avatarCell,
+                      { borderColor: customAvatar ? theme.primary : theme.border },
+                    ]}
+                  >
+                    {pickingAvatar ? (
+                      <ActivityIndicator color={theme.textSecondary} />
+                    ) : customAvatar ? (
+                      <Image
+                        source={{ uri: customAvatar.uri }}
+                        style={{ width: 36, height: 36, borderRadius: 18 }}
+                      />
+                    ) : (
+                      <Plus color={theme.textTertiary} size={18} />
+                    )}
+                  </Pressable>
                 </View>
+                <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
+                  {avatarError
+                    ? avatarError
+                    : customAvatar
+                      ? '已选择自定义头像，点它可重新裁剪'
+                      : '点 + 上传自己的图片，可裁剪成圆形头像'}
+                </Text>
+                {presetsError ? (
+                  <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
+                    预设头像读取失败，仍可上传自定义图片（{presetsError}）
+                  </Text>
+                ) : null}
               </View>
-            ) : presetsError ? (
-              <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
-                头像列表读取失败，将由桌面使用默认头像（{presetsError}）
-              </Text>
-            ) : null}
+            )}
 
             <View style={styles.section}>
               <View style={styles.sectionHead}>
-                <Text style={{ color: theme.textSecondary, fontSize: 13 }}>模型</Text>
+                {/* 标签必须 flexShrink: 0：长模型名会把两个汉字挤成竖排。 */}
+                <Text style={{ color: theme.textSecondary, fontSize: 13, flexShrink: 0 }}>模型</Text>
                 <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 12, flex: 1 }}>
                   {modelLabel}
                 </Text>
@@ -321,6 +429,14 @@ export function BuddyCreateSheet({
         </View>
       </View>
     </Modal>
+    <BuddyAvatarCropSheet
+      visible={cropTarget != null}
+      uri={cropTarget?.uri ?? ''}
+      theme={theme}
+      onCancel={() => setCropTarget(null)}
+      onConfirm={applyCrop}
+    />
+    </>
   );
 }
 

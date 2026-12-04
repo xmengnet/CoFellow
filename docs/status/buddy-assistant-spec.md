@@ -591,7 +591,7 @@ type reportToBuddyInput struct {
 | --- | --- | --- |
 | GET | `/api/buddies` | 列表（含 canonicalSessionID、状态、最近活跃） |
 | GET | `/api/buddies/avatar-presets` | 创建页预设头像清单 `{presets:[{token,shape,color}], default, count}`；真源是 `internal/buddy/avatar.go` 的 `AvatarPresets()`，手机端只搬数据不复制数组 |
-| POST | `/api/buddies` | 创建 `{name, description, avatar, providerId?, modelId?, reasoningLevel?}`；模型为空跟随全局 |
+| POST | `/api/buddies` | 创建 `{name, description, avatar, avatarImagePath?, avatarCrop?, providerId?, modelId?, reasoningLevel?}`；自定义头像由桌面按 `avatarCrop` 裁成 PNG data URL；模型为空跟随全局 |
 | GET | `/api/buddies/{id}` | 详情（含 Home 路径与文件内容摘要） |
 | PATCH | `/api/buddies/{id}` | 改名/简介/头像/状态 |
 | DELETE | `/api/buddies/{id}` | 删除（保留 Home，返回路径） |
@@ -685,6 +685,17 @@ type reportToBuddyInput struct {
   那份「12 造型 × 7 色循环」只在 `avatar.go` 里定义一次，复制一份必然与桌面漂移。
   头像留空即让桌面落默认头像，模型三件套要么一起发要么都不发
   （`buildBuddyCreateInput` 在 `mobile/src/chat/buddies.ts` 里做折算与单测）。
+  **自定义头像与圆形裁剪（2026-12-04）**：创建页头像行末尾新增「+」——
+  桌面用系统图片选择器（`mygo.Dialog.Open` + `image/*`）选图，随后在
+  `internal/ui/buddy_avatar_crop.go` 的圆形视口里拖拽/滚轮缩放裁剪；
+  手机端 `mobile/src/chat/buddy-avatar-crop.tsx` 用同一套「圆心 + 半径」
+  归一化裁剪框，原图先走已有的 `/api/attachments` 上传，创建时只回传
+  `avatarImagePath` + `avatarCrop`。桌面 `buddy.RenderAvatarDataURL`
+  （`internal/buddy/avatar_image.go`）统一裁成 256×256 PNG data URL 存进
+  `Profile.Avatar`：三端都按 `data:image/*` 分支渲染静态圆形头像，预设
+  `agent:<shape>:<color>` 仍走矢量动效；服务端只接受附件目录内的路径，
+  避免把任意本地文件编码进 Profile。没有自定义头像数据时，Web 侧栏
+  对 `data:` 头像用 `<img>`、`agent:` 预设回落机器人图标。
 - 待做：`create_teammate`（第一版明确不做）。
 
 ### Phase 3（按需）

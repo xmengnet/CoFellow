@@ -170,6 +170,25 @@ func (i *index) normalizedImage(modelID string) (bool, bool) {
 	return first, true
 }
 
+// normalizedImageOutput 在归一化索引里判断出图能力；同键候选结论必须一致。
+func (i *index) normalizedImageOutput(modelID string) (bool, bool) {
+	key := normalizeModelID(modelID)
+	if key == "" {
+		return false, false
+	}
+	entries := i.normalized[key]
+	if len(entries) == 0 {
+		return false, false
+	}
+	first := entries[0].model.ImageOutput
+	for _, e := range entries[1:] {
+		if e.model.ImageOutput != first {
+			return false, false
+		}
+	}
+	return first, true
+}
+
 // sameReasoning 判断两个结论是否等价（模式相同、档位相同）。
 func sameReasoning(a, b Reasoning) bool {
 	if a.Mode != b.Mode || len(a.Levels) != len(b.Levels) {

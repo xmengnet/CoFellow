@@ -15,11 +15,19 @@ import (
 //   - ReasoningMode 思考能力形态（空=未知，按老逻辑「有档位即可调」）
 //   - ReasoningMap 档位下发到请求体的参数形态（空=按协议取默认）
 type ModelSpec struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name,omitempty"`
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	SupportsVision  bool     `json:"supportsVision,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	ContextWindow   int    `json:"contextWindow,omitempty"`
+	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
+	SupportsVision  bool   `json:"supportsVision,omitempty"`
+	// SupportsImageOutput 表示模型能在对话响应里直接产出图片（输出模态含 image），
+	// 与 SupportsVision（输入模态）是两件独立的事，不能互相推导。
+	SupportsImageOutput bool `json:"supportsImageOutput,omitempty"`
+	// ImageGeneration 表示模型是「纯图片生成模型」，只能通过独立图片端点
+	// `POST {baseURL}/images/generations` 调用，不能当对话模型使用。
+	// 与 SupportsImageOutput 的区别：后者是「在 Chat/Responses 回复里附带图片」，
+	// 本字段是「压根没有对话接口」。两者互斥，命中本字段时运行时不再发 Chat 请求。
+	ImageGeneration bool     `json:"imageGeneration,omitempty"`
 	SupportsTools   bool     `json:"supportsTools,omitempty"`
 	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
 	// ReasoningMode 是能力形态，决定 UI 控件与下发方式：
@@ -474,19 +482,21 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 	}
 
 	cfg := ModelConfig{
-		BaseURL:         p.BaseURL,
-		APIKey:          p.APIKey,
-		ModelName:       model.ID,
-		ProviderID:      p.ID,
-		Protocol:        p.Protocol,
-		Temperature:     c.Model.Temperature,
-		MaxTokens:       model.MaxOutputTokens,
-		ContextWindow:   model.ContextWindow,
-		SupportsVision:  model.SupportsVision,
-		ReasoningLevels: append([]string(nil), model.ReasoningLevels...),
-		ReasoningLevel:  ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
-		ReasoningMode:   EffectiveReasoningMode(model),
-		ReasoningMap:    model.ReasoningMap,
+		BaseURL:             p.BaseURL,
+		APIKey:              p.APIKey,
+		ModelName:           model.ID,
+		ProviderID:          p.ID,
+		Protocol:            p.Protocol,
+		Temperature:         c.Model.Temperature,
+		MaxTokens:           model.MaxOutputTokens,
+		ContextWindow:       model.ContextWindow,
+		SupportsVision:      model.SupportsVision,
+		SupportsImageOutput: model.SupportsImageOutput,
+		ImageGeneration:     model.ImageGeneration,
+		ReasoningLevels:     append([]string(nil), model.ReasoningLevels...),
+		ReasoningLevel:      ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
+		ReasoningMode:       EffectiveReasoningMode(model),
+		ReasoningMap:        model.ReasoningMap,
 		// 全局高级覆盖；空值由 model 包按模型能力自动判定。
 		ReasoningReplay: c.Model.ReasoningReplay,
 	}
@@ -686,6 +696,8 @@ func dedupeModels(models []ModelSpec) []ModelSpec {
 				prev.MaxOutputTokens = m.MaxOutputTokens
 			}
 			prev.SupportsVision = prev.SupportsVision || m.SupportsVision
+			prev.SupportsImageOutput = prev.SupportsImageOutput || m.SupportsImageOutput
+			prev.ImageGeneration = prev.ImageGeneration || m.ImageGeneration
 			prev.SupportsTools = prev.SupportsTools || m.SupportsTools
 			// 档位取并集：历史迁移可能先写入三档、后续远端又声明了 max/ultra。
 			// 若只保留先出现的一份，重新拉取模型后四档仍会退化成三档。

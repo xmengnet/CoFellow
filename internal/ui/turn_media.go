@@ -12,12 +12,17 @@ import (
 	"zcode-go/internal/core/types"
 )
 
-// 轮末图片汇总：把本轮所有工具产生的图片（浏览器截图、生成的图片等）
-// 聚合成一个 gallery，固定放在本轮正文/文件摘要之后、轮尾操作栏之前。
+// 轮末图片汇总：把本轮所有工具产生的图片（浏览器截图等）聚合成一个 gallery，
+// 固定放在本轮正文/文件摘要之后、轮尾操作栏之前。
 //
 // 为什么单独做一层：工具卡在「已工作 N 秒」折叠区里，默认收起时用户看不到
 // 截图；把图片提到轮末能一眼看到本轮产出了什么。数据仍来自
 // ToolDisplayItem.Artifacts（与工具卡、历史回填同一份事实），不额外持久化。
+//
+// **只在轮次结束后渲染**：执行中的工具图片会随着工具结算逐张冒出来，
+// gallery 一边长一边把正文顶走，观感像「图片抢先出现在对话末尾」。
+// 轮末统一展示才符合「总结本轮产出」的语义；运行中要看图可以展开工具卡。
+// 模型直出图片不走这里（见 renderGeneratedImages）。
 
 const maxTurnMedia = 6
 
@@ -58,6 +63,10 @@ func turnImageArtifacts(m *ChatMessageItem) []types.ToolArtifact {
 
 // renderTurnMedia 在轮末渲染图片缩略图网格。
 func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
+	if m == nil || !m.Done {
+		// 执行中不展示：图片随工具结算增量出现会把正文不断顶走。
+		return
+	}
 	images := turnImageArtifacts(m)
 	if len(images) == 0 {
 		return
@@ -93,6 +102,72 @@ func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 	})
+}
+
+// maxGeneratedMedia 是正文下直接展示的生成图片上限；其余提示用户逐张查看。
+const maxGeneratedMedia = 4
+
+// renderGeneratedImages 渲染模型直出的图片，紧跟本轮正文之后。
+//
+// 与轮末工具图片汇总的区别：
+//   - 归属不同：这些图是 assistant 消息的一部分（Artifacts 侧通道），
+//     不是工具产物，因此不聚合到「本轮图片」里重复展示；
+//   - 时机不同：它们是回复本身，轮次结束即出现，不受工具图延迟策略影响；
+//   - 布局不同：两列等比展示、Contain 不裁切，单张图也能看清全貌。
+func (app *ChatApp) renderGeneratedImages(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens) {
+	if m == nil || len(m.GeneratedImages) == 0 {
+		return
+	}
+	visible := m.GeneratedImages
+	overflow := 0
+	if len(visible) > maxGeneratedMedia {
+		overflow = len(visible) - maxGeneratedMedia
+		visible = visible[:maxGeneratedMedia]
+	}
+
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextSecondary)
+			display.Text(c, "生成图片", display.TextProps{
+				FontSize: FontCaption, Strong: true,
+			}).TextColor(tk.TextSecondary)
+			display.Tag(c, fmt.Sprintf("%d", len(m.GeneratedImages)), display.TagProps{
+				Size: theme.Small, Variant: display.TagBorderless,
+			})
+		})
+
+		ui.Grid(c).FillWidth().Columns(2).Gap(8).Children(func() {
+			for _, artifact := range visible {
+				app.renderGeneratedImageCell(c, tk, artifact)
+			}
+		})
+
+		if overflow > 0 {
+			display.Text(c, fmt.Sprintf("另有 %d 张图片，可在会话产物目录中查看", overflow),
+				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		}
+	})
+}
+
+func (app *ChatApp) renderGeneratedImageCell(c *ui.Context, tk *theme.Tokens, artifact types.ToolArtifact) {
+	thumb := ui.ButtonBase(c).FillWidth().AspectRatio(1).Clip().Radius(tk.BorderRadius).
+		Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
+		Cursor(ui.CursorPointer).Label("预览生成图片")
+	thumb.Children(func() {
+		if bitmap := artifactThumbnail(artifact); bitmap != nil {
+			// Contain：生成图常为非正方形，Cover 会裁掉边缘内容。
+			ui.Image(c, bitmap).Fill().Fit(ui.Contain)
+			return
+		}
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			display.Icon(c, lucide.ImageOff(), display.IconProps{Size: 18}).
+				TextColor(tk.TextTertiary)
+		})
+	})
+	if thumb.Clicked() {
+		app.openArtifactImage(artifact)
+	}
 }
 
 func (app *ChatApp) renderTurnMediaCell(c *ui.Context, tk *theme.Tokens, artifact types.ToolArtifact) {

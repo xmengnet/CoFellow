@@ -48,6 +48,7 @@ type appConfigWire struct {
 	Memory         MemoryConfig               `json:"memory,omitempty"`
 	Notifications  NotificationConfig         `json:"notifications,omitempty"`
 	Behavior       BehaviorConfig             `json:"behavior,omitempty"`
+	Terminal       TerminalConfig             `json:"terminal,omitempty"`
 	Browser        BrowserConfig              `json:"browser,omitempty"`
 	Plugins        PluginRuntimeConfig        `json:"plugins,omitempty"`
 	SkillOverrides map[string]SkillOverride   `json:"skillOverrides,omitempty"`
@@ -69,12 +70,14 @@ type providerJSON struct {
 
 // modelJSON 是单个模型在磁盘上的形状；模型 ID 是外层 map 的 key。
 type modelJSON struct {
-	Name            string   `json:"name,omitempty"`
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	SupportsVision  bool     `json:"supportsVision,omitempty"`
-	SupportsTools   bool     `json:"supportsTools,omitempty"`
-	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	Name                string   `json:"name,omitempty"`
+	ContextWindow       int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens     int      `json:"maxOutputTokens,omitempty"`
+	SupportsVision      bool     `json:"supportsVision,omitempty"`
+	SupportsImageOutput bool     `json:"supportsImageOutput,omitempty"`
+	ImageGeneration     bool     `json:"imageGeneration,omitempty"`
+	SupportsTools       bool     `json:"supportsTools,omitempty"`
+	ReasoningLevels     []string `json:"reasoningLevels,omitempty"`
 	// ReasoningMode / ReasoningSource 是能力形态与结论来源（见 ModelSpec）。
 	// 两者都 omitempty：旧配置读入后为空，行为与改造前完全一致。
 	ReasoningMode string `json:"reasoningMode,omitempty"`
@@ -98,16 +101,18 @@ type providerJSONIn struct {
 }
 
 type modelJSONIn struct {
-	Name            string   `json:"name"`
-	ContextWindow   int      `json:"contextWindow"`
-	MaxOutputTokens int      `json:"maxOutputTokens"`
-	SupportsVision  bool     `json:"supportsVision"`
-	SupportsTools   bool     `json:"supportsTools"`
-	ReasoningLevels []string `json:"reasoningLevels"`
-	ReasoningMode   string   `json:"reasoningMode"`
-	ReasoningSource string   `json:"reasoningSource"`
-	ReasoningMap    string   `json:"reasoningMap"`
-	Enabled         *bool    `json:"enabled"`
+	Name                string   `json:"name"`
+	ContextWindow       int      `json:"contextWindow"`
+	MaxOutputTokens     int      `json:"maxOutputTokens"`
+	SupportsVision      bool     `json:"supportsVision"`
+	SupportsImageOutput bool     `json:"supportsImageOutput"`
+	ImageGeneration     bool     `json:"imageGeneration"`
+	SupportsTools       bool     `json:"supportsTools"`
+	ReasoningLevels     []string `json:"reasoningLevels"`
+	ReasoningMode       string   `json:"reasoningMode"`
+	ReasoningSource     string   `json:"reasoningSource"`
+	ReasoningMap        string   `json:"reasoningMap"`
+	Enabled             *bool    `json:"enabled"`
 }
 
 // MarshalJSON 以标准 schema 写盘：provider / models 都是按 id 命名的对象。
@@ -127,6 +132,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		Memory:         c.Memory,
 		Notifications:  c.Notifications,
 		Behavior:       c.Behavior,
+		Terminal:       c.Terminal,
 		Browser:        c.Browser,
 		Plugins:        c.Plugins,
 		SkillOverrides: c.SkillOverrides,
@@ -186,13 +192,15 @@ type legacyProviderJSON struct {
 }
 
 type legacyModelJSON struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	ContextWindow   int      `json:"contextWindow"`
-	MaxOutputTokens int      `json:"maxOutputTokens"`
-	SupportsVision  bool     `json:"supportsVision"`
-	SupportsTools   bool     `json:"supportsTools"`
-	ReasoningLevels []string `json:"reasoningLevels"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	ContextWindow       int      `json:"contextWindow"`
+	MaxOutputTokens     int      `json:"maxOutputTokens"`
+	SupportsVision      bool     `json:"supportsVision"`
+	SupportsImageOutput bool     `json:"supportsImageOutput"`
+	ImageGeneration     bool     `json:"imageGeneration"`
+	SupportsTools       bool     `json:"supportsTools"`
+	ReasoningLevels     []string `json:"reasoningLevels"`
 	// 旧版 schema 没有这两个字段；这里留着是为了让「旧版数组里恰好带了
 	// reasoningMode / reasoningSource 的手改配置」也能迁移过来，不至于丢数据。
 	ReasoningMode   string `json:"reasoningMode"`
@@ -237,16 +245,18 @@ func unmarshalLegacyProviders(raw []byte) ([]ProviderConfig, error) {
 				}
 				modelSeen[mid] = true
 				p.Models = append(p.Models, ModelSpec{
-					ID:              mid,
-					Name:            lm.Name,
-					ContextWindow:   lm.ContextWindow,
-					MaxOutputTokens: lm.MaxOutputTokens,
-					SupportsVision:  lm.SupportsVision,
-					SupportsTools:   lm.SupportsTools,
-					ReasoningLevels: lm.ReasoningLevels,
-					ReasoningMode:   lm.ReasoningMode,
-					ReasoningSource: lm.ReasoningSource,
-					Disabled:        lm.Disabled,
+					ID:                  mid,
+					Name:                lm.Name,
+					ContextWindow:       lm.ContextWindow,
+					MaxOutputTokens:     lm.MaxOutputTokens,
+					SupportsVision:      lm.SupportsVision,
+					SupportsImageOutput: lm.SupportsImageOutput,
+					ImageGeneration:     lm.ImageGeneration,
+					SupportsTools:       lm.SupportsTools,
+					ReasoningLevels:     lm.ReasoningLevels,
+					ReasoningMode:       lm.ReasoningMode,
+					ReasoningSource:     lm.ReasoningSource,
+					Disabled:            lm.Disabled,
 				})
 			}
 		}
@@ -328,16 +338,18 @@ func marshalModelMap(models []ModelSpec) (json.RawMessage, error) {
 			return nil, err
 		}
 		value, err := json.Marshal(modelJSON{
-			Name:            m.Name,
-			ContextWindow:   m.ContextWindow,
-			MaxOutputTokens: m.MaxOutputTokens,
-			SupportsVision:  m.SupportsVision,
-			SupportsTools:   m.SupportsTools,
-			ReasoningLevels: m.ReasoningLevels,
-			ReasoningMode:   m.ReasoningMode,
-			ReasoningSource: m.ReasoningSource,
-			ReasoningMap:    m.ReasoningMap,
-			Enabled:         !m.Disabled,
+			Name:                m.Name,
+			ContextWindow:       m.ContextWindow,
+			MaxOutputTokens:     m.MaxOutputTokens,
+			SupportsVision:      m.SupportsVision,
+			SupportsImageOutput: m.SupportsImageOutput,
+			ImageGeneration:     m.ImageGeneration,
+			SupportsTools:       m.SupportsTools,
+			ReasoningLevels:     m.ReasoningLevels,
+			ReasoningMode:       m.ReasoningMode,
+			ReasoningSource:     m.ReasoningSource,
+			ReasoningMap:        m.ReasoningMap,
+			Enabled:             !m.Disabled,
 		})
 		if err != nil {
 			return nil, err
@@ -441,17 +453,19 @@ func unmarshalModelMap(raw []byte) ([]ModelSpec, error) {
 			return nil, fmt.Errorf("model %q: %w", id, err)
 		}
 		out = append(out, ModelSpec{
-			ID:              id,
-			Name:            in.Name,
-			ContextWindow:   in.ContextWindow,
-			MaxOutputTokens: in.MaxOutputTokens,
-			SupportsVision:  in.SupportsVision,
-			SupportsTools:   in.SupportsTools,
-			ReasoningLevels: in.ReasoningLevels,
-			ReasoningMode:   in.ReasoningMode,
-			ReasoningSource: in.ReasoningSource,
-			ReasoningMap:    in.ReasoningMap,
-			Disabled:        in.Enabled != nil && !*in.Enabled,
+			ID:                  id,
+			Name:                in.Name,
+			ContextWindow:       in.ContextWindow,
+			MaxOutputTokens:     in.MaxOutputTokens,
+			SupportsVision:      in.SupportsVision,
+			SupportsImageOutput: in.SupportsImageOutput,
+			ImageGeneration:     in.ImageGeneration,
+			SupportsTools:       in.SupportsTools,
+			ReasoningLevels:     in.ReasoningLevels,
+			ReasoningMode:       in.ReasoningMode,
+			ReasoningSource:     in.ReasoningSource,
+			ReasoningMap:        in.ReasoningMap,
+			Disabled:            in.Enabled != nil && !*in.Enabled,
 		})
 	}
 	if _, err := dec.Token(); err != nil { // 收尾的 '}'

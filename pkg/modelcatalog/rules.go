@@ -31,6 +31,65 @@ type familyRule struct {
 	why string
 }
 
+// imageOutputRules 是「模型能直接出图」的家族规则。
+//
+// 出处：models.dev v2 快照的 modalities.output 声明（2026-12-04 拉取）
+// 与 OpenRouter 图片生成文档（输出模态含 image 的模型才接受 modalities 参数）。
+// 只登记能同时走 chat completions 的型号；纯图片端点（如 DALL·E）不在此列，
+// 它们由独立图片 API 处理。
+var imageOutputRules = []*regexp.Regexp{
+	regexp.MustCompile(`(^|/)gpt-image-`),
+	regexp.MustCompile(`(^|/)imagen-`),
+	regexp.MustCompile(`(^|/)gemini-[^/]*-image`),
+	regexp.MustCompile(`(^|/)flux([._-]|$)`),
+	regexp.MustCompile(`(^|/)seedream`),
+	regexp.MustCompile(`(^|/)(qwen|glm|mai|kling)[^/]*image`),
+	regexp.MustCompile(`(^|/)cogview`),
+	regexp.MustCompile(`(^|/)recraft`),
+	regexp.MustCompile(`(^|/)lucid-(realism|origin)`),
+}
+
+// imageGenerationRules 是「纯图片生成模型」的家族规则：它们没有对话接口，
+// 只能通过独立端点 `POST {baseURL}/images/generations` 使用。
+//
+// 出处：OpenAI Images API 文档（gpt-image-1 / DALL·E 3 / DALL·E 2 仅提供
+// `/images/generations` 与 `/images/edits`，不提供 chat completions）。
+// 只登记确有独立图片端点的 OpenAI 家族；flux / cogview 等在不同中转上可能是
+// chat 出图，是否走独立端点由用户在模型编辑里手动勾选，不在此硬判。
+var imageGenerationRules = []*regexp.Regexp{
+	regexp.MustCompile(`(^|/)gpt-image-`),
+	regexp.MustCompile(`(^|/)chatgpt-image-`),
+	regexp.MustCompile(`(^|/)dall-e-`),
+}
+
+// ruleImageGeneration 判断模型 ID 是否命中纯图片生成家族规则。
+func ruleImageGeneration(modelID string) bool {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return false
+	}
+	for _, re := range imageGenerationRules {
+		if re.MatchString(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleImageOutput 判断模型 ID 是否命中出图家族规则。
+func ruleImageOutput(modelID string) bool {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return false
+	}
+	for _, re := range imageOutputRules {
+		if re.MatchString(id) {
+			return true
+		}
+	}
+	return false
+}
+
 // familyRules 家族规则表，顺序即优先级。
 var familyRules = []familyRule{
 	// ---- GLM / 智谱 ----

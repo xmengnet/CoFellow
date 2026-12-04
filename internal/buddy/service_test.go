@@ -839,6 +839,48 @@ func TestCreateBuddyPersistsAvatarAndModel(t *testing.T) {
 	}
 }
 
+// TestCreateBuddyWithUploadedAvatarImage 手机端只上传原图路径 + 裁剪框，
+// 桌面负责裁成 256×256 的 data URL 落进 Profile。
+func TestCreateBuddyWithUploadedAvatarImage(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	dir := filepath.Join(config.AppHome(), "attachments")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("attachments dir: %v", err)
+	}
+	path := filepath.Join(dir, "avatar.png")
+	if err := os.WriteFile(path, makeSplitPNG(t, 200, 100), 0o644); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+
+	profile, err := env.svc.Create(ctx, CreateInput{
+		DisplayName:     "自定义头像",
+		AvatarImagePath: path,
+		AvatarCrop:      &AvatarCrop{CenterX: 0.25, CenterY: 0.5, Radius: 0.4},
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !IsDataAvatar(profile.Avatar) {
+		t.Fatalf("avatar = %.40q, want image data URL", profile.Avatar)
+	}
+	if strings.HasPrefix(profile.Avatar, "data:image/png;base64,") == false {
+		t.Fatalf("avatar must be PNG, got %.40q", profile.Avatar)
+	}
+
+	// 附件目录之外的路径必须被拒绝，不能变成任意文件读取。
+	outside := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(outside, makeSplitPNG(t, 10, 10), 0o644); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	if _, err := env.svc.Create(ctx, CreateInput{
+		DisplayName:     "越界头像",
+		AvatarImagePath: outside,
+	}); err == nil {
+		t.Fatal("avatar image outside attachments must be rejected")
+	}
+}
+
 // TestBuddyMemoryIsolatedFromOtherProject 伙伴主会话的记忆桶按伙伴 workspace 隔离，
 // 与任意普通项目不同；这是「伙伴记忆不串味」的最终落点。
 func TestBuddyMemoryIsolatedFromOtherProject(t *testing.T) {

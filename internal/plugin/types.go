@@ -179,6 +179,8 @@ type MarketplaceEntry struct {
 	ComponentTypes []string           `json:"componentTypes,omitempty"`
 	Listing        *StoreListing      `json:"listing,omitempty"`
 	Dependencies   []string           `json:"dependencies,omitempty"`
+	// Tags 是商店关键词。解析时同时接受官方 ZCode 的 keywords 键
+	// （见 parseCatalogEntry）：云端市场两种都写，官方目录只写 keywords。
 	Tags           []string           `json:"tags,omitempty"`
 	PublisherType  string             `json:"publisherType,omitempty"` // "official" | "community"
 	Raw            json.RawMessage    `json:"-"`
