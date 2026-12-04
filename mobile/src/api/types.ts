@@ -29,6 +29,11 @@ export interface SessionMeta {
    */
   running?: boolean;
   awaitingInteraction?: boolean;
+  /**
+   * viewedAt 是桌面最近一次「真实查看」该会话的时刻（进程内信号，不落盘）。
+   * 手机端据此判断「PC 已经看过了」，抑制重复推送；旧桌面不返回时省略。
+   */
+  viewedAt?: string;
   providerId?: string;
   modelId?: string;
   reasoningLevel?: string;

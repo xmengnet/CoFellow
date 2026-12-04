@@ -48,10 +48,15 @@ func Open(path string) (*Service, error) {
 	return &Service{store: st, queue: newImportQueue()}, nil
 }
 
+// Close 关闭知识库服务。
+//
+// 先取消并等待运行中的导入任务：后台协程会持续写 SQLite，
+// 直接关库会让它拿到「database is closed」并丢掉任务终态。
 func (s *Service) Close() error {
 	if s == nil || s.store == nil {
 		return nil
 	}
+	s.waitRunning()
 	return s.store.Close()
 }
 
@@ -144,6 +149,12 @@ func (s *Service) importContent(ctx context.Context, kbID, title, itemType, sour
 			CreatedAt: now,
 		})
 	}
+	// 空文档（或只有空白）切不出任何分块：记为失败并保留条目，
+	// 让用户看到「为什么这条资料搜不到」，而不是一个永远 0% 的「就绪」。
+	if len(chunks) == 0 {
+		item.Status = StatusFailed
+		item.Error = "文档没有可索引的文字（可能只有空白或图片）"
+	}
 
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -160,14 +171,19 @@ func (s *Service) importContent(ctx context.Context, kbID, title, itemType, sour
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit import text: %w", err)
 	}
+	// 空文档没有分块可嵌入：直接返回失败条目，不调用嵌入服务。
+	if len(chunks) == 0 {
+		return item, nil
+	}
 	// 向量索引在事务提交后单独写入：嵌入是外部网络调用，不能占着写事务。
 	// 失败不回滚条目——BM25 仍然可检索，用户可在界面点「重建索引」补齐。
 	// 注意：这里不返回错误，否则调用方会把「导入成功但未建索引」误判为失败，
-	// 触发重复导入；索引进度由 EmbeddingState 暴露给界面。
+	// 触发重复导入；失败原因由 embedItem 落 embedding_error，界面据此展示。
 	if err := s.embedItem(ctx, base, item.ID, chunks, false); err != nil {
-		// 嵌入失败不回滚条目：BM25 仍可检索。进度停在当前比例，界面据此
-		// 显示「嵌入中断」并提供重建；Error 只回填内存值，不落盘污染条目。
+		// 嵌入失败不回滚条目：BM25 仍可检索。进度与失败原因都已在
+		// embedItem 里落盘，这里只把内存值回填给调用方。
 		item.Progress = itemProgressFromStore(ctx, s, item.ID)
+		item.EmbeddingError = err.Error()
 		return item, nil
 	}
 	item.Progress = 100
@@ -224,9 +240,22 @@ func (s *Service) Search(ctx context.Context, query string, opts SearchOptions) 
 
 // thresholdFor 取本轮检索的阈值。多库检索时取最大值：
 // 阈值是「低于它就不展示」的下限，取最大才是保守选择（不会放宽任何一个库）。
+//
+// baseIDs 为空表示「检索全部库」：此时同样取所有库的最大阈值，
+// 否则「不指定库」会静默绕过用户配置的过滤条件。
 func (s *Service) thresholdFor(ctx context.Context, baseIDs []string) float64 {
 	if len(baseIDs) == 0 {
-		return 0
+		bases, err := s.store.listBases(ctx)
+		if err != nil {
+			return 0
+		}
+		var threshold float64
+		for _, base := range bases {
+			if base.Threshold > threshold {
+				threshold = base.Threshold
+			}
+		}
+		return threshold
 	}
 	var threshold float64
 	for _, id := range baseIDs {
@@ -478,12 +507,15 @@ type BaseStats struct {
 
 // Stats 返回各知识库的条目统计。返回 map 而不是切片：调用方按 ID 查，
 // 一次查询比逐库 COUNT 省 N 次往返。
+//
+// 口径：embedding_error 非空的条目算「失败」而不是「索引中」——
+// 它已经不会再推进，留在「索引中」会让列表页永远显示一个转圈的徽标。
 func (s *Service) Stats(ctx context.Context) (map[string]BaseStats, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT kb_id, COUNT(*),
-       SUM(CASE WHEN status = 'ready' AND progress = 100 THEN 1 ELSE 0 END),
-       SUM(CASE WHEN status = 'ready' AND progress < 100 THEN 1 ELSE 0 END),
-       SUM(CASE WHEN status != 'ready' THEN 1 ELSE 0 END)
+       SUM(CASE WHEN status = 'ready' AND progress = 100 AND embedding_error = '' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status = 'ready' AND progress < 100 AND embedding_error = '' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN status != 'ready' OR embedding_error != '' THEN 1 ELSE 0 END)
 FROM knowledge_items GROUP BY kb_id`)
 	if err != nil {
 		return nil, fmt.Errorf("knowledge stats: %w", err)

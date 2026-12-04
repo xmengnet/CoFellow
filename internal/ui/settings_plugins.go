@@ -93,13 +93,18 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 		return
 	}
 	d := &app.SettingsDraft
+	tabs := []string{"搜索来源", "网页抓取"}
+	tab := state.SearchModalTab
+	if tab < 0 || tab >= len(tabs) {
+		tab = 0
+	}
 
 	appModal(c, &state.SearchModalOpen, 820, func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					display.Text(c, "CoFellow 联网搜索", display.TextProps{FontSize: FontTitle, Strong: true})
-					display.Text(c, "配置 WebSearch 工具与搜索来源；修改即时保存，下一轮请求生效。",
+					display.Text(c, "配置 WebSearch 搜索来源与 web_fetch 网页抓取；修改即时保存，下一轮请求生效。",
 						display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				})
 				closeBtn := iconButton(c, lucide.X(), iconButtonProps{
@@ -110,8 +115,22 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 				}
 			})
 
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+				action.Segmented(c, &tab, tabs, action.SegmentedProps{Size: theme.Middle})
+				display.Text(c, "搜索与抓取分别配置，互不影响", display.TextProps{
+					FontSize: FontCaption, Type: display.TextSecondary,
+				})
+			})
+			if tab != state.SearchModalTab {
+				state.SearchModalTab = tab
+			}
+
 			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 				ui.Column(c).FillWidth().Gap(12).Children(func() {
+					if tab == 1 {
+						app.renderWebFetchSettingsCard(c, tk, d)
+						return
+					}
 					app.renderWebSearchProviderList(c, tk, d)
 					app.renderWebSearchBehaviorCard(c, tk, d)
 				})

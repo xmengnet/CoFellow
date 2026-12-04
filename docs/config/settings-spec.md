@@ -846,8 +846,28 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
    理由：窄面板里右对齐定宽控件会把长 URL 挤成一串省略号。
 5. **模型目录是卡片列表**：每个模型一行卡片（`BgElevated` + 1px `BorderSecondary` +
    8 圆角 + 8px 内距），行内从左到右：开关（32px）→ ID（等宽 13px 可截断）→
-   元标签（上下文 / 输出 / 视觉 / 思考）→ **测试闪电** → 操作（编辑铅笔、删除垃圾桶）。
+   能力图标（见下）→ **测试闪电** → 操作（编辑铅笔、删除垃圾桶）。
    测试按钮的颜色随状态变化（未测灰 / 测中主色 / 成功绿 / 失败红），见 §1.8。
+
+   **能力用图标不用文字标签**（对齐 Cherry Studio / LobeHub 的模型列表）：
+   一行要同时表达上下文、输出、视觉、出图、思考、工具等多项能力，文字标签会把
+   模型 ID 挤成省略号。图标 14px、20×20 命中区，悬停出 tooltip 给完整说明；
+   颜色取主题色板（`Green` 视觉 / `Blue` 出图 / `Purple` 思考 / `Orange` 工具），
+   中性能力（容量、嵌入、无工具）用 `TextTertiary`：
+
+   | 能力 | 图标 | tooltip |
+   | --- | --- | --- |
+   | 上下文 / 输出 | `Gauge` | `上下文 1M · 输出 232K` |
+   | 视觉输入 | `Eye` | `支持视觉输入` |
+   | 回复内出图 | `Image` | `回复中可生成图片` |
+   | 纯图片模型 | `ImagePlus` | `纯图片模型（独立图片端点）` |
+   | 思考能力 | `Brain` | `思考档位：low / medium / high（来源：供应商声明）` |
+   | 工具调用 | `Wrench` / `WrenchOff` | `支持工具调用` / `不支持工具调用` |
+   | 嵌入模型 | `Database` | `嵌入模型（供知识库向量化）` |
+
+   悬停反馈落在**整张卡片**上（`FillTertiary`），选中态用主色描边 + 前置勾选；
+   模型 ID 不再单独用 `action.Text` 按钮——它的 hover 底色只覆盖 ID 一段，
+   在整行卡片里看起来像一条内嵌的浅色条。
 6. **添加供应商是整页二级视图**，与详情共用同一区域；顶部有「← 返回」，下面是
    两列卡片栅格（每卡 64px 高：logo 32 + 名称 + 协议标签 + 模型摘要），
    卡片文字允许两行截断，不允许溢出卡片。
@@ -878,7 +898,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 页面说明 | 12px 次要色 |
 | 分组/字段标题 | 12px 次要色粗体 |
 | 供应商名称 / 模型 ID | 13px 常规（ID 用等宽） |
-| 元标签 | 11px，`Row` + 2px 圆角 + `FillTertiary` 底 |
+| 能力图标 | 14px 图标，20×20 命中区，悬停 `FillTertiary` 底 |
 | 导航条目 | 高 32、内距 0/8、圆角 6 |
 | 字段行距 | 12px；卡片行距 6px；分区之间 16px |
 
@@ -951,6 +971,7 @@ Agent 能力：个性化 / 记忆 / 子智能体 / 插件 / MCP 服务器 / 技�
 | 自定义技能 | 只读；可复制路径，不提供启停或删除 | 当前没有持久化的技能启停模型，也没有安全的宿主删除契约 |
 | 插件 | 用户级可启停/卸载（内置只能停用）；项目级只覆盖启停 | `enabled_plugins.json` + `installed_plugins.json` + `workspace_plugin_overrides.json` |
 | WebSearch | 可启停（总开关在 MCP 服务器页的「联网搜索来源」头部）且可配置来源 | 唯一已落盘的工具级偏好：`config.WebSearch` |
+| WebFetch | 可切换抓取模式并逐项启停第三方来源 | `config.WebFetch`；凭证复用 `config.WebSearch` 同 ID 来源 |
 | 工具加载（按需/全量） | 可切换，即时生效 | `config.Behavior.ToolLoading`（见 [tool-search-spec.md](../kernel/tool-search-spec.md)） |
 
 禁止用包级 `map[string]bool` 假装技能或工具开关：它既不持久化，也不影响
@@ -1044,6 +1065,27 @@ search1api → jina → firecrawl → kagi → anspire`。`tavily` 及其后与 
 Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtime.SetWebSearchConfig`
 热更新，下一次工具调用立即生效。
 
+### 12.7.1 WebFetch 抓取来源链
+
+`config.WebFetch` 与 `config.WebSearch` 是两个独立配置段，关闭 WebSearch 不影响
+`web_fetch`。抓取模式：
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | 先直连抓取；失败后按 `providers` 顺序回退到第三方 |
+| `direct` | 只直连，不向第三方发送 URL |
+| `provider` | 跳过直连，直接调用第三方抓取来源 |
+
+第三方来源默认顺序 `deepseek → tavily`：
+
+- `deepseek` 调用官方 `POST https://api.deepseek.com/v1/tools/fetch`，默认关闭；
+- `tavily` 调用官方 `POST https://api.tavily.com/extract`，默认开启以保持旧版兜底；
+- 两者都复用「联网搜索来源」中同 ID 来源的 API Key；Tavily 的
+  `tavilyExtractDepth` 只作用于抓取；
+- 设置页「CoFellow 联网搜索」弹窗用「搜索来源 / 网页抓取」双页签隔离两套配置；
+  「网页抓取」页负责模式、开关与顺序，Key 仍在搜索来源行填写；
+- 保存后通过 `Runtime.SetWebFetchConfig` 热更新，下一次工具调用立即生效。
+
 ### 12.8 MCP 传输与请求头
 
 - 用户自建 MCP 支持 `stdio`、Streamable HTTP（`http`）与 legacy SSE（`sse`）；
@@ -1105,7 +1147,7 @@ Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtim
 | 第二级 | 「运行时意图」哈希是否变化 | 只改了外观/快捷键等无关字段时不触发回调 |
 
 「运行时意图」只取用户可写的源字段：`selection`、`permission`、`memory`、
-`plugins`、`budget`、`webSearch`、`provider`（按 id 命名的对象，含 `baseUrl` /
+`plugins`、`budget`、`webSearch`、`webFetch`、`provider`（按 id 命名的对象，含 `baseUrl` /
 `apiKey` / `protocol` / `enabled` / 模型清单）。**刻意不含 `cfg.Model`**：它是
 `ResolveSelection` 的派生字段，写盘前后形态可能不同（`EnsureProviders` 会补
 `MaxOutputTokens` / `ReasoningLevels`），算进去会让每次自写盘都误判成外部修改。
@@ -1129,6 +1171,7 @@ Fail-Open，不抛出致命错误中断轮次。设置页保存后通过 `Runtim
 | `permission.mode` | `Permission.SetMode` |
 | `memory.enabled` | `SetMemoryEnabled` |
 | `webSearch` | `SetWebSearchConfig` |
+| `webFetch` | `SetWebFetchConfig` |
 
 `ApplyConfig` 先按 `selection` 重新 `ResolveSelection`：外部工具通常只改
 `providers` 与 `selection`，不碰 `model` 段，直接用 `next.Model` 会拿旧连接参数建客户端。

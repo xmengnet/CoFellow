@@ -58,13 +58,18 @@ func newEventHub() *eventHub {
 //
 // 正文增量与工具事件是高频的，全局广播它们既浪费带宽，也超出通知语义。
 //
-// settled（permission/question/plan.approval）**不是**关注事件：它表示
-// 「这张卡已经不用管了」，跨会话广播它只会让前端为一条过期事实多做一次
-// 无效提醒/刷新。撤卡靠会话级订阅（重放环里 asked → settled 抵消）。
+// settled（permission/question/plan.approval）也进关注流：它表示「这张卡
+// 已经不用管了」。会话级订阅靠重放环里 asked → settled 抵消来撤卡，但手机端
+// 只订阅跨会话关注流（不订阅每个会话的会话级流），PC 上答复审批后手机收不到
+// settled，等待通知会一直挂着。广播 settled 让手机能精确撤销对应提醒。
+// 它不会触发新的通知（Web/手机的通知决策对 settled 返回静默），只用于撤销。
 func isNotable(kind types.EventKind) bool {
 	switch kind {
 	case types.EventTurnFinished, types.EventPermissionAsked,
-		types.EventQuestionAsked, types.EventPlanApprovalAsked:
+		types.EventQuestionAsked, types.EventPlanApprovalAsked,
+		types.EventPermissionSettled, types.EventQuestionSettled,
+		types.EventPlanApprovalSettled,
+		types.EventSessionViewed:
 		return true
 	}
 	return false

@@ -13,6 +13,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"zcode-go/internal/knowledge"
+
 	"zcode-go/internal/ui/components"
 )
 
@@ -196,6 +198,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderSideChatView(c, activeTab)
 	case SidePaneTabTrace:
 		app.renderTraceView(c, activeTab)
+	case SidePaneTabKnowledgeChunks:
+		app.renderKnowledgeChunksView(c, activeTab)
 	default:
 		app.renderSidePaneEmptyState(c)
 	}
@@ -803,4 +807,77 @@ func terminalStatusLabel(status string) string {
 	default:
 		return status
 	}
+}
+
+// renderKnowledgeChunksView 知识库条目的分块列表。
+//
+// 每块一张卡片：序号徽标 + token 数 + 正文。与 Cherry Studio 的分块视图一致，
+// 用户能逐块核对切分质量（是否从半句开始、是否把表格切断），
+// 也能单独复制某一块去调参。
+func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
+	tk := theme.TokensOf(c)
+	data, ok := tab.Data.(*KnowledgeChunksTabData)
+	if !ok || data == nil {
+		display.Text(c, "暂无分块数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		return
+	}
+
+	ui.Column(c).Fill().Children(func() {
+		// 顶栏：条目名 + 分块数
+		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+			display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+			display.Text(c, data.ItemTitle, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			ui.Spacer(c)
+			display.Tag(c, fmt.Sprintf("%d 块", len(data.Chunks)), display.TagProps{
+				Size: theme.Small, Color: display.TagProcessing,
+			})
+		})
+
+		if len(data.Chunks) == 0 {
+			display.Empty(c, display.EmptyProps{
+				Icon:        lucide.Layers(),
+				Title:       "没有分块",
+				Description: "该条目没有可索引的文字，或分块尚未生成。",
+			})
+			return
+		}
+
+		scroll := ui.Scroll(c).Vertical().Fill()
+		scroll.Children(func() {
+			ui.Column(c).FillWidth().Padding(12, 12, 24, 12).Gap(8).Children(func() {
+				for _, chunk := range data.Chunks {
+					app.renderKnowledgeChunkCard(c, tk, chunk)
+				}
+			})
+		})
+	})
+}
+
+// renderKnowledgeChunkCard 单个分块卡片：序号 + token 数 + 正文。
+func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, chunk knowledge.Chunk) {
+	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined})
+	card.Children(func() {
+		ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				// 序号徽标：与召回测试的排名方块同一视觉语言。
+				ui.Box(c).Size(20, 20).Radius(6).Shrink(0).
+					Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Text(c, fmt.Sprintf("%d", chunk.Index+1), display.TextProps{
+						FontSize: FontCaption, Strong: true,
+					})
+				})
+				display.Text(c, fmt.Sprintf("%d tokens", knowledge.EstimateTokens(chunk.Text)), display.TextProps{
+					FontSize: FontCaption, Type: display.TextSecondary,
+				})
+				ui.Spacer(c)
+				display.Text(c, fmt.Sprintf("字节 %d–%d", chunk.CharStart, chunk.CharEnd), display.TextProps{
+					FontSize: FontCaption, Type: display.TextSecondary,
+				})
+			})
+			display.Text(c, chunk.Text, display.TextProps{
+				FontSize: FontSmall, Type: display.TextSecondary,
+			})
+		})
+	})
 }

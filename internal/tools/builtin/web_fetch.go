@@ -19,8 +19,10 @@ const (
 	defaultMaxFetchBytes         = 2 * 1024 * 1024 // 2MB
 	maxAllowedFetchBytes         = 5 * 1024 * 1024 // 5MB
 	defaultFetchTimeout          = 15 * time.Second
+	defaultRemoteFetchTimeout    = 60 * time.Second
 	defaultUserAgent             = "Mozilla/5.0 (compatible; ZCode-WebFetch/1.0; +https://github.com/egoist/mygo)"
 	defaultTavilyExtractEndpoint = "https://api.tavily.com/extract"
+	defaultDeepSeekFetchEndpoint = "https://api.deepseek.com/v1/tools/fetch"
 )
 
 // WebFetchInput 输入参数
@@ -41,12 +43,16 @@ type WebFetchTool struct {
 	allowPrivateForTest bool // 仅在单元测试环境下允许本地 mock server
 	// directHTTPClient 仅单测注入：替换直连抓取客户端；为空走 buildSafeClient。
 	directHTTPClient *http.Client
-	// WebSearchConfigProvider 可选：读取 Tavily Key 与 extract_depth，用于直连失败时兜底。
+	// WebSearchConfigProvider 可选：读取同 ID 搜索来源的 API Key 与 Tavily 深度。
 	WebSearchConfigProvider func() config.WebSearchConfig
-	// HTTPClient 可选：自定义 Tavily Extract 请求客户端（单测注入）。
+	// WebFetchConfigProvider 可选：读取网页抓取来源模式与回退链。
+	WebFetchConfigProvider func() config.WebFetchConfig
+	// HTTPClient 可选：自定义第三方抓取请求客户端（单测注入）。
 	HTTPClient *http.Client
 	// tavilyExtractEndpoint 单元测试覆盖 Tavily Extract 地址；生产为空走官方端点。
 	tavilyExtractEndpoint string
+	// deepSeekFetchEndpoint 单元测试覆盖 DeepSeek Fetch 地址；生产为空走官方端点。
+	deepSeekFetchEndpoint string
 }
 
 // NewWebFetchTool 创建 WebFetchTool 实例
@@ -63,7 +69,7 @@ func (t *WebFetchTool) Metadata() tools.ToolMetadata {
 		Category:       "网络检索",
 		DisplayTitle:   "web_fetch",
 		Icon:           "globe",
-		Description:    "获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本；超长正文按 offset_chars 分页续读，内置防 SSRF 与 15 分钟缓存。",
+		Description:    "获取指定 URL 网页内容，提取正文并转换为结构化 Markdown 文本；默认直连抓取，失败时可按设置回退到 DeepSeek Fetch / Tavily Extract；超长正文按 offset_chars 分页续读，内置防 SSRF 与 15 分钟缓存。",
 		ReadOnly:       true,
 		Destructive:    false,
 		ConcurrentSafe: true,
@@ -133,7 +139,54 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 		maxBytes = min(input.MaxBytes, maxAllowedFetchBytes)
 	}
 
-	// 4. 发起安全 HTTP 请求
+	// 4. 按配置选择抓取路径。auto 保持旧行为：直连优先，失败后回退到
+	//    已启用的第三方来源；provider 模式直接跳过直连。
+	fetchCfg := t.webFetchConfig()
+	source := fetchCfg.Source
+	if source == "" {
+		source = config.WebFetchSourceAuto
+	}
+	directAttempted := source != config.WebFetchSourceProvider
+	var directErr error
+	if directAttempted {
+		out, err := t.fetchDirect(ctx, targetURL, input, maxBytes)
+		if err == nil {
+			return out, nil
+		}
+		directErr = err
+		if source == config.WebFetchSourceDirect {
+			return "", err
+		}
+	} else {
+		directErr = fmt.Errorf("web_fetch 直连已关闭（source=provider）")
+	}
+
+	return t.fetchWithProviders(ctx, targetURL, input, directErr, directAttempted, fetchCfg)
+}
+
+// webFetchConfig 读取并归一化抓取配置。未注入 provider 时使用默认值，
+// 保持旧行为（直连优先 + Tavily Extract 兜底）。
+func (t *WebFetchTool) webFetchConfig() config.WebFetchConfig {
+	cfg := config.DefaultWebFetchConfig()
+	if t.WebFetchConfigProvider != nil {
+		cfg = t.WebFetchConfigProvider()
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// webSearchConfig 读取搜索配置，仅用于复用同 ID 来源的 API Key 与 Tavily 深度。
+func (t *WebFetchTool) webSearchConfig() config.WebSearchConfig {
+	cfg := config.DefaultWebSearchConfig()
+	if t.WebSearchConfigProvider != nil {
+		cfg = t.WebSearchConfigProvider()
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// fetchDirect 执行内置直连抓取：安全 HTTP 请求 + HTML/文本转 Markdown。
+func (t *WebFetchTool) fetchDirect(ctx context.Context, targetURL string, input WebFetchInput, maxBytes int) (string, error) {
 	client := t.buildSafeClient()
 	if t.directHTTPClient != nil {
 		client = t.directHTTPClient
@@ -151,13 +204,12 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return t.extractWithTavily(ctx, targetURL, input, err)
+		return "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return t.extractWithTavily(ctx, targetURL, input,
-			fmt.Errorf("HTTP %d %s for URL %q", resp.StatusCode, http.StatusText(resp.StatusCode), targetURL))
+		return "", fmt.Errorf("HTTP %d %s for URL %q", resp.StatusCode, http.StatusText(resp.StatusCode), targetURL)
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -166,7 +218,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 	limitedReader := io.LimitReader(resp.Body, int64(maxBytes+1))
 	body, err := io.ReadAll(limitedReader)
 	if err != nil {
-		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("failed to read response body: %w", err))
+		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	if len(body) > maxBytes {
@@ -176,10 +228,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawInput json.RawMessage) (s
 	// 5. 提取内容转换为 Markdown
 	extracted, err := ExtractContent(body, contentType)
 	if err != nil {
-		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("failed to extract content: %w", err))
+		return "", fmt.Errorf("failed to extract content: %w", err)
 	}
 	if strings.TrimSpace(extracted) == "" {
-		return t.extractWithTavily(ctx, targetURL, input, fmt.Errorf("页面正文为空，未提取到可读内容"))
+		return "", fmt.Errorf("页面正文为空，未提取到可读内容")
 	}
 
 	// 6. 缓存保存全文而非窗口：同一 URL 的续读请求（offset_chars）才不会重复抓取，
@@ -230,45 +282,156 @@ func (t *WebFetchTool) renderContent(finalURL string, status int, contentType, f
 	return out.String()
 }
 
-// extractWithTavily 在直连抓取失败时改用 Tavily Extract 兜底。
+// fetchWithProviders 按配置顺序调用第三方抓取来源。
 //
-// 触发条件：HTTP 错误、TLS/DNS/代理失败、正文为空。未配置 Tavily Key 时不发请求，
-// 直接把直连错误返回给模型，避免把根因伪装成“Tavily 不可用”。
-func (t *WebFetchTool) extractWithTavily(ctx context.Context, targetURL string, input WebFetchInput, directErr error) (string, error) {
-	cfg := config.DefaultWebSearchConfig()
-	if t.WebSearchConfigProvider != nil {
-		cfg = t.WebSearchConfigProvider()
-	}
-	cfg.Normalize()
+// 只有启用且能取到 API Key 的来源才会发请求。auto 模式下所有来源都不可用时
+// 返回直连错误，不把根因伪装成第三方不可用；provider 模式下则明确提示缺少
+// 来源或 Key，便于用户去设置页补齐。
+func (t *WebFetchTool) fetchWithProviders(
+	ctx context.Context,
+	targetURL string,
+	input WebFetchInput,
+	directErr error,
+	directAttempted bool,
+	cfg config.WebFetchConfig,
+) (string, error) {
+	searchCfg := t.webSearchConfig()
+	enabledCount := 0
+	keyedCount := 0
+	var lastErr error
 
-	tavily := findProvider(cfg.Providers, config.WebSearchProviderTavily)
-	apiKey := providerAPIKey(tavily, "TAVILY_API_KEY")
-	if strings.TrimSpace(apiKey) == "" {
+	for _, provider := range cfg.Providers {
+		if !provider.Enabled {
+			continue
+		}
+		enabledCount++
+		apiKey := webFetchProviderAPIKey(provider.ID, searchCfg)
+		if strings.TrimSpace(apiKey) == "" {
+			continue
+		}
+		keyedCount++
+
+		content, finalURL, err := t.fetchWithProvider(ctx, provider.ID, targetURL, apiKey, searchCfg)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(content) == "" {
+			lastErr = fmt.Errorf("%s 未返回正文", webFetchProviderDisplayName(provider.ID))
+			continue
+		}
+
+		contentType := webFetchProviderContentType(provider.ID, directAttempted)
+		t.cache.Put(targetURL, CachedWebFetchResult{
+			FinalURL:    finalURL,
+			Status:      http.StatusOK,
+			ContentType: contentType,
+			Content:     content,
+			CachedAt:    time.Now(),
+		})
+		return t.renderContent(finalURL, http.StatusOK, contentType, content, input), nil
+	}
+
+	if lastErr != nil {
+		if directErr != nil {
+			return "", fmt.Errorf("%w（%s）", directErr, lastErr.Error())
+		}
+		return "", lastErr
+	}
+	if keyedCount == 0 {
+		if directAttempted {
+			// 保持旧行为：没有可用第三方 Key 时，最终错误就是直连根因，
+			// 不额外提某个具体服务名。
+			return "", directErr
+		}
+		if enabledCount == 0 {
+			return "", fmt.Errorf("web_fetch: 当前配置为仅第三方抓取，但没有启用任何来源；请启用 DeepSeek 或 Tavily")
+		}
+		return "", fmt.Errorf("web_fetch: 已启用的抓取来源缺少 API Key；请在上方联网搜索来源中填写对应 Key")
+	}
+	if directErr != nil {
 		return "", directErr
 	}
+	return "", fmt.Errorf("web_fetch: 抓取来源未返回正文")
+}
 
-	depth := resolveTavilyDepth(cfg.TavilyExtractDepth)
-	payload, err := json.Marshal(map[string]any{
-		"urls":           targetURL,
-		"extract_depth":  depth,
-		"include_images": false,
-	})
+func webFetchProviderAPIKey(id string, cfg config.WebSearchConfig) string {
+	switch id {
+	case config.WebFetchProviderDeepSeek:
+		return providerAPIKey(findProvider(cfg.Providers, config.WebSearchProviderDeepSeek), "DEEPSEEK_API_KEY")
+	case config.WebFetchProviderTavily:
+		return providerAPIKey(findProvider(cfg.Providers, config.WebSearchProviderTavily), "TAVILY_API_KEY")
+	default:
+		return ""
+	}
+}
+
+func webFetchProviderDisplayName(id string) string {
+	switch id {
+	case config.WebFetchProviderDeepSeek:
+		return "DeepSeek Fetch"
+	case config.WebFetchProviderTavily:
+		return "Tavily Extract"
+	default:
+		return id
+	}
+}
+
+func webFetchProviderContentType(id string, fallback bool) string {
+	switch id {
+	case config.WebFetchProviderDeepSeek:
+		if fallback {
+			return "text/markdown (DeepSeek Fetch fallback)"
+		}
+		return "text/markdown (DeepSeek Fetch)"
+	case config.WebFetchProviderTavily:
+		if fallback {
+			return "text/markdown (Tavily Extract fallback)"
+		}
+		return "text/markdown (Tavily Extract)"
+	default:
+		return "text/markdown"
+	}
+}
+
+func (t *WebFetchTool) fetchWithProvider(
+	ctx context.Context,
+	id string,
+	targetURL string,
+	apiKey string,
+	searchCfg config.WebSearchConfig,
+) (string, string, error) {
+	switch id {
+	case config.WebFetchProviderDeepSeek:
+		return t.fetchDeepSeek(ctx, targetURL, apiKey)
+	case config.WebFetchProviderTavily:
+		return t.fetchTavily(ctx, targetURL, apiKey, searchCfg)
+	default:
+		return "", "", fmt.Errorf("unsupported web_fetch provider %q", id)
+	}
+}
+
+// fetchDeepSeek 调用 DeepSeek 官方网页抓取接口 POST /v1/tools/fetch。
+// 请求体只有 url，响应返回 title 与 Markdown content。
+func (t *WebFetchTool) fetchDeepSeek(ctx context.Context, targetURL, apiKey string) (string, string, error) {
+	payload, err := json.Marshal(map[string]any{"url": targetURL})
 	if err != nil {
-		return "", directErr
+		return "", "", err
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, defaultRemoteFetchTimeout)
 	defer cancel()
-	endpoint := t.tavilyExtractEndpoint
-	if strings.TrimSpace(endpoint) == "" {
-		endpoint = defaultTavilyExtractEndpoint
+	endpoint := strings.TrimSpace(t.deepSeekFetchEndpoint)
+	if endpoint == "" {
+		endpoint = defaultDeepSeekFetchEndpoint
 	}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return "", directErr
+		return "", "", fmt.Errorf("DeepSeek Fetch 请求构造失败: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", config.UserAgent())
 
 	client := t.HTTPClient
@@ -277,16 +440,81 @@ func (t *WebFetchTool) extractWithTavily(ctx context.Context, targetURL string, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w（Tavily Extract 兜底失败: %v）", directErr, err)
+		return "", "", fmt.Errorf("DeepSeek Fetch 请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxAllowedFetchBytes)))
 	if err != nil {
-		return "", fmt.Errorf("%w（Tavily Extract 读取响应失败: %v）", directErr, err)
+		return "", "", fmt.Errorf("DeepSeek Fetch 读取响应失败: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("%w（Tavily Extract HTTP %d: %s）", directErr, resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", "", fmt.Errorf("DeepSeek Fetch HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", fmt.Errorf("DeepSeek Fetch 响应解析失败: %w", err)
+	}
+	content := strings.TrimSpace(parsed.Content)
+	if content == "" {
+		return "", "", fmt.Errorf("DeepSeek Fetch 未返回正文")
+	}
+	return content, targetURL, nil
+}
+
+// fetchTavily 调用 Tavily Extract。API Key 与抓取深度复用 WebSearch 中
+// Tavily 来源的配置，避免设置页出现第二份凭证。
+func (t *WebFetchTool) fetchTavily(
+	ctx context.Context,
+	targetURL string,
+	apiKey string,
+	searchCfg config.WebSearchConfig,
+) (string, string, error) {
+	depth := resolveTavilyDepth(searchCfg.TavilyExtractDepth)
+	payload, err := json.Marshal(map[string]any{
+		"urls":           targetURL,
+		"extract_depth":  depth,
+		"include_images": false,
+	})
+	if err != nil {
+		return "", "", err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, defaultRemoteFetchTimeout)
+	defer cancel()
+	endpoint := strings.TrimSpace(t.tavilyExtractEndpoint)
+	if endpoint == "" {
+		endpoint = defaultTavilyExtractEndpoint
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", "", fmt.Errorf("Tavily Extract 请求构造失败: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+
+	client := t.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("Tavily Extract 请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxAllowedFetchBytes)))
+	if err != nil {
+		return "", "", fmt.Errorf("Tavily Extract 读取响应失败: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("Tavily Extract HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var parsed struct {
@@ -296,34 +524,19 @@ func (t *WebFetchTool) extractWithTavily(ctx context.Context, targetURL string, 
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", fmt.Errorf("%w（Tavily Extract 响应解析失败: %v）", directErr, err)
+		return "", "", fmt.Errorf("Tavily Extract 响应解析失败: %w", err)
 	}
-	content := ""
 	finalURL := targetURL
 	for _, result := range parsed.Results {
 		if strings.TrimSpace(result.RawContent) == "" {
 			continue
 		}
-		content = strings.TrimSpace(result.RawContent)
 		if strings.TrimSpace(result.URL) != "" {
 			finalURL = result.URL
 		}
-		break
+		return strings.TrimSpace(result.RawContent), finalURL, nil
 	}
-	if content == "" {
-		return "", fmt.Errorf("%w（Tavily Extract 未返回正文）", directErr)
-	}
-
-	// 缓存全文，分页在渲染时应用，Tavily 兜底同样支持 offset_chars 续读。
-	t.cache.Put(targetURL, CachedWebFetchResult{
-		FinalURL:    finalURL,
-		Status:      resp.StatusCode,
-		ContentType: "text/markdown",
-		Content:     content,
-		CachedAt:    time.Now(),
-	})
-
-	return t.renderContent(finalURL, resp.StatusCode, "text/markdown (Tavily Extract fallback)", content, input), nil
+	return "", "", fmt.Errorf("Tavily Extract 未返回正文")
 }
 
 // findProvider 返回指定 ID 的来源配置；找不到时返回空配置（仍可通过环境变量取 Key）。

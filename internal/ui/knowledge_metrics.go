@@ -34,4 +34,9 @@ const (
 	knowledgeChipHeight float32 = 24
 	// knowledgeChipPaddingX 胶囊左右内边距。
 	knowledgeChipPaddingX float32 = 8
+
+	// knowledgeItemsPageSize 是资料表格每页行数。
+	// 一页 20 行在 800px 高的窗口里正好一屏多一点，翻页成本低；
+	// 同时把每帧构建的行节点数限制在 20 个以内。
+	knowledgeItemsPageSize = 20
 )

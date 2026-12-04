@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"container/heap"
 	"context"
 	"database/sql"
 	"encoding/binary"
@@ -15,7 +16,10 @@ type embeddingRow struct {
 	ItemID  string
 	KBID    string
 	ModelID string
-	Vec     []float32
+	// TextHash 是分块文本的哈希，用于跨条目/跨库复用同一段文本的向量。
+	// 它必须是文本哈希而不是向量哈希：后者每次嵌入都不同，去重永远不命中。
+	TextHash string
+	Vec      []float32
 }
 
 // chunkHitBase 是向量与 BM25 两路共用的正文/来源字段。
@@ -37,42 +41,88 @@ type embeddingStat struct {
 	Indexed int
 }
 
-// loadEmbeddings 读取指定知识库的全部向量；baseIDs 为空表示全部知识库。
-// 按 modelID 过滤：换模型后旧向量不参与检索（P1 约定「换模型必须重建」）。
-func (s *store) loadEmbeddings(ctx context.Context, baseIDs []string, modelID string) ([]embeddingRow, error) {
-	var q string
+// topVectorCandidates 流式扫描向量表，只保留分数最高的 limit 个候选。
+//
+// 不把全部向量读进内存：几万块 × 1536 维就是数百 MB，而检索只需要前 limit 个。
+// 内存占用从 O(N×D) 降到 O(K×D)，代价是每行解码一次（本来也要解码）。
+// 按 modelID 过滤：换模型后旧向量不参与检索（约定「换模型必须重建」）。
+func (s *store) topVectorCandidates(ctx context.Context, query []float32, baseIDs []string, modelID string, limit int) ([]scoredChunk, error) {
+	if limit <= 0 || len(query) == 0 || modelID == "" {
+		return nil, nil
+	}
+	q := `SELECT chunk_id, embedding FROM knowledge_embeddings WHERE model_id = ?`
 	args := []any{modelID}
 	if len(baseIDs) > 0 {
-		q = `SELECT chunk_id, item_id, kb_id, model_id, embedding FROM knowledge_embeddings
-WHERE model_id = ? AND kb_id IN (` + placeholders(len(baseIDs)) + `)`
+		q += ` AND kb_id IN (` + placeholders(len(baseIDs)) + `)`
 		for _, id := range baseIDs {
 			args = append(args, id)
 		}
-	} else {
-		q = `SELECT chunk_id, item_id, kb_id, model_id, embedding FROM knowledge_embeddings WHERE model_id = ?`
 	}
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("load embeddings: %w", err)
+		return nil, fmt.Errorf("scan embeddings: %w", err)
 	}
 	defer rows.Close()
 
-	var out []embeddingRow
+	h := &candidateHeap{}
+	heap.Init(h)
 	for rows.Next() {
-		var row embeddingRow
+		var chunkID string
 		var blob []byte
-		if err := rows.Scan(&row.ChunkID, &row.ItemID, &row.KBID, &row.ModelID, &blob); err != nil {
+		if err := rows.Scan(&chunkID, &blob); err != nil {
 			return nil, fmt.Errorf("scan embedding: %w", err)
 		}
 		vec, err := DecodeVector(blob)
 		if err != nil {
-			return nil, fmt.Errorf("decode embedding %s: %w", row.ChunkID, err)
+			// 单条坏向量不应让整次检索失败：跳过它，其余候选照常返回。
+			continue
 		}
-		row.Vec = vec
-		out = append(out, row)
+		score := CosineSimilarity(query, vec)
+		if score <= 0 {
+			continue
+		}
+		if h.Len() < limit {
+			heap.Push(h, scoredChunk{ChunkID: chunkID, Score: score})
+			continue
+		}
+		if score <= (*h)[0].Score {
+			continue
+		}
+		(*h)[0] = scoredChunk{ChunkID: chunkID, Score: score}
+		heap.Fix(h, 0)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]scoredChunk, h.Len())
+	copy(out, *h)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].ChunkID < out[j].ChunkID
+		}
+		return out[i].Score > out[j].Score
+	})
+	return out, nil
+}
+
+// candidateHeap 是「保留分数最高的 limit 个」的最小堆：
+// 堆顶是当前入选者里分数最低的那个，新候选只需与堆顶比较。
+type candidateHeap []scoredChunk
+
+func (h candidateHeap) Len() int           { return len(h) }
+func (h candidateHeap) Less(i, j int) bool { return h[i].Score < h[j].Score }
+func (h candidateHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+
+func (h *candidateHeap) Push(x any) { *h = append(*h, x.(scoredChunk)) }
+
+func (h *candidateHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
 }
 
 // loadChunkBases 批量读取分块正文与条目标题，供融合后补全结果。
@@ -130,11 +180,49 @@ ON CONFLICT(chunk_id) DO UPDATE SET
 			binary.LittleEndian.PutUint32(blob[i*4:], math.Float32bits(f))
 		}
 		if _, err := stmt.ExecContext(ctx, row.ChunkID, row.KBID, row.ItemID, row.ModelID,
-			len(row.Vec), textHash(string(blob)), blob); err != nil {
+			len(row.Vec), row.TextHash, blob); err != nil {
 			return fmt.Errorf("upsert embedding %s: %w", row.ChunkID, err)
 		}
 	}
 	return nil
+}
+
+// loadEmbeddingsByTextHash 按「模型 + 文本哈希」查已有向量，供导入去重复用。
+//
+// 不按 kb_id 过滤：同一模型下相同文本的向量必然相同，跨库复用是安全的，
+// 也是重复导入同一份资料时省下嵌入费用的关键。
+func (s *store) loadEmbeddingsByTextHash(ctx context.Context, modelID string, hashes []string) (map[string][]float32, error) {
+	out := make(map[string][]float32, len(hashes))
+	if len(hashes) == 0 || modelID == "" {
+		return out, nil
+	}
+	q := `SELECT text_hash, embedding FROM knowledge_embeddings
+WHERE model_id = ? AND text_hash IN (` + placeholders(len(hashes)) + `)`
+	args := make([]any, 0, len(hashes)+1)
+	args = append(args, modelID)
+	for _, h := range hashes {
+		args = append(args, h)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load embeddings by text hash: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var hash string
+		var blob []byte
+		if err := rows.Scan(&hash, &blob); err != nil {
+			return nil, fmt.Errorf("scan embedding by hash: %w", err)
+		}
+		vec, err := DecodeVector(blob)
+		if err != nil {
+			// 单条坏向量不应让整次导入失败：跳过它，让该文本重新嵌入。
+			continue
+		}
+		out[hash] = vec
+	}
+	return out, rows.Err()
 }
 
 // deleteEmbeddingsForItem 删除某条目的全部向量（删除或重建前调用）。
@@ -153,16 +241,34 @@ func (s *store) deleteEmbeddingsForBase(ctx context.Context, baseID string) erro
 	return nil
 }
 
-// embeddingStats 返回知识库的向量统计；没有任何向量时 ModelID 为空。
-func (s *store) embeddingStats(ctx context.Context, baseID string) (embeddingStat, error) {
-	row := s.db.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(model_id), ''), COALESCE(MAX(dims), 0), COUNT(*)
-FROM knowledge_embeddings WHERE kb_id = ?`, baseID)
+// embeddingStats 返回知识库的向量统计；modelID 非空时只统计该模型。
+// 没有任何向量时 ModelID 为空。
+func (s *store) embeddingStats(ctx context.Context, baseID, modelID string) (embeddingStat, error) {
+	q := `SELECT COALESCE(MAX(model_id), ''), COALESCE(MAX(dims), 0), COUNT(*)
+FROM knowledge_embeddings WHERE kb_id = ?`
+	args := []any{baseID}
+	if modelID != "" {
+		q += ` AND model_id = ?`
+		args = append(args, modelID)
+	}
+	row := s.db.QueryRowContext(ctx, q, args...)
 	var stat embeddingStat
 	if err := row.Scan(&stat.ModelID, &stat.Dims, &stat.Indexed); err != nil {
 		return stat, fmt.Errorf("embedding stats: %w", err)
 	}
 	return stat, nil
+}
+
+// countStaleEmbeddings 统计不属于当前模型的遗留向量数。
+// 换模型后这些向量不参与检索，界面需要把它们与「已索引」区分开。
+func (s *store) countStaleEmbeddings(ctx context.Context, baseID, modelID string) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM knowledge_embeddings WHERE kb_id = ? AND model_id != ?`,
+		baseID, modelID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count stale embeddings: %w", err)
+	}
+	return n, nil
 }
 
 // countChunks 统计知识库的分块总数（用于「已索引 / 总数」）。
@@ -200,31 +306,6 @@ FROM knowledge_chunks WHERE item_id = ? ORDER BY idx`, itemID)
 // updateItemEmbeddingState 记录条目向量索引状态（库级元数据用）。
 // 目前条目状态只有 ready/failed；向量失败不回滚条目，只把库级 embedding 状态置为未完成，
 // 用户可点「重建索引」补齐。
-
-// vectorCandidates 计算查询向量与候选向量的相似度，返回按分数降序的前 limit 个。
-func vectorCandidates(query []float32, rows []embeddingRow, limit int) []scoredChunk {
-	if limit <= 0 || len(rows) == 0 {
-		return nil
-	}
-	scored := make([]scoredChunk, 0, len(rows))
-	for _, row := range rows {
-		score := CosineSimilarity(query, row.Vec)
-		if score <= 0 {
-			continue
-		}
-		scored = append(scored, scoredChunk{ChunkID: row.ChunkID, Score: score})
-	}
-	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].Score == scored[j].Score {
-			return scored[i].ChunkID < scored[j].ChunkID
-		}
-		return scored[i].Score > scored[j].Score
-	})
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
-	return scored
-}
 
 // scoredChunk 是融合前的中间结果。
 type scoredChunk struct {

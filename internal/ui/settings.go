@@ -405,6 +405,8 @@ type SettingsDraft struct {
 	// 联网搜索能力设置（编辑副本）
 	WebSearch   config.WebSearchConfig
 	WebSearchUI WebSearchUIState
+	// 网页抓取能力设置（编辑副本）
+	WebFetch config.WebFetchConfig
 
 	// 工具执行钩子管理（Hooks 配置副本 + 界面瞬时状态）
 	HooksConfig  hooks.HooksConfig
@@ -481,6 +483,9 @@ type WebSearchUIState struct {
 	ExpandedProviderID string
 	// SearchModalOpen 是内置插件「CoFellow 联网搜索」配置弹窗的展开状态。
 	SearchModalOpen bool
+	// SearchModalTab 是弹窗的当前页签：0=搜索来源，1=网页抓取。
+	// 这是纯界面状态，不落盘；首次打开默认停在搜索来源。
+	SearchModalTab int
 }
 
 // HooksManagerState 是 Hooks 管理面板的临时 UI 状态。
@@ -596,6 +601,8 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 
 	webSearch := cfg.WebSearch
 	webSearch.Normalize()
+	webFetch := cfg.WebFetch
+	webFetch.Normalize()
 
 	maxRes := webSearch.MaxResults
 	if maxRes <= 0 {
@@ -641,6 +648,7 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		Shortcuts:             config.NormalizeShortcuts(cfg.Shortcuts),
 		MCPServers:            mcpServers,
 		WebSearch:             webSearch,
+		WebFetch:              webFetch,
 		WebSearchUI:           webSearchUI,
 		HooksConfig:           *hooksCfg,
 	}

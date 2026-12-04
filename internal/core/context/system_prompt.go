@@ -15,6 +15,14 @@ import (
 type SystemPromptSections struct {
 	Base          string
 	WorkspacePath string
+	// Platform 是运行平台（linux / darwin / windows）。为空时不写这一行。
+	// 由装配层注入：内核不做平台探测，避免把 IO/平台逻辑带进内核。
+	Platform string
+	// ShellName 是 Bash 工具实际执行用的 shell 显示名（Git Bash / PowerShell /
+	// cmd.exe / zsh…）；ShellRule 非空时作为方言警告写在该行括号里——用于
+	// 提示模型「命令不是按 POSIX 执行，别写 ls/cat」。两者都由装配层注入。
+	ShellName string
+	ShellRule string
 	// ProjectInstructions 是工作区 AGENTS.md 的正文；Path 用于在提示词里
 	// 标明来源（模型据此判断「这是项目规则，不是用户随口说的」）。
 	ProjectInstructions     string
@@ -43,6 +51,18 @@ func AssembleSystemPromptWithSections(in SystemPromptSections) types.ModelMessag
 
 	sb.WriteString("## Environment Context\n")
 	sb.WriteString("- Working Directory: " + strings.TrimSpace(in.WorkspacePath) + "\n")
+	if p := strings.TrimSpace(in.Platform); p != "" {
+		sb.WriteString("- Platform: " + p + "\n")
+	}
+	// Shell 行：有方言规则时按原版 ZCode 的格式写在括号里（模型据此改用
+	// dir/type/findstr，而不是 ls/cat/grep）。没有规则时只写名字。
+	if name := strings.TrimSpace(in.ShellName); name != "" {
+		line := "- Shell: " + name
+		if rule := strings.TrimSpace(in.ShellRule); rule != "" {
+			line += " (" + rule + ")"
+		}
+		sb.WriteString(line + "\n")
+	}
 	if !in.OmitCurrentDate {
 		date := strings.TrimSpace(in.CurrentDate)
 		if date == "" {

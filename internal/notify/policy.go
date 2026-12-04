@@ -130,7 +130,8 @@ func decideTerminal(ev types.TurnEvent, in Input) *Message {
 		// cancelled 与未知状态都不打扰：用户自己停的不该反过来打扰用户。
 		return nil
 	}
-	if in.Focused {
+	// 窗口在前台且人真的在场才静默；电脑放着没人（Idle）时照发。
+	if in.Focused && !in.Idle {
 		return nil
 	}
 
@@ -227,9 +228,10 @@ func decidePlanApproval(ev types.TurnEvent, in Input) *Message {
 	return &msg
 }
 
-// suppressedAsk 交互类是否该静默：应用有焦点且正是这个会话——卡片就在用户眼前。
+// suppressedAsk 交互类是否该静默：应用有焦点、人真的在场、且正是这个会话——
+// 卡片就在用户眼前。电脑放着没人（Idle）时不能静默，否则那一轮会一直空等。
 func suppressedAsk(in Input, sessionID string) bool {
-	return in.Focused && sessionID != "" && sessionID == in.ActiveSessionID
+	return in.Focused && !in.Idle && sessionID != "" && sessionID == in.ActiveSessionID
 }
 
 // AutomationFinished 上报一次定时/闲时任务的终态。
@@ -319,8 +321,9 @@ func ShouldMarkUnread(ev types.TurnEvent, in Input) bool {
 	default:
 		return false
 	}
-	// 用户正在看着这个会话且窗口在前台：产出已经看到了。
-	if in.Focused && in.ActiveSessionID == ev.SessionID {
+	// 用户正在看着这个会话、窗口在前台、且人真的在场：产出已经看到了。
+	// 电脑放着没人（Idle）时仍要标未读，否则用户回来会以为没有新产出。
+	if in.Focused && !in.Idle && in.ActiveSessionID == ev.SessionID {
 		return false
 	}
 	return true

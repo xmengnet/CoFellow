@@ -162,7 +162,9 @@ func (s *Service) rerankHits(ctx context.Context, query string, hits []Hit, thre
 	copy(reranked, hits)
 	for i := range reranked {
 		reranked[i].Score = scores[i]
-		reranked[i].Source = "rerank"
+		// 保留原 Source（bm25/vector/hybrid）：召回测试靠它判断
+		// 「同一问题为什么换了排序」，覆盖成 rerank 会让调参信息丢失。
+		reranked[i].Reranked = true
 	}
 	sort.SliceStable(reranked, func(i, j int) bool { return reranked[i].Score > reranked[j].Score })
 

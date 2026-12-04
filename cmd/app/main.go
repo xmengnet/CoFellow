@@ -144,6 +144,8 @@ func main() {
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
 	// 知识库服务与工具由同一个 Runtime 持有：页面读写与 Agent 检索看到同一份数据。
 	chatApp.Knowledge = rt.Knowledge
+	// 条目向量索引进度：回调在嵌入协程上跑，内部经 Dispatcher 切回 UI 线程。
+	chatApp.SubscribeKnowledgeProgress()
 	// 会话级知识库作用域：输入框启用哪些库，kb_search 等工具就只在这些库里查。
 	chatApp.OnKnowledgeScopeChanged = func() {
 		rt.SetKnowledgeScope(chatApp.KnowledgeScopeForSession)
@@ -394,6 +396,7 @@ func main() {
 		chatApp.ApplyExternalConfig(next)
 	})
 	chatApp.OnWebSearchConfigUpdated = rt.SetWebSearchConfig
+	chatApp.OnWebFetchConfigUpdated = rt.SetWebFetchConfig
 	// 个性化指令保存后重读 AGENTS.md，让之后新建会话立即使用新提示词；
 	// 已存在会话历史里的 system message 保持不变。
 	chatApp.OnUserInstructionsChanged = rt.ReloadUserInstructions

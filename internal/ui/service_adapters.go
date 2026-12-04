@@ -390,6 +390,20 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		assistMsg.FileChanges = buildTurnFileChanges(app, newHistory, turnStart)
 		assistMsg.UndoState = app.computeTurnUndoStateFor(sessionID, assistMsg.FileChanges)
 
+		// 待重放：用户在收尾落定前点过重试（见 retryLastTurn）。这里在成功/失败
+		// 两条收尾路径分叉之前统一处理——取消轮走 done.Err != nil 分支，若放到其后
+		// 就会被 return 跳过。此刻本轮已收尾、seat 已回 idle，可安全重放一次。
+		// retryLastTurn 需要再取 app.mu，不能在持锁闭包里直接调用（同步 dispatcher
+		// 下会自锁）：手动放锁 → 投递到下一轮 UI 帧 → 重新加锁，保持 defer Unlock 平衡。
+		if app.pendingRetry != nil && app.pendingRetry[sessionID] {
+			delete(app.pendingRetry, sessionID)
+			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID {
+				app.mu.Unlock()
+				app.dispatchUI(func() { app.retryLastTurn() })
+				app.mu.Lock()
+			}
+		}
+
 		if done.Err != nil {
 			return
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	agentsession "zcode-go/internal/agent/session"
 	"zcode-go/internal/core/types"
@@ -968,16 +969,28 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 }
 
 // retryLastTurn 重新生成最后一轮：删掉该轮 assistant 回复，保留原用户提问并重新执行。
+//
+// 若当前会话仍在收尾（用户「发送后立即取消」后点重试，恰好落在停止收尾闭包尚未
+// 执行完的窗口里），不能直接丢弃——那样用户看到的就是「点了没反应」。这里改为
+// 登记 pendingRetry，本轮收尾时再自动重放一次（见 service_adapters.go）。
 func (app *ChatApp) retryLastTurn() {
 	app.mu.Lock()
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再重试"
+		// 停止的信号已经发出，只差收尾闭包（经 Dispatcher 异步执行）落定。
+		// 记下来，等这轮真正收尾后再重放；同时提示用户「稍等」而不是静默。
+		if app.pendingRetry == nil {
+			app.pendingRetry = make(map[string]bool)
+		}
+		if app.CurrentSession != nil && app.CurrentSession.ID != "" {
+			app.pendingRetry[app.CurrentSession.ID] = true
+		}
 		app.mu.Unlock()
+		app.toast(feedback.ToastInfo, "正在停止本轮", "收尾完成后会自动重新发送")
 		return
 	}
 	if app.CurrentSession == nil {
-		app.StatusMessage = "当前没有可重试的会话"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "无法重试", "当前没有可重试的会话")
 		return
 	}
 
@@ -989,15 +1002,15 @@ func (app *ChatApp) retryLastTurn() {
 		}
 	}
 	if idx < 0 {
-		app.StatusMessage = "找不到可重试的用户消息"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "无法重试", "找不到可重试的用户消息")
 		return
 	}
 	user := app.Messages[idx]
 	if user.SourceIndex < 0 || user.SourceIndex >= len(app.CurrentSession.Messages) ||
 		app.CurrentSession.Messages[user.SourceIndex].Role != types.RoleUser {
-		app.StatusMessage = "这条提问没有可重试的会话历史"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "无法重试", "这条提问没有可重试的会话历史")
 		return
 	}
 

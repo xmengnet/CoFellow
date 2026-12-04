@@ -511,7 +511,7 @@ func TestSchemeCFoldHeaderAndBottomMetricsLayout(t *testing.T) {
 	tt.Move(metricsRect.X+metricsRect.W/2, metricsRect.Y+metricsRect.H/2)
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("输入 1.2万") || !tt.HasText("输出 450") {
+	if !tt.HasText("输入 1.2 万") || !tt.HasText("输出 450") {
 		t.Fatalf("expected token breakdown tooltip, got %q", tt.Texts())
 	}
 

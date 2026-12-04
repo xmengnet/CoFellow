@@ -227,3 +227,114 @@ func TestKnowledgeManageTool_Scope(t *testing.T) {
 		t.Fatalf("in-scope update should succeed: %v", err)
 	}
 }
+
+// TestKnowledgeListTool_Scope 回归：kb_list 的 base_id 分支必须受会话作用域约束。
+//
+// 原先只有「列出全部知识库」做了过滤，显式传 base_id 时可以直接列出
+// 用户没启用的库的条目清单，绕过 kb_search / kb_read 的限制。
+func TestKnowledgeListTool_Scope(t *testing.T) {
+	svc, err := knowledge.Open(filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatalf("knowledge.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	ctx := context.Background()
+	allowed, _ := svc.CreateBase(ctx, "允许", "")
+	other, _ := svc.CreateBase(ctx, "其它", "")
+	if _, err := svc.ImportText(ctx, other.ID, "secret.md", "未授权内容：夜莺计划。"); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := NewKnowledgeListTool(svc)
+	tool.Scope = func(sessionID string) []string {
+		if sessionID == "sess_a" {
+			return []string{allowed.ID}
+		}
+		return nil
+	}
+	sctx := tools.ContextWithSession(ctx, "sess_a")
+
+	// 允许的库可以列。
+	raw, _ := json.Marshal(map[string]any{"base_id": allowed.ID})
+	if _, err := tool.Execute(sctx, raw); err != nil {
+		t.Fatalf("allowed base should be listable: %v", err)
+	}
+
+	// 未启用的库必须被拒绝，且不能泄露条目标题。
+	raw, _ = json.Marshal(map[string]any{"base_id": other.ID})
+	out, err := tool.Execute(sctx, raw)
+	if err == nil {
+		t.Fatalf("listing an out-of-scope base should fail, got: %s", out)
+	}
+	if strings.Contains(out, "secret.md") {
+		t.Errorf("out-of-scope item leaked: %s", out)
+	}
+
+	// 没有作用域（CLI/自动化）时不受限制。
+	raw, _ = json.Marshal(map[string]any{"base_id": other.ID})
+	if _, err := tool.Execute(ctx, raw); err != nil {
+		t.Fatalf("unscoped session should list any base: %v", err)
+	}
+}
+
+// TestKnowledgeManageTool_UpdateCanClearFields 回归：update 必须能清空描述、取消重叠。
+//
+// 原先用值类型 + `> 0` 判断，description 传空串、chunk_overlap 传 0
+// 都会被当成「没传」，这两个操作永远无法表达。
+func TestKnowledgeManageTool_UpdateCanClearFields(t *testing.T) {
+	svc, err := knowledge.Open(filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatalf("knowledge.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "可清空", "初始描述")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	tool := NewKnowledgeManageTool(svc)
+
+	// 清空描述 + 把重叠设为 0。
+	raw, _ := json.Marshal(map[string]any{
+		"action":        "update",
+		"base_id":       base.ID,
+		"description":   "",
+		"chunk_overlap": 0,
+	})
+	if _, err := tool.Execute(ctx, raw); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got, err := svc.GetBase(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("GetBase: %v", err)
+	}
+	if got.Description != "" {
+		t.Errorf("description = %q, want empty", got.Description)
+	}
+	if got.ChunkOverlap != 0 {
+		t.Errorf("chunk_overlap = %d, want 0", got.ChunkOverlap)
+	}
+
+	// 只改 TopK 时，其它字段不能被零值覆盖。
+	raw, _ = json.Marshal(map[string]any{
+		"action":  "update",
+		"base_id": base.ID,
+		"top_k":   9,
+	})
+	if _, err := tool.Execute(ctx, raw); err != nil {
+		t.Fatalf("Execute(top_k): %v", err)
+	}
+	got, err = svc.GetBase(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("GetBase: %v", err)
+	}
+	if got.TopK != 9 {
+		t.Errorf("top_k = %d, want 9", got.TopK)
+	}
+	if got.Name != "可清空" {
+		t.Errorf("name = %q, want unchanged", got.Name)
+	}
+	if got.ChunkSize != knowledge.DefaultChunkSize {
+		t.Errorf("chunk_size = %d, want unchanged %d", got.ChunkSize, knowledge.DefaultChunkSize)
+	}
+}

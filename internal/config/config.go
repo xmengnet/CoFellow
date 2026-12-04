@@ -561,6 +561,101 @@ func NormalizeSearchDepth(raw string) string {
 	}
 }
 
+// WebFetchProviderConfig 是 web_fetch 可用的第三方抓取来源。
+//
+// 凭证不在这里重复保存：API Key 与 Endpoint 统一复用 WebSearch 中同 ID
+// 的来源行（deepseek / tavily），避免同一个 Key 在两处维护、两处泄漏。
+type WebFetchProviderConfig struct {
+	ID      string `json:"id"`      // deepseek / tavily
+	Enabled bool   `json:"enabled"` // 是否加入抓取回退链
+}
+
+// WebFetchConfig 是 web_fetch 的抓取来源配置。
+//
+// Source:
+//   - auto：直连抓取优先，失败后按 Providers 顺序回退到第三方；
+//   - direct：只直连，不向第三方发送 URL；
+//   - provider：跳过直连，直接使用第三方来源（适合被反爬拦截的站点）。
+type WebFetchConfig struct {
+	Source    string                   `json:"source,omitempty"`
+	Providers []WebFetchProviderConfig `json:"providers,omitempty"`
+}
+
+const (
+	WebFetchSourceAuto     = "auto"
+	WebFetchSourceDirect   = "direct"
+	WebFetchSourceProvider = "provider"
+
+	WebFetchProviderDeepSeek = "deepseek"
+	WebFetchProviderTavily   = "tavily"
+)
+
+// webFetchProviderOrder 是网页抓取来源的默认展示与回退顺序。
+// DeepSeek 的官方 Fetch API 返回 Markdown，Tavily 使用 Extract；
+// 两者都复用联网搜索里同 ID 来源的凭证。
+var webFetchProviderOrder = []string{
+	WebFetchProviderDeepSeek,
+	WebFetchProviderTavily,
+}
+
+// DefaultWebFetchConfig 默认直连优先，并保留既有的 Tavily Extract 兜底：
+// 旧版本只要填了 TAVILY_API_KEY，直连失败后就会调用 Tavily；新配置默认
+// 继续启用 Tavily 以保持行为一致，DeepSeek 是新能力，默认关闭。
+func DefaultWebFetchConfig() WebFetchConfig {
+	providers := make([]WebFetchProviderConfig, 0, len(webFetchProviderOrder))
+	for _, id := range webFetchProviderOrder {
+		providers = append(providers, WebFetchProviderConfig{
+			ID:      id,
+			Enabled: id == WebFetchProviderTavily,
+		})
+	}
+	return WebFetchConfig{
+		Source:    WebFetchSourceAuto,
+		Providers: providers,
+	}
+}
+
+// Normalize 收敛抓取来源模式与来源链。
+//
+// 缺失的来源补在末尾且默认关闭：旧配置没有 webFetch 段时会先继承
+// DefaultWebFetchConfig（Tavily 开启），显式写了 providers 的用户则保留
+// 自己的选择，不会因为补项被动打开新的第三方出口。
+func (w *WebFetchConfig) Normalize() {
+	// 零值代表“旧配置/宿主还没初始化”，不能解释成“两个来源都关”。
+	// 设置页里用户显式关闭时，Providers 仍然有两条记录，不会命中这里。
+	if strings.TrimSpace(w.Source) == "" && len(w.Providers) == 0 {
+		*w = DefaultWebFetchConfig()
+		return
+	}
+
+	switch w.Source {
+	case WebFetchSourceAuto, WebFetchSourceDirect, WebFetchSourceProvider:
+	default:
+		w.Source = WebFetchSourceAuto
+	}
+
+	known := make(map[string]bool, len(webFetchProviderOrder))
+	for _, id := range webFetchProviderOrder {
+		known[id] = true
+	}
+	seen := make(map[string]bool, len(w.Providers))
+	normalized := make([]WebFetchProviderConfig, 0, len(webFetchProviderOrder))
+	for _, provider := range w.Providers {
+		provider.ID = strings.ToLower(strings.TrimSpace(provider.ID))
+		if provider.ID == "" || !known[provider.ID] || seen[provider.ID] {
+			continue
+		}
+		seen[provider.ID] = true
+		normalized = append(normalized, provider)
+	}
+	for _, id := range webFetchProviderOrder {
+		if !seen[id] {
+			normalized = append(normalized, WebFetchProviderConfig{ID: id})
+		}
+	}
+	w.Providers = normalized
+}
+
 // Normalize 把 WebSearch 配置收敛到合法有效值
 func (w *WebSearchConfig) Normalize() {
 	if w.MaxResults <= 0 {
@@ -878,6 +973,9 @@ type AppConfig struct {
 	Shortcuts map[string]string `json:"shortcuts,omitempty"`
 	// WebSearch 联网检索来源与行为偏好配置
 	WebSearch WebSearchConfig `json:"webSearch,omitempty"`
+	// WebFetch 网页抓取来源与回退配置。与 WebSearch 独立：
+	// 关闭 WebSearch 不会影响 web_fetch 使用已配置的抓取来源。
+	WebFetch WebFetchConfig `json:"webFetch,omitempty"`
 	// Knowledge 知识库的嵌入模型配置。缺省表示纯 BM25（默认行为）。
 	Knowledge KnowledgeConfig `json:"knowledge,omitempty"`
 }
@@ -1042,6 +1140,7 @@ func DefaultConfig() *AppConfig {
 		},
 		Shortcuts: DefaultShortcuts(),
 		WebSearch: DefaultWebSearchConfig(),
+		WebFetch:  DefaultWebFetchConfig(),
 	}
 }
 
@@ -1104,6 +1203,8 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.Shortcuts = NormalizeShortcuts(cfg.Shortcuts)
 	// 联网检索配置收敛
 	cfg.WebSearch.Normalize()
+	// 网页抓取配置收敛：补齐抓取来源，保持旧的 Tavily 兜底默认值。
+	cfg.WebFetch.Normalize()
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens
@@ -1211,6 +1312,8 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.SkillOverrides = NormalizeSkillOverrides(cfg.SkillOverrides)
 	// 联网检索配置收敛后再写。
 	cfg.WebSearch.Normalize()
+	// 网页抓取配置收敛后再写。
+	cfg.WebFetch.Normalize()
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

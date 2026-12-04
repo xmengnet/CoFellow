@@ -12,6 +12,8 @@ package ui
 // 这样 headless 测试与 CLI 都不会因为通知能力而分叉。
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
@@ -85,6 +87,7 @@ func (app *ChatApp) forwardTurnEventToNotifier(ev types.TurnEvent) {
 func (app *ChatApp) notificationInput() notify.Input {
 	app.mu.Lock()
 	focused := app.WindowFocused
+	idle := app.userIdleLocked(time.Now())
 	activeSessionID := ""
 	if app.CurrentSession != nil && !app.Draft {
 		activeSessionID = app.CurrentSession.ID
@@ -93,10 +96,82 @@ func (app *ChatApp) notificationInput() notify.Input {
 
 	return notify.Input{
 		Focused:         focused,
+		Idle:            idle,
 		ActiveSessionID: activeSessionID,
 		SessionTitleFor: app.sessionTitleForNotifications,
 	}
 }
+
+// presenceWindow 是「人还在电脑前」的判定窗口。
+//
+// 最近一次真实输入（键/文本/指针按下）在这个窗口内，就认为人在场；
+// 超过则视为离开（电脑放着没人）。取 2 分钟：足够覆盖「读一段长回答」
+// 这种没有输入的停顿，又不会把「离开半小时」误判成还在看。
+const presenceWindow = 2 * time.Minute
+
+// noteUserInput 记录一次真实用户输入的时刻（根容器 ObserveInput 调用）。
+//
+// 只记时刻，不做别的：在场判定在读取时按 presenceWindow 现算，
+// 避免为「是否在场」维护一个需要定时翻转的布尔状态。
+func (app *ChatApp) noteUserInput(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	app.mu.Lock()
+	if at.After(app.lastInputAt) {
+		app.lastInputAt = at
+	}
+	app.mu.Unlock()
+}
+
+// userIdleLocked 判断此刻人是否不在电脑前（调用方须持有 app.mu）。
+//
+// 从未记录过输入（刚启动、或宿主没接 ObserveInput）时按「在场」处理：
+// 宁可少打扰，也不要因为缺少信号就把通知全弹出来。
+func (app *ChatApp) userIdleLocked(now time.Time) bool {
+	if app.lastInputAt.IsZero() {
+		return false
+	}
+	return now.Sub(app.lastInputAt) > presenceWindow
+}
+
+// markViewedIfPresent 在「人真的在电脑前且正在看某会话」时向手机广播查看信号。
+//
+// 判据与通知策略同源：窗口聚焦 + 未空闲 + 当前显示该会话（非草稿）。
+// 广播按 viewedBroadcastInterval 节流（在 service 层），这里只做在场判定。
+// 由 View 帧首调用（UI 线程），因此可以安全读 app 字段。
+//
+// UI 侧再节流一次（viewedMarkInterval）：View 每帧都调，若每帧都进 service
+// 会带来无谓的锁竞争与 map 写。2 秒一次足够让手机端「PC 已看过」保持新鲜。
+func (app *ChatApp) markViewedIfPresent() {
+	if app.Service == nil {
+		return
+	}
+	now := time.Now()
+	app.mu.Lock()
+	if !app.lastViewedMark.IsZero() && now.Sub(app.lastViewedMark) < viewedMarkInterval {
+		app.mu.Unlock()
+		return
+	}
+	focused := app.WindowFocused
+	idle := app.userIdleLocked(now)
+	sessionID := ""
+	if app.CurrentSession != nil && !app.Draft {
+		sessionID = app.CurrentSession.ID
+	}
+	if focused && !idle && sessionID != "" {
+		app.lastViewedMark = now
+	}
+	app.mu.Unlock()
+
+	if !focused || idle || sessionID == "" {
+		return
+	}
+	app.Service.MarkSessionViewed(sessionID, now)
+}
+
+// viewedMarkInterval 是 UI 侧调用 MarkSessionViewed 的最小间隔（见 markViewedIfPresent）。
+const viewedMarkInterval = 2 * time.Second
 
 // sessionTitleForNotifications 返回某会话的标题（用于通知正文）。
 //

@@ -81,6 +81,13 @@ const finishedTurns = new Set<string>();
 const alertedRequests = new Set<string>();
 /** 已展示的等待告警：requestId → 通知 ID + 所属会话（答复/轮次收尾时精确撤销）。 */
 const waitingAlerts = new Map<string, { id: string; sessionId: string }>();
+/**
+ * 桌面「真实查看」某会话的时刻（毫秒）。来自 session.viewed 事件与列表 viewedAt。
+ *
+ * 用途：PC 上已经看过结果，手机不该再弹「任务完成」。判据是「查看时刻 >= 产出时刻」，
+ * 而不是「PC 窗口有没有焦点」——电脑放着没人时窗口可能一直挂在前台。
+ */
+const viewedAt = new Map<string, number>();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActivityAt = 0;
 
@@ -308,6 +315,8 @@ export function notificationTurnFinished(params: {
   message?: string;
   turnId?: string;
   status?: string;
+  /** 服务端盖章的终态时刻（ISO）；用于与桌面查看时刻比较，判断 PC 是否已看过。 */
+  at?: string;
 }): void {
   // turnId 缺失时用 3 秒窗口兜底：同一轮的双源事件仍去重，但不会把
   // 同一会话后续轮次永久挡住（固定 key 会让第二次完成起就再也不弹）。
@@ -327,7 +336,12 @@ export function notificationTurnFinished(params: {
   // 终态留在超级岛上：参考 zcode-remote-app 的状态集合，完成/失败都要可感知。
   // 用户主动停止没有「回来看结果」的语义；正在看这个会话时也不重复提示。
   const watching = appActive && activeSessionId === params.sessionId;
-  if (params.status === 'cancelled' || watching) {
+  // PC 已经看过这次产出（查看时刻不早于终态时刻）：同一个人已在电脑前看到结果，
+  // 手机再弹就是纯噪音。判据用「查看时刻 >= 产出时刻」，不看 PC 窗口焦点。
+  const finishedAt = params.at ? Date.parse(params.at) : Date.now();
+  const seenAt = viewedAt.get(params.sessionId) ?? 0;
+  const viewedOnPc = seenAt > 0 && Number.isFinite(finishedAt) && seenAt >= finishedAt;
+  if (params.status === 'cancelled' || watching || viewedOnPc) {
     // 只清自己的上岛终态：别的会话的「已完成」不能被这一轮收尾抹掉。
     if (lastOutcome?.sessionId === params.sessionId) lastOutcome = null;
   } else {
@@ -347,8 +361,8 @@ export function notificationTurnFinished(params: {
     void notifee.cancelNotification(alertDoneId(params.sessionId));
     return;
   }
-  if (watching) {
-    // 用户正在看这个会话：撤掉该会话上一轮的完成提醒，不弹新的。
+  if (watching || viewedOnPc) {
+    // 用户正在看这个会话（手机或 PC）：撤掉该会话上一轮的完成提醒，不弹新的。
     void notifee.cancelNotification(alertDoneId(params.sessionId));
     return;
   }
@@ -376,6 +390,10 @@ export function notificationReconciled(params: {
   sessionId: string;
   sessionTitle: string;
   turnKey: string;
+  /** 桌面最近一次查看该会话的时刻（ISO）；不早于产出时刻说明 PC 已看过。 */
+  viewedAt?: string;
+  /** 该会话最近一次产出时刻（ISO，通常是 updatedAt）；用于与 viewedAt 比较。 */
+  producedAt?: string;
 }): void {
   const dedupeKey = `reconcile-${params.sessionId}-${params.turnKey}`;
   if (finishedTurns.has(dedupeKey)) return;
@@ -387,6 +405,12 @@ export function notificationReconciled(params: {
   if (!enabled) return;
   // 用户正看着这个会话：结果就在眼前，不补提醒。
   if (appActive && activeSessionId === params.sessionId) return;
+  // PC 已经看过这次产出：断线期间人就在电脑前，手机不必再补一条。
+  const seenAt = params.viewedAt ? Date.parse(params.viewedAt) : 0;
+  const producedAt = params.producedAt ? Date.parse(params.producedAt) : 0;
+  if (seenAt > 0 && Number.isFinite(seenAt) && Number.isFinite(producedAt) && seenAt >= producedAt) {
+    return;
+  }
   void fireAlert(
     alertDoneId(params.sessionId),
     '任务已结束',
@@ -394,6 +418,30 @@ export function notificationReconciled(params: {
     params.sessionId,
     '#2f6feb',
   );
+}
+
+/**
+ * notificationSessionViewed 桌面正在真实查看某会话：撤掉该会话的提醒并记下查看时刻。
+ *
+ * 由 notable 流的 session.viewed 事件驱动。它解决「PC 上刚看完结果，手机还弹
+ * 任务完成」的噪音：查看时刻不早于产出时刻时，后续 turn.finished 不再弹。
+ * 同时撤掉该会话已展示的完成/等待告警——人已经在电脑前处理过了。
+ */
+export function notificationSessionViewed(sessionId: string, at?: string): void {
+  if (!sessionId) return;
+  const ms = at ? Date.parse(at) : Date.now();
+  const stamp = Number.isFinite(ms) ? ms : Date.now();
+  const prev = viewedAt.get(sessionId) ?? 0;
+  if (stamp > prev) viewedAt.set(sessionId, stamp);
+  // 该会话的完成提醒与等待告警都已过期：PC 上已经看到/处理了。
+  void notifee.cancelNotification(alertDoneId(sessionId));
+  clearWaitingAlertsForSession(sessionId);
+  // 只有上岛终态确实属于该会话时才需要重绘常驻通知：session.viewed 每 5 秒
+  // 会重复到达，无脑 scheduleResident 会让通知栏跟着抖动。
+  if (lastOutcome?.sessionId === sessionId) {
+    lastOutcome = null;
+    scheduleResident(true);
+  }
 }
 
 /** clearSessionNotification 由聊天页/列表对账在会话空闲时调用。 */
@@ -578,6 +626,7 @@ export function __resetForTest(): void {
   finishedTurns.clear();
   alertedRequests.clear();
   waitingAlerts.clear();
+  viewedAt.clear();
   if (refreshTimer) {
     clearTimeout(refreshTimer);
     refreshTimer = null;

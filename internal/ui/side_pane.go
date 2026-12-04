@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"zcode-go/internal/knowledge"
 	"zcode-go/internal/tools/bash"
 	"zcode-go/internal/ui/components"
 
@@ -36,7 +37,19 @@ const (
 	// SidePaneTabTrace 模型调用轨迹：按次展示模型调用、工具往返与逐步用量。
 	// 数据不存快照，渲染时直接读当前会话与实时消息，因此运行中会自动刷新。
 	SidePaneTabTrace SidePaneTabKind = "trace"
+	// SidePaneTabKnowledgeChunks 知识库条目的分块列表。
+	// 不复用 File Tab：分块需要编号徽标、token 数与逐块卡片，
+	// 拼成 Markdown 全文会丢掉这些结构，也没法单独复制某一块。
+	SidePaneTabKnowledgeChunks SidePaneTabKind = "knowledge-chunks"
 )
+
+// KnowledgeChunksTabData 是分块列表标签页的载荷。
+type KnowledgeChunksTabData struct {
+	// ItemTitle 是条目名，用于标题与空态文案。
+	ItemTitle string
+	// Chunks 按序号排列；渲染时每块一张卡片。
+	Chunks []knowledge.Chunk
+}
 
 // TraceTabData 调用轨迹标签页的载荷：保存身份、展开态与短缓存。
 // 轨迹内容从 CurrentSession / app.Messages 投影，运行中按 200ms 刷新。
@@ -80,6 +93,10 @@ type SideChatTabData struct {
 	Messages []*ChatMessageItem
 	// Streaming 表示本 tab 有一轮正在执行（用于停止按钮与输入框状态）。
 	Streaming bool
+	// FocusInput 在下一帧把焦点交还输入框。
+	// 发送按钮与停止按钮共用同一树位置，焦点留在按钮上时，
+	// 流式中的 Enter/Space 会直接停掉本轮（与主输入区同一类问题）。
+	FocusInput bool
 	// Error 是本 tab 最近一次的失败摘要（空表示正常）。
 	Error string
 	// nextMsgID 是 tab 内消息 ID 的分配计数器（与主会话 ID 空间无关）。
@@ -330,6 +347,8 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.MessagesSquare()
 	case SidePaneTabTrace:
 		return lucide.Route()
+	case SidePaneTabKnowledgeChunks:
+		return lucide.Layers()
 	default:
 		return lucide.FileText()
 	}

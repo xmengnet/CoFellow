@@ -194,6 +194,15 @@ type ChatApp struct {
 	composerTokenSnap     *composerTokenState
 	pendingCaret          int
 	pendingCaretSet       bool
+	// focusComposerFrames 在接下来几帧把焦点交还输入框（0 表示不处理）。
+	//
+	// 为什么需要：发送按钮与停止按钮在同一个树位置渲染，鼠标点发送会把
+	// 焦点留在按钮上；流式开始后按钮变成停止按钮，此时按 Enter/Space
+	// 会被 mygo 当成「点击聚焦按钮」直接停掉本轮，用户看到的是
+	// 「没插手却被中断」（TurnUsageRecord.InterruptReason=desktop-stop）。
+	// 用帧计数而不是布尔：发送会改变树结构（草稿→会话），输入框 id 随
+	// 父节点变化，只聚焦一帧会在下一帧丢失，需要连续两帧确认。
+	focusComposerFrames int
 	mentionCacheRoot      string
 	mentionCacheAt        time.Time
 	mentionCache          []search.WorkspaceEntry
@@ -344,6 +353,11 @@ type ChatApp struct {
 	StatusMessage   string
 	// toasts 是待展示的一次性轻提示队列（见 toast.go），每帧 View 末尾交给 ToastHost。
 	toasts []uiToast
+	// pendingRetry 记录「用户点了重试，但当前会话仍在收尾」的待重放请求。
+	// 键是会话 ID。停止/提交后到收尾落定之间有个短暂窗口（收尾闭包经
+	// Dispatcher 异步执行），此时点重试若直接丢弃，用户会觉得「点了没反应」。
+	// 这里改为记下来，在本轮收尾时自动重放一次（见 service_adapters.go）。
+	pendingRetry map[string]bool
 	// awaitingSessions 是「正在等用户确认/回答」的会话集合（见 interaction_badge.go）。
 	// 每帧 View 帧首重算一次，侧栏任务行只做 map 查询，不再逐行扫请求表。
 	awaitingSessions awaitingSessions
@@ -418,6 +432,15 @@ type ChatApp struct {
 	// WindowFocused 是窗口焦点快照，供通知策略判定「用户是不是就在看」。
 	// 写入方是宿主（win.OnFocus/OnBlur），UI 只读；启动时由宿主播种一次。
 	WindowFocused bool
+	// lastInputAt 是最近一次真实用户输入（按键/文本/指针按下）的时刻。
+	//
+	// 通知策略不能只看 WindowFocused：电脑放着没人时窗口可能一直挂在前台，
+	// 只看焦点会把「人不在」误判成「人在看」，于是既不弹通知也不标未读。
+	// 用「最近有没有真实输入」判断人是否在场，才符合「通知是给不在场的人看的」。
+	// 写入方是根容器的 ObserveInput（noteUserInput），受 mu 保护。
+	lastInputAt time.Time
+	// lastViewedMark 是上一次向手机广播 session.viewed 的时刻（节流用）。
+	lastViewedMark time.Time
 	// CloseBehavior 是「关闭主窗口时」的行为（未设置 / 最小化 / 退出）。
 	// 事实在 config.json 的 behavior 段；这里只是投影，HandleCloseRequest 读它。
 	CloseBehavior config.BehaviorConfig
@@ -720,6 +743,9 @@ type ChatApp struct {
 	// OnWebSearchConfigUpdated 通知宿主把 WebSearch 来源与凭证热应用到 Runtime。
 	// 与模型配置分开：搜索配置变化不应触发模型客户端重建。
 	OnWebSearchConfigUpdated func(cfg config.WebSearchConfig)
+	// OnWebFetchConfigUpdated 通知宿主把 web_fetch 抓取来源热应用到 Runtime。
+	// 与 WebSearch 分开：关闭搜索不应影响网页抓取。
+	OnWebFetchConfigUpdated func(cfg config.WebFetchConfig)
 	// ModelClientFactory 由宿主注入：UI 需要重建模型客户端做本地热替换，
 	// 但子代理的 scoped 流通道要挂在客户端上，而 subagent.Manager 只有 Runtime 有。
 	// 不注入时（无头测试）退化为无 scoped 通道的客户端：父轮正文仍走 TurnSink，不受影响。
@@ -1293,6 +1319,11 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 分散刷新会让两处看到的 Enabled 短暂不一致。
 	app.TickRemoteControl()
 
+	// 桌面「真实查看」信号：人真的在电脑前且正在看某会话时，向手机广播
+	// session.viewed，让手机撤掉该会话的完成/等待提醒（PC 已看过就别再推）。
+	// 放在帧首：每帧都判一次，广播节流在 service 层（5s）。
+	app.markViewedIfPresent()
+
 	// 行身份是消息 ID。不要把这里写成 app.Messages[i].ID：错误卡上的「重试」与
 	// 气泡里的「保存并重新生成」都在 View 内直接截断 Messages（即时模式），而本帧
 	// List 已按截断前的长度建好，mygo 之后仍会用旧下标回调 Key（focusedRow），
@@ -1358,7 +1389,10 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 否则圆角外仍会铺满主题底色，透明窗口与 vibrancy 都会被它挡住。
 	c.Root().Background(ui.Transparent)
 	radius := app.windowShellRadius()
-	root := ui.Column(c).Fill().Radius(radius).Clip()
+	root := ui.Column(c).Fill().Radius(radius).Clip().
+		// 观察子树里的真实输入（键/文本/指针按下），用于判断「人是否在电脑前」。
+		// 不消费事件（ObserveInput 是捕获阶段旁听），不影响任何控件行为。
+		ObserveInput(func(ev ui.InputEvent) { app.noteUserInput(ev.Time) })
 	if !c.Vibrancy() {
 		root.Background(tk.BgLayout)
 	}
@@ -2992,6 +3026,8 @@ func (app *ChatApp) SaveSettings() {
 	}
 	cfg.WebSearch = app.SettingsDraft.WebSearch
 	cfg.WebSearch.Normalize()
+	cfg.WebFetch = app.SettingsDraft.WebFetch
+	cfg.WebFetch.Normalize()
 
 	if err := config.SaveConfig(cfg); err != nil {
 		app.SettingsDraft.SaveResultMessage = fmt.Sprintf("保存失败: %v", err)
@@ -3030,6 +3066,9 @@ func (app *ChatApp) SaveSettings() {
 	}
 	if app.OnWebSearchConfigUpdated != nil {
 		app.OnWebSearchConfigUpdated(cfg.WebSearch)
+	}
+	if app.OnWebFetchConfigUpdated != nil {
+		app.OnWebFetchConfigUpdated(cfg.WebFetch)
 	}
 
 	app.applySelectionToState(cfg, cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel)
@@ -3849,6 +3888,10 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 
 	// 6. 应用行为偏好投影：关闭行为、保持唤醒与消息输入同样是即时生效项，
 	//    外部改写后必须同步，否则设置页显示旧值。
+	app.SettingsDraft.WebSearch = cfg.WebSearch
+	app.SettingsDraft.WebSearch.Normalize()
+	app.SettingsDraft.WebFetch = cfg.WebFetch
+	app.SettingsDraft.WebFetch.Normalize()
 	app.CloseBehavior = cfg.Behavior
 	app.SettingsDraft.CloseAction = cfg.Behavior.CloseAction
 	app.SettingsDraft.KeepAwake = cfg.Behavior.IsKeepAwake()

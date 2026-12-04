@@ -297,6 +297,12 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 					app.SubmitSideChatPrompt(tab, text)
 					return true
 				})
+				// 发送后把焦点交还输入框：发送按钮与停止按钮共用同一树位置，
+				// 焦点留在按钮上时，流式中的 Enter/Space 会直接停掉本轮。
+				if data.FocusInput {
+					in.Focus()
+					data.FocusInput = false
+				}
 			})
 
 			sendLabel := "发送辅助对话"
@@ -308,6 +314,13 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 				icon = lucide.Square()
 				bg = tk.FillSecondary
 				fg = tk.Text
+			}
+			// 发送与停止用不同 Key：两者在同一树位置，共用 id 时
+			// 点过发送留下的焦点会落到停止按钮上，Enter/Space 直接停掉本轮。
+			if data.Streaming {
+				c.Key("side-chat-stop:" + tab.ID)
+			} else {
+				c.Key("side-chat-send:" + tab.ID)
 			}
 			send := ui.ButtonBase(c).Size(32, 32).Radius(16).
 				Background(bg).AlignItems(ui.Center).Justify(ui.Center).
@@ -321,6 +334,9 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 					_ = app.Service.InterruptWithReason(data.SessionID, agentsession.InterruptReasonDesktopStop)
 				} else if text := strings.TrimSpace(data.Input); text != "" {
 					app.SubmitSideChatPrompt(tab, text)
+					// 发送后按钮在同一位置变成停止按钮：焦点交还输入框，
+					// 否则再按 Enter/Space 会直接停掉刚起跑的本轮。
+					data.FocusInput = true
 				}
 			}
 		})

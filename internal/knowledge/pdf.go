@@ -19,7 +19,17 @@ import (
 // 时**丢弃空格字形**（page.go 里 `if ch != ' '` 直接跳过），英文 PDF 提取出来
 // 是 "TravelPolicy" 这种粘连文本，检索会失效。前者保留空格与换行。
 // 两者都是纯 Go 实现，不引入 CGO。
-func ReadPDFText(path string) (string, error) {
+//
+// 解析第三方 PDF 库遇到损坏/恶意文件可能 panic；导入在后台协程执行，
+// panic 会直接终止整个应用，所以这里兜底转成普通错误。
+func ReadPDFText(path string) (text string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			text = ""
+			err = fmt.Errorf("%q 解析失败（PDF 可能已损坏）: %v", path, r)
+		}
+	}()
+
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("stat %q: %w", path, err)

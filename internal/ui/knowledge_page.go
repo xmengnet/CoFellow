@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/form"
 
@@ -27,8 +28,16 @@ type knowledgePageState struct {
 	Bases []knowledge.Base
 	// Items 当前知识库的条目快照。
 	Items []knowledge.Item
+	// ItemsPage 是资料表格的当前页（1 起）。条目多时只渲染一页，
+	// 避免一次构建上千个行节点拖慢每帧。
+	ItemsPage int
+	// ItemsQuery 是资料表格的本地过滤词（按标题/路径匹配）。
+	ItemsQuery string
 	// Stats 是各知识库的条目统计（列表页显示条目数与状态）。
 	Stats map[string]knowledge.BaseStats
+	// Scroll 是页面滚动位置。切页签或进出详情页时重置到顶部，
+	// 避免停在上一页的半截位置。
+	Scroll ui.ScrollState
 	// DetailTab 是详情页当前 Tab：0 资料 / 1 召回测试 / 2 参数。
 	DetailTab int
 	// KnowledgeSettingsForm 是参数表单的容器：form.Field 需要它保存字段状态
@@ -42,6 +51,13 @@ type knowledgePageState struct {
 	Busy bool
 	// Importing 正在导入的文件数（仅用于提示文案）。
 	Importing int
+	// ReindexingItemID 正在重新索引的条目；空表示没有。
+	// 与 Busy 分开：Busy 是「导入文件」，顶栏据此显示导入进度；
+	// 重新索引的进度显示在条目行内，不该占用顶栏。
+	ReindexingItemID string
+	// ItemProgress 是条目向量索引进度快照（itemID → 0~100）。
+	// 由 knowledge.Service 的进度回调经 Dispatcher 写入，行内状态列据此显示实时百分比。
+	ItemProgress map[string]int
 
 	// CreateOpen / NewName / NewDescription 新建知识库弹窗。
 	CreateOpen     bool
@@ -57,6 +73,11 @@ type knowledgePageState struct {
 	Query    string
 	Results  []knowledge.Hit
 	Searched bool
+	// Searching 检索进行中：查询嵌入与重排都是网络调用，不能阻塞 UI 线程。
+	Searching bool
+	// SearchSeq 是检索请求序号：连续点击时只接受最后一次的结果，
+	// 避免先返回的旧结果覆盖新结果。
+	SearchSeq int
 	// SearchElapsed 最近一次检索耗时，帮助用户判断规模是否可接受。
 	SearchElapsed time.Duration
 
@@ -70,9 +91,6 @@ type knowledgePageState struct {
 	// ImportJob 是当前导入任务的最近快照；ActiveJobID 为空表示没有进行中的任务。
 	ImportJob   knowledge.ImportJob
 	ActiveJobID string
-	// RowMenuX / RowMenuY 是行菜单的弹出坐标（内容列坐标）。
-	RowMenuX float32
-	RowMenuY float32
 	// EnabledBaseIDs 是当前会话启用的知识库（输入框「+ → 知识库」勾选项）。
 	// 持久化在会话记录里；草稿态用 defaultEnabledBaseIDs 暂存。
 	EnabledBaseIDs []string
@@ -130,6 +148,7 @@ func (p *knowledgePageState) resetNotice() {
 func (app *ChatApp) OpenKnowledgePage() {
 	app.ActiveTab = 3
 	app.KnowledgePage.SelectedBaseID = ""
+	app.KnowledgePage.Scroll.Y = 0
 	app.KnowledgePage.resetNotice()
 	app.ReloadKnowledgeBases()
 }
@@ -138,6 +157,9 @@ func (app *ChatApp) OpenKnowledgePage() {
 func (app *ChatApp) OpenKnowledgeBase(baseID string) {
 	app.ActiveTab = 3
 	app.KnowledgePage.SelectedBaseID = baseID
+	app.KnowledgePage.Scroll.Y = 0
+	app.KnowledgePage.ItemsPage = 1
+	app.KnowledgePage.ItemsQuery = ""
 	app.KnowledgePage.resetNotice()
 	app.ReloadKnowledgeBases()
 	app.ReloadKnowledgeItems()
@@ -239,22 +261,40 @@ func (app *ChatApp) ImportKnowledgeFiles(paths []string) {
 	}
 	app.KnowledgePage.ActiveJobID = job.ID
 	if !app.asyncDispatcher {
-		return
+		// 无真实派发器（无头测试/CLI）：任务仍在后台跑，但没有回调订阅。
+		// 这里不能直接 return，否则 Busy 永远为 true、界面卡在「正在导入」。
+		// 同步等任务结束再收敛一次状态。
+		for {
+			cur, ok := app.Knowledge.Job(job.ID)
+			if !ok || !cur.Running {
+				app.applyImportJob(cur, true)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	app.watchImportJob(job.ID)
 }
 
 // watchImportJob 订阅导入任务直到结束，把进度写回页面状态。
+//
+// 轮询间隔 500ms 而不是 200ms：每次收敛都会全量重读条目列表，
+// 大库导入时 200ms 一次会让 UI 持续卡顿；进度条本身也不需要更高频率。
 func (app *ChatApp) watchImportJob(jobID string) {
 	go func() {
-		ticker := time.NewTicker(200 * time.Millisecond)
+		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+		lastDone, lastFailed := -1, -1
 		for range ticker.C {
 			job, ok := app.Knowledge.Job(jobID)
 			if !ok {
 				return
 			}
-			app.Dispatcher(func() { app.applyImportJob(job) })
+			// 只在完成数/失败数变化时刷新列表：进度百分比由条目自身推进，
+			// 不必每次轮询都重读整张表。
+			changed := job.Done != lastDone || job.Failed != lastFailed
+			lastDone, lastFailed = job.Done, job.Failed
+			app.Dispatcher(func() { app.applyImportJob(job, changed) })
 			if !job.Running {
 				return
 			}
@@ -263,11 +303,14 @@ func (app *ChatApp) watchImportJob(jobID string) {
 }
 
 // applyImportJob 在 UI 线程收敛一次任务快照。
-func (app *ChatApp) applyImportJob(job knowledge.ImportJob) {
+// reloadItems 为 false 时只更新任务状态，不重读条目列表。
+func (app *ChatApp) applyImportJob(job knowledge.ImportJob, reloadItems bool) {
 	app.KnowledgePage.ImportJob = job
 	if job.Running {
 		app.KnowledgePage.Busy = true
-		app.ReloadKnowledgeItems()
+		if reloadItems {
+			app.ReloadKnowledgeItems()
+		}
 		return
 	}
 	app.KnowledgePage.Busy = false
@@ -341,6 +384,9 @@ func (app *ChatApp) DeleteKnowledgeItem(itemID string) {
 }
 
 // SearchKnowledge 在召回测试面板里检索当前知识库。
+//
+// 检索可能包含查询嵌入与重排两次网络调用，必须离开 UI 线程：
+// 这里只做参数快照，结果经 Dispatcher 回到 UI 线程收敛。
 func (app *ChatApp) SearchKnowledge() {
 	if app.Knowledge == nil {
 		return
@@ -353,20 +399,45 @@ func (app *ChatApp) SearchKnowledge() {
 	if id := app.KnowledgePage.SelectedBaseID; id != "" {
 		baseIDs = []string{id}
 	}
-	start := time.Now()
-	hits, err := app.Knowledge.Search(context.Background(), query, knowledge.SearchOptions{
-		BaseIDs: baseIDs,
-		TopK:    10,
-	})
-	app.KnowledgePage.SearchElapsed = time.Since(start)
-	app.KnowledgePage.Searched = true
-	if err != nil {
-		app.KnowledgePage.Results = nil
-		app.KnowledgePage.Notice = fmt.Sprintf("检索失败：%v", err)
-		app.KnowledgePage.NoticeIsError = true
+
+	seq := app.KnowledgePage.SearchSeq + 1
+	app.KnowledgePage.SearchSeq = seq
+	app.KnowledgePage.Searching = true
+	app.KnowledgePage.resetNotice()
+
+	run := func() ([]knowledge.Hit, time.Duration, error) {
+		start := time.Now()
+		hits, err := app.Knowledge.Search(context.Background(), query, knowledge.SearchOptions{
+			BaseIDs: baseIDs,
+			TopK:    10,
+		})
+		return hits, time.Since(start), err
+	}
+	finish := func(hits []knowledge.Hit, elapsed time.Duration, err error) {
+		// 过期结果直接丢弃：用户已经发起了更新的检索。
+		if app.KnowledgePage.SearchSeq != seq {
+			return
+		}
+		app.KnowledgePage.Searching = false
+		app.KnowledgePage.SearchElapsed = elapsed
+		app.KnowledgePage.Searched = true
+		if err != nil {
+			app.KnowledgePage.Results = nil
+			app.KnowledgePage.Notice = fmt.Sprintf("检索失败：%v", err)
+			app.KnowledgePage.NoticeIsError = true
+			return
+		}
+		app.KnowledgePage.Results = hits
+	}
+
+	if !app.asyncDispatcher {
+		finish(run())
 		return
 	}
-	app.KnowledgePage.Results = hits
+	go func() {
+		hits, elapsed, err := run()
+		app.Dispatcher(func() { finish(hits, elapsed, err) })
+	}()
 }
 
 // knowledgeBaseByID 查列表快照里的知识库；找不到返回 nil。
@@ -398,6 +469,24 @@ func (app *ChatApp) ReloadKnowledgeEmbeddingState() {
 	}
 	app.KnowledgePage.EmbeddingState = state
 	app.KnowledgePage.EmbeddingAvailable = app.Knowledge.Embedder() != nil
+}
+
+// SubscribeKnowledgeProgress 订阅条目向量索引进度。
+//
+// 回调在嵌入协程上执行，必须经 Dispatcher 切回 UI 线程再改状态（铁律 5）。
+// 宿主在注入 Knowledge 之后调用一次；重复调用会覆盖上一次的订阅。
+func (app *ChatApp) SubscribeKnowledgeProgress() {
+	if app.Knowledge == nil {
+		return
+	}
+	app.Knowledge.SetProgressCallback(func(itemID string, percent int) {
+		app.dispatchUI(func() {
+			if app.KnowledgePage.ItemProgress == nil {
+				app.KnowledgePage.ItemProgress = make(map[string]int)
+			}
+			app.KnowledgePage.ItemProgress[itemID] = percent
+		})
+	})
 }
 
 // OpenKnowledgeEmbeddingModal 打开「嵌入模型」弹窗。
@@ -499,8 +588,15 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 	app.KnowledgePage.EmbedBusy = true
 	app.KnowledgePage.EmbedError = ""
 	probe := knowledge.EmbeddingConfig{BaseURL: baseURL, APIKey: apiKey, Model: model}
-	run := func() {
+	providerID := app.KnowledgePage.EmbedProviderID
+
+	// Probe 是网络调用（最长 120s），必须在后台协程执行；
+	// 配置写盘与界面状态只在 UI 线程收敛，否则整个窗口会卡在请求上。
+	run := func() error {
 		_, perr := knowledge.ProbeEmbedder(context.Background(), probe)
+		return perr
+	}
+	finish := func(perr error) {
 		app.KnowledgePage.EmbedBusy = false
 		if perr != nil {
 			app.KnowledgePage.EmbedError = fmt.Sprintf("嵌入模型不可用：%v", perr)
@@ -509,7 +605,7 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 		// 把选中的模型登记进供应商目录（标记为嵌入模型）：
 		// 设置页的模型列表只读磁盘上的供应商目录，不登记的话用户永远在
 		// 「模型设置」里看不到它，也无法在那里编辑。
-		ensureEmbeddingModelInConfig(cfg, app.KnowledgePage.EmbedProviderID, model)
+		ensureEmbeddingModelInConfig(cfg, providerID, model)
 
 		if err := config.SaveConfig(cfg); err != nil {
 			app.KnowledgePage.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
@@ -526,10 +622,13 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 	}
 
 	if !app.asyncDispatcher {
-		run()
+		finish(run())
 		return
 	}
-	go func() { app.dispatchUI(run) }()
+	go func() {
+		perr := run()
+		app.Dispatcher(func() { finish(perr) })
+	}()
 }
 
 // clearKnowledgeEmbedding 关闭嵌入：知识库回到纯 BM25，已有向量保留但不再参与检索。
@@ -588,23 +687,28 @@ func (app *ChatApp) RebuildKnowledgeEmbeddings() {
 	app.KnowledgePage.EmbedBusy = true
 	app.KnowledgePage.resetNotice()
 
-	run := func() {
-		err := app.Knowledge.RebuildEmbeddings(context.Background(), baseID)
+	// 重建会逐条调用嵌入服务（网络 + 写库），必须在后台协程执行；
+	// 这里只把结果派发回 UI 线程刷新状态。
+	finish := func(err error) {
 		app.KnowledgePage.EmbedBusy = false
+		app.ReloadKnowledgeEmbeddingState()
+		app.ReloadKnowledgeItems()
 		if err != nil {
 			app.KnowledgePage.Notice = fmt.Sprintf("重建索引失败：%v", err)
 			app.KnowledgePage.NoticeIsError = true
 			return
 		}
-		app.ReloadKnowledgeEmbeddingState()
 		app.toastSuccess("向量索引已重建")
 	}
 
 	if !app.asyncDispatcher {
-		run()
+		finish(app.Knowledge.RebuildEmbeddings(context.Background(), baseID))
 		return
 	}
-	go func() { app.dispatchUI(run) }()
+	go func() {
+		err := app.Knowledge.RebuildEmbeddings(context.Background(), baseID)
+		app.Dispatcher(func() { finish(err) })
+	}()
 }
 
 // withCurrentEmbedding 保证下拉里至少包含当前配置值。
@@ -680,17 +784,41 @@ func fetchRemoteModels(cfg config.ModelConfig) ([]config.ModelSpec, error) {
 // OpenKnowledgePreview 在右侧面板打开条目原文（只读）。
 // 复用 OpenFileTab：它已经处理了「脚本/HTML 安全加载」与标题推导。
 func (app *ChatApp) OpenKnowledgePreview(itemID string) {
-	app.OpenKnowledgeItemView(itemID, "")
+	app.OpenKnowledgeItemView(itemID)
 }
 
 // OpenKnowledgeChunks 在右侧面板列出条目的分块（编号 + 字节区间 + 文本）。
 func (app *ChatApp) OpenKnowledgeChunks(itemID string) {
-	app.OpenKnowledgeItemView(itemID, "__chunks__")
+	if app.Knowledge == nil || strings.TrimSpace(itemID) == "" {
+		return
+	}
+	item, err := app.Knowledge.ReadItem(context.Background(), itemID)
+	if err != nil {
+		app.KnowledgePage.Notice = fmt.Sprintf("读取条目失败：%v", err)
+		app.KnowledgePage.NoticeIsError = true
+		return
+	}
+	chunks, err := app.Knowledge.ListItemChunks(context.Background(), itemID)
+	if err != nil {
+		app.KnowledgePage.Notice = fmt.Sprintf("读取分块失败：%v", err)
+		app.KnowledgePage.NoticeIsError = true
+		return
+	}
+	// 独立列表视图而不是拼成 Markdown 全文：分块需要序号徽标、token 数
+	// 与逐块卡片，拼成全文会丢掉这些结构，也没法单独复制某一块。
+	app.OpenSidePaneTab(&SidePaneTab{
+		ID:       "knowledge-chunks:" + item.ID,
+		Kind:     SidePaneTabKnowledgeChunks,
+		Title:    item.Title + " · 分块",
+		Subtitle: fmt.Sprintf("%d 块", len(chunks)),
+		Closable: true,
+		Data:     &KnowledgeChunksTabData{ItemTitle: item.Title, Chunks: chunks},
+	})
 }
 
-// OpenKnowledgeItemView 打开条目的只读视图。mode 为空时看全文，
-// 为 "__chunks__" 时看分块列表。
-func (app *ChatApp) OpenKnowledgeItemView(itemID, mode string) {
+// OpenKnowledgeItemView 在右侧面板打开条目的只读全文。
+// 分块列表走 OpenKnowledgeChunks（独立列表视图，不是拼成全文）。
+func (app *ChatApp) OpenKnowledgeItemView(itemID string) {
 	if app.Knowledge == nil || strings.TrimSpace(itemID) == "" {
 		return
 	}
@@ -701,32 +829,17 @@ func (app *ChatApp) OpenKnowledgeItemView(itemID, mode string) {
 		return
 	}
 
-	content := item.Content
-	title := item.Title
-	if mode == "__chunks__" {
-		chunks, cerr := app.Knowledge.ListItemChunks(context.Background(), itemID)
-		if cerr != nil {
-			app.KnowledgePage.Notice = fmt.Sprintf("读取分块失败：%v", cerr)
-			app.KnowledgePage.NoticeIsError = true
-			return
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "# 分块预览\n\n共 %d 块 · %s\n\n", len(chunks), knowledgeItemKind(*item))
-		for _, chunk := range chunks {
-			fmt.Fprintf(&b, "## 片段 #%d · 字节 %d-%d\n\n%s\n\n---\n\n",
-				chunk.Index, chunk.CharStart, chunk.CharEnd, chunk.Text)
-		}
-		content = b.String()
-		title = item.Title + " · 分块"
-	}
-
-	app.OpenFileTab("knowledge://"+item.ID+"/"+title, content)
+	app.OpenFileTab("knowledge://"+item.ID+"/"+item.Title, item.Content)
 }
 
 // ReindexKnowledgeItem 重建单条资料的向量索引。
 //
 // 先删该条目的旧向量再重算：条目内容可能已被替换，旧向量继续留着会让
 // 检索结果与原文对不上。
+//
+// 进度显示在条目行内（ReindexingItemID + ItemProgress），不占用顶栏：
+// 顶栏的 Busy 只表示「正在导入文件」，两者混用会让用户看到
+// 「正在导入 0 个文件」这种自相矛盾的提示。
 func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 	if app.Knowledge == nil || strings.TrimSpace(itemID) == "" {
 		return
@@ -736,7 +849,7 @@ func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
-	app.KnowledgePage.Busy = true
+	app.KnowledgePage.ReindexingItemID = itemID
 	app.KnowledgePage.resetNotice()
 	itemIDCopy := itemID
 
@@ -747,7 +860,8 @@ func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 		return app.Knowledge.RebuildEmbeddingsForItem(context.Background(), itemIDCopy)
 	}
 	finish := func(err error) {
-		app.KnowledgePage.Busy = false
+		app.KnowledgePage.ReindexingItemID = ""
+		delete(app.KnowledgePage.ItemProgress, itemIDCopy)
 		app.ReloadKnowledgeItems()
 		app.ReloadKnowledgeEmbeddingState()
 		if err != nil {
@@ -768,17 +882,6 @@ func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 	}()
 }
 
-// OpenKnowledgeRowMenuAt 把某条资料的行菜单定位到鼠标位置。
-//
-// 行菜单是「点行尾的…」触发，不是固定在某个已知控件下，所以记录点击坐标
-// 再在渲染时定位；坐标按内容列原点换算，滚动时菜单跟随行一起移动。
-func (app *ChatApp) OpenKnowledgeRowMenuAt(itemID string, x, y float32) {
-	app.KnowledgePage.RowMenuItemID = itemID
-	app.KnowledgePage.RowMenuOpen = true
-	app.KnowledgePage.RowMenuX = x
-	app.KnowledgePage.RowMenuY = y
-}
-
 // knowledgeItemRowMenuAction 处理行菜单选择。返回值表示是否已处理。
 func (app *ChatApp) knowledgeItemRowMenuAction(itemID, action string) {
 	if itemID == "" {
@@ -788,9 +891,9 @@ func (app *ChatApp) knowledgeItemRowMenuAction(itemID, action string) {
 	app.KnowledgePage.RowMenuOpen = false
 	switch action {
 	case "preview":
-		app.OpenKnowledgeItemView(itemID, "")
+		app.OpenKnowledgeItemView(itemID)
 	case "chunks":
-		app.OpenKnowledgeItemView(itemID, "__chunks__")
+		app.OpenKnowledgeChunks(itemID)
 	case "reindex":
 		app.ReindexKnowledgeItem(itemID)
 	case "delete":
@@ -865,17 +968,24 @@ func (app *ChatApp) RefreshKnowledgeEnabledNames() {
 
 // knowledgeScopeForSession 是注入 Runtime 的作用域读取器。
 // 返回 nil 表示不限制（自动化/CLI/未启用任何库的会话）。
+//
+// 锁内只读内存状态，LoadSession 的磁盘 I/O 放在锁外：
+// 工具执行期会在后台协程调用它，持锁读盘会阻塞 UI 线程拿 app.mu。
 func (app *ChatApp) knowledgeScopeForSession(sessionID string) []string {
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	// 当前显示的会话直接从 UI 状态取：它是唯一实时来源，避免每轮查库。
 	if app.CurrentSession != nil && app.CurrentSession.ID == sessionID {
-		return append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
+		ids := append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
+		app.mu.Unlock()
+		return ids
 	}
-	if app.SessionStore == nil || sessionID == "" {
+	store := app.SessionStore
+	app.mu.Unlock()
+
+	if store == nil || sessionID == "" {
 		return nil
 	}
-	sess, err := app.SessionStore.LoadSession(sessionID)
+	sess, err := store.LoadSession(sessionID)
 	if err != nil || sess == nil {
 		return nil
 	}
@@ -1038,10 +1148,11 @@ func (app *ChatApp) SaveKnowledgeSettings() {
 	app.toastSuccess("知识库参数已保存")
 }
 
-// OpenKnowledgeCitation 打开一条引用：定位到条目全文的对应分块。
+// OpenKnowledgeCitation 打开一条引用：展示条目全文并标注被引用的片段。
 //
-// 引用 ID 是分块而不是条目，所以先按分块反查条目，再在预览里标注该片段
-// 的字节区间；条目已被删除时给一行提示而不是静默失败。
+// 引用 ID 是分块而不是条目，所以先按分块反查条目。只展示片段本身会丢掉
+// 上下文（用户看不出这句话在原文哪一节），因此打开全文并在开头给出
+// 片段位置与内容摘要；条目已被删除时给一行提示而不是静默失败。
 func (app *ChatApp) OpenKnowledgeCitation(chunkID string) {
 	if app.Knowledge == nil || strings.TrimSpace(chunkID) == "" {
 		return
@@ -1058,7 +1169,8 @@ func (app *ChatApp) OpenKnowledgeCitation(chunkID string) {
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
-	content := fmt.Sprintf("<!-- 引用片段 #%d · 字节 %d-%d -->\n\n%s",
-		chunk.Index, chunk.CharStart, chunk.CharEnd, chunk.Text)
+	// 头部给出片段定位与原文，正文保留全文供用户看上下文。
+	content := fmt.Sprintf("<!-- 引用片段 #%d · 字节 %d-%d -->\n\n> %s\n\n---\n\n%s",
+		chunk.Index, chunk.CharStart, chunk.CharEnd, chunk.Text, item.Content)
 	app.OpenFileTab("knowledge://"+item.ID+"/"+item.Title+"#chunk"+strconv.Itoa(chunk.Index), content)
 }

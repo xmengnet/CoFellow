@@ -40,6 +40,9 @@ type sessionListEntry struct {
 	Running bool `json:"running,omitempty"`
 	// AwaitingInteraction 表示该会话在等用户审批/回答（手机列表画待确认）。
 	AwaitingInteraction bool `json:"awaitingInteraction,omitempty"`
+	// ViewedAt 是桌面最近一次「真实查看」该会话的时刻（进程内信号）。
+	// 手机端据此判断「PC 已经看过了」，抑制重复推送；旧桌面不返回时省略。
+	ViewedAt time.Time `json:"viewedAt,omitzero"`
 }
 
 // handleSessions 处理会话列表与创建
@@ -95,6 +98,12 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				if i, ok := index[id]; ok {
 					entries[i].Running = act.Running
 					entries[i].AwaitingInteraction = act.AwaitingInteraction
+				}
+			}
+			// 桌面「真实查看」时刻：手机端据此抑制「PC 已看过还推」的提醒。
+			for id, at := range s.service.ViewedAt(ids) {
+				if i, ok := index[id]; ok {
+					entries[i].ViewedAt = at
 				}
 			}
 		}

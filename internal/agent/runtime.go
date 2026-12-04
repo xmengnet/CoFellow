@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"zcode-go/internal/tools/diff"
 	"zcode-go/internal/tools/mcp"
 	"zcode-go/internal/tools/search"
+	"zcode-go/pkg/shell"
 )
 
 // StreamCallbacks 流式输出回调
@@ -186,8 +188,11 @@ type Runtime struct {
 	systemPromptMu sync.RWMutex
 	systemPrompt   string
 	// webSearchMu 保护 WebSearch 配置：设置页保存后热更新，工具执行协程并发读取。
-	webSearchMu   sync.RWMutex
-	webSearchCfg  config.WebSearchConfig
+	webSearchMu  sync.RWMutex
+	webSearchCfg config.WebSearchConfig
+	// webFetchMu 保护 WebFetch 配置：抓取来源链与搜索配置分开热更新。
+	webFetchMu    sync.RWMutex
+	webFetchCfg   config.WebFetchConfig
 	workspacePath string
 	// projectRoot 是项目主目录（源仓库）。普通任务与 workspacePath 相同；
 	// worktree 任务下 workspacePath 是 worktree cwd，而记忆/项目设置按 projectRoot。
@@ -389,6 +394,12 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 			return runtimeRef.WebSearchConfig()
 		}
 		return cfg.WebSearch
+	}
+	webFetchTool.WebFetchConfigProvider = func() config.WebFetchConfig {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.WebFetchConfig()
+		}
+		return cfg.WebFetch
 	}
 	_ = reg.Register(webFetchTool)
 
@@ -633,9 +644,18 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	if memoryEnabled && memStore != nil {
 		memoryRoot = memStore.BaseDir()
 	}
+	// Bash 工具实际执行用的 shell：与 bash 工具 / hooks 共用同一份 Resolve()。
+	// 仅用于告诉模型「命令在什么方言里执行」，不改变执行路径本身。
+	shellDesc := shell.Describe()
 	loopOpts := loop.TurnLoopOptions{
 		MaxSteps:   maxStepsOf(cfg),
 		BudgetOpts: deriveBudgetOptions(cfg),
+		// 平台与 Bash 工具的实际执行 shell：写进系统提示词的环境块，
+		// 让模型在 Windows（PowerShell / cmd.exe）下不要按 POSIX 写 ls/cat。
+		// 探测在这里做（装配层），内核只接收字符串。
+		Platform:  runtime.GOOS,
+		ShellName: shellDesc.Name,
+		ShellRule: shellDesc.Rule,
 		// Summarizer 在 loop 构造后换成跟随 GetModel 的 provider（见下）。
 		Retriever: loopRetriever,
 		Extractor: loopExtractor,
@@ -697,6 +717,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Extractor:          extractor,
 		memoryEnabled:      memoryEnabled,
 		webSearchCfg:       cfg.WebSearch,
+		webFetchCfg:        cfg.WebFetch,
 		// 初始指纹与构造期客户端一致，ApplyConfig 才能据此判断「真的变了才重建」。
 		modelFingerprint: config.ModelFingerprint(cfg.Model),
 		PluginStore:      pluginStore,
@@ -1533,6 +1554,8 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 
 	// 4) 联网检索配置。
 	r.SetWebSearchConfig(next.WebSearch)
+	// 4.1) 网页抓取来源配置。
+	r.SetWebFetchConfig(next.WebFetch)
 
 	// 5) MCP 服务器：配置可能新增/删除/改地址，异步差分重挂。
 	//    旧实现完全没有这一段，设置页保存后必须重启才能生效；外部改写
@@ -1822,6 +1845,32 @@ func (r *Runtime) SetWebSearchConfig(cfg config.WebSearchConfig) {
 	r.webSearchMu.Unlock()
 	if r.Config != nil {
 		r.Config.WebSearch = cfg
+	}
+}
+
+// WebFetchConfig 返回当前生效的网页抓取来源配置（设置页保存后可热更新）。
+func (r *Runtime) WebFetchConfig() config.WebFetchConfig {
+	r.webFetchMu.RLock()
+	defer r.webFetchMu.RUnlock()
+	cfg := r.webFetchCfg
+	if r.Config != nil && cfg.Source == "" {
+		cfg = r.Config.WebFetch
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// SetWebFetchConfig 热更新 web_fetch 的来源模式与回退链。
+//
+// 工具每次执行都会读取本快照，因此不需要重建 Registry；搜索配置与抓取
+// 配置分开更新，关闭 WebSearch 不会影响 web_fetch。
+func (r *Runtime) SetWebFetchConfig(cfg config.WebFetchConfig) {
+	cfg.Normalize()
+	r.webFetchMu.Lock()
+	r.webFetchCfg = cfg
+	r.webFetchMu.Unlock()
+	if r.Config != nil {
+		r.Config.WebFetch = cfg
 	}
 }
 

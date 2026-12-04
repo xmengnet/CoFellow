@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"testing"
 )
@@ -290,5 +291,289 @@ func TestService_ItemSearchableWhileEmbedding(t *testing.T) {
 	}
 	if stored.Status != StatusReady || stored.Progress != 100 {
 		t.Errorf("stored = status %q progress %d, want ready/100", stored.Status, stored.Progress)
+	}
+}
+
+// TestService_EmbeddingStateTracksCurrentModel 换模型后旧向量不能算作已索引。
+//
+// 回归：embeddingStats 原先只按 kb_id 统计，换模型后界面仍显示「已索引 N/N」，
+// 实际检索已退化为纯 BM25，且「重建索引」按钮不出现。
+func TestService_EmbeddingStateTracksCurrentModel(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	svc.SetEmbedder(newFakeEmbedder("fake-a", 8))
+
+	base, err := svc.CreateBase(ctx, "换模型", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	if _, err := svc.ImportText(ctx, base.ID, "a.md", "内容：蓝鲸计划。"); err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+
+	state, err := svc.EmbeddingState(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("EmbeddingState: %v", err)
+	}
+	if state.Model != "fake-a" || state.Indexed != state.Total || state.Total == 0 {
+		t.Fatalf("state after import = %+v, want fake-a fully indexed", state)
+	}
+	if state.Stale != 0 {
+		t.Errorf("stale = %d, want 0", state.Stale)
+	}
+
+	// 换模型但不重建：当前模型一条向量都没有，旧向量应计入 Stale。
+	svc.SetEmbedder(newFakeEmbedder("fake-b", 8))
+	state, err = svc.EmbeddingState(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("EmbeddingState after switch: %v", err)
+	}
+	if state.Model != "fake-b" {
+		t.Errorf("model = %q, want fake-b", state.Model)
+	}
+	if state.Indexed != 0 {
+		t.Errorf("indexed = %d, want 0 for the new model", state.Indexed)
+	}
+	if state.Stale != state.Total || state.Total == 0 {
+		t.Errorf("stale = %d, total = %d, want stale == total", state.Stale, state.Total)
+	}
+
+	// 重建后当前模型补齐，Stale 归零。
+	if err := svc.RebuildEmbeddings(ctx, base.ID); err != nil {
+		t.Fatalf("RebuildEmbeddings: %v", err)
+	}
+	state, err = svc.EmbeddingState(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("EmbeddingState after rebuild: %v", err)
+	}
+	if state.Indexed != state.Total || state.Stale != 0 {
+		t.Errorf("state after rebuild = %+v, want fully indexed with no stale", state)
+	}
+}
+
+// TestService_EmbeddingFailureIsRecorded 嵌入失败必须落盘可见。
+//
+// 回归：失败分支原先只回填内存里的 Progress，不写 status/error，
+// 条目会永远停在「嵌入中 N%」，重启后也查不到原因。
+func TestService_EmbeddingFailureIsRecorded(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	emb.failOn = "network down"
+	svc.SetEmbedder(emb)
+
+	base, err := svc.CreateBase(ctx, "失败可见", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "a.md", "内容：青鸟计划。")
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if item.EmbeddingError == "" {
+		t.Error("returned item should carry the embedding error")
+	}
+
+	stored, err := svc.store.getItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("getItem: %v", err)
+	}
+	if stored.EmbeddingError == "" {
+		t.Error("embedding_error should be persisted")
+	}
+	// 全文仍可检索，所以 status 必须保持 ready。
+	if stored.Status != StatusReady {
+		t.Errorf("status = %q, want ready (BM25 still works)", stored.Status)
+	}
+
+	// 统计口径：嵌入失败算「失败」，不能永远算「索引中」。
+	stats, err := svc.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	st := stats[base.ID]
+	if st.Failed != 1 || st.Indexing != 0 {
+		t.Errorf("stats = %+v, want failed=1 indexing=0", st)
+	}
+
+	// 修好嵌入后重建，失败原因应被清掉。
+	emb.mu.Lock()
+	emb.failOn = ""
+	emb.mu.Unlock()
+	if err := svc.RebuildEmbeddingsForItem(ctx, item.ID); err != nil {
+		t.Fatalf("RebuildEmbeddingsForItem: %v", err)
+	}
+	stored, err = svc.store.getItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("getItem after rebuild: %v", err)
+	}
+	if stored.EmbeddingError != "" {
+		t.Errorf("embedding_error = %q after successful rebuild, want empty", stored.EmbeddingError)
+	}
+	if stored.Progress != 100 {
+		t.Errorf("progress = %d after rebuild, want 100", stored.Progress)
+	}
+}
+
+// TestService_EmbeddingDedupReusesVectors 同一段文本只嵌入一次。
+//
+// 回归：text_hash 原先存的是向量 blob 的哈希（每次嵌入都不同），
+// 去重永远不命中；重复导入同一份资料会重复调用付费的嵌入服务。
+func TestService_EmbeddingDedupReusesVectors(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	svc.SetEmbedder(emb)
+
+	base, err := svc.CreateBase(ctx, "去重", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	content := "内容：重复导入的同一段文本，用于验证向量复用。"
+	if _, err := svc.ImportText(ctx, base.ID, "a.md", content); err != nil {
+		t.Fatalf("ImportText(a): %v", err)
+	}
+	first := emb.callCount()
+	if first == 0 {
+		t.Fatal("first import should call the embedder")
+	}
+
+	// 同一内容再导入一次：文本哈希命中，不应再调用嵌入服务。
+	if _, err := svc.ImportText(ctx, base.ID, "b.md", content); err != nil {
+		t.Fatalf("ImportText(b): %v", err)
+	}
+	if got := emb.callCount(); got != first {
+		t.Errorf("second import made %d extra embed calls, want 0", got-first)
+	}
+
+	// 复用的向量必须真的写到新分块上：两个条目都应能走混合检索命中。
+	state, err := svc.EmbeddingState(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("EmbeddingState: %v", err)
+	}
+	if state.Indexed != state.Total || state.Total == 0 {
+		t.Fatalf("state = %+v, want every chunk indexed", state)
+	}
+	hits, err := svc.Search(ctx, "重复导入", SearchOptions{BaseIDs: []string{base.ID}, TopK: 10})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	titles := make(map[string]bool, len(hits))
+	for _, hit := range hits {
+		titles[hit.Title] = true
+	}
+	if !titles["a.md"] || !titles["b.md"] {
+		t.Errorf("both items should be searchable, got %v", titles)
+	}
+}
+
+// TestService_EmbeddingTextHashIsText 确认落库的是文本哈希而不是向量哈希。
+func TestService_EmbeddingTextHashIsText(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	svc.SetEmbedder(newFakeEmbedder("fake-8", 8))
+
+	base, err := svc.CreateBase(ctx, "哈希", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "a.md", "内容：哈希校验。")
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	chunks, err := svc.ListItemChunks(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ListItemChunks: %v", err)
+	}
+	if len(chunks) == 0 {
+		t.Fatal("no chunks")
+	}
+	var stored string
+	if err := svc.store.db.QueryRowContext(ctx,
+		`SELECT text_hash FROM knowledge_embeddings WHERE chunk_id = ?`, chunks[0].ID).Scan(&stored); err != nil {
+		t.Fatalf("query text_hash: %v", err)
+	}
+	if want := textHash(chunks[0].Text); stored != want {
+		t.Errorf("text_hash = %q, want text hash %q", stored, want)
+	}
+}
+
+// TestStore_TopVectorCandidates 有界堆的结果必须与全量排序一致。
+//
+// 回归：loadEmbeddings 原先把整库向量读进内存再排序；改为流式扫描后
+// 必须保证「只保留前 limit 个」不改变排序结果。
+func TestStore_TopVectorCandidates(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	svc.SetEmbedder(emb)
+
+	base, err := svc.CreateBase(ctx, "候选", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	docs := []string{
+		"蓝鲸计划：深海观测。",
+		"青鸟计划：空中侦察。",
+		"白鹭计划：湿地保护。",
+		"蓝鲸与青鸟的联合演练。",
+		"完全无关的财务报销流程。",
+	}
+	for i, doc := range docs {
+		if _, err := svc.ImportText(ctx, base.ID, fmt.Sprintf("d%d.md", i), doc); err != nil {
+			t.Fatalf("ImportText(%d): %v", i, err)
+		}
+	}
+
+	query := normalizeVector([]float32{1, 0, 0, 0, 0, 0, 0, 0})
+	// 用查询文本「蓝鲸」生成一个真实查询向量，避免手写向量与语料无关。
+	vecs, err := emb.Embed(ctx, []string{"蓝鲸计划"})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	query = normalizeVector(vecs[0])
+
+	got, err := svc.store.topVectorCandidates(ctx, query, []string{base.ID}, "fake-8", 3)
+	if err != nil {
+		t.Fatalf("topVectorCandidates: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("candidates = %d, want 3", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i-1].Score < got[i].Score {
+			t.Errorf("candidates not sorted desc: %v", got)
+		}
+	}
+
+	// 与全量扫描对照：前 3 名必须一致。
+	rows, err := svc.store.db.QueryContext(ctx,
+		`SELECT chunk_id, embedding FROM knowledge_embeddings WHERE kb_id = ?`, base.ID)
+	if err != nil {
+		t.Fatalf("query all: %v", err)
+	}
+	defer rows.Close()
+	type pair struct {
+		id    string
+		score float64
+	}
+	var all []pair
+	for rows.Next() {
+		var id string
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		vec, err := DecodeVector(blob)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		all = append(all, pair{id: id, score: CosineSimilarity(query, vec)})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].score > all[j].score })
+	for i := 0; i < 3; i++ {
+		if all[i].id != got[i].ChunkID {
+			t.Errorf("rank %d = %s, want %s", i, got[i].ChunkID, all[i].id)
+		}
 	}
 }

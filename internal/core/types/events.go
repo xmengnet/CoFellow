@@ -78,6 +78,17 @@ const (
 	EventPlanApprovalSettled EventKind = "plan.approval.settled"
 	// EventSubagent 子代理执行过程事件（步数/最近工具/正文/终态）。
 	EventSubagent EventKind = "subagent"
+
+	// EventSessionViewed 表示某个端（目前是桌面）此刻正在真实查看某会话。
+	//
+	// 为什么需要：手机端的完成/等待提醒只知道自己是否在前台看这个会话，
+	// 不知道 PC 是否已经看过。PC 上刚看完结果，手机照样弹「任务完成」，
+	// 用户收到的是纯噪音。桌面在「人真的在电脑前且正在看该会话」时广播这条
+	// 事件（At 即查看时刻），手机据此撤销该会话的提醒并抑制后续推送。
+	//
+	// 它不属于任何一轮的序号序列（Seq 恒为 0），只走跨会话关注流，
+	// 不进会话事件环——否则会污染 (turnId, seq) 的重放语义。
+	EventSessionViewed EventKind = "session.viewed"
 )
 
 // TurnEvent 一轮执行的可序列化事件。

@@ -108,6 +108,11 @@ type Service struct {
 	// subagentLister 提供子智能体实例表的只读视图，由 Runtime 注入。
 	// 为 nil 时列表只返回存储层的历史记录（CLI / 测试场景）。
 	subagentLister SubagentInstanceSource
+	// viewedMu 保护 viewedAt / viewedEmitted：桌面「真实查看」某会话的时刻。
+	// 进程内信号，不落盘（落盘会在异常退出后留下假的「已看过」）。
+	viewedMu      sync.Mutex
+	viewedAt      map[string]time.Time // 会话 → 最近一次真实查看时刻（列表接口读）
+	viewedEmitted map[string]time.Time // 会话 → 最近一次广播时刻（节流用）
 }
 
 // New 创建服务层实例。
@@ -238,6 +243,17 @@ func (s *Service) EmitTurnEvent(ev types.TurnEvent) {
 		return
 	}
 	s.hub.emit(ev)
+}
+
+// EmitNotable 只向跨会话关注流扇出一条事件，不进会话事件环。
+//
+// 用于「桌面正在查看某会话」这类跨端信号：它不属于任何一轮的序号序列，
+// 进会话环会污染 (turnId, seq) 的重放语义（Seq 恒为 0 的事件混进重放缓冲）。
+func (s *Service) EmitNotable(ev types.TurnEvent) {
+	if s == nil || ev.SessionID == "" {
+		return
+	}
+	s.hub.fanOutNotable(ev)
 }
 
 // NotableStream 是一条跨会话的关注事件流（只含终态与交互请求）。

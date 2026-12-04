@@ -10,7 +10,9 @@ import {
   clearSessionNotification,
   handleInitialNotification,
   initNotifications,
+  notificationAnswered,
   notificationReconciled,
+  notificationSessionViewed,
   notificationTurnFinished,
   notificationTurnStarted,
   notificationWaiting,
@@ -83,9 +85,12 @@ export default function RootLayout() {
   // 「工作中/等输入」，避免只有打开过聊天页才显示。
   useEffect(() => {
     for (const session of sessions) {
+      // 等确认时保持「等输入」，不要被列表刷新改回「工作中」并清掉等待告警：
+      // 等审批时 seat 仍是 running，若按 running 处理会误清刚弹出的确认提醒。
+      if (session.awaitingInteraction) continue;
       if (session.running) {
         notificationTurnStarted(session.id, session.title);
-      } else if (!session.awaitingInteraction) {
+      } else {
         clearSessionNotification(session.id);
       }
     }
@@ -180,6 +185,9 @@ export default function RootLayout() {
           sessionId: session.id,
           sessionTitle: session.title,
           turnKey: `${session.updatedAt}-${session.messageCount}`,
+          // 断线期间 PC 可能已经看过：列表带 viewedAt，不早于产出时刻就不补提醒。
+          viewedAt: session.viewedAt,
+          producedAt: session.updatedAt,
         });
       }
     };
@@ -208,8 +216,14 @@ export default function RootLayout() {
           message,
           turnId: ev.turnId,
           status: String(payload.status ?? ''),
+          at: ev.at,
         });
         scheduleRefresh();
+        return;
+      }
+      if (ev.kind === 'session.viewed') {
+        // 桌面正在真实查看该会话：撤掉该会话的提醒，并记下查看时刻抑制后续推送。
+        notificationSessionViewed(sessionId, ev.at);
         return;
       }
       if (ev.kind === 'permission.asked') {
@@ -242,6 +256,18 @@ export default function RootLayout() {
           '方案等待批准',
           payloadString(ev.payload, 'requestId'),
         );
+        scheduleRefresh();
+        return;
+      }
+      if (
+        ev.kind === 'permission.settled' ||
+        ev.kind === 'question.settled' ||
+        ev.kind === 'plan.approval.settled'
+      ) {
+        // 交互结算（可能来自 PC/Web/CLI 任一端）：撤掉对应的等待通知。
+        // 手机只订阅跨会话关注流，收不到会话级 settled，所以服务端把 settled
+        // 也广播进 notable；这里按 requestId 精确撤销，避免 PC 答复后手机还挂着提醒。
+        notificationAnswered(sessionId, payloadString(ev.payload, 'requestId'));
         scheduleRefresh();
       }
     };

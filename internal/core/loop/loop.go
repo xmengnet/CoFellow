@@ -51,6 +51,14 @@ type ModelStepResponse struct {
 // 也会让 UI 显示「执行失败」而不是「已停止」。
 var ErrInterrupted = errors.New("turn interrupted by user")
 
+// emptyToolOutput 是「工具成功执行但没有输出」时写进历史的占位正文。
+//
+// 为什么需要占位而不是留空：部分供应商会拒绝空正文的 tool 消息；
+// 但也不能沿用中断文案——静默命令（`cat >> f <<EOF`、`mkdir`、无输出的
+// `go build`、无匹配的 `grep | head`）是**成功**的，写成「被用户中断」
+// 会让用户看到根本没发生的打断，并把成功调用记成失败。
+const emptyToolOutput = "(no output)"
+
 // interruptErr 把 ctx 取消包装成 ErrInterrupted；非取消错误保持原样。
 //
 // 同时用两个 %w 保留 context.Canceled：调用方既可以用 ErrInterrupted 判断
@@ -214,6 +222,13 @@ type TurnLoopOptions struct {
 	ProjectInstructionsPath string
 	SystemPrompt            string
 	WorkspacePath           string
+	// Platform 与 ShellName / ShellRule 写入系统提示词的环境块，
+	// 让模型知道当前平台与 Bash 工具的实际执行方言（Windows 上可能是
+	// PowerShell / cmd.exe，不该按 POSIX 写 ls/cat）。三者均由装配层注入：
+	// 内核不做平台/ shell 探测。
+	Platform  string
+	ShellName string
+	ShellRule string
 	SkillsPrompt            string
 	// ReplyLanguage 是用户设置的 Agent 回复语言（空=跟随对话语言）。
 	// 它不进 system prompt，而是在值变化时以尾部公告下发（见 session_context.go），
@@ -1475,6 +1490,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		sysMsg := corecontext.AssembleSystemPromptWithSections(corecontext.SystemPromptSections{
 			Base:            opts.SystemPrompt,
 			WorkspacePath:   opts.WorkspacePath,
+			Platform:        opts.Platform,
+			ShellName:       opts.ShellName,
+			ShellRule:       opts.ShellRule,
 			MemoryRoot:      opts.MemoryRoot,
 			MemoryIndex:     memoryIndex,
 			OmitCurrentDate: true,
@@ -2365,6 +2383,9 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 
 	for i, c := range calls {
 		var res scheduler.ExecutionResult
+		// settled 表示调度器确实结算过这次调用（结果存在且带 ToolCallID）。
+		// 必须在下面补 ToolCallID 之前判定：补完之后两者就分不开了。
+		settled := i < len(results) && results[i].ToolCallID != ""
 		if i < len(results) {
 			res = results[i]
 		}
@@ -2374,11 +2395,19 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		if res.ToolName == "" {
 			res.ToolName = c.Name
 		}
-		// 完全没有结算信息的调用（结果切片短于调用列表）按中断处理，
-		// 不能让模型看到一条空正文的 ToolResult。
+		// 空正文分两种情况，不能混为一谈：
+		//   - 完全没有结算信息（结果切片短于调用列表）：按中断处理，
+		//     不能让模型看到一条空正文的 ToolResult；
+		//   - 已结算但输出为空：这是**成功**的静默调用（`cat >> f <<EOF`、
+		//     无输出的 `go build`、无匹配的 `grep | head`），必须写成
+		//     中性占位。此前两者共用中断文案，导致大量「没插手却被中断」。
 		if res.Output == "" && res.Error == nil {
-			res.Output = scheduler.InterruptedOutputWithReason(scheduler.InterruptReason(ctx))
-			res.Error = ErrInterrupted
+			if settled {
+				res.Output = emptyToolOutput
+			} else {
+				res.Output = scheduler.InterruptedOutputWithReason(scheduler.InterruptReason(ctx))
+				res.Error = ErrInterrupted
+			}
 		}
 		if res.Output == "" && res.Error != nil {
 			res.Output = res.Error.Error()

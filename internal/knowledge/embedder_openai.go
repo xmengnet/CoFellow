@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"zcode-go/internal/config"
@@ -20,6 +21,10 @@ import (
 type OpenAIEmbedder struct {
 	cfg        EmbeddingConfig
 	httpClient *http.Client
+	// dims 是首次成功调用后推断出的真实维度。
+	// 用原子量而不是直接写 cfg.Dims：后台导入协程写、UI 线程读 Dims()，
+	// 直接读写 cfg 是数据竞争（-race 可复现）。
+	dims atomic.Int32
 }
 
 // NewOpenAIEmbedder 构造 OpenAI 兼容嵌入客户端。
@@ -32,10 +37,12 @@ func NewOpenAIEmbedder(cfg EmbeddingConfig) *OpenAIEmbedder {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 16
 	}
-	return &OpenAIEmbedder{
+	e := &OpenAIEmbedder{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 120 * time.Second},
 	}
+	e.dims.Store(int32(cfg.Dims))
+	return e
 }
 
 // ModelID 直接用模型名：它是向量的语义身份，也是界面展示的值。
@@ -45,7 +52,7 @@ func (e *OpenAIEmbedder) ModelID() string {
 	return e.cfg.Model
 }
 
-func (e *OpenAIEmbedder) Dims() int { return e.cfg.Dims }
+func (e *OpenAIEmbedder) Dims() int { return int(e.dims.Load()) }
 
 type embeddingRequest struct {
 	Model string   `json:"model"`
@@ -143,8 +150,8 @@ func (e *OpenAIEmbedder) embedBatch(ctx context.Context, texts []string) ([][]fl
 		if len(item.Embedding) == 0 {
 			return nil, fmt.Errorf("embedding returned an empty vector at index %d", item.Index)
 		}
-		if e.cfg.Dims > 0 && len(item.Embedding) != e.cfg.Dims {
-			return nil, fmt.Errorf("embedding dimension %d does not match configured %d", len(item.Embedding), e.cfg.Dims)
+		if want := int(e.dims.Load()); want > 0 && len(item.Embedding) != want {
+			return nil, fmt.Errorf("embedding dimension %d does not match configured %d", len(item.Embedding), want)
 		}
 		out[item.Index] = normalizeVector(item.Embedding)
 	}
@@ -154,8 +161,8 @@ func (e *OpenAIEmbedder) embedBatch(ctx context.Context, texts []string) ([][]fl
 		}
 	}
 	// 首次成功调用后把真实维度记下来：知识库创建时可能还不知道维度。
-	if e.cfg.Dims == 0 {
-		e.cfg.Dims = len(out[0])
+	if e.dims.Load() == 0 {
+		e.dims.Store(int32(len(out[0])))
 	}
 	return out, nil
 }

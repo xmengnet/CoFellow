@@ -553,3 +553,34 @@ func TestKnowledgePage_SettingsValidation(t *testing.T) {
 		t.Errorf("invalid save leaked into the base: %+v", got)
 	}
 }
+
+// TestFilterKnowledgeItems 本地过滤按标题与路径匹配，空查询不复制。
+func TestFilterKnowledgeItems(t *testing.T) {
+	items := []knowledge.Item{
+		{ID: "1", Title: "差旅制度.md", RelativePath: "docs/travel.md"},
+		{ID: "2", Title: "年假制度.md", RelativePath: "docs/leave.md"},
+		{ID: "3", Title: "报销流程", RelativePath: "finance/reimburse.md"},
+	}
+	if got := filterKnowledgeItems(items, ""); len(got) != 3 {
+		t.Errorf("empty query = %d items, want 3", len(got))
+	}
+	if got := filterKnowledgeItems(items, "制度"); len(got) != 2 {
+		t.Errorf("title match = %d items, want 2", len(got))
+	}
+	if got := filterKnowledgeItems(items, "FINANCE"); len(got) != 1 || got[0].ID != "3" {
+		t.Errorf("path match (case-insensitive) = %+v, want item 3", got)
+	}
+	if got := filterKnowledgeItems(items, "不存在"); len(got) != 0 {
+		t.Errorf("no match = %d items, want 0", len(got))
+	}
+}
+
+// TestKnowledgeItemsCountLabel 计数文案区分「全部」与「过滤后」。
+func TestKnowledgeItemsCountLabel(t *testing.T) {
+	if got := knowledgeItemsCountLabel(5, 5); got != "5 条" {
+		t.Errorf("label = %q, want 5 条", got)
+	}
+	if got := knowledgeItemsCountLabel(5, 2); got != "2 / 5 条" {
+		t.Errorf("label = %q, want 2 / 5 条", got)
+	}
+}

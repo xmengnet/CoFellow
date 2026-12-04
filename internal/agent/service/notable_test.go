@@ -100,9 +100,10 @@ func TestSubscribeNotable_ReceivesAllAskKinds(t *testing.T) {
 	}
 }
 
-// TestSubscribeNotable_SkipsSettledEvents 交互结算事件不进关注流：
-// 它表示「这张卡不用管了」，跨会话广播只会让前端为过期事实多做一次刷新。
-func TestSubscribeNotable_SkipsSettledEvents(t *testing.T) {
+// TestSubscribeNotable_ReceivesSettledEvents 交互结算事件进关注流：
+// 手机端只订阅跨会话关注流，PC 上答复审批后需要 settled 来精确撤销等待通知。
+// 它不触发新通知（前端决策对 settled 静默），只用于撤销。
+func TestSubscribeNotable_ReceivesSettledEvents(t *testing.T) {
 	h := newEventHub()
 	sub := h.subscribeNotable()
 	defer h.unsubscribeNotable(sub)
@@ -116,11 +117,25 @@ func TestSubscribeNotable_SkipsSettledEvents(t *testing.T) {
 		})
 	}
 
-	select {
-	case ev := <-sub.ch:
-		t.Fatalf("settled event leaked into the notable stream: %+v", ev)
-	case <-time.After(50 * time.Millisecond):
-		// 预期：一条都没有
+	var got []types.EventKind
+	deadline := time.After(2 * time.Second)
+	for len(got) < 3 {
+		select {
+		case ev := <-sub.ch:
+			got = append(got, ev.Kind)
+		case <-deadline:
+			t.Fatalf("only received %v", got)
+		}
+	}
+	want := map[types.EventKind]bool{
+		types.EventPermissionSettled:   true,
+		types.EventQuestionSettled:     true,
+		types.EventPlanApprovalSettled: true,
+	}
+	for _, k := range got {
+		if !want[k] {
+			t.Fatalf("unexpected event %q (got %v)", k, got)
+		}
 	}
 }
 

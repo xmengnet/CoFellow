@@ -74,11 +74,14 @@ type Item struct {
 	SizeBytes int `json:"size_bytes"`
 	// Progress 是向量索引进度（0~100）。100 表示已完成；纯 BM25 库没有嵌入
 	// 模型时也记 100，避免界面停在一个永远不动的百分比上。
-	Progress  int       `json:"progress"`
-	Status    string    `json:"status"`
-	Error     string    `json:"error"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Progress int    `json:"progress"`
+	Status   string `json:"status"`
+	Error    string `json:"error"`
+	// EmbeddingError 是向量索引失败原因。它与 Status 分开：条目分块与 FTS
+	// 已写入，BM25 仍可检索，失败只影响混合检索，不能把整条资料标成不可用。
+	EmbeddingError string    `json:"embedding_error,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // Chunk 是资料按结构切分后的检索单元。
@@ -107,6 +110,9 @@ type Hit struct {
 	Score     float64 `json:"score"`
 	// Source 标记该命中来自哪一路：bm25 / vector / hybrid，便于召回测试面板调参。
 	Source string `json:"source,omitempty"`
+	// Reranked 表示该命中的 Score 已被重排模型覆盖。
+	// 与 Source 分开：重排不改变召回来源，只改变排序与分数口径。
+	Reranked bool `json:"reranked,omitempty"`
 }
 
 // SearchOptions 控制一次检索的范围与数量。
@@ -123,13 +129,17 @@ type SearchOptions struct {
 
 // EmbeddingState 描述一个知识库的向量索引状态。
 type EmbeddingState struct {
-	// Model 是建立索引时使用的嵌入模型 ID；空表示纯 BM25。
+	// Model 是当前嵌入模型 ID；未配置嵌入模型时是历史向量的模型（可能为空）。
 	Model string
 	// Dims 是向量维度；0 表示没有建立。
 	Dims int
-	// Indexed / Total 是已建向量与总分块数；用于 UI 展示进度与判断是否需要重建。
+	// Indexed 是「当前模型」已建向量的分块数，Total 是总分块数。
+	// 两者不等就说明需要重建：换模型后旧向量不参与检索，Indexed 会归零。
 	Indexed int
 	Total   int
+	// Stale 是其他模型遗留的向量数。换模型后未重建时 > 0，
+	// 界面据此提示「旧模型向量待重建」，而不是把旧向量算作已索引。
+	Stale int
 }
 
 // SplitOptions 是分块参数，零值使用知识库默认值。

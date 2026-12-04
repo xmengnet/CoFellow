@@ -201,6 +201,14 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 				in.AutoFocus()
 			}
 
+			// 发送后把焦点交还输入框：发送按钮与停止按钮共用同一个树位置，
+			// 焦点留在按钮上时，流式中的 Enter/Space 会直接停掉本轮
+			// （见 focusComposerFrames 的注释）。
+			if app.focusComposerFrames > 0 {
+				in.Focus()
+				app.focusComposerFrames--
+			}
+
 			// 菜单选择写入 app.Input 后，在本帧恢复光标。
 			if app.pendingCaretSet {
 				// 点菜单行会把焦点移到行上（ButtonBase 可聚焦）。候选写回后
@@ -1420,7 +1428,10 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 	if app.isStreamingLocked() {
 		hasInput := strings.TrimSpace(app.Input) != ""
 		if !hasInput {
-			// 正在流式生成且输入为空：错误色实心圆形停止按钮
+			// 正在流式生成且输入为空：错误色实心圆形停止按钮。
+			// 必须与发送按钮用不同的 Key：两者在同一树位置，共用 id 时
+			// 点过发送留下的焦点会落到停止按钮上，Enter/Space 直接停掉本轮。
+			c.Key("composer-stop")
 			stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
 				Background(tk.Error).AlignItems(ui.Center).Justify(ui.Center).
 				Cursor(ui.CursorPointer).Label("Stop")
@@ -1439,6 +1450,7 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 
 		// 正在流式且输入框有文字：展示紧凑停止与实时引导/发送按钮组
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			c.Key("composer-stop-inline")
 			stopBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
 				Background(tk.ErrorFill).Border(1, tk.ErrorBorder).AlignItems(ui.Center).Justify(ui.Center).
 				Cursor(ui.CursorPointer).Label("Stop Turn")
@@ -1474,6 +1486,8 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 				prompt := strings.TrimSpace(app.Input)
 				app.Input = ""
 				app.SubmitSteerOrPrompt(prompt)
+				// 输入清空后按钮组会变回单个停止按钮，焦点不能留在按钮上。
+				app.focusComposerFrames = 2
 			}
 		})
 		return
@@ -1491,6 +1505,8 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 		cursor = ui.CursorPointer
 	}
 
+	// 与停止按钮分开 Key：见上面「composer-stop」的注释。
+	c.Key("composer-send")
 	sendBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).
 		Background(bg).AlignItems(ui.Center).Justify(ui.Center).
 		Cursor(cursor).Label("Send")
@@ -1506,6 +1522,9 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 		prompt := strings.TrimSpace(app.Input)
 		app.Input = ""
 		app.SubmitPrompt(prompt)
+		// 发送后按钮在同一位置变成停止按钮：焦点必须交还输入框，
+		// 否则用户再按 Enter/Space 会直接停掉刚起跑的本轮。
+		app.focusComposerFrames = 2
 	}
 }
 

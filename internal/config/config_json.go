@@ -54,6 +54,7 @@ type appConfigWire struct {
 	SkillOverrides map[string]SkillOverride   `json:"skillOverrides,omitempty"`
 	Shortcuts      map[string]string          `json:"shortcuts,omitempty"`
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`
+	WebFetch       WebFetchConfig             `json:"webFetch,omitempty"`
 	Knowledge      KnowledgeConfig            `json:"knowledge,omitempty"`
 }
 
@@ -142,6 +143,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		SkillOverrides: c.SkillOverrides,
 		Shortcuts:      c.Shortcuts,
 		WebSearch:      c.WebSearch,
+		WebFetch:       c.WebFetch,
 		Knowledge:      c.Knowledge,
 	}
 	return json.Marshal(wire)

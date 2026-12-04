@@ -849,6 +849,8 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 		statusLabel, statusColor = "失败", display.TagError
 	case strings.Contains(tool.Output, "[Cache Hit"):
 		statusLabel, statusColor = "缓存命中", display.TagBlue
+	case strings.Contains(tool.Output, "DeepSeek Fetch fallback"):
+		statusLabel, statusColor = "DeepSeek 兜底", display.TagBlue
 	case strings.Contains(tool.Output, "Tavily Extract fallback"):
 		statusLabel, statusColor = "Tavily 兜底", display.TagBlue
 	}

@@ -1,7 +1,9 @@
 # WebSearch 与 WebFetch 行为规格
 
-本规格约束 `apps/zcode-go` 内置联网工具的行为、配置与聊天卡片。配置字段的唯一所有者是
-`config.WebSearch`，运行时通过 `Runtime.WebSearchConfig()` 读取热更新快照。
+本规格约束 CoFellow 内置联网工具的行为、配置与聊天卡片。`WebSearch` 与
+`web_fetch` 是两个独立工具：搜索配置归 `config.WebSearch`，抓取来源归
+`config.WebFetch`；运行时分别通过 `Runtime.WebSearchConfig()` 与
+`Runtime.WebFetchConfig()` 读取热更新快照。
 
 ## 1. WebSearch
 
@@ -85,9 +87,11 @@ Tavily 请求支持两个深度参数：
 
 1. 校验 URL 协议与字面量主机：只允许 `http`/`https`，拒绝 `localhost`、单段主机名与私网 IP 字面量。
 2. 检查 15 分钟内存缓存（缓存保存**全文**，分页在渲染输出时应用）。
-3. 发起带 SSRF 防护的 HTTP 请求，限制响应大小与超时。
+3. 按 `webFetch.source` 选择抓取路径：`auto` 先发起带 SSRF 防护的直连
+   HTTP 请求，`provider` 直接进入第三方来源链，`direct` 永不调用第三方。
 4. 按 `Content-Type` 与声明的字符集解码正文，转换为 Markdown。
-5. 直连失败时，若已配置 Tavily Key，调用 Tavily Extract 兜底。
+5. 直连失败时，按 `webFetch.providers` 顺序调用已启用的第三方来源
+   （DeepSeek Fetch / Tavily Extract）。
 6. 成功结果写入缓存，并返回 URL、状态、内容类型、字符区间与正文窗口。
 
 ### 2.1.1 字符集
@@ -114,6 +118,24 @@ Big5 不再解析成乱码；无声明时按 UTF-8 处理，解码失败则原�
 - 缓存改为保存全文后受两层约束：条数上限 100 条与总字节预算 24MB，
   超限时淘汰过期与最接近过期的条目；单个页面大到放不进预算时不缓存，不挤掉其他条目。
 
+### 2.1.3 抓取来源配置
+
+`config.WebFetch` 与 `config.WebSearch` 分开，关闭 WebSearch 不影响 `web_fetch`。
+第三方来源复用 `config.WebSearch.providers` 中同 ID 来源的 API Key，不重复保存
+第二份凭证。
+
+| 字段 | 值 | 默认 |
+| --- | --- | --- |
+| `webFetch.source` | `auto` / `direct` / `provider` | `auto` |
+| `webFetch.providers[].id` | `deepseek` / `tavily` | 顺序即回退优先级 |
+| `webFetch.providers[].enabled` | 是否加入抓取链 | DeepSeek 关闭，Tavily 开启 |
+
+- 旧配置没有 `webFetch` 段时继承默认值：仍保留旧版的 Tavily Extract 兜底行为。
+- 显式写了 `providers` 的用户保留自己的开关；归一化补入的缺失来源默认关闭。
+- 设置页「CoFellow 联网搜索」弹窗按「搜索来源 / 网页抓取」双页签组织；
+  「网页抓取」页可切换三种模式、逐项启停并拖动调整回退顺序；
+  Key 仍在「搜索来源」页对应来源行填写。
+
 ### 2.2 DNS 与 fake-IP
 
 Clash/Mihomo 的 fake-IP 模式会把公网域名解析到 `198.18.0.0/15`（RFC 2544 保留段），
@@ -124,20 +146,35 @@ Clash/Mihomo 的 fake-IP 模式会把公网域名解析到 `198.18.0.0/15`（RFC
 - URL 字面量本身是 `198.18.0.0/15` 时仍按私网 IP 拒绝，避免绕过字面量校验。
 - 解析结果同时包含 fake-IP 与真实公网 IP 时优先连接真实公网 IP。
 
-### 2.3 Tavily Extract 兜底
+### 2.3 第三方抓取来源
 
-- 仅在直连抓取失败（HTTP 错误、TLS/DNS、代理拦截、正文为空）时触发。
+#### 2.3.1 Tavily Extract
+
+- `auto` 模式下仅在直连抓取失败（HTTP 错误、TLS/DNS、代理拦截、正文为空）时触发；
+  `provider` 模式下直接调用，不先尝试直连。
 - 端点默认 `https://api.tavily.com/extract`，鉴权使用 `Bearer <TAVILY_API_KEY>`。
 - 请求体：`urls`、`extract_depth`、`include_images=false`。
 - `results[].raw_content` 非空视为成功；命中后写入同一份 WebFetch 缓存。
 - 兜底失败时保留直连错误作为最终错误，不吞掉根因。
 - 未配置 Tavily Key 时不发请求，直接返回直连错误。
+- `content-type` 标记为 `text/markdown (Tavily Extract fallback)`；
+  `provider` 模式下直连未参与，标记为 `text/markdown (Tavily Extract)`。
+
+#### 2.3.2 DeepSeek Fetch
+
+- 端点默认 `https://api.deepseek.com/v1/tools/fetch`，鉴权使用
+  `Bearer <DEEPSEEK_API_KEY>`。
+- 请求体：`url`；响应：`title` 与 Markdown `content`。
+- 复用设置页里 DeepSeek 搜索来源的 Key；也可以由 `DEEPSEEK_API_KEY` 兜底。
+- 默认关闭，需在「网页抓取（web_fetch）」卡片显式启用。
+- 失败后继续尝试后续来源；全部失败时保留直连错误作为根因。
 
 ### 2.4 聊天卡片
 
 `web_fetch` / `webfetch` / `fetch` 使用专属网页卡：
 
 - 摘要行：网页图标、`读取网页`、域名/路径、成功/缓存命中/失败标签。
+- 第三方兜底时摘要标签显示 `DeepSeek 兜底` 或 `Tavily 兜底`。
 - 展开区：URL、状态、内容类型与正文摘要（限高）。
 - 提供「在侧栏查看正文」入口，把**本次返回的正文窗口**作为只读文本打开，避免在聊天流中刷屏；
   分页后的完整内容按窗口分别查看，续读靠 `offset_chars`。
@@ -152,6 +189,10 @@ Clash/Mihomo 的 fake-IP 模式会把公网域名解析到 `198.18.0.0/15`（RFC
 - `internal/tools/builtin/web_fetch_guard_test.go`：fake-IP 放行与真实私网拦截。
 - `internal/tools/builtin/web_fetch_test.go`：Tavily Extract 兜底成功与失败保留根因；
   长文 `offset_chars` 分页读完全文且续读命中缓存。
+- `internal/config/web_fetch_config_test.go`：默认 Tavily 兜底、来源模式归一化、
+  显式来源开关不被补项重新打开、JSON 往返与旧配置继承。
+- `internal/tools/builtin/web_fetch_providers_test.go`：DeepSeek Fetch 回退与
+  `provider` 模式跳过直连、`direct` 模式不调用第三方、缺 Key 提示。
 - `internal/tools/builtin/web_fetch_extract_test.go`：分页窗口、段落边界回退、
   越界偏移，以及 GBK 站点解码为可读 UTF-8。
 - `internal/tools/builtin/web_fetch_cache_test.go`：全文缓存的总字节预算与覆盖写不虚增。

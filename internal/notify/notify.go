@@ -64,6 +64,12 @@ type Input struct {
 	Settings Settings
 	// Focused 是应用窗口当前是否持有键盘焦点。
 	Focused bool
+	// Idle 表示窗口虽有焦点，但最近没有真实用户输入（键/点/滚）。
+	//
+	// 只看 Focused 会把「电脑放着没人」误判成「人在看」：窗口可能一直挂在
+	// 前台，但人已经离开。此时通知应当照发（提醒正是给不在场的人看的）。
+	// 零值 false 表示「人在场」，保持既有调用方（测试、无输入跟踪的宿主）语义。
+	Idle bool
 	// ActiveSessionID 是界面正在显示的会话（草稿态为空）。
 	ActiveSessionID string
 	// SessionTitle 是事件所属会话的标题，用于通知正文（「任务：{title}」）。

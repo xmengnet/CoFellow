@@ -155,12 +155,19 @@ func breakdownForSession(sess *session.Session) loop.ContextBreakdown {
 }
 
 // formatTokens 把 token 数格式化成紧凑的中文展示。
+//
+// 万级用「万」、亿级用「亿」：累计用量会到十亿量级，继续用「万」会得到
+// 「112475.3万」这种既长又难读的数字。阈值取 9995 万而不是 1 亿，
+// 是因为四舍五入到 0.1 万时 9995 万会进位成「10000.0 万」，提前切到亿。
 func formatTokens(n int) string {
 	if n <= 0 {
 		return "0"
 	}
-	if n >= 10000 {
-		return fmt.Sprintf("%.1f万", float64(n)/10000)
+	if n >= 99_950_000 {
+		return fmt.Sprintf("%.1f 亿", float64(n)/100_000_000)
+	}
+	if n >= 10_000 {
+		return fmt.Sprintf("%.1f 万", float64(n)/10_000)
 	}
 	return fmt.Sprintf("%d", n)
 }

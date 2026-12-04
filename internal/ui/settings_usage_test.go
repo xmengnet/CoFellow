@@ -330,3 +330,30 @@ func TestUsageStatsFinishScanDropsStaleRange(t *testing.T) {
 		t.Fatal("scanning flag must be cleared even when the result is dropped")
 	}
 }
+
+// TestFormatTokens_Units 统计页的 token 单位换算：万级用「万」、亿级用「亿」。
+//
+// 缺陷背景：旧实现只换算到「万」，累计用量到十亿量级时摘要条会显示
+// 「112475.3万」——既长又难读，还会把卡片撑到溢出。
+func TestFormatTokens_Units(t *testing.T) {
+	cases := []struct {
+		in   int
+		want string
+	}{
+		{0, "0"},
+		{-1, "0"},
+		{9999, "9999"},
+		{10_000, "1.0 万"},
+		{12_345, "1.2 万"},
+		{1_124_753, "112.5 万"},
+		// 9995 万起进位到亿，避免出现「10000.0 万」。
+		{99_949_999, "9995.0 万"},
+		{99_950_000, "1.0 亿"},
+		{1_124_753_000, "11.2 亿"},
+	}
+	for _, tc := range cases {
+		if got := formatTokens(tc.in); got != tc.want {
+			t.Errorf("formatTokens(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -842,6 +842,8 @@ UI：
   （旧实现只查批次入口，批次内被打断会返回 nil error，把中断当正常结束）；
 - `loop` 在 `schedErr` 分支先写 ToolResult 再返回错误；`appendToolBatch` 对
   「结果切片短于调用列表」兜底为中断结果，保证 ToolCall/ToolResult 数量闭合；
+  已结算但输出为空的调用写中性占位 `(no output)`，**不得**复用中断文案
+  （静默命令是成功的，写成中断会让用户看到没发生的打断，见 2026-12-04 修复）；
 - `chat.go`：`errors.Is(err, loop.ErrInterrupted)` 时写回 `newHistory`、追加
   `[Request interrupted by user]` 标记，并把已收到的半轮正文留在屏上（不清空）。
 

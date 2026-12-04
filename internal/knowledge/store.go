@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS knowledge_items (
   progress      INTEGER NOT NULL DEFAULT 0,
   status        TEXT NOT NULL,
   error         TEXT NOT NULL DEFAULT '',
+  embedding_error TEXT NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL
 );
@@ -124,6 +125,11 @@ func newStore(path string) (*store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// 旧库没有 embedding_error 列：补列后历史条目视为「没有嵌入失败」。
+	if err := ensureItemEmbeddingErrorColumn(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &store{db: db}, nil
 }
 
@@ -191,10 +197,11 @@ FROM knowledge_bases ORDER BY created_at ASC`)
 func (s *store) insertItem(ctx context.Context, tx *sql.Tx, item *Item) error {
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO knowledge_items
-  (id, kb_id, title, item_type, source_path, relative_path, content, content_hash, progress, status, error, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  (id, kb_id, title, item_type, source_path, relative_path, content, content_hash,
+   progress, status, error, embedding_error, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.ID, item.KBID, item.Title, item.ItemType, item.SourcePath, item.RelativePath,
-		item.Content, item.ContentHash, item.Progress, item.Status, item.Error,
+		item.Content, item.ContentHash, item.Progress, item.Status, item.Error, item.EmbeddingError,
 		item.CreatedAt.Unix(), item.UpdatedAt.Unix(),
 	)
 	if err != nil {
@@ -224,13 +231,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 func (s *store) getItem(ctx context.Context, id string) (*Item, error) {
 	row := s.db.QueryRowContext(ctx, `
 SELECT id, kb_id, title, item_type, source_path, relative_path, content, content_hash,
-       progress, status, error, created_at, updated_at
+       progress, status, error, embedding_error, created_at, updated_at
 FROM knowledge_items WHERE id = ?`, id)
 	var item Item
 	var created, updated int64
 	if err := row.Scan(&item.ID, &item.KBID, &item.Title, &item.ItemType, &item.SourcePath,
 		&item.RelativePath, &item.Content, &item.ContentHash, &item.Progress, &item.Status, &item.Error,
-		&created, &updated); err != nil {
+		&item.EmbeddingError, &created, &updated); err != nil {
 		return nil, fmt.Errorf("get knowledge item %s: %w", id, err)
 	}
 	item.CreatedAt = time.Unix(created, 0)
@@ -242,7 +249,7 @@ FROM knowledge_items WHERE id = ?`, id)
 func (s *store) listItems(ctx context.Context, kbID string) ([]Item, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, kb_id, title, item_type, source_path, relative_path, content_hash,
-       length(content), progress, status, error, created_at, updated_at
+       length(content), progress, status, error, embedding_error, created_at, updated_at
 FROM knowledge_items WHERE kb_id = ? ORDER BY created_at ASC`, kbID)
 	if err != nil {
 		return nil, fmt.Errorf("list knowledge items: %w", err)
@@ -255,7 +262,7 @@ FROM knowledge_items WHERE kb_id = ? ORDER BY created_at ASC`, kbID)
 		var created, updated int64
 		if err := rows.Scan(&item.ID, &item.KBID, &item.Title, &item.ItemType, &item.SourcePath,
 			&item.RelativePath, &item.ContentHash, &item.SizeBytes, &item.Progress, &item.Status, &item.Error,
-			&created, &updated); err != nil {
+			&item.EmbeddingError, &created, &updated); err != nil {
 			return nil, fmt.Errorf("scan knowledge item: %w", err)
 		}
 		item.CreatedAt = time.Unix(created, 0)
@@ -424,6 +431,22 @@ func ensureItemProgressColumn(db *sql.DB) error {
 	return err
 }
 
+// ensureItemEmbeddingErrorColumn 为旧库补 embedding_error 列。
+// 默认空串表示「没有嵌入失败」，历史条目不需要回填。
+func ensureItemEmbeddingErrorColumn(db *sql.DB) error {
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('knowledge_items') WHERE name = 'embedding_error'`).Scan(&count); err != nil {
+		return fmt.Errorf("inspect knowledge_items schema: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE knowledge_items ADD COLUMN embedding_error TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add embedding_error column: %w", err)
+	}
+	return nil
+}
+
 // setItemProgress 更新条目的索引进度与状态。
 func (s *store) setItemProgress(ctx context.Context, itemID string, progress int, status string) error {
 	if _, err := s.db.ExecContext(ctx, `
@@ -471,16 +494,43 @@ UPDATE knowledge_items SET status = ?, error = ?, updated_at = unixepoch() WHERE
 	return nil
 }
 
+// markItemEmbeddingFailed 记录向量索引失败原因，但保持 status=ready。
+//
+// 为什么不动 status：条目的分块与 FTS 已经写入，BM25 仍可检索；
+// 把整条资料标成 failed 会让它从检索结果里消失，代价远大于收益。
+func (s *store) markItemEmbeddingFailed(ctx context.Context, itemID, reason string) error {
+	if _, err := s.db.ExecContext(ctx, `
+UPDATE knowledge_items SET embedding_error = ?, updated_at = unixepoch() WHERE id = ?`,
+		reason, itemID); err != nil {
+		return fmt.Errorf("mark item embedding failed: %w", err)
+	}
+	return nil
+}
+
+// clearItemEmbeddingError 在向量索引成功后清掉历史失败原因。
+func (s *store) clearItemEmbeddingError(ctx context.Context, itemID string) error {
+	if _, err := s.db.ExecContext(ctx, `
+UPDATE knowledge_items SET embedding_error = '', updated_at = unixepoch() WHERE id = ?`,
+		itemID); err != nil {
+		return fmt.Errorf("clear item embedding error: %w", err)
+	}
+	return nil
+}
+
 // RecoverInterruptedIndexing 把上次进程退出时仍在索引中的条目标记为可重试。
 //
 // 为什么不能自动续跑：嵌入是可能计费的外部调用，静默重跑会在用户不知情时
 // 产生费用；规范 §9 明确要求「重启后置 failed，不自动重试」。
 // progress < 100 且 status = ready 的条目就是「索引做了一半」的证据。
+//
+// 条件不能写成 progress > 0：第一批嵌入完成前退出时 progress 仍是 0，
+// 这类条目会永远停在「就绪 0%」。纯 BM25 库在 embedItem 里已置 100，
+// 不会被误伤。
 func (s *store) recoverInterruptedIndexing(ctx context.Context) (int, error) {
 	res, err := s.db.ExecContext(ctx, `
 UPDATE knowledge_items
 SET status = ?, error = '索引被中断，可点「重新索引」继续', progress = 0, updated_at = unixepoch()
-WHERE status = ? AND progress > 0 AND progress < 100`,
+WHERE status = ? AND progress < 100`,
 		StatusInterrupted, StatusReady)
 	if err != nil {
 		return 0, fmt.Errorf("recover interrupted indexing: %w", err)

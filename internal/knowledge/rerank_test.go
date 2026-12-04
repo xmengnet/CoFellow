@@ -31,7 +31,7 @@ func (f *fakeReranker) Rerank(ctx context.Context, query string, docs []string) 
 	return out, nil
 }
 
-// 重排按新分数排序，来源标成 rerank。
+// 重排按新分数排序，但保留召回来源、只标记 Reranked。
 func TestRerankHits_Reorders(t *testing.T) {
 	svc := newTestService(t)
 	ctx := context.Background()
@@ -52,8 +52,12 @@ func TestRerankHits_Reorders(t *testing.T) {
 	if rr.calls == 0 {
 		t.Fatal("reranker should be called")
 	}
-	if len(hits) == 0 || hits[0].Source != "rerank" {
-		t.Fatalf("hits = %+v, want rerank source", hits)
+	if len(hits) == 0 || !hits[0].Reranked {
+		t.Fatalf("hits = %+v, want reranked flag", hits)
+	}
+	// 来源必须保留：召回测试靠它判断命中来自 BM25 还是向量。
+	if hits[0].Source != "bm25" {
+		t.Errorf("source = %q, want bm25 preserved after rerank", hits[0].Source)
 	}
 	if hits[0].Score < hits[len(hits)-1].Score {
 		t.Errorf("hits not sorted by rerank score: %+v", hits)

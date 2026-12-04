@@ -147,9 +147,11 @@ export function WebFetchCard({ tool }: { tool: ToolStepItem }) {
         ? '失败'
         : output.includes('[Cache Hit')
           ? '缓存命中'
-          : output.includes('Tavily Extract fallback')
-            ? 'Tavily 兜底'
-            : '已读取';
+          : output.includes('DeepSeek Fetch fallback')
+            ? 'DeepSeek 兜底'
+            : output.includes('Tavily Extract fallback')
+              ? 'Tavily 兜底'
+              : '已读取';
 
   return (
     <div className="chat-web-card">

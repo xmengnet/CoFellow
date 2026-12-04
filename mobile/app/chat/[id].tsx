@@ -697,6 +697,7 @@ export default function ChatScreen() {
           message,
           turnId: ev.turnId,
           status: String(payload.status ?? ''),
+          at: ev.at,
         });
         const key = `stream-${ev.turnId ?? streamState.current.turnId}`;
         const row = streamState.current.settled.find((r) => r.key === key);

@@ -344,3 +344,39 @@ func TestShouldMarkUnread_FailedTurnCounts(t *testing.T) {
 		t.Fatal("failed turns must be marked unread")
 	}
 }
+
+// TestDecide_TurnFinished_FocusedButIdleNotifies 窗口在前台但人已离开（Idle）时
+// 终态通知必须照发：电脑放着没人，提醒正是给不在场的人看的。
+func TestDecide_TurnFinished_FocusedButIdleNotifies(t *testing.T) {
+	ev := buildEvent(t, types.EventTurnFinished, "sess_1", types.TurnFinishedPayload{
+		Status: string(types.TurnUsageCompleted),
+	})
+	msg := Decide(ev, Input{Settings: enabledSettings(), Focused: true, Idle: true, SessionTitle: "跑测试"})
+	if msg == nil {
+		t.Fatal("focused-but-idle terminal notification should still fire")
+	}
+}
+
+// TestDecide_Ask_FocusedButIdleNotifies 窗口在前台但人已离开时，当前会话的审批
+// 也要弹：否则那一轮会一直空等，而人根本不在电脑前。
+func TestDecide_Ask_FocusedButIdleNotifies(t *testing.T) {
+	ev := buildEvent(t, types.EventPermissionAsked, "sess_1", types.PermissionAskedPayload{
+		RequestID: "req_1", SessionID: "sess_1", ToolName: "bash",
+	})
+	in := Input{Settings: enabledSettings(), Focused: true, Idle: true, ActiveSessionID: "sess_1"}
+	if msg := Decide(ev, in); msg == nil {
+		t.Fatal("focused-but-idle ask in active session should still notify")
+	}
+}
+
+// TestShouldMarkUnread_FocusedButIdleMarks 窗口在前台但人已离开时仍要标未读：
+// 用户回来会以为没有新产出。
+func TestShouldMarkUnread_FocusedButIdleMarks(t *testing.T) {
+	ev := buildEvent(t, types.EventTurnFinished, "sess_a", types.TurnFinishedPayload{
+		Status: string(types.TurnUsageCompleted),
+	})
+	in := Input{Focused: true, Idle: true, ActiveSessionID: "sess_a"}
+	if !ShouldMarkUnread(ev, in) {
+		t.Fatal("focused-but-idle turn must be marked unread")
+	}
+}

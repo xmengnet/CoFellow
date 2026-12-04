@@ -252,3 +252,74 @@ func TestService_AddItemFromPath(t *testing.T) {
 		t.Fatalf("items = %d", len(items))
 	}
 }
+
+// TestService_EmptyDocumentMarkedFailed 空文档不能显示为「就绪」。
+//
+// 回归：空内容切不出分块，条目却以 ready 落库，用户看到「就绪」却检索不到。
+func TestService_EmptyDocumentMarkedFailed(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "空文档", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "empty.md", "   \n\n\t  ")
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if item.Status != StatusFailed {
+		t.Errorf("status = %q, want failed", item.Status)
+	}
+	if item.Error == "" {
+		t.Error("empty document should carry a reason")
+	}
+
+	stored, err := svc.ReadItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ReadItem: %v", err)
+	}
+	if stored.Status != StatusFailed || stored.Error == "" {
+		t.Errorf("stored = status %q error %q, want failed with reason", stored.Status, stored.Error)
+	}
+
+	// 统计口径：空文档算失败，不能算「索引中」。
+	stats, err := svc.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if st := stats[base.ID]; st.Failed != 1 {
+		t.Errorf("stats = %+v, want failed=1", st)
+	}
+}
+
+// TestService_ThresholdAppliesToAllBases 不指定库时阈值也要生效。
+//
+// 回归：thresholdFor 在 baseIDs 为空时直接返回 0，
+// 「检索全部库」会静默绕过用户配置的相关性阈值。
+func TestService_ThresholdAppliesToAllBases(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "阈值", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	if _, err := svc.ImportText(ctx, base.ID, "a.md", "内容：翠鸟协议。"); err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+
+	// 配一个高阈值 + 重排器：分数低于阈值的结果应被过滤。
+	svc.SetReranker(&fakeReranker{scores: []float64{0.1}})
+	threshold := 0.9
+	if _, err := svc.UpdateBase(ctx, base.ID, BasePatch{Threshold: &threshold}); err != nil {
+		t.Fatalf("UpdateBase: %v", err)
+	}
+
+	// 不指定 baseIDs（检索全部库）时阈值同样生效。
+	hits, err := svc.Search(ctx, "翠鸟协议", SearchOptions{TopK: 5})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("hits = %d, want 0 (threshold should apply to all bases)", len(hits))
+	}
+}

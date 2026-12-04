@@ -70,6 +70,98 @@ func TestChatApp_HeadlessUIRenderAndSend(t *testing.T) {
 	}
 }
 
+// TestChatApp_SendButtonReturnsFocusToComposer 验证发送后焦点回到输入框。
+//
+// 回归背景：发送按钮与停止按钮在同一个树位置渲染。鼠标点发送会把焦点
+// 留在按钮上；流式开始后按钮变成停止按钮，此时按 Enter/Space 会被
+// mygo 当成「点击聚焦按钮」直接停掉本轮，用户看到的是「没插手却被中断」
+// （TurnUsageRecord.InterruptReason=desktop-stop）。
+func TestChatApp_SendButtonReturnsFocusToComposer(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTester(app.View, 800, 600)
+
+	// 先发一条进入会话态：草稿→会话会重建输入框，焦点本来就会丢，
+	// 这里验证的是稳定会话态下的发送。
+	app.Input = "first"
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("failed to click Send button: %v", err)
+	}
+	tt.Frame()
+
+	app.Input = "second"
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("failed to click Send button: %v", err)
+	}
+	tt.Frame() // 消费 focusComposerFrames
+
+	if !tt.Focused("消息输入") {
+		t.Fatal("发送后焦点应回到输入框，否则流式中的 Enter/Space 会停掉本轮")
+	}
+}
+
+// TestChatApp_SendThenEnterDoesNotStopTurn 验证焦点留在发送按钮上时，
+// 流式中的 Enter 不会误触停止按钮。
+//
+// 发送按钮与停止按钮必须使用不同的元素 id：共用 id 时，点过发送留下的
+// 焦点会直接落到停止按钮上，用户习惯性再按一次 Enter 就停掉了刚起跑的本轮
+// （TurnUsageRecord.InterruptReason=desktop-stop，steps=0）。
+func TestChatApp_SendThenEnterDoesNotStopTurn(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	tt := ui.NewTester(app.View, 800, 600)
+
+	// 先发一条进入会话态。
+	app.Input = "first"
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("failed to click Send button: %v", err)
+	}
+	tt.Frame()
+
+	app.Input = "second"
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("failed to click Send button: %v", err)
+	}
+	tt.Frame()
+
+	// 输入已清空，发送按钮不可发送但仍可聚焦：按一下把焦点移到按钮上，
+	// 复现「点过发送、焦点留在按钮上」的状态。
+	rect, ok := tt.Find("Send")
+	if !ok {
+		t.Fatal("Send button not found")
+	}
+	cx, cy := rect.X+rect.W/2, rect.Y+rect.H/2
+	tt.Press(cx, cy)
+	tt.Release(cx, cy)
+	tt.Frame()
+	if !tt.Focused("Send") {
+		t.Fatal("前置条件不成立：焦点应停在发送按钮上")
+	}
+
+	// 流式开始：同一位置变成停止按钮。
+	app.mu.Lock()
+	app.setRunningTurnLocked(app.CurrentSession.ID, func(error) {})
+	app.StatusMessage = ""
+	app.mu.Unlock()
+	tt.Frame()
+
+	// 用户习惯性再按一次 Enter：不能停掉本轮。
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	app.mu.Lock()
+	status := app.StatusMessage
+	app.mu.Unlock()
+	if status == "Stopped" {
+		t.Fatal("Enter 误触了停止按钮：发送按钮与停止按钮必须使用不同的元素 id")
+	}
+	app.mu.Lock()
+	app.clearRunningTurnLocked(app.CurrentSession.ID)
+	app.mu.Unlock()
+}
+
 func TestChatApp_NewTaskAndSessionPersistence(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "cofellow-ui-sess-test-*")
 	if err != nil {

@@ -33,6 +33,9 @@ type importQueue struct {
 	running *ImportJob
 	// cancel 取消当前任务（应用退出或用户主动取消）。
 	cancel context.CancelFunc
+	// done 在当前任务结束时关闭；Close 用它等待后台协程退出，
+	// 避免进程退出时导入协程继续写已关闭的数据库。
+	done chan struct{}
 	// notify 任务状态变化时回调（宿主切回 UI 线程再改状态）。
 	notify func(ImportJob)
 }
@@ -115,6 +118,7 @@ func (s *Service) StartImport(ctx context.Context, kbID string, paths []string) 
 	s.queue.jobs[job.ID] = job
 	s.queue.running = job
 	s.queue.cancel = cancel
+	s.queue.done = make(chan struct{})
 	notify := s.queue.notify
 	// 快照必须在锁内取：后台协程启动后会持续修改同一个 *ImportJob，
 	// 锁外读字段就是数据竞争（-race 实测）。
@@ -171,6 +175,10 @@ func (s *Service) finishJob(job *ImportJob, message string) {
 	if s.queue.running == job {
 		s.queue.running = nil
 		s.queue.cancel = nil
+		if s.queue.done != nil {
+			close(s.queue.done)
+			s.queue.done = nil
+		}
 	}
 	snapshot := *job
 	notify := s.queue.notify
@@ -200,4 +208,31 @@ func (s *Service) finishJob(job *ImportJob, message string) {
 // 返回被标记的条目数，宿主可据此提示「上次有 N 条资料索引中断」。
 func (s *Service) RecoverInterrupted(ctx context.Context) (int, error) {
 	return s.store.recoverInterruptedIndexing(ctx)
+}
+
+// closeWaitTimeout 是 Close 等待导入协程退出的上限。
+// 嵌入请求本身有 120s 超时，但取消后协程会在下一个批次边界退出，
+// 正常远小于这个值；设上限只是防止极端情况下退出流程卡死。
+const closeWaitTimeout = 5 * time.Second
+
+// waitRunning 取消当前导入并等待后台协程退出。
+//
+// 为什么必须等：runImport 会持续写 SQLite；Close 先关库再让协程继续跑，
+// 会得到「database is closed」并丢掉任务终态。
+func (s *Service) waitRunning() {
+	s.queue.mu.Lock()
+	cancel := s.queue.cancel
+	done := s.queue.done
+	s.queue.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(closeWaitTimeout):
+	}
 }

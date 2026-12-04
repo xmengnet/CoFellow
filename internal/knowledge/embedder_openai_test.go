@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -105,5 +106,43 @@ func TestProbeEmbedder_ReturnsDims(t *testing.T) {
 	}
 	if dims != 4 {
 		t.Errorf("dims = %d, want 4", dims)
+	}
+}
+
+// TestOpenAIEmbedder_DimsConcurrentAccess 维度推断必须并发安全。
+//
+// 回归：embedBatch 直接写 e.cfg.Dims，UI 线程同时读 Dims()，
+// -race 下是数据竞争。改为原子量后并发读写不应报错。
+func TestOpenAIEmbedder_DimsConcurrentAccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req embeddingRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		data := make([]map[string]any, len(req.Input))
+		for i := range req.Input {
+			data[i] = map[string]any{"index": i, "embedding": []float32{1, 0, 0, 0}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = emb.Embed(context.Background(), []string{"ping"})
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = emb.Dims()
+		}()
+	}
+	wg.Wait()
+	if emb.Dims() != 4 {
+		t.Errorf("dims = %d, want 4", emb.Dims())
 	}
 }

@@ -254,6 +254,11 @@ func intentSource(cfg *AppConfig) string {
 	appendField(boolText(cfg.MemoryEnabled()))
 	appendField(boolText(cfg.WebSearch.Enabled))
 	appendField(cfg.WebSearch.Source)
+	// 网页抓取来源链决定 web_fetch 的第三方回退行为；外部改写配置后
+	// 必须触发 ApplyConfig，不能等下一次重启。
+	if data, err := json.Marshal(cfg.WebFetch); err == nil {
+		appendField(string(data))
+	}
 	appendField(itoa(cfg.Budget.MaxContextTokens))
 	appendField(itoa(cfg.Budget.MaxSteps))
 	appendField(itoa(cfg.Budget.KeepRecentToolTurns))

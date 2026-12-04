@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/internal/config"
 )
@@ -107,7 +108,7 @@ func TestSearchPluginConfigSources(t *testing.T) {
 		"接口地址（可选）",
 		"Tavily 深度",
 		"搜索深度",
-		"网页提取深度",
+		"网页抓取深度（web_fetch）",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("MCP WebSearch section missing %q", want)
@@ -154,10 +155,157 @@ func TestTavilyDepthLivesInProviderEditor(t *testing.T) {
 	app.SettingsDraft.WebSearchUI.ExpandedProviderID = config.WebSearchProviderTavily
 	tt = ui.NewTesterWith(app.View, 1400, 3600, ui.TesterOptions{Dark: true})
 	tt.Frame()
-	for _, want := range []string{"Tavily 深度", "搜索深度", "网页提取深度"} {
+	for _, want := range []string{"Tavily 深度", "搜索深度", "网页抓取深度（web_fetch）"} {
 		if !tt.HasText(want) {
 			t.Errorf("expanded Tavily editor missing %q", want)
 		}
+	}
+}
+
+// TestSettingsWebFetchCardRendersProviders 钉住 web_fetch 的独立配置入口：
+// 用户应能分清 WebSearch 与 web_fetch，并看到 DeepSeek / Tavily 两个来源。
+func TestSettingsWebFetchCardRendersProviders(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+	app.SettingsDraft.WebSearchUI.SearchModalTab = 1
+
+	tt := ui.NewTesterWith(app.View, 1400, 4600, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	for _, want := range []string{
+		"网页抓取（web_fetch）",
+		"抓取来源模式",
+		"自动（直连优先）",
+		"仅第三方",
+		"DeepSeek 网页抓取",
+		"Tavily Extract",
+		"web_fetch 不受 WebSearch 总开关影响",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("web_fetch settings card missing %q", want)
+		}
+	}
+}
+
+// TestSearchPluginConfigTabs 验证「搜索来源」与「网页抓取」分页展示：
+// 抓取配置不再被 12 个搜索来源埋在弹窗滚动区底部。
+func TestSearchPluginConfigTabs(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionPlugin)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+
+	tt := ui.NewTesterWith(app.View, 1400, 1000, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if !tt.HasText("联网搜索来源") || tt.HasText("抓取来源模式") {
+		t.Fatal("search tab must show search sources and hide fetch settings")
+	}
+
+	if err := tt.Click("网页抓取"); err != nil {
+		t.Fatalf("switch to fetch tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("抓取来源模式") || !tt.HasText("DeepSeek 网页抓取") {
+		t.Fatal("fetch tab must show web_fetch settings")
+	}
+	if tt.HasText("直连搜索服务") {
+		t.Fatal("fetch tab must not render the long search-provider list")
+	}
+}
+
+// TestSettingsWebFetchToggleSavesAndHotUpdates 验证抓取来源开关会写盘，
+// 并通过独立回调热更新 Runtime（不依赖 WebSearch 总开关）。
+func TestSettingsWebFetchToggleSavesAndHotUpdates(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+
+	var updated config.WebFetchConfig
+	app.OnWebFetchConfigUpdated = func(cfg config.WebFetchConfig) { updated = cfg }
+
+	view := func(c *ui.Context) {
+		app.applyTheme(c)
+		tk := theme.TokensOf(c)
+		ui.Column(c).Fill().Padding(20).Background(tk.BgContainer).Children(func() {
+			ui.Column(c).Width(820).Children(func() {
+				app.renderWebFetchSettingsCard(c, tk, &app.SettingsDraft)
+			})
+		})
+	}
+	tt := ui.NewTesterWith(view, 900, 1400, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("启用网页抓取来源 DeepSeek 网页抓取"); err != nil {
+		t.Fatalf("click DeepSeek fetch switch: %v", err)
+	}
+	tt.Frame()
+
+	deepSeekEnabled := false
+	for _, provider := range app.SettingsDraft.WebFetch.Providers {
+		if provider.ID == config.WebFetchProviderDeepSeek && provider.Enabled {
+			deepSeekEnabled = true
+		}
+	}
+	if !deepSeekEnabled {
+		t.Fatal("DeepSeek fetch provider must be enabled in draft")
+	}
+	if updated.Source != config.WebFetchSourceAuto {
+		t.Fatalf("hot-updated source = %q, want auto", updated.Source)
+	}
+	if !webFetchConfigProviderEnabled(updated, config.WebFetchProviderDeepSeek) {
+		t.Fatal("hot-updated config must contain enabled DeepSeek fetch provider")
+	}
+
+	loaded, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if !webFetchConfigProviderEnabled(loaded.WebFetch, config.WebFetchProviderDeepSeek) {
+		t.Fatal("saved config must contain enabled DeepSeek fetch provider")
+	}
+}
+
+func webFetchConfigProviderEnabled(cfg config.WebFetchConfig, id string) bool {
+	for _, provider := range cfg.Providers {
+		if provider.ID == id {
+			return provider.Enabled
+		}
+	}
+	return false
+}
+
+// TestSettingsWebFetchDeepSeekDocsLink DeepSeek 抓取来源应打开官方 Fetch 文档。
+func TestSettingsWebFetchDeepSeekDocsLink(t *testing.T) {
+	withTempHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft.WebSearchUI.SearchModalOpen = true
+
+	view := func(c *ui.Context) {
+		app.applyTheme(c)
+		tk := theme.TokensOf(c)
+		ui.Column(c).Fill().Padding(20).Background(tk.BgContainer).Children(func() {
+			ui.Column(c).Width(820).Children(func() {
+				app.renderWebFetchSettingsCard(c, tk, &app.SettingsDraft)
+			})
+		})
+	}
+	tt := ui.NewTesterWith(view, 900, 1400, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Open WebFetch Provider Docs DeepSeek 网页抓取"); err != nil {
+		t.Fatalf("click DeepSeek fetch docs: %v", err)
+	}
+	tt.Frame()
+
+	opened := tt.OpenedURLs()
+	if len(opened) != 1 || opened[0] != deepSeekFetchDocsURL {
+		t.Fatalf("opened URLs = %v, want [%s]", opened, deepSeekFetchDocsURL)
 	}
 }
 
@@ -280,6 +428,37 @@ func TestMoveWebSearchProvider(t *testing.T) {
 	if ids := providerIDs(got); ids != "exa,tavily,brave" {
 		t.Fatalf("move exa before tavily = %s", ids)
 	}
+}
+
+func TestMoveWebFetchProvider(t *testing.T) {
+	base := []config.WebFetchProviderConfig{
+		{ID: config.WebFetchProviderDeepSeek, Enabled: true},
+		{ID: config.WebFetchProviderTavily, Enabled: true},
+	}
+
+	if got := moveWebFetchProvider(base, config.WebFetchProviderDeepSeek, config.WebFetchProviderDeepSeek, false); got != nil {
+		t.Fatalf("dragging onto itself = %+v, want nil", got)
+	}
+	if got := moveWebFetchProvider(base, "unknown", config.WebFetchProviderTavily, false); got != nil {
+		t.Fatalf("unknown drag = %+v, want nil", got)
+	}
+
+	got := moveWebFetchProvider(base, config.WebFetchProviderDeepSeek, config.WebFetchProviderTavily, true)
+	if ids := webFetchProviderIDs(got); ids != "tavily,deepseek" {
+		t.Fatalf("move deepseek after tavily = %s", ids)
+	}
+	got = moveWebFetchProvider(got, config.WebFetchProviderDeepSeek, config.WebFetchProviderTavily, false)
+	if ids := webFetchProviderIDs(got); ids != "deepseek,tavily" {
+		t.Fatalf("move deepseek before tavily = %s", ids)
+	}
+}
+
+func webFetchProviderIDs(providers []config.WebFetchProviderConfig) string {
+	ids := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		ids = append(ids, provider.ID)
+	}
+	return strings.Join(ids, ",")
 }
 
 // TestSettingsWebSearchDragReorder 用真实指针事件拖动列表行，

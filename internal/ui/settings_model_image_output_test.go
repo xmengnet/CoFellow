@@ -58,7 +58,7 @@ func TestModelDialogImageOutputRoundTrip(t *testing.T) {
 
 	var hasBadge bool
 	for _, badge := range modelBadges(m) {
-		if badge == "图片生成" {
+		if badge.Label == "回复中可生成图片" {
 			hasBadge = true
 		}
 	}
@@ -115,11 +115,37 @@ func TestModelDialogImageGenerationRoundTrip(t *testing.T) {
 
 	var hasBadge bool
 	for _, badge := range modelBadges(m) {
-		if badge == "纯图片模型" {
+		if badge.Label == "纯图片模型（独立图片端点）" {
 			hasBadge = true
 		}
 	}
 	if !hasBadge {
 		t.Fatalf("模型卡缺少纯图片模型徽标: %v", modelBadges(m))
+	}
+}
+
+// TestModelBadges_IconSpecs 验证能力徽标都有图标与悬停说明：
+// 图标缺一个会渲染成空白，说明缺一个则悬停后什么也看不到。
+func TestModelBadges_IconSpecs(t *testing.T) {
+	m := config.ModelSpec{
+		ContextWindow:       1000000,
+		MaxOutputTokens:     232000,
+		SupportsVision:      true,
+		SupportsImageOutput: true,
+		SupportsTools:       true,
+		ReasoningLevels:     []string{"low", "medium", "high"},
+		ReasoningSource:     config.ReasoningSourceProvider,
+	}
+	badges := modelBadges(m)
+	if len(badges) != 5 {
+		t.Fatalf("expected 5 badges, got %d: %+v", len(badges), badges)
+	}
+	for _, b := range badges {
+		if b.Icon == nil {
+			t.Errorf("badge %q missing icon", b.Label)
+		}
+		if b.Label == "" {
+			t.Errorf("badge with icon %v missing label", b.Icon)
+		}
 	}
 }

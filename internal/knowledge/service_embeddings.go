@@ -26,7 +26,21 @@ func (s *Service) Embedder() Embedder {
 //
 // 去重：同一段文本只嵌入一次（按 text hash 去重），写入 embedding 表。
 // 维度必须先确定：库内已有向量时要求维度一致，否则拒绝写入并提示重建。
-func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chunks []Chunk, force bool) error {
+//
+// 失败原因落 embedding_error 而不是 status：分块与 FTS 已写入，
+// BM25 仍可检索，把整条资料标成 failed 会让它从检索结果里消失。
+func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chunks []Chunk, force bool) (err error) {
+	// 记账用不随取消失效的 ctx：用户取消或退出时也要把失败原因写下去，
+	// 否则条目会永远停在「嵌入中 N%」且没有原因。
+	bookkeeping := context.WithoutCancel(ctx)
+	defer func() {
+		if err != nil {
+			_ = s.store.markItemEmbeddingFailed(bookkeeping, itemID, err.Error())
+			return
+		}
+		_ = s.store.clearItemEmbeddingError(bookkeeping, itemID)
+	}()
+
 	e := s.Embedder()
 	if e == nil || len(chunks) == 0 {
 		// 没有嵌入模型（或没有分块）时这里是终点：置 100，避免界面停在 0%。
@@ -55,30 +69,62 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 			end = total
 		}
 		batch := chunks[start:end]
-		texts := make([]string, len(batch))
-		for i, c := range batch {
-			texts[i] = c.Text
-		}
 
-		vecs, err := e.Embed(ctx, texts)
+		// 去重：同一段文本只嵌入一次。
+		// 先按「模型 + 文本哈希」查库内已有向量（跨条目、跨库都复用），
+		// 批内重复文本也只送一次——重复导入同一份资料时这是主要的省钱点。
+		hashes := make([]string, len(batch))
+		for i, c := range batch {
+			hashes[i] = textHash(c.Text)
+		}
+		reusable, err := s.store.loadEmbeddingsByTextHash(ctx, e.ModelID(), hashes)
 		if err != nil {
 			return err
 		}
-		if len(vecs) != len(batch) {
-			return fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(batch))
+
+		var needTexts []string
+		needIndex := make(map[string]int, len(batch))
+		for i, c := range batch {
+			h := hashes[i]
+			if _, ok := reusable[h]; ok {
+				continue
+			}
+			if _, ok := needIndex[h]; ok {
+				continue
+			}
+			needIndex[h] = len(needTexts)
+			needTexts = append(needTexts, c.Text)
+		}
+
+		var freshVecs [][]float32
+		if len(needTexts) > 0 {
+			freshVecs, err = e.Embed(ctx, needTexts)
+			if err != nil {
+				return err
+			}
+			if len(freshVecs) != len(needTexts) {
+				return fmt.Errorf("embedder returned %d vectors for %d chunks", len(freshVecs), len(needTexts))
+			}
 		}
 
 		rows := make([]embeddingRow, 0, len(batch))
 		for i, c := range batch {
-			if len(vecs[i]) == 0 {
+			h := hashes[i]
+			vec, ok := reusable[h]
+			if !ok {
+				idx := needIndex[h]
+				vec = freshVecs[idx]
+			}
+			if len(vec) == 0 {
 				return fmt.Errorf("embedder returned an empty vector for chunk %s", c.ID)
 			}
 			rows = append(rows, embeddingRow{
-				ChunkID: c.ID,
-				ItemID:  itemID,
-				KBID:    base.ID,
-				ModelID: e.ModelID(),
-				Vec:     normalizeVector(vecs[i]),
+				ChunkID:  c.ID,
+				ItemID:   itemID,
+				KBID:     base.ID,
+				ModelID:  e.ModelID(),
+				TextHash: h,
+				Vec:      normalizeVector(vec),
 			})
 		}
 
@@ -122,12 +168,11 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 }
 
 // EmbeddingState 返回某知识库的向量索引状态。
+//
+// Indexed 只统计「当前嵌入模型」的向量：换模型后旧向量仍在库里，
+// 但它们不参与检索，不能算作已索引——否则界面会显示 100% 且不提供重建入口。
 func (s *Service) EmbeddingState(ctx context.Context, baseID string) (EmbeddingState, error) {
 	base, err := s.store.getBase(ctx, baseID)
-	if err != nil {
-		return EmbeddingState{}, err
-	}
-	stat, err := s.store.embeddingStats(ctx, baseID)
 	if err != nil {
 		return EmbeddingState{}, err
 	}
@@ -135,15 +180,42 @@ func (s *Service) EmbeddingState(ctx context.Context, baseID string) (EmbeddingS
 	if err != nil {
 		return EmbeddingState{}, err
 	}
-	model := stat.ModelID
-	if model == "" {
-		model = base.EmbeddingModel
+
+	current := ""
+	if e := s.Embedder(); e != nil {
+		current = e.ModelID()
+	}
+	if current == "" {
+		// 未配置嵌入模型：展示历史向量（任意模型），界面据此提示「已停用」。
+		stat, err := s.store.embeddingStats(ctx, baseID, "")
+		if err != nil {
+			return EmbeddingState{}, err
+		}
+		model := stat.ModelID
+		if model == "" {
+			model = base.EmbeddingModel
+		}
+		dims := stat.Dims
+		if dims == 0 {
+			dims = base.EmbeddingDims
+		}
+		return EmbeddingState{Model: model, Dims: dims, Indexed: stat.Indexed, Total: total}, nil
+	}
+
+	stat, err := s.store.embeddingStats(ctx, baseID, current)
+	if err != nil {
+		return EmbeddingState{}, err
+	}
+	stale, err := s.store.countStaleEmbeddings(ctx, baseID, current)
+	if err != nil {
+		return EmbeddingState{}, err
 	}
 	dims := stat.Dims
-	if dims == 0 {
+	if dims == 0 && base.EmbeddingModel == current {
+		// 库级维度只在模型一致时可信；换模型后旧维度不代表当前模型。
 		dims = base.EmbeddingDims
 	}
-	return EmbeddingState{Model: model, Dims: dims, Indexed: stat.Indexed, Total: total}, nil
+	return EmbeddingState{Model: current, Dims: dims, Indexed: stat.Indexed, Total: total, Stale: stale}, nil
 }
 
 // RebuildEmbeddings 删除知识库全部旧向量并重建。
@@ -208,11 +280,12 @@ func (s *Service) searchHybrid(ctx context.Context, query string, e Embedder, ba
 		return nil, fmt.Errorf("embedder returned no query vector")
 	}
 
-	rows, err := s.store.loadEmbeddings(ctx, baseIDs, e.ModelID())
+	// 流式扫描 + 有界堆：只保留前 prefetch 个候选，不把整库向量读进内存。
+	vecCandidates, err := s.store.topVectorCandidates(
+		ctx, normalizeVector(queryVecs[0]), baseIDs, e.ModelID(), prefetch)
 	if err != nil {
 		return nil, err
 	}
-	vecCandidates := vectorCandidates(normalizeVector(queryVecs[0]), rows, prefetch)
 
 	bm25Scored := make([]scoredChunk, len(bm25Hits))
 	for i, hit := range bm25Hits {
@@ -347,7 +420,8 @@ func (s *Service) RebuildEmbeddingsForItem(ctx context.Context, itemID string) e
 		return err
 	}
 	if err := s.embedItem(ctx, base, itemID, chunks, true); err != nil {
-		_ = s.store.setItemProgress(ctx, itemID, 0, StatusFailed)
+		// 不改 status：分块与 FTS 仍在，BM25 可检索；失败原因由 embedItem
+		// 落 embedding_error，界面据此显示「嵌入失败」并提供重试。
 		return err
 	}
 	return nil

@@ -47,6 +47,8 @@ export const SESSION_EVENT_KINDS = [
   // 重试提示：429/5xx 退避与流空闲超时都可能让界面静默很久，
   // 注册后归约层能显示「正在重试…（2/10）」而不是让用户以为卡死。
   'model.retrying',
+  // 桌面「真实查看」某会话：跨会话关注流事件，手机据此撤掉该会话的提醒。
+  'session.viewed',
 ] as const;
 
 export type SessionEventKind = (typeof SESSION_EVENT_KINDS)[number];

@@ -18,6 +18,7 @@ type listEntry struct {
 	ID                  string `json:"id"`
 	Running             bool   `json:"running"`
 	AwaitingInteraction bool   `json:"awaitingInteraction"`
+	ViewedAt            string `json:"viewedAt"`
 }
 
 // createSessionForActivityTest 建一个会话并返回它的 id。
@@ -142,5 +143,32 @@ func TestSessionsList_AwaitingInteraction(t *testing.T) {
 
 	if got := listSessionsForActivityTest(t, server, id); got.AwaitingInteraction {
 		t.Fatal("answered approval must clear awaitingInteraction")
+	}
+}
+
+// TestSessionsList_ViewedAt 列表必须带 viewedAt：手机端据此判断「PC 已看过」，
+// 抑制重复推送。事实来源是 service 的进程内查看信号。
+func TestSessionsList_ViewedAt(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	id := createSessionForActivityTest(t, server)
+	if got := listSessionsForActivityTest(t, server, id); got.ViewedAt != "" {
+		t.Fatalf("unviewed session must not report viewedAt, got %q", got.ViewedAt)
+	}
+
+	at := time.Now().UTC().Truncate(time.Second)
+	server.service.MarkSessionViewed(id, at)
+
+	got := listSessionsForActivityTest(t, server, id)
+	if got.ViewedAt == "" {
+		t.Fatal("viewed session must report viewedAt")
+	}
+	parsed, err := time.Parse(time.RFC3339, got.ViewedAt)
+	if err != nil {
+		t.Fatalf("parse viewedAt %q: %v", got.ViewedAt, err)
+	}
+	if !parsed.Equal(at) {
+		t.Fatalf("viewedAt = %v, want %v", parsed, at)
 	}
 }

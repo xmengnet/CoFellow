@@ -63,6 +63,7 @@ import {
   __resetForTest,
   notificationAnswered,
   notificationReconciled,
+  notificationSessionViewed,
   notificationTurnFinished,
   notificationTurnStarted,
   notificationWaiting,
@@ -239,5 +240,80 @@ describe('通知 ID 与撤销', () => {
     await Promise.resolve();
     expect(mocks.requestPermission).toHaveBeenCalledTimes(1);
     expect(mocks.displayNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe('桌面已查看抑制', () => {
+  beforeEach(() => {
+    __resetForTest();
+    mocks.displayNotification.mockClear();
+    mocks.cancelNotification.mockClear();
+    mocks.cancelAllNotifications.mockClear();
+    mocks.requestPermission.mockClear();
+  });
+
+  it('PC 查看时刻不早于终态时刻时，完成通知不弹并撤掉旧提醒', async () => {
+    notificationSessionViewed('s1', '2026-12-04T10:00:05Z');
+    mocks.cancelNotification.mockClear();
+
+    notificationTurnFinished({
+      sessionId: 's1',
+      sessionTitle: 'A',
+      ok: true,
+      turnId: 't1',
+      at: '2026-12-04T10:00:00Z',
+    });
+
+    await vi.waitFor(() => expect(mocks.cancelNotification).toHaveBeenCalledWith('alert-done-s1'));
+    expect(mocks.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('PC 查看早于终态时刻（看完后又跑完一轮）时仍要弹', async () => {
+    notificationSessionViewed('s1', '2026-12-04T10:00:00Z');
+
+    notificationTurnFinished({
+      sessionId: 's1',
+      sessionTitle: 'A',
+      ok: true,
+      turnId: 't2',
+      at: '2026-12-04T10:05:00Z',
+    });
+
+    await vi.waitFor(() => expect(mocks.displayNotification).toHaveBeenCalledTimes(1));
+    expect(shownId(0)).toBe('alert-done-s1');
+  });
+
+  it('session.viewed 撤掉该会话的等待告警', async () => {
+    notificationWaiting('s1', 'A', '工具调用等待授权', 'req1');
+    await vi.waitFor(() => expect(mocks.displayNotification).toHaveBeenCalledTimes(1));
+    mocks.cancelNotification.mockClear();
+
+    notificationSessionViewed('s1', '2026-12-04T10:00:00Z');
+    expect(mocks.cancelNotification).toHaveBeenCalledWith('alert-waiting-req1');
+  });
+
+  it('断线对账时 PC 已看过（viewedAt >= producedAt）不补提醒', () => {
+    notificationReconciled({
+      sessionId: 's1',
+      sessionTitle: 'A',
+      turnKey: 'k1',
+      viewedAt: '2026-12-04T10:00:05Z',
+      producedAt: '2026-12-04T10:00:00Z',
+    });
+
+    expect(mocks.displayNotification).not.toHaveBeenCalled();
+  });
+
+  it('断线对账时 PC 查看早于产出仍补提醒', async () => {
+    notificationReconciled({
+      sessionId: 's1',
+      sessionTitle: 'A',
+      turnKey: 'k2',
+      viewedAt: '2026-12-04T10:00:00Z',
+      producedAt: '2026-12-04T10:05:00Z',
+    });
+
+    await vi.waitFor(() => expect(mocks.displayNotification).toHaveBeenCalledTimes(1));
+    expect(shownId(0)).toBe('alert-done-s1');
   });
 });

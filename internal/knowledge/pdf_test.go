@@ -121,3 +121,19 @@ func TestIsTextPath_AcceptsPDF(t *testing.T) {
 		t.Error("PDF should be importable now")
 	}
 }
+
+// TestReadPDFText_RecoversFromPanic 损坏的 PDF 不能把整个应用带崩。
+//
+// 导入在后台协程执行，解析库 panic 会直接终止进程；
+// ReadPDFText 必须兜底转成普通错误。
+func TestReadPDFText_RecoversFromPanic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broken.pdf")
+	// 合法 PDF 头 + 垃圾内容：足以让解析器进入异常路径。
+	if err := os.WriteFile(path, []byte("%PDF-1.7\n\x00\x01\x02garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 不断言具体错误：只要不 panic、返回 error 即可。
+	if _, err := ReadPDFText(path); err == nil {
+		t.Error("broken PDF should return an error")
+	}
+}

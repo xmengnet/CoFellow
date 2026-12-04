@@ -494,6 +494,9 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 // 缓存卡片的副标题不是装饰：命中率的分母口径（含缓存写入）与排除规则
 // （估算轮不计入）直接决定这个百分比能否与账单对得上。只给一个百分比，
 // 用户没法判断是该信还是该怀疑。
+//
+// 行内用 Stretch 对齐：缓存卡多一行说明，若不拉伸，其余四张卡会比它矮一截，
+// 整行卡片高低参差。
 func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens, s usage.Summary) {
 	cards := []struct {
 		label string
@@ -506,7 +509,7 @@ func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens,
 		{"工具调用", fmt.Sprintf("%d", s.ToolCallCount), ""},
 		{"缓存命中率", cacheRateValue(s), cacheRateHint(s)},
 	}
-	ui.Row(c).FillWidth().Gap(8).Children(func() {
+	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(8).Children(func() {
 		for _, card := range cards {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 12).Radius(10).
 				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(3).Children(func() {
@@ -812,6 +815,9 @@ func usageModelLabel(id string) string {
 }
 
 // formatDurationMs 把毫秒格式化成「N 天 M 小时」这类紧凑中文。
+//
+// 只保留两级单位：摘要条一列只有约 130px 宽，「4 天 21 小时 56 分钟」
+// 在最小窗口下会被截断；分钟级精度对「最长聊天时长」这个指标没有意义。
 func formatDurationMs(ms int64) string {
 	if ms <= 0 {
 		return "0 分钟"
@@ -821,14 +827,14 @@ func formatDurationMs(ms int64) string {
 	hours := (minutes % (24 * 60)) / 60
 	rest := minutes % 60
 
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 2)
 	if days > 0 {
 		parts = append(parts, fmt.Sprintf("%d 天", days))
 	}
 	if hours > 0 {
 		parts = append(parts, fmt.Sprintf("%d 小时", hours))
 	}
-	if rest > 0 || len(parts) == 0 {
+	if len(parts) == 0 {
 		parts = append(parts, fmt.Sprintf("%d 分钟", rest))
 	}
 	return strings.Join(parts, " ")

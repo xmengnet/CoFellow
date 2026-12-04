@@ -34,7 +34,9 @@ func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
 	tk := theme.TokensOf(c)
 
 	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
-		scroll := ui.Scroll(c).Vertical().Fill()
+		// 滚动位置由页面状态持有：切页签/进出详情页时能主动回到顶部，
+		// 否则用户会停在上一页的半截位置（例如从长表格切到参数页）。
+		scroll := ui.Scroll(c).Vertical().Fill().TrackScroll(&app.KnowledgePage.Scroll)
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(knowledgePagePaddingY, knowledgePagePaddingX, 32, knowledgePagePaddingX).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(knowledgeContentWidth).Gap(16).Children(func() {
@@ -64,7 +66,6 @@ func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
 	app.renderKnowledgeNoteModal(c)
 	app.renderKnowledgeDeleteConfirm(c)
 	app.renderKnowledgeEmbeddingModal(c)
-	app.renderKnowledgeRowMenuOverlay(c, theme.TokensOf(c))
 }
 
 // renderKnowledgeHeader 标题与动作栏（在内容列内，与列表同轴）。
@@ -84,6 +85,7 @@ func (app *ChatApp) renderKnowledgeHeader(c *ui.Context) {
 				app.KnowledgePage.SelectedBaseID = ""
 				app.KnowledgePage.Results = nil
 				app.KnowledgePage.Searched = false
+				app.KnowledgePage.Scroll.Y = 0
 				app.KnowledgePage.resetNotice()
 				// 列表页需要最新的库级信息（例如刚导入后的条目数）。
 				app.ReloadKnowledgeBases()
@@ -174,7 +176,11 @@ func (app *ChatApp) renderKnowledgeNotice(c *ui.Context) {
 	})
 }
 
-// renderKnowledgeBaseList 列表页：每个知识库一行，显示名称、描述与条目数。
+// renderKnowledgeBaseList 列表页：卡片网格，每张卡是一个知识库。
+//
+// 用 Grid 而不是单列长条：知识库通常只有几个到十几个，卡片能同时展示
+// 名称、描述、条目数与检索口径，扫读成本比一行一条低；单列长条在宽窗口里
+// 会留下大片空白，看起来像没做完的表格。
 func (app *ChatApp) renderKnowledgeBaseList(c *ui.Context) {
 	if len(app.KnowledgePage.Bases) == 0 {
 		app.renderKnowledgeEmpty(c, "还没有知识库",
@@ -182,42 +188,67 @@ func (app *ChatApp) renderKnowledgeBaseList(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
+	grid := layout.Grid(c, layout.GridProps{MaxItemWidth: 320, MaxColumns: 3, Gap: 12})
+	grid.Children(func() {
 		for _, base := range app.KnowledgePage.Bases {
-			app.renderKnowledgeBaseRow(c, tk, base)
+			app.renderKnowledgeBaseCard(c, base)
 		}
 	})
 }
 
-func (app *ChatApp) renderKnowledgeBaseRow(c *ui.Context, tk *theme.Tokens, base knowledge.Base) {
+// renderKnowledgeBaseCard 单张知识库卡片。
+func (app *ChatApp) renderKnowledgeBaseCard(c *ui.Context, base knowledge.Base) {
+	tk := theme.TokensOf(c)
 	id := base.ID
-	row := layout.Block(c, layout.BlockProps{Variant: layout.BlockBorderless, Clickable: true}).
+
+	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined, Clickable: true}).
 		Label("Knowledge base " + base.Name)
-	row.Children(func() {
-		ui.Row(c).FillWidth().Padding(12, 14).Radius(tk.BorderRadius).
-			Background(tk.FillTertiary).AlignItems(ui.Center).Gap(10).Children(func() {
-			display.Icon(c, lucide.Library(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					display.Text(c, base.Name, display.TextProps{FontSize: FontBody, Strong: true})
-					app.renderKnowledgeStatsTag(c, base.ID)
+	card.Children(func() {
+		ui.Column(c).FillWidth().Padding(16).Gap(10).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				// 图标底板：主色淡底 + 主色图标，比裸图标更像「一个库」。
+				ui.Box(c).Size(32, 32).Radius(tk.BorderRadiusSM).Shrink(0).
+					Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Icon(c, lucide.Library(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
 				})
-				if base.Description != "" {
-					display.Text(c, base.Description, display.TextProps{
-						FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+					display.Text(c, base.Name, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+					display.Text(c, knowledgeBaseKindLabel(base), display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 					})
-				}
-				display.Text(c, knowledgeBaseMetaLine(base), display.TextProps{
+				})
+				display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+			})
+
+			// 描述固定两行高：卡片高度一致，网格才不会参差。
+			desc := base.Description
+			if strings.TrimSpace(desc) == "" {
+				desc = "暂无描述"
+			}
+			display.Text(c, desc, display.TextProps{
+				FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
+			})
+
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				app.renderKnowledgeStatsTag(c, base.ID)
+				ui.Spacer(c)
+				display.Text(c, fmt.Sprintf("Top K %d", base.TopK), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			})
-			display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 		})
 	})
-	if row.Clicked() {
+	if card.Clicked() {
 		app.OpenKnowledgeBase(id)
 	}
+}
+
+// knowledgeBaseKindLabel 卡片副标题：检索方式 + 分块口径。
+func knowledgeBaseKindLabel(base knowledge.Base) string {
+	if base.EmbeddingModel == "" {
+		return fmt.Sprintf("全文检索 · 分块 %d", base.ChunkSize)
+	}
+	return fmt.Sprintf("混合检索 · %s", base.EmbeddingModel)
 }
 
 // knowledgeBaseMetaLine 一行元信息：条目相关参数都是用户可理解的检索口径。
@@ -234,7 +265,7 @@ func knowledgeBaseMetaLine(base knowledge.Base) string {
 	return strings.Join(parts, " · ")
 }
 
-// renderKnowledgeBaseDetail 条目页：条目列表 + 召回测试面板。
+// renderKnowledgeBaseDetail 条目页：信息卡 + 三个页签。
 func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 	base := app.knowledgeBaseByID(app.KnowledgePage.SelectedBaseID)
 	if base == nil {
@@ -245,18 +276,7 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 	}
 
 	tk := theme.TokensOf(c)
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		display.Text(c, base.Name, display.TextProps{FontSize: FontTitle, Strong: true})
-		if base.Description != "" {
-			display.Text(c, base.Description, display.TextProps{
-				FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
-			})
-		}
-		display.Text(c, knowledgeBaseMetaLine(*base), display.TextProps{
-			FontSize: FontCaption, Type: display.TextSecondary,
-		})
-		app.renderKnowledgeEmbeddingBar(c, tk)
-	})
+	app.renderKnowledgeDetailHeader(c, tk, *base)
 
 	// 三个页签而不是把三块内容竖着堆：条目多起来以后，召回测试会被挤到
 	// 屏幕之外，用户要滚很久才能调参。
@@ -270,7 +290,11 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 			{Label: "参数", Icon: lucide.SlidersVertical()},
 		},
 	}, func(i int) {})
-	app.KnowledgePage.DetailTab = tab
+	if tab != app.KnowledgePage.DetailTab {
+		// 切页签回到顶部：三个页签内容高度差很大，保留旧位置会停在半截。
+		app.KnowledgePage.DetailTab = tab
+		app.KnowledgePage.Scroll.Y = 0
+	}
 
 	switch app.KnowledgePage.DetailTab {
 	case 1:
@@ -282,6 +306,37 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 	}
 }
 
+// renderKnowledgeDetailHeader 详情页信息卡：库名、描述、检索口径与向量状态。
+//
+// 用一张带边框的卡把「这个库是什么」收在一起：原先标题、描述、元信息、
+// 状态条四行平铺，视觉上没有层级，也分不清哪些是信息、哪些是操作。
+func (app *ChatApp) renderKnowledgeDetailHeader(c *ui.Context, tk *theme.Tokens, base knowledge.Base) {
+	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined})
+	card.Children(func() {
+		ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Box(c).Size(36, 36).Radius(tk.BorderRadiusSM).Shrink(0).
+					Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Icon(c, lucide.Library(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+				})
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
+					display.Text(c, base.Name, display.TextProps{FontSize: FontTitle, Strong: true, Rows: 1})
+					display.Text(c, knowledgeBaseMetaLine(base), display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
+					})
+				})
+				app.renderKnowledgeStatsTag(c, base.ID)
+			})
+			if base.Description != "" {
+				display.Text(c, base.Description, display.TextProps{
+					FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
+				})
+			}
+			app.renderKnowledgeEmbeddingBar(c, tk)
+		})
+	})
+}
+
 // renderKnowledgeEmbeddingBar 向量索引状态条：配置嵌入模型、重建、查看进度。
 //
 // 不做成「导入时静默失败」：用户必须能一眼看出当前是纯 BM25 还是混合检索，
@@ -291,17 +346,22 @@ func (app *ChatApp) renderKnowledgeEmbeddingBar(c *ui.Context, tk *theme.Tokens)
 	configured := app.KnowledgePage.EmbeddingAvailable
 
 	label := "全文检索（未配置嵌入模型）"
-	if configured {
+	switch {
+	case configured:
 		label = fmt.Sprintf("混合检索 · %s · 已索引 %d/%d", state.Model, state.Indexed, state.Total)
-		if state.Model == "" {
-			label = "混合检索 · 等待首次索引"
+		if state.Stale > 0 {
+			// 换模型后旧向量仍在库里但不参与检索：必须显式提示，
+			// 否则用户会以为「已索引 N/N」就是当前模型在生效。
+			label += fmt.Sprintf(" · %d 条旧模型向量待重建", state.Stale)
 		}
-	} else if state.Model != "" {
+	case state.Model != "":
 		label = fmt.Sprintf("全文检索 · 历史向量 %s（%d 条，已停用）", state.Model, state.Indexed)
 	}
 
-	ui.Row(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadiusSM).
-		Background(tk.FillSecondary).AlignItems(ui.Center).Gap(8).Children(func() {
+	// 状态行不再自带底色：它已经在信息卡内部，再叠一层灰底会显得脏。
+	// 用一条上边框把它与上方信息分开，视觉上像卡片的分区。
+	ui.Row(c).FillWidth().Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).
+		BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Gap(8).Children(func() {
 		display.Icon(c, lucide.Sparkles(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
 		display.Text(c, label, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 		ui.Spacer(c)
@@ -325,17 +385,31 @@ func (app *ChatApp) renderKnowledgeEmbeddingBar(c *ui.Context, tk *theme.Tokens)
 //
 // 用表格而不是卡片：知识库会有几十到上百条资料，卡片会把每条的元信息摊成
 // 两行，滚动成本高；Cherry Studio 的做法是一行一条、状态列直接给出进度。
+//
+// 条目多时只渲染当前页：一次构建上千行会让每帧都变慢，而用户一次
+// 也只看得到十几行。过滤词在本地匹配标题与路径，不查库。
 func (app *ChatApp) renderKnowledgeItems(c *ui.Context, tk *theme.Tokens) {
-	items := app.KnowledgePage.Items
+	all := app.KnowledgePage.Items
+	filtered := filterKnowledgeItems(all, app.KnowledgePage.ItemsQuery)
+
+	// 页签已经写着「资料（N）」，这里不再重复标题：只留过滤框与计数，
+	// 把垂直空间让给表格本身。
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		display.Text(c, "资料", display.TextProps{FontSize: FontTitle, Strong: true})
 		ui.Spacer(c)
-		display.Text(c, fmt.Sprintf("%d 条", len(items)), display.TextProps{
+		if len(all) > 0 {
+			// 搜索框只在有条目时出现：空库挂一个搜索框没有意义。
+			field.SearchBar(c, &app.KnowledgePage.ItemsQuery, field.SearchBarProps{
+				Placeholder: "按名称过滤",
+				Variant:     field.InputOutlined,
+				Size:        theme.Small,
+			}).Width(200)
+		}
+		display.Text(c, knowledgeItemsCountLabel(len(all), len(filtered)), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 	})
 
-	if len(items) == 0 {
+	if len(all) == 0 {
 		if app.KnowledgePage.Busy {
 			// 导入进行中：用骨架占住表格行，避免「空表 → 突然出现两行」的跳动。
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -352,24 +426,88 @@ func (app *ChatApp) renderKnowledgeItems(c *ui.Context, tk *theme.Tokens) {
 		})
 		return
 	}
+	if len(filtered) == 0 {
+		display.Empty(c, display.EmptyProps{
+			Icon:        lucide.Search(),
+			Title:       "没有匹配的资料",
+			Description: "换个关键词，或清空过滤条件。",
+		})
+		return
+	}
 
-	// 表头
-	ui.Row(c).FillWidth().Padding(6, 10).BorderWidth(0, 0, 1, 0).
-		BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Box(c).Width(knowledgeColIcon).Shrink(0)
-		colHeader(c, tk, "名称", 3)
-		colFixedHeader(c, tk, "类型", knowledgeColKind)
-		colFixedHeader(c, tk, "状态", knowledgeColStatus)
-		colFixedHeader(c, tk, "更新时间", knowledgeColTime)
-		ui.Box(c).Width(knowledgeColMenu).Shrink(0)
+	page := app.KnowledgePage.ItemsPage
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * knowledgeItemsPageSize
+	if start >= len(filtered) {
+		// 过滤后页数变少：回到最后一页，而不是渲染一张空表。
+		page = max(1, (len(filtered)+knowledgeItemsPageSize-1)/knowledgeItemsPageSize)
+		app.KnowledgePage.ItemsPage = page
+		start = (page - 1) * knowledgeItemsPageSize
+	}
+	end := min(start+knowledgeItemsPageSize, len(filtered))
+
+	// 表格包进卡片：表头与数据行共享同一块底色与圆角，
+	// 否则表头像是浮在页面上的另一块内容。
+	table := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined})
+	table.Children(func() {
+		ui.Column(c).FillWidth().Children(func() {
+			// 表头
+			ui.Row(c).FillWidth().Padding(8, 12).BorderWidth(0, 0, 1, 0).
+				BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Box(c).Width(knowledgeColIcon).Shrink(0)
+				colHeader(c, tk, "名称", 3)
+				colFixedHeader(c, tk, "类型", knowledgeColKind)
+				colFixedHeader(c, tk, "状态", knowledgeColStatus)
+				colFixedHeader(c, tk, "更新时间", knowledgeColTime)
+				ui.Box(c).Width(knowledgeColMenu).Shrink(0)
+			})
+
+			for i, item := range filtered[start:end] {
+				app.renderKnowledgeItemRow(c, tk, item, i == end-start-1)
+			}
+		})
 	})
 
-	ui.Column(c).FillWidth().Children(func() {
-		for _, item := range items {
-			app.renderKnowledgeItemRow(c, tk, item)
+	if len(filtered) > knowledgeItemsPageSize {
+		nav.Pagination(c, &app.KnowledgePage.ItemsPage, nav.PaginationProps{
+			Total:            len(filtered),
+			PageSize:         knowledgeItemsPageSize,
+			Size:             theme.Small,
+			Align:            nav.AlignCenter,
+			HideOnSinglePage: true,
+			ShowTotal: func(total, from, to int) string {
+				return fmt.Sprintf("%d–%d / %d", from, to, total)
+			},
+		})
+	}
+}
+
+// filterKnowledgeItems 按标题与相对路径做大小写不敏感的子串匹配。
+// 空查询返回原切片（不复制）。
+func filterKnowledgeItems(items []knowledge.Item, query string) []knowledge.Item {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return items
+	}
+	lower := strings.ToLower(query)
+	out := make([]knowledge.Item, 0, len(items))
+	for _, item := range items {
+		if strings.Contains(strings.ToLower(item.Title), lower) ||
+			strings.Contains(strings.ToLower(item.RelativePath), lower) {
+			out = append(out, item)
 		}
-	})
+	}
+	return out
+}
 
+// knowledgeItemsCountLabel 是表格右上角的计数文案。
+func knowledgeItemsCountLabel(total, filtered int) string {
+	if filtered == total {
+		return fmt.Sprintf("%d 条", total)
+	}
+	return fmt.Sprintf("%d / %d 条", filtered, total)
 }
 
 // colHeader 表格列标题。weight 与数据行的 Grow 比例保持一致。
@@ -386,13 +524,17 @@ func colFixedHeader(c *ui.Context, tk *theme.Tokens, label string, width float32
 	}).Width(width).Shrink(0)
 }
 
-func (app *ChatApp) renderKnowledgeItemRow(c *ui.Context, tk *theme.Tokens, item knowledge.Item) {
+// renderKnowledgeItemRow 渲染一行资料。last 为 true 时不画底部分隔线，
+// 避免卡片最后一行与卡片圆角之间多出一条线。
+func (app *ChatApp) renderKnowledgeItemRow(c *ui.Context, tk *theme.Tokens, item knowledge.Item, last bool) {
 	id := item.ID
 	hovered := false
 
 	row := ui.Row(c).FillWidth().Padding(knowledgeRowPaddingY, knowledgeRowPaddingX).Height(knowledgeRowHeight).
-		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 		AlignItems(ui.Center).Gap(10)
+	if !last {
+		row.BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary)
+	}
 	if row.Hovered() {
 		row.Background(tk.FillTertiary)
 		hovered = true
@@ -423,19 +565,41 @@ func (app *ChatApp) renderKnowledgeItemRow(c *ui.Context, tk *theme.Tokens, item
 		}).Width(knowledgeColTime).Shrink(0)
 
 		// 更多操作：菜单按钮只在悬停时可见，避免每行都挂一条竖排按钮组。
-		btn := ui.ButtonBase(c).Size(24, 24).Radius(tk.BorderRadiusSM).
-			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-			Label("Knowledge item menu " + item.Title)
-		if hovered || app.KnowledgePage.RowMenuItemID == id {
-			btn.Background(tk.FillSecondary)
+		// 菜单必须锚在这一行的按钮上：用页面末尾的 0x0 隐形触发器会让
+		// 弹层出现在页面底部，和用户点的行完全脱节。
+		menuOpen := app.KnowledgePage.RowMenuItemID == id
+		renderMenuButton := func(t ui.Element) {
+			btn := t.Size(24, 24).Radius(tk.BorderRadiusSM).
+				AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
+				Label("Knowledge item menu " + item.Title)
+			if hovered || menuOpen {
+				btn.Background(tk.FillSecondary)
+			}
+			btn.Children(func() {
+				display.Icon(c, lucide.Ellipsis(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
+			})
 		}
-		btn.Children(func() {
-			display.Icon(c, lucide.Ellipsis(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-		})
-		if btn.Clicked() {
-			if app.KnowledgePage.RowMenuItemID == id {
+		if menuOpen {
+			open := app.KnowledgePage.RowMenuOpen
+			chosen := overlay.DropdownMenu(c, &open, overlay.DropdownMenuProps{
+				Items: []overlay.MenuItem{
+					{Key: "preview", Label: "预览原文", Icon: lucide.BookOpen()},
+					{Key: "chunks", Label: "查看 Chunks", Icon: lucide.Layers()},
+					{Key: "reindex", Label: "重新索引", Icon: lucide.RefreshCw()},
+					{Key: "delete", Label: "删除", Icon: lucide.Trash2(), Danger: true},
+				},
+			}, renderMenuButton)
+			app.KnowledgePage.RowMenuOpen = open
+			if chosen != "" {
+				app.knowledgeItemRowMenuAction(id, chosen)
+			} else if !open {
+				// 点外部关闭：清掉目标，下一帧不再渲染菜单。
 				app.KnowledgePage.RowMenuItemID = ""
-			} else {
+			}
+		} else {
+			btn := ui.ButtonBase(c)
+			renderMenuButton(btn)
+			if btn.Clicked() {
 				app.KnowledgePage.RowMenuItemID = id
 				app.KnowledgePage.RowMenuOpen = true
 			}
@@ -501,50 +665,66 @@ func knowledgeItemMeta(item knowledge.Item) string {
 	if item.Error != "" {
 		parts = append(parts, "错误："+item.Error)
 	}
+	if item.EmbeddingError != "" {
+		// 截断原因：嵌入服务的错误可能带整段响应体，一行放不下。
+		parts = append(parts, "嵌入失败："+truncateKnowledgeText(item.EmbeddingError, 80))
+	}
 	return strings.Join(parts, " · ")
 }
 
 // renderKnowledgeRecallPanel 召回测试：固定问题 → 命中片段 → 排序与耗时。
 // 它是调参的唯一可信依据，所以结果里带分数与来源片段号。
 func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) {
-	display.Text(c, "召回测试", display.TextProps{FontSize: FontTitle, Strong: true})
+	// 页签已经写着「召回测试」，这里不再重复标题，只留一句用途说明。
 	display.Text(c, "用真实问题验证检索是否命中；结果只读当前知识库。", display.TextProps{
 		FontSize: FontSmall, Type: display.TextSecondary,
 	})
 
-	// 用 field.SearchBar：搜索图标、清除按钮与回车行为都由组件负责，
-	// 不必再手写高度/圆角/边框，也和其他页面的搜索框保持一致。
-	in := field.SearchBar(c, &app.KnowledgePage.Query, field.SearchBarProps{
-		Placeholder: "输入一个真实问题，例如：差旅住宿标准是多少？",
-		Variant:     field.InputOutlined,
-		Size:        theme.Middle,
-		OnSearch:    func(string) { app.SearchKnowledge() },
-	})
-	if in.Submitted() {
-		app.SearchKnowledge()
-	}
-
+	// 搜索框与按钮同一行：分两行会让「输入 → 检索」的动作被拆开。
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		if action.Button(c, "检索", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+		// 用 field.SearchBar：搜索图标、清除按钮与回车行为都由组件负责，
+		// 不必再手写高度/圆角/边框，也和其他页面的搜索框保持一致。
+		in := field.SearchBar(c, &app.KnowledgePage.Query, field.SearchBarProps{
+			Placeholder: "输入一个真实问题，例如：差旅住宿标准是多少？",
+			Variant:     field.InputOutlined,
+			Size:        theme.Middle,
+			OnSearch:    func(string) { app.SearchKnowledge() },
+		})
+		in.Grow(1).Basis(0)
+		if in.Submitted() {
 			app.SearchKnowledge()
 		}
-		if app.KnowledgePage.Searched {
-			display.Text(c, fmt.Sprintf("%d 条命中 · %s", len(app.KnowledgePage.Results), formatKnowledgeElapsed(app.KnowledgePage.SearchElapsed)),
-				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+
+		btn := action.Button(c, "检索", action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
+		if app.KnowledgePage.Searching {
+			btn.Disabled(true)
+		}
+		if btn.Clicked() {
+			app.SearchKnowledge()
 		}
 	})
+
+	switch {
+	case app.KnowledgePage.Searching:
+		display.Text(c, "检索中…", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+	case app.KnowledgePage.Searched:
+		display.Text(c, fmt.Sprintf("%d 条命中 · %s", len(app.KnowledgePage.Results), formatKnowledgeElapsed(app.KnowledgePage.SearchElapsed)),
+			display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+	}
 
 	if !app.KnowledgePage.Searched {
 		return
 	}
 	if len(app.KnowledgePage.Results) == 0 {
-		display.Text(c, "没有命中。试试更短的关键词，或确认资料已成功导入。", display.TextProps{
-			FontSize: FontSmall, Type: display.TextSecondary,
+		display.Empty(c, display.EmptyProps{
+			Icon:        lucide.Search(),
+			Title:       "没有命中",
+			Description: "试试更短的关键词，或确认资料已成功导入。",
 		})
 		return
 	}
 
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		for i, hit := range app.KnowledgePage.Results {
 			app.renderKnowledgeHitRow(c, tk, i, hit)
 		}
@@ -552,26 +732,43 @@ func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) 
 }
 
 func (app *ChatApp) renderKnowledgeHitRow(c *ui.Context, tk *theme.Tokens, index int, hit knowledge.Hit) {
-	ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadiusSM).
-		Background(tk.FillSecondary).Gap(3).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, fmt.Sprintf("#%d", index+1), display.TextProps{
-				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
-			})
-			display.Text(c, hit.Title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
-			if hit.Source != "" {
-				// 来源标签是召回测试的核心信息：用户靠它判断「同一问题为什么换了排序」。
-				display.Text(c, knowledgeSourceLabel(hit.Source), display.TextProps{
+	// 命中卡片用带边框的 Block：与列表页/信息卡同一套表面，
+	// 灰色填充块在深色主题下几乎看不出边界。
+	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined})
+	card.Children(func() {
+		ui.Column(c).FillWidth().Padding(12).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				// 排名用主色小方块强调：召回测试的核心就是「谁排第几」。
+				ui.Box(c).Size(20, 20).Radius(6).Shrink(0).
+					Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Text(c, fmt.Sprintf("%d", index+1), display.TextProps{
+						FontSize: FontCaption, Strong: true,
+					})
+				})
+				display.Text(c, hit.Title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+				if hit.Source != "" {
+					// 来源标签是召回测试的核心信息：用户靠它判断「同一问题为什么换了排序」。
+					display.Text(c, knowledgeSourceLabel(hit.Source), display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary,
+					}).Padding(0, 4).Radius(4).Background(tk.FillTertiary)
+				}
+				if hit.Reranked {
+					// 重排只改分数口径，不改召回来源：单独标一个「重排」，
+					// 避免用户把 relevance 分数与 BM25 分数直接比较。
+					display.Text(c, "重排", display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary,
+					}).Padding(0, 4).Radius(4).Background(tk.FillTertiary)
+				}
+				ui.Spacer(c)
+				// 分数口径随来源变化：RRF 融合分（~0.01）与 BM25 分（~0.5）
+				// 量纲不同，统一叫「相关度」会让用户误以为可以横向比较。
+				display.Text(c, fmt.Sprintf("片段#%d · %s", hit.Index, knowledgeScoreLabel(hit)), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
-				}).Padding(0, 4).Radius(4).Background(tk.FillTertiary)
-			}
-			ui.Spacer(c)
-			display.Text(c, fmt.Sprintf("片段#%d · %s", hit.Index, formatKnowledgeScore(hit.Score)), display.TextProps{
-				FontSize: FontCaption, Type: display.TextSecondary,
+				})
 			})
-		})
-		display.Text(c, truncateKnowledgeText(hit.Text, maxKnowledgeRenderText), display.TextProps{
-			FontSize: FontSmall, Type: display.TextSecondary, Rows: 4,
+			display.Text(c, truncateKnowledgeText(hit.Text, maxKnowledgeRenderText), display.TextProps{
+				FontSize: FontSmall, Type: display.TextSecondary, Rows: 4,
+			})
 		})
 	})
 }
@@ -615,6 +812,25 @@ func formatKnowledgeScore(score float64) string {
 	return strconv.FormatFloat(score, 'f', 3, 64)
 }
 
+// knowledgeScoreLabel 按来源给出带口径的分数文案。
+//
+// 三种口径不可横向比较：BM25 是相对量、余弦是 0~1 相似度、
+// RRF 是排名倒数之和（量级 ~0.01）。标签里写明口径，用户才不会
+// 拿「0.016」去和「0.5」比大小。
+func knowledgeScoreLabel(hit knowledge.Hit) string {
+	score := formatKnowledgeScore(hit.Score)
+	switch {
+	case hit.Reranked:
+		return "重排分 " + score
+	case hit.Source == "vector":
+		return "余弦 " + score
+	case hit.Source == "hybrid":
+		return "融合分 " + score
+	default:
+		return "BM25 " + score
+	}
+}
+
 // renderKnowledgeEmpty 统一空态：改用 lobe 的 display.Empty。
 //
 // 自己拼图标+标题+描述会漏掉它内置的次级文字色、最大宽度与居中规则；
@@ -633,23 +849,30 @@ func (app *ChatApp) renderKnowledgeCreateModal(c *ui.Context) {
 	if !app.KnowledgePage.CreateOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
 	appModal(c, &app.KnowledgePage.CreateOpen, 420, func() {
 		display.Text(c, "新建知识库", display.TextProps{FontSize: FontTitle, Strong: true})
 		display.Text(c, "一个知识库是一组相关资料；模型检索时只读取你导入的内容。", display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 
-		name := ui.TextInput(c, &app.KnowledgePage.NewName).FillWidth().Height(36).
-			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("名称，例如：员工手册").AutoFocus()
+		// 用 field.Input / field.TextArea：边框、聚焦环、占位符颜色都由
+		// 组件统一，和设置页表单是同一个观感；手搓的 TextInput 在深色主题下
+		// 边框几乎看不见。
+		name := field.Input(c, &app.KnowledgePage.NewName, field.InputProps{
+			Variant:     field.InputOutlined,
+			Size:        theme.Middle,
+			Placeholder: "名称，例如：员工手册",
+		}).FillWidth().AutoFocus()
 		if name.Submitted() {
 			app.CreateKnowledgeBase()
 		}
 
-		ui.TextArea(c, &app.KnowledgePage.NewDescription).FillWidth().Height(72).MinHeight(72).
-			Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("描述（可选）")
+		field.TextArea(c, &app.KnowledgePage.NewDescription, field.TextAreaProps{
+			Variant:     field.InputOutlined,
+			Placeholder: "描述（可选）",
+			MinRows:     3,
+			MaxRows:     5,
+		}).FillWidth()
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
 			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
@@ -669,20 +892,25 @@ func (app *ChatApp) renderKnowledgeNoteModal(c *ui.Context) {
 	if !app.KnowledgePage.NoteOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
 	appModal(c, &app.KnowledgePage.NoteOpen, 560, func() {
 		display.Text(c, "新建笔记", display.TextProps{FontSize: FontTitle, Strong: true})
 		display.Text(c, "支持 Markdown；导入后按标题与段落切分。", display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 
-		ui.TextInput(c, &app.KnowledgePage.NewNoteTitle).FillWidth().Height(36).
-			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("标题").AutoFocus()
+		field.Input(c, &app.KnowledgePage.NewNoteTitle, field.InputProps{
+			Variant:     field.InputOutlined,
+			Size:        theme.Middle,
+			Placeholder: "标题",
+		}).FillWidth().AutoFocus()
 
-		ui.TextArea(c, &app.KnowledgePage.NewNoteContent).FillWidth().Height(220).MinHeight(220).
-			Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("# 小节标题\n\n正文…")
+		// 笔记正文是长文本：给足 12 行，超过后内部滚动，不把弹窗撑出屏幕。
+		field.TextArea(c, &app.KnowledgePage.NewNoteContent, field.TextAreaProps{
+			Variant:     field.InputOutlined,
+			Placeholder: "# 小节标题\n\n正文…",
+			MinRows:     12,
+			MaxRows:     12,
+		}).FillWidth()
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
 			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
@@ -870,14 +1098,20 @@ func knowledgeSourceLabel(source string) string {
 //
 // 标签自带语义色阶与圆角，比自己叠图标+文字更一致；进度仍用文字，
 // 因为它是连续量，做成标签反而读不出变化。
+//
+// 判定顺序：终态（失败/中断）优先于进度。嵌入失败时 progress 会停在
+// 中间值，若先判进度，条目会永远显示「嵌入中 N%」而看不到失败原因。
 func (app *ChatApp) renderKnowledgeItemStatus(c *ui.Context, tk *theme.Tokens, item knowledge.Item) {
 	cell := ui.Row(c).Width(knowledgeColStatus).Shrink(0).AlignItems(ui.Center).Gap(4)
 	cell.Children(func() {
+		// 实时进度优先：进度回调比条目快照更新，重新索引时能立刻看到百分比。
+		progress := item.Progress
+		if p, ok := app.KnowledgePage.ItemProgress[item.ID]; ok {
+			progress = p
+		}
+		reindexing := app.KnowledgePage.ReindexingItemID == item.ID
+
 		switch {
-		case item.Progress > 0 && item.Progress < 100:
-			display.Text(c, fmt.Sprintf("嵌入中 %d%%", item.Progress), display.TextProps{
-				FontSize: FontCaption, Type: display.TextWarning, Rows: 1,
-			})
 		case item.Status == knowledge.StatusFailed:
 			display.Tag(c, "失败", display.TagProps{
 				Variant: display.TagFilled, Color: display.TagError, Size: theme.Small,
@@ -886,37 +1120,29 @@ func (app *ChatApp) renderKnowledgeItemStatus(c *ui.Context, tk *theme.Tokens, i
 			display.Tag(c, "已中断", display.TagProps{
 				Variant: display.TagFilled, Color: display.TagWarning, Size: theme.Small,
 			})
+		case item.EmbeddingError != "":
+			// 全文仍可检索，所以不是「失败」而是「嵌入失败」：
+			// 用警告色提示需要重建，但不暗示资料不可用。
+			display.Tag(c, "嵌入失败", display.TagProps{
+				Variant: display.TagFilled, Color: display.TagWarning, Size: theme.Small,
+			})
+		case reindexing || (progress > 0 && progress < 100):
+			// 与 Cherry Studio 一致：转圈图标 + 「嵌入中 N%」，
+			// 让「正在动」这件事在状态列里一眼可见。
+			display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12}).TextColor(tk.Warning)
+			label := fmt.Sprintf("嵌入中 %d%%", progress)
+			if reindexing && progress == 0 {
+				label = "重新索引中"
+			}
+			display.Text(c, label, display.TextProps{
+				FontSize: FontCaption, Type: display.TextWarning, Rows: 1,
+			})
 		default:
 			display.Tag(c, "就绪", display.TagProps{
 				Variant: display.TagFilled, Color: display.TagSuccess, Size: theme.Small,
 			})
 		}
 	})
-}
-
-// renderKnowledgeRowMenuOverlay 渲染行菜单：菜单由行尾按钮锚定，
-// 用 DropdownMenu 的受控展开态实现，点选后由 knowledgeItemRowMenuAction 收敛。
-func (app *ChatApp) renderKnowledgeRowMenuOverlay(c *ui.Context, tk *theme.Tokens) {
-	if app.KnowledgePage.RowMenuItemID == "" {
-		return
-	}
-	itemID := app.KnowledgePage.RowMenuItemID
-	open := app.KnowledgePage.RowMenuOpen
-	chosen := overlay.DropdownMenu(c, &open,
-		overlay.DropdownMenuProps{Items: []overlay.MenuItem{
-			{Key: "preview", Label: "预览原文", Icon: lucide.BookOpen()},
-			{Key: "chunks", Label: "查看 Chunks", Icon: lucide.Layers()},
-			{Key: "reindex", Label: "重新索引", Icon: lucide.RefreshCw()},
-			{Key: "delete", Label: "删除", Icon: lucide.Trash2(), Danger: true},
-		}},
-		func(t ui.Element) {
-			// 触发器不可见：菜单由行尾「…」按钮的点击置为展开。
-			t.Width(0).Height(0).Opacity(0)
-		})
-	app.KnowledgePage.RowMenuOpen = open
-	if chosen != "" {
-		app.knowledgeItemRowMenuAction(itemID, chosen)
-	}
 }
 
 // renderKnowledgeSettingsPanel 详情页「参数」页签内的表单（不弹窗）。
@@ -935,7 +1161,7 @@ func (app *ChatApp) renderKnowledgeSettingsPanel(c *ui.Context, tk *theme.Tokens
 			return nil
 		},
 	}, func() {
-		app.renderKnowledgeSettingsFields(c, tk)
+		app.renderKnowledgeSettingsFields(c)
 		ui.Row(c).FillWidth().Justify(ui.Start).Gap(10).Children(func() {
 			if action.Button(c, "保存参数", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
 				app.SaveKnowledgeSettings()
@@ -951,7 +1177,7 @@ func (app *ChatApp) renderKnowledgeSettingsPanel(c *ui.Context, tk *theme.Tokens
 //
 // 用 form 包而不是手搓 label + 输入框：它统一处理标签列宽、分隔线、
 // 必填与校验错误的展示，也与设置页其余表单同源。
-func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context, tk *theme.Tokens) {
+func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 	d := &app.KnowledgePage.SettingsDraft
 	value := func(v string) any { return v }
 
@@ -968,9 +1194,11 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context, tk *theme.Token
 			Name: "desc", Label: "描述", Value: value(d.Description),
 			Layout: form.Vertical,
 		}, func() {
-			ui.TextArea(c, &d.Description).FillWidth().Height(64).MinHeight(64).
-				Padding(8, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-				Border(1, tk.Border)
+			field.TextArea(c, &d.Description, field.TextAreaProps{
+				Variant: field.InputOutlined,
+				MinRows: 3,
+				MaxRows: 5,
+			}).FillWidth()
 		})
 
 	})

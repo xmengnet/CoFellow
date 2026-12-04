@@ -22,6 +22,7 @@ import (
 // DeepSeek 是官方自带来源、不在该文档里，单独指向 DeepSeek 官方 Search 指南。
 const lobeHubSearchDocsURL = "https://lobehub.com/zh/docs/self-hosting/advanced/online-search"
 const deepSeekSearchDocsURL = "https://api-docs.deepseek.com/guides/search/"
+const deepSeekFetchDocsURL = "https://api-docs.deepseek.com/zh-cn/api/fetch/"
 
 // renderWebSearchPluginPointer 在 MCP 页保留联网搜索入口。
 //
@@ -36,8 +37,8 @@ func (app *ChatApp) renderWebSearchPluginPointer(c *ui.Context, tk *theme.Tokens
 					display.Icon(c, lucide.Search(), display.IconProps{Size: 15}).TextColor(tk.Primary)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					display.Text(c, "搜索来源与 WebSearch 总开关", display.TextProps{FontSize: FontBody, Strong: true})
-					display.Text(c, "配置 Tavily / Brave / Exa / Bocha / SearXNG 等来源，或切换模型原生与 MCP 兜底。",
+					display.Text(c, "搜索来源与网页抓取", display.TextProps{FontSize: FontBody, Strong: true})
+					display.Text(c, "配置 WebSearch 搜索来源、模型原生 / MCP 兜底，以及 web_fetch 抓取来源。",
 						display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 				})
 				if action.Button(c, "打开配置", action.ButtonProps{
@@ -69,7 +70,7 @@ type webSearchProviderUI struct {
 var webSearchProviderUIMap = map[string]webSearchProviderUI{
 	config.WebSearchProviderDeepSeek: {
 		Name:         "DeepSeek 搜索",
-		Desc:         "DeepSeek 官方 Search API，中文与时效性检索质量好，可直接复用已有的 DeepSeek Key。",
+		Desc:         "DeepSeek 官方 Search API，中文与时效性检索质量好；Key 也会被 web_fetch 的 DeepSeek 抓取来源复用。",
 		Badge:        "官方直连",
 		KeyHint:      "DEEPSEEK_API_KEY，或直接粘贴 Key",
 		EndpointHint: "默认 https://api.deepseek.com/v1/tools/search",
@@ -80,7 +81,7 @@ var webSearchProviderUIMap = map[string]webSearchProviderUI{
 	},
 	config.WebSearchProviderTavily: {
 		Name:         "Tavily",
-		Desc:         "面向 AI 的搜索 API，返回摘要化正文，适合快速调研。",
+		Desc:         "面向 AI 的搜索 API；Key 与抓取深度也会被 web_fetch 的 Tavily Extract 来源复用。",
 		Badge:        "AI 摘要",
 		KeyHint:      "TAVILY_API_KEY，或直接粘贴 Key",
 		EndpointHint: "默认 https://api.tavily.com/search",
@@ -188,6 +189,47 @@ var webSearchProviderUIMap = map[string]webSearchProviderUI{
 		ShowKey:      true,
 		ShowEndpoint: true,
 	},
+}
+
+// webFetchProviderUI 是 web_fetch 第三方抓取来源的展示元数据。
+// 凭证仍唯一存放在 WebSearch 的同 ID 来源行里，这里不复刻 Key 输入框。
+type webFetchProviderUI struct {
+	Name    string
+	Desc    string
+	Badge   string
+	Icon    func() *ui.SVG
+	DocsURL string
+}
+
+var webFetchProviderUIMap = map[string]webFetchProviderUI{
+	config.WebFetchProviderDeepSeek: {
+		Name:    "DeepSeek 网页抓取",
+		Desc:    "DeepSeek 官方 /v1/tools/fetch，返回 Markdown；复用 DeepSeek 搜索来源的 Key。",
+		Badge:   "官方直连",
+		Icon:    lucide.Sparkles,
+		DocsURL: deepSeekFetchDocsURL,
+	},
+	config.WebFetchProviderTavily: {
+		Name:  "Tavily Extract",
+		Desc:  "Tavily 正文提取，适合直连被反爬拦截的页面；复用 Tavily 搜索来源的 Key 与抓取深度。",
+		Badge: "正文提取",
+		Icon:  lucide.Zap,
+	},
+}
+
+var webFetchSourceOptions = []struct {
+	ID    string
+	Label string
+}{
+	{config.WebFetchSourceAuto, "自动（直连优先）"},
+	{config.WebFetchSourceDirect, "仅直连"},
+	{config.WebFetchSourceProvider, "仅第三方"},
+}
+
+var webFetchSourceDescriptions = map[string]string{
+	config.WebFetchSourceAuto:     "先直接抓取网页；失败后按下方来源顺序回退。默认启用 Tavily，保持旧版兜底行为。",
+	config.WebFetchSourceDirect:   "只使用内置直连抓取，不把 URL 发送给第三方。",
+	config.WebFetchSourceProvider: "跳过直连，直接按下方顺序调用第三方抓取；适合被反爬拦截或直连超时的站点。",
 }
 
 var webSearchSourceOptions = []struct {
@@ -483,6 +525,175 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 	})
 }
 
+// webFetchProviderHasKey 复用 WebSearch 同 ID 来源的凭证判断。
+// web_fetch 的第三方来源不单独存 Key，避免同一份密钥维护两遍。
+func webFetchProviderHasKey(id string, searchCfg config.WebSearchConfig) bool {
+	for _, provider := range searchCfg.Providers {
+		if provider.ID == id {
+			return provider.IsConfigured()
+		}
+	}
+	return config.WebSearchProviderConfig{ID: id}.IsConfigured()
+}
+
+func webFetchProviderStatus(provider config.WebFetchProviderConfig, searchCfg config.WebSearchConfig) (string, display.TagColor) {
+	if !provider.Enabled {
+		return "已关闭", display.TagGray
+	}
+	if webFetchProviderHasKey(provider.ID, searchCfg) {
+		return "已启用", display.TagGreen
+	}
+	return "待配置", display.TagGray
+}
+
+// renderWebFetchSourceSelector 渲染 web_fetch 的来源模式切换。
+func (app *ChatApp) renderWebFetchSourceSelector(c *ui.Context, tk *theme.Tokens, cfg *config.WebFetchConfig) {
+	current := cfg.Source
+	if current == "" {
+		current = config.WebFetchSourceAuto
+	}
+
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		display.Text(c, "抓取来源模式", display.TextProps{FontSize: FontSmall, Strong: true})
+		labels := make([]string, len(webFetchSourceOptions))
+		selected := 0
+		for i, option := range webFetchSourceOptions {
+			labels[i] = option.Label
+			if option.ID == current {
+				selected = i
+			}
+		}
+		action.Segmented(c, &selected, labels, action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
+		if selected >= 0 && selected < len(webFetchSourceOptions) {
+			if next := webFetchSourceOptions[selected].ID; next != current {
+				cfg.Source = next
+				app.SaveSettings()
+			}
+		}
+		if desc := webFetchSourceDescriptions[current]; desc != "" {
+			display.Text(c, desc, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+		}
+	})
+}
+
+// renderWebFetchSettingsCard 渲染「网页抓取（web_fetch）」配置卡。
+//
+// 放在联网搜索来源之后、搜索行为之前：用户先看到“搜索来源”，再看到
+// “网页抓取来源”，避免把 Tavily 的 Key 误认为只服务 WebSearch。
+func (app *ChatApp) renderWebFetchSettingsCard(c *ui.Context, tk *theme.Tokens, d *SettingsDraft) {
+	cfg := &d.WebFetch
+	cfg.Normalize()
+
+	enabledCount := 0
+	keyedCount := 0
+	for _, provider := range cfg.Providers {
+		if !provider.Enabled {
+			continue
+		}
+		enabledCount++
+		if webFetchProviderHasKey(provider.ID, d.WebSearch) {
+			keyedCount++
+		}
+	}
+
+	settingsCardGroup(c, tk, "网页抓取（web_fetch）",
+		"独立于 WebSearch：默认直接抓取网页；可启用第三方来源，在直连失败时按顺序回退。",
+		func() {
+			ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
+				app.renderWebFetchSourceSelector(c, tk, cfg)
+			})
+
+			dragID, dropID := "", ""
+			dropAfter := false
+			for i := range cfg.Providers {
+				provider := &cfg.Providers[i]
+				meta, ok := webFetchProviderUIMap[provider.ID]
+				if !ok {
+					continue
+				}
+				settingsCardDivider(c, tk)
+				ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
+					header := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).
+						Label("网页抓取来源 " + meta.Name)
+					header.Drag(provider.ID)
+					if dragged, over := ui.DragOver[string](header); over && dragged != provider.ID {
+						header.Background(tk.FillQuaternary)
+					}
+					if dragged, ok := ui.Drop[string](header); ok && dragged != provider.ID {
+						_, y, over := header.PointerPosition()
+						height := header.Bounds().H
+						if height <= 0 {
+							height = 58
+						}
+						dragID, dropID, dropAfter = dragged, provider.ID, over && y > height/2
+					}
+					header.Children(func() {
+						ui.Row(c).Shrink(0).Width(18).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							display.Icon(c, lucide.GripVertical(), display.IconProps{Size: 15}).
+								TextColor(tk.TextTertiary)
+						})
+						display.Text(c, fmt.Sprintf("%02d", i+1), display.TextProps{
+							FontSize: FontCaption, Strong: true,
+						}).TextColor(tk.TextTertiary)
+						ui.Row(c).Shrink(0).Size(30, 30).Radius(tk.BorderRadiusSM).
+							Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							display.Icon(c, meta.Icon(), display.IconProps{Size: 15}).TextColor(tk.Primary)
+						})
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								display.Text(c, meta.Name, display.TextProps{FontSize: FontBody, Strong: true})
+								display.Tag(c, meta.Badge, display.TagProps{Size: theme.Small, Color: display.TagBlue})
+							})
+							display.Text(c, meta.Desc, display.TextProps{
+								FontSize: FontCaption, Type: display.TextSecondary, Rows: 2,
+							})
+						})
+
+						status, statusColor := webFetchProviderStatus(*provider, d.WebSearch)
+						display.Tag(c, status, display.TagProps{Size: theme.Small, Color: statusColor})
+
+						enabled := provider.Enabled
+						sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Small}).
+							Label("启用网页抓取来源 " + meta.Name)
+						if sw.Changed() {
+							provider.Enabled = enabled
+							app.SaveSettings()
+						}
+
+						if meta.DocsURL != "" {
+							app.renderWebSearchDocsButton(c, tk, meta.DocsURL,
+								"Open WebFetch Provider Docs "+meta.Name, "抓取文档")
+						}
+					})
+
+					if provider.Enabled && !webFetchProviderHasKey(provider.ID, d.WebSearch) {
+						searchName := webSearchProviderUIMap[provider.ID].Name
+						if strings.TrimSpace(searchName) == "" {
+							searchName = provider.ID
+						}
+						display.Text(c, "待配置：请在上方「联网搜索来源」中填写 "+searchName+" 的 API Key。", display.TextProps{
+							FontSize: FontCaption, Type: display.TextSecondary,
+						})
+					}
+				})
+			}
+			if dragID != "" {
+				if moved := moveWebFetchProvider(cfg.Providers, dragID, dropID, dropAfter); moved != nil {
+					cfg.Providers = moved
+					app.SaveSettings()
+				}
+			}
+
+			settingsCardDivider(c, tk)
+			ui.Column(c).FillWidth().Padding(12, 16).Gap(3).Children(func() {
+				display.Text(c, fmt.Sprintf("抓取来源：%d 已启用，其中 %d 已配置凭证。", enabledCount, keyedCount),
+					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+				display.Text(c, "web_fetch 不受 WebSearch 总开关影响；这里的第三方来源复用上方同 ID 搜索来源的 Key。",
+					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+			})
+		})
+}
+
 // renderWebSearchBehaviorCard 渲染 MCP 页的搜索行为参数。
 func (app *ChatApp) renderWebSearchBehaviorCard(c *ui.Context, tk *theme.Tokens, d *SettingsDraft) {
 	cfg := &d.WebSearch
@@ -710,12 +921,14 @@ func (app *ChatApp) renderTavilyDepthOptions(c *ui.Context, tk *theme.Tokens, cf
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 		})
+		display.Text(c, "搜索深度只影响 WebSearch；网页抓取深度只影响 web_fetch 的 Tavily Extract 来源。",
+			display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		app.renderSearchDepthChips(c, tk, "搜索深度", "Tavily SearchDepth", cfg.TavilySearchDepth,
 			func(value string) {
 				cfg.TavilySearchDepth = value
 				app.SaveSettings()
 			})
-		app.renderSearchDepthChips(c, tk, "网页提取深度", "Tavily ExtractDepth", cfg.TavilyExtractDepth,
+		app.renderSearchDepthChips(c, tk, "网页抓取深度（web_fetch）", "Tavily ExtractDepth", cfg.TavilyExtractDepth,
 			func(value string) {
 				cfg.TavilyExtractDepth = value
 				app.SaveSettings()
@@ -843,6 +1056,47 @@ func moveWebSearchProvider(providers []config.WebSearchProviderConfig, draggedID
 		insert++
 	}
 	rest = append(rest, config.WebSearchProviderConfig{})
+	copy(rest[insert+1:], rest[insert:])
+	rest[insert] = moved
+	return rest
+}
+
+// moveWebFetchProvider 复用搜索来源列表的拖动语义：落在目标行上半区插到
+// 它之前，下半区插到它之后；未知 ID 或原地拖动返回 nil。
+func moveWebFetchProvider(providers []config.WebFetchProviderConfig, draggedID, targetID string, after bool) []config.WebFetchProviderConfig {
+	if draggedID == "" || targetID == "" || draggedID == targetID {
+		return nil
+	}
+	from := -1
+	for i := range providers {
+		if providers[i].ID == draggedID {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		return nil
+	}
+
+	moved := providers[from]
+	rest := make([]config.WebFetchProviderConfig, 0, len(providers))
+	rest = append(rest, providers[:from]...)
+	rest = append(rest, providers[from+1:]...)
+
+	insert := -1
+	for i := range rest {
+		if rest[i].ID == targetID {
+			insert = i
+			break
+		}
+	}
+	if insert < 0 {
+		return nil
+	}
+	if after {
+		insert++
+	}
+	rest = append(rest, config.WebFetchProviderConfig{})
 	copy(rest[insert+1:], rest[insert:])
 	rest[insert] = moved
 	return rest

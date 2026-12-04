@@ -156,30 +156,30 @@ func scanBreakpoints(text string) ([]int, []bool) {
 			for p := start + 1; p <= end; p++ {
 				barrier[p] = true
 			}
-			scores[start] = maxInt(scores[start], 80)
+			scores[start] = max(scores[start], 80)
 		case isFenceLine(content) && inFence:
 			for p := start; p < end; p++ {
 				barrier[p] = true
 			}
 			inFence = false
-			scores[end] = maxInt(scores[end], 80)
+			scores[end] = max(scores[end], 80)
 		case inFence:
 			for p := start; p <= end; p++ {
 				barrier[p] = true
 			}
 		default:
 			if level := headingLevel(trimmed); level > 0 {
-				scores[start] = maxInt(scores[start], 110-level*10)
+				scores[start] = max(scores[start], 110-level*10)
 			}
 			switch {
 			case content == "":
-				scores[end] = maxInt(scores[end], 20)
+				scores[end] = max(scores[end], 20)
 			case isHorizontalRule(content):
-				scores[start] = maxInt(scores[start], 60)
+				scores[start] = max(scores[start], 60)
 			case isListLine(content):
-				scores[start] = maxInt(scores[start], 5)
+				scores[start] = max(scores[start], 5)
 			default:
-				scores[end] = maxInt(scores[end], 1)
+				scores[end] = max(scores[end], 1)
 			}
 		}
 
@@ -222,7 +222,7 @@ func applySeparator(scores []int, barrier []bool, text string, opts SplitOptions
 		b := from + j + len(opts.Separator)
 		r := sort.SearchInts(byteOffsets, b)
 		if r < len(scores) && !barrier[r] {
-			scores[r] = maxInt(scores[r], priority)
+			scores[r] = max(scores[r], priority)
 		}
 		from = b
 	}
@@ -285,11 +285,4 @@ func isListLine(content string) bool {
 		i++
 	}
 	return i > 0 && strings.HasPrefix(content[i:], ". ")
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

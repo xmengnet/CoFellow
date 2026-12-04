@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1444,15 +1443,20 @@ func (app *ChatApp) renderPlusMenuKnowledgeRow(c *ui.Context, tk *theme.Tokens) 
 		return
 	}
 	expanded := app.KnowledgePage.KnowledgeMenuOpen
-	label := "知识库"
+	// 展开指示用 menuRow 的 trailing 槽位（弱化色小箭头），
+	// 不再把「▸」拼进文案：拼进去会和正文同色同字号，看起来像标题的一部分。
+	trailing := "›"
 	if expanded {
-		label = "知识库 ▾"
-	} else {
-		label = "知识库 ▸"
+		trailing = "⌄"
 	}
 	row := ui.ButtonBase(c).Label("切换知识库分组")
-	if menuRow(c, row, tk, label, lucide.BookOpen(), "", false) {
+	if menuRow(c, row, tk, "知识库", lucide.BookOpen(), trailing, false) {
 		app.KnowledgePage.KnowledgeMenuOpen = !expanded
+		// 展开时刷新一次快照：菜单内容读的是页面快照，不刷新会看到
+		// 打开应用前的旧列表（新建的库不出现）。
+		if !expanded {
+			app.ReloadKnowledgeBases()
+		}
 	}
 	if !expanded {
 		return
@@ -1469,8 +1473,10 @@ func (app *ChatApp) renderPlusMenuKnowledgeRow(c *ui.Context, tk *theme.Tokens) 
 // 这个勾选不是全局设置：它只影响当前会话（草稿态随首条提交写入），
 // 作用域会传给 kb_search / kb_read / kb_list。
 func (app *ChatApp) renderKnowledgeEnableMenu(c *ui.Context, tk *theme.Tokens) {
-	bases, err := app.Knowledge.ListBases(context.Background())
-	if err != nil || len(bases) == 0 {
+	// 用页面快照而不是每帧查库：菜单展开期间每帧一次 ListBases 会持续
+	// 占用 SQLite 连接，而库列表只在创建/删除/导入后变化。
+	bases := app.KnowledgePage.Bases
+	if len(bases) == 0 {
 		display.Text(c, "还没有知识库", display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
@@ -1486,11 +1492,13 @@ func (app *ChatApp) renderKnowledgeEnableMenu(c *ui.Context, tk *theme.Tokens) {
 		for _, base := range bases {
 			base := base
 			_, on := enabled[base.ID]
-			label := base.Name
+			// 每行都用同一个前置图标（保证文字起点对齐），勾选态放在右侧：
+			// 往文案里拼「✓ 」会让已选项与未选项错位，看起来像两列。
+			trailing := ""
 			if on {
-				label = "✓ " + base.Name
+				trailing = "✓"
 			}
-			if menuRow(c, ui.ButtonBase(c).Label("启用知识库 "+base.Name), tk, label, nil, "", false) {
+			if menuRow(c, ui.ButtonBase(c).Label("启用知识库 "+base.Name), tk, base.Name, lucide.BookOpen(), trailing, false) {
 				app.ToggleKnowledgeBaseEnabled(base.ID)
 			}
 		}

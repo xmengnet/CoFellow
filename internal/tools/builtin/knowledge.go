@@ -110,6 +110,11 @@ func (t *KnowledgeSearchTool) Execute(ctx context.Context, rawInput json.RawMess
 
 	baseIDs := t.scopedBaseIDs(ctx, input.BaseIDs)
 	if t.Scope != nil && len(baseIDs) == 0 {
+		// 区分两种空：会话没启用任何库，还是模型请求的库都不在启用范围内。
+		// 后者提示「没启用」会让模型误以为用户没配置，从而反复重试。
+		if len(input.BaseIDs) > 0 {
+			return "请求的知识库不在当前会话启用的范围内；请省略 base_ids 检索已启用的库。", nil
+		}
 		return "当前会话没有启用任何知识库。", nil
 	}
 	hits, err := t.Svc.Search(ctx, input.Query, knowledge.SearchOptions{
@@ -320,6 +325,11 @@ func (t *KnowledgeListTool) Execute(ctx context.Context, rawInput json.RawMessag
 		return strings.TrimSpace(b.String()), nil
 	}
 
+	// 会话启用了知识库时，只能列出这些库的条目：与 kb_read 同一口径，
+	// 否则模型可以绕过用户在输入框里的选择，列出未授权库的资料清单。
+	if err := t.ensureInScope(ctx, input.BaseID); err != nil {
+		return "", err
+	}
 	items, err := t.Svc.ListItems(ctx, input.BaseID)
 	if err != nil {
 		return "", err
@@ -340,6 +350,24 @@ func (t *KnowledgeListTool) Execute(ctx context.Context, rawInput json.RawMessag
 		b.WriteByte('\n')
 	}
 	return strings.TrimSpace(b.String()), nil
+}
+
+// ensureInScope 复用检索工具的作用域：会话启用了知识库时，
+// 只能列出这些库的条目，避免模型绕过用户的选择。
+func (t *KnowledgeListTool) ensureInScope(ctx context.Context, baseID string) error {
+	if t.Scope == nil {
+		return nil
+	}
+	allowed := t.Scope(tools.SessionFromContext(ctx))
+	if len(allowed) == 0 {
+		return nil
+	}
+	for _, id := range allowed {
+		if id == baseID {
+			return nil
+		}
+	}
+	return fmt.Errorf("知识库 %s 不在当前会话启用的范围内", baseID)
 }
 
 func truncateRunes(s string, limit int) string {
@@ -373,9 +401,6 @@ func formatPatternMatches(item *knowledge.Item, pattern string) string {
 			break
 		}
 		pos := from + idx
-		if pos < last {
-			break
-		}
 		line += strings.Count(content[last:pos], "\n")
 		lineStart := strings.LastIndexByte(content[:pos], '\n') + 1
 		lineEnd := strings.IndexByte(content[pos:], '\n')
@@ -458,14 +483,17 @@ func (t *KnowledgeManageTool) Metadata() tools.ToolMetadata {
 }
 
 type knowledgeManageInput struct {
-	Action       string `json:"action"`
-	BaseID       string `json:"base_id,omitempty"`
-	Name         string `json:"name,omitempty"`
-	Description  string `json:"description,omitempty"`
-	TopK         int    `json:"top_k,omitempty"`
-	ChunkSize    int    `json:"chunk_size,omitempty"`
-	ChunkOverlap int    `json:"chunk_overlap,omitempty"`
-	Path         string `json:"path,omitempty"`
+	Action string `json:"action"`
+	BaseID string `json:"base_id,omitempty"`
+	// 可调参数用指针：nil 表示「不改」，非 nil 表示「改成这个值」。
+	// 值类型无法区分「没传」与「传了 0/空串」，会让清空描述、
+	// 取消重叠这类操作永远无法表达。
+	Name         *string `json:"name,omitempty"`
+	Description  *string `json:"description,omitempty"`
+	TopK         *int    `json:"top_k,omitempty"`
+	ChunkSize    *int    `json:"chunk_size,omitempty"`
+	ChunkOverlap *int    `json:"chunk_overlap,omitempty"`
+	Path         string  `json:"path,omitempty"`
 }
 
 func (t *KnowledgeManageTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
@@ -489,36 +517,42 @@ func (t *KnowledgeManageTool) Execute(ctx context.Context, rawInput json.RawMess
 
 	switch input.Action {
 	case "create":
-		if strings.TrimSpace(input.Name) == "" {
+		name := ""
+		if input.Name != nil {
+			name = strings.TrimSpace(*input.Name)
+		}
+		if name == "" {
 			return "", fmt.Errorf("name is required to create a knowledge base")
 		}
-		base, err := t.Svc.CreateBase(ctx, input.Name, input.Description)
+		description := ""
+		if input.Description != nil {
+			description = *input.Description
+		}
+		base, err := t.Svc.CreateBase(ctx, name, description)
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("已创建知识库：%s\nbase_id: %s", base.Name, base.ID), nil
 
 	case "update":
+		// 用指针区分「未传」与「传了零值」：description 传空串表示清空，
+		// chunk_overlap 传 0 表示取消重叠。用值类型判断 > 0 会让这两个操作
+		// 永远无法表达。
 		patch := knowledge.BasePatch{}
-		if input.Name != "" {
-			v := input.Name
-			patch.Name = &v
+		if input.Name != nil {
+			patch.Name = input.Name
 		}
-		if input.Description != "" {
-			v := input.Description
-			patch.Description = &v
+		if input.Description != nil {
+			patch.Description = input.Description
 		}
-		if input.TopK > 0 {
-			v := input.TopK
-			patch.TopK = &v
+		if input.TopK != nil {
+			patch.TopK = input.TopK
 		}
-		if input.ChunkSize > 0 {
-			v := input.ChunkSize
-			patch.ChunkSize = &v
+		if input.ChunkSize != nil {
+			patch.ChunkSize = input.ChunkSize
 		}
-		if input.ChunkOverlap > 0 {
-			v := input.ChunkOverlap
-			patch.ChunkOverlap = &v
+		if input.ChunkOverlap != nil {
+			patch.ChunkOverlap = input.ChunkOverlap
 		}
 		base, err := t.Svc.UpdateBase(ctx, input.BaseID, patch)
 		if err != nil {

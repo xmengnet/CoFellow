@@ -527,8 +527,13 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 	card := ui.Row(c).FillWidth().MinHeight(44).Padding(6, 12).Radius(tk.BorderRadius).
 		Background(tk.BgElevated).Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Gap(10).ClipX()
+	if card.Hovered() {
+		// 悬停反馈放在整张卡片上：模型 ID 是卡片里最大的可点区域，
+		// 只给它单独加底色会在卡片内部留下一条突兀的浅色条。
+		card.Background(tk.FillTertiary)
+	}
 	if selected {
-		card.Border(1, tk.Border)
+		card.Border(1, theme.Mix(tk.Border, tk.Primary, 0.45))
 	}
 
 	card.Children(func() {
@@ -537,9 +542,12 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 		})
 
 		// 模型 ID 是选择入口：整段可点，选中时前置勾选。
-		cell := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
-			Variant: action.Text, Size: theme.Small,
-		}).Grow(1).Basis(0).MinWidth(0).Justify(ui.Start).Label("选择模型 " + model.ID)
+		// 不用 action.Text 按钮：它的 hover 底色只覆盖 ID 这一段，
+		// 在整行卡片里看起来像一条内嵌的浅色条；悬停反馈交给整张卡片。
+		cell := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).
+			Padding(0, 4).Radius(tk.BorderRadiusSM).
+			AlignItems(ui.Center).Justify(ui.Start).Gap(6).
+			Cursor(ui.CursorPointer).Label("选择模型 " + model.ID)
 		cell.Children(func() {
 			if selected {
 				display.Icon(c, lucide.Check(), display.IconProps{Size: 13}).TextColor(tk.Primary)
@@ -553,7 +561,7 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 		}
 
 		if app.settingsModelBadgesVisible(c) {
-			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
+			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
 				for _, badge := range modelBadges(model) {
 					modelBadge(c, tk, badge)
 				}
@@ -632,59 +640,145 @@ func modelMetaName(m config.ModelSpec) string {
 	return modelLabel(m.ID)
 }
 
-// modelBadges 元标签：上下文 / 输出 / 视觉 / 思考 / 无工具。
-// modelBadges 卡片上的元标签。
+// modelBadgeSpec 是模型卡上的一个能力图标：图标 + 悬停提示 + 分类。
+//
+// 用图标而不是文字标签：一行模型卡要同时表达上下文、输出、视觉、思考、
+// 工具、来源等多项能力，文字标签会把模型 ID 挤成省略号（900px 窗口实测）。
+// 完整说明放进 tooltip，鼠标悬停即可看到。
+type modelBadgeSpec struct {
+	Icon  *ui.SVG
+	Label string
+	Kind  modelBadgeKind
+}
+
+// modelBadgeKind 是能力分类，只用于选色。
+type modelBadgeKind int
+
+const (
+	modelBadgeNeutral modelBadgeKind = iota
+	modelBadgeVision
+	modelBadgeImage
+	modelBadgeReasoning
+	modelBadgeTools
+)
+
+// modelBadgeColor 取能力分类色。
+//
+// 用主题色板（Green/Blue/Purple/Orange）而不是写死 RGB：这些 token 会随
+// 亮/暗主题与用户配色一起变，写死色在浅色主题下会偏暗、在暗色下会刺眼。
+// 分类语义与 Cherry Studio / LobeHub 的模型列表一致：
+// 绿=视觉、蓝=出图、紫=思考、橙=工具。
+func modelBadgeColor(tk *theme.Tokens, kind modelBadgeKind) ui.Color {
+	switch kind {
+	case modelBadgeVision:
+		return tk.Green
+	case modelBadgeImage:
+		return tk.Blue
+	case modelBadgeReasoning:
+		return tk.Purple
+	case modelBadgeTools:
+		return tk.Orange
+	}
+	return tk.TextTertiary
+}
+
+// modelBadges 把模型能力映射成图标徽标。
 //
 // 思考相关标签按能力形态区分：toggle 是「思考开关」，always 是「始终思考」，
 // 只有真正可调档的才是「思考档位」。三者混用一个「思考」标签会让用户
 // 点开编辑后扑空（找不到并不存在的强度选项）。
-// 来源标签（models.dev / 型号规则 / 供应商声明）单独加，用于判断这组能力值
-// 该不该信——它也是排障时的第一手信息。
-func modelBadges(m config.ModelSpec) []string {
-	var out []string
+// 来源（models.dev / 型号规则 / 供应商声明）并入思考提示，用于判断这组能力值
+// 该不该信——它也是排障时的第一手信息，但不值得单独占一个图标。
+func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 	if m.IsEmbedding() {
 		// 嵌入模型不是「缺能力」的对话模型：先给出用途标签，再跳过对话能力标签，
 		// 否则会显示成「无工具 + 上下文 0」，看起来像坏掉的条目。
-		return []string{"嵌入模型"}
+		return []modelBadgeSpec{{
+			Icon:  lucide.Database(),
+			Label: "嵌入模型（供知识库向量化）",
+		}}
 	}
-	if m.ContextWindow > 0 {
-		out = append(out, "上下文 "+formatTokenCount(m.ContextWindow))
-	}
-	if m.MaxOutputTokens > 0 {
-		out = append(out, "输出 "+formatTokenCount(m.MaxOutputTokens))
+
+	var out []modelBadgeSpec
+	// 上下文与输出合并成一个「容量」图标：两者都是数字，分开会占两个图标位，
+	// 而用户扫列表时通常只关心「够不够大」。
+	if m.ContextWindow > 0 || m.MaxOutputTokens > 0 {
+		parts := make([]string, 0, 2)
+		if m.ContextWindow > 0 {
+			parts = append(parts, "上下文 "+formatTokenCount(m.ContextWindow))
+		}
+		if m.MaxOutputTokens > 0 {
+			parts = append(parts, "输出 "+formatTokenCount(m.MaxOutputTokens))
+		}
+		out = append(out, modelBadgeSpec{Icon: lucide.Gauge(), Label: strings.Join(parts, " · ")})
 	}
 	if m.SupportsVision {
-		out = append(out, "视觉")
+		out = append(out, modelBadgeSpec{
+			Icon: lucide.Eye(), Label: "支持视觉输入", Kind: modelBadgeVision,
+		})
 	}
 	if m.SupportsImageOutput {
-		out = append(out, "图片生成")
+		out = append(out, modelBadgeSpec{
+			Icon: lucide.Image(), Label: "回复中可生成图片", Kind: modelBadgeImage,
+		})
 	}
 	if m.ImageGeneration {
-		out = append(out, "纯图片模型")
+		out = append(out, modelBadgeSpec{
+			Icon: lucide.ImagePlus(), Label: "纯图片模型（独立图片端点）", Kind: modelBadgeImage,
+		})
 	}
-	switch config.EffectiveReasoningMode(m) {
-	case config.ModelReasoningModeToggle:
-		out = append(out, "思考开关")
-	case config.ModelReasoningModeAlways:
-		out = append(out, "始终思考")
-	case config.ModelReasoningModeBudget, config.ModelReasoningModeLevels:
-		out = append(out, "思考档位")
+	if spec, ok := reasoningBadge(m); ok {
+		out = append(out, spec)
 	}
-	if !m.SupportsTools {
-		out = append(out, "无工具")
-	}
-	if label := reasoningSourceLabel(m.ReasoningSource); label != "" {
-		out = append(out, label)
+	if m.SupportsTools {
+		out = append(out, modelBadgeSpec{
+			Icon: lucide.Wrench(), Label: "支持工具调用", Kind: modelBadgeTools,
+		})
+	} else {
+		out = append(out, modelBadgeSpec{
+			Icon: lucide.WrenchOff(), Label: "不支持工具调用",
+		})
 	}
 	return out
 }
 
-// modelBadge 卡片上的小号元标签：11px、2px 圆角、FillTertiary 底。
-func modelBadge(c *ui.Context, tk *theme.Tokens, label string) {
-	ui.Row(c).Shrink(0).Height(18).Padding(0, 6).Radius(tk.BorderRadiusXS).
-		Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
-		display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+// reasoningBadge 把思考能力与来源合成一个图标：来源是「这组档位可不可信」的
+// 注解，单独放一个徽标只会增加噪音。
+func reasoningBadge(m config.ModelSpec) (modelBadgeSpec, bool) {
+	suffix := ""
+	if label := reasoningSourceLabel(m.ReasoningSource); label != "" {
+		suffix = "（来源：" + label + "）"
+	}
+	switch config.EffectiveReasoningMode(m) {
+	case config.ModelReasoningModeToggle:
+		return modelBadgeSpec{Icon: lucide.Brain(), Label: "思考开关" + suffix, Kind: modelBadgeReasoning}, true
+	case config.ModelReasoningModeAlways:
+		return modelBadgeSpec{Icon: lucide.Brain(), Label: "始终思考" + suffix, Kind: modelBadgeReasoning}, true
+	case config.ModelReasoningModeBudget, config.ModelReasoningModeLevels:
+		label := "思考档位"
+		if len(m.ReasoningLevels) > 0 {
+			label += "：" + strings.Join(m.ReasoningLevels, " / ")
+		}
+		return modelBadgeSpec{Icon: lucide.Brain(), Label: label + suffix, Kind: modelBadgeReasoning}, true
+	}
+	return modelBadgeSpec{}, false
+}
+
+// modelBadge 卡片上的能力图标：14px 图标 + 悬停提示。
+// 图标本身不占文字宽度，模型 ID 因此能拿到更多空间；完整说明放在 tooltip 里。
+// Label 给图标一个无障碍名（图标本身没有文字，读屏与测试都靠它识别能力）。
+func modelBadge(c *ui.Context, tk *theme.Tokens, spec modelBadgeSpec) {
+	el := ui.Row(c).Shrink(0).Size(20, 20).Radius(tk.BorderRadiusXS).
+		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorHelp).
+		Label(spec.Label)
+	if el.Hovered() {
+		el.Background(tk.FillTertiary)
+	}
+	el.Children(func() {
+		display.Icon(c, spec.Icon, display.IconProps{Size: 14}).
+			TextColor(modelBadgeColor(tk, spec.Kind))
 	})
+	overlay.Tooltip(c, el, spec.Label, overlay.TooltipProps{Placement: overlay.Top})
 }
 
 // settingsAddProviderPanel 右栏的「添加供应商」二级视图：返回条 + 两列卡片栅格。
@@ -1277,9 +1371,9 @@ func (app *ChatApp) modelDetailWidth(c *ui.Context) float32 {
 	return panelWidth - settingsRailWidth - 1 - app.settingsProviderRailWidthSpan(c) - 40
 }
 
-// settingsModelBadgesVisible 模型卡片是否显示元标签。
-// 详情区低于 430 时只保留开关、ID 与操作按钮：ID 是用户真正要点的那一段，
-// 不能被元标签挤成省略号。
+// settingsModelBadgesVisible 模型卡片是否显示能力图标。
+// 详情区低于 340 时只保留开关、ID 与操作按钮：图标虽然窄，但模型 ID
+// 仍需要足够宽度才不会被截成省略号。
 func (app *ChatApp) settingsModelBadgesVisible(c *ui.Context) bool {
-	return app.modelDetailWidth(c) >= 430
+	return app.modelDetailWidth(c) >= 340
 }
