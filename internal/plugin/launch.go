@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // PluginHostCommand 是原版 ZCode 注入的插件宿主隐藏子命令。

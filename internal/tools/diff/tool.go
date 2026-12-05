@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"liyp.cc/cofellow/internal/tools"
 	"os"
-	"zcode-go/internal/tools"
 )
 
 // DiffTool 计算并展示文件差异

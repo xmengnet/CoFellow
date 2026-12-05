@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/hooks"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // ExecutionResult 单个工具执行结算结果

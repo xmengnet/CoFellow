@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSidebarProjectTasksCollapseToFive 验证项目节点下的任务列表默认只显示 5 条，

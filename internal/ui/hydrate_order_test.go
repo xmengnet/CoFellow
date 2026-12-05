@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestHydrateMessages_ProviderToolBeforeText 历史重建必须按真实顺序摆片段：

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 助手会话里创建项目任务：必须解析成 project scope，并使用目标项目的

@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"strings"
 
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 func (s *Server) handleBuddies(w http.ResponseWriter, r *http.Request) {

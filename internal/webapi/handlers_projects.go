@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/project"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // handleProjects 处理项目列表与新建项目

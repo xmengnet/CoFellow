@@ -13,8 +13,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // KnowledgeSettingsUIState 是「设置 → 知识库」分区的瞬时 UI 状态。

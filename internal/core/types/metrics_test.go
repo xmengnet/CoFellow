@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func TestFormatDuration(t *testing.T) {

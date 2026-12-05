@@ -13,8 +13,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 插件图标缓存：目录里给的是 CDN 的 png 地址，而 mygo 的 ui.Image 只吃本地 Bitmap/SVG，

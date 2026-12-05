@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 var httpLog = logging.New("webapi")

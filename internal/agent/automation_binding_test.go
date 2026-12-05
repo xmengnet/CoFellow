@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"zcode-go/internal/automation"
+	"liyp.cc/cofellow/internal/automation"
 )
 
 // 结果回投的归属规则（automation-parity-spec §4.5）：

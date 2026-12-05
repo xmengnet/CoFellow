@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件是「助手消息有序 parts」的唯一真相来源。
@@ -89,6 +89,13 @@ type ToolDisplayItem struct {
 	// 卡片据此渲染缩略图行；不参与模型请求。
 	Artifacts []types.ToolArtifact
 	Expanded  bool // 是否展开详细输出
+	// CommandOpen 是终端卡片内「命令回显区」的独立展开态。
+	//
+	// 与 Expanded 分开：heredoc 式的长命令（cat > f <<'EOF' 后跟整段脚本）
+	// 会把命令回显撑满整屏，而用户往往只想看命令头几行。对齐原版 ZCode
+	// ExecuteCommand：折叠时 3 行、展开后最多 10 行并在区内滚动。
+	// 与 Expanded 一样只是展示态，不持久化、不进模型请求。
+	CommandOpen bool
 	// Subagent 是 Agent 工具卡专用的运行时进度（状态/步数/最近工具/活动片段）。
 	// 它是派生状态，由子代理事件写入，不进入会话历史；
 	// 历史回填时为空，卡片按工具自身 State 展示。

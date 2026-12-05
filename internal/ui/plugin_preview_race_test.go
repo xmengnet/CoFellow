@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 本文件回归「后台预览回填与界面渲染的数据竞争」。

@@ -7,10 +7,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件锁定「过程折叠」的渲染行为（docs/ui/message-stream-rendering-spec.md §3.3）。

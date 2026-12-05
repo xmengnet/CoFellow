@@ -9,14 +9,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestSessionIndependentExecutionPreferences 验证同一个项目下的会话各自独立保存与恢复模型和模式
@@ -187,6 +187,11 @@ func TestInteractionDockAboveComposer(t *testing.T) {
 	// 验证工具权限审批条也是渲染在 Dock 中。
 	// 走真实的内核请求表（AskPermission 委托 permission.RequestBroker），
 	// 展示态经 OnAsked 自动登记——与生产路径完全一致。
+	// 审批卡只展示当前显示会话的请求，因此要让 sess_test 成为当前会话。
+	app.mu.Lock()
+	app.CurrentSession = &session.Session{ID: "sess_test"}
+	app.refreshPendingPermissionLocked()
+	app.mu.Unlock()
 	app.PermissionRisk = permission.RiskClassifier(func(string, json.RawMessage) permission.Risk {
 		return permission.RiskDangerous
 	})

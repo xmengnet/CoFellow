@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // memoryFactModel 模拟记忆提炼模型：固定返回一条项目事实。

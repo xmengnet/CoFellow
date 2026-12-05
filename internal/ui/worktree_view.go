@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
-	"zcode-go/internal/worktree"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/worktree"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/choice"

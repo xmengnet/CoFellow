@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 回归：任务右键「移动到分组」必须使用真实分组（Session.GroupID），

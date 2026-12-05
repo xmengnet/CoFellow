@@ -14,7 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件实现「设置 → 项目」的管理页：

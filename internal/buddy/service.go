@@ -12,15 +12,15 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/agent"
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
-	"zcode-go/internal/skills"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/agent"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // Service 是伙伴领域服务：Profile / Home / canonical 绑定 / 生命周期 / runner 覆盖层。

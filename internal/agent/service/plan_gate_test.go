@@ -3,8 +3,8 @@ package service
 import (
 	"testing"
 
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // plan_gate_test.go 钉住远端提交的计划开关语义：

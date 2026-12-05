@@ -16,8 +16,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/model"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/model"
 )
 
 // 本文件承载「设置 → 模型设置」分区，版式见 docs/config/settings-spec.md §11。
@@ -475,23 +475,92 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 		}
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			// 嵌入模型单独成组：它们不是对话模型的「另一种」，混排会让用户
-			// 在聊天菜单里找不到某个模型时无从判断是被折叠还是被删了。
+			// 按用途分成三类。嵌入与语音模型不是对话模型的「另一种」：
+			// 混排会让用户在聊天菜单里找不到某个模型时无从判断是被折叠还是被删了。
 			chatModels := make([]config.ModelSpec, 0, len(p.Models))
 			embeddingModels := make([]config.ModelSpec, 0, len(p.Models))
+			transcriptionModels := make([]config.ModelSpec, 0, len(p.Models))
 			for _, model := range p.Models {
-				if model.IsEmbedding() {
+				switch {
+				case model.IsEmbedding():
 					embeddingModels = append(embeddingModels, model)
-					continue
+				case model.IsTranscription():
+					transcriptionModels = append(transcriptionModels, model)
+				default:
+					chatModels = append(chatModels, model)
 				}
-				chatModels = append(chatModels, model)
 			}
 
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				for _, model := range chatModels {
-					app.settingsModelCard(c, tk, model)
+			// 类型筛选标签（对齐子智能体页的 action.Segmented 用法）。
+			// 数量为 0 的类型不禁用：空态本身就是信息——「这家供应商没有语音模型」
+			// 比「按钮点了没反应」有用，点进去还有手填入口的指引。
+			kinds := []struct {
+				id    string
+				label string
+			}{
+				{"", fmt.Sprintf("全部 %d", len(p.Models))},
+				{config.ModelKindChat, fmt.Sprintf("对话 %d", len(chatModels))},
+				{config.ModelKindEmbedding, fmt.Sprintf("嵌入 %d", len(embeddingModels))},
+				{config.ModelKindTranscription, fmt.Sprintf("语音 %d", len(transcriptionModels))},
+			}
+			labels := make([]string, len(kinds))
+			selected := 0
+			for i, k := range kinds {
+				labels[i] = k.label
+				if d.ModelKindFilter == k.id {
+					selected = i
 				}
-			})
+			}
+			action.Segmented(c, &selected, labels, action.SegmentedProps{Size: theme.Small})
+			if selected >= 0 && selected < len(kinds) {
+				d.ModelKindFilter = kinds[selected].id
+			}
+			filter := d.ModelKindFilter
+
+			renderGroup := func(models []config.ModelSpec) {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					for _, model := range models {
+						app.settingsModelCard(c, tk, model)
+					}
+				})
+			}
+			renderEmptyKind := func(text string) {
+				ui.Row(c).FillWidth().Padding(12, 14).Radius(tk.BorderRadius).Gap(8).
+					Border(1, tk.BorderSecondary).AlignItems(ui.Center).Children(func() {
+					display.Icon(c, lucide.Info(), display.IconProps{Size: 14}).TextColor(tk.TextTertiary)
+					display.Text(c, text, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontSmall, Rows: 3,
+					})
+				})
+			}
+
+			// 单类型视图：只列该类，空时给出下一步怎么做。
+			switch filter {
+			case config.ModelKindChat:
+				renderGroup(chatModels)
+				if len(chatModels) == 0 {
+					renderEmptyKind("这家供应商没有对话模型。")
+				}
+				return
+			case config.ModelKindEmbedding:
+				renderGroup(embeddingModels)
+				if len(embeddingModels) == 0 {
+					renderEmptyKind("这家供应商没有嵌入模型。到「设置 → 知识库」可以选择或手填嵌入模型。")
+				}
+				return
+			case config.ModelKindTranscription:
+				renderGroup(transcriptionModels)
+				if len(transcriptionModels) == 0 {
+					// 这句话就是用户最容易卡住的地方：网关的 /models 常常
+					// 不列语音模型，手填才是唯一路径。
+					renderEmptyKind("这家供应商没有语音模型。多数网关的 /models 不返回语音模型；" +
+						"到「设置 → 语音」可以直接手填模型名（例如 mistral/voxtral-mini-latest）。")
+				}
+				return
+			}
+
+			// 全部视图：保持原有的分组堆叠。
+			renderGroup(chatModels)
 
 			if len(embeddingModels) > 0 {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -504,6 +573,22 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 				})
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					for _, model := range embeddingModels {
+						app.settingsModelCard(c, tk, model)
+					}
+				})
+			}
+
+			if len(transcriptionModels) > 0 {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Text(c, fmt.Sprintf("语音识别模型（%d）", len(transcriptionModels)), display.TextProps{
+						FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
+					})
+					display.Text(c, "不出现在聊天模型菜单，供输入框语音转文字使用", display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary,
+					})
+				})
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					for _, model := range transcriptionModels {
 						app.settingsModelCard(c, tk, model)
 					}
 				})
@@ -569,9 +654,9 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 			})
 		}
 
-		// 嵌入模型没有对话接口，连接测试只会得到误导性的失败；
-		// 它的真实可用性由知识库弹窗的「保存并验证」用 /v1/embeddings 校验。
-		if !model.IsEmbedding() {
+		// 嵌入/语音模型没有对话接口，连接测试只会得到误导性的失败；
+		// 它们的真实可用性分别由知识库与语音设置页的「测试并保存」校验。
+		if model.IsChatModel() {
 			app.settingsModelTestButton(c, tk, provider.ID, model.ID)
 		}
 
@@ -697,6 +782,14 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 		return []modelBadgeSpec{{
 			Icon:  lucide.Database(),
 			Label: "嵌入模型（供知识库向量化）",
+		}}
+	}
+	if m.IsTranscription() {
+		// 语音模型同理：它不是「无工具无上下文」的坏条目，
+		// 而是只服务于输入框录音转文字的专用模型。
+		return []modelBadgeSpec{{
+			Icon:  lucide.Mic(),
+			Label: "语音识别模型（供输入框语音转文字）",
 		}}
 	}
 
@@ -1306,14 +1399,26 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				{"纯图片模型（独立图片端点）", &d.ImageGeneration},
 				{"支持工具调用", &d.Tools},
 				{"嵌入模型（仅用于知识库，不在聊天菜单显示）", &d.Embedding},
+				{"语音识别模型（仅用于录音转文字，不在聊天菜单显示）", &d.Transcription},
 			}
 			for i, row := range rows {
 				if i > 0 {
 					settingsDivider(c, tk)
 				}
+				// 用途互斥：Kind 只能是三者之一，同时勾上会在保存时静默丢掉一个。
+				// 这里勾一个就清另一个，用户看到的勾选状态与将要落盘的 kind 一致。
+				before := *row.value
 				ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).Children(func() {
 					app.settingsCheckbox(c, row.label, row.value)
 				})
+				if *row.value && !before {
+					switch row.value {
+					case &d.Embedding:
+						d.Transcription = false
+					case &d.Transcription:
+						d.Embedding = false
+					}
+				}
 			}
 			settingsDivider(c, tk)
 			ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).Children(func() {

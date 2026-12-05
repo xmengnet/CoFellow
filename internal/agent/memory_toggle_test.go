@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestRuntimeMemoryToggleGatesRecallAndExtraction 验证记忆开关不是 UI 假开关：

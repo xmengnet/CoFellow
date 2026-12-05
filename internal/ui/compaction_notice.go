@@ -1,6 +1,6 @@
 package ui
 
-import "zcode-go/internal/core/types"
+import "liyp.cc/cofellow/internal/core/types"
 
 // AppendCompactionNoticeFor 在对话流里插入一条「上下文已压缩」分隔提示。
 //
@@ -20,8 +20,15 @@ func (app *ChatApp) AppendCompactionNoticeFor(sessionID string, p types.ContextC
 		app.mu.Lock()
 		defer app.mu.Unlock()
 
-		// 事件属于其它会话：先存起来，等切回时由 drainPendingCompactionNotices 补显示。
-		if app.CurrentSession != nil && sessionID != "" && app.CurrentSession.ID != sessionID {
+		// 事件属于其它会话（包括「新任务」草稿态）：先存起来，等切回时由
+		// drainPendingCompactionNotices 补显示。
+		//
+		// 草稿态 CurrentSession 为 nil，不能当作「就是当前会话」：
+		// 后台会话压缩时用户正停在新任务页，提示会插进一片空白的新对话。
+		if sessionID != "" && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID) {
+			if app.pendingCompactionNotices == nil {
+				app.pendingCompactionNotices = make(map[string][]string)
+			}
 			app.pendingCompactionNotices[sessionID] = append(app.pendingCompactionNotices[sessionID], text)
 			return
 		}

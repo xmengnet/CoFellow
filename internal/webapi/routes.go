@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"zcode-go/internal/webstatic"
+	"liyp.cc/cofellow/internal/webstatic"
 )
 
 // registerRoutes 注册所有的 REST API、SSE 通道以及前端静态产物托管

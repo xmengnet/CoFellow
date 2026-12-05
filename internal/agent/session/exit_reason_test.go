@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/model"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/model"
 )
 
 // 本文件锁定「退出原因落盘」：

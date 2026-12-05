@@ -3,12 +3,12 @@ package subagent
 import (
 	"encoding/json"
 	"fmt"
+	"liyp.cc/cofellow/internal/config"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"zcode-go/internal/config"
 )
 
 // StateFile 存储子智能体的停用名单与内置模型覆盖

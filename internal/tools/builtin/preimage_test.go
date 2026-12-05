@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 type recordingSink struct {

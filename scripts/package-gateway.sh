@@ -43,7 +43,7 @@ echo "▸ 编译…"
 CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
     go build \
     -trimpath \
-    -ldflags "-s -w -X 'zcode-go/internal/buildinfo.Version=$VERSION' -X 'zcode-go/internal/buildinfo.GatewayURL=$GATEWAY_URL'" \
+    -ldflags "-s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$VERSION' -X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=$GATEWAY_URL'" \
     -o "$DIST/cofellow-gateway" \
     ./cmd/gateway
 

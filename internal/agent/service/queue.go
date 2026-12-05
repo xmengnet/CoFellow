@@ -10,8 +10,8 @@ import (
 	"context"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // QueuedSubmission 是队列项的内核快照（只读）。

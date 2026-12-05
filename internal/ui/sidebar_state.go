@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // uiStateMu 串行化侧栏偏好写盘。

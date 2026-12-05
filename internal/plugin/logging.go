@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strings"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // pluginLog 记录插件安装、市场拉取与投影诊断。

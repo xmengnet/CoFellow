@@ -9,7 +9,7 @@ package notify
 import (
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // notificationIDPrefix 是所有通知 ID 的前缀。

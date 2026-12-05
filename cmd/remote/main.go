@@ -38,11 +38,11 @@ import (
 	"syscall"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/remote"
-	"zcode-go/internal/remotehost"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/remote"
+	"liyp.cc/cofellow/internal/remotehost"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 func main() {

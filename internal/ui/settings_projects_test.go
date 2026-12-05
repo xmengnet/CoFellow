@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // newProjectManagementApp 构造带临时数据目录与会话库的项目管理测试环境。

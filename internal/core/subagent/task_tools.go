@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
 	"strings"
 	"time"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
 )
 
 // taskOutputTailBytes 是 TaskOutput 读取后台 bash 输出文件的尾部上限。

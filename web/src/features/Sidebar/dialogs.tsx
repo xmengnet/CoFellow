@@ -70,7 +70,7 @@ export function ProjectFormDialog({
         <input
           autoFocus
           className="ui-input"
-          placeholder="例如 zcode-go"
+          placeholder="例如 cofellow"
           value={name}
           onChange={(event) => setName(event.target.value)}
         />

@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestApplyThemeHonorsMode 验证外观主题设置真的作用到渲染帧：

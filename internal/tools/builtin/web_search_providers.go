@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 直连搜索服务官方端点。Endpoint 字段可覆盖这些默认值，便于代理与自建网关。

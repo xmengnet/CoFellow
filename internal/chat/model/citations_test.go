@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestApplyCitations_InsertsNumberedLinks 基本插入：按首次出现顺序编号，

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // sessionRetriever 是支持排除集合的测试检索器：按文件名顺序返回尚未召回的条目。

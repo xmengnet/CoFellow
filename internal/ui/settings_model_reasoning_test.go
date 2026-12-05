@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件回归模型弹窗的「档位手动编辑」语义。

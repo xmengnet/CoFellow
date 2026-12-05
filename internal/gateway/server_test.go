@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // startGateway 起一个真实监听的网关，返回其 HTTP 基址与 Server。

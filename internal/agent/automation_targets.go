@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/project"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // NewProjectTargetResolvers 把项目存储适配成 CronCreate 需要的目标解析器。

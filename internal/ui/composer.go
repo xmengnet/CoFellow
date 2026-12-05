@@ -14,8 +14,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
 )
 
 // composer 视觉常量：完整规则见 docs/ui-reference/12-go-composer-layout-spec.md。
@@ -248,7 +248,10 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			// 右侧 2: 当前模型与思考档位胶囊
 			app.renderModelSelector(c)
 
-			// 右侧 3: 原生圆形发送 / 停止按钮
+			// 右侧 3: 语音输入（仅配置了语音模型时出现）
+			app.renderComposerVoiceButton(c)
+
+			// 右侧 4: 原生圆形发送 / 停止按钮
 			app.renderSendOrStopButton(c)
 		})
 

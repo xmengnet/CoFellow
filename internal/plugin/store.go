@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 const (

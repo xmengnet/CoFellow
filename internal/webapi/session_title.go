@@ -7,8 +7,8 @@ package webapi
 // 生成实现与桌面共用 internal/sessiontitle，写回同样走 UpdateGeneratedTitle 的 CAS。
 
 import (
-	"zcode-go/internal/session"
-	"zcode-go/internal/sessiontitle"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/sessiontitle"
 )
 
 // titleGenerator 是测试注入入口；生产走 sessiontitle.Generate。

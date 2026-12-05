@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件实现「用户自定义请求覆盖」的合并语义。放在 model 包而不是 config 包：

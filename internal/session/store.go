@@ -1,6 +1,6 @@
 package session
 
-import "zcode-go/internal/core/types"
+import "liyp.cc/cofellow/internal/core/types"
 
 // Store 定义统一的会话持久化与查询接口。
 // 无论是单文件 JSON 实现（带内存索引）还是基于纯 Go SQLite 的关系型实现，均严格遵守该契约。

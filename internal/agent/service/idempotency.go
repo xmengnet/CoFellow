@@ -11,7 +11,7 @@ package service
 // 相关实现见 internal/session/idempotency.go。
 
 import (
-	sessionstore "zcode-go/internal/session"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // IdempotencyStore 持久化「平台消息 → 提交」映射。

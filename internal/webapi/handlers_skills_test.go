@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestWebServer_SkillEnableToggle 覆盖 Web 端技能启停：

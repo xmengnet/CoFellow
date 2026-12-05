@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestShortcutsSettingsRenders 验证快捷键分区真正渲染出各组设置项，而不是显示 planned 占位

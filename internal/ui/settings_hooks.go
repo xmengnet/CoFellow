@@ -18,7 +18,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/nav"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/hooks"
 )
 
 type hookEventMeta struct {

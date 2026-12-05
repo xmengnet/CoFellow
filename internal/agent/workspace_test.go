@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // TestRuntimeSetWorkspaceRebindsToolsAndMemory 验证切换工作区后：

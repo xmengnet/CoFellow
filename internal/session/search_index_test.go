@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 索引只收录用户/助手正文：推理块、工具消息都不进搜索。

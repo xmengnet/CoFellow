@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/composer"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/composer"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 移动端没有桌面 UI 的发送侧展开，因此 webapi 在提交前完成同样的语义：

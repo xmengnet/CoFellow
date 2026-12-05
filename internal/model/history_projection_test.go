@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func testHistoryMessage(role types.RoleType, text string) types.ModelMessage {

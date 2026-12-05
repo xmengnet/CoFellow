@@ -33,7 +33,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // 常量取自 paseo 的 relay-transport（在产线验证过的量级）。

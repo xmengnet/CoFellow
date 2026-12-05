@@ -3,7 +3,7 @@ package bash
 import (
 	"testing"
 
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 本文件锁定「按 shell 方言分级」的行为。

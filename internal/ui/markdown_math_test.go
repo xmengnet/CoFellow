@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件锁定标定公式接线（docs/ui/math-rendering-spec.md §6 P0 验收）：

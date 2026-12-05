@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/agent"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/agent"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // isolateAppHome 把 ~/.cofellow 重定向到临时目录。

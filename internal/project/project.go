@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/sqliteutil"
 	_ "modernc.org/sqlite"
-	"zcode-go/internal/config"
-	"zcode-go/internal/sqliteutil"
 )
 
 // ProjectExecution 项目级执行偏好快照 (模型、档位与权限)

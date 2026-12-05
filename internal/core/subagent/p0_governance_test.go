@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // 本文件回归 P0 治理缺口：

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // SystemPromptSections 是系统提示词的完整装配输入。

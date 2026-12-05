@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func testMeta(name string, readOnly bool) tools.ToolMetadata {

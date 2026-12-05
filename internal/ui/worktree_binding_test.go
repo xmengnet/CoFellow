@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // configAppHomeForLayoutTest 返回当前 AppHome（withTempHome 已把它钉到临时目录）。

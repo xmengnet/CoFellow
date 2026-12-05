@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestCountUserTurnsSkipsSyntheticAndInterrupt 锁定轮次计数口径：

@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestHydrateMessages_PureNoAppState 锁定抽取后的纯函数行为：

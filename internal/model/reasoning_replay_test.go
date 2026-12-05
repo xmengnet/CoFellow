@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestOpenAIRequestDoesNotReplayOfficialReasoning 钉住协议边界：

@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestFillMissingModelMeta 验证重新获取模型列表时只补空字段，不覆盖用户手改的值。

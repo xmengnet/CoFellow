@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 会话级授权必须按会话隔离（kernel-ui-decoupling-spec.md §4.1）。

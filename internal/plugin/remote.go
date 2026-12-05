@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // 公开市场源：没有本地 ZCode 安装时，从这两个地址拉取目录即可获得完整插件市场。

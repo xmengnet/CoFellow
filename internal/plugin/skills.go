@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 本文件把「插件技能注册」从 Projector 中抽出来，供两条路径复用：

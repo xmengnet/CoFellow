@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestArchiveInlineConfirmDismissOnClickOutside 验证点击外部区域时，行内「确认」按钮自动取消

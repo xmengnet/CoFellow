@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // toolCacheFile 是插件 MCP 工具元数据缓存，用于懒启动时无需进程就能提供 schema。

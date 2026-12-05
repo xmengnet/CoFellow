@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 来源说明只在模型可见投影上前置，落盘正文必须保持干净

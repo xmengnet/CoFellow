@@ -20,8 +20,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 商店列表几何：内容列上限、卡片内边距与图标尺寸，对齐原版视觉比例。

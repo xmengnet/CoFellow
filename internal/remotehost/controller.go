@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/buildinfo"
-	"zcode-go/internal/remote"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/buildinfo"
+	"liyp.cc/cofellow/internal/remote"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 // Controller 协调 remote.State 与 Manager。

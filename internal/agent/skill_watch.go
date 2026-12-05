@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 技能目录监听：把「新建/修改 SKILL.md」从手动刷新变成自动生效。

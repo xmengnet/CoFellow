@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 const (

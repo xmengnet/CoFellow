@@ -12,10 +12,10 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // OpenAI Responses API 客户端（gpt-5 系列的原生协议）。

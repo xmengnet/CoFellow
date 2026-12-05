@@ -27,7 +27,7 @@ package loop
 import (
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // MemoryRecallSessionCharLimit 是单会话召回正文的累积上限。

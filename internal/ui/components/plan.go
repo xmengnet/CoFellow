@@ -10,7 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/plan"
 )
 
 // PlanCard 计划模式状态与审批卡片组件 (支持折叠与下方列表审批驳回)

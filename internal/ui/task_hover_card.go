@@ -8,7 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // taskHoverCardWidth 悬停卡片宽度：对齐原版 TaskRowIdentityHoverCard 的 w-80。

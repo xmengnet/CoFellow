@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // waitForTurnIdle 等待后台轮次结束。无头测试的 Dispatcher 是直接执行，

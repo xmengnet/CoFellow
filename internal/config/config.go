@@ -987,6 +987,9 @@ type AppConfig struct {
 	WebFetch WebFetchConfig `json:"webFetch,omitempty"`
 	// Knowledge 知识库的嵌入模型配置。缺省表示纯 BM25（默认行为）。
 	Knowledge KnowledgeConfig `json:"knowledge,omitempty"`
+	// Voice 语音输入（语音转文字）的模型选择。缺省表示不启用，
+	// 输入框不显示麦克风按钮。
+	Voice VoiceConfig `json:"voice,omitempty"`
 }
 
 // KnowledgeConfig 知识库嵌入模型配置。
@@ -1076,6 +1079,86 @@ func (c *AppConfig) ResolveKnowledgeRerank() (baseURL, apiKey, model, path strin
 		}
 	}
 	return baseURL, apiKey, model, strings.TrimSpace(k.RerankPath), true
+}
+
+// VoiceConfig 是语音输入的模型选择（OpenAI 兼容 /audio/transcriptions）。
+//
+// 形态与 KnowledgeConfig 的嵌入模型一致：复用已登记供应商的连接信息，
+// 只额外记录用户选中的语音模型与语言。Model 为空表示未启用语音输入，
+// 输入框不显示麦克风按钮（与 Cherry Studio 的 recognition.model_id 同语义）。
+//
+// 为什么不把 TTS 的字段也放进来：语音识别与语音合成是两个独立的模型选择，
+// 合成需要 voice/speed 等另一组参数；等真正落地时再加 VoiceOutputConfig，
+// 避免现在塞一个用不上的空结构。
+type VoiceConfig struct {
+	// ProviderID 供应商 ID（用于展示名称与复用 BaseURL/APIKey）。
+	ProviderID string `json:"providerId,omitempty"`
+	// BaseURL / APIKey 允许指向一个没有登记为供应商的转写端点。
+	// 两者留空时按 ProviderID 取。
+	BaseURL string `json:"baseUrl,omitempty"`
+	APIKey  string `json:"apiKey,omitempty"`
+	// Model 转写模型名，例如 whisper-1 / FunAudioLLM/SenseVoiceSmall。
+	// 空表示不启用语音输入。
+	Model string `json:"model,omitempty"`
+	// Language 是 ISO-639-1 语言提示，例如 zh / en；空表示自动识别。
+	//
+	// 显式指定能明显减少短句被识别成其他语言的概率，尤其是中英混说。
+	Language string `json:"language,omitempty"`
+	// Prompt 是可选的上文提示，用于喂给模型专有名词与标点风格；
+	// 空表示不传。
+	Prompt string `json:"prompt,omitempty"`
+	// InputDeviceID 是录音使用的麦克风设备 ID（由语音库枚举得到）。
+	// 空表示跟随系统默认设备——系统默认变化时录音会自动跟过去，
+	// 这也是大多数用户需要的形态（插上耳机就用耳机麦克风）。
+	InputDeviceID string `json:"inputDeviceId,omitempty"`
+}
+
+// Enabled 报告是否配置了语音模型：只有模型名决定是否启用。
+func (v VoiceConfig) Enabled() bool {
+	return strings.TrimSpace(v.Model) != ""
+}
+
+// ResolveVoice 把语音配置解析成可直接建客户端的连接参数。
+//
+// 解析顺序与 ResolveKnowledgeEmbedding 一致：先用自己的 BaseURL/APIKey，
+// 缺哪项再从 ProviderID 对应的供应商补齐。
+// 返回 ok=false 表示未选择语音模型，调用方据此隐藏录音入口。
+func (c *AppConfig) ResolveVoice() (baseURL, apiKey, model string, ok bool) {
+	if c == nil {
+		return "", "", "", false
+	}
+	v := c.Voice
+	model = strings.TrimSpace(v.Model)
+	if model == "" {
+		return "", "", "", false
+	}
+	baseURL = strings.TrimSpace(v.BaseURL)
+	apiKey = strings.TrimSpace(v.APIKey)
+	if strings.TrimSpace(v.ProviderID) != "" {
+		if p, found := c.FindProvider(v.ProviderID); found {
+			if baseURL == "" {
+				baseURL = p.BaseURL
+			}
+			if apiKey == "" {
+				apiKey = p.APIKey
+			}
+		}
+	}
+	return baseURL, apiKey, model, true
+}
+
+// DefaultVoiceLanguage 返回默认的识别语言提示：跟随界面语言，
+// 简体中文环境用 zh，其余用空（自动识别）。
+//
+// 不强行默认 en：中文用户占多数，而把中文录音标成 en 会让识别结果
+// 直接变成拼音或英文翻译。
+func DefaultVoiceLanguage(uiLanguage string) string {
+	switch strings.ToLower(strings.TrimSpace(uiLanguage)) {
+	case "zh", "zh-cn", "zh-hans", "chinese":
+		return "zh"
+	default:
+		return ""
+	}
 }
 
 // MemoryEnabled 返回记忆开关状态（缺失字段按开启处理）。

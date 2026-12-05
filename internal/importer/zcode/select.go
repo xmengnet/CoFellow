@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // 本文件实现「按源项目分桶」的探测逻辑：把源库里的会话与记忆按工作区聚合，

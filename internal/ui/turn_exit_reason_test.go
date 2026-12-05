@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件锁定「退出原因水合」：重开会话后，失败/中断轮必须还原成错误卡，

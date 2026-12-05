@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // checkpoint_test.go：锁定「轮次中途落盘」的三条关键语义。

@@ -17,8 +17,8 @@ import (
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 // AutomationViewMode 是自动化主视图的页面模式（列表 / 编辑定时任务 / 编辑闲时任务）。

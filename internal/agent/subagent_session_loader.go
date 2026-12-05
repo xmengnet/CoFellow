@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // subagentSessionLoader 从持久化子会话冷恢复子智能体实例。

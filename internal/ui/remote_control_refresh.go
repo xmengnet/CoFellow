@@ -16,8 +16,8 @@ package ui
 import (
 	"time"
 
-	"zcode-go/internal/remotehost"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/remotehost"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 // remoteRefreshDue 判断是否该做「完整刷新」（按 remoteStatusRefresh 节流）。

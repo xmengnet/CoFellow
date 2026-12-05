@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件承载「一轮结束后如何落盘」（docs/kernel/p1-session-seat-steps.md S4）。

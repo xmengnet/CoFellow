@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // buildEvent 把载荷编码进 TurnEvent，与内核真实发送路径一致（Payload 是 JSON）。

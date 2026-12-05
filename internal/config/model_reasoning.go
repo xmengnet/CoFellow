@@ -3,7 +3,7 @@ package config
 import (
 	"strings"
 
-	"zcode-go/pkg/modelcatalog"
+	"liyp.cc/cofellow/pkg/modelcatalog"
 )
 
 // 本文件实现「思考能力自动补全」：把内嵌目录的结论补进 ModelSpec，

@@ -3,8 +3,8 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 带来源的用户消息不能走「改完重新生成」：替别人重写请求没有意义。

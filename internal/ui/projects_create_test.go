@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func newIsolatedChatApp(t *testing.T) (*ChatApp, *session.SessionStore, string) {

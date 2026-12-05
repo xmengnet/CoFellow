@@ -14,7 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件实现「模型调用轨迹」侧栏：参考原版 ZCode 的 Model Trajectory Viewer，

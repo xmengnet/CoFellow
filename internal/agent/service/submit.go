@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	sessionstore "zcode-go/internal/session"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // Submission 一条待执行的用户输入。

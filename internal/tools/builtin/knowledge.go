@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"zcode-go/internal/knowledge"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 const (

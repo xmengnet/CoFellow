@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // DefaultIdleGrace 是插件 MCP 子进程在引用计数归零后继续存活的时长。

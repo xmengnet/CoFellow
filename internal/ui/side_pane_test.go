@@ -6,9 +6,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 func TestSidePaneOpenAndClose(t *testing.T) {
@@ -306,7 +306,7 @@ func TestSidePaneConversationToolLinkage(t *testing.T) {
 		ToolCallID: "tc-2",
 		ToolName:   "bash",
 		State:      types.ToolStateCompleted,
-		Output:     "$ go test ./...\nPASS\nok  zcode-go  0.42s",
+		Output:     "$ go test ./...\nPASS\nok  liyp.cc/cofellow  0.42s",
 	}
 	app.openToolInSidePane(bashTool)
 

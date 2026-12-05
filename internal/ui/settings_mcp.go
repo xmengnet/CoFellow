@@ -19,8 +19,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // MCPStatusItem 是运行时 MCP 状态快照的 UI 视图。

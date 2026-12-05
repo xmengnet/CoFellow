@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件锁定「流归属」的两条语义（kernel-ui-decoupling-spec.md §3、

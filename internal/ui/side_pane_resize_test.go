@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 右侧面板拖拽调宽回归：规格见 docs/ui/ui-shell-spec.md §15。

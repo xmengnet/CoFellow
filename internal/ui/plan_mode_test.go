@@ -8,11 +8,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSelectPermissionModePersists 档位切换必须落盘、更新界面并通知宿主，
@@ -227,6 +227,9 @@ func TestInteractionDockShowsOneCardAtATime(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.Dispatcher = func(fn func()) { fn() }
 	app.PermissionRisk = func(string, json.RawMessage) permission.Risk { return permission.RiskDangerous }
+	// 审批卡只展示「当前显示会话」的请求：本用例的请求都标了 s1，
+	// 必须真的停在该会话上，否则（正确地）不会出卡。
+	app.CurrentSession = &session.Session{ID: "s1"}
 	ctrl := plan.NewController()
 	app.PlanCtrl = ctrl
 	_ = ctrl.EnterPlanMode()

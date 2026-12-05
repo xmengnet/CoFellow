@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件回归 toggle / budget 形态的下发正确性。

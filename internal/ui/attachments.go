@@ -12,8 +12,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/composer"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/composer"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 附件上限：防止把超大文件塞进请求体或会话 JSON。

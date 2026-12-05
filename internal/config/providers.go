@@ -81,8 +81,9 @@ type ModelSpec struct {
 
 // 模型用途取值。
 const (
-	ModelKindChat      = "chat"
-	ModelKindEmbedding = "embedding"
+	ModelKindChat          = "chat"
+	ModelKindEmbedding     = "embedding"
+	ModelKindTranscription = "transcription"
 )
 
 // IsEmbedding 报告该模型是否用于嵌入（知识库向量化）。
@@ -95,6 +96,23 @@ func (m ModelSpec) IsEmbedding() bool {
 		return true
 	}
 	return m.Kind == "" && LooksLikeEmbeddingModel(m.ID)
+}
+
+// IsTranscription 报告该模型是否用于语音转写（/audio/transcriptions）。
+//
+// 只有显式 kind 才算：语音模型名（whisper-1、paraformer-zh 等）与对话模型
+// 没有稳定的命名边界，按名字猜会误伤对话模型，因此不做自动归类——
+// 用户必须在模型设置里勾上「语音识别模型」。
+func (m ModelSpec) IsTranscription() bool {
+	return m.Kind == ModelKindTranscription
+}
+
+// IsChatModel 报告该模型能否作为对话/工具模型使用。
+//
+// 嵌入与语音转写都没有 chat 端点：它们只服务于各自的功能入口，
+// 不能出现在聊天模型菜单，也不能成为会话的当前模型。
+func (m ModelSpec) IsChatModel() bool {
+	return !m.IsEmbedding() && !m.IsTranscription()
 }
 
 // LooksLikeEmbeddingModel 按模型 ID 判断是否为嵌入模型。
@@ -239,7 +257,18 @@ func (p ProviderConfig) ModelByID(id string) (ModelSpec, bool) {
 func (p ProviderConfig) EnabledModels() []ModelSpec {
 	var out []ModelSpec
 	for _, m := range p.Models {
-		if !m.Disabled && !m.IsEmbedding() {
+		if !m.Disabled && m.IsChatModel() {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// EnabledTranscriptionModels 返回该供应商启用的语音转写模型。
+func (p ProviderConfig) EnabledTranscriptionModels() []ModelSpec {
+	var out []ModelSpec
+	for _, m := range p.Models {
+		if !m.Disabled && m.IsTranscription() {
 			out = append(out, m)
 		}
 	}
@@ -520,7 +549,7 @@ func (c *AppConfig) FindProviderByModelID(modelID string) (ProviderConfig, Model
 		if p.Disabled {
 			continue
 		}
-		if m, ok := p.ModelByID(modelID); ok && !m.Disabled && !m.IsEmbedding() {
+		if m, ok := p.ModelByID(modelID); ok && !m.Disabled && m.IsChatModel() {
 			return p, m, true
 		}
 	}
@@ -565,7 +594,7 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 	model, ok := p.ModelByID(c.Selection.ModelID)
 	// 嵌入模型不能当对话模型用：手改配置把 Selection 指到 embedding 时
 	// 必须回落到下一个可用对话模型，否则每次请求都会拿它去调 /chat/completions。
-	if !ok || model.Disabled || model.IsEmbedding() {
+	if !ok || model.Disabled || !model.IsChatModel() {
 		enabled := p.EnabledModels()
 		if len(enabled) == 0 {
 			return ModelConfig{}, false
@@ -865,8 +894,11 @@ func normalizeReasoningLevelValue(raw string) string {
 // NormalizeModelKind 把未知/空的模型用途收敛为对话模型。
 // 嵌入是新增能力，旧配置没有该字段；严格白名单避免手写错值把模型藏起来。
 func NormalizeModelKind(kind string) string {
-	if strings.EqualFold(strings.TrimSpace(kind), ModelKindEmbedding) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case ModelKindEmbedding:
 		return ModelKindEmbedding
+	case ModelKindTranscription:
+		return ModelKindTranscription
 	}
 	return ""
 }

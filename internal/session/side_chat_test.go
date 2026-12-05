@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestStableForkBoundarySkipsPendingToolCall 覆盖辅助对话的关键前提：

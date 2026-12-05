@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件回归多会话并行的 UI 侧契约：

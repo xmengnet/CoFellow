@@ -5,9 +5,9 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // fakeImageClient 同时实现 ModelClient 与 ImageGenerator；Chat 被调用即视为

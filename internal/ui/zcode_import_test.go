@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/importer/zcode"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件验证首启引导与「导入 ZCode 数据」设置分区。

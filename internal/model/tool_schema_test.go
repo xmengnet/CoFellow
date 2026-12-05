@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件回归「工具定义里的 parameters 不能为 null」。

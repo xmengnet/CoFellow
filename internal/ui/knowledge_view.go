@@ -18,7 +18,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // knowledgeContentWidth 与插件市场同轴：所有页面落在一条居中内容列内。

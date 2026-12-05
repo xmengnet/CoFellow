@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 所有对外请求都必须带自己的 UA，不能落到 net/http 默认的 Go-http-client。

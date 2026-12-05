@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件回归「运行态属于会话而不是全局」这条语义。
@@ -179,7 +179,7 @@ func TestQueueStaysPerSession(t *testing.T) {
 
 	app.mu.Lock()
 	app.activateSessionLocked(other, false)
-	app.enqueuePromptLocked("ref_b1", "queued in B", nil)
+	app.enqueuePromptLocked("", "ref_b1", "queued in B", nil)
 	app.mu.Unlock()
 	markSessionRunning(app, running)
 
@@ -192,7 +192,7 @@ func TestQueueStaysPerSession(t *testing.T) {
 	// B 自己跑起来之后，再发才排队。
 	app.mu.Lock()
 	app.setRunningTurnLocked(other.ID, func(error) {})
-	app.enqueuePromptLocked("ref_b2", "second in B", nil)
+	app.enqueuePromptLocked("", "ref_b2", "second in B", nil)
 	queued := app.queuedForCurrentLocked()
 	app.mu.Unlock()
 	if len(queued) != 1 || queued[0].Text != "second in B" {

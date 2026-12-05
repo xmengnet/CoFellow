@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // isReasoningRejectionError 判断一个 400 是否在说「不要回放 reasoning」。

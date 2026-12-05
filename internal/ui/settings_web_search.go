@@ -14,7 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // LobeHub 的在线搜索文档列出了各家来源的环境变量与 Key 获取方式；

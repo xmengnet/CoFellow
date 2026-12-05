@@ -3,8 +3,8 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/plan"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/plan"
 
 	"github.com/egoist/mygo/ui"
 )

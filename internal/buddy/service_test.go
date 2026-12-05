@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	memstore "zcode-go/internal/memory/store"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	memstore "liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // ---- 测试桩 ----

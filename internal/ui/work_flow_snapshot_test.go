@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 过程分组区的视觉快照：轮级「已工作」→ 组级「已探索 N 项」→ 单条工具行。

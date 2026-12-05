@@ -27,9 +27,9 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/remote"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/remote"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 // EndpointFileName 是本地地址发现文件，位于 AppHome 下。

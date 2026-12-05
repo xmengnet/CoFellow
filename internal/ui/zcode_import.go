@@ -14,7 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/importer/zcode"
 )
 
 // 本文件实现「导入 ZCode 数据」的界面与流程，分两处复用：

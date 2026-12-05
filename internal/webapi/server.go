@@ -9,15 +9,15 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/agent"
-	"zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/agent"
+	"liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // DefaultPort 为 CoFellow Web 服务的专属默认端口 (5735)

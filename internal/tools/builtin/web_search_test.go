@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // enabledTestWebSearchConfig 返回测试用的开启态配置。

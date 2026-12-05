@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 type stubBuddyTool struct{ name string }

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func TestWebFetchTool_Metadata(t *testing.T) {

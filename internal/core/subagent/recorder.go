@@ -1,7 +1,7 @@
 package subagent
 
 import (
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件定义「一次子智能体执行如何落盘成可回看的子会话」的窄接口。

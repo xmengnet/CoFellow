@@ -14,8 +14,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/composer"
-	"zcode-go/internal/tools/search"
+	"liyp.cc/cofellow/internal/composer"
+	"liyp.cc/cofellow/internal/tools/search"
 )
 
 // SkillItem 是 / 菜单使用的技能快照，避免 UI 持有 skills.Registry 指针。

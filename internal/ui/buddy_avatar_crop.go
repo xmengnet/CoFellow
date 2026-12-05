@@ -19,7 +19,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 const (

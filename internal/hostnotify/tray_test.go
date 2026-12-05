@@ -3,7 +3,7 @@ package hostnotify
 import (
 	"testing"
 
-	"zcode-go/internal/notify"
+	"liyp.cc/cofellow/internal/notify"
 )
 
 // TestTrayIconEmbedded 托盘图标必须嵌进二进制：单文件分发时不能依赖

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestBackgroundManager_StopOwner 验证按 owner 清理：只停目标子代理的命令，

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestSaveGeneratedImage 验证模型图片落盘：data URL 解码、命名净化、产物元数据。

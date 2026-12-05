@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestSnapshotPendingClearedAndSettledReplayable 方案审批从等待 → 批准：

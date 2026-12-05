@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // stopThenRetryModel 首次调用阻塞到 ctx 取消（复刻「模型等响应时用户点停止」），

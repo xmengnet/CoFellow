@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // SkillTool 允许模型或用户显式调用技能，将技能指令动态注入至对话上下文

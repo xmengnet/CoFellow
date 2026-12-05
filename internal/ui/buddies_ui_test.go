@@ -16,10 +16,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentservice "zcode-go/internal/agent/service"
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func TestSidebarBuddySectionOpensCanonicalSession(t *testing.T) {

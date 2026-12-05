@@ -58,6 +58,7 @@
 | [mermaid-rendering-spec.md](ui/mermaid-rendering-spec.md) | Mermaid 图表渲染 |
 | [model-trajectory-spec.md](ui/model-trajectory-spec.md) | 调用轨迹侧栏：逐次模型调用、工具往返与实时刷新 |
 | [git-graph-spec.md](ui/git-graph-spec.md) | Git 图谱：泳道布局、桌面弹窗与手机面板 |
+| [voice-input-spec.md](ui/voice-input-spec.md) | 语音输入：模型用途标记、识别语言设置、mygo 麦克风采集与 OpenAI 兼容转写 |
 
 ## web/ — Web 客户端与服务端 API
 

@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/skills"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // Manager 管理子智能体的定义、创建、生命周期与消息派发

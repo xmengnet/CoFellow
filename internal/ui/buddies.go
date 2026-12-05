@@ -22,8 +22,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // ReloadBuddies 从伙伴服务重算侧栏渲染投影。

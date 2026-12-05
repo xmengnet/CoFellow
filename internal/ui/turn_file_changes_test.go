@@ -9,12 +9,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/filecheckpoint"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/ui/components"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/filecheckpoint"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // TestBuildTurnFileChangesScopesToCurrentTurn 确认文件摘要只取本轮工具调用，

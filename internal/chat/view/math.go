@@ -10,7 +10,7 @@ import (
 	mmd "github.com/egoist/mygo/ui/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/assets"
+	"liyp.cc/cofellow/assets"
 )
 
 // 本文件把正文里的 LaTeX 公式接到 untie（纯 Go TeX 排版器）。

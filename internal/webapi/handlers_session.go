@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // writeJSON 统一输出 JSON 格式响应

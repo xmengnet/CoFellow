@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestWebServer_PrepareRunner_HotSync 验证会话级模型偏好与权限模式通过 PrepareRunner 真正热生效

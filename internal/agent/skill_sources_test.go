@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // TestSkillSourcesFor_PriorityOrder 钉住统一扫描顺序：

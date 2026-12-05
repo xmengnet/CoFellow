@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestWebServer_MemorySettings 验证记忆偏好的读写与热应用：

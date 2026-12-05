@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"sync"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件把 SubagentEvent 映射成标准的 TurnEvent，让子会话的记录能走

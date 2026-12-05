@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 会话带着 projectId、但项目清单里已经没有该条目时，

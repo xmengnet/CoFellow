@@ -12,7 +12,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 本文件是 Windows 的 Web 终端后端。

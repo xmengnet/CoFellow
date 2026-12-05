@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/hooks"
 )
 
 // TestSettingsHooksRendersList 验证 Hooks 设置面板正常渲染列表、事件与匹配规则

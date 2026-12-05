@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	"zcode-go/internal/filecheckpoint"
+	"liyp.cc/cofellow/internal/filecheckpoint"
 )
 
 // 本文件实现「撤销本轮文件修改」的界面状态与执行路径。

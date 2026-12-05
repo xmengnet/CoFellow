@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件验证「执行轮工具隔离」在引擎层真的生效（automation-parity-spec §4.6）：

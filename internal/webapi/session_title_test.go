@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestMaybeGenerateSessionTitle 验证 Web/手机首轮触发链：CAS 写回 generated。

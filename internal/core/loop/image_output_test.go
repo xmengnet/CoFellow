@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestTurnLoop_PersistsGeneratedImages 验证模型直出的图片被落到会话产物目录，

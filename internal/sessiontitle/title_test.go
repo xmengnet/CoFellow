@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // stubTitleClient 是标题调用的桩客户端：只回固定文本，并记录收到的消息。

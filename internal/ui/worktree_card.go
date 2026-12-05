@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/session"
-	"zcode-go/internal/worktree"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/worktree"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"

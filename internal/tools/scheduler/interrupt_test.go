@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件回归 parity spec P1-4「中断闭合」：

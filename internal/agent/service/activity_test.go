@@ -3,8 +3,8 @@ package service
 import (
 	"testing"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/plan"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/plan"
 )
 
 // TestActivities_ReportsRunningAndAwaiting 列表活动信号的两个来源：

@@ -1,8 +1,8 @@
 package session
 
 import (
-	"zcode-go/internal/core/types"
-	store "zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	store "liyp.cc/cofellow/internal/session"
 )
 
 // 本文件是 internal/session（持久化）到 Seat 收尾接口的适配层。

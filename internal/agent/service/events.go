@@ -11,7 +11,7 @@ package service
 import (
 	"sync"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // ringCap 是每会话事件环的容量。超出丢最旧的：

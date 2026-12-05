@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 思考内容必须随消息落盘：否则切会话/重启后历史卡片里的「思考」整段消失，

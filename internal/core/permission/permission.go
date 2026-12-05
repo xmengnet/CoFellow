@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // Mode 权限档位。字符串与 config.PermissionConfig.Mode 保持一致。

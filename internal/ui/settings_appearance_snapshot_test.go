@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestAppearanceSettingsSnapshot 导出「外观」分区快照，用于版式回归与视觉验收。

@@ -7,16 +7,16 @@ import (
 	"strings"
 	"time"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // automationTurnDenylist 是定时执行轮禁止暴露的写工具（防递归自改/自删/自建）。

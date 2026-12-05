@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func TestListRemoteModelsOpenAI(t *testing.T) {
@@ -433,5 +433,102 @@ func TestListRemoteModelsSkipsEmbeddingProbeForAnthropic(t *testing.T) {
 	}
 	if len(paths) != 1 {
 		t.Errorf("requests = %v, want exactly one for Anthropic", paths)
+	}
+}
+
+// TestListRemoteModelsRequestsAllKinds 守住「拉全所有用途」：
+// Magpie 等网关的 /models 默认只返回对话模型，必须带 kind=all，
+// 否则嵌入/图像/语音模型都拉不到。
+func TestListRemoteModelsRequestsAllKinds(t *testing.T) {
+	// 只记录主请求：随后的 ?kind=embedding 兼容探测不算。
+	var firstKind string
+	first := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if first {
+			firstKind = r.URL.Query().Get("kind")
+			first = false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer srv.Close()
+
+	if _, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "openai",
+	}); err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	if firstKind != "all" {
+		t.Fatalf("first kind query = %q, want all", firstKind)
+	}
+}
+
+// TestListRemoteModelsFallsBackWhenKindRejected 守住兼容性：
+// 个别严格端点会拒绝未知 query，必须去掉参数重试而不是整个拉取失败。
+func TestListRemoteModelsFallsBackWhenKindRejected(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.RawQuery)
+		if r.URL.Query().Get("kind") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"unknown query kind"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"}]}`))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	if len(models) != 1 || models[0].ID != "gpt-4o" {
+		t.Fatalf("models = %+v, want gpt-4o", models)
+	}
+	if len(calls) < 2 || calls[0] == "" {
+		t.Fatalf("requests = %v, want a kind=all try then a bare retry", calls)
+	}
+}
+
+// TestListRemoteModelsClassifiesGatewayKinds 守住网关条目的用途归类：
+// kind=image 标成纯图片模型、kind=video 略过、kind=transcription 进语音。
+func TestListRemoteModelsClassifiesGatewayKinds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("kind") == "embedding" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"chat-1","kind":"chat"},
+			{"id":"img-1","kind":"image"},
+			{"id":"vid-1","kind":"video"},
+			{"id":"stt-1","kind":"transcription"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	models, err := ListRemoteModels(context.Background(), config.ModelConfig{
+		BaseURL: srv.URL, Protocol: "openai",
+	})
+	if err != nil {
+		t.Fatalf("ListRemoteModels: %v", err)
+	}
+	byID := map[string]config.ModelSpec{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	if _, ok := byID["vid-1"]; ok {
+		t.Fatal("video model should be skipped")
+	}
+	if !byID["img-1"].ImageGeneration {
+		t.Fatal("kind=image model should be marked as pure image generation")
+	}
+	if byID["stt-1"].Kind != config.ModelKindTranscription {
+		t.Fatalf("stt kind = %q, want transcription", byID["stt-1"].Kind)
 	}
 }

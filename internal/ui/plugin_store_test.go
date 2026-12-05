@@ -11,8 +11,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // fixturePlugin 构造一个与 CoFellow 插件存储一致的目录：

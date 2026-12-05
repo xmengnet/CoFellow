@@ -3,9 +3,9 @@ package session
 import (
 	"context"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TurnRunner 是「跑一轮 Agent」的最小契约（p1-session-seat-steps.md S1）。

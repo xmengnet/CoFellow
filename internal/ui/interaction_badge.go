@@ -1,6 +1,6 @@
 package ui
 
-import "zcode-go/internal/core/plan"
+import "liyp.cc/cofellow/internal/core/plan"
 
 // interaction_badge.go：侧栏任务行的「等待确认」提示。
 //

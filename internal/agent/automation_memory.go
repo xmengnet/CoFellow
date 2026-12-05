@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/extraction"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/extraction"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
 )
 
 const (

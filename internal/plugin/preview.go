@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 未安装插件的能力预览。

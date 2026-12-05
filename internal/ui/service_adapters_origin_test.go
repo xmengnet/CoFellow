@@ -3,10 +3,10 @@ package ui
 import (
 	"testing"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 伙伴在会话 A 里给会话 B 派活：B 的气泡与占位必须登记在 B 名下，

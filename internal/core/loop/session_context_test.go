@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestSessionContextAnnouncements 覆盖首轮全量、无变化不发、变化发增量。

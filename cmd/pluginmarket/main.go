@@ -20,7 +20,7 @@ import (
 	"fmt"
 	"os"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 func main() {

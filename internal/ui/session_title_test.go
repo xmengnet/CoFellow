@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestDisplaySessionTitleStripsProjectPrefix 覆盖用户反馈「项目下面任务命名能不能

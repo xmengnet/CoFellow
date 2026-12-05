@@ -22,7 +22,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 //go:embed assets/mascot/*.svg

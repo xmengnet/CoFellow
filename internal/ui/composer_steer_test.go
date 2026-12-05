@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 type mockSteerRunner struct {

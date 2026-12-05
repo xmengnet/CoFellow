@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestWatchConfigAppliesExternalRewrite 端到端验证用户需求：

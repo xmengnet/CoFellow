@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/scheduler"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/scheduler"
 )
 
 // silentTool 模拟「成功执行但没有任何输出」的工具。

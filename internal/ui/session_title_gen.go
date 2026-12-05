@@ -15,8 +15,8 @@ package ui
 import (
 	"strings"
 
-	"zcode-go/internal/session"
-	"zcode-go/internal/sessiontitle"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/sessiontitle"
 )
 
 // titleGenerator 是标题生成的可替换入口（测试注入桩；生产走 sessiontitle.Generate）。

@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 本文件负责把「当前任务的执行目录与项目主目录」同步给 Agent 运行时。

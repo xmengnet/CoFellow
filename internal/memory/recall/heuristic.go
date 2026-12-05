@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // HeuristicSelector 启发式规则与词频相关度打分器 (无网络与纯 Go 本地可用)

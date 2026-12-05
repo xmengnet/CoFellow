@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // Bash 输出文件的公共约束。

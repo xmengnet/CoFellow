@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 func readPluginLogEvents(t *testing.T, dir string) []map[string]any {

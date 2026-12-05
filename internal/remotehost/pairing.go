@@ -13,7 +13,7 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // QRSize 是二维码位图的边长（像素）。

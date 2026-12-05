@@ -9,8 +9,8 @@ import (
 
 	"strings"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestHandleSessionSubagents_ListsChildSessions 验证列表接口的形状：

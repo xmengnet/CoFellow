@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // handleMemory 处理记忆列表与搜索

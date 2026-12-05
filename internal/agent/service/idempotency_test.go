@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	sessionstore "zcode-go/internal/session"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // fakeIdemStore 记录调用序列，用于验证 forget 的路由。

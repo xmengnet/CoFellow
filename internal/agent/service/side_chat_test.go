@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	sessionstore "zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // historyCapturingRunner 记录本轮实际拿到的 history（用于断言边界提醒的插入位置）。

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func TestRuntime_InitializationAndToolsCount(t *testing.T) {

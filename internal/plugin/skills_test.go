@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // TestLoadPluginSkills_DoesNotOverrideUserSkill 插件技能必须低于用户级：

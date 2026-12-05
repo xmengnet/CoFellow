@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/remote"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/remote"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 // setupController 构造一个使用独立 remote.json 的 Controller。

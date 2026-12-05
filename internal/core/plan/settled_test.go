@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func settledOf(s *captureSink, kind types.EventKind) []types.TurnEvent {

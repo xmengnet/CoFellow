@@ -7,9 +7,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/usage"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/usage"
 )
 
 // TestSettingsUsageSnapshotDoesNotRescanOnRender 使用统计页的快照只在

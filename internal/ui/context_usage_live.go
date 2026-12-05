@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件是「上下文容量面板的实时刷新」：把容量快照的更新时机从「整轮收尾」

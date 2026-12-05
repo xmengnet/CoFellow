@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/importer/zcode"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // TestSettingsMemoryTogglePersistsAndNotifiesRuntime 开关必须点击即写盘并通知运行时，

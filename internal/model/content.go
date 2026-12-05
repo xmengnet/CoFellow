@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // renderAttachedFile 把内联文本文件渲染成模型可读的文本块。

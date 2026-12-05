@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"zcode-go/internal/tools"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 type BashTool struct {

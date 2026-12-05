@@ -12,8 +12,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // 本文件承载 composer 上方的常驻状态胶囊行（对齐原版 ZCode 最新版的

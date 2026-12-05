@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归 UI adapter 的事件分派（kernel-ui-decoupling-spec.md §3 的 O4）。

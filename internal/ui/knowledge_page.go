@@ -11,9 +11,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/form"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/knowledge"
-	"zcode-go/internal/model"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/model"
 )
 
 // knowledgePageState 是知识库页面的 UI 状态。
@@ -1091,15 +1091,24 @@ func mergeDiscoveredModels(p config.ProviderConfig, remote []config.ModelSpec) c
 	out := make([]config.ModelSpec, 0, len(remote)+len(p.Models))
 	for _, r := range remote {
 		seen[r.ID] = true
-		if local, ok := p.ModelByID(r.ID); ok && local.IsEmbedding() {
-			r.Kind = config.ModelKindEmbedding
+		// 远端条目通常不带 Kind：本地已有的用途标记必须沿用它，
+		// 否则一次拉取就把嵌入/语音模型洗回对话模型（从聊天菜单冒出来，
+		// 或让知识库、语音入口突然失效）。
+		if local, ok := p.ModelByID(r.ID); ok {
+			if local.IsEmbedding() {
+				r.Kind = config.ModelKindEmbedding
+			} else if local.IsTranscription() {
+				r.Kind = config.ModelKindTranscription
+			}
 		}
 		out = append(out, r)
 	}
 	for _, local := range p.Models {
-		if seen[local.ID] || !local.IsEmbedding() {
+		if seen[local.ID] || local.IsChatModel() {
 			continue
 		}
+		// 远端目录不列专用模型（网关常见）：本地标记过的嵌入与语音模型
+		// 必须原样保留，不能因为「远端没有」就删掉。
 		out = append(out, local)
 	}
 	p.Models = out

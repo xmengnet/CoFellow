@@ -12,8 +12,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // newKnowledgeFixtureApp 造一个带真实知识库服务的 ChatApp。

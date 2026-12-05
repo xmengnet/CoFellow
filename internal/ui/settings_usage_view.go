@@ -12,7 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/usage"
+	"liyp.cc/cofellow/internal/usage"
 )
 
 // 本文件实现「设置 → 使用统计」的页面渲染（对齐原版 AppUsagePanel）。

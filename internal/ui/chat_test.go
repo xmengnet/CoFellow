@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func TestChatApp_HeadlessUIRenderAndSend(t *testing.T) {

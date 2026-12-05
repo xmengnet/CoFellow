@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 任务归属只能由执行期 ctx 捕获，模型无法指定（automation-parity-spec §4.5 / A7）。

@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestExportSubagentCardSnapshot 导出子代理卡与侧栏视图的实拍图，

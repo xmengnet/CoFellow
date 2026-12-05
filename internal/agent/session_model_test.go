@@ -3,8 +3,8 @@ package agent
 import (
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSetModelForSession_PersistsAndSwapsRunner 会话级切模型必须做两件事：

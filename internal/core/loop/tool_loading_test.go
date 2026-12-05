@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // 本文件覆盖「按需加载工具面」的执行循环行为：裁剪、公告、提升与未提升调用拒绝。

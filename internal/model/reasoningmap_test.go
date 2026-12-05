@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件回归「档位下发形态」与「Anthropic 自适应思考」两组语义。

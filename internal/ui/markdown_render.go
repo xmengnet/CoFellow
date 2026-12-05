@@ -6,10 +6,10 @@ import (
 	mmd "github.com/egoist/mygo/ui/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/chat/model"
-	"zcode-go/internal/chat/view"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/chat/model"
+	"liyp.cc/cofellow/internal/chat/view"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件是 internal/chat/view 在外壳里的适配层。

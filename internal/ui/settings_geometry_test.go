@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件回归 docs/config/settings-spec.md §10（设置弹窗自适应几何）与 §11（模型设置页版式）。

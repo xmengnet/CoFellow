@@ -18,7 +18,7 @@ import (
 	"runtime"
 	"strings"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // Spec describes the program and the arguments before a command text.

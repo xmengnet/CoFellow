@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // modelLog 记录 HTTP 层的重试与最终失败。模型响应本身由 core.loop 结算；

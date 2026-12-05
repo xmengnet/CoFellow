@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // createSubagentSession 建一个子智能体子会话，模拟 Runtime 里的记录器行为：

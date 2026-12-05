@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/notify"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/notify"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // newUITestSessionStore 创建临时会话存储。

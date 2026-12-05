@@ -1,6 +1,6 @@
 package components
 
-import "zcode-go/internal/ui/typography"
+import "liyp.cc/cofellow/internal/ui/typography"
 
 // 字号阶梯的包内别名。规范见 internal/ui/typography。
 const (

@@ -10,8 +10,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // origin_message.go：跨会话消息（伙伴派活 / 委派回报）的来源卡。

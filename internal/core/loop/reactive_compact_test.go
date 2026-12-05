@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	corecontext "zcode-go/internal/core/context"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // overflowThenOKClient 第一次返回超窗错误，压缩后第二次返回正常回复。

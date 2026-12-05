@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件定义 SessionSeat：一个会话（= sessionID）的轮次状态所有者

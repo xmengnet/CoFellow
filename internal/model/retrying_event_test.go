@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // retrySink 收集事件，供断言「重试提示是否上报界面」。

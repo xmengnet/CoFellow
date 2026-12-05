@@ -11,7 +11,7 @@
 //
 // 注入方式（Makefile / 打包脚本里）：
 //
-//	go build -ldflags "-X 'zcode-go/internal/buildinfo.GatewayURL=wss://...'" ./cmd/app
+//	go build -ldflags "-X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=wss://...'" ./cmd/app
 //
 // 未注入时回落到下面的默认值——保证 `go build ./...` 永远能编过
 // （AGENTS.md 铁律 1 的验证命令不能因为缺 ldflags 而失败）。

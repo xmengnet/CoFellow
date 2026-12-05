@@ -9,7 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 轮末图片汇总：把本轮所有工具产生的图片（浏览器截图等）聚合成一个 gallery，

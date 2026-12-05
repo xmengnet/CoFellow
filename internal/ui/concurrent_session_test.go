@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // gatedModel 阻塞到 release 关闭，用来观察「执行中」的行为。

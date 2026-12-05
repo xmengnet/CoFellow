@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestAppearanceContentSnapshot 单独渲染「外观」分区正文（不含设置弹窗外框），

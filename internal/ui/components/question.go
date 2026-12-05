@@ -10,7 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/plan"
 )
 
 // QuestionCustomAnswerPlaceholder 是末行自定义输入框的占位文案（对齐原版

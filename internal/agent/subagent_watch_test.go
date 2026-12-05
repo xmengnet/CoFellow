@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestWatchSubagents_ReloadsExternalEdit 验证外部新增 agents/*.md 后，

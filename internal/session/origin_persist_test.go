@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 来源必须随消息落盘：否则切会话/重启后，伙伴派来的消息又变回「用户自己说的」。

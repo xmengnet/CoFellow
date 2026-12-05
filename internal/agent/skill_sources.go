@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 技能来源的统一装配点。

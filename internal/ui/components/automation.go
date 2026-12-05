@@ -13,7 +13,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/nav"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/automation"
+	"liyp.cc/cofellow/internal/automation"
 )
 
 // AutomationActions 汇总自动化看板上的交互回调。

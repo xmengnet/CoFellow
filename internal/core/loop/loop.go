@@ -13,15 +13,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	corecontext "zcode-go/internal/core/context"
-	"zcode-go/internal/core/hooks"
-	"zcode-go/internal/core/machine"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/scheduler"
-	"zcode-go/pkg/modelcatalog"
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/machine"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/scheduler"
+	"liyp.cc/cofellow/pkg/modelcatalog"
 )
 
 // loopLog 记录内核结算事实（轮次、模型请求、工具调用）。

@@ -17,31 +17,31 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/automation"
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/hooks"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/filecheckpoint"
-	"zcode-go/internal/importer/zcode"
-	"zcode-go/internal/knowledge"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/model"
-	"zcode-go/internal/notify"
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/powermgr"
-	"zcode-go/internal/project"
-	"zcode-go/internal/remotehost"
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
-	"zcode-go/internal/tools/search"
-	"zcode-go/internal/ui/components"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/filecheckpoint"
+	"liyp.cc/cofellow/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/model"
+	"liyp.cc/cofellow/internal/notify"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/powermgr"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/remotehost"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
+	"liyp.cc/cofellow/internal/tools/search"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // ToolDisplayItem / SubagentProgress / MessagePart / TurnFileChange 的类型定义
@@ -653,6 +653,10 @@ type ChatApp struct {
 	// 长标题悬停跑马灯状态（按会话 ID 记录偏移与上一帧时间）。
 	TitleMarquees map[string]*titleMarquee
 
+	// voice 是输入框语音输入的状态（录音/转写/失败原因）与「是否显示麦克风」。
+	// Enabled 为 nil 表示还没读过配置：首次渲染前由宿主或设置页保存后刷新。
+	voice voiceState
+
 	// 设置弹窗状态 (Settings Modal)
 	SettingsOpen          bool
 	ActiveSettingsSection SettingsSectionID
@@ -1060,6 +1064,10 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 	// CLI / Web 端没有撤销入口，不产生额外读写。
 	app.Seats.SetPreImageSink(filecheckpoint.Default())
 
+	// 语音输入是否可用决定输入框是否显示麦克风按钮。这里读一次配置，
+	// 之后的变更由设置页保存与外部热更新刷新（不在渲染循环里读盘）。
+	app.refreshVoiceEnabled()
+
 	// 侧栏视图默认「按项目」：零值空串会让筛选菜单里没有任何一项打勾。
 	// 随后 loadSidebarState 覆盖为用户上次的选择。
 	app.SidebarFilter.View = SidebarViewProjects
@@ -1340,6 +1348,9 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 保证「切走会话后新会话不被误判为流式中」。
 	app.mu.Lock()
 	app.syncStreamingFlagsLocked()
+	// 审批卡展示槽也按当前会话重算：会话删除、切走等路径可能刚刚
+	// 改变了 CurrentSession，而侧栏搜索等非渲染读者依赖这个镜像。
+	app.refreshPendingPermissionLocked()
 	isStreaming := app.IsStreaming
 	app.mu.Unlock()
 
@@ -1912,6 +1923,8 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	// 进入草稿态只改变「当前显示哪个会话」，不改变轮次归属：
 	// 别的会话可能仍在执行，那个轮次由它自己的 defer 收尾。
 	app.CurrentSession = nil
+	// 草稿页不属于任何会话：别的会话的审批卡不能浮在这片空白上方。
+	app.refreshPendingPermissionLocked()
 	app.syncStreamingFlagsLocked()
 	app.Draft = true
 	app.DraftProjectID = projectID
@@ -2461,7 +2474,8 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		// 会话正忙：只加排队展示行。真正的续发由 service 在本轮收尾后负责，
 		// 起跑时 OnStarted 会移除展示行并渲染用户消息与占位。
 		app.mu.Lock()
-		app.enqueuePromptLocked(clientRef, displayText, attachments)
+		// 展示行按**提交目标会话**登记：用户在别的会话里提交时不能挂到当前视图。
+		app.enqueuePromptLocked(runSessionID, clientRef, displayText, attachments)
 		app.mu.Unlock()
 		// 排队中的输入不往对话流插气泡，只在输入框上方显示 chip；
 		// 给一条 toast 明确「不会立刻执行」，避免用户以为消息丢了。
@@ -2810,6 +2824,9 @@ func (app *ChatApp) CloseSettings() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.SettingsOpen = false
+	// 测试麦克风是「设置页里的临时动作」：页面关掉就必须释放设备，
+	// 否则麦克风会在后台一直开着、界面上却没有任何指示。
+	app.stopVoiceMicTestLocked()
 }
 
 // TestModelConnection 在后台测试当前草稿中的模型握手与网络连接
@@ -3351,7 +3368,9 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				if remoteSeen[m.ID] {
 					continue
 				}
-				if m.IsEmbedding() {
+				// 嵌入/语音模型不随远端目录增删：网关的 /models 常常不列它们，
+				// 删掉会让知识库嵌入或语音入口莫名失效。
+				if !m.IsChatModel() {
 					next = append(next, m)
 					keptEmbedding++
 					continue
@@ -3365,7 +3384,7 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 			// 前者回落到第一个模型，后者统一走 ClampReasoningLevel：它会在档位
 			// 失效时回落到最接近中档的值，而不是静默拉满到最高档。
 			if app.SettingsDraft.Selection.ProviderID == p.ID {
-				if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); !ok || m.IsEmbedding() {
+				if m, ok := p.ModelByID(app.SettingsDraft.Selection.ModelID); !ok || !m.IsChatModel() {
 					app.SettingsDraft.Selection.ModelID = ""
 					if enabled := p.EnabledModels(); len(enabled) > 0 {
 						app.SettingsDraft.Selection.ModelID = enabled[0].ID
@@ -3459,9 +3478,9 @@ func (app *ChatApp) RemoveDraftProvider(id string) {
 func (app *ChatApp) SelectDraftModel(providerID, modelID string) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	// 嵌入模型不是对话模型：即便调用方误点，也不能被设为当前选择。
+	// 嵌入/语音模型不是对话模型：即便调用方误点，也不能被设为当前选择。
 	if p := app.SettingsDraft.ProviderByID(providerID); p != nil {
-		if m, ok := p.ModelByID(modelID); ok && m.IsEmbedding() {
+		if m, ok := p.ModelByID(modelID); ok && !m.IsChatModel() {
 			return
 		}
 	}
@@ -3499,6 +3518,7 @@ func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 			draft.ImageGeneration = m.ImageGeneration
 			draft.Tools = m.SupportsTools
 			draft.Embedding = m.IsEmbedding()
+			draft.Transcription = m.IsTranscription()
 			draft.Reasoning = len(m.ReasoningLevels) > 0
 			draft.ReasoningLevels = append([]string(nil), m.ReasoningLevels...)
 			draft.editingLevels = append([]string(nil), m.ReasoningLevels...)
@@ -3563,8 +3583,12 @@ func (app *ChatApp) CommitModelDialog() {
 		CustomBody:          config.ValidCustomBody(d.CustomBody),
 		BuiltinTools:        append([]string(nil), d.BuiltinTools...),
 	}
+	// 用途三选一：对话（空）/ 嵌入 / 语音转写。两个勾选互斥，
+	// 若旧状态里同时为真，以嵌入优先（知识库对维度更敏感，误判代价更大）。
 	if d.Embedding {
 		spec.Kind = config.ModelKindEmbedding
+	} else if d.Transcription {
+		spec.Kind = config.ModelKindTranscription
 	}
 	// 档位列表是唯一事实：勾选框与 chip 列表绑定，清空所有 chip 才是「不支持」。
 	//
@@ -3597,8 +3621,8 @@ func (app *ChatApp) CommitModelDialog() {
 			if p.Models[i].ID == d.Editing {
 				p.Models[i] = spec
 				app.SettingsDraft.ModelDialog = SettingsModelDraft{}
-				// 嵌入模型不能成为对话选择：编到一个 embedding 上时保持原选择不变。
-				if !spec.IsEmbedding() {
+				// 嵌入/语音模型不能成为对话选择：编到这类模型上时保持原选择不变。
+				if spec.IsChatModel() {
 					app.SettingsDraft.Selection.ProviderID = p.ID
 					app.SettingsDraft.Selection.ModelID = spec.ID
 					app.SettingsDraft.Selection.ReasoningLevel = config.ClampReasoningLevel(
@@ -3619,8 +3643,8 @@ func (app *ChatApp) CommitModelDialog() {
 		p.Models = append(p.Models, spec)
 	}
 	app.SettingsDraft.ModelDialog = SettingsModelDraft{}
-	if spec.IsEmbedding() {
-		// 嵌入模型只进目录，不抢占对话选择。
+	if !spec.IsChatModel() {
+		// 嵌入/语音模型只进目录，不抢占对话选择。
 		return
 	}
 	app.SettingsDraft.Selection.ProviderID = p.ID
@@ -3670,9 +3694,10 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 	if err != nil {
 		return
 	}
-	// 嵌入模型不能成为会话的对话模型；菜单不会列出它，这里防的是旧状态/外部数据。
+	// 嵌入/语音模型不能成为会话的对话模型；菜单不会列出它们，
+	// 这里防的是旧状态/外部数据。
 	if p, ok := cfg.FindProvider(providerID); ok {
-		if m, ok := p.ModelByID(modelID); ok && m.IsEmbedding() {
+		if m, ok := p.ModelByID(modelID); ok && !m.IsChatModel() {
 			return
 		}
 	}
@@ -3930,6 +3955,11 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	app.TerminalShell = cfg.Terminal.ShellValue()
 	app.SettingsDraft.TerminalShell = cfg.Terminal.ShellValue()
 	powerMgr, keepAwake := app.PowerMgr, cfg.Behavior.IsKeepAwake()
+
+	// 语音模型是外部工具（例如 Magpie 插件）可能改写的字段：
+	// 不刷新投影，输入框的麦克风按钮会一直停在启动时的状态。
+	voiceEnabled := cfg.Voice.Enabled()
+	app.voice.Enabled = &voiceEnabled
 
 	app.StatusMessage = "配置已从磁盘热更新"
 	app.mu.Unlock()

@@ -8,10 +8,10 @@ import (
 	"sync"
 	"testing"
 
-	"zcode-go/internal/core/machine"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/machine"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // trackedTool 记录执行次数，用于断言权限拒绝后工具没有真正运行。

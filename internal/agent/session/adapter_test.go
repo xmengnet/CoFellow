@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	store "zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	store "liyp.cc/cofellow/internal/session"
 )
 
 // 适配层必须只覆盖 seat 拥有的字段：标题/项目/归档属于 UI 的事实，

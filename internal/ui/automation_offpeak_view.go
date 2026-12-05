@@ -17,8 +17,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // OffPeakEditDraft 是闲时任务编辑页的表单草稿。

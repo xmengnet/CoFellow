@@ -23,7 +23,7 @@ export function baseName(path?: string): string {
 
 /**
  * 项目组内去掉与项目名重复的标题前缀，仅影响展示。
- * 例：`zcode-go · 修一下侧栏` → `修一下侧栏`。
+ * 例：`cofellow · 修一下侧栏` → `修一下侧栏`。
  */
 export function cleanSessionTitle(title: string, projectName?: string): string {
   const raw = (title || '').trim();

@@ -13,7 +13,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"zcode-go/internal/sqliteutil"
+	"liyp.cc/cofellow/internal/sqliteutil"
 )
 
 // Store 是基于 SQLite (~/.cofellow/db.sqlite) 的自动化任务权威存储。

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // firstTokenClient 先等 delay 再吐正文增量，模拟「模型首字迟迟不来」。

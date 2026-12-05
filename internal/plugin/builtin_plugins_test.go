@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // TestBuiltinCofellowGuideProjectsSkills 内置指南必须作为「内置插件」出现，

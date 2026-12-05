@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/permission"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/permission"
 )
 
 // listEntry 是 /api/sessions 列表项里本测试关心的字段。

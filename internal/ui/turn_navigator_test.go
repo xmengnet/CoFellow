@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // newChatTester 建立一帧渲染入口，供需要走 List 布局的用例使用。

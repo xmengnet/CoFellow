@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/powermgr"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/powermgr"
 )
 
 // 设置页「常规」保留应用级行为；Agent 行为已迁往「行为与工具」。

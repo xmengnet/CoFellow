@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func TestDeriveBudgetOptionsFromModelWindow(t *testing.T) {

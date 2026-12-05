@@ -6,10 +6,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/config"
-	"zcode-go/internal/project"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // 项目绑定与模型选择：原版自动化编辑页的核心配置项。

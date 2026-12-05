@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // mcpLog 记录 MCP 连接生命周期。设置页能看到的只有最终状态，

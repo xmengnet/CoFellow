@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/subagent"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/subagent"
 )
 
 func TestSettingsSubagentsRendersAndFilters(t *testing.T) {

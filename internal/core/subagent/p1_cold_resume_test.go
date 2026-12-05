@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件回归 P1-2：进程重启后实例表为空，SendMessage 必须能从持久化

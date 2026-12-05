@@ -3,8 +3,8 @@ package agent
 import (
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/model"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/model"
 )
 
 // TestBuiltinTools_LocalSearchGating 服务端联网生效后，本地搜索工具与

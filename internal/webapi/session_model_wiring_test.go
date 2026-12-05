@@ -3,9 +3,9 @@ package webapi
 import (
 	"testing"
 
-	"zcode-go/internal/agent"
-	agentservice "zcode-go/internal/agent/service"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/agent"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSetSessionModel_WorksWithInjectedSetter 验证 webapi 的接线让

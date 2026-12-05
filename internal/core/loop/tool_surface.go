@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件承载「按需加载工具面」的全部纯函数：每步选出发给模型的工具定义、

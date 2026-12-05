@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 支持的生命周期与工具事件常量

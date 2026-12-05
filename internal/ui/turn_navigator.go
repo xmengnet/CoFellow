@@ -9,8 +9,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件实现会话左缘的问题导航轨（对齐原版 ConversationTurnNavigator，

@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestComposerRendersProviderDeclaredWideLevels 验证设置页与 Composer 都按模型真实档位渲染。

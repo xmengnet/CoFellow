@@ -9,8 +9,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/plan"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/plan"
 )
 
 // 权限档位与计划模式的状态管理与写入。

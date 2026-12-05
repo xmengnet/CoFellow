@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/skills"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // tools.go：伙伴的跨会话工具面。

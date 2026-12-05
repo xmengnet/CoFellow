@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // handleTruncate 截断会话历史到指定索引（不含），用于「编辑消息后重新发送」与回退。

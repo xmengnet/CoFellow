@@ -8,9 +8,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/buildinfo"
-	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/buildinfo"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // 设置弹窗几何常量（宽高推导见 settings_geometry.go）。
@@ -141,6 +141,13 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 	})
 
 	if row.Clicked() {
+		// 切换分区时释放语音页的测试麦克风：用户看不到电平条了，
+		// 设备不该继续开着。切换到语音页本身不受影响（重新点测试即可）。
+		// 渲染期不持 app.mu，这里显式加锁，与 ToggleVoiceMicTest 的
+		// 后台回调串行。
+		app.mu.Lock()
+		app.stopVoiceMicTestLocked()
+		app.mu.Unlock()
 		app.ActiveSettingsSection = section.ID
 		app.SettingsAddProviderOpen = false
 		// 重新进入个性化时重读 AGENTS.md；载入逻辑会在文件未变时保留草稿。
@@ -164,6 +171,8 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderSettingsMemory(c, tk)
 		case SettingsSectionKnowledge:
 			app.renderSettingsKnowledge(c, tk)
+		case SettingsSectionVoice:
+			app.renderSettingsVoice(c, tk)
 		case SettingsSectionSkill:
 			app.renderSettingsSkills(c, tk)
 		case SettingsSectionPlugin:

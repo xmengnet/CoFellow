@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // TestTaskOutputTool_BackgroundTask 覆盖 TaskOutput 读取后台 bash 任务：

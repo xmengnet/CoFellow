@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // 本文件承载「工具执行过程可见」能力。
@@ -43,6 +43,69 @@ func (app *ChatApp) AppendToolStartFor(sessionID, callID, name, input string) {
 			return
 		}
 		upsertToolStart(msg, callID, name, input)
+		rebuildDerived(msg)
+	})
+}
+
+// AppendProviderToolStart 服务端内置工具开始执行（兼容入口，sessionID 为空）。
+func (app *ChatApp) AppendProviderToolStart(callID, name, input string) {
+	app.AppendProviderToolFor("", callID, name, input, "", false)
+}
+
+// AppendProviderToolFor 建立或合并一张服务端内置工具卡（联网搜索/开页/出图）。
+//
+// 与客户端工具的三点差异，决定了它不能直接复用 AppendToolStartFor：
+//   - 由模型客户端在流式过程中发出，早于正文增量，因此卡片必须插在正文之前
+//     （insertToolPartByKind）；UpsertToolStart 只会追加，实时路径会把搜索卡
+//     排到回答后面，与历史重建的顺序不一致；
+//   - 调用方不执行任何操作，没有 Running 态可展示：call_started 时还没有结果，
+//     给 Running 状态；call_completed 已带输出，直接结算为 Completed；
+//   - call_started 与 call_completed 各带一半字段（名字/输入/输出/来源），
+//     两次都要合并到同一张卡上，不能建成两张。
+func (app *ChatApp) AppendProviderToolFor(sessionID, callID, name, input, output string, done bool) {
+	if callID == "" {
+		return
+	}
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+
+		msg := app.activeAssistFor(sessionID)
+		if msg == nil {
+			return
+		}
+		state := types.ToolStateRunning
+		if done {
+			state = types.ToolStateCompleted
+		}
+		if part := findToolPart(msg, callID); part != nil && part.Tool != nil {
+			// 第二次事件（call_completed）只补齐字段，不重建卡片：
+			// 调用 ID 相同就是同一次搜索，重复建卡会让同一轮出现两张。
+			if name != "" {
+				part.Tool.ToolName = name
+			}
+			if input != "" {
+				part.Tool.Input = input
+			}
+			if output != "" {
+				part.Tool.Output = output
+			}
+			part.Tool.State = state
+		} else {
+			// ProviderExecuted 只用于让 insertToolPartByKind 把它插到正文之前，
+			// 与历史重建（hydrateMessages）用到的是同一个判据。
+			providerExecuted := true
+			insertToolPartByKind(msg, MessagePart{
+				Kind: PartTool,
+				Tool: &ToolDisplayItem{
+					ToolCallID: callID,
+					ToolName:   name,
+					Input:      input,
+					Output:     output,
+					State:      state,
+				},
+			}, types.ModelToolCall{ID: callID, Name: name, ProviderExecuted: &providerExecuted})
+		}
 		rebuildDerived(msg)
 	})
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 type AttachmentMeta struct {

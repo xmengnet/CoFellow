@@ -11,9 +11,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // isolateImportRecord 隔离测试对导入记录目录的写入。

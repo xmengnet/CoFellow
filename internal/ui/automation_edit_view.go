@@ -20,9 +20,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // permissionModeOptions 是无人值守执行档位（只由用户在此选择，模型不可改）。

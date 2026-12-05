@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // handleConfig 读取或更新配置

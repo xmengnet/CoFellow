@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // 多会话并行且分属不同工作区时，工具根必须按快照隔离

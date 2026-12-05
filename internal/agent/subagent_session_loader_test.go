@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSubagentSessionLoader_LoadsByAgentID 验证冷恢复能在全量会话里按

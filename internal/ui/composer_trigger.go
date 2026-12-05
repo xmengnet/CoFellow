@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"zcode-go/internal/composer"
+	"liyp.cc/cofellow/internal/composer"
 )
 
 // composerTokenInfo 是光标所在的活动触发 token。

@@ -10,8 +10,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件承载「子智能体在消息流里怎么展示」（parity spec §10.4）。

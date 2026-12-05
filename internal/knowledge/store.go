@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/sqliteutil"
+	"liyp.cc/cofellow/internal/sqliteutil"
 
 	_ "modernc.org/sqlite"
 )

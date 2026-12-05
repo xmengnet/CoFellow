@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/sqliteutil"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/sqliteutil"
 )
 
 // withProjectTestHome 隔离 AppHome 并返回目录；收尾还原到调用前的值。

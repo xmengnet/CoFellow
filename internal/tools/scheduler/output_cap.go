@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // toolOutputCapBytes 是单条工具结果进入上下文的上限。

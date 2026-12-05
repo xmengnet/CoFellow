@@ -1,6 +1,6 @@
 package session
 
-import "zcode-go/internal/core/types"
+import "liyp.cc/cofellow/internal/core/types"
 
 // 本文件是「完整 transcript」与「模型可见上下文」之间唯一的分界线
 // （docs/kernel/context-compaction-spec.md §3.3 方案 B）。

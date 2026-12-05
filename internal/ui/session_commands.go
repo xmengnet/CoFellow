@@ -15,8 +15,8 @@ import (
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // ClearCurrentSession 原地清空当前会话的消息、用量与投影（/clear）。

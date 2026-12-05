@@ -18,8 +18,8 @@ import (
 
 	"github.com/hinshun/vt10x"
 
-	"zcode-go/internal/config"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // DefaultCols/DefaultRows 会话创建时的初始网格尺寸，随后由 UI 按面板尺寸 Resize。

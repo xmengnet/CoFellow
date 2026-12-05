@@ -6,9 +6,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	sessionstore "zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // 用户报障：上下文容量面板只剩「消息 100%」，各来源比例丢失。

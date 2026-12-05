@@ -7,9 +7,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 自动化主视图：列表 → 编辑 → 保存 → 历史 → 删除的完整交互回归。

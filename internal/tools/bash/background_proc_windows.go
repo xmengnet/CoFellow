@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"strconv"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // Windows 没有 POSIX 进程组：用 taskkill /T 按进程树终止，

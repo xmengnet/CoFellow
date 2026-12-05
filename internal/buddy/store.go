@@ -19,7 +19,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"zcode-go/internal/sqliteutil"
+	"liyp.cc/cofellow/internal/sqliteutil"
 )
 
 // ErrNotFound 表示伙伴 Profile 或关联记录不存在。

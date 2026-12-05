@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // TestComposerPromptExpansion 覆盖成功路径的展开与内容块组装。

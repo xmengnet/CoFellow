@@ -10,8 +10,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
-	"zcode-go/internal/terminal"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/terminal"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 本文件承担底部终端抽屉（参考 finallyshell，使用 mygo 的 Ghostty VT 终端插件）：

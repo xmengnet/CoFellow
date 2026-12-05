@@ -9,10 +9,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/ui/components"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // 本文件承载「消息内联编辑、按会话草稿、重新生成与分支」的 UI 状态流转。
@@ -438,6 +438,9 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	app.switchSidePaneOwnerLocked(sess.ID)
 	// 计划模式是会话级状态：切到别的会话必须先退出，否则横幅会跟着跑。
 	app.resetPlanStateLocked()
+	// 语音录音/转写是全局设备与全局状态：切走会话时收尾，
+	// 否则麦克风会在后台一直开着（用户看不到任何录音指示）。
+	app.abortVoiceLocked()
 	app.CurrentSession = sess
 	app.Draft = false
 	app.DraftProjectID = ""
@@ -457,13 +460,23 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 压缩提示不是 transcript 的一部分：切回会话时补显示此前错过的提示。
 	app.drainPendingCompactionNotices(sess.ID)
 	app.rebuildArtifactsLocked(sess.Messages)
-	// 先完成历史轮次用量/时间回填，再追加仍在流式中的活跃消息，避免旧用量误挂到 live 消息。
-	app.Messages = applyTurnUsagesToMessages(app.Messages, sess.TurnUsages, app.CurrentContextWindow, app)
 	// 该会话若仍在执行一轮，它的活跃 assistant 消息（正在接收增量）不在
 	// sess.Messages 里（历史只在轮次结束时写回）。hydrate 会重建整个列表，
 	// 若不把它接回去，用户切走再回来会看到「正在跑的内容没了」，
 	// 而后续增量会继续写进一个已经不在列表里的对象——表现为有输出但看不见。
-	if live := app.activeAssist[sess.ID]; live != nil {
+	//
+	// 但这份「历史里还没有本轮」的假设被中途检查点打破了：checkpointLoop
+	// 每 10 秒把本轮稳定前缀写进同一个 store，hydrate 会读到本轮的一部分。
+	// 直接 append 活跃消息就会把同一轮画两遍——前半段来自检查点、后半段是
+	// 活跃消息自己，现场表现是同一段旁白与同一批工具卡连着出现两次。
+	// 所以先摘掉 hydrate 结果里属于本轮的半成品，再挂回活跃消息。
+	live := app.activeAssist[sess.ID]
+	if live != nil {
+		app.Messages = stripHydratedRunningTail(app.Messages, live)
+	}
+	// 先完成历史轮次用量/时间回填，再追加仍在流式中的活跃消息，避免旧用量误挂到 live 消息。
+	app.Messages = applyTurnUsagesToMessages(app.Messages, sess.TurnUsages, app.CurrentContextWindow, app)
+	if live != nil {
 		app.Messages = append(app.Messages, live)
 	}
 	// 切换会话时的上下文占用必须与模型实际看到的一致：有压缩边界就读投影
@@ -491,6 +504,9 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 切回某会话时恢复它的活跃 assistant 消息：该会话的轮次可能仍在后台跑，
 	// 增量要继续写进它自己的那条消息，而不是新会话的。
 	app.syncActiveAssistForCurrentLocked()
+	// 审批卡同理：只展示「眼前这个会话」的待审批。切走时上一个会话的卡要收起，
+	// 切回来时它若仍在等回答要重新出现——否则那一轮会在后台无声挂住。
+	app.refreshPendingPermissionLocked()
 	// 切换会话必须重算运行态：新会话可能有自己的轮次在跑（后台执行），
 	// 也可能什么都没跑。旧实现留着全局 IsStreaming=true，会让新会话的
 	// 编辑/重试/分支全部被误禁用。
@@ -510,6 +526,124 @@ type hydratedTurn struct {
 	user          *ChatMessageItem
 	assist        *ChatMessageItem
 	nextUserStart time.Time
+}
+
+// stripHydratedRunningTail 从 hydrate 结果里摘掉「与活跃消息重复的那截半成品」。
+//
+// 中途检查点每 10 秒把本轮稳定前缀写进 store（见 agent/session/checkpoint.go），
+// 因此切回运行中的会话时 hydrate 会读到本轮的一部分：本轮的用户消息、已完成的
+// 若干步正文与工具卡。活跃消息随后会被挂回列表，两者叠加就是同一轮画两遍。
+//
+// 判据只看内容覆盖，不看时间与下标：从尾部往前，凡是能被活跃消息覆盖的助手
+// 片段都属于本轮。用户气泡要保留（提问与轮中插话都是用户亲手输入的内容），
+// 但要越过它继续往前扫——插话把本轮切成多段助手消息，只截断到最近一条用户
+// 消息前面会漏掉插话之前那截半成品。撞到「本轮起点气泡之前的往轮内容」或
+// 覆盖不了的片段就停，宁可保留一份历史，也不要误删真正的往轮回答。
+func stripHydratedRunningTail(items []*ChatMessageItem, live *ChatMessageItem) []*ChatMessageItem {
+	if live == nil || len(items) == 0 {
+		return items
+	}
+	// drop 只标助手片段：用户气泡与提示行原样保留。
+	drop := make(map[int]struct{})
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it == nil {
+			break
+		}
+		if it.Role == types.RoleUser {
+			// 轮中插话（晚于本轮起跑）要保留气泡并继续往前找它之前那截半成品；
+			// 本轮起点气泡与往轮用户消息都是扫描的终点。
+			if isSteerBubble(it, live) {
+				continue
+			}
+			break
+		}
+		if it.Role != types.RoleAssistant {
+			// 提示行等非历史半成品，保守停止。
+			break
+		}
+		// 活跃消息本身若已在列表里（重复调用、外部已挂回），它不是「半成品」：
+		// 用它的正文匹配自身必然命中，删掉就会让正在跑的内容整条消失。
+		if it == live || !runningTailCoveredByLive(it, live) {
+			break
+		}
+		drop[i] = struct{}{}
+	}
+	if len(drop) == 0 {
+		return items
+	}
+	stripped := make([]*ChatMessageItem, 0, len(items)-len(drop))
+	for i, it := range items {
+		if _, ok := drop[i]; ok {
+			continue
+		}
+		stripped = append(stripped, it)
+	}
+	return stripped
+}
+
+// isSteerBubble 判断一条用户气泡是不是「本轮起跑之后的轮中插话」。
+//
+// 起点气泡与活跃消息共用 onSubmissionStarted 里的同一个 now，二者只差微秒；
+// 插话气泡至少晚一次模型往返。时间缺失时按「不是插话」处理（保守：会在它这里停）。
+func isSteerBubble(it, live *ChatMessageItem) bool {
+	return !live.TurnStartedAt.IsZero() &&
+		!it.CreatedAt.IsZero() &&
+		it.CreatedAt.After(live.TurnStartedAt.Add(steerBubbleTolerance))
+}
+
+// steerBubbleTolerance 是「起点气泡」与「轮中插话气泡」的判定余量。
+// 2 秒足以吃掉调度抖动而不会把插话认成起点。
+const steerBubbleTolerance = 2 * time.Second
+
+// runningTailCoveredByLive 判断 hydrate 出来的助手片段是否已被活跃消息覆盖。
+//
+// 判据基于「检查点只写已完成前缀」这一事实：
+//   - 时间：片段不得早于本轮起跑（早于即上一轮，立刻停）；
+//   - 每一段正文都能在活跃消息的正文里原样找到；
+//   - 每一个工具调用 ID 都出现在活跃消息里。
+//
+// 三条都成立说明这段内容就是活跃消息的前半截，留着必然重复。
+// 任何一条不成立（不是同一轮，或断流恢复已撕掉活跃消息的尾巴）都保守保留——
+// 宁可留下一份历史，也不能让用户切回会话时丢掉真正的上一轮回答。
+func runningTailCoveredByLive(tail, live *ChatMessageItem) bool {
+	if tail == nil || live == nil {
+		return false
+	}
+	// 时间判据优先：上一轮的 CreatedAt 一定早于本轮起跑。
+	// 正文判据单独用有误伤风险（模型复述同一句话完全可能），时间不会骗人。
+	if !live.TurnStartedAt.IsZero() && !tail.CreatedAt.IsZero() &&
+		tail.CreatedAt.Before(live.TurnStartedAt.Add(-steerBubbleTolerance)) {
+		return false
+	}
+	liveToolIDs := make(map[string]struct{}, len(live.Parts))
+	for _, p := range live.Parts {
+		if p.Kind == PartTool && p.Tool != nil {
+			liveToolIDs[p.Tool.ToolCallID] = struct{}{}
+		}
+	}
+	covered := false
+	for _, p := range tail.Parts {
+		switch p.Kind {
+		case PartText:
+			if strings.TrimSpace(p.Text) == "" {
+				continue
+			}
+			if !strings.Contains(live.Text, p.Text) {
+				return false
+			}
+			covered = true
+		case PartTool:
+			if p.Tool == nil {
+				continue
+			}
+			if _, ok := liveToolIDs[p.Tool.ToolCallID]; !ok {
+				return false
+			}
+			covered = true
+		}
+	}
+	return covered
 }
 
 // applyTurnUsagesToMessages 将逐轮用量记录匹配回填到已聚合的历史轮次消息上。

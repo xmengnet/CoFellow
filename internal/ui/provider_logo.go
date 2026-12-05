@@ -9,7 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	ailogo "github.com/yldm-tech/ai-logo/mygo"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // ailogo 图标懒解析缓存：只有真正用到的品牌才会解开归档。

@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"zcode-go/internal/buildinfo"
+	"liyp.cc/cofellow/internal/buildinfo"
 )
 
 // TestSystemInfoReportsBuildVersion 钉住 /api/system 的版本来源。

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // readLogEvents 读取日志目录里唯一的按天 JSONL，返回已解析的行。

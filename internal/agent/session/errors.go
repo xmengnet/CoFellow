@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/model"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/model"
 )
 
 // TurnErrorInfo 是错误展示需要的可读信息。

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // mockSlowReadOnlyTool 模拟耗时 40ms 的只读工具

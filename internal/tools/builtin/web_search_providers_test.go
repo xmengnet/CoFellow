@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func newWebSearchToolWithConfig(cfg config.WebSearchConfig) *WebSearchTool {

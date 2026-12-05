@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // newTitleSourceStores 返回两种 Store 实现，供标题来源/自动命名的契约用例共用。

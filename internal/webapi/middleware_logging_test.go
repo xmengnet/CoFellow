@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 func readHTTPLogEvents(t *testing.T, dir string) []map[string]any {

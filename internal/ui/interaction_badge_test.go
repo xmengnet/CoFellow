@@ -8,10 +8,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestSidebarShowsAwaitingBadge 验证侧栏任务行在「有提问待作答」时显示「等待确认」，

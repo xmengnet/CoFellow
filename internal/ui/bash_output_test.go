@@ -11,9 +11,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // waitForFileContent 轮询输出文件直到出现期望内容；后台命令是子进程写盘，

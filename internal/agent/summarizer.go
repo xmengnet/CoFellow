@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	corecontext "zcode-go/internal/core/context"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // modelSummarizer 用当前会话模型生成压缩摘要。

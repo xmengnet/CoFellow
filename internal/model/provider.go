@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/pkg/modelcatalog"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/pkg/modelcatalog"
 )
 
 // HelperClient 当用户未配置有效 APIKey 时，提供友好的本地辅助指引响应

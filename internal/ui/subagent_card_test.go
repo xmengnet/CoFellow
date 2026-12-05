@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归 parity spec §10.4 的 UI 展示规格：

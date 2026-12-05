@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件实现 Anthropic 提示缓存断点。

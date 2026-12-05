@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归「OpenAI 兼容端点的 tool_calls index 不连续」。

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func searchMeta(id, title string, updated time.Time, mutate func(*session.SessionMeta)) session.SessionMeta {

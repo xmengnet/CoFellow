@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件为侧栏任务搜索提供「可搜索正文」的只读索引。

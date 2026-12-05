@@ -3,8 +3,8 @@ package agent
 import (
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // knowledgeCreateDefaults 应把配置里的建库默认参数原样映射到 knowledge.CreateDefaults。

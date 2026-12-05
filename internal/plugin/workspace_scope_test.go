@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 func newWorkspaceScopeTestStore(t *testing.T) (*Store, string) {

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // OffPeakStatus 闲时任务状态。

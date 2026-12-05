@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/diff"
 	"os"
 	"path/filepath"
 	"strings"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/diff"
 )
 
 // ReadTool 读取文件内容并附带行号

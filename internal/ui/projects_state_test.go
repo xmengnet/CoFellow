@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 项目清单没有出厂种子：全新配置（或用户删掉 ~/.cofellow 后）项目区必须为空。

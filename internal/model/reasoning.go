@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件把「思考强度」档位翻译成各协议真正能发送的请求参数。

@@ -5,8 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/automation"
-	"zcode-go/internal/core/plan"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/core/plan"
 )
 
 func TestComponents_BadgeAndDiffView(t *testing.T) {

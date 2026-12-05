@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // BackfillDisplayText 给旧版技能展开消息补回展示原文。

@@ -12,7 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 // TestMascotAssetsCoverAllCombinations 每个 (配色, 状态) 都必须有素材。

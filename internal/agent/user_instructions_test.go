@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // withUserInstructionsHome 隔离 ~/.cofellow，避免测试读写开发者本机的 AGENTS.md。

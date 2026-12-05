@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/sqliteutil"
 	_ "modernc.org/sqlite"
-	"zcode-go/internal/config"
-	"zcode-go/internal/project"
-	"zcode-go/internal/sqliteutil"
 )
 
 // 项目清单持久化：新建项目要跨重启保留。

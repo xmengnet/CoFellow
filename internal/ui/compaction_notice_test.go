@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestCompactionNoticeAppearsInConversation：压缩事件必须让用户在对话流里看到。
@@ -73,5 +73,21 @@ func TestDrainPendingCompactionNoticeOnSwitch(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("buffered reactive notice not shown after switching back")
+	}
+}
+
+// TestCompactionNoticeNotShownInDraft：草稿态（新任务）不属于任何会话，
+// 别的会话的压缩提示必须缓存，不能插进空白新任务的对话流。
+func TestCompactionNoticeNotShownInDraft(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.enterDraft("", "", t.TempDir())
+
+	app.AppendCompactionNoticeFor("sess_a", types.ContextCompactedPayload{Trigger: "auto"})
+
+	if len(app.Messages) != 0 {
+		t.Fatalf("draft view must not render another session's compaction notice: %+v", app.Messages)
+	}
+	if len(app.pendingCompactionNotices["sess_a"]) != 1 {
+		t.Fatalf("notice should be buffered for sess_a, got %v", app.pendingCompactionNotices)
 	}
 }

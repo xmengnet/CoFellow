@@ -3,13 +3,13 @@ package subagent
 import (
 	"context"
 	"encoding/json"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 	"strings"
 	"testing"
 	"time"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
 )
 
 // mockModelClient 模拟模型客户端

@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // TestSessionRunnerBindsMemoryToItsOwnProjectRoot 不同会话 runner 的记忆库按各自项目根隔离。

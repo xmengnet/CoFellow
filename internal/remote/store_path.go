@@ -3,7 +3,7 @@ package remote
 import (
 	"sync"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // store_path.go：remote.json 路径的唯一解析点。

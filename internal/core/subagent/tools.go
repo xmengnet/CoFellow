@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"liyp.cc/cofellow/internal/tools"
 	"strings"
-	"zcode-go/internal/tools"
 )
 
 // AgentTool 允许父 Agent 派发子智能体执行复杂子任务

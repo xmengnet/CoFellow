@@ -523,19 +523,19 @@ cancel()   // ← 这里
 ### 提交序列
 
 ```
-fee086db fix(zcode-go/ui): 修复 StopCurrentTurn 持锁调用 cancel 导致的停止失效
-d65f3b52 fix(zcode-go/agent): 热更新广播到每会话 runner
-973cffd8 fix(zcode-go/ui): 修复切会话丢内容、误重绑工作区与 UI 线程构造 runner
-d95de639 fix(zcode-go/cli): 收尾改走 seat，修复中断丢半轮与用量缺失
-1bfa072d refactor(zcode-go/ui): 运行态收敛到 Seat，UI 只做投影
-09e68ebe feat(zcode-go/session): seat 存储适配层与取消函数访问器
+fee086db fix(liyp.cc/cofellow/ui): 修复 StopCurrentTurn 持锁调用 cancel 导致的停止失效
+d65f3b52 fix(liyp.cc/cofellow/agent): 热更新广播到每会话 runner
+973cffd8 fix(liyp.cc/cofellow/ui): 修复切会话丢内容、误重绑工作区与 UI 线程构造 runner
+d95de639 fix(liyp.cc/cofellow/cli): 收尾改走 seat，修复中断丢半轮与用量缺失
+1bfa072d refactor(liyp.cc/cofellow/ui): 运行态收敛到 Seat，UI 只做投影
+09e68ebe feat(liyp.cc/cofellow/session): seat 存储适配层与取消函数访问器
 9a21640a feat(zcode-go): 审批按 requestID 路由，计划模式按会话隔离
-65d404df feat(zcode-go/ui): 按会话路由流式增量与工具事件
-ba0f9aa5 feat(zcode-go/agent): 每会话 TurnRunner 与定时任务结果回投
-101784b6 feat(zcode-go/core): 每轮工具快照、工具事件进 TurnEvent、会话级授权隔离
-51529544 feat(zcode-go/session): seat 接管轮次落盘收尾
-052bad1f feat(zcode-go/tools): 工作区快照隔离与会话身份透传
-2c943d56 feat(zcode-go/session): 新增 SessionSeat 骨架与 Registry
+65d404df feat(liyp.cc/cofellow/ui): 按会话路由流式增量与工具事件
+ba0f9aa5 feat(liyp.cc/cofellow/agent): 每会话 TurnRunner 与定时任务结果回投
+101784b6 feat(liyp.cc/cofellow/core): 每轮工具快照、工具事件进 TurnEvent、会话级授权隔离
+51529544 feat(liyp.cc/cofellow/session): seat 接管轮次落盘收尾
+052bad1f feat(liyp.cc/cofellow/tools): 工作区快照隔离与会话身份透传
+2c943d56 feat(liyp.cc/cofellow/session): 新增 SessionSeat 骨架与 Registry
 1c50bb46 refactor(zcode-go): 抽出 TurnRunner 接口
 ```
 

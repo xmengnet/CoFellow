@@ -1,0 +1,169 @@
+From 1b26ddc45ba4e559cab1a8f4ba1b584ead91e85b Mon Sep 17 00:00:00 2001
+From: liyp <my@liyp.cc>
+Date: Sat, 5 Dec 2026 19:58:30 +0800
+Subject: [PATCH] fix(ui): don't paint spans the span cache no longer describes
+
+Why: spanPaint pairs the element's spans with the styles cached for them:
+at binary-searches styles, then callers index spans with the answer. A
+paragraph's spans live in a buffer its state keeps and reuses
+(inlineSpans), and another element taking the state in its place in the
+same frame fills that buffer again, shorter. The cache then holds styles
+for more spans than the element has, and sp.spans[k] runs off the end:
+index out of range in backgrounds, color and stroke.
+
+What: paintSpans refreshes the cached styles when their length no longer
+matches the element's spans, so the pair always describes one list. at
+also never answers past len(spans): a caller may hold a spanPaint across
+a buffer reuse.
+
+Validation: new tests fail on HEAD (spans=1 styles=2, and at(2) = 1 past
+len 1) and pass with the fix. go test ./ui/ keeps only the failures that
+also fail on clean HEAD (TestScaledTextGrowsWithScale,
+TestSelectBaseScrollsToHighlight, TestTableRowHeight, TestTableRows,
+TestTransitionMovesElements).
+---
+ ui/inline_ghost_span_test.go | 97 ++++++++++++++++++++++++++++++++++++
+ ui/richtext.go               | 16 +++++-
+ 2 files changed, 112 insertions(+), 1 deletion(-)
+ create mode 100644 ui/inline_ghost_span_test.go
+
+diff --git a/ui/inline_ghost_span_test.go b/ui/inline_ghost_span_test.go
+new file mode 100644
+index 00000000..5ecec12a
+--- /dev/null
++++ b/ui/inline_ghost_span_test.go
+@@ -0,0 +1,97 @@
++package ui
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/text"
++)
++
++// TestSpanPaint_RefreshesStylesWhenSpansShrink 钉住 paintSpans 的不变量：
++// spanPaint 里的 spans 与 styles 必须描述同一个列表。
++//
++// 段落的 spans 存在 state 的复用缓冲区里（inlineSpans 用 append(sc.inline[:0], ...)），
++// 另一个元素在同一帧「接管」这份 state 时会把它写得更短，而 spanCache
++// 里仍是上一次、更长的 styles。若 paintSpans 直接按引用交给 spanPaint，
++// at() 用 len(styles) 做上界返回的下标就会落在 spans 之外，backgrounds /
++// color / stroke 取 sp.spans[k] 越界（线上崩溃：index out of range）。
++func TestSpanPaint_RefreshesStylesWhenSpansShrink(t *testing.T) {
++	n := &node{
++		spans: []Span{
++			{Text: "Read the docs", Background: RGB(255, 0, 0)},
++			{Text: " now.", Background: RGB(0, 0, 255)},
++		},
++		st: &state{},
++	}
++	var before spanPaint
++	if n.paintSpans(&before) == nil {
++		t.Fatal("paintSpans returned nil for painted spans")
++	}
++	if len(before.styles) != 2 {
++		t.Fatalf("styles=%d, want 2", len(before.styles))
++	}
++
++	// 下一帧：布局缓存说 spans 没变（spansKey 非空），但缓冲区被接管者
++	// 原地写短了。
++	n.spansKey = "cached"
++	n.spans = n.spans[:1]
++
++	var after spanPaint
++	if n.paintSpans(&after) == nil {
++		t.Fatal("paintSpans returned nil after the buffer shrank")
++	}
++	if len(after.spans) != len(after.styles) {
++		t.Fatalf("spans=%d styles=%d，两者必须等长", len(after.spans), len(after.styles))
++	}
++	for r := 0; r <= 20; r++ {
++		if k := after.at(r); k >= len(after.spans) {
++			t.Fatalf("at(%d) = %d，超出 spans 长度 %d", r, k, len(after.spans))
++		}
++	}
++}
++
++// TestSpanPaint_AtBoundsAgainstSpans at() 返回的下标必须永远落在 spans 内。
++// styles 比 spans 长正是崩溃时的状态。
++func TestSpanPaint_AtBoundsAgainstSpans(t *testing.T) {
++	sp := &spanPaint{
++		spans: []Span{{Text: "hi"}},
++		styles: []text.Span{
++			{End: 2},
++			{End: 10},
++		},
++	}
++	for r := 0; r <= 12; r++ {
++		if k := sp.at(r); k >= len(sp.spans) {
++			t.Fatalf("at(%d) = %d，超出 spans 长度 %d", r, k, len(sp.spans))
++		}
++	}
++}
++
++// TestGhostOfParagraphKeepsSpans 退出动画的副本必须拿到自己的一份 spans，
++// 否则它和原元素共用同一块缓冲区。
++func TestGhostOfParagraphKeepsSpans(t *testing.T) {
++	var para *node
++	tt := coreNewTester(func(c *context) {
++		coreColumn(c).Padding(10).Children(func() {
++			para = coreRichText(c).Children(func() {
++				coreText(c, "Read ")
++				coreLink(c, "the docs", "https://example.com")
++				coreText(c, " now.")
++			})
++		})
++	}, 400, 200)
++	tt.Frame()
++
++	if para == nil || len(para.spans) == 0 {
++		t.Skip("段落没有 spans")
++	}
++	g := ghostOf(para)
++	if len(g.spans) != len(para.spans) {
++		t.Fatalf("副本 spans=%d，原元素 spans=%d", len(g.spans), len(para.spans))
++	}
++	if g.st == nil || g.st.spans == nil {
++		t.Fatal("副本没有独立的 spanCache")
++	}
++	if len(g.st.spans.styles) != len(g.spans) {
++		t.Fatalf("副本 styles=%d spans=%d，必须等长", len(g.st.spans.styles), len(g.spans))
++	}
++}
+diff --git a/ui/richtext.go b/ui/richtext.go
+index 2f5d40e0..a71a663c 100644
+--- a/ui/richtext.go
++++ b/ui/richtext.go
+@@ -464,6 +464,17 @@ func (e *node) paintSpans(sp *spanPaint) *spanPaint {
+ 	if !sc.paints {
+ 		return nil
+ 	}
++	// spans and styles must describe the same list: at finds a span by
++	// binary searching styles, then indexes spans with the result. A
++	// paragraph's spans live in a buffer its state keeps and reuses
++	// (inlineSpans), and another element taking the state in its place
++	// fills that buffer again, shorter, before this frame paints. The
++	// cache then holds the styles of the spans it saw, which are no longer
++	// the spans e has: describe e's as they are now, or at answers with an
++	// index past them (index out of range in backgrounds, color, stroke).
++	if len(sc.styles) != len(e.spans) {
++		sc.update(e.spans)
++	}
+ 	*sp = spanPaint{spans: e.spans, styles: sc.styles}
+ 	return sp
+ }
+@@ -479,7 +490,10 @@ func (sp *spanPaint) at(r int) int {
+ 			hi = m
+ 		}
+ 	}
+-	if lo == len(sp.styles) {
++	// styles bounds the search; spans is what callers index with the
++	// result. They describe the same list, but a caller may hold a
++	// spanPaint across a buffer reuse, so never answer past spans.
++	if lo >= len(sp.spans) {
+ 		return -1
+ 	}
+ 	return lo
+-- 
+2.56.1
+

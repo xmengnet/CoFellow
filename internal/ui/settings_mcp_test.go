@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestSettingsMCPRendersServerList 验证 MCP 设置面板正常渲染已配置的服务器列表与状态

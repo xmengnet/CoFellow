@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // Registry 按 sessionID 管理 seat（kernel-ui-decoupling-spec.md §4 的 O2）。

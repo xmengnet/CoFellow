@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestTerminalKeySequence 覆盖按键到 VT 转义序列的映射（不依赖真实 shell）。

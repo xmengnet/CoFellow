@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 func readModelLogEvents(t *testing.T, dir string) []map[string]any {

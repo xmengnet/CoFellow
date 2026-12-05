@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/machine"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/machine"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // scriptedStep 是脚本化模型的一步输出：正常响应或错误二选一。

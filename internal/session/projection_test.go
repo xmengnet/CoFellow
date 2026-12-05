@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func msg(role types.RoleType, text string) types.ModelMessage {

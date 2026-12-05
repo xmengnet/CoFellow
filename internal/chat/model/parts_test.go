@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // fakeItem 是 model.Parts 的最小实现：它模拟原生客户端的行模型——

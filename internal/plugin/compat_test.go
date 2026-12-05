@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // writeFileOrFail 创建父目录并写入文件（测试夹具共用）。

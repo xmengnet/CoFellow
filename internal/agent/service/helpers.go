@@ -7,9 +7,9 @@ package service
 import (
 	"encoding/json"
 
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // riskToken 把 permission.Risk 映射为事件契约字符串（Risk 是 int 枚举）。

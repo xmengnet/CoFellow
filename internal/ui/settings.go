@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/hooks"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/hooks"
 )
 
 // SettingsSectionID 设置页左侧一级分类 ID
@@ -34,11 +34,14 @@ const (
 	// SettingsSectionKnowledge 知识库的全局配置：嵌入/重排模型、默认分块与检索参数、
 	// 存储与索引概览。与「记忆」并列放在 Agent 组：两者都是供 Agent 使用的资料面。
 	SettingsSectionKnowledge SettingsSectionID = "knowledge"
+	// SettingsSectionVoice 语音输入：选择转写模型与识别语言。
+	// 与知识库并列——两者都是「给某个功能指定一个专用模型」的配置面。
+	SettingsSectionVoice     SettingsSectionID = "voice"
 	SettingsSectionSubagents SettingsSectionID = "subagents"
-	SettingsSectionPlugin        SettingsSectionID = "plugin"
-	SettingsSectionMCP           SettingsSectionID = "mcp"
-	SettingsSectionSkill         SettingsSectionID = "skill"
-	SettingsSectionHooks         SettingsSectionID = "hooks"
+	SettingsSectionPlugin    SettingsSectionID = "plugin"
+	SettingsSectionMCP       SettingsSectionID = "mcp"
+	SettingsSectionSkill     SettingsSectionID = "skill"
+	SettingsSectionHooks     SettingsSectionID = "hooks"
 
 	// 数据与统计
 	SettingsSectionUsage    SettingsSectionID = "usage"
@@ -80,6 +83,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionAgentBehavior, Label: "行为与工具", Icon: lucide.SlidersVertical},
 			{ID: SettingsSectionMemory, Label: "记忆", Icon: lucide.Brain},
 			{ID: SettingsSectionKnowledge, Label: "知识库", Icon: lucide.Library},
+			{ID: SettingsSectionVoice, Label: "语音", Icon: lucide.Mic},
 			{ID: SettingsSectionSubagents, Label: "子智能体", Icon: lucide.Users},
 			{ID: SettingsSectionPlugin, Label: "插件", Icon: lucide.Plug},
 			{ID: SettingsSectionMCP, Label: "MCP 服务器", Icon: lucide.Server},
@@ -130,6 +134,9 @@ type SettingsModelDraft struct {
 	// Embedding 把该模型标记为嵌入模型：它只用于知识库向量化，
 	// 不进聊天页模型菜单，也不参与对话模型选择。
 	Embedding bool
+	// Transcription 把该模型标记为语音转写模型：它只用于录音转文字，
+	// 同样不进聊天页菜单、不参与对话选择。与 Embedding 互斥，勾一个清另一个。
+	Transcription bool
 	// Reasoning 是「支持思考档位」开关，直接绑定 ReasoningLevels 是否非空。
 	//
 	// 它不再是唯一的档位表示：真正的档位列表在 ReasoningLevels 里，用户可以在
@@ -339,6 +346,9 @@ type SettingsDraft struct {
 
 	// 模型列表新增/编辑弹窗
 	ModelDialog SettingsModelDraft
+	// ModelKindFilter 是模型设置页的类型筛选：""=全部，或 chat/embedding/transcription。
+	// 纯浏览状态，不写盘；切换供应商时重置为全部。
+	ModelKindFilter string
 
 	// 保存状态反馈
 	SaveResultMessage string
@@ -435,6 +445,11 @@ type SettingsDraft struct {
 	// KnowledgeUI 是下拉展开、探查结果、保存反馈等瞬时态。
 	Knowledge   config.KnowledgeConfig
 	KnowledgeUI KnowledgeSettingsUIState
+
+	// Voice 是语音输入配置草稿；VoiceUI 是供应商/模型候选与保存反馈等瞬时态。
+	// 两者分开是因为前者要写盘、后者只在界面生命周期内有效。
+	Voice   config.VoiceConfig
+	VoiceUI VoiceSettingsUIState
 
 	// 使用统计页的扫描快照：Loaded=false 时渲染前重扫一次，
 	// 轮次结束或点刷新会把它置为 false。
@@ -546,6 +561,8 @@ func (d *SettingsDraft) ProviderByID(id string) *config.ProviderConfig {
 // SelectProvider 切换选中的供应商，并把选择指向它的第一个模型。
 func (d *SettingsDraft) SelectProvider(id string) {
 	d.SelectedProviderID = id
+	// 类型筛选跟着供应商走：上一家停在「语音」，换一家不该还空着。
+	d.ModelKindFilter = ""
 	p := d.Provider()
 	if p == nil {
 		return
@@ -566,6 +583,7 @@ func (d *SettingsDraft) SelectProvider(id string) {
 // 点保存后当前模型就被静默替换成那家的第一个模型。
 func (d *SettingsDraft) SelectProviderForInspection(id string) {
 	d.SelectedProviderID = id
+	d.ModelKindFilter = ""
 }
 
 // ActiveProvider 返回当前选择的供应商（可能为 nil）。
@@ -670,6 +688,8 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		HooksConfig:           *hooksCfg,
 		Knowledge:             cfg.Knowledge,
 		KnowledgeUI:           newKnowledgeSettingsUIState(cfg),
+		Voice:                 cfg.Voice,
+		VoiceUI:               newVoiceSettingsUIState(cfg),
 	}
 }
 

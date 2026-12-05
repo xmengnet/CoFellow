@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/core/subagent"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // subagentSessionRecorder 把子智能体的执行过程落盘成一条只读子会话。

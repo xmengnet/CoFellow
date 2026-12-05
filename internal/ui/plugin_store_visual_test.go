@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 插件列表必须渲染出名称与描述（详情页描述之外的第二层信息）。

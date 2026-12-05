@@ -13,9 +13,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools/bash"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools/bash"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // TodoItemParsed 待办任务解析项
@@ -1027,6 +1027,98 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 	}
 }
 
+// terminalCommandCollapsedLines / terminalCommandExpandedLines 是终端卡片
+// 命令回显区的行数上限，对应原版 ZCode ExecuteCommand 的 max-h-[3lh] /
+// max-h-[10lh]。
+//
+// 为什么按视觉行数而不是按字符截断：命令里换行位置本身有语义（heredoc
+// 的 <<'EOF' 边界、&& 串联的步骤），只截字符数会在中途断开半个 token；
+// 而限高+滚动保留全文，只是先露出前几行。
+const (
+	terminalCommandCollapsedLines = 3
+	terminalCommandExpandedLines  = 10
+	// terminalCommandCollapseThreshold 是「多长才值得折叠」的阈值（视觉行）。
+	// 与折叠行数相同：超过可见行数的命令都该给用户一个入口，
+	// 否则限高会把内容静默截掉，用户以为命令就这么短。
+	terminalCommandCollapseThreshold = terminalCommandCollapsedLines
+)
+
+// terminalCommandViewState 是命令回显区这一次渲染的布局决策。
+type terminalCommandViewState struct {
+	// maxLines > 0 时按该行数截断文本（折叠态）；0 表示渲染全文。
+	maxLines int
+	// scrollable 为真表示限高后由区内滚动承载剩余内容（展开态）。
+	scrollable bool
+	// maxHeight 是 scrollable 时的可视高度（像素）。
+	maxHeight float32
+	// overflowing 为真表示命令超出了可见行数，需要「展开命令 / 收起」入口。
+	overflowing bool
+	// toggleLabel 是折叠触发器的文案。
+	toggleLabel string
+	// promptInset 是触发器左缩进：与 `$ ` 提示符之后的正文对齐。
+	promptInset float32
+}
+
+// terminalCommandView 计算命令回显区该折叠还是该滚动。
+//
+// 判定口径与用户气泡折叠一致：按视觉行数（estimateVisualLines）而不是
+// 逻辑行数——一条命令里的超长路径换行后同样占多行版面。排版宽度取当前
+// 会话列宽（窄窗口折行更多，更早触发折叠），再扣掉卡片自身的固定占位。
+func (app *ChatApp) terminalCommandView(c *ui.Context, cmd string, open bool) terminalCommandViewState {
+	width := max(app.conversationWidth(c)-terminalCommandChromeWidth, 120)
+	lines := estimateVisualLines(cmd, width)
+	state := terminalCommandViewState{
+		overflowing: lines > terminalCommandCollapseThreshold,
+		toggleLabel: "展开命令",
+		promptInset: terminalCommandPromptWidth,
+	}
+	if open {
+		state.toggleLabel = "收起"
+	}
+	if !state.overflowing {
+		// 短命令：既不截断也不滚动，保持改造前的单块回显。
+		return state
+	}
+	if open {
+		// 展开态：全文 + 限高滚动，命令再长也不会撑破卡片。
+		state.maxLines = 0
+		state.scrollable = true
+		state.maxHeight = app.codeFontSize() * terminalCommandExpandedLines * terminalCommandLineHeight
+		return state
+	}
+	// 折叠态：由 MaxLines 在完整行边界上截断并补省略号。
+	state.maxLines = terminalCommandCollapsedLines
+	return state
+}
+
+// terminalCommandText 渲染命令正文。
+//
+// maxLines > 0 时用 mygo 的 MaxLines 截断（自带省略号，且落在完整行上）；
+// 0 表示全文。行高固定 1.6：与折叠行数的像素换算保持同一口径。
+//
+// PreserveSpaces 对应原版 pre 的 white-space: pre-wrap：heredoc 里
+// 脚本的缩进（Go 代码的 tab）是命令的一部分，默认空白处理会把行首
+// 缩进吃掉，命令读起来就变形了。
+func (app *ChatApp) terminalCommandText(c *ui.Context, tk *theme.Tokens, cmd string, maxLines int) {
+	text := display.Text(c, cmd, display.TextProps{FontSize: app.codeFontSize(), Code: true})
+	text.TextColor(tk.Text).LineHeight(terminalCommandLineHeight).
+		PreserveSpaces().Selectable()
+	if maxLines > 0 {
+		text.MaxLines(maxLines)
+	}
+}
+
+// terminalCommandChromeWidth 是命令回显区两侧的全部固定占位：
+// 卡片内边距 10+10、`$` 提示符与 gap、滚动条等保守余量。
+// 估算折行时宁可窄一点（更早折行 → 更早折叠），也不能让长命令漏判。
+const terminalCommandChromeWidth float32 = 72
+
+// terminalCommandPromptWidth 是触发器左缩进：`$ ` 的宽度（12px 等宽字符约 14px）。
+const terminalCommandPromptWidth float32 = 14
+
+// terminalCommandLineHeight 是命令回显区的行高倍数。
+const terminalCommandLineHeight float32 = 1.6
+
 // terminalOutputColor 决定终端输出整块的颜色。
 //
 // 只看工具终态，绝不解读输出内容：改造前按 error/warn/FAIL 等关键词
@@ -1083,14 +1175,57 @@ func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *To
 		// 命令回显：独立一档底色，与输出明确分成两块。
 		// 不再做 shell 语法高亮：`-A 30`、路径里的 `go`/`source` 会被词法器
 		// 染成数字红、关键字蓝，看起来像报错，纯属误导。
-		ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Start).
-			Background(tk.FillTertiary).Children(func() {
-			display.Text(c, "$", display.TextProps{FontSize: app.codeFontSize(), Code: true}).
-				TextColor(tk.Success)
-			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
-				display.Text(c, cmd, display.TextProps{FontSize: app.codeFontSize(), Code: true}).
-					TextColor(tk.Text).LineHeight(1.6).Selectable()
+		//
+		// 长命令必须折叠：heredoc（cat > f <<'EOF' 加整段脚本）会让回显区
+		// 无限长，一张卡片就吃掉整屏。对齐原版 ZCode ExecuteCommand：
+		// 折叠 3 行、展开后 10 行封顶并在区内滚动，按钮只在真的超行时才出现。
+		view := app.terminalCommandView(c, cmd, tool.CommandOpen)
+		ui.Column(c).FillWidth().Background(tk.FillTertiary).Children(func() {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.Start).Children(func() {
+				display.Text(c, "$", display.TextProps{FontSize: app.codeFontSize(), Code: true}).
+					TextColor(tk.Success)
+				if view.scrollable {
+					// 展开态：限高 + 区内滚动，命令再长也不撑破卡片。
+					ui.Scroll(c).Vertical().MaxHeight(view.maxHeight).Grow(1).MinWidth(0).Children(func() {
+						app.terminalCommandText(c, tk, cmd, 0)
+					})
+					return
+				}
+				ui.Row(c).Grow(1).MinWidth(0).Children(func() {
+					app.terminalCommandText(c, tk, cmd, view.maxLines)
+				})
 			})
+
+			if view.overflowing {
+				// 触发器与用户气泡的折叠入口同源（FontSmall + TextSecondary，
+				// 图标用更弱的 TextTertiary，悬停整体提亮）。
+				//
+				// 不要退到 FontCaption + TextTertiary：12px 弱色压在
+				// FillTertiary 上只有约 3.4:1，实机里几乎看不见——
+				// 侧栏那句 11px 文字就因为同样的对比度问题被改过。
+				ui.Row(c).Padding(0, 10, 6, 10).Children(func() {
+					trigger := ui.ButtonBase(c).Row().Gap(4).Padding(0, 0, 2, view.promptInset).
+						AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(view.toggleLabel)
+					textColor := tk.TextSecondary
+					iconColor := tk.TextTertiary
+					if trigger.Hovered() {
+						textColor = tk.Text
+						iconColor = tk.Text
+					}
+					trigger.Children(func() {
+						chevron := display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconInherit}).
+							FontSize(FontSmall).TextColor(iconColor)
+						if tool.CommandOpen {
+							chevron.Rotate(180)
+						}
+						display.Text(c, view.toggleLabel, display.TextProps{FontSize: FontSmall}).
+							TextColor(textColor)
+					})
+					if trigger.Clicked() {
+						tool.CommandOpen = !tool.CommandOpen
+					}
+				})
+			}
 		})
 
 		// 输出：整块一个 Text，长行交给横向滚动，不再逐行判断关键词上色。

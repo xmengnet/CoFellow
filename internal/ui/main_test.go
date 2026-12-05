@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestMain 把整个 ui 包的应用根目录钉在一个临时目录里。

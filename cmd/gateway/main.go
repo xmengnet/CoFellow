@@ -29,9 +29,9 @@ import (
 	"syscall"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/gateway"
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/gateway"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // DefaultAddr 是网关的默认监听地址。

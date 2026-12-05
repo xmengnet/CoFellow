@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/project"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // 本文件覆盖 Web 端自动化/闲时 API 的完整生命周期与安全边界：

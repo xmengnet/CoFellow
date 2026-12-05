@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"time"
 
-	"zcode-go/internal/buildinfo"
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/buildinfo"
+	"liyp.cc/cofellow/internal/config"
 )
 
 var serverStartTime = time.Now()

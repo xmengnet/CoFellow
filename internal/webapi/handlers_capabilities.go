@@ -3,7 +3,7 @@ package webapi
 import (
 	"net/http"
 
-	"zcode-go/internal/agent"
+	"liyp.cc/cofellow/internal/agent"
 )
 
 // handleSkills 返回当前所有已就绪并加载的 Agent 技能列表

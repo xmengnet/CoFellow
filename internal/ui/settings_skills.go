@@ -17,8 +17,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 var (

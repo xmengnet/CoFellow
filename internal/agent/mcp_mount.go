@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 const defaultMCPTimeout = 30 * time.Second

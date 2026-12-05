@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // Home 是伙伴的账号隔离目录：身份、用户画像、overlay、自有技能与项目。

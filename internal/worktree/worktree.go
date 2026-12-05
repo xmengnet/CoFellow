@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // 本包是受管 Git worktree 的最小封装。

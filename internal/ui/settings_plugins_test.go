@@ -8,8 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 本文件覆盖「设置 → 插件」页：真实列表（已安装 / 内置）、开关落盘与只读边界。

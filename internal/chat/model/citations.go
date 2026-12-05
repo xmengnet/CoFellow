@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // ApplyCitations 把引用角标插进正文，返回用于渲染的 Markdown。

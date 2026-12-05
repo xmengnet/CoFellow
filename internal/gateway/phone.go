@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // httpRequestTimeout 是普通 HTTP 请求的等待上限。

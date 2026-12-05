@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 协议探测：判断一个 Base URL 到底支持哪种接口协议。

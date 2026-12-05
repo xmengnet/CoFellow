@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // Reranker 对候选片段按与 query 的相关性重新打分。

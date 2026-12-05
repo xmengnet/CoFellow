@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // flakyStreamModel 前 N 次调用返回「流中途断开」的半截响应 + 错误，

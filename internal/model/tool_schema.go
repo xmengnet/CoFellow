@@ -1,7 +1,7 @@
 package model
 
 import (
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // toolParameters 返回工具定义里的 JSON Schema，缺失时补成空 object schema。

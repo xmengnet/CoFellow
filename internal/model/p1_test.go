@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestOpenAIUsageOnlyChunk 确认 usage-only chunk（choices 为空）不会被丢弃。

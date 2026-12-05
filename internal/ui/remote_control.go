@@ -29,7 +29,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/remotehost"
+	"liyp.cc/cofellow/internal/remotehost"
 )
 
 // remoteDeviceView 是设备列表的一行展示数据。

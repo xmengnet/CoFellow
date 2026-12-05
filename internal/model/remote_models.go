@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/pkg/modelcatalog"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/pkg/modelcatalog"
 )
 
 // ListRemoteModels 向供应商拉取可用模型列表。
@@ -40,35 +40,15 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	protocol := config.EffectiveProtocol(cfg.Protocol, baseURL, cfg.ModelName)
 	url := modelsURL(protocol, baseURL, false)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
+	body, statusErr := fetchModelsBody(ctx, url, cfg)
+	// 回退一次：kind=all 是网关（Magpie）的扩展参数，标准 OpenAI 兼容
+	// 端点会忽略它，但个别严格实现会以 400 拒绝未知 query。去掉参数
+	// 重试，保证「拉取模型列表」在这些端点上不会整个失败。
+	if statusErr != nil && strings.Contains(url, "?kind=all") {
+		body, statusErr = fetchModelsBody(ctx, strings.TrimSuffix(url, "?kind=all"), cfg)
 	}
-	if protocol == config.ProtocolAnthropic {
-		req.Header.Set("x-api-key", cfg.APIKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
-		if cfg.APIKey != "" {
-			req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-		}
-	}
-	req.Header.Set("Accept", "application/json")
-	// 显式设 UA：否则 net/http 会发 Go-http-client/1.1（见 config.UserAgent）。
-	req.Header.Set("User-Agent", config.UserAgent())
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("读取响应失败: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, brief(string(body)))
+	if statusErr != nil {
+		return nil, statusErr
 	}
 
 	// 多数实现返回 {"data":[{"id": "..."}], ...}；部分简化实现返回 {"models":["..."]}。
@@ -90,6 +70,11 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 		models = append(models, spec)
 	}
 	for _, item := range payload.Data {
+		// 纯视频模型（kind=video）没有对应的 ModelSpec 能力位，
+		// 纳入列表会让它在聊天菜单里变成一个点了必失败的对话模型。
+		if item.isVideoOnly() {
+			continue
+		}
 		add(item.spec())
 	}
 	for _, id := range payload.Models {
@@ -119,6 +104,40 @@ func ListRemoteModels(ctx context.Context, cfg config.ModelConfig) ([]config.Mod
 	return models, nil
 }
 
+// fetchModelsBody 请求模型列表地址并返回响应体，供解析与回退重试共用。
+func fetchModelsBody(ctx context.Context, url string, cfg config.ModelConfig) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	protocol := config.EffectiveProtocol(cfg.Protocol, cfg.BaseURL, cfg.ModelName)
+	if protocol == config.ProtocolAnthropic {
+		req.Header.Set("x-api-key", cfg.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	} else if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+	req.Header.Set("Accept", "application/json")
+	// 显式设 UA：否则 net/http 会发 Go-http-client/1.1（见 config.UserAgent）。
+	req.Header.Set("User-Agent", config.UserAgent())
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, brief(string(body)))
+	}
+	return body, nil
+}
+
 // modelsURL 拼接模型列表地址。embeddingOnly 时附加通用的 kind=embedding 过滤。
 //
 // Anthropic 原生协议的 /models 不支持用途过滤，返回原地址（调用方会跳过）。
@@ -136,7 +155,10 @@ func modelsURL(protocol, baseURL string, embeddingOnly bool) string {
 	if embeddingOnly {
 		return url + "?kind=embedding"
 	}
-	return url
+	// Magpie 等网关的 /models 默认只返回对话模型，image/video/embedding/
+	// rerank 需要用 kind 显式声明。kind=all 一次取全，标准 OpenAI 兼容
+	// 端点会忽略未知 query，行为不变。
+	return url + "?kind=all"
 }
 
 // fetchModelList 请求一个模型列表地址并解析；失败返回错误由调用方决定是否忽略。
@@ -252,6 +274,14 @@ func (e remoteModelEntry) spec() config.ModelSpec {
 	// 归类错误的代价是模型从聊天菜单消失，因此只在明确信号下判定。
 	if e.declaresEmbedding() || config.LooksLikeEmbeddingModel(id) {
 		spec.Kind = config.ModelKindEmbedding
+	} else if e.declaresTranscription() {
+		spec.Kind = config.ModelKindTranscription
+	}
+	// 网关用 kind=image 声明的纯图片模型（例如 codex/gpt-image-2）只能走
+	// /images/generations，不能当对话模型；家族规则未必覆盖所有名字，
+	// 这里以远端声明为准。
+	if strings.EqualFold(strings.TrimSpace(e.Kind), "image") {
+		spec.ImageGeneration = true
 	}
 	// 展示名与 ID 相同时不重复存，省掉一份冗余数据。
 	if spec.Name == spec.ID {
@@ -345,14 +375,37 @@ func brief(s string) string {
 // 兼容 OpenAI 的 object=model + type、网关的 kind 标签、OpenRouter 的
 // architecture，以及部分实现直接给的 embedding 字段。
 func (e remoteModelEntry) declaresEmbedding() bool {
-	if strings.EqualFold(strings.TrimSpace(e.Kind), "embedding") {
-		return true
+	return e.declaresKind("embedding")
+}
+
+// declaresTranscription 报告远端是否显式声明这是语音转写模型。
+//
+// 只认 kind/type/object 这类用途字段，**不看 modalities**：
+// 输入含 audio 的多模态对话模型（例如 MiMo-V2.6）也是「能听音频」，
+// 但它们走 chat/completions，标成转写模型会让它们从聊天菜单消失。
+func (e remoteModelEntry) declaresTranscription() bool {
+	for _, k := range []string{"transcription", "transcribe", "stt", "speech-to-text"} {
+		if e.declaresKind(k) {
+			return true
+		}
 	}
-	if strings.EqualFold(strings.TrimSpace(e.Type), "embedding") {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(e.Object), "embedding") {
-		return true
+	return false
+}
+
+// isVideoOnly 报告远端条目是否是纯视频模型。
+//
+// 视频生成既不是对话也不是图片，ModelSpec 没有能表达它的字段；
+// 与其让它以「对话模型」的身份混进聊天菜单，不如在列表里略过。
+func (e remoteModelEntry) isVideoOnly() bool {
+	return strings.EqualFold(strings.TrimSpace(e.Kind), "video")
+}
+
+// declaresKind 在 kind/type/object 三个字段里找同一个用途值。
+func (e remoteModelEntry) declaresKind(kind string) bool {
+	for _, v := range []string{e.Kind, e.Type, e.Object} {
+		if strings.EqualFold(strings.TrimSpace(v), kind) {
+			return true
+		}
 	}
 	return false
 }

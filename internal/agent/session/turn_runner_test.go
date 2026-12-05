@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 编译期断言：*loop.TurnLoop 必须满足 TurnRunner，且不依赖适配器。

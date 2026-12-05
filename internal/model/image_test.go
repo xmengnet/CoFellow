@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
 )
 
 // pngMagic 是最小 PNG 头，用于让 http.DetectContentType 判定为 image/png。

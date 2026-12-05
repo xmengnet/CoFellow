@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools/diff"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools/diff"
 )
 
 // 本文件把一轮 transcript 中的文件写工具结算成「本轮改了什么」。

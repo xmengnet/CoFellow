@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 type mockExtractorClient struct {

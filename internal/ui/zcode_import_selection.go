@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/importer/zcode"
 )
 
 // 本文件是 ZCode 导入「按项目 / 任务 / 记忆」勾选的纯逻辑层（无 mygo 渲染依赖）：

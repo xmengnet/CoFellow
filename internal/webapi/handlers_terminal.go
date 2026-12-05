@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"golang.org/x/net/websocket"
-	"zcode-go/internal/terminal"
+	"liyp.cc/cofellow/internal/terminal"
 )
 
 // handleTerminalWS 承载网页端嵌入式 PTY 终端会话 (WebSocket)

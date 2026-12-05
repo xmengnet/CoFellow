@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	agentservice "zcode-go/internal/agent/service"
-	"zcode-go/internal/core/types"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归 kernel-ui-decoupling-spec.md §3 的核心缺陷：

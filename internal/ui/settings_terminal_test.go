@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 本文件锁定「集成终端 Shell」设置项的接线：

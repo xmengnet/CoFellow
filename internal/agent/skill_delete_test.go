@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 func useTempAppHome(t *testing.T) {

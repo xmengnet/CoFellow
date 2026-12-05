@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // 测试用的最小 MCP server：只响应 initialize，便于验证池的启动/复用/回收语义。

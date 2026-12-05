@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 历史 reasoning 的回放策略必须按供应商协议区分：

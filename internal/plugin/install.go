@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // InstallOutcome 描述一次安装的结果来源，供 UI 提示与诊断使用。

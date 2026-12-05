@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
-	sessionstore "zcode-go/internal/session"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 func newQueueTestService(t *testing.T) (*Service, *sessionstore.SessionStore, *sessionstore.Session, chan struct{}) {

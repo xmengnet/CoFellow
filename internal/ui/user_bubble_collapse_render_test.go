@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestUserBubbleCollapseRendersFadeAndButton 用 mygo 的离屏渲染验证折叠效果。

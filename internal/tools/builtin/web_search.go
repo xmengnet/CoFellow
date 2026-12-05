@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // WebSearchInput 网页搜索输入参数，对齐原版 ZCode 契约

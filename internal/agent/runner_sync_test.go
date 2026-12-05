@@ -4,8 +4,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/loop"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/loop"
 )
 
 // 本文件回归「热更新必须广播到每会话 runner」这个机制。

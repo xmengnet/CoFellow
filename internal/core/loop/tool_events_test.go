@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/builtin"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/builtin"
 )
 
 // TestTurnLoop_EmitsToolLifecycleEvents 验证工具生命周期回调：

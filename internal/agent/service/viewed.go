@@ -13,7 +13,7 @@ package service
 import (
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // viewedBroadcastInterval 是同一会话两次 session.viewed 广播的最小间隔。

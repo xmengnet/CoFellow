@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件采集「首字时间」（TTFT：time to first token）。

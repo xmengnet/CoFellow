@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // testPNG 生成一张 8×8 的纯色 PNG，用作剪贴板图片与附件数据。

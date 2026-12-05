@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/logging"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // 插件投影诊断必须落日志：设置页只展示当前一次投影的结果，

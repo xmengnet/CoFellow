@@ -7,7 +7,7 @@ import (
 
 	"mvdan.cc/sh/v3/syntax"
 
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // SafetyLevel 命令安全等级枚举

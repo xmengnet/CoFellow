@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	corecontext "zcode-go/internal/core/context"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 type eventSink struct {

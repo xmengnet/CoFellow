@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // LoopGuard 识别「模型连续用相同参数调用同一个工具」这一死循环信号。

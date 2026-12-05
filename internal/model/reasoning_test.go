@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归「思考强度真的进了请求体」。

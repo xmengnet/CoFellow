@@ -5,7 +5,7 @@ import (
 
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestProviderLogo_CustomUsesCpuIcon 验证自定义供应商使用专属算力芯片图标。

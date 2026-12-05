@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件实现「按需加载」模式下的工具检索入口（对齐原版 ZCode 的 ToolSearch，

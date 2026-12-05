@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestModelDialogImageOutputRoundTrip 验证「支持生成图片」是模型能力的一部分：

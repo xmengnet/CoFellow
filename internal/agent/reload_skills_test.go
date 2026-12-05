@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // writeTestSkill 在 dir/<name>/SKILL.md 写一个技能。

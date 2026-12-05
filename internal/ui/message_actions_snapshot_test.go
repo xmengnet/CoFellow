@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestChatApp_ExportMessageActionsSnapshot 导出消息操作栏与内联编辑的视觉快照，

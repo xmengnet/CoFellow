@@ -7,8 +7,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // 本文件承担「设置 → 行为与工具 → 终端」分组：集成终端使用哪个 shell。

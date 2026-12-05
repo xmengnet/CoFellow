@@ -16,7 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	internalui "zcode-go/internal/ui"
+	internalui "liyp.cc/cofellow/internal/ui"
 )
 
 // trayIcon32 是托盘图标（32×32 PNG，Retina 与高分屏用）。

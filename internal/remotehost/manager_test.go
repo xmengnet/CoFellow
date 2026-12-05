@@ -23,8 +23,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"zcode-go/internal/gateway"
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/gateway"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // TestManager_StartDoesNotDeadlock 验证 Start 不会因锁重入卡死。

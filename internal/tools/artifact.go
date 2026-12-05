@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件是「工具产物侧通道」的采集端。

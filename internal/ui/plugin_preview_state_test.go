@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // 打开未安装插件时：先进入加载态，预览完成后回填清单与技能摘要。

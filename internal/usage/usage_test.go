@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // fixedZone 用固定时区让归日与连续天数可确定断言（不依赖运行机器时区）。

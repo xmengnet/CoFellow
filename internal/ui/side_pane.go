@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/knowledge"
-	"zcode-go/internal/tools/bash"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/tools/bash"
+	"liyp.cc/cofellow/internal/ui/components"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -206,6 +206,18 @@ type SubagentTabData struct {
 	// ChildSessionID 是落盘的只读子会话 ID；为空表示这次执行没有记录
 	// （落盘失败 / 旧数据），此时侧栏退回摘要视图。
 	ChildSessionID string
+	// ParentSessionID 是派生该子智能体的父会话，反查子会话时用它。
+	// 必须显式保存而不是每次读 CurrentSession：用户可能已切到别的会话。
+	ParentSessionID string
+	// lookupAgentID / lookupToolCallID 是反查键，自愈重试时复用。
+	lookupAgentID    string
+	lookupToolCallID string
+	// childLookupAttempts / nextChildLookup 控制自愈重试：
+	// 记录器是异步落盘的，打开面板那一刻子会话可能还没写进库；
+	// 一次未命中不能永久停在摘要视图。失败按退避重试（封顶 30s），
+	// 成功或达到上限后不再查询，避免旧数据每帧打库。
+	childLookupAttempts int
+	nextChildLookup     time.Time
 	// Messages 是子会话还原出的 UI 消息（与主对话同一套聚合规则）。
 	// 运行中由事件增量追加，终态后按快照全量替换。
 	Messages []*ChatMessageItem

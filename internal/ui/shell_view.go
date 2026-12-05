@@ -18,11 +18,11 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/assets"
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/assets"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // 本文件承担原版「窗口外壳」的几何：自绘标题栏、264px 侧栏、48px Header。

@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestSqliteStoreWithoutJSONDir 验证「纯 SQLite 存储能否完全脱离原版 JSON 会话目录」。

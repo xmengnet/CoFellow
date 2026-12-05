@@ -12,8 +12,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/permission"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/permission"
 )
 
 // 本文件承载「工具执行前必须询问用户」的交互审批链（parity spec P0-1 §2.6）。
@@ -97,10 +97,10 @@ func (app *ChatApp) applyPermissionAsked(snap permission.AskedSnapshot) {
 		app.PendingPermissions = make(map[string]*PermissionPromptState)
 	}
 	app.PendingPermissions[state.RequestID] = state
-	// 让审批卡显示最早的一条（保持「先来先答」的直觉）。
-	if app.PendingPermission == nil {
-		app.PendingPermission = state
-	}
+	// 展示槽从请求表派生：只有「当前显示会话」的审批才会出卡。
+	// 后台会话的审批照常登记（回答通道与侧栏「等待确认」胶囊都靠它），
+	// 但不能出现在用户眼前这个会话的输入框上方。
+	app.refreshPendingPermissionLocked()
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 }
@@ -116,9 +116,10 @@ func (app *ChatApp) settlePermissionDisplay(requestID string) {
 	if state != nil {
 		delete(app.PendingPermissions, requestID)
 	}
-	if app.PendingPermission == state {
-		app.PendingPermission = app.earliestPendingLocked()
-	}
+	// 展示槽同步重算：收掉的可能正是眼前的卡，也可能是后台会话的
+	// （后者不影响展示槽）。不能只在「卡是同一条」时重算，否则指针
+	// 一旦不同步就再也回不来。
+	app.refreshPendingPermissionLocked()
 	app.mu.Unlock()
 	// 卡片已经不在了，对应的系统通知也要撤销：留着会让用户点进一个
 	// 已经没有待办的任务。答复可能来自任何 adapter，所以挂在结算点上，
@@ -129,8 +130,12 @@ func (app *ChatApp) settlePermissionDisplay(requestID string) {
 
 // SubmitPermission 由审批卡的选项列表调用（UI 线程）。
 // scope 决定内核是否把这次放行升级为「本会话始终允许」。
+//
+// 只回答「当前显示会话的那张卡」：读展示槽前先按当前会话重算一次，
+// 避免切会话后点到一个已经不该显示的旧卡——那会把批准投给别的会话。
 func (app *ChatApp) SubmitPermission(kind permission.Kind, scope permission.Scope, reason string, stopTurn bool) {
 	app.mu.Lock()
+	app.refreshPendingPermissionLocked()
 	state := app.PendingPermission
 	var cancel context.CancelCauseFunc
 	if state != nil {
@@ -183,33 +188,70 @@ func (app *ChatApp) SubmitPermissionByID(requestID string, kind permission.Kind,
 	return true
 }
 
-// earliestPendingLocked 返回仍待回答的一条审批（优先当前会话，同级按 RequestID 升序）。
+// pendingPermissionForSessionLocked 返回某会话最早的一条待审批请求。
 // 调用方需持有 app.mu。
-func (app *ChatApp) earliestPendingLocked() *PermissionPromptState {
-	var currentBest *PermissionPromptState
-	var fallback *PermissionPromptState
-	currSessionID := ""
-	if app.CurrentSession != nil {
-		currSessionID = app.CurrentSession.ID
-	}
+//
+// 只返回该会话自己的请求：审批卡是「眼前这个会话正在等用户」的提示，
+// 别的会话的卡出现在这里，用户会以为自己在看会话 A，实际批准的是 B 的操作。
+// 侧栏「等待确认」胶囊与系统通知仍然覆盖后台会话，不会让那一轮无声挂死。
+//
+// SessionID 为空的请求（内核直调、CLI 适配器、测试）没有会话归属，
+// 对所有会话可见——它们没有别的地方可以展示。
+func (app *ChatApp) pendingPermissionForSessionLocked(sessionID string) *PermissionPromptState {
+	var best *PermissionPromptState
 	for _, s := range app.PendingPermissions {
 		if s == nil {
 			continue
 		}
-		if currSessionID != "" && s.SessionID == currSessionID {
-			if currentBest == nil || s.RequestID < currentBest.RequestID {
-				currentBest = s
-			}
+		if s.SessionID != "" && s.SessionID != sessionID {
 			continue
 		}
-		if fallback == nil || s.RequestID < fallback.RequestID {
-			fallback = s
+		// 最早的一条先答（对齐原版先来先答的直觉）。
+		if best == nil || s.RequestID < best.RequestID {
+			best = s
 		}
 	}
-	if currentBest != nil {
-		return currentBest
+	return best
+}
+
+// visiblePermissionLocked 返回当前显示会话应展示的审批卡；没有则为 nil。
+// 调用方需持有 app.mu。
+func (app *ChatApp) visiblePermissionLocked() *PermissionPromptState {
+	sessionID := ""
+	if app.CurrentSession != nil {
+		sessionID = app.CurrentSession.ID
 	}
-	return fallback
+	return app.pendingPermissionForSessionLocked(sessionID)
+}
+
+// refreshPendingPermissionLocked 从请求表重算展示槽。
+// 调用方需持有 app.mu。
+//
+// PendingPermission 只是「当前会话的那张卡」的镜像：真正的登记表是
+// PendingPermissions。新增、结算、切换会话、进入草稿都必须重算，
+// 否则用户会看到上一个会话留下的卡，或者明明切回来了卡却不出现。
+func (app *ChatApp) refreshPendingPermissionLocked() {
+	app.PendingPermission = app.visiblePermissionLocked()
+}
+
+// pendingPermissionCountLocked 当前显示会话的待审批条数（卡片「1/N」用）。
+// 调用方需持有 app.mu。
+func (app *ChatApp) pendingPermissionCountLocked() int {
+	sessionID := ""
+	if app.CurrentSession != nil {
+		sessionID = app.CurrentSession.ID
+	}
+	n := 0
+	for _, s := range app.PendingPermissions {
+		if s == nil {
+			continue
+		}
+		if s.SessionID != "" && s.SessionID != sessionID {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // compactToolInput 生成审批卡里的输入摘要：单行、限长，避免把整段文件内容塞进弹窗。
@@ -248,8 +290,11 @@ func compactToolInput(input json.RawMessage) string {
 // 选项统一呈现在正文下方的纵向列表（1. 允许执行、2. 本会话始终允许、3. 拒绝），选择即应答。
 func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float32) bool {
 	app.mu.Lock()
+	// 直接按当前会话派生，不信任缓存的展示槽：这一帧可能刚切过会话，
+	// 也可能刚有一条后台会话的审批登记进来。
+	app.refreshPendingPermissionLocked()
 	state := app.PendingPermission
-	pendingCount := len(app.PendingPermissions)
+	pendingCount := app.pendingPermissionCountLocked()
 	app.mu.Unlock()
 	if state == nil {
 		return false

@@ -11,10 +11,10 @@ import (
 	"sort"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // AnthropicClient Anthropic Messages API 原生客户端 (支持 Claude 3.5 / 3.7 Sonnet 及 Extended Thinking)

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/agent/service"
+	"liyp.cc/cofellow/internal/agent/service"
 )
 
 // compactJob 是一次手动压缩的后台状态；会话内串行，重复 POST 会被拒绝。

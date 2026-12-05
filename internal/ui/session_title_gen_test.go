@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestMaybeStartSessionTitleGeneration 验证首轮触发链：长输入 → 模型标题 →

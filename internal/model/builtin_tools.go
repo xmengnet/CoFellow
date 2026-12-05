@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件处理「服务端内置工具」在客户端侧的记账：

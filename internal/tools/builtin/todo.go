@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件补齐 parity spec P2-1 中的待办工具（TodoWrite / TodoRead）。

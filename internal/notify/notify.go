@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // DedupeWindow 是一对「去重键」的最短间隔。

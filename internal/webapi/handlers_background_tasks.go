@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // backgroundOutputTailBytes 与桌面侧边栏一致：只回最近 32 KiB。

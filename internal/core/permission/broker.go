@@ -16,7 +16,7 @@ import (
 	"encoding/json"
 	"sync"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // AskedSnapshot 是一条待审批请求的纯数据快照（OnAsked 回调与 Snapshot 用）。

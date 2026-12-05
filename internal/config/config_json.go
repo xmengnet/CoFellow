@@ -56,6 +56,7 @@ type appConfigWire struct {
 	WebSearch      WebSearchConfig            `json:"webSearch,omitempty"`
 	WebFetch       WebFetchConfig             `json:"webFetch,omitempty"`
 	Knowledge      KnowledgeConfig            `json:"knowledge,omitempty"`
+	Voice          VoiceConfig                `json:"voice,omitempty"`
 }
 
 // providerJSON 是单个 provider 在磁盘上的形状；ID 是外层 map 的 key。
@@ -155,6 +156,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		WebSearch:      c.WebSearch,
 		WebFetch:       c.WebFetch,
 		Knowledge:      c.Knowledge,
+		Voice:          c.Voice,
 	}
 	return json.Marshal(wire)
 }

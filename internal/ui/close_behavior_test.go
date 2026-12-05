@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestHandleCloseRequest_UnsetAsksOnce 未设置时首次关闭必须询问，不能替用户决定。

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件验证「按项目 / 按任务 / 按记忆」的选择性导入。

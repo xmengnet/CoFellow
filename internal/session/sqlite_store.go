@@ -12,8 +12,8 @@ import (
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动，无 CGO，跨平台一致
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/sqliteutil"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/sqliteutil"
 )
 
 // SqliteSessionStore 基于纯 Go SQLite 实现的高性能会话存储。

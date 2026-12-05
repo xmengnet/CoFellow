@@ -6,7 +6,7 @@ package service
 // 落盘会在异常退出后留下永远亮着的假运行/假待确认。SessionMeta 是磁盘
 // 元数据，列表接口把两者拼在一起返回，客户端拿到的仍是纯 JSON。
 
-import "zcode-go/internal/core/plan"
+import "liyp.cc/cofellow/internal/core/plan"
 
 // SessionActivity 是单个会话的实时活动。
 type SessionActivity struct {

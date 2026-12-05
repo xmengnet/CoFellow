@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件回归协议探测：命中判定与「不误报」的边界。

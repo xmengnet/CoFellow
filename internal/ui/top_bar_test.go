@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/session"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // TestTopBarWindowControls 验证自绘窗口控制按钮把点击转发给注入的原生回调。

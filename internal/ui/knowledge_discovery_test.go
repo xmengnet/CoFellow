@@ -12,9 +12,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/knowledge"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // embeddingGateway 模拟网关：只有 ?kind=embedding 才列嵌入模型。

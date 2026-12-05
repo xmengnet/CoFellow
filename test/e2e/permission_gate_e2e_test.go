@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/agent"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/agent"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件回归 parity spec P0-1/P0-2 的端到端闭环：

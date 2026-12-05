@@ -419,7 +419,7 @@ mygo.Secrets.Set("cofellow.capability", []byte(capability))
 网关地址不再是运行时配置，而是**编译期常量**（`internal/buildinfo`）：
 
 ```bash
-go build -ldflags "-X 'zcode-go/internal/buildinfo.GatewayURL=wss://your.domain/agent'" ./cmd/app
+go build -ldflags "-X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=wss://your.domain/agent'" ./cmd/app
 ```
 
 理由：它是部署事实而非用户偏好；放进 `config.json` 会被插件与热更新频繁改写，

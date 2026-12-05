@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // handleModels 提供所有可用模型与当前全局选中的模型列表

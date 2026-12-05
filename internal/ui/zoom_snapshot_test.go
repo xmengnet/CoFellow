@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestUIScaleZoomSnapshot 验证「界面缩放」是整窗缩放：同一窗口尺寸下，

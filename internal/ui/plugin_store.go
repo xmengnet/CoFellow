@@ -14,7 +14,7 @@ import (
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // PluginStoreViewMode 插件商店的主视图状态

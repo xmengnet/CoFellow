@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // TestSessionUsageRoundTrip 确认新增的 usage 字段可持久化，旧会话缺字段也能加载。

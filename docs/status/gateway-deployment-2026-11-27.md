@@ -43,7 +43,7 @@ sudo chmod 600 /etc/cofellow/agent-secret.env
 ```bash
 cd ~/.zcode/worktrees/0a27/CoFellow
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-  -ldflags "-X 'zcode-go/internal/buildinfo.GatewayURL=wss://cofellow-gateway.your-domain.example/agent'" \
+  -ldflags "-X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=wss://cofellow-gateway.your-domain.example/agent'" \
   -o cofellow-gateway ./cmd/gateway
 sudo install -m 0755 cofellow-gateway /usr/local/bin/
 ```

@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 会话标题的展示期清洗。

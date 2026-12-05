@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // OpenAIEmbedder 调用 OpenAI 兼容的 /v1/embeddings 端点。

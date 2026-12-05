@@ -26,7 +26,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 func TestMain(m *testing.M) {

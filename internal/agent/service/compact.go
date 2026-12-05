@@ -11,8 +11,8 @@ import (
 	"errors"
 	"fmt"
 
-	"zcode-go/internal/core/types"
-	sessionstore "zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
 // CompactResult 是手动压缩的回执。

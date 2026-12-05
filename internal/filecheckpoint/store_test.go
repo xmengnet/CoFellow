@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 编译期保证 Store 能直接作为工具的写前镜像接收器。

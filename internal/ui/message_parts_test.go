@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件锁定「助手消息有序 parts」的语义（docs/ui/message-stream-rendering-spec.md §3.2）。

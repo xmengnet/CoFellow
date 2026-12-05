@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/types"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func createTestSession(t *testing.T, ts *httptest.Server, client *http.Client) string {

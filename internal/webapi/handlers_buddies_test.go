@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"zcode-go/internal/buddy"
+	"liyp.cc/cofellow/internal/buddy"
 )
 
 // TestBuddiesAvatarPresetsRoute 钉住预设头像接口的路径与内容。

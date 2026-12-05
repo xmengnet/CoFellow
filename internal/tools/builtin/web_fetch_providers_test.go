@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func deepSeekFetchConfig(source string) config.WebFetchConfig {

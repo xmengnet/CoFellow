@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"zcode-go/internal/powermgr"
+	"liyp.cc/cofellow/internal/powermgr"
 )
 
 // fakeKeeper 记录平台能力调用次数；Acquire 在应用就绪前被调用即视为回归。

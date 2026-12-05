@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/webapi"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/webapi"
 )
 
 const (

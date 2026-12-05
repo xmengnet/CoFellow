@@ -6,8 +6,8 @@ package dream
 import (
 	"context"
 	"fmt"
+	"liyp.cc/cofellow/internal/memory/store"
 	"sync"
-	"zcode-go/internal/memory/store"
 )
 
 // DreamClient 闲时睡眠整合模型接口

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // shutdown_test.go：退出前轮次收尾的验收。

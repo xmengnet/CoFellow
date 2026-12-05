@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func setupTestServer(t *testing.T) (*Server, func()) {

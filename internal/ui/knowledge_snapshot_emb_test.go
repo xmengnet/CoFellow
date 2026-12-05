@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // TestKnowledgePageEmbeddingSnapshot 导出「混合检索」状态下的条目页快照。

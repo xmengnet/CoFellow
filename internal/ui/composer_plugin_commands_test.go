@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // TestSlashCandidatesNotTruncatedToSix 覆盖 `/` 菜单硬截断的回归：

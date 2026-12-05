@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -26,19 +26,21 @@ func sidePaneSubagentTabID(agentID string) string {
 	return "subagent:" + agentID
 }
 
-// loadSubagentChildSession 反查子智能体对应的只读子会话 ID。
+// loadSubagentChildSessionFor 反查子智能体对应的只读子会话 ID。
 //
 // 两条来源，顺序不能反：
-//  1. 工具卡上已有运行时进度（本次会话派发的）——AgentID 直接可用；
-//  2. 历史回填的卡（重新打开旧会话）——从工具输出里的
-//     "=== Subagent [agent_xxx] Report ===" 解析，或按父会话 + 工具调用 ID 反查。
+//  1. AgentID 直接命中（运行时卡与落盘记录都写它）；
+//  2. 历史回填的卡可能缺 AgentID，用工具调用 ID 反查（它由内核在派生时写入）。
+//
+// 为什么显式传父会话：侧栏 tab 属于某个会话（OpenSubagentTab 时已确定），
+// 而 app.CurrentSession 可能已经切走。继续读 CurrentSession 会让「切到别的会话
+// 再回来看这个 tab」反查到错误的父会话，从而拿不到子会话、退回摘要视图。
 //
 // 返回空串表示这次执行没有落盘（旧数据或落盘失败），调用方退回摘要视图。
-func (app *ChatApp) loadSubagentChildSession(agentID, toolCallID string) string {
+func (app *ChatApp) loadSubagentChildSessionFor(parentID, agentID, toolCallID string) string {
 	app.mu.Lock()
 	svc := app.Service
-	parentID := ""
-	if app.CurrentSession != nil {
+	if parentID == "" && app.CurrentSession != nil {
 		parentID = app.CurrentSession.ID
 	}
 	app.mu.Unlock()
@@ -64,6 +66,16 @@ func (app *ChatApp) loadSubagentChildSession(agentID, toolCallID string) string 
 		}
 	}
 	return ""
+}
+
+// currentSessionID 返回当前打开会话的 ID（草稿态返回空串）。
+func (app *ChatApp) currentSessionID() string {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.CurrentSession == nil {
+		return ""
+	}
+	return app.CurrentSession.ID
 }
 
 // hydrateSubagentTab 按子会话历史填充 tab 的消息列表。
@@ -130,13 +142,30 @@ func (app *ChatApp) OpenSubagentTab(tool *ToolDisplayItem) {
 	}
 
 	// 反查只读子会话并按它的历史填充消息：这是「像对话一样看输出」的主体。
-	// 查不到（旧数据 / 落盘失败 / 非子会话环境）时保持空，渲染层退回摘要视图。
-	if childID := app.loadSubagentChildSession(agentID, tool.ToolCallID); childID != "" {
+	// 查不到（旧数据 / 落盘失败 / 非子会话环境）时保持空，渲染层退回摘要视图，
+	// 但保留 ParentSessionID——记录器是异步写入的，打开面板那一刻子会话可能
+	// 还没落库。渲染层会在仍处于兜底视图时按这个 ID 再试一次自愈（见
+	// retrySubagentChildLookup），否则一次瞬时未命中就会永久停在摘要视图。
+	if parentID := app.currentSessionID(); parentID != "" {
+		data.ParentSessionID = parentID
+	}
+	data.lookupAgentID = agentID
+	data.lookupToolCallID = tool.ToolCallID
+	if childID := app.loadSubagentChildSessionFor(data.ParentSessionID, agentID, tool.ToolCallID); childID != "" {
 		data.ChildSessionID = childID
 		if history := app.loadSubagentHistory(childID); len(history) > 0 {
 			app.hydrateSubagentTab(data, history)
 		}
-		data.Streaming = status == "Running"
+	}
+	// 首查没拿到可渲染的对话就安排退避重试。两种常见的瞬时未命中：
+	// 子会话还没建（记录器在 Spawn 里异步创建），或会话已建但记录器
+	// 还没写第一批消息（快照间隔 3s）。不重试的话，这个 tab 会永远
+	// 停在摘要视图——用户看到的就是「明明有完整对话却只显示摘要」。
+	if len(data.Messages) == 0 {
+		data.scheduleChildLookup()
+	}
+	if data.ChildSessionID != "" && status == "Running" {
+		data.Streaming = true
 	}
 
 	app.OpenSidePaneTab(&SidePaneTab{
@@ -180,6 +209,11 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 		data = &SubagentTabData{}
 	}
 
+	// 自愈：仍停在摘要视图时，按退避重试反查子会话。
+	// 必须在渲染前做——查到之后同一帧就能走主路径，用户不会看到
+	// 「先兜底、过一会儿才变成对话」的跳变。
+	app.retrySubagentChildLookup(data)
+
 	ui.Column(c).Fill().Children(func() {
 		app.renderSubagentHeader(c, tk, data)
 
@@ -189,6 +223,81 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 		}
 		app.renderSubagentFallback(c, tk, data)
 	})
+}
+
+// maxChildLookupAttempts 是自愈重试的次数上限。
+//
+// 取 6 次（0.5s/1s/2s/4s/8s/16s，合计约半分钟）：
+// 覆盖「记录器刚建好子会话」「SQLite 短暂写锁」这类瞬时失败，
+// 又不至于让真正没有子会话的旧数据永远每帧打库。
+const maxChildLookupAttempts = 6
+
+// childLookupBackoff 返回第 n 次重试的等待时长（封顶 30s）。
+func childLookupBackoff(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	d := time.Duration(1<<uint(attempt-1)) * 500 * time.Millisecond
+	if d > 30*time.Second {
+		return 30 * time.Second
+	}
+	return d
+}
+
+// scheduleChildLookup 安排下一次反查（调用方持有 data，不需要锁）。
+//
+// 只要还没拿到可渲染的消息就算「未完成」：可能子会话还没建（ChildSessionID
+// 为空），也可能会话已建但记录器还没写第一批消息（3s 间隔快照）。两种情况
+// 都必须重试，否则会停在兜底视图。
+func (data *SubagentTabData) scheduleChildLookup() {
+	if data == nil || len(data.Messages) > 0 {
+		return
+	}
+	if data.childLookupAttempts >= maxChildLookupAttempts {
+		return
+	}
+	data.childLookupAttempts++
+	data.nextChildLookup = time.Now().Add(childLookupBackoff(data.childLookupAttempts))
+}
+
+// retrySubagentChildLookup 在兜底视图里按退避重查子会话与它的消息。
+//
+// 由渲染线程调用：查到后直接填充 data（与 OpenSubagentTab 的填充路径相同），
+// 同一帧即切换到对话视图。两条恢复路径：
+//  1. ChildSessionID 为空 → 反查会话 ID，再读消息；
+//  2. ChildSessionID 已有但消息为空（记录器还没写快照）→ 只重读消息。
+func (app *ChatApp) retrySubagentChildLookup(data *SubagentTabData) {
+	if data == nil || len(data.Messages) > 0 {
+		return
+	}
+	if data.childLookupAttempts == 0 || data.childLookupAttempts > maxChildLookupAttempts {
+		return
+	}
+	if !data.nextChildLookup.IsZero() && time.Now().Before(data.nextChildLookup) {
+		return
+	}
+
+	childID := data.ChildSessionID
+	if childID == "" {
+		childID = app.loadSubagentChildSessionFor(data.ParentSessionID, data.lookupAgentID, data.lookupToolCallID)
+	}
+	if childID == "" {
+		data.scheduleChildLookup()
+		return
+	}
+	data.ChildSessionID = childID
+
+	if history := app.loadSubagentHistory(childID); len(history) > 0 {
+		app.hydrateSubagentTab(data, history)
+	}
+	if len(data.Messages) == 0 {
+		// 会话有了但还没有可渲染的消息：继续退避重试，别停在兜底视图。
+		data.scheduleChildLookup()
+		return
+	}
+	if data.Status == "Running" {
+		data.Streaming = true
+	}
 }
 
 // renderSubagentHeader 顶部状态条：类型 + 描述 + 步数 + 状态徽标。

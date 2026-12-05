@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // writeRequest 构造一个非只读工具请求，用来验证 Plan 闸门是否放行。

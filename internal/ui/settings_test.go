@@ -10,10 +10,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // mockModelClient 模拟测试用模型客户端
@@ -307,13 +307,14 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	// 18 = 基础设置 5 + Agent 能力 9 + 数据与统计 4。
+	// 19 = 基础设置 5 + Agent 能力 10 + 数据与统计 4。
 	// 「远程设备」于 2026-11-27 加入基础设置组（手机远控落地，见
 	// docs/status/remote-control-implementation-plan-2026-11-27.md）；
 	// 「行为与工具」于 2026-12-01 加入 Agent 能力组；
-	// 「知识库」于 2026-12-05 加入 Agent 能力组（全局嵌入/重排与默认参数上移设置页）。
-	if total != 18 {
-		t.Errorf("expected 18 nav sections (5 + 9 + 4), got %d", total)
+	// 「知识库」于 2026-12-05 加入 Agent 能力组（全局嵌入/重排与默认参数上移设置页）；
+	// 「语音」于 2026-12-05 加入 Agent 能力组（语音转写模型与识别语言）。
+	if total != 19 {
+		t.Errorf("expected 19 nav sections (5 + 10 + 4), got %d", total)
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 func writeSkillFile(t *testing.T, root, name, description string) {

@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件是「运行态」相关测试的唯一装配入口。

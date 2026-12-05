@@ -5,7 +5,7 @@ import (
 
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // QueuedPrompt 是流式期间用户继续输入产生的待发送消息。
@@ -43,12 +43,19 @@ type queueDragValue struct {
 	ClientRef string
 }
 
-// enqueuePromptLocked 把消息加入当前会话的队列展示。调用方需持有 app.mu。
-func (app *ChatApp) enqueuePromptLocked(clientRef, prompt string, attachments []*Attachment) {
+// enqueuePromptLocked 把消息加入指定会话的队列展示。调用方需持有 app.mu。
+//
+// key 必须是**提交目标会话**而不是调用瞬间的「当前会话」：两者在正常路径上
+// 相同，但展示行一旦挂错会话就会出现在用户眼前完全无关的对话里。
+// sessionID 为空表示当前会话（兼容无会话路由的调用）。
+func (app *ChatApp) enqueuePromptLocked(sessionID, clientRef, prompt string, attachments []*Attachment) {
 	if app.QueuedPrompts == nil {
 		app.QueuedPrompts = make(map[string][]QueuedPrompt)
 	}
-	key := app.currentDraftKeyLocked()
+	key := sessionID
+	if key == "" {
+		key = app.currentDraftKeyLocked()
+	}
 	app.nextQueueID++
 	app.QueuedPrompts[key] = append(app.QueuedPrompts[key], QueuedPrompt{
 		ID:          app.nextQueueID,

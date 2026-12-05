@@ -1,6 +1,6 @@
 package agent
 
-import "zcode-go/internal/core/loop"
+import "liyp.cc/cofellow/internal/core/loop"
 
 // compositeBackgroundNotifier 把多个通知源合并成一个 TurnLoop 可消费的接口。
 //

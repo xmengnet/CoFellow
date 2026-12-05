@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func testQuestions() []Question {

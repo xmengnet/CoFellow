@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 func newMCPTestRuntime(reg *tools.Registry) *Runtime {

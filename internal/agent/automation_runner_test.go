@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/config"
 )
 
 func newTestRuntime(t *testing.T) *Runtime {

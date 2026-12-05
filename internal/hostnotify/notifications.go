@@ -8,8 +8,8 @@ package hostnotify
 import (
 	"github.com/egoist/mygo"
 
-	"zcode-go/internal/notify"
-	internalui "zcode-go/internal/ui"
+	"liyp.cc/cofellow/internal/notify"
+	internalui "liyp.cc/cofellow/internal/ui"
 )
 
 // Sender 是 notify.Sender 的 mygo 实现。

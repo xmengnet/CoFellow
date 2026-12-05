@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/automation"
-	"zcode-go/internal/project"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // createAutomationRequest 是 Web 创建定时任务的入参。

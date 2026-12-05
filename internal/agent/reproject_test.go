@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // stubTool 是最小可注册工具（只用于注册表占位）。

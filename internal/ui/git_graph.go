@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/pkg/gitgraph"
+	"liyp.cc/cofellow/pkg/gitgraph"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"

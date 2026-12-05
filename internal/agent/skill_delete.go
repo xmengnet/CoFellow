@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // DeleteSkill 删除一个非插件技能的整个目录。

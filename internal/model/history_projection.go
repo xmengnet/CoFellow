@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // ReasoningReplayMode 是历史 reasoning 的回放范围。

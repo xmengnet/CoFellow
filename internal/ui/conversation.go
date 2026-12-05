@@ -14,8 +14,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // 本文件承担原版会话体（docs/ui-reference/03-conversation.md §5–6）：

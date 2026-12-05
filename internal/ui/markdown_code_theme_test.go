@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestCodeColorsPointerStableAcrossFrames 钉住代码高亮主题的跨帧稳定性。

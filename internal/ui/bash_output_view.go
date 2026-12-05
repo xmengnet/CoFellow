@@ -15,7 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/tools/bash"
+	"liyp.cc/cofellow/internal/tools/bash"
 )
 
 // bashOutputTailBytes 是输出面板一次回读的文件尾部上限。

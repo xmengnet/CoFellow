@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件回归审批请求按 requestID 路由（多会话并行后必须如此）。

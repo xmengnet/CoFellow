@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/automation"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 func TestChatApp_ExportVisualSnapshot(t *testing.T) {

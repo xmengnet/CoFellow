@@ -9,8 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/buddy"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func TestMentionCandidatesIncludeFolders(t *testing.T) {

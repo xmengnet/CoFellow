@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // provider 明确拒绝历史 reasoning 时，剥离 reasoning 重试一次；

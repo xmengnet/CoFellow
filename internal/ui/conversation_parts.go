@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"

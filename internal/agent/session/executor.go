@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // sessionLog 记录轮次收尾的关键事实（取消来源、异常收尾）。

@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/permission"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
 )
 
 // newRuntimeForConfigTest 构造一个指向临时 AppHome 的 Runtime。

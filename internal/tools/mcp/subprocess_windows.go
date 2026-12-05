@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // windowsBatchExts 是必须经由 cmd.exe 解释执行的脚本扩展名。

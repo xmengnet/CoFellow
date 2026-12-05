@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // fakeMCPHTTPServer 是最小的 Streamable HTTP MCP，供测试连接接口使用。

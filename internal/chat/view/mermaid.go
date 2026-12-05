@@ -12,7 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/pkg/mermaid"
+	"liyp.cc/cofellow/pkg/mermaid"
 )
 
 // 本文件把正文里的 ```mermaid 代码块接到自研纯 Go Mermaid 渲染引擎（pkg/mermaid）。

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestHandleSessionBackgroundTasks_Lifecycle 覆盖手机端需要的完整闭环：

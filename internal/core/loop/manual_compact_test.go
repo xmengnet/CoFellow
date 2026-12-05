@@ -6,8 +6,8 @@ import (
 	"context"
 	"testing"
 
-	corecontext "zcode-go/internal/core/context"
-	"zcode-go/internal/tools"
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func TestTurnLoop_CompactNow(t *testing.T) {

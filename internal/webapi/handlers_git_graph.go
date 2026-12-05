@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/pkg/gitgraph"
+	"liyp.cc/cofellow/pkg/gitgraph"
 )
 
 // 本文件提供 Git 图谱的 JSON 接口，供手机端与 Web 端读取。

@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 项目级执行偏好（模型 + 档位）的读写。

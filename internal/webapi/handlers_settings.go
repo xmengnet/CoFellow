@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/agent"
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/agent"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // handleUserInstructions 读取或保存「个性化」用户自定义指令（{AppHome}/AGENTS.md）。

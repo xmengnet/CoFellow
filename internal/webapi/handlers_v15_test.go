@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/agent/service"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 func TestWebServer_TruncateAndSearch(t *testing.T) {

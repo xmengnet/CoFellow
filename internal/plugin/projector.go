@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/logging"
-	"zcode-go/internal/skills"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // expandVariables 展开 ${NAME} / $NAME 形式的占位符。

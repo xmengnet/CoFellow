@@ -29,25 +29,25 @@
 
 ```
 # 重构前：手机入口经 web.StaticFS 间接链入（等价于 webapi 的依赖面）
-$ go list -deps ./internal/webapi | grep -c zcode-go/internal
+$ go list -deps ./internal/webapi | grep -c liyp.cc/cofellow/internal
 34
 # 重构后
-$ go list -deps ./cmd/mobile-webview | grep -c zcode-go/internal
+$ go list -deps ./cmd/mobile-webview | grep -c liyp.cc/cofellow/internal
 6
 # 差集：只在内核路径上的包
-$ comm -23 <(go list -deps ./internal/webapi     | grep zcode-go/internal | sort) \
-           <(go list -deps ./cmd/mobile-webview | grep zcode-go/internal | sort) | wc -l
+$ comm -23 <(go list -deps ./internal/webapi     | grep liyp.cc/cofellow/internal | sort) \
+           <(go list -deps ./cmd/mobile-webview | grep liyp.cc/cofellow/internal | sort) | wc -l
 32
 ```
 
 ```
-$ go list -deps ./cmd/mobile-webview | grep zcode-go/internal/
-zcode-go/internal/legacy/webview
-zcode-go/internal/mobile/cache
-zcode-go/internal/mobile/link
-zcode-go/internal/mobile/policy
-zcode-go/internal/sqliteutil
-zcode-go/internal/webstatic
+$ go list -deps ./cmd/mobile-webview | grep liyp.cc/cofellow/internal/
+liyp.cc/cofellow/internal/legacy/webview
+liyp.cc/cofellow/internal/mobile/cache
+liyp.cc/cofellow/internal/mobile/link
+liyp.cc/cofellow/internal/mobile/policy
+liyp.cc/cofellow/internal/sqliteutil
+liyp.cc/cofellow/internal/webstatic
 ```
 
 少掉的部分包含 `agent`、`agent/service`、`agent/session`、
@@ -66,11 +66,11 @@ zcode-go/internal/webstatic
 抽出来之后：
 
 ```
-$ go list -deps ./internal/chat/view  | grep zcode-go/internal/
-zcode-go/internal/chat/view                       # 零内部依赖
-$ go list -deps ./internal/chat/model | grep zcode-go/internal/
-zcode-go/internal/chat/model
-zcode-go/internal/core/types                      # 只依赖协议类型
+$ go list -deps ./internal/chat/view  | grep liyp.cc/cofellow/internal/
+liyp.cc/cofellow/internal/chat/view                       # 零内部依赖
+$ go list -deps ./internal/chat/model | grep liyp.cc/cofellow/internal/
+liyp.cc/cofellow/internal/chat/model
+liyp.cc/cofellow/internal/core/types                      # 只依赖协议类型
 ```
 
 ---
@@ -118,7 +118,7 @@ func appendText(m *ChatMessageItem, chunk string) { model.AppendText(m, chunk) }
 | 规则 | 违反后果 | 怎么查 |
 | --- | --- | --- |
 | `chat/model`、`chat/view` 不导入 `internal/ui` | 原生端会被迫链进 44k 行桌面外壳 | `go list -deps ./internal/chat/view \| grep internal/ui` 应为空 |
-| `webstatic` 不导入 `webapi` 或任何内核包 | WebView APK 会重新带上整个 Agent | `go list -deps ./internal/webstatic \| grep -c zcode-go/internal` 应为 1 |
+| `webstatic` 不导入 `webapi` 或任何内核包 | WebView APK 会重新带上整个 Agent | `go list -deps ./internal/webstatic \| grep -c liyp.cc/cofellow/internal` 应为 1 |
 | 内核层不导入 `webapi` / `ui` / `legacy` | CLI 与无头部署被迫带 GUI 或 HTTP | `go list -deps ./internal/core/... \| grep -E 'webapi\|internal/ui'` 应为空 |
 
 ---

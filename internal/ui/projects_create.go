@@ -12,7 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件实现「新建项目」流程（对齐原版 ProjectCreation + ProjectFolderTrustDialog）：

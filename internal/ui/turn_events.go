@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件是「内核事件 → UI 渲染」的 adapter（kernel-ui-decoupling-spec.md §3 的 O4）。
@@ -57,6 +57,19 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		var p types.ToolStartPayload
 		if err := ev.DecodePayload(&p); err == nil {
 			app.AppendToolStartFor(sessionID, p.CallID, p.Name, p.Input)
+		}
+	case types.EventProviderToolStart:
+		// 服务端内置工具（联网搜索/开页/出图）由上游执行，开始与结算各发一次；
+		// 名字与输入在 call_started 与 call_completed 之间各带一半，两次都要合并。
+		//
+		// 为什么必须在这里建卡而不是等 tool.end 兜底：DeepSeek 实测
+		// call_started/call_completed 全部早于 delta.content，模型先检索再作答。
+		// 等到 tool.end 才建，UpsertToolEnd 会把卡追加到末尾——那时正文已经写进
+		// parts，用户看到的就是「先回答、后检索」；切走会话再回来走历史重建
+		// （insertToolPartByKind 把服务端调用插在正文之前）又恢复正常。
+		var p types.ProviderToolPayload
+		if err := ev.DecodePayload(&p); err == nil && p.ID != "" {
+			app.AppendProviderToolFor(sessionID, p.ID, p.Name, p.Input, p.Output, p.Done)
 		}
 	case types.EventToolEnd:
 		var p types.ToolEndPayload

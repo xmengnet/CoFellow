@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/tools/search"
+	"liyp.cc/cofellow/internal/tools/search"
 )
 
 // workspaceFileCacheTTL 是扁平索引的缓存时长。桌面端 @ 菜单也有 3 秒缓存，

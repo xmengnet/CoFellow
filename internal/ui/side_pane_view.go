@@ -13,9 +13,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/knowledge"
 
-	"zcode-go/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/components"
 )
 
 // sidePane 右侧面板顶层渲染函数（三栏中的第三栏）

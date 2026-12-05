@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // Controller 集中管理计划模式流转、方案存储与用户澄清互动

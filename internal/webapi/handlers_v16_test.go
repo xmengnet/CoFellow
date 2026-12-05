@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // TestWebServer_PluginMarketplaceAndLifecycle 覆盖插件生态全套 Web 接口 (v1.6)：

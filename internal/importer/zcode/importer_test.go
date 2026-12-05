@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestImportIsReadOnly 验证「零写入」红线：导入不会改动源目录里任何文件。

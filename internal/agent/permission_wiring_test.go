@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"zcode-go/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/permission"
 )
 
 func TestToolRiskLevel(t *testing.T) {

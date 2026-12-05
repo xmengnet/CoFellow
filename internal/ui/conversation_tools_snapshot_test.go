@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 专门测试并导出对齐用户截图的高保真全景工具调用视图
@@ -76,7 +76,7 @@ func TestChatApp_ExportRichToolCardsSnapshot(t *testing.T) {
 					Output: `=== RUN   TestChatApp_BackToBottomAndMessageActions
 --- PASS: TestChatApp_BackToBottomAndMessageActions (0.10s)
 PASS
-ok  	zcode-go/internal/ui	0.157s`,
+ok  	liyp.cc/cofellow/internal/ui	0.157s`,
 					State:    types.ToolStateCompleted,
 					Expanded: true, // 展开终端
 				},

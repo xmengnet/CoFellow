@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 func TestProjectorEnvironmentDetection(t *testing.T) {

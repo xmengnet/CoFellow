@@ -9,8 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/remotehost"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/remotehost"
 )
 
 // TestSettingsVisualSnapshots 导出设置弹窗各状态快照，用于视觉回归：
@@ -328,7 +328,7 @@ func TestSkillScopePopoverSnapshot(t *testing.T) {
 		{ID: "cofellow", Name: "CoFellow", Path: "/home/dev/VSCode/CoFellow"},
 		{ID: "mygo", Name: "mygo", Path: "/home/dev/VSCode/mygo"},
 		{ID: "aur", Name: "Aur", Path: "/tmp/aur"},
-		{ID: "zcode-go", Name: "zcode-go", Path: "/tmp/zcode-go"},
+		{ID: "cofellow", Name: "cofellow", Path: "/tmp/cofellow"},
 	}
 	app.SetScopeMenuOpen(true)
 

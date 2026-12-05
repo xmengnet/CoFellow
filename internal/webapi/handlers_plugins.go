@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/plugin"
+	"liyp.cc/cofellow/internal/plugin"
 )
 
 // PluginMarketplaceItem 呈现给前端市场的插件全景条目，融合了目录声明与本地安装/启用状态

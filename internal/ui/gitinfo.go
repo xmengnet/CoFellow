@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/config"
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // gitOutputQuiet 执行只读 git 命令并取 stdout。

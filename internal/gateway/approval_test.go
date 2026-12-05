@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/remote"
+	"liyp.cc/cofellow/internal/remote"
 )
 
 // TestGatewayBlocksPendingDevice 钉住准入拦截：

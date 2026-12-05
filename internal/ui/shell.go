@@ -3,7 +3,7 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
-	"zcode-go/internal/project"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // 原版 ZCode（packages/ui）的工作区几何：侧栏默认=最小 264px，可拖到容器 50%；

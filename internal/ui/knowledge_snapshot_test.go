@@ -11,7 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"zcode-go/internal/knowledge"
+	"liyp.cc/cofellow/internal/knowledge"
 )
 
 // TestKnowledgePageSnapshot 导出知识库列表页与条目页快照，用于版式回归与视觉验收。

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // MCP 连接失败必须在日志里带 server 名与传输类型：设置页只显示

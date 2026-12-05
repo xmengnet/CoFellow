@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/core/permission"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件覆盖 parity spec P0-1 §2.7 的 UI 侧验收：

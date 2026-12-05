@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件锁定「一轮收尾」的三条不变量（docs/kernel/p1-session-seat-steps.md S4）：

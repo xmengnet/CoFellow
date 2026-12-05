@@ -12,10 +12,10 @@ import (
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动（无需 CGO，跨平台一致）
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
-	"zcode-go/internal/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // 本文件实现从原生 ZCode 的 SQLite 会话库只读导入历史会话。

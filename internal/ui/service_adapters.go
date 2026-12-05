@@ -17,12 +17,12 @@ import (
 	"fmt"
 	"time"
 
-	agentservice "zcode-go/internal/agent/service"
-	agentsession "zcode-go/internal/agent/session"
-	"zcode-go/internal/config"
-	"zcode-go/internal/core/plan"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/session"
+	agentservice "liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // lastSyntheticUserMessageIndex 找与内容匹配的最后一条 synthetic user 消息。
@@ -74,23 +74,23 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 	app.mu.Unlock()
 
 	app.mu.Lock()
-	// 合成唤醒轮次只服务于它自己的会话：用户正看着别的会话时，
-	// 不能把「子智能体已完成」的提示插进当前对话流。
-	if sub.Synthetic && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID) {
-		app.mu.Unlock()
-		return
-	}
-	// 跨会话派活（伙伴在会话 A 里给会话 B 发消息）起跑时，B 的气泡不能落进
-	// 正在显示的 A 的对话流。合成分支此前已有守卫，普通分支没有——
-	// 这正是 origin spec §5.2 记录的那个既有缺陷。
+	// background 表示这条轮次不属于用户眼前正在展示的会话。
 	//
-	// 判断依据是「有没有真实来源」而不是「通道」：用户自己切到别的会话时，
-	// 本机提交仍要照常进入后台会话的状态（activeAssist 等），只是不画行。
+	// 判据只能是「目标会话是不是当前显示会话」，不能绑在 sub.Origin 上：
+	// 用户自己在 A 里排队、切到 B 后 A 的队首自动起跑时，Origin 为 nil。
+	// 旧判据把它当前台轮次，把 A 的用户气泡与助手占位 append 进 B 的
+	// app.Messages；A 的正文随后又经 activeAssist[A] 写进同一个对象——
+	// 用户看到的就是「切到的新会话里出现了别处的排队消息和回答」。
+	// 手机/Web 提交到后台会话、自动化与闲时任务（Channel 有值但 Origin 为 nil）
+	// 走的也是这条路径，是「不只是排队会串」的另外几处来源。
+	//
+	// 后台轮次只登记展示状态（pendingByRef + activeAssist），不触达当前视图：
+	// 追加行、Thinking 文案、滚动、胶囊、运行态投影一律不做。
 	//
 	// 守卫只拦「画行」，不拦「登记」：pendingByRef 是收尾时找回展示上下文的
 	// 唯一凭据（onSubmissionFinished 按 ClientRef 查），提前 return 会让后台
 	// 会话的收尾静默丢弃——那才是「任务输出串到伙伴会话」的真正成因。
-	background := sub.Origin != nil && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID)
+	background := sessionID != "" && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID)
 
 	pt := app.pendingByRef[sub.ClientRef]
 	if pt == nil {
@@ -117,8 +117,11 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		//
 		// 只登记到「会话 → 活跃助手消息」表；**不能**碰 activeAssistMsg。
 		// 后者是「当前显示会话」的快捷访问（chat.go:792 的约定），后台轮次抢走它
-		// 会让渲染层把任务的输出画进伙伴会话——图上「任务结果出现在伙伴对话里」
-		// 就是这么来的。
+		// 会让渲染层把任务的输出画进用户眼前那个会话。
+		//
+		// 不画行同样适用于合成唤醒轮次：它的「子智能体任务完成」提示只该出现在
+		// 目标会话里；但如果用户在该轮运行期间切进去，activateSessionLocked 会靠
+		// 这里的登记把活跃消息接回列表，所以登记不能省。
 		if app.activeAssist == nil {
 			app.activeAssist = make(map[string]*ChatMessageItem)
 		}
@@ -471,8 +474,15 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			}
 		}
 		rebuildDerived(assistMsg)
-		// 从完整会话历史提炼并去重产物，确保新建与修改的文件在「文件与变更」和侧栏审查中实时展示
-		app.rebuildArtifactsLocked(newHistory)
+		// 从完整会话历史提炼并去重产物，确保新建与修改的文件在「文件与变更」和侧栏审查中实时展示。
+		//
+		// 只在 onScreen 时重建：Artifacts 是当前显示会话的投影。后台会话（排队续发、
+		// 伙伴派活、自动化）收尾时若用它的历史重建，用户眼前的文件面板会被换成
+		// 另一个会话的产物。切回该会话时 activateSessionLocked 会按它自己的历史重建，
+		// 不依赖这里。
+		if onScreen {
+			app.rebuildArtifactsLocked(newHistory)
+		}
 	})
 }
 

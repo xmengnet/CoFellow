@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
-	"zcode-go/internal/tools/mcp"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // 回合边界刷新必须按 server 端最新 tools/list 差分：新工具注册、

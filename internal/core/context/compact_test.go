@@ -1,9 +1,9 @@
 package context
 
 import (
+	"liyp.cc/cofellow/internal/core/types"
 	"strings"
 	"testing"
-	"zcode-go/internal/core/types"
 )
 
 func TestMicrocompact_PreservesInvariantsAndClearsOldResults(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/core/types"
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // ExtractorClient 专用于提取事实的轻量模型接口

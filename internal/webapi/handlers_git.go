@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/pkg/sysproc"
+	"liyp.cc/cofellow/pkg/sysproc"
 )
 
 // newGitCmd 构造只读 git 命令。

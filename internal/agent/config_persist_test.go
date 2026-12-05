@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestUpdateModelConfigDoesNotRevertProviderEdits 复现设置页「保存不生效」的根因：

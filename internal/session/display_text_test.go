@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // legacySkillContent 生成旧版 resolveSlashPrompt 的技能展开模板。

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"zcode-go/internal/memory/store"
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // HeuristicExtractor 启发式规则提取器 (支持断网/无 APIKey 下自动沉淀关键偏好)

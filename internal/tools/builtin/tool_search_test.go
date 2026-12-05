@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // stubDeferrableTool 是最小的按需工具实现，用于构造检索目录。

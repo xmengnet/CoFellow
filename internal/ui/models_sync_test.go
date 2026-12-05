@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // TestFetchProviderModelsAlignsWithRemote 验证「获取模型列表」以远端目录为准：

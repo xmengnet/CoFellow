@@ -8,7 +8,7 @@ import (
 
 	"github.com/creack/pty"
 
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 // unixPty 是 POSIX 的伪终端后端：creack/pty 打开 /dev/ptmx 并把

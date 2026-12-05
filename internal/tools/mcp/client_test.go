@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func TestMCPClient_MockLifecycleAndToolCall(t *testing.T) {

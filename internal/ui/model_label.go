@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件集中「模型标签怎么显示」的判定。

@@ -14,8 +14,8 @@ package agent
 import (
 	"strings"
 
-	"zcode-go/internal/core/loop"
-	"zcode-go/internal/tools"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // SessionOverlay 是宿主给某个会话附加的执行覆盖层。

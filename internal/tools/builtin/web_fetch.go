@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-	"zcode-go/internal/config"
-	"zcode-go/internal/tools"
 )
 
 const (

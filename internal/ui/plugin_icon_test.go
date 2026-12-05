@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"zcode-go/internal/config"
-	"zcode-go/internal/plugin"
-	"zcode-go/internal/skills"
+	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // 图标缓存键必须稳定：同一 URL 每次都得到同一个键，不同 URL 不冲突。

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"zcode-go/internal/core/hooks"
+	"liyp.cc/cofellow/internal/core/hooks"
 )
 
 // 插件 hooks 的只读投影。

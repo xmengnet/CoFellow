@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"zcode-go/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/permission"
 )
 
 // handlePermissionResponse 处理工具调用权限审批确认

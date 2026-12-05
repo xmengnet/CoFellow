@@ -10,7 +10,7 @@ package webapi
 import (
 	"testing"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 func TestContextCompactedEventName(t *testing.T) {

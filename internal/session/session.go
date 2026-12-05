@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"zcode-go/internal/core/types"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // Session 描述完整的会话实体

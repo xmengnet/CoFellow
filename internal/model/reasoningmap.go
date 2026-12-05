@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"zcode-go/internal/config"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 本文件把「推理档位下发形态」做成可选的固定预设。

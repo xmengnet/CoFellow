@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"zcode-go/internal/logging"
-	"zcode-go/internal/tools"
-	"zcode-go/pkg/shell"
+	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/pkg/shell"
 )
 
 var bgLog = logging.New("tools.bash")
