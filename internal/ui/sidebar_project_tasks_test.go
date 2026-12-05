@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,5 +113,79 @@ func TestSidebarProjectTasksShortListNoMoreRow(t *testing.T) {
 		if !tt.HasText(fmt.Sprintf("短列表-%d", i)) {
 			t.Fatalf("expected 短列表-%d to render", i)
 		}
+	}
+}
+
+// TestSidebarHidesBuddyHomeProjects 伙伴的 Home 区项目不能出现在侧栏「项目」列表里。
+//
+// 伙伴主会话会被 Service 自动绑定一个 proj_<buddyID> 项目，其 Path 指向
+// ~/.cofellow/buddies/<id>。那不是用户的项目，伙伴入口已经由上方「伙伴」区
+// 承载；不特判的话侧栏会多出一个名为伙伴名字的空项目（用户报过）。
+func TestSidebarHidesBuddyHomeProjects(t *testing.T) {
+	dir := useTempAppHome(t)
+	buddyHome := filepath.Join(dir, "buddies", "buddy_1")
+	if err := os.MkdirAll(buddyHome, 0o755); err != nil {
+		t.Fatalf("mkdir buddy home: %v", err)
+	}
+
+	store, err := session.NewSessionStore(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	// 伙伴主会话：项目归属 proj_buddy_1，工作区在 Home 区。
+	if _, err := store.CreateSessionWithProject(buddyHome, "小O", "proj_buddy_1", ""); err != nil {
+		t.Fatalf("create buddy session: %v", err)
+	}
+	// 普通用户项目，必须保留。
+	userDir := filepath.Join(dir, "real-project")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatalf("mkdir user project: %v", err)
+	}
+	if _, err := store.CreateSessionWithProject(userDir, "真实任务", "proj_real", ""); err != nil {
+		t.Fatalf("create user session: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.SetProjectsExpanded(true)
+	app.AddProject(&ProjectItem{ID: "proj_buddy_1", Name: "小O", Path: buddyHome})
+	app.AddProject(&ProjectItem{ID: "proj_real", Name: "真实项目", Path: userDir})
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if tt.HasText("小O") {
+		t.Fatalf("伙伴 Home 区项目不该出现在项目列表，texts=%v", tt.Texts())
+	}
+	if !tt.HasText("真实项目") {
+		t.Fatalf("普通项目应当保留，texts=%v", tt.Texts())
+	}
+}
+
+// TestSidebarHidesBuddyOrphanProject 项目清单里没有、但会话里出现的伙伴项目
+// 同样不能作为「孤儿项目」冒出来。
+func TestSidebarHidesBuddyOrphanProject(t *testing.T) {
+	dir := useTempAppHome(t)
+	buddyHome := filepath.Join(dir, "buddies", "buddy_orphan")
+	if err := os.MkdirAll(buddyHome, 0o755); err != nil {
+		t.Fatalf("mkdir buddy home: %v", err)
+	}
+
+	store, err := session.NewSessionStore(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	// 会话带 proj_buddy_orphan，但项目清单里刻意不添加它。
+	if _, err := store.CreateSessionWithProject(buddyHome, "孤儿伙伴会话", "proj_buddy_orphan", ""); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.SetProjectsExpanded(true)
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if tt.HasText("proj_buddy_orphan") {
+		t.Fatalf("伙伴 Home 区不该生成孤儿项目，texts=%v", tt.Texts())
 	}
 }

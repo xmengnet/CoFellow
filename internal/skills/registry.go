@@ -296,9 +296,29 @@ func (r *Registry) ScanDirectoryWithSource(baseDir string, source Source) (int, 
 
 // FormatSkillsPrompt 将已注册的技能格式化为系统提示词提示块 (<skills>...</skills>)
 func (r *Registry) FormatSkillsPrompt() string {
+	return r.FormatSkillsPromptExcluding(nil)
+}
+
+// FormatSkillsPromptExcluding 在清单里排除指定技能名（大小写不敏感）。
+//
+// 用途：模型启用服务端联网后，本地 WebSearch / web_fetch 会被摘掉，
+// 而 `web-search` 技能的正文教的正是「用 WebSearch 工具、支持哪些参数、
+// 如何配置搜索来源」——把这样的技能列给模型，等于给它一段与当前能力
+// 直接矛盾的指令，实测会让它退回 curl/bash 抓网页或声称自己不能联网。
+//
+// 为什么不在这里写死「服务端联网 ⇒ 排除 web-search」：skills 包不认识
+// 模型配置，能力判定应当留在调用方（agent.Runtime），这里只提供纯过滤。
+func (r *Registry) FormatSkillsPromptExcluding(exclude []string) string {
 	skills := r.ListEnabled()
 	if len(skills) == 0 {
 		return ""
+	}
+	skip := make(map[string]bool, len(exclude))
+	for _, name := range exclude {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name != "" {
+			skip[name] = true
+		}
 	}
 
 	var sb strings.Builder
@@ -307,8 +327,16 @@ func (r *Registry) FormatSkillsPrompt() string {
 	sb.WriteString("When a task matches an available skill, invoke it via the Skill tool or /<skill-name> command to load its instructions.\n\n")
 	sb.WriteString("Available skills:\n")
 
+	listed := 0
 	for _, s := range skills {
+		if skip[strings.ToLower(strings.TrimSpace(s.Name))] {
+			continue
+		}
 		sb.WriteString(fmt.Sprintf("- %s (%s): %s\n", s.Name, s.Path, s.Description))
+		listed++
+	}
+	if listed == 0 {
+		return ""
 	}
 
 	sb.WriteString("</skills>\n")

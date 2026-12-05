@@ -522,6 +522,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 规格里的 `skills:` 由 Manager 在派生时预加载技能正文；不注入注册表，
 	// 该字段就是一条被静默忽略的配置。技能热重扫后会在 reloadSkillsNow 里同步。
 	subagentMgr.SetSkillRegistry(skillReg)
+	// 服务端联网覆盖搜索时，子代理也必须禁用本地搜索工具：
+	// 内置 explore 规格的白名单里写着 WebSearch / web_fetch，不叠黑名单的话
+	// 子代理仍能绕开服务端搜索直接打搜索 API（双份计费）。
+	subagentMgr.SetGlobalDisallowedTools(model.LocalSearchToolNames(cfg.Model.BuiltinTools))
 	subagentMgr.SetAlwaysBackground(cfg.Behavior.IsAgentAlwaysBackground())
 	// 用户级默认指令同样适用于子智能体（对齐原版子智能体上下文）。
 	subagentMgr.SetUserInstructions(userInstructionsContent())
@@ -667,9 +671,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           rcfg.WorkspacePath,
-		SkillsPrompt:            skillReg.FormatSkillsPrompt(),
-		ReplyLanguage:           cfg.Behavior.ReplyLanguageValue(),
-		ToolImages:              cfg.Model.SupportsVision,
+		// 构造期 r.Config 尚未赋值，能力判定直接用入参 cfg。
+		SkillsPrompt:  skillReg.FormatSkillsPromptExcluding(disabledSkillsForBuiltinToolsOf(cfg)),
+		ReplyLanguage: cfg.Behavior.ReplyLanguageValue(),
+		ToolImages:    cfg.Model.SupportsVision,
 		// 工具加载策略：默认按需（MCP/插件工具只公告名称，模型用 ToolSearch 取回）。
 		ToolLoading: toolLoadingMode(cfg),
 		// 工具生命周期事件（可选）：直接透传给 UI 订阅方。
@@ -679,6 +684,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		ErrorClassifier: classifyTurnErrorForLoop,
 		Hooks:           hooksRunner,
 		BackgroundTasks: backgroundNotifier,
+		// 服务端联网已覆盖搜索能力时，本地 WebSearch / web_fetch 必须连执行
+		// 一起禁掉：只摘 schema 时模型仍能直接调用它们，导致服务端与直连
+		// 各搜一次（双份计费）并出现两套结果卡片。
+		DisallowedTools: model.LocalSearchToolNames(cfg.Model.BuiltinTools),
 	}
 	agentLoop := loop.NewTurnLoop(reg, modelClient, loopOpts)
 	// 摘要器跟随「此刻」的模型：ApplyConfig 热切换 SetModel 后，压缩仍用新客户端。
@@ -1028,7 +1037,7 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 
 	// 4. 热更新到已打开的会话：每会话 runner 各自持有 TurnLoopOptions，
 	//    只改主实例时插件技能清单的变化对多会话路径永远不生效。
-	skillsPrompt := skillReg.FormatSkillsPrompt()
+	skillsPrompt := skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
 	}
@@ -1103,7 +1112,7 @@ func (r *Runtime) reloadSkillsNow() {
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetSkillRegistry(skillReg)
 	}
-	skillsPrompt := skillReg.FormatSkillsPrompt()
+	skillsPrompt := skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
 	}
@@ -1163,7 +1172,82 @@ func (r *Runtime) skillPrompt() string {
 	if reg == nil {
 		return ""
 	}
-	return reg.FormatSkillsPrompt()
+	return reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+}
+
+// localSearchToolDenylist 返回「模型已启用服务端联网，本地搜索工具应禁止」的名单。
+//
+// 只摘 schema 是不够的：注册表里还留着 WebSearch / web_fetch 时，模型仍能
+// 直接调用它们，于是同一问题被服务端与直连各搜一次（双份计费），界面上还会
+// 出现两套结果卡片。这里把名单交给 loop 的 DisallowedTools，使「看不见」与
+// 「不能执行」成为同一件事。
+//
+// 口径与请求层完全一致（共用 model.LocalSearchToolNames），不会出现
+// 「请求里摘了、执行时没摘」这种只能靠日志发现的偏差。
+func (r *Runtime) localSearchToolDenylist() []string {
+	if r == nil || r.Config == nil {
+		return nil
+	}
+	return model.LocalSearchToolNames(r.Config.Model.BuiltinTools)
+}
+
+// disabledSkillsForBuiltinTools 返回因服务端联网而应从技能清单里下架的技能名。
+//
+// 为什么必须下架：`web-search` 技能的正文通篇讲「用 WebSearch 工具、
+// max_results/time_range/allowed_domains 参数、Tavily→Brave 回退链」。
+// 服务端联网启用后这些能力已不存在，技能正文就变成一段错误指令。
+//
+// 只在真正覆盖了搜索时才下架：仅开 deepseek_read_url（只覆盖抓取）时，
+// 本地 WebSearch 仍然保留，此时 web-search 技能依然有效。
+func (r *Runtime) disabledSkillsForBuiltinTools() []string {
+	if r == nil || r.Config == nil {
+		return nil
+	}
+	return disabledSkillsForBuiltinToolsOf(r.Config)
+}
+
+// refreshSkillsPromptForBuiltinTools 按当前内置工具能力重算技能清单并热更新。
+//
+// 为什么单独抽：技能清单在五处装配（构造、插件重投影、技能重扫、工作区切换、
+// 会话 runner）各自读取，模型能力变化时必须把这五处一起推新，否则已打开的
+// 会话仍会看到 web-search 技能，与主循环的新清单不一致。
+func (r *Runtime) refreshSkillsPromptForBuiltinTools() {
+	reg := r.SkillRegistry()
+	if reg == nil {
+		return
+	}
+	prompt := reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+	if r.TurnLoop != nil {
+		r.TurnLoop.SetSkillsPrompt(prompt)
+	}
+	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
+		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = prompt })
+	})
+}
+
+// disabledSkillsForBuiltinToolsOf 是上者的纯函数形态，供构造期（r.Config
+// 尚未赋值）直接拿入参 cfg 判定。
+func disabledSkillsForBuiltinToolsOf(cfg *config.AppConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	// 判据是「本地 WebSearch 是否真的被摘掉」，而不是「有没有服务端工具」：
+	// 只开 read_url 时服务端只接管了抓取，本地 WebSearch 仍然可用，
+	// 此时下架 web-search 技能等于让模型丢掉一个有效能力。
+	for _, name := range model.LocalSearchToolNames(cfg.Model.BuiltinTools) {
+		if name == "websearch" {
+			return []string{"web-search"}
+		}
+	}
+	return nil
+}
+
+// builtinToolsForPrompt 返回当前模型生效的服务端内置工具（供提示词与技能清单）。
+func (r *Runtime) builtinToolsForPrompt() []string {
+	if r == nil || r.Config == nil {
+		return nil
+	}
+	return r.Config.Model.BuiltinTools
 }
 
 // pluginReprojectTimeout 是换工作区时重建插件投影的预算。
@@ -1276,9 +1360,9 @@ func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
 		r.skillTool.SetRegistry(skillReg)
 		r.setSkillRegistry(skillReg)
 		if r.TurnLoop != nil {
-			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPrompt())
+			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools()))
 		}
-		skillsPrompt := skillReg.FormatSkillsPrompt()
+		skillsPrompt := skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
 		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
 			runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
 		})
@@ -1522,6 +1606,12 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 	if enabled := next.Behavior.IsAgentAlwaysBackground(); enabled != prevAgentAlwaysBackground {
 		r.SetAgentAlwaysBackground(enabled)
 	}
+	// 服务端内置工具变化时，子代理黑名单与技能清单都要跟着重算：
+	// 换模型（或勾/取消服务端搜索）后，上一份「禁用本地搜索」的判定可能已失效。
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.SetGlobalDisallowedTools(model.LocalSearchToolNames(next.Model.BuiltinTools))
+	}
+	r.refreshSkillsPromptForBuiltinTools()
 
 	// 2) 权限档位与规则。
 	if r.Permission != nil {
@@ -2028,6 +2118,78 @@ func (r *Runtime) SetPermissionMode(mode permission.Mode) error {
 	return nil
 }
 
+// SetModelForSession 切换会话级模型选择，写回会话记录并立即作用于已存在的 runner。
+//
+// 为什么两件事都要做：
+//   - 写会话记录：下一轮 prepareRunner 以会话记录的 ProviderID/ModelID 为准，
+//     只改 runner 不写盘会在下一条消息时被 prepareRunner 按旧记录切回去；
+//   - 换 runner 的客户端：会话可能正处在一轮多步执行中，不换则后续步骤仍打旧模型。
+//
+// 与 ApplyConfig 的分工：那个是「全局默认模型变了」，这里是「这一条会话换了模型」，
+// 互不影响——全局改默认不该动已有会话，会话改模型也不该改全局。
+func (r *Runtime) SetModelForSession(sessionID, providerID, modelID, reasoningLevel string) {
+	if r == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	providerID = strings.TrimSpace(providerID)
+	modelID = strings.TrimSpace(modelID)
+	if providerID == "" || modelID == "" {
+		return
+	}
+
+	// 1. 写会话记录。未知会话直接跳过：这里不是创建会话的入口，
+	//    凭空造一条记录会让会话列表出现没有工作区的孤儿。
+	var workspacePath string
+	if r.SessStore != nil {
+		sess, err := r.SessStore.LoadSession(sessionID)
+		if err != nil || sess == nil {
+			return
+		}
+		sess.ProviderID = providerID
+		sess.ModelID = modelID
+		sess.ReasoningLevel = reasoningLevel
+		workspacePath = sess.WorkspacePath
+		if err := r.SessStore.SaveSession(sess); err != nil {
+			return
+		}
+	}
+
+	// 2. 让已存在的 runner 立刻换客户端。没有 runner 时什么都不做：
+	//    下一次起跑会用 NewSessionRunner 按会话记录建一个正确的。
+	runner := r.SessionRunner(sessionID, workspacePath)
+	if runner == nil {
+		return
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		return
+	}
+	cfg.Selection = config.Selection{
+		ProviderID:     providerID,
+		ModelID:        modelID,
+		ReasoningLevel: reasoningLevel,
+	}
+	resolved, ok := cfg.ResolveSelection()
+	if !ok {
+		return
+	}
+	runner.SetModel(r.NewModelClient(resolved))
+	runner.SetModelInfo(providerID, modelID)
+	// 下面几项都是 runner 的可选能力（见 agent/session 的 TurnRunner）：
+	// 用类型断言而不是接口方法，避免给所有实现加负担。
+	if r, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+		r.SetModelFingerprint(config.ModelFingerprint(resolved))
+	}
+	// 显式指定模型后不再「跟随全局」：否则下一轮 prepareRunner 会以为
+	// 这是外部热切换留下的状态，跳过会话记录里的新模型。
+	if r, ok := runner.(interface{ SetModelFollowsGlobal(bool) }); ok {
+		r.SetModelFollowsGlobal(false)
+	}
+	if r, ok := runner.(interface{ SetModelReasoningLevel(string) }); ok {
+		r.SetModelReasoningLevel(resolved.ReasoningLevel)
+	}
+}
+
 // SetPermissionModeFor 为指定会话切换并生效权限档位，隔离会话级权限状态。
 func (r *Runtime) SetPermissionModeFor(sessionID string, mode permission.Mode) {
 	if r.Permission != nil {
@@ -2404,6 +2566,10 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		Hooks:            r.HooksRunner,
 		BackgroundTasks:  r.backgroundNotifier,
 		OnTurnStart:      r.RefreshMCPToolsAsync,
+		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，
+		// 否则「请求里没声明、却仍能被调用」。与会话覆盖层的 denylist 在
+		// loop 里合并生效，不会互相覆盖。
+		DisallowedTools: r.localSearchToolDenylist(),
 	}
 	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
 	registry := r.Registry

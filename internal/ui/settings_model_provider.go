@@ -1433,6 +1433,9 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 
 	// 段 5：自定义 Headers。
 	settingsFieldLabel(c, "自定义 Headers", "同名头覆盖内置默认值（大小写不敏感）")
+	// 删除延迟到循环之后：在 range 体内删元素时，range 的长度在循环开始时
+	// 就已固定，下一轮会读到已不存在的下标（线上崩溃：index out of range）。
+	removeHeaderAt := -1
 	for i := range d.CustomHeaders {
 		row := &d.CustomHeaders[i]
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
@@ -1453,9 +1456,12 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
 				Size: theme.Small, Title: "删除该请求头",
 			}).Clicked() {
-				d.CustomHeaders = append(d.CustomHeaders[:i], d.CustomHeaders[i+1:]...)
+				removeHeaderAt = i
 			}
 		})
+	}
+	if removeHeaderAt >= 0 {
+		d.CustomHeaders = append(d.CustomHeaders[:removeHeaderAt], d.CustomHeaders[removeHeaderAt+1:]...)
 	}
 	if action.Button(c, "+ 添加请求头", action.ButtonProps{Size: theme.Small}).Clicked() {
 		d.CustomHeaders = append(d.CustomHeaders, config.CustomHeader{})
@@ -1465,11 +1471,21 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 
 	// 段 6：自定义 Body。
 	settingsFieldLabel(c, "自定义 Body", "顶层替换；两边都是对象时递归合并；tools 追加去重")
+	// 同上：删除延迟到循环之后。BodyDraft 与 CustomBody 必须同步删，
+	// 否则下标会错位到别的行。
+	// 先把两份切片对齐成等长：BodyDraft 是 RawMessage 的文本镜像，
+	// 两者错位会让输入框显示到别的行上去。多出来的 draft 直接截断
+	// （它没有对应的 CustomBody，保存时本来就会被丢弃）。
+	if len(d.BodyDraft) > len(d.CustomBody) {
+		d.BodyDraft = d.BodyDraft[:len(d.CustomBody)]
+	}
+	for len(d.BodyDraft) < len(d.CustomBody) {
+		d.BodyDraft = append(d.BodyDraft, "")
+	}
+
+	removeBodyAt := -1
 	for i := range d.CustomBody {
 		item := &d.CustomBody[i]
-		if i >= len(d.BodyDraft) {
-			d.BodyDraft = append(d.BodyDraft, string(item.Value))
-		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 				settingsFormField(c, "Body Key", "", func() {
@@ -1493,8 +1509,7 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
 				Size: theme.Small, Title: "删除该 Body 字段",
 			}).Clicked() {
-				d.CustomBody = append(d.CustomBody[:i], d.CustomBody[i+1:]...)
-				d.BodyDraft = append(d.BodyDraft[:i], d.BodyDraft[i+1:]...)
+				removeBodyAt = i
 			}
 		})
 		if i < len(d.BodyDraft) && strings.TrimSpace(d.BodyDraft[i]) != "" &&
@@ -1502,6 +1517,14 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 			display.Text(c, "JSON 不合法，保存时该条会被丢弃", display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			})
+		}
+	}
+	if removeBodyAt >= 0 {
+		d.CustomBody = append(d.CustomBody[:removeBodyAt], d.CustomBody[removeBodyAt+1:]...)
+		// BodyDraft 可能与 CustomBody 等长或更短（渲染时才补齐），
+		// 只在长度够时同步删，避免另一处越界。
+		if removeBodyAt < len(d.BodyDraft) {
+			d.BodyDraft = append(d.BodyDraft[:removeBodyAt], d.BodyDraft[removeBodyAt+1:]...)
 		}
 	}
 	if action.Button(c, "+ 添加 Body 字段", action.ButtonProps{Size: theme.Small}).Clicked() {

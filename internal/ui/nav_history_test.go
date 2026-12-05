@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"zcode-go/internal/buddy"
 	"zcode-go/internal/core/types"
 	"zcode-go/internal/session"
 )
@@ -220,6 +221,36 @@ func TestDraftContextHeaderHiddenForStandaloneTask(t *testing.T) {
 	}
 	if !tt.HasText("Git 分支") || !tt.HasText("main") {
 		t.Fatalf("project draft should render git branch, got texts=%v", tt.Texts())
+	}
+}
+
+// TestBuddyCanonicalHidesContextHeader 验证伙伴主会话不展示项目/Git 上下文条。
+//
+// 伙伴的 workspace 是它自己的 Home 区，Service 会自动建一个 proj_<id> 项目
+// 并绑定到主会话；若不做特判，输入框上方就会出现「项目 chip + 未初始化 Git」，
+// 看起来像让用户在这里挑项目（2026-12-05 用户报的缺陷）。
+func TestBuddyCanonicalHidesContextHeader(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{
+		ID:            "sess_buddy_canonical",
+		Title:         "小O",
+		ProjectID:     "proj_buddy_1",
+		WorkspacePath: "/tmp/buddy-home-xyz",
+	}
+	// 模拟侧栏投影：当前会话是某个伙伴的主会话。
+	app.Buddies = []*buddy.Profile{{
+		ID:                 "buddy_1",
+		DisplayName:        "小O",
+		CanonicalSessionID: "sess_buddy_canonical",
+	}}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if tt.HasText("未初始化 Git") || tt.HasText("Git 分支") {
+		t.Fatalf("buddy canonical session must not render git context chips, texts=%v", tt.Texts())
+	}
+	if tt.HasText("buddy-home-xyz") {
+		t.Fatalf("buddy canonical session must not render its home as a project")
 	}
 }
 

@@ -54,12 +54,29 @@ func TestBuddiesAvatarPresetsRoute(t *testing.T) {
 		if p.Token != want[i].Token {
 			t.Fatalf("preset[%d] = %q, want %q", i, p.Token, want[i].Token)
 		}
+		if p.Kind != want[i].Kind {
+			t.Fatalf("preset[%d] %q kind = %q, want %q", i, p.Token, p.Kind, want[i].Kind)
+		}
 		if p.Shape != want[i].Shape || p.Color != want[i].Color {
 			t.Fatalf("preset[%d] %q shape/color = %d/%d, want %d/%d",
 				i, p.Token, p.Shape, p.Color, want[i].Shape, want[i].Color)
 		}
-		if _, _, ok := buddy.ParseAgentAvatar(p.Token); !ok {
-			t.Fatalf("preset[%d] token %q is not parseable", i, p.Token)
+		if p.Palette != want[i].Palette || p.State != want[i].State {
+			t.Fatalf("preset[%d] %q palette/state = %d/%q, want %d/%q",
+				i, p.Token, p.Palette, p.State, want[i].Palette, want[i].State)
+		}
+		// token 必须能被对应的一套解析器认出来（两套互不串门）。
+		switch p.Kind {
+		case buddy.AvatarPresetKindMascot:
+			if _, _, ok := buddy.ParseMascot(p.Token); !ok {
+				t.Fatalf("preset[%d] mascot token %q is not parseable", i, p.Token)
+			}
+		case buddy.AvatarPresetKindAgent:
+			if _, _, ok := buddy.ParseAgentAvatar(p.Token); !ok {
+				t.Fatalf("preset[%d] agent token %q is not parseable", i, p.Token)
+			}
+		default:
+			t.Fatalf("preset[%d] has unknown kind %q", i, p.Kind)
 		}
 	}
 }

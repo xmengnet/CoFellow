@@ -149,3 +149,33 @@ func TestSkill_ToolExecution(t *testing.T) {
 		t.Errorf("expected available list in error, got: %v", err)
 	}
 }
+
+// TestRegistry_FormatSkillsPromptExcluding 下架指定技能后清单不再列出它。
+func TestRegistry_FormatSkillsPromptExcluding(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register(&Skill{Name: "web-search", Description: "本地 WebSearch 用法", Path: "/a/SKILL.md", Enabled: true})
+	reg.Register(&Skill{Name: "pdf", Description: "PDF 处理", Path: "/b/SKILL.md", Enabled: true})
+
+	full := reg.FormatSkillsPrompt()
+	if !strings.Contains(full, "web-search") || !strings.Contains(full, "pdf") {
+		t.Fatalf("全量清单应同时含两者：%s", full)
+	}
+
+	filtered := reg.FormatSkillsPromptExcluding([]string{"WEB-SEARCH"})
+	if strings.Contains(filtered, "web-search") {
+		t.Fatalf("排除后不应再列出 web-search：%s", filtered)
+	}
+	if !strings.Contains(filtered, "pdf") {
+		t.Fatalf("其它技能应保留：%s", filtered)
+	}
+}
+
+// TestRegistry_FormatSkillsPromptExcluding_AllExcluded 全被排除时返回空串，
+// 避免产出只有标题没有条目的空清单。
+func TestRegistry_FormatSkillsPromptExcluding_AllExcluded(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register(&Skill{Name: "web-search", Path: "/a/SKILL.md", Enabled: true})
+	if got := reg.FormatSkillsPromptExcluding([]string{"web-search"}); got != "" {
+		t.Fatalf("应返回空串，got %q", got)
+	}
+}

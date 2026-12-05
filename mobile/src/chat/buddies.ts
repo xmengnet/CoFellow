@@ -143,6 +143,7 @@ export function buddySubtitle(
  */
 export function buddyAvatarText(buddy: BuddyProfile): string {
   const avatar = (buddy.avatar || '').trim();
+  if (parseMascot(avatar)) return '';
   if (parseAgentAvatar(avatar)) return '';
   // 自定义头像由 BuddyAvatar 用 <Image> 画，不能把 data URL 当文字。
   if (avatar.startsWith('data:image/')) return '';
@@ -180,6 +181,42 @@ export function parseAgentAvatar(avatar: string | undefined): AgentAvatarPreset 
   if (shape < 1 || shape > 12) return null;
   if (color < 1 || color > 7) return null;
   return { shape, color };
+}
+
+/** MascotPreset 是官方吉祥物头像 token 的解析结果。 */
+export interface MascotPreset {
+  /** 配色 1..5（Coral/Forest/Sky/Lilac/Butter）。 */
+  palette: number;
+  /** 状态；token 省略时按 idle。 */
+  state: string;
+}
+
+const MASCOT_STATES = ['idle', 'work', 'think', 'wow', 'happy', 'sleep'];
+
+/**
+ * parseMascot 解析 "mascot:<palette>[:<state>]"，区间与桌面
+ * internal/buddy/avatar_mascot.go 的 ParseMascot 完全一致。
+ * 非该格式、配色越界或状态未知都返回 null（按字符头像处理）。
+ */
+export function parseMascot(avatar: string | undefined): MascotPreset | null {
+  const raw = (avatar ?? '').trim();
+  if (!raw.startsWith('mascot:')) return null;
+  const parts = raw.slice('mascot:'.length).split(':');
+  if (parts.length < 1 || parts.length > 2) return null;
+  if (!/^\d+$/.test(parts[0])) return null;
+  const palette = Number(parts[0]);
+  if (palette < 1 || palette > 5) return null;
+  if (parts.length === 1 || parts[1].trim() === '') {
+    return { palette, state: 'idle' };
+  }
+  const state = parts[1].trim();
+  if (!MASCOT_STATES.includes(state)) return null;
+  return { palette, state };
+}
+
+/** isMascotAvatar 报告头像字段是否是 mascot 预设。 */
+export function isMascotAvatar(avatar: string | undefined): boolean {
+  return parseMascot(avatar) !== null;
 }
 
 /**

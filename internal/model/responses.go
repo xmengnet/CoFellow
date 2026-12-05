@@ -755,7 +755,8 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 	// 用户勾选的服务端内置工具：只有 type，没有 name/parameters。
 	// image_generation 由能力自动追加（见下），避免用户重复勾选时出现两份。
 	hasImageGeneration := false
-	for _, spec := range builtinToolSpecs(cfg.BuiltinTools) {
+	// 名字按方言解析：官方端点用规范名，中转用短别名（见 config.ResolveBuiltinToolWire）。
+	for _, spec := range builtinToolSpecs(cfg.BuiltinTools, cfg.BuiltinToolDialect, cfg.BaseURL) {
 		if spec.Type == "image_generation" {
 			hasImageGeneration = true
 		}

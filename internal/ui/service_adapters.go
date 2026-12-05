@@ -462,8 +462,11 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 					}
 				} else {
 					assistMsg.Tools = append(assistMsg.Tools, tItem)
-					// 同步追加到 Parts，确保基于 Parts 渲染的界面能正确显示该工具卡
-					assistMsg.Parts = append(assistMsg.Parts, MessagePart{Kind: PartTool, Tool: tItem})
+					// 补建的卡按与服务端调用相同的规则插位，而不是一律追加到末尾：
+					// 无脑 append 会让漏收事件的服务端调用落到回答之后，而切走会话
+					// 再回来（hydrateMessages）又是正确顺序——用户看到的就是
+					// 「轮次结束时卡片在下面，切个会话就正常了」。
+					insertToolPartByKind(assistMsg, MessagePart{Kind: PartTool, Tool: tItem}, tc)
 				}
 			}
 		}

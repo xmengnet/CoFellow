@@ -391,3 +391,233 @@ func TestResponsesStreamParsesCitations(t *testing.T) {
 		t.Fatalf("引用字段不对：%+v", resp.Citations[0])
 	}
 }
+
+// turnSinkFunc 把函数适配成 TurnSink（生产代码里由 SeqSink 实现）。
+type turnSinkFunc func(types.TurnEvent)
+
+func (f turnSinkFunc) Emit(ev types.TurnEvent) { f(ev) }
+
+// TestChatStreamEmitsProviderToolBeforeText 服务端工具的进度事件必须早于正文
+// 上报：UI 按事件顺序追加片段，晚发就会让工具卡堆在回答之后（线上现象）。
+//
+// 实测 DeepSeek 的流顺序是 reasoning → call_started → call_completed →
+// delta.content → 末尾的 server_tool_calls，这里按同样的顺序构造。
+func TestChatStreamEmitsProviderToolBeforeText(t *testing.T) {
+	events := []string{
+		`{"choices":[{"delta":{"role":"assistant"}}]}`,
+		`{"choices":[{"server_tool_event":{"type":"call_started","step":0,"call":{"index":0,"id":"srv_1","type":"deepseek_web_search","kind":"deep_search","action":{"type":"search","queries":["Linux 新闻"]}}}}]}`,
+		`{"choices":[{"server_tool_event":{"type":"call_completed","step":0,"call":{"index":0,"id":"srv_1","status":"completed","sources":[{"url":"https://example.com/a","title":"A"}]}}}]}`,
+		`{"choices":[{"delta":{"content":"本周 Linux 新闻如下。"}}]}`,
+		`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, ev := range events {
+			fmt.Fprintf(w, "data: %s\n\n", ev)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	// 记录事件到达顺序：provider.tool.start 必须全部早于 text.delta。
+	var order []string
+	sink := turnSinkFunc(func(ev types.TurnEvent) {
+		if ev.Kind == types.EventProviderToolStart {
+			var p types.ProviderToolPayload
+			_ = ev.DecodePayload(&p)
+			tag := "provider.start"
+			if p.Done {
+				tag = "provider.done"
+			}
+			order = append(order, tag)
+			return
+		}
+		if ev.Kind == types.EventText {
+			order = append(order, "text")
+		}
+	})
+	ctx := types.WithTurnSink(context.Background(), sink)
+
+	client := NewClient(Config{
+		BaseURL: server.URL, Model: "deepseek-flash", Protocol: config.ProtocolOpenAI,
+		BuiltinTools: []string{"deepseek_web_search"},
+	}, &StreamHandler{})
+	resp, err := client.Chat(ctx, []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "查新闻"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+
+	if len(order) == 0 || order[0] == "text" {
+		t.Fatalf("服务端工具事件应先于正文，实际顺序 %v", order)
+	}
+	textAt := -1
+	for i, tag := range order {
+		if tag == "text" {
+			textAt = i
+			break
+		}
+	}
+	if textAt < 0 {
+		t.Fatalf("没有收到正文事件：%v", order)
+	}
+	for _, tag := range order[textAt:] {
+		if tag != "text" {
+			t.Fatalf("正文之后不应再有工具事件：%v", order)
+		}
+	}
+
+	// 调用本身仍然要落在结果里（loop 据此写 tool 结果）。
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "srv_1" {
+		t.Fatalf("tool calls = %+v", resp.ToolCalls)
+	}
+	if !strings.Contains(resp.ToolCalls[0].ProviderOutput, "https://example.com/a") {
+		t.Errorf("ProviderOutput 缺少来源：%q", resp.ToolCalls[0].ProviderOutput)
+	}
+}
+
+// TestBuiltinToolSpecs_DialectRewritesWireName 请求体里的 type 名随方言变化，
+// 而规范类型保持不变（能力判定与卡片识别依赖后者）。
+func TestBuiltinToolSpecs_DialectRewritesWireName(t *testing.T) {
+	tools := []string{"deepseek_web_search", "deepseek_read_url"}
+
+	cases := []struct {
+		name     string
+		dialect  string
+		baseURL  string
+		wantType []string
+	}{
+		{
+			name:     "中转自动改成短别名",
+			dialect:  config.BuiltinDialectAuto,
+			baseURL:  "http://127.0.0.1:3425/v1",
+			wantType: []string{"web_search", "read_url"},
+		},
+		{
+			name:     "官方端点保留规范名",
+			dialect:  config.BuiltinDialectAuto,
+			baseURL:  "https://api.deepseek.com/v1",
+			wantType: []string{"deepseek_web_search", "deepseek_read_url"},
+		},
+		{
+			name:     "显式 relay",
+			dialect:  config.BuiltinDialectRelay,
+			baseURL:  "https://api.deepseek.com/v1",
+			wantType: []string{"web_search", "read_url"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := builtinToolSpecs(tools, tc.dialect, tc.baseURL)
+			if len(got) != len(tc.wantType) {
+				t.Fatalf("specs = %v, want %v", got, tc.wantType)
+			}
+			for i := range got {
+				if got[i].Type != tc.wantType[i] {
+					t.Fatalf("specs[%d].Type = %q, want %q", i, got[i].Type, tc.wantType[i])
+				}
+			}
+		})
+	}
+}
+
+// TestBuiltinToolSpecs_UnknownPassthrough 未收录的 type 原样透传。
+func TestBuiltinToolSpecs_UnknownPassthrough(t *testing.T) {
+	got := builtinToolSpecs([]string{"some_future_tool"}, config.BuiltinDialectRelay, "http://127.0.0.1:1")
+	if len(got) != 1 || got[0].Type != "some_future_tool" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// TestBuildRequestBody_RelaySendsAlias 端到端确认请求体里发的是别名。
+func TestBuildRequestBody_RelaySendsAlias(t *testing.T) {
+	client := NewClient(Config{
+		BaseURL: "http://127.0.0.1:3425/v1", Model: "deepseek-flash",
+		Protocol: config.ProtocolOpenAI,
+		// 方言留空：由 BaseURL 判定为中转。
+		BuiltinTools: []string{"deepseek_web_search", "deepseek_read_url"},
+	}, &StreamHandler{})
+	raw, err := client.buildRequestBody(nil, nil, false)
+	if err != nil {
+		t.Fatalf("buildRequestBody: %v", err)
+	}
+	var body struct {
+		Tools []struct {
+			Type string `json:"type"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	var types []string
+	for _, tool := range body.Tools {
+		types = append(types, tool.Type)
+	}
+	if len(types) != 2 || types[0] != "web_search" || types[1] != "read_url" {
+		t.Fatalf("请求体 tools = %v, want [web_search read_url]", types)
+	}
+}
+
+// TestLocalSearchToolNames_CoveragePerBuiltin 本地工具摘除范围随服务端能力变化。
+//
+// 关键约束：只开 deepseek 搜索（read_url 在部分中转上不真正开页）时，
+// 绝不能连 web_fetch 一起摘——否则模型彻底失去读网页的能力。
+func TestLocalSearchToolNames_CoveragePerBuiltin(t *testing.T) {
+	cases := []struct {
+		name     string
+		builtin  []string
+		wantDrop []string
+	}{
+		{"未启用", nil, nil},
+		{"只开 DeepSeek 搜索", []string{"deepseek_web_search"}, []string{"websearch", "web_search"}},
+		{"只开 DeepSeek 读取", []string{"deepseek_read_url"}, []string{"web_fetch", "webfetch", "fetch"}},
+		{
+			"搜索加读取",
+			[]string{"deepseek_web_search", "deepseek_read_url"},
+			[]string{"websearch", "web_search", "web_fetch", "webfetch", "fetch"},
+		},
+		{"OpenAI 搜索自带开页", []string{"web_search"}, []string{"websearch", "web_search", "web_fetch", "webfetch", "fetch"}},
+		{"别名 read_url", []string{"read_url"}, []string{"web_fetch", "webfetch", "fetch"}},
+		{"只开出图", []string{"image_generation"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := LocalSearchToolNames(tc.builtin)
+			if len(got) != len(tc.wantDrop) {
+				t.Fatalf("got %v, want %v", got, tc.wantDrop)
+			}
+			for i := range got {
+				if got[i] != tc.wantDrop[i] {
+					t.Fatalf("got %v, want %v", got, tc.wantDrop)
+				}
+			}
+		})
+	}
+}
+
+// TestFilterLocalSearchTools_UsesCoverage 过滤结果与 LocalSearchToolNames 同口径。
+func TestFilterLocalSearchTools_UsesCoverage(t *testing.T) {
+	defs := []tools.ToolMetadata{
+		{Name: "WebSearch"}, {Name: "web_fetch"}, {Name: "read"}, {Name: "bash"},
+	}
+	got, removed := FilterLocalSearchTools(defs, []string{"deepseek_web_search"})
+	if len(removed) != 1 || removed[0] != "WebSearch" {
+		t.Fatalf("removed = %v", removed)
+	}
+	if len(got) != 3 {
+		t.Fatalf("剩余 = %d 项", len(got))
+	}
+	found := false
+	for _, d := range got {
+		if d.Name == "web_fetch" {
+			found = true
+		}
+	}
+	// 只开 DeepSeek 搜索时必须保留 web_fetch：read_url 在部分中转上
+	// 接受参数却不真正开页，摘掉它会让模型彻底失去读网页的能力。
+	if !found {
+		t.Fatal("只开搜索时应保留 web_fetch")
+	}
+}

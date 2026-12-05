@@ -1,11 +1,34 @@
 import { Bot, Plus } from 'lucide-react';
 import type { BuddyProfile } from '../../types';
 import { IconButton, NavRow } from '../../ui/primitives';
+import { mascotDataURL, type MascotPalette, type MascotState } from '../../lib/mascot-assets';
+
+const MASCOT_STATES: MascotState[] = ['idle', 'work', 'think', 'wow', 'happy', 'sleep'];
 
 /**
- * BuddyAvatarMark 画侧栏头像：自定义图片直接用 data URL，程序化预设
- * （agent:<shape>:<color>）没有 Web 版矢量实现，回落到机器人图标；
- * 其它值按 emoji/字符显示。data URL 绝不能当文字渲染——它会把整行撑爆。
+ * parseMascot 解析 "mascot:<palette>[:<state>]"，与桌面
+ * internal/buddy/avatar_mascot.go 的 ParseMascot 同一套规则。
+ */
+function parseMascot(avatar: string): { palette: MascotPalette; state: MascotState } | null {
+  if (!avatar.startsWith('mascot:')) return null;
+  const parts = avatar.slice('mascot:'.length).split(':');
+  if (parts.length < 1 || parts.length > 2) return null;
+  if (!/^\d+$/.test(parts[0])) return null;
+  const palette = Number(parts[0]);
+  if (palette < 1 || palette > 5) return null;
+  if (parts.length === 1 || !parts[1].trim()) {
+    return { palette: palette as MascotPalette, state: 'idle' };
+  }
+  const state = parts[1].trim() as MascotState;
+  if (!MASCOT_STATES.includes(state)) return null;
+  return { palette: palette as MascotPalette, state };
+}
+
+/**
+ * BuddyAvatarMark 画侧栏头像：自定义图片与官方 mascot 直接用 data URL；
+ * 程序化 agent 预设（agent:<shape>:<color>）没有 Web 版矢量实现，回落到
+ * 机器人图标；其它值按 emoji/字符显示。data URL 绝不能当文字渲染——
+ * 它会把整行撑爆。
  */
 function BuddyAvatarMark({ avatar }: { avatar?: string }) {
   const value = (avatar || '').trim();
@@ -23,6 +46,20 @@ function BuddyAvatarMark({ avatar }: { avatar?: string }) {
         }}
       />
     );
+  }
+  const mascot = parseMascot(value);
+  if (mascot) {
+    const src = mascotDataURL(mascot.palette, mascot.state);
+    if (src) {
+      return (
+        <img
+          alt=""
+          draggable={false}
+          src={src}
+          style={{ height: 18, objectFit: 'contain', width: 18 }}
+        />
+      );
+    }
   }
   if (!value || value.startsWith('agent:')) {
     return <Bot size={18} strokeWidth={1.75} />;

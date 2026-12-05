@@ -163,3 +163,33 @@ func attachCitationsToTailText(m *ChatMessageItem, citations []types.Citation) {
 	// 复制一份：事件里的切片由内核复用，直接挂引用会让 UI 状态随内核变化。
 	last.Citations = append([]types.Citation(nil), citations...)
 }
+
+// insertToolPartByKind 按片段类别把工具卡插到正确位置，而不是一律追加到末尾。
+//
+// 位置规则与 hydrateMessages / syncTurnPartsFromHistory 同源：
+//   - Provider 端已执行的调用（服务端联网）属于「检索」，排在正文之前；
+//   - 客户端工具调用属于「取结果」，排在正文之后。
+//
+// 为什么必须插位而不是 append：实时事件偶尔会漏收（切会话、重连、子代理），
+// 轮末定稿时才发现缺卡。一律追加会让服务端调用落到整段回答之后，而用户
+// 切走会话再切回（走历史重建）看到的又是正确顺序——同一个历史出现两种排法。
+func insertToolPartByKind(m *ChatMessageItem, part MessagePart, call types.ModelToolCall) {
+	if m == nil {
+		return
+	}
+	if !isProviderExecutedCall(call) {
+		m.Parts = append(m.Parts, part)
+		return
+	}
+	// 服务端调用：插在第一个正文片段之前；还没有正文时追加到末尾。
+	at := len(m.Parts)
+	for i := range m.Parts {
+		if m.Parts[i].Kind == PartText {
+			at = i
+			break
+		}
+	}
+	m.Parts = append(m.Parts, MessagePart{})
+	copy(m.Parts[at+1:], m.Parts[at:])
+	m.Parts[at] = part
+}

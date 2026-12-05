@@ -67,7 +67,16 @@ type ModelSpec struct {
 	//
 	// 空值表示不启用任何服务端工具。候选由 SuggestBuiltinTools 按模型与协议
 	// 现算、不落盘；磁盘只存用户的选择，因此上游同步永远不会覆盖它。
+	//
+	// 这里存的是**规范名**，与具体渠道无关；真正发给网关的名字由
+	// BuiltinToolDialect 决定（见 ResolveBuiltinToolWire）。
 	BuiltinTools []string `json:"builtinTools,omitempty"`
+	// BuiltinToolDialect 指定服务端内置工具的命名方言：
+	// "official" 用规范名，"relay" 用短别名，空值按 BaseURL 自动判断。
+	//
+	// 之所以需要它：官方 api.deepseek.com 认 deepseek_web_search，而 new-api
+	// 一类网关只认 web_search，且发错名字时被静默丢弃（HTTP 200 但不检索）。
+	BuiltinToolDialect string `json:"builtinToolDialect,omitempty"`
 }
 
 // 模型用途取值。
@@ -585,6 +594,9 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		CustomHeaders:   model.CustomHeaders,
 		CustomBody:      model.CustomBody,
 		BuiltinTools:    EffectiveBuiltinTools(p.ID, model, p.Protocol),
+		// 方言决定请求里 tools[].type 用规范名还是渠道别名；
+		// 空值由请求层按 BaseURL 自动判断（官方端点用规范名，中转用别名）。
+		BuiltinToolDialect: model.BuiltinToolDialect,
 	}
 	if cfg.Temperature <= 0 {
 		cfg.Temperature = 0.2

@@ -1446,6 +1446,10 @@ func (state *PluginStoreState) scopedEntries() []sourcedEntry {
 //
 // 只处理同一个发布者的三条分发通道；用户自建市场里的同名插件原样保留，
 // 因为那是另一个发布者，不能按名字吃掉。
+//
+// 图标不在这里处理：三条通道的快照更新节奏不同步，缺图标的条目需要从同名
+// 条目借图标，那是装载期的事（plugin.BackfillOfficialIcons），这样 Web 端
+// 与桌面端共用同一份修补结果。
 func dedupeOfficialEntries(entries []sourcedEntry) []sourcedEntry {
 	best := make(map[string]int, len(entries))
 	for _, item := range entries {

@@ -43,6 +43,9 @@ type Manager struct {
 	// skillRegistry 供规格的 `skills` 字段预加载技能正文。
 	// 为 nil 时只是不预加载，子代理仍可通过 Skill 工具按需装载（若工具池允许）。
 	skillRegistry *skills.Registry
+	// globalDisallowed 是对所有子代理生效的工具黑名单（小写归一）。
+	// 由 Runtime 在模型启用服务端联网时注入，见 SetGlobalDisallowedTools。
+	globalDisallowed map[string]bool
 	// cancelMu 保护 running 的取消函数：后台子代理必须能被父轮次一起取消，
 	// 否则「停止本轮」之后它仍在后台改文件（旧实现用 context.Background() 跑）。
 	cancelMu sync.Mutex
@@ -125,6 +128,43 @@ func (m *Manager) SetSkillRegistry(reg *skills.Registry) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.skillRegistry = reg
+}
+
+// SetGlobalDisallowedTools 设置对所有子代理都生效的工具黑名单。
+//
+// 用途：模型启用服务端联网后，父级已把本地 WebSearch / web_fetch 从工具面
+// 与执行路径上摘掉，子代理却仍按自己的规格白名单拿到它们（内置 explore 规格
+// 里就写着 web_fetch / WebSearch）。白名单不报错、只是「能用」，于是子代理
+// 会绕开服务端搜索直接打搜索 API——这正是父级想避免的双份计费。
+//
+// 传空表示清空（例如换回不支持服务端工具的模型）。
+func (m *Manager) SetGlobalDisallowedTools(names []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(names) == 0 {
+		m.globalDisallowed = nil
+		return
+	}
+	m.globalDisallowed = make(map[string]bool, len(names))
+	for _, name := range names {
+		if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+			m.globalDisallowed[key] = true
+		}
+	}
+}
+
+// globalDisallowedSnapshot 返回全局黑名单的只读拷贝（调用方无需再加锁）。
+func (m *Manager) globalDisallowedSnapshot() map[string]bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.globalDisallowed) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(m.globalDisallowed))
+	for k := range m.globalDisallowed {
+		out[k] = true
+	}
+	return out
 }
 
 // SetUserInstructions 更新子智能体使用的用户级默认指令。
@@ -1261,6 +1301,11 @@ func (m *Manager) buildScopedRegistry(spec SubagentSpec) *tools.Registry {
 	disallowedMap := make(map[string]bool, len(spec.DisallowedTools))
 	for _, d := range spec.DisallowedTools {
 		disallowedMap[strings.ToLower(strings.TrimSpace(d))] = true
+	}
+	// 全局黑名单必须叠在规格之上：规格白名单写着 WebSearch 也照样剔除，
+	// 否则子代理会绕开服务端搜索直接打本地搜索 API（双份计费）。
+	for name := range m.globalDisallowedSnapshot() {
+		disallowedMap[name] = true
 	}
 	// 声明了 skills 的规格需要 Skill 工具来按需装载其余技能；
 	// 白名单模式下不自动补上，`skills:` 就只在派生时生效、运行中不可用。

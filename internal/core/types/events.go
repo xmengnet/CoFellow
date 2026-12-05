@@ -40,6 +40,14 @@ const (
 	EventContextCompacted EventKind = "context.compacted"
 	// EventMemoryRecalled 本轮召回了项目记忆：payload 为 MemoryRecalledPayload。
 	EventMemoryRecalled EventKind = "memory.recalled"
+	// EventProviderToolStart 服务端内置工具开始执行：payload 为 ProviderToolPayload。
+	//
+	// 单独成事件而不复用 EventToolStart，是因为它有两个本质差异：
+	//   - 由模型客户端在**流式过程中**发出（此时正文还没开始），而不是 loop 在
+	//     响应解析完之后发。DeepSeek 的 call_started/call_completed 事件确实早于
+	//     delta.content，按它上报，工具卡才会出现在正文之前；
+	//   - 客户端不执行任何操作，没有耗时、不需要审批，loop 只需据它建一张卡。
+	EventProviderToolStart EventKind = "provider.tool.start"
 	// EventCitations 一步模型调用返回了正文引用角标：payload 为 CitationsPayload。
 	// 与正文增量分开：角标在整步结束后才完整，且需要按区间插入到已有正文里。
 	EventCitations EventKind = "citations"
@@ -125,6 +133,17 @@ type TurnStartedPayload struct {
 // DeltaPayload 流式增量。Reasoning 与 Text 共用同一结构，靠 Kind 区分通道。
 type DeltaPayload struct {
 	Text string `json:"text"`
+}
+
+// ProviderToolPayload 一个服务端内置工具的调用（由上游执行）。
+//
+// Output 在结束时才填；区间与来源见 Call 的结构化字段。
+type ProviderToolPayload struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Input  string `json:"input,omitempty"`
+	Output string `json:"output,omitempty"`
+	Done   bool   `json:"done"`
 }
 
 // CitationsPayload 一步模型调用返回的引用角标。

@@ -154,9 +154,19 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 				}
 				currentTurnStart = turnStart
 			}
-			// 按持久化顺序还原 parts：先正文、再这一批工具调用。
-			// 模型历史本身就是这个顺序（assistant 的 content + tool_calls 属于同一条消息），
-			// 所以切走会话再回来，交错关系仍能保住。
+			// 按真实顺序还原 parts：服务端已执行的调用（服务端联网）排在正文
+			// 之前，客户端工具调用排在正文之后。
+			//
+			// 这个不对称来自协议本身：DeepSeek 的流是 call_started/call_completed
+			// 先到、delta.content 后到，模型是先检索再作答；而客户端工具调用是
+			// 模型输出正文（或空正文）之后才发起的。早期实现统一「先正文再工具」，
+			// 切回会话时服务端搜索卡就全堆到了回答后面。
+			for _, tc := range m.ToolCalls {
+				if tc.ProviderExecuted == nil || !*tc.ProviderExecuted {
+					continue
+				}
+				appendTextlessToolPart(current, tc)
+			}
 			if text := strings.TrimSpace(m.Content.Text); text != "" {
 				appendText(current, text)
 				// 引用角标挂在刚追加的这段正文上：区间相对这条 assistant
@@ -166,10 +176,11 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 				}
 			}
 			for _, tc := range m.ToolCalls {
-				appendTextlessToolPart(current, tc)
-				if tc.ProviderExecuted == nil || !*tc.ProviderExecuted {
-					pending[tc.ID] = struct{}{}
+				if tc.ProviderExecuted != nil && *tc.ProviderExecuted {
+					continue
 				}
+				appendTextlessToolPart(current, tc)
+				pending[tc.ID] = struct{}{}
 			}
 			// assistant 的 Artifacts 是模型直出的图片（不是工具产物）：
 			// 挂到该轮消息上，切回会话后仍渲染在正文之后。
@@ -267,7 +278,19 @@ func lastAssistantTurnText(history []types.ModelMessage, after int) string {
 	return ""
 }
 
+// isProviderExecutedCall 判断一次调用是否已由 Provider 端执行完。
+//
+// 判据只有这一个：整条链路（历史重建、轮末定稿、实时事件）都按它决定
+// 片段的先后，任何一处用了别的口径，同一个历史就会呈现出两种顺序。
+func isProviderExecutedCall(call types.ModelToolCall) bool {
+	return call.ProviderExecuted != nil && *call.ProviderExecuted
+}
+
 // syncTurnPartsFromHistory 在 assistMsg.Parts 为空（无流式事件）时，从历史还原有序 Parts。
+//
+// 片段顺序与 hydrateMessages 同源：服务端已执行的调用（服务端联网）在正文
+// 之前，客户端工具调用在正文之后。DeepSeek 的流是 call_started →
+// delta.content，模型先检索再作答；客户端工具则是正文之后才发起。
 func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelMessage, after int) {
 	if assistMsg == nil || len(history) == 0 {
 		return
@@ -276,10 +299,19 @@ func syncTurnPartsFromHistory(assistMsg *ChatMessageItem, history []types.ModelM
 		m := history[i]
 		switch m.Role {
 		case types.RoleAssistant:
+			for _, tc := range m.ToolCalls {
+				if !isProviderExecutedCall(tc) {
+					continue
+				}
+				appendTextlessToolPart(assistMsg, tc)
+			}
 			if text := strings.TrimSpace(m.Content.Text); text != "" {
 				appendText(assistMsg, text)
 			}
 			for _, tc := range m.ToolCalls {
+				if isProviderExecutedCall(tc) {
+					continue
+				}
 				appendTextlessToolPart(assistMsg, tc)
 			}
 		case types.RoleTool:

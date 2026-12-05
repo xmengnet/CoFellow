@@ -70,6 +70,9 @@ type ModelConfig struct {
 	CustomHeaders []CustomHeader `json:"customHeaders,omitempty"`
 	CustomBody    []CustomBody   `json:"customBody,omitempty"`
 	BuiltinTools  []string       `json:"builtinTools,omitempty"`
+	// BuiltinToolDialect 是服务端内置工具的命名方言（official/relay，空=按 BaseURL 自动）。
+	// 请求层据此决定 tools[].type 用规范名还是渠道别名。
+	BuiltinToolDialect string `json:"builtinToolDialect,omitempty"`
 }
 
 // BudgetConfig 上下文预算与截断配置

@@ -273,6 +273,14 @@ func composerHeaderChip(c *ui.Context, tk *theme.Tokens, open bool, label string
 // 独立任务（不属于任何项目）不渲染这一条：这类会话没有项目归属，项目 chip 只能
 // 回落到进程 cwd，展示出来会让用户误以为任务绑定到了某个项目。
 func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
+	// 伙伴主会话不显示这条上下文栏。
+	//
+	// 伙伴的 workspace 是它自己的 Home 区（不是用户的项目），展示成「项目 chip +
+	// 未初始化 Git」只会让人以为要在这里挑项目，而且伙伴会话的项目也不该被切换。
+	// 与「独立任务不显示」是同一类判断：没有可切换的项目归属就别画。
+	if app.automationIsAssistantSession() {
+		return
+	}
 	if !app.composerHasProject() {
 		return
 	}

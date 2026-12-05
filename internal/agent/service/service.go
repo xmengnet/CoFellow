@@ -77,6 +77,11 @@ type Deps struct {
 	// PrepareRunner 在 runner 取到之后、执行之前回调（会话级模型/权限档位热同步）。
 	PrepareRunner func(sess *session.Session, runner agentsession.TurnRunner)
 	// SetModeFor / SetModelFor 切换会话级权限档位与模型选择（宿主注入）。
+	//
+	// SetModelFor 目前只有 webapi 注入（Runtime.SetModelForSession）。
+	// 桌面端不需要：它切换会话模型走的是「写 CurrentSession.ModelID + 下一轮
+	// prepareRunner 按会话记录重建客户端」这条路径，本来就不经过 service。
+	// 未注入时 SetSessionModel 会明确报错，而不是静默什么都不做。
 	SetModeFor  func(sessionID, mode string)
 	SetModelFor func(sessionID, providerID, modelID, reasoning string)
 	// CheckpointInterval 是轮次进行中的中途落盘间隔（<= 0 用默认值，

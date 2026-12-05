@@ -19,6 +19,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zcode-go/assets"
+	"zcode-go/internal/buddy"
 	"zcode-go/internal/config"
 	"zcode-go/internal/session"
 	"zcode-go/pkg/sysproc"
@@ -866,10 +867,23 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 //
 // 孤儿项目按会话的 workspacePath 推断路径与名称，只用于本次渲染，不写回 projects.json——
 // 渲染路径不应有持久化副作用；用户确认后可以再显式「新建项目」把它固化。
+//
+// 伙伴的 Home 区项目（proj_<buddyID>，路径在 ~/.cofellow/buddies/ 下）一律不出现：
+// 那是伙伴自己的家目录，不是用户的项目。伙伴已经由上方「伙伴」区承载入口，
+// 同一条会话再作为一个项目列出来会让侧栏出现一坨没有意义的「小O」。
 func (app *ChatApp) projectsWithOrphansLocked(sessionProjects map[string][]session.SessionMeta) []*ProjectItem {
 	app.mu.Lock()
 	known := append([]*ProjectItem(nil), app.Projects...)
 	app.mu.Unlock()
+
+	visible := known[:0:0]
+	for _, p := range known {
+		if p == nil || app.isAssistantProject(p) {
+			continue
+		}
+		visible = append(visible, p)
+	}
+	known = visible
 
 	seen := make(map[string]bool, len(known))
 	for _, p := range known {
@@ -891,6 +905,11 @@ func (app *ChatApp) projectsWithOrphansLocked(sessionProjects map[string][]sessi
 		path := ""
 		if len(metas) > 0 {
 			path = metas[0].WorkspacePath
+		}
+		// 伙伴 Home 区同样不生成孤儿项目：伙伴会话的 projectID 是 proj_<id>，
+		// 清单里被过滤掉之后会从这里重新冒出来。
+		if buddy.IsHomeWorkspace(path) {
+			continue
 		}
 		orphans = append(orphans, &ProjectItem{ID: id, Name: id, Path: path})
 	}

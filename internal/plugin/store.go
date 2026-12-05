@@ -769,6 +769,9 @@ func (s *Store) LoadAllCatalogs() []MarketplaceCatalog {
 		}
 		return pi < pj
 	})
+	// 三条官方通道的快照更新节奏不同步，缺图标的条目从同名条目借图标。
+	// 在装载期做一次，桌面、Web 与手机端拿到的是同一份修补结果。
+	BackfillOfficialIcons(catalogs)
 	return catalogs
 }
 

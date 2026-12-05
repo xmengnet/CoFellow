@@ -12,11 +12,12 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Image, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, ClipPath, Defs, G, Path } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, G, Path, SvgXml } from 'react-native-svg';
 
 import type { BuddyProfile } from '../api/types';
 import type { Theme } from '../ui/theme';
-import { buddyAvatarImage, buddyAvatarText, parseAgentAvatar } from './buddies';
+import { mascotSvg } from './mascot-assets';
+import { buddyAvatarImage, buddyAvatarText, parseAgentAvatar, parseMascot } from './buddies';
 
 export type BuddyAvatarState = 'idle' | 'thinking' | 'waiting' | 'done';
 
@@ -284,6 +285,7 @@ export function BuddyAvatar({
   animated?: boolean;
   accessible?: boolean;
 }) {
+  const mascot = parseMascot(buddy.avatar);
   const preset = parseAgentAvatar(buddy.avatar);
   const image = buddyAvatarImage(buddy.avatar);
   const text = buddyAvatarText(buddy);
@@ -358,6 +360,22 @@ export function BuddyAvatar({
       if (blinkTimer.current) clearTimeout(blinkTimer.current);
     };
   }, [animated, preset, state]);
+
+  // mascot（官方吉祥物）：整张 SVG 插画 + 整体姿态动效。
+  // 与 agent 预设不同，表情已经画在图里，所以状态决定「选哪张图」。
+  if (mascot) {
+    return (
+      <MascotView
+        palette={mascot.palette}
+        state={state}
+        tokenState={mascot.state}
+        size={size}
+        animated={animated}
+        accessible={accessible}
+        label={accessible ? buddy.displayName : undefined}
+      />
+    );
+  }
 
   // 自定义头像是一张静态图：不做呼吸/眨眼动画，保留统一的圆形裁切。
   if (image) {
@@ -479,6 +497,109 @@ export function BuddyAvatar({
           </G>
         )}
       </Svg>
+    </Animated.View>
+  );
+}
+
+/** Mascot 各状态的动效节奏，与桌面 internal/ui/buddy_mascot_avatar.go 对齐。 */
+const MASCOT_ANIMATION: Record<
+  string,
+  { duration: number; translateY: number; scale: number; delay: number }
+> = {
+  idle: { duration: 1600, translateY: 1, scale: 0.01, delay: 0 },
+  work: { duration: 450, translateY: 0.6, scale: 0.008, delay: 0 },
+  think: { duration: 800, translateY: 2.2, scale: 0, delay: 0 },
+  wow: { duration: 300, translateY: 1.5, scale: 0.05, delay: 0 },
+  happy: { duration: 700, translateY: 5, scale: 0.04, delay: 0 },
+  sleep: { duration: 2100, translateY: 1.5, scale: 0.012, delay: 0 },
+};
+
+/** mascotStateFor 把 AgentAvatar 的状态映射成 mascot 表情。 */
+function mascotStateFor(tokenState: string, agentState: BuddyAvatarState): string {
+  // token 写了具体状态（不是 idle）就尊重它。
+  if (tokenState && tokenState !== 'idle') return tokenState;
+  switch (agentState) {
+    case 'thinking':
+      return 'work';
+    case 'done':
+      return 'happy';
+    default:
+      return 'idle';
+  }
+}
+
+/**
+ * MascotView 画官方吉祥物：一张 SVG 插画 + 整体呼吸/浮动动效。
+ *
+ * 与 agent 预设的实现思路不同：mascot 的表情画在 SVG 里，所以状态切换
+ * 是换图而不是换眼睛；动效只动整体（translateY + scale），不做眨眼/瞳孔。
+ */
+function MascotView({
+  palette,
+  state,
+  tokenState,
+  size,
+  animated,
+  accessible,
+  label,
+}: {
+  palette: number;
+  state: BuddyAvatarState;
+  tokenState: string;
+  size: number;
+  animated: boolean;
+  accessible: boolean;
+  label?: string;
+}) {
+  const effective = mascotStateFor(tokenState, state);
+  const svg = mascotSvg(palette as 1 | 2 | 3 | 4 | 5, effective as never) ?? mascotSvg(1, 'idle');
+  const pulse = useRef(new Animated.Value(0)).current;
+  const spec = MASCOT_ANIMATION[effective] ?? MASCOT_ANIMATION.idle;
+
+  useEffect(() => {
+    pulse.stopAnimation();
+    pulse.setValue(0);
+    if (!animated || !svg) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: spec.duration,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: spec.duration,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [animated, pulse, spec.duration, svg]);
+
+  const translateY = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -spec.translateY],
+  });
+  const scale = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1 + spec.scale],
+  });
+
+  if (!svg) {
+    return <View style={{ width: size, height: size }} />;
+  }
+
+  return (
+    <Animated.View
+      accessible={accessible}
+      accessibilityLabel={label}
+      style={{ width: size, height: size, transform: [{ translateY }, { scale }] }}
+    >
+      <SvgXml xml={svg} width={size} height={size} />
     </Animated.View>
   );
 }

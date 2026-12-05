@@ -2040,6 +2040,14 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		//     并行时不会串台（UI 用 SessionID 区分）。
 		// 子代理的 child loop 没有 sink，所以不会重复上报到父会话。
 		for _, c := range resp.ToolCalls {
+			// Provider 端已执行的服务端工具：start 由模型客户端在流式过程中
+			// 上报（EventProviderToolStart）——那时正文还没开始，卡片才会排在
+			// 正文之前；这里再发一次会建出第二张卡。end 仍走 appendToolBatch，
+			// 它同时负责写 tool 结果与统计（铁律 2 的闭合点）。
+			providerExecuted := c.ProviderExecuted != nil && *c.ProviderExecuted
+			if providerExecuted {
+				continue
+			}
 			// 逐条 started 只在 debug 打开：一批只读工具会瞬间刷出十几条，
 			// 默认 info 下用 completed 的 duration 就足以定位慢调用。
 			loopLog.Debug("tool.call.started", "Tool call started", logging.Fields{
@@ -2166,7 +2174,15 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 全部调用都是 Provider 端已执行的服务端工具：模型在同一次响应里
 		// 既完成了检索也给出了正文，没有「等客户端回灌结果再继续」的下一步。
 		// 再发一次请求只会让模型重复回答（并再付一次搜索费）。
+		//
+		// 必须先经 AggregatingResults 再到 Completing：状态机的合法路径是
+		// executing_tools → aggregating_results → completing，直接跳到
+		// completing 会被拒绝（线上表现：本轮执行失败 + invalid turn phase
+		// transition from "executing_tools" to "completing"）。
 		if allProviderExecuted(resp.ToolCalls) {
+			if err := l.machine.Transition(machine.PhaseAggregatingResults); err != nil {
+				return history, err
+			}
 			return l.completeTurn(ctx, history, opts)
 		}
 

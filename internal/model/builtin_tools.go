@@ -314,6 +314,21 @@ func ServerSearchInstruction(builtinTools []string) string {
 	} else {
 		lines = append(lines, "本模型已启用服务端链接读取：用户给出链接时，上游会自行打开页面并读入上下文。")
 	}
-	lines = append(lines, "本地没有 WebSearch / web_fetch 工具，也不要用 read、bash 或 curl 去抓取网页；没有搜到结果时如实说明，不要编造来源。")
+	// 能力边界按**实际覆盖情况**生成，不能一律写「本地没有 WebSearch」：
+	// 只开 deepseek_read_url 时本地 WebSearch 仍保留，写错会让模型放弃
+	// 一个它其实拥有的工具。
+	switch {
+	case search && fetch:
+		lines = append(lines, "本地没有 WebSearch / web_fetch 工具，也不要用 read、bash 或 curl 去抓取网页；没有搜到结果时如实说明，不要编造来源。")
+	case search:
+		lines = append(lines, "本地 WebSearch 已由服务端搜索取代，请直接发起搜索；不要用 read、bash 或 curl 去抓取网页。需要打开具体链接时可使用本地 web_fetch。没有搜到结果时如实说明，不要编造来源。")
+	default: // 仅覆盖链接读取
+		lines = append(lines, "本地 web_fetch 已由服务端链接读取取代，用户给出链接时上游会自行打开；本地 WebSearch 仍然可用，需要检索时照常调用它。")
+	}
+	// 技能与能力的矛盾必须显式说明：`web-search` 技能描述的是本地 WebSearch
+	// 的参数与来源链，在服务端搜索接管后已不适用，本清单里也不再列出它。
+	if search {
+		lines = append(lines, "`web-search` 技能描述的是本地 WebSearch 的用法，本模型不适用，无需加载。")
+	}
 	return strings.Join(lines, "\n")
 }

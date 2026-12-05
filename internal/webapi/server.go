@@ -143,6 +143,11 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 		SetModeFor: func(sessionID, mode string) {
 			rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
 		},
+		// 会话级切模型：写会话记录并立即换掉已存在 runner 的客户端。
+		// 此前这里没接线，Service.SetSessionModel 永远返回 "no model setter"。
+		SetModelFor: func(sessionID, providerID, modelID, reasoning string) {
+			rt.SetModelForSession(sessionID, providerID, modelID, reasoning)
+		},
 		PrepareRunner: prepareRunnerFor(rt),
 	})
 

@@ -13,6 +13,8 @@ import {
   filterBuddyCanonical,
   parseAgentAvatar,
   visibleTaskLists,
+  parseMascot,
+  isMascotAvatar,
 } from './buddies';
 
 function session(id: string, title = id): SessionMeta {
@@ -116,6 +118,40 @@ describe('parseAgentAvatar', () => {
     expect(parseAgentAvatar('🤖')).toBeNull();
     expect(parseAgentAvatar('')).toBeNull();
     expect(parseAgentAvatar(undefined)).toBeNull();
+  });
+});
+
+describe('parseMascot', () => {
+  it('解析合法 token', () => {
+    expect(parseMascot('mascot:1')).toEqual({ palette: 1, state: 'idle' });
+    expect(parseMascot('mascot:5')).toEqual({ palette: 5, state: 'idle' });
+    expect(parseMascot(' mascot:3:think ')).toEqual({ palette: 3, state: 'think' });
+    expect(parseMascot('mascot:2:happy')).toEqual({ palette: 2, state: 'happy' });
+    expect(parseMascot('mascot:1:idle')).toEqual({ palette: 1, state: 'idle' });
+  });
+
+  it('越界、未知状态与格式不符都回落到字符头像', () => {
+    expect(parseMascot('mascot:0')).toBeNull();
+    expect(parseMascot('mascot:6')).toBeNull();
+    expect(parseMascot('mascot:x')).toBeNull();
+    expect(parseMascot('mascot:1:angry')).toBeNull();
+    expect(parseMascot('mascot:1:2:3')).toBeNull();
+    expect(parseMascot('mascot:')).toBeNull();
+    expect(parseMascot('agent:12:1')).toBeNull();
+    expect(parseMascot('')).toBeNull();
+    expect(parseMascot(undefined)).toBeNull();
+  });
+
+  it('isMascotAvatar 与 parseMascot 结论一致', () => {
+    expect(isMascotAvatar('mascot:1')).toBe(true);
+    expect(isMascotAvatar('mascot:5:sleep')).toBe(true);
+    expect(isMascotAvatar('agent:12:1')).toBe(false);
+    expect(isMascotAvatar('🤖')).toBe(false);
+    expect(isMascotAvatar('')).toBe(false);
+  });
+
+  it('mascot token 不会被当成字符显示', () => {
+    expect(buddyAvatarText({ ...buddy('a'), avatar: 'mascot:1' })).toBe('');
   });
 });
 

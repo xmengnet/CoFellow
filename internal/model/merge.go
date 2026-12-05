@@ -164,12 +164,17 @@ func toolIdentity(raw json.RawMessage) string {
 	return strings.ToLower(strings.TrimSpace(probe.Type)) + "|" + strings.ToLower(strings.TrimSpace(probe.Name))
 }
 
-// builtinToolSpecs 把用户勾选的 type 值翻成工具目录里的定义。
+// builtinToolSpecs 把规范类型解析成「即将写进请求体」的 spec 列表。
+//
+// dialect/baseURL 决定每个 spec 的 Type 用规范名还是渠道别名：官方
+// api.deepseek.com 认 deepseek_web_search，而 new-api 一类网关只认
+// web_search，发错名字会被静默丢弃（HTTP 200 但不执行任何检索）。
 //
 // 未知 type 原样透传：用户可能知道一个我们还没收录的上游工具，
 // 只要上游认，就没有理由拦着。
-func builtinToolSpecs(toolTypes []string) []config.BuiltinToolSpec {
+func builtinToolSpecs(toolTypes []string, dialect, baseURL string) []config.BuiltinToolSpec {
 	out := make([]config.BuiltinToolSpec, 0, len(toolTypes))
+	wire := config.ResolveBuiltinToolWire(dialect, baseURL, toolTypes)
 	for _, toolType := range toolTypes {
 		toolType = strings.TrimSpace(toolType)
 		if toolType == "" {
@@ -182,7 +187,37 @@ func builtinToolSpecs(toolTypes []string) []config.BuiltinToolSpec {
 				break
 			}
 		}
+		// 只改写进请求的名字，规范类型留给能力判定与卡片识别。
+		if name, ok := wire[toolType]; ok && name != "" {
+			spec.Type = name
+		}
 		out = append(out, spec)
+	}
+	return out
+}
+
+// LocalSearchToolNames 返回「服务端联网覆盖后应从本地工具面摘掉」的工具名。
+//
+// 与 FilterLocalSearchTools 共用同一套能力判定，供三条路径复用：
+//   - 请求层摘 schema（FilterLocalSearchTools）；
+//   - 执行层注册表摘工具（Runtime 构造 turnRegistry / 子代理白名单）；
+//   - 技能层下架 web-search 技能（FormatSkillsPrompt）。
+//
+// 三者必须同一口径：只摘 schema 而不摘执行，模型仍能调用本地工具，
+// 结果是服务端与直连各搜一次、双份计费并出现两套卡片。
+//
+// 返回的名字已小写归一，调用方按小写比较即可。
+func LocalSearchToolNames(builtinTools []string) []string {
+	dropSearch, dropFetch := serverSearchCoverage(builtinTools)
+	if !dropSearch && !dropFetch {
+		return nil
+	}
+	var out []string
+	if dropSearch {
+		out = append(out, "websearch", "web_search")
+	}
+	if dropFetch {
+		out = append(out, "web_fetch", "webfetch", "fetch")
 	}
 	return out
 }
@@ -195,19 +230,18 @@ func builtinToolSpecs(toolTypes []string) []config.BuiltinToolSpec {
 //
 // 返回被摘掉的工具名，供上层记录或提示。
 func FilterLocalSearchTools(toolDefs []tools.ToolMetadata, builtinTools []string) ([]tools.ToolMetadata, []string) {
-	dropSearch, dropFetch := serverSearchCoverage(builtinTools)
-	if (!dropSearch && !dropFetch) || len(toolDefs) == 0 {
+	drop := LocalSearchToolNames(builtinTools)
+	if len(drop) == 0 || len(toolDefs) == 0 {
 		return toolDefs, nil
+	}
+	denied := make(map[string]bool, len(drop))
+	for _, name := range drop {
+		denied[name] = true
 	}
 	out := make([]tools.ToolMetadata, 0, len(toolDefs))
 	var removed []string
 	for _, def := range toolDefs {
-		name := strings.ToLower(strings.TrimSpace(def.Name))
-		if dropSearch && (name == "websearch" || name == "web_search") {
-			removed = append(removed, def.Name)
-			continue
-		}
-		if dropFetch && (name == "web_fetch" || name == "webfetch" || name == "fetch") {
+		if denied[strings.ToLower(strings.TrimSpace(def.Name))] {
 			removed = append(removed, def.Name)
 			continue
 		}
@@ -220,17 +254,27 @@ func FilterLocalSearchTools(toolDefs []tools.ToolMetadata, builtinTools []string
 //
 // 摘除范围按能力对齐，不搞一刀切：只开了搜索就只摘 WebSearch；
 // 只有声明了链接读取（或自带开页的 web_search）才连 web_fetch 一起摘。
+//
+// 别名归一：入参在正常路径上已经过 EffectiveBuiltinTools 折叠成规范名，
+// 因此裸 web_search 到达这里就代表 OpenAI 那一项（它自带开页，覆盖抓取）；
+// DeepSeek 的短别名会先折回 deepseek_web_search，不会被误判成自带开页。
+// 这里仍保留对短名的容忍，是为了让手改配置（绕过归一）也能被正确识别。
+//
+// 关键区别（实测得出）：deepseek 的 read_url 在部分中转上接受参数却不真正开页，
+// 所以「只开 deepseek 搜索」时绝不能连 web_fetch 一起摘——那样会让模型彻底
+// 失去读网页的能力。
 func serverSearchCoverage(builtinTools []string) (search, fetch bool) {
 	for _, toolType := range builtinTools {
-		switch toolType {
+		switch strings.ToLower(strings.TrimSpace(toolType)) {
 		case "deepseek_web_search":
-			// 深度搜索在思考模式下自己开页；用户给的链接仍由 read_url 负责。
 			search = true
 		case "deepseek_read_url":
 			fetch = true
 		case "web_search":
 			// OpenAI 的服务端搜索含开页，能力上覆盖本地抓取。
 			search = true
+			fetch = true
+		case "read_url":
 			fetch = true
 		}
 	}

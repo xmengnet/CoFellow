@@ -94,6 +94,8 @@ type modelJSON struct {
 	CustomHeaders []CustomHeader `json:"customHeaders,omitempty"`
 	CustomBody    []CustomBody   `json:"customBody,omitempty"`
 	BuiltinTools  []string       `json:"builtinTools,omitempty"`
+	// BuiltinToolDialect 是服务端内置工具的命名方言（official/relay，空=按 BaseURL 自动）。
+	BuiltinToolDialect string `json:"builtinToolDialect,omitempty"`
 }
 
 // providerJSONIn 读盘用：Enabled 缺失按 true 处理，只有显式 false 才关闭。
@@ -125,6 +127,7 @@ type modelJSONIn struct {
 	CustomHeaders       []CustomHeader `json:"customHeaders"`
 	CustomBody          []CustomBody   `json:"customBody"`
 	BuiltinTools        []string       `json:"builtinTools"`
+	BuiltinToolDialect  string         `json:"builtinToolDialect"`
 }
 
 // MarshalJSON 以标准 schema 写盘：provider / models 都是按 id 命名的对象。
@@ -221,9 +224,10 @@ type legacyModelJSON struct {
 	ReasoningSource string `json:"reasoningSource"`
 	Disabled        bool   `json:"disabled"`
 	// 用户级请求覆盖；旧配置没有这些字段，读入即零值。
-	CustomHeaders []CustomHeader `json:"customHeaders"`
-	CustomBody    []CustomBody   `json:"customBody"`
-	BuiltinTools  []string       `json:"builtinTools"`
+	CustomHeaders      []CustomHeader `json:"customHeaders"`
+	CustomBody         []CustomBody   `json:"customBody"`
+	BuiltinTools       []string       `json:"builtinTools"`
+	BuiltinToolDialect string         `json:"builtinToolDialect"`
 }
 
 // unmarshalLegacyProviders 把旧 providers 数组迁移成按 id 命名的 provider 列表。
@@ -278,6 +282,7 @@ func unmarshalLegacyProviders(raw []byte) ([]ProviderConfig, error) {
 					CustomHeaders:       ValidCustomHeaders(lm.CustomHeaders),
 					CustomBody:          ValidCustomBody(lm.CustomBody),
 					BuiltinTools:        lm.BuiltinTools,
+					BuiltinToolDialect:  lm.BuiltinToolDialect,
 				})
 			}
 		}
@@ -375,6 +380,7 @@ func marshalModelMap(models []ModelSpec) (json.RawMessage, error) {
 			CustomHeaders:       m.CustomHeaders,
 			CustomBody:          m.CustomBody,
 			BuiltinTools:        m.BuiltinTools,
+			BuiltinToolDialect:  m.BuiltinToolDialect,
 		})
 		if err != nil {
 			return nil, err
@@ -495,6 +501,7 @@ func unmarshalModelMap(raw []byte) ([]ModelSpec, error) {
 			CustomHeaders:       ValidCustomHeaders(in.CustomHeaders),
 			CustomBody:          ValidCustomBody(in.CustomBody),
 			BuiltinTools:        in.BuiltinTools,
+			BuiltinToolDialect:  in.BuiltinToolDialect,
 		})
 	}
 	if _, err := dec.Token(); err != nil { // 收尾的 '}'

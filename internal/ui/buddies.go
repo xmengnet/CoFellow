@@ -289,8 +289,12 @@ func buddySubtitle(
 	return "开始对话", false
 }
 
-// buddyAccentColor 把 AgentAvatar 的颜色预设映射到主题色，用作头像光晕。
+// buddyAccentColor 把预设头像的配色映射到主题色，用作头像光晕。
 func buddyAccentColor(p *buddy.Profile, tk *theme.Tokens) ui.Color {
+	if _, _, ok := buddy.ParseMascot(p.Avatar); ok {
+		// mascot 已经是完整插画，光晕用中性底色即可；具体配色由图案自身承担。
+		return tk.TextTertiary
+	}
 	if _, color, ok := buddy.ParseAgentAvatar(p.Avatar); ok {
 		switch display.AgentColor(color) {
 		case display.AgentOrange:
@@ -314,11 +318,14 @@ func buddyAccentColor(p *buddy.Profile, tk *theme.Tokens) ui.Color {
 
 // renderBuddyAvatarSized 画带状态动效的伙伴头像。
 //
-// 头像字段支持两种形态（对齐 Cindy）：
+// 头像字段支持四种形态：
+//   - "mascot:<palette>[:<state>]": CoFellow 官方吉祥物（多色插画，6 状态）；
 //   - "agent:<shape>:<color>"：LobeHub 程序化 AgentAvatar 预设；
+//   - "data:image/..."：用户上传的自定义图片；
 //   - 其它非空字符串：emoji/字符，旧数据保持原样。
 //
-// 预设头像用一层很淡的同色光晕承接动态；emoji 没有主题色可用，退回填充底色。
+// mascot 自带表情，所以状态映射与 agent 不同：running 直接换成 work/think 图，
+// 而不是在同一张图上叠加动效。agent 仍走 AgentAvatar 的 pose 动效。
 func (app *ChatApp) renderBuddyAvatarSized(
 	c *ui.Context,
 	p *buddy.Profile,
@@ -328,6 +335,10 @@ func (app *ChatApp) renderBuddyAvatarSized(
 	animated bool,
 ) {
 	avatar := strings.TrimSpace(p.Avatar)
+	if pal, mascotState, ok := buddy.ParseMascot(avatar); ok {
+		app.renderMascotBuddyAvatar(c, size, pal, mascotState, state, animated)
+		return
+	}
 	halo := tk.FillTertiary
 	if _, _, ok := buddy.ParseAgentAvatar(avatar); ok {
 		accent := buddyAccentColor(p, tk)
@@ -361,6 +372,38 @@ func (app *ChatApp) renderBuddyAvatarSized(
 			display.Text(c, avatar, display.TextProps{FontSize: size * 0.5, Rows: 1})
 		})
 	})
+}
+
+// renderMascotBuddyAvatar 画 mascot 形态的伙伴头像。
+//
+// token 里显式写了状态（mascot:1:sleep）就尊重它；只写了配色时，
+// 按 AgentAvatar 的同一套含义从运行态推导：跑动 → think，有未读 → idle。
+func (app *ChatApp) renderMascotBuddyAvatar(
+	c *ui.Context,
+	size float32,
+	pal buddy.MascotPalette,
+	tokenState buddy.MascotState,
+	state display.AgentState,
+	animated bool,
+) {
+	// token 省略状态段（或写了 idle）时，才允许运行态覆盖。
+	effective := tokenState
+	if tokenState == buddy.MascotIdle {
+		switch state {
+		case display.AgentThinking, display.AgentWorking:
+			effective = buddy.MascotWork
+		case display.AgentBlocked:
+			effective = buddy.MascotWow
+		case display.AgentDone:
+			effective = buddy.MascotHappy
+		}
+	}
+	// mascot 是完整插画（自己带身体与色彩），不再套光晕/底色圆环。
+	//
+	// 第一版沿用 agent 预设的 wrap（size+4 的圆形底色）是错的：插画本身
+	// 就是有轮廓的实心角色，外面再加一圈底色会看起来像「贴了张圆卡片」，
+	// 浅色主题下尤其像一圈脏边。直接铺满交给调用方。
+	renderMascotAvatar(c, size, pal, effective, animated)
 }
 
 // OpenCreateBuddyModal 打开创建弹窗并重置草稿（名字/头像/模型）。
@@ -481,8 +524,61 @@ func (app *ChatApp) renderBuddyModelMenu(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
+// buddyAvatarPresetLabel 给预设头像生成无障碍/悬停标签。
+//
+// 直接把 token 暴露给用户（"选择头像 mascot:1"）没有意义；这里翻成
+// 「官方头像 · 珊瑚 · 微笑」这类可读说法，鼠标悬停时能看出选的是什么。
+func buddyAvatarPresetLabel(p buddy.AvatarPreset) string {
+	if pal, state, ok := buddy.ParseMascot(p.Token); ok {
+		return "官方头像 · " + mascotPaletteName(pal) + " · " + mascotStateName(state)
+	}
+	if shape, color, ok := buddy.ParseAgentAvatar(p.Token); ok {
+		return "预设头像 · 造型 " + strconv.Itoa(shape) + " · 配色 " + strconv.Itoa(color)
+	}
+	return p.Token
+}
+
+// mascotPaletteName 把配色序号翻成界面用词。
+func mascotPaletteName(p buddy.MascotPalette) string {
+	switch p {
+	case buddy.MascotPaletteForest:
+		return "森林"
+	case buddy.MascotPaletteSky:
+		return "天空"
+	case buddy.MascotPaletteLilac:
+		return "丁香"
+	case buddy.MascotPaletteButter:
+		return "奶油"
+	default:
+		return "珊瑚"
+	}
+}
+
+// mascotStateName 把表情序号翻成界面用词。
+func mascotStateName(s buddy.MascotState) string {
+	switch s {
+	case buddy.MascotWork:
+		return "专注"
+	case buddy.MascotThink:
+		return "思考"
+	case buddy.MascotWow:
+		return "惊讶"
+	case buddy.MascotHappy:
+		return "开心"
+	case buddy.MascotSleep:
+		return "睡觉"
+	default:
+		return "平常"
+	}
+}
+
 // renderBuddyCreateAvatarPreview 画创建弹窗左上角的大头像（预设或 emoji）。
 func (app *ChatApp) renderBuddyCreateAvatarPreview(c *ui.Context, tk *theme.Tokens) {
+	if pal, state, ok := buddy.ParseMascot(app.NewBuddyAvatar); ok {
+		// 预览不带动效：弹窗是配置界面，动起来会分散对表单的注意。
+		renderMascotAvatar(c, 56, pal, state, false)
+		return
+	}
 	if shape, color, ok := buddy.ParseAgentAvatar(app.NewBuddyAvatar); ok {
 		display.AgentAvatar(c, display.AgentAvatarProps{
 			Shape:  display.AgentShape(shape),
@@ -545,8 +641,8 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 			})
 		})
 
-		// 头像是 12 个 LobeHub 预设（形状 × 颜色），末尾一个「+」上传自定义图片。
-		// 13 个 30px 格子 + 4px 间距 = 438，刚好放满 440 的内容宽度。
+		// 头像是 5 个官方 mascot 配色 + 11 个 LobeHub 预设（形状 × 颜色），
+		// 末尾一个「+」上传自定义图片。
 		display.Text(c, "头像", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 			customAvatar := buddy.IsDataAvatar(app.NewBuddyAvatar)
@@ -554,8 +650,12 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 				p := preset
 				selected := app.NewBuddyAvatar == p.Token
 				btn := ui.ButtonBase(c).Size(30, 30).Radius(15).Shrink(0).
-					Cursor(ui.CursorPointer).Label("选择头像 " + p.Token)
+					Cursor(ui.CursorPointer).Label(buddyAvatarPresetLabel(p))
 				btn.Children(func() {
+					if pal, state, ok := buddy.ParseMascot(p.Token); ok {
+						renderMascotAvatar(c, 26, pal, state, false)
+						return
+					}
 					display.AgentAvatar(c, display.AgentAvatarProps{
 						Shape:  display.AgentShape(p.Shape),
 						Color:  display.AgentColor(p.Color),

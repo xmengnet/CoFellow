@@ -38,6 +38,26 @@ func ModelFingerprint(cfg ModelConfig) string {
 	writeFingerprintField(&b, cfg.ReasoningMap)
 	// ReasoningReplay 改变历史投影范围，同样会影响下一次请求的历史内容。
 	writeFingerprintField(&b, cfg.ReasoningReplay)
+	// 请求级覆盖直接改变发出去的请求体/请求头，任何一项变了都必须重建客户端。
+	//
+	// 漏掉它们时的表现极隐蔽：用户在模型设置里勾上「服务端内置工具」或加了
+	// 自定义头，配置已落盘、界面也已勾选，但下一轮仍复用旧客户端——
+	// 请求里既没有内置工具也没有自定义头，看起来像「设置没生效」，只有重启
+	// 进程（重新装配 Runtime）才对。BuiltinTools 还会连带影响本地工具面
+	// （FilterLocalSearchTools 要据此摘掉本地 WebSearch），漏判的后果更明显。
+	for _, header := range cfg.CustomHeaders {
+		writeFingerprintField(&b, header.Name)
+		writeFingerprintField(&b, header.Value)
+	}
+	for _, item := range cfg.CustomBody {
+		writeFingerprintField(&b, item.Key)
+		writeFingerprintField(&b, string(item.Value))
+	}
+	for _, toolType := range cfg.BuiltinTools {
+		writeFingerprintField(&b, toolType)
+	}
+	// 方言改变 tools[].type 的实际取值，同样属于「会影响一次请求的事实」。
+	writeFingerprintField(&b, cfg.BuiltinToolDialect)
 
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])

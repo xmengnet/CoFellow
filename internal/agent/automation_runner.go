@@ -441,11 +441,13 @@ func (r *Runtime) newAutomationRunner(
 		// 后台轮次没有交互审批器：Ask 一律降级为 Deny（fail-closed），
 		// 所以权限档位由创建期快照决定，模型无法在运行时提权。
 		PermissionBroker: nil,
-		DisallowedTools:  denylist,
-		ErrorClassifier:  classifyTurnErrorForLoop,
-		Hooks:            r.HooksRunner,
-		BackgroundTasks:  r.backgroundNotifier,
-		OnTurnStart:      r.RefreshMCPToolsAsync,
+		// 服务端联网覆盖搜索时，后台轮次同样不能用本地搜索工具：
+		// 自动化轮次没有交互审批，双份检索的代价会静默发生且事后无法解释。
+		DisallowedTools: append(append([]string(nil), denylist...), r.localSearchToolDenylist()...),
+		ErrorClassifier: classifyTurnErrorForLoop,
+		Hooks:           r.HooksRunner,
+		BackgroundTasks: r.backgroundNotifier,
+		OnTurnStart:     r.RefreshMCPToolsAsync,
 	}
 	// 伙伴的定时/闲时轮次也要用伙伴身份与工具面：否则调度器一触发，
 	// 同一个 canonical 会话就换回普通任务提示词。denylist 仍由 TurnLoop

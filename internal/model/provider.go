@@ -105,6 +105,8 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		CustomHeaders: cfg.CustomHeaders,
 		CustomBody:    cfg.CustomBody,
 		BuiltinTools:  cfg.BuiltinTools,
+		// 方言随配置进客户端：请求体组装时要按它决定 tools[].type 的名字。
+		BuiltinToolDialect: cfg.BuiltinToolDialect,
 	}
 	// 已有配置里的模型可能是在能力字段上线前保存的；按内嵌模型目录补一次。
 	// 与 loop 的视觉兜底同一口径：目录不认识就不加，绝不凭模型名瞎猜。

@@ -54,6 +54,9 @@ type Config struct {
 	CustomHeaders []config.CustomHeader `json:"customHeaders,omitempty"`
 	CustomBody    []config.CustomBody   `json:"customBody,omitempty"`
 	BuiltinTools  []string              `json:"builtinTools,omitempty"`
+	// BuiltinToolDialect 是服务端内置工具的命名方言（official/relay，空=自动）。
+	// 请求层据此把规范名翻译成网关实际认的 type 名（见 config.ResolveBuiltinToolWire）。
+	BuiltinToolDialect string `json:"builtinToolDialect,omitempty"`
 }
 
 // StreamHandler 流式回调处理器。
@@ -114,6 +117,24 @@ func (h *StreamHandler) emitText(ctx context.Context, chunk string) {
 		return
 	}
 	types.EmitTurnEvent(ctx, types.EventText, types.DeltaPayload{Text: chunk})
+}
+
+// emitProviderTool 把一个服务端工具调用上报到本轮的 sink。
+//
+// 只在有 sink 的 ctx 里发：召回选择器、记忆提炼等内部调用没有 sink，
+// 它们的服务端工具不该画进任何会话。
+func emitProviderTool(ctx context.Context, raw *chatServerToolCall, done bool) {
+	if raw == nil || raw.ID == "" || types.TurnSinkFrom(ctx) == nil {
+		return
+	}
+	call := chatServerToolCallToModel(*raw)
+	types.EmitTurnEvent(ctx, types.EventProviderToolStart, types.ProviderToolPayload{
+		ID:     call.ID,
+		Name:   call.Name,
+		Input:  string(call.Input),
+		Output: call.ProviderOutput,
+		Done:   done,
+	})
 }
 
 // Client 统一大模型网络客户端
@@ -561,10 +582,16 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		}
 
 		// 2.2 服务端内置工具的进度与最终列表。
+		//
+		// 进度事件必须在这里就上报：实测（2026-12-05）DeepSeek 的
+		// call_started / call_completed 全部早于 delta.content，而汇总的
+		// server_tool_calls 只在最后一个 chunk 才到。等 Chat 返回再统一上报，
+		// 工具卡会全部堆在正文之后（用户看到的就是「调用在回答后面」）。
 		if ev := chunk.Choices[0].ServerToolEvent; ev != nil && ev.Call != nil {
 			// call_started 与 call_completed 各带一半字段，两者都要合并。
 			if ev.Type == "call_started" || ev.Type == "call_completed" {
 				collectServerCalls([]chatServerToolCall{*ev.Call})
+				emitProviderTool(ctx, serverRaw[ev.Call.ID], ev.Type == "call_completed")
 			}
 		}
 		if len(delta.ServerToolCalls) > 0 {
@@ -700,7 +727,8 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		})
 	}
 	// 用户勾选的服务端内置工具：只有 type。
-	for _, spec := range builtinToolSpecs(c.cfg.BuiltinTools) {
+	// 名字按方言解析：官方端点用规范名，中转用短别名（见 config.ResolveBuiltinToolWire）。
+	for _, spec := range builtinToolSpecs(c.cfg.BuiltinTools, c.cfg.BuiltinToolDialect, c.cfg.BaseURL) {
 		openAITools = append(openAITools, openAIToolDef{Type: spec.Type})
 	}
 
