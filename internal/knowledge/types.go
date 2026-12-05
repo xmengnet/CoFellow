@@ -142,6 +142,18 @@ type EmbeddingState struct {
 	Stale int
 }
 
+// CreateDefaults 是新建知识库时的默认分块与检索参数。
+// 它只影响「建库时的初值」：每个库建好后可单独覆盖，改这里不会动到已有库。
+// 各字段为零值时回落到包级默认常量（DefaultChunkSize 等）。
+type CreateDefaults struct {
+	ChunkSize    int
+	ChunkOverlap int
+	TopK         int
+	Threshold    float64
+	Strategy     string
+	Separator    string
+}
+
 // SplitOptions 是分块参数，零值使用知识库默认值。
 type SplitOptions struct {
 	ChunkSize    int

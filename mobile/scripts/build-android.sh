@@ -44,6 +44,9 @@ fi
 mkdir -p android/app/src/main/res/drawable
 cp -f assets/notification-icon.png android/app/src/main/res/drawable/ic_notification.png
 
+# 应用图标（mipmap）同理：icon.png / adaptive-icon.png 改了不会自动进 android/。
+./scripts/sync-android-icons.sh
+
 # 原生模块（Live Updates）同理：withLiveUpdateModule 也只在 prebuild 时把
 # native/live-update/*.kt 拷进 android 工程，复用 android/ 时改动不会生效。
 mkdir -p android/app/src/main/java/cc/liyp/cofellow/liveupdate

@@ -584,3 +584,74 @@ func TestKnowledgeItemsCountLabel(t *testing.T) {
 		t.Errorf("label = %q, want 2 / 5 条", got)
 	}
 }
+
+// 库级删除：删除后库从列表消失，并退回列表页。
+func TestKnowledgePage_DeleteBase(t *testing.T) {
+	app, svc := newKnowledgeFixtureApp(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "待删库", "整库都会被删掉")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	if _, err := svc.ImportText(ctx, base.ID, "文档", "一些内容"); err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+
+	app.OpenKnowledgeBase(base.ID)
+	app.DeleteKnowledgeBase(base.ID)
+
+	if app.KnowledgePage.SelectedBaseID != "" {
+		t.Errorf("deleting the opened base should return to the list, SelectedBaseID = %q", app.KnowledgePage.SelectedBaseID)
+	}
+	if app.KnowledgePage.NoticeIsError {
+		t.Errorf("unexpected error notice: %s", app.KnowledgePage.Notice)
+	}
+	bases, err := svc.ListBases(ctx)
+	if err != nil {
+		t.Fatalf("ListBases: %v", err)
+	}
+	if len(bases) != 0 {
+		t.Errorf("base should be gone, got %d remaining", len(bases))
+	}
+}
+
+// 删除库的二次确认框应渲染出标题与库名。
+func TestKnowledgePage_DeleteBaseConfirmRenders(t *testing.T) {
+	app, svc := newKnowledgeFixtureApp(t)
+	base, err := svc.CreateBase(context.Background(), "员工手册", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	app.OpenKnowledgeBase(base.ID)
+	app.KnowledgePage.DeleteBaseID = base.ID
+
+	tt := ui.NewTester(app.View, 1180, 900)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ¶ ")
+	if !strings.Contains(joined, "删除知识库") {
+		t.Fatalf("confirm dialog title missing: %s", joined)
+	}
+	if !strings.Contains(joined, "员工手册") {
+		t.Fatalf("confirm dialog should name the base: %s", joined)
+	}
+}
+
+// 详情页动作栏的「删除」必须是带文字的按钮，与相邻「笔记/导入文件」同形，
+// 不能退化成孤立图标（曾因此显得不协调）。
+func TestKnowledgePage_DetailHeaderDeleteIsTextButton(t *testing.T) {
+	app, svc := newKnowledgeFixtureApp(t)
+	base, err := svc.CreateBase(context.Background(), "员工手册", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	app.OpenKnowledgeBase(base.ID)
+
+	tt := ui.NewTester(app.View, 1180, 700)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ¶ ")
+	for _, want := range []string{"笔记", "导入文件", "删除"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("detail header missing button %q; got: %s", want, joined)
+		}
+	}
+}

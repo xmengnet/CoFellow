@@ -6,26 +6,45 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
+// appModalMaxHeightPercent 弹窗面板最多占窗口高度的百分比。
+// 留出上下边距，让 90% 仍像浮层而不是贴满全屏。
+const appModalMaxHeightPercent = 90
+
 // appModal 统一的自绘弹窗外壳：
-// 面板本身只画一层背景 + 一层描边 + 柔和阴影，弹窗内容直接挂在面板里。
+// 面板本身只画一层背景 + 一层描边 + 柔和阴影，弹窗内容挂在面板里的纵滚动区中。
 // 不要再用 ui.Modal 的默认面板、也不要在内容外层再包一层带 Background/Border 的 Column——
 // 那样会和面板自己的底色/描边叠成「两层边框」（设置页此前也是这个原因）。
+//
+// 高度上限 90%（2026-12-05）：旧实现面板高度完全由内容决定，窗口一矮
+// （模型编辑、MCP 编辑、技能详情这类长表单）底部按钮就被裁到窗口外，
+// 既点不到也滚不到。现在面板有上限，内容区可纵向滚动。
 func appModal(c *ui.Context, open *bool, width float32, build func()) {
 	tk := theme.TokensOf(c)
 
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.6))
 
-		panel.Width(width).Padding(20).Radius(12).AlignItems(ui.Stretch).
-			Background(tk.BgElevated).Border(1, tk.Border).Gap(16)
+		panel.Width(width).MaxHeightPercent(appModalMaxHeightPercent).
+			Padding(20).Radius(12).AlignItems(ui.Stretch).
+			Background(tk.BgElevated).Border(1, tk.Border)
 		// 手动给两层投影：不用 tk.Elevate（它会额外画一圈 1px ring，与 Border 叠成两层）。
 		panel.Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
 
-		panel.Children(build)
+		// 原有 Gap(16) 是面板对直接子元素的间距，现在子元素只剩这一个滚动区，
+		// 间距下沉到内层 Column，弹窗视觉与之前一致。
+		// Grow(1) 是让滚动区能被压缩的关键：Flex 列里普通子项的最小主轴尺寸
+		// 是它的内容高度，内容一超长就会溢出面板而不是被压到可用高度。
+		// grow>0 的项最小尺寸按 0 算，才会真正收缩并向内层提供可滚动区域。
+		panel.Children(func() {
+			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+				ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(16).Children(build)
+			}).Grow(1)
+		})
 	})
 }
 

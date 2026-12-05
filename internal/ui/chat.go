@@ -191,9 +191,9 @@ type ChatApp struct {
 	composerCaret      int
 	// composerTokenSnap 在文本未变、光标仍在 token 内时复用 query，
 	// 避免方向键移动光标导致候选面板反复重过滤。
-	composerTokenSnap     *composerTokenState
-	pendingCaret          int
-	pendingCaretSet       bool
+	composerTokenSnap *composerTokenState
+	pendingCaret      int
+	pendingCaretSet   bool
 	// focusComposerFrames 在接下来几帧把焦点交还输入框（0 表示不处理）。
 	//
 	// 为什么需要：发送按钮与停止按钮在同一个树位置渲染，鼠标点发送会把
@@ -202,7 +202,7 @@ type ChatApp struct {
 	// 「没插手却被中断」（TurnUsageRecord.InterruptReason=desktop-stop）。
 	// 用帧计数而不是布尔：发送会改变树结构（草稿→会话），输入框 id 随
 	// 父节点变化，只聚焦一帧会在下一帧丢失，需要连续两帧确认。
-	focusComposerFrames int
+	focusComposerFrames   int
 	mentionCacheRoot      string
 	mentionCacheAt        time.Time
 	mentionCache          []search.WorkspaceEntry
@@ -2597,6 +2597,22 @@ func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
 	})
 }
 
+// AppendCitationsFor 把一步模型调用返回的引用角标挂到该会话正在生成的正文上。
+//
+// 与 AppendTextStreamFor 同一路由口径：按 sessionID 找 activeAssist，
+// 多会话并行时不会把 A 会话的角标画到 B 上。
+func (app *ChatApp) AppendCitationsFor(sessionID string, citations []types.Citation) {
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		m := app.activeAssistFor(sessionID)
+		if m == nil {
+			return
+		}
+		attachCitationsToTailText(m, citations)
+	})
+}
+
 // SetRetryingFor 在状态栏显示「正在重试 / 正在恢复」。
 //
 // 只对当前显示的会话生效：后台会话（伙伴派活、自动化）的重试不该盖掉
@@ -3489,6 +3505,12 @@ func (app *ChatApp) OpenModelDialog(providerID, editingModelID string) {
 			draft.ReasoningSource = m.ReasoningSource
 			draft.ReasoningMode = m.ReasoningMode
 			draft.ReasoningMap = m.ReasoningMap
+			draft.CustomHeaders = append([]config.CustomHeader(nil), m.CustomHeaders...)
+			draft.CustomBody = append([]config.CustomBody(nil), m.CustomBody...)
+			for _, item := range m.CustomBody {
+				draft.BodyDraft = append(draft.BodyDraft, string(item.Value))
+			}
+			draft.BuiltinTools = append([]string(nil), m.BuiltinTools...)
 		}
 	}
 	// 浮点镜像必须在这里初始化：InputNumber 直接绑定它，
@@ -3537,6 +3559,9 @@ func (app *ChatApp) CommitModelDialog() {
 		ImageGeneration:     d.ImageGeneration,
 		SupportsTools:       d.Tools,
 		ReasoningMap:        d.ReasoningMap,
+		CustomHeaders:       config.ValidCustomHeaders(d.CustomHeaders),
+		CustomBody:          config.ValidCustomBody(d.CustomBody),
+		BuiltinTools:        append([]string(nil), d.BuiltinTools...),
 	}
 	if d.Embedding {
 		spec.Kind = config.ModelKindEmbedding

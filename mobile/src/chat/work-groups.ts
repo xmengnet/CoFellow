@@ -122,6 +122,25 @@ export function toolTitle(tool: ToolView): string {
     readString(input, 'prompt');
   if (query) return firstLine(query);
 
+  // 服务端内置工具（web_search / web_fetch）的输入是
+  // {kind, action:{type, queries, url}, sources}：关键词在 action 里，
+  // 不认这一层的话行标题只会显示工具名。
+  const action = readRecord(input, 'action');
+  if (action) {
+    const queries = action.queries;
+    if (Array.isArray(queries) && queries.length) {
+      const first = typeof queries[0] === 'string' ? queries[0].trim() : '';
+      if (first) return firstLine(first);
+    }
+    const actionURL = readString(action, 'url');
+    if (actionURL) return firstLine(actionURL);
+    const page = readRecord(input, 'page');
+    if (page) {
+      const title = readString(page, 'title') || readString(page, 'url');
+      if (title) return firstLine(title);
+    }
+  }
+
   return tool.name;
 }
 
@@ -198,6 +217,15 @@ function parseInput(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function readRecord(
+  input: Record<string, unknown> | null,
+  key: string,
+): Record<string, unknown> | null {
+  if (!input) return null;
+  const value = input[key];
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
 function readString(input: Record<string, unknown> | null, key: string): string {

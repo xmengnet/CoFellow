@@ -17,6 +17,7 @@ import {
   type Message,
   type PendingInteraction,
   type PendingKind,
+  type Citation,
   type ToolArtifact,
 } from '../api/types';
 import type { HistoryRow, RowPart, ToolView } from './history';
@@ -335,6 +336,17 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
       };
     case 'tool.end':
       return { ...base, turnId, lastSeq, phase: 'running', parts: toolEnd(base.parts, ev) };
+    case 'citations': {
+      const p = (ev.payload ?? {}) as Record<string, unknown>;
+      const citations = Array.isArray(p.citations) ? (p.citations as Citation[]) : [];
+      if (!citations.length) return { ...base, turnId, lastSeq };
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        parts: attachCitations(base.parts, citations),
+      };
+    }
     case 'model.step':
       // 每次模型调用结束即刷新水位：一轮跑几分钟时圆环不再全程不动。
       return { ...base, turnId, lastSeq, liveUsage: applyStepUsage(base.liveUsage, ev.payload) };
@@ -400,6 +412,18 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
  * appendDelta 把增量拼到最后一个同类片段上；类型切换（正文 ↔ 思考 ↔ 工具）
  * 就开新片段。与历史行不同，增量之间是**直接相连**的，不能插分隔符。
  */
+/**
+ * attachCitations 把角标挂到末尾那段正文上。
+ *
+ * 只认末尾正文段：事件在「这一步的正文已经流完」时到达，目标就是它。
+ * 末尾是思考/工具（该步只有调用没有正文）时丢弃——没有正文可标注。
+ */
+function attachCitations(parts: RowPart[], citations: Citation[]): RowPart[] {
+  const last = parts[parts.length - 1];
+  if (last?.kind !== 'text') return parts;
+  return [...parts.slice(0, -1), { ...last, citations }];
+}
+
 function appendDelta(parts: RowPart[], part: RowPart): RowPart[] {
   const last = parts[parts.length - 1];
   if (last?.kind === 'reasoning' && part.kind === 'reasoning') {
@@ -407,7 +431,8 @@ function appendDelta(parts: RowPart[], part: RowPart): RowPart[] {
     return [...parts.slice(0, -1), { ...last, text: last.text + part.text }];
   }
   if (last?.kind === 'text' && part.kind === 'text') {
-    return [...parts.slice(0, -1), { kind: 'text', text: last.text + part.text }];
+    // 保留 citations：角标事件可能先于同一段的后续增量到达。
+    return [...parts.slice(0, -1), { ...last, text: last.text + part.text }];
   }
   return [...parts, part];
 }

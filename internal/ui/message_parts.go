@@ -146,3 +146,20 @@ func lastTextPartIndex(m *ChatMessageItem) int {
 	}
 	return model.LastTextPartIndex(m.Parts)
 }
+
+// attachCitationsToTailText 把引用角标挂到末尾那段正文上。
+//
+// 只认末尾的正文段：调用时机是「刚把这条 assistant 的正文追加进来」，
+// 或者「该步的 citations 事件刚到达」——两种情况下目标都是同一段。
+// 末尾不是正文（该步只有工具调用）时直接丢弃：没有正文可标注。
+func attachCitationsToTailText(m *ChatMessageItem, citations []types.Citation) {
+	if m == nil || len(citations) == 0 || len(m.Parts) == 0 {
+		return
+	}
+	last := &m.Parts[len(m.Parts)-1]
+	if last.Kind != PartText {
+		return
+	}
+	// 复制一份：事件里的切片由内核复用，直接挂引用会让 UI 状态随内核变化。
+	last.Citations = append([]types.Citation(nil), citations...)
+}

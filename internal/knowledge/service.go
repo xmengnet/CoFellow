@@ -27,6 +27,11 @@ type Service struct {
 	// progress 是索引进度回调（可选）：条目向量按批推进时调用，
 	// 宿主用它把百分比推给界面。参数是 itemID 与 0~100 的进度。
 	progress func(itemID string, percent int)
+	// createDefaults 是「新建知识库」的默认分块与检索参数，由宿主从配置注入。
+	// 零值（未注入）时 CreateBase 回落到包级默认常量。
+	// 用 RWMutex 保护：配置热更可能来自后台协程，建库调用来自 UI/工具协程。
+	createDefaultsMu sync.RWMutex
+	createDefaults   CreateDefaults
 	// queue 串行执行异步导入任务（见 jobs.go）。
 	queue *importQueue
 }
@@ -60,22 +65,69 @@ func (s *Service) Close() error {
 	return s.store.Close()
 }
 
-// CreateBase 创建一个知识库，分块与检索参数使用默认值。
+// SetCreateDefaults 注入「新建知识库」的默认分块与检索参数。
+// 宿主在启动与配置热更时调用；零值字段仍回落到包级默认常量。
+func (s *Service) SetCreateDefaults(d CreateDefaults) {
+	if s == nil {
+		return
+	}
+	s.createDefaultsMu.Lock()
+	s.createDefaults = d
+	s.createDefaultsMu.Unlock()
+}
+
+// effectiveCreateDefaults 返回实际生效的建库默认值：注入值优先，零值回落常量。
+func (s *Service) effectiveCreateDefaults() CreateDefaults {
+	s.createDefaultsMu.RLock()
+	d := s.createDefaults
+	s.createDefaultsMu.RUnlock()
+
+	if d.ChunkSize <= 0 {
+		d.ChunkSize = DefaultChunkSize
+	}
+	if d.ChunkOverlap < 0 {
+		d.ChunkOverlap = DefaultChunkOverlap
+	}
+	// 未注入重叠（0）视为使用默认；注入了但与分块不匹配也回落到默认，避免建出非法库。
+	if d.ChunkOverlap == 0 {
+		d.ChunkOverlap = DefaultChunkOverlap
+	}
+	if d.ChunkOverlap >= d.ChunkSize {
+		d.ChunkOverlap = DefaultChunkOverlap
+		if d.ChunkOverlap >= d.ChunkSize {
+			d.ChunkOverlap = 0
+		}
+	}
+	if d.TopK <= 0 {
+		d.TopK = DefaultTopK
+	}
+	if strings.TrimSpace(d.Strategy) == "" {
+		d.Strategy = DefaultChunkStrategy
+	}
+	if d.Separator == "" {
+		d.Separator = "\n\n"
+	}
+	return d
+}
+
+// CreateBase 创建一个知识库，分块与检索参数使用（可配置的）默认值。
 func (s *Service) CreateBase(ctx context.Context, name, description string) (*Base, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("knowledge base name is required")
 	}
+	def := s.effectiveCreateDefaults()
 	now := time.Now()
 	base := &Base{
 		ID:             newID("kb"),
 		Name:           name,
 		Description:    description,
-		ChunkSize:      DefaultChunkSize,
-		ChunkOverlap:   DefaultChunkOverlap,
-		ChunkStrategy:  DefaultChunkStrategy,
-		ChunkSeparator: "\n\n",
-		TopK:           DefaultTopK,
+		ChunkSize:      def.ChunkSize,
+		ChunkOverlap:   def.ChunkOverlap,
+		ChunkStrategy:  def.Strategy,
+		ChunkSeparator: def.Separator,
+		TopK:           def.TopK,
+		Threshold:      def.Threshold,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}

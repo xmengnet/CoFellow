@@ -37,6 +37,9 @@ type ModelStepResponse struct {
 	// Images 是本次响应里模型直接产出的图片（data URL 或远程 URL）。
 	// 它只在模型支持输出图片时非空；由执行循环落盘为产物，不进入 tool_result。
 	Images []types.ContentBlock
+	// Citations 是正文里的引用角标（服务端联网工具返回的 annotations）。
+	// 区间相对本次响应的 Text；不参与后续请求，只用于展示与落盘。
+	Citations []types.Citation
 	// Usage 是本次模型调用的 token 用量；供应商未返回时为空。
 	Usage *types.TokenUsage
 	// FinishReason 是供应商的结束原因（如 stop/length/content_filter）。
@@ -226,10 +229,10 @@ type TurnLoopOptions struct {
 	// 让模型知道当前平台与 Bash 工具的实际执行方言（Windows 上可能是
 	// PowerShell / cmd.exe，不该按 POSIX 写 ls/cat）。三者均由装配层注入：
 	// 内核不做平台/ shell 探测。
-	Platform  string
-	ShellName string
-	ShellRule string
-	SkillsPrompt            string
+	Platform     string
+	ShellName    string
+	ShellRule    string
+	SkillsPrompt string
 	// ReplyLanguage 是用户设置的 Agent 回复语言（空=跟随对话语言）。
 	// 它不进 system prompt，而是在值变化时以尾部公告下发（见 session_context.go），
 	// 避免每一次语言切换都让整条请求的前缀缓存失效。
@@ -1959,6 +1962,15 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			opts.OnStepFinish(stepCount, resp)
 		}
 
+		// 引用角标单独成事件：它需要插进已经流式画出的正文里，
+		// 与正文增量同通道会让 adapter 分不清「这段文字」还是「这段的角标」。
+		if len(resp.Citations) > 0 {
+			emitTurnEvent(ctx, turnID, types.EventCitations, types.CitationsPayload{
+				Step:      stepCount,
+				Citations: resp.Citations,
+			})
+		}
+
 		// 没有工具调用 -> 轮次终结
 		if len(resp.ToolCalls) == 0 {
 			assistantMsg := types.ModelMessage{
@@ -1969,6 +1981,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				},
 				Artifacts:  persistGeneratedImages(ctx, resp.Images),
 				Reasoning:  resp.Reasoning,
+				Citations:  resp.Citations,
 				ProviderID: providerID,
 				ModelID:    modelID,
 				DurationMs: time.Since(turnStart).Milliseconds(),
@@ -1976,24 +1989,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			}
 			history = append(history, assistantMsg)
 			l.noteAdded(assistantMsg)
-
-			if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
-				return history, err
-			}
-			_ = l.machine.Transition(machine.PhaseIdle)
-
-			// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
-			if opts.Extractor != nil {
-				// 会话模型可能已被 PrepareRunner 切成另一家供应商：提炼要用
-				// 本轮真正跑过的客户端，否则会向全局模型白发一次请求。
-				if aware, ok := opts.Extractor.(ModelAwareMemoryExtractor); ok {
-					aware.TriggerAsyncWithModel(history, l.GetModel())
-				} else {
-					opts.Extractor.TriggerAsync(history)
-				}
-			}
-
-			return history, nil
+			return l.completeTurn(ctx, history, opts)
 		}
 
 		// 有工具调用 -> 组装 Assistant ToolCalls 消息先进入历史
@@ -2008,6 +2004,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			// 不能等最终轮才收，否则多步任务的图片会丢。
 			Artifacts:  persistGeneratedImages(ctx, resp.Images),
 			Reasoning:  resp.Reasoning,
+			Citations:  resp.Citations,
 			ProviderID: providerID,
 			ModelID:    modelID,
 			DurationMs: stepDuration.Milliseconds(),
@@ -2077,6 +2074,17 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		allowedIndex := make([]int, 0, len(resp.ToolCalls))
 		results := make([]scheduler.ExecutionResult, len(resp.ToolCalls))
 		for i, c := range resp.ToolCalls {
+			// Provider 端已执行的调用（服务端联网、出图）不需要客户端执行：
+			// 直接按「已结算」填结果，输出文本由模型客户端按本地工具的
+			// 同一份契约生成，卡片渲染因此零改动。
+			if c.ProviderExecuted != nil && *c.ProviderExecuted {
+				results[i] = scheduler.ExecutionResult{
+					ToolCallID: c.ID,
+					ToolName:   c.Name,
+					Output:     c.ProviderOutput,
+				}
+				continue
+			}
 			// 工具面已锁死（ErrLockTurnTools）时，任何工具调用都必须拒绝：
 			// 本轮只允许一次纯文本答复，不能让模型通过「先 ToolSearch 再调用」
 			// 或者碰巧已提升的工具绕过这条产品边界。
@@ -2155,6 +2163,13 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			return history, fmt.Errorf("tool scheduler execution failed: %w", interruptErr(schedErr))
 		}
 
+		// 全部调用都是 Provider 端已执行的服务端工具：模型在同一次响应里
+		// 既完成了检索也给出了正文，没有「等客户端回灌结果再继续」的下一步。
+		// 再发一次请求只会让模型重复回答（并再付一次搜索费）。
+		if allProviderExecuted(resp.ToolCalls) {
+			return l.completeTurn(ctx, history, opts)
+		}
+
 		// 状态机流转到聚合结果，随后进入下一轮输入处理
 		if err := l.machine.Transition(machine.PhaseAggregatingResults); err != nil {
 			return history, err
@@ -2166,6 +2181,43 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		reactiveAttempted = false
 		l.toolBatchSinceCompact++
 	}
+}
+
+// completeTurn 是本轮的正常收尾：状态机流转 + 异步记忆提炼。
+//
+// 两条路径共用：模型直接给出正文（无工具调用），以及全部工具调用都由
+// Provider 端执行完毕（服务端联网/出图）。两处的「本轮结束」语义完全相同，
+// 复制一份会让记忆提炼在新增路径上被漏掉。
+func (l *TurnLoop) completeTurn(ctx context.Context, history []types.ModelMessage, opts TurnLoopOptions) ([]types.ModelMessage, error) {
+	if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
+		return history, err
+	}
+	_ = l.machine.Transition(machine.PhaseIdle)
+
+	// 触发异步记忆提炼沉淀 (Post-turn Memory Distillation)
+	if opts.Extractor != nil {
+		// 会话模型可能已被 PrepareRunner 切成另一家供应商：提炼要用
+		// 本轮真正跑过的客户端，否则会向全局模型白发一次请求。
+		if aware, ok := opts.Extractor.(ModelAwareMemoryExtractor); ok {
+			aware.TriggerAsyncWithModel(history, l.GetModel())
+		} else {
+			opts.Extractor.TriggerAsync(history)
+		}
+	}
+	return history, nil
+}
+
+// allProviderExecuted 判断这批调用是否全部由 Provider 端执行完毕。
+func allProviderExecuted(calls []types.ModelToolCall) bool {
+	if len(calls) == 0 {
+		return false
+	}
+	for _, c := range calls {
+		if c.ProviderExecuted == nil || !*c.ProviderExecuted {
+			return false
+		}
+	}
+	return true
 }
 
 // stepLimitReminderMessage 构造步数软提醒。
@@ -2326,6 +2378,11 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registr
 
 	asked := false
 	for i, c := range calls {
+		// 服务端内置工具由上游执行完毕，客户端既没有它的元数据也不该向用户
+		// 弹审批：对一次「已经发生」的搜索要授权没有意义。
+		if c.ProviderExecuted != nil && *c.ProviderExecuted {
+			continue
+		}
 		var meta tools.ToolMetadata
 		if tool, ok := registry.Get(c.Name); ok {
 			meta = tool.Metadata()

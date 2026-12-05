@@ -323,3 +323,41 @@ func TestService_ThresholdAppliesToAllBases(t *testing.T) {
 		t.Errorf("hits = %d, want 0 (threshold should apply to all bases)", len(hits))
 	}
 }
+
+// SetCreateDefaults 注入后，新建库采用注入值；零值字段回落到包级默认常量。
+func TestService_SetCreateDefaults(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+
+	// 注入部分值：分块/TopK 生效，未注入的重叠回落到默认。
+	svc.SetCreateDefaults(CreateDefaults{ChunkSize: 512, TopK: 9, Threshold: 0.25})
+	base, err := svc.CreateBase(ctx, "自定义默认", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	if base.ChunkSize != 512 {
+		t.Errorf("ChunkSize = %d, want 512", base.ChunkSize)
+	}
+	if base.TopK != 9 {
+		t.Errorf("TopK = %d, want 9", base.TopK)
+	}
+	if base.Threshold != 0.25 {
+		t.Errorf("Threshold = %v, want 0.25", base.Threshold)
+	}
+	if base.ChunkOverlap != DefaultChunkOverlap {
+		t.Errorf("ChunkOverlap = %d, want default %d", base.ChunkOverlap, DefaultChunkOverlap)
+	}
+	if base.ChunkStrategy != DefaultChunkStrategy {
+		t.Errorf("ChunkStrategy = %q, want default %q", base.ChunkStrategy, DefaultChunkStrategy)
+	}
+
+	// 重叠大于等于分块属于非法，应回落而不是建出非法库。
+	svc.SetCreateDefaults(CreateDefaults{ChunkSize: 128, ChunkOverlap: 256})
+	base2, err := svc.CreateBase(ctx, "非法重叠", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	if base2.ChunkOverlap >= base2.ChunkSize {
+		t.Errorf("overlap %d must be < chunk %d after fallback", base2.ChunkOverlap, base2.ChunkSize)
+	}
+}

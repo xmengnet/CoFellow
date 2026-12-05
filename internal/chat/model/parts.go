@@ -68,8 +68,11 @@ type ReasoningItem struct {
 // MessagePart 是助手消息里的一个有序片段。
 // Text 只在 reasoning / text 时有意义；Tool 只在 tool 时非 nil；Reasoning 只在 reasoning 时非 nil。
 type MessagePart struct {
-	Kind         PartKind
-	Text         string
+	Kind PartKind
+	Text string
+	// Citations 是这段正文的引用角标（服务端联网工具返回的 annotations）。
+	// 区间相对本段 Text；渲染期由 ApplyCitations 插成 Markdown 链接。
+	Citations    []types.Citation
 	Tool         *ToolDisplayItem
 	Reasoning    *ReasoningItem
 	MemoryRecall *MemoryRecallItem

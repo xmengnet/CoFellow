@@ -83,6 +83,9 @@ type knowledgePageState struct {
 
 	// DeleteItemID 待确认删除的条目（非空时弹确认框）。
 	DeleteItemID string
+	// DeleteBaseID 待确认删除的整个知识库（非空时弹确认框）。
+	// 与条目级删除分开：删库会级联移除全部条目、分块与向量索引。
+	DeleteBaseID string
 	// RowMenuItemID / RowMenuOpen 是表格行「更多」菜单的目标条目与展开态。
 	RowMenuItemID string
 	RowMenuOpen   bool
@@ -383,6 +386,30 @@ func (app *ChatApp) DeleteKnowledgeItem(itemID string) {
 	app.ReloadKnowledgeEmbeddingState()
 }
 
+// DeleteKnowledgeBase 删除整个知识库（含全部条目、分块与向量索引），完成后回到列表页。
+//
+// 知识库页此前只有条目级删除，库级删除只能靠 kb_manage 工具或删库文件，
+// 界面缺一个入口——用户建错库后无从清理。
+func (app *ChatApp) DeleteKnowledgeBase(baseID string) {
+	if app.Knowledge == nil || baseID == "" {
+		return
+	}
+	if err := app.Knowledge.DeleteBase(context.Background(), baseID); err != nil {
+		app.KnowledgePage.Notice = fmt.Sprintf("删除知识库失败：%v", err)
+		app.KnowledgePage.NoticeIsError = true
+		return
+	}
+	app.KnowledgePage.DeleteBaseID = ""
+	// 库已删除：退回列表，清掉详情相关状态，避免指向已不存在的库。
+	app.KnowledgePage.SelectedBaseID = ""
+	app.KnowledgePage.Results = nil
+	app.KnowledgePage.Searched = false
+	app.KnowledgePage.Items = nil
+	app.KnowledgePage.Scroll.Y = 0
+	app.ReloadKnowledgeBases()
+	app.toastSuccess("知识库已删除")
+}
+
 // SearchKnowledge 在召回测试面板里检索当前知识库。
 //
 // 检索可能包含查询嵌入与重排两次网络调用，必须离开 UI 线程：
@@ -637,7 +664,12 @@ func (app *ChatApp) clearKnowledgeEmbedding() {
 	if err != nil || cfg == nil {
 		cfg = config.DefaultConfig()
 	}
-	cfg.Knowledge = config.KnowledgeConfig{}
+	// 只清空嵌入相关字段：config.Knowledge 现在还承载重排模型与建库默认参数，
+	// 整体置零会误删这些全局配置。
+	cfg.Knowledge.ProviderID = ""
+	cfg.Knowledge.BaseURL = ""
+	cfg.Knowledge.APIKey = ""
+	cfg.Knowledge.Model = ""
 	if err := config.SaveConfig(cfg); err != nil {
 		app.KnowledgePage.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
 		return

@@ -459,5 +459,5 @@ func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessageP
 		return
 	}
 	done := m.Done || !isLatest
-	app.renderMarkdown(c, p.Text, done)
+	app.renderMarkdownWithCitations(c, p.Text, p.Citations, done)
 }

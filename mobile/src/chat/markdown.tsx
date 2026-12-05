@@ -17,6 +17,8 @@ import {
 } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import type { Citation } from '../api/types';
+import { applyCitations } from './citations';
 import { highlightCode, codeLanguage } from './highlight';
 import { isHorizontallyScrollable } from './horizontal-scroll';
 import { MermaidBlock } from './mermaid';
@@ -51,12 +53,26 @@ type Tok = {
   [key: string]: unknown;
 };
 
-export const Markdown = memo(function Markdown({ text, theme }: { text: string; theme: Theme }) {
+export const Markdown = memo(function Markdown({
+  text,
+  theme,
+  citations,
+}: {
+  text: string;
+  theme: Theme;
+  /**
+   * 正文引用角标（服务端联网返回的 annotations）。
+   * 在这里插而不是在上游拼字符串：正文要保持原样（复制、搜索、回放都读它），
+   * 只有渲染这一层需要 [n](url)。
+   */
+  citations?: Citation[];
+}) {
   // 字号来自本地偏好：Markdown 是聊天正文的唯一入口，在这里读一次即可，
   // 不必让每个调用方都把字号一路传下来。
   const fontSize = usePreferencesStore((s) => s.chatFontSize);
   const codeFontSize = usePreferencesStore((s) => s.codeFontSize);
-  const tokens = useMemo(() => marked.lexer(text ?? '', { gfm: true, breaks: true }) as unknown as Tok[], [text]);
+  const source = useMemo(() => applyCitations(text ?? '', citations), [text, citations]);
+  const tokens = useMemo(() => marked.lexer(source, { gfm: true, breaks: true }) as unknown as Tok[], [source]);
   return (
     <View style={{ gap: 8 }}>
       {tokens.map((token, i) => (

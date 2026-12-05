@@ -65,7 +65,7 @@ func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
 	app.renderKnowledgeCreateModal(c)
 	app.renderKnowledgeNoteModal(c)
 	app.renderKnowledgeDeleteConfirm(c)
-	app.renderKnowledgeEmbeddingModal(c)
+	app.renderKnowledgeBaseDeleteConfirm(c)
 }
 
 // renderKnowledgeHeader 标题与动作栏（在内容列内，与列表同轴）。
@@ -126,6 +126,27 @@ func (app *ChatApp) renderKnowledgeDetailActions(c *ui.Context) {
 	if app.pluginHeaderTextButton(c, "导入文件", lucide.Upload(), true).Clicked() {
 		app.pickKnowledgeFiles()
 	}
+	// 库级删除：仅详情页提供（列表页没有单库操作入口）。危险操作走二次确认。
+	// 与相邻的「笔记 / 导入文件」同形（图标 + 文字按钮），只把前景改成危险色：
+	// 单独挂一个图标会与两个文本按钮明显不协调。
+	if app.knowledgeDangerTextButton(c, theme.TokensOf(c), "删除", lucide.Trash2()).Clicked() {
+		app.KnowledgePage.DeleteBaseID = app.KnowledgePage.SelectedBaseID
+	}
+}
+
+// knowledgeDangerTextButton 危险动作的文本按钮：外形与 pluginHeaderTextButton 一致
+// （Filled 底 + 图标 + 文字），仅前景色换成危险色，用于紧挨主按钮但又需提示后果的删除操作。
+func (app *ChatApp) knowledgeDangerTextButton(c *ui.Context, tk *theme.Tokens, label string, icon *ui.SVG) ui.Element {
+	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+		Variant: action.Filled, Size: theme.Middle,
+	}).Label(label)
+	btn.Children(func() {
+		display.Text(c, label, display.TextProps{FontSize: FontBody}).TextColor(tk.Error)
+		if icon != nil {
+			display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.Error)
+		}
+	})
+	return btn
 }
 
 // pickKnowledgeFiles 调起宿主文件选择器并导入选中的文本文件。
@@ -287,7 +308,7 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 		Items: []nav.TabItem{
 			{Label: fmt.Sprintf("资料（%d）", len(app.KnowledgePage.Items))},
 			{Label: "召回测试", Icon: lucide.FlaskConical()},
-			{Label: "参数", Icon: lucide.SlidersVertical()},
+			{Label: "本库参数", Icon: lucide.SlidersVertical()},
 		},
 	}, func(i int) {})
 	if tab != app.KnowledgePage.DetailTab {
@@ -375,8 +396,9 @@ func (app *ChatApp) renderKnowledgeEmbeddingBar(c *ui.Context, tk *theme.Tokens)
 				app.RebuildKnowledgeEmbeddings()
 			}
 		}
-		if app.pluginSmallButton(c, "嵌入模型", "Configure knowledge embedding model").Clicked() {
-			app.OpenKnowledgeEmbeddingModal()
+		if app.pluginSmallButton(c, "配置", "Configure knowledge embedding model in settings").Clicked() {
+			// 嵌入/重排等全局配置统一收在「设置 → 知识库」，知识库页只留内容操作。
+			app.OpenSettings(SettingsSectionKnowledge)
 		}
 	})
 }
@@ -954,132 +976,41 @@ func (app *ChatApp) renderKnowledgeDeleteConfirm(c *ui.Context) {
 	}
 }
 
-// renderKnowledgeEmbeddingModal 「嵌入模型」弹窗：选供应商 + 填模型名 + 测试保存。
-func (app *ChatApp) renderKnowledgeEmbeddingModal(c *ui.Context) {
-	if !app.KnowledgePage.EmbedModelOpen {
+// renderKnowledgeBaseDeleteConfirm 删除整个知识库的二次确认。
+func (app *ChatApp) renderKnowledgeBaseDeleteConfirm(c *ui.Context) {
+	id := app.KnowledgePage.DeleteBaseID
+	if id == "" {
 		return
 	}
-	tk := theme.TokensOf(c)
-	appModal(c, &app.KnowledgePage.EmbedModelOpen, 520, func() {
-		display.Text(c, "嵌入模型", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "配置后知识库从纯全文检索升级为「BM25 + 向量」混合检索；不配置也能正常使用。",
-			display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
-
-		// 每个下拉上方一行小标题。两项：供应商 + 模型——与 Cherry Studio 一致，
-		// 目录刷新属于设置页，这里只从已配置供应商里挑选。
-		display.Text(c, "供应商", display.TextProps{
-			FontSize: FontCaption, Type: display.TextSecondary, Strong: true,
-		})
-		providerItems := make([]overlay.MenuItem, 0, len(app.KnowledgePage.EmbedProviders))
-		providerLabel := "选择供应商"
-		for _, p := range app.KnowledgePage.EmbedProviders {
-			if p.Disabled {
-				continue
+	name := "该知识库"
+	itemCount := 0
+	for _, base := range app.KnowledgePage.Bases {
+		if base.ID == id {
+			name = base.Name
+			if st, ok := app.KnowledgePage.Stats[id]; ok {
+				itemCount = st.Total
 			}
-			providerItems = append(providerItems, overlay.MenuItem{Key: p.ID, Label: p.Name})
-			if p.ID == app.KnowledgePage.EmbedProviderID {
-				providerLabel = p.Name
-			}
-		}
-		if chose := embedPicker(c, tk, providerLabel, providerItems,
-			&app.KnowledgePage.EmbedProviderMenuOpen); chose != "" {
-			app.SelectEmbeddingProvider(chose)
-		}
-
-		display.Text(c, "模型", display.TextProps{
-			FontSize: FontCaption, Type: display.TextSecondary, Strong: true,
-		})
-		candidates := withCurrentEmbedding(app.KnowledgePage.EmbedCandidates, app.KnowledgePage.EmbedModel)
-		modelItems := make([]overlay.MenuItem, 0, len(candidates))
-		modelLabel := fmt.Sprintf("选择嵌入模型（%d 个可选）", len(candidates))
-		for _, m := range candidates {
-			label := m.ID
-			if name := strings.TrimSpace(m.Name); name != "" && name != m.ID {
-				label = m.ID + "  (" + name + ")"
-			}
-			modelItems = append(modelItems, overlay.MenuItem{Key: m.ID, Label: label})
-			if m.ID == app.KnowledgePage.EmbedModel {
-				modelLabel = label
-			}
-		}
-		if chose := embedPicker(c, tk, modelLabel, modelItems,
-			&app.KnowledgePage.EmbedModelMenuOpen); chose != "" {
-			app.KnowledgePage.EmbedModel = chose
-		}
-		if len(candidates) == 0 {
-			display.Text(c, "该供应商下还没有可用的嵌入模型。可以先到「模型设置」为模型勾上「嵌入模型」，再回来选择。",
-				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 2})
-		}
-
-		if app.KnowledgePage.EmbedError != "" {
-			display.Text(c, app.KnowledgePage.EmbedError, display.TextProps{
-				FontSize: FontSmall, Type: display.TextDanger, Rows: 3,
-			})
-		}
-		if app.KnowledgePage.EmbedBusy {
-			display.Text(c, "正在验证模型可用性…", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
-		}
-
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "关闭嵌入", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
-				app.clearKnowledgeEmbedding()
-			}
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
-				app.KnowledgePage.EmbedModelOpen = false
-			}
-			save := action.Button(c, "保存并验证", action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
-			if app.KnowledgePage.EmbedBusy {
-				save.Disabled(true)
-			}
-			if save.Clicked() {
-				app.SaveKnowledgeEmbedding()
-			}
-		})
-	})
-}
-
-// embedPicker 渲染一个整宽下拉并返回本帧选中的 key（未选为空串）。
-//
-// 用 field.Select 而不是手拼 DropdownMenu + 按钮：触发器高度、内边距、
-// 箭头与弹层定位都由组件统一，和设置页的下拉是同一个观感。
-func embedPicker(c *ui.Context, tk *theme.Tokens, label string, items []overlay.MenuItem, open *bool) string {
-	sel := ""
-	// 把当前展示名反查成 value：Select 以 value 为输入源。
-	for _, it := range items {
-		if it.Label == label {
-			sel = it.Key
 			break
 		}
 	}
-	opts := make([]field.SelectOption, 0, len(items))
-	for _, it := range items {
-		opts = append(opts, field.SelectOption{Value: it.Key, Label: it.Label, Icon: it.Icon})
-	}
-	if len(opts) == 0 {
-		// 没有可选项时画一个禁用占位，避免「点了什么都没发生」。
-		field.Select(c, &sel, field.SelectProps{
-			Options:     nil,
-			Placeholder: "暂无可选项",
-			Variant:     field.InputOutlined,
-			Size:        theme.Middle,
-			Disabled:    true,
-		}).FillWidth()
-		return ""
-	}
-	field.Select(c, &sel, field.SelectProps{
-		Options:     opts,
-		Placeholder: label,
-		Variant:     field.InputOutlined,
-		Size:        theme.Middle,
-	}).FillWidth()
 
-	// Select 选中的是 value；把它换回 key 交给调用方。
-	for _, it := range items {
-		if it.Key == sel {
-			return it.Key
-		}
+	desc := "知识库及其全部资料、分块与检索索引会被彻底删除，无法恢复。"
+	if itemCount > 0 {
+		desc = fmt.Sprintf("将删除该知识库及其 %d 条资料，连同全部分块与检索索引一并移除，无法恢复。", itemCount)
 	}
-	return ""
+
+	open := true
+	appConfirm(c, &open, 420, appConfirmProps{
+		Title:        "删除知识库",
+		Description:  desc,
+		Items:        []string{name},
+		ConfirmLabel: "删除知识库",
+		Danger:       true,
+		OnConfirm:    func() { app.DeleteKnowledgeBase(id) },
+	})
+	if !open {
+		app.KnowledgePage.DeleteBaseID = ""
+	}
 }
 
 // knowledgeSourceLabel 把命中来源翻成中文短标签。
@@ -1161,6 +1092,8 @@ func (app *ChatApp) renderKnowledgeSettingsPanel(c *ui.Context, tk *theme.Tokens
 			return nil
 		},
 	}, func() {
+		display.Text(c, "本库参数会覆盖「设置 → 知识库」里的全局默认值，只作用于当前这个库。",
+			display.TextProps{FontSize: FontSmall, Type: display.TextSecondary, Rows: 2})
 		app.renderKnowledgeSettingsFields(c)
 		ui.Row(c).FillWidth().Justify(ui.Start).Gap(10).Children(func() {
 			if action.Button(c, "保存参数", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {

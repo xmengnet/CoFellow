@@ -162,6 +162,8 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 		if c.cfg.APIKey != "" {
 			httpReq.Header.Set("x-api-key", c.cfg.APIKey)
 		}
+		// 用户自定义头最后写：显式配置优先级高于内置默认。
+		ApplyCustomHeaders(httpReq, c.cfg.CustomHeaders)
 		return httpReq, nil
 	}
 
@@ -464,7 +466,7 @@ func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDe
 	// 改造前一个断点都不打，直连时命中率为零，全靠中转网关帮忙。
 	applyAnthropicCacheBreakpoints(&req)
 
-	return json.Marshal(req)
+	return marshalWithCustomBody(req, c.cfg, config.ProtocolAnthropic)
 }
 
 // anthropicThinkingSpec 决定本次请求要发的 thinking / output_config。

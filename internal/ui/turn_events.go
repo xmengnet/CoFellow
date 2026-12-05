@@ -94,6 +94,11 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		if err := ev.DecodePayload(&p); err == nil && len(p.Items) > 0 {
 			app.AppendMemoryRecallFor(sessionID, p.Items)
 		}
+	case types.EventCitations:
+		var p types.CitationsPayload
+		if err := ev.DecodePayload(&p); err == nil && len(p.Citations) > 0 {
+			app.AppendCitationsFor(sessionID, p.Citations)
+		}
 	case types.EventModelStep:
 		// 逐次模型调用结算：调用轨迹在整轮结束前就能显示真实耗时与用量。
 		var p types.StepUsage

@@ -15,6 +15,7 @@ import {
   messageAttachments,
   messageText,
   toolInputText,
+  type Citation,
   type ContentImage,
   type Message,
   type MessageAttachment,
@@ -58,7 +59,7 @@ export type RowPart =
        */
       durationMs?: number;
     }
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; text: string; citations?: Citation[] }
   | { kind: 'tool'; tool: ToolView };
 
 export interface HistoryRow {
@@ -247,7 +248,14 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
       const reasoning = m.reasoning?.trim() ? m.reasoning : '';
       if (reasoning) parts = [...parts, { kind: 'reasoning', text: reasoning }];
       const text = contentToText(m.content);
-      if (text.trim()) parts = [...parts, { kind: 'text', text }];
+      if (text.trim()) {
+        parts = [
+          ...parts,
+          m.citations?.length
+            ? { kind: 'text' as const, text, citations: m.citations }
+            : { kind: 'text' as const, text },
+        ];
+      }
       const images = contentImages(m.content);
       if (images.length) {
         current.images = current.images ? [...current.images, ...images] : images;

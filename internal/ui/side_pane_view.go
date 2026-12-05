@@ -854,9 +854,12 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 	})
 }
 
-// renderKnowledgeChunkCard 单个分块卡片：序号 + token 数 + 正文。
+// renderKnowledgeChunkCard 单个分块卡片：序号 + token 数 + 正文预览。
+//
+// 正文限制为固定行数并以省略号截断（Rows），避免长分块把卡片撑成一整屏；
+// 整张卡片可点击，打开完整条目并在开头标注该分块，兼顾「快速浏览」与「核对全文」。
 func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, chunk knowledge.Chunk) {
-	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined})
+	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined, Clickable: true})
 	card.Children(func() {
 		ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -874,10 +877,20 @@ func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, ch
 				display.Text(c, fmt.Sprintf("字节 %d–%d", chunk.CharStart, chunk.CharEnd), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
+				// 展开提示：告诉用户点卡片能看全文，避免截断后误以为分块只有这么短。
+				display.Icon(c, lucide.Maximize2(), display.IconProps{Size: display.IconSmall}).
+					TextColor(tk.TextTertiary)
 			})
 			display.Text(c, chunk.Text, display.TextProps{
-				FontSize: FontSmall, Type: display.TextSecondary,
+				FontSize: FontSmall, Type: display.TextSecondary, Rows: knowledgeChunkPreviewRows,
 			})
 		})
 	})
+	if card.Clicked() {
+		app.OpenKnowledgeCitation(chunk.ID)
+	}
 }
+
+// knowledgeChunkPreviewRows 是分块卡片正文的最大预览行数：足够看出起始与切分边界，
+// 又不至于让单张卡片占满整屏。
+const knowledgeChunkPreviewRows = 5

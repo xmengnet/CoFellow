@@ -101,6 +101,10 @@ func NewProvider(cfg config.ModelConfig, handler *StreamHandler) loop.ModelClien
 		ReasoningMap:        cfg.ReasoningMap,
 		ReasoningReplay:     cfg.ReasoningReplay,
 		SupportsImageOutput: cfg.SupportsImageOutput,
+		// 用户级请求覆盖：原样透传，空值不影响任何既有行为。
+		CustomHeaders: cfg.CustomHeaders,
+		CustomBody:    cfg.CustomBody,
+		BuiltinTools:  cfg.BuiltinTools,
 	}
 	// 已有配置里的模型可能是在能力字段上线前保存的；按内嵌模型目录补一次。
 	// 与 loop 的视觉兜底同一口径：目录不认识就不加，绝不凭模型名瞎猜。

@@ -159,6 +159,11 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 			// 所以切走会话再回来，交错关系仍能保住。
 			if text := strings.TrimSpace(m.Content.Text); text != "" {
 				appendText(current, text)
+				// 引用角标挂在刚追加的这段正文上：区间相对这条 assistant
+				// 消息的正文，不能跨段使用（多步之间文本各不相同）。
+				if len(m.Citations) > 0 {
+					attachCitationsToTailText(current, m.Citations)
+				}
 			}
 			for _, tc := range m.ToolCalls {
 				appendTextlessToolPart(current, tc)

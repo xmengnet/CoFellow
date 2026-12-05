@@ -64,6 +64,12 @@ type ModelConfig struct {
 	// （DeepSeek V4 / MiMo 默认 current-turn，其余 none）。
 	// 高级配置可显式覆盖；正常用户不需要改。
 	ReasoningReplay string `json:"reasoningReplay,omitempty"`
+
+	// CustomHeaders / CustomBody / BuiltinTools 来自 ModelSpec 的同名字段，
+	// 是用户对该模型的请求级覆盖。空值不影响任何既有行为。
+	CustomHeaders []CustomHeader `json:"customHeaders,omitempty"`
+	CustomBody    []CustomBody   `json:"customBody,omitempty"`
+	BuiltinTools  []string       `json:"builtinTools,omitempty"`
 }
 
 // BudgetConfig 上下文预算与截断配置
@@ -997,6 +1003,17 @@ type KnowledgeConfig struct {
 	RerankModel string `json:"rerankModel,omitempty"`
 	// RerankPath 重排端点路径，默认 /rerank。
 	RerankPath string `json:"rerankPath,omitempty"`
+
+	// 以下为「新建知识库」的默认分块与检索参数：只在建库时播种初值，
+	// 每个库建好后仍可在库详情里单独覆盖，互不影响。
+	// 零值表示使用内置默认（分块 1024 / 重叠 200 / TopK 6 / 阈值 0）。
+	DefaultChunkSize    int     `json:"defaultChunkSize,omitempty"`
+	DefaultChunkOverlap int     `json:"defaultChunkOverlap,omitempty"`
+	DefaultTopK         int     `json:"defaultTopK,omitempty"`
+	DefaultThreshold    float64 `json:"defaultThreshold,omitempty"`
+	// ChunkStrategy / ChunkSeparator 是新库的默认切分策略与分隔符，空表示沿用结构感知默认。
+	ChunkStrategy  string `json:"chunkStrategy,omitempty"`
+	ChunkSeparator string `json:"chunkSeparator,omitempty"`
 }
 
 // Enabled 报告是否配置了嵌入模型：只有模型名决定是否启用嵌入。

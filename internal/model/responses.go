@@ -82,6 +82,43 @@ type responsesContentPart struct {
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	// Annotations 是 output_text 上的引用（服务端联网工具的 url_citation）。
+	Annotations []responsesAnnotation `json:"annotations,omitempty"`
+}
+
+// responsesAnnotation 一条引用角标。
+//
+// 兼容两种形态：Responses 把 url/title/区间放在顶层；Chat Completions 多包
+// 一层 url_citation。同一个结构体两处复用，字段都按可选处理。
+type responsesAnnotation struct {
+	Type       string `json:"type"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+	StartIndex int    `json:"start_index,omitempty"`
+	EndIndex   int    `json:"end_index,omitempty"`
+	// Chat Completions 的嵌套形态。
+	URLCitation *struct {
+		URL        string `json:"url"`
+		Title      string `json:"title"`
+		StartIndex int    `json:"start_index"`
+		EndIndex   int    `json:"end_index"`
+	} `json:"url_citation,omitempty"`
+}
+
+// toCitation 归一化成 types.Citation；非引用类 annotation 返回 false。
+func (a responsesAnnotation) toCitation() (types.Citation, bool) {
+	if a.URLCitation != nil && a.URLCitation.URL != "" {
+		return types.Citation{
+			URL:   a.URLCitation.URL,
+			Title: a.URLCitation.Title,
+			Start: a.URLCitation.StartIndex,
+			End:   a.URLCitation.EndIndex,
+		}, true
+	}
+	if a.URL == "" || a.Type != "url_citation" {
+		return types.Citation{}, false
+	}
+	return types.Citation{URL: a.URL, Title: a.Title, Start: a.StartIndex, End: a.EndIndex}, true
 }
 
 // responsesTool 是工具定义：扁平结构，没有 Chat 的 function 嵌套层。
@@ -123,6 +160,8 @@ type responsesStreamEvent struct {
 	Delta string `json:"delta,omitempty"`
 	// delta 类事件：思考摘要增量（部分实现用 summary_text）。
 	SummaryText string `json:"summary_text,omitempty"`
+	// Annotation 是 response.output_text.annotation.added 的载荷。
+	Annotation *responsesAnnotation `json:"annotation,omitempty"`
 
 	// output_index 标识同一个输出项，用于把参数分片聚合到正确的工具调用上。
 	OutputIndex int    `json:"output_index,omitempty"`
@@ -162,6 +201,47 @@ type responsesOutputItem struct {
 	// result 是裸 base64，output_format 是 png/jpeg/webp。
 	Result       string `json:"result,omitempty"`
 	OutputFormat string `json:"output_format,omitempty"`
+	// 以下字段只用于 type=web_search_call（DeepSeek 服务端联网扩展）。
+	// kind: search / deep_search / read_link / image_search / deep_image_search；
+	// action 是本次调用的参数，sources/page 是结果，signature 用于多轮回传。
+	Kind      string                 `json:"kind,omitempty"`
+	Action    *responsesWebAction    `json:"action,omitempty"`
+	Sources   []responsesWebSource   `json:"sources,omitempty"`
+	Page      *responsesWebPage      `json:"page,omitempty"`
+	Signature string                 `json:"signature,omitempty"`
+	Error     *responsesWebCallError `json:"error,omitempty"`
+}
+
+// responsesWebAction 是 web_search_call 的参数。
+type responsesWebAction struct {
+	Type    string   `json:"type"` // search | open_page | find_in_page | read_link
+	Queries []string `json:"queries,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	Pattern string   `json:"pattern,omitempty"`
+	// Sources 只在非流式响应里出现（流式在 action 外层的 sources 字段）。
+	Sources []responsesWebSource `json:"sources,omitempty"`
+}
+
+// responsesWebSource 一条搜索来源。
+type responsesWebSource struct {
+	Type      string `json:"type,omitempty"`
+	URL       string `json:"url"`
+	Title     string `json:"title,omitempty"`
+	Snippet   string `json:"snippet,omitempty"`
+	SiteName  string `json:"site_name,omitempty"`
+	Published string `json:"published_at,omitempty"`
+}
+
+// responsesWebPage 打开的页面。
+type responsesWebPage struct {
+	URL       string `json:"url"`
+	Title     string `json:"title,omitempty"`
+	Published string `json:"published_at,omitempty"`
+}
+
+// responsesWebCallError 失败的服务端调用。
+type responsesWebCallError struct {
+	Code string `json:"code,omitempty"`
 }
 
 // responsesResponsePayload 是 response.completed 等事件的主负载。
@@ -211,6 +291,8 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 		if c.cfg.APIKey != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
+		// 用户自定义头最后写：显式配置优先级高于内置默认。
+		ApplyCustomHeaders(httpReq, c.cfg.CustomHeaders)
 		return httpReq, nil
 	}
 
@@ -259,6 +341,48 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 	// image_generation_call 的结果是裸 base64；按 data URL 去重后汇总。
 	var finalImages []types.ContentBlock
 	imageSeen := make(map[string]bool)
+	// 正文引用角标：流式走 annotation.added，completed 里再回填一次；
+	// 两处都收并按 (url,start,end) 去重，避免同一角标重复出现。
+	var citations []types.Citation
+	citationSeen := make(map[string]bool)
+	addCitation := func(c types.Citation) {
+		key := fmt.Sprintf("%s|%d|%d", c.URL, c.Start, c.End)
+		if c.URL == "" || citationSeen[key] {
+			return
+		}
+		citationSeen[key] = true
+		citations = append(citations, c)
+	}
+	collectCitations := func(items []responsesOutputItem) {
+		for _, item := range items {
+			if item.Type != "message" {
+				continue
+			}
+			for _, part := range item.Content {
+				for _, ann := range part.Annotations {
+					if c, ok := ann.toCitation(); ok {
+						addCitation(c)
+					}
+				}
+			}
+		}
+	}
+	// 服务端联网调用：按 id 去重（done 与 completed 可能各来一次）。
+	var webCalls []types.ModelToolCall
+	webCallSeen := make(map[string]bool)
+	collectWebSearchItems := func(items []responsesOutputItem) {
+		for _, item := range items {
+			if item.Type != "web_search_call" {
+				continue
+			}
+			call := responsesWebSearchCall(item)
+			if webCallSeen[call.ID] {
+				continue
+			}
+			webCallSeen[call.ID] = true
+			webCalls = append(webCalls, call)
+		}
+	}
 	collectImageItems := func(items []responsesOutputItem) {
 		for _, item := range items {
 			if item.Type != "image_generation_call" || strings.TrimSpace(item.Result) == "" {
@@ -284,14 +408,16 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 
 	// partial 把已收到的半轮结果与错误一起返回：异常中止时不能丢已生成的正文。
 	partial := func() *loop.ModelStepResponse {
-		if finalText.Len() == 0 && finalReasoning.Len() == 0 && len(toolCalls) == 0 && len(finalItems) == 0 && len(finalImages) == 0 {
+		if finalText.Len() == 0 && finalReasoning.Len() == 0 && len(toolCalls) == 0 && len(finalItems) == 0 &&
+			len(finalImages) == 0 && len(webCalls) == 0 {
 			return nil
 		}
 		respPayload := &loop.ModelStepResponse{
 			Reasoning:    finalReasoning.String(),
 			Text:         finalText.String(),
-			ToolCalls:    responsesToolCalls(toolCalls, finalItems),
+			ToolCalls:    append(responsesToolCalls(toolCalls, finalItems), webCalls...),
 			Images:       finalImages,
+			Citations:    citations,
 			FinishReason: finishReason,
 		}
 		if !usage.IsZero() {
@@ -346,6 +472,13 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 				c.handler.emitReasoning(ctx, chunk)
 			}
 
+		case "response.output_text.annotation.added":
+			if ev.Annotation != nil {
+				if c, ok := ev.Annotation.toCitation(); ok {
+					addCitation(c)
+				}
+			}
+
 		case "response.function_call_arguments.delta":
 			c.accToolCall(toolCalls, ev.OutputIndex)
 
@@ -374,12 +507,19 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 				}
 				// image_generation_call 的 result 通常只在 done/completed 里完整出现。
 				collectImageItems([]responsesOutputItem{*ev.Item})
+				// web_search_call 只在 done 事件里带完整 action/sources/page；
+				// added 事件只有 type 与 id，跳过避免产生空卡片。
+				if ev.Item.Type == "web_search_call" && ev.Type == "response.output_item.done" {
+					collectWebSearchItems([]responsesOutputItem{*ev.Item})
+				}
 			}
 
 		case "response.completed", "response.incomplete":
 			if ev.Response != nil {
 				c.applyFinalResponse(ev.Response, &usage, finalItems, &finishReason)
 				collectImageItems(ev.Response.Output)
+				collectWebSearchItems(ev.Response.Output)
+				collectCitations(ev.Response.Output)
 			}
 
 		case "response.failed", "error":
@@ -394,8 +534,9 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 	respPayload := &loop.ModelStepResponse{
 		Reasoning:    finalReasoning.String(),
 		Text:         finalText.String(),
-		ToolCalls:    responsesToolCalls(toolCalls, finalItems),
+		ToolCalls:    append(responsesToolCalls(toolCalls, finalItems), webCalls...),
 		Images:       finalImages,
+		Citations:    citations,
 		FinishReason: finishReason,
 	}
 	if !usage.IsZero() {
@@ -520,6 +661,10 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	messages = projectHistoryMessages(messages, cfg)
 	items := make([]responsesInputItem, 0, len(messages))
+	// 服务端内置工具（web_search_call 等）由上游执行，客户端没有对应的
+	// function 定义；把它们的调用与结果回放成 function_call/function_call_output
+	// 会被上游以「未知函数」拒绝，因此整条链一起跳过。
+	providerExecuted := providerExecutedCallIDs(messages)
 
 	// system 文本单独收集一份，只用于派生 prompt_cache_key
 	// （Responses 没有独立 system 字段，它也是 input 里的项）。
@@ -536,9 +681,20 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 				}
 				systemText.WriteString(t)
 			}
+			// 启用服务端联网时补一段能力说明：本地搜索工具已被摘掉，
+			// 不说明的话模型会以为没有联网能力（或改用 read/bash 抓网页）。
+			content := responsesMessageContent(m.Content)
+			if hint := ServerSearchInstruction(cfg.BuiltinTools); hint != "" {
+				text := strings.TrimSpace(m.Content.Text)
+				if text == "" {
+					content = hint
+				} else {
+					content = text + "\n\n" + hint
+				}
+			}
 			items = append(items, responsesInputItem{
 				Role:    "system",
-				Content: responsesMessageContent(m.Content),
+				Content: content,
 			})
 
 		case types.RoleAssistant:
@@ -551,6 +707,9 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 			}
 			// 历史工具调用：回放成 function_call 项，否则下一轮模型看不到自己调过什么。
 			for _, tc := range m.ToolCalls {
+				if isProviderExecutedCall(tc) {
+					continue
+				}
 				items = append(items, responsesInputItem{
 					Type:      "function_call",
 					CallID:    tc.ID,
@@ -560,6 +719,9 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 			}
 
 		case types.RoleTool:
+			if providerExecuted[m.ToolCallID] {
+				continue
+			}
 			// 工具结果是独立的顶层项，不是 user 消息里的 content 块。
 			items = append(items, responsesInputItem{
 				Type:   "function_call_output",
@@ -575,6 +737,10 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 		}
 	}
 
+	// 启用了服务端联网时摘掉本地搜索工具：两者并存会重复检索、双份计费，
+	// 界面上还会同时出现两套结果卡片。
+	toolDefs, _ = FilterLocalSearchTools(toolDefs, cfg.BuiltinTools)
+
 	tools := make([]responsesTool, 0, len(toolDefs))
 	toolNames = make([]string, 0, len(toolDefs))
 	for _, t := range toolDefs {
@@ -586,9 +752,20 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 		})
 		toolNames = append(toolNames, t.Name)
 	}
+	// 用户勾选的服务端内置工具：只有 type，没有 name/parameters。
+	// image_generation 由能力自动追加（见下），避免用户重复勾选时出现两份。
+	hasImageGeneration := false
+	for _, spec := range builtinToolSpecs(cfg.BuiltinTools) {
+		if spec.Type == "image_generation" {
+			hasImageGeneration = true
+		}
+		tools = append(tools, responsesTool{Type: spec.Type})
+		toolNames = append(toolNames, spec.Type)
+	}
+
 	// Responses 的出图是宿主工具而不是函数：模型声明了图片输出能力时补上，
 	// 让它在需要时直接调用；不支持该工具的模型不会拿到这个字段。
-	if cfg.SupportsImageOutput {
+	if cfg.SupportsImageOutput && !hasImageGeneration {
 		tools = append(tools, responsesTool{Type: "image_generation"})
 		toolNames = append(toolNames, "image_generation")
 	}
@@ -624,7 +801,7 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 		return nil, err
 	}
 	applyReasoningMap(body, cfg)
-	return json.Marshal(body)
+	return finalizeBody(body, cfg, config.ProtocolResponses)
 }
 
 // responsesMessageContent 把统一内容块翻译成 Responses 的内容数组。

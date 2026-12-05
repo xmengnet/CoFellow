@@ -330,6 +330,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		if reranker := knowledgeRerankerFromConfig(cfg); reranker != nil {
 			knowledgeSvc.SetReranker(reranker)
 		}
+		// 新建知识库的默认分块/检索参数来自配置；零值回落到包级默认。
+		knowledgeSvc.SetCreateDefaults(knowledgeCreateDefaults(cfg))
 	}
 
 	// 3. 构建模型客户端 (多 Provider 工厂)
@@ -2676,11 +2678,31 @@ func knowledgeRerankerFromConfig(cfg *config.AppConfig) knowledge.Reranker {
 	})
 }
 
-// SetKnowledgeEmbedding 按新配置热替换知识库嵌入模型（设置页保存后调用）。
-// 已建立的向量按 model_id 隔离：换模型后旧向量不参与检索，界面提示重建。
+// knowledgeCreateDefaults 把配置里的建库默认参数转成 knowledge.CreateDefaults。
+// 零值字段交给 Service.effectiveCreateDefaults 回落到包级默认常量。
+func knowledgeCreateDefaults(cfg *config.AppConfig) knowledge.CreateDefaults {
+	if cfg == nil {
+		return knowledge.CreateDefaults{}
+	}
+	k := cfg.Knowledge
+	return knowledge.CreateDefaults{
+		ChunkSize:    k.DefaultChunkSize,
+		ChunkOverlap: k.DefaultChunkOverlap,
+		TopK:         k.DefaultTopK,
+		Threshold:    k.DefaultThreshold,
+		Strategy:     k.ChunkStrategy,
+		Separator:    k.ChunkSeparator,
+	}
+}
+
+// SetKnowledgeEmbedding 按新配置热替换知识库的嵌入模型、重排器与建库默认参数
+// （设置页保存后调用）。已建立的向量按 model_id 隔离：换模型后旧向量不参与
+// 检索，界面提示重建。方法名沿用历史叫法，实际覆盖整段 knowledge 配置。
 func (r *Runtime) SetKnowledgeEmbedding(cfg *config.AppConfig) {
 	if r == nil || r.Knowledge == nil {
 		return
 	}
 	r.Knowledge.SetEmbedder(knowledgeEmbedderFromConfig(cfg))
+	r.Knowledge.SetReranker(knowledgeRerankerFromConfig(cfg))
+	r.Knowledge.SetCreateDefaults(knowledgeCreateDefaults(cfg))
 }

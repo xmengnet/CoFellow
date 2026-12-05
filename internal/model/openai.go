@@ -48,6 +48,12 @@ type Config struct {
 	// Chat Completions 据此在请求体里补 modalities；不支持的模型绝不发该字段，
 	// 否则部分中转会直接 400。
 	SupportsImageOutput bool `json:"supportsImageOutput,omitempty"`
+
+	// CustomHeaders / CustomBody / BuiltinTools 是用户对该模型的请求级覆盖，
+	// 来自 config.ModelConfig 的同名字段（语义见 merge.go）。
+	CustomHeaders []config.CustomHeader `json:"customHeaders,omitempty"`
+	CustomBody    []config.CustomBody   `json:"customBody,omitempty"`
+	BuiltinTools  []string              `json:"builtinTools,omitempty"`
 }
 
 // StreamHandler 流式回调处理器。
@@ -166,8 +172,10 @@ type openAIFunctionCallReq struct {
 }
 
 type openAIToolDef struct {
-	Type     string            `json:"type"`
-	Function openAIFunctionDef `json:"function"`
+	Type string `json:"type"`
+	// Function 用指针 + omitempty：服务端内置工具（deepseek_web_search 等）
+	// 只有 type，没有 function 包装，写一个空对象会被上游当成坏工具定义。
+	Function *openAIFunctionDef `json:"function,omitempty"`
 }
 
 type openAIFunctionDef struct {
@@ -233,7 +241,18 @@ type openAIStreamChunk struct {
 			// Images 是 OpenRouter 等兼容端点的图片增量块。
 			// 形状与最终 message.images 一致：image_url.url 是 data URL。
 			Images []openAIImagePart `json:"images"`
+			// ServerToolCalls 是 DeepSeek 等端点的服务端工具扩展字段：
+			// 完整的调用列表只在带 finish_reason 的最后一个 chunk 里出现。
+			ServerToolCalls []chatServerToolCall `json:"server_tool_calls"`
+			// Annotations 是正文引用角标（url_citation），同样只在最后一个 chunk 出现。
+			Annotations []responsesAnnotation `json:"annotations"`
 		} `json:"delta"`
+		// ServerToolEvent 是服务端工具的进度事件（call_started / call_completed）。
+		ServerToolEvent *struct {
+			Type string              `json:"type"`
+			Step int                 `json:"step"`
+			Call *chatServerToolCall `json:"call"`
+		} `json:"server_tool_event"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	// Usage 在最后一个 chunk 出现；开启 include_usage 时该 chunk 的 choices 为空。
@@ -283,6 +302,8 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		if c.cfg.APIKey != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
+		// 用户自定义头最后写：显式配置优先级高于内置默认。
+		ApplyCustomHeaders(httpReq, c.cfg.CustomHeaders)
 		return httpReq, nil
 	}
 
@@ -348,6 +369,54 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 	// 图片按 URL 去重：部分端点会在多个 chunk 里重复下发同一张图。
 	var finalImages []types.ContentBlock
 	imageSeen := make(map[string]bool)
+	// 正文引用角标：按 (url,start,end) 去重，与 Responses 侧同一口径。
+	var citations []types.Citation
+	citationSeen := make(map[string]bool)
+	collectCitations := func(annotations []responsesAnnotation) {
+		for _, ann := range annotations {
+			c, ok := ann.toCitation()
+			if !ok {
+				continue
+			}
+			key := fmt.Sprintf("%s|%d|%d", c.URL, c.Start, c.End)
+			if citationSeen[key] {
+				continue
+			}
+			citationSeen[key] = true
+			citations = append(citations, c)
+		}
+	}
+
+	// 服务端内置工具调用：字段分散在多个事件里，必须按 id 合并后再转换。
+	//
+	// 实测（2026-12-05）：call_started 带 action 但没有 sources，
+	// call_completed 带 sources/page 但**不带 action 与 kind**。
+	// 早到早转换会让第一次搜索丢失 queries（卡片显示空查询），
+	// 也会让 open_page 被误判成搜索而不是抓取。
+	serverRaw := make(map[string]*chatServerToolCall)
+	var serverOrder []string
+	collectServerCalls := func(calls []chatServerToolCall) {
+		for _, raw := range calls {
+			if raw.ID == "" {
+				continue
+			}
+			existing, ok := serverRaw[raw.ID]
+			if !ok {
+				merged := raw
+				serverRaw[raw.ID] = &merged
+				serverOrder = append(serverOrder, raw.ID)
+				continue
+			}
+			mergeChatServerToolCall(existing, raw)
+		}
+	}
+	finalServerCalls := func() []types.ModelToolCall {
+		out := make([]types.ModelToolCall, 0, len(serverOrder))
+		for _, id := range serverOrder {
+			out = append(out, chatServerToolCallToModel(*serverRaw[id]))
+		}
+		return out
+	}
 	collectImages := func(parts []openAIImagePart) {
 		for _, part := range parts {
 			url := strings.TrimSpace(part.ImageURL.URL)
@@ -384,8 +453,9 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				partialResp = &loop.ModelStepResponse{
 					Reasoning:    finalReasoning.String(),
 					Text:         finalText.String(),
-					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					ToolCalls:    append(assembleOpenAIToolCalls(toolMap), finalServerCalls()...),
 					Images:       finalImages,
+					Citations:    citations,
 					FinishReason: finishReason,
 				}
 				if !usage.IsZero() {
@@ -421,8 +491,9 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				partialResp = &loop.ModelStepResponse{
 					Reasoning:    finalReasoning.String(),
 					Text:         finalText.String(),
-					ToolCalls:    assembleOpenAIToolCalls(toolMap),
+					ToolCalls:    append(assembleOpenAIToolCalls(toolMap), finalServerCalls()...),
 					Images:       finalImages,
+					Citations:    citations,
 					FinishReason: finishReason,
 				}
 				if !usage.IsZero() {
@@ -484,6 +555,22 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 			collectImages(delta.Images)
 		}
 
+		// 2.1.5 正文引用角标（服务端联网）。
+		if len(delta.Annotations) > 0 {
+			collectCitations(delta.Annotations)
+		}
+
+		// 2.2 服务端内置工具的进度与最终列表。
+		if ev := chunk.Choices[0].ServerToolEvent; ev != nil && ev.Call != nil {
+			// call_started 与 call_completed 各带一半字段，两者都要合并。
+			if ev.Type == "call_started" || ev.Type == "call_completed" {
+				collectServerCalls([]chatServerToolCall{*ev.Call})
+			}
+		}
+		if len(delta.ServerToolCalls) > 0 {
+			collectServerCalls(delta.ServerToolCalls)
+		}
+
 		// 3. 处理流式工具切片聚合
 		for _, tc := range delta.ToolCalls {
 			acc, exists := toolMap[tc.Index]
@@ -503,13 +590,14 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		}
 	}
 
-	finalToolCalls := assembleOpenAIToolCalls(toolMap)
+	finalToolCalls := append(assembleOpenAIToolCalls(toolMap), finalServerCalls()...)
 
 	respPayload := &loop.ModelStepResponse{
 		Reasoning:    finalReasoning.String(),
 		Text:         finalText.String(),
 		ToolCalls:    finalToolCalls,
 		Images:       finalImages,
+		Citations:    citations,
 		FinishReason: finishReason,
 	}
 	if !usage.IsZero() {
@@ -546,6 +634,9 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	// 放在协议转换之前，所有调用方（主轮、摘要、记忆提炼）共享同一套规则。
 	messages = projectHistoryMessages(messages, cfg)
+	// 服务端内置工具由上游执行，客户端没有对应 function 定义：
+	// 把调用或结果回放成 tool_calls / tool 消息会被上游拒绝。
+	providerExecuted := providerExecutedCallIDs(messages)
 	var openAIMsgs []openAIMessage
 	for _, m := range messages {
 		oMsg := openAIMessage{
@@ -553,14 +644,31 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		}
 
 		if m.Role == types.RoleTool {
+			if providerExecuted[m.ToolCallID] {
+				continue
+			}
 			oMsg.ToolCallID = m.ToolCallID
 			oMsg.Content = m.Content.Text
 		} else {
 			oMsg.Content = openAIMessageContent(m.Content)
 		}
+		// 启用服务端联网时补一段能力说明（与 Responses 同一份文案）。
+		if m.Role == types.RoleSystem {
+			if hint := ServerSearchInstruction(cfg.BuiltinTools); hint != "" {
+				text := strings.TrimSpace(m.Content.Text)
+				if text == "" {
+					oMsg.Content = hint
+				} else {
+					oMsg.Content = text + "\n\n" + hint
+				}
+			}
+		}
 
 		if len(m.ToolCalls) > 0 {
 			for _, tc := range m.ToolCalls {
+				if isProviderExecutedCall(tc) {
+					continue
+				}
 				oMsg.ToolCalls = append(oMsg.ToolCalls, openAIToolCallReq{
 					ID:   tc.ID,
 					Type: "function",
@@ -577,16 +685,23 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		openAIMsgs = append(openAIMsgs, oMsg)
 	}
 
+	// 启用了服务端联网时摘掉本地搜索工具：两者并存会重复检索、双份计费。
+	toolDefs, _ = FilterLocalSearchTools(toolDefs, c.cfg.BuiltinTools)
+
 	var openAITools []openAIToolDef
 	for _, t := range toolDefs {
 		openAITools = append(openAITools, openAIToolDef{
 			Type: "function",
-			Function: openAIFunctionDef{
+			Function: &openAIFunctionDef{
 				Name:        t.Name,
 				Description: t.Description,
 				Parameters:  toolParameters(t),
 			},
 		})
+	}
+	// 用户勾选的服务端内置工具：只有 type。
+	for _, spec := range builtinToolSpecs(c.cfg.BuiltinTools) {
+		openAITools = append(openAITools, openAIToolDef{Type: spec.Type})
 	}
 
 	req := openAIChatRequest{
@@ -625,7 +740,7 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 		return nil, err
 	}
 	applyReasoningMap(body, cfg)
-	return json.Marshal(body)
+	return finalizeBody(body, cfg, config.ProtocolOpenAI)
 }
 
 // openAIMessageContent 把统一内容块翻译成 OpenAI 的 content 字段。

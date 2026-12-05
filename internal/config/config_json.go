@@ -90,6 +90,10 @@ type modelJSON struct {
 	// Kind 区分对话/嵌入模型；空值按对话处理，旧配置无需迁移。
 	Kind    string `json:"kind,omitempty"`
 	Enabled bool   `json:"enabled"`
+	// 以下三项是纯用户数据，不参与任何自动补全（见 ModelSpec 注释）。
+	CustomHeaders []CustomHeader `json:"customHeaders,omitempty"`
+	CustomBody    []CustomBody   `json:"customBody,omitempty"`
+	BuiltinTools  []string       `json:"builtinTools,omitempty"`
 }
 
 // providerJSONIn 读盘用：Enabled 缺失按 true 处理，只有显式 false 才关闭。
@@ -105,19 +109,22 @@ type providerJSONIn struct {
 }
 
 type modelJSONIn struct {
-	Name                string   `json:"name"`
-	ContextWindow       int      `json:"contextWindow"`
-	MaxOutputTokens     int      `json:"maxOutputTokens"`
-	SupportsVision      bool     `json:"supportsVision"`
-	SupportsImageOutput bool     `json:"supportsImageOutput"`
-	ImageGeneration     bool     `json:"imageGeneration"`
-	SupportsTools       bool     `json:"supportsTools"`
-	ReasoningLevels     []string `json:"reasoningLevels"`
-	ReasoningMode       string   `json:"reasoningMode"`
-	ReasoningSource     string   `json:"reasoningSource"`
-	ReasoningMap        string   `json:"reasoningMap"`
-	Kind                string   `json:"kind"`
-	Enabled             *bool    `json:"enabled"`
+	Name                string         `json:"name"`
+	ContextWindow       int            `json:"contextWindow"`
+	MaxOutputTokens     int            `json:"maxOutputTokens"`
+	SupportsVision      bool           `json:"supportsVision"`
+	SupportsImageOutput bool           `json:"supportsImageOutput"`
+	ImageGeneration     bool           `json:"imageGeneration"`
+	SupportsTools       bool           `json:"supportsTools"`
+	ReasoningLevels     []string       `json:"reasoningLevels"`
+	ReasoningMode       string         `json:"reasoningMode"`
+	ReasoningSource     string         `json:"reasoningSource"`
+	ReasoningMap        string         `json:"reasoningMap"`
+	Kind                string         `json:"kind"`
+	Enabled             *bool          `json:"enabled"`
+	CustomHeaders       []CustomHeader `json:"customHeaders"`
+	CustomBody          []CustomBody   `json:"customBody"`
+	BuiltinTools        []string       `json:"builtinTools"`
 }
 
 // MarshalJSON 以标准 schema 写盘：provider / models 都是按 id 命名的对象。
@@ -213,6 +220,10 @@ type legacyModelJSON struct {
 	ReasoningMode   string `json:"reasoningMode"`
 	ReasoningSource string `json:"reasoningSource"`
 	Disabled        bool   `json:"disabled"`
+	// 用户级请求覆盖；旧配置没有这些字段，读入即零值。
+	CustomHeaders []CustomHeader `json:"customHeaders"`
+	CustomBody    []CustomBody   `json:"customBody"`
+	BuiltinTools  []string       `json:"builtinTools"`
 }
 
 // unmarshalLegacyProviders 把旧 providers 数组迁移成按 id 命名的 provider 列表。
@@ -264,6 +275,9 @@ func unmarshalLegacyProviders(raw []byte) ([]ProviderConfig, error) {
 					ReasoningMode:       lm.ReasoningMode,
 					ReasoningSource:     lm.ReasoningSource,
 					Disabled:            lm.Disabled,
+					CustomHeaders:       ValidCustomHeaders(lm.CustomHeaders),
+					CustomBody:          ValidCustomBody(lm.CustomBody),
+					BuiltinTools:        lm.BuiltinTools,
 				})
 			}
 		}
@@ -358,6 +372,9 @@ func marshalModelMap(models []ModelSpec) (json.RawMessage, error) {
 			ReasoningMap:        m.ReasoningMap,
 			Kind:                m.Kind,
 			Enabled:             !m.Disabled,
+			CustomHeaders:       m.CustomHeaders,
+			CustomBody:          m.CustomBody,
+			BuiltinTools:        m.BuiltinTools,
 		})
 		if err != nil {
 			return nil, err
@@ -475,6 +492,9 @@ func unmarshalModelMap(raw []byte) ([]ModelSpec, error) {
 			ReasoningMap:        in.ReasoningMap,
 			Kind:                NormalizeModelKind(in.Kind),
 			Disabled:            in.Enabled != nil && !*in.Enabled,
+			CustomHeaders:       ValidCustomHeaders(in.CustomHeaders),
+			CustomBody:          ValidCustomBody(in.CustomBody),
+			BuiltinTools:        in.BuiltinTools,
 		})
 	}
 	if _, err := dec.Token(); err != nil { // 收尾的 '}'

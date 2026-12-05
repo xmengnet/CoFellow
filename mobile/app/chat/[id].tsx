@@ -3177,6 +3177,7 @@ function CollapsibleUserText({
   const processParts = answerIndex >= 0 ? parts.filter((_, index) => index !== answerIndex) : parts;
   const answerPart = answerIndex >= 0 ? parts[answerIndex] : null;
   const answer = answerPart && answerPart.kind === 'text' ? answerPart.text : '';
+  const answerCitations = answerPart && answerPart.kind === 'text' ? answerPart.citations : undefined;
 
   const hasProcess = processParts.length > 0;
   // 三级结构：连续思考/工具合并成「已执行 N 命令」组，正文与子智能体是边界。
@@ -3228,7 +3229,12 @@ function CollapsibleUserText({
                 durationMs={item.entry.part.durationMs}
               />
             ) : item.entry.part.kind === 'text' ? (
-              <Markdown key={item.key} text={item.entry.part.text} theme={theme} />
+              <Markdown
+                key={item.key}
+                text={item.entry.part.text}
+                citations={item.entry.part.citations}
+                theme={theme}
+              />
             ) : (
               <ToolSummaryRow
                 key={item.key}
@@ -3246,7 +3252,7 @@ function CollapsibleUserText({
       {row.images?.length ? (
         <MessageImages images={row.images} theme={theme} onPreview={onPreviewImage} />
       ) : null}
-      {answer ? <Markdown text={answer} theme={theme} /> : null}
+      {answer ? <Markdown text={answer} citations={answerCitations} theme={theme} /> : null}
 
       {/* 合并行在流式期间不挂操作按钮：这一轮还没结束，按钮出现在中间会
           让人以为轮次已经收尾。轮末快照追平后 streaming 消失，按钮自然出现。 */}

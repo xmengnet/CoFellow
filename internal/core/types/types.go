@@ -187,7 +187,13 @@ type ModelToolCall struct {
 	Name             string          `json:"name"`
 	Input            json.RawMessage `json:"input"`                      // 保持原始 JSON 负载
 	ProviderExecuted *bool           `json:"providerExecuted,omitempty"` // Provider 端原生执行标记
-	BlockIndex       *int            `json:"blockIndex,omitempty"`       // 与 text/reasoning 的全局顺序
+	// ProviderOutput 是 Provider 端已执行调用的结果文本。
+	//
+	// 服务端工具（联网搜索、开页、出图）的结果在模型响应里就已经带回，
+	// 客户端不执行任何操作；但会话转录与卡片渲染仍需要一段可展示的输出，
+	// 因此由模型客户端按本地工具同样的文本契约生成，随调用一起交出去。
+	ProviderOutput string `json:"providerOutput,omitempty"`
+	BlockIndex     *int   `json:"blockIndex,omitempty"` // 与 text/reasoning 的全局顺序
 }
 
 // ToolState 工具执行状态
@@ -299,6 +305,26 @@ type ModelMessage struct {
 	// 把它画成右对齐用户气泡（见 docs/kernel/cross-session-message-origin-spec.md）。
 	// 它也不参与权限判定——来源不能放宽也不能收紧权限档位。
 	Origin *MessageOrigin `json:"origin,omitempty"`
+	// Citations 是这条 assistant 消息正文里的引用角标（服务端联网工具返回的
+	// annotations）。Start/End 是**码点**下标，相对于这条消息的 Content.Text。
+	//
+	// 只随消息落盘供 UI 渲染，不参与模型请求：把角标塞回正文会改变模型看到
+	// 的文本，也会破坏 prompt cache 前缀。
+	Citations []Citation `json:"citations,omitempty"`
+}
+
+// Citation 一条正文引用。
+//
+// 为什么带区间而不是只存 URL：模型会用同一份资料支撑多句话，只有区间才能
+// 把角标插到它真正引用的那句后面。区间重叠或重复很常见（实测同一 URL 同一
+// 区间会出现两次），去重是渲染层的事。
+type Citation struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+	// Start / End 是 Unicode 码点下标（不是字节、不是 UTF-16 单元）。
+	// 三种下标单位各不相同，跨语言实现必须显式转换，否则中文正文会错位。
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 // MessageOrigin 是「这条 user 消息不是我敲的」的结构化来源。

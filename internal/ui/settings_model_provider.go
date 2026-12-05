@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -1336,6 +1337,9 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 			app.settingsModelReasoningEditor(c, tk, d)
 		}
 
+		settingsDivider(c, tk)
+		app.settingsModelRequestOverrides(c, tk, d)
+
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {
 				app.CloseModelDialog()
@@ -1376,4 +1380,185 @@ func (app *ChatApp) modelDetailWidth(c *ui.Context) float32 {
 // 仍需要足够宽度才不会被截成省略号。
 func (app *ChatApp) settingsModelBadgesVisible(c *ui.Context) bool {
 	return app.modelDetailWidth(c) >= 340
+}
+
+// settingsModelRequestOverrides 渲染「请求覆盖」三段：内置工具、自定义 Headers、自定义 Body。
+//
+// 放在模型弹窗里而不是独立页：这三项都是「某个模型怎么发请求」的一部分，
+// 与上下文/能力同屏才能对照着改；而独立页会让用户在两个界面之间来回跳。
+func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Tokens, d *SettingsModelDraft) {
+	provider := app.SettingsDraft.ProviderByID(d.Provider)
+	protocol := ""
+	if provider != nil {
+		protocol = provider.Protocol
+	}
+
+	// 段 4：内置工具。候选按「供应商 + 模型 + 协议」现算，
+	// 没有候选时整段不渲染——不给用户看点了必然 400 的选项。
+	model := config.ModelSpec{
+		ID:                  strings.TrimSpace(d.ID),
+		Name:                strings.TrimSpace(d.Name),
+		SupportsImageOutput: d.ImageOutput,
+	}
+	if suggested := config.SuggestBuiltinTools(d.Provider, model, protocol); len(suggested) > 0 {
+		settingsFieldLabel(c, "服务端内置工具", "由上游执行，客户端不执行；启用后本模型不再提供本地 WebSearch")
+		ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, tk.BorderSecondary).
+			Padding(4, 12).Children(func() {
+			for i, spec := range suggested {
+				if i > 0 {
+					settingsDivider(c, tk)
+				}
+				ui.Row(c).FillWidth().Padding(6, 0).AlignItems(ui.Center).Children(func() {
+					checked := containsStringFold(d.BuiltinTools, spec.Type)
+					app.settingsCheckbox(c, spec.Label, &checked)
+					if checked != containsStringFold(d.BuiltinTools, spec.Type) {
+						d.BuiltinTools = toggleString(d.BuiltinTools, spec.Type, checked)
+					}
+				})
+				display.Text(c, spec.Hint, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+				})
+			}
+			// 已存但不在候选里的条目：只提示，不静默丢弃。
+			// 规则升级或模型改名后它们本来就不再生效（见 EffectiveBuiltinTools），
+			// 但用户有权知道自己勾过什么。
+			if stale := staleBuiltinTools(d.BuiltinTools, suggested); len(stale) > 0 {
+				display.Text(c, "已失效（当前模型/协议不支持）："+strings.Join(stale, "、"), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+				})
+			}
+		})
+		settingsDivider(c, tk)
+	}
+
+	// 段 5：自定义 Headers。
+	settingsFieldLabel(c, "自定义 Headers", "同名头覆盖内置默认值（大小写不敏感）")
+	for i := range d.CustomHeaders {
+		row := &d.CustomHeaders[i]
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				settingsFormField(c, "名称", "如 X-Tenant", func() {
+					field.Input(c, &row.Name, field.InputProps{
+						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "X-Tenant",
+					}).FillWidth()
+				})
+			})
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				settingsFormField(c, "值", "", func() {
+					field.Input(c, &row.Value, field.InputProps{
+						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "acme",
+					}).FillWidth()
+				})
+			})
+			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+				Size: theme.Small, Title: "删除该请求头",
+			}).Clicked() {
+				d.CustomHeaders = append(d.CustomHeaders[:i], d.CustomHeaders[i+1:]...)
+			}
+		})
+	}
+	if action.Button(c, "+ 添加请求头", action.ButtonProps{Size: theme.Small}).Clicked() {
+		d.CustomHeaders = append(d.CustomHeaders, config.CustomHeader{})
+	}
+
+	settingsDivider(c, tk)
+
+	// 段 6：自定义 Body。
+	settingsFieldLabel(c, "自定义 Body", "顶层替换；两边都是对象时递归合并；tools 追加去重")
+	for i := range d.CustomBody {
+		item := &d.CustomBody[i]
+		if i >= len(d.BodyDraft) {
+			d.BodyDraft = append(d.BodyDraft, string(item.Value))
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				settingsFormField(c, "Body Key", "", func() {
+					field.Input(c, &item.Key, field.InputProps{
+						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "reasoning",
+					}).FillWidth()
+				})
+				settingsFormField(c, "Body 值（JSON）", "", func() {
+					// 文本先落到 BodyDraft，校验通过才写回 RawMessage：
+					// 边输边解析会让用户删到一半的 JSON 立刻变成「非法」。
+					if field.Input(c, &d.BodyDraft[i], field.InputProps{
+						Variant: field.InputOutlined, Size: formFieldSize,
+						Placeholder: `{"effort":"max"}`,
+					}).FillWidth().Changed() {
+						if json.Valid([]byte(strings.TrimSpace(d.BodyDraft[i]))) {
+							item.Value = json.RawMessage(strings.TrimSpace(d.BodyDraft[i]))
+						}
+					}
+				})
+			})
+			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
+				Size: theme.Small, Title: "删除该 Body 字段",
+			}).Clicked() {
+				d.CustomBody = append(d.CustomBody[:i], d.CustomBody[i+1:]...)
+				d.BodyDraft = append(d.BodyDraft[:i], d.BodyDraft[i+1:]...)
+			}
+		})
+		if i < len(d.BodyDraft) && strings.TrimSpace(d.BodyDraft[i]) != "" &&
+			!json.Valid([]byte(strings.TrimSpace(d.BodyDraft[i]))) {
+			display.Text(c, "JSON 不合法，保存时该条会被丢弃", display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			})
+		}
+	}
+	if action.Button(c, "+ 添加 Body 字段", action.ButtonProps{Size: theme.Small}).Clicked() {
+		d.CustomBody = append(d.CustomBody, config.CustomBody{})
+		d.BodyDraft = append(d.BodyDraft, "")
+	}
+
+	// 保护键提示：说清楚哪些字段改了也不会生效，省得用户以为功能坏了。
+	if keys := config.ProtectedCustomBodyKeys(protocol); len(keys) > 0 {
+		display.Text(c, "以下字段不允许覆盖："+strings.Join(keys, " / "), display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+		})
+	}
+}
+
+// containsString 判断字符串切片是否含目标值（大小写不敏感）。
+func containsStringFold(list []string, want string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// toggleString 按勾选状态增删条目。
+func toggleString(list []string, item string, checked bool) []string {
+	if checked {
+		if containsStringFold(list, item) {
+			return list
+		}
+		return append(list, item)
+	}
+	out := make([]string, 0, len(list))
+	for _, existing := range list {
+		if strings.EqualFold(existing, item) {
+			continue
+		}
+		out = append(out, existing)
+	}
+	return out
+}
+
+// staleBuiltinTools 返回已勾选但不在当前候选里的条目。
+func staleBuiltinTools(selected []string, suggested []config.BuiltinToolSpec) []string {
+	var out []string
+	for _, toolType := range selected {
+		kept := false
+		for _, spec := range suggested {
+			if spec.Type == toolType {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			out = append(out, config.BuiltinToolLabel(toolType))
+		}
+	}
+	return out
 }

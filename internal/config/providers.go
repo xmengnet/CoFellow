@@ -55,6 +55,19 @@ type ModelSpec struct {
 	Kind string `json:"kind,omitempty"`
 	// Disabled 关闭的模型不出现在聊天页模型菜单，也不参与选择解析。
 	Disabled bool `json:"disabled,omitempty"`
+
+	// CustomHeaders 是用户为该模型追加的请求头，覆盖内置同名头。
+	//
+	// 纯用户数据：任何自动补全（远端同步、目录、规则）都不得写入它。
+	CustomHeaders []CustomHeader `json:"customHeaders,omitempty"`
+	// CustomBody 是用户为该模型追加的请求体字段，语义见 model 包的
+	// ApplyCustomBody：顶层替换 + 两边都是 object 时递归合并，tools 追加去重。
+	CustomBody []CustomBody `json:"customBody,omitempty"`
+	// BuiltinTools 是用户勾选的服务端内置工具 type 值（如 deepseek_web_search）。
+	//
+	// 空值表示不启用任何服务端工具。候选由 SuggestBuiltinTools 按模型与协议
+	// 现算、不落盘；磁盘只存用户的选择，因此上游同步永远不会覆盖它。
+	BuiltinTools []string `json:"builtinTools,omitempty"`
 }
 
 // 模型用途取值。
@@ -569,6 +582,9 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		ReasoningMap:        model.ReasoningMap,
 		// 全局高级覆盖；空值由 model 包按模型能力自动判定。
 		ReasoningReplay: c.Model.ReasoningReplay,
+		CustomHeaders:   model.CustomHeaders,
+		CustomBody:      model.CustomBody,
+		BuiltinTools:    EffectiveBuiltinTools(p.ID, model, p.Protocol),
 	}
 	if cfg.Temperature <= 0 {
 		cfg.Temperature = 0.2

@@ -31,7 +31,10 @@ const (
 	// （原版「行为与工具」分区）。这些设置以前散落在「常规」页。
 	SettingsSectionAgentBehavior SettingsSectionID = "agentBehavior"
 	SettingsSectionMemory        SettingsSectionID = "memory"
-	SettingsSectionSubagents     SettingsSectionID = "subagents"
+	// SettingsSectionKnowledge 知识库的全局配置：嵌入/重排模型、默认分块与检索参数、
+	// 存储与索引概览。与「记忆」并列放在 Agent 组：两者都是供 Agent 使用的资料面。
+	SettingsSectionKnowledge SettingsSectionID = "knowledge"
+	SettingsSectionSubagents SettingsSectionID = "subagents"
 	SettingsSectionPlugin        SettingsSectionID = "plugin"
 	SettingsSectionMCP           SettingsSectionID = "mcp"
 	SettingsSectionSkill         SettingsSectionID = "skill"
@@ -76,6 +79,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 			{ID: SettingsSectionPersonalization, Label: "个性化", Icon: lucide.User},
 			{ID: SettingsSectionAgentBehavior, Label: "行为与工具", Icon: lucide.SlidersVertical},
 			{ID: SettingsSectionMemory, Label: "记忆", Icon: lucide.Brain},
+			{ID: SettingsSectionKnowledge, Label: "知识库", Icon: lucide.Library},
 			{ID: SettingsSectionSubagents, Label: "子智能体", Icon: lucide.Users},
 			{ID: SettingsSectionPlugin, Label: "插件", Icon: lucide.Plug},
 			{ID: SettingsSectionMCP, Label: "MCP 服务器", Icon: lucide.Server},
@@ -168,6 +172,14 @@ type SettingsModelDraft struct {
 	// 渲染时会被投影进镜像，不会被陈旧镜像覆盖。
 	ContextValue float64
 	OutputValue  float64
+	// CustomHeaders / CustomBody / BuiltinTools 是用户级请求覆盖。
+	// BodyDraft 与 CustomBody 一一对应，保存 JSON 文本（RawMessage 不能直接
+	// 绑定到文本框），提交时逐条校验后再写回 CustomBody。
+	CustomHeaders []config.CustomHeader
+	CustomBody    []config.CustomBody
+	BodyDraft     []string
+	BuiltinTools  []string
+
 	// NumbersEdited 表示用户通过弹窗里的输入框改过 Context/Output。
 	// 由渲染层的 InputNumber.Changed() 置位，保存时据此决定是否用镜像覆盖 int。
 	// 这样 int 字段始终是持久化事实：程序化写入（导入、测试）不会被陈旧镜像冲掉。
@@ -419,6 +431,11 @@ type SettingsDraft struct {
 	// 不写配置；开关本身由 ChatApp.MemoryEnabled 独占。
 	MemoryManager MemoryManagerState
 
+	// 知识库设置页：Knowledge 是嵌入/重排/默认参数的编辑副本（保存时写回配置）；
+	// KnowledgeUI 是下拉展开、探查结果、保存反馈等瞬时态。
+	Knowledge   config.KnowledgeConfig
+	KnowledgeUI KnowledgeSettingsUIState
+
 	// 使用统计页的扫描快照：Loaded=false 时渲染前重扫一次，
 	// 轮次结束或点刷新会把它置为 false。
 	UsageStats usageStatsState
@@ -651,6 +668,8 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		WebFetch:              webFetch,
 		WebSearchUI:           webSearchUI,
 		HooksConfig:           *hooksCfg,
+		Knowledge:             cfg.Knowledge,
+		KnowledgeUI:           newKnowledgeSettingsUIState(cfg),
 	}
 }
 

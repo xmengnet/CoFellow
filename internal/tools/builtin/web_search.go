@@ -474,32 +474,17 @@ func matchesDomainFilter(rawURL string, allowedDomains, blockedDomains []string)
 
 // formatSearchResults 格式化搜索结果，对齐原版 ZCode 契约
 func formatSearchResults(query string, items []WebSearchResultItem, sourceName string) string {
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Web search results for query: %q", query))
-	if sourceName != "" {
-		sb.WriteString(fmt.Sprintf(" (via %s)", sourceName))
+	// 文本契约定义在 tools 根包：服务端内置搜索要用同一种格式，
+	// UI 的搜索卡片才能用同一套解析器渲染两边的结果。
+	converted := make([]tools.WebSearchResult, 0, len(items))
+	for _, item := range items {
+		converted = append(converted, tools.WebSearchResult{
+			Title:    item.Title,
+			URL:      item.URL,
+			Snippet:  item.Snippet,
+			SiteName: item.SiteName,
+			Date:     item.Date,
+		})
 	}
-	sb.WriteString("\n\n")
-
-	if len(items) == 0 {
-		sb.WriteString("No relevant web search results found for the given query and domain filters.\n\n")
-	} else {
-		sb.WriteString("Links:\n")
-		for _, item := range items {
-			displayTitle := item.Title
-			if displayTitle == "" {
-				displayTitle = item.URL
-			}
-			snippet := strings.TrimSpace(item.Snippet)
-			if snippet != "" {
-				sb.WriteString(fmt.Sprintf("- [%s](%s) - %s\n", displayTitle, item.URL, snippet))
-			} else {
-				sb.WriteString(fmt.Sprintf("- [%s](%s)\n", displayTitle, item.URL))
-			}
-		}
-		sb.WriteString("\n")
-	}
-
-	sb.WriteString("REMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.\n")
-	return strings.TrimSpace(sb.String())
+	return tools.FormatWebSearchResults(query, converted, sourceName)
 }

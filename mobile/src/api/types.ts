@@ -204,6 +204,21 @@ export interface Message {
   synthetic?: boolean;
   /** 跨会话来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。 */
   origin?: MessageOrigin;
+  /** 正文引用角标（服务端联网工具返回的 annotations）；区间是码点下标。 */
+  citations?: Citation[];
+}
+
+/**
+ * Citation 一条正文引用。
+ *
+ * start/end 是 **Unicode 码点**下标（Go 侧 rune 下标），不是 JS 的 UTF-16
+ * 单元下标。中文正文里两者不同，必须用 Array.from 转码点后再切。
+ */
+export interface Citation {
+  url: string;
+  title?: string;
+  start: number;
+  end: number;
 }
 
 /**

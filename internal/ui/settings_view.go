@@ -162,6 +162,8 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderSettingsGeneral(c, tk)
 		case SettingsSectionMemory:
 			app.renderSettingsMemory(c, tk)
+		case SettingsSectionKnowledge:
+			app.renderSettingsKnowledge(c, tk)
 		case SettingsSectionSkill:
 			app.renderSettingsSkills(c, tk)
 		case SettingsSectionPlugin:

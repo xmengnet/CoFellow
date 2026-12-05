@@ -6,8 +6,10 @@ import (
 	mmd "github.com/egoist/mygo/ui/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"zcode-go/internal/chat/model"
 	"zcode-go/internal/chat/view"
 	"zcode-go/internal/config"
+	"zcode-go/internal/core/types"
 )
 
 // 本文件是 internal/chat/view 在外壳里的适配层。
@@ -90,6 +92,17 @@ func (app *ChatApp) highlightCode(tk *theme.Tokens, lang, src string) []ui.Span 
 // 入口先做单美元公式消毒（view.NormalizeSingleDollarMath）：
 // 开了 ExtDollarMath 后 `$PATH` 这类正文会被误判为公式。
 func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
+	view.Markdown(c, src, done, app.viewOptions())
+}
+
+// renderMarkdownWithCitations 渲染带引用角标的正文。
+//
+// 角标在这里插而不是在写入正文时插：正文是模型输出的事实，要原样回放给
+// 模型、参与 prompt cache 前缀；只有这一帧的显示需要 [n](url)。
+func (app *ChatApp) renderMarkdownWithCitations(c *ui.Context, src string, citations []types.Citation, done bool) {
+	if len(citations) > 0 {
+		src = model.ApplyCitations(src, citations)
+	}
 	view.Markdown(c, src, done, app.viewOptions())
 }
 

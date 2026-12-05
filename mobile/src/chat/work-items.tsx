@@ -10,7 +10,7 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   Brain,
   ChevronDown,
@@ -25,6 +25,7 @@ import {
 import { ArtifactStrip } from './artifact-strip';
 import { bashInfo, bashLines, isBashTool } from './bash';
 import { diffStats, isUnifiedDiffText } from './diff';
+import { hasSearchCard, hostOf, parseSearchOutput } from './search-card';
 import { DiffView } from './diff-view';
 import type { ToolView } from './history';
 import {
@@ -287,6 +288,20 @@ function ToolDetail({
     );
   }
 
+  // 搜索/抓取类工具走链接卡片：手机上看来源要点得开，原始文本只能读。
+  // 解析失败（第三方 MCP 的格式）时回落到下面的通用参数/输出视图。
+  if (isSearchTool(tool.name)) {
+    const parsed = parseSearchOutput(tool.output);
+    if (hasSearchCard(parsed)) {
+      return (
+        <View style={styles.detail}>
+          <SearchResultCard parsed={parsed} theme={theme} />
+          {tool.artifacts?.length ? artifacts : null}
+        </View>
+      );
+    }
+  }
+
   const filePath = toolFilePath(tool.input);
   const diffOutput = isUnifiedDiffText(tool.output, tool.name) || isFileTool(tool.name);
   const stats = diffOutput ? diffStats(tool.output) : null;
@@ -344,6 +359,80 @@ function ToolDetail({
         <Text style={[styles.monoText, { color: theme.textTertiary }]}>没有输出</Text>
       ) : null}
       {tool.artifacts?.length ? artifacts : null}
+    </View>
+  );
+}
+
+/** isSearchTool 判断工具是否属于搜索/抓取（与 work-groups 的分类口径一致）。 */
+function isSearchTool(name: string): boolean {
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return key === 'websearch' || key === 'webfetch' || key === 'fetch';
+}
+
+/**
+ * SearchResultCard 渲染搜索结果：标题可点、副标题是域名、摘要最多两行。
+ *
+ * 不画「第 N 条」编号：桌面卡片也没有编号，编号只在正文角标里出现，
+ * 两边一致用户才不会对不上。
+ */
+function SearchResultCard({
+  parsed,
+  theme,
+}: {
+  parsed: ReturnType<typeof parseSearchOutput>;
+  theme: Theme;
+}) {
+  const open = (url: string) => {
+    if (!url) return;
+    void Linking.openURL(url).catch(() => {});
+  };
+
+  return (
+    <View style={{ gap: 8 }}>
+      {parsed.query ? (
+        <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: 12 }}>
+          {parsed.query}
+          {parsed.source ? ` · ${parsed.source}` : ''}
+        </Text>
+      ) : null}
+
+      {parsed.pageURL ? (
+        <Pressable
+          onPress={() => open(parsed.pageURL)}
+          style={[styles.searchRow, { borderColor: theme.border }]}
+        >
+          <Text numberOfLines={2} style={{ color: theme.link, fontSize: 13 }}>
+            {parsed.pageTitle || parsed.pageURL}
+          </Text>
+          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11 }}>
+            {hostOf(parsed.pageURL)}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {parsed.items.map((item) => (
+        <Pressable
+          key={item.url}
+          onPress={() => open(item.url)}
+          style={[styles.searchRow, { borderColor: theme.border }]}
+        >
+          <Text numberOfLines={2} style={{ color: theme.link, fontSize: 13 }}>
+            {item.title || item.url}
+          </Text>
+          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11 }}>
+            {hostOf(item.url)}
+          </Text>
+          {item.snippet ? (
+            <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: 12 }}>
+              {item.snippet}
+            </Text>
+          ) : null}
+        </Pressable>
+      ))}
+
+      {parsed.notice ? (
+        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>{parsed.notice}</Text>
+      ) : null}
     </View>
   );
 }
@@ -437,6 +526,13 @@ function toolFilePath(input: string): string {
 }
 
 const styles = StyleSheet.create({
+  searchRow: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 2,
+  },
   group: { gap: 2 },
   groupHead: {
     flexDirection: 'row',

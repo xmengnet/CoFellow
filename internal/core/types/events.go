@@ -40,6 +40,9 @@ const (
 	EventContextCompacted EventKind = "context.compacted"
 	// EventMemoryRecalled 本轮召回了项目记忆：payload 为 MemoryRecalledPayload。
 	EventMemoryRecalled EventKind = "memory.recalled"
+	// EventCitations 一步模型调用返回了正文引用角标：payload 为 CitationsPayload。
+	// 与正文增量分开：角标在整步结束后才完整，且需要按区间插入到已有正文里。
+	EventCitations EventKind = "citations"
 	// EventModelStep 一次模型调用结束：payload 为 StepUsage。
 	// 供调用轨迹在整轮结算前展示逐次 IN/OUT、模型与耗时；其他消费者可忽略。
 	EventModelStep EventKind = "model.step"
@@ -122,6 +125,14 @@ type TurnStartedPayload struct {
 // DeltaPayload 流式增量。Reasoning 与 Text 共用同一结构，靠 Kind 区分通道。
 type DeltaPayload struct {
 	Text string `json:"text"`
+}
+
+// CitationsPayload 一步模型调用返回的引用角标。
+//
+// 区间相对该步的正文；adapter 把它们挂到当前这一段的末尾正文上。
+type CitationsPayload struct {
+	Step      int        `json:"step"`
+	Citations []Citation `json:"citations"`
 }
 
 // RetryingPayload 模型请求进入重试等待的上下文。
