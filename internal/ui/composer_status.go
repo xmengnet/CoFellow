@@ -3,10 +3,10 @@ package ui
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -397,38 +397,49 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 	}
 }
 
-// backgroundTaskRow 渲染一条后台 bash 任务：点击查看实时输出，
-// 右侧是停止入口（运行中）或终态文字（已结束）。
+// backgroundTaskRow 渲染一条后台 bash 任务：标题 + 紧凑时长，
+// 悬停时右侧浮出中止图标；点击标题区打开实时输出面板。
+//
+// 布局约束（旧实现的三个毛病）：
+//   - 标题按钮曾用 FillWidth 独占整行，把停止按钮挤出了 300px 面板的
+//     可视区，界面上看起来「根本没有中止入口」。现在标题列
+//     Grow(1).Basis(0).MinWidth(0)，只吃剩余宽度，长命令在单行内省略；
+//   - 时长曾用「1 分 25 秒」（types.FormatDuration），带空格的文案在右侧
+//     窄列里被折成「1 分 25 / 秒」两行。改用无空格的紧凑格式并强制单行；
+//   - 中止入口改为悬停出现（用户要求）：未悬停时用同宽占位，避免鼠标
+//     移入后多出按钮导致标题重排、指针下的内容跳动。
 func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash.BackgroundTaskSnapshot) {
-	ui.Row(c).Padding(4, 4).MinHeight(26).Radius(tk.BorderRadiusSM).
-		AlignItems(ui.Center).Gap(4).AlignSelf(ui.Stretch).Children(func() {
-		// 左半区整体是按钮：任务标题与时长都是「查看输出」的点击目标。
-		// 停止按钮作为兄弟节点叠在右侧，避免嵌套按钮把点击事件吞掉。
-		open := ui.ButtonBase(c).FillWidth().Height(24).Padding(2, 4).Radius(tk.BorderRadiusSM).
-			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("查看后台任务输出")
-		if open.Hovered() {
-			open.Background(tk.FillTertiary)
-		}
+	row := ui.Row(c).FillWidth().MinHeight(28).Padding(2, 4).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(6).AlignSelf(ui.Stretch)
+	hovered := row.Hovered()
+	if hovered {
+		row.Background(tk.FillTertiary)
+	}
+
+	row.Children(func() {
+		// 标题区整体是按钮：图标、标题都是「查看输出」的点击目标。
+		// 停止按钮是兄弟节点，避免嵌套按钮把点击事件吞掉。
+		open := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).Padding(2, 4).
+			Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
+			Cursor(ui.CursorPointer).Label("查看后台任务输出")
 		open.Children(func() {
 			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.TextSecondary)
+				TextColor(tk.TextSecondary).Shrink(0)
 
-			label := snap.Description
+			label, command := snap.Description, false
 			if label == "" {
-				label = snap.Command
+				label, command = snap.Command, true
 			}
-			label = truncateRunes(label, 40)
-			display.Text(c, label, display.TextProps{FontSize: FontSmall, Rows: 1})
-			ui.Spacer(c)
-
-			// 时长：运行中用「至今」，结束后用「总耗时」。
-			elapsed := time.Since(snap.StartedAt)
-			if !snap.Running && !snap.FinishedAt.IsZero() {
-				elapsed = snap.FinishedAt.Sub(snap.StartedAt)
+			// 只取首行并设上限：脚本型命令可能带换行与几百行内容，
+			// 单行标题只需要一眼能认出的开头。
+			if i := strings.IndexByte(label, '\n'); i >= 0 {
+				label = label[:i]
 			}
-			display.Text(c, workingDurationLabel(elapsed), display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
+			label = truncateRunes(label, 200)
+			// 命令型标题用等宽字体，与自然语言描述区分；单行省略交给宽度。
+			display.Text(c, label, display.TextProps{
+				FontSize: FontSmall, Rows: 1, Code: command,
+			}).Grow(1).Basis(0).MinWidth(0)
 		})
 		if open.Clicked() {
 			// 先收起详情浮层再开侧栏：浮层只是入口，任务内容由面板承载。
@@ -436,29 +447,76 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 			app.OpenBashOutputTab(snap)
 		}
 
-		if snap.Running {
-			if action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
-				Size: theme.Small, Title: "停止后台任务",
-			}).Clicked() {
-				if app.BackgroundTasks != nil {
-					if err := app.BackgroundTasks.Stop(snap.ID); err != nil {
-						app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
-					}
-				}
-			}
-		} else {
-			status := "已完成"
-			switch {
-			case snap.Canceled:
-				status = "已停止"
-			case snap.ExitCode != 0:
-				status = fmt.Sprintf("失败 %d", snap.ExitCode)
-			}
-			display.Text(c, status, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
+		// 时长：运行中用「至今」，结束后用「总耗时」。
+		elapsed := time.Since(snap.StartedAt)
+		if !snap.Running && !snap.FinishedAt.IsZero() {
+			elapsed = snap.FinishedAt.Sub(snap.StartedAt)
 		}
+		display.Text(c, backgroundElapsedLabel(elapsed), display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+		}).Shrink(0)
+
+		if snap.Running {
+			if hovered {
+				if iconButton(c, lucide.CircleStop(), iconButtonProps{
+					Label: "停止后台任务", Tip: "停止运行中的后台任务",
+					Size: iconBtnSmall, Danger: true,
+				}).Clicked() {
+					app.stopBackgroundTask(snap.ID)
+				}
+			} else {
+				// 20×20 与 iconBtnSmall 同宽，悬停时布局不跳。
+				ui.Box(c).Width(20).Height(20).Shrink(0)
+			}
+			return
+		}
+
+		status := "已完成"
+		switch {
+		case snap.Canceled:
+			status = "已停止"
+		case snap.ExitCode != 0:
+			status = fmt.Sprintf("失败 %d", snap.ExitCode)
+		}
+		display.Text(c, status, display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+		}).Shrink(0)
 	})
+}
+
+// stopBackgroundTask 停止一个后台任务并提示失败原因。
+func (app *ChatApp) stopBackgroundTask(id string) {
+	if app.BackgroundTasks == nil {
+		return
+	}
+	if err := app.BackgroundTasks.Stop(id); err != nil {
+		app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
+	}
+}
+
+// backgroundElapsedLabel 生成活跃任务行的紧凑时长文案（「45秒」「1分25秒」）。
+// 不用 types.FormatDuration：它返回带空格的「1 分 25 秒」，在 300px 面板
+// 的右侧窄列里会被折成两行，和命令文本挤在一起显得杂乱。
+func backgroundElapsedLabel(d time.Duration) string {
+	if d < time.Second {
+		return "<1秒"
+	}
+	total := int(d.Seconds())
+	if total < 60 {
+		return fmt.Sprintf("%d秒", total)
+	}
+	if total < 3600 {
+		m, s := total/60, total%60
+		if s == 0 {
+			return fmt.Sprintf("%d分", m)
+		}
+		return fmt.Sprintf("%d分%d秒", m, s)
+	}
+	h, m := total/3600, total%3600/60
+	if m == 0 {
+		return fmt.Sprintf("%d时", h)
+	}
+	return fmt.Sprintf("%d时%d分", h, m)
 }
 
 // statusCapsulePanel 胶囊详情浮层的公共外壳：水平居中地挂在胶囊旁

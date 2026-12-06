@@ -347,7 +347,7 @@ func TestComposerStatusActivityIncludesBackgroundBash(t *testing.T) {
 		t.Errorf("expected activity count 1")
 	}
 
-	// 展开详情：任务行 + 停止入口。
+	// 展开详情：任务行可见，中止入口默认隐藏。
 	if err := tt.Click("活跃中"); err != nil {
 		t.Fatalf("failed to click activity capsule: %v", err)
 	}
@@ -356,7 +356,68 @@ func TestComposerStatusActivityIncludesBackgroundBash(t *testing.T) {
 	if _, ok := tt.Find("长任务"); !ok {
 		t.Errorf("expected background task title in activity details")
 	}
+	if _, ok := tt.Find("停止后台任务"); ok {
+		t.Errorf("stop control must stay hidden until the task row is hovered")
+	}
+
+	// 悬停任务行才浮出中止图标。
+	taskRow, ok := tt.Find("长任务")
+	if !ok {
+		t.Fatal("expected the background task row to render")
+	}
+	tt.Move(taskRow.X+taskRow.W/2, taskRow.Y+taskRow.H/2)
+	tt.Frame()
+	tt.Frame()
 	if _, ok := tt.Find("停止后台任务"); !ok {
-		t.Errorf("expected stop control in activity details")
+		t.Fatalf("hovering the task row should reveal the stop control")
+	}
+
+	// 回归：中止图标必须留在面板可视区内（旧实现被 FillWidth 标题挤出面板），
+	// 且标题不会盖到图标上。
+	stop, _ := tt.Find("停止后台任务")
+	header, _ := tt.Find("活跃任务")
+	const headerInset = 32
+	panelRight := header.X - headerInset + 300
+	if stop.X+stop.W > panelRight {
+		t.Errorf("stop control (right=%.1f) must stay inside the 300px panel (right=%.1f)",
+			stop.X+stop.W, panelRight)
+	}
+	if taskRow.X+taskRow.W > stop.X {
+		t.Errorf("task title (right=%.1f) overlaps the stop control (x=%.1f)",
+			taskRow.X+taskRow.W, stop.X)
+	}
+
+	// 导出快照，便于人工核对行距、等宽标题与悬停中止图标的观感。
+	if img := tt.Image(); img != nil {
+		p := filepath.Join(os.TempDir(), "cofellow_activity_details.png")
+		savePNG(t, p, img)
+		t.Logf("✨ Activity details snapshot: %s", p)
+	}
+
+	// 点击中止：管理器里的任务进入终态，且不会误触任务行的「查看输出」。
+	if err := tt.Click("停止后台任务"); err != nil {
+		t.Fatalf("click stop in activity details: %v", err)
+	}
+	stopped := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snaps := mgr.Snapshot("")
+		if len(snaps) == 1 && !snaps[0].Running {
+			stopped = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !stopped {
+		t.Fatal("task should be stopped from the activity details")
+	}
+	if app.SidePaneOpen {
+		t.Error("stopping a task must not open its output panel")
+	}
+	// 没有运行中的任务后活跃胶囊整体消失（简化实现：不保留已结束摘要）。
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("活跃中"); ok {
+		t.Error("activity capsule should disappear once no task is running")
 	}
 }
