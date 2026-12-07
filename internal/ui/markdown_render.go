@@ -73,6 +73,17 @@ func (app *ChatApp) viewOptions() view.Options {
 	}
 }
 
+// viewOptionsShared 是会话语境专用的渲染参数：正文共享外层 Selectable 容器的选区，
+// 让「选中 → 右键 → 在辅助对话中提问」用上外壳自己的菜单（见 selection_ask.go）。
+//
+// 调用它的每一处都必须把正文包在 ui.Selectable 容器里；否则 MyGo 会因为没有
+// 外层作用域而让正文完全不可选。设置页样张、预览等不包容器的场景仍用 viewOptions。
+func (app *ChatApp) viewOptionsShared() view.Options {
+	opts := app.viewOptions()
+	opts.ShareSelection = true
+	return opts
+}
+
 // codeColors 按当前明暗返回代码高亮主题。
 //
 // 保留这个外壳入口是因为侧面板、终端回显等地方也要同一份主题；
@@ -92,7 +103,7 @@ func (app *ChatApp) highlightCode(tk *theme.Tokens, lang, src string) []ui.Span 
 // 入口先做单美元公式消毒（view.NormalizeSingleDollarMath）：
 // 开了 ExtDollarMath 后 `$PATH` 这类正文会被误判为公式。
 func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
-	view.Markdown(c, src, done, app.viewOptions())
+	view.Markdown(c, src, done, app.viewOptionsShared())
 }
 
 // renderMarkdownWithCitations 渲染带引用角标的正文。
@@ -103,7 +114,7 @@ func (app *ChatApp) renderMarkdownWithCitations(c *ui.Context, src string, citat
 	if len(citations) > 0 {
 		src = model.ApplyCitations(src, citations)
 	}
-	view.Markdown(c, src, done, app.viewOptions())
+	view.Markdown(c, src, done, app.viewOptionsShared())
 }
 
 // markdownCodeBlock 是所有普通围栏代码块的渲染入口。

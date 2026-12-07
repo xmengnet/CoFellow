@@ -67,6 +67,13 @@ type Options struct {
 	// （internal/ui/svg_animation.go），那是外壳能力而不是渲染规则；
 	// 手机端没有它也可以，直接看源码即可。
 	SVGBlock func(c *ui.Context, b *mmd.CodeBlockView)
+
+	// ShareSelection 让正文不自己建选区作用域，而是共享外层 Selectable 容器的。
+	//
+	// 只在调用方已经用 ui.Column(c).Selectable() 包住正文、并想用自己的右键菜单
+	// （例如「在辅助对话中提问」）时置 true；否则正文会自建作用域，外层菜单被遮蔽。
+	// 没有外层容器时保持 false，否则正文会彻底不可选。
+	ShareSelection bool
 }
 
 // bodySize 返回生效的正文字号。
@@ -179,6 +186,8 @@ func mdOptions(c *ui.Context, opts Options) *mmd.Options {
 
 	ro := &mmd.Options{
 		Theme: th,
+		// 共享外层选区时，正文不再自建 Selectable 作用域与默认菜单。
+		ShareSelection: opts.ShareSelection,
 		// 代码保持横向滚动：换行会破坏缩进与列对齐，聊天里更难读。
 		// 这是产品规则，不再暴露为单模块外观开关。
 		WrapCode: false,

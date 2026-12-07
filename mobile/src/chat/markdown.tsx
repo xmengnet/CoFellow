@@ -118,6 +118,7 @@ function Block({
               : fontSize + 1;
       return (
         <Text
+          selectable
           style={{
             color: theme.text,
             fontSize: size,
@@ -132,8 +133,13 @@ function Block({
     }
 
     case 'paragraph':
+      // selectable：正文支持长按选中（原生选择手柄 + 系统复制菜单）。
+      // 移动端做不了「选区 → 辅助对话」的浮层，但长按选中复制是基础能力。
       return (
-        <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+        <Text
+          selectable
+          style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}
+        >
           {renderInline(token.tokens, theme, codeFontSize)}
         </Text>
       );
@@ -183,6 +189,7 @@ function Block({
       // 原样给出（等宽、次要色），保证信息不丢。
       return (
         <Text
+          selectable
           style={{
             color: theme.textSecondary,
             fontSize: Math.max(10, fontSize - 3),
@@ -196,13 +203,19 @@ function Block({
     default:
       if (token.tokens) {
         return (
-          <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+          <Text
+            selectable
+            style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}
+          >
             {renderInline(token.tokens, theme, codeFontSize)}
           </Text>
         );
       }
       return token.raw ? (
-        <Text style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}>
+        <Text
+          selectable
+          style={{ color: theme.text, fontSize, lineHeight: Math.round(fontSize * 1.53) }}
+        >
           {token.raw}
         </Text>
       ) : null;
@@ -246,7 +259,7 @@ function ListBlock({
               {children.map((child, i) => {
                 if (child.type === 'text' && child.tokens) {
                   return (
-                    <Text key={i} style={{ color: theme.text, fontSize, lineHeight }}>
+                    <Text key={i} selectable style={{ color: theme.text, fontSize, lineHeight }}>
                       {renderInline(child.tokens, theme, codeFontSize)}
                     </Text>
                   );

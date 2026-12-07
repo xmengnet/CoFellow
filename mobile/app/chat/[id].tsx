@@ -2998,7 +2998,11 @@ function HighlightedPromptText({
     lineHeight: Math.round(fontSize * 1.47),
   };
   if (spans.length === 0) {
-    return <Text style={style}>{text}</Text>;
+    return (
+      <Text selectable style={style}>
+        {text}
+      </Text>
+    );
   }
 
   const parts: ReactNode[] = [];
@@ -3016,7 +3020,12 @@ function HighlightedPromptText({
     cursor = span.end;
   });
   if (cursor < text.length) parts.push(text.slice(cursor));
-  return <Text style={style}>{parts}</Text>;
+  // selectable：长按用户自己的提问也能选中复制（与助手正文一致）。
+  return (
+    <Text selectable style={style}>
+      {parts}
+    </Text>
+  );
 }
 
 /**

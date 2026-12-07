@@ -195,7 +195,10 @@ func (app *ChatApp) renderLegacySegments(c *ui.Context, m *ChatMessageItem, live
 		app.toolCard(c, tool)
 	}
 	if strings.TrimSpace(m.Text) != "" {
-		app.renderMarkdown(c, m.Text, m.Done || !live)
+		done := m.Done || !live
+		app.selectionAskContainer(c, m, func() {
+			app.renderMarkdown(c, m.Text, done)
+		})
 	}
 }
 
@@ -459,5 +462,7 @@ func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessageP
 		return
 	}
 	done := m.Done || !isLatest
-	app.renderMarkdownWithCitations(c, p.Text, p.Citations, done)
+	app.selectionAskContainer(c, m, func() {
+		app.renderMarkdownWithCitations(c, p.Text, p.Citations, done)
+	})
 }

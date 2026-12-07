@@ -67,7 +67,8 @@ func (app *ChatApp) renderOriginCardBody(c *ui.Context, tk *theme.Tokens, m *Cha
 		ui.Column(c).Padding(11, 13).Gap(8).Children(func() {
 			app.renderOriginCardHeader(c, tk, m)
 			if strings.TrimSpace(m.Text) != "" {
-				ui.Column(c).Selectable().Children(func() {
+				// 回报正文同样可选中，并复用选区菜单的「在辅助对话中提问」。
+				app.selectionAskContainer(c, m, func() {
 					app.renderOriginCardText(c, tk, m)
 				})
 			}

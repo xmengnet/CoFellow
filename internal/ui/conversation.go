@@ -266,7 +266,8 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 					if strings.TrimSpace(m.Text) != "" {
 						// 使用独立的可选容器包裹正文，让 MyGo 按容器作用域管理拖选、双击选词、
 						// Cmd/Ctrl+C 与右键复制菜单，同时不把上方的附件按钮并入正文选区。
-						ui.Column(c).Selectable().Children(func() {
+						// 菜单里额外提供「在辅助对话中提问」（selection_ask.go）。
+						app.selectionAskContainer(c, m, func() {
 							app.renderUserMessageText(c, m, tk)
 						})
 					}
