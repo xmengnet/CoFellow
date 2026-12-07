@@ -868,6 +868,19 @@ type BrowserConfig struct {
 	// 为空时按 Chrome → Chromium → Edge → Brave 探测；设置后优先使用它，
 	// 但环境变量 COFELLOW_BROWSER_EXECUTABLE 仍然覆盖这里（方便临时排障）。
 	Executable string `json:"executable,omitempty"`
+	// ShowWindow 决定 browser 工具是否弹出可见浏览器窗口。
+	//
+	// 缺失字段按 false 处理：默认 headless（无窗口、不抢焦点），
+	// 这是 2026-12-07 对齐后的默认行为——工具的目标是读页面，
+	// 不是让用户看浏览器；需要看时在「设置 → 行为与工具」打开，
+	// 或用环境变量 COFELLOW_BROWSER_HEADLESS=0 临时覆盖。
+	ShowWindow *bool `json:"showWindow,omitempty"`
+}
+
+// IsShowWindow 报告 browser 工具是否应弹出可见窗口。
+// 缺失字段按 headless 处理（不弹窗、不抢焦点）。
+func (b BrowserConfig) IsShowWindow() bool {
+	return b.ShowWindow != nil && *b.ShowWindow
 }
 
 // Normalize 收敛到合法取值：未知值回落为未设置（下次关闭重新询问）。

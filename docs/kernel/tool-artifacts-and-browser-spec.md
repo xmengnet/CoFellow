@@ -63,12 +63,42 @@ Tool.Execute(ctx, input) string
 - `Synthetic` 消息参与模型请求，但 UI 历史回填跳过，不渲染成用户气泡。
 - 不用 `tool_result` 图片，避免 provider 兼容矩阵。
 
+## 4.1 正文文件预览卡片（对齐原版 AssistantPreviewCards）
+
+**为什么需要**：artifact 侧通道只有两个产生点——浏览器截图与模型直出图片。
+其余工具（尤其 bash）产出的文件从来没人登记，于是出现「模型在 bash 里写到
+`/tmp` 的截图/日志，正文提到了、文件也真实存在，会话里却看不见」。
+原版 ZCode 不依赖工具登记，而是从**回复正文反推路径**出卡片；CoFellow 补齐这一层。
+
+| 环节 | 实现 |
+| --- | --- |
+| 抽取 | `chat/model/preview_refs.go`（纯函数，不依赖 UI，手机/Web 可复用） |
+| 来源 | 四类，按优先级：引号/行内代码 → Markdown 链接 → `file://` → 裸路径；http(s) URL 先整体保护，避免被裸路径规则从 URL 内部误捞 |
+| 区间互斥 | 围栏代码块内的路径不产生卡片；行内代码**保留**（正文推荐路径的常见写法，原版同样把反引号当合法定界符） |
+| 白名单 | md / html / pdf / 位图（png jpg gif webp bmp svg）/ docx xlsx pptx / csv log txt json。**源码后缀故意不放**——源码在工具卡里已能打开 |
+| md/html 额外条件 | 必须属于本轮 `FileChanges`（对齐原版 `requiresFileChanges`），避免正文随口提到仓库 README 就长出卡片 |
+| `~/...` | 默认拒绝（原版：shell 展示路径不稳定），仅当宿主显式传 homeDir 才解析 |
+| 存在性 | 渲染层同步 `os.Stat`，不存在/是目录/0 字节一律不出卡 |
+| 限额 | 候选 15（`maxPreviewReferences`）、可见 10（`previewCardLimit`） |
+| 位置 | 助手正文之后、「本轮文件摘要」之前（语义上属于回复内容） |
+| 时机 | 只在 `Done` 之后计算一次并缓存进 `ChatMessageItem.previewCards`；运行中不计算（流式正文会让卡片反复增删） |
+
+与原版的有意差异：白名单额外包含位图，因为 CoFellow 的产物故事以截图为主；
+不做异步 `checkFilesExist` 状态机，改渲染时同步 stat（最多 10 次，成本可忽略）。
+
 ## 5. browser 工具
 
 - 基于 `chromedp`（CDP，纯 Go、无 CGO），跟随 Runtime ctx 生命周期。
-- 默认使用独立 profile `~/.cofellow/browser-profile`，不碰用户日常 profile；
-  有图形环境时开可见窗口（用户可接管），无 DISPLAY 或
-  `COFELLOW_BROWSER_HEADLESS=1` 时 headless。
+- 默认使用独立 profile `~/.cofellow/browser-profile`，不碰用户日常 profile。
+- **默认 headless（2026-12-07 调整）**：工具的目标是把页面读给模型，不是让用户
+  看浏览器；每次调用弹一个最大化窗口会打断工作。优先级：
+  1. `COFELLOW_BROWSER_HEADLESS`（临时排障，覆盖一切）；
+  2. `config.json` 的 `browser.showWindow`（设置 → 行为与工具 → 浏览器工具，
+     缺失字段按 false）；
+  3. 无 `DISPLAY` / `WAYLAND_DISPLAY` 的 Linux 环境强制 headless。
+- **headless 空闲自动回收**：最后一次调用结束后 3 分钟无活动就关闭进程
+  （实测约 90MB），下次调用自动重启。调用进行中（inflight>0）绝不回收；
+  可见窗口不自动回收——用户可能正在看，窗口凭空消失比多占内存更糟。
 - 浏览器探测优先级：`COFELLOW_BROWSER_EXECUTABLE`（临时排障）→
   `~/.cofellow/config.json` 的 `browser.executable`（手动指定，持久化）→
   品牌探测 **Chrome → Chromium → Edge → Brave**（每个品牌先查 PATH，再查平台常见安装路径）。

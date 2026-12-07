@@ -402,6 +402,10 @@ type SettingsDraft struct {
 	// TerminalShell 是「集成终端 Shell」的下拉选中值（pkg/shell.Option.ID 或
 	// "auto"）。写盘走 SetTerminalShell；新建终端时按它解析，已在跑的会话不重启。
 	TerminalShell string
+	// BrowserShowWindow 是「显示浏览器窗口」的草稿值：false=headless（默认，
+	// 不弹窗、空闲自动回收），true=每次启动可见窗口。写盘走
+	// SetBrowserShowWindow，下一次拉起浏览器时生效。
+	BrowserShowWindow bool
 	// ReplyLanguage 是「回复语言」的输入框草稿；replyLanguageSaved 是磁盘上
 	// 已保存值的副本，用于失焦时判断「是否真的改过」（避免每帧写盘）。
 	ReplyLanguage        string
@@ -676,6 +680,7 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		SendMode:              cfg.Behavior.SendMode(),
 		ToolLoadingDeferred:   cfg.Behavior.ToolLoadingDeferred(),
 		TerminalShell:         cfg.Terminal.ShellValue(),
+		BrowserShowWindow:     cfg.Browser.IsShowWindow(),
 		ReplyLanguage:         cfg.Behavior.ReplyLanguageValue(),
 		replyLanguageSaved:    cfg.Behavior.ReplyLanguageValue(),
 		AskAutoContinue:       cfg.Behavior.IsAskAutoContinue(),

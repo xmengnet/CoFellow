@@ -69,6 +69,7 @@ Always assist safely and constructively.
 - When you need to edit files or run commands, invoke the appropriate tools directly.
 - The host environment manages permissions (such as Guarded, Build, or Yolo modes). If an action requires user confirmation, the system will prompt the user interactively — you do not need to ask for permission manually before calling the tool.
 - If a tool fails or is denied, carefully inspect the error message and adapt your approach.
+- For web pages, prefer the lightest tool: WebSearch for discovery, web_fetch for reading content. Only use the browser tool when you need JavaScript-rendered content, a screenshot, or must click/type on the page — it starts a real browser process, which is much heavier.
 
 ## Plan Mode
 - Plan Mode is an explicit read-only planning phase.
@@ -423,8 +424,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 4.4.4 真实浏览器操作（文字优先，截图落产物）(2)
 	//
 	// chromedp 直接走 CDP，纯 Go 无 CGO；浏览器进程生命周期跟随 Runtime 的 ctx。
-	// 读取类与写入类拆成两个工具：Guarded/Build 档位自动放行读取，
-	// 只有 click/type 才弹审批。未安装 Chromium 系浏览器时不阻塞启动。
+	// 默认 headless（不弹窗、空闲自动回收），需要可见窗口时由用户在设置里打开
+	// browser.showWindow；读取类与写入类拆成两个工具：Guarded/Build 档位自动
+	// 放行读取，只有 click/type 才弹审批。未安装 Chromium 系浏览器时不阻塞启动。
 	browserTool := builtin.NewBrowserTool(ctx)
 	browserTool.SetExecutableProvider(func() string {
 		if runtimeRef != nil && runtimeRef.Config != nil {
@@ -434,6 +436,15 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 			return cfg.Browser.Executable
 		}
 		return ""
+	})
+	browserTool.SetShowWindowProvider(func() bool {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.IsShowWindow()
+		}
+		if cfg != nil {
+			return cfg.Browser.IsShowWindow()
+		}
+		return false
 	})
 	_ = reg.Register(browserTool)
 	_ = reg.Register(builtin.NewBrowserActTool(browserTool.Mgr))

@@ -359,6 +359,10 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 		// 不与轮末工具图片汇总混排，也不受「工具图延迟到轮末」的约束。
 		app.renderGeneratedImages(c, m, tk)
 
+		// 3.45 正文文件预览卡片：从回复正文反推路径（对齐原版 AssistantPreviewCards）。
+		// 语义上属于回复内容，所以排在「本轮文件摘要」之前；后者是工具改动的汇总。
+		app.renderPreviewCards(c, m, tk)
+
 		// 3.5 本轮文件摘要：放在最终正文之后、操作栏之前（对齐原版 ConversationFileSummaryPanel）。
 		app.renderTurnFileSummary(c, m)
 

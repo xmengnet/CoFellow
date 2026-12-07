@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
@@ -69,12 +70,27 @@ func TestFindBrowserExecutable_ConfigPathAndEnvPrecedence(t *testing.T) {
 
 func TestBrowserHeadless_EnvOverride(t *testing.T) {
 	t.Setenv("COFELLOW_BROWSER_HEADLESS", "true")
-	if !browserHeadless() {
+	if !browserHeadless(true) {
 		t.Fatal("headless env must win")
 	}
 	t.Setenv("COFELLOW_BROWSER_HEADLESS", "false")
-	if browserHeadless() {
+	if browserHeadless(false) {
 		t.Fatal("headless=false must request a visible window")
+	}
+}
+
+// 默认不弹窗：showWindow 未设置时即使有图形环境也必须 headless。
+// 这是 2026-12-07 的默认行为，防止回退成「每次调用弹一个最大化窗口」。
+func TestBrowserHeadless_DefaultHidesWindow(t *testing.T) {
+	t.Setenv("COFELLOW_BROWSER_HEADLESS", "")
+	if !browserHeadless(false) {
+		t.Fatal("showWindow=false must be headless even with a display")
+	}
+	// showWindow=true 且无图形环境时仍 headless（开窗必然失败）。
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	if !browserHeadless(true) {
+		t.Fatal("no display must force headless even when showWindow=true")
 	}
 }
 
@@ -250,4 +266,85 @@ func TestBrowserTool_RelaunchesAfterTabCanceled(t *testing.T) {
 	if !strings.Contains(out, "Relaunch Test") {
 		t.Fatalf("relaunched snapshot missing page title:\n%s", out)
 	}
+}
+
+// fakeIdleManager 构造一个没有真实浏览器的 manager：只放一个可取消的
+// tab context，用来验证空闲回收的计时与判定，不需要安装 Chromium。
+func fakeIdleManager(t *testing.T, headless bool) (*browserManager, context.Context) {
+	t.Helper()
+	m := newBrowserManager(context.Background())
+	m.idleTimeout = 20 * time.Millisecond
+	tabCtx, tabCancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	m.tabCtx = tabCtx
+	m.tabCancel = tabCancel
+	m.headless = headless
+	m.mu.Unlock()
+	return m, tabCtx
+}
+
+// headless 浏览器在最后一次调用之后空闲超时必须自动关闭：
+// 否则每次用过浏览器都会常驻约 90MB，直到应用退出。
+func TestBrowserManager_IdleReclaimsHeadless(t *testing.T) {
+	m, tabCtx := fakeIdleManager(t, true)
+
+	m.beginCall()
+	m.endCall() // 调用结束 → 开始计时
+
+	deadline := time.Now().Add(2 * time.Second)
+	for tabCtx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if tabCtx.Err() == nil {
+		t.Fatal("headless browser must be closed after the idle timeout")
+	}
+}
+
+// 可见窗口不自动关闭：用户可能正在看，窗口凭空消失比多占内存更糟。
+func TestBrowserManager_IdleKeepsVisibleWindow(t *testing.T) {
+	m, tabCtx := fakeIdleManager(t, false)
+
+	m.beginCall()
+	m.endCall()
+
+	time.Sleep(80 * time.Millisecond) // 4 倍于 idleTimeout
+	if tabCtx.Err() != nil {
+		t.Fatal("visible browser window must not be closed by the idle timer")
+	}
+}
+
+// 调用进行中即使超过空闲超时也绝不能回收，否则会打断正在查页面的调用。
+func TestBrowserManager_IdleSkipsWhileInflight(t *testing.T) {
+	m, tabCtx := fakeIdleManager(t, true)
+
+	m.beginCall()
+	time.Sleep(80 * time.Millisecond) // 超过 idleTimeout，但仍在调用中
+	if tabCtx.Err() != nil {
+		t.Fatal("browser must stay alive while a call is in flight")
+	}
+
+	m.endCall() // 真正空闲后才开始回收
+	deadline := time.Now().Add(2 * time.Second)
+	for tabCtx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if tabCtx.Err() == nil {
+		t.Fatal("browser must be reclaimed once the call finishes and idles out")
+	}
+}
+
+// 回收之后下一次调用必须能重新启动（ensure 不复用已取消的句柄）。
+// 这里只验证「回收→ensure→重新排程」的状态机，不启动真实浏览器。
+func TestBrowserManager_EndCallResetsIdleTimer(t *testing.T) {
+	m, tabCtx := fakeIdleManager(t, true)
+
+	m.beginCall()
+	m.endCall()
+	m.beginCall() // 计时器应被停掉，新的调用不会被打断
+	time.Sleep(80 * time.Millisecond)
+	if tabCtx.Err() != nil {
+		t.Fatal("a new call must cancel the pending idle timer")
+	}
+	m.endCall()
+	m.Close()
 }

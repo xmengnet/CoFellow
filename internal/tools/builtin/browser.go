@@ -25,7 +25,14 @@ import (
 //     Chrome/Chromium，不碰用户日常 profile；
 //   - 交互以「快照里的编号 ref」为准，不依赖截图/视觉模型；截图只作为
 //     产物落盘（给用户看，视觉模型可选回灌）；
-//   - 浏览器进程生命周期跟随应用 ctx，工具调用取消不会杀掉用户的浏览器窗口。
+//   - 默认 headless：工具的目标是读页面，不是让用户看浏览器窗口。
+//     需要看时在「设置 → 行为与工具 → 浏览器工具」打开「显示浏览器窗口」；
+//   - headless 进程空闲一段时间后自动关闭（约 90MB 内存），下次调用重启；
+//     可见窗口不自动关闭——用户可能正在看，窗口凭空消失比多占内存更糟。
+
+// browserIdleTimeout 是 headless 浏览器空闲多久后自动关闭。
+// 3 分钟覆盖「一次任务里间隔几分钟的连续调用」，又不会让进程常驻整晚。
+const browserIdleTimeout = 3 * time.Minute
 
 type browserManager struct {
 	lifecycle context.Context
@@ -33,6 +40,9 @@ type browserManager struct {
 	// 为空时走环境变量与自动探测。放在 provider 里而不是构造期快照，
 	// 用户改完配置无需重启浏览器工具。
 	executableProvider func() string
+	// showWindowProvider 返回是否弹出可见窗口（config.json 的 browser.showWindow）。
+	// 与可执行文件路径同理：每次启动时读取，改配置后下一次调用即生效。
+	showWindowProvider func() bool
 
 	mu          sync.Mutex
 	allocCtx    context.Context
@@ -41,13 +51,19 @@ type browserManager struct {
 	tabCancel   context.CancelFunc
 	execPath    string
 	headless    bool
+	// idleTimeout 与 idleTimer 实现空闲回收；测试可改小超时。
+	// inflight 是正在执行的工具调用数：>0 时绝不能回收，否则会把
+	// 正在查页面的调用打断。
+	idleTimeout time.Duration
+	idleTimer   *time.Timer
+	inflight    int
 }
 
 func newBrowserManager(lifecycle context.Context) *browserManager {
 	if lifecycle == nil {
 		lifecycle = context.Background()
 	}
-	return &browserManager{lifecycle: lifecycle}
+	return &browserManager{lifecycle: lifecycle, idleTimeout: browserIdleTimeout}
 }
 
 // ensure 惰性启动浏览器与首个 tab。
@@ -61,9 +77,12 @@ func (m *browserManager) ensure() (context.Context, error) {
 	defer m.mu.Unlock()
 	if m.tabCtx != nil {
 		if m.tabCtx.Err() == nil {
+			// 复用中的进程不该再被空闲计时器回收。
+			m.stopIdleLocked()
 			return m.tabCtx, nil
 		}
 		// 进程已退出：取消函数是幂等的，清空句柄后重新启动。
+		m.stopIdleLocked()
 		tabCancel, allocCancel := m.detachLocked()
 		if tabCancel != nil {
 			tabCancel()
@@ -77,7 +96,7 @@ func (m *browserManager) ensure() (context.Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	headless := browserHeadless()
+	headless := browserHeadless(m.showWindow())
 
 	launch := func(useHeadless bool) (context.Context, context.CancelFunc, context.CancelFunc, error) {
 		opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
@@ -138,6 +157,72 @@ func (m *browserManager) detachLocked() (tabCancel, allocCancel context.CancelFu
 // Close 关闭当前浏览器进程与全部 tab。
 func (m *browserManager) Close() {
 	m.mu.Lock()
+	m.stopIdleLocked()
+	tabCancel, allocCancel := m.detachLocked()
+	m.mu.Unlock()
+	if tabCancel != nil {
+		tabCancel()
+	}
+	if allocCancel != nil {
+		allocCancel()
+	}
+}
+
+// beginCall / endCall 包裹一次工具调用，让空闲回收知道「此刻有人在用」。
+//
+// 为什么不用 ensure() 返回值判断：一次动作会多次调用 ensure()（open 打开后
+// 立刻 snapshot），中间没有天然的空闲边界；只有整个 Execute 结束才算空闲起点。
+func (m *browserManager) beginCall() {
+	m.mu.Lock()
+	m.inflight++
+	m.stopIdleLocked()
+	m.mu.Unlock()
+}
+
+func (m *browserManager) endCall() {
+	m.mu.Lock()
+	if m.inflight > 0 {
+		m.inflight--
+	}
+	if m.inflight == 0 {
+		m.scheduleIdleLocked()
+	}
+	m.mu.Unlock()
+}
+
+// scheduleIdleLocked 为 headless 浏览器排一个空闲回收计时器（调用方需持有 m.mu）。
+//
+// 只回收 headless：可见窗口是用户能看见、可能正在接管的东西，
+// 计时器关掉它会让窗口在眼前凭空消失，比多占 90MB 更让人困惑。
+func (m *browserManager) scheduleIdleLocked() {
+	if m.tabCtx == nil || !m.headless || m.idleTimeout <= 0 {
+		return
+	}
+	timeout := m.idleTimeout
+	m.stopIdleLocked()
+	m.idleTimer = time.AfterFunc(timeout, func() { m.closeIfIdle() })
+}
+
+// stopIdleLocked 停止空闲计时器（调用方需持有 m.mu）。
+func (m *browserManager) stopIdleLocked() {
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
+}
+
+// closeIfIdle 在计时器到期且确认仍无调用时关闭浏览器。
+//
+// 与 plugin/mcp_pool.go 的 closeIfIdle 同一模式：计时器与真正的 Close
+// 之间可能插进来一次 beginCall，必须重新校验才能避免打断调用。
+func (m *browserManager) closeIfIdle() {
+	m.mu.Lock()
+	if m.tabCtx == nil || !m.headless || m.inflight > 0 {
+		m.idleTimer = nil
+		m.mu.Unlock()
+		return
+	}
+	m.idleTimer = nil
 	tabCancel, allocCancel := m.detachLocked()
 	m.mu.Unlock()
 	if tabCancel != nil {
@@ -154,6 +239,14 @@ func (m *browserManager) configuredExecutable() string {
 		return ""
 	}
 	return strings.TrimSpace(m.executableProvider())
+}
+
+// showWindow 读取 config.json 的 browser.showWindow；默认不弹窗。
+func (m *browserManager) showWindow() bool {
+	if m == nil || m.showWindowProvider == nil {
+		return false
+	}
+	return m.showWindowProvider()
 }
 
 // findBrowserExecutable 探测 Chromium 系浏览器。
@@ -276,10 +369,20 @@ func windowsInstallPaths(parts ...string) []string {
 }
 
 // browserHeadless 决定是否显示浏览器窗口。
-// 默认有图形环境时开窗（用户能看见并接管）；无 DISPLAY 或显式设置时 headless。
-func browserHeadless() bool {
+//
+// 优先级：
+//  1. COFELLOW_BROWSER_HEADLESS（临时排障用，覆盖一切）；
+//  2. showWindow=false（默认）：headless，不弹窗、不抢焦点；
+//  3. showWindow=true 且无图形环境：仍然 headless（开窗必然失败）。
+//
+// 默认 headless 是 2026-12-07 的需求：浏览器工具是给模型读页面用的，
+// 每次调用都弹一个最大化窗口会打断用户。需要看页面时改设置打开窗口。
+func browserHeadless(showWindow bool) bool {
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("COFELLOW_BROWSER_HEADLESS"))); v != "" {
 		return v == "1" || v == "true" || v == "yes"
+	}
+	if !showWindow {
+		return true
 	}
 	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
 		return true
@@ -314,6 +417,16 @@ func (t *BrowserTool) SetExecutableProvider(fn func() string) {
 		return
 	}
 	t.Mgr.executableProvider = fn
+}
+
+// SetShowWindowProvider 注入「是否弹出可见窗口」的回调（config.json browser.showWindow）。
+// 与可执行文件路径一样每次启动时读取：用户在设置里打开/关闭后，
+// 下一次拉起浏览器即生效，不需要重启应用。
+func (t *BrowserTool) SetShowWindowProvider(fn func() bool) {
+	if t == nil || t.Mgr == nil {
+		return
+	}
+	t.Mgr.showWindowProvider = fn
 }
 
 func (t *BrowserTool) Metadata() tools.ToolMetadata {
@@ -351,7 +464,7 @@ func (t *BrowserTool) Metadata() tools.ToolMetadata {
 	}
 	return tools.ToolMetadata{
 		Name:           "browser",
-		Description:    "用真实浏览器打开网页并读取页面。先用 action=open 打开 URL，再用 action=snapshot 获取带编号 [1] 的可交互元素与页面文本；需要点击/输入时改用 browser_act 工具。页面跳转或重新 snapshot 后编号会变化。截图用 action=screenshot（保存为可见产物，便于用户查看）。",
+		Description:    "用真实浏览器（默认无窗口）打开网页并读取页面。仅当纯读取够用之外还需要 JavaScript 渲染结果、点击/输入或截图时才使用；只是抓取正文请优先用 web_fetch（更轻量、无浏览器进程）。先用 action=open 打开 URL，再用 action=snapshot 获取带编号 [1] 的可交互元素与页面文本；需要点击/输入时改用 browser_act 工具。页面跳转或重新 snapshot 后编号会变化。截图用 action=screenshot（保存为可见产物，便于用户查看）。",
 		Category:       "网络检索",
 		DisplayTitle:   "浏览器",
 		Icon:           "globe",
@@ -403,6 +516,10 @@ func (t *BrowserTool) Execute(ctx context.Context, rawInput json.RawMessage) (st
 	if t.Mgr == nil {
 		t.Mgr = newBrowserManager(ctx)
 	}
+	// 整个动作算一次「在用」：动作内部会多次 ensure()（open 之后立刻 snapshot），
+	// 空闲回收只应在整个 Execute 返回之后才开始计时。
+	t.Mgr.beginCall()
+	defer t.Mgr.endCall()
 
 	switch action {
 	case "open":

@@ -126,6 +126,10 @@ type ChatMessageItem struct {
 	// UndoState 是摘要的撤销态：有写前快照才显示「撤销」，撤销后转为「已撤销」。
 	// 只在构建摘要时按快照索引计算，不参与逐帧渲染。
 	UndoState TurnUndoState
+	// previewCards 是正文反推出的文件预览卡片缓存（见 preview_cards.go）。
+	// 惰性计算，只在轮次结束后算一次；nil 表示「还没算过」，空切片表示
+	// 「算过但没有可用卡片」——两者必须区分，否则每帧都会重跑正则。
+	previewCards []previewCardFor
 }
 
 // TurnFileChange 是一轮对话里单个文件的最终变更摘要。
