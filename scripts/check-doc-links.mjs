@@ -15,13 +15,21 @@ import { fileURLToPath } from 'node:url'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const verbose = process.argv.includes('--verbose')
 
-/** 递归收集 markdown 文件，跳过 node_modules 与 .git。 */
+/** 递归收集 markdown 文件。
+ *
+ * 跳过：依赖与产物目录、所有点目录（.git / .zcode 旧仓库备份 / .spec-workflow 等），
+ * 以及本地专用的 docs/learn（被 .gitignore 忽略，不属于公开文档）。
+ */
+const SKIP_DIRS = new Set(['node_modules', 'vendor', 'build', 'dist', 'docs/learn'])
+
 async function collectMarkdown(dir, out = []) {
   const entries = await readdir(dir, { withFileTypes: true })
   for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue
+    if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
+      const rel = relative(repoRoot, full).split('\\').join('/')
+      if (SKIP_DIRS.has(rel)) continue
       await collectMarkdown(full, out)
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
       out.push(full)

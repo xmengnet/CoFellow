@@ -5,6 +5,11 @@
 先读：[../AGENTS.md](../AGENTS.md)（开发规范与五条不变式）、
 [status/PROGRESS.md](status/PROGRESS.md)（当前进度与已知差距）。
 
+> **历史路径说明**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录。
+> 2026-11 及更早的文档里出现的 `apps/zcode-go/...`、`internal/web/...`、
+> `cmd/mobile-*` 等路径是当时的目录形态，对应现在的仓库根、`internal/webapi`
+> 与 `internal/webstatic`。这类历史表述不再逐篇改写，以当前代码为准。
+
 ---
 
 ## kernel/ — Agent 内核与编排
@@ -59,6 +64,38 @@
 | [model-trajectory-spec.md](ui/model-trajectory-spec.md) | 调用轨迹侧栏：逐次模型调用、工具往返与实时刷新 |
 | [git-graph-spec.md](ui/git-graph-spec.md) | Git 图谱：泳道布局、桌面弹窗与手机面板 |
 | [voice-input-spec.md](ui/voice-input-spec.md) | 语音输入：模型用途标记、识别语言设置、mygo 麦克风采集与 OpenAI 兼容转写 |
+| [brand-assets-and-mascot.md](ui/brand-assets-and-mascot.md) | 品牌图标、伙伴 mascot 与手机端图标资源规范 |
+
+### ui-reference/ — 原版 ZCode 布局参考
+
+从原版 Electron 应用逐屏拆出来的布局与交互事实，用于对照复刻；行号与文件路径会随原版漂移。
+
+| 文档 | 内容 |
+| --- | --- |
+| [README.md](ui/ui-reference/README.md) | 索引与阅读顺序 |
+| [00-design-tokens.md](ui/ui-reference/00-design-tokens.md) | 设计令牌与视觉基线 |
+| [01-app-shell.md](ui/ui-reference/01-app-shell.md) | 桌面外壳（标题栏、分栏、拖拽调宽） |
+| [02-sidebar.md](ui/ui-reference/02-sidebar.md) | 左侧工作区侧栏 |
+| [03-conversation.md](ui/ui-reference/03-conversation.md) | 会话主视图 |
+| [04-composer.md](ui/ui-reference/04-composer.md) | 输入区 |
+| [05-side-pane.md](ui/ui-reference/05-side-pane.md) | 右侧面板 |
+| [06-settings.md](ui/ui-reference/06-settings.md) | 设置页 |
+| [07-dialogs-overlays.md](ui/ui-reference/07-dialogs-overlays.md) | 全局弹窗与覆盖层 |
+| [08-web-mobile.md](ui/ui-reference/08-web-mobile.md) | 手机远控 Web UI |
+| [09-automations-plugin-store.md](ui/ui-reference/09-automations-plugin-store.md) | 自动化与插件商店 |
+| [11-ui-library.md](ui/ui-reference/11-ui-library.md) | Lobe MyGo 组件库评估与采用方案 |
+| [12-go-composer-layout-spec.md](ui/ui-reference/12-go-composer-layout-spec.md) | 原生输入区布局规范 |
+| [13-composer-model-switch.md](ui/ui-reference/13-composer-model-switch.md) | 输入区模型切换 |
+| [14-composer-mode-plan-switch.md](ui/ui-reference/14-composer-mode-plan-switch.md) | 权限模式与计划模式 |
+| [15-composer-context-usage.md](ui/ui-reference/15-composer-context-usage.md) | 上下文容量 |
+
+### web-ui/ — Web 前端设计稿
+
+| 文档 | 内容 |
+| --- | --- |
+| [00-design-system.md](ui/web-ui/00-design-system.md) | Web 设计系统与基础组件 |
+| [01-chat-conversation.md](ui/web-ui/01-chat-conversation.md) | 会话页结构与交互 |
+| [02-composer.md](ui/web-ui/02-composer.md) | 输入框与控制区 |
 
 ## web/ — Web 客户端与服务端 API
 
@@ -85,6 +122,7 @@
 | [settings-spec.md](config/settings-spec.md) | 设置页全部规则（权限档位、模型、外观等） |
 | [usage-stats-spec.md](config/usage-stats-spec.md) | 使用统计口径与页面 |
 | [usage-stats-implementation-plan.md](config/usage-stats-implementation-plan.md) | 使用统计实施拆解 |
+| [model-catalog-spec.md](config/model-catalog-spec.md) | 内嵌模型能力目录：models.dev 快照、思考档位推断与刷新流程 |
 
 ## status/ — 进度、问题与过程记录
 
@@ -94,7 +132,6 @@
 | [layering-refactor-2026-11-29.md](status/layering-refactor-2026-11-29.md) | 目录分层重构：`webapi`/`webstatic` 拆分、手机端成层、`chat/model`+`chat/view` 抽出；含原生客户端落点与已知缺口 |
 | [mobile-rn-2026-11-29.md](status/mobile-rn-2026-11-29.md) | **手机端 React Native 重写**（进行中）：舍弃 mygo、复用 HTTP/SSE 契约、里程碑与构建踩坑记录 |
 | [mobile-composer-trigger-todos.md](status/mobile-composer-trigger-todos.md) | 移动端待补：`/ @ $ #` 触发、分组面板、文件/技能/会话数据源与发送侧展开 |
-| [mobile-native-2026-11-29.md](status/mobile-native-2026-11-29.md) | mygo 自绘手机客户端（**已被 RN 方案取代**）：连接/状态/渲染层与已知缺口 |
 | [notify-and-memory-recall-fix-2026-11-28.md](status/notify-and-memory-recall-fix-2026-11-28.md) | 通知点击提到前台、记忆召回会话级去重与跨项目串味修复（含 Wayland 边界与回归清单） |
 | [plugin-sidechat-worktree-plan-2026-11-27.md](status/plugin-sidechat-worktree-plan-2026-11-27.md) | 插件系统修复、`/side`/`/btw` 辅助侧栏对话与 Git Worktree 整改规划 |
 | [known-issues-2026-11-19.md](status/known-issues-2026-11-19.md) | 2026-11-19 复查发现的缺陷与修复记录 |
@@ -103,36 +140,6 @@
 | [buddy-assistant-spec.md](status/buddy-assistant-spec.md) | 伙伴（主助手）V2 对齐规范与实施进度（Phase 1–2 已落地） |
 | [tui-cli-spec.md](status/tui-cli-spec.md) | TUI / CLI 交互规范 |
 
-## learn/ — 上手材料
-
-面向「Go 只懂语法、没做过 Agent」的读者，按阶段推进；行号会漂移，全部教 `grep` 定位。
-
-| 文档 | 内容 |
-| --- | --- |
-| [README.md](learn/README.md) | **从这里开始**：十分钟跑通、三条路线、全仓地图、检查点 |
-| [project-conventions.md](learn/project-conventions.md) | **项目规范**：代码放哪、Go 写法、Agent/UI/持久化约定、测试门禁、改动配方 |
-| [learning-guide.md](learn/learning-guide.md) | **总纲**：六阶段路线、三种走法、全仓地图、进度打勾表 |
-| [go-primer.md](learn/go-primer.md) | 阶段 0：读懂本仓库需要的 12 个 Go 语法点 + 三个易晕点 |
-| [kernel-main-path.md](learn/kernel-main-path.md) | 阶段 2：状态机 → 数据契约 → 工具 → 执行循环（主干） |
-| [kernel-guardrails.md](learn/kernel-guardrails.md) | 阶段 3：调度 / 权限 / 上下文 / 工具面 / 钩子（护栏） |
-| [wiring-and-extensions.md](learn/wiring-and-extensions.md) | 阶段 4–5：装配层、会话 Seat、模型协议、事件与 UI、全部子系统 |
-| [exercises.md](learn/exercises.md) | 十个动手练习：从跑测试到让真实模型调用你自己写的工具 |
-
-## mygo-refactor/ — 早期架构设计
-
-立项阶段的全景设计文档，保留作为设计意图的溯源。**部分内容已过时**，
-当前实现以 `kernel/` 与 `status/PROGRESS.md` 为准。
-
-| 文档 | 内容 |
-| --- | --- |
-| [README.md](mygo-refactor/README.md) | 索引导航 |
-| [01-ARCHITECTURE-OVERVIEW.md](mygo-refactor/01-ARCHITECTURE-OVERVIEW.md) | 系统全景架构 |
-| [02-AGENT-LOOP-AND-TURN-MACHINE.md](mygo-refactor/02-AGENT-LOOP-AND-TURN-MACHINE.md) | Turn Loop 与状态机 |
-| [03-MEMORY-SUBSYSTEM.md](mygo-refactor/03-MEMORY-SUBSYSTEM.md) | 记忆子系统 |
-| [04-TOOLING-AND-BASH-SECURITY.md](mygo-refactor/04-TOOLING-AND-BASH-SECURITY.md) | 工具系统与 Bash AST 审计 |
-| [05-MYGO-NATIVE-UI-SPEC.md](mygo-refactor/05-MYGO-NATIVE-UI-SPEC.md) | MyGo 原生 UI 规格 |
-| [06-AI-HANDOFF-AND-ROADMAP.md](mygo-refactor/06-AI-HANDOFF-AND-ROADMAP.md) | AI 交接与路线图 |
-
 ## archive/ — 归档
 
 已不再维护、仅供查阅的历史文档。
@@ -140,6 +147,13 @@
 | 文档 | 内容 |
 | --- | --- |
 | [PROGRESS-MILESTONES.md](archive/PROGRESS-MILESTONES.md) | 原 ZCode 仓库根的 M1–M10 里程碑看板（与 status/PROGRESS.md 内容重叠） |
+| [android-app-2026-11-28.md](archive/android-app-2026-11-28.md) | 早期 Android 原生 App 方案（已被 React Native 取代） |
+| [mobile-native-2026-11-29.md](archive/mobile-native-2026-11-29.md) | mygo 自绘手机客户端（已被 React Native 取代） |
+| [gateway-deployment-2026-11-27.md](archive/gateway-deployment-2026-11-27.md) | 网关部署实录（Nginx + TLS + systemd），域名与 IP 属作者环境 |
+| [remote-control-gap-analysis-2026-11-27.md](archive/remote-control-gap-analysis-2026-11-27.md) | 远控能力差距分析（立项期） |
+| [remote-control-implementation-plan-2026-11-27.md](archive/remote-control-implementation-plan-2026-11-27.md) | 远控实施计划（立项期，已落地） |
+| [go-roadmap-2026-11.md](archive/go-roadmap-2026-11.md) | 立项期的 Go/mygo 复刻路线与差距盘点（已完成） |
+| [mygo-refactor/](archive/mygo-refactor/README.md) | 立项期全景设计（7 篇），部分结论已被实现取代 |
 
 ---
 

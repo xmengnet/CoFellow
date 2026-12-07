@@ -4,6 +4,11 @@
 >
 > 关联文档：[message-stream-rendering-spec.md](message-stream-rendering-spec.md)（消息呈现线）、
 > [03-conversation.md](ui-reference/03-conversation.md)、[PROGRESS.md](../status/PROGRESS.md)
+
+> **实现位置（2026-12 复核）**：公式排版的落地代码在 `internal/chat/view/math.go`
+> （接入纯 Go TeX 排版器 `untie`）与 `internal/chat/view/mathguard.go`（单美元消毒）；
+> 本文中后段「新建 `internal/ui/markdown_math*.go`」是当时的实施计划，最终按上述位置实现，
+> `internal/typst` 未采用。选型对比与消毒判据仍然有效。
 >
 > 本文的结论全部来自 2026-11-19 的真实编译与渲染探针（临时工程，已清理，未改动仓库），
 > 不是文档推测。每条关键结论后面标了验证方式。

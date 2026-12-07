@@ -2,7 +2,10 @@
 
 > 日期：2026-11-29
 > 状态：**Phase 1–3 已完成**（编译、全量测试、解耦断言均通过）
-> 前置：`docs/status/android-app-2026-11-28.md`（WebView 客户端）、`docs/status/remote-control-implementation-plan-2026-11-27.md`（远控架构）
+> 前置：`docs/archive/android-app-2026-11-28.md`（WebView 客户端）、
+> `docs/archive/remote-control-implementation-plan-2026-11-27.md`（远控架构）。
+> 文中的 `internal/legacy/webview` 与 `cmd/mobile-*` 已在 RN 手机端上线后删除，
+> 现在手机端只有 `mobile/` 一个工程。
 
 ---
 

@@ -1,8 +1,12 @@
 # 交接：原生 GUI 重构进展（P0-0 外壳 + P0-3 侧栏 + P0-4 会话时间线 + P0-5 Composer + P0-6 Side Pane + P0-2 侧栏拖拽 + P0-8 消息操作/分支 已完成）
 
-> 日期：2026-11-18 ｜ 分支：`feat/mygo-agent-core` ｜ 范围：`apps/zcode-go`
+> 日期：2026-11-18 ｜ 分支：`feat/mygo-agent-core` ｜ 范围：当时的 `apps/zcode-go`
+>
+> **历史记录（2026-12 复核）**：本文是外壳重构过程中的交接笔记，其中的
+> `pkg/code`、`internal/linux/surface.go`、`pkg/markdown` 等路径是当时 mygo 仓库内的模块，
+> 现已不在本仓库；mygo 也改为官方模块依赖（见 `go.mod`）。保留作为踩坑记录，不再更新。
 > 状态：**P0-0、P0-2（侧栏拖拽调宽）、P0-3、P0-4、P0-5、P0-6（Side Pane）与 P0-8（消息内联编辑、按会话草稿、Retry、分支到新聊天）已完成并验证**。下一步可做宽度持久化、侧栏收起留白或通用弹窗。
-> 相关文档：[ui-shell-spec.md](ui-shell-spec.md)（P0-2 见 §9，P0-4 见 §8，P0-8 见 §12）、[ui-reference/README.md](ui-reference/README.md)（原版 UI 全量参考）、[ui-reference/10-go-roadmap.md](ui-reference/10-go-roadmap.md)（后续路线）
+> 相关文档：[ui-shell-spec.md](ui-shell-spec.md)（P0-2 见 §9，P0-4 见 §8，P0-8 见 §12）、[ui-reference/README.md](ui-reference/README.md)（原版 UI 全量参考）、[ui-reference/10-go-roadmap.md](../archive/go-roadmap-2026-11.md)（后续路线）
 
 ---
 

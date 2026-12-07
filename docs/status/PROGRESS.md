@@ -1,4 +1,4 @@
-# CoFellow (ZCode-Go) 研发进度与完整生产级架构规范
+# CoFellow 研发进度与架构记录
 
 > **Buddy 个人智能助手（伙伴）**：对齐 Cindy V2 的规范见
 > [buddy-assistant-spec.md](buddy-assistant-spec.md)。状态：**Phase 1 + 三端入口已落地**——
@@ -306,9 +306,9 @@
 
 ## 2026-11-27 手机远控 R1：网关 + 隧道 + 桌面内嵌服务
 
-> 规划：[remote-control-implementation-plan-2026-11-27.md](remote-control-implementation-plan-2026-11-27.md)（含联调实录与部署指引）
-> 差距调研：[remote-control-gap-analysis-2026-11-27.md](remote-control-gap-analysis-2026-11-27.md)
-> 部署：[gateway-deployment-2026-11-27.md](gateway-deployment-2026-11-27.md)
+> 规划：[../archive/remote-control-implementation-plan-2026-11-27.md](../archive/remote-control-implementation-plan-2026-11-27.md)（含联调实录与部署指引）
+> 差距调研：[../archive/remote-control-gap-analysis-2026-11-27.md](../archive/remote-control-gap-analysis-2026-11-27.md)
+> 部署：[../archive/gateway-deployment-2026-11-27.md](../archive/gateway-deployment-2026-11-27.md)
 
 | 主题 | 变更 | 验证 |
 | :--- | :--- | :--- |
@@ -529,7 +529,7 @@ SSE 流式:      turn.started → text.delta → turn.finished
 | **全链路记忆体系** | 双阶段检索 (Manifest 清单 + 启发式/模型精选)、系统提示词动态装配、Turn 后异步提炼与并发安全锁 | ✅ 已就绪 |
 | **上下文管理** | 动态微压缩 `Microcompact`（保留 ToolID/拓扑，清除旧输出）、`EnforceBudget` 滑动窗口修剪与死循环熔断 `LoopGuard` | ✅ 已就绪 |
 | **核心工具集** | 20 个原生核心工具就绪（Read, Write, Edit, Diff, Bash, Glob, Grep, TodoWrite, TodoRead, Skill, Plan, Agent, SendMessage, TaskOutput, TaskStop, Cron, OffPeak）+ 动态 MCP | ✅ 已就绪 |
-| **双端运行时** | 统一统一核心 `agent.Runtime`，驱动 15MB 桌面端应用 (`cmd/app`) 与 7.7MB 终端客户端 (`cmd/cli`) | ✅ 已就绪 |
+| **双端运行时** | 统一核心 `agent.Runtime` 同时驱动桌面端 (`cmd/app`) 与终端客户端 (`cmd/cli`)；体积随功能增长，以当前构建产物为准 | ✅ 已就绪 |
 | **原生自绘 UI** | 基于 MyGo `ui` 引擎，支持流式 Markdown、思维链折叠卡片、产物查看器与双向交互提问 | ✅ 已就绪 |
 | **聊天可用性 P1** | 图片/文本附件（选择、拖拽、粘贴）、流式输入队列、结构化错误卡片与重试、上下文分类占用/缓存命中率、模型胶囊与启用模型列表、流式中切模型不阻塞、429/5xx 退避重试与按窗口推导预算 | ✅ 已就绪 |
 | **端到端集成测试** | 真实沙箱磁盘操作、多步 ToolCall 闭合、会话持久化、计划模式与子 Agent 委托全链路通过 | ✅ 已就绪 |

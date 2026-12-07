@@ -50,3 +50,13 @@ dist/gateway/
 
 # 手机端入口名与二进制同名：`go build ./cmd/mobile-native` 会在仓库根产出它。
 /mobile-native
+
+# 个人学习笔记（仅本地保留，不随公开仓库发布）
+docs/learn/
+
+# 本地素材与工具运行目录
+promo/
+.spec-workflow/
+
+# 本机部署参数（网关域名、维护者、打包目标），只用于本地构建
+.env.local

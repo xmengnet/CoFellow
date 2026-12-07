@@ -25,8 +25,9 @@ var Version = ""
 
 // GatewayURL 是网关的桌面控制端点，可由 ldflags 覆盖。
 //
-// 默认值指向作者的部署；下游构建应显式覆盖。
-var GatewayURL = "wss://cofellow-gateway.your-domain.example/agent"
+// 公开仓库不带任何作者部署：默认为空，界面显示「未配置」，
+// 由 Makefile / 打包脚本在构建时注入自己的网关地址。
+var GatewayURL = ""
 
 // EffectiveVersion 返回可供展示的版本号。
 func EffectiveVersion() string {

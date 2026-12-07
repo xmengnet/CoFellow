@@ -14,24 +14,33 @@
 - **Agent 编排与工具安全**
   - 支持 `TurnMachine` 状态机、DAG 工具调度（只读并发、写入串行）、子代理并发执行与上下文分级压缩。
   - 基于 `mvdan.cc/sh/v3/syntax` 对 Shell 命令进行 AST 级安全审计，配合权限档位（`yolo` / `guarded` / `build` / `edit`）与独立计划模式（Plan Mode）。
+  - 后台子智能体与后台 Bash 任务不会随父轮结束被取消，完成后自动唤醒空闲会话。
+- **多模型与多模态**
+  - OpenAI / Responses / Anthropic 三种协议方言，支持思考档位、模型级自定义 Headers/Body、服务端内置工具（联网搜索）与正文引用角标。
+  - 支持模型直出图片（含独立 `/images/generations` 端点）、附件缩略图与视口级预览、语音输入（麦克风采集转文本）。
+- **知识库**
+  - 纯 Go 实现的资料库：FTS5 全文检索 + 向量嵌入混合排序、可选 rerank 与相关性阈值，支持 PDF / DOCX / Markdown 导入、异步导入任务与崩溃恢复。
+- **伙伴（Buddy）**
+  - 独立于普通会话的主助手：Profile、Home、canonical 会话与受控跨会话工具，三端（桌面 / Web / 手机）都有入口与来源标记。
 - **自动化任务与生命周期钩子（Hooks）**
   - **自动化**：支持定时任务（每 N 周期 / Cron 表达式 / 延迟一次）与闲时任务（低峰队列自动消费），带执行记录与系统桌面通知。
   - **Hooks**：支持 `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`SessionStart`、`UserPromptSubmit`、`Stop` 全生命周期外部脚本拦截、放行与上下文注入。
 - **移动远程控制**
   - 内置无状态中继网关（`./cmd/gateway`）与加密隧道客户端，支持通过配对二维码在移动端远程控制本地桌面或无头服务器上的 CoFellow。
+  - 手机端为 React Native 原生实现（`mobile/`），含离线缓存、断线对账、审批卡与计划审批、Diff / 文件预览与系统通知。
 - **长期记忆与生态扩展**
   - 两阶段记忆召回、后台异步提取与闲时整理，兼容 `~/.zcode/cli/memories/` 格式与原生 ZCode 数据导入。
-  - 支持 MCP 扩展（`stdio` / `http` / `sse`）、Skills 技能与插件市场。
+  - 支持 MCP 扩展（`stdio` / `http` / `sse`）、Skills 技能、插件市场与自定义插件。
 
 ---
 
-## 学习与贡献
+## 参与贡献
 
-第一次接手这个仓库，不建议直接读 `internal/ui`（44k 行）。先走这三步：
+第一次接手这个仓库，不建议直接读 `internal/ui`（10 万行）。建议顺序：
 
-- **十分钟跑通**：[docs/learn/README.md](docs/learn/README.md)（构建、测试、三条阅读路线）
-- **代码放哪 / 怎么写 / 怎么验证**：[docs/learn/project-conventions.md](docs/learn/project-conventions.md)
-- **Agent 内核课程**：[docs/learn/learning-guide.md](docs/learn/learning-guide.md)（状态机 → 主循环 → 护栏 → 接线）
+- **先跑通**：`make build`，再按 [docs/README.md](docs/README.md) 的索引挑领域文档读。
+- **代码放哪 / 怎么写**：目录分层见 [AGENTS.md](AGENTS.md) §4，门禁命令见 §3。
+- **Agent 内核**：从 `docs/kernel/runtime-flow-spec.md` 与状态机规范读起。
 
 提交前至少跑：`CGO_ENABLED=0 go build ./...`、`go test ./test/arch/`，
 以及你改动包的单元测试。分层规则见 `test/arch/arch_test.go`。
@@ -41,8 +50,10 @@
 ## 环境要求
 
 - **Go**：`1.27.3` 及以上（参见 [`go.mod`](./go.mod)）
-- **MyGo CLI**：构建或开发桌面端（`./cmd/app`）需要安装 `mygo` 命令（`go.mod` 中已配置 `tool github.com/egoist/mygo/cmd/mygo`）
+- **MyGo CLI**：构建或开发桌面端（`./cmd/app`）需要 `mygo` 命令。
+  `go.mod` 已通过 `tool` 指令声明依赖，直接 `go tool mygo --help` 即可；`make app` 已按这种方式调用，无需全局安装。
 - **Node.js / npm**（可选）：仅在修改 [`web/`](./web) React 前端源码并重新编译内嵌静态资源时需要
+- **pnpm**（可选）：仅在构建 [`mobile/`](./mobile) React Native 手机端时需要
 - **nfpm**（可选）：仅在使用 `make gateway-pkg` 打包网关 `.deb` / `.rpm` 时需要
 
 ---
@@ -56,7 +67,7 @@
 [`mygo.json`](./mygo.json) 已将桌面主包指向 `./cmd/app`：
 
 ```bash
-# 使用默认网关地址构建桌面端（输出至 build/）
+# 构建桌面端（输出至 build/）
 make app
 
 # 构建时自定义内嵌远控网关地址与版本号
@@ -65,6 +76,11 @@ make app GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0
 # 启动桌面端开发模式
 make dev
 ```
+
+网关地址默认留空：不自建远控时界面显示「未配置」，手机远控不可用，
+其余功能不受影响。需要长期保留自己的部署参数，可以复制
+[`.env.example`](./.env.example) 为 `.env.local`（已 gitignore），
+`make` 与打包脚本都会读取它。
 
 ### 2. 运行 Web 端或 CLI 端
 
@@ -134,35 +150,58 @@ npm run build
 │   ├── app/            # 桌面端入口（MyGo 原生 UI + 托盘 + 通知 + 防休眠 + 远控）
 │   ├── cli/            # 终端交互式 CLI 入口
 │   ├── gateway/        # 移动远控无状态中继网关
+│   ├── pluginmarket/   # 云端插件市场静态站生成器
 │   ├── remote/         # 无头远程宿主机入口
 │   └── web/            # Web 服务入口（内嵌静态资源）
 ├── internal/
 │   ├── agent/          # 运行时装配、服务层与自动化执行器
 │   ├── automation/     # 定时任务与闲时任务调度台账
+│   ├── buddy/          # 伙伴：Profile / Home / canonical 会话 / 跨会话工具
 │   ├── buildinfo/      # 编译期注入的 Version 与 GatewayURL
 │   ├── chat/           # 聊天表现层：model（消息片段与顺序推导）、view（Markdown/代码/公式/Mermaid）
+│   ├── composer/       # 输入框触发符（/ @ $）的共享规则
 │   ├── config/         # 配置加载、热更新与权限/行为设置
 │   ├── core/           # Agent 执行内核（loop, machine, hooks, permission, plan, subagent, context）
+│   ├── filecheckpoint/ # 写文件前的原样镜像，支撑轮次级撤销
 │   ├── gateway/        # 网关路由与 Capability 鉴权
 │   ├── hostnotify/     # 桌面通知与系统托盘适配
-│   ├── legacy/         # 待淘汰的实现（目前只有 webview 手机客户端）
+│   ├── importer/       # 原生 ZCode 会话与配置导入
+│   ├── knowledge/      # 知识库：FTS5 + 向量混合检索、导入任务
+│   ├── logging/        # 按天 JSONL 运行日志
 │   ├── memory/         # 记忆存储、两阶段召回、提取与闲时整理
-│   ├── mobile/         # 手机侧可复用层：配对链接、离线缓存、缓存策略
 │   ├── model/          # 多协议 LLM 客户端（OpenAI / Responses / Anthropic）
+│   ├── notify/         # 内核事件到桌面/手机通知的策略层
 │   ├── plugin/         # 插件系统与生态兼容
 │   ├── powermgr/       # 防休眠策略管理
+│   ├── profiling/      # 由 COFELLOW_PPROF 开关的本地 pprof 端点
+│   ├── project/        # 项目登记与排序
 │   ├── remote/         # 远控隧道与设备配对协议
 │   ├── remotehost/     # 桌面端远控宿主控制器
 │   ├── session/        # 会话持久化与事件归约
+│   ├── sessiontitle/   # 会话标题生成
 │   ├── skills/         # Skills 发现与注册
+│   ├── sqliteutil/     # SQLite 打开与迁移工具
 │   ├── terminal/       # 伪终端（PTY）封装
-│   ├── tools/          # 内置工具（文件/搜索/网页）、Bash AST 审计、DAG 调度与 MCP 客户端
+│   ├── tools/          # 内置工具、Bash AST 审计、DAG 调度与 MCP 客户端
 │   ├── ui/             # 桌面外壳：MyGo 窗口、顶栏、侧栏、设置与模态
+│   ├── usage/          # 用量统计
+│   ├── voice/          # 语音输入（麦克风 PCM → 文本）
 │   ├── webapi/         # HTTP/SSE 接口服务
-│   └── webstatic/      # 前端产物的 embed 与静态托管（internal/webstatic/static/）
+│   ├── webstatic/      # 前端产物的 embed 与静态托管（internal/webstatic/static/）
+│   └── worktree/       # Git worktree 管理
+├── pkg/                # 可独立复用的纯内核（不依赖 internal）
+│   ├── gitgraph/       # Git 提交图谱
+│   ├── mermaid/        # Mermaid 解析与排版
+│   ├── modelcatalog/   # 内嵌模型能力目录（models.dev 快照）
+│   ├── shell/          # 跨平台 shell 方言解析
+│   └── sysproc/        # 跨平台子进程启动属性
+├── mobile/             # React Native 手机端（Expo，独立 Node 工程）
 ├── web/                # React 19 + TypeScript + Vite Web 前端源码
 ├── docs/               # 架构、内核、UI 与进度文档（索引见 docs/README.md）
 ├── scripts/            # 打包与文档检查脚本
+├── assets/             # 图标与字体资源
+├── packaging/          # 网关 deb/rpm 打包配置
+├── patches/            # 尚未进入上游的 mygo 补丁存档
 ├── AGENTS.md           # AI 开发规范与核心系统不变式
 ├── Makefile            # 构建、测试与打包快捷命令
 └── mygo.json           # MyGo 桌面应用清单
@@ -181,11 +220,23 @@ make build
 # 2. 静态检查
 go vet ./...
 
-# 3. 运行全量单元测试
+# 3. 运行全量单元测试（-race 需要 CGO）
 make test
+
+# 4. 改了文档时检查相对链接
+make doc-links
 ```
+
+CI 在 GitHub Actions 上跑同一组门禁，外加 Web 构建、手机端 typecheck/vitest
+与打包脚本语法检查，见 `.github/workflows/ci.yml`。
 
 更多架构设计、开发红线与进度状态请查阅：
 - 开发规范与系统不变式：[`AGENTS.md`](./AGENTS.md)
 - 文档总索引：[`docs/README.md`](./docs/README.md)
 - 当前进度看板：[`docs/status/PROGRESS.md`](./docs/status/PROGRESS.md)
+
+---
+
+## 许可证
+
+本项目采用 [MIT](./LICENSE) 许可证。

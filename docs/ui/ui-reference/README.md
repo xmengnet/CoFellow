@@ -18,7 +18,7 @@
 | 7 | [07-dialogs-overlays.md](07-dialogs-overlays.md) | 弹窗基础契约、确认/权限/问答卡、命令面板、覆盖层 | **P0**(契约+确认+命令面板) / P1 |
 | 8 | [08-web-mobile.md](08-web-mobile.md) | 手机远控 Web（单列 + 抽屉 + 移动 composer） | P1 |
 | 9 | [09-automations-plugin-store.md](09-automations-plugin-store.md) | Automations 主视图 + 插件商店主视图 | P1 |
-| 10 | [10-go-roadmap.md](10-go-roadmap.md) | Go/mygo 现状差距、实施顺序、验证清单 | — |
+| 10 | [10-go-roadmap.md](../../archive/go-roadmap-2026-11.md) | Go/mygo 现状差距、实施顺序、验证清单 | — |
 | 11 | [11-ui-library.md](11-ui-library.md) | Lobe MyGo 组件库评估：能覆盖什么、缺什么、如何接入 + ai-logo | **先读** |
 | 12 | [12-go-composer-layout-spec.md](12-go-composer-layout-spec.md) | Go 原生输入区的视觉契约：层级、圆角、间距、状态与验收 | **实现前必读** |
 | 13 | [13-composer-model-switch.md](13-composer-model-switch.md) | 模型触发器/合并面板/思考强度滑杆/管理入口的触发动作与写入语义 | **P0**(改造依据) |

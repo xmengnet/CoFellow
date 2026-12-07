@@ -12,6 +12,12 @@
 #   VERSION=1.2.3 scripts/package-gateway.sh
 #   GOARCH=arm64 scripts/package-gateway.sh # 交叉编译
 #
+# 部署相关变量（都可用环境变量覆盖）：
+#   GATEWAY_URL  网关的桌面控制端点；留空则不注入，客户端显示「未配置」
+#   MAINTAINER   包维护者，写入 deb/rpm 元数据
+#
+# 仓库根若有 .env.local，会先被 source（该文件已被 .gitignore 忽略）。
+#
 # 产物：dist/gateway/
 #   cofellow-gateway_<ver>_<arch>.deb
 #   cofellow-gateway-<ver>-1-<arch>.pkg.tar.zst
@@ -20,14 +26,22 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# 本机部署参数（域名、维护者）放在 .env.local，不进公开仓库。
+if [ -f .env.local ]; then
+    # shellcheck disable=SC1091
+    . ./.env.local
+fi
+
 VERSION="${VERSION:-0.1.0}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
 GOOS="${GOOS:-linux}"
 DIST="dist/gateway"
 
 # 网关地址在编译期注入：它是部署事实，不该来自运行时配置
-# （详见 internal/buildinfo/buildinfo.go 的注释）。
-GATEWAY_URL="${GATEWAY_URL:-wss://cofellow-gateway.your-domain.example/agent}"
+# （详见 internal/buildinfo/buildinfo.go 的注释）。留空表示未部署网关。
+GATEWAY_URL="${GATEWAY_URL:-}"
+# 包元数据里的维护者；公开仓库不给个人邮箱，部署方自行覆盖。
+MAINTAINER="${MAINTAINER:-CoFellow contributors <contributors@users.noreply.github.com>}"
 
 if ! command -v nfpm >/dev/null 2>&1; then
     echo "❌ 需要 nfpm：go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest" >&2
@@ -49,7 +63,7 @@ CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
 
 echo "▸ 产物大小：$(du -h "$DIST/cofellow-gateway" | cut -f1)"
 
-export VERSION GOARCH
+export VERSION GOARCH MAINTAINER
 
 echo "▸ 打 deb…"
 nfpm package -f packaging/gateway/nfpm.yaml -p deb -t "$DIST"

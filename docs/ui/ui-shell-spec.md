@@ -5,7 +5,7 @@
 
 ## 1. 背景
 
-`apps/zcode-go` 当前 GUI 由 `internal/ui/chat.go` 手写：左侧 `components.Sidebar`（240px）、顶部一行内嵌 `ui.Tabs("💬 Chat","📑 Files & Changes","⏱ Automations")`、消息 `MaxWidth(650/850)`、单行 `TextInput`。与 `packages/ui` 原版结构差距见 [ui-reference/10-go-roadmap.md](ui-reference/10-go-roadmap.md)。
+`apps/zcode-go` 当前 GUI 由 `internal/ui/chat.go` 手写：左侧 `components.Sidebar`（240px）、顶部一行内嵌 `ui.Tabs("💬 Chat","📑 Files & Changes","⏱ Automations")`、消息 `MaxWidth(650/850)`、单行 `TextInput`。与 `packages/ui` 原版结构差距见 [ui-reference/10-go-roadmap.md](../archive/go-roadmap-2026-11.md)。
 
 已决策（2026-11-17，见 [ui-reference/README.md](ui-reference/README.md)）：通用控件采用 `github.com/lobehub/lobe-mygo`，视觉用 Lobe 默认 token，侧栏 264px ↔ 完全隐藏，聊天组件自研组合，窗口顶部无 tab 条。
 

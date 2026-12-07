@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支上的新推送取消旧构建，避免排队堆积。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go（构建 / vet / 分层 / -race）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # 铁律 1：任何时候都必须能纯 Go 编译。
+      - name: 纯 Go 编译（CGO_ENABLED=0）
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: 分层依赖规则
+        run: go test ./test/arch/ -v
+
+      # 铁律 5 与并发正确性靠 -race 兜底；-race 需要 CGO，只作用于测试。
+      # 仓库有少量已知 flaky 用例（见 docs/status/PROGRESS.md），
+      # 失败时先看是否命中这些用例，不要直接放宽门禁。
+      - name: 单元测试（-race）
+        run: CGO_ENABLED=1 go test -race ./...
+
+  web:
+    name: Web 前端（tsc + vite build）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+
+  mobile:
+    name: 手机端（typecheck + vitest）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  docs:
+    name: 文档链接
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-doc-links.mjs
+
+  scripts:
+    name: 打包脚本语法
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash 语法
+        run: |
+          for f in scripts/*.sh packaging/gateway/*.sh; do
+            bash -n "$f"
+          done
+      # 只报错误级问题：CI 不承担代码风格仲裁，但要拦住会失效的脚本。
+      - name: shellcheck（error 级）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -S error scripts/*.sh packaging/gateway/*.sh

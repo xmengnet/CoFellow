@@ -3,7 +3,7 @@
 // 用法：
 //
 //	go run ./cmd/pluginmarket -out dist/plugin-marketplace \
-//	    -base-url https://cofellow.your-domain.example
+//	    -base-url https://your-domain.example
 //
 // 产物：
 //
@@ -25,7 +25,7 @@ import (
 
 func main() {
 	outDir := flag.String("out", "dist/plugin-marketplace", "输出目录（会作为静态站点根目录）")
-	baseURL := flag.String("base-url", "https://cofellow.your-domain.example", "站点根地址，用于生成插件包的绝对下载地址")
+	baseURL := flag.String("base-url", "", "站点根地址（必填），例如 https://your-domain.example，用于生成插件包的绝对下载地址")
 	flag.Parse()
 
 	if err := run(*outDir, *baseURL); err != nil {

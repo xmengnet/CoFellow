@@ -430,18 +430,18 @@ func TestSidePaneNewFileOpenFromEditCard(t *testing.T) {
 	writeTool := &ToolDisplayItem{
 		ToolCallID: "tc-write-1",
 		ToolName:   "write",
-		Input:      `{"file_path":"docs/learn/learning-guide.md","content":"# 学习指南\n## 第一步\nfor {}"}`,
-		Output:     "File successfully written to docs/learn/learning-guide.md (35 bytes)",
+		Input:      `{"file_path":"docs/kernel/runtime-flow-spec.md","content":"# 学习指南\n## 第一步\nfor {}"}`,
+		Output:     "File successfully written to docs/kernel/runtime-flow-spec.md (35 bytes)",
 		State:      types.ToolStateCompleted,
 	}
 
 	// 1. 测试直接调用 openToolFileInSidePane 能打开侧栏并建立 FileTab
-	app.openToolFileInSidePane("docs/learn/learning-guide.md", writeTool)
+	app.openToolFileInSidePane("docs/kernel/runtime-flow-spec.md", writeTool)
 	if !app.SidePaneOpen {
 		t.Fatalf("expected side pane to be open")
 	}
-	if !strings.HasSuffix(app.ActiveSidePaneTabID, "docs/learn/learning-guide.md") {
-		t.Fatalf("expected active tab to end with docs/learn/learning-guide.md, got %s", app.ActiveSidePaneTabID)
+	if !strings.HasSuffix(app.ActiveSidePaneTabID, "docs/kernel/runtime-flow-spec.md") {
+		t.Fatalf("expected active tab to end with docs/kernel/runtime-flow-spec.md, got %s", app.ActiveSidePaneTabID)
 	}
 
 	// 2. 验证渲染卡片包含「新建」与「在侧栏预览」按钮
@@ -454,7 +454,7 @@ func TestSidePaneNewFileOpenFromEditCard(t *testing.T) {
 	if !tt.HasText("新建") {
 		t.Fatalf("expected badge '新建' for write tool card")
 	}
-	if !tt.HasText("learning-guide.md") {
+	if !tt.HasText("runtime-flow-spec.md") {
 		t.Fatalf("expected file name in card")
 	}
 	if !tt.HasText("在侧栏预览") {
@@ -476,14 +476,14 @@ func TestArtifactsRebuildAndSyncCreatedFiles(t *testing.T) {
 				{
 					ID:    "call-w1",
 					Name:  "write",
-					Input: []byte(`{"file_path":"docs/learn/learning-guide.md","content":"# 学习指南\n第1行\n第2行"}`),
+					Input: []byte(`{"file_path":"docs/kernel/runtime-flow-spec.md","content":"# 学习指南\n第1行\n第2行"}`),
 				},
 			},
 		},
 		{
 			Role:       types.RoleTool,
 			ToolCallID: "call-w1",
-			Content:    types.ModelMessageContent{Text: "File successfully written to docs/learn/learning-guide.md (26 bytes)"},
+			Content:    types.ModelMessageContent{Text: "File successfully written to docs/kernel/runtime-flow-spec.md (26 bytes)"},
 		},
 	}
 
@@ -493,11 +493,11 @@ func TestArtifactsRebuildAndSyncCreatedFiles(t *testing.T) {
 		t.Fatalf("expected 1 artifact, got %d", len(app.Artifacts))
 	}
 	art := app.Artifacts[0]
-	if art.Path != "docs/learn/learning-guide.md" {
-		t.Fatalf("expected artifact path docs/learn/learning-guide.md, got %s", art.Path)
+	if art.Path != "docs/kernel/runtime-flow-spec.md" {
+		t.Fatalf("expected artifact path docs/kernel/runtime-flow-spec.md, got %s", art.Path)
 	}
-	if art.Title != "learning-guide.md" {
-		t.Fatalf("expected artifact title learning-guide.md, got %s", art.Title)
+	if art.Title != "runtime-flow-spec.md" {
+		t.Fatalf("expected artifact title runtime-flow-spec.md, got %s", art.Title)
 	}
 	if !strings.Contains(art.DiffText, "--- /dev/null") || !strings.Contains(art.DiffText, "+# 学习指南") {
 		t.Fatalf("expected synthesized unified diff, got %s", art.DiffText)

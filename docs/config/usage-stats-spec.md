@@ -14,7 +14,7 @@
 3. 数据来自**真实供应商 usage**，不再用字符数估算；
 4. 聚合口径与原版对齐，差异处在本文件「已知缺口」显式列出。
 
-非目标（单机版 P2，见 [ui-reference/README.md](../mygo-refactor/README.md)「单机版裁剪建议」）：
+非目标（单机版 P2，见 [ui-reference/README.md](../archive/mygo-refactor/README.md)「单机版裁剪建议」）：
 Coding Plan / 个人套餐 tab、账号额度、升级入口、分享与数据同步。
 
 ## 2. 数据模型与所有者

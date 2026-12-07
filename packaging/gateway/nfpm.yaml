@@ -5,10 +5,12 @@
 # 网关是纯服务端二进制，不依赖图形库，还要配 systemd 单元——
 # 两者的包内容与依赖完全不同，混用一套配置只会互相污染。
 #
-# 用法（scripts/package-gateway.sh 会自动填 VERSION / GOARCH）：
+# 用法（scripts/package-gateway.sh 会自动填 VERSION / GOARCH / MAINTAINER）：
 #
-#   VERSION=0.1.0 GOARCH=amd64 nfpm package -f packaging/gateway/nfpm.yaml -p deb
-#   VERSION=0.1.0 GOARCH=amd64 nfpm package -f packaging/gateway/nfpm.yaml -p archlinux
+#   VERSION=0.1.0 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
+#     nfpm package -f packaging/gateway/nfpm.yaml -p deb
+#   VERSION=0.1.0 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
+#     nfpm package -f packaging/gateway/nfpm.yaml -p archlinux
 
 name: cofellow-gateway
 arch: ${GOARCH}
@@ -16,13 +18,12 @@ platform: linux
 version: ${VERSION}
 section: net
 priority: optional
-maintainer: liyp <liyp@liyp.cc>
+maintainer: ${MAINTAINER}
 description: |
   CoFellow 手机远控网关。
   它把手机的请求配对转发给桌面 CoFellow；自身不保存任何业务数据，
   也不保存凭据——capability 由桌面生成并随连接注册。
 vendor: CoFellow
-homepage: https://cofellow.your-domain.example
 license: MIT
 
 # 不依赖任何系统库：纯 Go 静态编译（CGO_ENABLED=0）。

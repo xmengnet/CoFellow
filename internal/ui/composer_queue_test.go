@@ -530,9 +530,10 @@ func TestQueuePanel_StopPausesAndResumeBanner(t *testing.T) {
 	}
 	close(runner.gate)
 	waitRunnerText(t, runner, "first")
-	time.Sleep(100 * time.Millisecond)
-	// 收尾闭包在测试协程执行完，之后读展示态才与生产同序。
-	disp.Drain()
+	// 不能睡固定时长再 Drain：CI 上收尾闭包可能晚于 100ms 才投递，
+	// 那样 Drain 什么也没跑到，队列已经自动续发，「保持暂停」的断言
+	// 就会偶发失败。改为泵送直到本轮真正收尾（与生产同序）。
+	waitForTurnIdlePumping(t, app, disp.Drain)
 	if got := app.queuedForCurrentLocked(); len(got) != 1 {
 		t.Fatalf("queue should stay paused, got %+v", got)
 	}
@@ -551,4 +552,7 @@ func TestQueuePanel_StopPausesAndResumeBanner(t *testing.T) {
 	if app.QueuePaused() {
 		t.Fatal("queue should be resumed")
 	}
+	// 第二轮也要收尾：否则 t.TempDir 的 RemoveAll 会与后台 SaveSession
+	// 并发（偶发 "directory not empty"）。闸门已在前面关闭，这里只需泵送。
+	waitForTurnIdlePumping(t, app, disp.Drain)
 }

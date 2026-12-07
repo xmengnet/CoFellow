@@ -6,13 +6,14 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
 	sessionstore "liyp.cc/cofellow/internal/session"
 )
 
-func newQueueTestService(t *testing.T) (*Service, *sessionstore.SessionStore, *sessionstore.Session, chan struct{}) {
+func newQueueTestService(t *testing.T) (*Service, *stubRunner, *sessionstore.Session, chan struct{}) {
 	t.Helper()
 	store, err := sessionstore.NewSessionStore(filepath.Join(t.TempDir(), "sessions"))
 	if err != nil {
@@ -30,7 +31,7 @@ func newQueueTestService(t *testing.T) (*Service, *sessionstore.SessionStore, *s
 			return runner
 		},
 	})
-	return svc, store, sess, gate
+	return svc, runner, sess, gate
 }
 
 func TestRemoteQueueItemsGetStableClientRef(t *testing.T) {
@@ -84,7 +85,7 @@ func TestRemoteQueueItemsGetStableClientRef(t *testing.T) {
 }
 
 func TestRemoteQueueResumeAfterStop(t *testing.T) {
-	svc, _, sess, gate := newQueueTestService(t)
+	svc, runner, sess, gate := newQueueTestService(t)
 	ctx := context.Background()
 
 	if _, err := svc.Submit(ctx, Submission{
@@ -115,6 +116,24 @@ func TestRemoteQueueResumeAfterStop(t *testing.T) {
 		t.Fatal("queue still paused after resume")
 	}
 	close(gate)
-	// ResumeQueue 可能已续发队首；同样要等它收尾落盘结束再返回。
+	// ResumeQueue 会把队首提交放回队列，真正起跑由收尾路径的 kickDrain
+	// 异步完成。只等 seat 回到 idle 是不够的：第一轮刚结束时它本来就是
+	// idle，用例会在第二轮起跑前返回，留下后台 SaveSession 与
+	// t.TempDir 的 RemoveAll 并发（偶发 "directory not empty"）。
+	// 因此先等第二轮确实起来，再等它收尾落盘。
+	waitRunnerStarts(t, runner, 2)
 	waitSeatIdle(t, svc, sess.ID)
+}
+
+// waitRunnerStarts 等到 runner 已经起跑至少 n 轮。
+func waitRunnerStarts(t *testing.T, runner *stubRunner, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if runner.startCount() >= n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("runner started %d turns, want at least %d", runner.startCount(), n)
 }

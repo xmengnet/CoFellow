@@ -1,6 +1,5 @@
 [Unit]
 Description=CoFellow Gateway (phone remote control relay)
-Documentation=https://cofellow.your-domain.example
 # 网关只做出站/入站 WebSocket 转发，不依赖其它本地服务。
 # 但需要等网络就绪：桌面连接可能在启动瞬间就到来，
 # 那时网络栈还没好会让它退避重连（能恢复，只是多绕几秒）。

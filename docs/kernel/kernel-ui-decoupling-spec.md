@@ -1,8 +1,12 @@
 # 内核与 UI 解耦规范（SessionSeat + 流归属 + 可序列化事件）
 
-> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**P0、P1 已完成（P1 实施记录见
-> [p1-session-seat-steps.md](p1-session-seat-steps.md)），P2 大部分完成（工具每轮快照已落地，
-> 记忆分桶键与 SetWorkspace 共享根待收尾），P3 未实施。2026-11-21 起执行 §10 的 K1–K4 计划。**
+> 日期：2026-11-19 ｜ 范围：当时的 `apps/zcode-go`（即现在的仓库根）
+>
+> **落地状态（2026-12 复核）**：本文的 P0–P2 结论已全部落地——多会话 SessionSeat
+> （`internal/agent/session/seat.go`）、AgentService 统一请求表（`internal/agent/service`）、
+> 工具每轮快照与多端 adapter（桌面 / `webapi` / CLI）都在线上。**P3 的身份键 + revision +
+> lease 没有按本文实施**：多设备改由 `internal/gateway` + `internal/remotehost` 的
+> capability 隧道承担。下文保留作为设计溯源，具体行为以当前代码为准。
 >
 > 关联：[runtime-flow-spec.md](runtime-flow-spec.md)（工具事件 / 交互提问 / 工作区三条主链的现状）、
 > [message-stream-rendering-spec.md](../ui/message-stream-rendering-spec.md)（UI 侧 parts 呈现）、

@@ -127,6 +127,16 @@ func shellPreference() string {
 // 平台差异在这里收敛：POSIX 用 /dev/ptmx（ptyproc_unix.go），
 // Windows 用 ConPTY（ptyproc_windows.go）。上层只看到 ptyProc。
 func New(dir string, cols, rows int) (*Session, error) {
+	return newSessionWithSpec(dir, cols, rows, shell.ResolvePreference(shellPreference()))
+}
+
+// newSessionWithSpec 用指定的 shell 启动会话。
+//
+// 单独抽出来是为了测试：默认路径起的是用户自己的 login shell（bash/zsh -l），
+// rc 文件里可能挂着 p10k、zinit、nvm 之类，启动时间从毫秒到数秒不等，
+// 甚至会在 rc 里拉网络。用例要验证的是终端行为（滚动回溯、resize、
+// 输出监听），不该由开发者的 shell 配置决定成败。
+func newSessionWithSpec(dir string, cols, rows int, spec shell.Spec) (*Session, error) {
 	if cols <= 0 {
 		cols = DefaultCols
 	}
@@ -137,9 +147,9 @@ func New(dir string, cols, rows int) (*Session, error) {
 		dir = "."
 	}
 
-	proc, err := startPTY(dir, cols, rows, shellPreference())
+	proc, err := startPTY(dir, cols, rows, spec)
 	if err != nil {
-		return nil, fmt.Errorf("terminal: start %s: %w", Shell(), err)
+		return nil, fmt.Errorf("terminal: start %s: %w", spec.Path, err)
 	}
 
 	s := &Session{

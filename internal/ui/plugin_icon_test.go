@@ -84,7 +84,11 @@ func TestDefaultEnabledExcludesZCodeSpecificPlugins(t *testing.T) {
 
 // 技能能力行必须能拿到 SKILL.md 的 name/description（而不是只显示目录名）。
 func TestSkillCollectionParsesDescriptions(t *testing.T) {
-	root := "/home/dev/.zcode/cli/plugins/cache/zcode-plugins-official/documents/0.2.1"
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("user home not available")
+	}
+	root := filepath.Join(home, ".zcode", "cli", "plugins", "cache", "zcode-plugins-official", "documents", "0.2.1")
 	if _, err := os.Stat(root); err != nil {
 		t.Skip("documents plugin cache not present")
 	}

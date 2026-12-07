@@ -145,7 +145,7 @@ var pluginZipEpoch = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // BuildOfficialMarketplace 导出官方插件市场到 outDir，返回目录清单。
 //
-// baseURL 是站点根地址（例如 https://cofellow.your-domain.example），用于生成插件包的
+// baseURL 是站点根地址（例如 https://your-domain.example），用于生成插件包的
 // 绝对下载地址；不带尾斜杠也可以。
 func BuildOfficialMarketplace(outDir, baseURL string) (*MarketplaceManifest, error) {
 	if strings.TrimSpace(outDir) == "" {
@@ -395,7 +395,7 @@ func normalizeMarketplaceBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("baseURL 必须是完整地址（例如 https://cofellow.your-domain.example）: %q", raw)
+		return "", fmt.Errorf("baseURL 必须是完整地址（例如 https://your-domain.example）: %q", raw)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", fmt.Errorf("baseURL 只支持 http/https: %q", raw)

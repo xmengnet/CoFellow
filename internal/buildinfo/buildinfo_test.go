@@ -37,10 +37,11 @@ func TestDisplayVersion(t *testing.T) {
 	}
 }
 
-func TestGatewayURLHasDefault(t *testing.T) {
-	// 默认值必须存在：未注入 ldflags 时程序仍要能生成可用的配对链接。
-	// 空值会让二维码指向空地址，手机侧表现为「扫码后没反应」。
-	if GatewayURL == "" {
-		t.Fatalf("GatewayURL is empty; a default is required so plain `go build` works")
+func TestGatewayURLDefaultIsNeutral(t *testing.T) {
+	// 公开仓库不能把作者自己的部署地址编进二进制：默认必须为空，
+	// 由构建方用 ldflags 注入。空值时界面显示「未配置」、隧道不启动，
+	// 不会产生指向错误服务器的配对二维码。
+	if GatewayURL != "" {
+		t.Fatalf("GatewayURL default = %q, want empty so downstream builds inject their own", GatewayURL)
 	}
 }

@@ -58,9 +58,9 @@ type conStartupInfoEx struct {
 
 // startPTY 在 dir 下启动 shell（Windows / ConPTY 版本）。
 //
-// preference 是用户选定的 shell ID（config.terminal.shell）；空或 "auto"
-// 表示自动选择。解析失败时静默回落到自动选择，终端照常能开。
-func startPTY(dir string, cols, rows int, preference string) (ptyProc, error) {
+// spec 由调用方解析好（New 走 config.terminal.shell 偏好，测试直接给固定
+// shell），这里只负责把它挂到伪控制台上。
+func startPTY(dir string, cols, rows int, spec shell.Spec) (ptyProc, error) {
 	if err := procCreatePseudoConsole.Find(); err != nil {
 		return nil, errors.New("ConPTY needs Windows 10 1809 or later")
 	}
@@ -92,7 +92,7 @@ func startPTY(dir string, cols, rows int, preference string) (ptyProc, error) {
 		in:      os.NewFile(uintptr(inW), "conpty-in"),
 		out:     os.NewFile(uintptr(outR), "conpty-out"),
 	}
-	if err := p.spawn(dir, preference); err != nil {
+	if err := p.spawn(dir, spec); err != nil {
 		procClosePseudoConsole.Call(console)
 		_ = p.in.Close()
 		_ = p.out.Close()
@@ -102,7 +102,7 @@ func startPTY(dir string, cols, rows int, preference string) (ptyProc, error) {
 }
 
 // spawn 用伪控制台属性启动 shell 子进程。
-func (p *conPty) spawn(dir, preference string) error {
+func (p *conPty) spawn(dir string, spec shell.Spec) error {
 	var size uintptr
 	procInitializeProcThreadAttributeList.Call(0, 1, 0, uintptr(unsafe.Pointer(&size)))
 	list := make([]byte, size)
@@ -123,10 +123,8 @@ func (p *conPty) spawn(dir, preference string) error {
 	si.Flags = syscall.STARTF_USESTDHANDLES
 	si.StdInput, si.StdOutput, si.StdErr = syscall.InvalidHandle, syscall.InvalidHandle, syscall.InvalidHandle
 
-	// 用 ResolvePreference 而不是 Resolve：这里要起的是「给用户看的交互终端」，
-	// 与桌面终端（mygo 插件）用同一份偏好与同一套回落规则，
-	// 标题栏的 shell 名才与网格里实际跑的一致。
-	spec := shell.ResolvePreference(preference)
+	// spec 由 startPTY 的调用方解析（New 用 ResolvePreference，
+	// 与桌面终端 mygo 插件共用同一份偏好与回落规则）。
 	argv := append([]string{spec.Path}, spec.Args...)
 	cmdline, err := syscall.UTF16PtrFromString(conCommandLine(spec.Path, argv))
 	if err != nil {

@@ -40,18 +40,18 @@ func TestPackageDependencyDirections(t *testing.T) {
 			name:      "chat/model 与 chat/view 不依赖 UI",
 			applies:   func(rel string) bool { return rel == "internal/chat/model" || rel == "internal/chat/view" },
 			forbidden: []string{mod + "/internal/ui"},
-			why:       "手机端要复用消息模型与 Markdown 渲染，不能被迫链进 44k 行桌面外壳。",
+			why:       "手机端与 Web 端要复用消息模型与 Markdown 渲染，不能被迫链进 10 万行桌面外壳。",
 		},
 		{
 			name:      "webstatic 只依赖标准库",
 			applies:   func(rel string) bool { return rel == "internal/webstatic" },
 			forbidden: []string{mod + "/internal"},
-			why:       "WebView 宿主只为静态资源付 embed 的代价，不该链进 Agent 内核或 HTTP API。",
+			why:       "Web 端只为静态资源付 embed 的代价，不该链进 Agent 内核或 HTTP API。",
 		},
 		{
 			name:      "内核不依赖传输/表现层",
 			applies:   func(rel string) bool { return rel == "internal/core" || strings.HasPrefix(rel, "internal/core/") },
-			forbidden: []string{mod + "/internal/webapi", mod + "/internal/ui", mod + "/internal/legacy"},
+			forbidden: []string{mod + "/internal/webapi", mod + "/internal/ui", mod + "/internal/remotehost", mod + "/internal/hostnotify"},
 			why:       "内核不知道 HTTP 也不知道窗口；否则 CLI 与无头部署被迫带上 GUI 或 HTTP。",
 		},
 	}

@@ -20,10 +20,9 @@ type unixPty struct {
 
 // startPTY 在 dir 下启动 shell（POSIX 版本）。
 //
-// preference 是用户选定的 shell ID（config.terminal.shell）；空或 "auto"
-// 表示自动选择。解析失败时静默回落到自动选择，终端照常能开。
-func startPTY(dir string, cols, rows int, preference string) (ptyProc, error) {
-	spec := shell.ResolvePreference(preference)
+// spec 由调用方解析好（New 走 config.terminal.shell 偏好，测试直接给固定
+// shell），这里只负责把进程挂到 PTY 上。
+func startPTY(dir string, cols, rows int, spec shell.Spec) (ptyProc, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = dir
 	// TERM 若沿用宿主的 dumb/空值，shell 会关掉颜色与行编辑，这里给一个稳定的 xterm 值。

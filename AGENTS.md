@@ -3,12 +3,9 @@
 > **适用范围**：本文档是所有接手 **CoFellow**（前身是 ZCode 的 MyGo 重构分支）的 AI 智能体与工程师必须严格遵守的最高行为准则。
 > 在进行任何代码编写、重构或测试前，请务必完整阅读并严格遵守本文档。
 >
-> **仓库定位变更**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录，2026-11-26
-> 通过 `git subtree split` 独立成库，180 个提交的作者、时间与提交信息均原样保留。
+> **仓库来源**：本仓库原为 ZCode 仓库的 `apps/zcode-go/` 子目录，2026-11-26
+> 通过 `git subtree split` 独立成库，公开前按模块与日期归并了提交历史。
 > 因此本文档中出现的 `apps/zcode-go` 历史路径指的就是当前仓库根目录。
->
-> **学习入口**：第一次接手先读 [docs/learn/README.md](docs/learn/README.md)；
-> 代码放置与日常写法见 [docs/learn/project-conventions.md](docs/learn/project-conventions.md)。
 
 ---
 
@@ -18,7 +15,9 @@
 - **核心内核**：Turn 状态机（TurnMachine）、执行循环（Turn Loop）、DAG 工具调度与安全审计。
 - **记忆系统**：两阶段 Selector 召回、异步 Extraction 提取、闲时 Dream 整合，与 ZCode 现有记忆库（`~/.zcode/cli/memories/`）100% 互操作。
 - **原生 UI**：基于 MyGo `package ui` 实现流式 Markdown（自动语法闭合、逐词平滑淡入）、代码审查 DiffView、Ghostty 原生终端。
-- **性能基准**：单二进制跨平台分发（15MB~25MB）、冷启动 < 50ms、常驻内存 < 60MB。
+- **性能目标**：桌面端单二进制跨平台分发、冷启动与常驻内存以实际测量为准
+  （当前 linux/amd64 产物约 46MB）。改动涉及启动路径或常驻数据时，
+  用 `COFELLOW_PPROF=1` 起本地 pprof 端点复测，不要把未验证的数字写进文档。
 
 ---
 
@@ -69,8 +68,8 @@ flowchart TD
 - 先查 [docs/README.md](docs/README.md) 找到对应领域的规格文档：
   内核与编排在 `docs/kernel/`，UI 在 `docs/ui/`，配置在 `docs/config/`。
   进度与已知差距见 [docs/status/PROGRESS.md](docs/status/PROGRESS.md)。
-- 立项期的全景设计在 [docs/mygo-refactor/](docs/mygo-refactor/)，保留作为设计溯源；
-  部分内容已过时，以 `docs/kernel/` 与进度看板为准。
+- 立项期的全景设计已归档在 [docs/archive/mygo-refactor/](docs/archive/mygo-refactor/README.md)，
+  仅作设计溯源；部分内容已过时，以 `docs/kernel/` 与进度看板为准。
 - 确认本次改动影响的数据结构、所有权以及是否涉及协议更新。
 
 ### 第二步：编写或更新单元测试（测试先行）
@@ -131,28 +130,37 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 │   ├── cli/                          # 终端交互式 CLI（无 GUI 的完整客户端）
 │   ├── web/                          # Web 端（JSON + SSE，内嵌前端产物）
 │   ├── remote/                       # 无头远程宿主（起 webapi + 连网关）
-│   └── gateway/                      # 远控中继网关
+│   ├── gateway/                      # 远控中继网关（无状态，只搬字节）
+│   └── pluginmarket/                 # 云端插件市场静态站生成器
 ├── mobile/                           # React Native 手机端（Expo，独立 Node 工程）
+├── web/                              # Web 前端源码（React 19 + Vite，产物嵌入 webstatic）
 ├── internal/
 │   │
 │   ├── ── 内核层：不知道 HTTP，也不知道窗口 ──
 │   ├── core/                         # Agent 执行内核
-│   │   ├── types/                  # 协议核心数据结构 (ModelToolCall, TurnEvent 等)
-│   │   ├── machine/                # Turn 状态机与生命周期
-│   │   ├── loop/                   # Turn Loop 执行主循环
-│   │   ├── context/                # Token 预算管理与 Microcompact 微压缩
-│   │   ├── permission/             # 审批请求表与风险分级
-│   │   ├── plan/                   # 计划模式控制器
-│   │   ├── subagent/               # 子代理编排
-│   │   └── hooks/                  # 生命周期钩子
+│   │   ├── types/                    # 协议核心数据结构 (ModelToolCall, TurnEvent 等)
+│   │   ├── machine/                  # Turn 状态机与生命周期
+│   │   ├── loop/                     # Turn Loop 执行主循环
+│   │   ├── context/                  # Token 预算管理与 Microcompact 微压缩
+│   │   ├── permission/               # 审批请求表与风险分级
+│   │   ├── plan/                     # 计划模式控制器
+│   │   ├── subagent/                 # 子代理编排
+│   │   └── hooks/                    # 生命周期钩子
 │   ├── agent/                        # Runtime 装配 + Service 编排层
-│   ├── memory/                       # 记忆子系统 (100% 兼容 ZCode 记忆格式)
-│   ├── tools/                        # 工具系统（内置 / MCP / DAG 调度）
-│   ├── model/                        # LLM API 客户端 (流式 SSE、Reasoning 标签)
+│   ├── memory/                       # 记忆子系统（store / recall / extraction / dream）
+│   ├── tools/                        # 工具系统（builtin / search / bash / diff / mcp / scheduler）
+│   ├── model/                        # LLM API 客户端（流式 SSE、思考档位、图片生成）
 │   ├── session/ project/ worktree/   # 会话 / 项目 / worktree 持久化
+│   ├── filecheckpoint/               # 写文件前的原样镜像，支撑轮次级撤销
+│   ├── knowledge/                    # 知识库（FTS5 + 向量混合检索、异步导入）
+│   ├── buddy/                        # 伙伴：Profile / Home / canonical 会话 / 跨会话工具
+│   ├── composer/                     # 输入框触发符（/ @ $）的共享规则
 │   ├── config/ skills/               # 配置 / 技能
 │   ├── usage/ automation/ plugin/    # 用量 / 自动化 / 插件
-│   ├── sqliteutil/ buildinfo/ powermgr/ terminal/ notify/ importer/
+│   ├── voice/                        # 语音输入（麦克风 PCM → 文本）
+│   ├── logging/ profiling/           # 运行日志 / 可选 pprof 端点
+│   ├── terminal/ notify/ importer/   # PTY / 通知策略 / ZCode 数据导入
+│   ├── sqliteutil/ buildinfo/ powermgr/ sessiontitle/
 │   │
 │   ├── ── 传输层：知道 HTTP，不知道窗口 ──
 │   ├── webapi/                       # JSON + SSE 接口（会话/项目/工具/设置/事件流）
@@ -161,33 +169,30 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 │   ├── remote/                       # 隧道协议与桌面侧隧道客户端
 │   └── remotehost/                   # 远控设备与配对管理
 │   │
-│   ├── ── 客户端层：手机侧，不依赖渲染框架 ──
-│   ├── mobile/
-│   │   ├── link/                     # 配对链接解析（纯函数）
-│   │   ├── cache/                    # 离线缓存（SQLite）
-│   │   └── policy/                   # 缓存白名单（纯函数）
-│   └── legacy/webview/               # WebView 手机客户端（待原生版取代后整体删除）
-│   │
 │   ├── ── 表现层：知道怎么画，不知道连的是谁 ──
 │   ├── chat/
-│   │   ├── model/                    # 消息片段模型 + 顺序推导（纯数据）
-│   │   └── view/                     # Markdown / 代码块 / 公式 / Mermaid 渲染
-│   └── ui/                           # 桌面外壳：窗口、顶栏、侧栏、设置、模态
-│   └── hostnotify/                   # 桌面托盘与系统通知
+│   │   ├── model/                    # 消息片段模型 + 顺序推导（纯数据，手机端可复用）
+│   │   └── view/                     # Markdown / 代码块 / LaTeX / Mermaid 渲染
+│   ├── ui/                           # 桌面外壳：窗口、顶栏、侧栏、设置、模态
+│   └── hostnotify/                   # 桌面托盘与系统通知适配
 ├── pkg/                              # 可独立复用的纯内核（不依赖 internal）
-│   ├── mermaid/                      # Mermaid 图表解析、排版与 SVG 生成
-│   ├── gitgraph/                     # Git 提交图谱读取与泳道布局
-│   └── modelcatalog/                 # 内嵌模型能力目录（models.dev 快照）
+│   ├── mermaid/ gitgraph/            # Mermaid 排版与 Git 提交图谱
+│   ├── modelcatalog/                 # 内嵌模型能力目录（models.dev 快照）
+│   ├── shell/                        # 跨平台 shell 方言解析
+│   └── sysproc/                      # 跨平台子进程启动属性
 └── test/                             # 端到端集成测试与跨平台用例
 ```
 
-**三条必须守住的依赖方向**（都有测试或 go list 可查）：
+手机端的可复用层（配对链接解析、离线缓存、缓存白名单）已经迁到 `mobile/src/`
+的 TypeScript 实现里，`internal` 下不再保留 Go 版客户端层。
+
+**四条必须守住的依赖方向**（都有测试或 go list 可查）：
 
 | 规则 | 原因 |
 | --- | --- |
-| `chat/model`、`chat/view` 不导入 `internal/ui` | 原生手机端要复用它们；一旦反向依赖，手机端就得把 44k 行桌面外壳一起链进去 |
-| `webstatic` 不导入 `webapi`，也不导入任何内核包 | 它是纯静态托管；WebView 客户端只该为 embed 付这个代价，不该链进整个 Agent |
-| 内核层不导入 `webapi` / `ui` / `legacy` | 反向依赖会让 CLI 与无头部署被迫带上 GUI 或 HTTP |
+| `chat/model`、`chat/view` 不导入 `internal/ui` | 手机端与 Web 端要复用它们；一旦反向依赖，就得为渲染逻辑链进 10 万行桌面外壳 |
+| `webstatic` 不导入 `webapi`，也不导入任何内核包 | 它是纯静态托管；只该为 embed 付这个代价，不该链进整个 Agent |
+| 内核层不导入 `webapi` / `ui` / `hostnotify` | 反向依赖会让 CLI 与无头部署被迫带上 GUI 或 HTTP |
 | `pkg/*` 不导入 `internal/*` | 纯内核要能单独测试、单独开源；反向依赖会把产品代码拖进来 |
 
 以上四条由 `test/arch` 自动检查；新增边界时同步补规则。
@@ -198,7 +203,7 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 
 1. **绝对不要向 `MEMORY.md` 写入正文**：
    `MEMORY.md` 必须保持纯索引（`- [标题](slug.md) — 一句话描述`），因为它在每个会话首次组装配系统提示词时被注入（上限 200 行 / 25KB，超限截断并警告），正文写入会导致系统提示迅速膨胀、并把更靠后的索引条目挤出上下文。
-   详见 [docs/mygo-refactor/03-MEMORY-SUBSYSTEM.md](docs/mygo-refactor/03-MEMORY-SUBSYSTEM.md) §2.4。
+   详见 [docs/archive/mygo-refactor/03-MEMORY-SUBSYSTEM.md](docs/archive/mygo-refactor/03-MEMORY-SUBSYSTEM.md) §2.4。
 2. **`Edit` 工具的字符串替换必须唯一**：
    在实现 `Edit` 工具时，如果 `old_string` 在目标文件中出现 0 次或超过 1 次，必须直接返回明确错误，绝对不能盲目猜测或强制替换第一处。
 3. **Bash 命令审计必须用 AST，禁止正则**：

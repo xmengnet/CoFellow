@@ -1,7 +1,9 @@
 # CoFellow Web API 接口集合与开发进度规范 (前端对接文档)
 
 > **目标受众**：负责 Web 前端开发（LobeHub 风格实现）的会话与工程师。  
-> **后端架构**：纯 Go 原生实现（`apps/zcode-go/internal/web`），直连 `service.Service`，零 CGO / 零 GUI 依赖。  
+> **后端架构**：纯 Go 原生实现，直连 `agent/service`，零 CGO / 零 GUI 依赖。
+> 代码位置：当时的 `internal/web` 已拆成 `internal/webapi`（JSON + SSE）与
+> `internal/webstatic`（前端产物 embed 与静态托管）。  
 > **服务地址**：专属默认端口 `http://127.0.0.1:5735`，已配置全局 CORS，支持 Vite 代理无缝接入。
 
 ---

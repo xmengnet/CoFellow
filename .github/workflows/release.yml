@@ -1,0 +1,101 @@
+name: Release
+
+# 只发布「纯 Go 单二进制」入口；桌面端依赖 mygo 与 GTK，手机端依赖 Android SDK，
+# 都由各自平台的构建脚本产出，不放进这里。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要构建的 tag（手动触发时填写，例如 v0.2.0）
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    name: ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 构建
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          ext=""
+          [ "$GOOS" = windows ] && ext=".exe"
+          for cmd in cli web remote gateway; do
+            out="dist/${GOOS}-${GOARCH}/cofellow-${cmd}${ext}"
+            mkdir -p "$(dirname "$out")"
+            go build -trimpath \
+              -ldflags "-s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=${ver}'" \
+              -o "$out" "./cmd/${cmd}"
+          done
+          # 网关地址属于部署事实，发布包不注入任何人的域名：
+          # 下载者用自己的 -gateway / 环境变量指定。
+
+      - name: 归档
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          cd "dist/${GOOS}-${GOARCH}"
+          if [ "$GOOS" = windows ]; then
+            zip -9 "../cofellow-${GOOS}-${GOARCH}.zip" ./*
+          else
+            tar -czf "../cofellow-${GOOS}-${GOARCH}.tar.gz" ./*
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cofellow-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.goos == 'windows'
+        with:
+          name: cofellow-${{ matrix.goos }}-${{ matrix.goarch }}-zip
+          path: dist/*.zip
+
+  publish:
+    name: 发布到 GitHub Release
+    needs: binaries
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: false

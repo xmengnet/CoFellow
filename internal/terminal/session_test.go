@@ -1,11 +1,52 @@
 package terminal
 
 import (
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"liyp.cc/cofellow/pkg/shell"
 )
+
+// newTestSession 用「最小 shell」启动测试会话，绕开用户的 shell 配置。
+//
+// 为什么不能直接 New：它起的是 login shell（bash/zsh -l），会 source
+// .zshrc / .bashrc。开发者机器上常见 p10k + zinit + nvm + conda，
+// 启动时间从毫秒到数秒不等，个别 rc 还会联网拉插件——测试于是偶发
+// 「8 秒等不到提示符」，且失败率取决于谁的 dotfiles 更重。
+//
+// 这里固定成不进交互模式的 sh：
+//   - POSIX：sh（无 -l、无 -i），PATH 给最短可用集合；
+//   - Windows：cmd /c，ConPTY 下同样能回显。
+//
+// 环境变量一并收窄：HOME/ZDOTDIR 指到临时目录，即使 shell 意外读了
+// rc 也读不到用户那份。
+func newTestSession(t *testing.T, cols, rows int) (*Session, error) {
+	t.Helper()
+	home := t.TempDir()
+
+	var spec shell.Spec
+	if runtime.GOOS == "windows" {
+		spec = shell.Spec{Path: "cmd.exe"}
+	} else {
+		sh := "/bin/sh"
+		if _, err := os.Stat(sh); err != nil {
+			sh = "sh"
+		}
+		spec = shell.Spec{Path: sh}
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("ENV", "")
+	t.Setenv("BASH_ENV", "")
+	t.Setenv("PROMPT_COMMAND", "")
+	t.Setenv("PS1", "$ ")
+	return newSessionWithSpec(t.TempDir(), cols, rows, spec)
+}
 
 // TestSessionRunsShellAndEchoes 验证真实 PTY 会话：能启动 shell、执行命令、
 // 拿到带颜色的输出，并能把按键写回去。
@@ -13,7 +54,7 @@ func TestSessionRunsShellAndEchoes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
 	}
-	sess, err := New(t.TempDir(), 100, 24)
+	sess, err := newTestSession(t, 100, 24)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -75,7 +116,7 @@ func TestSessionResize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
 	}
-	sess, err := New(t.TempDir(), 80, 20)
+	sess, err := newTestSession(t, 80, 20)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -93,7 +134,7 @@ func TestSessionOutputListener(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
 	}
-	sess, err := New(t.TempDir(), 80, 20)
+	sess, err := newTestSession(t, 80, 20)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -160,7 +201,7 @@ func TestSessionCloseIsIdempotent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
 	}
-	sess, err := New(t.TempDir(), 80, 20)
+	sess, err := newTestSession(t, 80, 20)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -201,7 +242,7 @@ func TestScrollbackKeepsScrolledLines(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns a real shell")
 	}
-	sess, err := New(t.TempDir(), 80, 10)
+	sess, err := newTestSession(t, 80, 10)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

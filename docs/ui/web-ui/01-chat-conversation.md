@@ -341,8 +341,8 @@ Conversation root（flex column，bg-layout）
 | `web/src/ui/markdown/*` | 新增 `Markdown` / `CodeBlock` |
 | `web/src/features/Conversation/model.ts` | 新增 `buildTurns()` 与块类型 |
 | `web/src/features/Conversation/MessageItem.tsx` | 新增用户/助手消息 |
-| `web/src/features/Conversation/Reasoning.tsx` | 新增单行思考 |
-| `web/src/features/Conversation/ToolCall.tsx` | 新增单行工具 |
+| `web/src/features/Conversation/ReasoningBlock.tsx` | 新增单行思考 |
+| `web/src/features/Conversation/ToolCallRow.tsx` | 新增单行工具 |
 | `web/src/features/Conversation/Welcome.tsx` | 新增底部对齐欢迎页 |
 | `web/src/features/Conversation/useAutoScroll.ts` | 新增接近底部才跟随 |
 | `web/src/features/Conversation/index.tsx` | 重写会话布局与头部 |
@@ -350,7 +350,7 @@ Conversation root（flex column，bg-layout）
 | `web/src/features/ChatInput/index.tsx` | 重写输入卡表面、模型触发器、发送/停止 |
 | `web/src/store/useAppStore.ts` | 新增 `composerDraft`；主题默认跟随系统 |
 | `web/src/components/MarkdownView.tsx` | 改为新 Markdown 的兼容包装 |
-| `web/src/features/NavPanel/index.tsx` | 替换 emoji logo、去蓝色激活态、去假状态灯 |
+| `web/src/features/Conversation/index.tsx`（侧栏已并入主布局） | 替换 emoji logo、去蓝色激活态、去假状态灯 |
 | `web/src/features/Settings/index.tsx`、`Automations/index.tsx` | 主色按钮改用 `--color-primary-foreground` |
 
 ## 17. 后续数据契约（Go 侧）

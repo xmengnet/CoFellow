@@ -27,7 +27,7 @@ require (
     github.com/lobehub/lobe-mygo v0.0.0
     github.com/yldm-tech/ai-logo/mygo v0.0.0
 )
-replace github.com/egoist/mygo => /home/user/VSCode/mygo
+replace github.com/egoist/mygo => ../mygo   // 仅本地调试用，仓库依赖官方版本
 ```
 
 `go build ./...` **退出码 0**。说明 lobe-mygo 虽然 `go.mod` 声明 mygo v0.8.4-pseudo，但 API 与 v0.9.2 兼容（至少本次 import 的全部组件）。
