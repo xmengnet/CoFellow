@@ -32,6 +32,7 @@
 | [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
 | [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（待实施） |
 | [slash-command-catalog.md](kernel/slash-command-catalog.md) | **斜杠命令单一权威来源**：`internal/command` 目录、端能力（Surfaces）、自定义命令 `commands/*.md` 与三端接线 |
+| [tui-and-distribution.md](kernel/tui-and-distribution.md) | **终端客户端**：为何不用现成 TUI 库、抄 PiG 的内联差量渲染、M0/M1 分阶段、GUI 与 CLI 分开分发 |
 
 ## knowledge/ — 知识库与资料库
 
@@ -139,7 +140,7 @@
 | [review-composer-changes-2026-11-18.md](status/review-composer-changes-2026-11-18.md) | 输入栏改动评审（2026-11-18） |
 | [zcode-import-onboarding-spec.md](status/zcode-import-onboarding-spec.md) | 原生 ZCode 数据导入与首启引导 |
 | [buddy-assistant-spec.md](status/buddy-assistant-spec.md) | 伙伴（主助手）V2 对齐规范与实施进度（Phase 1–2 已落地） |
-| [tui-cli-spec.md](status/tui-cli-spec.md) | TUI / CLI 交互规范 |
+| [tui-cli-spec.md](status/tui-cli-spec.md) | ⚠️ 已作废（Bubbletea 选型过时）→ [tui-and-distribution.md](kernel/tui-and-distribution.md) |
 
 ## archive/ — 归档
 

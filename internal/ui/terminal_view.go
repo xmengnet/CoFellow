@@ -616,7 +616,6 @@ func rgbToColor(v uint32) ui.Color {
 	return ui.RGB(uint8(v>>16&0xFF), uint8(v>>8&0xFF), uint8(v&0xFF))
 }
 
-
 // terminalKeySequence 把一次按键映射成 VT 转义序列。
 func terminalKeySequence(ev ui.InputEvent) string {
 	ctrl := ev.Mods&ui.Ctrl != 0

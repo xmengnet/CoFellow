@@ -1247,3 +1247,77 @@ func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 	app.saveSidebarState()
 	app.mu.Unlock()
 }
+
+// promoteDraftSessionLocked 把一个刚由草稿创建出来的会话设为当前会话。
+//
+// 之所以不能直接 `CurrentSession = sess`：切换会话需要做的收尾远不止换指针
+// （见 activateSessionLocked）。草稿转正曾经只手工设了几个字段，漏掉的部分
+// 会以「看起来像 bug」的形式冒出来：
+//
+//   - hydrateMessagesLocked 不调用 → nextMsgID 不归零，新会话的消息 ID
+//     接着上一个会话继续涨（ID 不再从 1 开始，调试时极易误判成「串会话」）；
+//   - resetPlanStateLocked 不调用 → 若草稿前一个会话还在计划模式，
+//     新会话会凭空显示计划横幅；
+//   - refreshPendingPermissionLocked 不调用 → 别的会话的审批卡会浮在
+//     这个全新会话上方；
+//   - syncStreamingFlagsLocked 不调用 → 别的会话在跑时，新会话的输入框
+//     会被误判为「执行中」而拒绝提交；
+//   - applySessionExecutionLocked 不调用 → 会话自己的模型/档位不生效。
+//
+// 与 activateSessionLocked 的差别只有两点：不暂存当前输入（草稿的输入
+// 马上就要作为首条消息发出去），以及不重置导航轨（新会话是从草稿切换
+// 过来的，导航历史由调用方用 navReplaceDraft 处理）。
+//
+// 调用方需持有 app.mu。
+func (app *ChatApp) promoteDraftSessionLocked(sess *session.Session) {
+	if sess == nil {
+		return
+	}
+	app.CurrentSession = sess
+	app.Draft = false
+	app.DraftProjectID = ""
+	app.DraftProjectName = ""
+	app.DraftWorkspacePath = ""
+	app.draftPromptRecorded = true
+	app.ActiveTab = 0
+	app.ShowBackToBottom = false
+	app.WorktreeCardCollapsed = false
+	// 子代理卡归属按消息 ID 记：新会话的消息 ID 会从 1 重新开始，
+	// 旧归属表留着必然把卡片挂错消息。
+	app.SubagentOwners = nil
+	// 草稿期间可能残留上一会话的语音录音（切到草稿时已 abort，
+	// 这里再兜一次，保证新会话从干净状态起跑）。
+	app.abortVoiceLocked()
+	app.resetPlanStateLocked()
+	// 注意：这里**不 hydrate**。草稿转正时 sess.Messages 刚由调用方构造好
+	// （首条用户消息已写入），而 app.Messages 里已有同一条消息的气泡。
+	// hydrate 会把它们重新生成一遍，表现为「发一条消息出现两遍」。
+	// 只清单调 ID 计数器，让后续追加的消息从 hydrate 语义下的起点开始数。
+	app.nextMsgID = 0
+	for _, msg := range app.Messages {
+		if msg.ID > app.nextMsgID {
+			app.nextMsgID = msg.ID
+		}
+	}
+	app.rebuildArtifactsLocked(sess.Messages)
+	app.LastPromptTokens = estimateContextTokens(session.ProjectActiveContext(sess))
+	app.LastMetrics = nil
+	app.LastTotalInputTokens = 0
+	app.LastCachedTokens = 0
+	app.clearStepUsageLocked()
+	app.LastBreakdown = breakdownForSession(sess)
+	app.restoreInputLocked()
+	app.restoreAttachmentsLocked()
+	app.rebindWorkspaceLocked(sess.WorkspacePath)
+	app.resetTurnMachineLocked()
+	app.syncActiveAssistForCurrentLocked()
+	app.refreshPendingPermissionLocked()
+	app.syncStreamingFlagsLocked()
+	for _, cb := range app.applySessionExecutionLocked(sess) {
+		if cb != nil {
+			cb()
+		}
+	}
+	app.ListState.FollowEnd = false
+	app.ListState.ScrollToEnd()
+}

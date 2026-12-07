@@ -29,12 +29,35 @@ type Sender struct {
 	activate func()
 }
 
+// playSound 是 Show 里的发声动作，抽成变量以便测试断言「哪种情况该响」。
+//
+// 不直接调 PlayNotificationSound 的原因：测试要能在无声卡环境下判定
+// 「有没有要求发声」，而不是去听。生产值见 sounds.go。
+var playSound = PlayNotificationSound
+
+// shouldPlaySound 决定一条通知要不要出声：用户关掉提示音（Silent）就不响。
+//
+// 抽成纯函数而不是写在 Show 里：Show 会碰 mygo 的平台通知能力，
+// 在没有窗口/事件循环的测试进程里会阻塞；而这个判定才是真正要锁住的语义。
+func shouldPlaySound(m notify.Message) bool { return !m.Silent }
+
 // Show 展示一条通知。
 func (s *Sender) Show(m notify.Message) {
+	// 提示音由 CoFellow 自己播，不交给通知守护进程。
+	//
+	// 顺序与理由见 sounds.go：系统通知的「静音」标记只对部分守护进程
+	// 生效，用户在我们这边打开了提示音却仍听不到。自播放在最前面，
+	// 保证「通知弹不出来（无 D-Bus / 权限被拒）但声音该响」时也能听到。
+	if shouldPlaySound(m) {
+		playSound()
+	}
 	if !mygo.NotificationsSupported() {
 		// macOS 未打包、Linux 无 D-Bus 会话都属于正常情况，静默跳过。
 		return
 	}
+	// 系统通知一律带 Silent：声音已由上面自己播，不能再让守护进程叠一层，
+	// 否则在那些实现了 suppress-sound 的桌面（KDE / GNOME）会响两声。
+	//
 	// 不注册 per-notification 的 OnClick：点击统一走 App 级的
 	// OnNotificationClick（见 Mount）。mygo 在通知被点击时会先触发
 	// per-notification 监听、再触发 App 级监听，两处都注册会导致同一击
@@ -44,7 +67,7 @@ func (s *Sender) Show(m notify.Message) {
 		ID:     m.ID,
 		Title:  m.Title,
 		Body:   m.Body,
-		Silent: m.Silent,
+		Silent: true,
 	}).Show()
 }
 

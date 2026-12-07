@@ -550,9 +550,9 @@ func (app *ChatApp) renderTurnNavigatorRow(c *ui.Context, tk *theme.Tokens, inde
 
 	// 短横条：宽度按山峰缩放，颜色按 tone；缩放围绕左缘展开，与轨道左对齐。
 	row.Children(func() {
-		bar := ui.Box(c).Width(turnNavigatorBarWidth * visual.scaleX).
+		bar := ui.Box(c).Width(turnNavigatorBarWidth*visual.scaleX).
 			Height(turnNavigatorBarHeight).
-			Radius(turnNavigatorBarHeight / 2).
+			Radius(turnNavigatorBarHeight/2).
 			TransformOrigin(0, 0.5)
 		// 配色对齐原版：hover 焦点与活动格都用最高对比色（原版 focus / active 都是
 		// bg-foreground），其余用最淡的一档，两者的层级差才够大。

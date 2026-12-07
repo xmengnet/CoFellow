@@ -178,7 +178,7 @@ func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
 		SessionID:   data.SessionID,
 		Content:     types.NewTextContent(prompt),
 		DisplayText: prompt,
-		Channel:      "desktop-side-chat",
+		Channel:     "desktop-side-chat",
 		Delivery:    agentsession.DeliveryQueue,
 		ClientRef:   clientRef,
 	})

@@ -2023,27 +2023,35 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 				app.ApplyWorktreeToSession(sess, projectPath, wsPath, worktreeLog)
 				_ = app.SessionStore.SaveSession(sess)
 			}
-			// 草稿里的右侧面板属于「尚未落盘的任务」：会话创建成功后转交给它，
-			// 既保留用户刚打开的文件，又不把状态留在草稿槽供下个新任务复用。
-			app.promoteDraftSidePaneStateLocked(sess.ID)
-			app.CurrentSession = sess
+			// 执行偏好与权限档位先写进会话对象，再交给 promoteDraftSessionLocked：
+			// 后者会按会话对象重绑运行时（applySessionExecutionLocked），
+			// 顺序反了会把旧档位重新套到新会话上。
 			if app.CurrentProviderID != "" && app.CurrentModel != "" {
-				app.CurrentSession.ProviderID = app.CurrentProviderID
-				app.CurrentSession.ModelID = app.CurrentModel
+				sess.ProviderID = app.CurrentProviderID
+				sess.ModelID = app.CurrentModel
 				cfg, _ := config.LoadConfig()
 				if cfg != nil && cfg.Selection.ProviderID == app.CurrentProviderID && cfg.Selection.ModelID == app.CurrentModel {
-					app.CurrentSession.ReasoningLevel = cfg.Selection.ReasoningLevel
+					sess.ReasoningLevel = cfg.Selection.ReasoningLevel
 				}
 			}
 			if app.PermissionMode != "" {
-				app.CurrentSession.PermissionMode = app.PermissionMode
-				if app.OnSessionPermissionModeChanged != nil {
-					app.OnSessionPermissionModeChanged(app.CurrentSession.ID, app.PermissionMode)
-				}
+				sess.PermissionMode = app.PermissionMode
 			}
 			// 草稿态里勾选的知识库随首条提交写入会话：作用域是会话级状态，
 			// 不能在创建时丢掉，否则用户勾了却检索不到。
-			app.CurrentSession.KnowledgeBaseIDs = append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
+			sess.KnowledgeBaseIDs = append([]string(nil), app.KnowledgePage.EnabledBaseIDs...)
+			// 草稿里的右侧面板属于「尚未落盘的任务」：会话创建成功后转交给它，
+			// 既保留用户刚打开的文件，又不把状态留在草稿槽供下个新任务复用。
+			app.promoteDraftSidePaneStateLocked(sess.ID)
+			// 与「切换会话」走同一套收尾：hydrate（含 nextMsgID 归零）、
+			// 计划状态复位、运行态重算、审批卡刷新、执行偏好重绑。
+			// 旧实现直接 CurrentSession = sess 就完事，导致新会话带着
+			// 上一个会话的消息 ID 计数、计划横幅与任何残留审批卡。
+			app.promoteDraftSessionLocked(sess)
+			if app.OnSessionPermissionModeChanged != nil && app.PermissionMode != "" {
+				app.OnSessionPermissionModeChanged(sess.ID, app.PermissionMode)
+			}
+			app.CurrentSession = sess
 			app.CurrentSession.Messages = append(app.CurrentSession.Messages, types.ModelMessage{
 				Role:      types.RoleUser,
 				Content:   content,
@@ -2080,9 +2088,11 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		}},
 	}
 	app.promoteDraftSidePaneStateLocked(fallbackSession.ID)
-	app.CurrentSession = fallbackSession
+	// 兜底会话同样走完整收尾：它是内存会话，但 hydrate/计划复位/运行态
+	// 重算这些视图状态与是否落盘无关。
+	app.promoteDraftSessionLocked(fallbackSession)
 	if app.OnSessionPermissionModeChanged != nil && app.PermissionMode != "" {
-		app.OnSessionPermissionModeChanged(app.CurrentSession.ID, app.PermissionMode)
+		app.OnSessionPermissionModeChanged(fallbackSession.ID, app.PermissionMode)
 	}
 	app.Draft = false
 	app.navReplaceDraft = true

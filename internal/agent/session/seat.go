@@ -544,6 +544,12 @@ const (
 	InterruptReasonWaitCaller = "wait-caller-cancelled"
 	// InterruptReasonBuddyStop 伙伴（Buddy）停止任务轮次。
 	InterruptReasonBuddyStop = "buddy-stop"
+	// InterruptReasonCLIStop 终端客户端 Ctrl+C 或 /stop 命令。
+	//
+	// 与桌面端的 desktop-stop 分开记录：CLI 的 Ctrl+C 语义是
+	// 「停止本轮、保留半轮正文、不退出程序」，事后从 InterruptReason
+	// 能直接区分是谁停的。
+	InterruptReasonCLIStop = "cli-stop"
 )
 
 // SetActiveRunner 设置当前正在执行的执行器（running 时登记，收尾置 nil）。

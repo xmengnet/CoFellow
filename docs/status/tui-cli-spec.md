@@ -1,4 +1,23 @@
-# 终端 TUI（Terminal UI）架构与分步实施规范
+# 终端 TUI（Terminal UI）架构与分步实施规范 —— ⚠️ 已作废
+
+> **本文已作废（2026-12-07）**，仅作设计溯源保留。请阅读
+> [kernel/tui-and-distribution.md](../kernel/tui-and-distribution.md)。
+>
+> 作废原因（两条，任何一条都足以推翻本文）：
+> 1. **选型错了**：本文指定 Bubbletea + Lipgloss + Bubbles，但三个最接近的
+>    产品（PiG、原版 ZCode CLI、Claude Code）都是自研渲染器。Bubbletea 在
+>    agent 场景有三处硬伤：滚轮与终端原生拖选互斥、看不见 scrollback、
+>    全量 `View()` 与流式 token 冲突。详见新文档 §1。
+> 2. **接口已过时**：本文用 `Seat.ExecuteTurn` + `types.SeqSink` 直接注入，
+>    该方式已被 `service.Subscribe` 的事件流取代（见
+>    [kernel-ui-decoupling-spec.md](../kernel/kernel-ui-decoupling-spec.md)）。
+>
+> 新方案改为：抄 PiG 的**内联差量渲染**（历史进终端原生 scrollback），
+> 不引入任何 TUI 框架，只用 `golang.org/x/term` 之类底层库。
+
+---
+
+## 以下为原始设计（已作废，勿照此实施）
 
 > 日期：2026-11-20 ｜ 状态：设计已定（待实施） ｜ 范围：`apps/zcode-go`
 > 对应目标：构建类似 Claude Code / Codex CLI 的现代化生产级终端交互界面。

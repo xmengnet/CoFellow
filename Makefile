@@ -16,7 +16,7 @@ MARKETPLACE_OUT ?= dist/plugin-marketplace
 
 LDFLAGS := -s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$(VERSION)' -X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
 
-.PHONY: help app dev gateway gateway-pkg remote cli web mobile-rn build test clean catalog marketplace doc-links
+.PHONY: help app dev gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
@@ -25,7 +25,9 @@ help:
 	@echo "  make gateway      构建中继网关 (输出至 dist/cofellow-gateway)"
 	@echo "  make gateway-pkg  打包网关 deb/rpm (调用 scripts/package-gateway.sh)"
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
-	@echo "  make cli          构建 CLI 客户端 (输出至 dist/cofellow-cli)"
+	@echo "  make cli          构建终端客户端 / TUI (输出至 dist/cofellow-cli)"
+	@echo "  make cli-run      构建并立刻运行终端客户端"
+	@echo "  make install-cli  安装到 ~/.local/bin/cofellow-cli（无需 root）"
 	@echo "  make web          构建 Web 端 (输出至 dist/cofellow-web)"
 	@echo "  make mobile-rn       构建 React Native APK（默认 release 双架构）"
 	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
@@ -60,9 +62,34 @@ remote:
 	@mkdir -p dist
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-remote ./cmd/remote
 
+# 终端客户端（TUI）：纯静态 Go，零运行时依赖（不需要 GTK/WebKit）。
+#
+# 安装名固定为 cofellow-cli，与 GUI 的 /opt/cofellow/cofellow 分开，
+# 避免两者抢 PATH。详见 docs/kernel/tui-and-distribution.md。
+#
+# 不注入 GATEWAY_URL：那是远程控制与手机配对用的，CLI 链不到那条路径，
+# 把部署地址编进终端客户端只是噪音。
+CLI_LDFLAGS := -s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$(VERSION)'
+
 cli:
 	@mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-cli ./cmd/cli
+	CGO_ENABLED=0 go build -ldflags="$(CLI_LDFLAGS)" -o dist/cofellow-cli ./cmd/cli
+	@echo "▸ 产物：dist/cofellow-cli ($(shell du -h dist/cofellow-cli | cut -f1))"
+	@echo "▸ 直接运行：./dist/cofellow-cli    装到 PATH：make install-cli"
+
+# 构建并立刻进入 TUI。传 ARGS 可附加参数，例如 make cli-run ARGS="-c"。
+cli-run: cli
+	@./dist/cofellow-cli $(ARGS)
+
+# 安装到用户目录，不需要 root。
+# 装在 ~/.local/bin 而不是 /usr/bin：与 GUI 的 /opt/cofellow/ 完全分开，
+# 卸载时只需删一个文件。
+install-cli: cli
+	@mkdir -p $(HOME)/.local/bin
+	@install -m 0755 dist/cofellow-cli $(HOME)/.local/bin/cofellow-cli
+	@echo "▸ 已安装：$(HOME)/.local/bin/cofellow-cli"
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *)
+		echo "⚠️  $(HOME)/.local/bin 不在 PATH 里，加到 shell 配置后再直接敲 cofellow-cli";; esac
 
 web:
 	@mkdir -p dist
