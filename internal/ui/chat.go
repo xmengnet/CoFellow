@@ -729,6 +729,7 @@ type ChatApp struct {
 	skillsCacheValid     bool
 	cachedCustomSkills   []SkillItem
 	cachedPluginCommands []slashCandidate
+	cachedCustomCommands []slashCandidate
 	OnSkillsReload       func()
 	// OnSkillOverridesChanged 在设置页切换技能开关并写盘后回调宿主。
 	// 带 cfg 是为了让 Runtime 立即采用新覆盖，不必等配置文件监听器刷新指针。
@@ -2775,6 +2776,7 @@ func (app *ChatApp) InvalidateSkillsCache() {
 	app.skillsCacheValid = false
 	app.cachedCustomSkills = nil
 	app.cachedPluginCommands = nil
+	app.cachedCustomCommands = nil
 }
 
 // OpenSettings 打开设置面板并初始化配置草稿

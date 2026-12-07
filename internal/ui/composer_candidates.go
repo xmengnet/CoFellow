@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"liyp.cc/cofellow/internal/command"
+	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools/search"
 )
 
@@ -26,7 +28,7 @@ type SkillItem struct {
 	PluginName string
 }
 
-// slashCandidate 同时承载内置命令、插件命令与技能，菜单按类型分组展示。
+// slashCandidate 同时承载内置命令、自定义命令、插件命令与技能，菜单按类型分组展示。
 type slashCandidate struct {
 	Name        string
 	Description string
@@ -36,11 +38,31 @@ type slashCandidate struct {
 	// IsPluginCommand 表示这是插件提供的斜杠命令（commands/*.md 投影）。
 	// 选中时插入命令名，发送时由 resolveSlashPrompt 展开成提示词模板。
 	IsPluginCommand bool
+	// IsCustomCommand 表示这是用户/工作区的自定义命令（.cofellow/commands/*.md）。
+	// 与插件命令一样选中即插入、发送时展开模板，但名字不带 `<plugin>:` 前缀。
+	IsCustomCommand bool
 	// AppCommand 表示这是输入框本地操作（/new、/settings…），选中即执行，
 	// 不插入文本也不发送，对齐原版 app command 的语义。
 	AppCommand bool
-	// Prompt 是插件命令的正文模板（展开 $ARGUMENTS 后发给模型）。
+	// Prompt 是插件/自定义命令的正文模板（展开 $ARGUMENTS 后发给模型）。
 	Prompt string
+	// ArgumentHint 是参数提示（frontmatter argument-hint），补全列表里跟在名字后面。
+	ArgumentHint string
+	// commandEntry 是内置命令的目录条目，AppCommand 时用于门控与帮助。
+	commandEntry command.Entry
+}
+
+// Available 判断内置命令在当前门控下是否可用。非内置候选一律返回 true：
+// 门控只对目录声明的命令有意义（伙伴会话屏蔽 /new 等）。
+func (c slashCandidate) Available(g command.Gate) bool {
+	if !c.AppCommand {
+		return true
+	}
+	if c.commandEntry.Name == "" {
+		// 目录投影失败的兜底：保留旧行为（总是可用）。
+		return true
+	}
+	return c.commandEntry.Available(g)
 }
 
 // slashCandidates 返回过滤后的命令与技能。
@@ -64,15 +86,21 @@ func (app *ChatApp) slashCandidatesFor(query string, skillsOnly bool) []slashCan
 		return ok
 	}
 
-	commands := make([]slashCandidate, 0, len(builtinSlashCommands)+len(app.cachedPluginCommands))
+	commands := make([]slashCandidate, 0, len(builtinSlashCommands)+len(app.cachedPluginCommands)+len(app.cachedCustomCommands))
 	if !skillsOnly {
 		// 伙伴主会话里 /new 会绕开 send_to_session 的归属与 ReportToBuddy 回报链，
-		// 菜单不展示；执行入口仍会再拦一次（手输/快捷键）。
-		hideNew := app.currentSessionIsBuddyCanonical()
+		// 菜单不展示；执行入口仍会再拦一次（手输/快捷键）。门控统一在
+		// command.Gate 里表达，避免「菜单藏了但执行没拦」这类分裂。
+		gate := command.Gate{BuddyCanonical: app.currentSessionIsBuddyCanonical()}
 		for _, cmd := range builtinSlashCommands {
-			if hideNew && cmd.Name == "new" {
+			if !cmd.Available(gate) {
 				continue
 			}
+			if match(cmd) {
+				commands = append(commands, cmd)
+			}
+		}
+		for _, cmd := range app.customSlashCatalog() {
 			if match(cmd) {
 				commands = append(commands, cmd)
 			}
@@ -153,6 +181,44 @@ func (app *ChatApp) pluginSlashCatalog() []slashCandidate {
 		})
 	}
 	app.cachedPluginCommands = out
+	return out
+}
+
+// customSlashCatalog 把用户/工作区的自定义命令（commands/*.md）转成候选，
+// 与插件命令共用同一份技能缓存周期。
+//
+// 缓存理由同 pluginSlashCatalog：`/` 面板每一帧都会调用，而发现过程要读目录。
+// 由 InvalidateSkillsCache 统一失效，因此新建/修改命令文件后打开设置再回来
+// 就能看到（与原版「/reload」的可用性一致）。
+func (app *ChatApp) customSlashCatalog() []slashCandidate {
+	if app.cachedCustomCommands != nil {
+		return app.cachedCustomCommands
+	}
+	workspace := app.composerWorkspaceRoot()
+	dirs := command.CustomDirs(workspace, workspace, config.AppHome())
+	cmds := command.LoadCustom(dirs)
+	if len(cmds) == 0 {
+		// 空结果也缓存，避免每帧重复扫目录。
+		app.cachedCustomCommands = []slashCandidate{}
+		return nil
+	}
+	out := make([]slashCandidate, 0, len(cmds))
+	for _, c := range cmds {
+		desc := c.Description
+		if desc == "" {
+			desc = "自定义命令"
+		}
+		out = append(out, slashCandidate{
+			Name:            c.Name,
+			Description:     desc,
+			Path:            c.Path,
+			Content:         c.Prompt,
+			Prompt:          c.Prompt,
+			ArgumentHint:    c.ArgumentHint,
+			IsCustomCommand: true,
+		})
+	}
+	app.cachedCustomCommands = out
 	return out
 }
 

@@ -30,6 +30,27 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
+// normalizeIDs 去掉空白与重复，保持原有顺序。
+//
+// 会话的知识库启用列表来自前端多选框，重复项只是噪声；
+// 但顺序有语义（列表展示按用户勾选顺序），所以不能排序也不能用 map 重建。
+func normalizeIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
 // sessionListEntry 是列表项：落盘元数据 + 进程内实时活动。
 //
 // 活动字段不塞进 session.SessionMeta：那是会写回磁盘的元数据，运行态/待确认
@@ -263,6 +284,8 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 			// 传空串表示移入「任务」组（未归类），不伪造项目实体。
 			ProjectID *string `json:"projectId"`
 			GroupID   *string `json:"groupId"`
+			// KnowledgeBaseIDs 是本会话启用的知识库（手机输入框「知识库」勾选）。
+			KnowledgeBaseIDs *[]string `json:"knowledgeBaseIds"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -344,6 +367,12 @@ func (s *Server) handleSessionByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.GroupID != nil {
 			sess.GroupID = strings.TrimSpace(*req.GroupID)
+			modified = true
+		}
+		if req.KnowledgeBaseIDs != nil {
+			// 空数组表示「本会话不启用任何库」，与 nil（不改）区分开：
+			// 手机端取消全部勾选时必须能落到「不启用」，而不是被静默忽略。
+			sess.KnowledgeBaseIDs = normalizeIDs(*req.KnowledgeBaseIDs)
 			modified = true
 		}
 

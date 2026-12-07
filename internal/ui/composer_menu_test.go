@@ -191,8 +191,8 @@ func TestSessionMenuSelectionInsertsReference(t *testing.T) {
 func TestSlashAppCommandSelectionExecutesWithoutInserting(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
-	app.Input = "/mod"
-	app.composerCaret = 4
+	app.Input = "/model"
+	app.composerCaret = 6
 	app.refreshComposerMenus()
 	if !app.SlashMenuOpen {
 		t.Fatal("slash menu should open")

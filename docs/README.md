@@ -31,6 +31,7 @@
 | [tool-search-spec.md](kernel/tool-search-spec.md) | **工具搜索（按需加载）**：常驻/按需判定、ToolSearch、公告与提升、未提升调用拒绝 |
 | [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
 | [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（待实施） |
+| [slash-command-catalog.md](kernel/slash-command-catalog.md) | **斜杠命令单一权威来源**：`internal/command` 目录、端能力（Surfaces）、自定义命令 `commands/*.md` 与三端接线 |
 
 ## knowledge/ — 知识库与资料库
 

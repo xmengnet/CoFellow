@@ -5,6 +5,13 @@
 // 因此这里同时接受两种写法，避免「用量页显示为空」这种假故障。
 
 import type {
+  KnowledgeBase,
+  KnowledgeBaseDetail,
+  KnowledgeBaseEntry,
+  KnowledgeHit,
+  KnowledgeImportResult,
+  KnowledgeItem,
+  KnowledgeStats,
   MemoryEntry,
   MemoryItem,
   MemorySettings,
@@ -215,4 +222,145 @@ export function normalizeCommands(raw: unknown): PluginCommandItem[] {
     });
   }
   return out;
+}
+
+// ── 知识库 ────────────────────────────────────────────────────────────────
+
+/** normalizeKnowledgeBase 读一个库（snake_case 与 PascalCase 都接受）。 */
+function normalizeKnowledgeBase(value: unknown): KnowledgeBase | null {
+  const b = asRecord(value);
+  const id = str(pick(b, 'id', 'ID'));
+  if (!id) return null;
+  return {
+    id,
+    name: str(pick(b, 'name', 'Name')),
+    description: str(pick(b, 'description', 'Description')),
+    chunk_size: num(pick(b, 'chunk_size', 'ChunkSize')),
+    chunk_overlap: num(pick(b, 'chunk_overlap', 'ChunkOverlap')),
+    chunk_strategy: str(pick(b, 'chunk_strategy', 'ChunkStrategy')),
+    chunk_separator: str(pick(b, 'chunk_separator', 'ChunkSeparator')),
+    embedding_model: str(pick(b, 'embedding_model', 'EmbeddingModel')),
+    embedding_dims: num(pick(b, 'embedding_dims', 'EmbeddingDims')),
+    rerank_model: str(pick(b, 'rerank_model', 'RerankModel')),
+    top_k: num(pick(b, 'top_k', 'TopK')),
+    threshold: num(pick(b, 'threshold', 'Threshold')),
+    created_at: str(pick(b, 'created_at', 'CreatedAt')),
+    updated_at: str(pick(b, 'updated_at', 'UpdatedAt')),
+  };
+}
+
+/** normalizeKnowledgeStats 读条目统计；缺字段时按 0 处理。 */
+function normalizeKnowledgeStats(value: unknown): KnowledgeStats {
+  const s = asRecord(value);
+  return {
+    total: num(pick(s, 'total', 'Total')),
+    ready: num(pick(s, 'ready', 'Ready')),
+    indexing: num(pick(s, 'indexing', 'Indexing')),
+    failed: num(pick(s, 'failed', 'Failed')),
+  };
+}
+
+/** normalizeKnowledgeBases 接受信封 {bases} 或裸数组。 */
+export function normalizeKnowledgeBases(raw: unknown): KnowledgeBaseEntry[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : asArray(pick(asRecord(raw), 'bases', 'Bases'));
+  const out: KnowledgeBaseEntry[] = [];
+  for (const value of list) {
+    const record = asRecord(value);
+    const base = normalizeKnowledgeBase(record);
+    if (!base) continue;
+    out.push({ ...base, stats: normalizeKnowledgeStats(pick(record, 'stats', 'Stats')) });
+  }
+  return out;
+}
+
+/** normalizeKnowledgeBaseDetail 读 {base, embedding}。 */
+export function normalizeKnowledgeBaseDetail(raw: unknown): KnowledgeBaseDetail | null {
+  const root = asRecord(raw);
+  const base = normalizeKnowledgeBase(pick(root, 'base', 'Base') ?? root);
+  if (!base) return null;
+  const e = asRecord(pick(root, 'embedding', 'Embedding'));
+  return {
+    base,
+    embedding: {
+      model: str(pick(e, 'model', 'Model')) || undefined,
+      dims: num(pick(e, 'dims', 'Dims')),
+      indexed: num(pick(e, 'indexed', 'Indexed')),
+      total: num(pick(e, 'total', 'Total')),
+    },
+  };
+}
+
+function normalizeKnowledgeItem(value: unknown): KnowledgeItem | null {
+  const i = asRecord(value);
+  const id = str(pick(i, 'id', 'ID'));
+  if (!id) return null;
+  return {
+    id,
+    kb_id: str(pick(i, 'kb_id', 'KBID')),
+    title: str(pick(i, 'title', 'Title')),
+    item_type: str(pick(i, 'item_type', 'ItemType')),
+    source_path: str(pick(i, 'source_path', 'SourcePath')),
+    relative_path: str(pick(i, 'relative_path', 'RelativePath')),
+    content: str(pick(i, 'content', 'Content')) || undefined,
+    size_bytes: num(pick(i, 'size_bytes', 'SizeBytes')),
+    progress: num(pick(i, 'progress', 'Progress')),
+    status: str(pick(i, 'status', 'Status')),
+    error: str(pick(i, 'error', 'Error')) || undefined,
+    embedding_error: str(pick(i, 'embedding_error', 'EmbeddingError')) || undefined,
+    created_at: str(pick(i, 'created_at', 'CreatedAt')) || undefined,
+    updated_at: str(pick(i, 'updated_at', 'UpdatedAt')) || undefined,
+  };
+}
+
+/** normalizeKnowledgeItems 接受信封 {items} 或裸数组。 */
+export function normalizeKnowledgeItems(raw: unknown): KnowledgeItem[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : asArray(pick(asRecord(raw), 'items', 'Items'));
+  const out: KnowledgeItem[] = [];
+  for (const value of list) {
+    const item = normalizeKnowledgeItem(value);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+/** normalizeKnowledgeHits 接受信封 {hits} 或裸数组。 */
+export function normalizeKnowledgeHits(raw: unknown): KnowledgeHit[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : asArray(pick(asRecord(raw), 'hits', 'Hits'));
+  const out: KnowledgeHit[] = [];
+  for (const value of list) {
+    const h = asRecord(value);
+    const chunkId = str(pick(h, 'chunk_id', 'ChunkID'));
+    if (!chunkId) continue;
+    out.push({
+      chunk_id: chunkId,
+      item_id: str(pick(h, 'item_id', 'ItemID')),
+      kb_id: str(pick(h, 'kb_id', 'KBID')),
+      title: str(pick(h, 'title', 'Title')),
+      index: num(pick(h, 'index', 'Index')),
+      char_start: num(pick(h, 'char_start', 'CharStart')),
+      char_end: num(pick(h, 'char_end', 'CharEnd')),
+      text: str(pick(h, 'text', 'Text')),
+      score: num(pick(h, 'score', 'Score')),
+      source: str(pick(h, 'source', 'Source')) || undefined,
+      reranked: bool(pick(h, 'reranked', 'Reranked')),
+    });
+  }
+  return out;
+}
+
+/** normalizeKnowledgeImport 读导入回执（文件导入与文本导入共用）。 */
+export function normalizeKnowledgeImport(raw: unknown): KnowledgeImportResult {
+  const root = asRecord(raw);
+  return {
+    added: num(pick(root, 'added', 'Added')),
+    failed: asArray(pick(root, 'failed', 'Failed')).map((v) => String(v)),
+    count: num(pick(root, 'count', 'Count')),
+    items: normalizeKnowledgeItems(pick(root, 'items', 'Items')),
+  };
 }

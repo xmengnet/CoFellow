@@ -25,6 +25,11 @@ import type {
   CompactStatus,
   GitDiffResponse,
   GitGraphResponse,
+  KnowledgeBaseDetail,
+  KnowledgeBaseEntry,
+  KnowledgeHit,
+  KnowledgeImportResult,
+  KnowledgeItem,
   MemoryEntry,
   MemoryItem,
   MemorySettings,
@@ -56,6 +61,11 @@ import type {
 import { targetPrefix, type Target } from './link';
 import {
   normalizeCommands,
+  normalizeKnowledgeBaseDetail,
+  normalizeKnowledgeBases,
+  normalizeKnowledgeHits,
+  normalizeKnowledgeImport,
+  normalizeKnowledgeItems,
   normalizeMemoryEntry,
   normalizeMemoryItems,
   normalizeMemorySettings,
@@ -110,6 +120,38 @@ export const PENDING_APPROVAL_CODE = 'device-pending-approval';
 export const PHONE_CLIENT_HEADER = 'X-CoFellow-Phone';
 const PHONE_CLIENT_VALUE = 'rn';
 
+/**
+ * 手机端 User-Agent，形如 `CoFellow-Mobile/0.1.0 (android)`。
+ *
+ * 沿用 Go 侧 config.UserAgent() 的 `<产品>/<版本>` 惯例，只在末尾补平台名。
+ * 与 X-CoFellow-Phone 的分工：那个头只表示「请求来自手机」（值恒为 rn，
+ * 不带版本），需要知道具体平台/版本时看 UA。
+ *
+ * 平台与版本由宿主在启动时注入（setMobileUserAgent）；这里不 import
+ * react-native，因为 client.ts 要能在 vitest 的 node 环境里单测。
+ * 注入前退回 `CoFellow-Mobile`，至少不会发 RN 默认的 OkHttp/CFNetwork。
+ */
+const MOBILE_UA_PREFIX = 'CoFellow-Mobile';
+let mobileUserAgent = MOBILE_UA_PREFIX;
+
+/** setMobileUserAgent 由 App 启动时注入完整 UA。 */
+export function setMobileUserAgent(ua: string): void {
+  mobileUserAgent = ua.trim() || MOBILE_UA_PREFIX;
+}
+
+/** mobileUserAgentFor 拼出 UA；platform/version 为空时逐段省略。 */
+export function mobileUserAgentFor(platform: string, version: string): string {
+  let ua = MOBILE_UA_PREFIX;
+  if (version) ua += `/${version}`;
+  if (platform) ua += ` (${platform})`;
+  return ua;
+}
+
+/** currentUserAgent 返回当前生效的 UA。 */
+export function currentUserAgent(): string {
+  return mobileUserAgent;
+}
+
 export function isPendingApproval(err: unknown): boolean {
   if (!(err instanceof APIError)) return false;
   return err.code === PENDING_APPROVAL_CODE || err.status === 403;
@@ -143,6 +185,7 @@ export class Client {
     try {
       const headers: Record<string, string> = {
         Accept: 'application/json',
+        'User-Agent': mobileUserAgent,
         [PHONE_CLIENT_HEADER]: PHONE_CLIENT_VALUE,
         ...(init?.headers as Record<string, string> | undefined),
       };
@@ -429,6 +472,173 @@ export class Client {
     });
   }
 
+  // ── 知识库 ──────────────────────────────────────────────────────────────
+
+  /** listKnowledgeBases 列出全部知识库（含条目统计）。 */
+  async listKnowledgeBases(): Promise<KnowledgeBaseEntry[]> {
+    const raw = await this.request<unknown>('/api/knowledge/bases');
+    return normalizeKnowledgeBases(raw);
+  }
+
+  /** createKnowledgeBase 新建一个知识库；分块与检索参数取桌面设置里的默认值。 */
+  async createKnowledgeBase(name: string, description = ''): Promise<KnowledgeBaseDetail | null> {
+    const raw = await this.request<unknown>('/api/knowledge/bases', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    });
+    return normalizeKnowledgeBaseDetail({ base: raw });
+  }
+
+  /** getKnowledgeBase 取单个库的详情（含嵌入索引状态）。 */
+  async getKnowledgeBase(id: string): Promise<KnowledgeBaseDetail | null> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(id)}`,
+    );
+    return normalizeKnowledgeBaseDetail(raw);
+  }
+
+  /** updateKnowledgeBase 只提交传进来的字段（后端用指针区分「未传」与「传空」）。 */
+  async updateKnowledgeBase(
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      top_k?: number;
+      chunk_size?: number;
+      chunk_overlap?: number;
+      threshold?: number;
+    },
+  ): Promise<KnowledgeBaseDetail | null> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+    return normalizeKnowledgeBaseDetail({ base: raw });
+  }
+
+  /** deleteKnowledgeBase 删除库及其全部条目与索引。 */
+  async deleteKnowledgeBase(id: string): Promise<void> {
+    await this.request<unknown>(`/api/knowledge/bases/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** listKnowledgeItems 列出库内条目（不含全文，正文用 getKnowledgeItem 取）。 */
+  async listKnowledgeItems(id: string): Promise<KnowledgeItem[]> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(id)}/items`,
+    );
+    return normalizeKnowledgeItems(raw);
+  }
+
+  /** importKnowledgeText 手写笔记：标题 + 正文。 */
+  async importKnowledgeText(
+    baseId: string,
+    title: string,
+    content: string,
+  ): Promise<KnowledgeItem | null> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/items`,
+      { method: 'POST', body: JSON.stringify({ title, content }) },
+    );
+    const items = normalizeKnowledgeItems([raw]);
+    return items[0] ?? null;
+  }
+
+  /**
+   * importKnowledgeFile 上传本地文件到指定知识库。
+   *
+   * 走 multipart 与附件上传同一条路（RN 原生 XHR 才支持 content:// 文件 URI），
+   * 服务端落临时文件后按路径导入，原文进库、临时文件即删。
+   */
+  importKnowledgeFile(baseId: string, file: UploadFile): Promise<KnowledgeImportResult> {
+    const form = new FormData();
+    form.append('file', { uri: file.uri, name: file.name, type: file.mimeType } as unknown as Blob);
+
+    return new Promise<KnowledgeImportResult>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(
+        'POST',
+        this.url(`/api/knowledge/bases/${encodeURIComponent(baseId)}/items`),
+      );
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('User-Agent', mobileUserAgent);
+      xhr.setRequestHeader(PHONE_CLIENT_HEADER, PHONE_CLIENT_VALUE);
+      xhr.onload = () => {
+        const text = xhr.responseText ?? '';
+        if (xhr.status >= 200 && xhr.status < 300) {
+          this.hooks.onReachable?.();
+          try {
+            resolve(normalizeKnowledgeImport(JSON.parse(text)));
+          } catch {
+            reject(new APIError(xhr.status, '知识库导入响应无法解析'));
+          }
+          return;
+        }
+        reject(this.errorFor(xhr.status, text));
+      };
+      xhr.onerror = () => {
+        this.hooks.onUnreachable?.();
+        reject(new APIError(0, '连不上电脑：知识库导入失败', undefined, true));
+      };
+      xhr.ontimeout = () => {
+        this.hooks.onUnreachable?.();
+        reject(new APIError(0, '连不上电脑：知识库导入超时', undefined, true));
+      };
+      xhr.send(form);
+    });
+  }
+
+  /** getKnowledgeItem 取条目全文（含正文）。 */
+  async getKnowledgeItem(id: string): Promise<KnowledgeItem | null> {
+    const raw = await this.request<unknown>(`/api/knowledge/items/${encodeURIComponent(id)}`);
+    const items = normalizeKnowledgeItems([raw]);
+    return items[0] ?? null;
+  }
+
+  /** deleteKnowledgeItem 删除一条资料（同时清掉它的分块与向量）。 */
+  async deleteKnowledgeItem(id: string): Promise<void> {
+    await this.request<unknown>(`/api/knowledge/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /** searchKnowledgeBase 召回测试；lexical=true 时强制纯 BM25 做对照。 */
+  async searchKnowledgeBase(
+    baseId: string,
+    query: string,
+    opts: { topK?: number; lexical?: boolean } = {},
+  ): Promise<KnowledgeHit[]> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/search`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          query,
+          top_k: opts.topK ?? 0,
+          lexical: opts.lexical === true,
+        }),
+      },
+    );
+    return normalizeKnowledgeHits(raw);
+  }
+
+  /** reindexKnowledgeBase 重建向量索引；未配置嵌入模型时服务端返回 skipped。 */
+  async reindexKnowledgeBase(
+    baseId: string,
+  ): Promise<{ ok: boolean; skipped?: boolean; message?: string }> {
+    const raw = await this.request<unknown>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/reindex`,
+      { method: 'POST' },
+    );
+    const rec = (raw ?? {}) as Record<string, unknown>;
+    return {
+      ok: rec.ok === true,
+      skipped: rec.skipped === true,
+      message: typeof rec.message === 'string' ? rec.message : undefined,
+    };
+  }
+
   /** listPlugins 取用户级已安装插件（内置插件也会列出）。 */
   async listPlugins(): Promise<PluginItem[]> {
     const raw = await this.request<unknown>('/api/plugins/installed?scope=user');
@@ -594,6 +804,7 @@ export class Client {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', this.url('/api/attachments'));
       xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('User-Agent', mobileUserAgent);
       xhr.setRequestHeader(PHONE_CLIENT_HEADER, PHONE_CLIENT_VALUE);
       xhr.onload = () => {
         const text = xhr.responseText ?? '';
@@ -784,7 +995,7 @@ export class Client {
     throw new APIError(504, '压缩超时，请稍后重试');
   }
 
-  /** updateSession 改会话元信息：标题/置顶/归档/未读/项目归属。 */
+  /** updateSession 改会话元信息：标题/置顶/归档/未读/项目归属/知识库启用。 */
   async updateSession(
     sessionId: string,
     updates: {
@@ -795,6 +1006,8 @@ export class Client {
       projectId?: string;
       permissionMode?: string;
       planEnabled?: boolean;
+      /** 空数组表示「本会话不启用任何知识库」；不传表示不改。 */
+      knowledgeBaseIds?: string[];
     },
   ): Promise<Snapshot> {
     return this.request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}`, {

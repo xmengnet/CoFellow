@@ -327,6 +327,11 @@ export interface Session {
   usage?: TokenUsage | null;
   turnUsages?: TurnUsageRecord[] | null;
   lastBreakdown?: ContextBreakdown | null;
+  /**
+   * knowledgeBaseIds 是本会话启用的知识库（空 = 不启用）。
+   * kb_search/kb_read/kb_manage 按它限制作用域，见 Go 侧 Runtime.SetKnowledgeScope。
+   */
+  knowledgeBaseIds?: string[];
 }
 
 export type PendingKind = 'permission' | 'question' | 'plan.approval';
@@ -833,4 +838,107 @@ export interface StopBackgroundTaskResponse {
   /** false 表示任务在点击前已经结束（幂等，不是错误）。 */
   stopped: boolean;
   task?: BackgroundTask;
+}
+
+// ── 知识库（GET/POST /api/knowledge/bases…）──────────────────────────────
+
+/** KnowledgeBase 是一个资料集合。字段名与 Go 侧 knowledge.Base 的 json tag 一致。 */
+export interface KnowledgeBase {
+  id: string;
+  name: string;
+  description: string;
+  chunk_size: number;
+  chunk_overlap: number;
+  chunk_strategy: string;
+  chunk_separator: string;
+  embedding_model: string;
+  embedding_dims: number;
+  rerank_model: string;
+  top_k: number;
+  threshold: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** KnowledgeStats 是条目状态分布（列表页的「N 条 / M 索引中」）。 */
+export interface KnowledgeStats {
+  total: number;
+  ready: number;
+  indexing: number;
+  failed: number;
+}
+
+/** KnowledgeBaseEntry 是列表项：库元数据 + 统计。 */
+export interface KnowledgeBaseEntry extends KnowledgeBase {
+  stats: KnowledgeStats;
+}
+
+/** KnowledgeEmbedding 是向量索引状态：indexed/total 不等就说明需要重建。 */
+export interface KnowledgeEmbedding {
+  model?: string;
+  dims?: number;
+  indexed?: number;
+  total?: number;
+}
+
+/** KnowledgeItem 是库中的一条资料。列表返回不带全文，只有 size_bytes。 */
+export interface KnowledgeItem {
+  id: string;
+  kb_id: string;
+  title: string;
+  item_type: string;
+  source_path: string;
+  relative_path: string;
+  content?: string;
+  size_bytes: number;
+  progress: number;
+  status: string;
+  error?: string;
+  embedding_error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** KnowledgeHit 是检索命中的一个片段。 */
+export interface KnowledgeHit {
+  chunk_id: string;
+  item_id: string;
+  kb_id: string;
+  title: string;
+  index: number;
+  char_start: number;
+  char_end: number;
+  text: string;
+  score: number;
+  source?: string;
+  reranked?: boolean;
+}
+
+export interface KnowledgeBasesResponse {
+  bases: KnowledgeBaseEntry[];
+  count: number;
+}
+
+export interface KnowledgeItemsResponse {
+  items: KnowledgeItem[];
+  count: number;
+}
+
+export interface KnowledgeSearchResponse {
+  hits: KnowledgeHit[];
+  count: number;
+}
+
+/** KnowledgeBaseDetail 是单个库的详情：元数据 + 嵌入状态。 */
+export interface KnowledgeBaseDetail {
+  base: KnowledgeBase;
+  embedding: KnowledgeEmbedding;
+}
+
+/** KnowledgeImportResult 是文件/目录导入的回执。 */
+export interface KnowledgeImportResult {
+  added: number;
+  failed: string[];
+  count: number;
+  items?: KnowledgeItem[];
 }

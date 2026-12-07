@@ -28,6 +28,7 @@ import {
   Cpu,
   FileDiff,
   ArrowDown,
+  BookOpen,
   FileText,
   Folder,
   GitFork,
@@ -60,6 +61,7 @@ import {
   type AttachmentMeta,
   type BackgroundTask,
   type ContentImage,
+  type KnowledgeBaseEntry,
   type MessageAttachment,
   type ModelsResponse,
   type PendingInteraction,
@@ -103,6 +105,7 @@ import { localPathFromHref } from '../../src/chat/file-links';
 import { ImageViewer } from '../../src/chat/image-viewer';
 import { newestFirst } from '../../src/chat/list-order';
 import { Markdown, MarkdownFileLinkContext } from '../../src/chat/markdown';
+import { KnowledgeSheet } from '../../src/chat/knowledge-sheet';
 import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
 import { ProjectSheet } from '../../src/chat/project-sheet';
@@ -269,6 +272,15 @@ export default function ChatScreen() {
   const [uploading, setUploading] = useState(false);
   // 审批权限与上下文：权限草稿先存本地，建会话后再 PATCH；上下文只读展示。
   const [modeSheetOpen, setModeSheetOpen] = useState(false);
+  // 知识库启用选择：与桌面输入框「＋ → 知识库」同一语义（写会话 KnowledgeBaseIDs）。
+  const [knowledgeSheetOpen, setKnowledgeSheetOpen] = useState(false);
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseEntry[]>([]);
+  const [knowledgeLoading, setKnowledgeLoading] = useState(false);
+  const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+
+  /** enabledKnowledgeIds 是本会话启用的库（快照是唯一事实来源）。 */
+  const enabledKnowledgeIds = snap?.session?.knowledgeBaseIds ?? [];
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
   const [statusSheet, setStatusSheet] = useState<'todos' | 'changes' | 'subagents' | null>(null);
   /**
@@ -1347,6 +1359,42 @@ export default function ChatScreen() {
       return;
     }
     selectPermissionMode(key);
+  };
+
+  // ── 知识库启用 ────────────────────────────────────────────────────────
+  /** openKnowledgeSheet 打开前先拉库列表：用户刚在设置里建过库也要能立刻勾选。 */
+  const openKnowledgeSheet = () => {
+    setKnowledgeSheetOpen(true);
+    if (!client) return;
+    setKnowledgeLoading(true);
+    setKnowledgeError(null);
+    void client
+      .listKnowledgeBases()
+      .then(setKnowledgeBases)
+      .catch((e: unknown) => setKnowledgeError(errText(e)))
+      .finally(() => setKnowledgeLoading(false));
+  };
+
+  /**
+   * toggleKnowledgeBase 勾选/取消一个库并立即落盘。
+   *
+   * 不做乐观更新：服务端返回的 snapshot 就是唯一事实来源（含 knowledgeBaseIds），
+   * 本地猜一份再被快照覆盖只会闪一下。手机与桌面同时在选时也以回包为准。
+   */
+  const toggleKnowledgeBase = async (baseId: string) => {
+    if (!client || !id || isDraft || knowledgeBusy) return;
+    const current = snap?.session?.knowledgeBaseIds ?? [];
+    const next = current.includes(baseId)
+      ? current.filter((v) => v !== baseId)
+      : [...current, baseId];
+    setKnowledgeBusy(true);
+    try {
+      applySnapshot(await client.updateSession(id, { knowledgeBaseIds: next }));
+    } catch (e) {
+      if (!isOfflineError(e)) setError(errText(e));
+    } finally {
+      setKnowledgeBusy(false);
+    }
   };
 
   const selectModel = async (item: ModelListItem) => {
@@ -2465,6 +2513,27 @@ export default function ChatScreen() {
                 )}
               </Pressable>
 
+              {/* 草稿会话还没有 ID，知识库启用是会话级设置、无处可写，故不显示入口。 */}
+              {isDraft ? null : (
+                <Pressable
+                  accessibilityLabel={
+                    enabledKnowledgeIds.length > 0
+                      ? `知识库：已启用 ${enabledKnowledgeIds.length} 个`
+                      : '知识库'
+                  }
+                  onPress={openKnowledgeSheet}
+                  style={({ pressed }) => [
+                    styles.toolButton,
+                    pressed && { backgroundColor: theme.fillSecondary },
+                  ]}
+                >
+                  <BookOpen
+                    color={enabledKnowledgeIds.length > 0 ? theme.link : theme.textSecondary}
+                    size={18}
+                  />
+                </Pressable>
+              )}
+
               <Pressable
                 accessibilityLabel={`审批权限：${permissionOption.label}`}
                 onPress={() => setModeSheetOpen(true)}
@@ -2566,6 +2635,22 @@ export default function ChatScreen() {
         busy={modelBusy}
         onSelectModel={(item) => void selectModel(item)}
         onSelectLevel={(level) => void selectLevel(level)}
+      />
+
+      <KnowledgeSheet
+        visible={knowledgeSheetOpen}
+        theme={theme}
+        bases={knowledgeBases}
+        loading={knowledgeLoading}
+        error={knowledgeError}
+        enabled={enabledKnowledgeIds}
+        busy={knowledgeBusy || isDraft}
+        onToggle={(baseId) => void toggleKnowledgeBase(baseId)}
+        onClose={() => setKnowledgeSheetOpen(false)}
+        onManage={() => {
+          setKnowledgeSheetOpen(false);
+          router.push('/settings/knowledge');
+        }}
       />
 
       <MenuSheet

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  normalizeKnowledgeBaseDetail,
+  normalizeKnowledgeBases,
+  normalizeKnowledgeHits,
+  normalizeKnowledgeImport,
+  normalizeKnowledgeItems,
   normalizeMemoryEntry,
   normalizeMemoryItems,
   normalizeMemorySettings,
@@ -229,5 +234,93 @@ describe('normalizePlugins', () => {
     });
 
     expect(normalizePlugins({ plugins: [{ Name: 'no-id' }, { ID: 'ok' }] })).toHaveLength(1);
+  });
+});
+
+
+describe('知识库归一化', () => {
+  it('库列表接受 {bases} 信封并展开条目统计', () => {
+    const bases = normalizeKnowledgeBases({
+      bases: [
+        {
+          id: 'kb_1',
+          name: '部署手册',
+          description: '上线流程',
+          chunk_size: 1024,
+          top_k: 6,
+          stats: { total: 12, ready: 10, indexing: 1, failed: 1 },
+        },
+      ],
+      count: 1,
+    });
+    expect(bases).toHaveLength(1);
+    expect(bases[0].id).toBe('kb_1');
+    expect(bases[0].name).toBe('部署手册');
+    expect(bases[0].chunk_size).toBe(1024);
+    expect(bases[0].stats).toEqual({ total: 12, ready: 10, indexing: 1, failed: 1 });
+  });
+
+  it('缺 id 的库被丢弃，缺 stats 的按零处理', () => {
+    const bases = normalizeKnowledgeBases([{ name: '无 id' }, { id: 'kb_2' }]);
+    expect(bases).toHaveLength(1);
+    expect(bases[0].id).toBe('kb_2');
+    expect(bases[0].stats.total).toBe(0);
+  });
+
+  it('PascalCase（旧版桌面）也能读', () => {
+    const bases = normalizeKnowledgeBases([
+      { ID: 'kb_3', Name: '旧字段', ChunkSize: 512, Stats: { Total: 3, Ready: 3 } },
+    ]);
+    expect(bases[0].name).toBe('旧字段');
+    expect(bases[0].chunk_size).toBe(512);
+    expect(bases[0].stats.total).toBe(3);
+  });
+
+  it('详情解开 {base, embedding}', () => {
+    const detail = normalizeKnowledgeBaseDetail({
+      base: { id: 'kb_1', name: '库' },
+      embedding: { model: 'text-embedding-3-small', dims: 1536, indexed: 8, total: 10 },
+    });
+    expect(detail?.base.id).toBe('kb_1');
+    expect(detail?.embedding.model).toBe('text-embedding-3-small');
+    expect(detail?.embedding.indexed).toBe(8);
+    expect(detail?.embedding.total).toBe(10);
+  });
+
+  it('条目接受 {items} 信封并保留正文可选性', () => {
+    const items = normalizeKnowledgeItems({
+      items: [
+        { id: 'it_1', title: '标题', size_bytes: 2048, status: 'ready', progress: 100 },
+        { title: '没有 id' },
+      ],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].size_bytes).toBe(2048);
+    expect(items[0].content).toBeUndefined();
+  });
+
+  it('命中片段缺 chunk_id 时丢弃', () => {
+    const hits = normalizeKnowledgeHits({
+      hits: [
+        { chunk_id: 'c1', item_id: 'i1', text: '片段', score: 0.75, source: 'hybrid' },
+        { item_id: 'i2', text: '无分块 id' },
+      ],
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].chunk_id).toBe('c1');
+    expect(hits[0].score).toBe(0.75);
+    expect(hits[0].source).toBe('hybrid');
+  });
+
+  it('导入回执：failed 转成字符串数组，items 一并归一', () => {
+    const result = normalizeKnowledgeImport({
+      added: 1,
+      failed: ['bad.pdf: unsupported'],
+      count: 1,
+      items: [{ id: 'it_9', title: 'x' }],
+    });
+    expect(result.added).toBe(1);
+    expect(result.failed).toEqual(['bad.pdf: unsupported']);
+    expect(result.items?.[0].id).toBe('it_9');
   });
 });

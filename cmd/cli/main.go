@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"liyp.cc/cofellow/internal/agent"
 	"liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/command"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/machine"
 	"liyp.cc/cofellow/internal/core/permission"
@@ -24,6 +26,7 @@ import (
 	"liyp.cc/cofellow/internal/logging"
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/skills"
 )
 
 // ANSI 彩色终端输出辅助
@@ -183,11 +186,7 @@ func main() {
 			fmt.Printf("✨ 已创建新会话: %s\n", currentSession.ID)
 			continue
 		case input == "/skills":
-			list := rt.SkillRegistry().List()
-			fmt.Printf("📚 当前可用技能 (%d 个):\n", len(list))
-			for _, s := range list {
-				fmt.Printf("  • %s%s%s: %s\n", colorBold, s.Name, colorReset, s.Description)
-			}
+			listSkills(rt)
 			continue
 		case input == "/agents":
 			insts := rt.SubagentMgr.List()
@@ -362,32 +361,115 @@ func main() {
 				fmt.Printf("⚠️ %d 项失败，首个错误: %s\n", len(res.Errors), res.Errors[0])
 			}
 			continue
-		case input == "/help":
-			fmt.Println("CoFellow CLI 快捷指令:")
-			fmt.Println("  /skills        - 列出所有已加载的技能 (Skills)")
-			fmt.Println("  /agents        - 查看所有活跃或已完成的子智能体 (Subagents)")
-			fmt.Println("  /plan          - 查看当前实施方案状态与权限申请")
-			fmt.Println("  /approve       - 审批通过当前的实施方案")
-			fmt.Println("  /cron          - 查看当前已持久化的定时/延迟任务")
-			fmt.Println("  /offpeak       - 查看闲时/低峰计算队列")
-			fmt.Println("  /new           - 开始新的独立会话")
-			fmt.Println("  /import        - 从原生 ZCode 目录安全导入记忆 (纯只读)")
-			fmt.Println("  /exit          - 退出终端")
+		case strings.HasPrefix(input, "/help"):
+			// 帮助文案唯一来源是 internal/command：桌面端与 CLI 输出同一份目录。
+			fmt.Println(command.Help(strings.TrimSpace(strings.TrimPrefix(input, "/help")), command.Gate{}))
 			continue
 		case strings.HasPrefix(input, "/"):
 			cmdName := strings.TrimPrefix(strings.Fields(input)[0], "/")
+			args := strings.TrimSpace(strings.TrimPrefix(input, strings.Fields(input)[0]))
+
+			// 1) 别名归一：/continue → resume、/btw → side 等。
+			if inv, ok := command.Parse(input); ok && inv.Known && inv.Name != cmdName {
+				switch inv.Name {
+				case "skills":
+					fmt.Println("（/skills 已由上面的分支处理）")
+					continue
+				case "side":
+					fmt.Println("⚠️ 辅助对话（/side、/btw）目前只在桌面端提供")
+					continue
+				}
+				cmdName = inv.Name
+			}
+
+			// 2) 技能：`/ + 技能名` 与 `/skill <name>` 是同一语义。
 			if sk, ok := rt.SkillRegistry().Get(cmdName); ok {
 				fmt.Printf("📖 装载技能 [%s]...\n", sk.Name)
-				args := strings.TrimSpace(strings.TrimPrefix(input, "/"+cmdName))
-				prompt := fmt.Sprintf("Load and execute skill %q (path: %s).\nArguments: %s\n\nInstructions:\n%s",
-					sk.Name, sk.Path, args, sk.Content)
+				prompt := skillPrompt(sk, args)
 				runTurn(svc, reader, currentSession, prompt, input)
 				continue
+			}
+
+			// 3) 自定义命令（.cofellow/commands/*.md）：展开模板发给模型。
+			if custom, ok := findCustomCommand(cmdName); ok {
+				runTurn(svc, reader, currentSession, command.ExpandCustom(custom, args), input)
+				continue
+			}
+
+			// 4) 会话/上下文类命令在本endix有直接实现的分支在上面；其余在这里统一给出
+			//    明确提示或直接执行，避免「目录里有、敲下去变成普通消息」。
+			switch cmdName {
+			case "stop":
+				if svc.StopTurn(currentSession.ID, false) {
+					fmt.Println("⏹️ 已请求停止当前轮次")
+				} else {
+					fmt.Println("（当前没有正在执行的轮次）")
+				}
+				continue
+			case "clear":
+				if err := svc.ClearSession(context.Background(), currentSession.ID); err != nil {
+					fmt.Printf("⚠️ 清空失败: %v\n", err)
+				} else {
+					fmt.Println("🧹 已清空当前会话上下文")
+				}
+				continue
+			case "compact":
+				res, err := svc.CompactSession(context.Background(), currentSession.ID)
+				if err != nil {
+					fmt.Printf("⚠️ 压缩失败: %v\n", err)
+				} else {
+					fmt.Printf("📦 已压缩：%d → %d tokens\n", res.PreTokens, res.PostTokens)
+				}
+				continue
+			case "resume":
+				fmt.Println("⚠️ /resume 目前只在桌面端提供：请用 -c 或 --resume <sessionId> 启动")
+				continue
+			}
+
+			// 5) 目录里声明但 CLI 未实现的命令：明确告知，而不是当成普通消息。
+			if entry, ok := command.Lookup(cmdName); ok {
+				switch entry.Name {
+				case "init":
+					runTurn(svc, reader, currentSession, initWorkspacePrompt(), input)
+					continue
+				case "skill":
+					if name, task := splitSkillCommandArgs(args); name != "" {
+						if sk, ok := rt.SkillRegistry().Get(name); ok {
+							runTurn(svc, reader, currentSession, skillPrompt(sk, task), input)
+						} else {
+							fmt.Printf("⚠️ 未找到技能 %q\n", name)
+						}
+						continue
+					}
+					// 裸 /skill 落到下面的技能清单分支（与 /skills 同义）。
+					listSkills(rt)
+					continue
+				}
+				switch entry.Kind {
+				case command.KindPanel:
+					fmt.Printf("⚠️ /%s 目前在桌面端提供：%s\n", entry.Name, entry.Summary)
+					continue
+				case command.KindSession:
+					fmt.Printf("⚠️ /%s 目前在桌面端提供：%s\n", entry.Name, entry.Summary)
+					continue
+				}
 			}
 		}
 
 		runTurn(svc, reader, currentSession, input, input)
 	}
+}
+
+// cliHandledCommands 是 CLI REPL 里有显式执行分支的命令名。
+//
+// 与 main.go 的 switch 必须同步：新增命令时先在 REPL 里加分支，
+// 再把名字登记到这里；main_test.go 会用它对目录做「每条命令都有去处」的检查。
+// 目录声明了但这里没有的命令，会走「本端暂不支持」的兜底提示，同样不算退化。
+var cliHandledCommands = map[string]bool{
+	"new": true, "skills": true, "agents": true, "plan": true, "approve": true,
+	"cron": true, "offpeak": true, "import": true, "help": true, "skill": true,
+	"init": true, "model": true, "effort": true, "mode": true,
+	"stop": true, "clear": true, "compact": true, "resume": true,
 }
 
 // runTurn 通过内核服务层执行一轮：CLI 只做「事件 → 终端渲染」与「输入 → Submission」。
@@ -587,4 +669,58 @@ func parseAllowTools(raw string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// skillPrompt 是技能展开的统一模板（与桌面端 internal/ui 保持一致）。
+func skillPrompt(sk *skills.Skill, task string) string {
+	return fmt.Sprintf("Load and execute skill %q (path: %s).\nArguments: %s\n\nInstructions:\n%s",
+		sk.Name, sk.Path, strings.TrimSpace(task), sk.Content)
+}
+
+// findCustomCommand 按名字查找用户/工作区的自定义命令（.cofellow/commands/*.md）。
+//
+// 每次调用都重新扫描磁盘：CLI 是长期驻留的 REPL，用户很可能在另一个终端里
+// 新增命令文件；这里不做缓存，代价只是一次 ReadDir。
+func findCustomCommand(name string) (command.Custom, bool) {
+	dirs := command.CustomDirs(".", "", config.AppHome())
+	for _, c := range command.LoadCustom(dirs) {
+		if strings.EqualFold(c.Name, name) {
+			return c, true
+		}
+	}
+	return command.Custom{}, false
+}
+
+// listSkills 打印已加载技能清单（/skills 与裸 /skill 共用）。
+func listSkills(rt *agent.Runtime) {
+	list := rt.SkillRegistry().List()
+	fmt.Printf("📚 当前可用技能 (%d 个):\n", len(list))
+	for _, s := range list {
+		fmt.Printf("  • %s%s%s: %s\n", colorBold, s.Name, colorReset, s.Description)
+	}
+}
+
+// splitSkillCommandArgs 按 `/skill <name> [task]` 切出技能名与任务正文。
+func splitSkillCommandArgs(args string) (name, task string) {
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		return "", ""
+	}
+	if i := strings.IndexFunc(trimmed, unicode.IsSpace); i >= 0 {
+		return trimmed[:i], strings.TrimSpace(trimmed[i:])
+	}
+	return trimmed, ""
+}
+
+// initWorkspacePrompt 是 /init 展开的提示词（与桌面端同一份语义）。
+func initWorkspacePrompt() string {
+	return strings.Join([]string{
+		"检查当前工作区，并创建或更新工作区根目录的 AGENTS.md（不要改动用户级 AGENTS.md）。",
+		"",
+		"要求：",
+		"1. 先读现有的 AGENTS.md（如果有），保留其中仍然正确的内容，只做必要的修改或补充；",
+		"2. 如果不存在，则根据仓库的实际结构、构建命令、测试命令与代码约定新建；",
+		"3. 内容应简洁、可执行，重点写清「怎么构建、怎么测试、有哪些必须遵守的约定」；",
+		"4. 不要凭空编造命令——每条命令都要能在仓库里找到依据。",
+	}, "\n")
 }

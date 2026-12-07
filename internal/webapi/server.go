@@ -125,6 +125,21 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 		return config.DefaultPlanEnabled
 	}
 
+	// 会话级知识库作用域：kb_search/kb_read/kb_manage 按会话的
+	// KnowledgeBaseIDs 限制范围。此前只有桌面入口（cmd/app）注入了这层，
+	// Web 与手机经 webapi 启动的 Runtime 里 knowledgeScope 为 nil，
+	// 工具会退化成「检索全部知识库」——会话隔离形同虚设。
+	rt.SetKnowledgeScope(func(sessionID string) []string {
+		if sessionID == "" {
+			return nil
+		}
+		sess, err := rt.SessStore.LoadSession(sessionID)
+		if err != nil || sess == nil {
+			return nil
+		}
+		return append([]string(nil), sess.KnowledgeBaseIDs...)
+	})
+
 	seats := agentsession.NewRegistry(0)
 	svc := service.New(service.Deps{
 		Seats: seats,

@@ -141,6 +141,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/memory", s.handleMemory)
 	s.mux.HandleFunc("/api/memory/", s.handleMemoryByName)
 
+	// 知识库管理面（Web 与手机共用：列表/新建/改参/删除/导入/检索/重建）
+	s.mux.HandleFunc("/api/knowledge/bases", s.handleKnowledge)
+	s.mux.HandleFunc("/api/knowledge/bases/", s.handleKnowledgeBase)
+	s.mux.HandleFunc("/api/knowledge/items/", s.handleKnowledgeItem)
+	s.mux.HandleFunc("/api/knowledge/chunks/", s.handleKnowledgeChunk)
+
 	// 伙伴（主助手）：Profile、主会话消息、身份文件与生命周期
 	if s.buddies != nil {
 		s.mux.HandleFunc("/api/buddies", s.handleBuddies)

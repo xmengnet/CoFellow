@@ -450,6 +450,9 @@ func TestSlashMenuSelectionInsertsCommand(t *testing.T) {
 
 // TestSlashMenuArrowSelectionExecutesAppCommand 验证方向键移动 + Enter 选中
 // app command 时直接执行本地动作，不把 /model 插进输入框。
+//
+// 输入完整的 /model 而不是只敲 "/" + 一次下键：命令目录有 14 条，
+// 第一项已不是 model，靠「按几次下键」定位会把测试绑死在目录顺序上。
 func TestSlashMenuArrowSelectionExecutesAppCommand(t *testing.T) {
 	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
@@ -457,13 +460,11 @@ func TestSlashMenuArrowSelectionExecutesAppCommand(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1180, 800)
 	tt.Frame()
-	tt.Type("/")
+	tt.Type("/model")
 	tt.Frame()
 	if !app.SlashMenuOpen {
 		t.Fatal("slash menu did not open")
 	}
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if app.Input != "" {

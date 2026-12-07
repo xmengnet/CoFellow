@@ -42,6 +42,11 @@
 > 生命周期 Hooks（`internal/core/hooks`）、模型总结式压缩（`newModelSummarizer`）与
 > CLI 交互审批器（`cmd/cli` 处理 permission/question/plan.approval 事件）均已落地；
 > 旧版此处「仍待实施」的写法已过时（2026-11-30 复核）。
+>
+> **斜杠命令已收拢为单一目录（2026-12-07）**：`internal/command` 取代三处硬编码
+> （桌面 `builtinSlashCommands`、CLI 的 `/xxx` switch、Web 命令常量），
+> 并以 `Surfaces` 表达端能力差异；新增自定义命令 `commands/*.md`。
+> 详见 [slash-command-catalog.md](../kernel/slash-command-catalog.md)。
 
 ---
 

@@ -9,6 +9,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/internal/command"
 )
 
 // composerMenuIcon 是分组面板行首的图标类型。
@@ -317,20 +319,40 @@ func composerMenuTagColor(tag string) display.TagColor {
 	}
 }
 
-// builtinSlashCommands 是 Composer 内置命令。执行动作在 resolveSlashPrompt 里分发。
-var builtinSlashCommands = []slashCandidate{
-	{Name: "new", Description: "新建任务", AppCommand: true},
-	{Name: "model", Description: "切换模型与思考档位", AppCommand: true},
-	{Name: "settings", Description: "打开设置", AppCommand: true},
-	{Name: "skills", Description: "查看已加载技能", AppCommand: true},
-	{Name: "stop", Description: "停止当前响应", AppCommand: true},
-	// /clear 与 /compact 对齐 Cindy：原地处理当前会话上下文，不新建、不切会话。
-	{Name: "clear", Description: "清空当前会话上下文（原地，不新建任务）", AppCommand: true},
-	{Name: "compact", Description: "手动压缩当前会话上下文", AppCommand: true},
-	// /side 与 /btw 是等价的辅助侧栏对话入口（适配不同输入习惯）。
-	// 带参数时（`/side 问题`）直接在新辅助对话里提这个问；裸命令只打开空 tab。
-	{Name: "side", Description: "开一段辅助对话（继承当前历史）", AppCommand: true},
-	{Name: "btw", Description: "顺便问一嘴（同 /side）", AppCommand: true},
+// builtinSlashCommands 是 Composer 内置命令，由 internal/command 的权威目录派生。
+//
+// 这里只做一次投影（目录 → 菜单候选），不维护任何第二份名单：
+// /help 文案、CLI 的 switch、Web 端的命令接口都读同一份目录，
+// 新增命令只需改 internal/command/catalog.go 一处。
+// 执行动作仍在 resolveSlashPrompt 里分发。
+var builtinSlashCommands = func() []slashCandidate {
+	entries := command.Available(command.Gate{Surface: command.SurfaceDesktop})
+	out := make([]slashCandidate, 0, len(entries))
+	for _, e := range entries {
+		if e.Hidden {
+			continue
+		}
+		out = append(out, slashCandidate{
+			Name:         e.Name,
+			Description:  e.Summary,
+			ArgumentHint: argumentHintFromUsage(e.Usage, e.Name),
+			AppCommand:   true,
+			commandEntry: e,
+		})
+	}
+	return out
+}()
+
+// argumentHintFromUsage 从 usage 串里截出参数部分（"/model [list|…]" → "[list|…]"）。
+//
+// 目录里只维护 Usage 一份文案，参数提示由它派生，避免两处各写一遍而漂移。
+func argumentHintFromUsage(usage, name string) string {
+	trimmed := strings.TrimSpace(usage)
+	prefix := "/" + name
+	if !strings.HasPrefix(trimmed, prefix) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
 }
 
 // slashMenuMaxVisible 是 `/` 面板每个分组（命令、技能）最多展示的候选条数。
@@ -760,7 +782,16 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 	args := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), first))
 
 	if trigger == '/' {
+		// 内置命令统一经目录归一化：别名（/btw → side、/variant → effort、
+		// /continue → resume）在这里折叠到主名，下面的分支只认主名。
+		if inv, ok := command.Parse(first); ok && inv.Known {
+			name = inv.Name
+			args = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), first))
+		}
 		switch strings.ToLower(name) {
+		case "help":
+			app.showCommandHelp(args)
+			return true, ""
 		case "new":
 			// 伙伴主会话的任务必须由伙伴用 send_to_session 开，才会带归属、
 			// link 与 ReportToBuddy 回报；/new 走普通 NewTask 会绕开这套语义。
@@ -772,8 +803,20 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 			}
 			app.NewTask()
 			return true, ""
+		case "resume":
+			app.commandUnsupported("resume", "请在左侧任务列表中选择要恢复的会话")
+			return true, ""
 		case "model":
+			// 输入框上方的模型菜单：切换当前会话的模型与思考档位。
 			app.ModelMenuOpen = true
+			return true, ""
+		case "effort":
+			// 思考档位与模型在同一张菜单里，一起打开。
+			app.ModelMenuOpen = true
+			return true, ""
+		case "mode":
+			// 权限模式在「行为与工具」分区，与审批策略放在一起。
+			app.OpenSettings(SettingsSectionAgentBehavior)
 			return true, ""
 		case "settings":
 			app.OpenSettings(SettingsSectionGeneral)
@@ -790,6 +833,21 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 		case "compact":
 			app.CompactCurrentSession()
 			return true, ""
+		case "init":
+			return true, initWorkspacePrompt()
+		case "skill":
+			// /skill 的目录语义：无参数列出技能，有参数强制下一次加载该技能。
+			// 与「/ + 技能名」的快捷入口共用同一展开模板。
+			skillName, task := splitSkillCommandArgs(args)
+			if skillName == "" {
+				app.listSkills()
+				return true, ""
+			}
+			if prompt, ok := app.skillPrompt(skillName, task); ok {
+				return true, prompt
+			}
+			app.StatusMessage = fmt.Sprintf("未找到技能 %q，可在设置 → 技能 中查看已加载的技能", skillName)
+			return true, ""
 		case "side", "btw":
 			// 辅助侧栏对话：裸命令只开空 tab；带文字参数时在同一路径创建并立即发送。
 			tab := app.OpenSideChatTab()
@@ -800,6 +858,20 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 				app.SubmitSideChatPrompt(tab, args)
 			}
 			return true, ""
+		}
+		// 自定义命令（.cofellow/commands/*.md）：展开模板发给模型。
+		// 放在内置分支之后、技能之前：内置命令是保留字，名字冲突时内置优先。
+		for _, cmd := range app.customSlashCatalog() {
+			if !strings.EqualFold(cmd.Name, name) {
+				continue
+			}
+			return true, command.ExpandCustom(command.Custom{
+				Name:         cmd.Name,
+				Description:  cmd.Description,
+				ArgumentHint: cmd.ArgumentHint,
+				Prompt:       cmd.Prompt,
+				Path:         cmd.Path,
+			}, args)
 		}
 	}
 
@@ -813,9 +885,8 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 				app.toast(feedback.ToastWarning, "技能已停用", s.Name)
 				return true, ""
 			}
-			// 与 CLI 保持同一模板，保证桌面端与终端行为一致。
-			return true, fmt.Sprintf("Load and execute skill %q (path: %s).\nArguments: %s\n\nInstructions:\n%s",
-				s.Name, s.Path, args, s.Content)
+			// 与 /skill <name> 共用同一展开模板，保证两个入口行为一致。
+			return true, skillExpansionPrompt(s, args)
 		}
 	}
 

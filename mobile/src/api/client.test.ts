@@ -6,7 +6,15 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { APIError, Client, isOfflineError, PHONE_CLIENT_HEADER } from './client';
+import {
+  APIError,
+  Client,
+  currentUserAgent,
+  isOfflineError,
+  mobileUserAgentFor,
+  PHONE_CLIENT_HEADER,
+  setMobileUserAgent,
+} from './client';
 import type { AttachmentMeta } from './types';
 import type { Target } from './link';
 
@@ -115,6 +123,41 @@ describe('Client 可达性归类', () => {
     await client.health();
 
     expect(seen?.[PHONE_CLIENT_HEADER]).toBe('rn');
+  });
+  it('REST 请求带我们自己的 UA，而不是 RN 默认的', async () => {
+    let seen: Record<string, string> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        seen = init?.headers as Record<string, string>;
+        return jsonResponse(200, {});
+      }),
+    );
+    const client = new Client(target, 1000);
+
+    await client.health();
+
+    expect(seen?.['User-Agent']).toMatch(/^CoFellow-Mobile/);
+    // RN 的 OkHttp / CFNetwork 默认 UA 不能漏出去
+    expect(seen?.['User-Agent']).not.toMatch(/okhttp|cfnetwork/i);
+  });
+  it('注入平台与版本后 UA 形如 CoFellow-Mobile/0.1.0 (android)', async () => {
+    setMobileUserAgent(mobileUserAgentFor('android', '0.1.0'));
+    let seen: Record<string, string> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        seen = init?.headers as Record<string, string>;
+        return jsonResponse(200, {});
+      }),
+    );
+    const client = new Client(target, 1000);
+
+    await client.health();
+
+    expect(seen?.['User-Agent']).toBe('CoFellow-Mobile/0.1.0 (android)');
+    setMobileUserAgent(''); // 复原，避免影响其它用例
+    expect(currentUserAgent()).toBe('CoFellow-Mobile');
   });
 });
 

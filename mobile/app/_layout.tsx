@@ -1,8 +1,10 @@
 import { Stack } from 'expo-router';
+import Constants from 'expo-constants';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
-import { AppState, View } from 'react-native';
+import { AppState, Platform, View } from 'react-native';
 
+import { mobileUserAgentFor, setMobileUserAgent } from '../src/api/client';
 import { isRecord, payloadString, type TurnEvent } from '../src/api/events';
 import { subscribeNotableEvents } from '../src/api/sse';
 import type { SessionMeta } from '../src/api/types';
@@ -24,6 +26,13 @@ import { useAppStore } from '../src/store/app';
 import { usePreferencesStore } from '../src/settings/preferences';
 import { ConnectionBubble } from '../src/ui/connection-bubble';
 import { useTheme } from '../src/ui/theme';
+
+// 启动即注入手机端 UA（`CoFellow-Mobile/0.1.0 (android)`）：
+// 必须早于任何请求与 SSE 建连，而 Client 在 store.hydrate 里就构造了，
+// 所以放在模块顶层而不是某个 effect 里。
+setMobileUserAgent(
+  mobileUserAgentFor(Platform.OS, Constants.expoConfig?.version ?? ''),
+);
 
 /** 取 question.asked 的第一道题干（通知正文用；取不到时回落到固定文案）。 */
 function firstQuestion(payload: unknown): string {

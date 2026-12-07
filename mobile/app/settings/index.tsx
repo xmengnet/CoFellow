@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import {
   Archive,
+  BookOpen,
   Brain,
   CalendarClock,
   ChartBar,
@@ -143,6 +144,13 @@ export default function SettingsHomeScreen() {
           description="工作区记忆开关、自动召回与条目浏览"
           right={<Brain color={theme.textTertiary} size={18} />}
           onPress={() => router.push('/settings/memory')}
+        />
+        <SettingsDivider />
+        <SettingsRow
+          label="知识库"
+          description="导入资料供模型检索：新建库、导文件、召回测试"
+          right={<BookOpen color={theme.textTertiary} size={18} />}
+          onPress={() => router.push('/settings/knowledge')}
         />
         <SettingsDivider />
         <SettingsRow
