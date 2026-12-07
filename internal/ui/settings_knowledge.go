@@ -34,11 +34,11 @@ type KnowledgeSettingsUIState struct {
 	EmbedError string
 
 	// 默认分块/检索参数（字符串草稿，保存时统一解析校验，避免边输边格式化推走光标）。
-	ChunkSize     string
-	ChunkOverlap  string
-	TopK          string
-	Threshold     string
-	ChunkStrategy string
+	ChunkSize      string
+	ChunkOverlap   string
+	TopK           string
+	Threshold      string
+	ChunkStrategy  string
 	ChunkSeparator string
 
 	// 重排模型（属于本页「保存」提交的表单字段）。
@@ -310,18 +310,18 @@ func (app *ChatApp) renderKnowledgeDefaultsGroup(c *ui.Context, tk *theme.Tokens
 		})
 
 	settingsCardGroup(c, tk, "默认检索参数", "新库的默认 Top K 与相关性阈值；每库仍可单独覆盖。", func() {
-			settingsCardRow(c, "Top K", "1~50，默认 6。", func() {
-				field.Input(c, &st.TopK, field.InputProps{
-					Variant: field.InputOutlined, Size: formFieldSize,
-				}).Width(140)
-			})
-			settingsCardDivider(c, tk)
-			settingsCardRow(c, "相关性阈值", "0~1，0 表示不过滤；仅在配置重排后生效。", func() {
-				field.Input(c, &st.Threshold, field.InputProps{
-					Variant: field.InputOutlined, Size: formFieldSize,
-				}).Width(140)
-			})
+		settingsCardRow(c, "Top K", "1~50，默认 6。", func() {
+			field.Input(c, &st.TopK, field.InputProps{
+				Variant: field.InputOutlined, Size: formFieldSize,
+			}).Width(140)
 		})
+		settingsCardDivider(c, tk)
+		settingsCardRow(c, "相关性阈值", "0~1，0 表示不过滤；仅在配置重排后生效。", func() {
+			field.Input(c, &st.Threshold, field.InputProps{
+				Variant: field.InputOutlined, Size: formFieldSize,
+			}).Width(140)
+		})
+	})
 }
 
 // renderKnowledgeStorageGroup 存储与索引概览：DB 路径 + 当前检索模式 + 重建全部索引。
@@ -608,4 +608,3 @@ func (app *ChatApp) RebuildAllKnowledgeEmbeddings() {
 		app.Dispatcher(func() { finish(rerr) })
 	}()
 }
-

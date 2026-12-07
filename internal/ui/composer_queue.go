@@ -3,7 +3,11 @@ package ui
 import (
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/types"
 )
@@ -543,4 +547,175 @@ func (app *ChatApp) ResumeQueue() bool {
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 	return true
+}
+
+// renderQueuePanel 渲染输入卡上方的待发送队列面板。
+//
+// 视觉对齐原版 ConversationQueuePanel：独立表面、圆角只保留上沿，并用负下边距
+// 让输入卡压住底边；每行是「拖拽手柄 + 单行文本 + 附件名 + 立即/编辑/删除」。
+// 队列为空时不占位，输入卡保持原来的贴底位置。
+func (app *ChatApp) renderQueuePanel(c *ui.Context) {
+	tk := theme.TokensOf(c)
+	// 编辑目标可能已被提升执行：先校正状态，再按校正后的队列渲染。
+	app.reconcileQueueEdit()
+
+	app.mu.Lock()
+	items := append([]QueuedPrompt(nil), app.queuedForCurrentLocked()...)
+	edit := app.queueEditForCurrentLocked()
+	app.mu.Unlock()
+	if len(items) == 0 {
+		return
+	}
+
+	panel := ui.Column(c).FillWidth().Padding(4, 4, 28, 4).
+		Radius(composerRadius, composerRadius, 0, 0).
+		Background(tk.BgElevated).Border(1, tk.BorderSecondary).
+		Margin(0, 0, -24, 0)
+	panel.Children(func() {
+		if app.QueuePaused() {
+			app.renderQueuePausedBanner(c, tk)
+		}
+		for _, item := range items {
+			app.renderQueueRow(c, tk, item, edit)
+		}
+	})
+}
+
+// renderQueuePausedBanner 渲染 Stop 之后的队列暂停横幅（原版 paused banner）。
+func (app *ChatApp) renderQueuePausedBanner(c *ui.Context, tk *theme.Tokens) {
+	ui.Row(c).FillWidth().MinHeight(32).Padding(4, 8).Radius(tk.BorderRadius).
+		Background(tk.FillSecondary).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Text(c, "由于你中断了当前响应，队列已暂停", display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary,
+		})
+		ui.Spacer(c)
+		resume := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
+			Cursor(ui.CursorPointer).Label("resume-queued-queue")
+		if resume.Hovered() {
+			resume.Background(tk.FillTertiary)
+		}
+		resume.Children(func() {
+			display.Text(c, "继续", display.TextProps{FontSize: FontCaption, Strong: true})
+		})
+		if resume.Clicked() {
+			app.ResumeQueue()
+		}
+	})
+}
+
+// renderQueueRow 渲染一条排队消息。
+func (app *ChatApp) renderQueueRow(c *ui.Context, tk *theme.Tokens, item QueuedPrompt, edit *QueueEditState) {
+	editing := edit != nil && edit.ItemID == item.ID
+	row := ui.ButtonBase(c).FillWidth().Padding(4, 6).Radius(tk.BorderRadiusLG).
+		AlignItems(ui.Center).Cursor(ui.CursorDefault).Label("queued:" + item.Text)
+	if row.Hovered() {
+		row.Background(tk.FillTertiary)
+	}
+	if !editing {
+		// 拖到另一行即重排：Drop 在松手帧返回载荷，DragOver 给悬停行高亮。
+		if v, ok := ui.Drop[queueDragValue](row); ok {
+			app.MoveQueuedPrompt(v.ID, item.ID)
+		}
+		if v, ok := ui.DragOver[queueDragValue](row); ok && v.ID != item.ID {
+			row.Background(tk.FillQuaternary)
+		}
+	}
+	row.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			if editing {
+				ui.Box(c).Size(20, 24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					display.Icon(c, lucide.GripVertical(), display.IconProps{Size: display.IconSmall}).
+						TextColor(tk.TextQuaternary)
+				})
+			} else {
+				grip := ui.ButtonBase(c).Size(20, 24).AlignItems(ui.Center).Justify(ui.Center).
+					Cursor(ui.CursorGrab).Label("drag-queued:" + item.Text).
+					Drag(queueDragValue{ID: item.ID, ClientRef: item.ClientRef})
+				grip.Children(func() {
+					display.Icon(c, lucide.GripVertical(), display.IconProps{Size: display.IconSmall}).
+						TextColor(tk.TextTertiary)
+				})
+			}
+
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+				display.Text(c, item.Text, display.TextProps{FontSize: FontSmall, Rows: 1})
+				if names := queueAttachmentNames(item.Attachments); names != "" {
+					display.Text(c, names, display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+					})
+				}
+			})
+
+			if editing {
+				display.Text(c, "正在下方编辑", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+				return
+			}
+
+			// 立即：提到队首并打断当前轮（与原版 sendQueuedNow 同语义）。
+			sendNow := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(composerControlRadius).
+				Background(tk.FillSecondary).AlignItems(ui.Center).Gap(4).
+				Cursor(ui.CursorPointer).Label("send-now-queued:" + item.Text)
+			if sendNow.Hovered() {
+				sendNow.Background(tk.FillTertiary)
+			}
+			sendNow.Children(func() {
+				display.Icon(c, lucide.ArrowUpFromLine(), display.IconProps{Size: 12}).
+					TextColor(tk.TextSecondary)
+				display.Text(c, "立即", display.TextProps{FontSize: FontCaption})
+			})
+			if sendNow.Clicked() {
+				app.SendQueuedNow(item.ID)
+			}
+
+			editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
+				Label: "edit-queued:" + item.Text,
+				Tip:   "编辑这条排队消息",
+				Size:  iconBtnMiddle,
+			})
+			if editBtn.Clicked() {
+				app.EditQueuedPrompt(item.ID)
+			}
+
+			removeBtn := iconButton(c, lucide.Trash2(), iconButtonProps{
+				Label:  "remove-queued:" + item.Text,
+				Tip:    "移除这条排队消息",
+				Size:   iconBtnMiddle,
+				Danger: true,
+			})
+			if removeBtn.Clicked() {
+				app.RemoveQueuedPrompt(item.ID)
+			}
+		})
+	})
+}
+
+// renderQueueEditBar 渲染输入卡顶部的排队消息编辑状态条（取消入口）。
+func (app *ChatApp) renderQueueEditBar(c *ui.Context, tk *theme.Tokens) {
+	app.mu.Lock()
+	editing := app.queueEditForCurrentLocked() != nil
+	app.mu.Unlock()
+	if !editing {
+		return
+	}
+
+	ui.Row(c).FillWidth().Height(28).Padding(0, 8).Radius(tk.BorderRadius).
+		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(6).Children(func() {
+		display.Icon(c, lucide.Pencil(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextSecondary)
+		display.Text(c, "正在编辑排队消息", display.TextProps{FontSize: FontCaption})
+		ui.Spacer(c)
+		cancel := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
+			Cursor(ui.CursorPointer).Label("cancel-queued-edit")
+		if cancel.Hovered() {
+			cancel.Background(tk.FillSecondary)
+		}
+		cancel.Children(func() {
+			display.Text(c, "取消", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+		})
+		if cancel.Clicked() {
+			app.CancelQueueEdit()
+		}
+	})
 }

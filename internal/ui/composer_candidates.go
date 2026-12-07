@@ -1,0 +1,314 @@
+package ui
+
+import (
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"liyp.cc/cofellow/internal/tools/search"
+)
+
+// SkillItem 是 / 菜单使用的技能快照，避免 UI 持有 skills.Registry 指针。
+type SkillItem struct {
+	Name        string
+	Description string
+	Path        string
+	Content     string
+	// Source 是技能来源（project-cofellow/project-agents/user-cofellow/user-agents/plugin…），
+	// 设置页用它显示来源标签与过滤作用域。
+	Source string
+	// Disabled 表示技能被持久化关闭；零值 false = 启用，避免所有旧调用方
+	// （测试、预览、外部快照）构造 SkillItem 时必须显式写 Enabled:true。
+	Disabled bool
+	// PluginName 是技能的来源插件名；空串表示用户/工作区直装技能。
+	// 设置页据此把技能按插件分组（与原版 skill.scope=plugin 的分组同构）。
+	PluginName string
+}
+
+// slashCandidate 同时承载内置命令、插件命令与技能，菜单按类型分组展示。
+type slashCandidate struct {
+	Name        string
+	Description string
+	Path        string
+	Content     string
+	IsSkill     bool
+	// IsPluginCommand 表示这是插件提供的斜杠命令（commands/*.md 投影）。
+	// 选中时插入命令名，发送时由 resolveSlashPrompt 展开成提示词模板。
+	IsPluginCommand bool
+	// AppCommand 表示这是输入框本地操作（/new、/settings…），选中即执行，
+	// 不插入文本也不发送，对齐原版 app command 的语义。
+	AppCommand bool
+	// Prompt 是插件命令的正文模板（展开 $ARGUMENTS 后发给模型）。
+	Prompt string
+}
+
+// slashCandidates 返回过滤后的命令与技能。
+//
+// 顺序：内置命令 → 插件命令 → 技能。三类都有独立的能力来源
+// （内置硬编码、plugin.ProjectedCommand、skills.Registry），不交叉去重：
+// 插件命令统一带 `<plugin>:` 前缀，天然不会与技能重名。
+func (app *ChatApp) slashCandidates() []slashCandidate {
+	return app.slashCandidatesFor(app.SlashMenuQuery, false)
+}
+
+// skillCandidates 是 `$` / `¥` / `￥` 面板的候选：只列已启用技能，不混入命令。
+func (app *ChatApp) skillCandidates() []slashCandidate {
+	return app.slashCandidatesFor(app.SkillMenuQuery, true)
+}
+
+func (app *ChatApp) slashCandidatesFor(query string, skillsOnly bool) []slashCandidate {
+	q := strings.TrimSpace(query)
+	match := func(c slashCandidate) bool {
+		_, ok := scoreSlashCandidate(c, q)
+		return ok
+	}
+
+	commands := make([]slashCandidate, 0, len(builtinSlashCommands)+len(app.cachedPluginCommands))
+	if !skillsOnly {
+		// 伙伴主会话里 /new 会绕开 send_to_session 的归属与 ReportToBuddy 回报链，
+		// 菜单不展示；执行入口仍会再拦一次（手输/快捷键）。
+		hideNew := app.currentSessionIsBuddyCanonical()
+		for _, cmd := range builtinSlashCommands {
+			if hideNew && cmd.Name == "new" {
+				continue
+			}
+			if match(cmd) {
+				commands = append(commands, cmd)
+			}
+		}
+		for _, cmd := range app.pluginSlashCatalog() {
+			if match(cmd) {
+				commands = append(commands, cmd)
+			}
+		}
+		if len(commands) > slashMenuMaxVisible {
+			commands = commands[:slashMenuMaxVisible]
+		}
+	}
+
+	skills := make([]slashCandidate, 0, 16)
+	if app.SkillCatalog != nil {
+		for _, s := range app.SkillCatalog() {
+			if s.Disabled {
+				continue
+			}
+			candidate := slashCandidate{
+				Name:        s.Name,
+				Description: s.Description,
+				Path:        s.Path,
+				Content:     s.Content,
+				IsSkill:     true,
+			}
+			if match(candidate) {
+				skills = append(skills, candidate)
+			}
+		}
+	}
+	if len(skills) > slashMenuMaxVisible {
+		skills = skills[:slashMenuMaxVisible]
+	}
+
+	out := make([]slashCandidate, 0, len(commands)+len(skills))
+	out = append(out, commands...)
+	out = append(out, skills...)
+	return out
+}
+
+// pluginSlashCatalog 把宿主注入的插件命令快照转成候选，并缓存到本次技能缓存周期内。
+//
+// 缓存理由：slashCandidates 在每次输入 `/` 的每一帧都会被调用，宿主回调会做目录扫描
+// （LoadPluginCommands 会读文件）。缓存与 skillsCache 一起由 InvalidateSkillsCache 失效，
+// 因此插件安装/启停后调用一次 InvalidateSkillsCache 即可看到新命令。
+func (app *ChatApp) pluginSlashCatalog() []slashCandidate {
+	if app.PluginCommandCatalog == nil {
+		return nil
+	}
+	if app.cachedPluginCommands != nil {
+		return app.cachedPluginCommands
+	}
+	cmds := app.PluginCommandCatalog()
+	if len(cmds) == 0 {
+		// 空结果也缓存，避免每帧重复调用宿主回调。
+		app.cachedPluginCommands = []slashCandidate{}
+		return nil
+	}
+	out := make([]slashCandidate, 0, len(cmds))
+	for _, c := range cmds {
+		name := c.FullName
+		if name == "" {
+			name = c.Name
+		}
+		desc := c.Description
+		if desc == "" {
+			desc = "插件命令"
+		}
+		out = append(out, slashCandidate{
+			Name:            name,
+			Description:     desc,
+			Path:            c.Path,
+			Content:         c.Prompt,
+			Prompt:          c.Prompt,
+			IsPluginCommand: true,
+		})
+	}
+	app.cachedPluginCommands = out
+	return out
+}
+
+// composerWorkspaceRoot 返回 Composer 当前应绑定的工作区：
+// 草稿态优先用 DraftWorkspacePath（「在项目 X 下新建任务」），否则回落到当前会话。
+func (app *ChatApp) composerWorkspaceRoot() string {
+	if app.Draft && strings.TrimSpace(app.DraftWorkspacePath) != "" {
+		return app.DraftWorkspacePath
+	}
+	return app.resolveCurrentWorkspaceRoot()
+}
+
+// mentionCandidate 是 @ 菜单的一条文件或文件夹候选。
+// 文件夹在插入时补末尾 "/"，发送侧把它当引用而非附件读取。
+type mentionCandidate struct {
+	Path  string
+	IsDir bool
+}
+
+// mentionCandidates 返回 @ 菜单的文件/文件夹候选，带 3 秒工作区缓存。
+func (app *ChatApp) mentionCandidates() []mentionCandidate {
+	root := app.composerWorkspaceRoot()
+	now := time.Now()
+	if app.mentionCache == nil || app.mentionCacheRoot != root || now.Sub(app.mentionCacheAt) > 3*time.Second {
+		entries := search.ListWorkspaceEntries(root, search.DefaultFileListLimit)
+		if entries == nil {
+			// 空工作区也要缓存成非 nil，否则每帧都会重新遍历目录。
+			entries = []search.WorkspaceEntry{}
+		}
+		app.mentionCache = entries
+		app.mentionCacheRoot = root
+		app.mentionCacheAt = now
+	}
+	entries := search.FilterWorkspaceEntries(app.mentionCache, app.MentionMenuQuery, mentionMenuMaxVisible)
+	out := make([]mentionCandidate, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, mentionCandidate{Path: entry.Path, IsDir: entry.IsDir})
+	}
+	return out
+}
+
+// sessionCandidate 是 # 菜单的一条会话引用。
+type sessionCandidate struct {
+	ID          string
+	Title       string
+	Description string
+}
+
+// sessionCandidates 返回 # 菜单的会话候选，按最近更新时间排序。
+// 缓存只存最近 2 秒的全量列表，查询过滤仍按当前 query 实时计算。
+func (app *ChatApp) sessionCandidates() []sessionCandidate {
+	all := app.sessionMentionCandidates()
+	q := strings.TrimSpace(app.SessionMenuQuery)
+	if strings.TrimSpace(q) == "" {
+		if len(all) > sessionMenuMaxVisible {
+			return append([]sessionCandidate(nil), all[:sessionMenuMaxVisible]...)
+		}
+		return append([]sessionCandidate(nil), all...)
+	}
+	globalQuery := strings.ToLower(q)
+	type scored struct {
+		candidate sessionCandidate
+		score     int
+	}
+	matches := make([]scored, 0, len(all))
+	for _, c := range all {
+		score, ok := scoreSessionCandidate(c, globalQuery)
+		if !ok {
+			continue
+		}
+		matches = append(matches, scored{candidate: c, score: score})
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score < matches[j].score
+		}
+		return matches[i].candidate.Title < matches[j].candidate.Title
+	})
+	if len(matches) > sessionMenuMaxVisible {
+		matches = matches[:sessionMenuMaxVisible]
+	}
+	out := make([]sessionCandidate, len(matches))
+	for i, m := range matches {
+		out[i] = m.candidate
+	}
+	return out
+}
+
+func (app *ChatApp) sessionMentionCandidates() []sessionCandidate {
+	now := time.Now()
+	if app.sessionMentionCache != nil && now.Sub(app.sessionMentionCacheAt) < 2*time.Second {
+		return app.sessionMentionCache
+	}
+	app.sessionMentionCacheAt = now
+	if app.SessionStore == nil {
+		// 空结果也缓存成非 nil，避免每帧重复进入这里。
+		app.sessionMentionCache = []sessionCandidate{}
+		return nil
+	}
+	metas, err := app.SessionStore.ListSessions()
+	if err != nil {
+		app.sessionMentionCache = nil
+		return nil
+	}
+	sort.SliceStable(metas, func(i, j int) bool {
+		return metas[i].UpdatedAt.After(metas[j].UpdatedAt)
+	})
+	out := make([]sessionCandidate, 0, sessionMenuMaxVisible)
+	for _, meta := range metas {
+		if app.CurrentSession != nil && meta.ID == app.CurrentSession.ID {
+			continue
+		}
+		title := strings.TrimSpace(meta.Title)
+		if title == "" {
+			title = "未命名任务"
+		} else {
+			title = app.displaySessionTitle(meta)
+		}
+		description := formatRelativeTime(meta.UpdatedAt)
+		if root := strings.TrimRight(meta.WorkspacePath, "/\\"); root != "" {
+			if base := filepath.Base(root); base != "" && base != "." {
+				description = base + " · " + description
+			}
+		}
+		out = append(out, sessionCandidate{ID: meta.ID, Title: title, Description: description})
+		if len(out) >= 50 {
+			break
+		}
+	}
+	app.sessionMentionCache = out
+	return out
+}
+
+func scoreSessionCandidate(c sessionCandidate, query string) (int, bool) {
+	if strings.TrimSpace(query) == "" {
+		return 0, true
+	}
+	best := 0
+	found := false
+	if score, ok := composerTextScore(c.Title, query); ok {
+		best = score
+		found = true
+	}
+	if score, ok := composerTextScore(c.Description, query); ok {
+		score += 250
+		if !found || score < best {
+			best = score
+			found = true
+		}
+	}
+	if strings.Contains(strings.ToLower(c.ID), strings.ToLower(query)) {
+		score := 300
+		if !found || score < best {
+			best = score
+			found = true
+		}
+	}
+	return best, found
+}

@@ -301,6 +301,11 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 				// 焦点留在按钮上时，流式中的 Enter/Space 会直接停掉本轮。
 				if data.FocusInput {
 					in.Focus()
+					// 光标落到草稿末尾：选区提问先写入引用块，用户的问题要接在它后面。
+					// 不显式移动的话 TextArea 聚焦后光标停在开头，用户会以为要手动翻到末尾。
+					if end := len([]rune(data.Input)); end > 0 {
+						in.SetTextSelection(end, end)
+					}
 					data.FocusInput = false
 				}
 			})
