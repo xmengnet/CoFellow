@@ -156,6 +156,35 @@ func resolveGitDir(workspacePath string) (string, error) {
 	return filepath.Clean(rest), nil
 }
 
+// refsGitDir 返回存放分支引用（refs/heads、packed-refs）的 git 目录。
+//
+// 普通仓库与 resolveGitDir 相同；worktree（以及 .git 是指向
+// `.git/worktrees/<name>` 的文本文件的情况）里真正的 refs 在共用仓库里，
+// 由 gitdir 下的 commondir 文件指出来（内容通常就是 "../.."）。
+//
+// 只翻 refs 时用它；读 HEAD 仍必须用 resolveGitDir——每个 worktree 的
+// HEAD 是各自独立的，共用仓库的 HEAD 属于主工作区。
+func refsGitDir(workspacePath string) (string, error) {
+	gitDir, err := resolveGitDir(workspacePath)
+	if err != nil || gitDir == "" {
+		return gitDir, err
+	}
+
+	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		// 没有 commondir 说明这不是 worktree，gitDir 自己就是 refs 所在。
+		return gitDir, nil
+	}
+	common := strings.TrimSpace(string(data))
+	if common == "" {
+		return gitDir, nil
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(gitDir, common)
+	}
+	return filepath.Clean(common), nil
+}
+
 // workspaceDisplayName 工作区在 Composer 项目 chip 上的展示名。
 func workspaceDisplayName(workspacePath string) string {
 	dir := strings.TrimSpace(workspacePath)
@@ -175,8 +204,12 @@ func workspaceDisplayName(workspacePath string) string {
 
 // workspaceBranches 列出工作区所有本地分支（refs/heads 目录 + packed-refs）。
 // 只读实现，不依赖 git 可执行文件；仓库不存在或读取失败时返回 nil。
+//
+// refs 要按 refsGitDir 的目录读：worktree 的 HEAD 在各自的 gitdir 里，
+// 但分支引用全在共用仓库（commondir）里。直接读 worktree 的 gitdir 会
+// 永远得到空列表——这正是「worktree 里分支菜单显示未检测到本地分支」的原因。
 func workspaceBranches(workspacePath string) []string {
-	gitDir, err := resolveGitDir(workspacePath)
+	gitDir, err := refsGitDir(workspacePath)
 	if err != nil || gitDir == "" {
 		return nil
 	}
@@ -374,16 +407,26 @@ func workspaceDiffFiles(workspacePath string) []workspaceFileChange {
 // 需要调用系统 git（检出会改工作树与索引，NO 手写 HEAD）；
 // 失败时返回 git 的原始报错，便于直接展示给用户。
 func switchWorkspaceBranch(workspacePath, branch string) error {
+	if strings.TrimSpace(branch) == "" {
+		return fmt.Errorf("分支名为空")
+	}
+	_, err := runGitInWorkspace(workspacePath, "checkout", branch)
+	return err
+}
+
+// runGitInWorkspace 在工作区里执行一条写操作的 git 命令，返回合并输出。
+//
+// 与只读的 gitOutputQuiet 共用同样的启动约束（隐藏控制台），
+// 并额外把 stdout/stderr 一起取回来：分支切换的失败分类要读 stderr 的原始文案。
+func runGitInWorkspace(workspacePath string, args ...string) (string, error) {
 	dir := strings.TrimSpace(workspacePath)
 	if dir == "" || dir == "." {
 		if cwd, err := os.Getwd(); err == nil {
 			dir = cwd
 		}
 	}
-	if branch == "" {
-		return fmt.Errorf("分支名为空")
-	}
-	cmd := exec.Command("git", "-C", dir, "checkout", branch)
+	full := append([]string{"-C", dir}, args...)
+	cmd := exec.Command("git", full...)
 	sysproc.HideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -391,11 +434,26 @@ func switchWorkspaceBranch(workspacePath, branch string) error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("%s", msg)
+		return msg, fmt.Errorf("%s", msg)
 	}
-	// 切换成功：清掉分支缓存，让下一次读取重新解析 HEAD。
+	return strings.TrimSpace(string(out)), nil
+}
+
+// invalidateGitCaches 清空 Git 只读派生缓存（HEAD、diff 统计、逐文件明细）。
+//
+// 任何会改动工作树或 HEAD 的操作之后都要调用：分支切换、提交。
+// 不清理的话，胶囊上的「N 个文件变更」和分支 chip 会继续显示切换前的值，
+// 因为这三层缓存都是按 mtime/TTL 命中的。
+func invalidateGitCaches() {
 	gitCacheMu.Lock()
 	gitCache = map[string]gitCacheEntry{}
 	gitCacheMu.Unlock()
-	return nil
+
+	diffStatsCacheMu.Lock()
+	diffStatsCache = map[string]diffStatsCacheEntry{}
+	diffStatsCacheMu.Unlock()
+
+	diffFilesCacheMu.Lock()
+	diffFilesCache = map[string]diffFilesCacheEntry{}
+	diffFilesCacheMu.Unlock()
 }
