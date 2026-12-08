@@ -26,10 +26,23 @@ func (s *Server) handleBuddies(w http.ResponseWriter, r *http.Request) {
 			writeBuddyError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		// 顺带下发孤儿遗留（库内已无 Profile、磁盘上还有 Home 与记忆）。
+		//
+		// 附加在同一响应里而不是新开路由：既有的桌面/手机客户端只读
+		// buddies 与 count，多一个字段不会破坏它们；而新增路由需要三端
+		// 各接一次，为一个低频的恢复入口不值得。
+		//
+		// 查询失败不影响主列表：孤儿信息是辅助信息，不能因为它让伙伴
+		// 列表整体报错。
+		response := map[string]any{
 			"buddies": list,
 			"count":   len(list),
-		})
+		}
+		if orphans, err := s.buddies.ListOrphans(r.Context()); err == nil && len(orphans) > 0 {
+			response["orphans"] = orphans
+			response["orphanCount"] = len(orphans)
+		}
+		writeJSON(w, http.StatusOK, response)
 	case http.MethodPost:
 		var in buddy.CreateInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {

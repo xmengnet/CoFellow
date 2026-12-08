@@ -1,6 +1,7 @@
 package buddy
 
 import (
+	"strconv"
 	"strings"
 )
 
@@ -43,13 +44,60 @@ func BuildPrompt(in PromptInput) (stable, context string) {
 		contextParts = append(contextParts, "## 用户长期指令\n\n"+rules)
 	}
 	if profile := strings.TrimSpace(in.UserProfile); profile != "" {
-		contextParts = append(contextParts, "## 用户画像\n\n"+profile)
+		contextParts = append(contextParts, "## 用户画像\n\n"+budgetUserProfile(profile))
 	}
 	if overlay := strings.TrimSpace(in.Overlay); overlay != "" {
-		contextParts = append(contextParts, "## 伙伴补充说明\n\n"+overlay)
+		contextParts = append(contextParts, "## 伙伴补充说明\n\n"+budgetOverlay(overlay))
 	}
 
 	return strings.Join(stableParts, "\n\n"), strings.Join(contextParts, "\n\n")
+}
+
+// userProfilePromptBudgetRunes 是注入进系统提示词的画像正文上限。
+//
+// USER.md 的落盘上限是 64KB（home.maxProfileBytes），但它每轮都会重发：
+// 64KB 中文约 21K tokens，乘以每一轮请求就是伙伴会话最大的固定开销。
+// 画像是「读一眼就够」的上下文，不需要把整份历史都塞进提示词 ——
+// 超出的部分留在文件里，模型需要时可以自己 read。
+//
+// 4000 字符（中文约 4K tokens）足够容纳身份、偏好与当前关注点；
+// 再长往往是「把项目细节也写进了画像」，不该由注入侧承担。
+const userProfilePromptBudgetRunes = 4000
+
+// budgetUserProfile 把画像正文收敛到注入预算内。
+//
+// 超限时按 rune 截断（不是字节，避免切碎 UTF-8），并显式注明被截断。
+// 不注明的话，模型会把截断后的内容当成画像的全部，据此判断「用户没有
+// 这个偏好」——比不注入更糟。
+func budgetUserProfile(profile string) string {
+	runes := []rune(profile)
+	if len(runes) <= userProfilePromptBudgetRunes {
+		return profile
+	}
+	return string(runes[:userProfilePromptBudgetRunes]) +
+		"\n\n> 画像已截断（原文 " + strconv.Itoa(len(runes)) + " 字符，此处仅注入前 " +
+		strconv.Itoa(userProfilePromptBudgetRunes) + " 字符）。" +
+		"需要更多背景请直接 read `memories/USER.md`；" +
+		"若画像本身已经膨胀，优先把它压缩成耐久的事实，而不是继续追加。"
+}
+
+// overlayPromptBudgetRunes 是 overlay 的注入上限，理由与画像相同：
+// 它每轮重发，而 overlay 通常是「补充说明」性质的短文本。
+//
+// 与 SOUL.md 的区别值得写清楚：SOUL 是身份正本，截断它会让伙伴在会话中途
+// 「忘记自己是谁」，前后不一致比多花 token 更伤；overlay 与画像都是可查找
+// 的资料，超限时留在文件里、让模型按需 read 是安全的。所以只有后者设预算。
+const overlayPromptBudgetRunes = 4000
+
+// budgetOverlay 把补充说明收敛到注入预算内，口径同 budgetUserProfile。
+func budgetOverlay(overlay string) string {
+	runes := []rune(overlay)
+	if len(runes) <= overlayPromptBudgetRunes {
+		return overlay
+	}
+	return string(runes[:overlayPromptBudgetRunes]) +
+		"\n\n> 补充说明已截断（原文 " + strconv.Itoa(len(runes)) + " 字符）。" +
+		"需要完整内容请 read `system_prompt.md`。"
 }
 
 const handoffGuidance = `# 你怎么工作

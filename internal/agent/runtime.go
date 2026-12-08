@@ -120,6 +120,12 @@ type Runtime struct {
 	// PlanReg 是按会话持有的计划控制器集合（多会话并行必须隔离计划模式）。
 	// PlanCtrl 是无会话身份时的兜底实例（CLI/测试）。
 	PlanReg *plan.Registry
+
+	// personaTriggerStopper 是伙伴画像蒸馏触发器（可为 nil）。
+	//
+	// 存一份引用只为了关停：Runtime 不主动调用它（事件监听在 buddy 包里
+	// 自行驱动）。宿主退出时 Stop 掉，避免 goroutine 与事件订阅泄漏。
+	personaTriggerStopper interface{ Stop() }
 	// HooksRunner 生命周期与工具执行钩子执行器（PreToolUse / PostToolUse 等）
 	HooksRunner *hooks.Runner
 	// Permission 是权限服务，由 SetPermissionBroker 显式接入 TurnLoop。
@@ -1896,6 +1902,23 @@ func (r *Runtime) memoryClientsFor(projectRoot string) (loop.MemoryRetriever, lo
 	}
 	r.memoryClients[hash] = c
 	return c.retriever, c.extractor
+}
+
+// SetPersonaTrigger 注入可关停的伙伴画像蒸馏触发器。可为 nil（测试/最小宿主）。
+func (r *Runtime) SetPersonaTrigger(t interface{ Stop() }) {
+	if r == nil {
+		return
+	}
+	r.personaTriggerStopper = t
+}
+
+// StopPersonaTrigger 关停画像蒸馏触发器；幂等。
+func (r *Runtime) StopPersonaTrigger() {
+	if r == nil || r.personaTriggerStopper == nil {
+		return
+	}
+	r.personaTriggerStopper.Stop()
+	r.personaTriggerStopper = nil
 }
 
 // MemoryEnabled 返回记忆总开关当前状态。

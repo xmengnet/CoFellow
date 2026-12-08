@@ -16,6 +16,8 @@ import (
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/buildinfo"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/hostnotify"
@@ -706,6 +708,22 @@ func openBuddyService(rt *agent.Runtime, app *internalui.ChatApp) (*buddy.Servic
 	// 首次启动播种一个默认伙伴（对齐 Cindy 的 cindy-default）；失败不阻断宿主。
 	_, _ = svc.EnsureDefault(context.Background())
 	rt.SetSessionOverlayProvider(svc.RunnerOverlay)
+
+	// 伙伴主会话每轮结束后尝试把 user/feedback 记忆蒸馏进 USER.md。
+	//
+	// 接在这里而不是让 UI 自己触发：蒸馏是数据维护，与哪个前端无关；CLI /
+	// 无头宿主同样需要它。内部有 24h 节流，每轮都尝试也不会产生额外调用。
+	//
+	// 模型每次现取（rt.ModelClient 会被配置热重载替换），不能在这里
+	// 捕获一份快照。
+	personaTrigger := buddy.NewPersonaTrigger(svc, buddy.NewServiceTurnSource(func() (<-chan types.TurnEvent, func()) {
+		stream := app.Service.SubscribeNotable()
+		return stream.C(), stream.Close
+	}), func() loop.ModelClient {
+		return rt.ModelClient
+	})
+	personaTrigger.Start()
+	rt.SetPersonaTrigger(personaTrigger)
 	return svc, nil
 }
 

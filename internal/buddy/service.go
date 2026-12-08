@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +17,9 @@ import (
 	agentservice "liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
+	memstore "liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/skills"
@@ -519,6 +522,190 @@ func (s *Service) Delete(ctx context.Context, buddyID string) (DeleteResult, err
 	// 清掉可能还挂着的 runner，避免已删伙伴的会话继续用旧身份跑。
 	s.locks.Delete(buddyID)
 	return DeleteResult{BuddyID: buddyID, HomeDir: home.Root, Workspace: home.Workspace}, nil
+}
+
+// DistillPersona 把该伙伴的 user/feedback 类记忆蒸馏进 USER.md。
+//
+// 这是「有些事实必须常驻，不能赌召回」的落点：user 类记忆只能靠每轮
+// selector 碰运气选中，选不中伙伴就不知道；而 USER.md 是每轮必注入的
+// 常驻槽位。实测某个伙伴有 4 条 user 记忆、USER.md 却是空的。
+//
+// model 为 nil 时返回 ErrNoPersonaWriter 而不是静默成功：调用方需要知道
+// 「没跑」和「跑了但没变化」的区别。
+func (s *Service) DistillPersona(ctx context.Context, buddyID string, model loop.ModelClient) (bool, error) {
+	if model == nil {
+		return false, ErrNoPersonaWriter
+	}
+	profile, err := s.store.GetProfile(ctx, buddyID)
+	if err != nil {
+		return false, err
+	}
+	home := OpenHome(profile.ID)
+	memStore, err := memstore.NewMemoryStore(config.ProjectMemoryDir(memstore.ComputeProjectHash(home.Workspace)))
+	if err != nil {
+		return false, fmt.Errorf("buddy: open memory store for persona: %w", err)
+	}
+	d := NewPersonaDistiller(home, memStore, NewModelPersonaWriter(model))
+	return d.Distill(ctx)
+}
+
+// DistillPersonaIfNeeded 是 DistillPersona 的节流版本，供轮次收尾等
+// 高频时点调用：窗口内直接跳过，不会调用模型。
+func (s *Service) DistillPersonaIfNeeded(ctx context.Context, buddyID string, model loop.ModelClient) (bool, error) {
+	if model == nil {
+		return false, ErrNoPersonaWriter
+	}
+	profile, err := s.store.GetProfile(ctx, buddyID)
+	if err != nil {
+		return false, err
+	}
+	home := OpenHome(profile.ID)
+	memStore, err := memstore.NewMemoryStore(config.ProjectMemoryDir(memstore.ComputeProjectHash(home.Workspace)))
+	if err != nil {
+		return false, fmt.Errorf("buddy: open memory store for persona: %w", err)
+	}
+	d := NewPersonaDistiller(home, memStore, NewModelPersonaWriter(model))
+	return d.DistillIfNeeded(ctx)
+}
+
+// Orphan 描述一个「库里已没有 Profile、但磁盘上还有 Home」的伙伴遗留。
+//
+// 为什么需要它：Delete 刻意不删 Home（SOUL、记忆、任务产出都是用户数据，
+// 静默删除不可逆），但删完之后那个目录就再没有任何入口能到达 —— 用户看到
+// 的现象是「新建伙伴后，旧伙伴的记忆没了」。数据其实还在，只是沉默。
+type Orphan struct {
+	BuddyID string
+	// DisplayName 尽力从 SOUL/Home 里恢复一个可读名字，恢复不出来时为空。
+	DisplayName string
+	HomeDir     string
+	Workspace   string
+	// MemoryCount 是该伙伴记忆桶里的事实文件数（不含 MEMORY.md）。
+	//
+	// 有记忆却孤立，正是最需要让用户知道的情况：那是可以救回来的知识。
+	MemoryCount int
+}
+
+// ListOrphans 列出磁盘上所有「没有 Profile 但有 Home 目录」的伙伴遗留。
+//
+// 只读，不修改任何东西：它的用途是让 UI/用户看见这些数据并决定是恢复
+// 还是清理，而不是自动替用户做决定。
+func (s *Service) ListOrphans(ctx context.Context) ([]Orphan, error) {
+	buddiesRoot := filepath.Join(config.AppHome(), "buddies")
+	entries, err := os.ReadDir(buddiesRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("buddy: list buddies dir: %w", err)
+	}
+
+	out := make([]Orphan, 0)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		// 有 Profile 说明它不是孤儿；GetProfile 报错（含不存在）才继续判断。
+		if _, err := s.store.GetProfile(ctx, id); err == nil {
+			continue
+		}
+		home := OpenHome(id)
+		if _, statErr := os.Stat(home.Root); statErr != nil {
+			continue
+		}
+		out = append(out, Orphan{
+			BuddyID:     id,
+			DisplayName: orphanDisplayName(id),
+			HomeDir:     home.Root,
+			Workspace:   home.Workspace,
+			MemoryCount: countBuddyMemories(home.Workspace),
+		})
+	}
+	// 记忆多的排在前面：它们最值得被看见。
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].MemoryCount != out[j].MemoryCount {
+			return out[i].MemoryCount > out[j].MemoryCount
+		}
+		return out[i].BuddyID < out[j].BuddyID
+	})
+	return out, nil
+}
+
+// PurgeOrphan 删除一个孤儿伙伴的 Home 目录（含记忆）。
+//
+// 两道保护，避免误删活着的伙伴数据：
+//  1. 库里仍有 Profile 时拒绝 —— 那不是孤儿，应当走正常的 Delete；
+//  2. 只删 buddies/<id> 这一个目录，并且校验它确实位于 buddies 根下。
+func (s *Service) PurgeOrphan(ctx context.Context, buddyID string) error {
+	id := strings.TrimSpace(buddyID)
+	if id == "" || !validBuddyID(id) {
+		return fmt.Errorf("buddy: invalid buddy id %q", id)
+	}
+	if _, err := s.store.GetProfile(ctx, id); err == nil {
+		return fmt.Errorf("buddy: %s still has a profile; use Delete instead of PurgeOrphan", id)
+	}
+
+	home := OpenHome(id)
+	root, err := filepath.Abs(home.Root)
+	if err != nil {
+		return fmt.Errorf("buddy: resolve home: %w", err)
+	}
+	buddiesRoot, err := filepath.Abs(filepath.Join(config.AppHome(), "buddies"))
+	if err != nil {
+		return fmt.Errorf("buddy: resolve buddies root: %w", err)
+	}
+	// 目录穿越防护：home.Root 必须是 buddies 根的**直接**子目录。
+	if filepath.Dir(root) != buddiesRoot {
+		return fmt.Errorf("buddy: refusing to purge %q: not a direct child of %q", root, buddiesRoot)
+	}
+	if _, err := os.Stat(root); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return os.RemoveAll(root)
+}
+
+// validBuddyID 报告 id 是否是安全的目录名。
+func validBuddyID(id string) bool {
+	return id == safePathSegment(id) && id != "." && id != ".."
+}
+
+// orphanDisplayName 从遗留的 SOUL.md 里尽力恢复一个名字。
+func orphanDisplayName(buddyID string) string {
+	soul, err := OpenHome(buddyID).Soul()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(soul, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "# ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "# "))
+		}
+	}
+	return ""
+}
+
+// countBuddyMemories 数一个伙伴 workspace 的记忆桶里有多少条事实文件。
+func countBuddyMemories(workspace string) int {
+	dir := config.ProjectMemoryDir(memstore.ComputeProjectHash(workspace))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".md") || name == "MEMORY.md" {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // UpdateInput 是伙伴资料的增量更新。

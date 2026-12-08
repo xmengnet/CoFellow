@@ -14,6 +14,8 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/plan"
 	"liyp.cc/cofellow/internal/project"
@@ -187,6 +189,17 @@ func NewServer(ctx context.Context, cfg ServerConfig) (*Server, error) {
 	// 普通会话不受影响。
 	rt.SetSessionOverlayProvider(buddySvc.RunnerOverlay)
 	rt.SetAssistantSessionResolver(buddySvc.IsCanonicalSession)
+
+	// 无头宿主（手机远控 / CLI）同样需要画像蒸馏：它是数据维护，与前端无关。
+	// 内部有 24h 节流，每轮尝试不会产生额外模型调用。
+	personaTrigger := buddy.NewPersonaTrigger(buddySvc, buddy.NewServiceTurnSource(func() (<-chan types.TurnEvent, func()) {
+		stream := svc.SubscribeNotable()
+		return stream.C(), stream.Close
+	}), func() loop.ModelClient {
+		return rt.ModelClient
+	})
+	personaTrigger.Start()
+	rt.SetPersonaTrigger(personaTrigger)
 
 	s := &Server{
 		cfg:          cfg,
