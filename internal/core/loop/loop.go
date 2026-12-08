@@ -2234,7 +2234,10 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 中断闭合（parity spec P1-4）：调度器现在保证任何中断路径上每个调用都有结果；
 		// 这里额外兜底一次，确保「ToolCall 数量 == ToolResult 数量」这条铁律
 		// 不会因为任何新的提前返回路径被打破。
-		execResults, schedErr := l.scheduler.ExecuteCallsWith(ctx, turnRegistry, allowedCalls)
+		// 把「当前模型能否看图」交给工具：read 命中图片时要据此决定
+		// 是否声明「你看不到这张图」，而不是让模型凭一句「已读取图片」瞎编。
+		toolCtx := tools.ContextWithVision(ctx, l.VisionEnabled(opts))
+		execResults, schedErr := l.scheduler.ExecuteCallsWith(toolCtx, turnRegistry, allowedCalls)
 		if len(execResults) != len(allowedCalls) {
 			execResults = fillInterruptedResults(ctx, allowedCalls, execResults, schedErr)
 		}
@@ -2536,6 +2539,22 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registr
 	return decisions, nil
 }
 
+// VisionEnabled 判断当前模型是否能接收图片输入。
+//
+// 两路来源：装配层给的 SupportsVision（opts.ToolImages），以及 modelcatalog
+// 的能力位兜底——用户在设置里手填的模型常常没有 supportsVision，
+// 但目录里认识它。任一路为真即视为能看图。
+//
+// 单独抽成方法是因为它有两个消费者：回灌（appendToolBatch）与工具自身
+// （read 要知道该不该声明「你看不到这张图」），两者必须同一口径。
+func (l *TurnLoop) VisionEnabled(opts TurnLoopOptions) bool {
+	if opts.ToolImages {
+		return true
+	}
+	providerID, modelID := l.ModelIdentity()
+	return modelcatalog.ImageSupported(providerID, modelID)
+}
+
 // appendToolBatch 按 ToolCall 顺序广播 OnToolEnd 并写入 ToolResult，保证数量与顺序闭合。
 //
 // 防御：results 可能短于 calls（例如中断路径只补齐了一部分），
@@ -2543,10 +2562,7 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registr
 func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *[]types.ModelMessage, opts TurnLoopOptions, step int, calls []types.ModelToolCall, results []scheduler.ExecutionResult) {
 	// 视觉模型才能在整批结算后追加图片消息；模型身份来自当前生效的客户端
 	// （SetModelInfo 与 SetModel 成对更新，会话级模型切换也覆盖）。
-	visionEnabled := opts.ToolImages
-	if providerID, modelID := l.ModelIdentity(); !visionEnabled && modelcatalog.ImageSupported(providerID, modelID) {
-		visionEnabled = true
-	}
+	visionEnabled := l.VisionEnabled(opts)
 	var imageArtifacts []types.ToolArtifact
 
 	for i, c := range calls {

@@ -82,6 +82,36 @@ func SessionFromContext(ctx context.Context) string {
 	return ""
 }
 
+// visionKey 是「当前模型是否支持图片输入」在 context 里的键。
+type visionKey struct{}
+
+// ContextWithVision 把当前模型的视觉能力放进 ctx。
+//
+// 为什么工具需要知道这件事：read 命中图片时会把图交给产物侧通道回灌，
+// 而回灌只对视觉模型生效。模型不支持图片输入时，工具必须如实说
+// 「图在我这里，但你看不到」——否则模型会基于一句「已读取图片」
+// 编造出图片内容，这比直接报错更危险。
+//
+// 由执行循环在每步调度工具前注入（模型身份可能在会话中途切换）。
+func ContextWithVision(ctx context.Context, supported bool) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, visionKey{}, supported)
+}
+
+// VisionFromContext 读取当前模型是否支持图片输入。
+//
+// 返回 (false, false) 表示调用方没有注入该信息（直接调用工具、单测）：
+// 此时不应据此断言模型看不见图，调用方按「未知」处理。
+func VisionFromContext(ctx context.Context) (supported bool, known bool) {
+	if ctx == nil {
+		return false, false
+	}
+	value, ok := ctx.Value(visionKey{}).(bool)
+	return value, ok
+}
+
 // taskOwnerKey 标记这轮工具执行的后台任务所有者（当前是子智能体 ID）。
 //
 // 后台命令脱离前台 deadline 与父轮次取消，但**不脱离 owner 生命周期**：
