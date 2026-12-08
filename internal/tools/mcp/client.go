@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -921,6 +922,10 @@ func (a *ToolAdapter) Execute(ctx context.Context, input json.RawMessage) (strin
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
+			// image 类型内容：MCP 规范用 data(base64) + mimeType 两个字段，
+			// 没有 text 字段——只拼 Text 会把图片静默吞掉。
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
 		} `json:"content"`
 		IsError bool `json:"isError"`
 	}
@@ -928,6 +933,10 @@ func (a *ToolAdapter) Execute(ctx context.Context, input json.RawMessage) (strin
 
 	var sb strings.Builder
 	for _, item := range resPayload.Content {
+		if item.Type == "image" {
+			sb.WriteString(absorbMCPImage(ctx, a.meta.Name, item.Data, item.MimeType))
+			continue
+		}
 		sb.WriteString(item.Text)
 	}
 	output := sb.String()
@@ -936,6 +945,90 @@ func (a *ToolAdapter) Execute(ctx context.Context, input json.RawMessage) (strin
 		return output, fmt.Errorf("mcp tool reported error: %s", output)
 	}
 	return output, nil
+}
+
+// mcpImageInlineBase64Bytes 是 MCP 图片内联上限，对齐原版 MCP_IMAGE_INLINE_BASE64_BYTES。
+//
+// 200KB 而不是 read 的 5MB：MCP 服务端可能一次返回几十帧截图（浏览器自动化常见），
+// 单张 5MB 会让一次工具结果直接吃掉整个上下文预算。超过这个量的图改走产物，
+// 模型拿路径而不是像素——原版同样如此（第三方 MCP 不做压缩，只落盘）。
+const mcpImageInlineBase64Bytes = 200 * 1024
+
+// absorbMCPImage 把 MCP 的 image 内容块转成模型可见的文字。
+//
+// 为什么不直接内联：Tool.Execute 返回 string，图片只能走产物侧通道回灌；
+// 而 kernel 的回灌只认 Artifacts 里的图片文件。因此这里一律落盘 + 登记产物，
+// 再由 loop 拼成合成 user 消息——模型既看到图，也拿到稳定路径可供后续引用。
+//
+// 任何失败都降级成一句说明：MCP 的图片拿不到不该让整个工具调用失败，
+// 文本结果仍然有效（对齐原版 normalizeMcpContentBlockForModel 的降级策略）。
+func absorbMCPImage(ctx context.Context, toolName, data, mimeType string) string {
+	payload := strings.TrimSpace(data)
+	if payload == "" {
+		return ""
+	}
+	// 兼容部分服务端直接给 data URL 而不是裸 base64。
+	if idx := strings.Index(payload, "base64,"); strings.HasPrefix(payload, "data:") && idx >= 0 {
+		payload = payload[idx+len("base64,"):]
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(raw) == 0 {
+		return fmt.Sprintf("\n[MCP image omitted: invalid base64%s]\n", formatMCPMime(mimeType))
+	}
+
+	name := fmt.Sprintf("%s-%s", sanitizeMCPToolName(toolName), time.Now().Format("20060102-150405.000"))
+	artifact, err := tools.SaveToolImage(ctx, raw, mcpImageMediaType(raw, mimeType), name)
+	if err != nil {
+		return fmt.Sprintf("\n[MCP image omitted: %s, base64=%d bytes, could not save artifact: %v]\n",
+			formatMCPMime(mimeType), len(payload), err)
+	}
+	artifact.Label = "MCP 图片"
+	tools.AddArtifact(ctx, artifact)
+
+	hint := ""
+	if len(payload) > mcpImageInlineBase64Bytes {
+		hint = "（超过内联上限，只保留产物文件）"
+	}
+	return fmt.Sprintf("\n[MCP 图片已保存为产物%s：%s，%dx%d]\n", hint, artifact.Path, artifact.Width, artifact.Height)
+}
+
+func formatMCPMime(mimeType string) string {
+	if normalized := tools.NormalizeImageMediaType(mimeType); normalized != "" {
+		return normalized
+	}
+	return "image"
+}
+
+// mcpImageMediaType 以魔数为准、声明值兜底：服务端把 PNG 标成 JPEG 是常见的事，
+// 产物扩展名跟着声明走会让预览解码失败。
+func mcpImageMediaType(raw []byte, declared string) string {
+	if detected := tools.DetectImageMediaType(raw); detected != "" {
+		return detected
+	}
+	if normalized := tools.NormalizeImageMediaType(declared); normalized != "" {
+		return normalized
+	}
+	return "image/png"
+}
+
+// sanitizeMCPToolName 把工具名压成可做文件名的形式（mcp__server__tool 含下划线与竖线）。
+func sanitizeMCPToolName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "mcp-image"
+	}
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '-'
+		}
+	}, trimmed)
+	if safe == "" {
+		return "mcp-image"
+	}
+	return safe
 }
 
 // TestOptions 是设置页“测试连接”使用的完整配置快照。
