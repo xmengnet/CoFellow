@@ -62,6 +62,8 @@ Tool.Execute(ctx, input) string
 - 限额：每次最多 2 张、单张 ≤ 6MB；超限只保留工具卡产物，不发给模型。
 - `Synthetic` 消息参与模型请求，但 UI 历史回填跳过，不渲染成用户气泡。
 - 不用 `tool_result` 图片，避免 provider 兼容矩阵。
+- 判定口径收敛在 `TurnLoop.VisionEnabled(opts)`：回灌与工具自身（`read` 需要
+  据此决定是否声明「你看不到这张图」）共用同一份结论，避免两处口径漂移。
 
 ## 4.1 正文文件预览卡片（对齐原版 AssistantPreviewCards）
 
@@ -85,6 +87,58 @@ Tool.Execute(ctx, input) string
 
 与原版的有意差异：白名单额外包含位图，因为 CoFellow 的产物故事以截图为主；
 不做异步 `checkFilesExist` 状态机，改渲染时同步 stat（最多 10 次，成本可忽略）。
+
+## 4.2 Read 读图（对齐原版 Read 的 image 分支，2026-12-08）
+
+**为什么需要**：此前只有 `browser` 截图会产生产物，用户说「看下
+`/tmp/x.png`」时模型完全无从下手——`read` 会把它当文本逐行吐出来。
+原版 `Read` 对 png/jpg/gif/webp 走图片分支（`read-image.ts`），这里对齐。
+
+| 环节 | 实现 |
+| --- | --- |
+| 识别 | `tools.ReadImageMediaType`：按扩展名认 png/jpg/jpeg/gif/webp；其余走文本 |
+| 压缩 | `tools.PrepareImageForModel`（`internal/tools/image_prepare.go`） |
+| 落盘 | `tools.SaveToolImage` → `~/.cofellow/artifacts/<sessionID>/`，文件名带内容短哈希去重 |
+| 回灌 | 登记进 `ArtifactSink`，随后由 §4 的合成 user 消息机制送进模型 |
+| 摘要 | tool 结果只返回文字（路径/格式/尺寸/压缩策略），图片本身不进 `tool_result` |
+
+**预算与压缩阶梯**（逐字对齐原版常量与策略）：
+
+- 三条预算同时判定：raw ≤ 3.75MB、base64 ≤ 5MB、token ≤ 25000（按
+  「每 8 个 base64 字符 1 token」换算）。实际起作用的通常是最小的 token 预算
+  （≈150KB raw）——只看 raw 大小会发出一张必被上游拒绝的图。
+- 7 级阶梯：原图透传 → 原尺寸保格式重编码 → 缩到最长边 2000 → JPEG 质量
+  80/60/40/20 → 递进缩放 0.75/0.5/0.25 → 激进兜底（最长边 1000→200、质量 20）→
+  仍不达标则报错。任何一级命中即停，不做「全部编好再挑」。
+- 20MB 输入上限 + 6000 万像素解码上限：后者挡的是解压炸弹
+  （几 KB 的 PNG 解出上千亿像素会把进程 OOM）。
+- WebP 只解码不转码（`x/image/webp` 没有编码器，与原版 jimp 适配器一致）：
+  超预算直接报错并提示先转 PNG/JPEG，不假装压过。
+- 带透明通道的图转 JPEG 时合成到白底，否则透明区会变成黑块。
+- 压缩过程响应 `ctx` 取消：退出本轮时立即停手，不把剩余档位白跑一遍。
+
+**非视觉模型**：`read` 从 `ctx` 里读模型视觉能力（`tools.ContextWithVision`，
+由执行循环每步注入）。模型不能看图时，摘要里必须明确写出「你看不到这张图的
+内容」，否则模型会凭一句「已读取图片」编造画面——这比直接报错更危险。
+
+**被拒绝的输入**（对齐原版预检）：
+
+- 二进制后缀黑名单（`.zip` / `.exe` / `.so` / `.wasm` / `.pyc` 等），
+  提示改用技能或能读该格式的命令；
+- 设备/进程文件（`/dev/zero`、`/dev/urandom`、`/dev/stdin` 等）——读它们没有尽头；
+- 文件头含 NUL 字节的无后缀二进制。这条在 Open 之后嗅探，因为扩展名不可信。
+
+## 4.3 MCP 图片内容（对齐原版 image-normalization.ts）
+
+此前 MCP 工具结果里的 `{"type":"image"}` 内容被静默丢弃——客户端只拼
+`content[].text`，而图片块根本没有 `text` 字段。现在：
+
+- 解析 `data`（base64 或 data URL）+ `mimeType`，落成产物并登记，
+  结果里写一行「MCP 图片已保存为产物：<路径>，宽x高」；
+- MIME 以魔数为准：服务端把 PNG 标成 JPEG 是常事，扩展名跟着声明走会让预览解码失败；
+- 超过 200KB（`mcpImageInlineBase64Bytes`）额外标注「只保留产物文件」——
+  MCP 服务端可能一次返回几十帧截图，单张 5MB 会吃掉整个上下文预算；
+- 任何解析/落盘失败都降级成一句说明，不让整个 MCP 调用失败。
 
 ## 5. browser 工具
 
