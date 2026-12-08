@@ -26,9 +26,12 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"liyp.cc/cofellow/internal/remote"
 	"liyp.cc/cofellow/internal/remotehost"
 )
 
@@ -235,6 +238,125 @@ func (app *ChatApp) remoteRemoveDevice(deviceID string) {
 		app.mu.Unlock()
 		app.remoteRefreshNow()
 	}()
+}
+
+// remoteResetGateway 把网关地址恢复为构建时注入的默认值。
+//
+// 与保存共用同一条后台路径（都要重启隧道）：ResetGateway 内部就是
+// SetGateway(默认值)，所以这里的「忙碌 / 错误 / 二维码失效」处理与保存
+// 完全一致，不再重复一份——两份实现迟早会在某个细节上分叉。
+//
+// 与保存的唯一差别是成功后还弹一条说明，告诉用户「重置到了什么」：
+// 默认值可能为空（构建时没注入），此时界面会显示「未配置」，
+// 不说一句用户会以为重置失败了。
+func (app *ChatApp) remoteResetGateway() {
+	app.remoteGatewayAction(func(ctx context.Context) (remote.State, error) {
+		return app.RemoteCtrl.ResetGateway(ctx)
+	}, "已恢复默认网关地址", "默认值为空：只保留本机服务，不再连网关")
+}
+
+// remoteGatewayAction 是所有「改网关地址」动作共用的后台执行体。
+//
+// 收在一处的原因：保存与重置在持久化、隧道重启、二维码失效、错误呈现上
+// 必须完全一致；而它们只有「调用哪个方法」和「成功后说什么」不同。
+func (app *ChatApp) remoteGatewayAction(
+	call func(ctx context.Context) (remote.State, error),
+	okTitle, okEmptyDetail string,
+) {
+	ctrl := app.RemoteCtrl
+	if ctrl == nil {
+		return
+	}
+
+	app.mu.Lock()
+	if app.RemoteGatewayBusy {
+		app.mu.Unlock()
+		return
+	}
+	app.RemoteGatewayBusy = true
+	app.RemoteGatewayError = ""
+	// 在启动协程前读一次：构造后不再变化的只读字段，在协程里读它也安全，
+	// 但在这里读更明确地表达「它的值来自 UI 线程」。
+	async := app.asyncDispatcher
+	app.mu.Unlock()
+	app.remoteRefreshNow()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		st, err := call(ctx)
+		app.dispatchUI(func() {
+			app.mu.Lock()
+			app.RemoteGatewayBusy = false
+			if err != nil {
+				app.RemoteGatewayError = err.Error()
+			} else {
+				// 写回规范化后的值：用户填 `gw.example`，输入框应显示
+				// `wss://gw.example/agent`，否则看起来像「没保存成功」。
+				app.RemoteGatewayDraft = st.Gateway
+				app.remoteGatewayDraftFor = st.Gateway
+				app.RemoteGatewayError = ""
+				app.RemotePairing = remotehost.Pairing{}
+			}
+			app.mu.Unlock()
+		})
+		// toast 按约定只能在 UI 线程调用（它写的是渲染线程会读的队列）。
+		// 没有真实派发器时 dispatchUI 会内联执行在**这个后台协程**里，
+		// 与渲染帧竞争（-race 实测会报 data race）——所以此时只保留页面上的
+		// 状态与错误行，不弹 toast。有派发器时闭包真的被投递到 UI 线程，安全。
+		if async {
+			if err != nil {
+				app.dispatchUI(func() {
+					app.toast(feedback.ToastError, "网关地址无效", err.Error())
+				})
+			} else {
+				app.dispatchUI(func() {
+					app.toast(feedback.ToastSuccess, okTitle,
+						remoteOrDefault(st.Gateway, okEmptyDetail))
+				})
+			}
+		}
+		app.remoteRefreshNow()
+	}()
+}
+
+// remoteSaveGateway 把设置页里的网关地址写盘并重启隧道。
+//
+// 与开关/轮换/准许一样在后台跑：保存动作的实质是**重启隧道**（要拨一次
+// TCP + WS 握手），在 UI 线程里同步做会卡住界面几秒。
+//
+// 成功后无条件清空二维码缓存：配对链接里嵌着网关主机名，地址一换旧码
+// 就指向错误的地方，而它是长期挂在设置页上的——不清就会有人扫到旧码。
+func (app *ChatApp) remoteSaveGateway(raw string) {
+	app.remoteGatewayAction(func(ctx context.Context) (remote.State, error) {
+		return app.RemoteCtrl.SetGateway(ctx, raw)
+	}, "网关地址已更新", "已清空：只保留本机服务，不再连网关")
+}
+
+// gatewayDraftResync 是「下一帧用磁盘值强制重灌草稿」的哨兵值。
+//
+// 为什么不能拿空串当哨兵：清空输入框是**合法编辑**（语义是不连网关），
+// 所以「草稿 == 空串」不能等同于「没有未保存的编辑」。
+const gatewayDraftResync = "\x00resync"
+
+// syncRemoteGatewayDraft 让输入框跟随磁盘上的地址，但不打断用户正在输入的内容。
+//
+// 判定依据是 remoteGatewayDraftFor：它记录「输入框内容对应哪个已保存地址」。
+// 只有两者一致（用户没动过）时才用最新值刷新输入框——否则用户在输入框里
+// 打到一半时，1 秒一次的远控刷新会把草稿冲掉。
+//
+// 哨兵值用于「刚打开设置页」：此时要把草稿拉回磁盘值，丢弃上次未保存的编辑。
+// 不这样做的话，「清空输入框 → 不保存 → 离开 → 再进来」会看到一个空输入框，
+// 而磁盘上仍有地址；用户接着点保存就会误清网关配置。
+func (app *ChatApp) syncRemoteGatewayDraft(saved string) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.remoteGatewayDraftFor == gatewayDraftResync ||
+		app.RemoteGatewayDraft == app.remoteGatewayDraftFor {
+		app.RemoteGatewayDraft = saved
+	}
+	app.remoteGatewayDraftFor = saved
 }
 
 // renderSidebarRemoteIcon 渲染侧栏底部的手机图标。
@@ -507,9 +629,7 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 						app.renderRemoteToggle(c, tk, st.Enabled, busy)
 					})
 				settingsCardDivider(c, tk)
-				settingsCardInfoRow(c, tk, "网关", remoteOrDefault(st.GatewayURL, "未配置"), func() {
-					c.WriteClipboard(st.GatewayURL)
-				})
+				app.renderRemoteGatewayRow(c, tk, st)
 				settingsCardDivider(c, tk)
 				settingsCardRow(c, "连接状态", remoteStatusDetail(st), func() {
 					display.Tag(c, remoteStateBadge(st), display.TagProps{
@@ -568,6 +688,89 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 				})
 		}
 	})
+}
+
+// renderRemoteGatewayRow 渲染「网关地址」可编辑行：输入框 + 保存按钮。
+//
+// 为什么这一行必须可编辑（此前只能靠编译期 ldflags 或手改 remote.json）：
+//
+//   - 网关地址是**部署事实**，但同一个二进制可能被用在多个部署上
+//     （自建域名、反代子路径、局域网直连），把地址钉死在产物里
+//     等于每次换地址都要重新打包。原版 ZCode 的手机远控也是运行时填。
+//   - 更要紧的是排错：地址填错时界面只会显示「网关离线」，
+//     而用户没有任何入口去核对/修正它——只能去翻 remote.json。
+//
+// 语义边界：
+//   - 保存即生效（重启隧道），不是「等保存并设置」的表单字段；
+//   - 允许留空，语义是「只起本机服务、不连网关」（本机浏览器调试用）；
+//   - 格式由 remotehost.NormalizeGatewayURL 兜底：`gw.example`、
+//     `https://gw.example` 都会被补成隧道能拨的 wss 形式；
+//   - 改过之后可以一键恢复构建时的默认值（见「恢复默认」按钮）。
+func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st remotehost.Status) {
+	// 输入框内容跟随磁盘值，但不覆盖正在编辑的草稿（见 syncRemoteGatewayDraft）。
+	app.syncRemoteGatewayDraft(st.GatewayURL)
+
+	app.mu.Lock()
+	draft := &app.RemoteGatewayDraft
+	busy := app.RemoteGatewayBusy
+	errMsg := app.RemoteGatewayError
+	app.mu.Unlock()
+
+	// 「恢复默认」只在**确实偏离默认值**时出现。
+	//
+	// 两个细节：
+	//   - 用已保存地址（st.GatewayURL）比较，而不是正在编辑的草稿：重置的语义
+	//     是「把配置改回默认」，当前配置本来就在默认值上时这个按钮没有意义，
+	//     而拿草稿比较会在用户只是打字改了一半时冒出来，点了反而丢弃输入；
+	//   - 默认值为空（构建时没注入）时不提供重置——没有「默认」可回。
+	defaultURL := remotehost.NormalizedDefaultGatewayURL()
+	showReset := defaultURL != "" && st.GatewayURL != defaultURL
+
+	settingsCardRow(c, "网关地址",
+		"桌面主动连的控制端点。可以只填域名，会自动补成 wss://域名/agent；留空表示不连网关，"+
+			"只在本机浏览器调试。保存后隧道立即重连。", func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				update := field.Input(c, draft, field.InputProps{
+					Variant: field.InputOutlined, Size: formFieldSize,
+					Placeholder: "wss://gw.example.com/agent",
+					Invalid:     errMsg != "",
+				}).Width(240)
+				// 回车等同点保存：这一行只有一个动作，回车不该另有含义。
+				if update.Submitted() {
+					app.remoteSaveGateway(*draft)
+				}
+
+				if showReset {
+					// 用 Text 变体：它与「保存」是主次关系，不该抢主按钮的视觉。
+					reset := action.Button(c, "恢复默认", action.ButtonProps{
+						Variant: action.Text, Size: theme.Middle,
+					})
+					if busy {
+						reset.Disabled(true)
+					}
+					if reset.Clicked() {
+						app.remoteResetGateway()
+					}
+				}
+
+				save := action.Button(c, "保存", action.ButtonProps{
+					Variant: action.Primary, Size: theme.Middle,
+				})
+				if busy {
+					save.Disabled(true)
+				}
+				if save.Clicked() {
+					app.remoteSaveGateway(*draft)
+				}
+			})
+		})
+
+	if errMsg != "" {
+		settingsCardDivider(c, tk)
+		settingsCardRow(c, "地址无效", errMsg, func() {
+			display.Tag(c, "未保存", display.TagProps{Size: theme.Small, Color: display.TagRed})
+		})
+	}
 }
 
 // renderRemoteToggle 渲染远控总开关。

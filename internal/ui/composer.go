@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
@@ -23,7 +22,13 @@ import (
 const (
 	composerRadius        float32 = 16
 	composerControlHeight float32 = 28
+	// composerControlRadius 是**菜单行**的圆角（浮层里的列表项），不是工具栏控件的形状。
+	// 工具栏控件（`+`、模式、模型、容量）与草稿态上下文 chip 统一用 composerPillRadius，
+	// 让悬停填充在整张卡里保持同一种「椭圆胶囊」形状；过去底部用 6px 方角、
+	// 顶部 chip 用全圆角，两处 hover 观感不一致（用户反馈「两个效果不一样」）。
 	composerControlRadius float32 = 6
+	// composerPillRadius 是工具栏控件与上下文 chip 的全圆角半径（28px 高 → 14px 半径）。
+	composerPillRadius float32 = composerControlHeight / 2
 	// modelMenuWidth 是模型面板的固定宽度（左右分栏布局：左侧供应商列表，右侧模型列表及参数）。
 	modelMenuWidth         float32 = 480
 	modelMenuHeight        float32 = 340
@@ -63,9 +68,10 @@ func composerMenuShell(panel ui.Element, tk *theme.Tokens) {
 
 // composerTrigger 是工具栏文本选择的共同触发器：默认透明，悬停或展开时才出现浅填充。
 // 这样输入区的视觉重心停留在正文，而不是三个常驻胶囊。
+// 圆角与草稿态上下文 chip 相同（全圆角），保证上下两排的 hover 形状一致。
 func composerTrigger(c *ui.Context, tk *theme.Tokens, open bool, label string) ui.Element {
 	trigger := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
-		Radius(composerControlRadius).Cursor(ui.CursorPointer).Label(label)
+		Radius(composerPillRadius).Cursor(ui.CursorPointer).Label(label)
 	if trigger.Hovered() || open {
 		trigger.Background(tk.FillTertiary)
 	}
@@ -263,7 +269,7 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 // 常驻实心底会让头部比正文更抢眼（用户反馈「输入框上面太丑」）。
 func composerHeaderChip(c *ui.Context, tk *theme.Tokens, open bool, label string) ui.Element {
 	chip := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
-		Radius(composerControlHeight / 2).Cursor(ui.CursorPointer).Label(label)
+		Radius(composerPillRadius).Cursor(ui.CursorPointer).Label(label)
 	if chip.Hovered() || open {
 		chip.Background(tk.FillTertiary)
 	}
@@ -429,7 +435,7 @@ func (app *ChatApp) renderComposerEditProjectButton(c *ui.Context, tk *theme.Tok
 	}
 
 	btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
-		Radius(composerControlHeight / 2).AlignItems(ui.Center).Justify(ui.Center).
+		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
 		Cursor(ui.CursorPointer).Label("编辑项目")
 	if btn.Hovered() {
 		btn.Background(tk.FillTertiary)
@@ -475,14 +481,24 @@ func (app *ChatApp) draftProjectContext() (projectName, workspacePath string) {
 	return workspaceDisplayName(defaultWs), defaultWs
 }
 
-// renderPlusButton 底部工具栏「+」动作按钮
+// renderPlusButton 底部工具栏「+」动作按钮。
+//
+// 不用 action.ActionIcon：它的 BlockSize 固定配 6px 圆角，与上方上下文 chip 的全圆角
+// 胶囊形状不一致（同一张卡里两种 hover 形状）。这里手写 ButtonBase 以复用
+// composerPillRadius，悬停底色也与 chip / 其它触发器统一为 FillTertiary。
 func (app *ChatApp) renderPlusButton(c *ui.Context) {
-	trigger := action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-		BlockSize: composerControlHeight,
-		GlyphSize: 14,
-		Title:     "添加文件或上下文",
+	tk := theme.TokensOf(c)
+	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
+		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorPointer).Label("添加文件或上下文")
+	if trigger.Hovered() || app.PlusMenuOpen {
+		trigger.Background(tk.FillTertiary)
+	}
+	trigger.Children(func() {
+		display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 	})
-	app.renderPlusMenu(c, trigger, theme.TokensOf(c))
+	overlay.Tooltip(c, trigger, "添加文件或上下文", overlay.TooltipProps{Placement: overlay.Top})
+	app.renderPlusMenu(c, trigger, tk)
 }
 
 // modeOption 权限/执行模式定义
@@ -616,7 +632,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	if isPlan {
 		ui.Box(c).Width(1).Height(12).Background(tk.Border).Margin(2, 0)
 		marker := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
-			Radius(composerControlRadius).Cursor(ui.CursorPointer).Label("取消计划模式")
+			Radius(composerPillRadius).Cursor(ui.CursorPointer).Label("取消计划模式")
 		if marker.Hovered() {
 			marker.Background(tk.FillTertiary)
 		}
@@ -716,7 +732,7 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 	denom = contextBreakdownDenomOf(breakdown)
 
 	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
-		Radius(composerControlRadius).AlignItems(ui.Center).Justify(ui.Center).
+		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
 		Cursor(ui.CursorPointer).Label("Context usage")
 	if trigger.Hovered() || app.ContextMenuOpen {
 		trigger.Background(tk.FillTertiary)

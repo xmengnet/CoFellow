@@ -208,6 +208,169 @@ func TestController_SetDeviceLabel(t *testing.T) {
 	}
 }
 
+// TestController_SetGateway_NormalizesAndPersists 钉住「设置页改地址」的落盘语义。
+//
+// 三件事必须同时成立：
+//   - 存进 remote.json 的是隧道能拨的 ws/wss 形式（否则启动时无限重连失败）；
+//   - 再次 LoadState 读到的是同一个值（用户改完重启仍生效）；
+//   - 非法地址不落盘、原值不变（填错不该污染配置）。
+func TestController_SetGateway_NormalizesAndPersists(t *testing.T) {
+	c := setupController(t)
+	if _, err := c.LoadState(); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+
+	st, err := c.SetGateway(context.Background(), "https://gw.example")
+	if err != nil {
+		t.Fatalf("SetGateway: %v", err)
+	}
+	if st.Gateway != "wss://gw.example/agent" {
+		t.Fatalf("Gateway = %q, want wss://gw.example/agent", st.Gateway)
+	}
+
+	// 重新从磁盘读：地址必须持久化，否则用户改完重启就回到编译期默认值。
+	reloaded, err := remote.Load()
+	if err != nil {
+		t.Fatalf("remote.Load: %v", err)
+	}
+	if reloaded.Gateway != "wss://gw.example/agent" {
+		t.Fatalf("persisted Gateway = %q, want wss://gw.example/agent", reloaded.Gateway)
+	}
+
+	// 非法协议：返回错误且不改变已存的值。
+	if _, err := c.SetGateway(context.Background(), "ftp://gw.example"); err == nil {
+		t.Fatalf("SetGateway with ftp scheme returned nil error")
+	}
+	if got := c.State().Gateway; got != "wss://gw.example/agent" {
+		t.Fatalf("Gateway = %q after failed SetGateway, want unchanged", got)
+	}
+	after, err := remote.Load()
+	if err != nil {
+		t.Fatalf("remote.Load after failed SetGateway: %v", err)
+	}
+	if after.Gateway != "wss://gw.example/agent" {
+		t.Fatalf("persisted Gateway = %q after failed SetGateway, want unchanged", after.Gateway)
+	}
+}
+
+// TestController_SetGateway_EmptyMeansLocalOnly 空串是合法输入（只起本地 web）。
+func TestController_SetGateway_EmptyMeansLocalOnly(t *testing.T) {
+	c := setupController(t)
+	if _, err := c.LoadState(); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if _, err := c.SetGateway(context.Background(), "wss://gw.example/agent"); err != nil {
+		t.Fatalf("SetGateway: %v", err)
+	}
+
+	st, err := c.SetGateway(context.Background(), "  ")
+	if err != nil {
+		t.Fatalf("SetGateway with blank: %v", err)
+	}
+	if st.Gateway != "" {
+		t.Fatalf("Gateway = %q, want empty", st.Gateway)
+	}
+}
+
+// TestController_ResetGateway_RestoresBuiltinDefault 重置必须回到构建期默认值。
+//
+// 「默认」的定义容易写偏：不是「清空」，而是打包者注入的那个部署地址。
+// 这里同时钉住两件事——值回到 DefaultGatewayURL（且已规范化），
+// 以及加载路径上的 NormalizedDefaultGatewayURL 与之口径一致
+// （界面靠后者判断「要不要显示恢复默认」）。
+func TestController_ResetGateway_RestoresBuiltinDefault(t *testing.T) {
+	prev := DefaultGatewayURL
+	t.Cleanup(func() { DefaultGatewayURL = prev })
+	// 打包者只填域名是合法写法：重置路径必须顺带规范化。
+	DefaultGatewayURL = "gw.example"
+
+	c := setupController(t)
+	if _, err := c.LoadState(); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	// 先改成一个偏离默认的地址。
+	if _, err := c.SetGateway(context.Background(), "wss://custom.example/agent"); err != nil {
+		t.Fatalf("SetGateway: %v", err)
+	}
+
+	st, err := c.ResetGateway(context.Background())
+	if err != nil {
+		t.Fatalf("ResetGateway: %v", err)
+	}
+	if st.Gateway != "wss://gw.example/agent" {
+		t.Fatalf("Gateway = %q after reset, want wss://gw.example/agent", st.Gateway)
+	}
+
+	// 持久化：重置之后重启（重新读文件）仍是默认值。
+	reloaded, err := remote.Load()
+	if err != nil {
+		t.Fatalf("remote.Load: %v", err)
+	}
+	if reloaded.Gateway != "wss://gw.example/agent" {
+		t.Fatalf("persisted Gateway = %q after reset, want the default", reloaded.Gateway)
+	}
+
+	// 界面判断「是否偏离默认」用的口径必须与保存结果一致。
+	if got := NormalizedDefaultGatewayURL(); got != "wss://gw.example/agent" {
+		t.Fatalf("NormalizedDefaultGatewayURL() = %q, want the normalized default", got)
+	}
+}
+
+// TestController_ResetGateway_NoBuiltinDefaultClears 没有构建期默认值时重置等于清空。
+//
+// 公开仓库的默认值是空串（不自建远控）。此时「恢复默认」语义就是
+// 「不连网关，只留本机服务」——而不是把按钮藏起来却留一个错误地址。
+func TestController_ResetGateway_NoBuiltinDefaultClears(t *testing.T) {
+	prev := DefaultGatewayURL
+	t.Cleanup(func() { DefaultGatewayURL = prev })
+	DefaultGatewayURL = ""
+
+	c := setupController(t)
+	if _, err := c.LoadState(); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if _, err := c.SetGateway(context.Background(), "wss://custom.example/agent"); err != nil {
+		t.Fatalf("SetGateway: %v", err)
+	}
+
+	st, err := c.ResetGateway(context.Background())
+	if err != nil {
+		t.Fatalf("ResetGateway: %v", err)
+	}
+	if st.Gateway != "" {
+		t.Fatalf("Gateway = %q after reset with no builtin default, want empty", st.Gateway)
+	}
+	if got := NormalizedDefaultGatewayURL(); got != "" {
+		t.Fatalf("NormalizedDefaultGatewayURL() = %q, want empty", got)
+	}
+}
+
+// TestController_ResetGateway_InvalidBuiltinFallsBackToEmpty 默认值非法时不崩、不回落到坏值。
+func TestController_ResetGateway_InvalidBuiltinFallsBackToEmpty(t *testing.T) {
+	prev := DefaultGatewayURL
+	t.Cleanup(func() { DefaultGatewayURL = prev })
+	DefaultGatewayURL = "ftp://gw.example"
+
+	if got := NormalizedDefaultGatewayURL(); got != "" {
+		t.Fatalf("NormalizedDefaultGatewayURL() = %q for invalid default, want empty", got)
+	}
+
+	c := setupController(t)
+	if _, err := c.LoadState(); err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if _, err := c.SetGateway(context.Background(), "wss://custom.example/agent"); err != nil {
+		t.Fatalf("SetGateway: %v", err)
+	}
+	// 默认值非法时 ResetGateway 会把它交给 SetGateway，后者返回错误且不落盘。
+	if _, err := c.ResetGateway(context.Background()); err == nil {
+		t.Fatalf("ResetGateway with invalid builtin default returned nil error")
+	}
+	if got := c.State().Gateway; got != "wss://custom.example/agent" {
+		t.Fatalf("Gateway = %q after failed reset, want unchanged", got)
+	}
+}
+
 func TestController_SetEnabledFalseKeepsDevices(t *testing.T) {
 	c := setupController(t)
 	if _, err := c.LoadState(); err != nil {

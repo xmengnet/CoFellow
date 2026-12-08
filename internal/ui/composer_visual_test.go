@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -126,4 +127,82 @@ func TestComposerToolMenusToggleFromTheirTriggers(t *testing.T) {
 			t.Fatalf("%q did not close on the second click", tc.label)
 		}
 	}
+}
+
+// TestComposerHoverShapeMatchesHeaderChip 锁住「上下两排 hover 形状一致」。
+//
+// 用户反馈：输入框上方上下文 chip 的悬停是椭圆胶囊，下方工具栏「+」（以及模式/模型/
+// 容量触发器）却是 6px 方角，同一张卡里出现两种悬停形状。根因是上方走
+// composerHeaderChip（全圆角），下方最初用 Lobe action.ActionIcon，BlockSize 固定配 6px。
+//
+// 这里逐行扫描悬停填充相对基线的左内缩量：28px 高、14px 半径的胶囊在顶部 6 行给出
+// 固定的内缩曲线；6px 方角会在首行给出明显更小的内缩。只比较形状，不比较具体像素值，
+// 避免主题或抗锯齿改动导致测试脆弱。
+func TestComposerHoverShapeMatchesHeaderChip(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = true
+	app.DraftProjectName = "CoFellow"
+	app.DraftWorkspacePath = "/home/user/VSCode/CoFellow"
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+
+	// hoverInsetRows 取元素左上角起 6 行的左侧内缩量（-1 表示该行没找到填充）。
+	hoverInsetRows := func(label string) []int {
+		rect, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("%q not rendered", label)
+		}
+		// 基线：指针移到窗口左上角，保证该控件未处于悬停态。
+		tt.Move(4, 4)
+		tt.Frame()
+		base := tt.Image()
+
+		tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tt.Frame()
+		hovered := tt.Image()
+
+		insets := make([]int, 0, 6)
+		for row := 0; row < 6; row++ {
+			y := int(rect.Y) + row
+			inset := -1
+			for dx := 0; dx < int(rect.W)/2; dx++ {
+				x := int(rect.X) + dx
+				a, b := hovered.RGBAAt(x, y), base.RGBAAt(x, y)
+				diff := pixelAbsDiff(a, b)
+				if diff > 4 {
+					inset = dx
+					break
+				}
+			}
+			insets = append(insets, inset)
+		}
+		return insets
+	}
+
+	chip := hoverInsetRows("切换项目")
+	for _, label := range []string{"添加文件或上下文", "执行模式"} {
+		got := hoverInsetRows(label)
+		if len(got) != len(chip) {
+			t.Fatalf("%q inset rows = %v, want %v", label, got, chip)
+		}
+		for i := range got {
+			if got[i] != chip[i] {
+				t.Fatalf("%q hover insets = %v, want the header chip's pill shape %v", label, got, chip)
+			}
+		}
+	}
+}
+
+// pixelAbsDiff 返回两个像素的通道差之和，忽略极小差异以避开抗锯齿噪声。
+func pixelAbsDiff(a, b color.RGBA) int {
+	d := func(x, y uint8) int {
+		if x > y {
+			return int(x - y)
+		}
+		return int(y - x)
+	}
+	return d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)
 }

@@ -150,7 +150,13 @@ func loadOrInitState(gatewayURL string) (remote.State, error) {
 		changed = true
 	}
 	if st.Gateway == "" && gatewayURL != "" {
-		st.Gateway = gatewayURL
+		// 与桌面设置页同一套规范化：`-gateway https://host` 也要能连上，
+		// 而隧道只认 ws/wss（见 remotehost.NormalizeGatewayURL）。
+		normalized, err := remotehost.NormalizeGatewayURL(gatewayURL)
+		if err != nil {
+			return remote.State{}, err
+		}
+		st.Gateway = normalized
 		changed = true
 	}
 	if changed {

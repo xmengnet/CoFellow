@@ -845,6 +845,20 @@ type ChatApp struct {
 	RemoteBusy bool
 	// RemoteError 是最近一次远控操作的错误文案；空串表示无错误。
 	RemoteError string
+	// RemoteGatewayDraft 是设置页「网关地址」输入框的绑定缓冲。
+	//
+	// 为什么不放进 SettingsDraft：网关地址存在 remote.json（远控自己的状态），
+	// 不属于 config.json 的偏好项，且保存后要立刻重启隧道——它是「立即生效」
+	// 而不是「等保存并生效」的表单字段。放在 ChatApp 上也满足 TextInput
+	// 必须跨帧稳定持有指针的要求（同类注释见 components/question.go）。
+	RemoteGatewayDraft string
+	// remoteGatewayDraftFor 记录输入框内容当前对应的「已保存地址」。
+	// 用它区分「用户没动过（可以用磁盘值刷新）」与「用户正在编辑（不能覆盖）」。
+	remoteGatewayDraftFor string
+	// RemoteGatewayBusy 表示正在保存网关地址（会重启隧道，可能几秒）。
+	RemoteGatewayBusy bool
+	// RemoteGatewayError 是最近一次保存网关地址的错误文案。
+	RemoteGatewayError string
 	// SubagentOwners 把 agent ID 映射到「它挂在哪条消息的哪张 Agent 工具卡」。
 	// 唯一写入路径是 ApplySubagentEvent（subagent_card.go）；它是 UI 派生状态，
 	// 与 Runtime 里的子代理实例表分开——切会话时清空，不影响后台实例。
@@ -2810,6 +2824,9 @@ func (app *ChatApp) OpenSettings(section SettingsSectionID) {
 	// 个性化内容不在 config.json 里，每次打开设置都重新读一次文件；
 	// 草稿仍在 ChatApp.Personalization，未被外部修改时由载入逻辑保留。
 	app.personalizationReload = true
+	// 远程设备的网关地址输入框同理：每次打开都从 remote.json 重灌，
+	// 丢弃上次未保存的编辑（见 syncRemoteGatewayDraft 的哨兵说明）。
+	app.remoteGatewayDraftFor = gatewayDraftResync
 	app.SettingsOpen = true
 }
 

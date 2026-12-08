@@ -450,18 +450,34 @@ func trimAtSlash(s string) string {
 	return s
 }
 
-// DefaultGatewayURL 是默认网关端点。
+// DefaultGatewayURL 是首次开启远控时使用的网关端点。
 //
-// 它来自 internal/buildinfo（可由 ldflags 在打包时注入），而不是读 config.json：
-// 网关地址是本项目的部署事实而非用户偏好，让它出现在配置文件会让
-// 「为什么我改了不生效」变成常态（config.json 还会被插件与热更新频繁改写）。
+// 它来自 internal/buildinfo（可由 ldflags 在打包时注入）。注意这只是**初值**：
+// 用户第一次开启远控后地址就写进 remote.json，此后以文件为准，并可在
+// 「设置 → 远程设备 → 网关地址」随时修改并即时生效（见 SetGateway）。
+//
+// 为什么不放 config.json：那个文件会被插件（如 Magpie）与热更新频繁改写，
+// 而网关地址需要能精确对应「当前隧道连着谁」，混在一起会让排查变成猜谜。
+// remote.json 本就是远控自己的状态文件（设备与凭据），地址放在这里同源。
 var DefaultGatewayURL = buildinfo.GatewayURL
 
 // SetGateway 更新网关端点并落盘。运行中的 Manager 会重启隧道。
+//
+// 输入按 NormalizeGatewayURL 规范化：接受 `example.com`、`https://example.com`
+// 这类常见粘贴形式，统一成隧道能拨的 ws/wss。规范化为空串是合法语义
+// （不连网关，只保留本机 web）。
+//
+// 规范化失败时**不落盘**并返回错误、保持原状态：填错地址不该被写进文件，
+// 否则下次启动会拿一个坏地址无限重连，而界面只显示「网关离线」。
 func (c *Controller) SetGateway(ctx context.Context, gatewayURL string) (remote.State, error) {
+	normalized, err := NormalizeGatewayURL(gatewayURL)
+	if err != nil {
+		return c.State(), err
+	}
+
 	c.mu.Lock()
 	st := c.state
-	st.Gateway = gatewayURL
+	st.Gateway = normalized
 	if err := remote.Save(st); err != nil {
 		c.mu.Unlock()
 		return c.state, fmt.Errorf("remotehost: save state: %w", err)
@@ -476,4 +492,18 @@ func (c *Controller) SetGateway(ctx context.Context, gatewayURL string) (remote.
 		return st, mgr.RestartTunnel(ctx)
 	}
 	return st, nil
+}
+
+// ResetGateway 把网关端点恢复为构建时注入的默认值（DefaultGatewayURL）。
+//
+// 「默认」指的是打包者在构建时给的部署地址，而不是「清空」：用户把地址改坏
+// 之后想回到的通常是那个可用值，而不是「不连网关」。确实想清空的人可以把
+// 输入框留空再保存（SetGateway("")），那条路仍然保留。
+//
+// 复用 SetGateway 而不是另写一遍落盘与重启：重置在这套语义里就是「用默认值
+// 做一次普通保存」，两者的持久化、隧道重启、二维码失效必须完全一致；
+// 分成两条路径迟早会走偏。SetGateway 会顺带规范化 DefaultGatewayURL——
+// 打包者用 `make app GATEWAY_URL=域名` 只填域名时也能拨得通。
+func (c *Controller) ResetGateway(ctx context.Context) (remote.State, error) {
+	return c.SetGateway(ctx, DefaultGatewayURL)
 }

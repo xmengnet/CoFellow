@@ -71,10 +71,16 @@
 | --- | --- | --- |
 | 行高 | `32px` | 包含 28px 触发器与上下呼吸 |
 | 控件高度 | `28px` | 文本触发器、上下文按钮、发送按钮 |
-| 控件圆角 | `6px` | 文本按钮与方形图标按钮统一 |
+| 控件圆角 | `14px`（全圆角胶囊） | 文本触发器、`+`、容量按钮与草稿态上下文 chip 共用 `composerPillRadius` |
 | 组内间距 | `4px` | 左侧 `+` 与模式；右侧容量、模型、发送 |
 
-`+` 与发送按钮可以保持圆形或方形，但必须是刻意形状，不得把圆角扩展到整排工具。
+**为什么工具栏控件用全圆角**：草稿态上下文 chip（`rounded-full`）与工具栏控件在同一张
+输入卡里，只要两者圆角不同，上下两排的 hover 填充就是两种形状（用户反馈「上面是椭圆
+阴影、下面是方角」）。因此 28px 高的控件统一取 `composerControlHeight / 2 = 14px`，
+`composerControlRadius = 6px` **只用于浮层内的菜单行**，不得再用于工具栏控件。
+
+`+` 与发送按钮仍是刻意的圆形：它们与 28px 高的触发器同高，全圆角与圆形在 28×28 下
+几何等价，不需要额外分支。
 
 ### 3.3 浮层
 
@@ -231,7 +237,8 @@ Overlay (BgElevated + 1px BorderSecondary + 10px radius)
 - 视觉常量与共用外壳：`internal/ui/composer.go`
   - `composerRadius`
   - `composerControlHeight`
-  - `composerControlRadius`
+  - `composerControlRadius`（仅浮层菜单行）
+  - `composerPillRadius`（工具栏控件与上下文 chip，`composerControlHeight / 2`）
   - `composerMenuRadius`
   - `composerMenuPadding`
   - `composerPopover`
