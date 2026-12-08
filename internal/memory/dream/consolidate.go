@@ -1,13 +1,19 @@
-// 注意：当前产品链路不自动触发 Dream。这与原版 ZCode 一致——原版代码里
-// 也明确标注「当前产品链路不自动触发 Dream，保留可等待的 handler」。
-// Consolidator 手工调用与后续接入仍然可用，不要因为暂时没有触发点就删除。
+// 整合（Dream）的触发策略：
+//
+// 历史上这里写的是「产品链路不自动触发 Dream」，与原版一致。但注入侧一旦
+// 超过 MEMORY.md 的容量上限，唯一的收敛手段就是合并条目 —— 只截断会静默
+// 丢掉指针，被丢的那部分记忆模型完全看不见（实测 184 条规模丢 15%）。
+//
+// 因此现在改为：由调用方（轮次收尾）在「索引超限」时才触发，
+// 并受 MinInterval / debounceInterval 节流（见 schedule.go）。
 package dream
 
 import (
 	"context"
 	"fmt"
-	"liyp.cc/cofellow/internal/memory/store"
 	"sync"
+
+	"liyp.cc/cofellow/internal/memory/store"
 )
 
 // DreamClient 闲时睡眠整合模型接口
@@ -31,6 +37,40 @@ func NewMemoryConsolidator(store *store.MemoryStore, client DreamClient) *Memory
 		lock:   NewConsolidateLock(store.BaseDir()),
 	}
 }
+
+// ConsolidateIfNeeded 只在索引超限且节流窗口已过时执行一次整合。
+//
+// 返回值表示是否真的跑了整合，供调用方决定要不要记日志/发事件。
+//
+// 为什么以「索引超限」而不是「距上次 N 天」为主判据：整理本身不是目的，
+// 目的是让索引重新装得下。记忆少的时候索引不会超限，也就没有整理的必要，
+// 不必按时间空转模型调用。
+func (c *MemoryConsolidator) ConsolidateIfNeeded(ctx context.Context) (bool, error) {
+	if c == nil || c.store == nil {
+		return false, nil
+	}
+
+	status, err := c.store.IndexStatus()
+	if err != nil {
+		return false, nil // 读不到索引不构成整理理由
+	}
+	if !status.OverLimit {
+		return false, nil
+	}
+	if !shouldAutoConsolidate(c.store.BaseDir(), nowFunc()) {
+		return false, nil
+	}
+
+	err = c.Consolidate(ctx)
+	markAutoConsolidate(c.store.BaseDir(), err == nil, nowFunc())
+	if err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// nowFunc 便于测试注入固定时间。
+var nowFunc = timeNow
 
 // Consolidate 执行单次闲时睡眠整合闭环
 func (c *MemoryConsolidator) Consolidate(ctx context.Context) error {
@@ -74,17 +114,40 @@ func (c *MemoryConsolidator) Consolidate(ctx context.Context) error {
 		return fmt.Errorf("dream consolidation model call failed: %w", err)
 	}
 
-	// 4. 清理已被合并或失效的文件，并同步从 MEMORY.md 索引中剔除
-	for _, fn := range toDelete {
-		_ = c.store.DeleteMemory(fn)
-	}
-
-	// 5. 保存合并后的新条目并重新生成索引
+	// 4. 先写合并结果，再删旧文件。
+	//
+	// 顺序不能反：先删后写时，一旦 SaveMemory 中途失败（磁盘满、权限、
+	// 条目校验），被合并掉的旧内容已经没了，新内容又没落盘 —— 等于静默
+	// 丢记忆。先写则最坏情况只是留下重复条目，可由下一次整合收敛。
 	for _, entry := range merged {
 		if err := c.store.SaveMemory(entry); err != nil {
-			return err
+			return fmt.Errorf("save merged memory %q: %w", entry.Name, err)
+		}
+	}
+
+	// 5. 清理已被合并或失效的旧文件，并同步从 MEMORY.md 索引中剔除
+	for _, fn := range toDelete {
+		// 不要删掉这一轮刚写进去的合并结果（同名覆盖场景）。
+		if containsFilename(merged, fn) {
+			continue
+		}
+		if err := c.store.DeleteMemory(fn); err != nil {
+			return fmt.Errorf("delete consolidated memory %q: %w", fn, err)
 		}
 	}
 
 	return nil
+}
+
+// containsFilename 报告 fn 是否对应某个刚保存的合并条目。
+func containsFilename(entries []*store.MemoryEntry, fn string) bool {
+	for _, e := range entries {
+		if e == nil {
+			continue
+		}
+		if e.Filename == fn || e.Name == fn || e.Name+".md" == fn {
+			return true
+		}
+	}
+	return false
 }

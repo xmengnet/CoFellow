@@ -310,31 +310,267 @@ func (s *MemoryStore) FormattedIndexContent() (string, error) {
 	if err != nil || raw == "" {
 		return "", err
 	}
-	return FormatMemoryIndexContent(raw), nil
+	// 索引超限时不能按文件顺序砍尾巴：后写入的 user/feedback 常排在末尾，
+	// 正好是被截掉的那批。manifest 提供每行的记忆类型，用于决定谁先被省略。
+	manifest, manifestErr := s.ListManifest()
+	if manifestErr != nil {
+		manifest = nil
+	}
+	return FormatMemoryIndexContentWithManifest(raw, manifest), nil
 }
 
-// FormatMemoryIndexContent 按原版口径格式化 / 截断索引正文。
-func FormatMemoryIndexContent(content string) string {
-	// 去 BOM、统一换行，再剥掉 frontmatter 与顶层注释。
+// IndexStatus 描述 MEMORY.md 相对注入上限的状态。
+//
+// 供宿主判断「索引已经装不下」并主动触发整理：注入侧只能截断，
+// 真正让索引收敛必须靠合并记忆条目，这需要调用方拿到可判定的信号。
+type IndexStatus struct {
+	// Lines / Chars 是索引正文（剥掉 frontmatter 与注释后）的规模。
+	Lines int
+	Chars int
+	// OverLimit 表示注入时会发生截断。
+	OverLimit bool
+	// OmittedLines 是超限时会被省略的指针行数（不超限时为 0）。
+	OmittedLines int
+}
+
+// IndexStatus 返回当前索引相对注入上限的状态。
+//
+// 读失败按「没有索引」处理，与 FormattedIndexContent 的容错口径一致：
+// 索引是辅助上下文，不能因为它让调用方失败。
+func (s *MemoryStore) IndexStatus() (IndexStatus, error) {
+	raw, err := s.LoadIndexContent()
+	if err != nil || raw == "" {
+		return IndexStatus{}, err
+	}
+	trimmed := normalizeIndexSource(raw)
+	if trimmed == "" {
+		return IndexStatus{}, nil
+	}
+	lines := indexBodyLines(trimmed)
+	status := IndexStatus{Lines: len(lines), Chars: len(trimmed)}
+	if len(lines) > MemoryIndexLineLimit || len(trimmed) > MemoryIndexCharLimit {
+		status.OverLimit = true
+		status.OmittedLines = len(lines) - MemoryIndexLineLimit
+		if status.OmittedLines < 0 {
+			// 行数没超、只有字节超：省略条数无法从行数推出，至少报 1。
+			status.OmittedLines = 1
+		}
+	}
+	return status, nil
+}
+
+// normalizeIndexSource 做注入前的清洗：去 BOM、统一换行、剥 frontmatter 与顶层注释。
+func normalizeIndexSource(content string) string {
 	trimmed := strings.TrimPrefix(content, "\ufeff")
 	trimmed = strings.ReplaceAll(trimmed, "\r\n", "\n")
 	trimmed = leadingFrontmatterRe.ReplaceAllString(trimmed, "")
 	trimmed = htmlCommentRe.ReplaceAllString(trimmed, "")
-	trimmed = strings.TrimSpace(trimmed)
-	if trimmed == "" {
+	return strings.TrimSpace(trimmed)
+}
+
+// indexBodyLines 返回非空的索引行，供规模统计与重排使用。
+func indexBodyLines(trimmed string) []string {
+	raw := strings.Split(trimmed, "\n")
+	lines := make([]string, 0, len(raw))
+	for _, l := range raw {
+		if s := strings.TrimSpace(l); s != "" {
+			lines = append(lines, s)
+		}
+	}
+	return lines
+}
+
+// indexTypePriority 是截断时保留记忆指针的优先级，数字越小越先保住。
+//
+// 取舍依据「丢了以后能不能重新得到」：
+//   - user / feedback：用户偏好与行为纠偏，丢了模型就会重犯同样的错；
+//   - project：项目约束，虽然仓库里也写了，但读到的成本更高；
+//   - reference：外部链接与指针，最容易被重新发现。
+//
+// 未知类型排在 project 之后、reference 之前：宁可保住来路不明的条目，
+// 也不要因为类型解析失败而把它丢掉。
+func indexTypePriority(t MemoryType) int {
+	switch t {
+	case TypeUser:
+		return 0
+	case TypeFeedback:
+		return 1
+	case TypeProject:
+		return 2
+	case "":
+		return 3
+	case TypeReference:
+		return 4
+	default:
+		return 3
+	}
+}
+
+// indexLineFilename 从 "- [title](file.md) — hook" 里取出文件名。
+// 解析不出来时返回空串，调用方按未知类型处理。
+func indexLineFilename(line string) string {
+	open := strings.Index(line, "](")
+	if open < 0 {
+		return ""
+	}
+	rest := line[open+2:]
+	close := strings.Index(rest, ")")
+	if close <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:close])
+}
+
+// prioritizeIndexLines 在索引超限时按类型重要性重排指针行。
+//
+// 为什么必须重排而不是只改截断位置：updateMemoryIndexLocked 永远把新条目
+// 追加到末尾，而截断砍的正是末尾。不重排的话，越新的记忆越早被丢掉，
+// 恰好与「越新越重要」相反。
+//
+// 契约：只在超限时重排（未超限必须逐字返回原顺序，前缀缓存依赖确定性）；
+// 同一输入多次调用结果必须完全一致 —— 同优先级内按文件名稳定排序。
+func prioritizeIndexLines(content string, manifest []MemoryManifestItem) string {
+	lines := indexBodyLines(content)
+	if len(lines) <= MemoryIndexLineLimit && len(content) <= MemoryIndexCharLimit {
+		return content
+	}
+
+	typeByFile := make(map[string]MemoryType, len(manifest))
+	for _, m := range manifest {
+		typeByFile[m.Filename] = m.Type
+	}
+
+	type keyedLine struct {
+		line  string
+		key   int
+		order int
+	}
+	keyed := make([]keyedLine, 0, len(lines))
+	for i, l := range lines {
+		fn := indexLineFilename(l)
+		keyed = append(keyed, keyedLine{line: l, key: indexTypePriority(typeByFile[fn]), order: i})
+	}
+	sort.SliceStable(keyed, func(i, j int) bool {
+		if keyed[i].key != keyed[j].key {
+			return keyed[i].key < keyed[j].key
+		}
+		return keyed[i].order < keyed[j].order
+	})
+
+	ordered := make([]string, 0, len(keyed))
+	for _, k := range keyed {
+		ordered = append(ordered, k.line)
+	}
+	return strings.Join(ordered, "\n")
+}
+
+// compactIndexLines 压缩索引行的描述部分，保留每一条指针。
+//
+// 索引行的格式是 "- [标题](file.md) — 描述"。超限时优先把描述截短，
+// 而不是整行丢弃：模型仍然知道「有这样一条记忆」，需要时可以自己去读；
+// 指针丢失则是彻底的信息损失，实测 184 条的记忆库会丢掉 15%。
+//
+// 档位要一直探到 0：中文 UTF-8 每字 3 字节，而长标题 + 文件名的前缀
+// 动辄上百字节，184 条的纯前缀就能吃掉 17KB 预算 —— 只试到 24 字符
+// 仍然超限，会白走压缩再退回丢弃。档位按 rune 递减，最终一定能收敛到
+// 「只留指针」。
+func compactIndexLines(lines []string) string {
+	if len(lines) == 0 {
 		return ""
 	}
 
+	for _, limit := range []int{60, 40, 24, 16, 12, 8, 4, 0} {
+		out := make([]string, 0, len(lines))
+		for _, l := range lines {
+			out = append(out, compactIndexLine(l, limit))
+		}
+		joined := strings.Join(out, "\n")
+		if len(joined) <= MemoryIndexCharLimit {
+			return joined
+		}
+	}
+	return ""
+}
+
+// compactIndexLine 把单行的描述截到 maxDesc 个字符（按 rune 计，避免切碎 UTF-8）。
+//
+// 不是标准索引行（没有 "](" 或没有描述分隔符）时原样返回：格式异常的行
+// 不该被这里的压缩逻辑改写成更奇怪的样子。
+func compactIndexLine(line string, maxDesc int) string {
+	open := strings.Index(line, "](")
+	if open < 0 {
+		return line
+	}
+	sep := strings.Index(line[open:], ") — ")
+	if sep < 0 {
+		// 也接受 "-" 分隔的写法，但要求两侧有空白，避免误伤文件名里的连字符。
+		sep = strings.Index(line[open:], ") - ")
+		if sep < 0 {
+			return line
+		}
+	}
+	sep += open
+	// sep 指向 ")" 的位置。
+	prefix := line[:sep+1]
+	desc := strings.TrimSpace(line[sep+1:])
+	// 去掉分隔符（— 或 -）与空白。
+	desc = strings.TrimLeft(desc, "—- \t")
+	if maxDesc <= 0 {
+		return prefix
+	}
+	runes := []rune(desc)
+	if len(runes) <= maxDesc {
+		return prefix + " — " + desc
+	}
+	return prefix + " — " + string(runes[:maxDesc]) + "…"
+}
+
+// FormatMemoryIndexContent 按原版口径格式化 / 截断索引正文。
+func FormatMemoryIndexContent(content string) string {
+	return FormatMemoryIndexContentWithManifest(content, nil)
+}
+
+// FormatMemoryIndexContentWithManifest 在格式化时按记忆类型决定截断时的保留顺序。
+//
+// 收敛分两级，顺序不能颠倒：
+//  1. 先压缩每条指针的描述（hook），保住「所有条目都可见」——模型至少知道
+//     这条记忆存在，可以自己去读；指针缺失比描述变短严重得多。
+//  2. 压缩后仍超限才按类型丢弃指针，reference 先丢。
+//
+// manifest 为空时退化为「按文件原顺序截断」（与原版一致）。
+func FormatMemoryIndexContentWithManifest(content string, manifest []MemoryManifestItem) string {
+	trimmed := normalizeIndexSource(content)
+	if trimmed == "" {
+		return ""
+	}
+	if len(manifest) > 0 {
+		trimmed = prioritizeIndexLines(trimmed, manifest)
+	}
+
 	lines := strings.Split(trimmed, "\n")
-	lineCount := len(lines)
-	charCount := len(trimmed)
-	lineTruncated := lineCount > MemoryIndexLineLimit
-	charTruncated := charCount > MemoryIndexCharLimit
-	if !lineTruncated && !charTruncated {
+	if len(lines) <= MemoryIndexLineLimit && len(trimmed) <= MemoryIndexCharLimit {
 		return trimmed
 	}
 
-	truncated := trimmed
+	// 第 1 级：压缩描述，保留全部指针。
+	if compacted := compactIndexLines(lines); compacted != "" {
+		cl := strings.Split(compacted, "\n")
+		if len(cl) <= MemoryIndexLineLimit && len(compacted) <= MemoryIndexCharLimit {
+			// 描述被截短后必须告知模型：否则它会以为这就是记忆的完整摘要，
+			// 据以判断「不相关」而漏掉本该读的条目。
+			return compacted + "\n\n> NOTES: MEMORY.md 已超限，索引描述被自动压缩以保住全部指针。" +
+				"描述仅供定位，判断相关性前请用 read 读取对应文件；" +
+				"整理时优先合并语义重复的条目，而不是继续追加。"
+		}
+		lines = cl
+	}
+
+	// 第 2 级：仍超限，按现有顺序（已按类型优先级排过）丢弃尾部指针。
+	lineCount := len(lines)
+	charCount := len(strings.Join(lines, "\n"))
+	lineTruncated := lineCount > MemoryIndexLineLimit
+	charTruncated := charCount > MemoryIndexCharLimit
+	truncated := strings.Join(lines, "\n")
 	if lineTruncated {
 		truncated = strings.Join(lines[:MemoryIndexLineLimit], "\n")
 	}
@@ -353,7 +589,8 @@ func FormatMemoryIndexContent(content string) string {
 		retainedLines = len(strings.Split(truncated, "\n"))
 	}
 	omitted := ""
-	if rest := trimmed[len(truncated):]; rest != "" {
+	full := strings.Join(lines, "\n")
+	if rest := full[len(truncated):]; rest != "" {
 		firstLine := strings.SplitN(strings.TrimPrefix(rest, "\n"), "\n", 2)[0]
 		omitted = previewIndexLine(strings.TrimSpace(firstLine))
 	}
@@ -371,7 +608,8 @@ func FormatMemoryIndexContent(content string) string {
 
 	return truncated + "\n\n> WARNING: MEMORY.md is " + sizeDescription +
 		". Only part of it was loaded: " + omittedDescription +
-		". Keep index entries to one line under ~200 chars; move detail into topic files."
+		". Keep index entries to one line under ~200 chars; move detail into topic files. " +
+		"整理方式：合并语义重复或过期的条目，而不是继续追加新条目。"
 }
 
 // formatIndexSizeDescription 描述索引体积，便于模型判断截断程度。

@@ -26,6 +26,27 @@ type MemoryExtractor struct {
 	store        *store.MemoryStore
 	client       ExtractorClient
 	lastMsgCount int
+	// consolidator 在索引超限时触发一次记忆整理（合并条目）。
+	// 为 nil 表示不启用自动整理（例如关掉记忆或测试环境）。
+	consolidator IndexConsolidator
+}
+
+// IndexConsolidator 是「索引装不下时把记忆库收敛一次」的抽象。
+//
+// 放在这里而不是 core/loop：loop 不该知道记忆库的容量上限，也不该为了
+// 触发整理而多引一个依赖。提取器本来就持有记忆库，是最自然的接入点。
+type IndexConsolidator interface {
+	ConsolidateIfNeeded(ctx context.Context) (bool, error)
+}
+
+// SetConsolidator 设置索引超限时使用的整理器。nil 表示关闭自动整理。
+func (e *MemoryExtractor) SetConsolidator(c IndexConsolidator) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.consolidator = c
 }
 
 // NewMemoryExtractor 创建异步提取器
@@ -46,7 +67,7 @@ func (e *MemoryExtractor) FreshCursor() *MemoryExtractor {
 	if e == nil {
 		return nil
 	}
-	return &MemoryExtractor{store: e.store, client: e.client}
+	return &MemoryExtractor{store: e.store, client: e.client, consolidator: e.consolidator}
 }
 
 // TriggerAsync 在独立的后台 Goroutine 中触发异步提取，不阻塞主会话响应。
@@ -77,6 +98,9 @@ func (e *MemoryExtractor) triggerAsyncWith(history []types.ModelMessage, client 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = e.extractWith(ctx, copied, client)
+		// 提炼可能刚把索引推过上限；此时收敛一次记忆库。
+		// 放在提取之后而不是之前：先让新事实落盘，合并才有东西可合。
+		e.consolidateIfIndexOverLimit(context.Background())
 	}()
 }
 
@@ -150,6 +174,27 @@ func (e *MemoryExtractor) extractWith(ctx context.Context, history []types.Model
 
 	e.lastMsgCount = len(history)
 	return nil
+}
+
+// consolidateIfIndexOverLimit 在索引装不下时收敛一次记忆库。
+//
+// 为什么要在这里做：索引超限后注入侧只能压缩描述，压到极限仍超限就只能
+// 丢指针，而被丢掉的记忆模型完全看不见 —— 唯一的解法是合并条目。
+// 提炼刚刚跑完，正是记忆库最可能变大的时点，也是做这件事最自然的时机。
+//
+// 失败不影响提炼结果：整理是尽力而为的维护动作，而且它会自行落到
+// 防抖窗口里，不会每轮都重试。
+func (e *MemoryExtractor) consolidateIfIndexOverLimit(ctx context.Context) {
+	e.mu.Lock()
+	c := e.consolidator
+	e.mu.Unlock()
+	if c == nil {
+		return
+	}
+	// 整理会做一次模型调用，给独立的预算，避免拖住调用方。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	_, _ = c.ConsolidateIfNeeded(ctx)
 }
 
 // hasEligibleUserProse 报告区间里是否有值得提炼的用户输入。

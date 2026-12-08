@@ -23,6 +23,7 @@ import (
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/memory/dream"
 	"liyp.cc/cofellow/internal/memory/extraction"
 	"liyp.cc/cofellow/internal/memory/recall"
 	"liyp.cc/cofellow/internal/memory/store"
@@ -1814,6 +1815,7 @@ func (r *Runtime) rebindMemoryClients() {
 	}
 	r.Retriever = recall.NewMemoryRetriever(r.MemStore, recall.NewModelSelector(r.ModelClient))
 	r.Extractor = extraction.NewMemoryExtractor(r.MemStore, extraction.NewModelExtractor(r.ModelClient))
+	r.Extractor.SetConsolidator(dream.NewMemoryConsolidator(r.MemStore, dream.NewModelDreamClient(r.ModelClient)))
 	r.TurnLoop.SetMemory(r.Retriever, r.Extractor)
 	r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
 		o.MemoryRoot = r.MemStore.BaseDir()
@@ -1885,9 +1887,12 @@ func (r *Runtime) memoryClientsFor(projectRoot string) (loop.MemoryRetriever, lo
 		// 也不要因为一个项目的记忆目录异常让它彻底没有记忆能力。
 		return r.retrieverInterface(), r.extractorInterface()
 	}
+	projectExtractor := extraction.NewMemoryExtractor(memStore, extraction.NewModelExtractor(r.ModelClient))
+	// 每个项目记忆库各自维护索引上限，因此整理器必须绑定该项目的 memStore。
+	projectExtractor.SetConsolidator(dream.NewMemoryConsolidator(memStore, dream.NewModelDreamClient(r.ModelClient)))
 	c := &projectMemoryClients{
 		retriever: recall.NewMemoryRetriever(memStore, recall.NewModelSelector(r.ModelClient)),
-		extractor: extraction.NewMemoryExtractor(memStore, extraction.NewModelExtractor(r.ModelClient)),
+		extractor: projectExtractor,
 	}
 	r.memoryClients[hash] = c
 	return c.retriever, c.extractor
