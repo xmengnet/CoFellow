@@ -711,12 +711,12 @@ func (app *ChatApp) RunAutomationNow(id string) {
 		return
 	}
 	if err := app.Scheduler.Trigger(context.Background(), id); err != nil {
-		app.automationPage.Notice = err.Error()
-		app.automationPage.NoticeIsError = true
+		app.toast(feedback.ToastError, "触发失败", err.Error())
 		return
 	}
-	app.automationPage.Notice = "已触发立即运行（不影响原定时计划）"
-	app.automationPage.NoticeIsError = false
+	// 用 toast 而不是页面内横幅：这类「操作已生效」的反馈在应用里统一从
+	// 顶部弹出，页面横幅只是自动化页一家之言，位置与其余反馈不一致。
+	app.toast(feedback.ToastSuccess, "已触发立即运行", "不影响原定时计划")
 }
 
 // RestartAutomation 重排失败任务（仅 failed 允许；completed 是自然终态）。

@@ -58,12 +58,37 @@ Types:
 - "project": ongoing work, goals, or constraints that are NOT derivable from the code or git history. Convert relative dates to absolute dates.
 - "reference": pointers to external resources (URLs, dashboards, tickets).
 
+## The single most important filter
+
+Ask: "would a new session, six months from now, be WRONG or SLOWER without this?"
+If the answer is no, do not save it.
+
 Do NOT save:
+- **Progress reports.** "2026-12-01 完成 X", "今天修复了 Y", "本次新增了 Z" — dates and
+  done-lists are not knowledge. If the work produced a durable constraint, save the
+  CONSTRAINT (what must be true from now on), not the fact that you did it.
 - Code structure, architecture, file paths, line numbers, or code snippets — these are derivable by reading the repo and go stale immediately.
 - Git history, recent changes, or who-changed-what — git log/blame are authoritative.
 - Debugging recipes or fix details that live in the code or commit message.
 - Anything already documented in AGENTS.md.
 - Ephemeral task status, in-progress work, or facts that only matter in this conversation.
+- Anything whose only new value is "we continued working on topic T".
+
+## Prefer durable constraints over events
+
+Good (durable, actionable):
+- "索引超限时必须先压缩描述再考虑丢弃指针；丢指针会让模型完全看不见那条记忆。"
+- "构建用 go1.27.4-X:nodwarf5；不要写 max32 之类辅助函数。"
+- "伙伴记忆按 workspace 哈希分桶，worktree 共用源仓库那一份。"
+
+Bad (event, not knowledge):
+- "2026-12-01 完成记忆系统分批改造。"
+- "今天和小O讨论了记忆整理，修改了 consolidation 逻辑。"
+- "本轮把整理改成分批，测试通过。"
+
+Note how the good ones state a RULE the next session must follow, while the bad ones
+report what happened in a past session. When you finish a piece of work, translate it
+into the rule it established — or save nothing.
 
 ## Decide an ACTION for every candidate
 

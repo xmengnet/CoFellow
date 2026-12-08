@@ -19,6 +19,8 @@ import (
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/memory/dream"
 	"liyp.cc/cofellow/internal/memory/extraction"
 	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/session"
@@ -91,6 +93,18 @@ func (r *Runtime) executeMemoryMaintenance(
 	candidates := memoryMaintenanceCandidates(metas, a, sess.ID, projectRoot, workspacePath)
 	before, _ := memStore.ListManifest()
 
+	// 进度累积到内存，最终并入报告。
+	//
+	// 不逐条写会话：自动化会话的既有契约是「首条简短 prompt + 末条报告」，
+	// 中间插进度消息会破坏这条契约（既有测试正是这样断言的），也会让任务
+	// 时间线变成一串碎片。进度作为报告的一个小节，信息不丢且更易读。
+	var progressLog []string
+	progress := func(stage, detail string) {
+		progressLog = append(progressLog, stage+"："+detail)
+	}
+	emitMaintenanceProgress(progress, "scan",
+		fmt.Sprintf("找到 %d 个候选会话（共 %d 条记忆），开始提炼。", len(candidates), len(before)))
+
 	scannedSessions, scannedMessages, failedSessions := 0, 0, 0
 	for _, meta := range candidates {
 		source, err := r.SessStore.LoadSession(meta.ID)
@@ -118,11 +132,45 @@ func (r *Runtime) executeMemoryMaintenance(
 		}
 		scannedSessions++
 		scannedMessages += len(history)
+		emitMaintenanceProgress(progress, "extract",
+			fmt.Sprintf("已处理 %d/%d 个会话（%d 条消息）。", scannedSessions, len(candidates), scannedMessages))
+	}
+
+	if failedSessions > 0 {
+		emitMaintenanceProgress(progress, "extract",
+			fmt.Sprintf("%d 个会话提炼失败/超时，已跳过。", failedSessions))
 	}
 
 	after, _ := memStore.ListManifest()
 	added, updated := diffMemoryManifest(before, after)
-	report := buildMemoryMaintenanceReport(a, projectRoot, scannedSessions, scannedMessages, failedSessions, added, updated)
+
+	// 提炼之后必须合并，否则「整理」只是又提炼了一遍 —— 记忆只增不减，
+	// 这正是用户看到「整理后记忆反而变多」的原因。
+	//
+	// 只在索引超限时触发：合并要读全库 + 多次模型调用，记忆没膨胀时没有
+	// 做的必要；判据与轮次收尾那条链路保持一致（同一个 ConsolidateIfNeeded）。
+	if st, err := memStore.IndexStatus(); err == nil && st.OverLimit {
+		emitMaintenanceProgress(progress, "consolidate",
+			fmt.Sprintf("索引 %d 行已超限，开始合并（分批，可能耗时几分钟）。", st.Lines))
+	}
+	outcome := r.consolidateAfterMaintenance(ctx, memStore, client)
+	if outcome.Attempted {
+		switch {
+		case outcome.Err != nil:
+			emitMaintenanceProgress(progress, "consolidate", "合并失败："+outcome.Err.Error())
+		case outcome.Succeeded:
+			emitMaintenanceProgress(progress, "consolidate",
+				fmt.Sprintf("合并完成：索引 %d 行 → %d 行。", outcome.BeforeLines, outcome.AfterLines))
+		}
+	}
+
+	report := buildMemoryMaintenanceReport(a, projectRoot, scannedSessions, scannedMessages, failedSessions, added, updated, outcome)
+	if len(progressLog) > 0 {
+		report += "\n**执行过程**\n\n"
+		for _, line := range progressLog {
+			report += "- " + line + "\n"
+		}
+	}
 
 	// 让自动化会话本身有一条可读的结果。写会话失败不撤销已经完成的记忆
 	// 写入，也不触发重试（重试会重复提炼同一批消息）。
@@ -130,6 +178,43 @@ func (r *Runtime) executeMemoryMaintenance(
 	r.reportAutomationToAssistant(a, sess, report)
 
 	return automation.RunDispatchResult{SessionID: sess.ID, Output: report}
+}
+
+// consolidateAfterMaintenance 在提炼之后收敛记忆库。
+//
+// 失败不阻断：提炼结果已经落盘，用户能在报告里看到合并失败的原因，
+// 下次运行会重试（ConsolidateIfNeeded 自带防抖，不会立刻重来）。
+func (r *Runtime) consolidateAfterMaintenance(
+	ctx context.Context,
+	memStore *store.MemoryStore,
+	client loop.ModelClient,
+) ConsolidateOutcome {
+	outcome := ConsolidateOutcome{}
+
+	status, err := memStore.IndexStatus()
+	if err != nil {
+		return outcome
+	}
+	outcome.BeforeLines = status.Lines
+	outcome.Attempted = status.OverLimit
+	if !status.OverLimit {
+		return outcome
+	}
+
+	consolidator := dream.NewMemoryConsolidator(memStore, dream.NewModelDreamClient(client))
+	// 合并要读全库并多次调用模型，给独立的、更宽松的预算：
+	// 整理本来就是后台任务，不该被单会话的 90s 预算卡住。
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	defer cancel()
+	if _, err := consolidator.ConsolidateIfNeeded(runCtx); err != nil {
+		outcome.Err = err
+		return outcome
+	}
+	outcome.Succeeded = true
+	if after, err := memStore.IndexStatus(); err == nil {
+		outcome.AfterLines = after.Lines
+	}
+	return outcome
 }
 
 // memoryMaintenanceCandidates 选出本次要整理的会话。
@@ -236,11 +321,40 @@ func diffMemoryManifest(before, after []store.MemoryManifestItem) (added, update
 }
 
 // buildMemoryMaintenanceReport 生成写回会话/运行台账的简短报告。
+// maintenanceProgress 是整理过程的进度回调。
+//
+// 为什么需要：整理要扫多个会话、逐个提炼、再合并，可能跑几分钟。此前它
+// 全程静默，报告只在终态追加一次，用户只能看到「结束后的那一条」，中间的
+// 失败与进度完全不可见。
+type maintenanceProgress func(stage, detail string)
+
+// emitMaintenanceProgress 安全地发出一次进度；emit 为 nil 时静默跳过。
+func emitMaintenanceProgress(emit maintenanceProgress, stage, detail string) {
+	if emit == nil {
+		return
+	}
+	emit(stage, detail)
+}
+
+// ConsolidateOutcome 描述本次整理里「合并」这一步的结果。
+//
+// 为什么需要它：这个模板叫「整理」，但此前只做提炼（只增），从未合并
+// （只减），于是用户看到的就是「越整理越多」。把合并显式建模并写进报告，
+// 用户才能判断整理到底有没有收敛。
+type ConsolidateOutcome struct {
+	Attempted   bool
+	Succeeded   bool
+	BeforeLines int
+	AfterLines  int
+	Err         error
+}
+
 func buildMemoryMaintenanceReport(
 	a *automation.Automation,
 	projectRoot string,
 	scannedSessions, scannedMessages, failedSessions int,
 	added, updated []string,
+	outcome ConsolidateOutcome,
 ) string {
 	var b strings.Builder
 	b.WriteString("**记忆整理完成。**\n\n")
@@ -263,6 +377,19 @@ func buildMemoryMaintenanceReport(
 			for _, name := range updated {
 				b.WriteString("  - " + name + "\n")
 			}
+		}
+	}
+	if outcome.Attempted {
+		switch {
+		case outcome.Err != nil:
+			b.WriteString("- 合并：失败（" + outcome.Err.Error() + "），记忆保持原样，下次运行会重试。\n")
+		case outcome.Succeeded:
+			b.WriteString(fmt.Sprintf("- 合并：索引 %d 行 → %d 行\n", outcome.BeforeLines, outcome.AfterLines))
+			if outcome.AfterLines >= outcome.BeforeLines {
+				b.WriteString("  - 未减少：说明现有条目之间没有可安全合并的重复，或模型判断保守。\n")
+			}
+		default:
+			b.WriteString("- 合并：索引未超限，本次跳过。\n")
 		}
 	}
 	if failedSessions > 0 {

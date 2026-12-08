@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"liyp.cc/cofellow/internal/config"
+	memstore "liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/skills"
 	"liyp.cc/cofellow/internal/tools"
 )
@@ -25,6 +27,10 @@ import (
 // skillReg 是伙伴自己的技能注册表：Skill 工具必须换成绑定它的实例，
 // 否则模型调用 Skill 时读到的是全局技能目录。
 func (s *Service) buddyTools(profile *Profile, canonicalSessionID string, skillReg *skills.Registry) []tools.Tool {
+	home := OpenHome(profile.ID)
+	// 记忆库按伙伴 workspace 分桶，与 RunnerOverlay 给会话用的是同一个键。
+	memStore, _ := memstore.NewMemoryStore(config.ProjectMemoryDir(memstore.ComputeProjectHash(home.Workspace)))
+
 	out := []tools.Tool{
 		&sendToSessionTool{svc: s, buddyID: profile.ID, workspace: OpenHome(profile.ID).Workspace},
 		&listSessionsTool{svc: s},
@@ -34,8 +40,13 @@ func (s *Service) buddyTools(profile *Profile, canonicalSessionID string, skillR
 		&listBuddiesTool{svc: s},
 		&steerSessionTool{svc: s},
 		&stopSessionTurnTool{svc: s},
-		&saveBuddySkillTool{home: OpenHome(profile.ID)},
-		&deleteBuddySkillTool{home: OpenHome(profile.ID)},
+		&saveBuddySkillTool{home: home},
+		&deleteBuddySkillTool{home: home},
+	}
+	// 记忆工具只在记忆库可打开时挂载：拿不到 store 时宁可不给这个能力，
+	// 也不要让模型调用一个必定失败的写工具。
+	if memStore != nil {
+		out = append(out, &rememberTool{home: home, store: memStore})
 	}
 	if skillReg != nil {
 		out = append(out, skills.NewSkillTool(skillReg))

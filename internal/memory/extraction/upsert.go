@@ -124,7 +124,13 @@ func parseExtractionResult(text string) (*extractionResult, error) {
 type ApplyStats struct {
 	Created int
 	Updated int
+	// Skipped 包含写入失败与被质量闸门拦下的条目。
 	Skipped int
+	// Filtered 是被耐久性闸门拦下的条目数（已含在 Skipped 里）。
+	//
+	// 单独计数是为了能回答「闸门到底拦了多少」——只报 Skipped 会把它和
+	// 磁盘写入失败混在一起，看不出闸门有没有在起作用。
+	Filtered int
 }
 
 // memoryApplier 把动作集合落到记忆库。
@@ -152,6 +158,14 @@ func (a *memoryApplier) Apply(ctx context.Context, res *extractionResult) (Apply
 		}
 		if err := ctx.Err(); err != nil {
 			return stats, err
+		}
+		// 耐久性闸门：形态上明显是「逐次开发日志」的 project 条目直接丢弃。
+		// 放在写入前而不是事后清理：写进去再删会留下索引抖动，且下次整理
+		// 又要多花一次模型调用去判定。
+		if shouldSkipEntry(entry) {
+			stats.Filtered++
+			stats.Skipped++
+			continue
 		}
 		if err := a.store.SaveMemory(entry); err != nil {
 			stats.Skipped++
