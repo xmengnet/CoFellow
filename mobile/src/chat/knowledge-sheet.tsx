@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { KnowledgeBaseEntry } from '../api/types';
 import type { Theme } from '../ui/theme';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
 export interface KnowledgeSheetProps {
   visible: boolean;
@@ -42,19 +43,23 @@ export function KnowledgeSheet({
   onManage,
 }: KnowledgeSheetProps) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const enabledSet = new Set(enabled);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              // 浮卡不贴屏幕边缘，手势条压不到内容，无需额外底部留白。
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
             },
           ]}
         >

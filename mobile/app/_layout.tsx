@@ -24,6 +24,7 @@ import {
 } from '../src/notify/notifications';
 import { useAppStore } from '../src/store/app';
 import { usePreferencesStore } from '../src/settings/preferences';
+import { AdaptiveShell, useSplitLayout } from '../src/ui/adaptive-shell';
 import { ConnectionBubble } from '../src/ui/connection-bubble';
 import { useTheme } from '../src/ui/theme';
 
@@ -341,6 +342,8 @@ export default function RootLayout() {
 
   // 偏好没读完前先不渲染路由：深色系统 + 浅色偏好的用户会看到一帧白闪。
   // 读 AsyncStorage 是毫秒级；失败时 hydrate 也会置 hydrated，不会卡在占位。
+  // 必须在任何提前 return 之前调用 hook，所以放在这里（split 只用于渲染决策）。
+  const split = useSplitLayout();
   if (!preferencesHydrated) {
     return <View style={{ flex: 1, backgroundColor: theme.layout }} />;
   }
@@ -348,7 +351,25 @@ export default function RootLayout() {
   return (
     <View style={{ flex: 1, backgroundColor: theme.layout }}>
       <StatusBar style={theme.dark ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right' }} />
+      {/*
+        AdaptiveShell 在平板宽度下把会话列表做成常驻左栏、导航栈放右栏；
+        窄屏与非 ready 状态原样透传，行为与单页形态完全一致。
+
+        双栏下必须关掉整栈转场：左栏常驻，「切换会话」在语义上是换右栏内容，
+        放 slide_from_right 会把整个根屏（含左栏）一起横向推一遍，看起来
+        像左栏在动，而它与这次点击毫无关系。窄屏保留原来的滑入动画。
+      */}
+      <AdaptiveShell>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            animation: split ? 'none' : 'slide_from_right',
+            // replace 有独立的动画开关，默认 'push'：只关 animation 仍可能在
+            // 切换会话（replace）时播一次侧滑，这里一并按环境收掉。
+            animationTypeForReplace: split ? 'pop' : 'push',
+          }}
+        />
+      </AdaptiveShell>
       <ConnectionBubble />
     </View>
   );

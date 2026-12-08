@@ -9,6 +9,7 @@ import { Check, Folder, Inbox, X } from 'lucide-react-native';
 
 import type { ProjectItem } from '../api/types';
 import type { Theme } from '../ui/theme';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
 export interface ProjectSheetProps {
   visible: boolean;
@@ -29,6 +30,7 @@ export function ProjectSheet({
   onSelect,
 }: ProjectSheetProps) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   // 「任务」与项目同级：未归类任务不是某个项目，放在列表第一项。
   const items: { id: string; name: string; project: boolean }[] = [
     { id: '', name: '任务', project: false },
@@ -37,15 +39,18 @@ export function ProjectSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              // 浮卡不贴屏幕边缘，手势条压不到内容，无需额外底部留白。
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
             },
           ]}
         >

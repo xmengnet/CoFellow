@@ -44,6 +44,7 @@ import { BuddyAvatar } from './buddy-avatar';
 import { BuddyAvatarCropSheet } from './buddy-avatar-crop';
 import { useAppStore } from '../store/app';
 import type { Theme } from '../ui/theme';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
 /** 预设头像网格里用完整 BuddyProfile 形状渲染，这里只造一个最小占位。 */
 function presetBuddy(token: string): BuddyProfile {
@@ -86,6 +87,7 @@ export function BuddyCreateSheet({
   onSubmit: (input: BuddyCreateInput) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const { height: windowHeight } = useWindowDimensions();
   const client = useAppStore((s) => s.client);
   const [name, setName] = useState('');
@@ -236,15 +238,17 @@ export function BuddyCreateSheet({
     <>
     {/* 裁剪时暂时收起创建弹层：iOS/Android 都不适合同时叠两个 Modal。 */}
     <Modal visible={visible && cropTarget == null} transparent animationType="slide" onRequestClose={onCancel}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
               maxHeight: sheetMaxHeight,
               marginBottom: keyboardHeight,
             },

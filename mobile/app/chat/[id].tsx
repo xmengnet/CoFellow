@@ -155,6 +155,9 @@ import { usePreferencesStore } from '../../src/settings/preferences';
 import { snapshotIsFresh } from '../../src/chat/snapshot-freshness';
 import { loadSnapshotCache, saveSnapshotCache } from '../../src/storage/cache';
 import { useTheme, type Theme } from '../../src/ui/theme';
+import { useSplitLayout } from '../../src/ui/adaptive-shell';
+import { centeredPadding, LIST_PANE_WIDTH } from '../../src/ui/breakpoints';
+import { useViewport } from '../../src/ui/use-viewport';
 import { ErrorNote, PrimaryButton, SecondaryButton, Spinner } from '../../src/ui/components';
 import {
   ComposerPanel,
@@ -223,6 +226,21 @@ export default function ChatScreen() {
   const [snapReadOnly, setSnapReadOnly] = useState(false);
   const readOnly = readOnlyParam === '1' || snapReadOnly;
   const theme = useTheme();
+  // 平板双栏：右栏由左栏承担「返回列表」，因此不再重复画返回键；
+  // 正文也限到可读宽度，避免一行文字横贯整个平板。
+  const split = useSplitLayout();
+  const viewport = useViewport();
+  /**
+   * 正文限宽：平板横屏时一行文字若横贯全屏会非常难读。
+   *
+   * 用「左右内边距」而不是固定宽度容器：气泡 maxWidth 是百分比，
+   * 固定宽度容器会让百分比按新容器重算，观感突变；加内边距等价于
+   * 「内容变窄、百分比仍相对内容宽度」，与手机上的排版一致。
+   */
+  const paneWidth = viewport.width - (split ? LIST_PANE_WIDTH : 0);
+  const gutter = centeredPadding(paneWidth, 16);
+  // 输入区在手机上本来只留 10：限宽逻辑不能把手机上的留白也放大。
+  const composerGutter = centeredPadding(paneWidth, 10);
   const client = useAppStore((s) => s.client);
   const projects = useAppStore((s) => s.projects);
   const buddies = useAppStore((s) => s.buddies);
@@ -806,6 +824,16 @@ export default function ChatScreen() {
       hide.remove();
     };
   }, []);
+
+  /**
+   * 旋转/分屏后清掉残留的键盘高度。
+   *
+   * 解锁方向后横竖切换会变宽高，但键盘早已收起、不会再发 keyboardDidHide；
+   * 不清的话底部会留一整块「竖屏键盘高度」的空白，看起来像输入框悬空。
+   */
+  useEffect(() => {
+    setKeyboardHeight(0);
+  }, [viewport.width, viewport.height]);
 
   // 首屏：先画本地缓存（有就直接出内容）→ 网络快照替换 → 订阅；
   // 卸载时关闭连接。草稿态没有会话可订阅。
@@ -2086,9 +2114,16 @@ export default function ChatScreen() {
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.layout }]} edges={['top', 'bottom']}>
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
-        <Pressable accessibilityLabel="返回" onPress={() => router.back()} style={styles.iconButton}>
-          <ArrowLeft color={theme.text} size={22} />
-        </Pressable>
+        {split && !readOnly ? (
+          // 双栏下的会话页：左栏常驻列表，返回键没有去处（切换会话用 replace），
+          // 画出来反而点不动，留白保持标题左侧对齐。
+          // 只读详情（子智能体记录）是 push 进来的独立一层，必须保留返回。
+          <View style={styles.iconButton} />
+        ) : (
+          <Pressable accessibilityLabel="返回" onPress={() => router.back()} style={styles.iconButton}>
+            <ArrowLeft color={theme.text} size={22} />
+          </Pressable>
+        )}
         <Text numberOfLines={1} style={[styles.title, { color: theme.text }]}>
           {/* 转正后标题用本地派生的首条输入兜底：快照回来前标题栏也不闪成「会话」。 */}
           {displayTitle(
@@ -2156,7 +2191,10 @@ export default function ChatScreen() {
               inverted
               keyExtractor={(row) => row.key}
               keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.listContent}
+              contentContainerStyle={[
+                styles.listContent,
+                { paddingLeft: gutter, paddingRight: gutter },
+              ]}
               onScroll={(e) => {
                 // offset 0 = 贴底（最新）。阈值内视为「仍贴着底」，不弹按钮。
                 const nearBottom = e.nativeEvent.contentOffset.y <= 320;
@@ -2266,7 +2304,12 @@ export default function ChatScreen() {
             </Text>
           </View>
         ) : (
-        <View style={styles.composer}>
+        <View
+          style={[
+            styles.composer,
+            { paddingLeft: composerGutter, paddingRight: composerGutter },
+          ]}
+        >
           {showStatusRow ? (
             <ScrollView
               horizontal

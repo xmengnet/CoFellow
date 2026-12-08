@@ -9,7 +9,9 @@ import type { ReactNode } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { centeredPadding } from '../ui/breakpoints';
 import { useTheme } from '../ui/theme';
+import { useViewport } from '../ui/use-viewport';
 
 export function SettingsPage({
   title,
@@ -24,6 +26,10 @@ export function SettingsPage({
   refreshing?: boolean;
 }) {
   const theme = useTheme();
+  const { width } = useViewport();
+  // 平板横屏下设置项若铺满全宽，标签与右侧取值会隔得太远；
+  // 限到可读宽度后居中，与聊天的正文栏对齐。
+  const gutter = centeredPadding(width);
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.layout }]} edges={['top', 'bottom']}>
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
@@ -35,7 +41,10 @@ export function SettingsPage({
         </Text>
       </View>
       <ScrollView
-        contentContainerStyle={styles.body}
+        contentContainerStyle={[
+          styles.body,
+          { paddingLeft: gutter + 2, paddingRight: gutter + 2 },
+        ]}
         refreshControl={
           onRefresh ? (
             <RefreshControl

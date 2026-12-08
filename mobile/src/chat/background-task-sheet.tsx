@@ -23,6 +23,7 @@ import { ArrowLeft, ChevronRight, Square, Terminal, X } from 'lucide-react-nativ
 import { useAppStore } from '../store/app';
 import type { BackgroundTask } from '../api/types';
 import type { Theme } from '../ui/theme';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 import { formatWorkDuration } from './history';
 import {
   backgroundOutputText,
@@ -69,6 +70,7 @@ export function BackgroundTaskSheet({
   onRefresh: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const client = useAppStore((s) => s.client);
   const [selectedId, setSelectedId] = useState('');
   const [output, setOutput] = useState('');
@@ -177,15 +179,17 @@ export function BackgroundTaskSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 10),
+              paddingBottom: layout.floating ? 10 : Math.max(insets.bottom, 10),
             },
           ]}
         >

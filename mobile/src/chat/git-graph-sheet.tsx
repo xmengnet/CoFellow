@@ -25,6 +25,7 @@ import type { Client } from '../api/client';
 import type { GraphCommit } from '../chat/graph';
 import { buildGraph, shortHash } from '../chat/graph';
 import type { Theme } from '../ui/theme';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
 const PAGE_SIZE = 50;
 const ROW_HEIGHT = 42;
@@ -84,6 +85,7 @@ export function GitGraphSheet({
   onClose,
 }: GitGraphSheetProps) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const [state, setState] = useState<GraphState>(emptyState);
   // 关闭/重开、换目录都会让 generation 前进；旧请求的回包直接丢弃。
   const generation = useRef(0);
@@ -168,15 +170,17 @@ export function GitGraphSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 10),
+              paddingBottom: layout.floating ? 10 : Math.max(insets.bottom, 10),
             },
           ]}
         >

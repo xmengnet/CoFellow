@@ -18,6 +18,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, X } from 'lucide-react-native';
 
 import type { Theme } from './theme';
+import { floatingRadiusOverrides, useSheetLayout } from './sheet-layout';
+import { SHEET_MAX_WIDTH } from './breakpoints';
 
 export interface MenuAction {
   key: string;
@@ -47,17 +49,21 @@ export function MenuSheet({
   onSelect: (key: string) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              // 浮卡不在屏幕边缘上，手势条不再压住内容，避免多出无意义的底部留白。
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
             },
           ]}
         >
@@ -129,17 +135,20 @@ export function InfoSheet({
   children: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
             },
           ]}
         >
@@ -184,6 +193,7 @@ export function PromptSheet({
   onSubmit: (text: string) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const [text, setText] = useState(initial);
 
   // 每次打开用最新初值（同一弹窗会被不同行复用）。
@@ -201,7 +211,10 @@ export function PromptSheet({
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              marginBottom: Math.max(insets.bottom, 12),
+              marginBottom: layout.floating ? 0 : Math.max(insets.bottom, 12),
+              // 居中对话框永远不需要横贯平板：限宽后仍居中，长文本换行更自然。
+              width: '100%',
+              maxWidth: SHEET_MAX_WIDTH,
             },
           ]}
         >

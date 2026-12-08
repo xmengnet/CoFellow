@@ -25,6 +25,7 @@ import { X } from 'lucide-react-native';
 import type { BuddyFiles } from '../api/types';
 import type { Theme } from '../ui/theme';
 import { buildBuddyFilesPatch } from './buddies';
+import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
 type Slot = keyof BuddyFiles;
 
@@ -66,6 +67,7 @@ export function BuddyIdentitySheet({
   onSave: (patch: Partial<BuddyFiles>) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const layout = useSheetLayout();
   const { height: windowHeight } = useWindowDimensions();
   const [slot, setSlot] = useState<Slot>('soul');
   const [draft, setDraft] = useState<BuddyFiles | null>(null);
@@ -117,15 +119,17 @@ export function BuddyIdentitySheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
-      <View style={styles.backdrop}>
+      <View style={layout.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="关闭" />
         <View
           style={[
             styles.sheet,
+            layout.sheet,
+            layout.floating && floatingRadiusOverrides.sheet,
             {
               backgroundColor: theme.container,
               borderColor: theme.border,
-              paddingBottom: Math.max(insets.bottom, 12) + 8,
+              paddingBottom: layout.floating ? 12 : Math.max(insets.bottom, 12) + 8,
               maxHeight: sheetMaxHeight,
               marginBottom: keyboardHeight,
             },
