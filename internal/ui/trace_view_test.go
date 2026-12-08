@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestBuildTraceCallsFromSession 验证调用轨迹能从会话历史还原：
@@ -416,5 +417,53 @@ func TestTruncateTraceText_BoundsLargeText(t *testing.T) {
 	const suffix = "\n…（已截断）"
 	if n, limit := utf8.RuneCountInString(got), 12000+utf8.RuneCountInString(suffix); n > limit {
 		t.Fatalf("truncated runes = %d, want <= %d", n, limit)
+	}
+}
+
+// TestTraceCallsForAssistant_StepsExceedAssistants 回归 Windows 用户崩溃：
+// 「index out of range [16] with length 16」来自 trace_view.go 的
+// `from = assistants[i-1] + 1`。
+//
+// 成因：count 取 max(len(steps), len(assistants))，但轮中插话（steer）等会让
+// 整轮 UsageSteps 多于本轮切片里能看到的 assistant 消息（UI 把一轮切成两段，
+// 整轮用量只挂在末段）。i-1 一旦 >= len(assistants) 就必越界。
+//
+// 断言：任何 steps/assistants 数量组合下都不得 panic，且调用条数取两者较大值。
+func TestTraceCallsForAssistant_StepsExceedAssistants(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
+
+	// 16 条 assistant 可见，却带着 18 条 step（长会话里 steer/重试累积的典型形态）。
+	const assistants = 16
+	const steps = 18
+	msgs := make([]types.ModelMessage, 0, assistants+2)
+	msgs = append(msgs, types.ModelMessage{
+		Role: types.RoleSystem, Content: types.NewTextContent("sys"), CreatedAt: base,
+	})
+	msgs = append(msgs, types.ModelMessage{
+		Role: types.RoleUser, Content: types.NewTextContent("长会话"), CreatedAt: base,
+	})
+	for i := 0; i < assistants; i++ {
+		msgs = append(msgs, types.ModelMessage{
+			Role: types.RoleAssistant, Content: types.NewTextContent("答"),
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	app.CurrentSession = &session.Session{ID: "s1", Messages: msgs}
+
+	m := &ChatMessageItem{
+		Role: types.RoleAssistant, Done: true, SourceIndex: len(msgs) - 1,
+		UsageSteps: make([]types.StepUsage, steps),
+	}
+	user := &ChatMessageItem{Role: types.RoleUser, Done: true, SourceIndex: 1}
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("traceCallsForAssistant panicked on steps>assistants: %v", r)
+		}
+	}()
+	calls := app.traceCallsForAssistant(m, user)
+	if len(calls) != steps {
+		t.Fatalf("calls = %d, want %d (max of steps/assistants)", len(calls), steps)
 	}
 }

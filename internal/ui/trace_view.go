@@ -135,23 +135,32 @@ func (app *ChatApp) traceCallsForAssistant(m *ChatMessageItem, user *ChatMessage
 	}
 
 	steps := m.UsageSteps
+	// 步数与可见 assistant 消息数是两个独立序列，不能互相索引。
+	//
+	// 长会话里二者会不相等：轮中插话（steer）之后 UI 把一轮切成两段，而
+	// UsageSteps 记的是整轮；重试/断流恢复也可能让某一步没留下 assistant 消息
+	// （Incomplete 段只进 transcript）。此前 `from = assistants[i-1] + 1` 直接
+	// 用 i 索引 assistants，steps 多于 assistants 时必然越界——
+	// Windows 用户的 crash.log 就是 `index out of range [16] with length 16`。
 	count := max(len(steps), len(assistants))
 	calls := make([]traceCall, 0, count)
+	cursor := start // 已经归入前一次调用的下一条消息
 	for i := 0; i < count; i++ {
 		outIdx := -1
 		if i < len(assistants) {
 			outIdx = assistants[i]
 		}
-		from := start
-		if i > 0 {
-			from = assistants[i-1] + 1
-		}
+		from := cursor
 		to := end
 		if outIdx >= 0 {
 			to = outIdx
 		}
 		if from > to {
 			from = to
+		}
+		cursor = to
+		if outIdx >= 0 {
+			cursor = outIdx + 1
 		}
 
 		call := traceCall{Model: fallbackModel}

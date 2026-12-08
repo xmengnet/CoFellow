@@ -1208,18 +1208,26 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 
 			switch {
 			case isDiffOutput(output, tool.ToolName):
-				// diff 不再套 ScrollBoth：coreBox 的子元素按内容宽度布局，
-				// 会退化成左侧小窄条。直接挂在 stretch 的 box 下，超出就由父级裁切。
-				ui.Column(c).MaxHeight(320).Padding(8, 10).Children(func() {
-					components.DiffView(c, output)
+				// 只做纵向滚动：diff 行宽由内容决定，套 ScrollBoth 会让
+				// coreBox 的子元素按内容宽度布局，退化成左侧小窄条（旧问题）。
+				ui.Scroll(c).Vertical().MaxHeight(320).FillWidth().Children(func() {
+					ui.Column(c).Padding(8, 10).Children(func() {
+						components.DiffView(c, output)
+					})
 				})
 			case looksLikeCode(output):
 				ui.ScrollBoth(c).MaxHeight(320).Children(func() {
 					code.Highlighter(c, output, code.HighlighterProps{FontSize: FontSmall})
 				})
 			default:
-				ui.Column(c).MaxHeight(320).Padding(8, 10).Children(func() {
-					display.Text(c, strings.TrimRight(output, "\n"), display.TextProps{FontSize: FontBody, Code: true})
+				// 纯文本（MCP 输出、长日志等）必须用滚动容器，不能只靠
+				// MaxHeight 裁切：裸 Column + MaxHeight 只是把超出部分裁掉，
+				// 滚轮完全无效。用户反馈「个别 MCP 能滚、个别不行」，正是因为
+				// 只有命中 looksLikeCode 的输出才走了 ScrollBoth。
+				ui.Scroll(c).Vertical().MaxHeight(320).FillWidth().Children(func() {
+					ui.Column(c).Padding(8, 10).Children(func() {
+						display.Text(c, strings.TrimRight(output, "\n"), display.TextProps{FontSize: FontBody, Code: true}).Selectable()
+					})
 				})
 			}
 		})

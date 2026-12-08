@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -289,4 +290,98 @@ func TestExportWebToolCardsSnapshot(t *testing.T) {
 	out := "/tmp/cofellow_web_tool_cards.png"
 	savePNG(t, out, img)
 	t.Logf("web tool cards snapshot: %s", out)
+}
+
+// TestToolOutputScrollsLongPlainText 回归「MCP 工具输出看不到后续内容」。
+//
+// 2026-12-08 Windows 用户反馈：第三方 MCP（如 ssh-mcp 的 execute-command）
+// 展开后只能看到前若干行，滚轮完全无效；而少数输出能滚。原因是 toolOutput
+// 的分支：命中 looksLikeCode 才用 ScrollBoth（可滚），其余走裸 Column +
+// MaxHeight（只裁切、不可滚）。MCP 输出多为纯文本，因此正落在不可滚的那支。
+//
+// 断言：非代码输出滚动后，同一段文本的 Y 必须上移（内容还能继续看）。
+func TestToolOutputScrollsLongPlainText(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		sb.WriteString("mcp output line ")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("\n")
+	}
+	output := strings.TrimRight(sb.String(), "\n")
+	tool := &ToolDisplayItem{
+		ToolName: "mcp__ssh-mcp-server__execute-command",
+		Output:   output,
+		State:    types.ToolStateCompleted,
+	}
+
+	const w, h = 700, 420
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.toolOutput(c, tool)
+	}, w, h, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	before, ok := tt.Find(output)
+	if !ok {
+		t.Fatalf("output text not rendered; texts: %d", len(tt.Texts()))
+	}
+
+	cx, cy := float32(w)/2, float32(h)/2
+	for i := 0; i < 10; i++ {
+		tt.Move(cx, cy)
+		tt.Scroll(cx, cy, 0, 200)
+		tt.Frame()
+	}
+
+	after, ok := tt.Find(output)
+	if !ok {
+		t.Fatal("output text disappeared after scrolling")
+	}
+	if after.Y >= before.Y {
+		t.Fatalf("long plain-text output does not scroll: y %.1f -> %.1f", before.Y, after.Y)
+	}
+}
+
+// TestToolOutputScrollsLongDiff diff 分支同样必须可滚：
+// 长 diff 过去也只能看到前 320px，滚轮无效（与 MCP 纯文本同一类缺陷）。
+func TestToolOutputScrollsLongDiff(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	var sb strings.Builder
+	sb.WriteString("--- a/x.go\n+++ b/x.go\n@@ -1,200 +1,200 @@\n")
+	for i := 0; i < 200; i++ {
+		sb.WriteString("-old line ")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("\n+new line ")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("\n")
+	}
+	output := sb.String()
+	tool := &ToolDisplayItem{ToolName: "diff", Output: output, State: types.ToolStateCompleted}
+
+	const w, h = 700, 420
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		app.toolOutput(c, tool)
+	}, w, h, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	marker := "@@ -1,200 +1,200 @@"
+	before, ok := tt.Find(marker)
+	if !ok {
+		t.Fatalf("diff first line not rendered; texts: %v", tt.Texts()[:min(5, len(tt.Texts()))])
+	}
+
+	cx, cy := float32(w)/2, float32(h)/2
+	for i := 0; i < 10; i++ {
+		tt.Move(cx, cy)
+		tt.Scroll(cx, cy, 0, 200)
+		tt.Frame()
+	}
+
+	after, ok := tt.Find(marker)
+	if !ok {
+		t.Fatal("diff line disappeared after scrolling")
+	}
+	if after.Y >= before.Y {
+		t.Fatalf("long diff does not scroll: y %.1f -> %.1f", before.Y, after.Y)
+	}
 }
