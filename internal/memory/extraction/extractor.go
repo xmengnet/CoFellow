@@ -10,14 +10,30 @@ import (
 	"time"
 	"unicode"
 
+	"liyp.cc/cofellow/internal/logging"
+
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/memory/store"
 )
 
+// log 记录提炼与整理的执行过程。
+//
+// 记忆子系统此前完全没有日志：整理失败时用户只看到「记忆越来越多」，
+// 拿不到任何线索。后台维护动作必须留下可追踪的痕迹。
+var log = logging.New("memory.extraction")
+
 // ExtractorClient 专用于提取事实的轻量模型接口
 type ExtractorClient interface {
 	Extract(ctx context.Context, transcript string, existingManifest []store.MemoryManifestItem) ([]*store.MemoryEntry, error)
+}
+
+// ActionExtractor 是支持「写时消解」的可选扩展。
+//
+// 只实现 Extract 的客户端仍然可用（走纯追加），但会持续膨胀；
+// 实现它才能让模型判断该新增、并入旧条目、还是什么都不做。
+type ActionExtractor interface {
+	ExtractActions(ctx context.Context, transcript string, existingManifest []store.MemoryManifestItem) (*extractionResult, error)
 }
 
 // MemoryExtractor 负责在后台异步提取并沉淀对话中的关键记忆
@@ -157,19 +173,25 @@ func (e *MemoryExtractor) extractWith(ctx context.Context, history []types.Model
 		return fmt.Errorf("failed to list manifest for extraction: %w", err)
 	}
 
-	// 调用提取模型
-	entries, err := client.Extract(ctx, recentText, manifest)
-	if err != nil {
-		return fmt.Errorf("extraction model call failed: %w", err)
+	// 调用提取模型。优先走带动作的路径：它能判断「并入旧条目」，
+	// 从源头抑制膨胀；不理解动作的客户端退回纯追加。
+	var result *extractionResult
+	if actor, ok := client.(ActionExtractor); ok {
+		res, err := actor.ExtractActions(ctx, recentText, manifest)
+		if err != nil {
+			return fmt.Errorf("extraction model call failed: %w", err)
+		}
+		result = res
+	} else {
+		entries, err := client.Extract(ctx, recentText, manifest)
+		if err != nil {
+			return fmt.Errorf("extraction model call failed: %w", err)
+		}
+		result = &extractionResult{Add: entries}
 	}
 
-	for _, entry := range entries {
-		if entry.Name == "" || entry.Content == "" {
-			continue
-		}
-		if err := e.store.SaveMemory(entry); err != nil {
-			return fmt.Errorf("failed to save extracted memory %s: %w", entry.Name, err)
-		}
+	if _, err := newApplier(e.store).Apply(ctx, result); err != nil {
+		return fmt.Errorf("failed to apply extracted memories: %w", err)
 	}
 
 	e.lastMsgCount = len(history)
@@ -194,7 +216,15 @@ func (e *MemoryExtractor) consolidateIfIndexOverLimit(ctx context.Context) {
 	// 整理会做一次模型调用，给独立的预算，避免拖住调用方。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
-	_, _ = c.ConsolidateIfNeeded(ctx)
+	ran, err := c.ConsolidateIfNeeded(ctx)
+	if err != nil {
+		// 不能静默吞掉：实测有过一次整理失败，用户只看到「记忆涨到 190 条」
+		// 而拿不到任何线索。ConsolidateIfNeeded 内部已记了详细日志，
+		// 这里再补一条带入口信息的，便于确认是从提炼链路触发的。
+		log.Warn("memory.extract.consolidate_failed", "提炼后的记忆整理失败", logging.Fields{
+			Context: map[string]any{"ran": ran, "dir": e.store.BaseDir()},
+		})
+	}
 }
 
 // hasEligibleUserProse 报告区间里是否有值得提炼的用户输入。
