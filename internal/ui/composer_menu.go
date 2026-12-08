@@ -831,7 +831,8 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 			app.ClearCurrentSession()
 			return true, ""
 		case "compact":
-			app.CompactCurrentSession()
+			// /compact 后面的文字是本次摘要的自定义要求；没有参数时不传。
+			app.CompactCurrentSession(args)
 			return true, ""
 		case "init":
 			return true, initWorkspacePrompt()

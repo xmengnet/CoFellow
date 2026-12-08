@@ -68,12 +68,6 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 		return "", fmt.Errorf("%q is a directory, not a regular file", input.FilePath)
 	}
 
-	file, err := os.Open(input.FilePath)
-	if err != nil {
-		return "", fmt.Errorf("failed to open file %q: %w", input.FilePath, err)
-	}
-	defer file.Close()
-
 	offset := input.Offset
 	if offset <= 0 {
 		offset = 1
@@ -82,6 +76,27 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 	if limit <= 0 {
 		limit = 2000
 	}
+
+	// 同视图 + 文件未变时不再吐一遍全文（对齐原版 read.ts 的 ReadFileState）。
+	//
+	// 为什么这条对「死循环」是决定性的：上下文压缩把早期 tool_result 清掉之后，
+	// 模型会重读同一批文件；若每次重读都返回几千 token 的正文，历史立刻又被顶回
+	// 阈值以上，再次被压缩——读、压、再读无限循环。短路必须发生在读盘之前，
+	// 省的不只是 token，还有重复解析的 CPU。
+	//
+	// 作用域由 ctx 决定（会话 + 子智能体）；没有作用域时状态为 nil，走旧行为。
+	readState := tools.ReadFileStateFromContext(ctx)
+	scope := tools.ReadFileStateScope(ctx)
+	size, modUnixNano := info.Size(), info.ModTime().UnixNano()
+	if readState.Match(scope, input.FilePath, offset, limit, size, modUnixNano) {
+		return tools.ReadFileUnchangedStub, nil
+	}
+
+	file, err := os.Open(input.FilePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to open file %q: %w", input.FilePath, err)
+	}
+	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 	// 允许单行大文本 (最长 1MB)
@@ -115,6 +130,9 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 		return "", fmt.Errorf("error reading %q: %w", input.FilePath, err)
 	}
 
+	// 只有真实落盘读取后才记录视图：短路分支不能刷新指纹，否则文件在下一次
+	// 读取前被外部改动时，mtime/size 变化才是唯一的判据。
+	readState.Record(scope, input.FilePath, offset, limit, size, modUnixNano)
 	return sb.String(), nil
 }
 
@@ -190,6 +208,10 @@ func (t *WriteTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	if err := os.Rename(tmpName, input.FilePath); err != nil {
 		return "", fmt.Errorf("failed to atomicaly rename %q to %q: %w", tmpName, input.FilePath, err)
 	}
+
+	// 本进程改写了这个文件：丢掉它的读取记录，下一次 read 必须重新落全文。
+	// Edit 走的是同一个 WriteTool，因此不需要重复调用。
+	tools.ForgetReadFileState(ctx, input.FilePath)
 
 	return fmt.Sprintf("File successfully written to %s (%d bytes)", input.FilePath, len(input.Content)), nil
 }

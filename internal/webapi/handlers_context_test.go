@@ -185,3 +185,45 @@ func waitCompactStatus(t *testing.T, url string, client *http.Client) string {
 	t.Fatal("compact did not finish in 5s")
 	return ""
 }
+
+// /compact 的 POST body 带 instructions 时不能报错：空 body、空 JSON、
+// 带指令三种形态都必须被接受（手机与 Web 各自的写法不同）。
+func TestWebServer_CompactSessionAcceptsInstructionsBody(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	ts := httptest.NewServer(server.mux)
+	defer ts.Close()
+	client := &http.Client{}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "empty object", body: "{}"},
+		{name: "with instructions", body: `{"instructions":"focus on test output"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := createTestSession(t, ts, client)
+			var reader io.Reader = strings.NewReader(tc.body)
+			if tc.body == "" {
+				reader = nil
+			}
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/"+id+"/compact", reader)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("compact start: %v", err)
+			}
+			defer resp.Body.Close()
+			// 202 表示任务已登记；空会话的失败由轮询结果带回，
+			// 这里只关心 body 解析没有把请求打回 400。
+			if resp.StatusCode != http.StatusAccepted {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("compact start status = %d, want 202: %s", resp.StatusCode, body)
+			}
+		})
+	}
+}

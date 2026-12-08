@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	corecontext "liyp.cc/cofellow/internal/core/context"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/types"
@@ -38,6 +39,13 @@ type Manager struct {
 	// toolLoading 跟随父级的工具加载策略；零值（空串）等于全量下发，
 	// 与父级 TurnLoopOptions.ToolLoading 的零值语义保持一致。
 	toolLoading loop.ToolLoadingMode
+	// budgetOpts 是父级按模型窗口推导出的上下文预算，子代理必须继承。
+	// 不继承时 TurnLoop 会回落到 32k，长探索任务反复撞线并被压缩到失忆
+	// （见 SetBudgetOptions 的注释）。
+	budgetOpts corecontext.BudgetOptions
+	// summarizerFactory 按「子代理实际使用的客户端」造摘要器。
+	// 为 nil 时子代理压缩只能走本地裁剪（会整段丢历史）。
+	summarizerFactory func(loop.ModelClient) corecontext.Summarizer
 	// grants 由父级方案的 allowed_prompts 与用户规则构成，子代理共享同一份会话授权。
 	broker permission.Broker
 	// skillRegistry 供规格的 `skills` 字段预加载技能正文。
@@ -196,6 +204,39 @@ func (m *Manager) SetToolLoading(mode loop.ToolLoadingMode) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.toolLoading = mode
+}
+
+// SetBudgetOptions 同步父级的上下文预算（窗口推导后的输入预算 + 保留窗口）。
+//
+// 为什么必须继承：childOptions 若不传 BudgetOpts，normalizeTurnOptions 会给它
+// 回落到 DefaultBudgetOptions（32k 输入预算）。父会话在 200k 窗口模型上按
+// 「窗口 - 输出预留 - 10%」算出的预算是 ~170k，子代理却只有 32k——
+// 探索型任务读十几个文件就撞线，进入「压缩 → 清掉工具输出 → 重读同一批文件」
+// 的死循环（2026-12-08 实测一条 280 步的子代理）。
+func (m *Manager) SetBudgetOptions(opts corecontext.BudgetOptions) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.budgetOpts = opts
+}
+
+// SetSummarizerFactory 注入「按客户端造摘要器」的工厂。
+//
+// 与预算一起构成压缩的两条路径：预算决定何时压，摘要器决定压得好不好。
+// 缺摘要器时压缩只能走本地裁剪，会把中段历史整段丢掉（含工具结果），
+// 模型因此失忆并重读文件——这正是死循环的另一半。
+//
+// 用工厂而不是直接传实例：子代理可能用规格自己的模型覆盖（ModelSelection），
+// 摘要器必须绑定「这个子代理实际用的客户端」，而不是父会话那一个。
+func (m *Manager) SetSummarizerFactory(factory func(loop.ModelClient) corecontext.Summarizer) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.summarizerFactory = factory
 }
 
 // composeSystemPrompt 把用户级默认指令追加到子智能体基础提示词。
@@ -566,7 +607,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 			}
 		}
 	}
-	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts))
+	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts, childClient))
 
 	// 子会话落盘：把这次执行变成一条可回看的会话记录。
 	//
@@ -637,11 +678,16 @@ func (m *Manager) snapshotWorkspacePath() string {
 // 子代理不继承 Memory 召回/提炼，也不注入父级全量技能清单——保持隔离上下文；
 // 只有规格显式声明的 skills 会在派生时预加载（见 composeSpecSystemPrompt）。
 // 工具事件镜像到 observer：父界面据此显示步数与最近工具，而不是只看到一张静止的卡。
-func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions) loop.TurnLoopOptions {
+//
+// client 是**这个子代理实际使用的**模型客户端（可能来自规格的 ModelSelection
+// 覆盖）：预算与摘要器都按它构造，否则摘要会走父会话的模型与上下文窗口。
+func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions, client loop.ModelClient) loop.TurnLoopOptions {
 	m.mu.RLock()
 	checker, broker := m.permission, m.broker
 	workspace := m.workspacePath
 	toolLoading := m.toolLoading
+	budgetOpts := m.budgetOpts
+	summarizerFactory := m.summarizerFactory
 	m.mu.RUnlock()
 
 	// 规格级 permissionMode 只能在父级档位上收紧（见 modeScopedChecker）。
@@ -694,8 +740,18 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 		})
 	}
 
+	// 预算与摘要器：缺了任一条，长探索任务都会进入「压缩 → 失忆 → 重读」循环。
+	// 摘要器绑定本子代理实际使用的客户端，模型覆盖（ModelSelection）时才不会
+	// 用父会话的模型去总结子代理的历史。
+	var summarizer corecontext.Summarizer
+	if summarizerFactory != nil {
+		summarizer = summarizerFactory(client)
+	}
+
 	return loop.TurnLoopOptions{
 		MaxSteps:         maxSteps,
+		BudgetOpts:       budgetOpts,
+		Summarizer:       summarizer,
 		Permission:       checker,
 		PermissionBroker: broker,
 		WorkspacePath:    workspace,
@@ -1054,11 +1110,14 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 
 	spec, _ := m.resolveSpec(inst.Type)
 	childReg := m.buildScopedRegistry(spec)
-	childLoop := loop.NewTurnLoop(childReg, m.clientSnapshot(), m.childOptions(spec, spec.MaxSteps, inst, SpawnOptions{
+	// 冷恢复同样要继承预算与摘要器：会话被恢复后往往还要继续跑很多步，
+	// 回到 32k 预算会立刻重演「压缩 → 失忆 → 重读」。
+	resumeClient := m.clientSnapshot()
+	childLoop := loop.NewTurnLoop(childReg, resumeClient, m.childOptions(spec, spec.MaxSteps, inst, SpawnOptions{
 		Description:  inst.Description,
 		SubagentType: inst.Type,
 		ParentCallID: inst.ParentCallID,
-	}))
+	}, resumeClient))
 
 	m.observe(SubagentEvent{
 		Kind:         EventStarted,

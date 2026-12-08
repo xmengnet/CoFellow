@@ -17,7 +17,7 @@ const (
 // BudgetOptions 上下文预算与压缩策略配置
 type BudgetOptions struct {
 	MaxTokens           int // 最大上下文预算 (达到后触发压缩)
-	KeepRecentToolTurns int // 保持最近几轮工具输出不被清除 (默认 2)
+	KeepRecentToolTurns int // 微压缩保留的最近工具批次组数（默认 5；旧字段名保留兼容）
 	// KeepRecentGroups 是摘要压缩时保留的最近 assistant 轮次数（默认 1）。
 	// 原版 Auto/Reactive 默认保留最后 1 组；Go 沿用同一语义。
 	KeepRecentGroups int
@@ -27,13 +27,40 @@ type BudgetOptions struct {
 	// ForceTrim 让本地裁剪在「已低于预算」时也执行一次。
 	// 模型明确报超窗说明估算低估，reactive 必须能真正缩短历史。
 	ForceTrim bool
+	// AutoCompactEnabled 控制模型总结式自动压缩。nil 视为启用。
+	AutoCompactEnabled *bool
+	// MicrocompactEnabled 控制微压缩（清旧工具输出）。nil 视为关闭（原版同语义）。
+	MicrocompactEnabled *bool
 }
 
 // DefaultBudgetOptions 默认预算配置
 func DefaultBudgetOptions() BudgetOptions {
+	keep := DefaultMicrocompactKeepRecentGroups
 	return BudgetOptions{
 		MaxTokens:           32000,
-		KeepRecentToolTurns: 2,
+		KeepRecentToolTurns: keep,
+	}
+}
+
+// AutoCompactOn 报告自动压缩是否启用（未显式配置时启用）。
+func (o BudgetOptions) AutoCompactOn() bool {
+	return o.AutoCompactEnabled == nil || *o.AutoCompactEnabled
+}
+
+// MicrocompactOn 报告微压缩是否启用（未显式配置时关闭）。
+func (o BudgetOptions) MicrocompactOn() bool {
+	return o.MicrocompactEnabled != nil && *o.MicrocompactEnabled
+}
+
+// MicrocompactOptions 由预算配置推导微压缩策略。
+//
+// 阈值不是 MaxTokens：原版从自动压缩阈值乘 0.9 再减 2000 推导，
+// 让微压缩先于全量压缩动手（更便宜、损失更小）。
+func (o BudgetOptions) MicrocompactOptions() MicrocompactOptions {
+	return MicrocompactOptions{
+		Enabled:          o.MicrocompactOn(),
+		ThresholdTokens:  DefaultMicrocompactThreshold(o.MaxTokens),
+		KeepRecentGroups: o.KeepRecentToolTurns,
 	}
 }
 
@@ -73,62 +100,11 @@ func estimateStringTokens(s string) int {
 // EstimateStringTokens 暴露单段文本的估算口径，供上下文占用分类统计使用。
 func EstimateStringTokens(s string) int { return estimateStringTokens(s) }
 
-// Microcompact 对历史消息进行微压缩：
-// 仅清除超出保留窗口且已被消费完毕的早期工具输出，将正文替换为 ClearedToolResultMarker；
-// 严格保留 ToolCallID、ToolName、参数与结构拓扑不变！
-func Microcompact(messages []types.ModelMessage, opts BudgetOptions) ([]types.ModelMessage, bool) {
-	if opts.MaxTokens <= 0 {
-		opts.MaxTokens = 32000
-	}
-	if opts.KeepRecentToolTurns <= 0 {
-		opts.KeepRecentToolTurns = 2
-	}
-
-	currentTokens := EstimateTokens(messages)
-	if currentTokens <= opts.MaxTokens {
-		return messages, false
-	}
-
-	// 找出所有 RoleTool 的位置
-	var toolIndices []int
-	for i, m := range messages {
-		if m.Role == types.RoleTool {
-			toolIndices = append(toolIndices, i)
-		}
-	}
-
-	if len(toolIndices) <= opts.KeepRecentToolTurns {
-		// 工具结果总数在保护窗口内，无需压缩
-		return messages, false
-	}
-
-	// 浅拷贝切片
-	compacted := make([]types.ModelMessage, len(messages))
-	copy(compacted, messages)
-
-	cutoffIndex := len(toolIndices) - opts.KeepRecentToolTurns
-	modified := false
-
-	for k := 0; k < cutoffIndex; k++ {
-		idx := toolIndices[k]
-		targetMsg := &compacted[idx]
-
-		// 若当前工具输出未被清除且长度显著
-		if targetMsg.Content.Text != ClearedToolResultMarker && len(targetMsg.Content.Text) > len(ClearedToolResultMarker) {
-			targetMsg.Content = types.ModelMessageContent{
-				IsText: true,
-				Text:   ClearedToolResultMarker,
-			}
-			modified = true
-		}
-	}
-
-	return compacted, modified
-}
-
-// EnforceBudget 执行全套上下文预算管理：
-// 1. 先做 Microcompact 清除过期工具输出；
-// 2. 若 token 仍超过 MaxTokens，安全执行滑动窗口修剪（保留 System 提示词与最近活跃交互，绝不破坏 ToolCall-ToolResult 闭合拓扑）；
+// EnforceBudget 执行上下文预算管理：超过预算时用滑动窗口修剪历史。
+//
+// 它不再隐式调用 Microcompact：微压缩是有损操作、有独立阈值与开关，
+// 由调用方（TurnLoop）按配置显式决定是否先跑一次。
+// 这样「清旧工具输出」与「丢历史」两件事的责任分开了。
 func EnforceBudget(messages []types.ModelMessage, opts BudgetOptions) ([]types.ModelMessage, bool) {
 	trimmed, _, modified := EnforceBudgetWithTrim(messages, opts)
 	return trimmed, modified
@@ -154,7 +130,8 @@ type BudgetTrim struct {
 // modified 为 true 且 trim 有效时，调用方应据此生成压缩边界。
 func EnforceBudgetWithTrim(messages []types.ModelMessage, opts BudgetOptions) ([]types.ModelMessage, *BudgetTrim, bool) {
 	preTokens := EstimateTokens(messages)
-	compacted, modified := Microcompact(messages, opts)
+	compacted := messages
+	modified := false
 	currentTokens := EstimateTokens(compacted)
 	if !opts.ForceTrim && (currentTokens <= opts.MaxTokens || len(compacted) <= 4) {
 		return compacted, nil, modified
@@ -179,9 +156,22 @@ func EnforceBudgetWithTrim(messages []types.ModelMessage, opts BudgetOptions) ([
 	}
 
 	dropEndIdx := len(compacted) - keepTailCount
-	// 避免切断在孤立的 RoleTool 前面
+	// 保留段必须从「非 tool」消息开始。
+	//
+	// 为什么：保留段若以 RoleTool 开头，产生它的 assistant（带 toolCalls）
+	// 已被裁掉，于是投影里出现一条没有任何调用来源的 tool 结果——
+	// 既违反铁律 2（工具历史严格闭合），provider 也会直接拒绝
+	// （Anthropic 要求 tool_result 必须紧跟对应的 tool_use）。
+	//
+	// 两个方向都试：先往后推（把它留在保留段里），推到尾部仍不行
+	// 就往前收（把它一起裁掉）。只往后推会在「尾部全是 tool」时失效。
 	for dropEndIdx < len(compacted) && compacted[dropEndIdx].Role == types.RoleTool {
 		dropEndIdx++
+	}
+	if dropEndIdx >= len(compacted) {
+		// 尾部全是工具结果：改成整段丢弃，保留段退化为「只有提示」。
+		// 这比留下孤儿 tool_result 安全（模型会看到一条明确的中断提示）。
+		dropEndIdx = len(compacted)
 	}
 
 	var result []types.ModelMessage
@@ -226,6 +216,7 @@ func CompactWithSummary(
 	opts BudgetOptions,
 	summarizer Summarizer,
 	trigger string,
+	instructions string,
 ) ([]types.ModelMessage, *types.CompactBoundary, error) {
 	if summarizer == nil {
 		return history, nil, fmt.Errorf("no summarizer configured")
@@ -236,6 +227,13 @@ func CompactWithSummary(
 	}
 
 	prefix, body := splitContextPrefix(history)
+	// 旧摘要不是系统提示词：它是「更早对话的压缩结果」，必须参与本次总结，
+	// 否则二次压缩会产出两条并列的摘要（旧摘要当前缀留下 + 新摘要），
+	// 模型会读到两份互相独立的历史叙述。
+	//
+	// 也不能直接丢掉：那样最早那段历史就永久消失了。
+	var priorSummaries []types.ModelMessage
+	priorSummaries, prefix = extractCompactSummaries(prefix)
 	groups := groupByRound(body)
 	// 正常路径要求 ≥2 轮且有 assistant（否则没有可总结的内容）。
 	// reactive 显式放宽：它面对的是「上一段摘要 + 当前提问」，
@@ -260,12 +258,15 @@ func CompactWithSummary(
 	for _, g := range summarized {
 		toSummarize = append(toSummarize, g...)
 	}
+	// 旧摘要放在待总结内容的最后：它描述的是「这段历史之前发生了什么」，
+	// 位置靠后能让摘要模型把它当作背景而不是最新进展。
+	toSummarize = append(toSummarize, priorSummaries...)
 	preservedMsgs := make([]types.ModelMessage, 0, len(preserved))
 	for _, g := range preserved {
 		preservedMsgs = append(preservedMsgs, g...)
 	}
 
-	rawSummary, err := summarizer.Summarize(ctx, toSummarize)
+	rawSummary, err := summarizer.Summarize(ctx, toSummarize, instructions)
 	if err != nil {
 		return history, nil, err
 	}
@@ -294,16 +295,38 @@ func CompactWithSummary(
 	if len(preservedMsgs) > 0 {
 		boundary.PreservedFromID = preservedMsgs[0].ID
 	}
+	// 边界靠 ID 定位（投影重建、加载自愈、编辑/分支失效都读它）。
+	// 调用方传进来的历史若缺 ID，这里必须直接失败而不是写出一条
+	// 无法定位的边界：那种边界会让投影丢掉整段保留段，或被下次加载
+	// 判为失效而静默作废压缩——两种结果都只能靠猜。
+	if err := validateBoundaryAnchors(boundary); err != nil {
+		return history, nil, err
+	}
 
 	projected := make([]types.ModelMessage, 0, len(preservedMsgs)+len(prefix)+1)
 	projected = append(projected, prefix...)
-	projected = append(projected, types.ModelMessage{
-		Role:    types.RoleSystem,
-		Content: types.NewTextContent(summary),
-	})
+	projected = append(projected, types.NewCompactSummaryMessage(summary))
 	projected = append(projected, preservedMsgs...)
 	boundary.PostTokens = EstimateTokens(projected)
 	return projected, boundary, nil
+}
+
+// validateBoundaryAnchors 校验压缩边界的 ID 锚点是否可用于投影重建。
+//
+// 覆盖区间两端必须是真实消息 ID；缺任何一个都说明调用方传进来的历史
+// 没有补齐 ID（见 agent/service 的提交路径与 types.EnsureMessageIDs 的注释），
+// 此时宁可让压缩失败并回退到本地裁剪，也不能写出一条无法定位的边界。
+//
+// 保留段起点为空是合法的：keep=0（reactive 二次压缩、手动 /compact）
+// 会把全部正文总结掉，投影只剩摘要。但「有保留段却没 ID」不合法。
+func validateBoundaryAnchors(b *types.CompactBoundary) error {
+	if b == nil {
+		return nil
+	}
+	if b.CoverFromID == "" || b.CoverToID == "" {
+		return fmt.Errorf("compaction boundary missing cover anchors; history has no message IDs")
+	}
+	return nil
 }
 
 // splitContextPrefix 拆出 system 提示词前缀。
@@ -318,17 +341,48 @@ func splitContextPrefix(history []types.ModelMessage) ([]types.ModelMessage, []t
 	return history[:i], history[i:]
 }
 
-// groupByRound 按「用户消息开始一个新轮次」分组。
+// extractCompactSummaries 把 system 前缀里的压缩摘要摘出来。
 //
-// 为什么不是按 assistant 起始：assistant 起始会把「下一轮的用户提问」
-// 留在上一组里，导致保留最后 1 组时把当前请求一起总结掉，模型就丢了
-// 最新意图。按用户起始分组后，一轮 = 用户提问 + assistant 回复 + 其工具结果，
-// 既保住当前请求，也不会切断 ToolCall/ToolResult 闭合。
+// 返回（被摘出的摘要, 剩余的真正系统提示词）。摘要按原顺序返回，
+// 调用方把它接在待总结内容之后，让新摘要吸收旧摘要。
+//
+// 为什么必须区分：摘要与系统提示词同为 system 角色（Anthropic 只接受
+// 顶层 system），但语义完全相反——提示词是恒定的指令，摘要是可被
+// 再次总结的历史。混在一起会导致二次压缩产出两条并列摘要。
+func extractCompactSummaries(prefix []types.ModelMessage) ([]types.ModelMessage, []types.ModelMessage) {
+	if len(prefix) == 0 {
+		return nil, prefix
+	}
+	var summaries, rest []types.ModelMessage
+	for _, m := range prefix {
+		if m.CompactSummary {
+			summaries = append(summaries, m)
+			continue
+		}
+		rest = append(rest, m)
+	}
+	return summaries, rest
+}
+
+// groupByRound 按「assistant 消息开始一个新轮次」分组。
+//
+// 对齐原版 ZCode 的 groupByAssistantStartedRounds（compact/rounds.ts）：
+// 一组 = 一条 assistant 回复 + 它产生的全部工具结果 + 之后用户说的话，
+// 直到下一条 assistant。
+//
+// 为什么不能按 user 起始：TurnLoop 每轮都会往历史末尾追加 synthetic 公告
+//（日期/项目指令/技能/召回/后台通知，见 loop.sessionContextState.announcements），
+// 那些公告的 Role 也是 user。按 user 分组时公告会独占最后一组，
+// 「保留最近 1 组」保住的就是公告，当前用户提问反而被摘要吃掉——
+// 模型于是看不到用户刚刚说的话。
+//
+// 按 assistant 起始还有一个好处：组的边界天然落在 assistant 上，
+// 不会把「assistant 的 tool_calls」与「它的 tool 结果」切开（铁律 2）。
 func groupByRound(messages []types.ModelMessage) [][]types.ModelMessage {
 	var groups [][]types.ModelMessage
 	var current []types.ModelMessage
 	for _, m := range messages {
-		if m.Role == types.RoleUser && len(current) > 0 {
+		if m.Role == types.RoleAssistant && len(current) > 0 {
 			groups = append(groups, current)
 			current = nil
 		}

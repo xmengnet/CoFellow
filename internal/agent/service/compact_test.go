@@ -72,7 +72,7 @@ func TestClearSessionKeepsSessionButDropsContext(t *testing.T) {
 
 func TestCompactSessionWritesProjectionButKeepsTranscript(t *testing.T) {
 	svc, store, sess := newCompactTestService(t)
-	res, err := svc.CompactSession(context.Background(), sess.ID)
+	res, err := svc.CompactSession(context.Background(), sess.ID, "")
 	if err != nil {
 		t.Fatalf("CompactSession: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestManualContextCommandsAllowIdleSeatAfterTurn(t *testing.T) {
 		t.Fatal("precondition: Seat.TurnID should keep the last turn id")
 	}
 
-	if _, err := svc.CompactSession(context.Background(), sess.ID); err != nil {
+	if _, err := svc.CompactSession(context.Background(), sess.ID, ""); err != nil {
 		t.Fatalf("CompactSession after idle turn: %v", err)
 	}
 	if err := svc.ClearSession(context.Background(), sess.ID); err != nil {
@@ -150,7 +150,7 @@ func TestManualContextCommandsRejectRunningSession(t *testing.T) {
 		t.Fatalf("ClearSession err text = %v", err)
 	}
 
-	if _, err := svc.CompactSession(context.Background(), sess.ID); !errors.Is(err, ErrSessionBusy) {
+	if _, err := svc.CompactSession(context.Background(), sess.ID, ""); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("CompactSession err = %v, want ErrSessionBusy", err)
 	}
 }

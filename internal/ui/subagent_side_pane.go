@@ -225,6 +225,34 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 	})
 }
 
+// 子智能体详情的消息列宽度契约。
+//
+// 侧栏是按面板宽度排版的容器，不是窗口：内容必须跟着面板收缩，否则面板
+// 比上限窄时右侧会被外层的 Clip() 切掉一块（现场：工具卡右缘的展开箭头
+// 只剩半个、状态徽标贴着切边）。原版这里是容器查询（容器宽 + w-full），
+// mygo 没有容器查询，只能显式把面板宽度传进去。
+//
+// 上限 720 保持不变：面板可以拖得很宽（最宽 = 窗口 − 侧栏 − 会话列最小宽），
+// 但阅读型正文超过 ~720 就会拉成长行，反而不如居中窄列好读。
+const (
+	// subagentConversationMaxWidth 是正文列宽度上限。
+	subagentConversationMaxWidth float32 = 720
+	// subagentConversationMinWidth 是正文列下限：再窄正文就只剩几个字一行，
+	// 宁可让水平内边距先被吃掉，也不让 Markdown 挤成竖排。
+	subagentConversationMinWidth float32 = 220
+	// subagentConversationPaddingX 是正文列左右内边距之和（Padding(14, 16)）。
+	subagentConversationPaddingX float32 = 16 * 2
+)
+
+// subagentPaneContentWidth 由右侧面板宽度换算出正文列宽度。
+//
+// 纯函数：宽度换算不依赖渲染上下文，便于用表格测试锁住契约
+// （面板 240/420/800/1440 各自应该得到什么宽度）。
+func subagentPaneContentWidth(paneWidth float32) float32 {
+	width := paneWidth - subagentConversationPaddingX
+	return min(max(width, subagentConversationMinWidth), subagentConversationMaxWidth)
+}
+
 // maxChildLookupAttempts 是自愈重试的次数上限。
 //
 // 取 6 次（0.5s/1s/2s/4s/8s/16s，合计约半分钟）：
@@ -336,12 +364,7 @@ func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *
 // 不是可以再编辑的对话；隐藏它们同时避免了「点了没反应」的困惑。
 func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, data *SubagentTabData) {
 	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-		// 宽度取侧栏可用宽度的固定上限：主对话按窗口宽度排，这里按面板宽度排，
-		// 否则长行会被压得过窄或溢出（ScrollArea 不裁剪子元素宽度）。
-		contentWidth := conversationColumnWidth(c, 0, 0)
-		if contentWidth <= 0 || contentWidth > 720 {
-			contentWidth = 720
-		}
+		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
 		ui.Column(c).FillWidth().Padding(14, 16).Gap(14).Children(func() {
 			if data.ChildSessionID != "" {
 				c.Key("subagent-conv:" + tab.ID)

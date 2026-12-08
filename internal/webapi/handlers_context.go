@@ -13,6 +13,7 @@ package webapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -94,9 +95,20 @@ func (s *Server) startCompactSession(w http.ResponseWriter, r *http.Request) {
 	s.compacts[id] = &compactJob{running: true}
 	s.compactMu.Unlock()
 
+	// instructions 是 /compact 后面的自定义摘要要求（可选）。
+	// 手机端走 body：{"instructions": "..."}；GET 轮询不带。
+	var body struct {
+		Instructions string `json:"instructions"`
+	}
+	if r.Body != nil {
+		// 空 body 是合法请求（无自定义指令），解析失败不当成错误。
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	instructions := strings.TrimSpace(body.Instructions)
+
 	// 不能用请求 ctx：POST 立即返回后它会取消，压缩必须继续跑完。
 	go func() {
-		res, err := s.service.CompactSession(context.Background(), id)
+		res, err := s.service.CompactSession(context.Background(), id, instructions)
 		s.compactMu.Lock()
 		defer s.compactMu.Unlock()
 		job := s.compacts[id]

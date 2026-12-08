@@ -33,7 +33,7 @@ var ErrSessionBusy = errors.New("请先停止当前响应")
 
 // manualCompactor 是 TurnLoop 的可选能力：用当前摘要器手动压一次。
 type manualCompactor interface {
-	CompactNow(ctx context.Context, history []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error)
+	CompactNow(ctx context.Context, history []types.ModelMessage, instructions string) ([]types.ModelMessage, *types.CompactBoundary, error)
 }
 
 // ClearSession 原地清空会话上下文（/clear）。
@@ -71,7 +71,10 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) error {
 //
 // 只在会话空闲时执行；摘要调用可能几十秒，调用方应放在后台协程。
 // 压缩只改 ActiveContext/CompactBoundary，transcript（Messages）保持完整。
-func (s *Service) CompactSession(ctx context.Context, sessionID string) (CompactResult, error) {
+//
+// instructions 是 /compact 后面用户写的自定义摘要要求（原版
+// customInstructions），为空表示按默认结构总结。
+func (s *Service) CompactSession(ctx context.Context, sessionID string, instructions string) (CompactResult, error) {
 	if sessionID == "" {
 		return CompactResult{}, fmt.Errorf("session id is required")
 	}
@@ -96,12 +99,19 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string) (Compact
 	if !ok {
 		return CompactResult{}, errors.New("当前会话不支持手动压缩")
 	}
-	projected, boundary, err := compactor.CompactNow(ctx, history)
+	projected, boundary, err := compactor.CompactNow(ctx, history, instructions)
 	if err != nil {
 		return CompactResult{}, fmt.Errorf("压缩失败：%w", err)
 	}
 	if boundary == nil {
 		return CompactResult{}, errors.New("历史太短，无需压缩")
+	}
+	// 投影里的历史摘要必须带 CompactSummary 标记（由 TurnLoop 的
+	// corecontext.CompactWithSummary 保证）：标记缺失会让 TurnLoop 把摘要
+	// 当成系统提示词，压缩之后基础提示词与记忆索引永久停止注入。
+	// 这里只做契约校验，不猜测改写——投影形态是内核的职责。
+	if !hasMarkedCompactSummary(projected) {
+		return CompactResult{}, errors.New("压缩结果缺少摘要标记，已放弃本次压缩")
 	}
 	sess.ActiveContext = projected
 	sess.CompactBoundary = boundary
@@ -123,4 +133,19 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string) (Compact
 		ActiveContext: projected,
 		Boundary:      boundary,
 	}, nil
+}
+
+// hasMarkedCompactSummary 判断投影里是否存在带标记的压缩摘要消息。
+//
+// 契约由内核保证（corecontext.CompactWithSummary 用
+// types.NewCompactSummaryMessage 构造）。这里只校验，不改写：
+// 投影形态一旦由两个包各自猜测，就会出现「摘要 + 摘要前缀」双份
+// 或前缀顺序错乱这类只有线上才看得见的问题。
+func hasMarkedCompactSummary(projected []types.ModelMessage) bool {
+	for _, m := range projected {
+		if m.Role == types.RoleSystem && m.CompactSummary {
+			return true
+		}
+	}
+	return false
 }

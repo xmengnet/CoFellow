@@ -86,6 +86,8 @@ export const ChatInput: React.FC = () => {
   const isGenerating = useAppStore((s) => s.isGenerating);
   const sendMessage = useAppStore((s) => s.sendMessage);
   const interrupt = useAppStore((s) => s.interrupt);
+  // /clear 与 /compact 之后要重拉快照：投影变了，圆环与历史都得跟着换。
+  const selectSession = useAppStore((s) => s.selectSession);
   const config = useAppStore((s) => s.config);
   const modelsData = useAppStore((s) => s.modelsData);
   const skills = useAppStore((s) => s.skills);
@@ -236,6 +238,61 @@ export const ChatInput: React.FC = () => {
     }
   };
 
+  // 本地会话命令：不发给模型，直接调服务端维护接口。
+  //
+  // 服务端把 /clear、/compact 视为「客户端 app 命令」（composer_submit.go 的
+  // composerAppCommands），原样提交会被 400 拒绝；因此 Web 端必须自己处理，
+  // 与桌面 resolveSlashPrompt、手机 executeAppCommand 保持同一语义。
+  const runLocalCommand = (trimmed: string): boolean => {
+    const match = trimmed.match(/^\/(clear|compact)\b([\s\S]*)$/i);
+    if (!match) return false;
+    if (!activeSessionId) {
+      toast(isDraft ? '先发送一条消息创建任务，再操作上下文' : '当前没有会话', 'error');
+      return true;
+    }
+    const name = match[1].toLowerCase();
+    const args = match[2].trim();
+    if (isGenerating) {
+      toast('请先停止当前响应', 'error');
+      return true;
+    }
+    if (name === 'clear') {
+      void (async () => {
+        try {
+          await api.clearSessionContext(activeSessionId);
+          await selectSession(activeSessionId);
+          toast('已清空当前会话上下文');
+        } catch (err: any) {
+          toast(err?.message || '清空失败', 'error');
+        }
+      })();
+      return true;
+    }
+    // /compact：POST 启动 + GET 轮询（摘要可能跑几十秒）。
+    void (async () => {
+      try {
+        await api.compactSession(activeSessionId, args);
+        toast('正在压缩上下文…');
+        for (let i = 0; i < 120; i += 1) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const st = await api.getCompactStatus(activeSessionId);
+          if (st.running) continue;
+          if (st.error) {
+            toast(st.error, 'error');
+            return;
+          }
+          await selectSession(activeSessionId);
+          toast(`上下文已压缩（${st.preTokens ?? 0} → ${st.postTokens ?? 0} tokens）`);
+          return;
+        }
+        toast('压缩仍在进行，稍后刷新查看', 'error');
+      } catch (err: any) {
+        toast(err?.message || '压缩失败', 'error');
+      }
+    })();
+    return true;
+  };
+
   const handleSend = () => {
     if (isGenerating) {
       void interrupt();
@@ -244,6 +301,18 @@ export const ChatInput: React.FC = () => {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return;
     if (!activeSessionId && !isDraft) return;
+
+    // 命令要先于普通消息处理：纯命令既不创建会话，也不发模型请求。
+    if (trimmed && runLocalCommand(trimmed)) {
+      setText('');
+      if (activeSessionId) {
+        sessionStorage.removeItem(`draft_${activeSessionId}`);
+      }
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+      return;
+    }
 
     void sendMessage(trimmed, attachments);
     setText('');

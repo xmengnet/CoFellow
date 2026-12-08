@@ -35,12 +35,17 @@ type fixedSummarizer struct {
 	calls int
 	out   string
 	err   error
+	// got 记录最近一次摘要输入；lastInstructions 记录透传的自定义指令。
+	got              []types.ModelMessage
+	lastInstructions string
 }
 
-func (s *fixedSummarizer) Summarize(context.Context, []types.ModelMessage) (string, error) {
+func (s *fixedSummarizer) Summarize(_ context.Context, messages []types.ModelMessage, instructions string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
+	s.got = messages
+	s.lastInstructions = instructions
 	return s.out, s.err
 }
 

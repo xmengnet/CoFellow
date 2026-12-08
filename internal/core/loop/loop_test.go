@@ -193,15 +193,26 @@ func TestTurnLoop_WithDAGAndMicrocompactIntegration(t *testing.T) {
 		t.Fatalf("file A was not edited: %s", string(contentA))
 	}
 
-	// 验证所有 ToolCallID 均闭合注入
-	toolCallMap := make(map[string]bool)
+	// 验证工具历史严格闭合（铁律 2）。
+	//
+	// 不再断言「c1/c2/c3 都必须出现在最终历史里」：预算只有 300 token，
+	// 早期读取（c1/c2）会被本地裁剪或压缩丢出窗口，这是预期行为。
+	// 真正的不变式是：留下来的每条 tool 结果都有对应的 assistant toolCall，
+	// 留下为每条 assistant toolCall 都有结果——不允许孤儿。
+	pending := map[string]bool{}
 	for _, m := range history {
+		for _, tc := range m.ToolCalls {
+			pending[tc.ID] = true
+		}
 		if m.Role == types.RoleTool {
-			toolCallMap[m.ToolCallID] = true
+			if !pending[m.ToolCallID] {
+				t.Fatalf("orphan tool result %q: its assistant tool call was trimmed away", m.ToolCallID)
+			}
+			delete(pending, m.ToolCallID)
 		}
 	}
-	if !toolCallMap["c1"] || !toolCallMap["c2"] || !toolCallMap["c3"] {
-		t.Fatalf("some tool calls were not closed in history: %+v", toolCallMap)
+	if len(pending) > 0 {
+		t.Fatalf("dangling tool calls after turn: %+v", pending)
 	}
 }
 

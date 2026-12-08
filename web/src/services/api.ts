@@ -183,6 +183,41 @@ export const api = {
     );
   },
 
+  /**
+   * 手动压缩会话上下文（/compact）。
+   *
+   * 摘要是一次模型调用，可能几十秒：接口是 POST 启动 + GET 轮询
+   *（与手机端同一协议），避免网关/浏览器把长请求当成超时。
+   * instructions 是 /compact 后面的自定义摘要要求，可为空。
+   */
+  async compactSession(
+    id: string,
+    instructions?: string
+  ): Promise<{ running: boolean }> {
+    return request<{ running: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/compact`,
+      { method: 'POST', body: JSON.stringify({ instructions: instructions || '' }) }
+    );
+  },
+
+  async getCompactStatus(id: string): Promise<{
+    running: boolean;
+    error?: string;
+    preTokens?: number;
+    postTokens?: number;
+  }> {
+    return request(`/api/sessions/${encodeURIComponent(id)}/compact`);
+  },
+
+  async clearSessionContext(id: string): Promise<{ ok: boolean }> {
+    // 服务端路由是 /clear（internal/webapi/routes.go），它不是 DELETE 语义，
+    // 而是「原地清空并返回快照」的 POST。
+    return request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/clear`,
+      { method: 'POST', body: '{}' }
+    );
+  },
+
   async retry(id: string): Promise<SubmitResponse> {
     return request<SubmitResponse>(`/api/sessions/${encodeURIComponent(id)}/retry`, {
       method: 'POST',

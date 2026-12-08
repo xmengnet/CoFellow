@@ -60,11 +60,14 @@ func (app *ChatApp) ClearCurrentSession() {
 	app.toast(feedback.ToastSuccess, "已清空当前会话上下文", "")
 }
 
-// CompactCurrentSession 手动压缩当前会话上下文（/compact）。
+// CompactCurrentSession 手动压缩当前会话上下文（/compact [instructions]）。
+//
+// instructions 是用户在命令后面写的要求（例如「重点保留测试输出」），
+// 直接透传给摘要模型（原版 customInstructions 的同一语义）。
 //
 // 摘要是一次模型调用，可能几十秒：放后台协程，完成后经 Dispatcher 回到
 // UI 线程更新状态。transcript 不变，所以不清空 app.Messages。
-func (app *ChatApp) CompactCurrentSession() {
+func (app *ChatApp) CompactCurrentSession(instructions string) {
 	app.mu.Lock()
 	if app.CurrentSession == nil {
 		app.StatusMessage = "当前没有可压缩的会话"
@@ -86,7 +89,7 @@ func (app *ChatApp) CompactCurrentSession() {
 	app.mu.Unlock()
 
 	go func() {
-		res, err := app.Service.CompactSession(context.Background(), sessID)
+		res, err := app.Service.CompactSession(context.Background(), sessID, instructions)
 		app.Dispatcher(func() {
 			app.mu.Lock()
 			defer app.mu.Unlock()

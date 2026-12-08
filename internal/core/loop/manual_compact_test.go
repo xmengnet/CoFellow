@@ -19,7 +19,7 @@ func TestTurnLoop_CompactNow(t *testing.T) {
 	history := historyOfRounds(3)
 	before := len(history)
 
-	projected, boundary, err := l.CompactNow(context.Background(), history)
+	projected, boundary, err := l.CompactNow(context.Background(), history, "")
 	if err != nil {
 		t.Fatalf("CompactNow: %v", err)
 	}

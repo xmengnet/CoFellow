@@ -530,6 +530,13 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 子代理派生的后台 bash 由它自己持有：取消子代理时要按 owner 收掉，
 	// 否则「停止」只停了轮次，进程还在后台跑（原版 subagent_child scope）。
 	subagentMgr.SetBackgroundManager(bgManager)
+	// 上下文预算与摘要器必须与父级同源，否则子代理会回落到 32k 预算且只能
+	// 本地裁剪：长探索任务反复撞线 → 工具输出被清空 → 重读同一批文件，形成死循环。
+	// 摘要器按「子代理实际使用的客户端」构造，规格的模型覆盖才不会走错模型。
+	subagentMgr.SetBudgetOptions(deriveBudgetOptions(cfg))
+	subagentMgr.SetSummarizerFactory(func(client loop.ModelClient) corecontext.Summarizer {
+		return newModelSummarizer(client)
+	})
 	// 规格里的 `skills:` 由 Manager 在派生时预加载技能正文；不注入注册表，
 	// 该字段就是一条被静默忽略的配置。技能热重扫后会在 reloadSkillsNow 里同步。
 	subagentMgr.SetSkillRegistry(skillReg)
@@ -1582,6 +1589,9 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 		})
 		if r.SubagentMgr != nil {
 			r.SubagentMgr.SetModelClient(newClient)
+			// 换模型往往伴随上下文窗口变化：子代理的压缩预算必须一起走，
+			// 否则切到大窗口模型后子代理仍按旧窗口压缩。
+			r.SubagentMgr.SetBudgetOptions(deriveBudgetOptions(next))
 		}
 		// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型（含旧 Key）。
 		r.rebindMemoryClients()
@@ -1771,6 +1781,7 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 	// 子代理持有自己的客户端引用：不同步就会一直用切换前的模型。
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetModelClient(newClient)
+		r.SubagentMgr.SetBudgetOptions(deriveBudgetOptions(latest))
 	}
 	// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型。
 	r.rebindMemoryClients()
@@ -2407,10 +2418,19 @@ func deriveBudgetOptions(cfg *config.AppConfig) corecontext.BudgetOptions {
 		maxInput = candidate
 	}
 
-	return corecontext.BudgetOptions{
+	opts := corecontext.BudgetOptions{
 		MaxTokens:           maxInput,
 		KeepRecentToolTurns: keep,
 	}
+	if cfg != nil {
+		// 自动压缩默认开启（nil = 用默认）；微压缩默认关闭（nil = 关闭）。
+		opts.AutoCompactEnabled = cfg.Budget.AutoCompact
+		opts.MicrocompactEnabled = cfg.Budget.Microcompact
+		if cfg.Budget.MicrocompactKeepRecentGroups > 0 {
+			opts.KeepRecentToolTurns = cfg.Budget.MicrocompactKeepRecentGroups
+		}
+	}
+	return opts
 }
 
 // Close 优雅释放所有外部进程与定时资源

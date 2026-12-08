@@ -63,6 +63,10 @@ func ProjectActiveContext(sess *Session) []types.ModelMessage {
 
 // RebuildActiveContext 依据 boundary 与 transcript 重建模型可见投影。
 //
+// 投影 = system 前缀 + 摘要 + 保留段。前缀必须留下：TurnLoop 只用
+// history[0] 是否为 system 判断「要不要装配系统提示词」，投影以摘要开头
+// 会让基础提示词与记忆索引永久消失且无法自愈（见 types.ContextPrefix）。
+//
 // summary 以 RoleSystem 呈现：Go 的 Anthropic 适配只接受顶层 system，
 // 若用 RoleUser 会挤在 user 段里，且会被 UI 当成真实用户消息。
 // 这里用 system 保证「只给模型看」的语义在两种协议下一致。
@@ -77,12 +81,11 @@ func RebuildActiveContext(sess *Session) {
 		return
 	}
 
+	prefix := types.ContextPrefix(sess.Messages)
 	tail := preservedTail(sess.Messages, b.PreservedFromID)
-	projected := make([]types.ModelMessage, 0, len(tail)+1)
-	projected = append(projected, types.ModelMessage{
-		Role:    types.RoleSystem,
-		Content: types.NewTextContent(b.Summary),
-	})
+	projected := make([]types.ModelMessage, 0, len(prefix)+len(tail)+1)
+	projected = append(projected, prefix...)
+	projected = append(projected, types.NewCompactSummaryMessage(b.Summary))
 	if len(tail) > 0 {
 		projected = append(projected, tail...)
 	}

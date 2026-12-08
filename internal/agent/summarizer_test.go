@@ -42,7 +42,7 @@ func TestModelSummarizer_FollowsProviderClient(t *testing.T) {
 		{Role: types.RoleUser, Content: types.NewTextContent("q")},
 		{Role: types.RoleAssistant, Content: types.NewTextContent("a")},
 	}
-	got, err := summarizer.Summarize(context.Background(), history)
+	got, err := summarizer.Summarize(context.Background(), history, "")
 	if err != nil {
 		t.Fatalf("first summarize: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestModelSummarizer_FollowsProviderClient(t *testing.T) {
 
 	// 模拟 SetModel 热切换：同一个摘要器下一次必须用新客户端。
 	current = second
-	got, err = summarizer.Summarize(context.Background(), history)
+	got, err = summarizer.Summarize(context.Background(), history, "")
 	if err != nil {
 		t.Fatalf("second summarize: %v", err)
 	}

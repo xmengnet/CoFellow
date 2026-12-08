@@ -970,7 +970,7 @@ export default function ChatScreen() {
         return;
       }
       setDraftText('');
-      executeAppCommand(appCommand.name);
+      executeAppCommand(appCommand.name, appCommand.args);
       return;
     }
 
@@ -1906,8 +1906,8 @@ export default function ChatScreen() {
     );
   };
 
-  /** /compact：摘要调用可能几十秒，期间显示进度并禁用发送。 */
-  const compactContext = async () => {
+  /** /compact [instructions]：摘要调用可能几十秒，期间显示进度并禁用发送。 */
+  const compactContext = async (instructions?: string) => {
     if (!client || !id || contextBusy) return;
     if (isDraft || !snap?.session) {
       Alert.alert('当前没有会话', '先发送一条消息创建任务，再压缩上下文。');
@@ -1919,7 +1919,7 @@ export default function ChatScreen() {
     }
     setContextBusy('compact');
     try {
-      const res = await client.compactSession(id);
+      const res = await client.compactSession(id, instructions);
       resetStreamState();
       // 压缩后的水位立即生效：快照的 turnUsages 仍是压缩前的记录，
       // 不写这一笔，圆环会一直显示压缩前的旧占用。
@@ -1941,7 +1941,7 @@ export default function ChatScreen() {
     }
   };
 
-  const executeAppCommand = (name: string) => {
+  const executeAppCommand = (name: string, args = '') => {
     switch (name) {
       case 'new':
         if (buddyCanonical) {
@@ -1982,7 +1982,8 @@ export default function ChatScreen() {
         clearContext();
         break;
       case 'compact':
-        void compactContext();
+        // /compact 后面的文字透传给摘要模型（原版 customInstructions）。
+        void compactContext(args);
         break;
     }
   };

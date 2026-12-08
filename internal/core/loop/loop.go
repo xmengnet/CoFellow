@@ -336,6 +336,12 @@ type TurnLoop struct {
 	steerMu   sync.Mutex
 	steerMsgs []types.ModelMessageContent
 
+	// readFileState 是 Read 工具的「同视图、文件未变」去重状态（见
+	// internal/tools/read_state.go）。挂在 TurnLoop 上而不是每个工具实例上：
+	// 工具实例每轮被 Registry.For 克隆一次，状态必须跨轮存活才有意义。
+	// 按会话 + 子智能体作用域隔离，父会话与各子代理互不借用结论。
+	readFileState *tools.ReadFileState
+
 	// turnAdded 记录本轮**新产生**的消息（assistant 回复、tool 结果、steer 输入），
 	// 不含调用方传入的历史。
 	//
@@ -415,6 +421,7 @@ func NewTurnLoop(reg *tools.Registry, model ModelClient, opts TurnLoopOptions) *
 		model:             model,
 		opts:              opts,
 		loopGuard:         corecontext.NewLoopGuard(3),
+		readFileState:     tools.NewReadFileState(),
 		promotedTools:     make(map[string]bool),
 		announcedDeferred: make(map[string]bool),
 	}
@@ -751,7 +758,12 @@ func (l *TurnLoop) resetTurnAdded() {
 // 这里补一个轮次内稳定的 ID：中途检查点落盘与终态覆盖写必须写出同一批
 // 消息 ID，否则「检查点已存半轮、终态再全量覆盖」会让消息身份漂移，
 // 压缩边界（按 ID 定位保留段）与编辑/删除的 sourceIndex 都会对不上。
-func (l *TurnLoop) noteAdded(msg types.ModelMessage) {
+//
+// 返回值是带 ID 的副本。调用方必须把返回值放进本轮请求历史：
+// 压缩边界按 ID 定位覆盖区间与保留段，请求历史里若还是无 ID 的副本，
+// 算出的边界就会带空锚点（写进会话后投影会整段丢保留段，或者下次加载
+// 被判为失效而静默作废压缩）。
+func (l *TurnLoop) noteAdded(msg types.ModelMessage) types.ModelMessage {
 	// 先取 ID（turnID 由 usageMu 保护），再进 addedMu：
 	// 顺序固定为 usageMu → addedMu，检查点只取 addedMu，不会形成环。
 	turnID := l.turnIDSnapshot()
@@ -762,6 +774,7 @@ func (l *TurnLoop) noteAdded(msg types.ModelMessage) {
 	}
 	l.addedSeq++
 	l.turnAdded = append(l.turnAdded, msg)
+	return msg
 }
 
 // TurnAddedMessages 返回本轮新产生的消息（不含调用方传入的历史）。
@@ -788,7 +801,12 @@ func (l *TurnLoop) TurnCompactBoundary() *types.CompactBoundary {
 // 与自动压缩共用 CompactWithSummary 与当前摘要器；不改内部历史，只返回
 // 「模型下一轮应看到的投影」与边界，由 service 写回会话。拿 turnMu 是为了
 // 避免摘要期间起跑新轮次；调用方仍需先确认会话空闲。
-func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
+//
+// 两处与自动压缩不同（对齐原版 compact/manual.ts 的 Manual 语义）：
+//   - 保留 0 组：手动压缩是「用户主动要求腾空上下文」，保留段越多腾得越少；
+//   - 接受自定义指令：/compact 后面的文字会作为 Additional Instructions
+//     交给摘要模型，指明这次要重点保留什么。
+func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage, instructions string) ([]types.ModelMessage, *types.CompactBoundary, error) {
 	l.turnMu.Lock()
 	defer l.turnMu.Unlock()
 
@@ -802,13 +820,23 @@ func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage)
 	if len(history) == 0 {
 		return nil, nil, errors.New("会话为空，无需压缩")
 	}
-	projected, boundary, err := corecontext.CompactWithSummary(ctx, history, opts.BudgetOpts, opts.Summarizer, "manual")
+	manualOpts := opts.BudgetOpts
+	// 显式 keep=0：连保留段一起总结。KeepRecentGroupsSet 让它不被
+	// CompactWithSummary 里的「默认 1 组」覆盖。
+	manualOpts.KeepRecentGroups = 0
+	manualOpts.KeepRecentGroupsSet = true
+	projected, boundary, err := corecontext.CompactWithSummary(ctx, history, manualOpts, opts.Summarizer, "manual", instructions)
 	if err != nil {
 		return nil, nil, err
 	}
 	if boundary == nil {
 		return nil, nil, errors.New("历史太短，无需压缩")
 	}
+	// 手动压缩同样改写上下文，因此要与 auto/reactive 走同一套收尾：
+	// 原版三条路径共用 compactActiveConversation，补回与去重失效对所有
+	// 触发方式一视同仁。漏掉这里会出现「/compact 之后模型重读文件被回
+	// 未变更，但正文已被摘要吃掉」——去重单独存在时会撒谎。
+	projected = l.postCompactRestore(ctx, projected)
 	l.sessionCtx.resetReplyLanguage()
 	return projected, boundary, nil
 }
@@ -838,22 +866,51 @@ func (l *TurnLoop) noteCompactTrim(trim *corecontext.BudgetTrim) {
 
 // compactHistory 执行一次上下文压缩，并把「压缩发生」作为事件广播出去。
 //
-// 顺序不可交换：先判断是否需要压缩（估算 token 超过预算），
-// 再尝试摘要；摘要失败必须回退到本地裁剪，不能中断用户轮次。
+// 顺序与原版一致（runtime/methods/turn-loop.ts）：
+//  1. 微压缩（可选，默认关闭）：只清过期工具输出，无损拓扑；
+//  2. 全量压缩（可选，默认开启）：模型总结 + 保留最近 1 组；
+//  3. 本地裁剪兜底：摘要不可用或失败时丢中段历史。
+//
+// 前两步各自有独立阈值：微压缩用推导阈值（比全量阈值更早触发），
+// 全量压缩才用 MaxTokens。这样「清旧输出」不会等到窗口快满才发生。
+// 摘要失败必须回退到本地裁剪，不能中断用户轮次。
 // 无论哪条路径成功，都发一条 EventContextCompacted 让 UI 显示分隔提示。
 func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []types.ModelMessage, opts TurnLoopOptions) []types.ModelMessage {
+	// 1) 微压缩：独立开关 + 独立阈值。
+	if opts.BudgetOpts.MicrocompactOn() {
+		if compacted, modified := corecontext.Microcompact(history, opts.BudgetOpts.MicrocompactOptions()); modified {
+			preMicro := corecontext.EstimateTokens(history)
+			history = compacted
+			// 微压缩清掉的是 read/bash/grep 这类工具的旧输出（白名单里就有 read）。
+			// 被清掉的那些正文已经不在请求里，去重记录必须作废：
+			// 否则模型重读同一文件会被回「未变更」，而它早已看不到那份内容。
+			tools.InvalidateReadFileState(ctx)
+			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+				Trigger:    "micro",
+				PreTokens:  preMicro,
+				PostTokens: corecontext.EstimateTokens(compacted),
+			})
+		}
+	}
+
 	preTokens := corecontext.EstimateTokens(history)
 	if preTokens <= opts.BudgetOpts.MaxTokens || len(history) <= 4 {
 		return history
 	}
 
-	if opts.Summarizer != nil {
+	// 2) 全量压缩：可被配置关闭（关掉后只剩本地裁剪）。
+	if opts.Summarizer != nil && opts.BudgetOpts.AutoCompactOn() {
+		// 自动压缩不接受自定义指令：它是阈值触发的维护动作，用户不在场。
 		projected, boundary, err := corecontext.CompactWithSummary(
-			ctx, history, opts.BudgetOpts, opts.Summarizer, "auto",
+			ctx, history, opts.BudgetOpts, opts.Summarizer, "auto", "",
 		)
 		if err == nil && boundary != nil {
 			l.compactBoundary = boundary
 			l.sessionCtx.resetReplyLanguage()
+			// 先补回最近读过的文件，再让去重状态只保留「确实补进来」的那些。
+			// 顺序不能反：postCompactRestore 内部会用补回的记录替换状态表，
+			// 如果先 Restore 再补回，补完的内容就与状态表脱节了。
+			projected = l.postCompactRestore(ctx, projected)
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -868,6 +925,10 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 	if trim != nil {
 		l.noteCompactTrim(trim)
 		l.sessionCtx.resetReplyLanguage()
+		// 本地裁剪把中段整段丢掉（含 system 之外的 tool_result）：
+		// 记录必须作废。这条路径没有摘要，也就不存在「摘要吃掉了原文」之外的
+		// 补回价值——按原版语义只在摘要压缩后补回，这里只做作废。
+		tools.InvalidateReadFileState(ctx)
 		if l.compactBoundary != nil {
 			l.compactBoundary.Trigger = "local"
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
@@ -1081,7 +1142,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 			// 模型已经明确报超窗：说明本地估算低估了真实占用。
 			// 把目标预算按比例收紧，确保这次压缩真的让投影变小，而不是再次撞窗。
 			o.MaxTokens = tightenedBudget(o.MaxTokens)
-			p, b, err := corecontext.CompactWithSummary(ctx, history, o, opts.Summarizer, "reactive")
+			p, b, err := corecontext.CompactWithSummary(ctx, history, o, opts.Summarizer, "reactive", "")
 			if err == nil && b != nil && corecontext.EstimateTokens(p) < corecontext.EstimateTokens(history) {
 				projected, boundary = p, b
 				break
@@ -1091,6 +1152,9 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 			l.compactBoundary = boundary
 			l.toolBatchSinceCompact = 0
 			l.sessionCtx.resetReplyLanguage()
+			// reactive 是真实用户轮里的超窗救援，补回价值最高的场景：
+			// 模型正在干活、文件读到一半，此刻丢掉原文最容易诱发重读。
+			projected = l.postCompactRestore(ctx, projected)
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -1121,6 +1185,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 	}
 	l.toolBatchSinceCompact = 0
 	l.sessionCtx.resetReplyLanguage()
+	tools.InvalidateReadFileState(ctx)
 	emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 		Trigger:    "reactive",
 		PreTokens:  trim.PreTokens,
@@ -1348,6 +1413,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	if opts.WorkspacePath != "" {
 		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)
 	}
+	// Read 去重状态随 ctx 下发给工具：工具实例每轮被克隆，状态必须挂在
+	// TurnLoop 上并在每轮入口注入，才能跨轮记住「这个文件我已经读过」。
+	ctx = tools.ContextWithReadFileState(ctx, l.readFileState)
 	turnStart := time.Now()
 
 	// 轮次身份在 resetUsage 里刚生成；事件需要它来给 Seq 分轮。
@@ -1488,7 +1556,20 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	// 项目指令、技能清单、日期、召回正文都由下面的尾部公告下发（首轮全量、
 	// 之后只发变化）。它们以前拼在 system 里，任何一项变化都会让整段请求
 	// 前缀失效；现在 system 在会话内逐字稳定，缓存可以持续命中。
-	hasSystem := len(history) > 0 && history[0].Role == types.RoleSystem
+	//
+	// 压缩摘要也是 system 角色（Anthropic 只接受顶层 system），但它不是
+	// 系统提示词：必须跳过它去找真正的提示词，否则压缩一次之后
+	// hasSystem 恒为真，基础提示词与记忆索引永久停止注入。
+	hasSystem := false
+	for _, m := range history {
+		if m.Role != types.RoleSystem {
+			break
+		}
+		if !m.CompactSummary {
+			hasSystem = true
+			break
+		}
+	}
 	if !hasSystem && (opts.SystemPrompt != "" || systemMemory != "") {
 		sysMsg := corecontext.AssembleSystemPromptWithSections(corecontext.SystemPromptSections{
 			Base:            opts.SystemPrompt,
@@ -1500,7 +1581,16 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			MemoryIndex:     memoryIndex,
 			OmitCurrentDate: true,
 		})
-		history = append([]types.ModelMessage{sysMsg}, history...)
+		// 系统提示词也要有 ID：压缩覆盖区间可能从 history 的第一条正文开始，
+		// 没有 ID 会让边界锚点为空。
+		sysMsg.ID = turnID + "_sys"
+		// 摘要在前时插到摘要之后：摘要描述的是「更早的对话」，
+		// 系统提示词必须比它更靠近请求尾部，否则模型会把指令读成历史的一部分。
+		if len(history) > 0 && history[0].Role == types.RoleSystem {
+			history = append([]types.ModelMessage{history[0], sysMsg}, history[1:]...)
+		} else {
+			history = append([]types.ModelMessage{sysMsg}, history...)
+		}
 	}
 
 	// 4. 幂等追加用户消息 (防止外部重复追加；按内容比较以支持附件块)
@@ -1512,7 +1602,11 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		}
 	}
 	if needAppend {
+		// ID 必须在进入请求历史时就存在：压缩边界按 ID 定位覆盖区间与保留段。
+		// 宿主（desktop/web/mobile）追加用户消息时也会补，这里是子代理与
+		// 无宿主调用的兜底，两处都幂等。
 		history = append(history, types.ModelMessage{
+			ID:        turnID + "_user",
 			Role:      types.RoleUser,
 			Content:   userContent,
 			CreatedAt: time.Now(),
@@ -1520,6 +1614,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	}
 	if len(hookContexts) > 0 {
 		history = append(history, types.ModelMessage{
+			ID:        turnID + "_hookctx",
 			Role:      types.RoleUser,
 			Content:   types.NewTextContent("[System Note: Hook context]\n" + strings.Join(hookContexts, "\n\n")),
 			CreatedAt: time.Now(),
@@ -1542,8 +1637,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			Synthetic: true,
 			CreatedAt: time.Now(),
 		}
+		note = l.noteAdded(note)
 		history = append(history, note)
-		l.noteAdded(note)
 	}
 
 	// 记忆索引在会话内冻结（见 recallState.memoryIndex），Extraction 中途
@@ -1558,8 +1653,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				Synthetic: true,
 				CreatedAt: time.Now(),
 			}
+			note = l.noteAdded(note)
 			history = append(history, note)
-			l.noteAdded(note)
 		}
 	}
 
@@ -1617,8 +1712,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					Content:   sMsg,
 					CreatedAt: time.Now(),
 				}
+				steerMsg = l.noteAdded(steerMsg)
 				history = append(history, steerMsg)
-				l.noteAdded(steerMsg)
 			}
 			l.steerMsgs = nil
 		}
@@ -1674,8 +1769,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					Synthetic: true,
 					CreatedAt: time.Now(),
 				}
+				msg = l.noteAdded(msg)
 				history = append(history, msg)
-				l.noteAdded(msg)
 			}
 		}
 		// 按需加载公告：模型唯一能知道「这些工具存在、但 schema 未加载」的渠道。
@@ -1816,8 +1911,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 					DurationMs: time.Since(turnStart).Milliseconds(),
 					CreatedAt:  time.Now(),
 				}
+				assistantMsg = l.noteAdded(assistantMsg)
 				history = append(history, assistantMsg)
-				l.noteAdded(assistantMsg)
 			}
 			// 模型请求失败/被打断都要留证据：重试次数、耗时与错误原文只在
 			// 这里能看到，UI 只显示分类后的文案。
@@ -1861,8 +1956,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 						DurationMs: time.Since(turnStart).Milliseconds(),
 						CreatedAt:  time.Now(),
 					}
+					assistantMsg = l.noteAdded(assistantMsg)
 					history = append(history, assistantMsg)
-					l.noteAdded(assistantMsg)
 				}
 				abortErr := &types.StreamAbortError{ProviderID: providerID, FinishReason: resp.FinishReason}
 				loopLog.Log(logging.LevelWarn, "model.response.aborted", "Model stream ended with a failed finish reason", abortErr, logging.Fields{
@@ -1987,8 +2082,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				DurationMs: time.Since(turnStart).Milliseconds(),
 				CreatedAt:  time.Now(),
 			}
+			assistantMsg = l.noteAdded(assistantMsg)
 			history = append(history, assistantMsg)
-			l.noteAdded(assistantMsg)
 			return l.completeTurn(ctx, history, opts)
 		}
 
@@ -2010,8 +2105,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			DurationMs: stepDuration.Milliseconds(),
 			CreatedAt:  time.Now(),
 		}
+		assistantMsg = l.noteAdded(assistantMsg)
 		history = append(history, assistantMsg)
-		l.noteAdded(assistantMsg)
 
 		// 状态机：调度与执行工具
 		if err := l.machine.Transition(machine.PhaseSchedulingTools); err != nil {
@@ -2556,8 +2651,8 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 			Artifacts: res.Artifacts,
 			CreatedAt: time.Now(),
 		}
+		toolMsg = l.noteAdded(toolMsg)
 		*history = append(*history, toolMsg)
-		l.noteAdded(toolMsg)
 
 		// 视觉模型的图片回灌在整批 tool 结果写完后统一追加：
 		// OpenAI 要求同一批 tool_calls 的 tool 消息连续，不能在两条 tool
@@ -2569,8 +2664,8 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 
 	if visionEnabled && len(imageArtifacts) > 0 {
 		if imageMsg, ok := buildToolImageMessage("", imageArtifacts); ok {
+			imageMsg = l.noteAdded(imageMsg)
 			*history = append(*history, imageMsg)
-			l.noteAdded(imageMsg)
 		}
 	}
 }
@@ -2630,8 +2725,8 @@ func (l *TurnLoop) executeImageTurn(ctx context.Context, turnID string, opts Tur
 		DurationMs: stepDuration.Milliseconds(),
 		CreatedAt:  time.Now(),
 	}
+	assistantMsg = l.noteAdded(assistantMsg)
 	history = append(history, assistantMsg)
-	l.noteAdded(assistantMsg)
 
 	if err := l.machine.Transition(machine.PhaseCompleting); err != nil {
 		return history, err

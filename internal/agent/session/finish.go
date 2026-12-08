@@ -193,11 +193,10 @@ func (o TurnOutcome) UpdateActiveContext(rec *SessionRecord) {
 		rec.ActiveContext = nil
 		return
 	}
-	projected := make([]types.ModelMessage, 0, len(tail)+1)
-	projected = append(projected, types.ModelMessage{
-		Role:    types.RoleSystem,
-		Content: types.NewTextContent(b.Summary),
-	})
+	prefix := types.ContextPrefix(rec.Messages)
+	projected := make([]types.ModelMessage, 0, len(tail)+len(prefix)+1)
+	projected = append(projected, prefix...)
+	projected = append(projected, types.NewCompactSummaryMessage(b.Summary))
 	if len(tail) > 0 {
 		projected = append(projected, tail...)
 	}

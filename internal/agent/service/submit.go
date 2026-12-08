@@ -518,7 +518,11 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 			sess.Messages[lastIdx].Role == types.RoleUser &&
 			types.EqualContent(sess.Messages[lastIdx].Content, content)
 		if !lastIsSame {
+			// ID 在这里就要定下来：压缩边界按消息 ID 定位保留段与覆盖区间，
+			// 若等到落盘时才按位置补，运行期算出的边界会带空锚点
+			//（投影丢弃保留段、下次加载判为失效而静默作废压缩）。
 			sess.Messages = append(sess.Messages, types.ModelMessage{
+				ID:          fmt.Sprintf("%s_m%d", sess.ID, len(sess.Messages)),
 				Role:        types.RoleUser,
 				Content:     content,
 				DisplayText: display,
@@ -536,6 +540,9 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 			// 宿主预写的首条消息还没有展示原文：补上。本轮收尾会随 rec.SaveSession 落盘。
 			sess.Messages[lastIdx].DisplayText = display
 		}
+		// 旧会话（导入/手写数据）可能整段缺少消息 ID：加载后按与存储层
+		// 相同的规则补齐，保证边界锚点在运行期与落盘后指向同一条消息。
+		types.EnsureMessageIDs(sess.Messages, sess.ID)
 	}
 	var historyBefore []types.ModelMessage
 	if sess != nil {

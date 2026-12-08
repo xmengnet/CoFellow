@@ -79,6 +79,16 @@ type ModelConfig struct {
 type BudgetConfig struct {
 	MaxContextTokens    int `json:"maxContextTokens"`
 	KeepRecentToolTurns int `json:"keepRecentToolTurns"`
+	// AutoCompact 控制是否启用模型总结式自动压缩（默认 true）。
+	// 关掉之后只剩本地裁剪：长会话会丢中段历史而不是折成摘要。
+	AutoCompact *bool `json:"autoCompact,omitempty"`
+	// Microcompact 是微压缩（清旧工具输出）的开关。
+	//
+	// 默认关闭：它有损且需要独立阈值判断，原版同样是 opt-in
+	//（runtime/methods/microcompact.ts 只在 enabled === true 时生效）。
+	Microcompact *bool `json:"microcompact,omitempty"`
+	// MicrocompactKeepRecentGroups 是微压缩保留的最近工具批次组数（默认 5）。
+	MicrocompactKeepRecentGroups int `json:"microcompactKeepRecentGroups,omitempty"`
 	// MaxSteps 单轮的「步数提醒阈值」，不是硬上限。
 	//
 	// 超过阈值时只往本轮上下文注入一条模型可见提醒，轮次继续跑直到模型

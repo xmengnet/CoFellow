@@ -267,6 +267,13 @@ type ModelMessage struct {
 	// 需要看工具截图时补的一条图片消息）。它照常发给模型，但 UI 历史回填
 	// 不能把它渲染成用户气泡。
 	Synthetic bool `json:"synthetic,omitempty"`
+	// CompactSummary 标记这条 system 消息是压缩摘要，而不是系统提示词。
+	//
+	// 存在的理由：Anthropic 适配只接受顶层 system，摘要只能以 system 角色
+	// 进入请求；但 TurnLoop 用「history[0] 是否为 system」判断系统提示词是否
+	// 已装配（hasSystem）。没有这个标记，压缩后的摘要会被误认成系统提示词，
+	// 基础提示词与记忆索引就再也不会注入（见 types.NewCompactSummaryMessage）。
+	CompactSummary bool `json:"compactSummary,omitempty"`
 	// Incomplete 标记这条 assistant 消息是模型流失败/中断时的半轮输出。
 	// 它仍随会话落盘供 UI 回看，但请求投影会把它排除，避免失败轮的
 	// 半截推理污染下一次模型调用。
@@ -403,6 +410,48 @@ func EnsureMessageIDs(messages []ModelMessage, prefix string) {
 			prefix = "msg"
 		}
 		messages[i].ID = fmt.Sprintf("%s_m%d", prefix, i)
+	}
+}
+
+// ContextPrefix 返回历史开头恒留在模型投影里的 system 前缀。
+//
+// 压缩后的投影 = 本前缀 + 摘要 + 保留段。为什么前缀必须单独留住：
+//   - TurnLoop 只用 history[0] 是否为 system 判断「要不要装配系统提示词」
+//     （见 loop.ExecuteTurn 的 hasSystem）。投影若以摘要开头，基础提示词、
+//     AGENTS.md、Memory 说明与 MEMORY.md 索引、技能清单会永久消失，
+//     而且不会自愈。
+//   - 原版 ZCode 同样把 context prefix 排除在待总结消息之外
+//     （compact/manual.ts getMessagesToSummarize）。
+//
+// 只认 RoleSystem：Go 没有「synthetic 前缀」概念，把 user 消息当前缀会让
+// 摘要请求丢历史（详见 internal/core/context 的 splitContextPrefix）。
+func ContextPrefix(messages []ModelMessage) []ModelMessage {
+	i := 0
+	for i < len(messages) && messages[i].Role == RoleSystem {
+		i++
+	}
+	return messages[:i]
+}
+
+// CompactSummaryPreamble 是压缩摘要消息的固定开头。
+//
+// 摘要必须让模型知道「这是上一段对话的延续」，否则它会把摘要当成
+// 用户刚说的话，重新确认或复述已完成的事（原版 compact/prompt.ts 的
+// buildCompactSummaryMessage 用的是同一段文案）。
+const CompactSummaryPreamble = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n"
+
+// NewCompactSummaryMessage 构造模型可见的压缩摘要消息。
+//
+// 为什么用 RoleSystem 而不是原版的 RoleUser：Go 的 Anthropic 适配只接受
+// 顶层 system，user 角色会挤进对话段（见 internal/session/projection.go 注释）。
+// 代价是它占了 history[0] 的 system 位，所以必须打 CompactSummary 标记，
+// 让 TurnLoop 的 hasSystem 判定不把它当成「系统提示词已装配」——
+// 否则压缩一次之后，基础提示词、AGENTS.md、记忆索引会永久停止注入。
+func NewCompactSummaryMessage(summary string) ModelMessage {
+	return ModelMessage{
+		Role:           RoleSystem,
+		Content:        NewTextContent(CompactSummaryPreamble + summary),
+		CompactSummary: true,
 	}
 }
 

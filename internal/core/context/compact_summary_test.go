@@ -14,10 +14,13 @@ type fakeSummarizer struct {
 	out string
 	err error
 	got []types.ModelMessage
+	// instructions 记录 /compact 传入的自定义摘要要求，供透传链路断言。
+	instructions string
 }
 
-func (f *fakeSummarizer) Summarize(_ context.Context, messages []types.ModelMessage) (string, error) {
+func (f *fakeSummarizer) Summarize(_ context.Context, messages []types.ModelMessage, instructions string) (string, error) {
 	f.got = messages
+	f.instructions = instructions
 	return f.out, f.err
 }
 
@@ -35,42 +38,44 @@ func buildHistory(rounds int) []types.ModelMessage {
 func TestCompactWithSummaryKeepsPrefixAndTail(t *testing.T) {
 	history := buildHistory(4)
 	sum := &fakeSummarizer{out: "<analysis>x</analysis><summary>did work</summary>"}
-	got, boundary, err := CompactWithSummary(context.Background(), history, BudgetOptions{KeepRecentGroups: 1}, sum, "auto")
+	got, boundary, err := CompactWithSummary(context.Background(), history, BudgetOptions{KeepRecentGroups: 1}, sum, "auto", "")
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}
 	if !strings.Contains(boundary.Summary, "did work") || strings.Contains(boundary.Summary, "analysis") {
 		t.Fatalf("summary not cleaned: %q", boundary.Summary)
 	}
-	// system + summary + 最后一组（q3/a3）
-	if len(got) != 4 {
-		t.Fatalf("projection len = %d, want 4", len(got))
+	// 按 assistant 起始分组：一组 = assistant + 其后内容，直到下一条 assistant。
+	// buildHistory(4) 的正文分组是 [u0] [a0 u1] [a1 u2] [a2 u3] [a3]，
+	// 保留最后 1 组 = [a3]；system + summary + 这一组。
+	if len(got) != 3 {
+		t.Fatalf("projection len = %d, want 3: %+v", len(got), got)
 	}
-	if got[0].Content.Text != "sys" || got[1].Role != types.RoleSystem || got[2].Content.Text != "q3" {
+	if got[0].Content.Text != "sys" || got[1].Role != types.RoleSystem || got[2].Content.Text != "a3" {
 		t.Fatalf("projection shape wrong: %+v", got)
 	}
-	if boundary.PreservedFromID != "u3" || boundary.CoverFromID != "u0" || boundary.CoverToID != "a2" {
+	if boundary.PreservedFromID != "a3" || boundary.CoverFromID != "u0" || boundary.CoverToID != "u3" {
 		t.Fatalf("boundary ids wrong: %+v", boundary)
 	}
-	// 摘要输入包含 system 与前三组，不含最后一组
-	if len(sum.got) == 0 || sum.got[len(sum.got)-1].Content.Text != "a2" {
+	// 摘要输入包含 system 与保留段之前的全部内容（最后一条是 u3 的提问正文）
+	if len(sum.got) == 0 || sum.got[len(sum.got)-1].Content.Text != "q3" {
 		t.Fatalf("summarizer input should stop before preserved tail: %+v", sum.got)
 	}
 }
 
 func TestCompactWithSummaryRejectsEmptyAndError(t *testing.T) {
 	history := buildHistory(3)
-	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{out: "  "}, "auto"); err == nil {
+	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{out: "  "}, "auto", ""); err == nil {
 		t.Fatalf("empty summary must fail")
 	}
-	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{err: errors.New("boom")}, "auto"); err == nil {
+	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{err: errors.New("boom")}, "auto", ""); err == nil {
 		t.Fatalf("summarizer error must surface")
 	}
 }
 
 func TestCompactWithSummaryNeedsEnoughHistory(t *testing.T) {
 	history := []types.ModelMessage{{Role: types.RoleUser, Content: types.NewTextContent("only one")}}
-	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{out: "x"}, "auto"); err == nil {
+	if _, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{}, &fakeSummarizer{out: "x"}, "auto", ""); err == nil {
 		t.Fatalf("single message history must not compact")
 	}
 }
@@ -85,7 +90,7 @@ func TestCompactWithSummaryDoesNotSplitToolBatch(t *testing.T) {
 		{ID: "u2", Role: types.RoleUser, Content: types.NewTextContent("q2")},
 		{ID: "a2", Role: types.RoleAssistant, Content: types.NewTextContent("done")},
 	}
-	got, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{KeepRecentGroups: 1}, &fakeSummarizer{out: "s"}, "auto")
+	got, _, err := CompactWithSummary(context.Background(), history, BudgetOptions{KeepRecentGroups: 1}, &fakeSummarizer{out: "s"}, "auto", "")
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}

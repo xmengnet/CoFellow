@@ -52,14 +52,14 @@ func (s *modelSummarizer) clientNow() loop.ModelClient {
 	return s.client
 }
 
-func (s *modelSummarizer) Summarize(ctx context.Context, messages []types.ModelMessage) (string, error) {
+func (s *modelSummarizer) Summarize(ctx context.Context, messages []types.ModelMessage, instructions string) (string, error) {
 	client := s.clientNow()
 	if client == nil {
 		return "", fmt.Errorf("no model client for compaction")
 	}
 	// 静默：显式剥离 sink，避免调用方 ctx 里残留的订阅把摘要当正文播出去。
 	ctx = types.WithoutTurnSink(ctx)
-	resp, err := client.Chat(ctx, corecontext.CompactMessages(messages), corecontext.ToolDefsForSummary())
+	resp, err := client.Chat(ctx, corecontext.CompactMessages(messages, instructions), corecontext.ToolDefsForSummary())
 	if err != nil {
 		return "", fmt.Errorf("compaction model request failed: %w", err)
 	}

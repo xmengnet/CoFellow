@@ -88,9 +88,11 @@ func (r *stubRunner) TurnAddedMessages() []types.ModelMessage {
 func (r *stubRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
 
 // CompactNow 让 /compact 的服务层测试无需真实模型摘要器。
-func (r *stubRunner) CompactNow(_ context.Context, _ []types.ModelMessage) ([]types.ModelMessage, *types.CompactBoundary, error) {
+func (r *stubRunner) CompactNow(_ context.Context, _ []types.ModelMessage, _ string) ([]types.ModelMessage, *types.CompactBoundary, error) {
+	// 与真实 TurnLoop 的契约一致：摘要必须带 CompactSummary 标记，
+	// 否则服务层会拒绝这次压缩（避免压缩后系统提示词永久停止注入）。
 	return []types.ModelMessage{
-		{Role: types.RoleSystem, Content: types.NewTextContent("manual summary")},
+		types.NewCompactSummaryMessage("manual summary"),
 	}, &types.CompactBoundary{
 		ID: "cmp_test", Summary: "manual summary",
 		PreTokens: 100, PostTokens: 10, Trigger: "manual",

@@ -500,7 +500,8 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 				}
 				continue
 			case "compact":
-				res, err := svc.CompactSession(context.Background(), currentSession.ID)
+				// /compact 后面的文字是本次摘要的自定义要求（可为空）。
+				res, err := svc.CompactSession(context.Background(), currentSession.ID, args)
 				if err != nil {
 					fmt.Fprintf(stdout, "⚠️ 压缩失败: %v\n", err)
 				} else {

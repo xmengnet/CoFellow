@@ -975,9 +975,17 @@ export class Client {
    * 摘要是一次模型调用，可能几十秒；网关还有 15s 响应头超时，
    * 所以 POST 只启动任务，之后每秒轮询 GET 直到出结果或超时。
    */
-  async compactSession(sessionId: string): Promise<CompactContextResult> {
+  async compactSession(
+    sessionId: string,
+    instructions?: string,
+  ): Promise<CompactContextResult> {
     const path = `/api/sessions/${encodeURIComponent(sessionId)}/compact`;
-    await this.request<{ running: boolean }>(path, { method: 'POST' });
+    // instructions 是 /compact 后面的自定义摘要要求（原版 customInstructions），
+    // 空串等价于没有。
+    await this.request<{ running: boolean }>(path, {
+      method: 'POST',
+      body: JSON.stringify({ instructions: instructions || '' }),
+    });
 
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
