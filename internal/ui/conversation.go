@@ -916,7 +916,11 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 // 注意这只是「能力」，UI 入口只画在最新一轮（见 isLatestUserMessage）：
 // 早期轮次也允许改，但点下去会截掉后面全部对话，入口常驻容易误触。
 func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
-	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
+	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil {
+		return false
+	}
+	// 必须有已落盘的历史可截断：按 ID 判定，不看 SourceIndex（派生值会漂移）。
+	if app.transcriptIndexOf(m) < 0 {
 		return false
 	}
 	// 伙伴派来 / 任务回报的消息不是用户敲的：改它等于替别人重写请求，
@@ -947,10 +951,10 @@ func (app *ChatApp) isLatestAssistantTurn(m *ChatMessageItem) bool {
 }
 
 // canBranchFromMessage 判断是否可以为 m 创建分支：
-// 必须有已落盘的 SourceIndex 和会话存储；流式中禁止。
+// 必须有已落盘的会话历史；流式中禁止。
 func (app *ChatApp) canBranchFromMessage(m *ChatMessageItem) bool {
 	return !app.isStreamingLocked() && app.CurrentSession != nil && app.SessionStore != nil &&
-		m != nil && m.Role == types.RoleAssistant && m.SourceIndex >= 0
+		m != nil && m.Role == types.RoleAssistant && app.transcriptIndexOf(m) >= 0
 }
 
 // cancelMessageEdit 退出内联编辑并丢弃修改。

@@ -87,7 +87,13 @@ type ChatMessageItem struct {
 	GeneratedImages []types.ToolArtifact
 	// SourceIndex 指向 CurrentSession.Messages 的下标，用于编辑/重试/分支定位；
 	// -1 表示这条消息还没有对应的持久化历史（例如流式中或执行失败后未落盘）。
+	//
+	// 下标是派生值，会随「请求历史 / 落盘 transcript」两套视图错位漂移；
+	// 定位优先用 SourceID（落盘消息的稳定 ID），SourceIndex 只作快速路径。
 	SourceIndex int
+	// SourceID 是对应 transcript 消息的 ID（types.ModelMessage.ID）。
+	// 空串表示暂无持久化历史。它的值在落盘前后不变，是唯一不会漂移的锚点。
+	SourceID string
 	// Editing / EditText 是用户消息的内联编辑态；只存在于本轮 UI，不持久化。
 	Editing  bool
 	EditText string

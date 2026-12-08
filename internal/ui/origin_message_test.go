@@ -9,8 +9,17 @@ import (
 
 // 带来源的用户消息不能走「改完重新生成」：替别人重写请求没有意义。
 func TestCanEditUserMessage_FalseForOrigin(t *testing.T) {
-	app := &ChatApp{CurrentSession: &session.Session{ID: "s1"}}
-	plain := &ChatMessageItem{Role: types.RoleUser, SourceIndex: 1}
+	// 可编辑的前提是「这条消息真的在落盘历史里可定位」：按 ID 判定，
+	// 因此夹具必须给出真实历史，而不是只填一个 SourceIndex。
+	app := &ChatApp{CurrentSession: &session.Session{
+		ID: "s1",
+		Messages: []types.ModelMessage{
+			{ID: "m0", Role: types.RoleAssistant, Content: types.NewTextContent("答")},
+			{ID: "m1", Role: types.RoleUser, Content: types.NewTextContent("问")},
+			{ID: "m2", Role: types.RoleUser, Content: types.NewTextContent("伙伴说的")},
+		},
+	}}
+	plain := &ChatMessageItem{Role: types.RoleUser, SourceIndex: 1, SourceID: "m1"}
 	if !app.canEditUserMessage(plain) {
 		t.Fatal("普通用户消息应当可编辑")
 	}
@@ -21,10 +30,17 @@ func TestCanEditUserMessage_FalseForOrigin(t *testing.T) {
 	shared := &ChatMessageItem{
 		Role:        types.RoleUser,
 		SourceIndex: 2,
+		SourceID:    "m2",
 		Origin:      &types.MessageOrigin{Kind: types.OriginKindBuddyDispatch, SessionID: "s0"},
 	}
 	if app.canEditUserMessage(shared) {
 		t.Fatal("带来源的消息不该可编辑")
+	}
+
+	// 尚未落盘的消息（历史里找不到对应 ID）没有可截断的会话历史，不可编辑。
+	pending := &ChatMessageItem{Role: types.RoleUser, SourceIndex: -1}
+	if app.canEditUserMessage(pending) {
+		t.Fatal("未落盘的消息不可编辑")
 	}
 }
 

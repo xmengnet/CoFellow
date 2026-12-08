@@ -106,14 +106,15 @@ func (app *ChatApp) buildTraceCalls() []traceCall {
 // 因此按 assistant 消息切分调用，输入取「上一条 assistant 之后到本条之前」的
 // 非 assistant 消息（首条从本轮 user 开始），正好就是模型这一轮收到的 delta。
 func (app *ChatApp) traceCallsForAssistant(m *ChatMessageItem, user *ChatMessageItem) []traceCall {
-	if m.SourceIndex < 0 || !m.Done || app.CurrentSession == nil {
+	assistIdx := app.transcriptIndexOf(m)
+	if assistIdx < 0 || !m.Done {
 		return app.liveTraceCalls(m, user)
 	}
 	msgs := app.CurrentSession.Messages
-	end := min(m.SourceIndex+1, len(msgs))
+	end := min(assistIdx+1, len(msgs))
 	start := 0
-	if user != nil && user.SourceIndex >= 0 && user.SourceIndex < end {
-		start = traceTurnStart(msgs, user.SourceIndex)
+	if userIdx := app.transcriptIndexOf(user); userIdx >= 0 && userIdx < end {
+		start = traceTurnStart(msgs, userIdx)
 	}
 
 	var assistants []int

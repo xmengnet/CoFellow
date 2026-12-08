@@ -75,6 +75,15 @@ type TurnDone struct {
 	// HistoryAfter 是收尾定稿后的历史（中断轮含 InterruptNotice）。
 	// adapter 同步会话视图用它，不能用 Outcome.History（缺收尾追加的标记）。
 	HistoryAfter []types.ModelMessage
+	// TurnStartMessageID 是本轮用户提问在 transcript 里的消息 ID。
+	//
+	// 为什么内核要给这个：adapter 需要「本轮提问是哪一条」来定位重试/编辑的
+	// 起点，而它手上只有两套长度不同的历史（HistoryBefore 含系统提示词与
+	// synthetic 公告，transcript 不含）。历史上 UI 自己按下标推算，一旦算偏
+	// 就会让编辑/重试定位到错误消息或直接失败（「改完发不出去，切会话又好了」）。
+	// 由内核在追加提问的那一刻定下 ID，UI 按 ID 定位，两套视图怎么变都不会错。
+	// 合成轮次（Synthetic）为空：它没有用户提问。
+	TurnStartMessageID string
 	// Duplicate=true 表示命中幂等记录，没有本轮结果（Outcome/History 为零值）。
 	Duplicate bool
 }
@@ -410,8 +419,14 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelCauseFunc, r
 	turnSink := &types.SeqSink{SessionID: sessionID, OnEvent: onEvent}
 	ctx = types.WithTurnSink(ctx, turnSink)
 
-	outcome, historyBefore, historyAfter, err := s.runTurnOnce(ctx, rec, seat)
-	done := TurnDone{Outcome: outcome, Err: err, HistoryBefore: historyBefore, HistoryAfter: historyAfter}
+	outcome, historyBefore, historyAfter, turnStartID, err := s.runTurnOnce(ctx, rec, seat)
+	done := TurnDone{
+		Outcome:            outcome,
+		Err:                err,
+		HistoryBefore:      historyBefore,
+		HistoryAfter:       historyAfter,
+		TurnStartMessageID: turnStartID,
+	}
 
 	// 收尾与续发在同一把锁里：编辑解锁触发的 kickDrain 必须等 OnFinished
 	// 跑完才能起跑下一轮，否则旧轮的 UI 收尾会把新一轮的运行态清掉。
@@ -474,9 +489,11 @@ func (s *Service) applyPlanGate(sessionID string, sess *sessionstore.Session) {
 }
 
 // runTurnOnce 装配执行依赖并跑一轮。拆出来是为了让 runTurn 的收尾顺序清晰。
-// 返回结果、本轮开始前的历史（SourceIndex 对齐用）与错误。
-func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *agentsession.Seat) (agentsession.TurnOutcome, []types.ModelMessage, []types.ModelMessage, error) {
+// 返回结果、本轮开始前的历史、收尾后的历史、本轮提问的消息 ID 与错误。
+func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *agentsession.Seat) (agentsession.TurnOutcome, []types.ModelMessage, []types.ModelMessage, string, error) {
 	sessionID := rec.in.SessionID
+	// turnStartID 是本轮用户提问在 transcript 里的消息 ID（合成轮次为空）。
+	var turnStartID string
 
 	// 合成轮次：Content 由待投递的后台子代理通知填充。TurnLoop 看到历史末尾
 	// 已有同内容的消息，不会重复追加；UI 按 Synthetic 跳过用户气泡。
@@ -543,6 +560,13 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		// 旧会话（导入/手写数据）可能整段缺少消息 ID：加载后按与存储层
 		// 相同的规则补齐，保证边界锚点在运行期与落盘后指向同一条消息。
 		types.EnsureMessageIDs(sess.Messages, sess.ID)
+		// 本轮提问的稳定锚点：adapter 用它定位编辑/重试的起点。
+		// 合成轮次没有用户提问，保持空串。
+		if !rec.in.Synthetic {
+			if idx := lastRealUserIndex(sess.Messages); idx >= 0 {
+				turnStartID = sess.Messages[idx].ID
+			}
+		}
 	}
 	var historyBefore []types.ModelMessage
 	if sess != nil {
@@ -570,11 +594,11 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	runner := rec.in.RunnerOverride
 	if runner == nil {
 		if s.deps.Runners == nil {
-			return agentsession.TurnOutcome{}, historyBefore, nil, fmt.Errorf("runner factory is nil for session %q", sessionID)
+			return agentsession.TurnOutcome{}, historyBefore, nil, turnStartID, fmt.Errorf("runner factory is nil for session %q", sessionID)
 		}
 		runner = s.deps.Runners(sessionID, workspacePath)
 		if runner == nil {
-			return agentsession.TurnOutcome{}, historyBefore, nil, fmt.Errorf("runner factory returned nil for session %q", sessionID)
+			return agentsession.TurnOutcome{}, historyBefore, nil, turnStartID, fmt.Errorf("runner factory returned nil for session %q", sessionID)
 		}
 		if s.deps.PrepareRunner != nil {
 			s.deps.PrepareRunner(sess, runner)
@@ -613,7 +637,20 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 	} else {
 		historyAfter = outcome.History
 	}
-	return outcome, historyBefore, historyAfter, err
+	return outcome, historyBefore, historyAfter, turnStartID, err
+}
+
+// lastRealUserIndex 返回历史里最后一条真实用户提问的下标（含 synthetic 公告时为 -1）。
+//
+// 「真实」= Role user 且不是合成消息：动态上下文公告（日期/项目指令/技能清单/
+// 记忆增量）也是 user 角色，把它们当成本轮提问会让编辑/重试定位到公告上。
+func lastRealUserIndex(history []types.ModelMessage) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == types.RoleUser && !history[i].Synthetic {
+			return i
+		}
+	}
+	return -1
 }
 
 // messageDisplayText 返回需要单独持久化的展示原文。

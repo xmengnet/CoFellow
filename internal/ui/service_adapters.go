@@ -25,6 +25,20 @@ import (
 	"liyp.cc/cofellow/internal/session"
 )
 
+// lastRealUserMessageIndex 返回历史里最后一条真实用户提问的下标，没有则 -1。
+//
+// 「真实」= user 角色且不是合成消息：动态上下文公告（日期 / 项目指令 /
+// 技能清单 / 记忆增量）同样是 user 角色，把它当成本轮提问会让编辑/重试
+// 定位到公告上。
+func lastRealUserMessageIndex(history []types.ModelMessage) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == types.RoleUser && !history[i].Synthetic {
+			return i
+		}
+	}
+	return -1
+}
+
 // lastSyntheticUserMessageIndex 找与内容匹配的最后一条 synthetic user 消息。
 //
 // 合成唤醒轮次没有用户气泡；本轮助手回复的提取范围必须从通知消息开始，
@@ -247,32 +261,66 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// 这是全局缓存，与哪个会话跑完无关。
 		app.SettingsDraft.UsageStats.invalidate()
 
-		// SourceIndex 对齐：系统提示词本轮首次插入时，旧 item 的索引整体 +1。
-		// ExecuteTurn 在首轮会把 system prompt 插到 history[0]，
-		// 不修正会让编辑/分支定位到错误消息。
-		hadSystem := len(done.HistoryBefore) > 0 && done.HistoryBefore[0].Role == types.RoleSystem
-		hasSystem := len(newHistory) > 0 && newHistory[0].Role == types.RoleSystem
-		if !hadSystem && hasSystem {
-			for _, item := range pt.uiTurnMessages {
-				if item.SourceIndex >= 0 {
-					item.SourceIndex++
-				}
-			}
+		// transcript 是本轮结束后的**落盘历史**，也是 SourceIndex 唯一的下标空间。
+		//
+		// newHistory（Outcome.History）是**本轮请求历史**：开头有系统提示词，
+		// 压缩后还多一条摘要，以及只给模型看的 synthetic 公告。两者长度不同，
+		// 把请求历史的下标写进 SourceIndex，编辑/重试/删除/分支就会定位失败。
+		transcript := done.HistoryAfter
+		if len(transcript) == 0 {
+			transcript = newHistory
 		}
+
+		// turnStart 只用于从请求历史里提取本轮正文（最后一条 user 之后）。
+		// 它是「请求历史下标」，绝不能写进 SourceIndex。
 		turnStart := lastUserMessageIndex(newHistory)
 		if sub.Synthetic {
 			// 合成轮次的起点是那条 synthetic user 通知，而不是上一个真实提问；
 			// 用内容匹配，避免把本轮助手回复算进上一轮的文件变更与正文提取。
 			turnStart = lastSyntheticUserMessageIndex(newHistory, sub.Content)
 		}
-		if userMsg != nil && turnStart >= 0 {
-			userMsg.SourceIndex = turnStart
-			if userMsg.CreatedAt.IsZero() && !newHistory[turnStart].CreatedAt.IsZero() {
-				userMsg.CreatedAt = newHistory[turnStart].CreatedAt
+		// 本轮用户消息在 transcript 里的位置。
+		//
+		// 首选内核给的 TurnStartMessageID：ID 在追加提问那一刻定下，落盘前后不变，
+		// 是唯一不随「请求历史 / 落盘历史」两套视图漂移的锚点。
+		// 未提供时（旧内核/测试桩）退回 HistoryBefore 的最后一条真实提问——
+		// 它是「本轮开始前的 transcript」，下标天然落在 transcript 空间。
+		//
+		// 历史教训：旧实现直接写请求历史的下标，刚跑完那一轮恒偏大 1
+		//（有压缩摘要时更多），于是点编辑保存会撞上「这条消息没有可编辑的
+		// 会话历史」而静默失败；切一次会话 hydrate 按 transcript 重算又
+		// 「自己好了」——即用户报的「偶尔改完发不出去，切会话回来就正常」。
+		userIndex := -1
+		if id := done.TurnStartMessageID; id != "" {
+			for i := range transcript {
+				if transcript[i].ID == id {
+					userIndex = i
+					break
+				}
 			}
 		}
-		if len(newHistory) > 0 {
-			assistMsg.SourceIndex = len(newHistory) - 1
+		if userIndex < 0 {
+			userIndex = lastRealUserMessageIndex(done.HistoryBefore)
+		}
+		if userIndex < 0 {
+			userIndex = lastRealUserMessageIndex(transcript)
+		}
+		if userMsg != nil && userIndex >= 0 && userIndex < len(transcript) {
+			userMsg.SourceIndex = userIndex
+			userMsg.SourceID = transcript[userIndex].ID
+			if userMsg.CreatedAt.IsZero() && !transcript[userIndex].CreatedAt.IsZero() {
+				userMsg.CreatedAt = transcript[userIndex].CreatedAt
+			}
+		}
+		// 助手消息取 transcript 里最后一条 assistant 的下标，而不是末条：
+		// 中断轮会在末尾追加一条 InterruptNotice（user 角色），直接取末条会让
+		// 分支/轨迹从这个「中断陈述」开始，多带一条不属于本轮回复的消息。
+		for i := len(transcript) - 1; i >= 0; i-- {
+			if transcript[i].Role == types.RoleAssistant {
+				assistMsg.SourceIndex = i
+				assistMsg.SourceID = transcript[i].ID
+				break
+			}
 		}
 		var assistCreatedAt time.Time
 		for i := len(newHistory) - 1; i > turnStart; i-- {

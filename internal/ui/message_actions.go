@@ -141,6 +141,7 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 				Attachments: attachmentsFromContent(m.Content),
 				Done:        true,
 				SourceIndex: i,
+				SourceID:    m.ID,
 				CreatedAt:   m.CreatedAt,
 			})
 			turnStart = i
@@ -188,6 +189,7 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 				current.GeneratedImages = appendGeneratedImages(current.GeneratedImages, m.Artifacts)
 			}
 			current.SourceIndex = i
+			current.SourceID = m.ID
 			if !m.CreatedAt.IsZero() {
 				current.CreatedAt = m.CreatedAt
 			}
@@ -1004,6 +1006,99 @@ func (app *ChatApp) isLastUserMessageLocked(idx int) bool {
 	return true
 }
 
+// transcriptIndexOf 返回消息在落盘 transcript 里的下标；无法定位时 -1。
+//
+// 只按 ID 定位（SourceID），不看 SourceIndex 当事实：后者是派生值，会随
+// 「请求历史 / 落盘历史」两套视图漂移。渲染/轨迹这类只读场景用它。
+//
+// 性能：这个函数在渲染期每条用户消息都要调用几次，因此先用 SourceIndex
+// 做 O(1) 快速验证（ID 对得上就直接返回），只有索引确实漂移时才线性扫描。
+// 直接把「无条件扫描」放进来会让长会话每帧多做上万次比较。
+func (app *ChatApp) transcriptIndexOf(m *ChatMessageItem) int {
+	if app == nil || m == nil || app.CurrentSession == nil {
+		return -1
+	}
+	history := app.CurrentSession.Messages
+	id := strings.TrimSpace(m.SourceID)
+	if idx := m.SourceIndex; idx >= 0 && idx < len(history) && history[idx].Role == m.Role {
+		if id == "" || history[idx].ID == id {
+			return idx
+		}
+	}
+	if id == "" {
+		return -1
+	}
+	for i := range history {
+		if history[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// resolveUserMessageIndexLocked 解析用户消息在落盘 transcript 里的下标（调用方持 app.mu）。
+//
+// 阶梯式定位，从最可靠到最宽松：
+//  1. 消息 ID —— transcript 里每条消息都有稳定 ID（落盘前后同一份），
+//     这是唯一不随「请求历史 / 落盘历史」两套视图漂移的锚点；
+//  2. SourceIndex + 角色 + 正文一致 —— 兼容没有 ID 的旧数据与测试桩；
+//  3. 全文唯一命中 —— 兼容历史上算偏了的下标。
+//
+// 为什么需要这套兜底：SourceIndex 是跨两套历史算出来的派生值（请求历史带
+// 系统提示词、压缩摘要、synthetic 公告；transcript 没有），旧实现靠收尾时
+// 「整体 +1」对齐，任何一处漏算都会让编辑/重试/删除定位失败或落错位置，
+// 而失败又只写进无人渲染的 StatusMessage —— 用户看到的是「点了保存没反应」。
+//
+// 兜底要求唯一命中：宁可报错让调用方给出可见提示，也不能猜错截断到别处，
+// 那会连带删掉用户的对话。
+func (app *ChatApp) resolveUserMessageIndexLocked(m *ChatMessageItem) int {
+	if m == nil || app.CurrentSession == nil {
+		return -1
+	}
+	history := app.CurrentSession.Messages
+
+	if id := strings.TrimSpace(m.SourceID); id != "" {
+		for i := range history {
+			if history[i].ID == id && history[i].Role == types.RoleUser {
+				return i
+			}
+		}
+	}
+
+	wanted := strings.TrimSpace(m.Text)
+	if idx := m.SourceIndex; idx >= 0 && idx < len(history) && history[idx].Role == types.RoleUser &&
+		messageBubbleText(history[idx]) == wanted {
+		return idx
+	}
+	if wanted == "" {
+		return -1
+	}
+	found := -1
+	for i := range history {
+		if history[i].Role != types.RoleUser || history[i].Synthetic {
+			continue
+		}
+		if messageBubbleText(history[i]) != wanted {
+			continue
+		}
+		if found >= 0 {
+			// 多条同文提问：无法判断该截哪一条，交回调用方报错。
+			return -1
+		}
+		found = i
+	}
+	return found
+}
+
+// messageBubbleText 返回历史消息会显示在用户气泡上的那段文本。
+// 技能/插件命令提交时 DisplayText 记的是用户原文，Content 是展开后的长提示词。
+func messageBubbleText(msg types.ModelMessage) string {
+	if text := strings.TrimSpace(msg.DisplayText); text != "" {
+		return text
+	}
+	return strings.TrimSpace(msg.Content.PlainText())
+}
+
 // commitMessageEdit 提交气泡内联编辑：用新文本替换该用户消息，截断其后的回复并重新执行。
 // 支持任意历史轮次截断重发：截断该消息之后的所有轮次，并按新内容重新发起一轮执行。
 func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
@@ -1012,20 +1107,20 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	}
 	app.mu.Lock()
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再编辑"
 		app.mu.Unlock()
+		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再编辑")
 		return
 	}
 	idx := app.messageIndexLocked(m)
 	if idx < 0 {
-		app.StatusMessage = "找不到待编辑的消息"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "找不到这条消息", "它可能已被新的输出替换，请重新打开编辑")
 		return
 	}
 	text := strings.TrimSpace(m.EditText)
 	if text == "" {
-		app.StatusMessage = "消息内容不能为空"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "消息内容不能为空", "")
 		return
 	}
 	// 文本没改也要真的重新生成。
@@ -1034,20 +1129,28 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	// `m.Editing = false; return`——点保存后除了退出编辑态什么都没发生，
 	// 用户会以为按钮坏了。编辑气泡的语义是「按这里的内容重新跑这一轮」，
 	// 内容是否变化不该决定是否执行（原版同样无条件重新提交）。
-	if app.CurrentSession == nil || m.SourceIndex < 0 || m.SourceIndex >= len(app.CurrentSession.Messages) ||
-		app.CurrentSession.Messages[m.SourceIndex].Role != types.RoleUser {
-		app.StatusMessage = "这条消息没有可编辑的会话历史"
+	//
+	// 定位用户必须按落盘 transcript 的下标来：SourceIndex 曾在请求历史空间里
+	// 计算（含系统提示词/压缩摘要），刚跑完那一轮用它必然越界或落错，表现为
+	// 「改完发不出去，切个会话回来又好了」。坐标换算统一收在
+	// resolveUserMessageIndexLocked 里，两种空间都容错。
+	sourceIndex := app.resolveUserMessageIndexLocked(m)
+	if sourceIndex < 0 {
 		app.mu.Unlock()
+		// 这里不能静默：旧实现只写 StatusMessage，而它当前没有任何渲染出口。
+		app.toast(feedback.ToastError, "这条消息无法重新生成",
+			"没能定位到它对应的会话历史，请返回上一条消息编辑，或切换会话后再试")
 		return
 	}
 
 	// 全切片表达式让后续 append 重新分配，避免和截断前的底层数组共享。
 	attachments := append([]*Attachment(nil), m.Attachments...)
-	app.truncateTurnUsagesLocked(m.SourceIndex)
-	app.CurrentSession.Messages = app.CurrentSession.Messages[:m.SourceIndex:m.SourceIndex]
+	app.truncateTurnUsagesLocked(sourceIndex)
+	app.CurrentSession.Messages = app.CurrentSession.Messages[:sourceIndex:sourceIndex]
 	app.Messages = app.Messages[:idx:idx]
 	m.Editing = false
 	m.EditText = ""
+	m.SourceIndex = sourceIndex
 	app.resetTurnMachineLocked()
 	sessID := app.CurrentSession.ID
 	app.mu.Unlock()
@@ -1055,7 +1158,12 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	// 截断要同步进内核存储（§10.1 A 表 #2）：service 执行时从存储取历史，
 	// 只改内存副本会被旧历史覆盖回去。
 	if app.Service != nil {
-		_ = app.Service.TruncateAt(sessID, m.SourceIndex)
+		if err := app.Service.TruncateAt(sessID, sourceIndex); err != nil {
+			// 存储没截成功时不能继续提交：service 会用完整旧历史再跑一轮，
+			// 用户看到的是「编辑没生效」。给出可操作提示，不静默。
+			app.toast(feedback.ToastError, "编辑未能生效", err.Error())
+			return
+		}
 	}
 
 	// 编辑后的文本按一次新的 Composer 提交处理：如果用户把它改成了 `/技能`，
@@ -1066,10 +1174,10 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 // canDeleteMessageFrom 判断是否可以从 m 处截断删除：
 // 必须有已落盘的会话历史；流式中禁止，避免删掉正在执行的那一轮。
 func (app *ChatApp) canDeleteMessageFrom(m *ChatMessageItem) bool {
-	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil || m.SourceIndex < 0 {
+	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil {
 		return false
 	}
-	return m.SourceIndex < len(app.CurrentSession.Messages)
+	return app.transcriptIndexOf(m) >= 0
 }
 
 // requestDeleteMessage 打开「删除这条及后续」的二次确认框。
@@ -1104,8 +1212,8 @@ func (app *ChatApp) renderDeleteMessageConfirm(c *ui.Context) {
 func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	app.mu.Lock()
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再删除"
 		app.mu.Unlock()
+		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再删除")
 		return
 	}
 	if m == nil || app.CurrentSession == nil {
@@ -1113,13 +1221,14 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 		return
 	}
 	idx := app.messageIndexLocked(m)
-	if idx < 0 || m.SourceIndex < 0 || m.SourceIndex > len(app.CurrentSession.Messages) {
-		app.StatusMessage = "找不到要删除的消息"
+	// 定位口径与编辑一致（按 ID / SourceIndex / 唯一正文），不再直接信 m.SourceIndex：
+	// 同一个派生值在别处的偏移会让删除截掉错误的轮次。
+	at := app.resolveUserMessageIndexLocked(m)
+	if idx < 0 || at < 0 {
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "找不到要删除的消息", "它可能已被新的输出替换")
 		return
 	}
-
-	at := m.SourceIndex
 	app.truncateTurnUsagesLocked(at)
 	app.CurrentSession.Messages = app.CurrentSession.Messages[:at:at]
 	app.Messages = app.Messages[:idx:idx]
@@ -1178,8 +1287,9 @@ func (app *ChatApp) retryLastTurn() {
 		return
 	}
 	user := app.Messages[idx]
-	if user.SourceIndex < 0 || user.SourceIndex >= len(app.CurrentSession.Messages) ||
-		app.CurrentSession.Messages[user.SourceIndex].Role != types.RoleUser {
+	// 与编辑/删除同一套定位口径（ID → SourceIndex+正文 → 全文唯一命中）。
+	userIndex := app.resolveUserMessageIndexLocked(user)
+	if userIndex < 0 || app.CurrentSession.Messages[userIndex].Role != types.RoleUser {
 		app.mu.Unlock()
 		app.toast(feedback.ToastError, "无法重试", "这条提问没有可重试的会话历史")
 		return
@@ -1187,14 +1297,14 @@ func (app *ChatApp) retryLastTurn() {
 
 	// 模型输入沿用历史里的 Content：/技能 与插件命令的正文只存在于那一份里，
 	// 用气泡上的 `/name args` 重发会让这一轮失去技能指令。气泡仍显示原文。
-	prompt := app.CurrentSession.Messages[user.SourceIndex].Content.PlainText()
+	prompt := app.CurrentSession.Messages[userIndex].Content.PlainText()
 	if strings.TrimSpace(prompt) == "" {
 		prompt = user.Text
 	}
 	display := user.Text
 	attachments := append([]*Attachment(nil), user.Attachments...)
-	app.truncateTurnUsagesLocked(user.SourceIndex)
-	app.CurrentSession.Messages = app.CurrentSession.Messages[:user.SourceIndex:user.SourceIndex]
+	app.truncateTurnUsagesLocked(userIndex)
+	app.CurrentSession.Messages = app.CurrentSession.Messages[:userIndex:userIndex]
 	app.Messages = app.Messages[:idx:idx]
 	app.resetTurnMachineLocked()
 	sessID := app.CurrentSession.ID
@@ -1202,7 +1312,7 @@ func (app *ChatApp) retryLastTurn() {
 
 	// 截断要同步进内核存储（§10.1 A 表 #2）：service 从存储取历史，内存单方面截断会分叉。
 	if app.Service != nil {
-		_ = app.Service.TruncateAt(sessID, user.SourceIndex)
+		_ = app.Service.TruncateAt(sessID, userIndex)
 	}
 
 	// 重试必须恢复原消息的附件，不能只重放文本。
@@ -1214,30 +1324,29 @@ func (app *ChatApp) retryLastTurn() {
 func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 	app.mu.Lock()
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再分支"
 		app.mu.Unlock()
+		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再分支")
 		return
 	}
 	if m == nil || m.Role != types.RoleAssistant || app.CurrentSession == nil || app.SessionStore == nil {
-		app.StatusMessage = "当前消息不支持分支"
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "无法分支", "当前消息不支持分支")
 		return
 	}
-	if m.SourceIndex < 0 || m.SourceIndex >= len(app.CurrentSession.Messages) {
-		app.StatusMessage = "这条回复尚未保存，无法分支"
+	// 按 ID 定位（不用 SourceIndex：派生下标会随两套历史漂移）。
+	through := app.transcriptIndexOf(m)
+	if through < 0 {
 		app.mu.Unlock()
+		app.toast(feedback.ToastError, "这条回复尚未保存", "无法从它创建分支")
 		return
 	}
 
 	sourceID := app.CurrentSession.ID
-	through := m.SourceIndex
 	app.mu.Unlock()
 
 	branch, err := app.SessionStore.ForkSession(sourceID, through, "")
 	if err != nil {
-		app.mu.Lock()
-		app.StatusMessage = "分支失败: " + err.Error()
-		app.mu.Unlock()
+		app.toast(feedback.ToastError, "分支失败", err.Error())
 		return
 	}
 

@@ -419,11 +419,18 @@ func TestSchemeCFoldHeaderAndBottomMetricsLayout(t *testing.T) {
 	}
 	app.CurrentSession = sess
 	app.Draft = false
+	// 操作栏（编辑入口）按「消息在落盘历史里可定位」判定：夹具必须给出真实历史，
+	// 只填 SourceIndex 的时代已经过去（那种状态等价于「尚未落盘」，本就不该可编辑）。
+	sess.Messages = []types.ModelMessage{
+		{ID: "m0", Role: types.RoleUser, Content: types.NewTextContent("请帮我看下构建情况")},
+		{ID: "m1", Role: types.RoleAssistant, Content: types.NewTextContent("构建正常")},
+	}
 
 	assist := multiStepMessage(true)
 	assist.TurnDurationMs = 22 * time.Second
 	assist.CreatedAt = assistTime
 	assist.SourceIndex = 1
+	assist.SourceID = "m1"
 	assist.Metrics = &types.TurnMetrics{
 		DurationText:  "22 秒",
 		TPSText:       "66.7 tok/s",
@@ -441,6 +448,7 @@ func TestSchemeCFoldHeaderAndBottomMetricsLayout(t *testing.T) {
 			Text:        "请帮我看下构建情况",
 			Done:        true,
 			SourceIndex: 0,
+			SourceID:    "m0",
 			CreatedAt:   userTime,
 		},
 		assist,
