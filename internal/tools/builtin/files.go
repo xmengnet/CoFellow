@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,7 +35,7 @@ func (t *ReadTool) Metadata() tools.ToolMetadata {
 		Category:       "代码操作",
 		DisplayTitle:   "read",
 		Icon:           "file-text",
-		Description:    "读取指定路径文件的文本内容，附带行号，支持按行分页。",
+		Description:    "读取指定路径的文件，附带行号，支持按行分页。图片（PNG/JPG/GIF/WebP）会以视觉内容呈现给你；二进制与设备文件会被拒绝。",
 		ReadOnly:       true,
 		Destructive:    false,
 		ConcurrentSafe: true,
@@ -50,6 +51,28 @@ func (t *ReadTool) Metadata() tools.ToolMetadata {
 	}
 }
 
+// unsupportedBinaryExtensions 是 Read 明确拒绝的二进制后缀，逐字对齐原版
+// contracts/src/tools/read.ts 的 UNSUPPORTED_BINARY_EXTENSIONS。
+//
+// 为什么要有这份名单：这些格式按文本读只会得到乱码，模型既看不懂又白烧上下文，
+// 但会误以为「文件已读」，后续基于乱码下判断。图片不算二进制——它们走图片分支。
+var unsupportedBinaryExtensions = map[string]bool{
+	".7z": true, ".a": true, ".bin": true, ".bz2": true, ".class": true,
+	".dll": true, ".dmg": true, ".dylib": true, ".exe": true, ".gz": true,
+	".jar": true, ".o": true, ".pyc": true, ".rar": true, ".so": true,
+	".tar": true, ".tgz": true, ".wasm": true, ".zip": true,
+}
+
+// blockingDevicePaths 是拒绝读取的设备/进程文件，对齐原版 BLOCKING_DEVICE_PATHS。
+//
+// 读 /dev/zero、/dev/urandom 会一直吐字节直到把内存读爆，
+// 读 /dev/stdin 之类的会挂住当前工具调用。
+var blockingDevicePaths = map[string]bool{
+	"/dev/console": true, "/dev/fd/0": true, "/dev/fd/1": true, "/dev/fd/2": true,
+	"/dev/full": true, "/dev/random": true, "/dev/stderr": true, "/dev/stdin": true,
+	"/dev/stdout": true, "/dev/tty": true, "/dev/urandom": true, "/dev/zero": true,
+}
+
 func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
 	var input ReadInput
 	if err := json.Unmarshal(rawInput, &input); err != nil {
@@ -60,12 +83,29 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 	}
 	input.FilePath = tools.ResolvePath(t.Root, input.FilePath)
 
+	// 预检必须发生在 stat 之前：设备文件 stat 能过，读起来却没有尽头。
+	lowerPath := strings.ToLower(input.FilePath)
+	if ext := strings.ToLower(filepath.Ext(lowerPath)); ext != "" && unsupportedBinaryExtensions[ext] {
+		return "", fmt.Errorf("this tool cannot read binary files: the file appears to be a binary %s file. "+
+			"Use a skill for this file type if one is available, or a shell command or script that can read the format", ext)
+	}
+	if blockingDevicePaths[lowerPath] {
+		return "", fmt.Errorf("cannot read %q: this path names a device or process file that this tool does not read", input.FilePath)
+	}
+
 	info, err := os.Stat(input.FilePath)
 	if err != nil {
 		return "", fmt.Errorf("cannot read file %q: %w", input.FilePath, err)
 	}
 	if info.IsDir() {
 		return "", fmt.Errorf("%q is a directory, not a regular file", input.FilePath)
+	}
+
+	// 图片分支（对齐原版 read.ts 的 inferImageMimeFromPath → readImageFile）：
+	// 工具本身仍只返回文本摘要，图片通过产物侧通道交给内核回灌成合成 user 消息。
+	// 这样既满足「OpenAI tool 角色只收字符串」的兼容矩阵，模型也能真的看到图。
+	if mediaType := tools.ReadImageMediaType(input.FilePath); mediaType != "" {
+		return t.readImage(ctx, input.FilePath, mediaType)
 	}
 
 	offset := input.Offset
@@ -97,6 +137,19 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 		return "", fmt.Errorf("failed to open file %q: %w", input.FilePath, err)
 	}
 	defer file.Close()
+
+	// 内容嗅探：扩展名不在黑名单里也可能是二进制（无后缀的可执行文件、
+	// .dat、模型刚生成的中间产物）。对齐原版 fs 适配器的 looksBinary：
+	// 文件头出现 NUL 就当二进制拒绝，比让模型读一屏乱码更省上下文。
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	if n > 0 && bytes.IndexByte(head[:n], 0x00) >= 0 {
+		return "", fmt.Errorf("this tool cannot read binary files: %q contains NUL bytes and is not text. "+
+			"Use a shell command or script that can read the format", input.FilePath)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("failed to rewind file %q: %w", input.FilePath, err)
+	}
 
 	scanner := bufio.NewScanner(file)
 	// 允许单行大文本 (最长 1MB)
@@ -134,6 +187,71 @@ func (t *ReadTool) Execute(ctx context.Context, rawInput json.RawMessage) (strin
 	// 读取前被外部改动时，mtime/size 变化才是唯一的判据。
 	readState.Record(scope, input.FilePath, offset, limit, size, modUnixNano)
 	return sb.String(), nil
+}
+
+// readImage 处理图片读取：压到模型预算内、登记产物、返回文字摘要。
+//
+// 为什么要返回文字而不是直接返回图片块：Tool.Execute 的契约是 string
+// （见 docs/kernel/tool-artifacts-and-browser-spec.md §1），图片走产物侧通道，
+// 由 loop.appendToolBatch 拼成 Synthetic user 消息回灌。模型因此仍能「看到」图，
+// 而 OpenAI-compatible 中转不会因为 tool 角色带图而 400。
+//
+// 摘要里刻意写上尺寸与压缩策略：模型需要据此判断「我看到的图是缩过的」，
+// 否则会在像素级问题上给出过度自信的结论（例如把 2000px 缩放当成原图）。
+func (t *ReadTool) readImage(ctx context.Context, path, declaredMediaType string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot read image %q: %w", path, err)
+	}
+
+	prepared, err := tools.PrepareImageForModel(ctx, raw, declaredMediaType)
+	if err != nil {
+		return "", fmt.Errorf("cannot read image %q: %w", path, err)
+	}
+
+	name := filepath.Base(path)
+	artifact, artifactErr := tools.SaveToolImage(ctx, prepared.Data, prepared.MediaType, name)
+	if artifactErr == nil {
+		label := fmt.Sprintf("读取图片 · %dx%d", prepared.Width, prepared.Height)
+		artifact.Label = label
+		tools.AddArtifact(ctx, artifact)
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "已读取图片：%s\n", path)
+	fmt.Fprintf(&sb, "格式：%s · 尺寸：%dx%d · 大小：%s",
+		prepared.MediaType, prepared.Width, prepared.Height, formatBytes(prepared.TransformedSize))
+	if prepared.Resized || prepared.Compressed {
+		fmt.Fprintf(&sb, "（原图 %dx%d / %s，已按模型预算压缩）",
+			prepared.OriginalWidth, prepared.OriginalHeight, formatBytes(prepared.OriginalSize))
+	}
+	if prepared.Strategy != "" && prepared.Strategy != "original" {
+		fmt.Fprintf(&sb, "\n压缩策略：%s", prepared.Strategy)
+	}
+	// 非视觉模型收不到回灌的图片：必须说清楚，否则模型会凭「已读取图片」
+	// 编造画面内容。这是「不知道就承认」的硬要求，不是可选提示。
+	if supported, known := tools.VisionFromContext(ctx); known && !supported {
+		fmt.Fprintf(&sb, "\n注意：当前模型不支持图片输入，你看不到这张图的内容。"+
+			"只能根据上面的大小/尺寸信息作答；涉及画面细节时请让用户改用支持视觉的模型，"+
+			"或改用能输出文字的替代方式（例如 OCR/命令行工具）。")
+	} else if artifactErr != nil {
+		// 落盘失败不影响模型看图（回灌走的是产物路径），但必须说明，
+		// 否则会话里没有缩略图、用户无法重看，而模型以为一切正常。
+		fmt.Fprintf(&sb, "\n注意：图片未能保存为会话产物（%v），本会话中无法再次预览。", artifactErr)
+	}
+	return sb.String(), nil
+}
+
+// formatBytes 把字节数格式化为紧凑展示。
+func formatBytes(size int) string {
+	switch {
+	case size >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
+	case size >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(size)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
 }
 
 // WriteTool 全量原子写入文件

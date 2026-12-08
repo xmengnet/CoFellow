@@ -10,7 +10,7 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			Category:     "代码操作",
 			DisplayTitle: "read",
 			Icon:         "file-text",
-			Description:  "读取指定路径文件的文本内容，附带行号，支持按行分页。",
+			Description:  "读取指定路径的文件，附带行号，支持按行分页。图片（PNG/JPG/GIF/WebP）会以视觉内容呈现给你；二进制与设备文件会被拒绝。",
 			ReadOnly:     true,
 		},
 		{
