@@ -18,9 +18,12 @@ import (
 //
 // 统一走这里的理由：Composer 的状态胶囊每秒可能读一次 diff 统计，
 // Windows 桌面的宿主没有控制台，不加 CREATE_NO_WINDOW 就会持续闪黑窗。
+// 同时固定 C locale：git 的报错文案随系统语言变化，分支切换的失败分类
+// （parseGitBranchIssue）依赖稳定的英文 stderr。
 func gitOutputQuiet(args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	sysproc.HideConsole(cmd)
+	sysproc.ForceCLocale(cmd)
 	return cmd.Output()
 }
 
@@ -416,7 +419,7 @@ func switchWorkspaceBranch(workspacePath, branch string) error {
 
 // runGitInWorkspace 在工作区里执行一条写操作的 git 命令，返回合并输出。
 //
-// 与只读的 gitOutputQuiet 共用同样的启动约束（隐藏控制台），
+// 与只读的 gitOutputQuiet 共用同样的两个启动约束（隐藏控制台、固定 C locale），
 // 并额外把 stdout/stderr 一起取回来：分支切换的失败分类要读 stderr 的原始文案。
 func runGitInWorkspace(workspacePath string, args ...string) (string, error) {
 	dir := strings.TrimSpace(workspacePath)
@@ -428,6 +431,7 @@ func runGitInWorkspace(workspacePath string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.Command("git", full...)
 	sysproc.HideConsole(cmd)
+	sysproc.ForceCLocale(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

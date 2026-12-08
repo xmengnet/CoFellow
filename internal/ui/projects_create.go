@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -167,26 +169,195 @@ func (app *ChatApp) createProjectAndClose(name, path string) {
 }
 
 // SwitchBranch 切换当前项目/草稿所在工作区的 Git 分支。
+//
+// 失败按 parseGitBranchIssue 分类：
+//   - 「本地改动会被覆盖」两类 → 打开受阻对话框，引导用户提交后自动重试切换
+//     （对齐原版 GitBranchSwitcher 的 blocked → commit → 自动切换）；
+//   - 其余失败 → toast 报错。旧实现把错误写进无人渲染的 StatusMessage，
+//     用户看到的是「点了分支没反应」。
 func (app *ChatApp) SwitchBranch(branch string) {
 	_, path := app.draftProjectContext()
 	app.mu.Lock()
 	if app.BranchTargetPath != "" {
 		path = app.BranchTargetPath
 	}
+	app.BranchMenuOpen = false
 	app.mu.Unlock()
 
-	if err := switchWorkspaceBranch(path, branch); err != nil {
-		app.mu.Lock()
-		app.BranchMenuOpen = false
-		app.StatusMessage = "切换分支失败: " + err.Error()
+	if err := ensureGitAvailable(); err != nil {
+		app.toast(feedback.ToastError, "切换分支失败", err.Error())
+		return
+	}
+	// 在后台协程里跑 git：检出会写工作树与索引，大仓库上可能耗时，
+	// 不能阻塞 UI 主循环（铁律 5：结果经 dispatchUI 回写）。
+	go func() {
+		out, err := runGitInWorkspace(path, "checkout", branch)
+		app.dispatchUI(func() {
+			if err == nil {
+				invalidateGitCaches()
+				app.mu.Lock()
+				app.StatusMessage = "已切换到分支 " + branch
+				app.mu.Unlock()
+				app.toast(feedback.ToastSuccess, "已切换分支", branch)
+				app.RefreshBranches()
+				return
+			}
+			issue := parseGitBranchIssue(out)
+			if isBranchCommitAssistIssue(issue.Code) {
+				app.openBranchAssist(path, branch, issue)
+				return
+			}
+			app.mu.Lock()
+			app.StatusMessage = "切换分支失败: " + issue.Detail
+			app.mu.Unlock()
+			app.toast(feedback.ToastError, "切换分支失败", branchIssueSummary(issue))
+		})
+	}()
+}
+
+// branchIssueSummary 把一次分支失败压成一行可展示文案（toast 描述位）。
+// 详情首行通常就是 git 的原因说明，足以让用户知道下一步该做什么。
+func branchIssueSummary(issue gitBranchIssue) string {
+	if len(issue.Paths) > 0 {
+		first := strings.SplitN(issue.Detail, "\n", 2)[0]
+		return fmt.Sprintf("%s（%d 个文件）", first, len(issue.Paths))
+	}
+	switch issue.Code {
+	case issueTargetNotFound:
+		return "目标分支不存在"
+	case issueBranchInWorktree:
+		return "该分支已在另一个 worktree 检出"
+	case issueConflictsPresent:
+		return "仓库仍有未解决的冲突"
+	case issueOperationInProgress:
+		return "有其它 Git 操作尚未完成（合并/变基/拣选）"
+	}
+	if line := strings.SplitN(issue.Detail, "\n", 2)[0]; line != "" {
+		return line
+	}
+	return "Git 未能完成分支切换"
+}
+
+// openBranchAssist 打开「提交更改以切换分支」对话框并按 git 报错填充受影响文件。
+//
+// 受影响文件的行数取自 workspaceDiffFiles（git diff HEAD 口径，含已暂存），
+// 报错里列出但 diff 里找不到明细的路径也会保留，行数记 0——
+// 未跟踪文件正是这种情况，用户仍需要看到它会被覆盖。
+func (app *ChatApp) openBranchAssist(workspacePath, target string, issue gitBranchIssue) {
+	preview := make([]workspaceFileChange, 0, len(issue.Paths))
+	byPath := map[string]workspaceFileChange{}
+	for _, ch := range workspaceDiffFiles(workspacePath) {
+		byPath[filepathToSlash(ch.Path)] = ch
+	}
+	for _, p := range issue.Paths {
+		if ch, ok := byPath[p]; ok {
+			preview = append(preview, ch)
+			continue
+		}
+		preview = append(preview, workspaceFileChange{Path: p})
+	}
+
+	name, email := gitCommitIdentity(workspacePath)
+
+	app.mu.Lock()
+	app.BranchAssistPath = workspacePath
+	app.BranchAssistTarget = target
+	app.BranchAssistIssue = issue
+	app.BranchAssistFiles = preview
+	app.BranchCommitMessage = ""
+	app.BranchCommitError = ""
+	app.BranchBusy = false
+	app.BranchCommitIdentityMissing = name == "" || email == ""
+	app.BranchAssistOpen = true
+	app.BranchCommitOpen = false
+	app.mu.Unlock()
+}
+
+// openBranchCommit 从受阻对话框进入提交对话框（原版 blockedDialog.submitAction）。
+func (app *ChatApp) openBranchCommit() {
+	app.mu.Lock()
+	app.BranchAssistOpen = false
+	app.BranchCommitOpen = true
+	app.BranchCommitError = ""
+	app.mu.Unlock()
+}
+
+// closeBranchAssist 收起两步引导并复位草稿态（取消、关闭、成功后调用）。
+func (app *ChatApp) closeBranchAssist() {
+	app.mu.Lock()
+	app.BranchAssistOpen = false
+	app.BranchCommitOpen = false
+	app.BranchAssistFiles = nil
+	app.BranchCommitError = ""
+	app.BranchCommitMessage = ""
+	app.BranchBusy = false
+	app.mu.Unlock()
+}
+
+// commitAndSwitchBranch 执行「暂存 → 提交 → 重试切换」，对齐原版 commitAndSwitchBranch。
+//
+// 暂存范围用 git add -A（工作区全部未提交改动）：原版提交对话框的帮助文案
+// 明确说明「默认提交当前工作区内的全部未提交改动」。提交信息留空时用
+// buildBranchAutoCommitMessage 生成。
+func (app *ChatApp) commitAndSwitchBranch() {
+	app.mu.Lock()
+	if app.BranchBusy {
 		app.mu.Unlock()
 		return
 	}
-	app.mu.Lock()
-	app.BranchMenuOpen = false
-	app.StatusMessage = "已切换到分支 " + branch
+	path := app.BranchAssistPath
+	target := app.BranchAssistTarget
+	message := strings.TrimSpace(app.BranchCommitMessage)
+	app.BranchBusy = true
+	app.BranchCommitError = ""
 	app.mu.Unlock()
-	app.RefreshBranches()
+
+	if message == "" {
+		message = buildBranchAutoCommitMessage(target)
+	}
+
+	go func() {
+		fail := func(msg string) {
+			app.dispatchUI(func() {
+				app.mu.Lock()
+				app.BranchCommitError = msg
+				app.BranchBusy = false
+				app.mu.Unlock()
+			})
+		}
+
+		if err := ensureGitAvailable(); err != nil {
+			fail(err.Error())
+			return
+		}
+		if err := stageAllChanges(path); err != nil {
+			fail(err.Error())
+			return
+		}
+		if err := commitWorkspaceChanges(path, message); err != nil {
+			fail("提交失败：" + err.Error())
+			return
+		}
+
+		out, err := runGitInWorkspace(path, "checkout", target)
+		if err != nil {
+			// 提交已经完成，切换仍失败：把新原因展示在对话框里，保留用户输入，
+			// 让用户可以取消或再试（原版同样在对话框内回显错误）。
+			issue := parseGitBranchIssue(out)
+			fail(branchIssueSummary(issue))
+			return
+		}
+
+		app.dispatchUI(func() {
+			invalidateGitCaches()
+			app.closeBranchAssist()
+			app.mu.Lock()
+			app.StatusMessage = "已提交并切换到分支 " + target
+			app.mu.Unlock()
+			app.toast(feedback.ToastSuccess, "已切换分支", target)
+			app.RefreshBranches()
+		})
+	}()
 }
 
 // RefreshBranches 重新读取当前工作区的分支列表（打开分支菜单时调用）。

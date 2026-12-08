@@ -524,6 +524,23 @@ type ChatApp struct {
 	BranchTargetPath        string
 	BranchChoicesAt         time.Time
 
+	// 分支切换受阻时的提交引导（对齐原版 GitBranchSwitcher 的 blocked/commit 两步）。
+	// 只有「本地改动会被覆盖」两类失败进入这里，其余失败直接 toast。
+	BranchAssistOpen   bool // 受阻对话框：列出会被覆盖的文件
+	BranchCommitOpen   bool // 提交对话框：填提交信息、显示更改合计
+	BranchAssistPath   string
+	BranchAssistTarget string
+	BranchAssistIssue  gitBranchIssue
+	// BranchAssistFiles 是受影响文件的 +/- 预览；git 报错里有路径但没有行数时，
+	// 以此为准补足（找不到明细的路径也会出现，行数记 0）。
+	BranchAssistFiles []workspaceFileChange
+	// BranchCommitMessage 是提交对话框里的草稿信息，留空则用自动生成的文案。
+	BranchCommitMessage string
+	BranchCommitError   string
+	BranchBusy          bool
+	// BranchCommitIdentityMissing 为真时在提交对话框顶部显示身份告警。
+	BranchCommitIdentityMissing bool
+
 	// 新建项目弹窗（源文件夹可原生选择，也可手填）
 	CreateProjectModalOpen bool
 	// 编辑项目弹窗：重命名、换源文件夹（单根，与项目模型一致）、删除项目。
@@ -1511,6 +1528,9 @@ func (app *ChatApp) View(c *ui.Context) {
 		app.renderDeleteBuddyConfirm(c)
 		// Git 图谱弹窗：从分支菜单或详情浮层的 Git 工具区打开。
 		app.renderGitGraphDialog(c)
+		// 分支切换受阻的两步引导：切分支被本地改动挡住时弹出，
+		// 提交成功后自动继续切换（对齐原版 GitBranchSwitcher）。
+		app.renderBranchAssistDialogs(c)
 		app.renderEditProjectModal(c)
 		app.renderTrustFolderModal(c)
 		app.renderDeleteSessionModal(c)
