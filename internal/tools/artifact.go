@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -206,6 +207,58 @@ func SaveGeneratedImage(ctx context.Context, dataURL, name string) (types.ToolAr
 	// 生成图片没有工具调用可挂靠，NewFileArtifact 也不分配 ID；
 	// Web/手机端要按 artifactID 取图，用目录内唯一的文件名作 ID。
 	artifact.ID = filepath.Base(path)
+	return artifact, nil
+}
+
+// SaveToolImage 把工具产出的图片字节落到会话产物目录，返回产物元数据。
+//
+// 与 SaveGeneratedImage 的差别只有「来源」：本函数用于 read / MCP 这类
+// **工具结果**里的图片，不解析 data URL，调用方已经拿到原始字节。
+// 落盘位置与会话绑定，Web/手机端才有稳定 URL 可取图（桌面端可直接读路径）。
+func SaveToolImage(ctx context.Context, raw []byte, mediaType, name string) (types.ToolArtifact, error) {
+	if len(raw) == 0 {
+		return types.ToolArtifact{}, fmt.Errorf("图片内容为空")
+	}
+	if len(raw) > maxGeneratedImageBytes {
+		return types.ToolArtifact{}, fmt.Errorf("图片超过 %d MB 上限", maxGeneratedImageBytes>>20)
+	}
+
+	ext := imageExtForMIME(mediaType)
+	if ext == "" {
+		mediaType = "image/png"
+		ext = ".png"
+	}
+	base := strings.TrimSpace(filepath.Base(filepath.Clean(name)))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = "tool-image-" + time.Now().Format("20060102-150405.000")
+	}
+	if filepath.Ext(base) == "" {
+		base += ext
+	} else if !strings.HasPrefix(strings.ToLower(base), ".") {
+		// 扩展名可能与真实格式不一致；以嗅探/压缩后的 MIME 为准。
+		base = strings.TrimSuffix(base, filepath.Ext(base)) + ext
+	}
+
+	dir := config.ArtifactsDir(SessionFromContext(ctx))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return types.ToolArtifact{}, fmt.Errorf("创建产物目录: %w", err)
+	}
+	// 文件名带内容短哈希，且已存在同哈希文件时直接复用：
+	// read 同一张图是常态（模型重读、多个子代理各读一次），
+	// 每次写一份副本会让产物目录按调用次数膨胀。
+	sum := sha1.Sum(raw)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	base = fmt.Sprintf("%s-%x%s", stem, sum[:4], filepath.Ext(base))
+	path := filepath.Join(dir, base)
+	if _, err := os.Stat(path); err != nil {
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			return types.ToolArtifact{}, fmt.Errorf("写入图片: %w", err)
+		}
+	}
+	artifact, err := NewFileArtifact(path, stem)
+	if err != nil {
+		return types.ToolArtifact{}, err
+	}
 	return artifact, nil
 }
 
