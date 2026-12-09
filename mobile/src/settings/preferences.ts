@@ -9,95 +9,37 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
-export type ThemeMode = 'system' | 'light' | 'dark';
+import {
+  DEFAULT_PREFERENCES,
+  normalizeChatFontSize,
+  normalizeCodeFontSize,
+  normalizeThemeMode,
+  parsePreferences,
+  type Preferences,
+  type ThemeMode,
+} from '@shared/preferences';
 
-export const CHAT_FONT_MIN = 13;
-export const CHAT_FONT_MAX = 20;
-export const CHAT_FONT_DEFAULT = 15;
-
-export const CODE_FONT_MIN = 10;
-export const CODE_FONT_MAX = 18;
-export const CODE_FONT_DEFAULT = 12.5;
-
-export interface Preferences {
-  themeMode: ThemeMode;
-  chatFontSize: number;
-  codeFontSize: number;
-}
-
-export const DEFAULT_PREFERENCES: Preferences = {
-  themeMode: 'system',
-  chatFontSize: CHAT_FONT_DEFAULT,
-  codeFontSize: CODE_FONT_DEFAULT,
-};
+// 纯规则（主题模式、字号范围与归一化、明暗判定、文案）的唯一事实来源是
+// shared/preferences.ts —— Web 端读同一份。这里只保留存储与 store。
+export {
+  CHAT_FONT_DEFAULT,
+  CHAT_FONT_MAX,
+  CHAT_FONT_MIN,
+  CODE_FONT_DEFAULT,
+  CODE_FONT_MAX,
+  CODE_FONT_MIN,
+  DEFAULT_PREFERENCES,
+  normalizeChatFontSize,
+  normalizeCodeFontSize,
+  normalizeThemeMode,
+  parsePreferences,
+  resolveDarkMode,
+  themeModeLabel,
+} from '@shared/preferences';
+export type { Preferences, ThemeMode } from '@shared/preferences';
 
 /** 与离线缓存分开：清缓存不应重置外观。 */
 const STORAGE_KEY = 'cofellow.prefs.v1';
-
-export function normalizeThemeMode(value: unknown): ThemeMode {
-  switch (value) {
-    case 'light':
-    case 'dark':
-    case 'system':
-      return value;
-    default:
-      return 'system';
-  }
-}
-
-/** 聊天正文字号：整数 px，越界收敛到最近边界。 */
-export function normalizeChatFontSize(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return CHAT_FONT_DEFAULT;
-  return Math.round(Math.min(CHAT_FONT_MAX, Math.max(CHAT_FONT_MIN, value)));
-}
-
-/** 代码字号允许 0.5 步进（等宽字体小一号时的观感差异明显）。 */
-export function normalizeCodeFontSize(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return CODE_FONT_DEFAULT;
-  const clamped = Math.min(CODE_FONT_MAX, Math.max(CODE_FONT_MIN, value));
-  return Math.round(clamped * 2) / 2;
-}
-
-/** parsePreferences 宽容读取：缺字段/坏 JSON 都回落到默认值。 */
-export function parsePreferences(raw: string | null): Preferences {
-  if (!raw) return { ...DEFAULT_PREFERENCES };
-  try {
-    const data = JSON.parse(raw) as Partial<Preferences> | null;
-    return {
-      themeMode: normalizeThemeMode(data?.themeMode),
-      chatFontSize: normalizeChatFontSize(data?.chatFontSize),
-      codeFontSize: normalizeCodeFontSize(data?.codeFontSize),
-    };
-  } catch {
-    return { ...DEFAULT_PREFERENCES };
-  }
-}
-
-/**
- * resolveDarkMode 把「主题模式 + 系统当前明暗」折成一个布尔值。
- *
- * 主题只决定聊天/列表用浅色还是深色令牌，不改变系统其它 App。
- */
-export function resolveDarkMode(
-  mode: ThemeMode,
-  system: 'light' | 'dark' | null | undefined,
-): boolean {
-  if (mode === 'dark') return true;
-  if (mode === 'light') return false;
-  return system === 'dark';
-}
-
-/** themeModeLabel 是设置首页/外观页共用的中文文案。 */
-export function themeModeLabel(mode: ThemeMode): string {
-  switch (mode) {
-    case 'light':
-      return '浅色';
-    case 'dark':
-      return '深色';
-    default:
-      return '跟随系统';
-  }
-}
 
 interface PreferencesState extends Preferences {
   /** hydrated 为 false 时根布局先不渲染，避免深色系统下闪一帧浅色。 */

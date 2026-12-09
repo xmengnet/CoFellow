@@ -4,6 +4,7 @@ import {
   Check,
   Cpu,
   Loader2,
+  Palette,
   Pencil,
   Plug,
   Plus,
@@ -24,6 +25,7 @@ import { MarkdownView } from '../../components/MarkdownView';
 import { useAppStore } from '../../store/useAppStore';
 import { toast } from '../../ui/primitives';
 import { McpServerDialog } from './McpServerDialog';
+import { AppearanceSection } from './AppearanceSection';
 import {
   isWebNotificationEnabled,
   requestWebNotificationPermission,
@@ -293,6 +295,11 @@ export const SettingsView: React.FC = () => {
       </div>
 
       <div style={{ maxWidth: 1000, margin: '0 auto', padding: '22px 28px 48px 28px' }}>
+        {/* 外观：主题模式与字号。规则来自 shared/preferences（手机端同源）。 */}
+        <Section icon={<Palette size={14} />} title="外观" desc="主题与字号">
+          <AppearanceSection />
+        </Section>
+
         {/* 个性化指令 */}
         <Section
           icon={<ScrollText size={14} />}

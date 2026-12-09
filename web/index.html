@@ -48,6 +48,23 @@
         root.setProperty('--color-text', dark ? '#f5f5f7' : '#111113');
         var tc = document.querySelector('meta[name="theme-color"]');
         if (tc) tc.setAttribute('content', dark ? '#0b0b0d' : '#f7f7f8');
+
+        /* 字号：同样先写一次，避免首帧用 CSS 兜底值（15px）后再跳。
+           范围与归一化规则见 shared/preferences.ts。 */
+        var rawPrefs = localStorage.getItem('cofellow_prefs');
+        var chat = 15;
+        var code = 12.5;
+        if (rawPrefs) {
+          var p = JSON.parse(rawPrefs) || {};
+          if (typeof p.chatFontSize === 'number') {
+            chat = Math.round(Math.min(20, Math.max(13, p.chatFontSize)));
+          }
+          if (typeof p.codeFontSize === 'number') {
+            code = Math.round(Math.min(18, Math.max(10, p.codeFontSize)) * 2) / 2;
+          }
+        }
+        root.setProperty('--chat-font-size', chat + 'px');
+        root.setProperty('--code-font-size', code + 'px');
       } catch (error) {}
     </script>
   </head>

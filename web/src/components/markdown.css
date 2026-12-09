@@ -1,6 +1,8 @@
 .markdown-body {
-  font-size: 14px;
-  line-height: 1.7143;
+  /* 字号由偏好控制（设置 → 外观）：--chat-font-size 由 lib/prefs.ts 注入。
+     行高按 1.7 倍推：14px 时与原来的 1.7143 基本一致。 */
+  font-size: var(--chat-font-size, 15px);
+  line-height: 1.7;
 }
 
 .markdown-body--reasoning {
@@ -79,7 +81,8 @@
   padding: 0;
   border: 0;
   font-family: var(--font-mono);
-  font-size: 14px;
+  /* 代码字号独立可调：等宽字体与正文的最佳字号不同。 */
+  font-size: var(--code-font-size, 12.5px);
   line-height: 1.6;
   color: var(--color-text);
   background: transparent;

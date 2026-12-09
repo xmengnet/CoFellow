@@ -32,6 +32,20 @@ import {
 import { isRecord, payloadString } from '@shared/events';
 import { CHAT_THEME_DARK, CHAT_THEME_LIGHT } from '@shared/theme';
 import { applyChatTheme } from '../lib/theme';
+import {
+  applyTypography,
+  loadPreferences,
+  resolveThemeFromPrefs,
+  savePreferences,
+  setThemeModePreference,
+} from '../lib/prefs';
+import {
+  DEFAULT_PREFERENCES,
+  normalizeChatFontSize,
+  normalizeCodeFontSize,
+  type Preferences,
+  type ThemeMode,
+} from '@shared/preferences';
 import type { Message as SharedMessage } from '@shared/contract';
 
 export type AppView =
@@ -129,6 +143,12 @@ interface AppState {
 
   // Actions
   setTheme: (theme: 'dark' | 'light') => void;
+  // 外观：主题模式（含跟随系统）、正文字号、代码字号。
+  prefs: Preferences;
+  setThemeMode: (mode: ThemeMode) => void;
+  setChatFontSize: (size: number) => void;
+  setCodeFontSize: (size: number) => void;
+  resetAppearance: () => void;
   setActiveView: (view: AppView) => void;
   toggleTerminalDrawer: (open?: boolean) => void;
   setTerminalDrawerHeight: (height: number) => void;
@@ -333,6 +353,7 @@ function initialTerminalDrawerHeight(): number {
 
 export const useAppStore = create<AppState>((set, get) => ({
   theme: initialTheme(),
+  prefs: loadPreferences(),
   activeView: 'chat',
   terminalDrawerOpen: initialTerminalDrawerOpen(),
   terminalDrawerHeight: initialTerminalDrawerHeight(),
@@ -372,6 +393,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     localStorage.setItem('cofellow_theme', theme);
     applyTheme(theme);
     set({ theme });
+  },
+
+  setThemeMode: (mode) => {
+    const prefs = setThemeModePreference(mode);
+    const theme = resolveThemeFromPrefs(prefs);
+    applyTheme(theme);
+    localStorage.setItem('cofellow_theme', theme);
+    set({ prefs, theme });
+  },
+
+  setChatFontSize: (size) => {
+    const prefs = { ...get().prefs, chatFontSize: normalizeChatFontSize(size) };
+    savePreferences(prefs);
+    applyTypography(prefs);
+    set({ prefs });
+  },
+
+  setCodeFontSize: (size) => {
+    const prefs = { ...get().prefs, codeFontSize: normalizeCodeFontSize(size) };
+    savePreferences(prefs);
+    applyTypography(prefs);
+    set({ prefs });
+  },
+
+  resetAppearance: () => {
+    const prefs = { ...DEFAULT_PREFERENCES };
+    savePreferences(prefs);
+    applyTypography(prefs);
+    const theme = resolveThemeFromPrefs(prefs);
+    applyTheme(theme);
+    localStorage.setItem('cofellow_theme', theme);
+    set({ prefs, theme });
   },
 
   setSearchQuery: (searchQuery) => set({ searchQuery }),
