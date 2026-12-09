@@ -10,7 +10,7 @@
 //
 // 纯函数：不碰 React、不碰网络，所有边界都能用 vitest 钉住。
 
-import { deltaText, isRecord, payloadString, type TurnEvent } from '../api/events';
+import { deltaText, isRecord, payloadString, type TurnEvent } from './events';
 import {
   messageText,
   type ContextBreakdown,
@@ -19,7 +19,7 @@ import {
   type PendingKind,
   type Citation,
   type ToolArtifact,
-} from '../api/types';
+} from './contract';
 import type { HistoryRow, RowPart, ToolView } from './history';
 import { deriveRowBuckets } from './history';
 import { toolTitle } from './work-groups';
@@ -639,6 +639,7 @@ function toolEnd(parts: RowPart[], ev: TurnEvent): RowPart[] {
   const output = payloadString(ev.payload, 'output');
   const err = payloadString(ev.payload, 'error');
   const artifacts = toolArtifacts(ev.payload);
+  const durationMs = positiveNumber(ev.payload, 'durationMs');
   let matched = false;
   const next = parts.map((part) => {
     if (part.kind !== 'tool' || part.tool.callId !== callId) return part;
@@ -649,6 +650,7 @@ function toolEnd(parts: RowPart[], ev: TurnEvent): RowPart[] {
       isError: Boolean(err),
       status: err ? 'error' : 'done',
       ...(artifacts ? { artifacts } : {}),
+      ...(durationMs > 0 ? { durationMs } : {}),
     };
     return { kind: 'tool' as const, tool };
   });

@@ -21,7 +21,7 @@ import {
   type MessageAttachment,
   type MessageOrigin,
   type ToolArtifact,
-} from '../api/types';
+} from './contract';
 
 export interface ToolView {
   callId: string;
@@ -39,6 +39,11 @@ export interface ToolView {
    * 由渲染层按「有没有输出」推断。
    */
   status?: 'running' | 'done' | 'error';
+  /**
+   * 工具耗时（毫秒）。只有流式事件（tool.end.durationMs）能给出；
+   * 历史快照没有这个字段，渲染层缺失时不显示。
+   */
+  durationMs?: number;
 }
 
 /**
@@ -80,6 +85,12 @@ export interface HistoryRow {
   tools?: ToolView[];
   /** 消息里的图片块（视觉结果、工具回灌）；用户附件见 attachments。 */
   images?: ContentImage[];
+  /**
+   * 助手消息上的可见产物（模型直出图片等）。
+   * Web 端据此拼 /api/artifacts/.../generated/... 地址：快照里只有主机绝对路径，
+   * 浏览器取不到，必须走 HTTP 路由。
+   */
+  artifacts?: ToolArtifact[];
   /** 用户消息附带的图片/文件（图片带 dataUrl，文件只有名称与类型）。 */
   attachments?: MessageAttachment[];
   /** 跨会话来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。 */
@@ -136,6 +147,7 @@ function hasContent(row: HistoryRow): boolean {
       row.reasoning ||
       row.tools?.length ||
       row.images?.length ||
+      row.artifacts?.length ||
       row.attachments?.length,
   );
 }
@@ -259,6 +271,11 @@ export function buildHistory(messages: Message[]): HistoryRow[] {
       const images = contentImages(m.content);
       if (images.length) {
         current.images = current.images ? [...current.images, ...images] : images;
+      }
+      if (m.artifacts?.length) {
+        current.artifacts = current.artifacts
+          ? [...current.artifacts, ...m.artifacts]
+          : [...m.artifacts];
       }
       for (const call of m.toolCalls ?? []) {
         const view: ToolView = {

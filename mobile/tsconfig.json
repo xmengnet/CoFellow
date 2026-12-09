@@ -5,11 +5,24 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@shared/*": [
+        "../shared/*"
+      ],
+      "vitest": [
+        "./node_modules/vitest"
+      ],
+      "vitest/*": [
+        "./node_modules/vitest/*"
       ]
     }
   },
   "include": [
     "**/*.ts",
-    "**/*.tsx"
+    "**/*.tsx",
+    "../shared/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
   ]
 }

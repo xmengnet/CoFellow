@@ -1,6 +1,7 @@
 package ui
 
 import (
+	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/session"
 )
@@ -338,6 +339,7 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 							SetModelFingerprint(app.Runner, cfg.Model)
 							SetModelFollowsGlobal(app.Runner, false)
 							SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
+							agentsession.SetBudgetForModel(app.Runner, cfg, cfg.Model)
 						}
 						if sess != nil && sess.ID != "" {
 							sessRunner := app.runnerFor(sess.ID, sessionWorkspacePath(sess))
@@ -347,6 +349,7 @@ func (app *ChatApp) applySessionExecutionLocked(sess *session.Session) []func() 
 								SetModelFingerprint(sessRunner, cfg.Model)
 								SetModelFollowsGlobal(sessRunner, false)
 								SetModelReasoningLevel(sessRunner, cfg.Selection.ReasoningLevel)
+								agentsession.SetBudgetForModel(sessRunner, cfg, cfg.Model)
 							}
 						}
 					} else {

@@ -1013,6 +1013,9 @@ type AppConfig struct {
 	// Voice 语音输入（语音转文字）的模型选择。缺省表示不启用，
 	// 输入框不显示麦克风按钮。
 	Voice VoiceConfig `json:"voice,omitempty"`
+	// Bots 即时通讯平台接入（Telegram / 飞书）。缺省表示不启用任何平台，
+	// 宿主不拉起任何 adapter（零副作用）。见 bots.go。
+	Bots BotsConfig `json:"bots,omitempty"`
 }
 
 // KnowledgeConfig 知识库嵌入模型配置。
@@ -1331,6 +1334,9 @@ func LoadConfig() (*AppConfig, error) {
 	cfg.WebSearch.Normalize()
 	// 网页抓取配置收敛：补齐抓取来源，保持旧的 Tavily 兜底默认值。
 	cfg.WebFetch.Normalize()
+	// IM 平台接入收敛：去空白、展开 ~；开关打开但凭据不全时收敛为关闭
+	// （否则宿主会拿空 token 反复打平台接口）。
+	cfg.Bots.Normalize()
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens

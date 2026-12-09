@@ -17,8 +17,12 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@shared/*": ["../shared/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "../shared"],
+  // shared/ 里的 *test.ts 归 mobile 的 vitest 跑（web 没有测试框架），
+  // 这里排除掉，免得 web 的 tsc 因为找不到 vitest 类型而报错。
+  "exclude": ["../shared/**/*.test.ts"]
 }

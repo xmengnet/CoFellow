@@ -3152,6 +3152,7 @@ func (app *ChatApp) SaveSettings() {
 		SetModelFingerprint(app.Runner, cfg.Model)
 		SetModelFollowsGlobal(app.Runner, false)
 		SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
+		agentsession.SetBudgetForModel(app.Runner, cfg, cfg.Model)
 	}
 	if app.OnModelConfigUpdated != nil {
 		app.OnModelConfigUpdated(cfg.Model)
@@ -3800,6 +3801,7 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 			SetModelFingerprint(app.Runner, cfg.Model)
 			SetModelFollowsGlobal(app.Runner, false)
 			SetModelReasoningLevel(app.Runner, cfg.Selection.ReasoningLevel)
+			agentsession.SetBudgetForModel(app.Runner, cfg, cfg.Model)
 		}
 		if app.CurrentSession != nil && app.CurrentSession.ID != "" {
 			sessRunner := app.runnerFor(app.CurrentSession.ID, sessionWorkspacePath(app.CurrentSession))
@@ -3809,6 +3811,7 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 				SetModelFingerprint(sessRunner, cfg.Model)
 				SetModelFollowsGlobal(sessRunner, false)
 				SetModelReasoningLevel(sessRunner, cfg.Selection.ReasoningLevel)
+				agentsession.SetBudgetForModel(sessRunner, cfg, cfg.Model)
 			}
 		}
 	} else {

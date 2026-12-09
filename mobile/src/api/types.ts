@@ -942,3 +942,21 @@ export interface KnowledgeImportResult {
   count: number;
   items?: KnowledgeItem[];
 }
+
+// ── shared 契约防漂移 ───────────────────────────────────────────────
+// shared/ 里的渲染纯函数（history/stream/status/work-groups）只吃
+// shared/contract.ts 声明的字段子集。下面两条断言在编译期强制：
+//   1. shared 用到的每个字段名，Message 上必须仍然存在（防重命名/删除）；
+//   2. Message 必须仍能赋给 shared 的 Message（防类型收窄）。
+// _Assert 的泛型约束会在声明处立即求值，不依赖这些别名被引用，所以
+// 即便 future 清理没用到它们，校验也照常生效。
+type _Assert<T extends true> = T;
+
+import type { Message as SharedMessage } from '@shared/contract';
+
+export type _SharedKeysCovered = _Assert<
+  [Exclude<keyof SharedMessage, keyof Message>] extends [never] ? true : false
+>;
+export type _MessageAssignable = _Assert<
+  Message extends SharedMessage ? true : false
+>;

@@ -259,6 +259,14 @@ func intentSource(cfg *AppConfig) string {
 	if data, err := json.Marshal(cfg.WebFetch); err == nil {
 		appendField(string(data))
 	}
+	// IM 平台接入：外部改写 config.json（改 token / 开关）后要重起 adapter，
+	// 否则用户改完配置得重启整个应用才能让机器人上线。
+	//
+	// 整段序列化进指纹（含凭据）：token 变化必须算作变更。指纹只参与
+	// 哈希比较、不落盘也不打日志，凭据不会外泄。
+	if data, err := json.Marshal(cfg.Bots); err == nil {
+		appendField(string(data))
+	}
 	appendField(itoa(cfg.Budget.MaxContextTokens))
 	appendField(itoa(cfg.Budget.MaxSteps))
 	appendField(itoa(cfg.Budget.KeepRecentToolTurns))

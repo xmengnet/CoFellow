@@ -606,6 +606,10 @@ func (app *ChatApp) prepareRunner(sess *session.Session, runner agentsession.Tur
 				// 的首次执行会被一直跳过。
 				SetModelFollowsGlobal(runner, false)
 				SetModelReasoningLevel(runner, reasoningLevel)
+				// 预算必须跟着这一轮真正要用的模型走：只换客户端不换预算时，
+				// 界面上是 1M 窗口的模型，压缩阈值却还停在全局回落的 64000，
+				// 聊几轮就凭空触发「上下文已自动压缩」。
+				agentsession.SetBudgetForModel(runner, cfg, cfg.Model)
 			}
 		}
 	}

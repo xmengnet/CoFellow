@@ -38,7 +38,9 @@ import (
 	"syscall"
 	"time"
 
+	"liyp.cc/cofellow/internal/agent/service"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/im"
 	"liyp.cc/cofellow/internal/logging"
 	"liyp.cc/cofellow/internal/remote"
 	"liyp.cc/cofellow/internal/remotehost"
@@ -105,6 +107,16 @@ func main() {
 		StartedAt: time.Now().UTC(),
 	})
 
+	// 2.5) IM 适配器：复用本进程的 Service。
+	//
+	// 无头宿主没有 ChatApp，Service 由 webapi.Server 持有；各建一份会让
+	// bot 与会话 API 同时写 ~/.cofellow，表现为静默丢数据。
+	// 未配置平台时零副作用（不建锁、不起 goroutine、不打日志）。
+	imHost, imErr := startIMHost(srv.Service())
+	if imErr != nil {
+		log.Printf("im: 适配器未能启动：%v", imErr)
+	}
+
 	// 3) 起隧道（连网关）。
 	if st.Gateway != "" {
 		host, _ := os.Hostname()
@@ -131,9 +143,37 @@ func main() {
 	<-sig
 	fmt.Println("\n👋 正在关闭...")
 	remotehost.RemoveEndpointFile()
+	// 先停适配器再停 web：适配器还在 long-poll 时关掉它的 Service 会
+	// 让最后一条消息落到半个轮次上（Stop 内部保证先 cancel 再放锁）。
+	if imHost != nil {
+		imCtx, imCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		_ = imHost.Stop(imCtx)
+		imCancel()
+	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 	_ = srv.Stop(shutdownCtx)
+}
+
+// startIMHost 按磁盘配置拉起 IM 适配器；无平台启用时返回 nil 且零副作用。
+//
+// 返回 (*im.Host, nil) 便于调用方在退出时 Stop；err 只表示「配置了但起不来」
+// （锁文件不可写等），调用方记日志即可，不影响 web/tunnel。
+//
+// 刻意不在这里再挂一个 ConfigWatcher：webapi.NewServer 已经为 Runtime 起了
+// 一个 800ms 轮询，同一份 config.json 再监听一遍会把读盘成本翻倍，而收益只是
+// 「改 token 少重启一次」——无头宿主本来就由 systemd/脚本托管，重启是常态。
+func startIMHost(svc *service.Service) (*im.Host, error) {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil || !cfg.Bots.AnyReady() {
+		// 读盘失败也让 web 照常起来：无头宿主的主要职责是远控，不是 IM。
+		return nil, nil
+	}
+	host := im.NewHost(im.HostConfig{Bots: cfg.Bots, Service: svc})
+	if err := host.Start(); err != nil {
+		return host, err
+	}
+	return host, nil
 }
 
 // loadOrInitState 读 remote.json；缺设备就建一台，缺网关地址就写入。

@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAppStore } from '../../store/useAppStore';
+import { WorkspaceFiles } from './WorkspaceFiles';
+import { GitChanges } from './GitChanges';
 import './sidepane.css';
 
 interface SidePaneProps {
@@ -146,51 +148,8 @@ export function SidePane({ workspaceDir }: SidePaneProps) {
 
       {/* 内容区域 */}
       <div className="side-pane-body">
-        {sidePaneTab === 'files' && (
-          <div
-            style={{
-              padding: 24,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              height: '100%',
-              color: 'var(--color-text-secondary)',
-              gap: 8,
-            }}
-          >
-            <FileCode size={32} strokeWidth={1.5} />
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              {workspaceDir || '当前工作区'}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', textAlign: 'center', maxWidth: 280 }}>
-              工作区文件目录与上下文浏览器，支持快速查看项目文件树与内容预览
-            </div>
-          </div>
-        )}
-
-        {sidePaneTab === 'changes' && (
-          <div
-            style={{
-              padding: 24,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              height: '100%',
-              color: 'var(--color-text-secondary)',
-              gap: 8,
-            }}
-          >
-            <GitCompare size={32} strokeWidth={1.5} />
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              代码变更检查 (Git Diff)
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', textAlign: 'center', maxWidth: 280 }}>
-              会话执行产生的本地修改与文件 Diff 审查
-            </div>
-          </div>
-        )}
+        {sidePaneTab === 'files' && <WorkspaceFiles workspaceDir={workspaceDir} />}
+        {sidePaneTab === 'changes' && <GitChanges workspaceDir={workspaceDir} />}
       </div>
     </aside>
   );

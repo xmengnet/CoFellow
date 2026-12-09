@@ -6,7 +6,7 @@
 // 目录里的 contextWindow。窗口未知时不做百分比推导，避免伪造占用。
 
 import type { ContextBreakdown, Session } from '../api/types';
-import type { LiveContextUsage } from './stream';
+import type { LiveContextUsage } from '@shared/stream';
 
 export interface ContextUsage {
   used: number;

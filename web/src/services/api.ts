@@ -7,7 +7,6 @@ import {
   AutomationUpdateOptions,
   BuddyProfile,
   EffectivePlugin,
-  FileNode,
   GitDiffResponse,
   GitStatusResponse,
   MCPServerView,
@@ -30,7 +29,10 @@ import {
   TurnEvent,
   UsageSnapshot,
   UserInstructions,
+  WorkspaceFileResponse,
+  WorkspaceTreeResponse,
 } from '../types';
+import { SESSION_EVENT_KINDS } from '@shared/events';
 import { BASE_PATH } from '../lib/basePath';
 
 /**
@@ -303,14 +305,23 @@ export const api = {
   },
 
   // 6. 工作区文件树 (v1.1)
-  async getWorkspaceTree(maxDepth = 3): Promise<FileNode> {
-    return request<FileNode>(`/api/workspace/tree?depth=${maxDepth}`);
+  //
+  // 服务端响应是 { root, workspacePath } 而不是裸 FileNode；path 用于按需
+  // 展开深层目录（tree 一次最多 6 层，默认 3 层），workspace 显式指定工作区
+  // 时草稿会话（还没有 sessionId）也能浏览。
+  async getWorkspaceTree(
+    opts: { depth?: number; path?: string; workspace?: string } = {}
+  ): Promise<WorkspaceTreeResponse> {
+    const sp = new URLSearchParams({ depth: String(opts.depth ?? 3) });
+    if (opts.path) sp.set('path', opts.path);
+    if (opts.workspace) sp.set('workspace', opts.workspace);
+    return request<WorkspaceTreeResponse>(`/api/workspace/tree?${sp.toString()}`);
   },
 
-  async getWorkspaceFile(filePath: string): Promise<{ path: string; content: string; size: number }> {
-    return request<{ path: string; content: string; size: number }>(
-      `/api/workspace/file?path=${encodeURIComponent(filePath)}`
-    );
+  async getWorkspaceFile(filePath: string, workspacePath?: string): Promise<WorkspaceFileResponse> {
+    const sp = new URLSearchParams({ path: filePath });
+    if (workspacePath) sp.set('workspace', workspacePath);
+    return request<WorkspaceFileResponse>(`/api/workspace/file?${sp.toString()}`);
   },
 
   // 7. 全局配置
@@ -622,22 +633,36 @@ export const api = {
     return request<GitStatusResponse>(`/api/git/status${q}`);
   },
 
-  async getGitDiff(file?: string, workspacePath?: string): Promise<GitDiffResponse> {
+  // 服务端参数是 path（不是 file），且返回 { path, staged, diff }，
+  // 不返回 isRepo —— 非 git 仓库由 /api/git/status 的 isRepo 判断。
+  async getGitDiff(
+    opts: { path?: string; staged?: boolean; workspace?: string } = {}
+  ): Promise<GitDiffResponse> {
     const sp = new URLSearchParams();
-    if (file) sp.set('file', file);
-    if (workspacePath) sp.set('workspace', workspacePath);
+    if (opts.path) sp.set('path', opts.path);
+    if (opts.staged) sp.set('staged', 'true');
+    if (opts.workspace) sp.set('workspace', opts.workspace);
     const qs = sp.toString() ? `?${sp.toString()}` : '';
     return request<GitDiffResponse>(`/api/git/diff${qs}`);
   },
 
   // 16. SSE 实时事件订阅器
+  // turnId 只重放这一轮的事件（服务端按 turnId 过滤）。
+  //
+  // 不传时服务端会重放「更早的完整轮次」——那是给初次进入会话用的历史补全
+  // 语义；但轮次进行中重连时用它会带回上一轮的增量，与本轮混在一起。
+  // 传了它就能只拿当前轮：running 时 fromSeq=0 补全已发出的增量，
+  // 空闲时 fromSeq=lastSeq 等价于不重放。
   subscribeEvents(
     sessionId: string,
     fromSeq: number,
     onEvent: (event: TurnEvent) => void,
-    onError?: (err: any) => void
+    onError?: (err: any) => void,
+    turnId?: string
   ): () => void {
-    const url = `${BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/events?fromSeq=${fromSeq}`;
+    const params = [`fromSeq=${fromSeq}`];
+    if (turnId) params.push(`turnId=${encodeURIComponent(turnId)}`);
+    const url = `${BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/events?${params.join('&')}`;
     const eventSource = new EventSource(url);
 
     const handleMessage = (e: MessageEvent) => {
@@ -652,33 +677,14 @@ export const api = {
     // 默认 message 事件
     eventSource.onmessage = handleMessage;
 
-    // 关键修复：当服务端推送带有 event: %s 自定义事件类型时，W3C 标准规范不会触发 onmessage，
-    // 必须为具体事件类型注册 addEventListener，否则浏览器将静默丢弃所有流式增量事件！
-    const KNOWN_EVENT_TYPES = [
-      'turn.started',
-      'step.started',
-      'reasoning.delta',
-      'text.delta',
-      'tool.start',
-      'tool.end',
-      'permission.asked',
-      'question.asked',
-      'plan.approval.asked',
-      // 交互结算：漏注册 = 已答复的卡片在页面上永远撤不掉。
-      'permission.settled',
-      'question.settled',
-      'plan.approval.settled',
-      'subagent',
-      'turn.finished',
-      // 压缩提示：服务端以 context.compacted 作为自定义 SSE 事件名推送。
-      // 不加进白名单会被浏览器静默丢弃，用户就看不到「这里压缩过」。
-      'context.compacted',
-      // 记忆召回：服务端在每轮开头推一条，说明这一轮带上了哪些记忆。
-      // 属于纯提示事件，漏掉不影响对话，但手机上看不到「它想起了什么」。
-      'memory.recalled',
-    ];
-
-    for (const evType of KNOWN_EVENT_TYPES) {
+    // 服务端用自定义 event: 名推送，W3C 规范下这些事件不会触发 onmessage，
+    // 必须逐个 addEventListener，否则浏览器静默丢弃（流式增量全丢）。
+    //
+    // 白名单来自 shared/events.ts：桌面端与手机端共用同一份 kind 表。
+    // 之前 web 自己维护的清单少了 model.step / stream.discarded /
+    // model.retrying / session.viewed 四个，导致容量面板不刷新、断流恢复后
+    // 出现重复尾巴——这正是两端各自抄一份清单的代价。
+    for (const evType of SESSION_EVENT_KINDS) {
       eventSource.addEventListener(evType, handleMessage as EventListener);
     }
 
@@ -687,7 +693,7 @@ export const api = {
     };
 
     return () => {
-      for (const evType of KNOWN_EVENT_TYPES) {
+      for (const evType of SESSION_EVENT_KINDS) {
         eventSource.removeEventListener(evType, handleMessage as EventListener);
       }
       eventSource.close();
@@ -716,11 +722,14 @@ export const api = {
     eventSource.onmessage = handleMessage;
     // 与服务端 keep-alive 心跳区分：真实事件都带自定义 event 名，
     // 必须逐个注册监听，否则浏览器会静默丢弃（同 subscribeEvents 的坑）。
+    // 关注流只推终态与三类交互请求 + 桌面已查看；跨会话没有 fromSeq，
+    // 重连后状态从会话列表取。
     const NOTABLE_EVENT_TYPES = [
       'turn.finished',
       'permission.asked',
       'question.asked',
       'plan.approval.asked',
+      'session.viewed',
     ];
     for (const evType of NOTABLE_EVENT_TYPES) {
       eventSource.addEventListener(evType, handleMessage as EventListener);

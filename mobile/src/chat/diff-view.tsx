@@ -5,7 +5,7 @@
 import { useMemo } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { parseUnifiedDiff, type DiffLineKind } from './diff';
+import { parseUnifiedDiff, type DiffLineKind } from '@shared/diff';
 import type { Theme } from '../ui/theme';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });

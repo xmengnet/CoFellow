@@ -1,0 +1,48 @@
+/* Unified diff 渲染（tools 卡片与侧栏变更页共用） */
+
+.diff-view {
+  overflow: auto;
+  max-width: 100%;
+  background: var(--color-bg-container-secondary);
+  border-radius: var(--radius-sm);
+}
+
+.diff-view--empty {
+  padding: 12px;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+}
+
+.diff-view__inner {
+  display: inline-block;
+  min-width: 100%;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.diff-view__line {
+  padding: 0 10px;
+  white-space: pre;
+  color: var(--color-text-secondary);
+}
+
+.diff-view__line[data-kind='add'] {
+  color: var(--color-success);
+  background: var(--color-success-bg);
+}
+
+.diff-view__line[data-kind='del'] {
+  color: var(--color-error);
+  background: var(--color-error-bg);
+}
+
+.diff-view__line[data-kind='hunk'] {
+  color: var(--color-info);
+  background: var(--color-info-bg);
+}
+
+.diff-view__line[data-kind='meta'] {
+  color: var(--color-text-tertiary);
+}

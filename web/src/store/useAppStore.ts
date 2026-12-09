@@ -19,6 +19,17 @@ import {
   setNotificationClickHandler,
   showWebNotification,
 } from '../lib/webNotifications';
+import {
+  emptyStream,
+  markAnswered,
+  reconcilePending,
+  settledCovered,
+  streamApplyEvent,
+  streamIsRunning,
+  type StreamState,
+} from '@shared/stream';
+import { isRecord, payloadString } from '@shared/events';
+import type { Message as SharedMessage } from '@shared/contract';
 
 export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'settings' | 'plugins';
 export type SidePaneTab = 'files' | 'changes';
@@ -54,7 +65,18 @@ interface AppState {
     modelId?: string;
     reasoningLevel?: string;
   };
-  streamingMessage: ModelMessage | null;
+  /**
+   * stream 是当前轮的实时归约状态（@shared/stream 的 StreamState）。
+   *
+   * 为什么不是「一个拼装好的 assistant 消息」：
+   *   - 片段顺序必须是模型真实产出顺序（思考 / 正文 / 工具交错），拼成单条
+   *     消息后再按类型分组会丢掉这个顺序；
+   *   - 事件重放与断流恢复需要 (turnId, seq) 幂等归约、按码点倒摘半截正文、
+   *     增量的去重拼接——这些逻辑与手机端完全相同，共用一份才不会两端漂移。
+   *
+   * 渲染侧用 streamRows(stream) 取「已结算行 + 活动行」，再与历史行合并。
+   */
+  stream: StreamState;
   // compactionNotices 按会话保存上下文压缩提示。
   // 与 messages 分开：提示不是对话内容，不能进入模型历史或消息快照。
   compactionNotices: Record<string, string[]>;
@@ -174,7 +196,8 @@ function subscribeActiveSession(
   sessionId: string,
   fromSeq: number,
   set: (partial: any) => void,
-  get: () => any
+  get: () => any,
+  turnId?: string
 ) {
   if (activeEventUnsub) {
     activeEventUnsub();
@@ -207,7 +230,8 @@ function subscribeActiveSession(
           void get().recoverSession();
         }
       }, 1500);
-    }
+    },
+    turnId
   );
 }
 
@@ -296,7 +320,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isDraft: false,
   draftProject: null,
   draftExecution: undefined,
-  streamingMessage: null,
+  stream: emptyStream(),
   compactionNotices: {},
   isGenerating: false,
   isLoadingSession: false,
@@ -359,7 +383,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       draftExecution: project?.execution ? { ...project.execution } : undefined,
       activeSessionId: null,
       activeSnapshot: null,
-      streamingMessage: null,
+      stream: emptyStream(),
       isGenerating: false,
       activeView: 'chat',
     });
@@ -565,21 +589,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       draftExecution: undefined,
       activeSessionId: id,
       isLoadingSession: true,
-      streamingMessage: null,
+      stream: emptyStream(),
       isGenerating: false,
       error: null,
     });
-
     try {
       const snapshot = await api.getSessionSnapshot(id);
-      set({
-        activeSnapshot: snapshot,
-        isLoadingSession: false,
-        // 用快照里的真实状态校正：切后台再回来时事件可能已丢，
-        // 只靠 turn.finished 收尾会让界面永远停在「生成中」。
-        isGenerating: snapshot.running === true,
-      });
-      subscribeActiveSession(id, snapshot.lastSeq || 0, set, get);
+      // 用快照里的真实状态校正：切后台再回来时事件可能已丢，
+      // 只靠 turn.finished 收尾会让界面永远停在「生成中」。
+      applySnapshot(set, get, snapshot);
+      set({ isLoadingSession: false });
+      // 与服务端订阅口径对齐（手机端 openStream 同款）：
+      //   - 正在跑：fromSeq=0 + turnId，只要当前这一轮的完整重放，
+      //     否则会连更早的已完成轮次一起重放，历史被画两遍；
+      //   - 没在跑：从 lastSeq 起，只要新事件。
+      subscribeActiveSession(
+        id,
+        snapshot.running === true ? 0 : snapshot.lastSeq || 0,
+        set,
+        get,
+        snapshot.running === true ? snapshot.lastTurnId : undefined
+      );
     } catch (err: any) {
       set({ error: err.message, isLoadingSession: false });
     }
@@ -599,24 +629,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     // 草稿态没有后端会话，没有什么可恢复的。
     if (!activeSessionId || isDraft) return;
 
+    // 记下请求发起时刻：快照在途期间新到的审批卡不能被「快照里没有」误删。
+    const requestStartedAt = Date.now();
     try {
       const snapshot = await api.getSessionSnapshot(activeSessionId);
       // 期间用户可能已经切走了：别用旧会话的快照覆盖当前视图。
       if (get().activeSessionId !== activeSessionId) return;
 
-      const streaming = get().streamingMessage;
+      // 事件侧投影用快照对账：只丢「快照请求发出前就已收到、快照里却没有」
+      // 的卡片（那说明它已在别处结算），在途新事件不误删。
+      const prevStream = get().stream;
+      const reconciled = reconcilePending(prevStream, snapshot.pendingInteractions, requestStartedAt);
+      // 服务端说没在跑了，残留的活动行就是不会被落盘的半句话：结算成普通行
+      // 留着看，而不是凭空消失（phase 的归约本该由 turn.finished 负责，
+      // 走到这里说明那个事件已经丢了）。
+      const stream =
+        snapshot.running === true || prevStream.phase !== 'running'
+          ? reconciled
+          : { ...reconciled, phase: 'finished' as const };
       set({
         activeSnapshot: snapshot,
         isLoadingSession: false,
-        isGenerating: snapshot.running === true,
-        // 服务端说没在跑了，残留的半截流式消息就该丢掉：
-        // 它不会被落盘，留着只会让用户看到永久不动的半句话。
-        streamingMessage: snapshot.running === true ? streaming : null,
+        stream,
+        isGenerating: streamIsRunning(stream, snapshot.running === true, snapshot.lastTurnId),
         // 快照拿到就说明管道通了。
         connection: 'online',
       });
 
-      subscribeActiveSession(activeSessionId, snapshot.lastSeq || 0, set, get);
+      // 订阅口径与 selectSession 相同：在跑就只要当前轮（fromSeq=0 + turnId），
+      // 没在跑就只接新事件。
+      subscribeActiveSession(
+        activeSessionId,
+        snapshot.running === true ? 0 : snapshot.lastSeq || 0,
+        set,
+        get,
+        snapshot.running === true ? snapshot.lastTurnId : undefined
+      );
       // 列表上的「N 个任务跑完了」也要跟上。
       void get().loadSessions();
     } catch (err) {
@@ -795,7 +843,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     try {
       const snapshot = await api.truncateSession(activeSessionId, messageIndex);
-      set({ activeSnapshot: snapshot, streamingMessage: null });
+      // 截断后旧的流式行已经不存在了（它引用的消息被切掉），必须整体丢弃。
+      set({ activeSnapshot: snapshot, stream: emptyStream() });
       await get().sendMessage(newText);
     } catch (err: any) {
       set({ error: err.message });
@@ -864,253 +913,153 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
+// removePendingInteraction 在「本页已经答复了」时立刻撤卡，不等 settled 事件
+// 或快照刷新（桌面答复后 Web 停在页面上也必须马上消失）。
+//
+// 两处都要改：事件侧投影（stream.pending）与快照侧（activeSnapshot）。
+// 渲染用 mergePending 把两者按 requestId 合并，漏改任一处卡片都会残留。
 function removePendingInteraction(requestId: string, set: any, get: any) {
+  const stream = get().stream;
+  const answered = markAnswered(stream, requestId);
+  if (answered !== stream) set({ stream: answered });
+
   const { activeSnapshot } = get();
   if (!activeSnapshot) return;
+  const pending = activeSnapshot.pendingInteractions || [];
+  if (!pending.some((item: PendingInteraction) => item.requestId === requestId)) return;
   set({
     activeSnapshot: {
       ...activeSnapshot,
-      pendingInteractions: (activeSnapshot.pendingInteractions || []).filter(
+      pendingInteractions: pending.filter(
         (item: PendingInteraction) => item.requestId !== requestId
       ),
     },
   });
 }
 
-function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
-  const { activeSessionId, activeSnapshot, streamingMessage } = get();
-  if (event.sessionId !== activeSessionId) return;
+// asSharedMessages 把 web 的消息数组交给 shared 的对账函数。
+//
+// 两者只在 toolCalls[].id 上不同形（web 可选、shared 必填），而 settledCovered
+// 只读 role / content / toolCalls[].id，做一次显式转换即可，不为它改 shared 契约。
+function asSharedMessages(messages: ModelMessage[] | null | undefined): SharedMessage[] {
+  return (messages ?? []) as unknown as SharedMessage[];
+}
 
-  switch (event.kind) {
-    case 'turn.started': {
-      set({
-        isGenerating: true,
-        streamingMessage: {
-          role: 'assistant',
-          content: { text: '', isText: true },
-          reasoning: '',
-          toolCalls: [],
-          createdAt: event.at,
-        },
-      });
-      break;
-    }
-
-    case 'reasoning.delta': {
-      const cur = streamingMessage || {
-        role: 'assistant',
-        content: { text: '', isText: true },
-        reasoning: '',
-        toolCalls: [],
-        createdAt: event.at,
-      };
-      set({
-        streamingMessage: {
-          ...cur,
-          reasoning: (cur.reasoning || '') + (event.payload?.text || ''),
-        },
-      });
-      break;
-    }
-
-    case 'text.delta': {
-      const cur = streamingMessage || {
-        role: 'assistant',
-        content: { text: '', isText: true },
-        reasoning: '',
-        toolCalls: [],
-        createdAt: event.at,
-      };
-      set({
-        streamingMessage: {
-          ...cur,
-          content: {
-            ...cur.content,
-            text: cur.content.text + (event.payload?.text || ''),
-          },
-        },
-      });
-      break;
-    }
-
-    case 'tool.start': {
-      const cur = streamingMessage || {
-        role: 'assistant',
-        content: { text: '', isText: true },
-        reasoning: '',
-        toolCalls: [],
-        createdAt: event.at,
-      };
-      const toolCalls = [...(cur.toolCalls || [])];
-      toolCalls.push({
-        step: event.payload.step,
-        callId: event.payload.callId,
-        name: event.payload.name,
-        input: event.payload.input,
-        status: 'running',
-      });
-      set({
-        streamingMessage: {
-          ...cur,
-          toolCalls,
-        },
-      });
-      break;
-    }
-
-    case 'tool.end': {
-      if (!streamingMessage) return;
-      const toolCalls = ((streamingMessage as any).toolCalls || []).map((t: any) => {
-        if (t.callId === event.payload.callId || t.id === event.payload.callId) {
-          return {
-            ...t,
-            output: event.payload.output,
-            err: event.payload.err,
-            durationMs: event.payload.durationMs,
-            status: event.payload.err ? 'error' : 'success',
-          };
-        }
-        return t;
-      });
-      set({
-        streamingMessage: {
-          ...streamingMessage,
-          toolCalls,
-        },
-      });
-      break;
-    }
-
-    case 'permission.asked': {
-      if (!activeSnapshot) return;
-      const exists = (activeSnapshot.pendingInteractions || []).some(
-        (p: PendingInteraction) => p.requestId === event.payload.requestId
-      );
-      if (!exists) {
-        const item: PendingInteraction = {
-          type: 'permission',
-          requestId: event.payload.requestId,
-          sessionId: event.sessionId,
-          toolName: event.payload.toolName,
-          risk: event.payload.risk,
-          reason: event.payload.reason,
-          input: event.payload.input,
-        };
-        set({
-          activeSnapshot: {
-            ...activeSnapshot,
-            pendingInteractions: [...(activeSnapshot.pendingInteractions || []), item],
-          },
-        });
-      }
-      break;
-    }
-
-    case 'question.asked': {
-      if (!activeSnapshot) return;
-      const exists = (activeSnapshot.pendingInteractions || []).some(
-        (p: PendingInteraction) => p.requestId === event.payload.requestId
-      );
-      if (!exists) {
-        const item: PendingInteraction = {
-          type: 'question',
-          requestId: event.payload.requestId,
-          sessionId: event.sessionId,
-          questions: event.payload.questions,
-        };
-        set({
-          activeSnapshot: {
-            ...activeSnapshot,
-            pendingInteractions: [...(activeSnapshot.pendingInteractions || []), item],
-          },
-        });
-      }
-      break;
-    }
-
-    case 'plan.approval.asked': {
-      if (!activeSnapshot) return;
-      const exists = (activeSnapshot.pendingInteractions || []).some(
-        (p: PendingInteraction) => p.requestId === event.payload.requestId
-      );
-      if (!exists) {
-        const item: PendingInteraction = {
-          type: 'plan-approval',
-          requestId: event.payload.requestId,
-          sessionId: event.sessionId,
-          plan: event.payload.plan,
-          allowedPrompts: event.payload.allowedPrompts,
-        };
-        set({
-          activeSnapshot: {
-            ...activeSnapshot,
-            pendingInteractions: [...(activeSnapshot.pendingInteractions || []), item],
-          },
-        });
-      }
-      break;
-    }
-
-    case 'permission.settled':
-    case 'question.settled':
-    case 'plan.approval.settled': {
-      // 交互结算：按 RequestID 撤卡，与答复来自哪一端无关
-      // （桌面答复后 Web 停在页面上也必须立刻消失，不能等重进页面）。
-      // 快照里若还带着这张卡（结算前取的），这次结算事件就是权威事实。
-      removePendingInteraction(event.payload.requestId, set, get);
-      break;
-    }
-
-    case 'turn.finished': {
-      // 结束本轮
-      const finalMsg = get().streamingMessage;
-      if (finalMsg && activeSnapshot) {
-        set({
-          activeSnapshot: {
-            ...activeSnapshot,
-            session: {
-              ...activeSnapshot.session,
-              messages: [...(activeSnapshot.session.messages || []), finalMsg],
-            },
-          },
-        });
-      }
-      set({
-        isGenerating: false,
-        streamingMessage: null,
-      });
-      // 刷新会话消息数等元信息，并拉取最新快照以同步真实账单和状态
-      get().loadSessions();
-      if (activeSessionId) {
-        api.getSessionSnapshot(activeSessionId).then((latestSnap) => {
-          if (get().activeSessionId === activeSessionId) {
-            set({ activeSnapshot: latestSnap });
-          }
-        }).catch(() => {});
-      }
-      break;
-    }
-
-    case 'context.compacted': {
-      // 压缩提示只解释「历史为什么变短」，不是真实对话内容。
-      // 这里记录到独立的 notices 列表，由会话区渲染成分隔行；
-      // 绝不能塞进 user/assistant 消息，否则会被当成模型历史回放。
-      const payload = event.payload || {};
-      const notice = compactionNoticeText(
-        String(payload.trigger || 'auto'),
-        Number(payload.preTokens || 0),
-        Number(payload.postTokens || 0)
-      );
-      const prev = get().compactionNotices || {};
-      set({
-        compactionNotices: {
-          ...prev,
-          [event.sessionId]: [...(prev[event.sessionId] || []), notice],
-        },
-      });
-      break;
-    }
+// traceFrom 返回「本轮输出的起点」：最后一条用户消息的下标 + 1。
+//
+// 为什么不用「本轮开始前的消息条数」计数器：turn.finished 到达时快照可能已经
+// 落盘了本轮输出，此时计数器会把它一起框进 base，对账窗口变空，结算行永远清
+// 不掉（同一轮就画两遍）。按「最后一条用户消息之后」切则与落盘时机无关。
+function traceFrom(messages: SharedMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return i + 1;
   }
+  return 0;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+// refreshAfterFinish 在轮末等快照追平本轮输出。
+//
+// 为什么不能拉一次就算：turn.finished 到达时消息往往还没落盘，此时快照只比
+// 本轮开始前多了用户消息。若据此清掉结算行，界面会闪一下空白，然后历史行才
+// 姗姗来迟。这里按 350ms 起步、最多 5 次 × 500ms 轮询，直到快照真的包含本轮
+// 的正文或工具调用（按内容比对，不按条数——条数会把「只有用户消息」误判成追平）。
+async function refreshAfterFinish(set: any, get: () => any) {
+  await delay(350);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    let snapshot: SnapshotResponse;
+    try {
+      snapshot = await api.getSessionSnapshot(sessionId);
+    } catch {
+      return;
+    }
+    // 期间用户可能切走了：别用旧会话的快照覆盖当前视图。
+    if (get().activeSessionId !== sessionId) return;
+    applySnapshot(set, get, snapshot);
+    if (!get().stream.settled.length) return;
+    await delay(500);
+  }
+}
+
+// applySnapshot 写入快照，并顺手清掉已被快照覆盖的结算行。
+//
+// 不清会怎样：turn.finished 把活动行搬进 settled 等落盘，而快照随后也带了同一轮
+// 的消息——历史行与结算行同时画，同一轮出现两遍。判据必须按内容（settledCovered），
+// 不能按条数：快照可能只落了用户消息，条数对得上却内容没到。
+function applySnapshot(set: any, get: () => any, snapshot: SnapshotResponse) {
+  const messages = asSharedMessages(snapshot.session?.messages);
+  const stream = get().stream;
+  const covered = stream.settled.length > 0 &&
+    settledCovered(messages, traceFrom(messages), stream.settled);
+  set({
+    activeSnapshot: snapshot,
+    isGenerating: streamIsRunning(stream, snapshot.running === true, snapshot.lastTurnId),
+    ...(covered ? { stream: { ...stream, settled: [] } } : {}),
+  });
+}
+
+// handleIncomingEvent 把一条 SSE 事件折进当前会话状态。
+//
+// 归约本身交给 @shared/stream（与手机端同一份实现）：片段顺序、(turnId, seq)
+// 幂等、断流后按码点倒摘半截正文、待办卡片增删都由它负责，web 不再自己拼
+// 一条 assistant 消息。这里只保留 web 独有的四件事：
+//   - 会话过滤；
+//   - 压缩提示（web 用独立 notices 渲染分隔行）；
+//   - 轮末落盘对账（防同一轮被画两遍）；
+//   - 生成态派生。
+function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
+  const { activeSessionId } = get();
+  // sessionId 在 shared 契约里可选（跨会话关注流里有不带会话身份的终态事件）。
+  // 本页只处理当前会话，缺失身份的一律丢弃。
+  if (!event.sessionId || event.sessionId !== activeSessionId) return;
+
+  const prevStream = get().stream;
+  const stream = streamApplyEvent(prevStream, event);
+  if (stream !== prevStream) {
+    const snapshot = get().activeSnapshot;
+    set({
+      stream,
+      // 生成态以归约为准，同时考虑「快照 running 可能已过期」：
+      // phase=running → 在跑；本轮已 finished 且快照 lastTurnId 就是它 → 不在跑；
+      // 其余回落快照 running（排队的下一轮）。
+      isGenerating: streamIsRunning(stream, snapshot?.running === true, snapshot?.lastTurnId),
+    });
+  }
+
+  if (event.kind === 'context.compacted') {
+    // 压缩提示只解释「历史为什么变短」，不是真实对话内容。
+    // 这里记录到独立的 notices 列表，由会话区渲染成分隔行；
+    // 绝不能塞进 user/assistant 消息，否则会被当成模型历史回放。
+    const trigger = payloadString(event.payload, 'trigger') || 'auto';
+    const preTokens = positiveNumber(event.payload, 'preTokens');
+    const postTokens = positiveNumber(event.payload, 'postTokens');
+    const notice = compactionNoticeText(trigger, preTokens, postTokens);
+    const prev = get().compactionNotices || {};
+    const key = event.sessionId;
+    set({ compactionNotices: { ...prev, [key]: [...(prev[key] || []), notice] } });
+    return;
+  }
+
+  if (event.kind !== 'turn.finished') return;
+  // 列表上的「N 个任务跑完了」要跟上。
+  void get().loadSessions();
+  // 轮末对账：这是「同一轮画两遍」的修复点。旧实现无条件把拼好的 assistant
+  // 消息 push 进快照 messages，于是快照里既有落盘的真消息、也有前端拼的仿制品。
+  // 现在改成按内容判断快照是否已含本轮输出：已含就清掉结算行让历史行接管，
+  // 未含就先留着（否则界面闪一下空白），轮询等落盘后自动接手。
+  if (get().stream.settled.length) void refreshAfterFinish(set, get);
+}
+
+// positiveNumber 从事件 payload 读非负数字字段（缺失/畸形回落 0）。
+function positiveNumber(payload: unknown, key: string): number {
+  if (!isRecord(payload)) return 0;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 // compactionNoticeText 生成用户可读的压缩说明。

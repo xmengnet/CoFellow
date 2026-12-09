@@ -1587,7 +1587,10 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 			}
 			runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
 				o.MaxSteps = maxStepsOf(next)
-				o.BudgetOpts = deriveBudgetOptions(next)
+				// 预算必须按 runner **自己**的模型推导：跟随全局的会话用新全局模型，
+				// 有自己的模型记忆的会话仍用原模型窗口。否则全局切到一个没有窗口
+				// 元数据的模型时，1M 窗口的会话预算会一起掉到 64000，聊几轮就压缩。
+				o.BudgetOpts = deriveBudgetOptionsForRunnerModel(next, prov, mod)
 				o.ToolLoading = toolLoadingMode(next)
 				if followsGlobal {
 					o.ToolImages = next.Model.SupportsVision
@@ -1779,7 +1782,9 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 		}
 		runner.UpdateOptions(func(o *loop.TurnLoopOptions) {
 			o.MaxSteps = maxStepsOf(latest)
-			o.BudgetOpts = deriveBudgetOptions(latest)
+			// 与 ApplyConfig 同口径：预算按 runner 自己的模型推导，
+			// 不跟随全局的会话不能被这次全局保存一起改成全局窗口。
+			o.BudgetOpts = deriveBudgetOptionsForRunnerModel(latest, prov, mod)
 			if followsGlobal {
 				o.ToolImages = latest.Model.SupportsVision
 			}
@@ -2417,48 +2422,29 @@ func toolLoadingMode(cfg *config.AppConfig) loop.ToolLoadingMode {
 // 窗口已知时按「窗口 - 输出预留 - 10% 安全余量」计算；未知窗口回落到配置预算。
 // 这样 128k/200k 模型不会仍被默认 64000 截断，同时保留小窗口模型的安全边界。
 func deriveBudgetOptions(cfg *config.AppConfig) corecontext.BudgetOptions {
-	keep := config.DefaultKeepRecentToolTurns
-	fallback := config.DefaultMaxContextTokens
-	if cfg != nil {
-		if cfg.Budget.KeepRecentToolTurns > 0 {
-			keep = cfg.Budget.KeepRecentToolTurns
-		}
-		if cfg.Budget.MaxContextTokens > 0 {
-			fallback = cfg.Budget.MaxContextTokens
-		}
+	if cfg == nil {
+		return agentsession.DeriveBudgetOptions(nil, config.ModelConfig{})
 	}
+	return agentsession.DeriveBudgetOptions(cfg, cfg.Model)
+}
 
-	maxInput := fallback
-	if cfg != nil && cfg.Model.ContextWindow > 0 {
-		window := cfg.Model.ContextWindow
-		reserve := cfg.Model.MaxOutputTokens
-		if reserve <= 0 {
-			reserve = 4096
-		}
-		candidate := window - reserve - window/10
-		// 小窗口模型不能回落到更大的默认预算，否则仍会超窗；至少保留 2048 输入预算。
-		if candidate < 2048 {
-			candidate = window - reserve
-		}
-		if candidate < 2048 {
-			candidate = 2048
-		}
-		maxInput = candidate
+// deriveBudgetOptionsForRunnerModel 按 runner 记录的模型身份推导预算。
+//
+// 全局配置热更新时不能一刀切地把全局预算写进每个会话 runner：跟随全局的会话
+// 该换成新全局模型的窗口，但有着自己模型记忆的会话必须继续用它自己那份窗口，
+// 否则「全局切到一个没有窗口元数据的模型」会让所有会话的压缩阈值一起掉到
+// 64000（大窗口会话聊几轮就被压缩）。
+//
+// 身份在配置里查不到（模型已被删除/停用）时回落到全局模型：那种情况下
+// 会话记录的模型本来也用不了，下一轮 PrepareRunner 会把会话切回全局默认。
+func deriveBudgetOptionsForRunnerModel(cfg *config.AppConfig, providerID, modelID string) corecontext.BudgetOptions {
+	if cfg == nil {
+		return agentsession.DeriveBudgetOptions(nil, config.ModelConfig{})
 	}
-
-	opts := corecontext.BudgetOptions{
-		MaxTokens:           maxInput,
-		KeepRecentToolTurns: keep,
+	if resolved, ok := cfg.ResolveModel(providerID, modelID); ok {
+		return agentsession.DeriveBudgetOptions(cfg, resolved)
 	}
-	if cfg != nil {
-		// 自动压缩默认开启（nil = 用默认）；微压缩默认关闭（nil = 关闭）。
-		opts.AutoCompactEnabled = cfg.Budget.AutoCompact
-		opts.MicrocompactEnabled = cfg.Budget.Microcompact
-		if cfg.Budget.MicrocompactKeepRecentGroups > 0 {
-			opts.KeepRecentToolTurns = cfg.Budget.MicrocompactKeepRecentGroups
-		}
-	}
-	return opts
+	return agentsession.DeriveBudgetOptions(cfg, cfg.Model)
 }
 
 // Close 优雅释放所有外部进程与定时资源

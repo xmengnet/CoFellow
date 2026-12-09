@@ -6,6 +6,7 @@ import {
   Zap,
   CornerDownLeft,
 } from 'lucide-react';
+import { isRecord, payloadString } from '@shared/events';
 import type { PendingInteraction } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { MarkdownView } from '../../components/MarkdownView';
@@ -31,6 +32,15 @@ function formatToolTitle(toolName?: string): string {
 
 function getParamCount(input: unknown): number {
   if (input == null) return 0;
+  if (typeof input === 'string') {
+    if (!input) return 0;
+    // 服务端的 input 是已 JSON 字符串化的对象，先尝试还原再数键。
+    try {
+      return getParamCount(JSON.parse(input));
+    } catch {
+      return 1;
+    }
+  }
   if (typeof input === 'object') {
     return Object.keys(input).length;
   }
@@ -66,13 +76,13 @@ export function Interactions({ interactions }: InteractionsProps) {
       <div className="chat-dock__panel">
         {interactions.map((interaction) => (
           <div className="chat-dock__item" key={interaction.requestId}>
-            {interaction.type === 'permission' && (
+            {interaction.kind === 'permission' && (
               <PermissionCard interaction={interaction} />
             )}
-            {interaction.type === 'question' && (
+            {interaction.kind === 'question' && (
               <QuestionCard interaction={interaction} />
             )}
-            {interaction.type === 'plan-approval' && (
+            {interaction.kind === 'plan.approval' && (
               <PlanApprovalCard interaction={interaction} />
             )}
           </div>
@@ -94,9 +104,15 @@ function PermissionCard({ interaction }: { interaction: PendingInteraction }) {
   const [feedback, setFeedback] = useState('');
   const [showParams, setShowParams] = useState(false);
 
-  const risk = interaction.risk || 'normal';
-  const paramCount = getParamCount(interaction.input);
-  const inputStr = prettyInput(interaction.input);
+  // payload 是服务端事件的原文（Go 侧 json.RawMessage 原样透传），字段名对齐
+  // PermissionAskedPayload 的 json tag。注意 input 在服务端已是 JSON 字符串，
+  // 不是对象——按字符串取，交给 prettyInput 再美化。
+  const risk = payloadString(interaction.payload, 'risk') || 'normal';
+  const toolName = payloadString(interaction.payload, 'toolName');
+  const reason = payloadString(interaction.payload, 'reason');
+  const rawInput = payloadString(interaction.payload, 'input');
+  const paramCount = getParamCount(rawInput);
+  const inputStr = prettyInput(rawInput);
 
   const handleSubmit = async () => {
     if (choice === 'allow-once') {
@@ -126,7 +142,7 @@ function PermissionCard({ interaction }: { interaction: PendingInteraction }) {
       <div className="lobe-approval__head">
         <div className="lobe-approval__title-row">
           <span className="lobe-approval__title">
-            {formatToolTitle(interaction.toolName)}
+            {formatToolTitle(toolName)}
           </span>
           {risk !== 'normal' && (
             <span className="lobe-approval__risk-badge" data-risk={risk}>
@@ -134,9 +150,7 @@ function PermissionCard({ interaction }: { interaction: PendingInteraction }) {
             </span>
           )}
         </div>
-        {interaction.reason && (
-          <div className="lobe-approval__reason">{interaction.reason}</div>
-        )}
+        {reason && <div className="lobe-approval__reason">{reason}</div>}
       </div>
 
       {/* 参数折叠栏 */}
@@ -250,11 +264,47 @@ function PermissionCard({ interaction }: { interaction: PendingInteraction }) {
   );
 }
 
+/**
+ * 从 QuestionAskedPayload 里取出问题列表。
+ *
+ * payload.questions 的形状是 `[{header?, question, options?, multiSelect?}]`，
+ * answers 的键就是 question 原文（Go 侧 SubmitAnswersByID 按题面文本匹配），
+ * 所以这里不能改用下标。
+ */
+interface QuestionItem {
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+function parseQuestions(payload: unknown): QuestionItem[] {
+  if (!isRecord(payload) || !Array.isArray(payload.questions)) return [];
+  return payload.questions.map((raw) => {
+    const q = isRecord(raw) ? raw : {};
+    const options = Array.isArray(q.options)
+      ? q.options.map((opt) => {
+          const o = isRecord(opt) ? opt : {};
+          return {
+            label: typeof o.label === 'string' ? o.label : '',
+            description: typeof o.description === 'string' ? o.description : '',
+          };
+        })
+      : [];
+    return {
+      header: typeof q.header === 'string' ? q.header : '',
+      question: typeof q.question === 'string' ? q.question : '',
+      options,
+      multiSelect: q.multiSelect === true,
+    };
+  });
+}
+
 function QuestionCard({ interaction }: { interaction: PendingInteraction }) {
   const respondQuestions = useAppStore((s) => s.respondQuestions);
   const interrupt = useAppStore((s) => s.interrupt);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const questions = interaction.questions || [];
+  const questions = parseQuestions(interaction.payload);
 
   const submit = () => {
     void respondQuestions(interaction.requestId, answers);
@@ -356,6 +406,7 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
   const interrupt = useAppStore((s) => s.interrupt);
   const [rejectReason, setRejectReason] = useState('');
   const [showReject, setShowReject] = useState(false);
+  const plan = payloadString(interaction.payload, 'plan');
 
   return (
     <div className="lobe-approval">
@@ -368,9 +419,9 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
         </div>
       </div>
 
-      {interaction.plan && (
+      {plan && (
         <div className="lobe-approval__plan-content">
-          <MarkdownView content={interaction.plan} />
+          <MarkdownView content={plan} />
         </div>
       )}
 

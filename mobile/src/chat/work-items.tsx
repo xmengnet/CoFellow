@@ -23,11 +23,11 @@ import {
 } from 'lucide-react-native';
 
 import { ArtifactStrip } from './artifact-strip';
-import { bashInfo, bashLines, isBashTool } from './bash';
-import { diffStats, isUnifiedDiffText } from './diff';
+import { bashInfo, bashLines, isBashTool } from '@shared/bash';
+import { diffStats, isUnifiedDiffText } from '@shared/diff';
 import { hasSearchCard, hostOf, parseSearchOutput } from './search-card';
 import { DiffView } from './diff-view';
-import type { ToolView } from './history';
+import type { ToolView } from '@shared/history';
 import {
   formatGroupStatistics,
   groupIconCategory,
@@ -36,7 +36,7 @@ import {
   toolTitle,
   type WorkCategory,
   type WorkEntry,
-} from './work-groups';
+} from '@shared/work-groups';
 import type { Theme } from '../ui/theme';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });

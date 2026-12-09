@@ -3,7 +3,7 @@
 // 全部不依赖 React/网络，UI（胶囊与详情面板）只做渲染，测试直接钉边界。
 
 import type { BackgroundTask } from '../api/types';
-import { stripAnsi } from './bash';
+import { stripAnsi } from '@shared/bash';
 
 /**
  * parseBackgroundTime 解析服务端的 RFC3339Nano 时间。

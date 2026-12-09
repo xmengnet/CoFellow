@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react';
 import { AppState, Platform, View } from 'react-native';
 
 import { mobileUserAgentFor, setMobileUserAgent } from '../src/api/client';
-import { isRecord, payloadString, type TurnEvent } from '../src/api/events';
+import { isRecord, payloadString, type TurnEvent } from '@shared/events';
 import { subscribeNotableEvents } from '../src/api/sse';
 import type { SessionMeta } from '../src/api/types';
 import {

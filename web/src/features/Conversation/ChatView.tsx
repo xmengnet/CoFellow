@@ -11,7 +11,8 @@ import { ProductAvatar } from '../../ui/ProductAvatar';
 import { MessageItem } from './MessageItem';
 import { Welcome } from './Welcome';
 import { WorkingStatusRow } from './WorkingStatusRow';
-import { buildTurns } from './model';
+import { buildChatRows } from './model';
+import { mergePending } from '@shared/stream';
 import { useAutoScroll } from './useAutoScroll';
 import './chat.css';
 
@@ -29,7 +30,7 @@ export function ChatView() {
   const activeSnapshot = useAppStore((s) => s.activeSnapshot);
   const isDraft = useAppStore((s) => s.isDraft);
   const draftProject = useAppStore((s) => s.draftProject);
-  const streamingMessage = useAppStore((s) => s.streamingMessage);
+  const stream = useAppStore((s) => s.stream);
   const isGenerating = useAppStore((s) => s.isGenerating);
   const projects = useAppStore((s) => s.projects);
   const editAndResend = useAppStore((s) => s.editAndResend);
@@ -42,13 +43,18 @@ export function ChatView() {
 
   const session = activeSnapshot?.session;
   const messages = session?.messages ?? EMPTY_MESSAGES;
-  const pendingInteractions =
-    activeSnapshot?.pendingInteractions ?? EMPTY_INTERACTIONS;
+  // 待处理卡片来自两处：快照的实时状态，与事件流里已收到但快照还没追上的。
+  // 只取快照会让「刚弹出的新审批」等到下一次刷新才出现；只取事件会让重进页面
+  // 时本该还在的卡片消失。mergePending 按 requestId 合并、快照在前（稳定顺序）。
+  const pendingInteractions = useMemo(
+    () => mergePending(activeSnapshot?.pendingInteractions ?? EMPTY_INTERACTIONS, stream.pending),
+    [activeSnapshot?.pendingInteractions, stream.pending]
+  );
   const hasPending = pendingInteractions.length > 0;
 
   const turns = useMemo(
-    () => buildTurns(messages, streamingMessage, activeSessionId ?? undefined),
-    [messages, streamingMessage, activeSessionId]
+    () => buildChatRows(messages, stream, activeSnapshot?.running, activeSnapshot?.lastTurnId),
+    [messages, stream, activeSnapshot?.running, activeSnapshot?.lastTurnId]
   );
 
   const { scrollRef, atBottom, onScroll, scrollToBottom } = useAutoScroll(
@@ -171,12 +177,13 @@ export function ChatView() {
                     {turns.map((turn) => (
                       <MessageItem
                         isGenerating={isGenerating}
-                        key={turn.id}
+                        key={turn.key}
                         onEditResend={editAndResend}
-                        turn={turn}
+                        row={turn}
+                        sessionId={activeSessionId ?? undefined}
                       />
                     ))}
-                    {isGenerating && turns[turns.length - 1]?.role === 'user' && (
+                    {isGenerating && turns[turns.length - 1]?.kind === 'user' && (
                       <div style={{ padding: '4px 0 8px 4px' }}>
                         <WorkingStatusRow startedAt={turns[turns.length - 1]?.createdAt} />
                       </div>

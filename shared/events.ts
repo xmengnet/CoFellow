@@ -29,6 +29,10 @@ export const SESSION_EVENT_KINDS = [
   'text.delta',
   'tool.start',
   'tool.end',
+  // 正文引用角标：整步结束后一次性给出（payload 的区间是码点下标），
+  // 归约层据此把 [n](url) 插进已有正文。漏注册会让角标永远不出现——
+  // Go 侧 loop.go 一直在发，两边都只按这份表注册监听器。
+  'citations',
   'turn.finished',
   'permission.asked',
   'question.asked',

@@ -21,6 +21,7 @@ import (
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/hostnotify"
+	"liyp.cc/cofellow/internal/im"
 	"liyp.cc/cofellow/internal/logging"
 	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/notify"
@@ -387,6 +388,49 @@ func main() {
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
+	// IM 适配器宿主（Telegram / 飞书）。
+	//
+	// 位置在 WatchConfig 之前：热更回调要能对它做 Restart，闭包引用的变量必须
+	// 先声明。
+	//
+	// 它不是「第二个 Agent」：适配器拿到的 Service 就是 chatApp.Service，
+	// 与手机远控/桌面输入框完全同一份会话世界。各建一份会让三者同时写
+	// ~/.cofellow（internal/session 只有进程内锁），表现为静默丢数据。
+	//
+	// 未配置任何平台时零副作用：不建锁文件、不起 goroutine、不打日志。
+	var botsCfg config.BotsConfig
+	if rt.Config != nil {
+		botsCfg = rt.Config.Bots
+	}
+	imHost := im.NewHost(im.HostConfig{
+		Bots:    botsCfg,
+		Service: chatApp.Service,
+		Logf: func(format string, args ...any) {
+			appLog.Info("im.host", fmt.Sprintf(format, args...), logging.Fields{})
+		},
+	})
+	if err := imHost.Start(); err != nil {
+		// 起不来不该拖垮桌面：用户配了个错的 token，仍然要能正常对话。
+		appLog.Warn("im.start_failed", "IM adapters did not start", logging.Fields{
+			Context: map[string]any{"error": err.Error()},
+		})
+	}
+	// 退出时先停适配器、再释放锁（顺序由 Host.Stop 保证）。反过来会让另一个
+	// 进程趁我们还在 long-poll 时抢到锁，两个进程各收一半消息。
+	//
+	// 这层 defer 只是兜底；正常路径在下面「收尾在跑的轮次」之前显式调用一次。
+	// Stop 幂等，调用两次是安全的。
+	stopIM := func() {
+		imStopCtx, imStopCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer imStopCancel()
+		if err := imHost.Stop(imStopCtx); err != nil {
+			appLog.Warn("im.stop_failed", "IM adapters did not stop cleanly", logging.Fields{
+				Context: map[string]any{"error": err.Error()},
+			})
+		}
+	}
+	defer stopIM()
+
 	// 外部改写 ~/.cofellow/config.json 后自动生效（2026-11-26 需求）。
 	// 典型使用者是 Magpie 风格的插件：它直接改盘上的 baseUrl/apiKey/model，
 	// 不该要求用户重启应用。监听在 Runtime 内部进行：
@@ -396,6 +440,13 @@ func main() {
 	// 监听器不会把自写当成外部修改，因此这里不需要额外处理。
 	rt.WatchConfig(ctx, 0, func(next *config.AppConfig) {
 		chatApp.ApplyExternalConfig(next)
+		// bots 段也走这条通路：外部工具写 config.json 换 token / 开关平台后
+		// 不必重启应用。Restart 按平台做差异，未改动的平台连接保持不动。
+		if err := imHost.Restart(next.Bots); err != nil {
+			appLog.Warn("im.restart_failed", "IM adapters did not restart", logging.Fields{
+				Context: map[string]any{"error": err.Error()},
+			})
+		}
 	})
 	chatApp.OnWebSearchConfigUpdated = rt.SetWebSearchConfig
 	chatApp.OnWebFetchConfigUpdated = rt.SetWebFetchConfig
@@ -669,6 +720,11 @@ func main() {
 	// 进程一结束就丢（用户实测「关掉软件，最后那一整轮回答没了」）。
 	// 走 Interrupt 同一条路：TurnLoop 返回已产生的历史，seat 落盘半轮 +
 	// 中断标记，重启后能看到内容而不是空的提问。
+	//
+	// 顺序：先停 IM 适配器，再收尾轮次。反过来会有一个窗口——收尾期间用户
+	// 从手机再发一条，bot 用 startNow 打断正在落盘的半轮，用户看到的是
+	// 「按了 ✕ 之后又多出一段回答」，而不是干净的收尾。
+	stopIM()
 	if chatApp != nil && chatApp.Service != nil {
 		drainCtx, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
 		if !chatApp.Service.ShutdownTurns(drainCtx) {
