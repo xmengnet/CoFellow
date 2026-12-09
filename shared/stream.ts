@@ -639,6 +639,7 @@ function toolEnd(parts: RowPart[], ev: TurnEvent): RowPart[] {
   const output = payloadString(ev.payload, 'output');
   const err = payloadString(ev.payload, 'error');
   const artifacts = toolArtifacts(ev.payload);
+  const durationMs = positiveNumber(ev.payload, 'durationMs');
   let matched = false;
   const next = parts.map((part) => {
     if (part.kind !== 'tool' || part.tool.callId !== callId) return part;
@@ -649,6 +650,7 @@ function toolEnd(parts: RowPart[], ev: TurnEvent): RowPart[] {
       isError: Boolean(err),
       status: err ? 'error' : 'done',
       ...(artifacts ? { artifacts } : {}),
+      ...(durationMs > 0 ? { durationMs } : {}),
     };
     return { kind: 'tool' as const, tool };
   });
