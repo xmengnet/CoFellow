@@ -360,6 +360,9 @@ func prepareRunnerFor(rt *agent.Runtime) func(*session.Session, agentsession.Tur
 						runner.SetModelInfo(sess.ProviderID, sess.ModelID)
 					}
 					setModelReasoningLevel(runner, resolved.ReasoningLevel)
+					// 与桌面端同口径：预算按这一轮真正要用的模型重算，
+					// 否则会话模型有 1M 窗口、压缩阈值却停在全局回落的 64000。
+					agentsession.SetBudgetForModel(runner, cfg, cfg.Model)
 				}
 			}
 		}

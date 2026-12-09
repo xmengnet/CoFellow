@@ -601,7 +601,32 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		}
 		model = enabled[0]
 	}
+	return c.modelConfigFor(p, model, c.Selection.ReasoningLevel), true
+}
 
+// ResolveModel 严格解析「指定供应商下的指定模型」，不做回落。
+//
+// 与 ResolveSelection 的区别就是没有回落分支：找不到已启用可用的该模型时返回 false。
+// 供「按会话自己记录的模型推导预算」这类路径使用——那种场景下拿同供应商的
+// 另一个模型冒充会让压缩阈值跟着错误的窗口走，宁可回落到全局默认。
+func (c *AppConfig) ResolveModel(providerID, modelID string) (ModelConfig, bool) {
+	if strings.TrimSpace(providerID) == "" || strings.TrimSpace(modelID) == "" {
+		return ModelConfig{}, false
+	}
+	p, ok := c.FindProvider(providerID)
+	if !ok || p.Disabled {
+		return ModelConfig{}, false
+	}
+	model, ok := p.ModelByID(modelID)
+	if !ok || model.Disabled || !model.IsChatModel() {
+		return ModelConfig{}, false
+	}
+	return c.modelConfigFor(p, model, ""), true
+}
+
+// modelConfigFor 把「供应商 + 模型」拼成运行时 ModelConfig。
+// 全局级字段（Temperature / ReasoningReplay）取自 c.Model。
+func (c *AppConfig) modelConfigFor(p ProviderConfig, model ModelSpec, reasoningLevel string) ModelConfig {
 	cfg := ModelConfig{
 		BaseURL:             p.BaseURL,
 		APIKey:              p.APIKey,
@@ -615,7 +640,7 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 		SupportsImageOutput: model.SupportsImageOutput,
 		ImageGeneration:     model.ImageGeneration,
 		ReasoningLevels:     append([]string(nil), model.ReasoningLevels...),
-		ReasoningLevel:      ClampReasoningLevel(model.ReasoningLevels, c.Selection.ReasoningLevel),
+		ReasoningLevel:      ClampReasoningLevel(model.ReasoningLevels, reasoningLevel),
 		ReasoningMode:       EffectiveReasoningMode(model),
 		ReasoningMap:        model.ReasoningMap,
 		// 全局高级覆盖；空值由 model 包按模型能力自动判定。
@@ -633,7 +658,7 @@ func (c *AppConfig) ResolveSelection() (ModelConfig, bool) {
 	if cfg.MaxTokens <= 0 {
 		cfg.MaxTokens = 4096
 	}
-	return cfg, true
+	return cfg
 }
 
 // EnsureProviders 迁移与补齐：旧版单模型配置 → 供应商列表 + 选择。
