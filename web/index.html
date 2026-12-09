@@ -20,9 +20,17 @@
          本应用允许用户手动覆盖系统偏好（localStorage 的 cofellow_theme），
          所以不能用 media="(prefers-color-scheme: dark)" 静默判断，
          那样手动选深色时状态栏会是浅色。 -->
-    <meta name="theme-color" content="#f8f8f8" />
+    <meta name="theme-color" content="#f7f7f8" />
     <title>CoFellow</title>
     <script>
+      /*
+       * 首帧配色：在模块加载之前决定主题并写入底色。
+       *
+       * 必须内联：ESM 模块要等网络往返才执行，那之前页面会以浏览器默认的
+       * 白底闪一下（暗色模式下尤其刺眼）。这里只写最关键的几个变量——
+       * 完整的一套由 lib/theme.ts 在 React 挂载前补齐（applyChatTheme），
+       * 两者都取自 shared/theme.ts 的同一份取值。
+       */
       try {
         var saved = localStorage.getItem('cofellow_theme');
         var theme =
@@ -31,10 +39,15 @@
             : window.matchMedia('(prefers-color-scheme: dark)').matches
               ? 'dark'
               : 'light';
+        var dark = theme === 'dark';
         document.documentElement.dataset.theme = theme;
-        // 与 tokens.css 的 --color-bg-layout 保持一致：状态栏与页面同色。
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        var root = document.documentElement.style;
+        /* 与 shared/theme.ts 的 layout / text 同值（首帧只写这两项）。 */
+        root.setProperty('--color-bg-layout', dark ? '#0b0b0d' : '#f7f7f8');
+        root.setProperty('--color-text', dark ? '#f5f5f7' : '#111113');
         var tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute('content', theme === 'dark' ? '#000000' : '#f8f8f8');
+        if (tc) tc.setAttribute('content', dark ? '#0b0b0d' : '#f7f7f8');
       } catch (error) {}
     </script>
   </head>

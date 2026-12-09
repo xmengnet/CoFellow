@@ -287,18 +287,22 @@
   align-items: flex-end;
   gap: 4px;
   width: 100%;
+  /* 气泡自己限宽（82%），这里不再压缩容器——否则图片与编辑框会被一起挤窄。 */
   max-width: min(640px, 82%);
 }
 
+/* 用户气泡：内距/圆角/底色与手机端对齐（16px 圆角、14x10 内距、
+   fillSecondary 底）。此前是 12px / 12x8 / fillTertiary，观感明显更「网页」。 */
 .chat-user__bubble {
-  padding: 8px 12px;
-  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+  border-radius: var(--radius-bubble);
   font-size: 14px;
   line-height: 1.6;
   color: var(--color-text);
   white-space: pre-wrap;
   word-break: break-word;
-  background: var(--color-fill-tertiary);
+  background: var(--color-fill-secondary);
+  max-width: 82%;
 }
 
 .chat-user__images {

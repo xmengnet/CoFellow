@@ -30,6 +30,8 @@ import {
   type StreamState,
 } from '@shared/stream';
 import { isRecord, payloadString } from '@shared/events';
+import { CHAT_THEME_DARK, CHAT_THEME_LIGHT } from '@shared/theme';
+import { applyChatTheme } from '../lib/theme';
 import type { Message as SharedMessage } from '@shared/contract';
 
 export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'knowledge' | 'settings' | 'plugins';
@@ -257,11 +259,18 @@ function subscribeActiveSession(
 // localStorage（index.html 的首帧脚本读取）。集中在这里，
 // 避免「切了主题但状态栏还是旧颜色」这类只在手机上可见的偏差。
 function applyTheme(theme: 'dark' | 'light') {
+  const dark = theme === 'dark';
   document.documentElement.setAttribute('data-theme', theme);
+  // 颜色变量的唯一来源是 shared/theme.ts（手机端读同一份），
+  // 这里把对应的一套写进 CSS 变量。data-theme 仍然保留：
+  // 少数 CSS 用它做非颜色的分支（例如阴影强度）。
+  applyChatTheme(dark);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    // 与 tokens.css 的 --color-bg-layout 同值：状态栏与页面连成一片。
-    meta.setAttribute('content', theme === 'dark' ? '#000000' : '#f8f8f8');
+    // 与页面底色同值：手机浏览器状态栏与页面连成一片。
+    // 取 shared 里的 layout，而不是再写死一个色值。
+    const colors = (dark ? CHAT_THEME_DARK : CHAT_THEME_LIGHT).colors;
+    meta.setAttribute('content', colors.layout);
   }
 }
 
