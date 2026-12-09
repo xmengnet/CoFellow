@@ -4,12 +4,14 @@ import {
   Minimize2,
   X,
   FileCode,
+  GitBranch,
   GitCompare,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAppStore } from '../../store/useAppStore';
 import { WorkspaceFiles } from './WorkspaceFiles';
 import { GitChanges } from './GitChanges';
+import { GitGraphView } from './GitGraph';
 import './sidepane.css';
 
 interface SidePaneProps {
@@ -122,6 +124,15 @@ export function SidePane({ workspaceDir }: SidePaneProps) {
             <GitCompare size={14} />
             <span>代码变更</span>
           </button>
+          <button
+            className="side-pane-tab-btn"
+            data-active={sidePaneTab === 'graph'}
+            onClick={() => setSidePaneTab('graph')}
+            type="button"
+          >
+            <GitBranch size={14} />
+            <span>图谱</span>
+          </button>
         </div>
 
         <div className="side-pane-header-actions">
@@ -150,6 +161,7 @@ export function SidePane({ workspaceDir }: SidePaneProps) {
       <div className="side-pane-body">
         {sidePaneTab === 'files' && <WorkspaceFiles workspaceDir={workspaceDir} />}
         {sidePaneTab === 'changes' && <GitChanges workspaceDir={workspaceDir} />}
+        {sidePaneTab === 'graph' && <GitGraphView workspaceDir={workspaceDir} />}
       </div>
     </aside>
   );

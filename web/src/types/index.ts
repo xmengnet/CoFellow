@@ -543,6 +543,24 @@ export interface OffPeakCreateOptions {
   workspace_path?: string;
 }
 
+// ---------- Git 图谱 ----------
+// 形状直接复用 shared/git-graph.ts 的定义（手机端读同一份）。
+// 布局算法也在那里，这里只给接口响应用。
+
+import type { GraphCommit as GitGraphCommit } from '@shared/git-graph';
+export type {
+  GraphCommit as GitGraphCommit,
+  GraphRef as GitGraphRef,
+  GraphLayout,
+} from '@shared/git-graph';
+
+/** GitGraphResponse 是 /api/git/graph 的响应。 */
+export interface GitGraphResponse {
+  isRepo: boolean;
+  commits: GitGraphCommit[];
+  hasMore: boolean;
+}
+
 // ---------- 排队消息 ----------
 // 队列权威在 SessionSeat（内核），HTTP 只是它的投影。
 // 正文只回 displayText：Content 里可能有图片 base64 与大段附件。

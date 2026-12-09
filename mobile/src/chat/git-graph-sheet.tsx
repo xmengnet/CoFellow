@@ -23,7 +23,7 @@ import { GitGraph, RefreshCw, Tag, X } from 'lucide-react-native';
 
 import type { Client } from '../api/client';
 import type { GraphCommit } from '../chat/graph';
-import { buildGraph, shortHash } from '../chat/graph';
+import { buildGraph, laneColor, shortHash } from '../chat/graph';
 import type { Theme } from '../ui/theme';
 import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
 
@@ -31,17 +31,6 @@ const PAGE_SIZE = 50;
 const ROW_HEIGHT = 42;
 const GRAPH_COLUMN_MIN = 56;
 const LOAD_MORE_THRESHOLD = 120;
-
-/**
- * 泳道配色。刻意不用 theme.primary：它是近黑/近白，画出来主分支会和背景糊在一起。
- * 与桌面端同一套语义色（Info / Purple / Success / Warning）。
- */
-const LANE_COLORS = ['#4cb3ff', '#bd54c6', '#4ac26b', '#e3b341'];
-
-export function laneColor(lane: number): string {
-  const i = ((lane % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length;
-  return LANE_COLORS[i]!;
-}
 
 export interface GitGraphSheetProps {
   visible: boolean;

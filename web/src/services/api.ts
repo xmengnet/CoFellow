@@ -29,6 +29,7 @@ import {
   TurnEvent,
   UsageSnapshot,
   UserInstructions,
+  GitGraphResponse,
   WorkspaceFileEntry,
   WorkspaceFileResponse,
   PluginCommandItem,
@@ -332,6 +333,24 @@ export const api = {
   async getCommands(): Promise<PluginCommandItem[]> {
     const res = await request<{ commands: PluginCommandItem[] }>('/api/commands');
     return res.commands || [];
+  },
+
+  /**
+   * getGitGraph 取一页提交图谱。
+   *
+   * 服务端只返回提交序列，不含泳道布局：排布取决于整段序列与展示行高，
+   * 由客户端按自己的尺寸调 shared/git-graph 现算（与手机端同一套算法）。
+   */
+  async getGitGraph(opts: {
+    workspace?: string;
+    skip?: number;
+    max?: number;
+  } = {}): Promise<GitGraphResponse> {
+    const sp = new URLSearchParams();
+    if (opts.workspace) sp.set('workspace', opts.workspace);
+    if (opts.skip) sp.set('skip', String(opts.skip));
+    if (opts.max) sp.set('max', String(opts.max));
+    return request<GitGraphResponse>(`/api/git/graph?${sp.toString()}`);
   },
 
   /**

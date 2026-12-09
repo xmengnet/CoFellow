@@ -57,7 +57,7 @@ export type AppView =
   | 'archives'
   | 'settings'
   | 'plugins';
-export type SidePaneTab = 'files' | 'changes';
+export type SidePaneTab = 'files' | 'changes' | 'graph';
 
 /**
  * ConnectionState 是到桌面端的实时连接状态。

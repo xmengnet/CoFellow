@@ -95,6 +95,19 @@ export interface GraphPixels {
   nodeAt(row: number): { x: number; y: number };
 }
 
+/**
+ * 泳道配色。刻意不用 primary：它是近黑/近白，画出来主分支会和背景糊在一起。
+ * 与桌面端同一套语义色（Info / Purple / Success / Warning）—— 两端图谱的
+ * 颜色因此一致，用户在两台设备上看同一条分支是同一个颜色。
+ */
+const LANE_COLORS = ['#4cb3ff', '#bd54c6', '#4ac26b', '#e3b341'];
+
+/** laneColor 按泳道号取配色（环形复用，负数也安全）。 */
+export function laneColor(lane: number): string {
+  const i = ((lane % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length;
+  return LANE_COLORS[i]!;
+}
+
 // ── 布局算法（对齐 Go 端 layout.go）──
 
 const MISSING_PARENT_ID = -1;

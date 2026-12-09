@@ -8,6 +8,7 @@
 export {
   buildGraph,
   defaultGraphStyle,
+  laneColor,
   layoutGraph,
   relatedTo,
   shortHash,
