@@ -154,6 +154,8 @@ import { useAppStore } from '../../src/store/app';
 import { usePreferencesStore } from '../../src/settings/preferences';
 import { snapshotIsFresh } from '../../src/chat/snapshot-freshness';
 import { loadSnapshotCache, saveSnapshotCache } from '../../src/storage/cache';
+import { draftsFor } from '../../src/storage/drafts';
+import { draftSlot } from '@shared/composer-drafts';
 import { useTheme, type Theme } from '../../src/ui/theme';
 import { useSplitLayout } from '../../src/ui/adaptive-shell';
 import { centeredPadding, LIST_PANE_WIDTH } from '../../src/ui/breakpoints';
@@ -245,6 +247,9 @@ export default function ChatScreen() {
   const projects = useAppStore((s) => s.projects);
   const buddies = useAppStore((s) => s.buddies);
   const listSessions = useAppStore((s) => s.sessions);
+  // 草稿按配对目标分区（换桌面后旧草稿不串）。target 变化时重建 store。
+  const target = useAppStore((s) => s.target);
+  const draftStore = useMemo(() => draftsFor(target), [target]);
 
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStream);
@@ -372,6 +377,13 @@ export default function ChatScreen() {
   /** 标题由服务端异步生成：收尾后再延迟拉一次快照，把新标题带回来。 */
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
+  /**
+   * 草稿异步恢复的序号。
+   *
+   * load() 是异步的：切会话时旧的读取可能晚于新的读取返回，若没有序号，
+   * 上一个会话的草稿会把当前会话用户刚打的字覆盖掉。
+   */
+  const draftLoadSeq = useRef(0);
   /** 输入框文本/光标的最新值；onChangeText 与 onSelectionChange 各拿一半。 */
   const composerTextRef = useRef('');
   const composerCaretRef = useRef(0);
@@ -843,6 +855,8 @@ export default function ChatScreen() {
       setLoading(false);
       return () => {
         mounted.current = false;
+        // 返回键离开草稿页：把去抖中的草稿立刻落盘，否则最后敲的字会丢。
+        void draftStore.flush();
         closeStream();
       };
     }
@@ -856,9 +870,11 @@ export default function ChatScreen() {
         clearTimeout(titleTimer.current);
         titleTimer.current = null;
       }
+      // 返回键离开会话页：同上，先落盘再断流。
+      void draftStore.flush();
       closeStream();
     };
-  }, [isDraft, load, openStream, closeStream]);
+  }, [isDraft, load, openStream, closeStream, draftStore]);
 
   // 前后台：后台断开长连接省电；回前台先校准快照再续订。
   //
@@ -944,6 +960,9 @@ export default function ChatScreen() {
   /** 同步 TextInput 的受控值、光标与触发状态；发送/回滚都走这里。 */
   const setDraftText = (text: string) => {
     setDraft(text);
+    // 与 onChangeDraft 同一出口：发送后清空、发送失败回填都要落到草稿槽，
+    // 否则「清空了但存储里还留着旧草稿」或「回填了但重启就丢」。
+    draftStore.save(draftSlot(id), text);
     composerTextRef.current = text;
     composerCaretRef.current = text.length;
     composerSnapRef.current = null;
@@ -1631,9 +1650,11 @@ export default function ChatScreen() {
   const onChangeDraft = useCallback(
     (text: string) => {
       setDraft(text);
+      // 每次输入都记进草稿槽（去抖落盘）；返回/切走再进来能恢复。
+      draftStore.save(draftSlot(id), text);
       refreshComposerToken(text, composerCaretRef.current);
     },
-    [refreshComposerToken],
+    [draftStore, id, refreshComposerToken],
   );
 
   const onSelectionChange = useCallback(
@@ -1736,11 +1757,26 @@ export default function ChatScreen() {
     setSteerUsers([]);
     setFileViewer(null);
     setPreviewImage(null);
+    // 先把上一个槽里去抖中的写落盘，再清空输入框。
+    void draftStore.flush();
     // router.replace 复用同一个页面实例时，草稿/附件/乐观气泡属于上一个会话，
-    // 必须清掉；返回键离开时的草稿持久化另做（当前不落盘）。
-    setDraftText('');
+    // 必须清掉；随后从本会话的草稿槽恢复（返回/切走再进来内容还在）。
+    setDraft('');
     setAttachments([]);
     setPending([]);
+    // 草稿恢复是异步的：用序号挡住「读到旧会话草稿后覆盖用户新打字」。
+    const seq = ++draftLoadSeq.current;
+    const slot = draftSlot(id);
+    void draftStore.load(slot).then((saved) => {
+      if (!mounted.current || seq !== draftLoadSeq.current) return;
+      if (!saved) return;
+      // 用户可能已经在这几毫秒里开始打字：只在输入框还空着时回填，
+      // 否则会把刚敲的字盖掉。
+      if (composerTextRef.current !== '') return;
+      setDraft(saved);
+      composerTextRef.current = saved;
+      composerCaretRef.current = saved.length;
+    });
     // 流式行与实时水位都属于旧会话：router.replace 复用页面实例时
     // 不清会把上一个会话的圆环读数带过来。
     resetStreamState();
@@ -1748,7 +1784,7 @@ export default function ChatScreen() {
     eventTurnStart.current = null;
     workingStart.current = null;
     finishMark.current = 0;
-  }, [id, resetStreamState]);
+  }, [id, resetStreamState, draftStore]);
 
   const composerDismissedSignature =
     composerToken != null ? composerSignature(composerToken) : '';
@@ -1861,6 +1897,7 @@ export default function ChatScreen() {
 
   const applyComposerResult = (text: string, caret: number) => {
     setDraft(text);
+    draftStore.save(draftSlot(id), text);
     composerTextRef.current = text;
     composerCaretRef.current = caret;
     composerSnapRef.current = null;
@@ -1952,7 +1989,7 @@ export default function ChatScreen() {
           return;
         }
         if (isDraft) {
-          setDraft('');
+          setDraftText('');
           setAttachments([]);
         } else {
           router.replace({

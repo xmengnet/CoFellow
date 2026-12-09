@@ -18,6 +18,7 @@ import type {
 } from '../api/types';
 import { sessionActivitySignature } from '../chat/sessions';
 import { clearCache, loadListCache, saveListCache } from '../storage/cache';
+import { clearDrafts } from '../storage/drafts';
 import { clearPairing, loadPairing, savePairing } from '../storage/secure';
 
 export type Status = 'boot' | 'unpaired' | 'connecting' | 'ready' | 'pending' | 'error';
@@ -270,6 +271,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     await clearPairing();
     // 换设备/吊销后旧缓存不能再显示，避免把上一台电脑的历史带过去。
     if (target) await clearCache(target);
+    // 草稿同理：旧桌面没发出去的话不该出现在新配对里。
+    await clearDrafts(target);
     set({
       status: 'unpaired',
       target: null,

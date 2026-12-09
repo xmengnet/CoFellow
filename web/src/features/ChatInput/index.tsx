@@ -25,6 +25,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { AttachmentMeta, ReasoningMode } from '../../types';
 import { api } from '../../services/api';
 import { toast } from '../../ui/primitives';
+import { composerDrafts } from '../../lib/composerDrafts';
+import { draftSlot } from '@shared/composer-drafts';
 
 const REASONING_LABELS: Record<string, string> = {
   none: '关闭',
@@ -120,20 +122,45 @@ export const ChatInput: React.FC = () => {
   const sliderTrackRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 恢复会话草稿
+  // 恢复会话草稿。
+  //
+  // 槽键统一由 shared 的 draftSlot 决定：新任务态（activeSessionId 为空）
+  // 落到 __new_task__ 槽，因此新建任务页输一半刷新/切走再回来也不会丢
+  // （以前这里 `if (!activeSessionId) return` 直接跳过，属于缺口）。
+  // 异步读：sessionStorage 同步，但共用同一个 store 接口，将来换存储不用改这里。
   useEffect(() => {
-    if (!activeSessionId) return;
-    const draft = sessionStorage.getItem(`draft_${activeSessionId}`) || '';
-    setText(draft);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
+    const slot = draftSlot(activeSessionId);
+    let cancelled = false;
+    void composerDrafts.load(slot).then((draft) => {
+      if (cancelled) return;
+      setText(draft);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [activeSessionId]);
+
+  // 页面卸下（切会话会重建输入框/关闭标签页）前把去抖中的写落掉，
+  // 否则最后 300ms 里敲的字可能只留在内存。
+  useEffect(() => {
+    const flush = () => {
+      void composerDrafts.flush();
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
   // 欢迎页建议提示词注入
   useEffect(() => {
     if (!composerDraft) return;
     setText(composerDraft);
+    composerDrafts.save(draftSlot(activeSessionId), composerDraft);
     setComposerDraft('');
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
@@ -205,12 +232,13 @@ export const ChatInput: React.FC = () => {
     }
   };
 
-  // 更新输入内容
+  // 更新输入内容。
+  //
+  // 草稿写入统一走 shared 的 ComposerDraftStore（去抖）：新任务态也存
+  // （槽键由 draftSlot 决定），与手机端同一份规则、同一个行为。
   const handleTextChange = (value: string) => {
     setText(value);
-    if (activeSessionId) {
-      sessionStorage.setItem(`draft_${activeSessionId}`, value);
-    }
+    composerDrafts.save(draftSlot(activeSessionId), value);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 220)}px`;
@@ -298,7 +326,7 @@ export const ChatInput: React.FC = () => {
       if (!trimmed) return;
       void steer(trimmed).then(() => {
         setText('');
-        sessionStorage.removeItem(`draft_${activeSessionId}`);
+        composerDrafts.clear(draftSlot(activeSessionId));
         if (textareaRef.current) textareaRef.current.style.height = 'auto';
         toast('已插入当前轮次');
       });
@@ -308,9 +336,7 @@ export const ChatInput: React.FC = () => {
     // 命令要先于普通消息处理：纯命令既不创建会话，也不发模型请求。
     if (trimmed && runLocalCommand(trimmed)) {
       setText('');
-      if (activeSessionId) {
-        sessionStorage.removeItem(`draft_${activeSessionId}`);
-      }
+      composerDrafts.clear(draftSlot(activeSessionId));
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
       }
@@ -320,9 +346,9 @@ export const ChatInput: React.FC = () => {
     void sendMessage(trimmed, attachments);
     setText('');
     setAttachments([]);
-    if (activeSessionId) {
-      sessionStorage.removeItem(`draft_${activeSessionId}`);
-    }
+    // 发送即消费草稿：草稿槽按当前 activeSessionId 取，新任务态自然清的是
+    // __new_task__ 槽（会话创出来后 activeSessionId 才变，此处时机正确）。
+    composerDrafts.clear(draftSlot(activeSessionId));
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
