@@ -543,6 +543,94 @@ export interface OffPeakCreateOptions {
   workspace_path?: string;
 }
 
+// ---------- 知识库 ----------
+// 形状与 internal/knowledge/types.go 的 json tag 逐字对齐：三端读同一份 Service，
+// 字段名不一致会让「手机上看到的是 12 条、网页上是 0 条」这类问题查不出来。
+
+/** KnowledgeBaseStats 是库内条目的索引状态统计。 */
+export interface KnowledgeBaseStats {
+  total: number;
+  ready: number;
+  indexing: number;
+  failed: number;
+}
+
+/** KnowledgeBase 是知识库元数据。 */
+export interface KnowledgeBase {
+  id: string;
+  name: string;
+  description: string;
+  chunk_size: number;
+  chunk_overlap: number;
+  chunk_strategy: string;
+  chunk_separator: string;
+  embedding_model: string;
+  embedding_dims: number;
+  rerank_model: string;
+  top_k: number;
+  threshold: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** KnowledgeBaseEntry 是列表项：库元数据 + 统计。 */
+export interface KnowledgeBaseEntry extends KnowledgeBase {
+  stats: KnowledgeBaseStats;
+}
+
+/** KnowledgeItem 是库内一条资料。 */
+export interface KnowledgeItem {
+  id: string;
+  kb_id: string;
+  title: string;
+  item_type: string;
+  source_path: string;
+  relative_path: string;
+  /** 列表接口不返回全文（可能很大），详情接口才有。 */
+  content?: string;
+  content_hash?: string;
+  size_bytes: number;
+  /** 向量索引进度 0~100；纯 BM25 库也记 100。 */
+  progress: number;
+  status: string;
+  error?: string;
+  embedding_error?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** KnowledgeHit 是一次召回的命中。 */
+export interface KnowledgeHit {
+  chunk_id: string;
+  item_id: string;
+  kb_id: string;
+  title: string;
+  index: number;
+  char_start: number;
+  char_end: number;
+  text: string;
+  score: number;
+  /** 命中来自哪一路：bm25 / vector / hybrid，召回测试面板据此调参。 */
+  source?: string;
+  /** 分数是否已被重排模型覆盖。 */
+  reranked?: boolean;
+}
+
+/**
+ * KnowledgeImportResult 是导入接口的返回。
+ *
+ * 两种导入路径的响应不同（Go 侧历史原因，未统一）：
+ *   - 按目录/路径导入：{added, failed[], count}
+ *   - 上传文件：{added, failed[], count, items[]}
+ * 以 added / failed 为准，items 只在需要立刻回填列表时用。
+ */
+export interface KnowledgeImportResult {
+  added: number;
+  failed?: string[];
+  count?: number;
+  items?: KnowledgeItem[];
+}
+
 // ---------- v1.4 长期记忆 ----------
 export type MemoryType = 'feedback' | 'project' | 'reference';
 

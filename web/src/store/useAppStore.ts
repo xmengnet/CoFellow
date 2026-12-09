@@ -31,7 +31,7 @@ import {
 import { isRecord, payloadString } from '@shared/events';
 import type { Message as SharedMessage } from '@shared/contract';
 
-export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'settings' | 'plugins';
+export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'knowledge' | 'settings' | 'plugins';
 export type SidePaneTab = 'files' | 'changes';
 
 /**

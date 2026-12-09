@@ -5,6 +5,7 @@ import { ChatView } from './features/Conversation/ChatView';
 import { UsageView } from './features/Usage';
 import { AutomationsView } from './features/Automations';
 import { MemoryView } from './features/Memory';
+import { KnowledgeView } from './features/Knowledge';
 import { SettingsView } from './features/Settings';
 import { PluginMarketView } from './features/PluginMarket';
 import { useAppStore } from './store/useAppStore';
@@ -22,6 +23,7 @@ const VIEW_TITLES: Record<string, string> = {
   usage: '使用统计',
   automations: '自动化',
   memory: '长期记忆',
+  knowledge: '知识库',
   settings: '设置',
   plugins: '插件市场',
 };
@@ -96,6 +98,7 @@ export const App: React.FC = () => {
       {activeView === 'usage' && <UsageView />}
       {activeView === 'automations' && <AutomationsView />}
       {activeView === 'memory' && <MemoryView />}
+      {activeView === 'knowledge' && <KnowledgeView />}
       {activeView === 'settings' && <SettingsView />}
       {activeView === 'plugins' && <PluginMarketView />}
     </>

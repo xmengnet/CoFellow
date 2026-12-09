@@ -32,6 +32,11 @@ import {
   WorkspaceFileEntry,
   WorkspaceFileResponse,
   PluginCommandItem,
+  KnowledgeBase,
+  KnowledgeBaseEntry,
+  KnowledgeHit,
+  KnowledgeImportResult,
+  KnowledgeItem,
   WorkspaceTreeResponse,
 } from '../types';
 import { SESSION_EVENT_KINDS } from '@shared/events';
@@ -600,6 +605,149 @@ export const api = {
     }
     const data = await res.json();
     return data.attachments || [];
+  },
+
+  // ── 知识库 ─────────────────────────────────────────────────────────────
+  //
+  // 与手机端调用同一批接口（internal/webapi/handlers_knowledge.go）。
+  // 参数优先在这里归一：服务端对「未传」与「传零」用指针区分，
+  // 前端只要记住「undefined 表示不改」即可。
+
+  /** listKnowledgeBases 列出全部知识库（含条目统计）。 */
+  async listKnowledgeBases(): Promise<KnowledgeBaseEntry[]> {
+    const res = await request<{ bases: KnowledgeBaseEntry[] }>('/api/knowledge/bases');
+    return res.bases || [];
+  },
+
+  /** createKnowledgeBase 新建库；分块与检索参数由服务端取设置里的默认值。 */
+  async createKnowledgeBase(name: string, description = ''): Promise<KnowledgeBase> {
+    const res = await request<{ base: KnowledgeBase }>('/api/knowledge/bases', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    });
+    return res.base;
+  },
+
+  /** getKnowledgeBase 取单个库的详情。 */
+  async getKnowledgeBase(id: string): Promise<KnowledgeBase> {
+    const res = await request<{ base: KnowledgeBase }>(
+      `/api/knowledge/bases/${encodeURIComponent(id)}`
+    );
+    return res.base;
+  },
+
+  /** updateKnowledgeBase 只提交传进来的字段。 */
+  async updateKnowledgeBase(
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      top_k?: number;
+      chunk_size?: number;
+      chunk_overlap?: number;
+      threshold?: number;
+    }
+  ): Promise<KnowledgeBase> {
+    const res = await request<{ base: KnowledgeBase }>(
+      `/api/knowledge/bases/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) }
+    );
+    return res.base;
+  },
+
+  /** deleteKnowledgeBase 删除库及其全部条目与索引。 */
+  async deleteKnowledgeBase(id: string): Promise<void> {
+    await request<{ ok: boolean }>(`/api/knowledge/bases/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** listKnowledgeItems 列出库内条目（不含全文）。 */
+  async listKnowledgeItems(baseId: string): Promise<KnowledgeItem[]> {
+    const res = await request<{ items: KnowledgeItem[] }>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/items`
+    );
+    return res.items || [];
+  },
+
+  /** getKnowledgeItem 取条目全文。 */
+  async getKnowledgeItem(id: string): Promise<KnowledgeItem> {
+    return request<KnowledgeItem>(`/api/knowledge/items/${encodeURIComponent(id)}`);
+  },
+
+  /** deleteKnowledgeItem 删除一条资料（连同分块与向量）。 */
+  async deleteKnowledgeItem(id: string): Promise<void> {
+    await request<{ ok: boolean }>(`/api/knowledge/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** importKnowledgeText 手写笔记：标题 + 正文。 */
+  async importKnowledgeText(
+    baseId: string,
+    title: string,
+    content: string
+  ): Promise<KnowledgeItem> {
+    return request<KnowledgeItem>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/items`,
+      { method: 'POST', body: JSON.stringify({ title, content }) }
+    );
+  },
+
+  /**
+   * importKnowledgeFile 上传本地文件到知识库。
+   *
+   * 与 uploadAttachments 同一模式：multipart 不能走 request()，
+   * 那个辅助函数会硬加 Content-Type: application/json 把边界弄丢。
+   */
+  async importKnowledgeFile(baseId: string, file: File): Promise<KnowledgeImportResult> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(
+      `${BASE_URL}/api/knowledge/bases/${encodeURIComponent(baseId)}/items`,
+      { method: 'POST', body: form }
+    );
+    if (!res.ok) {
+      let errMsg = `导入失败：${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson.error) errMsg = errJson.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    return res.json();
+  },
+
+  /** searchKnowledgeBase 召回测试；lexical=true 强制纯 BM25 做对照。 */
+  async searchKnowledgeBase(
+    baseId: string,
+    query: string,
+    opts: { topK?: number; lexical?: boolean } = {}
+  ): Promise<KnowledgeHit[]> {
+    const res = await request<{ hits: KnowledgeHit[] }>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/search`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          query,
+          top_k: opts.topK ?? 0,
+          lexical: opts.lexical === true,
+        }),
+      }
+    );
+    return res.hits || [];
+  },
+
+  /** reindexKnowledgeBase 重建向量索引；未配置嵌入模型时服务端返回 skipped。 */
+  async reindexKnowledgeBase(
+    baseId: string
+  ): Promise<{ ok: boolean; skipped?: boolean; message?: string }> {
+    return request<{ ok: boolean; skipped?: boolean; message?: string }>(
+      `/api/knowledge/bases/${encodeURIComponent(baseId)}/reindex`,
+      { method: 'POST', body: '{}' }
+    );
   },
 
   // 14. 插件市场与生命周期 (v1.6)
