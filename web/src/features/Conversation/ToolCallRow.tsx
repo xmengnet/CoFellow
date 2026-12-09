@@ -11,6 +11,7 @@ import type { ToolStepItem } from '../../types';
 import { baseName } from '../../lib/format';
 import { IconButton } from '../../ui/primitives';
 import { WebFetchCard, WebSearchCard } from './WebToolCards';
+import { isSearchTool } from '@shared/tool-search-card';
 
 interface ToolCallRowProps {
   tool: ToolStepItem;
@@ -98,15 +99,11 @@ function outputText(tool: ToolStepItem): string {
 
 export function ToolCallRow({ tool }: ToolCallRowProps) {
   const [expanded, setExpanded] = useState(false);
-  const normalizedName = tool.name.toLowerCase();
-  if (normalizedName === 'websearch' || normalizedName === 'web_search') {
-    return <WebSearchCard tool={tool} />;
-  }
-  if (
-    normalizedName === 'web_fetch' ||
-    normalizedName === 'webfetch' ||
-    normalizedName === 'fetch'
-  ) {
+  // 联网类工具走专用卡片。分类规则来自 shared：此前这里写死了几个名字，
+  // 手机端另有一套，两边漏改就会让同一个工具在两端口径不同。
+  if (isSearchTool(tool.name)) {
+    const key = tool.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (key === 'websearch') return <WebSearchCard tool={tool} />;
     return <WebFetchCard tool={tool} />;
   }
   const display = TOOL_DISPLAY[tool.name] || {

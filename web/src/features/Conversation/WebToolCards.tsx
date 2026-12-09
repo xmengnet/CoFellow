@@ -1,70 +1,37 @@
 import { useState } from 'react';
 import { ChevronRight, ExternalLink, Globe, Search } from 'lucide-react';
 import type { ToolStepItem } from '../../types';
+import {
+  hostOf as sharedHostOf,
+  parseSearchOutput,
+  type ParsedSearch,
+  type SearchResultItem,
+} from '@shared/tool-search-card';
 
-export interface WebSearchCandidate {
-  title: string;
-  url: string;
-  snippet: string;
-}
+// 解析逻辑来自 shared/tool-search-card.ts（手机端用同一份）。
+//
+// 此前两端各有一份且已分叉：手机认 Status:/Fetched page:，Web 认得行内
+// `[title](url) - snippet` 变体。现在两端共用超集，同一段输出解析结果一致。
 
-export interface ParsedWebSearch {
-  query: string;
-  source: string;
-  candidates: WebSearchCandidate[];
-  notice: string;
-}
+/**
+ * 兼容别名：卡片内部按 candidates 命名（一条候选 = 一条搜索结果）。
+ * 直接用 shared 的 ParsedSearch，字段名以它为准。
+ */
+export type ParsedWebSearch = ParsedSearch;
+export type WebSearchCandidate = SearchResultItem;
 
-const HEADER_RE = /^Web search results for query:\s*"([^"]*)"(?:\s*\(via\s+([^)]+)\))?/;
-const LINK_RE = /^-\s+\[([^\]]+)\]\((\S+)\)(?:\s+-\s+(.*))?$/;
-const INLINE_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)\s*(?:[-–—]\s*)?(.*)/;
-
-export function parseWebSearchOutput(query: string, output: string): ParsedWebSearch {
-  const parsed: ParsedWebSearch = {
-    query: query.trim(),
-    source: '',
-    candidates: [],
-    notice: '',
-  };
-  for (const rawLine of output.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const header = HEADER_RE.exec(line);
-    if (header) {
-      if (!parsed.query) parsed.query = header[1].trim();
-      parsed.source = (header[2] ?? '').trim();
-      continue;
-    }
-    if (line.startsWith('Notice:')) {
-      parsed.notice = line.slice('Notice:'.length).trim();
-      continue;
-    }
-    const item = LINK_RE.exec(line) ?? INLINE_LINK_RE.exec(line);
-    if (item) {
-      parsed.candidates.push({
-        title: item[1].trim(),
-        url: item[2].trim(),
-        snippet: (item[3] ?? '').trim().replace(/^[-–—]\s*/, ''),
-      });
-    }
-  }
-  return parsed;
-}
-
+/** hostOf 在 Web 端带路径：有横向空间，域名 + 路径更能说明是哪个页面。 */
 function hostOf(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return parsed.hostname + (parsed.pathname === '/' ? '' : parsed.pathname);
-  } catch {
-    return url;
-  }
+  return sharedHostOf(url, true);
 }
 
 export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
   const [expanded, setExpanded] = useState(false);
   const input = (tool.input ?? {}) as Record<string, unknown>;
   const query = typeof input.query === 'string' ? input.query : '';
-  const parsed = parseWebSearchOutput(query, tool.err || tool.output || '');
+  const parsed = parseSearchOutput(tool.err || tool.output || '');
+  // 工具输入里的 query 比解析出的更权威（解析失败时它是唯一来源）。
+  const effectiveQuery = query || parsed.query;
   const status =
     tool.status === 'running'
       ? '搜索中'
@@ -75,17 +42,18 @@ export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
           : '完成';
   // 候选列表默认收起：一次搜索常有 5–10 条，全铺开会把聊天流挤满。
   // 零结果的 notice 不参与折叠——那是用户唯一能看到的失败原因。
-  const hasCandidates = parsed.candidates.length > 0;
+  // 候选列表默认收起；零结果的 notice 仍然展示（那是用户唯一能看到的失败原因）。
+  const hasCandidates = parsed.items.length > 0;
 
   return (
     <div className="chat-web-card">
       <div className="chat-web-card__summary">
         <Search className="chat-web-card__icon" size={14} />
         <span className="chat-web-card__title">联网搜索</span>
-        <span className="chat-web-card__target">{parsed.query || '联网搜索'}</span>
+        <span className="chat-web-card__target">{effectiveQuery || '联网搜索'}</span>
         {parsed.source && <span className="chat-web-card__tag">{parsed.source}</span>}
         {hasCandidates && (
-          <span className="chat-web-card__meta">{parsed.candidates.length} 条</span>
+          <span className="chat-web-card__meta">{parsed.items.length} 条</span>
         )}
         <span className="chat-web-card__tag" data-status={tool.status}>
           {status}
@@ -107,7 +75,7 @@ export function WebSearchCard({ tool }: { tool: ToolStepItem }) {
       )}
       {expanded && hasCandidates && (
         <ol className="chat-web-card__results">
-          {parsed.candidates.map((candidate, index) => (
+          {parsed.items.map((candidate, index) => (
             <li key={`${candidate.url}-${index}`}>
               <a
                 className="chat-web-card__result"
