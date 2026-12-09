@@ -7,6 +7,7 @@ import {
   ModelMessage,
   PendingInteraction,
   ProjectItem,
+  QueueResponse,
   SessionMeta,
   SkillInfo,
   SnapshotResponse,
@@ -77,6 +78,14 @@ interface AppState {
    * 渲染侧用 streamRows(stream) 取「已结算行 + 活动行」，再与历史行合并。
    */
   stream: StreamState;
+  /**
+   * queue 是当前会话的排队消息（轮次运行中提交的先排在这里）。
+   *
+   * 为什么放进 store 而不是某个组件的 useState：它与 stream 一样是
+   * 「服务端状态的实时投影」——轮末、插话、删除都会在别处改变它。
+   * 放在组件里，切会话就会丢掉，重新挂载又要重拉一次。
+   */
+  queue: QueueResponse;
   // compactionNotices 按会话保存上下文压缩提示。
   // 与 messages 分开：提示不是对话内容，不能进入模型历史或消息快照。
   compactionNotices: Record<string, string[]>;
@@ -178,6 +187,13 @@ interface AppState {
     approved: boolean,
     reason?: string
   ) => Promise<void>;
+  // 排队消息：轮次运行中提交的会先进队列，由内核在轮末按序发送。
+  refreshQueue: () => Promise<void>;
+  removeQueued: (ref: string) => Promise<void>;
+  sendQueuedNow: (ref: string) => Promise<void>;
+  resumeQueue: () => Promise<void>;
+  // steer 插话：把这段文本注入正在跑的轮次，而不是排到下一轮。
+  steer: (text: string) => Promise<void>;
 }
 
 let activeEventUnsub: (() => void) | null = null;
@@ -321,6 +337,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   draftProject: null,
   draftExecution: undefined,
   stream: emptyStream(),
+  queue: { items: [], paused: false },
   compactionNotices: {},
   isGenerating: false,
   isLoadingSession: false,
@@ -384,6 +401,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: null,
       activeSnapshot: null,
       stream: emptyStream(),
+      queue: { items: [], paused: false },
       isGenerating: false,
       activeView: 'chat',
     });
@@ -590,6 +608,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: id,
       isLoadingSession: true,
       stream: emptyStream(),
+      queue: { items: [], paused: false },
       isGenerating: false,
       error: null,
     });
@@ -599,6 +618,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // 只靠 turn.finished 收尾会让界面永远停在「生成中」。
       applySnapshot(set, get, snapshot);
       set({ isLoadingSession: false });
+      void get().refreshQueue();
       // 与服务端订阅口径对齐（手机端 openStream 同款）：
       //   - 正在跑：fromSeq=0 + turnId，只要当前这一轮的完整重放，
       //     否则会连更早的已完成轮次一起重放，历史被画两遍；
@@ -798,6 +818,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           });
         }
         await api.submitMessage(created.id, trimmed, undefined, attachments);
+        // 若服务端判定为排队（已有轮次在跑），队列面板要立刻反映出来。
+        void get().refreshQueue();
       } catch (err: any) {
         set({ error: err.message, isGenerating: false });
       }
@@ -828,7 +850,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     try {
-      await api.submitMessage(activeSessionId, trimmed, undefined, attachments);
+      const res = await api.submitMessage(activeSessionId, trimmed, undefined, attachments);
+      if (res.queued) {
+        // 服务端把它排进了队列（当前轮还在跑）。刚才的乐观气泡必须撤掉：
+        // 它并不在对话历史里，等轮末真正发送时才该出现。留在界面上会让
+        // 用户以为「已经发出去了」，而实际上它还排在后面。
+        const snap = get().activeSnapshot;
+        if (snap) {
+          const messages = snap.session.messages || [];
+          // 只撤掉最后一条，且必须是我们刚追加的那条（按正文比对），
+          // 避免并发情况下撤错别人的消息。
+          const last = messages[messages.length - 1];
+          if (last && last.role === 'user' && contentTextOf(last) === trimmed) {
+            set({
+              activeSnapshot: {
+                ...snap,
+                session: { ...snap.session, messages: messages.slice(0, -1) },
+              },
+            });
+          }
+        }
+      }
+      void get().refreshQueue();
     } catch (err: any) {
       set({ error: err.message, isGenerating: false });
     }
@@ -846,6 +889,69 @@ export const useAppStore = create<AppState>((set, get) => ({
       // 截断后旧的流式行已经不存在了（它引用的消息被切掉），必须整体丢弃。
       set({ activeSnapshot: snapshot, stream: emptyStream() });
       await get().sendMessage(newText);
+    } catch (err: any) {
+      set({ error: err.message });
+    }
+  },
+
+  refreshQueue: async () => {
+    const { activeSessionId, isDraft } = get();
+    // 草稿会话还没有后端 id，队列必然为空。
+    if (!activeSessionId || isDraft) return;
+    try {
+      const queue = await api.getQueue(activeSessionId);
+      // 期间用户可能切走了：别用旧会话的队列覆盖当前视图。
+      if (get().activeSessionId !== activeSessionId) return;
+      set({ queue });
+    } catch {
+      // 队列是辅助信息，拉取失败不该打断会话主流程。
+    }
+  },
+
+  removeQueued: async (ref: string) => {
+    const { activeSessionId } = get();
+    if (!activeSessionId) return;
+    try {
+      const queue = await api.removeQueued(activeSessionId, ref);
+      if (get().activeSessionId !== activeSessionId) return;
+      set({ queue });
+    } catch (err: any) {
+      set({ error: err.message });
+    }
+  },
+
+  sendQueuedNow: async (ref: string) => {
+    const { activeSessionId } = get();
+    if (!activeSessionId) return;
+    try {
+      const queue = await api.sendQueuedNow(activeSessionId, ref);
+      if (get().activeSessionId !== activeSessionId) return;
+      set({ queue, isGenerating: true });
+    } catch (err: any) {
+      set({ error: err.message });
+    }
+  },
+
+  resumeQueue: async () => {
+    const { activeSessionId } = get();
+    if (!activeSessionId) return;
+    try {
+      const queue = await api.resumeQueue(activeSessionId);
+      if (get().activeSessionId !== activeSessionId) return;
+      set({ queue });
+    } catch (err: any) {
+      set({ error: err.message });
+    }
+  },
+
+  steer: async (text: string) => {
+    const { activeSessionId } = get();
+    const trimmed = text.trim();
+    if (!activeSessionId || !trimmed) return;
+    try {
+      await api.steerMessage(activeSessionId, trimmed);
+      // 插话不改变队列，但要让用户立刻看到「已经插进去了」的反馈，
+      // 所以由调用方负责清空输入框；这里只负责发出去。
     } catch (err: any) {
       set({ error: err.message });
     }
@@ -935,6 +1041,22 @@ function removePendingInteraction(requestId: string, set: any, get: any) {
       ),
     },
   });
+}
+
+// contentTextOf 取一条消息的纯文本（用于比对「刚追加的是哪条」）。
+function contentTextOf(message: ModelMessage): string {
+  const content: any = message.content;
+  if (typeof content === 'string') return content.trim();
+  if (content && typeof content === 'object') {
+    if (typeof content.text === 'string') return content.text.trim();
+    if (Array.isArray(content)) {
+      return content
+        .map((block: any) => (typeof block?.text === 'string' ? block.text : ''))
+        .join('')
+        .trim();
+    }
+  }
+  return '';
 }
 
 // asSharedMessages 把 web 的消息数组交给 shared 的对账函数。
@@ -1052,6 +1174,9 @@ function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
   // 消息 push 进快照 messages，于是快照里既有落盘的真消息、也有前端拼的仿制品。
   // 现在改成按内容判断快照是否已含本轮输出：已含就清掉结算行让历史行接管，
   // 未含就先留着（否则界面闪一下空白），轮询等落盘后自动接手。
+  // 队列可能在轮末被消费掉（内核按序发送）：重新拉一次，
+  // 否则「已排队」面板会一直显示已经发出去的消息。
+  void get().refreshQueue();
   if (get().stream.settled.length) void refreshAfterFinish(set, get);
 }
 

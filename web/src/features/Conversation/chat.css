@@ -1903,6 +1903,178 @@
 }
 
 /* 斜杠命令菜单 (/ ) */
+/* 已排队面板：与提词器同一位置（输入框上方），同一视觉层级。 */
+.chat-root .composer-queue {
+  position: absolute;
+  bottom: 42px;
+  left: 8px;
+  width: 460px;
+  max-width: calc(100% - 16px);
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-fill);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-secondary);
+  z-index: 60;
+  overflow: hidden;
+}
+
+.chat-root .composer-queue__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border-secondary);
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  background: var(--color-bg-container-secondary);
+}
+
+.chat-root .composer-queue__title {
+  font-weight: 500;
+}
+
+.chat-root .composer-queue__badge {
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  color: var(--color-warning);
+  background: var(--color-fill-tertiary);
+}
+
+.chat-root .composer-queue__paused {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  background: var(--color-fill-quaternary);
+}
+
+.chat-root .composer-queue__empty {
+  padding: 18px 14px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--color-text-tertiary);
+  text-align: center;
+}
+
+.chat-root .composer-queue__list {
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.chat-root .composer-queue__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.chat-root .composer-queue__row:hover {
+  background: var(--color-fill-quaternary);
+}
+
+.chat-root .composer-queue__row[data-held] {
+  opacity: 0.55;
+}
+
+.chat-root .composer-queue__row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-root .composer-queue__text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.chat-root .composer-queue__meta {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .composer-queue__actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chat-root .composer-queue__icon-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.chat-root .composer-queue__icon-btn:hover:not(:disabled) {
+  background: var(--color-fill-tertiary);
+  color: var(--color-text);
+}
+
+.chat-root .composer-queue__icon-btn--danger:hover:not(:disabled) {
+  color: var(--color-error);
+}
+
+.chat-root .composer-queue__icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 输入框左侧的队列入口：只在有排队或有暂停时出现。 */
+.chat-root .composer__queue-btn {
+  position: relative;
+}
+
+.chat-root .composer__queue-btn[data-paused] {
+  color: var(--color-warning);
+}
+
+.chat-root .composer__queue-count {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+  color: var(--color-bg-elevated);
+  background: var(--color-primary);
+}
+
+/* 插话提示行。 */
+.chat-root .composer-steer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
+
 /* 输入框提词器（/ @ $ #）：覆盖在输入框上方，最多 8 行。 */
 .chat-root .composer-suggest {
   position: absolute;

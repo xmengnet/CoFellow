@@ -32,6 +32,7 @@ import {
   WorkspaceFileEntry,
   WorkspaceFileResponse,
   PluginCommandItem,
+  QueueResponse,
   KnowledgeBase,
   KnowledgeBaseEntry,
   KnowledgeHit,
@@ -605,6 +606,54 @@ export const api = {
     }
     const data = await res.json();
     return data.attachments || [];
+  },
+
+  // ── 排队消息 ───────────────────────────────────────────────────────────
+  //
+  // 轮次运行中提交的消息会进队列（SubmitResponse.queued=true），
+  // 由内核在轮末按序发送。这四条是「已排队」面板的全部操作。
+
+  /** getQueue 取当前会话的排队项与暂停态。 */
+  async getQueue(id: string): Promise<QueueResponse> {
+    return request<QueueResponse>(`/api/sessions/${encodeURIComponent(id)}/queue`);
+  },
+
+  /** removeQueued 删除一条排队消息。 */
+  async removeQueued(id: string, ref: string): Promise<QueueResponse> {
+    return request<QueueResponse>(`/api/sessions/${encodeURIComponent(id)}/queue/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ ref }),
+    });
+  },
+
+  /** sendQueuedNow 立刻发送一条（会打断当前轮），不再等轮末。 */
+  async sendQueuedNow(id: string, ref: string): Promise<QueueResponse> {
+    return request<QueueResponse>(`/api/sessions/${encodeURIComponent(id)}/queue/send`, {
+      method: 'POST',
+      body: JSON.stringify({ ref }),
+    });
+  },
+
+  /**
+   * steerMessage 把一段文本注入**正在运行**的轮次（步边界插入）。
+   *
+   * 与 submit 的区别：submit 在运行中会进队列等轮末；steer 立刻让模型
+   * 看到这句话，用于「跑偏了，拉回来」这类即时纠正。
+   * 只收文本——有附件时调用方应改走普通提交。
+   */
+  async steerMessage(id: string, prompt: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    });
+  },
+
+  /** resumeQueue 恢复被「停止」暂停的队列。 */
+  async resumeQueue(id: string): Promise<QueueResponse> {
+    return request<QueueResponse>(`/api/sessions/${encodeURIComponent(id)}/queue/resume`, {
+      method: 'POST',
+      body: '{}',
+    });
   },
 
   // ── 知识库 ─────────────────────────────────────────────────────────────

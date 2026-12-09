@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ContextUsageRing } from './ContextUsageRing';
 import { ComposerSuggest } from './ComposerSuggest';
+import { QueueBadge, QueuePanel } from './QueuePanel';
 import {
   ArrowUp,
   Check,
@@ -87,6 +88,7 @@ export const ChatInput: React.FC = () => {
   const isGenerating = useAppStore((s) => s.isGenerating);
   const sendMessage = useAppStore((s) => s.sendMessage);
   const interrupt = useAppStore((s) => s.interrupt);
+  const steer = useAppStore((s) => s.steer);
   // /clear 与 /compact 之后要重拉快照：投影变了，圆环与历史都得跟着换。
   const selectSession = useAppStore((s) => s.selectSession);
   const config = useAppStore((s) => s.config);
@@ -110,6 +112,7 @@ export const ChatInput: React.FC = () => {
   // 斜杠技能菜单状态
   // 提词器（/ @ $ #）的开关与光标位置：面板自己管选中项。
   const [suggestCaret, setSuggestCaret] = useState<number | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -276,14 +279,31 @@ export const ChatInput: React.FC = () => {
     return true;
   };
 
-  const handleSend = () => {
-    if (isGenerating) {
-      void interrupt();
-      return;
-    }
+  /**
+   * handleSend 发送当前输入。
+   *
+   * 运行中不再一律打断：以前点发送就是 interrupt，用户想「先说完这轮再说」
+   * 只能等。现在按内容分两路——
+   *   - 有附件 → 正常提交，由服务端排队（附件不能走 steer，接口只收文本）；
+   *   - 纯文本 + Ctrl/Cmd+Enter → 插话（注入当前轮，不打断）；
+   *   - 其余 → 正常提交，服务端判定 running 时进队列。
+   * 真正的打断仍然有：输入框右侧的停止按钮。
+   */
+  const handleSend = (mode: 'default' | 'steer' = 'default') => {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return;
     if (!activeSessionId && !isDraft) return;
+
+    if (mode === 'steer' && isGenerating && !isDraft && activeSessionId) {
+      if (!trimmed) return;
+      void steer(trimmed).then(() => {
+        setText('');
+        sessionStorage.removeItem(`draft_${activeSessionId}`);
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+        toast('已插入当前轮次');
+      });
+      return;
+    }
 
     // 命令要先于普通消息处理：纯命令既不创建会话，也不发模型请求。
     if (trimmed && runLocalCommand(trimmed)) {
@@ -311,7 +331,8 @@ export const ChatInput: React.FC = () => {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      handleSend();
+      // Ctrl/Cmd+Enter = 插话（只在运行中有意义）。
+      handleSend(event.ctrlKey || event.metaKey ? 'steer' : 'default');
     }
   };
 
@@ -505,6 +526,9 @@ export const ChatInput: React.FC = () => {
           }
         }}
       >
+        {/* 已排队面板：轮次运行中提交的消息排在这里，可删除或抢先发送。 */}
+        {queueOpen && <QueuePanel onClose={() => setQueueOpen(false)} />}
+
         {/* 提词器（/ @ $ #）：触发规则与候选构建来自 shared，与手机端同源。
             覆盖在输入框内上方，紧贴底栏。 */}
         {suggestCaret !== null && (
@@ -821,6 +845,8 @@ export const ChatInput: React.FC = () => {
               <Plus size={15} />
             </button>
 
+            <QueueBadge onOpen={() => setQueueOpen(true)} />
+
             <button
               className="composer__perm-badge-btn"
               title="切换当前会话模式（计划模式 / 变更前确认 / 自主模式 / 完全访问）"
@@ -853,28 +879,35 @@ export const ChatInput: React.FC = () => {
               <ChevronUp size={12} />
             </button>
 
-            {/* 发送 / 打断 按钮（对齐图七圆形箭头） */}
-            {isGenerating ? (
+            {/*
+              运行中：停止与发送是两个独立动作，不能合并成一个按钮。
+              以前运行中点发送等于打断，用户想说「再补一句」只能等这轮结束。
+              现在停止单独放左边（方形），发送照常可用（轮次在跑时服务端排队）。
+            */}
+            {isGenerating && (
               <button
                 className="composer__send-btn composer__send-btn--stop"
-                title="打断当前轮次"
+                onClick={() => void interrupt()}
+                title="停止当前轮次（已排队的消息会一并暂停）"
                 type="button"
-                onClick={handleSend}
               >
                 <Square size={12} fill="currentColor" />
               </button>
-            ) : (
-              <button
-                className="composer__send-btn"
-                disabled={!canSend}
-                data-active={canSend || undefined}
-                title="发送（Enter）"
-                type="button"
-                onClick={handleSend}
-              >
-                <ArrowUp size={16} strokeWidth={2.4} />
-              </button>
             )}
+            <button
+              className="composer__send-btn"
+              disabled={!canSend}
+              data-active={canSend || undefined}
+              onClick={() => handleSend()}
+              title={
+                isGenerating
+                  ? '排队发送（Enter）· 插话到当前轮（Ctrl+Enter）'
+                  : '发送（Enter）'
+              }
+              type="button"
+            >
+              <ArrowUp size={16} strokeWidth={2.4} />
+            </button>
           </div>
         </div>
       </div>

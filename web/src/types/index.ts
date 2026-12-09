@@ -543,6 +543,33 @@ export interface OffPeakCreateOptions {
   workspace_path?: string;
 }
 
+// ---------- 排队消息 ----------
+// 队列权威在 SessionSeat（内核），HTTP 只是它的投影。
+// 正文只回 displayText：Content 里可能有图片 base64 与大段附件。
+
+/** QueuedItem 是一条排队等待发送的消息。 */
+export interface QueuedItem {
+  /** Ref 是这条消息的操作句柄（删除/立即发送都要用它）。 */
+  ref: string;
+  displayText: string;
+  /** 通道：desktop / web / mobile…；键名沿用 origin 是为兼容既有契约。 */
+  origin?: string;
+  /** 结构化来源（伙伴派活 / 委派回报）；缺席表示用户亲手输入。 */
+  messageOrigin?: MessageOrigin;
+  submittedAt?: string;
+  /** Held 表示该项正被某个输入框原位编辑冻结，此时不能删除或抢先发送。 */
+  held: boolean;
+  /** 附件只回展示名，不回内容。 */
+  attachments?: string[];
+}
+
+/** QueueResponse 是队列快照。 */
+export interface QueueResponse {
+  items: QueuedItem[];
+  /** Paused 表示队列被「停止」暂停了，需要手动恢复。 */
+  paused: boolean;
+}
+
 // ---------- 知识库 ----------
 // 形状与 internal/knowledge/types.go 的 json tag 逐字对齐：三端读同一份 Service，
 // 字段名不一致会让「手机上看到的是 12 条、网页上是 0 条」这类问题查不出来。
