@@ -10,6 +10,7 @@ import (
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
+	corecontext "liyp.cc/cofellow/internal/core/context"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
@@ -323,6 +324,40 @@ func TestPrepareRunnerRebuildsOnReasoningOnlyChange(t *testing.T) {
 	}
 }
 
+// 执行前热同步会话模型时，上下文预算必须按会话模型重算，
+// 而不是保留全局模型（可能没有窗口元数据）推导出的 64000。
+//
+// 回归的真实症状：会话用 1M 窗口的对话模型，全局选了一个无窗口元数据的
+// 图片模型；预算停在 64000，聊几轮就弹「上下文已自动压缩（约 6.4 万）」。
+func TestPrepareRunnerFollowsSessionModelBudget(t *testing.T) {
+	app, store := newModelEffectApp(t)
+	sess, err := store.CreateSessionWithProject(t.TempDir(), "Task", "", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	sess.ProviderID = "custom-prov2"
+	sess.ModelID = "zz-effect-b"
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.ModelClientFactory = func(cfg config.ModelConfig) loop.ModelClient {
+		return &countingModelClient{name: cfg.ModelName}
+	}
+
+	runner := loop.NewTurnLoop(tools.NewRegistry(), &countingModelClient{name: "global"}, loop.TurnLoopOptions{})
+	runner.SetModelInfo("custom-prov1", "zz-effect-a")
+
+	app.prepareRunner(sess, runner)
+
+	var budget corecontext.BudgetOptions
+	runner.UpdateOptions(func(o *loop.TurnLoopOptions) { budget = o.BudgetOpts })
+	// 精确值由预算公式决定（窗口 - 输出预留 - 10%），这里只钉住「按会话模型
+	// 的窗口推导」这个不变量：必须远大于全局回落的 64000。
+	if budget.MaxTokens <= 64000 {
+		t.Fatalf("budget = %d, 不应停在全局回落值 64000", budget.MaxTokens)
+	}
+}
+
 // 在有项目归属的草稿态保存模型，应同时更新项目偏好，供新任务继承。
 func TestSaveSettingsUpdatesProjectExecution(t *testing.T) {
 	app, store := newModelEffectApp(t)
@@ -361,7 +396,7 @@ func effectProviders() []config.ProviderConfig {
 		{
 			ID: "custom-prov2", Name: "Provider 2", Protocol: "openai",
 			BaseURL: "https://api.example.com/v2", APIKey: "k",
-			Models: []config.ModelSpec{{ID: "zz-effect-b", Name: "Model B", ReasoningLevels: []string{"low", "high"}}},
+			Models: []config.ModelSpec{{ID: "zz-effect-b", Name: "Model B", ContextWindow: 200000, MaxOutputTokens: 16384, ReasoningLevels: []string{"low", "high"}}},
 		},
 	}
 }
