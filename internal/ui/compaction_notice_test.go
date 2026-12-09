@@ -91,3 +91,41 @@ func TestCompactionNoticeNotShownInDraft(t *testing.T) {
 		t.Fatalf("notice should be buffered for sess_a, got %v", app.pendingCompactionNotices)
 	}
 }
+
+// TestCompactionNoticeBeforeStreamingAnswer 回归用户报障「自动压缩顺序不对」：
+// 自动压缩发生在当前轮流式进行中，提示必须插到这条正在生成的 assistant 消息
+// **之前**（压缩是为本轮的后续请求腾上下文），而不是压到回答下面。
+func TestCompactionNoticeBeforeStreamingAnswer(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_a"}
+
+	streaming := &ChatMessageItem{
+		ID:   2,
+		Role: types.RoleAssistant,
+		Text: "前半段回答",
+		Done: false,
+	}
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "继续", Done: true},
+		streaming,
+	}
+	app.activeAssist = map[string]*ChatMessageItem{"sess_a": streaming}
+	app.activeAssistMsg = streaming
+
+	app.AppendCompactionNoticeFor("sess_a", types.ContextCompactedPayload{
+		Trigger: "auto", PreTokens: 120000, PostTokens: 40000,
+	})
+
+	if len(app.Messages) != 3 {
+		t.Fatalf("want 3 rows, got %d", len(app.Messages))
+	}
+	if app.Messages[0].Role != types.RoleUser {
+		t.Fatalf("row0 should be user bubble, got %+v", app.Messages[0])
+	}
+	if app.Messages[1].Notice == "" {
+		t.Fatalf("notice should sit right above the streaming answer, got %+v", app.Messages[1])
+	}
+	if app.Messages[2] != streaming {
+		t.Fatalf("streaming answer must stay after the notice: %+v", app.Messages[2])
+	}
+}
