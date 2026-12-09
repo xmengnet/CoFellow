@@ -16,19 +16,20 @@ MARKETPLACE_OUT ?= dist/plugin-marketplace
 
 LDFLAGS := -s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$(VERSION)' -X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
 
-.PHONY: help app dev gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
+.PHONY: help app dev web-build gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
-	@echo "  make app          构建桌面端 (go tool mygo build，输出至 build/)"
+	@echo "  make app          构建桌面端 (先构建 Web 前端，再 go tool mygo build → build/)"
 	@echo "  make dev          启动桌面端开发模式 (go tool mygo dev)"
+	@echo "  make web-build    只构建 Web 前端产物 (web/ → internal/webstatic/static/)"
 	@echo "  make gateway      构建中继网关 (输出至 dist/cofellow-gateway)"
 	@echo "  make gateway-pkg  打包网关 deb/rpm (调用 scripts/package-gateway.sh)"
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
 	@echo "  make cli          构建终端客户端 / TUI (输出至 dist/cofellow-cli)"
 	@echo "  make cli-run      构建并立刻运行终端客户端"
 	@echo "  make install-cli  安装到 ~/.local/bin/cofellow-cli（无需 root）"
-	@echo "  make web          构建 Web 端 (输出至 dist/cofellow-web)"
+	@echo "  make web          构建 Web 端 (先构建前端，再打包 cmd/web → dist/cofellow-web)"
 	@echo "  make mobile-rn       构建 React Native APK（默认 release 双架构）"
 	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
 	@echo "  make test         运行全量测试 (-race，需要 CGO_ENABLED=1)"
@@ -45,7 +46,30 @@ help:
 	@echo "示例: make app GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0"
 	@echo "      make mobile-rn MOBILE_ABI=arm64-v8a   # 只打真机架构"
 
-app:
+# 前端产物构建：web/ → internal/webstatic/static/，随后被 //go:embed 编进二进制。
+#
+# 为什么必须是 app/web/remote 的前置依赖：三者都经 internal/webapi 链到
+# internal/webstatic，而 embed 只认构建那一刻目录里已有的文件。以前没有人
+# 把这一步挂进 Makefile，于是 `make app` 会静默打进「上一次谁手动跑过
+# npm run build」的旧前端 —— 改了 web/src 却看不到变化，最难排查的一类问题。
+#
+# 只改 Go 代码时可以在命令行跳过，省掉约 40 秒：
+#   make app WEB_SKIP=1
+#
+# 提前检查 node_modules 而不是让 npm 报错：缺失时的原生报错看不出是
+# 「该在哪个目录装依赖」。
+web-build:
+ifeq ($(WEB_SKIP),)
+	@test -d web/node_modules || { \
+		echo "⚠️  web/node_modules 不存在，先在 web/ 装依赖：cd web && npm install"; \
+		exit 1; }
+	@echo "▸ 构建 Web 前端 (web/ → internal/webstatic/static/)"
+	@cd web && npm run build
+else
+	@echo "▸ 跳过 Web 前端构建 (WEB_SKIP=1)"
+endif
+
+app: web-build
 	MYGO_LDFLAGS="$(LDFLAGS)" go tool mygo build
 
 dev:
@@ -58,7 +82,7 @@ gateway:
 gateway-pkg:
 	VERSION="$(VERSION)" GATEWAY_URL="$(GATEWAY_URL)" ./scripts/package-gateway.sh
 
-remote:
+remote: web-build
 	@mkdir -p dist
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-remote ./cmd/remote
 
@@ -91,7 +115,7 @@ install-cli: cli
 	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) ;; *)
 		echo "⚠️  $(HOME)/.local/bin 不在 PATH 里，加到 shell 配置后再直接敲 cofellow-cli";; esac
 
-web:
+web: web-build
 	@mkdir -p dist
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-web ./cmd/web
 
