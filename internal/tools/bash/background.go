@@ -456,24 +456,23 @@ func (m *BackgroundManager) watchOutputLimit(task *BackgroundTask) {
 	})
 }
 
-// notifyFinished 在任务结束后唤醒父会话；被取消的任务不通知。
+// notifyFinished 在任务结束后唤醒父会话。
+//
+// 被用户停止的任务同样要唤醒：终态通知以 killed 回投，父模型据此知道
+// 「这条命令被叫停了」并接着对话。原版取舍一致——取消是终态，不是静默丢弃。
+// 唯一例外是管理器已关闭（应用退出）：那时既不该再起轮次，进程也正在收尾。
 func (m *BackgroundManager) notifyFinished(task *BackgroundTask) {
-	if task == nil || task.wasCanceled() || task.SessionID == "" {
+	if task == nil || task.SessionID == "" {
 		return
 	}
 	m.mu.Lock()
+	closed := m.closed
 	wake := m.onTaskFinished
 	m.mu.Unlock()
-	if wake != nil {
-		wake(task.SessionID)
+	if closed || wake == nil {
+		return
 	}
-}
-
-// wasCanceled 报告任务是否被用户取消（wait 结算后读取）。
-func (t *BackgroundTask) wasCanceled() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.canceled
+	wake(task.SessionID)
 }
 
 // wait 在进程退出后结算状态；不等待后代进程，也不依赖调用方 ctx。
@@ -504,7 +503,8 @@ func (t *BackgroundTask) settle(err error) {
 
 	status := "completed"
 	if canceled {
-		status = "cancelled"
+		// 与原版一致：被停止是一种终态，日志与通知都用 killed 这一档。
+		status = "killed"
 	} else if err != nil {
 		status = "failed"
 	}
@@ -553,7 +553,8 @@ func (t *BackgroundTask) Summary() string {
 	label = truncateRunes(label, 120)
 	switch {
 	case canceled:
-		return fmt.Sprintf("Background command %q was cancelled", label)
+		// 措辞对齐原版 buildBackgroundTaskSummary：停止统一为 "was stopped"。
+		return fmt.Sprintf("Background command %q was stopped", label)
 	case outputLimit:
 		return fmt.Sprintf("Background command %q failed: output file exceeded 5GB", label)
 	case !finished:
@@ -600,9 +601,11 @@ func (m *BackgroundManager) DrainBackgroundNotifications(sessionID, workspace st
 		task.notified = true
 		task.mu.Unlock()
 
+		// 与原版一致：用户中止也走 killed 这一档，并回投 "was stopped" 摘要，
+		// 让父会话知道「任务是被停止的」而不是「跑完了」。
 		status := "completed"
 		if task.canceled {
-			status = "cancelled"
+			status = "killed"
 		} else if task.waitErr != nil || task.exitCode != 0 {
 			status = "failed"
 		}
@@ -633,7 +636,8 @@ func (m *BackgroundManager) HasPendingBackgroundNotifications(sessionID string) 
 	for _, task := range m.tasks {
 		if task.SessionID == sessionID {
 			task.mu.Lock()
-			pending := task.finished && !task.canceled && !task.notified
+			// 被停止同样是终态，也必须唤醒父会话（原版行为）。
+			pending := task.finished && !task.notified
 			task.mu.Unlock()
 			if pending {
 				return true

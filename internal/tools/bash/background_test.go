@@ -154,8 +154,63 @@ func TestBackgroundManager_StopCancelsProcess(t *testing.T) {
 	waitBackgroundDone(t, task)
 
 	notes := m.DrainBackgroundNotifications("sess_bg", "")
-	if len(notes) != 1 || !strings.Contains(notes[0], "<status>cancelled</status>") {
-		t.Fatalf("unexpected cancel notification: %v", notes)
+	if len(notes) != 1 {
+		t.Fatalf("stopped task must post exactly one notification, got %v", notes)
+	}
+	// 与原版一致：停止是一种终态，状态用 killed，摘要用 "was stopped"。
+	if !strings.Contains(notes[0], "<status>killed</status>") {
+		t.Fatalf("stop notification status must be killed:\n%s", notes[0])
+	}
+	if !strings.Contains(notes[0], "was stopped") {
+		t.Fatalf("stop notification summary must say the command was stopped:\n%s", notes[0])
+	}
+}
+
+// 用户点停止后必须唤醒父会话，否则界面上「对话没有回复」。
+func TestBackgroundManager_StopWakesParentSession(t *testing.T) {
+	m := NewBackgroundManager(t.TempDir())
+	defer m.Close()
+
+	woke := make(chan string, 4)
+	m.SetWake(func(sessionID string) { woke <- sessionID })
+
+	ctx := tools.ContextWithSession(context.Background(), "sess_bg")
+	task, err := m.Start(ctx, "sleep 30", "long sleep", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := m.Stop(task.ID); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case sid := <-woke:
+		if sid != "sess_bg" {
+			t.Fatalf("woke session = %q, want sess_bg", sid)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopped background task did not wake the parent session")
+	}
+}
+
+// 应用退出（Close）时停止运行中的任务必须保持静默：不能再唤醒父会话起新轮次。
+func TestBackgroundManager_CloseStaysSilent(t *testing.T) {
+	m := NewBackgroundManager(t.TempDir())
+
+	woke := make(chan string, 4)
+	m.SetWake(func(sessionID string) { woke <- sessionID })
+
+	ctx := tools.ContextWithSession(context.Background(), "sess_bg")
+	task, err := m.Start(ctx, "sleep 30", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	m.Close()
+	waitBackgroundDone(t, task)
+
+	select {
+	case sid := <-woke:
+		t.Fatalf("Close must not wake session, woke %q", sid)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
