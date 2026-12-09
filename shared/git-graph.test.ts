@@ -10,7 +10,7 @@ import {
   relatedTo,
   shortHash,
   type GraphCommit,
-} from './graph';
+} from './git-graph';
 
 function commit(hash: string, ...parents: string[]): GraphCommit {
   return {
