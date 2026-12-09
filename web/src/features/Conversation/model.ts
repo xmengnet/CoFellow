@@ -1,107 +1,19 @@
 import { assetUrl } from '../../lib/basePath';
-import type { MessageOrigin, ModelMessage, ToolArtifact, ToolStepItem } from '../../types';
+import {
+  buildHistory,
+  formatWorkDuration,
+  rowParts,
+  type RowPart,
+  type ToolView,
+} from '@shared/history';
+import { mergeLiveIntoHistory, streamRows, type StreamState } from '@shared/stream';
+import type { HistoryRow } from '@shared/history';
+import type { ContentImage } from '@shared/contract';
+import type { ModelMessage, ToolArtifact, ToolStepItem } from '../../types';
 
-export type ChatBlock =
-  | { kind: 'reasoning'; id: string; text: string; streaming: boolean }
-  | { kind: 'text'; id: string; text: string }
-  | { kind: 'images'; id: string; images: string[] }
-  | { kind: 'tool'; id: string; tool: ToolStepItem };
+export type { HistoryRow, RowPart, ToolView };
+export { formatWorkDuration, rowParts };
 
-export interface UserTurn {
-  id: string;
-  role: 'user';
-  createdAt?: string;
-  messageIndex: number;
-  text: string;
-  images: string[];
-  /** 跨会话来源；缺席表示用户亲手输入。 */
-  origin?: MessageOrigin;
-}
-
-export interface AssistantTurn {
-  id: string;
-  role: 'assistant';
-  createdAt?: string;
-  durationMs?: number;
-  blocks: ChatBlock[];
-  isStreaming?: boolean;
-}
-
-export type ChatTurn = UserTurn | AssistantTurn;
-
-interface ExtractedContent {
-  text: string;
-  images: string[];
-  reasoning: string;
-}
-
-/**
- * 把消息 content 统一拆成文本、图片和 reasoning。
- *
- * 历史快照里 assistant 多数是纯字符串；用户消息可能是 ContentBlock[]（图片）。
- * 这里不猜顺序，只做“同一消息内部的稳定拆分”，跨消息顺序由 buildTurns 决定。
- */
-export function extractContent(content: unknown): ExtractedContent {
-  if (content == null) return { text: '', images: [], reasoning: '' };
-
-  if (typeof content === 'string') {
-    return { text: content, images: [], reasoning: '' };
-  }
-
-  if (Array.isArray(content)) {
-    const texts: string[] = [];
-    const images: string[] = [];
-    const reasonings: string[] = [];
-
-    for (const raw of content) {
-      if (!raw || typeof raw !== 'object') continue;
-      const block = raw as Record<string, unknown>;
-      const type = String(block.type || '');
-      if (type === 'text') {
-        if (typeof block.text === 'string') texts.push(block.text);
-      } else if (type === 'reasoning') {
-        if (typeof block.text === 'string') reasonings.push(block.text);
-      } else if (type === 'image') {
-        const src = block.dataUrl || block.uri;
-        if (typeof src === 'string' && src) images.push(src);
-      } else if (type === 'file' || type === 'resource_link') {
-        const name = typeof block.name === 'string' ? block.name : '';
-        const uri = typeof block.uri === 'string' ? block.uri : '';
-        if (name || uri) texts.push([name, uri].filter(Boolean).join(' '));
-      }
-    }
-
-    return { text: texts.join('\n'), images, reasoning: reasonings.join('\n') };
-  }
-
-  if (typeof content === 'object') {
-    const value = content as Record<string, unknown>;
-    const text = typeof value.text === 'string' ? value.text : '';
-    const reasoning = typeof value.reasoning === 'string' ? value.reasoning : '';
-    return { text, images: [], reasoning };
-  }
-
-  return { text: '', images: [], reasoning: '' };
-}
-
-function toolCallStatus(call: {
-  output?: string;
-  err?: string;
-  status?: 'running' | 'success' | 'error';
-}): ToolStepItem['status'] {
-  if (call.status) return call.status;
-  if (call.err) return 'error';
-  if (call.output !== undefined) return 'success';
-  return 'running';
-}
-
-/**
- * 把流水消息收敛成“用户回合 / 助手回合 + 有序块”。
- *
- * 已知限制：服务端快照还没有有序 ContentBlock，因此同一 assistant 消息内只能
- * 按 reasoning → text → images → toolCalls 的稳定顺序重建；不能还原
- * “文本 → 工具 → 文本”的任意交错。Go 侧落有序块后，这里改为直接消费 blocks。
- */
 /**
  * 模型直出图片的浏览器地址。
  *
@@ -109,7 +21,7 @@ function toolCallStatus(call: {
  * 必须走 /api/artifacts/{session}/{generated}/{artifactID}（见 Go 侧
  * handlers_artifacts.go）。会话 ID 缺失时宁可不展示，也不拼一个必然 404 的地址。
  */
-function generatedImageSources(
+export function generatedImageSources(
   sessionId: string | undefined,
   artifacts: ToolArtifact[] | undefined
 ): string[] {
@@ -126,197 +38,79 @@ function generatedImageSources(
   return out;
 }
 
-export function buildTurns(
+/**
+ * buildChatRows 产出「历史行 + 当前轮的流式行」，渲染层按顺序直接画。
+ *
+ * 数据与派生全部来自 @shared/history 与 @shared/stream（手机端同一份实现）：
+ *   - 行切分、内部提示过滤、工具结果回填、工时近似都在 buildHistory 里；
+ *   - 片段顺序（思考 / 正文 / 工具交错）由 parts 保留，不再按类型分桶重排。
+ *
+ * 轮次进行中快照可能已经包含当前轮的前几步（10s 检查点落盘）：最后一条历史
+ * 助手行与流式活动行是同一轮，必须合并，否则同一轮会出现「已工作 N 秒」+
+ * 操作按钮 + 「工作中 M 秒」两段。
+ */
+export function buildChatRows(
   messages: ModelMessage[],
-  streamingMessage: ModelMessage | null,
-  sessionId?: string
-): ChatTurn[] {
-  const turns: ChatTurn[] = [];
-  let currentAssistant: AssistantTurn | null = null;
+  stream: StreamState,
+  running?: boolean,
+  lastTurnId?: string
+): HistoryRow[] {
+  const historyRows = buildHistory(messages as never);
+  const liveRows = streamRows(stream);
+  const liveRow = liveRows.find((row) => row.streaming) ?? null;
+  const sameTurn = Boolean(
+    liveRow && running && stream.turnId && lastTurnId === stream.turnId
+  );
+  const merged = sameTurn
+    ? mergeLiveIntoHistory(historyRows, liveRow, messages as never)
+    : { history: historyRows, live: liveRow };
+  const settledOthers = liveRows.filter((row) => row !== liveRow);
+  return [
+    ...merged.history,
+    ...settledOthers,
+    ...(merged.live ? [merged.live] : []),
+  ];
+}
 
-  const ensureAssistant = (createdAt?: string): AssistantTurn => {
-    if (!currentAssistant) {
-      currentAssistant = {
-        id: `assistant_${turns.length}`,
-        role: 'assistant',
-        createdAt,
-        blocks: [],
-      };
-      turns.push(currentAssistant);
-    }
-    return currentAssistant;
+/** toolStepOf 把 shared 的工具视图转成渲染组件的入参。 */
+export function toolStepOf(tool: ToolView): ToolStepItem {
+  const status: ToolStepItem['status'] =
+    tool.status === 'running'
+      ? 'running'
+      : tool.status === 'error' || tool.isError
+        ? 'error'
+        : 'success';
+  return {
+    id: tool.callId,
+    name: tool.name,
+    // shared 侧 input 统一是 JSON 字符串；渲染组件按对象取参数
+    // （如联网搜索卡的 query、读网页卡的 url），这里解回对象。
+    input: parseToolInput(tool.input),
+    output: tool.isError ? undefined : tool.output || undefined,
+    err: tool.isError ? tool.output || '执行失败' : undefined,
+    status,
+    durationMs: tool.durationMs,
   };
-
-  messages.forEach((message, index) => {
-    if (message.role === 'system') return;
-
-    if (message.role === 'user') {
-      // synthetic 是宿主注入的模型专用提示（截图回灌、记忆索引增量公告），
-      // 不属于用户输入，不画气泡也不切断助手回合。
-      if (message.synthetic) return;
-      const parts = extractContent(message.content);
-      // 中断标记是持久化给底层大模型的上下文提示，不应作为独立用户气泡渲染给用户
-      if (parts.text.trim() === '[Request interrupted by user]') {
-        return;
-      }
-      // 用户消息会切断助手回合，下一条 assistant 重新开一个回合。
-      currentAssistant = null;
-      turns.push({
-        id: message.id || `user_${index}`,
-        role: 'user',
-        createdAt: message.createdAt,
-        messageIndex: index,
-        // /技能 与插件命令的 content 是展开后的长提示词；displayText 才是用户敲的原文。
-        text: message.displayText?.trim() ? message.displayText : parts.text,
-        images: parts.images,
-        origin: message.origin,
-      });
-      return;
-    }
-
-    if (message.role === 'assistant') {
-      const turn = ensureAssistant(message.createdAt);
-      if (message.durationMs) {
-        turn.durationMs = Math.max(turn.durationMs || 0, message.durationMs);
-      }
-      const parts = extractContent(message.content);
-      const reasoning = [message.reasoning, parts.reasoning].filter(Boolean).join('\n');
-
-      if (reasoning) {
-        turn.blocks.push({
-          kind: 'reasoning',
-          id: `reasoning_${index}`,
-          text: reasoning,
-          streaming: false,
-        });
-      }
-      if (parts.text) {
-        turn.blocks.push({ kind: 'text', id: `text_${index}`, text: parts.text });
-      }
-      if (parts.images.length > 0) {
-        turn.blocks.push({ kind: 'images', id: `images_${index}`, images: parts.images });
-      }
-      // 模型直出图片在 Artifacts 侧通道；属于回复内容，紧跟正文展示。
-      const generated = generatedImageSources(sessionId, message.artifacts);
-      if (generated.length > 0) {
-        turn.blocks.push({ kind: 'images', id: `generated_${index}`, images: generated });
-      }
-
-      for (const [toolIndex, call] of (message.toolCalls || []).entries()) {
-        const id = call.callId || call.id || `call_${index}_${toolIndex}`;
-        turn.blocks.push({
-          kind: 'tool',
-          id,
-          tool: {
-            id,
-            name: call.name,
-            input: call.input,
-            output: call.output,
-            err: call.err,
-            status: toolCallStatus(call),
-            durationMs: call.durationMs,
-          },
-        });
-      }
-      return;
-    }
-
-    if (message.role === 'tool') {
-      const turn = currentAssistant ?? ensureAssistant(message.createdAt);
-      const output = extractContent(message.content).text;
-      const id = message.toolCallId || `tool_${index}`;
-      const existing = turn.blocks.find(
-        (block): block is Extract<ChatBlock, { kind: 'tool' }> =>
-          block.kind === 'tool' && block.id === id
-      );
-
-      if (existing) {
-        existing.tool.output = output;
-        if (existing.tool.status !== 'error') existing.tool.status = 'success';
-      } else {
-        turn.blocks.push({
-          kind: 'tool',
-          id,
-          tool: {
-            id,
-            name: 'tool',
-            input: null,
-            output,
-            status: 'success',
-          },
-        });
-      }
-    }
-  });
-
-  if (streamingMessage) {
-    const parts = extractContent(streamingMessage.content);
-    const turn: AssistantTurn = {
-      id: 'streaming',
-      role: 'assistant',
-      createdAt: streamingMessage.createdAt,
-      blocks: [],
-      isStreaming: true,
-    };
-
-    const reasoning = [streamingMessage.reasoning, parts.reasoning].filter(Boolean).join('\n');
-    if (reasoning) {
-      turn.blocks.push({
-        kind: 'reasoning',
-        id: 'streaming_reasoning',
-        text: reasoning,
-        streaming: !parts.text && !(streamingMessage.toolCalls && streamingMessage.toolCalls.length),
-      });
-    }
-    if (parts.text) {
-      turn.blocks.push({ kind: 'text', id: 'streaming_text', text: parts.text });
-    }
-    if (parts.images.length > 0) {
-      turn.blocks.push({ kind: 'images', id: 'streaming_images', images: parts.images });
-    }
-    for (const [toolIndex, call] of (streamingMessage.toolCalls || []).entries()) {
-      const id = call.callId || call.id || `streaming_call_${toolIndex}`;
-      turn.blocks.push({
-        kind: 'tool',
-        id,
-        tool: {
-          id,
-          name: call.name,
-          input: call.input,
-          output: call.output,
-          err: call.err,
-          status: toolCallStatus(call),
-          durationMs: call.durationMs,
-        },
-      });
-    }
-
-    turns.push(turn);
-  }
-
-  // 空回合（只有错误的占位）不渲染，避免消息流出现空白行。
-  return turns.filter((turn) => turn.role === 'user' || turn.blocks.length > 0);
 }
 
-export function turnText(turn: AssistantTurn): string {
-  return turn.blocks
-    .filter((block): block is Extract<ChatBlock, { kind: 'text' }> => block.kind === 'text')
-    .map((block) => block.text)
-    .join('\n\n');
+function parseToolInput(input: string): unknown {
+  if (!input) return null;
+  try {
+    return JSON.parse(input);
+  } catch {
+    // 不是 JSON（例如 bash 的历史参数就是裸命令串）：原样交出去，
+    // 渲染组件的 readParam 会按字符串处理。
+    return input;
+  }
 }
 
-export function formatWorkDuration(durationMs?: number): string {
-  if (!durationMs || durationMs <= 0) return '几秒';
-  const totalSec = Math.round(durationMs / 1000);
-  if (totalSec < 60) {
-    return `${Math.max(1, totalSec)} 秒`;
-  }
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  if (min < 60) {
-    return sec > 0 ? `${min} 分 ${sec} 秒` : `${min} 分钟`;
-  }
-  const hour = Math.floor(min / 60);
-  const remMin = min % 60;
-  return sec > 0 ? `${hour} 小时 ${remMin} 分 ${sec} 秒` : `${hour} 小时 ${remMin} 分`;
+/** userImages 返回用户消息里可直接 <img src> 的图片地址。 */
+export function userImages(images?: ContentImage[]): string[] {
+  if (!images?.length) return [];
+  return images.map((image) => image.uri).filter(Boolean);
+}
+
+/** workDurationText 是折叠标题里的工时文案；缺失时与旧版一致显示「几秒」。 */
+export function workDurationText(durationMs?: number): string {
+  return formatWorkDuration(durationMs) || '几秒';
 }
