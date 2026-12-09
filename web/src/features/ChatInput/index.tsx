@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ContextUsageRing } from './ContextUsageRing';
+import { ComposerSuggest } from './ComposerSuggest';
 import {
   ArrowUp,
   Check,
@@ -15,7 +17,6 @@ import {
   Settings,
   Shield,
   ShieldCheck,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -90,7 +91,6 @@ export const ChatInput: React.FC = () => {
   const selectSession = useAppStore((s) => s.selectSession);
   const config = useAppStore((s) => s.config);
   const modelsData = useAppStore((s) => s.modelsData);
-  const skills = useAppStore((s) => s.skills);
   const switchSessionModel = useAppStore((s) => s.switchSessionModel);
   const updateSessionMeta = useAppStore((s) => s.updateSessionMeta);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -108,13 +108,12 @@ export const ChatInput: React.FC = () => {
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   // 斜杠技能菜单状态
-  const [slashMenuOpen, setSlashMenuOpen] = useState<boolean>(false);
-  const [slashSelectedIndex, setSlashSelectedIndex] = useState<number>(0);
+  // 提词器（/ @ $ #）的开关与光标位置：面板自己管选中项。
+  const [suggestCaret, setSuggestCaret] = useState<number | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const permRef = useRef<HTMLDivElement>(null);
-  const slashRef = useRef<HTMLDivElement>(null);
   const sliderTrackRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -144,7 +143,7 @@ export const ChatInput: React.FC = () => {
 
   // 点击外部或 Esc 关闭浮层
   useEffect(() => {
-    if (!modelPickerOpen && !permissionPickerOpen && !slashMenuOpen) return;
+    if (!modelPickerOpen && !permissionPickerOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (modelPickerOpen && pickerRef.current && !pickerRef.current.contains(target)) {
@@ -153,15 +152,12 @@ export const ChatInput: React.FC = () => {
       if (permissionPickerOpen && permRef.current && !permRef.current.contains(target)) {
         setPermissionPickerOpen(false);
       }
-      if (slashMenuOpen && slashRef.current && !slashRef.current.contains(target)) {
-        setSlashMenuOpen(false);
-      }
+      // 提词器由输入框自身的 blur / Esc 处理：它贴着光标，点面板外即失焦。
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setModelPickerOpen(false);
         setPermissionPickerOpen(false);
-        setSlashMenuOpen(false);
       }
     };
     document.addEventListener('pointerdown', handlePointerDown);
@@ -170,38 +166,25 @@ export const ChatInput: React.FC = () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [modelPickerOpen, permissionPickerOpen, slashMenuOpen]);
+  }, [modelPickerOpen, permissionPickerOpen]);
 
-  // 斜杠命令匹配
-  const slashMatch = text.match(/^\/([a-zA-Z0-9_-]*)$/);
-  const isSlashActive = Boolean(slashMatch);
-  const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : '';
+  // 光标位置：提词器要按光标前的 token 判定，不能只看整段文本。
+  // compositionend 也要更新——中文输入法组字期间 selectionStart 不可靠。
+  const syncCaret = () => {
+    const caret = textareaRef.current?.selectionStart;
+    setSuggestCaret(typeof caret === 'number' ? caret : null);
+  };
 
-  const matchedSkills = useMemo(() => {
-    if (!isSlashActive) return [];
-    if (!slashQuery) return skills;
-    return skills.filter(
-      (s) =>
-        s.name.toLowerCase().includes(slashQuery) ||
-        (s.description && s.description.toLowerCase().includes(slashQuery))
-    );
-  }, [isSlashActive, slashQuery, skills]);
-
-  useEffect(() => {
-    if (isSlashActive && matchedSkills.length > 0) {
-      setSlashMenuOpen(true);
-      setSlashSelectedIndex(0);
-    } else {
-      setSlashMenuOpen(false);
-    }
-  }, [isSlashActive, matchedSkills.length]);
-
-  const selectSkill = (skillName: string) => {
-    setText(`/${skillName} `);
-    setSlashMenuOpen(false);
-    if (textareaRef.current) {
-      textareaRef.current.focus();
-    }
+  // 采纳候选：写回文本并恢复光标到替换末尾。
+  const applySuggestion = (next: string, caret: number) => {
+    handleTextChange(next);
+    setSuggestCaret(caret);
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(caret, caret);
+    });
   };
 
   // 附件上传处理
@@ -326,29 +309,6 @@ export const ChatInput: React.FC = () => {
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slashMenuOpen && matchedSkills.length > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setSlashSelectedIndex((i) => (i + 1) % matchedSkills.length);
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setSlashSelectedIndex((i) => (i - 1 + matchedSkills.length) % matchedSkills.length);
-        return;
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault();
-        selectSkill(matchedSkills[slashSelectedIndex].name);
-        return;
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setSlashMenuOpen(false);
-        return;
-      }
-    }
-
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       handleSend();
@@ -545,31 +505,15 @@ export const ChatInput: React.FC = () => {
           }
         }}
       >
-        {/* 斜杠命令菜单 (/ )，覆盖在输入框内上方，紧贴底栏 */}
-        {slashMenuOpen && matchedSkills.length > 0 && (
-          <div ref={slashRef} className="slash-menu" onClick={(e) => e.stopPropagation()}>
-            <div className="slash-menu__title">技能与命令 (/ )</div>
-            <div className="slash-menu__list">
-              {matchedSkills.map((skill, index) => (
-                <button
-                  key={skill.name}
-                  type="button"
-                  className="slash-menu__item"
-                  data-selected={index === slashSelectedIndex || undefined}
-                  onClick={() => selectSkill(skill.name)}
-                  onMouseEnter={() => setSlashSelectedIndex(index)}
-                >
-                  <Sparkles size={14} className="slash-menu__icon" />
-                  <div className="slash-menu__info">
-                    <span className="slash-menu__name">/{skill.name}</span>
-                    {skill.description && (
-                      <span className="slash-menu__desc">{skill.description}</span>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+        {/* 提词器（/ @ $ #）：触发规则与候选构建来自 shared，与手机端同源。
+            覆盖在输入框内上方，紧贴底栏。 */}
+        {suggestCaret !== null && (
+          <ComposerSuggest
+            caret={suggestCaret}
+            onDismiss={() => setSuggestCaret(null)}
+            onPick={applySuggestion}
+            text={text}
+          />
         )}
 
         {/* 权限模式选择下拉浮层，覆盖在输入框内上方，紧贴底栏，对齐图三图四 */}
@@ -854,8 +798,14 @@ export const ChatInput: React.FC = () => {
           }
           rows={1}
           value={text}
-          onChange={(event) => handleTextChange(event.target.value)}
+          onChange={(event) => {
+            handleTextChange(event.target.value);
+            // 打字时光标必然在末尾：直接同步，省一次 selectionStart 读出。
+            setSuggestCaret(event.target.selectionStart);
+          }}
+          onClick={syncCaret}
           onKeyDown={handleKeyDown}
+          onKeyUp={syncCaret}
           onPaste={handlePaste}
         />
 
@@ -883,8 +833,10 @@ export const ChatInput: React.FC = () => {
             </button>
           </div>
 
-          {/* 右侧控制区：模型选择与圆形向上箭头发送按钮（去掉了重试按钮，对齐图七） */}
+          {/* 右侧控制区：上下文水位 / 模型选择 / 发送按钮（对齐图七） */}
           <div className="composer__right-tools">
+            <ContextUsageRing />
+
             {/* 模型切换按钮 */}
             <button
               className="composer__model-btn"

@@ -175,11 +175,11 @@
     max-height: 96px;
   }
 
-  .chat-root .slash-menu {
+  .chat-root .composer-suggest {
     right: 12px;
     left: 12px;
     width: auto;
-    max-height: min(40vh, 300px);
+    max-width: none;
   }
 
   /* 居中模态在手机上盈亏失衡：改成贴底，接近原生 sheet，

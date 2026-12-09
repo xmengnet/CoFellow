@@ -29,7 +29,9 @@ import {
   TurnEvent,
   UsageSnapshot,
   UserInstructions,
+  WorkspaceFileEntry,
   WorkspaceFileResponse,
+  PluginCommandItem,
   WorkspaceTreeResponse,
 } from '../types';
 import { SESSION_EVENT_KINDS } from '@shared/events';
@@ -302,6 +304,36 @@ export const api = {
   async getTools(): Promise<ToolInfo[]> {
     const res = await request<{ tools: ToolInfo[] }>('/api/tools');
     return res.tools || [];
+  },
+
+  /**
+   * getCommands 返回内置命令、用户自定义命令与插件命令。
+   *
+   * 输入框提词器的 / 面板靠它列出可执行命令：内置命令的权威目录在服务端
+   * （internal/command），客户端自己维护一份名单迟早与内核漂移。
+   */
+  async getCommands(): Promise<PluginCommandItem[]> {
+    const res = await request<{ commands: PluginCommandItem[] }>('/api/commands');
+    return res.commands || [];
+  },
+
+  /**
+   * searchWorkspaceFiles 按名字模糊搜索工作区文件，供 @ 提词器使用。
+   *
+   * 与 getWorkspaceTree 分开：tree 用于侧栏浏览（按目录展开），这里只按
+   * query 拿扁平候选，服务端已按匹配度排序。
+   */
+  async searchWorkspaceFiles(
+    query: string,
+    opts: { workspace?: string; limit?: number } = {}
+  ): Promise<WorkspaceFileEntry[]> {
+    const sp = new URLSearchParams({ query });
+    if (opts.workspace) sp.set('workspace', opts.workspace);
+    if (opts.limit) sp.set('limit', String(opts.limit));
+    const res = await request<{ files: WorkspaceFileEntry[] }>(
+      `/api/workspace/files?${sp.toString()}`
+    );
+    return res.files || [];
   },
 
   // 6. 工作区文件树 (v1.1)

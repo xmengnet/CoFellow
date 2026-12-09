@@ -147,8 +147,8 @@ export interface ToolStepItem {
  *
  * payload 里的字段用 shared/events.ts 的 payloadString 取值。
  */
-import type { PendingInteraction } from '@shared/contract';
-export type { PendingInteraction, PendingKind } from '@shared/contract';
+import type { ContextBreakdown, PendingInteraction } from '@shared/contract';
+export type { ContextBreakdown, PendingInteraction, PendingKind } from '@shared/contract';
 
 export interface SnapshotResponse {
   session: {
@@ -170,6 +170,13 @@ export interface SnapshotResponse {
       completionTokens: number;
       totalTokens: number;
     };
+    /**
+     * turnUsages 是逐轮用量明细。上下文水位取最近一轮的 contextTokens
+     * （最后一步真正发送的输入 token），不是整轮累加的 inputTokens。
+     */
+    turnUsages?: Array<{ contextTokens?: number }> | null;
+    /** lastBreakdown 是最近一次真实请求的输入 token 分类（随会话落盘）。 */
+    lastBreakdown?: ContextBreakdown | null;
   };
   pendingInteractions: PendingInteraction[];
   lastTurnId?: string;
@@ -270,6 +277,30 @@ export interface SkillInfo {
   source?: string;
   enabled?: boolean;
   pluginName?: string;
+}
+
+/**
+ * PluginCommandItem 是 /api/commands 返回的一条命令。
+ *
+ * source 区分三类：builtin（内核权威目录）、custom（用户/工作区 .md）、
+ * plugin（已启用插件投影）。提词器按 source 打标签，不自己猜。
+ */
+export interface PluginCommandItem {
+  name: string;
+  fullName?: string;
+  description?: string;
+  argumentHint?: string;
+  aliases?: string[];
+  kind?: string;
+  source?: string;
+  scope?: string;
+  pluginId?: string;
+}
+
+/** WorkspaceFileEntry 是工作区文件搜索的一条扁平结果。 */
+export interface WorkspaceFileEntry {
+  path: string;
+  isDir: boolean;
 }
 
 export interface ToolInfo {

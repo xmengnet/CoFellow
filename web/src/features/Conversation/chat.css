@@ -1239,6 +1239,104 @@
   background: var(--color-fill-tertiary);
 }
 
+/* 上下文水位环：输入框右上角，点开看来源拆分。 */
+.chat-root .composer__context {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-root .composer__context-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.chat-root .composer__context-btn:hover {
+  background: var(--color-fill-tertiary);
+}
+
+/* 超过 80% 时环变警示色：此时该提醒用户压缩或新开会话。 */
+.chat-root .composer__context-btn[data-danger] {
+  color: var(--color-warning);
+}
+
+.chat-root .composer__context-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: 260px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-lg);
+}
+
+.chat-root .composer__context-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chat-root .composer__context-head-label {
+  flex: 1;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.chat-root .composer__context-head-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.chat-root .composer__context-head-pct {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .composer__context-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.chat-root .composer__context-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.chat-root .composer__context-row-label {
+  flex: 1;
+  color: var(--color-text-secondary);
+}
+
+.chat-root .composer__context-row-value {
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-root .composer__context-hint {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-text-tertiary);
+}
+
 .chat-root .composer__model-btn {
   display: inline-flex;
   align-items: center;
@@ -1805,40 +1903,25 @@
 }
 
 /* 斜杠命令菜单 (/ ) */
-.chat-root .slash-menu {
+/* 输入框提词器（/ @ $ #）：覆盖在输入框上方，最多 8 行。 */
+.chat-root .composer-suggest {
   position: absolute;
   bottom: 42px;
   left: 8px;
-  width: 320px;
-  max-height: 280px;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--color-fill);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-elevated);
-  box-shadow: var(--shadow-secondary);
-  overflow: hidden;
-  z-index: 60;
-}
-
-.chat-root .slash-menu__title {
-  padding: 8px 12px 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--color-text-tertiary);
-  border-bottom: 1px solid var(--color-border-secondary);
-  background: var(--color-bg-container-secondary);
-}
-
-.chat-root .slash-menu__list {
+  width: 420px;
+  max-width: calc(100% - 16px);
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 6px;
-  overflow-y: auto;
+  border: 1px solid var(--color-fill);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-elevated);
+  box-shadow: var(--shadow-secondary);
+  z-index: 60;
 }
 
-.chat-root .slash-menu__item {
+.chat-root .composer-suggest__row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1852,35 +1935,49 @@
   transition: background var(--transition-fast);
 }
 
-.chat-root .slash-menu__item:hover,
-.chat-root .slash-menu__item[data-selected='true'] {
+.chat-root .composer-suggest__row:hover,
+.chat-root .composer-suggest__row[data-active] {
   background: var(--color-fill-tertiary);
 }
 
-.chat-root .slash-menu__icon {
+.chat-root .composer-suggest__icon {
   flex: none;
+  display: inline-flex;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .composer-suggest__row[data-active] .composer-suggest__icon {
   color: var(--color-primary);
 }
 
-.chat-root .slash-menu__info {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+.chat-root .composer-suggest__label {
+  flex: none;
+  max-width: 45%;
   overflow: hidden;
-}
-
-.chat-root .slash-menu__name {
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-text);
 }
 
-.chat-root .slash-menu__desc {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+.chat-root .composer-suggest__desc {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .composer-suggest__tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  background: var(--color-fill-tertiary);
 }
 
 .chat-root .model-picker-v2__settings-btn:hover {
