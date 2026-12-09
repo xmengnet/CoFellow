@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -751,6 +752,12 @@ func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsage
 
 	const skewTolerance = 2 * time.Second
 	usageIdx := 0
+	// bound 记录哪些用量已被绑定到具体轮次。时间匹配会因为「停止轮没有 assistant
+	// 消息」把它的用量跳过：这一轮的用户气泡后面没有 assistant，turns 里根本没
+	// 它，cancelled 记录的时间又落在相邻两轮之间，匹配循环的 continue 会把它甩掉，
+	// 最后既没绑上、也不在 usages[usageIdx:] 的尾部——「已停止」直接蒸发。
+	// 因此这里单独记账，循环结束后把未绑定的失败/取消用量按时间插回原位。
+	bound := make([]bool, len(usages))
 	for ti, t := range turns {
 		var start time.Time
 		if t.user != nil && !t.user.CreatedAt.IsZero() {
@@ -797,14 +804,22 @@ func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsage
 		}
 		if bestIdx >= 0 {
 			bind(t, usages[bestIdx])
+			bound[bestIdx] = true
 			usageIdx = bestIdx + 1
 		}
 	}
-	return appendFailedTurnsForOrphanUsages(msgs, usages[usageIdx:], app)
+	// 收尾：把没绑上的失败/取消用量插回原位，而不是 append 到列表末尾。
+	// 停止轮没有 assistant 消息（模型还没产出就被打断），它的 cancelled 记录
+	// 在 turns 里没有对应轮次，时间匹配也跳过它。旧实现要么丢弃它（「已停止」
+	// 消失），要么经 appendFailedTurnsForOrphanUsages 一律追加到末尾（「已停止」
+	// 跑到正常轮次旁边/上面，用户报的「没进正常会话队列」）。这里按用量完成
+	// 时间找它在 msgs 里的正确落点：紧跟该时间点之前的用户气泡之后；实在找不到
+	// 落点才退回末尾追加。
+	return appendUntrackedFailuresInPlace(msgs, usages, bound, app)
 }
 
 // appendFailedTurnsForOrphanUsages 为「没有任何 assistant 消息可绑」的失败轮
-// 补一条占位消息。
+// 补一条占位消息并追加到末尾。
 //
 // 典型场景：模型首个请求就失败（密钥错误、端点 404），历史里只有用户消息。
 // 不补的话，重开会话看到的就是一个空气泡，错误卡彻底消失——
@@ -815,25 +830,106 @@ func appendFailedTurnsForOrphanUsages(msgs []*ChatMessageItem, usages []types.Tu
 		if u.Status != types.TurnUsageError && u.Status != types.TurnUsageCancelled {
 			continue
 		}
-		var id int
-		if app != nil {
-			app.nextMsgID++
-			id = app.nextMsgID
-		}
-		item := &ChatMessageItem{
-			ID:          id,
-			Role:        types.RoleAssistant,
-			Done:        true,
-			SourceIndex: -1,
-			CreatedAt:   u.CompletedAt,
-		}
-		if u.DurationMs > 0 {
-			item.TurnDurationMs = time.Duration(u.DurationMs) * time.Millisecond
-		}
-		applyTurnExitReason(item, u)
-		msgs = append(msgs, item)
+		msgs = append(msgs, newFailurePlaceholder(u, app))
 	}
 	return msgs
+}
+
+// appendUntrackedFailuresInPlace 把没被时间匹配绑定的失败/取消用量，按完成时间
+// 插回到它在对话流里的正确位置（紧跟该时间点之前的那条用户气泡之后），而不是
+// 一律追加到末尾。
+//
+// 为什么需要它：用户手动停止一轮时，模型往往还没产出任何 assistant 消息，
+// 落盘历史里这一轮只有「用户气泡 + 中断标记」。hydrate 聚合不出对应的 assistant
+// 轮次，cancelled 用量在时间匹配里被 continue 跳过——旧实现让它要么消失、
+// 要么落到列表末尾（用户看到的「已停止跑到正常轮次上面、没进正常队列」）。
+func appendUntrackedFailuresInPlace(msgs []*ChatMessageItem, usages []types.TurnUsageRecord, bound []bool, app *ChatApp) []*ChatMessageItem {
+	type insertion struct {
+		after int // 插到 msgs[after] 之后；-1 表示列表最前
+		order time.Time
+		item  *ChatMessageItem
+	}
+	var inserts []insertion
+	for i, u := range usages {
+		if i < len(bound) && bound[i] {
+			continue
+		}
+		if u.Status != types.TurnUsageError && u.Status != types.TurnUsageCancelled {
+			continue
+		}
+		anchor := u.CompletedAt
+		if anchor.IsZero() {
+			anchor = u.StartedAt
+		}
+		// 落点：该轮完成时间之前、最后一条用户气泡。停止轮的用户气泡正是它的
+		// 起点，占位紧跟在它后面即可与下一轮的用户气泡隔开。
+		pos := -1
+		if !anchor.IsZero() {
+			for j, m := range msgs {
+				if m.Role != types.RoleUser {
+					continue
+				}
+				if m.CreatedAt.IsZero() || !m.CreatedAt.After(anchor) {
+					pos = j
+				}
+			}
+		}
+		if pos < 0 && len(msgs) > 0 {
+			// 找不到时间可对应的用户气泡：退回末尾，至少不丢失这张卡。
+			pos = len(msgs) - 1
+		}
+		inserts = append(inserts, insertion{after: pos, order: anchor, item: newFailurePlaceholder(u, app)})
+	}
+	if len(inserts) == 0 {
+		return msgs
+	}
+	// 同一落点可能有多条，按完成时间排序，保证先后与真实发生顺序一致。
+	sort.SliceStable(inserts, func(a, b int) bool {
+		if inserts[a].after != inserts[b].after {
+			return inserts[a].after < inserts[b].after
+		}
+		return inserts[a].order.Before(inserts[b].order)
+	})
+	byAfter := make(map[int][]*ChatMessageItem, len(inserts))
+	for _, ins := range inserts {
+		if ins.after < 0 {
+			continue
+		}
+		byAfter[ins.after] = append(byAfter[ins.after], ins.item)
+	}
+	out := make([]*ChatMessageItem, 0, len(msgs)+len(inserts))
+	// 落点为 -1 的（连用户气泡都没有）放最前。
+	for _, ins := range inserts {
+		if ins.after < 0 {
+			out = append(out, ins.item)
+		}
+	}
+	for j, m := range msgs {
+		out = append(out, m)
+		out = append(out, byAfter[j]...)
+	}
+	return out
+}
+
+// newFailurePlaceholder 依据落盘用量记录构造一张失败/停止占位卡。
+func newFailurePlaceholder(u types.TurnUsageRecord, app *ChatApp) *ChatMessageItem {
+	var id int
+	if app != nil {
+		app.nextMsgID++
+		id = app.nextMsgID
+	}
+	item := &ChatMessageItem{
+		ID:          id,
+		Role:        types.RoleAssistant,
+		Done:        true,
+		SourceIndex: -1,
+		CreatedAt:   u.CompletedAt,
+	}
+	if u.DurationMs > 0 {
+		item.TurnDurationMs = time.Duration(u.DurationMs) * time.Millisecond
+	}
+	applyTurnExitReason(item, u)
+	return item
 }
 
 func absDuration(d time.Duration) time.Duration {
