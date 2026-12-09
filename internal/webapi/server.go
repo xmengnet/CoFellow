@@ -433,6 +433,31 @@ func (s *Server) Addr() string {
 	return fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
 }
 
+// Service 返回本 Server 使用的内核服务层。
+//
+// 暴露它不是为了让调用方绕过 HTTP 直接调业务方法，而是为了让**同一进程内**
+// 的可选子系统复用同一份 Service——典型场景是 IM 适配器（cmd/remote 无头宿主
+// 自己就是宿主，没有 ChatApp 交出 Service）：
+//
+//	imHost := im.NewHost(im.HostConfig{Bots: cfg.Bots, Service: srv.Service()})
+//
+// 各建一份 Service 会让两者同时写 ~/.cofellow（internal/session 只有进程内锁），
+// 表现为「手机上发的消息把 bot 的回复覆盖掉」这类静默丢数据。
+func (s *Server) Service() *service.Service {
+	if s == nil {
+		return nil
+	}
+	return s.service
+}
+
+// Runtime 返回本 Server 使用的内核运行时（可选子系统需要工作区/权限等上下文时用）。
+func (s *Server) Runtime() *agent.Runtime {
+	if s == nil {
+		return nil
+	}
+	return s.runtime
+}
+
 // Stop 优雅关闭 HTTP 服务并释放内核运行时
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()

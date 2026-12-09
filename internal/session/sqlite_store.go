@@ -225,6 +225,21 @@ func (s *SqliteSessionStore) initSchema() error {
 
 		CREATE INDEX IF NOT EXISTS idx_submission_idempotency_created
 			ON submission_idempotency(created_at);
+
+		-- IM 路由绑定（平台会话 → 本地会话），见 routes.go 与 internal/im.RouteKey。
+		-- route_key 是纯函数算出的确定性键，主键即唯一性；这里只记「键上挂着哪个会话」。
+		-- 外键级联：会话被删时绑定一起消失，下一条消息自然新建会话——
+		-- 比把消息塞进一个已经不存在的会话安全。
+		CREATE TABLE IF NOT EXISTS session_routes (
+			route_key TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL,
+			FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_session_routes_seen
+			ON session_routes(last_seen_at DESC);
 		`
 	if _, err := s.db.Exec(schema); err != nil {
 		return err

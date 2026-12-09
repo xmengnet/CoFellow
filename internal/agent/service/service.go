@@ -53,6 +53,13 @@ type Deps struct {
 	// IdemStore 平台重投去重记录的持久化存储（Bot adapter 需要）。
 	// 为 nil 时从 Store 探测（SQLite 会话库自带实现）；仍无则只用进程内去重。
 	IdemStore IdempotencyStore
+	// RouteStore IM 路由绑定的持久化存储（Bot adapter 需要）。
+	// 为 nil 时从 Store 探测（SQLite 会话库自带实现）；仍无则退化为进程内映射。
+	// 退化是可接受的：RouteKey 是纯函数，map 丢了重算还是同一个键。
+	RouteStore RouteStore
+	// Logf 是低频诊断日志出口（降级/自愈路径用），可为 nil。
+	// 高频路径（每条消息）不打，避免 IM 群把日志刷满。
+	Logf func(format string, args ...any)
 	// Broker 审批请求表（K1 下沉的内核件）。Respond* 路由到它。
 	Broker *permission.RequestBroker
 	// Plans 按会话取计划控制器（提问/方案审批的等待者）。可为 nil。
@@ -118,6 +125,11 @@ type Service struct {
 	viewedMu      sync.Mutex
 	viewedAt      map[string]time.Time // 会话 → 最近一次真实查看时刻（列表接口读）
 	viewedEmitted map[string]time.Time // 会话 → 最近一次广播时刻（节流用）
+	// memRoutes 是无 RouteStore 模式下的进程内路由绑定（见 routes.go）。
+	// 与 memSessions 一样只在退化路径使用。
+	routesMu          sync.Mutex
+	memRoutes         map[string]string // routeKey → sessionID
+	routeFallbackOnce sync.Once
 }
 
 // New 创建服务层实例。
@@ -129,6 +141,12 @@ func New(deps Deps) *Service {
 		// SQLite 会话库自带持久幂等表；JSON 文件/内存实现没有，静默退化。
 		if ids, ok := deps.Store.(IdempotencyStore); ok {
 			deps.IdemStore = ids
+		}
+	}
+	if deps.RouteStore == nil {
+		// 同上：SQLite 会话库自带 session_routes；其它实现退化为进程内映射。
+		if rs, ok := deps.Store.(RouteStore); ok {
+			deps.RouteStore = rs
 		}
 	}
 	return &Service{

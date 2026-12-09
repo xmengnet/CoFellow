@@ -352,6 +352,14 @@ type MessageOrigin struct {
 	// BuddyID / BuddyName 是来源会话所属伙伴；为空表示来源不是伙伴会话。
 	BuddyID   string `json:"buddyId,omitempty"`
 	BuddyName string `json:"buddyName,omitempty"`
+	// IMPlatform / IMChat / IMSender 是 IM 来源的可读信息（Telegram / 飞书）。
+	//
+	// 为什么存可读名而不是平台 ID：这三个字段只用于 WireNote 写给模型的事实
+	// 陈述（「谁在哪个群说的」），模型不需要、也不该拿到平台的数字 ID。
+	// 归属判定用 SessionID（由路由键解析），不靠这几个字符串。
+	IMPlatform string `json:"imPlatform,omitempty"`
+	IMChat     string `json:"imChat,omitempty"`
+	IMSender   string `json:"imSender,omitempty"`
 }
 
 const (
@@ -359,7 +367,23 @@ const (
 	OriginKindBuddyDispatch = "buddy_dispatch"
 	// OriginKindBuddyReport：委派任务向开启它的伙伴主会话回报结果。
 	OriginKindBuddyReport = "buddy_report"
+	// OriginKindIMPrivate：IM 私聊发来（一个平台用户对一个 bot）。
+	OriginKindIMPrivate = "im_private"
+	// OriginKindIMBroadcast：IM 群聊/话题/频道发来（多个成员共用一个会话）。
+	//
+	// 与私聊分开的理由：两者对模型的语义不同——私聊是「用户在跟我说话」，
+	// 群聊是「有人在群里 @ 我」。混用一个 Kind 会让模型对群消息也按
+	// 一对一的口吻作答，且将来 UI 要区分角标时无从判断。
+	OriginKindIMBroadcast = "im_broadcast"
 )
+
+// IsIMOrigin 报告该来源是否由 IM 平台发起。
+func (o *MessageOrigin) IsIMOrigin() bool {
+	if o == nil {
+		return false
+	}
+	return o.Kind == OriginKindIMPrivate || o.Kind == OriginKindIMBroadcast
+}
 
 // IsBuddyOrigin 报告该来源是否由伙伴发起（派活或回报）。
 func (o *MessageOrigin) IsBuddyOrigin() bool {
@@ -392,9 +416,43 @@ func (o *MessageOrigin) WireNote() string {
 			return "本条是委派任务的结果回报。"
 		}
 		return "本条由任务（session_id: " + sid + "）回报给开启它的伙伴对话。"
+	case OriginKindIMPrivate:
+		// 只说事实「谁通过哪个平台发来」，不加「请优先处理」之类的暗示：
+		// 来源说得比事实更权威，会让模型给出与授权不符的行为
+		// （见 docs/kernel/cross-session-message-origin-spec.md）。
+		if o.IMSender == "" {
+			return "本条由 " + imPlatformName(o.IMPlatform) + " 私聊发来，代表该用户向本任务说话。"
+		}
+		return "本条由 " + imPlatformName(o.IMPlatform) + " 私聊用户「" + o.IMSender + "」发来，代表该用户向本任务说话。"
+	case OriginKindIMBroadcast:
+		if o.IMChat == "" {
+			return "本条由 " + imPlatformName(o.IMPlatform) + " 群聊发来" + imSenderSuffix(o.IMSender) + "，代表该成员向本任务说话。"
+		}
+		return "本条由 " + imPlatformName(o.IMPlatform) + " 群聊「" + o.IMChat + "」发来" + imSenderSuffix(o.IMSender) + "，代表该成员向本任务说话。"
 	default:
 		return ""
 	}
+}
+
+// imPlatformName 把平台标识翻成写给模型看的名字；未知平台返回事实性的
+// 「IM 平台」而不是猜一个名字（宁可少一句，也不猜——同 WireNote 的约定）。
+func imPlatformName(platform string) string {
+	switch platform {
+	case "telegram":
+		return "Telegram"
+	case "feishu":
+		return "飞书"
+	default:
+		return "IM 平台"
+	}
+}
+
+// imSenderSuffix 拼出发送者片段；未知发送者返回空串而不是「某人」。
+func imSenderSuffix(sender string) string {
+	if sender == "" {
+		return ""
+	}
+	return "的成员「" + sender + "」"
 }
 
 // EnsureMessageIDs 给缺少 ID 的消息按位置补齐稳定 ID。
