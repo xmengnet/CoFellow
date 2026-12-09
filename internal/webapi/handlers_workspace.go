@@ -115,6 +115,18 @@ func (s *Server) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// raw=1：直接回原始字节流，供 <img src> 这类不能解析 JSON 的场景使用。
+	//
+	// 为什么不另开一条路由：路径安全校验（resolveSafePathUnder）是这里
+	// 唯一的价值，复制一份到新 handler 迟早漂移；加个参数最省事。
+	// Content-Type 按扩展名推断，取不到时用 octet-stream（浏览器会下载）。
+	if r.URL.Query().Get("raw") == "1" {
+		w.Header().Set("Content-Type", mimeByExtension(safePath))
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, safePath)
+		return
+	}
+
 	f, err := os.Open(safePath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -144,6 +156,31 @@ func (s *Server) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		"content":   string(buf[:n]),
 		"truncated": truncated,
 	})
+}
+
+// mimeByExtension 按扩展名推断图片的 Content-Type。
+//
+// 只覆盖浏览器能直接显示的图片格式：其余文件走 octet-stream 让浏览器下载，
+// 而不是瞎猜一个类型让浏览器尝试渲染（把可执行文件当文本显示更糟）。
+func mimeByExtension(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
+	case ".bmp":
+		return "image/bmp"
+	case ".avif":
+		return "image/avif"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // resolveSafePath 严格校验并保证目标绝对路径位于工作区以内，坚决防止穿越

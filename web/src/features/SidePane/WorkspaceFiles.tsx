@@ -10,10 +10,52 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import clsx from 'clsx';
+import hljs from 'highlight.js/lib/common';
 import { api } from '../../services/api';
+import { BASE_PATH } from '../../lib/basePath';
 import type { FileNode } from '../../types';
 import { IconButton } from '../../ui/primitives';
 import './workspace-files.css';
+
+/** IMAGE_EXTENSIONS 是能直接 <img> 的扩展名。 */
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif']);
+
+/** baseName 取路径末段。 */
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : path;
+}
+
+/** extensionOf 取扩展名（小写，不含点）。 */
+function extensionOf(path: string): string {
+  const name = baseName(path);
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : '';
+}
+
+/**
+ * highlightToHtml 把源码渲染成带 hljs 语义类名的 HTML。
+ *
+ * 与 Markdown 代码块共用 highlight.js（MarkdownView 走 rehype-highlight，
+ * 底层是同一个库），因此侧栏预览与聊天里的代码块配色一致。
+ *
+ * dangerouslySetInnerHTML 在这里是安全的：hljs.highlight 输出的是
+ * **转义过的** HTML（源码里的 `<` 会变成 `&lt;`），不接受用户构造的标签。
+ * 语言识别不出来时它原样返回转义后的文本。
+ */
+function highlightToHtml(code: string, path: string): string {
+  const ext = extensionOf(path);
+  try {
+    if (ext && hljs.getLanguage(ext)) {
+      return hljs.highlight(code, { language: ext, ignoreIllegals: true }).value;
+    }
+    // 未知扩展名交给自动识别；识别不出就保持纯文本（不会有高亮类名）。
+    const auto = hljs.highlightAuto(code);
+    return auto.value || code;
+  } catch {
+    return code;
+  }
+}
 
 /**
  * 工作区文件浏览器。
@@ -102,7 +144,33 @@ export function WorkspaceFiles({ workspaceDir }: { workspaceDir?: string }) {
           <span className="ws-files__size">{formatBytes(preview.size)}</span>
         </div>
         <div className="ws-files__content">
-          <pre>{preview.content}</pre>
+          {IMAGE_EXTENSIONS.has(extensionOf(preview.path)) ? (
+            /*
+             * 图片走已有的产物路由而不是把字节塞进 JSON：
+             * /api/workspace/file 返回的是文本（二进制读出来是乱码），
+             * 而 <img> 需要一个能 GET 的地址。
+             */
+            <div className="ws-files__image">
+              <img
+                alt={baseName(preview.path)}
+                src={`${BASE_PATH}/api/workspace/file?raw=1&path=${encodeURIComponent(preview.path)}${
+                  workspaceDir ? `&workspace=${encodeURIComponent(workspaceDir)}` : ''
+                }`}
+              />
+            </div>
+          ) : (
+            /*
+             * 带上 markdown-body 类是为了复用 markdown.css 里那套 hljs 配色
+             * （它已按 light/dark 各写了一份，作用域挂在 .markdown-body 下）。
+             * 另起一份等价规则等于把 18 条色值抄第二遍。
+             */
+            <pre className="ws-files__code markdown-body">
+              <code
+                className="hljs"
+                dangerouslySetInnerHTML={{ __html: highlightToHtml(preview.content, preview.path) }}
+              />
+            </pre>
+          )}
         </div>
         {preview.truncated && (
           <div className="ws-files__notice">文件超过 2MB，只显示前 2MB 内容</div>

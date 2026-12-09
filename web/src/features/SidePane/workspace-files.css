@@ -137,3 +137,32 @@
     transform: rotate(360deg);
   }
 }
+
+/* 代码预览：复用 markdown-body 的 hljs 配色，这里只调容器。
+   font-size 跟随外观偏好里的代码字号。 */
+.ws-files__code {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: var(--code-font-size, 12.5px);
+  line-height: 1.6;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+
+/* 图片预览：居中、限高，不撑破侧栏。 */
+.ws-files__image {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  min-height: 120px;
+}
+
+.ws-files__image img {
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
