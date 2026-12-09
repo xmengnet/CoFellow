@@ -74,6 +74,13 @@ type Options struct {
 	// （例如「在辅助对话中提问」）时置 true；否则正文会自建作用域，外层菜单被遮蔽。
 	// 没有外层容器时保持 false，否则正文会彻底不可选。
 	ShareSelection bool
+
+	// HideInteractive 关掉所有「只在屏幕上才有意义」的浮层控件：代码块的复制按钮
+	// 与语言标签、Mermaid 卡片的工具栏、展开/收起按钮等。
+	//
+	// 分享图片是静态产物，按钮画进去既点不了又抢眼（用户看到的截图右上角挂着
+	// 一个复制图标就是这种情况）。离屏渲染分享卡时置 true。
+	HideInteractive bool
 }
 
 // bodySize 返回生效的正文字号。

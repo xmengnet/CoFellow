@@ -130,7 +130,7 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 			})
 
 			// 展开/收起完整高度切换（仅当图表超出限制高度时展示）
-			if entry.height > defaultMermaidMaxHeight {
+			if entry.height > defaultMermaidMaxHeight && !opts.HideInteractive {
 				toggleBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
 					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Toggle Height")
 				if toggleBtn.Hovered() {
@@ -154,21 +154,23 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 				})
 			}
 
-			// 复制源码按钮
-			copyBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
-				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy Mermaid")
-			if copyBtn.Hovered() {
-				copyBtn.Background(tk.Fill)
-			}
-			if copyBtn.Clicked() {
-				c.WriteClipboard(src)
-			}
-			copyBtn.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-					ui.Text(c, "复制").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+			// 复制源码按钮：分享图片里没有交互，省掉它。
+			if !opts.HideInteractive {
+				copyBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy Mermaid")
+				if copyBtn.Hovered() {
+					copyBtn.Background(tk.Fill)
+				}
+				if copyBtn.Clicked() {
+					c.WriteClipboard(src)
+				}
+				copyBtn.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+						ui.Text(c, "复制").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+					})
 				})
-			})
+			}
 		})
 
 		// 5.2 图表展示区域（居中对齐，支持最大高度限制与滚动）

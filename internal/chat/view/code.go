@@ -42,6 +42,10 @@ func codeBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 	root.Children(func() {
 		// b.Body 自带的顶部留白只有 0.25em，补到 Lobe Highlighter 的 16 DIP。
 		ui.Column(c).Padding(12, 0, 0, 0).Children(func() { b.Body(c) })
+		if opts.HideInteractive {
+			// 分享图片里没有悬停、也点不了：工具条只会是压在代码上的杂点。
+			return
+		}
 		ui.Row(c).Absolute().Top(8).Right(8).AlignItems(ui.Center).Opacity(opacity).Children(func() {
 			action.CopyButton(c, src, action.CopyButtonProps{Size: theme.Small})
 		})
@@ -69,9 +73,11 @@ func codeSnippet(c *ui.Context, tk *theme.Tokens, lang, src string, opts Options
 	root.Children(func() {
 		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Font("monospace").
 			FontSize(opts.codeSize()).TabSize(4).Children(func() {
-			ui.RichText(c, HighlightCode(tk, lang, src, opts)...)
-		})
-		action.CopyButton(c, src, action.CopyButtonProps{Size: theme.Small}).Shrink(0)
+				ui.RichText(c, HighlightCode(tk, lang, src, opts)...)
+			})
+		if !opts.HideInteractive {
+			action.CopyButton(c, src, action.CopyButtonProps{Size: theme.Small}).Shrink(0)
+		}
 	})
 }
 
