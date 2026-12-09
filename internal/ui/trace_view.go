@@ -585,6 +585,10 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 		// 只建可见的调用行：长会话（141 条消息、几十次调用）全量构建时
 		// 单帧元素状态可达十几 MB，而且每帧重建。List 的 key 用调用序号，
 		// 与 Expanded 的 key 一致；行数变短时用独立类型兜住旧下标。
+		//
+		// 尺寸用 Grow+Basis(0) 而不是 Fill：同列上方还有固定高度的标题行，
+		// Fill 会把列表撑成「父容器 100% 高」，整体溢出标题行那么多，底部
+		// 被外层 Clip 裁掉且永远滚不到最后那条调用的尾巴（与计划视图同一个坑）。
 		ui.List(c, &data.List, len(calls), func(i int) {
 			if i < 0 || i >= len(calls) {
 				return
@@ -596,7 +600,7 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 				return traceStaleRowKey(i)
 			}
 			return calls[i].Key
-		}).Fill()
+		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 	})
 }
 

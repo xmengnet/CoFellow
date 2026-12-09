@@ -71,7 +71,9 @@ func (app *ChatApp) renderBashOutputView(c *ui.Context, tab *SidePaneTab) {
 				}
 			})
 		})
-		output.Fill().Background(ui.RGB(15, 17, 23))
+		// 尺寸用 Grow+Basis(0)：同列上方有固定高度的状态条与底部操作栏，
+		// Fill 会把输出区撑成父容器 100% 高、底部被裁且滚不到最后几行。
+		output.Grow(1).Basis(0).MinHeight(0).Background(ui.RGB(15, 17, 23))
 
 		app.renderBashOutputFooter(c, tk, data)
 	})

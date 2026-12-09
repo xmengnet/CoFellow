@@ -197,7 +197,11 @@ func (app *ChatApp) renderFileSource(c *ui.Context, data *FileTabData, lang stri
 				Wrap:     false,
 			})
 		})
-	}).Fill()
+		// 尺寸用 Grow+Basis(0) 而不是 Fill：调用方（文件视图 / SVG 源码模式）
+		// 上方还有固定高度的顶栏，Fill 会把滚动区撑成「父容器 100% 高」，
+		// 整体溢出顶栏那么多，底部被外层 Clip 裁掉且永远滚不到最后几行
+		// （与计划视图同一个坑）。
+	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 }
 
 // svgCodeBlock 渲染 Markdown 中的 ```svg 代码块。

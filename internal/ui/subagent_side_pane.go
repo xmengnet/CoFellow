@@ -387,7 +387,10 @@ func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, 
 				})
 			}
 		})
-	}).Fill()
+		// 尺寸用 Grow+Basis(0) 而不是 Fill：同列上方还有固定高度的顶栏，
+		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出顶栏那么多，
+		// 底部被外层 Clip 裁掉且永远滚不到末尾（与计划视图同一个坑）。
+	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 }
 
 // renderSubagentFallback 在没有子会话时展示摘要块。
@@ -443,7 +446,8 @@ func (app *ChatApp) renderSubagentFallback(c *ui.Context, tk *theme.Tokens, data
 				}
 			})
 		})
-	}).Fill().Padding(16, 18)
+		// 同上：顶栏占固定高度，滚动区必须 Grow+Basis(0) 才能不溢出底部。
+	}).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(16, 18)
 }
 
 // SubagentTabForSession 返回展示指定子会话的 tab（事件路由用）。

@@ -441,7 +441,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		// 变更文件列表
+		// 变更文件列表。同上：上方有固定高度统计栏，滚动区必须 Grow+Basis(0)。
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(10, 14).Gap(10).Children(func() {
 				for _, a := range artifacts {
@@ -509,7 +509,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 					})
 				}
 			})
-		}).Fill()
+		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 	})
 }
 
@@ -537,12 +537,13 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 			}
 		})
 
-		// Diff 渲染区
+		// Diff 渲染区。与计划视图同病：同列上方有固定高度标题行，
+		// 滚动区必须 Grow+Basis(0)，Fill 会连带标题行高度一起撑高、底部被裁。
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(8, 12).Children(func() {
 				components.DiffView(c, data.DiffText)
 			})
-		}).Fill()
+		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 	})
 }
 
@@ -748,7 +749,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 			display.Tag(c, terminalStatusLabel(data.Status), display.TagProps{Size: theme.Small, Color: tagColor})
 		})
 
-		// 输出区（终端等宽文本）
+		// 输出区（终端等宽文本）。同上：标题行固定高度，滚动区必须 Grow+Basis(0)。
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
 			ui.Column(c).Padding(10, 14).Background(ui.RGB(15, 17, 23)).Children(func() {
 				lines := strings.Split(data.Output, "\n")
@@ -757,7 +758,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 					ui.Text(c, lineText).Font("monospace").FontSize(12).LineHeight(1.45).TextColor(ui.RGB(210, 220, 240)).Selectable()
 				}
 			})
-		}).Fill()
+		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 	})
 }
 
@@ -780,7 +781,10 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 			display.Tag(c, data.Status, display.TagProps{Size: theme.Small, Color: display.TagWarning})
 		})
 
-		// 计划正文 Markdown 渲染
+		// 计划正文 Markdown 渲染。
+		// 尺寸必须用 Grow+Basis(0)，不能 Fill：同列上方还有固定高度的标题行，
+		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出标题行那么多，
+		// 底部被外层 Clip 裁掉且永远滚不到最后几行（与设置页同一个坑）。
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).Padding(12, 16).Children(func() {
 				markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
@@ -788,7 +792,7 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 					Animated: false,
 				})
 			})
-		}).Fill()
+		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 	})
 }
 
@@ -843,7 +847,10 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		scroll := ui.Scroll(c).Vertical().Fill()
+		// 尺寸用 Grow+Basis(0) 而不是 Fill：同列上方还有固定高度的顶栏，
+		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出顶栏那么多，
+		// 底部被外层 Clip 裁掉且永远滚不到最后一块（与计划视图同一个坑）。
+		scroll := ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).MinHeight(0)
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().Padding(12, 12, 24, 12).Gap(8).Children(func() {
 				for _, chunk := range data.Chunks {
