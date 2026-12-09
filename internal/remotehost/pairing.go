@@ -57,6 +57,18 @@ type Status struct {
 	DeviceID string
 	// DeviceLabel 是首台设备的展示名。
 	DeviceLabel string
+	// LANAccess 表示是否允许局域网直连。
+	LANAccess bool
+	// LANPort 是局域网模式监听的端口（0 表示默认 5735）。
+	LANPort int
+	// LANURL 是局域网可访问的配对链接（含 capability 前缀）。
+	// 未开启或取不到非回环地址时为空。
+	LANURL string
+	// LANAddrs 是本机所有可用于局域网的 IPv4 地址。
+	//
+	// 可能是多个（有线 + 无线 + 容器网桥）：让用户在界面上认领哪个，
+	// 比自动挑一个猜错的地址更好——挑错了他会以为功能坏了。
+	LANAddrs []string
 }
 
 // Pairing 是一次扫码配对的载荷。
@@ -82,6 +94,14 @@ func (c *Controller) Status() Status {
 		DeviceCount: len(st.Devices),
 		GatewayURL:  st.Gateway,
 		LocalURL:    baseURL,
+		LANAccess:   st.LANAccess,
+		LANPort:     st.LANPort,
+	}
+	if st.LANAccess {
+		status.LANAddrs = LANIPv4Addrs()
+		if dev, ok := pairingTarget(st); ok {
+			status.LANURL = LANPairingURL(st, dev.Capability)
+		}
 	}
 	if dev, ok := pairingTarget(st); ok {
 		status.DeviceID = dev.DeviceID

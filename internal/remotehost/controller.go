@@ -71,6 +71,55 @@ func (c *Controller) State() remote.State {
 	return cloneState(c.state)
 }
 
+// SetLANAccess 开启/关闭局域网直连，并按需重启内嵌 web。
+//
+// 与 SetEnabled 独立：那个开关控制「经网关从外网可达」，这个控制
+// 「同一局域网内可达」。两者可以只开一个，也可以都开。
+//
+// 开启时会自动确保至少有一台设备——没有设备就没有凭据，局域网模式
+// 会拒绝一切请求（webapi 强制鉴权）。这与 SetEnabled 的既有行为一致：
+// 用户点「开启」期待「现在就能连上」，而不是先手动添加设备。
+//
+// port 传 0 表示用默认端口；换端口同样会重启监听。
+func (c *Controller) SetLANAccess(ctx context.Context, enabled bool, port int) (remote.State, error) {
+	c.mu.Lock()
+	st := c.state
+	if enabled && len(st.Devices) == 0 {
+		var err error
+		st, _, err = remote.AddDevice(st, "")
+		if err != nil {
+			c.mu.Unlock()
+			return c.state, fmt.Errorf("remotehost: add device: %w", err)
+		}
+	}
+	st.LANAccess = enabled
+	if port > 0 {
+		st.LANPort = port
+	}
+	if err := remote.Save(st); err != nil {
+		c.mu.Unlock()
+		return c.state, fmt.Errorf("remotehost: save state: %w", err)
+	}
+	c.state = st
+	mgr := c.mgr
+	c.mu.Unlock()
+
+	// 运行中改了这个设置必须重启：监听地址与鉴权链都是 Start 时定的，
+	// 不重启就会出现「开关显示开着、实际没生效」。
+	if mgr == nil {
+		// 没有 Manager 说明当前什么都没起。只有「本来就靠网关跑着」
+		// 时才需要在这里拉起；否则保持「设置已保存、下次开启时生效」。
+		if st.Enabled {
+			return c.startManager(ctx)
+		}
+		return c.state, nil
+	}
+	if _, err := c.stopManager(ctx); err != nil {
+		return c.state, err
+	}
+	return c.startManager(ctx)
+}
+
 // SetEnabled 开启/关闭手机访问，并按需启停 Manager。
 //
 // 开启前必须已有至少一台设备；没有设备时自动生成一台（Label 留空，
@@ -339,6 +388,11 @@ func (c *Controller) startManager(_ context.Context) (remote.State, error) {
 		Devices:       func() []remote.RegisteredDevice { return registeredFromState(c.state) },
 		OnDeviceSeen:  c.touchDevice,
 		Logf:          c.logf,
+		// 局域网开关与设备表：开启时 webapi 会挂 capability 鉴权，
+		// 设备表按值函数传入，界面上点「允许」立刻生效。
+		LANAccess: st.LANAccess,
+		LANPort:   st.LANPort,
+		DevAuth:   func() []remote.Device { return c.State().Devices },
 	})
 
 	url, err := mgr.Start()

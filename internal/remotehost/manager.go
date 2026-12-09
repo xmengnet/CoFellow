@@ -81,6 +81,26 @@ type Config struct {
 
 	// Logf 可注入日志；nil 时用 log.Printf。
 	Logf func(format string, args ...any)
+
+	// LANAccess 控制是否允许局域网访问内嵌 web。
+	//
+	// 关闭（默认）时只监听 127.0.0.1：局域网连不到这个端口，
+	// 回环绑定本身就是安全边界，webapi 不需要鉴权。
+	//
+	// 开启时监听 0.0.0.0 + 固定端口，并**强制**挂上 capability 鉴权：
+	// webapi 的接口等价于桌面完全控制权（提交 prompt、跑终端、批准工具），
+	// 裸暴露等于把机器交给同一网段的任何人。
+	LANAccess bool
+	// LANPort 是局域网模式下监听的端口。
+	//
+	// 与回环模式不同，这里**不能**用 0（内核随机分配）：手机要手输
+	// `http://ip:端口`，每次都变的端口没法输入。默认 5735。
+	LANPort int
+	// DevAuth 提供设备表给局域网鉴权用。LANAccess 开启时必填。
+	//
+	// 取值函数而不是快照：界面上点「允许」之后必须立刻生效，
+	// 抓副本会让用户以为批准没起作用。
+	DevAuth func() []remote.Device
 }
 
 // Manager 管理内嵌 web 与隧道的生命周期。
@@ -125,21 +145,36 @@ func (m *Manager) Start() (string, error) {
 		return m.baseURL, nil
 	}
 
-	// 端口 0 让内核分配空闲端口：固定 5735 会在多开桌面或
-	// 与 cmd/web 同时运行时冲突，而手机访问是可选功能，不该因为端口
-	// 冲突就让用户的桌面起不来。
-	srv, err := webapi.NewServerWithRuntime(webapi.ServerConfig{
-		Host:          "127.0.0.1",
-		Port:          0,
+	// 局域网模式必须有设备表：没有它就无从校验凭据，等于裸暴露。
+	// 在这里挡住而不是等运行时 panic，让错误在「点开关」那一刻就暴露出来。
+	if m.cfg.LANAccess && m.cfg.DevAuth == nil {
+		return "", fmt.Errorf("remotehost: 局域网访问需要设备凭据表，未提供 DevAuth")
+	}
+
+	host, port, listenAddr := m.bindTargetLocked()
+
+	cfg := webapi.ServerConfig{
+		Host:          host,
+		Port:          port,
 		WorkspacePath: m.cfg.WorkspacePath,
 		StaticDir:     m.cfg.StaticDir,
-	}, m.cfg.Mounted)
+	}
+	if m.cfg.LANAccess {
+		// 局域网模式必须鉴权：回环绑定这道边界已经没有了。
+		// 用与网关一致的 capability 形态，手机端的配对链接解析因此能复用。
+		cfg.Auth = webapi.NewCapAuth(m.cfg.DevAuth)
+	}
+
+	srv, err := webapi.NewServerWithRuntime(cfg, m.cfg.Mounted)
 	if err != nil {
 		return "", fmt.Errorf("remotehost: start web: %w", err)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
+		if m.cfg.LANAccess {
+			return "", fmt.Errorf("remotehost: listen %s（端口可能已被占用，可在设置里换一个）: %w", listenAddr, err)
+		}
 		return "", fmt.Errorf("remotehost: listen: %w", err)
 	}
 	addr := ln.Addr().String()
@@ -171,6 +206,27 @@ func (m *Manager) Start() (string, error) {
 	m.running = true
 	m.logf("remotehost: web on %s", m.baseURL)
 	return m.baseURL, nil
+}
+
+// bindTargetLocked 计算监听的地址、端口与 Listen 用的串。调用方必须持有 m.mu。
+//
+// 两种模式的取舍：
+//   - 回环：端口 0 让内核分配。固定 5735 会在多开桌面或与 cmd/web 同时
+//     运行时冲突，而手机访问是可选功能，不该因为端口冲突就让用户的桌面起不来。
+//   - 局域网：必须固定端口。手机要手输 `http://ip:端口`，随机端口没法输入；
+//     端口被占用时给出可操作提示（换端口），而不是让桌面起不来。
+func (m *Manager) bindTargetLocked() (host string, port int, listenAddr string) {
+	if !m.cfg.LANAccess {
+		return "127.0.0.1", 0, "127.0.0.1:0"
+	}
+	port = m.cfg.LANPort
+	if port <= 0 {
+		port = webapi.DefaultPort
+	}
+	// 绑 0.0.0.0 而不是某个具体网卡：用户的 IP 会变（换 WiFi、DHCP），
+	// 绑死一张网卡会让「今天能连、明天不能连」变成玄学。
+	// 暴露面由 capability 鉴权控制，而不是靠绑定地址。
+	return "0.0.0.0", port, fmt.Sprintf("0.0.0.0:%d", port)
 }
 
 // startTunnelLocked 启动隧道。调用方必须持有 m.mu。

@@ -135,6 +135,22 @@ type State struct {
 	Gateway string `json:"gateway,omitempty"`
 	// Devices 是已配对设备表，按 CreatedAt 排序（见 normalize）。
 	Devices []Device `json:"devices"`
+
+	// LANAccess 表示是否允许局域网直连内嵌 web。
+	//
+	// 与 Enabled 是两个独立开关，组合起来是三种可用形态：
+	//   - Enabled=false, LANAccess=false：不监听任何端口
+	//   - Enabled=false, LANAccess=true ：只在本机局域网可用（不连网关）
+	//   - Enabled=true               ：经网关从外网可用（LANAccess 叠加则两条路都通）
+	//
+	// 分开的原因：用户可能只想在同一 WiFi 下的手机/平板上用，不想把机器
+	// 暴露到公网网关；也可能相反。合并成一个开关就表达不了这两种意图。
+	LANAccess bool `json:"lanAccess,omitempty"`
+	// LANPort 是局域网模式监听的端口。0 表示用默认端口（5735）。
+	//
+	// 单独可配的原因：5735 可能已被 cmd/web 或其他实例占用，
+	// 而局域网访问要求端口稳定可输入，不能像回环模式那样用 0 让内核随机分配。
+	LANPort int `json:"lanPort,omitempty"`
 }
 
 // GenerateCapability 生成一条新的 capability 串（43 字符 base64url）。
