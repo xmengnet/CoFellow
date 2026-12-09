@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Check, ChevronRight, Copy, Pencil } from 'lucide-react';
+import { Check, Copy, Pencil } from 'lucide-react';
 import { MarkdownView } from '../../components/MarkdownView';
 import { IconButton } from '../../ui/primitives';
 import { ProductAvatar } from '../../ui/ProductAvatar';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolCallRow } from './ToolCallRow';
+import { WorkProcess } from './WorkProcess';
 import { WorkingStatusRow } from './WorkingStatusRow';
 import { generatedImageSources, rowParts, toolStepOf, userImages, workDurationText } from './model';
 import type { HistoryRow } from './model';
@@ -177,7 +178,6 @@ function Images({ sources }: { sources: string[] }) {
 
 function AssistantMessage({ row, sessionId }: { row: HistoryRow; sessionId?: string }) {
   const [copied, setCopied] = useState(false);
-  const [workExpanded, setWorkExpanded] = useState(false);
   const text = row.text;
   const time = formatClock(row.createdAt);
 
@@ -191,6 +191,8 @@ function AssistantMessage({ row, sessionId }: { row: HistoryRow; sessionId?: str
   const parts = rowParts(row);
   const reasoningParts = parts.filter((part) => part.kind === 'reasoning');
   const toolParts = parts.filter((part) => part.kind === 'tool');
+  // 三级折叠的输入：思考与工具都参与分组（正文是硬边界，不进来）。
+  const workParts = parts.filter((part) => part.kind === 'tool' || part.kind === 'reasoning');
   const contentParts = parts.filter((part) => part.kind !== 'reasoning' && part.kind !== 'tool');
   const hasContentOrTools = contentParts.length > 0 || toolParts.length > 0;
 
@@ -251,33 +253,20 @@ function AssistantMessage({ row, sessionId }: { row: HistoryRow; sessionId?: str
               ) : null
             )}
 
-            {toolParts.length > 0 && (
+            {/*
+              过程区用三级折叠（与手机端同构）：
+                分组级「已执行 N 命令」→ 单条「已执行 <标题>」。
+              分组规则来自 shared/work-groups，本组件只负责画。
+              此前是一层扁平折叠 + 手写「调用了 N 个工具」，与手机端不同构。
+            */}
+            {workParts.length > 0 && (
               <div className="chat-work-fold">
-                <button
-                  className="chat-work-fold-toggle"
-                  onClick={() => setWorkExpanded((open) => !open)}
-                  title="点击展开/收起工具调用过程"
-                  type="button"
-                >
-                  <span>
-                    调用了 {toolParts.length} 个工具 ({durationText})
-                  </span>
-                  <ChevronRight
-                    className="chat-work-chevron"
-                    data-open={workExpanded || undefined}
-                    size={14}
-                    strokeWidth={1.8}
-                  />
-                </button>
-                {workExpanded && (
-                  <div className="chat-work-fold-content">
-                    {toolParts.map((part, index) =>
-                      part.kind === 'tool' ? (
-                        <ToolCallRow key={`tool${index}`} tool={toolStepOf(part.tool)} />
-                      ) : null
-                    )}
-                  </div>
-                )}
+                {/* 轮级摘要（第三级之上的那层）：整轮干了多少事、花了多久。
+                    手机端的「已工作 N 秒」就是这一层。 */}
+                <div className="chat-work-fold__summary">
+                  本轮工作 {durationText}
+                </div>
+                <WorkProcess parts={workParts} running={row.streaming} />
               </div>
             )}
 

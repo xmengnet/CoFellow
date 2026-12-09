@@ -1907,6 +1907,84 @@
 }
 
 /* 斜杠命令菜单 (/ ) */
+/* 三级折叠：轮级摘要 → 分组头 → 单条。与手机端同构。 */
+.chat-root .chat-work-fold__summary {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  padding: 2px 0 4px;
+}
+
+.chat-root .chat-work-process {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-root .chat-work-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-root .chat-work-group__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
+}
+
+.chat-root .chat-work-group__head:hover {
+  background: var(--color-fill-quaternary);
+}
+
+.chat-root .chat-work-group__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .chat-work-group__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-root .chat-work-group__chevron {
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+  transition: transform var(--transition-fast);
+}
+
+.chat-root .chat-work-group__chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+/* 组内缩进：用左侧竖线表达「这些属于上面那一组」。 */
+.chat-root .chat-work-group__body {
+  margin-left: 7px;
+  padding-left: 10px;
+  border-left: 1px solid var(--color-border-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 单条工具卡里的小图标（命令/文件）。 */
+.chat-root .chat-tool__icon {
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+}
+
 /* 已排队面板：与提词器同一位置（输入框上方），同一视觉层级。 */
 .chat-root .composer-queue {
   position: absolute;

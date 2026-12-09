@@ -1,72 +1,60 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronRight,
   Copy,
+  FileEdit,
+  FilePlus,
+  FileText,
   Loader2,
+  Terminal,
 } from 'lucide-react';
 import clsx from 'clsx';
 import type { ToolStepItem } from '../../types';
-import { baseName } from '../../lib/format';
 import { IconButton } from '../../ui/primitives';
+import {
+  buildToolCard,
+  type BashCard,
+  type FileCard,
+  type GenericCard,
+} from '@shared/tool-cards';
+import type { ToolView } from '@shared/history';
 import { WebFetchCard, WebSearchCard } from './WebToolCards';
-import { isSearchTool } from '@shared/tool-search-card';
 
 interface ToolCallRowProps {
   tool: ToolStepItem;
 }
 
-interface ToolDisplay {
-  label: string;
-  paramKey?: string;
-  expandable: boolean;
-}
-
-const TOOL_DISPLAY: Record<string, ToolDisplay> = {
-  bash: { label: '执行命令', paramKey: 'command', expandable: true },
-  read: { label: '查阅', paramKey: 'file_path', expandable: false },
-  read_file: { label: '查阅', paramKey: 'file_path', expandable: false },
-  write: { label: '写入文件', paramKey: 'file_path', expandable: true },
-  write_file: { label: '写入文件', paramKey: 'file_path', expandable: true },
-  edit: { label: '编辑文件', paramKey: 'file_path', expandable: true },
-  edit_file: { label: '编辑文件', paramKey: 'file_path', expandable: true },
-  glob: { label: '查找文件', paramKey: 'pattern', expandable: false },
-  grep: { label: '搜索内容', paramKey: 'query', expandable: false },
-  search: { label: '搜索内容', paramKey: 'query', expandable: false },
-  webfetch: { label: '读取网页', paramKey: 'url', expandable: false },
-  web_fetch: { label: '读取网页', paramKey: 'url', expandable: false },
-  fetch: { label: '读取网页', paramKey: 'url', expandable: false },
-  web_search: { label: '联网搜索', paramKey: 'query', expandable: false },
-  task: { label: '子任务', paramKey: 'description', expandable: true },
-  todo_write: { label: '更新任务', expandable: false },
-  todowrite: { label: '更新任务', expandable: false },
-  enter_plan_mode: { label: '进入计划模式', expandable: false },
-  exit_plan_mode: { label: '提交计划', expandable: false },
-  ask_user_question: { label: '提问', expandable: false },
-};
-
-const FILE_KEYS = new Set(['file_path', 'path']);
-
-function humanize(name: string): string {
-  return name.replace(/[_-]+/g, ' ').trim() || name;
-}
-
-function readParam(input: unknown, key?: string): string {
-  if (key && input && typeof input === 'object') {
-    const value = (input as Record<string, unknown>)[key];
-    if (typeof value === 'string') return value;
-    if (value != null) return JSON.stringify(value);
-  }
-  if (typeof input === 'string') return input;
-  if (input && typeof input === 'object') {
-    const record = input as Record<string, unknown>;
-    for (const candidate of ['command', 'file_path', 'path', 'query', 'pattern', 'url', 'description', 'prompt']) {
-      const value = record[candidate];
-      if (typeof value === 'string' && value) return value;
+/**
+ * asToolView 把渲染层的 ToolStepItem 折回 shared 的 ToolView。
+ *
+ * ToolStepItem.input 是解析后的对象（给搜索卡取 query/url 用），
+ * 而 shared 的卡片模型吃 JSON 字符串。这里统一序列化回去，
+ * 让「卡片模型」只有一份输入形态。
+ */
+function asToolView(tool: ToolStepItem): ToolView {
+  let input = '';
+  if (tool.input != null) {
+    if (typeof tool.input === 'string') input = tool.input;
+    else {
+      try {
+        input = JSON.stringify(tool.input);
+      } catch {
+        input = '';
+      }
     }
   }
-  return '';
+  return {
+    callId: tool.id,
+    name: tool.name,
+    input,
+    output: tool.err || tool.output || '',
+    isError: tool.status === 'error' || Boolean(tool.err),
+    status:
+      tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+    durationMs: tool.durationMs,
+  };
 }
 
 function truncate(value: string, max: number): string {
@@ -74,130 +62,167 @@ function truncate(value: string, max: number): string {
   return `${value.slice(0, max)}…`;
 }
 
-function formatDuration(ms?: number): string {
-  if (ms == null) return '';
-  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+function statusIcon(status: 'running' | 'error' | 'done') {
+  if (status === 'running') return <Loader2 className="animate-spin" size={14} />;
+  if (status === 'error') return <AlertTriangle size={14} />;
+  return <Check size={14} />;
 }
 
-function inputText(tool: ToolStepItem): string {
-  if (tool.input == null) return '';
-  if (typeof tool.input === 'string') return truncate(tool.input, 6000);
-  const record = tool.input as Record<string, unknown>;
-  if (typeof record.command === 'string') return truncate(record.command, 6000);
-  try {
-    return truncate(JSON.stringify(record, null, 2), 6000);
-  } catch {
-    return '';
-  }
-}
-
-function outputText(tool: ToolStepItem): string {
-  const value = tool.err || tool.output || '';
-  return truncate(value, 8000);
-}
-
+/**
+ * ToolCallRow 是 Web 端单条工具卡。
+ *
+ * 分派与文案全部来自 shared/tool-cards（手机端读同一份）：哪个工具归哪类、
+ * 标题取哪个字段、状态怎么措辞都只有一处定义。这里只负责把它画成 HTML。
+ */
 export function ToolCallRow({ tool }: ToolCallRowProps) {
-  const [expanded, setExpanded] = useState(false);
-  // 联网类工具走专用卡片。分类规则来自 shared：此前这里写死了几个名字，
-  // 手机端另有一套，两边漏改就会让同一个工具在两端口径不同。
-  if (isSearchTool(tool.name)) {
-    const key = tool.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (key === 'websearch') return <WebSearchCard tool={tool} />;
+  const card = useMemo(() => buildToolCard(asToolView(tool)), [tool]);
+
+  // 联网类走专用卡片：它们有独立的信息结构（结果列表 / 页面信息），
+  // 与「一行摘要 + 展开详情」不同形。
+  if (card.kind === 'search') {
+    return <WebSearchCard tool={tool} />;
+  }
+  if (card.kind === 'fetch') {
     return <WebFetchCard tool={tool} />;
   }
-  const display = TOOL_DISPLAY[tool.name] || {
-    label: humanize(tool.name),
-    expandable: true,
-  };
-  const rawParam = readParam(tool.input, display.paramKey);
-  const param = truncate(rawParam, 72);
-  const isFile = display.paramKey ? FILE_KEYS.has(display.paramKey) : false;
-  const file = isFile ? baseName(rawParam) : '';
-  const dir = isFile && rawParam ? rawParam.slice(0, rawParam.length - file.length).replace(/[\\/]+$/, '') : '';
-  const canExpand = display.expandable;
-  const duration = formatDuration(tool.durationMs);
-  const input = canExpand ? inputText(tool) : '';
-  const output = canExpand ? outputText(tool) : '';
+  if (card.kind === 'bash') {
+    return <BashRow card={card} />;
+  }
+  if (card.kind === 'file') {
+    return <FileRow card={card} />;
+  }
+  return <GenericRow card={card} />;
+}
 
-  const statusIcon =
-    tool.status === 'running' ? (
-      <Loader2 className="animate-spin" size={14} />
-    ) : tool.status === 'error' ? (
-      <AlertTriangle size={14} />
-    ) : (
-      <Check size={14} />
-    );
-
-  const content = (
+/** rowShell 是三种单行卡共用的外壳：状态图标 + 内容 + 展开箭头。 */
+function rowShell(
+  status: 'running' | 'error' | 'done',
+  expandable: boolean,
+  expanded: boolean,
+  title: string,
+  onToggle: () => void,
+  content: React.ReactNode
+) {
+  const body = (
     <>
-      <span className="chat-tool__status" data-status={tool.status}>
-        {statusIcon}
+      <span className="chat-tool__status" data-status={status}>
+        {statusIcon(status)}
       </span>
-      <span className="chat-tool__label">{display.label}</span>
-      {file && <span className="chat-tool__param">{file}</span>}
-      {!file && param && <span className="chat-tool__param">{param}</span>}
-      {dir && <span className="chat-tool__dir">{dir}</span>}
-      {duration && <span className="chat-tool__time">{duration}</span>}
-      {canExpand && (
-        <ChevronRight
-          className={clsx('chat-tool__chevron')}
-          data-open={expanded}
-          size={12}
-        />
+      {content}
+      {expandable && (
+        <ChevronRight className={clsx('chat-tool__chevron')} data-open={expanded} size={12} />
       )}
     </>
   );
-
+  if (!expandable) {
+    return (
+      <div className="chat-tool__toggle" title={title}>
+        {body}
+      </div>
+    );
+  }
   return (
-    <div className="chat-tool">
-      {canExpand ? (
-        <button
-          aria-expanded={expanded}
-          className="chat-tool__toggle"
-          title={tool.name}
-          type="button"
-          onClick={() => setExpanded((open) => !open)}
-        >
-          {content}
-        </button>
-      ) : (
-        <div className="chat-tool__toggle" title={tool.name}>
-          {content}
+    <button
+      aria-expanded={expanded}
+      className="chat-tool__toggle"
+      onClick={onToggle}
+      title={title}
+      type="button"
+    >
+      {body}
+    </button>
+  );
+}
+
+/** DetailBlock 是展开后的「输入 / 输出」两块。 */
+function DetailBlock({ input, output, isError }: { input: string; output: string; isError: boolean }) {
+  return (
+    <div className="chat-tool__detail">
+      {input && (
+        <div>
+          <div className="chat-tool__detail-head">
+            <span className="chat-tool__detail-label">输入</span>
+            <CopyButton text={input} />
+          </div>
+          <pre className="chat-tool__pre">{input}</pre>
         </div>
       )}
-
-      {canExpand && expanded && (
-        <div className="chat-tool__detail">
-          {input && (
-            <div>
-              <div className="chat-tool__detail-head">
-                <span className="chat-tool__detail-label">输入</span>
-                <CopyButton text={input} />
-              </div>
-              <pre className="chat-tool__pre">{input}</pre>
-            </div>
-          )}
-          {output && (
-            <div>
-              <div className="chat-tool__detail-head">
-                <span className="chat-tool__detail-label">
-                  {tool.err ? '错误' : '输出'}
-                </span>
-                <CopyButton text={output} />
-              </div>
-              <pre
-                className="chat-tool__pre"
-                data-error={tool.err ? 'true' : undefined}
-              >
-                {output}
-              </pre>
-            </div>
-          )}
-          {!input && !output && (
-            <span className="chat-tool__detail-label">暂无输出</span>
-          )}
+      {output && (
+        <div>
+          <div className="chat-tool__detail-head">
+            <span className="chat-tool__detail-label">{isError ? '错误' : '输出'}</span>
+            <CopyButton text={output} />
+          </div>
+          <pre className="chat-tool__pre" data-error={isError ? 'true' : undefined}>
+            {output}
+          </pre>
         </div>
+      )}
+      {!input && !output && <span className="chat-tool__detail-label">暂无输出</span>}
+    </div>
+  );
+}
+
+function BashRow({ card }: { card: BashCard }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="chat-tool">
+      {rowShell(card.status, true, expanded, card.name, () => setExpanded((open) => !open), (
+        <>
+          <Terminal className="chat-tool__icon" size={13} />
+          <span className="chat-tool__label">{card.statusText}</span>
+          {card.command && <span className="chat-tool__param">{truncate(card.command, 72)}</span>}
+          {card.durationText && <span className="chat-tool__time">{card.durationText}</span>}
+        </>
+      ))}
+      {expanded && (
+        <DetailBlock
+          input={card.command}
+          output={card.output}
+          isError={card.status === 'error'}
+        />
+      )}
+    </div>
+  );
+}
+
+function FileRow({ card }: { card: FileCard }) {
+  const [expanded, setExpanded] = useState(false);
+  const Icon =
+    card.action === '写入' ? FilePlus : card.action === '查阅' ? FileText : FileEdit;
+  return (
+    <div className="chat-tool">
+      {rowShell(card.status, true, expanded, card.path, () => setExpanded((open) => !open), (
+        <>
+          <Icon className="chat-tool__icon" size={13} />
+          <span className="chat-tool__label">{card.action}</span>
+          <span className="chat-tool__param">{card.fileName}</span>
+          {card.dir && <span className="chat-tool__dir">{card.dir}</span>}
+          {card.durationText && <span className="chat-tool__time">{card.durationText}</span>}
+        </>
+      ))}
+      {expanded && (
+        <DetailBlock input={card.path} output={card.output} isError={card.status === 'error'} />
+      )}
+    </div>
+  );
+}
+
+function GenericRow({ card }: { card: GenericCard }) {
+  const [expanded, setExpanded] = useState(false);
+  const expandable = card.expandable && Boolean(card.output);
+  return (
+    <div className="chat-tool">
+      {rowShell(card.status, expandable, expanded, card.name, () => setExpanded((open) => !open), (
+        <>
+          <span className="chat-tool__label">{card.action}</span>
+          <span className="chat-tool__param">{card.title}</span>
+          {card.param && <span className="chat-tool__dir">{card.param}</span>}
+          {card.durationText && <span className="chat-tool__time">{card.durationText}</span>}
+        </>
+      ))}
+      {expanded && expandable && (
+        <DetailBlock input="" output={card.output} isError={card.status === 'error'} />
       )}
     </div>
   );
