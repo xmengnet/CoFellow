@@ -3,6 +3,7 @@ import { ArrowDown, Folder, Terminal as TerminalIcon, PanelRight } from 'lucide-
 import clsx from 'clsx';
 import { useAppStore } from '../../store/useAppStore';
 import { ChatInput } from '../ChatInput';
+import { ComposerStatusRow } from '../ChatInput/ComposerStatusRow';
 import { Interactions } from '../Interactions';
 import { SidePane } from '../SidePane';
 import { TerminalDrawer } from '../Terminal/TerminalDrawer';
@@ -209,7 +210,13 @@ export function ChatView() {
           {hasPending ? (
             <Interactions interactions={pendingInteractions} />
           ) : (
-            <ChatInput />
+            <>
+              {/* 状态胶囊行：待办 / 本轮文件变更 / 子智能体。
+                  数据来自 shared/status（手机端读同一份），
+                  只从渲染行里的工具卡推导，不新增接口字段。 */}
+              <ComposerStatusRow rows={turns} />
+              <ChatInput />
+            </>
           )}
 
           {/* 底部终端抽屉：在最下方展开，向上拖动调节高度 */}
