@@ -57,6 +57,70 @@ const (
 	sidePaneTabActionsWidth float32 = 2*24 + 4 + 8
 )
 
+// sidePaneHeaderRow 是侧栏内容区各视图顶栏的统一骨架：定高一行、左右内边距
+// 一致、底部分隔线，且不参与纵向收缩（列里上方是固定头，下方才是滚动区）。
+//
+// 横向收缩纪律（与 sidePaneTabStrip 里那段注释同一套）：
+//   - 标题/路径是唯一允许收缩的一项，用 Rows:1 让它在窄面板下省略；
+//   - 图标、状态药丸、行数、动作按钮一律包 sidePaneHeaderChip（Shrink(0)）。
+//
+// 为什么必须显式写：mygo 的 flex 默认 shrink=1，按内容宽度分摊收缩量。
+// 不写 Shrink(0) 时面板一窄，语言药丸会被压到 2px（肉眼几乎看不见），
+// 行数没设单行还会断成「31」上「行」下两行，顶栏就成了一排碎片。
+func sidePaneHeaderRow(c *ui.Context, tk *theme.Tokens) ui.Element {
+	return ui.Row(c).FillWidth().Shrink(0).Padding(10, 16).AlignItems(ui.Center).Gap(8).
+		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary)
+}
+
+// sidePaneHeaderMeta 渲染顶栏元信息文字（行数、尺寸、步数、时长等）：
+// 单行 + 不收缩，避免窄面板下被折行或压扁。
+func sidePaneHeaderMeta(c *ui.Context, s string, p display.TextProps) ui.Element {
+	if p.Rows == 0 {
+		p.Rows = 1
+	}
+	return display.Text(c, s, p).Shrink(0)
+}
+
+// sidePaneHeaderTitle 渲染顶栏里唯一可收缩的标题/路径文本。
+//
+// 不加 Grow：右侧靠 ui.Spacer（Grow(1)、base 0）吸走剩余空间；
+// 收缩时 Spacer 的 shrink 也是 0，压力只落在这段文字上。
+func sidePaneHeaderTitle(c *ui.Context, s string, p display.TextProps) ui.Element {
+	if p.Rows == 0 {
+		p.Rows = 1
+	}
+	return display.Text(c, s, p)
+}
+
+// sidePaneHeaderChip 标记顶栏里必须保持原宽的元素（图标、药丸、按钮）。
+func sidePaneHeaderChip(e ui.Element) ui.Element { return e.Shrink(0) }
+
+// 侧栏内容区正文的统一尺度。所有视图的 body 都必须走 sidePaneBody，不得自己
+// 拼 Padding/ScrollArea——此前就是各视图各写一套（8/12、10/14、12/16 三种
+// 左右内边距 + Both/Vertical 两种滚动方向混用），才有「同一个面板里换页签，
+// 正文左右边距和卡片宽度都在跳」的观感。
+const (
+	// sidePaneBodyPaddingY 是正文上下内边距。
+	sidePaneBodyPaddingY float32 = 10
+	// sidePaneBodyPaddingX 是正文左右内边距，与顶栏 Padding(10, 16) 的左右对齐。
+	sidePaneBodyPaddingX float32 = 16
+)
+
+// sidePaneBody 是侧栏各视图正文区的统一骨架：竖向滚动 + 内容列撑满宽度。
+//
+// 为什么必须竖向滚动而不是 Both：ScrollBoth/ScrollHorizontal 会把内容按
+// **max-content** 排版（横向滚动的前提），于是内容列宽度等于最宽那一行的
+// 自然宽度，短代码卡片就缩成文字宽的一条（实测 420px 面板里只剩 207px，
+// 右边空出 200px）。竖向滚动下内容列按可用宽度排版，FillWidth 才真正撑满。
+//
+// 需要横向溢出的代码块自己带横向滚动（code.Highlighter / 终端），
+// 所以外层不需要 Both。
+func sidePaneBody(c *ui.Context, content func()) ui.Element {
+	return layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+		ui.Column(c).FillWidth().Padding(sidePaneBodyPaddingY, sidePaneBodyPaddingX).Children(content)
+	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+}
+
 // sidePaneTabStrip 48px 顶部标签条（原版 docs/ui-reference/05-side-pane.md §5）
 func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 	tk := theme.TokensOf(c)
@@ -386,14 +450,14 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 顶部统计栏：标题 + 增删统计 + 全部折叠/展开
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.GitCompare(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			display.Text(c, fmt.Sprintf("%s (%d)", headerTitle, len(artifacts)), display.TextProps{FontSize: FontBody, Strong: true})
+		// 顶部统计栏：标题 + 增删统计 + 全部折叠/展开。只有标题可收缩。
+		sidePaneHeaderRow(c, tk).Children(func() {
+			sidePaneHeaderChip(display.Icon(c, lucide.GitCompare(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary))
+			sidePaneHeaderTitle(c, fmt.Sprintf("%s (%d)", headerTitle, len(artifacts)),
+				display.TextProps{FontSize: FontBody, Strong: true})
 
 			if totalAdd > 0 || totalDel > 0 {
-				ui.Row(c).Gap(4).Children(func() {
+				sidePaneHeaderChip(ui.Row(c).Gap(4)).Children(func() {
 					if totalAdd > 0 {
 						display.Text(c, fmt.Sprintf("+%d", totalAdd), display.TextProps{FontSize: FontCaption, Strong: true}).
 							TextColor(tk.Success)
@@ -420,8 +484,8 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 			if allExpanded && len(artifacts) > 0 {
 				toggleBtnLabel = "收起全部"
 			}
-			toggleBtn := ui.ButtonBase(c).Height(24).PaddingX(8).Radius(tk.BorderRadiusSM).
-				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(toggleBtnLabel)
+			toggleBtn := sidePaneHeaderChip(ui.ButtonBase(c).Height(24).PaddingX(8).Radius(tk.BorderRadiusSM).
+				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(toggleBtnLabel))
 			toggleBtn.Children(func() {
 				display.Text(c, toggleBtnLabel, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 			})
@@ -441,9 +505,9 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		// 变更文件列表。同上：上方有固定高度统计栏，滚动区必须 Grow+Basis(0)。
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-			ui.Column(c).Padding(10, 14).Gap(10).Children(func() {
+		// 变更文件列表。
+		sidePaneBody(c, func() {
+			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				for _, a := range artifacts {
 					item := a
 					isExpanded := changesData.ExpandedFiles[item.ID]
@@ -509,7 +573,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 					})
 				}
 			})
-		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+		})
 	})
 }
 
@@ -523,27 +587,22 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏：文件路径 + 统计
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+		// 顶栏：文件路径 + 统计。只有路径可收缩。
+		sidePaneHeaderRow(c, tk).Children(func() {
 			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
-			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			sidePaneHeaderTitle(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
 			if data.AddCount > 0 {
-				display.Tag(c, fmt.Sprintf("+%d", data.AddCount), display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+				sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("+%d", data.AddCount), display.TagProps{Size: theme.Small, Color: display.TagSuccess}))
 			}
 			if data.DelCount > 0 {
-				display.Tag(c, fmt.Sprintf("-%d", data.DelCount), display.TagProps{Size: theme.Small, Color: display.TagError})
+				sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("-%d", data.DelCount), display.TagProps{Size: theme.Small, Color: display.TagError}))
 			}
 		})
 
-		// Diff 渲染区。与计划视图同病：同列上方有固定高度标题行，
-		// 滚动区必须 Grow+Basis(0)，Fill 会连带标题行高度一起撑高、底部被裁。
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-			ui.Column(c).Padding(8, 12).Children(func() {
-				components.DiffView(c, data.DiffText)
-			})
-		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+		sidePaneBody(c, func() {
+			components.DiffView(c, data.DiffText)
+		})
 	})
 }
 
@@ -650,16 +709,16 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 	lang := detectCodeLanguage(data.Path)
 
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏：文件路径 + 语言药丸 + 行数
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+		// 顶栏：文件路径 + 语言药丸 + 行数。只有路径可收缩，其余 Shrink(0)。
+		sidePaneHeaderRow(c, tk).Children(func() {
 			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
-			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			sidePaneHeaderTitle(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
 			if lang != "" {
-				display.Tag(c, lang, display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+				sidePaneHeaderChip(display.Tag(c, lang, display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
 			}
-			display.Text(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount),
+				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 
 		// 代码展示区（带语法高亮）
@@ -685,13 +744,14 @@ func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
 	bmp := img.previewBitmapForView(side, 1)
 
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Shrink(0).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
+		sidePaneHeaderRow(c, tk).Children(func() {
 			renderFileTypeIcon(c, data.Path, fileIconSizeTab)
-			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+			sidePaneHeaderTitle(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
-			display.Text(c, attachmentDisplaySize(img.Size), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-			if action.Button(c, "弹窗查看", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			sidePaneHeaderMeta(c, attachmentDisplaySize(img.Size),
+				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			openBtn := sidePaneHeaderChip(action.Button(c, "弹窗查看", action.ButtonProps{Variant: action.Text, Size: theme.Middle}))
+			if openBtn.Clicked() {
 				app.openImagePreview(img)
 			}
 		})
@@ -734,11 +794,10 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏：命令行 + 退出状态
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			display.Text(c, "$ "+data.Command, display.TextProps{FontSize: FontSmall, Code: true, Strong: true, Rows: 1})
+		// 顶栏：命令行 + 退出状态。只有命令行可收缩。
+		sidePaneHeaderRow(c, tk).Children(func() {
+			sidePaneHeaderChip(display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary))
+			sidePaneHeaderTitle(c, "$ "+data.Command, display.TextProps{FontSize: FontSmall, Code: true, Strong: true, Rows: 1})
 			ui.Spacer(c)
 			tagColor := display.TagSuccess
 			if data.Status == "Running" {
@@ -746,19 +805,23 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 			} else if data.ExitCode != 0 || data.Status == "Failed" {
 				tagColor = display.TagError
 			}
-			display.Tag(c, terminalStatusLabel(data.Status), display.TagProps{Size: theme.Small, Color: tagColor})
+			sidePaneHeaderChip(display.Tag(c, terminalStatusLabel(data.Status), display.TagProps{Size: theme.Small, Color: tagColor}))
 		})
 
-		// 输出区（终端等宽文本）。同上：标题行固定高度，滚动区必须 Grow+Basis(0)。
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
-			ui.Column(c).Padding(10, 14).Background(ui.RGB(15, 17, 23)).Children(func() {
+		// 输出区（终端等宽文本）。保留横向滚动（长命令不折行），但深色底
+		// 必须画在滚动区根上而不是内容列上——画在内容列上时，输出很短就只
+		// 在文字后面铺一条窄底的深色，下半截仍是面板底色。这与后台 bash
+		// 输出视图是同一处理（那里的底色也在滚动根上）。
+		output := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
+			ui.Column(c).FillWidth().Padding(sidePaneBodyPaddingY, sidePaneBodyPaddingX).Children(func() {
 				lines := strings.Split(data.Output, "\n")
 				for _, l := range lines {
 					lineText := l
 					ui.Text(c, lineText).Font("monospace").FontSize(12).LineHeight(1.45).TextColor(ui.RGB(210, 220, 240)).Selectable()
 				}
 			})
-		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+		})
+		output.FillWidth().Grow(1).Basis(0).MinHeight(0).Background(ui.RGB(15, 17, 23))
 	})
 }
 
@@ -773,26 +836,20 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 
 	ui.Column(c).Fill().Children(func() {
 		// 顶栏：计划模式标志
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Warning)
-			display.Text(c, "计划执行步骤", display.TextProps{FontSize: FontBody, Strong: true})
+		sidePaneHeaderRow(c, tk).Children(func() {
+			sidePaneHeaderChip(display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Warning))
+			sidePaneHeaderTitle(c, "计划执行步骤", display.TextProps{FontSize: FontBody, Strong: true})
 			ui.Spacer(c)
-			display.Tag(c, data.Status, display.TagProps{Size: theme.Small, Color: display.TagWarning})
+			sidePaneHeaderChip(display.Tag(c, data.Status, display.TagProps{Size: theme.Small, Color: display.TagWarning}))
 		})
 
 		// 计划正文 Markdown 渲染。
-		// 尺寸必须用 Grow+Basis(0)，不能 Fill：同列上方还有固定高度的标题行，
-		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出标题行那么多，
-		// 底部被外层 Clip 裁掉且永远滚不到最后几行（与设置页同一个坑）。
-		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-			ui.Column(c).Padding(12, 16).Children(func() {
-				markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
-					Variant:  markdown.Chat,
-					Animated: false,
-				})
+		sidePaneBody(c, func() {
+			markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
+				Variant:  markdown.Chat,
+				Animated: false,
 			})
-		}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+		})
 	})
 }
 
@@ -828,14 +885,13 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 
 	ui.Column(c).Fill().Children(func() {
 		// 顶栏：条目名 + 分块数
-		ui.Row(c).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			display.Text(c, data.ItemTitle, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		sidePaneHeaderRow(c, tk).Children(func() {
+			sidePaneHeaderChip(display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary))
+			sidePaneHeaderTitle(c, data.ItemTitle, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 			ui.Spacer(c)
-			display.Tag(c, fmt.Sprintf("%d 块", len(data.Chunks)), display.TagProps{
+			sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("%d 块", len(data.Chunks)), display.TagProps{
 				Size: theme.Small, Color: display.TagProcessing,
-			})
+			}))
 		})
 
 		if len(data.Chunks) == 0 {
@@ -847,12 +903,8 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		// 尺寸用 Grow+Basis(0) 而不是 Fill：同列上方还有固定高度的顶栏，
-		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出顶栏那么多，
-		// 底部被外层 Clip 裁掉且永远滚不到最后一块（与计划视图同一个坑）。
-		scroll := ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).MinHeight(0)
-		scroll.Children(func() {
-			ui.Column(c).FillWidth().Padding(12, 12, 24, 12).Gap(8).Children(func() {
+		sidePaneBody(c, func() {
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				for _, chunk := range data.Chunks {
 					app.renderKnowledgeChunkCard(c, tk, chunk)
 				}

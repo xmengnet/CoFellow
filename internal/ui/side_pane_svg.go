@@ -13,7 +13,6 @@ import (
 	mmd "github.com/egoist/mygo/ui/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
@@ -98,19 +97,18 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 	preview := data.SVG != nil && !data.SVGSource
 
 	ui.Column(c).Fill().Children(func() {
-		// 顶栏：文件路径 + SVG 标识 + 行数 + 预览/源码切换。
-		ui.Row(c).Shrink(0).Padding(10, 16).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.Primary)
-			display.Text(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
+		// 顶栏：文件路径 + SVG 标识 + 行数 + 预览/源码切换。只有路径可收缩。
+		sidePaneHeaderRow(c, tk).Children(func() {
+			sidePaneHeaderChip(display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.Primary))
+			sidePaneHeaderTitle(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
-			display.Tag(c, "SVG", display.TagProps{Size: theme.Small, Color: display.TagProcessing})
-			display.Text(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{
+			sidePaneHeaderChip(display.Tag(c, "SVG", display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
+			sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 			if data.SVG != nil {
-				app.svgViewSwitch(c, data, preview)
+				sidePaneHeaderChip(app.svgViewSwitch(c, data, preview))
 			}
 		})
 
@@ -133,7 +131,7 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 
 // svgViewSwitch 在文件顶栏切换「预览 / 源码」。
 // 状态写回 FileTabData，Tab 关闭前保持用户选择。
-func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool) {
+func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool) ui.Element {
 	tk := theme.TokensOf(c)
 	options := []string{"预览", "源码"}
 	selected := 1
@@ -141,7 +139,7 @@ func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool
 		selected = 0
 	}
 
-	ui.Row(c).Shrink(0).Height(24).PaddingX(3).Gap(2).Radius(tk.BorderRadiusSM).
+	return ui.Row(c).Shrink(0).Height(24).PaddingX(3).Gap(2).Radius(tk.BorderRadiusSM).
 		Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
 		for i, label := range options {
 			item := i
@@ -187,21 +185,18 @@ func (app *ChatApp) renderSVGPreview(c *ui.Context, data *FileTabData) {
 }
 
 // renderFileSource 复用原有代码高亮渲染，供源码模式调用。
+//
+// 走 sidePaneBody 而不是自拼 ScrollArea(Both)：Both 按 max-content 排版，
+// 短代码卡片会缩成文字宽；竖向下由 code.Highlighter 自己承接横向溢出。
 func (app *ChatApp) renderFileSource(c *ui.Context, data *FileTabData, lang string) {
-	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Both}, func() {
-		ui.Column(c).Padding(8, 12).Children(func() {
-			code.Highlighter(c, data.Content, code.HighlighterProps{
-				Language: lang,
-				FileName: filepath.Base(data.Path),
-				FontSize: app.codeFontSize(),
-				Wrap:     false,
-			})
+	sidePaneBody(c, func() {
+		code.Highlighter(c, data.Content, code.HighlighterProps{
+			Language: lang,
+			FileName: filepath.Base(data.Path),
+			FontSize: app.codeFontSize(),
+			Wrap:     false,
 		})
-		// 尺寸用 Grow+Basis(0) 而不是 Fill：调用方（文件视图 / SVG 源码模式）
-		// 上方还有固定高度的顶栏，Fill 会把滚动区撑成「父容器 100% 高」，
-		// 整体溢出顶栏那么多，底部被外层 Clip 裁掉且永远滚不到最后几行
-		// （与计划视图同一个坑）。
-	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+	})
 }
 
 // svgCodeBlock 渲染 Markdown 中的 ```svg 代码块。

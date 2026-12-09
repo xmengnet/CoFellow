@@ -118,26 +118,27 @@ func ArtifactViewer(
 
 		// 2. 右侧产物内容详情面板
 		ui.Column(c).Grow(1).FillHeight().Background(tk.BgLayout).Children(func() {
-			// Header
+			// Header。收缩纪律与侧栏顶栏一致：路径是唯一可收缩项，
+			// 行数/差异提示与复制按钮 Shrink(0)，窄宽度下不会折行或压扁。
 			ui.Row(c).Padding(12, 20).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
-				AlignItems(ui.Center).Gap(10).Children(func() {
-				display.Text(c, current.Path, display.TextProps{FontSize: FontBody, Strong: true})
+				AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
+				display.Text(c, current.Path, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 
 				ui.Spacer(c)
 
 				if current.Type == "diff" {
-					display.Text(c, "统一差异视图", display.TextProps{FontSize: FontCaption}).
-						TextColor(tk.TextTertiary)
+					display.Text(c, "统一差异视图", display.TextProps{FontSize: FontCaption, Rows: 1}).
+						TextColor(tk.TextTertiary).Shrink(0)
 				} else {
 					lines := len(strings.Split(current.Content, "\n"))
-					display.Text(c, fmt.Sprintf("%d 行", lines), display.TextProps{FontSize: FontCaption}).
-						TextColor(tk.TextTertiary)
+					display.Text(c, fmt.Sprintf("%d 行", lines), display.TextProps{FontSize: FontCaption, Rows: 1}).
+						TextColor(tk.TextTertiary).Shrink(0)
 				}
 
 				// 复制当前产物路径；CopyButton 自带「已复制」反馈与 tooltip。
 				action.CopyButton(c, current.Path, action.CopyButtonProps{
 					Size: theme.Small, Variant: action.ActionIconBorderless,
-				})
+				}).Shrink(0)
 			})
 
 			// Content Body

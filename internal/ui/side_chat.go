@@ -249,8 +249,8 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 2. 消息区
-		ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).Children(func() {
-			ui.Column(c).FillWidth().Padding(12, 12).Gap(10).Children(func() {
+		sidePaneBody(c, func() {
+			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				if len(data.Messages) == 0 {
 					display.Text(c, "还没有消息。输入一个问题开始这段辅助对话。",
 						display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})

@@ -329,33 +329,32 @@ func (app *ChatApp) retrySubagentChildLookup(data *SubagentTabData) {
 }
 
 // renderSubagentHeader 顶部状态条：类型 + 描述 + 步数 + 状态徽标。
+// 只有描述可收缩，类型药丸/步数/状态徽标一律 Shrink(0)。
 func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *SubagentTabData) {
-	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(8).
-		Padding(12, 16).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
-		Children(func() {
-			icon := lucide.Bot()
-			spinning := false
-			if data.Status == "Running" {
-				icon = lucide.LoaderCircle()
-				spinning = true
-			}
-			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary)
-			if label := subagentTypeLabel(data.SubagentType); label != "" {
-				// 与消息流里的子代理卡保持一致用 Gray：类型不是运行状态，
-				// 用 Processing 蓝会和 Running 徽标撞语义（同一屏上两种蓝）。
-				display.Tag(c, label, display.TagProps{Size: theme.Small, Color: display.TagGray})
-			}
-			display.Text(c, data.Description, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-			ui.Spacer(c)
-			if data.Status == "Running" && data.Steps > 0 {
-				display.Text(c, fmt.Sprintf("第 %d 步", data.Steps), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption,
-				})
-			}
-			display.Tag(c, data.Status, display.TagProps{
-				Size: theme.Small, Color: subagentStatusTagColor(data.Status),
+	sidePaneHeaderRow(c, tk).Children(func() {
+		icon := lucide.Bot()
+		spinning := false
+		if data.Status == "Running" {
+			icon = lucide.LoaderCircle()
+			spinning = true
+		}
+		sidePaneHeaderChip(display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary))
+		if label := subagentTypeLabel(data.SubagentType); label != "" {
+			// 与消息流里的子代理卡保持一致用 Gray：类型不是运行状态，
+			// 用 Processing 蓝会和 Running 徽标撞语义（同一屏上两种蓝）。
+			sidePaneHeaderChip(display.Tag(c, label, display.TagProps{Size: theme.Small, Color: display.TagGray}))
+		}
+		sidePaneHeaderTitle(c, data.Description, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		ui.Spacer(c)
+		if data.Status == "Running" && data.Steps > 0 {
+			sidePaneHeaderMeta(c, fmt.Sprintf("第 %d 步", data.Steps), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
 			})
-		})
+		}
+		sidePaneHeaderChip(display.Tag(c, data.Status, display.TagProps{
+			Size: theme.Small, Color: subagentStatusTagColor(data.Status),
+		}))
+	})
 }
 
 // renderSubagentConversation 渲染子会话的完整对话。
@@ -363,9 +362,9 @@ func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *
 // 只读：不渲染操作栏（复制/编辑/重试/删除）——子智能体的记录是证据，
 // 不是可以再编辑的对话；隐藏它们同时避免了「点了没反应」的困惑。
 func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, data *SubagentTabData) {
-	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
-		ui.Column(c).FillWidth().Padding(14, 16).Gap(14).Children(func() {
+	contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
+	sidePaneBody(c, func() {
+		ui.Column(c).FillWidth().Gap(14).Children(func() {
 			if data.ChildSessionID != "" {
 				c.Key("subagent-conv:" + tab.ID)
 			}
@@ -387,10 +386,7 @@ func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, 
 				})
 			}
 		})
-		// 尺寸用 Grow+Basis(0) 而不是 Fill：同列上方还有固定高度的顶栏，
-		// Fill 会把滚动区撑成「父容器 100% 高」，整体溢出顶栏那么多，
-		// 底部被外层 Clip 裁掉且永远滚不到末尾（与计划视图同一个坑）。
-	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
+	})
 }
 
 // renderSubagentFallback 在没有子会话时展示摘要块。

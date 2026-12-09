@@ -96,37 +96,39 @@ func (app *ChatApp) renderBashOutputHeader(c *ui.Context, tk *theme.Tokens, data
 }
 
 // renderBashOutputTitleRow 标题行：图标、任务名、时长、状态与停止按钮。
+// 只有任务名可收缩，图标/时长/状态徽标一律 Shrink(0)。
 func (app *ChatApp) renderBashOutputTitleRow(c *ui.Context, tk *theme.Tokens, data *BashOutputTabData) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(10, 16, 4, 16).Children(func() {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(10, 16, 4, 16).Shrink(0).Children(func() {
 		icon := lucide.Terminal()
 		// 运行中图标自转：它同时负责让界面持续重绘，输出增长才能实时出现。
 		if data.Running {
 			icon = lucide.LoaderCircle()
 		}
-		display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: data.Running}).
-			TextColor(tk.TextSecondary)
+		sidePaneHeaderChip(display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: data.Running}).
+			TextColor(tk.TextSecondary))
 
 		label := data.Description
 		if label == "" {
 			label = data.Command
 		}
-		display.Text(c, truncateRunes(label, 40), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+		sidePaneHeaderTitle(c, truncateRunes(label, 40), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 		ui.Spacer(c)
 
 		elapsed := time.Since(data.StartedAt)
 		if !data.Running && !data.FinishedAt.IsZero() {
 			elapsed = data.FinishedAt.Sub(data.StartedAt)
 		}
-		display.Text(c, workingDurationLabel(elapsed), display.TextProps{
+		sidePaneHeaderMeta(c, workingDurationLabel(elapsed), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 
 		switch {
 		case data.Running:
-			display.Tag(c, "运行中", display.TagProps{Size: theme.Small, Color: display.TagProcessing})
-			if action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
+			sidePaneHeaderChip(display.Tag(c, "运行中", display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
+			stopBtn := sidePaneHeaderChip(action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
 				Size: theme.Small, Title: "停止后台任务",
-			}).Clicked() {
+			}))
+			if stopBtn.Clicked() {
 				if app.BackgroundTasks != nil {
 					if err := app.BackgroundTasks.Stop(data.TaskID); err != nil {
 						app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
@@ -134,13 +136,13 @@ func (app *ChatApp) renderBashOutputTitleRow(c *ui.Context, tk *theme.Tokens, da
 				}
 			}
 		case data.Canceled:
-			display.Tag(c, "已停止", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			sidePaneHeaderChip(display.Tag(c, "已停止", display.TagProps{Size: theme.Small, Color: display.TagGray}))
 		case data.ExitCode != 0:
-			display.Tag(c, fmt.Sprintf("失败 %d", data.ExitCode), display.TagProps{
+			sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("失败 %d", data.ExitCode), display.TagProps{
 				Size: theme.Small, Color: display.TagError,
-			})
+			}))
 		default:
-			display.Tag(c, "已完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+			sidePaneHeaderChip(display.Tag(c, "已完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess}))
 		}
 	})
 }

@@ -546,7 +546,7 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Padding(10, 14).Gap(8).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Shrink(0).Padding(10, 16).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
 				display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
