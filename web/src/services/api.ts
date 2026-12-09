@@ -7,7 +7,6 @@ import {
   AutomationUpdateOptions,
   BuddyProfile,
   EffectivePlugin,
-  FileNode,
   GitDiffResponse,
   GitStatusResponse,
   MCPServerView,
@@ -30,6 +29,8 @@ import {
   TurnEvent,
   UsageSnapshot,
   UserInstructions,
+  WorkspaceFileResponse,
+  WorkspaceTreeResponse,
 } from '../types';
 import { SESSION_EVENT_KINDS } from '@shared/events';
 import { BASE_PATH } from '../lib/basePath';
@@ -304,14 +305,23 @@ export const api = {
   },
 
   // 6. 工作区文件树 (v1.1)
-  async getWorkspaceTree(maxDepth = 3): Promise<FileNode> {
-    return request<FileNode>(`/api/workspace/tree?depth=${maxDepth}`);
+  //
+  // 服务端响应是 { root, workspacePath } 而不是裸 FileNode；path 用于按需
+  // 展开深层目录（tree 一次最多 6 层，默认 3 层），workspace 显式指定工作区
+  // 时草稿会话（还没有 sessionId）也能浏览。
+  async getWorkspaceTree(
+    opts: { depth?: number; path?: string; workspace?: string } = {}
+  ): Promise<WorkspaceTreeResponse> {
+    const sp = new URLSearchParams({ depth: String(opts.depth ?? 3) });
+    if (opts.path) sp.set('path', opts.path);
+    if (opts.workspace) sp.set('workspace', opts.workspace);
+    return request<WorkspaceTreeResponse>(`/api/workspace/tree?${sp.toString()}`);
   },
 
-  async getWorkspaceFile(filePath: string): Promise<{ path: string; content: string; size: number }> {
-    return request<{ path: string; content: string; size: number }>(
-      `/api/workspace/file?path=${encodeURIComponent(filePath)}`
-    );
+  async getWorkspaceFile(filePath: string, workspacePath?: string): Promise<WorkspaceFileResponse> {
+    const sp = new URLSearchParams({ path: filePath });
+    if (workspacePath) sp.set('workspace', workspacePath);
+    return request<WorkspaceFileResponse>(`/api/workspace/file?${sp.toString()}`);
   },
 
   // 7. 全局配置
@@ -623,10 +633,15 @@ export const api = {
     return request<GitStatusResponse>(`/api/git/status${q}`);
   },
 
-  async getGitDiff(file?: string, workspacePath?: string): Promise<GitDiffResponse> {
+  // 服务端参数是 path（不是 file），且返回 { path, staged, diff }，
+  // 不返回 isRepo —— 非 git 仓库由 /api/git/status 的 isRepo 判断。
+  async getGitDiff(
+    opts: { path?: string; staged?: boolean; workspace?: string } = {}
+  ): Promise<GitDiffResponse> {
     const sp = new URLSearchParams();
-    if (file) sp.set('file', file);
-    if (workspacePath) sp.set('workspace', workspacePath);
+    if (opts.path) sp.set('path', opts.path);
+    if (opts.staged) sp.set('staged', 'true');
+    if (opts.workspace) sp.set('workspace', opts.workspace);
     const qs = sp.toString() ? `?${sp.toString()}` : '';
     return request<GitDiffResponse>(`/api/git/diff${qs}`);
   },

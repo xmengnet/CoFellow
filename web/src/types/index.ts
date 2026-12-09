@@ -310,6 +310,21 @@ export interface FileNode {
   children?: FileNode[];
 }
 
+/** GET /api/workspace/tree 的响应：树在 root 下，附带解析出的工作区路径。 */
+export interface WorkspaceTreeResponse {
+  root: FileNode;
+  workspacePath: string;
+}
+
+/** GET /api/workspace/file 的响应；content 最多 2MB，超出时 truncated=true。 */
+export interface WorkspaceFileResponse {
+  path: string;
+  name: string;
+  size: number;
+  content: string;
+  truncated: boolean;
+}
+
 // ---------- v1.4 使用统计 ----------
 // 注意：internal/usage 的结构体没有 json tag，字段按 Go 导出名序列化。
 export interface UsageSummary {
@@ -696,10 +711,10 @@ export interface GitStatusResponse {
 }
 
 export interface GitDiffResponse {
-  isRepo: boolean;
+  /** 请求的路径；全量 diff 时为空字符串。 */
+  path?: string;
+  staged?: boolean;
   diff: string;
-  file?: string;
-  workspacePath?: string;
 }
 
 // 核心回合聚合算法：将历史流水消息聚合成 LobeHub 级 Turn（问答回合组）
