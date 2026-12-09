@@ -647,13 +647,22 @@ export const api = {
   },
 
   // 16. SSE 实时事件订阅器
+  // turnId 只重放这一轮的事件（服务端按 turnId 过滤）。
+  //
+  // 不传时服务端会重放「更早的完整轮次」——那是给初次进入会话用的历史补全
+  // 语义；但轮次进行中重连时用它会带回上一轮的增量，与本轮混在一起。
+  // 传了它就能只拿当前轮：running 时 fromSeq=0 补全已发出的增量，
+  // 空闲时 fromSeq=lastSeq 等价于不重放。
   subscribeEvents(
     sessionId: string,
     fromSeq: number,
     onEvent: (event: TurnEvent) => void,
-    onError?: (err: any) => void
+    onError?: (err: any) => void,
+    turnId?: string
   ): () => void {
-    const url = `${BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/events?fromSeq=${fromSeq}`;
+    const params = [`fromSeq=${fromSeq}`];
+    if (turnId) params.push(`turnId=${encodeURIComponent(turnId)}`);
+    const url = `${BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/events?${params.join('&')}`;
     const eventSource = new EventSource(url);
 
     const handleMessage = (e: MessageEvent) => {
