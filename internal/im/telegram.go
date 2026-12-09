@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -52,6 +53,16 @@ type tgAdapter struct {
 	me tgUser
 	// offset 是下一次 getUpdates 的游标（= 已确认的最大 update_id + 1）。
 	offset int64
+
+	// ---- 出站状态（见 telegram_out.go）----
+	//
+	// 全部由 outMu 保护：入站 goroutine（建流）、事件泵 goroutine、
+	// 节流刷新器 goroutine、卡片超时 goroutine 会并发读写。
+	outMu      sync.Mutex
+	outTargets map[string]outStream    // sessionID → 该会话的出站状态
+	cards      map[string]cardRef      // requestID → 已发出的交互卡片
+	cardOwner  map[string]string       // requestID → sessionID（回调时反查会话）
+	questions  map[string]questionCard // requestID → 提问卡的题目与选项
 }
 
 // newTelegramAdapter 构造 Telegram 适配器。
@@ -110,6 +121,10 @@ func (a *tgAdapter) Run(ctx context.Context) error {
 	}
 	a.me = me
 	a.logf("已连接 @%s（id=%d）", me.Username, me.ID)
+
+	// 出站泵：把本轮事件翻译成消息。必须在进入长轮询前启动，
+	// 否则第一条消息的正文增量会在订阅建立前就发完（adb 上看是「只回了最后一句话」）。
+	a.startOutbound(ctx)
 
 	for {
 		if ctx.Err() != nil {
@@ -170,9 +185,7 @@ func (a *tgAdapter) handleUpdate(ctx context.Context, u tgUpdate) {
 	case u.Message != nil:
 		a.handleMessage(ctx, u.UpdateID, u.Message)
 	case u.CallbackQuery != nil:
-		// 内联键盘回调（审批/提问卡片）由 S9 的出站交互接管。
-		// 现在只记一行：静默忽略会让用户以为按钮坏了。
-		a.logf("收到按钮回调但交互卡片尚未接线（update=%d）", u.UpdateID)
+		a.handleCallback(ctx, u.CallbackQuery)
 	default:
 		// edited_message 之类我们没订阅的更新：静默丢弃。
 	}
@@ -249,7 +262,15 @@ func (a *tgAdapter) handleMessage(ctx context.Context, updateID int64, m *tgMess
 		return
 	}
 
-	// 6) 提交。startNow = 聊天式：立刻回应，打断正在跑的那一轮
+	// 6) 建立出站订阅。必须在 Submit 之前：Submit 会立刻起跑，
+	// 慢一步就可能错过 turn.started 与最初几段正文增量，
+	// 表现是「机器人只回了最后一句」。
+	a.ensureStream(ctx, sessionID, outTarget{
+		chatID:   m.Chat.ID,
+		threadID: m.MessageThreadID,
+	})
+
+	// 7) 提交。startNow = 聊天式：立刻回应，打断正在跑的那一轮
 	// （gateway spec §0 的 busy 投递策略表）。
 	res, err := a.service.Submit(ctx, service.Submission{
 		SessionID:      sessionID,

@@ -38,8 +38,9 @@ type fakeTelegram struct {
 
 	mu       sync.Mutex
 	sent     []string // 所有 sendMessage 的正文
-	edited   []string
-	failSend bool // true 时 sendMessage 返回业务错误（验证失败只记日志不 panic）
+	edited   []string // 所有 editMessageText 的正文
+	answered []string // answerCallbackQuery 的 callback id
+	failSend bool     // true 时 sendMessage 返回业务错误（验证失败只记日志不 panic）
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -75,6 +76,16 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 			result = map[string]any{"message_id": p.MessageID}
 		case "sendChatAction":
 			// 「正在输入…」是纯装饰，不统计也不断言。
+			result = true
+		case "answerCallbackQuery":
+			var p struct {
+				CallbackQueryID string `json:"callback_query_id"`
+				Text            string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&p)
+			f.mu.Lock()
+			f.answered = append(f.answered, p.CallbackQueryID)
+			f.mu.Unlock()
 			result = true
 		default:
 			writeTGError(w, 404, "not found")

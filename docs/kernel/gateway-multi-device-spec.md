@@ -15,7 +15,7 @@
 > | G1 进程内服务 + WS adapter | ✅ | `internal/agent/service` + `internal/remote` 隧道帧协议 |
 > | G2 交互路由 + 快照 | ✅（分页未做） | `Snapshot.PendingInteractions`（permission / question / plan.approval 三域汇总）、`webapi/handlers_interaction.go` 按 `requestId` 作答；快照仍是完整历史，**没有游标分页** |
 > | G3 设备配对 + 鉴权 | ✅ | `internal/remotehost/pairing.go` 二维码、`Controller.ApproveDevice` 待准入审批、capability 即凭据（`internal/gateway`） |
-> | G4 Bot adapter（TG / 飞书） | ❌ 未做 | 只有 `Submission.Channel` / `Origin: "bot:<provider>"` 的协议位与幂等去重表；`internal/ui/remote_control.go` 明确写「Bot Channel 属于后续期次，这里不画空壳卡片」 |
+> | G4 Bot adapter（TG / 飞书） | 🟡 TG 入站+出站已完成；飞书未做 | `internal/im`：`routekey.go`（确定性会话键，纯函数）、`session_routes` 表持久绑定、`telegram.go` 入站（群聊 @ 闸门 / 内置命令 / 幂等去重先于打断 / `startNow`）、`telegram_out.go` 出站（1.2s 节流 edit、rune 边界分段、审批·提问·方案内联键盘、5 分钟超时按拒绝收口）、`LoopGuard` 宿主级回声闸、token 统一过 `redactErr`。`cmd/app` 与 `cmd/remote` 两宿主已接线，`bots` 段支持热更重启。**未做**：飞书 webhook adapter、附件入站、定时任务主动回推 |
 > | G5 独立网关守护进程 | 部分 | `cmd/gateway`（独立二进制）与 `cmd/remote`（无 GUI 宿主）都在；但 §6 要求的 revision + lease 与决策审计 `(deviceID, sessionID, requestID, 决策, 时间)` 仍未实现 |
 > | G6 多节点工具转发 | ❌ 未做 | 工具仍在桌面进程内执行 |
 

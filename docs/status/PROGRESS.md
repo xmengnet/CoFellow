@@ -13,7 +13,21 @@
 > `GET /api/buddies/avatar-presets`（下发 `AvatarPresets()` 与默认头像），
 > 手机端建伙伴弹层可挑预设头像、可指定伙伴专属模型与思考档位；预设清单只由
 > 桌面维护一次，手机端不复制数组。
-> IM adapter 已拍板暂缓（单用户场景由三端 + 通知覆盖；持久幂等已就绪，要接再加 adapter）。
+> **IM Bot 接入（2026-12-09 落地 TG）**：`internal/im` 是一个窄腰适配层，只做
+> 「平台事件 → `service.Submission`」与「`TurnEvent` → 平台消息」，业务全部走
+> `internal/agent/service` 这唯一入口——适配器拿到的 Service 与桌面/远控是同一份
+> 会话世界，**不另起 Agent、不另写 `~/.cofellow`**。
+> 已落地：确定性路由键（私聊含用户、群聊不含发送者）+ `session_routes` 持久绑定；
+> 群聊必须 @ 才响应（UTF-16 码元区间取交集）；`IdempotencyKey = telegram:<update_id>`
+> 落在既有 `submission_idempotency` 表上，平台重投只起跑一次且**去重先于打断**；
+> `getUpdates` offset 刻意只放内存（它是平台侧永久 ack，落盘会永久跳过离线期消息）；
+> 出站 1.2s 节流 edit、按 rune 边界分段、审批/提问/方案内联键盘 + `callback_query`
+> 答复、5 分钟超时按拒绝收口、`AllowApproval` 默认关闭（IM 内不给本机命令授权）；
+> token 编在 URL 路径里，所有错误统一过 `redactErr`。
+> 宿主：`cmd/app` 与 `cmd/remote` 均已接线，`bots` 段随 `WatchConfig` 热更重启，
+> 未配置平台时零副作用。
+> 未做：飞书 webhook adapter、附件入站、定时任务主动回推；出站投递目标仅存内存
+> （进程重启后桌面发起的轮次不推送到 IM，理由见 `telegram_out.go` 包注释）。
 > 伙伴 = 普通项目 + 主会话 + 受控跨会话工具，执行仍走 `AgentService`。
 
 > **定位**：脱离重型 Electron 框架，基于纯 Go 语言（`CGO_ENABLED=0`）自研的现代化 GPU 自绘 AI 智能结对编程助理与自动化 Agent 引擎。

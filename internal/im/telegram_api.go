@@ -264,13 +264,44 @@ type tgSendMessageParams struct {
 	Text            string `json:"text"`
 	// 不设 ParseMode：Markdown/HTML 需要转义模型输出里的任意字符，
 	// 漏一处就是 400 或显示错乱。纯文本在聊天窗口里同样可读。
-	ReplyToMessageID int64 `json:"reply_to_message_id,omitempty"`
+	ReplyToMessageID int64          `json:"reply_to_message_id,omitempty"`
+	ReplyMarkup      *tgReplyMarkup `json:"reply_markup,omitempty"`
 }
 
 type tgEditMessageParams struct {
 	ChatID    int64  `json:"chat_id"`
 	MessageID int64  `json:"message_id"`
 	Text      string `json:"text"`
+	// ReplyMarkup 传 nil 表示「不动键盘」；要移除键盘必须显式传一空数组
+	// 内联键盘（tgReplyMarkup.Clear）——这是 Telegram 少有的反直觉之处：
+	// 省略字段 = 保留原键盘，空数组 = 清除。
+	ReplyMarkup *tgReplyMarkup `json:"reply_markup,omitempty"`
+}
+
+// tgReplyMarkup 是内联键盘容器。
+//
+// 只实现 inline_keyboard：reply_keyboard 会替换掉用户的系统键盘，
+// 对「问答卡片」这种一次性交互是打扰，且它不会自动消失。
+type tgReplyMarkup struct {
+	InlineKeyboard [][]tgInlineButton `json:"inline_keyboard"`
+}
+
+// tgInlineButton 一个内联按钮。
+//
+// CallbackData 上限 64 字节，超出会被平台整条拒绝，所以卡片只放
+// requestId（形如 "req-12"，很短），不把会话 ID 或参数塞进来。
+type tgInlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data,omitempty"`
+}
+
+// clearInlineKeyboard 返回一个「清空键盘」的 markup。
+//
+// 为什么是空数组而不是 nil：见 tgEditMessageParams.ReplyMarkup 的注释。
+// 用 `[][]tgInlineButton{{}}` 会得到一个「仅含一个空行」的键盘，Telegram 会
+// 报 400；必须是零行。
+func clearInlineKeyboard() *tgReplyMarkup {
+	return &tgReplyMarkup{InlineKeyboard: [][]tgInlineButton{}}
 }
 
 type tgChatActionParams struct {
@@ -313,12 +344,18 @@ func (a *tgAPI) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, error
 
 // sendMessage 发一条纯文本消息，返回平台消息 ID（后续 edit 需要它）。
 func (a *tgAPI) sendMessage(ctx context.Context, target tgTarget, text string) (int64, error) {
+	return a.sendMessageMarkup(ctx, target, text, nil)
+}
+
+// sendMessageMarkup 发一条带内联键盘的消息。markup 为 nil 即普通文本消息。
+func (a *tgAPI) sendMessageMarkup(ctx context.Context, target tgTarget, text string, markup *tgReplyMarkup) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	params := tgSendMessageParams{
 		ChatID:          target.chatID,
 		MessageThreadID: target.threadID,
 		Text:            text,
+		ReplyMarkup:     markup,
 	}
 	var msg tgMessage
 	if err := a.call(ctx, "sendMessage", params, &msg); err != nil {
@@ -329,13 +366,35 @@ func (a *tgAPI) sendMessage(ctx context.Context, target tgTarget, text string) (
 
 // editMessageText 改写已发出的一条消息（流式刷新用）。
 func (a *tgAPI) editMessageText(ctx context.Context, target tgTarget, messageID int64, text string) error {
+	return a.editMessageTextMarkup(ctx, target, messageID, text, nil)
+}
+
+// editMessageTextMarkup 改写消息并可同时更新/清除内联键盘。
+//
+// markup 为 nil 表示「不动键盘」；要清除必须传 clearInlineKeyboard()。
+func (a *tgAPI) editMessageTextMarkup(ctx context.Context, target tgTarget, messageID int64, text string, markup *tgReplyMarkup) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	return a.call(ctx, "editMessageText", tgEditMessageParams{
-		ChatID:    target.chatID,
-		MessageID: messageID,
-		Text:      text,
+		ChatID:      target.chatID,
+		MessageID:   messageID,
+		Text:        text,
+		ReplyMarkup: markup,
 	}, nil)
+}
+
+// answerCallbackQuery 应答按钮回调。
+//
+// 必须调用：不调用时用户点完按钮，客户端会一直转加载圈（Telegram 的
+// 「callback 未确认」状态），看起来像按钮坏了。
+func (a *tgAPI) answerCallbackQuery(ctx context.Context, callbackID, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	params := struct {
+		CallbackQueryID string `json:"callback_query_id"`
+		Text            string `json:"text,omitempty"`
+	}{CallbackQueryID: callbackID, Text: text}
+	return a.call(ctx, "answerCallbackQuery", params, nil)
 }
 
 // sendChatAction 发「正在输入…」状态，让长任务期间用户知道机器人还活着。
