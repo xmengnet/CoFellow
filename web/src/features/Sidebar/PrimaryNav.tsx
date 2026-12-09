@@ -1,4 +1,13 @@
-import { BarChart3, BookOpen, Brain, CalendarClock, Laptop, SquarePen, Store } from 'lucide-react';
+import {
+  Archive,
+  BarChart3,
+  BookOpen,
+  Brain,
+  CalendarClock,
+  Laptop,
+  SquarePen,
+  Store,
+} from 'lucide-react';
 import type { AppView } from '../../store/useAppStore';
 import { useAppStore } from '../../store/useAppStore';
 import { shortcutLabel } from '../../lib/format';
@@ -16,6 +25,7 @@ const VIEW_ITEMS: Array<{ view: AppView; label: string; icon: typeof BarChart3 }
   { view: 'usage', label: '使用统计', icon: BarChart3 },
   { view: 'memory', label: '长期记忆', icon: Brain },
   { view: 'knowledge', label: '知识库', icon: BookOpen },
+  { view: 'archives', label: '归档任务', icon: Archive },
   { view: 'plugins', label: '插件市场', icon: Store },
 ];
 

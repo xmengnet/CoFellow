@@ -82,6 +82,17 @@ export const api = {
     return res.sessions || [];
   },
 
+  /**
+   * listArchivedSessions 取归档会话。
+   *
+   * 与 getSessions 分开而不是加个参数：归档是「另一个列表」的心智，
+   * 混在一个方法里会让调用方每次都要记得传 archived=false 才是正常列表。
+   */
+  async listArchivedSessions(): Promise<SessionMeta[]> {
+    const res = await request<{ sessions: SessionMeta[] }>('/api/sessions?archived=true');
+    return res.sessions || [];
+  },
+
   async createSession(title?: string, workspacePath?: string, projectId?: string): Promise<SessionMeta> {
     return request<SessionMeta>('/api/sessions', {
       method: 'POST',

@@ -34,7 +34,15 @@ import { CHAT_THEME_DARK, CHAT_THEME_LIGHT } from '@shared/theme';
 import { applyChatTheme } from '../lib/theme';
 import type { Message as SharedMessage } from '@shared/contract';
 
-export type AppView = 'chat' | 'usage' | 'automations' | 'memory' | 'knowledge' | 'settings' | 'plugins';
+export type AppView =
+  | 'chat'
+  | 'usage'
+  | 'automations'
+  | 'memory'
+  | 'knowledge'
+  | 'archives'
+  | 'settings'
+  | 'plugins';
 export type SidePaneTab = 'files' | 'changes';
 
 /**
