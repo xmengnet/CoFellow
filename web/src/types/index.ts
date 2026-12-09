@@ -87,6 +87,8 @@ export interface ModelMessage {
   // 缺席表示本机用户亲手输入。带来源的消息不渲染成右对齐气泡
   // （见 docs/kernel/cross-session-message-origin-spec.md §5.3）。
   origin?: MessageOrigin;
+  /** 正文引用角标（服务端联网工具返回的 annotations）；区间是码点下标。 */
+  citations?: Citation[];
 }
 
 /** 跨会话消息来源，与 Go 侧 types.MessageOrigin 同形。 */
@@ -96,6 +98,19 @@ export interface MessageOrigin {
   sessionTitle?: string;
   buddyId?: string;
   buddyName?: string;
+}
+
+/**
+ * Citation 一条正文引用角标。
+ *
+ * start/end 是 **Unicode 码点**下标（Go 侧 rune 下标），不是 JS 的 UTF-16
+ * 单元下标。中文正文里两者不同，必须用 Array.from 转码点后再切。
+ */
+export interface Citation {
+  url: string;
+  title?: string;
+  start: number;
+  end: number;
 }
 
 /** 与 Go 侧 types.ToolArtifact 同形（只保留前端用得到的字段）。 */
@@ -832,3 +847,18 @@ export function aggregateMessagesIntoTurns(
 
   return turns;
 }
+
+// ── shared 契约防漂移 ───────────────────────────────────────────────
+// shared/ 里的渲染纯函数（history/stream/status/work-groups）只吃
+// shared/contract.ts 声明的字段子集。下面这条断言在编译期强制：凡是 shared
+// 读到的字段，ModelMessage 上必须仍然存在。改名或删字段会直接编译失败——
+// 之前 citations 缺失导致角标静默消失，正是这条守卫生效的场景。
+// （注：ModelMessage.toolCalls 是流式事件形状，带 callId/step 且 id 可选，
+//  与 shared 的 ToolCall 不同形，故不做整体可赋值断言。）
+type _Assert<T extends true> = T;
+
+import type { Message as SharedMessage } from '@shared/contract';
+
+export type _SharedKeysCovered = _Assert<
+  [Exclude<keyof SharedMessage, keyof ModelMessage>] extends [never] ? true : false
+>;

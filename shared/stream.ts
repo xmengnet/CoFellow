@@ -10,7 +10,7 @@
 //
 // 纯函数：不碰 React、不碰网络，所有边界都能用 vitest 钉住。
 
-import { deltaText, isRecord, payloadString, type TurnEvent } from '../api/events';
+import { deltaText, isRecord, payloadString, type TurnEvent } from './events';
 import {
   messageText,
   type ContextBreakdown,
@@ -19,7 +19,7 @@ import {
   type PendingKind,
   type Citation,
   type ToolArtifact,
-} from '../api/types';
+} from './contract';
 import type { HistoryRow, RowPart, ToolView } from './history';
 import { deriveRowBuckets } from './history';
 import { toolTitle } from './work-groups';

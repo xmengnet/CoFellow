@@ -7,12 +7,12 @@
 //  1. 服务端以自定义 event: 名推送，必须为每个 kind 显式 addEventListener，
 //     否则事件被静默丢弃（浏览器 EventSource 的规范行为，这个库同样如此）。
 //  2. 续订键是 (turnId, seq)：seq 换轮归零，重连会重放同一批事件。
-//     这里不做去重，交给 chat/stream.ts 的纯归约处理。
+//     这里不做去重，交给 shared/stream.ts 的纯归约处理。
 
 import EventSource from 'react-native-sse';
 
 import { currentUserAgent, PHONE_CLIENT_HEADER, type Client } from './client';
-import { parseTurnEvent, SESSION_EVENT_KINDS, type SessionEventKind, type TurnEvent } from './events';
+import { parseTurnEvent, SESSION_EVENT_KINDS, type SessionEventKind, type TurnEvent } from '@shared/events';
 
 export interface StreamStatusError {
   /** HTTP 状态；0 表示网络层失败（断网/桌面没开）。 */

@@ -54,7 +54,7 @@ import Svg, { Circle } from 'react-native-svg';
 import { collapseUserText, userTextSizeLabel } from '../../src/chat/user-bubble-collapse';
 
 import { APIError, isOfflineError, isPendingApproval } from '../../src/api/client';
-import { isRecord, payloadString, type TurnEvent } from '../../src/api/events';
+import { isRecord, payloadString, type TurnEvent } from '@shared/events';
 import { subscribeSessionEvents, type SessionStream } from '../../src/api/sse';
 import {
   messageText,
@@ -94,9 +94,9 @@ import {
   rowParts,
   type HistoryRow,
   type ToolView,
-} from '../../src/chat/history';
+} from '@shared/history';
 import { buddyProjectIds, canonicalIds } from '../../src/chat/buddies';
-import { groupWorkParts } from '../../src/chat/work-groups';
+import { groupWorkParts } from '@shared/work-groups';
 import { ReasoningRow, ToolSummaryRow, WorkGroup } from '../../src/chat/work-items';
 import { FileViewer, type FileViewerTab } from '../../src/chat/file-viewer';
 import { BackgroundTaskSheet } from '../../src/chat/background-task-sheet';
@@ -122,7 +122,7 @@ import {
   currentTurnFileChanges,
   currentTurnSubagents,
   latestTodos,
-} from '../../src/chat/status';
+} from '@shared/status';
 import {
   isRiskyPermissionMode,
   PERMISSION_MODES,
@@ -149,7 +149,7 @@ import {
   streamRows,
   streamText,
   type StreamState,
-} from '../../src/chat/stream';
+} from '@shared/stream';
 import { useAppStore } from '../../src/store/app';
 import { usePreferencesStore } from '../../src/settings/preferences';
 import { snapshotIsFresh } from '../../src/chat/snapshot-freshness';
@@ -188,7 +188,7 @@ interface PendingUser {
 //   - 正在跑的一轮由 stream.ts 的纯归约折成一行，和历史共用同一套渲染；
 //   - turn.finished 后再拉一次快照，把流式行换成已落盘的正式消息。
 //
-// 续订语义见 src/api/events.ts：去重键是 (turnId, seq)，换轮归零。
+// 续订语义见 shared/events.ts：去重键是 (turnId, seq)，换轮归零。
 // 回前台先校准快照（running/lastSeq），再按 lastSeq 续订，避免「永远转圈」。
 
 export default function ChatScreen() {

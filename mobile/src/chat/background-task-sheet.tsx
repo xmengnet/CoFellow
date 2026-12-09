@@ -24,7 +24,7 @@ import { useAppStore } from '../store/app';
 import type { BackgroundTask } from '../api/types';
 import type { Theme } from '../ui/theme';
 import { floatingRadiusOverrides, useSheetLayout } from '../ui/sheet-layout';
-import { formatWorkDuration } from './history';
+import { formatWorkDuration } from '@shared/history';
 import {
   backgroundOutputText,
   backgroundTaskDurationMs,

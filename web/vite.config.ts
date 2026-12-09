@@ -8,10 +8,16 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // shared/ 在 web/ 之外，是两端（web + mobile）共用的纯逻辑层。
+      '@shared': path.resolve(__dirname, '../shared'),
     },
   },
   server: {
     port: 3000,
+    // shared/ 在项目根之外，Vite 默认会 403 拒绝读取项目外的文件。
+    fs: {
+      allow: [path.resolve(__dirname, '..')],
+    },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:5735',

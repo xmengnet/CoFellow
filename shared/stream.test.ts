@@ -20,8 +20,8 @@ import {
   streamApplyEvent,
   streamRows,
 } from './stream';
-import type { TurnEvent } from '../api/events';
-import type { Message, PendingInteraction } from '../api/types';
+import type { TurnEvent } from './events';
+import type { Message, PendingInteraction } from './contract';
 import type { HistoryRow, RowPart, ToolView } from './history';
 
 let seq = 0;

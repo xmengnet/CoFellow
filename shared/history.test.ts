@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import type { Message } from '../api/types';
+import type { Message } from './contract';
 import { buildHistory, formatWorkDuration, originHint, originLabel } from './history';
 
 const user: Message = { role: 'user', content: 'hi' };

@@ -21,7 +21,7 @@ import {
   type MessageAttachment,
   type MessageOrigin,
   type ToolArtifact,
-} from '../api/types';
+} from './contract';
 
 export interface ToolView {
   callId: string;
