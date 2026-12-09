@@ -31,7 +31,40 @@ type ServerConfig struct {
 	Port          int
 	WorkspacePath string
 	StaticDir     string // 可选：指定外部前端静态资源目录 (优先于 embed.FS)
+
+	// Auth 可选：请求鉴权。nil 表示不鉴权——只在「监听回环地址」时安全，
+	// 因为此时局域网根本连不到本端口，回环绑定本身就是边界。
+	//
+	// 一旦 Host 不是回环地址（局域网访问），必须设置它：webapi 里的接口
+	// 等价于桌面完全控制权（提交 prompt、跑终端、批准工具），裸暴露 = 送人。
+	Auth Authenticator
 }
+
+// Authenticator 校验一条请求是否有权访问本服务，并可按需改写路径。
+//
+// 只暴露必要的方法：鉴权策略（capability 路径段、头部、cookie…）属于
+// 调用方，webapi 不预设凭据形态——网关模式根本没有凭据要校验（凭据在
+// 网关那层，前缀已剥掉），局域网直连模式才需要。
+type Authenticator interface {
+	// RewritePath 在鉴权通过后把凭据前缀从路径里剥掉，返回供路由匹配的路径。
+	//
+	// 局域网模式用 `/c/<cap>/api/...` 这种与网关一致的形态（手机端解析配对
+	// 链接的代码因此能复用）；剥掉之后 mux 才认得 `/api/...`。
+	// 返回空串表示不改写。不鉴权的模式直接返回空串即可。
+	RewritePath(r *http.Request) string
+
+	// Authorize 判定一条请求是否放行。
+	//
+	// 放行返回 authorized=true。
+	//
+	// 拒绝时 needsApproval 区分两种情形：
+	//   - false：凭据无效（缺失/过期/已轮换）。回 401，客户端应重新配对。
+	//   - true：凭据有效但设备尚未在本机批准。回 403 并带
+	//     device-pending-approval 码，与网关切法一致，手机端据此显示
+	//     「等待你允许」而不是一条通用连接失败。
+	Authorize(r *http.Request) (authorized bool, needsApproval bool)
+}
+
 
 // Server 是专用于 Web 端的宿主适配器，与 MyGo 原生桌面 UI 完全解耦
 type Server struct {
@@ -410,10 +443,24 @@ func (s *Server) Start() error {
 // 需要用端口 0 让内核分配空闲端口，而 Start 自己 Listen 就拿不到
 // 「先绑定、再读地址」的机会——只有绑定之后才知道实际端口。
 func (s *Server) Serve(ln net.Listener) error {
+	// 安全底线：监听非回环地址却没有配置鉴权，等于把桌面完全控制权
+	// 交给同一网段的任何人。这里直接拒绝启动，而不是「先跑起来再说」——
+	// 后者会让一次配置失误在无提示的情况下变成真实的暴露。
+	if !isLoopbackHost(s.cfg.Host) && s.cfg.Auth == nil {
+		return fmt.Errorf(
+			"web: 拒绝在 %q 上启动：监听非回环地址必须配置鉴权（capability）",
+			s.cfg.Host,
+		)
+	}
+
 	s.mu.Lock()
 	s.listener = ln
 	s.httpServer = &http.Server{
-		Handler:      s.logMiddleware(s.corsMiddleware(s.phonePresenceMiddleware(s.mux))),
+		// 鉴权必须在最外层：连 CORS 预检与静态产物都不该先于它被处理，
+		// 否则未授权的请求仍能探测到「端口上有什么」。
+		Handler: s.logMiddleware(s.corsMiddleware(
+			s.authMiddleware(s.phonePresenceMiddleware(s.mux)),
+		)),
 		ReadTimeout:  120 * time.Second,
 		WriteTimeout: 0, // SSE 长连接不设全局写超时
 		IdleTimeout:  60 * time.Second,
@@ -492,4 +539,68 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// authMiddleware 按 ServerConfig.Auth 校验请求。
+//
+// 未配置 Auth 时原样放行：内嵌 web 只监听回环，局域网根本连不到这个端口，
+// 回环绑定本身就是安全边界。
+//
+// 拒绝时两种响应，与网关的切法一致（internal/gateway/phone.go）：
+//   - 401：凭据无效。客户端应重新配对。
+//   - 403 + device-pending-approval：凭据有效但设备未被本机批准。
+//     手机端据此显示「等待你允许」，而不是笼统的连接失败。
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	if s.cfg.Auth == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorized, needsApproval := s.cfg.Auth.Authorize(r)
+		if authorized {
+			// 剥掉 /c/<cap> 前缀：手机端用与网关一致的链接形态，
+			// mux 只认 /api/... 这样的路径。
+			if rewritten := s.cfg.Auth.RewritePath(r); rewritten != "" {
+				// 复制一份再改：r 可能被外层中间件持有，
+				// 原地改 URL 会让日志里出现被抹掉前缀的路径。
+				r2 := r.Clone(r.Context())
+				r2.URL.Path = rewritten
+				r2.URL.RawPath = ""
+				next.ServeHTTP(w, r2)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if needsApproval {
+			// 与网关逐字一致：手机端按 code 与这个响应头识别，改一处就得改两端。
+			w.Header().Set("X-CoFellow-Pending-Approval", "1")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"device-pending-approval",` +
+				`"error":"这台设备还没有在电脑上被允许。请在 CoFellow 桌面的「手机访问」里点「允许」。"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":"unauthorized",` +
+			`"error":"没有访问权限。请用桌面「手机访问」里给出的链接重新连接。"}`))
+	})
+}
+
+
+// isLoopbackHost 判断监听地址是否只在本机可达。
+//
+// 与 remotehost.IsLoopbackHost 同一口径，但不跨包依赖：webapi 属于传输层，
+// 不应反过来 import remotehost（那是宿主侧的生命周期管理器）。
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" || host == "localhost" {
+		return true
+	}
+	if host == "0.0.0.0" || host == "::" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
