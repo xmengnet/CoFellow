@@ -1,6 +1,6 @@
 # 跨会话消息来源规格 (Cross-Session Message Origin Spec)
 
-> 状态：**设计已定，待实施**（2026-12-01）
+> 状态：**已实施**（设计 2026-12-01，落地 2026-12-02；2026-12-09 复核更新）
 > 范围：`internal/core/types`、`internal/session`、`internal/agent/service`、
 > `internal/buddy`、`internal/ui`、`internal/webapi`
 > 关联：[buddy-assistant-spec.md](../status/buddy-assistant-spec.md)、

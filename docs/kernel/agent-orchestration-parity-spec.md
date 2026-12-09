@@ -1,6 +1,6 @@
 # Agent 编排能力对齐规范（对照原版 ZCode）
 
-> 日期：2026-11-18 ｜ 范围：`apps/zcode-go`（单机版） ｜ 状态：待实施
+> 日期：2026-11-18 ｜ 范围：`apps/zcode-go`（单机版） ｜ 状态：**大部分已完成**（2026-12-09 复核，见 §1 差距表）
 >
 > 关联文档：[runtime-flow-spec.md](runtime-flow-spec.md)（工具事件 / 提问 / 工作区绑定）、
 > [ui-shell-spec.md](../ui/ui-shell-spec.md)、[settings-spec.md](../config/settings-spec.md)、[AGENTS.md](../../AGENTS.md)
@@ -53,21 +53,25 @@ P2 = 能力补齐与工程质量。
 
 | ID | 优先级 | 能力 | 当前实现 | 目标 | 依赖 | 状态 |
 | --- | :---: | --- | --- | --- | --- | :---: |
-| P0-1 | P0 | 权限审批执行层 | 内核 + UI Broker + Desktop 接线已完成；CLI 审批器未接 | 模式 + 规则 + 阻塞审批 + deny 结果闭环 | 无 | 已完成（CLI 待补） |
-| P0-2 | P0 | Plan mode 执行约束 | 阻塞审批/落盘/授权 + 只读闸门随 Broker 生效 | 只读闸门 + Exit 阻塞审批 + 授权继承 | P0-1 | 已完成（CLI 待补） |
-| P0-3 | P0 | 错误后状态机恢复 | `Error` 后下一轮直接失败 | 轮次入口自愈 / 合法回边 | 无 | 已完成 |
-| P0-4 | P0 | 自动化 / 闲时真正执行 | 仅骨架：能跑一轮，但调度 owner、cron、run 台账、生命周期、归档、工作区均未对齐；详见 [automation-parity-spec.md](automation-parity-spec.md) | 完成 §5.0 之外的 P0/P1 语义并为每个入口接线 | P0-1（权限） | 待实施 |
-| P1-1 | P1 | 模型总结式压缩 | 只有 microcompact + 硬截断 | 自动 compact + reactive compact + 工具结果预算 | 无 | 待实施（方案见 [context-compaction-spec.md](context-compaction-spec.md)） |
-| P1-2 | P1 | Hooks | 无（设置页占位） | 4 类事件 + Runner + 决策 | P0-1 | 待实施 |
-| P1-3 | P1 | 运行中 steering | 流式中只能排队 | 文本边界插入当前轮 | 无 | 待实施 |
+| P0-1 | P0 | 权限审批执行层 | 内核 + UI Broker + Desktop + CLI 审批器全部接线 | 模式 + 规则 + 阻塞审批 + deny 结果闭环 | 无 | 已完成 |
+| P0-2 | P0 | Plan mode 执行约束 | 阻塞审批/落盘/授权 + 只读闸门随 Broker 生效；CLI 亦处理 `plan.approval.asked` | 只读闸门 + Exit 阻塞审批 + 授权继承 | P0-1 | 已完成 |
+| P0-3 | P0 | 错误后状态机恢复 | 轮次入口自愈 / 合法回边 | 轮次入口自愈 / 合法回边 | 无 | 已完成 |
+| P0-4 | P0 | 自动化 / 闲时真正执行 | SQLite 权威存储、owner 租约、5 段 cron、run 台账、misfire、退避、并发上限、工作区/权限快照全部落地；仅 Web 管理页交互待补（见 [automation-parity-spec.md](automation-parity-spec.md) A19） | 完成 §5.0 之外的 P0/P1 语义并为每个入口接线 | P0-1 | 已完成（Web UI 待补） |
+| P1-1 | P1 | 模型总结式压缩 | 历史分层 + 模型摘要 + reactive compact + `/compact` + `context.compacted` 提示均已落地；详见 [context-compaction-spec.md](context-compaction-spec.md) | 自动 compact + reactive compact + 工具结果预算 | 无 | 已完成 |
+| P1-2 | P1 | Hooks | `internal/core/hooks` 六事件（SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / PostToolUseFailure / Stop）+ Runner + deny 决策 | 4 类事件 + Runner + 决策 | P0-1 | 已完成 |
+| P1-3 | P1 | 运行中 steering | `TurnLoop.Steer` 在步边界插入当前轮；`Service.Steer` 接线桌面与子代理 | 文本边界插入当前轮 | 无 | 已完成 |
 | P1-4 | P1 | 中断落盘与闭合 | 内核补齐 + UI 落盘/中断标记均已完成 | 补齐 ToolResult + 中断标记 + 落盘 | P0-3 | 已完成 |
-| P1-5 | P1 | 子代理治理 | 并发分类 + 事件镜像 + 子代理卡/侧栏 + TaskOutput/TaskStop + 实例上限已完成；steer 队列未做 | 并发分类、可取消、事件镜像、TaskOutput | P1-4 | 已完成（steer 待 P1-3） |
-| P2-1 | P2 | 工具集补齐 | TodoWrite/TodoRead/TaskOutput/TaskStop/WebFetch 已补齐；后台 bash 与 WebSearch 待做 | 分批补齐 + 元数据正确 | 无 | 实施中 |
-| P2-2 | P2 | 读改写不变式 | 仅 edit 前置读，路径未归一 | write 前置读 + mtime + 去重 stub | P2-1 | 待实施 |
-| P2-3 | P2 | 会话恢复 / 推理持久化 | 工具卡可恢复，reasoning 丢失 | reasoning 落盘 + 恢复 | 无 | 待实施 |
-| P2-4 | P2 | 事件溯源 | `SessionEvent` 未使用 | 决策：实现事件日志或修订铁律 | 待决策 | 待决策 |
-| P2-5 | P2 | 模型客户端韧性 | 3 次重试、无续写、无 fallback | 对齐重试 + `length` 续写 | 无 | 待实施 |
-| P2-6 | P2 | MCP 动态刷新 | 仅启动时注册 | 回合边界刷新 + UI 编辑 | P2-1 | 待实施 |
+| P1-5 | P1 | 子代理治理 | 并发分类 + 事件镜像 + 子代理卡/侧栏 + TaskOutput/TaskStop + 实例上限 + steer 队列已完成 | 并发分类、可取消、事件镜像、TaskOutput | P1-4 | 已完成 |
+| P2-1 | P2 | 工具集补齐 | TodoWrite/TodoRead/TaskOutput/TaskStop/WebFetch/WebSearch/后台 bash/ToolSearch/read 图片均已补齐 | 分批补齐 + 元数据正确 | 无 | 已完成 |
+| P2-2 | P2 | 读改写不变式 | 已做：read 去重 stub、mtime/size 指纹、路径解析；**未做**：write 前强制读 | write 前置读 + mtime + 去重 stub | P2-1 | 部分完成 |
+| P2-3 | P2 | 会话恢复 / 推理持久化 | `ModelMessage.Reasoning` 落盘并水合还原 | reasoning 落盘 + 恢复 | 无 | 已完成 |
+| P2-4 | P2 | 事件溯源 | `SessionEvent` 仍未作 reducer 来源 | 决策：实现事件日志或修订铁律 | 待决策 | 待决策 |
+| P2-5 | P2 | 模型客户端韧性 | 重试已对齐（`streamMaxAttempts=11` + 429/5xx 退避 + 推理修复重试）；**未做** `length` 续写与 fallback | 对齐重试 + `length` 续写 | 无 | 部分完成 |
+| P2-6 | P2 | MCP 动态刷新 | `RefreshMCPToolsAsync` 在回合边界刷新；设置页可增删改 MCP 服务器 | 回合边界刷新 + UI 编辑 | P2-1 | 已完成 |
+
+> 2026-12-09 复核：上表状态按仓库代码逐项核对后更新。真正尚未完成的只有
+> P2-4（事件溯源待决策）、P2-2 的 write 前置读、P2-5 的 `length` 续写，
+> 以及 P0-4 的 Web 管理页交互。
 
 ---
 

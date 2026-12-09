@@ -27,7 +27,10 @@
 > 工作区/模型/权限快照固化、归档联动暂停、执行轮工具隔离、闲时任务 SQLite 队列与自动消费、
 > Web CRUD/立即运行/历史/重排、CLI 子命令均已实施并通过单测 + `-race`。
 > **原生 UI（2026-11-27 第二轮）**已完成：列表卡片 + 编辑页（调度三形态 / 指令 / 权限）+ 运行历史 +
-> 状态筛选 + 闲时任务页；旧的「新建弹窗」两条入口已删除。仍缺 Web 管理页交互、任务模板与结构化调度日志。
+> 状态筛选 + 闲时任务页；旧的「新建弹窗」两条入口已删除。
+> **Web 管理页（2026-12-09 复核）**：`web/src/features/Automations/index.tsx` 已有列表 +
+> 状态排序 + 启停 + 删除 + 新建弹窗 + 错误横幅；仍缺编辑页与运行历史。任务模板与
+> 结构化调度日志也仍未做。
 > 自动化能力的唯一进度索引是 [automation-parity-spec.md](../kernel/automation-parity-spec.md) §10。
 >
 > **自动化归属修正（2026-11-30）**：`CronCreate` 增加 `project_path` / `scope` /
@@ -47,6 +50,82 @@
 > （桌面 `builtinSlashCommands`、CLI 的 `/xxx` switch、Web 命令常量），
 > 并以 `Surfaces` 表达端能力差异；新增自定义命令 `commands/*.md`。
 > 详见 [slash-command-catalog.md](../kernel/slash-command-catalog.md)。
+
+---
+
+## 2026-12-05 ~ 12-09 汇总：语音、知识库、压缩、记忆与终端 TUI
+
+> 本节补记此前缺失的五天，按主题归并（原始提交见 `git log --since=2026-12-05`）。
+> 每条的详细设计与踩坑在被链接的规格文档里，这里只记「做了什么、落在哪、怎么验」。
+
+### 语音输入与模型类型
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **语音输入** | 新增 `internal/voice`（`recorder.go` 用 kolo-audio 三平台纯 Go 采集、`transcribe.go` 走 `kind=transcription` 模型），composer 加麦克风钮、设置页加「语音」分区（麦克风设备选择 + 实时电平测试、语音模型可手填） | `internal/voice` 测试、`internal/ui/settings_voice_mic_test.go` |
+| **模型类型筛选** | 拉取模型列表带 `kind=all` 并识别 image/video/embedding/transcription 用途，设置页按类型标签筛选（全部/对话/嵌入/语音） | `internal/ui` 模型设置测试 |
+| **依赖对齐** | 删除 mygo 的本地 `replace`，改用官方 v0.11.1；mygo span 越界崩溃的修复补丁存档在 `patches/mygo/`（**未应用**） | `go build ./...` |
+
+### 知识库（P0/P1）与管理面
+
+内核与桌面 UI 见下文 `2026-12-04 知识库 P0` 三节（含 P1 嵌入混合检索与实现审计）；这几天新增的是**对外入口**：
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **HTTP 管理面** | `internal/webapi/handlers_knowledge.go`：库 CRUD、导入、检索、重建索引；手机端据此补上设置页与检索面板（此前知识库只在桌面可用） | `handlers_knowledge_test.go` |
+| **正文引用角标** | 服务端联网 `annotations` → 码点区间 → 桌面/手机正文渲染角标 | `internal/ui/knowledge_cite_test.go` |
+| **参数上移** | 嵌入/分块/检索默认值移到「设置 → 知识库」作为全局默认，每库可覆盖 | `internal/ui/settings_knowledge_test.go` |
+
+### 上下文压缩重做（对齐原版）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **分组口径** | 按 assistant 工具批次起始分组（原按 user 分组，会被每轮末尾的 synthetic 公告吃掉）；二次压缩吸收旧摘要，避免层层套娃 | `internal/core/context/compact_test.go` |
+| **Microcompact 重写** | 默认关闭、独立阈值、按批次整组保留最近 5 组、工具白名单、跳过错误与媒体、修复孤儿 tool 结果 | `internal/core/context/microcompact` 相关测试 |
+| **压缩后不失忆** | Read 对未变更文件短路（对齐 `ReadFileState`）；压缩后补回最近读过的文件并作废去重记录；子代理继承父级预算与摘要器。此前一条 280 步子代理把同一文件读了 11 次 | `read_image_turn_test.go`、`internal/core/loop` 压缩测试 |
+| **`/compact` 参数透传** | 自定义指令真正传到摘要模型（此前命令目录声明了参数却丢弃） | `internal/agent/service/compact_roundtrip_test.go` |
+
+### 记忆与伙伴
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **Dream 整理链路** | `internal/memory/dream`：分批合并 + 锁 + 定时；单次全量会爆 token，必须分批 | `dream_test.go`、`batch_test.go` |
+| **写时消解** | 提炼改为 ADD/UPDATE/NOOP 三态消解，防止记忆无限增长 | `internal/memory/extraction/upsert_test.go` |
+| **两步式召回** | Manifest 清单 + 模型精选；索引超限压缩 | `internal/memory/recall` |
+| **伙伴增强** | 常驻画像 `USER.md`、注入预算、孤儿 Home 清理、`Remember` 服务端工具、吉祥物头像与图片生成 | `internal/buddy/*_test.go` |
+| **辅助调用口径** | `internal/model/auxiliary.go` + `loop.AuxiliaryModel`：内部短任务（记忆提炼/整理/标题）取模型声明的最弱思考档、输出上限 5000、失败必留日志并回退启发式 | `internal/model/auxiliary_test.go`、`internal/memory/dream` 测试 |
+
+### 工具与图像链路
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **read 读图** | `read` 支持图片：识别 → 压缩 → 落盘 → 回灌 → 摘要五环节；三条预算（base64 5MB / 解码 3.75MB / 25k token）与 **7 级压缩阶梯**，20MB 与 6000 万像素上限，WebP 不转码 | `internal/tools/image_prepare_test.go`、`read_image_turn_test.go` |
+| **视觉能力自知** | 模型可感知自身是否具备视觉能力；非视觉模型如实声明「看不到图」，而不是拿到一段坏掉的 base64 | `Test...VisionEnabled` |
+| **MCP 图片** | MCP 工具结果里的图片不再被静默丢弃：200KB 内联上限、魔数优先、失败降级 | `internal/tools/mcp/image_test.go` |
+| **浏览器工具** | 默认 headless 并空闲回收；正文反推文件预览卡 | `internal/tools/builtin/browser_test.go` |
+
+### 终端 TUI 与远端
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **TUI M1 + M2** | `internal/tui` 内联差量渲染器落地：M1 最小可用界面，M2 审批/提问/方案浮层、`/ $ @` 补全、bracketed paste、Markdown/diff 着色。终端且非 `COFELLOW_NO_TUI` 时默认进入，见 [tui-and-distribution.md](../kernel/tui-and-distribution.md) | `internal/tui` 各包测试、`cmd/cli/tui_bridge*_test.go` |
+| **CLI 修复** | `--help` 不再被当成提示词、Ctrl+C 中断、子命令、去掉整轮 180s 硬超时；`make cli/cli-run/install-cli` | `cmd/cli/args_test.go` |
+| **提示音自播** | 此前只把 `Silent` 传给系统通知，是否发声取决于通知守护进程；改为 CoFellow 自己播放内置音效 | `sounds_test.go` |
+| **网关地址可视化** | 设置页可填网关地址、即时生效、一键恢复默认；`https://host` 落盘为 `wss://host/agent` | `internal/remotehost/gateway_test.go`、`internal/ui/remote_gateway_*_test.go` |
+| **手机端宽屏** | 解锁旋转、`shortest >= 600dp` 判平板、列表/聊天/设置不再铺满、平板双栏与底弹层按内容宽度居中 | `mobile/src/ui/breakpoints.test.ts` |
+| **跨端选中提问** | 桌面选中正文可在辅助对话里提问；手机端正文长按可选中 | `internal/ui` 选中相关测试 |
+
+### 其他
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **模型级请求覆盖** | 自定义 Headers/Body + 服务端内置工具（DeepSeek 联网）：合并语义、保护键、`web_search_call` 解析 | `internal/config/custom_request_test.go`、`internal/model` 测试 |
+| **斜杠命令单一目录** | `internal/command` 取代三处硬编码，`Surfaces` 表达端差异，新增 `commands/*.md` | `internal/command` 测试 |
+| **分支/worktree 修复** | worktree 里分支列表恒为空（refs 要跟随 `commondir`）；切分支被本地改动挡住时引导提交并自动继续 | `internal/ui` git 相关测试 |
+| **编辑消息被回收** | 编辑历史消息改完发不出去——统一按消息 ID 定位历史 | `internal/ui/inline_edit_*_test.go` |
+| **工具输出滚动** | 工具输出改用真正的滚动容器，修复调用轨迹越界崩溃 | `Test...Scope` |
+| **开源化收尾** | MIT 许可、CI、打包参数外置、`/home/user` 脱敏、主分支历史压缩 | `make doc-links` |
+| **文档状态复核** | 逐篇对照代码修正过期状态行：「已实现但文档写待做」的 SVG 预览（含 SMIL/CSS 动画）、UI 组件整合 Phase 2、内置工具动态发现、使用统计页；网关多设备补 G1–G6 进度表（G1–G3 落地、G5 半程、G4/G6 未做）；压缩、TUI、模型目录、知识库、跨会话来源、三级折叠补齐表头状态。仍待做的项（P2-2 write 前置读、P2-4 事件溯源、A19 编辑页/运行历史、模型目录阶段 3、Web 分组折叠、网关 G2 分页 / G4 / G6 等）保持原样 | `make doc-links`（116 文件 / 285 链接） |
 
 ---
 
@@ -520,7 +599,10 @@ SSE 流式:      turn.started → text.delta → turn.finished
 | **步数软限制** | 主循环与子智能体的 `MaxSteps` 从硬停改为「超过即注入一次模型可见提醒、轮次继续」（对齐原版「tool call 数量不设硬停止条件」）；重复工具调用同样从 `PhaseError` 熔断改为注入警告；保留 ctx 取消、模型错误、压缩 rapid-refill、自动化超时等真实资源边界 | `internal/core/loop/step_limit_test.go`、`internal/core/context/compact_test.go`、`internal/core/loop/turn_recovery_test.go` |
 | **轮次退出原因落盘** | `TurnUsageRecord` 增加 `errorTitle/errorSummary/errorDetail/retryable`，由 `ClassifyTurnError` 统一填充（seat 与定时任务两条写入路径）；原生 UI 水合时还原错误卡，`cancelled` 显示「已停止」、`error` 显示「本轮失败」，并为「模型首步即失败」补失败占位消息 | `internal/agent/session/exit_reason_test.go`、`internal/ui/turn_exit_reason_test.go`、`internal/ui/conversation_parts_test.go` |
 
-> 已知未完成：CLI 交互审批器、闲时任务 UI 消费入口、Hooks、模型总结式压缩、reasoning 落盘、write 前置读。
+> 已知未完成：~~CLI 交互审批器~~、~~闲时任务 UI 消费入口~~、~~Hooks~~、~~模型总结式压缩~~、
+> ~~reasoning 落盘~~（前五项均已完成，2026-12-09 复核）。
+> 仍未做的只剩 **write 前置读**（P2-2 的写前校验）与 P2-4 的事件溯源（待决策），
+> 明细见 [agent-orchestration-parity-spec.md](../kernel/agent-orchestration-parity-spec.md) §1。
 
 ---
 

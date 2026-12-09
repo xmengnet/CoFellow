@@ -1,6 +1,10 @@
 # Spec：Side Pane SVG 文件预览
 
-> 状态：实现中｜关联：[ui-reference/05-side-pane.md](ui-reference/05-side-pane.md)
+> 状态：**已实现**（2026-12-09 复核）｜关联：[ui-reference/05-side-pane.md](ui-reference/05-side-pane.md)
+>
+> 落地代码：`internal/ui/side_pane_svg.go`（预览/源码切换、聊天正文里的 svg 代码块卡片）、
+> `internal/ui/svg_animation.go` + `svg_animated_view.go`（纯 Go 采样的 SMIL / CSS 关键帧动画）。
+> 验证：`internal/ui/side_pane_svg_test.go`、`internal/ui/svg_animation_test.go`。
 >
 > 对照参考（不在本仓库，属原 ZCode TypeScript 实现）：ZCode 仓库的 `docs/ui/preview-pane.md`。
 

@@ -307,7 +307,7 @@ S3–S7 一次落地（用户要求「不要中间态」）。最终能力：**�
 | --- | --- |
 | — | S6 的两项剩余已补齐：审批改请求表 + `requestID` 路由，`plan.Controller` 改 `plan.Registry` 按会话持有。 |
 | UI 的队列（`QueuedPrompts`） | 队列项带 `*Attachment`（含 `ui.Bitmap` 缩略图），属于纯呈现数据；搬进 seat 会让内核依赖 UI 类型。**保留在 UI**，seat 只管「该会话是否在跑」。 |
-| `Submission` 的完整字段 | `Model` / `PlanEnabled` / `PermissionMode` / `IdempotencyKey` 尚未实现（当前 UI 的模型与档位是全局配置，不是 per-submission）。留给网关阶段。 |
+| `Submission` 的完整字段 | `IdempotencyKey` **已于网关阶段实现**（`Submission.IdempotencyKey` + `internal/agent/service/idempotency.go` 持久幂等表）；`Model` / `PlanEnabled` / `PermissionMode` 仍不是 per-submission，它们是会话级字段（`session.Session.ModelID` / `PermissionMode`），由 `SetModelFor` / `SetModeFor` 按会话切换。详见文末「剩下的已知边界」复核表。 |
 
 > 为什么 seat 没有硬接进 UI：用户要求「最终实现多会话并行」，而并行能力
 > 由 `NewSessionRunner` + 按会话路由已经达成。seat 是同一语义的封装层，
@@ -541,12 +541,17 @@ ba0f9aa5 feat(liyp.cc/cofellow/agent): 每会话 TurnRunner 与定时任务结�
 
 ### 剩下的已知边界（明确不做）
 
-| 项 | 现状 | 何时需要 |
-| --- | --- | --- |
-| `SetWorkspace` 仍改共享基础实例的工具根 | 用「引擎忙时不重绑」规避；多工作区**同时**运行时，后切的那次重绑会影响下次快照 | 网关/多窗口共享同进程时 |
-| `Submission` 的 `Model` / `PermissionMode` / `IdempotencyKey` | 未实现；模型与档位是全局配置，不是 per-submission | 手机/Bot 需要按端差异化时 |
-| `AgentService` 网关接口 | 未实现（它是前面几步的产物，没有 adapter 就没有验证价值） | 接手机/TG/飞书时 |
-| CLI 执行循环仍直接调 `rt.TurnLoop` | 收尾已统一走 seat；单会话 CLI 无需 seat 生命周期管理 | CLI 需要并发时 |
+> **2026-12-09 复核**：下表的四行有三行已变化——`IdempotencyKey` 已实现（`Submission.IdempotencyKey`
+> + `internal/agent/service/idempotency.go` 持久幂等表），`AgentService` 的远端入口也已由
+> `internal/webapi` + `internal/remotehost` 承担，CLI 改走 `service.Execute(Submission{Channel:"cli"})`。
+> 保留原表并逐行标注现状，便于对照当时判断。
+
+| 项 | 当时的现状 | 2026-12-09 现状 | 何时需要 |
+| --- | --- | --- | --- |
+| `SetWorkspace` 仍改共享基础实例的工具根 | 用「引擎忙时不重绑」规避；多工作区**同时**运行时，后切的那次重绑会影响下次快照 | 未变：`Runtime.SetWorkspaceFor` 仍是共享实例重绑 + 忙时跳过 | 网关/多窗口共享同进程时 |
+| `Submission` 的 `Model` / `PermissionMode` / `IdempotencyKey` | 未实现 | `IdempotencyKey` **已实现**；`Model` / `PermissionMode` 仍**不是** per-submission——它们是会话级字段（`session.Session.ModelID` / `PermissionMode`），由 `SetModelFor` / `SetModeFor` 在会话粒度切换 | 同一会话内要按端临时换模型/档位时 |
+| `AgentService` 网关接口 | 未实现 | **已实现**：`internal/webapi`（HTTP）+ `internal/remotehost`（隧道）+ `internal/gateway`（独立守护进程）三层 adapter 都只组装 `Submission` 并消费事件 | — |
+| CLI 执行循环仍直接调 `rt.TurnLoop` | 收尾已统一走 seat | **已改**：`cmd/cli/main.go` 组装 `service.New(...)` 后走 `svc.Execute` / `svc.Submit`，与桌面、Web 同一编排入口 | CLI 需要并发多会话时 |
 
 ### 一条经验
 

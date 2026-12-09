@@ -1,6 +1,9 @@
 # UI 组件统一规范（components 包去旧调色板）
 
-> 状态：Phase 1 已落地（2026-11-19）；Phase 2 待做。
+> 状态：**Phase 1 + Phase 2 均已落地**（Phase 1 于 2026-11-19，Phase 2 于同日第三轮；2026-12-09 复核）。
+> `internal/ui/components` 的旧调色板已删除（`theme.go`、`sidebar.go`、`tool_card.go`、`reasoning.go`），
+> 开关/勾选改走 `choice.Switch` / `choice.Checkbox`，滚动区改走 `layout.ScrollArea`；
+> 图标按钮统一到 `internal/ui/icon_button.go`。明细见 §3。
 > 背景：`apps/zcode-go` 的 GUI 同时存在两套设计系统——Lobe token + `display/action/layout` 控件，
 > 与 `internal/ui/components` 里手写的 GitHub 深色常量 + 手绘胶囊/开关/emoji。切到浅色主题后
 > 前者跟随主题、后者仍是深色孤岛，用户反馈「UI 有点割裂」。

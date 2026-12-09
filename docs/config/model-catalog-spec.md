@@ -1,9 +1,9 @@
 # 模型能力目录（思考档位自动补全）
 
-> 状态：**实施中**（2026-11-27）
+> 状态：**阶段 1–2 已实施，阶段 3（运行时刷新）未做**（2026-12-09 复核）
 > 关联：[settings-spec.md](settings-spec.md)（config.json schema）、
 > [../kernel/runtime-flow-spec.md](../kernel/runtime-flow-spec.md)（请求体构造）
-> 适用范围：`pkg/modelcatalog`、`internal/model`、`internal/config`、`internal/ui`、`internal/web`、`web/src`
+> 适用范围：`pkg/modelcatalog`、`internal/model`、`internal/config`、`internal/ui`、`internal/webapi`、`web/src`
 
 ## 0. 结论先行
 
@@ -231,7 +231,7 @@ ReasoningSource string `json:"reasoningSource,omitempty"`
 
 ### 5.3 Web 端
 
-- `GET /api/models` 删除全局硬编码七档（`internal/web/handlers_models.go`），
+- `GET /api/models` 删除全局硬编码七档（`internal/webapi/handlers_models.go`），
   改为返回每个模型自己的 `reasoningLevels` + `reasoningMode`。
 - `web/src/types/index.ts` 的 `ModelInfo` 增加 `reasoningMode?`，`ModelsResponse` 的
   `reasoningLevels` 标记为 deprecated（保留一版兼容旧前端）。

@@ -1,6 +1,7 @@
 # 对话过程三级折叠规范（对齐原版 ZCode 4.0）
 
-> 状态：调研完成，待实施。
+> 状态：**已实施**（2026-12-02 三端接线；2026-12-09 复核更新）。§2 的「现状」小节是落地前
+> 的对照记录，当前实现见 §2 各端小节的「实施后」段落。
 > 对照基准：原版 ZCode 4.0（`/home/user/VSCode/ZCode`，2026-12 版本）。
 > 影响面：桌面 Go 自绘（`internal/ui`）、Web（`web/src/features/Conversation`）、
 > 手机（`mobile/app/chat/[id].tsx`）。
@@ -199,6 +200,21 @@ CUA（0）> node-repl（1）> change（2）> run（3）> explore（4）。
   Bash 用 `BashCard`；展开看输入/输出。
 - **无分组**：35 条命令 = 35 张卡片。
 - **折叠头**：只有「已工作 N 秒」，没有中间层。
+
+### 2.4 实施后状态（2026-12-09 复核）
+
+上文 §2.1–2.3 是落地前的对照记录，保留作为差异依据。当前桌面与手机已实现分组级，
+Web 仍只有单条级（分组级未做）：
+
+| 端 | 分组派生 | 渲染入口 |
+| --- | --- | --- |
+| 桌面 | `groupWorkParts` / `renderWorkGroup`（纯函数 + 组状态 `WorkGroupOpen`） | `internal/ui/conversation_parts.go` |
+| 手机 | `mobile/src/chat/work-groups.ts`（`buildWorkItems`/`formatGroupStatistics`） | `mobile/app/chat/[id].tsx` 三级结构渲染 |
+| Web | 单条 `ToolCallRow` 已是单行摘要；分组级仍缺，折叠头文案与桌面/手机未统一 | `web/src/features/Conversation/MessageItem.tsx` |
+
+三端共同的分组规则（§5.1）已落到桌面的 `groupWorkParts` 与手机的 `work-groups.ts`，
+两者同构：连续 thinking + 可归类工具合并，正文/子智能体/未归类工具是硬边界，
+连续可合并项少于 2 条时退化为单条。
 
 ---
 

@@ -1,6 +1,6 @@
 # Go 自动化能力对齐规范（对照原版 ZCode）
 
-> 日期：2026-11-25 ｜ 范围：`apps/zcode-go`（Desktop / Web / CLI 共享内核）｜ 状态：**后端 Phase 0/1/2 已实施**（2026-11-27），GUI 面待补
+> 日期：2026-11-25 ｜ 范围：`apps/zcode-go`（Desktop / Web / CLI 共享内核）｜ 状态：**后端已实施，A18 已完成，A19 部分完成**（2026-12-09 复核）
 >
 > 关联文档：[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)（P0-4 总索引）、
 > [gateway-multi-device-spec.md](gateway-multi-device-spec.md)（会话归属与回投）、
@@ -13,8 +13,13 @@
 >
 > **2026-11-27 更新**：A0–A17、A20、A22–A24 的后端语义已落地（见 §10 实施记录）。
 > A18（原生 mygo UI）已于 2026-11-27 完成：列表卡片 + 编辑页（设置/历史）+ 状态筛选 +
-> 闲时任务页，旧的「新建弹窗」两条入口已删除。A19（Web UI 管理页）仍待实施——
-> HTTP 契约与前端 API 封装已就绪，只差页面。
+> 闲时任务页，旧的「新建弹窗」两条入口已删除。
+>
+> **2026-12-09 复核**：A19（Web 管理页）已从「待实施」变为**部分完成**——
+> `web/src/features/Automations/index.tsx` 已有列表、状态排序、启停（`toggleAutomation`）、
+> 删除、新建弹窗与错误横幅；仍缺**编辑页**与**运行历史**（`updateAutomation` /
+> `getAutomationRuns` 在前端 API 里已封装，页面尚未消费），也未接 `runAutomationNow` /
+> `restartAutomation`。
 
 ---
 
@@ -59,7 +64,7 @@ P2 = 体验与管理能力补齐。
 | A16 | P1 | 执行中通知 | 结果静默写字段，UI 不刷新 | 执行完成刷新/未读/可选 Bot 回投 | 已完成 |
 | A17 | P1 | 并发上限 | 到期任务全部无界起 goroutine | 明确的并发上限与排队策略 | 已完成 |
 | A18 | P2 | 原生 UI | 列表 + 编辑页（设置/历史）+ 状态筛选 + 卡片网格 | 列表、编辑页、历史、模板、状态筛选 | 已完成（模板待补） |
-| A19 | P2 | Web UI | 仅 CRUD + toggle | 对齐原版管理页与错误反馈 | 待实施 |
+| A19 | P2 | Web UI | 仅 CRUD + toggle | 对齐原版管理页与错误反馈 | 部分完成（列表/新建/启停/删除/排序/错误提示已做；编辑页与运行历史未做） |
 | A20 | P2 | CLI/工具面 | 只有 Create/List/Delete | 增加 Update、PauseSelf、统一错误码 | 已完成 |
 | A21 | P2 | 观测与诊断 | 无结构化调度日志 | 认领/跳过/重试/结算可追踪 | 部分完成 |
 | A22 | P0 | 无人值守权限档位 | 模型可通过 `CronCreate`/`OffPeakCreate.permission_mode` 提交 `yolo`；闲时空权限默认也是 `yolo`；Web API 还能直接写 `permission_mode` | 权限档位只能由用户/宿主注入，模型不可提权 | 已完成 |
@@ -146,7 +151,7 @@ Agent runtime / 会话时间线
 | 入口 | 位置 | 当前行为 |
 | --- | --- | --- |
 | 原生桌面看板 | `internal/ui/chat.go`、`internal/ui/components/automation.go` | 列表、新建、立即运行、暂停、删除 |
-| Web API | `internal/web/handlers_automation.go` | 列表、创建、详情、toggle、删除 |
+| Web API | `internal/webapi/handlers_automation.go` | 列表、创建、详情、toggle、删除 |
 | Web UI | `web/src/features/Automations/index.tsx` | 列表、创建、toggle、删除、展开最后输出 |
 | Agent 工具 | `internal/automation/tools.go` | `CronCreate`/`CronList`/`CronDelete` |
 | 闲时工具 | `internal/automation/offpeak.go` | `OffPeakCreate`/`OffPeakList` |
@@ -626,8 +631,8 @@ queued --claim--> running --success--> completed
 | --- | --- | --- |
 | 单测 | cron 计算、interval anchor、endAt、missed window、生命周期 | `go test ./internal/automation/...` |
 | 单测 | 多 owner 互斥、DB 条件更新、run 幂等、退避 | `go test ./internal/automation/... ./internal/agent/...` |
-| 集成 | Runtime 真执行、会话绑定、归档暂停、跨 workspace | `go test ./internal/agent/... ./internal/web/...` |
-| Web | CRUD、toggle、update、run-now、run history、错误码 | `go test ./internal/web/...` |
+| 集成 | Runtime 真执行、会话绑定、归档暂停、跨 workspace | `go test ./internal/agent/... ./internal/webapi/...` |
+| Web | CRUD、toggle、update、run-now、run history、错误码 | `go test ./internal/webapi/...` |
 | UI | 原生看板操作与快照、Web 页面交互 | 现有 UI 测试 + 浏览器验收 |
 
 约束：
@@ -662,7 +667,7 @@ queued --claim--> running --success--> completed
 
 - 已执行：`CGO_ENABLED=0 go test ./internal/automation/...`（通过）
 - 已执行：`CGO_ENABLED=0 go test ./internal/agent -run 'Automation|Cron|OffPeak'`（通过）
-- 已执行：`CGO_ENABLED=0 go test ./internal/web -run 'Automation|Server|Config|Session'`（通过）
+- 已执行：`CGO_ENABLED=0 go test ./internal/webapi -run 'Automation|Server|Config|Session'`（通过）
 - 已执行：`git diff --check -- apps/zcode-go/docs docs/status/PROGRESS.md`（通过）
 - 未能执行：`pnpm architecture:check --changed`，根目录缺少 `node_modules`，解析不到 `typescript`
 - 未能执行：`pnpm typecheck` / `pnpm lint`，同上原因；本次没有改代码，仍如实记录未运行
@@ -692,7 +697,7 @@ queued --claim--> running --success--> completed
 | 统一轮次编排 | `service.ExecuteCancellable` + `Submission.RunnerOverride` | 后台轮次走 seat 队列，与用户对话互斥；完成后置未读 |
 | 模型快照 | `newAutomationRunner` + `FixRunModelSelection` | 首次派发固化；重试复用；不可用时报永久错误而非静默跟随默认 |
 | 闲时队列 | `internal/automation/offpeak.go`、`off_peak_tasks` 表 | 持久化、串行消费、`RecoverInterrupted`、退避重试、队列上限 100 |
-| Web API | `internal/web/handlers_automation.go` | CRUD + `/run` + `/restart` + `/runs` + `/toggle`；`/api/offpeak/tasks` 全套 |
+| Web API | `internal/webapi/handlers_automation.go` | CRUD + `/run` + `/restart` + `/runs` + `/toggle`；`/api/offpeak/tasks` 全套 |
 | CLI | `cmd/cli/main.go` | `/cron [run|pause|del|history]`、`/offpeak [run|cancel]` |
 
 ### 10.2 验收证据
@@ -764,7 +769,8 @@ UI 验收证据：
 ### 10.4 仍未完成
 
 1. **A18 模板**：原版有「定时任务模板 / 闲时任务模板」卡片区，当前未实现（需要模板目录来源）。
-2. **A19 Web UI**：`web/src/features/Automations` 仍只有基础 CRUD 卡片；`api.ts` 已暴露
+2. **A19 Web UI**：`web/src/features/Automations/index.tsx` 已有列表、状态排序、启停、删除、
+   新建弹窗与错误横幅；仍缺编辑页与运行历史——`api.ts` 已暴露
    `updateAutomation`/`runAutomationNow`/`restartAutomation`/`getAutomationRuns` 与整套 off-peak 接口，页面尚未消费。
 3. **A21 观测**：只有台账可查，没有结构化日志（认领/跳过/重试/结算）。
 4. **Bot 回投**：CoFellow 无 Bot 通道，暂不实现。

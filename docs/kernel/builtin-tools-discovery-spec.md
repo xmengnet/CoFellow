@@ -1,7 +1,10 @@
 # 内置工具自描述注册与动态发现架构规格说明书
 
 > **适用范围**：`apps/zcode-go` 内核工具系统与桌面设置 UI  
-> **文档状态**：已批准 / 实施中  
+> **文档状态**：已实施（2026-12-09 复核）。工具元数据由 `Tool.Metadata()` 单一来源提供，
+> `tools.Registry.List()` 供运行时快照，UI 侧通过注入的 `ChatApp.BuiltinToolCatalog`
+> 动态发现（`internal/ui/settings_behavior_preferences.go` 用它统计常驻 / 按需工具数），
+> 静态切片 `allBuiltinSkills` 与设置页工具卡片均已按本文撤销。  
 > **关联规范**：[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)、[AGENTS.md](../../AGENTS.md)
 
 ---

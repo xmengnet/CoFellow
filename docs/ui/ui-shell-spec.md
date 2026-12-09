@@ -2,6 +2,11 @@
 
 > 状态：**P0-0 已完成**（2026-11-18，验证见 [ui-shell-handoff.md](ui-shell-handoff.md)）｜ 关联：[ui-reference/README.md](ui-reference/README.md)
 > 后续步骤 P0-4（会话时间线）的 spec 见本文件 §8。
+>
+> **2026-12-09 复核**：本文是逐次增补的规格合集（§8–§18），除 **§10 的 IME 部分、
+> §11 的滚轮回看、§17 的终端选区**随终端插件化（换 `github.com/egoist/mygo/plugins/terminal`）
+> 移交 libghostty-vt 之外，其余（侧栏拖拽、终端抽屉布局归属、字号阶梯、窗口圆角、
+> 导航历史、按会话右侧面板与逐题澄清）仍是当前实现。作废部分已在对应小节标注。
 
 ## 1. 背景
 
@@ -168,6 +173,11 @@ func (app *ChatApp) sidebarResizeHandle(c *ui.Context)       // 4px 把手（覆
 
 ## 10. 终端抽屉：分界线可见性与输入法接入（本次新增）
 
+> **2026-12-09 复核**：分界线（`terminalDividerColor`）仍是本仓库的代码；
+> IME 组字已随终端插件化移交 libghostty-vt（`plugins/terminal/view.go` 自己声明
+> `TextCaret` 并画 preedit），`TerminalTab.preedit` 一级已不存在。本文 10.2 的
+> 「声明 TextCaret」做法现在由插件完成，保留作原理记录。
+
 ### 10.1 背景
 
 用户报障（2026-11-18，图一为本项目、图二为原版 ZCode）：
@@ -203,6 +213,12 @@ func (app *ChatApp) sidebarResizeHandle(c *ui.Context)       // 4px 把手（覆
 ---
 
 ## 11. 终端抽屉：滚轮回看 + 上拉时的布局归属（本次新增）
+
+> **2026-12-09 复核**：抽屉布局归属（草稿态覆盖层 / 会话态占位、拖拽条、封顶到
+> `composerBottom`）仍是当前实现。**滚轮回看已改由终端插件维护**：桌面终端的
+> 历史缓冲在 libghostty-vt 里，UI 只把滚轮事件转交给它；`internal/terminal`
+> （自研 vt10x + `SnapshotAt`）现在只服务 Web 终端的 PTY。`TerminalTab.scroll`
+> 一级已不存在。
 
 ### 11.1 背景
 
@@ -699,6 +715,12 @@ ChatApp.View
 ---
 
 ## 17. 终端选区复制与粘贴（本次新增）
+
+> **⚠️ 实现已作废（2026-12-09 复核）**：本节描述的是当时自绘网格 + 自管选区的方案
+> （`internal/ui/terminal_selection.go`，已随 50e6314 删除）。终端后来换成
+> `github.com/egoist/mygo/plugins/terminal`（libghostty-vt），选区、Ctrl+Shift+C/V、
+> 右键复制/粘贴、全选都由插件提供，`internal/ui/terminal_view.go` 现在只剩
+> `mygoterm.View(...)` 一行接线。下文保留为当时的设计与踩坑记录，**不要再按它改代码**。
 
 ### 17.1 背景
 

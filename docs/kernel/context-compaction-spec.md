@@ -6,9 +6,11 @@
 
 ## 0. 结论先行
 
-Go 版目前的“上下文压缩”只有两种**本地裁剪**，没有任何模型参与：
+> 2026-12-09 复核：§0 的第一张表是**落地前**的差距记录，保留作为设计依据；当前实现状态见下面第二张表。
 
-| 能力 | Go 现状 | 原版 ZCode |
+落地前 Go 版的“上下文压缩”只有两种**本地裁剪**，没有任何模型参与：
+
+| 能力 | 落地前的 Go | 原版 ZCode |
 | --- | --- | --- |
 | 清理旧工具输出 | `Microcompact`，**每次每步都会尝试** | `microcompact`，**默认关闭**，需显式开启 |
 | 超预算处理 | `EnforceBudget` 直接丢中间消息 | 模型总结成 summary + 保留尾部原文 |
@@ -17,6 +19,18 @@ Go 版目前的“上下文压缩”只有两种**本地裁剪**，没有任何�
 | 原始历史 | 被压缩后就**被覆盖、永久丢失** | 只改 active chain，原始 transcript 保留 |
 
 因此“借用原版”**不能只加一个摘要函数**；要按下面 §6 的顺序分阶段做，否则会出现“压完更差、还没法回看”的结果。
+
+当前实现状态（2026-12-09）：
+
+| 能力 | Go 现状 | 主要落点 |
+| --- | --- | --- |
+| 历史模型 | transcript（`Session.Messages`，append-only）+ 模型可见投影（`ProjectActiveContext` + `CompactBoundary`） | `internal/session/projection.go`、`internal/core/context/compact.go` |
+| 清理旧工具输出 | `Microcompact`，**默认关闭**，独立阈值 `min(auto*0.9, auto-2000)`、保留最近 5 个工具批次组、省不到 256 token 回滚 | `internal/core/context/microcompact.go` |
+| 自动压缩 | 有模型摘要时按阈值自动压缩；无摘要函数时降级为本地裁剪 | `internal/core/loop/loop.go`（`AutoCompactOn` 分支） |
+| 模型超窗 400 | 压缩一次并重放当前 step（每 step 一次闩锁，连续 3 次快速回填熔断） | `internal/core/loop/loop.go` |
+| 手动 `/compact` | 命令共用同一 `Compact` 核心 | `internal/command/catalog.go`、`internal/agent/service/compact.go` |
+| 摘要消息 | `CompactSummary` 标记的系统消息，UI/Web 不当成真实用户气泡 | `types.NewCompactSummaryMessage` |
+| 用户可见提示 | `context.compacted` 事件 → 桌面分隔行 / Web SSE 提示行 | `internal/ui`、`web/src` |
 
 ---
 
@@ -163,7 +177,12 @@ rapid refill 命中时抛“超窗 + compact_rapid_refill_breaker”，提示用
 
 ---
 
-## 2. Go 现状（对照结论）
+## 2. Go 现状（落地前对照结论）
+
+> 2026-12-09 复核：下表是**改造前**的对照记录，保留作为设计依据与回归检查项。
+> 表中「影响」列的各条现在基本都已按 §6 的分阶段方案修掉（微压缩默认关 + 独立阈值、
+> 按工具批次组保留、transcript/投影分离、reactive 压缩、`CompactSummary` 标记等），
+> 具体落点见 §0 的第二张表与 §6 各阶段的「当前进度」说明。
 
 | 位置 | 现状 | 影响 |
 | --- | --- | --- |
@@ -178,8 +197,10 @@ rapid refill 命中时抛“超窗 + compact_rapid_refill_breaker”，提示用
 | `internal/tools/bash/bash.go:76` | `bytes.Buffer` 全量收集 stdout/stderr | 单条输出无上限，大命令直接吃满窗口 |
 | `internal/model/openai.go:460` | `max_tokens` 取静态配置 | 无法按剩余窗口动态收缩，原版正是靠这个减少压缩次数 |
 
-同时，`apps/zcode-go/docs/kernel/agent-orchestration-parity-spec.md:59` 已把 P1-1 标为“待实施”，
-`apps/zcode-go/docs/status/PROGRESS.md:8` 也写明“模型总结式压缩仍待实施”。本文与之一致，不据此声称已完成。
+> 历史注记（已过时，保留作为行文溯源）：本段原文曾写「`agent-orchestration-parity-spec.md`
+> 已把 P1-1 标为待实施、`PROGRESS.md` 也写明模型总结式压缩仍待实施，本文与之一致，
+> 不据此声称已完成」。2026-12-09 复核时两处引用都已更新：P1-1 在 §1 差距表里是**已完成**，
+> 压缩文档自身状态是「阶段 1–3 已实施」，本文档据此改为已实施。
 
 ---
 
@@ -406,6 +427,12 @@ type Summarizer interface {
 > 基于「真正发给模型的完整历史」压缩，预算按 60% 收紧；连续 3 次快速回填触发熔断。
 >
 > 已接入用户可见提示：`context.compacted` 事件 → 原生 UI 分隔行 / Web SSE 白名单 + 提示行。
+
+> 当前进度（2026-12-09 复核）：阶段 3 与阶段 4 的持久化、UI 部分均已完成。
+> `Session.Messages` 只追加不重写（`sqlite_store.go` 保存时按会话整体重插，但内存里的
+> transcript 语义是 append-only，压缩只写 `CompactBoundary` 与投影）；手动 `/compact`
+> 走 `internal/agent/service/compact.go` 的同一核心；桌面与 Web 都按 `CompactSummary`
+> 标记过滤摘要气泡并渲染分隔提示。剩下的差异只有「摘要 prompt 文本细节」这类打磨项。
 
 验收：5.1 + 5.2 + 5.3 全部；需迁移测试。
 

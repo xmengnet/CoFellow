@@ -1,7 +1,9 @@
 # 终端客户端：TUI 架构与分发
 
-> 日期：2026-12-07 ｜ 状态：**M0 + M1 骨架已完成** ｜ 范围：`cmd/cli`、`internal/tui`
+> 日期：2026-12-07 ｜ 状态：**M0 + M1 + M2 已完成**（M3 未排期） ｜ 范围：`cmd/cli`、`internal/tui`
 > 本文取代并作废 [../status/tui-cli-spec.md](../status/tui-cli-spec.md)（2026-11-20 的 Bubbletea 方案）。
+> 2026-12-09 复核：M2 交互浮层、补全、Markdown/diff 着色均已落地，`internal/tui` 新增
+> `screen.go`/`terminal.go`/`width.go` 等文件，文档表格已同步。
 
 ## 0. 三个概念不要混
 
@@ -9,7 +11,7 @@
 | --- | --- | --- |
 | 单次执行（one-shot） | `cofellow-cli -p "..."`，输出完退出 | ✅ |
 | 行式 REPL | 循环读一行、打印一段 | ✅ |
-| **TUI** | 全屏/内联渲染、状态化、面板、快捷键 | ❌ 待实施 |
+| **TUI** | 全屏/内联渲染、状态化、面板、快捷键 | ✅（M1+M2，终端且非 `COFELLOW_NO_TUI` 时默认进入） |
 
 `/` 斜杠命令不属于 TUI，三者都能有；命令的权威数据在
 [slash-command-catalog.md](slash-command-catalog.md)（`internal/command`）。
@@ -90,7 +92,7 @@ type Terminal interface {
 修复前 `cofellow-cli --help` 会把 `--help` 拼成提示词发给模型，
 消耗一次 API 调用并得到模型编造的回答。
 
-### M1：最小可用 TUI（✅ 骨架完成）
+### M1：最小可用 TUI（✅ 已完成）
 
 `internal/tui` 已落地（约 2000 行生产代码 + 同规模测试）：
 
@@ -306,6 +308,6 @@ cofellow-cli commands > /tmp/out.txt   # 应无 ANSI 转义
 
 | 项 | 原版 ZCode | CoFellow |
 | --- | --- | --- |
-| 默认无参数 | 打开 TUI | 行式 REPL（TUI 落地后切换） |
+| 默认无参数 | 打开 TUI | 终端下进入 TUI（M1+M2 已落地）；管道/非终端回落行式 REPL |
 | 子命令 | `tui` `doctor` `login` `logout` `commands` `plugins` `skills` `agent-server` `app-server` | `doctor` `skills` `commands` `version`（无登录体系，暂无 server） |
 | Ctrl+C | `app.interrupt` | 相同语义，落盘 `cli-stop` |

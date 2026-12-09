@@ -1,7 +1,13 @@
 # 使用统计规范（设置 → 使用统计）
 
-> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 关联：[settings-spec.md](settings-spec.md)、
+> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**已实现**（2026-12-09 复核）
+>
+> 关联：[settings-spec.md](settings-spec.md)、
 > [chat-usability-spec.md](../ui/chat-usability-spec.md)、[ui-reference/06-settings.md](../ui/ui-reference/06-settings.md)
+>
+> 落地位置：记录类型 `internal/core/types/usage.go`、聚合 `internal/usage`、
+> 数据状态 `internal/ui/usage_view.go`、页面渲染 `internal/ui/settings_usage_view.go`
+> （settings 分区拆分后）。仍未采集的项见 §7。
 > 原版对照：`packages/ui/src/settings/usage-stats/AppUsagePanel.tsx`、
 > `UsageHeatmap.tsx`、`AppUsageDailyModelTrendChart.tsx`、`AppUsageModelUsagePieChart.tsx`
 

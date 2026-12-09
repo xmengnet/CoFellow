@@ -1,12 +1,23 @@
 # 网关 / 多端 / Bot 接入规范（手机远控 · TG · 飞书）
 
-> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**决策已定，实施在 [kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md) 之后**
+> 日期：2026-11-19 ｜ 范围：`apps/zcode-go` ｜ 状态：**G1–G3 已落地，G5 做了一半；G4（Bot）与 G6（多节点）未做**（2026-12-09 复核）
 >
 > 关联：[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)（本文的强制前置）、
 > [runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)
 >
 > 本文只钉决策与边界，不写实现。**动手前提：§2 的四条前置全部落地**，否则会做出第三、第四套
 > 轮次编排（这正是内核解耦要解决的问题）。
+
+> **落地进度（2026-12-09 复核，对着 §8 的 G1–G6 表逐行核）**：
+>
+> | 阶段 | 现状 | 证据 |
+> | :--- | :--- | :--- |
+> | G1 进程内服务 + WS adapter | ✅ | `internal/agent/service` + `internal/remote` 隧道帧协议 |
+> | G2 交互路由 + 快照 | ✅（分页未做） | `Snapshot.PendingInteractions`（permission / question / plan.approval 三域汇总）、`webapi/handlers_interaction.go` 按 `requestId` 作答；快照仍是完整历史，**没有游标分页** |
+> | G3 设备配对 + 鉴权 | ✅ | `internal/remotehost/pairing.go` 二维码、`Controller.ApproveDevice` 待准入审批、capability 即凭据（`internal/gateway`） |
+> | G4 Bot adapter（TG / 飞书） | ❌ 未做 | 只有 `Submission.Channel` / `Origin: "bot:<provider>"` 的协议位与幂等去重表；`internal/ui/remote_control.go` 明确写「Bot Channel 属于后续期次，这里不画空壳卡片」 |
+> | G5 独立网关守护进程 | 部分 | `cmd/gateway`（独立二进制）与 `cmd/remote`（无 GUI 宿主）都在；但 §6 要求的 revision + lease 与决策审计 `(deviceID, sessionID, requestID, 决策, 时间)` 仍未实现 |
+> | G6 多节点工具转发 | ❌ 未做 | 工具仍在桌面进程内执行 |
 
 ---
 
