@@ -45,7 +45,9 @@ func defaultPort() int {
 
 func main() {
 	portFlag := flag.Int("port", defaultPort(), "Web 服务监听端口 (默认 5735)")
-	hostFlag := flag.String("host", "127.0.0.1", "Web 服务监听地址 (默认 127.0.0.1)")
+	hostFlag := flag.String("host", "127.0.0.1",
+		"Web 服务监听地址 (默认 127.0.0.1)。监听非回环地址需要鉴权，本二进制不支持——"+
+			"需要局域网访问请用桌面端的「局域网访问」开关（它自带 capability 校验）")
 	wsFlag := flag.String("workspace", ".", "工作区目录路径 (默认当前目录)")
 	staticFlag := flag.String("static-dir", "", "外部前端构建产物目录 (可选，为空时使用内嵌前端)")
 	openFlag := flag.Bool("open", true, "启动后自动在默认浏览器中打开页面")

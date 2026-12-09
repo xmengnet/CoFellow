@@ -109,7 +109,7 @@ func (app *ChatApp) remoteToggleEnabled(enabled bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		st, err := ctrl.SetEnabled(ctx, enabled)
+		_, err := ctrl.SetEnabled(ctx, enabled)
 		app.dispatchUI(func() {
 			app.mu.Lock()
 			app.RemoteBusy = false
@@ -117,11 +117,43 @@ func (app *ChatApp) remoteToggleEnabled(enabled bool) {
 				app.RemoteError = err.Error()
 			} else {
 				app.RemoteError = ""
-				app.RemoteStatus = remotehost.Status{
-					Enabled:     st.Enabled,
-					DeviceCount: len(st.Devices),
-					GatewayURL:  st.Gateway,
-				}
+				// 整份取 Status()：手写结构体会漏字段（LANAccess / LANURL
+				// 这些后加的字段就是这样被静默丢掉的）。
+				app.RemoteStatus = ctrl.Status()
+			}
+			app.mu.Unlock()
+		})
+		app.remoteRefreshNow()
+	}()
+}
+
+// remoteToggleLAN 切换局域网访问开关。
+//
+// 与 remoteToggleEnabled 一样放后台：开或关都会重启监听（地址与鉴权链
+// 在 Start 时确定），同步做会卡住 UI 线程。
+func (app *ChatApp) remoteToggleLAN(enabled bool) {
+	ctrl := app.RemoteCtrl
+	if ctrl == nil {
+		return
+	}
+	app.mu.Lock()
+	app.RemoteBusy = true
+	app.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		// 端口传 0 表示沿用已保存的设置（或默认 5735）。
+		_, err := ctrl.SetLANAccess(ctx, enabled, 0)
+		app.dispatchUI(func() {
+			app.mu.Lock()
+			app.RemoteBusy = false
+			if err != nil {
+				app.RemoteError = err.Error()
+			} else {
+				app.RemoteError = ""
+				app.RemoteStatus = ctrl.Status()
 			}
 			app.mu.Unlock()
 		})
@@ -644,6 +676,42 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 				}
 			})
 
+		settingsCardGroup(c, tk, "局域网访问",
+			"同一 WiFi 下的手机/平板直接连这台电脑，不经过网关。凭据与网关模式相同，仍需你在这里点「允许」。", func() {
+				settingsCardRow(c, "允许局域网访问",
+					"开启后本机会在 0.0.0.0 上监听并强制校验凭据。仅限可信网络使用。", func() {
+						app.renderRemoteToggleWith(c, tk, st.LANAccess, busy, func() {
+							app.remoteToggleLAN(!st.LANAccess)
+						})
+					})
+				if st.LANAccess {
+					settingsCardDivider(c, tk)
+					if st.LANURL == "" || len(st.LANAddrs) == 0 {
+						settingsCardRow(c, "访问地址", "未探测到可用的局域网地址（只有回环网卡时会出现）", func() {
+							display.Tag(c, "不可用", display.TagProps{Size: theme.Small, Color: display.TagOrange})
+						})
+					} else {
+						settingsCardInfoRow(c, tk, "访问地址", st.LANURL, func() {
+							c.WriteClipboard(st.LANURL)
+						})
+						// 多网卡时一并列出：自动挑一个猜错的话，
+						// 用户会以为功能坏了而不知道换一个试。
+						if len(st.LANAddrs) > 1 {
+							port := st.LANPort
+							if port <= 0 {
+								port = remotehost.DefaultLANPort
+							}
+							for _, addr := range st.LANAddrs {
+								origin := fmt.Sprintf("http://%s:%d/", addr, port)
+								settingsCardInfoRow(c, tk, "候选地址", origin, func() {
+									c.WriteClipboard(origin)
+								})
+							}
+						}
+					}
+				}
+			})
+
 		if st.Enabled {
 			settingsCardGroup(c, tk, "手机扫码连接",
 				"用手机相机扫码，或把链接复制到手机浏览器打开。", func() {
@@ -778,6 +846,22 @@ func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st r
 // 用 settingsToggle（即 choice.Switch）而不是文字按钮：
 // 设置页里所有布尔偏好都是 Switch，这里用按钮会让「这个开关」看起来
 // 像一次性动作（像「立即开启」），而它其实是一个持久状态。
+// renderRemoteToggleWith 渲染一个开关并指定点击动作。
+//
+// 抽出 onToggle 是为了让「允许手机连接」（网关）与「允许局域网访问」共用
+// 同一套 busy/禁用外观——两个开关的视觉必须一致，写两份迟早漂移。
+func (app *ChatApp) renderRemoteToggleWith(
+	c *ui.Context, tk *theme.Tokens, enabled, busy bool, onToggle func(),
+) {
+	if busy {
+		display.Text(c, "处理中…", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontSmall,
+		})
+		return
+	}
+	settingsToggle(c, tk, enabled, "", onToggle)
+}
+
 func (app *ChatApp) renderRemoteToggle(c *ui.Context, tk *theme.Tokens, enabled, busy bool) {
 	if busy {
 		// 起停服务需要几秒，期间把开关画成禁用态并给一句说明，
