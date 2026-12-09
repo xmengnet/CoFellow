@@ -512,7 +512,10 @@ func (app *ChatApp) renderFlatTaskList(c *ui.Context, tk *theme.Tokens, list []s
 
 	now := time.Now()
 	previousHeading := ""
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
+	// 缩进与项目/分组/任务区一致（12px）：任务行的运行中/未读指示器画在
+	// 这条槽里（见 renderTaskItemRow 的 Absolute 前置槽），缩进不统一会让
+	// 平铺视图里的指示器被窗口左缘裁掉。
+	ui.Column(c).FillWidth().Padding(0, 0, 0, 12).Gap(2).Children(func() {
 		for _, meta := range visible {
 			if withHeadings {
 				heading := TimelineHeadingAt(meta.UpdatedAt, now)

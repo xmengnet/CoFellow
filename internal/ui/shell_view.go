@@ -1090,20 +1090,34 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	// 按项目、置顶、按分组、最近更新、按未读五种视图共用这一处渲染。
 	app.taskRowHoverCard(c, itemRow, s, tk)
 
+	// 前置状态指示（运行中 spinner / 未读蓝点）画在行左缘的留白槽里，
+	// 不参与行内布局——这是「标题对齐线永不位移」的前提。
+	//
+	// 事实来源是 seat 状态（agent/session.Registry），不是一个全局 bool——
+	// 后者只能回答「有没有东西在跑」，无法告诉侧栏是哪一条任务。
+	// 未读点与它互斥：正在跑的任务用户必然正在看，蓝点只会造成干扰。
+	//
+	// 为什么必须 Absolute：指示器 12px + 行内 Gap 6px 一旦进流，同列任务
+	// 里只有「在跑」的那一条标题会右移 18px，其余任务不动，对齐线就断了。
+	// 原版靠「前置状态槽始终占位」换取对齐；这里改成画进任务列表容器本就
+	// 留出的 12px 缩进槽：相对行左缘左移 10px、宽 12px，指示器正好落在
+	// 槽内且完整可见，右缘离标题起点 6px，标题起点固定不变。
+	// 缩进槽由各视图容器的 Padding 提供（项目/分组/任务区与平铺列表统一 12px）。
+	running := app.isSessionRunningLocked(s.ID)
+
 	itemRow.Children(func() {
-		// 运行中指示：该会话正在执行一轮。
-		//
-		// 事实来源是 seat 状态（agent/session.Registry），不是一个全局 bool——
-		// 后者只能回答「有没有东西在跑」，无法告诉侧栏是哪一条任务。
-		// 未读点与它互斥：正在跑的任务用户必然正在看，蓝点只会造成干扰。
-		running := app.isSessionRunningLocked(s.ID)
-		if running {
-			spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
-			spinner.TextColor(tk.TextSecondary)
-			spinner.Label(title + " 正在运行")
-		} else if s.Unread {
-			// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
-			ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
+		if running || s.Unread {
+			ui.Row(c).Absolute().Left(-10).Top(0).Bottom(0).Width(12).
+				Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
+				if running {
+					spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
+					spinner.TextColor(tk.TextSecondary)
+					spinner.Label(title + " 正在运行")
+					return
+				}
+				// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
+				ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
+			})
 		}
 		// 置顶标记
 		if s.Pinned {

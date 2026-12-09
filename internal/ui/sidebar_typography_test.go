@@ -144,3 +144,90 @@ func TestSidebarTaskRowIndentationAlignment(t *testing.T) {
 			rectProj.X, rectTask.X)
 	}
 }
+
+// TestSidebarRunningIndicatorDoesNotShiftTitle 钉住「前置状态指示器不进流」。
+//
+// 运行中 spinner 与未读蓝点曾经作为行内第一个子元素参与布局，12px 指示器
+// 加上行内 Gap 6px 会把该行标题整体右移 18px：同列其它任务的标题不动，
+// 侧栏的对齐线就断了（用户看到的就是「动画把文字挤到后面」）。
+//
+// 现在指示器是 Absolute 叠在行左缘的 12px 缩进槽里，因此该断言要求：
+//  1. 同一行在空闲态与运行态的标题 X 完全一致；
+//  2. 同一列里运行中任务与安静任务的标题 X 完全一致；
+//  3. spinner 自身不被窗口左缘裁掉（宽高都等于 12）且右缘不越过标题起点。
+func TestSidebarRunningIndicatorDoesNotShiftTitle(t *testing.T) {
+	dir := t.TempDir()
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(dir)
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	store, err := session.NewSessionStore(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	running, err := store.CreateSession(".", "运行中的任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	quiet, err := store.CreateSession(".", "安静的任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// 未读点与运行中指示器共用同一条前置槽，都不能挤动标题。
+	if err := store.SetSessionUnread(quiet.ID, true); err != nil {
+		t.Fatalf("SetSessionUnread: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.SetTasksExpanded(true)
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	idle, ok := tt.Find("运行中的任务")
+	if !ok {
+		t.Fatalf("expected '运行中的任务' row, texts=%v", tt.Texts())
+	}
+	quietRect, ok := tt.Find("安静的任务")
+	if !ok {
+		t.Fatalf("expected '安静的任务' row, texts=%v", tt.Texts())
+	}
+
+	markSessionRunning(app, running)
+	tt.Frame()
+	tt.Frame()
+
+	runRect, ok := tt.Find("运行中的任务")
+	if !ok {
+		t.Fatalf("expected '运行中的任务' row while running, texts=%v", tt.Texts())
+	}
+	if runRect.X != idle.X {
+		t.Errorf("running indicator must not shift the title: idle X=%f, running X=%f", idle.X, runRect.X)
+	}
+	if runRect.X != quietRect.X {
+		t.Errorf("running row title must stay aligned with idle rows: running X=%f, quiet X=%f",
+			runRect.X, quietRect.X)
+	}
+
+	var spinner ui.Rect
+	found := false
+	for _, a := range tt.AccessAll() {
+		if a.Name == "运行中的任务 正在运行" {
+			spinner, found = a.Bounds, true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("running spinner must expose an accessible label")
+	}
+	if spinner.X < 0 {
+		t.Errorf("running spinner must not be clipped by the sidebar's left edge: X=%f", spinner.X)
+	}
+	if spinner.W != 12 || spinner.H != 12 {
+		t.Errorf("running spinner must keep its full 12x12 box in the slot: got %vx%v", spinner.W, spinner.H)
+	}
+	if spinner.X+spinner.W > runRect.X {
+		t.Errorf("running spinner must stay left of the title: spinner right=%f, title X=%f",
+			spinner.X+spinner.W, runRect.X)
+	}
+}
