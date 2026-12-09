@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import type { PluginCommandItem, SessionMeta, SkillItem, WorkspaceFileEntry } from '../api/types';
+import type {
+  PluginCommandSource as PluginCommandItem,
+  SessionSource as SessionMeta,
+  SkillSource as SkillItem,
+  WorkspaceFileSource as WorkspaceFileEntry,
+} from './composer-candidates';
 import {
   APP_COMMANDS,
   filesToCandidates,
@@ -15,9 +20,7 @@ function skill(overrides: Partial<SkillItem>): SkillItem {
   return {
     name: 'skill',
     description: '',
-    path: '/tmp/skill/SKILL.md',
     source: 'user-cofellow',
-    scope: 'user',
     enabled: true,
     ...overrides,
   };
@@ -27,7 +30,6 @@ function session(overrides: Partial<SessionMeta>): SessionMeta {
   return {
     id: 's1',
     title: 'Task',
-    messageCount: 1,
     updatedAt: '2026-11-30T10:00:00Z',
     ...overrides,
   };
@@ -103,7 +105,7 @@ describe('filterPluginCommands', () => {
 describe('filterSkills', () => {
   const skills = [
     skill({ name: 'review', description: '代码审查' }),
-    skill({ name: 'pdf', description: 'PDF 处理', source: 'plugin', pluginName: 'docs' }),
+    skill({ name: 'pdf', description: 'PDF 处理', source: 'plugin' }),
     skill({ name: 'paused', enabled: false }),
   ];
 
