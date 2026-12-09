@@ -794,7 +794,16 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 			app.StatusMessage = "Copied response to clipboard"
 		}
 
-		// 2. 重新生成：只在最后一轮显示，避免误删后面的对话。
+		// 2. 分享为图片：把本轮回复按分享版式离屏重绘成 PNG。
+		// 放在重新生成之前：它是「对外」的动作，比「再跑一遍」更常用。
+		shareBtn := iconButton(c, lucide.Share(), iconButtonProps{
+			Label: "Share as image", Tip: "把本轮回复分享为图片", Size: iconBtnMiddle,
+		})
+		if shareBtn.Clicked() {
+			app.openShareImageModal(m)
+		}
+
+		// 3. 重新生成：只在最后一轮显示，避免误删后面的对话。
 		if app.isLatestAssistantTurn(m) {
 			retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
 				Label: "Retry", Tip: "重新生成本轮回复", Size: iconBtnMiddle,
@@ -804,7 +813,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 			}
 		}
 
-		// 3. 分支：复制 fork 点及之前的全部历史到新会话；最后一条等价于复制整个会话。
+		// 4. 分支：复制 fork 点及之前的全部历史到新会话；最后一条等价于复制整个会话。
 		if app.canBranchFromMessage(m) {
 			branchBtn := iconButton(c, lucide.GitFork(), iconButtonProps{
 				Label: "Branch to new chat", Tip: "分支到新聊天", Size: iconBtnMiddle,

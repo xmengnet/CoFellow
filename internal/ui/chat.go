@@ -362,7 +362,9 @@ type ChatApp struct {
 	asyncDispatcher bool
 	StatusMessage   string
 	// toasts 是待展示的一次性轻提示队列（见 toast.go），每帧 View 末尾交给 ToastHost。
-	toasts []uiToast
+	// 后台协程也会投递，故由 toastsMu 保护。
+	toasts   []uiToast
+	toastsMu sync.Mutex
 	// pendingRetry 记录「用户点了重试，但当前会话仍在收尾」的待重放请求。
 	// 键是会话 ID。停止/提交后到收尾落定之间有个短暂窗口（收尾闭包经
 	// Dispatcher 异步执行），此时点重试若直接丢弃，用户会觉得「点了没反应」。
@@ -588,6 +590,9 @@ type ChatApp struct {
 	// OnSaveImage 由桌面入口注入：弹出系统保存对话框并把图片写盘，
 	// 返回保存路径；用户取消时返回空路径。写入的是原图字节，不是重新编码的结果。
 	OnSaveImage func(name string, data []byte) (string, error)
+	// OnCopyImage 由桌面入口注入：把 PNG 图片写进剪贴板（mygo.Clipboard.WriteImage）。
+	// 与 OnSaveImage 分开：一个是「另存为文件」，一个是「直接粘贴到别处」。
+	OnCopyImage func(data []byte) error
 	// OnPasteImage 由桌面入口注入：读取剪贴板图片（PNG）；无图片返回空。
 	OnPasteImage func() ([]byte, error)
 	// OnPasteFiles 由桌面入口注入：读取剪贴板里的文件/URI 列表（在文件管理器里
@@ -662,6 +667,11 @@ type ChatApp struct {
 	// PreviewImage 是正在预览的图片附件；nil 表示没有打开预览弹窗。
 	// 存附件而不是 bitmap：弹窗每帧渲染都复用同一份惰性解码结果。
 	PreviewImage *Attachment
+	// shareImage 是「分享为图片」弹窗状态（见 share_image.go）。
+	shareImage shareImageState
+	// lastDarkTheme 记录最近一帧窗口实际生效的是不是深色主题。
+	// 外观跟随系统时没法从配置读出真值，分享图默认明暗要跟用户此刻看到的界面一致。
+	lastDarkTheme bool
 	// PreviewZoom 是预览缩放倍率：previewZoomFit（1）表示适应窗口。
 	// PreviewPanX/Y 是图片中心相对视口中心的位移（DIP），由拖拽与缩放维护。
 	PreviewZoom     float32
@@ -1356,6 +1366,9 @@ func (app *ChatApp) invalidateSessionMetaCache() {
 // 的切换移到会话区 48px Header 右侧（原版 Side Pane 之外的唯一 tab 语义在 Header 动作区）。
 func (app *ChatApp) View(c *ui.Context) {
 	app.applyTheme(c)
+	// 记录本帧真实生效的明暗：外观跟随系统时配置读不出真值，
+	// 分享图的默认配色要跟用户此刻看到的一致（见 share_image.go）。
+	app.lastDarkTheme = c.Theme().Dark
 	// 首帧一次性清理旧版本遗留的空「已导入的 ZCode 会话」兜底项目。
 	// 放在帧首而不是加载项目时：这里会话存储已就绪，能判断项目下是否真有会话。
 	app.pruneEmptyImportFallbackProject()
@@ -1526,6 +1539,8 @@ func (app *ChatApp) View(c *ui.Context) {
 		// 工具执行前的审批卡必须最后挂：它阻塞整个轮次，优先级高于其它弹窗。
 		app.renderPermissionModal(c)
 		app.renderImagePreviewModal(c)
+		// 「分享为图片」弹窗：与图片预览同层级，都是消息派生的临时浮层。
+		app.renderShareImageModal(c)
 		app.renderCreateProjectModal(c)
 		app.renderCreateBuddyModal(c)
 		app.renderBuddyAvatarCropModal(c)

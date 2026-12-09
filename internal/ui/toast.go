@@ -9,8 +9,12 @@ import (
 // 都走 Lobe 的 Toast，而不是塞进按钮旁边把布局挤歪。
 //
 // 约定：
-//   - 只在 UI 线程调用 toast（按钮回调、或经 Dispatcher 回到 UI 线程的回调）；
+//   - 正常只在 UI 线程调用 toast（按钮回调、或经 Dispatcher 回到 UI 线程的回调）；
 //   - 队列在每帧 View 末尾由 flushToasts 交给 ToastHost。
+//
+// 队列自带锁：后台协程（如分享图的保存回调）也会调 toast，而无头测试与
+// CLI 的 Dispatcher 是同步直通的，此时「经 Dispatcher 回 UI 线程」并不能真正
+// 换线程。队列是唯一跨线程共享的状态，在这里加锁比要求每个调用点自己保证更稳。
 
 // uiToast 是一条待展示的轻提示。
 type uiToast struct {
@@ -19,24 +23,26 @@ type uiToast struct {
 	description string
 }
 
-// toast 记录一条轻提示，下一帧展示。
+// toast 记录一条轻提示，下一帧展示。可从任意协程调用。
 func (app *ChatApp) toast(kind feedback.ToastType, title, description string) {
+	app.toastsMu.Lock()
 	app.toasts = append(app.toasts, uiToast{kind: kind, title: title, description: description})
+	app.toastsMu.Unlock()
 }
 
 // flushToasts 把待展示的提示交给 ToastHost（每帧 View 调用一次）。
 func (app *ChatApp) flushToasts(c *ui.Context) {
-	if len(app.toasts) == 0 {
-		return
-	}
-	for _, t := range app.toasts {
+	app.toastsMu.Lock()
+	pending := app.toasts
+	app.toasts = nil
+	app.toastsMu.Unlock()
+	for _, t := range pending {
 		feedback.ShowToast(c, feedback.ToastProps{
 			Type:        t.kind,
 			Title:       t.title,
 			Description: t.description,
 		})
 	}
-	app.toasts = nil
 }
 
 // NotifySecondInstance 提示用户「程序已在运行，已切到前台」。

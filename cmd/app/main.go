@@ -303,6 +303,12 @@ func main() {
 		}
 		return path, nil
 	}
+	// 分享图「复制」：把 PNG 直接写进系统剪贴板，粘贴到聊天工具/文档里即可。
+	// mygo.Clipboard.WriteImage 内部会做 png.Decode 校验，失败会把错误带回来，
+	// 这样 UI 层能提示「复制失败」而不是静默无效。
+	chatApp.OnCopyImage = func(data []byte) error {
+		return mygo.Clipboard.WriteImage(data)
+	}
 	// / 菜单技能快照：UI 只读副本，不持有 skills.Registry 指针。
 	chatApp.SkillCatalog = func() []internalui.SkillItem {
 		reg := rt.SkillRegistry()
