@@ -22,8 +22,12 @@ type ModelDreamClient struct {
 }
 
 // NewModelDreamClient 创建基于 LLM 的整合器。
+//
+// 模型降到辅助调用口径（最低思考档 + 输出上限）：整理是后台维护任务，
+// 复用主对话的 max 思考档会让每批调用都拖到超时——实测 12-08 那次整理
+// 8 批里 7 批失败，正是这个原因。
 func NewModelDreamClient(model loop.ModelClient) *ModelDreamClient {
-	return &ModelDreamClient{model: model}
+	return &ModelDreamClient{model: loop.AuxiliaryModel(model)}
 }
 
 // Consolidate 让模型判断哪些条目可以合并、哪些已经过期。

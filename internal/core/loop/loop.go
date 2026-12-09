@@ -89,6 +89,37 @@ type ImageGenerator interface {
 	GenerateImages(ctx context.Context, prompt string) ([]types.ContentBlock, error)
 }
 
+// AuxiliaryModelClient 是模型客户端的可选能力：产出一个「辅助调用」口径的
+// 孪生客户端，用于记忆提炼 / 记忆整理 / 标题生成这类内部短任务。
+//
+// 为什么需要它：这些任务复用主对话的模型配置，于是也继承了主对话的思考档位
+// 与输出上限。用户把思考档位调到 max 时，一次提炼要先思考几十秒，30s 预算
+// 必然超时——记忆因此长期「不更新」。原版 ZCode 对这类调用统一走
+// auxiliaryModelOptions：最低思考档 + 输出上限 5000
+// （apps/zcode-cli/packages/core/src/model/auxiliary-model-options.ts）。
+//
+// 实现方按能力收敛档位（优先关闭档，其次最低声明档）并压低输出上限；
+// 无法降档时返回自身，调用方仍拿到可用的 ModelClient。
+type AuxiliaryModelClient interface {
+	AuxiliaryClient() ModelClient
+}
+
+// AuxiliaryModel 返回 client 的辅助调用口径；客户端不支持时原样返回。
+//
+// 提炼器 / 整理器都通过它取模型：既避免各调用点重复做类型断言，也保证
+// 「辅助任务一律降档」这条规则只有一个入口。
+func AuxiliaryModel(client ModelClient) ModelClient {
+	if client == nil {
+		return nil
+	}
+	if aux, ok := client.(AuxiliaryModelClient); ok {
+		if clone := aux.AuxiliaryClient(); clone != nil {
+			return clone
+		}
+	}
+	return client
+}
+
 // abnormalFinishReason 判断 finish_reason 是否表示「本轮输出不可用/不完整」。
 //
 // 只认明确的失败语义：各家中转还会自创取值（stop / end_turn / normal…），
@@ -165,8 +196,8 @@ type MemoryExtractor interface {
 // 用本轮实际生效的模型客户端做提炼，而不是构造期绑定的全局模型。
 //
 // 会话级模型（例如 kiro）与全局模型不同时，旧实现会继续向全局模型发提炼
-// 请求：既浪费调用，又常因 30s 超时被取消，日志里表现为一串莫名其妙的
-// 20~30s 后被 499 的请求。loop 在触发提炼时优先走本接口。
+// 请求：既浪费调用，又会因主对话的思考档位而大量超时被取消，日志里表现为
+// 一串莫名其妙的 20~30s 后被 499 的请求。loop 在触发提炼时优先走本接口。
 type ModelAwareMemoryExtractor interface {
 	TriggerAsyncWithModel(history []types.ModelMessage, model ModelClient)
 }
