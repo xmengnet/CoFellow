@@ -82,9 +82,23 @@ func TestCancelStopsSubagentOwnedBackgroundBash(t *testing.T) {
 		t.Fatal("subagent did not stop after Cancel")
 	}
 
-	snap, ok := bg.SnapshotByID(taskID)
-	if !ok {
-		t.Fatalf("background task %s disappeared", taskID)
+	// Cancel 是「发出 SIGKILL」而不是「进程已回收」：cmd.Wait() 的返回是
+	// 异步的（实测 100~300µs），inst.Done() 关闭时任务可能还停在
+	// Running=true / Canceled=true 的中间态。断言的目标状态是「最终被终止」，
+	// 所以这里等结算完成，而不是拿瞬时快照当判据。
+	// 与 internal/tools/bash 的 waitBackgroundDone 同一口径。
+	var snap bash.BackgroundTaskSnapshot
+	var ok bool
+	settleDeadline := time.Now().Add(5 * time.Second)
+	for {
+		snap, ok = bg.SnapshotByID(taskID)
+		if !ok {
+			t.Fatalf("background task %s disappeared", taskID)
+		}
+		if !snap.Running || time.Now().After(settleDeadline) {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 	if snap.Running || !snap.Canceled {
 		t.Fatalf("owned background task should be cancelled: %+v", snap)
