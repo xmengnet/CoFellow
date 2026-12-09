@@ -21,10 +21,12 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
+	"liyp.cc/cofellow/assets"
 	"liyp.cc/cofellow/internal/chat/view"
 )
 
@@ -77,9 +79,9 @@ type Result struct {
 
 const (
 	// outerPadding 是卡片外边距（DIP）。
-	outerPadding float32 = 24
+	outerPadding float32 = 28
 	// cardPadding 是卡片内边距（DIP）。
-	cardPadding float32 = 24
+	cardPadding float32 = 28
 	// maxCardHeight 是单张分享卡的高度上限（DIP）。超过按长图截断并提示，
 	// 而不是悄悄丢掉内容或产出一张打不开的超长图。
 	maxCardHeight float32 = 12000
@@ -87,7 +89,34 @@ const (
 	defaultBodySize float32 = 15
 	// defaultScale 是默认缩放倍数。
 	defaultScale float32 = 2
+	// cardRadius 是卡片圆角（DIP）。
+	cardRadius float32 = 18
+	// logoSize 是头部应用图标的显示边长（DIP）。
+	logoSize float32 = 30
 )
+
+// brandAccent 是应用图标的主色（与 assets/icon 的橙色一致）。
+//
+// 用它做页面背景的柔和渐晕与页脚的品牌点：分享图在聊天工具里是一块独立的
+// 图，带上一点品牌色比纯灰底更容易被认出「这是 CoFellow 出的」。
+var brandAccent = ui.RGB(255, 107, 74)
+
+var (
+	logoOnce   sync.Once
+	logoBitmap *ui.Bitmap
+)
+
+// logo 返回按分享图显示尺寸解码的应用图标（单例缓存）。
+//
+// 头部只画 30 DIP，2x 也需要 60px；按 128 解码足够清晰，又不必常驻整张 1024 图。
+func logo() *ui.Bitmap {
+	logoOnce.Do(func() {
+		if bm, err := ui.DecodeBitmapScaled(assets.AppIconPNG, 128); err == nil {
+			logoBitmap = bm
+		}
+	})
+	return logoBitmap
+}
 
 // contentWidth 返回该档位下内容列的宽度。
 func (c Card) contentWidth() float32 {
@@ -168,11 +197,11 @@ func measureHeight(c Card, width int) (float32, error) {
 		if c.Dark {
 			ctx.SetTheme(theme.Default().Theme(true))
 		}
-		draw(ctx, c, contentW, func(body ui.Element) {
-			if b := body.LayoutBounds(); b.H > 0 {
-				// body 的框是自己含 padding 的 border box，这里只补外层边距
-				// 与卡片上下边框（各 1 DIP）。再叠加 cardPadding 会多出一段空白。
-				measured = b.H + 2*outerPadding + 2
+		draw(ctx, c, contentW, func(card ui.Element) {
+			if b := card.LayoutBounds(); b.H > 0 {
+				// card 的框是含 padding 的 border box（正文 + 页脚都在内），
+				// 这里只补外层上下边距。
+				measured = b.H + 2*outerPadding
 			}
 		})
 	}, width, int(maxCardHeight), ui.TesterOptions{Dark: c.Dark})
@@ -197,44 +226,76 @@ func renderAt(c Card, width, height int) image.Image {
 
 // draw 画出分享卡的全部内容。
 //
-// onBody 非 nil 时，在内容框建完之后回调它一次（用于读自然高度）。
+// onBody 非 nil 时，在卡片建完之后回调它一次（传入卡片元素，用于读自然高度）。
 func draw(ctx *ui.Context, c Card, contentWidth float32, onBody func(ui.Element)) {
 	tk := theme.TokensOf(ctx)
 
-	ctx.Root().Background(tk.BgLayout)
+	// 页面底：一点暖调的纯色底，比中性灰更有辨识度，又不像大面渐变那样在
+	// 离屏光栅里出现斜向分层条纹（实测 LinearGradient 会画出可见条带）。
+	ctx.Root().Background(pageBackground(c.Dark))
 
 	ui.Column(ctx).FillWidth().FillHeight().
 		Padding(outerPadding).AlignItems(ui.Center).Children(func() {
-		ui.Column(ctx).Width(contentWidth).Radius(16).
-			Background(tk.BgContainer).Border(1, tk.BorderSecondary).Children(func() {
-			body := ui.Column(ctx).FillWidth().Padding(cardPadding).Gap(16)
-			body.Children(func() {
-				cardHeader(ctx, c, tk)
-				if c.Question != "" {
-					questionBlock(ctx, c, tk, contentWidth-2*cardPadding)
-				}
-				view.Markdown(ctx, c.Answer, true, c.viewOptions(contentWidth-2*cardPadding))
+		// card 是卡片本体：需要把它交给 onBody 量整卡高度（正文 + 页脚都算上）。
+		card := ui.Column(ctx).Width(contentWidth).Radius(cardRadius).Clip().
+			Background(tk.BgContainer)
+		// 阴影画在卡片外：Clip 会裁掉自己的阴影，所以要有外层不裁剪的容器。
+		ui.Column(ctx).Width(contentWidth).Radius(cardRadius).
+			Shadow(0, 18, 48, -8, shadowColor(c.Dark)).Children(func() {
+			card.Children(func() {
+				ui.Column(ctx).FillWidth().Padding(cardPadding).Gap(18).Children(func() {
+					cardHeader(ctx, c, tk)
+					if c.Question != "" {
+						questionBlock(ctx, c, tk, contentWidth-2*cardPadding)
+					}
+					view.Markdown(ctx, c.Answer, true, c.viewOptions(contentWidth-2*cardPadding))
+				})
 				if c.WithFooter {
-					cardFooter(ctx, tk)
+					cardFooter(ctx, c, tk, contentWidth)
 				}
 			})
 			if onBody != nil {
-				onBody(body)
+				onBody(card)
 			}
 		})
 	})
 }
 
-// cardHeader 画卡片顶部：标题 + 模型标签。
+// pageBackground 是页面底色：浅色用极淡的暖灰，深色用带暖调的黑。
+//
+// 不用 LinearGradient 做品牌渐晕：离屏光栅下大面渐变会画出斜向条带（实测），
+// 分享图最不能容忍这种瑕疵。纯色底稳，卡片本身有阴影与圆角撑住层次。
+func pageBackground(dark bool) ui.Color {
+	if dark {
+		return ui.RGB(20, 18, 17)
+	}
+	return ui.RGB(250, 247, 245)
+}
+
+// shadowColor 是卡片投影颜色：浅色下浅灰、深色下纯黑，都带一点透明度。
+func shadowColor(dark bool) ui.Color {
+	if dark {
+		return ui.RGBA(0, 0, 0, 0.5)
+	}
+	return ui.RGBA(15, 23, 42, 0.10)
+}
+
+// cardHeader 画卡片顶部：应用图标 + 标题 + 模型标签。
 func cardHeader(c *ui.Context, card Card, tk *theme.Tokens) {
 	title := card.Title
 	if title == "" {
 		title = "CoFellow"
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(16).FontWeight(600).TextColor(tk.Text)
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+		if bm := logo(); bm != nil {
+			ui.Image(c, bm).Size(logoSize, logoSize).Radius(8).Shrink(0)
+		}
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, title).FontSize(16).FontWeight(600).TextColor(tk.Text)
+			ui.Text(c, "CoFellow").FontSize(12).TextColor(tk.TextTertiary)
+		})
 		if card.Model != "" {
-			ui.Row(c).Height(20).PaddingX(8).Radius(10).
+			ui.Row(c).Shrink(0).Height(22).PaddingX(9).Radius(11).
 				Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, card.Model).FontSize(12).TextColor(tk.TextSecondary)
 			})
@@ -242,20 +303,28 @@ func cardHeader(c *ui.Context, card Card, tk *theme.Tokens) {
 	})
 }
 
-// questionBlock 画用户提问：左侧竖线 + 弱化配色，与助手的回答明确分开。
+// questionBlock 画用户提问：左侧品牌色竖线 + 浅底圆角块，与助手回答明确分开。
 func questionBlock(c *ui.Context, card Card, tk *theme.Tokens, width float32) {
-	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(10).Children(func() {
-		ui.Box(c).Width(3).Radius(2).Background(tk.BorderSecondary)
-		ui.Column(c).Grow(1).Children(func() {
-			view.Markdown(c, card.Question, true, card.viewOptions(width-13))
+	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(0).Radius(10).Clip().
+		Background(tk.FillTertiary).Children(func() {
+		// 品牌色竖条：区分「谁在问」，同时给卡片一点温度。
+		ui.Box(c).Width(3).Background(brandAccent)
+		ui.Column(c).Grow(1).Padding(12, 16).Children(func() {
+			view.Markdown(c, card.Question, true, card.viewOptions(width-31))
 		})
 	})
 }
 
-// cardFooter 画页脚：一行弱化文字，说明图片由谁生成。
-func cardFooter(c *ui.Context, tk *theme.Tokens) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).
-		PaddingTop(12).BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
+// cardFooter 画页脚：左品牌说明，右「生成时间 / 品牌小字」。
+func cardFooter(c *ui.Context, card Card, tk *theme.Tokens, contentWidth float32) {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).
+		Padding(14, cardPadding).BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).
+		Background(tk.FillQuaternary).Children(func() {
+		if bm := logo(); bm != nil {
+			ui.Image(c, bm).Size(18, 18).Radius(5).Shrink(0)
+		}
 		ui.Text(c, "由 CoFellow 生成").FontSize(12).TextColor(tk.TextTertiary)
+		ui.Spacer(c)
+		ui.Text(c, "让协作更专注").FontSize(12).TextColor(tk.TextQuaternary)
 	})
 }

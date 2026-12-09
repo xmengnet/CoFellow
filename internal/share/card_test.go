@@ -41,8 +41,8 @@ func TestRender_ProducesNonBlankCard(t *testing.T) {
 		t.Fatalf("Render: %v", err)
 	}
 
-	// 宽屏内容列 900 + 左右边距 24，2x 缩放 → 1896 宽。
-	if want := 1896; res.Width != want {
+	// 宽屏内容列 900 + 左右边距，2x 缩放。
+	if want := int((900+2*outerPadding)*2); res.Width != want {
 		t.Errorf("宽度 = %d，期望 %d", res.Width, want)
 	}
 	if res.Height <= 0 {
@@ -104,7 +104,7 @@ func TestRender_NarrowIsNarrower(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render narrow: %v", err)
 	}
-	if want := 1056; narrow.Width != want { // 480 + 48, ×2
+	if want := int((480+2*outerPadding)*2); narrow.Width != want {
 		t.Errorf("窄屏宽度 = %d，期望 %d", narrow.Width, want)
 	}
 	wide, err := Render(Card{Answer: "窄屏", Mode: WidthWide})
@@ -129,7 +129,7 @@ func TestRender_ScaleIsHonored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if want := 4 * 528; res.Width != want { // (480 + 48) × 4
+	if want := int((480+2*outerPadding)*4); res.Width != want {
 		t.Errorf("4x 宽度 = %d，期望 %d", res.Width, want)
 	}
 }
