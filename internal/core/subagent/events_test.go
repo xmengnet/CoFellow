@@ -220,7 +220,7 @@ func TestTaskStopCancelsBackgroundAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TaskStop failed: %v", err)
 	}
-	if !strings.Contains(stopOut, "stopped by user") {
+	if !strings.Contains(stopOut, "Successfully stopped task") {
 		t.Errorf("TaskStop output = %q", stopOut)
 	}
 
@@ -231,6 +231,11 @@ func TestTaskStopCancelsBackgroundAgent(t *testing.T) {
 	}
 	if inst.GetStatus() != StatusKilled {
 		t.Errorf("status after stop = %q, want killed", inst.GetStatus())
+	}
+	// 模型自己停的：停止者标记必须落成 model，killed 通知才能写成
+	// 「was stopped by CoFellow」而不是「by user」。
+	if got := inst.StopInitiator(); got != StopInitiatorModel {
+		t.Errorf("stop initiator = %q, want %q", got, StopInitiatorModel)
 	}
 }
 

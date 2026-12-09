@@ -974,7 +974,9 @@ UI 才能在工具卡进入 Running 的瞬间挂上子代理进度。注意这�
 - Running 时把消息放入 child loop 的 steer 队列（复用 P1-3），返回「已插入」；
 - 已完成后调用 `SendMessage` 会加载 child 历史并新开一轮（现状）。
 - `TaskOutput(agent_id)`：返回当前状态 + 最近输出 + 最终报告，不阻塞；
-- `TaskStop(agent_id)`：cancel 实例，状态 `failed`，错误 `stopped by user`。
+- `TaskStop(agent_id)`：cancel 实例，状态 `killed`，错误 `stopped by model`
+  （停止者记在实例上，killed 通知据此写 `was stopped by CoFellow`；用户在活跃
+  胶囊里点停止则记 `user`，通知写 `was stopped by user`，两者都要回投父会话）。
 
 **工具元数据**：`Agent` 保持 `RequiresUserInteraction:false`；子代理内部工具的权限由
 child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不能放宽（explore 固定只读）。

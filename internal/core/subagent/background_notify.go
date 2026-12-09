@@ -154,7 +154,12 @@ func isCanceledSubagentRun(err error) bool {
 }
 
 // formatSubagentNotification 生成模型可见的短通知。
-func formatSubagentNotification(agentID string, status SubagentStatus, description, report, errText string, usage SubagentUsage) string {
+//
+// 形状对齐原版 local_agent 通知：`<summary>` 是 `Agent "<描述>" <结局>`，
+// 失败原因跟在 "failed: " 后面，因此**不发 `<error>`**（原版如此，
+// 失败原因只有一份，模型不会读到两段互相竞争的叙述）；`<usage>` 只在
+// completed 时带，killed/failed 的用量对父模型的决策没有价值。
+func formatSubagentNotification(agentID string, status SubagentStatus, description, report, errText, initiator string, usage SubagentUsage) string {
 	description = strings.TrimSpace(description)
 	if description == "" {
 		description = "subagent task"
@@ -164,21 +169,46 @@ func formatSubagentNotification(agentID string, status SubagentStatus, descripti
 	sb.WriteString("<task-notification>\n")
 	sb.WriteString("<task-id>" + agentID + "</task-id>\n")
 	sb.WriteString("<status>" + string(status) + "</status>\n")
-	sb.WriteString("<summary>" + escapeNotificationText(description) + "</summary>\n")
-	if status == StatusFailed || status == StatusKilled {
-		if errText = strings.TrimSpace(errText); errText != "" {
-			sb.WriteString("<error>" + truncateNotificationText(errText) + "</error>\n")
+	sb.WriteString("<summary>Agent \"" + escapeNotificationText(description) + "\" " +
+		subagentOutcome(status, initiator, errText) + "</summary>\n")
+	if status == StatusCompleted {
+		if report = strings.TrimSpace(report); report != "" {
+			sb.WriteString("<result>" + truncateNotificationText(report) + "</result>\n")
 		}
-	} else if report = strings.TrimSpace(report); report != "" {
-		sb.WriteString("<result>" + truncateNotificationText(report) + "</result>\n")
-	}
-	// 用量随完成通知一起回投：父模型不需要额外 TaskOutput 就能评估这次委派的成本。
-	if block := formatAgentUsage(usage); block != "" {
-		sb.WriteString(block)
-		sb.WriteString("\n")
+		// 用量随完成通知一起回投：父模型不需要额外 TaskOutput 就能评估这次委派的成本。
+		if block := formatAgentUsage(usage); block != "" {
+			sb.WriteString(block)
+			sb.WriteString("\n")
+		}
 	}
 	sb.WriteString("</task-notification>")
 	return sb.String()
+}
+
+// subagentOutcome 生成 summary 里的结局短语，措辞与原版
+// formatLocalAgentOutcome 一致：被用户停 / 被 CoFellow（模型 TaskStop）停 /
+// 系统停，三者对父模型的意义不同，不能混成一句。
+func subagentOutcome(status SubagentStatus, initiator, errText string) string {
+	switch status {
+	case StatusCompleted:
+		return "finished"
+	case StatusKilled:
+		switch initiator {
+		case StopInitiatorModel:
+			// TaskStop 是模型自己停的，说清楚「是你自己停的」，别让父模型以为外部打断了它。
+			return "was stopped by CoFellow"
+		case StopInitiatorUser:
+			return "was stopped by user"
+		default:
+			return "was stopped"
+		}
+	default:
+		reason := strings.TrimSpace(errText)
+		if reason == "" {
+			reason = "Unknown error"
+		}
+		return "failed: " + escapeNotificationText(reason)
+	}
 }
 
 // truncateNotificationText 按 rune 截断，避免把超长报告整段塞进下一次请求。

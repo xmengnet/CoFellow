@@ -140,7 +140,20 @@ type SubagentInstance struct {
 	// permissionWaiting 表示当前正阻塞在用户审批上。等待用户不是停滞：
 	// 监听必须跳过，否则会在用户还没看到弹窗时就催「子代理卡住了」。
 	permissionWaiting bool
+	// stopInitiator 记录「谁把这次执行停下的」：user（胶囊/App 停止）或 model
+	// （TaskStop）。它决定 killed 通知的措辞，也是「该不该回投通知」的依据：
+	// 被显式停止必须告诉父模型；应用退出等系统路径不写它，保持静默。
+	// 与下面对齐原版 SubagentStopOptions.initiator。
+	stopInitiator string
 }
+
+// 停止者取值，语义对齐原版 SubagentStopOptions.initiator。
+const (
+	// StopInitiatorUser 是用户主动停止（活跃胶囊的停止按钮、App 侧停止请求）。
+	StopInitiatorUser = "user"
+	// StopInitiatorModel 是模型自己调 TaskStop 停止。
+	StopInitiatorModel = "model"
+)
 
 // Done 返回等待子智能体完成的只读通道
 func (inst *SubagentInstance) Done() <-chan struct{} {

@@ -865,7 +865,19 @@ func (m *Manager) untrackRunning(id string) {
 
 // Cancel 取消一个正在后台运行的子代理。
 // 返回 false 表示该实例不在运行（已完成或不存在），不是错误。
+//
+// 默认停止者是用户：这个入口只被「用户在界面上点停止」调用（活跃胶囊的停止
+// 按钮、App 侧停止请求）。模型自己停走 CancelBy(…, StopInitiatorModel)。
 func (m *Manager) Cancel(id string) bool {
+	return m.CancelBy(id, StopInitiatorUser)
+}
+
+// CancelBy 按指定停止者取消子代理，语义对齐原版 SubagentStopOptions.initiator。
+//
+// initiator 会写进实例并随 killed 通知回投父会话（"was stopped by user" /
+// "was stopped by CoFellow"）；空串等同于「系统路径」，既不改措辞也不回投通知
+// ——应用退出（CancelAll）必须保持静默，不能因为收尾而凭空起一个回合。
+func (m *Manager) CancelBy(id, initiator string) bool {
 	m.cancelMu.Lock()
 	cancel, ok := m.running[id]
 	m.cancelMu.Unlock()
@@ -875,7 +887,7 @@ func (m *Manager) Cancel(id string) bool {
 	// 先写终态再断 ctx：执行协程可能立刻从 ExecuteTurn 返回，晚一步写标记
 	// 就会与 runInstance 的状态判定赛跑，把用户主动停止误报成 failed。
 	if inst, ok := m.Get(id); ok {
-		inst.markStopped("stopped by user")
+		inst.markStopped(stopReasonText(initiator), initiator)
 	}
 	cancel()
 	// 取消只断开 ctx 对前台命令的传播；后台 bash 是刻意脱离 ctx 的，
@@ -1007,12 +1019,19 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 		Status:       status,
 	})
 	// 后台完成通知：父会话正忙时由下一次模型步取走；空闲时唤醒一个新回合。
-	// 用户停止本轮/应用退出会取消子代理 ctx：这是「不继续」的明确意图，
-	// 不能再凭空起一个回合去处理失败结果。
-	notify := notifyOnComplete && parentSessionID != "" && !isCanceledSubagentRun(err)
+	//
+	// 被显式停止（用户点停止 / 模型 TaskStop）**同样要回投**——父模型不收到这条
+	// killed 通知就会一直等一个永远不来的结果。只有两条路静默：
+	//   - 上下文被系统路径取消（应用退出、停止整轮的级联取消）：没写 stopInitiator，
+	//     这是「不要继续」的明确意图，凭空起一个回合去处理失败结果毫无意义；
+	//   - 通知本身被关掉或没有父会话（同步执行由 hand-back 直接交付）。
+	notify := false
+	if notifyOnComplete && parentSessionID != "" {
+		notify = !isCanceledSubagentRun(err) || inst.StopInitiator() != ""
+	}
 	if notify {
 		m.enqueueBackgroundNotification(parentSessionID,
-			formatSubagentNotification(agentID, status, desc, report, errText, inst.usageSnapshot()))
+			formatSubagentNotification(agentID, status, desc, report, errText, inst.StopInitiator(), inst.usageSnapshot()))
 	}
 	close(doneChan)
 	m.pruneInstances()

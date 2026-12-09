@@ -243,7 +243,7 @@ func (t *TaskStopTool) Metadata() tools.ToolMetadata {
 		Category:     "多智能体",
 		DisplayTitle: "TaskStop",
 		Icon:         "circle-stop",
-		Description:  "停止指定的子智能体（agent_id，状态置为 killed，原因 stopped by user）或后台 bash 任务（task_id）。仅对运行中的实例有效。",
+		Description:  "停止指定的子智能体（agent_id，状态置为 killed）或后台 bash 任务（task_id）。仅对运行中的实例有效。",
 		ReadOnly:     false,
 		Parameters: map[string]interface{}{
 			"type": "object",
@@ -283,14 +283,15 @@ func (t *TaskStopTool) Execute(_ context.Context, rawInput json.RawMessage) (str
 		return "", fmt.Errorf("subagent %q not found", id)
 	}
 
-	if !t.manager.Cancel(id) {
+	if !t.manager.CancelBy(id, StopInitiatorModel) {
 		// 不在运行：已完成/已失败，或同步执行（同步执行期间父轮自己就在阻塞，无法从这里停）。
 		return fmt.Sprintf("Subagent [%s] is not running (status: %s); nothing to stop.", id, inst.GetStatus()), nil
 	}
 
-	// Manager.Cancel 在断开 ctx 之前已写入 killed 终态：保证执行协程退出时
-	// 不会把「用户主动停止」误判成 failed，同一轮的 TaskOutput 也能立刻读到。
-	return fmt.Sprintf("Subagent [%s] stopped by user.", id), nil
+	// Manager.CancelBy 在断开 ctx 之前已写入 killed 终态与停止者标记：保证执行协程
+	// 退出时不会把「主动停止」误判成 failed，killed 通知也能说清「是模型自己停的」。
+	// 措辞对齐原版 TaskStop 的成功输出。
+	return fmt.Sprintf("Successfully stopped task: %s", id), nil
 }
 
 // stopBackgroundTask 终止一条后台 bash 任务；已结束的任务按幂等处理。
@@ -311,15 +312,39 @@ func (t *TaskStopTool) stopBackgroundTask(id string) (string, error) {
 	return fmt.Sprintf("Background task [%s] stopped.", id), nil
 }
 
-// markStopped 标记实例被用户停止。
-func (inst *SubagentInstance) markStopped(reason string) {
+// markStopped 标记实例被显式停止。
+//
+// initiator 记录是谁停的（user / model，见 StopInitiator*）：killed 通知的
+// 措辞与「要不要回投」都靠它区分。空串表示系统路径（如应用退出级联取消），
+// 既不改措辞也不回投通知。
+func (inst *SubagentInstance) markStopped(reason, initiator string) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	if inst.Status == StatusCompleted || inst.Status == StatusFailed || inst.Status == StatusKilled {
 		return
 	}
 	inst.Status = StatusKilled
+	inst.stopInitiator = initiator
 	if inst.Error == "" {
 		inst.Error = reason
 	}
+}
+
+// stopReasonText 生成实例 Error 里的原因文案（UI 与子会话说明行会读到）。
+func stopReasonText(initiator string) string {
+	switch initiator {
+	case StopInitiatorModel:
+		return "stopped by model"
+	case StopInitiatorUser:
+		return "stopped by user"
+	default:
+		return "stopped"
+	}
+}
+
+// StopInitiator 返回停止者（user / model）；未被显式停止时为空串。
+func (inst *SubagentInstance) StopInitiator() string {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.stopInitiator
 }
