@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/tools"
 	"liyp.cc/cofellow/internal/tools/bash"
@@ -419,5 +421,88 @@ func TestComposerStatusActivityIncludesBackgroundBash(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("活跃中"); ok {
 		t.Error("activity capsule should disappear once no task is running")
+	}
+}
+
+// TestComposerStatusActivitySubagentStop 验证「活跃中」胶囊把运行中的子代理
+// 计入，详情里的子代理行与 bash 行同规格：悬停才浮出停止入口，
+// 点击后调用宿主注入的取消回调（用户明确要求「子代理也要加上停止按钮」）。
+func TestComposerStatusActivitySubagentStop(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_sub"}
+	app.Messages = []*ChatMessageItem{{
+		ID:   1,
+		Role: types.RoleAssistant,
+		Tools: []*ToolDisplayItem{{
+			ToolCallID: "call_agent",
+			ToolName:   "Agent",
+			State:      types.ToolStateRunning,
+			Subagent: &SubagentProgress{
+				AgentID:     "agent_long",
+				Type:        "general-purpose",
+				Description: "编译整个仓库",
+				Status:      string(subagent.StatusRunning),
+				Step:        3,
+			},
+		}},
+	}}
+
+	var canceled []string
+	app.SubagentCancel = func(agentID string) error {
+		canceled = append(canceled, agentID)
+		return nil
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if _, ok := tt.Find("活跃中"); !ok {
+		t.Fatalf("expected activity capsule to render for a running subagent")
+	}
+
+	if err := tt.Click("活跃中"); err != nil {
+		t.Fatalf("failed to click activity capsule: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	// 详情行按按钮 Label 定位：标题文案与正文里的 Agent 卡同名，
+	// 直接 Find(description) 会命中正文那张卡而不是浮层里的行。
+	row, ok := tt.Find("查看子代理详情")
+	if !ok {
+		t.Fatalf("expected the running subagent row in activity details")
+	}
+	if _, ok := tt.Find("停止子代理"); ok {
+		t.Errorf("stop control must stay hidden until the subagent row is hovered")
+	}
+
+	// 悬停子代理行才浮出停止图标；图标必须留在 300px 面板内、且不与标题重叠。
+	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.Frame()
+	tt.Frame()
+	stop, ok := tt.Find("停止子代理")
+	if !ok {
+		t.Fatalf("hovering the subagent row should reveal the stop control")
+	}
+	header, _ := tt.Find("活跃任务")
+	const headerInset = 32
+	panelRight := header.X - headerInset + 300
+	if stop.X+stop.W > panelRight {
+		t.Errorf("stop control (right=%.1f) must stay inside the 300px panel (right=%.1f)",
+			stop.X+stop.W, panelRight)
+	}
+	row, _ = tt.Find("查看子代理详情")
+	if row.X+row.W > stop.X {
+		t.Errorf("subagent title (right=%.1f) overlaps the stop control (x=%.1f)",
+			row.X+row.W, stop.X)
+	}
+
+	if err := tt.Click("停止子代理"); err != nil {
+		t.Fatalf("click stop in activity details: %v", err)
+	}
+	if len(canceled) != 1 || canceled[0] != "agent_long" {
+		t.Fatalf("stop control should cancel the running subagent, got %v", canceled)
+	}
+	if app.SidePaneOpen {
+		t.Error("stopping a subagent must not open its detail tab")
 	}
 }

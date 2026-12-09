@@ -366,35 +366,59 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 
 // subagentActivityRow 渲染一条运行中的子代理：与待办/文件行同款尺寸与悬停，
 // 点击收起浮层并打开子会话详情标签页。
+//
+// 停止入口与后台 bash 行同规格（用户明确要求「子代理也要加上停止按钮」）：
+// 标题区 Grow(1).Basis(0).MinWidth(0) 只吃剩余宽度，停止图标是它的兄弟节点，
+// 悬停才出现、未悬停时用 20×20 同宽占位——否则鼠标移入会重排这一行。
 func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *ToolDisplayItem) {
-	row := ui.ButtonBase(c).Padding(4, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
-		AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch).
-		Cursor(ui.CursorPointer).Label("查看子代理详情")
-	if row.Hovered() {
+	row := ui.Row(c).FillWidth().MinHeight(28).Padding(2, 4).Radius(tk.BorderRadiusSM).
+		AlignItems(ui.Center).Gap(6).AlignSelf(ui.Stretch)
+	hovered := row.Hovered()
+	if hovered {
 		row.Background(tk.FillTertiary)
 	}
 	row.Children(func() {
-		display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextSecondary)
-		desc := item.Subagent.Description
-		if desc == "" {
-			desc = item.Subagent.Type
+		open := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).Padding(2, 4).
+			Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
+			Cursor(ui.CursorPointer).Label("查看子代理详情")
+		open.Children(func() {
+			display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
+				TextColor(tk.TextSecondary).Shrink(0)
+			desc := item.Subagent.Description
+			if desc == "" {
+				desc = item.Subagent.Type
+			}
+			if desc == "" {
+				desc = "子代理"
+			}
+			display.Text(c, desc, display.TextProps{
+				FontSize: FontSmall, Rows: 1,
+			}).Grow(1).Basis(0).MinWidth(0)
+		})
+		if open.Clicked() {
+			app.StatusActivityOpen = false
+			app.OpenSubagentTab(item)
 		}
-		if desc == "" {
-			desc = "子代理"
-		}
-		display.Text(c, desc, display.TextProps{FontSize: FontSmall, Rows: 1})
-		ui.Spacer(c)
+
 		if step := item.Subagent.Step; step > 0 {
 			display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
+				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+			}).Shrink(0)
+		}
+
+		// 只有运行中的子代理才出现在这条列表里（activityCapsuleDetails 已过滤），
+		// 所以停止入口无条件渲染；占位保证悬停时布局不跳。
+		if hovered {
+			if iconButton(c, lucide.CircleStop(), iconButtonProps{
+				Label: "停止子代理", Tip: "停止运行中的子代理",
+				Size: iconBtnSmall, Danger: true,
+			}).Clicked() {
+				app.stopSubagent(item.Subagent.AgentID)
+			}
+		} else {
+			ui.Box(c).Width(20).Height(20).Shrink(0)
 		}
 	})
-	if row.Clicked() {
-		app.StatusActivityOpen = false
-		app.OpenSubagentTab(item)
-	}
 }
 
 // backgroundTaskRow 渲染一条后台 bash 任务：标题 + 紧凑时长，
@@ -482,6 +506,20 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 			Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 		}).Shrink(0)
 	})
+}
+
+// stopSubagent 停止一个运行中的子代理并提示失败原因。
+//
+// 真正的取消逻辑在 subagent.Manager.Cancel 里：它会写 killed 状态并把
+// 「被用户停止」的通知回投给父会话，所以父模型会收到 follow-up 而不是干等。
+// 这里只负责把宿主注入的回调翻译成一次提示。
+func (app *ChatApp) stopSubagent(id string) {
+	if app.SubagentCancel == nil {
+		return
+	}
+	if err := app.SubagentCancel(id); err != nil {
+		app.toast(feedback.ToastError, "停止子代理失败", err.Error())
+	}
 }
 
 // stopBackgroundTask 停止一个后台任务并提示失败原因。

@@ -785,6 +785,11 @@ type ChatApp struct {
 	// SubagentReload 由宿主注入：设置页保存子智能体模型覆盖后，
 	// 让 Runtime 的 Manager 重新载入规格，否则覆盖要到下次启动才生效。
 	SubagentReload func()
+	// SubagentCancel 由宿主注入：活跃胶囊里的停止按钮据此终止运行中的子代理。
+	// UI 不持有 subagent.Manager（它只在 Runtime 手里），所以停止动作走回调；
+	// 返回错误表示这一下没停到（通常是对手已经跑完），由 UI 提示给用户。
+	// 未注入时（无头测试）点击不产生效果，但按钮仍渲染，布局不受影响。
+	SubagentCancel func(agentID string) error
 	// MemoryEnabled 是记忆总开关的 UI 事实；启动时由宿主从 Runtime 注入，
 	// 用户在设置里切换时由 SetMemoryEnabled 先写盘、再更新此字段并回调运行时。
 	MemoryEnabled bool

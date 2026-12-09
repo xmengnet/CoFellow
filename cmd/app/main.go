@@ -385,6 +385,21 @@ func main() {
 			rt.SubagentMgr.Reload()
 		}
 	}
+	// 活跃胶囊里子代理行的停止按钮。Cancel 会写 killed 状态并把「被用户停止」
+	// 的通知回投父会话，因此父模型会把这一轮说完，而不是干等一个不来的结果。
+	chatApp.SubagentCancel = func(agentID string) error {
+		if rt.SubagentMgr == nil {
+			return fmt.Errorf("子智能体管理器未就绪")
+		}
+		// 返回 false 说明这条子代理已经自然结束、只是胶囊还没刷新：
+		// 对用户来说等于「没停到」，提示一下顺带立刻重绘。
+		if !rt.SubagentMgr.Cancel(agentID) {
+			chatApp.RefreshFromAgent()
+			return fmt.Errorf("子代理已不在运行")
+		}
+		chatApp.RefreshFromAgent()
+		return nil
+	}
 	chatApp.OnModelConfigUpdated = func(modelCfg config.ModelConfig) {
 		_ = rt.UpdateModelConfig(modelCfg)
 	}
