@@ -23,6 +23,24 @@ import (
 // 拿不到任何线索。后台维护动作必须留下可追踪的痕迹。
 var log = logging.New("memory.extraction")
 
+// 提炼请求的预算与窗口。
+//
+// 超时从 30s 提到 3 分钟：提炼是一次完整模型调用，历史上它和主对话共用
+// 思考档位，30s 在 max 档下必然超时（网关日志里是一串 499 after 30.00s），
+// 而失败又被后台 goroutine 吞掉，用户只看到「记忆不更新」。整理器早就是
+// 3 分钟，两者不该相差一个量级。
+const (
+	extractTimeout = 3 * time.Minute
+	// extractionWindowMessages 是发给提炼器的最多消息条数。
+	// 第一轮提炼的游标是 0，不加窗口会把整段历史（含全部工具输出）发出去。
+	extractionWindowMessages = 40
+	// extractionWindowChars 是 transcript 的字符预算，超出的旧消息直接不发送。
+	// 提炼只需要「最近发生了什么」，不需要完整上下文。
+	extractionWindowChars = 24_000
+	// toolOutputMaxChars 是单条工具结果保留的字符数（保留开头，截断处标注）。
+	toolOutputMaxChars = 600
+)
+
 // ExtractorClient 专用于提取事实的轻量模型接口
 type ExtractorClient interface {
 	Extract(ctx context.Context, transcript string, existingManifest []store.MemoryManifestItem) ([]*store.MemoryEntry, error)
@@ -65,12 +83,34 @@ func (e *MemoryExtractor) SetConsolidator(c IndexConsolidator) {
 	e.consolidator = c
 }
 
-// NewMemoryExtractor 创建异步提取器
+// NewMemoryExtractor 创建异步提取器。
+//
+// 构造期客户端同样降到辅助口径：装配层传入的就是主对话客户端（max 档），
+// 不降档时这条链路在 3 分钟内也可能跑不完一次提炼。
 func NewMemoryExtractor(store *store.MemoryStore, client ExtractorClient) *MemoryExtractor {
 	return &MemoryExtractor{
 		store:  store,
-		client: client,
+		client: auxiliaryExtractorClient(client),
 	}
+}
+
+// auxiliaryExtractorClient 把模型客户端收敛成辅助调用口径。
+//
+// 只处理 ModelExtractor（它持有 loop.ModelClient 并能被克隆）；测试桩与
+// 其他实现原样返回，不改变它们的可观测行为。
+func auxiliaryExtractorClient(client ExtractorClient) ExtractorClient {
+	switch c := client.(type) {
+	case *ModelExtractor:
+		if c == nil || c.model == nil {
+			return client
+		}
+		clone := *c
+		clone.model = loop.AuxiliaryModel(c.model)
+		return &clone
+	case nil:
+		return nil
+	}
+	return client
 }
 
 // FreshCursor 返回共享同一记忆库与模型、但游标独立的提取器。
@@ -96,11 +136,12 @@ func (e *MemoryExtractor) TriggerAsync(history []types.ModelMessage) {
 //
 // model 为 nil 时回落到构造期客户端。会话级模型与全局模型不同时，旧路径
 // 会向全局模型白发一次提炼请求（常因 30s 超时被取消），这里改用它自己
-// 跑过的客户端。
+// 跑过的客户端。无论走哪条路径都先降到辅助口径（最低思考档 + 输出上限），
+// 否则会话模型是 max 档时提炼仍会超时。
 func (e *MemoryExtractor) TriggerAsyncWithModel(history []types.ModelMessage, model loop.ModelClient) {
 	client := e.client
 	if model != nil {
-		client = NewModelExtractor(model)
+		client = NewModelExtractor(loop.AuxiliaryModel(model))
 	}
 	e.triggerAsyncWith(history, client)
 }
@@ -111,9 +152,18 @@ func (e *MemoryExtractor) triggerAsyncWith(history []types.ModelMessage, client 
 	copy(copied, history)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), extractTimeout)
 		defer cancel()
-		_ = e.extractWith(ctx, copied, client)
+		// 失败必须留痕：这条链路此前用 `_ =` 吞掉全部错误，导致「记忆不更新」
+		// 在日志里完全不可见（用户只看到条目数不涨）。错误对象走 Error 字段，
+		// 与 memory.dream 的写法一致——超时 / JSON 解析失败 / 上游 4xx 的
+		// 处理方式完全不同，必须能拿到原文。
+		if err := e.extractWith(ctx, copied, client); err != nil {
+			log.Error("memory.extract.failed", "记忆提炼失败", err, logging.Fields{
+				Status:  "failed",
+				Context: map[string]any{"dir": e.store.BaseDir(), "messages": len(copied)},
+			})
+		}
 		// 提炼可能刚把索引推过上限；此时收敛一次记忆库。
 		// 放在提取之后而不是之前：先让新事实落盘，合并才有东西可合。
 		e.consolidateIfIndexOverLimit(context.Background())
@@ -154,15 +204,11 @@ func (e *MemoryExtractor) extractWith(ctx context.Context, history []types.Model
 		return nil
 	}
 
-	// 过滤并格式化近期的对话文本
-	var sb strings.Builder
-	for _, msg := range pending {
-		if msg.Role == types.RoleSystem {
-			continue
-		}
-		sb.WriteString(fmt.Sprintf("[%s]: %s\n", msg.Role, msg.Content.PlainText()))
-	}
-	recentText := sb.String()
+	// 过滤并格式化近期的对话文本。
+	// 先按消息条数与字符预算双限窗：游标为 0（新会话首轮 / 压缩后重置）时，
+	// pending 就是整段历史，其中绝大部分是 bash 输出与文件正文，既拖长
+	// 模型时间也几乎不含可沉淀的事实。
+	recentText := buildTranscript(pending)
 	if strings.TrimSpace(recentText) == "" {
 		e.lastMsgCount = len(history)
 		return nil
@@ -176,12 +222,20 @@ func (e *MemoryExtractor) extractWith(ctx context.Context, history []types.Model
 	// 调用提取模型。优先走带动作的路径：它能判断「并入旧条目」，
 	// 从源头抑制膨胀；不理解动作的客户端退回纯追加。
 	var result *extractionResult
+	// applyCtx 用于落盘阶段：模型调用超时后 ctx 已取消，若沿用同一个 ctx，
+	// Apply 里的 ctx.Err() 检查会把兜底结果一起丢掉——兜底等于白做。
+	applyCtx := ctx
 	if actor, ok := client.(ActionExtractor); ok {
 		res, err := actor.ExtractActions(ctx, recentText, manifest)
 		if err != nil {
-			return fmt.Errorf("extraction model call failed: %w", err)
+			// 兜底：模型调用失败（超时 / 上游拒绝 / JSON 解析失败）时退回正则
+			// 启发式，至少让「请记住 / 以后都 / 必须使用」这类显式声明落盘。
+			// 改造 26329a1 曾删掉这条回退，结果一次超时就让整轮提炼彻底丢失。
+			result = e.heuristicFallback(recentText, manifest, err)
+			applyCtx = context.WithoutCancel(ctx)
+		} else {
+			result = res
 		}
-		result = res
 	} else {
 		entries, err := client.Extract(ctx, recentText, manifest)
 		if err != nil {
@@ -190,12 +244,89 @@ func (e *MemoryExtractor) extractWith(ctx context.Context, history []types.Model
 		result = &extractionResult{Add: entries}
 	}
 
-	if _, err := newApplier(e.store).Apply(ctx, result); err != nil {
+	stats, err := newApplier(e.store).Apply(applyCtx, result)
+	if err != nil {
 		return fmt.Errorf("failed to apply extracted memories: %w", err)
+	}
+	// 成功也要留痕：只有失败日志时，「到底跑没跑、写了多少」仍然无从判断。
+	if stats.Created+stats.Updated > 0 || stats.Filtered > 0 {
+		log.Info("memory.extract.done", "记忆提炼完成", logging.Fields{
+			Status: "completed",
+			Context: map[string]any{
+				"dir":        e.store.BaseDir(),
+				"created":    stats.Created,
+				"updated":    stats.Updated,
+				"filtered":   stats.Filtered,
+				"skipped":    stats.Skipped,
+				"messages":   len(pending),
+				"transcript": len(recentText),
+			},
+		})
 	}
 
 	e.lastMsgCount = len(history)
 	return nil
+}
+
+// buildTranscript 把待提炼的消息渲染成带角色标注的纯文本。
+//
+// 双层限窗（条数 + 字符）都从**最新**往回取：游标为 0 时 pending 是整段
+// 历史，若不限窗，一次提炼要发送几十万字符（含全部 bash 输出与文件正文），
+// 模型在 3 分钟内也读不完。工具消息额外截断单条长度——它是体积的主要来源，
+// 且其中几乎不含需要沉淀的「用户事实」。
+func buildTranscript(pending []types.ModelMessage) string {
+	start := len(pending) - extractionWindowMessages
+	if start < 0 {
+		start = 0
+	}
+	var lines []string
+	used := 0
+	for i := len(pending) - 1; i >= start; i-- {
+		msg := pending[i]
+		if msg.Role == types.RoleSystem {
+			continue
+		}
+		text := strings.TrimSpace(msg.Content.PlainText())
+		if text == "" && len(msg.ToolCalls) == 0 {
+			continue
+		}
+		if msg.Role == types.RoleTool && len([]rune(text)) > toolOutputMaxChars {
+			runes := []rune(text)
+			text = string(runes[:toolOutputMaxChars]) + "\n…（工具输出已截断）"
+		}
+		line := fmt.Sprintf("[%s]: %s\n", msg.Role, text)
+		if used+len(line) > extractionWindowChars && len(lines) > 0 {
+			break
+		}
+		used += len(line)
+		lines = append(lines, line)
+	}
+	// 上面是从新到旧收集，输出前翻回时间正序：模型读正序的对话更稳定。
+	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
+		lines[i], lines[j] = lines[j], lines[i]
+	}
+	return strings.Join(lines, "")
+}
+
+// heuristicFallback 在模型提炼失败时退回正则启发式。
+//
+// 与 ModelExtractor.Extract 的旧兜底同一语义：宁可少记，也不能因为一次
+// 超时/上游抖动让「用户明确说过的偏好」完全丢失。命中为空时返回空结果，
+// 调用方照常收尾（游标推进），不会反复重试。
+func (e *MemoryExtractor) heuristicFallback(transcript string, manifest []store.MemoryManifestItem, cause error) *extractionResult {
+	entries, err := NewHeuristicExtractor().Extract(context.Background(), transcript, manifest)
+	if err != nil {
+		return &extractionResult{}
+	}
+	log.Warn("memory.extract.fallback", "提炼模型失败，退回启发式规则", logging.Fields{
+		Context: map[string]any{
+			"dir":       e.store.BaseDir(),
+			"reason":    cause.Error(),
+			"recovered": len(entries),
+		},
+		Status: "fallback",
+	})
+	return &extractionResult{Add: entries}
 }
 
 // consolidateIfIndexOverLimit 在索引装不下时收敛一次记忆库。
