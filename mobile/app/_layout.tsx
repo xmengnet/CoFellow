@@ -4,7 +4,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import { AppState, Platform, View } from 'react-native';
 
-import { mobileUserAgentFor, setMobileUserAgent } from '../src/api/client';
+import { mobileUserAgentFor, setMobileDeviceIdentity, setMobileUserAgent } from '../src/api/client';
+import { deviceDisplayName, ensureDeviceId } from '../src/system/device-identity';
 import { isRecord, payloadString, type TurnEvent } from '@shared/events';
 import { subscribeNotableEvents } from '../src/api/sse';
 import type { SessionMeta } from '../src/api/types';
@@ -73,7 +74,14 @@ export default function RootLayout() {
   }, [hydratePreferences]);
 
   useEffect(() => {
-    void hydrate();
+    // 先确保设备身份就绪再 hydrate：桌面按设备 ID 维护白名单，若在身份注入前
+    // 就发请求，第一轮会缺设备头被判为未授权。ensureDeviceId 读 SecureStore
+    // 是毫秒级，失败也会返回一个可用 ID，不会卡住启动。
+    void (async () => {
+      const id = await ensureDeviceId();
+      setMobileDeviceIdentity(id, deviceDisplayName());
+      await hydrate();
+    })();
   }, [hydrate]);
 
   useEffect(() => {

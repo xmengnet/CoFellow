@@ -11,7 +11,7 @@
 
 import EventSource from 'react-native-sse';
 
-import { currentUserAgent, PHONE_CLIENT_HEADER, type Client } from './client';
+import { currentUserAgent, deviceIdentityHeaders, PHONE_CLIENT_HEADER, type Client } from './client';
 import { parseTurnEvent, SESSION_EVENT_KINDS, type SessionEventKind, type TurnEvent } from '@shared/events';
 
 export interface StreamStatusError {
@@ -90,11 +90,13 @@ function openEventSource(
 ): SessionStream {
   const source = new EventSource<SessionEventKind>(url, {
     pollingInterval: 3000,
-    // 与 REST 请求同样的头：SSE 建连也算「手机在线」，UA 与 REST 用同一个。
+    // 与 REST 请求同样的头：SSE 建连也算「手机在线」，UA 与 REST 用同一个，
+    // 设备身份头让桌面在 SSE 请求上也能登记/校验这台设备。
     headers: {
       Accept: 'text/event-stream',
       'User-Agent': currentUserAgent(),
       [PHONE_CLIENT_HEADER]: 'rn',
+      ...deviceIdentityHeaders(),
     },
   });
 

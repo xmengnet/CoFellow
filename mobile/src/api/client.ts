@@ -123,6 +123,41 @@ export const PHONE_CLIENT_HEADER = 'X-CoFellow-Phone';
 const PHONE_CLIENT_VALUE = 'rn';
 
 /**
+ * 设备身份头：一码多设备模型下，桌面按设备 ID 维护白名单（逐台批准）。
+ *
+ * 与 Go 侧 remote.DeviceIDHeader / DeviceNameHeader / DeviceKindHeader 一致。
+ * Device ID 是这台安装首次启动时生成的稳定随机串（存 SecureStore），
+ * 不随配对链接变化；桌面据此把「登录同一台桌面」的每台手机区分开。
+ */
+export const DEVICE_ID_HEADER = 'X-CoFellow-Device-Id';
+export const DEVICE_NAME_HEADER = 'X-CoFellow-Device-Name';
+export const DEVICE_KIND_HEADER = 'X-CoFellow-Device-Kind';
+const DEVICE_KIND_VALUE = 'mobile';
+
+let mobileDeviceId = '';
+let mobileDeviceName = '';
+
+/** setMobileDeviceIdentity 由 App 启动时注入安装 ID 与设备名。 */
+export function setMobileDeviceIdentity(id: string, name: string): void {
+  mobileDeviceId = id.trim();
+  mobileDeviceName = name.trim();
+}
+
+/** currentDeviceId 返回当前设备 ID（空表示尚未注入）。 */
+export function currentDeviceId(): string {
+  return mobileDeviceId;
+}
+
+/** deviceIdentityHeaders 返回设备身份相关的请求头（未注入时缺省为空）。 */
+export function deviceIdentityHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (mobileDeviceId) headers[DEVICE_ID_HEADER] = mobileDeviceId;
+  if (mobileDeviceName) headers[DEVICE_NAME_HEADER] = mobileDeviceName;
+  headers[DEVICE_KIND_HEADER] = DEVICE_KIND_VALUE;
+  return headers;
+}
+
+/**
  * 手机端 User-Agent，形如 `CoFellow-Mobile/0.1.0 (android)`。
  *
  * 沿用 Go 侧 config.UserAgent() 的 `<产品>/<版本>` 惯例，只在末尾补平台名。
@@ -189,6 +224,7 @@ export class Client {
         Accept: 'application/json',
         'User-Agent': mobileUserAgent,
         [PHONE_CLIENT_HEADER]: PHONE_CLIENT_VALUE,
+        ...deviceIdentityHeaders(),
         ...(init?.headers as Record<string, string> | undefined),
       };
       if (init?.body) headers['Content-Type'] = 'application/json';
@@ -584,6 +620,9 @@ export class Client {
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('User-Agent', mobileUserAgent);
       xhr.setRequestHeader(PHONE_CLIENT_HEADER, PHONE_CLIENT_VALUE);
+      for (const [k, v] of Object.entries(deviceIdentityHeaders())) {
+        xhr.setRequestHeader(k, v);
+      }
       xhr.onload = () => {
         const text = xhr.responseText ?? '';
         if (xhr.status >= 200 && xhr.status < 300) {
@@ -826,6 +865,9 @@ export class Client {
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('User-Agent', mobileUserAgent);
       xhr.setRequestHeader(PHONE_CLIENT_HEADER, PHONE_CLIENT_VALUE);
+      for (const [k, v] of Object.entries(deviceIdentityHeaders())) {
+        xhr.setRequestHeader(k, v);
+      }
       xhr.onload = () => {
         const text = xhr.responseText ?? '';
         if (xhr.status >= 200 && xhr.status < 300) {
