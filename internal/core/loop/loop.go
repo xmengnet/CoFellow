@@ -1470,17 +1470,6 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	if opts.OnTurnStart != nil {
 		opts.OnTurnStart()
 	}
-	if opts.AgentListing != nil {
-		if listing := strings.TrimSpace(opts.AgentListing()); listing != "" {
-			// 与 loopGuardReminder 同口径：只改本轮请求历史，不调 noteAdded，
-			// 否则会作为用户消息落进 transcript。
-			history = append(history, types.ModelMessage{
-				Role:      types.RoleUser,
-				Content:   types.NewTextContent("[System Note: " + listing + "]"),
-				CreatedAt: time.Now(),
-			})
-		}
-	}
 	if opts.WorkspacePath != "" {
 		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)
 	}
@@ -1739,6 +1728,26 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			}
 			note = l.noteAdded(note)
 			history = append(history, note)
+		}
+	}
+
+	// 子代理类型清单作为本轮 ambient 附件注入（对齐原版 agent_listing_delta）：
+	// 原版在上下文公告之后、技能公告之前把 synthetic user notice 挂到请求历史，
+	// 位置在用户消息之后。这里同样必须在「幂等追加用户消息」与 pre-turn hooks
+	// 之后：否则 needAppend 会失配（同一份用户内容发两遍，图片双倍计费），
+	// 而 isFirstSessionTurn 会把这条 user 角色 note 当成已有历史，导致
+	// SessionStart hook 永不触发。
+	if opts.AgentListing != nil {
+		if listing := strings.TrimSpace(opts.AgentListing()); listing != "" {
+			// 只进本轮请求，不调 noteAdded：它与原版「每轮只发增量的 attachment」
+			// 不同，下一轮会重新生成，落盘会让历史里累积重复清单。
+			history = append(history, types.ModelMessage{
+				ID:        turnID + "_agent_listing",
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent("[System Note: " + listing + "]"),
+				Synthetic: true,
+				CreatedAt: time.Now(),
+			})
 		}
 	}
 
