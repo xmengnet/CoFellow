@@ -25,16 +25,23 @@ func TestThemeCatalog_BuiltinGroups(t *testing.T) {
 	light := cat.list(false)
 	dark := cat.list(true)
 
-	if len(light) != 2 {
-		t.Fatalf("浅色主题 = %d 个，期望 2（lobe + latte）", len(light))
+	wantLight := []string{config.ThemeLobe, "catppuccin-latte", "dracula-alucard", "gruvbox-light", "one-light"}
+	if len(light) != len(wantLight) {
+		t.Fatalf("浅色主题 = %d 个，期望 %d", len(light), len(wantLight))
 	}
-	if light[0].ID != config.ThemeLobe || light[1].ID != "catppuccin-latte" {
-		t.Fatalf("浅色主题顺序 = %q/%q", light[0].ID, light[1].ID)
+	for i, want := range wantLight {
+		if light[i].ID != want {
+			t.Fatalf("浅色主题第 %d 个 = %q，期望 %q", i, light[i].ID, want)
+		}
 	}
-	if len(dark) != 4 {
-		t.Fatalf("深色主题 = %d 个，期望 4（lobe + mocha/macchiato/frappe）", len(dark))
+	wantDark := []string{
+		config.ThemeLobe,
+		"catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe",
+		"dracula", "nord", "gruvbox-dark", "one-dark",
 	}
-	wantDark := []string{config.ThemeLobe, "catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe"}
+	if len(dark) != len(wantDark) {
+		t.Fatalf("深色主题 = %d 个，期望 %d", len(dark), len(wantDark))
+	}
 	for i, want := range wantDark {
 		if dark[i].ID != want {
 			t.Fatalf("深色主题第 %d 个 = %q，期望 %q", i, dark[i].ID, want)

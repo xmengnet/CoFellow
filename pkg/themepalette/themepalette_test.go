@@ -1,6 +1,7 @@
 package themepalette
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,7 @@ func TestTheme_Build_MapsRolesOntoTokens(t *testing.T) {
 		got  ui.Color
 		want string
 	}{
-		{"BgLayout", tk.BgLayout, "#1e1e2e"},      // base
+		{"BgLayout", tk.BgLayout, "#1e1e2e"},       // base
 		{"BgContainer", tk.BgContainer, "#181825"}, // mantle
 		{"BgElevated", tk.BgElevated, "#313244"},   // surface0
 		{"Text", tk.Text, "#cdd6f4"},               // text
@@ -186,13 +187,13 @@ func TestParse_RejectsBadThemeFiles(t *testing.T) {
 // TestParseColor_Formats 主题文件里可能出现的颜色写法都要能解析。
 func TestParseColor_Formats(t *testing.T) {
 	cases := map[string]ui.Color{
-		"#abc":               ui.RGB(0xaa, 0xbb, 0xcc),
-		"#112233":            ui.RGB(0x11, 0x22, 0x33),
-		"#11223388":          ui.Color{R: 0x11, G: 0x22, B: 0x33, A: 0x88},
-		"rgb(1, 2, 3)":       ui.RGB(1, 2, 3),
-		"rgba(1,2,3,0.5)":    ui.RGBA(1, 2, 3, 0.5),
-		"transparent":        ui.Transparent,
-		"  #1E1E2E  ":        ui.RGB(0x1e, 0x1e, 0x2e),
+		"#abc":            ui.RGB(0xaa, 0xbb, 0xcc),
+		"#112233":         ui.RGB(0x11, 0x22, 0x33),
+		"#11223388":       ui.Color{R: 0x11, G: 0x22, B: 0x33, A: 0x88},
+		"rgb(1, 2, 3)":    ui.RGB(1, 2, 3),
+		"rgba(1,2,3,0.5)": ui.RGBA(1, 2, 3, 0.5),
+		"transparent":     ui.Transparent,
+		"  #1E1E2E  ":     ui.RGB(0x1e, 0x1e, 0x2e),
 	}
 	for in, want := range cases {
 		got, err := parseColor(in)
@@ -259,4 +260,52 @@ func describeColor(c ui.Color) string {
 		b = append(b, hexDigits[c.A>>4], hexDigits[c.A&0x0f])
 	}
 	return string(b)
+}
+
+// TestBuiltin_TextContrastMeetsGuidelines 所有内置主题的正文与次要文字
+// 都要在各自背景上达到可读对比度：正文 ≥ 4.5（WCAG AA），次要/提示文字 ≥ 3。
+//
+// 这条断言是给「抄上游色板」定的底线：上游的注释色往往只适合代码块
+// （例如 Nord 的 nord3 在 nord0 上只有 1.7），直接拿来当界面文字会看不清，
+// 必须在校准阶段换槽或改用推导值。
+func TestBuiltin_TextContrastMeetsGuidelines(t *testing.T) {
+	for _, th := range Builtin() {
+		tk, err := th.Build()
+		if err != nil {
+			t.Fatalf("%s: %v", th.ID, err)
+		}
+		body := contrastRatio(tk.Text, tk.BgLayout)
+		if body < 4.5 {
+			t.Errorf("%s: 正文对比度 %.2f < 4.5（WCAG AA）", th.ID, body)
+		}
+		muted := contrastRatio(tk.TextSecondary, tk.BgLayout)
+		if muted < 3 {
+			t.Errorf("%s: 次要文字对比度 %.2f < 3", th.ID, muted)
+		}
+		hint := contrastRatio(tk.TextTertiary, tk.BgLayout)
+		if hint < 3 {
+			t.Errorf("%s: 提示文字对比度 %.2f < 3（上游注释色太暗时要改用推导值）", th.ID, hint)
+		}
+	}
+}
+
+// contrastRatio 按 WCAG 2.1 计算两色的对比度（1~21）。
+func contrastRatio(a, b ui.Color) float64 {
+	la, lb := relativeLuminance(a), relativeLuminance(b)
+	hi, lo := la, lb
+	if hi < lo {
+		hi, lo = lo, hi
+	}
+	return (hi + 0.05) / (lo + 0.05)
+}
+
+func relativeLuminance(c ui.Color) float64 {
+	channel := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.03928 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
 }
