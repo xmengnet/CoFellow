@@ -368,7 +368,9 @@ func (app *ChatApp) themeCard(c *ui.Context, tk *theme.Tokens, entry *uiTheme, a
 		case active:
 			card.Border(2, tk.Primary)
 		case card.Hovered():
-			card.Border(1, tk.Border).Background(tk.FillQuaternary)
+			// 悬停只加描边、不改底色：底色由缩略图自己的主题填满，
+			// 改成半透明填充会让卡片底色和缩略图底色打架。
+			card.Border(1, tk.Border)
 		default:
 			card.Border(1, tk.BorderSecondary)
 		}
@@ -392,7 +394,10 @@ func (app *ChatApp) themeCard(c *ui.Context, tk *theme.Tokens, entry *uiTheme, a
 // 缩略图是纯色块拼的，不走 Markdown/会话渲染——网格里可能有十几张卡片，
 // 每张都真渲染一段会话会让设置页滚动变卡。
 func themeThumbnail(c *ui.Context, entry *uiTheme) {
-	ui.Themed(c, entry.cfg.Theme(entry.Dark)).Children(func() {
+	// ui.Themed 本身就是一个「带主题底色的 Column」，默认按内容宽度排布；
+	// 不显式撑满，右侧会露出卡片/面板底色（看起来像被灰块盖住一半）。
+	themed := ui.Themed(c, entry.cfg.Theme(entry.Dark)).FillWidth().FillHeight()
+	themed.Children(func() {
 		itk := Tokens(c)
 		ui.Column(c).FillWidth().FillHeight().Padding(8).Gap(6).Children(func() {
 			// 窗口条：三个圆点 + 一条标题占位。

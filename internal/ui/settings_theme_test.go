@@ -232,3 +232,46 @@ func TestChatApp_MochaThemeSnapshot(t *testing.T) {
 	savePNG(t, path, img)
 	t.Logf("mocha window: %s", path)
 }
+
+// TestThemeCard_ThumbnailFillsCardOnHover 钉住「缩略图必须满铺」：
+//
+// ui.Themed 本身是带主题底色的 Column，默认按内容宽度排布；如果不显式
+// FillWidth，卡片右侧会露出面板底色——看起来像选中/悬停的卡片被灰块盖住一半。
+// 未选中的卡片只有悬停时才会把卡片底色换掉，所以这个 bug 只在 hover 时露出来。
+func TestThemeCard_ThumbnailFillsCardOnHover(t *testing.T) {
+	prev := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prev) })
+
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Appearance = config.DefaultAppearance()
+	app.Appearance.ThemeMode = config.ThemeModeDark
+	app.OpenSettings(SettingsSectionAppearance)
+	// OpenSettings 会从磁盘重灌草稿；这里让选中项停在 Lobe，Mocha 卡片处于未选中态。
+	app.SettingsDraft.Appearance = app.Appearance
+
+	tt := ui.NewTesterWith(app.View, 1180, 1500, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	rect, ok := tt.Find("界面主题 Catppuccin Mocha")
+	if !ok || rect.W <= 0 || rect.H <= 0 {
+		t.Fatalf("找不到主题卡片：%+v ok=%v", rect, ok)
+	}
+	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.Frame()
+
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("expected non-nil framebuffer image")
+	}
+	// Mocha 的 BgLayout = base #1e1e2e；右侧内边缘必须仍是它。
+	want := [3]uint8{0x1e, 0x1e, 0x2e}
+	for _, fy := range []float32{0.3, 0.5, 0.7} {
+		x := int(rect.X + rect.W - 8)
+		y := int(rect.Y + rect.H*fy)
+		r, g, b, _ := img.At(x, y).RGBA()
+		if got := [3]uint8{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}; got != want {
+			t.Fatalf("卡片右侧 (%d,%d) = %v，期望主题底色 %v（缩略图没有满铺）", x, y, got, want)
+		}
+	}
+}
