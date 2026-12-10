@@ -1067,10 +1067,8 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 	}
 	r.refreshSessionRunnerSkills()
 	// 插件的 hooks 与子代理定义同样需要重载（权限由 Runner 读取最新配置）。
-	if r.HooksRunner != nil {
-		userHooks, _ := hooks.LoadHooks()
-		r.HooksRunner.UpdateConfig(plugin.HooksConfigWithPluginsForWorkspace(userHooks, r.PluginStore, r.pluginWorkspaceKey))
-	}
+	// 每个项目的插件 hooks 不同：按工作区重建各自执行器，不只是全局那份。
+	r.ReloadHooks()
 	r.syncPluginAgentDirs()
 	return nil
 }
@@ -1211,6 +1209,52 @@ func (r *Runtime) skillsPromptFor(executionDir, projectRoot string) string {
 		plugin.LoadPluginSkillsForWorkspace(r.PluginStore, reg, plugin.NormalizeWorkspaceKey(projectRoot))
 	}
 	return reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+}
+
+// hooksConfigFor 返回某个项目主目录下的 hooks 配置：用户级 hooks + 该项目
+// 启用的插件 hooks。
+//
+// 插件 hooks 带项目级启停，不能共用一份全局配置：A 项目的会话会触发
+// B 项目的插件 hooks（甚至执行 B 的脚本）。
+func (r *Runtime) hooksConfigFor(projectRoot string) *hooks.HooksConfig {
+	userHooks, _ := hooks.LoadHooks()
+	return plugin.HooksConfigWithPluginsForWorkspace(userHooks, r.PluginStore, plugin.NormalizeWorkspaceKey(projectRoot))
+}
+
+// ReloadHooks 重新读取用户 hooks 与插件 hooks，更新全局执行器和每个会话
+// 自己的执行器。设置页保存 hooks、插件启停变化后调用。
+func (r *Runtime) ReloadHooks() {
+	if r.HooksRunner != nil {
+		r.HooksRunner.UpdateConfig(r.hooksConfigFor(r.projectRoot))
+	}
+	r.refreshSessionRunnerHooks()
+}
+
+// refreshSessionRunnerHooks 按每个 runner 自己的项目根重建 hooks 执行器。
+//
+// 与会话 runner 用同一份执行器会让项目级插件 hooks 串项目；这里逐键替换，
+// 而不是把当前激活项目的配置广播给所有会话。
+func (r *Runtime) refreshSessionRunnerHooks() {
+	type entry struct {
+		runner  agentsession.TurnRunner
+		project string
+	}
+	r.runnersMu.RLock()
+	entries := make([]entry, 0, len(r.sessionRunners))
+	for key, runner := range r.sessionRunners {
+		entries = append(entries, entry{runner: runner, project: r.runnerMemoryRoot[key]})
+	}
+	r.runnersMu.RUnlock()
+	byProject := make(map[string]*hooks.HooksConfig, len(entries))
+	for _, e := range entries {
+		cfg, ok := byProject[e.project]
+		if !ok {
+			cfg = r.hooksConfigFor(e.project)
+			byProject[e.project] = cfg
+		}
+		runnerHooks := hooks.NewRunner(cfg)
+		e.runner.UpdateOptions(func(o *loop.TurnLoopOptions) { o.Hooks = runnerHooks })
+	}
 }
 
 // localSearchToolDenylist 返回「模型已启用服务端联网，本地搜索工具应禁止」的名单。
@@ -2632,7 +2676,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		Permission:       r.Permission,
 		PermissionBroker: r.permissionBroker,
 		ErrorClassifier:  classifyTurnErrorForLoop,
-		Hooks:            r.HooksRunner,
+		Hooks:            hooks.NewRunner(r.hooksConfigFor(memoryRoot)),
 		BackgroundTasks:  r.backgroundNotifier,
 		OnTurnStart:      r.RefreshMCPToolsAsync,
 		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，

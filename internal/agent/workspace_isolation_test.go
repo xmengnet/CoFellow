@@ -170,3 +170,49 @@ func TestNewSessionRunnerUsesItsOwnWorkspaceNotTheActiveOne(t *testing.T) {
 		t.Errorf("a new session for A got B's skills: %s", opts.SkillsPrompt)
 	}
 }
+
+// TestSessionRunnersUseTheirOwnHookRunners: 每个会话 runner 持有按自己项目
+// 构建的 hooks 执行器，不能共用同一份全局实例（插件 hooks 带项目级启停）。
+func TestSessionRunnersUseTheirOwnHookRunners(t *testing.T) {
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Setenv("COFELLOW_PLUGIN_DIR", t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	wsA, wsB := t.TempDir(), t.TempDir()
+	rt, err := NewRuntime(context.Background(), RuntimeConfig{WorkspacePath: wsA})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Close()
+
+	sessA, err := rt.SessStore.CreateSessionWithProject(wsA, "task A", "", "")
+	if err != nil {
+		t.Fatalf("create session A: %v", err)
+	}
+	sessB, err := rt.SessStore.CreateSessionWithProject(wsB, "task B", "", "")
+	if err != nil {
+		t.Fatalf("create session B: %v", err)
+	}
+	runnerA := rt.NewSessionRunner(sessA.ID, wsA)
+	runnerB := rt.NewSessionRunner(sessB.ID, wsB)
+
+	hooksA := captureOptions(t, runnerA).Hooks
+	hooksB := captureOptions(t, runnerB).Hooks
+	if hooksA == nil || hooksB == nil {
+		t.Fatal("session runners should carry a hooks runner")
+	}
+	if hooksA == hooksB {
+		t.Error("two projects share one hooks runner: project-scoped plugin hooks would leak across")
+	}
+	if hooksA == rt.HooksRunner {
+		t.Error("the session runner shares the global hooks runner")
+	}
+
+	// 重载用户 hooks 后仍是各自独立的执行器。
+	rt.ReloadHooks()
+	hooksA, hooksB = captureOptions(t, runnerA).Hooks, captureOptions(t, runnerB).Hooks
+	if hooksA == nil || hooksB == nil || hooksA == hooksB {
+		t.Error("ReloadHooks collapsed the per-project hooks runners into one")
+	}
+}

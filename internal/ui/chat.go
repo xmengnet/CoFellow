@@ -942,6 +942,9 @@ type ChatApp struct {
 
 	// HooksRunner 全局生命周期与工具执行钩子执行器
 	HooksRunner *hooks.Runner
+	// OnHooksChanged 用户级 hooks 保存后回调宿主，让它按各项目重建执行器
+	// （插件 hooks 带项目级启停，运行时持有的是按工作区的多份）。
+	OnHooksChanged func()
 
 	// activeAssist 是「每个会话当前正在接收流式增量的那条 assistant 消息」。
 	//

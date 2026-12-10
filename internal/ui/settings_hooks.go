@@ -199,9 +199,7 @@ func (app *ChatApp) renderSettingsHooks(c *ui.Context, tk *theme.Tokens) {
 								}
 								d.HooksConfig.Hooks[preset.Event] = append(d.HooksConfig.Hooks[preset.Event], newHook)
 								_ = hooks.SaveHooks(&d.HooksConfig)
-								if app.HooksRunner != nil {
-									app.HooksRunner.UpdateConfig(&d.HooksConfig)
-								}
+								app.hooksChanged()
 								m.PresetMenuOpen = false
 								app.toast(feedback.ToastSuccess, "已添加预设钩子", preset.Title)
 							}
@@ -376,9 +374,7 @@ func (app *ChatApp) renderSettingsHooks(c *ui.Context, tk *theme.Tokens) {
 							if enabledVal != prevEnabled {
 								d.HooksConfig.Hooks[curItem.Event][curItem.Index].Disabled = !enabledVal
 								_ = hooks.SaveHooks(&d.HooksConfig)
-								if app.HooksRunner != nil {
-									app.HooksRunner.UpdateConfig(&d.HooksConfig)
-								}
+								app.hooksChanged()
 							}
 
 							editBtn := action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
@@ -599,9 +595,7 @@ func (app *ChatApp) renderHookEditModal(c *ui.Context, tk *theme.Tokens) {
 					}
 
 					_ = hooks.SaveHooks(&d.HooksConfig)
-					if app.HooksRunner != nil {
-						app.HooksRunner.UpdateConfig(&d.HooksConfig)
-					}
+					app.hooksChanged()
 					m.EditModalOpen = false
 					app.toast(feedback.ToastSuccess, "钩子已保存", "成功保存钩子配置")
 				}
@@ -632,13 +626,24 @@ func (app *ChatApp) renderHookDeleteConfirm(c *ui.Context, tk *theme.Tokens) {
 				}
 			}
 			_ = hooks.SaveHooks(&d.HooksConfig)
-			if app.HooksRunner != nil {
-				app.HooksRunner.UpdateConfig(&d.HooksConfig)
-			}
+			app.hooksChanged()
 			app.toast(feedback.ToastSuccess, "钩子已删除", "已成功移除该钩子规则")
 		},
 	})
 	if !open {
 		m.DeleteConfirm = ""
+	}
+}
+
+// hooksChanged 把设置页刚保存的用户级 hooks 同步给运行时。
+//
+// 运行时按项目持有多个执行器（插件 hooks 带项目级启停）；只更新全局那份
+// 会让各会话继续使用旧配置，或在保存用户 hooks 后丢掉插件 hooks。
+func (app *ChatApp) hooksChanged() {
+	if app.HooksRunner != nil {
+		app.HooksRunner.UpdateConfig(&app.SettingsDraft.HooksConfig)
+	}
+	if app.OnHooksChanged != nil {
+		app.OnHooksChanged()
 	}
 }

@@ -222,6 +222,8 @@ func main() {
 	chatApp.PlanReg = rt.PlanReg
 	chatApp.Scheduler = rt.Scheduler
 	chatApp.HooksRunner = rt.HooksRunner
+	// 用户级 hooks 保存后，运行时按各项目重建执行器（插件 hooks 按项目启停）。
+	chatApp.OnHooksChanged = rt.ReloadHooks
 	// 后台任务胶囊：状态行展示运行中的 run_in_background bash（对齐原版「活跃」）。
 	chatApp.BackgroundTasks = rt.Background
 	// 首启引导只由真实应用开启：它会全屏覆盖主界面，headless 测试不能默认遇到。
