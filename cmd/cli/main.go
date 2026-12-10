@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -20,6 +21,7 @@ import (
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/command"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/machine"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/plan"
@@ -174,10 +176,44 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 
 	// 内核服务层（kernel-ui-decoupling-spec.md §10.3）：CLI 是第一个非 GUI adapter，
 	// 轮次编排、准入排队、落盘与错误分类全部走 service，不再自写一套。
+	//
+	// runner 必须走 NewSessionRunner：插件/MCP 工具只注入每会话注册表（不进
+	// 全局 Registry），返回共享的 rt.TurnLoop 会让 CLI 完全看不到 mcp__*/插件
+	// 工具，热更新也不生效。与桌面/Web/手机同一入口。
+	var phaseMu sync.Mutex
+	phaseAttached := make(map[*loop.TurnLoop]bool)
+	attachPhaseListener := func(tl *loop.TurnLoop) {
+		if !interactive || tl == nil {
+			return
+		}
+		phaseMu.Lock()
+		defer phaseMu.Unlock()
+		if phaseAttached[tl] {
+			return
+		}
+		phaseAttached[tl] = true
+		tl.Machine().AddListener(func(from, to machine.TurnPhase) {
+			if to == machine.PhaseStreaming || to == machine.PhaseAwaitingModelResponse {
+				return
+			}
+			fmt.Fprintf(stdout, "\n%s[AgentPhase: %s -> %s]%s\n", colorDim, from, to, colorReset)
+		})
+	}
+	runners := func(sessionID, workspacePath string) agentsession.TurnRunner {
+		runner := rt.NewSessionRunner(sessionID, workspacePath)
+		if runner == nil {
+			// 运行时未就绪（极简测试/异常装配）时保持旧回退，不让 CLI 直接崩。
+			return rt.TurnLoop
+		}
+		if tl, ok := runner.(*loop.TurnLoop); ok {
+			attachPhaseListener(tl)
+		}
+		return runner
+	}
 	reqBroker := permission.NewRequestBroker()
 	svc := service.New(service.Deps{
 		Seats:   agentsession.NewRegistry(0),
-		Runners: func(sessionID, workspacePath string) agentsession.TurnRunner { return rt.TurnLoop },
+		Runners: runners,
 		Store:   rt.SessStore,
 		Broker:  reqBroker,
 		Plans:   planCtrlFor,
@@ -193,16 +229,8 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 	rt.SetTurnService(svc)
 	rt.StartAutomation(ctx)
 
-	// 状态机流转监听：只在交互模式打印。单次执行与子命令的输出要能被
-	// 管道直接消费，混入相位日志会污染结果。
-	if interactive {
-		rt.TurnLoop.Machine().AddListener(func(from, to machine.TurnPhase) {
-			if to == machine.PhaseStreaming || to == machine.PhaseAwaitingModelResponse {
-				return
-			}
-			fmt.Fprintf(stdout, "\n%s[AgentPhase: %s -> %s]%s\n", colorDim, from, to, colorReset)
-		})
-	}
+	// 状态机流转监听已随 runner 在 attachPhaseListener 里挂载：
+	// 每会话一个 TurnLoop，不能只监听 rt.TurnLoop（那已不是执行实例）。
 
 	// stdin 归属串行：REPL 空闲时主线程读；轮次执行期间事件协程读（审批/提问应答）。
 	// 两个阶段用同一个 reader，避免多层缓冲抢走对方的字节。
