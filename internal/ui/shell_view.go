@@ -1436,6 +1436,23 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 	// 只补内存态、不写盘：渲染阶段不应该顺手改写用户数据。
 	projects := app.projectsWithOrphansLocked(projectSessions)
 
+	// 只有清单里真实存在的项目才能拖动、才能当落点：孤儿项目只作兜底展示，
+	// 拖它没有可落盘的位置（moveProjectItem 也会拒绝未知 ID，这里提前一档）。
+	knownProjects := make(map[string]bool, len(app.Projects))
+	app.mu.Lock()
+	for _, kp := range app.Projects {
+		if kp != nil {
+			knownProjects[kp.ID] = true
+		}
+	}
+	app.mu.Unlock()
+	canReorder := len(knownProjects) > 1
+
+	// 拖拽重排的收集器：同一帧里只会有「被落下的那一行」返回 Drop 命中，
+	// 循环结束后统一提交一次，避免在遍历中改动 app.Projects。
+	dragProjectID, dropProjectID := "", ""
+	dropAfter := false
+
 	for _, project := range projects {
 		p := project
 		isExpanded := app.IsProjectExpanded(p.ID)
@@ -1451,6 +1468,31 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 
 		if row.Hovered() {
 			row.Background(tk.FillTertiary)
+		}
+
+		// 拖拽重排（对齐原版 ZCode 的 SortableProjects）：整行既可拖也接落点，
+		// 按下后移动几个像素才起拖，所以点击展开不受影响。
+		// 用独立的 projectDragValue 而不是裸 string，避免与设置页等其它
+		// string 拖拽互相接收；跨置顶区的重排由 moveProjectItem 拒绝。
+		if canReorder && knownProjects[p.ID] {
+			row.Drag(projectDragValue(p.ID))
+			if dragged, over := ui.DragOver[projectDragValue](row); over && string(dragged) != p.ID {
+				// 悬停落点时的插入指示：上半屏插到目标前、下半屏插到目标后。
+				_, y, _ := row.PointerPosition()
+				if y > row.Bounds().H/2 {
+					row.BorderWidth(0, 0, 2, 0).BorderColor(tk.Primary)
+				} else {
+					row.BorderWidth(2, 0, 0, 0).BorderColor(tk.Primary)
+				}
+			}
+			if dragged, ok := ui.Drop[projectDragValue](row); ok && string(dragged) != p.ID {
+				_, y, over := row.PointerPosition()
+				height := row.Bounds().H
+				if height <= 0 {
+					height = 28
+				}
+				dragProjectID, dropProjectID, dropAfter = string(dragged), p.ID, over && y > height/2
+			}
 		}
 
 		// 项目行的悬停操作与右键菜单共用 projectContextMenu（见 project_menu.go）：
@@ -1569,7 +1611,19 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 			})
 		}
 	}
+
+	// 拖拽松手发生在某一行上：循环结束、拿到完整的 from/target 后再改一次顺序，
+	// 避免在遍历中改动 app.Projects 导致本帧剩余行错位或漏渲染。
+	if dragProjectID != "" && dropProjectID != "" {
+		app.MoveProject(dragProjectID, dropProjectID, dropAfter)
+	}
 }
+
+// projectDragValue 是侧栏项目行拖拽的载荷。
+//
+// 单独定义类型而不是复用裸 string：设置页的搜索来源重排也用 string 载荷，
+// 两个列表不能互相接收对方的拖拽（mygo 的 Drop 按「类型可断言」匹配）。
+type projectDragValue string
 
 // handleProjectContextMenuAction 处理项目右键菜单分发
 func (app *ChatApp) handleProjectContextMenuAction(c *ui.Context, p *ProjectItem, key string) {

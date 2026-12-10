@@ -404,3 +404,101 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 	}
 	return nil
 }
+
+// moveProjectItem 把 draggedID 移到 targetID 的前面或后面，返回新切片（不改入参）。
+//
+// 对齐原版 ZCode 的重排口径：只在同一置顶区内重排，跨置顶边界直接拒绝
+// （原版 index.tsx 的 reorder 遇到 source.pinned !== target.pinned 直接 return）。
+// 置顶 / 非置顶两条链各自独立排序，靠「置顶只在渲染投影里浮顶」维持两组互不干扰。
+//
+// 返回 nil 表示「什么都不做」：拖动自身、两个 ID 有一个不在清单里（孤儿项目、
+// 已被删除）、跨置顶区、或移动后顺序与原来一致。
+func moveProjectItem(projects []*ProjectItem, draggedID, targetID string, after bool) []*ProjectItem {
+	if draggedID == "" || targetID == "" || draggedID == targetID {
+		return nil
+	}
+	from, to := -1, -1
+	for i, p := range projects {
+		if p == nil {
+			continue
+		}
+		switch p.ID {
+		case draggedID:
+			from = i
+		case targetID:
+			to = i
+		}
+	}
+	if from < 0 || to < 0 {
+		return nil
+	}
+	// 跨置顶区不重排：置顶项只能在置顶区内挪，普通项只能在普通区内挪。
+	if projects[from].Pinned != projects[to].Pinned {
+		return nil
+	}
+
+	moved := projects[from]
+	rest := make([]*ProjectItem, 0, len(projects)-1)
+	rest = append(rest, projects[:from]...)
+	rest = append(rest, projects[from+1:]...)
+
+	// 在去掉被拖项之后的切片里重新定位目标，避免 from < to 时的下标偏移。
+	insert := -1
+	for i, p := range rest {
+		if p != nil && p.ID == targetID {
+			insert = i
+			break
+		}
+	}
+	if insert < 0 {
+		return nil
+	}
+	if after {
+		insert++
+	}
+
+	out := make([]*ProjectItem, 0, len(projects))
+	out = append(out, rest[:insert]...)
+	out = append(out, moved)
+	out = append(out, rest[insert:]...)
+
+	// 顺序没变：不必落盘，也不该触发重渲染。
+	changed := false
+	for i := range out {
+		if out[i] != projects[i] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return out
+}
+
+// MoveProject 把项目拖到另一个项目的前面或后面，并落盘。
+//
+// 顺序是显式展示偏好（projects.sort_order），不是「最近更新」：落盘后重启顺序稳定。
+// 拖拽是低频的一次性操作，同步写盘即可把失败反馈给用户（不会卡输入）。
+func (app *ChatApp) MoveProject(draggedID, targetID string, after bool) bool {
+	app.mu.Lock()
+	moved := moveProjectItem(app.Projects, draggedID, targetID, after)
+	if moved == nil {
+		app.mu.Unlock()
+		return false
+	}
+	previous := app.Projects
+	app.Projects = moved
+	projects := append([]*ProjectItem(nil), app.Projects...)
+	app.mu.Unlock()
+
+	if err := SaveProjects(projects); err != nil {
+		// 回滚内存顺序：不留「界面已换序、库里还是旧的」这种重启即复原的假象。
+		app.mu.Lock()
+		app.Projects = previous
+		app.StatusMessage = "项目排序保存失败: " + err.Error()
+		app.mu.Unlock()
+		return false
+	}
+	return true
+}
