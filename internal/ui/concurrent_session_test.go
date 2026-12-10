@@ -204,10 +204,10 @@ func waitUntil(t *testing.T, d time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-// 症状 3 根因：切换会话时把「当前显示会话是否在跑」当作重绑条件。
-// A 正在跑、切到空闲的 B 时条件为 false，于是重绑了 Runtime 级共享的工具根，
-// 把 A 正在用的目录换成了 B 的。
-func TestConcurrentNoRebindWhileAnySessionRuns(t *testing.T) {
+// P4 语义：会话切换会重绑 UI 全局态，但**不能**改变正在跑的会话的
+// 执行参数——它们已经固定在各自的 SessionScope / TurnRunner 里。
+// 旧实现靠「有会话在跑就不重绑」回避问题，代价是设置页/`/` 菜单停留在上一个项目。
+func TestConcurrentRebindKeepsRunningSession(t *testing.T) {
 	model := newGatedModel()
 	app, _, a, b := newReproApp(t, model)
 
@@ -230,41 +230,37 @@ func TestConcurrentNoRebindWhileAnySessionRuns(t *testing.T) {
 		return app.isSessionRunningLocked(a.ID)
 	})
 
-	// 记录切换前的次数：前面激活 A 时引擎空闲，那次重绑是合理的。
 	mu.Lock()
 	before := len(rebound)
 	mu.Unlock()
 
-	// A 在跑时切到 B：不得再触发重绑。
+	// A 在跑时切到 B：UI 全局态跟随 B（重绑必须发生）。
 	app.mu.Lock()
 	app.activateSessionLocked(b, false)
 	app.mu.Unlock()
-
 	mu.Lock()
 	count := len(rebound)
 	mu.Unlock()
-	if count != before {
+	if count == before {
 		model.finish()
-		t.Fatalf("rebind fired while another session is running: %v", rebound[before:])
+		t.Fatalf("switching sessions should rebind the UI-global workspace")
 	}
 
-	// A 结束后再切回 B：此时重绑应生效。
+	// A 仍在跑，且没有被切换动作停下。
+	app.mu.Lock()
+	running := app.isSessionRunningLocked(a.ID)
+	app.mu.Unlock()
+	if !running {
+		model.finish()
+		t.Fatal("switching away must not stop the running session")
+	}
+
 	model.finish()
 	waitUntil(t, 3*time.Second, func() bool {
 		app.mu.Lock()
 		defer app.mu.Unlock()
 		return !app.isSessionRunningLocked(a.ID)
 	})
-	app.mu.Lock()
-	app.activateSessionLocked(b, false)
-	app.mu.Unlock()
-
-	mu.Lock()
-	after := len(rebound)
-	mu.Unlock()
-	if after == 0 {
-		t.Fatal("rebind should happen once the engine is idle")
-	}
 }
 
 // toolGateModel 第一步返回一个工具调用，第二步阻塞。

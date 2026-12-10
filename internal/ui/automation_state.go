@@ -446,12 +446,12 @@ func (app *ChatApp) CloseAutomationEdit() {
 	app.automationPage.DeleteConfirmID = ""
 }
 
-// automationWorkspace 返回新任务应归属的工作区：当前会话优先，其次运行时绑定目录。
+// automationWorkspace 返回新任务应归属的工作区：当前会话优先，其次草稿/默认目录。
 func (app *ChatApp) automationWorkspace() string {
 	if app.CurrentSession != nil && strings.TrimSpace(app.CurrentSession.WorkspacePath) != "" {
 		return app.CurrentSession.WorkspacePath
 	}
-	return app.boundWorkspacePath
+	return app.resolveCurrentWorkspaceRoot()
 }
 
 // automationProjectID 返回新任务默认归属的项目：跟随当前会话的项目。

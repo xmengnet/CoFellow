@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P2 与 P3a 已完成；P3b、P4、P5 待实施
+> 状态：P0–P2、P3a、P4 已完成；P3b、P5 待实施
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -301,9 +301,14 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 **风险**：高（连接生命周期）。可保留 P0 的过滤代码作为特性开关，一个版本后删除。
 **提交**：`refactor(mcp): 会话视图 + 连接池 lease`。
 
-### P4. 工作区不可变语义
+### P4. 工作区不可变语义 ✅ 已完成（2026-12-10）
 
 **目标**：正式会话创建后工作区不再变化；删除“切回会话需要重绑”的整类逻辑。
+
+已落地：`workspace_binding.go` 删除「引擎忙就跳过重绑」分支（正式会话参数已固定在
+SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、自动化默认工作区
+改为跟随当前会话（`resolveCurrentProjectRoot` / `resolveCurrentWorkspaceRoot`）。
+新增 `internal/ui/workspace_scope_p4_test.go`。
 
 **改动**：
 

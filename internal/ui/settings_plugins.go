@@ -194,12 +194,12 @@ func (app *ChatApp) pluginScopeLabel() string {
 	return "本机 · 用户"
 }
 
-// activePluginScopeKey 是运行时当前实际绑定的项目键。
+// activePluginScopeKey 是「当前显示的会话」所属项目的键。
+//
+// P4：正式会话的工作区在创建时固定，app.boundProjectPath 只是最近一次
+// UI 重绑的目录；切会话后两者可能短暂不一致，展示与启停都应以当前会话为准。
 func (app *ChatApp) activePluginScopeKey() string {
-	if key := plugin.NormalizeWorkspaceKey(app.boundProjectPath); key != "" {
-		return key
-	}
-	return plugin.NormalizeWorkspaceKey(app.boundWorkspacePath)
+	return plugin.NormalizeWorkspaceKey(app.resolveCurrentProjectRoot())
 }
 
 // pluginScopeDiagnosticsAvailable 只在查看当前运行项目时展示运行诊断；

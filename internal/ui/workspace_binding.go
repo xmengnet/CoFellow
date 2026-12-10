@@ -35,20 +35,12 @@ func (app *ChatApp) rebindWorkspaceForLocked(path, projectRoot string) {
 	if path == app.boundWorkspacePath && app.MemoryStore != nil {
 		return
 	}
-	// 有任意会话在执行时**不重绑**。两个理由：
+	// P4：不再因为「有会话在跑」跳过重绑。
 	//
-	// 1. 正确性：SetWorkspace 改的是 Runtime 级共享的工具根。会话 A 正在跑时
-	//    切到 B，若按「当前显示的会话是否在跑」判断（旧的 isStreamingLocked），
-	//    会得出「空闲」结论并重绑，把 A 正在用的工具根换成 B 的目录——
-	//    A 后续的读写就落到别处。
-	// 2. 响应性：SetWorkspace 要重扫技能目录、重建插件投影与记忆库，
-	//    而本方法在 UI 线程（持 app.mu）上执行，这些操作会卡住整个界面。
-	//
-	// 不重绑不会让新会话「用错工作区」：它第一次提交轮次时
-	// ensureSessionForSubmitContent 会再调用一次，届时引擎空闲，重绑会生效。
-	if app.isEngineBusyLocked() {
-		return
-	}
+	// 正式会话的执行参数已经固定在各自的 SessionScope / TurnRunner 里
+	// （workspace、AGENTS、技能、hooks、插件/MCP 工具面），这里的重绑只影响
+	// UI 全局态（设置页作用域、/ 菜单、记忆页）与主 TurnLoop，不会改到
+	// 正在运行的会话。跳过反而会让设置页与 / 菜单停留在上一个项目。
 	if ms := app.OnWorkspaceChanged(path, projectRoot); ms != nil {
 		app.MemoryStore = ms
 		app.boundWorkspacePath = path

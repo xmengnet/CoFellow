@@ -763,4 +763,6 @@ flowchart TD
 
 - **MCP 会话视图（P3a）**：MCP 工具也不再进全局 `Registry`，按 server 存在 `mcpToolsByServer`，与会话注册表同一出口注入；用户级 server 对所有项目可见，workspace 级只对该项目可见。
 
-**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3b 连接 lease/空闲回收（当前连接是“全量共享”）、P4 正式会话工作区不可变（删除 `SetWorkspaceFor` 的忙时跳过分支）。
+- **工作区不可变（P4）**：`workspace_binding.go` 删除「引擎忙就跳过重绑」；正式会话的执行参数固定在 SessionScope/TurnRunner，重绑只影响 UI 全局态。设置→插件的项目作用域与自动化默认工作区改为跟随当前会话。
+
+**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3b 连接 lease/空闲回收（当前连接是“全量共享”）。
