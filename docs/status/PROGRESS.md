@@ -803,7 +803,7 @@ flowchart TD
 - **子代理工作目录**：`SpawnOptions.WorkspacePath` 从父轮 ctx 取（`tools.WorkspaceFromContext`），Manager 统一走 `workspaceFor`；系统提示词的 AGENTS.md、子循环 WorkspacePath、子会话记录都跟随父轮。
 - **插件 hooks 与后台轮**：会话 runner 各自持有按项目构建的 hooks 执行器；`ReloadHooks` 重读用户+插件 hooks 并逐个项目刷新（设置页经 `OnHooksChanged` 通知）。定时/闲时轮也改用任务自己项目的技能清单与 hooks。
 
-- **workspace 级 MCP**：所有启用的 server 一起连接（server 名全局唯一），MCP 工具注册时用 `tools.ScopedToProject` 标记项目；`Registry.ForProject(workspace, project)` 每轮快照只保留本项目与用户级工具。会话 Runner 与定时/闲时轮都把 `ProjectRoot` 填进 `TurnLoopOptions`，子代理经 ctx 继承。切项目不再拆掉其他项目的连接，也不再让 A 会话看到 B 的 MCP 工具。
+- **workspace 级 MCP**：所有启用的 server 一起连接（server 名全局唯一），MCP 工具不再进全局 `Registry`，按 server 存在 `mcpToolsByServer` 并注入会话注册表（用户级对所有项目可见，workspace 级只对该项目可见）。会话 Runner 与后台轮把 `ProjectRoot` 填进 `TurnLoopOptions`，子代理经 ctx 继承。
 
 - **插件投影（P2）**：每个执行目录一份 `Projector` 与独立 `MCPPool`（`plugin_targets.go`），插件工具不进全局 `Registry`，由 `buildSessionScope` 注入会话注册表；同名插件在两个项目启用时各自一份，不再互相覆盖。`TurnLoop.SetRegistry` 负责插件变更后的热替换（覆盖层工具会重新叠加）。
 
@@ -815,4 +815,9 @@ flowchart TD
 
 - **MCP 空闲回收（P3b）**：MCP 工具改为 `mcpToolBinding`（执行时按需取连接），回合边界回收空闲 10 分钟以上的连接；工具绑定保留，下次执行自动重连。
 
-会话作用域迁移 P0–P5 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
+- **复审修复（P6）**：子代理继承父轮工具面（含插件/MCP）、Skill 工具按会话解析、`Runtime.Tools()` 合并 scoped 工具；另修插件 target 回收、MCP 刷新/重连口径等 minor。
+- **二次复审（P7）**：停用 MCP 时也推会话注册表（不再残留调用必失败的工具）；`pluginTarget.lastUsed` 改原子；子代理 `skills:` 按父轮项目解析。
+- **三次复审（P8）**：MCP 在途调用登记 `mcpInFlight`，空闲回收不打断执行；插件提供的子代理规格按父轮项目解析（`LoadAllAt` + 解析器注入）。
+- **四次复审（P9）**：Agent 工具的 `subagent_type` 描述按会话项目列出插件/工作区 agents；规格表按 exec+project 缓存并在 Reload/注册变更时清空。
+
+会话作用域迁移 P0–P9 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
