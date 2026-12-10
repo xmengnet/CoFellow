@@ -410,9 +410,24 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 层 | 实现 |
 | --- | --- |
 | 声明与编译 | `pkg/themepalette`：`palette`（具名色）→ `roles`（语义槽）→ `tokens`（任意字段覆盖）三级编译，基于 Lobe 明/暗基底派生；尺寸令牌永远沿用基底 |
-| 主题目录 | 内置：`pkg/themepalette/themes/*.json`（`go:embed`，Catppuccin 四 flavor）；用户：`~/.cofellow/themes/*.json` |
+| 主题目录 | 内置：`pkg/themepalette/themes/*.json`（`go:embed`）；用户：`~/.cofellow/themes/*.json` |
 | 目录与缓存 | `internal/ui/settings_theme.go` 的 `themeCatalog`：按主题 id 缓存 `*theme.Config`（lobe-mygo 会把每份 Config 记在全局表里，不能每帧新建）；令牌完全相同的主题复用旧 Config |
 | 生效 | `applyTheme` → `c.SetTheme(cfg.Theme(dark))`；`TokensOf(c)` 全窗口跟随，代码高亮（`lobe` 预设）与分享图一起变色 |
+
+内置主题（深色 7 / 浅色 4，外加两套 Lobe 默认）：
+
+| 组 | 主题 id |
+| --- | --- |
+| 浅色 | `catppuccin-latte`、`dracula-alucard`、`gruvbox-light`、`one-light` |
+| 深色 | `catppuccin-mocha` / `-macchiato` / `-frappe`、`dracula`、`nord`、`gruvbox-dark`、`one-dark` |
+
+调色板取自各上游开源项目（Catppuccin / Dracula / Nord / Gruvbox / One Dark & Light），
+来源、作者与许可证见 [`pkg/themepalette/themes/NOTICE.md`](../../pkg/themepalette/themes/NOTICE.md)；
+新增主题按同一张表补充声明。
+
+**对比度校准**：上游的注释色常常只适合代码块（Nord 的 nord3 在 nord0 上只有 1.7:1），
+直接当界面文字会看不清。适配时允许在主题 JSON 的 `tokens` 里换槽或改用推导值，
+`pkg/themepalette` 的测试会强制校验：正文对背景 ≥ 4.5:1（WCAG AA），次要/提示文字 ≥ 3:1。
 
 主题文件格式（未知字段 / 未知 role / 未知 token 一律报错）：
 
