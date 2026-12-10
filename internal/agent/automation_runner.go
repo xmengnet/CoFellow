@@ -11,6 +11,7 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/hooks"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/types"
@@ -431,7 +432,7 @@ func (r *Runtime) newAutomationRunner(
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           workspacePath,
-		SkillsPrompt:            r.skillPrompt(),
+		SkillsPrompt:            r.skillsPromptFor(workspacePath, projectRoot),
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            r.currentSystemPrompt(),
 		ToolImages:              toolImages,
@@ -445,7 +446,7 @@ func (r *Runtime) newAutomationRunner(
 		// 自动化轮次没有交互审批，双份检索的代价会静默发生且事后无法解释。
 		DisallowedTools: append(append([]string(nil), denylist...), r.localSearchToolDenylist()...),
 		ErrorClassifier: classifyTurnErrorForLoop,
-		Hooks:           r.HooksRunner,
+		Hooks:           hooks.NewRunner(r.hooksConfigFor(projectRoot)),
 		BackgroundTasks: r.backgroundNotifier,
 		OnTurnStart:     r.RefreshMCPToolsAsync,
 	}
