@@ -69,6 +69,43 @@ func TestSettingsMCPRendersServerList(t *testing.T) {
 	}
 }
 
+// TestSettingsMCPShowsNeedsAuthGuidance 验证远程 MCP 因 401/403 被拒时，
+// 列表展示「需要授权」标签与可执行的填写请求头引导，而不是笼统的「连接失败」。
+// 这条与 internal/tools/mcp 的 AuthError 串联，是本轮认证识别改动的验收点。
+func TestSettingsMCPShowsNeedsAuthGuidance(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionMCP)
+	app.SettingsDraft = SettingsDraft{
+		MCPServers: map[string]config.MCPServerConfig{
+			"remote": {
+				Type: "http",
+				URL:  "https://mcp.example.com/mcp",
+			},
+		},
+	}
+	app.MCPStatusProvider = func() []MCPStatusItem {
+		return []MCPStatusItem{{
+			Name:  "remote",
+			State: "needs_auth",
+			Error: "mcp 鉴权失败 (401 Unauthorized): missing token",
+		}}
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 1600, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	if !tt.HasText("需要授权") {
+		t.Errorf("expected needs_auth status tag to render")
+	}
+	if !tt.HasText("请求头") {
+		t.Errorf("expected actionable guidance pointing at request headers")
+	}
+	// 原始 HTTP 串不应再以「连接失败」的红色错误行出现，避免误导用户去改命令。
+	if tt.HasText("mcp 鉴权失败 (401 Unauthorized): missing token") {
+		t.Errorf("raw auth error should be replaced by guidance, not shown verbatim")
+	}
+}
+
 // TestParseMCPHeadersDraft 验证测试连接与保存共用同一套请求头解析。
 func TestParseMCPHeadersDraft(t *testing.T) {
 	headers, err := parseMCPHeadersDraft("Authorization: Bearer abc\nX-Api-Key: k1")

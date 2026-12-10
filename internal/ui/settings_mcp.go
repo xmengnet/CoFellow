@@ -73,6 +73,8 @@ func mcpStatusTagLabel(st MCPStatusItem, known, disabled bool) (string, display.
 		return "连接中…", display.TagBlue
 	case "failed":
 		return "连接失败", display.TagRed
+	case "needs_auth":
+		return "需要授权", display.TagWarning
 	case "disabled":
 		return "已停用", display.TagGray
 	case "out_of_scope":
@@ -296,10 +298,17 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							})
 							// 连接失败/初始化失败的真实原因必须留在列表里；否则用户只看到
 							// 一个「连接失败」标签，不知道该改命令还是改 URL。
-							if st, ok := statusByName[serverKey]; ok && strings.TrimSpace(st.Error) != "" && st.State != "out_of_scope" {
-								display.Text(c, st.Error, display.TextProps{
-									FontSize: FontCaption, Type: display.TextDanger, Rows: 2,
-								})
+							// 401/403 换成可执行的引导：用户要做的是「填 Token」而不是「改命令」。
+							if st, ok := statusByName[serverKey]; ok && st.State != "out_of_scope" {
+								switch {
+								case st.State == "needs_auth":
+									display.Text(c, "需要授权：在「请求头」中填写 Authorization / API Key 后重连。",
+										display.TextProps{FontSize: FontCaption, Type: display.TextWarning, Rows: 2})
+								case strings.TrimSpace(st.Error) != "":
+									display.Text(c, st.Error, display.TextProps{
+										FontSize: FontCaption, Type: display.TextDanger, Rows: 2,
+									})
+								}
 							}
 						})
 

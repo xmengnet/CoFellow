@@ -63,6 +63,13 @@ function mcpStatusMeta(server: MCPServerView): { label: string; color: string; b
         color: 'var(--color-danger, #ef4444)',
         bg: 'var(--color-danger-bg, rgba(239, 68, 68, 0.1))',
       };
+    case 'needs_auth':
+      // 401/403：动作是「补 Token」，与命令/地址写错的 failed 分开提示。
+      return {
+        label: '需要授权',
+        color: 'var(--color-warning, #f59e0b)',
+        bg: 'var(--color-warning-bg, rgba(245, 158, 11, 0.12))',
+      };
     case 'out_of_scope':
       return {
         label: '不在当前项目',

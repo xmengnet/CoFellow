@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -98,6 +99,46 @@ func normalizeProtocolVersion(raw string) string {
 	default:
 		return strings.TrimSpace(raw)
 	}
+}
+
+// AuthError 表示远程 MCP 因鉴权失败（HTTP 401/403）拒绝了请求。
+//
+// 为什么要单独建模：401/403 与「连不上」「协议不兼容」对应完全不同的用户动作。
+// 前者要在设置页提示「需要授权 / 填写 Token」并直接带用户去填请求头；后者
+// 是改命令或改地址。过去两者都只是原始 HTTP 串，用户看不出该做什么。
+type AuthError struct {
+	StatusCode int
+	Status     string
+	Body       string
+}
+
+func (e *AuthError) Error() string {
+	body := strings.TrimSpace(e.Body)
+	if body == "" {
+		return fmt.Sprintf("mcp 鉴权失败 (%s)", e.Status)
+	}
+	return fmt.Sprintf("mcp 鉴权失败 (%s): %s", e.Status, body)
+}
+
+// IsAuthError 判断错误链里是否有鉴权失败。
+func IsAuthError(err error) (*AuthError, bool) {
+	var target *AuthError
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
+
+// newHTTPStatusError 按状态码收敛远程请求失败：401/403 归为可识别的 AuthError，
+// 其余保留原始文案（含短 body，便于用户判断是网关 502 还是路径写错）。
+func newHTTPStatusError(resp *http.Response, body, prefix string) error {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return &AuthError{StatusCode: resp.StatusCode, Status: resp.Status, Body: body}
+	}
+	if strings.TrimSpace(body) == "" {
+		return fmt.Errorf("%s %s", prefix, resp.Status)
+	}
+	return fmt.Errorf("%s %s: %s", prefix, resp.Status, strings.TrimSpace(body))
 }
 
 // cloneHeaders 过滤空 key，避免把非法请求头写进 http.Request。
@@ -212,9 +253,10 @@ func NewSSEClientWithOptions(endpoint string, opts RemoteOptions) (*Client, erro
 		return nil, fmt.Errorf("connect sse stream failed: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("sse endpoint returned %s", resp.Status)
+		return nil, newHTTPStatusError(resp, string(body), "sse endpoint returned")
 	}
 
 	go c.readSSESession(resp)
@@ -559,7 +601,7 @@ func (c *Client) doHTTP(ctx context.Context, payload []byte) (*http.Response, er
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("mcp http %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, newHTTPStatusError(resp, string(body), "mcp http")
 	}
 	return resp, nil
 }
@@ -626,7 +668,7 @@ func (c *Client) postSSE(ctx context.Context, req JSONRPCRequest) error {
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("mcp sse message %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return newHTTPStatusError(resp, string(body), "mcp sse message")
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	return nil

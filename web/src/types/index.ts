@@ -744,7 +744,8 @@ export interface MCPServerView {
   projectPath?: string;
   disabled: boolean;
   // state 来自运行时真实连接结果：connecting / connected / failed /
-  // disabled / out_of_scope；缺失表示运行时还没处理这条配置。
+  // disabled / out_of_scope / needs_auth；缺失表示运行时还没处理这条配置。
+  // needs_auth 专指远程 401/403：该补请求头（Token），不是改命令或地址。
   state?: string;
   toolCount?: number;
   tools?: string[];

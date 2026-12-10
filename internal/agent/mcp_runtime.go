@@ -40,6 +40,9 @@ const (
 	MCPStateFailed     MCPStatusState = "failed"
 	MCPStateDisabled   MCPStatusState = "disabled"
 	MCPStateOutOfScope MCPStatusState = "out_of_scope"
+	// MCPStateNeedsAuth 表示远程 MCP 因 401/403 拒绝：需要填写请求头或完成授权，
+	// 与「连不上 / 协议不兼容」区分开，UI 才给得出正确的下一步动作。
+	MCPStateNeedsAuth MCPStatusState = "needs_auth"
 )
 
 // MCPServerStatus 是 MCP server 运行状态快照，供设置页展示。
@@ -553,14 +556,20 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 
 	for res := range results {
 		if res.err != nil {
+			// 401/403 单独归为 needs_auth：UI 据此提示「需要授权 / 填写 Token」，
+			// 而不是笼统的「连接失败」让人以为命令写错。
+			state := MCPStateFailed
+			if _, isAuth := mcp.IsAuthError(res.err); isAuth {
+				state = MCPStateNeedsAuth
+			}
 			mcpLog.Error("mcp.server.failed", "MCP server failed to connect", res.err, logging.Fields{
-				Status: "failed",
+				Status: string(state),
 				Context: map[string]any{
 					"server":    res.name,
 					"transport": mcpTransport(res.cfg),
 				},
 			})
-			r.setMCPStatus(MCPServerStatus{Name: res.name, State: MCPStateFailed, Error: res.err.Error()})
+			r.setMCPStatus(MCPServerStatus{Name: res.name, State: state, Error: res.err.Error()})
 			r.notifyMCPStatus()
 			continue
 		}

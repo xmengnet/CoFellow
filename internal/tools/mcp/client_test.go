@@ -422,3 +422,74 @@ func TestSSEClientCustomHeaders(t *testing.T) {
 		t.Error("SSE POST messages must carry Authorization header")
 	}
 }
+
+// TestHTTPClientAuthFailureIsRecognizable 验证远程 MCP 返回 401/403 时
+// 错误能被识别成鉴权失败（AuthError），而不是被当成普通连接失败。
+// 这是设置页「需要授权」提示与「填写 Token」引导的唯一判据。
+func TestHTTPClientAuthFailureIsRecognizable(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+	}{
+		{"unauthorized", http.StatusUnauthorized},
+		{"forbidden", http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("missing token"))
+			}))
+			defer server.Close()
+
+			client := NewHTTPClient(server.URL)
+			defer client.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			err := client.Initialize(ctx)
+			if err == nil {
+				t.Fatal("expected Initialize to fail on auth error")
+			}
+			authErr, ok := IsAuthError(err)
+			if !ok {
+				t.Fatalf("expected AuthError, got %v", err)
+			}
+			if authErr.StatusCode != tc.status {
+				t.Fatalf("expected status %d, got %d", tc.status, authErr.StatusCode)
+			}
+			if !strings.Contains(authErr.Error(), "鉴权失败") {
+				t.Fatalf("expected friendly auth message, got %q", authErr.Error())
+			}
+		})
+	}
+}
+
+// TestHTTPClientNonAuthFailureStaysGeneric 确认 500 这类错误不会被误判成鉴权失败，
+// 否则用户会被引导去「填 Token」，而真正该修的是服务端。
+func TestHTTPClientNonAuthFailureStaysGeneric(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(server.URL)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := client.Initialize(ctx)
+	if err == nil {
+		t.Fatal("expected Initialize to fail on 500")
+	}
+	if _, ok := IsAuthError(err); ok {
+		t.Fatalf("500 must not be reported as auth error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "500") {
+		t.Fatalf("expected raw status preserved for diagnostics, got %q", err.Error())
+	}
+}
