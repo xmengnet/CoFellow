@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P5 全部完成
+> 状态：P0–P6 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -348,6 +348,28 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 **提交**：`chore(agent): 清理工作区全局态与过渡代码`。
 
 ---
+
+### P6. 复审修复（原版对照）✅ 已完成（2026-12-10）
+
+复审发现三个 P2/P3 之后的真实回归，均已修复：
+
+1. **子代理工具面**：`tools.ContextWithRegistry` + `SpawnOptions.Registry`（`json:"-"`）。
+   `AgentTool` 从父轮 ctx 取会话注册表（含插件/MCP 工具），
+   `buildScopedRegistryFrom` 以它为 base 再套 spec 的 allow/deny；
+   `SendMessage` 续跑同理。原版 child `AgentRuntime` 正是继承父 runtime 工具面。
+2. **Skill 工具按会话**：新增 `skillsRegistryFor`，`sessionScope` 注入一个
+   项目专属的 `skills.SkillTool`；`pushScopeRegistries` 与技能重扫后同样重建，
+   不再出现「提示词列 A 的技能、Skill 工具从 B 加载」。
+3. **工具清单**：`Runtime.Tools()` 返回「基础 + 所有插件 target + 所有 MCP 工具」
+   的并集（去重、排序），WebAPI 改用 `runtime.Tools()`；设置页/能力接口不再漏项。
+
+顺带修复的 minor：空闲重连回填 `mcpScopes/fingerprint`；插件 target 按
+`lastUsed` 回收（10 分钟）；MCP 刷新只推一次注册表；删除悬空的 `PluginPool`
+字段；`memoryEnabled` 加锁；草稿态的插件作用域跟随 `DraftProjectID/DraftWorkspacePath`。
+
+回归用例：`TestBuildScopedRegistry_InheritsParentPluginTools`、
+`TestSessionScopeSkillToolIsPerProject`、`TestRuntimeToolsIncludesScopedTools`、
+`TestStalePluginTargetsArePruned`、`TestUIScopeFollowsDraftTarget`。
 
 ## 8. 全局不变量（每一步都要满足）
 

@@ -199,6 +199,18 @@ func (app *ChatApp) pluginScopeLabel() string {
 // P4：正式会话的工作区在创建时固定，app.boundProjectPath 只是最近一次
 // UI 重绑的目录；切会话后两者可能短暂不一致，展示与启停都应以当前会话为准。
 func (app *ChatApp) activePluginScopeKey() string {
+	// 草稿态没有 CurrentSession，但用户可能已经选了项目/工作区；
+	// 插件诊断与启停应跟随草稿目标，而不是退回默认目录。
+	if app.CurrentSession == nil {
+		if app.DraftProjectID != "" {
+			if p := app.GetProject(app.DraftProjectID); p != nil && strings.TrimSpace(p.Path) != "" {
+				return plugin.NormalizeWorkspaceKey(p.Path)
+			}
+		}
+		if ws := strings.TrimSpace(app.DraftWorkspacePath); ws != "" && ws != "." {
+			return plugin.NormalizeWorkspaceKey(ws)
+		}
+	}
 	return plugin.NormalizeWorkspaceKey(app.resolveCurrentProjectRoot())
 }
 

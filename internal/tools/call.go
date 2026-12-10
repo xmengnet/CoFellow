@@ -220,3 +220,20 @@ func ProjectRootFromContext(ctx context.Context) string {
 }
 
 type projectRootContextKey struct{}
+
+// ContextWithRegistry 把本轮的工具注册表快照放进 ctx。
+// 子代理据此继承父轮可见的插件/MCP 工具；用快照而不是全局 Registry。
+func ContextWithRegistry(ctx context.Context, reg *Registry) context.Context {
+	if reg == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, registryContextKey{}, reg)
+}
+
+// RegistryFromContext 取本轮工具注册表快照；没有时返回 nil。
+func RegistryFromContext(ctx context.Context) *Registry {
+	reg, _ := ctx.Value(registryContextKey{}).(*Registry)
+	return reg
+}
+
+type registryContextKey struct{}

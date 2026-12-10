@@ -247,3 +247,26 @@ func TestFormatHandback_IndentsReport(t *testing.T) {
 		t.Fatalf("report body not indented: %q", out)
 	}
 }
+
+// TestBuildScopedRegistry_InheritsParentPluginTools: 子代理以父轮（会话）
+// 注册表为 base，插件/MCP 工具不会因为不在全局 Registry 而消失。
+func TestBuildScopedRegistry_InheritsParentPluginTools(t *testing.T) {
+	base := tools.NewRegistry()
+	_ = base.Register(namedTool{name: "read"})
+	parent := base.With(namedTool{name: "plugin__tool"}, namedTool{name: "mcp__srv__tool"}, namedTool{name: "Agent"})
+
+	mgr := NewManager(base, &countingModel{})
+	spec, ok := mgr.GetSpec(TypeGeneralPurpose)
+	if !ok {
+		t.Fatal("general-purpose spec missing")
+	}
+	got := registryNames(mgr.buildScopedRegistryFrom(spec, parent))
+	for _, want := range []string{"read", "plugin__tool", "mcp__srv__tool"} {
+		if !got[want] {
+			t.Errorf("%q should be visible to the subagent", want)
+		}
+	}
+	if got["Agent"] {
+		t.Error("shared-state tools must still be blocked even when the parent exposes them")
+	}
+}

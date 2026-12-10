@@ -1738,6 +1738,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		disallowed = append(disallowed, "CronPauseSelf")
 	}
 	turnRegistry := l.registrySnapshot().For(opts.WorkspacePath).Without(disallowed...)
+	// 子代理从 ctx 取父轮的工具面（含插件/MCP），再做 spec 的 allow/deny 过滤。
+	ctx = tools.ContextWithRegistry(ctx, turnRegistry)
 	// 按需加载的会话状态：promoted 跨轮保留（同一对话第二次提到 PDF 不该重搜一次），
 	// announced 同理只公告一次。先清掉已下线插件的记录，避免重新启用后
 	// 让模型拿到一个没有 schema 的名字（见 pruneRetiredTools）。

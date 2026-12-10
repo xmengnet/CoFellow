@@ -1146,7 +1146,11 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 	}
 
 	spec, _ := m.resolveSpec(inst.Type)
-	childReg := m.buildScopedRegistry(spec)
+	baseReg := tools.RegistryFromContext(ctx)
+	if baseReg == nil {
+		baseReg = m.baseRegistry
+	}
+	childReg := m.buildScopedRegistryFrom(spec, baseReg)
 	// 冷恢复同样要继承预算与摘要器：会话被恢复后往往还要继续跑很多步，
 	// 回到 32k 预算会立刻重演「压缩 → 失忆 → 重读」。
 	resumeClient := m.clientSnapshot()
@@ -1384,8 +1388,14 @@ var blockedChildTools = map[string]bool{
 // buildScopedRegistry 按规格构建子级工具集：
 // 黑名单永远剔除 → disallowedTools 剔除 → 非空白名单只保留名单内工具。
 func (m *Manager) buildScopedRegistry(spec SubagentSpec) *tools.Registry {
+	return m.buildScopedRegistryFrom(spec, m.baseRegistry)
+}
+
+// buildScopedRegistryFrom 以指定注册表为父工具面构造子代理注册表。
+// 父轮传入的是会话快照（含插件/MCP 工具），不能退回全局 Registry。
+func (m *Manager) buildScopedRegistryFrom(spec SubagentSpec, base *tools.Registry) *tools.Registry {
 	childReg := tools.NewRegistry()
-	if m.baseRegistry == nil {
+	if base == nil {
 		return childReg
 	}
 
@@ -1409,7 +1419,7 @@ func (m *Manager) buildScopedRegistry(spec SubagentSpec) *tools.Registry {
 		allowedMap["skill"] = true
 	}
 
-	for _, meta := range m.baseRegistry.List() {
+	for _, meta := range base.List() {
 		if blockedChildTools[meta.Name] {
 			continue
 		}
@@ -1420,7 +1430,7 @@ func (m *Manager) buildScopedRegistry(spec SubagentSpec) *tools.Registry {
 		if len(allowed) > 0 && !allowedMap[name] {
 			continue
 		}
-		if t, ok := m.baseRegistry.Get(meta.Name); ok {
+		if t, ok := base.Get(meta.Name); ok {
 			_ = childReg.Register(t)
 		}
 	}

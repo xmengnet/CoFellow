@@ -4,6 +4,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/hooks"
 	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/skills"
 	"liyp.cc/cofellow/internal/tools"
 )
 
@@ -42,10 +43,17 @@ type sessionScope struct {
 // （worktree 会话下为源仓库，普通任务与执行目录相同）。
 func (r *Runtime) buildSessionScope(sessionID, toolRoot, projectRoot string) *sessionScope {
 	memoryDir := ""
-	if r.memoryEnabled {
+	if r.memoryEnabledValue() {
 		memoryDir = config.ProjectMemoryDir(store.ComputeProjectHash(projectRoot))
 	}
 	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
+	skillReg := r.skillsRegistryFor(toolRoot, projectRoot)
+	registry := r.registryForWorkspace(toolRoot, projectRoot)
+	// Skill 工具也必须按会话的工作区解析：只换提示词不换工具，会出现
+	// 「提示词列 A 的技能、Skill 工具从 B 加载」的分裂。
+	if r.skillTool != nil && registry != nil {
+		registry = registry.With(skills.NewSkillTool(skillReg))
+	}
 	return &sessionScope{
 		SessionID:               sessionID,
 		WorkspacePath:           toolRoot,
@@ -53,8 +61,8 @@ func (r *Runtime) buildSessionScope(sessionID, toolRoot, projectRoot string) *se
 		MemoryDir:               memoryDir,
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
-		SkillsPrompt:            r.skillsPromptFor(toolRoot, projectRoot),
+		SkillsPrompt:            skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools()),
 		Hooks:                   hooks.NewRunner(r.hooksConfigFor(projectRoot)),
-		Registry:                r.registryForWorkspace(toolRoot, projectRoot),
+		Registry:                registry,
 	}
 }

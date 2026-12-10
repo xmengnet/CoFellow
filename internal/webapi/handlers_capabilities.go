@@ -44,7 +44,7 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tools := s.runtime.Registry.List()
+	tools := s.runtime.Tools()
 	res := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		risk := agent.ToolRiskLevel(t.Name, nil)

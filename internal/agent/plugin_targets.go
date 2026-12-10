@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
@@ -27,7 +28,12 @@ type pluginTarget struct {
 	pool    *plugin.MCPPool
 	tools   []tools.Tool
 	names   []string
+	// lastUsed 用于回收「没有会话在用」的临时目标（后台/闲时轮创建的）。
+	lastUsed time.Time
 }
+
+// pluginTargetIdleGrace 是没有会话在用的插件投影的保留时长。
+const pluginTargetIdleGrace = 10 * time.Minute
 
 // newPluginTarget 为一个执行目录建立投影与独立的子进程池。seed 为真时做一次
 // 工具元数据采集（只在启动期使用；新会话按需投影不阻塞）。
@@ -57,12 +63,13 @@ func newPluginTarget(ctx context.Context, store *plugin.Store, cfg *config.AppCo
 		return nil, fmt.Errorf("project plugins for %q: %w", execAbs, err)
 	}
 	return &pluginTarget{
-		execDir: execAbs,
-		project: plugin.NormalizeWorkspaceKey(projectRoot),
-		proj:    p,
-		pool:    pool,
-		tools:   projected,
-		names:   p.ProjectedToolNames(),
+		execDir:  execAbs,
+		project:  plugin.NormalizeWorkspaceKey(projectRoot),
+		proj:     p,
+		pool:     pool,
+		tools:    projected,
+		names:    p.ProjectedToolNames(),
+		lastUsed: time.Now(),
 	}, nil
 }
 
@@ -90,6 +97,7 @@ func (r *Runtime) pluginTargetFor(execDir, projectRoot string) (*pluginTarget, e
 	}
 	projectKey := plugin.NormalizeWorkspaceKey(projectRoot)
 	if existing := r.lookupPluginTarget(execAbs); existing != nil && existing.project == projectKey {
+		existing.lastUsed = time.Now()
 		return existing, nil
 	}
 	target, err := newPluginTarget(context.Background(), r.PluginStore, r.Config, execAbs, projectRoot, false)
@@ -131,8 +139,11 @@ func (r *Runtime) registryForWorkspace(execDir, projectRoot string) *tools.Regis
 		return nil
 	}
 	reg := r.Registry
-	if target := r.lookupPluginTarget(execDir); target != nil && len(target.tools) > 0 {
-		reg = reg.With(target.tools...)
+	if target := r.lookupPluginTarget(execDir); target != nil {
+		target.lastUsed = time.Now()
+		if len(target.tools) > 0 {
+			reg = reg.With(target.tools...)
+		}
 	}
 	if mcpTools := r.mcpToolsForProject(projectRoot); len(mcpTools) > 0 {
 		reg = reg.With(mcpTools...)
@@ -191,10 +202,14 @@ func (r *Runtime) reprojectPluginTargets(ctx context.Context, force bool) error 
 	}
 	r.runnersMu.RUnlock()
 
-	// 保留已有但当前没会话在用的目标：下一个 turn 仍可能落到它。
+	// 保留「最近用过」但当前没会话在用的目标（后台/闲时轮可能还要继续）；
+	// 超过 pluginTargetIdleGrace 的回收，避免每个执行目录常驻一套投影与子进程池。
 	r.pluginTargetsMu.RLock()
 	for exec, t := range r.pluginTargets {
-		if _, ok := wanted[exec]; !ok {
+		if _, ok := wanted[exec]; ok {
+			continue
+		}
+		if time.Since(t.lastUsed) < pluginTargetIdleGrace {
 			wanted[exec] = t.project
 		}
 	}
@@ -264,6 +279,10 @@ func (r *Runtime) pushScopeRegistries() {
 			continue
 		}
 		reg := r.registryForWorkspace(e.exec, e.project)
+		// Skill 工具按本会话工作区解析（与 SkillsPrompt 同源）。
+		if r.skillTool != nil && reg != nil {
+			reg = reg.With(skills.NewSkillTool(r.skillsRegistryFor(e.exec, e.project)))
+		}
 		// 伙伴/委派会话的覆盖层工具（跨会话工具、回报工具）不在基础注册表里；
 		// 换注册表时必须重新叠加，否则插件改动一次就把它们弄丢。
 		if overlay, ok := r.sessionOverlay(runnerKeySessionID(e.key)); ok {

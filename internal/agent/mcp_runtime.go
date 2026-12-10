@@ -170,6 +170,14 @@ func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Cli
 	if r.mcpLastUsed == nil {
 		r.mcpLastUsed = make(map[string]time.Time)
 	}
+	if r.mcpScopes == nil {
+		r.mcpScopes = make(map[string]string)
+	}
+	if r.mcpFingerprints == nil {
+		r.mcpFingerprints = make(map[string]string)
+	}
+	r.mcpScopes[server] = mcpProjectScope(cfg)
+	r.mcpFingerprints[server] = mcpServerFingerprint(cfg)
 	r.mcpClients[server] = client
 	r.mcpToolNames[server] = names
 	r.mcpToolsByServer[server] = adapters
@@ -385,6 +393,9 @@ func (r *Runtime) refreshMCPTools(ctx context.Context, clients map[string]*mcp.C
 		}
 		r.applyRefreshedMCPTools(res.name, res.client, res.tools)
 	}
+	// 所有 server 刷新完统一推一次：每个 server 各推一轮会让
+	// 会话注册表被重建 servers × sessions 次。
+	r.pushScopeRegistries()
 }
 
 // applyRefreshedMCPTools 把一次 tools/list 的结果差量写回注册表与状态快照。
@@ -430,7 +441,6 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	}
 	r.mcpToolsByServer[server] = adapters
 	r.mcpMu.Unlock()
-	r.pushScopeRegistries()
 
 	nextSet := make(map[string]bool, len(names))
 	for _, name := range names {

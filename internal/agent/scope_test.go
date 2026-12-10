@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // TestBuildSessionScopeIsPerProject 锁定 P1 的装配口径：
@@ -50,5 +52,100 @@ func TestBuildSessionScopeIsPerProject(t *testing.T) {
 	}
 	if scopeA.Hooks == nil || scopeB.Hooks == nil || scopeA.Hooks == scopeB.Hooks {
 		t.Error("each project scope must carry its own hooks runner")
+	}
+}
+
+// TestSessionScopeSkillToolIsPerProject: Skill 工具与 SkillsPrompt 同源，
+// 不能用全局（最后一次切项目）的技能注册表。
+func TestSessionScopeSkillToolIsPerProject(t *testing.T) {
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Setenv("COFELLOW_PLUGIN_DIR", t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	wsA, wsB := t.TempDir(), t.TempDir()
+	writeSkill(t, wsA, "alpha", "alpha skill")
+	writeSkill(t, wsB, "beta", "beta skill")
+
+	rt, err := NewRuntime(context.Background(), RuntimeConfig{WorkspacePath: wsA})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Close()
+
+	scopeA := rt.buildSessionScope("sess-a", absDir(t, wsA), absDir(t, wsA))
+	scopeB := rt.buildSessionScope("sess-b", absDir(t, wsB), absDir(t, wsB))
+
+	load := func(scope *sessionScope, name string) (string, error) {
+		tool, ok := scope.Registry.Get("Skill")
+		if !ok {
+			t.Fatal("session scope has no Skill tool")
+		}
+		return tool.Execute(context.Background(), []byte(`{"skill":"`+name+`"}`))
+	}
+	if _, err := load(scopeA, "alpha"); err != nil {
+		t.Errorf("scope A should load its own skill: %v", err)
+	}
+	if _, err := load(scopeA, "beta"); err == nil {
+		t.Error("scope A must not load project B's skill")
+	}
+	if _, err := load(scopeB, "beta"); err != nil {
+		t.Errorf("scope B should load its own skill: %v", err)
+	}
+}
+
+// TestRuntimeToolsIncludesScopedTools: 设置页/Web 能力清单不能只看全局
+// Registry，插件与 MCP 工具也要算进去（否则 P2/P3 之后会少一大块）。
+func TestRuntimeToolsIncludesScopedTools(t *testing.T) {
+	rt := newTestRuntime(t)
+	if err := rt.Registry.Register(stubTool{name: "builtin_tool"}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	rt.pluginTargetsMu.Lock()
+	rt.pluginTargets = map[string]*pluginTarget{
+		"/ws": {execDir: "/ws", tools: []tools.Tool{stubTool{name: "plugin_tool"}}},
+	}
+	rt.pluginTargetsMu.Unlock()
+	rt.mcpMu.Lock()
+	rt.mcpToolsByServer = map[string][]tools.Tool{
+		"srv": {stubTool{name: "mcp_tool"}},
+	}
+	rt.mcpMu.Unlock()
+
+	got := map[string]bool{}
+	var names []string
+	for _, meta := range rt.Tools() {
+		got[meta.Name] = true
+		names = append(names, meta.Name)
+	}
+	for _, want := range []string{"builtin_tool", "plugin_tool", "mcp_tool"} {
+		if !got[want] {
+			t.Errorf("Tools() missing %q: %v", want, names)
+		}
+	}
+	for i := 1; i < len(names); i++ {
+		if names[i-1] > names[i] {
+			t.Errorf("Tools() should be sorted, got %v", names)
+			break
+		}
+	}
+}
+
+// TestStalePluginTargetsArePruned: 没有会话在用、且超过保留期的投影要被回收，
+// 避免后台/闲时轮创建的 target 永久常驻。
+func TestStalePluginTargetsArePruned(t *testing.T) {
+	rt := newTestRuntime(t)
+	stale := &pluginTarget{execDir: "/stale", project: "/stale"}
+	rt.pluginTargetsMu.Lock()
+	rt.pluginTargets = map[string]*pluginTarget{"/stale": stale}
+	rt.pluginTargetsMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := rt.reprojectPluginTargets(ctx, false); err != nil {
+		t.Fatalf("reproject: %v", err)
+	}
+	if got := rt.lookupPluginTarget("/stale"); got != nil {
+		t.Errorf("stale plugin target was not pruned")
 	}
 }

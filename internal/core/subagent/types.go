@@ -6,6 +6,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // SubagentType 子智能体类型定义
@@ -261,6 +262,9 @@ type SpawnOptions struct {
 	// ProjectRoot 是该轮所属的项目主目录，用来按项目过滤 workspace 作用域的
 	// MCP/插件工具（worktree 会话的执行目录不同于项目根）。
 	ProjectRoot string `json:"-"`
+	// Registry 是父轮的工具注册表快照（含插件/MCP 工具）。子代理以它为
+	// baseRegistry 再做 spec 的 allow/deny 过滤，不能退回只有内置工具的全局表。
+	Registry *tools.Registry `json:"-"`
 	// NotifyOnComplete 决定完成后是否向父会话发送通知。
 	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
 	NotifyOnComplete bool `json:"-"`

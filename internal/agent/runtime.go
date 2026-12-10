@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -165,12 +166,10 @@ type Runtime struct {
 	Extractor        *extraction.MemoryExtractor
 	// memoryEnabled 是记忆总开关：关闭时 Retriever/Extractor 不接入 TurnLoop，
 	// 已沉淀的记忆文件保留，重新开启后立即恢复召回与异步提炼。
-	memoryEnabled bool
-	PluginStore   *plugin.Store
-	PluginProj    *plugin.Projector
-	// PluginPool 是当前活动项目的子进程池（兼容旧读法）；多项目时以
-	// pluginTargets 里的每个目标各自的 pool 为准。
-	PluginPool *plugin.MCPPool
+	memoryEnabled   bool
+	memoryEnabledMu sync.RWMutex
+	PluginStore     *plugin.Store
+	PluginProj      *plugin.Projector
 	// pluginTargets 是「每个执行目录一份」的插件投影与子进程池。
 	// 同名插件在多个项目启用时互不覆盖；key 是执行目录绝对路径。
 	pluginTargetsMu sync.RWMutex
@@ -635,12 +634,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 项目启用时，各自会话的注册表各有一份（见 plugin_targets.go）。
 	pluginTargets := make(map[string]*pluginTarget)
 	var pluginProj *plugin.Projector
-	var pluginPool *plugin.MCPPool
 	var pluginToolNames []string
 	if t, err := newPluginTarget(ctx, pluginStore, cfg, rcfg.WorkspacePath, rcfg.WorkspacePath, true); err == nil && t != nil {
 		pluginTargets[t.execDir] = t
 		pluginProj = t.proj
-		pluginPool = t.pool
 		pluginToolNames = t.names
 	}
 
@@ -767,7 +764,6 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		modelFingerprint: config.ModelFingerprint(cfg.Model),
 		PluginStore:      pluginStore,
 		PluginProj:       pluginProj,
-		PluginPool:       pluginPool,
 		pluginToolNames:  pluginToolNames,
 		pluginTargets:    pluginTargets,
 		mcpClients:       make(map[string]*mcp.Client),
@@ -1111,6 +1107,8 @@ func (r *Runtime) reloadSkillsNow() {
 	// 会话级 runner 各自持有 TurnLoopOptions，且技能来源跟工作区走：
 	// 逐个按自己的目录重建，不能拿当前激活项目的清单广播。
 	r.refreshSessionRunnerSkills()
+	// Skill 工具是注册表里的一个实例，也要随技能内容变化换成新快照。
+	r.pushScopeRegistries()
 }
 
 // PluginDiagnostics 返回当前插件投影器的诊断快照，供 UI 展示失败原因。
@@ -1175,12 +1173,19 @@ func (r *Runtime) skillPrompt() string {
 // 调用点在 NewSessionRunner 的缓存未命中之后：一个会话+工作区只扫一次，
 // 不是每条消息都扫。
 func (r *Runtime) skillsPromptFor(executionDir, projectRoot string) string {
+	return r.skillsRegistryFor(executionDir, projectRoot).FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+}
+
+// skillsRegistryFor 构造某个会话工作区可见的技能注册表（用户级 + 项目级 +
+// 本项目插件技能）。会话的 SkillsPrompt 与 Skill 工具都读这份，避免提示词
+// 列 A 的技能、Skill 工具却从 B 的注册表加载。
+func (r *Runtime) skillsRegistryFor(executionDir, projectRoot string) *skills.Registry {
 	sources := defaultSkillSources(executionDir, projectRoot)
 	reg := buildSkillRegistry(r.currentSkillOverrides(), sources)
 	if r.PluginStore != nil {
 		plugin.LoadPluginSkillsForWorkspace(r.PluginStore, reg, plugin.NormalizeWorkspaceKey(projectRoot))
 	}
-	return reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+	return reg
 }
 
 // hooksConfigFor 返回某个项目主目录下的 hooks 配置：用户级 hooks + 该项目
@@ -1668,7 +1673,7 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 
 	// 3) 记忆开关（外部改写关掉记忆后，下一轮就不再召回）。
 	enabled := next.MemoryEnabled()
-	if enabled != r.memoryEnabled {
+	if enabled != r.memoryEnabledValue() {
 		r.SetMemoryEnabled(enabled)
 	}
 
@@ -1824,7 +1829,7 @@ func (r *Runtime) rebindMemoryClients() {
 		return
 	}
 	semanticRecall := r.Config.MemorySemanticRecallEnabled()
-	if !r.memoryEnabled || r.MemStore == nil || r.ModelClient == nil {
+	if !r.memoryEnabledValue() || r.MemStore == nil || r.ModelClient == nil {
 		r.Retriever = nil
 		r.Extractor = nil
 		r.TurnLoop.SetMemory(nil, nil)
@@ -1889,7 +1894,7 @@ type projectMemoryClients struct {
 // 复用客户端可以避免每次新建（Selector 无状态，复用安全）；
 // 不同项目各自一份，互不覆盖——这是跨项目串味的根治点。
 func (r *Runtime) memoryClientsFor(projectRoot string) (loop.MemoryRetriever, loop.MemoryExtractor) {
-	if !r.memoryEnabled || r.ModelClient == nil {
+	if !r.memoryEnabledValue() || r.ModelClient == nil {
 		return nil, nil
 	}
 	hash := store.ComputeProjectHash(projectRoot)
@@ -1945,6 +1950,16 @@ func (r *Runtime) StopPersonaTrigger() {
 
 // MemoryEnabled 返回记忆总开关当前状态。
 func (r *Runtime) MemoryEnabled() bool {
+	return r.memoryEnabledValue()
+}
+
+// memoryEnabledValue 读记忆总开关（SetMemoryEnabled 可在运行中切换）。
+func (r *Runtime) memoryEnabledValue() bool {
+	if r == nil {
+		return false
+	}
+	r.memoryEnabledMu.RLock()
+	defer r.memoryEnabledMu.RUnlock()
 	return r.memoryEnabled
 }
 
@@ -1954,7 +1969,9 @@ func (r *Runtime) MemoryEnabled() bool {
 //
 // 持久化由 UI 的 SetMemoryEnabled 负责；这里只同步运行时与内存配置。
 func (r *Runtime) SetMemoryEnabled(enabled bool) {
+	r.memoryEnabledMu.Lock()
 	r.memoryEnabled = enabled
+	r.memoryEnabledMu.Unlock()
 	if r.Config != nil {
 		r.Config.Memory.Enabled = &enabled
 	}
@@ -2312,12 +2329,50 @@ func (r *Runtime) SetActiveSessionIDProvider(fn func() string) {
 	}
 }
 
-// Tools 返回当前工具注册中心已注册的全部工具元数据列表（只读快照）
+// Tools 返回进程内可见的全部工具元数据（只读快照）。
+//
+// 不只是全局 Registry：插件工具与 MCP 工具按执行目录/项目挂在各自目标上，
+// 只读 Registry 会让设置页与 Web 能力清单漏掉它们。
 func (r *Runtime) Tools() []tools.ToolMetadata {
-	if r == nil || r.Registry == nil {
+	if r == nil {
 		return nil
 	}
-	return r.Registry.List()
+	seen := make(map[string]tools.ToolMetadata)
+	add := func(metas []tools.ToolMetadata) {
+		for _, m := range metas {
+			if _, ok := seen[m.Name]; !ok {
+				seen[m.Name] = m
+			}
+		}
+	}
+	if r.Registry != nil {
+		add(r.Registry.List())
+	}
+	r.pluginTargetsMu.RLock()
+	for _, target := range r.pluginTargets {
+		for _, tool := range target.tools {
+			if tool != nil {
+				add([]tools.ToolMetadata{tool.Metadata()})
+			}
+		}
+	}
+	r.pluginTargetsMu.RUnlock()
+	r.mcpMu.Lock()
+	for _, adapters := range r.mcpToolsByServer {
+		for _, tool := range adapters {
+			if tool != nil {
+				add([]tools.ToolMetadata{tool.Metadata()})
+			}
+		}
+	}
+	r.mcpMu.Unlock()
+
+	out := make([]tools.ToolMetadata, 0, len(seen))
+	for _, m := range seen {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // toPermissionRules 把配置规则转换成内核规则，避免 core/permission 反向依赖 config。
@@ -2486,7 +2541,6 @@ func (r *Runtime) Close() {
 	// 池在投影器之后关闭，避免仍在场的 lazy adapter 指向已关闭的管道。
 	r.pluginMu.Lock()
 	r.PluginProj = nil
-	r.PluginPool = nil
 	r.pluginMu.Unlock()
 	r.pluginTargetsMu.Lock()
 	targets := r.pluginTargets

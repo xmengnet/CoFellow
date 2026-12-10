@@ -26,3 +26,15 @@ func TestUIScopeFollowsCurrentSession(t *testing.T) {
 		t.Errorf("automationWorkspace = %q, want the current session's workspace", got)
 	}
 }
+
+// TestUIScopeFollowsDraftTarget: 草稿态没有当前会话时，插件作用域跟随
+// 草稿已选的工作区/项目，而不是默认目录。
+func TestUIScopeFollowsDraftTarget(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = nil
+	app.DraftProjectID = ""
+	app.DraftWorkspacePath = "/draft/workspace"
+	if got, want := app.activePluginScopeKey(), plugin.NormalizeWorkspaceKey("/draft/workspace"); got != want {
+		t.Errorf("activePluginScopeKey = %q, want the draft workspace %q", got, want)
+	}
+}
