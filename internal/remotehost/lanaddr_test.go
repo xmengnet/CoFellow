@@ -38,9 +38,9 @@ func TestLANPairingURL_Shape(t *testing.T) {
 	if len(LANIPv4Addrs()) == 0 {
 		t.Skip("本机没有可用的局域网地址")
 	}
-	cap, err := remote.GenerateCapability()
+	cap, err := remote.GeneratePairingCode()
 	if err != nil {
-		t.Fatalf("生成 capability: %v", err)
+		t.Fatalf("生成配对码: %v", err)
 	}
 	st := remote.State{LANPort: 5735}
 	url := LANPairingURL(st, cap)
@@ -66,7 +66,7 @@ func TestLANPairingURL_DefaultPortWhenUnset(t *testing.T) {
 	if len(LANIPv4Addrs()) == 0 {
 		t.Skip("本机没有可用的局域网地址")
 	}
-	cap, _ := remote.GenerateCapability()
+	cap, _ := remote.GeneratePairingCode()
 	url := LANPairingURL(remote.State{LANPort: 0}, cap)
 	if !strings.Contains(url, ":5735/") {
 		t.Fatalf("LANPort 为 0 时应回落到默认端口，得到 %q", url)
@@ -75,12 +75,12 @@ func TestLANPairingURL_DefaultPortWhenUnset(t *testing.T) {
 
 func TestIsLoopbackHost(t *testing.T) {
 	cases := map[string]bool{
-		"":          true,
-		"localhost": true,
-		"127.0.0.1": true,
-		"::1":       true,
-		"0.0.0.0":   false,
-		"::":        false,
+		"":            true,
+		"localhost":   true,
+		"127.0.0.1":   true,
+		"::1":         true,
+		"0.0.0.0":     false,
+		"::":          false,
 		"192.168.1.5": false,
 		"10.0.0.1":    false,
 	}
@@ -91,13 +91,13 @@ func TestIsLoopbackHost(t *testing.T) {
 	}
 }
 
-// 局域网模式缺少设备表必须直接报错：没有它就没有凭据源，
+// 缺少配对码/设备表/注册回调必须直接报错：没有它们就无从鉴权，
 // webapi 会拒绝一切请求，等于开了个连不上的端口。
-func TestManager_LANRequiresDevAuth(t *testing.T) {
-	m := New(Config{LANAccess: true})
+func TestManager_RequiresGateProviders(t *testing.T) {
+	m := New(Config{})
 	if _, err := m.Start(); err == nil {
-		t.Fatal("局域网模式缺少 DevAuth 应报错")
-	} else if !strings.Contains(err.Error(), "DevAuth") {
+		t.Fatal("缺少鉴权依赖应报错")
+	} else if !strings.Contains(err.Error(), "PairingCode") {
 		t.Fatalf("错误文案应指明缺什么，得到 %v", err)
 	}
 }

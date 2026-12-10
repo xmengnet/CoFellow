@@ -20,6 +20,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -41,12 +42,18 @@ import (
 // 而 remote.Device 存的是 time.Time。把格式化收在刷新时做一次，
 // 渲染路径就不用每帧比较时间。
 type remoteDeviceView struct {
-	DeviceID   string
-	Label      string
+	DeviceID string
+	// Name 是设备展示名（手机型号/设备名；Web 端为 UA 归纳）。
+	Name string
+	// Kind 是设备类型（mobile/web）。
+	Kind string
+	// UserAgent 是最近一次看到 UA（展示用）。
+	UserAgent string
+	// RemoteAddr 是最近一次来源地址（展示用）。
+	RemoteAddr string
 	LastSeen   string
-	Generation uint64
 	// Pending 表示这台设备还没被批准：界面要显示「允许」按钮。
-	// capability 可能泄露，「知道串」不等于「允许使用」。
+	// 配对码可能泄露，「够得到」不等于「允许使用」。
 	Pending bool
 	// ApprovedFrom 是批准时的来源（仅展示）。
 	ApprovedFrom string
@@ -163,8 +170,8 @@ func (app *ChatApp) remoteToggleLAN(enabled bool) {
 
 // remoteApproveDevice 批准一台待准入的设备。
 //
-// 与其它远控动作一样在后台跑：批准要重启隧道（让网关的 register 帧
-// 带上新的准入状态），那是一个网络往返，不能卡住 UI 线程。
+// 批准在内嵌 web 的鉴权层即时生效（下一次请求就不再 403），不需要重启隧道；
+// 但仍放到后台协程并落盘，避免持锁做 IO 卡住 UI 线程。
 func (app *ChatApp) remoteApproveDevice(deviceID string) {
 	ctrl := app.RemoteCtrl
 	if ctrl == nil {
@@ -186,12 +193,11 @@ func (app *ChatApp) remoteApproveDevice(deviceID string) {
 	}()
 }
 
-// remoteAddDevice 新增一台设备（用于新手机）。
+// remoteResetPairingCode 重置配对码（所有设备共用的那条）。
 //
-// 新设备从「未批准」开始，所以这是一条可验证的准入流程：
-// 扫码 → 手机看到「等待你允许」→ 桌面上点「允许」→ 隧道重连后手机才可用。
-// 二维码会自动切到这台新设备（见 remotehost.pairingTarget）。
-func (app *ChatApp) remoteAddDevice() {
+// 语义：旧链接全部失效，已登记的设备保持批准状态（拿到新链接重新配对即可）。
+// 重置要重启隧道让网关换路由，所以走后台协程；成功后清掉二维码缓存重算。
+func (app *ChatApp) remoteResetPairingCode() {
 	ctrl := app.RemoteCtrl
 	if ctrl == nil {
 		return
@@ -203,7 +209,7 @@ func (app *ChatApp) remoteAddDevice() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if _, _, err := ctrl.AddDevice(ctx, ""); err != nil {
+		if _, _, err := ctrl.ResetPairingCode(ctx); err != nil {
 			app.dispatchUI(func() {
 				app.mu.Lock()
 				app.RemoteBusy = false
@@ -215,35 +221,11 @@ func (app *ChatApp) remoteAddDevice() {
 		app.dispatchUI(func() {
 			app.mu.Lock()
 			app.RemoteBusy = false
+			app.RemoteError = ""
 			// 二维码内容变了：清掉缓存让它下一帧重算。
 			app.RemotePairing = remotehost.Pairing{}
 			app.mu.Unlock()
 		})
-		app.remoteRefreshNow()
-	}()
-}
-
-// remoteRotateDevice 轮换指定设备的凭据。
-func (app *ChatApp) remoteRotateDevice(deviceID string) {
-	ctrl := app.RemoteCtrl
-	if ctrl == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if _, err := ctrl.RotateDevice(ctx, deviceID); err != nil {
-			app.dispatchUI(func() {
-				app.mu.Lock()
-				app.RemoteError = err.Error()
-				app.mu.Unlock()
-			})
-			return
-		}
-		// 轮换后二维码必须失效重算：旧码里的 capability 已经作废。
-		app.mu.Lock()
-		app.RemotePairing = remotehost.Pairing{}
-		app.mu.Unlock()
 		app.remoteRefreshNow()
 	}()
 }
@@ -265,9 +247,6 @@ func (app *ChatApp) remoteRemoveDevice(deviceID string) {
 			})
 			return
 		}
-		app.mu.Lock()
-		app.RemotePairing = remotehost.Pairing{}
-		app.mu.Unlock()
 		app.remoteRefreshNow()
 	}()
 }
@@ -730,29 +709,32 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 							c.WriteClipboard(pair.URL)
 						})
 					}
+					settingsCardDivider(c, tk)
+					settingsCardRow(c, "重置配对链接",
+						"换一条新链接，旧链接立刻作废。已批准的设备拿到新链接重新打开后仍是已批准，不必再次点头。", func() {
+							if action.Button(c, "重置", action.ButtonProps{
+								Size: theme.Small, Variant: action.Text,
+							}).Disabled(busy).Clicked() {
+								app.remoteResetPairingCode()
+							}
+						})
 				})
 		}
 
 		if len(devices) > 0 {
-			settingsCardGroup(c, tk, "已配对设备",
-				"吊销后该设备的凭据立刻失效；轮换会重新发一条新链接，旧链接作废。", func() {
+			settingsCardGroup(c, tk, "已连接设备",
+				"一台设备共用同一条配对链接接入，逐台在此批准。吊销只影响这一台，其它设备和链接继续有效。", func() {
 					for i, d := range devices {
 						if i > 0 {
 							settingsCardDivider(c, tk)
 						}
 						app.renderRemoteDeviceRow(c, tk, d)
 					}
-					// 添加设备是唯一能让「准入」流程跑起来的入口：
-					// 新设备从未批准开始，手机扫码后会先停在「等待你允许」。
-					settingsCardDivider(c, tk)
-					settingsCardRow(c, "添加一台设备",
-						"给另一台手机用。新设备需要你在这里点「允许」之后才能控制这台电脑。", func() {
-							if action.Button(c, "添加", action.ButtonProps{
-								Size: theme.Small, Variant: action.Text,
-							}).Disabled(busy).Clicked() {
-								app.remoteAddDevice()
-							}
-						})
+				})
+		} else if st.Enabled {
+			settingsCardGroup(c, tk, "已连接设备",
+				"还没有设备接入。用手机/浏览器打开上面的配对链接，会在这里出现一行「等待允许」。", func() {
+					settingsCardRow(c, "等待设备接入", "打开配对链接后，设备会出现在这里等你批准。", func() {})
 				})
 		}
 	})
@@ -876,14 +858,26 @@ func (app *ChatApp) renderRemoteToggle(c *ui.Context, tk *theme.Tokens, enabled,
 	})
 }
 
-// renderRemoteDeviceRow 渲染单台设备行（名称 / 最后活跃 / 轮换 / 吊销）。
+// renderRemoteDeviceRow 渲染单台设备行（名称 / 类型 / 最后活跃 / 允许 / 吊销）。
 func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d remoteDeviceView) {
-	// 待批准的设备排在最前，用醒目文案说明「它在等你点头」：
-	// 用户看到一条设备却连不上时，最需要的正是这句话。
-	title := remoteOrDefault(d.Label, d.DeviceID)
+	// 标题优先用设备名（手机型号/浏览器归纳），退化到「类型 · 短 ID」。
+	title := d.Name
+	if title == "" {
+		title = remotehost.DeviceKindText(d.Kind) + " · " + shortDeviceID(d.DeviceID)
+	}
+	// 副标题：待批准时给醒目的指引；否则给「类型 · 最后活跃 · 来源」。
 	subtitle := ""
 	if d.Pending {
 		subtitle = "等待你允许 · 允许后才能控制这台电脑"
+	} else {
+		parts := []string{remotehost.DeviceKindText(d.Kind)}
+		if d.LastSeen != "" {
+			parts = append(parts, d.LastSeen)
+		}
+		if d.RemoteAddr != "" {
+			parts = append(parts, d.RemoteAddr)
+		}
+		subtitle = strings.Join(parts, " · ")
 	}
 	settingsCardRow(c, title, subtitle, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -895,18 +889,9 @@ func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d rem
 				}).Clicked() {
 					app.remoteApproveDevice(d.DeviceID)
 				}
-			} else {
-				display.Text(c, d.LastSeen, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall,
-				})
 			}
-			// 「轮换」「吊销」用 Text 变体：它们嵌在行内，带边框的按钮
-			// 会让紧凑的设备行变得很吵；危险动作靠文案本身表达语义。
-			if action.Button(c, "轮换", action.ButtonProps{
-				Size: theme.Small, Variant: action.Text,
-			}).Clicked() {
-				app.remoteRotateDevice(d.DeviceID)
-			}
+			// 「吊销」用 Text 变体：它嵌在行内，带边框的按钮会让紧凑的
+			// 设备行变得很吵；危险动作靠文案本身表达语义。
 			if action.Button(c, "吊销", action.ButtonProps{
 				Size: theme.Small, Variant: action.Text,
 			}).Clicked() {
@@ -914,6 +899,14 @@ func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d rem
 			}
 		})
 	})
+}
+
+// shortDeviceID 截短设备 ID 用于展示（ID 由客户端上报，可能较长）。
+func shortDeviceID(id string) string {
+	if len(id) <= 10 {
+		return id
+	}
+	return id[:10] + "…"
 }
 
 // remoteStateLabel 返回状态主文案。

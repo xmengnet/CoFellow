@@ -18,6 +18,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,35 +37,25 @@ const httpRequestTimeout = 60 * time.Second
 // 比正文超时短：桌面若连响应头都给不出来，多半是内嵌服务没起来。
 const responseHeaderTimeout = 15 * time.Second
 
-// handlePhoneHTTP 处理手机发来的 HTTP 请求。
+// handlePhoneHTTP 处理手机/浏览器发来的 HTTP 请求。
 //
-// 路径重写：`/c/{cap}/foo` → 转发给桌面的 `/foo`。
-// 桌面侧的 web 服务不需要知道 capability（它只监听回环，凭据在网关这层）。
+// 路径重写：`/c/{code}/foo` → 转发给桌面的 `/foo`。
+// 网关只按配对码找到对应桌面，不判断设备是否被批准——设备白名单在桌面
+// 内嵌 web 那层校验：网关把配对码放进 `X-CoFellow-Pairing-Code` 头转发，
+// 桌面侧据此走统一鉴权（与局域网模式同一套），并读取客户端上报的设备身份头。
 func (s *Server) handlePhoneHTTP(w http.ResponseWriter, r *http.Request) {
-	capability := r.PathValue("cap")
-	ac, needsApproval := s.lookupAgentState(capability)
-	if ac == nil {
-		// 404 而不是 403：不告诉扫描者「这个串存在」。
+	pairingCode := r.PathValue("cap")
+	ac, ok := s.lookupAgent(pairingCode)
+	if !ok {
+		// 404：这条配对码没有任何在线桌面声明它（链接错了或桌面没开）。
+		// 设备是否被批准不在这里判断，因此不会再出现「待批准」这一分支——
+		// 那由桌面内嵌 web 回 403 device-pending-approval。
 		http.NotFound(w, r)
 		return
 	}
-	if needsApproval {
-		// 设备持有有效串但还没在桌面本机被批准。
-		//
-		// 这里回 403 并说明原因，与 404 的区别是有意的：能走到这一步的人
-		// 已经持有有效 capability，隐藏「串存在」已无意义；而他真正需要的是
-		// 「去电脑上点允许」这条指引。机器可读的 code 让手机端能给出
-		// 专门的界面提示，而不是一条通用的连接失败。
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-CoFellow-Pending-Approval", "1")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"code":"device-pending-approval",` +
-			`"error":"这台设备还没有在电脑上被允许。请在 CoFellow 桌面的「手机访问」里点「允许」。"}`))
-		return
-	}
 
-	// 剥离 capability 前缀，得到桌面侧的路径。
-	rest := strings.TrimPrefix(r.URL.Path, "/c/"+capability)
+	// 剥离配对码前缀，得到桌面侧的路径。
+	rest := strings.TrimPrefix(r.URL.Path, "/c/"+pairingCode)
 	if rest == "" {
 		rest = "/"
 	}
@@ -82,7 +73,7 @@ func (s *Server) handlePhoneHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := newRequestID()
-	pending := s.registerPending(id, capability)
+	pending := s.registerPending(id, pairingCode)
 	defer s.releasePending(id)
 
 	// 组装并发送请求帧。
@@ -97,17 +88,20 @@ func (s *Server) handlePhoneHTTP(w http.ResponseWriter, r *http.Request) {
 		Path:    rest,
 		Headers: r.Header.Clone(),
 		Body:    bodyField,
-		// 告诉桌面这条请求来自哪台设备：它据此回写「最后活跃」。
-		// 桌面看不到 capability（前缀已剥掉），没有这个字段就无从得知。
-		DeviceID: ac.deviceIDFor(capability),
 	}
 	if reqFrame.Headers == nil {
 		reqFrame.Headers = make(http.Header)
 	}
-	// Host 换成桌面的预期值没有意义（桌面自己回环），
-	// 但必须去掉网关侧的 Host 与 capability 信息，避免桌面看到无意义的头。
+	// 去掉网关侧的 Host（对桌面无意义），补上转发协议与真实来源。
 	delete(reqFrame.Headers, "Host")
 	reqFrame.Headers["X-Forwarded-Proto"] = []string{schemeOf(r)}
+	if ip := clientIP(r); ip != "" {
+		reqFrame.Headers["X-Forwarded-For"] = []string{ip}
+	}
+	// 把配对码交给桌面侧鉴权：网关已按它路由，但桌面内嵌 web 看不见路径里的码
+	// （前缀已被剥掉），必须显式转发，才能与局域网模式共用同一套「从路径/头取码」。
+	// 设备身份头（Device-Id/Name/Kind）由 r.Header.Clone() 原样保留在这里。
+	reqFrame.Headers[remote.PairingCodeHeader] = []string{pairingCode}
 
 	if err := ac.send(reqFrame); err != nil {
 		http.Error(w, "agent unavailable", http.StatusBadGateway)
@@ -159,13 +153,13 @@ func (s *Server) handlePhoneHTTP(w http.ResponseWriter, r *http.Request) {
 	// 又有动态 import 的相对路径，`<base>` 只对前者生效，不完整。
 	// 直接替换前缀最可靠。
 	if isHTMLResponse(start.Headers) {
-		s.streamText(w, ctx, ac, id, pending, start, "html", capability)
+		s.streamText(w, ctx, ac, id, pending, start, "html", pairingCode)
 		return
 	}
 	if isCSSResponse(start.Headers) {
 		// CSS 里的 `url(/assets/...)`（字体、图片）同样会丢前缀：
 		// 手机上表现为「字体加载失败、图标缺失」，虽然不白屏但观感明显不对。
-		s.streamText(w, ctx, ac, id, pending, start, "css", capability)
+		s.streamText(w, ctx, ac, id, pending, start, "css", pairingCode)
 		return
 	}
 
@@ -228,8 +222,8 @@ func (s *Server) handlePhoneHTTP(w http.ResponseWriter, r *http.Request) {
 // 终端 WS 是 R2/R3 的事，R1 只需要 REST + SSE 就能验证整条链路
 // （会话列表、发消息、流式回复都不走 WS）。先明确 501 而不是半残实现。
 func (s *Server) handlePhoneWS(w http.ResponseWriter, r *http.Request) {
-	capability := r.PathValue("cap")
-	if _, ok := s.lookupAgent(capability); !ok {
+	pairingCode := r.PathValue("cap")
+	if _, ok := s.lookupAgent(pairingCode); !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -237,10 +231,10 @@ func (s *Server) handlePhoneWS(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerPending 登记一条在途请求。
-func (s *Server) registerPending(id, capability string) *pendingRequest {
+func (s *Server) registerPending(id, pairingCode string) *pendingRequest {
 	p := &pendingRequest{
-		ch:         make(chan remote.TunnelFrame, 8),
-		capability: capability,
+		ch:          make(chan remote.TunnelFrame, 8),
+		pairingCode: pairingCode,
 	}
 	s.mu.Lock()
 	s.pending[id] = p
@@ -347,8 +341,24 @@ func schemeOf(r *http.Request) string {
 	return "http"
 }
 
-// never 返回一个永不触发的通道，用于「不设超时」的分支。
+// clientIP 取手机的真实来源地址，写进转发头供桌面展示。
 //
+// 网关在 Nginx 后面时对端是反代，真实 IP 在 X-Forwarded-For 的首段；
+// 直连时退回 RemoteAddr。只是展示信息，不参与授权。
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i >= 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// never 返回一个永不触发的通道，用于「不设超时」的分支。
 // 用 nil channel 不行（select 会永久阻塞且不可取消），
 // 用一个空 channel 才能让 select 继续响应其它 case。
 func never() <-chan time.Time {

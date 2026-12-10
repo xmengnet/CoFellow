@@ -72,35 +72,30 @@ type Config struct {
 	InstanceID string
 	// Label 是人读名称，可空。
 	Label string
-	// Devices 返回当前要声明的设备能力（通常是 remote.State.Devices）。
-	// 每次隧道重连都会重新调用，因此轮换后的新串会自动生效。
-	Devices func() []remote.RegisteredDevice
-	// OnDeviceSeen 可选：手机对某台设备发来请求时回调（参数是 deviceId）。
-	// 由控制器回写 LastSeenAt，供界面显示「最后活跃」。
-	OnDeviceSeen func(deviceID string)
+	// PairingCode 返回当前配对码（网关路由键 + 内嵌 web 的接入凭据）。
+	// 每次隧道重连都会重新调用，因此重置配对码后的新码自动生效。
+	PairingCode func() string
+	// Devices 返回设备白名单（鉴权用）。取值函数而非快照：点「允许」后立刻生效。
+	Devices func() []remote.Device
+	// Register upsert 一台设备身份并返回更新后的条目（鉴权时调用）。
+	// 新设备写入并落盘（出现在桌面「待批准」列表），老设备刷新描述。
+	Register func(info remote.DeviceInfo) remote.Device
 
 	// Logf 可注入日志；nil 时用 log.Printf。
 	Logf func(format string, args ...any)
 
 	// LANAccess 控制是否允许局域网访问内嵌 web。
 	//
-	// 关闭（默认）时只监听 127.0.0.1：局域网连不到这个端口，
-	// 回环绑定本身就是安全边界，webapi 不需要鉴权。
-	//
-	// 开启时监听 0.0.0.0 + 固定端口，并**强制**挂上 capability 鉴权：
-	// webapi 的接口等价于桌面完全控制权（提交 prompt、跑终端、批准工具），
-	// 裸暴露等于把机器交给同一网段的任何人。
+	// 关闭（默认）时只监听 127.0.0.1：局域网连不到这个端口。
+	// 但无论开关如何，内嵌 web 都**强制**挂配对码 + 设备白名单鉴权：
+	// 经隧道转发进来的手机请求来自回环，单看绑定地址无法与「本机浏览器」区分，
+	// 必须靠鉴权闸门的隧道标记来区分。关闭时普通本机浏览器访问凭「本机放行」直接通过。
 	LANAccess bool
 	// LANPort 是局域网模式下监听的端口。
 	//
 	// 与回环模式不同，这里**不能**用 0（内核随机分配）：手机要手输
 	// `http://ip:端口`，每次都变的端口没法输入。默认 5735。
 	LANPort int
-	// DevAuth 提供设备表给局域网鉴权用。LANAccess 开启时必填。
-	//
-	// 取值函数而不是快照：界面上点「允许」之后必须立刻生效，
-	// 抓副本会让用户以为批准没起作用。
-	DevAuth func() []remote.Device
 }
 
 // Manager 管理内嵌 web 与隧道的生命周期。
@@ -145,10 +140,10 @@ func (m *Manager) Start() (string, error) {
 		return m.baseURL, nil
 	}
 
-	// 局域网模式必须有设备表：没有它就无从校验凭据，等于裸暴露。
-	// 在这里挡住而不是等运行时 panic，让错误在「点开关」那一刻就暴露出来。
-	if m.cfg.LANAccess && m.cfg.DevAuth == nil {
-		return "", fmt.Errorf("remotehost: 局域网访问需要设备凭据表，未提供 DevAuth")
+	// 鉴权闸门必须有配对码与设备表：没有它们就无法判断「够不够得到、批没批准」。
+	// 在启动时挡住而不是运行时空转，让错误在「点开关」那一刻就暴露出来。
+	if m.cfg.PairingCode == nil || m.cfg.Devices == nil || m.cfg.Register == nil {
+		return "", fmt.Errorf("remotehost: 远控需要配对码/设备表/注册回调（PairingCode/Devices/Register）")
 	}
 
 	host, port, listenAddr := m.bindTargetLocked()
@@ -159,11 +154,10 @@ func (m *Manager) Start() (string, error) {
 		WorkspacePath: m.cfg.WorkspacePath,
 		StaticDir:     m.cfg.StaticDir,
 	}
-	if m.cfg.LANAccess {
-		// 局域网模式必须鉴权：回环绑定这道边界已经没有了。
-		// 用与网关一致的 capability 形态，手机端的配对链接解析因此能复用。
-		cfg.Auth = webapi.NewCapAuth(m.cfg.DevAuth)
-	}
+	// 无论局域网开关如何，内嵌 web 都挂配对码 + 设备白名单鉴权：
+	// 经隧道转发进来的手机请求来自回环，只有鉴权闸门能靠隧道标记把它们与
+	// 「本机浏览器」区分开。本机浏览器访问凭「本机放行」直接通过，用户无感。
+	cfg.Auth = webapi.NewDeviceGate(m.cfg.PairingCode, m.cfg.Devices, m.cfg.Register)
 
 	srv, err := webapi.NewServerWithRuntime(cfg, m.cfg.Mounted)
 	if err != nil {
@@ -248,12 +242,11 @@ func (m *Manager) startTunnelLocked() {
 		// 用 instanceIDLocked：本方法持有 m.mu，而 instanceID 会再取一次锁
 		// ——sync.Mutex 不可重入，直接调用会死锁（曾经真的发生过：
 		// 开启远控时界面卡死，因为 Start 持锁后又调了 instanceID）。
-		InstanceID:   m.instanceIDLocked(),
-		Label:        m.cfg.Label,
-		LocalBase:    m.baseURL,
-		Devices:      m.cfg.Devices,
-		Logf:         m.cfg.Logf,
-		OnDeviceSeen: m.cfg.OnDeviceSeen,
+		InstanceID:  m.instanceIDLocked(),
+		Label:       m.cfg.Label,
+		LocalBase:   m.baseURL,
+		PairingCode: m.cfg.PairingCode,
+		Logf:        m.cfg.Logf,
 	}
 	tunnel.OnConnState = m.connStateHook(tunnel)
 	m.tunnel = tunnel
@@ -296,19 +289,19 @@ func (m *Manager) Stop(ctx context.Context) error {
 	return srv.Stop(ctx)
 }
 
-// UpdateGateway 更新隧道相关配置（网关地址、实例标识、设备提供者）。
+// UpdateGateway 更新隧道相关配置（网关地址、实例标识、配对码提供者）。
 //
 // 与 RestartTunnel 配合使用：先 UpdateGateway，再 RestartTunnel。
 // 分开两个方法而不是合成一个，是因为「只改配置不重连」也是合法状态
 // （例如用户刚改完地址但还没点确认）。
-func (m *Manager) UpdateGateway(gatewayURL, instanceID, label string, devices func() []remote.RegisteredDevice) {
+func (m *Manager) UpdateGateway(gatewayURL, instanceID, label string, pairingCode func() string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cfg.GatewayURL = gatewayURL
 	m.cfg.InstanceID = instanceID
 	m.cfg.Label = label
-	if devices != nil {
-		m.cfg.Devices = devices
+	if pairingCode != nil {
+		m.cfg.PairingCode = pairingCode
 	}
 }
 
@@ -363,7 +356,7 @@ func (m *Manager) Running() bool {
 // 注意两点：
 //
 //  1. 必须读 m.cfg（而不是闭包捕获的旧值）：调用方在改完
-//     GatewayURL / Devices 后调用本方法，读旧值会让改动不生效。
+//     GatewayURL / PairingCode 后调用本方法，读旧值会让改动不生效。
 //  2. 新隧道**不接收调用方的 ctx**（参数只为保持签名一致与将来可能的
 //     启动超时；实际用 Manager 自己的取消函数）。用调用方的 ctx 会让
 //     隧道随它的短期超时退出，与 Start 里同一个坑。
@@ -389,13 +382,12 @@ func (m *Manager) RestartTunnel(_ context.Context) error {
 	inner, newCancel := context.WithCancel(context.Background())
 	m.cancel = newCancel
 	t := &remote.TunnelClient{
-		GatewayURL:   cfg.GatewayURL,
-		InstanceID:   m.instanceIDLocked(),
-		Label:        cfg.Label,
-		LocalBase:    base,
-		Devices:      cfg.Devices,
-		Logf:         cfg.Logf,
-		OnDeviceSeen: cfg.OnDeviceSeen,
+		GatewayURL:  cfg.GatewayURL,
+		InstanceID:  m.instanceIDLocked(),
+		Label:       cfg.Label,
+		LocalBase:   base,
+		PairingCode: cfg.PairingCode,
+		Logf:        cfg.Logf,
 	}
 	t.OnConnState = m.connStateHook(t)
 	m.tunnel = t

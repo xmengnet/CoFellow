@@ -44,19 +44,19 @@ func startGateway(t *testing.T) (*httptest.Server, *Server) {
 // startFakeDesktop 起一个假桌面（真实的 httptest web 服务）并连上网关隧道。
 //
 // gwBase 是网关的 http:// 基址（内部换算成 ws://）。
-func startFakeDesktop(t *testing.T, gwBase string, devices []remote.RegisteredDevice) *httptest.Server {
+func startFakeDesktop(t *testing.T, gwBase, pairingCode string) *httptest.Server {
 	t.Helper()
-	return startFakeDesktopWith(t, gwBase, devices, fakeDesktopHandler)
+	return startFakeDesktopWith(t, gwBase, pairingCode, fakeDesktopHandler)
 }
 
 // startFakeDesktopWith 用指定 handler 起假桌面，供需要特定响应形态的测试使用。
-func startFakeDesktopWith(t *testing.T, gwBase string, devices []remote.RegisteredDevice, handler http.HandlerFunc) *httptest.Server {
+func startFakeDesktopWith(t *testing.T, gwBase, pairingCode string, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 
 	web := httptest.NewServer(handler)
 	t.Cleanup(web.Close)
 
-	// connected 在 Devices 回调首次被调用时关闭——隧道只在注册时调用它一次，
+	// connected 在 PairingCode 回调首次被调用时关闭——隧道只在注册时调用它一次，
 	// 所以它恰好是「register 已发出」的信号，比 sleep 可靠。
 	connected := make(chan struct{})
 	var once sync.Once
@@ -68,9 +68,9 @@ func startFakeDesktopWith(t *testing.T, gwBase string, devices []remote.Register
 		// 多桌面测试里只有最后一台存活。
 		InstanceID: fmt.Sprintf("test-desktop-%d", atomic.AddInt64(&desktopSeq, 1)),
 		LocalBase:  web.URL,
-		Devices: func() []remote.RegisteredDevice {
+		PairingCode: func() string {
 			once.Do(func() { close(connected) })
-			return devices
+			return pairingCode
 		},
 		Logf: func(string, ...any) {},
 	}
@@ -87,7 +87,7 @@ func startFakeDesktopWith(t *testing.T, gwBase string, devices []remote.Register
 	}
 
 	// register 帧发出后仍需一点时间让网关把索引建好。
-	waitForAgent(t, gwBase, len(devices))
+	waitForAgent(t, gwBase, 1)
 	return web
 }
 
@@ -164,8 +164,8 @@ var desktopSeq int64
 func TestGateway_HTMLInjectsBasePath(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktopWith(t, gw.URL, []remote.RegisteredDevice{dev}, htmlDesktopHandler)
+	cap := deviceFor(t)
+	_ = startFakeDesktopWith(t, gw.URL, cap, htmlDesktopHandler)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/")
 	if err != nil {
@@ -195,8 +195,8 @@ func TestGateway_HTMLInjectsBasePath(t *testing.T) {
 func TestGateway_CSSFontURLsGetPrefix(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktopWith(t, gw.URL, []remote.RegisteredDevice{dev}, cssDesktopHandler)
+	cap := deviceFor(t)
+	_ = startFakeDesktopWith(t, gw.URL, cap, cssDesktopHandler)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/assets/app.css")
 	if err != nil {
@@ -248,26 +248,21 @@ func htmlDesktopHandler(w http.ResponseWriter, r *http.Request) {
 </head><body><div id="root"></div></body></html>`)
 }
 
-// deviceFor 造一台设备的 register 声明。
-func deviceFor(t *testing.T) (remote.RegisteredDevice, string) {
+// deviceFor 造一条配对码（returnCode 同时作为路由键与被测的 URL 段）。
+func deviceFor(t *testing.T) string {
 	t.Helper()
-	cap, err := remote.GenerateCapability()
+	code, err := remote.GeneratePairingCode()
 	if err != nil {
-		t.Fatalf("GenerateCapability: %v", err)
+		t.Fatalf("GeneratePairingCode: %v", err)
 	}
-	return remote.RegisteredDevice{
-		DeviceID:   "dev_test01",
-		Capability: cap,
-		Generation: 1,
-		Label:      "test phone",
-	}, cap
+	return code
 }
 
 func TestGateway_HTTPForwarding(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{dev})
+	cap := deviceFor(t)
+	_ = startFakeDesktop(t, gw.URL, cap)
 
 	resp, err := http.Post(
 		gw.URL+"/c/"+cap+"/echo?q=1&r=two",
@@ -308,8 +303,8 @@ func TestGateway_HTTPForwarding(t *testing.T) {
 func TestGateway_SSEStreamsIncrementally(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{dev})
+	cap := deviceFor(t)
+	_ = startFakeDesktop(t, gw.URL, cap)
 
 	req, err := http.NewRequest(http.MethodGet, gw.URL+"/c/"+cap+"/sse", nil)
 	if err != nil {
@@ -377,8 +372,8 @@ func TestGateway_SSEStreamsIncrementally(t *testing.T) {
 func TestGateway_LargeBodyAcrossChunks(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{dev})
+	cap := deviceFor(t)
+	_ = startFakeDesktop(t, gw.URL, cap)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/big")
 	if err != nil {
@@ -402,7 +397,7 @@ func TestGateway_UnknownCapabilityIs404(t *testing.T) {
 	gw, _ := startGateway(t)
 
 	// 没有桌面注册过这个 capability。
-	fakeCap := strings.Repeat("A", remote.CapabilityEncodedLen())
+	fakeCap := strings.Repeat("A", remote.PairingCodeEncodedLen())
 	resp, err := http.Get(gw.URL + "/c/" + fakeCap + "/echo")
 	if err != nil {
 		t.Fatalf("GET: %v", err)
@@ -438,12 +433,12 @@ func TestGateway_MalformedCapabilityIs404(t *testing.T) {
 func TestGateway_MultipleDesktops(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	devA, capA := deviceFor(t)
-	devB, capB := deviceFor(t)
+	capA := deviceFor(t)
+	capB := deviceFor(t)
 	// 两台桌面各自声明**自己**的设备：它们互不知道对方的 capability，
 	// 这正是真实部署的样子（不同用户的桌面互不相关）。
-	webA := startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{devA})
-	webB := startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{devB})
+	webA := startFakeDesktop(t, gw.URL, capA)
+	webB := startFakeDesktop(t, gw.URL, capB)
 	_ = webB
 
 	health := func() (agents int) {
@@ -505,11 +500,11 @@ func TestGateway_MultipleDesktops(t *testing.T) {
 func TestGateway_UnknownCapabilityNotRoutedToOtherDesktop(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{dev})
+	cap := deviceFor(t)
+	_ = startFakeDesktop(t, gw.URL, cap)
 
 	// 一个格式合法但无人声明的串。
-	stranger := strings.Repeat("B", remote.CapabilityEncodedLen())
+	stranger := strings.Repeat("B", remote.PairingCodeEncodedLen())
 	resp, err := http.Get(gw.URL + "/c/" + stranger + "/echo")
 	if err != nil {
 		t.Fatalf("GET: %v", err)
@@ -550,8 +545,8 @@ func readAll(t *testing.T, r io.Reader) string {
 func TestGateway_HTMLAssetsGetCapabilityPrefix(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktopWith(t, gw.URL, []remote.RegisteredDevice{dev}, htmlDesktopHandler)
+	cap := deviceFor(t)
+	_ = startFakeDesktopWith(t, gw.URL, cap, htmlDesktopHandler)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/")
 	if err != nil {
@@ -583,8 +578,8 @@ func TestGateway_HTMLAssetsGetCapabilityPrefix(t *testing.T) {
 func TestGateway_HTMLRewriteKeepsExternalLinks(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktopWith(t, gw.URL, []remote.RegisteredDevice{dev}, htmlDesktopHandler)
+	cap := deviceFor(t)
+	_ = startFakeDesktopWith(t, gw.URL, cap, htmlDesktopHandler)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/")
 	if err != nil {
@@ -611,8 +606,8 @@ func TestGateway_HTMLRewriteKeepsExternalLinks(t *testing.T) {
 func TestGateway_JSONResponseNotRewritten(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	_ = startFakeDesktop(t, gw.URL, []remote.RegisteredDevice{dev})
+	cap := deviceFor(t)
+	_ = startFakeDesktop(t, gw.URL, cap)
 
 	resp, err := http.Get(gw.URL + "/c/" + cap + "/echo")
 	if err != nil {
@@ -626,38 +621,43 @@ func TestGateway_JSONResponseNotRewritten(t *testing.T) {
 	}
 }
 
-// TestGateway_ForwardedRequestCarriesDeviceID 验证转发的请求帧带 deviceId。
+// TestGateway_ForwardedRequestCarriesPairingCodeAndIdentity 验证网关转发请求时：
+//  1. 把配对码放进 X-CoFellow-Pairing-Code 头交给桌面侧鉴权；
+//  2. 原样透传客户端上报的设备身份头（Device-Id/Name/Kind）。
 //
-// 桌面要靠这个字段回写设备的「最后活跃」。网关不知道这一点时，
-// 界面上的「最后活跃」永远是「从未连接」——因为桌面看不到 capability
-// （前缀已被网关剥掉），没有任何别的途径知道是哪台手机在用。
-func TestGateway_ForwardedRequestCarriesDeviceID(t *testing.T) {
+// 网关不判断设备是否被批准（那是桌面内嵌 web 的事），但必须把判断所需的
+// 原料——配对码与设备身份——完整转交，否则桌面无从鉴权、也无从登记「最后活跃」。
+func TestGateway_ForwardedRequestCarriesPairingCodeAndIdentity(t *testing.T) {
 	gw, _ := startGateway(t)
 
-	dev, cap := deviceFor(t)
-	web := httptest.NewServer(http.HandlerFunc(fakeDesktopHandler))
+	cap := deviceFor(t)
+	got := make(chan http.Header, 4)
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- r.Header.Clone():
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
 	t.Cleanup(web.Close)
 
-	seen := make(chan string, 4)
 	client := &remote.TunnelClient{
-		GatewayURL: strings.Replace(gw.URL, "http://", "ws://", 1) + "/agent",
-		InstanceID: "test-device-id",
-		LocalBase:  web.URL,
-		Devices:    func() []remote.RegisteredDevice { return []remote.RegisteredDevice{dev} },
-		OnDeviceSeen: func(id string) {
-			select {
-			case seen <- id:
-			default:
-			}
-		},
-		Logf: func(string, ...any) {},
+		GatewayURL:  strings.Replace(gw.URL, "http://", "ws://", 1) + "/agent",
+		InstanceID:  "test-identity",
+		LocalBase:   web.URL,
+		PairingCode: func() string { return cap },
+		Logf:        func(string, ...any) {},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = client.Run(ctx) }()
 	waitForAgent(t, gw.URL, 1)
 
-	resp, err := http.Get(gw.URL + "/c/" + cap + "/echo")
+	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/c/"+cap+"/echo", nil)
+	req.Header.Set(remote.DeviceIDHeader, "inst_phone")
+	req.Header.Set(remote.DeviceNameHeader, "Pixel 9")
+	req.Header.Set(remote.DeviceKindHeader, remote.KindMobile)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /echo: %v", err)
 	}
@@ -665,12 +665,18 @@ func TestGateway_ForwardedRequestCarriesDeviceID(t *testing.T) {
 	_ = resp.Body.Close()
 
 	select {
-	case id := <-seen:
-		if id != dev.DeviceID {
-			t.Fatalf("OnDeviceSeen got %q, want %q", id, dev.DeviceID)
+	case h := <-got:
+		if h.Get(remote.PairingCodeHeader) != cap {
+			t.Fatalf("%s = %q, want %q", remote.PairingCodeHeader, h.Get(remote.PairingCodeHeader), cap)
+		}
+		if h.Get(remote.DeviceIDHeader) != "inst_phone" {
+			t.Fatalf("%s = %q, want inst_phone", remote.DeviceIDHeader, h.Get(remote.DeviceIDHeader))
+		}
+		if h.Get(remote.DeviceKindHeader) != remote.KindMobile {
+			t.Fatalf("%s = %q, want %s", remote.DeviceKindHeader, h.Get(remote.DeviceKindHeader), remote.KindMobile)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("desktop never learned which device sent the request")
+		t.Fatal("desktop never received the forwarded request")
 	}
 }
 

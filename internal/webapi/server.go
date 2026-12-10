@@ -15,9 +15,9 @@ import (
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
-	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/session"
 )
@@ -42,29 +42,28 @@ type ServerConfig struct {
 
 // Authenticator 校验一条请求是否有权访问本服务，并可按需改写路径。
 //
-// 只暴露必要的方法：鉴权策略（capability 路径段、头部、cookie…）属于
-// 调用方，webapi 不预设凭据形态——网关模式根本没有凭据要校验（凭据在
-// 网关那层，前缀已剥掉），局域网直连模式才需要。
+// 只暴露必要的方法：鉴权策略（配对码路径段、设备身份头、cookie…）属于
+// 调用方，webapi 不预设凭据形态。真正的实现是 DeviceGate（配对码 + 设备
+// 白名单 + 本机放行）；nil 表示不鉴权（仅回环绑定）。
 type Authenticator interface {
-	// RewritePath 在鉴权通过后把凭据前缀从路径里剥掉，返回供路由匹配的路径。
+	// RewritePath 在鉴权通过后把配对码前缀从路径里剥掉，返回供路由匹配的路径。
 	//
-	// 局域网模式用 `/c/<cap>/api/...` 这种与网关一致的形态（手机端解析配对
+	// 局域网模式用 `/c/<code>/api/...` 这种与网关一致的形态（手机端解析配对
 	// 链接的代码因此能复用）；剥掉之后 mux 才认得 `/api/...`。
 	// 返回空串表示不改写。不鉴权的模式直接返回空串即可。
 	RewritePath(r *http.Request) string
 
 	// Authorize 判定一条请求是否放行。
 	//
-	// 放行返回 authorized=true。
+	// 返回 AuthResult：Allow=true 放行；拒绝时 NeedsApproval 区分两种情形——
+	//   - false：配对码无效/缺失。回 401，客户端应重新配对。
+	//   - true ：配对码有效但设备尚未在本机批准。回 403 并带
+	//     device-pending-approval 码，与网关切法一致。
 	//
-	// 拒绝时 needsApproval 区分两种情形：
-	//   - false：凭据无效（缺失/过期/已轮换）。回 401，客户端应重新配对。
-	//   - true：凭据有效但设备尚未在本机批准。回 403 并带
-	//     device-pending-approval 码，与网关切法一致，手机端据此显示
-	//     「等待你允许」而不是一条通用连接失败。
-	Authorize(r *http.Request) (authorized bool, needsApproval bool)
+	// SetCodeCookie 非空时表示本次请求来自 `/c/<code>/` 首屏，需要把码写进
+	// cookie，让后续根相对请求也能带上（局域网模式下 BASE_PATH 为空）。
+	Authorize(r *http.Request) AuthResult
 }
-
 
 // Server 是专用于 Web 端的宿主适配器，与 MyGo 原生桌面 UI 完全解耦
 type Server struct {
@@ -564,18 +563,29 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 // 未配置 Auth 时原样放行：内嵌 web 只监听回环，局域网根本连不到这个端口，
 // 回环绑定本身就是安全边界。
 //
-// 拒绝时两种响应，与网关的切法一致（internal/gateway/phone.go）：
-//   - 401：凭据无效。客户端应重新配对。
-//   - 403 + device-pending-approval：凭据有效但设备未被本机批准。
+// 拒绝时两种响应，与网关旧切法逐字一致：
+//   - 401：配对码无效。客户端应重新配对。
+//   - 403 + device-pending-approval：配对码有效但设备未被本机批准。
 //     手机端据此显示「等待你允许」，而不是笼统的连接失败。
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	if s.cfg.Auth == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorized, needsApproval := s.cfg.Auth.Authorize(r)
-		if authorized {
-			// 剥掉 /c/<cap> 前缀：手机端用与网关一致的链接形态，
+		res := s.cfg.Auth.Authorize(r)
+		if res.Allow {
+			// 首屏经 /c/<code>/ 进入：把码写进 cookie，后续根相对请求自动带上。
+			// 局域网模式下 BASE_PATH 为空，页面内请求打站点根，不写 cookie 会丢码。
+			if res.SetCodeCookie != "" {
+				http.SetCookie(w, &http.Cookie{
+					Name:     CapabilityCookieName,
+					Value:    res.SetCodeCookie,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteLaxMode,
+				})
+			}
+			// 剥掉 /c/<code> 前缀：手机端用与网关一致的链接形态，
 			// mux 只认 /api/... 这样的路径。
 			if rewritten := s.cfg.Auth.RewritePath(r); rewritten != "" {
 				// 复制一份再改：r 可能被外层中间件持有，
@@ -590,7 +600,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if needsApproval {
+		if res.NeedsApproval {
 			// 与网关逐字一致：手机端按 code 与这个响应头识别，改一处就得改两端。
 			w.Header().Set("X-CoFellow-Pending-Approval", "1")
 			w.WriteHeader(http.StatusForbidden)
@@ -603,7 +613,6 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			`"error":"没有访问权限。请用桌面「手机访问」里给出的链接重新连接。"}`))
 	})
 }
-
 
 // isLoopbackHost 判断监听地址是否只在本机可达。
 //

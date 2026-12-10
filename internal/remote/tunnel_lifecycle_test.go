@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +17,7 @@ import (
 //
 // DialContext 的 ctx 只在握手期间生效：握手成功后 cancel 不会关闭 socket，
 // 读循环会一直阻塞到读超时（60 秒）。这曾经让 Stop / RestartTunnel
-// 之后隧道继续转发，旧隧道的断开回调也迟到地覆盖新连接状态
-// ——界面报「网关离线」，手机却还能用。
+// 之后隧道继续转发，旧隧道的断开回调也迟到地覆盖新连接状态。
 func TestTunnelRunStopsWhenContextCancelled(t *testing.T) {
 	var registered atomic.Bool
 
@@ -28,8 +28,6 @@ func TestTunnelRunStopsWhenContextCancelled(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		// 读到 register 帧就标记，然后一直挂着不回任何东西：
-		// 这模拟「网关安静地保持连接」，客户端只能靠取消来退出。
 		if _, _, err := conn.ReadMessage(); err == nil {
 			registered.Store(true)
 		}
@@ -42,9 +40,9 @@ func TestTunnelRunStopsWhenContextCancelled(t *testing.T) {
 	defer srv.Close()
 
 	client := &TunnelClient{
-		GatewayURL: "ws" + strings.TrimPrefix(srv.URL, "http"),
-		InstanceID: "test",
-		Devices:    func() []RegisteredDevice { return nil },
+		GatewayURL:  "ws" + strings.TrimPrefix(srv.URL, "http"),
+		InstanceID:  "test",
+		PairingCode: func() string { return "ignored" },
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -70,22 +68,65 @@ func TestTunnelRunStopsWhenContextCancelled(t *testing.T) {
 	}
 }
 
-// TestTunnelRequestReportsDeviceSeen 验证请求帧的 deviceId 会回调给桌面。
-//
-// 这是「最后活跃」唯一的来源：桌面看不到 capability，网关不告诉它
-// 是哪台设备，界面上就只能永远显示「从未连接」。
-func TestTunnelRequestReportsDeviceSeen(t *testing.T) {
-	var got []string
+// TestTunnelRequestCarriesIdentity 验证转发给本机的请求带上：隧道标记、配对码，
+// 以及网关原样透传的设备身份头。这些是桌面内嵌 web 鉴权与设备登记的依据。
+func TestTunnelRequestCarriesIdentity(t *testing.T) {
+	var captured http.Header
+	var mu sync.Mutex
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		captured = r.Header.Clone()
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer local.Close()
+
 	client := &TunnelClient{
-		OnDeviceSeen: func(deviceID string) { got = append(got, deviceID) },
+		LocalBase:   local.URL,
+		PairingCode: func() string { return "the-pairing-code" },
+	}
+	// handleRequest 在 inflight 为 nil 时提前返回；初始化它让请求真正发出。
+	client.inflight = make(map[string]context.CancelFunc)
+
+	client.handleRequest(TunnelFrame{
+		Type:   FrameHTTPRequest,
+		ID:     "r1",
+		Method: "GET",
+		Path:   "/api/health",
+		Headers: map[string][]string{
+			DeviceIDHeader:   {"inst_phone"},
+			DeviceNameHeader: {"Pixel 9"},
+			DeviceKindHeader: {KindMobile},
+		},
+	})
+
+	// 请求在 goroutine 里可能尚未完成，稍微等一下（httptest 本地极快）。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := captured != nil
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
-	// 零值 TunnelClient 的 inflight 为 nil：handleRequest 在回调后立即返回，
-	// 正好用来只验证回调语义（不涉及真实 HTTP 转发）。
-	client.handleRequest(TunnelFrame{Type: FrameHTTPRequest, ID: "r1", Method: "GET", Path: "/", DeviceID: "dev_1"})
-	client.handleRequest(TunnelFrame{Type: FrameHTTPRequest, ID: "r2", Method: "GET", Path: "/"})
-
-	if len(got) != 1 || got[0] != "dev_1" {
-		t.Fatalf("OnDeviceSeen calls = %v, want [dev_1]", got)
+	mu.Lock()
+	defer mu.Unlock()
+	if captured == nil {
+		t.Fatal("local web never received the forwarded request")
+	}
+	if captured.Get(ViaTunnelHeader) != "1" {
+		t.Errorf("%s = %q, want 1", ViaTunnelHeader, captured.Get(ViaTunnelHeader))
+	}
+	if got := captured.Get(PairingCodeHeader); got != "the-pairing-code" {
+		t.Errorf("%s = %q, want the-pairing-code", PairingCodeHeader, got)
+	}
+	if got := captured.Get(DeviceIDHeader); got != "inst_phone" {
+		t.Errorf("%s = %q, want inst_phone", DeviceIDHeader, got)
+	}
+	if got := captured.Get(DeviceKindHeader); got != KindMobile {
+		t.Errorf("%s = %q, want %s", DeviceKindHeader, got, KindMobile)
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -71,11 +72,14 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 1) 读凭据状态，确保至少有一台设备（capability 就是唯一凭据）。
+	// 1) 读凭据状态，确保有配对码（一码多设备；设备在首次请求时自动登记）。
 	st, err := loadOrInitState(*gatewayFlag)
 	if err != nil {
 		log.Fatalf("❌ 初始化凭据失败: %v", err)
 	}
+
+	// 设备白名单的进程内登记器：把 remote.State 包一层锁，供鉴权闸门与隧道使用。
+	reg := newDeviceRegistry(st)
 
 	// 2) 起 web（自建 Runtime：本进程就是宿主）。
 	ln, err := net.Listen("tcp", *listenFlag)
@@ -89,6 +93,9 @@ func main() {
 		Port:          0,
 		WorkspacePath: *workspaceFlag,
 		StaticDir:     *staticFlag,
+		// 无头宿主同样挂配对码 + 设备白名单鉴权：经隧道转发的手机请求来自回环，
+		// 必须靠隧道标记与设备批准来区分「本机浏览器」与「远程设备」。
+		Auth: webapi.NewDeviceGate(reg.PairingCode, reg.Devices, reg.Register),
 	})
 	if err != nil {
 		log.Fatalf("❌ 初始化 Web 服务失败: %v", err)
@@ -121,13 +128,11 @@ func main() {
 	if st.Gateway != "" {
 		host, _ := os.Hostname()
 		tunnel := &remote.TunnelClient{
-			GatewayURL: st.Gateway,
-			InstanceID: host,
-			Label:      host,
-			LocalBase:  localBase,
-			Devices: func() []remote.RegisteredDevice {
-				return registeredDevices(st)
-			},
+			GatewayURL:  st.Gateway,
+			InstanceID:  host,
+			Label:       host,
+			LocalBase:   localBase,
+			PairingCode: reg.PairingCode,
 		}
 		go func() {
 			if err := tunnel.Run(ctx); err != nil {
@@ -136,7 +141,7 @@ func main() {
 		}()
 	}
 
-	printPairingInfo(st, localBase)
+	printPairingInfo(reg.Snapshot(), localBase)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -176,17 +181,17 @@ func startIMHost(svc *service.Service) (*im.Host, error) {
 	return host, nil
 }
 
-// loadOrInitState 读 remote.json；缺设备就建一台，缺网关地址就写入。
+// loadOrInitState 读 remote.json；缺配对码就生成，缺网关地址就写入。
 func loadOrInitState(gatewayURL string) (remote.State, error) {
 	st, err := remote.Load()
 	if err != nil {
 		return remote.State{}, err
 	}
 	changed := false
-	if len(st.Devices) == 0 {
-		if st, _, err = remote.AddDevice(st, ""); err != nil {
-			return remote.State{}, err
-		}
+	if _, created, err := remote.EnsurePairingCode(st); err != nil {
+		return remote.State{}, err
+	} else if created {
+		st, _, _ = remote.EnsurePairingCode(st)
 		changed = true
 	}
 	if st.Gateway == "" && gatewayURL != "" {
@@ -207,29 +212,69 @@ func loadOrInitState(gatewayURL string) (remote.State, error) {
 	return st, nil
 }
 
-// registeredDevices 把状态里的设备表转成隧道 register 帧需要的形态。
-func registeredDevices(st remote.State) []remote.RegisteredDevice {
-	out := make([]remote.RegisteredDevice, 0, len(st.Devices))
-	for _, d := range st.Devices {
-		out = append(out, remote.RegisteredDevice{
-			DeviceID:   d.DeviceID,
-			Capability: d.Capability,
-			Generation: d.Generation,
-			Label:      d.Label,
-		})
-	}
+// deviceRegistry 是 cmd/remote 的进程内设备白名单。
+//
+// 它把 remote.State 包一层锁，提供鉴权闸门与隧道需要的三个取值/回调：
+// PairingCode（路由键）、Devices（白名单快照）、Register（upsert 设备）。
+// 与桌面版 Controller 的职责相同，只是无头宿主没有 UI 生命周期要协调。
+type deviceRegistry struct {
+	mu    sync.Mutex
+	state remote.State
+}
+
+func newDeviceRegistry(st remote.State) *deviceRegistry {
+	return &deviceRegistry{state: st}
+}
+
+// PairingCode 返回当前配对码。
+func (r *deviceRegistry) PairingCode() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.PairingCode
+}
+
+// Devices 返回设备白名单副本。
+func (r *deviceRegistry) Devices() []remote.Device {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]remote.Device, len(r.state.Devices))
+	copy(out, r.state.Devices)
 	return out
 }
 
-// printPairingInfo 打印手机扫码需要的全部信息。
+// Register upsert 一台设备并落盘（新设备立即写入，老设备刷新描述）。
+func (r *deviceRegistry) Register(info remote.DeviceInfo) remote.Device {
+	if info.DeviceID == "" {
+		return remote.Device{}
+	}
+	r.mu.Lock()
+	st, dev, created := remote.RegisterDevice(r.state, info, time.Now())
+	r.state = st
+	r.mu.Unlock()
+	// 无头宿主没有节流需求（请求量远小于桌面），直接落盘。
+	if created || info.Name != "" {
+		if err := remote.Save(st); err != nil {
+			log.Printf("remote: save device: %v", err)
+		}
+	}
+	return dev
+}
+
+// Snapshot 返回状态副本，供打印配对信息。
+func (r *deviceRegistry) Snapshot() remote.State {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state
+}
+
+// printPairingInfo 打印手机扫码需要的全部信息（一码多设备：只打印一条链接）。
 func printPairingInfo(st remote.State, localBase string) {
 	fmt.Println("==================================================")
 	fmt.Printf("🌐 本地 Web:  %s\n", localBase)
-
 	fmt.Printf("🛰  网关:      %s\n", st.Gateway)
-	for _, d := range st.Devices {
-		fmt.Printf("📱 设备 %s (%s)\n", d.DeviceID, orDefault(d.Label, "未命名"))
-		fmt.Printf("   配对链接: %s\n", pairingURL(st.Gateway, d.Capability))
+	fmt.Printf("📱 配对链接:  %s\n", pairingURL(st.Gateway, st.PairingCode))
+	if n := len(st.Devices); n > 0 {
+		fmt.Printf("   已登记设备: %d 台（在桌面/本进程批准后可用）\n", n)
 	}
 	fmt.Println("==================================================")
 	fmt.Println("⚠️  本进程自建 Runtime，请勿与桌面版同时运行（会双写 ~/.cofellow）")
@@ -237,8 +282,8 @@ func printPairingInfo(st remote.State, localBase string) {
 	fmt.Println("   按 Ctrl+C 退出")
 }
 
-// pairingURL 拼出手机扫描的完整 URL（网关域名 + capability 路径）。
-func pairingURL(gateway, capability string) string {
+// pairingURL 拼出手机扫描的完整 URL（网关域名 + 配对码路径）。
+func pairingURL(gateway, pairingCode string) string {
 	base := ""
 	switch {
 	case len(gateway) > 6 && gateway[:6] == "wss://":
@@ -249,7 +294,10 @@ func pairingURL(gateway, capability string) string {
 	if base == "" {
 		return "（未配置网关）"
 	}
-	return base + "/c/" + capability + "/"
+	if pairingCode == "" {
+		return "（尚未生成配对码）"
+	}
+	return base + "/c/" + pairingCode + "/"
 }
 
 // trimSlash 截掉第一个 '/' 之后的部分。
@@ -260,12 +308,4 @@ func trimSlash(s string) string {
 		}
 	}
 	return s
-}
-
-// orDefault 返回 v，空值时返回 def。
-func orDefault(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
 }

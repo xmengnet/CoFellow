@@ -56,21 +56,15 @@ type TunnelClient struct {
 	Label string
 	// LocalBase 是桌面内嵌 web 的基址，如 http://127.0.0.1:54321。
 	LocalBase string
-	// Devices 返回当前要声明的设备能力（见 State.Devices）。
-	// 每次重连都会重新调用：轮换后新串在下一次重连生效。
-	Devices func() []RegisteredDevice
+	// PairingCode 返回当前配对码（本桌面与网关之间的路由键）。
+	// 每次重连都会重新调用：重置配对码后新码在下一次重连生效。
+	PairingCode func() string
 
 	// Logf 可注入日志；nil 时用 log.Printf。
 	Logf func(format string, args ...any)
 	// OnConnState 可选：连接状态变化时回调（true=已注册，false=断开）。
 	// 供 UI 区分「开关开着但网关连不上」与「已连上」。
 	OnConnState func(connected bool)
-	// OnDeviceSeen 可选：收到某个设备的请求时回调（参数是设备的 deviceId）。
-	//
-	// 网关知道每个 `/c/<capability>/` 属于哪台设备，把它写进请求帧；
-	// 桌面据此回写 LastSeenAt——否则「最后活跃」永远是「从未连接」，
-	// 因为桌面上没有任何别的途径观察到手机在用。
-	OnDeviceSeen func(deviceID string)
 
 	mu sync.Mutex
 	// connected 表示已向网关成功发送 register 帧。
@@ -144,17 +138,21 @@ func (t *TunnelClient) connectOnce(ctx context.Context) error {
 	t.mu.Unlock()
 	defer t.closeConn()
 
-	// 首帧必须是 register。
-	devices := t.Devices()
+	// 首帧必须是 register。它只声明一条配对码：网关按码路由，
+	// 不再关心设备（设备白名单在桌面内嵌 web 那层校验）。
+	code := ""
+	if t.PairingCode != nil {
+		code = t.PairingCode()
+	}
 	if err := t.sendTunnel(TunnelFrame{
-		Type:       FrameRegister,
-		Devices:    devices,
-		InstanceID: t.InstanceID,
-		Label:      t.Label,
+		Type:        FrameRegister,
+		PairingCode: code,
+		InstanceID:  t.InstanceID,
+		Label:       t.Label,
 	}); err != nil {
 		return fmt.Errorf("send register: %w", err)
 	}
-	t.logf("tunnel: registered %d device(s)", len(devices))
+	t.logf("tunnel: registered pairing code")
 
 	// 心跳与读取并行：写 ping 与读帧不能互相阻塞。
 	pingCtx, stopPing := context.WithCancel(ctx)
@@ -279,12 +277,6 @@ func (t *TunnelClient) sendTunnel(frame TunnelFrame) error {
 
 // handleRequest 把一条请求转发给本机内嵌 web，并流式回送响应。
 func (t *TunnelClient) handleRequest(frame TunnelFrame) {
-	// 先记「这台设备刚活跃过」：放在最前面，即使请求本身失败，
-	// 也证明设备确实在用（这正是 LastSeen 的语义）。
-	if hook := t.OnDeviceSeen; hook != nil && frame.DeviceID != "" {
-		hook(frame.DeviceID)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 
 	t.mu.Lock()
@@ -321,6 +313,26 @@ func (t *TunnelClient) handleRequest(frame TunnelFrame) {
 		for _, v := range vv {
 			req.Header.Add(k, v)
 		}
+	}
+
+	// 盖上「经隧道」标记，并把配对码交给桌面侧的内嵌 web。
+	//
+	// 内嵌 web 只监听回环，隧道转发一律来自 127.0.0.1——单看对端地址无法区分
+	// 「本机浏览器（免鉴权）」与「经隧道进来的手机（必须鉴权）」。这个头让
+	// webapi 把隧道流量当作「远程」，与绑定在局域网上的外部请求一视同仁。
+	//
+	// 配对码：网关已经在它那层用它路由，但为让桌面侧鉴权统一走「从路径/头取码」
+	// 的逻辑（局域网模式同样如此），这里显式转交。设备身份头（Device-Id/Name/Kind）
+	// 由网关原样保留在 Headers 里，桌面侧据此登记与放行。
+	req.Header.Set(ViaTunnelHeader, "1")
+	if t.PairingCode != nil {
+		if code := t.PairingCode(); code != "" {
+			req.Header.Set(PairingCodeHeader, code)
+		}
+	}
+	// 隧道来自回环，给一个可展示的来源占位（网关侧真正的外网地址在转发头里）。
+	if req.Header.Get("X-Forwarded-For") != "" {
+		req.Header.Set("X-CoFellow-Remote-Addr", req.Header.Get("X-Forwarded-For"))
 	}
 
 	resp, err := t.httpClient().Do(req)

@@ -8,8 +8,8 @@ package remote
 // 让 daemon 出站连 relay 的原因（packages/server/src/server/relay-transport.ts）。
 //
 // 协议只做「HTTP 请求/响应」的搬运，不解析路径语义：
-// 网关按 capability 找到对应桌面，把请求帧发过去，桌面用本机 http.Client
-// 打自己的内嵌 web 服务，再把响应流回送。因此 web 端加新接口，隧道层永不需要改。
+// 网关按配对码找到对应桌面，把请求帧发过去，桌面用本机 http.Client
+// 打自己的内嵌服务，再把响应流回送。因此加新接口时隧道层永不需要改。
 
 import (
 	"encoding/json"
@@ -20,7 +20,7 @@ import (
 type TunnelFrameType string
 
 const (
-	// FrameRegister 桌面 → 网关：声明本桌面持有的全部设备能力。
+	// FrameRegister 桌面 → 网关：声明本桌面的配对码。
 	// **必须是连接建立后的第一帧**；网关在收到它之前拒绝该桌面的所有请求。
 	// 桌面重连后必须重发（网关不持久化，靠这一帧恢复）。
 	FrameRegister TunnelFrameType = "register"
@@ -42,6 +42,30 @@ const (
 	FrameHTTPAbort TunnelFrameType = "http.abort"
 )
 
+// ViaTunnelHeader 是隧道客户端为每条转发请求加的标记头。
+//
+// 内嵌 web 服务只监听回环，隧道客户端从 127.0.0.1 打进来——单看对端地址
+// 无法区分「本机浏览器（应免鉴权）」与「经隧道转发进来的手机请求（必须鉴权）」。
+// 隧道客户端给每条转发的请求盖上这个头，webapi 据此把隧道流量当作「远程」，
+// 与绑定在局域网上的外部请求一视同仁。
+const ViaTunnelHeader = "X-CoFellow-Via-Tunnel"
+
+// PairingCodeHeader 是转发请求里携带配对码的头。
+//
+// 网关剥掉 `/c/<code>` 前缀后再转发（前缀改写是它做 HTML/CSS 重写的同一套机制），
+// 于是桌面侧看不到路径里的码。网关把码放进这个头，桌面侧的鉴权与局域网模式
+// 用同一套「从路径 / cookie / 头取码」逻辑，两种接入形态不再分叉。
+const PairingCodeHeader = "X-CoFellow-Pairing-Code"
+
+// DeviceIDHeader 是客户端上报的稳定安装标识（手机 installationId / 浏览器 clientId）。
+const DeviceIDHeader = "X-CoFellow-Device-Id"
+
+// DeviceNameHeader 是客户端上报的设备展示名（手机型号/设备名；Web 端可省略，服务端用 UA）。
+const DeviceNameHeader = "X-CoFellow-Device-Name"
+
+// DeviceKindHeader 是客户端上报的设备类型（mobile / web）。
+const DeviceKindHeader = "X-CoFellow-Device-Kind"
+
 // TunnelFrame 是隧道上的每条消息。
 //
 // 与 gateway 的 ControlFrame 一样用扁平结构：帧类型少、字段重叠，
@@ -49,29 +73,20 @@ const (
 type TunnelFrame struct {
 	Type TunnelFrameType `json:"type"`
 
-	// Devices 仅 FrameRegister 使用。
-	Devices []RegisteredDevice `json:"devices,omitempty"`
+	// PairingCode 仅 FrameRegister 使用：本桌面当前的配对码。
+	// 网关用它建路由索引（`/c/<code>/` → 这条连接）。
+	PairingCode string `json:"pairingCode,omitempty"`
 	// InstanceID 仅 FrameRegister 使用：桌面自己上报的稳定标识。
 	//
-	// 它**不参与授权**（授权完全由 capability 承担，见
-	// internal/gateway/auth.go），只用于两件事：
+	// 它**不参与授权**（授权由配对码 + 设备白名单承担），只用于两件事：
 	//   - 运维展示「现在有几台桌面连着」；
-	//   - 同一桌面重连时让网关先摘掉旧连接的索引，
-	//     避免两台连接互相覆盖对方的 capability 指向。
+	//   - 同一桌面重连时让网关先摘掉旧连接的索引。
 	InstanceID string `json:"instanceId,omitempty"`
 	// Label 是桌面上报的人读名称（如「liyp 的 MacBook」），仅供运维展示。
 	Label string `json:"label,omitempty"`
 
 	// ID 是本次请求的关联键（网关生成）。除 FrameRegister 外都必须存在。
 	ID string `json:"id,omitempty"`
-
-	// DeviceID 仅 FrameHTTPRequest 使用：这条请求来自哪台设备。
-	//
-	// 网关从 capability 反查得到（register 帧里就有这张表）。桌面用它回写
-	// 设备的「最后活跃」——桌面自己看不到 capability（请求路径已被网关
-	// 剥掉前缀），没有这个字段就不知道是哪台手机在用。
-	// 旧版网关不发它，空值表示未知，不影响转发。
-	DeviceID string `json:"deviceId,omitempty"`
 
 	// Method / Path / Headers / Body 仅 FrameHTTPRequest 使用。
 	Method  string              `json:"method,omitempty"`
@@ -80,7 +95,7 @@ type TunnelFrame struct {
 	// Body 是 base64 编码的请求正文（可能为空）。
 	Body []byte `json:"body,omitempty"`
 
-	// Status / Headers 仅 FrameHTTPResponseStart、以及 FrameHTTPResponseChunk 不需要。
+	// Status 仅 FrameHTTPResponseStart 使用。
 	Status int `json:"status,omitempty"`
 
 	// Chunk 仅 FrameHTTPResponseChunk 使用：base64 编码的正文片段。
@@ -88,30 +103,6 @@ type TunnelFrame struct {
 
 	// Error 仅 FrameHTTPResponseError 使用。
 	Error string `json:"error,omitempty"`
-}
-
-// RegisteredDevice 是桌面在 register 帧里声明的单台设备能力。
-//
-// 网关**必须**持有 capability 原文才能匹配手机请求路径（`/c/<cap>/`），
-// 所以它随帧明文传输——这条链路是 TLS 保护的（wss），不是明文。
-type RegisteredDevice struct {
-	// DeviceID 用于 UI 展示与灰显「最后活跃」。
-	DeviceID string `json:"deviceId"`
-	// Capability 是手机连接 `/c/<cap>/` 时使用的串。网关用它建索引。
-	Capability string `json:"capability"`
-	// Generation 是轮换世代。桌面重复 register 时若世代变化，
-	// 网关立即弃用旧串——这是「轮换立刻生效」的唯一实现点。
-	Generation uint64 `json:"generation"`
-	// Label 供运维展示，不参与授权。
-	Label string `json:"label,omitempty"`
-	// Pending 表示这台设备尚未在本机被批准。
-	//
-	// 网关据此把请求挡在桌面之前：未批准的设备连请求都进不了主机。
-	// 批准之后桌面重新 register，这一位变 false。
-	//
-	// 用「未批准」而不是「已批准」上报，是为了让**旧版桌面**（不发这个字段）
-	// 保持原行为：缺省 false 即视为已批准，升级网关不会打断它们。
-	Pending bool `json:"pending,omitempty"`
 }
 
 // EncodeTunnelFrame 把隧道帧编码成单条 JSON 文本消息。

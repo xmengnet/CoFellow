@@ -41,11 +41,11 @@ func TestManager_StartDoesNotDeadlock(t *testing.T) {
 	gwBase := startFakeGatewayOrSkip(t)
 
 	mgr := New(Config{
-		GatewayURL: strings.Replace(gwBase, "http://", "ws://", 1) + "/agent",
-		InstanceID: "deadlock-test",
-		Label:      "deadlock",
-		Devices:    func() []remote.RegisteredDevice { return nil },
-		Logf:       func(string, ...any) {},
+		GatewayURL:  strings.Replace(gwBase, "http://", "ws://", 1) + "/agent",
+		InstanceID:  "deadlock-test",
+		Label:       "deadlock",
+		PairingCode: func() string { return "" },
+		Logf:        func(string, ...any) {},
 	})
 
 	done := make(chan struct{})
@@ -82,20 +82,14 @@ func TestManager_TunnelSurvivesBeyondStartupWindow(t *testing.T) {
 	}
 
 	gwBase := startFakeGatewayOrSkip(t)
-	dev, _ := deviceForRemote(t)
+	code := pairingCodeFor(t)
 
 	mgr := New(Config{
-		GatewayURL: strings.Replace(gwBase, "http://", "ws://", 1) + "/agent",
-		InstanceID: "lifetime-test",
-		Label:      "lifetime",
-		Devices: func() []remote.RegisteredDevice {
-			return []remote.RegisteredDevice{{
-				DeviceID:   dev.DeviceID,
-				Capability: dev.Capability,
-				Generation: dev.Generation,
-			}}
-		},
-		Logf: func(string, ...any) {},
+		GatewayURL:  strings.Replace(gwBase, "http://", "ws://", 1) + "/agent",
+		InstanceID:  "lifetime-test",
+		Label:       "lifetime",
+		PairingCode: func() string { return code },
+		Logf:        func(string, ...any) {},
 	})
 
 	mgr.mu.Lock()
@@ -150,18 +144,14 @@ func startFakeGatewayOrSkip(t *testing.T) string {
 	return srv.URL
 }
 
-// deviceForRemote 造一台真实设备声明。
-func deviceForRemote(t *testing.T) (remote.Device, string) {
+// pairingCodeFor 造一条真实配对码（满足网关的格式筛查）。
+func pairingCodeFor(t *testing.T) string {
 	t.Helper()
-	capability, err := remote.GenerateCapability()
+	code, err := remote.GeneratePairingCode()
 	if err != nil {
-		t.Fatalf("GenerateCapability: %v", err)
+		t.Fatalf("GeneratePairingCode: %v", err)
 	}
-	return remote.Device{
-		DeviceID:   "dev_lifetime",
-		Capability: capability,
-		Generation: 1,
-	}, capability
+	return code
 }
 
 // agentCount 查询网关的在线桌面数。

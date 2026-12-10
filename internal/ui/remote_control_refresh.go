@@ -94,9 +94,9 @@ func (app *ChatApp) remoteRefreshAll() {
 	app.mu.Unlock()
 
 	// 二维码只在 URL 变化时重算：Encode 一次约 1ms，
-	// 每秒重算是浪费，但轮换/改网关后必须立刻失效。
+	// 每秒重算是浪费，但重置配对码/改网关后必须立刻失效。
 	var pair remotehost.Pairing
-	if statusEnabled(status) && ctrl.PairingURLForFirstDevice() != prevURL {
+	if statusEnabled(status) && ctrl.PairingURL() != prevURL {
 		pair = ctrl.PairingQR()
 	} else {
 		app.mu.Lock()
@@ -127,9 +127,11 @@ func (app *ChatApp) remoteDeviceViews(ctrl *remotehost.Controller) []remoteDevic
 	for _, d := range st.Devices {
 		out = append(out, remoteDeviceView{
 			DeviceID:     d.DeviceID,
-			Label:        d.Label,
+			Name:         d.Name,
+			Kind:         d.Kind,
+			UserAgent:    d.UserAgent,
+			RemoteAddr:   d.RemoteAddr,
 			LastSeen:     remotehost.LastSeenText(d.LastSeenAt, now),
-			Generation:   d.Generation,
 			Pending:      d.PendingApproval(),
 			ApprovedFrom: d.ApprovedFrom,
 		})

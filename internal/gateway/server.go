@@ -68,8 +68,8 @@ type Server struct {
 	// 当成「同一台重连」而互相顶掉——那是真实存在的场景，
 	// 也是多桌面支持的核心用例。
 	live map[*agentConn]struct{}
-	// caps 是 capability → 桌面连接（路由用，热路径）。
-	caps map[string]*agentConn
+	// routes 是 pairingCode → 桌面连接（路由用，热路径）。
+	routes map[string]*agentConn
 
 	upgrader websocket.Upgrader
 	// logf 可注入，便于测试静默。
@@ -88,10 +88,11 @@ type agentConn struct {
 	label string
 
 	mu sync.RWMutex
-	// devices 是本桌面声明的设备能力（capability → 设备）。
-	devices map[string]remote.RegisteredDevice
+	// pairingCode 是本桌面声明的配对码（路由键）。空表示尚未 register。
+	// 网关只按它路由：`/c/<code>/` 的请求发给声明了该码的那条连接。
+	pairingCode string
 	// ready 在收到首个 register 帧后置真。
-	// 未 ready 的桌面上不派发任何请求——否则会拿空能力表匹配，全部 404，
+	// 未 ready 的桌面上不派发任何请求——否则会拿空路由匹配，全部 404，
 	// 表现为「手机连上了但什么都不能做」，比直接报错更难排查。
 	ready bool
 	// writeMu 串行化对 conn 的写操作（gorilla 不允许并发写）。
@@ -101,8 +102,8 @@ type agentConn struct {
 // pendingRequest 是一条在途请求的响应通道。
 type pendingRequest struct {
 	ch chan remote.TunnelFrame
-	// capability 记录它属于哪台桌面，用于取消时定位。
-	capability string
+	// pairingCode 记录它属于哪台桌面，用于取消时定位。
+	pairingCode string
 }
 
 // NewServer 构造网关实例。
@@ -110,7 +111,7 @@ func NewServer() *Server {
 	return &Server{
 		pending: make(map[string]*pendingRequest),
 		live:    make(map[*agentConn]struct{}),
-		caps:    make(map[string]*agentConn),
+		routes:  make(map[string]*agentConn),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -134,28 +135,28 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 // handleHealth 是运维探针，不暴露任何凭据信息。
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	agents, devices := 0, 0
+	agents := 0
 	for a := range s.live {
 		a.mu.RLock()
 		if a.ready {
 			agents++
-			devices += len(a.devices)
 		}
 		a.mu.RUnlock()
 	}
-	caps := len(s.caps)
+	routes := len(s.routes)
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = fmt.Fprintf(w, `{"ok":true,"agents":%d,"devices":%d,"capabilities":%d}`, agents, devices, caps)
+	_, _ = fmt.Fprintf(w, `{"ok":true,"agents":%d,"routes":%d}`, agents, routes)
 }
 
 // handleAgent 是桌面出站连接的入口。
 //
-// 鉴权：请求必须带 `Authorization: Bearer <AgentSecret>`（桌面级 secret，
-// 见 internal/remote.State.AgentSecret）。先验证身份再升级 WebSocket——
-// 反过来的话，未授权者已经拿到了一条可用的 WS 连接，只能靠「不派发」补救，
-// 那等于先信任再验证。冒充桌面比冒充手机更危险（能劫持某台手机的全部转发）。
+// 鉴权模型：网关是**哑路由器**，register 帧声明的配对码就是路由键，不做
+// 额外校验。冒充桌面只有一种收益——声明一个别人持有的配对码，从而截获
+// 发往那台桌面的请求；但要做到这点必须先知道那条码，而知道码本身就等于
+// 掌握了那台桌面的接入权（见 internal/gateway/auth.go）。链路的保密性由
+// TLS（wss）保证。设备级授权不在这里——它在桌面内嵌 web 的设备白名单里。
 func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -165,12 +166,9 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 
 	conn.SetReadLimit(maxFrameBytes)
-	ac := &agentConn{
-		conn:    conn,
-		devices: make(map[string]remote.RegisteredDevice),
-	}
+	ac := &agentConn{conn: conn}
 
-	// 先等 register：没有能力表的桌面无法服务任何请求。
+	// 先等 register：没有配对码的桌面无法服务任何请求。
 	_ = conn.SetReadDeadline(time.Now().Add(agentReadyTimeout))
 	_, data, err := conn.ReadMessage()
 	if err != nil {
@@ -190,8 +188,8 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 	ac.instanceID = frame.InstanceID
 	ac.label = frame.Label
-	s.applyRegister(ac, frame.Devices)
-	s.logf("gateway: agent %q registered %d device(s)", ac.describe(), len(frame.Devices))
+	s.applyRegister(ac, frame.PairingCode)
+	s.logf("gateway: agent %q registered routing", ac.describe())
 
 	defer s.dropAgent(ac)
 	go s.agentPingLoop(ac)
@@ -200,7 +198,7 @@ func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 // describe 返回桌面的可读标识，供日志用。
 //
-// 日志里**不能**出现 capability：它是等价于桌面控制权的凭据，
+// 日志里**不能**出现配对码：它是等价于桌面接入权的凭据，
 // 而网关日志通常会被收集到集中式日志系统。
 func (ac *agentConn) describe() string {
 	switch {
@@ -215,18 +213,17 @@ func (ac *agentConn) describe() string {
 	}
 }
 
-// applyRegister 用 register 帧更新桌面的能力表与全局索引。
+// applyRegister 用 register 帧更新桌面的配对码与全局路由索引。
 //
-// 两台桌面声明同一 capability 时**后注册者接管**：这对应
-// 「用户在同一台机器上重启桌面」，也覆盖「同一个 capability 被复制到
-// 另一台机器」的误用——后者不该发生，真发生了也是明确的一方接管，
+// 两台桌面声明同一配对码时**后注册者接管**：这对应「同一台机器上重启桌面」，
+// 也覆盖「同一条码被复制到另一台机器」的误用——真发生了也是明确的一方接管，
 // 不会两边轮流抢请求。
 //
-// 轮换语义：register 帧总是全量声明，所以世代变化自然生效——
-// 旧串在这一帧到达的瞬间从索引里消失，不需要额外的踢连接动作。
-func (s *Server) applyRegister(ac *agentConn, devices []remote.RegisteredDevice) {
+// 重置配对码语义：register 帧总是全量声明当前码，旧码在这一帧到达的瞬间
+// 从索引里消失，不需要额外踢连接动作。
+func (s *Server) applyRegister(ac *agentConn, pairingCode string) {
 	ac.mu.Lock()
-	ac.devices = make(map[string]remote.RegisteredDevice, len(devices))
+	ac.pairingCode = pairingCode
 	ac.ready = true
 	ac.mu.Unlock()
 
@@ -235,20 +232,11 @@ func (s *Server) applyRegister(ac *agentConn, devices []remote.RegisteredDevice)
 
 	s.live[ac] = struct{}{}
 
-	// 接管语义按 **capability** 而不是按实例标识：
-	// 同一个 capability 被新连接声明时，新连接接管（对应「桌面重启」）；
-	// 不同 capability 各归各的连接，互不影响。
-	//
-	// 不用 instanceID 去重的原因见 Server.live 的注释：同机多实例
-	// 会共用主机名，按 ID 去重会把它们互相顶掉。
-	for _, d := range devices {
-		if d.Capability == "" || d.DeviceID == "" {
-			continue
-		}
-		s.caps[d.Capability] = ac
-		ac.mu.Lock()
-		ac.devices[d.Capability] = d
-		ac.mu.Unlock()
+	// 接管语义按 **配对码** 而不是按实例标识：同一条码被新连接声明时，
+	// 新连接接管。不用 instanceID 去重的原因见 Server.live 的注释：
+	// 同机多实例会共用主机名，按 ID 去重会把它们互相顶掉。
+	if pairingCode != "" {
+		s.routes[pairingCode] = ac
 	}
 }
 
@@ -265,9 +253,9 @@ func (s *Server) dropAgent(ac *agentConn) {
 
 // detachLocked 把 ac 从两张索引里摘掉。调用方必须持有 s.mu。
 func (s *Server) detachLocked(ac *agentConn) {
-	for cap, owner := range s.caps {
+	for code, owner := range s.routes {
 		if owner == ac {
-			delete(s.caps, cap)
+			delete(s.routes, code)
 		}
 	}
 	delete(s.live, ac)
@@ -349,56 +337,30 @@ func (ac *agentConn) send(frame remote.TunnelFrame) error {
 	return ac.conn.WriteMessage(websocket.TextMessage, data)
 }
 
-// lookupAgent 按 capability 找到在线且已批准使用的桌面。
-func (s *Server) lookupAgent(capability string) (*agentConn, bool) {
-	ac, pending := s.lookupAgentState(capability)
-	if ac == nil || pending {
-		return nil, false
-	}
-	return ac, true
-}
-
-// deviceIDFor 返回这条 capability 对应的设备 ID（register 帧里声明过的）。
+// lookupAgent 按配对码找到在线、已注册的桌面连接。
 //
-// 只在转发请求时用：桌面要靠它回写「最后活跃」，否则界面上永远是
-// 「从未连接」——桌面看不到 capability，无从判断是哪台手机。
-func (ac *agentConn) deviceIDFor(capability string) string {
-	ac.mu.RLock()
-	defer ac.mu.RUnlock()
-	return ac.devices[capability].DeviceID
-}
-
-// lookupAgentState 是 lookupAgent 的完整形态：把三种失败原因分开。
-//
-//   - ac == nil：这个 capability 没有任何桌面声明；
-//   - pending == true：桌面声明了，但设备还没在桌面本机被批准；
-//   - 两者皆否：可以转发。
-//
-// 分开的原因：手机端要能区分「链接错了」与「等着在电脑上点允许」——
-// 两者的用户动作完全不同，混成同一条 404 会让人无从下手。
-func (s *Server) lookupAgentState(capability string) (ac *agentConn, pending bool) {
-	if !remote.ValidCapability(capability) {
+// 网关只看「哪条连接声明了这条码」，不判断设备是否被批准——设备白名单在
+// 桌面内嵌 web 那层校验（见 internal/webapi 的鉴权中间件）。因此这里只有
+// 「找得到 / 找不到」两种结果，没有「待批准」这一态。
+func (s *Server) lookupAgent(pairingCode string) (*agentConn, bool) {
+	if !remote.ValidPairingCode(pairingCode) {
 		// 先做格式筛查：不对每条垃圾请求都去查表，
 		// 也避免把明显非法的超长路径写进日志。
 		return nil, false
 	}
 	s.mu.RLock()
-	ac, ok := s.caps[capability]
+	ac, ok := s.routes[pairingCode]
 	s.mu.RUnlock()
 	if !ok {
 		return nil, false
 	}
 	ac.mu.RLock()
 	ready := ac.ready
-	dev, known := ac.devices[capability]
 	ac.mu.RUnlock()
 	if !ready {
 		return nil, false
 	}
-	if known && dev.Pending {
-		return ac, true
-	}
-	return ac, false
+	return ac, true
 }
 
 // newRequestID 生成一个请求关联键。

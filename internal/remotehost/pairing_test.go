@@ -44,19 +44,25 @@ func TestLastSeenText(t *testing.T) {
 	}
 }
 
-func TestPairingQR_NoDevice(t *testing.T) {
+func TestPairingQR_NoGateway(t *testing.T) {
 	c := newControllerWithState(t)
 	if _, err := c.LoadState(); err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
 
+	// 没有网关地址（无法拼出可扫的 URL）：不该产生二维码。
+	c.mu.Lock()
+	st := c.state
+	st.Gateway = ""
+	c.state = st
+	c.mu.Unlock()
+
 	p := c.PairingQR()
-	// 没有设备时不该产生二维码：手机扫一个空码比看到明确的「无设备」更糟。
 	if p.PNG != nil {
-		t.Fatalf("PNG generated without a device")
+		t.Fatalf("PNG generated without a pairing URL")
 	}
 	if p.Err == nil {
-		t.Fatalf("Err is nil for a state without devices")
+		t.Fatalf("Err is nil for a state without a pairing URL")
 	}
 }
 
@@ -69,12 +75,6 @@ func TestPairingQR_ProducesPNG(t *testing.T) {
 	c.mu.Lock()
 	st := c.state
 	st.Gateway = "wss://cofellow-gateway.your-domain.example/agent"
-	var err error
-	st, _, err = remote.AddDevice(st, "Pixel 9")
-	if err != nil {
-		c.mu.Unlock()
-		t.Fatalf("AddDevice: %v", err)
-	}
 	c.state = st
 	c.mu.Unlock()
 	if err := remote.Save(st); err != nil {
@@ -108,10 +108,9 @@ func TestStatus_ReflectsState(t *testing.T) {
 	c.mu.Lock()
 	st := c.state
 	st.Gateway = "wss://gw.example/agent"
-	var dev remote.Device
-	st, dev, _ = remote.AddDevice(st, "Pixel 9")
 	c.state = st
 	c.mu.Unlock()
+	c.RegisterDevice(remote.DeviceInfo{DeviceID: "inst_a", Name: "Pixel 9"})
 
 	s := c.Status()
 	if s.Running {
@@ -120,13 +119,13 @@ func TestStatus_ReflectsState(t *testing.T) {
 	if s.DeviceCount != 1 {
 		t.Fatalf("DeviceCount = %d, want 1", s.DeviceCount)
 	}
-	if s.DeviceID != dev.DeviceID {
-		t.Fatalf("DeviceID = %q, want %q", s.DeviceID, dev.DeviceID)
+	if s.PendingCount != 1 {
+		t.Fatalf("PendingCount = %d, want 1 (new device unapproved)", s.PendingCount)
 	}
 	if s.GatewayURL != "wss://gw.example/agent" {
 		t.Fatalf("GatewayURL = %q", s.GatewayURL)
 	}
 	if s.PairingURL == "" {
-		t.Fatalf("PairingURL empty with a device and gateway")
+		t.Fatalf("PairingURL empty with a code and gateway")
 	}
 }
