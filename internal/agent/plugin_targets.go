@@ -130,11 +130,36 @@ func (r *Runtime) registryForWorkspace(execDir, projectRoot string) *tools.Regis
 	if r == nil || r.Registry == nil {
 		return nil
 	}
-	target := r.lookupPluginTarget(execDir)
-	if target == nil || len(target.tools) == 0 {
-		return r.Registry
+	reg := r.Registry
+	if target := r.lookupPluginTarget(execDir); target != nil && len(target.tools) > 0 {
+		reg = reg.With(target.tools...)
 	}
-	return r.Registry.With(target.tools...)
+	if mcpTools := r.mcpToolsForProject(projectRoot); len(mcpTools) > 0 {
+		reg = reg.With(mcpTools...)
+	}
+	return reg
+}
+
+// mcpToolsForProject 返回该项目的会话可见的 MCP 工具：
+// 用户级 server 对所有项目可见，workspace 级只对其 ProjectPath 可见。
+//
+// 工具实例按 server 持有（连接也按 server 共享），这里只做可见性投影，
+// 不再依赖全局 Registry 的 ScopeProject 过滤。
+func (r *Runtime) mcpToolsForProject(projectRoot string) []tools.Tool {
+	r.mcpMu.Lock()
+	defer r.mcpMu.Unlock()
+	if len(r.mcpToolsByServer) == 0 {
+		return nil
+	}
+	var out []tools.Tool
+	for server, adapters := range r.mcpToolsByServer {
+		scope := strings.TrimSpace(r.mcpScopes[server])
+		if scope != "" && plugin.NormalizeWorkspaceKey(scope) != plugin.NormalizeWorkspaceKey(projectRoot) {
+			continue
+		}
+		out = append(out, adapters...)
+	}
+	return out
 }
 
 // reprojectPluginTargets 重建所有「有会话在用」的执行目录的投影。
@@ -210,12 +235,12 @@ func (r *Runtime) reprojectPluginTargets(ctx context.Context, force bool) error 
 		}
 	}
 
-	r.pushPluginRegistries()
+	r.pushScopeRegistries()
 	return firstErr
 }
 
-// pushPluginRegistries 把各会话的注册表换成「基础 + 自己的插件工具」。
-func (r *Runtime) pushPluginRegistries() {
+// pushScopeRegistries 把各会话的注册表换成「基础 + 自己的插件/MCP 工具」。
+func (r *Runtime) pushScopeRegistries() {
 	r.runnersMu.RLock()
 	type entry struct {
 		key     string

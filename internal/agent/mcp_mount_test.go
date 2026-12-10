@@ -111,13 +111,16 @@ func TestMountMCPServer_HTTP(t *testing.T) {
 	}
 
 	reg := tools.NewRegistry()
-	rt := newMCPTestRuntime(reg)
-	names := rt.registerMCPTools("remote-search", client, discovered, "")
+	names, adapters := buildMCPTools("remote-search", client, discovered)
 	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
-		t.Fatalf("registered names = %+v", names)
+		t.Fatalf("built names = %+v", names)
 	}
-	if _, ok := reg.Get("mcp__remote-search__remote_echo"); !ok {
-		t.Fatal("namespaced MCP tool not registered")
+	if len(adapters) != 1 {
+		t.Fatalf("built adapters = %d, want 1", len(adapters))
+	}
+	// P3：MCP 工具不再进全局 Registry，而是挂在会话作用域里。
+	if _, ok := reg.Get("mcp__remote-search__remote_echo"); ok {
+		t.Fatal("MCP tool must not be registered in the global registry")
 	}
 }
 
@@ -153,7 +156,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	rt.Config = &config.AppConfig{MCPServers: servers}
 
 	rt.reloadMCPServers(context.Background(), servers, "")
-	if _, ok := reg.Get("mcp__srv__alpha"); !ok {
+	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
 		t.Fatal("alpha tool not registered after initial mount")
 	}
 	status := rt.MCPStatus()
@@ -164,7 +167,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	// server 工具集变化 + 配置指纹不变：主动重连才会重新拉取工具。
 	fake.setTools("alpha", "beta")
 	rt.ReconnectMCPServer("srv")
-	if _, ok := reg.Get("mcp__srv__beta"); !ok {
+	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__beta"); !ok {
 		t.Fatal("beta tool not registered after reconnect")
 	}
 	status = rt.MCPStatus()
@@ -176,7 +179,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	disabled := fake.config()
 	disabled.Disabled = true
 	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
-	if _, ok := reg.Get("mcp__srv__alpha"); ok {
+	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); ok {
 		t.Fatal("alpha tool must be removed after disabling server")
 	}
 	status = rt.MCPStatus()
@@ -296,5 +299,36 @@ func TestMountableMCPServersKeepsEveryProject(t *testing.T) {
 	}
 	if scope := mcpProjectScope(servers["user"]); scope != "" {
 		t.Errorf("a user-scoped server must have no project scope, got %q", scope)
+	}
+}
+
+// TestMCPToolsAreScopedPerProject: 用户级 server 对所有项目可见，
+// workspace 级只对自己的项目可见；工具不再进全局 Registry。
+func TestMCPToolsAreScopedPerProject(t *testing.T) {
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	wsA, wsB := t.TempDir(), t.TempDir()
+	rt.mcpToolsByServer = map[string][]tools.Tool{
+		"user":  {stubTool{name: "mcp__user__shared"}},
+		"projA": {stubTool{name: "mcp__projA__only"}},
+	}
+	rt.mcpScopes = map[string]string{"user": "", "projA": wsA}
+
+	has := func(reg *tools.Registry, name string) bool {
+		if reg == nil {
+			return false
+		}
+		_, ok := reg.Get(name)
+		return ok
+	}
+	regA := rt.registryForWorkspace(wsA, wsA)
+	regB := rt.registryForWorkspace(wsB, wsB)
+	if !has(regA, "mcp__user__shared") || !has(regA, "mcp__projA__only") {
+		t.Error("project A should see the user server and its own workspace server")
+	}
+	if !has(regB, "mcp__user__shared") || has(regB, "mcp__projA__only") {
+		t.Error("project B should see the user server but not project A's")
+	}
+	if has(rt.Registry, "mcp__user__shared") || has(rt.Registry, "mcp__projA__only") {
+		t.Error("MCP tools must not be registered in the global registry")
 	}
 }

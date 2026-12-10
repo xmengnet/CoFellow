@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P2 已完成；P3–P5 待实施
+> 状态：P0–P2 与 P3a 已完成；P3b、P4、P5 待实施
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -264,6 +264,19 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 **提交**：`fix(plugin): 插件投影按项目池化，工具按会话注入`。
 
 ### P3. MCP lease 会话模型
+
+> 拆成两步：**P3a 会话视图已落地**；P3b（连接 lease 引用计数/空闲回收）待实施。
+
+#### P3a. MCP 工具按会话视图 ✅ 已完成（2026-12-10）
+
+- 工具不再注册进全局 Registry：`buildMCPTools` 产出的实例按 server 存在
+  `Runtime.mcpToolsByServer`，`registryForWorkspace` 只把「用户级 + 本项目」
+  的工具注入会话注册表（与插件工具同一出口）。
+- 连接仍是「所有启用 server 共享」；切项目不改动连接，也不影响其他会话。
+- 刷新 `tools/list`（回合边界）只重建工具实例并推送各会话注册表。
+- 新增用例：`TestMCPToolsAreScopedPerProject`、`TestPluginToolsAreScopedPerWorkspace`。
+
+#### P3b. 连接 lease 与空闲回收（待实施）
 
 **目标**：连接可被同项目会话共享，可见性由会话视图决定。
 

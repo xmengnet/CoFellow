@@ -317,14 +317,20 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	// 下一轮请求必须拿到最新定义。只有名字集合变化才更新状态并通知 UI。
 	nameSetChanged := !sameStringSet(old, names)
 
+	names, adapters := buildMCPTools(server, client, discovered)
+
 	r.mcpMu.Lock()
-	scope := r.mcpScopes[server]
-	r.mcpMu.Unlock()
-	for _, dt := range discovered {
-		exposed := mcpExposedToolName(server, dt.Name)
-		adapter := tools.ScopedToProject(mcp.NewToolAdapterAs(client, exposed, dt), scope)
-		_ = r.Registry.Replace(adapter)
+	if r.mcpClosed || r.mcpClients[server] != client {
+		r.mcpMu.Unlock()
+		return
 	}
+	if r.mcpToolsByServer == nil {
+		r.mcpToolsByServer = make(map[string][]tools.Tool)
+	}
+	r.mcpToolsByServer[server] = adapters
+	r.mcpMu.Unlock()
+	r.pushScopeRegistries()
+
 	nextSet := make(map[string]bool, len(names))
 	for _, name := range names {
 		nextSet[name] = true
@@ -332,7 +338,6 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	var removed []string
 	for _, name := range old {
 		if !nextSet[name] {
-			r.Registry.Remove(name)
 			removed = append(removed, name)
 		}
 	}
@@ -609,7 +614,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			continue
 		}
 
-		names := r.registerMCPTools(res.name, res.client, res.tools, mcpProjectScope(res.cfg))
+		names, adapters := buildMCPTools(res.name, res.client, res.tools)
 		r.mcpMu.Lock()
 		if r.mcpClosed {
 			r.mcpMu.Unlock()
@@ -618,6 +623,10 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		}
 		r.mcpClients[res.name] = res.client
 		r.mcpToolNames[res.name] = append([]string(nil), names...)
+		if r.mcpToolsByServer == nil {
+			r.mcpToolsByServer = make(map[string][]tools.Tool)
+		}
+		r.mcpToolsByServer[res.name] = adapters
 		r.mcpFingerprints[res.name] = mcpServerFingerprint(res.cfg)
 		if r.mcpScopes == nil {
 			r.mcpScopes = make(map[string]string)
@@ -640,43 +649,45 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		})
 		r.notifyMCPStatus()
 	}
+	r.pushScopeRegistries()
 }
 
-// detachMCPServer 从注册表移除该 server 的全部工具，再关闭连接。
+// detachMCPServer 摘下该 server 的工具并关闭连接。
+//
+// 工具不在全局 Registry 里：下一次 pushScopeRegistries 会按新快照替换各会话
+// 注册表，旧 adapter 随之不可见。
 func (r *Runtime) detachMCPServer(name string) {
 	r.mcpMu.Lock()
 	client := r.mcpClients[name]
-	toolNames := append([]string(nil), r.mcpToolNames[name]...)
 	delete(r.mcpClients, name)
 	delete(r.mcpToolNames, name)
+	delete(r.mcpToolsByServer, name)
 	delete(r.mcpScopes, name)
 	delete(r.mcpFingerprints, name)
 	r.mcpMu.Unlock()
-
-	// 先移除工具，避免调度器在新一轮里选中一个马上要关闭的 adapter。
-	if r.Registry != nil {
-		for _, toolName := range toolNames {
-			r.Registry.Remove(toolName)
-		}
-	}
 	if client != nil {
 		_ = client.Close()
 	}
 }
 
 // registerMCPTools 把服务端工具以 mcp__<server>__<tool> 的名字注册进 Registry。
-func (r *Runtime) registerMCPTools(serverName string, client *mcp.Client, discovered []mcp.DiscoveredTool, project string) []string {
+// buildMCPTools 构造一个 server 的工具实例（不注册到全局 Registry）。
+//
+// 工具按会话项目注入：同名工具在不同项目里可以各有实例，互不覆盖。
+func buildMCPTools(serverName string, client *mcp.Client, discovered []mcp.DiscoveredTool) ([]string, []tools.Tool) {
 	names := make([]string, 0, len(discovered))
+	adapters := make([]tools.Tool, 0, len(discovered))
+	seen := make(map[string]bool, len(discovered))
 	for _, dt := range discovered {
 		exposed := mcpExposedToolName(serverName, dt.Name)
-		adapter := tools.ScopedToProject(mcp.NewToolAdapterAs(client, exposed, dt), project)
-		if err := r.Registry.Register(adapter); err != nil {
-			// 同一个 server 重复列出同名工具时保留第一个；不要因此让整个 server 失败。
+		if seen[exposed] {
 			continue
 		}
+		seen[exposed] = true
 		names = append(names, exposed)
+		adapters = append(adapters, mcp.NewToolAdapterAs(client, exposed, dt))
 	}
-	return names
+	return names, adapters
 }
 
 func (r *Runtime) setMCPStatus(st MCPServerStatus) {

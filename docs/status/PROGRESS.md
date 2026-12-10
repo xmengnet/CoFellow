@@ -761,4 +761,6 @@ flowchart TD
 
 - **插件投影（P2）**：每个执行目录一份 `Projector` 与独立 `MCPPool`（`plugin_targets.go`），插件工具不进全局 `Registry`，由 `buildSessionScope` 注入会话注册表；同名插件在两个项目启用时各自一份，不再互相覆盖。`TurnLoop.SetRegistry` 负责插件变更后的热替换（覆盖层工具会重新叠加）。
 
-**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3 MCP 会话视图 + 连接池 lease（当前是“全量连接 + 项目过滤”的过渡态），P4 正式会话工作区不可变（删除 `SetWorkspaceFor` 的忙时跳过分支）。
+- **MCP 会话视图（P3a）**：MCP 工具也不再进全局 `Registry`，按 server 存在 `mcpToolsByServer`，与会话注册表同一出口注入；用户级 server 对所有项目可见，workspace 级只对该项目可见。
+
+**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3b 连接 lease/空闲回收（当前连接是“全量共享”）、P4 正式会话工作区不可变（删除 `SetWorkspaceFor` 的忙时跳过分支）。

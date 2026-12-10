@@ -226,10 +226,13 @@ type Runtime struct {
 	mcpClosed  bool
 	// mcpRefreshing 防止回合边界刷新重叠：一次 tools/list 可能涉及多个远端，
 	// 每轮都并发重入会把设置页状态搅乱。
-	mcpRefreshing   bool
-	mcpClients      map[string]*mcp.Client
-	mcpToolNames    map[string][]string
-	mcpFingerprints map[string]string
+	mcpRefreshing bool
+	mcpClients    map[string]*mcp.Client
+	mcpToolNames  map[string][]string
+	// mcpToolsByServer 持有每个 server 的工具实例。它们不再进全局 Registry，
+	// 而是按会话项目注入（见 registryForWorkspace）。
+	mcpToolsByServer map[string][]tools.Tool
+	mcpFingerprints  map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
 	mcpScopes      map[string]string
@@ -767,6 +770,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		pluginTargets:    pluginTargets,
 		mcpClients:       make(map[string]*mcp.Client),
 		mcpToolNames:     make(map[string][]string),
+		mcpToolsByServer: make(map[string][]tools.Tool),
 		mcpFingerprints:  make(map[string]string),
 		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
@@ -2497,6 +2501,7 @@ func (r *Runtime) Close() {
 	}
 	r.mcpClients = make(map[string]*mcp.Client)
 	r.mcpToolNames = make(map[string][]string)
+	r.mcpToolsByServer = make(map[string][]tools.Tool)
 	r.mcpFingerprints = make(map[string]string)
 	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()
