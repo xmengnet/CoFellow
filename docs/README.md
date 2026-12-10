@@ -19,6 +19,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [runtime-flow-spec.md](kernel/runtime-flow-spec.md) | 工具事件、提问阻塞、工作区绑定的运行时主链 |
+| [session-scope-migration-plan.md](kernel/session-scope-migration-plan.md) | **会话作用域迁移方案**：对齐原版 AgentRuntime 的 P0–P5 分步计划与验收 |
 | [agent-orchestration-parity-spec.md](kernel/agent-orchestration-parity-spec.md) | **编排层追平总索引**：P0/P1/P2 差距、优先级与验收场景 |
 | [kernel-ui-decoupling-spec.md](kernel/kernel-ui-decoupling-spec.md) | 内核与 UI 解耦：SessionSeat、service 层、多端 adapter |
 | [p1-session-seat-steps.md](kernel/p1-session-seat-steps.md) | SessionSeat 分阶段实施步骤（S1–S5） |
