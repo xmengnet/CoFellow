@@ -237,3 +237,35 @@ func RegistryFromContext(ctx context.Context) *Registry {
 }
 
 type registryContextKey struct{}
+
+// ParentModel 是发起本轮的工具调用方正在使用的模型身份。
+//
+// 只带身份字符串、不带客户端：loop 依赖 tools，反向传 loop.ModelClient 会成环；
+// 需要客户端的调用方（子代理）按这份身份自己解析配置。
+type ParentModel struct {
+	ProviderID     string
+	ModelID        string
+	ReasoningLevel string
+}
+
+type parentModelContextKey struct{}
+
+// ContextWithParentModel 把本轮实际使用的模型身份放进 ctx。
+//
+// 语义是「这一轮跑在哪个模型上」，不是进程级全局默认：会话可以有自己的模型，
+// 子代理必须继承发起它的那一轮，否则会把任务悄悄挪到另一个模型上执行。
+func ContextWithParentModel(ctx context.Context, model ParentModel) context.Context {
+	if ctx == nil || model.ProviderID == "" || model.ModelID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, parentModelContextKey{}, model)
+}
+
+// ParentModelFromContext 读取本轮模型身份；未设置时返回零值。
+func ParentModelFromContext(ctx context.Context) ParentModel {
+	if ctx == nil {
+		return ParentModel{}
+	}
+	model, _ := ctx.Value(parentModelContextKey{}).(ParentModel)
+	return model
+}

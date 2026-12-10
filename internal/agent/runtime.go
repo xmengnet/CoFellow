@@ -551,6 +551,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 
 	// 4.7 子智能体架构 (4)
 	subagentMgr = subagent.NewManager(reg, modelClient)
+	// 构造期登记的模型身份：无 ctx 的编程式派生（测试/嵌入调用）用它做用量归属。
+	// 正常路径（Agent 工具）优先继承父轮模型，见 subagent.SpawnOptions.ParentModel。
+	identityProvider, identityModel := modelIdentity(cfg)
+	subagentMgr.SetModelIdentity(identityProvider, identityModel)
 	// 子代理派生的后台 bash 由它自己持有：取消子代理时要按 owner 收掉，
 	// 否则「停止」只停了轮次，进程还在后台跑（原版 subagent_child scope）。
 	subagentMgr.SetBackgroundManager(bgManager)
@@ -1660,6 +1664,9 @@ func (r *Runtime) ApplyConfig(next *config.AppConfig) error {
 		})
 		if r.SubagentMgr != nil {
 			r.SubagentMgr.SetModelClient(newClient)
+			// 身份与客户端成对更新：无 ctx 的编程式派生靠它登记用量归属，
+			// 漏掉就会显示成「空模型跑的步」。
+			r.SubagentMgr.SetModelIdentity(identityProvider, identityModel)
 			// 换模型往往伴随上下文窗口变化：子代理的压缩预算必须一起走，
 			// 否则切到大窗口模型后子代理仍按旧窗口压缩。
 			r.SubagentMgr.SetBudgetOptions(deriveBudgetOptions(next))
@@ -1854,6 +1861,9 @@ func (r *Runtime) UpdateModelConfig(modelCfg config.ModelConfig) error {
 	// 子代理持有自己的客户端引用：不同步就会一直用切换前的模型。
 	if r.SubagentMgr != nil {
 		r.SubagentMgr.SetModelClient(newClient)
+		// 身份必须与客户端一起更新，否则兜底派生的用量归属还停在旧模型。
+		identityProvider, identityModel := modelIdentity(latest)
+		r.SubagentMgr.SetModelIdentity(identityProvider, identityModel)
 		r.SubagentMgr.SetBudgetOptions(deriveBudgetOptions(latest))
 	}
 	// 记忆召回/提炼也走模型客户端；不重建会一直用切换前的模型。

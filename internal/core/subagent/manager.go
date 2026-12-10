@@ -23,13 +23,17 @@ import (
 
 // Manager 管理子智能体的定义、创建、生命周期与消息派发
 type Manager struct {
-	mu            sync.RWMutex
-	specs         map[SubagentType]SubagentSpec
-	instances     map[string]*SubagentInstance
-	baseRegistry  *tools.Registry
-	modelClient   loop.ModelClient
-	store         *Store
-	clientFactory func(selection ModelSelection) loop.ModelClient
+	mu           sync.RWMutex
+	specs        map[SubagentType]SubagentSpec
+	instances    map[string]*SubagentInstance
+	baseRegistry *tools.Registry
+	modelClient  loop.ModelClient
+	// modelProviderID/modelModelID 是 modelClient 对应的模型身份，供
+	// 「既无规格覆盖也无父轮模型」的编程式派生登记用量归属。
+	modelProviderID string
+	modelModelID    string
+	store           *Store
+	clientFactory   func(selection ModelSelection) loop.ModelClient
 	// userInstructions 是设置页「个性化」的用户级默认指令，Spawn 时追加到子智能体提示词。
 	// 由 Runtime.ReloadUserInstructions 同步，只在下次 Spawn 生效。
 	userInstructions string
@@ -135,6 +139,17 @@ func (m *Manager) SetModelClient(client loop.ModelClient) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.modelClient = client
+}
+
+// SetModelIdentity 记录 modelClient 对应的模型身份，与 SetModelClient 成对调用。
+//
+// 只影响「既无规格覆盖、也没有父轮模型」的派生（例如无 ctx 的编程式 Spawn）：
+// 这些子代理没有别的身份来源，不给它登记就会在用量/轨迹里显示成空模型。
+func (m *Manager) SetModelIdentity(providerID, modelID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.modelProviderID = providerID
+	m.modelModelID = modelID
 }
 
 // SetSkillRegistry 注入技能注册表：规格声明了 skills 时，Spawn 会把对应技能正文
@@ -760,18 +775,9 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	// childLoop 必须在实例注册之后构造：childOptions 会把事件回调绑到
 	// 这个实例（记步数与最近工具），早于注册就会拿到 nil 而丢掉所有进度。
-	childClient := m.clientSnapshot()
-	if spec.ModelSelection != nil {
-		m.mu.RLock()
-		factory := m.clientFactory
-		m.mu.RUnlock()
-		if factory != nil {
-			if customClient := factory(*spec.ModelSelection); customClient != nil {
-				childClient = customClient
-			}
-		}
-	}
+	childClient, childSelection := m.childClientFor(spec, opts.ParentModel)
 	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts, childClient))
+	m.applyChildModelIdentity(inst, childLoop, childSelection)
 
 	// 子会话落盘：把这次执行变成一条可回看的会话记录。
 	//
@@ -820,11 +826,87 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	return inst, nil
 }
 
-// clientSnapshot 取当前模型客户端（热切模型后新 Spawn 用新客户端）。
-func (m *Manager) clientSnapshot() loop.ModelClient {
+// childClientFor 解析子代理实际使用的客户端与模型身份。
+//
+// 顺序对齐原版 ZCode 的 resolveSubagentSelection：
+//  1. 规格自己配置的 ModelSelection（用户在「设置 → 子智能体」显式指定）；
+//  2. 父轮模型（发起这次 Agent 调用的那一轮实际在跑的模型）；
+//  3. 运行时全局客户端（无 ctx 的编程式派生，例如测试或嵌入调用）。
+//
+// 第 2 步是必须的：会话可以有自己的模型，而 Runtime 级的 Manager 只在全局
+// 模型变化时换客户端。没有这一步时，用户在会话里切到模型 A、全局停在 B，
+// 子代理会悄悄跑到 B 上执行，且按 B 的上下文窗口压缩。
+//
+// 返回的第二个值是「这个客户端对应的身份」，用于登记 SetModelInfo；
+// 全局兜底时用 SetModelIdentity 记下的身份（未知则为 nil，保持原样）。
+func (m *Manager) childClientFor(spec SubagentSpec, parent ModelSelection) (loop.ModelClient, *ModelSelection) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.modelClient
+	factory := m.clientFactory
+	global := m.modelClient
+	m.mu.RUnlock()
+
+	tryFactory := func(sel ModelSelection) (loop.ModelClient, *ModelSelection, bool) {
+		if factory == nil || strings.TrimSpace(sel.ProviderID) == "" || strings.TrimSpace(sel.ModelID) == "" {
+			return nil, nil, false
+		}
+		if client := factory(sel); client != nil {
+			chosen := sel
+			return client, &chosen, true
+		}
+		return nil, nil, false
+	}
+
+	if spec.ModelSelection != nil {
+		if client, selected, ok := tryFactory(*spec.ModelSelection); ok {
+			return client, selected
+		}
+		// 规格覆盖解析失败（供应商被删/停用）时退到父轮模型，而不是直接
+		// 跳到全局：父轮模型至少和用户此刻在用的执行上下文一致。
+		// 与原版的差别是有意为之——那边直接抛错；这里保留「配错了仍能跑」，
+		// 但不再静默落到全局模型。
+	}
+	if client, selected, ok := tryFactory(parent); ok {
+		return client, selected
+	}
+	return global, nil
+}
+
+// applyChildModelIdentity 把解析结果登记到实例与子循环。
+//
+// 子循环不登记身份时，step 用量与事件里的 provider/model 都是空串，
+// 轨迹面板与用量统计无法区分「哪个模型跑的这一步」。
+func (m *Manager) applyChildModelIdentity(inst *SubagentInstance, child *loop.TurnLoop, selection *ModelSelection) {
+	if child == nil {
+		return
+	}
+	if selection != nil {
+		chosen := *selection
+		inst.mu.Lock()
+		inst.modelSelection = &chosen
+		inst.mu.Unlock()
+		child.SetModelInfo(chosen.ProviderID, chosen.ModelID)
+		child.SetModelReasoningLevel(chosen.Reasoning)
+		return
+	}
+	m.mu.RLock()
+	providerID, modelID := m.modelProviderID, m.modelModelID
+	m.mu.RUnlock()
+	if providerID != "" && modelID != "" {
+		child.SetModelInfo(providerID, modelID)
+	}
+}
+
+// instanceModelSelection 取实例记录下来的模型选择（续跑沿用同一模型）。
+func (m *Manager) instanceModelSelection(inst *SubagentInstance) ModelSelection {
+	if inst == nil {
+		return ModelSelection{}
+	}
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	if inst.modelSelection == nil {
+		return ModelSelection{}
+	}
+	return *inst.modelSelection
 }
 
 // snapshotWorkspacePath 取当前工作目录（锁内读，供子会话记录器写入）。
@@ -1312,14 +1394,28 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		baseReg = m.baseRegistry
 	}
 	childReg := m.buildScopedRegistryFrom(spec, baseReg)
+	// 续跑沿用实例首次派生时解析出的模型；冷恢复没有记录时退回到本次调用方
+	// （ctx 里的父轮模型）。两者都没有才用全局客户端——中途换模型等于换执行者，
+	// 历史里的推理与工具结果会在另一个模型上被重新解读。
+	resumeSelection := m.instanceModelSelection(inst)
+	if resumeSelection.ProviderID == "" || resumeSelection.ModelID == "" {
+		if pm := tools.ParentModelFromContext(ctx); pm.ProviderID != "" && pm.ModelID != "" {
+			resumeSelection = ModelSelection{
+				ProviderID: pm.ProviderID,
+				ModelID:    pm.ModelID,
+				Reasoning:  pm.ReasoningLevel,
+			}
+		}
+	}
 	// 冷恢复同样要继承预算与摘要器：会话被恢复后往往还要继续跑很多步，
 	// 回到 32k 预算会立刻重演「压缩 → 失忆 → 重读」。
-	resumeClient := m.clientSnapshot()
+	resumeClient, resumeChosen := m.childClientFor(spec, resumeSelection)
 	childLoop := loop.NewTurnLoop(childReg, resumeClient, m.childOptions(spec, spec.MaxSteps, inst, SpawnOptions{
 		Description:  inst.Description,
 		SubagentType: inst.Type,
 		ParentCallID: inst.ParentCallID,
 	}, resumeClient))
+	m.applyChildModelIdentity(inst, childLoop, resumeChosen)
 
 	m.observe(SubagentEvent{
 		Kind:         EventStarted,

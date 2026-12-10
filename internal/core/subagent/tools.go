@@ -94,6 +94,15 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	opts.WorkspacePath = tools.WorkspaceFromContext(ctx)
 	opts.ProjectRoot = tools.ProjectRootFromContext(ctx)
 	opts.Registry = tools.RegistryFromContext(ctx)
+	// 父轮模型同理：跟随发起这次调用的那一轮。会话可能早就从全局默认切走，
+	// 拿全局模型跑子代理等于把任务挪到用户没选的模型上（还按错误的窗口压缩）。
+	if pm := tools.ParentModelFromContext(ctx); pm.ProviderID != "" && pm.ModelID != "" {
+		opts.ParentModel = ModelSelection{
+			ProviderID: pm.ProviderID,
+			ModelID:    pm.ModelID,
+			Reasoning:  pm.ReasoningLevel,
+		}
+	}
 	if opts.WorkspacePath == "" {
 		opts.WorkspacePath = t.execDir
 	}

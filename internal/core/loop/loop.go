@@ -1487,6 +1487,16 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	if opts.ProjectRoot != "" {
 		ctx = tools.ContextWithProjectRoot(ctx, opts.ProjectRoot)
 	}
+	// 本轮实际使用的模型随 ctx 下发给工具：子代理要继承「发起它的这一轮」
+	// 的模型，而不是进程级全局默认。会话可能早就切到别的模型了，Agent 工具
+	// 拿不到这份身份就只能回落到全局值。
+	if providerID, modelID := l.ModelIdentity(); providerID != "" && modelID != "" {
+		ctx = tools.ContextWithParentModel(ctx, tools.ParentModel{
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			ReasoningLevel: l.ModelReasoningLevel(),
+		})
+	}
 	// Read 去重状态随 ctx 下发给工具：工具实例每轮被克隆，状态必须挂在
 	// TurnLoop 上并在每轮入口注入，才能跨轮记住「这个文件我已经读过」。
 	ctx = tools.ContextWithReadFileState(ctx, l.readFileState)

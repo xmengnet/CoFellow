@@ -136,6 +136,11 @@ type SubagentInstance struct {
 
 	mu       sync.RWMutex
 	doneChan chan struct{}
+	// modelSelection 是本次实例解析出的模型身份（规格覆盖或父轮继承）。
+	// SendMessage 续跑必须沿用同一个模型：续跑换模型等于中途换了执行者，
+	// 历史里的推理与工具结果会在另一个模型上被重新解读。不参与序列化：
+	// 冷恢复拿不到它时会退回 ctx 里的父轮模型（见 SendMessage）。
+	modelSelection *ModelSelection
 	// currentLoop 是本次执行所用的子循环；运行中 SendMessage 据此投递引导。
 	// 只在 Status == running 期间非 nil，受 mu 保护，轮次结束时清空。
 	currentLoop *loop.TurnLoop
@@ -269,6 +274,11 @@ type SpawnOptions struct {
 	// Registry 是父轮的工具注册表快照（含插件/MCP 工具）。子代理以它为
 	// baseRegistry 再做 spec 的 allow/deny 过滤，不能退回只有内置工具的全局表。
 	Registry *tools.Registry `json:"-"`
+	// ParentModel 是发起本轮的那一轮实际使用的模型，由 AgentTool 从 ctx 注入。
+	// 规格没有显式模型覆盖时，子代理继承它而不是运行时全局默认——会话可以
+	// 早就切到别的模型了，不继承就会把子任务挪到全局模型上执行。
+	// 不从模型输入反序列化（json:"-"），避免模型自己指定模型绕过用户配置。
+	ParentModel ModelSelection `json:"-"`
 	// NotifyOnComplete 决定完成后是否向父会话发送通知。
 	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
 	NotifyOnComplete bool `json:"-"`
