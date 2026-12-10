@@ -29,24 +29,9 @@ func NewAgentToolForProject(manager *Manager, execDir, projectRoot string) *Agen
 }
 
 func (t *AgentTool) Metadata() tools.ToolMetadata {
-	subagentDesc := "子智能体角色类型: 'general-purpose' (通用), 'explore' (只读探索), 'code-search' (代码搜索)"
-	if t.manager != nil {
-		enabledSpecs := t.manager.ListEnabledSpecs()
-		if t.projectRoot != "" {
-			enabledSpecs = t.manager.ListEnabledSpecsFor(t.execDir, t.projectRoot)
-		}
-		if len(enabledSpecs) > 0 {
-			var parts []string
-			for _, s := range enabledSpecs {
-				desc := s.Description
-				if len(desc) > 20 {
-					desc = desc[:20] + "..."
-				}
-				parts = append(parts, fmt.Sprintf("'%s' (%s)", s.Type, desc))
-			}
-			subagentDesc = "子智能体角色类型: " + strings.Join(parts, ", ")
-		}
-	}
+	// 对齐原版：具体类型由每轮的 agent listing（ambient note）告知，
+	// 工具 schema 只说明“有类型可填”，不把项目专属清单烘焙进这里。
+	subagentDesc := "子智能体角色类型；可用类型见本轮上下文中的 Available agent types 列表"
 
 	alwaysBackground := t.manager != nil && t.manager.AlwaysBackground()
 	properties := map[string]interface{}{
@@ -115,7 +100,13 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	if opts.ProjectRoot == "" {
 		opts.ProjectRoot = t.projectRoot
 	}
-	if t.manager.AlwaysBackground() || t.manager.SpecBackground(opts.SubagentType) {
+	forcedBackground := t.manager.AlwaysBackground() || t.manager.SpecBackground(opts.SubagentType)
+	if !forcedBackground {
+		// 项目专属的插件/工作区 agent 也要按本轮项目判断是否强制后台，
+		// 否则同步返回路径会等一个实际已转后台的实例。
+		forcedBackground = t.manager.SpecBackgroundFor(opts.SubagentType, opts.WorkspacePath, opts.ProjectRoot)
+	}
+	if forcedBackground {
 		// 全局设置或角色级 background: true 时，模型即使从旧历史里学着传
 		// run_in_background=false，也一律后台（Spawn 内部还会再强制一次）。
 		opts.RunInBackground = true

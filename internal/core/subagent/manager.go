@@ -596,6 +596,36 @@ func (m *Manager) ListEnabledSpecsFor(executionDir, projectRoot string) []Subage
 	return list
 }
 
+// FormatAgentListingFor 返回某会话可见的子代理清单，供每轮上下文注入。
+// 与原版一致：类型由 ambient note 告知，而不是写进 Agent 工具的 schema。
+func (m *Manager) FormatAgentListingFor(executionDir, projectRoot string) string {
+	specs := m.ListEnabledSpecsFor(executionDir, projectRoot)
+	if len(specs) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(specs)+1)
+	lines = append(lines, "Available agent types for the Agent tool:")
+	for _, spec := range specs {
+		line := "- " + string(spec.Type) + ": " + spec.Description
+		if len(spec.AllowedTools) > 0 {
+			line += " (Tools: " + strings.Join(spec.AllowedTools, ", ") + ")"
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// availableTypeNamesFor 返回某个会话可见的类型名（拼错类型时的报错用）。
+func (m *Manager) availableTypeNamesFor(executionDir, projectRoot string) []string {
+	specs := m.specsFor(executionDir, projectRoot)
+	names := make([]string, 0, len(specs))
+	for t := range specs {
+		names = append(names, string(t))
+	}
+	sort.Strings(names)
+	return names
+}
+
 // specsFor 合并「全局注册表快照」与「该会话执行目录/项目」的规格；
 // 项目来源后写，与 Reload 的优先级一致（插件 > 工作区 > 用户 > 内置）。
 func (m *Manager) specsFor(executionDir, projectRoot string) map[SubagentType]SubagentSpec {
@@ -631,6 +661,12 @@ func (m *Manager) specsFor(executionDir, projectRoot string) map[SubagentType]Su
 	return specs
 }
 
+// SpecBackgroundFor 按父轮项目解析规格的 background 角色级设置。
+func (m *Manager) SpecBackgroundFor(t SubagentType, executionDir, projectRoot string) bool {
+	spec, ok := m.resolveSpecFor(t, executionDir, projectRoot)
+	return ok && spec.Background
+}
+
 // SpecBackground 报告该规格是否声明了 background: true。
 // AgentTool 用它决定返回「已后台启动」还是同步报告；Spawn 内部还会再强制一次，
 // 保证 CLI 直接调用 Manager 时行为一致。
@@ -648,7 +684,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	spec, exists := m.resolveSpecFor(subType, opts.WorkspacePath, opts.ProjectRoot)
 	if !exists {
-		return nil, fmt.Errorf("unknown subagent type %q; available types: %s", subType, strings.Join(m.availableTypeNames(), ", "))
+		return nil, fmt.Errorf("unknown subagent type %q; available types: %s", subType, strings.Join(m.availableTypeNamesFor(opts.WorkspacePath, opts.ProjectRoot), ", "))
 	}
 	if !spec.Enabled {
 		return nil, fmt.Errorf("subagent %q is currently disabled in settings", subType)

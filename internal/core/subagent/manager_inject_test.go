@@ -212,6 +212,9 @@ description: "只在项目 A 提供"
 	if err := os.WriteFile(filepath.Join(pluginDir, "proj-agent.md"), []byte(agentMD), 0o644); err != nil {
 		t.Fatalf("write agent: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "proj-bg.md"), []byte("---\nname: \"proj-bg\"\ndescription: \"后台代理\"\nbackground: true\n---\nbody\n"), 0o644); err != nil {
+		t.Fatalf("write bg agent: %v", err)
+	}
 
 	mock := &mockModelClient{
 		chatFunc: func(context.Context, []types.ModelMessage, []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
@@ -240,24 +243,19 @@ description: "只在项目 A 提供"
 		t.Fatalf("project B must not see project A's plugin agent, got: %v", err)
 	}
 
-	// Agent 工具的类型描述同样按项目列出，不能只在 Spawn 时才知道。
-	hasType := func(exec, project string) bool {
-		for _, spec := range mgr.ListEnabledSpecsFor(exec, project) {
-			if string(spec.Type) == "proj-agent" {
-				return true
-			}
-		}
-		return false
+	// 与原版一致：类型由每轮 ambient listing 告知，不在 Agent 工具 schema 里。
+	listA := mgr.FormatAgentListingFor(wsA, wsA)
+	listB := mgr.FormatAgentListingFor(wsB, wsB)
+	if !strings.Contains(listA, "proj-agent") || strings.Contains(listB, "proj-agent") {
+		t.Errorf("agent listing should follow the session project: A=%q B=%q", listA, listB)
 	}
-	if !hasType(wsA, wsA) {
-		t.Error("project A's Agent tool should list its plugin agent")
+	if strings.Contains(fmt.Sprint(NewAgentTool(mgr).Metadata().Parameters), "proj-agent") {
+		t.Error("agent types must not be baked into the Agent tool schema")
 	}
-	if hasType(wsB, wsB) {
-		t.Error("project B's Agent tool must not list project A's plugin agent")
+	if !mgr.SpecBackgroundFor("proj-bg", wsA, wsA) {
+		t.Error("a project-only background agent must be detected for its own session")
 	}
-	descA := fmt.Sprint(NewAgentToolForProject(mgr, wsA, wsA).Metadata().Parameters)
-	descB := fmt.Sprint(NewAgentToolForProject(mgr, wsB, wsB).Metadata().Parameters)
-	if !strings.Contains(descA, "proj-agent") || strings.Contains(descB, "proj-agent") {
-		t.Errorf("Agent metadata should follow the session project: A=%q B=%q", descA, descB)
+	if mgr.SpecBackgroundFor("proj-bg", wsB, wsB) {
+		t.Error("project B must not see project A's background agent")
 	}
 }

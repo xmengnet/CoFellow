@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P9 全部完成
+> 状态：P0–P10 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -410,6 +410,26 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
   （`TestSpawnResolvesPluginAgentPerProject` 增加 Metadata 断言）。
 - **按项目规格缓存**：`projectSpecs` 以 exec+project 为键缓存；Reload、RegisterSpec、
   插件目录解析器变更时清空，避免每轮构建工具面都扫 agents 目录。
+
+### P10. 对照原版补齐（2026-12-10）
+
+读原版实现后按同一机制调整（不再用工具 schema 承载类型清单）：
+
+- **子代理定义每轮加载**：原版 `createTurnAgentDefinitions` + `turn.ts:815` 每轮
+  `prepareAgentDefinitions`；我们改为 `turnStart` 里 `InvalidateProjectSpecs`，
+  下一轮第一次使用时重读。
+- **类型清单走 ambient note**：原版 `subagent/listing.ts` 把
+  `Available agent types for the Agent tool` 作为本轮上下文注入（不进工具 schema）；
+  CoFellow 用 `TurnLoopOptions.AgentListing` 在每轮请求前注入一条 wire-only
+  system note，Agent 工具描述恢复为通用文案。
+  差异：原版持久化 synthetic user notice 并只发增量；我们每轮注入完整清单，
+  不写入 transcript（简化，模型可见内容等价）。
+- **未知类型报错列表**按父轮项目取（`availableTypeNamesFor`），对应原版
+  `runner.ts` 用本 runtime profiles 的 `availableAgentTypes`。
+- **background 预检**按父轮项目解析（`SpecBackgroundFor`），对应原版在
+  subagent runner 内用 profile.background 决策。
+- **MCP 配置移除延迟关闭**：原版 pool 在 refs（租约）归零后才 closeEntry；
+  CoFellow 用 `mcpInFlight` + `mcpRetired`，最后一个在途调用释放后再关闭。
 
 ## 8. 全局不变量（每一步都要满足）
 

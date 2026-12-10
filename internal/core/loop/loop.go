@@ -254,8 +254,11 @@ type TurnLoopOptions struct {
 	// 会话级而非全局：不同项目有自己的规则，切换工作区时必须一起换。
 	ProjectInstructions     string
 	ProjectInstructionsPath string
-	SystemPrompt            string
-	WorkspacePath           string
+	// AgentListing 返回本轮可用的子代理类型清单（按会话项目解析）。
+	// 只注入本轮请求，不写入 transcript（对齐原版 agent listing 的 ambient 语义）。
+	AgentListing  func() string
+	SystemPrompt  string
+	WorkspacePath string
 	// ProjectRoot 是本轮所属的项目主目录（worktree 会话下才是源仓库）。
 	// 与 WorkspacePath 分开：工具根跟执行目录走，而 workspace 作用域的
 	// MCP/插件工具跟项目走。为空时不做项目过滤（草稿/无会话路径）。
@@ -1466,6 +1469,17 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	opts := l.optionsSnapshot()
 	if opts.OnTurnStart != nil {
 		opts.OnTurnStart()
+	}
+	if opts.AgentListing != nil {
+		if listing := strings.TrimSpace(opts.AgentListing()); listing != "" {
+			// 与 loopGuardReminder 同口径：只改本轮请求历史，不调 noteAdded，
+			// 否则会作为用户消息落进 transcript。
+			history = append(history, types.ModelMessage{
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent("[System Note: " + listing + "]"),
+				CreatedAt: time.Now(),
+			})
+		}
 	}
 	if opts.WorkspacePath != "" {
 		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)

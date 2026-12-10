@@ -234,7 +234,9 @@ type Runtime struct {
 	// mcpLastUsed 记录每个连接最近一次被使用/建立的时刻，回合边界按空闲阈值回收。
 	mcpLastUsed map[string]time.Time
 	// mcpInFlight 记录每个 server 正在执行的调用数；空闲回收跳过这些连接。
-	mcpInFlight     map[string]int
+	mcpInFlight map[string]int
+	// mcpRetired 保存「配置已移除但仍有调用在途」的连接，最后一个调用释放后关闭。
+	mcpRetired      map[string][]*mcp.Client
 	mcpFingerprints map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
@@ -773,12 +775,22 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		mcpToolsByServer: make(map[string][]tools.Tool),
 		mcpLastUsed:      make(map[string]time.Time),
 		mcpInFlight:      make(map[string]int),
+		mcpRetired:       make(map[string][]*mcp.Client),
 		mcpFingerprints:  make(map[string]string),
 		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
+	// 主 TurnLoop（草稿/无会话路径）同样每轮注入 agent listing 并刷新规格快照。
+	if runtime.TurnLoop != nil {
+		runtime.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
+			o.OnTurnStart = runtime.turnStart
+			o.AgentListing = func() string {
+				return runtime.agentListingFor(runtime.workspacePath, runtime.projectRoot)
+			}
+		})
+	}
 	// 子代理规格里的 `skills:` 与插件 agents 都按父轮项目解析。
 	subagentMgr.SetSkillRegistryResolver(runtime.skillsRegistryFor)
 	subagentMgr.SetPluginAgentDirsResolver(func(projectRoot string) []string {
@@ -1197,6 +1209,22 @@ func (r *Runtime) skillsRegistryFor(executionDir, projectRoot string) *skills.Re
 		plugin.LoadPluginSkillsForWorkspace(r.PluginStore, reg, plugin.NormalizeWorkspaceKey(projectRoot))
 	}
 	return reg
+}
+
+// turnStart 是每个轮次开始时的公共刷新：MCP 工具与子代理规格都按轮重读，
+// 对齐原版「每轮加载 definitions」的语义（外部改动最迟下一轮生效）。
+func (r *Runtime) turnStart() {
+	r.RefreshMCPToolsAsync()
+	if r.SubagentMgr != nil {
+		r.SubagentMgr.InvalidateProjectSpecs()
+	}
+}
+
+func (r *Runtime) agentListingFor(executionDir, projectRoot string) string {
+	if r == nil || r.SubagentMgr == nil {
+		return ""
+	}
+	return r.SubagentMgr.FormatAgentListingFor(executionDir, projectRoot)
 }
 
 // hooksConfigFor 返回某个项目主目录下的 hooks 配置：用户级 hooks + 该项目
@@ -2567,11 +2595,15 @@ func (r *Runtime) Close() {
 	for _, client := range r.mcpClients {
 		mcpClients = append(mcpClients, client)
 	}
+	for _, list := range r.mcpRetired {
+		mcpClients = append(mcpClients, list...)
+	}
 	r.mcpClients = make(map[string]*mcp.Client)
 	r.mcpToolNames = make(map[string][]string)
 	r.mcpToolsByServer = make(map[string][]tools.Tool)
 	r.mcpLastUsed = make(map[string]time.Time)
 	r.mcpInFlight = make(map[string]int)
+	r.mcpRetired = make(map[string][]*mcp.Client)
 	r.mcpFingerprints = make(map[string]string)
 	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()
@@ -2717,7 +2749,8 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ErrorClassifier:  classifyTurnErrorForLoop,
 		Hooks:            scope.Hooks,
 		BackgroundTasks:  r.backgroundNotifier,
-		OnTurnStart:      r.RefreshMCPToolsAsync,
+		OnTurnStart:      r.turnStart,
+		AgentListing:     func() string { return r.agentListingFor(scope.WorkspacePath, scope.ProjectRoot) },
 		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，
 		// 否则「请求里没声明、却仍能被调用」。与会话覆盖层的 denylist 在
 		// loop 里合并生效，不会互相覆盖。

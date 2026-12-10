@@ -442,3 +442,40 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 		t.Fatal("after release, an idle connection should be evicted")
 	}
 }
+
+// TestMCPDisableDefersCloseForInFlight: 配置移除时仍有调用在途，
+// 连接先退役，最后一个调用释放后再关闭（对齐原版 lease 归零语义）。
+func TestMCPDisableDefersCloseForInFlight(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	_, release, err := rt.acquireMCPClientLease(context.Background(), "srv")
+	if err != nil || release == nil {
+		t.Fatalf("lease: %v", err)
+	}
+	disabled := fake.config()
+	disabled.Disabled = true
+	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
+
+	rt.mcpMu.Lock()
+	_, active := rt.mcpClients["srv"]
+	retired := len(rt.mcpRetired["srv"])
+	rt.mcpMu.Unlock()
+	if active {
+		t.Fatal("a disabled server must leave the active client map")
+	}
+	if retired != 1 {
+		t.Fatalf("retired clients = %d, want 1 while a call is in flight", retired)
+	}
+
+	release()
+	rt.mcpMu.Lock()
+	retired = len(rt.mcpRetired["srv"])
+	rt.mcpMu.Unlock()
+	if retired != 0 {
+		t.Fatalf("retired clients = %d, want 0 after the last call released", retired)
+	}
+}

@@ -232,7 +232,17 @@ func (r *Runtime) trackMCPInFlightLocked(server string) func() {
 			r.mcpLastUsed = make(map[string]time.Time)
 		}
 		r.mcpLastUsed[server] = time.Now()
+		var retired []*mcp.Client
+		if r.mcpInFlight[server] == 0 {
+			if list := r.mcpRetired[server]; len(list) > 0 {
+				retired = list
+				delete(r.mcpRetired, server)
+			}
+		}
 		r.mcpMu.Unlock()
+		for _, client := range retired {
+			_ = client.Close()
+		}
 	}
 }
 
@@ -833,6 +843,15 @@ func (r *Runtime) detachMCPServer(name string) {
 	delete(r.mcpScopes, name)
 	delete(r.mcpFingerprints, name)
 	delete(r.mcpLastUsed, name)
+	// 配置移除时如果还有调用在途，先退役，等最后一个调用释放后再关
+	// （对齐原版：配置移除等 lease/refs 归零）。没有在途调用则立即关闭。
+	if client != nil && r.mcpInFlight[name] > 0 {
+		if r.mcpRetired == nil {
+			r.mcpRetired = make(map[string][]*mcp.Client)
+		}
+		r.mcpRetired[name] = append(r.mcpRetired[name], client)
+		client = nil
+	}
 	r.mcpMu.Unlock()
 	if client != nil {
 		_ = client.Close()

@@ -447,7 +447,8 @@ func (r *Runtime) newAutomationRunner(
 		ErrorClassifier: classifyTurnErrorForLoop,
 		Hooks:           scope.Hooks,
 		BackgroundTasks: r.backgroundNotifier,
-		OnTurnStart:     r.RefreshMCPToolsAsync,
+		OnTurnStart:     r.turnStart,
+		AgentListing:    func() string { return r.agentListingFor(workspacePath, projectRoot) },
 	}
 	// 伙伴的定时/闲时轮次也要用伙伴身份与工具面：否则调度器一触发，
 	// 同一个 canonical 会话就换回普通任务提示词。denylist 仍由 TurnLoop
