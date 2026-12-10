@@ -2647,11 +2647,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	if concrete, ok := extractor.(*extraction.MemoryExtractor); ok {
 		extractor = concrete.FreshCursor()
 	}
-	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
-	memoryDir := ""
-	if r.memoryEnabled {
-		memoryDir = config.ProjectMemoryDir(store.ComputeProjectHash(memoryRoot))
-	}
+	scope := r.buildSessionScope(sessionID, toolRoot, memoryRoot)
 
 	r.systemPromptMu.RLock()
 	sysPrompt := r.systemPrompt
@@ -2665,12 +2661,12 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		Retriever:               retriever,
 		Extractor:               extractor,
 		SemanticRecall:          r.Config.MemorySemanticRecallEnabled(),
-		MemoryRoot:              memoryDir,
-		ProjectInstructions:     projectInstructions,
-		ProjectInstructionsPath: projectInstructionsPath,
-		WorkspacePath:           toolRoot,
-		ProjectRoot:             memoryRoot,
-		SkillsPrompt:            r.skillsPromptFor(toolRoot, memoryRoot),
+		MemoryRoot:              scope.MemoryDir,
+		ProjectInstructions:     scope.ProjectInstructions,
+		ProjectInstructionsPath: scope.ProjectInstructionsPath,
+		WorkspacePath:           scope.WorkspacePath,
+		ProjectRoot:             scope.ProjectRoot,
+		SkillsPrompt:            scope.SkillsPrompt,
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            sysPrompt,
 		ToolImages:              r.Config.Model.SupportsVision,
@@ -2682,7 +2678,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		Permission:       r.Permission,
 		PermissionBroker: r.permissionBroker,
 		ErrorClassifier:  classifyTurnErrorForLoop,
-		Hooks:            hooks.NewRunner(r.hooksConfigFor(memoryRoot)),
+		Hooks:            scope.Hooks,
 		BackgroundTasks:  r.backgroundNotifier,
 		OnTurnStart:      r.RefreshMCPToolsAsync,
 		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，

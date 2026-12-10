@@ -11,11 +11,9 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/config"
-	"liyp.cc/cofellow/internal/core/hooks"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/types"
-	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/tools"
 )
@@ -415,11 +413,7 @@ func (r *Runtime) newAutomationRunner(
 	// 已经切到别的项目之后才触发，沿用全局 retriever 会召回错项目的记忆。
 	projectRoot := r.projectRootForSession(sessionID, workspacePath)
 	retriever, _ := r.memoryClientsFor(projectRoot)
-	memoryDir := ""
-	if r.memoryEnabled {
-		memoryDir = config.ProjectMemoryDir(store.ComputeProjectHash(projectRoot))
-	}
-	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(workspacePath)
+	scope := r.buildSessionScope(sessionID, workspacePath, projectRoot)
 
 	opts := loop.TurnLoopOptions{
 		MaxSteps:                maxStepsOf(r.Config),
@@ -428,12 +422,12 @@ func (r *Runtime) newAutomationRunner(
 		Retriever:               retriever,
 		Extractor:               nil, // 后台轮次不做记忆提炼，避免抢占用户轮次配额
 		SemanticRecall:          r.Config.MemorySemanticRecallEnabled(),
-		MemoryRoot:              memoryDir,
-		ProjectInstructions:     projectInstructions,
-		ProjectInstructionsPath: projectInstructionsPath,
-		WorkspacePath:           workspacePath,
-		ProjectRoot:             projectRoot,
-		SkillsPrompt:            r.skillsPromptFor(workspacePath, projectRoot),
+		MemoryRoot:              scope.MemoryDir,
+		ProjectInstructions:     scope.ProjectInstructions,
+		ProjectInstructionsPath: scope.ProjectInstructionsPath,
+		WorkspacePath:           scope.WorkspacePath,
+		ProjectRoot:             scope.ProjectRoot,
+		SkillsPrompt:            scope.SkillsPrompt,
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            r.currentSystemPrompt(),
 		ToolImages:              toolImages,
@@ -447,7 +441,7 @@ func (r *Runtime) newAutomationRunner(
 		// 自动化轮次没有交互审批，双份检索的代价会静默发生且事后无法解释。
 		DisallowedTools: append(append([]string(nil), denylist...), r.localSearchToolDenylist()...),
 		ErrorClassifier: classifyTurnErrorForLoop,
-		Hooks:           hooks.NewRunner(r.hooksConfigFor(projectRoot)),
+		Hooks:           scope.Hooks,
 		BackgroundTasks: r.backgroundNotifier,
 		OnTurnStart:     r.RefreshMCPToolsAsync,
 	}

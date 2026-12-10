@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0 已完成；P1–P5 待实施
+> 状态：P0、P1 已完成；P2–P5 待实施
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -215,7 +215,7 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 每一步都必须独立提交、独立回归；任何一步让 `go build` / `go vet` / `test/arch` /
 `-race` 变红都回滚该步，不带着问题进入下一步。
 
-### P1. 抽 SessionScope（纯重构，无行为变化）
+### P1. 抽 SessionScope（纯重构，无行为变化）✅ 已完成（2026-12-10）
 
 **目标**：把 `NewSessionRunner` / `runAutomationTurn` 里散落的选项装配收进一个
 `buildScope(sessionID, workspacePath)`，runner 只消费 scope。
