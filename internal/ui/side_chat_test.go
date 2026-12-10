@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
@@ -141,6 +144,50 @@ func TestCloseSideChatTabDeletesChildSession(t *testing.T) {
 	// 父会话必须仍在。
 	if _, err := store.LoadSession(parent.ID); err != nil {
 		t.Fatalf("parent session must survive: %v", err)
+	}
+}
+
+// TestSideChatAssistantBodyRendersMarkdown 覆盖渲染口径：
+// 辅助对话的助手正文必须走 Markdown（标题/列表/代码块），而不是纯文本直出——
+// 之前 display.Text 直出时 `##`、`**粗体**`、表格竖线会原样出现在面板里。
+func TestSideChatAssistantBodyRendersMarkdown(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SidePaneOpen = true
+
+	body := "## 结论\n\n- 第一条\n- 第二条\n\n**重点**内容\n"
+	tab := &SidePaneTab{
+		ID:       SidePaneTabSideChatID("sess_md"),
+		Kind:     SidePaneTabSideChat,
+		Title:    "辅助对话 1",
+		Closable: true,
+		Data: &SideChatTabData{
+			SessionID:       "sess_md",
+			ParentSessionID: "sess_parent",
+			Messages: []*ChatMessageItem{
+				{ID: 1, Role: types.RoleUser, Text: "问一句", Done: true},
+				{ID: 2, Role: types.RoleAssistant, Text: body, Done: true},
+			},
+		},
+	}
+	app.OpenSidePaneTab(tab)
+
+	tt := ui.NewTesterWith(app.View, 1200, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	joined := strings.Join(tt.Texts(), "\n")
+	// Markdown 渲染后不会再把标题井号与粗体星号作为可见文字画出来。
+	if strings.Contains(joined, "## 结论") {
+		t.Fatalf("assistant body still rendered as plain text (found raw '## 结论'): %v", tt.Texts())
+	}
+	if strings.Contains(joined, "**重点**") {
+		t.Fatalf("assistant body still rendered as plain text (found raw '**重点**'): %v", tt.Texts())
+	}
+	// 内容本身仍在（标题文字与列表项被解析成独立块）。
+	for _, want := range []string{"结论", "第一条", "重点"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected markdown content %q to be visible, got: %v", want, tt.Texts())
+		}
 	}
 }
 

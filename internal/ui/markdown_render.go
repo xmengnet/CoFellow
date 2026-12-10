@@ -106,6 +106,20 @@ func (app *ChatApp) renderMarkdown(c *ui.Context, src string, done bool) {
 	view.Markdown(c, src, done, app.viewOptionsShared())
 }
 
+// renderMarkdownInPane 渲染右侧面板里的正文。
+//
+// 版式与主对话完全同源（同一套 markdownOptions），只把「正文可用宽度」
+// 换成面板宽度：ContentWidth 只影响块级公式的折行，主对话用的
+// conversationWidth 是「窗口 − 侧栏 − 面板」，在面板里会多算出一倍宽度。
+//
+// 调用方必须用 Selectable 容器包住（selectionAskContainer 或等价容器），
+// 因为这里走的是 ShareSelection 路径。
+func (app *ChatApp) renderMarkdownInPane(c *ui.Context, src string, done bool, width float32) {
+	opts := app.viewOptionsShared()
+	opts.ContentWidth = func(*ui.Context) float32 { return width }
+	view.Markdown(c, src, done, opts)
+}
+
 // renderMarkdownWithCitations 渲染带引用角标的正文。
 //
 // 角标在这里插而不是在写入正文时插：正文是模型输出的事实，要原样回放给

@@ -249,6 +249,9 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 2. 消息区
+		// 正文列宽按面板换算（主对话的 conversationWidth 是整窗口径，在
+		// 侧栏里会多算出一倍：Markdown 表格 / 代码块会伸出面板被裁掉）。
+		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
 		sidePaneBody(c, func() {
 			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				if len(data.Messages) == 0 {
@@ -257,7 +260,7 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 					return
 				}
 				for _, m := range data.Messages {
-					app.renderSideChatMessage(c, tk, m)
+					app.renderSideChatMessage(c, tk, m, contentWidth)
 				}
 			})
 		})
@@ -349,17 +352,21 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 }
 
 // renderSideChatMessage 渲染辅助对话里的一条消息。
-func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem) {
+//
+// 正文与主对话同一套渲染：助手正文走 Markdown（标题/列表/表格/代码块/公式），
+// 用户气泡走正文富文本。早期这里用 display.Text 纯文本直出，模型回的
+// `##`、`|表|`、`**粗体**` 全部变成了原始符号，观感与主对话完全脱节。
+func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, contentWidth float32) {
 	if m == nil {
 		return
 	}
 	if m.Role == types.RoleUser {
 		ui.Row(c).FillWidth().Children(func() {
 			ui.Spacer(c)
-			bubble := ui.Column(c).MaxWidth(520).Padding(8, 10).Radius(tk.BorderRadius).
-				Background(tk.FillTertiary)
+			bubble := ui.Column(c).MaxWidth(min(contentWidth*0.85, 520)).Padding(8, 10).
+				Radius(12, 2, 12, 12).Background(tk.FillSecondary)
 			bubble.Children(func() {
-				display.Text(c, m.Text, display.TextProps{FontSize: FontBody})
+				app.renderUserRichText(c, m.Text, tk)
 			})
 		})
 		return
@@ -381,7 +388,11 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 			})
 		}
 		if body := m.Text; body != "" {
-			display.Text(c, body, display.TextProps{FontSize: FontBody})
+			// 面板自身的选区作用域：不给「在辅助对话中提问」（辅助对话里
+			// 不能再开辅助对话，原版同样如此），但正文仍可选中复制。
+			ui.Column(c).Selectable().Children(func() {
+				app.renderMarkdownInPane(c, body, m.Done, contentWidth)
+			})
 		}
 		app.renderGeneratedImages(c, m, tk)
 	})
