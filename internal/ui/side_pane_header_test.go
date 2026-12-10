@@ -209,3 +209,55 @@ func TestSidePaneBody_AllViewsSharePadding(t *testing.T) {
 		}
 	}
 }
+
+// TestSidePaneEmptyState_FitsNarrowPane 钉住「打开一个视面」启动页在窄面板下不被裁。
+//
+// 原缺陷（现场：把右侧面板拉窄）：内容列写死 Width(360)，而面板最窄可到
+// 240px。固定宽度在窄面板里左右同时溢出，被外层裁掉后标题与每个入口都
+// 只剩中间一截（「打开一个视面」变成「个视面」）。
+//
+// 断言口径：文字被裁时 rect 会被压到裁剪边界（贴在面板左缘），所以不能
+// 只看「有没有越出面板」，要看**内边距是否还在**——内容列跟着面板收缩时，
+// 标题左缘应落在「面板左缘 + 内容内边距」，而不是贴在面板左缘上。
+func TestSidePaneEmptyState_FitsNarrowPane(t *testing.T) {
+	const winW = 1200
+	// 与 renderSidePaneEmptyState 内容列的左右内边距一致。
+	const padX float32 = 24
+
+	for _, paneW := range []float32{SidePaneMinWidth, 300, SidePaneDefaultWidth} {
+		app := NewChatApp(nil, nil, nil, nil)
+		app.SidePaneOpen = true
+		app.SidePaneWidth = paneW
+		app.SidePaneTabs = nil
+		app.ActiveSidePaneTabID = ""
+
+		tt := ui.NewTesterWith(app.View, winW, 800, ui.TesterOptions{Dark: true})
+		tt.Frame()
+
+		paneLeft := float32(winW) - paneW
+		paneRight := float32(winW)
+		minX := paneLeft + padX - 2
+		maxX := paneRight + 1
+
+		assertInside := func(label string) {
+			t.Helper()
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("pane %.0f: %q not rendered", paneW, label)
+			}
+			if r.X < minX {
+				t.Errorf("pane %.0f: %q left edge %.1f < %.1f — content column is wider than the pane, text is clipped",
+					paneW, label, r.X, minX)
+			}
+			if r.X+r.W > maxX {
+				t.Errorf("pane %.0f: %q right edge %.1f overflows pane right %.1f",
+					paneW, label, r.X+r.W, maxX)
+			}
+		}
+
+		assertInside("打开一个视面")
+		for _, label := range []string{"审查", "Git 图谱", "文件", "终端"} {
+			assertInside(label)
+		}
+	}
+}

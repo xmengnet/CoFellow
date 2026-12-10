@@ -332,14 +332,19 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 
 	layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 		ui.Column(c).FillWidth().Padding(28, 24).Gap(20).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Width(360).Gap(6).Children(func() {
+			// 内容列必须是「撑满 + 上限 360」，不能固定 Width(360)：
+			// 面板最窄可到 240px，固定宽度会左右同时溢出，被外层裁掉后
+			// 标题与列表只剩中间一截（现场：拉窄面板后文字左半截被切）。
+			// FillWidth 让它在窄面板里跟着收缩，MaxWidth 保住宽面板下的
+			// 阅读宽度；居中由父列的 AlignItems(Center) 负责。
+			ui.Column(c).FillWidth().MaxWidth(360).Gap(6).Children(func() {
 				display.Text(c, "打开一个视面", display.TextProps{FontSize: FontTitle, Strong: true})
 				display.Text(c, "从下面选择一个面板，或直接从对话里的工具卡跳转过来。", display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
 
-			ui.Column(c).Width(360).Gap(2).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(360).Gap(2).Children(func() {
 				for _, entry := range entries {
 					e := entry
 					row := ui.Row(c).FillWidth().MinHeight(40).Padding(4, 8).Radius(tk.BorderRadius).
