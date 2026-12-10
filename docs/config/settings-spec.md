@@ -414,14 +414,15 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 目录与缓存 | `internal/ui/settings_theme.go` 的 `themeCatalog`：按主题 id 缓存 `*theme.Config`（lobe-mygo 会把每份 Config 记在全局表里，不能每帧新建）；令牌完全相同的主题复用旧 Config |
 | 生效 | `applyTheme` → `c.SetTheme(cfg.Theme(dark))`；`TokensOf(c)` 全窗口跟随，代码高亮（`lobe` 预设）与分享图一起变色 |
 
-内置主题（深色 7 / 浅色 4，外加两套 Lobe 默认）：
+内置主题（深色 12 / 浅色 8，外加两套 Lobe 默认）：
 
 | 组 | 主题 id |
 | --- | --- |
-| 浅色 | `catppuccin-latte`、`dracula-alucard`、`gruvbox-light`、`one-light` |
-| 深色 | `catppuccin-mocha` / `-macchiato` / `-frappe`、`dracula`、`nord`、`gruvbox-dark`、`one-dark` |
+| 浅色 | `catppuccin-latte`、`dracula-alucard`、`gruvbox-light`、`one-light`、`rose-pine-dawn`、`tokyonight-day`、`everforest-light`、`kanagawa-lotus` |
+| 深色 | `catppuccin-mocha` / `-macchiato` / `-frappe`、`dracula`、`nord`、`gruvbox-dark`、`one-dark`、`rose-pine`、`rose-pine-moon`、`tokyonight-night`、`everforest-dark`、`kanagawa-wave` |
 
-调色板取自各上游开源项目（Catppuccin / Dracula / Nord / Gruvbox / One Dark & Light），
+调色板取自各上游开源项目（Catppuccin / Dracula / Nord / Gruvbox / One Dark & Light /
+Rosé Pine / Tokyo Night / Everforest / Kanagawa），
 来源、作者与许可证见 [`pkg/themepalette/themes/NOTICE.md`](../../pkg/themepalette/themes/NOTICE.md)；
 新增主题按同一张表补充声明。
 

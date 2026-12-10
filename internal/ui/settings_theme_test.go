@@ -25,7 +25,11 @@ func TestThemeCatalog_BuiltinGroups(t *testing.T) {
 	light := cat.list(false)
 	dark := cat.list(true)
 
-	wantLight := []string{config.ThemeLobe, "catppuccin-latte", "dracula-alucard", "gruvbox-light", "one-light"}
+	wantLight := []string{
+		config.ThemeLobe,
+		"catppuccin-latte", "dracula-alucard", "gruvbox-light", "one-light",
+		"rose-pine-dawn", "tokyonight-day", "everforest-light", "kanagawa-lotus",
+	}
 	if len(light) != len(wantLight) {
 		t.Fatalf("浅色主题 = %d 个，期望 %d", len(light), len(wantLight))
 	}
@@ -38,6 +42,7 @@ func TestThemeCatalog_BuiltinGroups(t *testing.T) {
 		config.ThemeLobe,
 		"catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe",
 		"dracula", "nord", "gruvbox-dark", "one-dark",
+		"rose-pine", "rose-pine-moon", "tokyonight-night", "everforest-dark", "kanagawa-wave",
 	}
 	if len(dark) != len(wantDark) {
 		t.Fatalf("深色主题 = %d 个，期望 %d", len(dark), len(wantDark))
