@@ -1060,15 +1060,12 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 	r.pluginToolNames = newNames
 	r.pluginMu.Unlock()
 
-	// 4. 热更新到已打开的会话：每会话 runner 各自持有 TurnLoopOptions，
-	//    只改主实例时插件技能清单的变化对多会话路径永远不生效。
-	skillsPrompt := skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+	// 4. 热更新到已打开的会话：技能来源与插件启停都跟工作区走，按各
+	//    runner 自己的目录重建清单，不能用当前激活项目的一份广播。
 	if r.TurnLoop != nil {
-		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
+		r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools()))
 	}
-	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
-	})
+	r.refreshSessionRunnerSkills()
 	// 插件的 hooks 与子代理定义同样需要重载（权限由 Runner 读取最新配置）。
 	if r.HooksRunner != nil {
 		userHooks, _ := hooks.LoadHooks()
@@ -1141,10 +1138,9 @@ func (r *Runtime) reloadSkillsNow() {
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetSkillsPrompt(skillsPrompt)
 	}
-	// 会话级 Runner 各自持有 TurnLoopOptions；只更新主循环会让并行会话仍用旧清单。
-	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
-	})
+	// 会话级 runner 各自持有 TurnLoopOptions，且技能来源跟工作区走：
+	// 逐个按自己的目录重建，不能拿当前激活项目的清单广播。
+	r.refreshSessionRunnerSkills()
 }
 
 // PluginDiagnostics 返回当前插件投影器的诊断快照，供 UI 展示失败原因。
@@ -1200,6 +1196,23 @@ func (r *Runtime) skillPrompt() string {
 	return reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
 }
 
+// skillsPromptFor 返回某一个会话工作区的技能清单。
+//
+// 技能来源（执行目录 > 项目主目录 > 用户级）与插件启停覆盖都跟工作区走。
+// 会话 runner 若读全局快照，就会拿到最近一次切项目后的清单：`/` 菜单与
+// 模型看到的技能会串到别的项目。这里按该会话自己的执行目录重建一份。
+//
+// 调用点在 NewSessionRunner 的缓存未命中之后：一个会话+工作区只扫一次，
+// 不是每条消息都扫。
+func (r *Runtime) skillsPromptFor(executionDir, projectRoot string) string {
+	sources := defaultSkillSources(executionDir, projectRoot)
+	reg := buildSkillRegistry(r.currentSkillOverrides(), sources)
+	if r.PluginStore != nil {
+		plugin.LoadPluginSkillsForWorkspace(r.PluginStore, reg, plugin.NormalizeWorkspaceKey(projectRoot))
+	}
+	return reg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
+}
+
 // localSearchToolDenylist 返回「模型已启用服务端联网，本地搜索工具应禁止」的名单。
 //
 // 只摘 schema 是不够的：注册表里还留着 WebSearch / web_fetch 时，模型仍能
@@ -1245,9 +1258,7 @@ func (r *Runtime) refreshSkillsPromptForBuiltinTools() {
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetSkillsPrompt(prompt)
 	}
-	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = prompt })
-	})
+	r.refreshSessionRunnerSkills()
 }
 
 // disabledSkillsForBuiltinToolsOf 是上者的纯函数形态，供构造期（r.Config
@@ -1341,9 +1352,13 @@ func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetWorkspace(toolRoot)
 	}
-	// 每会话 runner 独立持有 WorkspacePath（用于系统提示词里的 Working Directory）。
-	// 不同步的话，切到新工作区的会话会按旧目录推理相对路径。
-	// 项目 AGENTS.md 也跟着执行目录走：切项目后旧项目的规则不能继续生效。
+	// 主循环（无会话/草稿路径）跟随当前工作区。
+	//
+	// 每会话 runner **不**在这里改写：它们各自持有构造时的 WorkspacePath、
+	// 项目 AGENTS.md 与技能清单。广播会把正在跑/在别的项目里的会话一并
+	// 改成新工作区——正是「切到 B 项目后，A 会话的下一轮读到 B 的 AGENTS.md
+	// 与 cwd」的成因。会话自己的工作区真的变了（worktree 切换）时，
+	// runnerKey 包含工作区，下一次提交会构造对应目录的新 runner。
 	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
 	if r.TurnLoop != nil {
 		r.TurnLoop.UpdateOptions(func(o *loop.TurnLoopOptions) {
@@ -1352,13 +1367,6 @@ func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
 			o.ProjectInstructionsPath = projectInstructionsPath
 		})
 	}
-	r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-		runner.UpdateOptions(func(opts *loop.TurnLoopOptions) {
-			opts.WorkspacePath = toolRoot
-			opts.ProjectInstructions = projectInstructions
-			opts.ProjectInstructionsPath = projectInstructionsPath
-		})
-	})
 	// 子代理的提示词工作目录也要跟着换：工具实例已重绑到新根，
 	// 提示词里的 Working Directory 若还是旧路径，模型会按错目录推理。
 	if r.SubagentMgr != nil {
@@ -1387,10 +1395,8 @@ func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
 		if r.TurnLoop != nil {
 			r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools()))
 		}
-		skillsPrompt := skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools())
-		r.syncSessionRunners(func(runner agentsession.TurnRunner) {
-			runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = skillsPrompt })
-		})
+		// 每会话 runner 保留自己的清单（构造时按各自工作区生成）；
+		// 像上面那样广播会让别的项目的会话看到本项目的技能。
 	}
 
 	// 工作区切换后，workspace 作用域的 MCP server 需要按新项目重新过滤/挂载。
@@ -2562,6 +2568,24 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		toolRoot = abs
 	}
 
+	// 已有实例直接复用：先查缓存再扫描技能目录、读 AGENTS.md 与记忆库。
+	//
+	// 每次 Submit 都会经由 RunnerFactory 调到这里；把缓存判断放在重活前面，
+	// 排队中的每条消息就不必重复扫目录。覆盖层指纹变了则重建：身份/技能
+	// 改动在下一轮边界生效。
+	overlay, hasOverlay := r.sessionOverlay(sessionID)
+	overlayRev := ""
+	if hasOverlay {
+		overlayRev = overlay.Revision
+	}
+	key := runnerKey(sessionID, toolRoot)
+	r.runnersMu.Lock()
+	if existing := r.sessionRunners[key]; existing != nil && r.runnerOverlayRev[key] == overlayRev {
+		r.runnersMu.Unlock()
+		return existing
+	}
+	r.runnersMu.Unlock()
+
 	// 记忆按**该会话自己的项目根**绑定，而不是运行时当前激活的项目。
 	//
 	// 这是跨项目串味的根治点：workspacePath 只是执行目录（worktree 会话
@@ -2596,7 +2620,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           toolRoot,
-		SkillsPrompt:            r.skillPrompt(),
+		SkillsPrompt:            r.skillsPromptFor(toolRoot, memoryRoot),
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            sysPrompt,
 		ToolImages:              r.Config.Model.SupportsVision,
@@ -2618,20 +2642,10 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	}
 	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
 	registry := r.Registry
-	overlayRev := ""
-	if overlay, ok := r.sessionOverlay(sessionID); ok {
-		overlayRev = overlay.Revision
+	if hasOverlay {
 		registry = applySessionOverlay(overlay, &opts, registry)
 	}
 
-	key := runnerKey(sessionID, toolRoot)
-	// 已有实例直接复用：重复构造会丢掉该会话的用量明细与状态机进度。
-	// 覆盖层指纹变了则重建：身份/技能改动在下一轮边界生效。
-	r.runnersMu.Lock()
-	if existing := r.sessionRunners[key]; existing != nil && r.runnerOverlayRev[key] == overlayRev {
-		r.runnersMu.Unlock()
-		return existing
-	}
 	runner := loop.NewTurnLoop(registry, r.ModelClient, opts)
 	// 压缩摘要必须用该会话「此刻」的模型：prepareRunner 通过 SetModel 切到会话
 	// 自己的模型后，构造期绑定的全局摘要器会让压缩请求仍打到全局模型。
@@ -2641,6 +2655,13 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	if r.Config != nil {
 		runner.SetModelInfo(r.Config.Selection.ProviderID, r.Config.Selection.ModelID)
 		runner.SetModelFingerprint(config.ModelFingerprint(r.Config.Model))
+	}
+	// 登记到缓存。构造期间可能有同会话并发调用，先复查一次，避免重复实例
+	// 覆盖掉先登记的那份（它已经带着用量明细与状态机进度）。
+	r.runnersMu.Lock()
+	if existing := r.sessionRunners[key]; existing != nil && r.runnerOverlayRev[key] == overlayRev {
+		r.runnersMu.Unlock()
+		return existing
 	}
 	if r.sessionRunners == nil {
 		r.sessionRunners = make(map[string]agentsession.TurnRunner)
@@ -2754,6 +2775,44 @@ func (r *Runtime) syncSessionRunners(hot func(agentsession.TurnRunner)) {
 	for _, runner := range runners {
 		hot(runner)
 	}
+}
+
+// refreshSessionRunnerSkills 按每个 runner 自己的工作区重算技能清单。
+//
+// 全局技能/插件状态变化（重投影、重扫、内置工具开关）要热更新到已存在的
+// 会话，但清单本身是**按工作区**的：插件的 project 级启停、项目内
+// `.cofellow/skills` 都只属于某一个项目。拿当前激活项目的一份广播，
+// 会把 A 项目的技能塞进 B 项目的会话。这里从 runnerKey 与
+// runnerMemoryRoot 反查各自的执行目录/项目根，逐个重建。
+//
+// 调用频率低（插件或技能变更、工作区切换），且每个 runner 只扫自己目录。
+func (r *Runtime) refreshSessionRunnerSkills() {
+	type entry struct {
+		runner        agentsession.TurnRunner
+		exec, project string
+	}
+	r.runnersMu.RLock()
+	entries := make([]entry, 0, len(r.sessionRunners))
+	for key, runner := range r.sessionRunners {
+		entries = append(entries, entry{
+			runner:  runner,
+			exec:    runnerKeyWorkspace(key),
+			project: r.runnerMemoryRoot[key],
+		})
+	}
+	r.runnersMu.RUnlock()
+	for _, e := range entries {
+		prompt := r.skillsPromptFor(e.exec, e.project)
+		e.runner.UpdateOptions(func(opts *loop.TurnLoopOptions) { opts.SkillsPrompt = prompt })
+	}
+}
+
+// runnerKeyWorkspace 从 runnerKey 取回执行目录。
+func runnerKeyWorkspace(key string) string {
+	if i := strings.LastIndex(key, "\x00"); i >= 0 {
+		return key[i+1:]
+	}
+	return key
 }
 
 // retrieverInterface / extractorInterface 把具体指针转成接口，
