@@ -9,6 +9,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/skills"
 	"liyp.cc/cofellow/internal/tools"
 )
 
@@ -137,5 +138,61 @@ func TestManagerSpawnUsesCallerWorkspace(t *testing.T) {
 	}
 	if strings.Contains(sysText, "AGENTS-GLOBAL-OTHER-PROJECT") {
 		t.Errorf("subagent leaked the manager's global workspace AGENTS.md: %q", sysText)
+	}
+}
+
+// TestSpawnPreloadsSkillsFromParentProject: 规格的 `skills:` 预加载按父轮
+// 项目解析，不能读「最后切换的项目」的全局技能表。
+func TestSpawnPreloadsSkillsFromParentProject(t *testing.T) {
+	wsA, wsB := t.TempDir(), t.TempDir()
+	regA := skills.NewRegistry()
+	regB := skills.NewRegistry()
+	if err := regA.Register(&skills.Skill{Name: "alpha", Content: "ALPHA-BODY", Path: "/a/SKILL.md", Enabled: true}); err != nil {
+		t.Fatalf("register alpha: %v", err)
+	}
+	if err := regB.Register(&skills.Skill{Name: "beta", Content: "BETA-BODY", Path: "/b/SKILL.md", Enabled: true}); err != nil {
+		t.Fatalf("register beta: %v", err)
+	}
+
+	mock := &mockModelClient{
+		chatFunc: func(context.Context, []types.ModelMessage, []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+			return &loop.ModelStepResponse{Text: "done"}, nil
+		},
+	}
+	mgr := NewManager(tools.NewRegistry(), mock)
+	mgr.SetSkillRegistryResolver(func(exec, project string) *skills.Registry {
+		if project == wsA {
+			return regA
+		}
+		if project == wsB {
+			return regB
+		}
+		return nil
+	})
+	mgr.RegisterSpec(SubagentSpec{
+		Type:        "test-skills-scope",
+		Description: "按项目预加载技能",
+		Enabled:     true,
+		Skills:      []string{"alpha", "beta"},
+	})
+
+	spawn := func(ws string) string {
+		inst, err := mgr.Spawn(context.Background(), SpawnOptions{
+			Description:   "test",
+			Prompt:        "hi",
+			SubagentType:  "test-skills-scope",
+			WorkspacePath: ws,
+			ProjectRoot:   ws,
+		})
+		if err != nil {
+			t.Fatalf("Spawn(%s): %v", ws, err)
+		}
+		return inst.History[0].Content.Text
+	}
+	if sysA := spawn(wsA); !strings.Contains(sysA, "ALPHA-BODY") || strings.Contains(sysA, "BETA-BODY") {
+		t.Errorf("subagent in project A preloaded the wrong skills: %q", sysA)
+	}
+	if sysB := spawn(wsB); !strings.Contains(sysB, "BETA-BODY") || strings.Contains(sysB, "ALPHA-BODY") {
+		t.Errorf("subagent in project B preloaded the wrong skills: %q", sysB)
 	}
 }

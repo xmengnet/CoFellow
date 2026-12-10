@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
@@ -29,7 +30,27 @@ type pluginTarget struct {
 	tools   []tools.Tool
 	names   []string
 	// lastUsed 用于回收「没有会话在用」的临时目标（后台/闲时轮创建的）。
-	lastUsed time.Time
+	// 用原子时间戳：touch 来自提交/推注册表路径，回收扫描在插件变更路径，
+	// 两者会并发。
+	lastUsed atomic.Int64
+}
+
+func (t *pluginTarget) touch() {
+	if t != nil {
+		t.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+// idleFor 返回距离最近一次使用的时长；从未使用按「很久」处理。
+func (t *pluginTarget) idleFor() time.Duration {
+	if t == nil {
+		return pluginTargetIdleGrace
+	}
+	last := t.lastUsed.Load()
+	if last == 0 {
+		return pluginTargetIdleGrace
+	}
+	return time.Since(time.Unix(0, last))
 }
 
 // pluginTargetIdleGrace 是没有会话在用的插件投影的保留时长。
@@ -62,15 +83,16 @@ func newPluginTarget(ctx context.Context, store *plugin.Store, cfg *config.AppCo
 		_ = pool.Close()
 		return nil, fmt.Errorf("project plugins for %q: %w", execAbs, err)
 	}
-	return &pluginTarget{
-		execDir:  execAbs,
-		project:  plugin.NormalizeWorkspaceKey(projectRoot),
-		proj:     p,
-		pool:     pool,
-		tools:    projected,
-		names:    p.ProjectedToolNames(),
-		lastUsed: time.Now(),
-	}, nil
+	target := &pluginTarget{
+		execDir: execAbs,
+		project: plugin.NormalizeWorkspaceKey(projectRoot),
+		proj:    p,
+		pool:    pool,
+		tools:   projected,
+		names:   p.ProjectedToolNames(),
+	}
+	target.touch()
+	return target, nil
 }
 
 func (t *pluginTarget) close() {
@@ -97,7 +119,7 @@ func (r *Runtime) pluginTargetFor(execDir, projectRoot string) (*pluginTarget, e
 	}
 	projectKey := plugin.NormalizeWorkspaceKey(projectRoot)
 	if existing := r.lookupPluginTarget(execAbs); existing != nil && existing.project == projectKey {
-		existing.lastUsed = time.Now()
+		existing.touch()
 		return existing, nil
 	}
 	target, err := newPluginTarget(context.Background(), r.PluginStore, r.Config, execAbs, projectRoot, false)
@@ -140,7 +162,7 @@ func (r *Runtime) registryForWorkspace(execDir, projectRoot string) *tools.Regis
 	}
 	reg := r.Registry
 	if target := r.lookupPluginTarget(execDir); target != nil {
-		target.lastUsed = time.Now()
+		target.touch()
 		if len(target.tools) > 0 {
 			reg = reg.With(target.tools...)
 		}
@@ -209,7 +231,7 @@ func (r *Runtime) reprojectPluginTargets(ctx context.Context, force bool) error 
 		if _, ok := wanted[exec]; ok {
 			continue
 		}
-		if time.Since(t.lastUsed) < pluginTargetIdleGrace {
+		if t.idleFor() < pluginTargetIdleGrace {
 			wanted[exec] = t.project
 		}
 	}

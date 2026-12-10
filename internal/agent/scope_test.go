@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -148,4 +149,26 @@ func TestStalePluginTargetsArePruned(t *testing.T) {
 	if got := rt.lookupPluginTarget("/stale"); got != nil {
 		t.Errorf("stale plugin target was not pruned")
 	}
+}
+
+// TestPluginTargetLastUsedConcurrent: touch 来自提交/推注册表，回收扫描在
+// 插件变更路径；两者并发时不能有数据竞争（配合 -race 运行）。
+func TestPluginTargetLastUsedConcurrent(t *testing.T) {
+	target := &pluginTarget{}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 2000; j++ {
+				target.touch()
+				_ = target.idleFor()
+				if target.idleFor() < 0 {
+					t.Error("idleFor must never be negative")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

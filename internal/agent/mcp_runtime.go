@@ -622,9 +622,11 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 	}
 
 	// 2. 先下线即将重建的 server，以及已经不在配置里的 server。
+	detached := false
 	for name := range fingerprints {
 		if _, keep := filtered[name]; !keep {
 			r.detachMCPServer(name)
+			detached = true
 		}
 	}
 	for name := range toMount {
@@ -666,6 +668,12 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 	r.notifyMCPStatus()
 
 	if len(toMount) == 0 {
+		// 仅停用/删除（例如 server 被 disabled）时不会有新连接，但会话注册表
+		// 里还留着旧工具绑定；必须推一次，否则模型能看到一个永远报
+		// 「not enabled」的工具。
+		if detached {
+			r.pushScopeRegistries()
+		}
 		return
 	}
 

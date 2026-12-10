@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/tools"
 	"liyp.cc/cofellow/internal/tools/mcp"
 )
@@ -369,5 +370,44 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 	// 工具面不因回收消失。
 	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
 		t.Error("tool binding must survive idle eviction")
+	}
+}
+
+// TestDisablingMCPServerUpdatesRunningSessionRegistry: 只停用（没有新连接）时
+// 也必须把新注册表推给已创建会话，否则模型仍能看到一个调用必失败的工具。
+func TestDisablingMCPServerUpdatesRunningSessionRegistry(t *testing.T) {
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(t.TempDir())
+	t.Setenv("COFELLOW_PLUGIN_DIR", t.TempDir())
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt, err := NewRuntime(context.Background(), RuntimeConfig{WorkspacePath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	defer rt.Close()
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	ws := t.TempDir()
+	sess, err := rt.SessStore.CreateSessionWithProject(ws, "mcp scope", "", "")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	runner := rt.NewSessionRunner(sess.ID, ws)
+	tl, ok := runner.(*loop.TurnLoop)
+	if !ok {
+		t.Fatalf("runner is not a TurnLoop: %T", runner)
+	}
+	if _, ok := tl.Registry().Get("mcp__srv__alpha"); !ok {
+		t.Fatal("alpha tool should be in the session registry after mount")
+	}
+
+	disabled := fake.config()
+	disabled.Disabled = true
+	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
+	if _, ok := tl.Registry().Get("mcp__srv__alpha"); ok {
+		t.Fatal("disabling the server must remove its tool from the running session registry")
 	}
 }

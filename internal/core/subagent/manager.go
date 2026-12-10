@@ -50,7 +50,9 @@ type Manager struct {
 	broker permission.Broker
 	// skillRegistry 供规格的 `skills` 字段预加载技能正文。
 	// 为 nil 时只是不预加载，子代理仍可通过 Skill 工具按需装载（若工具池允许）。
-	skillRegistry *skills.Registry
+	// skillRegistryFor 按会话工作区解析技能（Runtime 注入）；为空时回退全局快照。
+	skillRegistryFor func(executionDir, projectRoot string) *skills.Registry
+	skillRegistry    *skills.Registry
 	// globalDisallowed 是对所有子代理生效的工具黑名单（小写归一）。
 	// 由 Runtime 在模型启用服务端联网时注入，见 SetGlobalDisallowedTools。
 	globalDisallowed map[string]bool
@@ -136,6 +138,27 @@ func (m *Manager) SetSkillRegistry(reg *skills.Registry) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.skillRegistry = reg
+}
+
+// SetSkillRegistryResolver 注入「按执行目录/项目根解析技能」的回调。
+// 子代理规格里的 `skills:` 预加载必须跟父会话的项目走；只读全局快照会在
+// 用户切到别的项目后拿到错的技能正文。
+func (m *Manager) SetSkillRegistryResolver(fn func(executionDir, projectRoot string) *skills.Registry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.skillRegistryFor = fn
+}
+
+func (m *Manager) skillsFor(executionDir, projectRoot string) *skills.Registry {
+	m.mu.RLock()
+	resolver, fallback := m.skillRegistryFor, m.skillRegistry
+	m.mu.RUnlock()
+	if resolver != nil {
+		if reg := resolver(executionDir, projectRoot); reg != nil {
+			return reg
+		}
+	}
+	return fallback
 }
 
 // SetGlobalDisallowedTools 设置对所有子代理都生效的工具黑名单。
@@ -256,7 +279,7 @@ func (m *Manager) composeSystemPrompt(base string) string {
 }
 
 // composeSpecSystemPrompt 将规格系统提示词、工作区 AGENTS.md 以及全局用户指令依次拼装。
-func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec, wsPath string) string {
+func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec, wsPath, projectRoot string) string {
 	base := strings.TrimSpace(spec.SystemPrompt)
 
 	if strings.TrimSpace(wsPath) == "" {
@@ -283,7 +306,7 @@ func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec, wsPath string) stri
 
 	// 2. 预加载规格显式声明的技能：子代理没有父级的技能清单会话状态，
 	// 若不在派生时注入，`skills:` 字段就是一条被静默忽略的配置。
-	if section := m.renderSkillSections(spec.Skills); section != "" {
+	if section := m.renderSkillSections(spec.Skills, m.skillsFor(wsPath, projectRoot)); section != "" {
 		sections = append(sections, section)
 	}
 
@@ -293,13 +316,10 @@ func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec, wsPath string) stri
 
 // renderSkillSections 把规格声明的技能正文渲染成系统提示词片段。
 // 技能不存在或已停用时跳过——配置错误不应该让派生直接失败。
-func (m *Manager) renderSkillSections(names []string) string {
+func (m *Manager) renderSkillSections(names []string, reg *skills.Registry) string {
 	if len(names) == 0 {
 		return ""
 	}
-	m.mu.RLock()
-	reg := m.skillRegistry
-	m.mu.RUnlock()
 	if reg == nil {
 		return ""
 	}
@@ -582,7 +602,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	// 初始系统消息注入：基础规格提示词 + 用户级默认指令。
 	// 用户指令在 Spawn 时取快照，已创建的实例不会被后续保存改写。
 	// 工作目录跟随发起这一轮（opts.WorkspacePath），不跟随管理器的全局绑定。
-	if systemPrompt := m.composeSpecSystemPrompt(spec, m.workspaceFor(opts)); systemPrompt != "" {
+	if systemPrompt := m.composeSpecSystemPrompt(spec, m.workspaceFor(opts), opts.ProjectRoot); systemPrompt != "" {
 		inst.History = append(inst.History, types.ModelMessage{
 			Role: types.RoleSystem,
 			Content: types.ModelMessageContent{

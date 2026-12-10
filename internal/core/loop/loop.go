@@ -524,6 +524,9 @@ func (l *TurnLoop) SetRegistry(reg *tools.Registry) {
 	l.stateMu.Unlock()
 }
 
+// Registry 返回当前工具注册表快照（诊断/测试用，不参与执行路径）。
+func (l *TurnLoop) Registry() *tools.Registry { return l.registrySnapshot() }
+
 // registrySnapshot 取当前注册表指针；执行每轮时用快照，避免与热替换竞争。
 func (l *TurnLoop) registrySnapshot() *tools.Registry {
 	l.stateMu.RLock()

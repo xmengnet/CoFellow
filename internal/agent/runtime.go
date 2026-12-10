@@ -776,6 +776,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
+	// 子代理规格里的 `skills:` 按父轮项目解析（与 SkillsPrompt 同源）。
+	subagentMgr.SetSkillRegistryResolver(runtime.skillsRegistryFor)
 	// 4.4.5 知识库检索、读取与目录 (3)
 	//
 	// 必须在 runtimeRef 就绪后注册：作用域按会话读取运行时状态（输入框启用哪些库），

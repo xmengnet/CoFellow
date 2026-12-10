@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P6 全部完成
+> 状态：P0–P7 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -370,6 +370,23 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 回归用例：`TestBuildScopedRegistry_InheritsParentPluginTools`、
 `TestSessionScopeSkillToolIsPerProject`、`TestRuntimeToolsIncludesScopedTools`、
 `TestStalePluginTargetsArePruned`、`TestUIScopeFollowsDraftTarget`。
+
+### P7. 二次复审修复 ✅ 已完成（2026-12-10）
+
+1. **停用 MCP 后旧工具残留**：`reloadMCPServersLocked` 在「只有下线、没有新连接」
+   时会提前 return，跳过了注册表推送。现在记录 `detached` 并在该分支推送一次，
+   已创建会话不再看到调用必失败的工具（`TestDisablingMCPServerUpdatesRunningSessionRegistry`）。
+2. **`pluginTarget.lastUsed` 数据竞争**：改为 `atomic.Int64` + `touch/idleFor`；
+   touch 来自提交/推注册表，回收扫描在插件变更路径，两者可并发
+   （`TestPluginTargetLastUsedConcurrent` 配合 `-race`）。
+3. **子代理 `skills:` 按项目解析**：Manager 增加 `SetSkillRegistryResolver`，
+   Runtime 注入 `skillsRegistryFor`；Spawn 用父轮的 `WorkspacePath/ProjectRoot`
+   取技能正文，不再读最后切换项目的全局表
+   （`TestSpawnPreloadsSkillsFromParentProject`）。
+
+仍记录在案（未修，属下一轮）：插件提供的子代理定义（plugin agent dirs）仍按
+活动项目加载；空闲回收与超长 MCP 调用的时间窗口；`force=true` 重投影会关闭
+所有项目的插件池。
 
 ## 8. 全局不变量（每一步都要满足）
 
