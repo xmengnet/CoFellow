@@ -164,6 +164,8 @@ func (app *ChatApp) renderShareImage(snapshot shareImageState) {
 		Answer:     snapshot.Message.Text,
 		Mode:       share.WidthWide,
 		Dark:       snapshot.Options.Dark,
+		// 分享图跟随当前界面主题，换肤后不会退回 Lobe 配色。
+		Theme: app.shareTheme(snapshot.Options.Dark),
 		WithFooter: snapshot.Options.Footer,
 	}
 	if snapshot.Options.Narrow {

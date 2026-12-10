@@ -7,6 +7,10 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+
+	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/pkg/themepalette"
 )
 
 // 本文件锁定分享卡的产出契约：尺寸、配色、内容确实被画出来。
@@ -42,7 +46,7 @@ func TestRender_ProducesNonBlankCard(t *testing.T) {
 	}
 
 	// 宽屏内容列 900 + 左右边距，2x 缩放。
-	if want := int((900+2*outerPadding)*2); res.Width != want {
+	if want := int((900 + 2*outerPadding) * 2); res.Width != want {
 		t.Errorf("宽度 = %d，期望 %d", res.Width, want)
 	}
 	if res.Height <= 0 {
@@ -104,7 +108,7 @@ func TestRender_NarrowIsNarrower(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render narrow: %v", err)
 	}
-	if want := int((480+2*outerPadding)*2); narrow.Width != want {
+	if want := int((480 + 2*outerPadding) * 2); narrow.Width != want {
 		t.Errorf("窄屏宽度 = %d，期望 %d", narrow.Width, want)
 	}
 	wide, err := Render(Card{Answer: "窄屏", Mode: WidthWide})
@@ -129,7 +133,7 @@ func TestRender_ScaleIsHonored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if want := int((480+2*outerPadding)*4); res.Width != want {
+	if want := int((480 + 2*outerPadding) * 4); res.Width != want {
 		t.Errorf("4x 宽度 = %d，期望 %d", res.Width, want)
 	}
 }
@@ -170,4 +174,51 @@ func avgLuma(img image.Image) float64 {
 		return 0
 	}
 	return sum / n
+}
+
+// TestRender_FollowsInterfaceTheme 换肤后分享图必须用同一套令牌：
+// 卡片底色跟着界面主题走，而不是固定回 Lobe 的黑。
+func TestRender_FollowsInterfaceTheme(t *testing.T) {
+	var mocha *themepalette.Theme
+	for _, th := range themepalette.Builtin() {
+		if th.ID == "catppuccin-mocha" {
+			mocha = th
+		}
+	}
+	if mocha == nil {
+		t.Fatal("缺少 catppuccin-mocha")
+	}
+	tokens, err := mocha.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cfg := theme.NewConfig(*theme.Light(), *tokens)
+
+	res, err := Render(Card{
+		Title:  "主题测试",
+		Answer: sampleAnswer,
+		Mode:   WidthWide,
+		Dark:   true,
+		Theme:  cfg.Theme(true),
+	})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	img := decode(t, res)
+
+	// mocha 的 BgContainer = mantle #181825：统计命中像素，卡片面积远大于 1000。
+	want := color.RGBA{R: 0x18, G: 0x18, B: 0x25, A: 0xff}
+	hits := 0
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if uint8(r>>8) == want.R && uint8(g>>8) == want.G && uint8(bl>>8) == want.B && uint8(a>>8) == want.A {
+				hits++
+			}
+		}
+	}
+	if hits < 1000 {
+		t.Fatalf("分享卡没有使用 Mocha 卡片底色，命中 %d 像素", hits)
+	}
 }

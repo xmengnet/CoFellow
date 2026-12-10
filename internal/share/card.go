@@ -59,6 +59,9 @@ type Card struct {
 	Mode WidthMode
 	// Dark 决定用深色还是浅色令牌出图。
 	Dark bool
+	// Theme 是出图用的界面主题（含自定义换肤）。nil 表示用 Lobe 默认令牌；
+	// 调用方传入时必须与 Dark 一致（主题自带明暗）。
+	Theme *ui.Theme
 	// WithFooter 是否在底部画「由 CoFellow 生成」页脚。
 	WithFooter bool
 	// BodySize 是正文字号（DIP），0 用默认 15。
@@ -186,6 +189,16 @@ func Render(c Card) (Result, error) {
 	}, nil
 }
 
+// appliedTheme 返回出图用的主题：调用方没指定时回落 Lobe 默认（与旧行为一致）。
+//
+// 换肤必须走到这里：分享图是用户会发给别人的产物，底色还停在 Lobe 会一眼看出割裂。
+func (c Card) appliedTheme() *ui.Theme {
+	if c.Theme != nil {
+		return c.Theme
+	}
+	return theme.Default().Theme(c.Dark)
+}
+
 // measureHeight 在足够高的画布上量出卡片内容的自然高度（DIP）。
 //
 // 用 Tester 而不是 ui.Render：只有 Tester 留下元素树，能读 LayoutBounds。
@@ -193,10 +206,7 @@ func measureHeight(c Card, width int) (float32, error) {
 	contentW := float32(width) - 2*outerPadding
 	var measured float32
 	tt := ui.NewTesterWith(func(ctx *ui.Context) {
-		theme.Default().Apply(ctx)
-		if c.Dark {
-			ctx.SetTheme(theme.Default().Theme(true))
-		}
+		ctx.SetTheme(c.appliedTheme())
 		draw(ctx, c, contentW, func(card ui.Element) {
 			if b := card.LayoutBounds(); b.H > 0 {
 				// card 的框是含 padding 的 border box（正文 + 页脚都在内），
@@ -216,10 +226,7 @@ func measureHeight(c Card, width int) (float32, error) {
 func renderAt(c Card, width, height int) image.Image {
 	contentW := float32(width) - 2*outerPadding
 	return ui.Render(func(ctx *ui.Context) {
-		theme.Default().Apply(ctx)
-		if c.Dark {
-			ctx.SetTheme(theme.Default().Theme(true))
-		}
+		ctx.SetTheme(c.appliedTheme())
 		draw(ctx, c, contentW, nil)
 	}, width, height, c.scale())
 }
