@@ -256,12 +256,14 @@ func (m *Manager) composeSystemPrompt(base string) string {
 }
 
 // composeSpecSystemPrompt 将规格系统提示词、工作区 AGENTS.md 以及全局用户指令依次拼装。
-func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec) string {
+func (m *Manager) composeSpecSystemPrompt(spec SubagentSpec, wsPath string) string {
 	base := strings.TrimSpace(spec.SystemPrompt)
 
-	m.mu.RLock()
-	wsPath := m.workspacePath
-	m.mu.RUnlock()
+	if strings.TrimSpace(wsPath) == "" {
+		m.mu.RLock()
+		wsPath = m.workspacePath
+		m.mu.RUnlock()
+	}
 
 	var sections []string
 	if base != "" {
@@ -579,7 +581,8 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	// 初始系统消息注入：基础规格提示词 + 用户级默认指令。
 	// 用户指令在 Spawn 时取快照，已创建的实例不会被后续保存改写。
-	if systemPrompt := m.composeSpecSystemPrompt(spec); systemPrompt != "" {
+	// 工作目录跟随发起这一轮（opts.WorkspacePath），不跟随管理器的全局绑定。
+	if systemPrompt := m.composeSpecSystemPrompt(spec, m.workspaceFor(opts)); systemPrompt != "" {
 		inst.History = append(inst.History, types.ModelMessage{
 			Role: types.RoleSystem,
 			Content: types.ModelMessageContent{
@@ -621,7 +624,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		Prompt:           opts.Prompt,
 		ParentSessionID:  opts.ParentSessionID,
 		ParentToolCallID: opts.ParentCallID,
-		WorkspacePath:    m.snapshotWorkspacePath(),
+		WorkspacePath:    m.workspaceFor(opts),
 	})
 
 	// 发布 Started：UI 立刻能把进度挂到派生它的那张 Agent 工具卡上。
@@ -670,6 +673,18 @@ func (m *Manager) snapshotWorkspacePath() string {
 	return m.workspacePath
 }
 
+// workspaceFor 取这次派生的执行目录：优先用调用方（父轮 ctx）给出的目录，
+// 缺省回落到管理器全局绑定。
+//
+// 全局绑定只是「最近一次切到的项目」；并发项目里它不代表当前父轮，
+// 用它会让子代理读写到别的项目。
+func (m *Manager) workspaceFor(opts SpawnOptions) string {
+	if ws := strings.TrimSpace(opts.WorkspacePath); ws != "" {
+		return ws
+	}
+	return m.snapshotWorkspacePath()
+}
+
 // childOptions 构造子代理的循环配置。
 //
 // 子代理继承父级的权限判定与审批器（parity spec P1-5）：
@@ -682,9 +697,11 @@ func (m *Manager) snapshotWorkspacePath() string {
 // client 是**这个子代理实际使用的**模型客户端（可能来自规格的 ModelSelection
 // 覆盖）：预算与摘要器都按它构造，否则摘要会走父会话的模型与上下文窗口。
 func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions, client loop.ModelClient) loop.TurnLoopOptions {
+	// workspaceFor 在为空时会读全局绑定（自己加锁），必须在拿 RLock 之前
+	// 调用：否则持读锁再 RLock 遇到等待中的写者会死锁。
+	workspace := m.workspaceFor(opts)
 	m.mu.RLock()
 	checker, broker := m.permission, m.broker
-	workspace := m.workspacePath
 	toolLoading := m.toolLoading
 	budgetOpts := m.budgetOpts
 	summarizerFactory := m.summarizerFactory

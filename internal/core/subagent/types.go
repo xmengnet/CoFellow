@@ -253,6 +253,11 @@ type SpawnOptions struct {
 	// ParentSessionID 是父会话 ID：后台完成后把 task-notification 送回该会话。
 	// 不从模型输入反序列化（json:"-"），避免模型伪造目标会话。
 	ParentSessionID string `json:"-"`
+	// WorkspacePath 是派生它的那一轮的执行目录，由 AgentTool 从 ctx 取。
+	// 它是**按轮次**而不是管理器全局的：父会话 A 在项目 A 跑、运行时的
+	// 全局绑定可能已经切到项目 B，子代理必须跟随父轮而不是最后切换的项目。
+	// 同样不从模型输入反序列化，避免模型把写入引到别的目录。
+	WorkspacePath string `json:"-"`
 	// NotifyOnComplete 决定完成后是否向父会话发送通知。
 	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
 	NotifyOnComplete bool `json:"-"`

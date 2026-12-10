@@ -91,6 +91,9 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	opts.ParentCallID = tools.CallIDFromContext(ctx)
 	// 父会话 ID 只从可信执行上下文取，不能来自模型入参。
 	opts.ParentSessionID = tools.SessionFromContext(ctx)
+	// 工作目录同理：跟随发起本次 Agent 调用的那一轮，而不是管理器全局
+	// 最近一次重绑的目录（并发项目时那是别的会话的工作区）。
+	opts.WorkspacePath = tools.WorkspaceFromContext(ctx)
 	if t.manager.AlwaysBackground() || t.manager.SpecBackground(opts.SubagentType) {
 		// 全局设置或角色级 background: true 时，模型即使从旧历史里学着传
 		// run_in_background=false，也一律后台（Spawn 内部还会再强制一次）。
