@@ -752,4 +752,9 @@ flowchart TD
 | **技能清单跨项目** | 插件重投影、技能重扫、内置工具开关三处原先把当前工作区的一份 `SkillsPrompt` 广播给所有 runner。改为 `refreshSessionRunnerSkills` 按每个 runner 自己的执行目录/项目根重建；`NewSessionRunner` 也按会话工作区扫描技能，并把 runner 缓存判断移到扫描之前（排队消息不再重复扫目录） | 同上；`internal/agent`、`service` 全量 + `-race` 通过 |
 | **技能设置页显示上个项目的目录** | 设置 → 技能改用 `resolveCurrentWorkspaceRoot()`（当前显示会话），不再读可能因「引擎忙」而滞后的 `boundWorkspacePath` | `internal/ui` 设置页既有用例通过 |
 
-**仍未按会话隔离的全局态（架构债，后续处理）**：workspace 级 MCP server 过滤（`mcpProjectRoot` + 全局 Registry）、插件投影 cwd（`PluginProj.WorkspaceDir`）、子代理提示词工作目录（`SubagentMgr.SetWorkspacePath`）、插件 hooks 的项目级启停（`HooksRunner` 按最后切换的项目配置）。并发跑两个不同项目的会话时，这些能力仍可能串项目；修复方向是让每个 runner 持有自己的 workspace 快照（MCP/插件/hooks/子代理），而不是进程级单例。
+同一批次已继续修掉两项：
+
+- **子代理工作目录**：`SpawnOptions.WorkspacePath` 从父轮 ctx 取（`tools.WorkspaceFromContext`），Manager 统一走 `workspaceFor`；系统提示词的 AGENTS.md、子循环 WorkspacePath、子会话记录都跟随父轮。
+- **插件 hooks 与后台轮**：会话 runner 各自持有按项目构建的 hooks 执行器；`ReloadHooks` 重读用户+插件 hooks 并逐个项目刷新（设置页经 `OnHooksChanged` 通知）。定时/闲时轮也改用任务自己项目的技能清单与 hooks。
+
+**仍未按会话隔离的全局态（架构债，后续处理）**：workspace 级 MCP server 过滤（`mcpProjectRoot` + 全局 Registry）与插件投影 cwd（`PluginProj.WorkspaceDir`）。两者都是「连接/子进程池」级的单例：不同项目的会话并发时仍可能看到对方的 MCP 工具、或让插件工具跑在最后切换的项目目录。修复方向是按项目维护连接池/投影器，并让 `Registry.For(workspace)` 只暴露该项目作用域的工具；这是独立的设计改动，不适合与本次修复混在一个提交里。
