@@ -123,6 +123,12 @@ describe('target helpers', () => {
 
   it('label', () => {
     expect(targetLabel(gateway)).toBe('网关 · gw.example');
-    expect(targetLabel(direct)).toBe('直连 · 192.168.1.5:5735');
+    expect(targetLabel(direct)).toBe('局域网 · 192.168.1.5:5735');
+  });
+
+  it('带凭据的局域网链接仍显示为局域网', () => {
+    const lan = parseLink(`http://192.168.1.5:5735/c/${testCap}/`);
+    expect(lan.gateway).toBe(true); // /c/ 前缀还在，API 路径要带
+    expect(targetLabel(lan)).toBe('局域网 · 192.168.1.5:5735');
   });
 });

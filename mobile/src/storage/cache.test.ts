@@ -65,7 +65,13 @@ describe('缓存分区', () => {
     const b = cacheScope(other);
     expect(a).not.toBe(b);
     expect(a).not.toContain(target.capability);
-    expect(a.startsWith('https://gateway.example#')).toBe(true);
+    // 分区只认配对码：同一台桌面的网关/局域网地址必须落进同一个分区。
+    expect(a).not.toContain(target.base);
+  });
+
+  it('同一配对码的局域网与网关地址共用分区', () => {
+    const lan = { ...target, base: 'http://192.168.1.5:5735' };
+    expect(cacheScope(lan)).toBe(cacheScope(target));
   });
 });
 

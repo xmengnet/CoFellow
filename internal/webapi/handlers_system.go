@@ -63,6 +63,14 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"appHome":       config.AppHome(),
 	}
 
+	// 远控接入地址（只有 origin）：手机端存一条配对记录后，靠这里自动补全
+	// 网关/局域网两条路。未开启远控时整个字段省略，旧客户端不受影响。
+	if s.cfg.RemoteEndpoints != nil {
+		if remote := s.cfg.RemoteEndpoints(); remote.Gateway != "" || len(remote.LAN) > 0 || remote.LANEnabled {
+			info["remote"] = remote
+		}
+	}
+
 	writeJSON(w, http.StatusOK, info)
 }
 

@@ -153,6 +153,9 @@ func (m *Manager) Start() (string, error) {
 		Port:          port,
 		WorkspacePath: m.cfg.WorkspacePath,
 		StaticDir:     m.cfg.StaticDir,
+		// 手机端 /api/system 靠这里自动学会「另一条路」：网关 origin 与
+		// 局域网 origin。只回 origin，配对码仍由手机自己持有。
+		RemoteEndpoints: m.remoteEndpoints,
 	}
 	// 无论局域网开关如何，内嵌 web 都挂配对码 + 设备白名单鉴权：
 	// 经隧道转发进来的手机请求来自回环，只有鉴权闸门能靠隧道标记把它们与
@@ -310,6 +313,35 @@ func (m *Manager) LocalURL() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.baseURL
+}
+
+// remoteEndpoints 回报远控接入 origin：网关 + 局域网候选地址。
+//
+// 给内嵌 web 的 /api/system 用：手机端存的是「一台桌面多条地址」，
+// 经任意一条路连上后都能在这里学到另一条，DHCP 换 IP 也能自愈。
+// 局域网地址按当前网卡实时枚举（不缓存）：手机请求频率很低，而缓存会在
+// 切换 WiFi/插网线后短暂给出错误地址。
+func (m *Manager) remoteEndpoints() webapi.RemoteEndpoints {
+	m.mu.Lock()
+	gateway := m.cfg.GatewayURL
+	lanEnabled := m.cfg.LANAccess
+	port := m.cfg.LANPort
+	m.mu.Unlock()
+
+	out := webapi.RemoteEndpoints{
+		Gateway:    httpBaseFromGateway(gateway),
+		LANEnabled: lanEnabled,
+	}
+	if !lanEnabled {
+		return out
+	}
+	if port <= 0 {
+		port = DefaultLANPort
+	}
+	for _, addr := range LANIPv4Addrs() {
+		out.LAN = append(out.LAN, fmt.Sprintf("http://%s:%d", addr, port))
+	}
+	return out
 }
 
 // connStateHook 是给某条隧道用的连接状态回调。

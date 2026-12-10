@@ -134,7 +134,19 @@ export default function RootLayout() {
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const tick = () => {
-      void client.health(5000).catch(() => {});
+      // 心跳失败不直接弹错：先让 store 试着探活其它保存的地址
+      // （例如离开家后网关可用、或回到家后局域网可用）。切换成功后
+      // client 变化会重建本 effect，下一拍就打到新地址。
+      void client
+        .health(5000)
+        .then(() => {
+          // 成功时也顺手看一眼能不能切回局域网（内部有 30s 冷却，
+          // 且当前已经是局域网/正在跑轮次时直接返回）。
+          void useAppStore.getState().preferLAN();
+        })
+        .catch(() => {
+          void useAppStore.getState().tryFailover();
+        });
     };
     const schedule = () => {
       if (stopped) return;
@@ -152,7 +164,11 @@ export default function RootLayout() {
     tick();
     schedule();
     const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'active') tick();
+      if (next === 'active') {
+        tick();
+        // 回到前台常伴随换网络（出门/回家）：顺手看一下局域网地址是否可达。
+        void useAppStore.getState().preferLAN();
+      }
     });
     return () => {
       stopped = true;

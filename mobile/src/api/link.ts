@@ -29,12 +29,54 @@ export class LinkError extends Error {
 }
 
 export interface Target {
-  /** true 表示经公网网关；false 表示局域网直连。 */
+  /**
+   * true 表示链接里带 `/c/<凭据>/` 段，API 路径要补这个前缀。
+   *
+   * 注意它**不等于**「走公网网关」：局域网链接同样带凭据段。接入类型
+   * 看 {@link endpointKind}，不要把两个概念混用。
+   */
   gateway: boolean;
-  /** HTTP 基址，无尾斜杠。 */
+  /** HTTP 基址（origin），无尾斜杠。 */
   base: string;
-  /** 网关凭据；直连时为空串。 */
+  /** 配对码；旧版无凭据直连时为空串。 */
   capability: string;
+}
+
+/** EndpointKind 是接入路径的类型：同一台桌面的两条路。 */
+export type EndpointKind = 'lan' | 'gateway';
+
+/**
+ * endpointKind 判断一条地址是局域网还是公网网关。
+ *
+ * 只看主机名：私网/回环/.local 视为局域网，其余视为网关。不按端口判断，
+ * 因为自建网关也常用显式端口；校园网里用公网段的桌面会被归到网关，
+ * 只是展示与偏好顺序不完美，不影响连接。桌面 /api/system 学到类型后
+ * 会覆盖这里的推断（见 api/pairing.ts 的 PairingEndpoint.kind）。
+ */
+export function endpointKind(t: Target): EndpointKind {
+  let u: URL;
+  try {
+    u = new URL(t.base);
+  } catch {
+    return t.gateway ? 'gateway' : 'lan';
+  }
+  return isLANHost(u) ? 'lan' : 'gateway';
+}
+
+/** endpointKindText 是设置页展示用的短标签。 */
+export function endpointKindText(kind: EndpointKind): string {
+  return kind === 'lan' ? '局域网' : '网关';
+}
+
+/** normalizeBase 把 origin 规范成无尾斜杠（学习到的地址可能带 '/'）。 */
+export function normalizeBase(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+/** targetOf 用 origin + 配对码拼一条连接目标（capability 为空即旧版直连）。 */
+export function targetOf(base: string, capability: string): Target {
+  const b = normalizeBase(base);
+  return { gateway: capability !== '', base: b, capability };
 }
 
 /** prefix 是 API 路径前要补的段：网关 /c/<cap>，直连为空。 */
@@ -52,7 +94,7 @@ export function targetPersistForm(t: Target): string {
 /** targetLabel 是设置页/未配对页展示用的人读描述。 */
 export function targetLabel(t: Target): string {
   const host = hostOf(t.base);
-  return (t.gateway ? '网关 · ' : '直连 · ') + host;
+  return (endpointKind(t) === 'lan' ? '局域网 · ' : '网关 · ') + host;
 }
 
 function hostOf(raw: string): string {
@@ -205,8 +247,13 @@ function capabilityFromPath(pathname: string): { capability: string; hasSegment:
 
 /** 只有回环/私网/带端口的地址才当作局域网桌面，避免把普通网址误判成直连。 */
 function looksLikeDesktop(u: URL): boolean {
-  const host = u.hostname.replace(/^\[|\]$/g, '');
   if (u.port) return true;
+  return isLANHost(u);
+}
+
+/** isLANHost 判断主机名是否只可能出现在局域网（回环/私网/.local）。 */
+function isLANHost(u: URL): boolean {
+  const host = u.hostname.replace(/^\[|\]$/g, '');
   if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
   if (host.endsWith('.local')) return true;
   return isPrivateIPv4(host);

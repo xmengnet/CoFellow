@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -14,14 +14,17 @@ import {
   Brain,
   CalendarClock,
   ChartBar,
+  Check,
   Cpu,
   Palette,
   Plug,
+  Plus,
   Smartphone,
   Sparkles,
 } from 'lucide-react-native';
 
 import { targetLabel } from '../../src/api/link';
+import { targetFor } from '../../src/api/pairing';
 import {
   getNotificationsEnabled,
   setNotificationsEnabled,
@@ -50,11 +53,13 @@ import { SecondaryButton } from '../../src/ui/components';
 export default function SettingsHomeScreen() {
   const theme = useTheme();
   const target = useAppStore((s) => s.target);
+  const record = useAppStore((s) => s.record);
   const system = useAppStore((s) => s.system);
   const status = useAppStore((s) => s.status);
   const connected = useAppStore((s) => s.online);
   const unpair = useAppStore((s) => s.unpair);
   const loadSystem = useAppStore((s) => s.loadSystem);
+  const switchEndpoint = useAppStore((s) => s.switchEndpoint);
   const themeMode = usePreferencesStore((s) => s.themeMode);
 
   const [notifyOn, setNotifyOn] = useState(true);
@@ -90,6 +95,49 @@ export default function SettingsHomeScreen() {
           workspace={system?.workspacePath || '—'}
         />
       </SettingsSection>
+
+      {record ? (
+        <SettingsSection
+          title="连接地址"
+          description="同一台电脑可以保存网关与局域网多条地址，自动挑能用的那条；切换不会重新配对"
+        >
+          {record.endpoints.map((ep, i) => {
+            const active = ep.base === record.activeBase;
+            return (
+              <Fragment key={ep.base}>
+                {i > 0 ? <SettingsDivider /> : null}
+                <SettingsRow
+                  label={targetLabel(targetFor(record, ep.base))}
+                  description={
+                    active
+                      ? `当前使用 · ${lastOkText(ep.lastOkAt)}`
+                      : lastOkText(ep.lastOkAt)
+                  }
+                  right={
+                    active ? (
+                      <Check color={theme.success} size={18} />
+                    ) : (
+                      <Text style={{ color: theme.textTertiary, fontSize: 12 }}>切换</Text>
+                    )
+                  }
+                  onPress={
+                    active ? undefined : () => void switchEndpoint(ep.base)
+                  }
+                />
+              </Fragment>
+            );
+          })}
+          <SettingsDivider />
+          <SettingsRow
+            label="添加连接地址"
+            description="粘贴或扫描这台电脑的另一条配对链接（例如局域网地址）"
+            right={<Plus color={theme.textTertiary} size={18} />}
+            onPress={() =>
+              router.push({ pathname: '/pair', params: { mode: 'add' } })
+            }
+          />
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection title="偏好">
         <SettingsRow
@@ -194,6 +242,15 @@ export default function SettingsHomeScreen() {
       </Text>
     </SettingsPage>
   );
+}
+
+function lastOkText(ts?: number): string {
+  if (!ts) return '尚未连接过';
+  const gap = Date.now() - ts;
+  if (gap < 60_000) return '刚刚可用';
+  if (gap < 3_600_000) return `${Math.floor(gap / 60_000)} 分钟前可用`;
+  if (gap < 86_400_000) return `${Math.floor(gap / 3_600_000)} 小时前可用`;
+  return `${Math.floor(gap / 86_400_000)} 天前可用`;
 }
 
 function DeviceCard({

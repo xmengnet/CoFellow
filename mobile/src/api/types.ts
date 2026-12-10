@@ -167,6 +167,20 @@ export interface SystemInfo {
   osName?: string;
   /** 架构：x86_64 / arm64。 */
   arch?: string;
+  /**
+   * remote 是桌面回报的接入地址（只有 origin，不含配对码）。
+   * 手机端据此自动补全「另一条路」；旧桌面没有这个字段。
+   */
+  remote?: RemoteEndpoints;
+}
+
+export interface RemoteEndpoints {
+  /** 公网网关 origin，如 https://cofellow-gateway.your-domain.example。 */
+  gateway?: string;
+  /** 局域网 origin 列表，如 http://192.168.1.5:5735。 */
+  lan?: string[];
+  /** 桌面是否开启了局域网访问。 */
+  lanEnabled?: boolean;
 }
 
 export interface SessionsResponse {

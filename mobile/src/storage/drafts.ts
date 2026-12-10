@@ -3,7 +3,8 @@
 //
 // 为什么按 target 分区：手机可能连过不同的桌面（换设备/重配对），旧桌面的
 // 草稿不该在新配对里冒出来。分区口径与离线缓存一致（storage/cache.ts 的
-// cacheScope：base + capability 的不可逆短哈希），避免两套分区规则打架。
+// cacheScope：capability 的不可逆短哈希）；同一台桌面的局域网/网关地址
+// 共用一份草稿，切换地址不会看起来像换了设备。
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 

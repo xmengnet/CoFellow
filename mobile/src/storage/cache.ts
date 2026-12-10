@@ -37,10 +37,16 @@ interface StoredSnapshot {
   snapshot: Snapshot;
 }
 
-/** cacheScope 生成缓存分区：base + capability 的不可逆短哈希。 */
+/**
+ * cacheScope 生成缓存分区。
+ *
+ * 按「桌面身份」而不是「当前地址」分桶：网关与局域网是同一台桌面的两条路，
+ * 切换地址后历史/草稿必须还在。capability 是每台桌面唯一且稳定的配对码，
+ * 所以用它的不可逆哈希做分区键；旧版无凭据直连才退回 base。
+ */
 export function cacheScope(target: Target): string {
   if (!target.capability) return target.base;
-  return `${target.base}#${fnv1a(target.capability)}`;
+  return fnv1a(target.capability);
 }
 
 /** fnv1a 只用于分区键，不用于安全用途。 */

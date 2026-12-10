@@ -38,6 +38,26 @@ type ServerConfig struct {
 	// 一旦 Host 不是回环地址（局域网访问），必须设置它：webapi 里的接口
 	// 等价于桌面完全控制权（提交 prompt、跑终端、批准工具），裸暴露 = 送人。
 	Auth Authenticator
+
+	// RemoteEndpoints 可选：回报远控接入地址（只有 origin，不含配对码）。
+	//
+	// 手机端据此自动补全「另一条路」：经网关连上后学到局域网地址，
+	// 反之亦然。只回 origin 是刻意的——capability 是凭据，手机已经持有，
+	// 不该再进入 /api/system 这种会被离线缓存落盘的位置。
+	RemoteEndpoints func() RemoteEndpoints
+}
+
+// RemoteEndpoints 是远控可用的接入 origin 列表。
+//
+// 放在 webapi 而不是 remotehost：webapi 不能反向依赖 remotehost（会成环）；
+// 具体值由调用方通过 ServerConfig.RemoteEndpoints 注入。
+type RemoteEndpoints struct {
+	// Gateway 是公网网关 origin（https://gw.example），未配置时为空。
+	Gateway string `json:"gateway,omitempty"`
+	// LAN 是局域网 origin 列表（http://192.168.1.5:5735），未开启局域网时为空。
+	LAN []string `json:"lan,omitempty"`
+	// LANEnabled 表示桌面是否开启了局域网访问（空列表也可能只是网卡未就绪）。
+	LANEnabled bool `json:"lanEnabled,omitempty"`
 }
 
 // Authenticator 校验一条请求是否有权访问本服务，并可按需改写路径。

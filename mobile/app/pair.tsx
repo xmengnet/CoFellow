@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
-import { Redirect, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,26 +22,42 @@ export default function PairScreen() {
   const status = useAppStore((s) => s.status);
   const error = useAppStore((s) => s.error);
   const pair = useAppStore((s) => s.pair);
+  const addEndpoint = useAppStore((s) => s.addEndpoint);
 
   // 支持深链带入链接：cofellow://pair?link=<URL 编码后的配对链接>
   // 用途：别的 App/相机扫码后能直接打开本页并填好，省掉粘贴。
-  const params = useLocalSearchParams<{ link?: string }>();
+  // mode=add 时本页只负责「给已配对的桌面再加一条地址」，不替换配对。
+  const params = useLocalSearchParams<{ link?: string; mode?: string }>();
+  const addMode = params.mode === 'add';
   const [input, setInput] = useState(
     typeof params.link === 'string' ? decodeURIComponent(params.link) : '',
   );
   const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
-  if (status === 'ready') return <Redirect href="/" />;
+  if (!addMode && status === 'ready') return <Redirect href="/" />;
 
   const submit = async (raw: string) => {
     if (!raw.trim() || busy) return;
     setBusy(true);
+    setLocalError(null);
     try {
-      await pair(raw);
-    } catch {
-      // 错误已进 store，这里只负责收拾 busy。
+      if (addMode) {
+        const { reachable } = await addEndpoint(raw);
+        if (!reachable) {
+          // 地址仍然保存了：局域网地址在离开家时不可能验证通过，
+          // 下次回到同一网络会自动参与探活。
+          Alert.alert('地址已保存', '这个地址现在连不上，回到对应网络后会自动尝试。');
+        }
+        router.back();
+      } else {
+        await pair(raw);
+      }
+    } catch (e) {
+      // 配对页的错误已进 store；添加地址不动全局连接态，错误留在本页。
+      setLocalError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -66,9 +82,13 @@ export default function PairScreen() {
   return (
     <SafeAreaView style={[styles.root, { backgroundColor: theme.layout }]} edges={['top', 'bottom']}>
       <View style={styles.body}>
-        <Text style={[styles.title, { color: theme.text }]}>连接 CoFellow</Text>
+        <Text style={[styles.title, { color: theme.text }]}>
+          {addMode ? '添加连接地址' : '连接 CoFellow'}
+        </Text>
         <Text style={[styles.hint, { color: theme.textSecondary }]}>
-          在桌面端「远程设备」里复制配对链接，或扫描它的二维码。
+          {addMode
+            ? '粘贴或扫描这台电脑的另一条配对链接：例如桌面「远程设备 → 局域网访问」里的地址。两种地址会一起保存，自动挑能用的那条。'
+            : '在桌面端「远程设备」里复制配对链接，或扫描它的二维码。'}
         </Text>
 
         <CardTextInput
@@ -89,8 +109,9 @@ export default function PairScreen() {
           </View>
         </View>
 
-        {error ? <ErrorNote text={error} theme={theme} /> : null}
-        {status === 'pending' ? (
+        {localError ? <ErrorNote text={localError} theme={theme} /> : null}
+        {!addMode && !localError && error ? <ErrorNote text={error} theme={theme} /> : null}
+        {status === 'pending' && !addMode ? (
           <ErrorNote
             text="这台设备还没有被允许。请在电脑上打开 CoFellow →「远程设备」→ 点该设备的「允许」，然后回来重试。"
             theme={theme}
@@ -98,7 +119,15 @@ export default function PairScreen() {
         ) : null}
 
         <PrimaryButton
-          label={busy || status === 'connecting' ? '连接中…' : '连接'}
+          label={
+            busy || status === 'connecting'
+              ? addMode
+                ? '检查地址中…'
+                : '连接中…'
+              : addMode
+                ? '保存地址'
+                : '连接'
+          }
           disabled={busy || !input.trim()}
           onPress={() => void submit(input)}
           theme={theme}
