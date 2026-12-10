@@ -820,4 +820,6 @@ flowchart TD
 - **三次复审（P8）**：MCP 在途调用登记 `mcpInFlight`，空闲回收不打断执行；插件提供的子代理规格按父轮项目解析（`LoadAllAt` + 解析器注入）。
 - **四次复审（P9）**：Agent 工具的 `subagent_type` 描述按会话项目列出插件/工作区 agents；规格表按 exec+project 缓存并在 Reload/注册变更时清空。
 
-会话作用域迁移 P0–P9 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
+- **对照原版（P10）**：子代理定义每轮加载、类型清单改为每轮 ambient note（不写进 Agent 工具 schema）、未知类型/background 按父轮项目判断；MCP 配置移除改为等在途调用归零后关闭（对齐原版 pool 的 refs 语义）。
+
+会话作用域迁移 P0–P10 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
