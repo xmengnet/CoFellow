@@ -22,6 +22,9 @@ func TestAppearanceNormalize(t *testing.T) {
 	if a.CodeThemeLight != CodeThemeLobe || a.CodeThemeDark != CodeThemeLobe {
 		t.Errorf("default code themes = %q/%q, want lobe/lobe", a.CodeThemeLight, a.CodeThemeDark)
 	}
+	if a.ThemeLight != ThemeLobe || a.ThemeDark != ThemeLobe {
+		t.Errorf("default ui themes = %q/%q, want lobe/lobe", a.ThemeLight, a.ThemeDark)
+	}
 
 	b := AppearanceConfig{
 		ThemeMode:      "neon",
@@ -30,6 +33,8 @@ func TestAppearanceNormalize(t *testing.T) {
 		CodeFontSize:   1,
 		CodeThemeLight: "solarized",
 		CodeThemeDark:  CodeThemeLobe,
+		ThemeLight:     "catppuccin-latte",
+		ThemeDark:      "../etc/passwd",
 	}
 	b.Normalize()
 	if b.ThemeMode != ThemeModeSystem {
@@ -50,6 +55,12 @@ func TestAppearanceNormalize(t *testing.T) {
 	if b.CodeThemeDark != CodeThemeLobe {
 		t.Errorf("explicit dark code theme should be kept, got %q", b.CodeThemeDark)
 	}
+	if b.ThemeLight != "catppuccin-latte" {
+		t.Errorf("合法主题 id 应保留，got %q", b.ThemeLight)
+	}
+	if b.ThemeDark != ThemeLobe {
+		t.Errorf("非法主题 id 应回落到 lobe，got %q", b.ThemeDark)
+	}
 }
 
 // TestAppearancePersistsWithConfig 外观偏好必须和模型配置一起落盘并读回。
@@ -65,6 +76,8 @@ func TestAppearancePersistsWithConfig(t *testing.T) {
 		CodeFontSize:   13,
 		CodeThemeLight: CodeThemeGitHubLight,
 		CodeThemeDark:  CodeThemeLobe,
+		ThemeLight:     "catppuccin-latte",
+		ThemeDark:      "catppuccin-mocha",
 	}
 	if err := SaveConfig(cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)

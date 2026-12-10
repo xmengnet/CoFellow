@@ -230,6 +230,10 @@ func AppHomeIsIsolated() bool {
 	return appHome != ""
 }
 
+// RunningUnderTest 报告当前进程是否是 go test 构建的二进制。
+// 给「会拉起外部程序」的界面入口做保护：测试里不要真的弹出文件管理器。
+func RunningUnderTest() bool { return runningUnderGoTest() }
+
 // runningUnderGoTest 判断当前进程是否是 go test 构建的二进制。
 // flag 包在测试二进制里注册了 -test.* 参数，据此判断而不引入 testing 依赖。
 func runningUnderGoTest() bool {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -199,6 +200,15 @@ const (
 	ThemeModeDark   = "dark"
 )
 
+// 界面主题预设：lobe 是内置默认（不读写任何主题文件），其余是主题 id
+// （内置 Catppuccin flavor 或 ~/.cofellow/themes/<id>.json）。
+const (
+	ThemeLobe = "lobe"
+)
+
+// themeIDPattern 限定主题 id 的字符集，与 pkg/themepalette 的 id 规则一致。
+var themeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
 // 代码高亮主题预设
 const (
 	CodeThemeLobe        = "lobe"         // Lobe 默认（跟随设计令牌）
@@ -217,6 +227,10 @@ type AppearanceConfig struct {
 	CodeFontSize   int    `json:"codeFontSize,omitempty"` // 代码字号 (px)
 	CodeThemeLight string `json:"codeThemeLight,omitempty"`
 	CodeThemeDark  string `json:"codeThemeDark,omitempty"`
+	// ThemeLight / ThemeDark 是「浅色主题 / 深色主题」各自选中的界面主题 id，
+	// 与代码主题一一对应：跟随系统时按当前明暗取对应的那一份。
+	ThemeLight string `json:"themeLight,omitempty"`
+	ThemeDark  string `json:"themeDark,omitempty"`
 }
 
 // DefaultAppearance 默认外观：跟随系统、14px 正文、12px 代码、Lobe 代码色。
@@ -228,6 +242,8 @@ func DefaultAppearance() AppearanceConfig {
 		CodeFontSize:   12,
 		CodeThemeLight: CodeThemeLobe,
 		CodeThemeDark:  CodeThemeLobe,
+		ThemeLight:     ThemeLobe,
+		ThemeDark:      ThemeLobe,
 	}
 }
 
@@ -243,6 +259,18 @@ func (a *AppearanceConfig) Normalize() {
 	a.CodeFontSize = clampInt(a.CodeFontSize, 10, 20, 12)
 	a.CodeThemeLight = normalizeCodeTheme(a.CodeThemeLight, CodeThemeLobe)
 	a.CodeThemeDark = normalizeCodeTheme(a.CodeThemeDark, CodeThemeLobe)
+	a.ThemeLight = normalizeThemeID(a.ThemeLight)
+	a.ThemeDark = normalizeThemeID(a.ThemeDark)
+}
+
+// normalizeThemeID 只做格式校验：主题文件是否存在属于表现层的事，
+// 配置层（内核）不依赖主题加载器。未知 id 在界面上回落到 lobe。
+func normalizeThemeID(v string) string {
+	v = strings.TrimSpace(v)
+	if themeIDPattern.MatchString(v) {
+		return v
+	}
+	return ThemeLobe
 }
 
 func normalizeCodeTheme(v, fallback string) string {
