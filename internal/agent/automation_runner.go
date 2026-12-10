@@ -414,9 +414,11 @@ func (r *Runtime) newAutomationRunner(
 	// 已经切到别的项目之后才触发，沿用全局 retriever 会召回错项目的记忆。
 	projectRoot := r.projectRootForSession(sessionID, workspacePath)
 	retriever, _ := r.memoryClientsFor(projectRoot)
-	if _, err := r.pluginTargetFor(workspacePath, projectRoot); err != nil {
+	if _, err := r.pluginTargetFor(sessionID, workspacePath, projectRoot); err != nil {
 		log.Printf("plugin projection for background turn %q: %v", workspacePath, err)
 	}
+	// 后台轮次同样按任务自己的会话/项目建立 MCP 连接（默认 session 隔离）。
+	r.ensureMCPForSession(sessionID, projectRoot)
 	scope := r.buildSessionScope(sessionID, workspacePath, projectRoot)
 
 	opts := loop.TurnLoopOptions{

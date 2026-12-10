@@ -21,7 +21,14 @@ func newMCPTestRuntime(reg *tools.Registry) *Runtime {
 	return &Runtime{
 		Registry:        reg,
 		mcpClients:      make(map[string]*mcp.Client),
+		mcpPoolServer:   make(map[string]string),
 		mcpToolNames:    make(map[string][]string),
+		mcpDiscovered:   make(map[string][]mcp.DiscoveredTool),
+		mcpLastUsed:     make(map[string]time.Time),
+		mcpInFlight:     make(map[string]int),
+		mcpRetired:      make(map[string][]*mcp.Client),
+		mcpPending:      make(map[string]bool),
+		mcpServerLocks:  make(map[string]*sync.Mutex),
 		mcpFingerprints: make(map[string]string),
 		mcpStatuses:     make(map[string]MCPServerStatus),
 	}
@@ -118,7 +125,8 @@ func TestMountMCPServer_HTTP(t *testing.T) {
 
 	reg := tools.NewRegistry()
 	rt := newMCPTestRuntime(reg)
-	names, adapters := rt.buildMCPTools("remote-search", discovered)
+	names := mcpToolNamesOf("remote-search", discovered)
+	adapters := rt.buildMCPTools("remote-search", "session:test", discovered)
 	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
 		t.Fatalf("built names = %+v", names)
 	}
@@ -163,7 +171,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	rt.Config = &config.AppConfig{MCPServers: servers}
 
 	rt.reloadMCPServers(context.Background(), servers, "")
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); !ok {
 		t.Fatal("alpha tool not registered after initial mount")
 	}
 	status := rt.MCPStatus()
@@ -174,7 +182,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	// server 工具集变化 + 配置指纹不变：主动重连才会重新拉取工具。
 	fake.setTools("alpha", "beta")
 	rt.ReconnectMCPServer("srv")
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__beta"); !ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__beta"); !ok {
 		t.Fatal("beta tool not registered after reconnect")
 	}
 	status = rt.MCPStatus()
@@ -186,7 +194,7 @@ func TestReloadMCPServers_HotReloadAndStatus(t *testing.T) {
 	disabled := fake.config()
 	disabled.Disabled = true
 	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); ok {
 		t.Fatal("alpha tool must be removed after disabling server")
 	}
 	status = rt.MCPStatus()
@@ -314,11 +322,14 @@ func TestMountableMCPServersKeepsEveryProject(t *testing.T) {
 func TestMCPToolsAreScopedPerProject(t *testing.T) {
 	rt := newMCPTestRuntime(tools.NewRegistry())
 	wsA, wsB := t.TempDir(), t.TempDir()
-	rt.mcpToolsByServer = map[string][]tools.Tool{
-		"user":  {stubTool{name: "mcp__user__shared"}},
-		"projA": {stubTool{name: "mcp__projA__only"}},
+	rt.mcpServers = map[string]config.MCPServerConfig{
+		"user":  {},
+		"projA": {Scope: "workspace", ProjectPath: wsA},
 	}
-	rt.mcpScopes = map[string]string{"user": "", "projA": wsA}
+	rt.mcpDiscovered = map[string][]mcp.DiscoveredTool{
+		"user":  {{Name: "shared"}},
+		"projA": {{Name: "only"}},
+	}
 
 	has := func(reg *tools.Registry, name string) bool {
 		if reg == nil {
@@ -327,8 +338,8 @@ func TestMCPToolsAreScopedPerProject(t *testing.T) {
 		_, ok := reg.Get(name)
 		return ok
 	}
-	regA := rt.registryForWorkspace(wsA, wsA)
-	regB := rt.registryForWorkspace(wsB, wsB)
+	regA := rt.registryForWorkspace("", wsA, wsA)
+	regB := rt.registryForWorkspace("", wsB, wsB)
 	if !has(regA, "mcp__user__shared") || !has(regA, "mcp__projA__only") {
 		t.Error("project A should see the user server and its own workspace server")
 	}
@@ -354,7 +365,7 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 	}
 	rt.evictIdleMCPClients(time.Nanosecond)
 	rt.mcpMu.Lock()
-	_, still := rt.mcpClients["srv"]
+	_, still := rt.mcpClients[mcpCatalogPoolKey("srv")]
 	rt.mcpMu.Unlock()
 	if still {
 		t.Fatal("idle eviction should close the connection")
@@ -368,7 +379,7 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 		t.Fatalf("connects after reacquire = %d, want 2", fake.initCount())
 	}
 	// 工具面不因回收消失。
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); !ok {
 		t.Error("tool binding must survive idle eviction")
 	}
 }
@@ -426,7 +437,7 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 	}
 	rt.evictIdleMCPClients(time.Nanosecond)
 	rt.mcpMu.Lock()
-	_, still := rt.mcpClients["srv"]
+	_, still := rt.mcpClients[mcpCatalogPoolKey("srv")]
 	rt.mcpMu.Unlock()
 	if !still {
 		t.Fatal("an in-flight MCP call must keep its connection alive")
@@ -436,7 +447,7 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	rt.evictIdleMCPClients(time.Millisecond)
 	rt.mcpMu.Lock()
-	_, still = rt.mcpClients["srv"]
+	_, still = rt.mcpClients[mcpCatalogPoolKey("srv")]
 	rt.mcpMu.Unlock()
 	if still {
 		t.Fatal("after release, an idle connection should be evicted")
@@ -461,8 +472,8 @@ func TestMCPDisableDefersCloseForInFlight(t *testing.T) {
 	rt.reloadMCPServers(context.Background(), map[string]config.MCPServerConfig{"srv": disabled}, "")
 
 	rt.mcpMu.Lock()
-	_, active := rt.mcpClients["srv"]
-	retired := len(rt.mcpRetired["srv"])
+	_, active := rt.mcpClients[mcpCatalogPoolKey("srv")]
+	retired := len(rt.mcpRetired[mcpCatalogPoolKey("srv")])
 	rt.mcpMu.Unlock()
 	if active {
 		t.Fatal("a disabled server must leave the active client map")
@@ -473,9 +484,119 @@ func TestMCPDisableDefersCloseForInFlight(t *testing.T) {
 
 	release()
 	rt.mcpMu.Lock()
-	retired = len(rt.mcpRetired["srv"])
+	retired = len(rt.mcpRetired[mcpCatalogPoolKey("srv")])
 	rt.mcpMu.Unlock()
 	if retired != 0 {
 		t.Fatalf("retired clients = %d, want 0 after the last call released", retired)
+	}
+}
+
+// waitForMCPPool 等待某个池键出现连接（建连是异步的）。
+func waitForMCPPool(t *testing.T, rt *Runtime, key string) *mcp.Client {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rt.mcpMu.Lock()
+		client := rt.mcpClients[key]
+		rt.mcpMu.Unlock()
+		if client != nil {
+			return client
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("MCP pool %q was not established", key)
+	return nil
+}
+
+// TestMCPConnectionsAreSessionIsolatedByDefault: 默认 isolation=session：
+// 每个会话一条连接，不再共享同一 client（对齐原版 pool 的默认语义）。
+func TestMCPConnectionsAreSessionIsolatedByDefault(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	cfg := fake.config()
+	servers := map[string]config.MCPServerConfig{"srv": cfg}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+	catalogClient := waitForMCPPool(t, rt, mcpCatalogPoolKey("srv"))
+
+	rt.ensureMCPForSession("sess-a", "")
+	rt.ensureMCPForSession("sess-b", "")
+	keyA := mcpPoolKey("srv", cfg, "sess-a", "")
+	keyB := mcpPoolKey("srv", cfg, "sess-b", "")
+	if keyA == keyB {
+		t.Fatalf("session-isolated servers must not share a pool key: %q", keyA)
+	}
+	clientA := waitForMCPPool(t, rt, keyA)
+	clientB := waitForMCPPool(t, rt, keyB)
+	if clientA == clientB || clientA == catalogClient || clientB == catalogClient {
+		t.Fatal("each session must own its own MCP connection by default")
+	}
+	if got := fake.initCount(); got < 3 {
+		t.Fatalf("initialize calls = %d, want catalog + two session connections", got)
+	}
+}
+
+// TestMCPWorkspaceIsolationSharesByProject: isolation=workspace 的 server
+// 才按项目/工作区共享连接；不同项目仍然隔离。
+func TestMCPWorkspaceIsolationSharesByProject(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	cfg := fake.config()
+	cfg.Isolation = "workspace"
+	servers := map[string]config.MCPServerConfig{"srv": cfg}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	wsA, wsB := t.TempDir(), t.TempDir()
+	rt.ensureMCPForSession("sess-a", wsA)
+	rt.ensureMCPForSession("sess-b", wsA)
+	rt.ensureMCPForSession("sess-c", wsB)
+
+	keyA := mcpPoolKey("srv", cfg, "sess-a", wsA)
+	keyB := mcpPoolKey("srv", cfg, "sess-b", wsA)
+	keyC := mcpPoolKey("srv", cfg, "sess-c", wsB)
+	if keyA != keyB {
+		t.Fatalf("workspace isolation should share the same project pool: %q vs %q", keyA, keyB)
+	}
+	if keyA == keyC {
+		t.Fatalf("different projects must not share a workspace pool: %q", keyA)
+	}
+	clientA := waitForMCPPool(t, rt, keyA)
+	clientC := waitForMCPPool(t, rt, keyC)
+	if clientA == clientC {
+		t.Fatal("different projects must not share an MCP client")
+	}
+	if got := fake.initCount(); got < 3 {
+		t.Fatalf("initialize calls = %d, want catalog + two workspace connections", got)
+	}
+}
+
+// TestReleaseSessionMCPClosesOnlyItsPool: 会话删除要释放它自己的连接，
+// 但不能关掉其他会话（或 workspace 共享）的池。
+func TestReleaseSessionMCPClosesOnlyItsPool(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	cfg := fake.config()
+	servers := map[string]config.MCPServerConfig{"srv": cfg}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	rt.ensureMCPForSession("sess-a", "")
+	rt.ensureMCPForSession("sess-b", "")
+	keyA := mcpPoolKey("srv", cfg, "sess-a", "")
+	keyB := mcpPoolKey("srv", cfg, "sess-b", "")
+	waitForMCPPool(t, rt, keyA)
+	waitForMCPPool(t, rt, keyB)
+
+	rt.releaseSessionMCP("sess-a")
+	rt.mcpMu.Lock()
+	_, hasA := rt.mcpClients[keyA]
+	_, hasB := rt.mcpClients[keyB]
+	rt.mcpMu.Unlock()
+	if hasA {
+		t.Fatal("session A's pool should be released with the session")
+	}
+	if !hasB {
+		t.Fatal("session B's pool must survive session A's deletion")
 	}
 }

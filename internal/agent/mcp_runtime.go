@@ -63,10 +63,9 @@ const (
 
 // mountableMCPServers 去掉停用项，**不按项目过滤**。
 //
-// workspace 作用域的 server 仍要全部连接：不同项目的会话可能同时运行，
-// 只连当前项目会让另一项目的会话看不到自己的工具。项目内可见性由
-// 各会话的注册表只注入可见的工具；连接本身按 server
-// 配置（含各自 cwd/env）建立，互不影响。
+// 这里产出的是 catalog 池（设置页状态 + 工具目录）的候选：所有启用 server
+// 都连一次，不同项目的会话仍能看到自己的工具。会话执行连接由
+// ensureMCPForSession 按 mcpPoolKey（默认 session 隔离）另建，不复用 catalog。
 func mountableMCPServers(servers map[string]config.MCPServerConfig) map[string]config.MCPServerConfig {
 	out := make(map[string]config.MCPServerConfig, len(servers))
 	for name, cfg := range servers {
@@ -109,13 +108,53 @@ func mcpServerAvailableInProject(cfg config.MCPServerConfig, projectRoot string)
 	return filepath.Clean(targetAbs) == filepath.Clean(rootAbs)
 }
 
+// mcpIsolationOf 返回 server 的连接隔离级别，对齐原版
+// `config.isolation === "workspace" ? "workspace" : "session"`：默认会话隔离。
+func mcpIsolationOf(cfg config.MCPServerConfig) string {
+	if strings.EqualFold(strings.TrimSpace(cfg.Isolation), "workspace") {
+		return "workspace"
+	}
+	return "session"
+}
+
+// mcpPoolKey 是「一个 server 的一条连接」的池键：
+//   - session（默认）：sessionID 维度，不同会话不复用连接；
+//   - workspace：项目/工作区维度，同一项目的会话共享（仅无状态 server 使用）。
+//
+// 与原版 connections.ts/pool.ts 的 connectionKey 同构：server + scope + configHash
+// 中的 configHash 由 mcpFingerprints 在配置变更时整体重建池代替。
+func mcpPoolKey(server string, cfg config.MCPServerConfig, sessionID, projectRoot string) string {
+	scope := "session:" + sessionID
+	if mcpIsolationOf(cfg) == "workspace" {
+		scope = "workspace:" + mcpNormalizeScopePath(projectRoot)
+	}
+	return server + "\x00" + scope
+}
+
+// mcpCatalogPoolKey 是设置页/工具目录专用的池：只负责拉取 tools/list 与
+// 展示连接状态，不参与任何会话的工具执行。会话执行永远走自己的
+// mcpPoolKey，避免「看到工具却共享了别的会话的连接内状态」。
+func mcpCatalogPoolKey(server string) string { return server + "\x00catalog" }
+
+func mcpNormalizeScopePath(path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return filepath.Clean(p)
+}
+
 // defaultMCPIdleGrace 是用户级 MCP 连接的空闲回收阈值。
 //
 // 连接关闭后工具绑定仍在，下一次执行会按配置重新连接；因此回收只影响
 // 进程/内存占用，不影响工具面。
 const defaultMCPIdleGrace = 10 * time.Minute
 
-// acquireMCPClient 取该 server 的连接；空闲回收后按配置重新建立。
+// acquireMCPClient 取该 server 的 catalog 连接；空闲回收后按配置重新建立。
+// 会话工具执行走 acquireMCPClientLeaseForPool，不复用 catalog 连接。
 func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Client, error) {
 	client, release, err := r.acquireMCPClientLease(ctx, server)
 	if release != nil {
@@ -124,63 +163,106 @@ func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Cli
 	return client, err
 }
 
-// acquireMCPClientLease 取连接并登记一次在途调用；release 必须在调用结束后执行。
-//
-// 空闲回收据此跳过正在使用的连接：一次 MCP 调用可能超过空闲阈值，
-// 只看 lastUsed 会把它中途关掉。
+// acquireMCPClientLease 取 catalog 连接并登记一次在途调用（测试/诊断入口）。
 func (r *Runtime) acquireMCPClientLease(ctx context.Context, server string) (*mcp.Client, func(), error) {
+	return r.acquireMCPClientLeaseForPool(ctx, server, mcpCatalogPoolKey(server))
+}
+
+// mcpServerLock 取某个 server 的连接锁（懒创建；map 只在 Close 时清空）。
+func (r *Runtime) mcpServerLock(server string) *sync.Mutex {
+	r.mcpServerLocksMu.Lock()
+	defer r.mcpServerLocksMu.Unlock()
+	if r.mcpServerLocks == nil {
+		r.mcpServerLocks = make(map[string]*sync.Mutex)
+	}
+	lock := r.mcpServerLocks[server]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		r.mcpServerLocks[server] = lock
+	}
+	return lock
+}
+
+// acquireMCPClientLeaseForPool 取指定池的连接并登记一次在途调用；
+// release 必须在调用结束后执行。
+//
+// poolKey 由 mcpPoolKey 按会话项目/isolation 计算：默认 session 隔离下
+// 每个会话有自己的连接，只有 Isolation=workspace 的 server 才共享。
+// 同一 server 的并发重连按 server 串行化，不同 server 互不阻塞。
+func (r *Runtime) acquireMCPClientLeaseForPool(ctx context.Context, server, poolKey string) (*mcp.Client, func(), error) {
 	r.mcpMu.Lock()
-	if client := r.mcpClients[server]; client != nil {
+	if client := r.mcpClients[poolKey]; client != nil {
 		if r.mcpLastUsed == nil {
 			r.mcpLastUsed = make(map[string]time.Time)
 		}
-		r.mcpLastUsed[server] = time.Now()
-		release := r.trackMCPInFlightLocked(server)
+		r.mcpLastUsed[poolKey] = time.Now()
+		release := r.trackMCPInFlightLocked(poolKey)
 		r.mcpMu.Unlock()
 		return client, release, nil
 	}
-	cfg, ok := r.mcpServers[server]
 	closed := r.mcpClosed
 	r.mcpMu.Unlock()
 	if closed {
 		return nil, nil, fmt.Errorf("MCP runtime is closed")
 	}
+
+	// 同一 server 的并发重连串行化；拿到锁后先复查，避免重复建连。
+	serverLock := r.mcpServerLock(server)
+	serverLock.Lock()
+
+	r.mcpMu.Lock()
+	if client := r.mcpClients[poolKey]; client != nil {
+		r.mcpLastUsed[poolKey] = time.Now()
+		release := r.trackMCPInFlightLocked(poolKey)
+		r.mcpMu.Unlock()
+		serverLock.Unlock()
+		return client, release, nil
+	}
+	cfg, ok := r.mcpServers[server]
+	closed = r.mcpClosed
+	r.mcpMu.Unlock()
+	if closed {
+		serverLock.Unlock()
+		return nil, nil, fmt.Errorf("MCP runtime is closed")
+	}
 	if !ok || cfg.Disabled {
+		serverLock.Unlock()
 		return nil, nil, fmt.Errorf("MCP server %q is not enabled; ask the user to enable it in settings", server)
 	}
 
-	// 同一 server 的并发重连串行化；拿到锁后先复查，避免重复建连。
-	r.mcpApplyMu.Lock()
-	defer r.mcpApplyMu.Unlock()
-	r.mcpMu.Lock()
-	if client := r.mcpClients[server]; client != nil {
-		r.mcpLastUsed[server] = time.Now()
-		release := r.trackMCPInFlightLocked(server)
-		r.mcpMu.Unlock()
-		return client, release, nil
-	}
-	r.mcpMu.Unlock()
-
 	client, discovered, err := mountMCPServer(ctx, cfg)
 	if err != nil {
+		// 只有该 server 没有任何可用连接时才把状态改成失败；别的会话的连接
+		// 仍然健康时，设置页不应被一次会话级失败改成红色。
+		r.setMCPFailureIfDisconnected(server, cfg, err)
+		serverLock.Unlock()
 		return nil, nil, err
 	}
-	names, adapters := r.buildMCPTools(server, discovered)
 
 	r.mcpMu.Lock()
 	if r.mcpClosed {
 		r.mcpMu.Unlock()
+		serverLock.Unlock()
 		_ = client.Close()
 		return nil, nil, fmt.Errorf("MCP runtime is closed")
+	}
+	// 建连期间配置可能已被热更新：旧配置的连接不能再装回快照，否则下一次
+	// pushScopeRegistries 会把别的会话的新工具面覆盖成旧定义。
+	if current, ok := r.mcpServers[server]; !ok || current.Disabled ||
+		mcpServerFingerprint(current) != mcpServerFingerprint(cfg) {
+		r.mcpMu.Unlock()
+		serverLock.Unlock()
+		_ = client.Close()
+		return nil, nil, fmt.Errorf("MCP server %q configuration changed; retry after reload", server)
 	}
 	if r.mcpClients == nil {
 		r.mcpClients = make(map[string]*mcp.Client)
 	}
-	if r.mcpToolNames == nil {
-		r.mcpToolNames = make(map[string][]string)
+	if r.mcpPoolServer == nil {
+		r.mcpPoolServer = make(map[string]string)
 	}
-	if r.mcpToolsByServer == nil {
-		r.mcpToolsByServer = make(map[string][]tools.Tool)
+	if r.mcpDiscovered == nil {
+		r.mcpDiscovered = make(map[string][]mcp.DiscoveredTool)
 	}
 	if r.mcpLastUsed == nil {
 		r.mcpLastUsed = make(map[string]time.Time)
@@ -193,50 +275,258 @@ func (r *Runtime) acquireMCPClientLease(ctx context.Context, server string) (*mc
 	}
 	r.mcpScopes[server] = mcpProjectScope(cfg)
 	r.mcpFingerprints[server] = mcpServerFingerprint(cfg)
-	r.mcpClients[server] = client
-	r.mcpToolNames[server] = names
-	r.mcpToolsByServer[server] = adapters
-	r.mcpLastUsed[server] = time.Now()
+	r.mcpClients[poolKey] = client
+	r.mcpPoolServer[poolKey] = server
+	r.mcpDiscovered[server] = append([]mcp.DiscoveredTool(nil), discovered...)
+	r.mcpToolNames[server] = mcpToolNamesOf(server, discovered)
+	r.mcpLastUsed[poolKey] = time.Now()
 	r.mcpStatuses[server] = MCPServerStatus{
 		Name:      server,
 		State:     MCPStateConnected,
-		ToolCount: len(names),
-		Tools:     append([]string(nil), names...),
+		ToolCount: len(r.mcpToolNames[server]),
+		Tools:     append([]string(nil), r.mcpToolNames[server]...),
 	}
-	release := r.trackMCPInFlightLocked(server)
+	release := r.trackMCPInFlightLocked(poolKey)
 	r.mcpMu.Unlock()
+	serverLock.Unlock()
 	r.pushScopeRegistries()
 	r.notifyMCPStatus()
 	return client, release, nil
 }
 
+// setMCPFailureIfDisconnected 在没有其它可用连接时记录失败状态。
+func (r *Runtime) setMCPFailureIfDisconnected(server string, cfg config.MCPServerConfig, err error) {
+	state := MCPStateFailed
+	if _, isAuth := mcp.IsAuthError(err); isAuth {
+		state = MCPStateNeedsAuth
+	}
+	r.mcpMu.Lock()
+	hasOther := false
+	for key, srv := range r.mcpPoolServer {
+		if srv == server && r.mcpClients[key] != nil {
+			hasOther = true
+			break
+		}
+	}
+	if !hasOther {
+		if r.mcpStatuses == nil {
+			r.mcpStatuses = make(map[string]MCPServerStatus)
+		}
+		r.mcpStatuses[server] = MCPServerStatus{Name: server, State: state, Error: err.Error()}
+	}
+	r.mcpMu.Unlock()
+	mcpLog.Error("mcp.server.failed", "MCP server failed to connect", err, logging.Fields{
+		Status: string(state),
+		Context: map[string]any{
+			"server":    server,
+			"transport": mcpTransport(cfg),
+		},
+	})
+	if !hasOther {
+		r.notifyMCPStatus()
+	}
+}
+
+// mcpToolNamesOf 从 tools/list 结果生成对外的工具名（带 server 前缀、去重）。
+func mcpToolNamesOf(server string, discovered []mcp.DiscoveredTool) []string {
+	names := make([]string, 0, len(discovered))
+	seen := make(map[string]bool, len(discovered))
+	for _, dt := range discovered {
+		exposed := mcpExposedToolName(server, dt.Name)
+		if seen[exposed] {
+			continue
+		}
+		seen[exposed] = true
+		names = append(names, exposed)
+	}
+	return names
+}
+
+// mcpToolsForSessionProject 返回本项目可见、绑定到该会话 isolation scope 的
+// MCP 工具。默认 session 隔离下工具实例绑定本会话的连接池；只有
+// Isolation=workspace 的 server 才与其他会话共用同一个池键。
+func (r *Runtime) mcpToolsForSessionProject(sessionID, projectRoot string) []tools.Tool {
+	type view struct {
+		server     string
+		poolKey    string
+		discovered []mcp.DiscoveredTool
+	}
+	var views []view
+	r.mcpMu.Lock()
+	for server, cfg := range r.mcpServers {
+		if cfg.Disabled || !mcpServerAvailableInProject(cfg, projectRoot) {
+			continue
+		}
+		discovered := r.mcpDiscovered[server]
+		if len(discovered) == 0 {
+			// 还没连过（catalog 也尚未就绪）：等连接完成后 pushScopeRegistries。
+			continue
+		}
+		views = append(views, view{
+			server:     server,
+			poolKey:    mcpPoolKey(server, cfg, sessionID, projectRoot),
+			discovered: append([]mcp.DiscoveredTool(nil), discovered...),
+		})
+	}
+	r.mcpMu.Unlock()
+
+	var out []tools.Tool
+	for _, v := range views {
+		out = append(out, r.buildMCPTools(v.server, v.poolKey, v.discovered)...)
+	}
+	return out
+}
+
+// ensureMCPForSession 为会话按需建立 session-isolated 连接。
+//
+// 工具目录来自 catalog/任一已连接池，因此工具面在连接建立前就已可见；
+// 这里只保证「本会话自己的执行连接」在后台补齐。默认会话隔离下每个会话
+// 一条连接，只有 Isolation=workspace 的 server 会按项目共享。
+func (r *Runtime) ensureMCPForSession(sessionID, projectRoot string) {
+	if r == nil || sessionID == "" {
+		return
+	}
+	type target struct {
+		server  string
+		cfg     config.MCPServerConfig
+		poolKey string
+	}
+	var targets []target
+	r.mcpMu.Lock()
+	if r.mcpClosed {
+		r.mcpMu.Unlock()
+		return
+	}
+	for server, cfg := range r.mcpServers {
+		if cfg.Disabled || !mcpServerAvailableInProject(cfg, projectRoot) {
+			continue
+		}
+		poolKey := mcpPoolKey(server, cfg, sessionID, projectRoot)
+		if r.mcpClients[poolKey] != nil || r.mcpPending[poolKey] {
+			continue
+		}
+		if r.mcpPending == nil {
+			r.mcpPending = make(map[string]bool)
+		}
+		r.mcpPending[poolKey] = true
+		targets = append(targets, target{server: server, cfg: cfg, poolKey: poolKey})
+	}
+	r.mcpMu.Unlock()
+
+	for _, t := range targets {
+		t := t
+		go r.mountSessionPool(t.server, t.cfg, t.poolKey)
+	}
+}
+
+// mountSessionPool 为一个会话建立一条连接。失败只影响该会话的池；
+// 状态页只在没有任何健康连接时才转红。
+func (r *Runtime) mountSessionPool(server string, cfg config.MCPServerConfig, poolKey string) {
+	defer func() {
+		r.mcpMu.Lock()
+		delete(r.mcpPending, poolKey)
+		r.mcpMu.Unlock()
+	}()
+
+	serverLock := r.mcpServerLock(server)
+	serverLock.Lock()
+
+	r.mcpMu.Lock()
+	if r.mcpClosed || r.mcpClients[poolKey] != nil {
+		r.mcpMu.Unlock()
+		serverLock.Unlock()
+		return
+	}
+	current, ok := r.mcpServers[server]
+	r.mcpMu.Unlock()
+	if !ok || current.Disabled || mcpServerFingerprint(current) != mcpServerFingerprint(cfg) {
+		serverLock.Unlock()
+		return
+	}
+
+	client, discovered, err := mountMCPServer(context.Background(), cfg)
+	if err != nil {
+		r.setMCPFailureIfDisconnected(server, cfg, err)
+		serverLock.Unlock()
+		return
+	}
+
+	r.mcpMu.Lock()
+	if r.mcpClosed || r.mcpClients[poolKey] != nil {
+		r.mcpMu.Unlock()
+		serverLock.Unlock()
+		_ = client.Close()
+		return
+	}
+	// 建连期间配置又变了：不要装回旧配置。
+	if latest, ok := r.mcpServers[server]; !ok || latest.Disabled ||
+		mcpServerFingerprint(latest) != mcpServerFingerprint(cfg) {
+		r.mcpMu.Unlock()
+		serverLock.Unlock()
+		_ = client.Close()
+		return
+	}
+	if r.mcpClients == nil {
+		r.mcpClients = make(map[string]*mcp.Client)
+	}
+	if r.mcpPoolServer == nil {
+		r.mcpPoolServer = make(map[string]string)
+	}
+	if r.mcpDiscovered == nil {
+		r.mcpDiscovered = make(map[string][]mcp.DiscoveredTool)
+	}
+	if r.mcpLastUsed == nil {
+		r.mcpLastUsed = make(map[string]time.Time)
+	}
+	r.mcpClients[poolKey] = client
+	r.mcpPoolServer[poolKey] = server
+	r.mcpDiscovered[server] = append([]mcp.DiscoveredTool(nil), discovered...)
+	r.mcpToolNames[server] = mcpToolNamesOf(server, discovered)
+	r.mcpLastUsed[poolKey] = time.Now()
+	if _, ok := r.mcpStatuses[server]; !ok || r.mcpStatuses[server].State != MCPStateConnected {
+		r.mcpStatuses[server] = MCPServerStatus{
+			Name:      server,
+			State:     MCPStateConnected,
+			ToolCount: len(r.mcpToolNames[server]),
+			Tools:     append([]string(nil), r.mcpToolNames[server]...),
+		}
+	}
+	r.mcpMu.Unlock()
+	serverLock.Unlock()
+	r.pushScopeRegistries()
+	r.notifyMCPStatus()
+}
+
 // trackMCPInFlightLocked 登记一次在途调用，返回幂等的释放函数。调用方需持有 mcpMu。
-func (r *Runtime) trackMCPInFlightLocked(server string) func() {
+//
+// poolKey 是「server + isolation scope」的连接池键：同一会话/工作区的连接
+// 共享计数，最后一个调用释放后才关闭被替换/移除的连接（对齐原版 refs 语义）。
+func (r *Runtime) trackMCPInFlightLocked(poolKey string) func() {
 	if r.mcpInFlight == nil {
 		r.mcpInFlight = make(map[string]int)
 	}
-	r.mcpInFlight[server]++
+	r.mcpInFlight[poolKey]++
 	var once atomic.Bool
 	return func() {
 		if once.Swap(true) {
 			return
 		}
 		r.mcpMu.Lock()
-		if r.mcpInFlight[server] > 0 {
-			r.mcpInFlight[server]--
-			if r.mcpInFlight[server] == 0 {
-				delete(r.mcpInFlight, server)
+		if r.mcpInFlight[poolKey] > 0 {
+			r.mcpInFlight[poolKey]--
+			if r.mcpInFlight[poolKey] == 0 {
+				delete(r.mcpInFlight, poolKey)
 			}
 		}
 		if r.mcpLastUsed == nil {
 			r.mcpLastUsed = make(map[string]time.Time)
 		}
-		r.mcpLastUsed[server] = time.Now()
+		r.mcpLastUsed[poolKey] = time.Now()
 		var retired []*mcp.Client
-		if r.mcpInFlight[server] == 0 {
-			if list := r.mcpRetired[server]; len(list) > 0 {
+		if r.mcpInFlight[poolKey] == 0 {
+			if list := r.mcpRetired[poolKey]; len(list) > 0 {
 				retired = list
-				delete(r.mcpRetired, server)
+				delete(r.mcpRetired, poolKey)
 			}
 		}
 		r.mcpMu.Unlock()
@@ -254,13 +544,13 @@ func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
 	now := time.Now()
 	var closed []*mcp.Client
 	r.mcpMu.Lock()
-	for server, client := range r.mcpClients {
-		if r.mcpInFlight[server] > 0 {
+	for poolKey, client := range r.mcpClients {
+		if r.mcpInFlight[poolKey] > 0 {
 			continue
 		}
-		last, ok := r.mcpLastUsed[server]
+		last, ok := r.mcpLastUsed[poolKey]
 		if !ok || now.Sub(last) >= idle {
-			delete(r.mcpClients, server)
+			delete(r.mcpClients, poolKey)
 			closed = append(closed, client)
 		}
 	}
@@ -407,26 +697,38 @@ func (r *Runtime) RefreshMCPToolsAsync() {
 	}()
 }
 
-// refreshMCPTools 并发探测各 server 的工具清单；单个失败不影响其它 server。
+// refreshMCPTools 并发探测各连接池的工具清单；单个失败不影响其它池。
 func (r *Runtime) refreshMCPTools(ctx context.Context, clients map[string]*mcp.Client) {
+	r.mcpMu.Lock()
+	poolServer := make(map[string]string, len(clients))
+	for poolKey := range clients {
+		poolServer[poolKey] = r.mcpPoolServer[poolKey]
+	}
+	r.mcpMu.Unlock()
+
 	type refreshResult struct {
-		name   string
-		client *mcp.Client
-		tools  []mcp.DiscoveredTool
-		err    error
+		poolKey string
+		server  string
+		client  *mcp.Client
+		tools   []mcp.DiscoveredTool
+		err     error
 	}
 	results := make(chan refreshResult, len(clients))
 	sem := make(chan struct{}, mcpMountConcurrency)
 	var wg sync.WaitGroup
-	for name, client := range clients {
-		name, client := name, client
+	for poolKey, client := range clients {
+		poolKey, client := poolKey, client
+		server := poolServer[poolKey]
+		if server == "" {
+			server = mcpServerOfPoolKey(poolKey)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			discovered, err := client.ListTools(ctx)
-			results <- refreshResult{name: name, client: client, tools: discovered, err: err}
+			results <- refreshResult{poolKey: poolKey, server: server, client: client, tools: discovered, err: err}
 		}()
 	}
 	go func() {
@@ -440,73 +742,57 @@ func (r *Runtime) refreshMCPTools(ctx context.Context, clients map[string]*mcp.C
 			mcpLog.Warn("mcp.tools.refresh_failed", "MCP tools/list refresh failed", logging.Fields{
 				Status: "failed",
 				Context: map[string]any{
-					"server": res.name,
+					"server": res.server,
 					"error":  res.err.Error(),
 				},
 			})
 			continue
 		}
-		r.applyRefreshedMCPTools(res.name, res.client, res.tools)
+		r.applyRefreshedMCPTools(res.server, res.poolKey, res.client, res.tools)
 	}
-	// 所有 server 刷新完统一推一次：每个 server 各推一轮会让
+	// 所有连接刷新完统一推一次：每个 server 各推一轮会让
 	// 会话注册表被重建 servers × sessions 次。
 	r.pushScopeRegistries()
 }
 
-// applyRefreshedMCPTools 把一次 tools/list 的结果差量写回注册表与状态快照。
+// mcpServerOfPoolKey 从池键还原 server 名（key = server + "\x00" + scope）。
+func mcpServerOfPoolKey(poolKey string) string {
+	if i := strings.Index(poolKey, "\x00"); i >= 0 {
+		return poolKey[:i]
+	}
+	return poolKey
+}
+
+// applyRefreshedMCPTools 把一次 tools/list 的结果写回工具目录与状态快照。
 //
-// 先 Replace 再 Remove：刷新窗口内同名工具始终可用；只有真正消失的
-// 工具才会被摘掉，不会出现「先清空再补」的空档。
-func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, discovered []mcp.DiscoveredTool) {
-	if r.Registry == nil {
-		return
-	}
-	names := make([]string, 0, len(discovered))
-	seen := make(map[string]bool, len(discovered))
-	for _, dt := range discovered {
-		exposed := mcpExposedToolName(server, dt.Name)
-		if seen[exposed] {
-			continue
-		}
-		seen[exposed] = true
-		names = append(names, exposed)
-	}
+// 工具实例由各会话注册表按目录即时构造，刷新只更新 server 级目录；
+// 下一次请求会重新投影，描述/参数 schema 随之更新。
+func (r *Runtime) applyRefreshedMCPTools(server, poolKey string, client *mcp.Client, discovered []mcp.DiscoveredTool) {
+	names := mcpToolNamesOf(server, discovered)
 
 	r.mcpMu.Lock()
-	if r.mcpClients[server] != client {
+	// 连接可能在探测期间被重连替换；不要用旧 client 的结果覆盖新快照。
+	if r.mcpClosed || r.mcpClients[poolKey] != client {
 		r.mcpMu.Unlock()
 		return
 	}
 	old := append([]string(nil), r.mcpToolNames[server]...)
-	r.mcpMu.Unlock()
-
-	// 名字没变也要 Replace：工具描述/参数 schema 可能在 server 端改过，
-	// 下一轮请求必须拿到最新定义。只有名字集合变化才更新状态并通知 UI。
 	nameSetChanged := !sameStringSet(old, names)
-
-	names, adapters := r.buildMCPTools(server, discovered)
-
-	r.mcpMu.Lock()
-	if r.mcpClosed || r.mcpClients[server] != client {
-		r.mcpMu.Unlock()
-		return
+	if r.mcpDiscovered == nil {
+		r.mcpDiscovered = make(map[string][]mcp.DiscoveredTool)
 	}
-	if r.mcpToolsByServer == nil {
-		r.mcpToolsByServer = make(map[string][]tools.Tool)
-	}
-	r.mcpToolsByServer[server] = adapters
-	r.mcpMu.Unlock()
-
-	nextSet := make(map[string]bool, len(names))
-	for _, name := range names {
-		nextSet[name] = true
-	}
-	var removed []string
-	for _, name := range old {
-		if !nextSet[name] {
-			removed = append(removed, name)
+	r.mcpDiscovered[server] = append([]mcp.DiscoveredTool(nil), discovered...)
+	r.mcpToolNames[server] = append([]string(nil), names...)
+	if nameSetChanged {
+		r.mcpStatuses[server] = MCPServerStatus{
+			Name:      server,
+			State:     MCPStateConnected,
+			ToolCount: len(names),
+			Tools:     append([]string(nil), names...),
 		}
 	}
+	r.mcpMu.Unlock()
+
 	if !nameSetChanged {
 		return
 	}
@@ -514,34 +800,29 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	for _, name := range old {
 		oldSet[name] = true
 	}
-	var added []string
+	nextSet := make(map[string]bool, len(names))
+	for _, name := range names {
+		nextSet[name] = true
+	}
+	added := 0
 	for _, name := range names {
 		if !oldSet[name] {
-			added = append(added, name)
+			added++
 		}
 	}
-
-	r.mcpMu.Lock()
-	// 连接可能在探测期间被重连替换；不要用旧 client 的结果覆盖新快照。
-	if r.mcpClosed || r.mcpClients[server] != client {
-		r.mcpMu.Unlock()
-		return
+	removed := 0
+	for _, name := range old {
+		if !nextSet[name] {
+			removed++
+		}
 	}
-	r.mcpToolNames[server] = append([]string(nil), names...)
-	r.mcpStatuses[server] = MCPServerStatus{
-		Name:      server,
-		State:     MCPStateConnected,
-		ToolCount: len(names),
-		Tools:     append([]string(nil), names...),
-	}
-	r.mcpMu.Unlock()
 	r.notifyMCPStatus()
 	mcpLog.Info("mcp.tools.refreshed", "MCP tool list refreshed", logging.Fields{
 		Status: "completed",
 		Context: map[string]any{
 			"server":  server,
-			"added":   len(added),
-			"removed": len(removed),
+			"added":   added,
+			"removed": removed,
 		},
 	})
 }
@@ -663,8 +944,12 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		oldStatuses[name] = st
 	}
 	connected := make(map[string]bool, len(r.mcpClients))
-	for name := range r.mcpClients {
-		connected[name] = true
+	for poolKey := range r.mcpClients {
+		server := r.mcpPoolServer[poolKey]
+		if server == "" {
+			server = mcpServerOfPoolKey(poolKey)
+		}
+		connected[server] = true
 	}
 	r.mcpMu.Unlock()
 
@@ -677,15 +962,17 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 	}
 
 	// 2. 先下线即将重建的 server，以及已经不在配置里的 server。
+	//    配置变更会同时清掉 catalog 池与该 server 的所有会话/工作区池；
+	//    会话的工具绑定仍在，下一次执行按新配置重连。
 	detached := false
 	for name := range fingerprints {
 		if _, keep := filtered[name]; !keep {
-			r.detachMCPServer(name)
+			r.detachMCPServerPools(name)
 			detached = true
 		}
 	}
 	for name := range toMount {
-		r.detachMCPServer(name)
+		r.detachMCPServerPools(name)
 	}
 
 	// 3. 先发布一轮状态：停用/不在当前项目/正在连接/保持原状态。
@@ -764,19 +1051,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		if res.err != nil {
 			// 401/403 单独归为 needs_auth：UI 据此提示「需要授权 / 填写 Token」，
 			// 而不是笼统的「连接失败」让人以为命令写错。
-			state := MCPStateFailed
-			if _, isAuth := mcp.IsAuthError(res.err); isAuth {
-				state = MCPStateNeedsAuth
-			}
-			mcpLog.Error("mcp.server.failed", "MCP server failed to connect", res.err, logging.Fields{
-				Status: string(state),
-				Context: map[string]any{
-					"server":    res.name,
-					"transport": mcpTransport(res.cfg),
-				},
-			})
-			r.setMCPStatus(MCPServerStatus{Name: res.name, State: state, Error: res.err.Error()})
-			r.notifyMCPStatus()
+			r.setMCPFailureIfDisconnected(res.name, res.cfg, res.err)
 			continue
 		}
 
@@ -788,19 +1063,36 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			continue
 		}
 
-		names, adapters := r.buildMCPTools(res.name, res.tools)
+		catalogKey := mcpCatalogPoolKey(res.name)
+		names := mcpToolNamesOf(res.name, res.tools)
+		serverLock := r.mcpServerLock(res.name)
+		serverLock.Lock()
 		r.mcpMu.Lock()
 		if r.mcpClosed {
 			r.mcpMu.Unlock()
+			serverLock.Unlock()
 			_ = res.client.Close()
 			continue
 		}
-		r.mcpClients[res.name] = res.client
-		r.mcpToolNames[res.name] = append([]string(nil), names...)
-		if r.mcpToolsByServer == nil {
-			r.mcpToolsByServer = make(map[string][]tools.Tool)
+		// 建连期间配置又变了：不要把旧配置装回快照。
+		if current, ok := r.mcpServers[res.name]; !ok || current.Disabled ||
+			mcpServerFingerprint(current) != mcpServerFingerprint(res.cfg) {
+			r.mcpMu.Unlock()
+			serverLock.Unlock()
+			_ = res.client.Close()
+			continue
 		}
-		r.mcpToolsByServer[res.name] = adapters
+		if existing := r.mcpClients[catalogKey]; existing != nil {
+			// 并发路径已经建立了 catalog 连接：保留先到的那条。
+			r.mcpMu.Unlock()
+			serverLock.Unlock()
+			_ = res.client.Close()
+			continue
+		}
+		r.mcpClients[catalogKey] = res.client
+		r.mcpPoolServer[catalogKey] = res.name
+		r.mcpDiscovered[res.name] = append([]mcp.DiscoveredTool(nil), res.tools...)
+		r.mcpToolNames[res.name] = append([]string(nil), names...)
 		r.mcpFingerprints[res.name] = mcpServerFingerprint(res.cfg)
 		if r.mcpScopes == nil {
 			r.mcpScopes = make(map[string]string)
@@ -809,7 +1101,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		if r.mcpLastUsed == nil {
 			r.mcpLastUsed = make(map[string]time.Time)
 		}
-		r.mcpLastUsed[res.name] = time.Now()
+		r.mcpLastUsed[catalogKey] = time.Now()
 		r.mcpStatuses[res.name] = MCPServerStatus{
 			Name:      res.name,
 			State:     MCPStateConnected,
@@ -817,6 +1109,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			Tools:     append([]string(nil), names...),
 		}
 		r.mcpMu.Unlock()
+		serverLock.Unlock()
 		mcpLog.Info("mcp.server.connected", "MCP server connected", logging.Fields{
 			Status: "completed",
 			Context: map[string]any{
@@ -830,42 +1123,68 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 	r.pushScopeRegistries()
 }
 
-// detachMCPServer 摘下该 server 的工具并关闭连接。
+// detachMCPServerPools 摘下该 server 的所有连接池（catalog + 会话/工作区）
+// 并关闭连接。配置变更/删除时调用。
 //
-// 工具不在全局 Registry 里：下一次 pushScopeRegistries 会按新快照替换各会话
-// 注册表，旧 adapter 随之不可见。
-func (r *Runtime) detachMCPServer(name string) {
+// 工具绑定仍在各会话注册表里：下一次执行会按新配置重新建连；下一次
+// pushScopeRegistries 会按新目录替换注册表，旧绑定随之不可见。
+func (r *Runtime) detachMCPServerPools(name string) {
+	// 与该 server 的建连串行化：配置变更不能和一次正在进行的 mount 交叉，
+	// 否则旧配置的连接可能在 detach 之后才装回快照。
+	serverLock := r.mcpServerLock(name)
+	serverLock.Lock()
+	defer serverLock.Unlock()
+
+	var closeNow []*mcp.Client
 	r.mcpMu.Lock()
-	client := r.mcpClients[name]
-	delete(r.mcpClients, name)
+	for poolKey, client := range r.mcpClients {
+		server := r.mcpPoolServer[poolKey]
+		if server == "" {
+			server = mcpServerOfPoolKey(poolKey)
+		}
+		if server != name {
+			continue
+		}
+		delete(r.mcpClients, poolKey)
+		delete(r.mcpPoolServer, poolKey)
+		delete(r.mcpLastUsed, poolKey)
+		// 配置移除时如果还有调用在途，先退役，等最后一个调用释放后再关
+		// （对齐原版：配置移除等 lease/refs 归零）。没有在途调用则立即关闭。
+		if client != nil && r.mcpInFlight[poolKey] > 0 {
+			if r.mcpRetired == nil {
+				r.mcpRetired = make(map[string][]*mcp.Client)
+			}
+			r.mcpRetired[poolKey] = append(r.mcpRetired[poolKey], client)
+			continue
+		}
+		if r.mcpInFlight[poolKey] == 0 {
+			delete(r.mcpInFlight, poolKey)
+		}
+		closeNow = append(closeNow, client)
+	}
+	for poolKey := range r.mcpPending {
+		if mcpServerOfPoolKey(poolKey) == name {
+			delete(r.mcpPending, poolKey)
+		}
+	}
+	delete(r.mcpDiscovered, name)
 	delete(r.mcpToolNames, name)
-	delete(r.mcpToolsByServer, name)
 	delete(r.mcpScopes, name)
 	delete(r.mcpFingerprints, name)
-	delete(r.mcpLastUsed, name)
-	// 配置移除时如果还有调用在途，先退役，等最后一个调用释放后再关
-	// （对齐原版：配置移除等 lease/refs 归零）。没有在途调用则立即关闭。
-	if client != nil && r.mcpInFlight[name] > 0 {
-		if r.mcpRetired == nil {
-			r.mcpRetired = make(map[string][]*mcp.Client)
-		}
-		r.mcpRetired[name] = append(r.mcpRetired[name], client)
-		client = nil
-	}
 	r.mcpMu.Unlock()
-	if client != nil {
+	for _, client := range closeNow {
 		_ = client.Close()
 	}
 }
 
-// registerMCPTools 把服务端工具以 mcp__<server>__<tool> 的名字注册进 Registry。
 // mcpToolBinding 是一个 MCP 工具在会话注册表里的绑定。
 //
-// 它不持有 client：空闲回收会关闭连接，下一次执行时按 server 名重新取/建，
-// 因此工具面不会因为连接被回收而消失。
+// 它不持有 client：poolKey 跟随创建它的会话/工作区，空闲回收或配置变更
+// 关闭连接后，下一次执行按同一池键重新取/建，因此工具面不会因为回收而消失。
 type mcpToolBinding struct {
 	runtime *Runtime
 	server  string
+	poolKey string
 	exposed string
 	dt      mcp.DiscoveredTool
 	meta    tools.ToolMetadata
@@ -874,7 +1193,7 @@ type mcpToolBinding struct {
 func (t *mcpToolBinding) Metadata() tools.ToolMetadata { return t.meta }
 
 func (t *mcpToolBinding) Execute(ctx context.Context, input json.RawMessage) (string, error) {
-	client, release, err := t.runtime.acquireMCPClientLease(ctx, t.server)
+	client, release, err := t.runtime.acquireMCPClientLeaseForPool(ctx, t.server, t.poolKey)
 	if err != nil {
 		return "", err
 	}
@@ -882,11 +1201,11 @@ func (t *mcpToolBinding) Execute(ctx context.Context, input json.RawMessage) (st
 	return mcp.NewToolAdapterAs(client, t.exposed, t.dt).Execute(ctx, input)
 }
 
-// buildMCPTools 构造一个 server 的工具绑定（不注册到全局 Registry）。
+// buildMCPTools 构造一个连接池可见的工具绑定（不注册到全局 Registry）。
 //
-// 工具按会话项目注入：同名工具在不同项目里可以各有实例，互不覆盖。
-func (r *Runtime) buildMCPTools(serverName string, discovered []mcp.DiscoveredTool) ([]string, []tools.Tool) {
-	names := make([]string, 0, len(discovered))
+// 工具按会话项目与 isolation scope 注入：默认 session 隔离下，不同会话
+// 拿到的是不同连接上的工具实例；workspace 隔离的 server 才共享连接。
+func (r *Runtime) buildMCPTools(serverName, poolKey string, discovered []mcp.DiscoveredTool) []tools.Tool {
 	adapters := make([]tools.Tool, 0, len(discovered))
 	seen := make(map[string]bool, len(discovered))
 	for _, dt := range discovered {
@@ -895,16 +1214,16 @@ func (r *Runtime) buildMCPTools(serverName string, discovered []mcp.DiscoveredTo
 			continue
 		}
 		seen[exposed] = true
-		names = append(names, exposed)
 		adapters = append(adapters, &mcpToolBinding{
 			runtime: r,
 			server:  serverName,
+			poolKey: poolKey,
 			exposed: exposed,
 			dt:      dt,
 			meta:    mcp.NewToolAdapterAs(nil, exposed, dt).Metadata(),
 		})
 	}
-	return names, adapters
+	return adapters
 }
 
 func (r *Runtime) setMCPStatus(st MCPServerStatus) {
@@ -977,4 +1296,43 @@ func sanitizeMCPToolName(raw, fallback string) string {
 		return fallback
 	}
 	return out
+}
+
+// releaseSessionMCP 关闭某个会话独占的连接池（session isolation）。
+// workspace isolation 的池可能仍被同项目其他会话使用，不能动。
+func (r *Runtime) releaseSessionMCP(sessionID string) {
+	if r == nil || sessionID == "" {
+		return
+	}
+	suffix := "\x00session:" + sessionID
+	var closeNow []*mcp.Client
+	r.mcpMu.Lock()
+	for poolKey, client := range r.mcpClients {
+		if !strings.HasSuffix(poolKey, suffix) {
+			continue
+		}
+		delete(r.mcpClients, poolKey)
+		delete(r.mcpPoolServer, poolKey)
+		delete(r.mcpLastUsed, poolKey)
+		if client != nil && r.mcpInFlight[poolKey] > 0 {
+			if r.mcpRetired == nil {
+				r.mcpRetired = make(map[string][]*mcp.Client)
+			}
+			r.mcpRetired[poolKey] = append(r.mcpRetired[poolKey], client)
+			continue
+		}
+		if r.mcpInFlight[poolKey] == 0 {
+			delete(r.mcpInFlight, poolKey)
+		}
+		closeNow = append(closeNow, client)
+	}
+	for poolKey := range r.mcpPending {
+		if strings.HasSuffix(poolKey, suffix) {
+			delete(r.mcpPending, poolKey)
+		}
+	}
+	r.mcpMu.Unlock()
+	for _, client := range closeNow {
+		_ = client.Close()
+	}
 }

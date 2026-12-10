@@ -162,8 +162,12 @@ type Runtime struct {
 	SessStore        session.Store
 	ModelClient      loop.ModelClient
 	TurnLoop         *loop.TurnLoop
-	Retriever        *recall.MemoryRetriever
-	Extractor        *extraction.MemoryExtractor
+	// todoStore 按会话保存 TodoRead/TodoWrite 状态。对齐原版
+	// sessionStore.readTodos/updateTodos({sessionID})：进程级单例会让
+	// A 会话的待办串到 B，B 再写会覆盖 A。
+	todoStore *builtin.TodoStore
+	Retriever *recall.MemoryRetriever
+	Extractor *extraction.MemoryExtractor
 	// memoryEnabled 是记忆总开关：关闭时 Retriever/Extractor 不接入 TurnLoop，
 	// 已沉淀的记忆文件保留，重新开启后立即恢复召回与异步提炼。
 	memoryEnabled   bool
@@ -216,27 +220,41 @@ type Runtime struct {
 	// workspaceTools / skillTool 供 SetWorkspace 统一重绑工具根与技能目录。
 	workspaceTools []tools.WorkspaceAware
 	skillTool      *skills.SkillTool
-	// MCP 运行态：用户配置的 MCP server 连接、工具名与状态。
+	// MCP 运行态：用户配置的 MCP server 连接、工具目录与状态。
 	//
-	// mcpApplyMu 串行化「重挂」操作（避免两次配置变更同时关闭/建立同一 client）；
+	// 连接按「server + isolation scope」分池（对齐原版 pool 的 lease 语义）：
+	// 默认每个会话一条连接，只有 Isolation=workspace 的 server 才在同一
+	// 项目/工作区内共享；catalog 池用固定 scope 只服务设置页状态与工具目录。
+	//
+	// mcpApplyMu 串行化「配置重挂」（避免两次配置变更同时关闭/建立同一 client）；
 	// mcpMu 只保护下面的快照字段，不能被网络/子进程 IO 长时间持有。
 	mcpApplyMu sync.Mutex
-	mcpMu      sync.Mutex
-	mcpClosed  bool
+	// mcpServerLocks 按 server 串行化「取连接/建连接」，不串行化不同 server：
+	// 一个 server 的握手最长可到 30s，用全局锁会让别的会话重连被它拖住。
+	mcpServerLocksMu sync.Mutex
+	mcpServerLocks   map[string]*sync.Mutex
+	mcpMu            sync.Mutex
+	mcpClosed        bool
 	// mcpRefreshing 防止回合边界刷新重叠：一次 tools/list 可能涉及多个远端，
 	// 每轮都并发重入会把设置页状态搅乱。
 	mcpRefreshing bool
-	mcpClients    map[string]*mcp.Client
-	mcpToolNames  map[string][]string
-	// mcpToolsByServer 持有每个 server 的工具实例。它们不再进全局 Registry，
-	// 而是按会话项目注入（见 registryForWorkspace）。
-	mcpToolsByServer map[string][]tools.Tool
+	// mcpClients 的 key 是 mcpPoolKey（server + "\x00" + isolation scope）。
+	mcpClients map[string]*mcp.Client
+	// mcpPoolServer 反查每个池属于哪个 server（detach/状态聚合用）。
+	mcpPoolServer map[string]string
+	// mcpToolNames 是每个 server 的最近一次工具目录（状态页展示）。
+	mcpToolNames map[string][]string
+	// mcpDiscovered 是每个 server 的最近一次 tools/list 快照，供会话注册表
+	// 立即投影工具面（连接按需建立，工具面不因回收而消失）。
+	mcpDiscovered map[string][]mcp.DiscoveredTool
 	// mcpLastUsed 记录每个连接最近一次被使用/建立的时刻，回合边界按空闲阈值回收。
 	mcpLastUsed map[string]time.Time
-	// mcpInFlight 记录每个 server 正在执行的调用数；空闲回收跳过这些连接。
+	// mcpInFlight 记录每个连接正在执行的调用数；空闲回收/配置移除跳过这些连接。
 	mcpInFlight map[string]int
-	// mcpRetired 保存「配置已移除但仍有调用在途」的连接，最后一个调用释放后关闭。
-	mcpRetired      map[string][]*mcp.Client
+	// mcpRetired 保存「配置已变或移除但仍有调用在途」的连接，最后一个调用释放后关闭。
+	mcpRetired map[string][]*mcp.Client
+	// mcpPending 记录正在异步建立的连接，避免 NewSessionRunner/回合入口重复 spawn。
+	mcpPending      map[string]bool
 	mcpFingerprints map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
@@ -644,7 +662,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	var pluginProj *plugin.Projector
 	var pluginToolNames []string
 	if t, err := newPluginTarget(ctx, pluginStore, cfg, rcfg.WorkspacePath, rcfg.WorkspacePath, true); err == nil && t != nil {
-		pluginTargets[t.execDir] = t
+		pluginTargets[pluginTargetKey(t.execDir, "")] = t
 		pluginProj = t.proj
 		pluginToolNames = t.names
 	}
@@ -763,6 +781,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		SessStore:          sessStore,
 		ModelClient:        modelClient,
 		TurnLoop:           agentLoop,
+		todoStore:          todoStore,
 		Retriever:          retriever,
 		Extractor:          extractor,
 		memoryEnabled:      memoryEnabled,
@@ -775,11 +794,14 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		pluginToolNames:  pluginToolNames,
 		pluginTargets:    pluginTargets,
 		mcpClients:       make(map[string]*mcp.Client),
+		mcpPoolServer:    make(map[string]string),
 		mcpToolNames:     make(map[string][]string),
-		mcpToolsByServer: make(map[string][]tools.Tool),
+		mcpDiscovered:    make(map[string][]mcp.DiscoveredTool),
 		mcpLastUsed:      make(map[string]time.Time),
 		mcpInFlight:      make(map[string]int),
 		mcpRetired:       make(map[string][]*mcp.Client),
+		mcpPending:       make(map[string]bool),
+		mcpServerLocks:   make(map[string]*sync.Mutex),
 		mcpFingerprints:  make(map[string]string),
 		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
@@ -1063,7 +1085,7 @@ func (r *Runtime) refreshPluginWorkspaceState() {
 	r.syncPluginAgentDirs()
 
 	r.pluginMu.Lock()
-	if t := r.lookupPluginTarget(absOrSelf(r.workspacePath)); t != nil {
+	if t := r.lookupPluginTarget("", absOrSelf(r.workspacePath)); t != nil {
 		r.PluginProj = t.proj
 		r.pluginToolNames = append([]string(nil), t.names...)
 	}
@@ -2407,14 +2429,22 @@ func (r *Runtime) Tools() []tools.ToolMetadata {
 	}
 	r.pluginTargetsMu.RUnlock()
 	r.mcpMu.Lock()
-	for _, adapters := range r.mcpToolsByServer {
-		for _, tool := range adapters {
-			if tool != nil {
-				add([]tools.ToolMetadata{tool.Metadata()})
-			}
-		}
+	discoveredByServer := make(map[string][]mcp.DiscoveredTool, len(r.mcpDiscovered))
+	for server, discovered := range r.mcpDiscovered {
+		discoveredByServer[server] = append([]mcp.DiscoveredTool(nil), discovered...)
 	}
 	r.mcpMu.Unlock()
+	for server, discovered := range discoveredByServer {
+		seenNames := make(map[string]bool, len(discovered))
+		for _, dt := range discovered {
+			exposed := mcpExposedToolName(server, dt.Name)
+			if seenNames[exposed] {
+				continue
+			}
+			seenNames[exposed] = true
+			add([]tools.ToolMetadata{mcp.NewToolAdapterAs(nil, exposed, dt).Metadata()})
+		}
+	}
 
 	out := make([]tools.ToolMetadata, 0, len(seen))
 	for _, m := range seen {
@@ -2609,14 +2639,19 @@ func (r *Runtime) Close() {
 		mcpClients = append(mcpClients, list...)
 	}
 	r.mcpClients = make(map[string]*mcp.Client)
+	r.mcpPoolServer = make(map[string]string)
 	r.mcpToolNames = make(map[string][]string)
-	r.mcpToolsByServer = make(map[string][]tools.Tool)
+	r.mcpDiscovered = make(map[string][]mcp.DiscoveredTool)
 	r.mcpLastUsed = make(map[string]time.Time)
 	r.mcpInFlight = make(map[string]int)
 	r.mcpRetired = make(map[string][]*mcp.Client)
+	r.mcpPending = make(map[string]bool)
 	r.mcpFingerprints = make(map[string]string)
 	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()
+	r.mcpServerLocksMu.Lock()
+	r.mcpServerLocks = make(map[string]*sync.Mutex)
+	r.mcpServerLocksMu.Unlock()
 	for _, client := range mcpClients {
 		_ = client.Close()
 	}
@@ -2704,7 +2739,11 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	key := runnerKey(sessionID, toolRoot)
 	r.runnersMu.Lock()
 	if existing := r.sessionRunners[key]; existing != nil && r.runnerOverlayRev[key] == overlayRev {
+		projectRoot := r.runnerMemoryRoot[key]
 		r.runnersMu.Unlock()
+		// 每次提交都补一次会话级 MCP 连接：热更新新增的 server、空闲回收后
+		// 的连接都由这里按需重建（内部 pending 去重，不会重复 spawn）。
+		r.ensureMCPForSession(sessionID, projectRoot)
 		return existing
 	}
 	r.runnersMu.Unlock()
@@ -2715,6 +2754,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	// 那里是 worktree cwd），项目身份要从会话记录里查 ProjectRoot。
 	// 查不到时退回执行目录——普通任务两者相同，行为不变。
 	memoryRoot := r.projectRootForSession(sessionID, toolRoot)
+	r.ensureMCPForSession(sessionID, memoryRoot)
 	retriever, extractor := r.memoryClientsFor(memoryRoot)
 	// 提取器按项目共享 store/client，但游标必须按会话独立：否则一个长会话
 	// 会把游标推到后面，短会话的 Extraction 永远判定「没有新消息」。
@@ -2723,7 +2763,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	}
 	// 保证本执行目录的插件投影存在（首次会话在这里按需建立；失败不阻塞
 	// 会话本身，工具面少掉插件，下一次重投影会补上）。
-	if _, err := r.pluginTargetFor(toolRoot, memoryRoot); err != nil {
+	if _, err := r.pluginTargetFor(sessionID, toolRoot, memoryRoot); err != nil {
 		log.Printf("plugin projection for %q: %v", toolRoot, err)
 	}
 	scope := r.buildSessionScope(sessionID, toolRoot, memoryRoot)
@@ -2861,14 +2901,14 @@ func (r *Runtime) SessionRunner(sessionID, workspacePath string) agentsession.Tu
 // ReleaseSessionRunner 丢弃某会话的 runner，避免表随会话数无限增长。
 //
 // 会话删除/关闭时调用。runner 本身很轻（状态机 + 一把锁），
-// 真正占资源的是模型客户端与工具，那些是共享的。
+// 真正占资源的是该会话自己的 MCP 连接与插件子进程池：
+// 默认 session 隔离后它们不再与其他会话共享，必须随会话一起释放。
 func (r *Runtime) ReleaseSessionRunner(sessionID string) {
 	if sessionID == "" {
 		return
 	}
 	prefix := sessionID + "\x00"
 	r.runnersMu.Lock()
-	defer r.runnersMu.Unlock()
 	for k := range r.sessionRunners {
 		if strings.HasPrefix(k, prefix) {
 			delete(r.sessionRunners, k)
@@ -2878,6 +2918,15 @@ func (r *Runtime) ReleaseSessionRunner(sessionID string) {
 			delete(r.runnerOverlayRev, k)
 		}
 	}
+	r.runnersMu.Unlock()
+
+	// 会话删除后待办没有归属，随 runner 一起释放，避免 map 无界增长。
+	if r.todoStore != nil {
+		r.todoStore.RemoveSession(sessionID)
+	}
+	// 关闭该会话独占的连接/子进程池；workspace 隔离的共享池不受影响。
+	r.releaseSessionMCP(sessionID)
+	r.releasePluginTargetsForSession(sessionID)
 }
 
 // runnerKey 是每会话 runner 的键：会话 ID + 工作区绝对路径。

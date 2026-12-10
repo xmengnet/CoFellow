@@ -19,18 +19,18 @@ func TestRefreshMCPTools_PicksUpServerSideChanges(t *testing.T) {
 	rt.Config = &config.AppConfig{MCPServers: servers}
 
 	rt.reloadMCPServers(context.Background(), servers, "")
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); !ok {
 		t.Fatal("alpha tool not registered after mount")
 	}
 
 	fake.setTools("beta", "gamma")
-	rt.refreshMCPTools(context.Background(), map[string]*mcp.Client{"srv": rt.mcpClients["srv"]})
+	rt.refreshMCPTools(context.Background(), map[string]*mcp.Client{mcpCatalogPoolKey("srv"): rt.mcpClients[mcpCatalogPoolKey("srv")]})
 
-	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); ok {
+	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); ok {
 		t.Fatal("stale MCP tool was not removed")
 	}
 	for _, name := range []string{"mcp__srv__beta", "mcp__srv__gamma"} {
-		if _, ok := rt.registryForWorkspace("", "").Get(name); !ok {
+		if _, ok := rt.registryForWorkspace("", "", "").Get(name); !ok {
 			t.Fatalf("%s not registered after refresh", name)
 		}
 	}
@@ -40,9 +40,9 @@ func TestRefreshMCPTools_PicksUpServerSideChanges(t *testing.T) {
 	}
 
 	// 同一份工具清单再刷一次：不应产生任何变化或误删。
-	rt.refreshMCPTools(context.Background(), map[string]*mcp.Client{"srv": rt.mcpClients["srv"]})
+	rt.refreshMCPTools(context.Background(), map[string]*mcp.Client{mcpCatalogPoolKey("srv"): rt.mcpClients[mcpCatalogPoolKey("srv")]})
 	for _, name := range []string{"mcp__srv__beta", "mcp__srv__gamma"} {
-		if _, ok := rt.registryForWorkspace("", "").Get(name); !ok {
+		if _, ok := rt.registryForWorkspace("", "", "").Get(name); !ok {
 			t.Fatalf("%s disappeared on idempotent refresh", name)
 		}
 	}

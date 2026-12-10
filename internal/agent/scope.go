@@ -48,7 +48,7 @@ func (r *Runtime) buildSessionScope(sessionID, toolRoot, projectRoot string) *se
 	}
 	projectInstructions, projectInstructionsPath := config.LoadProjectInstructions(toolRoot)
 	skillReg := r.skillsRegistryFor(toolRoot, projectRoot)
-	registry := r.registryForWorkspace(toolRoot, projectRoot)
+	registry := r.registryForWorkspace(sessionID, toolRoot, projectRoot)
 	// Skill 工具也必须按会话的工作区解析：只换提示词不换工具，会出现
 	// 「提示词列 A 的技能、Skill 工具从 B 加载」的分裂。
 	if r.skillTool != nil && registry != nil {

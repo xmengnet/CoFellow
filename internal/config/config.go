@@ -26,7 +26,11 @@ type MCPServerConfig struct {
 	// ProjectPath 是绑定项目的绝对路径：运行时只认路径，不依赖 UI 的项目库。
 	// 旧配置可能只有 ProjectID，重新保存设置时由 UI 补齐。
 	ProjectPath string `json:"projectPath,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	// Isolation 是连接隔离级别，对齐原版 McpServerConfig.isolation：
+	//   - "" / "session"：每个会话一条连接（默认，连接内状态不跨会话）；
+	//   - "workspace"：同一项目/工作区的会话共享一条连接（仅无状态 server 使用）。
+	Isolation string `json:"isolation,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
 }
 
 // ModelConfig 模型推理连接配置（由供应商 + 模型选择解析而来）

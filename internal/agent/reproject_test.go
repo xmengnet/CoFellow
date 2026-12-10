@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/plugin"
@@ -52,8 +53,8 @@ func TestPluginToolsAreScopedPerWorkspace(t *testing.T) {
 	wsA, wsB := t.TempDir(), t.TempDir()
 	rt.pluginTargetsMu.Lock()
 	rt.pluginTargets = map[string]*pluginTarget{
-		wsA: {execDir: wsA, tools: []tools.Tool{stubTool{name: "plugin__a_tool"}}},
-		wsB: {execDir: wsB, tools: []tools.Tool{stubTool{name: "plugin__b_tool"}}},
+		pluginTargetKey(wsA, ""): {execDir: wsA, tools: []tools.Tool{stubTool{name: "plugin__a_tool"}}},
+		pluginTargetKey(wsB, ""): {execDir: wsB, tools: []tools.Tool{stubTool{name: "plugin__b_tool"}}},
 	}
 	rt.pluginTargetsMu.Unlock()
 
@@ -64,8 +65,8 @@ func TestPluginToolsAreScopedPerWorkspace(t *testing.T) {
 		_, ok := reg.Get(name)
 		return ok
 	}
-	regA := rt.registryForWorkspace(wsA, wsA)
-	regB := rt.registryForWorkspace(wsB, wsB)
+	regA := rt.registryForWorkspace("", wsA, wsA)
+	regB := rt.registryForWorkspace("", wsB, wsB)
 	if !has(regA, "plugin__a_tool") || has(regA, "plugin__b_tool") {
 		t.Error("workspace A's registry exposed the wrong plugin tools")
 	}
@@ -188,4 +189,87 @@ func TestSetWorkspaceForAppliesProjectPluginOverrides(t *testing.T) {
 	if _, ok := rt.SkillReg.Get("plugin-demo-skill"); !ok {
 		t.Fatal("plugin skill should be visible in workspace B")
 	}
+}
+
+// TestPluginTargetsAreScopedPerSession: 同一执行目录的两个会话各有自己的
+// 插件投影/子进程池（原版插件 MCP 默认 session isolation），互不覆盖。
+func TestPluginTargetsAreScopedPerSession(t *testing.T) {
+	rt := newTestRuntime(t)
+	ws := t.TempDir()
+	rt.pluginTargetsMu.Lock()
+	rt.pluginTargets = map[string]*pluginTarget{
+		pluginTargetKey(ws, "sess-a"): {execDir: ws, project: ws, tools: []tools.Tool{stubTool{name: "plugin__a"}}},
+		pluginTargetKey(ws, "sess-b"): {execDir: ws, project: ws, tools: []tools.Tool{stubTool{name: "plugin__b"}}},
+	}
+	rt.pluginTargetsMu.Unlock()
+
+	has := func(reg *tools.Registry, name string) bool {
+		if reg == nil {
+			return false
+		}
+		_, ok := reg.Get(name)
+		return ok
+	}
+	regA := rt.registryForWorkspace("sess-a", ws, ws)
+	regB := rt.registryForWorkspace("sess-b", ws, ws)
+	if !has(regA, "plugin__a") || has(regA, "plugin__b") {
+		t.Error("session A saw the wrong plugin tools")
+	}
+	if !has(regB, "plugin__b") || has(regB, "plugin__a") {
+		t.Error("session B saw the wrong plugin tools")
+	}
+}
+
+// TestPluginTargetCloseDrainsInFlight: force 重投影关闭旧 target 时，
+// 必须等在途插件工具调用结束（最多 pluginTargetDrainTimeout），
+// 不能像旧实现那样直接关掉别的会话正在用的子进程。
+func TestPluginTargetCloseDrainsInFlight(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	tool := &blockingTool{started: started, release: release}
+	target := &pluginTarget{}
+	target.tools = wrapPluginTargetTools([]tools.Tool{tool}, target)
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = target.tools[0].Execute(context.Background(), nil)
+		close(done)
+	}()
+	<-started
+
+	closed := make(chan struct{})
+	go func() {
+		target.close()
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+		t.Fatal("close returned while a plugin tool call was still in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool call did not finish")
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not finish after the in-flight call drained")
+	}
+}
+
+type blockingTool struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingTool) Metadata() tools.ToolMetadata { return tools.ToolMetadata{Name: "blocking"} }
+
+func (b *blockingTool) Execute(context.Context, json.RawMessage) (string, error) {
+	close(b.started)
+	<-b.release
+	return "ok", nil
 }

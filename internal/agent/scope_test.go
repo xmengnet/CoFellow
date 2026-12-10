@@ -9,6 +9,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
 // TestBuildSessionScopeIsPerProject 锁定 P1 的装配口径：
@@ -104,12 +105,12 @@ func TestRuntimeToolsIncludesScopedTools(t *testing.T) {
 	}
 	rt.pluginTargetsMu.Lock()
 	rt.pluginTargets = map[string]*pluginTarget{
-		"/ws": {execDir: "/ws", tools: []tools.Tool{stubTool{name: "plugin_tool"}}},
+		pluginTargetKey("/ws", ""): {execDir: "/ws", tools: []tools.Tool{stubTool{name: "plugin_tool"}}},
 	}
 	rt.pluginTargetsMu.Unlock()
 	rt.mcpMu.Lock()
-	rt.mcpToolsByServer = map[string][]tools.Tool{
-		"srv": {stubTool{name: "mcp_tool"}},
+	rt.mcpDiscovered = map[string][]mcp.DiscoveredTool{
+		"srv": {{Name: "tool"}},
 	}
 	rt.mcpMu.Unlock()
 
@@ -119,7 +120,7 @@ func TestRuntimeToolsIncludesScopedTools(t *testing.T) {
 		got[meta.Name] = true
 		names = append(names, meta.Name)
 	}
-	for _, want := range []string{"builtin_tool", "plugin_tool", "mcp_tool"} {
+	for _, want := range []string{"builtin_tool", "plugin_tool", "mcp__srv__tool"} {
 		if !got[want] {
 			t.Errorf("Tools() missing %q: %v", want, names)
 		}
@@ -138,7 +139,7 @@ func TestStalePluginTargetsArePruned(t *testing.T) {
 	rt := newTestRuntime(t)
 	stale := &pluginTarget{execDir: "/stale", project: "/stale"}
 	rt.pluginTargetsMu.Lock()
-	rt.pluginTargets = map[string]*pluginTarget{"/stale": stale}
+	rt.pluginTargets = map[string]*pluginTarget{pluginTargetKey("/stale", ""): stale}
 	rt.pluginTargetsMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -146,7 +147,7 @@ func TestStalePluginTargetsArePruned(t *testing.T) {
 	if err := rt.reprojectPluginTargets(ctx, false); err != nil {
 		t.Fatalf("reproject: %v", err)
 	}
-	if got := rt.lookupPluginTarget("/stale"); got != nil {
+	if got := rt.lookupPluginTarget("", "/stale"); got != nil {
 		t.Errorf("stale plugin target was not pruned")
 	}
 }
