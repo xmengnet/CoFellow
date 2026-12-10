@@ -52,8 +52,9 @@
 - **Go**：`1.27.3` 及以上（参见 [`go.mod`](./go.mod)）
 - **MyGo CLI**：构建或开发桌面端（`./cmd/app`）需要 `mygo` 命令。
   `go.mod` 已通过 `tool` 指令声明依赖，直接 `go tool mygo --help` 即可；`make app` 已按这种方式调用，无需全局安装。
-- **Node.js / npm**（可选）：仅在修改 [`web/`](./web) React 前端源码并重新编译内嵌静态资源时需要
-- **pnpm**（可选）：仅在构建 [`mobile/`](./mobile) React Native 手机端时需要
+- **Bun**（可选）：仅在构建 [`web/`](./web) React 前端或 [`mobile/`](./mobile)
+  React Native 手机端时需要。两端都用 `bun.lock`（`bun install` / `bun run build`）。
+- **Node.js**：仅在运行 `scripts/check-doc-links.mjs` 等纯 Node 工具时需要（`bun` 也能直接跑）。
 - **nfpm**（可选）：仅在使用 `make gateway-pkg` 打包网关 `.deb` / `.rpm` 时需要
 
 ---
@@ -135,8 +136,8 @@ make gateway-pkg GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0
 
 ```bash
 cd web
-npm install
-npm run build
+bun install
+bun run build
 ```
 
 ---
