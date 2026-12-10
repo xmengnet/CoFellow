@@ -741,3 +741,15 @@ flowchart TD
 | **侧栏标题剥离项目名前缀** | 新增 `internal/ui/session_title.go`：`displaySessionTitle` 在展示期按当前项目名剥掉「`<项目名> · `」前缀，与 Web 端 `cleanSessionTitle` 同规则；侧栏任务行、顶栏标题、搜索命中三处统一调用。落盘数据不变（历史会话立刻变干净，项目改名也不会错剥） | `internal/ui/session_title_test.go` 6 个子用例 + 纯函数边界 5 条 |
 | **右侧面板关最后一个 Tab 自动收起** | `CloseSidePaneTab` 在 Tab 清空时同时置 `SidePaneOpen=false`，不再留下常驻的空面板；显式点顶栏开关仍可回到「打开一个视面」启动页 | `TestSidePaneTabsLifecycle`（含重开断言）、`TestSidePaneCloseLastTabDoesNotAffectOtherSessions` |
 | **权限 E2E 适配步数软限制** | 步数硬停移除后，`wireModelServer` 无限重复同一 `write` 会把轮次跑到 ctx 超时（三个 E2E 从 0.02s 退化到 30.5s）。改为「前 3 次请求工具、之后正常收口」，与真实模型收到拒绝结果后的行为一致 | `test/e2e` 整包 0.13s（修复前 91.6s） |
+
+---
+
+## 2026-12-10 工作区绑定按会话隔离（修「切项目后上下文被换走」）
+
+| 主题 | 变更 | 验证 |
+| :--- | :--- | :--- |
+| **会话上下文被串到别的项目** | `Runtime.SetWorkspaceFor` 原先把 `WorkspacePath` / 项目 `AGENTS.md` / 技能清单广播给**所有**已创建的每会话 runner；再叠加 `workspace_binding.go` 的「引擎忙就跳过重绑」，切回旧会话后再发消息，会出现 present 的会话按另一个项目的 cwd/AGENTS 执行（实测被切到另一个 worktree）。修复：`SetWorkspaceFor` 只更新主 TurnLoop（草稿/无会话路径），每会话 runner 保留构造时的快照；`runnerKey` 已含工作区，worktree 切换会自然构造新 runner | `internal/agent/workspace_isolation_test.go`：A 建 runner → 全局切到 B → 断言 A 的 workspace/AGENTS/技能均不变；全局在 B 时为 A 新建 runner 仍拿到 A 的 AGENTS/技能 |
+| **技能清单跨项目** | 插件重投影、技能重扫、内置工具开关三处原先把当前工作区的一份 `SkillsPrompt` 广播给所有 runner。改为 `refreshSessionRunnerSkills` 按每个 runner 自己的执行目录/项目根重建；`NewSessionRunner` 也按会话工作区扫描技能，并把 runner 缓存判断移到扫描之前（排队消息不再重复扫目录） | 同上；`internal/agent`、`service` 全量 + `-race` 通过 |
+| **技能设置页显示上个项目的目录** | 设置 → 技能改用 `resolveCurrentWorkspaceRoot()`（当前显示会话），不再读可能因「引擎忙」而滞后的 `boundWorkspacePath` | `internal/ui` 设置页既有用例通过 |
+
+**仍未按会话隔离的全局态（架构债，后续处理）**：workspace 级 MCP server 过滤（`mcpProjectRoot` + 全局 Registry）、插件投影 cwd（`PluginProj.WorkspaceDir`）、子代理提示词工作目录（`SubagentMgr.SetWorkspacePath`）、插件 hooks 的项目级启停（`HooksRunner` 按最后切换的项目配置）。并发跑两个不同项目的会话时，这些能力仍可能串项目；修复方向是让每个 runner 持有自己的 workspace 快照（MCP/插件/hooks/子代理），而不是进程级单例。
