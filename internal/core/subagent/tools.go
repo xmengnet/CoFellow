@@ -11,17 +11,30 @@ import (
 // AgentTool 允许父 Agent 派发子智能体执行复杂子任务
 type AgentTool struct {
 	manager *Manager
+	// execDir / projectRoot 是会话作用域的默认值：Metadata 用它列出该会话
+	// 可见的子代理类型（插件/工作区 agents 按项目不同），Execute 在 ctx
+	// 缺值时兜底。
+	execDir     string
+	projectRoot string
 }
 
-// NewAgentTool 创建 Agent 工具
+// NewAgentTool 创建 Agent 工具（全局默认，按活动项目列出类型）。
 func NewAgentTool(manager *Manager) *AgentTool {
 	return &AgentTool{manager: manager}
+}
+
+// NewAgentToolForProject 创建会话作用域的 Agent 工具。
+func NewAgentToolForProject(manager *Manager, execDir, projectRoot string) *AgentTool {
+	return &AgentTool{manager: manager, execDir: execDir, projectRoot: projectRoot}
 }
 
 func (t *AgentTool) Metadata() tools.ToolMetadata {
 	subagentDesc := "子智能体角色类型: 'general-purpose' (通用), 'explore' (只读探索), 'code-search' (代码搜索)"
 	if t.manager != nil {
 		enabledSpecs := t.manager.ListEnabledSpecs()
+		if t.projectRoot != "" {
+			enabledSpecs = t.manager.ListEnabledSpecsFor(t.execDir, t.projectRoot)
+		}
 		if len(enabledSpecs) > 0 {
 			var parts []string
 			for _, s := range enabledSpecs {
@@ -96,6 +109,12 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	opts.WorkspacePath = tools.WorkspaceFromContext(ctx)
 	opts.ProjectRoot = tools.ProjectRootFromContext(ctx)
 	opts.Registry = tools.RegistryFromContext(ctx)
+	if opts.WorkspacePath == "" {
+		opts.WorkspacePath = t.execDir
+	}
+	if opts.ProjectRoot == "" {
+		opts.ProjectRoot = t.projectRoot
+	}
 	if t.manager.AlwaysBackground() || t.manager.SpecBackground(opts.SubagentType) {
 		// 全局设置或角色级 background: true 时，模型即使从旧历史里学着传
 		// run_in_background=false，也一律后台（Spawn 内部还会再强制一次）。

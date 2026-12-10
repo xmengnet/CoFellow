@@ -2,6 +2,7 @@ package subagent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,5 +238,26 @@ description: "只在项目 A 提供"
 		WorkspacePath: wsB, ProjectRoot: wsB,
 	}); err == nil || !strings.Contains(err.Error(), "unknown subagent type") {
 		t.Fatalf("project B must not see project A's plugin agent, got: %v", err)
+	}
+
+	// Agent 工具的类型描述同样按项目列出，不能只在 Spawn 时才知道。
+	hasType := func(exec, project string) bool {
+		for _, spec := range mgr.ListEnabledSpecsFor(exec, project) {
+			if string(spec.Type) == "proj-agent" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasType(wsA, wsA) {
+		t.Error("project A's Agent tool should list its plugin agent")
+	}
+	if hasType(wsB, wsB) {
+		t.Error("project B's Agent tool must not list project A's plugin agent")
+	}
+	descA := fmt.Sprint(NewAgentToolForProject(mgr, wsA, wsA).Metadata().Parameters)
+	descB := fmt.Sprint(NewAgentToolForProject(mgr, wsB, wsB).Metadata().Parameters)
+	if !strings.Contains(descA, "proj-agent") || strings.Contains(descB, "proj-agent") {
+		t.Errorf("Agent metadata should follow the session project: A=%q B=%q", descA, descB)
 	}
 }

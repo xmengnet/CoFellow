@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P8 全部完成
+> 状态：P0–P9 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -401,6 +401,15 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 明确不做：`force=true` 的插件重投影仍会重建全部执行目录的 target。
 曾尝试「工具名相同就复用旧 target」，但插件选项/env 变化时工具名可能不变，
 复用会让新配置不生效；宁可按现有行为整体重建，记在这里避免以后误改。
+
+### P9. 四轮复审修复 ✅ 已完成（2026-12-10）
+
+- **Agent 工具的类型描述按会话项目**：`ListEnabledSpecsFor(exec, project)`；会话注册表
+  注入 `NewAgentToolForProject`，Metadata 不再读全局规格。子代理/插件 agent 只在
+  所属项目的会话里出现在模型可见的 `subagent_type` 说明中
+  （`TestSpawnResolvesPluginAgentPerProject` 增加 Metadata 断言）。
+- **按项目规格缓存**：`projectSpecs` 以 exec+project 为键缓存；Reload、RegisterSpec、
+  插件目录解析器变更时清空，避免每轮构建工具面都扫 agents 目录。
 
 ## 8. 全局不变量（每一步都要满足）
 

@@ -11,6 +11,7 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/plugin"
 	"liyp.cc/cofellow/internal/skills"
 	"liyp.cc/cofellow/internal/tools"
@@ -169,6 +170,10 @@ func (r *Runtime) registryForWorkspace(execDir, projectRoot string) *tools.Regis
 	}
 	if mcpTools := r.mcpToolsForProject(projectRoot); len(mcpTools) > 0 {
 		reg = reg.With(mcpTools...)
+	}
+	// Agent 工具的类型描述也要按会话项目解析：插件/工作区 agents 不同。
+	if r.SubagentMgr != nil {
+		reg = reg.With(subagent.NewAgentToolForProject(r.SubagentMgr, execDir, projectRoot))
 	}
 	return reg
 }

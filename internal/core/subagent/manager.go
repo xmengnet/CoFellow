@@ -55,6 +55,9 @@ type Manager struct {
 	skillRegistry    *skills.Registry
 	// pluginDirsFor 按项目返回插件提供的子代理目录（Runtime 注入）。
 	pluginDirsFor func(projectRoot string) []string
+	// projectSpecs 缓存按会话解析的规格表；Reload/插件重投影时清空。
+	// Agent 工具每轮都会读 Metadata，不能每次都扫目录。
+	projectSpecs map[string]map[SubagentType]SubagentSpec
 	// globalDisallowed 是对所有子代理生效的工具黑名单（小写归一）。
 	// 由 Runtime 在模型启用服务端联网时注入，见 SetGlobalDisallowedTools。
 	globalDisallowed map[string]bool
@@ -157,6 +160,14 @@ func (m *Manager) SetPluginAgentDirsResolver(fn func(projectRoot string) []strin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pluginDirsFor = fn
+	m.projectSpecs = nil
+}
+
+// InvalidateProjectSpecs 清空按会话的规格缓存（插件/工作区 agents 变化后调用）。
+func (m *Manager) InvalidateProjectSpecs() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.projectSpecs = nil
 }
 
 func (m *Manager) skillsFor(executionDir, projectRoot string) *skills.Registry {
@@ -413,6 +424,7 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 func (m *Manager) SetStore(s *Store) {
 	m.mu.Lock()
 	m.store = s
+	m.projectSpecs = nil
 	m.mu.Unlock()
 	m.Reload()
 }
@@ -461,6 +473,7 @@ func (m *Manager) Reload() {
 	for _, spec := range specs {
 		m.specs[spec.Type] = spec
 	}
+	m.projectSpecs = nil
 }
 
 // RegisterSpec 注册或覆盖子智能体规格定义
@@ -468,6 +481,7 @@ func (m *Manager) RegisterSpec(spec SubagentSpec) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.specs[spec.Type] = spec
+	m.projectSpecs = nil
 }
 
 // GetSpec 获取指定类型的规格定义
@@ -558,8 +572,40 @@ func (m *Manager) resolveSpecFor(want SubagentType, executionDir, projectRoot st
 	if strings.TrimSpace(executionDir) == "" && strings.TrimSpace(projectRoot) == "" {
 		return m.resolveSpec(want)
 	}
-	specs := make(map[SubagentType]SubagentSpec)
+	return pickSpec(m.specsFor(executionDir, projectRoot), want)
+}
+
+// ListEnabledSpecsFor 列出某个会话可见的启用规格（Agent 工具的类型描述用）。
+func (m *Manager) ListEnabledSpecsFor(executionDir, projectRoot string) []SubagentSpec {
+	specs := m.specsFor(executionDir, projectRoot)
+	list := make([]SubagentSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec.Enabled {
+			list = append(list, spec)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Scope == ScopeBuiltin && list[j].Scope != ScopeBuiltin {
+			return true
+		}
+		if list[i].Scope != ScopeBuiltin && list[j].Scope == ScopeBuiltin {
+			return false
+		}
+		return list[i].Name < list[j].Name
+	})
+	return list
+}
+
+// specsFor 合并「全局注册表快照」与「该会话执行目录/项目」的规格；
+// 项目来源后写，与 Reload 的优先级一致（插件 > 工作区 > 用户 > 内置）。
+func (m *Manager) specsFor(executionDir, projectRoot string) map[SubagentType]SubagentSpec {
+	key := executionDir + "\x00" + projectRoot
 	m.mu.RLock()
+	if cached := m.projectSpecs[key]; cached != nil {
+		m.mu.RUnlock()
+		return cached
+	}
+	specs := make(map[SubagentType]SubagentSpec)
 	for t, spec := range m.specs {
 		specs[t] = spec
 	}
@@ -571,13 +617,18 @@ func (m *Manager) resolveSpecFor(want SubagentType, executionDir, projectRoot st
 			dirs = resolver(projectRoot)
 		}
 		if loaded, err := store.LoadAllAt(executionDir, dirs); err == nil {
-			// 项目专属来源后写，覆盖全局快照里的同名类型。
 			for _, spec := range loaded {
 				specs[spec.Type] = spec
 			}
 		}
 	}
-	return pickSpec(specs, want)
+	m.mu.Lock()
+	if m.projectSpecs == nil {
+		m.projectSpecs = make(map[string]map[SubagentType]SubagentSpec)
+	}
+	m.projectSpecs[key] = specs
+	m.mu.Unlock()
+	return specs
 }
 
 // SpecBackground 报告该规格是否声明了 background: true。
