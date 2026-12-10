@@ -202,3 +202,21 @@ func WorkspaceFromContext(ctx context.Context) string {
 	}
 	return ""
 }
+
+// ContextWithProjectRoot 把本轮所属的项目主目录放进 ctx。
+// 与执行目录分开：workspace 作用域的 MCP/插件工具按项目过滤，worktree 会话
+// 的执行目录是 worktree cwd，项目仍是源仓库。
+func ContextWithProjectRoot(ctx context.Context, projectRoot string) context.Context {
+	if projectRoot == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, projectRootContextKey{}, projectRoot)
+}
+
+// ProjectRootFromContext 取本轮的项目主目录；没有时返回空串。
+func ProjectRootFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(projectRootContextKey{}).(string)
+	return v
+}
+
+type projectRootContextKey struct{}

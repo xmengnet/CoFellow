@@ -772,6 +772,7 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 		Permission:       checker,
 		PermissionBroker: broker,
 		WorkspacePath:    workspace,
+		ProjectRoot:      opts.ProjectRoot,
 		ToolLoading:      toolLoading,
 		OnToolStart:      onToolStart,
 		OnToolEnd:        onToolEnd,

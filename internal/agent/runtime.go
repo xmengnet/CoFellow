@@ -224,9 +224,12 @@ type Runtime struct {
 	mcpClients      map[string]*mcp.Client
 	mcpToolNames    map[string][]string
 	mcpFingerprints map[string]string
-	mcpStatuses     map[string]MCPServerStatus
-	mcpServers      map[string]config.MCPServerConfig
-	mcpProjectRoot  string
+	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
+	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
+	mcpScopes      map[string]string
+	mcpStatuses    map[string]MCPServerStatus
+	mcpServers     map[string]config.MCPServerConfig
+	mcpProjectRoot string
 	// mcpNotify 在 MCP 状态变化时通知宿主（设置页重绘）；可能在后台协程调用。
 	mcpNotifyMu sync.RWMutex
 	mcpNotify   func()
@@ -763,6 +766,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		mcpClients:       make(map[string]*mcp.Client),
 		mcpToolNames:     make(map[string][]string),
 		mcpFingerprints:  make(map[string]string),
+		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
 		Callbacks:        rcfg.Callbacks,
 	}
@@ -2537,6 +2541,7 @@ func (r *Runtime) Close() {
 	r.mcpClients = make(map[string]*mcp.Client)
 	r.mcpToolNames = make(map[string][]string)
 	r.mcpFingerprints = make(map[string]string)
+	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()
 	for _, client := range mcpClients {
 		_ = client.Close()
@@ -2664,6 +2669,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           toolRoot,
+		ProjectRoot:             memoryRoot,
 		SkillsPrompt:            r.skillsPromptFor(toolRoot, memoryRoot),
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            sysPrompt,

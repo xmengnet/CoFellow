@@ -112,7 +112,7 @@ func TestMountMCPServer_HTTP(t *testing.T) {
 
 	reg := tools.NewRegistry()
 	rt := newMCPTestRuntime(reg)
-	names := rt.registerMCPTools("remote-search", client, discovered)
+	names := rt.registerMCPTools("remote-search", client, discovered, "")
 	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
 		t.Fatalf("registered names = %+v", names)
 	}
@@ -202,28 +202,24 @@ func TestReloadMCPServers_FailureStatus(t *testing.T) {
 	}
 }
 
-// TestFilterMCPServers_ProjectScope workspace 作用域只匹配当前项目；
-// 旧配置没有 ProjectPath 时按用户级处理，避免升级后工具消失。
-func TestFilterMCPServers_ProjectScope(t *testing.T) {
+// TestMCPServerAvailableInProject: 状态展示按当前项目判断归属；
+// 工具可见性另由 tools.ForProject 过滤（连接对全部项目保持）。
+func TestMCPServerAvailableInProject(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
-	servers := map[string]config.MCPServerConfig{
-		"user":   {Scope: "user"},
-		"this":   {Scope: "workspace", ProjectPath: root},
-		"other":  {Scope: "workspace", ProjectPath: other},
-		"legacy": {Scope: "workspace"},
-		"off":    {Disabled: true},
+	cases := []struct {
+		name string
+		cfg  config.MCPServerConfig
+		want bool
+	}{
+		{"user", config.MCPServerConfig{Scope: "user"}, true},
+		{"this", config.MCPServerConfig{Scope: "workspace", ProjectPath: root}, true},
+		{"other", config.MCPServerConfig{Scope: "workspace", ProjectPath: other}, false},
+		{"legacy", config.MCPServerConfig{Scope: "workspace"}, true},
 	}
-
-	got := filterMCPServers(servers, root)
-	for _, want := range []string{"user", "this", "legacy"} {
-		if _, ok := got[want]; !ok {
-			t.Errorf("expected %q to be available in project scope", want)
-		}
-	}
-	for _, absent := range []string{"other", "off"} {
-		if _, ok := got[absent]; ok {
-			t.Errorf("expected %q to be filtered out", absent)
+	for _, c := range cases {
+		if got := mcpServerAvailableInProject(c.cfg, root); got != c.want {
+			t.Errorf("%s: available = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -272,5 +268,33 @@ func TestMCPToolAnnotations(t *testing.T) {
 	plainMeta := plainAdapter.Metadata()
 	if plainMeta.ReadOnly || plainMeta.Destructive || plainMeta.ConcurrentSafe {
 		t.Fatalf("unannotated tool must keep legacy safe defaults: %+v", plainMeta)
+	}
+}
+
+// TestMountableMCPServersKeepsEveryProject: 运行时要连接所有启用项，
+// 不能只连当前项目——另一个项目的会话同时在跑时也要有自己的工具。
+// 项目内可见性由 tools.ForProject 按 ScopeProject 过滤。
+func TestMountableMCPServersKeepsEveryProject(t *testing.T) {
+	servers := map[string]config.MCPServerConfig{
+		"user":  {Scope: "user"},
+		"projA": {Scope: "workspace", ProjectPath: "/projects/a"},
+		"projB": {Scope: "workspace", ProjectPath: "/projects/b"},
+		"off":   {Disabled: true},
+	}
+	got := mountableMCPServers(servers)
+	for _, name := range []string{"user", "projA", "projB"} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("mountableMCPServers dropped %q: another project's session would lose it", name)
+		}
+	}
+	if _, ok := got["off"]; ok {
+		t.Error("a disabled server must not be mounted")
+	}
+
+	if scope := mcpProjectScope(servers["projA"]); scope != "/projects/a" {
+		t.Errorf("workspace scope = %q, want its ProjectPath", scope)
+	}
+	if scope := mcpProjectScope(servers["user"]); scope != "" {
+		t.Errorf("a user-scoped server must have no project scope, got %q", scope)
 	}
 }

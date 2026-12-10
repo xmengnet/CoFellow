@@ -258,6 +258,9 @@ type SpawnOptions struct {
 	// 全局绑定可能已经切到项目 B，子代理必须跟随父轮而不是最后切换的项目。
 	// 同样不从模型输入反序列化，避免模型把写入引到别的目录。
 	WorkspacePath string `json:"-"`
+	// ProjectRoot 是该轮所属的项目主目录，用来按项目过滤 workspace 作用域的
+	// MCP/插件工具（worktree 会话的执行目录不同于项目根）。
+	ProjectRoot string `json:"-"`
 	// NotifyOnComplete 决定完成后是否向父会话发送通知。
 	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
 	NotifyOnComplete bool `json:"-"`

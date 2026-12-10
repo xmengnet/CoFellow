@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -138,6 +141,62 @@ func (r *Registry) List() []ToolMetadata {
 	return list
 }
 
+// WorkspaceScoped 由「只属于某个项目」的工具实现：workspace 作用域的 MCP
+// server、按项目启用的插件工具等。ForProject 用它按会话屏蔽别的项目的工具。
+type WorkspaceScoped interface {
+	ScopeProject() string
+}
+
+// ScopedTool 给任意工具补上项目归属，不改动工具本身。
+type ScopedTool struct {
+	Tool
+	project string
+}
+
+// ScopeProject 返回工具所属的项目主目录。
+func (t ScopedTool) ScopeProject() string { return t.project }
+
+// CloneWithRoot 把内层工具的根换掉后仍保留项目归属。
+//
+// 不实现的话，被标记的工具在 Registry.For 里会丢掉 WorkspaceCloner
+// 能力（动态类型是 ScopedTool），文件类插件工具就拿不到会话的工作区根。
+func (t ScopedTool) CloneWithRoot(root string) Tool {
+	if cloner, ok := t.Tool.(WorkspaceCloner); ok {
+		if clone, ok := cloner.CloneWithRoot(root).(Tool); ok && clone != nil {
+			return ScopedTool{Tool: clone, project: t.project}
+		}
+	}
+	return t
+}
+
+// ScopedToProject 标记工具属于某个项目；project 为空时原样返回（用户级工具）。
+func ScopedToProject(t Tool, project string) Tool {
+	project = strings.TrimSpace(project)
+	if t == nil || project == "" {
+		return t
+	}
+	if _, ok := t.(WorkspaceScoped); ok {
+		return t
+	}
+	return ScopedTool{Tool: t, project: project}
+}
+
+// sameProjectPath 比较两个项目路径；Windows 大小写不敏感，其余按 Clean 后精确比较。
+func sameProjectPath(a, b string) bool {
+	aa, err := filepath.Abs(strings.TrimSpace(a))
+	if err != nil {
+		aa = strings.TrimSpace(a)
+	}
+	bb, err := filepath.Abs(strings.TrimSpace(b))
+	if err != nil {
+		bb = strings.TrimSpace(b)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(aa), filepath.Clean(bb))
+	}
+	return filepath.Clean(aa) == filepath.Clean(bb)
+}
+
 // For 产出一个绑定指定工作区根的**只读快照**（kernel-ui-decoupling-spec.md §5 方案 A）。
 //
 // 为什么需要它：文件/检索/命令工具的根是可写字段，靠 SetWorkspaceRoot 在进程内切换。
@@ -151,11 +210,28 @@ func (r *Registry) List() []ToolMetadata {
 // 不用 SetWorkspaceRoot 的原因：它会改共享实例，只适用于「确实只有单会话」
 // 的路径（CLI、测试）。
 func (r *Registry) For(workspaceRoot string) *Registry {
+	return r.ForProject(workspaceRoot, "")
+}
+
+// ForProject 与 For 相同，并额外屏蔽不属于 projectRoot 的工具。
+//
+// 适用对象是实现 WorkspaceScoped 的工具（workspace 作用域 MCP server、
+// 按项目启用的插件工具）。projectRoot 为空时行为与 For 完全一致：草稿态与
+// 无会话路径没有项目归属，不能因此把工具全部藏掉。
+func (r *Registry) ForProject(workspaceRoot, projectRoot string) *Registry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	snapshot := make(map[string]Tool, len(r.tools))
 	for name, tool := range r.tools {
+		if projectRoot != "" {
+			if scoped, ok := tool.(WorkspaceScoped); ok {
+				scope := strings.TrimSpace(scoped.ScopeProject())
+				if scope != "" && !sameProjectPath(scope, projectRoot) {
+					continue
+				}
+			}
+		}
 		if cloner, ok := tool.(WorkspaceCloner); ok {
 			if clone, ok := cloner.CloneWithRoot(workspaceRoot).(Tool); ok && clone != nil {
 				snapshot[name] = clone

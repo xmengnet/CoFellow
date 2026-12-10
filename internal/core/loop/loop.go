@@ -256,6 +256,10 @@ type TurnLoopOptions struct {
 	ProjectInstructionsPath string
 	SystemPrompt            string
 	WorkspacePath           string
+	// ProjectRoot 是本轮所属的项目主目录（worktree 会话下才是源仓库）。
+	// 与 WorkspacePath 分开：工具根跟执行目录走，而 workspace 作用域的
+	// MCP/插件工具跟项目走。为空时不做项目过滤（草稿/无会话路径）。
+	ProjectRoot string
 	// Platform 与 ShellName / ShellRule 写入系统提示词的环境块，
 	// 让模型知道当前平台与 Bash 工具的实际执行方言（Windows 上可能是
 	// PowerShell / cmd.exe，不该按 POSIX 写 ls/cat）。三者均由装配层注入：
@@ -1444,6 +1448,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 	if opts.WorkspacePath != "" {
 		ctx = tools.ContextWithWorkspace(ctx, opts.WorkspacePath)
 	}
+	if opts.ProjectRoot != "" {
+		ctx = tools.ContextWithProjectRoot(ctx, opts.ProjectRoot)
+	}
 	// Read 去重状态随 ctx 下发给工具：工具实例每轮被克隆，状态必须挂在
 	// TurnLoop 上并在每轮入口注入，才能跨轮记住「这个文件我已经读过」。
 	ctx = tools.ContextWithReadFileState(ctx, l.readFileState)
@@ -1711,7 +1718,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// CronPauseSelf 仅对定时任务执行轮可见；普通用户轮与闲时轮统一隐藏。
 		disallowed = append(disallowed, "CronPauseSelf")
 	}
-	turnRegistry := l.registry.For(opts.WorkspacePath).Without(disallowed...)
+	turnRegistry := l.registry.ForProject(opts.WorkspacePath, opts.ProjectRoot).Without(disallowed...)
 	// 按需加载的会话状态：promoted 跨轮保留（同一对话第二次提到 PDF 不该重搜一次），
 	// announced 同理只公告一次。先清掉已下线插件的记录，避免重新启用后
 	// 让模型拿到一个没有 schema 的名字（见 pruneRetiredTools）。

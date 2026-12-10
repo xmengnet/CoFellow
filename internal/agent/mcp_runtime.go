@@ -14,6 +14,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/tools"
 	"liyp.cc/cofellow/internal/tools/mcp"
 )
 
@@ -59,14 +60,16 @@ const (
 	mcpMaxToolNameLen   = 64
 )
 
-// filterMCPServers 去掉停用项与不属于当前项目的 workspace 作用域项。
-func filterMCPServers(servers map[string]config.MCPServerConfig, projectRoot string) map[string]config.MCPServerConfig {
+// mountableMCPServers 去掉停用项，**不按项目过滤**。
+//
+// workspace 作用域的 server 仍要全部连接：不同项目的会话可能同时运行，
+// 只连当前项目会让另一项目的会话看不到自己的工具。项目内可见性由
+// tools.Registry.ForProject 按工具的 ScopeProject 过滤；连接本身按 server
+// 配置（含各自 cwd/env）建立，互不影响。
+func mountableMCPServers(servers map[string]config.MCPServerConfig) map[string]config.MCPServerConfig {
 	out := make(map[string]config.MCPServerConfig, len(servers))
 	for name, cfg := range servers {
 		if cfg.Disabled {
-			continue
-		}
-		if !mcpServerAvailableInProject(cfg, projectRoot) {
 			continue
 		}
 		out[name] = cfg
@@ -103,6 +106,16 @@ func mcpServerAvailableInProject(cfg config.MCPServerConfig, projectRoot string)
 		return strings.EqualFold(filepath.Clean(targetAbs), filepath.Clean(rootAbs))
 	}
 	return filepath.Clean(targetAbs) == filepath.Clean(rootAbs)
+}
+
+// mcpProjectScope 返回 server 的项目归属：workspace 作用域返回 ProjectPath，
+// 用户级返回空串（不限项目）。
+func mcpProjectScope(cfg config.MCPServerConfig) string {
+	scope := strings.ToLower(strings.TrimSpace(cfg.Scope))
+	if scope != "workspace" && scope != "project" {
+		return ""
+	}
+	return strings.TrimSpace(cfg.ProjectPath)
 }
 
 // mcpServersFingerprint 是整组配置的稳定摘要（encoding/json 会按 map key 排序）。
@@ -304,9 +317,13 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	// 下一轮请求必须拿到最新定义。只有名字集合变化才更新状态并通知 UI。
 	nameSetChanged := !sameStringSet(old, names)
 
+	r.mcpMu.Lock()
+	scope := r.mcpScopes[server]
+	r.mcpMu.Unlock()
 	for _, dt := range discovered {
 		exposed := mcpExposedToolName(server, dt.Name)
-		_ = r.Registry.Replace(mcp.NewToolAdapterAs(client, exposed, dt))
+		adapter := tools.ScopedToProject(mcp.NewToolAdapterAs(client, exposed, dt), scope)
+		_ = r.Registry.Replace(adapter)
 	}
 	nextSet := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -457,7 +474,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		return
 	}
 
-	filtered := filterMCPServers(servers, projectRoot)
+	filtered := mountableMCPServers(servers)
 
 	r.mcpMu.Lock()
 	if r.mcpClosed {
@@ -473,6 +490,10 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 	oldStatuses := make(map[string]MCPServerStatus, len(r.mcpStatuses))
 	for name, st := range r.mcpStatuses {
 		oldStatuses[name] = st
+	}
+	connected := make(map[string]bool, len(r.mcpClients))
+	for name := range r.mcpClients {
+		connected[name] = true
 	}
 	r.mcpMu.Unlock()
 
@@ -501,7 +522,8 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		switch {
 		case cfg.Disabled:
 			nextStatuses[name] = MCPServerStatus{Name: name, State: MCPStateDisabled}
-		case !mcpServerAvailableInProject(cfg, projectRoot):
+		case !mcpServerAvailableInProject(cfg, projectRoot) && !connected[name]:
+			// 属于其他项目、且那一边也还没连上：对本项目就是不可见。
 			nextStatuses[name] = MCPServerStatus{
 				Name:  name,
 				State: MCPStateOutOfScope,
@@ -510,7 +532,12 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		case mounting:
 			nextStatuses[name] = MCPServerStatus{Name: name, State: MCPStateConnecting}
 		default:
-			if st, ok := oldStatuses[name]; ok {
+			if st, ok := oldStatuses[name]; ok && connected[name] {
+				st.State = MCPStateConnected
+				nextStatuses[name] = st
+			} else if connected[name] {
+				nextStatuses[name] = MCPServerStatus{Name: name, State: MCPStateConnected}
+			} else if st, ok := oldStatuses[name]; ok {
 				nextStatuses[name] = st
 			} else {
 				nextStatuses[name] = MCPServerStatus{Name: name, State: MCPStateConnecting}
@@ -582,7 +609,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			continue
 		}
 
-		names := r.registerMCPTools(res.name, res.client, res.tools)
+		names := r.registerMCPTools(res.name, res.client, res.tools, mcpProjectScope(res.cfg))
 		r.mcpMu.Lock()
 		if r.mcpClosed {
 			r.mcpMu.Unlock()
@@ -592,6 +619,10 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 		r.mcpClients[res.name] = res.client
 		r.mcpToolNames[res.name] = append([]string(nil), names...)
 		r.mcpFingerprints[res.name] = mcpServerFingerprint(res.cfg)
+		if r.mcpScopes == nil {
+			r.mcpScopes = make(map[string]string)
+		}
+		r.mcpScopes[res.name] = mcpProjectScope(res.cfg)
 		r.mcpStatuses[res.name] = MCPServerStatus{
 			Name:      res.name,
 			State:     MCPStateConnected,
@@ -618,6 +649,7 @@ func (r *Runtime) detachMCPServer(name string) {
 	toolNames := append([]string(nil), r.mcpToolNames[name]...)
 	delete(r.mcpClients, name)
 	delete(r.mcpToolNames, name)
+	delete(r.mcpScopes, name)
 	delete(r.mcpFingerprints, name)
 	r.mcpMu.Unlock()
 
@@ -633,11 +665,11 @@ func (r *Runtime) detachMCPServer(name string) {
 }
 
 // registerMCPTools 把服务端工具以 mcp__<server>__<tool> 的名字注册进 Registry。
-func (r *Runtime) registerMCPTools(serverName string, client *mcp.Client, discovered []mcp.DiscoveredTool) []string {
+func (r *Runtime) registerMCPTools(serverName string, client *mcp.Client, discovered []mcp.DiscoveredTool, project string) []string {
 	names := make([]string, 0, len(discovered))
 	for _, dt := range discovered {
 		exposed := mcpExposedToolName(serverName, dt.Name)
-		adapter := mcp.NewToolAdapterAs(client, exposed, dt)
+		adapter := tools.ScopedToProject(mcp.NewToolAdapterAs(client, exposed, dt), project)
 		if err := r.Registry.Register(adapter); err != nil {
 			// 同一个 server 重复列出同名工具时保留第一个；不要因此让整个 server 失败。
 			continue

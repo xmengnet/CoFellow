@@ -432,6 +432,7 @@ func (r *Runtime) newAutomationRunner(
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           workspacePath,
+		ProjectRoot:             projectRoot,
 		SkillsPrompt:            r.skillsPromptFor(workspacePath, projectRoot),
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            r.currentSystemPrompt(),
