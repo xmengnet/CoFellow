@@ -4,6 +4,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/hooks"
 	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // sessionScope 是一个会话执行时需要的**工作区相关快照**。
@@ -30,6 +31,9 @@ type sessionScope struct {
 
 	// Hooks 是本项目的用户 hooks + 项目级插件 hooks 执行器。
 	Hooks *hooks.Runner
+
+	// Registry 是基础工具 + 本执行目录的插件工具快照。
+	Registry *tools.Registry
 }
 
 // buildSessionScope 按会话自己的执行目录与项目根装配一份快照。
@@ -51,5 +55,6 @@ func (r *Runtime) buildSessionScope(sessionID, toolRoot, projectRoot string) *se
 		ProjectInstructionsPath: projectInstructionsPath,
 		SkillsPrompt:            r.skillsPromptFor(toolRoot, projectRoot),
 		Hooks:                   hooks.NewRunner(r.hooksConfigFor(projectRoot)),
+		Registry:                r.registryForWorkspace(toolRoot, projectRoot),
 	}
 }

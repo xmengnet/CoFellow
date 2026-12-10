@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0、P1 已完成；P2–P5 待实施
+> 状态：P0–P2 已完成；P3–P5 待实施
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -236,7 +236,7 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 
 **风险**：低（无行为变化）。**提交**：`refactor(agent): 抽出 SessionScope`。
 
-### P2. 插件投影池化（本轮剩余债）
+### P2. 插件投影池化 ✅ 已完成（2026-12-10）
 
 **目标**：插件工具跟随项目，而不是最后切换的 `PluginProj.WorkspaceDir`。
 

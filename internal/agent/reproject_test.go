@@ -20,27 +20,20 @@ func (s stubTool) Metadata() tools.ToolMetadata { return tools.ToolMetadata{Name
 
 func (s stubTool) Execute(context.Context, json.RawMessage) (string, error) { return "", nil }
 
-// TestReprojectPluginsRemovesStaleTools 覆盖插件的禁用/卸载回归：
-// 旧实现只用 Replace 覆盖新工具，从不移除已下线插件的 MCP 工具，
-// 模型因此仍能调用一个指向已关闭子进程的 adapter（2026-11-27 复查发现）。
-func TestReprojectPluginsRemovesStaleTools(t *testing.T) {
+// TestReprojectPluginsClearsStaleToolNames 覆盖插件的禁用/卸载回归：
+// 重投影后 pluginToolNames 不能再记录已下线的工具。
+//
+// P2 起插件工具不再进全局 Registry，而是注入各会话自己的注册表，
+// 所以“残留 adapter 留在全局表里”这条路径已不存在；这里保留名字簿记的断言。
+func TestReprojectPluginsClearsStaleToolNames(t *testing.T) {
 	rt := newTestRuntime(t)
-
-	// 手工登记一条「上一轮投影出的插件工具」，模拟插件已下线后的残留。
 	const staleName = "demo__old_tool"
-	if err := rt.Registry.Replace(stubTool{name: staleName}); err != nil {
-		t.Fatalf("seed stale tool: %v", err)
-	}
 	rt.pluginMu.Lock()
 	rt.pluginToolNames = []string{staleName}
 	rt.pluginMu.Unlock()
 
 	if err := rt.ReprojectPlugins(context.Background()); err != nil {
 		t.Fatalf("ReprojectPlugins: %v", err)
-	}
-
-	if _, ok := rt.Registry.Get(staleName); ok {
-		t.Fatalf("stale plugin tool %q still registered after reprojection", staleName)
 	}
 	rt.pluginMu.RLock()
 	names := append([]string(nil), rt.pluginToolNames...)
@@ -49,6 +42,38 @@ func TestReprojectPluginsRemovesStaleTools(t *testing.T) {
 		if name == staleName {
 			t.Fatalf("pluginToolNames still records stale tool: %v", names)
 		}
+	}
+}
+
+// TestPluginToolsAreScopedPerWorkspace 锁定 P2 的核心：插件工具按执行目录
+// 进入各自的会话注册表，不进全局 Registry，因此同名插件在两个项目可以并存。
+func TestPluginToolsAreScopedPerWorkspace(t *testing.T) {
+	rt := newTestRuntime(t)
+	wsA, wsB := t.TempDir(), t.TempDir()
+	rt.pluginTargetsMu.Lock()
+	rt.pluginTargets = map[string]*pluginTarget{
+		wsA: {execDir: wsA, tools: []tools.Tool{stubTool{name: "plugin__a_tool"}}},
+		wsB: {execDir: wsB, tools: []tools.Tool{stubTool{name: "plugin__b_tool"}}},
+	}
+	rt.pluginTargetsMu.Unlock()
+
+	has := func(reg *tools.Registry, name string) bool {
+		if reg == nil {
+			return false
+		}
+		_, ok := reg.Get(name)
+		return ok
+	}
+	regA := rt.registryForWorkspace(wsA, wsA)
+	regB := rt.registryForWorkspace(wsB, wsB)
+	if !has(regA, "plugin__a_tool") || has(regA, "plugin__b_tool") {
+		t.Error("workspace A's registry exposed the wrong plugin tools")
+	}
+	if !has(regB, "plugin__b_tool") || has(regB, "plugin__a_tool") {
+		t.Error("workspace B's registry exposed the wrong plugin tools")
+	}
+	if has(rt.Registry, "plugin__a_tool") || has(rt.Registry, "plugin__b_tool") {
+		t.Error("plugin tools must not be registered in the global registry")
 	}
 }
 

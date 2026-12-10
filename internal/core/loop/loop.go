@@ -512,6 +512,25 @@ func (l *TurnLoop) SkillsPrompt() string {
 	return l.opts.SkillsPrompt
 }
 
+// SetRegistry 热替换工具注册表（插件投影按会话刷新时使用）。
+//
+// 只换指针，不关闭旧注册表里的工具：插件子进程的生命周期由投影器/池管理。
+func (l *TurnLoop) SetRegistry(reg *tools.Registry) {
+	if l == nil || reg == nil {
+		return
+	}
+	l.stateMu.Lock()
+	l.registry = reg
+	l.stateMu.Unlock()
+}
+
+// registrySnapshot 取当前注册表指针；执行每轮时用快照，避免与热替换竞争。
+func (l *TurnLoop) registrySnapshot() *tools.Registry {
+	l.stateMu.RLock()
+	defer l.stateMu.RUnlock()
+	return l.registry
+}
+
 // SetWorkspace 切换系统提示词里的工作目录（绝对路径）。
 // 工具根目录由 Runtime 同步重绑，二者必须一起变更，否则模型看到的目录与实际写入位置不一致。
 func (l *TurnLoop) SetWorkspace(path string) {
@@ -1718,7 +1737,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// CronPauseSelf 仅对定时任务执行轮可见；普通用户轮与闲时轮统一隐藏。
 		disallowed = append(disallowed, "CronPauseSelf")
 	}
-	turnRegistry := l.registry.ForProject(opts.WorkspacePath, opts.ProjectRoot).Without(disallowed...)
+	turnRegistry := l.registrySnapshot().ForProject(opts.WorkspacePath, opts.ProjectRoot).Without(disallowed...)
 	// 按需加载的会话状态：promoted 跨轮保留（同一对话第二次提到 PDF 不该重搜一次），
 	// announced 同理只公告一次。先清掉已下线插件的记录，避免重新启用后
 	// 让模型拿到一个没有 schema 的名字（见 pruneRetiredTools）。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -413,6 +414,9 @@ func (r *Runtime) newAutomationRunner(
 	// 已经切到别的项目之后才触发，沿用全局 retriever 会召回错项目的记忆。
 	projectRoot := r.projectRootForSession(sessionID, workspacePath)
 	retriever, _ := r.memoryClientsFor(projectRoot)
+	if _, err := r.pluginTargetFor(workspacePath, projectRoot); err != nil {
+		log.Printf("plugin projection for background turn %q: %v", workspacePath, err)
+	}
 	scope := r.buildSessionScope(sessionID, workspacePath, projectRoot)
 
 	opts := loop.TurnLoopOptions{
@@ -448,7 +452,10 @@ func (r *Runtime) newAutomationRunner(
 	// 伙伴的定时/闲时轮次也要用伙伴身份与工具面：否则调度器一触发，
 	// 同一个 canonical 会话就换回普通任务提示词。denylist 仍由 TurnLoop
 	// 在每轮执行时生效（CronCreate 等防递归工具照旧不可见）。
-	registry := r.Registry
+	registry := scope.Registry
+	if registry == nil {
+		registry = r.Registry
+	}
 	if overlay, ok := r.sessionOverlay(sessionID); ok {
 		registry = applySessionOverlay(overlay, &opts, registry)
 	}

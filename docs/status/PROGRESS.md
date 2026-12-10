@@ -759,4 +759,6 @@ flowchart TD
 
 - **workspace 级 MCP**：所有启用的 server 一起连接（server 名全局唯一），MCP 工具注册时用 `tools.ScopedToProject` 标记项目；`Registry.ForProject(workspace, project)` 每轮快照只保留本项目与用户级工具。会话 Runner 与定时/闲时轮都把 `ProjectRoot` 填进 `TurnLoopOptions`，子代理经 ctx 继承。切项目不再拆掉其他项目的连接，也不再让 A 会话看到 B 的 MCP 工具。
 
-**仍未按会话隔离的全局态（架构债，后续处理）**：插件投影 cwd（`PluginProj.WorkspaceDir`）。投影器同时持有插件 MCP 子进程池与工具注册，且同名插件在两个项目启用时工具名会冲突；修复需要「每项目一个 Projector（含各自的 pool）」并把插件工具从全局 Registry 改为按项目注入会话 runner 的注册表。这是独立的设计改动，不与本次 MCP 修复混在一起。
+- **插件投影（P2）**：每个执行目录一份 `Projector` 与独立 `MCPPool`（`plugin_targets.go`），插件工具不进全局 `Registry`，由 `buildSessionScope` 注入会话注册表；同名插件在两个项目启用时各自一份，不再互相覆盖。`TurnLoop.SetRegistry` 负责插件变更后的热替换（覆盖层工具会重新叠加）。
+
+**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3 MCP 会话视图 + 连接池 lease（当前是“全量连接 + 项目过滤”的过渡态），P4 正式会话工作区不可变（删除 `SetWorkspaceFor` 的忙时跳过分支）。

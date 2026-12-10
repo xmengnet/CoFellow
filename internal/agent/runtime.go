@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -167,8 +168,13 @@ type Runtime struct {
 	memoryEnabled bool
 	PluginStore   *plugin.Store
 	PluginProj    *plugin.Projector
-	// PluginPool 管理插件 MCP 子进程的按需启动与空闲回收（唯一生命周期所有者）。
+	// PluginPool 是当前活动项目的子进程池（兼容旧读法）；多项目时以
+	// pluginTargets 里的每个目标各自的 pool 为准。
 	PluginPool *plugin.MCPPool
+	// pluginTargets 是「每个执行目录一份」的插件投影与子进程池。
+	// 同名插件在多个项目启用时互不覆盖；key 是执行目录绝对路径。
+	pluginTargetsMu sync.RWMutex
+	pluginTargets   map[string]*pluginTarget
 	// pluginMu 保护 PluginProj 指针与 pluginToolNames：重投影在后台 goroutine 替换
 	// 投影器，UI 线程同时通过 PluginDiagnostics 读取旧快照，必须成对加锁。
 	pluginMu sync.RWMutex
@@ -620,22 +626,17 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 清掉旧版本自动写入、现在不再默认提供的市场源（Claude 官方市场）。
 	// 记录已落盘，只改种子逻辑无法让它从用户列表里消失。
 	_ = pluginStore.PruneAutoSeededMarketplaces()
-	launchMode := plugin.NormalizeLaunchMode(cfg.Plugins.MCPRuntime())
-	pluginPool := plugin.NewMCPPool(launchMode, plugin.DetectSystemEnvironment(),
-		cfg.Plugins.MCPIdleGrace(), nil)
-	pluginProj := plugin.NewProjector(pluginStore, skillReg)
-	pluginProj.WorkspaceDir = rcfg.WorkspacePath
-	pluginProj.WorkspaceKey = plugin.NormalizeWorkspaceKey(rcfg.WorkspacePath)
-	pluginProj.LaunchMode = launchMode
-	// LazyStart 关闭时回到「启动期同步拉起」，用于对照与回退。
-	pluginProj.EnableLazyMCP(pluginPool)
-	pluginProj.LazyStart = cfg.Plugins.MCPLazyStart()
+	// 插件工具按执行目录投影，**不再注册进全局 Registry**：同名插件在多个
+	// 项目启用时，各自会话的注册表各有一份（见 plugin_targets.go）。
+	pluginTargets := make(map[string]*pluginTarget)
+	var pluginProj *plugin.Projector
+	var pluginPool *plugin.MCPPool
 	var pluginToolNames []string
-	if projectedTools, err := projectToolsWithSeed(ctx, pluginProj, pluginPool); err == nil {
-		for _, pt := range projectedTools {
-			_ = reg.Register(pt)
-		}
-		pluginToolNames = pluginProj.ProjectedToolNames()
+	if t, err := newPluginTarget(ctx, pluginStore, cfg, rcfg.WorkspacePath, rcfg.WorkspacePath, true); err == nil && t != nil {
+		pluginTargets[t.execDir] = t
+		pluginProj = t.proj
+		pluginPool = t.pool
+		pluginToolNames = t.names
 	}
 
 	// 5. 初始化记忆双阶段召回与提炼器（仅在 memory.enabled 时接入 TurnLoop）
@@ -763,6 +764,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		PluginProj:       pluginProj,
 		PluginPool:       pluginPool,
 		pluginToolNames:  pluginToolNames,
+		pluginTargets:    pluginTargets,
 		mcpClients:       make(map[string]*mcp.Client),
 		mcpToolNames:     make(map[string][]string),
 		mcpFingerprints:  make(map[string]string),
@@ -999,86 +1001,45 @@ func (r *Runtime) ReprojectPlugins(ctx context.Context) error {
 		return nil
 	}
 
-	r.pluginMu.RLock()
-	oldProj := r.PluginProj
-	r.pluginMu.RUnlock()
-	if oldProj == nil {
-		return nil
-	}
-
-	// 1. 只失效受影响的进程，不无差别杀掉全部插件宿主。
-	//    懒启动模式下进程由 PluginPool 管理：重投影只要求它下次按新配置重建，
-	//    仍在被其他插件会话使用的宿主不该被牵连关闭。
-	if r.PluginPool != nil {
-		r.PluginPool.Reset()
-	}
-	_ = oldProj.Close()
-
-	// 2. 重建 skills 注册表：只保留插件目录之外的固定来源不受影响，
-	//    插件带来的技能全部重新扫描，避免已停用插件的技能残留。
-	skillReg := buildSkillRegistry(r.currentSkillOverrides(), r.skillSourcesSnapshot())
-
-	projector := plugin.NewProjector(r.PluginStore, skillReg)
-	projector.WorkspaceDir = r.workspacePath
-	projector.WorkspaceKey = r.pluginWorkspaceKey
-	projector.LaunchMode = plugin.NormalizeLaunchMode(r.Config.Plugins.MCPRuntime())
-	projector.EnableLazyMCP(r.PluginPool)
-	projector.LazyStart = r.Config.Plugins.MCPLazyStart()
-
-	projected, err := projectToolsWithSeed(ctx, projector, r.PluginPool)
-	if err != nil {
+	// 按执行目录重建插件投影与工具。插件工具不进全局 Registry，
+	// 由 pushPluginRegistries 注入各会话自己的注册表。
+	if err := r.reprojectPluginTargets(ctx, true); err != nil {
+		r.refreshPluginWorkspaceState()
 		return err
 	}
+	r.refreshPluginWorkspaceState()
+	return nil
+}
 
-	// 3. 差分：先把已下线插件的旧工具从 Registry 移除，再覆盖同名新工具。
-	//    旧实现只 Replace 新工具，停用/卸载后旧 MCP adapter 会一直留在注册表里，
-	//    模型仍能看到一个指向已关闭子进程的工具（2026-11-27 复查发现）。
-	newNames := projector.ProjectedToolNames()
-	keep := make(map[string]bool, len(newNames))
-	for _, name := range newNames {
-		keep[name] = true
+// refreshPluginWorkspaceState 按**当前活动项目**刷新技能注册表、提示词、
+// hooks 与子代理目录，并把 PluginProj 指针指向当前项目的投影。
+//
+// 切工作区（不重建其他目录的投影）与插件变更（重建全部）都要走它。
+func (r *Runtime) refreshPluginWorkspaceState() {
+	if r.PluginStore == nil {
+		return
 	}
-	r.pluginMu.RLock()
-	previous := append([]string(nil), r.pluginToolNames...)
-	r.pluginMu.RUnlock()
-	for _, name := range previous {
-		if keep[name] {
-			continue
-		}
-		r.Registry.Remove(name)
-	}
-	for _, tool := range projected {
-		// 用 Replace 而不是 Register：重投影前旧 MCP 子进程已关闭，
-		// 同名工具若保留旧 adapter 会指向已关闭的管道。
-		_ = r.Registry.Replace(tool)
-	}
-
+	skillReg := buildSkillRegistry(r.currentSkillOverrides(), r.skillSourcesSnapshot())
+	plugin.LoadPluginSkillsForWorkspace(r.PluginStore, skillReg, r.pluginWorkspaceKey)
 	r.setSkillRegistry(skillReg)
-	// 插件带来的技能变更必须同步给 Skill 工具，否则 / 菜单与模型调用会看到两套清单。
 	if r.skillTool != nil {
 		r.skillTool.SetRegistry(skillReg)
 	}
-	// 投影完成后再发布新指针：UI 在重投影期间读到的始终是完整快照。
-	r.pluginMu.Lock()
-	r.PluginProj = projector
-	r.pluginToolNames = newNames
-	r.pluginMu.Unlock()
-
-	// 4. 热更新到已打开的会话：技能来源与插件启停都跟工作区走，按各
-	//    runner 自己的目录重建清单，不能用当前激活项目的一份广播。
 	if r.TurnLoop != nil {
 		r.TurnLoop.SetSkillsPrompt(skillReg.FormatSkillsPromptExcluding(r.disabledSkillsForBuiltinTools()))
 	}
 	r.refreshSessionRunnerSkills()
-	// 插件的 hooks 与子代理定义同样需要重载（权限由 Runner 读取最新配置）。
-	// 每个项目的插件 hooks 不同：按工作区重建各自执行器，不只是全局那份。
 	r.ReloadHooks()
 	r.syncPluginAgentDirs()
-	return nil
+
+	r.pluginMu.Lock()
+	if t := r.lookupPluginTarget(absOrSelf(r.workspacePath)); t != nil {
+		r.PluginProj = t.proj
+		r.pluginToolNames = append([]string(nil), t.names...)
+	}
+	r.pluginMu.Unlock()
 }
 
-// syncPluginAgentDirs 把插件子代理目录下发给 subagent.Store 并重载规格。
-// 独立成函数是因为启动期与重投影期都要做同一件事，且失败不应中断其它热更新。
 func (r *Runtime) syncPluginAgentDirs() {
 	if r.SubagentMgr == nil || r.PluginStore == nil {
 		return
@@ -1451,22 +1412,17 @@ func (r *Runtime) SetWorkspaceFor(executionDir, projectRoot string) error {
 	// 异步执行：连接外部 server 可能要几十秒，不能卡住 UI 线程上的重绑。
 	r.ReloadMCPServers()
 
-	// 插件投影按工作区加载。子进程的 cwd 与 ZCODE_PROJECT_DIR 都绑在工作区上，
-	// 换工作区必须重建投影：既有 lazy adapter 的 key 会在池里重新登记，
-	// 旧进程随 Reset 关闭，下次调用按新 cwd 重启。
-	r.pluginMu.Lock()
-	if r.PluginProj != nil {
-		r.PluginProj.WorkspaceDir = toolRoot
-	}
-	r.pluginMu.Unlock()
+	// 插件投影不再修改「活动投影器」的 WorkspaceDir：每个执行目录有独立的
+	// 投影与子进程池，由下面的 ReprojectPlugins 统一建立/替换。
 
 	// 懒启动模式下这一步只登记元数据，不 spawn 子进程，代价可忽略；
 	// 关闭懒启动（回退路径）时会同步拉起，属于已知的调试成本。
 	ctx, cancel := context.WithTimeout(context.Background(), pluginReprojectTimeout)
 	defer cancel()
-	if err := r.ReprojectPlugins(ctx); err != nil {
+	if err := r.reprojectPluginTargets(ctx, false); err != nil {
 		return fmt.Errorf("reproject plugins for workspace %q: %w", toolRoot, err)
 	}
+	r.refreshPluginWorkspaceState()
 	return nil
 }
 
@@ -2519,17 +2475,18 @@ func (r *Runtime) Close() {
 	if r.Knowledge != nil {
 		_ = r.Knowledge.Close()
 	}
+	// 插件投影与子进程池按执行目录各一份；先摘指针再逐个关闭，
+	// 池在投影器之后关闭，避免仍在场的 lazy adapter 指向已关闭的管道。
 	r.pluginMu.Lock()
-	proj := r.PluginProj
 	r.PluginProj = nil
+	r.PluginPool = nil
 	r.pluginMu.Unlock()
-	if proj != nil {
-		_ = proj.Close()
-	}
-	// 懒启动模式下插件宿主由池持有；池必须在投影器之后关闭，
-	// 否则仍在场的 lazy adapter 会指向已关闭的管道。
-	if r.PluginPool != nil {
-		_ = r.PluginPool.Close()
+	r.pluginTargetsMu.Lock()
+	targets := r.pluginTargets
+	r.pluginTargets = nil
+	r.pluginTargetsMu.Unlock()
+	for _, t := range targets {
+		t.close()
 	}
 	// 用户配置的 MCP 连接：先标记关闭，避免后台重连结果继续写入；再关闭当前连接。
 	r.mcpMu.Lock()
@@ -2647,6 +2604,11 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 	if concrete, ok := extractor.(*extraction.MemoryExtractor); ok {
 		extractor = concrete.FreshCursor()
 	}
+	// 保证本执行目录的插件投影存在（首次会话在这里按需建立；失败不阻塞
+	// 会话本身，工具面少掉插件，下一次重投影会补上）。
+	if _, err := r.pluginTargetFor(toolRoot, memoryRoot); err != nil {
+		log.Printf("plugin projection for %q: %v", toolRoot, err)
+	}
 	scope := r.buildSessionScope(sessionID, toolRoot, memoryRoot)
 
 	r.systemPromptMu.RLock()
@@ -2687,7 +2649,12 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		DisallowedTools: r.localSearchToolDenylist(),
 	}
 	// 按会话应用覆盖层（伙伴 / 委派任务）。没有覆盖时保持原装配不动。
-	registry := r.Registry
+	//
+	// 起点是 scope 的注册表：基础工具 + 本执行目录的插件工具。
+	registry := scope.Registry
+	if registry == nil {
+		registry = r.Registry
+	}
 	if hasOverlay {
 		registry = applySessionOverlay(overlay, &opts, registry)
 	}
