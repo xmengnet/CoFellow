@@ -2878,6 +2878,8 @@ func (app *ChatApp) OpenSettings(section SettingsSectionID) {
 	// 个性化内容不在 config.json 里，每次打开设置都重新读一次文件；
 	// 草稿仍在 ChatApp.Personalization，未被外部修改时由载入逻辑保留。
 	app.personalizationReload = true
+	// 主题文件会被用户手改：每次打开设置都重扫一遍，改动无需重启即可看到。
+	app.reloadThemes()
 	// 远程设备的网关地址输入框同理：每次打开都从 remote.json 重灌，
 	// 丢弃上次未保存的编辑（见 syncRemoteGatewayDraft 的哨兵说明）。
 	app.remoteGatewayDraftFor = gatewayDraftResync

@@ -20,7 +20,7 @@ func TestAppearanceSettingsSnapshot(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.OpenSettings(SettingsSectionAppearance)
 
-	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt := ui.NewTesterWith(app.View, 1180, 1400, ui.TesterOptions{Dark: true})
 	tt.Frame()
 	time.Sleep(30 * time.Millisecond)
 	tt.Frame()

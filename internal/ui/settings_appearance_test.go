@@ -55,7 +55,10 @@ func TestAppearanceSettingsRendersControls(t *testing.T) {
 
 	for _, want := range []string{
 		"外观", "界面主题", "会话正文字号", "代码字号",
-		"代码预览", "浅色预览", "深色预览",
+		"主题预览", "浅色预览", "深色预览",
+		// 界面主题：两组网格 + 新建/打开/重载入口 + 内置 flavor
+		"浅色主题", "深色主题", "+ 新建主题", "打开主题文件夹",
+		"Catppuccin Latte", "Catppuccin Mocha",
 	} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("appearance settings missing control/text %q", want)
@@ -120,6 +123,9 @@ func TestAppearanceAutoPersistsOnControlChangeAndClose(t *testing.T) {
 	app.OpenSettings(SettingsSectionAppearance)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	// 主题网格把代码设置推到了下方，先滚动到内容区底部再点。
+	tt.Scroll(700, 500, 0, 4000)
 	tt.Frame()
 
 	// 1. 点击增大代码字号

@@ -16,22 +16,28 @@ import (
 
 // 本文件承载「外观」设置分区：
 //   - 主题模式 → 每帧切明暗；
+//   - 界面主题（浅色/深色两组）→ settings_theme.go，选中即生效；
 //   - 界面缩放 → MyGo 的 Context.SetZoom，整窗（所有页面）一起缩放；
 //   - 会话正文字号 / 代码字号 / 代码高亮主题 / 长行换行 → 会话正文的 MyGo Markdown 渲染；
 //   - 预览卡：直接用会话同一套渲染参数，所见即所得。
 //
 // 版式复用设置页统一的 Lobe 卡片层级：页面标题 > 分组标题 > 常规字重条目。
 
-// applyTheme 应用明暗主题与全局缩放。必须在每帧 View 的第一行调用。
+// applyTheme 应用明暗主题、界面主题与全局缩放。必须在每帧 View 的第一行调用。
 func (app *ChatApp) applyTheme(c *ui.Context) {
-	switch app.effectiveAppearance().ThemeMode {
+	appearance := app.effectiveAppearance()
+	// 跟随系统时取窗口当前明暗；c.Theme() 在 SetTheme 之前仍是系统外观。
+	dark := c.Theme().Dark
+	switch appearance.ThemeMode {
 	case config.ThemeModeLight:
-		c.SetTheme(theme.Default().Theme(false))
+		dark = false
 	case config.ThemeModeDark:
-		c.SetTheme(theme.Default().Theme(true))
-	default:
-		theme.Apply(c)
+		dark = true
 	}
+	entry := appThemeCatalog().entry(uiThemeID(appearance, dark), dark)
+	// 选中的主题自带明暗（浅色主题只在浅色组出现），Theme 必须按它自己的明暗取，
+	// 不匹配的组合在 entry() 里已经回落成 Lobe 默认。
+	c.SetTheme(entry.cfg.Theme(entry.Dark))
 	// 整窗缩放：文字、图标、间距与布局一起缩放（等效浏览器缩放），所有页面一致。
 	c.SetZoom(app.uiScale())
 }
@@ -91,7 +97,12 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 
-			// 2. 代码设置
+			// 2. 界面主题：浅色 / 深色各一组，与代码高亮主题同构。
+			app.renderThemeGroup(c, tk, false)
+			app.renderThemeGroup(c, tk, true)
+			app.renderThemeErrors(c)
+
+			// 3. 代码设置
 			settingsCardGroup(c, tk, "代码设置", "设置代码内容的主题、字号和显示方式；Lobe 跟随界面设计令牌，GitHub Light/Dark 为 GitHub 原生配色。", func() {
 				settingsCardRow(c, "浅色代码主题", "浅色界面下代码内容使用的高亮主题。", func() {
 					codeThemeSelect(c, &d.Appearance.CodeThemeLight)
@@ -113,7 +124,7 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 
-			// 3. 文字
+			// 4. 文字
 			settingsCardGroup(c, tk, "文字", "会话正文的排版。", func() {
 				settingsCardRow(c, "会话正文字号", "助手回复与用户消息的正文大小，不影响界面控件。", func() {
 					app.appearanceStepper(c, tk, "会话正文字号", fmt.Sprintf("%d px", d.Appearance.ChatFontSize), 1, func(delta int) {
@@ -123,14 +134,14 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 
-			// 4. 代码预览
+			// 5. 主题预览
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				settingsGroupTitle(c, "代码预览")
-				display.Text(c, "同时预览浅色与深色主题下的效果，当前界面使用的主题会标记为「当前生效」。",
+				settingsGroupTitle(c, "主题预览")
+				display.Text(c, "同时预览浅色与深色界面主题下的正文与代码块；窗口此刻正在使用的一侧会标记为「当前生效」。",
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
-					app.appearancePreviewCard(c, tk, "浅色预览", codeThemeLabel(d.Appearance.CodeThemeLight), false)
-					app.appearancePreviewCard(c, tk, "深色预览", codeThemeLabel(d.Appearance.CodeThemeDark), true)
+					app.appearancePreviewCard(c, tk, "浅色预览", appThemeCatalog().entry(d.Appearance.ThemeLight, false))
+					app.appearancePreviewCard(c, tk, "深色预览", appThemeCatalog().entry(d.Appearance.ThemeDark, true))
 				})
 			})
 		})
@@ -174,21 +185,11 @@ func codeThemeSelect(c *ui.Context, value *string) {
 	}).Width(180)
 }
 
-func codeThemeLabel(v string) string {
-	switch v {
-	case config.CodeThemeGitHubLight:
-		return "GitHub Light"
-	case config.CodeThemeGitHubDark:
-		return "GitHub Dark"
-	case config.CodeThemeLobe:
-		return "Lobe（默认）"
-	}
-	return v
-}
-
-// appearancePreviewCard 预览卡：标题 + 主题名 + 状态标签，下方用会话渲染器画代码块。
-func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title, themeName string, dark bool) {
-	active := c.Theme().Dark == dark
+// appearancePreviewCard 预览卡：标题 + 主题名 + 状态标签，下方用该主题的令牌
+// 和会话同一套渲染参数画一段代码，因此网格里点哪个主题，预览就是哪个样子。
+func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title string, entry *uiTheme) {
+	// 「当前生效」按窗口此刻的真实明暗标记（跟随系统时配置读不出真值）。
+	active := c.Theme().Dark == entry.Dark
 
 	ui.Column(c).Grow(1).Basis(0).Radius(10).Background(tk.BgElevated).
 		Border(1, tk.BorderSecondary).Clip().Children(func() {
@@ -196,11 +197,11 @@ func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title
 		ui.Row(c).FillWidth().Padding(12, 16).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
-				display.Text(c, themeName, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, entry.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 			ui.Spacer(c)
 			label := "深色"
-			if !dark {
+			if !entry.Dark {
 				label = "浅色"
 			}
 			if active {
@@ -213,7 +214,7 @@ func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title
 
 		// 代码样例：切到该主题的 token，再用会话同一套 Markdown 参数渲染
 		ui.Column(c).FillWidth().Padding(10, 12).Children(func() {
-			ui.Themed(c, theme.Default().Theme(dark)).Children(func() {
+			ui.Themed(c, entry.cfg.Theme(entry.Dark)).Children(func() {
 				itk := Tokens(c)
 				// 预览直接用会话的 Markdown 参数（含 Lobe 代码块），看到的就是会话里的效果。
 				ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, itk.FillSecondary).Clip().Children(func() {

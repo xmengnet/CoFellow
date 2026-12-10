@@ -22,6 +22,11 @@ func TestAppearanceControlsRespondToClicks(t *testing.T) {
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
 
+	// 外观页新增了浅色/深色两组主题网格，代码设置被推到下方：
+	// 先在内容区滚动到底，真实窗口里也是这么操作的。
+	tt.Scroll(700, 500, 0, 4000)
+	tt.Frame()
+
 	// 1. 代码字号 +1。
 	app.mu.Lock()
 	sizeBefore := app.SettingsDraft.Appearance.CodeFontSize
@@ -38,6 +43,9 @@ func TestAppearanceControlsRespondToClicks(t *testing.T) {
 	}
 
 	// 2. 界面缩放 +5%，并且即时作用到当前帧（c.Zoom）。
+	// 缩放控件在页面顶部，先滚回去。
+	tt.Scroll(700, 500, 0, -4000)
+	tt.Frame()
 	app.mu.Lock()
 	scaleBefore := app.SettingsDraft.Appearance.UIScale
 	app.mu.Unlock()

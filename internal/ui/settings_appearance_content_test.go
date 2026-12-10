@@ -34,7 +34,7 @@ func TestAppearanceContentSnapshot(t *testing.T) {
 				app.renderAppearanceSettings(c, tk)
 			})
 		}
-		tt := ui.NewTesterWith(view, 960, 1180, ui.TesterOptions{Dark: dark})
+		tt := ui.NewTesterWith(view, 960, 1800, ui.TesterOptions{Dark: dark})
 		tt.Frame()
 		time.Sleep(30 * time.Millisecond)
 		tt.Frame()
