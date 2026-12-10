@@ -343,6 +343,46 @@ describe('Client 项目', () => {
   });
 });
 
+describe('Client 目录浏览', () => {
+  it('listDirectories 带上 path 与 hidden，并解析子目录', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, {
+        path: '/home/u',
+        parent: '/home',
+        home: '/home/u',
+        entries: [
+          { name: 'VSCode', path: '/home/u/VSCode' },
+          { name: 'Downloads', path: '/home/u/Downloads' },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    const res = await client.listDirectories({ path: ' /home/u ', hidden: true });
+
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe(
+      `https://gateway.example/c/${target.capability}/api/fs/dirs?path=%2Fhome%2Fu&hidden=1`,
+    );
+    expect(res.path).toBe('/home/u');
+    expect(res.entries?.map((e) => e.name)).toEqual(['VSCode', 'Downloads']);
+  });
+
+  it('path 留空时不发 path，让桌面从家目录起步', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, { path: '/home/u', parent: '/home', home: '/home/u', entries: [] }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    await client.listDirectories();
+
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/fs/dirs`);
+  });
+});
+
 describe('Client 分支', () => {
   it('forkSession 提交 throughMessage，返回新会话实体', async () => {
     const fetchMock = vi.fn(async () =>

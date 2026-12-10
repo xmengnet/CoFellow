@@ -108,6 +108,7 @@ export function SessionsPanel({
   const updateBuddy = useAppStore((s) => s.updateBuddy);
   const deleteBuddy = useAppStore((s) => s.deleteBuddy);
   const system = useAppStore((s) => s.system);
+  const client = useAppStore((s) => s.client);
   const hostname = system?.hostname ?? '';
   const loading = useAppStore((s) => s.sessionsLoading);
   const listError = useAppStore((s) => s.sessionsError);
@@ -858,6 +859,7 @@ export function SessionsPanel({
       <CreateProjectSheet
         visible={createProjectOpen}
         theme={theme}
+        client={client}
         submitting={creatingProject}
         onCancel={() => {
           if (!creatingProject) setCreateProjectOpen(false);

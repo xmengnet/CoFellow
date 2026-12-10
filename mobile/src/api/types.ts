@@ -53,6 +53,25 @@ export interface ProjectsResponse {
   count: number;
 }
 
+/** 电脑本机目录浏览的一行（GET /api/fs/dirs，只含子目录）。 */
+export interface FsDirEntry {
+  name: string;
+  path: string;
+}
+
+/** GET /api/fs/dirs 的响应：手机端新建项目选文件夹用。 */
+export interface FsDirsResponse {
+  /** 本次实际列出的绝对路径（入参可为空 / ~ / 相对）。 */
+  path: string;
+  /** 上一级目录；已到根时为空串。 */
+  parent: string;
+  /** 桌面用户家目录，用于显示「~」缩写与回到起点。 */
+  home: string;
+  entries: FsDirEntry[] | null;
+  /** 子目录过多被截断（桌面端上限 500）。 */
+  truncated?: boolean;
+}
+
 // 伙伴（主助手）：与 /api/buddies 契约一致。canonicalSessionId 只是权威
 // 关联（buddy_session_links）的镜像；主会话本身是普通 session。
 export interface BuddyProfile {

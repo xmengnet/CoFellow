@@ -57,6 +57,7 @@ import type {
   UsageSnapshot,
   WorkspaceFileEntry,
   WorkspaceFileResponse,
+  FsDirsResponse,
 } from './types';
 import { targetPrefix, type Target } from './link';
 import {
@@ -72,6 +73,7 @@ import {
   normalizePlugins,
   normalizeUsageSnapshot,
   normalizeWorkspaceFiles,
+  normalizeFsDirs,
 } from './normalize';
 
 export class APIError extends Error {
@@ -379,6 +381,24 @@ export class Client {
     const qs = sp.toString();
     const raw = await this.request<unknown>(`/api/workspace/files${qs ? `?${qs}` : ''}`);
     return normalizeWorkspaceFiles(raw);
+  }
+
+  /**
+   * listDirectories 浏览**电脑本机**目录（新建项目选文件夹用）。
+   *
+   * 与 listWorkspaceFiles 的分工：那个锁死在工作区内、返回文件+目录；这里
+   * 能走到工作区之外、只返回子目录。path 留空时桌面从家目录起步，支持 `~`。
+   * hidden=true 时带出以 . 开头的目录（如 ~/.config）。
+   */
+  async listDirectories(
+    opts: { path?: string; hidden?: boolean } = {},
+  ): Promise<FsDirsResponse> {
+    const sp = new URLSearchParams();
+    if (opts.path?.trim()) sp.set('path', opts.path.trim());
+    if (opts.hidden) sp.set('hidden', '1');
+    const qs = sp.toString();
+    const raw = await this.request<unknown>(`/api/fs/dirs${qs ? `?${qs}` : ''}`);
+    return normalizeFsDirs(raw);
   }
 
   /** listCommands 取已启用插件提供的斜杠命令（app 命令由客户端本地维护）。 */

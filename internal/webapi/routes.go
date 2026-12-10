@@ -111,6 +111,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/mcp/servers/test", s.handleMCPTest)
 	s.mux.HandleFunc("/api/mcp/servers/reconnect", s.handleMCPReconnect)
 
+	// 电脑本机目录浏览（手机端新建项目选文件夹用）。
+	// 与 workspace/* 的「锁死在工作区内」相反：这里要能走到工作区之外的任意目录。
+	s.mux.HandleFunc("/api/fs/dirs", s.handleFSDirs)
+
 	// 工作区文件树与文件安全读取
 	s.mux.HandleFunc("/api/workspace/tree", s.handleWorkspaceTree)
 	s.mux.HandleFunc("/api/workspace/files", s.handleWorkspaceFiles)

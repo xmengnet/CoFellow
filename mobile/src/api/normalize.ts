@@ -21,6 +21,8 @@ import type {
   UsageSnapshot,
   UsageTool,
   WorkspaceFileEntry,
+  FsDirEntry,
+  FsDirsResponse,
 } from './types';
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -201,6 +203,32 @@ export function normalizeWorkspaceFiles(raw: unknown): WorkspaceFileEntry[] {
     out.push({ path, isDir: bool(pick(item, 'isDir', 'IsDir')) });
   }
   return out;
+}
+
+/**
+ * normalizeFsDirs 解析 GET /api/fs/dirs。
+ *
+ * 目录列表本身是强类型响应，但旧桌面可能还没有这条接口：缺字段时一律
+ * 折成空列表而不是抛错，让「浏览」按钮在旧桌面下退化为「只能手填」。
+ */
+export function normalizeFsDirs(raw: unknown): FsDirsResponse {
+  const obj = asRecord(raw);
+  const list = asArray(pick(obj, 'entries', 'Entries'));
+  const entries: FsDirEntry[] = [];
+  for (const value of list) {
+    const item = asRecord(value);
+    const name = str(item.name);
+    const path = str(item.path);
+    if (!name || !path) continue;
+    entries.push({ name, path });
+  }
+  return {
+    path: str(pick(obj, 'path', 'Path')),
+    parent: str(pick(obj, 'parent', 'Parent')),
+    home: str(pick(obj, 'home', 'Home')),
+    entries,
+    truncated: bool(pick(obj, 'truncated', 'Truncated')),
+  };
 }
 
 /** normalizeCommands 接受信封 {commands} 或裸数组。 */

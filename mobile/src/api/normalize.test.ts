@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  normalizeFsDirs,
   normalizeKnowledgeBaseDetail,
   normalizeKnowledgeBases,
   normalizeKnowledgeHits,
@@ -322,5 +323,35 @@ describe('知识库归一化', () => {
     expect(result.added).toBe(1);
     expect(result.failed).toEqual(['bad.pdf: unsupported']);
     expect(result.items?.[0].id).toBe('it_9');
+  });
+});
+
+describe('normalizeFsDirs', () => {
+  it('解析目录信封，丢弃缺 name/path 的行', () => {
+    const res = normalizeFsDirs({
+      path: '/home/u',
+      parent: '/home',
+      home: '/home/u',
+      entries: [
+        { name: 'VSCode', path: '/home/u/VSCode' },
+        { name: '', path: '/broken' },
+        { name: 'noPath' },
+      ],
+      truncated: true,
+    });
+    expect(res.path).toBe('/home/u');
+    expect(res.parent).toBe('/home');
+    expect(res.home).toBe('/home/u');
+    expect(res.entries).toEqual([{ name: 'VSCode', path: '/home/u/VSCode' }]);
+    expect(res.truncated).toBe(true);
+  });
+
+  it('缺字段时折成空列表而不抛错（旧桌面没有该接口的降级路径）', () => {
+    const res = normalizeFsDirs({});
+    expect(res.path).toBe('');
+    expect(res.parent).toBe('');
+    expect(res.home).toBe('');
+    expect(res.entries).toEqual([]);
+    expect(res.truncated).toBe(false);
   });
 });

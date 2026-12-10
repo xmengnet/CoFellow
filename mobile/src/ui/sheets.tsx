@@ -15,8 +15,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Check, X } from 'lucide-react-native';
+import { Check, FolderOpen, X } from 'lucide-react-native';
 
+import type { Client } from '../api/client';
+import { directoryBaseName } from '../chat/directory-path';
+import { DirectoryPickerPanel } from './directory-picker';
 import type { Theme } from './theme';
 import { floatingRadiusOverrides, useSheetLayout } from './sheet-layout';
 import { SHEET_MAX_WIDTH } from './breakpoints';
@@ -262,18 +265,22 @@ export function PromptSheet({
 /**
  * CreateProjectSheet 新建项目：名称必填，路径选填。
  *
- * 路径是电脑上的绝对路径，手机无法浏览桌面文件系统；留空时服务端使用
- * 桌面当前工作区。提示必须写清楚，否则用户会以为填的是手机目录。
+ * 路径是**电脑上的目录**（不是手机目录）。桌面在运行时可以点「浏览」调起
+ * 目录浏览器（GET /api/fs/dirs）逐级挑选，选中后自动补项目名称；旧桌面
+ * 没有这条接口时仍可手填，或留空让服务端使用当前工作区。
  */
 export function CreateProjectSheet({
   visible,
   theme,
+  client,
   submitting,
   onCancel,
   onSubmit,
 }: {
   visible: boolean;
   theme: Theme;
+  /** 目前连着的桌面；为空时「浏览」不可用，只能手填。 */
+  client?: Client | null;
   submitting?: boolean;
   onCancel: () => void;
   onSubmit: (input: { name: string; path: string }) => void;
@@ -281,11 +288,13 @@ export function CreateProjectSheet({
   const insets = useSafeAreaInsets();
   const [name, setName] = useState('');
   const [path, setPath] = useState('');
+  const [browsing, setBrowsing] = useState(false);
 
   useEffect(() => {
     if (visible) {
       setName('');
       setPath('');
+      setBrowsing(false);
     }
   }, [visible]);
 
@@ -303,62 +312,99 @@ export function CreateProjectSheet({
             },
           ]}
         >
-          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>新建项目</Text>
-          <TextInput
-            value={name}
-            onChangeText={setName}
-            placeholder="项目名称（例如 CoFellow）"
-            placeholderTextColor={theme.textTertiary}
-            autoFocus
-            style={[
-              styles.input,
-              styles.singleLineInput,
-              { color: theme.text, backgroundColor: theme.fillSecondary },
-            ]}
-          />
-          <TextInput
-            value={path}
-            onChangeText={setPath}
-            placeholder="电脑上的绝对路径（可留空）"
-            placeholderTextColor={theme.textTertiary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={[
-              styles.input,
-              styles.singleLineInput,
-              { color: theme.text, backgroundColor: theme.fillSecondary },
-            ]}
-          />
-          <Text style={{ color: theme.textTertiary, fontSize: 12, lineHeight: 17 }}>
-            路径是电脑上的目录；留空时使用桌面当前工作区。目录不存在会自动创建。
-          </Text>
-          <View style={styles.buttons}>
-            <Pressable
-              onPress={onCancel}
-              style={({ pressed }) => [
-                styles.button,
-                { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
-              ]}
-            >
-              <Text style={{ color: theme.textSecondary, fontSize: 15 }}>取消</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => onSubmit({ name: name.trim(), path: path.trim() })}
-              disabled={!name.trim() || submitting}
-              style={({ pressed }) => [
-                styles.button,
-                {
-                  backgroundColor: theme.primary,
-                  borderColor: theme.primary,
-                  opacity: !name.trim() || submitting ? 0.4 : pressed ? 0.8 : 1,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.onPrimary, fontSize: 15, fontWeight: '600' }}>
-                {submitting ? '创建中…' : '创建'}
+          {browsing ? (
+            <DirectoryPickerPanel
+              visible={browsing}
+              client={client ?? null}
+              theme={theme}
+              initialPath={path}
+              selectLabel="选择此文件夹"
+              onCancel={() => setBrowsing(false)}
+              onSelect={(chosen) => {
+                setPath(chosen);
+                setBrowsing(false);
+                // 名称为空时用最后一级目录名预填，和桌面「名称为空取目录名」一致。
+                if (!name.trim()) setName(directoryBaseName(chosen));
+              }}
+            />
+          ) : (
+            <>
+              <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>新建项目</Text>
+              <TextInput
+                value={name}
+                onChangeText={setName}
+                placeholder="项目名称（例如 CoFellow）"
+                placeholderTextColor={theme.textTertiary}
+                autoFocus
+                style={[
+                  styles.input,
+                  styles.singleLineInput,
+                  { color: theme.text, backgroundColor: theme.fillSecondary },
+                ]}
+              />
+              <View style={styles.pathRow}>
+                <TextInput
+                  value={path}
+                  onChangeText={setPath}
+                  placeholder="电脑上的目录（可留空）"
+                  placeholderTextColor={theme.textTertiary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    styles.input,
+                    styles.singleLineInput,
+                    styles.pathInputFlex,
+                    { color: theme.text, backgroundColor: theme.fillSecondary },
+                  ]}
+                />
+                <Pressable
+                  onPress={() => setBrowsing(true)}
+                  disabled={!client}
+                  accessibilityLabel="浏览电脑文件夹"
+                  style={({ pressed }) => [
+                    styles.browseButton,
+                    {
+                      borderColor: theme.border,
+                      opacity: !client ? 0.4 : pressed ? 0.7 : 1,
+                    },
+                  ]}
+                >
+                  <FolderOpen color={theme.textSecondary} size={16} />
+                  <Text style={{ color: theme.textSecondary, fontSize: 14 }}>浏览</Text>
+                </Pressable>
+              </View>
+              <Text style={{ color: theme.textTertiary, fontSize: 12, lineHeight: 17 }}>
+                路径是电脑上的目录；留空时使用桌面当前工作区。目录不存在会自动创建。
               </Text>
-            </Pressable>
-          </View>
+              <View style={styles.buttons}>
+                <Pressable
+                  onPress={onCancel}
+                  style={({ pressed }) => [
+                    styles.button,
+                    { borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
+                  ]}
+                >
+                  <Text style={{ color: theme.textSecondary, fontSize: 15 }}>取消</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => onSubmit({ name: name.trim(), path: path.trim() })}
+                  disabled={!name.trim() || submitting}
+                  style={({ pressed }) => [
+                    styles.button,
+                    {
+                      backgroundColor: theme.primary,
+                      borderColor: theme.primary,
+                      opacity: !name.trim() || submitting ? 0.4 : pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.onPrimary, fontSize: 15, fontWeight: '600' }}>
+                    {submitting ? '创建中…' : '创建'}
+                  </Text>
+                </Pressable>
+              </View>
+            </>
+          )}
         </View>
       </View>
     </Modal>
@@ -407,6 +453,8 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
     marginHorizontal: 8,
+    // 目录浏览器比表单高：限制整卡高度，避免小屏上顶出屏幕。
+    maxHeight: '92%',
   },
   input: {
     minHeight: 88,
@@ -418,6 +466,18 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   singleLineInput: { minHeight: 44, maxHeight: 44, textAlignVertical: 'center' },
+  // 路径输入与「浏览」按钮同排：按钮固定宽度，输入占满剩余。
+  pathRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pathInputFlex: { flex: 1 },
+  browseButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   buttons: { flexDirection: 'row', gap: 10 },
   button: {
     flex: 1,
