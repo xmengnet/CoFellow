@@ -152,3 +152,110 @@ func TestShareImage_CloseClearsState(t *testing.T) {
 		t.Error("关闭后状态未清空")
 	}
 }
+
+// 长回复的预览必须被限制在弹窗内，而不是撑开弹窗溢出到操作栏下面。
+//
+// 回归场景（用户实拍）：预览列写 Height(ui.Auto)，高度按内容长，
+// 覆盖了外层 Row 的 Stretch 拉伸，ui.Scroll 也就没有高度可滚，
+// 图片直接溢出弹窗、盖住页脚按钮，并且滚不动。
+func TestShareImage_PreviewStaysWithinModal(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+	sess, err := store.CreateSession(".", "长回复分享")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	long := "## 很长的回复\n\n"
+	for i := 0; i < 120; i++ {
+		long += "这是用来把分享图撑得很高的正文段落，需要足够多行才能验证预览区不会溢出。\n\n"
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "看这段"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: long}},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.SelectSession(sess.ID)
+
+	const winW, winH = 1280, 860
+	tt := ui.NewTesterWith(app.View, winW, winH, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Share as image"); err != nil {
+		t.Fatalf("点击分享入口失败: %v", err)
+	}
+	tt.Frame()
+
+	app.mu.Lock()
+	imgH := app.shareImage.Height
+	app.mu.Unlock()
+	if imgH == 0 {
+		t.Fatal("没有产出图片")
+	}
+
+	// 弹窗几何与渲染时一致：高度取 min(max(0.82×winH,480),900)，垂直居中。
+	panelH := min(max(float32(winH)*0.82, 480), 900)
+	panelTop := (float32(winH) - panelH) / 2
+	footerTop := panelTop + panelH - shareFooterHeight
+
+	// 关键断言：预览滚动区必须完全落在页脚之上，不能被长图撑出弹窗。
+	r, ok := tt.Find("Share image preview")
+	if !ok {
+		t.Fatalf("找不到预览区；文本: %v", tt.Texts())
+	}
+	if r.Y+r.H > footerTop+1 {
+		t.Fatalf("预览区溢出到页脚里: 底边=%.1f 页脚上沿=%.1f", r.Y+r.H, footerTop)
+	}
+	if b, ok := tt.Find("Copy image"); ok && b.Y+b.H > float32(winH)+1 {
+		t.Fatalf("页脚按钮超出窗口底部: y=%.1f h=%.1f", b.Y, b.H)
+	}
+}
+
+// 长图必须真的能滚：预览区可滚动量 > 0，滚轮后位置前移。
+//
+// 和上面「不溢出」是一体两面：只裁住但滚不动，用户看不到后半段内容。
+func TestShareImage_PreviewScrolls(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+	sess, err := store.CreateSession(".", "滚动验证")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	long := ""
+	for i := 0; i < 60; i++ {
+		long += "很长的正文内容用来把分享图撑高，验证预览区可以滚动。\n\n"
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "看"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: long}},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.SelectSession(sess.ID)
+
+	tt := ui.NewTesterWith(app.View, 1280, 860, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if err := tt.Click("Share as image"); err != nil {
+		t.Fatalf("点击分享入口失败: %v", err)
+	}
+	tt.Frame()
+
+	r, ok := tt.Find("Share image preview")
+	if !ok {
+		t.Fatalf("找不到预览区；文本: %v", tt.Texts())
+	}
+	app.mu.Lock()
+	maxY, y0 := app.shareImage.Scroll.MaxY, app.shareImage.Scroll.Y
+	app.mu.Unlock()
+	if maxY <= 0 {
+		t.Fatalf("预览区没有可滚内容（MaxY=%v），长图后半段看不到", maxY)
+	}
+
+	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 300)
+	tt.Frame()
+	app.mu.Lock()
+	y1 := app.shareImage.Scroll.Y
+	app.mu.Unlock()
+	if y1 <= y0 {
+		t.Fatalf("滚轮无效: Y %v -> %v", y0, y1)
+	}
+}

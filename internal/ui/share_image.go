@@ -53,6 +53,9 @@ type shareImageState struct {
 	Err       string
 	// Bitmap 是预览用解码位图（关闭时释放，避免常驻内存）。
 	Bitmap *ui.Bitmap
+	// Scroll 是预览区的滚动位置：长图被裁剪后要能滚到底，
+	// 切换选项重新出图时保持在原处（用户正在看的位置不会跳回顶部）。
+	Scroll ui.ScrollState
 
 	// Revision 是渲染请求序号：异步结果回来时据此丢弃过期结果
 	// （用户连点选项会有多次渲染并发在途）。
@@ -326,8 +329,12 @@ func (app *ChatApp) shareImageHeader(c *ui.Context, tk *theme.Tokens) {
 }
 
 // shareImagePreview 画左侧预览区（可滚动查看长图）。
+//
+// 注意这里不能写 Height(ui.Auto)：那会让列高按内容撑开，覆盖外层 Row 的
+// Stretch，里面的 ui.Scroll 也就失去高度约束，长图会直接溢出弹窗、盖住页脚
+// （用户实拍过）。高度由外层固定高度的 Row 拉伸给出，滚动容器用 Grow 吃掉它。
 func (app *ChatApp) shareImagePreview(c *ui.Context, tk *theme.Tokens, state shareImageState) {
-	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Height(ui.Auto).Padding(16).
+	ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Padding(16).
 		Background(tk.BgLayout).Children(func() {
 		if state.Err != "" {
 			display.Text(c, "生成失败："+state.Err, display.TextProps{
@@ -345,10 +352,12 @@ func (app *ChatApp) shareImagePreview(c *ui.Context, tk *theme.Tokens, state sha
 			display.Text(c, "预览解码失败", display.TextProps{Type: display.TextDanger, FontSize: FontSmall})
 			return
 		}
-		// 预览按容器宽度等比缩放；高度可能远超容器，交给外层滚动。
-		ui.Scroll(c).FillWidth().Children(func() {
-			ui.Image(c, bmp).FillWidth()
-		})
+		// 预览按容器宽度等比缩放；图片高度常远超可视区，必须由滚动容器裁剪，
+		// 否则会撑开整列并把页脚顶出弹窗。
+		ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Label("Share image preview").
+			TrackScroll(&app.shareImage.Scroll).Children(func() {
+				ui.Image(c, bmp).FillWidth()
+			})
 	})
 }
 
@@ -375,7 +384,7 @@ func (app *ChatApp) shareImageBitmap() *ui.Bitmap {
 
 // shareImageSidebar 画右侧选项与操作按钮。
 func (app *ChatApp) shareImageSidebar(c *ui.Context, tk *theme.Tokens, state shareImageState) {
-	ui.Column(c).Shrink(0).Width(shareSidebarWidth).Height(ui.Auto).Padding(16).Gap(14).
+	ui.Column(c).Shrink(0).Width(shareSidebarWidth).MinHeight(0).Padding(16).Gap(14).
 		BorderWidth(0, 1, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		dimText := func(label string) {
 			display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
