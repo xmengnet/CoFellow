@@ -1,6 +1,8 @@
 package components
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -492,5 +494,54 @@ func TestComponents_AutomationViewTerminalStates(t *testing.T) {
 	}
 	if ranID != "" {
 		t.Error("terminal tasks must not be triggered by run-now")
+	}
+}
+
+// TestComponents_PlanCardLongBodyScrolls 验证展开态长方案正文被限高并可滚动：
+// 计划卡挂在输入框正上方的交互坞，正文不设上限会把「批准 / 驳回」挤出窗口
+// （点击会报 outside the window），且滚轮无处可滚。
+func TestComponents_PlanCardLongBodyScrolls(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# 实施计划\n\n")
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&b, "- 第 %02d 步：补充该步骤的详细说明文字，用来撑高正文高度。\n", i)
+	}
+	planContent := b.String()
+
+	approved := false
+	expanded := true
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Padding(8).Children(func() {
+			PlanCard(c, planContent, "pending_review", nil, func() { approved = true }, func() {}, &expanded)
+		})
+	}, 600, 400)
+	tt.Frame()
+
+	// 正文被限高后，底部的审批列表仍在窗口内，可以点。
+	if err := tt.Click("批准方案"); err != nil {
+		t.Fatalf("审批列表必须始终可见可点: %v", err)
+	}
+	if !approved {
+		t.Error("expected approve callback to run")
+	}
+
+	// 滚轮落在正文区内时应滚动正文（首段 Y 上移）。
+	tt.Frame()
+	first, ok := tt.Find("第 01 步：补充该步骤的详细说明文字，用来撑高正文高度。")
+	if !ok {
+		// 列表项可能整行成为一个文本节点，退化成前缀匹配。
+		first, ok = tt.Find("# 实施计划")
+		if !ok {
+			t.Fatalf("正文未渲染: %v", tt.Texts())
+		}
+	}
+	tt.Scroll(first.X+first.W/2, first.Y+first.H/2, 0, 300)
+	tt.Frame()
+	after, ok := tt.Find("第 01 步：补充该步骤的详细说明文字，用来撑高正文高度。")
+	if !ok {
+		t.Fatalf("滚动后正文文本丢失: %v", tt.Texts())
+	}
+	if after.Y >= first.Y {
+		t.Errorf("正文未滚动：滚动前 Y=%v，滚动后 Y=%v", first.Y, after.Y)
 	}
 }
