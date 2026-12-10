@@ -1075,12 +1075,6 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	itemRow := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer)
 
-	if isSelected {
-		itemRow.Background(tk.FillSecondary)
-	} else if itemRow.Hovered() {
-		itemRow.Background(tk.FillTertiary)
-	}
-
 	// 任务右键菜单：使用 ContextMenuBase 自绘，支持「移动到分组」级联子菜单。
 	// 子菜单条目来自真实会话的 GroupID（SidebarGroupOptions），并带「新建分组…」；
 	// 规范：docs/ui/sidebar-task-groups-spec.md。
@@ -1106,6 +1100,19 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 	running := app.isSessionRunningLocked(s.ID)
 
 	itemRow.Children(func() {
+		// 选中 / 悬停底色：绝对定位层，从行左缘再向左铺 16px 盖住状态槽。
+		//
+		// 状态槽画在行外（Left -10、横跨行左缘 10px）；若底色只铺行内区域，
+		// 运行中的 spinner 会有一半露在选中底色之外，选中行看着像被切掉一块。
+		// 放在 Children 首位：先画、压在指示器下面，且不参与行内布局。
+		// 右缘补 -8px 抵掉行右内边距，让底色与内容右界对齐（不是悬在行外）。
+		if isSelected {
+			ui.Box(c).Absolute().Left(-16).Right(-8).Top(0).Bottom(0).
+				Radius(tk.BorderRadiusSM).Background(tk.FillSecondary).IgnoreInput(true)
+		} else if itemRow.Hovered() {
+			ui.Box(c).Absolute().Left(-16).Right(-8).Top(0).Bottom(0).
+				Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).IgnoreInput(true)
+		}
 		if running || s.Unread {
 			ui.Row(c).Absolute().Left(-10).Top(0).Bottom(0).Width(12).
 				Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {

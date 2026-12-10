@@ -231,3 +231,70 @@ func TestSidebarRunningIndicatorDoesNotShiftTitle(t *testing.T) {
 			spinner.X+spinner.W, runRect.X)
 	}
 }
+
+// TestSidebarSelectedPillCoversStatusSlot 钉住「选中/悬停底色要把状态槽一起盖住」。
+//
+// 状态指示器画在行外（行左缘再往左 10px）。底色若只铺行内区域，运行中的
+// spinner 会有一半露在选中底色之外，选中行看着像被切掉一块（用户报障）。
+//
+// 断言方式：取 spinner 左缘再往左 2px 的像素——那里 spinner 还没落笔，
+// 只会是底色。它必须不同于侧栏背景色（选中 pill 要铺到那里）。
+func TestSidebarSelectedPillCoversStatusSlot(t *testing.T) {
+	dir := t.TempDir()
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(dir)
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	store, err := session.NewSessionStore(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	running, err := store.CreateSession(".", "运行中的任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := store.CreateSession(".", "安静的任务"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.SetTasksExpanded(true)
+	app.SelectSession(running.ID)
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	markSessionRunning(app, running)
+	tt.Frame()
+	tt.Frame()
+
+	var title, spinner ui.Rect
+	foundSpinner := false
+	for _, a := range tt.AccessAll() {
+		switch a.Name {
+		case "运行中的任务":
+			if a.Bounds.X < 320 && a.Bounds.W != 0 {
+				title = a.Bounds
+			}
+		case "运行中的任务 正在运行":
+			spinner, foundSpinner = a.Bounds, true
+		}
+	}
+	if title.W == 0 || !foundSpinner {
+		t.Fatalf("expected running row and spinner, texts=%v", tt.Texts())
+	}
+
+	img := tt.Image()
+	midY := int(title.Y + title.H/2)
+	// spinner 左缘再左 2px：spinner 没落笔，这里只可能是行底色。
+	slotX := int(spinner.X) - 2
+	if slotX < 2 {
+		t.Fatalf("spinner slot sits off the sidebar: spinner.X=%f", spinner.X)
+	}
+	slot := img.RGBAAt(slotX, midY)
+	page := img.RGBAAt(1, midY) // 侧栏背景基准
+	if slot.R == page.R && slot.G == page.G && slot.B == page.B {
+		t.Errorf("selected pill must cover the status slot: pixel at x=%d is the sidebar background (%d,%d,%d)",
+			slotX, slot.R, slot.G, slot.B)
+	}
+}
