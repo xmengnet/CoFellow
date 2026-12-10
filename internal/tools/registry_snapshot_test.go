@@ -119,34 +119,3 @@ func indexOf(h, n string) int {
 	}
 	return -1
 }
-
-// TestRegistryForProjectHidesOtherProjectsTools: workspace 作用域的 MCP/插件
-// 工具只对该项目的会话可见；用户级工具（ScopeProject 为空）对所有项目可见。
-func TestRegistryForProjectHidesOtherProjectsTools(t *testing.T) {
-	projectA, projectB := t.TempDir(), t.TempDir()
-
-	base := tools.NewRegistry()
-	_ = base.Register(tools.ScopedToProject(dummyTool{name: "mcp__a__tool"}, projectA))
-	_ = base.Register(tools.ScopedToProject(dummyTool{name: "mcp__b__tool"}, projectB))
-	_ = base.Register(dummyTool{name: "user_tool"})
-
-	has := func(reg *tools.Registry, name string) bool {
-		_, ok := reg.Get(name)
-		return ok
-	}
-
-	if snap := base.ForProject(t.TempDir(), projectA); !has(snap, "mcp__a__tool") || has(snap, "mcp__b__tool") || !has(snap, "user_tool") {
-		t.Errorf("project A snapshot exposed the wrong tools")
-	}
-	if snap := base.ForProject(t.TempDir(), projectB); !has(snap, "mcp__b__tool") || has(snap, "mcp__a__tool") {
-		t.Errorf("project B snapshot exposed the wrong tools")
-	}
-	// 没有项目归属（草稿/无会话路径）时不做过滤，保持旧行为。
-	if snap := base.For(t.TempDir()); !has(snap, "mcp__a__tool") || !has(snap, "mcp__b__tool") {
-		t.Errorf("an unowned snapshot should not hide project tools")
-	}
-	// 原注册表不受影响：工具仍在里面，只是快照时过滤。
-	if !has(base, "mcp__a__tool") || !has(base, "mcp__b__tool") {
-		t.Errorf("ForProject must not remove tools from the source registry")
-	}
-}

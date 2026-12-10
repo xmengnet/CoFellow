@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P2、P3a、P4 已完成；P3b、P5 待实施
+> 状态：P0–P2、P3a、P4、P5 已完成；P3b 待实施
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -327,7 +327,7 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 
 **风险**：中（UI 行为）。**提交**：`refactor(workspace): 正式会话工作区不可变`。
 
-### P5. 收尾与可观测性
+### P5. 收尾与可观测性 ✅ 已完成（2026-12-10，诊断面板除外）
 
 - `syncSessionRunners` 只保留用户级全局更新（用户 AGENTS、全局模型默认），
   项目相关内容全部走 scope；

@@ -92,28 +92,32 @@ UI 上的提问卡只是装饰。
 项目与会话都带 `WorkspacePath`，但运行时只在启动时绑定一次 `"."`。切换项目只改界面标签：
 `bash` 没有 `WorkDir`，`read/write/edit` 用进程 cwd 解析相对路径，系统提示词里写的还是 `"."`。
 
-### 3.2 单一所有者
+### 3.2 所有权：会话作用域（P1–P4 已落地）
 
-`agent.Runtime.SetWorkspace(path)` 是唯一重绑入口，一次同步四件事：
+**正式会话**的工作区在创建时固定，执行参数由 `SessionScope` / 每会话
+`TurnRunner` 持有，不随其他会话的创建或切换变化：
 
-| 状态 | 变更 |
+| 状态 | 归属 |
 | --- | --- |
-| 工具根 | `bash.WorkDir`、`read/write/edit.Root`、`glob/grep.Root`（相对路径按根解析，绝对路径原样保留） |
-| 系统提示词 | `TurnLoop.SetWorkspace(absPath)` → `Working Directory: <绝对路径>` |
-| 记忆库 | 按 `store.ComputeProjectHash(path)` 切到新项目目录并更新 `MemStore`；仅当 `memoryEnabled` 时重接 Retriever / Extractor |
-| 技能与插件 | 重扫 `<ws>/.agents/skills`、`<ws>/.cofellow/skills`、`~/.cofellow/skills`，刷新 SkillsPrompt 与插件投影工作区 |
+| 执行目录 / 项目根 | `sessionScope.WorkspacePath` / `ProjectRoot`（runnerKey = session + workspace） |
+| 工具根 | 每轮 `TurnLoop` 用 runner 自己的 `WorkspacePath` 走 `Registry.For` 克隆 |
+| 系统提示词 Working Directory / 项目 AGENTS.md | `sessionScope` 快照（`buildSessionScope`） |
+| 技能清单 / hooks | 每会话按自己的项目装配（`skillsPromptFor` / `hooksConfigFor`） |
+| 插件工具 / MCP 工具 | 按执行目录与项目注入会话注册表（`pluginTargets`、`mcpToolsByServer`） |
+| 记忆库 | 按 `ProjectRoot` 哈希，每会话独立 Retriever/Extractor |
+| 子代理 | 从父轮 ctx 继承 `WorkspacePath`/`ProjectRoot`，独立执行 |
 
-调用点（UI 侧）：`ensureSessionForSubmit`（新建任务真正落盘前）与 `SelectSession`
-（历史会话带自己的工作区）。`ChatApp.OnWorkspaceChanged` 是 UI 与宿主的唯一接口，
-返回新的记忆库供 UI 引用。
+`Runtime.SetWorkspaceFor(executionDir, projectRoot)` 仍存在，但只服务**UI 全局态与
+草稿路径**（设置页作用域、`/` 菜单、记忆页、主 TurnLoop）。它**不再**改写已创建
+会话的 runner，也不再因为有会话在跑而跳过（P4）。
 
 约束：
 
-- 流式执行期间不重绑（`IsStreaming` 时跳过），避免阻塞 UI 线程；下一轮提交会再校正。
-- 记忆哈希沿用调用方给的**原样路径**，历史记忆目录不会因归一化而"消失"。
-- 记忆总开关关闭时 `MemStore` 仍跟随工作区切换（设置页浏览与导入需要它），
-  `TurnLoop` 不持有 Retriever / Extractor；`Runtime.SetMemoryEnabled` 是唯一热切换入口。
+- 切会话只切显示与会话级模型/权限；执行参数不重绑。
+- worktree 分支/切换工作区产生新的 runnerKey => 新 scope，旧 scope 不动。
 - 相对路径解析规则集中在 `tools.ResolvePath(root, p)`，工具不各自实现。
+- 记忆总开关关闭时 `MemStore` 仍跟随当前活动项目（设置页浏览/导入需要），
+  但每会话 runner 不持有 Retriever/Extractor；`Runtime.SetMemoryEnabled` 是唯一热切换入口。
 
 ### 3.3 验收
 

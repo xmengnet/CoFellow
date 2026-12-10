@@ -1737,7 +1737,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// CronPauseSelf 仅对定时任务执行轮可见；普通用户轮与闲时轮统一隐藏。
 		disallowed = append(disallowed, "CronPauseSelf")
 	}
-	turnRegistry := l.registrySnapshot().ForProject(opts.WorkspacePath, opts.ProjectRoot).Without(disallowed...)
+	turnRegistry := l.registrySnapshot().For(opts.WorkspacePath).Without(disallowed...)
 	// 按需加载的会话状态：promoted 跨轮保留（同一对话第二次提到 PDF 不该重搜一次），
 	// announced 同理只公告一次。先清掉已下线插件的记录，避免重新启用后
 	// 让模型拿到一个没有 schema 的名字（见 pruneRetiredTools）。

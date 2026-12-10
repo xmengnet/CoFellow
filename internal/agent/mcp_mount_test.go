@@ -206,7 +206,7 @@ func TestReloadMCPServers_FailureStatus(t *testing.T) {
 }
 
 // TestMCPServerAvailableInProject: 状态展示按当前项目判断归属；
-// 工具可见性另由 tools.ForProject 过滤（连接对全部项目保持）。
+// 工具可见性另由会话注册表过滤（连接对全部项目保持）。
 func TestMCPServerAvailableInProject(t *testing.T) {
 	root := t.TempDir()
 	other := t.TempDir()
@@ -276,7 +276,7 @@ func TestMCPToolAnnotations(t *testing.T) {
 
 // TestMountableMCPServersKeepsEveryProject: 运行时要连接所有启用项，
 // 不能只连当前项目——另一个项目的会话同时在跑时也要有自己的工具。
-// 项目内可见性由 tools.ForProject 按 ScopeProject 过滤。
+// 项目内可见性由 registryForWorkspace 按 mcpScopes 过滤。
 func TestMountableMCPServersKeepsEveryProject(t *testing.T) {
 	servers := map[string]config.MCPServerConfig{
 		"user":  {Scope: "user"},

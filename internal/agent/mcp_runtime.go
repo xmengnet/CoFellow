@@ -64,7 +64,7 @@ const (
 //
 // workspace 作用域的 server 仍要全部连接：不同项目的会话可能同时运行，
 // 只连当前项目会让另一项目的会话看不到自己的工具。项目内可见性由
-// tools.Registry.ForProject 按工具的 ScopeProject 过滤；连接本身按 server
+// 各会话的注册表只注入可见的工具；连接本身按 server
 // 配置（含各自 cwd/env）建立，互不影响。
 func mountableMCPServers(servers map[string]config.MCPServerConfig) map[string]config.MCPServerConfig {
 	out := make(map[string]config.MCPServerConfig, len(servers))

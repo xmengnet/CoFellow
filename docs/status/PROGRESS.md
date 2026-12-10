@@ -765,4 +765,6 @@ flowchart TD
 
 - **工作区不可变（P4）**：`workspace_binding.go` 删除「引擎忙就跳过重绑」；正式会话的执行参数固定在 SessionScope/TurnRunner，重绑只影响 UI 全局态。设置→插件的项目作用域与自动化默认工作区改为跟随当前会话。
 
+- **清理（P5）**：删除过渡用的 `tools.ScopedTool/ForProject`（工具隔离已由会话注册表承担），`runtime-flow-spec.md` 的工作区章节改写为会话作用域模型。
+
 **剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3b 连接 lease/空闲回收（当前连接是“全量共享”）。
