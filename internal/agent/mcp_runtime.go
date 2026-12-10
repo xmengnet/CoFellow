@@ -108,6 +108,105 @@ func mcpServerAvailableInProject(cfg config.MCPServerConfig, projectRoot string)
 	return filepath.Clean(targetAbs) == filepath.Clean(rootAbs)
 }
 
+// defaultMCPIdleGrace 是用户级 MCP 连接的空闲回收阈值。
+//
+// 连接关闭后工具绑定仍在，下一次执行会按配置重新连接；因此回收只影响
+// 进程/内存占用，不影响工具面。
+const defaultMCPIdleGrace = 10 * time.Minute
+
+// acquireMCPClient 取该 server 的连接；空闲回收后按配置重新建立。
+func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Client, error) {
+	r.mcpMu.Lock()
+	if client := r.mcpClients[server]; client != nil {
+		if r.mcpLastUsed == nil {
+			r.mcpLastUsed = make(map[string]time.Time)
+		}
+		r.mcpLastUsed[server] = time.Now()
+		r.mcpMu.Unlock()
+		return client, nil
+	}
+	cfg, ok := r.mcpServers[server]
+	closed := r.mcpClosed
+	r.mcpMu.Unlock()
+	if closed {
+		return nil, fmt.Errorf("MCP runtime is closed")
+	}
+	if !ok || cfg.Disabled {
+		return nil, fmt.Errorf("MCP server %q is not enabled; ask the user to enable it in settings", server)
+	}
+
+	// 同一 server 的并发重连串行化；拿到锁后先复查，避免重复建连。
+	r.mcpApplyMu.Lock()
+	defer r.mcpApplyMu.Unlock()
+	r.mcpMu.Lock()
+	if client := r.mcpClients[server]; client != nil {
+		r.mcpLastUsed[server] = time.Now()
+		r.mcpMu.Unlock()
+		return client, nil
+	}
+	r.mcpMu.Unlock()
+
+	client, discovered, err := mountMCPServer(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	names, adapters := r.buildMCPTools(server, discovered)
+
+	r.mcpMu.Lock()
+	if r.mcpClosed {
+		r.mcpMu.Unlock()
+		_ = client.Close()
+		return nil, fmt.Errorf("MCP runtime is closed")
+	}
+	if r.mcpClients == nil {
+		r.mcpClients = make(map[string]*mcp.Client)
+	}
+	if r.mcpToolNames == nil {
+		r.mcpToolNames = make(map[string][]string)
+	}
+	if r.mcpToolsByServer == nil {
+		r.mcpToolsByServer = make(map[string][]tools.Tool)
+	}
+	if r.mcpLastUsed == nil {
+		r.mcpLastUsed = make(map[string]time.Time)
+	}
+	r.mcpClients[server] = client
+	r.mcpToolNames[server] = names
+	r.mcpToolsByServer[server] = adapters
+	r.mcpLastUsed[server] = time.Now()
+	r.mcpStatuses[server] = MCPServerStatus{
+		Name:      server,
+		State:     MCPStateConnected,
+		ToolCount: len(names),
+		Tools:     append([]string(nil), names...),
+	}
+	r.mcpMu.Unlock()
+	r.pushScopeRegistries()
+	r.notifyMCPStatus()
+	return client, nil
+}
+
+// evictIdleMCPClients 关闭空闲超过 idle 的连接。工具绑定保留，执行时重连。
+func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
+	if r == nil || idle <= 0 {
+		return
+	}
+	now := time.Now()
+	var closed []*mcp.Client
+	r.mcpMu.Lock()
+	for server, client := range r.mcpClients {
+		last, ok := r.mcpLastUsed[server]
+		if !ok || now.Sub(last) >= idle {
+			delete(r.mcpClients, server)
+			closed = append(closed, client)
+		}
+	}
+	r.mcpMu.Unlock()
+	for _, client := range closed {
+		_ = client.Close()
+	}
+}
+
 // mcpProjectScope 返回 server 的项目归属：workspace 作用域返回 ProjectPath，
 // 用户级返回空串（不限项目）。
 func mcpProjectScope(cfg config.MCPServerConfig) string {
@@ -219,6 +318,8 @@ func (r *Runtime) RefreshMCPToolsAsync() {
 	if r == nil {
 		return
 	}
+	// 回合边界顺带回收空闲连接：工具绑定会按需重连，回收不会让工具消失。
+	r.evictIdleMCPClients(defaultMCPIdleGrace)
 	r.mcpMu.Lock()
 	if r.mcpClosed || r.mcpRefreshing || len(r.mcpClients) == 0 {
 		r.mcpMu.Unlock()
@@ -317,7 +418,7 @@ func (r *Runtime) applyRefreshedMCPTools(server string, client *mcp.Client, disc
 	// 下一轮请求必须拿到最新定义。只有名字集合变化才更新状态并通知 UI。
 	nameSetChanged := !sameStringSet(old, names)
 
-	names, adapters := buildMCPTools(server, client, discovered)
+	names, adapters := r.buildMCPTools(server, discovered)
 
 	r.mcpMu.Lock()
 	if r.mcpClosed || r.mcpClients[server] != client {
@@ -614,7 +715,7 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			continue
 		}
 
-		names, adapters := buildMCPTools(res.name, res.client, res.tools)
+		names, adapters := r.buildMCPTools(res.name, res.tools)
 		r.mcpMu.Lock()
 		if r.mcpClosed {
 			r.mcpMu.Unlock()
@@ -632,6 +733,10 @@ func (r *Runtime) reloadMCPServersLocked(ctx context.Context, servers map[string
 			r.mcpScopes = make(map[string]string)
 		}
 		r.mcpScopes[res.name] = mcpProjectScope(res.cfg)
+		if r.mcpLastUsed == nil {
+			r.mcpLastUsed = make(map[string]time.Time)
+		}
+		r.mcpLastUsed[res.name] = time.Now()
 		r.mcpStatuses[res.name] = MCPServerStatus{
 			Name:      res.name,
 			State:     MCPStateConnected,
@@ -664,6 +769,7 @@ func (r *Runtime) detachMCPServer(name string) {
 	delete(r.mcpToolsByServer, name)
 	delete(r.mcpScopes, name)
 	delete(r.mcpFingerprints, name)
+	delete(r.mcpLastUsed, name)
 	r.mcpMu.Unlock()
 	if client != nil {
 		_ = client.Close()
@@ -671,10 +777,32 @@ func (r *Runtime) detachMCPServer(name string) {
 }
 
 // registerMCPTools 把服务端工具以 mcp__<server>__<tool> 的名字注册进 Registry。
-// buildMCPTools 构造一个 server 的工具实例（不注册到全局 Registry）。
+// mcpToolBinding 是一个 MCP 工具在会话注册表里的绑定。
+//
+// 它不持有 client：空闲回收会关闭连接，下一次执行时按 server 名重新取/建，
+// 因此工具面不会因为连接被回收而消失。
+type mcpToolBinding struct {
+	runtime *Runtime
+	server  string
+	exposed string
+	dt      mcp.DiscoveredTool
+	meta    tools.ToolMetadata
+}
+
+func (t *mcpToolBinding) Metadata() tools.ToolMetadata { return t.meta }
+
+func (t *mcpToolBinding) Execute(ctx context.Context, input json.RawMessage) (string, error) {
+	client, err := t.runtime.acquireMCPClient(ctx, t.server)
+	if err != nil {
+		return "", err
+	}
+	return mcp.NewToolAdapterAs(client, t.exposed, t.dt).Execute(ctx, input)
+}
+
+// buildMCPTools 构造一个 server 的工具绑定（不注册到全局 Registry）。
 //
 // 工具按会话项目注入：同名工具在不同项目里可以各有实例，互不覆盖。
-func buildMCPTools(serverName string, client *mcp.Client, discovered []mcp.DiscoveredTool) ([]string, []tools.Tool) {
+func (r *Runtime) buildMCPTools(serverName string, discovered []mcp.DiscoveredTool) ([]string, []tools.Tool) {
 	names := make([]string, 0, len(discovered))
 	adapters := make([]tools.Tool, 0, len(discovered))
 	seen := make(map[string]bool, len(discovered))
@@ -685,7 +813,13 @@ func buildMCPTools(serverName string, client *mcp.Client, discovered []mcp.Disco
 		}
 		seen[exposed] = true
 		names = append(names, exposed)
-		adapters = append(adapters, mcp.NewToolAdapterAs(client, exposed, dt))
+		adapters = append(adapters, &mcpToolBinding{
+			runtime: r,
+			server:  serverName,
+			exposed: exposed,
+			dt:      dt,
+			meta:    mcp.NewToolAdapterAs(nil, exposed, dt).Metadata(),
+		})
 	}
 	return names, adapters
 }

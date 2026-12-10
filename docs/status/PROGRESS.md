@@ -767,4 +767,6 @@ flowchart TD
 
 - **清理（P5）**：删除过渡用的 `tools.ScopedTool/ForProject`（工具隔离已由会话注册表承担），`runtime-flow-spec.md` 的工作区章节改写为会话作用域模型。
 
-**剩余的架构债**（见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)）：P3b 连接 lease/空闲回收（当前连接是“全量共享”）。
+- **MCP 空闲回收（P3b）**：MCP 工具改为 `mcpToolBinding`（执行时按需取连接），回合边界回收空闲 10 分钟以上的连接；工具绑定保留，下次执行自动重连。
+
+会话作用域迁移 P0–P5 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。

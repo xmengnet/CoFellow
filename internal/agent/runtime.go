@@ -232,7 +232,9 @@ type Runtime struct {
 	// mcpToolsByServer 持有每个 server 的工具实例。它们不再进全局 Registry，
 	// 而是按会话项目注入（见 registryForWorkspace）。
 	mcpToolsByServer map[string][]tools.Tool
-	mcpFingerprints  map[string]string
+	// mcpLastUsed 记录每个连接最近一次被使用/建立的时刻，回合边界按空闲阈值回收。
+	mcpLastUsed     map[string]time.Time
+	mcpFingerprints map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
 	mcpScopes      map[string]string
@@ -771,6 +773,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		mcpClients:       make(map[string]*mcp.Client),
 		mcpToolNames:     make(map[string][]string),
 		mcpToolsByServer: make(map[string][]tools.Tool),
+		mcpLastUsed:      make(map[string]time.Time),
 		mcpFingerprints:  make(map[string]string),
 		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
@@ -2502,6 +2505,7 @@ func (r *Runtime) Close() {
 	r.mcpClients = make(map[string]*mcp.Client)
 	r.mcpToolNames = make(map[string][]string)
 	r.mcpToolsByServer = make(map[string][]tools.Tool)
+	r.mcpLastUsed = make(map[string]time.Time)
 	r.mcpFingerprints = make(map[string]string)
 	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()

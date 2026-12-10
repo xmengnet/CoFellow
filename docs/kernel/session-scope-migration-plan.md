@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P2、P3a、P4、P5 已完成；P3b 待实施
+> 状态：P0–P5 全部完成（P5 的诊断面板为可选项）
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -276,7 +276,18 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 - 刷新 `tools/list`（回合边界）只重建工具实例并推送各会话注册表。
 - 新增用例：`TestMCPToolsAreScopedPerProject`、`TestPluginToolsAreScopedPerWorkspace`。
 
-#### P3b. 连接 lease 与空闲回收（待实施）
+#### P3b. 连接空闲回收 ✅ 已完成（2026-12-10）
+
+- 工具改为 `mcpToolBinding`：不持有 client，执行时按 server 名
+  `acquireMCPClient`（缓存命中直接用，空闲回收后按配置重连）。
+- `mcpLastUsed` 记录使用时刻；回合边界（`RefreshMCPToolsAsync`）按
+  `defaultMCPIdleGrace`（10 分钟）回收空闲连接。
+- 回收只关连接，不摘工具绑定：工具面不消失，下一次执行自动重连并刷新定义。
+- 新增 `TestMCPIdleEvictionReconnectsOnDemand`（evict 后 client 消失、
+  再 acquire 触发第二次 initialize、工具仍在）。
+
+> 说明：没有做「引用计数 lease + 会话级 release」——工具绑定按需重连已经
+> 覆盖了资源回收的目标，避免为每个 scope 增加一套易泄漏的引用计数。
 
 **目标**：连接可被同项目会话共享，可见性由会话视图决定。
 

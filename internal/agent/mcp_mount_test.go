@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
@@ -31,6 +32,7 @@ type fakeMCPHTTPServer struct {
 	mu     sync.Mutex
 	tools  []string
 	authOK atomic.Bool
+	inits  atomic.Int32
 }
 
 func newFakeMCPHTTPServer(t *testing.T, tools ...string) *fakeMCPHTTPServer {
@@ -44,6 +46,7 @@ func newFakeMCPHTTPServer(t *testing.T, tools ...string) *fakeMCPHTTPServer {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		switch req.Method {
 		case "initialize":
+			fake.inits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(mcp.JSONRPCResponse{
 				JSONRPC: "2.0",
@@ -78,6 +81,8 @@ func newFakeMCPHTTPServer(t *testing.T, tools ...string) *fakeMCPHTTPServer {
 	return fake
 }
 
+func (f *fakeMCPHTTPServer) initCount() int { return int(f.inits.Load()) }
+
 func (f *fakeMCPHTTPServer) setTools(tools ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -111,7 +116,8 @@ func TestMountMCPServer_HTTP(t *testing.T) {
 	}
 
 	reg := tools.NewRegistry()
-	names, adapters := buildMCPTools("remote-search", client, discovered)
+	rt := newMCPTestRuntime(reg)
+	names, adapters := rt.buildMCPTools("remote-search", discovered)
 	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
 		t.Fatalf("built names = %+v", names)
 	}
@@ -330,5 +336,38 @@ func TestMCPToolsAreScopedPerProject(t *testing.T) {
 	}
 	if has(rt.Registry, "mcp__user__shared") || has(rt.Registry, "mcp__projA__only") {
 		t.Error("MCP tools must not be registered in the global registry")
+	}
+}
+
+// TestMCPIdleEvictionReconnectsOnDemand: 空闲回收关闭连接后，工具绑定仍在，
+// 下一次执行按配置重新连接（P3b）。
+func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	if fake.initCount() != 1 {
+		t.Fatalf("initial connects = %d, want 1", fake.initCount())
+	}
+	rt.evictIdleMCPClients(time.Nanosecond)
+	rt.mcpMu.Lock()
+	_, still := rt.mcpClients["srv"]
+	rt.mcpMu.Unlock()
+	if still {
+		t.Fatal("idle eviction should close the connection")
+	}
+
+	client, err := rt.acquireMCPClient(context.Background(), "srv")
+	if err != nil || client == nil {
+		t.Fatalf("acquire after eviction: %v", err)
+	}
+	if fake.initCount() != 2 {
+		t.Fatalf("connects after reacquire = %d, want 2", fake.initCount())
+	}
+	// 工具面不因回收消失。
+	if _, ok := rt.registryForWorkspace("", "").Get("mcp__srv__alpha"); !ok {
+		t.Error("tool binding must survive idle eviction")
 	}
 }
