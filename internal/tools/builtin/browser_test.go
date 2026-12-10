@@ -348,3 +348,113 @@ func TestBrowserManager_EndCallResetsIdleTimer(t *testing.T) {
 	m.endCall()
 	m.Close()
 }
+
+// TestActionContext_CallerCancelStopsAction 验证调用方 ctx 取消会立刻中断动作上下文。
+//
+// 回归背景：浏览器动作曾直接跑在长期存活的 tab 上下文上，完全不看调用方 ctx。
+// 一次点错 ref 的 click（目标元素永不出现）会无限轮询，用户点「停止」只取消了
+// 轮次 ctx，对动作毫无作用——主对话与辅助对话共用同一浏览器实例，两边都卡死。
+func TestActionContext_CallerCancelStopsAction(t *testing.T) {
+	tab := context.Background() // 用 Background 模拟长期存活的 tab 上下文
+	caller, cancelCaller := context.WithCancel(context.Background())
+
+	actCtx, cancel := actionContext(caller, tab, time.Minute)
+	defer cancel()
+
+	select {
+	case <-actCtx.Done():
+		t.Fatal("action context must not be done before the caller cancels")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	cancelCaller()
+	select {
+	case <-actCtx.Done():
+		// 期望：调用方一取消，动作上下文立即结束。
+	case <-time.After(2 * time.Second):
+		t.Fatal("caller cancel must stop the action context promptly")
+	}
+}
+
+// TestActionContext_BudgetExpires 验证单次预算到期会结束动作上下文（元素永不出现时的兜底）。
+func TestActionContext_BudgetExpires(t *testing.T) {
+	actCtx, cancel := actionContext(context.Background(), context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	select {
+	case <-actCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("action context must expire when its budget elapses")
+	}
+}
+
+// TestActionErrReason_DistinguishesCancelFromTimeout 验证取消与超时给出不同文案。
+func TestActionErrReason_DistinguishesCancelFromTimeout(t *testing.T) {
+	raw := context.Canceled
+
+	callerCanceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	msg := actionErrReason(callerCanceled, raw).Error()
+	if !strings.Contains(msg, "已停止") {
+		t.Fatalf("caller-cancel error should mention 已停止, got %q", msg)
+	}
+
+	timeoutMsg := actionErrReason(context.Background(), context.DeadlineExceeded).Error()
+	if !strings.Contains(timeoutMsg, "时间预算") {
+		t.Fatalf("timeout error should mention 时间预算, got %q", timeoutMsg)
+	}
+}
+
+// TestBrowserAct_CancelInterruptsWait 验证用户停止能立刻打断「等待永不出现的元素」的点击。
+//
+// 这是上面三个纯逻辑用例的端到端版本：动作必须真的被调用方 ctx 打断，而不是
+// 无限轮询到天荒地老（历史表现：主/辅对话点停止都没反应，卡十分钟以上）。
+func TestBrowserAct_CancelInterruptsWait(t *testing.T) {
+	if _, err := findBrowserExecutable(""); err != nil {
+		t.Skip("no Chromium-family browser installed")
+	}
+	t.Setenv("COFELLOW_BROWSER_HEADLESS", "true")
+	config.SetCustomAppHome(t.TempDir())
+	defer config.ResetAppHome()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><body><p>no target</p></body></html>`))
+	}))
+	defer server.Close()
+
+	lifecycle, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tool := NewBrowserTool(lifecycle)
+	defer tool.Mgr.Close()
+	act := NewBrowserActTool(tool.Mgr)
+
+	if _, err := tool.Execute(context.Background(), mustBrowserJSON(t, map[string]any{"action": "open", "url": server.URL})); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	// 对不存在的 ref 点击 → chromedp 会一直等元素出现。
+	ctx, cancelCaller := context.WithCancel(context.Background())
+	defer cancelCaller()
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := act.Execute(ctx, mustBrowserJSON(t, map[string]any{"action": "click", "ref": 999}))
+		done <- err
+	}()
+
+	time.Sleep(400 * time.Millisecond) // 让 click 真的进入等待
+	cancelCaller()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected the click to fail after cancellation")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("cancel took too long to interrupt the click: %v", elapsed)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("click did not return after the caller was canceled (stop button would look dead)")
+	}
+}

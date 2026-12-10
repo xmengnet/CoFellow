@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,6 +34,56 @@ import (
 // browserIdleTimeout 是 headless 浏览器空闲多久后自动关闭。
 // 3 分钟覆盖「一次任务里间隔几分钟的连续调用」，又不会让进程常驻整晚。
 const browserIdleTimeout = 3 * time.Minute
+
+// 单次动作的时间预算（对齐原版 ZCode：普通动作 30s、导航 120s）。
+//
+// 为什么必须有：chromedp 的元素等待（Click 的 NodeVisible、WaitReady 等）
+// 用「每 retryInterval 轮询一次，直到条件满足或 ctx 取消」实现——条件永不
+// 满足时会无限轮询。没有预算时，一次点错 ref 的 click 会永久挂住，用户点
+// 「停止」只取消了轮次 ctx，对动作毫无作用（用户看到的就是「停止没反应」）。
+const (
+	browserActionTimeout   = 30 * time.Second
+	browserNavigateTimeout = 120 * time.Second
+)
+
+// actionContext 为一个浏览器动作派生「绑定调用方 ctx + 有单次预算」的上下文。
+//
+// 关键点：所有 chromedp 动作都必须跑在这个上下文上，而不是长期存活的 tab
+// 上下文。tab 是跟随应用生命周期的，把动作直接绑在 tab 上会让「停止本轮」
+//（取消轮次 ctx）完全失效：动作照样每 5ms 轮询下去，主/辅两个对话都卡死。
+//
+// 用「从 tab 派生」而不是「取消 tab 本身」：前者只中断这一次动作，共享的
+// 浏览器进程与其它 tab 都不受影响；后者会关掉整个浏览器。
+func actionContext(caller, tab context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	actCtx, cancel := context.WithTimeout(tab, budget)
+	var stop func() bool
+	if caller != nil && caller.Done() != nil {
+		// 调用方（轮次）一取消，立刻中断正在轮询的动作。
+		stop = context.AfterFunc(caller, cancel)
+	}
+	return actCtx, func() {
+		if stop != nil {
+			stop()
+		}
+		cancel()
+	}
+}
+
+// actionErrReason 把行动作被取消的原因翻译成可读文案。
+//
+// 两种取消来源必须区分开，否则用户与模型都会误判：
+//   - 调用方 ctx（用户按了停止）→ 明确说「已停止」，而不是让模型以为页面出错去重试；
+//   - 动作自身的单次预算到（元素一直没出现）→ 说「页面没有响应」，引导重新 snapshot。
+func actionErrReason(caller context.Context, err error) error {
+	if caller != nil && caller.Err() != nil {
+		// caller 被取消：原因来自停止按钮 / 会话回收，不是动作超时。
+		return fmt.Errorf("已停止（用户中断）：%w", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("页面在该动作的时间预算内没有响应（元素可能一直未出现）；请重新 snapshot 后再操作：%w", err)
+	}
+	return err
+}
 
 type browserManager struct {
 	lifecycle context.Context
@@ -580,8 +631,10 @@ func (t *BrowserTool) open(ctx context.Context, rawURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Do(tab, chromedp.Navigate(target), chromedp.WaitReady("body"), chromedp.Sleep(200*time.Millisecond)); err != nil {
-		return "", fmt.Errorf("打开页面失败：%w", err)
+	actCtx, cancel := actionContext(ctx, tab, browserNavigateTimeout)
+	defer cancel()
+	if err := chromedp.Do(actCtx, chromedp.Navigate(target), chromedp.WaitReady("body"), chromedp.Sleep(200*time.Millisecond)); err != nil {
+		return "", fmt.Errorf("打开页面失败：%w", actionErrReason(ctx, err))
 	}
 	return t.snapshot(ctx)
 }
@@ -591,9 +644,11 @@ func (t *BrowserTool) snapshot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := chromedp.Run(tab, chromedp.Evaluate[string](browserSnapshotJS))
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
+	defer cancel()
+	raw, err := chromedp.Run(actCtx, chromedp.Evaluate[string](browserSnapshotJS))
 	if err != nil {
-		return "", fmt.Errorf("读取页面失败：%w", err)
+		return "", fmt.Errorf("读取页面失败：%w", actionErrReason(ctx, err))
 	}
 	var snap struct {
 		Title   string `json:"title"`
@@ -627,11 +682,13 @@ func (t *BrowserTool) click(ctx context.Context, ref int) (string, error) {
 		return "", err
 	}
 	selector := fmt.Sprintf(`[data-cofellow-ref="%d"]`, ref)
-	if err := chromedp.Do(tab,
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
+	defer cancel()
+	if err := chromedp.Do(actCtx,
 		chromedp.Click(chromedp.CSS(selector)),
 		chromedp.Sleep(300*time.Millisecond),
 	); err != nil {
-		return "", fmt.Errorf("点击 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, err)
+		return "", fmt.Errorf("点击 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, actionErrReason(ctx, err))
 	}
 	return t.snapshot(ctx)
 }
@@ -645,16 +702,18 @@ func (t *BrowserTool) typeText(ctx context.Context, ref int, text string, submit
 		return "", err
 	}
 	selector := chromedp.CSS(fmt.Sprintf(`[data-cofellow-ref="%d"]`, ref))
-	if err := chromedp.Do(tab,
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
+	defer cancel()
+	if err := chromedp.Do(actCtx,
 		chromedp.Focus(selector),
 		chromedp.Clear(selector),
 		chromedp.SendKeys(selector, text),
 	); err != nil {
-		return "", fmt.Errorf("输入 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, err)
+		return "", fmt.Errorf("输入 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, actionErrReason(ctx, err))
 	}
 	if submit {
-		if err := chromedp.Do(tab, chromedp.KeyEvent("\r"), chromedp.Sleep(400*time.Millisecond)); err != nil {
-			return "", fmt.Errorf("提交失败：%w", err)
+		if err := chromedp.Do(actCtx, chromedp.KeyEvent("\r"), chromedp.Sleep(400*time.Millisecond)); err != nil {
+			return "", fmt.Errorf("提交失败：%w", actionErrReason(ctx, err))
 		}
 	}
 	return t.snapshot(ctx)
@@ -669,8 +728,10 @@ func (t *BrowserTool) scroll(ctx context.Context, dy int) (string, error) {
 		return "", err
 	}
 	script := fmt.Sprintf("window.scrollBy(0, %d); true", dy)
-	if _, err := chromedp.Run(tab, chromedp.Evaluate[bool](script)); err != nil {
-		return "", fmt.Errorf("滚动失败：%w", err)
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
+	defer cancel()
+	if _, err := chromedp.Run(actCtx, chromedp.Evaluate[bool](script)); err != nil {
+		return "", fmt.Errorf("滚动失败：%w", actionErrReason(ctx, err))
 	}
 	return t.snapshot(ctx)
 }
@@ -682,16 +743,18 @@ func (t *BrowserTool) screenshot(ctx context.Context, fullPage bool) (string, er
 	}
 	var data []byte
 	ext := ".png"
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
 	if fullPage {
 		// FullScreenshot 在 quality<100 时返回 JPEG，扩展名必须跟着变，
 		// 否则 MIME 探测会把它当 PNG，预览与回灌都会失败。
-		data, err = chromedp.Run(tab, chromedp.FullScreenshot(90))
+		data, err = chromedp.Run(actCtx, chromedp.FullScreenshot(90))
 		ext = ".jpg"
 	} else {
-		data, err = chromedp.Run(tab, chromedp.CaptureScreenshot())
+		data, err = chromedp.Run(actCtx, chromedp.CaptureScreenshot())
 	}
+	cancel()
 	if err != nil {
-		return "", fmt.Errorf("截图失败：%w", err)
+		return "", fmt.Errorf("截图失败：%w", actionErrReason(ctx, err))
 	}
 
 	sessionID := tools.SessionFromContext(ctx)
@@ -706,7 +769,7 @@ func (t *BrowserTool) screenshot(ctx context.Context, fullPage bool) (string, er
 	}
 
 	label := "浏览器截图"
-	if info := browserPageInfo(tab); info != "" {
+	if info := browserPageInfo(ctx, tab); info != "" {
 		label = "浏览器截图 · " + info
 	}
 	artifact, err := tools.NewFileArtifact(path, label)
@@ -727,15 +790,22 @@ func (t *BrowserTool) back(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := chromedp.Do(tab, chromedp.NavigateBack(), chromedp.Sleep(300*time.Millisecond)); err != nil {
-		return "", fmt.Errorf("后退失败：%w", err)
+	actCtx, cancel := actionContext(ctx, tab, browserActionTimeout)
+	defer cancel()
+	if err := chromedp.Do(actCtx, chromedp.NavigateBack(), chromedp.Sleep(300*time.Millisecond)); err != nil {
+		return "", fmt.Errorf("后退失败：%w", actionErrReason(ctx, err))
 	}
 	return t.snapshot(ctx)
 }
 
 // browserPageInfo 读取当前页面的短标题，用于截图产物的标签。
-func browserPageInfo(tab context.Context) string {
-	raw, err := chromedp.Run(tab, chromedp.Evaluate[string](`JSON.stringify({t:document.title,u:location.href})`))
+//
+// 同样绑定调用方 ctx 并带短预算：页面卡死时不能让「取个标题」把整个截图动作
+// 拖到恢复出厂；读不到就退回无标题，不影响已保存的截图。
+func browserPageInfo(caller, tab context.Context) string {
+	actCtx, cancel := actionContext(caller, tab, 5*time.Second)
+	defer cancel()
+	raw, err := chromedp.Run(actCtx, chromedp.Evaluate[string](`JSON.stringify({t:document.title,u:location.href})`))
 	if err != nil {
 		return ""
 	}
