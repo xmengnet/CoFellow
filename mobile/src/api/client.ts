@@ -1111,16 +1111,44 @@ export class Client {
     });
   }
 
-  /** createSession 新建会话，返回完整会话实体（不是快照）。 */
-  async createSession(title?: string, workspacePath?: string, projectId?: string): Promise<Session> {
-    return this.request<Session>('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(title ? { title } : {}),
-        ...(workspacePath ? { workspacePath } : {}),
-        ...(projectId ? { projectId } : {}),
-      }),
-    });
+  /**
+   * createSession 新建会话，返回完整会话实体（不是快照）。
+   *
+   * opts.worktree 为真时桌面先在项目仓库上创建受管 worktree，再把会话 cwd
+   * 指过去；git 检出可能较慢，调用方应传更长的 timeoutMs（默认 20s 不够）。
+   */
+  async createSession(
+    title?: string,
+    workspacePath?: string,
+    projectId?: string,
+    opts: { worktree?: boolean; worktreeRef?: string; timeoutMs?: number } = {},
+  ): Promise<Session> {
+    return this.request<Session>(
+      '/api/sessions',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(title ? { title } : {}),
+          ...(workspacePath ? { workspacePath } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(opts.worktree ? { worktree: true } : {}),
+          ...(opts.worktreeRef ? { worktreeRef: opts.worktreeRef } : {}),
+        }),
+      },
+      opts.timeoutMs,
+    );
+  }
+
+  /**
+   * gitRepoStatus 判断某个项目目录是否 Git 仓库。
+   *
+   * 草稿的 worktree 开关只在 Git 项目上出现；用短超时，失败就隐藏开关，
+   * 不阻塞输入。旧桌面也支持这个接口（只是不支持 worktree 参数），
+   * 是否显示还要结合 /api/system 的 features。
+   */
+  async gitRepoStatus(projectId: string): Promise<{ isRepo: boolean }> {
+    const qs = new URLSearchParams({ projectId }).toString();
+    return this.request<{ isRepo: boolean }>(`/api/git/status?${qs}`, undefined, 10_000);
   }
 
   /** respondPermission 答复审批。服务端字段是 kind + scope，不是布尔值。 */

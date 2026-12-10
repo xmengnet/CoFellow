@@ -93,6 +93,26 @@
 **验证**：`mobile` vitest 566 条、`tsc --noEmit`；`go test ./internal/webapi/ ./internal/remotehost/`；
 真机需按「在家/出门/断网」三种场景验收（手机包与桌面都要用本次改动重编）。
 
+### 2026-12-10 手机端新建 worktree 会话
+
+> **问题**：桌面草稿有「在新 worktree 中运行」，手机端没有；`POST /api/sessions`
+> 也不认识 worktree 参数——远程只能把任务跑在项目主目录里。
+
+- **共用创建流程**：`internal/worktree` 新增 `CreateManaged` / `CreationLog`；
+  桌面 `CreateDraftWorktree` 改为调它，Web/手机走同一条分配、清理与卡片文案。
+- **会话 API**：`POST /api/sessions` 接受 `{worktree, worktreeRef}`。必须绑定
+  带路径的项目；先在项目仓库创建受管 worktree，再建会话，落盘
+  `WorkspacePath=worktree`、`ProjectRoot=源仓库`、`WorktreeRoot` 与 `WorktreeLog`。
+  非 Git 项目返回 400 且不留下空会话（有 git fixture 测试）。
+- **能力标记**：`/api/system` 增加 `features: ["worktree"]`。旧桌面会静默忽略
+  worktree 参数并创建普通会话，手机无法从响应区分，所以入口必须靠这个标记。
+- **手机端**：草稿选中 Git 项目后出现 worktree 胶囊；git 探测失败/旧桌面不显示。
+  首次发送带 5 分钟超时（git 检出同步完成），失败回填草稿与附件。
+  会话列表沿用现有 `worktreeRoot` 图标标记。
+
+**验证**：`go test ./internal/worktree/ ./internal/webapi/`（新增 git fixture）、
+`go test ./internal/ui -run Worktree`；mobile `tsc --noEmit` + vitest 567 条。
+
 ## 2026-12-05 ~ 12-09 汇总：语音、知识库、压缩、记忆与终端 TUI
 
 > 本节补记此前缺失的五天，按主题归并（原始提交见 `git log --since=2026-12-05`）。

@@ -26,6 +26,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// serverFeatures 是当前桌面二进制支持、且需要客户端显式感知的能力。
+//
+// 只追加不删除：手机端按 includes 判断入口是否显示。worktree 需要
+// POST /api/sessions 识别 worktree 参数——旧桌面会静默忽略它并创建普通会话，
+// 无法从响应上区分，所以必须靠这个标记而不是参数是否成功。
+func serverFeatures() []string {
+	return []string{"worktree"}
+}
+
 // handleSystemInfo 返回系统诊断与运行指标信息
 func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -61,6 +70,9 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"uptimeSeconds": uptimeSeconds,
 		"workspacePath": s.cfg.WorkspacePath,
 		"appHome":       config.AppHome(),
+		// features 是给客户端做能力判定的稳定标记：
+		// 旧桌面没有该字段，手机端据此隐藏新入口；新增能力只追加不删除。
+		"features": serverFeatures(),
 	}
 
 	// 远控接入地址（只有 origin）：手机端存一条配对记录后，靠这里自动补全

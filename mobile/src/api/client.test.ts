@@ -476,3 +476,27 @@ describe('Client.listSubagents', () => {
     await expect(client.listSubagents('sess_parent')).resolves.toEqual([]);
   });
 });
+
+describe('createSession worktree', () => {
+  it('把 worktree 参数透传给会话创建接口', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(201, { id: 's1', title: '任务', messages: [] }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new Client(target, 1000);
+    await client.createSession('任务', undefined, 'proj_1', {
+      worktree: true,
+      worktreeRef: 'main',
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://gateway.example/c/${target.capability}/api/sessions`);
+    expect(JSON.parse(String(init.body))).toEqual({
+      title: '任务',
+      projectId: 'proj_1',
+      worktree: true,
+      worktreeRef: 'main',
+    });
+  });
+});

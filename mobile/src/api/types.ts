@@ -172,6 +172,11 @@ export interface SystemInfo {
    * 手机端据此自动补全「另一条路」；旧桌面没有这个字段。
    */
   remote?: RemoteEndpoints;
+  /**
+   * features 是桌面支持的能力开关（如 "worktree"）。
+   * 旧桌面没有该字段：需要新能力的入口据此隐藏，避免参数被静默忽略。
+   */
+  features?: string[];
 }
 
 export interface RemoteEndpoints {

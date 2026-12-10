@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"testing"
 
 	"liyp.cc/cofellow/internal/buildinfo"
@@ -35,11 +36,12 @@ func TestSystemInfoReportsBuildVersion(t *testing.T) {
 	}
 
 	var info struct {
-		Version  string `json:"version"`
-		Hostname string `json:"hostname"`
-		OS       string `json:"os"`
-		OSID     string `json:"osId"`
-		OSName   string `json:"osName"`
+		Version  string   `json:"version"`
+		Hostname string   `json:"hostname"`
+		OS       string   `json:"os"`
+		OSID     string   `json:"osId"`
+		OSName   string   `json:"osName"`
+		Features []string `json:"features"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -52,6 +54,9 @@ func TestSystemInfoReportsBuildVersion(t *testing.T) {
 	}
 	if info.OSID == "" || info.OSName == "" {
 		t.Fatalf("osId/osName must be populated, got (%q, %q)", info.OSID, info.OSName)
+	}
+	if !slices.Contains(info.Features, "worktree") {
+		t.Fatalf("features = %v, want worktree（手机端据此显示 worktree 开关）", info.Features)
 	}
 }
 

@@ -1,10 +1,12 @@
 package webapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,10 +14,12 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/types"
+	memstore "liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/plugin"
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/worktree"
 )
 
 // writeJSON 统一输出 JSON 格式响应
@@ -144,6 +148,11 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			ReasoningLevel string `json:"reasoningLevel"`
 			PermissionMode string `json:"permissionMode"`
 			PlanEnabled    *bool  `json:"planEnabled"`
+			// Worktree 为真时先在项目仓库上创建受管 worktree，再把会话 cwd
+			// 指过去。手机端草稿的「worktree」开关走这条。
+			Worktree bool `json:"worktree"`
+			// WorktreeRef 是检出起点（分支/Tag/Commit）；空表示当前 HEAD。
+			WorktreeRef string `json:"worktreeRef"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
 			writeError(w, http.StatusBadRequest, "invalid request body")
@@ -175,6 +184,46 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			title = "New Web Session"
 		}
 
+		// worktree 会话：先建目录再建会话（cwd 一次确定），与桌面草稿同一语义。
+		// 只允许基于项目创建：项目目录是仓库身份的来源，也避免远程端传任意路径。
+		var (
+			createdWorktree  *worktree.CreateResult
+			worktreeRepoRoot string
+		)
+		if req.Worktree {
+			if boundProj == nil || strings.TrimSpace(boundProj.Path) == "" {
+				writeError(w, http.StatusBadRequest, "worktree 需要一个已绑定路径的项目")
+				return
+			}
+			worktreeRepoRoot = strings.TrimSpace(boundProj.Path)
+			if abs, err := filepath.Abs(worktreeRepoRoot); err == nil {
+				worktreeRepoRoot = abs
+			}
+			if custom := strings.TrimSpace(req.WorkspacePath); custom != "" {
+				customAbs := custom
+				if abs, err := filepath.Abs(custom); err == nil {
+					customAbs = abs
+				}
+				if filepath.Clean(customAbs) != filepath.Clean(worktreeRepoRoot) {
+					writeError(w, http.StatusBadRequest, "worktree 只能基于项目目录创建，不能指定其它工作区")
+					return
+				}
+			}
+
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+			layout := worktree.Layout{
+				Root: filepath.Join(config.AppHome(), "worktrees", memstore.ComputeProjectHash(worktreeRepoRoot)),
+			}
+			created, err := worktree.CreateManaged(ctx, layout, worktreeRepoRoot, req.WorktreeRef)
+			cancel()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "创建 worktree 失败: "+err.Error())
+				return
+			}
+			createdWorktree = created
+			ws = created.Path
+		}
+
 		sess, err := s.service.CreateSession(r.Context(), service.CreateSessionRequest{
 			WorkspacePath: ws,
 			Title:         title,
@@ -190,50 +239,59 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		// 1. 若该项目定义了专属执行偏好，自动继承写入新会话
 		hasCustomConfig := false
 		loaded, lErr := s.store.LoadSession(sess.ID)
-		if lErr == nil && loaded != nil {
-			if boundProj != nil && boundProj.Execution != nil {
-				exec := boundProj.Execution
-				loaded.ProviderID = exec.ProviderID
-				loaded.ModelID = exec.ModelID
-				loaded.ReasoningLevel = exec.ReasoningLevel
-				loaded.PermissionMode = exec.PermissionMode
-				loaded.PlanEnabled = exec.PlanEnabled
-				hasCustomConfig = true
-			}
-			// 2. 若请求体显式指定了专属模型/权限偏好，以请求为准覆盖
-			if req.ProviderID != "" {
-				loaded.ProviderID = req.ProviderID
-				hasCustomConfig = true
-			}
-			if req.ModelID != "" {
-				loaded.ModelID = req.ModelID
-				hasCustomConfig = true
-			}
-			if req.ReasoningLevel != "" {
-				loaded.ReasoningLevel = req.ReasoningLevel
-				hasCustomConfig = true
-			}
-			if req.PermissionMode != "" {
-				// 旧 Web 端把 plan 当权限档位提交：拆成 build + planEnabled。
-				if strings.EqualFold(strings.TrimSpace(req.PermissionMode), config.LegacyPermissionModePlan) {
-					loaded.PermissionMode = config.DefaultPermissionMode
-					if req.PlanEnabled == nil {
-						enabled := true
-						loaded.PlanEnabled = &enabled
-					}
-				} else {
-					loaded.PermissionMode = req.PermissionMode
+		if lErr != nil || loaded == nil {
+			// 加载失败也继续：已拿到的 sess 至少能返回，worktree 字段尽量补齐。
+			loaded = sess
+		}
+		if createdWorktree != nil {
+			// worktree 只是 cwd：WorkspacePath 指 worktree，ProjectRoot 仍是源仓库。
+			loaded.WorkspacePath = createdWorktree.Path
+			loaded.ApplyWorktreePlacement(worktreeRepoRoot, createdWorktree.Path)
+			loaded.WorktreeLog = worktree.CreationLog(createdWorktree)
+			hasCustomConfig = true
+		}
+		if boundProj != nil && boundProj.Execution != nil {
+			exec := boundProj.Execution
+			loaded.ProviderID = exec.ProviderID
+			loaded.ModelID = exec.ModelID
+			loaded.ReasoningLevel = exec.ReasoningLevel
+			loaded.PermissionMode = exec.PermissionMode
+			loaded.PlanEnabled = exec.PlanEnabled
+			hasCustomConfig = true
+		}
+		// 2. 若请求体显式指定了专属模型/权限偏好，以请求为准覆盖
+		if req.ProviderID != "" {
+			loaded.ProviderID = req.ProviderID
+			hasCustomConfig = true
+		}
+		if req.ModelID != "" {
+			loaded.ModelID = req.ModelID
+			hasCustomConfig = true
+		}
+		if req.ReasoningLevel != "" {
+			loaded.ReasoningLevel = req.ReasoningLevel
+			hasCustomConfig = true
+		}
+		if req.PermissionMode != "" {
+			// 旧 Web 端把 plan 当权限档位提交：拆成 build + planEnabled。
+			if strings.EqualFold(strings.TrimSpace(req.PermissionMode), config.LegacyPermissionModePlan) {
+				loaded.PermissionMode = config.DefaultPermissionMode
+				if req.PlanEnabled == nil {
+					enabled := true
+					loaded.PlanEnabled = &enabled
 				}
-				hasCustomConfig = true
+			} else {
+				loaded.PermissionMode = req.PermissionMode
 			}
-			if req.PlanEnabled != nil {
-				loaded.PlanEnabled = req.PlanEnabled
-				hasCustomConfig = true
-			}
-			if hasCustomConfig {
-				_ = s.store.SaveSession(loaded)
-				sess = loaded
-			}
+			hasCustomConfig = true
+		}
+		if req.PlanEnabled != nil {
+			loaded.PlanEnabled = req.PlanEnabled
+			hasCustomConfig = true
+		}
+		if hasCustomConfig {
+			_ = s.store.SaveSession(loaded)
+			sess = loaded
 		}
 
 		writeJSON(w, http.StatusCreated, sess)

@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -66,6 +65,7 @@ func canUseWorktreeFor(projectPath string) bool {
 //
 // 调用时机：首条消息提交前（草稿态提交路径）。失败返回错误，调用方据此
 // 阻止提交——不能先建会话再报错，否则会留一个 cwd 不存在的任务。
+// 创建流程与 Web 端共用 worktree.CreateManaged，保证目录、清理与文案一致。
 func (app *ChatApp) CreateDraftWorktree(projectPath, ref string) (*worktree.CreateResult, error) {
 	projectPath = strings.TrimSpace(projectPath)
 	if projectPath == "" {
@@ -73,49 +73,12 @@ func (app *ChatApp) CreateDraftWorktree(projectPath, ref string) (*worktree.Crea
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-
-	layout := projectWorktreeLayout(projectPath)
-	target, err := worktree.Allocate(ctx, layout.ManagedRoot(""), worktree.RepoName(projectPath))
-	if err != nil {
-		return nil, fmt.Errorf("分配 worktree 目录失败: %w", err)
-	}
-
-	result, err := worktree.Create(ctx, worktree.CreateOptions{
-		RepoRoot:     projectPath,
-		Target:       target,
-		Ref:          ref,
-		CopyIncluded: true,
-	})
-	if err != nil {
-		// 失败时把已占用的 bucket 清掉，不留「半套目录」。
-		_ = os.RemoveAll(filepath.Dir(target))
-		return nil, err
-	}
-	return result, nil
+	return worktree.CreateManaged(ctx, projectWorktreeLayout(projectPath), projectPath, ref)
 }
 
 // worktreeCreationLog 把创建输出整理成会话开头「已创建 worktree」卡片的正文。
-//
-// 首尾两行由应用补上（git 自己只输出中间两行），与用户看到的执行过程一致：
-//
-//	[info] Starting worktree creation
-//	Preparing worktree (detached HEAD abc1234)
-//	HEAD is now at abc1234 <subject>
-//	Worktree created at /path/to/worktree
 func worktreeCreationLog(result *worktree.CreateResult) string {
-	if result == nil {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("[info] Starting worktree creation\n")
-	if out := strings.TrimRight(result.Output, "\n"); out != "" {
-		b.WriteString(out)
-		b.WriteString("\n")
-	}
-	b.WriteString("Worktree created at ")
-	b.WriteString(result.Path)
-	b.WriteString("\n")
-	return b.String()
+	return worktree.CreationLog(result)
 }
 
 // ApplyWorktreeToSession 把刚创建的 worktree 写进会话的 cwd 与归属。

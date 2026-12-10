@@ -31,6 +31,7 @@ import {
   BookOpen,
   FileText,
   Folder,
+  FolderGit2,
   GitFork,
   GitGraph,
   Hand,
@@ -178,6 +179,14 @@ import {
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
+/**
+ * worktree 创建走同步 HTTP（桌面要跑完 git worktree add 才返回）。
+ * 大仓库/慢磁盘远超默认 20s；给 5 分钟，仍远小于桌面的 10 分钟上限。
+ * 网关/Nginx 的 proxy_read_timeout 若小于这个值，会在中间层先断——
+ * 这是部署约束，不是客户端能绕开的。
+ */
+const WORKTREE_CREATE_TIMEOUT_MS = 5 * 60_000;
+
 interface PendingUser {
   key: string;
   text: string;
@@ -247,6 +256,8 @@ export default function ChatScreen() {
   const projects = useAppStore((s) => s.projects);
   const buddies = useAppStore((s) => s.buddies);
   const listSessions = useAppStore((s) => s.sessions);
+  // system.features 决定新入口是否显示（旧桌面缺字段 → 隐藏，不静默降级）。
+  const system = useAppStore((s) => s.system);
   // 草稿按配对目标分区（换桌面后旧草稿不串）。target 变化时重建 store。
   const target = useAppStore((s) => s.target);
   const draftStore = useMemo(() => draftsFor(target), [target]);
@@ -342,6 +353,12 @@ export default function ChatScreen() {
     typeof initialProjectId === 'string' ? initialProjectId : '',
   );
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
+  // 草稿「在新 worktree 中运行」：只对 Git 项目开放，首条消息建会话时生效。
+  // repoIsGit=null 表示还在探测/探测失败；只有 true 才显示开关。
+  const [draftWorktree, setDraftWorktree] = useState(false);
+  const [draftRepoIsGit, setDraftRepoIsGit] = useState<boolean | null>(null);
+  /** 只覆盖「git 检出」这段同步等待，避免提交阶段也显示「正在创建 worktree」。 */
+  const [creatingWorktree, setCreatingWorktree] = useState(false);
   // Git 图谱：数据来自 /api/git/graph，布局与桌面端等价。
   const [gitGraphOpen, setGitGraphOpen] = useState(false);
   const [draftSelection, setDraftSelection] = useState<{
@@ -1008,11 +1025,18 @@ export default function ChatScreen() {
     if (isDraft) {
       try {
         const title = deriveTitle(text || files[0]?.name || '新任务');
+        const useWorktree = isDraft && draftWorktree && draftRepoIsGit === true;
+        if (useWorktree) setCreatingWorktree(true);
         const sess = await client.createSession(
           title,
           undefined,
           draftProjectId || undefined,
+          {
+            worktree: useWorktree,
+            timeoutMs: useWorktree ? WORKTREE_CREATE_TIMEOUT_MS : undefined,
+          },
         );
+        setCreatingWorktree(false);
         if (draftSelection) {
           // 草稿里选过模型就先落到新会话，再提交本轮。
           await client.setSessionModel(sess.id, draftSelection);
@@ -1027,6 +1051,7 @@ export default function ChatScreen() {
         setSending(false);
         promoteDraft(sess.id, display);
       } catch (e) {
+        setCreatingWorktree(false);
         setDraftText(text);
         setAttachments(files);
         setError(errText(e));
@@ -1668,6 +1693,32 @@ export default function ChatScreen() {
     },
     [refreshComposerToken, selectionOverride],
   );
+
+  // 草稿 worktree 开关：桌面必须声明 features 含 worktree；否则旧桌面会把
+  // worktree 参数静默忽略、建出普通会话，看起来「隔离了」其实没有。
+  const worktreeSupported = system?.features?.includes('worktree') ?? false;
+  useEffect(() => {
+    setDraftRepoIsGit(null);
+    if (!isDraft || !client || !draftProjectId || !worktreeSupported) {
+      setDraftWorktree(false);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .gitRepoStatus(draftProjectId)
+      .then((res) => {
+        if (cancelled) return;
+        setDraftRepoIsGit(Boolean(res.isRepo));
+        if (!res.isRepo) setDraftWorktree(false);
+      })
+      .catch(() => {
+        // 探测失败（旧桌面/网络抖动）就不提供入口，绝不假装可用。
+        if (!cancelled) setDraftRepoIsGit(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, isDraft, draftProjectId, worktreeSupported]);
 
   // 技能与插件命令目录：首次打开 / 或 $ 面板时加载一次。
   useEffect(() => {
@@ -2329,6 +2380,46 @@ export default function ChatScreen() {
               </Text>
               <ChevronDown color={theme.textTertiary} size={12} />
             </Pressable>
+            {draftRepoIsGit ? (
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: draftWorktree }}
+                accessibilityLabel={
+                  draftWorktree ? '取消在新 worktree 中运行' : '在新 worktree 中运行'
+                }
+                onPress={() => setDraftWorktree((value) => !value)}
+                disabled={sending}
+                style={({ pressed }) => [
+                  styles.modelChip,
+                  {
+                    borderColor: draftWorktree ? theme.primary : theme.border,
+                    backgroundColor: theme.fillSecondary,
+                    opacity: sending ? 0.5 : pressed ? 0.7 : 1,
+                  },
+                ]}
+              >
+                <FolderGit2
+                  color={draftWorktree ? theme.primary : theme.textSecondary}
+                  size={12}
+                />
+                <Text
+                  style={{
+                    color: draftWorktree ? theme.primary : theme.textSecondary,
+                    fontSize: 12,
+                  }}
+                >
+                  worktree
+                </Text>
+              </Pressable>
+            ) : null}
+            {creatingWorktree ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <ActivityIndicator size="small" color={theme.textTertiary} />
+                <Text style={{ color: theme.textTertiary, fontSize: 12 }}>
+                  正在创建 worktree…
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -4179,7 +4270,16 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  modelBar: { paddingHorizontal: 12, paddingTop: 6 },
+  // 草稿头部：项目 chip + worktree 开关（+ 创建中的提示）同一行，
+  // 项目名过长时换行而不是把开关挤出屏幕。
+  modelBar: {
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   modelChip: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
