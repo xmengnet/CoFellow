@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P5 全部完成（P5 的诊断面板为可选项）
+> 状态：P0–P5 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -170,7 +170,7 @@ Runtime
 - 同名插件在两个项目启用时，各自的 scope 各有同名工具，互不覆盖；
 - 插件启停/安装/卸载后：重投影受影响的项目，并通过
   `TurnRunner.SetRegistry`（P2 新增）把新快照推给运行中的 scope；
-- 全局 `PluginProj` 只保留给设置页诊断/状态聚合，不再决定会话工具面。
+- 全局 `PluginProj` 只保留给设置页诊断/状态（当前活动项目），不再决定会话工具面。
 
 ### 6.3 MCP 会话与连接池（P3）
 
@@ -190,7 +190,7 @@ type MCPPool struct {               // Runtime 级，可共享
 - `mcpIsolation = "workspace"`：同项目会话共享连接（lease 引用计数）；
   `"session"`：连接只属于该会话（UI app 工具等）；
 - 工具目录来自 `MCPSession.view`，不再依赖全局 Registry 的 ScopeProject 过滤；
-- 状态/授权/失败按 scope 计算，设置页读当前 scope 的视图。
+- 状态/授权/失败记录在 server 级；设置页沿用现有 MCP 列表（与原版一致，不做按会话面板）。
 
 > P0 的「union + ScopeProject」是 P3 之前的过渡态，行为正确但连接不复用；
 > P3 落地后删除 `ScopedTool` 在 MCP 上的使用（`tools.ScopedToProject` 可保留给插件工具过渡）。
@@ -251,7 +251,7 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
   `loop.TurnLoop` 实现（`stateMu` 下替换 `l.registry`）；
 - `buildScope`：`Registry = baseRegistry.With(pluginTools[key]...)`；
 - 插件启停/安装/卸载：重投影受影响项目 + 对所有 scope 调 `SetRegistry(buildRegistry(scope))`；
-- 诊断：`PluginDiagnostics` 聚合 pool 内所有 projector，UI 按项目过滤。
+- 诊断：沿用现有设置页的插件诊断（当前活动项目），不新增按会话的面板（原版也没有）。
 
 **验收**：
 
@@ -300,7 +300,7 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 - `buildScope` 创建 `MCPSession`（可异步就绪，首轮按需等待/公告）；
 - 删除 `mountableMCPServers` 的全量连接与 `registerMCPTools` 的全局注册；
 - `RefreshMCPToolsAsync` → `scope.MCP.Refresh()`；
-- 设置页 MCP 状态读当前 scope 的视图；跨项目仍可诊断（pool 聚合）。
+- MCP 状态沿用现有设置页列表；不新增按会话的面板（原版同样只有设置页 MCP 列表）。
 
 **验收**：
 
@@ -338,11 +338,10 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 
 **风险**：中（UI 行为）。**提交**：`refactor(workspace): 正式会话工作区不可变`。
 
-### P5. 收尾与可观测性 ✅ 已完成（2026-12-10，诊断面板除外）
+### P5. 收尾 ✅ 已完成（2026-12-10）
 
 - `syncSessionRunners` 只保留用户级全局更新（用户 AGENTS、全局模型默认），
   项目相关内容全部走 scope；
-- 增加诊断命令/设置页段落：当前 scope 的 workspace/project、插件数、MCP lease 数；
 - 文档：更新 `runtime-flow-spec.md` 的“工作区绑定”一节，删掉旧的全局切换描述；
 - 删除过渡代码：`MountableMCPServers`、`ScopedTool` 在 MCP 的用法、`boundWorkspacePath` 的正式会话分支。
 
@@ -357,7 +356,7 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 2. **共享只发生在连接层**：MCP/插件子进程可以共享，但“可见性”永远按会话视图。
 3. **禁止广播项目态**：`syncSessionRunners` 不得写 workspace/project/技能/插件/MCP。
 4. **草稿例外**：无会话路径可以继续使用全局默认工作区，但不得污染已有 scope。
-5. **可解释状态**：设置页展示的 workspace/插件/MCP 状态必须来自当前 scope。
+5. **可解释状态**：设置页展示的 workspace/插件/MCP 状态必须与当前活动项目一致；不为此新增按会话面板。
 
 由测试锁住：
 
