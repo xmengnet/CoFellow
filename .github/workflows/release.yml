@@ -35,26 +35,32 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # 前端产物必须在这里先构建：web/remote 通过 internal/webstatic 的
+      # //go:embed 把前端编进二进制，而 checkout 出来的 static/ 只有 .gitkeep。
+      # 不构建前端，发出去的 web 二进制就是一个没有 UI 的空壳（HasIndex=false）。
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 构建 Web 前端
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
       - name: 构建
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
+          OUTDIR: dist/${{ matrix.goos }}-${{ matrix.goarch }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
-          ext=""
-          [ "$GOOS" = windows ] && ext=".exe"
-          for cmd in cli web remote gateway; do
-            out="dist/${GOOS}-${GOARCH}/cofellow-${cmd}${ext}"
-            mkdir -p "$(dirname "$out")"
-            go build -trimpath \
-              -ldflags "-s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=${ver}'" \
-              -o "$out" "./cmd/${cmd}"
-          done
+          # 与本地 `make dist` 走同一条构建脚本、同一套 ldflags，杜绝两份拷贝漂移。
           # 网关地址属于部署事实，发布包不注入任何人的域名：
           # 下载者用自己的 -gateway / 环境变量指定。
+          VERSION="${ver}" GATEWAY_URL="" ./scripts/build.sh all
 
       - name: 归档
         env:
