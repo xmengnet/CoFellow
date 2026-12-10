@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"liyp.cc/cofellow/internal/config"
@@ -116,23 +117,36 @@ const defaultMCPIdleGrace = 10 * time.Minute
 
 // acquireMCPClient 取该 server 的连接；空闲回收后按配置重新建立。
 func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Client, error) {
+	client, release, err := r.acquireMCPClientLease(ctx, server)
+	if release != nil {
+		release()
+	}
+	return client, err
+}
+
+// acquireMCPClientLease 取连接并登记一次在途调用；release 必须在调用结束后执行。
+//
+// 空闲回收据此跳过正在使用的连接：一次 MCP 调用可能超过空闲阈值，
+// 只看 lastUsed 会把它中途关掉。
+func (r *Runtime) acquireMCPClientLease(ctx context.Context, server string) (*mcp.Client, func(), error) {
 	r.mcpMu.Lock()
 	if client := r.mcpClients[server]; client != nil {
 		if r.mcpLastUsed == nil {
 			r.mcpLastUsed = make(map[string]time.Time)
 		}
 		r.mcpLastUsed[server] = time.Now()
+		release := r.trackMCPInFlightLocked(server)
 		r.mcpMu.Unlock()
-		return client, nil
+		return client, release, nil
 	}
 	cfg, ok := r.mcpServers[server]
 	closed := r.mcpClosed
 	r.mcpMu.Unlock()
 	if closed {
-		return nil, fmt.Errorf("MCP runtime is closed")
+		return nil, nil, fmt.Errorf("MCP runtime is closed")
 	}
 	if !ok || cfg.Disabled {
-		return nil, fmt.Errorf("MCP server %q is not enabled; ask the user to enable it in settings", server)
+		return nil, nil, fmt.Errorf("MCP server %q is not enabled; ask the user to enable it in settings", server)
 	}
 
 	// 同一 server 的并发重连串行化；拿到锁后先复查，避免重复建连。
@@ -141,14 +155,15 @@ func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Cli
 	r.mcpMu.Lock()
 	if client := r.mcpClients[server]; client != nil {
 		r.mcpLastUsed[server] = time.Now()
+		release := r.trackMCPInFlightLocked(server)
 		r.mcpMu.Unlock()
-		return client, nil
+		return client, release, nil
 	}
 	r.mcpMu.Unlock()
 
 	client, discovered, err := mountMCPServer(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names, adapters := r.buildMCPTools(server, discovered)
 
@@ -156,7 +171,7 @@ func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Cli
 	if r.mcpClosed {
 		r.mcpMu.Unlock()
 		_ = client.Close()
-		return nil, fmt.Errorf("MCP runtime is closed")
+		return nil, nil, fmt.Errorf("MCP runtime is closed")
 	}
 	if r.mcpClients == nil {
 		r.mcpClients = make(map[string]*mcp.Client)
@@ -188,10 +203,37 @@ func (r *Runtime) acquireMCPClient(ctx context.Context, server string) (*mcp.Cli
 		ToolCount: len(names),
 		Tools:     append([]string(nil), names...),
 	}
+	release := r.trackMCPInFlightLocked(server)
 	r.mcpMu.Unlock()
 	r.pushScopeRegistries()
 	r.notifyMCPStatus()
-	return client, nil
+	return client, release, nil
+}
+
+// trackMCPInFlightLocked 登记一次在途调用，返回幂等的释放函数。调用方需持有 mcpMu。
+func (r *Runtime) trackMCPInFlightLocked(server string) func() {
+	if r.mcpInFlight == nil {
+		r.mcpInFlight = make(map[string]int)
+	}
+	r.mcpInFlight[server]++
+	var once atomic.Bool
+	return func() {
+		if once.Swap(true) {
+			return
+		}
+		r.mcpMu.Lock()
+		if r.mcpInFlight[server] > 0 {
+			r.mcpInFlight[server]--
+			if r.mcpInFlight[server] == 0 {
+				delete(r.mcpInFlight, server)
+			}
+		}
+		if r.mcpLastUsed == nil {
+			r.mcpLastUsed = make(map[string]time.Time)
+		}
+		r.mcpLastUsed[server] = time.Now()
+		r.mcpMu.Unlock()
+	}
 }
 
 // evictIdleMCPClients 关闭空闲超过 idle 的连接。工具绑定保留，执行时重连。
@@ -203,6 +245,9 @@ func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
 	var closed []*mcp.Client
 	r.mcpMu.Lock()
 	for server, client := range r.mcpClients {
+		if r.mcpInFlight[server] > 0 {
+			continue
+		}
 		last, ok := r.mcpLastUsed[server]
 		if !ok || now.Sub(last) >= idle {
 			delete(r.mcpClients, server)
@@ -810,10 +855,11 @@ type mcpToolBinding struct {
 func (t *mcpToolBinding) Metadata() tools.ToolMetadata { return t.meta }
 
 func (t *mcpToolBinding) Execute(ctx context.Context, input json.RawMessage) (string, error) {
-	client, err := t.runtime.acquireMCPClient(ctx, t.server)
+	client, release, err := t.runtime.acquireMCPClientLease(ctx, t.server)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	return mcp.NewToolAdapterAs(client, t.exposed, t.dt).Execute(ctx, input)
 }
 

@@ -163,7 +163,22 @@ func (s *Store) writeStateLocked(sf StateFile) error {
 func (s *Store) LoadAll() ([]SubagentSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadAllLocked(s.workspaceAgentsDir(), s.pluginAgentDirs)
+}
 
+// LoadAllAt 按指定的执行目录与插件目录加载规格，不读取 Store 自己的
+// workspace/plugin 快照。子代理派生时用它按父轮项目解析，而不是全局活动项目。
+func (s *Store) LoadAllAt(workspacePath string, pluginDirs []string) ([]SubagentSpec, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wsDir := ""
+	if strings.TrimSpace(workspacePath) != "" {
+		wsDir = filepath.Join(workspacePath, ".zcode", "agents")
+	}
+	return s.loadAllLocked(wsDir, pluginDirs)
+}
+
+func (s *Store) loadAllLocked(wsDir string, pluginDirs []string) ([]SubagentSpec, error) {
 	state := s.readStateLocked()
 	disabledSet := make(map[string]bool)
 	for _, id := range state.DisabledAgentIDs {
@@ -240,7 +255,7 @@ func (s *Store) LoadAll() ([]SubagentSpec, error) {
 	}
 
 	// 3. 工作区规格 (.zcode/agents/*.md)
-	if wsDir := s.workspaceAgentsDir(); wsDir != "" {
+	if wsDir != "" {
 		wsFiles, _ := s.listMarkdownFiles(wsDir)
 		for _, f := range wsFiles {
 			content, err := os.ReadFile(f)
@@ -257,7 +272,7 @@ func (s *Store) LoadAll() ([]SubagentSpec, error) {
 
 	// 4. 插件提供的规格（由插件投影器注入的只读目录列表）。
 	// 插件目录是只读来源：来源标为 SourcePlugin、ScopeUser，不参与用户目录的增删。
-	for _, dir := range s.pluginAgentDirs {
+	for _, dir := range pluginDirs {
 		pluginFiles, _ := s.listMarkdownFiles(dir)
 		for _, f := range pluginFiles {
 			content, err := os.ReadFile(f)

@@ -196,3 +196,46 @@ func TestSpawnPreloadsSkillsFromParentProject(t *testing.T) {
 		t.Errorf("subagent in project B preloaded the wrong skills: %q", sysB)
 	}
 }
+
+// TestSpawnResolvesPluginAgentPerProject: 插件提供的子代理规格按父轮项目
+// 解析，A 项目可见的插件 agent 不能被 B 项目派生出。
+func TestSpawnResolvesPluginAgentPerProject(t *testing.T) {
+	wsA, wsB := t.TempDir(), t.TempDir()
+	pluginDir := t.TempDir()
+	agentMD := `---
+name: "proj-agent"
+description: "只在项目 A 提供"
+---
+你是项目 A 的专用代理。
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "proj-agent.md"), []byte(agentMD), 0o644); err != nil {
+		t.Fatalf("write agent: %v", err)
+	}
+
+	mock := &mockModelClient{
+		chatFunc: func(context.Context, []types.ModelMessage, []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
+			return &loop.ModelStepResponse{Text: "done"}, nil
+		},
+	}
+	mgr := NewManager(tools.NewRegistry(), mock)
+	mgr.SetStore(NewStore(t.TempDir(), ""))
+	mgr.SetPluginAgentDirsResolver(func(project string) []string {
+		if project == wsA {
+			return []string{pluginDir}
+		}
+		return nil
+	})
+
+	if _, err := mgr.Spawn(context.Background(), SpawnOptions{
+		Description: "A", Prompt: "hi", SubagentType: "proj-agent",
+		WorkspacePath: wsA, ProjectRoot: wsA,
+	}); err != nil {
+		t.Fatalf("project A should resolve the plugin agent: %v", err)
+	}
+	if _, err := mgr.Spawn(context.Background(), SpawnOptions{
+		Description: "B", Prompt: "hi", SubagentType: "proj-agent",
+		WorkspacePath: wsB, ProjectRoot: wsB,
+	}); err == nil || !strings.Contains(err.Error(), "unknown subagent type") {
+		t.Fatalf("project B must not see project A's plugin agent, got: %v", err)
+	}
+}

@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P7 全部完成
+> 状态：P0–P8 全部完成
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -387,6 +387,20 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 仍记录在案（未修，属下一轮）：插件提供的子代理定义（plugin agent dirs）仍按
 活动项目加载；空闲回收与超长 MCP 调用的时间窗口；`force=true` 重投影会关闭
 所有项目的插件池。
+
+### P8. 三轮复审修复 ✅ 已完成（2026-12-10）
+
+1. **MCP 在途调用保护**：`acquireMCPClientLease` 登记 `mcpInFlight`，
+   工具执行结束释放；空闲回收跳过有在途调用的连接，避免一次超过 10 分钟的
+   MCP 调用被回合边界中断（`TestMCPEvictionSkipsInFlightCalls`）。
+2. **插件提供的子代理定义按项目**：`Store.LoadAllAt(workspacePath, pluginDirs)`
+   按指定执行目录与插件目录加载规格；Manager 增加 `SetPluginAgentDirsResolver`，
+   Spawn/Resume 用父轮的 `WorkspacePath/ProjectRoot` 解析；实例记录这两个字段
+   供续跑使用（`TestSpawnResolvesPluginAgentPerProject`）。
+
+明确不做：`force=true` 的插件重投影仍会重建全部执行目录的 target。
+曾尝试「工具名相同就复用旧 target」，但插件选项/env 变化时工具名可能不变，
+复用会让新配置不生效；宁可按现有行为整体重建，记在这里避免以后误改。
 
 ## 8. 全局不变量（每一步都要满足）
 

@@ -232,7 +232,9 @@ type Runtime struct {
 	// 而是按会话项目注入（见 registryForWorkspace）。
 	mcpToolsByServer map[string][]tools.Tool
 	// mcpLastUsed 记录每个连接最近一次被使用/建立的时刻，回合边界按空闲阈值回收。
-	mcpLastUsed     map[string]time.Time
+	mcpLastUsed map[string]time.Time
+	// mcpInFlight 记录每个 server 正在执行的调用数；空闲回收跳过这些连接。
+	mcpInFlight     map[string]int
 	mcpFingerprints map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
@@ -770,14 +772,21 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		mcpToolNames:     make(map[string][]string),
 		mcpToolsByServer: make(map[string][]tools.Tool),
 		mcpLastUsed:      make(map[string]time.Time),
+		mcpInFlight:      make(map[string]int),
 		mcpFingerprints:  make(map[string]string),
 		mcpScopes:        make(map[string]string),
 		mcpStatuses:      make(map[string]MCPServerStatus),
 		Callbacks:        rcfg.Callbacks,
 	}
 	runtimeRef = runtime
-	// 子代理规格里的 `skills:` 按父轮项目解析（与 SkillsPrompt 同源）。
+	// 子代理规格里的 `skills:` 与插件 agents 都按父轮项目解析。
 	subagentMgr.SetSkillRegistryResolver(runtime.skillsRegistryFor)
+	subagentMgr.SetPluginAgentDirsResolver(func(projectRoot string) []string {
+		if runtime.PluginStore == nil {
+			return nil
+		}
+		return plugin.LoadPluginAgentDirsForWorkspace(runtime.PluginStore, plugin.NormalizeWorkspaceKey(projectRoot))
+	})
 	// 4.4.5 知识库检索、读取与目录 (3)
 	//
 	// 必须在 runtimeRef 就绪后注册：作用域按会话读取运行时状态（输入框启用哪些库），
@@ -2562,6 +2571,7 @@ func (r *Runtime) Close() {
 	r.mcpToolNames = make(map[string][]string)
 	r.mcpToolsByServer = make(map[string][]tools.Tool)
 	r.mcpLastUsed = make(map[string]time.Time)
+	r.mcpInFlight = make(map[string]int)
 	r.mcpFingerprints = make(map[string]string)
 	r.mcpScopes = make(map[string]string)
 	r.mcpMu.Unlock()

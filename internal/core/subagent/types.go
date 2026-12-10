@@ -120,6 +120,10 @@ type SubagentInstance struct {
 	ParentCallID string `json:"parent_call_id,omitempty"`
 	// ParentSessionID 是父会话 ID；后台完成通知回投的目标。
 	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// WorkspacePath / ProjectRoot 是派生时父轮的执行目录与项目根，
+	// 续跑（SendMessage）据此重新解析项目专属的规格与技能。
+	WorkspacePath string `json:"workspace_path,omitempty"`
+	ProjectRoot   string `json:"project_root,omitempty"`
 	// NotifyOnComplete 标记本次执行完成后是否回投通知（后台派发为 true）。
 	NotifyOnComplete bool `json:"-"`
 	// Steps / RecentTools / StreamedText 是事件镜像产生的进度快照，

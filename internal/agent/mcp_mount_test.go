@@ -411,3 +411,34 @@ func TestDisablingMCPServerUpdatesRunningSessionRegistry(t *testing.T) {
 		t.Fatal("disabling the server must remove its tool from the running session registry")
 	}
 }
+
+// TestMCPEvictionSkipsInFlightCalls: 正在执行的 MCP 调用不能被空闲回收中断。
+func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	client, release, err := rt.acquireMCPClientLease(context.Background(), "srv")
+	if err != nil || client == nil {
+		t.Fatalf("lease: %v", err)
+	}
+	rt.evictIdleMCPClients(time.Nanosecond)
+	rt.mcpMu.Lock()
+	_, still := rt.mcpClients["srv"]
+	rt.mcpMu.Unlock()
+	if !still {
+		t.Fatal("an in-flight MCP call must keep its connection alive")
+	}
+
+	release()
+	time.Sleep(2 * time.Millisecond)
+	rt.evictIdleMCPClients(time.Millisecond)
+	rt.mcpMu.Lock()
+	_, still = rt.mcpClients["srv"]
+	rt.mcpMu.Unlock()
+	if still {
+		t.Fatal("after release, an idle connection should be evicted")
+	}
+}

@@ -53,6 +53,8 @@ type Manager struct {
 	// skillRegistryFor 按会话工作区解析技能（Runtime 注入）；为空时回退全局快照。
 	skillRegistryFor func(executionDir, projectRoot string) *skills.Registry
 	skillRegistry    *skills.Registry
+	// pluginDirsFor 按项目返回插件提供的子代理目录（Runtime 注入）。
+	pluginDirsFor func(projectRoot string) []string
 	// globalDisallowed 是对所有子代理生效的工具黑名单（小写归一）。
 	// 由 Runtime 在模型启用服务端联网时注入，见 SetGlobalDisallowedTools。
 	globalDisallowed map[string]bool
@@ -147,6 +149,14 @@ func (m *Manager) SetSkillRegistryResolver(fn func(executionDir, projectRoot str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.skillRegistryFor = fn
+}
+
+// SetPluginAgentDirsResolver 注入「按项目返回插件子代理目录」的回调。
+// 派生子代理时按父轮项目解析规格，不能读最后切换项目的全局列表。
+func (m *Manager) SetPluginAgentDirsResolver(fn func(projectRoot string) []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pluginDirsFor = fn
 }
 
 func (m *Manager) skillsFor(executionDir, projectRoot string) *skills.Registry {
@@ -528,6 +538,48 @@ func (m *Manager) resolveSpec(t SubagentType) (SubagentSpec, bool) {
 	return spec, ok
 }
 
+// pickSpec 在一张规格表里按「小写精确 → 原样 → 空类型按 general-purpose」解析。
+// want 为空时按 general-purpose 处理（与 Spawn 的默认语义一致）。
+func pickSpec(specs map[SubagentType]SubagentSpec, want SubagentType) (SubagentSpec, bool) {
+	t := want
+	if strings.TrimSpace(string(t)) == "" {
+		t = TypeGeneralPurpose
+	}
+	if spec, ok := specs[SubagentType(strings.ToLower(string(t)))]; ok {
+		return spec, true
+	}
+	spec, ok := specs[t]
+	return spec, ok
+}
+
+// resolveSpecFor 按父轮的执行目录/项目根解析规格：用户/工作区/插件规格
+// 都以该会话为准，而不是 Manager 上一次 Reload 的活动项目快照。
+func (m *Manager) resolveSpecFor(want SubagentType, executionDir, projectRoot string) (SubagentSpec, bool) {
+	if strings.TrimSpace(executionDir) == "" && strings.TrimSpace(projectRoot) == "" {
+		return m.resolveSpec(want)
+	}
+	specs := make(map[SubagentType]SubagentSpec)
+	m.mu.RLock()
+	for t, spec := range m.specs {
+		specs[t] = spec
+	}
+	resolver := m.pluginDirsFor
+	m.mu.RUnlock()
+	if store := m.Store(); store != nil {
+		var dirs []string
+		if resolver != nil {
+			dirs = resolver(projectRoot)
+		}
+		if loaded, err := store.LoadAllAt(executionDir, dirs); err == nil {
+			// 项目专属来源后写，覆盖全局快照里的同名类型。
+			for _, spec := range loaded {
+				specs[spec.Type] = spec
+			}
+		}
+	}
+	return pickSpec(specs, want)
+}
+
 // SpecBackground 报告该规格是否声明了 background: true。
 // AgentTool 用它决定返回「已后台启动」还是同步报告；Spawn 内部还会再强制一次，
 // 保证 CLI 直接调用 Manager 时行为一致。
@@ -543,7 +595,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		subType = TypeGeneralPurpose
 	}
 
-	spec, exists := m.resolveSpec(subType)
+	spec, exists := m.resolveSpecFor(subType, opts.WorkspacePath, opts.ProjectRoot)
 	if !exists {
 		return nil, fmt.Errorf("unknown subagent type %q; available types: %s", subType, strings.Join(m.availableTypeNames(), ", "))
 	}
@@ -596,6 +648,8 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		doneChan:         make(chan struct{}),
 		ParentCallID:     opts.ParentCallID,
 		ParentSessionID:  opts.ParentSessionID,
+		WorkspacePath:    opts.WorkspacePath,
+		ProjectRoot:      opts.ProjectRoot,
 		NotifyOnComplete: opts.NotifyOnComplete,
 	}
 
@@ -1165,7 +1219,7 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		return "", err
 	}
 
-	spec, _ := m.resolveSpec(inst.Type)
+	spec, _ := m.resolveSpecFor(inst.Type, inst.WorkspacePath, inst.ProjectRoot)
 	baseReg := tools.RegistryFromContext(ctx)
 	if baseReg == nil {
 		baseReg = m.baseRegistry
