@@ -757,4 +757,6 @@ flowchart TD
 - **子代理工作目录**：`SpawnOptions.WorkspacePath` 从父轮 ctx 取（`tools.WorkspaceFromContext`），Manager 统一走 `workspaceFor`；系统提示词的 AGENTS.md、子循环 WorkspacePath、子会话记录都跟随父轮。
 - **插件 hooks 与后台轮**：会话 runner 各自持有按项目构建的 hooks 执行器；`ReloadHooks` 重读用户+插件 hooks 并逐个项目刷新（设置页经 `OnHooksChanged` 通知）。定时/闲时轮也改用任务自己项目的技能清单与 hooks。
 
-**仍未按会话隔离的全局态（架构债，后续处理）**：workspace 级 MCP server 过滤（`mcpProjectRoot` + 全局 Registry）与插件投影 cwd（`PluginProj.WorkspaceDir`）。两者都是「连接/子进程池」级的单例：不同项目的会话并发时仍可能看到对方的 MCP 工具、或让插件工具跑在最后切换的项目目录。修复方向是按项目维护连接池/投影器，并让 `Registry.For(workspace)` 只暴露该项目作用域的工具；这是独立的设计改动，不适合与本次修复混在一个提交里。
+- **workspace 级 MCP**：所有启用的 server 一起连接（server 名全局唯一），MCP 工具注册时用 `tools.ScopedToProject` 标记项目；`Registry.ForProject(workspace, project)` 每轮快照只保留本项目与用户级工具。会话 Runner 与定时/闲时轮都把 `ProjectRoot` 填进 `TurnLoopOptions`，子代理经 ctx 继承。切项目不再拆掉其他项目的连接，也不再让 A 会话看到 B 的 MCP 工具。
+
+**仍未按会话隔离的全局态（架构债，后续处理）**：插件投影 cwd（`PluginProj.WorkspaceDir`）。投影器同时持有插件 MCP 子进程池与工具注册，且同名插件在两个项目启用时工具名会冲突；修复需要「每项目一个 Projector（含各自的 pool）」并把插件工具从全局 Registry 改为按项目注入会话 runner 的注册表。这是独立的设计改动，不与本次 MCP 修复混在一起。
