@@ -211,7 +211,7 @@ func (app *ChatApp) skillMatchesScope(item SkillItem) bool {
 				if strings.HasPrefix(item.Path, p.Path) {
 					return true
 				}
-				if bound := strings.TrimSpace(app.boundWorkspacePath); bound != "" {
+				if bound := strings.TrimSpace(app.resolveCurrentWorkspaceRoot()); bound != "" {
 					return strings.HasPrefix(item.Path, bound)
 				}
 				return false
@@ -611,7 +611,10 @@ func (app *ChatApp) renderSkillDirectoriesGroup(c *ui.Context, tk *theme.Tokens)
 		return
 	}
 
-	workspace := strings.TrimSpace(app.boundWorkspacePath)
+	// 按「当前显示的会话」取工作区，而不是 app.boundWorkspacePath：后者是
+	// 运行时最近一次成功重绑的目录；切换会话时若引擎正忙会被跳过，于是会
+	// 显示上一个项目的扫描目录。
+	workspace := strings.TrimSpace(app.resolveCurrentWorkspaceRoot())
 	if workspace == "" {
 		workspace = "<workspace>"
 	}
