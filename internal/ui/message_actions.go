@@ -1195,25 +1195,75 @@ func messageBubbleText(msg types.ModelMessage) string {
 	return strings.TrimSpace(msg.Content.PlainText())
 }
 
+// pendingMessageEdit 是一条「运行中点了保存并重新生成」的待执行编辑。
+//
+// 运行中正在跑的那条用户提问还没写进 CurrentSession.Messages（SourceID 未回填），
+// 此刻无法定位截断；先停当前轮，收尾落定（历史同步 + SourceID 回填）后再按它重跑。
+// 存消息指针与最终文本：收尾时同一条用户气泡对象仍在 app.Messages 里（未换指针）。
+type pendingMessageEdit struct {
+	msg  *ChatMessageItem
+	text string
+}
+
 // commitMessageEdit 提交气泡内联编辑：用新文本替换该用户消息，截断其后的回复并重新执行。
 // 支持任意历史轮次截断重发：截断该消息之后的所有轮次，并按新内容重新发起一轮执行。
+//
+// 运行中允许编辑「正在跑的那条提问」（对齐原版 ZCode 的 preemptActiveTurnAndWait）：
+// 此时先停当前轮，收尾落定后再截断重发（见 service_adapters.go 的 pendingEdit 重放）。
 func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 	if m == nil || m.Role != types.RoleUser {
 		return
 	}
 	app.mu.Lock()
+	text := strings.TrimSpace(m.EditText)
 	if app.isStreamingLocked() {
+		// 运行中：登记待执行编辑并停当前轮。收尾闭包会重新加锁、同步历史，
+		// 那时这条提问的 SourceID 才就位，再真正截断重发。
+		if m.Origin != nil || !app.isLatestUserMessage(m) {
+			app.mu.Unlock()
+			app.toast(feedback.ToastError, "无法编辑", "只能编辑本轮正在执行的提问")
+			return
+		}
+		if text == "" {
+			app.mu.Unlock()
+			app.toast(feedback.ToastError, "消息内容不能为空", "")
+			return
+		}
+		if app.pendingEdit == nil {
+			app.pendingEdit = make(map[string]*pendingMessageEdit)
+		}
+		if app.CurrentSession != nil && app.CurrentSession.ID != "" {
+			app.pendingEdit[app.CurrentSession.ID] = &pendingMessageEdit{msg: m, text: text}
+		}
 		app.mu.Unlock()
-		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再编辑")
+		// 停当前轮：收尾后由 onSubmissionFinished 重放这条编辑。stays in edit mode
+		// 直到重放落定，气泡仍显示用户刚改的内容，避免闪回旧文本。
+		app.StopCurrentTurn()
+		app.toast(feedback.ToastInfo, "正在停止本轮", "完成后会按新内容重新发送")
 		return
 	}
+	app.mu.Unlock()
+	app.applyMessageEdit(m, text)
+}
+
+// applyMessageEdit 真正执行一条用户消息的「截断重发」（调用方**不得**持有 app.mu）。
+//
+// 非流式保存与「运行中编辑」的收尾重放共用这一实现：两条路径的定位、截断、
+// 落盘、重发口径必须完全一致，否则会出现「流式中编辑生效、非流式不生效」
+// 或反之的分歧。运行中收尾重放时 m.SourceID 已回填，resolveUserMessageIndexLocked
+// 能按 ID 精确定位到刚落盘的那条提问。
+func (app *ChatApp) applyMessageEdit(m *ChatMessageItem, text string) {
+	if m == nil || m.Role != types.RoleUser {
+		return
+	}
+	app.mu.Lock()
 	idx := app.messageIndexLocked(m)
 	if idx < 0 {
 		app.mu.Unlock()
 		app.toast(feedback.ToastError, "找不到这条消息", "它可能已被新的输出替换，请重新打开编辑")
 		return
 	}
-	text := strings.TrimSpace(m.EditText)
+	text = strings.TrimSpace(text)
 	if text == "" {
 		app.mu.Unlock()
 		app.toast(feedback.ToastError, "消息内容不能为空", "")
@@ -1417,13 +1467,13 @@ func (app *ChatApp) retryLastTurn() {
 
 // BranchFromMessage 从指定 assistant 轮次分支到新会话：复制 fork 点及之前的全部历史。
 // 最后一条完成的 assistant 上点击等价于复制整个会话。
+//
+// 允许在别的轮仍在运行时分支（对齐原版 ZCode）：本函数只 fork「已完成的历史前缀」，
+// 运行中正在生成的那一轮不在 transcript 里（transcriptIndexOf < 0），拿不到入口；
+// 已跑完的历史轮则可在另一轮执行时安全复制——ForkSession 在同一把锁内 load+save，
+// 且 through 是内存/存储两套历史里唯一一致的下标（当前轮用户消息只追加在两端之后）。
 func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 	app.mu.Lock()
-	if app.isStreamingLocked() {
-		app.mu.Unlock()
-		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再分支")
-		return
-	}
 	if m == nil || m.Role != types.RoleAssistant || app.CurrentSession == nil || app.SessionStore == nil {
 		app.mu.Unlock()
 		app.toast(feedback.ToastError, "无法分支", "当前消息不支持分支")

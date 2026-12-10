@@ -370,6 +370,11 @@ type ChatApp struct {
 	// Dispatcher 异步执行），此时点重试若直接丢弃，用户会觉得「点了没反应」。
 	// 这里改为记下来，在本轮收尾时自动重放一次（见 service_adapters.go）。
 	pendingRetry map[string]bool
+	// pendingEdit 记录「用户在本轮运行中点了保存并重新生成」的待执行编辑。
+	// 键是会话 ID。运行中正在跑的那条用户提问还没写进 CurrentSession.Messages
+	// （SourceID 尚未回填），此刻无法定位截断；先停当前轮，收尾落定后再截断重发
+	// （对齐原版 ZCode 的 preemptActiveTurnAndWait 语义，见 message_actions.go）。
+	pendingEdit map[string]*pendingMessageEdit
 	// awaitingSessions 是「正在等用户确认/回答」的会话集合（见 interaction_badge.go）。
 	// 每帧 View 帧首重算一次，侧栏任务行只做 map 查询，不再逐行扫请求表。
 	awaitingSessions awaitingSessions

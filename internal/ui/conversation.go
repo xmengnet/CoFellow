@@ -281,12 +281,18 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 					// 能力上任意用户消息都可改，但入口只给最新一轮，避免用户点早期
 					// 轮次时误以为只改一句话、实际截掉后面全部对话。
 					if app.canEditUserMessage(m) && app.isLatestUserMessage(m) {
-						retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
-							Label: "Retry user message", Tip: "重新发送本轮对话", Size: iconBtnSmall,
-						})
-						if retryBtn.Clicked() {
-							app.retryLastTurn()
+						// 重新发送只在本轮已结束（非运行态）时可用：它要重放「已完成的
+						// 上一轮」；运行中没有可重试的成品，对齐原版只对已完成轮开放。
+						if !app.isStreamingLocked() {
+							retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
+								Label: "Retry user message", Tip: "重新发送本轮对话", Size: iconBtnSmall,
+							})
+							if retryBtn.Clicked() {
+								app.retryLastTurn()
+							}
 						}
+						// 编辑在运行中同样可用：改的正是这一刻正在跑的提问，保存时会先停
+						// 本轮、收尾落定后再截断重发（见 commitMessageEdit）。
 						editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
 							Label: "Edit user message", Tip: "编辑这条消息", Size: iconBtnSmall,
 						})
@@ -921,15 +927,16 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 }
 
 // canEditUserMessage 判断用户消息是否具备内联编辑能力：
-// 任意用户消息都支持——保存后从该条截断后续历史并重新生成；流式中禁止。
+// 任意用户消息都支持——保存后从该条截断后续历史并重新生成。
 // 注意这只是「能力」，UI 入口只画在最新一轮（见 isLatestUserMessage）：
 // 早期轮次也允许改，但点下去会截掉后面全部对话，入口常驻容易误触。
+//
+// 这里**不**再按「当前会话是否在跑」整轮关闭（对齐原版 ZCode）：运行中最新那条
+// 用户提问尚未落盘（transcriptIndexOf < 0），但用户应能像原版一样直接改它——
+// 保存时先停当前轮、收尾落定后再截断重发（见 commitMessageEdit）。因此额外放行
+// 「正在执行、且这条是落盘历史里定位不到的最新提问」的这条消息。
 func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
-	if app.isStreamingLocked() || app.CurrentSession == nil || m == nil {
-		return false
-	}
-	// 必须有已落盘的历史可截断：按 ID 判定，不看 SourceIndex（派生值会漂移）。
-	if app.transcriptIndexOf(m) < 0 {
+	if app.CurrentSession == nil || m == nil {
 		return false
 	}
 	// 伙伴派来 / 任务回报的消息不是用户敲的：改它等于替别人重写请求，
@@ -937,7 +944,16 @@ func (app *ChatApp) canEditUserMessage(m *ChatMessageItem) bool {
 	if m.Origin != nil {
 		return false
 	}
-	return m.Role == types.RoleUser
+	if m.Role != types.RoleUser {
+		return false
+	}
+	// 已落盘（历史里能按 ID 定位）：正常可编辑。
+	if app.transcriptIndexOf(m) >= 0 {
+		return true
+	}
+	// 未落盘：只有当它正是本轮运行中那条提问时才允许——保存时会先停本轮，
+	// 收尾把这条提问写进历史后再截断重发。
+	return app.isStreamingLocked() && app.isLatestUserMessage(m)
 }
 
 // isLatestUserMessage 判断 m 是否当前会话最后一条用户消息。
@@ -959,10 +975,14 @@ func (app *ChatApp) isLatestAssistantTurn(m *ChatMessageItem) bool {
 	return app.Messages[len(app.Messages)-1] == m
 }
 
-// canBranchFromMessage 判断是否可以为 m 创建分支：
-// 必须有已落盘的会话历史；流式中禁止。
+// canBranchFromMessage 判断是否可以为 m 创建分支：必须有已落盘的会话历史。
+//
+// 这里**不**再按「当前会话是否在跑」整轮关闭（对齐原版 ZCode）：原版的会话锁
+// 只挡「正在压缩 / 草稿」，行级再要求目标轮已 complete。运行中正在生成的那一轮
+// 尚未落盘（transcriptIndexOf < 0），天然拿不到分支入口；已跑完的历史轮则允许
+// 在别的轮继续执行时分支——用户不必为了复制一段已完成对话先停下手上的任务。
 func (app *ChatApp) canBranchFromMessage(m *ChatMessageItem) bool {
-	return !app.isStreamingLocked() && app.CurrentSession != nil && app.SessionStore != nil &&
+	return app.CurrentSession != nil && app.SessionStore != nil &&
 		m != nil && m.Role == types.RoleAssistant && app.transcriptIndexOf(m) >= 0
 }
 

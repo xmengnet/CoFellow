@@ -446,6 +446,27 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// 就会被 return 跳过。此刻本轮已收尾、seat 已回 idle，可安全重放一次。
 		// retryLastTurn 需要再取 app.mu，不能在持锁闭包里直接调用（同步 dispatcher
 		// 下会自锁）：手动放锁 → 投递到下一轮 UI 帧 → 重新加锁，保持 defer Unlock 平衡。
+
+		// 运行中编辑（见 commitMessageEdit）：用户在本轮跑着时点了保存并重新生成。
+		// 此刻本轮已收尾、历史已同步（app.CurrentSession.Messages 更新、气泡 SourceID
+		// 回填），可安全截断重发。放在 retry 之前：编辑是更强的意图（替换本轮提问）。
+		// 重放走 applyMessageEdit 内部重新加锁，所以这里同样手动放锁 + 投递下一帧。
+		if app.pendingEdit != nil {
+			if ed := app.pendingEdit[sessionID]; ed != nil {
+				delete(app.pendingEdit, sessionID)
+				// 同会话可能同时残留一条 retry 意图（极少数手速下的双点），编辑优先，
+				// 清掉 retry 避免重放两次。
+				if app.pendingRetry != nil {
+					delete(app.pendingRetry, sessionID)
+				}
+				if app.CurrentSession != nil && app.CurrentSession.ID == sessionID {
+					app.mu.Unlock()
+					app.dispatchUI(func() { app.applyMessageEdit(ed.msg, ed.text) })
+					app.mu.Lock()
+				}
+			}
+		}
+
 		if app.pendingRetry != nil && app.pendingRetry[sessionID] {
 			delete(app.pendingRetry, sessionID)
 			if app.CurrentSession != nil && app.CurrentSession.ID == sessionID {
