@@ -14,17 +14,24 @@ MOBILE_ABI ?=
 MARKETPLACE_URL ?=
 MARKETPLACE_OUT ?= dist/plugin-marketplace
 
-LDFLAGS := -s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$(VERSION)' -X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=$(GATEWAY_URL)'
+# 纯 Go 单二进制的编译、ldflags 与版本注入全部收在 scripts/build.sh，
+# 这里不再保存第二份 LDFLAGS（此前 Makefile / package-gateway.sh / release.yml
+# 各存一份，必然漂移）。build.sh 会把 VERSION 同时注入 buildinfo.Version
+# 与 config.AppVersion，并透传 GATEWAY_URL。
+BUILD := VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh
+# 桌面 GUI 由 go tool mygo build 产出，但复用同一套 ldflags，避免版本/网关两处不同源。
+MYGO_LDFLAGS := $(shell VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh --print-ldflags)
 
-.PHONY: help app dev web-build gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
+.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
 	@echo "  make app          构建桌面端 (先构建 Web 前端，再 go tool mygo build → build/)"
 	@echo "  make dev          启动桌面端开发模式 (go tool mygo dev)"
+	@echo "  make dist         构建全部纯 Go 单二进制到 dist/ (cli/web/remote/gateway)"
 	@echo "  make web-build    只构建 Web 前端产物 (web/ → internal/webstatic/static/)"
 	@echo "  make gateway      构建中继网关 (输出至 dist/cofellow-gateway)"
-	@echo "  make gateway-pkg  打包网关 deb/rpm (调用 scripts/package-gateway.sh)"
+	@echo "  make gateway-pkg  打包网关 deb/arch (复用 dist/cofellow-gateway, 产物 dist/gateway/)"
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
 	@echo "  make cli          构建终端客户端 / TUI (输出至 dist/cofellow-cli)"
 	@echo "  make cli-run      构建并立刻运行终端客户端"
@@ -51,55 +58,58 @@ help:
 # 为什么必须是 app/web/remote 的前置依赖：三者都经 internal/webapi 链到
 # internal/webstatic，而 embed 只认构建那一刻目录里已有的文件。以前没有人
 # 把这一步挂进 Makefile，于是 `make app` 会静默打进「上一次谁手动跑过
-# npm run build」的旧前端 —— 改了 web/src 却看不到变化，最难排查的一类问题。
+# bun run build」的旧前端 —— 改了 web/src 却看不到变化，最难排查的一类问题。
 #
-# 只改 Go 代码时可以在命令行跳过，省掉约 40 秒：
+# 只改 Go 代码时可以在命令行跳过，省掉约 30 秒：
 #   make app WEB_SKIP=1
 #
-# 提前检查 node_modules 而不是让 npm 报错：缺失时的原生报错看不出是
+# 包管理器用 bun（web/ 与 mobile/ 各一份 bun.lock，见各 package.json）。
+# 提前检查 node_modules 而不是让 bun 报错：缺失时的原生报错看不出是
 # 「该在哪个目录装依赖」。
 web-build:
 ifeq ($(WEB_SKIP),)
 	@test -d web/node_modules || { \
-		echo "⚠️  web/node_modules 不存在，先在 web/ 装依赖：cd web && npm install"; \
+		echo "⚠️  web/node_modules 不存在，先在 web/ 装依赖：cd web && bun install"; \
 		exit 1; }
 	@echo "▸ 构建 Web 前端 (web/ → internal/webstatic/static/)"
-	@cd web && npm run build
+	@cd web && bun run build
 else
 	@echo "▸ 跳过 Web 前端构建 (WEB_SKIP=1)"
 endif
 
+# 桌面端：mygo 负责打包（.app/deb/rpm/tar.gz），但版本号与 ldflags 必须和纯 Go
+# 二进制同源。-version 让 mygo.json 的版本、产物命名与本进程内嵌版本一致。
 app: web-build
-	MYGO_LDFLAGS="$(LDFLAGS)" go tool mygo build
+	MYGO_LDFLAGS="$(MYGO_LDFLAGS)" go tool mygo build -version '$(VERSION)'
 
 dev:
-	MYGO_LDFLAGS="$(LDFLAGS)" go tool mygo dev
+	MYGO_LDFLAGS="$(MYGO_LDFLAGS)" go tool mygo dev
+
+# 当前平台一次出全部纯 Go 单二进制（cli/web/remote/gateway）。
+# 与 .github/workflows/release.yml 走同一条 scripts/build.sh，产物一致。
+dist: web-build
+	$(BUILD) all
 
 gateway:
-	@mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-gateway ./cmd/gateway
+	$(BUILD) gateway
 
-gateway-pkg:
-	VERSION="$(VERSION)" GATEWAY_URL="$(GATEWAY_URL)" ./scripts/package-gateway.sh
+# 打包网关 deb/arch：复用 make gateway 产出的 dist/cofellow-gateway，
+# 不让脚本再编一份（旧写法会让同一二进制出现两个落点）。
+gateway-pkg: gateway
+	VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/package-gateway.sh
 
 remote: web-build
-	@mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-remote ./cmd/remote
+	$(BUILD) remote
 
 # 终端客户端（TUI）：纯静态 Go，零运行时依赖（不需要 GTK/WebKit）。
 #
 # 安装名固定为 cofellow-cli，与 GUI 的 /opt/cofellow/cofellow 分开，
 # 避免两者抢 PATH。详见 docs/kernel/tui-and-distribution.md。
 #
-# 不注入 GATEWAY_URL：那是远程控制与手机配对用的，CLI 链不到那条路径，
-# 把部署地址编进终端客户端只是噪音。
-CLI_LDFLAGS := -s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$(VERSION)'
-
+# build.sh 默认对 cli 注入 GatewayURL；这是无害的（CLI 不使用它），
+# 且保证与其它二进制同一套 ldflags，不再维护第二份。
 cli:
-	@mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags="$(CLI_LDFLAGS)" -o dist/cofellow-cli ./cmd/cli
-	@echo "▸ 产物：dist/cofellow-cli ($(shell du -h dist/cofellow-cli | cut -f1))"
-	@echo "▸ 直接运行：./dist/cofellow-cli    装到 PATH：make install-cli"
+	$(BUILD) cli
 
 # 构建并立刻进入 TUI。传 ARGS 可附加参数，例如 make cli-run ARGS="-c"。
 cli-run: cli
@@ -116,8 +126,7 @@ install-cli: cli
 		echo "⚠️  $(HOME)/.local/bin 不在 PATH 里，加到 shell 配置后再直接敲 cofellow-cli";; esac
 
 web: web-build
-	@mkdir -p dist
-	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o dist/cofellow-web ./cmd/web
+	$(BUILD) web
 
 # 手机端（React Native）：出 APK，默认 release 双架构。
 # VARIANT/ABI 可覆盖：make mobile-rn MOBILE_ABI=arm64-v8a 只打真机架构。

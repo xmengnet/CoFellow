@@ -30,7 +30,9 @@ license: MIT
 depends: []
 
 contents:
-  - src: ./dist/gateway/cofellow-gateway
+  # 二进制来自 scripts/build.sh（唯一编译入口），落在 dist/cofellow-gateway；
+  # 包本身输出到 dist/gateway/。-pkg 目标复用同一份产物，不再单独编译。
+  - src: ./dist/cofellow-gateway
     dst: /usr/local/bin/cofellow-gateway
     file_info:
       mode: 0755

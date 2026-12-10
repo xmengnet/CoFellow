@@ -52,16 +52,16 @@ echo "▸ 版本 $VERSION  架构 $GOOS/$GOARCH  网关 $GATEWAY_URL"
 
 mkdir -p "$DIST"
 
-# 纯 Go 静态编译：网关不需要 CGO，也不该在生产机上依赖 glibc 版本。
-echo "▸ 编译…"
-CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-    go build \
-    -trimpath \
-    -ldflags "-s -w -X 'liyp.cc/cofellow/internal/buildinfo.Version=$VERSION' -X 'liyp.cc/cofellow/internal/buildinfo.GatewayURL=$GATEWAY_URL'" \
-    -o "$DIST/cofellow-gateway" \
-    ./cmd/gateway
+# 二进制不在这里再编一份：复用 scripts/build.sh（唯一编译入口）。
+# GOARCH/GOOS/VERSION/GATEWAY_URL 通过环境变量透传，交叉编译也由它处理。
+# Go 构建有缓存：`make gateway-pkg` 会先跑 `make gateway`，这里再调一次只命中缓存，
+# 但能保证二进制一定与当前版本/架构一致，不再出现两个落点。
+echo "▸ 编译网关（scripts/build.sh gateway）…"
+VERSION="$VERSION" GATEWAY_URL="$GATEWAY_URL" GOOS="$GOOS" GOARCH="$GOARCH" \
+    ./scripts/build.sh gateway
 
-echo "▸ 产物大小：$(du -h "$DIST/cofellow-gateway" | cut -f1)"
+BIN="dist/cofellow-gateway"
+echo "▸ 产物大小：$(du -h "$BIN" | cut -f1)"
 
 export VERSION GOARCH MAINTAINER
 

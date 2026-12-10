@@ -274,17 +274,19 @@ CGO_ENABLED=0 go build -o /tmp/cofellow-cli ./cmd/cli
 | `cofellow-cli --help` | 本地输出，**不调用模型** |
 | `COFELLOW_NO_TUI=1 cofellow-cli` | 强制走行式 REPL（排障用） |
 
-`make cli` 不注入 `GATEWAY_URL`：那是远程控制与手机配对用的，
-CLI 链不到那条路径，把部署地址编进终端客户端只是噪音。
-GUI 用 `make app`，仍然走完整的 `LDFLAGS`。
+`cli/web/remote/gateway` 这几个纯 Go 二进制统一由 `scripts/build.sh` 编译
+（ldflags 只此一份，含 `-trimpath`、`buildinfo.Version` 与 `config.AppVersion`）。
+`make cli` 只是它的薄包装。`build.sh` 会注入 `GATEWAY_URL`，但 CLI 不使用它，
+所以对终端客户端无害；好处是不再为 CLI 维护第二份 ldflags。
+GUI 用 `make app`，走 mygo，但复用同一套 ldflags（`build.sh --print-ldflags`），
+版本号与包命名保持一致。
 
 ### 6.4 已知的构建注意
 
-- 别用 `go build ./...` 产出的临时文件当产物：用 `make cli`，
-  它会带上版本号（`--version` 显示 `dev` 说明没走 Makefile）。
-- 仓库根有一个历史遗留的 `cli` 平级文件风险：`go build ./cmd/cli`
-  若忘了 `-o`，会在当前目录生成 `cli` 可执行文件。
-  `make cli` 已固定 `-o dist/cofellow-cli`。
+- 别用 `go build ./...` 产出的临时文件当产物：用 `make cli`（或直接
+  `scripts/build.sh cli`），它会带上版本号（`--version` 显示 `dev` 说明没走注入）。
+- `scripts/build.sh` 固定 `-o dist/cofellow-<name>`；直接 `go build ./cmd/cli`
+  若忘了 `-o`，会在当前目录生成 `cli` 可执行文件，别当产物用。
 
 ## 7. 验证
 
