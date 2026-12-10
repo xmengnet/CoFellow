@@ -259,3 +259,56 @@ description: "只在项目 A 提供"
 		t.Error("project B must not see project A's background agent")
 	}
 }
+
+// TestProjectSpecsDoNotLeakFromActiveProject: 桌面端切到项目 B 后，全局 store
+// 的工作区与插件目录都指向 B。A 会话的 listing / Spawn 仍不能看到 B 的
+// workspace/插件 agent——原版每个 AgentRuntime 只加载自己 workingDirectory
+// 的 definitions，不存在「最后活动项目」这一层全局快照。
+func TestProjectSpecsDoNotLeakFromActiveProject(t *testing.T) {
+	wsA, wsB := t.TempDir(), t.TempDir()
+	pluginDirB := t.TempDir()
+
+	writeAgent := func(path, name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		content := fmt.Sprintf("---\nname: %q\ndescription: %q\n---\n%s\n", name, name+" desc", body)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	writeAgent(filepath.Join(wsA, ".zcode", "agents", "a-workspace.md"), "a-workspace", "A body")
+	writeAgent(filepath.Join(wsB, ".zcode", "agents", "b-workspace.md"), "b-workspace", "B body")
+	writeAgent(filepath.Join(pluginDirB, "b-plugin.md"), "b-plugin", "B plugin body")
+
+	mgr := NewManager(tools.NewRegistry(), nil)
+	mgr.SetStore(NewStore(t.TempDir(), ""))
+	mgr.SetPluginAgentDirsResolver(func(project string) []string {
+		if project == wsB {
+			return []string{pluginDirB}
+		}
+		return nil
+	})
+
+	// 模拟桌面端当前活动项目切到 B：全局 store 的工作区与插件目录都指向 B。
+	mgr.SetWorkspacePath(wsB)
+	mgr.Store().SetPluginAgentDirs([]string{pluginDirB})
+	mgr.Reload()
+
+	listA := mgr.FormatAgentListingFor(wsA, wsA)
+	if strings.Contains(listA, "b-workspace") || strings.Contains(listA, "b-plugin") {
+		t.Fatalf("project A listing leaked the active project B's agents:\n%s", listA)
+	}
+	if !strings.Contains(listA, "a-workspace") {
+		t.Fatalf("project A listing lost its own workspace agent:\n%s", listA)
+	}
+	for _, typ := range []SubagentType{"b-workspace", "b-plugin"} {
+		if _, err := mgr.Spawn(context.Background(), SpawnOptions{
+			Description: "B", Prompt: "hi", SubagentType: typ,
+			WorkspacePath: wsA, ProjectRoot: wsA,
+		}); err == nil || !strings.Contains(err.Error(), "unknown subagent type") {
+			t.Fatalf("project A must not spawn %q from project B, got: %v", typ, err)
+		}
+	}
+}

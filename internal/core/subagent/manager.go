@@ -471,13 +471,19 @@ func (m *Manager) SetModelClientFactory(factory func(selection ModelSelection) l
 	m.clientFactory = factory
 }
 
-// Reload 从 Store 重新加载所有规格
+// Reload 从 Store 重新加载**全局**规格（内置 + 用户级）。
+//
+// 不能读 Store.LoadAll()：那会带上「最后活动项目」的 workspace/插件 agents，
+// 再被 specsFor 当成种子复制给所有项目——B 项目的 agent 会残留在 A 的
+// listing 与 Spawn 里。项目级规格统一由 specsFor 调 LoadAllAt(exec, dirs)
+// 按会话叠加，与原版「每个 AgentRuntime 只加载自己 workingDirectory 的
+// definitions」一致。
 func (m *Manager) Reload() {
 	store := m.Store()
 	if store == nil {
 		return
 	}
-	specs, err := store.LoadAll()
+	specs, err := store.LoadAllAt("", nil)
 	if err != nil {
 		return
 	}
@@ -1627,7 +1633,9 @@ func firstLine(text string) string {
 //   - EnterPlanMode / ExitPlanMode：子代理与父会话共享 SessionFromContext，
 //     会改掉父会话的计划状态（原版 Tool Pool 同样强制剔除 plan 工具）；
 //   - AskUserQuestion：以父会话身份弹窗并阻塞父轮；
-//   - TodoRead / TodoWrite：TodoStore 是进程级单例，子代理会覆盖父会话的待办。
+//   - TodoRead / TodoWrite：子代理的执行 ctx 仍带父会话 ID（没有独立子会话
+//     sessionID），拿到它们会覆盖父会话的待办。原版子 runtime 有独立 sessionId，
+//     所以工具池允许；CoFellow 在补齐独立子会话身份前继续剔除。
 //
 // 黑名单优先于规格白名单：即使 md 里显式列出这些工具也不放行。
 var blockedChildTools = map[string]bool{
