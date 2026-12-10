@@ -92,6 +92,20 @@ type Server struct {
 	ownsRuntime bool
 	// closeBuddies 表示伙伴服务由本 Server 创建（而不是宿主传入），Stop 时要关闭。
 	closeBuddies bool
+	// onProjectsChanged 在项目表被本 Server 写成功后调用（新建/改名/置顶/删除）。
+	//
+	// 为什么需要它：桌面侧栏的 app.Projects 是启动时读一次的内存快照，
+	// 手机经这里直写同一个 SQLite projects 表，桌面进程不会自己重读——
+	// 不回调的话手机建的项目桌面看不到，直到重启。nil 时什么都不做
+	// （独立部署形态没有桌面要刷新）。
+	onProjectsChanged func()
+}
+
+// notifyProjectsChanged 在写成功后触发宿主刷新钩子（nil 安全）。
+func (s *Server) notifyProjectsChanged() {
+	if s != nil && s.onProjectsChanged != nil {
+		s.onProjectsChanged()
+	}
 }
 
 // NewServer 创建并装配 Web 服务实例，完成内核初始化与 API 路由挂载
@@ -323,16 +337,17 @@ func NewServerWithRuntime(cfg ServerConfig, m Mounted) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:          cfg,
-		runtime:      m.Runtime,
-		service:      m.Service,
-		store:        m.Runtime.SessStore,
-		projects:     store,
-		buddies:      buddies,
-		reqBroker:    m.Broker,
-		mux:          http.NewServeMux(),
-		ownsRuntime:  m.OwnsRuntime,
-		closeBuddies: closeBuddies,
+		cfg:               cfg,
+		runtime:           m.Runtime,
+		service:           m.Service,
+		store:             m.Runtime.SessStore,
+		projects:          store,
+		buddies:           buddies,
+		reqBroker:         m.Broker,
+		mux:               http.NewServeMux(),
+		ownsRuntime:       m.OwnsRuntime,
+		closeBuddies:      closeBuddies,
+		onProjectsChanged: m.OnProjectsChanged,
 	}
 	s.registerRoutes()
 	return s, nil
@@ -360,6 +375,9 @@ type Mounted struct {
 	// OwnsRuntime 表示关闭 Server 时是否要关掉 Runtime。
 	// 桌面传入 false——Runtime 的生命周期归 ChatApp，web 服务只是借用。
 	OwnsRuntime bool
+	// OnProjectsChanged 可选：项目表被写成功后回调（桌面用它重读侧栏项目）。
+	// nil 时忽略——独立部署没有桌面内存快照要同步。
+	OnProjectsChanged func()
 }
 
 // prepareRunnerFor 构造「执行前热同步会话偏好」的回调。

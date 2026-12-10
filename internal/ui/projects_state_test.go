@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/project"
 )
 
 // 项目清单没有出厂种子：全新配置（或用户删掉 ~/.cofellow 后）项目区必须为空。
@@ -207,4 +208,34 @@ func projectIDs(projects []*ProjectItem) []string {
 		ids = append(ids, p.ID)
 	}
 	return ids
+}
+
+// ReloadProjects 必须把「别的入口写进库的项目」读回内存投影。
+// 回归背景：手机经内嵌 webapi 新建项目只写 SQLite，桌面 app.Projects 是启动时的
+// 旧快照，侧栏看不到、要重启。webapi 写成功后回调到 ReloadProjects 修掉这条。
+func TestReloadProjectsPicksUpExternalWrite(t *testing.T) {
+	useTempAppHome(t)
+
+	app := NewChatApp(nil, nil, nil, nil)
+	if len(app.Projects) != 0 {
+		t.Fatalf("fresh app should start with no projects, got %d", len(app.Projects))
+	}
+
+	// 模拟「另一个入口」（手机 / 另一个进程的 webapi）直接写库：
+	// 用 Store 直插，绕开 app.AddProject 的内存更新。
+	store := project.NewStore()
+	if err := store.CreateProject(&project.ProjectItem{Name: "手机建的", Path: t.TempDir()}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// 回调前：桌面内存投影仍是旧的（这正是用户反馈「要等几分钟/重启」的现象）。
+	if len(app.Projects) != 0 {
+		t.Fatalf("app.Projects should still be stale before reload, got %d", len(app.Projects))
+	}
+
+	app.ReloadProjects()
+
+	if len(app.Projects) != 1 || app.Projects[0].Name != "手机建的" {
+		t.Fatalf("ReloadProjects should surface externally-written project, got %+v", app.Projects)
+	}
 }

@@ -102,6 +102,23 @@ func LoadProjects() []*ProjectItem {
 	return loadProjectsFromLegacyJSONLocked()
 }
 
+// ReloadProjects 从库重读项目清单，覆盖侧栏的内存投影。
+//
+// 谁需要它：项目表可能被**别的入口**写过——最典型的是手机经内嵌 webapi
+// 的 POST /api/projects 直写同一张 SQLite 表。那种写入不经过本进程的
+// AddProject，app.Projects 仍是启动时的旧快照，侧栏看不到新项目，直到重启。
+// webapi 写成功后会经 Mounted.OnProjectsChanged 回调到这里。
+//
+// 为什么以库为准整表覆盖、而不是做增量合并：库是项目的唯一事实来源，
+// 桌面与手机写的是同一张表；合并两份快照反而会把"谁新谁旧"的判断引入
+// 渲染路径。调用方负责切到 UI 线程（Dispatcher），这里不再自己判线程。
+func (app *ChatApp) ReloadProjects() {
+	list := LoadProjects()
+	app.mu.Lock()
+	app.Projects = list
+	app.mu.Unlock()
+}
+
 // backgroundWriteWG 跟踪「后台异步写盘」的进行中数量。
 //
 // 为什么需要它：几处写盘为了不阻塞输入会丢进 goroutine（项目偏好、侧栏状态等）。

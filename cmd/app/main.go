@@ -605,6 +605,12 @@ func main() {
 		Service: chatApp.Service,
 		Broker:  chatApp.Requests,
 		Buddies: buddySvc,
+		// 手机经内嵌 webapi 新建/改名/删除项目是直写 SQLite 项目表，
+		// 不经过桌面侧栏的内存快照。这里把它切回 UI 线程重读，侧栏立刻可见。
+		// 在 HTTP 协程里不能直接碰 app.Projects，必须走 dispatcher（我的铁律 5）。
+		OnProjectsChanged: func() {
+			dispatcher(func() { chatApp.ReloadProjects() })
+		},
 	}, "", defaultWs, nil)
 	if _, err := remoteCtrl.LoadState(); err != nil {
 		// 读凭据失败不阻断启动：远控是可选功能，

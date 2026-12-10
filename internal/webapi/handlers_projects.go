@@ -66,6 +66,8 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		// 通知宿主重读项目清单：桌面侧栏是启动时读一次的内存快照。
+		s.notifyProjectsChanged()
 
 		writeJSON(w, http.StatusCreated, item)
 
@@ -126,6 +128,7 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.notifyProjectsChanged()
 
 		writeJSON(w, http.StatusOK, item)
 
@@ -134,6 +137,7 @@ func (s *Server) handleProjectByID(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.notifyProjectsChanged()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	default:
