@@ -103,7 +103,7 @@ UI 上的提问卡只是装饰。
 | 工具根 | 每轮 `TurnLoop` 用 runner 自己的 `WorkspacePath` 走 `Registry.For` 克隆 |
 | 系统提示词 Working Directory / 项目 AGENTS.md | `sessionScope` 快照（`buildSessionScope`） |
 | 技能清单 / hooks | 每会话按自己的项目装配（`skillsPromptFor` / `hooksConfigFor`） |
-| 插件工具 / MCP 工具 | 按执行目录与项目注入会话注册表（`pluginTargets`、`mcpToolsByServer`） |
+| 插件工具 / MCP 工具 | 插件按「执行目录+会话」注入（`pluginTargets`）；MCP 工具绑定会话自己的 `mcpPoolKey`，目录存 `mcpDiscovered`（默认 session isolation） |
 | 记忆库 | 按 `ProjectRoot` 哈希，每会话独立 Retriever/Extractor |
 | 子代理 | 从父轮 ctx 继承 `WorkspacePath`/`ProjectRoot`，独立执行 |
 

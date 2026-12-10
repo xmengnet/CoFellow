@@ -1,6 +1,6 @@
 # 会话作用域迁移方案（对齐原版 AgentRuntime）
 
-> 状态：P0–P10 全部完成
+> 状态：P0–P11 全部完成（P11 为复审回归修复）
 > 最后更新：2026-12-10
 > 相关：[runtime-flow-spec.md](runtime-flow-spec.md)、[agent-orchestration-parity-spec.md](agent-orchestration-parity-spec.md)、[kernel-ui-decoupling-spec.md](kernel-ui-decoupling-spec.md)
 
@@ -122,78 +122,83 @@ MCP 会话视图、插件投影、hooks、子代理都挂在会话对象上；Co
 
 ## 6. 目标模型
 
-### 6.1 SessionScope（会话作用域）
+### 6.1 sessionScope（会话作用域快照）
+
+实际实现（`internal/agent/scope.go`）没有引入 Runtime 级 `scopes` 缓存，而是由
+每个 `TurnRunner` 在构造时拿一份**不可变快照**；runner 本身按
+`sessionID + workspacePath` 缓存，因此同一会话不会每条消息重扫目录：
 
 ```go
-// internal/agent/scope.go
-type SessionScope struct {
+type sessionScope struct {
     SessionID     string
     WorkspacePath string // 执行目录（worktree 会话 = worktree cwd）
-    ProjectRoot   string // 项目主目录（记忆、项目设置、插件/ MCP 作用域）
+    ProjectRoot   string // 项目主目录（记忆、项目设置、插件/MCP 作用域）
 
-    Registry   *tools.Registry      // 基础工具 + 本项目的插件工具
-    Skills     string               // 技能清单提示词
-    AGENTS     string               // 项目 AGENTS.md
-    Hooks      *hooks.Runner        // 本项目用户+插件 hooks
-    Memory     MemoryClients        // retriever/extractor/memoryRoot
-    Model      ModelSnapshot        // 会话级模型（PrepareRunner 可换）
-
-    MCP        *MCPSession          // 会话视图（P3）
-    Plugins    []tools.Tool         // 本项目插件工具（P2）
+    MemoryDir    string
+    ProjectInstructions     string
+    ProjectInstructionsPath string
+    SkillsPrompt string        // 技能清单提示词
+    Hooks        *hooks.Runner // 本项目用户+插件 hooks
+    Registry     *tools.Registry // 基础工具 + 本项目插件/MCP 工具
 }
 ```
 
-**所有权**：`Runtime` 持有 `scopes map[scopeKey]*SessionScope`；
-`scopeKey = sessionID + "\x00" + workspacePath`（与现有 runnerKey 一致）。
-`TurnRunner` 构造时绑定一个 scope；scope 不可变字段（workspace/project）永久固定，
-可变字段（模型、MCP 视图、插件工具集）由 scope 内部的锁更新。
+**所有权**：`Runtime.sessionRunners[runnerKey]` 持有 runner；`runnerKey =
+sessionID + "\x00" + workspacePath`，项目根另存 `runnerMemoryRoot[key]`
+（worktree 会话下执行目录是 worktree cwd，项目根是源仓库）。
 
 **原则**：
 
 - 任何跨会话的批量更新（`syncSessionRunners`）只允许改**用户级全局**内容
   （用户 AGENTS、全局模型默认）；项目相关内容必须逐 scope 计算。
 - 不允许进程级 `workspacePath` 参与正式会话的执行；它只服务草稿/无会话路径。
+- 可变部分通过 `TurnLoop.SetRegistry` / `UpdateOptions` 显式推送；
+  `pushScopeRegistries` 按 runner 的会话与项目重新投影工具面。
 
-### 6.2 插件投影池（P2）
+### 6.2 插件投影池
 
 ```text
-Runtime
-  pluginMu
-  projectors map[projectKey]*plugin.Projector   // 每个项目一个
-      └─ 各自的 WorkspaceDir / WorkspaceKey / MCPPool / projectedTools
-  pluginTools map[projectKey][]tools.Tool
+Runtime.pluginTargets map[pluginTargetKey]*pluginTarget
+  pluginTargetKey = execDir + "\x00" + sessionID
+  pluginTarget
+      ├─ 独立 Projector / MCPPool / WorkspaceDir / WorkspaceKey
+      └─ 工具实例（执行期持有 target 生命周期读锁）
 ```
 
-- 投影时按 `projectKey = NormalizeWorkspaceKey(ProjectRoot)` 分组；
-- 插件工具**不再注册进全局 Registry**，只存 `pluginTools[projectKey]`；
-- `SessionScope.Registry = baseRegistry.With(pluginTools[projectKey]...)`；
-- 同名插件在两个项目启用时，各自的 scope 各有同名工具，互不覆盖；
-- 插件启停/安装/卸载后：重投影受影响的项目，并通过
-  `TurnRunner.SetRegistry`（P2 新增）把新快照推给运行中的 scope；
+- 插件工具**不再注册进全局 Registry**，只注入对应会话的注册表；
+- 默认按「执行目录 + 会话」一份（对齐原版插件 MCP 默认 session isolation）；
+  `sessionID == ""` 的 target 只服务设置页/草稿视图；
+- 同名插件在两个项目（或两个会话）启用时各有自己的工具与子进程池；
+- 插件启停/安装/卸载/force 重投影：先替换 map，再关闭旧 target；
+  `close` 会等待在途工具调用结束（上限 `pluginTargetDrainTimeout`），
+  不再直接杀掉别的会话正在用的子进程；
 - 全局 `PluginProj` 只保留给设置页诊断/状态（当前活动项目），不再决定会话工具面。
 
-### 6.3 MCP 会话与连接池（P3）
+### 6.3 MCP 会话隔离与连接池
 
-对齐原版两层模型：
+实际实现对齐原版 pool 的 `connectionKey` 语义：
 
 ```go
-type MCPSession struct {            // 每 scope 一个
-    config MCPSnapshot              // 该项目的 server 配置快照
-    view   McpSessionView           // servers/tools 的会话视图
-}
+// 一个连接池键 = server + isolation scope
+// session（默认）：server + "\x00session:" + sessionID
+// workspace：     server + "\x00workspace:" + 项目路径
+func mcpPoolKey(server string, cfg config.MCPServerConfig, sessionID, projectRoot string) string
 
-type MCPPool struct {               // Runtime 级，可共享
-    entries map[poolKey]*pooledClient // key = configHash + workspaceKey/sessionId + server
-}
+// 设置页/工具目录专用连接：只拉 tools/list 与展示状态，不参与会话执行
+func mcpCatalogPoolKey(server string) string
 ```
 
-- `mcpIsolation = "workspace"`：同项目会话共享连接（lease 引用计数）；
-  `"session"`：连接只属于该会话（UI app 工具等）；
-- 工具目录来自 `MCPSession.view`，不再依赖全局 Registry 的 ScopeProject 过滤；
-- 状态/授权/失败记录在 server 级；设置页沿用现有 MCP 列表（与原版一致，不做按会话面板）。
+- `config.MCPServerConfig.Isolation`：`""`/`"session"` 默认每会话一条连接，
+  `"workspace"` 才在同一项目/工作区共享（与原版一致）；
+- 工具绑定（`mcpToolBinding`）携带自己会话的 `poolKey`，执行时按该池取连接；
+  空闲回收/配置变更后按需重连，工具面不消失；
+- 工具目录存 `Runtime.mcpDiscovered[server]`，各会话注册表按目录即时投影；
+- 状态/授权/失败记录在 server 级；设置页沿用现有 MCP 列表（与原版一致，不做按会话面板）；
+- 同一 server 的建连按 server 锁串行化，不同 server 不再被一把全局锁串行阻塞。
 
-> P0 的「union + ScopeProject」是 P3 之前的过渡态，行为正确但连接不复用；
-> P3 落地后删除 `ScopedTool` 在 MCP 上的使用（`tools.ScopedToProject` 可保留给插件工具过渡）。
+> P0 的「union + ScopeProject」是 P3 之前的过渡态；P3 落地后已删除
+> `tools.ScopedToProject` 在 MCP 上的使用。工具实例按 `poolKey` 绑定，
+> 不再存在「看到工具却共享别的会话连接」的中间态。
 
 ### 6.4 生命周期
 
@@ -431,11 +436,44 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 - **MCP 配置移除延迟关闭**：原版 pool 在 refs（租约）归零后才 closeEntry；
   CoFellow 用 `mcpInFlight` + `mcpRetired`，最后一个在途调用释放后再关闭。
 
+### P11. 复审回归修复（2026-12-10）
+
+复审对 P0–P10 做原版对照与复现，修掉四处真实回归 + 两处隔离残留：
+
+1. **ambient listing 注入顺序**（`internal/core/loop/loop.go`）：原版 agent listing
+   是用户消息之后的 attachment。旧实现插在幂等追加用户消息之前，导致同一份
+   用户内容每轮发两遍（图片双倍计费），且 `isFirstSessionTurn` 把 note 当成
+   历史，SessionStart hook 永不触发。现在移到 `needAppend` / pre-turn hooks
+   之后，标 `Synthetic`，不写入 transcript。
+   （`TestAgentListingDoesNotDuplicateUserMessage`、
+   `TestAgentListingKeepsSessionStartHook`）
+2. **子代理规格跨项目泄漏**（`internal/core/subagent/manager.go`）：`Reload()` 改为只
+   加载内置 + 用户级（`LoadAllAt("", nil)`），项目级规格完全由 `specsFor` 按
+   exec+project 叠加。原先全局快照带上「最后活动项目」的 workspace/插件 agents，
+   A 会话能看到并派生 B 的 agent。
+   （`TestProjectSpecsDoNotLeakFromActiveProject`）
+3. **CLI 丢失插件/MCP 工具**（`cmd/cli/main.go`）：`RunnerFactory` 改用
+   `NewSessionRunner`；相位监听挂到每个新 runner（按指针去重）。
+4. **TodoStore 会话隔离**（`internal/tools/builtin/todo.go`）：按 sessionID 分桶，
+   会话删除时 `RemoveSession`；子代理仍被 blockedChildTools 挡住（它们与父会话
+   共享 SessionFromContext）。
+5. **MCP 连接默认 session 隔离**（`internal/agent/mcp_runtime.go`）：
+   `config.MCPServerConfig` 新增 `Isolation`，连接池键改为
+   `server + isolation scope`；默认每会话一条连接，`workspace` 才按项目共享。
+   catalog 池只服务工具目录/状态；工具绑定按会话池键执行。
+   （`TestMCPConnectionsAreSessionIsolatedByDefault`、
+   `TestMCPWorkspaceIsolationSharesByProject`）
+6. **插件投影按会话 + 在途保护**（`internal/agent/plugin_targets.go`）：插件 target
+   按 `执行目录 + sessionID` 分池；force 重投影关闭旧 target 时等
+   `pluginTargetDrainTimeout` 让在途工具调用退出。
+   （`TestPluginTargetsAreScopedPerSession`、`TestPluginTargetCloseDrainsInFlight`）
+
 ## 8. 全局不变量（每一步都要满足）
 
 1. **会话隔离**：任一时刻执行中的 turn，其 workspace/AGENTS/技能/插件/MCP/hooks
    只来自自己的 scope，不随其他会话的创建/切换变化。
-2. **共享只发生在连接层**：MCP/插件子进程可以共享，但“可见性”永远按会话视图。
+2. **连接默认不共享**：MCP/插件连接默认按会话隔离；只有显式
+   `isolation: "workspace"` 的无状态 server 按项目共享。“可见性”永远按会话视图。
 3. **禁止广播项目态**：`syncSessionRunners` 不得写 workspace/project/技能/插件/MCP。
 4. **草稿例外**：无会话路径可以继续使用全局默认工作区，但不得污染已有 scope。
 5. **可解释状态**：设置页展示的 workspace/插件/MCP 状态必须与当前活动项目一致；不为此新增按会话面板。
@@ -443,10 +481,14 @@ SessionScope/TurnRunner，重绑只影响 UI 全局态）；设置→插件、�
 由测试锁住：
 
 - `internal/agent/workspace_isolation_test.go`
-- `internal/agent/scope_test.go`（P1 新增）
-- `internal/agent/plugin_scope_test.go`（P2 新增）
-- `internal/agent/mcp_lease_test.go`（P3 新增）
+- `internal/agent/scope_test.go`
+- `internal/agent/reproject_test.go`（插件按项目/会话、target 回收与在途保护）
+- `internal/agent/mcp_mount_test.go`（MCP 作用域、session/workspace isolation、在途保护）
+- `internal/agent/mcp_refresh_test.go`
 - `internal/tools/registry_snapshot_test.go`
+- `internal/core/loop/agent_listing_test.go`
+- `internal/core/subagent/manager_inject_test.go`
+- `internal/tools/builtin/todo_test.go`
 
 ---
 

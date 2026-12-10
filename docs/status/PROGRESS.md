@@ -821,5 +821,6 @@ flowchart TD
 - **四次复审（P9）**：Agent 工具的 `subagent_type` 描述按会话项目列出插件/工作区 agents；规格表按 exec+project 缓存并在 Reload/注册变更时清空。
 
 - **对照原版（P10）**：子代理定义每轮加载、类型清单改为每轮 ambient note（不写进 Agent 工具 schema）、未知类型/background 按父轮项目判断；MCP 配置移除改为等在途调用归零后关闭（对齐原版 pool 的 refs 语义）。
+- **复审回归修复（P11）**：ambient listing 后置到用户消息/hooks 之后（修用户消息重复发送与 SessionStart 失效）；子代理 `Reload` 只载内置+用户级（修跨项目 agent 泄漏）；CLI 改用 `NewSessionRunner`（恢复插件/MCP 工具）；TodoStore 按 sessionID 分桶；MCP 连接默认 session isolation（新增 `Isolation` 配置，workspace 才共享）+ 按 server 建连锁；插件 target 按执行目录+会话分池并在 force 重投影时等待在途调用。
 
-会话作用域迁移 P0–P10 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
+会话作用域迁移 P0–P11 已全部落地，详见 [session-scope-migration-plan.md](../kernel/session-scope-migration-plan.md)。
