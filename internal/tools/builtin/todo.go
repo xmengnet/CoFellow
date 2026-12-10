@@ -38,32 +38,57 @@ type TodoItem struct {
 	Priority string     `json:"priority,omitempty"` // high / medium / low
 }
 
-// TodoStore 保存当前会话的待办列表。
+// TodoStore 按会话保存待办列表。
+//
+// 对齐原版：TodoRead/TodoWrite 用当前 sessionID 读写（原版
+// sessionStore.readTodos/updateTodos({sessionID})）。放在进程级单例上会让
+// A 会话的待办出现在 B、B 再写会覆盖 A——这正是「会话串」的典型表现。
 //
 // 线程模型：TurnLoop 内工具串行执行（TodoWrite 不是只读/并发安全），
 // 但 UI 可能同时读取，因此用 RWMutex 保护；返回值一律复制，调用方不得持有内部切片。
 type TodoStore struct {
 	mu    sync.RWMutex
-	items []TodoItem
+	items map[string][]TodoItem
 }
 
 // NewTodoStore 创建空的待办存储。
 func NewTodoStore() *TodoStore { return &TodoStore{} }
 
-// Set 全量覆盖待办列表，返回保存后的副本。
+// Set 全量覆盖默认会话的待办列表（无会话上下文的测试/单会话路径）。
 func (s *TodoStore) Set(items []TodoItem) []TodoItem {
+	return s.SetFor("", items)
+}
+
+// SetFor 全量覆盖指定会话的待办列表，返回保存后的副本。
+func (s *TodoStore) SetFor(sessionID string, items []TodoItem) []TodoItem {
 	normalized := normalizeTodos(items)
 	s.mu.Lock()
-	s.items = normalized
+	if s.items == nil {
+		s.items = make(map[string][]TodoItem)
+	}
+	s.items[sessionID] = normalized
 	s.mu.Unlock()
 	return append([]TodoItem(nil), normalized...)
 }
 
-// List 返回当前待办列表的副本。
-func (s *TodoStore) List() []TodoItem {
+// List 返回默认会话的待办列表副本。
+func (s *TodoStore) List() []TodoItem { return s.ListFor("") }
+
+// ListFor 返回指定会话的待办列表副本。
+func (s *TodoStore) ListFor(sessionID string) []TodoItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]TodoItem(nil), s.items...)
+	return append([]TodoItem(nil), s.items[sessionID]...)
+}
+
+// RemoveSession 释放会话的待办状态（会话删除/runner 释放时调用）。
+func (s *TodoStore) RemoveSession(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.items, sessionID)
+	s.mu.Unlock()
 }
 
 // normalizeTodos 收敛状态取值并丢弃空内容项。
@@ -137,7 +162,7 @@ func (t *TodoWriteTool) Metadata() tools.ToolMetadata {
 }
 
 // Execute 全量保存待办列表并返回可读摘要。
-func (t *TodoWriteTool) Execute(_ context.Context, rawInput json.RawMessage) (string, error) {
+func (t *TodoWriteTool) Execute(ctx context.Context, rawInput json.RawMessage) (string, error) {
 	var input struct {
 		Todos []TodoItem `json:"todos"`
 	}
@@ -148,7 +173,7 @@ func (t *TodoWriteTool) Execute(_ context.Context, rawInput json.RawMessage) (st
 		return "", fmt.Errorf("todos cannot be empty; pass the full list each time")
 	}
 
-	items := t.store.Set(input.Todos)
+	items := t.store.SetFor(tools.SessionFromContext(ctx), input.Todos)
 	return formatTodoSummary(items), nil
 }
 
@@ -182,9 +207,9 @@ func (t *TodoReadTool) Metadata() tools.ToolMetadata {
 	}
 }
 
-// Execute 返回当前列表摘要。
-func (t *TodoReadTool) Execute(context.Context, json.RawMessage) (string, error) {
-	items := t.store.List()
+// Execute 返回当前会话的列表摘要。
+func (t *TodoReadTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	items := t.store.ListFor(tools.SessionFromContext(ctx))
 	if len(items) == 0 {
 		return "No todos yet. Use TodoWrite to create the task list.", nil
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 本文件回归 parity spec P2-1 的待办工具语义：
@@ -129,5 +131,44 @@ func TestTodoToolsMetadata(t *testing.T) {
 	props, _ := write.Metadata().Parameters.(map[string]interface{})
 	if _, ok := props["properties"].(map[string]interface{})["todos"]; !ok {
 		t.Fatalf("TodoWrite schema lost the todos property: %+v", props)
+	}
+}
+
+// TestTodoStoreIsolatesSessions: 待办按 sessionID 分桶。原版
+// sessionStore.readTodos/updateTodos({sessionID}) 就是会话级语义；
+// 进程级单例会让 A 写的待办出现在 B、B 再写覆盖 A。
+func TestTodoStoreIsolatesSessions(t *testing.T) {
+	store := NewTodoStore()
+	write := NewTodoWriteTool(store)
+	read := NewTodoReadTool(store)
+
+	ctxA := tools.ContextWithSession(context.Background(), "sess-a")
+	ctxB := tools.ContextWithSession(context.Background(), "sess-b")
+
+	if _, err := write.Execute(ctxA, json.RawMessage(`{"todos":[{"content":"A 的任务","status":"in_progress"}]}`)); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	outB, err := read.Execute(ctxB, nil)
+	if err != nil {
+		t.Fatalf("read B: %v", err)
+	}
+	if strings.Contains(outB, "A 的任务") || !strings.Contains(outB, "No todos") {
+		t.Fatalf("session B must not see session A's todos, got: %q", outB)
+	}
+
+	if _, err := write.Execute(ctxB, json.RawMessage(`{"todos":[{"content":"B 的任务","status":"pending"}]}`)); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+	outA, err := read.Execute(ctxA, nil)
+	if err != nil {
+		t.Fatalf("read A: %v", err)
+	}
+	if !strings.Contains(outA, "A 的任务") || strings.Contains(outA, "B 的任务") {
+		t.Fatalf("session A's todos were overwritten by B: %q", outA)
+	}
+
+	store.RemoveSession("sess-a")
+	if out, _ := read.Execute(ctxA, nil); !strings.Contains(out, "No todos") {
+		t.Fatalf("removed session should read empty, got: %q", out)
 	}
 }
