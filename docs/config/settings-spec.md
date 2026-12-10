@@ -307,6 +307,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | `chatFontSize` | 11–22 px | 14 |
 | `codeFontSize` | 10–20 px | 12 |
 | `codeThemeLight` / `codeThemeDark` | `lobe` / `github-light` / `github-dark` | `lobe` |
+| `themeLight` / `themeDark` | 主题 id（`lobe` 或主题文件名） | `lobe` |
 
 `Normalize()` 在 `LoadConfig` 与 `SaveConfig` 各执行一次：空值回落默认、越界收敛、
 未知枚举回落到安全值。
@@ -323,6 +324,9 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 │ ──────────────────────────────────────────────────── │
 │ 界面缩放      按比例缩放整个应用。                    [− 100% +] │
 └──────────────────────────────────────────────────────┘
+浅色主题 → 卡片（网格缩略图：Lobe 浅色 / Catppuccin Latte / 用户主题）
+            + 新建主题 / 打开主题文件夹 / 重新加载 + 主题目录路径
+深色主题 → 同上（Lobe 深色 / Catppuccin Mocha / Macchiato / Frappé / 用户主题）
 代码设置 → 卡片（浅/深代码主题 / 代码字号）
 文字 → 卡片（会话正文字号）
 代码预览 → 并排两张卡片：卡头（标题 + 主题名 + 状态标签）+ 代码面板
@@ -352,6 +356,7 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 | 代码字号 | `mmd.Theme.CodeSize = codeFontSize / chatFontSize`；右侧面板 `code.HighlighterProps.FontSize` |
 | 长行换行 | 固定关闭：会话 `mmd.Options.WrapCode=false`；右侧面板 `code.HighlighterProps.Wrap=false` |
 | 代码主题 | 会话 `mmd.Theme.CodeColors`：`github-light`/`github-dark` 用 `editor.DefaultTheme`，`lobe` 用 `code.Theme(tokens)` |
+| 界面主题 | 每帧 `applyTheme` 取 `themeLight`/`themeDark` 对应主题的 `theme.Tokens`，交给 `c.SetTheme`；分享出图（`internal/share`）复用同一份 `ui.Theme` |
 | 显示行号 | **不提供，也不保留配置字段**：MyGo 的默认代码块没有 gutter；未来要做需同时改会话与右侧面板渲染器 |
 
 ### 3.4.1 底栏与反馈
@@ -381,6 +386,9 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 - `internal/ui/settings_appearance_test.go`：主题模式覆盖窗口外观、分区渲染出真实控件、
   保存后内存与磁盘一致。
 - `internal/config/appearance_test.go`：Normalize 规则与读写往返。
+- `internal/ui/settings_theme_test.go`：主题目录分组与回落、选主题即换肤、新建主题落盘可回读、
+  外观页与 Mocha 整窗快照。
+- `pkg/themepalette/themepalette_test.go`：内置主题编译、角色映射、填充阶梯、坏文件报错。
 - `internal/ui/settings_snapshot_test.go`：模型详情 / 添加供应商 / 模型弹窗三张快照人工核对。
 - `internal/ui/settings_projects_test.go`、`settings_archives_test.go`：删除确认仍可从统一
   `appConfirm` 完成，取消不改变数据、确认后落盘。
@@ -390,6 +398,51 @@ Manager），把 Key 从 JSON 移到钥匙串，配置文件只存引用。需�
 会话正文已从 Lobe Markdown 切换到 MyGo Markdown（`ui/markdown_render.go`）：
 `Stream` 负责流式逐字 Reveal，`View` 负责完成态；代码高亮主题与换行由 `Options` 直接控制。
 外侧面板的代码预览仍用 Lobe `code.Highlighter`（跟随 Lobe token，不支持自定义主题）。
+
+### 3.7 界面主题与主题文件
+
+界面主题与代码高亮主题同构：**浅色一组、深色一组**，跟随系统时按当前明暗取对应那一份，
+点选即生效并自动保存。与代码主题的区别是它换的是整套 `theme.Tokens`（188 个颜色字段），
+而不是只换代码块的高亮色。
+
+落点与链路：
+
+| 层 | 实现 |
+| --- | --- |
+| 声明与编译 | `pkg/themepalette`：`palette`（具名色）→ `roles`（语义槽）→ `tokens`（任意字段覆盖）三级编译，基于 Lobe 明/暗基底派生；尺寸令牌永远沿用基底 |
+| 主题目录 | 内置：`pkg/themepalette/themes/*.json`（`go:embed`，Catppuccin 四 flavor）；用户：`~/.cofellow/themes/*.json` |
+| 目录与缓存 | `internal/ui/settings_theme.go` 的 `themeCatalog`：按主题 id 缓存 `*theme.Config`（lobe-mygo 会把每份 Config 记在全局表里，不能每帧新建）；令牌完全相同的主题复用旧 Config |
+| 生效 | `applyTheme` → `c.SetTheme(cfg.Theme(dark))`；`TokensOf(c)` 全窗口跟随，代码高亮（`lobe` 预设）与分享图一起变色 |
+
+主题文件格式（未知字段 / 未知 role / 未知 token 一律报错）：
+
+```json
+{
+  "id": "catppuccin-mocha",
+  "name": "Catppuccin Mocha",
+  "appearance": "dark",
+  "order": 1,
+  "palette": { "base": "#1e1e2e", "text": "#cdd6f4", "mauve": "#cba6f7" },
+  "roles": { "bgLayout": "base", "text": "text", "primary": "mauve" },
+  "tokens": { "TextLightSolid": "#11111b" }
+}
+```
+
+- `roles` 支持的中性槽：`bgLayout / bgBase / bgContainer / bgContainerSecondary / bgElevated /
+  bgSpotlight / text / textSecondary / textTertiary / textQuaternary / border / borderSecondary /
+  borderDisabled / fill / fillSecondary / fillTertiary / fillQuaternary`；
+- 语义色族：`primary / primaryForeground / success / warning / error / info / link`（每族自动派生
+  Hover/Active/Text/Bg/Border/Fill 全系列）；预设色族锚点：`blue / purple / cyan / green / orange /
+  gold / yellow / lime / red / magenta / geekblue / volcano / gray`；
+- 只给 `text` 时次级文字按「越次要越靠近背景」推导，避免残留 Lobe 灰；
+- `tokens` 是逃生口，键必须存在（见 `themepalette.ColorTokenNames()`）。
+
+「新建主题」以当前选中的主题为模板，在主题目录生成 `<id>.json`（id 自动去重，名称「我的主题」），
+写盘后立即选中并打开目录。主题文件改动后点「重新加载」即可生效，无需重启。
+
+**已知缺口**（换肤不会跟着变，后续补齐）：
+Web/手机端仍只有 `shared/theme.ts` 的两套配色；终端 16 色 ANSI 调色板仍是 xterm 常量
+（`internal/ui/terminal_view.go`）；暂不支持导入 VS Code 配色主题。
 
 ## 4. 已知缺口
 
