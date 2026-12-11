@@ -22,7 +22,8 @@ import (
 //   - 创建：从当前主会话按「最近稳定边界」分叉出 child 会话（边界计算在内核）；
 //   - 展示：每个 child 一个 Side Pane tab，只显示边界之后的新轮次；
 //   - 发送：走同一个 Service，因此主辅真正并行；
-//   - 清理：关闭 tab 时删除 child 会话并回收授权与 runner。
+//   - 恢复：页签身份落盘，重启后按 child 历史重建（只展示边界之后的新轮次）；
+//   - 清理：关闭 tab 时释放 runtime 与授权，但不删除 child 会话记录。
 //
 // 会话事实（child 历史、TaskType、ForkBoundaryCount）全部由内核持有；
 // 这里只维护「哪个 tab 展示哪个 child」的界面状态。
@@ -64,6 +65,7 @@ func (app *ChatApp) registerSideChatTab(child *session.Session) *SidePaneTab {
 	}
 	app.mu.Lock()
 	ordinal := app.nextSideChatOrdinalLocked()
+	persisted := app.rememberSideChatTabLocked(child, ordinal)
 	app.mu.Unlock()
 
 	tab := &SidePaneTab{
@@ -81,6 +83,10 @@ func (app *ChatApp) registerSideChatTab(child *session.Session) *SidePaneTab {
 	app.mu.Lock()
 	app.StatusMessage = "已打开辅助对话（与主任务并行）"
 	app.mu.Unlock()
+	// 新页签立刻进入跨启动基线：用户刚开就退出软件时也不能丢。
+	if persisted {
+		app.saveSidebarStateAsync()
+	}
 	return tab
 }
 
@@ -202,7 +208,10 @@ type pendingSideChatTurn struct {
 	assistMsg *ChatMessageItem
 }
 
-// CloseSideChatSession 关闭一个辅助对话：中断在跑轮次、删除 child 会话并回收资源。
+// CloseSideChatSession 关闭一个辅助对话：中断在跑轮次并回收授权与 runner。
+//
+// 不删除 child 会话记录（对齐原版：关闭 tab 只释放 runtime）。记录仍留在库里，
+// 只是移出跨启动页签基线、不再自动恢复；父会话被物理删除时由 store 级联清理。
 func (app *ChatApp) CloseSideChatSession(childSessionID string) {
 	if childSessionID == "" {
 		return
@@ -211,7 +220,7 @@ func (app *ChatApp) CloseSideChatSession(childSessionID string) {
 		app.Service.DropSession(childSessionID)
 	}
 	app.mu.Lock()
-	store := app.SessionStore
+	removed := app.forgetSideChatTabLocked(childSessionID)
 	revoke := app.RevokeSessionGrants
 	release := app.ReleaseRunner
 	app.mu.Unlock()
@@ -222,9 +231,131 @@ func (app *ChatApp) CloseSideChatSession(childSessionID string) {
 	if release != nil {
 		release(childSessionID)
 	}
-	if store != nil {
-		_ = store.DeleteSession(childSessionID)
+	if removed {
+		app.saveSidebarStateAsync()
 	}
+}
+
+// rememberSideChatTabLocked 把辅助对话页签写入跨启动基线。
+// 返回 true 表示基线有变化（调用方需要在锁外落盘）。
+func (app *ChatApp) rememberSideChatTabLocked(child *session.Session, ordinal int) bool {
+	if child == nil || child.ID == "" || child.ParentSessionID == "" {
+		return false
+	}
+	rec := persistedSideChatTab{
+		ParentSessionID: child.ParentSessionID,
+		ChildSessionID:  child.ID,
+		Ordinal:         ordinal,
+	}
+	for i := range app.persistedSideChats {
+		if app.persistedSideChats[i].ChildSessionID == child.ID {
+			if app.persistedSideChats[i] == rec {
+				return false
+			}
+			app.persistedSideChats[i] = rec
+			return true
+		}
+	}
+	app.persistedSideChats = append(app.persistedSideChats, rec)
+	return true
+}
+
+// forgetSideChatTabLocked 从跨启动基线移除一个页签（关闭 tab 时）。
+func (app *ChatApp) forgetSideChatTabLocked(childSessionID string) bool {
+	if childSessionID == "" {
+		return false
+	}
+	kept := app.persistedSideChats[:0]
+	removed := false
+	for _, rec := range app.persistedSideChats {
+		if rec.ChildSessionID == childSessionID {
+			removed = true
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	app.persistedSideChats = kept
+	return removed
+}
+
+// forgetSideChatTabsForParentLocked 移除某个父会话名下的全部基线记录
+// （父会话被物理删除时调用；store 已级联删掉 child 记录）。
+func (app *ChatApp) forgetSideChatTabsForParentLocked(parentSessionID string) {
+	if parentSessionID == "" {
+		return
+	}
+	kept := app.persistedSideChats[:0]
+	for _, rec := range app.persistedSideChats {
+		if rec.ParentSessionID == parentSessionID {
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	app.persistedSideChats = kept
+}
+
+// restoreSideChatTabsLocked 为指定父会话重建跨启动的辅助对话页签。
+//
+// 消息以 child 会话历史为准，只取 ForkBoundaryCount 之后的新轮次
+// （继承的父历史在侧栏里本来就不展示）。记录对应的 child 已不存在时
+// 顺手从基线移除，避免每次切换会话都重复加载失败。
+func (app *ChatApp) restoreSideChatTabsLocked(parentID string) []*SidePaneTab {
+	if app.SessionStore == nil || parentID == "" || parentID == draftKeyNewTask {
+		return nil
+	}
+	var tabs []*SidePaneTab
+	kept := make([]persistedSideChatTab, 0, len(app.persistedSideChats))
+	changed := false
+	for _, rec := range app.persistedSideChats {
+		if rec.ParentSessionID != parentID {
+			kept = append(kept, rec)
+			continue
+		}
+		child, err := app.SessionStore.LoadSession(rec.ChildSessionID)
+		if err != nil || child == nil || !child.IsSideChat() {
+			changed = true
+			continue
+		}
+		boundary := child.ForkBoundaryCount
+		if boundary < 0 || boundary > len(child.Messages) {
+			changed = true
+			continue
+		}
+		msgs := hydrateMessages(child.Messages[boundary:], hydrateOptions{})
+		// 重启后没有 runner 会继续推进这些历史轮次：把 hydrate 判定为
+		// 「仍在跑」（尾部工具调用未闭合，通常是进程退出时的半轮）的轮次
+		// 收口为已停止，避免侧栏永远显示「工作中」且无法结束。
+		for _, m := range msgs {
+			if m != nil && !m.Done {
+				m.Done = true
+				m.Failed = true
+				m.Stopped = true
+			}
+		}
+		ordinal := rec.Ordinal
+		if ordinal <= 0 {
+			ordinal = len(tabs) + 1
+		}
+		tabs = append(tabs, &SidePaneTab{
+			ID:       SidePaneTabSideChatID(child.ID),
+			Kind:     SidePaneTabSideChat,
+			Title:    fmt.Sprintf("辅助对话 %d", ordinal),
+			Subtitle: "继承主对话历史",
+			Closable: true,
+			Data: &SideChatTabData{
+				SessionID:       child.ID,
+				ParentSessionID: parentID,
+				Messages:        msgs,
+				// hydrateMessages 的默认 ID 分配是 1..len(msgs)，新消息必须接着它。
+				nextMsgID: len(msgs),
+			},
+		})
+		kept = append(kept, rec)
+	}
+	if changed {
+		app.persistedSideChats = kept
+	}
+	return tabs
 }
 
 // renderSideChatView 渲染辅助对话 tab：说明条 + 消息区 + 本 tab 输入框。

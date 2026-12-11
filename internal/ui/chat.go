@@ -163,6 +163,10 @@ type ChatApp struct {
 	// 设置并恢复，绝不跨帧持有。
 	paneRenderWidth      float32
 	suppressSelectionAsk bool
+	// persistedSideChats 是辅助对话页签的跨启动基线：新建/关闭/删除父会话时
+	// 维护，captureSidebarState 原样落盘。消息不在这里存——child 会话历史
+	// 才是唯一事实来源，恢复时按 ForkBoundaryCount 重建（见 side_chat.go）。
+	persistedSideChats []persistedSideChatTab
 	// pendingCompactionNotices 按会话缓存「压缩提示」：事件到达时会话未显示，
 	// 等用户切回该会话再补进对话流，避免提示丢失或被画到别的会话上。
 	pendingCompactionNotices map[string][]string
@@ -1186,6 +1190,8 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 			app.InputDrafts = st.Drafts
 		}
 	}
+	// 辅助对话页签跨启动恢复：与侧栏偏好分开读，侧栏偏好缺省不影响页签。
+	app.persistedSideChats = loadPersistedSideChatTabs()
 
 	// 会话正文的 Markdown 主题不再预置成固定的深色调色板：
 	// 留空时 MyGo 的 markdown 用 DefaultTheme(c.Theme())，跟随当前明暗主题；
@@ -2281,6 +2287,8 @@ func (app *ChatApp) DeleteSession(id string) {
 	app.invalidateSessionMetaCache()
 	// 会话删除后不能再把它的右侧面板状态留给同 ID 重建的会话。
 	app.dropSidePaneOwnerLocked(id)
+	// 父会话的辅助对话 child 已由 store 级联删除；跨启动页签基线同步清掉。
+	app.forgetSideChatTabsForParentLocked(id)
 	// 会话被删后统计页快照失真，下次进入重扫。
 	app.SettingsDraft.UsageStats.invalidate()
 	// 会话级授权随会话生命周期：删掉会话必须回收它的 always-allow 与方案授权，

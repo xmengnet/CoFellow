@@ -1093,15 +1093,16 @@ func (s *SqliteSessionStore) UpdateSessionWorkspacePath(id, workspacePath string
 
 // DeleteSession 删除会话（由 ON DELETE CASCADE 自动清理级联 messages 与 turn_usages）。
 //
-// 同时删除该会话派生的子智能体子会话：语义与 JSON 实现一致（见 SessionStore.DeleteSession）。
-// 这里用一条子查询完成，不需要先读回 ID 列表再逐个删。
+// 同时删除该会话派生的附属会话（子智能体与辅助侧栏对话）：它们本质上是
+// 父任务的隐藏子记录，父会话没了就没有任何 UI 入口，留着只会积累孤儿。
+// 语义与 JSON 实现一致（见 SessionStore.DeleteSession），用一条语句完成。
 func (s *SqliteSessionStore) DeleteSession(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if _, err := s.db.Exec(
-		"DELETE FROM sessions WHERE id = ? OR (task_type = ? AND parent_session_id = ?)",
-		id, SubagentTaskType, id,
+		"DELETE FROM sessions WHERE id = ? OR (task_type IN (?, ?) AND parent_session_id = ?)",
+		id, SubagentTaskType, SideChatTaskType, id,
 	); err != nil {
 		return err
 	}

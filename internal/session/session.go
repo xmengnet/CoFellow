@@ -905,7 +905,7 @@ func (s *SessionStore) DeleteSession(id string) error {
 	}
 	children := make([]string, 0, 4)
 	for _, m := range s.metaCache {
-		if m.IsSubagent() && m.ParentSessionID == id {
+		if (m.IsSubagent() || m.IsSideChat()) && m.ParentSessionID == id {
 			children = append(children, m.ID)
 		}
 	}

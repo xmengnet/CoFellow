@@ -81,7 +81,7 @@ type TraceTabData struct {
 // SideChatTabData 辅助对话标签页的数据载荷。
 //
 // 只保存展示需要的事实与身份，不持有运行时实例：tab 与 Session 生命周期解耦，
-// 关闭 tab 时按 sessionId 清理会话（见 CloseSidePaneTab）。
+// 关闭 tab 时只释放 runtime；消息以 child 会话历史为准，重启后按边界重建。
 type SideChatTabData struct {
 	// SessionID 是子会话 ID（tab identity 的唯一依据）。
 	SessionID string
@@ -277,6 +277,14 @@ func (app *ChatApp) switchSidePaneOwnerLocked(ownerKey string) {
 		app.SidePaneOpen = state.open
 		app.SidePaneTabs = append([]*SidePaneTab(nil), state.tabs...)
 		app.ActiveSidePaneTabID = state.activeTabID
+		return
+	}
+	// 首次进入该会话：恢复跨启动的辅助对话页签。不自动展开面板——
+	// 面板展开态是瞬时 UI 状态，用户点开时看到页签即可。
+	if tabs := app.restoreSideChatTabsLocked(ownerKey); len(tabs) > 0 {
+		app.SidePaneOpen = false
+		app.SidePaneTabs = tabs
+		app.ActiveSidePaneTabID = tabs[0].ID
 		return
 	}
 	app.resetSidePaneStateLocked()
@@ -496,7 +504,7 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 		data.Image.releasePreview()
 	}
 
-	// 辅助对话 tab 关闭即销毁 child 会话（不保留、不进「最近关闭」）。
+	// 辅助对话 tab 关闭：只释放 runtime，不删除 child 会话记录（对齐原版）。
 	// 必须在解锁后执行：清理会回调宿主（DropSession/Revoke/Release），
 	// 持有 app.mu 时调用会与它们反向加锁形成死锁。
 	if data := sideChatTabData(closing); data != nil {

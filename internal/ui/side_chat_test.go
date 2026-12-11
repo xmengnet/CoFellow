@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 )
@@ -85,6 +86,7 @@ func TestSideChatCommandOpensTabAndSendsPrompt(t *testing.T) {
 // TestSideChatOrdinalReusesSmallestFreeNumber 覆盖 tab 命名：
 // 关闭后编号可复用，且标题与实际数量无关（身份仍是 childSessionId）。
 func TestSideChatOrdinalReusesSmallestFreeNumber(t *testing.T) {
+	withTempHome(t)
 	app := NewChatApp(nil, nil, nil, nil)
 	app.SidePaneOpen = true
 
@@ -109,9 +111,10 @@ func TestSideChatOrdinalReusesSmallestFreeNumber(t *testing.T) {
 	}
 }
 
-// TestCloseSideChatTabDeletesChildSession 覆盖关闭语义：
-// 关闭辅助对话 tab 必须删除 child 会话（不保留、不进最近关闭）。
-func TestCloseSideChatTabDeletesChildSession(t *testing.T) {
+// TestCloseSideChatTabKeepsChildSession 覆盖关闭语义（对齐原版）：
+// 关闭辅助对话 tab 只释放 runtime，不删除 child 会话记录；同时移出
+// 跨启动页签基线，下次启动不再自动恢复。
+func TestCloseSideChatTabKeepsChildSession(t *testing.T) {
 	withTempHome(t)
 	store, err := session.NewSessionStore(t.TempDir())
 	if err != nil {
@@ -136,15 +139,99 @@ func TestCloseSideChatTabDeletesChildSession(t *testing.T) {
 		t.Fatalf("ForkSideChatSession: %v", err)
 	}
 	app.registerSideChatTab(child)
+	if len(app.persistedSideChats) != 1 {
+		t.Fatalf("opening a tab must persist it, got %+v", app.persistedSideChats)
+	}
 
 	app.CloseSidePaneTab(SidePaneTabSideChatID(child.ID))
 
-	if _, err := store.LoadSession(child.ID); err == nil {
-		t.Fatal("closing the tab must delete the child session")
+	if _, err := store.LoadSession(child.ID); err != nil {
+		t.Fatalf("closing the tab must keep the child session record: %v", err)
+	}
+	if len(app.persistedSideChats) != 0 {
+		t.Fatalf("closing the tab must drop it from the restart baseline: %+v", app.persistedSideChats)
 	}
 	// 父会话必须仍在。
 	if _, err := store.LoadSession(parent.ID); err != nil {
 		t.Fatalf("parent session must survive: %v", err)
+	}
+
+	// 重启后不能再恢复已关闭的页签。
+	WaitBackgroundWrites()
+	restarted := NewChatApp(nil, store, nil, nil)
+	restarted.mu.Lock()
+	restarted.switchSidePaneOwnerLocked(parent.ID)
+	restored := len(restarted.SidePaneTabs)
+	restarted.mu.Unlock()
+	if restored != 0 {
+		t.Fatalf("closed side chat tab must not come back after restart, got %d", restored)
+	}
+}
+
+// TestSideChatTabsPersistAndRestore 覆盖跨启动恢复：
+// 新建页签后落盘；下一次启动切到父会话时按 child 历史恢复页签，
+// 且只展示 ForkBoundaryCount 之后的新轮次。
+func TestSideChatTabsPersistAndRestore(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	parent, err := store.CreateSessionWithProject(t.TempDir(), "父任务", "", "")
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	parent.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("父问")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("父答")},
+	}
+	if err := store.SaveSession(parent); err != nil {
+		t.Fatalf("save parent: %v", err)
+	}
+	child, err := store.ForkSideChatSession(parent.ID)
+	if err != nil {
+		t.Fatalf("ForkSideChatSession: %v", err)
+	}
+	// 模拟辅助对话里已经问过一轮（边界之后的新消息才是侧栏要展示的内容）。
+	child.Messages = append(child.Messages,
+		types.ModelMessage{Role: types.RoleUser, Content: types.NewTextContent("新问题")},
+		types.ModelMessage{Role: types.RoleAssistant, Content: types.NewTextContent("新回答")},
+	)
+	if err := store.SaveSession(child); err != nil {
+		t.Fatalf("save child: %v", err)
+	}
+
+	app1 := NewChatApp(nil, store, nil, nil)
+	app1.registerSideChatTab(child)
+	app1.saveSidebarState()
+	WaitBackgroundWrites()
+
+	app2 := NewChatApp(nil, store, nil, nil)
+	if len(app2.persistedSideChats) != 1 || app2.persistedSideChats[0].ChildSessionID != child.ID {
+		t.Fatalf("persisted side chat tabs not loaded after restart: %+v", app2.persistedSideChats)
+	}
+
+	app2.mu.Lock()
+	app2.switchSidePaneOwnerLocked(parent.ID)
+	tabs := append([]*SidePaneTab(nil), app2.SidePaneTabs...)
+	app2.mu.Unlock()
+
+	if len(tabs) != 1 || tabs[0].Kind != SidePaneTabSideChat || tabs[0].Title != "辅助对话 1" {
+		t.Fatalf("side chat tab not restored: %+v", tabs)
+	}
+	data := sideChatTabData(tabs[0])
+	if data == nil || data.SessionID != child.ID || data.ParentSessionID != parent.ID {
+		t.Fatalf("restored tab data mismatch: %+v", data)
+	}
+	if len(data.Messages) != 2 {
+		t.Fatalf("restored tab must only show messages after fork boundary, got %d", len(data.Messages))
+	}
+	if data.Messages[0].Text != "新问题" || data.Messages[1].Text != "新回答" {
+		t.Fatalf("restored messages mismatch: %q / %q", data.Messages[0].Text, data.Messages[1].Text)
+	}
+	// 恢复后的 tab 还能继续发消息：ID 空间必须接在 hydrate 之后。
+	if data.nextMsgID != 2 {
+		t.Fatalf("restored tab nextMsgID = %d, want 2", data.nextMsgID)
 	}
 }
 
@@ -344,6 +431,43 @@ func TestSideChatRendersReasoningCardWhileStreaming(t *testing.T) {
 	}
 	if strings.Contains(joined, "思考中…") {
 		t.Fatalf("legacy placeholder must be replaced by the reasoning card: %v", tt.Texts())
+	}
+}
+
+// TestLoadPersistedSideChatTabsSeedsExistingChildren 覆盖一次性迁移：
+// 升级前创建的辅助对话没有页签基线（旧版关闭即删记录，库里现存即未关闭），
+// 首次启动应把库里现存的 selection_side_chat 补进基线。
+func TestLoadPersistedSideChatTabsSeedsExistingChildren(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSqliteSessionStore(config.SessionsDBPath())
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	parent, err := store.CreateSessionWithProject(t.TempDir(), "父任务", "", "")
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	parent.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("父问")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("父答")},
+	}
+	if err := store.SaveSession(parent); err != nil {
+		t.Fatalf("save parent: %v", err)
+	}
+	child, err := store.ForkSideChatSession(parent.ID)
+	if err != nil {
+		t.Fatalf("ForkSideChatSession: %v", err)
+	}
+
+	tabs := loadPersistedSideChatTabs()
+	if len(tabs) != 1 || tabs[0].ChildSessionID != child.ID || tabs[0].ParentSessionID != parent.ID {
+		t.Fatalf("existing side chat children not seeded: %+v", tabs)
+	}
+	// 迁移只跑一次：再读不会重复添加。
+	if again := loadPersistedSideChatTabs(); len(again) != 1 {
+		t.Fatalf("seed migration must be idempotent: %+v", again)
 	}
 }
 

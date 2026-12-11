@@ -58,6 +58,12 @@ func openProjectsDBLocked() (*sql.DB, error) {
 		created_at TIMESTAMP NOT NULL,
 		updated_at TIMESTAMP NOT NULL
 	);
+	-- 辅助对话页签的跨启动记录：只存身份与编号，消息以 child 会话历史为准。
+	CREATE TABLE IF NOT EXISTS side_chat_tabs (
+		parent_session_id TEXT NOT NULL,
+		child_session_id TEXT PRIMARY KEY,
+		ordinal INTEGER NOT NULL DEFAULT 0
+	);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()

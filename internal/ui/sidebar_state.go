@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // uiStateMu 串行化侧栏偏好写盘。
@@ -19,6 +20,17 @@ var uiStateMu sync.Mutex
 // 侧栏折叠状态与草稿在两次启动之间保持。
 // 优先沉淀在统一的 SQLite 数据库 (~/.cofellow/db.sqlite) 的 ui_settings 与 input_drafts 表中，
 // 提供真正的单行原子更新与 ACID 保护。
+
+// persistedSideChatTab 是辅助对话页签的跨启动记录。
+//
+// 只存身份与编号，不存消息：child 会话历史（SQLite）才是唯一事实来源，
+// 启动后按 ForkBoundaryCount 裁剪出边界之后的轮次重建展示
+// （见 restoreSideChatTabsLocked）。
+type persistedSideChatTab struct {
+	ParentSessionID string `json:"parentSessionId"`
+	ChildSessionID  string `json:"childSessionId"`
+	Ordinal         int    `json:"ordinal"`
+}
 
 // sidebarState 侧栏持久化偏好 + 按会话 Composer 草稿。
 // Drafts 的键是 sessionId（新任务态为 __new_task__），值就是输入框原文。
@@ -35,6 +47,8 @@ type sidebarState struct {
 	// 缺字段按 false 处理：已有用户的 ui-state.json 没有这个键，会再看一次引导；
 	// 引导不阻塞，跳过即永久消失，因此不需要额外的迁移逻辑。
 	OnboardingDone bool `json:"onboardingDone,omitempty"`
+	// SideChatTabs 是辅助侧栏对话页签的跨启动记录（重启后恢复）。
+	SideChatTabs []persistedSideChatTab `json:"sideChatTabs,omitempty"`
 }
 
 // sidebarStatePath 侧栏偏好文件路径。
@@ -53,6 +67,103 @@ func loadSidebarStateFromLegacyJSON() *sidebarState {
 		return nil
 	}
 	return &parsed
+}
+
+// loadPersistedSideChatTabs 读取跨启动的辅助对话页签记录。
+//
+// 与 sidebarState 分开读取：侧栏偏好允许「无记录」（保持默认展开态），
+// 不能因为只有辅助对话页签就构造一份全零偏好覆盖默认值。
+func loadPersistedSideChatTabs() []persistedSideChatTab {
+	db, err := openProjectsDBLocked()
+	if err != nil {
+		if legacy := loadSidebarStateFromLegacyJSON(); legacy != nil {
+			return legacy.SideChatTabs
+		}
+		return nil
+	}
+	defer db.Close()
+
+	rows, err := db.Query(
+		"SELECT parent_session_id, child_session_id, ordinal FROM side_chat_tabs ORDER BY parent_session_id ASC, ordinal ASC")
+	if err != nil {
+		return nil
+	}
+
+	var out []persistedSideChatTab
+	for rows.Next() {
+		var rec persistedSideChatTab
+		if err := rows.Scan(&rec.ParentSessionID, &rec.ChildSessionID, &rec.Ordinal); err != nil {
+			continue
+		}
+		if rec.ParentSessionID == "" || rec.ChildSessionID == "" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	rows.Close()
+	if len(out) == 0 {
+		out = seedPersistedSideChatTabs(db)
+	}
+	return out
+}
+
+// seedPersistedSideChatTabs 是一次性迁移：引入跨启动恢复之前创建的辅助对话
+// 没有页签基线。但旧版关闭 tab 会物理删除 child，因此库里现存的这些记录
+// 都是用户没有关掉的，补进基线让升级后也能恢复。
+//
+// 用 storage_migrations 标记，之后不再补：用户在新版里主动关闭的页签
+// 不会被下一次启动重新捡回来。
+func seedPersistedSideChatTabs(db *sql.DB) []persistedSideChatTab {
+	var applied int
+	if err := db.QueryRow(
+		"SELECT COUNT(*) FROM storage_migrations WHERE id = ?", "side_chat_tabs_seeded").Scan(&applied); err != nil || applied > 0 {
+		return nil
+	}
+
+	rows, err := db.Query(
+		`SELECT parent_session_id, id FROM sessions
+		 WHERE task_type = ? AND parent_session_id <> ''
+		 ORDER BY parent_session_id, created_at, id`, session.SideChatTaskType)
+	if err != nil {
+		return nil
+	}
+	var tabs []persistedSideChatTab
+	ordinals := make(map[string]int)
+	for rows.Next() {
+		var parentID, childID string
+		if err := rows.Scan(&parentID, &childID); err != nil {
+			continue
+		}
+		ordinals[parentID]++
+		tabs = append(tabs, persistedSideChatTab{
+			ParentSessionID: parentID,
+			ChildSessionID:  childID,
+			Ordinal:         ordinals[parentID],
+		})
+	}
+	rows.Close()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return nil
+	}
+	defer tx.Rollback()
+	for _, tab := range tabs {
+		if _, err := tx.Exec(
+			"INSERT OR REPLACE INTO side_chat_tabs (parent_session_id, child_session_id, ordinal) VALUES (?, ?, ?)",
+			tab.ParentSessionID, tab.ChildSessionID, tab.Ordinal); err != nil {
+			return nil
+		}
+	}
+	if _, err := tx.Exec(
+		"INSERT OR IGNORE INTO storage_migrations (id, applied_at) VALUES (?, ?)",
+		"side_chat_tabs_seeded", time.Now()); err != nil {
+		return nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil
+	}
+	return tabs
 }
 
 // loadSidebarState 读取上次退出时的侧栏状态与草稿。
@@ -190,6 +301,27 @@ func saveSidebarStateToDB(db *sql.DB, st *sidebarState) error {
 		}
 	}
 
+	// 辅助对话页签同样是「当前状态的完整快照」：全量替换，避免已关闭的
+	// 页签在下次启动又被恢复。消息不在这里存，child 会话历史才是事实来源。
+	if _, err := tx.Exec("DELETE FROM side_chat_tabs"); err != nil {
+		return err
+	}
+	if len(st.SideChatTabs) > 0 {
+		stmt, err := tx.Prepare("INSERT OR REPLACE INTO side_chat_tabs (parent_session_id, child_session_id, ordinal) VALUES (?, ?, ?)")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, tab := range st.SideChatTabs {
+			if tab.ParentSessionID == "" || tab.ChildSessionID == "" {
+				continue
+			}
+			if _, err := stmt.Exec(tab.ParentSessionID, tab.ChildSessionID, tab.Ordinal); err != nil {
+				return err
+			}
+		}
+	}
+
 	err = tx.Commit()
 	return err
 }
@@ -248,6 +380,9 @@ func (app *ChatApp) captureSidebarState() sidebarState {
 		for k, v := range app.InputDrafts {
 			st.Drafts[k] = v
 		}
+	}
+	if len(app.persistedSideChats) > 0 {
+		st.SideChatTabs = append([]persistedSideChatTab(nil), app.persistedSideChats...)
 	}
 	return st
 }

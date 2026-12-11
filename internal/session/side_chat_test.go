@@ -165,3 +165,35 @@ func TestForkSideChatSessionRefusesEmptyParent(t *testing.T) {
 		t.Errorf("error should explain the boundary problem, got %v", err)
 	}
 }
+
+// TestDeleteSessionCascadesSideChats 覆盖父会话删除：
+// 辅助对话 child 属于父任务的隐藏附属记录，父会话没了就级联清理，
+// 避免库里留下永远没有 UI 入口的孤儿。
+func TestDeleteSessionCascadesSideChats(t *testing.T) {
+	store, err := NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	parent, err := store.CreateSessionWithProject(t.TempDir(), "父任务", "", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	parent.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("父问")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("父答")},
+	}
+	if err := store.SaveSession(parent); err != nil {
+		t.Fatalf("SaveSession(parent): %v", err)
+	}
+	child, err := store.ForkSideChatSession(parent.ID)
+	if err != nil {
+		t.Fatalf("ForkSideChatSession: %v", err)
+	}
+
+	if err := store.DeleteSession(parent.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := store.LoadSession(child.ID); err == nil {
+		t.Fatal("deleting the parent must cascade-delete the side chat child")
+	}
+}
