@@ -205,13 +205,12 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 			})
 		})
 
-		// 右侧操作按钮组：+ 新增/切换视图、收起面板
+		// 右侧操作按钮组：+ 打开「打开一个视面」启动页、收起面板
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-			// 点击 + 快捷弹出变更列表
 			if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-				Size: theme.Small, Title: "Open review changes",
+				Size: theme.Small, Title: "打开一个视面",
 			}).Clicked() {
-				app.OpenChangesTab()
+				app.OpenSidePaneLauncher()
 			}
 
 			// 收起面板按钮
@@ -959,3 +958,15 @@ func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, ch
 // knowledgeChunkPreviewRows 是分块卡片正文的最大预览行数：足够看出起始与切分边界，
 // 又不至于让单张卡片占满整屏。
 const knowledgeChunkPreviewRows = 5
+
+// OpenSidePaneLauncher 打开右侧面板的「打开一个视面」启动页。
+//
+// 不清空已有 tab：只把激活页签置空，内容区回落到启动页清单；用户点清单
+// 条目或上方任一页签即可回到具体面板。顶栏的 + 走这里，不再直接打开审查。
+func (app *ChatApp) OpenSidePaneLauncher() {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	app.SidePaneOpen = true
+	app.restoreSidePaneWidthLocked()
+	app.ActiveSidePaneTabID = ""
+}

@@ -44,7 +44,7 @@ func closeButtonBox(tt *ui.Tester) (ui.Rect, bool) {
 // tabStripRightEdge 返回 tab 条右侧动作组的左缘，页签不得越过它。
 func tabStripRightEdge(t *testing.T, tt *ui.Tester) float32 {
 	t.Helper()
-	info, ok := tt.AccessByRole(ui.RoleButton, "Open review changes")
+	info, ok := tt.AccessByRole(ui.RoleButton, "打开一个视面")
 	if !ok {
 		t.Fatal("tab strip action group not rendered")
 	}
