@@ -970,12 +970,10 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 	// 任务项列表展示：只显示未归入任何项目的独立任务（ProjectID 为空）。
 	// 原版侧栏「项目区」与「任务区」互斥：项目内会话只在项目下出现，
 	// 未归类会话（project_id IS NULL）才进入任务区。
-	standalone := make([]session.SessionMeta, 0, len(sessions))
-	for _, meta := range sessions {
-		if meta.ProjectID == "" && !meta.Archived {
-			standalone = append(standalone, meta)
-		}
-	}
+	//
+	// 过滤结果来自侧栏派生模型（见 sidebar_model.go）：同一份会话切片只算一次。
+	// 模型切片共享只读，下面只用 [:limit] 切片，不得原地修改。
+	standalone := app.sidebarModelFor(sessions, SidebarViewProjects).standalone
 
 	// 缩进对齐：独立任务行与上方项目下的子会话保持一致的 12px 左侧缩进，
 	// 避免视觉顶格突兀，统一侧栏条目的垂直对齐线。
@@ -1418,14 +1416,12 @@ func openFileInDefaultApp(targetPath string) {
 func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := themeutil.Of(c)
 
-	// 按项目 ID 聚类：同一会话只属于一个项目。
-	projectSessions := make(map[string][]session.SessionMeta)
-	for _, s := range sessions {
-		if s.ProjectID == "" || s.Archived {
-			continue
-		}
-		projectSessions[s.ProjectID] = append(projectSessions[s.ProjectID], s)
-	}
+	// 按项目 ID 聚类 + 桶内排序来自侧栏派生模型（见 sidebar_model.go）：
+	// 同一份会话切片、同一运行态窗口内只算一次，不再每帧重排 305 个会话。
+	// 模型里的切片是共享只读的——下面只做遍历与切片（[:limit]），
+	// 绝不能原地排序或追加。
+	model := app.sidebarModelFor(sessions, SidebarViewProjects)
+	projectSessions := model.projectSessions
 
 	// 孤儿项目兜底：会话带着 projectId，但项目清单里已经没有这个条目
 	// （项目文件被清空/损坏、或从别的机器同步过来）。
@@ -1458,10 +1454,9 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 		p := project
 		isExpanded := app.IsProjectExpanded(p.ID)
 		pSessions := projectSessions[p.ID]
-		// 项目内任务行走两层排序：运行中置顶且按创建时间稳定，非运行按完成时间。
-		// 不能直接用服务端的 updated_at 顺序——运行中的会话每步工具调用都会刷新它，
-		// 同一批任务会在项目里反复换位。
-		sortSidebarSessionsWithRunning(pSessions, app.isSessionRunningLocked)
+		// 项目内顺序已由模型按 sortSidebarSessionsWithRunning 排好（两层排序：
+		// 运行中置顶且按创建时间稳定，非运行按完成时间）。模型切片是共享只读的，
+		// 这里绝不能再排一次，否则会和同一窗口内的其它帧抢同一份底层数组。
 
 		// 项目文件夹行（对齐原版：悬停操作与右键上下文菜单）
 		row := ui.Row(c).FillWidth().Height(28).Padding(0, 6).Radius(tk.BorderRadiusSM).

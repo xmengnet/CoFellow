@@ -201,6 +201,9 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		app.RunningSessionID = sessionID
 	}
 	app.syncStreamingFlagsLocked()
+	// 侧栏把运行中的任务置顶，轮次一开始就要让派生模型重算顺序
+	// （见 sidebar_model.go 的 sidebarRunningRev）。
+	app.bumpSidebarRunningRev()
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 }
@@ -242,6 +245,8 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 			app.RunningSessionID = ""
 		}
 		app.syncStreamingFlagsLocked()
+		// 收尾把任务从「运行中置顶」层挪回按完成时间排的层，派生模型要重算。
+		app.bumpSidebarRunningRev()
 		app.setActiveAssistLocked(sessionID, nil)
 		assistMsg.Done = true
 		finishStreamingReasoning(assistMsg)

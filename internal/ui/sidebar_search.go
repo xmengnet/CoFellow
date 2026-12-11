@@ -385,9 +385,11 @@ func (app *ChatApp) sidebarSearchResultRow(c *ui.Context, tk *theme.Tokens, hit 
 // sidebarRenderImprovedSections 按当前视图渲染任务区。
 // 「按项目」走原有 项目树 + 未归类任务；其余三视图共用一套平铺/分组渲染。
 func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	// 「移动到分组」子菜单的可选分组是渲染投影：每帧从会话元数据重算一次，
-	// 菜单打开期间也保持新鲜，不需要额外的失效通知。
-	app.sidebarGroupNames = SidebarGroupOptions(sessions)
+	// 「移动到分组」子菜单的可选分组是渲染投影，但不必每帧重算：它与项目聚类
+	// 共用侧栏派生模型的缓存键（同一份会话切片 + 同一伙伴/运行态窗口），
+	// 菜单打开期间最多陈旧一个 sidebarRunningWindow，用户看不出来。
+	view := NormalizeSidebarView(string(app.SidebarFilter.View))
+	app.sidebarGroupNames = app.sidebarModelFor(sessions, view).groupNames
 
 	activeSessionID := currentID
 	// 当处于非会话相关主页面（如自动化 ActiveTab==1、插件市场 ActiveTab==2）或草稿态时，
@@ -414,8 +416,12 @@ func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.Ses
 // ProjectTaskRows kind="pinned" 与 TaskGroupedView 两块。
 func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := themeutil.Of(c)
-	pinned := PinnedSidebarSessions(sessions)
-	groups := GroupSidebarSessions(sessions, app.isSessionRunningLocked)
+	// 置顶/分组来自侧栏派生模型（见 sidebar_model.go）：组内两层排序与
+	// 「未分组固定末尾」的组间排序都在构建期完成，这里只遍历。
+	// model 里的切片共享只读，不得原地排序或追加。
+	model := app.sidebarModelFor(sessions, SidebarViewGrouped)
+	pinned := model.pinned
+	groups := model.groups
 
 	if len(pinned) == 0 && len(groups) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无任务")
@@ -482,7 +488,9 @@ func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.Sessi
 // renderTimelineSection 「最近更新」视图：日期分段 + 平铺任务行。
 func (app *ChatApp) renderTimelineSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := themeutil.Of(c)
-	list := TimelineSidebarSessions(sessions)
+	// 时间线的过滤 + 按更新时间倒序来自侧栏派生模型（见 sidebar_model.go）。
+	// 返回切片共享只读，renderFlatTaskList 只用 [:limit] 切片，不修改内容。
+	list := app.sidebarModelFor(sessions, SidebarViewTimeline).timeline
 	if len(list) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无任务")
 		return
@@ -493,7 +501,8 @@ func (app *ChatApp) renderTimelineSection(c *ui.Context, sessions []session.Sess
 // renderUnreadSection 「按未读」视图：只显示未读会话。
 func (app *ChatApp) renderUnreadSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
 	tk := themeutil.Of(c)
-	list := UnreadSidebarSessions(sessions)
+	// 未读列表同样来自侧栏派生模型；共享只读，调用方不得原地改。
+	list := app.sidebarModelFor(sessions, SidebarViewUnread).unread
 	if len(list) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无未读任务")
 		return

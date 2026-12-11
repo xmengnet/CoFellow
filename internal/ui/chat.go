@@ -281,7 +281,16 @@ type ChatApp struct {
 	buddyFilterIn      *session.SessionMeta
 	buddyFilterInLen   int
 	buddyFilterOut     []session.SessionMeta
-	ProjectStore       project.Store
+	// sidebarModelCache 是侧栏派生数据的缓存（见 sidebar_model.go）：项目聚类、
+	// 独立任务、分组/时间线/未读列表在同一次构建后由一个短窗口复用，避免每帧
+	// 重排 305 个会话。
+	//
+	// sidebarRunningRev 是这个缓存的运行态失效键：轮次起止时递增
+	// （bumpSidebarRunningRev），让「运行中置顶」的顺序立刻跟上，短窗口只作兜底。
+	// 两者与上面的会话元数据缓存共用 sessionMetaMu，不新增锁对象。
+	sidebarModelCache *sidebarModel
+	sidebarRunningRev uint64
+	ProjectStore      project.Store
 	// BuddyService 是伙伴领域服务（列表/创建/身份文件）。nil 表示宿主没有伙伴能力。
 	BuddyService *buddy.Service
 	// Buddies / BuddyTaskOwners 是侧栏渲染投影，由 ReloadBuddies 从服务重算。
@@ -1306,6 +1315,8 @@ func (app *ChatApp) setRunningTurnLocked(sessionID string, cancel context.Cancel
 	}
 	app.RunningSessionID = sessionID
 	app.syncStreamingFlagsLocked()
+	// 侧栏按「是否在跑」排序（运行中置顶），运行态一变就要让派生模型重算。
+	app.bumpSidebarRunningRev()
 }
 
 // clearRunningTurnLocked 声明「会话 sessionID 的这一轮结束」。
@@ -1329,6 +1340,8 @@ func (app *ChatApp) clearRunningTurnLocked(sessionID string) {
 		app.RunningSessionID = ""
 	}
 	app.syncStreamingFlagsLocked()
+	// 收尾同样改变「谁在跑」，派生模型的运行中置顶顺序要跟着重排。
+	app.bumpSidebarRunningRev()
 }
 
 // sessionMetaCacheTTL 是会话元数据缓存的复用窗口。
