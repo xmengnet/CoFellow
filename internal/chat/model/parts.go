@@ -113,6 +113,10 @@ type SubagentProgress struct {
 	RecentTool  string
 	// Activity 是子代理流式正文的尾部片段，只在展开态显示。
 	Activity []string
+	// Summary 是子代理结束后的结果摘要（最终报告首行 / 失败原因），
+	// 结束后卡片第二行显示，让「完成/失败」有可见的落地说明。
+	// 实时由 EventFinished 写入，冷加载由子智能体目录（ListSubagents）回填。
+	Summary string
 }
 
 // TurnFileChange 是一轮对话里单个文件的最终变更摘要。

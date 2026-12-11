@@ -926,6 +926,13 @@ type ChatApp struct {
 	// 唯一写入路径是 ApplySubagentEvent（subagent_card.go）；它是 UI 派生状态，
 	// 与 Runtime 里的子代理实例表分开——切会话时清空，不影响后台实例。
 	SubagentOwners map[string]subagentCardOwner
+	// subagentDir 是当前会话子智能体目录（running + ended）的缓存，
+	// 来源是 Service.ListSubagents（持久化子会话元数据）。
+	// 用于冷加载时把终态/摘要回填到 Agent 卡（原版 projectSessionSubagents 口径），
+	// 以及活跃胶囊列出已结束但仍可查看的子智能体。只在切会话/轮次收尾时刷新，
+	// 不在渲染每帧查库。
+	subagentDir     []agentservice.SubagentSummary
+	subagentDirSess string
 	// OnWorkspaceChanged 会话/项目切换时回调宿主，把工具根、系统提示词与记忆库
 	// 绑到新工作区；返回切换后的记忆库，供 UI 侧引用（导入/设置页展示）。
 	//

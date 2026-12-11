@@ -460,6 +460,9 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
+	// 冷加载后从持久化子会话元数据回填子智能体终态/摘要：否则切回报表过
+	// 后台子代理的会话，Agent 卡只停在「launched in background → Success」。
+	app.refreshSubagentDirectoryLocked()
 	// 压缩提示不是 transcript 的一部分：切回会话时补显示此前错过的提示。
 	app.drainPendingCompactionNotices(sess.ID)
 	app.rebuildArtifactsLocked(sess.Messages)

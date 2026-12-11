@@ -248,6 +248,11 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		// 收尾把任务从「运行中置顶」层挪回按完成时间排的层，派生模型要重算。
 		app.bumpSidebarRunningRev()
 		app.setActiveAssistLocked(sessionID, nil)
+		// 本轮收尾后，子代理可能已经结算（含后台子代理完成的合成唤醒轮）：
+		// 重算目录，把终态/摘要回填到 Agent 卡、并让活跃胶囊保留刚结束的子代理。
+		if onScreen {
+			app.refreshSubagentDirectoryLocked()
+		}
 		assistMsg.Done = true
 		finishStreamingReasoning(assistMsg)
 		if !assistMsg.TurnStartedAt.IsZero() {

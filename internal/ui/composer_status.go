@@ -198,27 +198,36 @@ func (app *ChatApp) fileChangeDetails(c *ui.Context, tk *theme.Tokens, projectPa
 	})
 }
 
-// activityCapsule 活跃胶囊：「活跃中 N」= 运行中的子代理 + 后台 bash。
-// 两类都没有运行中任务时不渲染（已结束的摘要随胶囊一起消失，
-// 与原版「保留到下次发送边界」相比是简化实现）。
+// activityCapsule 活跃胶囊：「活跃中 N」= 运行中的子代理 + 后台 bash；
+// 本轮刚结束的子代理会让胶囊继续保留（「子智能体 N」），直到下一次真实发送。
+// 对齐原版：结束即整枚胶囊消失会让用户点不进去看结果，这里保留本轮落地结果。
 func (app *ChatApp) activityCapsule(c *ui.Context, tk *theme.Tokens) {
 	bgTasks := app.runningBackgroundTasks()
 	running := app.runningSubagentCountLocked() + len(bgTasks)
-	if running == 0 {
+	ended := app.subagentCapsuleEndedLocked()
+	if running == 0 && len(ended) == 0 {
 		return
+	}
+
+	// 有运行中的任务时显示「活跃中 N」；只剩本轮已结束的子代理时显示「子智能体 N」。
+	label := "活跃中"
+	count := running
+	if running == 0 {
+		label = "子智能体"
+		count = len(ended)
 	}
 
 	pill := app.statusCapsuleShell(c, &app.StatusActivityOpen)
 	pill.Children(func() {
 		display.Icon(c, lucide.MonitorActivity(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "活跃中", display.TextProps{FontSize: FontCaption})
-		display.Text(c, fmt.Sprintf("%d", running), display.TextProps{
+		display.Text(c, label, display.TextProps{FontSize: FontCaption})
+		display.Text(c, fmt.Sprintf("%d", count), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 	})
 
-	// 展开的详情：后台 bash 任务 + 运行中的子代理。
+	// 展开的详情：后台 bash 任务 + 运行中/本轮已结束的子代理。
 	if app.StatusActivityOpen {
 		app.statusCapsulePanel(c, tk, pill, &app.StatusActivityOpen, func() {
 			app.activityCapsuleDetails(c, tk)
@@ -318,8 +327,8 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 	}
 	running := len(app.runningBackgroundTasks())
 
-	// 2. 运行中的子代理。
-	var subs []*ToolDisplayItem
+	// 2. 子代理：运行中的在前，本轮已结束的在后（已结束的没有停止入口，点开看结果）。
+	var runningSubs []*ToolDisplayItem
 	for _, msg := range app.Messages {
 		if msg == nil {
 			continue
@@ -329,12 +338,13 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 				item.Subagent.Status != string(subagent.StatusRunning) {
 				continue
 			}
-			subs = append(subs, item)
+			runningSubs = append(runningSubs, item)
 		}
 	}
-	running += len(subs)
+	running += len(runningSubs)
+	endedSubs := app.subagentCapsuleEndedLocked()
 
-	if len(visible) == 0 && len(subs) == 0 {
+	if len(visible) == 0 && len(runningSubs) == 0 && len(endedSubs) == 0 {
 		display.Text(c, "当前没有运行中的任务", display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
@@ -348,7 +358,12 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 			TextColor(tk.TextSecondary)
 		display.Text(c, "活跃任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Spacer(c)
-		display.Text(c, fmt.Sprintf("%d 运行中", running), display.TextProps{
+		// 有运行中的任务时显示「N 运行中」；只剩已结束的显示「N 已结束」。
+		summary := fmt.Sprintf("%d 运行中", running)
+		if running == 0 {
+			summary = fmt.Sprintf("%d 已结束", len(endedSubs))
+		}
+		display.Text(c, summary, display.TextProps{
 			FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 		})
 	})
@@ -358,20 +373,26 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 			for _, snap := range visible {
 				app.backgroundTaskRow(c, tk, snap)
 			}
-			for _, sub := range subs {
-				app.subagentActivityRow(c, tk, sub)
+			for _, sub := range runningSubs {
+				app.subagentActivityRow(c, tk, sub, true)
+			}
+			for _, sub := range endedSubs {
+				app.subagentActivityRow(c, tk, sub, false)
 			}
 		})
 	})
 }
 
-// subagentActivityRow 渲染一条运行中的子代理：与待办/文件行同款尺寸与悬停，
+// subagentActivityRow 渲染一条子代理：与待办/文件行同款尺寸与悬停，
 // 点击收起浮层并打开子会话详情标签页。
+//
+// running=false 表示本轮已结束的子代理：右侧改为展示终态徽标（不再显示步数或
+// 停止入口），点击仍能进侧栏看完整时间线与报告——这就是「结束不消失、能看具体」。
 //
 // 停止入口与后台 bash 行同规格（用户明确要求「子代理也要加上停止按钮」）：
 // 标题区 Grow(1).Basis(0).MinWidth(0) 只吃剩余宽度，停止图标是它的兄弟节点，
 // 悬停才出现、未悬停时用 20×20 同宽占位——否则鼠标移入会重排这一行。
-func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *ToolDisplayItem) {
+func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *ToolDisplayItem, running bool) {
 	row := ui.Row(c).FillWidth().MinHeight(28).Padding(2, 4).Radius(tk.BorderRadiusSM).
 		AlignItems(ui.Center).Gap(6).AlignSelf(ui.Stretch)
 	hovered := row.Hovered()
@@ -401,15 +422,20 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 			app.OpenSubagentTab(item)
 		}
 
-		if step := item.Subagent.Step; step > 0 {
-			display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
-			}).Shrink(0)
+		if running {
+			if step := item.Subagent.Step; step > 0 {
+				display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+				}).Shrink(0)
+			}
+		} else {
+			// 已结束：展示终态徽标（Success / Failed / Stopped），不再显示步数。
+			label, tone := subagentPresentation(item, item.Subagent)
+			display.Tag(c, label, display.TagProps{Size: theme.Small, Color: tone})
 		}
 
-		// 只有运行中的子代理才出现在这条列表里（activityCapsuleDetails 已过滤），
-		// 所以停止入口无条件渲染；占位保证悬停时布局不跳。
-		if hovered {
+		// 停止入口只给运行中的子代理；已结束的用同宽占位，保证行高与右侧对齐不跳。
+		if running && hovered {
 			if iconButton(c, lucide.CircleStop(), iconButtonProps{
 				Label: "停止子代理", Tip: "停止运行中的子代理",
 				Size: iconBtnSmall, Danger: true,

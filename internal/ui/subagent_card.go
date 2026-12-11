@@ -156,6 +156,13 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 	case subagent.EventFinished:
 		progress.Status = string(ev.Status)
 		progress.RecentTool = ""
+		// 结束摘要：让卡片第二行给出「完成/失败」的落地说明，而不只是状态徽标。
+		// 失败原因优先；成功则取最终报告首行（完整报告在侧栏）。
+		if ev.Status != subagent.StatusCompleted && ev.Err != "" {
+			progress.Summary = subagentSummaryLine(ev.Err)
+		} else if summary := subagentSummaryLine(subagentReport(ev.Output)); summary != "" {
+			progress.Summary = summary
+		}
 	}
 
 	// 同步更新侧栏中已打开的该子智能体 Tab，使侧栏能够实时看到流式正文、步数与工具输出
@@ -329,11 +336,19 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 			display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).Shrink(0).TextColor(tk.Primary)
 		})
 
-		// 第二行：运行中的最近工具。与标题同列但不同行，不再与其争宽度。
-		if status == "Running" && progress != nil && progress.RecentTool != "" {
-			display.Text(c, progress.RecentTool, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1, Code: true,
-			})
+		// 第二行：运行中显示最近工具；结束后显示完成摘要（成功首行 / 失败原因）。
+		// 两者都单行、等宽，与标题同列但不同行，不再与其争宽度。
+		if progress != nil {
+			switch {
+			case status == "Running" && progress.RecentTool != "":
+				display.Text(c, progress.RecentTool, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1, Code: true,
+				})
+			case status != "Running" && progress.Summary != "":
+				display.Text(c, progress.Summary, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+				})
+			}
 		}
 	})
 
@@ -455,4 +470,25 @@ func subagentReport(output string) string {
 	}
 	// 其它格式（错误回执等）按原样展示：宁可多显示，也不要吞掉模型给的内容。
 	return out
+}
+
+// subagentSummaryLine 把报告/错误正文压成卡片第二行的一行摘要：
+// 取首个非空行，去掉列表符号，超长按 rune 截断加省略号。
+func subagentSummaryLine(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	line := text
+	for _, candidate := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			line = strings.TrimLeft(trimmed, "#-*• ")
+			break
+		}
+	}
+	const maxRunes = 120
+	if runes := []rune(line); len(runes) > maxRunes {
+		line = string(runes[:maxRunes]) + "…"
+	}
+	return strings.TrimSpace(line)
 }
