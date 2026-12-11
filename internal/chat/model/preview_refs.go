@@ -297,6 +297,8 @@ func PreviewVisibleLimit() int { return maxPreviewVisible }
 // resolvePreviewPath 把正文里的写法解析成绝对路径；无法解析时返回空串。
 func resolvePreviewPath(workspace, raw, homeDir string) string {
 	raw = cleanReferencePath(raw)
+	// `/C:/x` 是模型去掉 file: 后的常见写法，Windows 上先还原成绝对路径。
+	raw = StripWindowsDriveRoot(raw)
 	if raw == "" {
 		return ""
 	}
@@ -358,6 +360,8 @@ func fileURLToPath(raw string) (string, bool) {
 	if p == "" {
 		return "", false
 	}
+	// Windows 的 file:///C:/x 解析出来是 /C:/x，盘符前的斜杠要去掉。
+	p = StripWindowsDriveRoot(p)
 	return filepath.FromSlash(p), true
 }
 

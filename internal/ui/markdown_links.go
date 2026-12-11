@@ -4,12 +4,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+
+	chatmodel "liyp.cc/cofellow/internal/chat/model"
 )
 
 // 本文件把 Markdown 正文里的链接接到应用内（2026-11-27 报障）：
@@ -56,6 +57,7 @@ func markdownFileLinkPath(raw string) (string, bool) {
 	if decoded, err := url.PathUnescape(path); err == nil {
 		path = decoded
 	}
+	path = chatmodel.StripWindowsDriveRoot(path)
 	if base, ok := stripLineSuffix(path); ok {
 		path = base
 	}
@@ -78,9 +80,7 @@ func fileURLPath(raw string) (string, bool) {
 			path = "//" + u.Host + path
 		}
 		// Windows 的 file:///C:/x 解析出来是 /C:/x，盘符前的斜杠要去掉。
-		if runtime.GOOS == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':' {
-			path = path[1:]
-		}
+		path = chatmodel.StripWindowsDriveRoot(path)
 		if path != "" {
 			return filepath.FromSlash(path), true
 		}
@@ -91,6 +91,7 @@ func fileURLPath(raw string) (string, bool) {
 		trimmed = trimmed[len("file:"):]
 	}
 	trimmed = strings.TrimPrefix(trimmed, "//")
+	trimmed = chatmodel.StripWindowsDriveRoot(trimmed)
 	if trimmed == "" {
 		return "", false
 	}
