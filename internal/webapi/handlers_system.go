@@ -84,12 +84,13 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// frames 只在诊断开关（COFELLOW_PPROF）打开时出现：fps 明显大于 0 而
-	// 系统空闲，说明有东西在持续请求重绘（排查「空闲 CPU/GPU 偏高」）。
+	// builds 只在诊断开关（COFELLOW_PPROF）打开时出现，计的是「视图重建」。
+	// 空闲时 builds 不再增长但 CPU/GPU 仍高，说明有元素在请求纯重绘
+	// （Painter.AnimationFrame / After 那条路径）——见 internal/diag 的说明。
 	if diag.Enabled() {
-		info["frames"] = map[string]any{
-			"total": diag.Frames(),
-			"fps":   diag.FPS(),
+		info["builds"] = map[string]any{
+			"total": diag.Builds(),
+			"fps":   diag.BuildFPS(),
 		}
 	}
 

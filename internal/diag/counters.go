@@ -1,9 +1,13 @@
 // Package diag 收集不参与业务逻辑的运行时计数，供诊断接口读取。
 //
 // 存在的理由：排查「空闲时 CPU/GPU 偏高」需要先回答「到底是谁在出帧」。
-// 表现层每渲染一帧调用 Frame()，HTTP 侧的 /api/system 给出累计帧数与
-// 最近一段时间内的帧率；二者结合即可区分「有东西在持续请求重绘」和
-// 「只是单帧很贵」。
+// 表现层每次重建视图调用一次 Build()，HTTP 侧的 /api/system 给出累计
+// 重建次数与「距上次读取」的重建帧率。
+//
+// 注意口径：这里数的是**重建**（跑一遍 View），不是**绘制**。mygo 的
+// 「只重绘上一帧元素」路径（Painter.AnimationFrame / After）不会回到
+// View，所以「空闲时 CPU 高但 builds 不再增长」恰恰说明有元素在持续
+// 请求重绘——这种循环用这个计数就要这样解读，不要把它当成总帧率。
 //
 // 包内只有原子计数，不认识 UI，也不认识 HTTP，内核/传输/表现三层都能引用。
 package diag
@@ -26,55 +30,55 @@ func Enable() { enabled.Store(true) }
 // Enabled 报告帧计数是否已打开。
 func Enabled() bool { return enabled.Load() }
 
-// frames 是进程启动以来的累计渲染帧数。
-var frames atomic.Uint64
+// builds 是进程启动以来的累计视图重建次数。
+var builds atomic.Uint64
 
-// Frame 由表现层在每一帧的入口调用一次；未开启诊断时是纯读取+分支，可忽略。
-func Frame() {
+// Build 由表现层在每次重建视图的入口调用一次；未开启诊断时只是一次原子读。
+func Build() {
 	if !enabled.Load() {
 		return
 	}
-	frames.Add(1)
+	builds.Add(1)
 }
 
-// Frames 返回累计帧数。
-func Frames() uint64 {
-	return frames.Load()
+// Builds 返回累计重建次数。
+func Builds() uint64 {
+	return builds.Load()
 }
 
 var (
 	sampleMu         sync.Mutex
-	sampleFrames     uint64
+	sampleBuilds     uint64
 	sampleAt         time.Time
 	sampleSinceStart time.Time
 )
 
-// FPS 返回「距上次调用」之间的平均帧率。
+// BuildFPS 返回「距上次调用」之间的平均重建帧率。
 //
 // 首次调用（或距上次调用不足 200ms）返回进程启动以来的平均帧率，
 // 避免把一次瞬时抖动放大成噪声。
-func FPS() float64 {
+func BuildFPS() float64 {
 	now := time.Now()
 	sampleMu.Lock()
 	defer sampleMu.Unlock()
-	cur := frames.Load()
+	cur := builds.Load()
 	if sampleSinceStart.IsZero() {
 		sampleSinceStart = now
 	}
 	if sampleAt.IsZero() {
-		sampleAt, sampleFrames = now, cur
-		return averageFPS(cur, sampleSinceStart, now)
+		sampleAt, sampleBuilds = now, cur
+		return averageRate(cur, sampleSinceStart, now)
 	}
 	elapsed := now.Sub(sampleAt)
 	if elapsed < 200*time.Millisecond {
-		return averageFPS(cur, sampleSinceStart, now)
+		return averageRate(cur, sampleSinceStart, now)
 	}
-	fps := float64(cur-sampleFrames) / elapsed.Seconds()
-	sampleAt, sampleFrames = now, cur
+	fps := float64(cur-sampleBuilds) / elapsed.Seconds()
+	sampleAt, sampleBuilds = now, cur
 	return fps
 }
 
-func averageFPS(cur uint64, since, now time.Time) float64 {
+func averageRate(cur uint64, since, now time.Time) float64 {
 	secs := now.Sub(since).Seconds()
 	if secs <= 0 {
 		return 0

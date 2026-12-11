@@ -1374,8 +1374,8 @@ func (app *ChatApp) invalidateSessionMetaCache() {
 // （264px 侧栏 | 会话列）。窗口顶部没有工作区 tab 条；Chat/Files/Automations
 // 的切换移到会话区 48px Header 右侧（原版 Side Pane 之外的唯一 tab 语义在 Header 动作区）。
 func (app *ChatApp) View(c *ui.Context) {
-	// 帧计数：诊断接口据此区分「空闲时有没有东西在持续请求重绘」。
-	diag.Frame()
+	// 视图重建计数：与绘制分开统计，重绘循环在 builds 上是 0 增长。
+	diag.Build()
 	app.applyTheme(c)
 	// 记录本帧真实生效的明暗：外观跟随系统时配置读不出真值，
 	// 分享图的默认配色要跟用户此刻看到的一致（见 share_image.go）。
