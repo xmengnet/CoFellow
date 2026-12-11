@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import {
   Archive,
+  Bell,
   BookOpen,
   Brain,
   CalendarClock,
@@ -40,6 +41,10 @@ import {
   SettingsRow,
   SettingsSection,
 } from '../../src/settings/ui';
+import {
+  settingsGroupsFor,
+  type SettingsTarget,
+} from '@shared/navigation';
 import { useAppStore } from '../../src/store/app';
 import { SystemIcon } from '../../src/ui/system-icon';
 import { useTheme, type Theme } from '../../src/ui/theme';
@@ -165,91 +170,44 @@ export default function SettingsHomeScreen() {
         </SettingsSection>
       ) : null}
 
-      <SettingsSection title="偏好">
-        <SettingsRow
-          label="外观"
-          description="主题与聊天/代码字号，只影响这台手机"
-          value={themeModeLabel(themeMode)}
-          right={<Palette color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/appearance')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="任务通知"
-          description="状态栏显示进行中的任务；完成、失败或需要确认时提醒"
-          right={
-            <Switch
-              value={notifyOn}
-              onValueChange={(value) => {
-                setNotifyOn(value);
-                void setNotificationsEnabled(value);
-              }}
-              trackColor={{ true: theme.success, false: theme.border }}
-              thumbColor={theme.container}
-            />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection title="Agent">
-        <SettingsRow
-          label="默认模型"
-          description="电脑上新建会话使用的模型与思考档位"
-          right={<Cpu color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/model')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="技能"
-          description="查看桌面端已加载的技能，并启停用户级技能"
-          right={<Sparkles color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/skills')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="插件"
-          description="本机已安装与内置插件的全局启停"
-          right={<Plug color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/plugins')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="记忆"
-          description="工作区记忆开关、自动召回与条目浏览"
-          right={<Brain color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/memory')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="知识库"
-          description="导入资料供模型检索：新建库、导文件、召回测试"
-          right={<BookOpen color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/knowledge')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="自动化"
-          description="查看定时任务、暂停/恢复、立即运行与历史"
-          right={<CalendarClock color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/automations')}
-        />
-      </SettingsSection>
-
-      <SettingsSection title="数据">
-        <SettingsRow
-          label="使用统计"
-          description="Token、缓存命中率、模型与工具用量"
-          right={<ChartBar color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/usage')}
-        />
-        <SettingsDivider />
-        <SettingsRow
-          label="归档管理"
-          description="恢复或永久删除已归档的任务"
-          right={<Archive color={theme.textTertiary} size={18} />}
-          onPress={() => router.push('/settings/archives')}
-        />
-      </SettingsSection>
+      {/* 偏好 / Agent / 数据：分组与文案来自 shared/navigation（与 Web 同一份），
+          手机端只负责把 target 映射到本地路由、把通知渲染成开关。 */}
+      {settingsGroupsFor('mobile').map((group) => (
+        <SettingsSection key={group.id} title={group.title}>
+          {group.entries.map((entry, index) => (
+            <Fragment key={entry.id}>
+              {index > 0 ? <SettingsDivider /> : null}
+              <SettingsRow
+                label={entry.label}
+                description={entry.description}
+                right={
+                  entry.target === 'notifications' ? (
+                    <Switch
+                      value={notifyOn}
+                      onValueChange={(value) => {
+                        setNotifyOn(value);
+                        void setNotificationsEnabled(value);
+                      }}
+                      trackColor={{ true: theme.success, false: theme.border }}
+                      thumbColor={theme.container}
+                    />
+                  ) : (
+                    settingsEntryIcon(entry.icon, theme.textTertiary)
+                  )
+                }
+                onPress={
+                  entry.target === 'notifications'
+                    ? undefined
+                    : () => {
+                        const route = settingsRouteFor(entry.target);
+                        if (route) router.push(route as never);
+                      }
+                }
+              />
+            </Fragment>
+          ))}
+        </SettingsSection>
+      ))}
 
       <View style={{ gap: 10 }}>
         {/* 断线只由根布局的全局气泡表达（与首页同一套），这里不再放第二套
@@ -268,6 +226,60 @@ export default function SettingsHomeScreen() {
       </Text>
     </SettingsPage>
   );
+}
+
+/** settingsRouteFor 把共享设置条目映射到手机端路由；通知是开关，没有路由。 */
+function settingsRouteFor(target: SettingsTarget): string | null {
+  switch (target) {
+    case 'appearance':
+      return '/settings/appearance';
+    case 'model':
+      return '/settings/model';
+    case 'skills':
+      return '/settings/skills';
+    case 'plugins':
+      return '/settings/plugins';
+    case 'memory':
+      return '/settings/memory';
+    case 'knowledge':
+      return '/settings/knowledge';
+    case 'automations':
+      return '/settings/automations';
+    case 'usage':
+      return '/settings/usage';
+    case 'archives':
+      return '/settings/archives';
+    default:
+      return null;
+  }
+}
+
+/** settingsEntryIcon 把 shared/navigation 的 iconKey 映射成手机端图标。 */
+function settingsEntryIcon(key: string, color: string): React.ReactNode {
+  switch (key) {
+    case 'palette':
+      return <Palette color={color} size={18} />;
+    case 'bell':
+      return <Bell color={color} size={18} />;
+    case 'cpu':
+      return <Cpu color={color} size={18} />;
+    case 'sparkles':
+      return <Sparkles color={color} size={18} />;
+    case 'plug':
+      return <Plug color={color} size={18} />;
+    case 'brain':
+      return <Brain color={color} size={18} />;
+    case 'book-open':
+      return <BookOpen color={color} size={18} />;
+    case 'calendar-clock':
+      return <CalendarClock color={color} size={18} />;
+    case 'chart-bar':
+      return <ChartBar color={color} size={18} />;
+    case 'archive':
+      return <Archive color={color} size={18} />;
+    default:
+      return null;
+  }
 }
 
 function lastOkText(ts?: number): string {

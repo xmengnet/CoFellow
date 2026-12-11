@@ -119,11 +119,12 @@ import {
   formatTokenCount,
   sessionContextUsage,
 } from '../../src/chat/context-usage';
+import { currentTurnFileChanges, latestTodos } from '@shared/status';
 import {
-  currentTurnFileChanges,
-  currentTurnSubagents,
-  latestTodos,
-} from '@shared/status';
+  mergeSubagentDirectory,
+  subagentCapsule,
+  subagentChipText,
+} from '@shared/subagents';
 import {
   isRiskyPermissionMode,
   PERMISSION_MODES,
@@ -2155,14 +2156,16 @@ export default function ChatScreen() {
   // 数据都从渲染行里的工具卡推导，不新增接口字段。
   const statusTodos = latestTodos(rows);
   const statusChanges = currentTurnFileChanges(rows);
-  const statusSubagents = currentTurnSubagents(rows);
+  // 子智能体：本轮工具行 + 持久化目录合并。运行中始终保留、已结束留到下次发送，
+  // 与 Web/桌面同一份 shared/subagents 规则。
+  const subagentCapsuleView = subagentCapsule(mergeSubagentDirectory(rows, subagentItems));
   const hasPendingPlan = pendings.some((p) => p.kind === 'plan.approval');
   const showStatusRow = Boolean(
     planEnabled ||
       hasPendingPlan ||
       statusTodos ||
       statusChanges ||
-      statusSubagents ||
+      subagentCapsuleView ||
       backgroundTasks.length ||
       queue?.items.length ||
       queue?.paused,
@@ -2519,7 +2522,7 @@ export default function ChatScreen() {
                 </ComposerStatusChip>
               ) : null}
 
-              {subagentItems.length || statusSubagents ? (
+              {subagentCapsuleView ? (
                 <ComposerStatusChip
                   label="子智能体"
                   theme={theme}
@@ -2527,15 +2530,7 @@ export default function ChatScreen() {
                 >
                   <Users color={theme.textTertiary} size={13} />
                   <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
-                    子智能体 {subagentItems.length || statusSubagents?.total || 0}
-                    {(subagentItems.filter((item) => item.running).length ||
-                      statusSubagents?.running ||
-                      0) > 0
-                      ? ` · ${
-                          subagentItems.filter((item) => item.running).length ||
-                          statusSubagents?.running
-                        } 运行中`
-                      : ''}
+                    {subagentChipText(subagentCapsuleView)}
                   </Text>
                 </ComposerStatusChip>
               ) : null}
@@ -3004,23 +2999,23 @@ export default function ChatScreen() {
 
         {statusSheet === 'subagents' ? (
           <View style={{ gap: 10 }}>
-            {subagentItems.length ? (
+            {subagentCapsuleView ? (
               <>
                 {/* 摘要行与待办/文件变更面板同款：总数在左，运行中状态在右。 */}
                 <View style={styles.contextHead}>
                   <Text style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
-                    {subagentItems.length} 个子智能体
+                    {subagentCapsuleView.total} 个子智能体
                   </Text>
-                  {subagentItems.filter((item) => item.running).length > 0 ? (
+                  {subagentCapsuleView.running > 0 ? (
                     <Text style={{ color: theme.primary, fontSize: 12 }}>
-                      {subagentItems.filter((item) => item.running).length} 运行中
+                      {subagentCapsuleView.running} 运行中
                     </Text>
                   ) : null}
                 </View>
-                {subagentItems.map((item) => (
+                {subagentCapsuleView.items.map((item) => (
                   <Pressable
-                    key={item.childSessionId || item.agentId || item.title}
-                    accessibilityLabel={`查看子智能体 ${item.title ?? item.subagentType ?? ''}`}
+                    key={item.key}
+                    accessibilityLabel={`查看子智能体 ${item.title}`}
                     disabled={!item.childSessionId}
                     onPress={() => {
                       if (!item.childSessionId) return;
@@ -3037,19 +3032,26 @@ export default function ChatScreen() {
                     ]}
                   >
                     <Users color={theme.textTertiary} size={13} />
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: theme.text, fontSize: 12, flex: 1 }}
-                    >
-                      {item.title || subagentTypeLabel(item.subagentType)}
-                    </Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12 }}>
+                        {item.title}
+                      </Text>
+                      {item.summary ? (
+                        <Text
+                          numberOfLines={1}
+                          style={{ color: theme.textTertiary, fontSize: 11 }}
+                        >
+                          {item.summary}
+                        </Text>
+                      ) : null}
+                    </View>
                     <Text
                       style={{
                         color: item.running ? theme.primary : theme.textTertiary,
                         fontSize: 11,
                       }}
                     >
-                      {subagentStatusLabel(item.status)}
+                      {item.statusText}
                     </Text>
                     {item.childSessionId ? (
                       <Text style={{ color: theme.link, fontSize: 11 }}>查看</Text>
@@ -4125,38 +4127,6 @@ function payloadStringOf(payload: unknown, key: string): string {
 }
 
 /** displayTitle 去掉「项目 · 」前缀。 */
-/** subagentStatusLabel 把服务端状态译成手机端文案。 */
-function subagentStatusLabel(status: string): string {
-  switch (status) {
-    case 'running':
-      return '运行中';
-    case 'pending':
-      return '准备中';
-    case 'failed':
-      return '失败';
-    case 'completed':
-      return '已结束';
-    default:
-      return status || '已结束';
-  }
-}
-
-/** subagentTypeLabel 把子智能体类型译成可读名称；空值返回「子智能体」。 */
-function subagentTypeLabel(type?: string): string {
-  switch (type) {
-    case 'explore':
-      return '探索';
-    case 'code-search':
-      return '代码搜索';
-    case 'general-purpose':
-      return '通用';
-    case '':
-    case undefined:
-      return '子智能体';
-    default:
-      return type;
-  }
-}
 
 /** formatClock 只显示时分：列表里子智能体通常是「今天的某个时刻」。 */
 function formatClock(iso?: string): string {
