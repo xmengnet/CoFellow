@@ -44,8 +44,9 @@ func workProgress(open bool) float32 {
 // capsule 为 true 时给分组头一层常驻浅底（分组头是「一块」而不是一行文字），
 // 悬停时再提一级；普通行默认透明，只在悬停时浮出底色。
 //
-// 悬停底色用 AnimateColor 过渡而不是直接换色：120ms 的渐变让鼠标扫过时
-// 不会出现硬切；静态截图里看不出差异，但交互手感明显更稳。
+// 悬停底色直接换色，不做 120ms 渐变：AnimateColor 是「元素动画」，在 mygo
+// 里会走重建视图那条路径（每次约 16ms，鼠标扫过侧栏时会一直重建）；
+// 直接换色只是 look 变化，走整窗重绘，成本低一个数量级。
 func workRowBase(c *ui.Context, tk *theme.Tokens, label string, capsule bool) ui.Element {
 	row := ui.ButtonBase(c).Row().FillWidth().MinHeight(workRowHeight).
 		Gap(8).PaddingX(6).Radius(tk.BorderRadiusSM).
@@ -62,10 +63,7 @@ func workRowBase(c *ui.Context, tk *theme.Tokens, label string, capsule bool) ui
 			target = tk.FillSecondary
 		}
 	}
-	row.Background(row.AnimateColor("work-row-bg", target, ui.Animation{
-		Duration: 120 * time.Millisecond,
-		Ease:     ui.EaseOut,
-	}))
+	row.Background(target)
 	return row
 }
 
