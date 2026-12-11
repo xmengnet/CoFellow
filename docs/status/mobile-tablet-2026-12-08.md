@@ -81,3 +81,27 @@ pnpm test                            # 480 个用例通过（含 breakpoints 新
 3. 手机横屏：不出现左栏（短边判定），聊天页仍可正常输入；
 4. 点左侧会话：右栏切换；系统返回键回到列表而不是退出应用；
 5. 任选一个弹层（如模型选择）：平板上应为居中浮卡，不是整屏抽屉。
+
+---
+
+## 2026-12-11 补：为什么「已经改了 orientation 还是被塞进竖屏窄列」
+
+小米平板用户报障的截图是典型的 **portrait 锁 + 系统 letterbox**：应用被系统塞进中间
+一条竖屏窗口，两侧留出桌面背景；窗口短边刚好 ≥600dp，于是里面又开了双栏，看起来像
+「横屏没适配」。
+
+根因不在 JS：`app.json` 早已改成 `orientation: "default"`，但 **CNG 生成的
+`mobile/android/` 是旧 prebuild 的产物**，`build-android.sh` 只在目录不存在时才跑
+`expo prebuild`。于是复用的 `AndroidManifest.xml` 一直保留
+`android:screenOrientation="portrait"`，之后所有 release APK（包括修复当天的构建）
+仍然锁竖屏。
+
+修复：
+
+1. `mobile/scripts/build-android.sh` 每次构建前对照 `app.json` 校验
+   `android:screenOrientation`；不一致先 `expo prebuild -p android --no-install`，
+   仍未更新就直接改 manifest 兜底。以后改 orientation 不会再被旧 CNG 工程吞掉。
+2. 已把本机构建目录里的旧值修正为 `unspecified`；重新出包即可。
+
+结论：`orientation: "default"` 是必要条件，但**必须重新 prebuild / 重新出包**才生效；
+只改 app.json 不改生成物，装上的 APK 仍然是旧行为。

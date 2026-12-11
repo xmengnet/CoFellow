@@ -38,6 +38,40 @@ if [ ! -d android ]; then
   npx expo prebuild -p android
 fi
 
+# CNG 工程一旦生成就不会自动跟 app.json 变化：orientation 从 portrait 改成
+# default 后，复用的 AndroidManifest 仍是 android:screenOrientation="portrait"，
+# 平板横屏会被系统塞进中间一条竖屏窄列（2026-12 小米平板用户报障）。
+# 每次构建前校验一次；不一致先重跑 prebuild（mods 会重写 manifest），
+# 仍不一致就直接改属性兜底。
+EXPECTED_ORIENTATION="$(node -p 'const o=require("./app.json").expo.orientation || "default"; o === "default" ? "unspecified" : o')"
+MANIFEST="android/app/src/main/AndroidManifest.xml"
+if ! grep -q "android:screenOrientation=\"${EXPECTED_ORIENTATION}\"" "$MANIFEST"; then
+  echo "AndroidManifest 的 screenOrientation 与 app.json 不一致（期望 ${EXPECTED_ORIENTATION}），重新 prebuild…"
+  npx expo prebuild -p android --no-install
+  if ! grep -q "android:screenOrientation=\"${EXPECTED_ORIENTATION}\"" "$MANIFEST"; then
+    echo "prebuild 未更新 screenOrientation，直接修正 AndroidManifest…"
+    python3 - "$EXPECTED_ORIENTATION" <<'PY'
+import re
+import sys
+
+path = "android/app/src/main/AndroidManifest.xml"
+want = sys.argv[1]
+source = open(path, encoding="utf-8").read()
+patched = re.sub(r'android:screenOrientation="[^"]*"', f'android:screenOrientation="{want}"', source, count=1)
+if patched == source:
+    patched = re.sub(
+        r'(<activity[^>]*android:name="\.MainActivity")',
+        r'\1 android:screenOrientation="' + want + r'"',
+        source,
+        count=1,
+    )
+if patched == source:
+    raise SystemExit("无法在 AndroidManifest 中写入 screenOrientation")
+open(path, "w", encoding="utf-8").write(patched)
+PY
+  fi
+fi
+
 # 通知小图标只是资源文件：android/ 已存在时不会再跑 withNotificationIcon
 # 插件，改了 assets/notification-icon.png 就会一直是旧的（超级岛头像画成
 # 一块空白圆角方块），所以每次构建前同步一次。
