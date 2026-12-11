@@ -203,10 +203,14 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 			if paused || archived {
 				row.Opacity(0.58)
 			}
+			// 头像动效只在「用户正看着它」时跑：伙伴行常驻侧栏，若一直动画，
+			// mygo 会为了这只 40px 的头像持续重建视图（实测空闲 CPU 30%+）。
+			// 悬停或当前会话属于这个伙伴时才播放，否则显示首帧。
+			avatarAnimated := !paused && !archived && (selected || row.Hovered())
 			openedSettings := false
 			row.Children(func() {
 				app.renderBuddyAvatarSized(c, profile, tk, 40,
-					buddyAvatarState(isRunning, unread, paused || archived), !paused && !archived)
+					buddyAvatarState(isRunning, unread, paused || archived), avatarAnimated)
 
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
