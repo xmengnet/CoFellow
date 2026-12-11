@@ -9,6 +9,7 @@ import {
   LinkError,
   parseLink,
   targetLabel,
+  targetLabelOf,
   targetPersistForm,
   targetPrefix,
 } from './link';
@@ -130,5 +131,13 @@ describe('target helpers', () => {
     const lan = parseLink(`http://192.168.1.5:5735/c/${testCap}/`);
     expect(lan.gateway).toBe(true); // /c/ 前缀还在，API 路径要带
     expect(targetLabel(lan)).toBe('局域网 · 192.168.1.5:5735');
+  });
+
+  it('labelOf 以记录里的 kind 为准，不按主机名猜', () => {
+    // 198.18.x 是代理/VPN 网段，主机名推断会当成网关；桌面回报的 kind 才是准的。
+    expect(targetLabelOf('http://198.18.0.1:5735', 'lan')).toBe('局域网 · 198.18.0.1:5735');
+    expect(targetLabelOf('http://192.168.4.21:5735', 'gateway')).toBe(
+      '网关 · 192.168.4.21:5735',
+    );
   });
 });

@@ -11,7 +11,7 @@
 import { create } from 'zustand';
 
 import { Client, APIError, isPendingApproval } from '../api/client';
-import { endpointKind, parseLink, targetLabel, type Target } from '../api/link';
+import { parseLink, targetLabel, type Target } from '../api/link';
 import {
   activeTarget,
   chooseBestBase,
@@ -243,14 +243,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     const next = upsertEndpoint(record, target, { activate: false });
     await savePairing(next);
     set({ record: next });
-    if (result === 'ok') await get().switchEndpoint(target.base);
+    if (result === 'ok') {
+      // 这里刚刚探活过，直接激活，避免 switchEndpoint 再探一次。
+      applyConnection(next, target.base, 'ready', { online: true });
+      void get().refreshSessions();
+      void get().loadSystem();
+    }
     return { reachable: result === 'ok' };
   },
 
   switchEndpoint: async (base) => {
-    const { record, status } = get();
+    const { record, client } = get();
     if (!record || !record.endpoints.some((ep) => ep.base === base)) return;
-    applyConnection(record, base, status === 'pending' ? 'pending' : 'ready');
+    if (client?.target.base === base) return;
+    // 先探活再切：手工切到一个连不上的地址会立刻进入「重连中」，
+    // 用户只能等下一次 failover，观感就是「切了局域网一直转圈」。
+    const result = await probeTarget(targetFor(record, base));
+    if (result === 'fail') {
+      throw new Error(
+        '连不上这个地址。请确认手机和电脑在同一网络、桌面已开启局域网访问；网关地址不受影响。',
+      );
+    }
+    applyConnection(record, base, result === 'pending' ? 'pending' : 'ready', {
+      online: result === 'ok',
+    });
     void get().refreshSessions();
     void get().loadSystem();
   },
@@ -276,9 +292,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   preferLAN: async () => {
-    const { record, target, status, sessions } = get();
-    if (status !== 'ready' || !record || !target || switching) return;
-    if (endpointKind(target) === 'lan') return;
+    const { record, status, sessions } = get();
+    if (status !== 'ready' || !record || switching) return;
+    // 用记录里的 kind 判断当前是不是局域网（198.18.x 这类代理网段按主机名
+    // 会推断成网关，但桌面明确回报它是局域网候选）。
+    const activeKind = record.endpoints.find((ep) => ep.base === record.activeBase)?.kind;
+    if (activeKind === 'lan') return;
     // 正在跑轮次时不主动换路：断流重连会打断用户对输出的观察。
     // 当前地址真的死了会走 tryFailover，那条路径不受这个限制。
     if (sessions.some((s) => s.running)) return;
@@ -491,8 +510,15 @@ function applyConnection(
   status: Status,
   extra: Partial<AppState> = {},
 ): void {
-  const next = withActive(record, base);
+  const active = withActive(record, base);
+  // 切过去之前已经探活成功（或 hydrate 健康检查通过）：顺手记一次可用，
+  // 地址列表不会出现「当前使用 · 尚未连接过」这种自相矛盾的状态。
+  const next = status === 'ready' ? markEndpointOk(active, base) : active;
   const target = targetFor(next, base);
+  if (status === 'ready') {
+    // 新的健康连接窗口：下一次心跳失败应立即允许回退，不再吃旧的 20s 冷却。
+    lastFailoverAt = 0;
+  }
   useAppStore.setState({
     record: next,
     target,

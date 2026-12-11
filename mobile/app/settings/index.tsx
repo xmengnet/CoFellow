@@ -2,6 +2,8 @@ import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { Fragment, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   Switch,
@@ -23,8 +25,7 @@ import {
   Sparkles,
 } from 'lucide-react-native';
 
-import { targetLabel } from '../../src/api/link';
-import { targetFor } from '../../src/api/pairing';
+import { targetLabel, targetLabelOf } from '../../src/api/link';
 import {
   getNotificationsEnabled,
   setNotificationsEnabled,
@@ -63,6 +64,8 @@ export default function SettingsHomeScreen() {
   const themeMode = usePreferencesStore((s) => s.themeMode);
 
   const [notifyOn, setNotifyOn] = useState(true);
+  // 手动切地址要先探活（最多 ~2s），期间锁住整个列表避免连点。
+  const [switchingBase, setSwitchingBase] = useState('');
 
   // 进入页面就刷新一次设备信息：用户很可能是刚在电脑上换过版本/改过名。
   useEffect(() => {
@@ -76,6 +79,12 @@ export default function SettingsHomeScreen() {
   const name = system?.hostname?.trim();
   const version = system?.version?.trim();
   const online = status === 'ready' && connected;
+  const activeEndpoint = record?.endpoints.find((ep) => ep.base === record.activeBase);
+  const connectionLabel = activeEndpoint
+    ? targetLabelOf(activeEndpoint.base, activeEndpoint.kind)
+    : target
+      ? targetLabel(target)
+      : '未配对';
 
   return (
     <SettingsPage title="设置">
@@ -90,8 +99,8 @@ export default function SettingsHomeScreen() {
           os={system?.os}
           osName={system?.osName}
           arch={system?.arch}
-          targetLabelText={target ? targetLabel(target) : '未配对'}
-          address={target ? target.base : '—'}
+          targetLabelText={connectionLabel}
+          address={record?.activeBase || (target ? target.base : '—')}
           workspace={system?.workspacePath || '—'}
         />
       </SettingsSection>
@@ -107,21 +116,38 @@ export default function SettingsHomeScreen() {
               <Fragment key={ep.base}>
                 {i > 0 ? <SettingsDivider /> : null}
                 <SettingsRow
-                  label={targetLabel(targetFor(record, ep.base))}
+                  label={targetLabelOf(ep.base, ep.kind)}
                   description={
-                    active
-                      ? `当前使用 · ${lastOkText(ep.lastOkAt)}`
-                      : lastOkText(ep.lastOkAt)
+                    switchingBase === ep.base
+                      ? '正在检查这个地址…'
+                      : active
+                        ? `当前使用 · ${lastOkText(ep.lastOkAt)}`
+                        : lastOkText(ep.lastOkAt)
                   }
                   right={
                     active ? (
                       <Check color={theme.success} size={18} />
+                    ) : switchingBase === ep.base ? (
+                      <ActivityIndicator size="small" color={theme.textTertiary} />
                     ) : (
                       <Text style={{ color: theme.textTertiary, fontSize: 12 }}>切换</Text>
                     )
                   }
+                  disabled={Boolean(switchingBase) && switchingBase !== ep.base}
                   onPress={
-                    active ? undefined : () => void switchEndpoint(ep.base)
+                    active || switchingBase
+                      ? undefined
+                      : () => {
+                          setSwitchingBase(ep.base);
+                          void switchEndpoint(ep.base)
+                            .catch((e) => {
+                              Alert.alert(
+                                '切换失败',
+                                e instanceof Error ? e.message : String(e),
+                              );
+                            })
+                            .finally(() => setSwitchingBase(''));
+                        }
                   }
                 />
               </Fragment>

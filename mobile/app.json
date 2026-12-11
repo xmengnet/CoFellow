@@ -27,6 +27,14 @@
       "expo-router",
       "./plugins/withMavenMirrors",
       [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "扫描桌面端「远程设备」里的配对二维码"

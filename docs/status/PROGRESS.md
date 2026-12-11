@@ -67,6 +67,30 @@
 
 ---
 
+## 2026-12-11 局域网 release APK 一直重连：Android 禁明文 HTTP
+
+> **现象**：手机切到局域网地址后一直「连接中断，正在重连」，随后自动回退网关；
+> 地址列表里局域网从未成功过，网关显示可用。
+
+**根因**：Expo/RN 的 **release manifest 没有 `usesCleartextTraffic`**（debug 模板自带
+`true`），Android 9+ 默认禁明文 HTTP；局域网是 `http://ip:5735`，所有请求（包括
+`/api/health` 探活）在系统层直接被拒。网关是 HTTPS，所以只有网关能用。
+对比 `merged_manifest/release` 与 `debug` 的 `<application>` 已确认。
+
+**修复**
+- `mobile/app.json` 增加 `expo-build-properties` 的 `android.usesCleartextTraffic: true`
+  （prebuild 时写入 manifest；局域网是用户自建的 HTTP 桌面，这是产品前提）。
+- 当前 `android/` 是生成物、构建脚本复用时不重跑 prebuild，手工同步了 manifest
+  属性；重新 prebuild 会得到同样结果。
+- 手动切地址改为「**先探活再切**」：连不上就 Alert 并保留原连接，不再先切过去
+  再等 failover；切换成功时记录 `lastOkAt`，列表不再出现「当前使用 · 尚未连接过」。
+- 地址标签改用记录里的 `kind`（198.18.x 这类代理/VPN 网段不再误标成网关）。
+- `applyConnection` 重置 failover 冷却，手动切换后的首次失败可立即回退。
+
+**验证**：release merged manifest 含 `android:usesCleartextTraffic="true"`；
+mobile `tsc --noEmit` + vitest 569；桌面本机 `curl http://192.168.4.21:5735/api/health`
+返回 200，`/api/system.remote.lan` 正常。
+
 ## 2026-12-10 手机端连接记录：一台桌面多条地址 + 自动选路
 
 > **问题**：网关链接与局域网链接共用同一个配对码，但手机端只存一条 Target；

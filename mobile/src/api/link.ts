@@ -93,8 +93,17 @@ export function targetPersistForm(t: Target): string {
 
 /** targetLabel 是设置页/未配对页展示用的人读描述。 */
 export function targetLabel(t: Target): string {
-  const host = hostOf(t.base);
-  return (endpointKind(t) === 'lan' ? '局域网 · ' : '网关 · ') + host;
+  return targetLabelOf(t.base, endpointKind(t));
+}
+
+/**
+ * targetLabelOf 按记录里的接入类型生成标签。
+ *
+ * 地址簿里学到的 kind 是桌面 /api/system 明确告知的，比按主机名推断可靠
+ * （例如 198.18.x 这类代理/VPN 网段会被推断成网关，实际是局域网候选）。
+ */
+export function targetLabelOf(base: string, kind: EndpointKind): string {
+  return endpointKindText(kind) + ' · ' + hostOf(base);
 }
 
 function hostOf(raw: string): string {
