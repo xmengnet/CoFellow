@@ -150,6 +150,25 @@ export interface ToolStepItem {
 import type { ContextBreakdown, PendingInteraction } from '@shared/contract';
 export type { ContextBreakdown, PendingInteraction, PendingKind } from '@shared/contract';
 
+/**
+ * SubagentListItem 是 GET /api/sessions/{id}/subagents 的条目。
+ *
+ * 形状与手机端 SubagentListItem、服务端 SubagentSummary 一致：
+ * childSessionId 可直接打开只读子会话，running/status/summary 用于胶囊与卡片。
+ */
+export interface SubagentListItem {
+  agentId?: string;
+  childSessionId?: string;
+  subagentType?: string;
+  title?: string;
+  status: string;
+  summary?: string;
+  startedAt?: string;
+  endedAt?: string;
+  parentToolCallId?: string;
+  running?: boolean;
+}
+
 export interface SnapshotResponse {
   session: {
     id: string;

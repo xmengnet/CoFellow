@@ -1679,3 +1679,82 @@
 .empty-hero__avatar {
   margin-bottom: 14px;
 }
+
+/* ── 侧栏以手机端为准：主机行 + 行距/字号 ───────────────────────────────── */
+
+.app-sidebar__host-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 8px;
+}
+
+.app-sidebar__host-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+}
+
+.app-sidebar__host-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-sidebar__host-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-quaternary);
+}
+
+.app-sidebar__host-dot[data-online] {
+  background: var(--color-success);
+}
+
+.app-sidebar__host-settings {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.app-sidebar__host-settings:hover {
+  background: var(--color-fill-tertiary);
+  color: var(--color-text);
+}
+
+/* 行高与分区标题对齐手机会话列表页（15-16px 层级，触控高度保持 40px）。 */
+.app-sidebar .ui-nav-row {
+  height: 40px;
+  font-size: 15px;
+}
+
+.app-sidebar .ui-section-header {
+  height: 40px;
+}
+
+.app-sidebar .ui-section-title {
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+}

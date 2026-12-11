@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   Check,
   Cpu,
@@ -26,6 +27,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { toast } from '../../ui/primitives';
 import { McpServerDialog } from './McpServerDialog';
 import { AppearanceSection } from './AppearanceSection';
+import { SettingsHome } from './SettingsHome';
+import type { SettingsTarget } from '@shared/navigation';
 import {
   isWebNotificationEnabled,
   requestWebNotificationPermission,
@@ -109,9 +112,43 @@ function skillSourceLabel(source?: string): string {
   }
 }
 
+/** 设置子页标题（与 shared/navigation 的 label 对齐）。 */
+const DETAIL_TITLES: Record<string, string> = {
+  appearance: '外观',
+  notifications: '通知',
+  model: '默认模型',
+  skills: '技能',
+  instructions: '个性化指令',
+  mcp: 'MCP 服务器',
+};
+
+/** 设置行 → 现有 AppView 的映射；没有映射的走设置子页。 */
+const VIEW_TARGETS: Partial<
+  Record<SettingsTarget, 'usage' | 'automations' | 'memory' | 'knowledge' | 'archives' | 'plugins'>
+> = {
+  usage: 'usage',
+  automations: 'automations',
+  memory: 'memory',
+  knowledge: 'knowledge',
+  archives: 'archives',
+  plugins: 'plugins',
+  market: 'plugins',
+};
+
 export const SettingsView: React.FC = () => {
   const skills = useAppStore((s) => s.skills);
   const loadSkillsAndTools = useAppStore((s) => s.loadSkillsAndTools);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  // 设置首页 → 子页（结构化编辑器）或现有 AppView（数据/自动化/记忆/知识库/归档/插件）。
+  const [detail, setDetail] = useState<SettingsTarget | null>(null);
+  const openSetting = (target: SettingsTarget) => {
+    const view = VIEW_TARGETS[target];
+    if (view) {
+      setActiveView(view);
+      return;
+    }
+    setDetail(target);
+  };
 
   const [instructions, setInstructions] = useState<UserInstructions | null>(null);
   const [draft, setDraft] = useState<string>('');
@@ -260,6 +297,10 @@ export const SettingsView: React.FC = () => {
   const maxBytes = instructions?.maxBytes || 102400;
   const overLimit = bytes > maxBytes;
 
+  if (detail === null) {
+    return <SettingsHome onOpen={openSetting} />;
+  }
+
   return (
     <div
       style={{
@@ -279,37 +320,34 @@ export const SettingsView: React.FC = () => {
           gap: 10,
         }}
       >
-        <div
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--color-fill-tertiary)',
-            color: 'var(--color-text-secondary)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
+        <button
+          className="settings-detail__back"
+          onClick={() => setDetail(null)}
+          type="button"
         >
-          <ScrollText size={17} />
-        </div>
-        <div>
-          <div style={{ fontSize: 20, fontWeight: 600 }}>设置</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
-            个性化指令、MCP 服务器与已装载技能
-          </div>
+          <ArrowLeft size={14} />
+          设置
+        </button>
+        <div style={{ fontSize: 17, fontWeight: 600 }}>
+          {DETAIL_TITLES[detail] ?? '设置'}
         </div>
       </div>
 
       <div style={{ maxWidth: 1000, margin: '0 auto', padding: '22px 28px 48px 28px' }}>
+        <Section hidden={detail !== 'model'} icon={<Cpu size={14} />} title="默认模型" desc="新建会话使用">
+          <ModelDefaultSection />
+        </Section>
+
         {/* 外观：主题模式与字号。规则来自 shared/preferences（手机端同源）。 */}
-        <Section icon={<Palette size={14} />} title="外观" desc="主题与字号">
+        <Section icon={<Palette size={14} />} hidden={detail !== 'appearance'}
+          title="外观" desc="主题与字号">
           <AppearanceSection />
         </Section>
 
         {/* 个性化指令 */}
         <Section
           icon={<ScrollText size={14} />}
+          hidden={detail !== 'instructions'}
           title="个性化指令"
           desc={instructions ? instructions.filePath : '每轮对话注入系统提示词'}
           action={
@@ -400,6 +438,7 @@ export const SettingsView: React.FC = () => {
         {/* MCP 服务器 */}
         <Section
           icon={<Plug size={14} />}
+          hidden={detail !== 'mcp'}
           title="MCP 服务器"
           desc={`${servers.length} 个已配置`}
           action={
@@ -584,6 +623,7 @@ export const SettingsView: React.FC = () => {
         {/* 浏览器通知（Web 端 P2 能力） */}
         <Section
           icon={<Bell size={14} />}
+          hidden={detail !== 'notifications'}
           title="浏览器通知"
           desc={notifyPermission === 'granted' ? '任务完成或有待办时提醒' : '需要浏览器授权'}
         >
@@ -650,6 +690,7 @@ export const SettingsView: React.FC = () => {
         {/* 已装载技能 */}
         <Section
           icon={<Plug size={14} />}
+          hidden={detail !== 'skills'}
           title="已装载技能"
           desc={`${skills.length} 个`}
           action={
@@ -881,13 +922,74 @@ export const SettingsView: React.FC = () => {
   );
 };
 
+/** ModelDefaultSection 读写全局默认模型（影响新建会话，不改已有会话）。 */
+const ModelDefaultSection: React.FC = () => {
+  const modelsData = useAppStore((s) => s.modelsData);
+  const loadModels = useAppStore((s) => s.loadModels);
+  const [saving, setSaving] = useState(false);
+  const options = (modelsData?.providers ?? []).flatMap((provider) =>
+    provider.models.map((model) => ({
+      key: `${provider.id}/${model.id}`,
+      label: `${provider.name} · ${model.name}`,
+    }))
+  );
+  const current = modelsData?.selection
+    ? `${modelsData.selection.providerId}/${modelsData.selection.modelId}`
+    : '';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <select
+        disabled={saving || options.length === 0}
+        onChange={async (event) => {
+          const [providerId, modelId] = event.target.value.split('/');
+          if (!providerId || !modelId) return;
+          setSaving(true);
+          try {
+            await api.switchGlobalModel({ providerId, modelId });
+            await loadModels();
+            toast('已更新默认模型', 'default');
+          } catch (cause) {
+            toast(cause instanceof Error ? cause.message : String(cause), 'error');
+          } finally {
+            setSaving(false);
+          }
+        }}
+        style={{
+          height: 32,
+          padding: '0 10px',
+          borderRadius: 'var(--radius-sm)',
+          border: '1px solid var(--color-border-secondary)',
+          background: 'var(--color-bg-container)',
+          color: 'var(--color-text)',
+          fontSize: 13,
+        }}
+        value={current}
+      >
+        {options.length === 0 && <option value="">未加载到模型</option>}
+        {options.map((option) => (
+          <option key={option.key} value={option.key}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
+        影响新建会话；已有会话在输入框里单独选择模型与思考档位。
+      </span>
+    </div>
+  );
+};
+
 const Section: React.FC<{
   icon: React.ReactNode;
   title: string;
   desc?: string;
   action?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ icon, title, desc, action, children }) => (
+  /** 设置子页：只渲染当前选中的 Section，其余保持挂载但不显示。 */
+  hidden?: boolean;
+}> = ({ icon, title, desc, action, children, hidden }) => {
+  if (hidden) return null;
+  return (
   <div
     style={{
       padding: '16px 18px',
@@ -928,7 +1030,8 @@ const Section: React.FC<{
     </div>
     {children}
   </div>
-);
+  );
+};
 
 const iconBtnStyle: React.CSSProperties = {
   width: 28,

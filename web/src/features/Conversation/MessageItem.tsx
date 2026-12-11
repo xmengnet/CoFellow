@@ -16,6 +16,8 @@ interface MessageItemProps {
   sessionId?: string;
   isGenerating: boolean;
   onEditResend: (messageIndex: number, newText: string) => Promise<void>;
+  /** 只读查看（子智能体时间线）：隐藏编辑入口，其余渲染与主对话一致。 */
+  readOnly?: boolean;
 }
 
 function formatClock(value?: string): string {
@@ -25,9 +27,22 @@ function formatClock(value?: string): string {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function MessageItem({ row, sessionId, isGenerating, onEditResend }: MessageItemProps) {
+export function MessageItem({
+  row,
+  sessionId,
+  isGenerating,
+  onEditResend,
+  readOnly,
+}: MessageItemProps) {
   if (row.kind === 'user') {
-    return <UserMessage isGenerating={isGenerating} onEditResend={onEditResend} row={row} />;
+    return (
+      <UserMessage
+        isGenerating={isGenerating}
+        onEditResend={onEditResend}
+        readOnly={readOnly}
+        row={row}
+      />
+    );
   }
   return <AssistantMessage row={row} sessionId={sessionId} />;
 }
@@ -36,10 +51,12 @@ function UserMessage({
   row,
   isGenerating,
   onEditResend,
+  readOnly,
 }: {
   row: HistoryRow;
   isGenerating: boolean;
   onEditResend: (messageIndex: number, newText: string) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(row.text);
@@ -47,7 +64,7 @@ function UserMessage({
   // 跨会话消息不是用户敲的：不提供「编辑并重发」（替别人重写请求没有意义）。
   const fromElsewhere = Boolean(row.origin);
   const messageIndex = row.sourceIndex;
-  const canEdit = typeof messageIndex === 'number' && !isGenerating && !fromElsewhere;
+  const canEdit = typeof messageIndex === 'number' && !isGenerating && !fromElsewhere && !readOnly;
   const images = userImages(row.images);
 
   const copy = () => {

@@ -10,6 +10,7 @@ import { TerminalDrawer } from '../Terminal/TerminalDrawer';
 import { baseName, cleanSessionTitle } from '../../lib/format';
 import { ProductAvatar } from '../../ui/ProductAvatar';
 import { MessageItem } from './MessageItem';
+import { SubagentDirectoryProvider } from './SubagentDirectory';
 import { Welcome } from './Welcome';
 import { WorkingStatusRow } from './WorkingStatusRow';
 import { buildChatRows } from './model';
@@ -111,6 +112,11 @@ export function ChatView() {
   }
 
   return (
+    <SubagentDirectoryProvider
+      messageCount={messages.length}
+      running={activeSnapshot?.running}
+      sessionId={activeSessionId}
+    >
     <div className="chat-root">
       <header className="chat-header">
         <div className="chat-header__inner">
@@ -226,5 +232,6 @@ export function ChatView() {
         <SidePane sessionId={activeSessionId} workspaceDir={fullWorkspace} />
       </div>
     </div>
+    </SubagentDirectoryProvider>
   );
 }

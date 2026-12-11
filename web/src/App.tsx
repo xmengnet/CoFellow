@@ -37,12 +37,24 @@ export const App: React.FC = () => {
   const recoverSession = useAppStore((s) => s.recoverSession);
   const connection = useAppStore((s) => s.connection);
   const activeView = useAppStore((s) => s.activeView);
+  const setActiveView = useAppStore((s) => s.setActiveView);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const isMobile = useIsMobile();
   // 手机端两页壳：列表页（home）/ 内容页（content）。页面身份进 history，
   // 系统返回键因此可以从内容页回到列表页，而不是直接退出 App。
   const { page, openContent, backToHome } = useMobilePage(isMobile);
+
+  // 设置子页：以手机端为准后，这些页面只从「设置」进入；返回应回设置而不是任务列表。
+  const SETTINGS_SUBVIEWS = new Set(['usage', 'automations', 'memory', 'knowledge', 'archives', 'plugins']);
+  const isSettingsSubview = SETTINGS_SUBVIEWS.has(activeView);
+  const backFromView = () => {
+    if (activeView === 'settings' || activeView === 'chat') {
+      backToHome();
+      return;
+    }
+    setActiveView('settings');
+  };
 
   useEffect(() => {
     void init();
@@ -140,7 +152,10 @@ export const App: React.FC = () => {
           ) : (
             <>
               <header className="mobile-nav">
-                <IconButton label="返回任务列表" onClick={backToHome}>
+                <IconButton
+                  label={isSettingsSubview ? '返回设置' : '返回任务列表'}
+                  onClick={backFromView}
+                >
                   <ArrowLeft size={20} />
                 </IconButton>
                 <span className="mobile-nav__title">{VIEW_TITLES[activeView] ?? ''}</span>
@@ -177,6 +192,22 @@ export const App: React.FC = () => {
           </IconButton>
         </div>
 
+        {isSettingsSubview && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 16px',
+              borderBottom: '1px solid var(--color-border-secondary)',
+            }}
+          >
+            <IconButton label="返回设置" onClick={() => setActiveView('settings')}>
+              <ArrowLeft size={18} />
+            </IconButton>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>{VIEW_TITLES[activeView] ?? ''}</span>
+          </div>
+        )}
         {content}
       </div>
 

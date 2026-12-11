@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   Check,
   ChevronRight,
   Copy,
@@ -15,12 +16,14 @@ import type { ToolStepItem } from '../../types';
 import { IconButton } from '../../ui/primitives';
 import {
   buildToolCard,
+  type AgentCard,
   type BashCard,
   type FileCard,
   type GenericCard,
 } from '@shared/tool-cards';
 import type { ToolView } from '@shared/history';
 import { WebFetchCard, WebSearchCard } from './WebToolCards';
+import { useSubagentDirectory } from './SubagentDirectory';
 
 interface ToolCallRowProps {
   tool: ToolStepItem;
@@ -75,7 +78,13 @@ function statusIcon(status: 'running' | 'error' | 'done') {
  * 标题取哪个字段、状态怎么措辞都只有一处定义。这里只负责把它画成 HTML。
  */
 export function ToolCallRow({ tool }: ToolCallRowProps) {
-  const card = useMemo(() => buildToolCard(asToolView(tool)), [tool]);
+  const { byToolCallId, openSubagent } = useSubagentDirectory();
+  // Agent/Task 卡片用持久化目录匹配项补终态/摘要——后台子代理的父级工具
+  // 早就 done（只回了一句 launched in background），只看工具状态会误报“已完成”。
+  const card = useMemo(
+    () => buildToolCard(asToolView(tool), byToolCallId.get(tool.id)),
+    [tool, byToolCallId]
+  );
 
   // 联网类走专用卡片：它们有独立的信息结构（结果列表 / 页面信息），
   // 与「一行摘要 + 展开详情」不同形。
@@ -90,6 +99,14 @@ export function ToolCallRow({ tool }: ToolCallRowProps) {
   }
   if (card.kind === 'file') {
     return <FileRow card={card} />;
+  }
+  if (card.kind === 'agent') {
+    return (
+      <AgentRow
+        card={card}
+        onOpen={() => openSubagent(card.childSessionId, card.title)}
+      />
+    );
   }
   return <GenericRow card={card} />;
 }
@@ -159,6 +176,48 @@ function DetailBlock({ input, output, isError }: { input: string; output: string
         </div>
       )}
       {!input && !output && <span className="chat-tool__detail-label">暂无输出</span>}
+    </div>
+  );
+}
+
+function AgentRow({ card, onOpen }: { card: AgentCard; onOpen: () => void }) {
+  const openable = Boolean(card.childSessionId);
+  const status: 'running' | 'error' | 'done' = card.running
+    ? 'running'
+    : card.statusText === '失败'
+      ? 'error'
+      : 'done';
+  const content = (
+    <>
+      <span className="chat-tool__status" data-status={status}>
+        {statusIcon(status)}
+      </span>
+      <Bot className="chat-tool__icon" size={13} />
+      <span className="chat-tool__label chat-tool__label--agent">{card.title}</span>
+      <span className="chat-tool__tag">{card.typeLabel}</span>
+      <span className="chat-tool__agent-status" data-status={status}>
+        {card.statusText}
+      </span>
+      {openable && <span className="chat-tool__open">查看</span>}
+    </>
+  );
+  return (
+    <div className="chat-tool chat-tool--agent">
+      {openable ? (
+        <button
+          className="chat-tool__toggle"
+          onClick={onOpen}
+          title="查看子智能体时间线"
+          type="button"
+        >
+          {content}
+        </button>
+      ) : (
+        <div className="chat-tool__toggle" title={card.title}>
+          {content}
+        </div>
+      )}
+      {card.summary && <div className="chat-tool__agent-summary">{card.summary}</div>}
     </div>
   );
 }

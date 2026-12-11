@@ -2,6 +2,7 @@ import { Moon, Settings, Sun } from 'lucide-react';
 import type { AppView } from '../../store/useAppStore';
 import { useAppStore } from '../../store/useAppStore';
 import { assetUrl } from '../../lib/basePath';
+import { useIsMobile } from '../../lib/useMediaQuery';
 import { IconButton } from '../../ui/primitives';
 
 interface SidebarFooterProps {
@@ -12,6 +13,11 @@ interface SidebarFooterProps {
 export function SidebarFooter({ activeView, onNavigate }: SidebarFooterProps) {
   const theme = useAppStore((state) => state.theme);
   const setTheme = useAppStore((state) => state.setTheme);
+  const isMobile = useIsMobile();
+
+  // 手机宽度：设置入口已在主机行，底部再放一条品牌栏会挤占列表高度；
+  // 与手机端（RN）一致，手机形态不显示页脚。
+  if (isMobile) return null;
 
   return (
     <div className="app-sidebar__footer">

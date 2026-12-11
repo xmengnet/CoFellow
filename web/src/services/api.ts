@@ -24,6 +24,7 @@ import {
   SkillDetail,
   SkillInfo,
   SnapshotResponse,
+  SubagentListItem,
   SubmitResponse,
   ToolInfo,
   TurnEvent,
@@ -146,6 +147,18 @@ export const api = {
 
   async getSessionSnapshot(id: string): Promise<SnapshotResponse> {
     return request<SnapshotResponse>(`/api/sessions/${encodeURIComponent(id)}`);
+  },
+
+  /**
+   * listSubagents 取某个会话派生的全部子智能体（running + ended）。
+   *
+   * 与手机端同一接口；返回 null 字段时归一成空数组，调用方不必再判空。
+   */
+  async listSubagents(sessionId: string): Promise<SubagentListItem[]> {
+    const res = await request<{ items?: SubagentListItem[] | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents`,
+    );
+    return Array.isArray(res.items) ? res.items : [];
   },
 
   async updateSession(

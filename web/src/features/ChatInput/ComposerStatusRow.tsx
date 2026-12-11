@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import { ChevronRight, FileDiff, ListTodo, Users } from 'lucide-react';
-import {
-  currentTurnFileChanges,
-  currentTurnSubagents,
-  latestTodos,
-} from '@shared/status';
+import { currentTurnFileChanges, latestTodos } from '@shared/status';
 import type { HistoryRow } from '@shared/history';
-import type { SubagentView } from '@shared/status';
+import {
+  mergeSubagentDirectory,
+  subagentCapsule,
+  subagentChipText,
+  type SubagentDirectoryItem,
+} from '@shared/subagents';
+import { useSubagentDirectory } from '../Conversation/SubagentDirectory';
 
 /**
  * ComposerStatusRow 是输入框上方的状态胶囊行：待办 / 本轮文件变更 / 子智能体。
@@ -24,9 +26,14 @@ import type { SubagentView } from '@shared/status';
 export function ComposerStatusRow({ rows }: { rows: HistoryRow[] }) {
   const [open, setOpen] = useState<null | 'todos' | 'changes' | 'subagents'>(null);
 
+  const { apiItems, openSubagent } = useSubagentDirectory();
   const todos = useMemo(() => latestTodos(rows), [rows]);
   const changes = useMemo(() => currentTurnFileChanges(rows), [rows]);
-  const subagents = useMemo(() => currentTurnSubagents(rows), [rows]);
+  // 子智能体：本轮工具行 + 持久化目录合并（运行中始终保留，已结束留到下次发送）。
+  const subagents = useMemo(
+    () => subagentCapsule(mergeSubagentDirectory(rows, apiItems)),
+    [rows, apiItems]
+  );
 
   const hasAny = Boolean(todos || changes || subagents);
   if (!hasAny) return null;
@@ -67,10 +74,7 @@ export function ComposerStatusRow({ rows }: { rows: HistoryRow[] }) {
             label="子智能体"
             onClick={() => setOpen(open === 'subagents' ? null : 'subagents')}
           >
-            <span className="composer-status__text">
-              子智能体 {subagents.total}
-              {subagents.running > 0 && ` · ${subagents.running} 运行中`}
-            </span>
+            <span className="composer-status__text">{subagentChipText(subagents)}</span>
           </Chip>
         )}
       </div>
@@ -92,7 +96,9 @@ export function ComposerStatusRow({ rows }: { rows: HistoryRow[] }) {
 
           {open === 'todos' && todos && <TodoTable items={todos.items} />}
           {open === 'changes' && changes && <ChangesTable files={changes.files} />}
-          {open === 'subagents' && subagents && <SubagentsTable items={subagents.items} />}
+          {open === 'subagents' && subagents && (
+            <SubagentsTable items={subagents.items} onOpen={openSubagent} />
+          )}
         </div>
       )}
     </div>
@@ -170,19 +176,45 @@ function ChangesTable({ files }: { files: Array<{ path: string; added: number; r
   );
 }
 
-function SubagentsTable({ items }: { items: SubagentView[] }) {
+function SubagentsTable({
+  items,
+  onOpen,
+}: {
+  items: SubagentDirectoryItem[];
+  onOpen: (childSessionId?: string, title?: string) => void;
+}) {
   return (
     <ul className="composer-status__list">
-      {items.map((item, index) => {
-        const running = item.status === 'running';
-        return (
-          <li className="composer-status__row" key={`${item.name}-${index}`}>
-            <span className="composer-status__dot" data-status={running ? 'in_progress' : 'completed'} />
-            <span className="composer-status__row-text">{item.name}</span>
-            <span className="composer-status__row-meta">{running ? '运行中' : '已完成'}</span>
-          </li>
-        );
-      })}
+      {items.map((item) => (
+        <li className="composer-status__row" key={item.key}>
+          <span className="composer-status__dot" data-status={dotStatus(item.phase)} />
+          <span className="composer-status__row-text" title={item.title}>
+            {item.title}
+          </span>
+          {item.summary && (
+            <span className="composer-status__subagent-summary" title={item.summary}>
+              {item.summary}
+            </span>
+          )}
+          <span className="composer-status__row-meta">{item.statusText}</span>
+          {item.childSessionId && (
+            <button
+              className="composer-status__row-action"
+              onClick={() => onOpen(item.childSessionId, item.title)}
+              type="button"
+            >
+              查看
+            </button>
+          )}
+        </li>
+      ))}
     </ul>
   );
+}
+
+/** dotStatus 把子智能体阶段折成状态点色档（复用胶囊现有三档）。 */
+function dotStatus(phase: SubagentDirectoryItem['phase']): 'in_progress' | 'completed' | 'error' {
+  if (phase === 'running' || phase === 'pending') return 'in_progress';
+  if (phase === 'failed') return 'error';
+  return 'completed';
 }
