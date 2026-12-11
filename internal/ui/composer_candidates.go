@@ -265,13 +265,43 @@ type sessionCandidate struct {
 	ID          string
 	Title       string
 	Description string
+	// WorkspacePath 只用于 @ 面板的「当前工作区」过滤，不参与展示。
+	WorkspacePath string
 }
 
 // sessionCandidates 返回 # 菜单的会话候选，按最近更新时间排序。
 // 缓存只存最近 2 秒的全量列表，查询过滤仍按当前 query 实时计算。
 func (app *ChatApp) sessionCandidates() []sessionCandidate {
+	return app.sessionCandidatesFor(app.SessionMenuQuery, "", false)
+}
+
+// mentionSessionCandidates 返回 @ 面板「对话」分组的候选。
+//
+// 与原版一致：@ 只列**当前工作区**的会话，跨工作区的引用留给 # 面板
+// （原版路由见 mentions/mentionPanelRouting.ts 的 getSessionMentionWorkspaceScope）。
+func (app *ChatApp) mentionSessionCandidates() []sessionCandidate {
+	root := app.composerWorkspaceRoot()
+	if strings.TrimSpace(root) == "" {
+		// 草稿没有工作区时不过滤：不能让面板凭空变空。
+		return app.sessionCandidatesFor(app.MentionMenuQuery, "", false)
+	}
+	return app.sessionCandidatesFor(app.MentionMenuQuery, root, true)
+}
+
+// sessionCandidatesFor 按 query 过滤并按更新时间排序，最多 sessionMenuMaxVisible 条。
+// scopeRoot 非空时只保留该工作区的会话（@ 面板的 current-workspace 口径）。
+func (app *ChatApp) sessionCandidatesFor(q, scopeRoot string, scopeToWorkspace bool) []sessionCandidate {
 	all := app.sessionMentionCandidates()
-	q := strings.TrimSpace(app.SessionMenuQuery)
+	if scopeToWorkspace {
+		scoped := make([]sessionCandidate, 0, len(all))
+		for _, candidate := range all {
+			if sameWorkspacePath(candidate.WorkspacePath, scopeRoot) {
+				scoped = append(scoped, candidate)
+			}
+		}
+		all = scoped
+	}
+	q = strings.TrimSpace(q)
 	if strings.TrimSpace(q) == "" {
 		if len(all) > sessionMenuMaxVisible {
 			return append([]sessionCandidate(nil), all[:sessionMenuMaxVisible]...)
@@ -343,13 +373,23 @@ func (app *ChatApp) sessionMentionCandidates() []sessionCandidate {
 				description = base + " · " + description
 			}
 		}
-		out = append(out, sessionCandidate{ID: meta.ID, Title: title, Description: description})
-		if len(out) >= 50 {
+		out = append(out, sessionCandidate{ID: meta.ID, Title: title, Description: description, WorkspacePath: meta.WorkspacePath})
+		// 全量列表只做安全上限：@ 面板还要按工作区过滤，过早截断会让老会话
+		// 在所在项目里搜不到（展示层再按 20 条截断）。
+		if len(out) >= 200 {
 			break
 		}
 	}
 	app.sessionMentionCache = out
 	return out
+}
+
+// sameWorkspacePath 比较两个工作区是否同一个目录。
+// 只做尾部分隔符归一：会话库里存的是绝对路径，路径大小写与符号链接差异
+// 按不同目录处理（宁可少列一条，也不把别的项目会话塞进 @ 面板）。
+func sameWorkspacePath(a, b string) bool {
+	trim := func(p string) string { return strings.TrimRight(strings.TrimSpace(p), "/\\") }
+	return trim(a) != "" && trim(a) == trim(b)
 }
 
 func scoreSessionCandidate(c sessionCandidate, query string) (int, bool) {

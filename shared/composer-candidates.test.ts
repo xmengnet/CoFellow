@@ -12,6 +12,7 @@ import {
   filterAppCommands,
   filterPluginCommands,
   filterSessions,
+  filterSessionsInWorkspace,
   filterSkills,
   parseAppCommand,
 } from './composer-candidates';
@@ -152,5 +153,26 @@ describe('filterSessions', () => {
     expect(filterSessions(sessions, '旧', 'current').map((s) => s.id)).toEqual(['old']);
     expect(filterSessions(sessions, 'project', 'current').map((s) => s.id)).toEqual(['new']);
     expect(filterSessions(sessions, 'nope', 'current')).toEqual([]);
+  });
+});
+
+
+describe('filterSessionsInWorkspace', () => {
+  const sessions = [
+    session({ id: 'a', workspacePath: '/home/me/project' }),
+    session({ id: 'b', workspacePath: '/home/me/project/' }),
+    session({ id: 'c', workspacePath: '/home/me/other' }),
+    session({ id: 'd' }),
+  ];
+
+  it('只保留同一工作区，忽略尾部分隔符', () => {
+    expect(
+      filterSessionsInWorkspace(sessions, '/home/me/project').map((s) => s.id),
+    ).toEqual(['a', 'b']);
+  });
+
+  it('工作区缺省时不过滤', () => {
+    expect(filterSessionsInWorkspace(sessions, undefined)).toHaveLength(4);
+    expect(filterSessionsInWorkspace(sessions, '  ')).toHaveLength(4);
   });
 });

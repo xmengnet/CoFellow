@@ -158,7 +158,7 @@ function panelTitle(kind: TriggerKind): string {
     case 'skill':
       return '技能';
     case 'mention':
-      return '文件与文件夹';
+      return '文件与对话';
     default:
       return '对话';
   }
@@ -171,7 +171,7 @@ function emptyText(kind: TriggerKind): string {
     case 'skill':
       return '没有匹配的技能';
     case 'mention':
-      return '没有匹配的文件';
+      return '没有匹配的文件或对话';
     default:
       return '没有匹配的对话';
   }

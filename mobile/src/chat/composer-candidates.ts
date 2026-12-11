@@ -24,6 +24,7 @@ export {
   filesToCandidates,
   filterAppCommands,
   filterPluginCommands,
+  filterSessionsInWorkspace,
   filterSkills,
   parseAppCommand,
 } from '@shared/composer-candidates';

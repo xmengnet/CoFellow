@@ -107,10 +107,36 @@ func (app *ChatApp) skillMenuSections() []composerMenuSection {
 	return []composerMenuSection{{Title: "技能", Items: items}}
 }
 
+// composerMentionItem 是 @ 面板的一行：文件/文件夹，或一条会话引用。
+//
+// 两种候选合成一个列表，上下键才能跨分组连续移动；分区只是渲染分组。
+type composerMentionItem struct {
+	File      mentionCandidate
+	Session   sessionCandidate
+	IsSession bool
+}
+
+// mentionMenuCandidates 返回 @ 面板的全部候选：文件与文件夹在前，会话在后。
+//
+// 顺序对齐原版 CONTEXT_GROUP_ORDER（files → sessions；CoFellow 没有
+// plugins/whiteboards 两类输入框引用）。
+func (app *ChatApp) mentionMenuCandidates() []composerMentionItem {
+	files := app.mentionCandidates()
+	sessions := app.mentionSessionCandidates()
+	out := make([]composerMentionItem, 0, len(files)+len(sessions))
+	for _, candidate := range files {
+		out = append(out, composerMentionItem{File: candidate})
+	}
+	for _, candidate := range sessions {
+		out = append(out, composerMentionItem{Session: candidate, IsSession: true})
+	}
+	return out
+}
+
 func (app *ChatApp) mentionMenuSections() []composerMenuSection {
-	candidates := app.mentionCandidates()
-	items := make([]composerMenuItem, 0, len(candidates))
-	for _, candidate := range candidates {
+	files := app.mentionCandidates()
+	fileItems := make([]composerMenuItem, 0, len(files))
+	for _, candidate := range files {
 		label := candidate.Path
 		tag := ""
 		icon := composerIconFile
@@ -119,7 +145,7 @@ func (app *ChatApp) mentionMenuSections() []composerMenuSection {
 			tag = "文件夹"
 			icon = composerIconFolder
 		}
-		items = append(items, composerMenuItem{
+		fileItems = append(fileItems, composerMenuItem{
 			ID:        "mention:" + candidate.Path,
 			Label:     label,
 			Tag:       tag,
@@ -127,7 +153,23 @@ func (app *ChatApp) mentionMenuSections() []composerMenuSection {
 			LabelGrow: true,
 		})
 	}
-	return []composerMenuSection{{Title: "文件与文件夹", Items: items}}
+
+	sessions := app.mentionSessionCandidates()
+	sessionItems := make([]composerMenuItem, 0, len(sessions))
+	for _, candidate := range sessions {
+		sessionItems = append(sessionItems, composerMenuItem{
+			ID:          "mention-session:" + candidate.ID,
+			Label:       "#" + candidate.Title,
+			Description: candidate.Description,
+			Icon:        composerIconSession,
+			LabelGrow:   true,
+		})
+	}
+
+	return []composerMenuSection{
+		{Title: "文件与文件夹", Items: fileItems},
+		{Title: "对话", Items: sessionItems},
+	}
 }
 
 func (app *ChatApp) sessionMenuSections() []composerMenuSection {
@@ -152,7 +194,7 @@ func composerMenuTexts(kind string) (emptyText, footer string) {
 	case "skill":
 		return "没有匹配的技能", "输入内容以搜索技能"
 	case "mention":
-		return "没有匹配的文件", "输入内容以搜索文件与文件夹"
+		return "没有匹配的文件或对话", "输入内容以搜索文件、文件夹与对话"
 	case "session":
 		return "没有匹配的对话", "输入内容以搜索对话"
 	}
@@ -466,7 +508,7 @@ func (app *ChatApp) composerMenuCount(kind string) int {
 	case "skill":
 		return len(app.skillCandidates())
 	case "mention":
-		return len(app.mentionCandidates())
+		return len(app.mentionMenuCandidates())
 	case "session":
 		return len(app.sessionCandidates())
 	}
@@ -664,7 +706,7 @@ func (app *ChatApp) applySkillCandidate() bool {
 }
 
 func (app *ChatApp) applyMentionCandidate() bool {
-	cands := app.mentionCandidates()
+	cands := app.mentionMenuCandidates()
 	if len(cands) == 0 {
 		return false
 	}
@@ -673,11 +715,17 @@ func (app *ChatApp) applyMentionCandidate() bool {
 		idx = 0
 	}
 	candidate := cands[idx]
-	value := candidate.Path
-	if candidate.IsDir && !strings.HasSuffix(value, "/") {
-		value += "/"
+	if candidate.IsSession {
+		// 会话引用统一落成 canonical `#sess_…`：发送侧与提醒注入都只认这一种载体，
+		// 不再额外造第二套 `@session` 语法。
+		app.replaceActiveToken("mention", "#"+candidate.Session.ID+" ", candidate.Session.ID)
+	} else {
+		value := candidate.File.Path
+		if candidate.File.IsDir && !strings.HasSuffix(value, "/") {
+			value += "/"
+		}
+		app.replaceActiveToken("mention", "@"+value+" ", candidate.File.Path)
 	}
-	app.replaceActiveToken("mention", "@"+value+" ", candidate.Path)
 	app.menuDismissedSignature = ""
 	app.MentionMenuOpen = false
 	return true

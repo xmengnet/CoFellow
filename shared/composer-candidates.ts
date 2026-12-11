@@ -172,6 +172,26 @@ export function filesToCandidates<T extends WorkspaceFileSource>(files: T[]): Fi
 }
 
 /**
+ * filterSessionsInWorkspace 只保留指定工作区的会话。
+ *
+ * 对齐原版 @ 面板的 current-workspace 口径（mentions/mentionPanelRouting.ts
+ * 的 getSessionMentionWorkspaceScope：@ 收窄、# 放宽）。workspacePath 缺省时
+ * 不过滤：草稿没有工作区，列表不能凭空变空。
+ */
+export function filterSessionsInWorkspace<T extends SessionSource>(
+  sessions: T[],
+  workspacePath?: string,
+): T[] {
+  const root = normalizeWorkspacePath(workspacePath);
+  if (!root) return sessions;
+  return sessions.filter((session) => normalizeWorkspacePath(session.workspacePath) === root);
+}
+
+function normalizeWorkspacePath(path?: string): string {
+  return (path ?? '').trim().replace(/[\\/]+$/, '');
+}
+
+/**
  * filterSessions 排除当前会话，按更新时间倒序，最多 20 条。
  *
  * relativeTime 由调用方注入：两端的时间文案实现各自独立（手机在 time.ts，

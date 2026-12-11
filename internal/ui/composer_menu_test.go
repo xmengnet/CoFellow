@@ -323,3 +323,102 @@ func TestSlashNewAppCommandCreatesDraft(t *testing.T) {
 		t.Fatal("/new should enter a new task draft")
 	}
 }
+
+// TestMentionSessionsScopeToCurrentWorkspace：@ 面板的「对话」分组只列当前
+// 工作区的会话（对齐原版 @ 的 current-workspace 口径），跨工作区留给 #。
+func TestMentionSessionsScopeToCurrentWorkspace(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	same, err := store.CreateSession(root, "同工作区任务")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateSession(t.TempDir(), "别的项目任务"); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Draft = true
+	app.DraftWorkspacePath = root
+	app.MentionMenuQuery = ""
+
+	sessions := app.mentionSessionCandidates()
+	if len(sessions) != 1 || sessions[0].ID != same.ID {
+		t.Fatalf("@ sessions = %+v, want only %s", sessions, same.ID)
+	}
+	// # 面板不受工作区限制（原版 # 是 same-authority 范围）。
+	if all := app.sessionCandidates(); len(all) != 2 {
+		t.Fatalf("# session candidates = %+v, want 2", all)
+	}
+}
+
+// TestMentionMenuSelectionInsertsSessionReference：在 @ 里选中会话插入
+// canonical `#sess_…`，与 # 面板一致，发送侧才知道这是会话引用。
+func TestMentionMenuSelectionInsertsSessionReference(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	created, err := store.CreateSession(root, "参考会话")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Draft = true
+	app.DraftWorkspacePath = root
+	app.Input = "@"
+	app.composerCaret = 1
+	app.refreshComposerMenus()
+	if !app.MentionMenuOpen {
+		t.Fatal("mention menu should open")
+	}
+	if !app.applyMentionCandidate() {
+		t.Fatal("apply mention session candidate failed")
+	}
+	if app.Input != "#"+created.ID+" " {
+		t.Fatalf("session mention insertion = %q, want #%s", app.Input, created.ID)
+	}
+}
+
+// TestMentionMenuSectionsPutFilesBeforeSessions：@ 的分组顺序对齐原版
+// CONTEXT_GROUP_ORDER：文件与文件夹在前，对话在后。
+func TestMentionMenuSectionsPutFilesBeforeSessions(t *testing.T) {
+	withTempHome(t)
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if _, err := store.CreateSession(root, "参考会话"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Draft = true
+	app.DraftWorkspacePath = root
+	app.MentionMenuQuery = ""
+
+	sections := app.mentionMenuSections()
+	if len(sections) != 2 {
+		t.Fatalf("sections = %+v, want files and sessions", sections)
+	}
+	if sections[0].Title != "文件与文件夹" || len(sections[0].Items) == 0 {
+		t.Fatalf("files section = %+v", sections[0])
+	}
+	if sections[1].Title != "对话" || len(sections[1].Items) != 1 {
+		t.Fatalf("sessions section = %+v", sections[1])
+	}
+	if app.composerMenuCount("mention") != 2 {
+		t.Fatalf("mention count = %d, want files+sessions", app.composerMenuCount("mention"))
+	}
+}

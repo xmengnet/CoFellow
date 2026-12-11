@@ -2310,12 +2310,32 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* @ 面板是分组列表（文件 + 对话）：限高滚动，避免把整帧撑高。 */
+  max-height: 340px;
+  overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--color-fill);
   border-radius: var(--radius-lg);
   background: var(--color-bg-elevated);
   box-shadow: var(--shadow-secondary);
   z-index: 60;
+}
+
+.chat-root .composer-suggest__group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-root .composer-suggest__group {
+  padding: 6px 8px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}
+
+.chat-root .composer-suggest__group-block + .composer-suggest__group-block .composer-suggest__group {
+  padding-top: 8px;
 }
 
 .chat-root .composer-suggest__row {

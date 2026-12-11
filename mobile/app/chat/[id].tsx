@@ -78,6 +78,7 @@ import {
   filterAppCommands,
   filterPluginCommands,
   filterSessions,
+  filterSessionsInWorkspace,
   filterSkills,
   parseAppCommand,
 } from '../../src/chat/composer-candidates';
@@ -1905,6 +1906,11 @@ export default function ChatScreen() {
     }
 
     if (token.kind === 'mention') {
+      // @ 只列当前工作区的会话（对齐原版 current-workspace 口径）；# 面板不设范围。
+      const mentionSessions = filterSessionsInWorkspace(
+        listSessions,
+        snap?.session?.workspacePath,
+      );
       return [
         {
           title: '文件与文件夹',
@@ -1914,6 +1920,17 @@ export default function ChatScreen() {
             label: file.isDir ? `${file.path}/` : file.path,
             tag: file.isDir ? '文件夹' : undefined,
             value: file.path,
+          })),
+        },
+        {
+          title: '对话',
+          rows: filterSessions(mentionSessions, query, isDraft ? undefined : id).map((session) => ({
+            key: `session:${session.id}`,
+            kind: 'session' as const,
+            label: `#${session.title}`,
+            description: session.description,
+            tag: '对话',
+            value: session.id,
           })),
         },
       ];
@@ -1938,6 +1955,7 @@ export default function ChatScreen() {
     composerSkills,
     composerFiles,
     listSessions,
+    snap?.session?.workspacePath,
     isDraft,
     id,
     buddyCanonical,

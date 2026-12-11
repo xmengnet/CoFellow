@@ -6,6 +6,7 @@ import {
   filterPluginCommands,
   filterSkills,
   filterSessions,
+  filterSessionsInWorkspace,
 } from '@shared/composer-candidates';
 import { applyCandidate, tokenAt, type ComposerToken } from '@shared/composer-trigger';
 import { formatRelativeTime } from '../../lib/format';
@@ -36,8 +37,6 @@ interface ComposerSuggestProps {
   /** 关闭面板（Esc）。 */
   onDismiss: () => void;
 }
-
-const MAX_ROWS = 8;
 
 /**
  * ComposerSuggest 是输入框的 / @ $ # 提词器浮层。
@@ -104,74 +103,117 @@ export function ComposerSuggest({ text, caret, onPick, onDismiss }: ComposerSugg
     };
   }, [kind, query, activeSnapshot?.session?.workspacePath]);
 
-  const rows: SuggestionRow[] = useMemo(() => {
+  // @ 面板的文件行：服务端已按匹配度排序并限量。
+  const fileRows: SuggestionRow[] = useMemo(
+    () =>
+      filesToCandidates(files).map((item) => ({
+        key: `file:${item.path}`,
+        insert: `@${item.path}${item.isDir ? '/' : ''} `,
+        candidate: item.path,
+        label: item.path,
+        description: item.isDir ? '文件夹' : '',
+        icon: item.isDir ? ('folder' as const) : ('file' as const),
+      })),
+    [files]
+  );
+
+  // 会话行：@ 只列当前工作区（对齐原版 current-workspace 口径），# 放宽到全部。
+  const sessionRows: SuggestionRow[] = useMemo(() => {
+    const scoped =
+      kind === 'mention'
+        ? filterSessionsInWorkspace(sessions, activeSnapshot?.session?.workspacePath)
+        : sessions;
+    return filterSessions(scoped, query, activeSessionId ?? undefined, formatRelativeTime).map(
+      (item) => ({
+        key: `session:${item.id}`,
+        insert: `#${item.id} `,
+        candidate: item.id,
+        label: item.title,
+        description: item.description,
+        icon: 'session' as const,
+      })
+    );
+  }, [
+    kind,
+    sessions,
+    activeSnapshot?.session?.workspacePath,
+    query,
+    activeSessionId,
+  ]);
+
+  const commandRows: SuggestionRow[] = useMemo(() => {
+    if (kind !== 'slash') return [];
+    return [
+      ...filterAppCommands(query).map((item) => ({
+        key: `app:${item.name}`,
+        insert: `/${item.name} `,
+        candidate: item.name,
+        label: `/${item.name}`,
+        description: item.description,
+        tag: item.tag,
+        icon: 'command' as const,
+      })),
+      ...filterPluginCommands(commands, query).map((item) => ({
+        key: `cmd:${item.name}`,
+        insert: `/${item.name} `,
+        candidate: item.name,
+        label: `/${item.name}`,
+        description: item.description,
+        tag: item.tag,
+        icon: 'command' as const,
+      })),
+    ];
+  }, [kind, query, commands]);
+
+  const skillRows: SuggestionRow[] = useMemo(() => {
+    if (kind !== 'skill') return [];
+    return filterSkills(skills, query).map((item) => ({
+      key: `skill:${item.name}`,
+      insert: `${text[token?.start ?? 0] ?? '$'}${item.name} `,
+      candidate: item.name,
+      label: item.name,
+      description: item.description,
+      tag: item.source || undefined,
+      icon: 'skill' as const,
+    }));
+  }, [kind, query, skills, text, token?.start]);
+
+  // 面板分组：@ 对齐原版 CONTEXT_GROUP_ORDER（文件 → 会话）；其余 kind 单组。
+  const groups = useMemo<{ title?: string; rows: SuggestionRow[] }[]>(() => {
     if (!token) return [];
     switch (token.kind) {
       case 'slash':
-        return [
-          ...filterAppCommands(query).map((item) => ({
-            key: `app:${item.name}`,
-            insert: `/${item.name} `,
-            candidate: item.name,
-            label: `/${item.name}`,
-            description: item.description,
-            tag: item.tag,
-            icon: 'command' as const,
-          })),
-          ...filterPluginCommands(commands, query).map((item) => ({
-            key: `cmd:${item.name}`,
-            insert: `/${item.name} `,
-            candidate: item.name,
-            label: `/${item.name}`,
-            description: item.description,
-            tag: item.tag,
-            icon: 'command' as const,
-          })),
-        ];
+        return [{ rows: commandRows }];
       case 'skill':
-        return filterSkills(skills, query).map((item) => ({
-          key: `skill:${item.name}`,
-          insert: `${text[token.start] ?? '$'}${item.name} `,
-          candidate: item.name,
-          label: item.name,
-          description: item.description,
-          tag: item.source || undefined,
-          icon: 'skill' as const,
-        }));
+        return [{ rows: skillRows }];
       case 'mention':
-        return filesToCandidates(files).map((item) => ({
-          key: `file:${item.path}`,
-          insert: `@${item.path}${item.isDir ? '/' : ''} `,
-          candidate: item.path,
-          label: item.path,
-          description: item.isDir ? '文件夹' : '',
-          icon: item.isDir ? ('folder' as const) : ('file' as const),
-        }));
+        return [
+          { title: '文件与文件夹', rows: fileRows },
+          { title: '对话', rows: sessionRows },
+        ];
       case 'session':
-        return filterSessions(sessions, query, activeSessionId ?? undefined, formatRelativeTime).map(
-          (item) => ({
-            key: `session:${item.id}`,
-            insert: `#${item.id} `,
-            candidate: item.id,
-            label: item.title,
-            description: item.description,
-            icon: 'session' as const,
-          })
-        );
+        return [{ rows: sessionRows }];
       default:
         return [];
     }
-  }, [token, query, commands, files, skills, sessions, activeSessionId, text]);
+  }, [token, commandRows, skillRows, fileRows, sessionRows]);
+
+  // 键盘导航用扁平列表；渲染时按分组插入标题。
+  const rows: SuggestionRow[] = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
 
   // query 变化后旧下标可能越界：回到第一行，避免回车选到不存在的项。
   useEffect(() => {
     setIndex(0);
   }, [kind, query]);
 
-  if (!token || rows.length === 0) return null;
+  const active = rows.length > 0 ? Math.min(index, rows.length - 1) : 0;
 
-  const visible = rows.slice(0, MAX_ROWS);
-  const active = Math.min(index, visible.length - 1);
+  // 面板限高可滚动：键盘把选中行移出视口时带回可视区。
+  useEffect(() => {
+    rootRef.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' });
+  }, [active, groups]);
+
+  if (!token || rows.length === 0) return null;
 
   const pick = (row: SuggestionRow) => {
     const result = applyCandidate(text, token, row.insert, row.candidate);
@@ -186,13 +228,13 @@ export function ComposerSuggest({ text, caret, onPick, onDismiss }: ComposerSugg
         // 其余（输入、提交）必须继续冒泡给输入框。
         if (event.key === 'ArrowDown') {
           event.preventDefault();
-          setIndex((value) => (value + 1) % visible.length);
+          setIndex((value) => (value + 1) % rows.length);
         } else if (event.key === 'ArrowUp') {
           event.preventDefault();
-          setIndex((value) => (value - 1 + visible.length) % visible.length);
+          setIndex((value) => (value - 1 + rows.length) % rows.length);
         } else if (event.key === 'Enter' || event.key === 'Tab') {
           event.preventDefault();
-          pick(visible[active]);
+          pick(rows[active]);
         } else if (event.key === 'Escape') {
           event.preventDefault();
           onDismiss();
@@ -201,31 +243,44 @@ export function ComposerSuggest({ text, caret, onPick, onDismiss }: ComposerSugg
       ref={rootRef}
       role="listbox"
     >
-      {visible.map((row, rowIndex) => (
-        <button
-          aria-selected={rowIndex === active}
-          className="composer-suggest__row"
-          data-active={rowIndex === active || undefined}
-          key={row.key}
-          onMouseDown={(event) => {
-            // 用 mousedown 而不是 click：click 会先让输入框失焦，
-            // 光标的 UTF-16 位置在替换时已经不可靠。
-            event.preventDefault();
-            pick(row);
-          }}
-          role="option"
-          type="button"
-        >
-          <span className="composer-suggest__icon">
-            <SuggestionIcon kind={row.icon} />
-          </span>
-          <span className="composer-suggest__label">{row.label}</span>
-          {row.description && (
-            <span className="composer-suggest__desc">{row.description}</span>
-          )}
-          {row.tag && <span className="composer-suggest__tag">{row.tag}</span>}
-        </button>
-      ))}
+      {(() => {
+        let rowIndex = 0;
+        return groups.map((group, groupIndex) => (
+          <div className="composer-suggest__group-block" key={group.title ?? groupIndex}>
+            {group.title && group.rows.length > 0 && (
+              <div className="composer-suggest__group">{group.title}</div>
+            )}
+            {group.rows.map((row) => {
+              const index = rowIndex++;
+              return (
+                <button
+                  aria-selected={index === active}
+                  className="composer-suggest__row"
+                  data-active={index === active || undefined}
+                  key={row.key}
+                  onMouseDown={(event) => {
+                    // 用 mousedown 而不是 click：click 会先让输入框失焦，
+                    // 光标的 UTF-16 位置在替换时已经不可靠。
+                    event.preventDefault();
+                    pick(row);
+                  }}
+                  role="option"
+                  type="button"
+                >
+                  <span className="composer-suggest__icon">
+                    <SuggestionIcon kind={row.icon} />
+                  </span>
+                  <span className="composer-suggest__label">{row.label}</span>
+                  {row.description && (
+                    <span className="composer-suggest__desc">{row.description}</span>
+                  )}
+                  {row.tag && <span className="composer-suggest__tag">{row.tag}</span>}
+                </button>
+              );
+            })}
+          </div>
+        ));
+      })()}
     </div>
   );
 }
