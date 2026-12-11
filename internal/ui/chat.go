@@ -271,7 +271,17 @@ type ChatApp struct {
 	sessionMetaMu    sync.Mutex
 	sessionMetaCache []session.SessionMeta
 	sessionMetaAt    time.Time
-	ProjectStore     project.Store
+	// buddyFilter* 缓存「剔除伙伴主会话后」的任务列表。
+	//
+	// 侧栏每帧都要这份过滤结果，而输入在 500ms TTL 内是同一份切片；此前
+	// 每帧重建 hidden map + 复制整个列表，pprof 里 filterBuddyCanonical
+	// 两分钟累计分配 460MB。命中条件：同一底层数组（首元素指针 + 长度）
+	// 且伙伴集合摘要不变——测试里传进来的临时切片自然不命中。
+	buddyFilterBuddies string
+	buddyFilterIn      *session.SessionMeta
+	buddyFilterInLen   int
+	buddyFilterOut     []session.SessionMeta
+	ProjectStore       project.Store
 	// BuddyService 是伙伴领域服务（列表/创建/身份文件）。nil 表示宿主没有伙伴能力。
 	BuddyService *buddy.Service
 	// Buddies / BuddyTaskOwners 是侧栏渲染投影，由 ReloadBuddies 从服务重算。

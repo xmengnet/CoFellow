@@ -93,6 +93,26 @@ func (app *ChatApp) filterBuddyCanonical(sessions []session.SessionMeta) []sessi
 	if len(hidden) == 0 {
 		return sessions
 	}
+	// 每帧都会走到这里，而输入在 sessionMetasCached 的 TTL 内是同一份切片：
+	// 命中缓存就不必重建 hidden map 与复制整个列表（pprof 里两分钟累计
+	// 分配 460MB）。命中条件：同一底层数组（首元素指针 + 长度）且伙伴
+	// 集合摘要不变——测试里传进来的临时切片自然不命中。
+	var sig strings.Builder
+	for _, b := range buddies {
+		if b != nil && b.CanonicalSessionID != "" {
+			sig.WriteString(b.CanonicalSessionID)
+			sig.WriteByte(';')
+		}
+	}
+	app.sessionMetaMu.Lock()
+	if app.buddyFilterBuddies == sig.String() && app.buddyFilterIn == &sessions[0] &&
+		app.buddyFilterInLen == len(sessions) && app.buddyFilterOut != nil {
+		out := app.buddyFilterOut
+		app.sessionMetaMu.Unlock()
+		return out
+	}
+	app.sessionMetaMu.Unlock()
+
 	out := make([]session.SessionMeta, 0, len(sessions))
 	for _, m := range sessions {
 		if hidden[m.ID] {
@@ -100,6 +120,13 @@ func (app *ChatApp) filterBuddyCanonical(sessions []session.SessionMeta) []sessi
 		}
 		out = append(out, m)
 	}
+
+	app.sessionMetaMu.Lock()
+	app.buddyFilterBuddies = sig.String()
+	app.buddyFilterIn = &sessions[0]
+	app.buddyFilterInLen = len(sessions)
+	app.buddyFilterOut = out
+	app.sessionMetaMu.Unlock()
 	return out
 }
 
