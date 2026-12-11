@@ -116,8 +116,23 @@ const (
 //
 // 需要横向溢出的代码块自己带横向滚动（code.Highlighter / 终端），
 // 所以外层不需要 Both。
-func sidePaneBody(c *ui.Context, content func()) ui.Element {
-	return layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+func (app *ChatApp) sidePaneBody(c *ui.Context, content func()) ui.Element {
+	// 滚动位置按「所有者会话 + 页签」保存：切会话/切页签再回来保持进度。
+	// 不传 State 时容器按节点位置自持，重建内容（如切换会话后换了一组文件）
+	// 就会回到顶部。
+	var state *ui.ScrollState
+	if tabID := app.sidePaneScrollTabID; tabID != "" {
+		if app.sidePaneScrolls == nil {
+			app.sidePaneScrolls = make(map[string]*ui.ScrollState)
+		}
+		key := app.sidePaneOwnerKey + "|" + tabID
+		state = app.sidePaneScrolls[key]
+		if state == nil {
+			state = &ui.ScrollState{}
+			app.sidePaneScrolls[key] = state
+		}
+	}
+	return layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, State: state}, func() {
 		ui.Column(c).FillWidth().Padding(sidePaneBodyPaddingY, sidePaneBodyPaddingX).Children(content)
 	}).FillWidth().Grow(1).Basis(0).MinHeight(0)
 }
@@ -242,6 +257,11 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderSidePaneEmptyState(c)
 		return
 	}
+
+	// 本帧正在渲染的页签：sidePaneBody 据此取「所有者会话 + 页签」的滚动状态。
+	// defer 清空，保证同一帧后续渲染（如主对话）不会误用面板的滚动状态。
+	app.sidePaneScrollTabID = activeTab.ID
+	defer func() { app.sidePaneScrollTabID = "" }()
 
 	switch activeTab.Kind {
 	case SidePaneTabChanges:
@@ -511,7 +531,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 		}
 
 		// 变更文件列表。
-		sidePaneBody(c, func() {
+		app.sidePaneBody(c, func() {
 			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				for _, a := range artifacts {
 					item := a
@@ -605,7 +625,7 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 			}
 		})
 
-		sidePaneBody(c, func() {
+		app.sidePaneBody(c, func() {
 			components.DiffView(c, data.DiffText)
 		})
 	})
@@ -849,7 +869,7 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 		})
 
 		// 计划正文 Markdown 渲染。
-		sidePaneBody(c, func() {
+		app.sidePaneBody(c, func() {
 			markdown.Markdown(c, data.Plan, markdown.MarkdownProps{
 				Variant:  markdown.Chat,
 				Animated: false,
@@ -908,7 +928,7 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 			return
 		}
 
-		sidePaneBody(c, func() {
+		app.sidePaneBody(c, func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				for _, chunk := range data.Chunks {
 					app.renderKnowledgeChunkCard(c, tk, chunk)

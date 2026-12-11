@@ -384,7 +384,7 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 		// 正文列宽按面板换算（主对话的 conversationWidth 是整窗口径，在
 		// 侧栏里会多算出一倍：Markdown 表格 / 代码块会伸出面板被裁掉）。
 		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
-		sidePaneBody(c, func() {
+		app.sidePaneBody(c, func() {
 			app.withPaneRenderWidth(contentWidth, func() {
 				ui.Column(c).FillWidth().Gap(10).Children(func() {
 					if len(data.Messages) == 0 {

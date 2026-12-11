@@ -24,6 +24,23 @@ import (
 //   - 推理默认收起；
 //   - 工具卡按状态显示徽标，详情可折叠。
 
+// conversationScrollPos 是一条会话的阅读进度快照：首行下标 + 是否贴底。
+// 只存位置，不存 ListState 本身（后者含未导出指针，复制会共享状态）。
+type conversationScrollPos struct {
+	row   int
+	atEnd bool
+}
+
+// messageRowKey 是消息列表行的身份：会话 + 消息 ID。
+//
+// 只按消息 ID 会在切换会话时与上一会话的行身份相撞（两边 ID 都从 1 开始），
+// mygo 会沿用上一个会话的滚动与焦点状态；带上会话 ID 才能让换会话被视为
+// 一份全新的行集合。
+type messageRowKey struct {
+	sessionID string
+	msgID     int
+}
+
 // 消息列宽度常量。
 //
 // 原版（conversationLayout.ts）用容器查询 + 固定上限：≥864px 减 96 上限 896，

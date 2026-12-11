@@ -364,7 +364,7 @@ func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *
 // 不是可以再编辑的对话；隐藏它们同时避免了「点了没反应」的困惑。
 func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, data *SubagentTabData) {
 	contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
-	sidePaneBody(c, func() {
+	app.sidePaneBody(c, func() {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
 			if data.ChildSessionID != "" {
 				c.Key("subagent-conv:" + tab.ID)

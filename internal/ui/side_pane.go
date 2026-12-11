@@ -477,6 +477,8 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 	}
 
 	app.SidePaneTabs = append(app.SidePaneTabs[:idx], app.SidePaneTabs[idx+1:]...)
+	// 页签关了，它的滚动状态也一并回收，避免 map 随开关标签无限增长。
+	delete(app.sidePaneScrolls, app.sidePaneOwnerKey+"|"+id)
 
 	// 如果关闭的是当前选中的 Tab，重新选定相邻 Tab
 	if app.ActiveSidePaneTabID == id {

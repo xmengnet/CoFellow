@@ -190,7 +190,7 @@ func (app *ChatApp) renderSVGPreview(c *ui.Context, data *FileTabData) {
 // 走 sidePaneBody 而不是自拼 ScrollArea(Both)：Both 按 max-content 排版，
 // 短代码卡片会缩成文字宽；竖向下由 code.Highlighter 自己承接横向溢出。
 func (app *ChatApp) renderFileSource(c *ui.Context, data *FileTabData, lang string) {
-	sidePaneBody(c, func() {
+	app.sidePaneBody(c, func() {
 		code.Highlighter(c, data.Content, code.HighlighterProps{
 			Language: lang,
 			FileName: filepath.Base(data.Path),

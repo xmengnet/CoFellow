@@ -425,6 +425,43 @@ func (app *ChatApp) resetTurnMachineLocked() {
 	app.Runner.ResetMachine()
 }
 
+// stashConversationScrollLocked 把当前会话的阅读进度记进内存快照。
+// 调用方需持有 app.mu，且在 CurrentSession 仍指向被离开的会话时调用。
+func (app *ChatApp) stashConversationScrollLocked() {
+	if app.CurrentSession == nil || app.CurrentSession.ID == "" {
+		return
+	}
+	if app.conversationScroll == nil {
+		app.conversationScroll = make(map[string]conversationScrollPos)
+	}
+	first, _ := app.ListState.Visible()
+	app.conversationScroll[app.CurrentSession.ID] = conversationScrollPos{
+		row: first,
+		// 只认实际位置，不认 FollowEnd：吸底意图可能来自上一帧的「在底部」，
+		// 而用户已经用 ScrollTo 把列表挪到中间（FollowEnd 尚未被帧首复位）。
+		atEnd: app.ListState.AtEnd(),
+	}
+}
+
+// restoreConversationScrollLocked 切回会话时恢复上次的阅读进度。
+//
+// 没有记录（首次进入）或离开时贴底：保持既有行为跳到底部。
+// 离开时在中间：滚回原来的首行，而不是把用户甩到最新消息。
+func (app *ChatApp) restoreConversationScrollLocked(sessionID string) {
+	pos, ok := app.conversationScroll[sessionID]
+	if ok && !pos.atEnd {
+		app.ListState.FollowEnd = false
+		app.ListState.HoldPlace()
+		app.ListState.ScrollTo(pos.row, ui.Start)
+		// 切回前的列表在底部，下一帧的吸底判断会基于旧状态把 FollowEnd
+		// 重新打开；显式让这一帧的吸底让位给恢复的 ScrollTo。
+		app.scrollRestorePending = true
+		return
+	}
+	app.ListState.FollowEnd = false
+	app.ListState.ScrollToEnd()
+}
+
 // activateSessionLocked 切换活动会话：暂存/恢复草稿、hydrate、重绑工作区并复位状态机。
 // stashCurrent=false 用于删除当前会话后切换，被删会话的输入应直接丢弃。
 // 调用方需持有 app.mu。
@@ -435,6 +472,7 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	if stashCurrent {
 		app.stashInputLocked()
 		app.stashAttachmentsLocked()
+		app.stashConversationScrollLocked()
 	}
 	// 右侧面板的展开态/Tab 属于会话级 UI 状态：先暂存当前会话，
 	// 再恢复目标会话；首次进入的会话得到收起空面板。
@@ -525,7 +563,7 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 		}
 	}
 	app.ListState.FollowEnd = false
-	app.ListState.ScrollToEnd()
+	app.restoreConversationScrollLocked(sess.ID)
 }
 
 type hydratedTurn struct {

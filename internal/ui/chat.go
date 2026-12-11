@@ -232,6 +232,15 @@ type ChatApp struct {
 	sessionMentionCacheAt time.Time
 
 	ListState ui.ListState
+	// conversationScroll 按会话保存主对话列表的滚动位置（首行 + 是否贴底）。
+	// 切走再切回时恢复阅读进度，而不是无条件跳到底部。
+	conversationScroll map[string]conversationScrollPos
+	// scrollRestorePending 表示下一帧的智能吸底要让位给刚恢复的阅读进度。
+	scrollRestorePending bool
+	// sidePaneScrolls 按「所有者会话 + 页签 ID」保存右侧面板滚动位置；
+	// 切会话/切页签再回来不丢进度。sidePaneScrollTabID 是帧内正在渲染的页签。
+	sidePaneScrolls     map[string]*ui.ScrollState
+	sidePaneScrollTabID string
 	// turnNavigator 是左缘问题导航轨的运行时状态（悬停格/活动格/轨道自身滚动）。
 	// 它只属于「当前显示的会话」，切会话时 reset，避免悬停与高亮跨会话继承。
 	turnNavigator turnNavigatorState
@@ -1104,6 +1113,8 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		SidePaneWidth:        SidePaneDefaultWidth,
 		sidePaneOwners:       make(map[string]sidePaneOwnerState),
 		sidePaneOwnerKey:     draftKeyNewTask,
+		sidePaneScrolls:      make(map[string]*ui.ScrollState),
+		conversationScroll:   make(map[string]conversationScrollPos),
 		TerminalDrawerHeight: defaultTerminalDrawerHeight,
 		ProjectsExpanded:     false,
 		TasksExpanded:        true,
@@ -1450,11 +1461,18 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 气泡里的「保存并重新生成」都在 View 内直接截断 Messages（即时模式），而本帧
 	// List 已按截断前的长度建好，mygo 之后仍会用旧下标回调 Key（focusedRow），
 	// 越界读会让整个进程 panic。行数变短时返回占位身份，下一帧按新长度重建。
+	//
+	// 身份必须带上会话 ID：各会话的消息 ID 都从 1 开始，只按消息 ID 会让
+	// mygo 把换会话后的另一批消息当成同一批行，沿用上一个会话的滚动/焦点状态。
+	rowSessionID := ""
+	if app.CurrentSession != nil {
+		rowSessionID = app.CurrentSession.ID
+	}
 	app.ListState.Key = func(i int) any {
 		if i < 0 || i >= len(app.Messages) {
 			return staleRowKey(i)
 		}
-		return app.Messages[i].ID
+		return messageRowKey{sessionID: rowSessionID, msgID: app.Messages[i].ID}
 	}
 	// 帧首从 RunningSessionID 重算派生快照：IsStreaming 的写入方是执行协程的
 	// defer（经 Dispatcher 切回 UI 线程），而 View 可能与它不在同一 goroutine
@@ -1474,7 +1492,12 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 智能吸底：流式中如果用户没有向上翻动（仍处于底部），跟随最新输出吸底；
 	// 如果用户主动向上翻动查看历史（!AtEnd()），立即停止强制吸底并呈现「回到底部」悬浮按钮，
 	// 避免每一帧吐字把用户的视线强行拽回底部。点击「回到底部」或发送新消息时重新吸底。
-	if isStreaming {
+	if app.scrollRestorePending {
+		// 刚切回一个停在中间的会话：这一帧要让 List 消费恢复的 ScrollTo，
+		// 不能被「上一帧在底部」的吸底判断拽回末尾。
+		app.scrollRestorePending = false
+		app.ListState.FollowEnd = false
+	} else if isStreaming {
 		if app.ListState.AtEnd() {
 			app.ListState.FollowEnd = true
 		} else {
@@ -2026,8 +2049,10 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 
 	// 离开当前会话前先暂存它的 Composer 草稿；新任务态使用独立草稿键，
 	// 这样从「新任务」切到历史会话再点回来不会丢用户已经写的内容。
+	// 阅读进度同理：切去草稿再切回来，不应把历史会话甩到最新消息。
 	app.stashInputLocked()
 	app.stashAttachmentsLocked()
+	app.stashConversationScrollLocked()
 	// 新任务有独立的面板所有者：不能把上一个会话打开的文件带进草稿。
 	// 草稿首次提交时会把这组状态转交给新会话（promoteDraftSidePaneStateLocked）。
 	app.switchSidePaneOwnerLocked(draftKeyNewTask)
