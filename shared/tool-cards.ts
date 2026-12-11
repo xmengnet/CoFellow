@@ -22,9 +22,16 @@
 import type { ToolView } from './history';
 import { toolCategory, toolTitle } from './work-groups';
 import { hostOf, parseSearchOutput } from './tool-search-card';
+import {
+  parseAgentInput,
+  subagentStatusLabel,
+  subagentSummaryFromOutput,
+  subagentTypeLabel,
+  type SubagentDirectoryItem,
+} from './subagents';
 
 /** ToolCardKind 决定用哪种卡片渲染。 */
-export type ToolCardKind = 'search' | 'fetch' | 'bash' | 'file' | 'generic';
+export type ToolCardKind = 'search' | 'fetch' | 'bash' | 'file' | 'agent' | 'generic';
 
 /** ToolCardStatus 是展示用的状态（比内核的三种更贴近文案）。 */
 export type ToolCardStatus = 'running' | 'error' | 'done';
@@ -99,7 +106,25 @@ export interface GenericCard extends ToolCardBase {
   expandable: boolean;
 }
 
-export type ToolCard = SearchCard | FetchCard | BashCard | FileCard | GenericCard;
+/** 子智能体卡：Agent/Task 工具调用的专属展示。 */
+export interface AgentCard extends ToolCardBase {
+  kind: 'agent';
+  /** 任务名：持久化 title → 入参 description → 类型中文。 */
+  title: string;
+  /** 类型中文：探索 / 代码搜索 / 通用。 */
+  typeLabel: string;
+  /** 状态文案：运行中 / 已完成 / 失败 / 已停止。 */
+  statusText: string;
+  /** 结束摘要：最终报告首行 / 失败原因（运行中为空）。 */
+  summary: string;
+  /** 后台启动形态：结果靠完成通知回投。 */
+  background: boolean;
+  running: boolean;
+  /** 只读子会话 ID：有值时卡片可点开完整时间线。 */
+  childSessionId?: string;
+}
+
+export type ToolCard = SearchCard | FetchCard | BashCard | FileCard | AgentCard | GenericCard;
 
 /** 输出正文的截断上限（展开时用）。 */
 const OUTPUT_LIMIT = 8000;
@@ -181,28 +206,70 @@ function actionLabelOf(tool: ToolView, category: ToolCardBase['category']): stri
   return '已执行';
 }
 
-/**
- * buildToolCard 把一条工具视图折成卡片模型。
- *
- * 分派顺序与两端既有行为一致：联网类 → 命令 → 文件 → 其余。
- * 判断依据只用工具名与输入，不看输出内容（输出可能还没到）。
- */
-export function buildToolCard(tool: ToolView): ToolCard {
-  const status = statusOf(tool);
-  const category = toolCategory(tool.name);
-  const durationText = formatToolDuration(tool.durationMs);
+/** cardBase 构造所有卡片共享的字段。 */
+function cardBase(tool: ToolView): ToolCardBase {
   const output = truncate(tool.output || (tool.isError ? tool.output : ''), OUTPUT_LIMIT);
-  const input = parseInput(tool.input);
-  const nameKey = tool.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const base: ToolCardBase = {
+  return {
     kind: 'generic',
     key: tool.callId,
     name: tool.name,
-    status,
-    durationText,
+    status: statusOf(tool),
+    durationText: formatToolDuration(tool.durationMs),
     output,
-    category,
+    category: toolCategory(tool.name),
   };
+}
+
+/**
+ * buildAgentCard 构造子智能体卡。
+ *
+ * match 是可选的持久化目录条目：有它时用真实终态与摘要覆盖工具行状态——
+ * 后台子代理的父级工具早已 `done`（只回了一句 launched in background），
+ * 只看工具状态会把仍在跑/失败的子代理显示成“已完成”。
+ */
+export function buildAgentCard(tool: ToolView, match?: SubagentDirectoryItem | null): AgentCard {
+  const base = cardBase(tool);
+  const input = parseInput(tool.input);
+  const parsed = parseAgentInput(tool.input);
+  const typeRaw =
+    readString(input, 'subagent_type') || readString(input, 'subagentType') || parsed.type;
+  const typeLabel = subagentTypeLabel(typeRaw);
+  const fallbackStatus =
+    base.status === 'running' ? 'running' : base.status === 'error' ? 'failed' : undefined;
+  return {
+    ...base,
+    kind: 'agent',
+    title: (match?.title ?? '').trim() || parsed.description || toolTitle(tool) || typeLabel,
+    typeLabel,
+    statusText: match?.statusText ?? subagentStatusLabel(fallbackStatus),
+    summary: (match?.summary ?? '').trim() || subagentSummaryFromOutput(tool.output),
+    background: /launched in background/i.test(tool.output || ''),
+    running: match?.running ?? base.status === 'running',
+    ...(match?.childSessionId ? { childSessionId: match.childSessionId } : {}),
+  };
+}
+
+/**
+ * buildToolCard 把一条工具视图折成卡片模型。
+ *
+ * 分派顺序与两端既有行为一致：联网类 → 命令 → 文件 → 子智能体 → 其余。
+ * 判断依据只用工具名与输入，不看输出内容（输出可能还没到）。
+ * subagent 是本条工具在持久化目录里的匹配项（Agent/Task 用）。
+ */
+export function buildToolCard(
+  tool: ToolView,
+  subagent?: SubagentDirectoryItem | null,
+): ToolCard {
+  const base = cardBase(tool);
+  const status = base.status;
+  const output = base.output;
+  const input = parseInput(tool.input);
+  const nameKey = tool.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // 子智能体：标题/类型/终态/摘要统一由 shared/subagents 给出。
+  if (nameKey === 'agent' || nameKey === 'task') {
+    return buildAgentCard(tool, subagent);
+  }
 
   // 联网类：解析输出决定是搜索卡还是抓取卡。
   if (nameKey === 'websearch' || nameKey === 'webfetch' || nameKey === 'fetch') {
@@ -244,8 +311,8 @@ export function buildToolCard(tool: ToolView): ToolCard {
 
   // 文件读写改。
   const filePath = FILE_KEYS.map((key) => readString(input, key)).find(Boolean) ?? '';
-  if (filePath && (category === 'change' || category === 'explore')) {
-    const action = category === 'change' ? writeActionOf(nameKey) : '查阅';
+  if (filePath && (base.category === 'change' || base.category === 'explore')) {
+    const action = base.category === 'change' ? writeActionOf(nameKey) : '查阅';
     return {
       ...base,
       kind: 'file',
@@ -265,7 +332,7 @@ export function buildToolCard(tool: ToolView): ToolCard {
   return {
     ...base,
     kind: 'generic',
-    action: actionLabelOf(tool, category),
+    action: actionLabelOf(tool, base.category),
     title,
     param,
     expandable,

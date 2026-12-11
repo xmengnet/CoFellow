@@ -9,6 +9,7 @@
 
 import { diffStats, isUnifiedDiffText } from './diff';
 import type { HistoryRow, ToolView } from './history';
+import { mergeSubagentDirectory } from './subagents';
 
 // ── 待办 ─────────────────────────────────────────────────────────────────────
 
@@ -201,8 +202,15 @@ function inputStats(name: string, input: string): { added: number; removed: numb
 // ── 子智能体 ─────────────────────────────────────────────────────────────────
 
 export interface SubagentView {
+  /** 展示标题（任务描述 / 类型中文），不再是原始工具名。 */
   name: string;
   status?: string;
+  /** 统一状态文案（运行中 / 已完成 / 失败 / 已停止）。 */
+  statusText?: string;
+  running?: boolean;
+  toolCallId?: string;
+  childSessionId?: string;
+  summary?: string;
 }
 
 export interface SubagentSummary {
@@ -211,23 +219,28 @@ export interface SubagentSummary {
   items: SubagentView[];
 }
 
-/** currentTurnSubagents 汇总本轮 Agent/Task 工具调用。 */
+/**
+ * currentTurnSubagents 汇总本轮 Agent/Task 工具调用。
+ *
+ * 兼容保留的薄适配层：真正的规则在 shared/subagents（两端标题/状态/保留
+ * 口径的唯一来源）。需要 childSessionId / 持久化目录时直接调用
+ * mergeSubagentDirectory(rows, apiItems)。
+ */
 export function currentTurnSubagents(rows: HistoryRow[]): SubagentSummary | null {
-  const start = lastUserRowIndex(rows) + 1;
-  const items: SubagentView[] = [];
-  for (let i = start; i < rows.length; i++) {
-    for (const tool of rows[i].tools ?? []) {
-      const name = tool.name.toLowerCase();
-      if (name === 'agent' || name === 'task') {
-        items.push({ name: tool.name, status: tool.status });
-      }
-    }
-  }
-  if (items.length === 0) return null;
+  const directory = mergeSubagentDirectory(rows, [], { includeAllEnded: true });
+  if (directory.length === 0) return null;
   return {
-    total: items.length,
-    running: items.filter((item) => item.status === 'running').length,
-    items,
+    total: directory.length,
+    running: directory.filter((item) => item.running).length,
+    items: directory.map((item) => ({
+      name: item.title,
+      status: item.status,
+      statusText: item.statusText,
+      running: item.running,
+      toolCallId: item.toolCallId,
+      childSessionId: item.childSessionId,
+      summary: item.summary,
+    })),
   };
 }
 
