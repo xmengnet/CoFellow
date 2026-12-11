@@ -36,6 +36,12 @@ const (
 	// 侧栏头像 40 DIP，4x 缩放再叠 150% 界面缩放约 240px。256 足够锐利；
 	// 30 张全缓存约 7.9MB（256×256×4），实际只解码用到的几张，通常 ≤ 3 张。
 	mascotDecodeSide = 256
+	// mascotAnimFPS 是伙伴头像的重绘帧率。
+	//
+	// 头像常驻在侧栏，不能用 Painter.AnimationFrame（按屏幕刷新率整窗重绘，
+	// 实测空闲 CPU ~40%）——呼吸/眨眼在 15fps 下与满帧无肉眼差别，
+	// 60Hz 屏上正好每 4 个刷新画一帧。
+	mascotAnimFPS = float32(15)
 )
 
 var (
@@ -170,7 +176,12 @@ func renderMascotAvatar(c *ui.Context, size float32, p buddy.MascotPalette, stat
 	// 表情帧在绘制时才决定：同一帧内多次调用拿到同一结果，帧间才变化。
 	ui.Box(c).Size(size, size).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
 		if animated {
-			pt.AnimationFrame()
+			// 必须用 AnimationFrameRate 而不是 AnimationFrame：后者要求
+			// 「按屏幕刷新率重绘整窗」（Painter.AnimationFrame 会把
+			// repaintFull 置位），而伙伴头像常驻在侧栏——实测空闲时 CPU
+			// 约 40%、GPU 20%+ 全花在一支 40px 的呼吸动画上。
+			// AnimationFrameRate 既是局部重绘，也把帧率降到肉眼仍平滑的档位。
+			pt.AnimationFrameRate(mascotAnimFPS)
 		}
 		now := pt.Now()
 		frame := mascotFrameAt(state, now, animated)
