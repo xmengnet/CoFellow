@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/internal/worktree"
 
 	"github.com/egoist/mygo/ui"
@@ -72,7 +73,7 @@ func (app *ChatApp) renderWorktreeCard(c *ui.Context) {
 	collapsed := app.WorktreeCardCollapsed
 	app.mu.Unlock()
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Column(c).Gap(6).AlignItems(ui.Stretch).Children(func() {
 		toggleLabel := "Collapse worktree creation"
 		if collapsed {

@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现「模型调用轨迹」侧栏：参考原版 ZCode 的 Model Trajectory Viewer，
@@ -473,7 +474,7 @@ func traceCallsSignature(app *ChatApp) uint64 {
 
 // renderTraceView 渲染调用轨迹侧栏。
 func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, _ := tab.Data.(*TraceTabData)
 	if data == nil {
 		data = &TraceTabData{}

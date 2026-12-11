@@ -34,6 +34,7 @@ import (
 
 	"liyp.cc/cofellow/internal/remote"
 	"liyp.cc/cofellow/internal/remotehost"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // remoteDeviceView 是设备列表的一行展示数据。
@@ -461,7 +462,7 @@ func remoteEnabledColor(tk *theme.Tokens) ui.Color {
 // 布局对齐原版 ZCode：左侧扫码区（状态 + 二维码 + 复制链接），
 // 右侧暂时只放「设备管理」入口——Bot Channel 不在本期范围（见实施计划 §5.7）。
 func (app *ChatApp) renderRemotePanel(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	app.mu.Lock()
 	open := app.RemotePanelOpen
 	st := app.RemoteStatus

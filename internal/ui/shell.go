@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/project"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 原版 ZCode（packages/ui）的工作区几何：侧栏默认=最小 264px，可拖到容器 50%；
@@ -43,7 +44,7 @@ func ApplyTheme(c *ui.Context) {
 
 // Tokens 返回当前帧的 Lobe 设计令牌，供自绘组件取色/圆角/字号。
 func Tokens(c *ui.Context) *theme.Tokens {
-	return theme.TokensOf(c)
+	return themeutil.Of(c)
 }
 
 // ProjectItem 与 ProjectExecution 直接类型别名引用内核 internal/project。

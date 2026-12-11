@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 
 	"liyp.cc/cofellow/internal/ui/components"
 )
@@ -26,7 +27,7 @@ func (app *ChatApp) sidePane(c *ui.Context) {
 	if width <= 0 {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).Width(width).Shrink(0).FillHeight().Clip().
 		Background(tk.BgContainer).BorderWidth(0, 0, 0, 1).BorderColor(tk.BorderSecondary).Children(func() {
@@ -123,7 +124,7 @@ func sidePaneBody(c *ui.Context, content func()) ui.Element {
 
 // sidePaneTabStrip 48px 顶部标签条（原版 docs/ui-reference/05-side-pane.md §5）
 func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 页签可视区宽度：面板宽 − 左右 PaddingX(8) − 右侧动作组。
 	// 必须显式算出来：mygo 的 ScrollHorizontal 会把主轴设成无限宽，而原版是
@@ -284,7 +285,7 @@ type surfaceEntry struct {
 // renderSidePaneEmptyState 启动页：ZCode 风格「打开一个视面」面板清单。
 // 面板为空且无激活 tab 时展示，用户可直接从清单里挑一个视面打开。
 func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	entries := []surfaceEntry{
 		{Title: "审查", Desc: "查看代码变更与差异", Icon: lucide.GitCompare(), Key: "D", Open: app.OpenChangesTab},
@@ -416,7 +417,7 @@ func itemPathOrTitle(item *components.ArtifactItem) string {
 
 // renderChangesView 审查变更视图
 func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	changesData, _ := tab.Data.(*ChangesTabData)
 	artifacts := app.Artifacts
 	headerTitle := "审查变更"
@@ -584,7 +585,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 
 // renderDiffView 单文件 Diff 视图
 func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*DiffTabData)
 	if !ok || data == nil {
 		display.Text(c, "暂无差异数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
@@ -689,7 +690,7 @@ func renderTabIcon(c *ui.Context, tk *theme.Tokens, tab *SidePaneTab, color ui.C
 
 // renderFileView 单文件代码预览视图
 func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*FileTabData)
 	if !ok || data == nil {
 		display.Text(c, "暂无文件预览数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
@@ -738,7 +739,7 @@ const imageTabDecodeSide = 2400
 
 // renderImageFileView 在侧栏预览位图：等比完整可见，可一键进弹窗缩放/保存。
 func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	img := data.Image
 
 	winW, winH := c.Size()
@@ -791,7 +792,7 @@ func (app *ChatApp) renderFileTabNotice(c *ui.Context, path, message string) {
 
 // renderTerminalView 终端命令与任务输出视图
 func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*TerminalTabData)
 	if !ok || data == nil {
 		display.Text(c, "暂无终端数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
@@ -832,7 +833,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 
 // renderPlanView 计划模式详情视图
 func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*PlanTabData)
 	if !ok || data == nil {
 		display.Text(c, "暂无计划数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
@@ -881,7 +882,7 @@ func terminalStatusLabel(status string) string {
 // 用户能逐块核对切分质量（是否从半句开始、是否把表格切断），
 // 也能单独复制某一块去调参。
 func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*KnowledgeChunksTabData)
 	if !ok || data == nil {
 		display.Text(c, "暂无分块数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})

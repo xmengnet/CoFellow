@@ -9,6 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现「编辑项目」弹窗（对齐原版 ProjectEditor 的编辑态）：
@@ -87,7 +88,7 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 	if !app.EditProjectModalOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.EditProjectModalOpen, 480, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {

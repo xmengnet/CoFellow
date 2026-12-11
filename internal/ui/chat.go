@@ -15,7 +15,6 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	agentservice "liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
@@ -42,6 +41,7 @@ import (
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/tools/search"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // ToolDisplayItem / SubagentProgress / MessagePart / TurnFileChange 的类型定义
@@ -1567,7 +1567,7 @@ func (app *ChatApp) View(c *ui.Context) {
 		// 撤销本轮文件修改：破坏性覆盖磁盘内容，必须先确认。
 		app.renderUndoTurnConfirm(c)
 		// Worktrees 管理弹窗：从项目右键菜单打开，与其它模态同一层级。
-		app.renderWorktreeManager(c, theme.TokensOf(c))
+		app.renderWorktreeManager(c, themeutil.Of(c))
 		// 「关闭主窗口时」首次询问：位置在设置弹窗之前，避免被设置页盖住。
 		app.renderCloseBehaviorConfirm(c)
 		// 手机远控浮层：同样在设置弹窗之前，避免两层模态互相遮挡。
@@ -1844,7 +1844,7 @@ func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 	if app.ListState.AtEnd() && !app.ShowBackToBottom {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Row(c).Absolute().Left(0).Right(0).BottomPercent(100).
 		Margin(0, 0, 8, 0).Justify(ui.Center).Children(func() {
 		btn := ui.ButtonBase(c).Height(30).Radius(15).Padding(0, 12).

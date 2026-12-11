@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // QueuedPrompt 是流式期间用户继续输入产生的待发送消息。
@@ -555,7 +556,7 @@ func (app *ChatApp) ResumeQueue() bool {
 // 让输入卡压住底边；每行是「拖拽手柄 + 单行文本 + 附件名 + 立即/编辑/删除」。
 // 队列为空时不占位，输入卡保持原来的贴底位置。
 func (app *ChatApp) renderQueuePanel(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	// 编辑目标可能已被提升执行：先校正状态，再按校正后的队列渲染。
 	app.reconcileQueueEdit()
 

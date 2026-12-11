@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 工具产物卡片：截图/文件的缩略图与入口。
@@ -87,7 +88,7 @@ func (app *ChatApp) renderToolArtifacts(c *ui.Context, tool *ToolDisplayItem) {
 	if tool == nil || len(tool.Artifacts) == 0 {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	items := tool.Artifacts
 	if len(items) > artifactChipsMax {
 		items = items[:artifactChipsMax]

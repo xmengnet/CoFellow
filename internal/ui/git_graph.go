@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/pkg/gitgraph"
 
 	"github.com/egoist/mygo/ui"
@@ -268,7 +269,7 @@ func (app *ChatApp) renderGitGraphDialog(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	width, height := gitGraphDialogSpan(c)
 
 	ui.DialogBase(c, &app.GitGraphOpen, func(backdrop, panel ui.Element) {

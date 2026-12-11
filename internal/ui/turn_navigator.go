@@ -11,6 +11,7 @@ import (
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现会话左缘的问题导航轨（对齐原版 ConversationTurnNavigator，
@@ -438,7 +439,7 @@ func (app *ChatApp) renderTurnNavigator(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 先判「指针是否还停在上一帧的预览浮层内」：浮层本身 IgnoreInput，
 	// 命中链里没有它，若不补这一条，指针从轨道滑进浮层时悬停就断了。

@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // DiffLineKind 差异行类型
@@ -158,7 +158,7 @@ func DiffView(c *ui.Context, diffText string) {
 // 三层不同深浅的灰，主体反而不突出。现在只保留单列行号与行底色，
 // 卡片本身就是外框，不再和调用方的容器套两层。
 func DiffViewWith(c *ui.Context, diffText string, opts DiffViewOptions) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	items := ParseDiffLines(diffText)
 
 	if len(items) == 0 {

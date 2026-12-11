@@ -16,6 +16,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件承担原版会话体（docs/ui-reference/03-conversation.md §5–6）：
@@ -156,7 +157,7 @@ func reasoningTail(text string, maxRunes int) string {
 // user 右对齐气泡；assistant 平铺（推理卡 → 工具卡 → Markdown 正文）。
 // 聚合轮次上下文：isFirstAssistant 控制是否在轮次首输出 TurnHeader，isLastAssistant 控制是否在轮次尾输出操作栏。
 func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, contentWidth float32, isFirstAssistant, isLastAssistant bool) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// Notice 是「上下文已压缩」这类状态分隔行：不占气泡、不进入模型历史。
 	if m.Notice != "" {
@@ -780,7 +781,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 	if m.Failed && strings.TrimSpace(m.Text) == "" {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(2).Padding(4, 0, 0, 0).Children(func() {
 		// 1. 复制：复制整轮 assistant 文本（hydrate 后 m.Text 已合并本轮所有步骤的旁白与最终答复）。
@@ -1025,7 +1026,7 @@ func (app *ChatApp) reasoningCard(c *ui.Context, m *ChatMessageItem) {
 // 每段各自成卡、各自展开，避免「点开哪一段都看到整轮思考」。
 // item 可选传入当前思考段专属的 ReasoningItem；为 nil 时（兼容路径）回退读写 m.ReasoningOpen 与 !m.Done。
 func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text string, item ...*ReasoningItem) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	var reasoning *ReasoningItem
 	if len(item) > 0 {
@@ -1133,7 +1134,7 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	// 单条摘要行对齐原版 4.0：「已执行/已探索/已修改 + 标题」。
 	// 标题优先取 description，其次命令/路径/查询；状态由动作词表达，
 	// 不再额外挂一个英文 Tag（Pending/Running/Success 对用户没有信息量）。
@@ -1224,7 +1225,7 @@ func (app *ChatApp) openToolInSidePane(tool *ToolDisplayItem) {
 
 // toolOutput 工具详情：diff 走现有 DiffView，代码走 Lobe Highlighter，其余用等宽文本块。
 func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	output := tool.Output
 
 	// 父列已 AlignItems(Stretch)，这里只要不设宽度就会横向吃满；

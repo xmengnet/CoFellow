@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // appModalMaxHeightPercent 弹窗面板最多占窗口高度的百分比。
@@ -23,7 +24,7 @@ const appModalMaxHeightPercent = 90
 // （模型编辑、MCP 编辑、技能详情这类长表单）底部按钮就被裁到窗口外，
 // 既点不到也滚不到。现在面板有上限，内容区可纵向滚动。
 func appModal(c *ui.Context, open *bool, width float32, build func()) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.6))
@@ -66,7 +67,7 @@ func appConfirm(c *ui.Context, open *bool, width float32, p appConfirmProps) {
 	if !*open {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, open, width, func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {

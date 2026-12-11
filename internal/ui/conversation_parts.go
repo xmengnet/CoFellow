@@ -7,6 +7,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -208,7 +209,7 @@ func (app *ChatApp) renderLegacySegments(c *ui.Context, m *ChatMessageItem, live
 // 否则每帧都会为看不见的历史付排版成本。展开/收起用 200ms 裁高动画，
 // 与 mygo Collapsible 的原生手感一致。
 func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold assistantFoldState, parts []MessagePart) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	var progress float32
 	trigger := workRowAnimated(c, tk, "Toggle work history", false, fold.Open, func(p float32) {
@@ -258,7 +259,7 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 // 组头收起时只画统计行，不构建组内元素：与折叠区同一性能约束，
 // 长历史里几十条工具的输出文本不应该参与布局。
 func (app *ChatApp) renderWorkGroup(c *ui.Context, m *ChatMessageItem, item WorkRenderItem) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	statistics := formatWorkGroupStatistics(item.Entries)
 	category := workGroupIconCategory(item.Entries)
 	open := m.WorkGroupOpen[item.Key]
@@ -365,7 +366,7 @@ func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
 	if recall == nil || len(recall.Items) == 0 {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	label := fmt.Sprintf("已参考 %d 条记忆", len(recall.Items))
 
 	ui.Row(c).AlignItems(ui.Center).Children(func() {

@@ -22,6 +22,7 @@ import (
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/pkg/sysproc"
 )
 
@@ -76,7 +77,7 @@ func formatRelativeTime(t time.Time) string {
 // （线程详情 / 底部终端抽屉 / 右侧面板）与自绘窗口控制按钮。
 // 整行 DragWindow：除按钮外任意空白处都可拖动窗口，双击切换最大化。
 func (app *ChatApp) topBar(c *ui.Context, title, sessionID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Row(c).Height(HeaderHeight).Shrink(0).AlignItems(ui.Stretch).DragWindow().
 		Background(tk.BgContainer).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
@@ -89,7 +90,7 @@ func (app *ChatApp) topBar(c *ui.Context, title, sessionID string) {
 
 // topBarBrand 顶栏左段：应用图标 + 前进后退 + 侧栏开关，宽度与侧栏对齐。
 func (app *ChatApp) topBarBrand(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	brand := ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Padding(0, 10, 0, 10)
 	if width := app.sidebarWidth(c); width > 0 {
@@ -135,7 +136,7 @@ const topBarSessionIDMaxWidth float32 = 260
 // 标题独占第一行，模型胶囊和 sessionID 一起放第二行：两者都是元信息，
 // 挤在标题行里会互相抢宽度——长标题 + 长模型名时模型名只能折行。
 func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Gap(2).
 		Padding(0, 12, 0, 12).Children(func() {
 		if app.ActiveTab == 2 || app.ActiveTab == 3 {
@@ -177,7 +178,7 @@ func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 
 // topBarActions 顶栏右段：变更/计划胶囊、视图切换、三个面板开关、窗口控制按钮。
 func (app *ChatApp) topBarActions(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	changesCount := app.GetChangesCount()
 
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Padding(0, 8, 0, 8).Children(func() {
@@ -564,7 +565,7 @@ func (app *ChatApp) sidePaneToggle(c *ui.Context) {
 
 // windowControls 自绘窗口控制：最小化 / 最大化切换 / 关闭，替代系统标题栏按钮。
 func (app *ChatApp) windowControls(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	button := func(title string, icon *ui.SVG, danger bool) bool {
 		btn := ui.ButtonBase(c).Size(28, 26).Radius(tk.BorderRadiusSM).
@@ -670,7 +671,7 @@ func (app *ChatApp) sidebar(c *ui.Context, sessions []session.SessionMeta, curre
 	if width <= 0 {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Column(c).Width(width).Shrink(0).FillHeight().Clip().
 		Background(tk.BgContainer).BorderWidth(0, 1, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		app.sidebarBody(c, sessions, currentID)
@@ -684,7 +685,7 @@ func (app *ChatApp) sidebar(c *ui.Context, sessions []session.SessionMeta, curre
 // 3. 两大分类：【项目】与【任务】可折叠分区
 // 4. 底部区：引擎状态与设置入口
 func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 1. 主导航三项：新建任务 (Ctrl+N)、自动化、插件市场
 	ui.Column(c).Padding(8, 12, 6, 12).Gap(2).Shrink(0).Children(func() {
@@ -806,7 +807,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 
 // renderProjectsSection 渲染「项目」分类
 func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 折叠/展开头部
 	head := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Radius(4).
@@ -923,7 +924,7 @@ func (app *ChatApp) projectsWithOrphansLocked(sessionProjects map[string][]sessi
 
 // renderTasksSection 渲染「任务」分类
 func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 折叠/展开头部
 	head := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Radius(4).
@@ -1415,7 +1416,7 @@ func openFileInDefaultApp(targetPath string) {
 // 与任务区严格互斥：项目节点下只显示 ProjectID 等于该项目 ID 的会话；
 // 未归类会话（ProjectID 为空）只出现在下方「任务」区，不会重复出现在项目里。
 func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 按项目 ID 聚类：同一会话只属于一个项目。
 	projectSessions := make(map[string][]session.SessionMeta)
@@ -1669,7 +1670,7 @@ func (app *ChatApp) renderRenameModal(c *ui.Context) {
 	if !app.RenameModalOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	appModal(c, &app.RenameModalOpen, 380, func() {
 		display.Text(c, "重命名任务", display.TextProps{FontSize: FontTitle, Strong: true})
 

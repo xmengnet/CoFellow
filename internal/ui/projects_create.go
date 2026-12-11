@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现「新建项目」流程（对齐原版 ProjectCreation + ProjectFolderTrustDialog）：
@@ -376,7 +377,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 		return
 	}
 	app.RefreshBranches()
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.CreateProjectModalOpen, 480, func() {
 		// 标题行

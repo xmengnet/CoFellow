@@ -24,6 +24,7 @@ import (
 
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // ReloadBuddies 从伙伴服务重算侧栏渲染投影。
@@ -120,7 +121,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 	}
 	app.mu.Unlock()
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	activity := make(map[string]session.SessionMeta, len(sessions))
 	for _, m := range sessions {
 		activity[m.ID] = m
@@ -616,7 +617,7 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 	if !open {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.CreateBuddyModalOpen, 480, func() {
 		display.Text(c, "创建伙伴", display.TextProps{FontSize: FontTitle, Strong: true})
@@ -833,7 +834,7 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 	if !open {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.BuddySettingsOpen, 660, func() {
 		display.Text(c, "伙伴设置 · "+name, display.TextProps{FontSize: FontTitle, Strong: true})

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -203,7 +204,7 @@ func (app *ChatApp) loadSubagentHistory(childSessionID string) []types.ModelMess
 // 兜底路径：没有子会话（旧数据 / 落盘失败）时退回摘要块，至少能看到
 // 任务、最近工具与最终报告。
 func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, _ := tab.Data.(*SubagentTabData)
 	if data == nil {
 		data = &SubagentTabData{}
@@ -379,7 +380,7 @@ func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, 
 			if data.Streaming {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12, Spin: true}).
-						TextColor(theme.TokensOf(c).TextSecondary)
+						TextColor(themeutil.Of(c).TextSecondary)
 					display.Text(c, "子智能体运行中…", display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
 					})

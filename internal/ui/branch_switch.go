@@ -13,6 +13,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件承载「切换分支受阻 → 引导提交 → 自动继续切换」这条链路，
@@ -273,7 +274,7 @@ func (app *ChatApp) renderBranchBlockedDialog(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.BranchAssistOpen, branchDialogWidth, func() {
 		display.Text(c, "提交更改以切换分支", display.TextProps{FontSize: FontTitle, Strong: true})
@@ -356,7 +357,7 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	// 提交执行中不允许用遮罩/Esc 关闭：git 写操作已经在跑，关掉弹窗只会让
 	// 用户看不到结果。执行完才恢复可关闭。
 	var openRef = &app.BranchCommitOpen

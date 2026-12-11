@@ -20,6 +20,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 const (
@@ -262,7 +263,7 @@ func (app *ChatApp) renderBuddyAvatarCropModal(c *ui.Context) {
 	if !open || bmp == nil {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	imgW, imgH := ui.ImageSize(bmp)
 	geo := buddyCropGeometryOf(imgW, imgH, zoom, panX, panY)
 

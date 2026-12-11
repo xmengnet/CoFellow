@@ -13,6 +13,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/share"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现「把一轮回复分享成图片」：操作栏入口 → 分享弹窗 → 离屏出图 → 复制/保存。
@@ -159,13 +160,13 @@ func (app *ChatApp) renderShareImage(snapshot shareImageState) {
 	app.mu.Unlock()
 
 	card := share.Card{
-		Title:      snapshot.Title,
-		Model:      model,
-		Answer:     snapshot.Message.Text,
-		Mode:       share.WidthWide,
-		Dark:       snapshot.Options.Dark,
+		Title:  snapshot.Title,
+		Model:  model,
+		Answer: snapshot.Message.Text,
+		Mode:   share.WidthWide,
+		Dark:   snapshot.Options.Dark,
 		// 分享图跟随当前界面主题，换肤后不会退回 Lobe 配色。
-		Theme: app.shareTheme(snapshot.Options.Dark),
+		Theme:      app.shareTheme(snapshot.Options.Dark),
 		WithFooter: snapshot.Options.Footer,
 	}
 	if snapshot.Options.Narrow {
@@ -283,7 +284,7 @@ func (app *ChatApp) renderShareImageModal(c *ui.Context) {
 	if !state.Open {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
@@ -358,8 +359,8 @@ func (app *ChatApp) shareImagePreview(c *ui.Context, tk *theme.Tokens, state sha
 		// 否则会撑开整列并把页脚顶出弹窗。
 		ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Label("Share image preview").
 			TrackScroll(&app.shareImage.Scroll).Children(func() {
-				ui.Image(c, bmp).FillWidth()
-			})
+			ui.Image(c, bmp).FillWidth()
+		})
 	})
 }
 

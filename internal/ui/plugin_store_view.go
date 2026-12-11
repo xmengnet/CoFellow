@@ -22,6 +22,7 @@ import (
 
 	"liyp.cc/cofellow/internal/plugin"
 	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 商店列表几何：内容列上限、卡片内边距与图标尺寸，对齐原版视觉比例。
@@ -37,7 +38,7 @@ const (
 // 不再让顶栏/提示条横跨整个窗口宽度。
 func (app *ChatApp) renderPluginStoreMainView(c *ui.Context) {
 	app.InitPluginStore()
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
@@ -72,7 +73,7 @@ func (app *ChatApp) renderPluginStoreMainView(c *ui.Context) {
 
 // renderPluginStoreHeader 标题与动作栏（在内容列内，与列表同轴）。
 func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	inStore := app.PluginStoreState.ViewMode == PluginViewStore ||
 		app.PluginStoreState.ViewMode == PluginViewImport
 
@@ -137,7 +138,7 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 // 这里不放「刷新目录 / 打开目录」之类的维护动作——那些属于「市场源」弹窗；
 // 也不再提供「直接添加某个插件」：插件只能从已接入的市场里安装。
 func (app *ChatApp) renderAddMenu(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	chosen := overlay.DropdownMenu(c, &app.PluginStoreState.AddMenuOpen,
 		overlay.DropdownMenuProps{Items: []overlay.MenuItem{
@@ -170,7 +171,7 @@ func (app *ChatApp) renderMarketplaceSourcesModal(c *ui.Context) {
 	if !app.PluginStoreState.SourcesOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.PluginStoreState.SourcesOpen, 520, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
@@ -254,7 +255,7 @@ func (app *ChatApp) renderAddMarketModal(c *ui.Context) {
 	if !app.PluginStoreState.AddMarketOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	state := &app.PluginStoreState
 
 	appModal(c, &state.AddMarketOpen, 460, func() {
@@ -335,7 +336,7 @@ func (app *ChatApp) pluginHeaderIconButton(c *ui.Context, icon *ui.SVG, title st
 
 // pluginHeaderTextButton 顶栏文字按钮；emphasis 为真时使用主色强调填充。
 func (app *ChatApp) pluginHeaderTextButton(c *ui.Context, label string, icon *ui.SVG, emphasis bool) ui.Element {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	variant := action.Filled
 	color := tk.Text
@@ -360,7 +361,7 @@ func (app *ChatApp) pluginHeaderTextButton(c *ui.Context, label string, icon *ui
 
 // renderPluginStoreNotice 操作结果提示条（内容列内的轻量单行，不横跨窗口）。
 func (app *ChatApp) renderPluginStoreNotice(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	icon := lucide.Info()
 	iconColor := tk.TextTertiary
@@ -465,7 +466,7 @@ func (app *ChatApp) renderCategoryFilter(c *ui.Context) {
 // renderCategoryChips 画一行分类胶囊。
 func (app *ChatApp) renderCategoryChips(c *ui.Context, categories []string, selected string) {
 	state := &app.PluginStoreState
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 		for _, category := range categories {
@@ -616,7 +617,7 @@ func (app *ChatApp) renderSectionFooter(c *ui.Context, section PluginSection) {
 // 这里给描述两行空间，并把标签露出来帮助判断是否相关。
 func (app *ChatApp) renderFeaturedRow(c *ui.Context, item sourcedEntry) {
 	entry := item.Entry
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	installed, isInstalled := app.installedState(entry, item.Marketplace)
 
 	card := ui.ButtonBase(c).FillWidth().Padding(14).Radius(tk.BorderRadius).
@@ -706,7 +707,7 @@ func visibleTags(entry plugin.MarketplaceEntry, limit int) []string {
 // renderPluginRow 渲染一条插件行：图标 + 名称/描述 + 安装/打开 + 开关。
 func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 	entry := item.Entry
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	// 内置插件（目录里有 cachePath）本来就在本地可用，视作已安装；
 	// 只有真正没落盘、也没安装记录的条目才显示「安装」。
 	installed, isInstalled := app.installedState(entry, item.Marketplace)
@@ -803,7 +804,7 @@ func (app *ChatApp) pluginSmallButton(c *ui.Context, label, accessibilityLabel s
 
 // renderPluginCatalogMissing 没有任何市场目录时的空态：解释原因 + 一键拉取。
 func (app *ChatApp) renderPluginCatalogMissing(c *ui.Context, diagnostic string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).FillWidth().Padding(28, 24).Radius(12).
 		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -837,7 +838,7 @@ func (app *ChatApp) renderPluginIconBadge(c *ui.Context, entry plugin.Marketplac
 // 没有图标或还没下载完时，按 category 选语义图标，并用首字母做区分——
 // 全是同一个 Puzzle 会让人分不清条目。
 func (app *ChatApp) renderPluginIcon(c *ui.Context, entry plugin.MarketplaceEntry, size, radius, iconSize float32) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	if bmp := pluginIconBitmap(iconURLOf(entry), app.redrawAfterIcon); bmp != nil {
 		ui.Column(c).Size(size, size).Shrink(0).Radius(radius).
@@ -936,7 +937,7 @@ func pluginIcon(entry plugin.MarketplaceEntry) *ui.SVG {
 // 只在真有数据时渲染对应的项：官方目录里不少条目没有 license 或 homepage，
 // 摆一排「—」比不显示更吵。
 func (app *ChatApp) renderPluginMetaRow(c *ui.Context, entry plugin.MarketplaceEntry) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	listing := entry.Listing
 
 	var policies []pluginMetaItem
@@ -1253,7 +1254,7 @@ func (app *ChatApp) renderCapabilityPlaceholder(c *ui.Context, message string, i
 		kind = display.TextDanger
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
-		display.Icon(c, lucide.Loader(), display.IconProps{Size: 14}).TextColor(theme.TokensOf(c).TextTertiary)
+		display.Icon(c, lucide.Loader(), display.IconProps{Size: 14}).TextColor(themeutil.Of(c).TextTertiary)
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 			display.Text(c, message, display.TextProps{FontSize: FontBody, Type: kind})
 		})
@@ -1346,7 +1347,7 @@ func mcpServerLabel(name string, srv plugin.MCPServerConfig) string {
 //
 // 「技能」这类两字标签必须有确定宽度，否则在紧凑行里会被压成竖排（技/能 分两行）。
 func (app *ChatApp) renderCapabilityRow(c *ui.Context, icon *ui.SVG, kind, label string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 技能说明是整段英文（官方插件常有 200+ 字符），2 行不够读；给 3 行并带省略号截断，
 	// 避免单个插件把整页撑爆。
@@ -1384,7 +1385,7 @@ func (app *ChatApp) pluginPrimaryButton(c *ui.Context, label, accessibilityLabel
 
 // renderPluginImportView 本地外部 Agent 插件扫描与导入。
 func (app *ChatApp) renderPluginImportView(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
@@ -1545,7 +1546,7 @@ func (app *ChatApp) renderManageRow(
 
 // renderPluginDiagnostics 渲染一组运行诊断（详情页只看当前插件，管理页看全量）。
 func (app *ChatApp) renderPluginDiagnostics(c *ui.Context, diags []plugin.DiagnosticItem, showPluginID bool) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		display.Text(c, fmt.Sprintf("运行诊断（%d）", len(diags)), display.TextProps{FontSize: FontTitle, Strong: true})

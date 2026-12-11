@@ -14,6 +14,7 @@ import (
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件承载「工具执行前必须询问用户」的交互审批链（parity spec P0-1 §2.6）。
@@ -300,7 +301,7 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 		return false
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	prompt := state.prompt
 
 	ui.Row(c).FillWidth().Children(func() {

@@ -23,6 +23,7 @@ import (
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // permissionModeOptions 是无人值守执行档位（只由用户在此选择，模型不可改）。
@@ -105,7 +106,7 @@ func (app *ChatApp) renderAutomationListView(c *ui.Context) {
 
 // renderAutomationEditView 编辑页（整页，非弹窗）。
 func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	page := &app.automationPage
 	draft := &page.Draft
 
@@ -970,7 +971,7 @@ func automationPopover(c *ui.Context, anchor ui.Element, open *bool, alignEnd bo
 	if anchor.Clicked() {
 		*open = !*open
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	return ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
 		if alignEnd {
 			panel.AttachTo(anchor, ui.AnchorTopEnd, ui.AnchorBottomEnd).Margin(0, 0, 6, 0).AttachedOrigin()

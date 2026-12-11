@@ -15,6 +15,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // composer 视觉常量：完整规则见 docs/ui-reference/12-go-composer-layout-spec.md。
@@ -49,7 +50,7 @@ func composerPopover(c *ui.Context, anchor ui.Element, open *bool, content func(
 	if anchor.Clicked() {
 		*open = !*open
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	return ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, 6, 0).AttachedOrigin()
 		composerMenuShell(panel, tk)
@@ -122,7 +123,7 @@ func (app *ChatApp) renderComposer(c *ui.Context, contentWidth float32, isDraft 
 // composerCard 渲染 Composer 卡片本体（草稿态居中与会话态贴底共用）。
 // isDraft 为 true 时在卡片顶部加 context header：项目 chip + Git 分支 chip + 「+」。
 func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 工具栏压缩档位按输入卡宽度决定：窄卡只放图标，避免触发器被挤成零宽。
 	// 阈值来自实测（<520 时模型触发器已不可点击，见 docs/ui-reference/13 §6.2）。
@@ -487,7 +488,7 @@ func (app *ChatApp) draftProjectContext() (projectName, workspacePath string) {
 // 胶囊形状不一致（同一张卡里两种 hover 形状）。这里手写 ButtonBase 以复用
 // composerPillRadius，悬停底色也与 chip / 其它触发器统一为 FillTertiary。
 func (app *ChatApp) renderPlusButton(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
 		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
 		Cursor(ui.CursorPointer).Label("添加文件或上下文")
@@ -550,7 +551,7 @@ func modeOptionOf(key string) modeOption {
 // 面板结构对齐原版：首行是「计划模式」独立勾选项，分隔线后才是权限档位单选。
 // 计划与档位是两个独立事实（见 docs/config/settings-spec.md §7），不能混在同一组单选里。
 func (app *ChatApp) renderModeSelector(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	currentMode := app.PermissionMode
 	if currentMode == "" {
@@ -706,7 +707,7 @@ func modeTriggerColor(mode string, tk *theme.Tokens) (ui.Color, bool) {
 // 返回 null；Go 侧没有额度段，所以判断条件是 used<=0（不能判断对象为 nil，
 // contextUsage() 总会给出一个看起来合法的 0%）。
 func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	used, window, pct := app.contextUsage()
 
 	// 没有真实用量时不渲染触发器：显示一个 0% 圆环会让用户以为用量就是 0。
@@ -975,7 +976,7 @@ func formatCacheHitRate(ratio float64) string {
 // 触发器的两态：关闭时显示「模型名 + 档位」，展开时换成居中的「选择模型」，
 // 并锁住展开前测得的宽度，避免按钮在开合时抖动（对齐原版 ComposerTriggerTransition）。
 func (app *ChatApp) renderModelSelector(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	// 菜单打开时刷新一次供应商目录，避免每帧读磁盘。
 	if app.ModelMenuOpen && !app.modelMenuLoaded {
@@ -1450,7 +1451,7 @@ func (app *ChatApp) reasoningForModel(model config.ModelSpec) string {
 // 必须成对设置底色与前景；无内容时底色退回 FillSecondary 且前景降到
 // TextQuaternary，表达「不可发送」而不是「看不见的按钮」。
 func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	if app.isStreamingLocked() {
 		hasInput := strings.TrimSpace(app.Input) != ""

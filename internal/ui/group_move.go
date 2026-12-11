@@ -7,7 +7,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件负责「任务 → 分组」这一条业务动作：
@@ -126,7 +126,7 @@ func (app *ChatApp) renderCreateGroupModal(c *ui.Context) {
 	if !app.CreateGroupModalOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	appModal(c, &app.CreateGroupModalOpen, 380, func() {
 		display.Text(c, "新建分组", display.TextProps{FontSize: FontTitle, Strong: true})
 		display.Text(c, "分组是项目内部的组织标签；创建后当前任务会移入该分组。", display.TextProps{

@@ -14,6 +14,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/tools/bash"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件承载 composer 上方的常驻状态胶囊行（对齐原版 ZCode 最新版的
@@ -41,7 +42,7 @@ import (
 // 胶囊组整体居中（对齐原版：胶囊行在输入卡上方水平居中）；
 // 没有任何胶囊时本行不渲染子节点，不占视觉空间。
 func (app *ChatApp) renderComposerStatusRow(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Row(c).FillWidth().Padding(0, 16, 6, 16).AlignItems(ui.Center).Children(func() {
 		ui.Spacer(c)
@@ -55,7 +56,7 @@ func (app *ChatApp) renderComposerStatusRow(c *ui.Context) {
 // statusCapsuleShell 画一枚胶囊的公共外壳：圆角、边框、悬停反馈与点击展开。
 // 点击经 toggleStatusCapsule 互斥切换：打开这枚就收起其它两枚。
 func (app *ChatApp) statusCapsuleShell(c *ui.Context, open *bool) ui.Element {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	pill := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(13).
 		Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
 		Margin(0, 3, 0, 3)

@@ -11,9 +11,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/internal/voice"
 )
 
@@ -118,7 +118,7 @@ func (app *ChatApp) renderComposerVoiceButton(c *ui.Context) {
 		// 常驻淡色实心圆与右侧发送键同尺寸、同半径：参考 Cherry Studio 的
 		// 「中 + 麦克风圆钮 + 深色发送圆钮」那排，麦克风不是幽灵图标，
 		// 否则在空输入框上几乎看不见，用户不知道有这个入口。
-		tk := theme.TokensOf(c)
+		tk := themeutil.Of(c)
 		btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).Radius(14).
 			Background(tk.FillSecondary).
 			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("语音输入")
@@ -144,7 +144,7 @@ func (app *ChatApp) renderComposerVoiceButton(c *ui.Context) {
 // renderVoiceRecordingButton 录音中的按钮：红色实心圆 + 内部方块，
 // 与「点一下结束」的语义一致（不是停止符号之外的暂停）。
 func (app *ChatApp) renderVoiceRecordingButton(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	app.mu.Lock()
 	seconds := int(app.voice.Seconds)
 	app.mu.Unlock()
@@ -172,7 +172,7 @@ func (app *ChatApp) renderVoiceRecordingButton(c *ui.Context) {
 
 // renderVoiceTranscribingButton 转写中的按钮：转圈 + 可点击取消。
 func (app *ChatApp) renderVoiceTranscribingButton(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).Radius(14).
 		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("正在转写")
 	if btn.Hovered() {

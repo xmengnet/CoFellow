@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 轮末图片汇总：把本轮所有工具产生的图片（浏览器截图等）聚合成一个 gallery，
@@ -71,7 +72,7 @@ func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
 	if len(images) == 0 {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	visible := images
 	overflow := 0
 	if len(visible) > maxTurnMedia {

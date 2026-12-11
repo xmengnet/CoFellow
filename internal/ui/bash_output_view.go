@@ -16,6 +16,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/tools/bash"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // bashOutputTailBytes 是输出面板一次回读的文件尾部上限。
@@ -29,7 +30,7 @@ const bashOutputTailBytes = 32 * 1024
 // 每帧先刷新运行态与输出缓存：运行中由标题栏的旋转图标持续请求重绘，
 // 输出文件一旦增长就在下一帧显示出来，不需要用户手动刷新。
 func (app *ChatApp) renderBashOutputView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data, _ := tab.Data.(*BashOutputTabData)
 	if data == nil {
 		display.Text(c, "暂无任务输出", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})

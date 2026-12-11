@@ -12,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 const maxCollapsedTurnFiles = 3
@@ -24,7 +25,7 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 	if m == nil || len(m.FileChanges) == 0 || !m.Done {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	added, removed := turnFileTotals(m.FileChanges)
 	label := fmt.Sprintf("%d 个文件已更改", len(m.FileChanges))

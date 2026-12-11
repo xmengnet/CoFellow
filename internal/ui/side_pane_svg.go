@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 const (
@@ -93,7 +94,7 @@ func sidePaneSVGKey(path, content string) string {
 // renderSVGFileView 渲染 SVG 预览与源码共用的文件视图。
 // preview 为 true 时展示矢量图；解析失败或用户选择源码时展示高亮源码。
 func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	preview := data.SVG != nil && !data.SVGSource
 
 	ui.Column(c).Fill().Children(func() {
@@ -132,7 +133,7 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 // svgViewSwitch 在文件顶栏切换「预览 / 源码」。
 // 状态写回 FileTabData，Tab 关闭前保持用户选择。
 func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool) ui.Element {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	options := []string{"预览", "源码"}
 	selected := 1
 	if preview {
@@ -169,7 +170,7 @@ func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool
 // 图像元素铺满可用区域再 Contain，行为对齐 Web 的 object-contain：
 // 小图放大、大图缩小，始终完整可见且不拉伸。
 func (app *ChatApp) renderSVGPreview(c *ui.Context, data *FileTabData) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Grid(c).Fill().Columns(1).RowTracks(ui.Fr(1)).Padding(24).Background(tk.BgLayout).
 		JustifyItems(ui.Center).AlignItems(ui.Center).Children(func() {
 		if plan := prepareSVGAnimation(data.Content); plan != nil {
@@ -221,7 +222,7 @@ func (app *ChatApp) svgCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	displayW, displayH := fitSVGSize(w, h, svgMaxDrawSide, markdownSVGMaxHeight)
 	card := ui.Column(c).AlignSelf(ui.Stretch).Radius(tk.BorderRadius).
 		Background(tk.FillSecondary).Border(1, tk.BorderSecondary).Clip()

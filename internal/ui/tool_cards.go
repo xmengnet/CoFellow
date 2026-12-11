@@ -16,6 +16,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // TodoItemParsed 待办任务解析项
@@ -201,7 +202,7 @@ func parseSearchQuery(toolName, rawInput string) string {
 
 // renderCustomToolCard 针对待办、代码编辑、文件查阅、终端执行等核心工具的高保真渲染
 func (app *ChatApp) renderCustomToolCard(c *ui.Context, tool *ToolDisplayItem) bool {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	name := strings.ToLower(tool.ToolName)
 
 	switch {

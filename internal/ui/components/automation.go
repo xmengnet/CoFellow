@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/automation"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // AutomationActions 汇总自动化看板上的交互回调。
@@ -70,7 +71,7 @@ func AutomationView(
 	opts AutomationListOptions,
 	actions AutomationActions,
 ) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()

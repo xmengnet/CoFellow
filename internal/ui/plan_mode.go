@@ -7,10 +7,10 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 权限档位与计划模式的状态管理与写入。
@@ -382,7 +382,7 @@ func (app *ChatApp) renderYoloConfirmModal(c *ui.Context) {
 	if !app.YoloConfirmOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	appModal(c, &app.YoloConfirmOpen, 460, func() {
 		display.Text(c, "要启用完全访问吗？", display.TextProps{FontSize: FontTitle, Strong: true})

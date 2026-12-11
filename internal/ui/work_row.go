@@ -9,6 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件是过程区的「行骨架」：折叠头、分组头、单条工具/思考行共用
@@ -131,7 +132,7 @@ func workRailBox(c *ui.Context, tk *theme.Tokens, last bool) {
 // 导线画在行容器上而不是每张卡片里：卡片未知自己的位置，行容器才拿得到
 // 整行高度；把槽与内容放进同一个 Stretch 行，导线才能随行高连续。
 func (app *ChatApp) renderPartOnRail(c *ui.Context, m *ChatMessageItem, p MessagePart, last bool) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
 		workRailBox(c, tk, last)
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {

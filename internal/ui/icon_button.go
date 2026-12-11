@@ -4,7 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件统一「消息内 / 列表内的图标按钮」的视觉与无障碍约定。
@@ -70,7 +70,7 @@ type iconButtonProps struct {
 // iconButtonLook 只负责盒子、圆角、无障碍名、悬停底色与 tooltip，
 // 不挂图标。需要读动画状态再决定图标的调用方用它（见 iconButton 的注释）。
 func iconButtonLook(c *ui.Context, p iconButtonProps) (ui.Element, ui.Color) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	m := iconButtonGeometry(p.Size)
 
 	btn := ui.ButtonBase(c).Size(m.box, m.box).Radius(m.radius).

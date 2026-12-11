@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/importer/zcode"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现「导入 ZCode 数据」的界面与流程，分两处复用：
@@ -508,7 +509,7 @@ func textTypeForImported(tk *theme.Tokens, imported bool) display.TextType {
 // 只有两件事必须让用户先看到：这是本地优先的客户端、本机已有 ZCode 数据可以搬过来。
 // 不做多步向导：一屏之内就能决定「导入什么」或「跳过」，避免首启被流程卡住。
 func (app *ChatApp) renderOnboarding(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	det := app.RefreshZCodeDetection(false)
 
 	// 内容列宽 520px，但在窄窗口下必须让位：外层已留 24px 水平内边距，

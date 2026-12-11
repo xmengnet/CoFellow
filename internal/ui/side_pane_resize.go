@@ -2,7 +2,7 @@ package ui
 
 import (
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 右侧面板拖拽调宽，规格见 docs/ui/ui-shell-spec.md §15 与
@@ -83,7 +83,7 @@ func (app *ChatApp) nudgeSidePane(step, windowWidth, sidebarWidth float32) {
 // 与左侧栏同一做法：Absolute 覆盖在面板左缘上而不是另起一列，这样
 // 会话列右边界仍严格等于「面板起点」，消息列与终端列数换算不需要额外扣减。
 func (app *ChatApp) sidePaneResizeHandle(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	winW, _ := c.Size()
 	sidebarW := app.sidebarWidth(c)
 

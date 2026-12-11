@@ -12,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现图片预览弹窗：适应窗口、缩放（按钮 / 滚轮 / 双击）、拖拽平移，
@@ -172,7 +173,7 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 	drawPanX := clampPreviewPan(panX, dw, areaW)
 	drawPanY := clampPreviewPan(panY, dh, areaH)
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.78))

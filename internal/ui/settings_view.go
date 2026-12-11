@@ -11,6 +11,7 @@ import (
 	"liyp.cc/cofellow/internal/buildinfo"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/logging"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 设置弹窗几何常量（宽高推导见 settings_geometry.go）。
@@ -33,7 +34,7 @@ func (app *ChatApp) renderSettingsModal(c *ui.Context) {
 	if !app.SettingsOpen {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	width, height := app.settingsPanelSpan(c)
 
 	ui.DialogBase(c, &app.SettingsOpen, func(backdrop, panel ui.Element) {

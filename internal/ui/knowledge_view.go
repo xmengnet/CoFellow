@@ -19,6 +19,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // knowledgeContentWidth 与插件市场同轴：所有页面落在一条居中内容列内。
@@ -31,7 +32,7 @@ const maxKnowledgeRenderText = 320
 
 // renderKnowledgeMainView 是知识库主视图入口：列表页 / 条目页。
 func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
 		// 滚动位置由页面状态持有：切页签/进出详情页时能主动回到顶部，
@@ -78,7 +79,7 @@ func (app *ChatApp) renderKnowledgeHeader(c *ui.Context) {
 				Variant: action.Text, Size: theme.Small,
 			}).Justify(ui.Start).Label("Back to knowledge bases")
 			back.Children(func() {
-				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: display.IconSmall}).TextColor(theme.TokensOf(c).TextSecondary)
+				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: display.IconSmall}).TextColor(themeutil.Of(c).TextSecondary)
 				display.Text(c, "知识库", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 			if back.Clicked() {
@@ -129,7 +130,7 @@ func (app *ChatApp) renderKnowledgeDetailActions(c *ui.Context) {
 	// 库级删除：仅详情页提供（列表页没有单库操作入口）。危险操作走二次确认。
 	// 与相邻的「笔记 / 导入文件」同形（图标 + 文字按钮），只把前景改成危险色：
 	// 单独挂一个图标会与两个文本按钮明显不协调。
-	if app.knowledgeDangerTextButton(c, theme.TokensOf(c), "删除", lucide.Trash2()).Clicked() {
+	if app.knowledgeDangerTextButton(c, themeutil.Of(c), "删除", lucide.Trash2()).Clicked() {
 		app.KnowledgePage.DeleteBaseID = app.KnowledgePage.SelectedBaseID
 	}
 }
@@ -175,7 +176,7 @@ func (app *ChatApp) renderKnowledgeNotice(c *ui.Context) {
 	if notice == "" {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	icon := lucide.Info()
 	iconColor := tk.TextTertiary
 	if app.KnowledgePage.NoticeIsError {
@@ -219,7 +220,7 @@ func (app *ChatApp) renderKnowledgeBaseList(c *ui.Context) {
 
 // renderKnowledgeBaseCard 单张知识库卡片。
 func (app *ChatApp) renderKnowledgeBaseCard(c *ui.Context, base knowledge.Base) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	id := base.ID
 
 	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined, Clickable: true}).
@@ -296,7 +297,7 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 		return
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	app.renderKnowledgeDetailHeader(c, tk, *base)
 
 	// 三个页签而不是把三块内容竖着堆：条目多起来以后，召回测试会被挤到

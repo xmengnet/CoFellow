@@ -10,6 +10,7 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -228,7 +229,7 @@ func (app *ChatApp) CloseSideChatSession(childSessionID string) {
 
 // renderSideChatView 渲染辅助对话 tab：说明条 + 消息区 + 本 tab 输入框。
 func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	data := sideChatTabData(tab)
 	if data == nil {
 		app.renderSidePaneEmptyState(c)

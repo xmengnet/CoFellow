@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // ArtifactItem 代表工作空间产出的代码文件、修改差异或生成的文档
@@ -33,7 +34,7 @@ func ArtifactViewer(
 	onSelect func(id string),
 	mdTheme *markdown.Theme,
 ) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	if len(artifacts) == 0 {
 		display.Empty(c, display.EmptyProps{

@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 
 // PlanCard 计划模式状态与审批卡片组件 (支持折叠与下方列表审批驳回)
 func PlanCard(c *ui.Context, planContent string, status string, prompts []plan.AllowedPrompt, onApprove, onReject func(), expanded *bool) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	isExp := true
 	if expanded != nil {
 		isExp = *expanded

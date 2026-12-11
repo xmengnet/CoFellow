@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/core/plan"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // QuestionCustomAnswerPlaceholder 是末行自定义输入框的占位文案（对齐原版
@@ -67,7 +68,7 @@ func QuestionCard(c *ui.Context, p QuestionCardProps) {
 		index = len(p.Questions) - 1
 	}
 
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	q := p.Questions[index]
 	last := index == len(p.Questions)-1
 

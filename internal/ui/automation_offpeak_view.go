@@ -19,6 +19,7 @@ import (
 
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // OffPeakEditDraft 是闲时任务编辑页的表单草稿。
@@ -145,7 +146,7 @@ func (app *ChatApp) SaveOffPeakDraft() {
 
 // renderOffPeakEditView 闲时任务编辑页。
 func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	page := &app.automationPage
 	draft := &page.OffPeakDraft
 

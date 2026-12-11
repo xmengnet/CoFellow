@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // 本文件实现侧栏「任务列表」标题行的两个入口（对齐原版
@@ -153,7 +154,7 @@ func (app *ChatApp) sidebarSearchToggle(c *ui.Context) {
 
 // sidebarFilterToggle 渲染标题行的 ☰ 按钮与视图菜单。
 func (app *ChatApp) sidebarFilterToggle(c *ui.Context) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	btn, fg := iconButtonLook(c, iconButtonProps{
 		Label: "筛选任务", Tip: "筛选视图", Size: iconBtnMiddle,
@@ -217,7 +218,7 @@ func (app *ChatApp) renderSidebarSearchModal(c *ui.Context, metas []session.Sess
 	if !app.SidebarSearchState.Open {
 		return
 	}
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
@@ -412,7 +413,7 @@ func (app *ChatApp) sidebarRenderTaskViews(c *ui.Context, sessions []session.Ses
 // 置顶任务单独渲染在分组上方，不混进任何组——原版 grouped 视图同样是
 // ProjectTaskRows kind="pinned" 与 TaskGroupedView 两块。
 func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	pinned := PinnedSidebarSessions(sessions)
 	groups := GroupSidebarSessions(sessions, app.isSessionRunningLocked)
 
@@ -480,7 +481,7 @@ func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.Sessi
 
 // renderTimelineSection 「最近更新」视图：日期分段 + 平铺任务行。
 func (app *ChatApp) renderTimelineSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	list := TimelineSidebarSessions(sessions)
 	if len(list) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无任务")
@@ -491,7 +492,7 @@ func (app *ChatApp) renderTimelineSection(c *ui.Context, sessions []session.Sess
 
 // renderUnreadSection 「按未读」视图：只显示未读会话。
 func (app *ChatApp) renderUnreadSection(c *ui.Context, sessions []session.SessionMeta, currentID string) {
-	tk := theme.TokensOf(c)
+	tk := themeutil.Of(c)
 	list := UnreadSidebarSessions(sessions)
 	if len(list) == 0 {
 		app.renderSidebarEmptyHint(c, "暂无未读任务")
