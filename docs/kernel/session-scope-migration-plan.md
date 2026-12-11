@@ -281,18 +281,29 @@ worktree 分支 -> 新 workspacePath => 新 scope（旧 scope 保留到会话结
 - 刷新 `tools/list`（回合边界）只重建工具实例并推送各会话注册表。
 - 新增用例：`TestMCPToolsAreScopedPerProject`、`TestPluginToolsAreScopedPerWorkspace`。
 
-#### P3b. 连接空闲回收 ✅ 已完成（2026-12-10）
+#### P3b. 连接空闲回收 ✅ 已完成（2026-12-10，2026-12-11 对齐原版）
 
 - 工具改为 `mcpToolBinding`：不持有 client，执行时按 server 名
   `acquireMCPClient`（缓存命中直接用，空闲回收后按配置重连）。
-- `mcpLastUsed` 记录使用时刻；回合边界（`RefreshMCPToolsAsync`）按
-  `defaultMCPIdleGrace`（10 分钟）回收空闲连接。
+- `mcpLastUsed` 记录使用时刻；**独立巡检协程**（`startMCPIdleSweeper`，
+  `mcpIdleSweepInterval = 15s`）按 `defaultMCPIdleGrace`（**30 秒**，
+  对齐原版 `DEFAULT_IDLE_GRACE_MS = 30_000`）回收空闲连接。
+  早先只在回合边界巡检、阈值 10 分钟，用户不发新消息就永远不回收，
+  空闲态会一直挂着「会话数 × server 数」套 stdio 子进程（每个约 20MB 匿名页）。
+- **catalog 连接不参与回收**：它等价于原版进程级的 `protocol-settings` 租约，
+  是设置页/工具目录的常驻视角；空闲态因此稳定收敛到「每个 server 一条
+  catalog 连接」。
+- 会话提交时（`ensureMCPForSession` 命中已有连接）刷新 `mcpLastUsed`，
+  避免巡检在回合中途收掉正在使用的连接——等价于原版「会话持有租约期间不回收」。
 - 回收只关连接，不摘工具绑定：工具面不消失，下一次执行自动重连并刷新定义。
-- 新增 `TestMCPIdleEvictionReconnectsOnDemand`（evict 后 client 消失、
-  再 acquire 触发第二次 initialize、工具仍在）。
+- 用例：`TestMCPIdleEvictionReconnectsOnDemand`（evict 后 client 消失、
+  再 acquire 触发第二次 initialize、工具仍在）、
+  `TestMCPEvictionKeepsCatalogConnection`、
+  `TestRuntime_MCPIdleSweeper_StartStop`。
 
 > 说明：没有做「引用计数 lease + 会话级 release」——工具绑定按需重连已经
 > 覆盖了资源回收的目标，避免为每个 scope 增加一套易泄漏的引用计数。
+> 原版用「租约引用归零 + 30s setTimeout」实现同一效果，Go 侧用定时巡检等价。
 
 **目标**：连接可被同项目会话共享，可见性由会话视图决定。
 

@@ -150,8 +150,19 @@ func mcpNormalizeScopePath(path string) string {
 // defaultMCPIdleGrace 是用户级 MCP 连接的空闲回收阈值。
 //
 // 连接关闭后工具绑定仍在，下一次执行会按配置重新连接；因此回收只影响
-// 进程/内存占用，不影响工具面。
-const defaultMCPIdleGrace = 10 * time.Minute
+// 进程/内存占用，不影响工具面。会话分池后每个会话独占一套子进程
+// （每个 stdio server 约 20MB 匿名页），阈值必须短：原版 ZCode 的
+// McpConnectionPool 在租约引用归零后挂 30s 定时器（DEFAULT_IDLE_GRACE_MS
+// = 30_000）就关闭连接，这里对齐同一口径。
+const defaultMCPIdleGrace = 30 * time.Second
+
+// mcpIdleSweepInterval 是空闲连接的巡检周期。
+//
+// 原版是「租约引用归零时挂一个 30s 的 setTimeout」；Go 侧没有租约对象，
+// 用定时巡检等价：连接最迟在阈值 + 一个周期后被关闭。
+// 早先只在回合入口（OnTurnStart → RefreshMCPToolsAsync）巡检，
+// 用户不发新消息就永远不回收，空闲态会一直挂着 N 对 MCP 子进程。
+const mcpIdleSweepInterval = 15 * time.Second
 
 // acquireMCPClient 取该 server 的 catalog 连接；空闲回收后按配置重新建立。
 // 会话工具执行走 acquireMCPClientLeaseForPool，不复用 catalog 连接。
@@ -402,7 +413,16 @@ func (r *Runtime) ensureMCPForSession(sessionID, projectRoot string) {
 			continue
 		}
 		poolKey := mcpPoolKey(server, cfg, sessionID, projectRoot)
-		if r.mcpClients[poolKey] != nil || r.mcpPending[poolKey] {
+		if r.mcpClients[poolKey] != nil {
+			// 会话正在提交：把这条连接标记为刚用过，别让空闲巡检在回合
+			// 中途把它收掉（等价于原版「会话持有租约期间不回收」）。
+			if r.mcpLastUsed == nil {
+				r.mcpLastUsed = make(map[string]time.Time)
+			}
+			r.mcpLastUsed[poolKey] = time.Now()
+			continue
+		}
+		if r.mcpPending[poolKey] {
 			continue
 		}
 		if r.mcpPending == nil {
@@ -537,6 +557,10 @@ func (r *Runtime) trackMCPInFlightLocked(poolKey string) func() {
 }
 
 // evictIdleMCPClients 关闭空闲超过 idle 的连接。工具绑定保留，执行时重连。
+//
+// catalog 连接不参与回收：它是设置页/工具目录的常驻视角，等价于原版进程级
+// 的 `protocol-settings` 租约（整条进程生命周期都在）。会话/工作区池才会
+// 随空闲关闭——这也让空闲态稳定收敛到「每个 server 一条 catalog 连接」。
 func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
 	if r == nil || idle <= 0 {
 		return
@@ -544,8 +568,12 @@ func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
 	now := time.Now()
 	var closed []*mcp.Client
 	r.mcpMu.Lock()
+	if r.mcpClosed {
+		r.mcpMu.Unlock()
+		return
+	}
 	for poolKey, client := range r.mcpClients {
-		if r.mcpInFlight[poolKey] > 0 {
+		if r.mcpInFlight[poolKey] > 0 || isMCPCatalogPoolKey(poolKey) {
 			continue
 		}
 		last, ok := r.mcpLastUsed[poolKey]
@@ -557,6 +585,72 @@ func (r *Runtime) evictIdleMCPClients(idle time.Duration) {
 	r.mcpMu.Unlock()
 	for _, client := range closed {
 		_ = client.Close()
+	}
+	if len(closed) > 0 {
+		// 与排障直接相关：没这条日志就分不清「子进程是被回收了」还是「崩了」。
+		mcpLog.Debug("mcp.pool.idle_evicted", "MCP idle connections evicted", logging.Fields{
+			Context: map[string]any{"count": len(closed), "idleSeconds": idle.Seconds()},
+		})
+	}
+}
+
+// isMCPCatalogPoolKey 判断池键是否属于 catalog（设置页）连接。
+func isMCPCatalogPoolKey(poolKey string) bool {
+	return strings.HasSuffix(poolKey, "\x00catalog")
+}
+
+// startMCPIdleSweeper 启动空闲连接巡检协程（幂等）。
+//
+// 单独的可停止协程而不是挂在回合入口：没有新回合时也必须能回收，
+// 否则 idle 状态下会话池子进程会一直挂着。ctx 结束时一并退出，
+// Close 也会显式停掉，避免测试进程留下永久 ticker。
+func (r *Runtime) startMCPIdleSweeper(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	r.mcpSweepOnce.Do(func() {
+		stop := make(chan struct{})
+		r.mcpMu.Lock()
+		if r.mcpClosed {
+			r.mcpMu.Unlock()
+			return
+		}
+		r.mcpSweepStop = stop
+		r.mcpMu.Unlock()
+
+		var ctxDone <-chan struct{}
+		if ctx != nil {
+			ctxDone = ctx.Done()
+		}
+
+		go func() {
+			ticker := time.NewTicker(mcpIdleSweepInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ctxDone:
+					return
+				case <-ticker.C:
+					r.evictIdleMCPClients(defaultMCPIdleGrace)
+				}
+			}
+		}()
+	})
+}
+
+// stopMCPIdleSweeper 结束巡检协程；Close 时调用，重复调用安全。
+func (r *Runtime) stopMCPIdleSweeper() {
+	if r == nil {
+		return
+	}
+	r.mcpMu.Lock()
+	stop := r.mcpSweepStop
+	r.mcpSweepStop = nil
+	r.mcpMu.Unlock()
+	if stop != nil {
+		close(stop)
 	}
 }
 

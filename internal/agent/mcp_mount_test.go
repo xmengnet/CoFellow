@@ -363,24 +363,56 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 	if fake.initCount() != 1 {
 		t.Fatalf("initial connects = %d, want 1", fake.initCount())
 	}
-	rt.evictIdleMCPClients(time.Nanosecond)
-	rt.mcpMu.Lock()
-	_, still := rt.mcpClients[mcpCatalogPoolKey("srv")]
-	rt.mcpMu.Unlock()
-	if still {
-		t.Fatal("idle eviction should close the connection")
+	// 会话池才是空闲回收的对象；catalog 连接等价于原版常驻的
+	// protocol-settings 租约，不参与回收（见 TestMCPEvictionKeepsCatalogConnection）。
+	cfg := servers["srv"]
+	sessionKey := mcpPoolKey("srv", cfg, "sess-1", "")
+	if _, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey); err != nil {
+		t.Fatalf("session lease: %v", err)
+	} else {
+		release()
 	}
 
-	client, err := rt.acquireMCPClient(context.Background(), "srv")
+	rt.evictIdleMCPClients(time.Nanosecond)
+	rt.mcpMu.Lock()
+	_, still := rt.mcpClients[sessionKey]
+	rt.mcpMu.Unlock()
+	if still {
+		t.Fatal("idle eviction should close the session connection")
+	}
+
+	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey)
+	if release != nil {
+		release()
+	}
 	if err != nil || client == nil {
 		t.Fatalf("acquire after eviction: %v", err)
 	}
-	if fake.initCount() != 2 {
-		t.Fatalf("connects after reacquire = %d, want 2", fake.initCount())
+	if fake.initCount() != 3 {
+		t.Fatalf("connects after reacquire = %d, want 3", fake.initCount())
 	}
 	// 工具面不因回收消失。
 	if _, ok := rt.registryForWorkspace("", "", "").Get("mcp__srv__alpha"); !ok {
 		t.Error("tool binding must survive idle eviction")
+	}
+}
+
+// TestMCPEvictionKeepsCatalogConnection: catalog（设置页/工具目录）连接不随空闲
+// 回收关闭——对齐原版进程级的 protocol-settings 租约，否则设置页会在
+// 用户什么都没做的时候把状态显示成已断开。
+func TestMCPEvictionKeepsCatalogConnection(t *testing.T) {
+	fake := newFakeMCPHTTPServer(t, "alpha")
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	servers := map[string]config.MCPServerConfig{"srv": fake.config()}
+	rt.Config = &config.AppConfig{MCPServers: servers}
+	rt.reloadMCPServers(context.Background(), servers, "")
+
+	rt.evictIdleMCPClients(time.Nanosecond)
+	rt.mcpMu.Lock()
+	_, still := rt.mcpClients[mcpCatalogPoolKey("srv")]
+	rt.mcpMu.Unlock()
+	if !still {
+		t.Fatal("catalog connection must survive idle eviction")
 	}
 }
 
@@ -431,13 +463,15 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 	rt.Config = &config.AppConfig{MCPServers: servers}
 	rt.reloadMCPServers(context.Background(), servers, "")
 
-	client, release, err := rt.acquireMCPClientLease(context.Background(), "srv")
+	cfg := servers["srv"]
+	sessionKey := mcpPoolKey("srv", cfg, "sess-inflight", "")
+	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey)
 	if err != nil || client == nil {
 		t.Fatalf("lease: %v", err)
 	}
 	rt.evictIdleMCPClients(time.Nanosecond)
 	rt.mcpMu.Lock()
-	_, still := rt.mcpClients[mcpCatalogPoolKey("srv")]
+	_, still := rt.mcpClients[sessionKey]
 	rt.mcpMu.Unlock()
 	if !still {
 		t.Fatal("an in-flight MCP call must keep its connection alive")
@@ -447,10 +481,38 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	rt.evictIdleMCPClients(time.Millisecond)
 	rt.mcpMu.Lock()
-	_, still = rt.mcpClients[mcpCatalogPoolKey("srv")]
+	_, still = rt.mcpClients[sessionKey]
 	rt.mcpMu.Unlock()
 	if still {
 		t.Fatal("after release, an idle connection should be evicted")
+	}
+}
+
+// TestRuntime_MCPIdleSweeper_StartStop: 巡检协程幂等启动、可重复停止，
+// 避免 Close 与新会话并发启动时留下重复 ticker。
+func TestRuntime_MCPIdleSweeper_StartStop(t *testing.T) {
+	rt := newMCPTestRuntime(tools.NewRegistry())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	rt.startMCPIdleSweeper(ctx)
+	rt.startMCPIdleSweeper(ctx) // 幂等：第二次不新建
+
+	rt.mcpMu.Lock()
+	stop := rt.mcpSweepStop
+	rt.mcpMu.Unlock()
+	if stop == nil {
+		t.Fatal("sweeper should be running after start")
+	}
+
+	rt.stopMCPIdleSweeper()
+	rt.stopMCPIdleSweeper() // 重复停止安全
+
+	rt.mcpMu.Lock()
+	stop = rt.mcpSweepStop
+	rt.mcpMu.Unlock()
+	if stop != nil {
+		t.Fatal("stop must clear the sweeper stop channel")
 	}
 }
 

@@ -265,7 +265,11 @@ type Runtime struct {
 	// mcpNotify 在 MCP 状态变化时通知宿主（设置页重绘）；可能在后台协程调用。
 	mcpNotifyMu sync.RWMutex
 	mcpNotify   func()
-	Callbacks   *StreamCallbacks
+	// mcpSweepStop 关闭空闲连接巡检协程；mcpSweepOnce 保证只启动一次。
+	// 巡检与回合解耦：没有新回合也要能把空闲的会话池子进程收掉。
+	mcpSweepStop chan struct{}
+	mcpSweepOnce sync.Once
+	Callbacks    *StreamCallbacks
 	// permissionBroker 记录 SetPermissionBroker 注入的审批器，
 	// 供 NewSessionRunner 给新会话的 TurnLoop 接线（否则新会话的 Ask 会被降级为 Deny）。
 	permissionBroker permission.Broker
@@ -913,6 +917,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	runtime.syncPluginAgentDirs()
 	// 用户配置的 MCP 连接在后台建立：窗口不必等待任何外部 server 握手。
 	runtime.startMCPMount()
+	// 空闲连接巡检：会话分池后每个会话独占一套 MCP 子进程，必须能在没有
+	// 新回合的时候按空闲阈值回收（对齐原版 30s 空闲关连接的口径）。
+	runtime.startMCPIdleSweeper(ctx)
 	// 技能目录监听：技能生成器/用户手写 SKILL.md 后，几秒内自动进入 / 菜单
 	// 与下一轮系统提示词，不必手动点刷新。ctx 无 Done（测试里的 Background）
 	// 时不启动，避免测试进程留下永久 ticker。
@@ -2628,7 +2635,9 @@ func (r *Runtime) Close() {
 	for _, t := range targets {
 		t.close()
 	}
-	// 用户配置的 MCP 连接：先标记关闭，避免后台重连结果继续写入；再关闭当前连接。
+	// 用户配置的 MCP 连接：先停掉空闲巡检、再标记关闭，避免后台重连结果继续写入；
+	// 最后关闭当前连接。
+	r.stopMCPIdleSweeper()
 	r.mcpMu.Lock()
 	r.mcpClosed = true
 	mcpClients := make([]*mcp.Client, 0, len(r.mcpClients))
