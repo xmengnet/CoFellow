@@ -1648,6 +1648,9 @@ var blockedChildTools = map[string]bool{
 	"AskUserQuestion": true,
 	"TodoRead":        true,
 	"TodoWrite":       true,
+	// 会话引用读取只属于绑定了会话工具的根会话；子代理读到别的会话历史
+	// 既不明白引用语境，也会把无关正文灌进隔离上下文。
+	"ReadSession": true,
 }
 
 // buildScopedRegistry 按规格构建子级工具集：

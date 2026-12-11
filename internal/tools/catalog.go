@@ -111,6 +111,16 @@ func DefaultBuiltinToolCatalog() []ToolMetadata {
 			ReadOnly:     true,
 		},
 
+		// 5.1 会话引用
+		{
+			Name:         "ReadSession",
+			Category:     "会话引用",
+			DisplayTitle: "读会话",
+			Icon:         "file-text",
+			Description:  "读取某个会话（任务）的摘要或历史消息，用于用户用 #会话引用 另一段对话时按需取背景。只读：不执行目标会话、不切换、不标记已读。",
+			ReadOnly:     true,
+		},
+
 		// 6. 多智能体
 		{
 			Name:         "Agent",

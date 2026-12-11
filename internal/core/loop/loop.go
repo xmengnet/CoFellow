@@ -1694,6 +1694,16 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		})
 	}
 
+	// 用户用 `#sess_…` 引用了别的会话：注入一条模型可见提醒（对齐原版
+	// referenced_session_context）。它必须排在「幂等追加用户消息」与 pre-turn
+	// hooks 之后：提前注入会让 needAppend 失配（同一份用户内容发两遍），
+	// 也会让首轮判定把 user 角色 note 当成已有历史，SessionStart 静默失效。
+	if note := l.referencedSessionNote(userPrompt); note != "" {
+		message := sessionReferenceNoteMessage(turnID, note)
+		message.CreatedAt = time.Now()
+		history = append(history, l.noteAdded(message))
+	}
+
 	// 动态上下文（项目指令 / 技能清单 / 日期 / 召回正文）以尾部公告下发：
 	// 首轮全量，之后只发变化。它必须落在本轮用户消息之后：seat 在调用前已经
 	// 把用户消息放进 historyBefore，落盘顺序永远是「用户消息 → turnAdded」，

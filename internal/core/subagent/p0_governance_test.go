@@ -49,7 +49,7 @@ func TestBuildScopedRegistry_BlocksSharedStateTools(t *testing.T) {
 	all := []string{
 		"Agent", "SendMessage", "TaskOutput", "TaskStop",
 		"EnterPlanMode", "ExitPlanMode", "AskUserQuestion",
-		"TodoRead", "TodoWrite", "read",
+		"TodoRead", "TodoWrite", "ReadSession", "read",
 	}
 	for _, name := range all {
 		if err := base.Register(namedTool{name: name}); err != nil {

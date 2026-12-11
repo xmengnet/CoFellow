@@ -430,6 +430,13 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	_ = reg.Register(builtin.NewTodoWriteTool(todoStore))
 	_ = reg.Register(builtin.NewTodoReadTool(todoStore))
 
+	// 4.4.1.0 会话引用读取 (1)
+	//
+	// 对齐原版 ReadSession：输入框 @ 面板选中的会话以 `#sess_…` 纯文本插入，
+	// 轮次开始由内核注入引用提醒，模型再按需调用本工具取背景。
+	// 只在根会话可见；子代理由 blockedChildTools 统一剔除。
+	_ = reg.Register(builtin.NewReadSessionTool(sessStore))
+
 	// 4.4.1.1 知识库工具在 runtimeRef 就绪后注册（见下方「4.4.5」）：
 	// 它们的作用域需要读取 Runtime 上的按会话启用项，构造期还没有 Runtime。
 
