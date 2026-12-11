@@ -17,9 +17,10 @@ import (
 	"liyp.cc/cofellow/internal/buildinfo"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
-	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/diag"
 	"liyp.cc/cofellow/internal/hostnotify"
 	"liyp.cc/cofellow/internal/im"
 	"liyp.cc/cofellow/internal/logging"
@@ -67,6 +68,9 @@ func main() {
 	if prof, err := profiling.StartFromEnv(); err != nil {
 		log.Printf("pprof: %v", err)
 	} else if prof != nil {
+		// 帧计数与 pprof 共用一个开关：/api/system 的 frames 字段属于诊断面，
+		// 正常运行时既不算帧数也不暴露这个字段。
+		diag.Enable()
 		log.Printf("pprof: listening on http://%s/debug/pprof/ (heap: go tool pprof -http=:8081 http://%s/debug/pprof/heap)", prof.Addr, prof.Addr)
 		defer prof.Close()
 	}

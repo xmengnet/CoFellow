@@ -8,6 +8,7 @@ import (
 
 	"liyp.cc/cofellow/internal/buildinfo"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/diag"
 )
 
 var serverStartTime = time.Now()
@@ -80,6 +81,15 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RemoteEndpoints != nil {
 		if remote := s.cfg.RemoteEndpoints(); remote.Gateway != "" || len(remote.LAN) > 0 || remote.LANEnabled {
 			info["remote"] = remote
+		}
+	}
+
+	// frames 只在诊断开关（COFELLOW_PPROF）打开时出现：fps 明显大于 0 而
+	// 系统空闲，说明有东西在持续请求重绘（排查「空闲 CPU/GPU 偏高」）。
+	if diag.Enabled() {
+		info["frames"] = map[string]any{
+			"total": diag.Frames(),
+			"fps":   diag.FPS(),
 		}
 	}
 
