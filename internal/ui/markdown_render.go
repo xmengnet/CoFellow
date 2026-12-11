@@ -60,17 +60,38 @@ func (app *ChatApp) markdownOptions(c *ui.Context) *mmd.Options {
 // 其它时候用已保存的配置（见 effectiveAppearance）。
 func (app *ChatApp) viewOptions() view.Options {
 	a := app.effectiveAppearance()
+	contentWidth := app.conversationWidth
+	if app.paneRenderWidth > 0 {
+		// 侧栏面板复用主对话渲染：块级内容按面板宽度折行。
+		width := app.paneRenderWidth
+		contentWidth = func(*ui.Context) float32 { return width }
+	}
 	return view.Options{
 		BodySize:       app.chatFontSize(),
 		CodeSize:       app.codeFontSize(),
 		CodeThemeLight: a.CodeThemeLight,
 		CodeThemeDark:  a.CodeThemeDark,
 		// 块级公式的折行宽度与消息列完全同源：已扣掉侧栏与右侧面板。
-		ContentWidth: app.conversationWidth,
+		ContentWidth: contentWidth,
 		OnLink:       app.openMarkdownLink,
 		LinkMenu:     app.markdownLinkMenu,
 		SVGBlock:     app.svgCodeBlock,
 	}
+}
+
+// withPaneRenderWidth 在侧栏面板里复用主对话渲染时临时切换正文宽度。
+//
+// 渲染是同步构建，defer 恢复保证不会把面板宽度泄漏给同一帧后续渲染的
+// 主对话或其它面板。
+func (app *ChatApp) withPaneRenderWidth(width float32, build func()) {
+	prevWidth, prevSuppress := app.paneRenderWidth, app.suppressSelectionAsk
+	app.paneRenderWidth = width
+	app.suppressSelectionAsk = true
+	defer func() {
+		app.paneRenderWidth = prevWidth
+		app.suppressSelectionAsk = prevSuppress
+	}()
+	build()
 }
 
 // viewOptionsShared 是会话语境专用的渲染参数：正文共享外层 Selectable 容器的选区，

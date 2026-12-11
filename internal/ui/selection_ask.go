@@ -29,9 +29,11 @@ const selectionQuoteMaxRunes = 8000
 // 否则会自建作用域，右键弹出的是 MyGo 的默认编辑菜单。
 func (app *ChatApp) selectionAskContainer(c *ui.Context, m *ChatMessageItem, build func()) {
 	box := ui.Column(c).Selectable()
-	box.ContextMenu(func(menu *ui.Menu) {
-		app.selectionAskMenuItem(menu, box, m)
-	})
+	if !app.suppressSelectionAsk {
+		box.ContextMenu(func(menu *ui.Menu) {
+			app.selectionAskMenuItem(menu, box, m)
+		})
+	}
 	box.Children(build)
 }
 

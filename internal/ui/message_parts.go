@@ -64,8 +64,45 @@ func appendMemoryRecall(m *ChatMessageItem, items []types.RecalledMemoryItem) {
 // appendReasoning 把增量并进末尾的 reasoning part；末尾不是同类则新建。
 func appendReasoning(m *ChatMessageItem, chunk string) { model.AppendReasoning(m, chunk) }
 
+// appendReasoningDelta 把思考增量写进 Parts，并以增量方式维护派生 Reasoning。
+// 主对话与辅助对话共用，避免两边对「多段思考」的派生口径分叉。
+func appendReasoningDelta(m *ChatMessageItem, chunk string) {
+	if m == nil || chunk == "" {
+		return
+	}
+	appendReasoning(m, chunk)
+	if text, ok := onlyReasoningPartText(m); ok {
+		m.Reasoning = text
+	} else {
+		m.Reasoning += chunk
+	}
+}
+
 // appendText 把增量并进末尾的 text part；末尾不是同类则新建。
 func appendText(m *ChatMessageItem, chunk string) { model.AppendText(m, chunk) }
+
+// appendTextDelta 把正文增量写进 Parts，并以增量方式维护派生 Text。
+// 必须看追加**之前**的末尾：appendText 之后末尾永远是 text part。
+// 末尾已是正文 → 这次增量接在同一段里，直接拼（避免逐 token 重算整段）；
+// 否则是新段落（前面刚跑过工具）→ 走 rebuildDerived，用空行与上一段分开。
+func appendTextDelta(m *ChatMessageItem, chunk string) {
+	if m == nil || chunk == "" {
+		return
+	}
+	continues := len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Kind == PartText
+	appendText(m, chunk)
+	if continues {
+		// 只有一段正文时 m.Text 与 part.Text 相等，直接取引用即可；
+		// 多段（工具之后）才需要 +=。
+		if text, ok := onlyTextPartText(m); ok {
+			m.Text = text
+		} else {
+			m.Text += chunk
+		}
+	} else {
+		rebuildDerived(m)
+	}
+}
 
 // discardTurnTail 丢弃本步尚未提交的流式尾巴（断流恢复前调用）。
 // 语义见 model.DiscardTail：按内核给出的字符数倒着摘。
@@ -116,6 +153,46 @@ func onlyReasoningPartText(m *ChatMessageItem) (string, bool) {
 // upsertToolStart 建立或复用一张 Running 态工具卡。
 func upsertToolStart(m *ChatMessageItem, callID, name, input string) {
 	model.UpsertToolStart(m, callID, name, input)
+}
+
+// upsertProviderToolPart 合并服务端内置工具（联网搜索/开页/出图）的开始与
+// 结算事件：两次事件各带一半字段，必须落在同一张卡上；新建的卡按
+// 「服务端调用排在正文之前」插位，与历史重建同源。
+func upsertProviderToolPart(m *ChatMessageItem, callID, name, input, output string, done bool) {
+	if m == nil || callID == "" {
+		return
+	}
+	state := types.ToolStateRunning
+	if done {
+		state = types.ToolStateCompleted
+	}
+	if part := findToolPart(m, callID); part != nil && part.Tool != nil {
+		// 第二次事件（call_completed）只补齐字段，不重建卡片：
+		// 调用 ID 相同就是同一次调用，重复建卡会让同一轮出现两张。
+		if name != "" {
+			part.Tool.ToolName = name
+		}
+		if input != "" {
+			part.Tool.Input = input
+		}
+		if output != "" {
+			part.Tool.Output = output
+		}
+		part.Tool.State = state
+	} else {
+		providerExecuted := true
+		insertToolPartByKind(m, MessagePart{
+			Kind: PartTool,
+			Tool: &ToolDisplayItem{
+				ToolCallID: callID,
+				ToolName:   name,
+				Input:      input,
+				Output:     output,
+				State:      state,
+			},
+		}, types.ModelToolCall{ID: callID, Name: name, ProviderExecuted: &providerExecuted})
+	}
+	rebuildDerived(m)
 }
 
 // upsertToolEnd 原地结算工具卡状态与输出；start 没送到时补建一张。

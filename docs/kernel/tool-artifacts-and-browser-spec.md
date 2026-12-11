@@ -196,8 +196,9 @@ Tool.Execute(ctx, input) string
 - **UI 展示已落地**（2026-12-04）：实时轮在收尾时从整轮历史收集 assistant
   图片（多步任务中途出图也不丢），历史回填从 `ModelMessage.Artifacts` 还原，
   渲染在该轮正文之后（`renderGeneratedImages`）。
-- **辅助对话与子智能体**：子智能体详情复用主对话的渲染；side chat 收尾时
-  按「最后一条 user 之后」取回本轮图片，使用同一 `renderGeneratedImages` 渲染。
+- **辅助对话与子智能体**：子智能体详情与辅助对话都复用主对话的渲染
+  （思考卡/工具卡/正文折叠）；side chat 收尾时按「最后一条 user 之后」
+  取回本轮图片，使用同一 `renderGeneratedImages` 渲染。
 - **Web 端**：会话快照原样带 `artifacts`；前端按
   `/api/artifacts/{sessionID}/generated/{artifactID}` 取图（`callID` 位置为约定值
   `generated`），渲染在正文之后。设置页模型编辑新增「支持生成图片」开关，

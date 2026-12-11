@@ -254,15 +254,17 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 		// 侧栏里会多算出一倍：Markdown 表格 / 代码块会伸出面板被裁掉）。
 		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
 		sidePaneBody(c, func() {
-			ui.Column(c).FillWidth().Gap(10).Children(func() {
-				if len(data.Messages) == 0 {
-					display.Text(c, "还没有消息。输入一个问题开始这段辅助对话。",
-						display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-					return
-				}
-				for _, m := range data.Messages {
-					app.renderSideChatMessage(c, tk, m, contentWidth)
-				}
+			app.withPaneRenderWidth(contentWidth, func() {
+				ui.Column(c).FillWidth().Gap(10).Children(func() {
+					if len(data.Messages) == 0 {
+						display.Text(c, "还没有消息。输入一个问题开始这段辅助对话。",
+							display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+						return
+					}
+					for _, m := range data.Messages {
+						app.renderSideChatMessage(c, tk, m, contentWidth)
+					}
+				})
 			})
 		})
 
@@ -354,11 +356,16 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 
 // renderSideChatMessage 渲染辅助对话里的一条消息。
 //
-// 正文与主对话同一套渲染：助手正文走 Markdown（标题/列表/表格/代码块/公式），
-// 用户气泡走正文富文本。早期这里用 display.Text 纯文本直出，模型回的
-// `##`、`|表|`、`**粗体**` 全部变成了原始符号，观感与主对话完全脱节。
+// 助手正文直接复用主对话的 renderAssistantParts：思考卡（含流式实时摘要）、
+// 工具卡、过程折叠与 Markdown 都是同一份实现，避免两边各写一套后观感脱节。
+// 早期这里只画「思考中…」+ 纯文本正文，思考增量与工具过程完全看不到。
 func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, contentWidth float32) {
 	if m == nil {
+		return
+	}
+	// 上下文压缩这类状态分隔行：与主对话同一视觉，不占气泡、不进模型历史。
+	if m.Notice != "" {
+		app.renderNoticeRow(c, tk, m.Notice, contentWidth)
 		return
 	}
 	if m.Role == types.RoleUser {
@@ -374,27 +381,9 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 	}
 
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		switch {
-		case m.Failed:
-			display.Text(c, "本轮失败", display.TextProps{
-				Type: display.TextDanger, FontSize: FontCaption, Strong: true,
-			})
-		case !m.Done:
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12, Spin: true}).
-					TextColor(tk.TextSecondary)
-				display.Text(c, "思考中…", display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption,
-				})
-			})
-		}
-		if body := m.Text; body != "" {
-			// 面板自身的选区作用域：不给「在辅助对话中提问」（辅助对话里
-			// 不能再开辅助对话，原版同样如此），但正文仍可选中复制。
-			ui.Column(c).Selectable().Children(func() {
-				app.renderMarkdownInPane(c, body, m.Done, contentWidth)
-			})
-		}
+		// 失败/停止的身份由折叠标题（「本轮失败」/「已停止」）与面板底部的
+		// 「最近一次失败」行承担；这里不再额外画一行，避免停止轮被误标成失败。
+		app.renderAssistantParts(c, m)
 		app.renderGeneratedImages(c, m, tk)
 	})
 }
@@ -419,8 +408,9 @@ func (app *ChatApp) sideChatSurfaceEntry() (surfaceEntry, bool) {
 
 // applySideChatEvent 把内核事件路由到指定辅助对话 tab。
 //
-// 只处理正文与工具/压缩提示：辅助 tab 是轻量对话视图，不渲染完整工具卡树
-// （工具调用结果已包含在最终正文里，够用且实现简单）。
+// 与主对话同一套事件语义，只是目标消息在 tab 自己的 Messages 里：
+// 思考增量、工具卡、断流丢弃、引用角标与压缩提示都必须处理，否则侧栏会
+// 一直停在「思考中」——模型先思考后回答时，reasoning.delta 才是第一段输出。
 func (app *ChatApp) applySideChatEvent(tab *SidePaneTab, ev types.TurnEvent) {
 	app.dispatchUI(func() {
 		data := sideChatTabData(tab)
@@ -434,14 +424,89 @@ func (app *ChatApp) applySideChatEvent(tab *SidePaneTab, ev types.TurnEvent) {
 		switch ev.Kind {
 		case types.EventText:
 			var p types.DeltaPayload
+			if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
+				appendTextDelta(assist, p.Text)
+			}
+		case types.EventReasoning:
+			var p types.DeltaPayload
+			if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
+				appendReasoningDelta(assist, p.Text)
+			}
+		case types.EventToolStart:
+			var p types.ToolStartPayload
 			if err := ev.DecodePayload(&p); err == nil {
-				assist.Text += p.Text
+				upsertToolStart(assist, p.CallID, p.Name, p.Input)
+				rebuildDerived(assist)
+			}
+		case types.EventProviderToolStart:
+			var p types.ProviderToolPayload
+			if err := ev.DecodePayload(&p); err == nil && p.ID != "" {
+				upsertProviderToolPart(assist, p.ID, p.Name, p.Input, p.Output, p.Done)
+			}
+		case types.EventToolEnd:
+			var p types.ToolEndPayload
+			if err := ev.DecodePayload(&p); err == nil {
+				if p.Name != "" || p.Output != "" || p.Err != "" {
+					upsertToolEnd(assist, p.CallID, p.Name, p.Output, p.Err != "")
+				}
+				setToolArtifacts(assist, p.CallID, p.Artifacts)
+				rebuildDerived(assist)
+			}
+		case types.EventStreamDiscarded:
+			// 断流恢复：新流会从头吐，先撕掉已画出的半截输出。
+			var p types.StreamDiscardedPayload
+			if err := ev.DecodePayload(&p); err == nil {
+				discardTurnTail(assist, p.DiscardedTextChars, p.DiscardedReasoningChars)
+			}
+		case types.EventCitations:
+			var p types.CitationsPayload
+			if err := ev.DecodePayload(&p); err == nil && len(p.Citations) > 0 {
+				attachCitationsToTailText(assist, p.Citations)
+			}
+		case types.EventMemoryRecalled:
+			var p types.MemoryRecalledPayload
+			if err := ev.DecodePayload(&p); err == nil && len(p.Items) > 0 {
+				appendMemoryRecall(assist, p.Items)
 			}
 		case types.EventContextCompacted:
-			// 辅助对话压缩时给一行提示，避免模型行为突变时用户毫无线索。
-			assist.Text += "\n\n（这段辅助对话的上下文已压缩）"
+			var p types.ContextCompactedPayload
+			if err := ev.DecodePayload(&p); err == nil {
+				text := compactionNoticeText(CompactionNoticeInfo{
+					Trigger:    p.Trigger,
+					PreTokens:  p.PreTokens,
+					PostTokens: p.PostTokens,
+				})
+				app.insertSideChatCompactionNoticeLocked(data, assist, text)
+			}
 		}
 	})
+}
+
+// insertSideChatCompactionNoticeLocked 把压缩提示插到活跃 assistant 之前。
+//
+// 与主对话同一口径：压缩是为本轮后续请求腾上下文，提示应出现在这一轮
+// 回答之上，而不是被压到正在生成的内容下面。调用方在 UI 线程内。
+func (app *ChatApp) insertSideChatCompactionNoticeLocked(data *SideChatTabData, assist *ChatMessageItem, text string) {
+	if data == nil || text == "" {
+		return
+	}
+	data.nextMsgID++
+	notice := &ChatMessageItem{
+		ID:     data.nextMsgID,
+		Role:   types.RoleSystem,
+		Notice: text,
+		Done:   true,
+	}
+	at := len(data.Messages)
+	for i, m := range data.Messages {
+		if m == assist {
+			at = i
+			break
+		}
+	}
+	data.Messages = append(data.Messages, nil)
+	copy(data.Messages[at+1:], data.Messages[at:])
+	data.Messages[at] = notice
 }
 
 // activeSideChatAssist 返回该 tab 最后一条仍在接收增量的 assistant 消息。
@@ -473,19 +538,40 @@ func (app *ChatApp) finishSideChatTurn(turn *pendingSideChatTurn, done agentserv
 		data.Streaming = false
 		if turn.assistMsg != nil {
 			turn.assistMsg.Done = true
+			// 思考片段的流式生命周期必须显式结束：思考卡按片段自身的
+			// Streaming 决定「正在思考」扫光与耗时文案。
+			finishStreamingReasoning(turn.assistMsg)
 			if !turn.assistMsg.TurnStartedAt.IsZero() {
 				turn.assistMsg.TurnDurationMs = time.Since(turn.assistMsg.TurnStartedAt)
 			}
-			// 内核已把完整轮次写进 child 会话历史：正文以历史为准，
-			// 这里只是把流式增量可能漏掉的部分补齐（例如非流式供应商）。
-			final := sideChatTurnText(done.HistoryAfter)
-			if final != "" {
-				turn.assistMsg.Text = final
+			// 内核已把完整轮次写进 child 会话历史：正文以历史为准。
+			// 定位本轮起点用 TurnStartMessageID（中断轮末尾的 InterruptNotice
+			// 也是 user 角色，按「最后一条 user」会定位到中断标记上）。
+			history := done.HistoryAfter
+			turnStart := sideChatTurnStartIndex(done)
+			final := ""
+			if turnStart >= 0 {
+				final = lastAssistantTurnText(history, turnStart)
+			} else {
+				final = sideChatTurnText(history)
+			}
+			// 非流式供应商或事件漏收时 Parts 为空：用历史一次性重建（含工具卡）。
+			// 已有 Parts 时只校准最后一段正文，绝不直接写 Text——Text 是
+			// Parts 的派生缓存，下一帧 rebuildDerived 会把直写覆盖回去。
+			if len(turn.assistMsg.Parts) == 0 && turnStart >= 0 {
+				syncTurnPartsFromHistory(turn.assistMsg, history, turnStart)
+			}
+			if len(turn.assistMsg.Parts) == 0 {
+				if final != "" {
+					turn.assistMsg.Text = final
+				}
+			} else if idx := lastTextPartIndex(turn.assistMsg); idx >= 0 && final != "" {
+				turn.assistMsg.Parts[idx].Text = final
+				rebuildDerived(turn.assistMsg)
 			}
 			// 与主对话同一口径：模型直出图片挂在消息上，历史里取回后内联渲染。
-			// HistoryAfter 是整段历史（辅助对话还继承了父会话），只取本轮
-			// （最后一条 user 之后），否则会把父会话的历史图片挂到这条回复上。
-			syncGeneratedImagesFromHistory(turn.assistMsg, done.HistoryAfter, lastUserMessageIndex(done.HistoryAfter))
+			// 只取本轮（最后一条 user 之后），否则会把父会话的历史图片挂到这条回复上。
+			syncGeneratedImagesFromHistory(turn.assistMsg, history, turnStart)
 			if done.Err != nil {
 				turn.assistMsg.Failed = true
 				turn.assistMsg.Stopped = agentsession.IsInterruptError(done.Err)
@@ -500,6 +586,27 @@ func (app *ChatApp) finishSideChatTurn(turn *pendingSideChatTurn, done agentserv
 	} else {
 		apply()
 	}
+}
+
+// sideChatTurnStartIndex 返回本轮用户提问在 done.HistoryAfter 里的下标；
+// 定位不到时返回 -1。
+//
+// 优先用内核给的 TurnStartMessageID：中断轮会在末尾追加一条 user 角色的
+// InterruptNotice，按「最后一条真实 user」会把本轮起点算到中断标记上，
+// 结果是正文/图片提取范围为空。
+func sideChatTurnStartIndex(done agentservice.TurnDone) int {
+	history := done.HistoryAfter
+	if id := done.TurnStartMessageID; id != "" {
+		for i := range history {
+			if history[i].ID == id {
+				return i
+			}
+		}
+	}
+	if idx := lastRealUserMessageIndex(history); idx >= 0 {
+		return idx
+	}
+	return -1
 }
 
 // sideChatTurnText 从会话历史尾部取最后一段 assistant 正文。

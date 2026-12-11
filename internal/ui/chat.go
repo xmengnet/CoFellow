@@ -156,6 +156,13 @@ type ChatApp struct {
 	mu       sync.Mutex
 	Messages []*ChatMessageItem
 	Input    string
+	// paneRenderWidth / suppressSelectionAsk 是侧栏面板复用主对话渲染时的
+	// 帧内覆盖：正文 Markdown 用面板宽度排块级内容（主对话列宽在侧栏里会多
+	// 算出一倍），选区菜单也不提供「在辅助对话中提问」（辅助对话不能再开
+	// 辅助对话，对齐原版）。只在一帧的同步构建期间由 withPaneRenderWidth
+	// 设置并恢复，绝不跨帧持有。
+	paneRenderWidth      float32
+	suppressSelectionAsk bool
 	// pendingCompactionNotices 按会话缓存「压缩提示」：事件到达时会话未显示，
 	// 等用户切回该会话再补进对话流，避免提示丢失或被画到别的会话上。
 	pendingCompactionNotices map[string][]string
@@ -2682,12 +2689,7 @@ func (app *ChatApp) AppendReasoningStreamFor(sessionID, chunk string) {
 		app.mu.Lock()
 		defer app.mu.Unlock()
 		if msg := app.activeAssistFor(sessionID); msg != nil {
-			appendReasoning(msg, chunk)
-			if text, ok := onlyReasoningPartText(msg); ok {
-				msg.Reasoning = text
-			} else {
-				msg.Reasoning += chunk
-			}
+			appendReasoningDelta(msg, chunk)
 		}
 	})
 }
@@ -2708,22 +2710,7 @@ func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
 		if m == nil {
 			return
 		}
-		// 必须看追加**之前**的末尾：appendText 之后末尾永远是 text part。
-		// 末尾已是正文 → 这次增量接在同一段里，直接拼（避免逐 token 重算整段）。
-		// 否则是新段落（前面刚跑过工具）→ 走 rebuildDerived，用空行与上一段分开。
-		continues := len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Kind == PartText
-		appendText(m, chunk)
-		if continues {
-			// 只有一段正文时 m.Text 与 part.Text 相等，直接取引用即可，
-			// 避免每 token 把累积正文再复制一遍；多段（工具之后）才需要 +=。
-			if text, ok := onlyTextPartText(m); ok {
-				m.Text = text
-			} else {
-				m.Text += chunk
-			}
-		} else {
-			rebuildDerived(m)
-		}
+		appendTextDelta(m, chunk)
 	})
 }
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,161 @@ func TestSideChatAssistantBodyRendersMarkdown(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected markdown content %q to be visible, got: %v", want, tt.Texts())
 		}
+	}
+}
+
+// TestSideChatStreamsReasoningIntoParts 覆盖「辅助对话一直显示思考中」的根因：
+// reasoning.delta 必须写进 tab 自己的 assistant 消息 Parts（并同步派生
+// Reasoning），否则模型先思考后回答时侧栏没有任何可见输出；工具事件也要建卡，
+// 否则复用主对话渲染后工具过程仍是空白。
+func TestSideChatStreamsReasoningIntoParts(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	assist := &ChatMessageItem{ID: 2, Role: types.RoleAssistant, Done: false}
+	data := &SideChatTabData{
+		SessionID:       "sess_trace",
+		ParentSessionID: "sess_parent",
+		Messages: []*ChatMessageItem{
+			{ID: 1, Role: types.RoleUser, Text: "问一句", Done: true},
+			assist,
+		},
+	}
+	tab := &SidePaneTab{
+		ID:       SidePaneTabSideChatID("sess_trace"),
+		Kind:     SidePaneTabSideChat,
+		Title:    "辅助对话 1",
+		Closable: true,
+		Data:     data,
+	}
+	emit := func(kind types.EventKind, payload any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal %s payload: %v", kind, err)
+		}
+		app.applySideChatEvent(tab, types.TurnEvent{Kind: kind, Payload: raw})
+	}
+
+	emit(types.EventReasoning, types.DeltaPayload{Text: "先看目录结构"})
+	emit(types.EventToolStart, types.ToolStartPayload{
+		CallID: "call_read", Name: "read", Input: `{"file_path":"a.go"}`,
+	})
+	emit(types.EventToolEnd, types.ToolEndPayload{
+		CallID: "call_read", Name: "read", Output: "package a",
+	})
+	emit(types.EventText, types.DeltaPayload{Text: "结论"})
+
+	if assist.Reasoning != "先看目录结构" {
+		t.Fatalf("reasoning delta not routed into message: %q", assist.Reasoning)
+	}
+	if assist.Text != "结论" {
+		t.Fatalf("text delta not routed into message: %q", assist.Text)
+	}
+	if len(assist.Tools) != 1 || assist.Tools[0].ToolName != "read" || assist.Tools[0].Output != "package a" {
+		t.Fatalf("tool events not routed into message: %+v", assist.Tools)
+	}
+	// 顺序真相是 Parts：思考在前、工具居中、正文在后（与真实到达顺序一致）。
+	kinds := make([]PartKind, 0, len(assist.Parts))
+	for _, p := range assist.Parts {
+		kinds = append(kinds, p.Kind)
+	}
+	want := []PartKind{PartReasoning, PartTool, PartText}
+	if len(kinds) != len(want) {
+		t.Fatalf("unexpected part order: %v", kinds)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("unexpected part order: %v, want %v", kinds, want)
+		}
+	}
+}
+
+// TestSideChatCompactionNoticePrecedesActiveAssist 覆盖压缩提示位置：
+// 提示必须插在正在生成的回答之前，与主对话同一口径。
+func TestSideChatCompactionNoticePrecedesActiveAssist(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	assist := &ChatMessageItem{ID: 2, Role: types.RoleAssistant, Done: false}
+	data := &SideChatTabData{
+		SessionID: "sess_compact",
+		Messages: []*ChatMessageItem{
+			{ID: 1, Role: types.RoleUser, Text: "问一句", Done: true},
+			assist,
+		},
+	}
+	tab := &SidePaneTab{
+		ID: SidePaneTabSideChatID("sess_compact"), Kind: SidePaneTabSideChat,
+		Title: "辅助对话 1", Closable: true, Data: data,
+	}
+	raw, err := json.Marshal(types.ContextCompactedPayload{Trigger: "auto", PreTokens: 100, PostTokens: 20})
+	if err != nil {
+		t.Fatalf("marshal compaction payload: %v", err)
+	}
+	app.applySideChatEvent(tab, types.TurnEvent{Kind: types.EventContextCompacted, Payload: raw})
+
+	if len(data.Messages) != 3 {
+		t.Fatalf("expected user + notice + assist, got %d messages", len(data.Messages))
+	}
+	notice := data.Messages[1]
+	if notice == nil || notice.Notice == "" {
+		t.Fatalf("compaction notice not inserted before active assist: %+v", data.Messages)
+	}
+	if data.Messages[2] != assist {
+		t.Fatal("active assist must stay after the compaction notice")
+	}
+	// 提示之后本轮还能继续接收增量。
+	raw, _ = json.Marshal(types.DeltaPayload{Text: "继续"})
+	app.applySideChatEvent(tab, types.TurnEvent{Kind: types.EventText, Payload: raw})
+	if assist.Text != "继续" {
+		t.Fatalf("active assist lost after notice insertion: %q", assist.Text)
+	}
+}
+
+// TestSideChatRendersReasoningCardWhileStreaming 覆盖渲染口径：
+// 有思考片段时必须复用主对话的思考卡（「正在思考」+ 实时摘要），
+// 而不是只剩一行「思考中…」。
+func TestSideChatRendersReasoningCardWhileStreaming(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.SidePaneOpen = true
+
+	tab := &SidePaneTab{
+		ID:       SidePaneTabSideChatID("sess_render"),
+		Kind:     SidePaneTabSideChat,
+		Title:    "辅助对话 1",
+		Closable: true,
+		Data: &SideChatTabData{
+			SessionID:       "sess_render",
+			ParentSessionID: "sess_parent",
+			Messages: []*ChatMessageItem{
+				{ID: 1, Role: types.RoleUser, Text: "问一句", Done: true},
+				{
+					ID:            2,
+					Role:          types.RoleAssistant,
+					Reasoning:     "先看目录结构",
+					Done:          false,
+					TurnStartedAt: time.Now(),
+					Parts: []MessagePart{{
+						Kind:      PartReasoning,
+						Text:      "先看目录结构",
+						Reasoning: &ReasoningItem{Streaming: true, StartedAt: time.Now()},
+					}},
+				},
+			},
+		},
+	}
+	app.OpenSidePaneTab(tab)
+
+	tt := ui.NewTesterWith(app.View, 1200, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "正在思考") {
+		t.Fatalf("reasoning card not rendered: %v", tt.Texts())
+	}
+	if !strings.Contains(joined, "先看目录结构") {
+		t.Fatalf("reasoning summary not rendered: %v", tt.Texts())
+	}
+	if strings.Contains(joined, "思考中…") {
+		t.Fatalf("legacy placeholder must be replaced by the reasoning card: %v", tt.Texts())
 	}
 }
 

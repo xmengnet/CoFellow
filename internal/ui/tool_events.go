@@ -74,39 +74,7 @@ func (app *ChatApp) AppendProviderToolFor(sessionID, callID, name, input, output
 		if msg == nil {
 			return
 		}
-		state := types.ToolStateRunning
-		if done {
-			state = types.ToolStateCompleted
-		}
-		if part := findToolPart(msg, callID); part != nil && part.Tool != nil {
-			// 第二次事件（call_completed）只补齐字段，不重建卡片：
-			// 调用 ID 相同就是同一次搜索，重复建卡会让同一轮出现两张。
-			if name != "" {
-				part.Tool.ToolName = name
-			}
-			if input != "" {
-				part.Tool.Input = input
-			}
-			if output != "" {
-				part.Tool.Output = output
-			}
-			part.Tool.State = state
-		} else {
-			// ProviderExecuted 只用于让 insertToolPartByKind 把它插到正文之前，
-			// 与历史重建（hydrateMessages）用到的是同一个判据。
-			providerExecuted := true
-			insertToolPartByKind(msg, MessagePart{
-				Kind: PartTool,
-				Tool: &ToolDisplayItem{
-					ToolCallID: callID,
-					ToolName:   name,
-					Input:      input,
-					Output:     output,
-					State:      state,
-				},
-			}, types.ModelToolCall{ID: callID, Name: name, ProviderExecuted: &providerExecuted})
-		}
-		rebuildDerived(msg)
+		upsertProviderToolPart(msg, callID, name, input, output, done)
 	})
 }
 
