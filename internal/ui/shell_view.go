@@ -1112,40 +1112,46 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			ui.Box(c).Absolute().Left(-16).Right(-8).Top(0).Bottom(0).
 				Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).IgnoreInput(true)
 		}
-		if running || s.Unread {
+		if running || s.Unread || s.Pinned {
 			ui.Row(c).Absolute().Left(-10).Top(0).Bottom(0).Width(12).
 				Justify(ui.Center).AlignItems(ui.Center).IgnoreInput(true).Children(func() {
-				if running {
+				switch {
+				case running:
 					spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
 					spinner.TextColor(tk.TextSecondary)
 					spinner.Label(title + " 正在运行")
-					return
+				case s.Unread:
+					// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
+					ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
+				default:
+					// 置顶与 loading 共用同一条前置状态槽（对齐原版 ZCode 的
+					// leading slot：loading > unread > pin），12px + 三级文字色，
+					// 和 spinner 同尺寸同位置——置顶行标题不再被图标右推。
+					pin := display.Icon(c, lucide.Pin(), display.IconProps{Size: display.IconSmall})
+					pin.FontSize(12).TextColor(tk.TextSecondary)
+					pin.Label(title + " 已置顶")
 				}
-				// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
-				ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
 			})
 		}
-		// 置顶标记
-		if s.Pinned {
-			display.Icon(c, lucide.Pin(), display.IconProps{Size: display.IconSmall})
-		}
-		// 分支来源标记：从其他会话 fork 过来的任务显示小 fork 图标。
-		if s.ParentSessionID != "" {
-			forkIcon := display.Icon(c, lucide.GitFork(), display.IconProps{Size: display.IconSmall})
-			forkIcon.TextColor(tk.TextTertiary)
-			overlay.Tooltip(c, forkIcon, "从其他会话分支", overlay.TooltipProps{})
-		}
-		// 伙伴来源标记：由伙伴 SendToSession 开出的任务显示一个小机器人图标。
-		app.buddySourceBadge(c, s.ID, tk)
 
 		textProps := display.TextProps{FontSize: FontBody, Rows: 1}
 		if !isSelected {
 			textProps.Type = display.TextSecondary
 		}
 
-		// 标题可用宽度：侧栏宽 - 左右内边距 - 左侧标记 - 右侧时间/确认按钮。
-		// 等待确认胶囊比时间戳宽，按同一套基准额外让出它的宽度。
+		// 标题可用宽度：侧栏宽 - 左右内边距 - 右侧时间/确认按钮。
+		// 等待确认胶囊比时间戳宽，按同一套基准额外让出它的宽度；
+		// 来源/位置徽标排在标题之后，也按 16px 槽 + 6px 间距逐个扣掉，
+		// 否则跑马灯会在标题其实没被截断时就开始滚动。
+		forked := s.ParentSessionID != ""
+		buddyOwner := app.buddyTaskOwner(s.ID)
 		titleWidth := app.SidebarWidth - 118
+		if forked {
+			titleWidth -= 22
+		}
+		if buddyOwner != "" {
+			titleWidth -= 22
+		}
 		awaiting := app.isSessionAwaiting(s.ID)
 		if awaiting {
 			titleWidth -= 44
@@ -1164,6 +1170,16 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			}
 			display.Text(c, title, textProps).FontWeight(500)
 		})
+
+		// 来源与位置徽标：分支来源、伙伴来源、worktree。
+		// 三者共用 taskRowMetaBadge 的 16×16 槽，排在标题之后、时间之前；
+		// 左侧状态槽只留给运行中/未读/置顶，来源信息不再挤占标题起点。
+		if forked {
+			taskRowMetaBadge(c, lucide.GitFork(), "从其他会话分支", "从其他会话分支", tk)
+		}
+		if buddyOwner != "" {
+			app.buddySourceBadge(c, s.ID, tk)
+		}
 
 		// worktree 标识：常驻显示（不随悬停切换成归档图标），悬停出信息面板。
 		app.renderWorktreeBadge(c, s, tk)
@@ -1213,6 +1229,21 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 
 	if !archived && itemRow.Clicked() {
 		app.SelectSession(s.ID)
+	}
+}
+
+// taskRowMetaBadge 渲染任务行标题之后的元信息徽标（分支来源 / 伙伴来源 / worktree）。
+//
+// 统一 16×16 槽 + 14px 三级文字色：这三类图标表达的都是「来源 / 位置」这类
+// 持久元信息，不属于运行状态，因此不占左侧状态槽（那条槽只表达运行中/未读/置顶），
+// 也就永远不会把标题起点推开。排布上统一落在标题之后、时间之前。
+func taskRowMetaBadge(c *ui.Context, icon *ui.SVG, label, tooltip string, tk *theme.Tokens) {
+	badge := ui.Box(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+		Label(label).Children(func() {
+		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+	})
+	if tooltip != "" {
+		overlay.Tooltip(c, badge, tooltip, overlay.TooltipProps{})
 	}
 }
 

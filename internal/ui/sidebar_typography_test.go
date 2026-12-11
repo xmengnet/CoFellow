@@ -298,3 +298,98 @@ func TestSidebarSelectedPillCoversStatusSlot(t *testing.T) {
 			slotX, slot.R, slot.G, slot.B)
 	}
 }
+
+// TestSidebarPinnedBadgeSharesStatusSlot 钉住「置顶图标与运行中 spinner 同槽」。
+//
+// 置顶曾经是行内第一个子元素（14px + 行内 Gap 6px），置顶行标题会比普通行
+// 右移 20px；运行中 spinner 却画在行外的前置状态槽里。现在两者共用同一条
+// 12px 槽，因此该断言要求：
+//  1. 置顶行的标题 X 与普通行完全一致（置顶图标不再挤动标题）；
+//  2. 置顶图标与 spinner 落在同一个 X、同为 12px；
+//  3. 分支来源 / 伙伴来源徽标排在标题之后，同样不改变标题起点。
+func TestSidebarPinnedBadgeSharesStatusSlot(t *testing.T) {
+	dir := t.TempDir()
+	prevHome := config.AppHome()
+	config.SetCustomAppHome(dir)
+	t.Cleanup(func() { config.SetCustomAppHome(prevHome) })
+
+	store, err := session.NewSessionStore(filepath.Join(dir, "sessions"))
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+	pinned, err := store.CreateSession(".", "置顶的任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := store.CreateSession(".", "普通的任务"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	running, err := store.CreateSession(".", "运行中的任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	pinned.Pinned = true
+	pinned.ParentSessionID = "parent-session"
+	if err := store.SaveSession(pinned); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.Dispatcher = func(fn func()) { fn() }
+	app.SetTasksExpanded(true)
+	app.BuddyTaskOwners = map[string]string{pinned.ID: "小助手"}
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+
+	plainRect, ok := tt.Find("普通的任务")
+	if !ok {
+		t.Fatalf("expected '普通的任务' row, texts=%v", tt.Texts())
+	}
+	pinnedRect, ok := tt.Find("置顶的任务")
+	if !ok {
+		t.Fatalf("expected '置顶的任务' row, texts=%v", tt.Texts())
+	}
+	if pinnedRect.X != plainRect.X {
+		t.Errorf("pinned indicator must not shift the title: plain X=%f, pinned X=%f",
+			plainRect.X, pinnedRect.X)
+	}
+
+	pinRect, ok := tt.Find("置顶的任务 已置顶")
+	if !ok {
+		t.Fatalf("pinned row must expose the pinned indicator, texts=%v", tt.Texts())
+	}
+	if pinRect.W != 12 || pinRect.H != 12 {
+		t.Errorf("pinned indicator must match the spinner's 12x12 slot: got %vx%v", pinRect.W, pinRect.H)
+	}
+	if pinRect.X+pinRect.W > pinnedRect.X {
+		t.Errorf("pinned indicator must stay left of the title: right=%f, title X=%f",
+			pinRect.X+pinRect.W, pinnedRect.X)
+	}
+
+	// 分支来源 / 伙伴来源属于元信息：排在标题之后，不占前置状态槽。
+	for _, label := range []string{"从其他会话分支", "由伙伴开启"} {
+		badge, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("pinned row must show the %q badge, texts=%v", label, tt.Texts())
+		}
+		if badge.X < pinnedRect.X {
+			t.Errorf("%q badge must sit after the title: badge X=%f, title X=%f",
+				label, badge.X, pinnedRect.X)
+		}
+	}
+
+	// 同一列里运行中 spinner 与置顶图标必须落在同一个槽位。
+	markSessionRunning(app, running)
+	tt.Frame()
+	tt.Frame()
+
+	spinnerRect, ok := tt.Find("运行中的任务 正在运行")
+	if !ok {
+		t.Fatalf("running row must expose the spinner label, texts=%v", tt.Texts())
+	}
+	if pinRect.X != spinnerRect.X {
+		t.Errorf("pinned indicator and spinner must share the same slot X: pin=%f, spinner=%f",
+			pinRect.X, spinnerRect.X)
+	}
+}

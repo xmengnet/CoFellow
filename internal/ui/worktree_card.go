@@ -120,11 +120,7 @@ func (app *ChatApp) renderWorktreeBadge(c *ui.Context, s session.SessionMeta, tk
 	if root == "" {
 		return
 	}
-	ui.Box(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		Label("worktree 信息").Children(func() {
-		display.Icon(c, lucide.FolderGit2(), display.IconProps{Size: display.IconSmall}).
-			TextColor(tk.TextTertiary)
-	})
+	taskRowMetaBadge(c, lucide.FolderGit2(), "worktree 信息", "", tk)
 }
 
 // worktreeDisplayName 返回「项目名 · 短标识」。

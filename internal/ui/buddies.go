@@ -19,7 +19,6 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/buddy"
@@ -810,15 +809,14 @@ func submitCreateBuddyFromModal(app *ChatApp) {
 	}
 }
 
-// buddySourceBadge 在任务行标题前画「由伙伴开启」标记。
+// buddySourceBadge 在任务行标题之后画「由伙伴开启」元信息徽标。
+// 与分支来源、worktree 共用 taskRowMetaBadge 的 16×16 槽（见 shell_view.go）。
 func (app *ChatApp) buddySourceBadge(c *ui.Context, sessionID string, tk *theme.Tokens) {
 	owner := app.buddyTaskOwner(sessionID)
 	if owner == "" {
 		return
 	}
-	icon := display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall})
-	icon.TextColor(tk.TextTertiary)
-	overlay.Tooltip(c, icon, "由伙伴「"+owner+"」开启", overlay.TooltipProps{})
+	taskRowMetaBadge(c, lucide.Bot(), "由伙伴开启", "由伙伴「"+owner+"」开启", tk)
 }
 
 // openBuddySettings 读取伙伴的三个文本槽并打开编辑弹窗。
