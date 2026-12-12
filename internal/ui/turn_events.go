@@ -16,6 +16,19 @@ import (
 // 线程模型：事件由 Agent 执行协程发出（SeqSink 在其上串行化），
 // 每个渲染动作自身经 dispatchUI 切回 UI 线程。
 
+// applyChildSessionTurnEvent 把子会话（子智能体 child loop）的事件画进已打开
+// 的子代理侧栏 tab。
+//
+// 为什么不复用 applyTurnEvent：那条路径进来会先把事件交给系统通知器，子会话的
+// turn.finished 会被当成普通任务完成去弹通知（子代理数量多，会刷屏）；没有 tab
+// 时还会落到主对话渲染分支。这里只做一件事：找到该子会话的 tab 就写进去，
+// 找不到就丢弃——重新打开面板会从落盘的 transcript 重建。
+func (app *ChatApp) applyChildSessionTurnEvent(ev types.TurnEvent) {
+	if tab := app.SubagentTabForSession(ev.SessionID); tab != nil {
+		app.applySubagentSessionEvent(tab, ev)
+	}
+}
+
 // applyTurnEvent 把一个内核事件分派给对应的渲染动作。
 //
 // 未处理的事件类型直接忽略而不是报错：契约先于实现

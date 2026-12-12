@@ -81,6 +81,14 @@ type Deps struct {
 	// OnEvent 本地宿主快路径：轮次事件直送宿主渲染（等价于订阅事件流）。
 	// 嵌入式 UI 用它把 text.delta/tool.* 直接画进消息；远端 adapter 用 Subscribe。
 	OnEvent func(types.TurnEvent)
+	// OnChildSessionEvent 本地宿主快路径：**子会话**（子智能体 child loop）
+	// 产生的事件。桌面用它把增量实时画进已打开的子代理侧栏 tab。
+	//
+	// 为什么单开一个回调而不复用 OnEvent：OnEvent 进来会先过系统通知器，
+	// 子会话的 turn.finished 会被当成普通任务完成去弹通知（子代理数量多，
+	// 会刷屏）；且没有对应 tab 时还会落到主对话渲染分支。子事件只需要
+	// 「有打开的子会话 tab 就写进去」，其余忽略。
+	OnChildSessionEvent func(types.TurnEvent)
 	// PrepareRunner 在 runner 取到之后、执行之前回调（会话级模型/权限档位热同步）。
 	PrepareRunner func(sess *session.Session, runner agentsession.TurnRunner)
 	// SetModeFor / SetModelFor 切换会话级权限档位与模型选择（宿主注入）。
@@ -266,6 +274,11 @@ func (s *Service) EmitTurnEvent(ev types.TurnEvent) {
 		return
 	}
 	s.hub.emit(ev)
+	// 本地宿主快路径：桌面把子会话增量实时画进已打开的子代理侧栏 tab。
+	// 远端（Web/手机）没有这个回调，走上面的 hub 扇出/订阅即可。
+	if s.deps.OnChildSessionEvent != nil {
+		s.deps.OnChildSessionEvent(ev)
+	}
 }
 
 // EmitNotable 只向跨会话关注流扇出一条事件，不进会话事件环。

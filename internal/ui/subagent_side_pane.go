@@ -498,7 +498,16 @@ func (app *ChatApp) applySubagentSessionEvent(tab *SidePaneTab, ev types.TurnEve
 			var p types.DeltaPayload
 			if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
 				if active := ensureActiveSubagentAssist(data); active != nil {
-					appendText(active, strings.TrimSpace(p.Text))
+					// 用增量版而不是 appendText：后者只写 parts，不维护派生 Text，
+					// 侧栏正文取自派生字段，会「收到了却不显示」。
+					appendTextDelta(active, strings.TrimSpace(p.Text))
+				}
+			}
+		case types.EventReasoning:
+			var p types.DeltaPayload
+			if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
+				if active := ensureActiveSubagentAssist(data); active != nil {
+					appendReasoningDelta(active, strings.TrimSpace(p.Text))
 				}
 			}
 		case types.EventToolStart:

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -95,5 +96,34 @@ func TestSubagentTabRefreshesOnTurnFinished(t *testing.T) {
 
 	if !messageTextContains(data.Messages, "已经查完了。") {
 		t.Fatalf("turn.finished must refresh from the persisted transcript; got %d messages", len(data.Messages))
+	}
+}
+
+// TestApplyChildSessionTurnEventRoutesToOpenTab 验证桌面本地快路径：子会话事件
+// 到达时会写进已打开的子代理侧栏 tab（实时输出），且不会写进别的会话。
+func TestApplyChildSessionTurnEventRoutesToOpenTab(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, func(fn func()) { fn() })
+	data := &SubagentTabData{ChildSessionID: "sess_child_live", Streaming: true}
+	app.OpenSidePaneTab(&SidePaneTab{ID: "subagent:live", Kind: SidePaneTabSubagent, Data: data})
+
+	payload, err := json.Marshal(types.DeltaPayload{Text: "LIVE-TOKEN"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	app.applyChildSessionTurnEvent(types.TurnEvent{
+		SessionID: "sess_child_live", Kind: types.EventText, Payload: payload,
+	})
+
+	if !messageTextContains(data.Messages, "LIVE-TOKEN") {
+		t.Fatalf("child event did not reach the open tab; got %d messages", len(data.Messages))
+	}
+
+	// 别的会话 ID 不应写进这个 tab。
+	other, _ := json.Marshal(types.DeltaPayload{Text: "OTHER-TOKEN"})
+	app.applyChildSessionTurnEvent(types.TurnEvent{
+		SessionID: "sess_other", Kind: types.EventText, Payload: other,
+	})
+	if messageTextContains(data.Messages, "OTHER-TOKEN") {
+		t.Fatal("event from another session leaked into the subagent tab")
 	}
 }

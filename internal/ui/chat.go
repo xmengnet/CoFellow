@@ -1168,10 +1168,12 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 			}
 			return config.DefaultPlanEnabled
 		},
-		OnStarted:     app.onSubmissionStarted,
-		OnFinished:    app.onSubmissionFinished,
-		OnEvent:       app.applyTurnEvent,
-		PrepareRunner: app.prepareRunner,
+		OnStarted:  app.onSubmissionStarted,
+		OnFinished: app.onSubmissionFinished,
+		OnEvent:    app.applyTurnEvent,
+		// 子会话（子智能体）事件：实时画进已打开的子代理侧栏 tab。
+		OnChildSessionEvent: app.applyChildSessionTurnEvent,
+		PrepareRunner:       app.prepareRunner,
 	})
 
 	// 写前镜像：桌面端启用轮次撤销。只配置在 UI 持有的 seat 注册表上，
