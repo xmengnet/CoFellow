@@ -37,6 +37,11 @@ const (
 	composerMenuRadius     float32 = 10
 	composerMenuPadding    float32 = 6
 
+	// branchMenuMaxHeight 是分支下拉列表的可视高度上限（约 9 行），超出后滚动。
+	// 面板本身还会被窗口剩余空间裁得更矮；列表必须放在滚动容器里才能跟着收缩，
+	// 否则分支一多就会溢出面板背景压到输入框上。
+	branchMenuMaxHeight float32 = 300
+
 	// composerCompactWidth 是工具栏进入压缩态（只留图标）的卡片宽度阈值。
 	// 实测：卡片 <520 时模型触发器会被挤成零宽甚至移到窗口外，
 	// 压缩态至少保住可点击性（docs/ui-reference/13 §6.2）。
@@ -349,14 +354,20 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 				if time.Since(app.BranchChoicesAt) > time.Second {
 					app.RefreshBranches()
 				}
-				ui.Column(c).Width(260).Padding(4).Gap(2).Children(func() {
-					display.Text(c, "切换分支", display.TextProps{FontSize: FontSmall, Strong: true})
-					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
-					if len(app.BranchChoices) == 0 {
-						ui.Row(c).Padding(6, 8).Children(func() {
-							display.Text(c, "未检测到本地分支", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-						})
-					} else {
+				// 分支行不能直接摊在面板里：Popover 面板的高度会被窗口剩余空间
+				// 裁短（mygo attachTo），普通容器不会跟着收缩，分支一多就整块
+				// 溢出面板背景。标题/分隔线/「Git 图谱」保持固定，只让列表滚动。
+				display.Text(c, "切换分支", display.TextProps{FontSize: FontSmall, Strong: true}).Margin(4, 4, 2, 4)
+				ui.Box(c).Width(252).Height(1).Background(tk.BorderSecondary).Margin(4, 4)
+				ui.Scroll(c).Vertical().Width(252).Margin(0, 4).
+					MaxHeight(branchMenuMaxHeight).Shrink(1).Children(func() {
+					ui.Column(c).FillWidth().Gap(2).Children(func() {
+						if len(app.BranchChoices) == 0 {
+							ui.Row(c).Padding(6, 8).Children(func() {
+								display.Text(c, "未检测到本地分支", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+							})
+							return
+						}
 						for _, b := range app.BranchChoices {
 							name := b
 							isCurrent := name == branch
@@ -377,28 +388,29 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 								app.SwitchBranch(name)
 							}
 						}
-					}
-
-					// 底部「Git 图谱」：与原版 GitBranchSwitcher 一致，从这个菜单进图谱。
-					// 放在分支列表之后、与列表隔一条分割线，避免和切分支操作混在一起。
-					ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
-					graphRow := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
-					if graphRow.Hovered() {
-						graphRow.Background(tk.FillTertiary)
-					}
-					if graphRow.Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-							display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
-								TextColor(tk.TextSecondary)
-							display.Text(c, "Git 图谱", display.TextProps{FontSize: FontSmall})
-						})
-					}).Clicked() {
-						app.BranchMenuOpen = false
-						// 用本帧算出的 workspacePath，而不是 BranchTargetPath：
-						// 后者要等 RefreshBranches 写过才有值，菜单刚打开时会拿到空/旧目录。
-						app.OpenGitGraphForPath(workspacePath)
-					}
+					})
 				})
+
+				// 底部「Git 图谱」：与原版 GitBranchSwitcher 一致，从这个菜单进图谱。
+				// 放在分支列表之后、与列表隔一条分割线，避免和切分支操作混在一起。
+				ui.Box(c).Width(252).Height(1).Background(tk.BorderSecondary).Margin(4, 4)
+				graphRow := ui.ButtonBase(c).Width(252).Margin(0, 4).Padding(6, 8).
+					Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+				if graphRow.Hovered() {
+					graphRow.Background(tk.FillTertiary)
+				}
+				if graphRow.Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
+							TextColor(tk.TextSecondary)
+						display.Text(c, "Git 图谱", display.TextProps{FontSize: FontSmall})
+					})
+				}).Clicked() {
+					app.BranchMenuOpen = false
+					// 用本帧算出的 workspacePath，而不是 BranchTargetPath：
+					// 后者要等 RefreshBranches 写过才有值，菜单刚打开时会拿到空/旧目录。
+					app.OpenGitGraphForPath(workspacePath)
+				}
 			})
 		} else {
 			// 非 Git 目录：与「未初始化 Git」同形但不带悬停反馈，避免看起来可点击。

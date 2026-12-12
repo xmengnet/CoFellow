@@ -488,27 +488,34 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 				})
 				return
 			}
-			for _, b := range app.BranchChoices {
-				name := b
-				isCurrent := name == branch
-				row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
-				if row.Hovered() {
-					row.Background(tk.FillTertiary)
-				}
-				if row.Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
-						display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: isCurrent})
-						ui.Spacer(c)
-						if isCurrent {
-							display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
+			// 同 composer 分支菜单：面板高度会被窗口剩余空间裁短，列表必须
+			// 放进可收缩的滚动容器，否则分支一多就溢出面板背景。
+			ui.Scroll(c).Vertical().FillWidth().MaxHeight(branchMenuMaxHeight).
+				Shrink(1).Children(func() {
+				ui.Column(c).FillWidth().Gap(2).Children(func() {
+					for _, b := range app.BranchChoices {
+						name := b
+						isCurrent := name == branch
+						row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).Cursor(ui.CursorPointer)
+						if row.Hovered() {
+							row.Background(tk.FillTertiary)
 						}
-					})
-				}).Clicked() {
-					app.BranchTargetPath = workspacePath
-					app.SwitchBranch(name)
-				}
-			}
+						if row.Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall})
+								display.Text(c, name, display.TextProps{FontSize: FontSmall, Strong: isCurrent})
+								ui.Spacer(c)
+								if isCurrent {
+									display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
+								}
+							})
+						}).Clicked() {
+							app.BranchTargetPath = workspacePath
+							app.SwitchBranch(name)
+						}
+					}
+				})
+			})
 		})
 	})
 
