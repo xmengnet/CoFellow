@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/usage"
@@ -491,12 +492,10 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 
 // renderUsageSecondaryMetrics 第二行指标卡（会话、轮次、工具调用、缓存命中）。
 //
-// 缓存卡片的副标题不是装饰：命中率的分母口径（含缓存写入）与排除规则
-// （估算轮不计入）直接决定这个百分比能否与账单对得上。只给一个百分比，
-// 用户没法判断是该信还是该怀疑。
-//
-// 行内用 Stretch 对齐：缓存卡多一行说明，若不拉伸，其余四张卡会比它矮一截，
-// 整行卡片高低参差。
+// 布局对齐上面一排摘要条：卡片内容水平居中，标签在上、数值在下，读数一眼可扫。
+// 缓存卡的副标题不再常驻：命中率的分母口径（含缓存写入）与排除规则（估算轮
+// 不计入）直接决定这个百分比能否与账单对得上，但一直摊在卡片里会把这一排
+// 撑得高低参差。口径说明收进标签后的感叹号，悬停/聚焦才展开。
 func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens, s usage.Summary) {
 	cards := []struct {
 		label string
@@ -512,17 +511,31 @@ func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens,
 	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(8).Children(func() {
 		for _, card := range cards {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 12).Radius(10).
-				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(3).Children(func() {
-				display.Text(c, card.label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(3).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+					display.Text(c, card.label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
+					if card.hint != "" {
+						usageHintIcon(c, tk, card.hint)
+					}
+				})
 				display.Text(c, card.value, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-				if card.hint != "" {
-					display.Text(c, card.hint, display.TextProps{
-						Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
-					}).TextColor(tk.TextTertiary)
-				}
 			})
 		}
 	})
+}
+
+// usageHintIcon 渲染标签后的口径说明感叹号。
+//
+// 用 Box 而不是裸 Icon 当锚点：图标本身只有 14px，悬停目标太小；
+// Box 的 16px 命中区在手感上更稳，也便于统一 Label 给读屏。
+func usageHintIcon(c *ui.Context, tk *theme.Tokens, hint string) {
+	anchor := ui.Box(c).Size(16, 16).AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorHelp).Label("指标口径说明").Children(func() {
+		display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: display.IconSmall}).
+			TextColor(tk.TextTertiary)
+	})
+	overlay.Tooltip(c, anchor, hint, overlay.TooltipProps{Placement: overlay.Top})
 }
 
 // cacheRateValue 返回缓存命中率的展示值。

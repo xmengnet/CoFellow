@@ -304,3 +304,71 @@ func TestUsageEstimatedNoteSnapshot(t *testing.T) {
 		savePNG(t, filepath.Join(os.TempDir(), "cofellow_usage_estimated.png"), img)
 	}
 }
+
+// TestUsageSecondaryMetricsCenteredAndHintTooltip 第二排指标卡与上面摘要条一样
+// 居中排布（标签在上、数值在下），缓存命中率的口径说明只在悬停标签后的感叹号
+// 时出现，不再常驻卡片底部把这一排撑得高低参差。
+func TestUsageSecondaryMetricsCenteredAndHintTooltip(t *testing.T) {
+	store, err := session.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	sess, err := store.CreateSession(".", "居中样本")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	now := time.Now()
+	if err := store.RecordTurnUsage(sess.ID, types.TurnUsageRecord{
+		TurnID: "one", StartedAt: now.Add(-2 * time.Minute), CompletedAt: now,
+		Status: types.TurnUsageCompleted, InputTokens: 1000, OutputTokens: 100,
+		TotalTokens: 1100, CachedTokens: 800, ToolCalls: 7,
+		Steps: []types.StepUsage{{
+			StartedAt: now.Add(-2 * time.Minute), ModelID: "model-a",
+			InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100, CachedTokens: 800,
+		}},
+	}); err != nil {
+		t.Fatalf("record usage: %v", err)
+	}
+
+	app := NewChatApp(nil, store, nil, nil)
+	app.OpenSettings(SettingsSectionUsage)
+	st := &app.SettingsDraft.UsageStats
+	st.setRange(usage.Range7d)
+	app.startUsageScan(st)
+	waitScanDone(t, st)
+
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Frame()
+
+	// 标签与数值水平居中对齐：两者的中心 x 必须落在同一点。
+	label, ok := tt.Find("工具调用")
+	if !ok {
+		t.Fatal("secondary metric label 工具调用 missing")
+	}
+	value, ok := tt.Find("7")
+	if !ok {
+		t.Fatal("secondary metric value 7 missing")
+	}
+	labelMid := label.X + label.W/2
+	valueMid := value.X + value.W/2
+	if d := labelMid - valueMid; d > 1 || d < -1 {
+		t.Errorf("label center x=%.1f and value center x=%.1f differ: the card content is not centered", labelMid, valueMid)
+	}
+
+	// 口径说明改为悬停展开：静止时不渲染，悬停感叹号后才出现。
+	const hint = "读/(读+写+未命中)"
+	if tt.HasText(hint) {
+		t.Fatal("cache hint should stay hidden until its icon is hovered")
+	}
+	icon, ok := tt.Find("指标口径说明")
+	if !ok {
+		t.Fatal("cache hint icon missing next to 缓存命中率")
+	}
+	tt.Move(icon.X+icon.W/2, icon.Y+icon.H/2)
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(hint) {
+		t.Fatalf("hovering the cache hint icon should show %q; texts=%v", hint, tt.Texts())
+	}
+}
