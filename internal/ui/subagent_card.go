@@ -270,7 +270,8 @@ func truncateInline(s string, maxRunes int) string {
 // renderSubagentCard 渲染 Agent 工具卡（子代理）。
 // 返回 false 表示这张卡不是子代理调用，交回通用渲染。
 //
-// 布局对齐 tool_cards.go 里其它专属卡：摘要行可点折叠，展开体限高滚动。
+// 对齐原版：父对话里只有「一行摘要 + 可选的第二行（最近工具/完成摘要）」，
+// 不可展开；点击整张卡在侧栏打开完整的只读子会话。
 func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *ToolDisplayItem) bool {
 	toolType, description := parseAgentInput(tool.Input)
 	progress := tool.Subagent

@@ -199,10 +199,11 @@ func (app *ChatApp) loadSubagentHistory(childSessionID string) []types.ModelMess
 
 // renderSubagentView 子智能体详情。
 //
-// 主路径：把子会话的完整对话按主对话的渲染规则画出来（Markdown 正文、
-// 折叠思考、工具卡、用户气泡）——这就是「侧栏看到跟对话一样的输出」。
-// 兜底路径：没有子会话（旧数据 / 落盘失败）时退回摘要块，至少能看到
-// 任务、最近工具与最终报告。
+// 主路径（对齐原版 SubagentSessionSidePane）：把子会话的完整对话按主对话的
+// 渲染规则画出来（Markdown 正文、折叠思考、工具卡、用户气泡），并且**不加**
+// 「类型 / 步数 / 最近工具」这类摘要头——原版详情就是一段只读会话，状态与进度
+// 由会话内的行本身表达。兜底路径：没有子会话（旧数据 / 落盘失败）时才退回
+// 摘要块 + 状态头，至少能看到任务、最近工具与最终报告。
 func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, _ := tab.Data.(*SubagentTabData)
@@ -216,12 +217,12 @@ func (app *ChatApp) renderSubagentView(c *ui.Context, tab *SidePaneTab) {
 	app.retrySubagentChildLookup(data)
 
 	ui.Column(c).Fill().Children(func() {
-		app.renderSubagentHeader(c, tk, data)
-
 		if len(data.Messages) > 0 {
 			app.renderSubagentConversation(c, tab, data)
 			return
 		}
+		// 只有「拿不到可渲染子会话」才显示状态头 + 摘要块。
+		app.renderSubagentHeader(c, tk, data)
 		app.renderSubagentFallback(c, tk, data)
 	})
 }
@@ -329,8 +330,10 @@ func (app *ChatApp) retrySubagentChildLookup(data *SubagentTabData) {
 	}
 }
 
-// renderSubagentHeader 顶部状态条：类型 + 描述 + 步数 + 状态徽标。
-// 只有描述可收缩，类型药丸/步数/状态徽标一律 Shrink(0)。
+// renderSubagentHeader 兜底视图的状态条：类型 + 描述 + 步数 + 状态徽标。
+//
+// 只在「拿不到可渲染的子会话」时出现；主路径（对齐原版）直接画只读会话、
+// 不加这个摘要头。只有描述可收缩，类型药丸/步数/状态徽标一律 Shrink(0)。
 func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *SubagentTabData) {
 	sidePaneHeaderRow(c, tk).Children(func() {
 		icon := lucide.Bot()
@@ -494,21 +497,21 @@ func (app *ChatApp) applySubagentSessionEvent(tab *SidePaneTab, ev types.TurnEve
 		case types.EventText:
 			var p types.DeltaPayload
 			if err := ev.DecodePayload(&p); err == nil && p.Text != "" {
-				if active := activeSubagentAssist(data); active != nil {
+				if active := ensureActiveSubagentAssist(data); active != nil {
 					appendText(active, strings.TrimSpace(p.Text))
 				}
 			}
 		case types.EventToolStart:
 			var p types.ToolStartPayload
 			if err := ev.DecodePayload(&p); err == nil {
-				if active := activeSubagentAssist(data); active != nil {
+				if active := ensureActiveSubagentAssist(data); active != nil {
 					upsertToolStart(active, p.CallID, p.Name, p.Input)
 				}
 			}
 		case types.EventToolEnd:
 			var p types.ToolEndPayload
 			if err := ev.DecodePayload(&p); err == nil {
-				if active := activeSubagentAssist(data); active != nil {
+				if active := ensureActiveSubagentAssist(data); active != nil {
 					upsertToolEnd(active, p.CallID, p.Name, p.Output, p.Err != "")
 				}
 			}
@@ -517,8 +520,25 @@ func (app *ChatApp) applySubagentSessionEvent(tab *SidePaneTab, ev types.TurnEve
 			if active := activeSubagentAssist(data); active != nil {
 				active.Done = true
 			}
+			// 终态以落盘的全量 transcript 为准：记录器在发 turn.finished 之前
+			// 已先写 Finish（见 Manager.runInstance 的结算顺序）。重新 hydrate
+			// 一次，补上「打开后、命中的最后一条快照之后」产生的正文/工具卡，
+			// 与原版「订阅子会话拿到完整终态」一致，而不是停在启动时的那份快照。
+			app.refreshSubagentTabFromStore(data)
 		}
 	})
+}
+
+// refreshSubagentTabFromStore 用子会话的落盘 transcript 重建 tab 的消息。
+//
+// 只在终态调用：运行期靠事件增量续写，避免每个 delta 都打库。
+func (app *ChatApp) refreshSubagentTabFromStore(data *SubagentTabData) {
+	if data == nil || data.ChildSessionID == "" {
+		return
+	}
+	if history := app.loadSubagentHistory(data.ChildSessionID); len(history) > 0 {
+		app.hydrateSubagentTab(data, history)
+	}
 }
 
 // activeSubagentAssist 返回该 tab 最后一条仍在接收增量的 assistant 消息。
@@ -540,6 +560,52 @@ func activeSubagentAssist(data *SubagentTabData) *ChatMessageItem {
 		return nil
 	}
 	return nil
+}
+
+// ensureActiveSubagentAssist 返回「这条增量该写进哪条 assistant 行」。
+//
+// 为什么要它而不是 activeSubagentAssist：子代理详情可能在运行中才打开，
+// 此时我们错过了本轮的 turn.started，落盘快照里最后一条 assistant 又因为
+// 稳定前缀闭合了工具调用而被 hydrate 成 Done。若直接丢弃增量，详情页会停在
+// 打开时的那份快照上（看起来像卡住）。这里按「最后一条消息是谁」决定：
+//   - 最后是 assistant 且仍在流式：把它翻回未完成，续写同一段正文；
+//   - 最后是 user（新一轮还没出正文）：开一条新的 assistant 行；
+//   - 已停止流式或最后是已完成轮：不新建，返回 nil（保持只读证据不变）。
+func ensureActiveSubagentAssist(data *SubagentTabData) *ChatMessageItem {
+	if data == nil {
+		return nil
+	}
+	for i := len(data.Messages) - 1; i >= 0; i-- {
+		m := data.Messages[i]
+		if m == nil {
+			continue
+		}
+		if m.Role == types.RoleUser {
+			// 最后一段是用户消息：本轮 assistant 尚未开始，需要新建。
+			break
+		}
+		if m.Role == types.RoleAssistant {
+			if data.Streaming {
+				m.Done = false
+			}
+			if m.Done {
+				return nil
+			}
+			return m
+		}
+	}
+	if !data.Streaming {
+		return nil
+	}
+	data.nextMsgID++
+	row := &ChatMessageItem{
+		ID:            data.nextMsgID,
+		Role:          types.RoleAssistant,
+		Done:          false,
+		TurnStartedAt: time.Now(),
+	}
+	data.Messages = append(data.Messages, row)
+	return row
 }
 
 // subagentStatusTagColor 状态 → 标签色，与工具卡口径一致。
