@@ -350,6 +350,9 @@ type TurnLoop struct {
 	// 预算按一次请求链累计，正常一步结束后清零；与 loopGuard（跨步连续
 	// 相同调用的提醒）是两条独立规则，不可合并。
 	repetitionGuard *corecontext.RepetitionGuard
+	// repeatedResultGuard 管「相同调用拿到相同结果」的提醒（§4.3）。
+	// 与 loopGuard 的区别：这里看结果指纹，跨批次（不要求连续）。
+	repeatedResultGuard *corecontext.RepeatedResultGuard
 
 	// providerID / modelID 是当前模型身份，用于统计的模型归属。
 	// 与 model 同属 stateMu：每一步读取时取同一份快照，保证「流式中切模型从下一步生效」
@@ -457,16 +460,17 @@ func NewTurnLoop(reg *tools.Registry, model ModelClient, opts TurnLoopOptions) *
 	}
 
 	return &TurnLoop{
-		machine:           machine.NewTurnMachine(),
-		registry:          reg,
-		scheduler:         sched,
-		model:             model,
-		opts:              opts,
-		loopGuard:         corecontext.NewLoopGuard(3),
-		repetitionGuard:   corecontext.NewRepetitionGuard(corecontext.DefaultRepetitionLoopMaxResends),
-		readFileState:     tools.NewReadFileState(),
-		promotedTools:     make(map[string]bool),
-		announcedDeferred: make(map[string]bool),
+		machine:             machine.NewTurnMachine(),
+		registry:            reg,
+		scheduler:           sched,
+		model:               model,
+		opts:                opts,
+		loopGuard:           corecontext.NewLoopGuard(3),
+		repetitionGuard:     corecontext.NewRepetitionGuard(corecontext.DefaultRepetitionLoopMaxResends),
+		repeatedResultGuard: corecontext.NewRepeatedResultGuard(),
+		readFileState:       tools.NewReadFileState(),
+		promotedTools:       make(map[string]bool),
+		announcedDeferred:   make(map[string]bool),
 	}
 }
 
@@ -1471,6 +1475,9 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 
 	l.resetUsage(ctx)
 	l.resetTurnAdded()
+	// 「相同调用+相同结果」的窗口按轮计算：用户的新输入进入后，上一轮的
+	// 重复事实不再具有提醒价值（对齐原版「用户新输入进入 turn 时清空历史」）。
+	l.repeatedResultGuard.Reset()
 	opts := l.optionsSnapshot()
 	if opts.OnTurnStart != nil {
 		opts.OnTurnStart()
@@ -2196,7 +2203,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 保证本批工具结果已经回灌，模型能看到可操作的新信息。
 		if len(resp.ToolCalls) > 0 {
 			if reason := l.loopGuard.RecordAndCheck(resp.ToolCalls); reason != "" {
-				pendingReminder = reason
+				pendingReminder = appendReminder(pendingReminder, reason)
 			}
 		} else {
 			l.loopGuard.Reset()
@@ -2423,6 +2430,35 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			return history, fmt.Errorf("tool scheduler execution failed: %w", interruptErr(schedErr))
 		}
 
+		// §4.3：相同调用拿到相同结果 → 只提醒、不中断。
+		//
+		// 必须在工具**结算之后**判定：少了「结果」这一维，就退化成 §4.1 的
+		// 连续 streak——参数相同、结果一直在变的轮询会被误伤。同一批次里
+		// 相同的调用只算一次；轮询类工具由 guard 内部豁免。
+		settledCalls := make([]corecontext.SettledToolCall, 0, len(results))
+		for i, res := range results {
+			settledCalls = append(settledCalls, corecontext.SettledToolCall{
+				ToolCallID: res.ToolCallID,
+				ToolName:   resp.ToolCalls[i].Name,
+				Input:      resp.ToolCalls[i].Input,
+				Result:     res.Output,
+			})
+		}
+		for _, warning := range l.repeatedResultGuard.Observe(settledCalls) {
+			emitTurnEvent(ctx, turnID, types.EventModelAnomalyWarning, types.ModelAnomalyWarningPayload{
+				Category:        "repeated_tool_result",
+				Severity:        "warning",
+				ObservedCount:   warning.ObservedCount,
+				Threshold:       warning.Threshold,
+				ToolCallID:      warning.ToolCallID,
+				ToolName:        warning.ToolName,
+				WarningInjected: warning.WarningInjected,
+			})
+			if warning.WarningInjected {
+				pendingReminder = appendReminder(pendingReminder, repeatedToolResultReminder(warning.ToolName))
+			}
+		}
+
 		// 全部调用都是 Provider 端已执行的服务端工具：模型在同一次响应里
 		// 既完成了检索也给出了正文，没有「等客户端回灌结果再继续」的下一步。
 		// 再发一次请求只会让模型重复回答（并再付一次搜索费）。
@@ -2514,6 +2550,32 @@ func loopGuardReminderMessage(reason string) types.ModelMessage {
 		Role:      types.RoleUser,
 		Content:   types.NewTextContent("[System Note: " + reason + "]"),
 		CreatedAt: time.Now(),
+	}
+}
+
+// repeatedToolResultReminder 构造「相同调用拿到相同结果」的提醒正文（§4.3）。
+//
+// 文案与原版逐字一致：它只在模型可见的 system note 里出现，不改变工具契约。
+func repeatedToolResultReminder(toolName string) string {
+	return fmt.Sprintf(
+		"You just called %s with exactly the same input as an earlier call in this turn, and got exactly the same result.\n"+
+			"Repeating it will not change the outcome. If you are deliberately waiting for something to change, that is fine; otherwise, use the existing result and take a different next step.",
+		toolName,
+	)
+}
+
+// appendReminder 把一条提醒并入待注入队列。
+//
+// 一个 step 可能同时命中多条规则（§4.1 连续相同调用、§4.3 相同结果），
+// 直接覆盖会让后一条把前一条吞掉。
+func appendReminder(existing, add string) string {
+	switch {
+	case add == "":
+		return existing
+	case existing == "":
+		return add
+	default:
+		return existing + "\n" + add
 	}
 }
 
