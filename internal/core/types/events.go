@@ -61,6 +61,12 @@ const (
 	// 断流后从安全锚点重发请求，新流的输出会从头开始——不先撕掉旧的半截，
 	// 界面就会出现「断掉的前半段 + 重来的完整内容」拼在一起。
 	EventStreamDiscarded EventKind = "stream.discarded"
+	// EventModelAnomalyWarning 模型输出出现异常但本轮继续：重复循环被丢弃重发、
+	// 相同调用拿到相同结果被提醒。payload 为 ModelAnomalyWarningPayload。
+	//
+	// 它只供观测（日志、调用轨迹、线上统计），不改变正文与工具结果；
+	// 不认识该事件的客户端应直接忽略，不能因此中断流。
+	EventModelAnomalyWarning EventKind = "model.anomaly_warning"
 	// EventRetrying 模型请求进入重试等待（含 adapter 层的 HTTP 重试与内核的
 	// 断流恢复）。payload 为 RetryingPayload。
 	//
@@ -186,6 +192,28 @@ type StreamDiscardedPayload struct {
 	DiscardedReasoningChars int `json:"discardedReasoningChars"`
 	// Reason 触发恢复的失败类别（如 read_stream_failed / stream_idle_timeout）。
 	Reason string `json:"reason,omitempty"`
+}
+
+// ModelAnomalyWarningPayload 模型输出异常的观测记录。
+//
+// 对齐原版 ZCode model-anomaly-fallbacks.md 的 ModelAnomalyWarning：
+// category=repetition_loop 表示本次回复已丢弃重发；category=repeated_tool_result
+// 表示「相同调用拿到相同结果」的提醒已注入（warningInjected 区分是否真的写进
+// 上下文——每轮提醒条数有预算，超出预算仍发事件但不再注入）。
+type ModelAnomalyWarningPayload struct {
+	// Category 异常类别：repetition_loop / repeated_tool_result。
+	Category string `json:"category"`
+	// Severity 目前固定 warning。
+	Severity string `json:"severity"`
+	// ObservedCount 观察到的次数/重发序号（从 1 开始）。
+	ObservedCount int `json:"observedCount,omitempty"`
+	// Threshold 触发提醒的阈值（重复结果提醒使用）。
+	Threshold int `json:"threshold,omitempty"`
+	// ToolCallID / ToolName 相关的工具调用（重复工具类异常使用）。
+	ToolCallID string `json:"toolCallId,omitempty"`
+	ToolName   string `json:"toolName,omitempty"`
+	// WarningInjected 是否真的向模型注入了提醒（repetition_loop 恒为 false）。
+	WarningInjected bool `json:"warningInjected"`
 }
 
 // ToolStartPayload 工具开始执行。

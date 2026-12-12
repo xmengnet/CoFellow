@@ -458,6 +458,9 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 		switch ev.Type {
 		case "response.output_text.delta":
 			if ev.Delta != "" {
+				if err := observeTextDelta(ctx, ev.Delta); err != nil {
+					return nil, err
+				}
 				finalText.WriteString(ev.Delta)
 				c.handler.emitText(ctx, ev.Delta)
 			}
@@ -468,6 +471,9 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 				chunk = ev.SummaryText
 			}
 			if chunk != "" {
+				if err := observeReasoningDelta(ctx, chunk); err != nil {
+					return nil, err
+				}
 				finalReasoning.WriteString(chunk)
 				c.handler.emitReasoning(ctx, chunk)
 			}
@@ -480,6 +486,13 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 			}
 
 		case "response.function_call_arguments.delta":
+			// 参数分片只做重复检测：累加仍由 output_item.done / completed 的
+			// 完整参数回填（现有实现），避免同一段参数在窗口里写两遍。
+			if ev.Delta != "" {
+				if err := observeToolInputDelta(ctx, toolIndexKey(ev.OutputIndex), ev.Delta); err != nil {
+					return nil, err
+				}
+			}
 			c.accToolCall(toolCalls, ev.OutputIndex)
 
 		case "response.function_call_arguments.done":
@@ -531,10 +544,15 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 		}
 	}
 
+	finalToolCalls := append(responsesToolCalls(toolCalls, finalItems), webCalls...)
+	if err := observeToolCalls(ctx, finalToolCalls); err != nil {
+		return nil, err
+	}
+
 	respPayload := &loop.ModelStepResponse{
 		Reasoning:    finalReasoning.String(),
 		Text:         finalText.String(),
-		ToolCalls:    append(responsesToolCalls(toolCalls, finalItems), webCalls...),
+		ToolCalls:    finalToolCalls,
 		Images:       finalImages,
 		Citations:    citations,
 		FinishReason: finishReason,

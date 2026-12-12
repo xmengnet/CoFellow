@@ -561,12 +561,18 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 
 		// 1. 处理思考流 (DeepSeek-R1)
 		if delta.ReasoningContent != "" {
+			if err := observeReasoningDelta(ctx, delta.ReasoningContent); err != nil {
+				return nil, err
+			}
 			finalReasoning.WriteString(delta.ReasoningContent)
 			c.handler.emitReasoning(ctx, delta.ReasoningContent)
 		}
 
 		// 2. 处理回复文本正文
 		if delta.Content != "" {
+			if err := observeTextDelta(ctx, delta.Content); err != nil {
+				return nil, err
+			}
 			finalText.WriteString(delta.Content)
 			c.handler.emitText(ctx, delta.Content)
 		}
@@ -612,12 +618,18 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				acc.name = tc.Function.Name
 			}
 			if tc.Function.Arguments != "" {
+				if err := observeToolInputDelta(ctx, toolIndexKey(tc.Index), tc.Function.Arguments); err != nil {
+					return nil, err
+				}
 				acc.arguments.WriteString(tc.Function.Arguments)
 			}
 		}
 	}
 
 	finalToolCalls := append(assembleOpenAIToolCalls(toolMap), finalServerCalls()...)
+	if err := observeToolCalls(ctx, finalToolCalls); err != nil {
+		return nil, err
+	}
 
 	respPayload := &loop.ModelStepResponse{
 		Reasoning:    finalReasoning.String(),

@@ -270,16 +270,25 @@ streamLoop:
 			switch event.Delta.Type {
 			case "thinking_delta":
 				if event.Delta.Thinking != "" {
+					if err := observeReasoningDelta(ctx, event.Delta.Thinking); err != nil {
+						return nil, err
+					}
 					finalReasoning.WriteString(event.Delta.Thinking)
 					c.handler.emitReasoning(ctx, event.Delta.Thinking)
 				}
 			case "text_delta":
 				if event.Delta.Text != "" {
+					if err := observeTextDelta(ctx, event.Delta.Text); err != nil {
+						return nil, err
+					}
 					finalText.WriteString(event.Delta.Text)
 					c.handler.emitText(ctx, event.Delta.Text)
 				}
 			case "input_json_delta":
 				if accum, ok := toolsMap[event.Index]; ok {
+					if err := observeToolInputDelta(ctx, toolIndexKey(event.Index), event.Delta.PartialJSON); err != nil {
+						return nil, err
+					}
 					accum.args.WriteString(event.Delta.PartialJSON)
 				}
 			}
@@ -320,6 +329,9 @@ streamLoop:
 	// 历史顺序与 UI 卡片排列。
 	//
 	toolCalls := assembleAnthropicToolCalls(toolsMap)
+	if err := observeToolCalls(ctx, toolCalls); err != nil {
+		return nil, err
+	}
 
 	usage = usage.Normalize()
 	result := &loop.ModelStepResponse{

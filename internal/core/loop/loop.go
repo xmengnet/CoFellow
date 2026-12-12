@@ -346,6 +346,10 @@ type TurnLoop struct {
 	model     ModelClient
 	opts      TurnLoopOptions
 	loopGuard *corecontext.LoopGuard
+	// repetitionGuard 管「单轮回复重复循环」的检测与重发预算（§5）。
+	// 预算按一次请求链累计，正常一步结束后清零；与 loopGuard（跨步连续
+	// 相同调用的提醒）是两条独立规则，不可合并。
+	repetitionGuard *corecontext.RepetitionGuard
 
 	// providerID / modelID 是当前模型身份，用于统计的模型归属。
 	// 与 model 同属 stateMu：每一步读取时取同一份快照，保证「流式中切模型从下一步生效」
@@ -459,6 +463,7 @@ func NewTurnLoop(reg *tools.Registry, model ModelClient, opts TurnLoopOptions) *
 		model:             model,
 		opts:              opts,
 		loopGuard:         corecontext.NewLoopGuard(3),
+		repetitionGuard:   corecontext.NewRepetitionGuard(corecontext.DefaultRepetitionLoopMaxResends),
 		readFileState:     tools.NewReadFileState(),
 		promotedTools:     make(map[string]bool),
 		announcedDeferred: make(map[string]bool),
@@ -1918,8 +1923,19 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 「生成完整工具调用 JSON 的时间」误报成首字时间。
 		var firstToken firstTokenMark
 		callCtx := withFirstTokenSink(ctx, &firstToken)
+		// 重复循环检测只装在本轮模型请求上：观测器按请求创建，
+		// 内部辅助调用（记忆召回/提炼、标题）与子代理各有自己的 ctx/循环，
+		// 不会共享这个窗口，也不会被本轮的预算影响。
+		if observer := l.repetitionGuard.BeginRequest(); observer != nil {
+			callCtx = types.WithRepetitionObserver(callCtx, observer)
+		}
 		resp, err := client.Chat(callCtx, history, toolDefs)
 		stepDuration := time.Since(stepStart)
+		if err == nil {
+			// 一步正常结束：重发预算按请求链计，清零（对齐原版
+			// completeRepetitionGuardStep）。
+			l.repetitionGuard.Reset()
+		}
 		if err != nil && isContextOverflowError(err) && !reactiveAttempted {
 			// Reactive compact：模型明确报「上下文超窗」时，压缩一次并重放当前 step。
 			// 每个 step 只试一次；压缩后再失败就返回原错误，避免无限重试。
@@ -1956,6 +1972,39 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if err != nil && streamRecoveryAttempts < streamRecoveryMaxAttempts &&
 			isRetryableStreamError(err) && !isContextOverflowError(err) {
 			streamRecoveryAttempts++
+			// 重复循环是「主动中断的流」：与断流共用同一条恢复路径
+			// （丢弃未提交尾巴、从安全锚点原样重发），但额外发一条异常事件
+			// 并占用独立的重发预算。用尽预算后 BeginRequest 返回 nil，
+			// 该请求不再检测、按原样走完，不会无限截断重发。
+			if repErr, ok := types.AsModelRepetitionLoopError(err); ok {
+				resend := l.repetitionGuard.RecordResend()
+				emitTurnEvent(ctx, turnID, types.EventModelAnomalyWarning, types.ModelAnomalyWarningPayload{
+					Category:        "repetition_loop",
+					Severity:        "warning",
+					ObservedCount:   resend,
+					ToolName:        repErr.Detection.ToolName,
+					WarningInjected: false,
+				})
+				loopLog.Log(logging.LevelWarn, "model.repetition_loop",
+					"Model output degenerated into a repetition loop; re-issuing the request", err, logging.Fields{
+						SessionID: tools.SessionFromContext(ctx),
+						TurnID:    turnID,
+						Status:    "waiting",
+						Duration:  stepDuration,
+						Context: map[string]any{
+							"providerId":       providerID,
+							"modelId":          modelID,
+							"step":             stepCount,
+							"resendNumber":     resend,
+							"detectionKind":    repErr.Detection.Kind,
+							"stream":           string(repErr.Detection.Stream),
+							"compressionRatio": repErr.Detection.CompressionRatio,
+							"generatedChars":   repErr.Detection.GeneratedChars,
+							"toolName":         repErr.Detection.ToolName,
+							"unitPreview":      repErr.Detection.UnitPreview,
+						},
+					})
+			}
 			// 先撕掉界面上已画出的半截输出：新流会从头开始吐，
 			// 不丢弃就会出现「断掉的前半段 + 重来的完整内容」拼接。
 			// 事件必须在重发请求**之前**发出，否则新增量会先到达。
