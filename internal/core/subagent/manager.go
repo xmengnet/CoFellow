@@ -1210,7 +1210,13 @@ func (m *Manager) runInstance(ctx context.Context, inst *SubagentInstance, promp
 	// 运行中的增量落盘：子智能体可能跑很久，只在终态写一次的话，
 	// 用户点进详情看到的永远是空白，进程被强杀还会整段丢失。
 	// 语义与主会话的 checkpoint 一致——只写稳定前缀，绝不落悬空工具调用。
-	stopPersist := m.startSubagentPersist(inst)
+	//
+	// 数据源必须拼「inst.History + 本轮 prompt + childLoop 已产生的消息」：
+	// inst.History 要等 ExecuteTurn 返回才赋值，运行期只是 [system]，
+	// 直接读它会让整个运行期落盘空壳（详情页退化成摘要块）。
+	stopPersist := m.startSubagentPersist(inst, func() []types.ModelMessage {
+		return inst.liveSnapshot(prompt, childLoop.TurnAddedMessages)
+	})
 
 	history, err := childLoop.ExecuteTurn(ctx, prompt, inst.History)
 

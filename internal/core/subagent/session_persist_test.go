@@ -199,7 +199,11 @@ func TestManager_PersistLifecycle(t *testing.T) {
 		t.Fatalf("bindSubagentSession = %q, want sess_sub_1", id)
 	}
 
-	stop := m.startSubagentPersist(inst)
+	stop := m.startSubagentPersist(inst, func() []types.ModelMessage {
+		inst.mu.RLock()
+		defer inst.mu.RUnlock()
+		return append([]types.ModelMessage(nil), inst.History...)
+	})
 	inst.mu.Lock()
 	inst.History = []types.ModelMessage{{Role: types.RoleUser, Content: types.NewTextContent("任务")}}
 	inst.mu.Unlock()
@@ -220,6 +224,39 @@ func TestManager_PersistLifecycle(t *testing.T) {
 		if types.StablePrefix(batch) != len(batch) {
 			t.Errorf("append must only carry stable prefix: %+v", batch)
 		}
+	}
+}
+
+// TestSubagentInstance_LiveSnapshotKeepsPromptAndTrimsDangling 是运行中落盘
+// 数据源的回归：快照必须包含「system + 本轮 prompt + 已产生消息」，而不是
+// ExecuteTurn 返回前恒为 [system] 的 inst.History；悬空工具调用仍由
+// StablePrefix 裁掉。
+func TestSubagentInstance_LiveSnapshotKeepsPromptAndTrimsDangling(t *testing.T) {
+	inst := &SubagentInstance{
+		ID: "agent_live",
+		History: []types.ModelMessage{
+			{Role: types.RoleSystem, Content: types.NewTextContent("spec")},
+		},
+	}
+	added := []types.ModelMessage{
+		{Role: types.RoleAssistant, Content: types.NewTextContent("先读一下"), ToolCalls: []types.ModelToolCall{
+			{ID: "call_open", Name: "read"},
+		}},
+	}
+	got := inst.liveSnapshot("调研团队功能", func() []types.ModelMessage { return added })
+
+	if len(got) != 3 {
+		t.Fatalf("snapshot len = %d, want 3 (system + prompt + added): %+v", len(got), got)
+	}
+	if got[0].Role != types.RoleSystem {
+		t.Errorf("got[0].Role = %q, want system", got[0].Role)
+	}
+	if got[1].Role != types.RoleUser || got[1].Content.PlainText() != "调研团队功能" {
+		t.Errorf("got[1] = %+v, want the task prompt as a user message", got[1])
+	}
+	// 悬空工具调用不得落盘：稳定前缀只到 prompt。
+	if cut := types.StablePrefix(got); cut != 2 {
+		t.Errorf("StablePrefix(snapshot) = %d, want 2 (dangling tool call trimmed)", cut)
 	}
 }
 
