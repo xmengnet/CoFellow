@@ -75,6 +75,25 @@ func (r *subagentSessionRecorder) writeOutputFile(sessionID string, messages []t
 	_ = os.WriteFile(filepath.Join(dir, sessionID+".md"), []byte(sb.String()), 0o644)
 }
 
+// stableSubagentMessageIDs 为子会话的每条消息重新分配「全局唯一且稳定」的 ID。
+//
+// 为什么必须重分配：messages.id 是全局主键，而子代理的 childLoop 继承父轮的
+// turnID，其消息 ID（turnID+"_user" / "_a0" …）与父会话已落盘的消息完全相同。
+// 直接沿用会触发 UNIQUE constraint failed: messages.id，Append/Finish 双双失败，
+// 子会话只剩 Start 写进去的那条 prompt——详情页因此永远停在「运行中」且没有输出。
+//
+// 用 <sessionID>_m<i> 只在序号维度稳定：同一份前缀重复保存得到相同 ID（幂等），
+// 且带子会话 ID 前缀天然跨会话唯一。消息 ID 只用于压缩边界/分支定位，重映射
+// 不影响 UI hydrate 与模型请求（请求按内容比较，不按 ID）。
+func stableSubagentMessageIDs(sessionID string, messages []types.ModelMessage) []types.ModelMessage {
+	out := make([]types.ModelMessage, len(messages))
+	copy(out, messages)
+	for i := range out {
+		out[i].ID = fmt.Sprintf("%s_m%d", sessionID, i)
+	}
+	return out
+}
+
 // newSubagentSessionRecorder 创建记录器；store 为 nil 时返回 nil（不落盘）。
 func newSubagentSessionRecorder(store session.Store) subagent.SessionRecorder {
 	if store == nil {
@@ -116,6 +135,7 @@ func (r *subagentSessionRecorder) Start(info subagent.SubagentSessionInfo) (stri
 			{Role: types.RoleUser, Content: types.NewTextContent(prompt)},
 		}
 	}
+	sess.Messages = stableSubagentMessageIDs(sess.ID, sess.Messages)
 	if err := r.store.SaveSession(sess); err != nil {
 		// 建了却写不进去会留下一条空壳会话，先删掉再报错。
 		_ = r.store.DeleteSession(sess.ID)
@@ -142,7 +162,7 @@ func (r *subagentSessionRecorder) Append(sessionID string, messages []types.Mode
 	if !sess.IsSubagent() {
 		return fmt.Errorf("session %q is not a subagent session", sessionID)
 	}
-	sess.Messages = messages
+	sess.Messages = stableSubagentMessageIDs(sessionID, messages)
 	if err := r.store.SaveSession(sess); err != nil {
 		return err
 	}
@@ -184,6 +204,7 @@ func (r *subagentSessionRecorder) Finish(sessionID string, status subagent.Subag
 			Content: types.NewTextContent(label + strings.TrimSpace(errText)),
 		})
 	}
+	sess.Messages = stableSubagentMessageIDs(sessionID, sess.Messages)
 	if err := r.store.SaveSession(sess); err != nil {
 		return err
 	}
