@@ -104,7 +104,7 @@ func TestBuildOfficialMarketplace_Deterministic(t *testing.T) {
 
 	// 包内必须带清单，否则客户端解压后会拒绝安装。
 	reader, err := zip.OpenReader(filepath.Join(out1, "plugins", "pkgs",
-		"cofellow-git-0.1.0.zip"))
+		"cofellow-git-0.1.1.zip"))
 	if err != nil {
 		t.Fatalf("open zip: %v", err)
 	}

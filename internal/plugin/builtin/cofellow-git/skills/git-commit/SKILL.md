@@ -31,9 +31,9 @@ git diff --cached --stat
 拆分时给出每一组的 pathspec，例如：
 
 ```text
-1. feat(core): 引入 turn 状态机校验 —— src/core/machine/**
-2. test(core): 覆盖非法状态迁移 —— src/core/machine/*_test.go
-3. docs: 更新内核说明 —— docs/kernel/**
+1. feat(core): 引入状态机校验 —— src/core/**
+2. test(core): 覆盖非法状态迁移 —— src/core/*_test.go
+3. docs: 更新模块说明 —— docs/**
 ```
 
 ## 3. 生成提交信息

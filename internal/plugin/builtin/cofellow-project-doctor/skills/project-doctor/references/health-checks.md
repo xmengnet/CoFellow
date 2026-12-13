@@ -5,13 +5,14 @@
 ### Go
 
 ```bash
-CGO_ENABLED=0 go build ./...
+go build ./...
 go vet ./...
-go test ./test/arch/          # 有该目录时
-CGO_ENABLED=1 go test -race ./...
+go test ./...
+go test -race ./...          # 涉及并发且工具链支持时
+# 项目声明的额外门禁（如 make test、架构/分层测试、生成代码校验）
 ```
 
-优先 `make build` / `make test`。检查 `go.mod` 的 `go` 版本与本机 `go version` 是否匹配。
+优先 `make build` / `make test` 等项目自己的入口。检查 `go.mod` 的 `go` 版本与本机 `go version` 是否匹配。项目若要求 `CGO_ENABLED=0` 等特殊构建约束，按项目文档/CI 执行。
 
 ### Node
 
@@ -31,7 +32,7 @@ pnpm test
 ### React Native / Expo
 
 - 检查 JDK、Android SDK、`adb` 是否在 PATH；缺任何一个都直接影响出包。
-- 优先用项目脚本（如 `mobile/scripts/build-android.sh`），不要手拼 Gradle 命令。
+- 优先用项目脚本（`package.json` scripts、`scripts/` 下的构建脚本），不要手拼 Gradle 命令。
 
 ### Rust
 
@@ -52,14 +53,14 @@ python3 -m mypy .        # 项目启用时
 
 ### 多语言仓库
 
-按「后端 → 前端 → 移动端」顺序逐块检查，每块单独给结论；不要因为一块失败就跳过其余块。
+按「底层库 → 服务/后端 → 前端 → 移动端」的依赖顺序逐块检查，每块单独给结论；不要因为一块失败就跳过其余块。
 
 ## 2. 常见失败与判定
 
 | 现象 | 先确认 | 常见根因 |
 |---|---|---|
 | Go 构建报缺模块 | `go mod tidy` 是否需要（只建议，不自动跑） | 新 import 未入 `go.sum` |
-| Go 构建报 CGO | `CGO_ENABLED=0` 是否生效 | 间接依赖了 CGO 库 |
+| Go 构建报 CGO | 项目是否要求 `CGO_ENABLED=0`，该值是否生效 | 间接依赖了 CGO 库 |
 | vet 报错 | 是否新代码引入 | 格式化字符串/锁拷贝/未使用变量 |
 | 测试随机失败 | 是否 `-race` 下复现 | 共享状态未同步、map 并发写 |
 | Node 构建失败 | Node 版本、lockfile 与 node_modules 是否一致 | 版本不匹配、依赖未装 |

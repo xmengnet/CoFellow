@@ -16,7 +16,7 @@ git rev-parse --git-common-dir
 
 当前目录已是 worktree 时，`--git-common-dir` 指向主仓库的 `.git`；用它的父目录作为主仓库根。始终用**绝对路径**，否则在 worktree 里再建 worktree 会出现 `../.cofellow/worktrees/.../...` 的嵌套。
 
-默认布局：
+默认布局（**手动创建**的 worktree）：
 
 ```text
 <parent>/
@@ -28,6 +28,8 @@ git rev-parse --git-common-dir
 ```
 
 用户指定了目录就听用户的。
+
+> CoFellow 应用内通过「新建 worktree 会话」创建的 worktree 由应用管理在 `~/.cofellow/worktrees/<项目哈希>/`，不要手动改、删或迁移这些目录；需要操作时用应用自己的 worktree 管理入口。
 
 ## 2. 新建
 

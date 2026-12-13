@@ -197,7 +197,7 @@ func TestBuiltinReviewPluginProjectsSkills(t *testing.T) {
 		t.Fatal("code-review should be enabled by default")
 	}
 
-	checklist := filepath.Join(store.BaseDir(), "builtin", "cofellow-review", "0.1.0",
+	checklist := filepath.Join(store.BaseDir(), "builtin", "cofellow-review", "0.1.1",
 		"skills", "code-review", "references", "review-checklist.md")
 	if _, err := os.Stat(checklist); err != nil {
 		t.Fatalf("review checklist not extracted: %v", err)
@@ -228,7 +228,7 @@ func TestBuiltinProjectDoctorPluginProjectsSkills(t *testing.T) {
 		t.Fatal("project-doctor should be enabled by default")
 	}
 
-	checks := filepath.Join(store.BaseDir(), "builtin", "cofellow-project-doctor", "0.1.0",
+	checks := filepath.Join(store.BaseDir(), "builtin", "cofellow-project-doctor", "0.1.1",
 		"skills", "project-doctor", "references", "health-checks.md")
 	if _, err := os.Stat(checks); err != nil {
 		t.Fatalf("health checks reference not extracted: %v", err)

@@ -1,6 +1,6 @@
 {
   "name": "cofellow-git",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "CoFellow Git 工作流：生成规范提交、清理已合并/过期分支、管理 worktree、安全回滚到历史版本。",
   "author": {
     "name": "CoFellow"

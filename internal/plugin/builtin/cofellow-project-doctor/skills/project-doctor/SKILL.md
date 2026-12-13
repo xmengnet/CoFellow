@@ -43,17 +43,19 @@ python3 --version
 
 顺序：**依赖完整性 → 构建 → 静态检查 → 测试 → 架构/规范 → 其他**。前一项阻塞时，后续项标注「未执行」而不是假装通过。
 
-Go 项目（本仓库优先用 Makefile）：
+Go 项目：
 
 ```bash
-make build      # 或 CGO_ENABLED=0 go build ./...
+go build ./...
 go vet ./...
-go test ./test/arch/
-make test       # 或 CGO_ENABLED=1 go test -race ./...
+go test ./...
+go test -race ./...   # 涉及并发且本机工具链支持时
 ```
 
+- 项目有 `Makefile` / `Taskfile.yml` / `justfile` 时，优先用其中声明的 `build` / `test` 入口。
+- 项目声明了特殊门禁（无 CGO、架构/分层测试、生成代码校验、特定构建标签等）时，按项目文档或 CI 配置执行，不要套用其他仓库的规则。
 - 全量测试过慢时，先跑受影响包，并在报告里写清跳过了什么。
-- `-race` 需要 CGO；只有构建产物受「无 CGO」约束，测试不受。
+- 竞态检测在部分工具链下需要 CGO；跑不了时如实标「未执行」并说明原因。
 
 Node 项目：
 
@@ -86,14 +88,14 @@ git submodule status
 结论：可运行 / 有阻塞 / 部分通过
 
 通过：
-- 构建（make build）
-- 架构规则（go test ./test/arch/）
+- 构建（go build ./...）
+- 项目声明的架构/分层检查（若有）
 
 阻塞：
-1. [测试] make test 退出码 1
-   关键输出：internal/plugin/x_test.go:42: ...
+1. [测试] go test ./... 退出码 1
+   关键输出：path/to/pkg/foo_test.go:42: ...
    根因假设：新增字段未在 fixture 中初始化
-   验证：go test ./internal/plugin/ -run TestX -v
+   验证：go test ./path/to/pkg/ -run TestFoo -v
    建议：补齐 fixture 后再跑全量
 
 警告：
