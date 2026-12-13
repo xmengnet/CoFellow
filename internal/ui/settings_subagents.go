@@ -418,6 +418,11 @@ func (app *ChatApp) renderSubagentViewPromptModal(c *ui.Context, tk *theme.Token
 	})
 }
 
+// subagentModelMenuMaxHeight 是模型下拉列表的可视高度上限（约 7 行），
+// 超出后列表内部滚动。限高必须加在 layout.ScrollArea 上——加在浮层
+// 面板上只会按内容定高，超出部分照旧画到面板外面。
+const subagentModelMenuMaxHeight float32 = 260
+
 // renderSubagentModelModal 配置模型覆盖统一弹窗（支持下拉选择与思考档位）
 func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, store *subagent.Store) {
 	if !subagentModelModalOpen {
@@ -486,10 +491,14 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				}
 
 				// 浮层下拉面板
+				//
+				// 限高必须落在滚动容器上，而不是面板：面板只是绝对定位的层，
+				// 给它 MaxHeight 只会按内容定高、超出部分照旧画出去
+				// （2026-12-13 报障：模型一多，下拉越过弹窗边界且无法滚动）。
+				// 与记忆项目选择器同一范式（settings_memory.go）。
 				ui.PopoverBase(c, trigger, &subagentModelDropdownOpen, func(panel ui.Element) {
 					styleSettingsPopover(panel, tk, settingsPopoverStyle{
-						Width:     440,
-						MaxHeight: 260,
+						Width: 440,
 					})
 
 					panel.Children(func() {
@@ -564,7 +573,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 									}
 								}
 							})
-						})
+						}).FillWidth().MaxHeight(subagentModelMenuMaxHeight)
 					})
 				})
 			})
