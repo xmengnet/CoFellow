@@ -82,6 +82,27 @@ type ModelClient interface {
 	Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*ModelStepResponse, error)
 }
 
+// RequestProjector 是模型客户端的可选能力：把完整历史投影成真正发给供应商的
+// 请求序列——失败轮半截输出、跨模型 reasoning、悬空工具调用会被剥掉，
+// 历史 reasoning 只按回放策略保留一部分（见 model 包的 history_projection）。
+//
+// 为什么需要它：上下文容量拆解必须基于「实际发出去的内容」。此前拆解直接对
+// 未投影的历史做字符估算，于是 DeepSeek V4 回放的当前轮 reasoning（上限 64K
+// 字符 ≈ 2 万 token）一个字都没被算进任何分类，全部落进「其他」，面板上
+// 就成了一个无法解释的 20%。
+type RequestProjector interface {
+	ProjectRequest(messages []types.ModelMessage) []types.ModelMessage
+}
+
+// requestHistoryForBreakdown 返回 client 真正会发送的历史序列。
+// 客户端不支持投影能力时原样返回（测试替身与纯图片客户端）。
+func requestHistoryForBreakdown(client ModelClient, history []types.ModelMessage) []types.ModelMessage {
+	if p, ok := client.(RequestProjector); ok {
+		return p.ProjectRequest(history)
+	}
+	return history
+}
+
 // ImageGenerator 是纯图片模型客户端的可选能力：实现它的客户端没有可用的
 // 对话接口，ExecuteTurn 会改走独立图片端点（/images/generations），
 // 只产出图片、不进入工具循环。普通对话客户端不实现它，因此不受影响。
@@ -2165,7 +2186,7 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			return history, fmt.Errorf("%s", reason)
 		}
 		l.recordUsage(resp.Usage)
-		breakdown := computeContextBreakdown(history, toolDefs, opts, resp.Usage)
+		breakdown := computeContextBreakdown(requestHistoryForBreakdown(client, history), toolDefs, opts, resp.Usage)
 		l.setBreakdown(breakdown)
 		step := l.recordStep(stepStart, stepDuration, firstToken.duration(stepStart), providerID, modelID, resp, history, breakdown)
 		// 逐次调用结算先于整轮结算发出：调用轨迹在轮次运行中就能显示
@@ -3105,15 +3126,34 @@ func fillInterruptedResults(ctx context.Context, calls []types.ModelToolCall, re
 }
 
 // computeContextBreakdown 估算一次请求的输入分类。
-// 消息与系统提示词按实际历史切分；工具按名称区分内置与 MCP；差值归入「其他」。
+//
+// 口径对齐原版 ZCode 的圆环分段条（context-composition classifier）：
+// 只列已识别来源，占比由 Normalize 收敛到供应商真实 prompt tokens。
+//
+// 三个容易漏算的地方（它们此前都以「其他」的形式出现）：
+//   - 历史 reasoning：DeepSeek V4 / MiMo 的 tool-call 续轮会回放当前轮推理。
+//     history 传进来的应是 client 投影后的结果，这里按 assistant 消息上的
+//     Reasoning 字段计价；被投影剥掉的（ReasoningOmitted）不会计入。
+//   - 合成注记：项目指令、技能清单、日期、记忆召回、子代理清单、hook 上下文、
+//     后台任务通知都是 Synthetic user 消息——它们是原版 meta_user_context，
+//     属于「上下文注入」，不是用户对话。
+//   - compact summary / 压缩摘要仍归入消息（与原版 compact_summary→messages 一致）。
 func computeContextBreakdown(history []types.ModelMessage, toolDefs []tools.ToolMetadata, opts TurnLoopOptions, usage *types.TokenUsage) ContextBreakdown {
 	var b ContextBreakdown
 
 	for _, m := range history {
-		// role 级估算在 Normalize 后由真实 Total 归一；这里保留逐条累加，
-		// 是为了让「消息占比」反映历史增长趋势，而不是把所有差值都塞进 Other。
-		if m.Role != types.RoleSystem {
-			b.Messages += corecontext.EstimateTokens([]types.ModelMessage{m})
+		if m.Role == types.RoleSystem {
+			continue
+		}
+		tokens := corecontext.EstimateTokens([]types.ModelMessage{m})
+		if m.Role == types.RoleAssistant && m.Reasoning != "" && !m.ReasoningOmitted {
+			// EstimateTokens 只看正文与 tool call 参数，不看 reasoning。
+			tokens += corecontext.EstimateStringTokens(m.Reasoning)
+		}
+		if m.Synthetic {
+			b.MetaUserContext += tokens
+		} else {
+			b.Messages += tokens
 		}
 	}
 
@@ -3140,7 +3180,7 @@ func computeContextBreakdown(history []types.ModelMessage, toolDefs []tools.Tool
 		}
 	}
 
-	estimated := b.Messages + b.SystemPrompt + b.Skills + b.SystemTools + b.MCPTools
+	estimated := b.Messages + b.SystemPrompt + b.Skills + b.SystemTools + b.MCPTools + b.MetaUserContext
 	if usage != nil && usage.PromptTokens > 0 {
 		b.Total = usage.PromptTokens
 	} else {

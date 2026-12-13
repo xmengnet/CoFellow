@@ -710,7 +710,7 @@ func TestContextPopoverShowsBreakdown(t *testing.T) {
 	app.LastPromptTokens = 100
 	app.LastCachedTokens = 99
 	app.LastBreakdown = loop.ContextBreakdown{
-		Messages: 80, SystemTools: 10, MCPTools: 5, Other: 3, Skills: 1, SystemPrompt: 1, Total: 100,
+		Messages: 80, SystemTools: 10, MCPTools: 5, MetaUserContext: 3, Skills: 1, SystemPrompt: 1, Total: 100,
 	}
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
@@ -718,7 +718,7 @@ func TestContextPopoverShowsBreakdown(t *testing.T) {
 	app.ContextMenuOpen = true
 	tt.Frame()
 	tt.Frame()
-	for _, want := range []string{"上下文容量", "消息", "系统工具", "MCP 工具", "其他", "技能", "系统提示词", "平均缓存命中率", "80.0%", "99.0%"} {
+	for _, want := range []string{"上下文容量", "消息", "系统工具", "MCP 工具", "上下文注入", "技能", "系统提示词", "平均缓存命中率", "80.0%", "99.0%"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in context popover; texts=%v", want, tt.Texts())
 		}

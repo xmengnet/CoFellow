@@ -58,7 +58,9 @@ func TestExecuteTurnWithContentAndUsage(t *testing.T) {
 	}
 }
 
-// TestContextBreakdown 确认分类占用覆盖消息/系统提示词/工具，并补齐 Other。
+// TestContextBreakdown 确认分类占用覆盖消息/系统提示词/工具/上下文注入，
+// 且不再有残差类「其他」：供应商真实 prompt tokens 与字符估算之差按比例
+// 收敛到各来源（对齐原版 ZCode 的分段条口径）。
 func TestContextBreakdown(t *testing.T) {
 	client := &captureClient{step: &ModelStepResponse{
 		Text:  "done",
@@ -75,8 +77,12 @@ func TestContextBreakdown(t *testing.T) {
 	if b.Messages == 0 || b.SystemPrompt == 0 || b.Skills == 0 {
 		t.Fatalf("expected message/system/skill buckets, got %+v", b)
 	}
-	if b.Other == 0 || b.Sum() != b.Total {
-		t.Fatalf("other bucket should absorb the delta: %+v", b)
+	if b.Other != 0 || b.Sum() != b.Total {
+		t.Fatalf("no residual bucket, percentages must converge to total: %+v", b)
+	}
+	// 项目指令 / 技能清单 / 日期都是合成注记，归「上下文注入」。
+	if b.MetaUserContext == 0 {
+		t.Fatalf("ambient notes should land in meta user context: %+v", b)
 	}
 }
 

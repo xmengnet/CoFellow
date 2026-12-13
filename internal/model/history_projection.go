@@ -256,3 +256,21 @@ func applyReasoningBudget(messages []types.ModelMessage, maxChars int) {
 		total += n
 	}
 }
+
+// ProjectRequest 实现 loop.RequestProjector：返回本次请求真正发送的历史序列。
+//
+// 上下文容量拆解要用它——拆解必须反映「实际发出去的内容」。三个协议客户端
+// 共用同一份投影规则，所以三者都直接委托 projectHistoryMessages。
+func (c *Client) ProjectRequest(messages []types.ModelMessage) []types.ModelMessage {
+	return projectHistoryMessages(messages, c.cfg)
+}
+
+// ProjectRequest 见 Client.ProjectRequest（Responses 协议同规则）。
+func (c *responsesClient) ProjectRequest(messages []types.ModelMessage) []types.ModelMessage {
+	return projectHistoryMessages(messages, c.cfg)
+}
+
+// ProjectRequest 见 Client.ProjectRequest（Anthropic 协议同规则）。
+func (c *AnthropicClient) ProjectRequest(messages []types.ModelMessage) []types.ModelMessage {
+	return projectHistoryMessages(messages, c.cfg)
+}

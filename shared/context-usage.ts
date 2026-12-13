@@ -94,7 +94,10 @@ export function breakdownRows(b?: ContextBreakdown | null): BreakdownRow[] {
     { key: 'systemTools', label: '系统工具', value: b.systemTools ?? 0 },
     { key: 'mcpTools', label: 'MCP 工具', value: b.mcpTools ?? 0 },
     { key: 'skills', label: '技能', value: b.skills ?? 0 },
+    // 「上下文注入」= 原版 meta_user_context（旧版把它并进残差「其他」）。
+    { key: 'metaUserContext', label: '上下文注入', value: b.metaUserContext ?? 0 },
     { key: 'messages', label: '消息', value: b.messages ?? 0 },
+    // 只有旧会话快照里还有残差；新数据由桌面等比收敛到各来源。
     { key: 'other', label: '其他', value: b.other ?? 0 },
   ].filter((row) => row.value > 0);
 }

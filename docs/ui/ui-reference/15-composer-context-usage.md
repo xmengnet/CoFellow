@@ -163,7 +163,7 @@ Go 版数据来源：`internal/ui/usage_view.go` 的 `contextUsage()`（`LastBre
 | 触发 | hover 开、移出关 | 点击切换 | 交互模型不同 |
 | 触发器图标 | 百分比圆环（含 loading / 警示配色） | 静态 `CircleDashed` | 缺用量表达与状态色 |
 | 面板宽 | 320px | 280px | 差 40px |
-| 段一 | 标题 + 摘要 + **分段色阶** + 7 类占比 + 缓存 ≥78% | 标题 + 摘要 + 单色进度条 + 6 类占比 + 命中率（无阈值） | 缺分段色阶与阈值 |
+| 段一 | 标题 + 摘要 + **分段色阶** + 7 类占比 + 缓存 ≥78% | 标题 + 摘要 + 单色进度条 + 6 类已识别来源占比 + 命中率（无阈值） | 缺分段色阶与阈值 |
 | 段二/三 | Coding Plan / Start Plan | 无 | 缺（依赖后端能力） |
 | 空态 | 三者皆无才整体隐藏 | 无数据时面板内显示「还没有可用的用量数据」 | 策略不同 |
 | 分类行 | 5px 圆点 + 名称 + 右侧百分比 | 同 | 已对齐 |
@@ -214,6 +214,31 @@ if window <= 0 { window = 64000 }              // 窗口未知时硬编码 64000
 另外 Go 侧 breakdown 的 6 类是**固定顺序**（`composer.go:495-504` 的 `rows` 字面量），
 原版按占比降序。改排序时注意：`breakdown.Sum()` 为 0 时的兜底分支会把 `used` 塞进
 `Messages`（`composer.go:456-461`），排序要在这个兜底之后做。
+
+### 6.3 2026-12-13 口径修正：「其他」不再是残差
+
+用户报障「其他 20.6%，到底是什么成分」。实测（`~/.cofellow/db.sqlite` 的
+`turn_usages.record_json`）确认：旧实现的 `Other = 真实 prompt tokens - 字符估算`，
+里面混了三样东西，没有一样是某个真实来源：
+
+| 成分 | 量级（实测会话） | 说明 |
+| --- | --- | --- |
+| 回放的历史 reasoning | 上限 64K 字符 ≈ 2.1 万 token | DeepSeek V4 / MiMo 的 tool-call 续轮要回传当前轮推理；`EstimateTokens` 只看正文与 tool call 参数，一个字都没算 |
+| 图片块 | 每张约 1–2k token | `EstimateTokens` 对 `BlockImage` 计 0 |
+| 分词器误差 | 约 10–15% | 估算按 3 字符/token，中文实际更密集 |
+
+修正后（对齐原版 `classifier.ts` 的「只有已识别来源」）：
+
+- 拆解基于 `client.ProjectRequest` 投影后的历史（`loop.RequestProjector`），
+  被投影剥掉的 reasoning / 失败轮半截输出不再算占用；
+- 回放的 reasoning 计入「消息」；
+- `Synthetic` user 消息（项目指令、技能清单、日期、记忆召回、子代理清单、
+  hook 上下文、后台任务通知、工具图片回灌）单独成为「上下文注入」一行，
+  对应原版 `meta_user_context`（原版中文标签就叫「其他」，这里换成了能自解释的名字）；
+- `Normalize()` 把估算与真实 Total 的差额**按比例摊回各来源**，不再产出残差类；
+  旧会话落盘的 `other` 在读取时同样被吸收。
+
+代价：图片 token 仍按 0 估算，其分量被等比摊到各来源（占比略有偏差，但各项之和恒等于顶部真实占用）。
 
 ---
 

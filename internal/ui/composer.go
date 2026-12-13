@@ -922,14 +922,21 @@ type contextBreakdownRow struct {
 
 // contextBreakdownRows 返回按占比降序排列的来源列表。
 // 排序必须在「已知占用归入消息」的兜底之后做，否则单来源兜底会排在首位之外。
+//
+// 「上下文注入」对应原版 ZCode 的 meta_user_context（原版中文标签是「其他」）：
+// 每轮注入的合成注记（项目指令、技能清单、日期、记忆召回、子代理清单、
+// hook 上下文、后台任务通知、工具图片回灌）。用更直白的标签，是因为
+// 「其他」在旧实现里是残差类，用户无法判断成分（2026-12-13 报障）。
 func contextBreakdownRows(b loop.ContextBreakdown) []contextBreakdownRow {
 	rows := []contextBreakdownRow{
 		{"消息", b.Messages},
 		{"系统提示词", b.SystemPrompt},
-		{"其他", b.Other},
+		{"上下文注入", b.MetaUserContext},
 		{"技能", b.Skills},
 		{"系统工具", b.SystemTools},
 		{"MCP 工具", b.MCPTools},
+		// 只可能来自未归一的旧数据；正常路径下 Normalize 已把它并入各来源。
+		{"其他", b.Other},
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].tokens > rows[j].tokens })
 	return rows

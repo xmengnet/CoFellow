@@ -26,15 +26,15 @@ func TestBreakdownSurvivesSessionSwitch(t *testing.T) {
 		{Role: types.RoleUser, Content: types.NewTextContent("你好")},
 		{Role: types.RoleAssistant, Content: types.NewTextContent("你好，有什么可以帮你")},
 	}
-	// 模拟一轮真实请求的分类结果。
+	// 模拟一轮真实请求的分类结果（各类之和等于真实 Total，读取时不会被等比缩放）。
 	sess.LastBreakdown = &types.ContextBreakdown{
-		Messages:     8000,
-		SystemPrompt: 1200,
-		Skills:       400,
-		SystemTools:  3000,
-		MCPTools:     0,
-		Other:        400,
-		Total:        13000,
+		Messages:        8000,
+		SystemPrompt:    1200,
+		Skills:          400,
+		SystemTools:     3000,
+		MCPTools:        0,
+		MetaUserContext: 400,
+		Total:           13000,
 	}
 	if err := store.SaveSession(sess); err != nil {
 		t.Fatalf("SaveSession: %v", err)

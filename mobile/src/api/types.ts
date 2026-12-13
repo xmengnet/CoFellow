@@ -341,6 +341,9 @@ export interface ContextBreakdown {
   mcpTools?: number;
   skills?: number;
   systemPrompt?: number;
+  /** 每轮注入的合成注记（项目指令/技能清单/提醒等），对应原版 meta_user_context。 */
+  metaUserContext?: number;
+  /** 旧版残差类；新数据由桌面等比收敛到各来源。 */
   other?: number;
   total?: number;
 }
