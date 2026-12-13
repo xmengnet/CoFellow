@@ -108,6 +108,9 @@ func TestSubagentEmitsProgressEvents(t *testing.T) {
 			if ev.Description != "read a file" {
 				t.Errorf("Started event lost description: %+v", ev)
 			}
+			if ev.MaxSteps != 10 {
+				t.Errorf("Started event MaxSteps = %d, want explore threshold 10", ev.MaxSteps)
+			}
 		case EventToolStart:
 			sawToolStart = true
 			if ev.Step == 0 {
@@ -115,6 +118,9 @@ func TestSubagentEmitsProgressEvents(t *testing.T) {
 			}
 			if ev.Tool == "" {
 				t.Errorf("tool_start event has no tool name: %+v", ev)
+			}
+			if ev.MaxSteps != 10 {
+				t.Errorf("tool_start event MaxSteps = %d, want 10", ev.MaxSteps)
 			}
 		case EventFinished:
 			sawFinished = true

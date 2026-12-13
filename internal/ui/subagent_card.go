@@ -128,6 +128,9 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 	if ev.Subagent != "" {
 		progress.Type = string(ev.Subagent)
 	}
+	if ev.MaxSteps > 0 {
+		progress.MaxSteps = ev.MaxSteps
+	}
 	switch ev.Kind {
 	case subagent.EventStarted:
 		progress.Status = string(subagent.StatusRunning)

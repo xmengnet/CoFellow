@@ -239,7 +239,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 								toolsDesc = strings.Join(spec.AllowedTools, ", ")
 							}
 							display.Tag(c, "工具: "+toolsDesc, display.TagProps{Size: theme.Small, Color: display.TagGray})
-							display.Tag(c, fmt.Sprintf("上限: %d 步", spec.MaxSteps), display.TagProps{Size: theme.Small, Color: display.TagGray})
+							display.Tag(c, fmt.Sprintf("提醒阈值: %d 步", spec.MaxSteps), display.TagProps{Size: theme.Small, Color: display.TagGray})
 
 							if spec.ModelSelection != nil && (spec.ModelSelection.ModelID != "" || spec.ModelSelection.ProviderID != "") {
 								modelLabel := spec.ModelSelection.ModelID

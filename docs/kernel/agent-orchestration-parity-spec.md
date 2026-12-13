@@ -1001,7 +1001,7 @@ child loop 的 Checker 决定；v1 子代理继承父模式，但只能收紧不
 | 标题 | `description`（模型给的 3–5 词任务名）；为空回退 `Agent` | 工具入参 |
 | 类型徽标 | `general-purpose` / `explore` / `code-search` | 工具入参 |
 | 状态徽标 | `Pending` / `Running` / `Success` / `Failed` | 工具事件 + 子代理事件 |
-| 步数 | `2/15` 形式，右侧弱色；仅在 Running 态出现 | 子代理事件 `Step` |
+| 步数 | `2/15` 形式（分母是提醒阈值，不是硬上限；超过后只显示已跑步数），右侧弱色；仅在 Running 态出现 | 子代理事件 `Step` / `MaxSteps` |
 | 最近工具 | 一行 `read internal/ui/chat.go` 弱色等宽，仅 Running 态 | 子代理工具事件 |
 | 展开后 | 「任务」提示词摘要 + 「最近活动」滚动列表 + 「最终报告」 | 实例快照 |
 

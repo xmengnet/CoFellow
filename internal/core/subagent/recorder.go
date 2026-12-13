@@ -32,6 +32,9 @@ type SubagentSessionInfo struct {
 	ParentSessionID  string
 	ParentToolCallID string
 	WorkspacePath    string
+	// ProjectRoot 是项目主目录（worktree 会话下不是执行目录）。
+	// 冷恢复续跑要用它继续按项目解析插件/MCP 工具。
+	ProjectRoot string
 }
 
 // SessionRecorder 把子智能体的执行过程落盘成一条子会话。
@@ -81,6 +84,11 @@ type ColdSubagent struct {
 	ParentCallID    string
 	// Status 是落盘时的终态。空值表示早期记录或运行中被强杀：
 	// 按 completed 处理（与列表接口的口径一致），续跑成功后会覆盖为真实终态。
-	Status  SubagentStatus
-	History []types.ModelMessage
+	Status SubagentStatus
+	// WorkspacePath / ProjectRoot 是派生时那一轮的执行目录与项目根。
+	// 冷恢复续跑必须沿用它们：为空会让 childOptions 回落到 Manager 的全局
+	// 工作区，用户切到别的项目后追问就会读写错目录。
+	WorkspacePath string
+	ProjectRoot   string
+	History       []types.ModelMessage
 }

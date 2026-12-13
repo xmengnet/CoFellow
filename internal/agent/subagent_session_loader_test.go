@@ -26,6 +26,8 @@ func TestSubagentSessionLoader_LoadsByAgentID(t *testing.T) {
 	sess.ParentSessionID = "sess_parent"
 	sess.ParentToolCallID = "call_old"
 	sess.SubagentStatus = "killed"
+	sess.WorkspacePath = filepath.Join(t.TempDir(), "exec")
+	sess.ProjectRoot = filepath.Join(t.TempDir(), "repo")
 	sess.Messages = []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("旧任务原文")},
 	}
@@ -43,6 +45,9 @@ func TestSubagentSessionLoader_LoadsByAgentID(t *testing.T) {
 	}
 	if cold.ParentSessionID != "sess_parent" || cold.ParentCallID != "call_old" || cold.Status != "killed" {
 		t.Fatalf("lineage/status mismatch: %+v", cold)
+	}
+	if cold.WorkspacePath != sess.WorkspacePath || cold.ProjectRoot != sess.ProjectRoot {
+		t.Fatalf("workspace/project not restored: %+v", cold)
 	}
 	if len(cold.History) != 1 || cold.History[0].Content.PlainText() != "旧任务原文" {
 		t.Fatalf("history mismatch: %+v", cold.History)

@@ -89,7 +89,9 @@
 子智能体共用同一个 `TurnLoop`，自动继承新语义。`SubagentSpec.MaxSteps`
 （内置 15/10/8）现在也是提醒阈值。子代理卡的步数文案在超过阈值后不再显示分母
 （`internal/ui/subagent_card.go` 的 `subagentStepText`），避免出现
-「47/40 步」这种看起来像 bug 的显示。
+「47/40 步」这种看起来像 bug 的显示。提醒消息带 `Synthetic: true`：
+主会话本就不把它写进 transcript；子代理终态落盘也会过滤 synthetic，
+避免详情页出现伪造用户气泡、冷恢复时把旧提醒再回放给模型。
 
 ### 2.5 保留的硬性出口
 

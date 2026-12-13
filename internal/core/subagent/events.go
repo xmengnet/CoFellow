@@ -46,12 +46,15 @@ type SubagentEvent struct {
 	Subagent     SubagentType
 	Description  string
 	// Step 当前步数（从 1 开始）；只有 tool_start/tool_end 有值。
-	Step   int
-	Text   string
-	Tool   string
-	Input  string
-	Output string
-	Err    string
+	Step int
+	// MaxSteps 是该规格的步数提醒阈值（不是硬上限）。Started/ToolStart/ToolEnd
+	// 会带上它，UI 据此渲染「已跑/阈值」进度；超过阈值后只显示已跑步数。
+	MaxSteps int
+	Text     string
+	Tool     string
+	Input    string
+	Output   string
+	Err      string
 	// Status 在 EventFinished 时是终态。
 	Status SubagentStatus
 }

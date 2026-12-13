@@ -696,6 +696,18 @@ func (m *Manager) SpecBackground(t SubagentType) bool {
 	return ok && spec.Background
 }
 
+// defaultSubagentMaxSteps 是规格未声明 maxTurns 时的步数提醒阈值。
+// 与 TurnLoopOptions 的默认值保持一致；它不是硬上限。
+const defaultSubagentMaxSteps = 15
+
+// maxStepsForSpec 取规格的步数提醒阈值，未声明时回落到默认值。
+func maxStepsForSpec(spec SubagentSpec) int {
+	if spec.MaxSteps > 0 {
+		return spec.MaxSteps
+	}
+	return defaultSubagentMaxSteps
+}
+
 // Spawn 启动子智能体实例 (支持同步等待交付或后台异步运行)
 func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstance, error) {
 	subType := opts.SubagentType
@@ -741,10 +753,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	// 构建子智能体隔离的工具注册中心（屏蔽共享状态工具、遵循允许/禁用清单）
 	childReg := m.buildScopedRegistry(spec)
 
-	maxSteps := spec.MaxSteps
-	if maxSteps <= 0 {
-		maxSteps = 15
-	}
+	maxSteps := maxStepsForSpec(spec)
 
 	inst := &SubagentInstance{
 		ID:               agentID,
@@ -798,6 +807,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		ParentSessionID:  opts.ParentSessionID,
 		ParentToolCallID: opts.ParentCallID,
 		WorkspacePath:    m.workspaceFor(opts),
+		ProjectRoot:      opts.ProjectRoot,
 	})
 
 	// 发布 Started：UI 立刻能把进度挂到派生它的那张 Agent 工具卡上。
@@ -808,6 +818,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		Subagent:     spec.Type,
 		Description:  opts.Description,
 		Status:       StatusPending,
+		MaxSteps:     maxSteps,
 	})
 
 	if opts.RunInBackground {
@@ -983,6 +994,7 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 			Step:         ev.Step,
 			Tool:         ev.Name,
 			Input:        ev.Input,
+			MaxSteps:     maxSteps,
 		})
 	}
 	onToolEnd := func(ev loop.ToolEvent) {
@@ -1003,6 +1015,7 @@ func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentIn
 			Input:        ev.Input,
 			Output:       ev.Output,
 			Err:          errText,
+			MaxSteps:     maxSteps,
 		})
 	}
 
@@ -1383,6 +1396,38 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		inst.mu.Unlock()
 		return "", fmt.Errorf("subagent %q has not started yet", agentID)
 	}
+	subType := inst.Type
+	description := inst.Description
+	parentCallID := inst.ParentCallID
+	parentSessionID := inst.ParentSessionID
+	workspacePath := inst.WorkspacePath
+	projectRoot := inst.ProjectRoot
+	inst.mu.Unlock()
+
+	// 续跑必须继续使用原规格。resolveSpecFor 未命中或规格已停用时返回零值 spec，
+	// 会让 buildScopedRegistryFrom 退化成「继承全部安全工具」，并丢掉
+	// permissionMode 的收紧（只读 explore 可能因此获得写文件能力）。
+	// 解析期间不持有 inst.mu：specsFor 可能读盘，且此时还没有改任何状态。
+	spec, ok := m.resolveSpecFor(subType, workspacePath, projectRoot)
+	if !ok {
+		return "", fmt.Errorf("subagent type %q is no longer available; cannot resume %q", subType, agentID)
+	}
+	if !spec.Enabled {
+		return "", fmt.Errorf("subagent %q is currently disabled in settings; cannot resume %q", subType, agentID)
+	}
+	maxSteps := maxStepsForSpec(spec)
+
+	inst.mu.Lock()
+	// 规格解析可能读盘；期间另一个 SendMessage 可能已经把它拉起来。
+	if inst.Status == StatusRunning {
+		current := inst.currentLoop
+		inst.mu.Unlock()
+		return m.steerRunning(agentID, parentCallID, subType, current, message)
+	}
+	if inst.Status == StatusPending {
+		inst.mu.Unlock()
+		return "", fmt.Errorf("subagent %q has not started yet", agentID)
+	}
 	inst.Status = StatusRunning
 	inst.doneChan = make(chan struct{})
 	// 续跑重置进度时钟：否则停滞监听会拿上一轮结束时的旧时间戳，
@@ -1400,7 +1445,6 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		return "", err
 	}
 
-	spec, _ := m.resolveSpecFor(inst.Type, inst.WorkspacePath, inst.ProjectRoot)
 	baseReg := tools.RegistryFromContext(ctx)
 	if baseReg == nil {
 		baseReg = m.baseRegistry
@@ -1422,26 +1466,29 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 	// 冷恢复同样要继承预算与摘要器：会话被恢复后往往还要继续跑很多步，
 	// 回到 32k 预算会立刻重演「压缩 → 失忆 → 重读」。
 	resumeClient, resumeChosen := m.childClientFor(spec, resumeSelection)
-	childLoop := loop.NewTurnLoop(childReg, resumeClient, m.childOptions(spec, spec.MaxSteps, inst, SpawnOptions{
-		Description:  inst.Description,
-		SubagentType: inst.Type,
-		ParentCallID: inst.ParentCallID,
+	childLoop := loop.NewTurnLoop(childReg, resumeClient, m.childOptions(spec, maxSteps, inst, SpawnOptions{
+		Description:   description,
+		SubagentType:  subType,
+		ParentCallID:  parentCallID,
+		WorkspacePath: workspacePath,
+		ProjectRoot:   projectRoot,
 	}, resumeClient))
 	m.applyChildModelIdentity(inst, childLoop, resumeChosen)
 
 	m.observe(SubagentEvent{
 		Kind:         EventStarted,
 		AgentID:      agentID,
-		ParentCallID: inst.ParentCallID,
-		Subagent:     inst.Type,
-		Description:  inst.Description,
+		ParentCallID: parentCallID,
+		Subagent:     subType,
+		Description:  description,
 		Status:       StatusRunning,
+		MaxSteps:     maxSteps,
 	})
 
 	// 有父会话时后台恢复：立即 ack，结果通过 task-notification 回到父会话。
 	// 对齐原版「已结束子代理异步恢复」语义——父模型不该被一次续跑阻塞住，
 	// 尤其当它同时还在处理别的工具结果时。
-	if parentSessionID := inst.ParentSessionID; parentSessionID != "" {
+	if parentSessionID != "" {
 		bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		m.trackRunning(agentID, cancel)
 		bgCtx = types.WithStreamScope(bgCtx, agentID)
@@ -1506,6 +1553,8 @@ func (m *Manager) restoreInstance(agentID string) (*SubagentInstance, error) {
 		CreatedAt:       time.Now(),
 		ParentCallID:    cold.ParentCallID,
 		ParentSessionID: cold.ParentSessionID,
+		WorkspacePath:   cold.WorkspacePath,
+		ProjectRoot:     cold.ProjectRoot,
 		doneChan:        make(chan struct{}),
 	}
 	close(inst.doneChan) // 已结算：Done() 立即可读

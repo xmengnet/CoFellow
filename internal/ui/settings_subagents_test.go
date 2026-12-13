@@ -47,6 +47,10 @@ func TestSettingsSubagentsRendersAndFilters(t *testing.T) {
 	if !tt.HasText("general-purpose") {
 		t.Errorf("missing builtin subagent 'general-purpose'")
 	}
+	// 设置列表必须使用真实语义：MaxSteps 是提醒阈值，不是硬上限。
+	if !tt.HasText("提醒阈值: 10 步") {
+		t.Errorf("missing soft-threshold label for custom subagent")
+	}
 
 	allSpecs, err := store.LoadAll()
 	if err != nil {

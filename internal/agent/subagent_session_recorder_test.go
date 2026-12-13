@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -79,5 +80,70 @@ func TestSubagentSessionRecorder_MessageIDsDoNotCollideWithParent(t *testing.T) 
 	// 终态全量写同样不能撞主键。
 	if err := rec.Finish(childID, subagent.StatusCompleted, msgs, "报告", ""); err != nil {
 		t.Fatalf("Finish must not collide with parent message IDs: %v", err)
+	}
+}
+
+// TestSubagentSessionRecorder_FinishDropsSyntheticNotes 验证 synthetic 提醒
+// 不会落进子会话 transcript，也不会出现在父模型可读的输出文件里。
+func TestSubagentSessionRecorder_FinishDropsSyntheticNotes(t *testing.T) {
+	store, err := session.NewSqliteSessionStore(t.TempDir() + "/db.sqlite")
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	rec := newSubagentSessionRecorder(store)
+	if rec == nil {
+		t.Fatal("recorder is nil")
+	}
+	childID, err := rec.Start(subagent.SubagentSessionInfo{
+		AgentID:      "agent_synthetic",
+		SubagentType: subagent.TypeExplore,
+		Title:        "子任务",
+		Prompt:       "调研",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	msgs := []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("真实任务")},
+		{Role: types.RoleUser, Content: types.NewTextContent("[System Note: step reminder]"), Synthetic: true},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("完成")},
+	}
+	if err := rec.Finish(childID, subagent.StatusCompleted, msgs, "完成", ""); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	loaded, err := store.LoadSession(childID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("child messages = %d, want 2 (synthetic dropped): %+v", len(loaded.Messages), loaded.Messages)
+	}
+	for _, msg := range loaded.Messages {
+		if msg.Synthetic || strings.Contains(msg.Content.PlainText(), "step reminder") {
+			t.Fatalf("synthetic reminder leaked into transcript: %+v", msg)
+		}
+	}
+
+	provider, ok := rec.(subagent.OutputFileProvider)
+	if !ok {
+		t.Fatal("recorder must expose SubagentOutputFile")
+	}
+	path, ok := provider.SubagentOutputFile(childID)
+	if !ok {
+		t.Fatal("output file missing")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read output file: %v", err)
+	}
+	if strings.Contains(string(data), "step reminder") {
+		t.Fatalf("synthetic reminder leaked into output file:\n%s", data)
+	}
+	if !strings.Contains(string(data), "真实任务") {
+		t.Fatalf("real transcript missing from output file:\n%s", data)
 	}
 }

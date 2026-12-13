@@ -57,6 +57,7 @@ func TestApplySubagentEventAttachesToAgentCard(t *testing.T) {
 		Subagent:     subagent.TypeExplore,
 		Description:  "扫描数据库依赖",
 		Step:         2,
+		MaxSteps:     10,
 		Tool:         "read",
 		Input:        `{"file_path":"go.mod"}`,
 	})
@@ -73,6 +74,9 @@ func TestApplySubagentEventAttachesToAgentCard(t *testing.T) {
 	}
 	if tool.Subagent.Step != 2 {
 		t.Errorf("progress step = %d, want 2", tool.Subagent.Step)
+	}
+	if tool.Subagent.MaxSteps != 10 {
+		t.Errorf("progress max steps = %d, want 10", tool.Subagent.MaxSteps)
 	}
 	if !strings.Contains(tool.Subagent.RecentTool, "read") {
 		t.Errorf("recent tool = %q, want read ...", tool.Subagent.RecentTool)

@@ -1864,7 +1864,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 探索型任务每 read/glob 都是一步，硬停会把正常的长任务判成死循环。
 		// 超过阈值时往本轮请求历史里插一条模型可见提醒，轮次继续跑，
 		// 直到模型自己不再请求工具。
-		// 提醒只插一次：每步都插会让警告本身占满上下文（原版同一原则）。
+		// 每步检查历史里是否已有提醒：压缩可能把旧提醒吸收掉（reactive compact
+		// 还会用插提醒之前的基座重放），发现丢了就补回来；已有则不重复插入。
 		// 只改 history，不调用 noteAdded —— 提醒属于本轮请求，
 		// 落进 transcript 会让重试/分支/UI 轮次归属错位。
 
@@ -1876,19 +1877,22 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		history = l.compactHistory(ctx, turnID, history, opts)
 
 		// 提醒必须插在压缩之后：否则会被本次摘要吸收，模型看不到。
-		if !stepLimitNoticed && opts.MaxSteps > 0 && stepCount > opts.MaxSteps {
-			stepLimitNoticed = true
+		if opts.MaxSteps > 0 && stepCount > opts.MaxSteps && !hasStepLimitReminder(history) {
 			history = append(history, stepLimitReminderMessage(stepCount, opts.MaxSteps))
-			// 软提醒只插一次，但「跑到第几步才触发」是判断长任务/死循环的依据。
-			loopLog.Warn("step.limit", "Step reminder threshold exceeded", logging.Fields{
-				SessionID: tools.SessionFromContext(ctx),
-				TurnID:    turnID,
-				Status:    "waiting",
-				Context: map[string]any{
-					"steps":     stepCount,
-					"threshold": opts.MaxSteps,
-				},
-			})
+			if !stepLimitNoticed {
+				// 软提醒可以因压缩被补插，但「跑到第几步才触发」只记一次，
+				// 它才是判断长任务/死循环的依据。
+				stepLimitNoticed = true
+				loopLog.Warn("step.limit", "Step reminder threshold exceeded", logging.Fields{
+					SessionID: tools.SessionFromContext(ctx),
+					TurnID:    turnID,
+					Status:    "waiting",
+					Context: map[string]any{
+						"steps":     stepCount,
+						"threshold": opts.MaxSteps,
+					},
+				})
+			}
 		}
 		if pendingReminder != "" {
 			history = append(history, loopGuardReminderMessage(pendingReminder))
@@ -1983,6 +1987,8 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				if err := l.machine.Transition(machine.PhaseProcessingInput); err != nil {
 					return history, err
 				}
+				// 步数提醒由下一轮「历史里是否已有」的检查负责补回：
+				// 压缩基座取自 lastRequestHistory，提醒可能被丢掉。
 				stepCount--
 				continue
 			}
@@ -2545,13 +2551,31 @@ func allProviderExecuted(calls []types.ModelToolCall) bool {
 	return true
 }
 
+// stepLimitReminderMarker 是步数提醒的稳定文本标记，测试与补插逻辑都依赖它。
+// 改文案必须同步 internal/core/loop/step_limit_test.go 的断言。
+const stepLimitReminderMarker = "configured step reminder threshold"
+
+// hasStepLimitReminder 判断本轮请求历史里是否已经带着步数提醒。
+//
+// 用 Synthetic 一起判定：真实用户消息即使复述了这段文案，也不应该让宿主
+// 误以为提醒已经插过。
+func hasStepLimitReminder(history []types.ModelMessage) bool {
+	for _, msg := range history {
+		if msg.Role == types.RoleUser && msg.Synthetic &&
+			strings.Contains(msg.Content.PlainText(), stepLimitReminderMarker) {
+			return true
+		}
+	}
+	return false
+}
+
 // stepLimitReminderMessage 构造步数软提醒。
 //
 // 为什么用 RoleUser：RoleSystem 会被 Anthropic 适配器提升到请求顶层 system 字段
 // （internal/model/anthropic.go），位置语义丢失且破坏 prompt cache 前缀；
 // RoleUser + 固定文本前缀是与既有 compact「[System Note: ...]」一致的做法。
-// 文本里的 "configured step reminder threshold" 是测试与 UI 过滤用的稳定标记，
-// 改文案必须同步 internal/core/loop/step_limit_test.go 的 marker 常量。
+// 文本里的 stepLimitReminderMarker 是补插判定与测试用的稳定标记，改文案必须
+// 同步更新该常量。
 func stepLimitReminderMessage(stepCount, maxSteps int) types.ModelMessage {
 	return types.ModelMessage{
 		Role: types.RoleUser,
@@ -2561,6 +2585,10 @@ func stepLimitReminderMessage(stepCount, maxSteps int) types.ModelMessage {
 				"If you are going in circles, narrow the scope, summarize what you have, or report the blocker to the user.]",
 			maxSteps,
 		)),
+		// Synthetic：宿主注入的模型可见提醒，不是用户真实输入。
+		// 主会话不落 transcript，但子代理终态 Finish 会写全量 history；
+		// 不标记会让子代理详情出现一条伪造用户气泡。
+		Synthetic: true,
 		CreatedAt: time.Now(),
 	}
 }
@@ -2570,6 +2598,7 @@ func loopGuardReminderMessage(reason string) types.ModelMessage {
 	return types.ModelMessage{
 		Role:      types.RoleUser,
 		Content:   types.NewTextContent("[System Note: " + reason + "]"),
+		Synthetic: true,
 		CreatedAt: time.Now(),
 	}
 }

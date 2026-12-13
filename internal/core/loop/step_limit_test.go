@@ -44,9 +44,32 @@ func countReminders(msgs []types.ModelMessage, marker string) int {
 	return n
 }
 
-// stepLimitReminderMarker 是步数软提醒的稳定文本标记，便于测试与 UI 过滤。
-// 与实现（stepLimitReminderMessage）保持同步：改文案必须同步这里。
-const stepLimitReminderMarker = "configured step reminder threshold"
+// TestReminderMessagesAreSynthetic 提醒只给模型看，不能渲染成用户气泡。
+// 子代理终态落盘会把 history 全量写进子会话，缺少 Synthetic 时详情页会
+// 出现一条伪造的 user 消息。
+func TestReminderMessagesAreSynthetic(t *testing.T) {
+	if msg := stepLimitReminderMessage(3, 2); !msg.Synthetic {
+		t.Fatal("step limit reminder must be synthetic")
+	}
+	if msg := loopGuardReminderMessage("repeat"); !msg.Synthetic {
+		t.Fatal("loop guard reminder must be synthetic")
+	}
+}
+
+// TestHasStepLimitReminder 只认宿主注入的 synthetic 提醒：真实用户复述文案
+// 不能阻止补插，已有提醒也不能被重复插入。
+func TestHasStepLimitReminder(t *testing.T) {
+	userCopy := types.ModelMessage{
+		Role:    types.RoleUser,
+		Content: types.NewTextContent("configured step reminder threshold"),
+	}
+	if hasStepLimitReminder([]types.ModelMessage{userCopy}) {
+		t.Fatal("real user text must not count as a host reminder")
+	}
+	if !hasStepLimitReminder([]types.ModelMessage{stepLimitReminderMessage(3, 2)}) {
+		t.Fatal("synthetic reminder must be detected")
+	}
+}
 
 // TestTurnLoop_StepLimitWarnsOnceAndContinues 步数超过阈值不中断轮次：
 // 只提醒一次，之后继续跑直到模型自然收口。

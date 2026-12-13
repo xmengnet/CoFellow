@@ -64,6 +64,11 @@ func (r *subagentSessionRecorder) writeOutputFile(sessionID string, messages []t
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "# Subagent %s\n\n", sessionID)
 	for _, msg := range messages {
+		// synthetic 是宿主注入给模型看的上下文（步数/重复调用提醒、公告等），
+		// 不是用户真实输入；可读 transcript 不该把它渲染成用户发言。
+		if msg.Synthetic {
+			continue
+		}
 		if text := strings.TrimSpace(msg.Content.PlainText()); text != "" {
 			fmt.Fprintf(&sb, "## %s\n\n%s\n\n", msg.Role, text)
 		}
@@ -73,6 +78,22 @@ func (r *subagentSessionRecorder) writeOutputFile(sessionID string, messages []t
 		}
 	}
 	_ = os.WriteFile(filepath.Join(dir, sessionID+".md"), []byte(sb.String()), 0o644)
+}
+
+// withoutSyntheticMessages 过滤宿主注入的模型可见消息。
+//
+// 它们只在请求里有效：子会话详情按 synthetic 跳过渲染，但终态 Finish 若把
+// 全量 history 原样落盘，冷恢复续跑时模型会再次看到旧的步数/重复调用提醒。
+// 过滤只影响落盘与可读输出，内存里的 inst.History 不受影响。
+func withoutSyntheticMessages(messages []types.ModelMessage) []types.ModelMessage {
+	out := make([]types.ModelMessage, 0, len(messages))
+	for _, msg := range messages {
+		if msg.Synthetic {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
 }
 
 // stableSubagentMessageIDs 为子会话的每条消息重新分配「全局唯一且稳定」的 ID。
@@ -127,6 +148,7 @@ func (r *subagentSessionRecorder) Start(info subagent.SubagentSessionInfo) (stri
 	sess.SubagentID = info.AgentID
 	sess.SubagentType = string(info.SubagentType)
 	sess.ParentToolCallID = info.ParentToolCallID
+	sess.ProjectRoot = info.ProjectRoot
 	// 子会话的标题是任务描述，不允许被「首轮标题模型命名」覆盖。
 	sess.TitleSource = session.TitleSourceCustom
 	sess.Messages = nil
@@ -188,7 +210,9 @@ func (r *subagentSessionRecorder) Finish(sessionID string, status subagent.Subag
 		return fmt.Errorf("session %q is not a subagent session", sessionID)
 	}
 
-	sess.Messages = messages
+	// 只落真实对话：synthetic 提醒/公告不属于 transcript，且冷恢复续跑时
+	// 不应把上一轮的「步数提醒」当成新的上下文再喂回模型。
+	sess.Messages = withoutSyntheticMessages(messages)
 	// 终态随子会话落盘：进程重启后列表仍能显示 failed/killed，
 	// 而不是把所有历史子代理都当成 completed。
 	sess.SubagentStatus = string(status)

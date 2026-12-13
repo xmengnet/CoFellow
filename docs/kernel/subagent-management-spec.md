@@ -87,6 +87,9 @@ injectAgentsMd: true
 5. **冷恢复**：实例表纯内存。`SendMessage` 遇到未知 `agentID` 时先通过
    `SessionLoader` 从持久化子会话恢复历史、身份与终态，再走正常续跑；
    续跑的事件与落盘写回**同一条**子会话，不新建。存储无记录时保持 `not found`。
+   恢复出的 `WorkspacePath` / `ProjectRoot` 必须随实例保留，续跑继续在派生时的
+   执行目录里跑；续跑前还要重新解析规格，规格已删除或停用时直接拒绝，
+   绝不能拿零值 spec 继续（否则会丢掉工具白名单与 `permissionMode` 收紧）。
 6. **已结束实例的异步恢复**：有父会话时，`SendMessage` 命中终态实例立即返回
    ack（`resuming in the background`），续跑在后台协程执行，结果通过
    `task-notification` 回到父会话；没有父会话（CLI 直接调用）时保持同步返回。
@@ -99,6 +102,9 @@ injectAgentsMd: true
    `<会话库根>/subagent-output/<sessionID>.md`（Markdown transcript），
    后台启动消息以 `<output_file>` 交给父模型，可直接用 `Read` 读取；
    文件不可用时退化为纯 `TaskOutput` 指引（对应原版 `canReadOutputFile` 分支）。
+   终态 transcript 与可读输出都会过滤 `Synthetic` 消息：步数/重复调用提醒、
+   上下文公告只给模型看，不能落成子会话里的用户气泡，也不能在冷恢复续跑时
+   被当成旧上下文再次回放。
 9. **停滞提醒**：后台实例首次 15 分钟无真实进度（模型步完成 / 工具开始或结束）
    即向父会话投递 `<background-agent-stall>`，之后每次翻倍、上限 4 小时；
    任何进度重置节奏，等待用户审批期间不发提醒。提醒在出队时重新校验实例

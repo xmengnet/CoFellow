@@ -97,7 +97,7 @@ func ParseSubagentMarkdown(content, filePath, scope string) (*SubagentSpec, erro
 		source = SourceBuiltin
 	}
 
-	maxSteps := 15
+	maxSteps := defaultSubagentMaxSteps
 	if fm.MaxTurns != nil && *fm.MaxTurns > 0 {
 		maxSteps = *fm.MaxTurns
 	}

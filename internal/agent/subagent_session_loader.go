@@ -54,6 +54,8 @@ func (l *subagentSessionLoader) LoadSubagentInstance(agentID string) (subagent.C
 			ParentSessionID: sess.ParentSessionID,
 			ParentCallID:    sess.ParentToolCallID,
 			Status:          subagent.SubagentStatus(sess.SubagentStatus),
+			WorkspacePath:   sess.WorkspacePath,
+			ProjectRoot:     sess.ProjectRoot,
 			History:         sess.Messages,
 		}, true, nil
 	}
