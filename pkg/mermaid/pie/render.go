@@ -162,9 +162,14 @@ func Render(d *Diagram, th render.Theme) (string, error) {
 						fmt.Sprintf(`opacity="%s" class="pieCircle"`, render.Number(sliceOpacity)))
 				}
 				for _, s := range slices {
-					// Percentage label at textPosition along the radius.
-					lx, ly := pointAt((s.a0+s.a1)/2, radius*textPosition)
-					doc.Text(lx, ly+sectionFontSize*0.35, fmt.Sprintf("%d%%", int(math.Round(s.percent))),
+					// Percentage label at textPosition along the radius. For a
+					// narrow wedge the text is wider than the arc at the default
+					// radius, so push it outward until the arc fits (capped
+					// before the outer ring) instead of letting it straddle the
+					// slice border.
+					label := fmt.Sprintf("%d%%", int(math.Round(s.percent)))
+					lx, ly := labelPoint(s, radius, textPosition, innerHole, label, sectionFontSize, th)
+					doc.Text(lx, ly+sectionFontSize*0.35, label,
 						render.TextStyle{
 							Family: th.FontFamily, Size: sectionFontSize,
 							Color: sliceLabelColor(colorOf(s.label), th),
@@ -317,4 +322,26 @@ func parseHexColor(s string) (r, g, b int, ok bool) {
 		v = v*16 + d
 	}
 	return (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff, true
+}
+
+// labelPoint chooses the radius for a percentage label: the configured
+// textPosition, moved outward when a narrow wedge's arc would be narrower than
+// the label. The last 8% of the radius is left free for the outer stroke.
+func labelPoint(s slice, radius, textPosition, innerHole float64, label string, fontSize float64, th render.Theme) (float64, float64) {
+	angle := s.a1 - s.a0
+	r := radius * textPosition
+	if angle > 0.001 {
+		tw := text.Measure(label, text.Style{Family: th.FontFamily, Size: fontSize})
+		need := (tw + 6) / angle
+		if need > r {
+			r = math.Min(need, radius*0.92)
+		}
+	}
+	if innerHole > 0 {
+		minR := radius*innerHole + fontSize
+		if r < minR {
+			r = math.Min(minR, radius*0.92)
+		}
+	}
+	return pointAt((s.a0+s.a1)/2, r)
 }
