@@ -73,7 +73,9 @@ func AutomationView(
 ) {
 	tk := themeutil.Of(c)
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+	// 页面底色与会话列 / 侧栏同一块（BgContainer），不铺 BgLayout：
+	// 否则 Alucard 这类「容器奶油、布局灰米」的浅色主题会把正文割成两半。
+	ui.Column(c).Fill().Background(tk.BgContainer).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 36, 24).Children(func() {

@@ -40,7 +40,8 @@ func (app *ChatApp) renderPluginStoreMainView(c *ui.Context) {
 	app.InitPluginStore()
 	tk := themeutil.Of(c)
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+	// 页面底色跟随会话列 / 侧栏（BgContainer），不要再铺 BgLayout。
+	ui.Column(c).Fill().Background(tk.BgContainer).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 32, 24).Children(func() {

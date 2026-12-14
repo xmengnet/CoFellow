@@ -34,7 +34,8 @@ const maxKnowledgeRenderText = 320
 func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
 	tk := themeutil.Of(c)
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+	// 页面底色跟随会话列 / 侧栏（BgContainer），不要再铺 BgLayout。
+	ui.Column(c).Fill().Background(tk.BgContainer).Children(func() {
 		// 滚动位置由页面状态持有：切页签/进出详情页时能主动回到顶部，
 		// 否则用户会停在上一页的半截位置（例如从长表格切到参数页）。
 		scroll := ui.Scroll(c).Vertical().Fill().TrackScroll(&app.KnowledgePage.Scroll)

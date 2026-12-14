@@ -110,7 +110,8 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 	page := &app.automationPage
 	draft := &page.Draft
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
+	// 与列表页、会话列同底色（BgContainer），见 components.AutomationView。
+	ui.Column(c).Fill().Background(tk.BgContainer).Children(func() {
 		scroll := ui.Scroll(c).Vertical().Fill()
 		scroll.Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 40, 24).Children(func() {
