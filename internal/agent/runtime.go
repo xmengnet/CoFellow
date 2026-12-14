@@ -2816,15 +2816,16 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ToolLoading:             toolLoadingMode(r.Config),
 		// 工具事件回调属于「这个 loop 的宿主」，因此每会话独立。
 		// UI 收到后按 sessionID 路由（见 turn_events.go / tool_events.go）。
-		OnToolStart:      toolStartCallback(r.Callbacks),
-		OnToolEnd:        toolEndCallback(r.Callbacks),
-		Permission:       r.Permission,
-		PermissionBroker: r.permissionBroker,
-		ErrorClassifier:  classifyTurnErrorForLoop,
-		Hooks:            scope.Hooks,
-		BackgroundTasks:  r.backgroundNotifier,
-		OnTurnStart:      r.turnStart,
-		AgentListing:     func() string { return r.agentListingFor(scope.WorkspacePath, scope.ProjectRoot) },
+		OnToolStart:       toolStartCallback(r.Callbacks),
+		OnToolEnd:         toolEndCallback(r.Callbacks),
+		Permission:        r.Permission,
+		PermissionBroker:  r.permissionBroker,
+		ErrorClassifier:   classifyTurnErrorForLoop,
+		Hooks:             scope.Hooks,
+		BackgroundTasks:   r.backgroundNotifier,
+		OnTurnStart:       r.turnStart,
+		AgentListing:      func() string { return r.agentListingFor(scope.WorkspacePath, scope.ProjectRoot) },
+		KnowledgeGuidance: func() string { return r.knowledgeGuidanceForSession(sessionID) },
 		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，
 		// 否则「请求里没声明、却仍能被调用」。与会话覆盖层的 denylist 在
 		// loop 里合并生效，不会互相覆盖。
@@ -3136,6 +3137,61 @@ func (r *Runtime) SetKnowledgeScope(fn func(sessionID string) []string) {
 	r.knowledgeScopeMu.Lock()
 	r.knowledgeScope = fn
 	r.knowledgeScopeMu.Unlock()
+}
+
+// knowledgeGuidanceForSession 生成本轮「知识库使用引导」文本。
+//
+// 会话没有启用任何知识库（输入框没勾选）时返回空串，loop 跳过注入：没启用库就不
+// 该塞无关提示。库名查不到时退回不带库名的通用引导——引导的核心是「先检索再回答、
+// 用 [cite:片段ID] 标注出处」，库名只是锦上添花。
+func (r *Runtime) knowledgeGuidanceForSession(sessionID string) string {
+	ids := r.knowledgeScopeIDs(sessionID)
+	if len(ids) == 0 {
+		return ""
+	}
+	prefix := "本会话已启用知识库"
+	if names := r.knowledgeBaseNames(ids); len(names) > 0 {
+		prefix += "：" + strings.Join(names, "、")
+	}
+	return prefix + "。当用户的问题可能涉及这些库中的资料（文档、笔记、FAQ、内部资料、代码说明等）时，" +
+		"先调用 kb_search 检索，再基于检索结果回答，不要凭空编造库内内容；引用检索结果时，" +
+		"在相关陈述后标注 [cite:片段ID]（ID 用 kb_search 返回的标记）。" +
+		"若未命中或结果不足，可再用 kb_read 读取原文，或如实说明没有找到。"
+}
+
+// knowledgeScopeIDs 读取某会话当前启用的知识库 ID（运行时动态求值，反映中途增删）。
+func (r *Runtime) knowledgeScopeIDs(sessionID string) []string {
+	r.knowledgeScopeMu.RLock()
+	fn := r.knowledgeScope
+	r.knowledgeScopeMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(sessionID)
+}
+
+// knowledgeBaseNames 把知识库 ID 映射成名称；查不到的名字直接跳过。
+func (r *Runtime) knowledgeBaseNames(ids []string) []string {
+	if r.Knowledge == nil || len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	bases, err := r.Knowledge.ListBases(ctx)
+	if err != nil {
+		return nil
+	}
+	byID := make(map[string]string, len(bases))
+	for _, b := range bases {
+		byID[b.ID] = b.Name
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if name := strings.TrimSpace(byID[id]); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // knowledgeRerankerFromConfig 按配置构造重排器；未配置时返回 nil。

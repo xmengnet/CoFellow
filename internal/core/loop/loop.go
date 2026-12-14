@@ -277,9 +277,16 @@ type TurnLoopOptions struct {
 	ProjectInstructionsPath string
 	// AgentListing 返回本轮可用的子代理类型清单（按会话项目解析）。
 	// 只注入本轮请求，不写入 transcript（对齐原版 agent listing 的 ambient 语义）。
-	AgentListing  func() string
-	SystemPrompt  string
-	WorkspacePath string
+	AgentListing func() string
+	// KnowledgeGuidance 返回本轮的知识库使用引导（本会话启用了哪些库、应先检索、
+	// 检索结果用 [cite:片段ID] 标注出处）。仅在会话启用了知识库时返回非空，
+	// 与 AgentListing 同位置、同 Synthetic 语义：只进本轮请求，不落盘。
+	//
+	// 用 func 而不是静态字符串：用户可以在会话中途增删知识库，runner 却被缓存复用，
+	// 只有运行时求值才能反映最新作用域。
+	KnowledgeGuidance func() string
+	SystemPrompt      string
+	WorkspacePath     string
 	// ProjectRoot 是本轮所属的项目主目录（worktree 会话下才是源仓库）。
 	// 与 WorkspacePath 分开：工具根跟执行目录走，而 workspace 作用域的
 	// MCP/插件工具跟项目走。为空时不做项目过滤（草稿/无会话路径）。
@@ -1799,6 +1806,21 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 				ID:        turnID + "_agent_listing",
 				Role:      types.RoleUser,
 				Content:   types.NewTextContent("[System Note: " + listing + "]"),
+				Synthetic: true,
+				CreatedAt: time.Now(),
+			})
+		}
+	}
+
+	// 本会话启用了知识库时，把「有哪些库可查 + 先检索再回答 + 用 [cite:片段ID] 标注出处」
+	// 作为本轮 ambient 注入：用户不必明说「用知识库」，模型也能主动检索。
+	// 位置与 AgentListing 相同（幂等追加用户消息之后），标 Synthetic 只进本轮请求。
+	if opts.KnowledgeGuidance != nil {
+		if guidance := strings.TrimSpace(opts.KnowledgeGuidance()); guidance != "" {
+			history = append(history, types.ModelMessage{
+				ID:        turnID + "_knowledge",
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent("[System Note: " + guidance + "]"),
 				Synthetic: true,
 				CreatedAt: time.Now(),
 			})

@@ -69,7 +69,7 @@ func (t *KnowledgeSearchTool) Metadata() tools.ToolMetadata {
 		Category:       "知识库",
 		DisplayTitle:   "知识库检索",
 		Icon:           "book-open",
-		Description:    "在用户导入的知识库中检索资料，返回相关片段、来源与引用 ID。需要精确内容时再用 kb_read 读取原文。",
+		Description:    "在用户导入的知识库中检索资料，返回相关片段、来源与引用 ID。当用户的问题可能涉及资料库内容时优先检索；不确定有哪些库可先调 kb_list；命中后请在回答中用 [cite:片段ID] 标注出处。需要精确内容时再用 kb_read 读取原文。",
 		ReadOnly:       true,
 		ConcurrentSafe: true,
 		Parameters: map[string]interface{}{
@@ -264,7 +264,7 @@ func (t *KnowledgeListTool) Metadata() tools.ToolMetadata {
 		Category:       "知识库",
 		DisplayTitle:   "知识库目录",
 		Icon:           "library",
-		Description:    "列出可用知识库；传入 base_id 时列出该库的条目与状态。",
+		Description:    "列出可用知识库（不确定有哪些库、或要挑库检索时先调用）；传入 base_id 时列出该库的条目与状态。",
 		ReadOnly:       true,
 		ConcurrentSafe: true,
 		Parameters: map[string]interface{}{
