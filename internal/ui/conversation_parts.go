@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/ui/themeutil"
@@ -208,6 +209,7 @@ func (app *ChatApp) renderAssistantParts(c *ui.Context, m *ChatMessageItem) {
 	for _, p := range following {
 		app.renderPart(c, m, p, false)
 	}
+	app.renderKnowledgeSources(c, m)
 }
 
 func filterOutMemoryRecall(parts []MessagePart) []MessagePart {
@@ -510,7 +512,13 @@ func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessageP
 		return
 	}
 	done := m.Done || !isLatest
+	text := p.Text
+	// 正文里的 `[cite:片段ID]` 换成可点角标：编号来自本条消息里 kb_search 工具结果。
+	// 只在确实含标记时才解析，避免每段正文都遍历工具输出。
+	if strings.Contains(text, "[cite:") {
+		text = model.ApplyKnowledgeCitations(text, model.CollectKnowledgeCitations(m.Parts))
+	}
 	app.selectionAskContainer(c, m, func() {
-		app.renderMarkdownWithCitations(c, p.Text, p.Citations, done)
+		app.renderMarkdownWithCitations(c, text, p.Citations, done)
 	})
 }

@@ -3,12 +3,16 @@ package ui
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/internal/chat/model"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
 // kbCitationPattern 匹配 kb_search 输出里的引用标记 `[cite:kc_...]`。
@@ -105,4 +109,55 @@ func (app *ChatApp) renderKBCitationCard(c *ui.Context, tk *theme.Tokens, tool *
 		}
 	})
 	return true
+}
+
+// renderKnowledgeSources 在回答下方渲染本消息引用到的知识库来源列表。
+//
+// 正文里的角标已可点开片段全文（renderTextPart + openMarkdownLink 路由），
+// 这里再给一份「引用来源」清单便于整体回看。只列正文真正引用到、且有工具结果
+// 支撑的片段：工具卡里检索到但正文没引用的不列，避免误导「这些都用了」。
+func (app *ChatApp) renderKnowledgeSources(c *ui.Context, m *ChatMessageItem) {
+	if m == nil {
+		return
+	}
+	refs := model.CollectKnowledgeCitations(m.Parts)
+	if len(refs) == 0 {
+		return
+	}
+	texts := make([]string, 0, len(m.Parts))
+	for _, p := range m.Parts {
+		if p.Kind == PartText && strings.TrimSpace(p.Text) != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	cites := model.ReferencedKnowledgeCitations(texts, refs)
+	if len(cites) == 0 {
+		return
+	}
+	tk := themeutil.Of(c)
+	ui.Column(c).FillWidth().Gap(4).Padding(2, 0, 2, 8).Children(func() {
+		display.Text(c, "引用来源", display.TextProps{
+			FontSize: FontCaption, Type: display.TextSecondary, Strong: true,
+		})
+		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+			for _, cite := range cites {
+				id := cite.ChunkID
+				label := strconv.Itoa(cite.Num)
+				if cite.Title != "" {
+					label = fmt.Sprintf("%d. %s", cite.Num, cite.Title)
+				}
+				btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(11).
+					Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
+					Cursor(ui.CursorPointer).Label(label)
+				btn.Children(func() {
+					display.Text(c, label, display.TextProps{
+						FontSize: FontCaption, Type: display.TextSecondary,
+					})
+				})
+				if btn.Clicked() {
+					app.OpenKnowledgeCitation(id)
+				}
+			}
+		})
+	})
 }

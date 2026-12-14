@@ -217,6 +217,11 @@ func (app *ChatApp) resolveMarkdownFileLink(raw string) (string, bool) {
 // openMarkdownLink 是 Markdown 正文链接的单击处理器（Options.OnLink）。
 func (app *ChatApp) openMarkdownLink(c *ui.Context, dest string) {
 	dest = strings.TrimSpace(dest)
+	if strings.HasPrefix(dest, chatmodel.KnowledgeCitationPrefix) {
+		// 知识库引用角标：路由到「打开该片段全文」，不当外链处理。
+		app.OpenKnowledgeCitation(strings.TrimPrefix(dest, chatmodel.KnowledgeCitationPrefix))
+		return
+	}
 	if dest == "" || strings.HasPrefix(dest, "#") {
 		// 纯锚点保持 mygo 的原文内滚动（设置 OnLink 后不会再走它的默认分支，
 		// 但聊天正文里几乎没有跨块锚点，这里按无操作处理最安全）。
