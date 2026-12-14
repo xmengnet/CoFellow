@@ -386,9 +386,12 @@ func workspaceDiffFiles(workspacePath string) []workspaceFileChange {
 	diffFilesCacheMu.Unlock()
 
 	var changes []workspaceFileChange
-	if out, err := gitOutputQuiet("-C", dir, "diff", "--numstat", "HEAD"); err == nil {
+	// core.quotepath=false：中文/空格路径保持原文，不再输出 "\346\226\207"
+	// 形式的转义串——这些路径要直接显示，也要原样回传给 git diff 取单文件差异。
+	if out, err := gitOutputQuiet("-C", dir, "-c", "core.quotepath=false", "diff", "--numstat", "HEAD"); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
-			fields := strings.Fields(line)
+			// 字段以 TAB 分隔（路径允许含空格），不能用 Fields 按空白切。
+			fields := strings.SplitN(line, "\t", 3)
 			if len(fields) < 3 {
 				continue
 			}
@@ -397,13 +400,60 @@ func workspaceDiffFiles(workspacePath string) []workspaceFileChange {
 			if errA != nil || errD != nil {
 				continue // 二进制文件显示为 "-"，不是行数
 			}
-			changes = append(changes, workspaceFileChange{Path: fields[2], Add: a, Del: d})
+			changes = append(changes, workspaceFileChange{Path: numstatPath(fields[2]), Add: a, Del: d})
 		}
 	}
 	diffFilesCacheMu.Lock()
 	diffFilesCache[dir] = diffFilesCacheEntry{changes: changes, fetchedAt: time.Now()}
 	diffFilesCacheMu.Unlock()
 	return changes
+}
+
+// numstatPath 把 --numstat 的路径字段还原成可直接点击的工作区路径。
+//
+// 重命名时 git 输出的是 "old => new" 或 "dir/{old => new}/file" 简写，
+// 行级统计属于目标文件，这里取新路径；普通路径原样返回。
+func numstatPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	const arrow = " => "
+	if open := strings.Index(raw, "{"); open >= 0 {
+		if rel := strings.Index(raw[open:], arrow); rel >= 0 {
+			if close := strings.Index(raw[open+rel:], "}"); close >= 0 {
+				close += open + rel
+				return raw[:open] + raw[open+rel+len(arrow):close] + raw[close+1:]
+			}
+		}
+	}
+	if idx := strings.LastIndex(raw, arrow); idx >= 0 {
+		return raw[idx+len(arrow):]
+	}
+	return raw
+}
+
+// workspaceFileDiff 取单个变更文件相对 HEAD 的统一 diff（已暂存 + 未暂存），
+// 供文件变更胶囊的逐文件行点击时打开审查使用。
+//
+// 只在点击时执行一次，不在每帧渲染路径上，因此不做缓存。
+// numstat 收录不到的未跟踪文件退回「按磁盘内容生成全新增 diff」；
+// 二进制文件由 git 直接给出 "Binary files ... differ"；取不到时返回空串。
+func workspaceFileDiff(workspacePath, path string) string {
+	rel := strings.TrimSpace(path)
+	if rel == "" {
+		return ""
+	}
+	dir := resolveWorkspaceDir(workspacePath)
+	if _, err := resolveGitDir(dir); err != nil {
+		return ""
+	}
+	if out, err := gitOutputQuiet("-C", dir, "-c", "core.quotepath=false", "diff", "HEAD", "--", rel); err == nil {
+		if text := strings.TrimSpace(string(out)); text != "" {
+			return text
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); err == nil && len(data) > 0 {
+		return buildNewFileDiff(rel, string(data))
+	}
+	return ""
 }
 
 // switchWorkspaceBranch 在指定工作区切换 Git 分支。

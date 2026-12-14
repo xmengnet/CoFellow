@@ -168,34 +168,65 @@ func (app *ChatApp) fileChangeCapsule(c *ui.Context, tk *theme.Tokens) {
 	}
 }
 
-// fileChangeDetails 文件变更胶囊的详情：逐文件列出 +/- 行数，点击打开 Review。
+// fileChangeDetails 文件变更胶囊的详情：逐文件列出 +/- 行数，
+// 点击行打开该文件相对 HEAD 的差异审查（对齐原版：变更文件行可点击，
+// 点击后在代码视图里看这枚文件的 patch）。
 func (app *ChatApp) fileChangeDetails(c *ui.Context, tk *theme.Tokens, projectPath string) {
 	changes := workspaceDiffFiles(projectPath)
 	if len(changes) == 0 {
 		return
 	}
+	var openPath string
 	ui.Scroll(c).Vertical().MaxHeight(260).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			for _, ch := range changes {
+				change := ch
 				row := ui.Row(c).Padding(4, 8).MinHeight(26).Radius(tk.BorderRadiusSM).
-					AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch)
+					AlignItems(ui.Center).Gap(8).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer)
+				if row.Hovered() {
+					row.Background(tk.FillTertiary)
+				}
 				row.Children(func() {
-					display.Text(c, ch.Path, display.TextProps{FontSize: FontSmall, Rows: 1})
+					display.Text(c, change.Path, display.TextProps{FontSize: FontSmall, Rows: 1})
 					ui.Spacer(c)
-					if ch.Add > 0 {
-						display.Text(c, fmt.Sprintf("+%d", ch.Add), display.TextProps{
+					if change.Add > 0 {
+						display.Text(c, fmt.Sprintf("+%d", change.Add), display.TextProps{
 							FontSize: FontCaption, Strong: true,
 						}).TextColor(tk.Success)
 					}
-					if ch.Del > 0 {
-						display.Text(c, fmt.Sprintf("-%d", ch.Del), display.TextProps{
+					if change.Del > 0 {
+						display.Text(c, fmt.Sprintf("-%d", change.Del), display.TextProps{
 							FontSize: FontCaption, Strong: true,
 						}).TextColor(tk.Error)
 					}
+					// 与下方「Git 工具」行同一套可点击暗示：悬停高亮 + 右侧箭头。
+					display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).
+						TextColor(tk.TextTertiary)
 				})
+				if row.Clicked() {
+					openPath = change.Path
+				}
 			}
 		})
 	})
+	if openPath != "" {
+		app.openWorkspaceFileDiff(projectPath, openPath)
+	}
+}
+
+// openWorkspaceFileDiff 打开工作区里单个变更文件的差异（文件变更胶囊的行点击）。
+//
+// 先收起胶囊详情再切标签页：原版点击文件行同样是「收起胶囊 → 打开审查」，
+// 否则侧栏打开后浮层继续压在输入框上方。diff 取不到时只提示不跳转，
+// 避免打开一个空白的差异页。
+func (app *ChatApp) openWorkspaceFileDiff(projectPath, relPath string) {
+	app.closeStatusCapsules()
+	diffText := workspaceFileDiff(projectPath, relPath)
+	if strings.TrimSpace(diffText) == "" {
+		app.toast(feedback.ToastError, "无法读取该文件的差异", relPath)
+		return
+	}
+	app.OpenDiffTab(relPath, diffText)
 }
 
 // activityCapsule 活跃胶囊：「活跃中 N」= 运行中的子代理 + 后台 bash；
