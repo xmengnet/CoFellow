@@ -1324,8 +1324,8 @@ func (l *layout) paintBoxLabel(doc *render.Doc, b boxOp) {
 
 // label plate padding: enough to keep a 1.5px line clear of the glyphs.
 const (
-	labelPadX = 3.0
-	labelPadY = 1.5
+	labelPadX = 5.0
+	labelPadY = 2.5
 )
 
 // paintPlate paints the opaque plate a label sits on, so the lifeline, the
