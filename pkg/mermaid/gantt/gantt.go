@@ -177,7 +177,7 @@ func Parse(src string) (*Diagram, error) {
 		d: &Diagram{
 			Weekday: "sunday",
 			Weekend: "saturday",
-			TopAxis: true,
+			TopAxis: false,
 			Links:   map[string]string{},
 		},
 		byID: map[string]int{},
@@ -258,7 +258,7 @@ func (st *parseState) statement(line string, n int) error {
 		return nil
 	}
 	if v, ok := cutKeyword(t, "topAxis"); ok {
-		st.d.TopAxis = parseBool(v, true)
+		st.d.TopAxis = parseBool(v, false)
 		return nil
 	}
 	if v, ok := cutKeyword(t, "displayMode"); ok {

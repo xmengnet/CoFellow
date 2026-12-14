@@ -386,16 +386,34 @@ func (r *renderer) drawAxisLabels() {
 	}
 	axisText := render.TextStyle{Family: r.th.FontFamily, Size: axisFontSize, Color: r.pal.text}
 
+	// Skip a tick label when it would overlap the previous one. The tick lines
+	// stay, so the axis keeps its resolution; only the crowded text is thinned.
+	lastRight := math.Inf(-1)
 	bottomY := r.plotBottom()
 	for _, t := range ticks {
-		r.doc.Text(r.px(t), bottomY+3+axisFontSize, formatAxisTime(t, layout), axisText, `class="tickLabel"`)
+		label := formatAxisTime(t, layout)
+		x := r.px(t)
+		w := text.Measure(label, text.Style{Family: r.th.FontFamily, Size: axisFontSize})
+		if x-w/2 <= lastRight+6 {
+			continue
+		}
+		lastRight = x + w/2
+		r.doc.Text(x, bottomY+3+axisFontSize, label, axisText, `class="tickLabel"`)
 	}
 	if !r.d.TopAxis {
 		return
 	}
+	lastRight = math.Inf(-1)
 	topY := topPadding
 	for _, t := range ticks {
-		r.doc.Text(r.px(t), topY-3, formatAxisTime(t, layout), axisText, `class="tickLabel"`)
+		label := formatAxisTime(t, layout)
+		x := r.px(t)
+		w := text.Measure(label, text.Style{Family: r.th.FontFamily, Size: axisFontSize})
+		if x-w/2 <= lastRight+6 {
+			continue
+		}
+		lastRight = x + w/2
+		r.doc.Text(x, topY-3, label, axisText, `class="tickLabel"`)
 	}
 }
 

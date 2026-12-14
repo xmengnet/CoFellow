@@ -379,8 +379,11 @@ func TestParse_UntilUnknownFallsBackToToday(t *testing.T) {
 }
 
 func TestParse_TopAxisToggle(t *testing.T) {
-	if d := mustParse(t, "gantt\n dateFormat YYYY-MM-DD\n A :a1, 2014-01-01, 2d\n"); !d.TopAxis {
-		t.Error("the top axis is on by default")
+	if d := mustParse(t, "gantt\n dateFormat YYYY-MM-DD\n A :a1, 2014-01-01, 2d\n"); d.TopAxis {
+		t.Error("the top axis should be off by default")
+	}
+	if d := mustParse(t, "gantt\n topAxis\n dateFormat YYYY-MM-DD\n A :a1, 2014-01-01, 2d\n"); !d.TopAxis {
+		t.Error("bare `topAxis` should enable the top axis")
 	}
 	if d := mustParse(t, "gantt\n topAxis false\n dateFormat YYYY-MM-DD\n A :a1, 2014-01-01, 2d\n"); d.TopAxis {
 		t.Error("`topAxis false` should disable the top axis")

@@ -104,22 +104,23 @@ func TestRender_AxisFormats(t *testing.T) {
 
 func TestRender_TopAxisToggle(t *testing.T) {
 	d := mustParse(t, sample)
-	before := strings.Count(mustRender(t, d, render.DefaultTheme(false)), `class="tickLabel"`)
-	if before == 0 {
+	base := strings.Count(mustRender(t, d, render.DefaultTheme(false)), `class="tickLabel"`)
+	if base == 0 {
 		t.Fatal("no tick labels")
 	}
-	d.TopAxis = false
-	after := strings.Count(mustRender(t, d, render.DefaultTheme(false)), `class="tickLabel"`)
-	if after*2 != before {
-		t.Errorf("top axis should double the labels: %d vs %d", before, after)
+	d.TopAxis = true
+	withTop := strings.Count(mustRender(t, d, render.DefaultTheme(false)), `class="tickLabel"`)
+	if withTop <= base {
+		t.Errorf("enabling the top axis should add labels: %d vs %d", withTop, base)
 	}
 }
 
 func TestRender_TickInterval(t *testing.T) {
 	d := mustParse(t, "gantt\n dateFormat YYYY-MM-DD\n tickInterval 1week\n A :a1, 2014-01-01, 60d\n")
 	svg := mustRender(t, d, render.DefaultTheme(false))
-	// Weekly ticks: 9 or 10 labels over ~2 months, at least one per week.
-	if got := strings.Count(svg, `class="tickLabel"`); got < 10 {
+	// Weekly ticks over ~2 months; overlapping labels are thinned, so require
+	// a healthy number but not one label per tick.
+	if got := strings.Count(svg, `class="tickLabel"`); got < 6 {
 		t.Errorf("tickInterval 1week produced %d labels", got)
 	}
 }
