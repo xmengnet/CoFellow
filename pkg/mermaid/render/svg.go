@@ -103,7 +103,7 @@ func NewDoc() *Doc { return &Doc{} }
 
 // SetSize sets the viewport, in diagram units.
 func (d *Doc) SetSize(w, h float64) {
-	d.Width, d.Height = w, h
+	d.Width, d.Height = finite(w), finite(h)
 }
 
 // Def appends markup to <defs>.
@@ -131,7 +131,7 @@ func (d *Doc) Group(attrs string, fn func()) {
 
 // Translate opens a group translated to (x,y).
 func (d *Doc) Translate(x, y float64, fn func()) {
-	d.Group(fmt.Sprintf(`transform="translate(%.2f %.2f)"`, x, y), fn)
+	d.Group(fmt.Sprintf(`transform="translate(%.2f %.2f)"`, finite(x), finite(y)), fn)
 }
 
 // Transform opens a group with a raw transform.
@@ -141,6 +141,7 @@ func (d *Doc) Transform(t string, fn func()) {
 
 // Rect draws a rectangle.
 func (d *Doc) Rect(x, y, w, h, rx float64, fill, stroke string, strokeWidth float64, extra string) {
+	x, y, w, h, rx = finite(x), finite(y), finite(w), finite(h), finite(rx)
 	d.body.WriteString(fmt.Sprintf(
 		`<rect x="%.2f" y="%.2f" width="%.2f" height="%.2f"%s fill="%s"%s%s/>`+"\n",
 		x, y, w, h, rxAttr(rx), color(fill), strokeAttrs(stroke, strokeWidth), attr(safeExtra(extra))))
@@ -148,6 +149,7 @@ func (d *Doc) Rect(x, y, w, h, rx float64, fill, stroke string, strokeWidth floa
 
 // Circle draws a circle.
 func (d *Doc) Circle(cx, cy, r float64, fill, stroke string, strokeWidth float64, extra string) {
+	cx, cy, r = finite(cx), finite(cy), finite(r)
 	d.body.WriteString(fmt.Sprintf(
 		`<circle cx="%.2f" cy="%.2f" r="%.2f" fill="%s"%s%s/>`+"\n",
 		cx, cy, r, color(fill), strokeAttrs(stroke, strokeWidth), attr(safeExtra(extra))))
@@ -155,6 +157,7 @@ func (d *Doc) Circle(cx, cy, r float64, fill, stroke string, strokeWidth float64
 
 // Ellipse draws an ellipse.
 func (d *Doc) Ellipse(cx, cy, rx, ry float64, fill, stroke string, strokeWidth float64, extra string) {
+	cx, cy, rx, ry = finite(cx), finite(cy), finite(rx), finite(ry)
 	d.body.WriteString(fmt.Sprintf(
 		`<ellipse cx="%.2f" cy="%.2f" rx="%.2f" ry="%.2f" fill="%s"%s%s/>`+"\n",
 		cx, cy, rx, ry, color(fill), strokeAttrs(stroke, strokeWidth), attr(safeExtra(extra))))
@@ -177,7 +180,7 @@ func (d *Doc) Polygon(points []Point, fill, stroke string, strokeWidth float64, 
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		fmt.Fprintf(&b, "%.2f,%.2f", p.X, p.Y)
+		fmt.Fprintf(&b, "%.2f,%.2f", finite(p.X), finite(p.Y))
 	}
 	d.body.WriteString(fmt.Sprintf(
 		`<polygon points="%s" fill="%s"%s%s/>`+"\n",
@@ -191,7 +194,7 @@ func (d *Doc) Polyline(points []Point, stroke string, strokeWidth float64, extra
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		fmt.Fprintf(&b, "%.2f,%.2f", p.X, p.Y)
+		fmt.Fprintf(&b, "%.2f,%.2f", finite(p.X), finite(p.Y))
 	}
 	d.body.WriteString(fmt.Sprintf(
 		`<polyline points="%s" fill="none"%s%s/>`+"\n",
@@ -206,11 +209,12 @@ func (d *Doc) Text(x, y float64, s string, st TextStyle, extra string) {
 	if s == "" {
 		return
 	}
+	x, y = finite(x), finite(y)
 	family := st.Family
 	if family == "" {
 		family = text.DefaultFamily
 	}
-	size := st.Size
+	size := finite(st.Size)
 	if size <= 0 {
 		size = 16
 	}
@@ -237,6 +241,7 @@ func (d *Doc) TextLines(x, y float64, lines []string, st TextStyle, extra string
 	if len(lines) == 0 {
 		return
 	}
+	x, y = finite(x), finite(y)
 	size := st.Size
 	if size <= 0 {
 		size = 16
@@ -251,7 +256,7 @@ func (d *Doc) TextLines(x, y float64, lines []string, st TextStyle, extra string
 
 // String returns the finished SVG document.
 func (d *Doc) String() string {
-	w, h := d.Width, d.Height
+	w, h := finite(d.Width), finite(d.Height)
 	if w <= 0 {
 		w = 1
 	}
@@ -290,6 +295,7 @@ func strokeAttrs(stroke string, width float64) string {
 	if stroke == "" || stroke == "none" {
 		return ""
 	}
+	width = finite(width)
 	if width <= 0 {
 		width = 1
 	}
@@ -459,10 +465,16 @@ func safeAttrValue(v string) string {
 
 // Number formats f for SVG output.
 func Number(f float64) string {
+	return fmt.Sprintf("%.2f", finite(f))
+}
+
+// finite keeps NaN/Inf out of SVG coordinates; a single bad division would
+// otherwise make the whole document unparseable on every platform.
+func finite(f float64) float64 {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return "0"
+		return 0
 	}
-	return fmt.Sprintf("%.2f", f)
+	return f
 }
 
 // EmptySVG is the placeholder every renderer returns for a diagram with no

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -20,5 +21,23 @@ func TestDocSanitizesStyleAttributes(t *testing.T) {
 	}
 	if !strings.Contains(svg, `stroke-dasharray="4 3"`) || !strings.Contains(svg, `stroke-dasharray="2,2"`) {
 		t.Fatalf("dash attributes were lost:\n%s", svg)
+	}
+}
+
+func TestDocRejectsNonFiniteCoordinates(t *testing.T) {
+	nan := math.NaN()
+	inf := math.Inf(1)
+	d := NewDoc()
+	d.SetSize(nan, inf)
+	d.Rect(nan, inf, nan, inf, nan, "red", "blue", nan, "")
+	d.Circle(inf, nan, inf, "red", "blue", 1, "")
+	d.Polygon([]Point{{X: nan, Y: inf}, {X: 1, Y: 2}}, "red", "blue", 1, "")
+	d.Text(nan, inf, "x", TextStyle{Size: nan}, "")
+	d.Translate(inf, nan, func() {})
+	svg := d.String()
+	for _, bad := range []string{"NaN", "+Inf", "-Inf"} {
+		if strings.Contains(svg, bad) {
+			t.Fatalf("non-finite value leaked %q:\n%s", bad, svg)
+		}
 	}
 }
