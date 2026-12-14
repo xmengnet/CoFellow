@@ -663,6 +663,18 @@ export interface KnowledgeItem {
   updated_at: string;
 }
 
+/** KnowledgeChunk 是知识库里的一个分块；引用跳转用它取命中片段原文。 */
+export interface KnowledgeChunk {
+  id: string;
+  kb_id: string;
+  item_id: string;
+  index: number;
+  text: string;
+  char_start: number;
+  char_end: number;
+  created_at?: string;
+}
+
 /** KnowledgeHit 是一次召回的命中。 */
 export interface KnowledgeHit {
   chunk_id: string;

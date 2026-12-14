@@ -18,7 +18,7 @@ import {
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Citation } from '../api/types';
-import { applyCitations } from './citations';
+import { applyCitations, applyKnowledgeCitations } from './citations';
 import { highlightCode, codeLanguage } from './highlight';
 import { isHorizontallyScrollable } from './horizontal-scroll';
 import { MermaidBlock } from './mermaid';
@@ -71,7 +71,10 @@ export const Markdown = memo(function Markdown({
   // 不必让每个调用方都把字号一路传下来。
   const fontSize = usePreferencesStore((s) => s.chatFontSize);
   const codeFontSize = usePreferencesStore((s) => s.codeFontSize);
-  const source = useMemo(() => applyCitations(text ?? '', citations), [text, citations]);
+  const source = useMemo(
+    () => applyKnowledgeCitations(applyCitations(text ?? '', citations)),
+    [text, citations],
+  );
   const tokens = useMemo(() => marked.lexer(source, { gfm: true, breaks: true }) as unknown as Tok[], [source]);
   return (
     <View style={{ gap: 8 }}>

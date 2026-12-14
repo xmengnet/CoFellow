@@ -5,6 +5,7 @@ import { IconButton } from '../../ui/primitives';
 import { ProductAvatar } from '../../ui/ProductAvatar';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolCallRow } from './ToolCallRow';
+import { KnowledgeSources } from './KnowledgeSources';
 import { WorkProcess } from './WorkProcess';
 import { WorkingStatusRow } from './WorkingStatusRow';
 import { generatedImageSources, rowParts, toolStepOf, userImages, workDurationText } from './model';
@@ -292,6 +293,7 @@ function AssistantMessage({ row, sessionId }: { row: HistoryRow; sessionId?: str
                 <MarkdownView content={part.text} key={`t${index}`} />
               ) : null
             )}
+            <KnowledgeSources parts={parts} />
             <Images sources={images} />
           </>
         )}

@@ -37,6 +37,7 @@ import {
   QueueResponse,
   KnowledgeBase,
   KnowledgeBaseEntry,
+  KnowledgeChunk,
   KnowledgeHit,
   KnowledgeImportResult,
   KnowledgeItem,
@@ -767,6 +768,11 @@ export const api = {
   /** getKnowledgeItem 取条目全文。 */
   async getKnowledgeItem(id: string): Promise<KnowledgeItem> {
     return request<KnowledgeItem>(`/api/knowledge/items/${encodeURIComponent(id)}`);
+  },
+
+  /** getKnowledgeChunk 取单个分块（引用角标/来源点击后看片段原文）。 */
+  async getKnowledgeChunk(id: string): Promise<KnowledgeChunk> {
+    return request<KnowledgeChunk>(`/api/knowledge/chunks/${encodeURIComponent(id)}`);
   },
 
   /** deleteKnowledgeItem 删除一条资料（连同分块与向量）。 */

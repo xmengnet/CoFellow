@@ -27,6 +27,7 @@ import type {
   GitGraphResponse,
   KnowledgeBaseDetail,
   KnowledgeBaseEntry,
+  KnowledgeChunk,
   KnowledgeHit,
   KnowledgeImportResult,
   KnowledgeItem,
@@ -653,6 +654,12 @@ export class Client {
     const raw = await this.request<unknown>(`/api/knowledge/items/${encodeURIComponent(id)}`);
     const items = normalizeKnowledgeItems([raw]);
     return items[0] ?? null;
+  }
+
+  /** getKnowledgeChunk 取单个分块（引用来源点击后看片段原文）。 */
+  async getKnowledgeChunk(id: string): Promise<KnowledgeChunk | null> {
+    const raw = await this.request<unknown>(`/api/knowledge/chunks/${encodeURIComponent(id)}`);
+    return (raw as KnowledgeChunk) ?? null;
   }
 
   /** deleteKnowledgeItem 删除一条资料（同时清掉它的分块与向量）。 */

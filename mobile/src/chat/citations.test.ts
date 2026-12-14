@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyCitations } from './citations';
+import { applyCitations, applyKnowledgeCitations } from './citations';
 import { hasSearchCard, hostOf, parseSearchOutput } from './search-card';
+
+describe('applyKnowledgeCitations', () => {
+  it('按首次出现顺序编号，同一片段复用编号', () => {
+    expect(applyKnowledgeCitations('甲。[cite:kc_a]乙。[cite:kc_b]丙。[cite:kc_a]')).toBe(
+      '甲。¹乙。²丙。¹',
+    );
+  });
+  it('无标记时原样返回', () => {
+    expect(applyKnowledgeCitations('纯文本，没有引用')).toBe('纯文本，没有引用');
+  });
+});
 
 describe('applyCitations', () => {
   it('按首次出现顺序编号，同一 URL 复用编号', () => {

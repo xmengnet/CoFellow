@@ -107,6 +107,7 @@ import { localPathFromHref } from '../../src/chat/file-links';
 import { ImageViewer } from '../../src/chat/image-viewer';
 import { newestFirst } from '../../src/chat/list-order';
 import { Markdown, MarkdownFileLinkContext } from '../../src/chat/markdown';
+import { KnowledgeSources } from '../../src/chat/knowledge-sources';
 import { KnowledgeSheet } from '../../src/chat/knowledge-sheet';
 import { ModelSheet } from '../../src/chat/model-sheet';
 import { GitGraphSheet } from '../../src/chat/git-graph-sheet';
@@ -3539,6 +3540,7 @@ function CollapsibleUserText({
         <MessageImages images={row.images} theme={theme} onPreview={onPreviewImage} />
       ) : null}
       {answer ? <Markdown text={answer} citations={answerCitations} theme={theme} /> : null}
+      {answer && !row.streaming ? <KnowledgeSources parts={parts} theme={theme} /> : null}
 
       {/* 合并行在流式期间不挂操作按钮：这一轮还没结束，按钮出现在中间会
           让人以为轮次已经收尾。轮末快照追平后 streaming 消失，按钮自然出现。 */}

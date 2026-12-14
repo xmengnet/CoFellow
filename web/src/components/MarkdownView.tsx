@@ -8,6 +8,7 @@ import { Check, Copy } from 'lucide-react';
 import { WrapText } from 'lucide-react';
 import clsx from 'clsx';
 import { IconButton } from '../ui/primitives';
+import { applyKnowledgeCitations } from '../lib/knowledge-citations';
 import { MermaidBlock } from './MermaidBlock';
 import { SvgBlock } from './SvgBlock';
 import { DiagramModal } from './DiagramModal';
@@ -155,6 +156,7 @@ export const MarkdownView = memo(function MarkdownView({
   className = '',
   variant = 'default',
 }: MarkdownViewProps) {
+  const markdownSource = applyKnowledgeCitations(content || '');
   const markdownComponents = {
     ...components,
     img: ({ node: _node, ...props }: ComponentPropsWithoutRef<'img'> & { node?: unknown }) => (
@@ -176,7 +178,7 @@ export const MarkdownView = memo(function MarkdownView({
         remarkPlugins={[remarkGfm, remarkBreaks]}
         skipHtml
       >
-        {content || ''}
+        {markdownSource}
       </ReactMarkdown>
     </div>
   );
