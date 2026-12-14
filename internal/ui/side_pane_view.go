@@ -931,7 +931,7 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 		app.sidePaneBody(c, func() {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				for _, chunk := range data.Chunks {
-					app.renderKnowledgeChunkCard(c, tk, chunk)
+					app.renderKnowledgeChunkCard(c, tk, data, chunk)
 				}
 			})
 		})
@@ -940,9 +940,14 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 
 // renderKnowledgeChunkCard 单个分块卡片：序号 + token 数 + 正文预览。
 //
-// 正文限制为固定行数并以省略号截断（Rows），避免长分块把卡片撑成一整屏；
-// 整张卡片可点击，打开完整条目并在开头标注该分块，兼顾「快速浏览」与「核对全文」。
-func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, chunk knowledge.Chunk) {
+// 正文默认限制为固定行数并以省略号截断（Rows），避免长分块把卡片撑成一整屏；
+// 右上角箭头按块原位展开/收起本块全文，不会拿条目全文顶替这一块。
+// 卡片其余区域仍可点击打开完整条目并在开头标注该分块，供核对上下文。
+func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, data *KnowledgeChunksTabData, chunk knowledge.Chunk) {
+	if data.Expanded == nil {
+		data.Expanded = make(map[string]bool)
+	}
+	expanded := data.Expanded[chunk.ID]
 	card := layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined, Clickable: true})
 	card.Children(func() {
 		ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Children(func() {
@@ -961,12 +966,27 @@ func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, ch
 				display.Text(c, fmt.Sprintf("字节 %d–%d", chunk.CharStart, chunk.CharEnd), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
-				// 展开提示：告诉用户点卡片能看全文，避免截断后误以为分块只有这么短。
-				display.Icon(c, lucide.Maximize2(), display.IconProps{Size: display.IconSmall}).
-					TextColor(tk.TextTertiary)
+				// 展开按钮：只切换这一块的全文；嵌套按钮是命中链最深节点，
+				// 点击它不会同时触发卡片的「打开条目全文」。
+				icon := lucide.Maximize2()
+				tip := "展开本块全文"
+				if expanded {
+					icon = lucide.Minimize2()
+					tip = "收起本块"
+				}
+				btn := iconButton(c, icon, iconButtonProps{
+					Label: "Toggle chunk expansion", Tip: tip, Size: iconBtnSmall, Active: expanded,
+				})
+				if btn.Clicked() {
+					data.Expanded[chunk.ID] = !expanded
+				}
 			})
+			rows := knowledgeChunkPreviewRows
+			if expanded {
+				rows = 0
+			}
 			display.Text(c, chunk.Text, display.TextProps{
-				FontSize: FontSmall, Type: display.TextSecondary, Rows: knowledgeChunkPreviewRows,
+				FontSize: FontSmall, Type: display.TextSecondary, Rows: rows,
 			})
 		})
 	})

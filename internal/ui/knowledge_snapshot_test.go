@@ -152,6 +152,12 @@ func TestKnowledgeChunksSnapshot(t *testing.T) {
 	app.Knowledge = svc
 	app.OpenKnowledgeBase(base.ID)
 	app.OpenKnowledgeChunks(item.ID)
+	// 首块展开全文：快照同时覆盖折叠态与展开态的卡片布局。
+	for _, tab := range app.SidePaneTabs {
+		if data, ok := tab.Data.(*KnowledgeChunksTabData); ok && len(data.Chunks) > 0 {
+			data.Expanded = map[string]bool{data.Chunks[0].ID: true}
+		}
+	}
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()

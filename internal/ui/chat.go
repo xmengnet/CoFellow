@@ -1455,6 +1455,11 @@ func (app *ChatApp) View(c *ui.Context) {
 	app.pruneEmptyImportFallbackProject()
 	// 帧首记录导航位置：所有能改变「会话/草稿/视图 tab」的入口都会被集中捕获。
 	app.syncNavigationHistory()
+	// 侧栏归属跟随主视图：知识库里打开的 Chunks/预览页签不能带进对话或草稿，
+	// 切回知识库时再按快照恢复。
+	app.mu.Lock()
+	app.syncSidePaneOwnerForViewLocked()
+	app.mu.Unlock()
 
 	// 输入区工具条热键：Ctrl+M 开模型面板、Ctrl+T 循环思考档位、Ctrl+Shift+M 循环权限档位。
 	// 放在 View 帧首而不是输入框内：三个都是工具栏级动作，焦点在别处时也应生效。

@@ -49,6 +49,10 @@ type KnowledgeChunksTabData struct {
 	ItemTitle string
 	// Chunks 按序号排列；渲染时每块一张卡片。
 	Chunks []knowledge.Chunk
+	// Expanded 按分块 ID 记录卡片是否展开本块全文。
+	// 展开只影响这一块：不能拿条目全文顶替，否则用户核对切分质量时
+	// 会被整篇文档的大段无关内容打断。
+	Expanded map[string]bool
 }
 
 // TraceTabData 调用轨迹标签页的载荷：保存身份、展开态与短缓存。
@@ -288,6 +292,39 @@ func (app *ChatApp) switchSidePaneOwnerLocked(ownerKey string) {
 		return
 	}
 	app.resetSidePaneStateLocked()
+}
+
+// knowledgeSidePaneOwnerKey 是知识库主视图的侧栏归属键。
+// 知识库不是会话：在知识库里打开的「查看 Chunks / 条目预览」只属于该视图，
+// 不能带进对话、自动化、插件市场或新任务草稿的侧栏。
+const knowledgeSidePaneOwnerKey = "__knowledge_view__"
+
+// syncSidePaneOwnerForViewLocked 让侧栏工作副本跟随当前主视图。
+// 调用方需持有 app.mu。知识库视图有独立所有者；其余视图回到当前会话或草稿。
+// 切走再切回知识库时，Chunks 页签按所有者快照原样恢复。
+func (app *ChatApp) syncSidePaneOwnerForViewLocked() {
+	if app.ActiveTab == 3 {
+		app.switchSidePaneOwnerLocked(knowledgeSidePaneOwnerKey)
+		return
+	}
+	if app.sidePaneOwnerKey != knowledgeSidePaneOwnerKey {
+		return
+	}
+	ownerKey := draftKeyNewTask
+	if app.CurrentSession != nil && app.CurrentSession.ID != "" {
+		ownerKey = app.CurrentSession.ID
+	}
+	app.switchSidePaneOwnerLocked(ownerKey)
+}
+
+// ensureKnowledgeSidePaneOwner 在知识库视图打开面板页签前生效一次归属切换。
+// 不依赖「本帧 View 已经跑过」：行菜单可能在切到知识库的同一帧里被点开。
+func (app *ChatApp) ensureKnowledgeSidePaneOwner() {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.ActiveTab == 3 {
+		app.switchSidePaneOwnerLocked(knowledgeSidePaneOwnerKey)
+	}
 }
 
 // promoteDraftSidePaneStateLocked 把草稿态的面板状态交给刚创建的会话。

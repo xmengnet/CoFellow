@@ -838,6 +838,7 @@ func (app *ChatApp) OpenKnowledgeChunks(itemID string) {
 	}
 	// 独立列表视图而不是拼成 Markdown 全文：分块需要序号徽标、token 数
 	// 与逐块卡片，拼成全文会丢掉这些结构，也没法单独复制某一块。
+	app.ensureKnowledgeSidePaneOwner()
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "knowledge-chunks:" + item.ID,
 		Kind:     SidePaneTabKnowledgeChunks,
@@ -861,6 +862,7 @@ func (app *ChatApp) OpenKnowledgeItemView(itemID string) {
 		return
 	}
 
+	app.ensureKnowledgeSidePaneOwner()
 	app.OpenFileTab("knowledge://"+item.ID+"/"+item.Title, item.Content)
 }
 
