@@ -270,6 +270,10 @@ func RenderWithOptions(d *Diagram, th render.Theme, opts Options) (string, error
 		}
 	}
 
+	// Multiple transitions out of a choice/fork can anchor their labels at the
+	// same midpoint; nudge them apart before painting.
+	resolveTransitionLabelOverlaps(trLabels, boxes, frames)
+
 	// Notes with a position are placed next to their state after layout, so
 	// they never push the rest of the diagram around.
 	for _, nb := range notes {
@@ -569,4 +573,57 @@ func boxByID(boxes []*stateBox, id string) *stateBox {
 // noteOverlapsBox reports whether a note sits on a state box, with a margin.
 func noteOverlapsBox(n *noteBox, b *stateBox, margin float64) bool {
 	return math.Abs(n.x-b.x) < n.w/2+b.w/2+margin && math.Abs(n.y-b.y) < n.h/2+b.h/2+margin
+}
+
+// resolveTransitionLabelOverlaps moves later transition labels off an earlier
+// label or a state box. It keeps the offset local (a few label heights) so the
+// label still belongs to its edge.
+func resolveTransitionLabelOverlaps(labels []*edgeLabel, boxes []*stateBox, frames []frame) {
+	var placed []*edgeLabel
+	for _, l := range labels {
+		if l == nil || l.text == "" {
+			continue
+		}
+		ox, oy := l.x, l.y
+		if !labelCollides(l, placed, boxes, frames) {
+			placed = append(placed, l)
+			continue
+		}
+		stepX, stepY := l.w/2+6, l.h+4
+		candidates := [][2]float64{
+			{0, -stepY}, {0, stepY}, {-stepX, 0}, {stepX, 0},
+			{-stepX, -stepY}, {stepX, -stepY}, {-stepX, stepY}, {stepX, stepY},
+			{0, -2 * stepY}, {0, 2 * stepY},
+		}
+		for _, off := range candidates {
+			l.x, l.y = ox+off[0], oy+off[1]
+			if !labelCollides(l, placed, boxes, frames) {
+				break
+			}
+		}
+		placed = append(placed, l)
+	}
+}
+
+func labelCollides(l *edgeLabel, placed []*edgeLabel, boxes []*stateBox, frames []frame) bool {
+	for _, p := range placed {
+		if rectsOverlap(l.x, l.y, l.w, l.h, p.x, p.y, p.w, p.h, 4) {
+			return true
+		}
+	}
+	for _, b := range boxes {
+		if rectsOverlap(l.x, l.y, l.w, l.h, b.x, b.y, b.w, b.h, 4) {
+			return true
+		}
+	}
+	for _, f := range frames {
+		if rectsOverlap(l.x, l.y, l.w, l.h, f.x, f.y, f.w, f.h, 4) {
+			return true
+		}
+	}
+	return false
+}
+
+func rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh, margin float64) bool {
+	return math.Abs(ax-bx) < (aw+bw)/2+margin && math.Abs(ay-by) < (ah+bh)/2+margin
 }
