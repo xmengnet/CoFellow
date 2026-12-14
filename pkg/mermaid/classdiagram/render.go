@@ -16,10 +16,10 @@ import (
 // padding 5, textHeight 10) with the 10px font of class/styles.js.
 const (
 	classFontSize    = 10.0
-	classTextHeight  = 13.0
-	classPadding     = 5.0
+	classTextHeight  = 14.0
+	classPadding     = 8.0
 	classDividerMarg = 10.0
-	classMinWidth    = 60.0
+	classMinWidth    = 70.0
 	classDiagramPad  = 20.0
 )
 
@@ -385,7 +385,10 @@ func measureClasses(d *Diagram, th render.Theme) []*classBox {
 				width = w
 			}
 		}
-		b.w = math.Max(width+2*classPadding+4, classMinWidth)
+		// The measured font and the font MyGo paints with can differ slightly;
+		// keep a percentage safety margin so a member line never touches the
+		// border (the previous 5px padding clipped "+double radius").
+		b.w = math.Max(width*1.08+2*classPadding+6, classMinWidth)
 
 		y := classPadding
 		y += float64(len(b.titleLines)) * classTextHeight
