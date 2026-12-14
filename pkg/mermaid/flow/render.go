@@ -33,7 +33,7 @@ func Render(d *diagram.Diagram, th render.Theme) (string, error) {
 // RenderWithOptions is Render with explicit layout spacing.
 func RenderWithOptions(d *diagram.Diagram, th render.Theme, opts Options) (string, error) {
 	if d == nil || len(d.Nodes) == 0 {
-		return empty("flowchart"), nil
+		return render.EmptySVG(), nil
 	}
 	measureNodes(d, th)
 
@@ -285,10 +285,6 @@ func diagramBounds(d *diagram.Diagram, clusters map[string]*diagram.Subgraph) (m
 		return 0, 0, 0, 0
 	}
 	return
-}
-
-func empty(kind string) string {
-	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" width="100" height="40"></svg>` + "\n"
 }
 
 // canUseCompound reports whether every subgraph can be a dagre compound node:

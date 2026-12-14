@@ -2,6 +2,8 @@ package mermaid
 
 import (
 	"strings"
+
+	"liyp.cc/cofellow/pkg/mermaid/diagram"
 )
 
 // Kind 是 Mermaid 图表类型标识。
@@ -73,27 +75,7 @@ func unsupportedChartName(src string) (string, bool) {
 
 // stripFrontmatter 去除 Mermaid YAML Frontmatter 并提取 title。
 func stripFrontmatter(src string) (body, title string) {
-	lines := strings.Split(src, "\n")
-	i := 0
-	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
-		i++
-	}
-	if i < len(lines) && strings.TrimSpace(lines[i]) == "---" {
-		j := i + 1
-		for j < len(lines) && strings.TrimSpace(lines[j]) != "---" {
-			j++
-		}
-		if j < len(lines) {
-			for _, l := range lines[i+1 : j] {
-				k, v, ok := strings.Cut(l, ":")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "title") {
-					title = strings.Trim(strings.TrimSpace(v), `"'`)
-				}
-			}
-			i = j + 1
-		}
-	}
-	return strings.Join(lines[i:], "\n"), title
+	return diagram.StripFrontmatter(src)
 }
 
 // effectiveLines returns the diagram body without front matter, comments and

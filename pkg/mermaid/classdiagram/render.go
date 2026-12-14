@@ -43,7 +43,7 @@ func RenderWithOptions(d *Diagram, th render.Theme, opts Options) (string, error
 		return "", fmt.Errorf("classdiagram: nil diagram")
 	}
 	if len(d.Classes) == 0 && len(d.Relations) == 0 && len(d.Notes) == 0 {
-		return emptySVG(), nil
+		return render.EmptySVG(), nil
 	}
 	boxes := measureClasses(d, th)
 	notes := measureNotes(d, th)
@@ -635,8 +635,4 @@ func parseFloat(s string) (float64, error) {
 		return 0, err
 	}
 	return f, nil
-}
-
-func emptySVG() string {
-	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" width="100" height="40"></svg>` + "\n"
 }

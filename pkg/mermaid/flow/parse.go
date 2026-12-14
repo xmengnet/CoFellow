@@ -18,7 +18,7 @@ import (
 // multi-edge groups, subgraphs, classDef/class/style/linkStyle. Unknown
 // syntax produces a *ParseError with a line number instead of being dropped.
 func Parse(src string) (*diagram.Diagram, error) {
-	src, frontTitle := stripYAMLFrontmatter(src)
+	src, frontTitle := diagram.StripFrontmatter(src)
 	d := &diagram.Diagram{
 		Direction: diagram.TD,
 		Nodes:     []*diagram.Node{},
@@ -35,33 +35,6 @@ func Parse(src string) (*diagram.Diagram, error) {
 		d.Title = frontTitle
 	}
 	return d, nil
-}
-
-// stripYAMLFrontmatter removes a leading `---` block and returns its title,
-// mirroring what Mermaid's preprocess step does. The public Render already
-// strips front matter, but Parse stays usable on its own (and on Mermaid's
-// diagram corpus, whose files carry a description block).
-func stripYAMLFrontmatter(src string) (body, title string) {
-	lines := strings.Split(src, "\n")
-	i := 0
-	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
-		i++
-	}
-	if i >= len(lines) || strings.TrimSpace(lines[i]) != "---" {
-		return src, ""
-	}
-	j := i + 1
-	for j < len(lines) && strings.TrimSpace(lines[j]) != "---" {
-		k, v, ok := strings.Cut(lines[j], ":")
-		if ok && strings.EqualFold(strings.TrimSpace(k), "title") {
-			title = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-		j++
-	}
-	if j >= len(lines) {
-		return src, title
-	}
-	return strings.Join(lines[j+1:], "\n"), title
 }
 
 // ParseError is a flowchart syntax error with a 1-based source line.

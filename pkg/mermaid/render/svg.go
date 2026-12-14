@@ -464,3 +464,11 @@ func Number(f float64) string {
 	}
 	return fmt.Sprintf("%.2f", f)
 }
+
+// EmptySVG is the placeholder every renderer returns for a diagram with no
+// drawable content.
+func EmptySVG() string {
+	d := NewDoc()
+	d.SetSize(100, 40)
+	return d.String()
+}

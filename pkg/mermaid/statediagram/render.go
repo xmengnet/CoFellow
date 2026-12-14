@@ -49,7 +49,7 @@ func RenderWithOptions(d *Diagram, th render.Theme, opts Options) (string, error
 		return "", fmt.Errorf("statediagram: nil diagram")
 	}
 	if len(d.States) == 0 {
-		return emptySVG(), nil
+		return render.EmptySVG(), nil
 	}
 	fontSize := th.FontSize
 	if fontSize <= 0 {
@@ -569,8 +569,4 @@ func boxByID(boxes []*stateBox, id string) *stateBox {
 // noteOverlapsBox reports whether a note sits on a state box, with a margin.
 func noteOverlapsBox(n *noteBox, b *stateBox, margin float64) bool {
 	return math.Abs(n.x-b.x) < n.w/2+b.w/2+margin && math.Abs(n.y-b.y) < n.h/2+b.h/2+margin
-}
-
-func emptySVG() string {
-	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" width="100" height="40"></svg>` + "\n"
 }
