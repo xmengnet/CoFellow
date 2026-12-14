@@ -17,6 +17,7 @@ const (
 	KindER        Kind = "erDiagram"
 	KindPie       Kind = "pie"
 	KindGantt     Kind = "gantt"
+	KindGitGraph  Kind = "gitGraph"
 )
 
 // DetectKind 读取源码首个有效行判定图表类型。
@@ -41,6 +42,8 @@ func DetectKind(src string) Kind {
 			return KindPie
 		case lower == "gantt" || strings.HasPrefix(lower, "gantt "):
 			return KindGantt
+		case strings.HasPrefix(lower, "gitgraph"):
+			return KindGitGraph
 		}
 		return KindFlowchart
 	}
@@ -56,7 +59,7 @@ func unsupportedChartName(src string) (string, bool) {
 		}
 		lower := strings.ToLower(line)
 		for _, prefix := range []string{
-			"journey", "mindmap", "timeline", "gitgraph",
+			"journey", "mindmap", "timeline",
 			"quadrantchart", "xychart", "sankey", "block-beta",
 			"packet-beta", "architecture", "architecture-beta",
 			"requirementdiagram", "kanban", "treemap", "zenuml",

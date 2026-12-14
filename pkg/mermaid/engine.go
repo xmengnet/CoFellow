@@ -7,6 +7,7 @@ import (
 	"liyp.cc/cofellow/pkg/mermaid/erdiagram"
 	"liyp.cc/cofellow/pkg/mermaid/flow"
 	"liyp.cc/cofellow/pkg/mermaid/gantt"
+	"liyp.cc/cofellow/pkg/mermaid/gitgraph"
 	"liyp.cc/cofellow/pkg/mermaid/pie"
 	"liyp.cc/cofellow/pkg/mermaid/render"
 	"liyp.cc/cofellow/pkg/mermaid/sequence"
@@ -72,6 +73,15 @@ func renderNew(body, title string, opt ThemeOptions) (string, error) {
 			d.Title = title
 		}
 		return gantt.Render(d, th)
+	case KindGitGraph:
+		d, err := gitgraph.Parse(body)
+		if err != nil {
+			return "", err
+		}
+		if title != "" {
+			d.Title = title
+		}
+		return gitgraph.Render(d, th)
 	}
 	if name, ok := unsupportedChartName(body); ok {
 		return "", fmt.Errorf("%w: %s", ErrUnsupportedChartType, name)
