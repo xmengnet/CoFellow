@@ -42,7 +42,11 @@ const (
 
 // ToolSearchTool 按关键词检索被延迟加载的工具，并返回其完整 schema。
 type ToolSearchTool struct {
-	// Registry 是检索目录的唯一来源；为 nil 时查询恒为空。
+	// Registry 是检索目录的兜底来源；为 nil 时查询恒为空。
+	//
+	// 执行期优先用 ctx 里的本轮注册表快照（见 catalogRegistry）：MCP 与插件
+	// 工具是按会话/项目叠加在快照上的，并不进基础 Registry；只看这个字段
+	// 会让已经公告过的工具永远检索不到，按需加载直接死锁。
 	Registry *tools.Registry
 }
 
@@ -100,7 +104,7 @@ func (t *ToolSearchTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 		maxResults = ToolSearchDefaultResults
 	}
 
-	catalog := t.deferrableCatalog()
+	catalog := deferrableCatalog(t.catalogRegistry(ctx))
 	names := searchDeferredTools(query, catalog, maxResults)
 	if len(names) == 0 {
 		return fmt.Sprintf("没有匹配的按需加载工具：%q。可用 select:<name> 精确指定，或换一组关键词。", query), nil
@@ -133,12 +137,28 @@ func (t *ToolSearchTool) Execute(ctx context.Context, rawInput json.RawMessage) 
 	return sb.String(), nil
 }
 
-// deferrableCatalog 返回当前注册表里所有按需加载工具的元数据（按名称升序）。
-func (t *ToolSearchTool) deferrableCatalog() []tools.ToolMetadata {
-	if t == nil || t.Registry == nil {
+// catalogRegistry 返回本次检索使用的工具目录。
+//
+// 优先取本轮注册表快照：执行循环在每轮开始把 turnRegistry（基础 + 本会话的
+// 插件/MCP 工具）放进 ctx，工具实例本身却挂在基础 Registry 里；只读
+// t.Registry 会把按会话叠加的那一层全部漏掉。只有脱离执行循环的旧调用
+// （测试、无会话路径）才回落到字段。
+func (t *ToolSearchTool) catalogRegistry(ctx context.Context) *tools.Registry {
+	if reg := tools.RegistryFromContext(ctx); reg != nil {
+		return reg
+	}
+	if t == nil {
 		return nil
 	}
-	all := t.Registry.List()
+	return t.Registry
+}
+
+// deferrableCatalog 返回注册表里所有按需加载工具的元数据（按名称升序）。
+func deferrableCatalog(reg *tools.Registry) []tools.ToolMetadata {
+	if reg == nil {
+		return nil
+	}
+	all := reg.List()
 	out := make([]tools.ToolMetadata, 0, len(all))
 	for _, meta := range all {
 		if meta.Deferrable {

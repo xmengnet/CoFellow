@@ -146,6 +146,44 @@ func TestToolSearchNilRegistry(t *testing.T) {
 	}
 }
 
+// TestToolSearchPrefersContextRegistry 检索目录必须跟随本轮注册表快照。
+//
+// MCP/插件工具按会话叠加在快照上，并不进基础 Registry；工具实例本身却挂在
+// 基础 Registry 里。只读工具字段时，这些已经公告过的工具永远检索不到，
+// 按需加载模式下的整条 MCP 调用链直接死锁。
+func TestToolSearchPrefersContextRegistry(t *testing.T) {
+	base := tools.NewRegistry()
+	tool := &ToolSearchTool{Registry: base}
+	if err := base.Register(tool); err != nil {
+		t.Fatalf("register ToolSearch: %v", err)
+	}
+	session := base.With(stubDeferrableTool{meta: tools.ToolMetadata{
+		Name:        "mcp__mygo-music__play",
+		Description: "Play a track",
+		Deferrable:  true,
+	}})
+
+	// 没有 ctx 快照时保持旧口径：只看工具自带注册表，会话层工具不可见。
+	out, err := tool.Execute(t.Context(), []byte(`{"query":"select:mcp__mygo-music__play"}`))
+	if err != nil {
+		t.Fatalf("execute without ctx registry: %v", err)
+	}
+	if names := ParsePromotedToolNames(out); len(names) != 0 {
+		t.Fatalf("base registry must not see session tools: %v (%s)", names, out)
+	}
+
+	// 执行循环的路径：ctx 里带着本轮快照，必须能取回会话层工具。
+	ctx := tools.ContextWithRegistry(t.Context(), session)
+	out, err = tool.Execute(ctx, []byte(`{"query":"select:mcp__mygo-music__play"}`))
+	if err != nil {
+		t.Fatalf("execute with ctx registry: %v", err)
+	}
+	names := ParsePromotedToolNames(out)
+	if len(names) != 1 || names[0] != "mcp__mygo-music__play" {
+		t.Fatalf("ctx registry must expose session tools: %v (%s)", names, out)
+	}
+}
+
 // TestToolSearchMetadataIsResident ToolSearch 自己必须是常驻工具：
 // 它若被延迟加载，模型永远无法取回任何 schema。
 func TestToolSearchMetadataIsResident(t *testing.T) {
