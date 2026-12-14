@@ -40,8 +40,10 @@ export function KnowledgeSources({ parts, theme }: { parts: RowPart[]; theme: Th
             style={({ pressed }) => [
               styles.chip,
               {
-                backgroundColor: pressed ? theme.fillSecondary : theme.fillSecondary,
+                backgroundColor: theme.fillSecondary,
                 borderColor: theme.border,
+                // 按压反馈用透明度：不依赖主题 token 的深浅差，任意主题下都可见。
+                opacity: pressed ? 0.6 : 1,
               },
             ]}
           >
