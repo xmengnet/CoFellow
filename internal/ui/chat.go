@@ -618,9 +618,17 @@ type ChatApp struct {
 	// DraftWorktreeUsed 记录本次草稿提交是否真的创建了 worktree（首条消息建会话时用）。
 	// 与 DraftWorktree 分开是因为后者在提交时立刻被清空。
 	DraftWorktreeUsed bool
-	// WorktreeManagerOpen / WorktreeManagerProjectPath 是 Worktrees 管理弹窗。
+	// WorktreeManagerOpen 是设备级 Worktrees 管理弹窗的开关。
+	//
+	// 列表按受管根统一扫描（含归属项目已不存在的遗留 worktree），异步加载：
+	// 受管根下可能积压几十个 worktree，不能每帧跑 git。
 	WorktreeManagerOpen        bool
-	WorktreeManagerProjectPath string
+	WorktreeManagerLoading     bool
+	WorktreeManagerLoaded      bool
+	WorktreeManagerDeleting    bool
+	WorktreeManagerErr         string
+	WorktreeManagerEntries     []WorktreeEntry
+	WorktreeManagerConfirmPath string
 	// WorktreeCardCollapsed 是会话开头「已创建 worktree」卡片的折叠态（默认展开）。
 	// 会话级 UI 状态：切换任务时复位，保证每段对话第一次看到的是完整创建记录。
 	WorktreeCardCollapsed bool
@@ -2978,6 +2986,9 @@ func (app *ChatApp) OpenSettings(section SettingsSectionID) {
 	// 远程设备的网关地址输入框同理：每次打开都从 remote.json 重灌，
 	// 丢弃上次未保存的编辑（见 syncRemoteGatewayDraft 的哨兵说明）。
 	app.remoteGatewayDraftFor = gatewayDraftResync
+	// Worktrees 列表是缓存：每次打开设置都重新扫描，避免刚创建/删除过的
+	// worktree 在设置页里还是旧状态。
+	app.WorktreeManagerLoaded = false
 	app.SettingsOpen = true
 }
 

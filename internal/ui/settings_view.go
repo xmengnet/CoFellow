@@ -180,6 +180,8 @@ func (app *ChatApp) settingsContent(c *ui.Context, tk *theme.Tokens) {
 			app.renderSettingsPlugins(c, tk)
 		case SettingsSectionProjects:
 			app.renderSettingsProjects(c, tk)
+		case SettingsSectionWorktrees:
+			app.renderSettingsWorktrees(c, tk)
 		case SettingsSectionUsage:
 			app.renderSettingsUsage(c, tk)
 		case SettingsSectionAppearance:

@@ -307,14 +307,15 @@ func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 			total++
 		}
 	}
-	// 19 = 基础设置 5 + Agent 能力 10 + 数据与统计 4。
+	// 20 = 基础设置 5 + Agent 能力 10 + 数据与统计 5。
 	// 「远程设备」于 2026-11-27 加入基础设置组（手机远控落地，见
 	// docs/status/remote-control-implementation-plan-2026-11-27.md）；
 	// 「行为与工具」于 2026-12-01 加入 Agent 能力组；
 	// 「知识库」于 2026-12-05 加入 Agent 能力组（全局嵌入/重排与默认参数上移设置页）；
-	// 「语音」于 2026-12-05 加入 Agent 能力组（语音转写模型与识别语言）。
-	if total != 19 {
-		t.Errorf("expected 19 nav sections (5 + 10 + 4), got %d", total)
+	// 「语音」于 2026-12-05 加入 Agent 能力组（语音转写模型与识别语言）；
+	// 「Worktrees」于 2026-12-14 加入数据与统计组（设备级 worktree 管理）。
+	if total != 20 {
+		t.Errorf("expected 20 nav sections (5 + 10 + 5), got %d", total)
 	}
 }
 

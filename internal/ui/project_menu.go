@@ -39,11 +39,13 @@ func (app *ChatApp) projectContextMenu(c *ui.Context, row ui.Element, p *Project
 			if menuRow(c, m.Item(), tk, "编辑项目", lucide.Pencil(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "edit_project")
 			}
-			// Worktrees 管理只在 Git 项目上出现：非 Git 目录没有 worktree 可管。
+			// Worktrees 管理只在 Git 项目上出现（作为入口门槛）；弹窗本身是
+			// 设备级列表，会列出所有项目的受管 worktree（含遗留项）。
 			if app.canManageWorktrees(p.Path) {
 				if menuRow(c, m.Item(), tk, "Worktrees…", lucide.GitBranch(), "", false) {
-					app.WorktreeManagerProjectPath = p.Path
 					app.WorktreeManagerOpen = true
+					app.WorktreeManagerConfirmPath = ""
+					app.RefreshWorktreeManager()
 				}
 			}
 			if menuRow(c, m.Item(), tk, "置顶", lucide.Pin(), "", false) {

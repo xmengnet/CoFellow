@@ -46,7 +46,9 @@ const (
 	// 数据与统计
 	SettingsSectionUsage    SettingsSectionID = "usage"
 	SettingsSectionProjects SettingsSectionID = "projects"
-	SettingsSectionArchives SettingsSectionID = "archives"
+	// SettingsSectionWorktrees 按设备管理本机所有受管 worktree（对齐原版设置页）。
+	SettingsSectionWorktrees SettingsSectionID = "worktrees"
+	SettingsSectionArchives  SettingsSectionID = "archives"
 	// SettingsSectionImport 从原生 ZCode 导入记忆与会话（见 docs/status/zcode-import-onboarding-spec.md）。
 	SettingsSectionImport SettingsSectionID = "import"
 )
@@ -96,6 +98,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 		Sections: []SettingsSectionMeta{
 			{ID: SettingsSectionUsage, Label: "使用统计", Icon: lucide.ChartBar},
 			{ID: SettingsSectionProjects, Label: "项目", Icon: lucide.Folder},
+			{ID: SettingsSectionWorktrees, Label: "Worktrees", Icon: lucide.GitBranch},
 			{ID: SettingsSectionArchives, Label: "归档管理", Icon: lucide.Archive},
 			{ID: SettingsSectionImport, Label: "导入 ZCode 数据", Icon: lucide.HardDriveDownload},
 		},

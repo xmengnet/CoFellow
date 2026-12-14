@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"liyp.cc/cofellow/internal/worktree"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -22,7 +24,7 @@ import (
 
 // 本文件承担 Git worktree 的桌面入口：
 //   - 草稿态勾选「在新 worktree 中运行」并在首条消息时创建 worktree；
-//   - 项目菜单里的 Worktrees 管理弹窗（查看 / 打开 / 删除）；
+//   - 项目菜单里的 Worktrees 管理弹窗（设备级列表 / 删除）；
 //
 // 核心心智（对齐原版 docs/git/worktree.md §1.1）：
 // **worktree 不是新项目，它只是会话的 cwd。** 项目身份、记忆、权限规则
@@ -42,8 +44,8 @@ func worktreeRootFor() string {
 
 // projectWorktreeLayout 返回某个项目下的受管布局。
 //
-// 按项目哈希分目录：同一个仓库的 worktree 聚在一起，也与项目记忆哈希同源，
-// 管理弹窗里不会混入其它仓库的 worktree。
+// 按项目哈希分目录：同一个仓库的 worktree 聚在一起，也与项目记忆哈希同源。
+// 管理弹窗是设备级的，会把所有项目哈希目录一起扫描。
 func projectWorktreeLayout(projectPath string) worktree.Layout {
 	return worktree.Layout{
 		Root: filepath.Join(worktreeRootFor(), store.ComputeProjectHash(projectPath)),
@@ -141,55 +143,141 @@ func (app *ChatApp) renderDraftWorktreeToggle(c *ui.Context, tk *theme.Tokens) {
 	}
 }
 
-// renderWorktreeManagerEntry 在项目右键菜单里提供「Worktrees…」入口的条件判断。
-// 非 Git 项目不显示（与 worktree 入口同一门槛）。
+// canManageWorktrees 在项目右键菜单里提供「Worktrees…」入口的条件判断。
+// 非 Git 项目不显示（与 worktree 入口同一门槛）；弹窗内容是设备级的。
 func (app *ChatApp) canManageWorktrees(projectPath string) bool {
 	return canUseWorktreeFor(projectPath)
 }
 
-// WorktreeEntry 是管理弹窗里的一行（渲染所需的只读事实）。
+// WorktreeEntry 是管理弹窗里的一行（设备级扫描 + 会话归属的只读视图）。
 type WorktreeEntry struct {
-	Path     string
-	Head     string
-	Branch   string
-	Detached bool
-	Dirty    bool
+	Path          string
+	SourceRepo    string
+	ProjectID     string
+	ProjectName   string
+	RepoName      string
+	Bucket        string
+	Head          string
+	Subject       string
+	Branch        string
+	Detached      bool
+	Missing       bool
+	SourceMissing bool
+	// Incomplete 表示目录还在但 .git 已没了（上次删除没删干净）。
+	Incomplete bool
 	// TaskCount 是当前已知的、cwd 落在这个 worktree 里的会话数。
 	TaskCount int
-	// Managed 表示它位于本应用的受管布局内（否则不提供删除）。
-	Managed bool
+	// TaskID / TaskTitle 是使用它的任务里创建最早的一个（原版用它当主标题与「打开任务」目标）。
+	TaskID    string
+	TaskTitle string
+	// Dirty / DirtyCount 是未提交改动；原版列表的「有改动」标签。
+	Dirty      bool
+	DirtyCount int
+	// Size 是目录占用估算（字节）。
+	Size int64
 }
 
-// ListProjectWorktrees 列出某个项目下由本应用管理的 worktree（不含主 checkout）。
-func (app *ChatApp) ListProjectWorktrees(projectPath string) ([]WorktreeEntry, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// ListManagedWorktrees 扫描本机受管根下的全部 worktree（含遗留项）。
+//
+// 与原版 §3.10 一致：管理面按设备而不是按项目；归属项目来自任务或源仓库匹配，
+// 都匹配不到时归入「未关联项目」，仍然可见、可删。
+func (app *ChatApp) ListManagedWorktrees() ([]WorktreeEntry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	all, err := worktree.List(ctx, projectPath)
+	projects := app.worktreeProjects()
+	repoRoots := make([]string, 0, len(projects))
+	for _, p := range projects {
+		if p == nil {
+			continue
+		}
+		if strings.TrimSpace(p.Path) != "" {
+			repoRoots = append(repoRoots, p.Path)
+		}
+	}
+	scanned, err := worktree.ScanManaged(ctx, worktreeRootFor(), repoRoots)
 	if err != nil {
 		return nil, err
 	}
-	layout := projectWorktreeLayout(projectPath)
-
-	// 统计每个 worktree 里的会话数（按 WorkspacePath 前缀匹配）。
-	sessions := app.sessionMetasForWorktreeCount()
-	out := make([]WorktreeEntry, 0, len(all))
-	for _, wt := range all {
-		// 跳过主 checkout：管理弹窗只列「新建出来的工作树」。
-		if filepath.Clean(wt.Path) == filepath.Clean(projectPath) {
-			continue
-		}
+	metas := app.sessionMetasForWorktreeCount()
+	out := make([]WorktreeEntry, 0, len(scanned))
+	for _, m := range scanned {
 		entry := WorktreeEntry{
-			Path:      wt.Path,
-			Head:      wt.Head,
-			Branch:    wt.Branch,
-			Detached:  wt.Detached,
-			Managed:   layout.IsManaged(wt.Path),
-			TaskCount: countSessionsUnder(sessions, wt.Path),
+			Path:          m.Path,
+			SourceRepo:    m.SourceRepo,
+			RepoName:      m.RepoName,
+			Bucket:        m.Bucket,
+			Head:          m.Head,
+			Subject:       m.Subject,
+			Branch:        m.Branch,
+			Detached:      m.Detached,
+			Missing:       m.Missing,
+			SourceMissing: m.SourceMissing,
+			Incomplete:    m.Incomplete,
+			Dirty:         m.Dirty,
+			DirtyCount:    m.DirtyCount,
+			Size:          m.Size,
 		}
+		entry.TaskCount, entry.TaskID, entry.TaskTitle = collectWorktreeSessions(metas, m.Path)
+		entry.ProjectID, entry.ProjectName = worktreeOwnerProject(m, projects, metas)
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+// worktreeProjects 读取项目实体列表；侧栏尚未加载时回落到项目表。
+func (app *ChatApp) worktreeProjects() []*ProjectItem {
+	app.mu.Lock()
+	projects := app.Projects
+	projectStore := app.ProjectStore
+	app.mu.Unlock()
+	if len(projects) > 0 {
+		return projects
+	}
+	if projectStore == nil {
+		return nil
+	}
+	list, err := projectStore.ListProjects()
+	if err != nil {
+		return nil
+	}
+	return list
+}
+
+// worktreeOwnerProject 推导 worktree 的归属项目。
+//
+// 顺序与原版一致：先看使用它的任务（project_id 是权威），没有任务时看源仓库
+// 与哪个项目绑定，最后按受管目录的哈希兜底。都找不到时归入「未关联项目」。
+func worktreeOwnerProject(m worktree.Managed, projects []*ProjectItem, metas []session.SessionMeta) (string, string) {
+	for i := range metas {
+		if !pathWithin(m.Path, metas[i].WorkspacePath) {
+			continue
+		}
+		pid := strings.TrimSpace(metas[i].ProjectID)
+		if pid == "" {
+			continue
+		}
+		for _, p := range projects {
+			if p != nil && p.ID == pid {
+				return p.ID, p.Name
+			}
+		}
+		return pid, pid
+	}
+	if m.SourceRepo != "" {
+		for _, p := range projects {
+			if p != nil && (pathWithin(p.Path, m.SourceRepo) || pathWithin(m.SourceRepo, p.Path)) {
+				return p.ID, p.Name
+			}
+		}
+		hash := store.ComputeProjectHash(m.SourceRepo)
+		for _, p := range projects {
+			if p != nil && store.ComputeProjectHash(p.Path) == hash {
+				return p.ID, p.Name
+			}
+		}
+	}
+	return "", "未关联项目"
 }
 
 // sessionMetasForWorktreeCount 返回用于统计会话数的元数据（辅助对话也算，它同样占用 cwd）。
@@ -208,122 +296,423 @@ func (app *ChatApp) sessionMetasForWorktreeCount() []session.SessionMeta {
 	return metas
 }
 
-// countSessionsUnder 统计 WorkspacePath 落在 path 前缀内的会话。
-func countSessionsUnder(metas []session.SessionMeta, path string) int {
-	clean := filepath.Clean(path) + string(filepath.Separator)
+// collectWorktreeSessions 统计 cwd 落在这个 worktree 里的任务数，
+// 并返回创建最早的任务（ID + 标题）；都为空时用任务数兜底当标题。
+func collectWorktreeSessions(metas []session.SessionMeta, path string) (int, string, string) {
 	count := 0
-	for _, m := range metas {
-		if strings.HasPrefix(filepath.Clean(m.WorkspacePath)+string(filepath.Separator), clean) {
-			count++
+	taskID := ""
+	title := ""
+	var earliest time.Time
+	for i := range metas {
+		if !pathWithin(path, metas[i].WorkspacePath) {
+			continue
+		}
+		count++
+		if count == 1 || (!metas[i].CreatedAt.IsZero() && (earliest.IsZero() || metas[i].CreatedAt.Before(earliest))) {
+			taskID = metas[i].ID
+			title = metas[i].Title
+			earliest = metas[i].CreatedAt
 		}
 	}
-	return count
+	if title == "" && count > 0 {
+		title = fmt.Sprintf("%d 个历史任务", count)
+	}
+	return count, taskID, title
 }
 
-// RemoveProjectWorktree 删除一个受管 worktree。
-//
-// 有多条会话使用它时拒绝删除：那些任务的 cwd 会变成不存在的目录，
-// 变成只读残留（原版 §3.11 同一语义）。无任务时才允许强制删除残留。
-func (app *ChatApp) RemoveProjectWorktree(projectPath, worktreePath string) error {
-	layout := projectWorktreeLayout(projectPath)
-	if !layout.IsManaged(worktreePath) {
-		return fmt.Errorf("只能删除由本应用创建的 worktree")
+// pathWithin 判断 path 是否等于 root 或位于 root 之下。
+func pathWithin(root, path string) bool {
+	root = filepath.Clean(strings.TrimSpace(root))
+	path = filepath.Clean(strings.TrimSpace(path))
+	if root == "" || root == "." || path == "" || path == "." {
+		return false
 	}
-	metas := app.sessionMetasForWorktreeCount()
-	if used := countSessionsUnder(metas, worktreePath); used > 0 {
-		return fmt.Errorf("仍有 %d 个任务在使用这个 worktree，请先删除或归档它们", used)
+	if path == root {
+		return true
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	// 无任务使用：即使有未提交改动也允许删除（确认由调用方 UI 负责）。
-	return worktree.Remove(ctx, projectPath, worktreePath, true)
+	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
-// renderWorktreeManager 渲染 Worktrees 管理弹窗。
+// RefreshWorktreeManager 异步重新扫描受管根并刷新管理弹窗。
 //
-// 极简实现：列表 + 「删除」按钮；不做「打开任务 / 在编辑器中打开」这类平台集成，
-// 避免引入文件管理器调用与跨平台差异。
+// 扫描要为每个 worktree 跑 git，不能放在渲染路径上；重复点击时复用进行中的加载。
+func (app *ChatApp) RefreshWorktreeManager() {
+	app.mu.Lock()
+	if app.WorktreeManagerLoading {
+		app.mu.Unlock()
+		return
+	}
+	app.WorktreeManagerLoading = true
+	app.WorktreeManagerErr = ""
+	app.mu.Unlock()
+
+	go func() {
+		entries, err := app.ListManagedWorktrees()
+		app.dispatchUI(func() {
+			app.mu.Lock()
+			app.WorktreeManagerLoading = false
+			app.WorktreeManagerLoaded = true
+			if err != nil {
+				app.WorktreeManagerErr = err.Error()
+			} else {
+				app.WorktreeManagerEntries = entries
+				app.WorktreeManagerErr = ""
+			}
+			app.mu.Unlock()
+		})
+	}()
+}
+
+// ensureWorktreeManagerLoaded 首次进入设置页时触发一次扫描。
+//
+// 设置页每帧都会调用它，因此加载失败也记为「已加载」，避免每帧重复扫描；
+// 用户可以用刷新按钮重试。
+func (app *ChatApp) ensureWorktreeManagerLoaded() {
+	app.mu.Lock()
+	loaded := app.WorktreeManagerLoaded
+	loading := app.WorktreeManagerLoading
+	app.mu.Unlock()
+	if !loaded && !loading {
+		app.RefreshWorktreeManager()
+	}
+}
+
+// startDeleteWorktree 在后台删除一个受管 worktree。
+//
+// 对齐原版 §3.11：有任务使用也允许删除，任务保留但变为只读；是否丢弃未提交
+// 改动由弹窗里的确认文案负责告知。删除过程不阻塞 UI。
+func (app *ChatApp) startDeleteWorktree(entry WorktreeEntry) {
+	app.mu.Lock()
+	if app.WorktreeManagerDeleting {
+		app.mu.Unlock()
+		return
+	}
+	app.WorktreeManagerDeleting = true
+	app.WorktreeManagerConfirmPath = ""
+	app.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		err := worktree.RemoveManaged(ctx, worktree.Managed{
+			Path:          entry.Path,
+			SourceRepo:    entry.SourceRepo,
+			SourceMissing: entry.SourceMissing,
+			Missing:       entry.Missing,
+			Incomplete:    entry.Incomplete,
+		})
+		app.dispatchUI(func() {
+			app.mu.Lock()
+			app.WorktreeManagerDeleting = false
+			if err != nil {
+				app.StatusMessage = "删除失败: " + err.Error()
+			} else {
+				app.StatusMessage = "已删除 worktree"
+			}
+			app.mu.Unlock()
+			app.RefreshWorktreeManager()
+		})
+	}()
+}
+
+// worktreeDeleteWarning 生成删除确认文案（原版按「有无任务 / 有无改动」分级提示）。
+func worktreeDeleteWarning(entry WorktreeEntry) string {
+	switch {
+	case entry.Missing:
+		return "目录已缺失，将只移除源仓库里的 worktree 登记。"
+	case entry.Incomplete:
+		return "上次删除没有完成，将删除剩下的目录。"
+	case entry.SourceMissing:
+		return "源仓库不存在，无法检查未提交改动；删除后不能恢复。"
+	case entry.TaskCount > 0 && entry.Dirty:
+		return fmt.Sprintf("%d 个任务使用它：任务会保留但变为只读；检测到 %d 个未提交改动，删除后不能恢复。", entry.TaskCount, entry.DirtyCount)
+	case entry.TaskCount > 0:
+		return fmt.Sprintf("%d 个任务使用它：任务会保留但变为只读；未提交改动和未跟踪文件会一并丢失。", entry.TaskCount)
+	case entry.Dirty:
+		return fmt.Sprintf("检测到 %d 个未提交改动，删除后不能恢复。", entry.DirtyCount)
+	default:
+		return "将删除 worktree 目录；未提交改动和未跟踪文件会一并丢失。"
+	}
+}
+
+// worktreeGroup 是管理弹窗里的项目分组。
+type worktreeGroup struct {
+	Name    string
+	Entries []WorktreeEntry
+}
+
+// groupWorktreeEntries 按归属项目分组，「未关联项目」固定排在最后。
+func groupWorktreeEntries(entries []WorktreeEntry) []worktreeGroup {
+	index := make(map[string]int)
+	groups := make([]worktreeGroup, 0, 4)
+	for _, entry := range entries {
+		name := entry.ProjectName
+		if name == "" {
+			name = "未关联项目"
+		}
+		i, ok := index[name]
+		if !ok {
+			i = len(groups)
+			index[name] = i
+			groups = append(groups, worktreeGroup{Name: name})
+		}
+		groups[i].Entries = append(groups[i].Entries, entry)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if groups[i].Name == "未关联项目" {
+			return false
+		}
+		if groups[j].Name == "未关联项目" {
+			return true
+		}
+		return groups[i].Name < groups[j].Name
+	})
+	return groups
+}
+
+// renderWorktreeManager 渲染设备级 Worktrees 管理弹窗。
+//
+// 列表包含所有项目的受管 worktree 与遗留项；数据由 RefreshWorktreeManager
+// 异步加载，渲染只读缓存，避免每帧启动 git 进程。
 func (app *ChatApp) renderWorktreeManager(c *ui.Context, tk *theme.Tokens) {
 	if !app.WorktreeManagerOpen {
 		return
 	}
-	projectPath := app.WorktreeManagerProjectPath
 
-	appModal(c, &app.WorktreeManagerOpen, 620, func() {
+	appModal(c, &app.WorktreeManagerOpen, 680, func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: 16}).TextColor(tk.Primary)
 				display.Text(c, "Worktrees", display.TextProps{FontSize: FontTitle, Strong: true})
-			})
-			display.Text(c, projectPath, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption, Code: true, Rows: 1,
+				display.Text(c, "本机 · 所有项目", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+				ui.Spacer(c)
+				refresh := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label("刷新 worktree 列表")
+				if refresh.Hovered() {
+					refresh.Background(tk.Fill)
+				}
+				refresh.Children(func() {
+					display.Text(c, "刷新", display.TextProps{FontSize: FontCaption})
+				})
+				if refresh.Clicked() {
+					app.RefreshWorktreeManager()
+				}
 			})
 
-			entries, err := app.ListProjectWorktrees(projectPath)
-			if err != nil {
-				display.Text(c, "读取失败："+err.Error(), display.TextProps{
+			if app.WorktreeManagerLoading {
+				display.Text(c, "正在扫描 worktree…", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontSmall,
+				})
+				return
+			}
+			if app.WorktreeManagerErr != "" {
+				display.Text(c, "读取失败："+app.WorktreeManagerErr, display.TextProps{
 					Type: display.TextDanger, FontSize: FontSmall,
 				})
 				return
 			}
-			if len(entries) == 0 {
+			if len(app.WorktreeManagerEntries) == 0 {
 				display.Text(c, "还没有 worktree。在新建任务时勾选「worktree」即可创建。",
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 				return
 			}
 
-			ui.Scroll(c).Vertical().MaxHeight(360).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					for _, e := range entries {
-						entry := e
-						ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).
-							Background(tk.FillTertiary).Gap(2).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-								display.Text(c, filepath.Base(filepath.Dir(entry.Path))+"/"+filepath.Base(entry.Path),
-									display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-								name := entry.Branch
-								if name == "" {
-									name = "detached"
-								}
-								display.Tag(c, name, display.TagProps{Size: theme.Small, Color: display.TagGray})
-								if entry.TaskCount > 0 {
-									display.Tag(c, fmt.Sprintf("%d 个任务", entry.TaskCount),
-										display.TagProps{Size: theme.Small, Color: display.TagBlue})
-								}
-								ui.Spacer(c)
-								if entry.Managed {
-									del := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
-										Background(tk.FillSecondary).Cursor(ui.CursorPointer).
-										Label("删除 worktree " + entry.Path)
-									if del.Hovered() {
-										del.Background(tk.Fill)
-									}
-									del.Children(func() {
-										display.Text(c, "删除", display.TextProps{FontSize: FontCaption})
-									})
-									if del.Clicked() {
-										if err := app.RemoveProjectWorktree(projectPath, entry.Path); err != nil {
-											app.mu.Lock()
-											app.StatusMessage = "删除失败: " + err.Error()
-											app.mu.Unlock()
-										} else {
-											app.mu.Lock()
-											app.StatusMessage = "已删除 worktree"
-											app.mu.Unlock()
-										}
-										app.dispatchUI(func() {})
-									}
-								}
-							})
-							display.Text(c, entry.Path, display.TextProps{
-								Type: display.TextSecondary, FontSize: FontCaption, Code: true, Rows: 1,
-							})
-						})
-					}
-				})
+			ui.Scroll(c).Vertical().MaxHeight(420).FillWidth().Children(func() {
+				app.renderWorktreeGroups(c, tk, app.WorktreeManagerEntries)
 			})
 		})
 	})
 	_ = choice.Switch
+}
+
+// renderWorktreeGroups 渲染按项目分组的 worktree 列表（不含滚动容器）。
+//
+// 弹窗与设置页共用：分组规则、行内容、删除确认都只在这里维护一份。
+func (app *ChatApp) renderWorktreeGroups(c *ui.Context, tk *theme.Tokens, entries []WorktreeEntry) {
+	ui.Column(c).FillWidth().Gap(10).Children(func() {
+		for _, group := range groupWorktreeEntries(entries) {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Text(c, group.Name, display.TextProps{
+						FontSize: FontBody, Strong: true, Rows: 1,
+					})
+					display.Text(c, fmt.Sprintf("%d 个", len(group.Entries)), display.TextProps{
+						Type: display.TextSecondary, FontSize: FontCaption,
+					})
+				})
+				for _, entry := range group.Entries {
+					app.renderWorktreeRow(c, tk, entry)
+				}
+			})
+		}
+	})
+}
+
+// worktreeSmallButton 是管理列表里的紧凑文字按钮。
+func worktreeSmallButton(c *ui.Context, tk *theme.Tokens, label, text string) ui.Element {
+	btn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+		Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label(label)
+	if btn.Hovered() {
+		btn.Background(tk.Fill)
+	}
+	btn.Children(func() {
+		display.Text(c, text, display.TextProps{FontSize: FontCaption})
+	})
+	return btn
+}
+
+// formatWorktreeSize 把字节数格式化成管理列表的占用估算。
+func formatWorktreeSize(size int64) string {
+	if size <= 0 {
+		return "0 B"
+	}
+	const unit = int64(1024)
+	if size < unit {
+		return fmt.Sprintf("%d B", size)
+	}
+	div, exp := unit, 0
+	for n := size / unit; n >= unit && exp < 4; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(size)/float64(div), "KMGTPE"[exp])
+}
+
+// openWorktreeTask 打开使用该 worktree 的最早任务（设置页/弹窗都先收起）。
+func (app *ChatApp) openWorktreeTask(entry WorktreeEntry) {
+	if entry.TaskID == "" {
+		return
+	}
+	app.WorktreeManagerOpen = false
+	app.CloseSettings()
+	app.SelectSession(entry.TaskID)
+}
+
+// renderWorktreeRow 渲染一行 worktree：标题、分支、路径、操作与删除确认。
+func (app *ChatApp) renderWorktreeRow(c *ui.Context, tk *theme.Tokens, entry WorktreeEntry) {
+	ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).
+		Background(tk.FillTertiary).Gap(3).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			title := entry.TaskTitle
+			if title == "" {
+				title = entry.RepoName + " · " + entry.Bucket
+			}
+			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			if entry.Missing {
+				display.Tag(c, "目录缺失", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			}
+			if entry.Incomplete {
+				display.Tag(c, "删除未完成", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			}
+			if entry.SourceMissing {
+				display.Tag(c, "源仓库不存在", display.TagProps{Size: theme.Small, Color: display.TagRed})
+			}
+			if entry.TaskCount > 0 {
+				display.Tag(c, fmt.Sprintf("%d 个任务", entry.TaskCount),
+					display.TagProps{Size: theme.Small, Color: display.TagBlue})
+			} else {
+				display.Tag(c, "无任务", display.TagProps{Size: theme.Small, Color: display.TagGray})
+			}
+			if entry.Dirty {
+				display.Tag(c, fmt.Sprintf("有改动 %d", entry.DirtyCount),
+					display.TagProps{Size: theme.Small, Color: display.TagOrange})
+			}
+			ui.Spacer(c)
+			display.Text(c, formatWorktreeSize(entry.Size), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
+			if entry.TaskID != "" {
+				openTask := worktreeSmallButton(c, tk, "打开任务 "+entry.TaskID, "打开任务")
+				if openTask.Clicked() {
+					app.openWorktreeTask(entry)
+				}
+			}
+			if app.WorktreeManagerDeleting {
+				display.Text(c, "删除中…", display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption,
+				})
+			} else {
+				del := worktreeSmallButton(c, tk, "删除 worktree "+entry.Path, "删除")
+				if del.Clicked() {
+					app.WorktreeManagerConfirmPath = entry.Path
+				}
+			}
+		})
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+			branch := entry.Branch
+			if entry.Detached || branch == "" {
+				head := entry.Head
+				if head == "" {
+					head = "?"
+				}
+				branch = "游离 @ " + head
+			}
+			display.Icon(c, lucide.GitBranch(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
+			display.Text(c, branch, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Code: true,
+			})
+			if entry.Subject != "" {
+				display.Text(c, entry.Subject, display.TextProps{
+					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+				})
+			}
+		})
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			display.Text(c, entry.Path, display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption, Code: true, Rows: 1,
+			}).Grow(1).Basis(0).MinWidth(0)
+			if action.ActionIcon(c, lucide.Copy(), action.ActionIconProps{
+				Size: theme.Small, Title: "复制 worktree 路径",
+			}).Clicked() {
+				c.WriteClipboard(entry.Path)
+				app.StatusMessage = "已复制路径: " + entry.Path
+			}
+			if !entry.Missing {
+				if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{
+					Size: theme.Small, Title: "在文件管理器中打开",
+				}).Clicked() {
+					openInFileManager(entry.Path)
+					app.StatusMessage = "已在文件管理器中打开: " + entry.Path
+				}
+			}
+		})
+
+		if app.WorktreeManagerConfirmPath == entry.Path {
+			display.Text(c, worktreeDeleteWarning(entry), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontSmall,
+			})
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				confirm := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillSecondary).Cursor(ui.CursorPointer).
+					Label("确认删除 worktree " + entry.Path)
+				if confirm.Hovered() {
+					confirm.Background(tk.Fill)
+				}
+				confirm.Children(func() {
+					display.Text(c, "确认删除", display.TextProps{
+						Type: display.TextDanger, FontSize: FontCaption,
+					})
+				})
+				if confirm.Clicked() {
+					app.startDeleteWorktree(entry)
+				}
+
+				cancel := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillSecondary).Cursor(ui.CursorPointer).Label("取消删除")
+				if cancel.Hovered() {
+					cancel.Background(tk.Fill)
+				}
+				cancel.Children(func() {
+					display.Text(c, "取消", display.TextProps{FontSize: FontCaption})
+				})
+				if cancel.Clicked() {
+					app.WorktreeManagerConfirmPath = ""
+				}
+			})
+		}
+	})
 }
