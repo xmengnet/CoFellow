@@ -168,3 +168,19 @@ func TestTextSpans(t *testing.T) {
 		t.Fatalf("span 自检 not found in %+v", lay.Spans)
 	}
 }
+
+func TestTextSpansPieCoordinates(t *testing.T) {
+	svg, err := Render("pie showData\n \"A\" : 60\n \"B\" : 40\n", DefaultThemeOptions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lay := TextSpans(svg)
+	if lay.Width <= 0 || len(lay.Spans) == 0 {
+		t.Fatalf("layout = %+v", lay)
+	}
+	for _, sp := range lay.Spans {
+		if sp.X < -1 || sp.Y < -1 || sp.X+sp.W > lay.Width+1 || sp.Y+sp.H > lay.Height+1 {
+			t.Fatalf("span outside drawing: %+v (layout %vx%v)", sp, lay.Width, lay.Height)
+		}
+	}
+}
