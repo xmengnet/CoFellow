@@ -63,6 +63,10 @@ func (app *ChatApp) renderWorkingStatusRow(c *ui.Context, m *ChatMessageItem) {
 type assistantFoldState struct {
 	Label string
 	Open  bool
+	// Static 表示这一轮只有过程、没有最终正文：原版
+	// assistantHistoryDefaultOpen 对这类轮次默认展开且不可收起（否则用户
+	// 看不到任何内容）。Static 的折叠头只作说明，不画箭头、不响应点击。
+	Static bool
 }
 
 // resolveAssistantFold 按轮次状态决定折叠标题与是否展开。
@@ -70,6 +74,10 @@ type assistantFoldState struct {
 // 只有运行中强制展开：用户需要看见 Agent 正在做什么，收起会让界面看起来卡住。
 // 停止/失败不再强制展开——异常事实已经由「已停止 / 本轮失败」标题保留，
 // 过程是否展开交给用户（m.FoldOpen）；否则一轮长任务停掉后会永远占满一屏。
+//
+// 完成态里「整轮只有过程、没有最终正文」是唯一默认展开的情况（原版
+// assistantHistoryDefaultOpen 的第三条）：这类轮次没有常驻正文，收起后
+// 用户看不到任何内容。它同时不可收起，见 workOnlyProcess。
 //
 // 运行态只看该消息自身的 Done，绝不看全局 IsStreaming：
 // 后者在「本轮流式中」对**所有**历史消息都为真，会把早已完成的历史轮次
@@ -90,8 +98,34 @@ func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
 		if dur == 0 && m.Metrics != nil && m.Metrics.DurationText != "" {
 			durText = m.Metrics.DurationText
 		}
-		return assistantFoldState{Label: "已工作 " + durText, Open: m.FoldOpen}
+		state := assistantFoldState{Label: "已工作 " + durText, Open: m.FoldOpen}
+		if workOnlyProcess(m) {
+			state.Open = true
+			state.Static = true
+		}
+		return state
 	}
+}
+
+// workOnlyProcess 报告本轮是否「只有过程、没有最终正文」。
+//
+// 原版对这类轮次默认展开且不可收起：没有常驻正文时，收起等于整轮消失。
+// 异常轮（停止/失败）排除在外——CoFellow 刻意保留「异常不强制展开」的
+// 决定（见 resolveAssistantFold 注释），长任务停掉后不该占满一屏。
+// 记忆召回行不是过程内容，不参与判定。
+func workOnlyProcess(m *ChatMessageItem) bool {
+	if m == nil || m.Failed || m.Stopped {
+		return false
+	}
+	if lastTextPartIndex(m) >= 0 {
+		return false
+	}
+	for _, p := range m.Parts {
+		if p.Kind != PartMemoryRecall {
+			return true
+		}
+	}
+	return false
 }
 
 // turnElapsed 返回本轮工时快照；未记录时返回 0。
@@ -212,22 +246,35 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 	tk := themeutil.Of(c)
 
 	var progress float32
-	trigger := workRowAnimated(c, tk, "Toggle work history", false, fold.Open, func(p float32) {
-		progress = p
-		// 折叠标题是这一段的主语，用 13px 中等字重压住组头的 12px；
-		// 改造前它比下面的工具行还小，层级是反的。
-		display.Text(c, fold.Label, display.TextProps{
-			FontSize: FontBody,
-			Strong:   true,
-		}).TextColor(tk.TextSecondary)
-		// 轮级标题是「一句摘要」而不是带状态的行：箭头紧跟文字，
-		// 不要像分组头那样被推到整行最右端。
-		workChevronAt(c, tk, 90*p)
-	})
-	// 只有运行中强制展开；停止/失败的折叠区允许用户自行收起。
-	if !isForcedOpen(m) {
-		if trigger.Clicked() {
-			m.FoldOpen = !m.FoldOpen
+	if fold.Static {
+		// 「只有过程、没有最终正文」的轮次：原版默认展开且不可收起。折叠头
+		// 只作说明——不画箭头、不给指针光标、不响应点击（内容一旦收起就全没了）。
+		row := workRowStatic(c, "Work history")
+		row.Children(func() {
+			display.Text(c, fold.Label, display.TextProps{
+				FontSize: FontBody,
+				Strong:   true,
+			}).TextColor(tk.TextSecondary)
+		})
+		progress = 1
+	} else {
+		trigger := workRowAnimated(c, tk, "Toggle work history", false, fold.Open, func(p float32) {
+			progress = p
+			// 折叠标题是这一段的主语，用 13px 中等字重压住组头的 12px；
+			// 改造前它比下面的工具行还小，层级是反的。
+			display.Text(c, fold.Label, display.TextProps{
+				FontSize: FontBody,
+				Strong:   true,
+			}).TextColor(tk.TextSecondary)
+			// 轮级标题是「一句摘要」而不是带状态的行：箭头紧跟文字，
+			// 不要像分组头那样被推到整行最右端。
+			workChevronAt(c, tk, 90*p)
+		})
+		// 只有运行中强制展开；停止/失败的折叠区允许用户自行收起。
+		if !isForcedOpen(m) {
+			if trigger.Clicked() {
+				m.FoldOpen = !m.FoldOpen
+			}
 		}
 	}
 

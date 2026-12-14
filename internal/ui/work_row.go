@@ -74,6 +74,16 @@ func workRow(c *ui.Context, tk *theme.Tokens, label string, capsule bool, body f
 	return row
 }
 
+// workRowStatic 是「不可收起」的折叠头骨架。
+//
+// 原版对「整轮只有过程、没有最终正文」的轮次默认展开且不允许收起：这时
+// 折叠头只是说明（已工作 N 秒），不是开关。所以它与 workRowBase 共用高度
+// 与内边距，但不带指针光标、悬停底色和按钮语义。
+func workRowStatic(c *ui.Context, label string) ui.Element {
+	return ui.Row(c).FillWidth().MinHeight(workRowHeight).
+		Gap(8).PaddingX(6).AlignItems(ui.Center).Label(label)
+}
+
 // workRowAnimated 是折叠触发器专用：body 收到 0→1 的展开进度。
 //
 // 箭头必须与面板同速转动，进度只能取自创建子元素之前；所以把动画放在

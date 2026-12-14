@@ -868,3 +868,74 @@ func TestAssistantMetricsShowsFirstTokenLatency(t *testing.T) {
 		t.Fatalf("metrics row lost tps/cache: %q", texts)
 	}
 }
+
+// processOnlyMessage 构造一轮「只有过程、没有最终正文」的轮次（工具轮，
+// 或被下一次插话截断的工作段）。
+func processOnlyMessage(done bool) *ChatMessageItem {
+	m := &ChatMessageItem{
+		ID:            2,
+		Role:          types.RoleAssistant,
+		Done:          done,
+		TurnStartedAt: time.Now().Add(-12 * time.Second),
+	}
+	upsertToolStart(m, "c1", "Read", `{"file_path":"a.go"}`)
+	upsertToolEnd(m, "c1", "Read", "package a", false)
+	rebuildDerived(m)
+	return m
+}
+
+// 原版 assistantHistoryDefaultOpen 第三条：整轮只有过程、没有最终正文时
+// 默认展开且不可收起——没有常驻正文，收起等于整轮消失。
+func TestFoldProcessOnlyDefaultsOpenAndStatic(t *testing.T) {
+	m := processOnlyMessage(true)
+	m.TurnDurationMs = 12 * time.Second
+	fold := resolveAssistantFold(m)
+
+	if !fold.Open || !fold.Static {
+		t.Fatalf("process-only turn must default open and be non-collapsible: %+v", fold)
+	}
+	if fold.Label != "已工作 12 秒" {
+		t.Fatalf("label = %q, want %q", fold.Label, "已工作 12 秒")
+	}
+}
+
+// 异常轮仍按 CoFellow 既定口径：标题保留异常，过程是否展开交给用户。
+func TestFoldProcessOnlyFailedStaysCollapsed(t *testing.T) {
+	m := processOnlyMessage(true)
+	m.Failed = true
+	fold := resolveAssistantFold(m)
+
+	if fold.Open || fold.Static {
+		t.Fatalf("failed process-only turn must stay collapsible: %+v", fold)
+	}
+}
+
+// 渲染层：只有过程的轮次默认可看到工具行，点击折叠头不会收起。
+func TestProcessOnlyTurnRendersExpandedAndCannotCollapse(t *testing.T) {
+	m := processOnlyMessage(true)
+	m.TurnDurationMs = 12 * time.Second
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Draft = false
+	app.Messages = []*ChatMessageItem{
+		{ID: 1, Role: types.RoleUser, Text: "跑一下", Done: true},
+		m,
+	}
+	tt := ui.NewTesterWith(app.View, 1180, 900, ui.TesterOptions{})
+	tt.Frame()
+
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "已工作 12 秒") {
+		t.Fatalf("fold header missing: %q", tt.Texts())
+	}
+	if !strings.Contains(joined, "a.go") {
+		t.Fatalf("process-only turn must show its work by default: %q", tt.Texts())
+	}
+
+	if err := tt.Click("已工作 12 秒"); err != nil {
+		t.Fatalf("click fold header: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("a.go") {
+		t.Fatalf("process-only turn must not collapse: %q", tt.Texts())
+	}
+}
