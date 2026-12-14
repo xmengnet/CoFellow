@@ -68,6 +68,15 @@ func TestEngineKinds(t *testing.T) {
     任务一 :a1, 2026-12-01, 5d
     任务二 :after a1, 3d
 `,
+		"gitgraph": `gitGraph
+    commit id: "init"
+    branch feature
+    checkout feature
+    commit id: "feat-1"
+    checkout main
+    commit id: "hotfix"
+    merge feature
+`,
 	}
 	dir := filepath.Join(os.TempDir(), "cofellow-mermaid")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -121,5 +130,18 @@ func TestRenderSanitizesStyleInjection(t *testing.T) {
 	}
 	if _, err := ui.ParseSVG([]byte(svg)); err != nil {
 		t.Fatalf("ParseSVG after sanitize: %v", err)
+	}
+}
+
+func TestPlainText(t *testing.T) {
+	svg, err := Render("flowchart TD\n A[开始] --> B{是否登录?}\n", DefaultThemeOptions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := PlainText(svg)
+	for _, want := range []string{"开始", "是否登录?"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("PlainText missing %q:\n%s", want, got)
+		}
 	}
 }

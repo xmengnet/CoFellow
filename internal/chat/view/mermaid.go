@@ -31,12 +31,13 @@ import (
 const defaultMermaidMaxHeight float32 = 360
 
 type mermaidCacheEntry struct {
-	svgImg   *ui.SVG
-	err      error
-	width    float32
-	height   float32
-	lastUsed time.Time
-	expanded bool
+	svgImg    *ui.SVG
+	plainText string
+	err       error
+	width     float32
+	height    float32
+	lastUsed  time.Time
+	expanded  bool
 }
 
 var (
@@ -170,6 +171,23 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 						ui.Text(c, "复制").FontSize(body * 0.8).TextColor(tk.TextSecondary)
 					})
 				})
+
+				// 图表是矢量图片，文字不能像正文一样框选；提供一个按钮把
+				// 图中可见文字按绘制顺序复制到剪贴板。
+				copyTextBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
+					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy Mermaid Text")
+				if copyTextBtn.Hovered() {
+					copyTextBtn.Background(tk.Fill)
+				}
+				if copyTextBtn.Clicked() {
+					c.WriteClipboard(entry.plainText)
+				}
+				copyTextBtn.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						display.Icon(c, lucide.Type(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
+						ui.Text(c, "复制文字").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+					})
+				})
 			}
 		})
 
@@ -207,6 +225,8 @@ func mermaidLabel(src string) string {
 		return "Mermaid 饼图"
 	case mermaid.KindGantt:
 		return "Mermaid 甘特图"
+	case mermaid.KindGitGraph:
+		return "Mermaid Git 图"
 	default:
 		return "Mermaid 流程图"
 	}
