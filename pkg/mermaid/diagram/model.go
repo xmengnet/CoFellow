@@ -93,6 +93,9 @@ type Edge struct {
 	// LabelX/LabelY is the label centre, filled by the renderer.
 	LabelX float64
 	LabelY float64
+	// HasLabelPos reports that the layout supplied an explicit label anchor;
+	// without it (0,0) must not be mistaken for a real position.
+	HasLabelPos bool
 
 	// MinLen is dagre's minlen; 0 means 1.
 	MinLen int

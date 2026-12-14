@@ -1,6 +1,7 @@
 package mermaid
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,8 +103,9 @@ func TestEngineDarkTheme(t *testing.T) {
 }
 
 func TestEngineUnsupported(t *testing.T) {
-	if _, err := Render("mindmap\n  root\n    child\n", DefaultThemeOptions(false)); err == nil {
-		t.Fatal("expected an unsupported chart error")
+	_, err := Render("mindmap\n  root\n    child\n", DefaultThemeOptions(false))
+	if !errors.Is(err, ErrUnsupportedChartType) {
+		t.Fatalf("err = %v, want ErrUnsupportedChartType", err)
 	}
 }
 

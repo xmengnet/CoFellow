@@ -284,13 +284,6 @@ func rxAttr(rx float64) string {
 	return fmt.Sprintf(` rx="%.2f"`, rx)
 }
 
-func colorAttr(name, c string) string {
-	if c == "" || c == "none" {
-		return ` ` + name + `="none"`
-	}
-	return ` ` + name + `="` + color(c) + `"`
-}
-
 func strokeAttrs(stroke string, width float64) string {
 	if stroke == "" || stroke == "none" {
 		return ""

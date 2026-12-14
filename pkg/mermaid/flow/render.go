@@ -165,8 +165,7 @@ func RenderWithOptions(d *diagram.Diagram, th render.Theme, opts Options) (strin
 		if e.Label != "" {
 			if lbl.HasXY {
 				e.LabelX, e.LabelY = lbl.X, lbl.Y
-			} else {
-				e.LabelX, e.LabelY = labelPoint(e, e.Points)
+				e.HasLabelPos = true
 			}
 		}
 	}

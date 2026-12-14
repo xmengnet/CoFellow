@@ -2,6 +2,7 @@ package flow
 
 import (
 	"math"
+	"strings"
 
 	"liyp.cc/cofellow/pkg/mermaid/diagram"
 	"liyp.cc/cofellow/pkg/mermaid/render"
@@ -215,6 +216,11 @@ func num(f float64) string {
 func parsePx(s string, def float64) float64 {
 	var f float64
 	var seen bool
+	neg := false
+	if strings.HasPrefix(s, "-") {
+		neg = true
+		s = s[1:]
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= '0' && c <= '9' {
@@ -237,6 +243,9 @@ func parsePx(s string, def float64) float64 {
 	}
 	if !seen {
 		return def
+	}
+	if neg {
+		return -f
 	}
 	return f
 }

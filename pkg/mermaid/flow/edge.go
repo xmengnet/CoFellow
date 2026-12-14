@@ -95,7 +95,7 @@ func drawEdgeLabel(doc *render.Doc, e *diagram.Edge, pts []diagram.Point, th ren
 // labelPoint puts the label on the longest segment of the route, the way
 // Mermaid places an edge label on the straight run between two ranks.
 func labelPoint(e *diagram.Edge, pts []diagram.Point) (float64, float64) {
-	if e.LabelX != 0 || e.LabelY != 0 {
+	if e.HasLabelPos {
 		return e.LabelX, e.LabelY
 	}
 	best := 0.0
