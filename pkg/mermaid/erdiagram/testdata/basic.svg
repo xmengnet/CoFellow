@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0.00 0.00 403.75 451.75" width="403.75" height="451.75" style="max-width:100%;font-family:&#34;trebuchet ms&#34;, verdana, arial, sans-serif;">
+<path d="M139.45,81.04L66.84,130.33 Q58.00,136.32 58.00,147.00L58.00,187.10" fill="none" stroke="#666666" stroke-width="1.00"/>
+<g transform="translate(139.45 81.04) rotate(145.83)"><path d="M9.00,-9.00L9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M15.00,-9.00L15.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(58.00 187.10) rotate(90.00)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<circle cx="-30.00" cy="0.00" r="6.00" fill="#ffffff" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="38.60" y="125.55" width="38.80" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="58.00" y="141.00" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">places</text>
+<path d="M58.00,264.65L58.00,315.42L58.00,366.20" fill="none" stroke="#666666" stroke-width="1.00"/>
+<g transform="translate(58.00 264.65) rotate(90.00)"><path d="M9.00,-9.00L9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M15.00,-9.00L15.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(58.00 366.20) rotate(90.00)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M-24.00,-9.00L-24.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="34.16" y="304.65" width="47.69" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="58.00" y="320.10" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">contains</text>
+<path d="M240.42,81.04L313.04,130.33 Q321.88,136.32 321.88,147.00L321.88,187.10" fill="none" stroke="#666666" stroke-width="1.00" stroke-dasharray="8,8"/>
+<g transform="translate(240.42 81.04) rotate(34.17)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M24.00,-9.00L24.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(321.88 187.10) rotate(90.00)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M-24.00,-9.00L-24.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="306.62" y="125.55" width="30.50" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="321.88" y="141.00" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">uses</text>
+<g transform="translate(189.94 46.77)"><rect x="-50.48" y="-38.77" width="100.97" height="77.55" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">CUSTOMER</text>
+</g>
+<g transform="translate(58.00 225.88)"><rect x="-50.00" y="-38.77" width="100.00" height="77.55" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">ORDER</text>
+</g>
+<g transform="translate(58.00 404.97)"><rect x="-50.00" y="-38.77" width="100.00" height="77.55" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">LINE-ITEM</text>
+</g>
+<g transform="translate(321.88 225.88)"><rect x="-73.88" y="-38.77" width="147.75" height="77.55" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">DELIVERY-ADDRESS</text>
+</g>
+</svg>

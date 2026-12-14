@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0.00 0.00 684.31 124.90" width="684.31" height="124.90" style="max-width:100%;font-family:&#34;trebuchet ms&#34;, verdana, arial, sans-serif;">
+<g transform="translate(91.33 62.45)"><rect x="-83.33" y="-54.45" width="166.66" height="108.90" fill="#f96" stroke="#999999" stroke-width="1.00"/>
+<rect x="-83.33" y="-18.15" width="166.66" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-83.33" y="18.15" width="166.66" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<path d="M-83.33,-18.15L83.33,-18.15" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-32.27,-18.15L-32.27,54.45" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-31.62" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">CAR</text>
+<text x="-70.83" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-19.77" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">registrationNumber</text>
+<text x="-70.83" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-19.77" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">make</text>
+</g>
+<g transform="translate(375.48 62.45)"><rect x="-60.83" y="-54.45" width="121.66" height="108.90" fill="#f96" stroke="#999999" stroke-width="1.00"/>
+<rect x="-60.83" y="-18.15" width="121.66" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-60.83" y="18.15" width="121.66" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<path d="M-60.83,-18.15L60.83,-18.15" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-9.77,-18.15L-9.77,54.45" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-31.62" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">PERSON</text>
+<text x="-48.33" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="2.73" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">firstName</text>
+<text x="-48.33" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="2.73" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">lastName</text>
+</g>
+<g transform="translate(626.31 62.45)"><rect x="-50.00" y="-38.77" width="100.00" height="77.55" fill="#f96" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">HOUSE</text>
+</g>
+</svg>

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0.00 0.00 743.19 412.90" width="743.19" height="412.90" style="max-width:100%;font-family:&#34;trebuchet ms&#34;, verdana, arial, sans-serif;">
+<path d="M113.91,207.65L113.91,267.58 Q113.91,276.57 122.22,280.01L269.57,340.87" fill="none" stroke="#666666" stroke-width="1.00"/>
+<g transform="translate(113.91 207.65) rotate(90.00)"><path d="M9.00,-9.00L9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M15.00,-9.00L15.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(269.57 340.87) rotate(22.44)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<circle cx="-30.00" cy="0.00" r="6.00" fill="#ffffff" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="95.10" y="265.80" width="37.61" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="113.91" y="281.25" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">allows</text>
+<path d="M547.50,225.80L547.50,267.58 Q547.50,276.57 539.19,280.01L391.84,340.87" fill="none" stroke="#666666" stroke-width="1.00"/>
+<g transform="translate(547.50 225.80) rotate(90.00)"><path d="M9.00,-9.00L9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M15.00,-9.00L15.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(391.84 340.87) rotate(157.56)"><path d="M-18.00,0 Q0,-18.00 18.00,0 Q0,18.00 -18.00,0" fill="none" stroke="#666666" stroke-width="1.00"/>
+<circle cx="-30.00" cy="0.00" r="6.00" fill="#ffffff" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="539.65" y="265.80" width="15.70" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="547.50" y="281.25" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">is</text>
+<g transform="translate(113.91 116.90)"><rect x="-105.91" y="-90.75" width="211.81" height="181.50" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<rect x="-105.91" y="-54.45" width="211.81" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-105.91" y="-18.15" width="211.81" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<rect x="-105.91" y="18.15" width="211.81" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-105.91" y="54.45" width="211.81" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<path d="M-105.91,-54.45L105.91,-54.45" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-48.91,-54.45L-48.91,90.75" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M66.69,-54.45L66.69,90.75" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-67.92" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">CAR</text>
+<text x="-93.41" y="-31.62" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-36.41" y="-31.62" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">registrationNumber</text>
+<text x="79.19" y="-31.62" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">PK</text>
+<text x="-93.41" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-36.41" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">make</text>
+<text x="-93.41" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-36.41" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">model</text>
+<text x="-93.41" y="77.28" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string[]</text>
+<text x="-36.41" y="77.28" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">parts</text>
+</g>
+<g transform="translate(330.70 366.12)"><rect x="-61.13" y="-38.77" width="122.27" height="77.55" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="4.68" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">NAMED-DRIVER</text>
+</g>
+<g transform="translate(547.50 116.90)"><rect x="-187.69" y="-108.90" width="375.38" height="217.80" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<rect x="-187.69" y="-72.60" width="375.38" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-187.69" y="-36.30" width="375.38" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<rect x="-187.69" y="-0.00" width="375.38" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-187.69" y="36.30" width="375.38" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<rect x="-187.69" y="72.60" width="375.38" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<path d="M-187.69,-72.60L187.69,-72.60" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-117.69,-72.60L-117.69,108.90" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-24.00,-72.60L-24.00,108.90" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M15.80,-72.60L15.80,108.90" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-86.07" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">PERSON</text>
+<text x="-175.19" y="-49.77" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-105.19" y="-49.77" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">driversLicense</text>
+<text x="-11.50" y="-49.77" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">PK</text>
+<text x="28.30" y="-49.77" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">The license #</text>
+<text x="-175.19" y="-13.47" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string(99)</text>
+<text x="-105.19" y="-13.47" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">firstName</text>
+<text x="28.30" y="-13.47" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">Only 99 characters are allowed</text>
+<text x="-175.19" y="22.83" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-105.19" y="22.83" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">lastName</text>
+<text x="-175.19" y="59.13" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="-105.19" y="59.13" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">phone</text>
+<text x="-11.50" y="59.13" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">UK</text>
+<text x="-175.19" y="95.43" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">int</text>
+<text x="-105.19" y="95.43" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">age</text>
+</g>
+</svg>

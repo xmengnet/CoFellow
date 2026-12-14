@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0.00 0.00 153.64 299.05" width="153.64" height="299.05" style="max-width:100%;font-family:&#34;trebuchet ms&#34;, verdana, arial, sans-serif;">
+<path d="M76.82,116.90L76.82,167.67L76.82,218.45" fill="none" stroke="#666666" stroke-width="1.00"/>
+<g transform="translate(76.82 116.90) rotate(90.00)"><path d="M9.00,-9.00L9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<path d="M15.00,-9.00L15.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+</g>
+<g transform="translate(76.82 218.45) rotate(90.00)"><path d="M-9.00,-9.00L-9.00,9.00" fill="none" stroke="#666666" stroke-width="1.00"/>
+<circle cx="-21.00" cy="0.00" r="6.00" fill="#ffffff" stroke="#666666" stroke-width="1.00"/>
+</g>
+<rect x="64.23" y="156.90" width="25.17" height="21.55" rx="2.00" fill="#ffffff" fill-opacity="0.85"/>
+<text x="76.82" y="172.35" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">has</text>
+<g transform="translate(76.82 62.45)"><rect x="-60.83" y="-54.45" width="121.66" height="108.90" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<rect x="-60.83" y="-18.15" width="121.66" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<rect x="-60.83" y="18.15" width="121.66" height="36.30" fill="#f4f4f4" stroke="#999999" stroke-width="1.00"/>
+<path d="M-60.83,-18.15L60.83,-18.15" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M-9.77,-18.15L-9.77,54.45" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-31.62" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">Person</text>
+<text x="-48.33" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="2.73" y="4.68" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">firstName</text>
+<text x="-48.33" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="2.73" y="40.98" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">lastName</text>
+</g>
+<g transform="translate(76.82 254.75)"><rect x="-68.82" y="-36.30" width="137.64" height="72.60" fill="#eeeeee" stroke="#999999" stroke-width="1.00"/>
+<rect x="-68.82" y="0.00" width="137.64" height="36.30" fill="#f7f7f7" stroke="#999999" stroke-width="1.00"/>
+<path d="M-68.82,0.00L68.82,0.00" fill="none" stroke="#999999" stroke-width="1.00"/>
+<path d="M0.30,0.00L0.30,36.30" fill="none" stroke="#999999" stroke-width="1.00"/>
+<text x="0.00" y="-13.47" fill="#333333" text-anchor="middle" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">Customer Account</text>
+<text x="-56.32" y="22.83" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">string</text>
+<text x="12.80" y="22.83" fill="#333333" text-anchor="start" font-family="&#34;trebuchet ms&#34;, verdana, arial, sans-serif" font-size="13.00">email</text>
+</g>
+</svg>

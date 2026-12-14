@@ -1,0 +1,6 @@
+{
+  "name": "dagre-ref",
+  "private": true,
+  "type": "module",
+  "dependencies": { "dagre-d3-es": "7.0.14" }
+}
