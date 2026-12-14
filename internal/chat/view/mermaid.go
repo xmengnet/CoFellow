@@ -42,6 +42,8 @@ type mermaidCacheEntry struct {
 	lastUsed  time.Time
 	expanded  bool
 	sel       mermaidSelection
+	scroll    ui.ScrollState
+	hscroll   ui.ScrollState
 }
 
 // mermaidSelection is a drag selection over the diagram picture. The picture
@@ -195,14 +197,14 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 		// 5.2 图表展示区域（居中对齐，支持最大高度限制与滚动）
 		if entry.expanded || entry.height <= defaultMermaidMaxHeight {
 			ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(12, 16).Children(func() {
-				ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
+				ui.ScrollHorizontal(c).TrackScroll(&entry.hscroll).MaxWidthPercent(100).Children(func() {
 					mermaidImage(c, entry, tk)
 				})
 			})
 		} else {
-			ui.Scroll(c).MaxWidthPercent(100).MaxHeight(defaultMermaidMaxHeight).Children(func() {
+			ui.Scroll(c).TrackScroll(&entry.scroll).MaxWidthPercent(100).MaxHeight(defaultMermaidMaxHeight).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(8, 12).Children(func() {
-					ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
+					ui.ScrollHorizontal(c).TrackScroll(&entry.hscroll).MaxWidthPercent(100).Children(func() {
 						mermaidImage(c, entry, tk)
 					})
 				})
