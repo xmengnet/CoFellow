@@ -2,6 +2,8 @@ package view
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,12 +35,27 @@ const defaultMermaidMaxHeight float32 = 360
 type mermaidCacheEntry struct {
 	svgImg    *ui.SVG
 	plainText string
+	layout    mermaid.TextLayout
 	err       error
 	width     float32
 	height    float32
 	lastUsed  time.Time
 	expanded  bool
+	sel       mermaidSelection
 }
+
+// mermaidSelection is a drag selection over the diagram picture. The picture
+// is an SVG image, not selectable text, so the card maps the pointer to the
+// text runs extracted from the SVG and paints its own highlight.
+type mermaidSelection struct {
+	selecting bool
+	ax, ay    float32
+	cx, cy    float32
+	text      string
+	rects     []mermaidSelRect
+}
+
+type mermaidSelRect struct{ x, y, w, h float32 }
 
 var (
 	mermaidCacheMu sync.Mutex
@@ -172,22 +189,6 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 					})
 				})
 
-				// 图表是矢量图片，文字不能像正文一样框选；提供一个按钮把
-				// 图中可见文字按绘制顺序复制到剪贴板。
-				copyTextBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
-					Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy Mermaid Text")
-				if copyTextBtn.Hovered() {
-					copyTextBtn.Background(tk.Fill)
-				}
-				if copyTextBtn.Clicked() {
-					c.WriteClipboard(entry.plainText)
-				}
-				copyTextBtn.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-						display.Icon(c, lucide.Type(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-						ui.Text(c, "复制文字").FontSize(body * 0.8).TextColor(tk.TextSecondary)
-					})
-				})
 			}
 		})
 
@@ -195,19 +196,119 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 		if entry.expanded || entry.height <= defaultMermaidMaxHeight {
 			ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(12, 16).Children(func() {
 				ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
-					ui.Image(c, entry.svgImg).Size(entry.width, entry.height)
+					mermaidImage(c, entry, tk)
 				})
 			})
 		} else {
 			ui.Scroll(c).MaxWidthPercent(100).MaxHeight(defaultMermaidMaxHeight).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Justify(ui.Center).Padding(8, 12).Children(func() {
 					ui.ScrollHorizontal(c).MaxWidthPercent(100).Children(func() {
-						ui.Image(c, entry.svgImg).Size(entry.width, entry.height)
+						mermaidImage(c, entry, tk)
 					})
 				})
 			})
 		}
 	})
+}
+
+// mermaidImage draws the diagram and its text-selection layer. Dragging over
+// the picture selects whole text runs; right-click (or Cmd/Ctrl+C while over
+// the picture) copies them, so diagram text can be copied like normal text.
+func mermaidImage(c *ui.Context, entry *mermaidCacheEntry, tk *theme.Tokens) {
+	img := ui.Image(c, entry.svgImg).Size(entry.width, entry.height)
+	layout := entry.layout
+	if layout.Width <= 0 || layout.Height <= 0 || len(layout.Spans) == 0 {
+		return
+	}
+	scaleX := float64(entry.width) / layout.Width
+	scaleY := float64(entry.height) / layout.Height
+
+	x, y, over := img.PointerPosition()
+	if img.PressedInside() && !entry.sel.selecting {
+		entry.sel.selecting = true
+		entry.sel.ax, entry.sel.ay = x, y
+		entry.sel.cx, entry.sel.cy = x, y
+	}
+	if img.Pressed() {
+		if entry.sel.selecting && over {
+			entry.sel.cx, entry.sel.cy = x, y
+			entry.updateSelection(scaleX, scaleY)
+		}
+	} else {
+		entry.sel.selecting = false
+	}
+
+	if img.Hovered() && entry.sel.text != "" &&
+		(c.Shortcut(ui.Cmd, ui.KeyC) || c.Shortcut(ui.Ctrl, ui.KeyC)) {
+		c.WriteClipboard(entry.sel.text)
+	}
+	img.ContextMenu(func(m *ui.Menu) {
+		if entry.sel.text != "" {
+			if m.Item("复制选中文字").Chosen() {
+				c.WriteClipboard(entry.sel.text)
+			}
+			return
+		}
+		if entry.plainText != "" {
+			if m.Item("复制图中全部文字").Chosen() {
+				c.WriteClipboard(entry.plainText)
+			}
+		}
+	})
+
+	if len(entry.sel.rects) > 0 {
+		b := img.Bounds()
+		ui.Overlay(c, func() {
+			for _, r := range entry.sel.rects {
+				ui.Box(c).Absolute().Left(b.X+r.x).Top(b.Y+r.y).Size(r.w, r.h).
+					Background(tk.Primary.Alpha(0.18)).IgnoreInput(true)
+			}
+		})
+	}
+}
+
+// updateSelection turns the drag rectangle into whole text runs. A click with
+// no drag selects the label under the pointer.
+func (e *mermaidCacheEntry) updateSelection(scaleX, scaleY float64) {
+	x0 := math.Min(float64(e.sel.ax), float64(e.sel.cx))
+	x1 := math.Max(float64(e.sel.ax), float64(e.sel.cx))
+	y0 := math.Min(float64(e.sel.ay), float64(e.sel.cy))
+	y1 := math.Max(float64(e.sel.ay), float64(e.sel.cy))
+	click := x1-x0 < 4 && y1-y0 < 4
+	if click {
+		x0, x1 = x0-2, x1+2
+		y0, y1 = y0-2, y1+2
+	}
+
+	type hit struct {
+		span mermaid.TextSpan
+		rect mermaidSelRect
+	}
+	var hits []hit
+	for _, sp := range e.layout.Spans {
+		sx, sy := sp.X*scaleX, sp.Y*scaleY
+		sw, sh := sp.W*scaleX, sp.H*scaleY
+		if sx+sw <= x0 || sx >= x1 || sy+sh <= y0 || sy >= y1 {
+			continue
+		}
+		hits = append(hits, hit{span: sp, rect: mermaidSelRect{
+			x: float32(sx - 1), y: float32(sy - 1), w: float32(sw + 2), h: float32(sh + 2),
+		}})
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if math.Abs(float64(hits[i].rect.y-hits[j].rect.y)) > 2 {
+			return hits[i].rect.y < hits[j].rect.y
+		}
+		return hits[i].rect.x < hits[j].rect.x
+	})
+	texts := make([]string, 0, len(hits))
+	rects := make([]mermaidSelRect, 0, len(hits))
+	for _, h := range hits {
+		texts = append(texts, h.span.Text)
+		rects = append(rects, h.rect)
+	}
+	e.sel.text = strings.Join(texts, "\n")
+	e.sel.rects = rects
 }
 
 // mermaidLabel 返回图表类型对应的卡片标题。

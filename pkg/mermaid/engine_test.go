@@ -145,3 +145,26 @@ func TestPlainText(t *testing.T) {
 		}
 	}
 }
+
+func TestTextSpans(t *testing.T) {
+	svg, err := Render("sequenceDiagram\n participant A\n A->>A: 自检\n", DefaultThemeOptions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lay := TextSpans(svg)
+	if lay.Width <= 0 || lay.Height <= 0 || len(lay.Spans) == 0 {
+		t.Fatalf("layout = %+v", lay)
+	}
+	found := false
+	for _, sp := range lay.Spans {
+		if sp.Text == "自检" {
+			found = true
+			if sp.W <= 0 || sp.H <= 0 {
+				t.Errorf("span %+v has no size", sp)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("span 自检 not found in %+v", lay.Spans)
+	}
+}
