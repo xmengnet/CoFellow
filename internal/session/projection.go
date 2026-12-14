@@ -83,9 +83,16 @@ func RebuildActiveContext(sess *Session) {
 
 	prefix := types.ContextPrefix(sess.Messages)
 	tail := preservedTail(sess.Messages, b.PreservedFromID)
-	projected := make([]types.ModelMessage, 0, len(prefix)+len(tail)+1)
+	projected := make([]types.ModelMessage, 0, len(prefix)+len(tail)+2)
 	projected = append(projected, prefix...)
 	projected = append(projected, types.NewCompactSummaryMessage(b.Summary))
+	// 已批准方案引用随边界持久化；冷恢复重建投影时必须一起恢复，
+	// 否则重启后模型只剩摘要、长任务丢失方案锚点。
+	// 位置固定在摘要之后、保留段之前（原版位置），不能放到末尾：
+	// 每轮重建时它都会变成「最后一条消息」，语义会从上下文变成追赶指令。
+	if b.PlanFileReference != "" {
+		projected = append(projected, types.NewCompactPlanReferenceMessage(b.PlanFileReference))
+	}
 	if len(tail) > 0 {
 		projected = append(projected, tail...)
 	}

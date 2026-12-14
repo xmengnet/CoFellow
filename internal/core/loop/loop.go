@@ -284,6 +284,14 @@ type TurnLoopOptions struct {
 	// 与 WorkspacePath 分开：工具根跟执行目录走，而 workspace 作用域的
 	// MCP/插件工具跟项目走。为空时不做项目过滤（草稿/无会话路径）。
 	ProjectRoot string
+	// PlanFileReference 控制压缩后是否回注已批准方案文件。
+	//
+	// 只有主会话开启：子代理与父会话共享 tools.SessionFromContext，
+	// 开启后会把父会话的方案误当成自己的方案塞进子代理上下文。
+	PlanFileReference bool
+	// PlanFallbackDir 是无项目身份时的方案兜底目录（~/.cofellow/plans）。
+	// 有 ProjectRoot 时优先 <project>/.cofellow/plans，与此字段无关。
+	PlanFallbackDir string
 	// Platform 与 ShellName / ShellRule 写入系统提示词的环境块，
 	// 让模型知道当前平台与 Bash 工具的实际执行方言（Windows 上可能是
 	// PowerShell / cmd.exe，不该按 POSIX 写 ls/cat）。三者均由装配层注入：
@@ -927,6 +935,7 @@ func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage,
 	// 触发方式一视同仁。漏掉这里会出现「/compact 之后模型重读文件被回
 	// 未变更，但正文已被摘要吃掉」——去重单独存在时会撒谎。
 	projected = l.postCompactRestore(ctx, projected)
+	projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
 	l.sessionCtx.resetReplyLanguage()
 	return projected, boundary, nil
 }
@@ -1001,6 +1010,7 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 			// 顺序不能反：postCompactRestore 内部会用补回的记录替换状态表，
 			// 如果先 Restore 再补回，补完的内容就与状态表脱节了。
 			projected = l.postCompactRestore(ctx, projected)
+			projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -1245,6 +1255,7 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 			// reactive 是真实用户轮里的超窗救援，补回价值最高的场景：
 			// 模型正在干活、文件读到一半，此刻丢掉原文最容易诱发重读。
 			projected = l.postCompactRestore(ctx, projected)
+			projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,

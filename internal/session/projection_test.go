@@ -65,6 +65,37 @@ func TestRebuildActiveContextKeepsTranscript(t *testing.T) {
 	}
 }
 
+func TestRebuildActiveContextRestoresPlanReference(t *testing.T) {
+	sess := &Session{Messages: []types.ModelMessage{
+		msg(types.RoleUser, "old-q"),
+		msg(types.RoleAssistant, "old-a"),
+		msg(types.RoleUser, "recent-q"),
+		msg(types.RoleAssistant, "recent-a"),
+	}}
+	reference := "A plan file exists from plan mode at: /p/.cofellow/plans/plan-sess_1.md\n\nPlan contents:\n\n1. Continue"
+	sess.CompactBoundary = &types.CompactBoundary{
+		ID:                "cmp_1",
+		Summary:           "Summary of earlier work",
+		CoverFromID:       "msg_old-q",
+		CoverToID:         "msg_old-a",
+		PreservedFromID:   "msg_recent-q",
+		Trigger:           "auto",
+		PlanFileReference: reference,
+	}
+	RebuildActiveContext(sess)
+
+	if len(sess.ActiveContext) != 4 {
+		t.Fatalf("expected summary + plan reference + 2 preserved, got %d", len(sess.ActiveContext))
+	}
+	ref := sess.ActiveContext[1]
+	if !ref.Synthetic || ref.Role != types.RoleUser || ref.Content.Text != reference {
+		t.Fatalf("plan reference not restored as synthetic user note: %+v", ref)
+	}
+	if sess.ActiveContext[2].Content.Text != "recent-q" || sess.ActiveContext[3].Content.Text != "recent-a" {
+		t.Fatalf("preserved tail must follow the plan reference: %+v", sess.ActiveContext[2:])
+	}
+}
+
 func TestInvalidateCompactionAfterTruncate(t *testing.T) {
 	sess := &Session{
 		Messages: []types.ModelMessage{

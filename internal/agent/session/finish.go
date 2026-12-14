@@ -194,9 +194,15 @@ func (o TurnOutcome) UpdateActiveContext(rec *SessionRecord) {
 		return
 	}
 	prefix := types.ContextPrefix(rec.Messages)
-	projected := make([]types.ModelMessage, 0, len(tail)+len(prefix)+1)
+	projected := make([]types.ModelMessage, 0, len(tail)+len(prefix)+2)
 	projected = append(projected, prefix...)
 	projected = append(projected, types.NewCompactSummaryMessage(b.Summary))
+	// 与 internal/session.RebuildActiveContext 保持同一投影形态：
+	// 已批准方案引用随边界持久化，重启/切回会话时必须一起恢复；
+	// 位置固定在摘要之后、保留段之前，避免每轮重建后变成最后一条消息。
+	if b.PlanFileReference != "" {
+		projected = append(projected, types.NewCompactPlanReferenceMessage(b.PlanFileReference))
+	}
 	if len(tail) > 0 {
 		projected = append(projected, tail...)
 	}

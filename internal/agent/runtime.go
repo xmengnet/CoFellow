@@ -524,6 +524,10 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	// 计划模式是**会话级**状态：A 会话进入计划模式不能拦住 B 的写操作，
 	// 两个会话同时提交方案时各自的等待通道也不能互相覆盖。
 	// 因此用 Registry 按会话持有 Controller，工具从执行期 ctx 解析。
+	//
+	// plansDir 只是兜底：ExitPlanMode 执行时若 ctx 带项目根，会落到
+	// <project>/.cofellow/plans（同一项目多会话共用目录、随项目清理）；
+	// CLI / 无项目身份时才写这里，避免所有项目的方案混在一个全局目录。
 	plansDir := filepath.Join(config.AppHome(), "plans")
 	planReg := plan.NewRegistry(func(sessionID string) *plan.Controller {
 		c := plan.NewController()
@@ -739,6 +743,8 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		ProjectInstructions:     projectInstructions,
 		ProjectInstructionsPath: projectInstructionsPath,
 		WorkspacePath:           rcfg.WorkspacePath,
+		PlanFileReference:       true,
+		PlanFallbackDir:         filepath.Join(config.AppHome(), "plans"),
 		// 构造期 r.Config 尚未赋值，能力判定直接用入参 cfg。
 		SkillsPrompt:  skillReg.FormatSkillsPromptExcluding(disabledSkillsForBuiltinToolsOf(cfg)),
 		ReplyLanguage: cfg.Behavior.ReplyLanguageValue(),
@@ -2801,6 +2807,8 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		ProjectInstructionsPath: scope.ProjectInstructionsPath,
 		WorkspacePath:           scope.WorkspacePath,
 		ProjectRoot:             scope.ProjectRoot,
+		PlanFileReference:       true,
+		PlanFallbackDir:         filepath.Join(config.AppHome(), "plans"),
 		SkillsPrompt:            scope.SkillsPrompt,
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            sysPrompt,

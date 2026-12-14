@@ -184,3 +184,32 @@ func TestFinishTurnWithoutRepoAccumulatesUsage(t *testing.T) {
 		t.Fatalf("usage should accumulate in memory, got %+v", rec.Usage)
 	}
 }
+
+// 压缩后投影必须带回持久化的已批准方案引用（冷恢复/切回会话同一口径）。
+func TestUpdateActiveContextRestoresPlanReference(t *testing.T) {
+	rec := &SessionRecord{
+		ID: "sess_a",
+		Messages: []types.ModelMessage{
+			{ID: "m1", Role: types.RoleUser, Content: types.NewTextContent("old")},
+			{ID: "m2", Role: types.RoleUser, Content: types.NewTextContent("recent")},
+		},
+	}
+	reference := "A plan file exists from plan mode at: /p/.cofellow/plans/plan-sess_a.md\n\nPlan contents:\n\n1. Continue"
+	out := TurnOutcome{CompactBoundary: &types.CompactBoundary{
+		Summary:           "summary",
+		PreservedFromID:   "m2",
+		PlanFileReference: reference,
+	}}
+	out.UpdateActiveContext(rec)
+
+	if len(rec.ActiveContext) != 3 {
+		t.Fatalf("expected summary + plan reference + preserved, got %d", len(rec.ActiveContext))
+	}
+	ref := rec.ActiveContext[1]
+	if !ref.Synthetic || ref.Role != types.RoleUser || ref.Content.Text != reference {
+		t.Fatalf("plan reference not restored in active context: %+v", ref)
+	}
+	if rec.ActiveContext[2].Content.Text != "recent" {
+		t.Fatalf("preserved tail must follow the plan reference: %+v", rec.ActiveContext[2])
+	}
+}

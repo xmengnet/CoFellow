@@ -339,11 +339,21 @@ E2E（`test/e2e`）：
   `ApprovePlan` / `RejectPlan` 写入通道并唤醒；
 - 驳回不是工具失败：返回驳回原因，`ReturnToPlanning` 把状态回 `InPlanMode`，模型可修改后重提；
 - ctx 取消解除阻塞并回到 `InPlanMode`，不会卡在「无人等待的待审」；
-- 方案先落盘再等待：`~/.cofellow/plans/<session>.md`（文件名清洗，防路径穿越）；
+- 方案先落盘再等待：审批前写 `plan-<session>.pending.md`（可追溯），
+  批准后才写正式 `plan-<session>.md`；有项目身份时落
+  `<project>/.cofellow/plans/`（目录自带 `.gitignore`，按项目归档、随项目清理），
+  CLI/无项目身份回退 `~/.cofellow/plans/`（文件名清洗，防路径穿越）；
+- 压缩后回注 `plan_file_reference`：auto / manual / reactive 三条摘要压缩路径
+  都在摘要之后、保留段之前插入已批准方案正文（对齐原版
+  `runtime/helpers/plan-file-continuity.ts`），并持久化进 `CompactBoundary`，
+  冷恢复重建投影时一并恢复；
 - `allowed_prompts` 在批准后转成权限层会话授权（`permission.Service.GrantTools`）；
 - `ExitPlanMode` 标记 `RequiresUserInteraction`；
 - CLI 注入 `approvalResolver` 自动驳回，避免同步 REPL 死锁；
-- 测试：`internal/core/plan/approval_test.go`（阻塞/驳回/取消/授权/落盘）。
+- 测试：`internal/core/plan/approval_test.go`（阻塞/驳回/取消/授权/落盘/待审快照）、
+  `internal/core/loop/post_compact_plan_test.go`（回注/待审隔离/兜底/去重）、
+  `internal/session/projection_test.go` 与 `internal/agent/session/finish_test.go`
+  （边界持久化与冷恢复投影）。
 
 待完成：
 
@@ -366,7 +376,9 @@ E2E（`test/e2e`）：
    - 驳回 → 返回驳回原因给模型，会话回到 `InPlanMode`，可继续修改方案。
 3. 审批结果进入会话权限：`allowed_prompts` 转成一次性/会话级 allow 规则，
    有效期到本轮结束或会话结束（v1：本轮结束）。
-4. Plan 文件路径：`~/.cofellow/plans/<sessionID>.md`；同会话重写覆盖，旧文件加时间戳备份可选。
+4. Plan 文件路径：有项目身份时 `<project>/.cofellow/plans/plan-<sessionID>.md`，
+   否则 `~/.cofellow/plans/plan-<sessionID>.md`；同项目多会话共用一个目录、
+   各写各的文件，同会话重写覆盖。目录级 `.gitignore` 默认不入库。
 
 ### 3.3 接口改造
 

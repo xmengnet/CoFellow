@@ -13,6 +13,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	sessionstore "liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // CompactResult 是手动压缩的回执。
@@ -99,7 +100,9 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, instruct
 	if !ok {
 		return CompactResult{}, errors.New("当前会话不支持手动压缩")
 	}
-	projected, boundary, err := compactor.CompactNow(ctx, history, instructions)
+	// 手动压缩由宿主直接调用，ctx 可能没有会话身份；注入后
+	// plan_file_reference 回注才能定位当前会话的已批准方案文件。
+	projected, boundary, err := compactor.CompactNow(tools.ContextWithSession(ctx, sessionID), history, instructions)
 	if err != nil {
 		return CompactResult{}, fmt.Errorf("压缩失败：%w", err)
 	}

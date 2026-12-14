@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -433,6 +434,8 @@ func (r *Runtime) newAutomationRunner(
 		ProjectInstructionsPath: scope.ProjectInstructionsPath,
 		WorkspacePath:           scope.WorkspacePath,
 		ProjectRoot:             scope.ProjectRoot,
+		PlanFileReference:       true,
+		PlanFallbackDir:         filepath.Join(config.AppHome(), "plans"),
 		SkillsPrompt:            scope.SkillsPrompt,
 		ReplyLanguage:           r.Config.Behavior.ReplyLanguageValue(),
 		SystemPrompt:            r.currentSystemPrompt(),

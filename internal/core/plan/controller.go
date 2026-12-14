@@ -36,7 +36,9 @@ type Controller struct {
 	approvalRequestID string
 	// grantHandler 在方案批准后接收 allowed_prompts，由 Runtime 转成权限层的会话授权。
 	grantHandler func(grants []AllowedPrompt)
-	// planDir / sessionIDProvider 用于把方案落盘（~/.cofellow/plans/<session>.md）。
+	// planDir 是兜底落盘目录（~/.cofellow/plans）；有项目身份时由工具按
+	// <project>/.cofellow/plans 覆盖。sessionIDProvider 决定文件名，保证同一
+	// 项目的多个会话各写各的文件，不会互相覆盖。
 	planDir           string
 	sessionIDProvider func() string
 	// notify 在待答问题出现/消失时触发 UI 重绘（Agent 协程 → UI 线程由调用方负责）。
@@ -390,11 +392,21 @@ func (c *Controller) SetApprovalResolver(fn func(plan string, allowed []AllowedP
 	c.approvalResolver = fn
 }
 
-// SetPlanDirectory 设置方案落盘目录（Runtime 指向 ~/.cofellow/plans）。
+// SetPlanDirectory 设置兜底落盘目录（Runtime 指向 ~/.cofellow/plans）。
+//
+// 它只是兜底：ExitPlanMode 执行时若 ctx 带项目根，会改用
+// <project>/.cofellow/plans，让同一项目的多个会话共用目录、随项目清理。
 func (c *Controller) SetPlanDirectory(dir string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.planDir = dir
+}
+
+// PlanDirectory 返回当前配置的兜底落盘目录。
+func (c *Controller) PlanDirectory() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.planDir
 }
 
 // SetSessionIDProvider 注入当前会话 ID，用于方案文件命名。
@@ -418,11 +430,38 @@ func (c *Controller) setSessionID(sid string) {
 	c.mu.Unlock()
 }
 
-// SavePlanSnapshot 把当前方案写入 planDir/<session>.md，返回文件路径。
+// SavePlanSnapshot 把当前方案写入配置的兜底目录，返回文件路径。
 // 未配置目录时返回空路径（调用方不需要失败）。
 func (c *Controller) SavePlanSnapshot() (string, error) {
+	return c.SavePlanSnapshotTo("")
+}
+
+// SavePlanSnapshotTo 把当前方案写入 dir 的已批准文件，返回文件路径。
+//
+// dir 为空时退回 Controller 配置的兜底目录。调用方（ExitPlanMode）在有项目
+// 身份时传入 <project>/.cofellow/plans，让方案随项目归档；文件名仍按会话分，
+// 同一项目的并行会话不会互相覆盖。未配置目录时返回空路径（不视为失败）。
+//
+// 只有审批通过后才调用它：压缩后的 plan_file_reference 回注只认这个文件，
+// 因此文件存在即代表「用户批准过的方案」。
+func (c *Controller) SavePlanSnapshotTo(dir string) (string, error) {
+	return c.savePlanSnapshotTo(dir, false)
+}
+
+// SavePendingPlanSnapshotTo 把当前方案写入待审快照 plan-<session>.pending.md。
+//
+// ExitPlanMode 在阻塞等待审批前先写它，保留「审批被取消/进程退出后方案仍可
+// 追溯」的原有语义；审批通过后再写正式文件并删除待审快照。两者必须分开，
+// 否则被驳回的方案会被压缩回注误当成已批准方案。
+func (c *Controller) SavePendingPlanSnapshotTo(dir string) (string, error) {
+	return c.savePlanSnapshotTo(dir, true)
+}
+
+func (c *Controller) savePlanSnapshotTo(dir string, pending bool) (string, error) {
 	c.mu.RLock()
-	dir := c.planDir
+	if dir == "" {
+		dir = c.planDir
+	}
 	content := c.planContent
 	sessionID := ""
 	if c.sessionIDProvider != nil {
@@ -436,11 +475,19 @@ func (c *Controller) SavePlanSnapshot() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create plan directory: %w", err)
 	}
-	name := sanitizePlanName(sessionID)
-	if name == "" {
-		name = "plan-" + time.Now().Format("20060102-150405")
+	ensurePlansGitignore(dir)
+	name := SessionPlanFileName(sessionID)
+	if pending {
+		name = SessionPendingPlanFileName(sessionID)
 	}
-	path := filepath.Join(dir, name+".md")
+	if name == "" {
+		base := "plan-" + time.Now().Format("20060102-150405")
+		if pending {
+			base += ".pending"
+		}
+		name = base + ".md"
+	}
+	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("failed to write plan file: %w", err)
 	}

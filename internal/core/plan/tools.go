@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"liyp.cc/cofellow/internal/tools"
+	"os"
 	"strings"
+
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // EnterPlanModeTool 进入规划模式工具
@@ -76,6 +78,20 @@ func (t *ExitPlanModeTool) controllerFor(ctx context.Context) *Controller {
 	return t.controller
 }
 
+// planDirectoryFor 解析本次方案的落盘目录。
+//
+// 项目身份来自执行期 ctx（由 TurnLoop 注入），不信任模型入参：方案属于
+// 哪个项目由执行者决定。拿不到项目根时（CLI / 无头用例）退回 Controller
+// 配置的全局兜底目录，保持原有行为。
+func (t *ExitPlanModeTool) planDirectoryFor(ctx context.Context, ctrl *Controller) string {
+	if ctx != nil {
+		if dir := ProjectPlanDir(tools.ProjectRootFromContext(ctx)); dir != "" {
+			return dir
+		}
+	}
+	return ctrl.PlanDirectory()
+}
+
 func (t *ExitPlanModeTool) Metadata() tools.ToolMetadata {
 	return tools.ToolMetadata{
 		Name:                    "ExitPlanMode",
@@ -121,9 +137,13 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage
 		return "", err
 	}
 
-	// 先落盘再等待：即使审批被取消或进程退出，方案仍然可追溯。
-	// 方案文件按会话分（Controller 构造时已绑定身份），并行会话不会互相覆盖。
-	planPath, _ := ctrl.SavePlanSnapshot()
+	// 先落待审快照再等待：即使审批被取消或进程退出，方案仍然可追溯。
+	// 待审文件（.pending.md）与已批准文件分开：压缩回注只认后者，
+	// 被驳回的方案不会被误当成「用户已批准、继续做」塞回上下文。
+	// 有项目身份时落到 <project>/.cofellow/plans，同一项目的多个会话共用目录；
+	// 文件名仍按会话分（Controller 构造时已绑定身份），并行会话不会互相覆盖。
+	planDir := t.planDirectoryFor(ctx, ctrl)
+	pendingPath, _ := ctrl.SavePendingPlanSnapshotTo(planDir)
 
 	approval, err := ctrl.AwaitApproval(ctx)
 	if err != nil {
@@ -131,12 +151,20 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage
 	}
 	if !approval.Approved {
 		// 驳回不是工具失败：模型应继续修改方案，所以返回正常文本。
+		// 待审快照保留在原处，供事后追溯；下一次提交会覆盖它。
 		ctrl.ReturnToPlanning()
 		reason := strings.TrimSpace(approval.Reason)
 		if reason == "" {
 			reason = "用户未批准该方案"
 		}
 		return fmt.Sprintf("Plan rejected by user: %s\n\nRevise the plan based on this feedback, then call ExitPlanMode again.", reason), nil
+	}
+
+	// 批准后才写正式文件：文件存在 = 方案已获用户批准，供压缩回注判定。
+	planPath, _ := ctrl.SavePlanSnapshotTo(planDir)
+	if planPath != "" && pendingPath != "" && pendingPath != planPath {
+		// 待审快照已升级为正式文件；删失败不影响方案本身。
+		_ = os.Remove(pendingPath)
 	}
 
 	var sb strings.Builder

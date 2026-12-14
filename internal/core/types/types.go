@@ -62,6 +62,13 @@ type CompactBoundary struct {
 	// Trigger 取 "auto" | "reactive" | "manual"。
 	Trigger   string    `json:"trigger"`
 	CreatedAt time.Time `json:"createdAt"`
+	// PlanFileReference 是压缩时回注的已批准方案引用正文（含文件路径与方案内容）。
+	//
+	// 为什么要持久化：压缩后的投影（summary + 保留段）会被写进
+	// Session.ActiveContext，冷恢复时又从 boundary 重建；只把回注消息放在
+	// 本轮 history 里，重启后方案锚点就丢了。字段为空表示本次压缩没有方案。
+	// omitempty 保证旧边界反序列化不受影响。
+	PlanFileReference string `json:"planFileReference,omitempty"`
 }
 
 // UnmarshalJSON 自定义解析，无缝兼容 JSON 字符串和 ContentBlock 数组
@@ -510,6 +517,18 @@ func NewCompactSummaryMessage(summary string) ModelMessage {
 		Role:           RoleSystem,
 		Content:        NewTextContent(CompactSummaryPreamble + summary),
 		CompactSummary: true,
+	}
+}
+
+// NewCompactPlanReferenceMessage 构造压缩后回注的已批准方案引用。
+//
+// 与文件补回一致：RoleUser + Synthetic（Anthropic 适配只接受顶层 system，
+// RoleSystem 会被提升、丢失位置语义；Synthetic 让 UI 不把它渲染成用户气泡）。
+func NewCompactPlanReferenceMessage(reference string) ModelMessage {
+	return ModelMessage{
+		Role:      RoleUser,
+		Content:   NewTextContent(reference),
+		Synthetic: true,
 	}
 }
 

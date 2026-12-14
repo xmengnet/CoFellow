@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func waitForStatus(t *testing.T, ctrl *Controller, want PlanStatus) {
@@ -176,5 +178,141 @@ func TestSavePlanSnapshot(t *testing.T) {
 	}
 	if string(data) != "# Plan\n\nDetails" {
 		t.Fatalf("plan content mismatch: %q", string(data))
+	}
+}
+
+// TestExitPlanMode_SavesPlanIntoProjectPlansDir 验证有项目身份时方案落到
+// <project>/.cofellow/plans，而不是全局兜底目录；目录自带 .gitignore。
+func TestExitPlanMode_SavesPlanIntoProjectPlansDir(t *testing.T) {
+	project := t.TempDir()
+	fallback := t.TempDir()
+
+	ctrl := NewController()
+	ctrl.SetPlanDirectory(fallback)
+	ctrl.SetSessionIDProvider(func() string { return "sess_project" })
+	ctrl.SetApprovalResolver(func(plan string, allowed []AllowedPrompt) Approval {
+		return Approval{Approved: true, Grants: allowed}
+	})
+	if err := ctrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode failed: %v", err)
+	}
+	tool := NewExitPlanModeTool(ctrl)
+
+	input, _ := json.Marshal(ExitPlanInput{Plan: "# Plan\n\nproject scoped"})
+	ctx := tools.ContextWithProjectRoot(context.Background(), project)
+	out, err := tool.Execute(ctx, input)
+	if err != nil {
+		t.Fatalf("ExitPlanMode failed: %v", err)
+	}
+
+	wantPath := filepath.Join(project, ".cofellow", "plans", "plan-sess_project.md")
+	if !strings.Contains(out, wantPath) {
+		t.Fatalf("output missing project plan path %q: %s", wantPath, out)
+	}
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("project plan file missing: %v", err)
+	}
+	if string(data) != "# Plan\n\nproject scoped" {
+		t.Fatalf("plan content mismatch: %q", string(data))
+	}
+
+	ignorePath := filepath.Join(filepath.Dir(wantPath), ".gitignore")
+	ignore, err := os.ReadFile(ignorePath)
+	if err != nil {
+		t.Fatalf("plan dir .gitignore missing: %v", err)
+	}
+	if !strings.Contains(string(ignore), "*") {
+		t.Fatalf(".gitignore should ignore generated plans, got %q", string(ignore))
+	}
+
+	if _, err := os.Stat(filepath.Join(fallback, "plan-sess_project.md")); !os.IsNotExist(err) {
+		t.Fatalf("project plan should not fall back to global dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(wantPath), "plan-sess_project.pending.md")); !os.IsNotExist(err) {
+		t.Fatalf("approved plan should remove pending snapshot: %v", err)
+	}
+}
+
+// TestExitPlanMode_FallsBackToConfiguredPlanDirWithoutProject 验证 CLI / 无项目
+// 身份时仍写 Runtime 配置的全局兜底目录，保持原行为。
+func TestExitPlanMode_FallsBackToConfiguredPlanDirWithoutProject(t *testing.T) {
+	fallback := t.TempDir()
+
+	ctrl := NewController()
+	ctrl.SetPlanDirectory(fallback)
+	ctrl.SetSessionIDProvider(func() string { return "sess_fallback" })
+	ctrl.SetApprovalResolver(func(plan string, allowed []AllowedPrompt) Approval {
+		return Approval{Approved: true, Grants: allowed}
+	})
+	if err := ctrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode failed: %v", err)
+	}
+	tool := NewExitPlanModeTool(ctrl)
+
+	input, _ := json.Marshal(ExitPlanInput{Plan: "# Plan\n\nfallback"})
+	out, err := tool.Execute(context.Background(), input)
+	if err != nil {
+		t.Fatalf("ExitPlanMode failed: %v", err)
+	}
+
+	wantPath := filepath.Join(fallback, "plan-sess_fallback.md")
+	if !strings.Contains(out, wantPath) {
+		t.Fatalf("output missing fallback plan path %q: %s", wantPath, out)
+	}
+	if _, err := os.Stat(wantPath); err != nil {
+		t.Fatalf("fallback plan file missing: %v", err)
+	}
+}
+
+// TestExitPlanMode_RejectKeepsOnlyPendingSnapshot 验证被驳回的方案只留待审
+// 快照、不产生已批准文件，避免压缩回注把驳回方案当成已批准方案。
+func TestExitPlanMode_RejectKeepsOnlyPendingSnapshot(t *testing.T) {
+	project := t.TempDir()
+
+	ctrl := NewController()
+	ctrl.SetPlanDirectory(t.TempDir())
+	ctrl.SetSessionIDProvider(func() string { return "sess_reject" })
+	if err := ctrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode failed: %v", err)
+	}
+	tool := NewExitPlanModeTool(ctrl)
+
+	input, _ := json.Marshal(ExitPlanInput{Plan: "# Plan\n\nrejected"})
+	done := make(chan exitResult, 1)
+	go func() {
+		out, err := tool.Execute(tools.ContextWithProjectRoot(context.Background(), project), input)
+		done <- exitResult{output: out, err: err}
+	}()
+
+	waitForStatus(t, ctrl, StatusPendingReview)
+	if err := ctrl.RejectPlan("方案需要重做"); err != nil {
+		t.Fatalf("RejectPlan failed: %v", err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("rejection must not be a tool error: %v", r.err)
+		}
+		if !strings.Contains(r.output, "Plan rejected by user") {
+			t.Fatalf("unexpected rejection output: %q", r.output)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ExitPlanMode did not unblock after rejection")
+	}
+
+	dir := filepath.Join(project, ".cofellow", "plans")
+	if _, err := os.Stat(filepath.Join(dir, "plan-sess_reject.pending.md")); err != nil {
+		t.Fatalf("rejected plan should keep pending snapshot: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plan-sess_reject.md")); !os.IsNotExist(err) {
+		t.Fatalf("rejected plan must not create approved snapshot: %v", err)
+	}
+}
+
+// TestProjectPlanDir_EmptyProjectRoot 验证空项目根不会被拼成当前目录。
+func TestProjectPlanDir_EmptyProjectRoot(t *testing.T) {
+	if dir := ProjectPlanDir("  "); dir != "" {
+		t.Fatalf("empty project root should return empty dir, got %q", dir)
 	}
 }

@@ -12,9 +12,17 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
 	sessionstore "liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 func newCompactTestService(t *testing.T) (*Service, *sessionstore.SessionStore, *sessionstore.Session) {
+	t.Helper()
+	runner := &stubRunner{}
+	svc, store, sess := newCompactTestServiceWithRunner(t, runner)
+	return svc, store, sess
+}
+
+func newCompactTestServiceWithRunner(t *testing.T, runner agentsession.TurnRunner) (*Service, *sessionstore.SessionStore, *sessionstore.Session) {
 	t.Helper()
 	store, err := sessionstore.NewSessionStore(filepath.Join(t.TempDir(), "sessions"))
 	if err != nil {
@@ -43,7 +51,7 @@ func newCompactTestService(t *testing.T) (*Service, *sessionstore.SessionStore, 
 	svc := New(Deps{
 		Store: store,
 		Runners: func(string, string) agentsession.TurnRunner {
-			return &stubRunner{}
+			return runner
 		},
 	})
 	return svc, store, sess
@@ -152,5 +160,29 @@ func TestManualContextCommandsRejectRunningSession(t *testing.T) {
 
 	if _, err := svc.CompactSession(context.Background(), sess.ID, ""); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("CompactSession err = %v, want ErrSessionBusy", err)
+	}
+}
+
+// compactCtxRunner 记录手动压缩时 ctx 里的会话身份。
+type compactCtxRunner struct {
+	*stubRunner
+	compactSession string
+}
+
+func (r *compactCtxRunner) CompactNow(ctx context.Context, history []types.ModelMessage, instructions string) ([]types.ModelMessage, *types.CompactBoundary, error) {
+	r.compactSession = tools.SessionFromContext(ctx)
+	return r.stubRunner.CompactNow(ctx, history, instructions)
+}
+
+// 手动 /compact 由宿主直接调用，ctx 原本没有会话身份；服务层必须注入，
+// 否则压缩后的 plan_file_reference 回注找不到当前会话的已批准方案。
+func TestCompactSessionInjectsSessionIdentity(t *testing.T) {
+	runner := &compactCtxRunner{stubRunner: &stubRunner{}}
+	svc, _, sess := newCompactTestServiceWithRunner(t, runner)
+	if _, err := svc.CompactSession(context.Background(), sess.ID, ""); err != nil {
+		t.Fatalf("CompactSession: %v", err)
+	}
+	if runner.compactSession != sess.ID {
+		t.Fatalf("CompactNow session = %q, want %q", runner.compactSession, sess.ID)
 	}
 }
