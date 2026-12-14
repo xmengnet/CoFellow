@@ -331,15 +331,31 @@ func isArrayIndexKey(k string) bool {
 	return err == nil && n < 4294967295
 }
 
-// nodeLabelOf returns the node label as Attributes; labels created by this
-// package are always Attributes.
+// nodeLabelOf returns the node label as Attributes, creating an empty map
+// when a layout-internal node was inserted without one (dummy and cluster
+// nodes). Without this, a later Set on a nil map panics.
 func nodeLabelOf(g *graph.Graph, v string) Attributes {
-	attrs, _ := g.Node(v).(Attributes)
+	attrs, ok := g.Node(v).(Attributes)
+	if ok && attrs != nil {
+		return attrs
+	}
+	attrs = Attributes{}
+	if g.HasNode(v) {
+		g.SetNode(v, attrs)
+	}
 	return attrs
 }
 
-// edgeLabel returns the label of edge (v, w) / name as Attributes.
+// edgeLabel returns the label of edge (v, w) / name as Attributes, creating an
+// empty map when an internal edge was inserted without one.
 func edgeLabel(g *graph.Graph, v, w, name string) Attributes {
-	attrs, _ := g.Edge(v, w, name).(Attributes)
+	attrs, ok := g.Edge(v, w, name).(Attributes)
+	if ok && attrs != nil {
+		return attrs
+	}
+	attrs = Attributes{}
+	if g.HasEdge(v, w, name) {
+		g.SetEdge(v, w, attrs, name)
+	}
 	return attrs
 }

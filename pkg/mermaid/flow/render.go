@@ -37,9 +37,33 @@ func RenderWithOptions(d *diagram.Diagram, th render.Theme, opts Options) (strin
 	}
 	measureNodes(d, th)
 
-	g := graph.NewWithOptions(graph.Options{Directed: true, Multigraph: true})
+	compound := canUseCompound(d)
+	g := graph.NewWithOptions(graph.Options{Directed: true, Multigraph: true, Compound: compound})
 	for _, n := range d.Nodes {
 		g.SetNode(n.ID, &dagre.NodeLabel{Width: n.Width, Height: n.Height})
+	}
+	// Subgraphs are real compound nodes in dagre, so the layout reserves room
+	// for their borders and titles. Without this, two sibling clusters could
+	// be pushed into each other (their boxes were computed only after layout).
+	if compound {
+		for _, sg := range d.Subgraphs {
+			st := text.Style{Family: th.FontFamily, Size: th.FontSize}
+			w := text.Measure(sg.Label, st) + 24
+			if w < 60 {
+				w = 60
+			}
+			g.SetNode(sg.ID, &dagre.NodeLabel{Width: w, Height: 24})
+		}
+		for _, sg := range d.Subgraphs {
+			if sg.Parent != "" {
+				g.SetParent(sg.ID, sg.Parent)
+			}
+		}
+		for _, n := range d.Nodes {
+			if n.Parent != "" {
+				g.SetParent(n.ID, n.Parent)
+			}
+		}
 	}
 	byID := d.NodeMap()
 	for _, e := range d.Edges {
@@ -91,6 +115,16 @@ func RenderWithOptions(d *diagram.Diagram, th render.Theme, opts Options) (strin
 			}
 			if lbl.Height > 0 {
 				n.Height = lbl.Height
+			}
+		}
+	}
+	if compound {
+		for _, sg := range d.Subgraphs {
+			if lbl, ok := g.Node(sg.ID).(*dagre.NodeLabel); ok && lbl != nil && lbl.Width > 0 && lbl.Height > 0 {
+				sg.X = lbl.X - lbl.Width/2
+				sg.Y = lbl.Y - lbl.Height/2
+				sg.Width = lbl.Width
+				sg.Height = lbl.Height
 			}
 		}
 	}
@@ -255,4 +289,34 @@ func diagramBounds(d *diagram.Diagram, clusters map[string]*diagram.Subgraph) (m
 
 func empty(kind string) string {
 	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" width="100" height="40"></svg>` + "\n"
+}
+
+// canUseCompound reports whether every subgraph can be a dagre compound node:
+// its id must not collide with a real node, and its parent chain must be
+// acyclic. Mermaid tolerates a subgraph that reuses a node id; for those
+// diagrams we fall back to computing cluster boxes after layout.
+func canUseCompound(d *diagram.Diagram) bool {
+	if len(d.Subgraphs) == 0 {
+		return false
+	}
+	nodes := d.NodeMap()
+	subs := make(map[string]bool, len(d.Subgraphs))
+	parents := make(map[string]string, len(d.Subgraphs))
+	for _, sg := range d.Subgraphs {
+		if sg.ID == "" || nodes[sg.ID] != nil || subs[sg.ID] {
+			return false
+		}
+		subs[sg.ID] = true
+		parents[sg.ID] = sg.Parent
+	}
+	for _, sg := range d.Subgraphs {
+		seen := map[string]bool{}
+		for p := sg.Parent; p != ""; p = parents[p] {
+			if !subs[p] || seen[p] {
+				return false
+			}
+			seen[p] = true
+		}
+	}
+	return true
 }

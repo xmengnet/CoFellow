@@ -116,6 +116,25 @@ func labelPoint(e *diagram.Edge, pts []diagram.Point) (float64, float64) {
 // clusterBounds computes subgraph rectangles bottom-up from their members.
 // It returns the outer bounds including the title band.
 func clusterBounds(d *diagram.Diagram) map[string]*diagram.Subgraph {
+	// Compound dagre layouts already placed every cluster; use its geometry so
+	// the box is exactly what the layout reserved.
+	if len(d.Subgraphs) > 0 {
+		complete := true
+		for _, sg := range d.Subgraphs {
+			if sg.Width <= 0 || sg.Height <= 0 {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			out := make(map[string]*diagram.Subgraph, len(d.Subgraphs))
+			for _, sg := range d.Subgraphs {
+				cp := *sg
+				out[sg.ID] = &cp
+			}
+			return out
+		}
+	}
 	byID := map[string]*diagram.Node{}
 	for _, n := range d.Nodes {
 		byID[n.ID] = n
