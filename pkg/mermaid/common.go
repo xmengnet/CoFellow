@@ -62,9 +62,11 @@ func unsupportedChartName(src string) (string, bool) {
 			"journey", "mindmap", "timeline",
 			"quadrantchart", "xychart", "sankey", "block-beta",
 			"packet-beta", "architecture", "architecture-beta",
-			"requirementdiagram", "kanban", "treemap", "zenuml",
-			"radar", "radar-beta", "usecase", "venn", "wardley",
-			"ishikawa", "c4context", "c4container", "c4component",
+			"requirementdiagram", "kanban", "treemap", "treeview",
+			"zenuml", "radar", "radar-beta", "usecase", "venn",
+			"wardley", "ishikawa", "cynefin", "eventmodeling",
+			"agentflow", "railroad", "swimlanes",
+			"c4context", "c4container", "c4component",
 			"c4dynamic", "c4deployment", "info",
 		} {
 			if lower == prefix || strings.HasPrefix(lower, prefix+" ") || strings.HasPrefix(lower, prefix+"-") {
