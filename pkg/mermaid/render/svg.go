@@ -265,8 +265,8 @@ func (d *Doc) String() string {
 	}
 	minX, minY := d.MinX, d.MinY
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.2f %.2f %.2f %.2f" width="%.2f" height="%.2f" style="max-width:100%%;font-family:%s;">`+"\n",
-		minX, minY, w, h, w, h, html.EscapeString(text.DefaultFamily))
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.2f %.2f %.2f %.2f" width="%.2f" height="%.2f" style="max-width:100%%;">`+"\n",
+		minX, minY, w, h, w, h)
 	if d.defs.Len() > 0 {
 		b.WriteString("<defs>\n")
 		b.WriteString(d.defs.String())
