@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -197,6 +198,20 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 			tab.Title = ev.Description
 		}
 		if ev.Kind == subagent.EventFinished {
+			// 终态一到就把运行态收口：打开页签时卡片进度可能还没吃到 Finished
+			// （事件闭包排在点击之后），而水合已把末尾轮标成运行中——若只等
+			// 子会话的 turn.finished，这一次会被漏掉，页签会永久停在「工作中」。
+			// 事件顺序保证 Finished 一定在终态落盘之后（见 Manager.runInstance），
+			// 所以这里收口即为最终事实。
+			data.Streaming = false
+			if active := activeSubagentAssist(data); active != nil {
+				active.Done = true
+				// 运行中为了实时计时清掉了 TurnDurationMs，收口时冻结成已工作工时，
+				// 否则标题会继续按 TurnStartedAt 往上涨。
+				if !active.TurnStartedAt.IsZero() {
+					active.TurnDurationMs = time.Since(active.TurnStartedAt)
+				}
+			}
 			if ev.Output != "" {
 				data.Report = subagentReport(ev.Output)
 			} else if item != nil && item.Output != "" {

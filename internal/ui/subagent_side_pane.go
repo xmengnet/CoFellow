@@ -93,6 +93,93 @@ func (app *ChatApp) hydrateSubagentTab(data *SubagentTabData, history []types.Mo
 			return data.nextMsgID
 		},
 	})
+	data.markRunningTail(history)
+}
+
+// markRunningTail 把「仍在运行」的末尾轮标回未完成。
+//
+// 为什么必须在水合时就标记：子会话落盘只写稳定前缀（未闭合的工具调用一律
+// 不写），hydrateMessages 因此会把正在跑的末尾轮算成 Done。详情页第一帧
+// 会画成收起的「已工作 不到 1 秒」，等第一个流式增量到达才被
+// ensureActiveSubagentAssist 翻回「工作中」并强制展开——用户看到的就是
+// 「先折叠、过一会儿自己展开」的跳变。
+//
+// 原版把运行态挂在会话投影上（ConversationTurnGroup: open = turnRunning || …），
+// 打开第一帧就是展开的。这里按同一口径在入口处定态：之后整轮保持展开，
+// 直到 turn.finished 重新水合才回落成「已工作 N 秒」。
+//
+// 只在「最后一条真实用户消息之后已经产生 assistant 消息」时标记：
+// 用户刚插话、assistant 还没起跑时，末尾那条已完成的轮次不能被误翻成运行中。
+func (data *SubagentTabData) markRunningTail(history []types.ModelMessage) {
+	if data == nil || !data.Streaming || !hasAssistantAfterLastUser(history) {
+		return
+	}
+	for i := len(data.Messages) - 1; i >= 0; i-- {
+		m := data.Messages[i]
+		if m == nil {
+			continue
+		}
+		if m.Role != types.RoleAssistant {
+			return
+		}
+		m.Done = false
+		// 子会话历史不落盘轮次耗时（messages 表没有 duration 列），水合出来的
+		// TurnDurationMs 只能来自最后一条 assistant 的单步耗时。运行中拿它当
+		// 整轮工时会让「工作中 N 秒」定格，必须清掉、改用起点推算的实时计时。
+		m.TurnDurationMs = 0
+		if m.TurnStartedAt.IsZero() {
+			if started := runningTurnStartedAt(history); !started.IsZero() {
+				m.TurnStartedAt = started
+			} else {
+				m.TurnStartedAt = time.Now()
+			}
+		}
+		return
+	}
+}
+
+// hasAssistantAfterLastUser 报告 transcript 最后一条真实用户消息之后是否已产出
+// assistant 消息。子会话里的 synthetic user 是宿主注入的上下文，不开启新轮。
+func hasAssistantAfterLastUser(history []types.ModelMessage) bool {
+	for i := len(history) - 1; i >= 0; i-- {
+		switch history[i].Role {
+		case types.RoleAssistant:
+			return true
+		case types.RoleUser:
+			if !history[i].Synthetic {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// runningTurnStartedAt 从子会话 transcript 反推末尾这段运行轮的起点。
+//
+// 子会话没有 turn header，能用的只有消息时间：最后一条真实用户消息
+// （首次 prompt 或运行中 steer）就是这一段的时间线起点；它的 CreatedAt
+// 缺失时（记录器建会话时没写）退到其后第一条带时间的消息。
+// 返回零值表示整段都没有时间戳，由调用方回落到打开时刻。
+func runningTurnStartedAt(history []types.ModelMessage) time.Time {
+	start := -1
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == types.RoleUser && !history[i].Synthetic {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return time.Time{}
+	}
+	if !history[start].CreatedAt.IsZero() {
+		return history[start].CreatedAt
+	}
+	for i := start + 1; i < len(history); i++ {
+		if !history[i].CreatedAt.IsZero() {
+			return history[i].CreatedAt
+		}
+	}
+	return time.Time{}
 }
 
 // OpenSubagentTab 打开或聚焦子智能体详情（从工具卡的「展开到右侧面板」进入）。
@@ -141,6 +228,10 @@ func (app *ChatApp) OpenSubagentTab(tool *ToolDisplayItem) {
 			data.RecentText = strings.Join(tool.Subagent.Activity, "")
 		}
 	}
+	// 运行态必须在水合之前定下来：hydrateSubagentTab 据此把末尾仍在跑的一轮
+	// 标回未完成，否则第一帧画成收起的「已工作 N 秒」，等第一个流式增量
+	// 才被翻开（用户报障的「先折叠、过一会儿自己展开」）。
+	data.Streaming = status == "Running"
 
 	// 反查只读子会话并按它的历史填充消息：这是「像对话一样看输出」的主体。
 	// 查不到（旧数据 / 落盘失败 / 非子会话环境）时保持空，渲染层退回摘要视图，
@@ -164,9 +255,6 @@ func (app *ChatApp) OpenSubagentTab(tool *ToolDisplayItem) {
 	// 停在摘要视图——用户看到的就是「明明有完整对话却只显示摘要」。
 	if len(data.Messages) == 0 {
 		data.scheduleChildLookup()
-	}
-	if data.ChildSessionID != "" && status == "Running" {
-		data.Streaming = true
 	}
 
 	app.OpenSidePaneTab(&SidePaneTab{
@@ -316,6 +404,11 @@ func (app *ChatApp) retrySubagentChildLookup(data *SubagentTabData) {
 		return
 	}
 	data.ChildSessionID = childID
+	// 与 OpenSubagentTab 同一口径：运行态先于水合确定，末尾运行轮才不会
+	// 先被画成「已工作 N 秒」再翻转。
+	if data.Status == "Running" {
+		data.Streaming = true
+	}
 
 	if history := app.loadSubagentHistory(childID); len(history) > 0 {
 		app.hydrateSubagentTab(data, history)
@@ -323,10 +416,6 @@ func (app *ChatApp) retrySubagentChildLookup(data *SubagentTabData) {
 	if len(data.Messages) == 0 {
 		// 会话有了但还没有可渲染的消息：继续退避重试，别停在兜底视图。
 		data.scheduleChildLookup()
-		return
-	}
-	if data.Status == "Running" {
-		data.Streaming = true
 	}
 }
 

@@ -84,6 +84,11 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 	// pending 记录本轮尚未拿到结果的工具调用；结束时非空说明这一轮没有完整落盘，
 	// 不展示「已完成」操作栏，也避免分支复制到悬空的 tool call。
 	pending := make(map[string]struct{})
+	// turnStartedAt / turnEndedAt 是本轮可见内容的时间两端。messages 表不落盘
+	// DurationMs，没有时按两端推导：否则每轮回读都退化成「已工作 不到 1 秒」。
+	// 起点优先用用户消息（子会话的 steer 时间就是这一段的开始），缺失时
+	// 退到第一条 assistant。
+	var turnStartedAt, turnEndedAt time.Time
 
 	flush := func() {
 		if current == nil {
@@ -94,11 +99,15 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 		if opts.turnFileChanges != nil {
 			current.FileChanges = opts.turnFileChanges(currentTurnStart)
 		}
+		if current.TurnDurationMs == 0 && !turnStartedAt.IsZero() && turnEndedAt.After(turnStartedAt) {
+			current.TurnDurationMs = turnEndedAt.Sub(turnStartedAt)
+		}
 		current.Done = len(pending) == 0
 		messages = append(messages, current)
 		current = nil
 		currentTurnStart = -1
 		pending = make(map[string]struct{})
+		turnStartedAt, turnEndedAt = time.Time{}, time.Time{}
 	}
 
 	for i, m := range history {
@@ -134,6 +143,8 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 			if strings.TrimSpace(text) == "" {
 				text = m.Content.PlainText()
 			}
+			// 用户消息就是本轮的时间线起点（子会话里等于 prompt / steer 时刻）。
+			turnStartedAt, turnEndedAt = m.CreatedAt, time.Time{}
 			messages = append(messages, &ChatMessageItem{
 				ID:          nextID(),
 				Role:        types.RoleUser,
@@ -193,6 +204,10 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 			current.SourceID = m.ID
 			if !m.CreatedAt.IsZero() {
 				current.CreatedAt = m.CreatedAt
+				if turnStartedAt.IsZero() {
+					turnStartedAt = m.CreatedAt
+				}
+				turnEndedAt = m.CreatedAt
 			}
 			if m.DurationMs > 0 {
 				current.TurnDurationMs = time.Duration(m.DurationMs) * time.Millisecond
@@ -219,6 +234,12 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 						State:      types.ToolStateCompleted,
 					},
 				})
+			}
+			if !m.CreatedAt.IsZero() {
+				if turnStartedAt.IsZero() {
+					turnStartedAt = m.CreatedAt
+				}
+				turnEndedAt = m.CreatedAt
 			}
 			delete(pending, m.ToolCallID)
 			current.SourceIndex = i
