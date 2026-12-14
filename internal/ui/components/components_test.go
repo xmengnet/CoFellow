@@ -60,9 +60,12 @@ func TestComponents_PlanCard(t *testing.T) {
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
-			PlanCard(c, "Step 1: Test", "pending_review", nil, func() {
-				approved = true
-			}, nil, &expanded)
+			PlanCard(c, PlanCardProps{
+				PlanContent: "Step 1: Test",
+				Status:      "pending_review",
+				Expanded:    &expanded,
+				OnApprove:   func() { approved = true },
+			})
 		})
 	}, 600, 400)
 
@@ -498,7 +501,7 @@ func TestComponents_AutomationViewTerminalStates(t *testing.T) {
 }
 
 // TestComponents_PlanCardLongBodyScrolls 验证展开态长方案正文被限高并可滚动：
-// 计划卡挂在输入框正上方的交互坞，正文不设上限会把「批准 / 驳回」挤出窗口
+// 计划卡挂在输入框正上方的交互坞，正文不设上限会把批准项 / 反馈行 / 提交按钮挤出窗口
 // （点击会报 outside the window），且滚轮无处可滚。
 func TestComponents_PlanCardLongBodyScrolls(t *testing.T) {
 	var b strings.Builder
@@ -512,7 +515,12 @@ func TestComponents_PlanCardLongBodyScrolls(t *testing.T) {
 	expanded := true
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Padding(8).Children(func() {
-			PlanCard(c, planContent, "pending_review", nil, func() { approved = true }, func() {}, &expanded)
+			PlanCard(c, PlanCardProps{
+				PlanContent: planContent,
+				Status:      "pending_review",
+				Expanded:    &expanded,
+				OnApprove:   func() { approved = true },
+			})
 		})
 	}, 600, 400)
 	tt.Frame()
@@ -543,5 +551,56 @@ func TestComponents_PlanCardLongBodyScrolls(t *testing.T) {
 	}
 	if after.Y >= first.Y {
 		t.Errorf("正文未滚动：滚动前 Y=%v，滚动后 Y=%v", first.Y, after.Y)
+	}
+}
+
+// 计划审批对齐原版：提交无反馈 = 批准；有反馈 = 驳回并带 reason；
+// 忽略 = decline（由内核在工具结果后结束本轮）。
+func TestComponents_PlanCardFeedbackSubmitAndDecline(t *testing.T) {
+	draft := ""
+	approved := false
+	rejectedReason := ""
+	declined := false
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			PlanCard(c, PlanCardProps{
+				PlanContent:   "Step 1",
+				Status:        "pending_review",
+				FeedbackDraft: &draft,
+				OnApprove:     func() { approved = true },
+				OnReject:      func(reason string) { rejectedReason = reason },
+				OnDecline:     func() { declined = true },
+			})
+		})
+	}, 640, 420)
+
+	tt.Frame()
+	if err := tt.Click("提交"); err != nil {
+		t.Fatalf("click submit without feedback: %v", err)
+	}
+	if !approved {
+		t.Fatal("empty feedback submit should approve the plan")
+	}
+
+	approved = false
+	draft = "请补充回滚步骤"
+	tt.Frame()
+	if err := tt.Click("提交"); err != nil {
+		t.Fatalf("click submit with feedback: %v", err)
+	}
+	if approved {
+		t.Fatal("feedback submit must not approve")
+	}
+	if rejectedReason != "请补充回滚步骤" {
+		t.Fatalf("reject reason = %q, want feedback text", rejectedReason)
+	}
+
+	tt.Frame()
+	if err := tt.Click("忽略"); err != nil {
+		t.Fatalf("click decline: %v", err)
+	}
+	if !declined {
+		t.Fatal("ignore should trigger decline")
 	}
 }

@@ -559,3 +559,33 @@ func TestQuestionCardKeyboardSelection(t *testing.T) {
 		t.Fatalf("keyboard selection did not land in SelectedAnswers, got %+v", app.SelectedAnswers)
 	}
 }
+
+// 驳回后 ExitPlanMode 工具会把状态扳回 in_plan_mode；交互坞不能再按
+// IsInPlanMode 渲染，否则计划卡会以“制定中”常驻（原版按 pending 交互生命周期）。
+func TestPlanCardHiddenAfterRejectReturnsToPlanning(t *testing.T) {
+	app := newProjectExecutionApp(t, "alpha")
+	app.PlanCtrl = plan.NewController()
+	app.enterDraft("", "", ".")
+
+	if err := app.PlanCtrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode: %v", err)
+	}
+	if err := app.PlanCtrl.ExitPlanMode("# 方案", nil); err != nil {
+		t.Fatalf("ExitPlanMode: %v", err)
+	}
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	if _, ok := tt.Find("实施计划"); !ok {
+		t.Fatal("plan card should render while pending_review")
+	}
+
+	if err := app.PlanCtrl.RejectPlan("需要修改"); err != nil {
+		t.Fatalf("RejectPlan: %v", err)
+	}
+	app.PlanCtrl.ReturnToPlanning()
+	tt.Frame()
+	if _, ok := tt.Find("实施计划"); ok {
+		t.Fatal("plan card must disappear after reject returns to planning")
+	}
+}

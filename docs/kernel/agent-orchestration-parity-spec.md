@@ -414,9 +414,13 @@ return "Plan approved. Proceed with implementation...", nil
 
 ### 3.4 UI
 
-- 现有 PlanCard 的 Approve/Reject 保留，但要能唤醒阻塞中的 `AwaitApproval`；
+- PlanCard 只在 `pending_review` 渲染（对齐原版 pendingInteraction 生命周期），
+  不再用 `IsInPlanMode()`；计划正文继续由「查看计划」侧栏承载；
 - Plan 审批与 AskUserQuestion 不能同时出现：Plan 优先，提问卡排队；
-- 驳回时弹输入框收集原因（可空），原因回传给模型；
+- 交互对齐原版 ElicitationDialog：批准选项 + 反馈输入行 + 忽略/提交；
+  - 提交无反馈 = 批准；
+  - 提交有反馈 = 驳回并携带 reason，模型在同一轮修订；
+  - 忽略 / Esc = decline，工具结果闭合后本轮停止（`tools.ErrStopTurn`）；
 - 审批通过后，输入框的模式从 `plan` 自动切回进入 Plan 前的模式。
 
 ### 3.5 验收

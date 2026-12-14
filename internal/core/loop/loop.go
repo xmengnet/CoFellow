@@ -2468,6 +2468,19 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 			return history, fmt.Errorf("tool scheduler execution failed: %w", interruptErr(schedErr))
 		}
 
+		// 工具结果要求「结果闭合后结束本轮」：显式忽略计划审批走这里。
+		// appendToolBatch 已把所有 ToolResult 写进历史（铁律 2），因此可以安全
+		// 收尾；不继续请求模型，避免它凭空猜用户想要什么（对齐原版
+		// turnControl.stopTurnAfterResult）。
+		for _, res := range results {
+			if errors.Is(res.Error, tools.ErrStopTurn) {
+				if err := l.machine.Transition(machine.PhaseAggregatingResults); err != nil {
+					return history, err
+				}
+				return l.completeTurn(ctx, history, opts)
+			}
+		}
+
 		// §4.3：相同调用拿到相同结果 → 只提醒、不中断。
 		//
 		// 必须在工具**结算之后**判定：少了「结果」这一维，就退化成 §4.1 的
@@ -2873,8 +2886,15 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		if res.Output == "" && res.Error != nil {
 			res.Output = res.Error.Error()
 		}
+		// ErrStopTurn 是「结果闭合后结束本轮」的控制信号，不是工具失败：
+		// 事件与统计都不该把它显示成红色错误（模型仍会看到输出正文）。
+		stopTurn := errors.Is(res.Error, tools.ErrStopTurn)
 		errText := ""
-		if res.Error != nil {
+		// 对宿主回调/事件都隐藏 stop-turn 哨兵：它不是工具失败，UI 不该画红。
+		eventErr := res.Error
+		if stopTurn {
+			eventErr = nil
+		} else if res.Error != nil {
 			errText = res.Error.Error()
 		}
 		if opts.OnToolEnd != nil {
@@ -2884,7 +2904,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 				Name:       res.ToolName,
 				Output:     res.Output,
 				Artifacts:  res.Artifacts,
-				Err:        res.Error,
+				Err:        eventErr,
 				DurationMs: res.DurationMs,
 			})
 		}
@@ -2901,7 +2921,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 		})
 		// 工具结算写入本轮明细：调用次数与失败率/耗时都从这里来，
 		// 与 UI 的 OnToolEnd 回调分开记录（回调可缺失，统计不能因此丢数据）。
-		l.recordToolResult(res.ToolName, res.Error != nil, res.DurationMs)
+		l.recordToolResult(res.ToolName, res.Error != nil && !stopTurn, res.DurationMs)
 		// 工具结算落日志：只记工具名、耗时和错误，不记入参与输出。
 		toolFields := logging.Fields{
 			SessionID:  tools.SessionFromContext(ctx),
@@ -2914,7 +2934,7 @@ func (l *TurnLoop) appendToolBatch(ctx context.Context, turnID string, history *
 				"step":     step,
 			},
 		}
-		if res.Error != nil {
+		if res.Error != nil && !stopTurn {
 			toolFields.Status = "failed"
 			// 取消来源是排查「没按停止却被中断」的唯一直接证据：
 			// 工具结果里的 [interrupted by user] 是无 reason 的后备文案，

@@ -215,7 +215,8 @@ interface AppState {
   respondPlanApproval: (
     requestId: string,
     approved: boolean,
-    reason?: string
+    reason?: string,
+    declined?: boolean
   ) => Promise<void>;
   // 排队消息：轮次运行中提交的会先进队列，由内核在轮末按序发送。
   refreshQueue: () => Promise<void>;
@@ -1072,7 +1073,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  respondPlanApproval: async (requestId, approved, reason) => {
+  respondPlanApproval: async (requestId, approved, reason, declined) => {
     const { activeSessionId } = get();
     if (!activeSessionId) return;
     try {
@@ -1080,6 +1081,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         sessionId: activeSessionId,
         requestId,
         approved,
+        declined,
         reason,
       });
       removePendingInteraction(requestId, set, get);

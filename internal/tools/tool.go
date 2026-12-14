@@ -3,10 +3,18 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 )
+
+// ErrStopTurn 表示「工具结果闭合后结束本轮」，不再向模型发起下一步请求。
+//
+// 对齐原版 tool result 的 turnControl.stopTurnAfterResult：用户显式忽略
+// 计划审批时，工具结果仍要写入历史（保证 ToolCall 闭合），但模型不该继续
+// 猜着重写方案，本轮直接收尾。
+var ErrStopTurn = errors.New("turn stopped after tool result")
 
 // ToolMetadata 工具元数据
 type ToolMetadata struct {

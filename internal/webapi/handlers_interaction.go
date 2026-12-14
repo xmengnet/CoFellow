@@ -83,14 +83,22 @@ func (s *Server) handlePlanApprovalResponse(w http.ResponseWriter, r *http.Reque
 		SessionID string `json:"sessionId"`
 		RequestID string `json:"requestId"`
 		Approved  bool   `json:"approved"`
-		Reason    string `json:"reason,omitempty"`
+		// Declined 显式忽略审批（Esc / 忽略），与 approved=false + reason 的
+		// “驳回并给修改意见”不是同一语义：前者让本轮在工具结果后停止。
+		Declined bool   `json:"declined,omitempty"`
+		Reason   string `json:"reason,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RequestID == "" || req.SessionID == "" {
 		writeError(w, http.StatusBadRequest, "sessionId and requestId are required")
 		return
 	}
 
-	err := s.service.RespondPlanApproval(req.SessionID, req.RequestID, req.Approved, req.Reason)
+	var err error
+	if req.Declined {
+		err = s.service.DeclinePlanApproval(req.SessionID, req.RequestID)
+	} else {
+		err = s.service.RespondPlanApproval(req.SessionID, req.RequestID, req.Approved, req.Reason)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

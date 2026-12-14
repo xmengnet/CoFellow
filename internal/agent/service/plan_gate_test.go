@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"liyp.cc/cofellow/internal/core/plan"
@@ -66,5 +67,24 @@ func TestApplyPlanGate_NilSessionDoesNothing(t *testing.T) {
 
 	if ctrl.IsInPlanMode() {
 		t.Fatal("missing session must not enter plan mode")
+	}
+}
+
+// DeclinePlanApproval 必须投递 Declined=true 的审批结果，而不是普通驳回。
+func TestDeclinePlanApprovalDelegates(t *testing.T) {
+	ctrl := plan.NewController()
+	_ = ctrl.EnterPlanMode()
+	_ = ctrl.ExitPlanMode("plan", nil)
+	svc := New(Deps{Plans: func(string) *plan.Controller { return ctrl }})
+
+	if err := svc.DeclinePlanApproval("s1", ctrl.CurrentApprovalRequestID()); err != nil {
+		t.Fatalf("DeclinePlanApproval: %v", err)
+	}
+	approval, err := ctrl.AwaitApproval(context.Background())
+	if err != nil {
+		t.Fatalf("AwaitApproval: %v", err)
+	}
+	if !approval.Declined || approval.Approved {
+		t.Fatalf("approval = %+v, want declined", approval)
 	}
 }

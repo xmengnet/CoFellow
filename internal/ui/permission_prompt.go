@@ -14,6 +14,7 @@ import (
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
@@ -375,42 +376,14 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 
 					for idx, opt := range options {
 						optRef := opt
-						bg := tk.FillSecondary
-						borderColor := tk.BorderSecondary
-						row := ui.Row(c).FillWidth().Padding(10, 14).Radius(tk.BorderRadiusSM).
-							Background(bg).Border(1, borderColor).AlignItems(ui.Center).Gap(12).
-							Cursor(ui.CursorPointer)
-
-						if row.Hovered() {
-							row.Background(tk.FillTertiary).Border(1, tk.Border)
-						}
-
-						row.Children(func() {
-							// 左侧序号
-							ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).Width(20).Children(func() {
-								display.Text(c, fmt.Sprintf("%d.", idx+1), display.TextProps{
-									FontSize: FontCaption,
-								}).TextColor(tk.TextTertiary)
-							})
-
-							// 主标题与副标题描述
-							ui.Column(c).FillWidth().Gap(2).Children(func() {
-								display.Text(c, optRef.title, display.TextProps{
-									FontSize: FontSmall,
-									Strong:   true,
-								}).TextColor(tk.Text)
-
-								if optRef.desc != "" {
-									display.Text(c, optRef.desc, display.TextProps{
-										FontSize: FontCaption,
-									}).TextColor(tk.TextSecondary)
-								}
-							})
+						components.OptionRow(c, components.OptionRowProps{
+							Index:       idx,
+							Title:       optRef.title,
+							Description: optRef.desc,
+							OnClick: func() {
+								app.SubmitPermission(optRef.kind, optRef.scope, optRef.desc, optRef.stop)
+							},
 						})
-
-						if row.Clicked() {
-							app.SubmitPermission(optRef.kind, optRef.scope, optRef.desc, optRef.stop)
-						}
 					}
 				})
 			})

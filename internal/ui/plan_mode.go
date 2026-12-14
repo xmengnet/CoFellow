@@ -37,6 +37,8 @@ func (app *ChatApp) resetPlanStateLocked() {
 		app.PlanCtrl.LeavePlanMode()
 	}
 	app.PlanExpanded = false
+	app.PlanFeedbackText = ""
+	app.PlanFeedbackRequestID = ""
 	app.resetQuestionAnswers()
 	app.QuestionFlow = QuestionFlowState{}
 }
@@ -309,6 +311,8 @@ func (app *ChatApp) applyPlanRuntimeLocked(enabled bool) {
 	if !enabled {
 		ctrl.LeavePlanMode()
 		app.PlanExpanded = false
+		app.PlanFeedbackText = ""
+		app.PlanFeedbackRequestID = ""
 		return
 	}
 	if !ctrl.IsInPlanMode() {

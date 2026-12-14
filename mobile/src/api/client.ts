@@ -1177,10 +1177,17 @@ export class Client {
     requestId: string,
     approved: boolean,
     reason?: string,
+    declined?: boolean,
   ): Promise<void> {
     await this.request<unknown>('/api/interactions/plan-approval', {
       method: 'POST',
-      body: JSON.stringify({ sessionId, requestId, approved, ...(reason ? { reason } : {}) }),
+      body: JSON.stringify({
+        sessionId,
+        requestId,
+        approved,
+        ...(declined ? { declined } : {}),
+        ...(reason ? { reason } : {}),
+      }),
     });
   }
 }

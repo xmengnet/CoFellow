@@ -407,6 +407,7 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
   const [rejectReason, setRejectReason] = useState('');
   const [showReject, setShowReject] = useState(false);
   const plan = payloadString(interaction.payload, 'plan');
+  const canSubmitReject = rejectReason.trim().length > 0;
 
   return (
     <div className="lobe-approval">
@@ -435,7 +436,7 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && canSubmitReject) {
                 e.preventDefault();
                 void respondPlanApproval(interaction.requestId, false, rejectReason);
               }
@@ -454,6 +455,15 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
             <Square size={13} />
             <span>停止</span>
           </button>
+          <button
+            type="button"
+            className="lobe-approval__action-btn lobe-approval__action-btn--ghost"
+            onClick={() =>
+              void respondPlanApproval(interaction.requestId, false, undefined, true)
+            }
+          >
+            <span>忽略</span>
+          </button>
           {!showReject && (
             <button
               type="button"
@@ -470,6 +480,7 @@ function PlanApprovalCard({ interaction }: { interaction: PendingInteraction }) 
             <button
               type="button"
               className="lobe-approval__submit-btn"
+              disabled={!canSubmitReject}
               onClick={() =>
                 void respondPlanApproval(interaction.requestId, false, rejectReason)
               }

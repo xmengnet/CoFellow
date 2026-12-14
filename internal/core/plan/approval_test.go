@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -314,5 +315,59 @@ func TestExitPlanMode_RejectKeepsOnlyPendingSnapshot(t *testing.T) {
 func TestProjectPlanDir_EmptyProjectRoot(t *testing.T) {
 	if dir := ProjectPlanDir("  "); dir != "" {
 		t.Fatalf("empty project root should return empty dir, got %q", dir)
+	}
+}
+
+// 显式忽略是独立语义：Approved=false + Declined=true，没有 reason。
+func TestDeclinePlan_SetsDeclinedApproval(t *testing.T) {
+	ctrl := NewController()
+	if err := ctrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode: %v", err)
+	}
+	if err := ctrl.ExitPlanMode("# Plan", nil); err != nil {
+		t.Fatalf("ExitPlanMode: %v", err)
+	}
+	if err := ctrl.DeclinePlan(); err != nil {
+		t.Fatalf("DeclinePlan: %v", err)
+	}
+	approval, err := ctrl.AwaitApproval(context.Background())
+	if err != nil {
+		t.Fatalf("AwaitApproval: %v", err)
+	}
+	if approval.Approved || !approval.Declined || approval.Reason != "" {
+		t.Fatalf("decline approval = %+v, want approved=false declined=true reason empty", approval)
+	}
+}
+
+// 计划审批被显式忽略时，工具返回 stop-turn 信号，让本轮在结果闭合后结束。
+func TestExitPlanMode_DeclineReturnsStopTurn(t *testing.T) {
+	ctrl := NewController()
+	ctrl.SetSessionIDProvider(func() string { return "sess_decline" })
+	if err := ctrl.EnterPlanMode(); err != nil {
+		t.Fatalf("EnterPlanMode: %v", err)
+	}
+	tool := NewExitPlanModeTool(ctrl)
+
+	done := make(chan exitResult, 1)
+	input, _ := json.Marshal(ExitPlanInput{Plan: "# Plan"})
+	go func() {
+		out, err := tool.Execute(context.Background(), input)
+		done <- exitResult{output: out, err: err}
+	}()
+
+	waitForStatus(t, ctrl, StatusPendingReview)
+	if err := ctrl.DeclinePlan(); err != nil {
+		t.Fatalf("DeclinePlan: %v", err)
+	}
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, tools.ErrStopTurn) {
+			t.Fatalf("decline err = %v, want ErrStopTurn", r.err)
+		}
+		if !strings.Contains(r.output, "not approved") {
+			t.Fatalf("decline output = %q", r.output)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ExitPlanMode did not unblock after decline")
 	}
 }

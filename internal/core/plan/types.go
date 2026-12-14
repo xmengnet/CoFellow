@@ -12,8 +12,14 @@ const (
 )
 
 // Approval 用户对方案的审批结果。
+//
+// Approved=false 有两种语义，必须分开：
+//   - Declined=false 且 Reason 非空：用户提交了修改意见，模型应在同一轮内修订方案；
+//   - Declined=true：用户显式忽略审批（Esc / 忽略），没有修改意见，本轮应停止，
+//     不要逼模型凭空重写方案（对齐原版 plan_exit_denied 的 stopTurnAfterResult）。
 type Approval struct {
 	Approved bool            `json:"approved"`
+	Declined bool            `json:"declined,omitempty"`
 	Reason   string          `json:"reason,omitempty"`
 	Grants   []AllowedPrompt `json:"grants,omitempty"`
 }

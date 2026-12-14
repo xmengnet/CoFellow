@@ -536,6 +536,25 @@ func (s *Service) RespondPlanApproval(sessionID, requestID string, approved bool
 	return nil
 }
 
+// DeclinePlanApproval 显式忽略方案审批（Esc / 忽略），不携带修改意见。
+//
+// 与 RespondPlanApproval(approved=false, reason="") 的区别是语义：decline 会让
+// ExitPlanMode 工具在结果闭合后结束本轮；普通 false+空 reason 仍按“未批准、
+// 请继续修订”处理（旧调用方的兼容语义）。
+func (s *Service) DeclinePlanApproval(sessionID, requestID string) error {
+	ctrl := s.controllerFor(sessionID)
+	if ctrl == nil {
+		return fmt.Errorf("no plan controller for session %q", sessionID)
+	}
+	if requestID == "" {
+		requestID = ctrl.CurrentApprovalRequestID()
+	}
+	if !ctrl.DeclinePlanByID(requestID) {
+		return fmt.Errorf("plan approval request %q is stale or unknown", requestID)
+	}
+	return nil
+}
+
 // controllerFor 解析会话的计划控制器。
 func (s *Service) controllerFor(sessionID string) *plan.Controller {
 	if s.deps.Plans == nil {

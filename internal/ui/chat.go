@@ -370,8 +370,14 @@ type ChatApp struct {
 	PlanCtrl            *plan.Controller
 	PlanReg             *plan.Registry
 	PlanExpanded        bool
-	Scheduler           *automation.Scheduler
-	OffPeakQueue        *automation.OffPeakQueue
+	// PlanFeedbackText 是计划审批卡反馈输入框的跨帧缓冲（TextInput 持有指针）。
+	// 批准/驳回/忽略、切会话、退出计划模式时必须清空，避免上一份方案的意见
+	// 泄漏到下一份方案。PlanFeedbackRequestID 记录缓冲归属，远端答复/新方案
+	// 换 RequestID 时也能自动清空。
+	PlanFeedbackText      string
+	PlanFeedbackRequestID string
+	Scheduler             *automation.Scheduler
+	OffPeakQueue          *automation.OffPeakQueue
 	// automationPage 是自动化主视图（列表 / 编辑 / 运行历史）的全部页面状态。
 	// 业务事实仍以 automation.Store 为准，这里只存视图与草稿。
 	automationPage automationPageState
@@ -1845,32 +1851,66 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) i
 		}
 	}
 
-	// 3. 计划卡片：当正处于计划模式且有实际内容或待审批时展示在输入框正上方
-	if ctrl != nil && ctrl.IsInPlanMode() {
+	// 3. 计划审批卡：只在 pending_review 挂载（对齐原版 pendingInteraction 生命周期）。
+	//
+	// 不能继续用 IsInPlanMode()：驳回后 ExitPlanMode 工具会调用 ReturnToPlanning
+	// 把状态扳回 in_plan_mode，卡片会以“制定中”常驻。计划正文在“查看计划”
+	// 侧栏/入口仍可见，不会因为这里不渲染而丢失。
+	if ctrl != nil {
 		planContent, prompts, status := ctrl.GetPlan()
-		if strings.TrimSpace(planContent) != "" || status == plan.StatusPendingReview {
+		if status == plan.StatusPendingReview {
+			// 新 RequestID 代表一份新方案：上一次反馈可能是在别的端答完后
+			// 留下的草稿，不能带进新方案。正常本端提交时 callbacks 也会清空。
+			if currentApprovalID := ctrl.CurrentApprovalRequestID(); app.PlanFeedbackRequestID != currentApprovalID {
+				app.PlanFeedbackText = ""
+				app.PlanFeedbackRequestID = currentApprovalID
+			}
 			ui.Row(c).FillWidth().Children(func() {
 				ui.Spacer(c)
 				ui.Column(c).Width(contentWidth).Padding(4, 0).Children(func() {
-					components.PlanCard(c, planContent, string(status), prompts, func() {
-						approvalID := ctrl.CurrentApprovalRequestID()
-						if app.Service != nil && app.CurrentSession != nil {
-							_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, approvalID, true, "")
-						} else {
-							_ = ctrl.ApprovePlan()
-						}
-						app.NotifyAskSettled(approvalID)
-						app.StatusMessage = "Plan approved"
-					}, func() {
-						rejectID := ctrl.CurrentApprovalRequestID()
-						if app.Service != nil && app.CurrentSession != nil {
-							_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, rejectID, false, "User rejected")
-						} else {
-							_ = ctrl.RejectPlan("User rejected")
-						}
-						app.NotifyAskSettled(rejectID)
-						app.StatusMessage = "Plan rejected"
-					}, &app.PlanExpanded)
+					components.PlanCard(c, components.PlanCardProps{
+						PlanContent:   planContent,
+						Status:        string(status),
+						Prompts:       prompts,
+						FeedbackDraft: &app.PlanFeedbackText,
+						Expanded:      &app.PlanExpanded,
+						OnApprove: func() {
+							approvalID := ctrl.CurrentApprovalRequestID()
+							if app.Service != nil && app.CurrentSession != nil {
+								_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, approvalID, true, "")
+							} else {
+								_ = ctrl.ApprovePlan()
+							}
+							app.NotifyAskSettled(approvalID)
+							app.PlanFeedbackText = ""
+							app.PlanFeedbackRequestID = ""
+							app.StatusMessage = "Plan approved"
+						},
+						OnReject: func(reason string) {
+							rejectID := ctrl.CurrentApprovalRequestID()
+							if app.Service != nil && app.CurrentSession != nil {
+								_ = app.Service.RespondPlanApproval(app.CurrentSession.ID, rejectID, false, reason)
+							} else {
+								_ = ctrl.RejectPlan(reason)
+							}
+							app.NotifyAskSettled(rejectID)
+							app.PlanFeedbackText = ""
+							app.PlanFeedbackRequestID = ""
+							app.StatusMessage = "Plan rejected"
+						},
+						OnDecline: func() {
+							approvalID := ctrl.CurrentApprovalRequestID()
+							if app.Service != nil && app.CurrentSession != nil {
+								_ = app.Service.DeclinePlanApproval(app.CurrentSession.ID, approvalID)
+							} else {
+								_ = ctrl.DeclinePlan()
+							}
+							app.NotifyAskSettled(approvalID)
+							app.PlanFeedbackText = ""
+							app.PlanFeedbackRequestID = ""
+							app.StatusMessage = "Plan declined"
+						},
+					})
 				})
 				ui.Spacer(c)
 			})

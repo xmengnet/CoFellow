@@ -288,6 +288,8 @@ export const api = {
     sessionId: string;
     requestId: string;
     approved: boolean;
+    /** 显式忽略审批：与 approved=false + reason 的“驳回并反馈”不同，直接结束本轮。 */
+    declined?: boolean;
     reason?: string;
   }): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>('/api/interactions/plan-approval', {

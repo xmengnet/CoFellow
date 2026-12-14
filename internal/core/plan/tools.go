@@ -149,8 +149,15 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawInput json.RawMessage
 	if err != nil {
 		return "", err
 	}
+	if approval.Declined {
+		// 显式忽略（Esc / 忽略）：没有修改意见，不能逼模型凭空重写方案。
+		// 工具结果先闭合再结束本轮，对齐原版 plan_exit_denied 的
+		// turnControl.stopTurnAfterResult；计划模式回到制定态，用户下一轮可继续。
+		ctrl.ReturnToPlanning()
+		return "The plan was not approved by the user.", tools.ErrStopTurn
+	}
 	if !approval.Approved {
-		// 驳回不是工具失败：模型应继续修改方案，所以返回正常文本。
+		// 带修改意见的驳回不是工具失败：模型应继续修改方案，所以返回正常文本。
 		// 待审快照保留在原处，供事后追溯；下一次提交会覆盖它。
 		ctrl.ReturnToPlanning()
 		reason := strings.TrimSpace(approval.Reason)

@@ -259,6 +259,35 @@ func (c *Controller) rejectPlanLocked(reason string) error {
 	return nil
 }
 
+// DeclinePlan 用户显式忽略方案审批（Esc / 忽略），不提供修改意见。
+//
+// 与 RejectPlan 的区别：RejectPlan 带反馈，模型应继续修订；DeclinePlan
+// 没有反馈，工具侧会让本轮在结果闭合后停止，避免模型凭空猜用户想要什么。
+func (c *Controller) DeclinePlan() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.declinePlanLocked()
+}
+
+// DeclinePlanByID 按 RequestID 忽略方案审批。语义同 ApprovePlanByID。
+func (c *Controller) DeclinePlanByID(requestID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requestID == "" || requestID != c.approvalRequestID || c.status != StatusPendingReview {
+		return false
+	}
+	return c.declinePlanLocked() == nil
+}
+
+func (c *Controller) declinePlanLocked() error {
+	if c.status != StatusPendingReview {
+		return fmt.Errorf("no plan is currently pending review")
+	}
+	c.status = StatusRejected
+	c.sendApprovalLocked(Approval{Approved: false, Declined: true})
+	return nil
+}
+
 // sendApprovalLocked 非阻塞投递审批结果。通道容量为 1，且每次提交只等待一次。
 func (c *Controller) sendApprovalLocked(a Approval) {
 	if c.approvalCh == nil {
