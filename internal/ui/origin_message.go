@@ -30,6 +30,10 @@ import (
 const (
 	originCardCollapseLines = 3
 	originCardCollapseRunes = 200
+	// originCardExpandedMaxHeight 是展开态正文的最大高度：超出改为卡片内滚动。
+	// 长报告（结论/改动/验证动辄一屏）展开后会把对话刷屏，滚动把高度收在
+	// 一屏以内，且「收起」胶囊始终可见。
+	originCardExpandedMaxHeight float32 = 320
 )
 
 // renderOriginMessageRow 渲染一条带来源的 user 消息。
@@ -95,7 +99,10 @@ func (app *ChatApp) renderOriginCardText(c *ui.Context, tk *theme.Tokens, m *Cha
 	text := m.Text
 	lines := strings.Split(text, "\n")
 	if m.TextOpen {
-		app.renderMarkdown(c, text, true)
+		// 展开态限高滚动：长回报不能把整屏撑满（收起胶囊留在滚动区外，随时可收）。
+		ui.Scroll(c).Vertical().MaxHeight(originCardExpandedMaxHeight).FillWidth().Children(func() {
+			app.renderMarkdown(c, text, true)
+		})
 		app.renderOriginCollapseCapsule(c, tk, m, false, len(text))
 		return
 	}
