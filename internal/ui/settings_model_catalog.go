@@ -234,11 +234,7 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 		}
 
 		if app.settingsModelBadgesVisible(c) {
-			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
-				for _, badge := range modelBadges(model) {
-					modelBadge(c, tk, badge)
-				}
-			})
+			modelCapabilityBadges(c, tk, model)
 		}
 
 		// 嵌入/语音模型没有对话接口，连接测试只会得到误导性的失败；
@@ -435,6 +431,16 @@ func reasoningBadge(m config.ModelSpec) (modelBadgeSpec, bool) {
 		return modelBadgeSpec{Icon: lucide.Brain(), Label: label + suffix, Kind: modelBadgeReasoning}, true
 	}
 	return modelBadgeSpec{}, false
+}
+
+// modelCapabilityBadges 渲染一组模型能力图标。
+// 模型设置卡片与选择模型弹层共用，保证同一模型在两处看到的能力图标一致。
+func modelCapabilityBadges(c *ui.Context, tk *theme.Tokens, model config.ModelSpec) {
+	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
+		for _, badge := range modelBadges(model) {
+			modelBadge(c, tk, badge)
+		}
+	})
 }
 
 // modelBadge 卡片上的能力图标：14px 图标 + 悬停提示。

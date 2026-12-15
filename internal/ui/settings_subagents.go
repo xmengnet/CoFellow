@@ -47,6 +47,7 @@ var (
 	subagentModelID           string
 	subagentModelReasoning    string
 	subagentModelDropdownOpen bool
+	subagentModelQuery        string
 )
 
 func (app *ChatApp) getSubagentStore() *subagent.Store {
@@ -263,6 +264,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 								modelBtn := action.Button(c, "配置模型", action.ButtonProps{Size: theme.Small})
 								if modelBtn.Clicked() {
 									subagentModelModalOpen = true
+									subagentModelQuery = ""
 									subagentModelTargetType = string(spec.Type)
 									subagentModelTargetName = spec.Name
 									if spec.ModelSelection != nil {
@@ -336,6 +338,7 @@ type availableSubagentModel struct {
 	ProviderName    string
 	ModelID         string
 	ModelName       string
+	Model           config.ModelSpec
 	ReasoningLevels []string
 }
 
@@ -364,11 +367,29 @@ func (app *ChatApp) getAvailableModels() []availableSubagentModel {
 				ProviderName:    p.Name,
 				ModelID:         m.ID,
 				ModelName:       dispName,
+				Model:           m,
 				ReasoningLevels: m.ReasoningLevels,
 			})
 		}
 	}
 	return res
+}
+
+// filterSubagentModels 按搜索词过滤模型（匹配供应商名/ID、模型 ID 与展示名）。
+// 大小写不敏感，空查询原样返回。
+func filterSubagentModels(models []availableSubagentModel, query string) []availableSubagentModel {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return models
+	}
+	out := make([]availableSubagentModel, 0, len(models))
+	for _, m := range models {
+		hay := strings.ToLower(m.ProviderName + " " + m.ProviderID + " " + m.ModelID + " " + m.ModelName)
+		if strings.Contains(hay, q) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // renderSubagentViewPromptModal 查看系统提示词统一弹窗
@@ -418,17 +439,17 @@ func (app *ChatApp) renderSubagentViewPromptModal(c *ui.Context, tk *theme.Token
 	})
 }
 
-// subagentModelMenuMaxHeight 是模型下拉列表的可视高度上限（约 7 行），
+// subagentModelMenuMaxHeight 是模型下拉列表的可视高度上限（约 7 行卡片），
 // 超出后列表内部滚动。限高必须加在 layout.ScrollArea 上——加在浮层
 // 面板上只会按内容定高，超出部分照旧画到面板外面。
-const subagentModelMenuMaxHeight float32 = 260
+const subagentModelMenuMaxHeight float32 = 340
 
 // renderSubagentModelModal 配置模型覆盖统一弹窗（支持下拉选择与思考档位）
 func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, store *subagent.Store) {
 	if !subagentModelModalOpen {
 		return
 	}
-	appModal(c, &subagentModelModalOpen, 480, func() {
+	appModal(c, &subagentModelModalOpen, 620, func() {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -444,6 +465,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				if closeIcon.Clicked() {
 					subagentModelModalOpen = false
 					subagentModelDropdownOpen = false
+					subagentModelQuery = ""
 				}
 			})
 			display.Text(c, "为该子智能体指定独立模型与推理级别；选择后子智能体执行将优先使用指定模型，留空则默认继承主会话模型。", display.TextProps{
@@ -456,7 +478,9 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 			for i := range availableList {
 				m := &availableList[i]
 				if m.ProviderID == subagentModelProvider && m.ModelID == subagentModelID {
-					currentLabel = fmt.Sprintf("%s · %s", m.ProviderName, m.ModelName)
+					// 与模型设置/模型菜单同一条规则：主标签用模型 ID，
+					// 展示名只作辅助说明，避免同一个模型在不同页面名字对不上。
+					currentLabel = fmt.Sprintf("%s · %s", m.ProviderName, modelLabel(m.ModelID))
 					currentModelSpec = m
 					break
 				}
@@ -488,6 +512,9 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				})
 				if trigger.Clicked() {
 					subagentModelDropdownOpen = !subagentModelDropdownOpen
+					if !subagentModelDropdownOpen {
+						subagentModelQuery = ""
+					}
 				}
 
 				// 浮层下拉面板
@@ -498,114 +525,116 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				// 与记忆项目选择器同一范式（settings_memory.go）。
 				ui.PopoverBase(c, trigger, &subagentModelDropdownOpen, func(panel ui.Element) {
 					styleSettingsPopover(panel, tk, settingsPopoverStyle{
-						Width: 440,
+						Width: 580,
 					})
 
 					panel.Children(func() {
-						layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
-							ui.Column(c).FillWidth().Gap(4).Children(func() {
-								defSelected := subagentModelProvider == "" && subagentModelID == ""
-								defRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
-									Variant: action.Text, Size: theme.Middle,
-								}).FillWidth().Justify(ui.SpaceBetween).Label("继承主会话模型")
-								if defSelected {
-									defRow.Background(tk.FillSecondary)
-								}
-								defRow.Children(func() {
-									ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-										display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
-										display.Text(c, "继承主会话模型（默认）", display.TextProps{
-											FontSize: FontSmall, Strong: defSelected,
-										})
-									})
-									if defSelected {
-										display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-									}
-								})
-								if defRow.Clicked() {
-									subagentModelProvider = ""
-									subagentModelID = ""
-									subagentModelReasoning = ""
-									subagentModelDropdownOpen = false
-								}
+						ui.Column(c).FillWidth().Gap(4).Children(func() {
+							field.Input(c, &subagentModelQuery, field.InputProps{
+								Variant:     field.InputFilled,
+								Size:        theme.Small,
+								Placeholder: "搜索模型 ID 或名称",
+								Prefix:      lucide.Search(),
+							}).Label("搜索模型")
 
-								if len(availableList) > 0 {
-									layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
-								}
-
-								for _, item := range availableList {
-									mItem := item
-									isSelected := subagentModelProvider == mItem.ProviderID && subagentModelID == mItem.ModelID
-									mRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
+							matched := filterSubagentModels(availableList, subagentModelQuery)
+							layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
+								ui.Column(c).FillWidth().Gap(4).Children(func() {
+									defSelected := subagentModelProvider == "" && subagentModelID == ""
+									defRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 										Variant: action.Text, Size: theme.Middle,
-									}).FillWidth().Justify(ui.SpaceBetween).Label(mItem.ModelName)
-									if isSelected {
-										mRow.Background(tk.FillSecondary)
+									}).FillWidth().Justify(ui.SpaceBetween).Label("继承主会话模型")
+									if defSelected {
+										defRow.Background(tk.FillSecondary)
 									}
-									mRow.Children(func() {
+									defRow.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-											display.Tag(c, mItem.ProviderName, display.TagProps{Size: theme.Small, Color: display.TagGray})
-											display.Text(c, mItem.ModelName, display.TextProps{
-												FontSize: FontSmall, Strong: isSelected, Rows: 1,
+											display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
+											display.Text(c, "继承主会话模型（默认）", display.TextProps{
+												FontSize: FontSmall, Strong: defSelected,
 											})
-											if len(mItem.ReasoningLevels) > 0 {
-												display.Tag(c, "思考", display.TagProps{Size: theme.Small, Color: display.TagBlue})
-											}
 										})
-										if isSelected {
+										if defSelected {
 											display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
 										}
 									})
-									if mRow.Clicked() {
-										subagentModelProvider = mItem.ProviderID
-										subagentModelID = mItem.ModelID
-										validReasoning := false
-										for _, r := range mItem.ReasoningLevels {
-											if strings.EqualFold(r, subagentModelReasoning) {
-												validReasoning = true
-												break
-											}
-										}
-										if !validReasoning {
-											subagentModelReasoning = ""
-										}
+									if defRow.Clicked() {
+										subagentModelProvider = ""
+										subagentModelID = ""
+										subagentModelReasoning = ""
 										subagentModelDropdownOpen = false
+										subagentModelQuery = ""
 									}
-								}
-							})
-						}).FillWidth().MaxHeight(subagentModelMenuMaxHeight)
+
+									if len(matched) > 0 {
+										layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
+									} else if strings.TrimSpace(subagentModelQuery) != "" {
+										display.Text(c, "没有匹配的模型", display.TextProps{
+											Type: display.TextSecondary, FontSize: FontSmall,
+										})
+									}
+
+									for _, item := range matched {
+										mItem := item
+										isSelected := subagentModelProvider == mItem.ProviderID && subagentModelID == mItem.ModelID
+										// 与模型设置页的模型卡片同一套视觉：卡片描边 + 整行 hover、
+										// ID 等宽主标签 + 能力图标（图标 + 悬停提示）。
+										mRow := ui.ButtonBase(c).FillWidth().MinHeight(40).Padding(6, 10).
+											Radius(tk.BorderRadius).Background(tk.BgElevated).
+											Border(1, tk.BorderSecondary).AlignItems(ui.Center).
+											Justify(ui.Start).Gap(8).Cursor(ui.CursorPointer).
+											Label("选择模型 " + mItem.ModelID)
+										if mRow.Hovered() {
+											mRow.Background(tk.FillTertiary)
+										}
+										if isSelected {
+											mRow.Border(1, theme.Mix(tk.Border, tk.Primary, 0.45))
+										}
+										mRow.Children(func() {
+											ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
+												display.Tag(c, mItem.ProviderName, display.TagProps{Size: theme.Small, Color: display.TagGray})
+												label, sub := modelLabelWithID(mItem.Model)
+												display.Text(c, label, display.TextProps{
+													FontSize: FontSmall, Code: true, Strong: isSelected, Rows: 1,
+												})
+												if sub != "" {
+													display.Text(c, sub, display.TextProps{
+														Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+													})
+												}
+											})
+											modelCapabilityBadges(c, tk, mItem.Model)
+											if isSelected {
+												display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
+											}
+										})
+										if mRow.Clicked() {
+											subagentModelProvider = mItem.ProviderID
+											subagentModelID = mItem.ModelID
+											validReasoning := false
+											for _, r := range mItem.ReasoningLevels {
+												if strings.EqualFold(r, subagentModelReasoning) {
+													validReasoning = true
+													break
+												}
+											}
+											if !validReasoning {
+												subagentModelReasoning = ""
+											}
+											subagentModelDropdownOpen = false
+											subagentModelQuery = ""
+										}
+									}
+								})
+							}).FillWidth().MaxHeight(subagentModelMenuMaxHeight)
+						})
 					})
 				})
 			})
 
-			// 推理强度档位（根据模型能力动态切换）
-			if currentModelSpec != nil && len(currentModelSpec.ReasoningLevels) > 0 {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					display.Text(c, "思考强度 (Reasoning Level)", display.TextProps{FontSize: FontSmall, Strong: true})
-					levels := append([]string{""}, currentModelSpec.ReasoningLevels...)
-					levelLabels := make([]string, len(levels))
-					levelSelected := 0
-					for i, lvl := range levels {
-						levelLabels[i] = lvl
-						if levelLabels[i] == "" {
-							levelLabels[i] = "默认 (继承)"
-						}
-						if strings.EqualFold(subagentModelReasoning, lvl) {
-							levelSelected = i
-						}
-					}
-					action.Segmented(c, &levelSelected, levelLabels,
-						action.SegmentedProps{Size: theme.Small})
-					if levelSelected >= 0 && levelSelected < len(levels) {
-						if lvl := levels[levelSelected]; !strings.EqualFold(subagentModelReasoning, lvl) {
-							subagentModelReasoning = lvl
-						}
-					}
-				})
-			} else if currentModelSpec != nil {
-				display.Text(c, "所选模型暂无独立思考强度档位，将以默认设置运行。", display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption,
-				})
+			// 推理强度档位（按模型能力形态渲染，与聊天页同一套规则）
+			if currentModelSpec != nil {
+				renderSubagentReasoningSection(c, currentModelSpec.Model)
 			}
 
 			// 底部操作栏
@@ -616,6 +645,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 					app.reloadSubagentSpecs()
 					subagentModelModalOpen = false
 					subagentModelDropdownOpen = false
+					subagentModelQuery = ""
 				}
 
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -623,6 +653,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 					if cancelBtn.Clicked() {
 						subagentModelModalOpen = false
 						subagentModelDropdownOpen = false
+						subagentModelQuery = ""
 					}
 
 					saveBtn := action.Button(c, "保存覆盖", action.ButtonProps{
@@ -640,10 +671,87 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 						app.reloadSubagentSpecs()
 						subagentModelModalOpen = false
 						subagentModelDropdownOpen = false
+						subagentModelQuery = ""
 					}
 				})
 			})
 		})
+	})
+}
+
+// renderSubagentReasoningSection 按模型能力形态渲染思考档位控件。
+//
+// 与聊天页 renderEffortSelector 同一条口径：
+//   - toggle → 只有关闭/开启两档，不假装有强度分档
+//   - always → 只读提示，不给可选项
+//   - levels / budget → 依次列出档位（中文标签，按强度排序）
+//   - none / 无档位 → 提示不支持
+func renderSubagentReasoningSection(c *ui.Context, model config.ModelSpec) {
+	mode := config.EffectiveReasoningMode(model)
+	levels := config.ReasoningLevelsSorted(model.ReasoningLevels)
+	if mode == config.ModelReasoningModeNone || len(levels) == 0 {
+		subagentModelReasoning = ""
+		display.Text(c, "所选模型暂无独立思考强度档位，将以默认设置运行。", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+		return
+	}
+	if mode == config.ModelReasoningModeAlways {
+		subagentModelReasoning = ""
+		display.Text(c, "该模型始终思考，无法关闭或调节强度。", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+		return
+	}
+	if len(levels) == 1 && mode != config.ModelReasoningModeToggle {
+		// 单一档位没有可调范围：不画控件，避免假装可调（对齐聊天页）。
+		subagentModelReasoning = ""
+		display.Text(c, "该模型只有固定档位（"+ReasoningLevelLabel(levels[0])+"）。", display.TextProps{
+			Type: display.TextSecondary, FontSize: FontCaption,
+		})
+		return
+	}
+
+	// 已保存档位不在当前模型支持列表里时归零到「默认（继承）」，
+	// 否则切换模型后可能把无效档位原样存进覆盖配置。
+	selected := strings.TrimSpace(subagentModelReasoning)
+	valid := selected == ""
+	for _, lvl := range levels {
+		if strings.EqualFold(lvl, selected) {
+			selected = lvl
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		selected = ""
+		subagentModelReasoning = ""
+	}
+
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		display.Text(c, "思考强度 (Reasoning Level)", display.TextProps{FontSize: FontSmall, Strong: true})
+		options := append([]string{""}, levels...)
+		labels := make([]string, len(options))
+		selectedIdx := 0
+		for i, lvl := range options {
+			switch {
+			case lvl == "":
+				labels[i] = "默认 (继承)"
+			case mode == config.ModelReasoningModeToggle:
+				labels[i] = reasoningToggleLabel(lvl)
+			default:
+				labels[i] = ReasoningLevelLabel(lvl)
+			}
+			if strings.EqualFold(selected, lvl) {
+				selectedIdx = i
+			}
+		}
+		action.Segmented(c, &selectedIdx, labels, action.SegmentedProps{Size: theme.Small})
+		if selectedIdx >= 0 && selectedIdx < len(options) {
+			if lvl := options[selectedIdx]; !strings.EqualFold(subagentModelReasoning, lvl) {
+				subagentModelReasoning = lvl
+			}
+		}
 	})
 }
 
