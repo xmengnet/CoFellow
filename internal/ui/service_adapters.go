@@ -222,7 +222,25 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 	delete(app.pendingByRef, sub.ClientRef)
 	app.mu.Unlock()
 	if pt == nil || pt.assistMsg == nil {
-		// 展示上下文已丢失（会话被删、重复收尾）：收尾是内核的事，这里无害空操作。
+		// 展示上下文已丢失（会话被删、重复收尾、或打开时自愈出来的占位没有 pending 登记）：
+		// 会话若已空闲，把孤儿活跃消息收尾（Done + 工时），否则它会一直停在未完成态，
+		// 每次打开会话都被重新挂回列表。
+		app.mu.Lock()
+		orphan := app.activeAssist[sessionID]
+		finalized := orphan != nil && !orphan.Done && !app.isSessionRunningLocked(sessionID)
+		if finalized {
+			orphan.Done = true
+			finishStreamingReasoning(orphan)
+			if !orphan.TurnStartedAt.IsZero() {
+				orphan.TurnDurationMs = time.Since(orphan.TurnStartedAt)
+			}
+			rebuildDerived(orphan)
+			app.setActiveAssistLocked(sessionID, nil)
+		}
+		app.mu.Unlock()
+		if finalized {
+			app.dispatchUI(func() {})
+		}
 		return
 	}
 	userMsg, assistMsg := pt.userMsg, pt.assistMsg

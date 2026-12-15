@@ -536,12 +536,50 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 活跃消息自己，现场表现是同一段旁白与同一批工具卡连着出现两次。
 	// 所以先摘掉 hydrate 结果里属于本轮的半成品，再挂回活跃消息。
 	live := app.activeAssist[sess.ID]
+	if live == nil && app.isSessionRunningLocked(sess.ID) {
+		// 自愈：外部提交（伙伴派活 / 自动化 / 远端）在后台起跑后，若活跃占位登记
+		// 缺失（UI 状态丢失、跨进程驱动等），打开会话时没有接收增量的对象，
+		// 后续所有 text/tool 增量会在 activeAssistFor()==nil 处被静默丢弃，用户
+		// 只能等收尾定稿才看到结果。这里补建占位并登记，复用既有去重机制。
+		started := time.Now()
+		if seat := app.Seats.Get(sess.ID); seat != nil && !seat.StartedAt().IsZero() {
+			started = seat.StartedAt()
+		}
+		// 若 hydrate 末尾已经是本轮检查点的半成品（消息时间不早于本轮起跑），
+		// 直接接管它当活跃消息：否则「历史半截 + 新建空占位」会把同一轮画两遍。
+		if n := len(app.Messages); n > 0 {
+			if last := app.Messages[n-1]; last != nil && last.Role == types.RoleAssistant &&
+				!last.CreatedAt.IsZero() && !last.CreatedAt.Before(started) {
+				app.Messages = app.Messages[:n-1]
+				last.Done = false
+				last.TurnDurationMs = 0
+				if last.TurnStartedAt.IsZero() {
+					last.TurnStartedAt = started
+				}
+				live = last
+			}
+		}
+		if live == nil {
+			live = &ChatMessageItem{
+				Role:          types.RoleAssistant,
+				Done:          false,
+				SourceIndex:   -1,
+				TurnStartedAt: started,
+			}
+		}
+		app.setActiveAssistLocked(sess.ID, live)
+	}
 	if live != nil {
 		app.Messages = stripHydratedRunningTail(app.Messages, live)
 	}
 	// 先完成历史轮次用量/时间回填，再追加仍在流式中的活跃消息，避免旧用量误挂到 live 消息。
 	app.Messages = applyTurnUsagesToMessages(app.Messages, sess.TurnUsages, app.CurrentContextWindow, app)
 	if live != nil {
+		// hydrate 会把 nextMsgID 归零重排：后台起跑时分配的活跃消息 ID 若不重排，
+		// 必然与某条历史消息撞上（行身份是 messageRowKey{sessionID, msgID}），
+		// 轻则行状态错乱、重则触发 mygo「two elements under one parent have the key」。
+		app.nextMsgID++
+		live.ID = app.nextMsgID
 		app.Messages = append(app.Messages, live)
 	}
 	// 切换会话时的上下文占用必须与模型实际看到的一致：有压缩边界就读投影
