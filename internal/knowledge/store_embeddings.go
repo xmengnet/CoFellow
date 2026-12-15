@@ -44,16 +44,23 @@ type embeddingStat struct {
 // topVectorCandidates 流式扫描向量表，只保留分数最高的 limit 个候选。
 //
 // 不把全部向量读进内存：几万块 × 1536 维就是数百 MB，而检索只需要前 limit 个。
-// 内存占用从 O(N×D) 降到 O(K×D)，代价是每行解码一次（本来也要解码）。
+// 内存占用从 O(N×D) 降到 O(K×D)；分数直接在 BLOB 上点积（见 dotFromBlob）。
 // 按 modelID 过滤：换模型后旧向量不参与检索（约定「换模型必须重建」）。
+//
+// 可见性口径与 BM25 路一致：只返回 status=ready 条目的分块。
+// 索引中断/失败条目可能留下已写入的部分向量，它们必须从检索结果里消失。
 func (s *store) topVectorCandidates(ctx context.Context, query []float32, baseIDs []string, modelID string, limit int) ([]scoredChunk, error) {
 	if limit <= 0 || len(query) == 0 || modelID == "" {
 		return nil, nil
 	}
-	q := `SELECT chunk_id, embedding FROM knowledge_embeddings WHERE model_id = ?`
-	args := []any{modelID}
+	q := `SELECT e.chunk_id, e.embedding
+FROM knowledge_embeddings e
+JOIN knowledge_chunks c ON c.id = e.chunk_id
+JOIN knowledge_items i ON i.id = c.item_id
+WHERE e.model_id = ? AND i.status = ?`
+	args := []any{modelID, StatusReady}
 	if len(baseIDs) > 0 {
-		q += ` AND kb_id IN (` + placeholders(len(baseIDs)) + `)`
+		q += ` AND e.kb_id IN (` + placeholders(len(baseIDs)) + `)`
 		for _, id := range baseIDs {
 			args = append(args, id)
 		}
@@ -73,12 +80,9 @@ func (s *store) topVectorCandidates(ctx context.Context, query []float32, baseID
 		if err := rows.Scan(&chunkID, &blob); err != nil {
 			return nil, fmt.Errorf("scan embedding: %w", err)
 		}
-		vec, err := DecodeVector(blob)
-		if err != nil {
-			// 单条坏向量不应让整次检索失败：跳过它，其余候选照常返回。
-			continue
-		}
-		score := CosineSimilarity(query, vec)
+		// 查询向量与落库向量都已归一化，这里直接按 BLOB 点积等价于余弦，
+		// 不解码整行也不重复算范数；坏向量/维度不符/零向量得 0 分，被过滤掉。
+		score := dotFromBlob(query, blob)
 		if score <= 0 {
 			continue
 		}
@@ -356,17 +360,21 @@ WHERE id = ?`, modelID, dims, baseID); err != nil {
 	return nil
 }
 
-// countEmbeddings 统计目标范围内的向量数（用于判断能否走混合检索）。
+// countEmbeddings 统计目标范围内可用于检索的向量数（用于判断能否走混合检索）。
+// 口径与 topVectorCandidates 一致：只算 status=ready 条目的向量，
+// 否则只有中断条目残留向量的库仍会走混合检索并多付一次查询嵌入调用。
 func (s *store) countEmbeddings(ctx context.Context, baseIDs []string, modelID string) (int, error) {
-	var q string
-	args := []any{modelID}
+	q := `SELECT COUNT(*)
+FROM knowledge_embeddings e
+JOIN knowledge_chunks c ON c.id = e.chunk_id
+JOIN knowledge_items i ON i.id = c.item_id
+WHERE e.model_id = ? AND i.status = ?`
+	args := []any{modelID, StatusReady}
 	if len(baseIDs) > 0 {
-		q = `SELECT COUNT(*) FROM knowledge_embeddings WHERE model_id = ? AND kb_id IN (` + placeholders(len(baseIDs)) + `)`
+		q += ` AND e.kb_id IN (` + placeholders(len(baseIDs)) + `)`
 		for _, id := range baseIDs {
 			args = append(args, id)
 		}
-	} else {
-		q = `SELECT COUNT(*) FROM knowledge_embeddings WHERE model_id = ?`
 	}
 	var n int
 	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {

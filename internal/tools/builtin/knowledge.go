@@ -77,7 +77,7 @@ func (t *KnowledgeSearchTool) Metadata() tools.ToolMetadata {
 			"properties": map[string]interface{}{
 				"query":    map[string]interface{}{"type": "string", "description": "检索问题或关键词"},
 				"base_ids": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "限定检索的知识库 ID 列表；省略则检索全部"},
-				"top_k":    map[string]interface{}{"type": "integer", "description": "返回片段数，默认 6，最大 50"},
+				"top_k":    map[string]interface{}{"type": "integer", "description": "返回片段数；省略时用知识库配置的 top_k，最大 50"},
 			},
 			"required": []string{"query"},
 		},
@@ -101,9 +101,7 @@ func (t *KnowledgeSearchTool) Execute(ctx context.Context, rawInput json.RawMess
 	if strings.TrimSpace(input.Query) == "" {
 		return "", fmt.Errorf("query cannot be empty")
 	}
-	if input.TopK <= 0 {
-		input.TopK = knowledge.DefaultTopK
-	}
+	// TopK 为 0 交由 Service 按知识库配置的 top_k 解析；这里只封顶。
 	if input.TopK > 50 {
 		input.TopK = 50
 	}

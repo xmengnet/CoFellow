@@ -338,3 +338,24 @@ func TestKnowledgeManageTool_UpdateCanClearFields(t *testing.T) {
 		t.Errorf("chunk_size = %d, want unchanged %d", got.ChunkSize, knowledge.DefaultChunkSize)
 	}
 }
+
+// kb_search 省略 top_k 时使用知识库配置的 top_k。
+func TestKnowledgeSearchTool_DefaultsToBaseTopK(t *testing.T) {
+	svc, baseID, _ := newKnowledgeFixture(t)
+	ctx := context.Background()
+	if _, err := svc.ImportText(ctx, baseID, "补充.md", "住宿费标准补充：每晚 800 元。"); err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	one := 1
+	if _, err := svc.UpdateBase(ctx, baseID, knowledge.BasePatch{TopK: &one}); err != nil {
+		t.Fatalf("UpdateBase: %v", err)
+	}
+
+	out, err := NewKnowledgeSearchTool(svc).Execute(ctx, json.RawMessage(`{"query":"住宿费标准"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := strings.Count(out, "[cite:"); got != 1 {
+		t.Errorf("hits = %d, want 1 (base top_k), output=%q", got, out)
+	}
+}

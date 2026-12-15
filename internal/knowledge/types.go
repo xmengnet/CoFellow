@@ -39,24 +39,31 @@ const (
 
 	// 默认嵌入批大小：OpenAI 限制单请求 2048 个输入，16 是延迟与吞吐的平衡点。
 	DefaultEmbedBatchSize = 16
+	// 嵌入批的并发上限：与 Cherry Studio 对齐（maxParallelCalls=5），
+	// 在吞吐与上游限流之间取平衡；各批结果仍按批次顺序落盘。
+	DefaultEmbedConcurrency = 5
 )
 
 // Base 是一个知识库（资料集合）。
 type Base struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Description    string    `json:"description"`
-	ChunkSize      int       `json:"chunk_size"`
-	ChunkOverlap   int       `json:"chunk_overlap"`
-	ChunkStrategy  string    `json:"chunk_strategy"`
-	ChunkSeparator string    `json:"chunk_separator"`
-	EmbeddingModel string    `json:"embedding_model"`
-	EmbeddingDims  int       `json:"embedding_dims"`
-	RerankModel    string    `json:"rerank_model"`
-	TopK           int       `json:"top_k"`
-	Threshold      float64   `json:"threshold"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	ChunkSize      int    `json:"chunk_size"`
+	ChunkOverlap   int    `json:"chunk_overlap"`
+	ChunkStrategy  string `json:"chunk_strategy"`
+	ChunkSeparator string `json:"chunk_separator"`
+	EmbeddingModel string `json:"embedding_model"`
+	EmbeddingDims  int    `json:"embedding_dims"`
+	RerankModel    string `json:"rerank_model"`
+	// TopK 是缺省检索条数：Search 未显式指定 TopK 时按它返回（多库取最大值）。
+	TopK int `json:"top_k"`
+	// Threshold 是重排后 relevance 分数的下限（0 = 不过滤）。
+	// 只在配置了重排模型并成功重排后生效：混合检索的 RRF 分与 BM25 分
+	// 不是可比的相关度，不能拿来套阈值。
+	Threshold float64   `json:"threshold"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Item 是知识库中的一条资料。
@@ -118,7 +125,9 @@ type Hit struct {
 // SearchOptions 控制一次检索的范围与数量。
 type SearchOptions struct {
 	BaseIDs []string
-	TopK    int
+	// TopK 为 0 时取目标知识库配置的 top_k（多库/全部库取最大值），
+	// 显式传入则覆盖库配置。
+	TopK int
 	// Embedder 非空时覆盖服务当前的嵌入器（测试/召回对比用）。
 	// 为空时用 Service 上配置的嵌入器。
 	Embedder Embedder

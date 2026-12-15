@@ -3,6 +3,7 @@ package knowledge
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -80,6 +81,25 @@ func CosineSimilarity(a, b []float32) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// dotFromBlob 直接在存储的 little-endian float32 BLOB 上计算与查询向量的点积。
+//
+// 写入端（embedItem）与查询端（searchHybrid）都调用了 normalizeVector，
+// 两个单位向量的点积就是余弦相似度，不必再解码成切片、也不必重复算两遍范数。
+// 直接在 BLOB 上读可以省掉检索热路径上每行一次 []float32 分配。
+// BLOB 长度不是 4 的倍数或与 query 维度不符时返回 0，与 CosineSimilarity 的
+// 防御口径一致（零向量同样得 0，由调用方按「不可用候选」过滤）。
+func dotFromBlob(query []float32, blob []byte) float64 {
+	if len(query) == 0 || len(blob) != len(query)*4 {
+		return 0
+	}
+	var dot float64
+	for i, q := range query {
+		bits := binary.LittleEndian.Uint32(blob[i*4:])
+		dot += float64(q) * float64(math.Float32frombits(bits))
+	}
+	return dot
 }
 
 // textHash 是嵌入去重键：同一段文本只调用一次嵌入服务。

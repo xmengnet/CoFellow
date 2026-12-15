@@ -136,3 +136,24 @@ func TestOpenAIReranker_ParsesBothShapes(t *testing.T) {
 		})
 	}
 }
+
+// 未配置重排模型时阈值不生效：BM25/RRF 分数与 0~1 相关度不可比。
+func TestRerankHits_ThresholdIgnoredWithoutReranker(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, _ := svc.CreateBase(ctx, "threshold-no-rerank", "")
+	if _, err := svc.ImportText(ctx, base.ID, "a.md", "内容：住宿费。"); err != nil {
+		t.Fatal(err)
+	}
+	threshold := 0.9
+	if _, err := svc.UpdateBase(ctx, base.ID, BasePatch{Threshold: &threshold}); err != nil {
+		t.Fatalf("UpdateBase: %v", err)
+	}
+	hits, err := svc.Search(ctx, "住宿费", SearchOptions{BaseIDs: []string{base.ID}, TopK: 5})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("threshold must not filter BM25/RRF scores when no reranker is configured")
+	}
+}

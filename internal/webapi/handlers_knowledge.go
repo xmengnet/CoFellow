@@ -405,9 +405,7 @@ func (s *Server) handleKnowledgeSearch(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusBadRequest, "query cannot be empty")
 		return
 	}
-	if req.TopK <= 0 {
-		req.TopK = knowledge.DefaultTopK
-	}
+	// TopK 为 0 交由 Service 按知识库配置的 top_k 解析；这里只封顶。
 	if req.TopK > 50 {
 		req.TopK = 50
 	}

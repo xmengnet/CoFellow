@@ -25,7 +25,18 @@ type OpenAIEmbedder struct {
 	// 用原子量而不是直接写 cfg.Dims：后台导入协程写、UI 线程读 Dims()，
 	// 直接读写 cfg 是数据竞争（-race 可复现）。
 	dims atomic.Int32
+	// retryBaseDelay 是首次重试前的退避时长（后续指数翻倍）；0 用默认值。
+	// 单独成字段是为了测试能调到毫秒级，不拖慢用例。
+	retryBaseDelay time.Duration
 }
+
+// 嵌入请求的重试策略：只重试瞬态失败（网络错误、408、429、5xx）。
+// 对齐 Cherry Studio：最多重试 2 次（共 3 次尝试），指数退避；
+// 认证/参数/维度这类语义错误立即失败，不在错误配置上空耗重试。
+const (
+	embedMaxAttempts    = 3
+	embedRetryBaseDelay = 500 * time.Millisecond
+)
 
 // NewOpenAIEmbedder 构造 OpenAI 兼容嵌入客户端。
 // BaseURL 为空时退回 OpenAI 官方端点；Dims 为 0 时按首次返回推断。
@@ -38,8 +49,9 @@ func NewOpenAIEmbedder(cfg EmbeddingConfig) *OpenAIEmbedder {
 		cfg.BatchSize = 16
 	}
 	e := &OpenAIEmbedder{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 120 * time.Second},
+		cfg:            cfg,
+		httpClient:     &http.Client{Timeout: 120 * time.Second},
+		retryBaseDelay: embedRetryBaseDelay,
 	}
 	e.dims.Store(int32(cfg.Dims))
 	return e
@@ -92,19 +104,41 @@ func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 	return out, nil
 }
 
+// embedBatch 带重试地嵌入一批文本，保持输入顺序不变。
 func (e *OpenAIEmbedder) embedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	delay := e.retryBaseDelay
+	if delay <= 0 {
+		delay = embedRetryBaseDelay
+	}
+	for attempt := 1; ; attempt++ {
+		vecs, retryable, err := e.embedBatchOnce(ctx, texts)
+		if err == nil {
+			return vecs, nil
+		}
+		if !retryable || attempt >= embedMaxAttempts {
+			return nil, err
+		}
+		if err := sleepCtx(ctx, delay); err != nil {
+			return nil, err
+		}
+		delay *= 2
+	}
+}
+
+// embedBatchOnce 发起一次嵌入请求；retryable 表示该失败适合重试。
+func (e *OpenAIEmbedder) embedBatchOnce(ctx context.Context, texts []string) ([][]float32, bool, error) {
 	body, err := json.Marshal(embeddingRequest{
 		Model:          e.cfg.Model,
 		Input:          texts,
 		EncodingFormat: "float",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode embedding request: %w", err)
+		return nil, false, fmt.Errorf("encode embedding request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.BaseURL+"/embeddings", bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("create embedding request: %w", err)
+		return nil, false, fmt.Errorf("create embedding request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -115,56 +149,74 @@ func (e *OpenAIEmbedder) embedBatch(ctx context.Context, texts []string) ([][]fl
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("embedding request failed: %w", err)
+		// 调用方主动取消/超时不重试；其余网络错误按瞬态处理。
+		return nil, ctx.Err() == nil, fmt.Errorf("embedding request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read embedding response: %w", err)
+		return nil, ctx.Err() == nil, fmt.Errorf("read embedding response: %w", err)
 	}
 
 	var parsed embeddingResponse
 	if jerr := json.Unmarshal(raw, &parsed); jerr != nil && resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, briefText(raw))
+		return nil, isRetryableEmbeddingStatus(resp.StatusCode), fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, briefText(raw))
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := briefText(raw)
 		if parsed.Error != nil && parsed.Error.Message != "" {
 			msg = parsed.Error.Message
 		}
-		return nil, fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, msg)
+		return nil, isRetryableEmbeddingStatus(resp.StatusCode), fmt.Errorf("embedding HTTP %d: %s", resp.StatusCode, msg)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return nil, fmt.Errorf("embedding error: %s", parsed.Error.Message)
+		return nil, false, fmt.Errorf("embedding error: %s", parsed.Error.Message)
 	}
 	if len(parsed.Data) != len(texts) {
-		return nil, fmt.Errorf("embedding returned %d vectors for %d inputs", len(parsed.Data), len(texts))
+		return nil, false, fmt.Errorf("embedding returned %d vectors for %d inputs", len(parsed.Data), len(texts))
 	}
 
 	out := make([][]float32, len(texts))
 	for _, item := range parsed.Data {
 		if item.Index < 0 || item.Index >= len(out) {
-			return nil, fmt.Errorf("embedding returned out-of-range index %d", item.Index)
+			return nil, false, fmt.Errorf("embedding returned out-of-range index %d", item.Index)
 		}
 		if len(item.Embedding) == 0 {
-			return nil, fmt.Errorf("embedding returned an empty vector at index %d", item.Index)
+			return nil, false, fmt.Errorf("embedding returned an empty vector at index %d", item.Index)
 		}
 		if want := int(e.dims.Load()); want > 0 && len(item.Embedding) != want {
-			return nil, fmt.Errorf("embedding dimension %d does not match configured %d", len(item.Embedding), want)
+			return nil, false, fmt.Errorf("embedding dimension %d does not match configured %d", len(item.Embedding), want)
 		}
 		out[item.Index] = normalizeVector(item.Embedding)
 	}
 	for i := range out {
 		if out[i] == nil {
-			return nil, fmt.Errorf("embedding returned no vector for input %d", i)
+			return nil, false, fmt.Errorf("embedding returned no vector for input %d", i)
 		}
 	}
 	// 首次成功调用后把真实维度记下来：知识库创建时可能还不知道维度。
 	if e.dims.Load() == 0 {
 		e.dims.Store(int32(len(out[0])))
 	}
-	return out, nil
+	return out, false, nil
+}
+
+// isRetryableEmbeddingStatus 判断 HTTP 状态码是否属于瞬态失败。
+func isRetryableEmbeddingStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+}
+
+// sleepCtx 等待退避时长；ctx 取消时立即返回，避免取消/关闭被重试拖住。
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // ProbeEmbedder 用一条短文本验证配置是否可用，并返回实际维度。

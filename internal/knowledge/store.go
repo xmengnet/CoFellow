@@ -290,7 +290,71 @@ func (s *store) deleteItem(ctx context.Context, id string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit delete item: %w", err)
 	}
+	// 删除成功后按门槛回收空间；回收失败不影响删除结果（下次删除/重建会再试）。
+	_ = s.reclaimSpace(ctx)
 	return nil
+}
+
+// 空间回收门槛（与 Cherry Studio 一致）：空闲页占比 ≥20% 且 ≥8MB 才 VACUUM。
+// 低于任一门槛直接返回，避免为少量删除重写整个库文件；空闲页后续写入也会复用。
+var (
+	vacuumMinFreelistRatio       = 0.2
+	vacuumMinFreedBytes    int64 = 8 << 20
+)
+
+// reclaimSpace 回收删除后留下的空间：先让 FTS5 合并并丢弃已删段的残留，
+// 再在空闲页超过门槛时 VACUUM 把空间还给操作系统。
+//
+// FTS 的 optimize 与 VACUUM 共用门槛：外部内容 FTS 的删除只是把段标记为已删，
+// VACUUM 本身回收不到那些残留，所以只在确实要重写整个库文件时才付这份代价。
+func (s *store) reclaimSpace(ctx context.Context) error {
+	// 先把 WAL 合回主库，否则刚删除的空闲页还在 WAL 里，freelist_count 看不到。
+	var busy, logFrames, checkpointed int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("checkpoint knowledge db: %w", err)
+	}
+
+	pageSize, err := s.pragmaInt(ctx, "page_size")
+	if err != nil {
+		return err
+	}
+	pageCount, err := s.pragmaInt(ctx, "page_count")
+	if err != nil {
+		return err
+	}
+	freelist, err := s.pragmaInt(ctx, "freelist_count")
+	if err != nil {
+		return err
+	}
+	ratio := 0.0
+	if pageCount > 0 {
+		ratio = float64(freelist) / float64(pageCount)
+	}
+	if ratio < vacuumMinFreelistRatio || freelist*pageSize < vacuumMinFreedBytes {
+		return nil
+	}
+
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts) VALUES('optimize')`); err != nil {
+		return fmt.Errorf("optimize knowledge fts: %w", err)
+	}
+	// VACUUM 不能在事务里跑（这里是 autocommit）；它会重写库文件并写进 WAL，
+	// 完成后再 checkpoint 一次把 WAL 截断，空间才真正还给操作系统。
+	if _, err := s.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("vacuum knowledge db: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("checkpoint knowledge db after vacuum: %w", err)
+	}
+	return nil
+}
+
+// pragmaInt 读取单值整型 PRAGMA（如 page_count / freelist_count）。
+func (s *store) pragmaInt(ctx context.Context, name string) (int64, error) {
+	var v int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA "+name).Scan(&v); err != nil {
+		return 0, fmt.Errorf("inspect %s: %w", name, err)
+	}
+	return v, nil
 }
 
 func (s *store) listChunks(ctx context.Context, kbID string) ([]Chunk, error) {

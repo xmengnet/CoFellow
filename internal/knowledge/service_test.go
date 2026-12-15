@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -359,5 +360,66 @@ func TestService_SetCreateDefaults(t *testing.T) {
 	}
 	if base2.ChunkOverlap >= base2.ChunkSize {
 		t.Errorf("overlap %d must be < chunk %d after fallback", base2.ChunkOverlap, base2.ChunkSize)
+	}
+}
+
+// TestService_SearchDefaultsToBaseTopK 缺省 TopK 取知识库配置，显式 TopK 覆盖，多库取最大值。
+func TestService_SearchDefaultsToBaseTopK(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	base, err := svc.CreateBase(ctx, "缺省 TopK", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := svc.ImportText(ctx, base.ID, fmt.Sprintf("d%d.md", i),
+			fmt.Sprintf("住宿费标准：每晚 %d 元。", 600+i)); err != nil {
+			t.Fatalf("ImportText(%d): %v", i, err)
+		}
+	}
+	one := 1
+	if _, err := svc.UpdateBase(ctx, base.ID, BasePatch{TopK: &one}); err != nil {
+		t.Fatalf("UpdateBase: %v", err)
+	}
+
+	// 不传 TopK：取库配置 1。
+	hits, err := svc.Search(ctx, "住宿费标准", SearchOptions{BaseIDs: []string{base.ID}})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Errorf("hits = %d, want 1 (base top_k)", len(hits))
+	}
+
+	// 显式 TopK 覆盖库配置。
+	hits, err = svc.Search(ctx, "住宿费标准", SearchOptions{BaseIDs: []string{base.ID}, TopK: 3})
+	if err != nil {
+		t.Fatalf("Search(TopK=3): %v", err)
+	}
+	if len(hits) != 3 {
+		t.Errorf("hits = %d, want 3 (explicit TopK overrides base)", len(hits))
+	}
+
+	// 多库/全部库取最大值：再建一个 top_k=2 的库，不指定 baseIDs 时应按 2 返回。
+	other, err := svc.CreateBase(ctx, "另一个库", "")
+	if err != nil {
+		t.Fatalf("CreateBase(other): %v", err)
+	}
+	two := 2
+	if _, err := svc.UpdateBase(ctx, other.ID, BasePatch{TopK: &two}); err != nil {
+		t.Fatalf("UpdateBase(other): %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := svc.ImportText(ctx, other.ID, fmt.Sprintf("o%d.md", i),
+			fmt.Sprintf("住宿费标准补充：第 %d 条。", i)); err != nil {
+			t.Fatalf("ImportText(other %d): %v", i, err)
+		}
+	}
+	hits, err = svc.Search(ctx, "住宿费标准", SearchOptions{})
+	if err != nil {
+		t.Fatalf("Search(all): %v", err)
+	}
+	if len(hits) != 2 {
+		t.Errorf("hits across bases = %d, want 2 (max top_k of the bases)", len(hits))
 	}
 }

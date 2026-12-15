@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // httptest 桩：验证请求形状、批处理、顺序回填与错误处理。
@@ -144,5 +146,102 @@ func TestOpenAIEmbedder_DimsConcurrentAccess(t *testing.T) {
 	wg.Wait()
 	if emb.Dims() != 4 {
 		t.Errorf("dims = %d, want 4", emb.Dims())
+	}
+}
+
+// 瞬态错误（5xx）最多重试 2 次后成功。
+func TestOpenAIEmbedder_RetriesTransientErrors(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+			{"index": 0, "embedding": []float32{1, 0, 0}},
+		}})
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	emb.retryBaseDelay = time.Millisecond
+	vecs, err := emb.Embed(context.Background(), []string{"x"})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Errorf("attempts = %d, want 3 (1 + 2 retries)", got)
+	}
+	if len(vecs) != 1 || len(vecs[0]) != 3 {
+		t.Fatalf("vecs = %v", vecs)
+	}
+}
+
+// 429 也重试；重试耗尽后返回最后一次错误。
+func TestOpenAIEmbedder_RetryExhaustedReturnsError(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	emb.retryBaseDelay = time.Millisecond
+	_, err := emb.Embed(context.Background(), []string{"x"})
+	if err == nil || !strings.Contains(err.Error(), "rate limited") {
+		t.Fatalf("err = %v, want rate-limit error", err)
+	}
+	if got := attempts.Load(); got != embedMaxAttempts {
+		t.Errorf("attempts = %d, want %d", got, embedMaxAttempts)
+	}
+}
+
+// 语义错误（401）不重试，避免错误配置下空耗。
+func TestOpenAIEmbedder_DoesNotRetryClientErrors(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid key"}}`))
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	emb.retryBaseDelay = time.Millisecond
+	if _, err := emb.Embed(context.Background(), []string{"x"}); err == nil {
+		t.Fatal("expected auth error")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1 (no retry on 401)", got)
+	}
+}
+
+// 取消后不再重试：关闭页面/退出不应被重试拖住。
+func TestOpenAIEmbedder_RetryStopsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"message":"overloaded"}}`))
+	}))
+	defer srv.Close()
+
+	emb := NewOpenAIEmbedder(EmbeddingConfig{BaseURL: srv.URL, Model: "m"})
+	emb.retryBaseDelay = time.Millisecond
+	start := time.Now()
+	if _, err := emb.Embed(ctx, []string{"x"}); err == nil {
+		t.Fatal("expected an error after cancellation")
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1 after cancellation", got)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Embed took %v after cancel; retry should stop promptly", elapsed)
 	}
 }

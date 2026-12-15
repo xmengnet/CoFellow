@@ -3,9 +3,12 @@ package knowledge
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeEmbedder 是测试用的确定性嵌入器：把字符散列到 n 维桶里并归一化。
@@ -17,6 +20,10 @@ type fakeEmbedder struct {
 	dims   int
 	calls  int
 	failOn string
+	// 并发观测（可选）：delay 模拟网络耗时，inFlight/maxInFlight 统计同时在途调用数。
+	delay       time.Duration
+	inFlight    int
+	maxInFlight int
 }
 
 func newFakeEmbedder(model string, dims int) *fakeEmbedder {
@@ -29,9 +36,23 @@ func (f *fakeEmbedder) Dims() int       { return f.dims }
 func (f *fakeEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
 	f.mu.Lock()
 	f.calls++
+	failOn := f.failOn
+	delay := f.delay
+	f.inFlight++
+	if f.inFlight > f.maxInFlight {
+		f.maxInFlight = f.inFlight
+	}
 	f.mu.Unlock()
-	if f.failOn != "" {
-		return nil, fmt.Errorf("fake embedder failure: %s", f.failOn)
+	defer func() {
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+	}()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if failOn != "" {
+		return nil, fmt.Errorf("fake embedder failure: %s", failOn)
 	}
 	out := make([][]float32, len(texts))
 	for i, text := range texts {
@@ -48,6 +69,12 @@ func (f *fakeEmbedder) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
+}
+
+func (f *fakeEmbedder) maxConcurrentCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxInFlight
 }
 
 func TestCosineSimilarity(t *testing.T) {
@@ -575,5 +602,235 @@ func TestStore_TopVectorCandidates(t *testing.T) {
 		if all[i].id != got[i].ChunkID {
 			t.Errorf("rank %d = %s, want %s", i, got[i].ChunkID, all[i].id)
 		}
+	}
+}
+
+// TestService_SearchExcludesVectorsFromNonReadyItems 向量路与 BM25 路必须同一可见性口径。
+//
+// 回归：topVectorCandidates 只扫 knowledge_embeddings 不过滤条目状态，
+// 索引中断/失败条目留下的部分向量会出现在检索结果里，而 BM25 路会过滤掉它们。
+func TestService_SearchExcludesVectorsFromNonReadyItems(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	svc.SetEmbedder(emb)
+
+	base, err := svc.CreateBase(ctx, "可见性", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	content := "蓝鲸计划：深海观测，用于验证中断条目的残留向量不会被检索到。"
+	ready, err := svc.ImportText(ctx, base.ID, "ready.md", content)
+	if err != nil {
+		t.Fatalf("ImportText(ready): %v", err)
+	}
+	interrupted, err := svc.ImportText(ctx, base.ID, "interrupted.md", content)
+	if err != nil {
+		t.Fatalf("ImportText(interrupted): %v", err)
+	}
+	// 模拟上次退出时索引未完成：条目停在 interrupted，但已写入的向量还在库里。
+	if _, err := svc.store.db.ExecContext(ctx,
+		`UPDATE knowledge_items SET status = ? WHERE id = ?`, StatusInterrupted, interrupted.ID); err != nil {
+		t.Fatalf("mark interrupted: %v", err)
+	}
+
+	// 直接核对向量路候选：interrupted 条目的分块不能出现。
+	vecs, err := emb.Embed(ctx, []string{"蓝鲸计划"})
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	candidates, err := svc.store.topVectorCandidates(ctx, normalizeVector(vecs[0]), []string{base.ID}, "fake-8", 10)
+	if err != nil {
+		t.Fatalf("topVectorCandidates: %v", err)
+	}
+	hiddenChunks, err := svc.ListItemChunks(ctx, interrupted.ID)
+	if err != nil {
+		t.Fatalf("ListItemChunks(interrupted): %v", err)
+	}
+	hidden := make(map[string]bool, len(hiddenChunks))
+	for _, c := range hiddenChunks {
+		hidden[c.ID] = true
+	}
+	if len(candidates) == 0 {
+		t.Fatal("expected vector candidates from the ready item")
+	}
+	for _, c := range candidates {
+		if hidden[c.ChunkID] {
+			t.Errorf("non-ready item chunk %s leaked into vector candidates", c.ChunkID)
+		}
+	}
+
+	// 检索结果同样不能出现 interrupted 条目（两路口径一致）。
+	hits, err := svc.Search(ctx, "蓝鲸计划", SearchOptions{BaseIDs: []string{base.ID}, TopK: 10})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("ready item should still be searchable")
+	}
+	for _, hit := range hits {
+		if hit.ItemID == interrupted.ID {
+			t.Errorf("non-ready item leaked into search hits: %+v", hit)
+		}
+	}
+	if hits[0].ItemID != ready.ID {
+		t.Errorf("top hit item = %s, want %s", hits[0].ItemID, ready.ID)
+	}
+}
+
+// TestService_SearchSkipsVectorPathWhenOnlyNonReadyItemsHaveVectors
+// 只剩非就绪条目的向量时，检索不应再走混合路径（避免多付一次查询嵌入调用）。
+func TestService_SearchSkipsVectorPathWhenOnlyNonReadyItemsHaveVectors(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	svc.SetEmbedder(emb)
+
+	base, err := svc.CreateBase(ctx, "仅中断条目", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "a.md", "内容：青鸟计划。")
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if _, err := svc.store.db.ExecContext(ctx,
+		`UPDATE knowledge_items SET status = ? WHERE id = ?`, StatusInterrupted, item.ID); err != nil {
+		t.Fatalf("mark interrupted: %v", err)
+	}
+
+	before := emb.callCount()
+	hits, err := svc.Search(ctx, "青鸟计划", SearchOptions{BaseIDs: []string{base.ID}})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("hits = %+v, want none for non-ready items", hits)
+	}
+	if emb.callCount() != before {
+		t.Errorf("query embedding should be skipped: calls %d -> %d", before, emb.callCount())
+	}
+}
+
+// TestService_EmbedItemEmbedsBatchesConcurrently 一个条目的多个嵌入批应并发请求，
+// 结果仍按批次顺序落盘（进度单调递增），并发度不超过上限。
+func TestService_EmbedItemEmbedsBatchesConcurrently(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	emb.delay = 20 * time.Millisecond
+	svc.SetEmbedder(emb)
+
+	svc.SetCreateDefaults(CreateDefaults{ChunkSize: 64})
+	base, err := svc.CreateBase(ctx, "并发嵌入", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+
+	var b strings.Builder
+	for i := 0; i < 160; i++ {
+		fmt.Fprintf(&b, "## 第%d节\n\n这是第 %d 节的内容，用于验证多个嵌入批并发执行。\n\n", i, i)
+	}
+	var (
+		progressMu sync.Mutex
+		progress   []int
+	)
+	svc.SetProgressCallback(func(_ string, p int) {
+		progressMu.Lock()
+		progress = append(progress, p)
+		progressMu.Unlock()
+	})
+
+	item, err := svc.ImportText(ctx, base.ID, "big.md", b.String())
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if item.EmbeddingError != "" {
+		t.Fatalf("unexpected embedding error: %s", item.EmbeddingError)
+	}
+	chunks, err := svc.ListItemChunks(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ListItemChunks: %v", err)
+	}
+	if len(chunks) <= DefaultEmbedBatchSize {
+		t.Fatalf("chunks = %d, need > %d to span multiple batches", len(chunks), DefaultEmbedBatchSize)
+	}
+
+	if got := emb.maxConcurrentCalls(); got < 2 {
+		t.Errorf("max concurrent embed calls = %d, want >= 2 (batches should run concurrently)", got)
+	}
+	if got := emb.maxConcurrentCalls(); got > DefaultEmbedConcurrency {
+		t.Errorf("max concurrent embed calls = %d, want <= %d", got, DefaultEmbedConcurrency)
+	}
+
+	state, err := svc.EmbeddingState(ctx, base.ID)
+	if err != nil {
+		t.Fatalf("EmbeddingState: %v", err)
+	}
+	if state.Indexed != state.Total || state.Total == 0 {
+		t.Errorf("state = %+v, want every chunk indexed", state)
+	}
+
+	progressMu.Lock()
+	defer progressMu.Unlock()
+	if len(progress) < 2 {
+		t.Fatalf("progress callbacks = %v, want at least one per batch", progress)
+	}
+	for i := 1; i < len(progress); i++ {
+		if progress[i] < progress[i-1] {
+			t.Errorf("progress went backwards: %v", progress)
+		}
+	}
+	if progress[len(progress)-1] != 100 {
+		t.Errorf("last progress = %d, want 100", progress[len(progress)-1])
+	}
+}
+
+// TestService_EmbedItemBatchFailureReturnsError 并发批次失败时错误要冒出来并落 embedding_error。
+func TestService_EmbedItemBatchFailureReturnsError(t *testing.T) {
+	svc, _ := newTestServiceEmb(t)
+	ctx := context.Background()
+	emb := newFakeEmbedder("fake-8", 8)
+	emb.failOn = "upstream 500"
+	svc.SetEmbedder(emb)
+	svc.SetCreateDefaults(CreateDefaults{ChunkSize: 64})
+	base, err := svc.CreateBase(ctx, "并发失败", "")
+	if err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	var b strings.Builder
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, "## 节%d\n\n这是第 %d 节的内容，用于验证并发批次失败时错误会冒出来。\n\n", i, i)
+	}
+	item, err := svc.ImportText(ctx, base.ID, "big.md", b.String())
+	if err != nil {
+		t.Fatalf("ImportText: %v", err)
+	}
+	if item.EmbeddingError == "" {
+		t.Error("embedding error should be recorded when a batch fails")
+	}
+}
+
+// TestDotFromBlob_MatchesCosine 归一化向量下 BLOB 直读点积必须等于余弦相似度。
+func TestDotFromBlob_MatchesCosine(t *testing.T) {
+	a := normalizeVector([]float32{1, 2, 3, 4})
+	b := normalizeVector([]float32{4, 3, 2, 1})
+	blob := EncodeVector(b)
+	got := dotFromBlob(a, blob)
+	want := CosineSimilarity(a, b)
+	if math.Abs(got-want) > 1e-6 {
+		t.Errorf("dotFromBlob = %v, want cosine %v", got, want)
+	}
+	if dot := dotFromBlob(a, EncodeVector(b[:2])); dot != 0 {
+		t.Errorf("dim mismatch dot = %v, want 0", dot)
+	}
+	if dot := dotFromBlob(a, []byte{1, 2, 3}); dot != 0 {
+		t.Errorf("misaligned blob dot = %v, want 0", dot)
+	}
+	if dot := dotFromBlob(a, EncodeVector([]float32{0, 0, 0, 0})); dot != 0 {
+		t.Errorf("zero vector dot = %v, want 0", dot)
+	}
+	if dot := dotFromBlob(nil, blob); dot != 0 {
+		t.Errorf("empty query dot = %v, want 0", dot)
 	}
 }

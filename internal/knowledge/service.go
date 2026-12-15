@@ -248,19 +248,14 @@ func (s *Service) importContent(ctx context.Context, kbID, title, itemType, sour
 // Search 检索知识库。BaseIDs 为空表示搜索全部知识库。
 // 默认先走 FTS5 trigram，短词（1~2 字）追加 LIKE 过滤；
 // 查询完全没有可索引词时退化为纯 LIKE 扫描。
+// 未显式指定 TopK 时取目标库配置的 top_k（多库取最大值）。
 func (s *Service) Search(ctx context.Context, query string, opts SearchOptions) ([]Hit, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
 	}
-	topK := opts.TopK
-	if topK <= 0 {
-		topK = DefaultTopK
-	}
-	if topK > maxSearchTopK {
-		topK = maxSearchTopK
-	}
 	baseIDs := cleanBaseIDs(opts.BaseIDs)
+	topK := s.topKFor(ctx, baseIDs, opts.TopK)
 
 	e := opts.Embedder
 	if e == nil && !opts.DisableVector {
@@ -288,6 +283,48 @@ func (s *Service) Search(ctx context.Context, query string, opts SearchOptions) 
 		hits[i].Source = "bm25"
 	}
 	return s.rerankHits(ctx, query, hits, threshold), nil
+}
+
+// topKFor 解析本轮检索返回的条数：显式 TopK 优先，否则用目标库的 top_k。
+//
+// 多库或「检索全部库」时取最大值，避免某个库的小配置静默收窄其它库的结果；
+// 上限与显式 TopK 一样卡在 maxSearchTopK。
+func (s *Service) topKFor(ctx context.Context, baseIDs []string, requested int) int {
+	if requested > 0 {
+		if requested > maxSearchTopK {
+			return maxSearchTopK
+		}
+		return requested
+	}
+	var topK int
+	if len(baseIDs) == 0 {
+		bases, err := s.store.listBases(ctx)
+		if err != nil {
+			return DefaultTopK
+		}
+		for _, base := range bases {
+			if base.TopK > topK {
+				topK = base.TopK
+			}
+		}
+	} else {
+		for _, id := range baseIDs {
+			base, err := s.store.getBase(ctx, id)
+			if err != nil {
+				continue
+			}
+			if base.TopK > topK {
+				topK = base.TopK
+			}
+		}
+	}
+	if topK <= 0 {
+		topK = DefaultTopK
+	}
+	if topK > maxSearchTopK {
+		topK = maxSearchTopK
+	}
+	return topK
 }
 
 // thresholdFor 取本轮检索的阈值。多库检索时取最大值：
@@ -451,7 +488,7 @@ type BasePatch struct {
 	ChunkSize    *int
 	ChunkOverlap *int
 	TopK         *int
-	// Threshold 是重排后的相关性下限（0 = 不过滤）。
+	// Threshold 是重排后的相关性下限（0 = 不过滤）；未配置重排模型时不生效。
 	Threshold *float64
 }
 
@@ -487,6 +524,8 @@ func (s *Service) DeleteBase(ctx context.Context, baseID string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit delete base: %w", err)
 	}
+	// 删除成功后按门槛回收空间；回收失败不影响删除结果。
+	_ = s.store.reclaimSpace(ctx)
 	return nil
 }
 

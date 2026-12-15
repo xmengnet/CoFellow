@@ -2,8 +2,10 @@ package knowledge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"sync"
 )
 
 // SetEmbedder 设置当前使用的嵌入模型。nil 表示纯 BM25。
@@ -55,11 +57,23 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 		return fmt.Errorf("embedding dims changed from %d to %d; rebuild the base", base.EmbeddingDims, e.Dims())
 	}
 
-	// 分小批嵌入并逐批落盘：进度是真实比例，不是估算。
+	// 先把全部分块按批规划好（查去重、组待嵌入文本），再并发请求嵌入服务，
+	// 最后按批次顺序落盘：进度单调递增、落盘顺序可预期，吞吐由并发批提升。
 	// 批量也给了取消点——用户删除/关闭页面时 ctx 取消，不必等全部批次跑完。
 	batchSize := DefaultEmbedBatchSize
 	total := len(chunks)
 
+	type embedPlan struct {
+		end       int
+		chunks    []Chunk
+		hashes    []string
+		reusable  map[string][]float32
+		needTexts []string
+		needHash  []string
+	}
+	var plans []embedPlan
+	// 同一份条目内跨批出现的相同文本只送一次（与串行时后一批复用前一批结果等价）。
+	scheduled := make(map[string]struct{})
 	for start := 0; start < total; start += batchSize {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -82,38 +96,98 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 			return err
 		}
 
-		var needTexts []string
-		needIndex := make(map[string]int, len(batch))
+		plan := embedPlan{end: end, chunks: batch, hashes: hashes, reusable: reusable}
 		for i, c := range batch {
 			h := hashes[i]
 			if _, ok := reusable[h]; ok {
 				continue
 			}
-			if _, ok := needIndex[h]; ok {
+			if _, ok := scheduled[h]; ok {
 				continue
 			}
-			needIndex[h] = len(needTexts)
-			needTexts = append(needTexts, c.Text)
+			scheduled[h] = struct{}{}
+			plan.needTexts = append(plan.needTexts, c.Text)
+			plan.needHash = append(plan.needHash, h)
 		}
+		plans = append(plans, plan)
+	}
 
-		var freshVecs [][]float32
-		if len(needTexts) > 0 {
-			freshVecs, err = e.Embed(ctx, needTexts)
+	// 并发嵌入：最多 DefaultEmbedConcurrency 个批次同时在途。
+	// 任一批失败立即取消其余在途请求；已完成的更早批次仍按顺序落盘（与串行一致）。
+	type embedResult struct {
+		vecs [][]float32
+		err  error
+	}
+	results := make([]embedResult, len(plans))
+	embedCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, DefaultEmbedConcurrency)
+	var wg sync.WaitGroup
+	for i := range plans {
+		if len(plans[i].needTexts) == 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-embedCtx.Done():
+				results[idx].err = embedCtx.Err()
+				return
+			}
+			defer func() { <-sem }()
+			if err := embedCtx.Err(); err != nil {
+				results[idx].err = err
+				return
+			}
+			vecs, err := e.Embed(embedCtx, plans[idx].needTexts)
 			if err != nil {
-				return err
+				results[idx].err = err
+				cancel()
+				return
 			}
-			if len(freshVecs) != len(needTexts) {
-				return fmt.Errorf("embedder returned %d vectors for %d chunks", len(freshVecs), len(needTexts))
+			if len(vecs) != len(plans[idx].needTexts) {
+				results[idx].err = fmt.Errorf("embedder returned %d vectors for %d chunks", len(vecs), len(plans[idx].needTexts))
+				cancel()
+				return
 			}
+			results[idx].vecs = vecs
+		}(i)
+	}
+	wg.Wait()
+
+	// 选错：真正的上游失败优先于「因取消而连带失败」的 context 错误。
+	var firstErr error
+	for i := range results {
+		err := results[i].err
+		if err == nil {
+			continue
+		}
+		if firstErr == nil || (isContextError(firstErr) && !isContextError(err)) {
+			firstErr = err
+		}
+	}
+
+	// 按批次顺序落盘；resolved 保存本条目内已嵌入出的向量，供后续批次的同文本复用。
+	resolved := make(map[string][]float32)
+	for i, plan := range plans {
+		if err := results[i].err; err != nil {
+			if firstErr != nil {
+				return firstErr
+			}
+			return err
+		}
+		for j, h := range plan.needHash {
+			resolved[h] = results[i].vecs[j]
 		}
 
-		rows := make([]embeddingRow, 0, len(batch))
-		for i, c := range batch {
-			h := hashes[i]
-			vec, ok := reusable[h]
+		rows := make([]embeddingRow, 0, len(plan.chunks))
+		for j, c := range plan.chunks {
+			h := plan.hashes[j]
+			vec, ok := plan.reusable[h]
 			if !ok {
-				idx := needIndex[h]
-				vec = freshVecs[idx]
+				vec = resolved[h]
 			}
 			if len(vec) == 0 {
 				return fmt.Errorf("embedder returned an empty vector for chunk %s", c.ID)
@@ -141,11 +215,11 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 		}
 		// 只写 progress，不改 status：条目在向量建好前也必须能被 BM25 检索
 		// （searchMatch 按 status='ready' 过滤）。
-		if err := s.store.setItemProgress(ctx, itemID, end*100/total, StatusReady); err != nil {
+		if err := s.store.setItemProgress(ctx, itemID, plan.end*100/total, StatusReady); err != nil {
 			return err
 		}
 		if s.progress != nil {
-			s.progress(itemID, end*100/total)
+			s.progress(itemID, plan.end*100/total)
 		}
 	}
 
@@ -165,6 +239,11 @@ func (s *Service) embedItem(ctx context.Context, base *Base, itemID string, chun
 		base.EmbeddingDims = dims
 	}
 	return nil
+}
+
+// isContextError 判断错误是否来自 context 取消/超时。
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // EmbeddingState 返回某知识库的向量索引状态。
@@ -252,7 +331,12 @@ func (s *Service) RebuildEmbeddings(ctx context.Context, baseID string) error {
 		}
 	}
 	// 固化库级模型与维度，即使该库当前没有分块也要记住用户的选择。
-	return s.store.setBaseEmbedding(ctx, baseID, e.ModelID(), e.Dims())
+	if err := s.store.setBaseEmbedding(ctx, baseID, e.ModelID(), e.Dims()); err != nil {
+		return err
+	}
+	// 重建前删了旧向量，文件里可能留下空闲页；按门槛回收。
+	_ = s.store.reclaimSpace(ctx)
+	return nil
 }
 
 // searchHybrid 走「BM25 + 向量 + RRF」。

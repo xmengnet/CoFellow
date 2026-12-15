@@ -144,6 +144,9 @@ func (r *OpenAIReranker) Rerank(ctx context.Context, query string, documents []s
 // rerankHits 用重排器给命中重新打分并重排序。
 //
 // 失败时原样返回（规范 §6.6：重排是可选的增强，不能成为检索的单点故障）。
+// 阈值只在重排成功后应用（对齐 Cherry Studio 的 scoreKind=relevance 口径）：
+// 没有重排器时，命中分数是 BM25 或 RRF 融合分，与 0~1 的相关度不可比，
+// 套用阈值只会得到无意义的结果，因此原样返回。
 func (s *Service) rerankHits(ctx context.Context, query string, hits []Hit, threshold float64) []Hit {
 	reranker := s.Reranker()
 	if reranker == nil || len(hits) == 0 {
