@@ -43,6 +43,15 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 	// 内部只做判定与去重（平台调用由宿主 Sender 完成），不阻塞执行协程。
 	app.forwardTurnEventToNotifier(ev)
 
+	// 伙伴委派任务进度：旁路 fold（见 buddy_task_progress.go）。必须挂在各类
+	// 展示过滤之前——任务也是普通会话，它的事件要同时喂给进度快照与已开页签。
+	app.observeBuddyTaskEvent(ev)
+	// 已打开的伙伴任务页签：实时续写。不 return：任务会话可能同时是当前主会话，
+	// 还要继续走下面的常规渲染分支。
+	if tab := app.BuddyTaskTabForSession(ev.SessionID); tab != nil {
+		app.applyBuddyTaskSessionEvent(tab, ev)
+	}
+
 	sessionID := ev.SessionID
 	// 子智能体的执行有自己的子会话：增量只进它的侧栏 tab，
 	// 绝不能落进主对话（否则用户会在主回答里看到子智能体的碎碎念）。

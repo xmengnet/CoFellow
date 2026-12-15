@@ -175,6 +175,24 @@ CREATE TABLE IF NOT EXISTS buddy_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- 委派任务的最近一次运行进度（落盘事实；运行态/等待确认等实时信号仍只在内存）。
+CREATE TABLE IF NOT EXISTS buddy_task_runs (
+  task_session_id TEXT PRIMARY KEY,
+  buddy_id        TEXT NOT NULL,
+  title           TEXT NOT NULL DEFAULT '',
+  status          TEXT NOT NULL DEFAULT '',
+  step            INTEGER NOT NULL DEFAULT 0,
+  activity        TEXT NOT NULL DEFAULT '',
+  activity_code   INTEGER NOT NULL DEFAULT 0,
+  started_at      INTEGER,
+  finished_at     INTEGER,
+  error           TEXT NOT NULL DEFAULT '',
+  updated_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_buddy_task_runs_buddy
+  ON buddy_task_runs(buddy_id, updated_at DESC);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("buddy store: init schema: %w", err)

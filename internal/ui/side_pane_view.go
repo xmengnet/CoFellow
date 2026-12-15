@@ -278,6 +278,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderPlanView(c, activeTab)
 	case SidePaneTabSubagent:
 		app.renderSubagentView(c, activeTab)
+	case SidePaneTabBuddyTask:
+		app.renderBuddyTaskView(c, activeTab)
 	case SidePaneTabSideChat:
 		app.renderSideChatView(c, activeTab)
 	case SidePaneTabTrace:

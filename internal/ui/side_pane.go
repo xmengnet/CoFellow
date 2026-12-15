@@ -37,6 +37,9 @@ const (
 	// SidePaneTabTrace 模型调用轨迹：按次展示模型调用、工具往返与逐步用量。
 	// 数据不存快照，渲染时直接读当前会话与实时消息，因此运行中会自动刷新。
 	SidePaneTabTrace SidePaneTabKind = "trace"
+	// SidePaneTabBuddyTask 伙伴委派任务的只读实时详情（与子智能体详情同构）。
+	// 任务本身是普通会话：按落盘 transcript 重建 + 事件续写；不跨重启恢复。
+	SidePaneTabBuddyTask SidePaneTabKind = "buddy-task"
 	// SidePaneTabKnowledgeChunks 知识库条目的分块列表。
 	// 不复用 File Tab：分块需要编号徽标、token 数与逐块卡片，
 	// 拼成 Markdown 全文会丢掉这些结构，也没法单独复制某一块。
@@ -399,6 +402,8 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 	case SidePaneTabPlan:
 		return lucide.ListTodo()
 	case SidePaneTabSubagent:
+		return lucide.Bot()
+	case SidePaneTabBuddyTask:
 		return lucide.Bot()
 	case SidePaneTabSideChat:
 		return lucide.MessagesSquare()

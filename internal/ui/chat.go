@@ -318,6 +318,20 @@ type ChatApp struct {
 	Buddies              []*buddy.Profile
 	BuddyTaskOwners      map[string]string
 	BuddySectionExpanded bool
+	// 伙伴任务进度（见 buddy_task_progress.go）：
+	//   - buddyTaskLive 是进程内的实时 fold（唯一写入口 observeBuddyTaskEvent）；
+	//   - buddyTaskIgnored 缓存「不是委派任务」的会话，避免每个会话都反查 link 表；
+	//   - buddyTaskCache* 是持久化任务清单/快照的渲染缓存（按 TTL 刷新）。
+	buddyTaskLive       map[string]*buddyTaskLive
+	buddyTaskIgnored    map[string]bool
+	buddyTaskCacheIDs   []string
+	buddyTaskCacheRuns  map[string]*buddy.TaskRun
+	buddyTaskCacheAt    time.Time
+	buddyTaskCacheBuddy string
+	buddyTaskCacheDirty bool
+	// buddyTaskWriteCh 是任务进度落盘的单写通道：事件线程只投递，不阻塞执行路径。
+	buddyTaskWriteCh     chan buddy.TaskRun
+	buddyTaskWriterOnce  sync.Once
 	CreateBuddyModalOpen bool
 	NewBuddyName         string
 	NewBuddyDescription  string
@@ -533,11 +547,12 @@ type ChatApp struct {
 	TerminalDrawerOpen   bool    // 按钮二：底部终端抽屉开关（图四 Toggle terminal drawer）
 	TerminalDrawerHeight float32 // 底部终端抽屉高度（默认见 defaultTerminalDrawerHeight）
 
-	// 三枚状态胶囊的展开态（composer_status.go）。同一时刻最多展开一个，
+	// 状态胶囊的展开态（composer_status.go）。同一时刻最多展开一个，
 	// 由 toggleStatusCapsule 互斥保证；详情浮层用 PopoverBase，点外部/Escape 自动收起。
-	StatusTodoOpen     bool
-	StatusFilesOpen    bool
-	StatusActivityOpen bool
+	StatusTodoOpen       bool
+	StatusFilesOpen      bool
+	StatusActivityOpen   bool
+	StatusBuddyTasksOpen bool
 
 	// 终端抽屉拖拽的瞬时状态（与侧栏同一套越界记账）。
 	terminalDragging  bool
@@ -1699,6 +1714,9 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 		app.renderDraftCenter(c, contentWidth)
 	} else {
 		ui.List(c, &app.ListState, len(app.Messages), func(i int) {
+			// 伙伴任务卡挂在最后一条消息下方（会话流末尾）：进行中/刚结束的任务
+			// 与消息一起滚动，不需要为它改列表行模型（见 buddy_task_ui.go）。
+			isLastRow := i == len(app.Messages)-1
 			// 「已创建 worktree」卡片属于会话，但必须跟消息流一起滚动，
 			// 所以挂在第 0 行的内容列里；其余行保持原结构不动。
 			if i == 0 && app.worktreeCardVisible() {
@@ -1712,9 +1730,25 @@ func (app *ChatApp) renderChatWorkflow(c *ui.Context) {
 					})
 					ui.Row(c).Children(func() {
 						ui.Spacer(c)
-						app.renderMessageAt(c, i, contentWidth)
+						ui.Column(c).Width(contentWidth).Gap(12).Children(func() {
+							app.renderMessageAt(c, i, contentWidth)
+							if isLastRow {
+								app.renderBuddyTaskCards(c, contentWidth)
+							}
+						})
 						ui.Spacer(c)
 					})
+				})
+				return
+			}
+			if isLastRow {
+				ui.Row(c).Children(func() {
+					ui.Spacer(c)
+					ui.Column(c).Width(contentWidth).Gap(12).Children(func() {
+						app.renderMessageAt(c, i, contentWidth)
+						app.renderBuddyTaskCards(c, contentWidth)
+					})
+					ui.Spacer(c)
 				})
 				return
 			}

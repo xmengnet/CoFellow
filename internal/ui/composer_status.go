@@ -49,6 +49,7 @@ func (app *ChatApp) renderComposerStatusRow(c *ui.Context) {
 		app.todoCapsule(c, tk)
 		app.fileChangeCapsule(c, tk)
 		app.activityCapsule(c, tk)
+		app.buddyTaskCapsule(c, tk)
 		ui.Spacer(c)
 	})
 }
@@ -84,6 +85,7 @@ func (app *ChatApp) closeStatusCapsules() {
 	app.StatusTodoOpen = false
 	app.StatusFilesOpen = false
 	app.StatusActivityOpen = false
+	app.StatusBuddyTasksOpen = false
 }
 
 // todoCapsule 待办胶囊：「处理中 X/Y」。没有待办时不渲染。
