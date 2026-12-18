@@ -23,6 +23,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	config.SetCustomAppHome(dir)
+	// 打开插件市场时自动拉远程目录会开后台 goroutine 写 UI 状态
+	// （测试的 dispatcher 是同步直通，写就落在非渲染线程上），并与真实
+	// 网络耦合。整包关掉；需要验证拉取的用例自己调 FetchCatalogs。
+	autoFetchCatalogsOnOpen = false
 
 	code := m.Run()
 

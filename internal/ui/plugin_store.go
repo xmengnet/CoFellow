@@ -237,11 +237,19 @@ func (app *ChatApp) InitPluginStore() {
 	//
 	// 云端市场不在这里自动拉取：EnsureDefaultMarketplaces 会写入一份本地种子
 	// 目录，首次打开就能看到条目；远端更新由「刷新市场源」显式触发。
-	if app.PluginStoreState.officialCatalog() == nil && !app.PluginStoreState.catalogFetchStarted {
+	if autoFetchCatalogsOnOpen && app.PluginStoreState.officialCatalog() == nil && !app.PluginStoreState.catalogFetchStarted {
 		app.PluginStoreState.catalogFetchStarted = true
 		app.FetchCatalogs()
 	}
 }
+
+// autoFetchCatalogsOnOpen 控制「首次打开插件市场就后台拉远程目录」。
+//
+// 生产行为，但在测试里必须关掉：拉取在后台 goroutine 里完成并把结果写回
+// UI 状态，而测试用的 dispatcher 是同步直通（不落到渲染线程），写入与
+// 渲染并发就会触发竞态检测器；顺带还让测试依赖真实网络。
+// 需要覆盖拉取本身的用例直接调 FetchCatalogs，不依赖这个开关。
+var autoFetchCatalogsOnOpen = true
 
 // initPluginStoreLocal 只做本地初始化：store、目录快照、已安装索引与折叠态。
 //
