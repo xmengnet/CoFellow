@@ -47,10 +47,31 @@ jobs:
       # 铁律 5 与并发正确性靠 -race 兜底；-race 需要 CGO，只作用于测试。
       # 仓库有少量已知 flaky 用例（见 docs/status/PROGRESS.md），
       # 失败时先看是否命中这些用例，不要直接放宽门禁。
-      # 超时放宽到 30m：internal/ui 是 10 万行的 UI 外壳，-race 下单包在本机
-      # 就要十几分钟，2 核 runner 会撞上 go test 默认的 10m 包级超时。
+      #
+      # internal/ui 单独成 job（见下面的 go-ui）：它是 10 万行的即时模式外壳，
+      # 单包 -race 就超过 go test 默认的 10m 包级超时。留在这里会把整条门禁
+      # 拖成几十分钟，而且失败归属看不清。
+      - name: 单元测试（-race，不含 UI 外壳）
+        run: |
+          pkgs=$(go list ./... | grep -v '^liyp.cc/cofellow/internal/ui$')
+          CGO_ENABLED=1 go test -race -timeout 20m $pkgs
+
+  go-ui:
+    name: Go（桌面 UI 外壳，-race）
+    # 与 go job 并行跑：UI 的用例数占全仓一大半，串行时其它反馈都被它拖住。
+    # 给足 60m 包级超时与 90m job 上限，别让长尾变成假红。
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: 单元测试（-race）
-        run: CGO_ENABLED=1 go test -race -timeout 30m ./...
+        run: CGO_ENABLED=1 go test -race -timeout 60m ./internal/ui/
 
   web:
     name: Web 前端（tsc + vite build）
