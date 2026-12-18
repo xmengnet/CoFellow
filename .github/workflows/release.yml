@@ -36,7 +36,7 @@ jobs:
     name: Web 前端产物
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -48,7 +48,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-static
           path: internal/webstatic/static
@@ -69,16 +69,16 @@ jobs:
           - { goos: windows, goarch: amd64 }
           - { goos: windows, goarch: arm64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
       # checkout 出来的 static/ 只有 .gitkeep：web 与 remote 靠 //go:embed
       # 把前端编进二进制，不先落前端产物，发出去的 web 二进制就是一个空壳。
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-static
           path: internal/webstatic/static
@@ -108,7 +108,7 @@ jobs:
             tar -czf "../cofellow-bin-${GOOS}-${GOARCH}.tar.gz" ./*
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-bin-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
@@ -130,14 +130,14 @@ jobs:
           - { name: windows, os: ubuntu-latest, platform: 'windows/amd64,windows/arm64' }
           - { name: macos, os: macos-latest, platform: 'darwin/arm64,darwin/amd64' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-static
           path: internal/webstatic/static
@@ -163,7 +163,7 @@ jobs:
           fi
           go tool mygo build -version "$ver" -platform "${{ matrix.platform }}" $extra
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-desktop-${{ matrix.name }}
           # mygo.json 的 out 是 build/，每个平台一个子目录。
@@ -183,9 +183,9 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -202,7 +202,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           VERSION="${TAG#v}" GOARCH="$GOARCH" ./scripts/package-gateway.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-gateway-${{ matrix.arch }}
           path: |
@@ -219,7 +219,7 @@ jobs:
       # 只取发布物（名字都以 pkg- 开头）：web-static 是给 embed 用的中间产物，
       # 下载进来会被 SHA256SUMS 一并算进去，校验和里就多出一百多条下载不到的
       # 前端 chunk（v0.1.0 第一次发版时线上 SHA256SUMS.txt 就是这样）。
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           path: dist
@@ -264,7 +264,7 @@ jobs:
             | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.tar.gz
