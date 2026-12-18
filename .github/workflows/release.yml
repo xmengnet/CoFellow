@@ -1,7 +1,12 @@
 name: Release
 
-# 只发布「纯 Go 单二进制」入口；桌面端依赖 mygo 与 GTK，手机端依赖 Android SDK，
-# 都由各自平台的构建脚本产出，不放进这里。
+# 一次 tag 推送出齐三类产物，最后汇总到一个 GitHub Release：
+#   1. 纯 Go 单二进制（cli / web / remote / gateway）× 6 个平台
+#   2. 桌面安装包（mygo 打包：deb / rpm / tar.gz / PKGBUILD / setup.exe / dmg）
+#   3. 网关服务包（nfpm：deb + Arch 包）× 2 架构
+#
+# 手机端 APK 需要 Android SDK 与签名凭据，不在这里构建（见 mobile/scripts/build-android.sh）。
+
 on:
   push:
     tags: ['v*']
@@ -11,12 +16,47 @@ on:
         description: 要构建的 tag（手动触发时填写，例如 v0.2.0）
         required: true
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
+env:
+  # 部署事实：默认远控网关地址只来自仓库变量，不写死在源码或工作流里。
+  # 未设置该变量时为空 —— 产物不含网关地址，界面显示「未配置」。
+  # 注意：设了它就等于把域名编进发布包，谁都能从二进制里捞出来。
+  GATEWAY_URL: ${{ vars.COFELLOW_GATEWAY_URL }}
+
 jobs:
+  # 前端只构建一次，供后面所有需要 //go:embed 的 job 复用。
+  # 以前每个矩阵 job 各跑一遍 bun install + vite build，纯属浪费额度。
+  web:
+    name: Web 前端产物
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 构建前端（web/ → internal/webstatic/static/）
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-static
+          path: internal/webstatic/static
+          if-no-files-found: error
+
   binaries:
-    name: ${{ matrix.goos }}/${{ matrix.goarch }}
+    name: 单二进制 ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: web
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -27,6 +67,7 @@ jobs:
           - { goos: darwin, goarch: amd64 }
           - { goos: darwin, goarch: arm64 }
           - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
     steps:
       - uses: actions/checkout@v4
 
@@ -35,20 +76,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 前端产物必须在这里先构建：web/remote 通过 internal/webstatic 的
-      # //go:embed 把前端编进二进制，而 checkout 出来的 static/ 只有 .gitkeep。
-      # 不构建前端，发出去的 web 二进制就是一个没有 UI 的空壳（HasIndex=false）。
-      - uses: oven-sh/setup-bun@v2
+      # checkout 出来的 static/ 只有 .gitkeep：web 与 remote 靠 //go:embed
+      # 把前端编进二进制，不先落前端产物，发出去的 web 二进制就是一个空壳。
+      - uses: actions/download-artifact@v4
         with:
-          bun-version: latest
+          name: web-static
+          path: internal/webstatic/static
 
-      - name: 构建 Web 前端
-        working-directory: web
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-
-      - name: 构建
+      - name: 编译
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -56,11 +91,8 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          ver="${TAG#v}"
-          # 与本地 `make dist` 走同一条构建脚本、同一套 ldflags，杜绝两份拷贝漂移。
-          # 网关地址属于部署事实，发布包不注入任何人的域名：
-          # 下载者用自己的 -gateway / 环境变量指定。
-          VERSION="${ver}" GATEWAY_URL="" ./scripts/build.sh all
+          # 与本地 `make dist` 走同一条 scripts/build.sh、同一套 ldflags。
+          VERSION="${TAG#v}" ./scripts/build.sh all
 
       - name: 归档
         env:
@@ -69,27 +101,118 @@ jobs:
         run: |
           set -euo pipefail
           cd "dist/${GOOS}-${GOARCH}"
+          # 名字带 bin，和 mygo 的桌面 tar.gz（cofellow-<ver>-linux-amd64）区分开。
           if [ "$GOOS" = windows ]; then
-            zip -9 "../cofellow-${GOOS}-${GOARCH}.zip" ./*
+            zip -9 -r "../cofellow-bin-${GOOS}-${GOARCH}.zip" ./*
           else
-            tar -czf "../cofellow-${GOOS}-${GOARCH}.tar.gz" ./*
+            tar -czf "../cofellow-bin-${GOOS}-${GOARCH}.tar.gz" ./*
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cofellow-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*.tar.gz
-          if-no-files-found: ignore
+          name: pkg-bin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  # 桌面端由 mygo 打包：Linux 出 deb/rpm/tar.gz/PKGBUILD，Windows 出 setup.exe
+  # （需要 NSIS），macOS 出 dmg（只能在 macOS 上做，且未签名/未公证）。
+  desktop:
+    name: 桌面安装包 ${{ matrix.name }}
+    needs: web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest, platform: 'linux/amd64,linux/arm64' }
+          - { name: windows, os: ubuntu-latest, platform: 'windows/amd64,windows/arm64' }
+          - { name: macos, os: macos-latest, platform: 'darwin/arm64,darwin/amd64' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-static
+          path: internal/webstatic/static
+
+      - name: 安装 NSIS（Windows 安装器）
+        if: matrix.name == 'windows'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+
+      - name: 打包
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          # ldflags 复用 scripts/build.sh 的唯一来源：版本/网关与单二进制同源，
+          # 不在工作流里维护第二份（那必然漂移）。
+          export MYGO_LDFLAGS="$(VERSION="$ver" GATEWAY_URL="$GATEWAY_URL" ./scripts/build.sh --print-ldflags)"
+          extra=""
+          # 没有 Developer ID 与公证凭据：跳过公证，产物是 ad-hoc 签名。
+          # 不写成 `[ cond ] && extra=…`，免得 set -e 与 && 列表的退出码纠缠。
+          if [ "${{ matrix.name }}" = macos ]; then
+            extra="-skip-notarize"
+          fi
+          go tool mygo build -version "$ver" -platform "${{ matrix.platform }}" $extra
 
       - uses: actions/upload-artifact@v4
-        if: matrix.goos == 'windows'
         with:
-          name: cofellow-${{ matrix.goos }}-${{ matrix.goarch }}-zip
-          path: dist/*.zip
+          name: pkg-desktop-${{ matrix.name }}
+          # mygo.json 的 out 是 build/，每个平台一个子目录。
+          path: |
+            build/**/*.deb
+            build/**/*.rpm
+            build/**/*.tar.gz
+            build/**/*.dmg
+            build/**/*setup*.exe
+          if-no-files-found: error
+
+  gateway-pkg:
+    name: 网关服务包 ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 安装 nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+
+      - name: 打 deb + Arch 包
+        env:
+          GOARCH: ${{ matrix.arch }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          VERSION="${TAG#v}" GOARCH="$GOARCH" ./scripts/package-gateway.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-gateway-${{ matrix.arch }}
+          path: |
+            dist/gateway/*.deb
+            dist/gateway/*.pkg.tar.zst
+          if-no-files-found: error
 
   publish:
     name: 发布到 GitHub Release
-    needs: binaries
+    needs: [binaries, desktop, gateway-pkg]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
@@ -98,10 +221,25 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # 校验和覆盖全部附件（含桌面安装包），下载者一条命令就能核对。
+      - name: 生成 SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\0' \
+            | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.dmg
+            dist/*setup*.exe
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: false

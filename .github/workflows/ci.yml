@@ -36,6 +36,14 @@ jobs:
       - name: 分层依赖规则
         run: go test ./test/arch/ -v
 
+      # 发版流水线在 Ubuntu 上交叉编译 darwin / windows 的桌面端与单二进制。
+      # 这一步把「只有发版那天才发现某平台的构建标签坏了」提前到每次 PR：
+      # 只做编译，不跑测试（交叉编译出的产物无法在这里执行）。
+      - name: 交叉编译检查（windows / darwin）
+        run: |
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build ./...
+
       # 铁律 5 与并发正确性靠 -race 兜底；-race 需要 CGO，只作用于测试。
       # 仓库有少量已知 flaky 用例（见 docs/status/PROGRESS.md），
       # 失败时先看是否命中这些用例，不要直接放宽门禁。
