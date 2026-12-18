@@ -1,36 +1,46 @@
+# Dependabot 的显式清单。
+#
+# 为什么要有这个文件：仓库刚公开时 GitHub 按默认策略跑了一串 "Dependabot
+# Updates"，其中 npm 在 /mobile 下反复失败（Expo 那套依赖树在无凭据的
+# 更新器里解不动），既刷失败记录又没人看得懂。这里把范围收成三类，
+# 一周一次、按生态分组，让 PR 数量可控。
 version: 2
+
 updates:
+  # Go 依赖：本项目几乎全部逻辑都在 Go 侧，是唯一必须持续跟进的生态。
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 3
     groups:
       go-deps:
-        patterns: ['*']
+        patterns: ["*"]
 
+  # Web 前端（React + Vite，产物由 //go:embed 编进二进制）。
+  # 测试门禁会跑 tsc + vite build，升级坏了自己会红。
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
+      day: monday
     open-pull-requests-limit: 3
     groups:
       web-deps:
-        patterns: ['*']
+        patterns: ["*"]
 
-  - package-ecosystem: npm
-    directory: /mobile
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    groups:
-      mobile-deps:
-        patterns: ['*']
+  # 手机端（mobile/）暂不纳入：Expo 依赖树在 Dependabot 的 npm 更新器里
+  # 解不动，每次调度都失败。需要跟 Expo SDK 版本时手工升级，别让噪音
+  # 掩盖真正的失败。等更新器能处理该工程的锁文件后再加回来。
 
+  # GitHub Actions 自身：升级很便宜，也最容易因为弃用 API 突然失败。
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
     groups:
       actions:
-        patterns: ['*']
+        patterns: ["*"]

@@ -172,43 +172,59 @@ func assertBottomFades(t *testing.T, img *image.RGBA) {
 		t.Fatal("没有帧图像")
 	}
 	b := img.Bounds()
-	// 气泡右对齐，取右侧区域采样以避开左栏。
+	// 气泡右对齐，只看右半屏，避开左侧头像与元信息。
 	x0, x1 := b.Dx()/2, b.Dx()-20
 
-	type rowStat struct{ y, n, avg int }
+	// 每行的「墨量」= 高于背景的亮度之和。文字行墨量以千计，
+	// 圆形按钮的平滑切面只有几百，二者能分开。
+	type rowStat struct{ y, ink int }
+	const bg = 60 // 页面底约 13、气泡底约 38，取 60 作为「有内容」的下限
 	var rows []rowStat
-	for y := b.Dy() / 5; y < b.Dy()*2/5; y++ {
-		sum, n := 0, 0
+	// 扫整个消息区而不是固定一条带：折叠后约十行，行高随字体度量变化
+	// （CI 没有这些字体，走得更高），写死 H/5–2H/5 会把淡出带漏在带外，
+	// 于是「底部没变暗」——那是采样位置的问题，不是遮罩没生效。
+	for y := b.Dy() / 8; y < b.Dy()*3/5; y++ {
+		ink := 0
 		for x := x0; x < x1; x++ {
-			if v := int(img.RGBAAt(x+b.Min.X, y+b.Min.Y).R); v > 90 {
-				sum += v
-				n++
+			if v := int(img.RGBAAt(x+b.Min.X, y+b.Min.Y).R); v > bg {
+				ink += v - bg
 			}
 		}
-		if n > 10 {
-			rows = append(rows, rowStat{y: y, n: n, avg: sum / n})
+		if ink > 400 {
+			rows = append(rows, rowStat{y: y, ink: ink})
 		}
 	}
-	// 采样带只有屏高 1/5 到 2/5，最多容得下七八行——再按固定「≥8 行」
-	// 就会因为行高随字体度量变化（CI 没有这些字体，走内置估算器，行更高）
-	// 而误报。这里只要够分成「首尾两段」即可，比较的是亮度趋势。
 	if len(rows) < 4 {
 		t.Fatalf("文字行太少（%d），无法验证淡化", len(rows))
 	}
-	// 前 1/3 与后 1/3 的峰值亮度对比：正文顶部清晰、底部淡出。
+	// 顶部最清晰的那一行 vs 底部最暗的那一行：遮罩生效时最后几行按
+	// 0.28 透明度画，墨量只剩两三成，和顶部形成断崖。
+	//
+	// 为什么不用「后三分之一的峰值」：折叠态只有十来行，字体度量一变
+	// （CI 无字体、行更高）后三分之一里会混进未淡化的行，峰值照样很高，
+	// 断言就变成对采样窗口的赌博。
 	head := rows[:len(rows)/3]
-	tail := rows[len(rows)*2/3:]
+	tail := rows[len(rows)-3:]
 	maxOf := func(rs []rowStat) int {
 		m := 0
 		for _, r := range rs {
-			if r.avg > m {
-				m = r.avg
+			if r.ink > m {
+				m = r.ink
 			}
 		}
 		return m
 	}
-	h, tl := maxOf(head), maxOf(tail)
-	if tl >= h {
-		t.Fatalf("底部没有淡化，遮罩可能没生效：顶部峰值 %d，底部峰值 %d", h, tl)
+	minOf := func(rs []rowStat) int {
+		m := -1
+		for _, r := range rs {
+			if m < 0 || r.ink < m {
+				m = r.ink
+			}
+		}
+		return m
+	}
+	h, tl := maxOf(head), minOf(tail)
+	if tl*5 >= h*3 {
+		t.Fatalf("底部没有淡化，遮罩可能没生效：顶部峰值 %d，底部最暗 %d", h, tl)
 	}
 }
