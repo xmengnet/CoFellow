@@ -221,6 +221,36 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # artifact 会保留上传时的目录层级：mygo 的产物原本在 build/<os>-<arch>/ 下，
+      # 上传后是 pkg-desktop-*/ 里的 <os>-<arch>/xxx.deb|dmg|exe，合并下载后
+      # 落在 dist/<os>-<arch>/ 里；而发版 glob 与校验和只认 dist 根的文件——
+      # 不摊平，桌面安装包就悄悄不上 Release（v0.1.0 首次发布踩过）。
+      - name: 摊平 artifact 目录层级
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -mindepth 2 -type f -exec mv -n -t . {} +
+          find . -mindepth 1 -type d -empty -delete
+          ls -1
+
+      # 每类附件都必须真的在。softprops 的 fail_on_unmatched_files 只报告
+      # 「glob 没匹配到」，这里把「哪一类缺失」直接写进日志并让 job 失败——
+      # 少了整套桌面安装包的 Release 不该静默通过。
+      - name: 核对附件齐全
+        run: |
+          set -euo pipefail
+          cd dist
+          missing=0
+          for pat in '*.tar.gz' '*.zip' '*.deb' '*.rpm' '*.dmg' '*setup*.exe' '*.pkg.tar.zst'; do
+            n=$(find . -maxdepth 1 -type f -name "$pat" | wc -l)
+            printf '%-16s %s\\n' "$pat" "$n"
+            if [ "$n" -eq 0 ]; then
+              echo "::error::Release 缺少附件类型 $pat"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
       # 校验和覆盖全部附件（含桌面安装包），下载者一条命令就能核对。
       - name: 生成 SHA256SUMS
         run: |
