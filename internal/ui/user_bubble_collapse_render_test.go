@@ -189,7 +189,10 @@ func assertBottomFades(t *testing.T, img *image.RGBA) {
 			rows = append(rows, rowStat{y: y, n: n, avg: sum / n})
 		}
 	}
-	if len(rows) < 8 {
+	// 采样带只有屏高 1/5 到 2/5，最多容得下七八行——再按固定「≥8 行」
+	// 就会因为行高随字体度量变化（CI 没有这些字体，走内置估算器，行更高）
+	// 而误报。这里只要够分成「首尾两段」即可，比较的是亮度趋势。
+	if len(rows) < 4 {
 		t.Fatalf("文字行太少（%d），无法验证淡化", len(rows))
 	}
 	// 前 1/3 与后 1/3 的峰值亮度对比：正文顶部清晰、底部淡出。
