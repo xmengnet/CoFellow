@@ -56,16 +56,21 @@ func TestMermaidSequenceIsRendered(t *testing.T) {
 }
 
 // TestMermaidFallbackOnUnsupported 验证尚未支持的图表语法优雅降级为代码块，不引发 panic
+// TestMermaidFallbackOnUnsupported 验证引擎没移植的图类型会降级成代码块。
+//
+// 用 zenuml 而不是 mindmap：后者在 go-mermaid v0.2.0 已经支持了，拿它当
+// 「不支持」的例子会让这条用例随依赖升级悄悄失效（v0.2.0 升级时正是如此）。
+// 若将来 zenuml 也被移植，这里会红——那时换一个仍未移植的类型即可。
 func TestMermaidFallbackOnUnsupported(t *testing.T) {
-	unsupportedDoc := "思维导图：\n\n```mermaid\nmindmap\n  root((主题))\n```\n\n结束。"
+	unsupportedDoc := "时序替代：\n\n```mermaid\nzenuml\n  A.method()\n```\n\n结束。"
 	texts := renderAssistantText(t, unsupportedDoc)
 	joined := strings.Join(texts, "\n")
 
-	if !strings.Contains(joined, "思维导图") || !strings.Contains(joined, "结束") {
+	if !strings.Contains(joined, "时序替代") || !strings.Contains(joined, "结束") {
 		t.Fatalf("surrounding text missing: %q", texts)
 	}
 	// 降级为 DefaultCodeBlock，源码文本正常展示
-	if !strings.Contains(joined, "mindmap") {
+	if !strings.Contains(joined, "zenuml") {
 		t.Fatalf("expected fallback code block with source text, got: %q", texts)
 	}
 }

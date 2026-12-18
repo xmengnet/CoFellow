@@ -22,8 +22,9 @@ import (
 // 改造后：
 //  1. 流式输出未结束时（b.Open == true），平滑保留高亮代码文本，避免闪烁；
 //  2. 代码块闭合后，自动通过自研引擎完成排版并生成纯 SVG，交给 MyGo ui.Image 矢量渲染；
-//  3. 支持 flowchart/sequence/class/state/ER/pie/gantt；未支持的图表或解析失败时，
-//     静默优雅降级为 Lobe 代码块，不破坏消息布局；
+//  3. 图类型由引擎按首个有效行分派（v0.2.0 起覆盖 30 种，含 flowchart/sequence/
+//     class/state/ER/pie/gantt/mindmap/timeline/kanban/sankey/xychart 等）；
+//     未移植的类型或解析失败时，静默优雅降级为 Lobe 代码块，不破坏消息布局；
 //  4. 带有轻量 LRU 内存缓存，避免重复帧对同一图表反复重新计算排版。
 //
 // 引擎完全纯 Go（不含 C 依赖），因此原生手机端走同一条代码路径——

@@ -1,6 +1,6 @@
 # 会话正文 Mermaid 图表纯 Go 原生渲染规范（路线 A）
 
-> 日期：2026-11-23（2026-11-30 扩展多图表类型）｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 Mermaid 渲染库 ｜ 状态：**已实现**（2026-12-18 引擎已抽离为独立模块 `github.com/xmengnet/go-mermaid@v0.1.0`，仓库内不再保留 `pkg/mermaid`）
+> 日期：2026-11-23（2026-11-30 扩展多图表类型）｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 Mermaid 渲染库 ｜ 状态：**已实现**（2026-12-18 引擎已抽离为独立模块 `github.com/xmengnet/go-mermaid`，仓库内不再保留 `pkg/mermaid`；当前依赖 v0.2.0，支持 30 种图类型）
 >
 > 关联文档：[math-rendering-spec.md](math-rendering-spec.md)（LaTeX 接入规范）、
 > [message-stream-rendering-spec.md](message-stream-rendering-spec.md)（消息流呈现）、
@@ -81,8 +81,15 @@ AI 助手在对话中生成的 Mermaid 超过 80% 为流程图（Flowchart）。
 | `pie` | `showData`、`title`、扇区百分比、图例 |
 | `gantt` | `dateFormat`/`axisFormat`、section、标签、`after` 依赖、时长、里程碑、`excludes weekends`、今日标线 |
 
-未实现的类型（journey / mindmap / timeline / gitGraph / quadrantChart / xychart / sankey 等）
-仍返回 `ErrUnsupportedChartType`，由调用方降级为代码块。
+v0.2.0 起引擎补齐了第二批图类型，当前共支持 30 种（完整矩阵见该库 README）：
+
+`flowchart`/`graph`、`sequenceDiagram`、`classDiagram`、`stateDiagram(-v2)`、`erDiagram`、
+`pie`、`gantt`、`gitGraph`、`mindmap`、`timeline`、`info`、`packet`、`treemap`、
+`treeView-beta`、`swimlane-beta`、`requirementDiagram`、`kanban`、`sankey`、`radar-beta`、
+`block-beta`、`journey`、`quadrantChart`、`venn-beta`、`ishikawa`、`cynefin-beta`、
+`C4*`、`architecture`、`railroad-*`、`wardley-beta`、`xychart`。
+
+仍未移植的类型返回 `ErrUnsupportedChartType`，由调用方降级为代码块。
 
 ---
 
@@ -125,7 +132,7 @@ AI 助手在对话中生成的 Mermaid 超过 80% 为流程图（Flowchart）。
 ## 3. 错误处理与降级原则
 
 1. **流式生成安全**：`if b.Open { markdown.DefaultCodeBlock(c, b); return }`。生成中一律保留高亮代码文本，防止流式过程频繁解析不完整语法引起闪烁或崩溃。
-2. **未支持图表优雅降级**：若用户或模型输出的是 journey / mindmap / timeline 等尚未支持的图表类型，解析器返回 `ErrUnsupportedChartType`，直接平滑降级为 `markdown.DefaultCodeBlock` 源码高亮，不给用户呈现突兀的红屏或空白。
+2. **未支持图表优雅降级**：若用户或模型输出的是引擎尚未移植的图表类型，解析器返回 `ErrUnsupportedChartType`，直接平滑降级为 `markdown.DefaultCodeBlock` 源码高亮，不给用户呈现突兀的红屏或空白。
 3. **容错机制**：忽略无效的配置指令，尽可能提取节点间的逻辑联系；对于无法完全排版的孤立节点予以排版保底。
 
 ---
