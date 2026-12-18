@@ -2,6 +2,12 @@
 
 基于纯 Go（`CGO_ENABLED=0`）构建的跨端 AI Coding Partner。桌面端采用 MyGo 原生自绘 UI 与 Lobe UI 组件体系，同时提供 Web 端、终端 CLI、无头远程宿主机与移动远控中继网关。
 
+> **学习项目**：CoFellow 是个人学习性质的开源项目，目的是从零理解一个 AI Coding Agent
+> 到底怎么跑起来。它的能力形态与大量设计决策参考了 [ZCode](https://z.ai)、
+> [Cindy](https://github.com/makecindy/cindy)、
+> [Cherry Studio](https://github.com/CherryHQ/cherry-studio) 等成熟产品，代码是用 Go
+> 独立重写的，与这些项目的官方团队没有任何隶属关系，详见[关于本项目](#关于本项目)。
+
 ---
 
 ## 核心特性
@@ -237,6 +243,40 @@ make doc-links
 CI 在 GitHub Actions 上跑同一组门禁，外加 Web 构建、手机端 typecheck/vitest
 与打包脚本语法检查，见 `.github/workflows/ci.yml`。
 
+---
+
+## 发布
+
+推送 `v*` 形式的 tag 即自动出包并发版（也可在 Actions 页手动触发，见
+`.github/workflows/release.yml`）：
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+一次发布产出的产物：
+
+| 类别 | 内容 | 平台 |
+| --- | --- | --- |
+| 纯 Go 二进制 | `cofellow-bin-<os>-<arch>.tar.gz/zip`（cli / web / remote / gateway） | linux、darwin、windows × amd64、arm64 |
+| 桌面安装包 | `.deb`、`.rpm`、`tar.gz`+`install.sh`、PKGBUILD | Linux amd64 / arm64 |
+| 桌面安装包 | `cofellow-setup-<ver>-<arch>.exe` | Windows amd64 / arm64 |
+| 桌面镜像 | `.dmg` | macOS arm64 / amd64（未签名、未公证，首次打开需右键→打开） |
+| 网关服务包 | `cofellow-gateway_<ver>_<arch>.deb`、Arch 包 ×2 | Linux amd64 / arm64 |
+
+所有产物附带 `SHA256SUMS.txt`。手机端 APK 需要 Android SDK 与签名凭据，
+不进发布流水线，见 `mobile/scripts/build-android.sh`。
+
+发布包里的**默认远控网关地址**来自仓库变量 `COFELLOW_GATEWAY_URL`
+（Settings → Secrets and variables → Actions → Variables）：
+
+```bash
+gh variable set COFELLOW_GATEWAY_URL --body "wss://your-domain.example/agent"
+```
+
+不设该变量时产物不含网关地址，界面显示「未配置」；下载者可在
+「设置 → 远程设备 → 网关地址」里自行填写。
+
 更多架构设计、开发红线与进度状态请查阅：
 - 开发规范与系统不变式：[`AGENTS.md`](./AGENTS.md)
 - 文档总索引：[`docs/README.md`](./docs/README.md)
@@ -244,6 +284,31 @@ CI 在 GitHub Actions 上跑同一组门禁，外加 Web 构建、手机端 type
 
 ---
 
+## 关于本项目
+
+CoFellow 的出发点很简单：想搞清楚一个 AI Coding Agent 从「用户按下回车」到「工具执行完把结果回填上下文」中间到底发生了什么，于是把它用纯 Go（零 CGO）重写了一遍——边写边对照成熟产品的实际行为，而不是照着论文从零设计。
+
+所以，**本项目的大量能力、交互手势与默认参数都是从下面这些项目学来的**，在此明确致谢：
+
+| 参考项目 | 本项目的借鉴点 | 上游许可 |
+| --- | --- | --- |
+| **ZCode**（z.ai 的 Agent 客户端） | 对照基准：Agent 运行时主链、Turn 状态机、上下文压缩、记忆系统、工具调度与审批、UI 信息架构。`docs/` 下的多份规范直接以它为准（代码注释里的「原版 ZCode」即指它） | Apache-2.0 |
+| **Cindy**（`makecindy/cindy`） | 伙伴（Buddy）机制与 canonical 会话、跨会话消息来源卡与 wire 前缀、手机端 RN/Expo 形态、`/clear` 等命令别名口径 | Apache-2.0 |
+| **Cherry Studio** | 知识库的结构感知分块与重叠参数、FTS + 向量混合检索的融合与阈值口径；语音输入交互形态；模型列表的能力展示规范 | AGPL-3.0 |
+| **MyGo**（`egoist/mygo`）与 **lobe-mygo**（`lobehub`） | 桌面端自绘 UI 引擎与组件体系，是本项目的渲染基础 | MIT |
+| **LobeHub / Lobe UI** | 设置页与对话区的视觉语言、Markdown 排版与主题 token 口径 | MIT |
+
+需要说清的边界：
+
+- 本仓库**不是**上述任何项目的官方分支、衍生发布或分发渠道，与它们的作者和团队没有隶属关系，也不代表它们的质量背书。
+- 上游代码不随本仓库分发。对上游的借鉴体现为 Go 代码中的独立实现，以及注释里的出处标注（如 `移植自原版 ZCode …`、`对齐 Cherry Studio …`），方便读者回溯对照。
+- 上游许可并不一致（Apache-2.0 / AGPL-3.0 / MIT）。若你要把本项目用于商业或闭源场景，请自行核对相关条款；若上游作者认为某处借鉴方式不妥，欢迎开 Issue，我会及时调整或移除。
+- 这是一个学习项目：接口、数据格式与存储布局仍在演进，不承诺向后兼容，也不提供商业支持。把它当成「一个 Agent 是怎么被造出来的」的阅读材料会更合适。
+
+---
+
 ## 许可证
 
-本项目采用 [MIT](./LICENSE) 许可证。
+本项目自有代码采用 [MIT](./LICENSE) 许可证。第三方组件与素材的许可见
+[`LICENSES/`](./LICENSES)（如 Noto Sans Math 的 OFL、Material Icon Theme 的 MIT）；
+从上游项目学习而来的行为与参数口径仍遵循各自上游许可，见上一节。
