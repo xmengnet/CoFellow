@@ -300,6 +300,40 @@ func (m *browserManager) showWindow() bool {
 	return m.showWindowProvider()
 }
 
+// browserBrand 是一个浏览器品牌的候选：PATH 里的命令名（按优先级）
+// 与该平台的常见绝对安装路径。
+type browserBrand struct {
+	names    []string
+	absolute []string
+}
+
+// browserBrands 返回按优先级排列的品牌列表。
+//
+// 抽成包级变量是给测试留的缝：测试要验证「Chrome 优先于 Chromium」，
+// 就得先把宿主机上真实装的浏览器摘掉。GitHub 的 ubuntu runner 预装
+// Google Chrome（/opt/google/chrome + /usr/bin/google-chrome），
+// 不屏蔽它，这条断言在 CI 上永远只能测到「真 Chrome 还在」。
+var browserBrands = func() []browserBrand {
+	return []browserBrand{
+		{
+			names:    []string{"google-chrome", "google-chrome-stable"},
+			absolute: chromeInstallPaths(),
+		},
+		{
+			names:    []string{"chromium", "chromium-browser"},
+			absolute: chromiumInstallPaths(),
+		},
+		{
+			names:    []string{"microsoft-edge", "microsoft-edge-stable"},
+			absolute: edgeInstallPaths(),
+		},
+		{
+			names:    []string{"brave-browser"},
+			absolute: braveInstallPaths(),
+		},
+	}
+}
+
 // findBrowserExecutable 探测 Chromium 系浏览器。
 //
 // 顺序固定为 Chrome → Chromium → Edge → Brave：同一台机器装了多个时，
@@ -320,28 +354,7 @@ func findBrowserExecutable(configured string) (string, error) {
 		return "", fmt.Errorf("config.json 的 browser.executable 指向的文件不存在：%s", explicit)
 	}
 
-	brands := []struct {
-		names    []string
-		absolute []string
-	}{
-		{
-			names:    []string{"google-chrome", "google-chrome-stable"},
-			absolute: chromeInstallPaths(),
-		},
-		{
-			names:    []string{"chromium", "chromium-browser"},
-			absolute: chromiumInstallPaths(),
-		},
-		{
-			names:    []string{"microsoft-edge", "microsoft-edge-stable"},
-			absolute: edgeInstallPaths(),
-		},
-		{
-			names:    []string{"brave-browser"},
-			absolute: braveInstallPaths(),
-		},
-	}
-	for _, brand := range brands {
+	for _, brand := range browserBrands() {
 		for _, name := range brand.names {
 			if path, err := exec.LookPath(name); err == nil {
 				return path, nil

@@ -47,8 +47,10 @@ jobs:
       # 铁律 5 与并发正确性靠 -race 兜底；-race 需要 CGO，只作用于测试。
       # 仓库有少量已知 flaky 用例（见 docs/status/PROGRESS.md），
       # 失败时先看是否命中这些用例，不要直接放宽门禁。
+      # 超时放宽到 30m：internal/ui 是 10 万行的 UI 外壳，-race 下单包在本机
+      # 就要十几分钟，2 核 runner 会撞上 go test 默认的 10m 包级超时。
       - name: 单元测试（-race）
-        run: CGO_ENABLED=1 go test -race ./...
+        run: CGO_ENABLED=1 go test -race -timeout 30m ./...
 
   web:
     name: Web 前端（tsc + vite build）

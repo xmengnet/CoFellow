@@ -71,12 +71,33 @@ func TestDiscoverEmbeddingModels(t *testing.T) {
 	}
 }
 
+// waitFetchModelsDone 等「获取模型列表」的后台 goroutine 收尾。
+// 只看最终结果会变成与 HTTP 往返赛跑，这里以 5s 为上限轮询，超时直接失败。
+func waitFetchModelsDone(t *testing.T, app *ChatApp) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		app.mu.Lock()
+		busy := app.SettingsDraft.IsFetchingModels
+		app.mu.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("fetch models did not finish within 5s")
+}
+
 // 设置页「获取列表」不能删掉本地嵌入模型，也不能把对话选择改成嵌入模型。
 func TestFetchProviderModelsKeepsEmbeddings(t *testing.T) {
 	app := newGatewayApp(t, embeddingGateway(t).URL)
 	app.DiscoverEmbeddingModels("gw")
 
 	app.FetchProviderModels("gw")
+	// 拉列表是后台 goroutine + HTTP：CI 上它可能在断言之后才回来，
+	// 于是测试读到旧草稿、竞态检测器同时报「写与读重叠」。等它收尾再断言。
+	waitFetchModelsDone(t, app)
+
 	p := app.SettingsDraft.ProviderByID("gw")
 	if p == nil {
 		t.Fatal("provider missing")

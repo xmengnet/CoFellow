@@ -100,10 +100,33 @@ func TestExtractSubdirRejectsTraversal(t *testing.T) {
 	}
 }
 
-func TestResolveRepoSource(t *testing.T) {
+// isolatedStore 建一个完全不看宿主机状态的 Store。
+//
+// NewStore 会把 ~/.zcode/cli/plugins（原版 ZCode 的插件目录）作为只读 sharedDir
+// 复用其 known_marketplaces.json：开发机上装过原版，那里登记着
+// claude-plugins-official；CI 上没有这个文件。于是「市场已登记」「relative 源
+// 能解析到仓库」这两条断言在两边结论相反——这正是 CI 首跑红掉的原因。
+// 显式把插件目录指到临时目录即关闭共享，前提条件由用例自己造。
+func isolatedStore(t *testing.T) *Store {
+	t.Helper()
+	t.Setenv("COFELLOW_PLUGIN_DIR", t.TempDir())
 	store := NewStore(t.TempDir())
 	if err := store.EnsureDirectories(); err != nil {
 		t.Fatalf("ensure: %v", err)
+	}
+	return store
+}
+
+func TestResolveRepoSource(t *testing.T) {
+	store := isolatedStore(t)
+	// relative 源解析的是「市场仓库根」，而 Claude 官方市场已不再默认登记
+	// （用户显式添加才有，见 EnsureDefaultMarketplaces），用例自己加一条。
+	if err := store.AddMarketplace(KnownMarketplaceRecord{
+		ID:     ClaudeMarketplaceID,
+		Name:   "Claude Official Plugins",
+		Source: MarketplaceSource{Type: SourceTypeGitHub, Repo: ClaudeMarketplaceGitHub},
+	}); err != nil {
+		t.Fatalf("add marketplace: %v", err)
 	}
 
 	cases := []struct {
@@ -312,40 +335,62 @@ func TestGitHubRepoFromURL(t *testing.T) {
 	}
 }
 
+// 默认登记的市场源必须都拉得到目录：官方 CDN、云端市场、随包内置的目录源。
+//
+// Claude 官方市场**不再**自动登记：它面向 Claude Code 宿主协议，装了也用不了，
+// 还会把商店列表拖到秒级。用户要就显式添加——所以这里同时断言两件事：
+// 三个默认源都在且有可拉取地址；Claude 不在默认集合里，但显式添加后能解析到仓库。
 func TestEnsureDefaultMarketplacesRegistersPublicSources(t *testing.T) {
-	store := NewStore(t.TempDir())
-	if err := store.EnsureDirectories(); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
+	store := isolatedStore(t)
 
-	var official, claude *KnownMarketplaceRecord
+	byID := map[string]*KnownMarketplaceRecord{}
 	for _, known := range store.ListMarketplaces() {
-		switch known.ID {
-		case OfficialMarketplaceID:
-			copied := known
-			official = &copied
-		case ClaudeMarketplaceID:
-			copied := known
-			claude = &copied
+		copied := known
+		byID[known.ID] = &copied
+	}
+
+	for _, id := range []string{OfficialMarketplaceID, CloudMarketplaceID, BuiltinMarketplaceID} {
+		record := byID[id]
+		if record == nil {
+			t.Fatalf("default marketplace %q missing: %+v", id, byID)
 		}
-	}
-
-	if official == nil || official.Source.URL != OfficialMarketplaceCDNURL {
-		t.Errorf("official marketplace should point at the CDN catalog: %+v", official)
-	}
-	if claude == nil || claude.Source.Repo != ClaudeMarketplaceGitHub {
-		t.Errorf("claude marketplace should point at the GitHub repo: %+v", claude)
-	}
-
-	// 两个源都必须是可拉取的目录地址
-	for _, record := range []*KnownMarketplaceRecord{official, claude} {
+		// 两个源都必须是可拉取的目录地址
 		if len(catalogURLs(record)) == 0 {
-			t.Errorf("marketplace %s has no fetchable catalog url", record.ID)
+			t.Errorf("marketplace %s has no fetchable catalog url: %+v", record.ID, record.Source)
 		}
+	}
+	if got := byID[OfficialMarketplaceID].Source.URL; got != OfficialMarketplaceCDNURL {
+		t.Errorf("official marketplace url = %q, want %q", got, OfficialMarketplaceCDNURL)
+	}
+
+	if claude, ok := byID[ClaudeMarketplaceID]; ok {
+		t.Errorf("claude marketplace must not be auto-registered: %+v", claude.Source)
+	}
+
+	// 显式添加后仍要能推导出可拉取的目录地址（relative 源依赖这条仓库信息）。
+	if err := store.AddMarketplace(KnownMarketplaceRecord{
+		ID:     ClaudeMarketplaceID,
+		Name:   "Claude Official Plugins",
+		Source: MarketplaceSource{Type: SourceTypeGitHub, Repo: ClaudeMarketplaceGitHub},
+	}); err != nil {
+		t.Fatalf("add marketplace: %v", err)
+	}
+	var added *KnownMarketplaceRecord
+	for _, known := range store.ListMarketplaces() {
+		if known.ID == ClaudeMarketplaceID {
+			copied := known
+			added = &copied
+		}
+	}
+	if added == nil {
+		t.Fatal("claude marketplace not registered after AddMarketplace")
+	}
+	if urls := catalogURLs(added); len(urls) == 0 {
+		t.Errorf("explicitly added marketplace has no fetchable url: %+v", added.Source)
 	}
 
 	// 快照 JSON 里的 marketplace 名字要能被 ParseMarketplaceCatalog 稳定读出
-	if _, err := json.Marshal(official.Source); err != nil {
+	if _, err := json.Marshal(added.Source); err != nil {
 		t.Fatalf("marshal source: %v", err)
 	}
 }

@@ -351,6 +351,13 @@ var candidateFonts = []fontCandidate{
 
 func loadFonts() {
 	fontOnce.Do(func() {
+		// 布局类测试要可复现的宽度：CI runner 与开发机的字体集不同，
+		// 同一张图会量出不同宽度（「连线不压标签」这类断言因此时红时绿）。
+		// 设 COFELLOW_TEXT_METRICS=estimator 可强制只用内置估算器，
+		// 让测试不再取决于宿主机装了哪些字体。
+		if os.Getenv("COFELLOW_TEXT_METRICS") == "estimator" {
+			return
+		}
 		seen := map[string]bool{}
 		add := func(data []byte) {
 			col, err := opentype.ParseCollection(data)

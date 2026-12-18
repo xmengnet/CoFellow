@@ -34,6 +34,9 @@ import (
 // ---------------------------------------------------------------------------
 
 type auditEl struct {
+	// filled 表示这个元素自己画了填充：即使它也描边（关键词底板就是这样，
+	// 填充挡住穿过底板的生命线、描边画边框），它仍然可以「盖住」一条线。
+	filled bool
 	seq     int
 	kind    string // "text" | "stroke" | "fill"
 	tag     string
@@ -149,7 +152,7 @@ func parseAuditSVG(t *testing.T, svg string) *auditDoc {
 					kind = "stroke"
 				}
 				out.els = append(out.els, auditEl{
-					seq: seq, kind: kind, tag: v.Name.Local,
+					seq: seq, kind: kind, tag: v.Name.Local, filled: filled,
 					box: segBBox(segs), segs: segs,
 				})
 				seq++
@@ -446,7 +449,14 @@ func segCrossesBox(s, box [4]float64, inset float64) bool {
 // than limit fully covers box, i.e. the pixels of box are repainted.
 func (d *auditDoc) opaqueCovers(box [4]float64, seq, limit int) bool {
 	for _, e := range d.els {
-		if e.seq <= seq || e.seq > limit || e.kind != "fill" {
+		if e.seq <= seq || e.seq > limit {
+			continue
+		}
+		// 填充与描边可以同时存在：底板既是 fill 又描了一圈边。
+		// 只认 kind=="fill" 会让这类底板失去覆盖资格，把被它挡住的
+		// 生命线误报成「压住标签」——文本度量一变（字体缺失时走估算器）
+		// 就会踩到。
+		if e.kind != "fill" && !e.filled {
 			continue
 		}
 		if boxContains(e.box, box) {

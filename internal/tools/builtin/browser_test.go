@@ -192,6 +192,19 @@ func buttonRefFromSnapshot(snapshot string) int {
 // TestFindBrowserExecutable_PrefersChromeThenChromium 验证品牌优先级：
 // Chrome > Chromium > Edge，即使 PATH 里同时存在也按这个顺序选。
 func TestFindBrowserExecutable_PrefersChromeThenChromium(t *testing.T) {
+	// 只保留「看 PATH」的候选：把宿主机真实安装的浏览器（CI runner 自带
+	// Google Chrome）摘掉，否则「删掉 PATH 里的 chrome 后应选 chromium」
+	// 会被绝对路径探测抢先命中，测的就不是优先级了。
+	restore := browserBrands
+	t.Cleanup(func() { browserBrands = restore })
+	browserBrands = func() []browserBrand {
+		return []browserBrand{
+			{names: []string{"google-chrome", "google-chrome-stable"}},
+			{names: []string{"chromium", "chromium-browser"}},
+			{names: []string{"microsoft-edge", "microsoft-edge-stable"}},
+		}
+	}
+
 	dir := t.TempDir()
 	names := []string{"google-chrome", "chromium", "microsoft-edge"}
 	for _, name := range names {
