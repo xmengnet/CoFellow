@@ -5,8 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
-
-	"liyp.cc/cofellow/pkg/mermaid"
+	"github.com/xmengnet/go-mermaid"
 )
 
 func TestMermaidImagePointerSelection(t *testing.T) {

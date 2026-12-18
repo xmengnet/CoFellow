@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"liyp.cc/cofellow/pkg/mermaid"
+	"github.com/xmengnet/go-mermaid"
 )
 
 func TestMermaidSelectionDragAndClick(t *testing.T) {

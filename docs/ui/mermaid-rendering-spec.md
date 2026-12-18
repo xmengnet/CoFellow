@@ -1,6 +1,6 @@
 # 会话正文 Mermaid 图表纯 Go 原生渲染规范（路线 A）
 
-> 日期：2026-11-23（2026-11-30 扩展多图表类型）｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 `pkg/mermaid` 库 ｜ 状态：**已实现**
+> 日期：2026-11-23（2026-11-30 扩展多图表类型）｜ 范围：`apps/zcode-go`（单机版 GUI）与通用 Mermaid 渲染库 ｜ 状态：**已实现**（2026-12-18 引擎已抽离为独立模块 `github.com/xmengnet/go-mermaid@v0.1.0`，仓库内不再保留 `pkg/mermaid`）
 >
 > 关联文档：[math-rendering-spec.md](math-rendering-spec.md)（LaTeX 接入规范）、
 > [message-stream-rendering-spec.md](message-stream-rendering-spec.md)（消息流呈现）、
@@ -15,7 +15,7 @@
 对比 Web 端通过 npm 官方库动态执行渲染，桌面 Go 单机版缺少原生流程图排版引擎。
 
 **目标（路线 A）**：
-实现一个**纯 Go、零 CGO、零外部依赖、脱网可用、轻量高效**的 Mermaid 流程图解析与排版渲染引擎（`pkg/mermaid`）。
+实现一个**纯 Go、零 CGO、零外部依赖、脱网可用、轻量高效**的 Mermaid 流程图解析与排版渲染引擎（现为独立模块 `github.com/xmengnet/go-mermaid`）。
 1. 模块高度解耦独立，纯标准库实现，方便后续剥离为开源项目；
 2. 输出标准 SVG 矢量图形，由 `mygo` 原生 `ui.MustParseSVG` / `ui.ParseSVG` 矢量渲染，清晰锐利；
 3. 遵循与 LaTeX（untie）一致的设计哲学：支持流式等待、语法解析、分层布局、主题适配，以及语法不支持时的无感平滑回退（降级为代码视图）。
@@ -86,7 +86,7 @@ AI 助手在对话中生成的 Mermaid 超过 80% 为流程图（Flowchart）。
 
 ---
 
-## 2. 算法与渲染架构（`pkg/mermaid`）
+## 2. 算法与渲染架构（`github.com/xmengnet/go-mermaid`）
 
 架构划分为 4 个职责单一的子模块：
 

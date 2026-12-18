@@ -13,11 +13,10 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
-
-	"liyp.cc/cofellow/pkg/mermaid"
+	"github.com/xmengnet/go-mermaid"
 )
 
-// 本文件把正文里的 ```mermaid 代码块接到自研纯 Go Mermaid 渲染引擎（pkg/mermaid）。
+// 本文件把正文里的 ```mermaid 代码块接到自研纯 Go Mermaid 渲染引擎（github.com/xmengnet/go-mermaid）。
 //
 // 改造前：未配置 Options.Code["mermaid"]，退化为默认代码块展示原始 Mermaid 脚本。
 // 改造后：
