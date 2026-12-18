@@ -153,9 +153,14 @@ type staleRowKey int
 
 // ChatApp 原生自绘 UI 核心状态与控制器
 type ChatApp struct {
-	mu       sync.Mutex
-	Messages []*ChatMessageItem
-	Input    string
+	mu sync.Mutex
+	// termTitleMu 只保护 TerminalTab.Title：它由终端插件的 OnTitle 回调
+	// 经 Dispatcher 写入，而渲染线程每帧都要读。生产里 Dispatcher 是
+	// win.Update（回到 UI 线程），测试里是同步直通，写入就落在插件 goroutine
+	// 上——不单独加锁，-race 会把它报成数据竞争。
+	termTitleMu sync.Mutex
+	Messages    []*ChatMessageItem
+	Input       string
 	// paneRenderWidth / suppressSelectionAsk 是侧栏面板复用主对话渲染时的
 	// 帧内覆盖：正文 Markdown 用面板宽度排块级内容（主对话列宽在侧栏里会多
 	// 算出一倍），选区菜单也不提供「在辅助对话中提问」（辅助对话不能再开

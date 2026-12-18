@@ -135,7 +135,9 @@ func (app *ChatApp) StartTerminalSession() *TerminalTab {
 		OnTitle: func(t string) {
 			if strings.TrimSpace(t) != "" && app.Dispatcher != nil {
 				app.Dispatcher(func() {
+					app.termTitleMu.Lock()
 					tab.Title = t
+					app.termTitleMu.Unlock()
 				})
 			}
 		},
@@ -508,18 +510,23 @@ func (app *ChatApp) terminalTabChip(c *ui.Context, tab *TerminalTab) {
 		chip.Background(ui.RGBA(255, 255, 255, 0.06))
 	}
 
+	// 标题可能正被 OnTitle 回调改写（见 ChatApp.termTitleMu），先取快照再画。
+	app.termTitleMu.Lock()
+	title := tab.Title
+	app.termTitleMu.Unlock()
+
 	closed := false
 	chip.Children(func() {
 		titleColor := ui.RGB(150, 158, 174)
 		if active {
 			titleColor = ui.RGB(232, 238, 248)
 		}
-		display.Text(c, tab.Title, display.TextProps{FontSize: FontSmall, Strong: active, Rows: 1}).
+		display.Text(c, title, display.TextProps{FontSize: FontSmall, Strong: active, Rows: 1}).
 			TextColor(titleColor)
 
 		closeBtn := ui.ButtonBase(c).Size(14, 14).Radius(3).
 			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-			Label("关闭终端 " + tab.Title)
+			Label("关闭终端 " + title)
 		if closeBtn.Hovered() {
 			closeBtn.Background(ui.RGBA(255, 255, 255, 0.16))
 		}
