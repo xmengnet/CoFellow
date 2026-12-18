@@ -182,11 +182,24 @@ func TestRemoteGatewaySettings_ResetClickRestoresDefault(t *testing.T) {
 	}
 
 	// 输入框也要显示默认值（用户要能看见「重置成了什么」）。
-	app.mu.Lock()
-	draft := app.RemoteGatewayDraft
-	app.mu.Unlock()
-	if draft != "wss://gw.example/agent" {
-		t.Fatalf("draft after reset = %q, want the default", draft)
+	//
+	// 草稿不是点击那一刻直接赋值的：落盘先变，UI 由刷新链路
+	// （syncRemoteGatewayDraft）跟上。这里按「刷新 → 再读」轮询，
+	// 别赌后台刷新与断言谁先到——CI 上就是慢在这一步。
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		app.remoteRefreshNow()
+		app.mu.Lock()
+		draft := app.RemoteGatewayDraft
+		app.mu.Unlock()
+		if draft == "wss://gw.example/agent" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("draft after reset = %q, want the default", draft)
+		}
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 重置之后按钮应当消失（配置已回到默认）。等远控状态刷新到位。

@@ -22,7 +22,7 @@ BUILD := VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh
 # 桌面 GUI 由 go tool mygo build 产出，但复用同一套 ldflags，避免版本/网关两处不同源。
 MYGO_LDFLAGS := $(shell VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh --print-ldflags)
 
-.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test clean catalog marketplace doc-links
+.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test test-ui-nofont clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
@@ -40,6 +40,7 @@ help:
 	@echo "  make mobile-rn       构建 React Native APK（默认 release 双架构）"
 	@echo "  make build        验证全仓库 Go 包编译 (CGO_ENABLED=0)"
 	@echo "  make test         运行全量测试 (-race，需要 CGO_ENABLED=1)"
+	@echo "  make test-ui-nofont  在无字体环境跑桌面 UI 套件（复现 CI 渲染条件）"
 	@echo "  make doc-links    检查文档相对链接是否可达"
 	@echo "  make catalog      从 models.dev 重新生成模型能力目录快照"
 	@echo "  make marketplace  生成云端插件市场静态站点（dist/plugin-marketplace）"
@@ -140,6 +141,19 @@ build:
 test:
 	# 与 AGENTS.md 门禁一致：-race 需要 CGO（铁律 1 只约束构建产物，不约束测试）
 	CGO_ENABLED=1 go test -race ./...
+
+# 在「没有字体」的环境里跑桌面 UI 套件。
+#
+# CI runner 与开发机的字体集不同：mygo 在 Linux 上走 fontconfig，字体缺失时
+# 行高、换行与渐变遮罩的表现都会变，凡是按像素或行数断言的用例就只在干净
+# 环境上暴露（表现是「本机全绿、CI 红」）。这条目标用一份空的 fontconfig
+# 精确复现 CI 的渲染条件，8 分钟级跑完，比推一次 CI 等 12 分钟快得多。
+test-ui-nofont:
+	@mkdir -p /tmp/cofellow-fc-empty/cache
+	@echo '<?xml version="1.0"?><fontconfig><cachedir>/tmp/cofellow-fc-empty/cache</cachedir></fontconfig>' \
+		> /tmp/cofellow-fc-empty/fonts.conf
+	FONTCONFIG_FILE=/tmp/cofellow-fc-empty/fonts.conf \
+		CGO_ENABLED=1 go test -race -timeout 30m ./internal/ui/
 
 clean:
 	rm -rf build dist
