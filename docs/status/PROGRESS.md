@@ -88,7 +88,7 @@
 - `applyConnection` 重置 failover 冷却，手动切换后的首次失败可立即回退。
 
 **验证**：release merged manifest 含 `android:usesCleartextTraffic="true"`；
-mobile `tsc --noEmit` + vitest 569；桌面本机 `curl http://192.168.4.21:5735/api/health`
+mobile `tsc --noEmit` + vitest 569；桌面本机 `curl http://<桌面局域网 IP>:5735/api/health`
 返回 200，`/api/system.remote.lan` 正常。
 
 ## 2026-12-10 手机端连接记录：一台桌面多条地址 + 自动选路
@@ -208,7 +208,7 @@ mobile `tsc --noEmit` + vitest 569；桌面本机 `curl http://192.168.4.21:5735
 | **分支/worktree 修复** | worktree 里分支列表恒为空（refs 要跟随 `commondir`）；切分支被本地改动挡住时引导提交并自动继续 | `internal/ui` git 相关测试 |
 | **编辑消息被回收** | 编辑历史消息改完发不出去——统一按消息 ID 定位历史 | `internal/ui/inline_edit_*_test.go` |
 | **工具输出滚动** | 工具输出改用真正的滚动容器，修复调用轨迹越界崩溃 | `Test...Scope` |
-| **开源化收尾** | MIT 许可、CI、打包参数外置、`/home/user` 脱敏、主分支历史压缩 | `make doc-links` |
+| **开源化收尾** | MIT 许可、CI、打包参数外置、本机路径脱敏、主分支历史压缩 | `make doc-links` |
 | **文档状态复核** | 逐篇对照代码修正过期状态行：「已实现但文档写待做」的 SVG 预览（含 SMIL/CSS 动画）、UI 组件整合 Phase 2、内置工具动态发现、使用统计页；网关多设备补 G1–G6 进度表（G1–G3 落地、G5 半程、G4/G6 未做）；压缩、TUI、模型目录、知识库、跨会话来源、三级折叠补齐表头状态。仍待做的项（P2-2 write 前置读、P2-4 事件溯源、A19 编辑页/运行历史、模型目录阶段 3、Web 分组折叠、网关 G2 分页 / G4 / G6 等）保持原样 | `make doc-links`（116 文件 / 285 链接） |
 
 ---

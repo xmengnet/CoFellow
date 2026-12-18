@@ -39,7 +39,7 @@ MCP 会话视图、插件投影、hooks、子代理都挂在会话对象上；Co
 
 ## 3. 原版怎么做的（证据）
 
-原版仓库：`/home/user/VSCode/ZCode`。
+原版仓库：`/path/to/ZCode`（作者的本地检出路径）。
 
 ### 3.1 一会话一 AgentRuntime
 
