@@ -176,7 +176,7 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 │   ├── ui/                           # 桌面外壳：窗口、顶栏、侧栏、设置、模态
 │   └── hostnotify/                   # 桌面托盘与系统通知适配
 ├── pkg/                              # 可独立复用的纯内核（不依赖 internal）
-│   ├── mermaid/ gitgraph/            # Mermaid 排版与 Git 提交图谱
+│   ├── gitgraph/                     # Git 提交图谱
 │   ├── modelcatalog/                 # 内嵌模型能力目录（models.dev 快照）
 │   ├── shell/                        # 跨平台 shell 方言解析
 │   └── sysproc/                      # 跨平台子进程启动属性

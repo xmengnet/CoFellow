@@ -204,7 +204,6 @@ bun run build
 │   └── worktree/       # Git worktree 管理
 ├── pkg/                # 可独立复用的纯内核（不依赖 internal）
 │   ├── gitgraph/       # Git 提交图谱
-│   ├── mermaid/        # Mermaid 解析与排版
 │   ├── modelcatalog/   # 内嵌模型能力目录（models.dev 快照）
 │   ├── shell/          # 跨平台 shell 方言解析
 │   └── sysproc/        # 跨平台子进程启动属性
