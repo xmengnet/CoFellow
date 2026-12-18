@@ -2,6 +2,10 @@
 
 基于纯 Go（`CGO_ENABLED=0`）构建的跨端 AI Coding Partner。桌面端采用 MyGo 原生自绘 UI 与 Lobe UI 组件体系，同时提供 Web 端、终端 CLI、无头远程宿主机与移动远控中继网关。
 
+![CoFellow 桌面端与移动端界面展示](assets/cofellow-showcase.jpg)
+
+*界面内容为虚拟演示数据。*
+
 > **学习项目**：CoFellow 是个人学习性质的开源项目，目的是从零理解一个 AI Coding Agent
 > 到底怎么跑起来。它的能力形态与大量设计决策参考了 [ZCode](https://z.ai)、
 > [Cindy](https://github.com/makecindy/cindy)、
@@ -37,6 +41,38 @@
 - **长期记忆与生态扩展**
   - 两阶段记忆召回、后台异步提取与闲时整理，兼容 `~/.zcode/cli/memories/` 格式与原生 ZCode 数据导入。
   - 支持 MCP 扩展（`stdio` / `http` / `sse`）、Skills 技能、插件市场与自定义插件。
+
+### 界面预览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/features/chat.jpg" alt="对话、工具调用与 Diff 审查" width="100%">
+      <br>
+      <sub>对话、工具调用与 Diff 审查</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/features/knowledge.jpg" alt="知识库多资料库与全文检索" width="100%">
+      <br>
+      <sub>知识库：多资料库与全文检索</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/features/automation.jpg" alt="定时任务与闲时任务队列" width="100%">
+      <br>
+      <sub>自动化：定时任务与闲时任务队列</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/features/plugins.jpg" alt="插件市场、Skills 与 MCP" width="100%">
+      <br>
+      <sub>插件市场：Skills、MCP 与插件管理</sub>
+    </td>
+  </tr>
+</table>
+
+*截图内容为虚构数据；每张图沿对角线分别使用 Catppuccin Mocha / Latte 渲染。
+界面还内置 Lobe 与 Catppuccin Macchiato / Frappé，并支持自定义主题。*
 
 ---
 
