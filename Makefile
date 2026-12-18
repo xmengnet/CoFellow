@@ -146,13 +146,24 @@ test:
 #
 # CI runner 与开发机的字体集不同：mygo 在 Linux 上走 fontconfig，字体缺失时
 # 行高、换行与渐变遮罩的表现都会变，凡是按像素或行数断言的用例就只在干净
-# 环境上暴露（表现是「本机全绿、CI 红」）。这条目标用一份空的 fontconfig
-# 精确复现 CI 的渲染条件，8 分钟级跑完，比推一次 CI 等 12 分钟快得多。
+# 环境上暴露（表现是「本机全绿、CI 红」）。这条目标同时隔离两件事——
+# 空 fontconfig（没有字体）与空 HOME（读不到本机 ~/.zcode 的插件目录）——
+# 精确复现 CI 的渲染与宿主条件，8 分钟级跑完，比推一次 CI 等 12 分钟快。
+#
+# 假 HOME 与 TMPDIR 都落在 /var/tmp（磁盘）而不是 /tmp（多数机器上是 tmpfs）：
+# 套件会建库建目录吃掉上 GB，跑在 tmpfs 上容易撞 ENOSPC，把正常用例拖成
+# 「build failed」。每次开跑先清空上一轮的 HOME，免得残留被当本机状态读进去；
+# 清之前先 chmod，因为有的用例会把 go 的模块缓存写进去（只读权限删不掉）。
 test-ui-nofont:
-	@mkdir -p /tmp/cofellow-fc-empty/cache
-	@echo '<?xml version="1.0"?><fontconfig><cachedir>/tmp/cofellow-fc-empty/cache</cachedir></fontconfig>' \
-		> /tmp/cofellow-fc-empty/fonts.conf
-	FONTCONFIG_FILE=/tmp/cofellow-fc-empty/fonts.conf \
+	@chmod -R u+w /var/tmp/cofellow-fc/home 2>/dev/null || true
+	@rm -rf /var/tmp/cofellow-fc/home /var/tmp/cofellow-test
+	@mkdir -p /var/tmp/cofellow-fc/home /var/tmp/cofellow-test
+	@echo '<?xml version="1.0"?><fontconfig><cachedir>/var/tmp/cofellow-fc/cache</cachedir></fontconfig>' \
+		> /var/tmp/cofellow-fc/fonts.conf
+	TMPDIR=/var/tmp/cofellow-test \
+	HOME=/var/tmp/cofellow-fc/home \
+	FONTCONFIG_FILE=/var/tmp/cofellow-fc/fonts.conf \
+	GOPATH="$$(go env GOPATH)" GOMODCACHE="$$(go env GOMODCACHE)" GOCACHE="$$(go env GOCACHE)" \
 		CGO_ENABLED=1 go test -race -timeout 30m ./internal/ui/
 
 clean:

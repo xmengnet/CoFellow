@@ -82,6 +82,11 @@ func TestTerminalGridTakesIME(t *testing.T) {
 	defer app.CloseAllTerminals()
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	// 固定用 /bin/sh 起 shell：默认取 $SHELL，而开发机与 CI 的 $SHELL 天差地别——
+	// 干净的 HOME 下 zsh 会先弹 zsh-newuser-install 配置向导，把输入吞进向导
+	// 而不是回显在提示符后，用例只能等满超时。
+	t.Setenv("SHELL", "/bin/sh")
+
 	tt.Frame()
 	if err := tt.Click("Toggle terminal drawer"); err != nil {
 		t.Fatalf("click terminal toggle: %v", err)
@@ -142,6 +147,11 @@ func TestTerminalIMESnapshot(t *testing.T) {
 	defer app.CloseAllTerminals()
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	// 固定用 /bin/sh 起 shell：默认取 $SHELL，而开发机与 CI 的 $SHELL 天差地别——
+	// 干净的 HOME 下 zsh 会先弹 zsh-newuser-install 配置向导，把输入吞进向导
+	// 而不是回显在提示符后，用例只能等满超时。
+	t.Setenv("SHELL", "/bin/sh")
+
 	tt.Frame()
 	if err := tt.Click("Toggle terminal drawer"); err != nil {
 		t.Fatalf("click terminal toggle: %v", err)
@@ -192,6 +202,11 @@ func TestTerminalWheelScrollsBack(t *testing.T) {
 	defer app.CloseAllTerminals()
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	// 固定用 /bin/sh 起 shell：默认取 $SHELL，而开发机与 CI 的 $SHELL 天差地别——
+	// 干净的 HOME 下 zsh 会先弹 zsh-newuser-install 配置向导，把输入吞进向导
+	// 而不是回显在提示符后，用例只能等满超时。
+	t.Setenv("SHELL", "/bin/sh")
+
 	tt.Frame()
 	if err := tt.Click("Toggle terminal drawer"); err != nil {
 		t.Fatalf("click terminal toggle: %v", err)

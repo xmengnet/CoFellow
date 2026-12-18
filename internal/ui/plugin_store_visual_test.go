@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,32 +46,66 @@ func TestPluginListRendersNameAndDescription(t *testing.T) {
 	}
 }
 
+// seedPluginCatalog 往临时插件目录里写一份含 n 个插件的市场快照，
+// 让列表类用例不再依赖「本机恰好装了原版 ZCode、有官方目录快照」。
+func seedPluginCatalog(t *testing.T, app *ChatApp, id string, n int) {
+	t.Helper()
+	store := plugin.NewStore(t.TempDir())
+	if err := store.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories: %v", err)
+	}
+	if err := store.AddMarketplace(plugin.KnownMarketplaceRecord{
+		ID:     id,
+		Name:   "测试市场",
+		Source: plugin.MarketplaceSource{Type: plugin.SourceTypeDirectory, Path: t.TempDir()},
+	}); err != nil {
+		t.Fatalf("AddMarketplace: %v", err)
+	}
+	entries := make([]plugin.MarketplaceEntry, 0, n)
+	for i := 0; i < n; i++ {
+		entries = append(entries, plugin.MarketplaceEntry{
+			Name:        fmt.Sprintf("plugin-%03d", i),
+			Category:    "开发工具",
+			Description: fmt.Sprintf("第 %d 个测试插件", i),
+		})
+	}
+	manifest := &plugin.MarketplaceManifest{Name: "测试市场", Plugins: entries}
+	if err := store.SaveMarketplaceCatalog(id, manifest); err != nil {
+		t.Fatalf("SaveMarketplaceCatalog: %v", err)
+	}
+	app.PluginStore = store
+}
+
 // 首屏必须只渲染一页，并给出「显示更多」入口；否则打开市场要建上百行。
+//
+// 目录由用例自己种下：分页是**按区块**的，用「各区块总数之和」判断
+// 有没有超过一页是错的（每个区块都没超，合起来超了，就没有「显示更多」
+// 可点）。此前这条用例在装了原版 ZCode 的机器上靠宿主的官方目录恰好
+// 过关，CI 上没有那份目录就红。
 func TestPluginListPaginatesFirstScreen(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
+	seedPluginCatalog(t, app, "test-market", pluginListPageSize*3)
 	app.OpenPluginStore()
-	if len(app.PluginStoreState.Catalogs) == 0 {
-		t.Skip("本机没有插件目录快照")
-	}
 
-	sections := app.PluginStoreState.GroupedPlugins()
-	total := 0
-	for _, s := range sections {
-		total += s.Total
+	paged := ""
+	for _, s := range app.PluginStoreState.GroupedPlugins() {
 		if len(s.Items) > pluginListPageSize {
 			t.Errorf("section %q rendered %d items on first screen, want <= %d",
 				s.Name, len(s.Items), pluginListPageSize)
 		}
+		if s.Total > pluginListPageSize && paged == "" {
+			paged = s.Name
+		}
 	}
-	if total <= pluginListPageSize {
-		t.Skip("本机目录太小，无法验证分页")
+	if paged == "" {
+		t.Fatalf("种下的目录应有一页以上，实际没有区块超过 %d 条", pluginListPageSize)
 	}
 
 	app.PluginStoreState.SearchQuery = ""
 	tt := ui.NewTester(app.View, 1180, 900)
 	tt.Frame()
 	if !strings.Contains(strings.Join(tt.Texts(), " ¶ "), "显示更多") {
-		t.Error("首屏应有「显示更多」入口")
+		t.Errorf("区块 %q 超过一页，首屏应有「显示更多」入口", paged)
 	}
 }
 
