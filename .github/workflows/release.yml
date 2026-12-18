@@ -175,6 +175,104 @@ jobs:
             build/**/*setup*.exe
           if-no-files-found: error
 
+  # 安卓 APK：必须用 release keystore 签名。签名材料来自仓库 secrets，
+  # 缺任何一个都直接失败——不允许产出用 debug key 签名的包（那种包能装，
+  # 但覆盖安装、升级链与应用市场全都不成立）。
+  android:
+    name: 安卓 APK（release 签名）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # runner 自带 Android SDK，这一步把 ANDROID_HOME / build-tools 放进环境。
+      - uses: android-actions/setup-android@v3
+
+      # 显式装齐工程 pin 住的工具链（plugins/withPinnedAndroidSdk.js）：
+      # 不装的话 Gradle 会自己去下 NDK（约 1GB），在 CI 上既慢又容易超时。
+      # rsvg-convert / magick 是 scripts/sync-android-icons.sh 的硬依赖，
+      # 缺了它会直接报错退出（刻意不静默跳过）。
+      - name: 安装 Android 工具链与图标工具
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin imagemagick
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 安装依赖
+        working-directory: mobile
+        run: bun install --frozen-lockfile
+
+      - name: 写入签名材料
+        working-directory: mobile
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::缺少安卓签名 secret：$v（见 README「发布」一节）"
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/android-signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/android-signing/release.keystore"
+          chmod 600 "$RUNNER_TEMP/android-signing/release.keystore"
+          cat > keystore.properties <<EOF
+          key.store=$RUNNER_TEMP/android-signing/release.keystore
+          key.alias=$KEY_ALIAS
+          key.storePassword=$STORE_PASSWORD
+          key.keyPassword=$KEY_PASSWORD
+          EOF
+
+      # android/ 是 CNG 产物（.gitignore 忽略），签名配置由
+      # plugins/withReleaseSigning.js 在 prebuild 时注入。
+      - name: prebuild
+        working-directory: mobile
+        run: npx expo prebuild -p android --no-install
+
+      - name: 构建 APK
+        working-directory: mobile
+        run: ./scripts/build-android.sh release
+
+      - name: 校验签名
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          apk=$(ls dist/*.apk | head -1)
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+          "$signer" verify --print-certs "$apk" | head -6
+          # 用 debug key 签出来的包会带 CN=Android Debug，这里直接拦下。
+          if "$signer" verify --print-certs "$apk" | grep -q 'CN=Android Debug'; then
+            echo "::error::APK 用的是 debug 签名，拒绝发布"
+            exit 1
+          fi
+
+      - name: 归档
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp mobile/dist/*.apk "dist/cofellow-${TAG#v}-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-android
+          path: dist/*.apk
+          if-no-files-found: error
+
   gateway-pkg:
     name: 网关服务包 ${{ matrix.arch }}
     runs-on: ubuntu-latest
@@ -212,7 +310,7 @@ jobs:
 
   publish:
     name: 发布到 GitHub Release
-    needs: [binaries, desktop, gateway-pkg]
+    needs: [binaries, desktop, gateway-pkg, android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
@@ -245,7 +343,7 @@ jobs:
           set -euo pipefail
           cd dist
           missing=0
-          for pat in '*.tar.gz' '*.zip' '*.deb' '*.rpm' '*.dmg' '*setup*.exe' '*.pkg.tar.zst'; do
+          for pat in '*.tar.gz' '*.zip' '*.deb' '*.rpm' '*.dmg' '*setup*.exe' '*.pkg.tar.zst' '*.apk'; do
             n=$(find . -maxdepth 1 -type f -name "$pat" | wc -l)
             printf '%-16s %s\\n' "$pat" "$n"
             if [ "$n" -eq 0 ]; then
@@ -274,6 +372,7 @@ jobs:
             dist/*.dmg
             dist/*setup*.exe
             dist/*.pkg.tar.zst
+            dist/*.apk
             dist/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: false

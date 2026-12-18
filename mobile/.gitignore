@@ -4,3 +4,9 @@ android/
 ios/
 dist/
 *.log
+
+# release 签名材料：密钥与密码绝不进仓库（本地放 mobile/keystore.properties，
+# 格式见 ~/.keystores/README.md；CI 用仓库 secrets）。
+keystore.properties
+*.jks
+*.keystore

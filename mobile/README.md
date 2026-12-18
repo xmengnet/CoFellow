@@ -24,8 +24,15 @@ pnpm typecheck
 
 ```bash
 ./scripts/build-android.sh          # debug
-./scripts/build-android.sh release  # release（未配签名时用 debug key）
+./scripts/build-android.sh release  # release（必须配签名，见下）
 ```
+
+release 包必须用真正的 keystore 签名：把 `key.store` / `key.alias` /
+`key.storePassword` / `key.keyPassword` 写进 `mobile/keystore.properties`
+（已被 `.gitignore` 忽略，格式见 `~/.keystores/README.md`），脚本会拷进
+`android/` 供 `plugins/withReleaseSigning.js` 注入的 Gradle 配置读取。
+没有签名材料时 release 构建直接失败——不会产出用 debug key 签名的包。
+CI 用仓库 secrets（`ANDROID_KEYSTORE_BASE64` 等）走同一条路径。
 
 也可以从仓库根走 Makefile（透传 VARIANT/ABI 给上面的脚本）：
 

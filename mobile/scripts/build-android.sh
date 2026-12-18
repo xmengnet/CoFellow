@@ -86,6 +86,23 @@ cp -f assets/notification-icon.png android/app/src/main/res/drawable/ic_notifica
 mkdir -p android/app/src/main/java/cc/liyp/cofellow/liveupdate
 cp -f native/live-update/*.kt android/app/src/main/java/cc/liyp/cofellow/liveupdate/
 
+# release 签名材料：本地放 mobile/keystore.properties（已被 .gitignore 忽略），
+# 这里拷进 android/ 供 withReleaseSigning 注入的 Gradle 脚本读取；CI 则直接
+# 用 COFELLOW_ANDROID_* 环境变量。两者都没有时直接失败——不允许产出用
+# debug key 签名的 release 包（那种包能装，但覆盖安装与升级链都不成立）。
+if [ "$VARIANT" = "release" ]; then
+  if [ -f "$ROOT/keystore.properties" ]; then
+    cp -f "$ROOT/keystore.properties" "$ROOT/android/keystore.properties"
+  fi
+  if [ -z "${COFELLOW_ANDROID_STORE_FILE:-}" ] && [ ! -f "$ROOT/android/keystore.properties" ]; then
+    echo "缺少 release 签名材料：" >&2
+    echo "  - 本地：把 key.store / key.alias / key.storePassword / key.keyPassword" >&2
+    echo "    写进 mobile/keystore.properties（格式见 ~/.keystores/README.md）；或" >&2
+    echo "  - CI：设置 COFELLOW_ANDROID_STORE_FILE / _STORE_PASSWORD / _KEY_ALIAS / _KEY_PASSWORD。" >&2
+    exit 1
+  fi
+fi
+
 cd android
 TASK="assemble$(tr '[:lower:]' '[:upper:]' <<< "${VARIANT:0:1}")${VARIANT:1}"
 if [ -n "$ABI" ]; then

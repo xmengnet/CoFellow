@@ -46,7 +46,8 @@
       "./plugins/withNotificationIcon",
       "./plugins/withForegroundService",
       "./plugins/withLiveUpdateModule",
-      "./plugins/withReleaseSafety"
+      "./plugins/withReleaseSafety",
+      "./plugins/withReleaseSigning"
     ],
     "ios": {
       "supportsTablet": true

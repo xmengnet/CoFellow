@@ -262,9 +262,25 @@ git tag v0.1.0 && git push origin v0.1.0
 | 桌面安装包 | `cofellow-setup-<ver>-<arch>.exe` | Windows amd64 / arm64 |
 | 桌面镜像 | `.dmg` | macOS arm64 / amd64（未签名、未公证，首次打开需右键→打开） |
 | 网关服务包 | `cofellow-gateway_<ver>_<arch>.deb`、Arch 包 ×2 | Linux amd64 / arm64 |
+| 安卓 APK | `cofellow-<ver>-android.apk`（release keystore 签名） | Android arm64 + x86_64 |
 
-所有产物附带 `SHA256SUMS.txt`。手机端 APK 需要 Android SDK 与签名凭据，
-不进发布流水线，见 `mobile/scripts/build-android.sh`。
+所有产物附带 `SHA256SUMS.txt`。
+
+安卓包**必须**用 release keystore 签名：流水线在缺签名材料时直接失败，
+并在发布前用 `apksigner` 校验，发现 `CN=Android Debug` 就拒绝上传。
+签名材料放在仓库 secrets（Settings → Secrets and variables → Actions）：
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | keystore 文件的 base64（`base64 -w0 release.keystore`） |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | 密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 密钥密码 |
+
+本地出包同理：把 `key.store` / `key.alias` / `key.storePassword` /
+`key.keyPassword` 写进 `mobile/keystore.properties`（已被 `.gitignore` 忽略），
+`make mobile-rn` 会自动带进构建；没有这份文件时 release 构建会直接报错，
+不会悄悄用 debug key 签名。
 
 发布包里的**默认远控网关地址**来自仓库变量 `COFELLOW_GATEWAY_URL`
 （Settings → Secrets and variables → Actions → Variables）：
