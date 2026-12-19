@@ -22,8 +22,11 @@ import {
   Palette,
   Plug,
   Plus,
+  ScrollText,
+  Server,
   Smartphone,
   Sparkles,
+  Store,
 } from 'lucide-react-native';
 
 import { targetLabel, targetLabelOf } from '../../src/api/link';
@@ -249,6 +252,12 @@ function settingsRouteFor(target: SettingsTarget): string | null {
       return '/settings/usage';
     case 'archives':
       return '/settings/archives';
+    case 'instructions':
+      return '/settings/instructions';
+    case 'mcp':
+      return '/settings/mcp';
+    case 'market':
+      return '/settings/market';
     default:
       return null;
   }
@@ -277,6 +286,12 @@ function settingsEntryIcon(key: string, color: string): React.ReactNode {
       return <ChartBar color={color} size={18} />;
     case 'archive':
       return <Archive color={color} size={18} />;
+    case 'scroll-text':
+      return <ScrollText color={color} size={18} />;
+    case 'server':
+      return <Server color={color} size={18} />;
+    case 'store':
+      return <Store color={color} size={18} />;
     default:
       return null;
   }
