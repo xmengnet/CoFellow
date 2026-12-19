@@ -1,17 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Fragment, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
-  Bell,
   Check,
   Cpu,
   Loader2,
-  Palette,
   Pencil,
-  Plug,
   Plus,
   RefreshCw,
   Save,
-  ScrollText,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,6 +23,15 @@ import { toast } from '../../ui/primitives';
 import { McpServerDialog } from './McpServerDialog';
 import { AppearanceSection } from './AppearanceSection';
 import { SettingsHome } from './SettingsHome';
+import {
+  Badge,
+  Segmented,
+  SettingsDivider,
+  SettingsPage,
+  SettingsRow,
+  SettingsSection,
+  SettingsSwitch,
+} from './ui';
 import type { SettingsTarget } from '@shared/navigation';
 import {
   isWebNotificationEnabled,
@@ -112,6 +116,26 @@ function skillSourceLabel(source?: string): string {
   }
 }
 
+// 思考档位展示名：与输入框模型菜单同一套中文标签，避免设置页出现裸 key。
+const REASONING_LABELS: Record<string, string> = {
+  none: '关闭',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+  max: '最高',
+  ultra: '极高',
+  enabled: '开启',
+  on: '开启',
+  true: '开启',
+  default: '自动',
+};
+
+function reasoningLabel(level: string): string {
+  return REASONING_LABELS[level?.toLowerCase?.()] || level;
+}
+
 /** 设置子页标题（与 shared/navigation 的 label 对齐）。 */
 const DETAIL_TITLES: Record<string, string> = {
   appearance: '外观',
@@ -148,6 +172,15 @@ export const SettingsView: React.FC = () => {
       return;
     }
     setDetail(target);
+  };
+
+  // 返回设置首页时一并关掉子页里的浮层：否则技能详情/MCP 编辑框会
+  // 继续盖在首页上，用户以为「返回没生效」。
+  const closeDetail = () => {
+    setDetail(null);
+    setSkillDetail(null);
+    setSkillError(null);
+    setMcpDialogOpen(false);
   };
 
   const [instructions, setInstructions] = useState<UserInstructions | null>(null);
@@ -302,79 +335,37 @@ export const SettingsView: React.FC = () => {
   }
 
   return (
-    <div
-      style={{
-        flex: 1,
-        height: '100%',
-        overflowY: 'auto',
-        backgroundColor: 'transparent',
-      }}
-    >
-      <div
-        style={{
-          padding: '20px 24px 16px 24px',
-          borderBottom: '1px solid var(--color-border-secondary)',
-          backgroundColor: 'transparent',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-        }}
-      >
-        <button
-          className="settings-detail__back"
-          onClick={() => setDetail(null)}
-          type="button"
-        >
-          <ArrowLeft size={14} />
-          设置
-        </button>
-        <div style={{ fontSize: 17, fontWeight: 600 }}>
-          {DETAIL_TITLES[detail] ?? '设置'}
-        </div>
-      </div>
+    <SettingsPage title={DETAIL_TITLES[detail] ?? '设置'} onBack={closeDetail}>
+      {detail === 'model' && <ModelDefaultSection />}
 
-      <div style={{ maxWidth: 1000, margin: '0 auto', padding: '22px 28px 48px 28px' }}>
-        <Section hidden={detail !== 'model'} icon={<Cpu size={14} />} title="默认模型" desc="新建会话使用">
-          <ModelDefaultSection />
-        </Section>
+      {detail === 'appearance' && (
+        <SettingsSection title="外观" description="主题与字号">
+          <div className="settings-padded">
+            <AppearanceSection />
+          </div>
+        </SettingsSection>
+      )}
 
-        {/* 外观：主题模式与字号。规则来自 shared/preferences（手机端同源）。 */}
-        <Section icon={<Palette size={14} />} hidden={detail !== 'appearance'}
-          title="外观" desc="主题与字号">
-          <AppearanceSection />
-        </Section>
-
-        {/* 个性化指令 */}
-        <Section
-          icon={<ScrollText size={14} />}
-          hidden={detail !== 'instructions'}
+      {detail === 'instructions' && (
+        <SettingsSection
           title="个性化指令"
-          desc={instructions ? instructions.filePath : '每轮对话注入系统提示词'}
+          description={instructions?.filePath || '每轮对话注入系统提示词'}
           action={
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <>
               <button
-                onClick={loadInstructions}
+                className="settings-icon-btn"
                 disabled={loadingInstructions}
+                onClick={loadInstructions}
                 title="重新读取"
-                style={iconBtnStyle}
+                type="button"
               >
                 <RefreshCw size={13} className={loadingInstructions ? 'animate-spin' : ''} />
               </button>
               <button
-                onClick={handleSave}
+                className="settings-primary-btn"
                 disabled={!dirty || saving || overLimit}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  padding: '5px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  backgroundColor: dirty && !overLimit ? 'var(--color-primary)' : 'var(--color-bg-container-secondary)',
-                  color: dirty && !overLimit ? 'var(--color-primary-foreground)' : 'var(--color-text-quaternary)',
-                  fontSize: 12,
-                  fontWeight: 500,
-                  border: '1px solid var(--color-border-secondary)',
-                }}
+                onClick={handleSave}
+                type="button"
               >
                 {saving ? (
                   <Loader2 size={12} className="animate-spin" />
@@ -385,215 +376,145 @@ export const SettingsView: React.FC = () => {
                 )}
                 {saving ? '保存中' : savedAt ? '已保存' : '保存'}
               </button>
-            </div>
+            </>
           }
         >
           {loadingInstructions && !instructions ? (
-            <div style={hintStyle}>正在读取指令文件...</div>
+            <div className="settings-hint">正在读取指令文件...</div>
           ) : (
-            <>
+            <div className="settings-padded settings-stack">
               <textarea
-                value={draft}
+                className="settings-textarea"
+                data-error={overLimit || undefined}
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder="例如：始终使用中文回答；提交前必须运行 pnpm lint；不要修改 xxx 目录..."
-                rows={10}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: `1px solid ${overLimit ? 'var(--color-error)' : 'var(--color-border)'}`,
-                  backgroundColor: 'var(--color-bg-container-secondary)',
-                  fontSize: 12,
-                  lineHeight: 1.6,
-                  color: 'var(--color-text)',
-                  resize: 'vertical',
-                  fontFamily: 'var(--font-mono)',
-                }}
+                rows={12}
+                value={draft}
               />
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  marginTop: 6,
-                  fontSize: 11,
-                  color: overLimit ? 'var(--color-error)' : 'var(--color-text-tertiary)',
-                }}
-              >
+              <div className="settings-meta" data-error={overLimit || undefined}>
                 <span>
-                  {instructions?.truncated ? '文件超长已截断读取，请精简后再保存' : '保存后即刻作用于后续轮次'}
+                  {instructions?.truncated
+                    ? '文件超长已截断读取，请精简后再保存'
+                    : '保存后即刻作用于后续轮次'}
                 </span>
                 <span>
                   {(bytes / 1024).toFixed(1)} KiB / {(maxBytes / 1024).toFixed(0)} KiB
                 </span>
               </div>
-              {instructionsError && (
-                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--color-error)' }}>
-                  {instructionsError}
-                </div>
-              )}
-            </>
+              {instructionsError && <div className="settings-error">{instructionsError}</div>}
+            </div>
           )}
-        </Section>
+        </SettingsSection>
+      )}
 
-        {/* MCP 服务器 */}
-        <Section
-          icon={<Plug size={14} />}
-          hidden={detail !== 'mcp'}
+      {detail === 'mcp' && (
+        <SettingsSection
           title="MCP 服务器"
-          desc={`${servers.length} 个已配置`}
+          description={`${servers.length} 个已配置`}
           action={
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <>
               <button
-                type="button"
-                className="ui-button ui-button--ghost"
-                style={{ padding: '3px 8px', fontSize: 12 }}
+                className="settings-secondary-btn"
                 onClick={() => {
                   setMcpEditing(null);
                   setMcpDialogOpen(true);
                 }}
+                type="button"
               >
                 <Plus size={13} /> 添加
               </button>
-              <button onClick={loadServers} disabled={loadingServers} title="刷新" style={iconBtnStyle}>
+              <button
+                className="settings-icon-btn"
+                disabled={loadingServers}
+                onClick={loadServers}
+                title="刷新"
+                type="button"
+              >
                 <RefreshCw size={13} className={loadingServers ? 'animate-spin' : ''} />
               </button>
-            </div>
+            </>
           }
         >
           {loadingServers && servers.length === 0 ? (
-            <div style={hintStyle}>正在读取 MCP 配置...</div>
+            <div className="settings-hint">正在读取 MCP 配置...</div>
           ) : servers.length === 0 ? (
-            <div style={hintStyle}>
+            <div className="settings-hint">
               尚未配置 MCP 服务器。点击右上角「添加」接入本地 stdio 或远程 HTTP/SSE 服务。
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {servers.map((srv) => {
-                const status = mcpStatusMeta(srv);
-                return (
-                  <div
-                    key={srv.name}
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-sm)',
-                      backgroundColor: 'var(--color-bg-container-secondary)',
-                      border: '1px solid var(--color-border-secondary)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <Cpu size={12} color="var(--color-primary)" />
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{srv.name}</span>
+            servers.map((srv, index) => {
+              const status = mcpStatusMeta(srv);
+              return (
+                <Fragment key={srv.name}>
+                  {index > 0 && <SettingsDivider />}
+                  <div className="settings-mcp">
+                    <div className="settings-mcp__head">
+                      <Cpu size={13} className="settings-mcp__icon" />
+                      <span className="settings-mcp__name">{srv.name}</span>
                       {srv.type && srv.type !== 'stdio' && (
-                        <span style={{ fontSize: 11, color: 'var(--color-primary)' }}>
-                          {srv.type.toUpperCase()}
-                        </span>
+                        <Badge text={srv.type.toUpperCase()} />
                       )}
                       <span
-                        style={{
-                          fontSize: 11,
-                          padding: '0 6px',
-                          borderRadius: 'var(--radius-full)',
-                          color: status.color,
-                          backgroundColor: status.bg,
-                        }}
+                        className="settings-mcp__status"
+                        style={{ color: status.color, backgroundColor: status.bg }}
                       >
                         {status.label}
                       </span>
                       {srv.scope === 'workspace' && (
-                        <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-                          项目 · {srv.projectName || srv.projectPath || '未指定'}
-                        </span>
+                        <Badge
+                          muted
+                          text={`项目 · ${srv.projectName || srv.projectPath || '未指定'}`}
+                        />
                       )}
-                      <span style={{ flex: 1 }} />
+                      <span className="settings-mcp__spacer" />
                       <button
-                        type="button"
-                        className="ui-button ui-button--ghost"
-                        style={{ padding: '2px 6px' }}
-                        title="编辑"
+                        className="settings-icon-btn"
                         onClick={() => {
                           setMcpEditing(srv);
                           setMcpDialogOpen(true);
                         }}
+                        title="编辑"
+                        type="button"
                       >
                         <Pencil size={12} />
                       </button>
                       <button
-                        type="button"
-                        className="ui-button ui-button--ghost"
-                        style={{ padding: '2px 6px' }}
-                        title="重连"
+                        className="settings-icon-btn"
                         onClick={() => void handleReconnectMcp(srv.name)}
+                        title="重连"
+                        type="button"
                       >
                         <RefreshCw size={12} />
                       </button>
                       <button
-                        type="button"
-                        className="ui-button ui-button--ghost"
-                        style={{ padding: '2px 6px', color: 'var(--color-danger, #ef4444)' }}
-                        title="删除"
+                        className="settings-icon-btn settings-icon-btn--danger"
                         onClick={() => void handleDeleteMcp(srv.name)}
+                        title="删除"
+                        type="button"
                       >
                         <Trash2 size={12} />
                       </button>
                     </div>
-                    <div
-                      style={{
-                        marginTop: 4,
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 11,
-                        color: 'var(--color-text-secondary)',
-                        wordBreak: 'break-all',
-                      }}
-                    >
-                      {srv.type && srv.type !== 'stdio' ? srv.url : srv.command}
+                    <div className="settings-mcp__addr">
                       {srv.type && srv.type !== 'stdio'
-                        ? ''
-                        : srv.args && srv.args.length > 0
-                          ? ` ${srv.args.join(' ')}`
-                          : ''}
+                        ? srv.url
+                        : `${srv.command || ''}${
+                            srv.args && srv.args.length > 0 ? ` ${srv.args.join(' ')}` : ''
+                          }`}
                     </div>
-                    {srv.error && (
-                      <div style={{ marginTop: 4, fontSize: 11, color: 'var(--color-danger, #ef4444)' }}>
-                        {srv.error}
-                      </div>
-                    )}
+                    {srv.error && <div className="settings-error">{srv.error}</div>}
                     {((srv.envKeys && srv.envKeys.length > 0) ||
                       (srv.headerKeys && srv.headerKeys.length > 0)) && (
-                      <div style={{ marginTop: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {[...(srv.envKeys || []), ...(srv.headerKeys || [])].map((k) => (
-                          <span
-                            key={k}
-                            style={{
-                              fontSize: 11,
-                              padding: '1px 5px',
-                              borderRadius: 'var(--radius-xs)',
-                              backgroundColor: 'var(--color-bg-container)',
-                              border: '1px solid var(--color-border-secondary)',
-                              color: 'var(--color-text-tertiary)',
-                              fontFamily: 'var(--font-mono)',
-                            }}
-                          >
-                            {k}
-                          </span>
+                      <div className="settings-mcp__keys">
+                        {[...(srv.envKeys || []), ...(srv.headerKeys || [])].map((key) => (
+                          <Badge key={key} muted text={key} />
                         ))}
                       </div>
                     )}
                     {srv.tools && srv.tools.length > 0 && (
-                      <details style={{ marginTop: 6, fontSize: 11 }}>
-                        <summary style={{ cursor: 'pointer', color: 'var(--color-text-secondary)' }}>
-                          工具清单（{srv.tools.length}）
-                        </summary>
-                        <div
-                          style={{
-                            marginTop: 4,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                            fontFamily: 'var(--font-mono)',
-                            color: 'var(--color-text-tertiary)',
-                            wordBreak: 'break-all',
-                          }}
-                        >
+                      <details className="settings-mcp__tools">
+                        <summary>工具清单（{srv.tools.length}）</summary>
+                        <div>
                           {srv.tools.map((toolName) => (
                             <span key={toolName}>{toolName}</span>
                           ))}
@@ -601,273 +522,173 @@ export const SettingsView: React.FC = () => {
                       </details>
                     )}
                   </div>
-                );
-              })}
-            </div>
+                </Fragment>
+              );
+            })
           )}
-        </Section>
+        </SettingsSection>
+      )}
 
-        <McpServerDialog
-          open={mcpDialogOpen}
-          server={mcpEditing}
-          onOpenChange={setMcpDialogOpen}
-          onSaved={async () => {
-            await loadServers();
-            // 配置文件监听器约 1 秒后才重连；再拉一次状态让用户看到 connected/failed。
-            window.setTimeout(() => {
-              void loadServers();
-            }, 1500);
-          }}
-        />
-
-        {/* 浏览器通知（Web 端 P2 能力） */}
-        <Section
-          icon={<Bell size={14} />}
-          hidden={detail !== 'notifications'}
+      {detail === 'notifications' && (
+        <SettingsSection
           title="浏览器通知"
-          desc={notifyPermission === 'granted' ? '任务完成或有待办时提醒' : '需要浏览器授权'}
+          description={
+            notifyPermission === 'granted' ? '任务完成或有待办时提醒' : '需要浏览器授权'
+          }
         >
-          <div style={{ ...hintStyle, padding: '4px 0 12px' }}>
-            任务完成、失败，或别的会话在等你确认 / 回复 / 批准时，发送系统通知。
-            与本机开关绑定，不影响其它设备。
-          </div>
-
           {!webNotificationsSupported() ? (
-            <div style={hintStyle}>
+            <div className="settings-hint">
               当前浏览器不支持桌面通知（需要 HTTPS 或 localhost 环境）。
             </div>
-          ) : notifyPermission === 'denied' ? (
-            <div style={hintStyle}>
-              通知权限已被拒绝。请在浏览器地址栏的站点设置里重新允许通知，再回到这里开启。
-            </div>
           ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={notifyEnabled && notifyPermission === 'granted'}
-                  disabled={notifyPermission !== 'granted'}
-                  onChange={async (e) => {
-                    const next = e.target.checked;
-                    // 首次开启时才请求权限：权限请求必须发生在用户手势里，
-                    // 提前请求会被浏览器直接拒绝且不再提示。
-                    if (next && webNotificationPermission() !== 'granted') {
+            <>
+              <SettingsRow
+                label="允许桌面通知"
+                description="任务完成、失败，或别的会话在等你确认 / 回复 / 批准时，发送系统通知。与本机开关绑定，不影响其它设备。"
+                right={
+                  <SettingsSwitch
+                    checked={notifyEnabled && notifyPermission === 'granted'}
+                    disabled={notifyPermission !== 'granted'}
+                    label="允许桌面通知"
+                    onChange={async (next) => {
+                      // 首次开启时才请求权限：权限请求必须发生在用户手势里，
+                      // 提前请求会被浏览器直接拒绝且不再提示。
+                      if (next && webNotificationPermission() !== 'granted') {
+                        const granted = await requestWebNotificationPermission();
+                        setNotifyPermission(granted);
+                        if (granted !== 'granted') return;
+                      }
+                      setNotifyEnabled(next);
+                      setWebNotificationEnabled(next);
+                    }}
+                  />
+                }
+              />
+              {notifyPermission === 'denied' && (
+                <>
+                  <SettingsDivider />
+                  <div className="settings-hint">
+                    通知权限已被拒绝。请在浏览器地址栏的站点设置里重新允许通知，再回到这里开启。
+                  </div>
+                </>
+              )}
+              {notifyPermission === 'default' && (
+                <>
+                  <SettingsDivider />
+                  <SettingsRow
+                    label="请求通知权限"
+                    description="浏览器要求通知权限必须在点击中申请。"
+                    onPress={async () => {
                       const granted = await requestWebNotificationPermission();
                       setNotifyPermission(granted);
-                      if (granted !== 'granted') return;
-                    }
-                    setNotifyEnabled(next);
-                    setWebNotificationEnabled(next);
-                  }}
-                />
-                允许桌面通知
-              </label>
-              {notifyPermission !== 'granted' && (
-                <button
-                  onClick={async () => {
-                    const granted = await requestWebNotificationPermission();
-                    setNotifyPermission(granted);
-                    if (granted === 'granted') {
-                      setNotifyEnabled(true);
-                      setWebNotificationEnabled(true);
-                    }
-                  }}
-                  style={{
-                    fontSize: 12,
-                    padding: '4px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--color-border-secondary)',
-                    color: 'var(--color-text-secondary)',
-                  }}
-                >
-                  请求通知权限
-                </button>
+                      if (granted === 'granted') {
+                        setNotifyEnabled(true);
+                        setWebNotificationEnabled(true);
+                      }
+                    }}
+                  />
+                </>
               )}
-            </div>
+            </>
           )}
-        </Section>
+        </SettingsSection>
+      )}
 
-        {/* 已装载技能 */}
-        <Section
-          icon={<Plug size={14} />}
-          hidden={detail !== 'skills'}
+      {detail === 'skills' && (
+        <SettingsSection
           title="已装载技能"
-          desc={`${skills.length} 个`}
+          description={`${skills.length} 个`}
           action={
-            <button onClick={loadSkillsAndTools} title="刷新" style={iconBtnStyle}>
+            <button
+              className="settings-icon-btn"
+              onClick={loadSkillsAndTools}
+              title="刷新"
+              type="button"
+            >
               <RefreshCw size={13} />
             </button>
           }
         >
           {skills.length === 0 ? (
-            <div style={hintStyle}>
+            <div className="settings-hint">
               工作区与用户目录下还没有可用技能（`.agents/skills`、`.cofellow/skills`）。
             </div>
           ) : (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-                gap: 10,
-              }}
-            >
-              {skills.map((sk) => (
-                <div
-                  key={sk.name}
-                  onClick={() => openSkill(sk)}
-                  style={{
-                    padding: '11px 13px',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--color-bg-container-secondary)',
-                    border: '1px solid var(--color-border-secondary)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      marginBottom: 4,
-                    }}
-                  >
-                    <span style={{ fontSize: 12, fontWeight: 600, fontFamily: 'var(--font-mono)' }}>
-                      {sk.name}
-                    </span>
-                    {skillSourceLabel(sk.source) && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '0 5px',
-                          borderRadius: 'var(--radius-full)',
-                          color: 'var(--color-text-tertiary)',
-                          backgroundColor: 'var(--color-bg-container)',
-                        }}
+            skills.map((sk, index) => (
+              <Fragment key={sk.name}>
+                {index > 0 && <SettingsDivider />}
+                <SettingsRow
+                  label={sk.name}
+                  description={sk.description || '无描述'}
+                  right={
+                    <div className="settings-skill__actions">
+                      {skillSourceLabel(sk.source) && (
+                        <Badge muted text={skillSourceLabel(sk.source)} />
+                      )}
+                      {sk.enabled === false && <Badge muted text="已停用" />}
+                      <button
+                        className="settings-secondary-btn"
+                        onClick={() => void openSkill(sk)}
+                        type="button"
                       >
-                        {skillSourceLabel(sk.source)}
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--color-text-secondary)',
-                      lineHeight: 1.5,
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {sk.description || '无描述'}
-                  </div>
-                  <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {sk.enabled === false && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '0 5px',
-                          borderRadius: 'var(--radius-full)',
-                          color: 'var(--color-text-tertiary)',
-                          backgroundColor: 'var(--color-bg-container)',
-                        }}
-                      >
-                        已停用
-                      </span>
-                    )}
-                    {sk.pluginName ? (
-                      <span style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-                        随插件 {skillPluginLabel(sk.pluginName)} 启停
-                      </span>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="ui-button ui-button--ghost"
-                          style={{ padding: '2px 8px', fontSize: 11 }}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void handleToggleSkill(sk, sk.enabled === false);
-                          }}
-                        >
-                          {sk.enabled === false ? '启用' : '停用'}
-                        </button>
-                        <button
-                          type="button"
-                          className="ui-button ui-button--ghost"
-                          style={{ padding: '2px 8px', fontSize: 11, color: 'var(--color-danger, #ef4444)' }}
-                          title="删除技能"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void handleDeleteSkill(sk);
-                          }}
-                        >
-                          <Trash2 size={11} /> 删除
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+                        查看
+                      </button>
+                      {sk.pluginName ? (
+                        <span className="settings-skill__plugin">
+                          随插件 {skillPluginLabel(sk.pluginName)} 启停
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            className="settings-secondary-btn"
+                            onClick={() => void handleToggleSkill(sk, sk.enabled === false)}
+                            type="button"
+                          >
+                            {sk.enabled === false ? '启用' : '停用'}
+                          </button>
+                          <button
+                            className="settings-icon-btn settings-icon-btn--danger"
+                            onClick={() => void handleDeleteSkill(sk)}
+                            title="删除技能"
+                            type="button"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  }
+                />
+              </Fragment>
+            ))
           )}
-        </Section>
-      </div>
+        </SettingsSection>
+      )}
 
-      {/* 技能详情抽屉 */}
+      <McpServerDialog
+        open={mcpDialogOpen}
+        server={mcpEditing}
+        onOpenChange={setMcpDialogOpen}
+        onSaved={async () => {
+          await loadServers();
+          // 配置文件监听器约 1 秒后才重连；再拉一次状态让用户看到 connected/failed。
+          window.setTimeout(() => {
+            void loadServers();
+          }, 1500);
+        }}
+      />
+
       {(skillDetail || skillLoading || skillError) && (
-        <div
-          onClick={() => {
-            setSkillDetail(null);
-            setSkillError(null);
-          }}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(2, 6, 23, 0.45)',
-            zIndex: 150,
-            display: 'flex',
-            justifyContent: 'flex-end',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 'min(600px, 100%)',
-              height: '100%',
-              backgroundColor: 'var(--color-bg-container)',
-              borderLeft: '1px solid var(--color-border-secondary)',
-              boxShadow: 'var(--shadow-lg)',
-              display: 'flex',
-              flexDirection: 'column',
-            }}
-          >
-            <div
-              style={{
-                padding: '16px 18px',
-                borderBottom: '1px solid var(--color-border-secondary)',
-                display: 'flex',
-                alignItems: 'flex-start',
-                justifyContent: 'space-between',
-                gap: 12,
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    fontSize: 14,
-                    fontWeight: 600,
-                    fontFamily: 'var(--font-mono)',
-                    marginBottom: 4,
-                  }}
-                >
+        <div className="settings-skill-dialog-backdrop" onClick={() => setSkillDetail(null)}>
+          <div className="settings-skill-dialog" onClick={(e) => e.stopPropagation()}>
+            <header className="settings-skill-dialog__head">
+              <div className="settings-skill-dialog__heading">
+                <div className="settings-skill-dialog__title">
                   {skillDetail?.name || '技能详情'}
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)' }}>
-                  {skillDetail?.path || ''}
-                </div>
+                <div className="settings-skill-dialog__path">{skillDetail?.path || ''}</div>
                 {skillDetail?.source && skillSourceLabel(skillDetail.source) && (
-                  <div style={{ marginTop: 2, fontSize: 11, color: 'var(--color-text-tertiary)' }}>
+                  <div className="settings-skill-dialog__meta">
                     来源：{skillSourceLabel(skillDetail.source)}
                     {' · '}
                     {skillDetail.enabled === false ? '已停用' : '已启用'}
@@ -875,40 +696,28 @@ export const SettingsView: React.FC = () => {
                 )}
               </div>
               <button
+                className="settings-icon-btn"
                 onClick={() => {
                   setSkillDetail(null);
                   setSkillError(null);
                 }}
-                style={iconBtnStyle}
                 title="关闭"
+                type="button"
               >
                 <X size={14} />
               </button>
-            </div>
-
-            <div style={{ flex: 1, overflowY: 'auto', padding: '16px 18px 32px 18px' }}>
+            </header>
+            <div className="settings-skill-dialog__body">
               {skillLoading && (
-                <div style={{ ...hintStyle, textAlign: 'center' }}>
+                <div className="settings-hint">
                   <Loader2 size={16} className="animate-spin" />
-                  <div style={{ marginTop: 6 }}>正在读取 SKILL.md...</div>
+                  <div>正在读取 SKILL.md...</div>
                 </div>
               )}
-              {skillError && (
-                <div style={{ fontSize: 12, color: 'var(--color-error)' }}>{skillError}</div>
-              )}
+              {skillError && <div className="settings-error">{skillError}</div>}
               {skillDetail && (
                 <>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--color-text-secondary)',
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-sm)',
-                      backgroundColor: 'var(--color-bg-container-secondary)',
-                      marginBottom: 14,
-                      lineHeight: 1.55,
-                    }}
-                  >
+                  <div className="settings-skill-dialog__desc">
                     {skillDetail.description || '无描述'}
                   </div>
                   <MarkdownView content={skillDetail.content || ''} />
@@ -918,7 +727,7 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       )}
-    </div>
+    </SettingsPage>
   );
 };
 
@@ -927,126 +736,100 @@ const ModelDefaultSection: React.FC = () => {
   const modelsData = useAppStore((s) => s.modelsData);
   const loadModels = useAppStore((s) => s.loadModels);
   const [saving, setSaving] = useState(false);
-  const options = (modelsData?.providers ?? []).flatMap((provider) =>
+
+  const providers = modelsData?.providers ?? [];
+  const selection = modelsData?.selection;
+  const currentProvider = providers.find((p) => p.id === selection?.providerId);
+  const currentModel = currentProvider?.models.find((m) => m.id === selection?.modelId);
+  const levels = currentModel?.reasoningLevels ?? [];
+  // 会话/全局选择可能来自上一个模型；不在当前模型档位里时回落到第一个可用档位，
+  // 否则分段控件没有任何选中项。
+  const currentLevel =
+    selection?.reasoningLevel && levels.includes(selection.reasoningLevel)
+      ? selection.reasoningLevel
+      : levels[0] || '';
+  const options = providers.flatMap((provider) =>
     provider.models.map((model) => ({
       key: `${provider.id}/${model.id}`,
       label: `${provider.name} · ${model.name}`,
     }))
   );
-  const current = modelsData?.selection
-    ? `${modelsData.selection.providerId}/${modelsData.selection.modelId}`
-    : '';
+  const currentKey = selection ? `${selection.providerId}/${selection.modelId}` : '';
+
+  const apply = async (providerId: string, modelId: string, reasoningLevel?: string) => {
+    setSaving(true);
+    try {
+      await api.switchGlobalModel({
+        providerId,
+        modelId,
+        ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
+      });
+      await loadModels();
+      toast('已更新默认模型', 'default');
+    } catch (cause) {
+      toast(cause instanceof Error ? cause.message : String(cause), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <select
-        disabled={saving || options.length === 0}
-        onChange={async (event) => {
-          const [providerId, modelId] = event.target.value.split('/');
-          if (!providerId || !modelId) return;
-          setSaving(true);
-          try {
-            await api.switchGlobalModel({ providerId, modelId });
-            await loadModels();
-            toast('已更新默认模型', 'default');
-          } catch (cause) {
-            toast(cause instanceof Error ? cause.message : String(cause), 'error');
-          } finally {
-            setSaving(false);
-          }
-        }}
-        style={{
-          height: 32,
-          padding: '0 10px',
-          borderRadius: 'var(--radius-sm)',
-          border: '1px solid var(--color-border-secondary)',
-          background: 'var(--color-bg-container)',
-          color: 'var(--color-text)',
-          fontSize: 13,
-        }}
-        value={current}
+    <>
+      <SettingsSection
+        title="当前默认"
+        description="影响新建会话；已有会话在输入框里单独选择模型与思考档位。"
       >
-        {options.length === 0 && <option value="">未加载到模型</option>}
-        {options.map((option) => (
-          <option key={option.key} value={option.key}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-      <span style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
-        影响新建会话；已有会话在输入框里单独选择模型与思考档位。
-      </span>
-    </div>
-  );
-};
-
-const Section: React.FC<{
-  icon: React.ReactNode;
-  title: string;
-  desc?: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-  /** 设置子页：只渲染当前选中的 Section，其余保持挂载但不显示。 */
-  hidden?: boolean;
-}> = ({ icon, title, desc, action, children, hidden }) => {
-  if (hidden) return null;
-  return (
-  <div
-    style={{
-      padding: '16px 18px',
-      borderRadius: 'var(--radius-md)',
-      backgroundColor: 'var(--color-bg-container)',
-      border: '1px solid var(--color-border-secondary)',
-      boxShadow: 'none',
-      marginBottom: 16,
-    }}
-  >
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 12,
-        marginBottom: 12,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        <span style={{ color: 'var(--color-primary)', display: 'inline-flex' }}>{icon}</span>
-        <span style={{ fontSize: 14, fontWeight: 600 }}>{title}</span>
-        {desc && (
-          <span
-            style={{
-              fontSize: 11,
-              color: 'var(--color-text-tertiary)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
+        <SettingsRow
+          label={currentModel?.name || '未选择模型'}
+          description={currentProvider?.name || '还没有可用的模型供应商'}
+          value={currentKey || undefined}
+        />
+        <SettingsDivider />
+        <div className="settings-row">
+          <div className="settings-row__main">
+            <div className="settings-row__label">切换默认模型</div>
+            <div className="settings-row__desc">选择后立即写入全局配置。</div>
+          </div>
+          <select
+            className="settings-select"
+            disabled={saving || options.length === 0}
+            onChange={(event) => {
+              const [providerId, modelId] = event.target.value.split('/');
+              if (!providerId || !modelId) return;
+              void apply(providerId, modelId);
             }}
+            value={currentKey}
           >
-            · {desc}
-          </span>
-        )}
-      </div>
-      {action}
-    </div>
-    {children}
-  </div>
+            {options.length === 0 && <option value="">未加载到模型</option>}
+            {options.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </SettingsSection>
+
+      {levels.length > 0 && selection && (
+        <SettingsSection
+          title="思考档位"
+          description="该模型自己的档位；切换模型时会自动选一个可用的初始档位。"
+        >
+          <div className="settings-row">
+            <div className="settings-row__main">
+              <div className="settings-row__label">默认档位</div>
+              <div className="settings-row__desc">
+                新建会话使用；已有会话在输入框里单独切换。
+              </div>
+            </div>
+            <Segmented
+              onChange={(level) => void apply(selection.providerId, selection.modelId, level)}
+              options={levels.map((level) => ({ value: level, label: reasoningLabel(level) }))}
+              value={currentLevel}
+            />
+          </div>
+        </SettingsSection>
+      )}
+    </>
   );
-};
-
-const iconBtnStyle: React.CSSProperties = {
-  width: 28,
-  height: 28,
-  borderRadius: 'var(--radius-sm)',
-  border: '1px solid var(--color-border-secondary)',
-  color: 'var(--color-text-secondary)',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-};
-
-const hintStyle: React.CSSProperties = {
-  padding: '18px 0',
-  fontSize: 12,
-  color: 'var(--color-text-tertiary)',
-  lineHeight: 1.6,
 };

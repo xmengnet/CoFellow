@@ -429,6 +429,19 @@ export const api = {
     }
   },
 
+  /** getSystemInfo 取设置首页设备卡需要的展示字段（与手机端同一接口）。 */
+  async getSystemInfo(): Promise<{
+    hostname?: string;
+    version?: string;
+    os?: string;
+    osId?: string;
+    osName?: string;
+    arch?: string;
+    workspacePath?: string;
+  }> {
+    return request('/api/system');
+  },
+
   // 8. 使用量聚合统计 (v1.4)
   async getUsage(range: '7d' | '30d' | 'all' = '7d'): Promise<UsageSnapshot> {
     return request<UsageSnapshot>(`/api/usage?range=${range}`);
