@@ -174,6 +174,8 @@ export const api = {
       modelId?: string;
       reasoningLevel?: string;
       permissionMode?: string;
+      /** 计划模式独立开关：与 permissionMode 分开提交（桌面/手机同语义）。 */
+      planEnabled?: boolean;
     }
   ): Promise<SnapshotResponse> {
     return request<SnapshotResponse>(`/api/sessions/${encodeURIComponent(id)}`, {

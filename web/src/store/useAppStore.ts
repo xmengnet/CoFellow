@@ -86,6 +86,8 @@ interface AppState {
   draftProject: ProjectItem | null;
   draftExecution?: {
     permissionMode?: string;
+    /** 计划模式是独立开关（不是权限档位），与桌面/手机同语义。 */
+    planEnabled?: boolean;
     providerId?: string;
     modelId?: string;
     reasoningLevel?: string;
@@ -194,6 +196,8 @@ interface AppState {
       modelId?: string;
       reasoningLevel?: string;
       permissionMode?: string;
+      /** 计划模式独立开关：与 permissionMode 分开提交（桌面/手机同语义）。 */
+      planEnabled?: boolean;
     }
   ) => Promise<void>;
   sendMessage: (text: string, attachments?: AttachmentMeta[]) => Promise<void>;
@@ -817,6 +821,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 updates.permissionMode !== undefined
                   ? updates.permissionMode
                   : snap.session.permissionMode,
+              planEnabled:
+                updates.planEnabled !== undefined
+                  ? updates.planEnabled
+                  : snap.session.planEnabled,
             },
           },
         });

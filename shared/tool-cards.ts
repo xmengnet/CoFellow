@@ -24,6 +24,7 @@ import { toolCategory, toolTitle } from './work-groups';
 import { hostOf, parseSearchOutput } from './tool-search-card';
 import {
   parseAgentInput,
+  subagentReportFromOutput,
   subagentStatusLabel,
   subagentSummaryFromOutput,
   subagentTypeLabel,
@@ -122,6 +123,10 @@ export interface AgentCard extends ToolCardBase {
   running: boolean;
   /** 只读子会话 ID：有值时卡片可点开完整时间线。 */
   childSessionId?: string;
+  /** 任务提示词（Agent 入参 prompt）：详情兜底视图展示「任务」。 */
+  prompt?: string;
+  /** 完整报告（工具输出）：子会话没有落盘消息时兜底展示。 */
+  report?: string;
 }
 
 export type ToolCard = SearchCard | FetchCard | BashCard | FileCard | AgentCard | GenericCard;
@@ -236,6 +241,8 @@ export function buildAgentCard(tool: ToolView, match?: SubagentDirectoryItem | n
   const typeLabel = subagentTypeLabel(typeRaw);
   const fallbackStatus =
     base.status === 'running' ? 'running' : base.status === 'error' ? 'failed' : undefined;
+  const prompt = parsed.prompt;
+  const report = subagentReportFromOutput(tool.output);
   return {
     ...base,
     kind: 'agent',
@@ -246,6 +253,8 @@ export function buildAgentCard(tool: ToolView, match?: SubagentDirectoryItem | n
     background: /launched in background/i.test(tool.output || ''),
     running: match?.running ?? base.status === 'running',
     ...(match?.childSessionId ? { childSessionId: match.childSessionId } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(report ? { report } : {}),
   };
 }
 
