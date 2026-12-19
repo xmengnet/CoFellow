@@ -166,6 +166,69 @@ func TestEffortSliderGradientAtTopLevel(t *testing.T) {
 	}
 }
 
+// trackExtent 返回轨道在指定行上的左右边界。
+//
+// 浅色主题下轨道（FillTertiary）与画布底色的差异只有约 24（8-bit），
+// 用 trackRow 的 24 阈值会把轨道本身漏掉，这里放宽到 10。
+func trackExtent(img image.Image, y int) (int, int) {
+	b := img.Bounds()
+	bgR, bgG, bgB, _ := img.At(b.Min.X+1, b.Min.Y+1).RGBA()
+	minX, maxX := b.Max.X, -1
+	for x := b.Min.X; x < b.Max.X; x++ {
+		r, g, bl, _ := img.At(x, y).RGBA()
+		if diff16(r, bgR)+diff16(g, bgG)+diff16(bl, bgB) > 10 {
+			if x < minX {
+				minX = x
+			}
+			if x > maxX {
+				maxX = x
+			}
+		}
+	}
+	return minX, maxX
+}
+
+// TestEffortSliderUnreachedDotsUseThemeAccent 断言未到达的档位圆点在浅色主题下可见。
+//
+// 回归：圆点曾用 28% 白色画在浅色轨道上，几乎与轨道同色，用户会误以为
+// 滑杆只有已填充段那几个档位（实际有 6 档）。
+func TestEffortSliderUnreachedDotsUseThemeAccent(t *testing.T) {
+	const levels = 6
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		tk := theme.TokensOf(c)
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			renderEffortSlider(c, tk, levels, 0, func(int) {})
+		})
+	}, 360, 80, ui.TesterOptions{Dark: false})
+	for i := 0; i < 12; i++ {
+		tt.Frame()
+	}
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("no frame rendered")
+	}
+
+	y := trackRow(img)
+	x0, x1 := trackExtent(img, y)
+	inset := int(effortKnobDiameter / 2)
+	trackW := x1 - x0 - 2*inset
+	if trackW <= 0 {
+		t.Fatalf("track too narrow: x0=%d x1=%d", x0, x1)
+	}
+
+	// active=0：第 4~6 个点都在未填充段，必须与轨道底色有明显差异。
+	for i := 3; i < levels; i++ {
+		cx := x0 + inset + trackW*i/(levels-1)
+		prev := x0 + inset + trackW*(i-1)/(levels-1)
+		mid := (prev + cx) / 2 // 两点之间的纯轨道底色
+		dr, dg, db, _ := img.At(cx, y).RGBA()
+		br, bg, bb, _ := img.At(mid, y).RGBA()
+		if diff16(dr, br)+diff16(dg, bg)+diff16(db, bb) < 20 {
+			t.Fatalf("unreached dot %d at x=%d is indistinguishable from the track", i, cx)
+		}
+	}
+}
+
 // TestEffortSliderClickSelectsNearestLevel 断言点击轨道会换算成最近档位。
 func TestEffortSliderClickSelectsNearestLevel(t *testing.T) {
 	var selected = -1
@@ -221,5 +284,86 @@ func TestEffortSliderKnobFollowsAnimate(t *testing.T) {
 	}
 	if fracs[2] != 1 {
 		t.Fatalf("highest level should converge to 1, got %v", fracs[2])
+	}
+}
+
+// brightestX 返回轨道行上最亮像素的 x：白色滑块是纯白，比填充和扫光都亮。
+func brightestX(img image.Image) int {
+	b := img.Bounds()
+	y := trackRow(img)
+	best, bestX := 0, -1
+	for x := b.Min.X; x < b.Max.X; x++ {
+		r, g, bl, _ := img.At(x, y).RGBA()
+		lum := int(r>>8) + int(g>>8) + int(bl>>8)
+		if lum > best {
+			best, bestX = lum, x
+		}
+	}
+	return bestX
+}
+
+// TestEffortSliderKnobSpringOvershoots 断言换档时滑块会先冲过目标再回弹。
+//
+// 回归：旧实现是 160ms 的 EaseOut，滑块只会减速到位，没有回弹。
+func TestEffortSliderKnobSpringOvershoots(t *testing.T) {
+	active := 0
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		tk := theme.TokensOf(c)
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			renderEffortSlider(c, tk, 4, active, func(int) {})
+		})
+	}, 360, 80, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+
+	// 0 → 2（4 档的中间档）：目标不在两端，弹簧的过冲不会被夹住。
+	active = 2
+	tt.Frame()
+	maxX := 0
+	for i := 0; i < 40; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		if x := brightestX(tt.Image()); x > maxX {
+			maxX = x
+		}
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	finalX := brightestX(tt.Image())
+	if maxX <= finalX+2 {
+		t.Fatalf("knob should overshoot its target: max=%d final=%d", maxX, finalX)
+	}
+}
+
+// TestEffortSliderMaxLevelSweeps 断言最高档有从左到右的循环扫光：
+// 同一像素在扫光经过前后亮度不同。
+func TestEffortSliderMaxLevelSweeps(t *testing.T) {
+	const levels = 4
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		tk := theme.TokensOf(c)
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			renderEffortSlider(c, tk, levels, levels-1, func(int) {})
+		})
+	}, 360, 80, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+
+	img := tt.Image()
+	y := trackRow(img)
+	x0, x1 := trackExtent(img, y)
+	mid := (x0 + x1) / 2
+	r0, g0, b0, _ := img.At(mid, y).RGBA()
+
+	// 再走 700ms（总计约半个周期）光带扫到轨道中部。
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	img = tt.Image()
+	r1, g1, b1, _ := img.At(mid, y).RGBA()
+
+	if diff16(r0, r1)+diff16(g0, g1)+diff16(b0, b1) < 10 {
+		t.Fatalf("max-level sweep did not move: before=(%d,%d,%d) after=(%d,%d,%d)",
+			r0>>8, g0>>8, b0>>8, r1>>8, g1>>8, b1>>8)
 	}
 }

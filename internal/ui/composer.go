@@ -1317,13 +1317,10 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 			}
 			// toggle 形态没有「强度」，显示开/关而不是档位名。
 			if mode == config.ModelReasoningModeToggle {
-				display.Text(c, reasoningToggleLabel(app.ThoughtLevel), display.TextProps{
-					FontSize: FontSmall, Strong: true,
-				}).TextColor(tk.Text)
+				renderEffortLevelText(c, tk, reasoningToggleLabel(app.ThoughtLevel))
 				return
 			}
-			display.Text(c, app.ThoughtLevel, display.TextProps{FontSize: FontSmall, Strong: true}).
-				TextColor(tk.Text)
+			renderEffortLevelText(c, tk, app.ThoughtLevel)
 		})
 
 		if !ok || len(levels) == 0 {

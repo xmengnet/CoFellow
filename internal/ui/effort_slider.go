@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
@@ -18,7 +19,7 @@ import (
 //
 // 旧实现是窄面板里的分段细条（每段一个 3px 短棒），既看不出层级，也没有配色与动效。
 // 这里改成自绘轨道：一次绘制圆角宽轨 + 分级填充 + 轨道上的档位圆点 + 白色滑块，
-// 位置变化走 ui.Animate，因此拖动/点击切换都有滑动过渡。
+// 位置变化走弹簧动画，因此拖动/点击切换都有回弹过渡。
 
 const (
 	// effortTrackHeight 是轨道高度；原版 h-8 ≈ 32px，这里取更紧凑的 24px。
@@ -27,7 +28,35 @@ const (
 	effortKnobDiameter float32 = 18
 	// effortDotDiameter 是轨道上档位圆点的直径（比滑块小一圈）。
 	effortDotDiameter float32 = 6
+	// effortSweepPeriod 是最高档扫光的循环周期。
+	effortSweepPeriod = 2600 * time.Millisecond
 )
+
+// effortKnobSpring 是滑块换档的弹簧：比原来的 160ms 缓动更有回弹感，
+// 快速连点时保留速度，不会每次从零起步。
+var effortKnobSpring = ui.Animation{Spring: ui.SpringOptions{
+	Duration: 360 * time.Millisecond,
+	Bounce:   0.2,
+}}
+
+// effortDotKey 是每个档位圆点缩放动画的键。
+type effortDotKey int
+
+// effortLevelTextWidth 是档位文字的固定宽度：最宽是「最高」「关闭」两个汉字。
+const effortLevelTextWidth float32 = 30
+
+// renderEffortLevelText 渲染档位文字，切换时做从上到下的滚动动画。
+//
+// 固定宽度 + 右对齐：档位名长短不一（低/最高），不固定宽度会让标题行左右跳动。
+// ContentTransition 的 Numeric 模式只滚动变化的字符，Down 让新文字从上方滑入。
+func renderEffortLevelText(c *ui.Context, tk *theme.Tokens, label string) {
+	ui.Row(c).Width(effortLevelTextWidth).Justify(ui.End).Clip().Children(func() {
+		display.Text(c, label, display.TextProps{FontSize: FontSmall, Strong: true}).
+			SingleLine().
+			TextColor(tk.Text).
+			ContentTransition(ui.ContentTransition{Numeric: true, Down: true})
+	})
+}
 
 // effortPalette 返回某一档位对应的强调色。
 //
@@ -65,7 +94,7 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 		active = levels - 1
 	}
 
-	// 目标位置比例（0..1）：Animate 会在档位切换时把滑块平滑移过去。
+	// 目标位置比例（0..1）：弹簧会在档位切换时把滑块平滑移过去。
 	fracTarget := float32(0)
 	if levels > 1 {
 		fracTarget = float32(active) / float32(levels-1)
@@ -73,12 +102,28 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 
 	track := ui.Box(c).FillWidth().Height(effortTrackHeight).Radius(effortTrackHeight / 2).
 		Cursor(ui.CursorPointer).Label("思考强度滑杆").Focusable().Role(ui.RoleSlider)
-	// 滑块位置动画：切换档位时用 160ms ease-out 滑过去。
-	// Animate 在通道首次创建时直接返回 target（不是 0），因此首帧就有正确位置，
-	// 之后每次换档都在旧位置与新位置之间过渡。
-	animFrac := track.Animate("effort-knob", fracTarget, 160*time.Millisecond)
-	// 颜色同样做过渡，避免换档时填充色突跳。
-	_, gradTo, isGradient := effortPalette(active, levels)
+	// 滑块位置：弹簧动画，换档时带一点回弹；快速连点保留速度。
+	animFrac := track.AnimateTo("effort-knob", fracTarget, effortKnobSpring)
+	// 填充色同样做过渡，避免换档时颜色突跳。
+	fillFrom, gradTo, isGradient := effortPalette(active, levels)
+	animFrom := track.AnimateColor("effort-fill", fillFrom, ui.Animation{
+		Duration: 220 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	})
+	// 每个圆点的缩放：越过它时放大到 1.5 倍，退回时缩回。
+	dotScales := make([]float32, levels)
+	for i := range dotScales {
+		target := float32(0)
+		if animFrac >= float32(i)/float32(levels-1) {
+			target = 1
+		}
+		dotScales[i] = track.Animate(effortDotKey(i), target, 180*time.Millisecond)
+	}
+	// 最高档：从左到右循环扫光。sweep < 0 表示不画。
+	sweep := float32(-1)
+	if active == levels-1 {
+		sweep = track.Loop("effort-sweep", effortSweepPeriod, ui.EaseInOut)
+	}
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
 		// Draw 每帧都会拿到本帧的盒子，用它把宽度缓存给点击换算使用
@@ -94,6 +139,8 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 
 		// 2. 已到达的部分：按档位着色；最高档用绿→蓝渐变。
 		knobX := r.X + inset + trackW*animFrac
+		// 弹簧会过冲：把滑块夹在轨道内，避免滑出面板。
+		knobX = max(r.X+inset, min(knobX, r.X+r.W-inset))
 		if filled := knobX - r.X; filled > 0 {
 			fillRect := ui.Rect{X: r.X, Y: r.Y, W: filled, H: r.H}
 			if isGradient {
@@ -103,27 +150,45 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 					Angle: 90, // 从左到右
 				}, radius)
 			} else {
-				from, _, _ := effortPalette(active, levels)
-				p.Fill(fillRect, from, radius)
+				p.Fill(fillRect, animFrom, radius)
 			}
 		}
 
-		// 3. 档位圆点：两端及各等分刻度位置均绘制小圆点，越过它时用白色提高对比。
+		// 3. 最高档扫光：一条柔和的白色光带从左到右循环，裁在轨道内。
+		if sweep >= 0 {
+			bandW := r.W * 0.55
+			x := r.X - bandW + (r.W+bandW)*sweep
+			p.Clip(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H}, radius, func() {
+				p.FillGradient(ui.Rect{X: x, Y: r.Y, W: bandW, H: r.H}, ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{
+						{Color: ui.RGBA(255, 255, 255, 0), At: 0},
+						{Color: ui.RGBA(255, 255, 255, 0.5), At: 0.5},
+						{Color: ui.RGBA(255, 255, 255, 0), At: 1},
+					},
+				}, 0)
+			})
+		}
+
+		// 4. 档位圆点：两端及各等分刻度位置均绘制小圆点，越过它时用白色提高对比。
+		// 未到达的圆点用主题强调色（tk.Blue）半透明绘制：之前是 28% 白色，
+		// 在浅色主题的浅色轨道上几乎不可见，用户会误以为滑杆只有已填充段那几个档位。
 		for i := 0; i < levels; i++ {
 			dotFrac := float32(i) / float32(levels-1)
 			cx := r.X + inset + trackW*dotFrac
 			cy := r.Y + r.H/2
-			dot := ui.RGBA(255, 255, 255, 0.28)
+			dot := tk.Blue.Alpha(0.6)
 			if animFrac >= dotFrac {
 				dot = ui.RGBA(255, 255, 255, 0.75)
 			}
+			d := effortDotDiameter * (1 + 0.5*dotScales[i])
 			p.Fill(ui.Rect{
-				X: cx - effortDotDiameter/2, Y: cy - effortDotDiameter/2,
-				W: effortDotDiameter, H: effortDotDiameter,
-			}, dot, effortDotDiameter/2)
+				X: cx - d/2, Y: cy - d/2,
+				W: d, H: d,
+			}, dot, d/2)
 		}
 
-		// 4. 白色滑块：带一圈柔和阴影，让它从轨道上浮起来。
+		// 5. 白色滑块：带一圈柔和阴影，让它从轨道上浮起来。
 		cy := r.Y + r.H/2
 		p.Fill(ui.Rect{
 			X: knobX - knobRadius, Y: cy - knobRadius - 1,
