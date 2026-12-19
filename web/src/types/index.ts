@@ -352,74 +352,81 @@ export interface WorkspaceFileResponse {
 }
 
 // ---------- v1.4 使用统计 ----------
-// 注意：internal/usage 的结构体没有 json tag，字段按 Go 导出名序列化。
+// 字段名以 internal/usage 的 json tag 为准（camelCase）。旧版本这里按 Go
+// 导出名（PascalCase）声明，与真实响应不一致，导致 Web 使用统计整页空白。
 export interface UsageSummary {
-  TotalTokens: number;
-  InputTokens: number;
-  OutputTokens: number;
-  CacheHitRate: number;
-  TotalSessions: number;
-  TotalTurns: number;
-  ToolCallCount: number;
-  ToolErrorRate: number;
-  ActiveDays: number;
-  CurrentStreakDays: number;
-  LongestStreakDays: number;
-  PeakDayTokens: number;
-  LongestSessionMs: number;
-  AvgTurnDurationMs: number;
-  FavoriteModel?: { ModelID: string; Tokens: number; Input: number; Output: number; Requests: number } | null;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheHitRate: number;
+  totalSessions: number;
+  totalTurns: number;
+  toolCallCount: number;
+  toolErrorRate: number;
+  activeDays: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  peakDayTokens: number;
+  longestSessionMs: number;
+  avgTurnDurationMs: number;
+  favoriteModel?: {
+    modelId: string;
+    tokens: number;
+    input: number;
+    output: number;
+    requests: number;
+  } | null;
 }
 
 export interface UsageHeatmapCell {
-  Date: string;
-  Level: number;
-  Tokens: number;
-  Turns: number;
-  ToolCalls: number;
-  Empty: boolean;
+  date: string;
+  level: number;
+  tokens: number;
+  turns: number;
+  toolCalls: number;
+  empty: boolean;
 }
 
 export interface UsageHeatmapWeek {
-  WeekIndex: number;
-  Days: UsageHeatmapCell[];
+  weekIndex: number;
+  days: UsageHeatmapCell[];
 }
 
 export interface UsageModel {
-  ModelID: string;
-  Tokens: number;
-  Input: number;
-  Output: number;
-  Requests: number;
+  modelId: string;
+  tokens: number;
+  input: number;
+  output: number;
+  requests: number;
 }
 
 export interface UsageTool {
-  Name: string;
-  Calls: number;
-  Errors: number;
-  TotalTimeMs: number;
+  name: string;
+  calls: number;
+  errors: number;
+  totalTimeMs: number;
 }
 
 export interface UsageSnapshot {
-  Range: '7d' | '30d' | 'all';
-  TimeZone: string;
-  GeneratedAt: string;
-  Summary: UsageSummary;
-  Heatmap: {
-    StartDate: string;
-    EndDate: string;
-    MaxTokens: number;
-    Weeks: UsageHeatmapWeek[];
+  range: '7d' | '30d' | 'all';
+  timeZone: string;
+  generatedAt: string;
+  summary: UsageSummary;
+  heatmap: {
+    startDate: string;
+    endDate: string;
+    maxTokens: number;
+    weeks: UsageHeatmapWeek[];
   };
-  DailyModelUsage: Array<{
-    Date: string;
-    Models: Array<{ ModelID: string; Tokens: number }>;
-    Total: number;
+  dailyModelUsage: Array<{
+    date: string;
+    models: Array<{ modelId: string; tokens: number }>;
+    total: number;
   }>;
-  Models: UsageModel[];
-  Tools: UsageTool[];
-  HasEstimated: boolean;
-  HasData: boolean;
+  models: UsageModel[];
+  tools: UsageTool[];
+  hasEstimated: boolean;
+  hasData: boolean;
 }
 
 // ---------- v1.4 计划与自动化 ----------

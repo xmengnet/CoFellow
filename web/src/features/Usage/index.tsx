@@ -62,14 +62,14 @@ export const UsageView: React.FC = () => {
   }, [range]);
 
   // 热力图按周排列（每列 7 天）
-  const weeks = useMemo(() => snapshot?.Heatmap?.Weeks || [], [snapshot]);
+  const weeks = useMemo(() => snapshot?.heatmap?.weeks || [], [snapshot]);
 
   const maxModelTokens = useMemo(() => {
-    const list = snapshot?.Models || [];
-    return list.reduce((acc, m) => Math.max(acc, m.Tokens), 0);
+    const list = snapshot?.models || [];
+    return list.reduce((acc, m) => Math.max(acc, m.tokens), 0);
   }, [snapshot]);
 
-  const summary = snapshot?.Summary;
+  const summary = snapshot?.summary;
 
   return (
     <div
@@ -112,7 +112,7 @@ export const UsageView: React.FC = () => {
             <div style={{ fontSize: 20, fontWeight: 600 }}>使用统计</div>
             <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)' }}>
               逐轮 Token 消耗、模型分布与工具调用效率
-              {snapshot?.TimeZone ? ` · ${snapshot.TimeZone}` : ''}
+              {snapshot?.timeZone ? ` · ${snapshot.timeZone}` : ''}
             </div>
           </div>
         </div>
@@ -192,11 +192,11 @@ export const UsageView: React.FC = () => {
           </div>
         )}
 
-        {snapshot && !snapshot.HasData && (
+        {snapshot && !snapshot.hasData && (
           <EmptyState />
         )}
 
-        {snapshot && snapshot.HasData && (
+        {snapshot && snapshot.hasData && (
           <>
             {/* 摘要指标卡 */}
             <div
@@ -210,26 +210,26 @@ export const UsageView: React.FC = () => {
               <StatCard
                 icon={<Coins size={14} />}
                 label="总 Token"
-                value={formatNumber(summary?.TotalTokens)}
-                hint={`输入 ${formatNumber(summary?.InputTokens)} · 输出 ${formatNumber(summary?.OutputTokens)}`}
+                value={formatNumber(summary?.totalTokens)}
+                hint={`输入 ${formatNumber(summary?.inputTokens)} · 输出 ${formatNumber(summary?.outputTokens)}`}
               />
               <StatCard
                 icon={<Activity size={14} />}
                 label="会话 / 轮次"
-                value={`${summary?.TotalSessions ?? 0} / ${summary?.TotalTurns ?? 0}`}
-                hint={`平均每轮 ${formatDuration(summary?.AvgTurnDurationMs)}`}
+                value={`${summary?.totalSessions ?? 0} / ${summary?.totalTurns ?? 0}`}
+                hint={`平均每轮 ${formatDuration(summary?.avgTurnDurationMs)}`}
               />
               <StatCard
                 icon={<Terminal size={14} />}
                 label="工具调用"
-                value={formatNumber(summary?.ToolCallCount)}
-                hint={`失败率 ${formatPercent(summary?.ToolErrorRate)}`}
+                value={formatNumber(summary?.toolCallCount)}
+                hint={`失败率 ${formatPercent(summary?.toolErrorRate)}`}
               />
               <StatCard
                 icon={<Flame size={14} />}
                 label="活跃天数"
-                value={`${summary?.ActiveDays ?? 0} 天`}
-                hint={`当前连续 ${summary?.CurrentStreakDays ?? 0} 天 · 最长 ${summary?.LongestStreakDays ?? 0} 天`}
+                value={`${summary?.activeDays ?? 0} 天`}
+                hint={`当前连续 ${summary?.currentStreakDays ?? 0} 天 · 最长 ${summary?.longestStreakDays ?? 0} 天`}
               />
             </div>
 
@@ -249,20 +249,20 @@ export const UsageView: React.FC = () => {
               }}
             >
               <span>
-                缓存命中率 <strong style={{ color: 'var(--color-text)' }}>{formatPercent(summary?.CacheHitRate)}</strong>
+                缓存命中率 <strong style={{ color: 'var(--color-text)' }}>{formatPercent(summary?.cacheHitRate)}</strong>
               </span>
               <span>
-                峰值单日 <strong style={{ color: 'var(--color-text)' }}>{formatNumber(summary?.PeakDayTokens)}</strong> tokens
+                峰值单日 <strong style={{ color: 'var(--color-text)' }}>{formatNumber(summary?.peakDayTokens)}</strong> tokens
               </span>
-              {summary?.FavoriteModel && (
+              {summary?.favoriteModel && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   主力模型{' '}
                   <strong style={{ color: 'var(--color-text)' }}>
-                    {summary.FavoriteModel.ModelID.split('/').pop()}
+                    {summary.favoriteModel.modelId.split('/').pop()}
                   </strong>
                 </span>
               )}
-              {snapshot.HasEstimated && (
+              {snapshot.hasEstimated && (
                 <span style={{ color: 'var(--color-warning)' }}>
                   含供应商未返回 usage 的估算轮次
                 </span>
@@ -270,20 +270,20 @@ export const UsageView: React.FC = () => {
             </div>
 
             {/* 热力图 */}
-            <Section title="Token 活动热力图" desc={`${snapshot.Heatmap.StartDate} → ${snapshot.Heatmap.EndDate}`}>
+            <Section title="Token 活动热力图" desc={`${snapshot.heatmap.startDate} → ${snapshot.heatmap.endDate}`}>
               <Heatmap weeks={weeks} />
             </Section>
 
             {/* 模型分布 */}
-            <Section title="模型消耗分布" desc={`共 ${snapshot.Models.length} 个模型`}>
-              {snapshot.Models.length === 0 ? (
+            <Section title="模型消耗分布" desc={`共 ${snapshot.models.length} 个模型`}>
+              {snapshot.models.length === 0 ? (
                 <EmptyRow text="本区间没有模型调用记录" />
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {snapshot.Models.map((m) => {
-                    const ratio = maxModelTokens > 0 ? m.Tokens / maxModelTokens : 0;
+                  {snapshot.models.map((m) => {
+                    const ratio = maxModelTokens > 0 ? m.tokens / maxModelTokens : 0;
                     return (
-                      <div key={m.ModelID}>
+                      <div key={m.modelId}>
                         <div
                           style={{
                             display: 'flex',
@@ -301,10 +301,10 @@ export const UsageView: React.FC = () => {
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            {m.ModelID}
+                            {m.modelId}
                           </span>
                           <span style={{ color: 'var(--color-text-tertiary)', flexShrink: 0 }}>
-                            {formatNumber(m.Tokens)} tokens · {m.Requests} 次
+                            {formatNumber(m.tokens)} tokens · {m.requests} 次
                           </span>
                         </div>
                         <div
@@ -333,7 +333,7 @@ export const UsageView: React.FC = () => {
 
             {/* 工具排行 */}
             <Section title="工具调用排行" desc="按调用次数排序">
-              {snapshot.Tools.length === 0 ? (
+              {snapshot.tools.length === 0 ? (
                 <EmptyRow text="本区间没有工具调用记录" />
               ) : (
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -347,29 +347,29 @@ export const UsageView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {snapshot.Tools.map((t) => (
-                      <tr key={t.Name} style={{ borderTop: '1px solid var(--color-border-secondary)' }}>
+                    {snapshot.tools.map((t) => (
+                      <tr key={t.name} style={{ borderTop: '1px solid var(--color-border-secondary)' }}>
                         <td style={{ padding: '7px 8px', fontFamily: 'var(--font-mono)' }}>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             <Zap size={11} color="var(--color-primary)" />
-                            {t.Name}
+                            {t.name}
                           </span>
                         </td>
-                        <td style={{ padding: '7px 8px', textAlign: 'right' }}>{t.Calls}</td>
+                        <td style={{ padding: '7px 8px', textAlign: 'right' }}>{t.calls}</td>
                         <td
                           style={{
                             padding: '7px 8px',
                             textAlign: 'right',
-                            color: t.Errors > 0 ? 'var(--color-error)' : 'var(--color-text-tertiary)',
+                            color: t.errors > 0 ? 'var(--color-error)' : 'var(--color-text-tertiary)',
                           }}
                         >
-                          {t.Errors}
+                          {t.errors}
                         </td>
                         <td style={{ padding: '7px 8px', textAlign: 'right', color: 'var(--color-text-secondary)' }}>
-                          {formatDuration(t.TotalTimeMs)}
+                          {formatDuration(t.totalTimeMs)}
                         </td>
                         <td style={{ padding: '7px 8px', textAlign: 'right', color: 'var(--color-text-secondary)' }}>
-                          {formatDuration(t.Calls > 0 ? t.TotalTimeMs / t.Calls : 0)}
+                          {formatDuration(t.calls > 0 ? t.totalTimeMs / t.calls : 0)}
                         </td>
                       </tr>
                     ))}
@@ -481,7 +481,7 @@ const EmptyState: React.FC = () => (
 );
 
 // 52 周 × 7 天活动网格（无第三方图表依赖）
-const Heatmap: React.FC<{ weeks: UsageSnapshot['Heatmap']['Weeks'] }> = ({ weeks }) => {
+const Heatmap: React.FC<{ weeks: UsageSnapshot['heatmap']['weeks'] }> = ({ weeks }) => {
   const [hover, setHover] = useState<{ date: string; tokens: number; turns: number } | null>(null);
 
   if (!weeks || weeks.length === 0) {
@@ -507,20 +507,20 @@ const Heatmap: React.FC<{ weeks: UsageSnapshot['Heatmap']['Weeks'] }> = ({ weeks
     <div>
       <div style={{ display: 'flex', gap: 3, overflowX: 'auto', paddingBottom: 4 }}>
         {weeks.map((week) => (
-          <div key={week.WeekIndex} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            {week.Days.map((day, dayIdx) => (
+          <div key={week.weekIndex} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {week.days.map((day, dayIdx) => (
               <div
-                key={`${week.WeekIndex}-${dayIdx}`}
+                key={`${week.weekIndex}-${dayIdx}`}
                 onMouseEnter={() =>
-                  setHover({ date: day.Date, tokens: day.Tokens, turns: day.Turns })
+                  setHover({ date: day.date, tokens: day.tokens, turns: day.turns })
                 }
                 onMouseLeave={() => setHover(null)}
                 style={{
                   width: 11,
                   height: 11,
                   borderRadius: 2,
-                  backgroundColor: levelColor(day.Level),
-                  opacity: day.Empty ? 0.45 : 1,
+                  backgroundColor: levelColor(day.level),
+                  opacity: day.empty ? 0.45 : 1,
                   cursor: 'default',
                 }}
               />
