@@ -129,6 +129,7 @@ export function ProjectGroup({
         <ChevronRight className="ui-group-header__chevron" size={14} />
         <span className="ui-group-header__icon">{groupIcon(group, collapsed)}</span>
         <span className="ui-group-header__name">{group.name}</span>
+        {project?.pinned && <Pin className="ui-group-header__pin" size={11} />}
         <span className="ui-group-header__count">{group.count}</span>
         {(isProject || group.kind === 'tasks') && (
           <span

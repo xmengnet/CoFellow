@@ -163,14 +163,18 @@ export function SessionRow({
       }
       active={active}
       description={description}
-      meta={
-        <>
-          {session.pinned && <Pin className="ui-nav-row__pin" size={11} />}
-          <span>{formatRelativeTime(session.updatedAt)}</span>
-        </>
-      }
+      meta={<span>{formatRelativeTime(session.updatedAt)}</span>}
       twoLine={Boolean(description)}
-      title={title}
+      title={
+        session.pinned ? (
+          <span className="ui-nav-row__title--pinned">
+            <Pin className="ui-nav-row__pin" size={11} />
+            <span className="ui-nav-row__title-text">{title}</span>
+          </span>
+        ) : (
+          title
+        )
+      }
       onClick={() => actions.selectSession(session.id)}
       onDoubleClick={() => actions.startRename(session.id)}
     />
