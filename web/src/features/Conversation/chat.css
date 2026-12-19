@@ -1126,6 +1126,9 @@
   position: relative;
   width: 100%;
   max-width: 960px;
+  /* 与 .chat-column 同一条中线：对话列居中时输入框也必须居中，
+     否则宽屏下输入框会贴在左侧、与正文错位。 */
+  margin: 0 auto;
   padding: 10px 16px 14px;
   box-sizing: border-box;
 }
@@ -1214,6 +1217,27 @@
 
 .chat-root .composer__perm-badge-btn:hover {
   color: var(--color-text);
+  background: var(--color-fill-secondary);
+}
+
+/* 计划模式开启时的可取消入口：与档位胶囊并列，点 X 即退出计划态。 */
+.chat-root .composer__plan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-full);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-primary);
+  background: var(--color-fill-tertiary);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.chat-root .composer__plan-pill:hover {
   background: var(--color-fill-secondary);
 }
 
@@ -1494,6 +1518,13 @@
   flex: none;
   margin-top: 2px;
   color: var(--color-text);
+}
+
+/* 计划模式是独立开关：与下方三档权限之间用分隔线隔开（桌面/手机同构）。 */
+.chat-root .perm-picker__divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border-secondary);
 }
 
 /* 模型选择弹出层（紧贴底栏覆盖在输入框上方，对齐图三） */
@@ -2675,6 +2706,78 @@
 
 .subagent-dialog__hint--error {
   color: var(--color-error);
+}
+
+/* 详情兜底视图：子会话没有落盘消息时展示任务/报告（对齐桌面
+   renderSubagentFallback 的分组框观感）。 */
+.subagent-dialog__fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 2px;
+}
+
+.subagent-dialog__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+}
+
+.subagent-dialog__status {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-fill-quaternary);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.subagent-dialog__status[data-status='running'] {
+  color: var(--color-primary);
+}
+
+.subagent-dialog__section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--radius-md);
+  background: var(--color-fill-quaternary);
+}
+
+.subagent-dialog__section h4 {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.subagent-dialog__section p,
+.subagent-dialog__section pre {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.subagent-dialog__section code {
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.subagent-dialog__section pre {
+  max-height: 360px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .chat-root .composer-status__dot[data-status='error'] {

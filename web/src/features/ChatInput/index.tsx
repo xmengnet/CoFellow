@@ -53,14 +53,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// 严格对齐图一：4 个执行模式及其规范命名与副标题
+// 权限档位：与桌面 availableModes / 手机 PERMISSION_MODES 对齐。
+//
+// 计划模式**不是档位**：它是与档位并列的独立开关（桌面在面板首行用方框
+// 勾选，手机在模式菜单首行）。旧 Web 把 plan 当第四档提交，后端虽做了
+// 「plan → build + planEnabled」兼容，但切走档位时 planEnabled 不会关，
+// 表现为「选了计划模式后永远在计划态」。这里按桌面语义拆开。
 const PERMISSION_MODES = [
-  {
-    id: 'plan',
-    label: '计划模式',
-    icon: Lightbulb,
-    desc: '编辑前先出计划。',
-  },
   {
     id: 'build',
     label: '变更前确认',
@@ -471,13 +470,31 @@ export const ChatInput: React.FC = () => {
     isToggle, reasoningEnabled, toggleOffLevel, toggleOnLevel,
   ]);
 
-  // 当前权限模式
+  // 当前权限模式：草稿本地选择优先，会话读快照；都没有时跟随桌面默认配置
+  // （再兜底到 config.DefaultPermissionMode = build）。
+  const configPermissionMode = config?.config?.permission?.mode;
   const currentPermissionMode =
     (isDraft ? draftExecution?.permissionMode : activeSnapshot?.session?.permissionMode) ||
-    'guarded';
+    (typeof configPermissionMode === 'string' ? configPermissionMode : '') ||
+    'build';
   const activePermModeConfig =
-    PERMISSION_MODES.find((m) => m.id === currentPermissionMode) || PERMISSION_MODES[2];
+    PERMISSION_MODES.find((m) => m.id === currentPermissionMode) || PERMISSION_MODES[0];
   const PermIcon = activePermModeConfig.icon;
+
+  // 计划模式：独立开关，与权限档位互不兼职；缺省跟随桌面配置（默认 true）。
+  const configPlanEnabled = config?.config?.permission?.planEnabled;
+  const planEnabled =
+    (isDraft ? draftExecution?.planEnabled : activeSnapshot?.session?.planEnabled) ??
+    (typeof configPlanEnabled === 'boolean' ? configPlanEnabled : true);
+
+  // 计划开关的唯一写入口：草稿写本地，会话写后端（PATCH planEnabled）。
+  const setPlanEnabled = (enabled: boolean) => {
+    if (isDraft) {
+      setDraftExecution({ planEnabled: enabled });
+    } else if (activeSessionId) {
+      void updateSessionMeta(activeSessionId, { planEnabled: enabled });
+    }
+  };
 
   // 过滤显示的模型列表
   const displayedModels = useMemo(() => {
@@ -570,6 +587,22 @@ export const ChatInput: React.FC = () => {
         {permissionPickerOpen && (
           <div ref={permRef} className="perm-picker" onClick={(e) => e.stopPropagation()}>
             <div className="perm-picker__list">
+              {/* 首行：计划模式独立开关（与桌面面板首行勾选项、手机模式菜单首行同构）。
+                  它不关闭面板：用户可以先勾计划，再选档位。 */}
+              <button
+                type="button"
+                className="perm-picker__item"
+                data-selected={planEnabled || undefined}
+                onClick={() => setPlanEnabled(!planEnabled)}
+              >
+                <Lightbulb size={18} className="perm-picker__item-icon" />
+                <div className="perm-picker__item-info">
+                  <span className="perm-picker__item-name">计划模式</span>
+                  <span className="perm-picker__item-desc">编辑前先出计划。</span>
+                </div>
+                {planEnabled && <Check size={16} className="perm-picker__item-check" />}
+              </button>
+              <div className="perm-picker__divider" />
               {PERMISSION_MODES.map((mode) => {
                 const IconComp = mode.icon;
                 const isSelected = mode.id === currentPermissionMode;
@@ -875,7 +908,7 @@ export const ChatInput: React.FC = () => {
 
             <button
               className="composer__perm-badge-btn"
-              title="切换当前会话模式（计划模式 / 变更前确认 / 自主模式 / 完全访问）"
+              title="切换当前会话权限档位（变更前确认 / 自主模式 / 完全访问）"
               type="button"
               onClick={() => setPermissionPickerOpen((v) => !v)}
             >
@@ -883,6 +916,21 @@ export const ChatInput: React.FC = () => {
               <span>{activePermModeConfig.label}</span>
               <ChevronDown size={12} />
             </button>
+
+            {/* 计划模式是独立开关：开启时在档位胶囊右侧给出可取消入口
+                （与桌面 composer 的「取消计划模式」pill 同语义）。 */}
+            {planEnabled && (
+              <button
+                className="composer__plan-pill"
+                title="取消计划模式"
+                type="button"
+                onClick={() => setPlanEnabled(false)}
+              >
+                <Lightbulb size={12} />
+                <span>计划模式</span>
+                <X size={11} />
+              </button>
+            )}
           </div>
 
           {/* 右侧控制区：上下文水位 / 模型选择 / 发送按钮（对齐图七） */}

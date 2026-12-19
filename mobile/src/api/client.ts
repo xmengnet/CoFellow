@@ -31,6 +31,7 @@ import type {
   KnowledgeHit,
   KnowledgeImportResult,
   KnowledgeItem,
+  MCPServerView,
   MemoryEntry,
   MemoryItem,
   MemorySettings,
@@ -39,6 +40,8 @@ import type {
   PendingInteraction,
   PluginCommandItem,
   PluginItem,
+  PluginMarketplaceItem,
+  PluginMarketplacesResponse,
   ProjectItem,
   ProjectsResponse,
   QueueResponse,
@@ -55,6 +58,7 @@ import type {
   SystemInfo,
   UploadFile,
   UsageRange,
+  UserInstructions,
   UsageSnapshot,
   WorkspaceFileEntry,
   WorkspaceFileResponse,
@@ -717,6 +721,97 @@ export class Client {
       method: 'POST',
       body: JSON.stringify({ enabled, scope: 'user' }),
     });
+  }
+
+  /** getUserInstructions 读个性化指令（AGENTS.md）。 */
+  async getUserInstructions(): Promise<UserInstructions> {
+    return this.request<UserInstructions>('/api/settings/user-instructions');
+  }
+
+  /** saveUserInstructions 写个性化指令；返回服务端规范化后的正文与路径。 */
+  async saveUserInstructions(
+    content: string,
+  ): Promise<{ ok: boolean; content: string; filePath: string }> {
+    return this.request<{ ok: boolean; content: string; filePath: string }>(
+      '/api/settings/user-instructions',
+      { method: 'PUT', body: JSON.stringify({ content }) },
+    );
+  }
+
+  /** getMcpServers 取 MCP 服务器列表（含运行态）。 */
+  async getMcpServers(): Promise<MCPServerView[]> {
+    const res = await this.request<{ servers?: MCPServerView[] }>('/api/mcp/servers');
+    return res.servers ?? [];
+  }
+
+  /** saveMcpServer 新增或更新一条 MCP 服务器配置。 */
+  async saveMcpServer(
+    name: string,
+    server: Record<string, unknown>,
+  ): Promise<{ ok: boolean; name: string }> {
+    return this.request<{ ok: boolean; name: string }>('/api/mcp/servers', {
+      method: 'PUT',
+      body: JSON.stringify({ name, server }),
+    });
+  }
+
+  /** deleteMcpServer 删除一条 MCP 服务器配置。 */
+  async deleteMcpServer(name: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/mcp/servers?name=${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /** reconnectMcpServer 让服务端重新握手一条 MCP 服务器。 */
+  async reconnectMcpServer(name: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('/api/mcp/servers/reconnect', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  /** testMcpServer 在保存前试连一条 MCP 配置。 */
+  async testMcpServer(
+    server: Record<string, unknown>,
+  ): Promise<{ ok: boolean; tools?: string[]; error?: string }> {
+    return this.request<{ ok: boolean; tools?: string[]; error?: string }>(
+      '/api/mcp/servers/test',
+      { method: 'POST', body: JSON.stringify({ server }) },
+    );
+  }
+
+  /** getPluginMarketplaces 取市场源与市场插件清单。 */
+  async getPluginMarketplaces(): Promise<PluginMarketplacesResponse> {
+    return this.request<PluginMarketplacesResponse>('/api/plugins/marketplaces');
+  }
+
+  /** refreshPluginMarketplaces 强制刷新市场源。 */
+  async refreshPluginMarketplaces(): Promise<{ ok: boolean; refreshed: number }> {
+    return this.request<{ ok: boolean; refreshed: number }>(
+      '/api/plugins/marketplaces/refresh',
+      { method: 'POST', body: '{}' },
+    );
+  }
+
+  /** installPlugin 从市场安装一个插件。 */
+  async installPlugin(params: {
+    id?: string;
+    name: string;
+    marketplace?: string;
+  }): Promise<{ ok: boolean; message: string; plugin?: PluginMarketplaceItem }> {
+    return this.request<{ ok: boolean; message: string; plugin?: PluginMarketplaceItem }>(
+      '/api/plugins/install',
+      { method: 'POST', body: JSON.stringify(params) },
+    );
+  }
+
+  /** deletePlugin 卸载一个用户安装的插件。 */
+  async deletePlugin(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request<{ ok: boolean; id: string }>(
+      `/api/plugins/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
   }
 
   /** listArchivedSessions 取归档会话列表。 */

@@ -141,8 +141,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'advanced',
     title: '高级',
-    // Web 独有的能力：手机端（RN）暂未实现，等 Web 成为手机入口后自然可用。
-    platforms: ['web'],
+    // 两端都有：Web 先落地，手机端已补齐同一组页面（instructions / mcp / market）。
     entries: [
       {
         id: 'instructions',

@@ -1758,3 +1758,24 @@
   font-size: 15px;
   font-weight: 600;
 }
+
+/* 置顶任务：pin 放在标题前（对齐桌面 leading slot），悬停/选中时也始终可见；
+   时间戳仍留在右侧 meta，悬停时让位给操作按钮。 */
+.ui-nav-row__title--pinned {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ui-nav-row__title--pinned .ui-nav-row__title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 置顶项目：分组标题后的小 pin，解释「为什么这个项目排在最前」。 */
+.ui-group-header__pin {
+  flex: none;
+  color: var(--color-text-tertiary);
+}

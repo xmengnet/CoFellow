@@ -104,7 +104,18 @@ export function ToolCallRow({ tool }: ToolCallRowProps) {
     return (
       <AgentRow
         card={card}
-        onOpen={() => openSubagent(card.childSessionId, card.title)}
+        onOpen={() =>
+          openSubagent({
+            childSessionId: card.childSessionId,
+            title: card.title,
+            typeLabel: card.typeLabel,
+            statusText: card.statusText,
+            running: card.running,
+            prompt: card.prompt,
+            report: card.report,
+            summary: card.summary,
+          })
+        }
       />
     );
   }
@@ -181,7 +192,6 @@ function DetailBlock({ input, output, isError }: { input: string; output: string
 }
 
 function AgentRow({ card, onOpen }: { card: AgentCard; onOpen: () => void }) {
-  const openable = Boolean(card.childSessionId);
   const status: 'running' | 'error' | 'done' = card.running
     ? 'running'
     : card.statusText === '失败'
@@ -198,25 +208,21 @@ function AgentRow({ card, onOpen }: { card: AgentCard; onOpen: () => void }) {
       <span className="chat-tool__agent-status" data-status={status}>
         {card.statusText}
       </span>
-      {openable && <span className="chat-tool__open">查看</span>}
+      {/* 与桌面一致：整行始终可点。childSessionId 还没落盘时打开兜底视图
+          （任务/报告），而不是把卡片做成不可点的死行。 */}
+      <span className="chat-tool__open">查看</span>
     </>
   );
   return (
     <div className="chat-tool chat-tool--agent">
-      {openable ? (
-        <button
-          className="chat-tool__toggle"
-          onClick={onOpen}
-          title="查看子智能体时间线"
-          type="button"
-        >
-          {content}
-        </button>
-      ) : (
-        <div className="chat-tool__toggle" title={card.title}>
-          {content}
-        </div>
-      )}
+      <button
+        className="chat-tool__toggle"
+        onClick={onOpen}
+        title="查看子智能体时间线"
+        type="button"
+      >
+        {content}
+      </button>
       {card.summary && <div className="chat-tool__agent-summary">{card.summary}</div>}
     </div>
   );

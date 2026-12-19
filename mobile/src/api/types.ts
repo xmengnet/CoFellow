@@ -996,6 +996,69 @@ export interface KnowledgeImportResult {
   items?: KnowledgeItem[];
 }
 
+/** UserInstructions 是个性化指令（AGENTS.md）的读写结果。 */
+export interface UserInstructions {
+  content: string;
+  filePath: string;
+  truncated: boolean;
+  maxBytes: number;
+  fileName: string;
+}
+
+/** MCPServerView 是 /api/mcp/servers 的一条服务器视图。 */
+export interface MCPServerView {
+  name: string;
+  type?: string;
+  url?: string;
+  command: string;
+  args?: string[];
+  envKeys?: string[];
+  headerKeys?: string[];
+  timeoutMs?: number;
+  protocolVersion?: string;
+  scope?: string;
+  projectId?: string;
+  projectName?: string;
+  projectPath?: string;
+  disabled: boolean;
+  state?: string;
+  toolCount?: number;
+  tools?: string[];
+  error?: string;
+}
+
+/** PluginMarketplaceItem 是市场里的一条插件。 */
+export interface PluginMarketplaceItem {
+  id: string;
+  name: string;
+  displayName: string;
+  description: string;
+  category?: string;
+  marketplace: string;
+  version?: string;
+  icon?: string;
+  componentTypes?: string[];
+  tags?: string[];
+  publisherType?: string;
+  installed: boolean;
+  enabled: boolean;
+  builtin: boolean;
+  installPath?: string;
+}
+
+export interface MarketplaceSource {
+  id: string;
+  name: string;
+  type: string;
+  url?: string;
+}
+
+export interface PluginMarketplacesResponse {
+  count: number;
+  marketplaces: MarketplaceSource[];
+  plugins: PluginMarketplaceItem[];
+}
+
 // ── shared 契约防漂移 ───────────────────────────────────────────────
 // shared/ 里的渲染纯函数（history/stream/status/work-groups）只吃
 // shared/contract.ts 声明的字段子集。下面两条断言在编译期强制：

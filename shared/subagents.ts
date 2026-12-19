@@ -124,8 +124,12 @@ export function subagentTypeLabel(type?: string): string {
 }
 
 /** parseAgentInput 解析 Agent 工具的展示字段；入参是 JSON 字符串。 */
-export function parseAgentInput(input: string): { type: string; description: string } {
-  if (!input?.trim()) return { type: '', description: '' };
+export function parseAgentInput(input: string): {
+  type: string;
+  description: string;
+  prompt: string;
+} {
+  if (!input?.trim()) return { type: '', description: '', prompt: '' };
   try {
     const obj = JSON.parse(input) as Record<string, unknown>;
     const type =
@@ -137,10 +141,40 @@ export function parseAgentInput(input: string): { type: string; description: str
             ? obj.type
             : '';
     const description = typeof obj.description === 'string' ? obj.description : '';
-    return { type: type.trim(), description: description.trim() };
+    const prompt = typeof obj.prompt === 'string' ? obj.prompt : '';
+    return { type: type.trim(), description: description.trim(), prompt: prompt.trim() };
   } catch {
-    return { type: '', description: '' };
+    return { type: '', description: '', prompt: '' };
   }
+}
+
+/**
+ * subagentReportFromOutput 从 Agent 工具输出里取完整报告。
+ *
+ * 与桌面 internal/ui/subagent_card.go 的 subagentReport 同口径：
+ * hand-back 跳两行头、旧 Report 取 `=== ` 之后、后台启动回执不是结果。
+ * 详情页的兜底视图（子会话没有落盘消息时）用它展示报告正文。
+ */
+export function subagentReportFromOutput(output: string): string {
+  const text = output?.trim() ?? '';
+  if (!text) return '';
+  if (text.startsWith('[Subagent hand-back]')) {
+    const lines = text.split('\n');
+    // 头部固定两行：来源声明 + 「下面是报告」说明；其余是缩进正文。
+    if (lines.length <= 2) return '';
+    return lines
+      .slice(2)
+      .map((line) => line.replace(/^ {2}/, ''))
+      .join('\n')
+      .trim();
+  }
+  if (text.startsWith('=== Subagent')) {
+    const index = text.indexOf('===\n');
+    if (index >= 0) return text.slice(index + 4).trim();
+  }
+  if (text.includes('launched in background')) return '';
+  // 其它格式（错误回执等）按原样展示：宁可多显示，也不要吞掉模型给的内容。
+  return text;
 }
 
 /**
@@ -151,17 +185,7 @@ export function parseAgentInput(input: string): { type: string; description: str
  * `=== ` 之后、其它格式取首个非空行。
  */
 export function subagentSummaryFromOutput(output: string): string {
-  const text = output?.trim() ?? '';
-  if (!text) return '';
-  if (text.includes('launched in background')) return '';
-  let body = text;
-  if (text.startsWith('[Subagent hand-back]')) {
-    body = text.split('\n').slice(2).join('\n');
-  } else if (text.startsWith('=== Subagent')) {
-    const index = text.indexOf('===\n');
-    if (index >= 0) body = text.slice(index + 4);
-  }
-  return firstSummaryLine(body);
+  return firstSummaryLine(subagentReportFromOutput(output));
 }
 
 /** firstSummaryLine 取首个非空行、去列表符号、超长截断。 */

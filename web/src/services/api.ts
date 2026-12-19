@@ -174,6 +174,8 @@ export const api = {
       modelId?: string;
       reasoningLevel?: string;
       permissionMode?: string;
+      /** 计划模式独立开关：与 permissionMode 分开提交（桌面/手机同语义）。 */
+      planEnabled?: boolean;
     }
   ): Promise<SnapshotResponse> {
     return request<SnapshotResponse>(`/api/sessions/${encodeURIComponent(id)}`, {
@@ -425,6 +427,19 @@ export const api = {
       // 取不到主机名不该让界面报错：它是展示信息，不是功能依赖。
       return '';
     }
+  },
+
+  /** getSystemInfo 取设置首页设备卡需要的展示字段（与手机端同一接口）。 */
+  async getSystemInfo(): Promise<{
+    hostname?: string;
+    version?: string;
+    os?: string;
+    osId?: string;
+    osName?: string;
+    arch?: string;
+    workspacePath?: string;
+  }> {
+    return request('/api/system');
   },
 
   // 8. 使用量聚合统计 (v1.4)
