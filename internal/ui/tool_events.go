@@ -34,14 +34,7 @@ func (app *ChatApp) AppendToolStart(callID, name, input string) {
 // 多会话并行后必须按会话路由：TurnLoop 的 OnToolStart 回调属于「那个 loop 的宿主」，
 // 若统一写到 activeAssistMsg，A 会话的工具卡会画到 B 会话的消息里。
 func (app *ChatApp) AppendToolStartFor(sessionID, callID, name, input string) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-
-		msg := app.activeAssistFor(sessionID)
-		if msg == nil {
-			return
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
 		upsertToolStart(msg, callID, name, input)
 		rebuildDerived(msg)
 	})
@@ -66,14 +59,7 @@ func (app *ChatApp) AppendProviderToolFor(sessionID, callID, name, input, output
 	if callID == "" {
 		return
 	}
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-
-		msg := app.activeAssistFor(sessionID)
-		if msg == nil {
-			return
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
 		upsertProviderToolPart(msg, callID, name, input, output, done)
 	})
 }
@@ -97,14 +83,7 @@ func (app *ChatApp) AppendToolArtifactsFor(sessionID, callID string, artifacts [
 // AppendToolEndWithArtifactsFor 一次写入结算状态与产物，避免两帧闪烁。
 // name/output 为空时保留工具卡已有值（产物补写路径）。
 func (app *ChatApp) AppendToolEndWithArtifactsFor(sessionID, callID, name, output string, artifacts []types.ToolArtifact, failed bool) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-
-		msg := app.activeAssistFor(sessionID)
-		if msg == nil {
-			return
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
 		if name != "" || output != "" || failed {
 			upsertToolEnd(msg, callID, name, output, failed)
 		}

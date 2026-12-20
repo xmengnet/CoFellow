@@ -259,13 +259,22 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		onScreen := app.CurrentSession != nil && app.CurrentSession.ID == sessionID
 
 		// 展示运行态收尾（seat 状态由 service 的 FinishTurnWith 收）。
-		if app.RunningSessionID == sessionID {
+		//
+		// 收尾闭包是**异步**投递的（win.Update 只入队不等待），而 service 在
+		// OnFinished 返回后立刻同步起跑队首：闭包真正执行时，同一会话可能已经
+		// 有新一轮在跑。此时无条件清 RunningSessionID / activeAssist 会把新一轮
+		// 刚登记的流式目标抹掉，后续 text.delta 全部落空——界面停在「正在思考
+		// 并执行任务…」，切走再切回才靠 hydrate 从 transcript 补出正文。
+		// 因此只清「仍属于本轮」的状态：运行态看 seat，流式目标看指针归属。
+		if app.RunningSessionID == sessionID && !app.isSessionRunningLocked(sessionID) {
 			app.RunningSessionID = ""
 		}
 		app.syncStreamingFlagsLocked()
 		// 收尾把任务从「运行中置顶」层挪回按完成时间排的层，派生模型要重算。
 		app.bumpSidebarRunningRev()
-		app.setActiveAssistLocked(sessionID, nil)
+		if app.activeAssist[sessionID] == assistMsg {
+			app.setActiveAssistLocked(sessionID, nil)
+		}
 		// 本轮收尾后，子代理可能已经结算（含后台子代理完成的合成唤醒轮）：
 		// 重算目录，把终态/摘要回填到 Agent 卡、并让活跃胶囊保留刚结束的子代理。
 		if onScreen {
@@ -282,7 +291,7 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		assistMsg.Metrics = &metrics
 		// 调用轨迹需要逐步明细；运行中的实时段由 Parts 生成，结束后切到这份结算数据。
 		assistMsg.UsageSteps = append([]types.StepUsage(nil), done.Outcome.Detail.Steps...)
-		if onScreen {
+		if onScreen && !app.isSessionRunningLocked(sessionID) {
 			app.StatusMessage = "Ready"
 		}
 		// 本轮结束后用量快照可能已变化：置为未加载，下次进入使用统计页重扫。

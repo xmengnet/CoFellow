@@ -1075,6 +1075,27 @@ func (app *ChatApp) activeAssistFor(sessionID string) *ChatMessageItem {
 	return app.activeAssist[sessionID]
 }
 
+// withActiveAssistFor 在事件发出时解析目标消息，再切回 UI 线程写入。
+//
+// 为什么在发出时解析：OnFinished 的收尾闭包是异步投递的（win.Update 只入队
+// 不等待），而 service 在 OnFinished 返回后立刻同步起跑队首。闭包执行时
+// activeAssist 可能已经指向下一轮；旧轮的增量必须写回旧消息，不能落进
+// 新一轮（否则新一轮开头会带上上一轮的尾巴）。投递是 FIFO 的，旧轮增量
+// 一定先于收尾闭包执行，不会写进已定稿的消息。
+func (app *ChatApp) withActiveAssistFor(sessionID string, fn func(*ChatMessageItem)) {
+	app.mu.Lock()
+	msg := app.activeAssistFor(sessionID)
+	app.mu.Unlock()
+	if msg == nil {
+		return
+	}
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		fn(msg)
+	})
+}
+
 // setActiveAssistLocked 登记某会话的活跃 assistant 消息。
 // 调用方需持有 app.mu。
 func (app *ChatApp) setActiveAssistLocked(sessionID string, msg *ChatMessageItem) {
@@ -2791,12 +2812,8 @@ func (app *ChatApp) AppendMemoryRecallFor(sessionID string, items []types.Recall
 	if len(items) == 0 {
 		return
 	}
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		if msg := app.activeAssistFor(sessionID); msg != nil {
-			appendMemoryRecall(msg, items)
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		appendMemoryRecall(msg, items)
 	})
 }
 
@@ -2812,12 +2829,8 @@ func (app *ChatApp) AppendReasoningStream(chunk string) {
 // AppendReasoningStreamFor 把思考增量写入指定会话的活跃 assistant 消息。
 // sessionID 为空表示「当前显示会话」。
 func (app *ChatApp) AppendReasoningStreamFor(sessionID, chunk string) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		if msg := app.activeAssistFor(sessionID); msg != nil {
-			appendReasoningDelta(msg, chunk)
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		appendReasoningDelta(msg, chunk)
 	})
 }
 
@@ -2830,14 +2843,8 @@ func (app *ChatApp) AppendTextStream(chunk string) {
 // AppendTextStreamFor 把正文增量写入指定会话的活跃 assistant 消息。
 // sessionID 为空表示「当前显示会话」。
 func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		m := app.activeAssistFor(sessionID)
-		if m == nil {
-			return
-		}
-		appendTextDelta(m, chunk)
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		appendTextDelta(msg, chunk)
 	})
 }
 
@@ -2846,14 +2853,8 @@ func (app *ChatApp) AppendTextStreamFor(sessionID, chunk string) {
 // 与 AppendTextStreamFor 同一路由口径：按 sessionID 找 activeAssist，
 // 多会话并行时不会把 A 会话的角标画到 B 上。
 func (app *ChatApp) AppendCitationsFor(sessionID string, citations []types.Citation) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		m := app.activeAssistFor(sessionID)
-		if m == nil {
-			return
-		}
-		attachCitationsToTailText(m, citations)
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		attachCitationsToTailText(msg, citations)
 	})
 }
 
@@ -2894,26 +2895,16 @@ func (app *ChatApp) DiscardTurnTailFor(sessionID string, textChars, reasoningCha
 	if textChars <= 0 && reasoningChars <= 0 {
 		return
 	}
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		if msg := app.activeAssistFor(sessionID); msg != nil {
-			discardTurnTail(msg, textChars, reasoningChars)
-		}
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		discardTurnTail(msg, textChars, reasoningChars)
 	})
 }
 
 // AppendModelStepFor 把一次模型调用的结算挂到该会话运行中的 assistant 消息上。
 // 调用轨迹据此在 turn.finished 之前显示逐次 IN/OUT、模型与真实耗时。
 func (app *ChatApp) AppendModelStepFor(sessionID string, step types.StepUsage) {
-	app.dispatchUI(func() {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		m := app.activeAssistFor(sessionID)
-		if m == nil {
-			return
-		}
-		m.UsageSteps = append(m.UsageSteps, step)
+	app.withActiveAssistFor(sessionID, func(msg *ChatMessageItem) {
+		msg.UsageSteps = append(msg.UsageSteps, step)
 	})
 }
 
