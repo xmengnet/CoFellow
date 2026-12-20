@@ -108,6 +108,27 @@ func ArtifactsDir(sessionID string) string {
 	return filepath.Join(AppHome(), "artifacts", safe)
 }
 
+// VisualizationsDir 返回会话级交互视图目录
+// （~/.cofellow/artifacts/<sessionID>/visualizations）。
+//
+// 与工具产物同源：模型写出的 HTML 片段落在这里，桌面端按会话读取并渲染；
+// 不写进工作区，避免污染项目，也不受工作区切换影响。
+func VisualizationsDir(sessionID string) string {
+	return filepath.Join(ArtifactsDir(sessionID), "visualizations")
+}
+
+// EnsureVisualizationsDir 创建并返回会话级交互视图目录。
+//
+// 只有创建成功后才把目录告诉模型；失败时调用方应省略 Interactive views，
+// 不能让模型往一个不存在的目录写文件。
+func EnsureVisualizationsDir(sessionID string) (string, error) {
+	dir := VisualizationsDir(sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // SessionsDBPath 获取 SQLite 会话数据库路径（~/.cofellow/db.sqlite）
 func SessionsDBPath() string {
 	return filepath.Join(AppHome(), "db.sqlite")

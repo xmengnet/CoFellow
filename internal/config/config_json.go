@@ -50,6 +50,7 @@ type appConfigWire struct {
 	Behavior       BehaviorConfig             `json:"behavior,omitempty"`
 	Terminal       TerminalConfig             `json:"terminal,omitempty"`
 	Browser        BrowserConfig              `json:"browser,omitempty"`
+	Preview        PreviewConfig              `json:"preview,omitempty"`
 	Plugins        PluginRuntimeConfig        `json:"plugins,omitempty"`
 	SkillOverrides map[string]SkillOverride   `json:"skillOverrides,omitempty"`
 	Shortcuts      map[string]string          `json:"shortcuts,omitempty"`
@@ -151,6 +152,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		Behavior:       c.Behavior,
 		Terminal:       c.Terminal,
 		Browser:        c.Browser,
+		Preview:        c.Preview,
 		Plugins:        c.Plugins,
 		SkillOverrides: c.SkillOverrides,
 		Shortcuts:      c.Shortcuts,

@@ -917,12 +917,91 @@ type BrowserConfig struct {
 	// 不是让用户看浏览器；需要看时在「设置 → 行为与工具」打开，
 	// 或用环境变量 COFELLOW_BROWSER_HEADLESS=0 临时覆盖。
 	ShowWindow *bool `json:"showWindow,omitempty"`
+	// Backend 是 browser 工具的后端："" / "chromedp" / "webview"。
+	//
+	// 缺失或未知值按 chromedp（保持旧行为）。webview 只在桌面端、
+	// mygo.WebViewAvailable() 为 true 时可用；不可用时回退 chromedp。
+	Backend string `json:"backend,omitempty"`
+}
+
+// 浏览器后端取值。
+const (
+	BrowserBackendChromedp = "chromedp"
+	BrowserBackendWebView  = "webview"
+)
+
+// BackendValue 返回规范化的浏览器后端；未知值回落 chromedp。
+func (b BrowserConfig) BackendValue() string {
+	if b.Backend == BrowserBackendWebView {
+		return BrowserBackendWebView
+	}
+	return BrowserBackendChromedp
 }
 
 // IsShowWindow 报告 browser 工具是否应弹出可见窗口。
 // 缺失字段按 headless 处理（不弹窗、不抢焦点）。
 func (b BrowserConfig) IsShowWindow() bool {
 	return b.ShowWindow != nil && *b.ShowWindow
+}
+
+// PreviewConfig 是 HTML / SVG 预览的渲染后端偏好。
+//
+// 两个字段都只在桌面端、mygo.WebViewAvailable() 为 true 时才有 webview
+// 选项；不可用时设置页不显示开关，运行时回退 source / native。
+type PreviewConfig struct {
+	// HTMLBackend: "" / "webview" / "source"。
+	HTMLBackend string `json:"htmlBackend,omitempty"`
+	// SVGBackend: "" / "webview" / "native"。
+	SVGBackend string `json:"svgBackend,omitempty"`
+}
+
+// 预览后端取值。
+const (
+	PreviewBackendWebView = "webview"
+	PreviewBackendSource  = "source"
+	PreviewBackendNative  = "native"
+)
+
+// HTMLBackendValue 返回规范化的 HTML 预览后端。
+//
+// 缺失/未知值：WebView 可用时 webview，否则 source。
+// 显式 source 永远 source；显式 webview 在不可用时回退 source。
+func (p PreviewConfig) HTMLBackendValue(webViewAvailable bool) string {
+	switch p.HTMLBackend {
+	case PreviewBackendSource:
+		return PreviewBackendSource
+	case PreviewBackendWebView:
+		if webViewAvailable {
+			return PreviewBackendWebView
+		}
+		return PreviewBackendSource
+	default:
+		if webViewAvailable {
+			return PreviewBackendWebView
+		}
+		return PreviewBackendSource
+	}
+}
+
+// SVGBackendValue 返回规范化的 SVG 预览后端。
+//
+// 缺失/未知值：WebView 可用时 webview，否则 native。
+// 显式 native 永远 native；显式 webview 在不可用时回退 native。
+func (p PreviewConfig) SVGBackendValue(webViewAvailable bool) string {
+	switch p.SVGBackend {
+	case PreviewBackendNative:
+		return PreviewBackendNative
+	case PreviewBackendWebView:
+		if webViewAvailable {
+			return PreviewBackendWebView
+		}
+		return PreviewBackendNative
+	default:
+		if webViewAvailable {
+			return PreviewBackendWebView
+		}
+		return PreviewBackendNative
+	}
 }
 
 // Normalize 收敛到合法取值：未知值回落为未设置（下次关闭重新询问）。
@@ -1029,6 +1108,8 @@ type AppConfig struct {
 	Terminal TerminalConfig `json:"terminal,omitempty"`
 	// Browser 浏览器工具偏好（手动指定可执行文件路径）。
 	Browser BrowserConfig `json:"browser,omitempty"`
+	// Preview HTML / SVG 预览的渲染后端偏好（WebView / 纯 Go / 源码）。
+	Preview PreviewConfig `json:"preview,omitempty"`
 	// Plugins 插件 MCP 子进程的运行策略（懒启动/空闲回收/运行时选择）。
 	Plugins PluginRuntimeConfig `json:"plugins,omitempty"`
 	// SkillOverrides 按 SKILL.md 绝对路径记录技能启停；只有 enable=false 会落盘。
