@@ -163,7 +163,7 @@ export function deviceIdentityHeaders(): Record<string, string> {
 }
 
 /**
- * 手机端 User-Agent，形如 `CoFellow-Mobile/0.1.0 (android)`。
+ * 手机端 User-Agent，形如 `CoFellow-Mobile/0.1.2 (android)`。
  *
  * 沿用 Go 侧 config.UserAgent() 的 `<产品>/<版本>` 惯例，只在末尾补平台名。
  * 与 X-CoFellow-Phone 的分工：那个头只表示「请求来自手机」（值恒为 rn，

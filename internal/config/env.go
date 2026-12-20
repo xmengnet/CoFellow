@@ -20,7 +20,7 @@ const (
 // 为什么是 var 而不是 const：此前它是硬编码 const，与 buildinfo.Version
 // 互不相干——`make app VERSION=0.2.0` 后界面底栏与 HTTP User-Agent 仍显示
 // 旧的 v0.1.0。改成 var 才能被 -X 覆盖，与 buildinfo 同源。
-var AppVersion = "0.1.0"
+var AppVersion = "0.1.2"
 
 // UserAgent 是所有对外 HTTP 请求使用的 User-Agent。
 //

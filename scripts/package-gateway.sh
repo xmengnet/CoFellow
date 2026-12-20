@@ -32,7 +32,7 @@ if [ -f .env.local ]; then
     . ./.env.local
 fi
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.2}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
 GOOS="${GOOS:-linux}"
 DIST="dist/gateway"

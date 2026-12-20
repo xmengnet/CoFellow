@@ -7,9 +7,9 @@
 #
 # 用法（scripts/package-gateway.sh 会自动填 VERSION / GOARCH / MAINTAINER）：
 #
-#   VERSION=0.1.0 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
+#   VERSION=0.1.2 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
 #     nfpm package -f packaging/gateway/nfpm.yaml -p deb
-#   VERSION=0.1.0 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
+#   VERSION=0.1.2 GOARCH=amd64 MAINTAINER='you <you@example.com>' \
 #     nfpm package -f packaging/gateway/nfpm.yaml -p archlinux
 
 name: cofellow-gateway

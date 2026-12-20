@@ -4,7 +4,7 @@
 -include .env.local
 
 GATEWAY_URL ?=
-VERSION ?= 0.1.0
+VERSION ?= 0.1.2
 # 手机端构建参数：VARIANT 是 debug/release，ABI 留空打双架构，
 # 也可只打单架构（arm64-v8a 真机 / x86_64 模拟器），见 mobile/scripts/build-android.sh
 MOBILE_VARIANT ?= release

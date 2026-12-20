@@ -18,7 +18,7 @@
 #   scripts/build.sh --print-ldflags           # 只打印 ldflags（供 mygo 复用）
 #
 # 环境变量（均可命令行/环境覆盖，先读仓库根 .env.local）：
-#   VERSION       版本号，注入 buildinfo.Version 与 config.AppVersion，默认 0.1.0
+#   VERSION       版本号，注入 buildinfo.Version 与 config.AppVersion，默认 0.1.2
 #   GATEWAY_URL   网关地址，仅非空时注入；留空 = 不自建网关
 #   GOOS/GOARCH   目标平台，默认取 go env（交叉编译时显式传）
 #   OUTDIR        产物目录，默认 dist
@@ -45,7 +45,7 @@ fi
 if [ -n "$_env_version_set" ]; then VERSION="$_env_version"; fi
 if [ -n "$_env_gw_set" ]; then GATEWAY_URL="$_env_gw"; fi
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.2}"
 GATEWAY_URL="${GATEWAY_URL:-}"
 GOOS="${GOOS:-$(go env GOOS)}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
