@@ -1,6 +1,8 @@
 # Spec：Side Pane SVG 文件预览
 
-> 状态：**已实现**（2026-12-09 复核）｜关联：[ui-reference/05-side-pane.md](ui-reference/05-side-pane.md)
+> 状态：**已实现**（2026-12-09 复核）；**2026-12-19 已实现可选 WebView 后端**
+> （见 [preview-render-backends-spec.md](preview-render-backends-spec.md)）
+> ｜关联：[ui-reference/05-side-pane.md](ui-reference/05-side-pane.md)
 >
 > 落地代码：`internal/ui/side_pane_svg.go`（预览/源码切换、聊天正文里的 svg 代码块卡片）、
 > `internal/ui/svg_animation.go` + `svg_animated_view.go`（纯 Go 采样的 SMIL / CSS 关键帧动画）。
@@ -26,8 +28,10 @@ Go 桌面版改造前把所有文件统一交给 `code.Highlighter`，因此 `.s
 5. 同一文件的 Tab 复用现有 `file:{path}` 去重规则，不新增第二套标签键。
 6. 会话正文的 ` ```svg ` 代码块在闭合后渲染为矢量图卡片，支持复制源码；
    流式期间保持源码，解析失败回退默认代码块。
-7. 含 SMIL 或 CSS `@keyframes` 的 SVG 在预览中播放动画，**不引入 WebView**
-   或 JavaScript 运行时。
+7. 含 SMIL 或 CSS `@keyframes` 的 SVG 在预览中播放动画。默认使用纯 Go
+   采样器，不引入 WebView 或 JavaScript 运行时；系统有 WebView 时可选
+   WebView 后端（设置开关，默认 WebView），见
+   [preview-render-backends-spec.md](preview-render-backends-spec.md)。
 
 ## 3. 非目标
 
@@ -153,3 +157,19 @@ cd apps/zcode-go
 go test ./internal/ui/ -run 'TestSidePaneSVG|TestMarkdownSVG|TestSVGAnimation|TestSVGAnimated|TestDetectCodeLanguage|TestSidePaneFileViewWithLanguageHighlight' -count=1
 go build ./internal/ui/... ./cmd/...
 ```
+
+## 9. 可选 WebView 后端（2026-12-19 已实现）
+
+- 条件：`mygo.WebViewAvailable()` 为 true 且设置 `preview.svgBackend=webview`；
+- 默认：有 WebView 时默认 WebView，没有时纯 Go；
+- 设置开关只在 WebView 可用时显示；
+- 加载：`LoadHTML` 包装文档，内联 SVG 原文；CSP `script-src 'none'`、
+  `img-src data:`、`connect-src 'none'`，`ContentRules` 断网；
+- 主题：包装文档注入 App 主题的 `color-scheme` 与 `--background`/`--foreground`
+  等变量，`currentColor` 跟随主题；
+- 动画：SMIL/CSS 动画由 WebView 引擎播放；脚本被 CSP 禁止；
+- 覆盖：WebView 可用时，纯 Go 解析失败的 SVG 也允许预览；
+- 回退：WebView 创建/加载失败 → 纯 Go 预览（若 `data.SVG != nil`）→ 源码；
+- 聊天 ` ```svg ` 代码块本期仍用纯 Go（每块一个 WebView 太重）。
+
+详见 [preview-render-backends-spec.md](preview-render-backends-spec.md) §5。

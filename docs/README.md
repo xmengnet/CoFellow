@@ -31,6 +31,7 @@
 | [builtin-tools-discovery-spec.md](kernel/builtin-tools-discovery-spec.md) | 内置工具发现与元数据 |
 | [tool-search-spec.md](kernel/tool-search-spec.md) | **工具搜索（按需加载）**：常驻/按需判定、ToolSearch、公告与提升、未提升调用拒绝 |
 | [tool-artifacts-and-browser-spec.md](kernel/tool-artifacts-and-browser-spec.md) | 工具产物侧通道、视觉模型图片回灌、文字优先的 browser 工具 |
+| [browser-backend-plan.md](kernel/browser-backend-plan.md) | **浏览器后端切换计划**：chromedp / mygo WebView 双后端、设置开关、与原版 IAB 对齐、Gen UI 共享 WebView 基础设施 |
 | [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（已实施，三端） |
 | [slash-command-catalog.md](kernel/slash-command-catalog.md) | **斜杠命令单一权威来源**：`internal/command` 目录、端能力（Surfaces）、自定义命令 `commands/*.md` 与三端接线 |
 | [tui-and-distribution.md](kernel/tui-and-distribution.md) | **终端客户端**：为何不用现成 TUI 库、抄 PiG 的内联差量渲染、M0/M1 分阶段、GUI 与 CLI 分开分发 |
@@ -61,6 +62,8 @@
 | [sidebar-search-filter-spec.md](ui/sidebar-search-filter-spec.md) | 侧栏搜索与视图筛选 |
 | [sidebar-task-groups-spec.md](ui/sidebar-task-groups-spec.md) | 任务分组与项目归属 |
 | [svg-file-preview-spec.md](ui/svg-file-preview-spec.md) | Side Pane SVG 预览 |
+| [html-preview-and-gen-ui-spec.md](ui/html-preview-and-gen-ui-spec.md) | **HTML 预览与 Gen UI / visualize 对齐**：原版链路、mygo WebView spike 结论、Phase 1–4 方案 |
+| [preview-render-backends-spec.md](ui/preview-render-backends-spec.md) | **预览渲染后端与设置开关**：HTML artifacts / SVG / 浏览器三处 WebView 门控、默认值与回退 |
 | [file-type-icons-spec.md](ui/file-type-icons-spec.md) | 文件类型图标：Material Icon Theme 子集、选图规则、尺寸与缓存 |
 | [math-rendering-spec.md](ui/math-rendering-spec.md) | LaTeX 公式渲染 |
 | [mermaid-rendering-spec.md](ui/mermaid-rendering-spec.md) | Mermaid 图表渲染 |

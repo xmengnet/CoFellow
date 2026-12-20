@@ -42,11 +42,12 @@ Tool.Execute(ctx, input) string
 - 图片：按 `路径+mtime` 缓存缩略图，点击复用现有图片预览弹窗。
 - 文本/文档：点击在右侧面板打开；其它类型提示保存路径。
 - 历史回填从 `ModelMessage.Artifacts` 恢复，切会话不丢。
-- **轮末图片汇总**：本轮所有工具产生的图片按路径去重后，固定渲染在正文/文件摘要
-  之后、轮尾操作栏之前（3 列网格，最多 6 张，超出提示在工具卡查看）。工具卡在
-  「已工作 N 秒」折叠区里默认收起，轮末 gallery 保证截图仍然一眼可见。
-  说明：原版 ZCode 只在 browser 轮次结束时自动截一张图放到轮末，普通工具图片仍
-  留在工具卡里；CoFellow 按需求把本轮所有工具图片都汇总到底部，范围更全。
+- **轮末图片汇总**：只汇总本轮 `browser` 工具产生的截图（按路径去重），固定渲染在
+  正文/文件摘要之后、轮尾操作栏之前（3 列网格，最多 6 张，超出提示在工具卡查看）。
+  工具卡在「已工作 N 秒」折叠区里默认收起，轮末 gallery 保证截图仍然一眼可见。
+  说明：对齐原版 ZCode——原版只在 browser 轮次结束时自动截图放到轮末；`read`
+  等普通工具读到的图片留在工具卡里，不再在轮末重复一遍（否则同一张图会在
+  工具卡、预览卡片、轮末 gallery 里出现三次）。
 - **只在轮次结束后渲染**（2026-12-04 调整）：执行中工具图片会随结算逐张冒出、
   把正文不断顶走，因此 `Done=false` 时不渲染轮末 gallery；运行中要看图可展开
   工具卡，轮次结束再统一汇总。
@@ -85,8 +86,11 @@ Tool.Execute(ctx, input) string
 | 位置 | 助手正文之后、「本轮文件摘要」之前（语义上属于回复内容） |
 | 时机 | 只在 `Done` 之后计算一次并缓存进 `ChatMessageItem.previewCards`；运行中不计算（流式正文会让卡片反复增删） |
 
-与原版的有意差异：白名单额外包含位图，因为 CoFellow 的产物故事以截图为主；
-不做异步 `checkFilesExist` 状态机，改渲染时同步 stat（最多 10 次，成本可忽略）。
+与原版的有意差异：白名单额外包含位图（png/jpg/gif/webp/bmp），因为 CoFellow
+的产物故事以截图为主；**不含 `.svg`**——SVG 通常作为交互视图的源文件出现，
+正文里已经有 `::visualize` 卡片，再长一张「相关文件」卡会和交互视图、工具卡
+里的图片重复。不做异步 `checkFilesExist` 状态机，改渲染时同步 stat
+（最多 10 次，成本可忽略）。
 
 ## 4.2 Read 读图（对齐原版 Read 的 image 分支，2026-12-08）
 
@@ -219,3 +223,27 @@ Tool.Execute(ctx, input) string
 - 响应只给远程 URL 时不下载（与工具产物的 SSRF 取舍一致），本轮报错提示。
 - 仍未实现：`/images/edits`（参考图编辑）、`size/quality` 等生成参数的设置 UI，
   以及智谱等异步轮询端点（`/async/...`）。
+
+## 8. 浏览器双后端（2026-12-19）
+
+browser 工具新增应用内 WebView 后端，与现有 chromedp 后端并存：
+
+| 后端 | 形态 | 适用 |
+| --- | --- | --- |
+| chromedp（默认） | 无窗口/独立窗口、CDP 完整自动化、整页截图 | CLI/Web/远控、headless、整页截图 |
+| WebView | 右侧 Side Pane 可见、用户可接管、持久登录 session | 桌面端观察/接管、需要真实渲染 |
+
+- 设置：`browser.backend`（`""`/`chromedp`/`webview`），默认 chromedp；
+  设置页「预览与渲染 → 浏览器后端」只在 `mygo.WebViewAvailable()` 为 true 时显示。
+- 动作映射：`open`/`snapshot`/`click`/`type`/`scroll`/`screenshot`/`back`/`close`
+  与 chromedp 后端一致；`snapshot` 复用同一份 `browserSnapshotJS` 与格式化函数。
+- 输入：WebView 没有原生按键注入，`type` 用原生 value setter + `input`/`change`
+  事件（覆盖 React 受控输入），contenteditable 用 `execCommand('insertText')`。
+- 截图：WebView 只支持视口截图；`full_page=true` 返回明确提示，建议切 chromedp。
+- 回退：宿主缺失、`WebViewAvailable()` 为 false 或创建失败时回退 chromedp。
+- 内存：一个 WebView 约 130MB RSS；关闭面板/切走 Tab 时销毁，切回按需重建；
+  登录态在持久 `browser` session 里，不受重建影响。
+- 面板：后退 / 刷新 / 停止 / 在系统浏览器打开 / 关闭；设置页提供
+  「清除浏览器数据」（只清 WebView 的持久 session，不影响 chromedp profile）。
+- 明确不做：`browser_eval`、多 tab、Playwright 风格 locator、WebView 整页截图、
+  移动端/Web 端。

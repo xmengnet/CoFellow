@@ -1,5 +1,22 @@
 # CoFellow 研发进度与架构记录
 
+> **HTML artifacts / Gen UI / WebView（2026-12-19 收尾）**：桌面端已完成
+> 侧栏 HTML 预览、`::visualize` 内联展开（单实例 WebView、内容几何测高、
+> 240–10000px、收起/切会话销毁）、可视化目录与每轮引导、文件摘要/预览卡片去重、
+> 主题注入、SVG WebView 预览（纯 Go 回退）、浏览器 chromedp / WebView 双后端
+> 与设置门控。内联测高对齐原版 `observeContentSize`：测 body 内容几何，
+> 不测 `document.documentElement.scrollHeight`（后者包含视口高度，会越撑越大）。
+> 去重：完整 `::visualize` 引用不再出 HTML 卡片/文件摘要；SVG 不再出「相关文件」
+> 卡片；轮末图片只汇总 `browser` 截图（`read` 图片留在工具卡）。
+> 安全：`Untrusted` + ContentRules 断网 + CSP + 权限/弹窗/下载/导航拦截；
+> artifact/SVG 用 ephemeral session，浏览器用持久 session。
+> 内存：一个 WebView 约 130MB RSS；切源码/切 Tab/收面板/收起内联时销毁。
+> 已知限制：WebView 单 tab、无整页截图、无 `browser_eval`、无下载/弹窗；
+> 移动端/Web 端本期不做。详见
+> [html-preview-and-gen-ui-spec.md](../ui/html-preview-and-gen-ui-spec.md)、
+> [preview-render-backends-spec.md](../ui/preview-render-backends-spec.md)、
+> [browser-backend-plan.md](../kernel/browser-backend-plan.md)。
+
 > **Buddy 个人智能助手（伙伴）**：对齐 Cindy V2 的规范见
 > [buddy-assistant-spec.md](buddy-assistant-spec.md)。状态：**Phase 1 + 三端入口已落地**——
 > `internal/buddy`（Profile/Home/canonical 会话/生命周期）、跨会话工具
