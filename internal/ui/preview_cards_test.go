@@ -111,3 +111,18 @@ func TestPreviewCardsFor_RespectsLimit(t *testing.T) {
 		t.Fatalf("cards = %d, want <= %d", len(cards), previewCardLimit)
 	}
 }
+
+// SVG 不再出「相关文件」卡片：它通常作为交互视图的源文件出现，
+// 正文里已经有 ::visualize 卡片，再长一张会和交互视图/工具卡图片重复。
+func TestPreviewCardsFor_SkipsSVG(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	dir := t.TempDir()
+	svg := filepath.Join(dir, "chart.svg")
+	if err := os.WriteFile(svg, []byte("<svg></svg>"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	m := &ChatMessageItem{Done: true, Text: "图在 `" + svg + "`"}
+	if cards := app.previewCardsFor(m); len(cards) != 0 {
+		t.Fatalf("SVG must not produce a preview card: %#v", cards)
+	}
+}

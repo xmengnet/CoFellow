@@ -62,6 +62,10 @@ type PreviewFileReference struct {
 //
 // 取舍：不放任何源码后缀。源码文件在工具卡（read/edit 卡）里已经能打开，
 // 正文里随手提到的 main.go 不应该再变成卡片把对话撑长。
+//
+// 也不放 .svg：SVG 通常作为交互视图的源文件出现，正文里已经有 ::visualize
+// 卡片；再长一张「相关文件」卡会和交互视图、工具卡里的图片重复。
+// 需要看 SVG 时从工具卡或文件摘要打开。
 var previewExtensions = map[string]PreviewKind{
 	".md":       PreviewMarkdown,
 	".markdown": PreviewMarkdown,
@@ -74,7 +78,6 @@ var previewExtensions = map[string]PreviewKind{
 	".gif":      PreviewImage,
 	".webp":     PreviewImage,
 	".bmp":      PreviewImage,
-	".svg":      PreviewImage,
 	".docx":     PreviewOffice,
 	".xlsx":     PreviewOffice,
 	".pptx":     PreviewOffice,

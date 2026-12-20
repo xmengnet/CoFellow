@@ -27,7 +27,11 @@ import (
 
 const maxTurnMedia = 6
 
-// turnImageArtifacts 收集本轮工具产生的图片产物，按路径去重并按调用顺序返回。
+// turnImageArtifacts 收集本轮 browser 工具产生的截图，按路径去重并按调用顺序返回。
+//
+// 对齐原版：轮末只自动展示 browser 轮次的截图；read 等普通工具读到的图片
+// 留在工具卡里，不再在轮末重复一遍（否则同一张图会在工具卡、预览卡片、
+// 轮末 gallery 里出现三次）。
 func turnImageArtifacts(m *ChatMessageItem) []types.ToolArtifact {
 	if m == nil {
 		return nil
@@ -35,7 +39,7 @@ func turnImageArtifacts(m *ChatMessageItem) []types.ToolArtifact {
 	var out []types.ToolArtifact
 	seen := make(map[string]bool)
 	add := func(tool *ToolDisplayItem) {
-		if tool == nil {
+		if tool == nil || tool.ToolName != "browser" {
 			return
 		}
 		for _, artifact := range tool.Artifacts {
