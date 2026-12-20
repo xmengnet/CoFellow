@@ -289,7 +289,10 @@ jobs:
           cache: true
 
       - name: 安装 nfpm
-        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+        # 固定 v2.48.0：nfpm v2.49+ 要求 Go >= 1.27.4，而 runner 按 go.mod
+        # 安装的是 1.27.3（GOTOOLCHAIN=local），@latest 会直接失败。
+        # 等 go.mod 的 go 指令升到 1.27.4 后再放开。
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
 
       - name: 打 deb + Arch 包
         env:
