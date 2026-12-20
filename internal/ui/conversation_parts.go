@@ -33,6 +33,14 @@ import (
 // 不变式（spec §3.3）：folded 收起时**不得**调用 renderMarkdown——
 // 含公式的段落未命中缓存时布局成本约 34 µs/条，一屏十几条会累积成几百 µs/帧。
 
+// visualizeCache 缓存正文里的 ::visualize 解析结果：正文每帧重绘，
+// 解析是 O(n)；同一段文本 + 同一 done 状态只解析一次。
+type visualizeCache struct {
+	text  string
+	done  bool
+	parts []model.VisualizePart
+}
+
 // foldDurationLabel 生成折叠标题的工时文案。
 func foldDurationLabel(d time.Duration) string {
 	return types.FormatDuration(d)
@@ -518,7 +526,41 @@ func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessageP
 	if strings.Contains(text, "[cite:") {
 		text = model.ApplyKnowledgeCitations(text, model.CollectKnowledgeCitations(m.Parts))
 	}
-	app.selectionAskContainer(c, m, func() {
-		app.renderMarkdownWithCitations(c, text, p.Citations, done)
+
+	// ::visualize 指令从正文里拆出来，渲染成交互视图卡片。
+	// 没有指令时走原来的单段路径，避免给每条正文都套一层 Column。
+	// 解析结果按「文本 + done」缓存：正文每帧重绘，避免重复 O(n) 扫描。
+	var parts []model.VisualizePart
+	if m.visualizeCache.text == text && m.visualizeCache.done == done {
+		parts = m.visualizeCache.parts
+	} else {
+		parts = model.ProjectVisualizeReferences(text, done)
+		m.visualizeCache = visualizeCache{text: text, done: done, parts: parts}
+	}
+	if len(parts) == 1 && parts[0].Kind == model.VisualizeText {
+		app.selectionAskContainer(c, m, func() {
+			app.renderMarkdownWithCitations(c, text, p.Citations, done)
+		})
+		return
+	}
+
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		for _, part := range parts {
+			switch part.Kind {
+			case model.VisualizeText:
+				if strings.TrimSpace(part.Text) == "" {
+					continue
+				}
+				app.selectionAskContainer(c, m, func() {
+					app.renderMarkdownWithCitations(c, part.Text, p.Citations, done)
+				})
+			case model.VisualizeUI:
+				app.renderVisualizeCard(c, m, part.Ref)
+			case model.VisualizePending:
+				app.renderVisualizeStatus(c, "正在生成交互视图…", false)
+			case model.VisualizeInvalid:
+				app.renderVisualizeStatus(c, "交互视图引用无效", true)
+			}
+		}
 	})
 }

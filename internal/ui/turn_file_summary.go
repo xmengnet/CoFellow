@@ -12,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+	chatmodel "liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/ui/themeutil"
 )
 
@@ -27,10 +28,26 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 	}
 	tk := themeutil.Of(c)
 
-	added, removed := turnFileTotals(m.FileChanges)
-	label := fmt.Sprintf("%d 个文件已更改", len(m.FileChanges))
-	hasOverflow := len(m.FileChanges) > maxCollapsedTurnFiles
-	visibleCount := len(m.FileChanges)
+	// 完整 ::visualize 引用对应的 HTML 已经作为交互视图展示，不再进文件摘要。
+	changes := m.FileChanges
+	if visualizePaths := chatmodel.CollectVisualizeSourcePaths(m.Text); len(visualizePaths) > 0 {
+		filtered := make([]*TurnFileChange, 0, len(changes))
+		for _, change := range changes {
+			if change != nil && chatmodel.MatchesVisualizeSourcePath(change.Path, visualizePaths) {
+				continue
+			}
+			filtered = append(filtered, change)
+		}
+		changes = filtered
+	}
+	if len(changes) == 0 {
+		return
+	}
+
+	added, removed := turnFileTotals(changes)
+	label := fmt.Sprintf("%d 个文件已更改", len(changes))
+	hasOverflow := len(changes) > maxCollapsedTurnFiles
+	visibleCount := len(changes)
 	if hasOverflow && !m.FileChangesOpen {
 		visibleCount = maxCollapsedTurnFiles
 	}
@@ -74,21 +91,21 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 				Size:    theme.Small,
 			}).Height(28).PaddingX(12).Radius(tk.BorderRadius)
 			if viewBtn.Clicked() {
-				app.OpenTurnChangesTab(m.FileChanges)
+				app.OpenTurnChangesTab(changes)
 			}
 		})
 
 		ui.Box(c).FillWidth().Height(1).Background(tk.FillSecondary)
 
 		ui.Column(c).FillWidth().Children(func() {
-			for _, change := range m.FileChanges[:visibleCount] {
+			for _, change := range changes[:visibleCount] {
 				app.renderTurnFileChangeRow(c, tk, change)
 			}
 		})
 
 		if hasOverflow {
 			ui.Box(c).FillWidth().Height(1).Background(tk.FillSecondary)
-			toggleLabel := fmt.Sprintf("再显示 %d 个文件", len(m.FileChanges)-maxCollapsedTurnFiles)
+			toggleLabel := fmt.Sprintf("再显示 %d 个文件", len(changes)-maxCollapsedTurnFiles)
 			icon := lucide.ChevronDown()
 			if m.FileChangesOpen {
 				toggleLabel = "收起文件"

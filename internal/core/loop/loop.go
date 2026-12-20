@@ -285,6 +285,10 @@ type TurnLoopOptions struct {
 	// 用 func 而不是静态字符串：用户可以在会话中途增删知识库，runner 却被缓存复用，
 	// 只有运行时求值才能反映最新作用域。
 	KnowledgeGuidance func() string
+	// VisualizeGuidance 返回本轮的交互视图引导（会话可视化目录 + ::visualize
+	// 指令）。与 KnowledgeGuidance 同位置、同 Synthetic 语义：只进本轮请求，
+	// 不落盘。WebView 不可用或 HTML 预览关闭时返回空串，整段省略。
+	VisualizeGuidance func() string
 	SystemPrompt      string
 	WorkspacePath     string
 	// ProjectRoot 是本轮所属的项目主目录（worktree 会话下才是源仓库）。
@@ -1819,6 +1823,21 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		if guidance := strings.TrimSpace(opts.KnowledgeGuidance()); guidance != "" {
 			history = append(history, types.ModelMessage{
 				ID:        turnID + "_knowledge",
+				Role:      types.RoleUser,
+				Content:   types.NewTextContent("[System Note: " + guidance + "]"),
+				Synthetic: true,
+				CreatedAt: time.Now(),
+			})
+		}
+	}
+
+	// 交互视图（Gen UI / visualize）引导：会话可视化目录 + ::visualize 指令。
+	// 与知识库引导同位置、同 Synthetic 语义；WebView 不可用或 HTML 预览关闭时
+	// 返回空串，整段省略（对齐原版 visualize 插件禁用时不注入的做法）。
+	if opts.VisualizeGuidance != nil {
+		if guidance := strings.TrimSpace(opts.VisualizeGuidance()); guidance != "" {
+			history = append(history, types.ModelMessage{
+				ID:        turnID + "_visualize",
 				Role:      types.RoleUser,
 				Content:   types.NewTextContent("[System Note: " + guidance + "]"),
 				Synthetic: true,

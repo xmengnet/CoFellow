@@ -60,6 +60,7 @@ func (app *ChatApp) renderSettingsAgentBehavior(c *ui.Context, tk *theme.Tokens)
 		app.renderComposerSettings(c, tk)
 		app.renderTerminalSettings(c, tk)
 		app.renderBrowserSettings(c, tk)
+		app.renderPreviewSettings(c, tk)
 		app.renderAgentInteractionSettings(c, tk)
 	})
 }

@@ -286,6 +286,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderTraceView(c, activeTab)
 	case SidePaneTabKnowledgeChunks:
 		app.renderKnowledgeChunksView(c, activeTab)
+	case SidePaneTabBrowser:
+		app.renderBrowserView(c, activeTab)
 	default:
 		app.renderSidePaneEmptyState(c)
 	}
@@ -720,6 +722,12 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 
 	if isSVGPath(data.Path) {
 		app.renderSVGFileView(c, data)
+		return
+	}
+
+	// HTML：WebView 可用且设置开启时走预览/源码视图；否则保持源码。
+	if isHTMLPath(data.Path) && app.htmlPreviewEnabled() {
+		app.renderHTMLFileView(c, data)
 		return
 	}
 

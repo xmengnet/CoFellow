@@ -10,6 +10,7 @@ import (
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/components"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 )
@@ -44,7 +45,18 @@ const (
 	// 不复用 File Tab：分块需要编号徽标、token 数与逐块卡片，
 	// 拼成 Markdown 全文会丢掉这些结构，也没法单独复制某一块。
 	SidePaneTabKnowledgeChunks SidePaneTabKind = "knowledge-chunks"
+	// SidePaneTabBrowser 应用内浏览器面板（browser 工具的 WebView 后端）。
+	// 与 File Tab 分开：浏览器需要保留页面状态、后退/刷新与「Agent 正在控制」
+	// 提示，不能套用文件预览的源码/预览切换。
+	SidePaneTabBrowser SidePaneTabKind = "browser"
 )
+
+// BrowserTabData 是应用内浏览器面板的载荷。
+type BrowserTabData struct {
+	URL   string
+	Title string
+	View  *mygo.WebView
+}
 
 // KnowledgeChunksTabData 是分块列表标签页的载荷。
 type KnowledgeChunksTabData struct {
@@ -148,6 +160,16 @@ type FileTabData struct {
 	// ImageError 记录图片读取失败原因（文件过大/不存在）；非空且 Image 为空时
 	// 明确提示，而不是把二进制当源码画出来。
 	ImageError string
+	// HTMLPreview 表示当前 Tab 使用 WebView 渲染 HTML；false 时显示源码。
+	HTMLPreview bool
+	// HTMLWebView 是懒创建的 HTML 预览 WebView；nil 表示尚未创建或不可用。
+	HTMLWebView *mygo.WebView
+	// HTMLError 记录 WebView 创建/加载失败原因；非空时回退源码并提示。
+	HTMLError string
+	// SVGWebView 是 SVG 预览的 WebView；nil 表示尚未创建或不可用。
+	SVGWebView *mygo.WebView
+	// SVGWebViewError 记录 WebView 创建/加载失败原因；非空时回退纯 Go 预览。
+	SVGWebViewError string
 }
 
 // TerminalTabData 终端/命令输出标签页的数据载荷
@@ -411,6 +433,8 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.Route()
 	case SidePaneTabKnowledgeChunks:
 		return lucide.Layers()
+	case SidePaneTabBrowser:
+		return lucide.Globe()
 	default:
 		return lucide.FileText()
 	}
@@ -421,6 +445,10 @@ func (app *ChatApp) ToggleSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.ensureSidePaneOwnerKeyLocked()
+	if app.SidePaneOpen {
+		// 收起面板时释放当前文件 Tab 的 WebView（约 130MB/进程）。
+		app.destroyActiveSidePaneWebViewsLocked()
+	}
 	app.SidePaneOpen = !app.SidePaneOpen
 	if app.SidePaneOpen {
 		app.restoreSidePaneWidthLocked()
@@ -449,6 +477,8 @@ func (app *ChatApp) restoreSidePaneWidthLocked() {
 func (app *ChatApp) CloseSidePane() {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	// 收起面板时释放当前文件 Tab 的 WebView（约 130MB/进程）。
+	app.destroyActiveSidePaneWebViewsLocked()
 	app.SidePaneOpen = false
 }
 
@@ -463,10 +493,24 @@ func (app *ChatApp) OpenSidePaneTab(tab *SidePaneTab) {
 	app.SidePaneOpen = true
 	app.restoreSidePaneWidthLocked()
 
+	// 切到另一个 Tab 时释放旧 Tab 的 WebView；同一 Tab 重开由下面的
+	// 替换逻辑处理。一个 web 进程约 130MB，隐藏保留不值得。
+	if app.ActiveSidePaneTabID != tab.ID {
+		app.destroyActiveSidePaneWebViewsLocked()
+	}
+
 	// 查找是否已存在相同 ID 的 Tab
 	for _, existing := range app.SidePaneTabs {
 		if existing.ID == tab.ID {
 			if tab.Data != nil {
+				// 同一文件重新打开时旧 WebView 必须销毁，否则每打开一次
+				// 就多一个 web 进程；新 Data 会在下一帧按需重建。
+				switch old := existing.Data.(type) {
+				case *FileTabData:
+					destroyFileTabWebViews(old)
+				case *BrowserTabData:
+					destroyBrowserTabView(old)
+				}
 				existing.Data = tab.Data
 			}
 			if tab.Title != "" {
@@ -490,6 +534,10 @@ func (app *ChatApp) OpenSidePaneTab(tab *SidePaneTab) {
 func (app *ChatApp) ActivateSidePaneTab(id string) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
+	if app.ActiveSidePaneTabID != id {
+		// 切走时释放旧文件 Tab 的 WebView；切回按需重建。
+		app.destroyActiveSidePaneWebViewsLocked()
+	}
 	app.ActiveSidePaneTabID = id
 }
 
@@ -544,8 +592,24 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 
 	// 图片预览标签页关闭后释放解码位图：侧栏预览按窗口尺寸解码，
 	// 是几十 MB 量级的常驻内存，不该被一个已经关掉的标签页占着。
-	if data, ok := closing.Data.(*FileTabData); ok && data != nil && data.Image != nil {
-		data.Image.releasePreview()
+	if data, ok := closing.Data.(*FileTabData); ok && data != nil {
+		if data.Image != nil {
+			data.Image.releasePreview()
+		}
+		// HTML 预览的 WebView 是独立 web 进程，关 Tab 必须销毁。
+		if data.HTMLWebView != nil {
+			data.HTMLWebView.Destroy()
+			data.HTMLWebView = nil
+		}
+		// SVG 预览的 WebView 同理。
+		if data.SVGWebView != nil {
+			data.SVGWebView.Destroy()
+			data.SVGWebView = nil
+		}
+	}
+	// 浏览器面板关闭：销毁 web 进程；登录态在持久 session 里，不受影响。
+	if data, ok := closing.Data.(*BrowserTabData); ok && data != nil {
+		destroyBrowserTabView(data)
 	}
 
 	// 辅助对话 tab 关闭：只释放 runtime，不删除 child 会话记录（对齐原版）。
@@ -553,6 +617,53 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 	// 持有 app.mu 时调用会与它们反向加锁形成死锁。
 	if data := sideChatTabData(closing); data != nil {
 		app.CloseSideChatSession(data.SessionID)
+	}
+}
+
+// destroyFileTabWebViews 释放文件 Tab 的 HTML/SVG WebView。
+//
+// 一个 WebKitWebProcess 约 130MB RSS（实测简单页面），隐藏保留不值得：
+// 切走 Tab、收起面板、切到源码时销毁，切回时按需重建。
+func destroyFileTabWebViews(data *FileTabData) {
+	if data == nil {
+		return
+	}
+	if data.HTMLWebView != nil {
+		data.HTMLWebView.Destroy()
+		data.HTMLWebView = nil
+	}
+	if data.SVGWebView != nil {
+		data.SVGWebView.Destroy()
+		data.SVGWebView = nil
+	}
+}
+
+// destroyBrowserTabView 释放浏览器面板的 WebView。
+// 登录态在持久 session 里，重建页面不会丢登录；页面状态会丢，可接受。
+func destroyBrowserTabView(data *BrowserTabData) {
+	if data == nil {
+		return
+	}
+	if data.View != nil {
+		data.View.Destroy()
+		data.View = nil
+	}
+}
+
+// destroyActiveSidePaneWebViewsLocked 释放当前激活 Tab 的 WebView。
+// 调用方需持有 app.mu；Destroy 只投递到主线程，不会回调 ChatApp。
+func (app *ChatApp) destroyActiveSidePaneWebViewsLocked() {
+	for _, tab := range app.SidePaneTabs {
+		if tab.ID != app.ActiveSidePaneTabID {
+			continue
+		}
+		switch data := tab.Data.(type) {
+		case *FileTabData:
+			destroyFileTabWebViews(data)
+		case *BrowserTabData:
+			destroyBrowserTabView(data)
+		}
+		return
 	}
 }
 
@@ -712,8 +823,20 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 			data.SVG = svg
 		} else {
 			data.SVGError = err.Error()
-			data.SVGSource = true
+			// WebView 可用时仍允许预览：WebView 能渲染纯 Go 解析失败的 SVG。
+			// 只有没有 WebView 时才直接回退源码。
+			if !app.svgWebViewEnabled() {
+				data.SVGSource = true
+			}
 		}
+	}
+	if isHTMLPath(path) {
+		// 与 SVG 同理：工具 output 可能带行号，预览优先用磁盘原文。
+		if raw := app.readHTMLSource(path); raw != "" {
+			data.Content = raw
+			data.LineCount = len(strings.Split(data.Content, "\n"))
+		}
+		data.HTMLPreview = app.htmlPreviewEnabled()
 	}
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "file:" + path,

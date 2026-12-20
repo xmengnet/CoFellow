@@ -94,6 +94,13 @@ type browserManager struct {
 	// showWindowProvider 返回是否弹出可见窗口（config.json 的 browser.showWindow）。
 	// 与可执行文件路径同理：每次启动时读取，改配置后下一次调用即生效。
 	showWindowProvider func() bool
+	// backendProvider 返回 browser 工具的后端（chromedp / webview）。
+	// 每次调用读取，设置改动下一次调用即生效。
+	backendProvider func() string
+	// viewHost 是桌面宿主注入的应用内浏览器面板；nil 表示不可用。
+	viewHost tools.BrowserViewHost
+	// webview 是 WebView 后端的惰性句柄；与 viewHost 一起注入。
+	webview *webviewBackend
 
 	mu          sync.Mutex
 	allocCtx    context.Context
@@ -493,6 +500,37 @@ func (t *BrowserTool) SetShowWindowProvider(fn func() bool) {
 	t.Mgr.showWindowProvider = fn
 }
 
+// SetBackendProvider 注入「读取 config.json 浏览器后端」的回调。
+// 每次调用读取，设置改动下一次调用即生效。
+func (t *BrowserTool) SetBackendProvider(fn func() string) {
+	if t == nil || t.Mgr == nil {
+		return
+	}
+	t.Mgr.backendProvider = fn
+}
+
+// SetBrowserViewHost 注入桌面宿主的应用内浏览器面板。
+// 宿主为 nil 时 WebView 后端不可用，工具回退 chromedp。
+func (t *BrowserTool) SetBrowserViewHost(host tools.BrowserViewHost) {
+	if t == nil || t.Mgr == nil {
+		return
+	}
+	t.Mgr.viewHost = host
+	if host == nil {
+		t.Mgr.webview = nil
+		return
+	}
+	t.Mgr.webview = newWebViewBackend(host)
+}
+
+// useWebView 报告本次调用是否应走应用内 WebView 后端。
+func (m *browserManager) useWebView() bool {
+	if m == nil || m.viewHost == nil || m.webview == nil || m.backendProvider == nil {
+		return false
+	}
+	return m.backendProvider() == config.BrowserBackendWebView
+}
+
 func (t *BrowserTool) Metadata() tools.ToolMetadata {
 	if t.act {
 		return tools.ToolMetadata{
@@ -585,6 +623,13 @@ func (t *BrowserTool) Execute(ctx context.Context, rawInput json.RawMessage) (st
 	t.Mgr.beginCall()
 	defer t.Mgr.endCall()
 
+	// 应用内 WebView 后端：设置开启且宿主可用时优先；不可用则回退 chromedp。
+	if t.Mgr.useWebView() {
+		if out, err, handled := t.executeWebView(ctx, action, in); handled {
+			return out, err
+		}
+	}
+
 	switch action {
 	case "open":
 		if t.act {
@@ -632,6 +677,98 @@ func (t *BrowserTool) Execute(ctx context.Context, rawInput json.RawMessage) (st
 	}
 }
 
+// executeWebView 把动作分发给应用内 WebView 后端。
+//
+// handled=false 表示后端不可用（宿主缺失/创建失败），调用方回退 chromedp；
+// 动作本身的失败返回 handled=true + error，不再回退（避免同一动作执行两遍）。
+func (t *BrowserTool) executeWebView(ctx context.Context, action string, in browserInput) (string, error, bool) {
+	backend := t.Mgr.webview
+	if backend == nil {
+		return "", nil, false
+	}
+	unavailable := func(err error) (string, error, bool) {
+		if errors.Is(err, errWebViewBackendUnavailable) {
+			return "", nil, false
+		}
+		return "", err, true
+	}
+	switch action {
+	case "open":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 open，请使用 browser"), true
+		}
+		out, err := backend.open(ctx, in.URL)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "snapshot":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 snapshot，请使用 browser"), true
+		}
+		out, err := backend.snapshot(ctx)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "click":
+		if !t.act {
+			return "", fmt.Errorf("点击请使用 browser_act（browser 只读取页面）"), true
+		}
+		out, err := backend.click(ctx, in.Ref)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "type":
+		if !t.act {
+			return "", fmt.Errorf("输入请使用 browser_act（browser 只读取页面）"), true
+		}
+		out, err := backend.typeText(ctx, in.Ref, in.Text, in.Submit)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "scroll":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 scroll，请使用 browser"), true
+		}
+		out, err := backend.scroll(ctx, in.DY)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "screenshot":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 screenshot，请使用 browser"), true
+		}
+		out, err := backend.screenshot(ctx, in.FullPage)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "back":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 back，请使用 browser"), true
+		}
+		out, err := backend.back(ctx)
+		if err != nil {
+			return unavailable(err)
+		}
+		return out, nil, true
+	case "close":
+		if t.act {
+			return "", fmt.Errorf("browser_act 不支持 close，请使用 browser"), true
+		}
+		_ = backend.close(ctx)
+		// 上一次调用可能走过 chromedp，一并关掉，避免遗留进程。
+		t.Mgr.Close()
+		return "浏览器已关闭。", nil, true
+	default:
+		return "", fmt.Errorf("unknown browser action %q", in.Action), true
+	}
+}
+
 func (t *BrowserTool) open(ctx context.Context, rawURL string) (string, error) {
 	target := strings.TrimSpace(rawURL)
 	if target == "" {
@@ -663,6 +800,12 @@ func (t *BrowserTool) snapshot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("读取页面失败：%w", actionErrReason(ctx, err))
 	}
+	return formatBrowserSnapshot(raw)
+}
+
+// formatBrowserSnapshot 把 browserSnapshotJS 的 JSON 输出格式化成模型可读文本。
+// chromedp 与 WebView 两个后端共用，避免两套格式漂移。
+func formatBrowserSnapshot(raw string) (string, error) {
 	var snap struct {
 		Title   string `json:"title"`
 		URL     string `json:"url"`

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -25,18 +27,39 @@ import (
 func (app *ChatApp) renderBrowserSettings(c *ui.Context, tk *theme.Tokens) {
 	app.mu.Lock()
 	showWindow := app.SettingsDraft.BrowserShowWindow
+	backend := app.SettingsDraft.BrowserBackend
 	app.mu.Unlock()
 
 	settingsCardGroup(c, tk, "浏览器工具",
 		"Agent 用真实浏览器打开网页时的行为。默认无窗口：只把页面内容读给模型，"+
 			"不弹窗、不抢焦点，空闲 3 分钟后自动退出。", func() {
-			settingsCardRow(c, "显示浏览器窗口",
-				"开启后每次启动浏览器都会弹出可见窗口，方便观察自动化过程或接管操作；"+
-					"可见窗口不会自动关闭。关闭时以 headless 运行，截图仍会保存为产物。", func() {
-					settingsToggle(c, tk, showWindow, "显示浏览器窗口开关", func() {
-						app.SetBrowserShowWindow(!showWindow)
+			if backend == config.BrowserBackendWebView {
+				settingsCardRow(c, "显示浏览器窗口",
+					"应用内 WebView 始终在右侧面板中显示；此开关只对内置浏览器生效。", func() {
+						display.Text(c, "仅内置浏览器", display.TextProps{
+							Type: display.TextSecondary, FontSize: FontSmall,
+						})
 					})
-				})
+			} else {
+				settingsCardRow(c, "显示浏览器窗口",
+					"开启后每次启动浏览器都会弹出可见窗口，方便观察自动化过程或接管操作；"+
+						"可见窗口不会自动关闭。关闭时以 headless 运行，截图仍会保存为产物。", func() {
+						settingsToggle(c, tk, showWindow, "显示浏览器窗口开关", func() {
+							app.SetBrowserShowWindow(!showWindow)
+						})
+					})
+			}
+			if app.WebViewAvailable {
+				settingsCardDivider(c, tk)
+				settingsCardRow(c, "清除浏览器数据",
+					"删除应用内 WebView 的 Cookie、Storage 与缓存；内置浏览器使用独立 profile，不受影响。", func() {
+						if action.Button(c, "清除", action.ButtonProps{
+							Variant: action.Default, Size: theme.Small,
+						}).Clicked() {
+							app.ClearBrowserData()
+						}
+					})
+			}
 		})
 }
 

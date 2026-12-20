@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -137,6 +138,9 @@ type ChatMessageItem struct {
 	// 惰性计算，只在轮次结束后算一次；nil 表示「还没算过」，空切片表示
 	// 「算过但没有可用卡片」——两者必须区分，否则每帧都会重跑正则。
 	previewCards []previewCardFor
+	// visualizeCache 缓存正文里的 ::visualize 解析结果（见 conversation_parts.go）。
+	// 正文每帧重绘，解析是 O(n)；同一段文本只解析一次。
+	visualizeCache visualizeCache
 }
 
 // TurnFileChange 是一轮对话里单个文件的最终变更摘要。
@@ -514,6 +518,21 @@ type ChatApp struct {
 	// WindowFocused 是窗口焦点快照，供通知策略判定「用户是不是就在看」。
 	// 写入方是宿主（win.OnFocus/OnBlur），UI 只读；启动时由宿主播种一次。
 	WindowFocused bool
+	// WebViewWindow 是宿主注入的窗口，用于创建 HTML/SVG/浏览器 WebView。
+	// nil 表示无 WebView 能力（测试、CLI、无头环境）；所有 WebView 入口
+	// 必须先检查 WebViewAvailable 与 WebViewWindow，失败回退源码/纯 Go。
+	WebViewWindow *mygo.Window
+	// WebViewAvailable 是启动时 mygo.WebViewAvailable() 的探测结果。
+	// 设置页据此决定是否显示 WebView 相关开关；不可用时隐藏，不出现假选项。
+	WebViewAvailable bool
+	// PreviewHTMLBackend / PreviewSVGBackend 是启动时从 config.preview 读取的
+	// 规范化后端（webview / source / native）。设置页修改后同步更新；
+	// 渲染层只读这两个字段，避免每帧读盘。
+	PreviewHTMLBackend string
+	PreviewSVGBackend  string
+	// expandedVisualize 是当前内联展开的交互视图（全局唯一）。
+	// 同一时间只展开一个；收起/切会话时销毁 WebView，释放 web 进程。
+	expandedVisualize *expandedVisualizeState
 	// lastInputAt 是最近一次真实用户输入（按键/文本/指针按下）的时刻。
 	//
 	// 通知策略不能只看 WindowFocused：电脑放着没人时窗口可能一直挂在前台，
@@ -1491,6 +1510,8 @@ func (app *ChatApp) View(c *ui.Context) {
 	// 记录本帧真实生效的明暗：外观跟随系统时配置读不出真值，
 	// 分享图的默认配色要跟用户此刻看到的一致（见 share_image.go）。
 	app.lastDarkTheme = c.Theme().Dark
+	// 消息被删除/重试/编辑截断后，收起挂在已不存在消息上的内联交互视图。
+	app.pruneExpandedVisualize()
 	// 首帧一次性清理旧版本遗留的空「已导入的 ZCode 会话」兜底项目。
 	// 放在帧首而不是加载项目时：这里会话存储已就绪，能判断项目下是否真有会话。
 	app.pruneEmptyImportFallbackProject()
@@ -2088,6 +2109,8 @@ func (app *ChatApp) AddArtifact(item *components.ArtifactItem) {
 
 // SelectSession 切换到指定会话
 func (app *ChatApp) SelectSession(id string) {
+	// 切会话时收起内联交互视图，释放它的 web 进程。
+	app.collapseExpandedVisualize()
 	app.mu.Lock()
 
 	if app.SessionStore == nil {
@@ -2157,6 +2180,8 @@ func (app *ChatApp) NewTaskWithProject(projectID, projectName, projectPath strin
 
 // enterDraft 重置界面进入草稿态，记录提交时要写入的项目归属与工作区。
 func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
+	// 进入新任务时收起内联交互视图，释放它的 web 进程。
+	app.collapseExpandedVisualize()
 	app.mu.Lock()
 	// 新任务沿用当前启用项：Cherry Studio 的知识库绑定在「助手」上，新话题继承；
 	// CoFellow 没有助手概念，按用户直觉处理——勾过一次就常驻，直到手动取消。

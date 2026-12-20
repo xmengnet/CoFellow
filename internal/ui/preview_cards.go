@@ -106,6 +106,9 @@ func (app *ChatApp) previewCardsFor(m *ChatMessageItem) []previewCardFor {
 		return m.previewCards
 	}
 
+	// 完整 ::visualize 引用已经作为交互视图卡片展示，不再重复出 HTML 文件卡。
+	visualizePaths := chatmodel.CollectVisualizeSourcePaths(m.Text)
+
 	cards := make([]previewCardFor, 0, len(refs))
 	seen := make(map[string]bool, len(refs))
 	for _, ref := range refs {
@@ -113,6 +116,9 @@ func (app *ChatApp) previewCardsFor(m *ChatMessageItem) []previewCardFor {
 			break
 		}
 		if seen[ref.Path] {
+			continue
+		}
+		if ref.Kind == chatmodel.PreviewHTML && chatmodel.MatchesVisualizeSourcePath(ref.Path, visualizePaths) {
 			continue
 		}
 		stat, err := os.Stat(ref.Path)

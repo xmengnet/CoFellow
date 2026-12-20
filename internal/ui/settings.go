@@ -409,6 +409,15 @@ type SettingsDraft struct {
 	// 不弹窗、空闲自动回收），true=每次启动可见窗口。写盘走
 	// SetBrowserShowWindow，下一次拉起浏览器时生效。
 	BrowserShowWindow bool
+	// HTMLPreview 是「HTML / 交互视图预览」的草稿值：true=WebView 渲染，
+	// false=只显示源码。写盘走 SetHTMLPreview；只在 WebView 可用时显示。
+	HTMLPreview bool
+	// SVGWebView 是「SVG 预览用 WebView」的草稿值：true=WebView，
+	// false=纯 Go。写盘走 SetSVGWebView；只在 WebView 可用时显示。
+	SVGWebView bool
+	// BrowserBackend 是「浏览器后端」的草稿值（chromedp / webview）。
+	// 写盘走 SetBrowserBackend；只在 WebView 可用时显示。
+	BrowserBackend string
 	// ReplyLanguage 是「回复语言」的输入框草稿；replyLanguageSaved 是磁盘上
 	// 已保存值的副本，用于失焦时判断「是否真的改过」（避免每帧写盘）。
 	ReplyLanguage        string
@@ -684,6 +693,9 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		ToolLoadingDeferred:   cfg.Behavior.ToolLoadingDeferred(),
 		TerminalShell:         cfg.Terminal.ShellValue(),
 		BrowserShowWindow:     cfg.Browser.IsShowWindow(),
+		HTMLPreview:           cfg.Preview.HTMLBackend != config.PreviewBackendSource,
+		SVGWebView:            cfg.Preview.SVGBackend != config.PreviewBackendNative,
+		BrowserBackend:        cfg.Browser.BackendValue(),
 		ReplyLanguage:         cfg.Behavior.ReplyLanguageValue(),
 		replyLanguageSaved:    cfg.Behavior.ReplyLanguageValue(),
 		AskAutoContinue:       cfg.Behavior.IsAskAutoContinue(),

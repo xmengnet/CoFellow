@@ -95,7 +95,9 @@ func sidePaneSVGKey(path, content string) string {
 // preview 为 true 时展示矢量图；解析失败或用户选择源码时展示高亮源码。
 func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 	tk := themeutil.Of(c)
-	preview := data.SVG != nil && !data.SVGSource
+	webView := app.svgWebViewEnabled()
+	// WebView 可用时，即使纯 Go 解析失败也允许预览：WebView 能渲染更多 SVG。
+	preview := !data.SVGSource && (data.SVG != nil || webView)
 
 	ui.Column(c).Fill().Children(func() {
 		// 顶栏：文件路径 + SVG 标识 + 行数 + 预览/源码切换。只有路径可收缩。
@@ -108,12 +110,16 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 			sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
-			if data.SVG != nil {
+			if data.SVG != nil || webView {
 				sidePaneHeaderChip(app.svgViewSwitch(c, data, preview))
 			}
 		})
 
 		if preview {
+			if webView {
+				app.renderSVGWebViewPreview(c, data)
+				return
+			}
 			app.renderSVGPreview(c, data)
 			return
 		}
@@ -161,6 +167,11 @@ func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool
 			})
 			if button.Clicked() {
 				data.SVGSource = item == 1
+				// 切到源码时销毁 WebView，释放 web 进程；切回预览按需重建。
+				if data.SVGSource && data.SVGWebView != nil {
+					data.SVGWebView.Destroy()
+					data.SVGWebView = nil
+				}
 			}
 		}
 	})

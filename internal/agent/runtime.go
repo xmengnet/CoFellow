@@ -137,6 +137,9 @@ type Runtime struct {
 	// Background 持有 run_in_background 的 Bash 进程与输出文件。
 	// 与 BashTool 副本共享；Runtime.Close 时统一终止，避免留下孤儿进程。
 	Background *bash.BackgroundManager
+	// browserTool 是 browser 工具的只读实例；宿主通过 SetBrowserViewHost
+	// 注入应用内 WebView 面板，browser_act 共享同一个 manager。
+	browserTool *builtin.BrowserTool
 	// backgroundNotifier 合并后台命令与后台子代理的完成通知，
 	// 由主 TurnLoop / 会话 runner / 自动化 runner 共用。
 	backgroundNotifier loop.BackgroundTaskNotifier
@@ -159,7 +162,12 @@ type Runtime struct {
 	// 由 UI 通过 SetKnowledgeScope 注入，工具执行期按 sessionID 读取。
 	knowledgeScope   func(sessionID string) []string
 	knowledgeScopeMu sync.RWMutex
-	SessStore        session.Store
+	// visualizeGuidance 返回某会话的交互视图引导（可视化目录 + ::visualize
+	// 指令）；nil 表示不启用。由宿主注入：桌面端按 WebView 能力与 HTML 预览
+	// 开关决定，CLI/Web/远控不注入。内核不 import UI/mygo。
+	visualizeGuidance   func(sessionID string) string
+	visualizeGuidanceMu sync.RWMutex
+	SessStore           session.Store
 	ModelClient      loop.ModelClient
 	TurnLoop         *loop.TurnLoop
 	// todoStore 按会话保存 TodoRead/TodoWrite 状态。对齐原版
@@ -499,6 +507,15 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		}
 		return false
 	})
+	browserTool.SetBackendProvider(func() string {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.BackendValue()
+		}
+		if cfg != nil {
+			return cfg.Browser.BackendValue()
+		}
+		return config.BrowserBackendChromedp
+	})
 	_ = reg.Register(browserTool)
 	_ = reg.Register(builtin.NewBrowserActTool(browserTool.Mgr))
 
@@ -793,6 +810,7 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		Background:         bgManager,
 		backgroundNotifier: backgroundNotifier,
 		automationCtx:      automationCtx,
+		browserTool:        browserTool,
 		MemStore:           memStore,
 		Knowledge:          knowledgeSvc,
 		SessStore:          sessStore,
@@ -2826,6 +2844,7 @@ func (r *Runtime) NewSessionRunner(sessionID, workspacePath string) agentsession
 		OnTurnStart:       r.turnStart,
 		AgentListing:      func() string { return r.agentListingFor(scope.WorkspacePath, scope.ProjectRoot) },
 		KnowledgeGuidance: func() string { return r.knowledgeGuidanceForSession(sessionID) },
+		VisualizeGuidance: func() string { return r.visualizeGuidanceForSession(sessionID) },
 		// 与主装配同一口径：服务端联网覆盖后，本地搜索工具连执行一并禁掉，
 		// 否则「请求里没声明、却仍能被调用」。与会话覆盖层的 denylist 在
 		// loop 里合并生效，不会互相覆盖。
@@ -3137,6 +3156,40 @@ func (r *Runtime) SetKnowledgeScope(fn func(sessionID string) []string) {
 	r.knowledgeScopeMu.Lock()
 	r.knowledgeScope = fn
 	r.knowledgeScopeMu.Unlock()
+}
+
+// SetVisualizeGuidance 注入会话级交互视图引导（桌面宿主在 WebView 可用且
+// HTML 预览开启时调用；CLI/Web/远控不注入）。
+func (r *Runtime) SetVisualizeGuidance(fn func(sessionID string) string) {
+	if r == nil {
+		return
+	}
+	r.visualizeGuidanceMu.Lock()
+	r.visualizeGuidance = fn
+	r.visualizeGuidanceMu.Unlock()
+}
+
+// SetBrowserViewHost 注入桌面宿主的应用内浏览器面板。
+// CLI/Web/远控不注入，browser 工具固定走 chromedp。
+func (r *Runtime) SetBrowserViewHost(host tools.BrowserViewHost) {
+	if r == nil || r.browserTool == nil {
+		return
+	}
+	r.browserTool.SetBrowserViewHost(host)
+}
+
+// visualizeGuidanceForSession 返回某会话的交互视图引导；未注入时为空。
+func (r *Runtime) visualizeGuidanceForSession(sessionID string) string {
+	if r == nil {
+		return ""
+	}
+	r.visualizeGuidanceMu.RLock()
+	fn := r.visualizeGuidance
+	r.visualizeGuidanceMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return fn(sessionID)
 }
 
 // knowledgeGuidanceForSession 生成本轮「知识库使用引导」文本。

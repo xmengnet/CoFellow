@@ -149,6 +149,37 @@ func main() {
 	defer rt.Close()
 
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// WebView 能力探测：设置页据此决定是否显示 HTML/SVG/浏览器 WebView 开关。
+	// WebViewAvailable 可在 App.Run 前调用；窗口在 WhenReady 里再注入。
+	chatApp.WebViewAvailable = mygo.WebViewAvailable()
+	previewCfg := config.DefaultConfig().Preview
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+		previewCfg = cfg.Preview
+	}
+	chatApp.PreviewHTMLBackend = previewCfg.HTMLBackendValue(chatApp.WebViewAvailable)
+	chatApp.PreviewSVGBackend = previewCfg.SVGBackendValue(chatApp.WebViewAvailable)
+	// 交互视图引导：只有 WebView 可用且 HTML 预览开启时才向模型宣告目录与
+	// ::visualize 指令；关闭/不可用时整段省略（对齐原版 visualize 插件禁用）。
+	rt.SetVisualizeGuidance(func(sessionID string) string {
+		if !chatApp.WebViewAvailable || chatApp.PreviewHTMLBackend != config.PreviewBackendWebView {
+			return ""
+		}
+		dir, err := config.EnsureVisualizationsDir(sessionID)
+		if err != nil {
+			return ""
+		}
+		return "Interactive views are available in this Desktop host.\n" +
+			"- Use them only when the user needs to see or explore something in the conversation; use a Markdown table for tables and Mermaid for static structures.\n" +
+			"- Write a self-contained HTML fragment (no <!doctype>, <html>, <head> or <body>) to a lowercase-hyphenated .html file in the session visualization directory.\n" +
+			"- Emit ::visualize{\"path\":\"<absolute path>\"} on its own line in the final response only; do not wrap it in backticks or a code fence, and do not add a Markdown link.\n" +
+			"- Use inline CSS/JS only; do not fetch external resources; keep the fragment under 1 MB.\n" +
+			"- Keep the fragment focused on the visual; put explanations in the surrounding prose.\n" +
+			"- Use var(--background), var(--foreground), var(--card), var(--border), var(--primary) for theme-aware colors; do not hardcode black/white.\n" +
+			"Visualization directory for this session: " + dir
+	})
+	// 浏览器工具的 WebView 后端：桌面宿主提供右侧 Side Pane 面板；
+	// CLI/Web/远控不注入，工具固定走 chromedp。
+	rt.SetBrowserViewHost(chatApp)
 	// 知识库服务与工具由同一个 Runtime 持有：页面读写与 Agent 检索看到同一份数据。
 	chatApp.Knowledge = rt.Knowledge
 	// 条目向量索引进度：回调在嵌入协程上跑，内部经 Dispatcher 切回 UI 线程。
@@ -675,6 +706,10 @@ func main() {
 			StateKey:        "main-window",
 			Content:         ui.View(chatApp.View),
 		})
+
+		// WebView 宿主：HTML/SVG/浏览器面板都通过它创建原生 web view。
+		// 必须在窗口创建后注入；测试/CLI 没有窗口时保持 nil，自动回退源码/纯 Go。
+		chatApp.WebViewWindow = win
 
 		// 外壳圆角由 UI 绘制，窗口管理器的最大化/全屏状态必须同步给它。
 		chatApp.WindowMaximized = win.IsMaximized()
