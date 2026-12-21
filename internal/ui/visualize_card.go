@@ -18,6 +18,7 @@ import (
 
 	"liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件渲染正文里的 ::visualize 交互视图卡片。
@@ -67,7 +68,7 @@ func (app *ChatApp) renderVisualizeCard(c *ui.Context, m *ChatMessageItem, ref m
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			titleArea := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Gap(10).
 				AlignItems(ui.Center).Cursor(ui.CursorPointer).
-				Label("交互视图 " + title).Tooltip(ref.Path)
+				Label(locales.VisualizeCardTitle(title)).Tooltip(ref.Path)
 			titleArea.Children(func() {
 				ui.Row(c).Size(36, 36).Shrink(0).Radius(tk.BorderRadius).
 					Background(tk.FillTertiary).Border(1, tk.FillBorder()).
@@ -79,13 +80,13 @@ func (app *ChatApp) renderVisualizeCard(c *ui.Context, m *ChatMessageItem, ref m
 						display.Text(c, title, display.TextProps{
 							FontSize: FontBody, Strong: true, Rows: 1,
 						}).TextColor(tk.Text)
-						display.Tag(c, "交互视图", display.TagProps{
+						display.Tag(c, locales.VisualizeCardBadge(), display.TagProps{
 							Size: theme.Small, Color: display.TagProcessing,
 						})
 					})
 					subtitle := filepath.Base(ref.Path)
 					if !supported {
-						subtitle = "当前环境不支持交互视图"
+						subtitle = locales.VisualizeCardUnsupported()
 					}
 					display.Text(c, subtitle, display.TextProps{
 						FontSize: FontCaption, Rows: 1,
@@ -101,9 +102,9 @@ func (app *ChatApp) renderVisualizeCard(c *ui.Context, m *ChatMessageItem, ref m
 			}
 
 			if supported {
-				label := "展开预览"
+				label := locales.VisualizeCardExpandPreview()
 				if expanded {
-					label = "收起"
+					label = locales.VisualizeCardCollapse()
 				}
 				if action.Button(c, label, action.ButtonProps{
 					Variant: action.Primary, Size: theme.Small,
@@ -116,7 +117,7 @@ func (app *ChatApp) renderVisualizeCard(c *ui.Context, m *ChatMessageItem, ref m
 				}
 			}
 			sideBtn := ui.ButtonBase(c).Size(28, 28).Shrink(0).Radius(tk.BorderRadiusSM).
-				Cursor(ui.CursorPointer).Label("在侧栏打开").Tooltip("在侧栏打开")
+				Cursor(ui.CursorPointer).Label(locales.VisualizeCardOpenInSidePane()).Tooltip(locales.VisualizeCardOpenInSidePane())
 			sideBtn.Children(func() {
 				display.Icon(c, lucide.PanelRight(), display.IconProps{Size: 16}).
 					TextColor(tk.TextSecondary)
@@ -129,7 +130,7 @@ func (app *ChatApp) renderVisualizeCard(c *ui.Context, m *ChatMessageItem, ref m
 		if expanded && app.expandedVisualize != nil {
 			state := app.expandedVisualize
 			if state.Err != "" {
-				app.renderVisualizeStatus(c, "预览不可用："+state.Err, true)
+				app.renderVisualizeStatus(c, locales.VisualizeCardPreviewUnavailable(state.Err), true)
 			} else if state.View != nil {
 				app.measureExpandedVisualize(state)
 				ui.WebView(c, state.View).Height(state.Height).Radius(tk.BorderRadiusSM)
@@ -148,7 +149,7 @@ func (app *ChatApp) expandVisualize(m *ChatMessageItem, ref model.VisualizeRef, 
 
 	content := app.readHTMLSource(ref.Path)
 	if strings.TrimSpace(content) == "" {
-		app.expandedVisualize = &expandedVisualizeState{Key: key, Err: "文件不存在或为空"}
+		app.expandedVisualize = &expandedVisualizeState{Key: key, Err: locales.VisualizeCardFileMissingOrEmpty()}
 		return
 	}
 	baseURL := "file://" + filepath.Dir(app.resolveLocalPath(ref.Path)) + "/"
@@ -266,7 +267,7 @@ func (app *ChatApp) pruneExpandedVisualize() {
 // openVisualizeInSidePane 在右侧面板打开交互视图（备选入口）。
 func (app *ChatApp) openVisualizeInSidePane(ref model.VisualizeRef) {
 	if stat, err := os.Stat(ref.Path); err != nil || stat.IsDir() {
-		app.toast(feedback.ToastWarning, "交互视图文件不存在", ref.Path)
+		app.toast(feedback.ToastWarning, locales.VisualizeCardFileNotFound(), ref.Path)
 		return
 	}
 	app.OpenFileTab(ref.Path, "")

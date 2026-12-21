@@ -11,6 +11,8 @@ import (
 	lobecode "github.com/lobehub/lobe-mygo/pkg/code"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现 Lobe Markdown 的代码块外观（对齐 lobe-mygo/pkg/markdown）：
@@ -73,8 +75,8 @@ func codeSnippet(c *ui.Context, tk *theme.Tokens, lang, src string, opts Options
 	root.Children(func() {
 		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Font("monospace").
 			FontSize(opts.codeSize()).TabSize(4).Children(func() {
-				ui.RichText(c, HighlightCode(tk, lang, src, opts)...)
-			})
+			ui.RichText(c, HighlightCode(tk, lang, src, opts)...)
+		})
 		if !opts.HideInteractive {
 			action.CopyButton(c, src, action.CopyButtonProps{Size: theme.Small}).Shrink(0)
 		}
@@ -141,7 +143,7 @@ func codeBlockIsSnippet(src string) bool {
 
 func codeBlockLabel(lang string) string {
 	if lang == "" {
-		return "代码"
+		return locales.CodeBlockLabel()
 	}
-	return "代码, " + lang
+	return locales.CodeBlockLabelWithLanguage(lang)
 }

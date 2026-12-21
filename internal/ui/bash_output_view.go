@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // bashOutputTailBytes 是输出面板一次回读的文件尾部上限。
@@ -33,7 +33,7 @@ func (app *ChatApp) renderBashOutputView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, _ := tab.Data.(*BashOutputTabData)
 	if data == nil {
-		display.Text(c, "暂无任务输出", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.BashOutputNoTaskOutput(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 	app.refreshBashOutputTab(data)
@@ -53,13 +53,13 @@ func (app *ChatApp) renderBashOutputView(c *ui.Context, tab *SidePaneTab) {
 			ui.Column(c).FillWidth().Padding(10, 14).Children(func() {
 				switch {
 				case data.outputErr != "":
-					display.Text(c, "读取输出失败："+data.outputErr, display.TextProps{
+					display.Text(c, locales.BashOutputReadFailed(data.outputErr), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption, Code: true,
 					})
 				case data.output == "":
-					text := "暂无输出"
+					text := locales.BashOutputNoOutput()
 					if data.Running {
-						text = "等待输出…"
+						text = locales.BashOutputWaiting()
 					}
 					display.Text(c, text, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
@@ -125,25 +125,25 @@ func (app *ChatApp) renderBashOutputTitleRow(c *ui.Context, tk *theme.Tokens, da
 
 		switch {
 		case data.Running:
-			sidePaneHeaderChip(display.Tag(c, "运行中", display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
+			sidePaneHeaderChip(display.Tag(c, locales.BashOutputRunning(), display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
 			stopBtn := sidePaneHeaderChip(action.ActionIcon(c, lucide.Square(), action.ActionIconProps{
-				Size: theme.Small, Title: "停止后台任务",
+				Size: theme.Small, Title: locales.BashOutputStopTask(),
 			}))
 			if stopBtn.Clicked() {
 				if app.BackgroundTasks != nil {
 					if err := app.BackgroundTasks.Stop(data.TaskID); err != nil {
-						app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
+						app.toast(feedback.ToastError, locales.BashOutputStopFailed(), err.Error())
 					}
 				}
 			}
 		case data.Canceled:
-			sidePaneHeaderChip(display.Tag(c, "已停止", display.TagProps{Size: theme.Small, Color: display.TagGray}))
+			sidePaneHeaderChip(display.Tag(c, locales.BashOutputStopped(), display.TagProps{Size: theme.Small, Color: display.TagGray}))
 		case data.ExitCode != 0:
-			sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("失败 %d", data.ExitCode), display.TagProps{
+			sidePaneHeaderChip(display.Tag(c, locales.BashOutputFailedExit(data.ExitCode), display.TagProps{
 				Size: theme.Small, Color: display.TagError,
 			}))
 		default:
-			sidePaneHeaderChip(display.Tag(c, "已完成", display.TagProps{Size: theme.Small, Color: display.TagSuccess}))
+			sidePaneHeaderChip(display.Tag(c, locales.BashOutputDone(), display.TagProps{Size: theme.Small, Color: display.TagSuccess}))
 		}
 	})
 }
@@ -155,7 +155,7 @@ func (app *ChatApp) renderBashOutputFooter(c *ui.Context, tk *theme.Tokens, data
 	}
 	note := shortPath(data.OutputPath, 40)
 	if data.truncated {
-		note = fmt.Sprintf("只显示最近 %dKB；完整输出见 %s", bashOutputTailBytes/1024, shortPath(data.OutputPath, 28))
+		note = locales.BashOutputTailNote(bashOutputTailBytes/1024, shortPath(data.OutputPath, 28))
 	}
 	ui.Row(c).FillWidth().Shrink(0).Padding(6, 16).AlignItems(ui.Center).Gap(6).
 		BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {

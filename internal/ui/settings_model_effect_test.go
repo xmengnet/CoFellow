@@ -438,6 +438,10 @@ func TestModelDialogNumberStepperPersists(t *testing.T) {
 	tt.Frame()
 	info, ok := tt.AccessByRole(ui.RoleButton, "Increase")
 	if !ok {
+		// 框架文案跟随界面语言：中文环境下是「增加」。
+		info, ok = tt.AccessByRole(ui.RoleButton, "增加")
+	}
+	if !ok {
 		t.Fatal("缺少数值步进按钮")
 	}
 	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)

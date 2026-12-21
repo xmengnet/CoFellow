@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「设置 → 个性化」（用户自定义指令）：
@@ -56,7 +57,7 @@ func (app *ChatApp) loadPersonalization() {
 
 	instructions, err := config.LoadUserInstructions()
 	if err != nil {
-		st.LoadError = fmt.Sprintf("读取个性化指令失败：%v", err)
+		st.LoadError = locales.SettingsPersonalizationLoadFailed(err.Error())
 		return
 	}
 
@@ -78,13 +79,14 @@ func (app *ChatApp) savePersonalization() {
 	}
 
 	if err := config.SaveUserInstructions(st.Draft); err != nil {
-		app.toast(feedback.ToastError, "保存失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsPersonalizationSaveFailed(), err.Error())
 		return
 	}
 
 	st.Baseline = st.Draft
 	st.FilePath = config.UserInstructionsPath()
-	app.toast(feedback.ToastSuccess, "已保存", "个性化指令已保存，新会话生效")
+	app.toast(feedback.ToastSuccess, locales.SettingsPersonalizationSavedTitle(),
+		locales.SettingsPersonalizationSavedDescription())
 	if app.OnUserInstructionsChanged != nil {
 		app.OnUserInstructionsChanged()
 	}
@@ -103,25 +105,25 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			display.Text(c,
-				"添加自定义指令来个性化 Agent 的回复，指令会应用到你本机 Agent 的后续会话。",
+				locales.SettingsPersonalizationIntro(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 			filePath := st.FilePath
 			if filePath == "" {
 				filePath = config.UserInstructionsPath()
 			}
-			display.Text(c, "保存位置："+filePath+" · 保存成功后对新会话生效",
+			display.Text(c, locales.SettingsPersonalizationLocation(filePath),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1})
 		})
 
 		if st.LoadError != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				feedback.Alert(c, "无法读取个性化指令", feedback.AlertProps{
+				feedback.Alert(c, locales.SettingsPersonalizationLoadErrorTitle(), feedback.AlertProps{
 					Type:        feedback.Error,
 					Variant:     feedback.Soft,
 					Description: st.LoadError,
 					Selectable:  true,
 				}).Grow(1)
-				if action.Button(c, "重试", action.ButtonProps{
+				if action.Button(c, locales.CommonRetry(), action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
 				}).Clicked() {
 					app.loadPersonalization()
@@ -132,11 +134,11 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 		// 编辑器：读取成功前禁用（没有基线就无法判定脏态）；Ctrl/Cmd+S 与保存按钮等价。
 		editor := field.TextArea(c, &st.Draft, field.TextAreaProps{
 			Variant:     field.InputOutlined,
-			Placeholder: "添加自定义指令…",
+			Placeholder: locales.SettingsPersonalizationPlaceholder(),
 			MinRows:     12,
 			MaxRows:     24,
 		}).FillWidth().
-			Label("个性化指令编辑器").
+			Label(locales.SettingsPersonalizationEditorLabel()).
 			FontSize(FontBody).TextColor(tk.Text)
 		editor.Disabled(st.LoadError != "" || !st.Loaded)
 		editor.OnTextKey(func(k ui.TextKey) bool {
@@ -154,10 +156,10 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 		used := st.usedBytes()
 		over := st.overLimit()
 		if over {
-			feedback.Alert(c, "内容超出读取上限", feedback.AlertProps{
+			feedback.Alert(c, locales.SettingsPersonalizationOverLimitTitle(), feedback.AlertProps{
 				Type:        feedback.Warning,
 				Variant:     feedback.Soft,
-				Description: "内容超出 Agent 读取上限 100 KB，超出部分不会生效；请精简后再保存。",
+				Description: locales.SettingsPersonalizationOverLimitDescription(),
 			})
 		}
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -172,7 +174,7 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 
 		// 操作区：保存（仅脏态且未超限）/ 取消（恢复基线）/ 未保存提示。
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			save := action.Button(c, "保存", action.ButtonProps{
+			save := action.Button(c, locales.CommonSave(), action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,
 			})
 			save.Disabled(!st.canSave())
@@ -180,7 +182,7 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 				app.savePersonalization()
 			}
 
-			cancel := action.Button(c, "取消", action.ButtonProps{
+			cancel := action.Button(c, locales.CommonCancel(), action.ButtonProps{
 				Variant: action.Text, Size: theme.Middle,
 			})
 			cancel.Disabled(!st.dirty())
@@ -189,7 +191,7 @@ func (app *ChatApp) renderSettingsPersonalization(c *ui.Context, tk *theme.Token
 			}
 
 			if st.dirty() && !over {
-				display.Text(c, "有未保存的修改",
+				display.Text(c, locales.SettingsPersonalizationUnsaved(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			}
 		})

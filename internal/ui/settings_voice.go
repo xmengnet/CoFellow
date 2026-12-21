@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/voice"
+	"liyp.cc/cofellow/locales"
 )
 
 // VoiceSettingsUIState 是「设置 → 语音」的瞬时状态：
@@ -198,12 +198,12 @@ func (app *ChatApp) DiscoverVoiceModels(providerID string) {
 
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil {
-		app.finishVoiceDiscover("", "读取配置失败")
+		app.finishVoiceDiscover("", locales.SettingsVoiceLoadConfigFailed())
 		return
 	}
 	provider, ok := cfg.FindProvider(providerID)
 	if !ok || strings.TrimSpace(provider.BaseURL) == "" {
-		app.finishVoiceDiscover("", "该供应商没有配置接口地址")
+		app.finishVoiceDiscover("", locales.SettingsVoiceProviderNoBaseURL())
 		return
 	}
 
@@ -213,31 +213,31 @@ func (app *ChatApp) DiscoverVoiceModels(providerID string) {
 	run := func() ([]config.ModelSpec, error) { return fetchRemoteModels(modelCfg) }
 	apply := func(remote []config.ModelSpec, ferr error) {
 		if ferr != nil {
-			app.finishVoiceDiscover("", "拉取失败："+ferr.Error())
+			app.finishVoiceDiscover("", locales.SettingsVoiceFetchFailed(ferr.Error()))
 			return
 		}
 		cfg, cfgErr := config.LoadConfig()
 		if cfgErr != nil || cfg == nil {
-			app.finishVoiceDiscover("", "读取配置失败")
+			app.finishVoiceDiscover("", locales.SettingsVoiceLoadConfigFailed())
 			return
 		}
 		p, ok := cfg.FindProvider(providerID)
 		if !ok {
-			app.finishVoiceDiscover("", "供应商已被删除")
+			app.finishVoiceDiscover("", locales.SettingsVoiceProviderDeleted())
 			return
 		}
 		merged := mergeDiscoveredModels(p, remote)
 		cfg.UpsertProvider(merged)
 		if saveErr := config.SaveConfig(cfg); saveErr != nil {
-			app.finishVoiceDiscover("", "保存配置失败："+saveErr.Error())
+			app.finishVoiceDiscover("", locales.SettingsVoiceSaveConfigFailed(saveErr.Error()))
 			return
 		}
 		candidates := voiceCandidates(cfg, providerID)
 		hint := ""
 		if len(candidates) == 0 {
-			hint = fmt.Sprintf("远端返回 %d 个模型，其中没有声明为语音转写的模型；请手填模型名", len(remote))
+			hint = locales.SettingsVoiceDiscoverNoTranscriptionModels(len(remote))
 		} else {
-			hint = fmt.Sprintf("远端返回 %d 个模型，识别到 %d 个语音模型", len(remote), len(candidates))
+			hint = locales.SettingsVoiceDiscoverFound(len(remote), len(candidates))
 		}
 		app.mu.Lock()
 		if draft := app.SettingsDraft.ProviderByID(providerID); draft != nil {
@@ -282,9 +282,8 @@ func (app *ChatApp) renderSettingsVoice(c *ui.Context, tk *theme.Tokens) {
 	app.syncVoiceCandidates()
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "语音",
-			"选择语音转写模型后，输入框右侧会出现麦克风按钮：按住录一段话，松开后自动转成文字插入输入框。"+
-				"转写走 OpenAI 兼容的 /audio/transcriptions 端点，可以使用任何支持该接口的供应商。")
+		settingsPageIntro(c, locales.SettingsVoice(),
+			locales.SettingsVoiceIntro())
 
 		app.renderVoiceModelGroup(c, tk)
 		app.renderVoiceBehaviorGroup(c, tk)
@@ -295,14 +294,14 @@ func (app *ChatApp) renderSettingsVoice(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.VoiceUI
 
-	settingsCardGroup(c, tk, "语音识别模型",
-		"先到「模型设置」给某个模型勾上「语音识别模型」，它才会出现在这里。不配置则输入框不显示麦克风按钮。", func() {
+	settingsCardGroup(c, tk, locales.SettingsVoiceModelGroup(),
+		locales.SettingsVoiceModelGroupDescription(), func() {
 			app.renderVoiceMicrophoneRow(c, tk)
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "供应商",
-				"转写请求使用的连接信息，来自「模型设置」里已配置的供应商。", func() {
+			settingsCardRow(c, locales.SettingsVoiceProvider(),
+				locales.SettingsVoiceProviderDescription(), func() {
 					opts := make([]field.SelectOption, 0, len(st.Providers))
 					for _, p := range st.Providers {
 						if p.Disabled {
@@ -311,7 +310,7 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 						opts = append(opts, field.SelectOption{Value: p.ID, Label: p.Name})
 					}
 					field.Select(c, &st.ProviderID, field.SelectProps{
-						Options: opts, Placeholder: "选择供应商",
+						Options: opts, Placeholder: locales.SettingsVoiceSelectProvider(),
 						Variant: field.InputOutlined, Size: formFieldSize,
 					}).Width(240)
 					// 供应商切换后重算候选模型，并清空不属于新供应商的选择。
@@ -335,10 +334,8 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "语音模型",
-				"从已标记为语音识别的模型里选，或直接填模型名。"+
-					"很多网关（例如 Magpie）的 /v1/models 不列出转写模型，只能手填，"+
-					"如 mistral/voxtral-mini-latest；模型名要按网关列出的写法带 provider 前缀。", func() {
+			settingsCardRow(c, locales.SettingsVoiceModel(),
+				locales.SettingsVoiceModelDescription(), func() {
 					candidates := withCurrentVoiceModel(st.Candidates, st.Model)
 					opts := make([]field.AutoCompleteOption, 0, len(candidates))
 					for _, m := range candidates {
@@ -349,43 +346,42 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 						opts = append(opts, field.AutoCompleteOption{Value: m.ID, Label: label})
 					}
 					field.AutoComplete(c, &st.Model, field.AutoCompleteProps{
-						Options: opts, Placeholder: "例如 mistral/voxtral-mini-latest",
-						EmptyText: "可直接回车使用手填的模型名",
+						Options: opts, Placeholder: locales.SettingsVoiceModelPlaceholder(),
+						EmptyText: locales.SettingsVoiceModelEmptyText(),
 						Variant:   field.InputOutlined, Size: formFieldSize,
 					}).Width(260)
 				})
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "识别语言",
-				"提示端点按哪种语言识别。中文录音选中文能明显减少被识别成英文或拼音的概率；自动识别适合中英混说。", func() {
+			settingsCardRow(c, locales.SettingsVoiceLanguage(),
+				locales.SettingsVoiceLanguageDescription(), func() {
 					opts := []field.SelectOption{
-						{Value: "", Label: "自动识别"},
-						{Value: "zh", Label: "中文（普通话）"},
-						{Value: "en", Label: "英语"},
-						{Value: "ja", Label: "日语"},
-						{Value: "ko", Label: "韩语"},
-						{Value: "de", Label: "德语"},
-						{Value: "fr", Label: "法语"},
-						{Value: "es", Label: "西班牙语"},
-						{Value: "ru", Label: "俄语"},
+						{Value: "", Label: locales.SettingsVoiceLanguageAuto()},
+						{Value: "zh", Label: locales.SettingsVoiceLanguageChinese()},
+						{Value: "en", Label: locales.SettingsVoiceLanguageEnglish()},
+						{Value: "ja", Label: locales.SettingsVoiceLanguageJapanese()},
+						{Value: "ko", Label: locales.SettingsVoiceLanguageKorean()},
+						{Value: "de", Label: locales.SettingsVoiceLanguageGerman()},
+						{Value: "fr", Label: locales.SettingsVoiceLanguageFrench()},
+						{Value: "es", Label: locales.SettingsVoiceLanguageSpanish()},
+						{Value: "ru", Label: locales.SettingsVoiceLanguageRussian()},
 					}
 					lang := &app.SettingsDraft.Voice.Language
 					field.Select(c, lang, field.SelectProps{
-						Options: opts, Placeholder: "自动识别",
+						Options: opts, Placeholder: locales.SettingsVoiceLanguageAuto(),
 						Variant: field.InputOutlined, Size: formFieldSize,
 					}).Width(180)
 				})
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "模型列表",
-				"从供应商的 /models 拉取目录，识别其中声明为语音转写的模型。"+
-					"部分网关（例如 Magpie）的 /models 不列出语音模型，这时只能在上面的「语音模型」里手填。", func() {
+			settingsCardRow(c, locales.SettingsVoiceModelList(),
+				locales.SettingsVoiceModelListDescription(), func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						label := "获取模型列表"
+						label := locales.SettingsVoiceFetchModelList()
 						if st.Discovering {
-							label = "拉取中…"
+							label = locales.SettingsVoiceFetching()
 						}
 						btn := action.Button(c, label, action.ButtonProps{Variant: action.Default, Size: theme.Middle})
 						if st.Discovering || st.ProviderID == "" {
@@ -404,17 +400,17 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "操作",
-				"「测试并保存」会用一段静音验证端点的连通性与鉴权，失败不会写盘；「关闭语音输入」隐藏输入框的麦克风按钮。", func() {
+			settingsCardRow(c, locales.SettingsVoiceActions(),
+				locales.SettingsVoiceActionsDescription(), func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						save := action.Button(c, "测试并保存", action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
+						save := action.Button(c, locales.SettingsVoiceTestAndSave(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
 						if st.Busy || strings.TrimSpace(st.Model) == "" {
 							save.Disabled(true)
 						}
 						if save.Clicked() {
 							app.SaveVoiceSettings()
 						}
-						if action.Button(c, "关闭语音输入", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+						if action.Button(c, locales.SettingsVoiceTurnOff(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 							app.ClearVoiceSettings()
 						}
 					})
@@ -422,11 +418,11 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 
 			if st.Busy {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "状态", "正在验证语音模型…", func() {})
+				settingsCardRow(c, locales.SettingsVoiceStatus(), locales.SettingsVoiceValidating(), func() {})
 			}
 			if st.Error != "" {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "错误", st.Error, func() {})
+				settingsCardRow(c, locales.SettingsVoiceError(), st.Error, func() {})
 			}
 		})
 }
@@ -439,20 +435,20 @@ func (app *ChatApp) renderVoiceModelGroup(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderVoiceMicrophoneRow(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.VoiceUI
 
-	settingsCardRow(c, "麦克风",
-		"录音使用的输入设备。测试只测输入电平，不会保存录音；「跟随系统默认」会在插拔耳机时自动切换。", func() {
+	settingsCardRow(c, locales.SettingsVoiceMicrophone(),
+		locales.SettingsVoiceMicrophoneDescription(), func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 				app.renderVoiceMicTestButton(c, tk)
 
 				opts := make([]field.SelectOption, 0, len(st.Microphones)+1)
-				opts = append(opts, field.SelectOption{Value: "", Label: "跟随系统默认"})
+				opts = append(opts, field.SelectOption{Value: "", Label: locales.SettingsVoiceSystemDefault()})
 				for _, d := range st.Microphones {
 					label := d.Name
 					if label == "" {
-						label = "未命名设备"
+						label = locales.SettingsVoiceUnnamedDevice()
 					}
 					if d.Default {
-						label += "（系统默认）"
+						label += locales.SettingsVoiceSystemDefaultSuffix()
 					}
 					opts = append(opts, field.SelectOption{Value: d.ID, Label: label})
 				}
@@ -460,11 +456,11 @@ func (app *ChatApp) renderVoiceMicrophoneRow(c *ui.Context, tk *theme.Tokens) {
 				// 「当前保存的是哪个设备」，而不是下拉里空一格像没配置。
 				if st.MicDeviceID != "" && voice.DeviceName(st.Microphones, st.MicDeviceID) == "" {
 					opts = append(opts, field.SelectOption{
-						Value: st.MicDeviceID, Label: "原设备已不可用", Disabled: true,
+						Value: st.MicDeviceID, Label: locales.SettingsVoiceDeviceUnavailable(), Disabled: true,
 					})
 				}
 				field.Select(c, &st.MicDeviceID, field.SelectProps{
-					Options: opts, Placeholder: "跟随系统默认",
+					Options: opts, Placeholder: locales.SettingsVoiceSystemDefault(),
 					Variant: field.InputOutlined, Size: formFieldSize,
 				}).Width(220)
 				if st.MicDeviceID != st.lastMicDeviceID {
@@ -483,11 +479,11 @@ func (app *ChatApp) renderVoiceMicrophoneRow(c *ui.Context, tk *theme.Tokens) {
 			text := ""
 			switch {
 			case st.MicTesting:
-				text = "说话以检查输入音量，不会保存录音。"
+				text = locales.SettingsVoiceSpeakToCheck()
 			case st.MicError != "":
 				text = st.MicError
 			default:
-				text = "无法枚举音频输入设备：" + st.MicDevicesError
+				text = locales.SettingsVoiceEnumerateFailed(st.MicDevicesError)
 			}
 			props := display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2}
 			if st.MicError != "" && !st.MicTesting {
@@ -505,9 +501,9 @@ func (app *ChatApp) renderVoiceMicrophoneRow(c *ui.Context, tk *theme.Tokens) {
 // renderVoiceMicTestButton 「测试麦克风 / 停止测试」按钮。
 func (app *ChatApp) renderVoiceMicTestButton(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.VoiceUI
-	label := "测试麦克风"
+	label := locales.SettingsVoiceTestMicrophone()
 	if st.MicTesting {
-		label = "停止测试"
+		label = locales.SettingsVoiceStopTest()
 	}
 	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 		Variant: action.Default, Size: theme.Middle,
@@ -630,7 +626,7 @@ func (app *ChatApp) SetVoiceInputDevice(deviceID string) {
 	cfg.Voice.InputDeviceID = strings.TrimSpace(deviceID)
 	if err := config.SaveConfig(cfg); err != nil {
 		app.mu.Lock()
-		app.SettingsDraft.VoiceUI.MicError = "保存麦克风选择失败：" + err.Error()
+		app.SettingsDraft.VoiceUI.MicError = locales.SettingsVoiceSaveMicFailed(err.Error())
 		app.mu.Unlock()
 		return
 	}
@@ -661,24 +657,24 @@ func (app *ChatApp) stopVoiceMicTestLocked() {
 func voiceMicTestError(err error) string {
 	switch {
 	case errors.Is(err, voice.ErrUnsupported):
-		return "当前平台暂不支持麦克风采集"
+		return locales.ComposerVoiceUnsupported()
 	case errors.Is(err, voice.ErrNoDevice):
-		return "没有找到可用的麦克风，请检查设备是否连接"
+		return locales.SettingsVoiceMicNoDevice()
 	case errors.Is(err, voice.ErrPermission):
-		return "系统未授权麦克风权限，请在系统设置中允许后重试"
+		return locales.ComposerVoiceNoPermission()
 	default:
-		return "无法打开麦克风：" + err.Error()
+		return locales.SettingsVoiceMicOpenFailed(err.Error())
 	}
 }
 
 // renderVoiceBehaviorGroup 语音输入行为分组：录音上限与提示词。
 func (app *ChatApp) renderVoiceBehaviorGroup(c *ui.Context, tk *theme.Tokens) {
-	settingsCardGroup(c, tk, "识别提示",
-		"可选。提示词会随每次转写一起发送，用来喂给模型专有名词（项目名、术语）与标点风格；它会触碰隐私，按需填写。", func() {
-			settingsCardRow(c, "提示词",
-				"例如：「本项目叫 CoFellow，提到 mygo、Magpie 时按原样保留」。留空表示不传。", func() {
+	settingsCardGroup(c, tk, locales.SettingsVoicePromptGroup(),
+		locales.SettingsVoicePromptGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsVoicePrompt(),
+				locales.SettingsVoicePromptDescription(), func() {
 					field.Input(c, &app.SettingsDraft.Voice.Prompt, field.InputProps{
-						Placeholder: "可选", Variant: field.InputOutlined, Size: formFieldSize,
+						Placeholder: locales.SettingsVoiceOptional(), Variant: field.InputOutlined, Size: formFieldSize,
 					}).Width(240)
 				})
 		})
@@ -719,7 +715,7 @@ func (app *ChatApp) SaveVoiceSettings() {
 	}
 	baseURL, apiKey, _, _ := probeCfg.ResolveVoice()
 	if strings.TrimSpace(baseURL) == "" {
-		st.Error = "该供应商没有配置接口地址，请先在「模型设置」里填好 BaseURL"
+		st.Error = locales.SettingsVoiceProviderNoBaseURLHint()
 		return
 	}
 
@@ -735,7 +731,7 @@ func (app *ChatApp) SaveVoiceSettings() {
 	finish := func(perr error) {
 		st.Busy = false
 		if perr != nil {
-			st.Error = fmt.Sprintf("语音模型不可用：%v", perr)
+			st.Error = locales.SettingsVoiceModelUnavailable(perr.Error())
 			return
 		}
 		ensureTranscriptionModelInConfig(cfg, providerID, model)
@@ -749,7 +745,7 @@ func (app *ChatApp) SaveVoiceSettings() {
 		cfg.Voice.Language = strings.TrimSpace(draft.Language)
 		cfg.Voice.Prompt = strings.TrimSpace(draft.Prompt)
 		if err := config.SaveConfig(cfg); err != nil {
-			st.Error = fmt.Sprintf("保存配置失败：%v", err)
+			st.Error = locales.SettingsVoiceSaveConfigFailed(err.Error())
 			return
 		}
 		app.mu.Lock()
@@ -759,7 +755,7 @@ func (app *ChatApp) SaveVoiceSettings() {
 		app.mu.Unlock()
 		// 输入框的麦克风按钮读的是这个投影：不刷新就要重启应用才出现。
 		app.refreshVoiceEnabled()
-		app.toastSuccess("语音输入已启用")
+		app.toastSuccess(locales.SettingsVoiceEnabled())
 		app.RefreshFromAgent()
 	}
 
@@ -787,7 +783,7 @@ func (app *ChatApp) ClearVoiceSettings() {
 	cfg.Voice.APIKey = ""
 	cfg.Voice.Model = ""
 	if err := config.SaveConfig(cfg); err != nil {
-		app.SettingsDraft.VoiceUI.Error = fmt.Sprintf("保存配置失败：%v", err)
+		app.SettingsDraft.VoiceUI.Error = locales.SettingsVoiceSaveConfigFailed(err.Error())
 		return
 	}
 	app.mu.Lock()
@@ -795,7 +791,7 @@ func (app *ChatApp) ClearVoiceSettings() {
 	app.SettingsDraft.VoiceUI.Model = ""
 	app.mu.Unlock()
 	app.refreshVoiceEnabled()
-	app.toastSuccess("已关闭语音输入")
+	app.toastSuccess(locales.SettingsVoiceDisabled())
 	app.RefreshFromAgent()
 }
 

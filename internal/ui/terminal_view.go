@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
 	"liyp.cc/cofellow/internal/terminal"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/shell"
 )
 
@@ -105,7 +106,7 @@ func (app *ChatApp) StartTerminalSession() *TerminalTab {
 		}
 	}
 	if title == "" || title == "." || title == "/" {
-		title = "终端"
+		title = locales.TerminalViewFallbackTitle()
 	}
 
 	tab := &TerminalTab{
@@ -152,7 +153,7 @@ func (app *ChatApp) StartTerminalSession() *TerminalTab {
 
 	term, err := mygoterm.New(opts)
 	if err != nil {
-		app.StatusMessage = "终端启动失败: " + err.Error()
+		app.StatusMessage = locales.TerminalViewStartFailed(err.Error())
 		return nil
 	}
 	tab.Term = term
@@ -450,7 +451,7 @@ func (app *ChatApp) terminalHeader(c *ui.Context) {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.SquareTerminal(), display.IconProps{Size: 13}).
 				TextColor(ui.RGB(140, 148, 164))
-			display.Text(c, "终端", display.TextProps{FontSize: FontSmall, Strong: true}).
+			display.Text(c, locales.TerminalViewTitle(), display.TextProps{FontSize: FontSmall, Strong: true}).
 				TextColor(ui.RGB(226, 232, 240))
 			// 显示当前激活会话真正在跑的 shell：偏好可能在建会话之后改过，
 			// 也可能因为 shell 被卸载而回落，重新解析一次会与实际进程不符。
@@ -472,7 +473,7 @@ func (app *ChatApp) terminalHeader(c *ui.Context) {
 		// 新建 / 关闭
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
 			plus := ui.ButtonBase(c).Size(24, 22).Radius(5).AlignItems(ui.Center).Justify(ui.Center).
-				Cursor(ui.CursorPointer).Label("新建终端")
+				Cursor(ui.CursorPointer).Label(locales.TerminalViewNewTerminal())
 			if plus.Hovered() {
 				plus.Background(ui.RGBA(255, 255, 255, 0.10))
 			}
@@ -484,7 +485,7 @@ func (app *ChatApp) terminalHeader(c *ui.Context) {
 			}
 
 			closeBtn := ui.ButtonBase(c).Size(24, 22).Radius(5).AlignItems(ui.Center).Justify(ui.Center).
-				Cursor(ui.CursorPointer).Label("关闭终端面板")
+				Cursor(ui.CursorPointer).Label(locales.TerminalViewClosePane())
 			if closeBtn.Hovered() {
 				closeBtn.Background(ui.RGBA(255, 255, 255, 0.10))
 			}
@@ -526,7 +527,7 @@ func (app *ChatApp) terminalTabChip(c *ui.Context, tab *TerminalTab) {
 
 		closeBtn := ui.ButtonBase(c).Size(14, 14).Radius(3).
 			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-			Label("关闭终端 " + title)
+			Label(locales.TerminalViewCloseTerminal(title))
 		if closeBtn.Hovered() {
 			closeBtn.Background(ui.RGBA(255, 255, 255, 0.16))
 		}
@@ -555,13 +556,13 @@ func (app *ChatApp) terminalBody(c *ui.Context, height float32) {
 	tab := app.ActiveTerminalSession()
 	if tab == nil || tab.Term == nil {
 		ui.Row(c).Height(height).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			display.Text(c, "点击 + 新建一个终端会话", display.TextProps{FontSize: FontSmall}).
+			display.Text(c, locales.TerminalViewEmptyHint(), display.TextProps{FontSize: FontSmall}).
 				TextColor(ui.RGB(120, 128, 144))
 		})
 		return
 	}
 
-	view := mygoterm.View(c, tab.Term).Label("终端输入区").Height(height).FillWidth()
+	view := mygoterm.View(c, tab.Term).Label(locales.TerminalViewInputArea()).Height(height).FillWidth()
 	view.AutoFocus()
 	if tab.focusPending {
 		view.Focus()

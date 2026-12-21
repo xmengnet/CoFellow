@@ -6,6 +6,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 const (
@@ -22,7 +24,7 @@ func (app *ChatApp) renderModelProviderSection(c *ui.Context, tk *theme.Tokens) 
 		ui.Row(c).FillWidth().Shrink(0).Padding(16, 20, 12, 20).AlignItems(ui.Center).Gap(12).
 			Children(func() {
 				display.Text(c,
-					"管理自定义模型供应商，配置后可在聊天时选择使用。",
+					locales.SettingsModelProviderIntro(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1},
 				).Grow(1).Basis(0).MinWidth(0)
 
@@ -47,14 +49,14 @@ func (app *ChatApp) renderModelProviderSection(c *ui.Context, tk *theme.Tokens) 
 
 func (app *ChatApp) modelProviderHeaderActions(c *ui.Context, tk *theme.Tokens) {
 	refresh := action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-		Size: theme.Small, Title: "重新载入配置",
+		Size: theme.Small, Title: locales.SettingsModelProviderReload(),
 	})
 	if refresh.Clicked() {
 		app.ReloadSettingsDraft()
 	}
 
 	// 添加供应商：用 Lobe 的 Primary 按钮，视觉上比旧的自绘灰底按钮更像主操作。
-	if action.Button(c, "添加供应商", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).
+	if action.Button(c, locales.SettingsProviderAddProvider(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).
 		Clicked() {
 		app.SettingsAddProviderOpen = true
 		app.SettingsProviderMenuOpen = false

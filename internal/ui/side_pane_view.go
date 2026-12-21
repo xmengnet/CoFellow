@@ -17,6 +17,7 @@ import (
 	"liyp.cc/cofellow/internal/ui/themeutil"
 
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/locales"
 )
 
 // sidePane 右侧面板顶层渲染函数（三栏中的第三栏）
@@ -165,7 +166,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 			ui.Row(c).Width(contentWidth).Height(SidePaneTabHeight).AlignItems(ui.Center).
 				Gap(sidePaneTabGap).Children(func() {
 				if len(app.SidePaneTabs) == 0 {
-					display.Text(c, "右侧面板", display.TextProps{FontSize: FontBody, Strong: true})
+					display.Text(c, locales.SidePaneTitle(), display.TextProps{FontSize: FontBody, Strong: true})
 					return
 				}
 				for _, t := range app.SidePaneTabs {
@@ -203,7 +204,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 
 							if tab.Closable {
 								closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-									Label: "Close tab", Tip: "关闭标签", Size: iconBtnSmall,
+									Label: "Close tab", Tip: locales.SidePaneCloseTab(), Size: iconBtnSmall,
 								})
 								closeBtn.Shrink(0)
 								if closeBtn.Clicked() {
@@ -223,7 +224,7 @@ func (app *ChatApp) sidePaneTabStrip(c *ui.Context) {
 		// 右侧操作按钮组：+ 打开「打开一个视面」启动页、收起面板
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
 			if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-				Size: theme.Small, Title: "打开一个视面",
+				Size: theme.Small, Title: locales.SidePaneOpenSurface(),
 			}).Clicked() {
 				app.OpenSidePaneLauncher()
 			}
@@ -311,28 +312,28 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	entries := []surfaceEntry{
-		{Title: "审查", Desc: "查看代码变更与差异", Icon: lucide.GitCompare(), Key: "D", Open: app.OpenChangesTab},
+		{Title: locales.SidePaneSurfaceReview(), Desc: locales.SidePaneSurfaceReviewDesc(), Icon: lucide.GitCompare(), Key: "D", Open: app.OpenChangesTab},
 		{
-			Title: "Git 图谱", Desc: "查看仓库提交历史与分支走向", Icon: lucide.GitGraph(), Key: "G",
+			Title: locales.SidePaneSurfaceGitGraph(), Desc: locales.SidePaneSurfaceGitGraphDesc(), Icon: lucide.GitGraph(), Key: "G",
 			Open: app.OpenGitGraph,
 		},
 		{
-			Title: "文件", Desc: "从目录中选择一个文件", Icon: lucide.FileText(), Key: "F",
+			Title: locales.SidePaneSurfaceFile(), Desc: locales.SidePaneSurfaceFileDesc(), Icon: lucide.FileText(), Key: "F",
 			Disabled: app.CurrentSession == nil,
 			Open: func() {
-				app.OpenFileTab("README.md", "# 尚未读取文件\n\n选择会话中的文件以在此预览。")
+				app.OpenFileTab("README.md", locales.SidePaneFilePlaceholder())
 			},
 		},
 		{
-			Title: "终端", Desc: "启动一个真实 shell 会话", Icon: lucide.SquareTerminal(), Key: "T",
+			Title: locales.SidePaneSurfaceTerminal(), Desc: locales.SidePaneSurfaceTerminalDesc(), Icon: lucide.SquareTerminal(), Key: "T",
 			Open: func() {
 				// 不再只是打开一个空抽屉：真的起一个 PTY shell，直接可用。
 				app.EnsureTerminalSession()
-				app.StatusMessage = "终端已启动"
+				app.StatusMessage = locales.SidePaneTerminalStarted()
 			},
 		},
 		{
-			Title: "计划", Desc: "查看计划模式分步详情", Icon: lucide.ListTodo(), Key: "P",
+			Title: locales.SidePaneSurfacePlan(), Desc: locales.SidePaneSurfacePlanDesc(), Icon: lucide.ListTodo(), Key: "P",
 			Disabled: app.currentPlanCtrlLocked() == nil || !app.currentPlanCtrlLocked().IsInPlanMode(),
 			Open: func() {
 				if ctrl := app.currentPlanCtrlLocked(); ctrl != nil {
@@ -345,7 +346,7 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 	// 调用轨迹只在有已落盘会话时可用：草稿态还没有模型调用。
 	if app.CurrentSession != nil {
 		entries = append(entries, surfaceEntry{
-			Title: "调用轨迹", Desc: "查看模型调用与工具往返", Icon: lucide.Route(),
+			Title: locales.SidePaneSurfaceTrace(), Desc: locales.SidePaneSurfaceTraceDesc(), Icon: lucide.Route(),
 			Open: app.OpenCurrentTraceTab,
 		})
 	}
@@ -362,8 +363,8 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 			// FillWidth 让它在窄面板里跟着收缩，MaxWidth 保住宽面板下的
 			// 阅读宽度；居中由父列的 AlignItems(Center) 负责。
 			ui.Column(c).FillWidth().MaxWidth(360).Gap(6).Children(func() {
-				display.Text(c, "打开一个视面", display.TextProps{FontSize: FontTitle, Strong: true})
-				display.Text(c, "从下面选择一个面板，或直接从对话里的工具卡跳转过来。", display.TextProps{
+				display.Text(c, locales.SidePaneOpenSurface(), display.TextProps{FontSize: FontTitle, Strong: true})
+				display.Text(c, locales.SidePaneLauncherHint(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
@@ -443,16 +444,16 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	changesData, _ := tab.Data.(*ChangesTabData)
 	artifacts := app.Artifacts
-	headerTitle := "审查变更"
-	emptyText := "当前会话还没有文件改动"
+	headerTitle := locales.SidePaneChangesTitle()
+	emptyText := locales.SidePaneChangesEmpty()
 	if changesData != nil && changesData.TurnScoped {
 		artifacts = changesData.Items
 		if changesData.Title != "" {
 			headerTitle = changesData.Title
 		} else {
-			headerTitle = "本轮变更"
+			headerTitle = locales.SidePaneTurnChangesTitle()
 		}
-		emptyText = "本轮没有文件改动"
+		emptyText = locales.SidePaneTurnChangesEmpty()
 	}
 
 	if changesData == nil {
@@ -509,9 +510,9 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 				}
 			}
 
-			toggleBtnLabel := "展开全部"
+			toggleBtnLabel := locales.SidePaneExpandAll()
 			if allExpanded && len(artifacts) > 0 {
-				toggleBtnLabel = "收起全部"
+				toggleBtnLabel = locales.SidePaneCollapseAll()
 			}
 			toggleBtn := sidePaneHeaderChip(ui.ButtonBase(c).Height(24).PaddingX(8).Radius(tk.BorderRadiusSM).
 				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(toggleBtnLabel))
@@ -548,7 +549,7 @@ func (app *ChatApp) renderChangesView(c *ui.Context, tab *SidePaneTab) {
 						// 卡片头（Sticky / 可点击展开）
 						header := ui.ButtonBase(c).FillWidth().MinHeight(34).Padding(6, 10).
 							Background(tk.FillQuaternary).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							Label("切换 " + item.Title)
+							Label(locales.SidePaneToggleFile() + item.Title)
 
 						header.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -611,7 +612,7 @@ func (app *ChatApp) renderDiffView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*DiffTabData)
 	if !ok || data == nil {
-		display.Text(c, "暂无差异数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.SidePaneNoDiffData(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 
@@ -716,7 +717,7 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*FileTabData)
 	if !ok || data == nil {
-		display.Text(c, "暂无文件预览数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.SidePaneNoFileData(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 
@@ -737,7 +738,7 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 		return
 	}
 	if data.ImageError != "" {
-		app.renderFileTabNotice(c, data.Path, "无法预览图片："+data.ImageError)
+		app.renderFileTabNotice(c, data.Path, locales.SidePaneImagePreviewFailed()+data.ImageError)
 		return
 	}
 
@@ -752,7 +753,7 @@ func (app *ChatApp) renderFileView(c *ui.Context, tab *SidePaneTab) {
 			if lang != "" {
 				sidePaneHeaderChip(display.Tag(c, lang, display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
 			}
-			sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount),
+			sidePaneHeaderMeta(c, locales.SidePaneLineCount(data.LineCount),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 
@@ -785,7 +786,7 @@ func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
 			ui.Spacer(c)
 			sidePaneHeaderMeta(c, attachmentDisplaySize(img.Size),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-			openBtn := sidePaneHeaderChip(action.Button(c, "弹窗查看", action.ButtonProps{Variant: action.Text, Size: theme.Middle}))
+			openBtn := sidePaneHeaderChip(action.Button(c, locales.SidePaneOpenInDialog(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}))
 			if openBtn.Clicked() {
 				app.openImagePreview(img)
 			}
@@ -794,7 +795,7 @@ func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
 		if bmp == nil {
 			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.ImageOff(), display.IconProps{Size: 24}).TextColor(tk.TextTertiary)
-				display.Text(c, "图片解码失败", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+				display.Text(c, locales.SidePaneImageDecodeFailed(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			})
 			return
 		}
@@ -804,7 +805,7 @@ func (app *ChatApp) renderImageFileView(c *ui.Context, data *FileTabData) {
 		grid.Children(func() {
 			// 网格单元格给图片确定的宽高，Fill + Contain 保证不拉伸、完整可见。
 			ui.Image(c, bmp).Fill().Fit(ui.Contain).MaxWidthPercent(100).MaxHeightPercent(100).
-				Radius(tk.BorderRadiusSM).Role(ui.RoleImage).Label("图片预览 " + filepath.Base(data.Path))
+				Radius(tk.BorderRadiusSM).Role(ui.RoleImage).Label(locales.SidePaneImagePreviewLabel() + filepath.Base(data.Path))
 		})
 	})
 }
@@ -824,7 +825,7 @@ func (app *ChatApp) renderTerminalView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*TerminalTabData)
 	if !ok || data == nil {
-		display.Text(c, "暂无终端数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.SidePaneNoTerminalData(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 
@@ -865,7 +866,7 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*PlanTabData)
 	if !ok || data == nil {
-		display.Text(c, "暂无计划数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.SidePaneNoPlanData(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 
@@ -873,7 +874,7 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 		// 顶栏：计划模式标志
 		sidePaneHeaderRow(c, tk).Children(func() {
 			sidePaneHeaderChip(display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Warning))
-			sidePaneHeaderTitle(c, "计划执行步骤", display.TextProps{FontSize: FontBody, Strong: true})
+			sidePaneHeaderTitle(c, locales.SidePanePlanSteps(), display.TextProps{FontSize: FontBody, Strong: true})
 			ui.Spacer(c)
 			sidePaneHeaderChip(display.Tag(c, data.Status, display.TagProps{Size: theme.Small, Color: display.TagWarning}))
 		})
@@ -893,13 +894,13 @@ func (app *ChatApp) renderPlanView(c *ui.Context, tab *SidePaneTab) {
 func terminalStatusLabel(status string) string {
 	switch status {
 	case "Running":
-		return "运行中"
+		return locales.SidePaneStatusRunning()
 	case "Success", "Completed":
-		return "已完成"
+		return locales.SidePaneStatusDone()
 	case "Failed":
-		return "失败"
+		return locales.SidePaneStatusFailed()
 	case "":
-		return "未知"
+		return locales.SidePaneStatusUnknown()
 	default:
 		return status
 	}
@@ -914,7 +915,7 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 	tk := themeutil.Of(c)
 	data, ok := tab.Data.(*KnowledgeChunksTabData)
 	if !ok || data == nil {
-		display.Text(c, "暂无分块数据", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.SidePaneNoChunkData(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		return
 	}
 
@@ -924,7 +925,7 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 			sidePaneHeaderChip(display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary))
 			sidePaneHeaderTitle(c, data.ItemTitle, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 			ui.Spacer(c)
-			sidePaneHeaderChip(display.Tag(c, fmt.Sprintf("%d 块", len(data.Chunks)), display.TagProps{
+			sidePaneHeaderChip(display.Tag(c, locales.SidePaneChunkCount(len(data.Chunks)), display.TagProps{
 				Size: theme.Small, Color: display.TagProcessing,
 			}))
 		})
@@ -932,8 +933,8 @@ func (app *ChatApp) renderKnowledgeChunksView(c *ui.Context, tab *SidePaneTab) {
 		if len(data.Chunks) == 0 {
 			display.Empty(c, display.EmptyProps{
 				Icon:        lucide.Layers(),
-				Title:       "没有分块",
-				Description: "该条目没有可索引的文字，或分块尚未生成。",
+				Title:       locales.SidePaneNoChunksTitle(),
+				Description: locales.SidePaneNoChunksDesc(),
 			})
 			return
 		}
@@ -973,16 +974,16 @@ func (app *ChatApp) renderKnowledgeChunkCard(c *ui.Context, tk *theme.Tokens, da
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 				ui.Spacer(c)
-				display.Text(c, fmt.Sprintf("字节 %d–%d", chunk.CharStart, chunk.CharEnd), display.TextProps{
+				display.Text(c, locales.SidePaneByteRange(chunk.CharStart, chunk.CharEnd), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 				// 展开按钮：只切换这一块的全文；嵌套按钮是命中链最深节点，
 				// 点击它不会同时触发卡片的「打开条目全文」。
 				icon := lucide.Maximize2()
-				tip := "展开本块全文"
+				tip := locales.SidePaneExpandChunk()
 				if expanded {
 					icon = lucide.Minimize2()
-					tip = "收起本块"
+					tip = locales.SidePaneCollapseChunk()
 				}
 				btn := iconButton(c, icon, iconButtonProps{
 					Label: "Toggle chunk expansion", Tip: tip, Size: iconBtnSmall, Active: expanded,

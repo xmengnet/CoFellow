@@ -2,7 +2,6 @@ package ui
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「子智能体在消息流里怎么展示」（parity spec §10.4）。
@@ -155,7 +155,7 @@ func (app *ChatApp) applySubagentEventLocked(ev subagent.SubagentEvent) {
 		// 运行中追问是「用户插话」，与模型输出视觉上要能区分。
 		progress.Status = string(subagent.StatusRunning)
 		if ev.Text != "" {
-			appendSubagentActivity(progress, "\n→ 用户引导："+ev.Text+"\n")
+			appendSubagentActivity(progress, locales.SubagentCardUserSteerActivity(ev.Text))
 		}
 	case subagent.EventFinished:
 		progress.Status = string(ev.Status)
@@ -305,7 +305,7 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	title := description
 	if title == "" {
-		title = "子代理"
+		title = locales.SubagentCardFallbackTitle()
 	}
 
 	status, tone := subagentPresentation(tool, progress)
@@ -326,7 +326,7 @@ func (app *ChatApp) renderSubagentCard(c *ui.Context, tk *theme.Tokens, tool *To
 	// 列必须 Stretch：MyGo 的 Column 默认交叉轴居中，第二行会被拉到卡片正中，
 	// 与标题的左阅读轴脱节（实测偏离 276px）。Stretch 后子元素从左侧起排。
 	summary := ui.ButtonBase(c).Column().FillWidth().Gap(2).Padding(4, 6).
-		AlignItems(ui.Stretch).Cursor(ui.CursorPointer).Label("在侧栏打开 " + title)
+		AlignItems(ui.Stretch).Cursor(ui.CursorPointer).Label(locales.SubagentCardOpenInSidePane(title))
 
 	summary.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -415,11 +415,11 @@ func subagentPresentation(tool *ToolDisplayItem, progress *SubagentProgress) (st
 func subagentTypeLabel(t string) string {
 	switch subagent.SubagentType(t) {
 	case subagent.TypeExplore:
-		return "探索"
+		return locales.SubagentCardTypeExplore()
 	case subagent.TypeCodeSearch:
-		return "代码搜索"
+		return locales.SubagentCardTypeCodeSearch()
 	case subagent.TypeGeneralPurpose:
-		return "通用"
+		return locales.SubagentCardTypeGeneral()
 	default:
 		return ""
 	}
@@ -434,9 +434,9 @@ func subagentStepText(progress *SubagentProgress) string {
 		return ""
 	}
 	if progress.MaxSteps > 0 && progress.Step <= progress.MaxSteps {
-		return fmt.Sprintf("%d/%d 步", progress.Step, progress.MaxSteps)
+		return locales.SubagentCardStepOfTotal(progress.Step, progress.MaxSteps)
 	}
-	return fmt.Sprintf("%d 步", progress.Step)
+	return locales.SubagentCardStepCount(progress.Step)
 }
 
 // parseAgentInput 从 Agent 工具入参解析类型与描述；解析失败返回空值。

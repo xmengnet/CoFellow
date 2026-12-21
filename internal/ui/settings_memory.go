@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +19,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/importer/zcode"
 	"liyp.cc/cofellow/internal/memory/store"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「设置 → 记忆」：
@@ -70,10 +70,10 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			settingsPageIntro(c, "记忆", "让智能体记住你的偏好、反馈与项目背景；所有记忆只保存在本机。")
+			settingsPageIntro(c, locales.SettingsMemory(), locales.SettingsMemoryIntro())
 			settingsPanel(c, tk, func() {
-				settingsCardRow(c, "工作区记忆", "开启后从下一轮开始召回并沉淀记忆，可能增加模型调用与 Token 成本。", func() {
-					settingsToggle(c, tk, app.MemoryEnabled, "记忆开关", func() {
+				settingsCardRow(c, locales.SettingsMemoryWorkspaceMemory(), locales.SettingsMemoryWorkspaceMemoryDescription(), func() {
+					settingsToggle(c, tk, app.MemoryEnabled, locales.SettingsMemoryToggle(), func() {
 						app.SetMemoryEnabled(!app.MemoryEnabled)
 					})
 				})
@@ -81,7 +81,7 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 		})
 
 		if st.Notice != "" {
-			feedback.Alert(c, "记忆设置保存失败", feedback.AlertProps{
+			feedback.Alert(c, locales.SettingsMemorySaveFailed(), feedback.AlertProps{
 				Type:        feedback.Error,
 				Variant:     feedback.Soft,
 				Description: st.Notice,
@@ -91,7 +91,7 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 
 		if !app.MemoryEnabled {
 			display.Text(c,
-				"记忆已关闭：已保存的条目仍会保留，重新开启后立即恢复召回与沉淀。",
+				locales.SettingsMemoryDisabledNotice(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		} else {
 			app.renderMemoryViewer(c, tk, st)
@@ -99,10 +99,10 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 
 		settingsDivider(c, tk)
 
-		settingsGroup(c, "存储位置", "记忆按项目哈希隔离保存在本机，不会上传到远端", func() {
-			app.settingsInfoRow(c, tk, "记忆根目录", config.MemoriesDir())
+		settingsGroup(c, locales.SettingsMemoryStorageGroup(), locales.SettingsMemoryStorageGroupDescription(), func() {
+			app.settingsInfoRow(c, tk, locales.SettingsMemoryRootDir(), config.MemoriesDir())
 
-			openBtn := action.Button(c, "在文件管理器中打开", action.ButtonProps{Size: theme.Middle}).
+			openBtn := action.Button(c, locales.ShellOpenInFileManager(), action.ButtonProps{Size: theme.Middle}).
 				AlignSelf(ui.Start)
 			if openBtn.Clicked() {
 				openInFileManager(config.MemoriesDir())
@@ -115,26 +115,26 @@ func (app *ChatApp) renderSettingsMemory(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState) {
 	if st.LoadError != "" {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			feedback.Alert(c, "无法读取记忆目录", feedback.AlertProps{
+			feedback.Alert(c, locales.SettingsMemoryReadDirFailed(), feedback.AlertProps{
 				Type:        feedback.Error,
 				Variant:     feedback.Soft,
 				Description: st.LoadError,
 				Selectable:  true,
 			}).Grow(1)
-			if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
+			if action.Button(c, locales.CommonRetry(), action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
 				app.reloadMemoryCatalog(st)
 			}
 		})
 		return
 	}
 
-	settingsSectionHeading(c, "已保存的工作区记忆", "选择一个项目查看它保存的全部记忆；列表只读，可打开文件或定位目录。", func() {
+	settingsSectionHeading(c, locales.SettingsMemorySavedWorkspaces(), locales.SettingsMemorySavedWorkspacesDescription(), func() {
 		if len(st.Catalog) == 0 {
 			ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).
 				Border(1, tk.BorderSecondary).Children(func() {
 				display.Empty(c, display.EmptyProps{
 					Icon:  lucide.Brain(),
-					Title: "暂无已保存的工作区记忆",
+					Title: locales.SettingsMemoryNoSavedWorkspaces(),
 				})
 			})
 			return
@@ -147,7 +147,7 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			app.renderMemoryWorkspacePicker(c, tk, st, ws)
-			display.Text(c, fmt.Sprintf("%d 条记忆", len(ws.Files)), display.TextProps{
+			display.Text(c, locales.SettingsMemoryFileCount(len(ws.Files)), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 			ui.Spacer(c)
@@ -155,11 +155,11 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 				field.Input(c, &st.Query, field.InputProps{
 					Variant:     field.InputFilled,
 					Size:        formFieldSize,
-					Placeholder: "搜索记忆文件",
+					Placeholder: locales.SettingsMemorySearchFiles(),
 					Prefix:      lucide.Search(),
-				}).Label("搜索记忆文件")
+				}).Label(locales.SettingsMemorySearchFiles())
 			})
-			if action.Button(c, "刷新", action.ButtonProps{Size: theme.Small}).Clicked() {
+			if action.Button(c, locales.CommonRefresh(), action.ButtonProps{Size: theme.Small}).Clicked() {
 				app.reloadMemoryCatalog(st)
 			}
 		})
@@ -170,7 +170,7 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 				Border(1, tk.BorderSecondary).Children(func() {
 				display.Empty(c, display.EmptyProps{
 					Icon:  lucide.FileSearch(),
-					Title: "没有匹配的记忆文件",
+					Title: locales.SettingsMemoryNoMatchingFiles(),
 				})
 			})
 			return
@@ -180,12 +180,12 @@ func (app *ChatApp) renderMemoryViewer(c *ui.Context, tk *theme.Tokens, st *Memo
 		ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Clip().Border(1, tk.BorderSecondary).
 			Background(tk.BgElevated).Children(func() {
 			ui.Row(c).FillWidth().Height(34).Padding(0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
-				display.Text(c, "文件", display.TextProps{
+				display.Text(c, locales.SettingsMemoryColumnFile(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
 				})
 				ui.Spacer(c)
-				projectColumnLabel(c, "类型", 52)
-				projectColumnLabel(c, "更新时间", 110)
+				projectColumnLabel(c, locales.SettingsMemoryColumnType(), 52)
+				projectColumnLabel(c, locales.SettingsMemoryColumnUpdatedAt(), 110)
 				ui.Box(c).Width(96)
 			})
 
@@ -222,7 +222,7 @@ const (
 func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens, st *MemoryManagerState, ws *memoryWorkspace) {
 	trigger := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 		Variant: action.Filled, Size: theme.Middle,
-	}).Width(memoryWorkspacePickerWidth).Label("选择记忆项目")
+	}).Width(memoryWorkspacePickerWidth).Label(locales.SettingsMemoryPickWorkspace())
 	if st.PickerOpen {
 		trigger.Background(tk.FillSecondary)
 	}
@@ -258,14 +258,14 @@ func (app *ChatApp) renderMemoryWorkspacePicker(c *ui.Context, tk *theme.Tokens,
 			field.Input(c, &st.PickerQuery, field.InputProps{
 				Variant:     field.InputFilled,
 				Size:        theme.Small,
-				Placeholder: "搜索项目",
+				Placeholder: locales.SettingsMemorySearchProjects(),
 				Prefix:      lucide.Search(),
-			}).Label("搜索记忆项目")
+			}).Label(locales.SettingsMemorySearchMemoryProjects())
 
 			matched := filterMemoryWorkspaces(st.Catalog, st.PickerQuery)
 			if len(matched) == 0 {
 				ui.Box(c).FillWidth().Padding(16, 8).Children(func() {
-					display.Text(c, "没有匹配的项目", display.TextProps{
+					display.Text(c, locales.SettingsMemoryNoMatchingProjects(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 				})
@@ -291,7 +291,7 @@ func (app *ChatApp) renderMemoryWorkspaceOption(c *ui.Context, tk *theme.Tokens,
 	chosen := item.Hash == st.SelectedWorkspace
 	row := ui.ButtonBase(c).FillWidth().MinHeight(memoryWorkspacePopupRowHeight).Padding(6, 8).
 		Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(8).
-		Cursor(ui.CursorPointer).Label("记忆项目 " + item.Label)
+		Cursor(ui.CursorPointer).Label(locales.SettingsMemoryWorkspaceItemLabel(item.Label))
 	switch {
 	case row.Hovered():
 		row.Background(tk.FillSecondary)
@@ -323,7 +323,7 @@ func memoryWorkspaceOptionDetail(item memoryWorkspace) string {
 	if item.Path != "" && item.Path != "." {
 		return item.Path
 	}
-	return fmt.Sprintf("%d 条记忆", len(item.Files))
+	return locales.SettingsMemoryFileCount(len(item.Files))
 }
 
 // filterMemoryWorkspaces 按名称与路径过滤项目，保持原有顺序（更新时间倒序）。
@@ -369,12 +369,12 @@ func (app *ChatApp) renderMemoryFileRow(c *ui.Context, tk *theme.Tokens, file st
 		projectColumnValue(c, formatMemoryUpdatedAt(file.UpdatedAt, now), 110)
 
 		ui.Row(c).Width(96).Justify(ui.End).Gap(2).Children(func() {
-			if action.Button(c, "打开", action.ButtonProps{Variant: action.Text, Size: theme.Small}).
-				Label("打开 " + file.Filename).Clicked() {
+			if action.Button(c, locales.CommonOpen(), action.ButtonProps{Variant: action.Text, Size: theme.Small}).
+				Label(locales.SettingsMemoryOpenFileLabel(file.Filename)).Clicked() {
 				openFileInDefaultApp(file.Path)
 			}
-			if action.Button(c, "目录", action.ButtonProps{Variant: action.Text, Size: theme.Small}).
-				Label("显示 " + file.Filename + " 所在目录").Clicked() {
+			if action.Button(c, locales.SettingsMemoryDir(), action.ButtonProps{Variant: action.Text, Size: theme.Small}).
+				Label(locales.SettingsMemoryRevealFileLabel(file.Filename)).Clicked() {
 				openInFileManager(file.Path)
 			}
 		})
@@ -390,7 +390,7 @@ func (app *ChatApp) reloadMemoryCatalog(st *MemoryManagerState) {
 	if err != nil {
 		st.Catalog = nil
 		st.SelectedWorkspace = ""
-		st.LoadError = fmt.Sprintf("读取记忆目录失败: %v", err)
+		st.LoadError = locales.SettingsMemoryScanFailed(err.Error())
 		return
 	}
 	st.LoadError = ""
@@ -460,7 +460,7 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 			item.Path = path
 		}
 		if item.Label == "" {
-			item.Label = "未关联项目 · " + memoryHashPrefix(hash)
+			item.Label = locales.SettingsMemoryUnlinkedProject(memoryHashPrefix(hash))
 		}
 		out = append(out, item)
 	}
@@ -561,10 +561,10 @@ func memoryWorkspaceNameFromPath(path string) string {
 	// task-YYYYMMDD-HHMMSS → 「独立任务 · 2026-11-21 09:45」
 	if stamp, ok := strings.CutPrefix(base, "task-"); ok && len(stamp) >= 15 {
 		if at, err := time.Parse("20060102-150405", stamp[:15]); err == nil {
-			return "独立任务 · " + at.Format("2006-01-02 15:04")
+			return locales.SettingsMemoryStandaloneTaskWithTime(at.Format("2006-01-02 15:04"))
 		}
 	}
-	return "独立任务"
+	return locales.SettingsMemoryStandaloneTask()
 }
 
 // isInternalTaskWorkspace 判断路径是否位于应用的内部工作区根下。
@@ -607,15 +607,15 @@ func memoryCatalogItem(catalog []memoryWorkspace, hash string) (*memoryWorkspace
 func memoryTypeLabel(t store.MemoryType) string {
 	switch t {
 	case store.TypeUser:
-		return "用户"
+		return locales.SettingsMemoryTypeUser()
 	case store.TypeFeedback:
-		return "纠偏"
+		return locales.SettingsMemoryTypeFeedback()
 	case store.TypeProject:
-		return "项目"
+		return locales.SettingsMemoryTypeProject()
 	case store.TypeReference:
-		return "引用"
+		return locales.SettingsMemoryTypeReference()
 	}
-	return "记忆"
+	return locales.SettingsMemoryTypeFallback()
 }
 
 // memoryHashPrefix 未匹配项目时展示的短哈希，保持列表可读。
@@ -633,29 +633,29 @@ func formatMemoryUpdatedAt(t, now time.Time) string {
 	}
 	diff := now.Sub(t)
 	if diff < time.Minute {
-		return "刚刚"
+		return locales.CommonJustNow()
 	}
 	if diff < 30*time.Minute {
-		return fmt.Sprintf("%d 分钟前", int(diff/time.Minute))
+		return locales.SettingsMemoryMinutesAgo(int(diff / time.Minute))
 	}
 
 	date := t.Local()
 	clock := date.Format("15:04")
 	nowDate := now.Local()
 	if sameDay(date, nowDate) {
-		return "今天 " + clock
+		return locales.SettingsMemoryTodayAt(clock)
 	}
 	yesterday := nowDate.AddDate(0, 0, -1)
 	if sameDay(date, yesterday) {
-		return "昨天 " + clock
+		return locales.SettingsMemoryYesterdayAt(clock)
 	}
 	if diff < 7*24*time.Hour {
-		return weekdayCN(date.Weekday()) + " " + clock
+		return locales.SettingsMemoryWeekdayAt(weekdayCN(date.Weekday()), clock)
 	}
 	if date.Year() == nowDate.Year() {
-		return fmt.Sprintf("%d 月 %d 日 %s", date.Month(), date.Day(), clock)
+		return locales.SettingsMemoryMonthDay(int(date.Month()), date.Day(), clock)
 	}
-	return fmt.Sprintf("%d 年 %d 月 %d 日 %s", date.Year(), date.Month(), date.Day(), clock)
+	return locales.SettingsMemoryYearMonthDay(date.Year(), int(date.Month()), date.Day(), clock)
 }
 
 func sameDay(a, b time.Time) bool {
@@ -667,17 +667,17 @@ func sameDay(a, b time.Time) bool {
 func weekdayCN(day time.Weekday) string {
 	switch day {
 	case time.Sunday:
-		return "周日"
+		return locales.SettingsMemoryWeekdaySunday()
 	case time.Monday:
-		return "周一"
+		return locales.SettingsMemoryWeekdayMonday()
 	case time.Tuesday:
-		return "周二"
+		return locales.SettingsMemoryWeekdayTuesday()
 	case time.Wednesday:
-		return "周三"
+		return locales.SettingsMemoryWeekdayWednesday()
 	case time.Thursday:
-		return "周四"
+		return locales.SettingsMemoryWeekdayThursday()
 	case time.Friday:
-		return "周五"
+		return locales.SettingsMemoryWeekdayFriday()
 	}
-	return "周六"
+	return locales.SettingsMemoryWeekdaySaturday()
 }

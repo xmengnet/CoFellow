@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 
 	"liyp.cc/cofellow/internal/importer/zcode"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「导入 ZCode 数据」的界面与流程，分两处复用：
@@ -70,7 +70,7 @@ func (app *ChatApp) StartZCodeImport(sel zcode.ImportSelection) {
 
 	app.mu.Lock()
 	app.ImportRunning = true
-	app.StatusMessage = "正在导入 ZCode 数据…"
+	app.StatusMessage = locales.ZcodeImportImportingStatus()
 	sessStore := app.SessionStore
 	resolveProject := app.importProjectResolver()
 	app.mu.Unlock()
@@ -87,12 +87,12 @@ func (app *ChatApp) StartZCodeImport(sel zcode.ImportSelection) {
 			app.ImportRunning = false
 			app.ImportDetectAt = time.Time{} // 强制下次重算（已导入项被排除）
 			if err != nil {
-				app.StatusMessage = "导入失败: " + err.Error()
-				app.toast(feedback.ToastError, "导入 ZCode 数据失败", err.Error())
+				app.StatusMessage = locales.ZcodeImportFailedPrefix() + err.Error()
+				app.toast(feedback.ToastError, locales.ZcodeImportFailedTitle(), err.Error())
 			} else {
 				app.ImportResult = &res
 				app.StatusMessage = importSummaryText(res)
-				app.toast(feedback.ToastSuccess, "ZCode 数据导入完成", importSummaryText(res))
+				app.toast(feedback.ToastSuccess, locales.ZcodeImportDoneTitle(), importSummaryText(res))
 			}
 			app.mu.Unlock()
 
@@ -107,20 +107,20 @@ func (app *ChatApp) StartZCodeImport(sel zcode.ImportSelection) {
 func importSummaryText(res zcode.ImportResult) string {
 	var parts []string
 	if res.MemoriesImported > 0 {
-		parts = append(parts, fmt.Sprintf("记忆 %d 条", res.MemoriesImported))
+		parts = append(parts, locales.ZcodeImportMemoryCount(res.MemoriesImported))
 	}
 	if res.SessionsImported > 0 {
-		parts = append(parts, fmt.Sprintf("会话 %d 个", res.SessionsImported))
+		parts = append(parts, locales.ZcodeImportSessionCount(res.SessionsImported))
 	}
 	if len(parts) == 0 {
 		if res.MemoriesSkipped > 0 || res.SessionsSkipped > 0 {
-			return "没有新数据可导入（之前已导入过）"
+			return locales.ZcodeImportNothingNew()
 		}
-		return "没有可导入的数据"
+		return locales.ZcodeImportNoData()
 	}
-	msg := "已导入 " + strings.Join(parts, "、")
+	msg := locales.ZcodeImportImportedPrefix() + strings.Join(parts, locales.ZcodeImportListSeparator())
 	if len(res.Errors) > 0 {
-		msg += fmt.Sprintf("，%d 项失败", len(res.Errors))
+		msg += locales.ZcodeImportFailedCount(len(res.Errors))
 	}
 	return msg
 }
@@ -307,12 +307,12 @@ func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.
 
 	ui.Column(c).FillWidth().Gap(2).Children(func() {
 		ui.Row(c).FillWidth().Height(32).Padding(4, 10).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "按项目选择", display.TextProps{
+			display.Text(c, locales.ZcodeImportSelectByProject(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Strong: true,
 			})
 			ui.Spacer(c)
 			sess, mem := app.ImportSelection.summary(det)
-			display.Text(c, fmt.Sprintf("已选 %d 个任务 · %d 条记忆", sess, mem), display.TextProps{
+			display.Text(c, locales.ZcodeImportSelectedSummary(sess, mem), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		})
@@ -324,8 +324,7 @@ func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.
 				shown := 0
 				for _, bucket := range det.Projects {
 					if shown >= importBucketRowLimit {
-						display.Text(c, fmt.Sprintf("仅显示前 %d 个项目，其余项目可通过勾选全部任务导入",
-							importBucketRowLimit), display.TextProps{
+						display.Text(c, locales.ZcodeImportBucketLimit(importBucketRowLimit), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 						break
@@ -356,7 +355,7 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 			checked := state == ui.CheckOn
 			choice.Checkbox(c, &checked, "", choice.CheckboxProps{
 				Indeterminate: state == ui.CheckMixed,
-			}).Label("选择项目 " + b.Name)
+			}).Label(locales.SettingsProjectsSelectProject() + b.Name)
 			if checked != (state == ui.CheckOn) {
 				app.ImportSelection.toggleBucketSessions(b, checked)
 			}
@@ -367,7 +366,7 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 				chevron = lucide.ChevronDown()
 			}
 			if action.ActionIcon(c, chevron, action.ActionIconProps{
-				Size: theme.Small, Title: "展开项目",
+				Size: theme.Small, Title: locales.ZcodeImportExpandProject(),
 			}).Clicked() {
 				if app.ImportExpandedBuckets == nil {
 					app.ImportExpandedBuckets = map[string]bool{}
@@ -401,13 +400,13 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 					mrow.Background(tk.FillTertiary)
 				}
 				mrow.Children(func() {
-					choice.Checkbox(c, &memOn, "", choice.CheckboxProps{}).Label("选择该项目记忆")
+					choice.Checkbox(c, &memOn, "", choice.CheckboxProps{}).Label(locales.ZcodeImportSelectProjectMemory())
 					if memOn != app.ImportSelection.memoryOn(b) {
 						app.ImportSelection.setMemory(b, memOn)
 					}
 					display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
 						TextColor(tk.TextSecondary)
-					display.Text(c, fmt.Sprintf("记忆 %d 条", b.MemoryCount),
+					display.Text(c, locales.ZcodeImportMemoryCount(b.MemoryCount),
 						display.TextProps{FontSize: FontSmall})
 					ui.Spacer(c)
 				})
@@ -415,7 +414,7 @@ func (app *ChatApp) importBucketRow(c *ui.Context, tk *theme.Tokens, b zcode.Pro
 
 			// 任务列表
 			if len(b.Sessions) == 0 {
-				display.Text(c, "该项目没有可导入任务", display.TextProps{
+				display.Text(c, locales.ZcodeImportNoTasksInProject(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				})
 				return
@@ -448,7 +447,7 @@ func (app *ChatApp) importSessionRow(c *ui.Context, tk *theme.Tokens, item zcode
 			state = ui.CheckOn
 		}
 		checked := state == ui.CheckOn
-		cb := choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label("选择任务 " + item.Title)
+		cb := choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label(locales.ZcodeImportSelectTaskPrefix() + item.Title)
 		if item.Imported {
 			cb.Disabled(true)
 		}
@@ -466,7 +465,7 @@ func (app *ChatApp) importSessionRow(c *ui.Context, tk *theme.Tokens, item zcode
 		})
 		ui.Spacer(c)
 		if item.Imported {
-			display.Text(c, "已导入", display.TextProps{
+			display.Text(c, locales.ZcodeImportImported(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			})
 		} else if ts := formatRelativeTime(item.UpdatedAt); ts != "" {
@@ -482,13 +481,13 @@ func bucketSummaryText(b zcode.ProjectBucket) string {
 	parts := make([]string, 0, 2)
 	if b.SessionCount > 0 {
 		if b.Imported > 0 {
-			parts = append(parts, fmt.Sprintf("%d 个任务（已导入 %d）", b.SessionCount, b.Imported))
+			parts = append(parts, locales.ZcodeImportTaskCountImported(b.SessionCount, b.Imported))
 		} else {
-			parts = append(parts, fmt.Sprintf("%d 个任务", b.SessionCount))
+			parts = append(parts, locales.ZcodeImportTaskCount(b.SessionCount))
 		}
 	}
 	if b.MemoryCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d 条记忆", b.MemoryCount))
+		parts = append(parts, locales.ZcodeImportMemoryCountSuffix(b.MemoryCount))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -526,8 +525,8 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 			ui.Column(c).Width(contentWidth).Gap(20).Children(func() {
 				// 标题区
 				ui.Column(c).Gap(8).Children(func() {
-					display.Text(c, "欢迎使用 CoFellow", display.TextProps{FontSize: FontHero, Strong: true})
-					display.Text(c, "本地优先的 Agent 客户端。数据全部保存在你自己的机器上，不上传任何内容。",
+					display.Text(c, locales.ZcodeImportWelcomeTitle(), display.TextProps{FontSize: FontHero, Strong: true})
+					display.Text(c, locales.ZcodeImportWelcomeSubtitle(),
 						display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 				})
 
@@ -536,9 +535,9 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 				// 细粒度选择入口：引导页只放总开关，具体项目/任务去设置页。
 				if det.Found && (det.MemoryCount > 0 || det.SessionCount > 0) {
-					link := action.Button(c, "选择具体项目与任务…", action.ButtonProps{
+					link := action.Button(c, locales.ZcodeImportChooseItemsEllipsis(), action.ButtonProps{
 						Variant: action.Text, Size: theme.Small,
-					}).Label("选择具体项目与任务")
+					}).Label(locales.ZcodeImportChooseItems())
 					if link.Clicked() {
 						app.completeOnboarding()
 						app.OpenSettings(SettingsSectionImport)
@@ -547,9 +546,9 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 				// 底部动作
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					skip := action.Button(c, "跳过", action.ButtonProps{
+					skip := action.Button(c, locales.ZcodeImportSkip(), action.ButtonProps{
 						Variant: action.Text, Size: theme.Middle,
-					}).Label("跳过引导")
+					}).Label(locales.ZcodeImportSkipOnboarding())
 					if skip.Clicked() {
 						app.completeOnboarding()
 					}
@@ -558,7 +557,7 @@ func (app *ChatApp) renderOnboarding(c *ui.Context) {
 
 					hasData := det.Found && (det.MemoryCount > 0 || det.SessionCount > 0)
 					if hasData {
-						app.importActionButton(c, tk, "导入并开始使用")
+						app.importActionButton(c, tk, locales.ZcodeImportImportAndStart())
 					} else {
 						// 没有可导入项时按钮就是「开始使用」：直接结束引导。
 						app.importStartButton(c, tk)
@@ -580,26 +579,26 @@ func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zc
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.HardDriveDownload(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "检测本机数据", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ZcodeImportDetectTitle(), display.TextProps{FontSize: FontBody, Strong: true})
 		})
 
 		switch {
 		case app.ImportDetectErr != "":
-			feedback.Alert(c, "检测本机 ZCode 数据失败", feedback.AlertProps{
+			feedback.Alert(c, locales.ZcodeImportDetectFailedTitle(), feedback.AlertProps{
 				Type:        feedback.Error,
 				Variant:     feedback.Soft,
 				Description: app.ImportDetectErr,
 				Selectable:  true,
 			})
 		case !det.Found:
-			display.Text(c, "未检测到本机 ZCode（~/.zcode）。你可以之后在设置里随时导入。",
+			display.Text(c, locales.ZcodeImportNotFound(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		case det.MemoryCount == 0 && det.SessionCount == 0:
-			display.Text(c, "检测到 ZCode 目录，但没有可导入的新数据。", display.TextProps{
+			display.Text(c, locales.ZcodeImportNothingNewDetected(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 		default:
-			display.Text(c, fmt.Sprintf("发现 ZCode 数据：%d 条记忆、%d 个任务，分布在 %d 个项目",
+			display.Text(c, locales.ZcodeImportFoundSummary(
 				det.MemoryCount, det.SessionCount, len(det.Projects)),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			if showDetails {
@@ -607,7 +606,7 @@ func (app *ChatApp) onboardingDetectCard(c *ui.Context, tk *theme.Tokens, det zc
 			} else {
 				app.importCategoryToggles(c, tk, det)
 			}
-			display.Text(c, "原始数据保持只读，重复导入会自动跳过已处理的内容。", display.TextProps{
+			display.Text(c, locales.ZcodeImportReadOnlyNote(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
@@ -620,8 +619,8 @@ func (app *ChatApp) importCategoryToggles(c *ui.Context, tk *theme.Tokens, det z
 	sessOn := len(app.ImportSelection.Sessions) > 0
 
 	if det.MemoryCount > 0 {
-		app.importCheckbox(c, tk, "导入全部记忆",
-			fmt.Sprintf("%d 条（%d 个项目）", det.MemoryCount, countMemoryBuckets(det)),
+		app.importCheckbox(c, tk, locales.ZcodeImportAllMemories(),
+			locales.ZcodeImportAllMemoriesHint(det.MemoryCount, countMemoryBuckets(det)),
 			&memOn, func(on bool) {
 				app.ImportSelection.ready()
 				for _, b := range det.Projects {
@@ -630,8 +629,8 @@ func (app *ChatApp) importCategoryToggles(c *ui.Context, tk *theme.Tokens, det z
 			})
 	}
 	if det.SessionCount > 0 {
-		app.importCheckbox(c, tk, "导入全部任务",
-			fmt.Sprintf("%d 个（可稍后在设置里挑选）", det.SessionCount),
+		app.importCheckbox(c, tk, locales.ZcodeImportAllTasks(),
+			locales.ZcodeImportAllTasksHint(det.SessionCount),
 			&sessOn, func(on bool) {
 				app.ImportSelection.ready()
 				for _, b := range det.Projects {
@@ -691,9 +690,9 @@ func (app *ChatApp) importCheckbox(c *ui.Context, tk *theme.Tokens, label, hint 
 
 // importStartButton 渲染「开始使用」按钮：无数据可导时只结束引导。
 func (app *ChatApp) importStartButton(c *ui.Context, tk *theme.Tokens) {
-	btn := action.Button(c, "开始使用", action.ButtonProps{
+	btn := action.Button(c, locales.ZcodeImportGetStarted(), action.ButtonProps{
 		Variant: action.Primary, Size: theme.Middle,
-	}).Label("开始使用")
+	}).Label(locales.ZcodeImportGetStarted())
 	if btn.Clicked() {
 		app.completeOnboarding()
 	}
@@ -703,7 +702,7 @@ func (app *ChatApp) importStartButton(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label string) {
 	shown := label
 	if app.ImportRunning {
-		shown = "正在导入…"
+		shown = locales.ZcodeImportImporting()
 	}
 	btn := action.Button(c, shown, action.ButtonProps{
 		Variant: action.Primary, Size: theme.Middle,
@@ -720,7 +719,7 @@ func (app *ChatApp) importActionButton(c *ui.Context, tk *theme.Tokens, label st
 	if !sel.Memories && !sel.Sessions {
 		hint := importSelectionHint(det)
 		app.StatusMessage = hint
-		app.toast(feedback.ToastWarning, "还没有选择导入内容", hint)
+		app.toast(feedback.ToastWarning, locales.ZcodeImportNothingSelected(), hint)
 		return
 	}
 	// 兜底项目「已导入的 ZCode 会话」不在这里预登记：只有会话真的落在 ZCode
@@ -778,9 +777,8 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			display.Text(c, "导入 ZCode 数据", display.TextProps{FontSize: FontTitle, Strong: true})
-			display.Text(c, "把本机原生 ZCode 的记忆与历史任务搬过来。可以按项目、按任务逐项挑选。"+
-				"原始数据只读，重复导入自动跳过。",
+			display.Text(c, locales.SettingsImport(), display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.ZcodeImportSettingsDescription(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 
@@ -791,18 +789,18 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			refresh := action.Button(c, "重新检测", action.ButtonProps{
+			refresh := action.Button(c, locales.ZcodeImportRedetect(), action.ButtonProps{
 				Variant: action.Filled, Size: theme.Middle,
-			}).Label("重新检测")
+			}).Label(locales.ZcodeImportRedetect())
 			if refresh.Clicked() {
 				app.RefreshZCodeDetection(true)
 			}
 
 			// 快捷选择：清空 / 全选记忆 / 全选任务。
 			if det.MemoryCount > 0 || det.SessionCount > 0 {
-				clear := action.Button(c, "清空选择", action.ButtonProps{
+				clear := action.Button(c, locales.ZcodeImportClearSelection(), action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
-				}).Label("清空选择")
+				}).Label(locales.ZcodeImportClearSelection())
 				if clear.Clicked() {
 					app.ImportSelection.reset()
 				}
@@ -810,7 +808,7 @@ func (app *ChatApp) renderSettingsImport(c *ui.Context, tk *theme.Tokens) {
 
 			ui.Spacer(c)
 
-			app.importActionButton(c, tk, "开始导入")
+			app.importActionButton(c, tk, locales.ZcodeImportStartImport())
 		})
 	})
 }
@@ -820,12 +818,12 @@ func (app *ChatApp) importResultCard(c *ui.Context, tk *theme.Tokens, res zcode.
 	card := ui.Column(c).FillWidth().Padding(14).Gap(8).Radius(tk.BorderRadiusLG).
 		Background(tk.FillQuaternary).Border(1, tk.BorderSecondary)
 	card.Children(func() {
-		display.Text(c, "上次导入结果", display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, fmt.Sprintf("新增记忆 %d 条、任务 %d 个；跳过记忆 %d 条、任务 %d 个。",
+		display.Text(c, locales.ZcodeImportLastResult(), display.TextProps{FontSize: FontBody, Strong: true})
+		display.Text(c, locales.ZcodeImportResultSummary(
 			res.MemoriesImported, res.SessionsImported, res.MemoriesSkipped, res.SessionsSkipped),
 			display.TextProps{FontSize: FontSmall})
 		if len(res.ProjectsTouched) > 0 {
-			display.Text(c, fmt.Sprintf("涉及 %d 个项目，侧栏已更新。", len(res.ProjectsTouched)),
+			display.Text(c, locales.ZcodeImportProjectsTouched(len(res.ProjectsTouched)),
 				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		}
 		if len(res.Errors) > 0 {
@@ -838,9 +836,9 @@ func (app *ChatApp) importResultCard(c *ui.Context, tk *theme.Tokens, res zcode.
 				details = append(details, "· "+e)
 			}
 			if len(res.Errors) > len(details) {
-				details = append(details, fmt.Sprintf("…共 %d 项", len(res.Errors)))
+				details = append(details, locales.ZcodeImportMoreErrors(len(res.Errors)))
 			}
-			feedback.Alert(c, fmt.Sprintf("%d 项未导入", len(res.Errors)), feedback.AlertProps{
+			feedback.Alert(c, locales.ZcodeImportErrorsTitle(len(res.Errors)), feedback.AlertProps{
 				Type:        feedback.Warning,
 				Variant:     feedback.Soft,
 				Description: strings.Join(details, "\n"),

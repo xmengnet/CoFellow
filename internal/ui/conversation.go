@@ -17,6 +17,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承担原版会话体（docs/ui-reference/03-conversation.md §5–6）：
@@ -212,7 +213,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						// MaxHeight 让它在 1..8 行之间自适应，超过 8 行内部滚动。
 						ui.Column(c).MinHeight(48).MaxHeight(editTextareaMaxHeight).FillWidth().Children(func() {
 							in := ui.TextAreaBase(c, &m.EditText).Lines(1, 8).FocusRing(false).
-								Placeholder("编辑消息，Enter 保存，Esc 取消").
+								Placeholder(locales.ConversationEditPlaceholder()).
 								PlaceholderColor(tk.TextPlaceholder).
 								FontSize(app.chatFontSize()).TextColor(tk.Text).
 								OnTextKey(func(k ui.TextKey) bool {
@@ -240,7 +241,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						}
 
 						ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Gap(8).Children(func() {
-							display.Text(c, "保存后将重新生成本轮回复", display.TextProps{
+							display.Text(c, locales.ConversationEditHint(), display.TextProps{
 								Type: display.TextSecondary, FontSize: FontCaption,
 							})
 							ui.Spacer(c)
@@ -303,7 +304,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						// 上一轮」；运行中没有可重试的成品，对齐原版只对已完成轮开放。
 						if !app.isStreamingLocked() {
 							retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
-								Label: "Retry user message", Tip: "重新发送本轮对话", Size: iconBtnSmall,
+								Label: "Retry user message", Tip: locales.ConversationResend(), Size: iconBtnSmall,
 							})
 							if retryBtn.Clicked() {
 								app.retryLastTurn()
@@ -312,7 +313,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						// 编辑在运行中同样可用：改的正是这一刻正在跑的提问，保存时会先停
 						// 本轮、收尾落定后再截断重发（见 commitMessageEdit）。
 						editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
-							Label: "Edit user message", Tip: "编辑这条消息", Size: iconBtnSmall,
+							Label: "Edit user message", Tip: locales.ConversationEditMessage(), Size: iconBtnSmall,
 						})
 						if editBtn.Clicked() {
 							m.Editing = true
@@ -334,7 +335,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 						copyIcon = lucide.Check()
 					}
 					iconButtonWithIcon(c, copyBtn, copyIcon, copyProps.Size, copyFg)
-					overlay.Tooltip(c, copyBtn, map[bool]string{true: "已复制", false: "复制消息"}[copied],
+					overlay.Tooltip(c, copyBtn, map[bool]string{true: locales.ConversationCopied(), false: locales.ConversationCopyMessage()}[copied],
 						overlay.TooltipProps{Placement: overlay.Top})
 					if copyBtn.Clicked() {
 						c.WriteClipboard(m.Text)
@@ -346,7 +347,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 					// 图标默认与其它操作同色，破坏性由确认框里的危险按钮表达。
 					if app.canDeleteMessageFrom(m) {
 						delBtn := iconButton(c, lucide.Trash2(), iconButtonProps{
-							Label: "Delete message", Tip: "删除这条及之后的消息",
+							Label: "Delete message", Tip: locales.ConversationDeleteFromHere(),
 							Size: iconBtnSmall,
 						})
 						if delBtn.Clicked() {
@@ -491,7 +492,7 @@ func (app *ChatApp) renderUserRichText(c *ui.Context, text string, tk *theme.Tok
 // 用圆形而不是文字链接：箭头是「还有更多」的通用符号，半径 16 的点击区
 // 也比一行小字好点中；气泡本身是右对齐块，按钮居中放在它下方最不打断阅读。
 func (app *ChatApp) renderUserBubbleExpandButton(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens, totalChars int) {
-	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalChars))
+	label := locales.ConversationExpandAll(humanizeRunes(totalChars))
 	// 尺寸由调用方的浮层容器负责居中与高度；这里只画圆钮本身。
 	btn := ui.ButtonBase(c).Size(userBubbleExpandButtonSize, userBubbleExpandButtonSize).
 		Radius(userBubbleExpandButtonSize/2).
@@ -516,9 +517,9 @@ func (app *ChatApp) renderUserBubbleExpandButton(c *ui.Context, m *ChatMessageIt
 // 文案带总字符数，用户能判断值不值得展开（贴了 8000 字的日志与 200 字的
 // 多段说明，处理意愿完全不同）。
 func (app *ChatApp) renderUserBubbleToggle(c *ui.Context, m *ChatMessageItem, tk *theme.Tokens, totalChars int, expand bool) {
-	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalChars))
+	label := locales.ConversationExpandAll(humanizeRunes(totalChars))
 	if !expand {
-		label = "收起"
+		label = locales.ConversationCollapse()
 	}
 	ui.Row(c).Padding(2, 0, 0, 0).Children(func() {
 		trigger := ui.ButtonBase(c).Row().Gap(4).Padding(2, 2, 2, 0).AlignItems(ui.Center).
@@ -625,9 +626,9 @@ func estimateVisualLines(text string, width float32) int {
 // humanizeRunes 把字符数格式化成易读的短串（1200 → "1.2k"）。
 func humanizeRunes(n int) string {
 	if n < 1000 {
-		return fmt.Sprintf("%d 字", n)
+		return locales.ConversationChars(n)
 	}
-	return fmt.Sprintf("%.1fk 字", float64(n)/1000)
+	return locales.ConversationCharsK(fmt.Sprintf("%.1f", float64(n)/1000))
 }
 
 // renderUserMessageAttachments 在用户气泡内渲染历史附件：
@@ -647,7 +648,7 @@ func (app *ChatApp) renderUserMessageAttachments(c *ui.Context, m *ChatMessageIt
 					// 用 ButtonBase 而不是给 Image 直接挂 onClick，保证键盘焦点与
 					// 「可点击」语义一致，也避免 Image 自己吞掉点击。
 					thumb := ui.ButtonBase(c).Size(132, 132).Radius(tk.BorderRadius).
-						Cursor(ui.CursorPointer).Label("预览图片 " + a.Name)
+						Cursor(ui.CursorPointer).Label(locales.ConversationPreviewImage(a.Name))
 					thumb.Children(func() {
 						ui.Image(c, bmp).Size(132, 132).Radius(tk.BorderRadius)
 					})
@@ -690,12 +691,12 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 			ui.Spacer(c)
 			if m.ErrorDetail != "" {
 				detail := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
-					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label("错误详情")
+					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label(locales.ConversationErrorDetails())
 				if detail.Hovered() {
 					detail.Background(tk.ErrorFill)
 				}
 				detail.Children(func() {
-					display.Text(c, map[bool]string{true: "收起", false: "详情"}[m.ErrorOpen], display.TextProps{
+					display.Text(c, map[bool]string{true: locales.ConversationCollapse(), false: locales.ConversationDetails()}[m.ErrorOpen], display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
 					})
 				})
@@ -705,12 +706,12 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 			}
 			if m.ErrorDetail != "" {
 				copyErr := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
-					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label("复制错误详情")
+					Background(tk.ErrorFillSecondary).Cursor(ui.CursorPointer).Label(locales.ConversationCopyErrorDetails())
 				if copyErr.Hovered() {
 					copyErr.Background(tk.ErrorFill)
 				}
 				copyErr.Children(func() {
-					display.Text(c, "复制", display.TextProps{
+					display.Text(c, locales.ConversationCopy(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
 					})
 				})
@@ -720,7 +721,7 @@ func (app *ChatApp) errorCard(c *ui.Context, m *ChatMessageItem, tk *theme.Token
 				}
 			}
 			if m.ErrorRetryable && app.isLatestAssistantTurn(m) {
-				retry := action.Button(c, "重试", action.ButtonProps{
+				retry := action.Button(c, locales.ConversationRetry(), action.ButtonProps{
 					Variant: action.Primary, Size: theme.Small,
 				}).Label("Retry error")
 				if retry.Clicked() {
@@ -755,7 +756,7 @@ func errorCopyText(m *ChatMessageItem) string {
 	var builder strings.Builder
 	builder.WriteString(m.ErrorTitle)
 	if m.ErrorHTTPStatus > 0 {
-		builder.WriteString("\nHTTP 状态: ")
+		builder.WriteString(locales.ConversationHTTPStatus())
 		builder.WriteString(strconv.Itoa(m.ErrorHTTPStatus))
 	}
 	if strings.TrimSpace(m.ErrorDetail) != "" {
@@ -767,16 +768,16 @@ func errorCopyText(m *ChatMessageItem) string {
 
 // turnHeader 渲染助手消息轮次耗时与状态行
 func (app *ChatApp) turnHeader(c *ui.Context, m *ChatMessageItem) {
-	statusText := "已完成本轮工作"
+	statusText := locales.ConversationTurnDone()
 	icon := lucide.Check()
 	// spinning 只有「还没跑完」时为 true：Lobe 的 Icon.Spin 用 Loop 动画驱动，
 	// 静态图标（旧实现）看起来像卡住的圆圈，用户误判为界面没响应。
 	spinning := false
 	if m.Failed {
-		statusText = "本轮执行失败"
+		statusText = locales.ConversationTurnFailed()
 		icon = lucide.CircleAlert()
 	} else if !m.Done {
-		statusText = "正在思考并执行任务…"
+		statusText = locales.ConversationThinkingWorking()
 		icon = lucide.LoaderCircle()
 		spinning = true
 	}
@@ -810,7 +811,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 			copyIcon = lucide.Check()
 		}
 		iconButtonWithIcon(c, copyBtn, copyIcon, copyProps.Size, copyFg)
-		overlay.Tooltip(c, copyBtn, map[bool]string{true: "已复制", false: "复制本轮回复"}[copied],
+		overlay.Tooltip(c, copyBtn, map[bool]string{true: locales.ConversationCopied(), false: locales.ConversationCopyTurn()}[copied],
 			overlay.TooltipProps{Placement: overlay.Top})
 		if copyBtn.Clicked() {
 			c.WriteClipboard(m.Text)
@@ -821,7 +822,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 		// 2. 分享为图片：把本轮回复按分享版式离屏重绘成 PNG。
 		// 放在重新生成之前：它是「对外」的动作，比「再跑一遍」更常用。
 		shareBtn := iconButton(c, lucide.Share(), iconButtonProps{
-			Label: "Share as image", Tip: "把本轮回复分享为图片", Size: iconBtnMiddle,
+			Label: "Share as image", Tip: locales.ConversationShareImage(), Size: iconBtnMiddle,
 		})
 		if shareBtn.Clicked() {
 			app.openShareImageModal(m)
@@ -830,7 +831,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 		// 3. 重新生成：只在最后一轮显示，避免误删后面的对话。
 		if app.isLatestAssistantTurn(m) {
 			retryBtn := iconButton(c, lucide.RotateCcw(), iconButtonProps{
-				Label: "Retry", Tip: "重新生成本轮回复", Size: iconBtnMiddle,
+				Label: "Retry", Tip: locales.ConversationRegenerate(), Size: iconBtnMiddle,
 			})
 			if retryBtn.Clicked() {
 				app.retryLastTurn()
@@ -840,7 +841,7 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 		// 4. 分支：复制 fork 点及之前的全部历史到新会话；最后一条等价于复制整个会话。
 		if app.canBranchFromMessage(m) {
 			branchBtn := iconButton(c, lucide.GitFork(), iconButtonProps{
-				Label: "Branch to new chat", Tip: "分支到新聊天", Size: iconBtnMiddle,
+				Label: "Branch to new chat", Tip: locales.ConversationBranchToNewChat(), Size: iconBtnMiddle,
 			})
 			if branchBtn.Clicked() {
 				app.BranchFromMessage(m)
@@ -872,7 +873,7 @@ func formatMessageTimeLabel(t, now time.Time) string {
 		return local.Format("15:04")
 	}
 	if sameDay(local, nowLocal.AddDate(0, 0, -1)) {
-		return "昨天 " + local.Format("15:04")
+		return locales.ConversationYesterdayAt(local.Format("15:04"))
 	}
 	if local.Year() == nowLocal.Year() {
 		return local.Format("01-02 15:04")
@@ -912,10 +913,10 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 		parts = append(parts, met.TPSText)
 	}
 	if hasCache {
-		parts = append(parts, "缓存 "+met.CacheRateText)
+		parts = append(parts, locales.ConversationCache()+met.CacheRateText)
 	}
 	if hasTTFT {
-		parts = append(parts, "首字 "+met.TTFTText)
+		parts = append(parts, locales.ConversationTTFT()+met.TTFTText)
 	}
 	row := ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 		if hasTPS {
@@ -930,16 +931,11 @@ func (app *ChatApp) renderAssistantMetrics(c *ui.Context, tk *theme.Tokens, m *C
 		// tooltip 拆分缓存读/写：只看百分比无法判断缓存是否在工作——
 		// 刚写完缓存的那一轮命中率天然很低，读:写比值才是有效的诊断信号
 		// （Claude Code 的 /usage 也把这两项分开显示）。
-		cachePart := "缓存 " + formatTokens(met.CachedTokens)
+		cachePart := locales.ConversationCache() + formatTokens(met.CachedTokens)
 		if met.CacheWriteTokens > 0 {
-			cachePart = fmt.Sprintf("缓存 读 %s / 写 %s",
-				formatTokens(met.CachedTokens), formatTokens(met.CacheWriteTokens))
+			cachePart = locales.ConversationCacheReadWrite(formatTokens(met.CachedTokens), formatTokens(met.CacheWriteTokens))
 		}
-		tip := fmt.Sprintf("输入 %s · %s · 输出 %s · 总计 %s",
-			formatTokens(met.InputTokens),
-			cachePart,
-			formatTokens(met.OutputTokens),
-			formatTokens(met.TotalTokens))
+		tip := locales.ConversationUsageTip(formatTokens(met.InputTokens), cachePart, formatTokens(met.OutputTokens), formatTokens(met.TotalTokens))
 		overlay.Tooltip(c, row, tip, overlay.TooltipProps{Placement: overlay.Top})
 	}
 }
@@ -1069,19 +1065,19 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		streaming = !m.Done
 	}
 
-	label := "思考 · 持续了几秒"
+	label := locales.ConversationThinkingFewSeconds()
 	if streaming {
-		label = "正在思考"
+		label = locales.ConversationThinking()
 		if reasoning != nil && !reasoning.StartedAt.IsZero() {
 			if sec := int(time.Since(reasoning.StartedAt).Seconds()); sec > 0 {
-				label = fmt.Sprintf("正在思考 (%d 秒)", sec)
+				label = locales.ConversationThinkingSeconds(sec)
 			}
 		}
 	} else if reasoning != nil && reasoning.Duration >= time.Second {
 		sec := int(reasoning.Duration.Round(time.Second).Seconds())
-		label = fmt.Sprintf("思考 · 持续了 %d 秒", sec)
+		label = locales.ConversationThoughtSeconds(sec)
 	} else if reasoning != nil && reasoning.Duration > 0 {
-		label = "思考 · 持续不到 1 秒"
+		label = locales.ConversationThoughtUnderSecond()
 	}
 
 	// 摘要行即折叠触发器：整行可点，含图标 + 文案 + 实时思考摘要 + 右侧 chevron。
@@ -1254,7 +1250,7 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 			// 详情顶条操作栏：指示输出
 			ui.Row(c).Height(24).PaddingX(8).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-				display.Text(c, "输出", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.ConversationOutput(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 
 			switch {

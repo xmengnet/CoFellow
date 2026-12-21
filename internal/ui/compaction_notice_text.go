@@ -1,5 +1,7 @@
 package ui
 
+import "liyp.cc/cofellow/locales"
+
 // 本文件只放「压缩提示文案」的纯函数，不依赖 mygo/ui 组件。
 // 拆出来是为了能独立测试：UI 渲染层可能被其它在途改动阻塞，
 // 但「用户能看到什么字」必须始终可验证。
@@ -8,18 +10,18 @@ package ui
 func compactionNoticeText(p CompactionNoticeInfo) string {
 	switch p.Trigger {
 	case "local":
-		return "上下文已压缩：较早的对话已折叠，最近内容仍完整保留。"
+		return locales.CompactionNoticeLocal()
 	case "reactive":
-		return "上下文超出模型窗口，已压缩并重试本轮。"
+		return locales.CompactionNoticeReactive()
 	case "manual":
-		return "上下文已手动压缩。"
+		return locales.CompactionNoticeManual()
 	case "blocked":
-		return "上下文反复超出模型窗口，已停止自动压缩；建议分块读取大文件或新开会话。"
+		return locales.CompactionNoticeBlocked()
 	default:
 		if p.PreTokens > 0 {
-			return "上下文已自动压缩（约 " + formatTokens(p.PreTokens) + " → " + formatTokens(p.PostTokens) + " token），最近内容仍完整保留。"
+			return locales.CompactionNoticeAutoWithTokens(formatTokens(p.PreTokens), formatTokens(p.PostTokens))
 		}
-		return "上下文已自动压缩，最近内容仍完整保留。"
+		return locales.CompactionNoticeAuto()
 	}
 }
 

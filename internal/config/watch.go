@@ -239,6 +239,9 @@ func intentSource(cfg *AppConfig) string {
 	appendField(cfg.Selection.ProviderID)
 	appendField(cfg.Selection.ModelID)
 	appendField(cfg.Selection.ReasoningLevel)
+	// 界面语言是 UI 意图：外部改写 config.json 后要立刻切换界面语言，
+	// 不能等下一次重启。
+	appendField(cfg.UILanguageValue())
 	appendField(cfg.Permission.Mode)
 	// 工具加载策略决定每轮请求的工具面，设置页保存后必须即时生效。
 	appendField(boolText(cfg.Behavior.ToolLoadingDeferred()))

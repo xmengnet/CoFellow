@@ -12,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「外观」设置分区：
@@ -72,25 +73,25 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(16).Children(func() {
-			settingsPageIntro(c, "外观", "设置应用主题、界面缩放与代码显示方式。修改即时生效并自动保存。")
+			settingsPageIntro(c, locales.SettingsAppearance(), locales.SettingsAppearanceIntro())
 
 			// 1. 界面设置
-			settingsCardGroup(c, tk, "界面设置", "设置应用主题与整体缩放，版面与字号按同一比例变化。", func() {
-				settingsCardRow(c, "界面主题", "选择浅色、深色或跟随系统主题。", func() {
+			settingsCardGroup(c, tk, locales.SettingsAppearanceInterfaceGroup(), locales.SettingsAppearanceInterfaceGroupDescription(), func() {
+				settingsCardRow(c, locales.SettingsAppearanceTheme(), locales.SettingsAppearanceThemeDescription(), func() {
 					field.Select(c, &d.Appearance.ThemeMode, field.SelectProps{
 						Variant: field.InputOutlined, Size: formFieldSize,
 						Options: []field.SelectOption{
-							{Value: config.ThemeModeSystem, Label: "跟随系统"},
-							{Value: config.ThemeModeLight, Label: "浅色"},
-							{Value: config.ThemeModeDark, Label: "深色"},
+							{Value: config.ThemeModeSystem, Label: locales.SettingsAppearanceThemeSystem()},
+							{Value: config.ThemeModeLight, Label: locales.SettingsAppearanceThemeLight()},
+							{Value: config.ThemeModeDark, Label: locales.SettingsAppearanceThemeDark()},
 						},
 					}).Width(180)
 				})
 
 				settingsCardDivider(c, tk)
 
-				settingsCardRow(c, "界面缩放", "按比例缩放整个应用（文字、图标与布局），所有页面一致。", func() {
-					app.appearanceStepper(c, tk, "界面缩放", fmt.Sprintf("%d%%", d.Appearance.UIScale), 5, func(delta int) {
+				settingsCardRow(c, locales.SettingsAppearanceScale(), locales.SettingsAppearanceScaleDescription(), func() {
+					app.appearanceStepper(c, tk, locales.SettingsAppearanceScale(), fmt.Sprintf("%d%%", d.Appearance.UIScale), 5, func(delta int) {
 						d.Appearance.UIScale += delta
 						d.Appearance.Normalize()
 					})
@@ -103,21 +104,21 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 			app.renderThemeErrors(c)
 
 			// 3. 代码设置
-			settingsCardGroup(c, tk, "代码设置", "设置代码内容的主题、字号和显示方式；Lobe 跟随界面设计令牌，GitHub Light/Dark 为 GitHub 原生配色。", func() {
-				settingsCardRow(c, "浅色代码主题", "浅色界面下代码内容使用的高亮主题。", func() {
+			settingsCardGroup(c, tk, locales.SettingsAppearanceCodeGroup(), locales.SettingsAppearanceCodeGroupDescription(), func() {
+				settingsCardRow(c, locales.SettingsAppearanceCodeThemeLight(), locales.SettingsAppearanceCodeThemeLightDescription(), func() {
 					codeThemeSelect(c, &d.Appearance.CodeThemeLight)
 				})
 
 				settingsCardDivider(c, tk)
 
-				settingsCardRow(c, "深色代码主题", "深色界面下代码内容使用的高亮主题。", func() {
+				settingsCardRow(c, locales.SettingsAppearanceCodeThemeDark(), locales.SettingsAppearanceCodeThemeDarkDescription(), func() {
 					codeThemeSelect(c, &d.Appearance.CodeThemeDark)
 				})
 
 				settingsCardDivider(c, tk)
 
-				settingsCardRow(c, "代码字号", "代码块与右侧面板代码预览的字号。", func() {
-					app.appearanceStepper(c, tk, "代码字号", fmt.Sprintf("%d px", d.Appearance.CodeFontSize), 1, func(delta int) {
+				settingsCardRow(c, locales.SettingsAppearanceCodeFontSize(), locales.SettingsAppearanceCodeFontSizeDescription(), func() {
+					app.appearanceStepper(c, tk, locales.SettingsAppearanceCodeFontSize(), fmt.Sprintf("%d px", d.Appearance.CodeFontSize), 1, func(delta int) {
 						d.Appearance.CodeFontSize += delta
 						d.Appearance.Normalize()
 					})
@@ -125,9 +126,9 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 			})
 
 			// 4. 文字
-			settingsCardGroup(c, tk, "文字", "会话正文的排版。", func() {
-				settingsCardRow(c, "会话正文字号", "助手回复与用户消息的正文大小，不影响界面控件。", func() {
-					app.appearanceStepper(c, tk, "会话正文字号", fmt.Sprintf("%d px", d.Appearance.ChatFontSize), 1, func(delta int) {
+			settingsCardGroup(c, tk, locales.SettingsAppearanceTextGroup(), locales.SettingsAppearanceTextGroupDescription(), func() {
+				settingsCardRow(c, locales.SettingsAppearanceChatFontSize(), locales.SettingsAppearanceChatFontSizeDescription(), func() {
+					app.appearanceStepper(c, tk, locales.SettingsAppearanceChatFontSize(), fmt.Sprintf("%d px", d.Appearance.ChatFontSize), 1, func(delta int) {
 						d.Appearance.ChatFontSize += delta
 						d.Appearance.Normalize()
 					})
@@ -136,12 +137,12 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 
 			// 5. 主题预览
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				settingsGroupTitle(c, "主题预览")
-				display.Text(c, "同时预览浅色与深色界面主题下的正文与代码块；窗口此刻正在使用的一侧会标记为「当前生效」。",
+				settingsGroupTitle(c, locales.SettingsAppearanceThemePreview())
+				display.Text(c, locales.SettingsAppearanceThemePreviewDescription(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
-					app.appearancePreviewCard(c, tk, "浅色预览", appThemeCatalog().entry(d.Appearance.ThemeLight, false))
-					app.appearancePreviewCard(c, tk, "深色预览", appThemeCatalog().entry(d.Appearance.ThemeDark, true))
+					app.appearancePreviewCard(c, tk, locales.SettingsAppearanceLightPreview(), appThemeCatalog().entry(d.Appearance.ThemeLight, false))
+					app.appearancePreviewCard(c, tk, locales.SettingsAppearanceDarkPreview(), appThemeCatalog().entry(d.Appearance.ThemeDark, true))
 				})
 			})
 		})
@@ -157,7 +158,7 @@ func (app *ChatApp) renderAppearanceSettings(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) appearanceStepper(c *ui.Context, tk *theme.Tokens, label, value string, step int, onChange func(delta int)) {
 	ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 		if action.ActionIcon(c, lucide.Minus(), action.ActionIconProps{
-			Size: theme.Small, Title: "减小" + label,
+			Size: theme.Small, Title: locales.SettingsAppearanceDecrease(label),
 		}).Clicked() {
 			onChange(-step)
 		}
@@ -166,7 +167,7 @@ func (app *ChatApp) appearanceStepper(c *ui.Context, tk *theme.Tokens, label, va
 			display.Text(c, value, display.TextProps{FontSize: FontSmall, Code: true})
 		})
 		if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-			Size: theme.Small, Title: "增大" + label,
+			Size: theme.Small, Title: locales.SettingsAppearanceIncrease(label),
 		}).Clicked() {
 			onChange(step)
 		}
@@ -178,7 +179,7 @@ func codeThemeSelect(c *ui.Context, value *string) {
 	field.Select(c, value, field.SelectProps{
 		Variant: field.InputOutlined, Size: formFieldSize,
 		Options: []field.SelectOption{
-			{Value: config.CodeThemeLobe, Label: "Lobe（默认）"},
+			{Value: config.CodeThemeLobe, Label: locales.SettingsAppearanceCodeThemeLobeDefault()},
 			{Value: config.CodeThemeGitHubLight, Label: "GitHub Light"},
 			{Value: config.CodeThemeGitHubDark, Label: "GitHub Dark"},
 		},
@@ -200,12 +201,12 @@ func (app *ChatApp) appearancePreviewCard(c *ui.Context, tk *theme.Tokens, title
 				display.Text(c, entry.Name, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 			ui.Spacer(c)
-			label := "深色"
+			label := locales.SettingsAppearanceThemeDark()
 			if !entry.Dark {
-				label = "浅色"
+				label = locales.SettingsAppearanceThemeLight()
 			}
 			if active {
-				label = "当前生效"
+				label = locales.SettingsAppearanceActive()
 			}
 			display.Tag(c, label, display.TagProps{Size: theme.Small, Color: display.TagGray})
 		})

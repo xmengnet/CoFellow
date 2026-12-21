@@ -19,7 +19,7 @@ func TestGeneralSettingsGroups(t *testing.T) {
 	tt.Frame()
 	// 新增分组在页面下部，滚动到底才能收集到全部文本。
 	joined := settingsAllText(tt)
-	for _, want := range []string{"离开电脑时", "保持电脑唤醒"} {
+	for _, want := range []string{"界面语言", "离开电脑时", "保持电脑唤醒"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("设置页缺少 %q", want)
 		}

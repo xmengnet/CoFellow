@@ -1,12 +1,12 @@
 package ui
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // renderSettingsWorktrees 渲染「设置 → Worktrees」。
@@ -28,35 +28,35 @@ func (app *ChatApp) renderSettingsWorktrees(c *ui.Context, tk *theme.Tokens) {
 						for _, entry := range app.WorktreeManagerEntries {
 							total += entry.Size
 						}
-						display.Text(c, fmt.Sprintf("%d 个 · 约 %s",
+						display.Text(c, locales.SettingsWorktreesSummary(
 							len(app.WorktreeManagerEntries), formatWorktreeSize(total)),
 							display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 					}
 					ui.Spacer(c)
-					refresh := worktreeSmallButton(c, tk, "刷新 worktree 列表", "刷新")
+					refresh := worktreeSmallButton(c, tk, locales.SettingsWorktreesRefreshList(), locales.SettingsWorktreesRefresh())
 					if refresh.Clicked() {
 						app.RefreshWorktreeManager()
 					}
 				})
 
 				display.Text(c,
-					"本机所有项目的受管 worktree。删除后使用它的任务会保留，但变为只读；未提交改动和未跟踪文件会一并丢失。",
+					locales.SettingsWorktreesDescription(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 				if app.WorktreeManagerLoading {
-					display.Text(c, "正在扫描 worktree…", display.TextProps{
+					display.Text(c, locales.SettingsWorktreesScanning(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 					return
 				}
 				if app.WorktreeManagerErr != "" {
-					display.Text(c, "读取失败："+app.WorktreeManagerErr, display.TextProps{
+					display.Text(c, locales.SettingsWorktreesReadFailed()+app.WorktreeManagerErr, display.TextProps{
 						Type: display.TextDanger, FontSize: FontSmall,
 					})
 					return
 				}
 				if len(app.WorktreeManagerEntries) == 0 {
-					display.Text(c, "还没有 worktree。在新建任务时勾选「worktree」即可创建。",
+					display.Text(c, locales.SettingsWorktreesEmpty(),
 						display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 					return
 				}

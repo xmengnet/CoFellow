@@ -1,14 +1,13 @@
 package ui
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // appModalMaxHeightPercent 弹窗面板最多占窗口高度的百分比。
@@ -89,7 +88,7 @@ func appConfirm(c *ui.Context, open *bool, width float32, p appConfirmProps) {
 						display.Text(c, item, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
 					}
 					if len(p.Items) > len(shown) {
-						display.Text(c, fmt.Sprintf("等 %d 个", len(p.Items)), display.TextProps{
+						display.Text(c, locales.ModalMoreItems(len(p.Items)), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 					}
@@ -97,14 +96,14 @@ func appConfirm(c *ui.Context, open *bool, width float32, p appConfirmProps) {
 			}
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				if action.Button(c, "取消", action.ButtonProps{
+				if action.Button(c, locales.CommonCancel(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					*open = false
 				}
 				confirmLabel := p.ConfirmLabel
 				if confirmLabel == "" {
-					confirmLabel = "确认"
+					confirmLabel = locales.CommonConfirm()
 				}
 				confirm := action.Button(c, confirmLabel, action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,

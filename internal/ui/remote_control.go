@@ -35,6 +35,7 @@ import (
 	"liyp.cc/cofellow/internal/remote"
 	"liyp.cc/cofellow/internal/remotehost"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // remoteDeviceView 是设备列表的一行展示数据。
@@ -264,7 +265,7 @@ func (app *ChatApp) remoteRemoveDevice(deviceID string) {
 func (app *ChatApp) remoteResetGateway() {
 	app.remoteGatewayAction(func(ctx context.Context) (remote.State, error) {
 		return app.RemoteCtrl.ResetGateway(ctx)
-	}, "已恢复默认网关地址", "默认值为空：只保留本机服务，不再连网关")
+	}, locales.RemoteControlGatewayReset(), locales.RemoteControlGatewayResetEmpty())
 }
 
 // remoteGatewayAction 是所有「改网关地址」动作共用的后台执行体。
@@ -320,7 +321,7 @@ func (app *ChatApp) remoteGatewayAction(
 		if async {
 			if err != nil {
 				app.dispatchUI(func() {
-					app.toast(feedback.ToastError, "网关地址无效", err.Error())
+					app.toast(feedback.ToastError, locales.RemoteControlGatewayInvalid(), err.Error())
 				})
 			} else {
 				app.dispatchUI(func() {
@@ -343,7 +344,7 @@ func (app *ChatApp) remoteGatewayAction(
 func (app *ChatApp) remoteSaveGateway(raw string) {
 	app.remoteGatewayAction(func(ctx context.Context) (remote.State, error) {
 		return app.RemoteCtrl.SetGateway(ctx, raw)
-	}, "网关地址已更新", "已清空：只保留本机服务，不再连网关")
+	}, locales.RemoteControlGatewayUpdated(), locales.RemoteControlGatewayCleared())
 }
 
 // gatewayDraftResync 是「下一帧用磁盘值强制重灌草稿」的哨兵值。
@@ -426,13 +427,13 @@ func (app *ChatApp) renderSidebarRemoteIcon(c *ui.Context, tk *theme.Tokens) {
 func remoteIconTitle(enabled, busy, phoneOnline bool) string {
 	switch {
 	case busy:
-		return "移动端远程控制（正在启动…）"
+		return locales.RemoteControlIconStarting()
 	case !enabled:
-		return "移动端远程控制（未开启，点击开启）"
+		return locales.RemoteControlIconOff()
 	case phoneOnline:
-		return "移动端远程控制（手机已连接，点击查看）"
+		return locales.RemoteControlIconConnected()
 	default:
-		return "移动端远程控制（已开启，等待手机连接）"
+		return locales.RemoteControlIconWaiting()
 	}
 }
 
@@ -507,8 +508,8 @@ func (app *ChatApp) renderRemotePanelHeader(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 		display.Icon(c, lucide.Smartphone(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 		ui.Column(c).Gap(2).Children(func() {
-			display.Text(c, "移动端远程控制", display.TextProps{FontSize: FontTitle, Strong: true})
-			display.Text(c, "扫码或在手机上打开链接，即可远程控制当前工作区。",
+			display.Text(c, locales.RemoteControlTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.RemoteControlPanelIntro(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 		ui.Spacer(c)
@@ -521,7 +522,7 @@ func (app *ChatApp) renderRemotePanelScanColumn(c *ui.Context, tk *theme.Tokens,
 		// 卡片标题 + 状态徽标 + 开始/停止按钮
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.QrCode(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-			display.Text(c, "手机扫码连接", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.RemoteControlScanTitle(), display.TextProps{FontSize: FontBody, Strong: true})
 		})
 
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -532,12 +533,12 @@ func (app *ChatApp) renderRemotePanelScanColumn(c *ui.Context, tk *theme.Tokens,
 			})
 			ui.Spacer(c)
 			if st.Enabled {
-				if action.Button(c, "停止", action.ButtonProps{Size: theme.Small}).
+				if action.Button(c, locales.RemoteControlStop(), action.ButtonProps{Size: theme.Small}).
 					Disabled(busy).Clicked() {
 					app.remoteToggleEnabled(false)
 				}
 			} else {
-				if action.Button(c, "开启", action.ButtonProps{
+				if action.Button(c, locales.RemoteControlStart(), action.ButtonProps{
 					Size: theme.Small, Variant: action.Primary,
 				}).Disabled(busy).Clicked() {
 					app.remoteToggleEnabled(true)
@@ -558,12 +559,12 @@ func (app *ChatApp) renderRemotePanelScanColumn(c *ui.Context, tk *theme.Tokens,
 			qrBox := ui.Box(c).FillWidth().Padding(16).Radius(10).
 				Background(ui.RGB(255, 255, 255)).AlignItems(ui.Center).Justify(ui.Center)
 			qrBox.Children(func() {
-				display.Text(c, "开启后显示二维码", display.TextProps{
+				display.Text(c, locales.RemoteControlQRDisabled(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
 		case pair.URL == "":
-			display.Text(c, "二维码不可用，请复制链接手动输入", display.TextProps{
+			display.Text(c, locales.RemoteControlQRUnavailableCopy(), display.TextProps{
 				Type: display.TextDanger, FontSize: FontSmall,
 			})
 		default:
@@ -575,10 +576,10 @@ func (app *ChatApp) renderRemotePanelScanColumn(c *ui.Context, tk *theme.Tokens,
 		// 链接行：复制按钮（不展示完整 URL，太长的串在窄面板里会挤爆布局）
 		if st.Enabled && pair.URL != "" {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				display.Text(c, "无法扫码？可以在手机上打开链接。",
+				display.Text(c, locales.RemoteControlCantScan(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 				ui.Spacer(c)
-				if action.Button(c, "复制链接", action.ButtonProps{Size: theme.Small}).Clicked() {
+				if action.Button(c, locales.RemoteControlCopyLink(), action.ButtonProps{Size: theme.Small}).Clicked() {
 					c.WriteClipboard(pair.URL)
 				}
 			})
@@ -594,24 +595,24 @@ func (app *ChatApp) renderRemotePanelSideColumn(c *ui.Context, tk *theme.Tokens,
 	ui.Column(c).Width(300).Gap(10).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.Settings2(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-			display.Text(c, "设备管理", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.RemoteControlDeviceManagement(), display.TextProps{FontSize: FontBody, Strong: true})
 		})
 
 		settingsCardGroup(c, tk, "", "", func() {
-			settingsCardInfoRow(c, tk, "网关", remoteOrDefault(st.GatewayURL, "未配置"), func() {
+			settingsCardInfoRow(c, tk, locales.RemoteControlGateway(), remoteOrDefault(st.GatewayURL, locales.RemoteControlNotConfigured()), func() {
 				c.WriteClipboard(st.GatewayURL)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "已配对设备", fmt.Sprintf("%d 台", st.DeviceCount), nil)
+			settingsCardInfoRow(c, tk, locales.RemoteControlPairedDevices(), locales.RemoteControlDeviceCount(st.DeviceCount), nil)
 			if st.LocalURL != "" {
 				settingsCardDivider(c, tk)
-				settingsCardInfoRow(c, tk, "本地服务", st.LocalURL, func() {
+				settingsCardInfoRow(c, tk, locales.RemoteControlLocalService(), st.LocalURL, func() {
 					c.WriteClipboard(st.LocalURL)
 				})
 			}
 		})
 
-		if action.Button(c, "打开远程设备设置", action.ButtonProps{
+		if action.Button(c, locales.RemoteControlOpenSettings(), action.ButtonProps{
 			Size: theme.Middle,
 		}).FillWidth().Clicked() {
 			app.remoteControlClose()
@@ -631,35 +632,35 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 	app.mu.Unlock()
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "远程设备",
-			"用手机控制这台电脑上的 CoFellow。手机经网关接入，网关只转发、不解密业务之外的内容。")
+		settingsPageIntro(c, locales.RemoteControlSectionTitle(),
+			locales.RemoteControlSectionIntro())
 
-		settingsCardGroup(c, tk, "移动端远程控制",
-			"开启后本机会在回环上起一个本地服务，并主动连上网关；关掉桌面或关掉开关，手机即断开。", func() {
-				settingsCardRow(c, "允许手机连接",
-					"持有配对链接的人即可控制这台机器——等同本机完全控制权。只在需要时开启。", func() {
+		settingsCardGroup(c, tk, locales.RemoteControlTitle(),
+			locales.RemoteControlGroupDescription(), func() {
+				settingsCardRow(c, locales.RemoteControlAllowPhone(),
+					locales.RemoteControlAllowPhoneDescription(), func() {
 						app.renderRemoteToggle(c, tk, st.Enabled, busy)
 					})
 				settingsCardDivider(c, tk)
 				app.renderRemoteGatewayRow(c, tk, st)
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "连接状态", remoteStatusDetail(st), func() {
+				settingsCardRow(c, locales.RemoteControlConnectionStatus(), remoteStatusDetail(st), func() {
 					display.Tag(c, remoteStateBadge(st), display.TagProps{
 						Size: theme.Small, Color: remoteStateBadgeColor(st),
 					})
 				})
 				if errMsg != "" {
 					settingsCardDivider(c, tk)
-					settingsCardRow(c, "错误", errMsg, func() {
-						display.Tag(c, "失败", display.TagProps{Size: theme.Small, Color: display.TagRed})
+					settingsCardRow(c, locales.RemoteControlError(), errMsg, func() {
+						display.Tag(c, locales.RemoteControlFailed(), display.TagProps{Size: theme.Small, Color: display.TagRed})
 					})
 				}
 			})
 
-		settingsCardGroup(c, tk, "局域网访问",
-			"同一 WiFi 下的手机/平板直接连这台电脑，不经过网关。凭据与网关模式相同，仍需你在这里点「允许」。", func() {
-				settingsCardRow(c, "允许局域网访问",
-					"开启后本机会在 0.0.0.0 上监听并强制校验凭据。仅限可信网络使用。", func() {
+		settingsCardGroup(c, tk, locales.RemoteControlLANGroup(),
+			locales.RemoteControlLANGroupDescription(), func() {
+				settingsCardRow(c, locales.RemoteControlAllowLAN(),
+					locales.RemoteControlAllowLANDescription(), func() {
 						app.renderRemoteToggleWith(c, tk, st.LANAccess, busy, func() {
 							app.remoteToggleLAN(!st.LANAccess)
 						})
@@ -667,11 +668,11 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 				if st.LANAccess {
 					settingsCardDivider(c, tk)
 					if st.LANURL == "" || len(st.LANAddrs) == 0 {
-						settingsCardRow(c, "访问地址", "未探测到可用的局域网地址（只有回环网卡时会出现）", func() {
-							display.Tag(c, "不可用", display.TagProps{Size: theme.Small, Color: display.TagOrange})
+						settingsCardRow(c, locales.RemoteControlAccessAddress(), locales.RemoteControlNoLANAddress(), func() {
+							display.Tag(c, locales.RemoteControlUnavailable(), display.TagProps{Size: theme.Small, Color: display.TagOrange})
 						})
 					} else {
-						settingsCardInfoRow(c, tk, "访问地址", st.LANURL, func() {
+						settingsCardInfoRow(c, tk, locales.RemoteControlAccessAddress(), st.LANURL, func() {
 							c.WriteClipboard(st.LANURL)
 						})
 						// 多网卡时一并列出：自动挑一个猜错的话，
@@ -683,7 +684,7 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 							}
 							for _, addr := range st.LANAddrs {
 								origin := fmt.Sprintf("http://%s:%d/", addr, port)
-								settingsCardInfoRow(c, tk, "候选地址", origin, func() {
+								settingsCardInfoRow(c, tk, locales.RemoteControlCandidateAddress(), origin, func() {
 									c.WriteClipboard(origin)
 								})
 							}
@@ -693,11 +694,11 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 			})
 
 		if st.Enabled {
-			settingsCardGroup(c, tk, "手机扫码连接",
-				"用手机相机扫码，或把链接复制到手机浏览器打开。", func() {
+			settingsCardGroup(c, tk, locales.RemoteControlScanTitle(),
+				locales.RemoteControlScanDescription(), func() {
 					ui.Row(c).FillWidth().Justify(ui.Center).Padding(8, 0).Children(func() {
 						if pair.URL == "" {
-							display.Text(c, "二维码不可用", display.TextProps{
+							display.Text(c, locales.RemoteControlQRUnavailable(), display.TextProps{
 								Type: display.TextDanger, FontSize: FontSmall,
 							})
 							return
@@ -706,14 +707,14 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 					})
 					if pair.URL != "" {
 						settingsCardDivider(c, tk)
-						settingsCardInfoRow(c, tk, "配对链接", pair.URL, func() {
+						settingsCardInfoRow(c, tk, locales.RemoteControlPairingLink(), pair.URL, func() {
 							c.WriteClipboard(pair.URL)
 						})
 					}
 					settingsCardDivider(c, tk)
-					settingsCardRow(c, "重置配对链接",
-						"换一条新链接，旧链接立刻作废。已批准的设备拿到新链接重新打开后仍是已批准，不必再次点头。", func() {
-							if action.Button(c, "重置", action.ButtonProps{
+					settingsCardRow(c, locales.RemoteControlResetPairing(),
+						locales.RemoteControlResetPairingDescription(), func() {
+							if action.Button(c, locales.RemoteControlReset(), action.ButtonProps{
 								Size: theme.Small, Variant: action.Text,
 							}).Disabled(busy).Clicked() {
 								app.remoteResetPairingCode()
@@ -723,8 +724,8 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		if len(devices) > 0 {
-			settingsCardGroup(c, tk, "已连接设备",
-				"一台设备共用同一条配对链接接入，逐台在此批准。吊销只影响这一台，其它设备和链接继续有效。", func() {
+			settingsCardGroup(c, tk, locales.RemoteControlConnectedDevices(),
+				locales.RemoteControlConnectedDevicesDescription(), func() {
 					for i, d := range devices {
 						if i > 0 {
 							settingsCardDivider(c, tk)
@@ -733,9 +734,9 @@ func (app *ChatApp) renderSettingsRemote(c *ui.Context, tk *theme.Tokens) {
 					}
 				})
 		} else if st.Enabled {
-			settingsCardGroup(c, tk, "已连接设备",
-				"还没有设备接入。用手机/浏览器打开上面的配对链接，会在这里出现一行「等待允许」。", func() {
-					settingsCardRow(c, "等待设备接入", "打开配对链接后，设备会出现在这里等你批准。", func() {})
+			settingsCardGroup(c, tk, locales.RemoteControlConnectedDevices(),
+				locales.RemoteControlNoDevices(), func() {
+					settingsCardRow(c, locales.RemoteControlWaitingDevice(), locales.RemoteControlWaitingDeviceDescription(), func() {})
 				})
 		}
 	})
@@ -777,9 +778,8 @@ func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st r
 	defaultURL := remotehost.NormalizedDefaultGatewayURL()
 	showReset := defaultURL != "" && st.GatewayURL != defaultURL
 
-	settingsCardRow(c, "网关地址",
-		"桌面主动连的控制端点。可以只填域名，会自动补成 wss://域名/agent；留空表示不连网关，"+
-			"只在本机浏览器调试。保存后隧道立即重连。", func() {
+	settingsCardRow(c, locales.RemoteControlGatewayAddress(),
+		locales.RemoteControlGatewayAddressDescription(), func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 				update := field.Input(c, draft, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
@@ -793,7 +793,7 @@ func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st r
 
 				if showReset {
 					// 用 Text 变体：它与「保存」是主次关系，不该抢主按钮的视觉。
-					reset := action.Button(c, "恢复默认", action.ButtonProps{
+					reset := action.Button(c, locales.RemoteControlRestoreDefault(), action.ButtonProps{
 						Variant: action.Text, Size: theme.Middle,
 					})
 					if busy {
@@ -804,7 +804,7 @@ func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st r
 					}
 				}
 
-				save := action.Button(c, "保存", action.ButtonProps{
+				save := action.Button(c, locales.RemoteControlSave(), action.ButtonProps{
 					Variant: action.Primary, Size: theme.Middle,
 				})
 				if busy {
@@ -818,8 +818,8 @@ func (app *ChatApp) renderRemoteGatewayRow(c *ui.Context, tk *theme.Tokens, st r
 
 	if errMsg != "" {
 		settingsCardDivider(c, tk)
-		settingsCardRow(c, "地址无效", errMsg, func() {
-			display.Tag(c, "未保存", display.TagProps{Size: theme.Small, Color: display.TagRed})
+		settingsCardRow(c, locales.RemoteControlAddressInvalid(), errMsg, func() {
+			display.Tag(c, locales.RemoteControlNotSaved(), display.TagProps{Size: theme.Small, Color: display.TagRed})
 		})
 	}
 }
@@ -837,7 +837,7 @@ func (app *ChatApp) renderRemoteToggleWith(
 	c *ui.Context, tk *theme.Tokens, enabled, busy bool, onToggle func(),
 ) {
 	if busy {
-		display.Text(c, "处理中…", display.TextProps{
+		display.Text(c, locales.RemoteControlProcessing(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 		return
@@ -849,7 +849,7 @@ func (app *ChatApp) renderRemoteToggle(c *ui.Context, tk *theme.Tokens, enabled,
 	if busy {
 		// 起停服务需要几秒，期间把开关画成禁用态并给一句说明，
 		// 而不是让用户点了没反应。
-		display.Text(c, "处理中…", display.TextProps{
+		display.Text(c, locales.RemoteControlProcessing(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 		return
@@ -869,7 +869,7 @@ func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d rem
 	// 副标题：待批准时给醒目的指引；否则给「类型 · 最后活跃 · 来源」。
 	subtitle := ""
 	if d.Pending {
-		subtitle = "等待你允许 · 允许后才能控制这台电脑"
+		subtitle = locales.RemoteControlPendingDevice()
 	} else {
 		parts := []string{remotehost.DeviceKindText(d.Kind)}
 		if d.LastSeen != "" {
@@ -885,7 +885,7 @@ func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d rem
 			if d.Pending {
 				// 「允许」用 Primary 变体：与右端常规的 Text 按钮拉开层级，
 				// 这是这一行里唯一需要用户决策的动作。
-				if action.Button(c, "允许", action.ButtonProps{
+				if action.Button(c, locales.RemoteControlAllow(), action.ButtonProps{
 					Size: theme.Small, Variant: action.Primary,
 				}).Clicked() {
 					app.remoteApproveDevice(d.DeviceID)
@@ -893,7 +893,7 @@ func (app *ChatApp) renderRemoteDeviceRow(c *ui.Context, tk *theme.Tokens, d rem
 			}
 			// 「吊销」用 Text 变体：它嵌在行内，带边框的按钮会让紧凑的
 			// 设备行变得很吵；危险动作靠文案本身表达语义。
-			if action.Button(c, "吊销", action.ButtonProps{
+			if action.Button(c, locales.RemoteControlRevoke(), action.ButtonProps{
 				Size: theme.Small, Variant: action.Text,
 			}).Clicked() {
 				app.remoteRemoveDevice(d.DeviceID)
@@ -914,13 +914,13 @@ func shortDeviceID(id string) string {
 func remoteStateLabel(st remotehost.Status) string {
 	switch {
 	case !st.Enabled:
-		return "未开启"
+		return locales.RemoteControlStateOff()
 	case !st.Running:
-		return "正在启动"
+		return locales.RemoteControlStateStarting()
 	case !st.AgentConnected:
-		return "等待网关连接"
+		return locales.RemoteControlStateWaitingGateway()
 	default:
-		return "等待手机连接"
+		return locales.RemoteControlStateWaitingPhone()
 	}
 }
 
@@ -928,13 +928,13 @@ func remoteStateLabel(st remotehost.Status) string {
 func remoteStateBadge(st remotehost.Status) string {
 	switch {
 	case !st.Enabled:
-		return "已停止"
+		return locales.RemoteControlBadgeStopped()
 	case !st.Running:
-		return "启动中"
+		return locales.RemoteControlBadgeStarting()
 	case !st.AgentConnected:
-		return "网关离线"
+		return locales.RemoteControlBadgeGatewayOffline()
 	default:
-		return "已就绪"
+		return locales.RemoteControlBadgeReady()
 	}
 }
 
@@ -954,13 +954,13 @@ func remoteStateBadgeColor(st remotehost.Status) display.TagColor {
 func remoteStatusDetail(st remotehost.Status) string {
 	switch {
 	case !st.Enabled:
-		return "关。开启后手机才能连接。"
+		return locales.RemoteControlDetailOff()
 	case !st.Running:
-		return "内嵌服务正在启动，请稍候。"
+		return locales.RemoteControlDetailStarting()
 	case !st.AgentConnected:
-		return "本地服务已就绪，但网关未连上——检查网关地址与网络。"
+		return locales.RemoteControlDetailGatewayOffline()
 	default:
-		return "已连上网关，等待手机扫码。"
+		return locales.RemoteControlDetailReady()
 	}
 }
 

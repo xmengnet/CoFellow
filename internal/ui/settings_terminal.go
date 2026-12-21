@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/shell"
 )
 
@@ -28,7 +29,7 @@ import (
 // 不认识的值原样显示，便于手改配置的排障。
 func terminalShellLabel(id string) string {
 	if id == "" || id == shell.AutoID {
-		return "自动选择"
+		return locales.SettingsTerminalAutoSelect()
 	}
 	for _, opt := range shell.List() {
 		if opt.ID == id {
@@ -64,15 +65,14 @@ func (app *ChatApp) renderTerminalSettings(c *ui.Context, tk *theme.Tokens) {
 	if !found {
 		options = append(options, shell.Option{
 			ID:    selected,
-			Label: terminalShellLabel(selected) + "（本机不可用）",
+			Label: locales.SettingsTerminalUnavailable(terminalShellLabel(selected)),
 		})
 	}
 
-	settingsCardGroup(c, tk, "终端",
-		"底部终端与 Web 终端启动的 shell。修改只影响之后新建的终端，已在运行的会话不会重启。", func() {
-			settingsCardRow(c, "集成终端 Shell",
-				"自动选择：Windows 依次使用 Git Bash、PowerShell、cmd；其它平台跟随 $SHELL。"+
-					"手动指定后，若该 shell 被卸载，会自动回落到自动选择。", func() {
+	settingsCardGroup(c, tk, locales.SettingsTerminalGroupTitle(),
+		locales.SettingsTerminalGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsTerminalShellRow(),
+				locales.SettingsTerminalShellRowDescription(), func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						// mygo 的 OnChange 无参数：值已经写进绑定变量，这里用
 						// 「保存前快照」判断是否真的变了，避免每帧重复写盘。
@@ -91,8 +91,8 @@ func (app *ChatApp) renderTerminalSettings(c *ui.Context, tk *theme.Tokens) {
 
 			if activePath != "" {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "当前会话",
-					"已在运行的终端不会被设置变化重启；关闭并新建标签后才会使用新的选择。", func() {
+				settingsCardRow(c, locales.SettingsTerminalCurrentSession(),
+					locales.SettingsTerminalCurrentSessionDescription(), func() {
 						display.Text(c, activePath, display.TextProps{
 							FontSize: FontSmall, Type: display.TextSecondary,
 						})
@@ -134,7 +134,7 @@ func (app *ChatApp) SetTerminalShell(id string) {
 
 	cfg.Terminal.Shell = value
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存终端 Shell 设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsTerminalSaveFailed(), err.Error())
 		return
 	}
 
@@ -144,10 +144,10 @@ func (app *ChatApp) SetTerminalShell(id string) {
 	app.mu.Unlock()
 
 	if value == "" {
-		app.toast(feedback.ToastSuccess, "终端将自动选择 Shell",
-			"新建终端时按平台挑选可用的 shell")
+		app.toast(feedback.ToastSuccess, locales.SettingsTerminalAutoTitle(),
+			locales.SettingsTerminalAutoDescription())
 		return
 	}
-	app.toast(feedback.ToastSuccess, "已设置终端 Shell",
-		"新建终端标签后生效，已在运行的会话不会重启")
+	app.toast(feedback.ToastSuccess, locales.SettingsTerminalSetTitle(),
+		locales.SettingsTerminalSetDescription())
 }

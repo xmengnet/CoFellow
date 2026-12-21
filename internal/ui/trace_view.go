@@ -16,6 +16,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「模型调用轨迹」侧栏：参考原版 ZCode 的 Model Trajectory Viewer，
@@ -513,7 +514,7 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 		title = strings.TrimSpace(tab.Subtitle)
 	}
 	if title == "" {
-		title = "调用轨迹"
+		title = locales.TraceViewTitle()
 	}
 
 	totalTokens := 0
@@ -526,7 +527,7 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 			models = append(models, call.Model)
 		}
 	}
-	summaryParts := []string{fmt.Sprintf("%d 次调用", len(calls))}
+	summaryParts := []string{locales.TraceViewCallCount(len(calls))}
 	if totalTokens > 0 {
 		summaryParts = append(summaryParts, formatTraceTokenCount(totalTokens)+" tok")
 	}
@@ -541,9 +542,9 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 			break
 		}
 	}
-	toggleLabel := "全部展开"
+	toggleLabel := locales.TraceViewExpandAll()
 	if allExpanded {
-		toggleLabel = "全部收起"
+		toggleLabel = locales.TraceViewCollapseAll()
 	}
 
 	ui.Column(c).Fill().Children(func() {
@@ -573,10 +574,10 @@ func (app *ChatApp) renderTraceView(c *ui.Context, tab *SidePaneTab) {
 		if len(calls) == 0 {
 			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.Route(), display.IconProps{Size: 28}).TextColor(tk.TextTertiary)
-				display.Text(c, "还没有模型调用记录", display.TextProps{
+				display.Text(c, locales.TraceViewEmptyTitle(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
-				display.Text(c, "发起一轮对话后再打开这里。", display.TextProps{
+				display.Text(c, locales.TraceViewEmptyHint(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				})
 			})
@@ -673,14 +674,14 @@ func (app *ChatApp) renderTraceCall(c *ui.Context, tk *theme.Tokens, data *Trace
 				}).TextColor(tk.TextSecondary)
 			})
 
-			display.Text(c, "主会话", display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+			display.Text(c, locales.TraceViewMainSession(), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
 			switch {
 			case call.Active:
-				display.Tag(c, "进行中", display.TagProps{Size: theme.Small, Color: display.TagProcessing})
+				display.Tag(c, locales.TraceViewInProgress(), display.TagProps{Size: theme.Small, Color: display.TagProcessing})
 			case len(call.Tools) > 0:
-				display.Tag(c, "工具调用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+				display.Tag(c, locales.TraceViewToolCalls(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 			case call.Live:
-				display.Tag(c, "待结算", display.TagProps{Size: theme.Small, Color: display.TagGray})
+				display.Tag(c, locales.TraceViewPendingSettlement(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 			}
 
 			ui.Spacer(c)
@@ -706,7 +707,7 @@ func (app *ChatApp) renderTraceCall(c *ui.Context, tk *theme.Tokens, data *Trace
 
 	ui.Column(c).FillWidth().Padding(4, 10, 12, 10).Gap(8).Children(func() {
 		if len(call.Inputs) > 0 {
-			display.Text(c, "输入", display.TextProps{
+			display.Text(c, locales.TraceViewInput(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
 			for i, input := range call.Inputs {
@@ -714,22 +715,22 @@ func (app *ChatApp) renderTraceCall(c *ui.Context, tk *theme.Tokens, data *Trace
 			}
 		}
 		if call.Reasoning != "" || call.Text != "" || len(call.Tools) > 0 {
-			display.Text(c, "输出", display.TextProps{
+			display.Text(c, locales.TraceViewOutput(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
-			app.renderTraceOutputRow(c, tk, data, call, "out/reasoning", "思考过程", tk.Purple, call.Reasoning, false)
-			app.renderTraceOutputRow(c, tk, data, call, "out/text", "助手消息", tk.Text, call.Text, false)
+			app.renderTraceOutputRow(c, tk, data, call, "out/reasoning", locales.TraceViewReasoning(), tk.Purple, call.Reasoning, false)
+			app.renderTraceOutputRow(c, tk, data, call, "out/text", locales.TraceViewAssistantMessage(), tk.Text, call.Text, false)
 			for i, tool := range call.Tools {
 				app.renderTraceTool(c, tk, data, call, i, tool)
 			}
 		}
 		if call.Live && !call.Active && call.Reasoning == "" && call.Text == "" && len(call.Tools) == 0 {
-			display.Text(c, "这条调用已经返回，等待整轮结算用量。", display.TextProps{
+			display.Text(c, locales.TraceViewAwaitingSettlement(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
 		if call.Active && call.Reasoning == "" && call.Text == "" && len(call.Tools) == 0 {
-			display.Text(c, "等待模型响应…", display.TextProps{
+			display.Text(c, locales.TraceViewWaitingModel(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
@@ -737,12 +738,12 @@ func (app *ChatApp) renderTraceCall(c *ui.Context, tk *theme.Tokens, data *Trace
 }
 
 func (app *ChatApp) renderTraceInput(c *ui.Context, tk *theme.Tokens, data *TraceTabData, call traceCall, index int, input traceInput) {
-	label, color := "用户消息", tk.InfoText
+	label, color := locales.TraceViewUserMessage(), tk.InfoText
 	switch input.Role {
 	case types.RoleSystem:
-		label, color = "系统提示词", tk.TextSecondary
+		label, color = locales.TraceViewSystemPrompt(), tk.TextSecondary
 	case types.RoleTool:
-		label, color = "工具结果", tk.Success
+		label, color = locales.TraceViewToolResult(), tk.Success
 	}
 	meta := input.ToolName
 	if input.Role == types.RoleTool && input.ToolCallID != "" {
@@ -777,7 +778,7 @@ func (app *ChatApp) renderTraceTool(c *ui.Context, tk *theme.Tokens, data *Trace
 		meta += id
 	}
 	app.renderTraceMessageRow(c, tk, data, call,
-		fmt.Sprintf("%s/out/tool/%d", call.Key, index), "工具调用", tk.Warning,
+		fmt.Sprintf("%s/out/tool/%d", call.Key, index), locales.TraceViewToolCalls(), tk.Warning,
 		meta, prettyTraceJSON(tool.Input), true, call.CreatedAt)
 }
 
@@ -836,11 +837,11 @@ func (app *ChatApp) renderTraceMessageRow(c *ui.Context, tk *theme.Tokens, data 
 		}
 
 		copyBtn := iconButton(c, lucide.Copy(), iconButtonProps{
-			Label: "Copy trace message", Tip: "复制这条内容", Size: iconBtnSmall,
+			Label: "Copy trace message", Tip: locales.TraceViewCopyThis(), Size: iconBtnSmall,
 		})
 		if copyBtn.Clicked() {
 			c.WriteClipboard(text)
-			app.StatusMessage = "已复制轨迹内容"
+			app.StatusMessage = locales.TraceViewCopied()
 		}
 	})
 
@@ -859,9 +860,9 @@ func (app *ChatApp) renderTraceMessageRow(c *ui.Context, tk *theme.Tokens, data 
 			}
 		})
 		if traceNeedsFull(text) {
-			label := "展开全文"
+			label := locales.TraceViewExpandFull()
 			if full {
-				label = "收起全文"
+				label = locales.TraceViewCollapseFull()
 			}
 			btn := ui.ButtonBase(c).Height(22).PaddingX(8).Radius(tk.BorderRadiusSM).
 				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(label)
@@ -965,7 +966,7 @@ func traceTextForDisplay(text string, full bool) string {
 func traceCallMetrics(call traceCall) string {
 	var parts []string
 	if call.Active {
-		parts = append(parts, "进行中")
+		parts = append(parts, locales.TraceViewInProgress())
 		if d := formatTraceDuration(call.DurationMs); d != "" {
 			parts = append(parts, d)
 		}
@@ -976,7 +977,7 @@ func traceCallMetrics(call traceCall) string {
 		if d := formatTraceDuration(call.DurationMs); d != "" {
 			return d
 		}
-		return "待结算"
+		return locales.TraceViewPendingSettlement()
 	}
 	if call.InputTokens > 0 || call.OutputTokens > 0 {
 		parts = append(parts,
@@ -990,7 +991,7 @@ func traceCallMetrics(call traceCall) string {
 		parts = append(parts, call.StartedAt.Local().Format("15:04:05"))
 	}
 	if len(parts) == 0 {
-		parts = append(parts, "无用量记录")
+		parts = append(parts, locales.TraceViewNoUsage())
 	}
 	return strings.Join(parts, " · ")
 }
@@ -1051,7 +1052,7 @@ func truncateTraceText(text string) string {
 		if len(prefix) >= len(text) {
 			return text
 		}
-		return prefix + "\n…（已截断）"
+		return prefix + locales.TraceViewTruncated()
 	}
-	return string(runes[:limit]) + "\n…（已截断）"
+	return string(runes[:limit]) + locales.TraceViewTruncated()
 }

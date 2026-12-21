@@ -8,6 +8,7 @@ import (
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/internal/worktree"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -24,7 +25,9 @@ import (
 // 这里只读，不重跑 git 命令（悬停面板每帧都可能重建，必须廉价）。
 
 // worktreeCardHeader 是会话开头卡片的标题文案。
-const worktreeCardHeader = "已创建 worktree"
+//
+// 用函数而不是包级常量：文案随当前语言变化，常量会在 init 时把语言固化。
+func worktreeCardHeader() string { return locales.WorktreeCardHeader() }
 
 // worktreeCardVisible 报告当前会话是否需要在消息流开头展示 worktree 创建卡。
 func (app *ChatApp) worktreeCardVisible() bool {
@@ -84,7 +87,7 @@ func (app *ChatApp) renderWorktreeCard(c *ui.Context) {
 		summary.Children(func() {
 			display.Icon(c, lucide.FolderGit2(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, worktreeCardHeader, display.TextProps{FontSize: FontBody, Strong: !collapsed})
+			display.Text(c, worktreeCardHeader(), display.TextProps{FontSize: FontBody, Strong: !collapsed})
 			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
 			if !collapsed {
@@ -120,7 +123,7 @@ func (app *ChatApp) renderWorktreeBadge(c *ui.Context, s session.SessionMeta, tk
 	if root == "" {
 		return
 	}
-	taskRowMetaBadge(c, lucide.FolderGit2(), "worktree 信息", "", tk)
+	taskRowMetaBadge(c, lucide.FolderGit2(), locales.WorktreeInfo(), "", tk)
 }
 
 // worktreeDisplayName 返回「项目名 · 短标识」。

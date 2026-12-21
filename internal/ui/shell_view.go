@@ -23,6 +23,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/sysproc"
 )
 
@@ -49,20 +50,20 @@ func formatRelativeTime(t time.Time) string {
 		d = 0
 	}
 	if d < time.Minute {
-		return "刚刚"
+		return locales.ShellJustNow()
 	}
 	if d < time.Hour {
-		return fmt.Sprintf("%d分", int(d.Minutes()))
+		return locales.ShellMinutesShort(int(d.Minutes()))
 	}
 	if d < 24*time.Hour {
-		return fmt.Sprintf("%d小时", int(d.Hours()))
+		return locales.ShellHoursShort(int(d.Hours()))
 	}
 	if d < 48*time.Hour {
-		return "昨天"
+		return locales.ShellYesterday()
 	}
 	days := int(d.Hours() / 24)
 	if days < 30 {
-		return fmt.Sprintf("%d天前", days)
+		return locales.ShellDaysAgo(days)
 	}
 	return t.Format("01-02")
 }
@@ -145,7 +146,7 @@ func (app *ChatApp) topBarTitle(c *ui.Context, title, sessionID string) {
 		display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 
 		modelLabel := app.CurrentModelLabel
-		if modelLabel == "" || modelLabel == "选择模型" {
+		if modelLabel == "" {
 			modelLabel = app.CurrentModel
 		}
 		if sessionID == "" && modelLabel == "" {
@@ -190,7 +191,7 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 			changeBadge.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 					display.Icon(c, lucide.GitCompare(), display.IconProps{Size: 12}).TextColor(tk.Primary)
-					display.Text(c, fmt.Sprintf("变更 %d", changesCount), display.TextProps{FontSize: FontCaption, Strong: true})
+					display.Text(c, locales.ShellChanges(changesCount), display.TextProps{FontSize: FontCaption, Strong: true})
 				})
 			})
 			if changeBadge.Clicked() {
@@ -208,7 +209,7 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 				planBtn.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 						display.Icon(c, lucide.ListTodo(), display.IconProps{Size: 12}).TextColor(tk.Warning)
-						display.Text(c, "查看计划", display.TextProps{FontSize: FontCaption, Strong: true})
+						display.Text(c, locales.ShellViewPlan(), display.TextProps{FontSize: FontCaption, Strong: true})
 					})
 				})
 				if planBtn.Clicked() {
@@ -231,7 +232,7 @@ func (app *ChatApp) topBarActions(c *ui.Context) {
 			}
 			before := segment
 			action.Segmented(c, &segment,
-				[]string{"对话", "自动化"},
+				[]string{locales.ShellTabChat(), locales.ShellTabAutomations()},
 				action.SegmentedProps{Size: theme.Small},
 			)
 			if segment != before {
@@ -329,11 +330,11 @@ func (app *ChatApp) detailsTodoSection(c *ui.Context, tk *theme.Tokens) {
 
 	ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
 
-	// 分区标题行：图标 + "待办事项" + 完成比 "X/Y"
+	// 分区标题行：图标 + locales.ShellTodoTitle() + 完成比 "X/Y"
 	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "待办事项", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		display.Text(c, locales.ShellTodoTitle(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Spacer(c)
 		ratio := display.Text(c, fmt.Sprintf("%d/%d", completedCount, totalCount), display.TextProps{
 			FontSize: FontCaption,
@@ -400,7 +401,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	ui.Box(c).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.BorderSecondary)
 
 	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Text(c, "Git 工具", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		display.Text(c, locales.ShellGitTools(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 	})
 
 	// 更改行：点击直接用右侧面板打开 Review。
@@ -413,7 +414,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	changesRow.Children(func() {
 		display.Icon(c, lucide.FileDiff(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "更改", display.TextProps{FontSize: FontBody})
+		display.Text(c, locales.ShellGitChanges(), display.TextProps{FontSize: FontBody})
 		ui.Spacer(c)
 		if add > 0 || del > 0 {
 			display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
@@ -421,7 +422,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 			display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontCaption, Strong: true}).
 				TextColor(tk.Error)
 		} else {
-			display.Text(c, fmt.Sprintf("%d 个文件", files), display.TextProps{
+			display.Text(c, locales.ShellGitFiles(files), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
@@ -440,7 +441,7 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	graphRow.Children(func() {
 		display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "Git 图谱", display.TextProps{FontSize: FontBody})
+		display.Text(c, locales.ShellGitGraph(), display.TextProps{FontSize: FontBody})
 		ui.Spacer(c)
 		display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextTertiary)
@@ -478,11 +479,11 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 			if time.Since(app.BranchChoicesAt) > time.Second {
 				app.RefreshBranches()
 			}
-			display.Text(c, "切换分支", display.TextProps{FontSize: FontSmall, Strong: true})
+			display.Text(c, locales.ShellSwitchBranch(), display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
 			if len(app.BranchChoices) == 0 {
 				ui.Row(c).Padding(6, 8).Children(func() {
-					display.Text(c, "未检测到本地分支", display.TextProps{
+					display.Text(c, locales.ShellNoLocalBranches(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 				})
@@ -528,10 +529,10 @@ func (app *ChatApp) detailsGitSection(c *ui.Context, tk *theme.Tokens, workspace
 	commitRow.Children(func() {
 		display.Icon(c, lucide.GitCommitVertical(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "提交或推送", display.TextProps{FontSize: FontBody})
+		display.Text(c, locales.ShellCommitOrPush(), display.TextProps{FontSize: FontBody})
 	})
 	if commitRow.Clicked() {
-		app.StatusMessage = "提交与推送需在终端执行：git commit / git push"
+		app.StatusMessage = locales.ShellCommitPushHint()
 		app.closeStatusCapsules()
 	}
 }
@@ -547,7 +548,7 @@ func (app *ChatApp) terminalToggle(c *ui.Context) {
 	})
 	iconButtonWithIcon(c, btn, icon, iconBtnLarge, fg)
 	// 顶栏按钮只有图标，必须靠 tooltip 说明作用；快捷键与原版 toggleTerminal 一致。
-	overlay.Tooltip(c, btn, "切换终端", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+j"})
+	overlay.Tooltip(c, btn, locales.ShellToggleTerminal(), overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+j"})
 	if btn.Clicked() {
 		// 首次展开时若还没有会话，自动起一个真实 shell。
 		app.ToggleTerminalDrawer()
@@ -564,7 +565,7 @@ func (app *ChatApp) sidePaneToggle(c *ui.Context) {
 		Label: "Toggle side pane", Size: iconBtnLarge, Toggle: true, Active: app.SidePaneOpen,
 	})
 	iconButtonWithIcon(c, btn, icon, iconBtnLarge, fg)
-	overlay.Tooltip(c, btn, "切换面板", overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+alt+b"})
+	overlay.Tooltip(c, btn, locales.ShellToggleSidePane(), overlay.TooltipProps{Placement: overlay.Bottom, Hotkey: "mod+alt+b"})
 	if btn.Clicked() {
 		app.ToggleSidePane()
 	}
@@ -613,11 +614,11 @@ func (app *ChatApp) windowControls(c *ui.Context) {
 func windowControlLabel(title string) string {
 	switch title {
 	case "Minimize window":
-		return "最小化"
+		return locales.ShellMinimize()
 	case "Maximize window":
-		return "最大化"
+		return locales.ShellMaximize()
 	case "Close window":
-		return "关闭"
+		return locales.ShellClose()
 	}
 	return title
 }
@@ -650,10 +651,10 @@ func (app *ChatApp) currentProject() (name, path string) {
 		if path == "" || path == "." {
 			path = config.DefaultWorkspaceDir()
 		}
-		return "独立任务", path
+		return locales.ShellStandaloneTask(), path
 	}
 
-	name, path = "独立任务", config.DefaultWorkspaceDir()
+	name, path = locales.ShellStandaloneTask(), config.DefaultWorkspaceDir()
 	if app.CurrentSession == nil {
 		return
 	}
@@ -706,7 +707,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.MessageCirclePlus(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "新建任务", display.TextProps{FontSize: FontBody})
+				display.Text(c, locales.ShellNewTask(), display.TextProps{FontSize: FontBody})
 				ui.Spacer(c)
 				display.Text(c, "Ctrl+N", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
@@ -725,7 +726,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Clock(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "自动化", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 1})
+				display.Text(c, locales.ShellAutomations(), display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 1})
 			})
 		}).Clicked() {
 			app.ActiveTab = 1
@@ -743,7 +744,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Blocks(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 2})
+				display.Text(c, locales.ShellPluginMarket(), display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 2})
 			})
 		}).Clicked() {
 			app.OpenPluginStore()
@@ -760,7 +761,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 			}
 			row.Children(func() {
 				display.Icon(c, lucide.Library(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "知识库", display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 3})
+				display.Text(c, locales.ShellKnowledge(), display.TextProps{FontSize: FontBody, Strong: app.ActiveTab == 3})
 			})
 		}).Clicked() {
 			app.OpenKnowledgePage()
@@ -770,7 +771,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 	// 2. 任务列表标题 + 搜索与筛选入口（行为见 sidebar_search.go）
 	ui.Row(c).Padding(10, 12, 6, 12).Shrink(0).BorderWidth(1, 0, 0, 0).
 		BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Children(func() {
-		display.Text(c, "任务列表", display.TextProps{FontSize: FontBody, Strong: true})
+		display.Text(c, locales.ShellTaskList(), display.TextProps{FontSize: FontBody, Strong: true})
 		ui.Spacer(c)
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			app.sidebarSearchToggle(c)
@@ -805,7 +806,7 @@ func (app *ChatApp) sidebarBody(c *ui.Context, sessions []session.SessionMeta, c
 		app.renderSidebarRemoteIcon(c, tk)
 		if action.ActionIcon(c, lucide.Settings(), action.ActionIconProps{
 			Size:  theme.Small,
-			Title: "应用设置 (Settings)",
+			Title: locales.ShellAppSettings(),
 		}).Clicked() {
 			app.OpenSettings(SettingsSectionGeneral)
 		}
@@ -830,7 +831,7 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 		}
 		headClick := ui.Row(c).AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer)
 		if headClick.Children(func() {
-			display.Text(c, "项目", display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ShellProjects(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
 			display.Icon(c, chevron, display.IconProps{Size: display.IconSmall})
 		}).Clicked() {
 			app.SetProjectsExpanded(!app.ProjectsExpanded)
@@ -845,10 +846,10 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 		// 原版 Fold 按钮是「有展开项就全收起，全收起再点就全展开」，图标随之切换。
 		anyExpanded := app.AnyProjectExpanded()
 		foldIcon := lucide.ChevronsDownUp()
-		foldTitle := "折叠全部项目"
+		foldTitle := locales.ShellCollapseAllProjects()
 		if !anyExpanded {
 			foldIcon = lucide.ChevronsUpDown()
-			foldTitle = "展开全部项目"
+			foldTitle = locales.ShellExpandAllProjects()
 		}
 		if action.ActionIcon(c, foldIcon, action.ActionIconProps{
 			Size:  theme.Small,
@@ -858,7 +859,7 @@ func (app *ChatApp) renderProjectsSection(c *ui.Context, sessions []session.Sess
 		}
 		if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
 			Size:  theme.Small,
-			Title: "新建项目",
+			Title: locales.ShellNewProject(),
 		}).Clicked() {
 			app.OpenCreateProject()
 		}
@@ -947,7 +948,7 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 		}
 		headClick := ui.Row(c).AlignItems(ui.Center).Gap(4).Cursor(ui.CursorPointer)
 		if headClick.Children(func() {
-			display.Text(c, "任务", display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ShellTasks(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody, Strong: true})
 			display.Icon(c, chevron, display.IconProps{Size: display.IconSmall})
 		}).Clicked() {
 			app.SetTasksExpanded(!app.TasksExpanded)
@@ -961,7 +962,7 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 		}
 		if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
 			Size:  theme.Small,
-			Title: "新建任务",
+			Title: locales.ShellNewTask(),
 		}).Clicked() {
 			app.NewTask()
 			if !app.TasksExpanded {
@@ -987,7 +988,7 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 	ui.Column(c).FillWidth().Padding(2, 0, 4, 12).Gap(2).Children(func() {
 		if len(standalone) == 0 {
 			ui.Row(c).Padding(4, 8).Children(func() {
-				display.Text(c, "暂无独立任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.ShellNoStandaloneTasks(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 			return
 		}
@@ -1007,9 +1008,9 @@ func (app *ChatApp) renderTasksSection(c *ui.Context, sessions []session.Session
 			moreRow := ui.Row(c).FillWidth().Height(26).Padding(0, 8).Radius(tk.BorderRadiusSM).
 				AlignItems(ui.Center)
 			moreRow.Children(func() {
-				label := "显示更多"
+				label := locales.ShellShowMore()
 				if app.ShowMoreTasks {
-					label = "收起"
+					label = locales.ShellShowLess()
 				}
 				display.Text(c, label, display.TextProps{
 					Type:     display.TextSecondary,
@@ -1126,7 +1127,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 				case running:
 					spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
 					spinner.TextColor(tk.TextSecondary)
-					spinner.Label(title + " 正在运行")
+					spinner.Label(locales.ShellTaskRunning(title))
 				case s.Unread:
 					// 未读蓝点：原版 unread 用 7px 蓝点标记在标题前。
 					ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(tk.Primary)
@@ -1136,7 +1137,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 					// 和 spinner 同尺寸同位置——置顶行标题不再被图标右推。
 					pin := display.Icon(c, lucide.Pin(), display.IconProps{Size: display.IconSmall})
 					pin.FontSize(12).TextColor(tk.TextSecondary)
-					pin.Label(title + " 已置顶")
+					pin.Label(locales.ShellTaskPinned(title))
 				}
 			})
 		}
@@ -1182,7 +1183,7 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		// 三者共用 taskRowMetaBadge 的 16×16 槽，排在标题之后、时间之前；
 		// 左侧状态槽只留给运行中/未读/置顶，来源信息不再挤占标题起点。
 		if forked {
-			taskRowMetaBadge(c, lucide.GitFork(), "从其他会话分支", "从其他会话分支", tk)
+			taskRowMetaBadge(c, lucide.GitFork(), locales.ShellBranchFromOtherSession(), locales.ShellBranchFromOtherSession(), tk)
 		}
 		if buddyOwner != "" {
 			app.buddySourceBadge(c, s.ID, tk)
@@ -1197,9 +1198,9 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 		// 与手机端会话列表的优先级一致；归档图标悬停仍可用，只是让位给胶囊。
 		if app.ArchiveConfirmID == s.ID {
 			confirm := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
-				Background(ui.RGBA(239, 68, 68, 0.9)).Cursor(ui.CursorPointer).Label("确认归档")
+				Background(ui.RGBA(239, 68, 68, 0.9)).Cursor(ui.CursorPointer).Label(locales.ShellConfirmArchive())
 			confirm.Children(func() {
-				ui.Text(c, "确认").FontSize(FontCaption).Bold().TextColor(ui.RGB(255, 255, 255))
+				ui.Text(c, locales.ShellConfirm()).FontSize(FontCaption).Bold().TextColor(ui.RGB(255, 255, 255))
 			})
 			if confirm.Clicked() {
 				app.ArchiveSession(s.ID)
@@ -1211,14 +1212,14 @@ func (app *ChatApp) renderTaskItemRow(c *ui.Context, meta session.SessionMeta, i
 			}
 		} else if awaiting {
 			// 绿色胶囊：不抢眼但能扫到，和手机端「等待确认」同一语义与同一颜色。
-			display.Tag(c, "等待确认", display.TagProps{
+			display.Tag(c, locales.ShellAwaitingConfirmation(), display.TagProps{
 				Size:  theme.Small,
 				Color: display.TagSuccess,
 			})
 		} else if hovered {
 			if action.ActionIcon(c, lucide.Archive(), action.ActionIconProps{
 				Size:  theme.Small,
-				Title: "归档任务",
+				Title: locales.ShellArchiveTask(),
 			}).Clicked() {
 				// 第一次点击进入确认态，再点「确认」才真正归档（对齐原版行内二次确认）。
 				app.mu.Lock()
@@ -1266,13 +1267,13 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 			// 1. 移动到项目（悬停向右展开子菜单）
 			currentProjectID := strings.TrimSpace(s.ProjectID)
 			projSub := m.SubmenuItem()
-			menuSubmenuRow(c, projSub, tk, "移动到项目", lucide.FolderGit2())
+			menuSubmenuRow(c, projSub, tk, locales.ShellMoveToProject(), lucide.FolderGit2())
 			m.Submenu(projSub, func(subPanel ui.Element) {
 				menuPanel(subPanel, tk)
 				subPanel.Width(200)
 				subPanel.Children(func() {
 					if currentProjectID != "" {
-						if menuRow(c, m.Item(), tk, "移出项目", lucide.FolderMinus(), "", false) {
+						if menuRow(c, m.Item(), tk, locales.ShellRemoveFromProject(), lucide.FolderMinus(), "", false) {
 							app.MoveSessionToProject(s.ID, "")
 						}
 						menuDivider(c, tk)
@@ -1285,7 +1286,7 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 						}
 					}
 					if len(app.Projects) == 0 {
-						menuRow(c, m.Item().Disabled(true), tk, "暂无项目", lucide.Folder(), "", false)
+						menuRow(c, m.Item().Disabled(true), tk, locales.ShellNoProjects(), lucide.Folder(), "", false)
 					}
 				})
 			})
@@ -1294,7 +1295,7 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 			currentGroup := strings.TrimSpace(s.GroupID)
 			groupOptions := app.GroupOptions()
 			sub := m.SubmenuItem()
-			menuSubmenuRow(c, sub, tk, "移动到分组", lucide.Folder())
+			menuSubmenuRow(c, sub, tk, locales.ShellMoveToGroup(), lucide.Folder())
 			m.Submenu(sub, func(subPanel ui.Element) {
 				menuPanel(subPanel, tk)
 				subPanel.Width(200)
@@ -1302,7 +1303,7 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 					// 原版顺序：移出分组 → 分隔线 → 已有分组。
 					// 「移出分组」只在任务已有分组时出现。
 					if currentGroup != "" {
-						if menuRow(c, m.Item(), tk, "移出分组", lucide.FolderMinus(), "", false) {
+						if menuRow(c, m.Item(), tk, locales.ShellRemoveFromGroup(), lucide.FolderMinus(), "", false) {
 							app.MoveSessionToGroup(s.ID, "")
 						}
 						menuDivider(c, tk)
@@ -1316,11 +1317,11 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 					}
 					if len(groupOptions) == 0 {
 						// 还没有任何分组时给一行禁用提示，避免子菜单只剩「新建分组」。
-						menuRow(c, m.Item().Disabled(true), tk, "暂无分组", lucide.Folder(), "", false)
+						menuRow(c, m.Item().Disabled(true), tk, locales.ShellNoGroups(), lucide.Folder(), "", false)
 					}
 					menuDivider(c, tk)
 					// 分组事实是会话上的 GroupID，没有独立分组表；新组由「移动当前任务」创建。
-					if menuRow(c, m.Item(), tk, "新建分组…", lucide.FolderPlus(), "", false) {
+					if menuRow(c, m.Item(), tk, locales.ShellNewGroup(), lucide.FolderPlus(), "", false) {
 						app.CreateGroupModalOpen = true
 						app.NewGroupName = ""
 						app.GroupTargetSessionID = s.ID
@@ -1331,61 +1332,61 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 			menuDivider(c, tk)
 
 			// 2. 组织操作
-			pinLabel := "置顶任务"
+			pinLabel := locales.ShellPinTask()
 			if s.Pinned {
-				pinLabel = "取消置顶"
+				pinLabel = locales.ShellUnpinTask()
 			}
 			if menuRow(c, m.Item(), tk, pinLabel, lucide.Pin(), "", false) {
 				app.TogglePinSession(s.ID)
 			}
-			if menuRow(c, m.Item(), tk, "重命名任务", lucide.Pencil(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellRenameTask(), lucide.Pencil(), "", false) {
 				app.RenamingTaskID = s.ID
 				app.RenamingTaskTitle = s.Title
 				app.RenameModalOpen = true
 			}
-			if menuRow(c, m.Item(), tk, "归档任务", lucide.Archive(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellArchiveTask(), lucide.Archive(), "", false) {
 				// 右键菜单直接归档任务，不再触发二次确认
 				app.ArchiveSession(s.ID)
 			}
-			if menuRow(c, m.Item(), tk, "标记为未读", lucide.Circle(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellMarkUnread(), lucide.Circle(), "", false) {
 				app.MarkSessionUnread(s.ID)
 			}
 
 			menuDivider(c, tk)
 
 			// 3. 工作区路径
-			if menuRow(c, m.Item(), tk, "在文件管理器中打开", lucide.FolderOpen(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellOpenInFileManager(), lucide.FolderOpen(), "", false) {
 				app.openTaskInFileManager(s)
 			}
-			if menuRow(c, m.Item(), tk, "复制路径", lucide.Copy(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellCopyPath(), lucide.Copy(), "", false) {
 				targetPath := app.workspacePathForSession(s)
 				c.WriteClipboard(targetPath)
-				app.StatusMessage = "已复制路径: " + targetPath
+				app.StatusMessage = locales.ShellPathCopied(targetPath)
 			}
-			if menuRow(c, m.Item(), tk, "复制任务路径", lucide.FileJson(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellCopyTaskPath(), lucide.FileJson(), "", false) {
 				taskPath := app.workspacePathForSession(s)
 				if app.SessionStore != nil {
 					taskPath = app.SessionStore.TaskLocation(s.ID)
 				}
 				c.WriteClipboard(taskPath)
-				app.StatusMessage = "已复制任务路径"
+				app.StatusMessage = locales.ShellTaskPathCopied()
 			}
-			if menuRow(c, m.Item(), tk, "复制会话 ID", lucide.Hash(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellCopySessionID(), lucide.Hash(), "", false) {
 				c.WriteClipboard(s.ID)
-				app.StatusMessage = "已复制会话 ID: " + s.ID
+				app.StatusMessage = locales.ShellSessionIDCopied(s.ID)
 			}
 
 			menuDivider(c, tk)
 
 			// 4. 调用轨迹：在右侧面板查看该任务的模型调用、工具往返与用量。
-			if menuRow(c, m.Item(), tk, "查看调用轨迹", lucide.Route(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ShellViewTrace(), lucide.Route(), "", false) {
 				app.OpenTraceTab(s.ID, s.Title)
 			}
 
 			menuDivider(c, tk)
 
 			// 5. 物理删除（不可恢复）：走确认弹窗，与归档（软隐藏）区分开。
-			if menuRow(c, m.Item(), tk, "删除任务", lucide.Trash2(), "", true) {
+			if menuRow(c, m.Item(), tk, locales.ShellDeleteTask(), lucide.Trash2(), "", true) {
 				app.RequestDeleteSession(s.ID)
 			}
 		})
@@ -1396,7 +1397,7 @@ func (app *ChatApp) taskContextMenu(c *ui.Context, target ui.Element, s session.
 func (app *ChatApp) openTaskInFileManager(s session.SessionMeta) {
 	target := app.workspacePathForSession(s)
 	openInFileManager(target)
-	app.StatusMessage = "已在文件管理器中打开: " + target
+	app.StatusMessage = locales.ShellOpenedInFileManager(target)
 }
 
 // openInFileManager 使用操作系统原生文件管理器打开目录或文件所在目录。
@@ -1576,20 +1577,20 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 			if row.Hovered() {
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(2).Children(func() {
 					if action.ActionIcon(c, lucide.MoreHorizontal(), action.ActionIconProps{
-						Size: theme.Small, Title: "更多",
+						Size: theme.Small, Title: locales.ShellMore(),
 					}).Clicked() {
 						hoverActionClicked = true
 						menuToggle = true
 					}
 					if action.ActionIcon(c, lucide.ListTree(), action.ActionIconProps{
-						Size: theme.Small, Title: "查看文件",
+						Size: theme.Small, Title: locales.ShellViewFiles(),
 					}).Clicked() {
 						hoverActionClicked = true
 						app.OpenChangesTab()
-						app.StatusMessage = "查看项目文件: " + p.Name
+						app.StatusMessage = locales.ShellViewProjectFiles(p.Name)
 					}
 					if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-						Size: theme.Small, Title: "在项目中新建任务",
+						Size: theme.Small, Title: locales.ShellNewTaskInProject(),
 					}).Clicked() {
 						hoverActionClicked = true
 						app.NewTaskWithProject(p.ID, p.Name, p.Path)
@@ -1629,9 +1630,9 @@ func (app *ChatApp) renderProjectTree(c *ui.Context, sessions []session.SessionM
 						moreRow.Background(tk.FillTertiary)
 					}
 					moreRow.Children(func() {
-						label := "显示更多"
+						label := locales.ShellShowMore()
 						if showAll {
-							label = "收起"
+							label = locales.ShellShowLess()
 						}
 						display.Text(c, label, display.TextProps{
 							Type:     display.TextSecondary,
@@ -1667,10 +1668,10 @@ func (app *ChatApp) handleProjectContextMenuAction(c *ui.Context, p *ProjectItem
 		app.SetProjectExpanded(p.ID, true)
 	case "view_files":
 		app.OpenChangesTab()
-		app.StatusMessage = "查看项目文件: " + p.Name
+		app.StatusMessage = locales.ShellViewProjectFiles(p.Name)
 	case "open_fm":
 		openInFileManager(p.Path)
-		app.StatusMessage = "已在文件管理器中打开: " + p.Path
+		app.StatusMessage = locales.ShellOpenedInFileManager(p.Path)
 	case "edit_project":
 		app.OpenEditProject(p.ID)
 	case "pin_project":
@@ -1682,13 +1683,13 @@ func (app *ChatApp) handleProjectContextMenuAction(c *ui.Context, p *ProjectItem
 		pinned := p.Pinned
 		app.mu.Unlock()
 		if err := SaveProjects(projects); err != nil {
-			app.StatusMessage = "项目置顶保存失败: " + err.Error()
+			app.StatusMessage = locales.ShellProjectPinSaveFailed(err.Error())
 			break
 		}
 		if pinned {
-			app.StatusMessage = "已置顶项目: " + p.Name
+			app.StatusMessage = locales.ShellProjectPinned(p.Name)
 		} else {
-			app.StatusMessage = "已取消置顶: " + p.Name
+			app.StatusMessage = locales.ShellProjectUnpinned(p.Name)
 		}
 	case "delete_project":
 		app.RemoveProject(p.ID)
@@ -1705,7 +1706,7 @@ func (app *ChatApp) renderRenameModal(c *ui.Context) {
 	}
 	tk := themeutil.Of(c)
 	appModal(c, &app.RenameModalOpen, 380, func() {
-		display.Text(c, "重命名任务", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.ShellRenameTask(), display.TextProps{FontSize: FontTitle, Strong: true})
 
 		in := ui.TextInput(c, &app.RenamingTaskTitle).FillWidth().Height(36).
 			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
@@ -1720,10 +1721,10 @@ func (app *ChatApp) renderRenameModal(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.ShellCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.RenameModalOpen = false
 			}
-			if action.Button(c, "确认", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.ShellConfirm(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				title := strings.TrimSpace(app.RenamingTaskTitle)
 				if title != "" {
 					app.RenameSession(app.RenamingTaskID, title)
@@ -1742,16 +1743,16 @@ func (app *ChatApp) renderDeleteSessionModal(c *ui.Context) {
 
 	open := true
 	appModal(c, &open, 420, func() {
-		display.Text(c, "删除任务？", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "该操作会永久删除会话文件与全部消息，无法恢复。只想从列表隐藏请使用「归档任务」。", display.TextProps{
+		display.Text(c, locales.ShellDeleteTaskTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.ShellDeleteTaskDescription(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontBody,
 		})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.ShellCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				open = false
 			}
-			if action.Button(c, "永久删除", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.ShellDeletePermanently(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.ConfirmDeleteSession()
 				open = false
 			}

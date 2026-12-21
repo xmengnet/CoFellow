@@ -3,7 +3,6 @@ package ui
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 const (
@@ -107,7 +107,7 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 			sidePaneHeaderTitle(c, data.Path, display.TextProps{FontSize: FontBody, Strong: true, Code: true, Rows: 1})
 			ui.Spacer(c)
 			sidePaneHeaderChip(display.Tag(c, "SVG", display.TagProps{Size: theme.Small, Color: display.TagProcessing}))
-			sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{
+			sidePaneHeaderMeta(c, locales.SidePaneLineCount(data.LineCount), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 			if data.SVG != nil || webView {
@@ -127,7 +127,7 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 		if data.SVGError != "" {
 			ui.Row(c).Padding(6, 16).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 				Children(func() {
-					display.Text(c, "SVG 解析失败，已回退为源码："+data.SVGError, display.TextProps{
+					display.Text(c, locales.SidePaneSVGParseFailed()+data.SVGError, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 					})
 				})
@@ -140,7 +140,7 @@ func (app *ChatApp) renderSVGFileView(c *ui.Context, data *FileTabData) {
 // 状态写回 FileTabData，Tab 关闭前保持用户选择。
 func (app *ChatApp) svgViewSwitch(c *ui.Context, data *FileTabData, preview bool) ui.Element {
 	tk := themeutil.Of(c)
-	options := []string{"预览", "源码"}
+	options := []string{locales.SidePaneViewPreview(), locales.SidePaneViewSource()}
 	selected := 1
 	if preview {
 		selected = 0
@@ -186,13 +186,13 @@ func (app *ChatApp) renderSVGPreview(c *ui.Context, data *FileTabData) {
 		JustifyItems(ui.Center).AlignItems(ui.Center).Children(func() {
 		if plan := prepareSVGAnimation(data.Content); plan != nil {
 			// 动画 SVG 走纯 Go 时间轴采样；静态 SVG 仍用一次性图片。
-			svgAnimatedElement(c, plan, data.SVG, 0, 0, true, "SVG 预览 "+filepath.Base(data.Path), tk.BorderRadiusSM)
+			svgAnimatedElement(c, plan, data.SVG, 0, 0, true, locales.SidePaneSVGPreviewLabel()+filepath.Base(data.Path), tk.BorderRadiusSM)
 			return
 		}
 		// 网格单元格让图片既拿到确定的宽高，又不会反过来撑大预览区。
 		ui.Image(c, data.SVG).Fill().Fit(ui.Contain).
 			MaxWidthPercent(100).MaxHeightPercent(100).Radius(tk.BorderRadiusSM).
-			Role(ui.RoleImage).Label("SVG 预览 " + filepath.Base(data.Path))
+			Role(ui.RoleImage).Label(locales.SidePaneSVGPreviewLabel() + filepath.Base(data.Path))
 	})
 }
 
@@ -243,7 +243,7 @@ func (app *ChatApp) svgCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
 				display.Icon(c, lucide.Image(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-				ui.Text(c, "SVG 矢量图").FontSize(app.chatFontSize() * 0.85).TextColor(tk.TextSecondary)
+				ui.Text(c, locales.SidePaneSVGVector()).FontSize(app.chatFontSize() * 0.85).TextColor(tk.TextSecondary)
 			})
 			copyBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).
 				Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("Copy SVG")
@@ -256,7 +256,7 @@ func (app *ChatApp) svgCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 			copyBtn.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 					display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-					ui.Text(c, "复制").FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
+					ui.Text(c, locales.CommonCopy()).FontSize(app.chatFontSize() * 0.8).TextColor(tk.TextSecondary)
 				})
 			})
 		})
@@ -268,10 +268,10 @@ func (app *ChatApp) svgCodeBlock(c *ui.Context, b *mmd.CodeBlockView) {
 				chatW, _ := c.Size()
 				displayW, displayH = fitSVGSize(displayW, displayH, chatW-120, markdownSVGMaxHeight)
 				if plan := prepareSVGAnimation(src); plan != nil {
-					svgAnimatedElement(c, plan, svg, displayW, displayH, false, "SVG 矢量图", 0)
+					svgAnimatedElement(c, plan, svg, displayW, displayH, false, locales.SidePaneSVGVector(), 0)
 					return
 				}
-				ui.Image(c, svg).Size(displayW, displayH).Role(ui.RoleImage).Label("SVG 矢量图")
+				ui.Image(c, svg).Size(displayW, displayH).Role(ui.RoleImage).Label(locales.SidePaneSVGVector())
 			})
 	})
 }

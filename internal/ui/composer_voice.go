@@ -15,6 +15,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/internal/voice"
+	"liyp.cc/cofellow/locales"
 )
 
 // 语音输入状态机的阶段。
@@ -121,7 +122,7 @@ func (app *ChatApp) renderComposerVoiceButton(c *ui.Context) {
 		tk := themeutil.Of(c)
 		btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).Radius(14).
 			Background(tk.FillSecondary).
-			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("语音输入")
+			AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label(locales.ComposerVoiceInput())
 		if btn.Hovered() {
 			btn.Background(tk.FillTertiary)
 		}
@@ -129,9 +130,9 @@ func (app *ChatApp) renderComposerVoiceButton(c *ui.Context) {
 			display.Icon(c, lucide.Mic(), display.IconProps{Size: 15}).TextColor(tk.TextSecondary)
 		})
 		if errorText != "" {
-			overlay.Tooltip(c, btn, "上次语音输入失败："+errorText, overlay.TooltipProps{Placement: overlay.Top})
+			overlay.Tooltip(c, btn, locales.ComposerVoiceLastFailed(errorText), overlay.TooltipProps{Placement: overlay.Top})
 		} else {
-			overlay.Tooltip(c, btn, "开始语音输入（再点一次结束）", overlay.TooltipProps{Placement: overlay.Top})
+			overlay.Tooltip(c, btn, locales.ComposerVoiceStart(), overlay.TooltipProps{Placement: overlay.Top})
 		}
 		if btn.Clicked() {
 			app.StartVoiceRecording()
@@ -151,7 +152,7 @@ func (app *ChatApp) renderVoiceRecordingButton(c *ui.Context) {
 
 	btn := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 9).Radius(14).
 		Background(tk.ErrorFill).Border(1, tk.ErrorBorder).
-		AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("结束录音")
+		AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label(locales.ComposerVoiceStopRecording())
 	if btn.Hovered() {
 		btn.Background(tk.Error)
 	}
@@ -164,7 +165,7 @@ func (app *ChatApp) renderVoiceRecordingButton(c *ui.Context) {
 			FontSize: FontCaption, Strong: true,
 		}).TextColor(tk.ErrorText)
 	})
-	overlay.Tooltip(c, btn, "点击结束并转写", overlay.TooltipProps{Placement: overlay.Top})
+	overlay.Tooltip(c, btn, locales.ComposerVoiceStopAndTranscribe(), overlay.TooltipProps{Placement: overlay.Top})
 	if btn.Clicked() {
 		app.StopVoiceRecording()
 	}
@@ -174,7 +175,7 @@ func (app *ChatApp) renderVoiceRecordingButton(c *ui.Context) {
 func (app *ChatApp) renderVoiceTranscribingButton(c *ui.Context) {
 	tk := themeutil.Of(c)
 	btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).Radius(14).
-		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label("正在转写")
+		AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Label(locales.ComposerVoiceTranscribing())
 	if btn.Hovered() {
 		btn.Background(tk.FillSecondary)
 	}
@@ -183,7 +184,7 @@ func (app *ChatApp) renderVoiceTranscribingButton(c *ui.Context) {
 		display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 15}).
 			TextColor(tk.TextSecondary).Rotate(angle)
 	})
-	overlay.Tooltip(c, btn, "正在转写，点击取消", overlay.TooltipProps{Placement: overlay.Top})
+	overlay.Tooltip(c, btn, locales.ComposerVoiceTranscribingCancel(), overlay.TooltipProps{Placement: overlay.Top})
 	if btn.Clicked() {
 		app.CancelVoiceTranscription()
 	}
@@ -290,7 +291,7 @@ func (app *ChatApp) StopVoiceRecording() {
 
 	samples, rate, channels, stopErr := rec.Stop()
 	if stopErr != nil && len(samples) == 0 {
-		app.finishVoiceFailure("录音失败：" + stopErr.Error())
+		app.finishVoiceFailure(locales.ComposerVoiceRecordFailed(stopErr.Error()))
 		return
 	}
 
@@ -301,7 +302,7 @@ func (app *ChatApp) StopVoiceRecording() {
 	}
 	cfg, ok := app.voiceConfig()
 	if !ok {
-		app.finishVoiceFailure("未配置语音模型")
+		app.finishVoiceFailure(locales.ComposerVoiceNoModel())
 		return
 	}
 
@@ -407,7 +408,7 @@ func (app *ChatApp) finishVoiceFailure(reason string) {
 	app.voice.Seconds = 0
 	app.voice.Error = reason
 	app.mu.Unlock()
-	app.toast(feedback.ToastError, "语音输入失败", reason)
+	app.toast(feedback.ToastError, locales.ComposerVoiceFailed(), reason)
 	app.RefreshFromAgent()
 }
 
@@ -417,12 +418,12 @@ func (app *ChatApp) finishVoiceFailure(reason string) {
 func voiceDeviceError(err error) string {
 	switch {
 	case errors.Is(err, voice.ErrUnsupported):
-		return "当前平台暂不支持麦克风采集"
+		return locales.ComposerVoiceUnsupported()
 	case errors.Is(err, voice.ErrNoDevice):
-		return "没有找到可用的麦克风"
+		return locales.ComposerVoiceNoMic()
 	case errors.Is(err, voice.ErrPermission):
-		return "系统未授权麦克风权限，请在系统设置中允许后重试"
+		return locales.ComposerVoiceNoPermission()
 	default:
-		return "无法打开麦克风：" + err.Error()
+		return locales.ComposerVoiceOpenFailed(err.Error())
 	}
 }

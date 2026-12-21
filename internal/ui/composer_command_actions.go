@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -9,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"liyp.cc/cofellow/internal/command"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「命令目录 → 桌面端执行」之间的胶水。
@@ -41,12 +41,12 @@ func (app *ChatApp) showCommandHelp(args string) {
 // 不静默失败：用户敲了 /model 却看到模型莫名其妙回一句无关的话，
 // 比看到「本端暂不支持」更难排查。
 func (app *ChatApp) commandUnsupported(name, hint string) {
-	msg := "/" + name + " 在当前界面暂不支持"
+	msg := locales.ComposerCommandUnsupported(name)
 	if hint != "" {
 		msg += "：" + hint
 	}
 	app.StatusMessage = msg
-	app.toast(feedback.ToastWarning, "/"+name+" 暂不支持", hint)
+	app.toast(feedback.ToastWarning, locales.ComposerCommandUnsupportedTitle(name), hint)
 }
 
 // initWorkspacePrompt 是 /init 展开的提示词：检查工作区并创建或更新 AGENTS.md。
@@ -91,7 +91,7 @@ func (app *ChatApp) skillPrompt(name, task string) (string, bool) {
 			continue
 		}
 		if s.Disabled {
-			app.StatusMessage = "技能 " + s.Name + " 已停用，请在设置 → 技能 中启用"
+			app.StatusMessage = locales.ComposerCommandSkillDisabled(s.Name)
 			return "", false
 		}
 		return skillExpansionPrompt(s, task), true
@@ -109,23 +109,23 @@ func skillExpansionPrompt(s SkillItem, task string) string {
 // listSkills 把已加载技能汇总进状态栏与提示。
 func (app *ChatApp) listSkills() {
 	if app.SkillCatalog == nil {
-		app.StatusMessage = "没有可用的技能目录"
+		app.StatusMessage = locales.ComposerCommandNoSkillDir()
 		return
 	}
 	skills := app.SkillCatalog()
 	if len(skills) == 0 {
-		app.StatusMessage = "尚未加载任何技能"
-		app.toast(feedback.ToastWarning, "未加载技能", "可在设置 → 技能 中查看技能目录与来源")
+		app.StatusMessage = locales.ComposerCommandNoSkills()
+		app.toast(feedback.ToastWarning, locales.ComposerCommandNoSkillsTitle(), locales.ComposerCommandNoSkillsHint())
 		return
 	}
 	names := make([]string, 0, len(skills))
 	for _, s := range skills {
 		name := s.Name
 		if s.Disabled {
-			name += "(已停用)"
+			name += locales.ComposerCommandDisabledSuffix()
 		}
 		names = append(names, name)
 	}
-	app.StatusMessage = "已加载技能：" + strings.Join(names, "、")
-	app.toast(feedback.ToastSuccess, fmt.Sprintf("已加载 %d 个技能", len(skills)), "")
+	app.StatusMessage = locales.ComposerCommandSkillsLoaded(strings.Join(names, locales.ComposerCommandListSeparator()))
+	app.toast(feedback.ToastSuccess, locales.ComposerCommandSkillsLoadedCount(len(skills)), "")
 }

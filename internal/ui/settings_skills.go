@@ -19,6 +19,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/locales"
 )
 
 var (
@@ -80,8 +81,8 @@ func (app *ChatApp) refreshSkillCatalog() {
 // ReloadSkills 重新扫描并刷新技能目录
 func (app *ChatApp) ReloadSkills() {
 	app.refreshSkillCatalog()
-	app.StatusMessage = "技能目录已重新扫描"
-	app.toast(feedback.ToastSuccess, "技能目录已重新扫描", "")
+	app.StatusMessage = locales.SettingsSkillsRescanned()
+	app.toast(feedback.ToastSuccess, locales.SettingsSkillsRescanned(), "")
 }
 
 // SetSkillEnabled 持久化单个技能的启停并立即刷新技能目录。
@@ -96,8 +97,8 @@ func (app *ChatApp) SetSkillEnabled(item SkillItem, enabled bool) {
 		return
 	}
 	if item.PluginName != "" {
-		app.toast(feedback.ToastWarning, "插件技能随插件启停",
-			fmt.Sprintf("请在设置 → 插件 中启用或停用 %s", item.PluginName))
+		app.toast(feedback.ToastWarning, locales.SettingsSkillsPluginToggleTitle(),
+			locales.SettingsSkillsPluginToggleDesc(item.PluginName))
 		return
 	}
 
@@ -109,7 +110,7 @@ func (app *ChatApp) SetSkillEnabled(item SkillItem, enabled bool) {
 		return
 	}
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存技能开关失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsSkillsSaveToggleFailed(), err.Error())
 		return
 	}
 	// 优先把新配置快照直接交给宿主：Runtime.Config 此时可能还是旧指针，
@@ -121,9 +122,9 @@ func (app *ChatApp) SetSkillEnabled(item SkillItem, enabled bool) {
 		app.OnSkillsReload()
 	}
 	if enabled {
-		app.toast(feedback.ToastSuccess, "技能已启用", item.Name)
+		app.toast(feedback.ToastSuccess, locales.SettingsSkillsEnabled(), item.Name)
 	} else {
-		app.toast(feedback.ToastWarning, "技能已停用", item.Name)
+		app.toast(feedback.ToastWarning, locales.SettingsSkillsDisabled(), item.Name)
 	}
 }
 
@@ -152,8 +153,8 @@ func (app *ChatApp) OpenSkillCreator() {
 		return
 	}
 	if !app.skillCreatorAvailable() {
-		app.StatusMessage = "未启用技能生成器"
-		app.toast(feedback.ToastWarning, "未启用技能生成器", "请在设置 → 插件 中启用「CoFellow 技能生成器」")
+		app.StatusMessage = locales.SettingsSkillsCreatorDisabled()
+		app.toast(feedback.ToastWarning, locales.SettingsSkillsCreatorDisabled(), locales.SettingsSkillsCreatorDisabledDesc())
 		return
 	}
 	app.CloseSettings()
@@ -170,8 +171,8 @@ func (app *ChatApp) OpenSkillCreator() {
 	app.Input = "$skill-creator "
 	app.pendingCaret = len(app.Input)
 	app.pendingCaretSet = true
-	app.StatusMessage = "使用 skill-creator 创建新技能"
-	app.toast(feedback.ToastInfo, "已打开新建技能草稿", "发送消息即可让 skill-creator 生成技能")
+	app.StatusMessage = locales.SettingsSkillsCreatorStatus()
+	app.toast(feedback.ToastInfo, locales.SettingsSkillsCreatorOpened(), locales.SettingsSkillsCreatorOpenedDesc())
 }
 
 // skillMatchesFilter 过滤辅助函数：名称或说明包含搜索词
@@ -232,7 +233,7 @@ func (app *ChatApp) skillMatchesScope(item SkillItem) bool {
 // 「MCP 服务器」两页，本页只回答「我有哪些技能」。
 func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "技能", "管理已加载的 SKILL.md：插件带来的技能按插件分组，自定义技能在「已安装」。")
+		settingsPageIntro(c, locales.SettingsSkillsTitle(), locales.SettingsSkillsIntro())
 
 		// 收集已加载的外部技能（优先从快照缓存取，避免每帧重复重排与内存分配）
 		var allCustomSkills []SkillItem
@@ -279,7 +280,7 @@ func (app *ChatApp) renderSettingsSkills(c *ui.Context, tk *theme.Tokens) {
 		app.renderSkillDirectoriesGroup(c, tk)
 
 		// 3. 已安装技能列表 (Installed Skills)
-		app.renderSkillCategoryGroup(c, tk, "已安装", installedSkills, true)
+		app.renderSkillCategoryGroup(c, tk, locales.SettingsSkillsInstalled(), installedSkills, true)
 
 		// 4. 插件技能：每个插件一组，标题用市场里的展示名（缺失时回落插件名）。
 		for _, name := range pluginNames {
@@ -299,25 +300,24 @@ func (app *ChatApp) renderSkillDeleteConfirm(c *ui.Context) {
 	}
 	item := skillDeleteItem
 	appConfirm(c, &skillDeleteOpen, 440, appConfirmProps{
-		Title: "删除技能",
-		Description: fmt.Sprintf("确定删除技能 %q 吗？将删除目录 %s，且不可恢复。",
-			item.Name, filepath.Dir(item.Path)),
-		ConfirmLabel: "删除",
+		Title:        locales.SettingsSkillsDeleteTitle(),
+		Description:  locales.SettingsSkillsDeleteConfirm(item.Name, filepath.Dir(item.Path)),
+		ConfirmLabel: locales.SettingsSkillsDelete(),
 		Danger:       true,
 		OnConfirm: func() {
 			if app.OnSkillDelete == nil {
-				app.toast(feedback.ToastError, "删除技能失败", "宿主未接入删除能力")
+				app.toast(feedback.ToastError, locales.SettingsSkillsDeleteFailed(), locales.SettingsSkillsDeleteUnsupported())
 				return
 			}
 			if err := app.OnSkillDelete(item.Name, item.Path); err != nil {
-				app.toast(feedback.ToastError, "删除技能失败", err.Error())
+				app.toast(feedback.ToastError, locales.SettingsSkillsDeleteFailed(), err.Error())
 				return
 			}
 			app.InvalidateSkillsCache()
 			if skillDetailOpen && skillDetailItem.Name == item.Name {
 				skillDetailOpen = false
 			}
-			app.toast(feedback.ToastSuccess, "技能已删除", item.Name)
+			app.toast(feedback.ToastSuccess, locales.SettingsSkillsDeleted(), item.Name)
 		},
 	})
 }
@@ -342,7 +342,7 @@ func (app *ChatApp) renderSkillDetailModal(c *ui.Context) {
 					})
 				})
 				closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-					Label: "关闭技能详情", Tip: "关闭", Size: iconBtnSmall,
+					Label: locales.SettingsSkillsCloseDetail(), Tip: locales.SettingsSkillsClose(), Size: iconBtnSmall,
 				})
 				if closeBtn.Clicked() {
 					skillDetailOpen = false
@@ -355,11 +355,11 @@ func (app *ChatApp) renderSkillDetailModal(c *ui.Context) {
 				}
 				if item.PluginName != "" {
 					display.Tag(c, item.PluginName, display.TagProps{Size: theme.Small, Color: display.TagGray})
-					display.Tag(c, "随插件启停", display.TagProps{Size: theme.Small, Color: display.TagGray})
+					display.Tag(c, locales.SettingsSkillsFollowPlugin(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 				} else if !item.Disabled {
-					display.Tag(c, "已启用", display.TagProps{Size: theme.Small, Color: display.TagGreen})
+					display.Tag(c, locales.SettingsSkillsEnabled(), display.TagProps{Size: theme.Small, Color: display.TagGreen})
 				} else {
-					display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+					display.Tag(c, locales.SettingsSkillsDisabled(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 				}
 			})
 
@@ -371,19 +371,19 @@ func (app *ChatApp) renderSkillDetailModal(c *ui.Context) {
 
 			body := item.Content
 			if strings.TrimSpace(body) == "" {
-				body = "（该技能没有正文）"
+				body = locales.SettingsSkillsNoBody()
 			}
 			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 				display.Text(c, body, display.TextProps{FontSize: FontSmall, Code: true})
 			}).MaxHeight(420)
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(10).Children(func() {
-				if action.Button(c, "打开目录", action.ButtonProps{
+				if action.Button(c, locales.SettingsSkillsOpenDirectory(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					openInFileManager(item.Path)
 				}
-				if action.Button(c, "关闭", action.ButtonProps{
+				if action.Button(c, locales.SettingsSkillsClose(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					skillDetailOpen = false
@@ -445,10 +445,10 @@ func (app *ChatApp) matchesQuery(words ...string) bool {
 
 // renderSkillToolbar 渲染顶栏：[本机 · 用户] 技能 49 [搜索技能]。
 func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCount int) {
-	scopeLabel := "本机 · 用户"
+	scopeLabel := locales.SettingsSkillsScopeLocalUser()
 	scopeIcon := lucide.Monitor
 	if skillFilterScope == "project" && selectedProjectName != "" {
-		scopeLabel = "本机 · " + selectedProjectName
+		scopeLabel = locales.SettingsSkillsScopeLocalPrefix() + selectedProjectName
 		scopeIcon = lucide.Folder
 	}
 
@@ -490,7 +490,7 @@ func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCou
 				ui.Box(c).Width(1).Height(14).Background(tk.BorderSecondary).Margin(0, 2)
 
 				// 技能总数徽标
-				display.Text(c, fmt.Sprintf("技能 %d", totalCount), display.TextProps{
+				display.Text(c, locales.SettingsSkillsCount(totalCount), display.TextProps{
 					Type:     display.TextSecondary,
 					FontSize: FontBody,
 				})
@@ -502,9 +502,9 @@ func (app *ChatApp) renderSkillToolbar(c *ui.Context, tk *theme.Tokens, totalCou
 					field.Input(c, &skillSearchQuery, field.InputProps{
 						Variant:     field.InputFilled,
 						Size:        formFieldSize,
-						Placeholder: "搜索技能...",
+						Placeholder: locales.SettingsSkillsSearchPlaceholder(),
 						Prefix:      lucide.Search(),
-					}).Label("搜索技能")
+					}).Label(locales.SettingsSkillsSearch())
 				})
 			})
 		})
@@ -523,24 +523,24 @@ func (app *ChatApp) renderScopeDropdownContent(c *ui.Context, tk *theme.Tokens) 
 		field.Input(c, &projectSearchQuery, field.InputProps{
 			Variant:     field.InputFilled,
 			Size:        theme.Small,
-			Placeholder: "搜索项目",
+			Placeholder: locales.SettingsSkillsSearchProject(),
 			Prefix:      lucide.Search(),
-		}).Label("搜索项目")
+		}).Label(locales.SettingsSkillsSearchProject())
 
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				// 用户（本机）
 				userRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
-				}).Justify(ui.SpaceBetween).Label("Scope: 用户")
+				}).Justify(ui.SpaceBetween).Label(locales.SettingsSkillsScopeUserA11y())
 				if isUserSelected {
 					userRow.Background(tk.FillTertiary)
 				}
 				userRow.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						display.Icon(c, lucide.User(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-						display.Text(c, "用户", display.TextProps{FontSize: FontBody})
-						display.Text(c, "本机", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+						display.Text(c, locales.SettingsSkillsUser(), display.TextProps{FontSize: FontBody})
+						display.Text(c, locales.SettingsSkillsLocal(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					})
 					if isUserSelected {
 						display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
@@ -555,7 +555,7 @@ func (app *ChatApp) renderScopeDropdownContent(c *ui.Context, tk *theme.Tokens) 
 
 				layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
 
-				display.Text(c, fmt.Sprintf("项目 · %d", len(app.Projects)), display.TextProps{
+				display.Text(c, locales.SettingsSkillsProjectsCount(len(app.Projects)), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				}).Padding(2, 8)
 
@@ -591,7 +591,7 @@ func (app *ChatApp) renderScopeDropdownContent(c *ui.Context, tk *theme.Tokens) 
 					}
 				}
 				if matchCount == 0 {
-					display.Text(c, "未找到匹配项目", display.TextProps{
+					display.Text(c, locales.SettingsSkillsNoMatchingProject(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					}).Padding(4, 8)
 				}
@@ -607,7 +607,7 @@ func (app *ChatApp) renderScopeDropdownContent(c *ui.Context, tk *theme.Tokens) 
 // 旧实现只列 3 个目录且文案声称「按优先级从高到低」，实际启动顺序是反的，
 // 用户按这里的提示放技能会得到与预期相反的结果。
 func (app *ChatApp) renderSkillDirectoriesGroup(c *ui.Context, tk *theme.Tokens) {
-	if skillSearchQuery != "" && !app.matchesQuery("目录", "扫描", "workspace", "agents", "skills", "cofellow") {
+	if skillSearchQuery != "" && !app.matchesQuery("目录", "扫描", "directory", "scan", "workspace", "agents", "skills", "cofellow") {
 		return
 	}
 
@@ -627,21 +627,21 @@ func (app *ChatApp) renderSkillDirectoriesGroup(c *ui.Context, tk *theme.Tokens)
 		userAgents = filepath.Join(home, ".agents", "skills")
 	}
 
-	settingsCardGroup(c, tk, "技能扫描目录",
-		"按优先级从高到低扫描；同名技能先命中者生效，插件技能优先级低于以上目录。", func() {
-			settingsCardInfoRow(c, tk, "项目私有", filepath.Join(workspace, ".cofellow", "skills"), func() {
+	settingsCardGroup(c, tk, locales.SettingsSkillsScanDirs(),
+		locales.SettingsSkillsScanDirsDesc(), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsSkillsDirProjectPrivate(), filepath.Join(workspace, ".cofellow", "skills"), func() {
 				c.WriteClipboard(filepath.Join(workspace, ".cofellow", "skills"))
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "项目通用", filepath.Join(workspace, ".agents", "skills"), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsSkillsDirProjectShared(), filepath.Join(workspace, ".agents", "skills"), func() {
 				c.WriteClipboard(filepath.Join(workspace, ".agents", "skills"))
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "用户私有", filepath.Join(userCofellow, "skills"), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsSkillsDirUserPrivate(), filepath.Join(userCofellow, "skills"), func() {
 				c.WriteClipboard(filepath.Join(userCofellow, "skills"))
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "用户通用", userAgents, func() {
+			settingsCardInfoRow(c, tk, locales.SettingsSkillsDirUserShared(), userAgents, func() {
 				c.WriteClipboard(userAgents)
 			})
 		})
@@ -674,7 +674,7 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					// 刷新按钮 (⟳)
 					if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-						Size: theme.Small, Title: "重新扫描技能目录",
+						Size: theme.Small, Title: locales.SettingsSkillsRescan(),
 					}).Clicked() {
 						app.ReloadSkills()
 					}
@@ -682,7 +682,7 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 					// skill-creator 只有在当前 SkillCatalog 中真实存在时才展示入口，
 					// 否则预填的 $skill-creator 会被当成普通文本发给模型。
 					if app.skillCreatorAvailable() {
-						newBtn := action.Button(c, "+ 新建", action.ButtonProps{
+						newBtn := action.Button(c, locales.SettingsSkillsNew(), action.ButtonProps{
 							Size:    theme.Small,
 							Variant: action.Primary,
 						})
@@ -698,10 +698,10 @@ func (app *ChatApp) renderSkillCategoryGroup(c *ui.Context, tk *theme.Tokens, ti
 		settingsPanel(c, tk, func() {
 			if len(filtered) == 0 {
 				ui.Column(c).FillWidth().Padding(settingsRowPaddingY, settingsRowPaddingX).Gap(4).Children(func() {
-					display.Text(c, "未检测到该分类技能", display.TextProps{FontSize: FontBody})
-					emptyHint := "可在下方扫描目录中放置包含 SKILL.md 的技能文件夹。"
+					display.Text(c, locales.SettingsSkillsCategoryEmpty(), display.TextProps{FontSize: FontBody})
+					emptyHint := locales.SettingsSkillsCategoryEmptyHint()
 					if app.skillCreatorAvailable() {
-						emptyHint += " 也可以点击右上角「+ 新建」让 Agent 自动创建。"
+						emptyHint += locales.SettingsSkillsCategoryEmptyHintCreate()
 					}
 					display.Text(c, emptyHint, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
@@ -728,7 +728,7 @@ func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item Ski
 	path := item.Path
 	desc := item.Description
 	if desc == "" {
-		desc = "暂无技能说明"
+		desc = locales.SettingsSkillsNoDescription()
 	}
 
 	ui.Row(c).FillWidth().MinHeight(56).Padding(10, settingsRowPaddingX).
@@ -762,21 +762,21 @@ func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item Ski
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
 			if item.PluginName != "" {
 				// 插件技能没有单独开关：启停归属插件，避免与插件状态分裂。
-				display.Text(c, "随插件启停", display.TextProps{
+				display.Text(c, locales.SettingsSkillsFollowPlugin(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			} else if path != "" {
 				enabled := !item.Disabled
 				prevEnabled := enabled
 				choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Small}).
-					Label("切换技能 " + item.Name)
+					Label(locales.SettingsSkillsToggleA11y() + item.Name)
 				if enabled != prevEnabled {
 					app.SetSkillEnabled(item, enabled)
 				}
 			}
 			if action.ActionIcon(c, lucide.Eye(), action.ActionIconProps{
 				Size:  theme.Small,
-				Title: "查看技能: " + item.Name,
+				Title: locales.SettingsSkillsViewA11y() + item.Name,
 			}).Clicked() {
 				skillDetailItem = item
 				skillDetailOpen = true
@@ -784,23 +784,23 @@ func (app *ChatApp) renderSkillItemRow(c *ui.Context, tk *theme.Tokens, item Ski
 			if path != "" {
 				if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "在文件管理器中打开技能: " + item.Name,
+					Title: locales.SettingsSkillsOpenA11y() + item.Name,
 				}).Clicked() {
 					openInFileManager(path)
 				}
 				if action.ActionIcon(c, lucide.Copy(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "复制技能路径: " + item.Name,
+					Title: locales.SettingsSkillsCopyPathA11y() + item.Name,
 				}).Clicked() {
 					c.WriteClipboard(path)
-					app.StatusMessage = "技能路径已复制: " + path
-					app.toast(feedback.ToastSuccess, "技能路径已复制", path)
+					app.StatusMessage = locales.SettingsSkillsPathCopiedStatus() + path
+					app.toast(feedback.ToastSuccess, locales.SettingsSkillsPathCopied(), path)
 				}
 				// 插件技能只能随插件停用/卸载；用户/项目技能允许删除目录。
 				if item.PluginName == "" {
 					if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
 						Size:  theme.Small,
-						Title: "删除技能: " + item.Name,
+						Title: locales.SettingsSkillsDeleteA11y() + item.Name,
 					}).Clicked() {
 						skillDeleteItem = item
 						skillDeleteOpen = true

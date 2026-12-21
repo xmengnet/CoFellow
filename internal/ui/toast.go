@@ -3,6 +3,8 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件统一应用内的「一次性结果提示」：保存成功、连接测试结果等，
@@ -54,5 +56,5 @@ func (app *ChatApp) flushToasts(c *ui.Context) {
 // 文案只讲用户关心的事：窗口已经到跟前了。不提「没有重复启动」这类
 // 进程层面的实现细节——用户不需要知道，读起来也像在解释自己。
 func (app *ChatApp) NotifySecondInstance() {
-	app.toast(feedback.ToastInfo, "CoFellow 已在运行", "已为你切换到前台")
+	app.toast(feedback.ToastInfo, locales.ToastAlreadyRunning(), locales.ToastSwitchedToFront())
 }

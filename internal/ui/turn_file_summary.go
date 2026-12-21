@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	chatmodel "liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 const maxCollapsedTurnFiles = 3
@@ -45,7 +46,7 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 	}
 
 	added, removed := turnFileTotals(changes)
-	label := fmt.Sprintf("%d 个文件已更改", len(changes))
+	label := locales.TurnFileSummaryChangedFiles(len(changes))
 	hasOverflow := len(changes) > maxCollapsedTurnFiles
 	visibleCount := len(changes)
 	if hasOverflow && !m.FileChangesOpen {
@@ -74,7 +75,7 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 			// 这里只登记请求，避免在行渲染里直接做破坏性磁盘操作。
 			switch m.UndoState {
 			case TurnUndoAvailable:
-				undoBtn := action.Button(c, "撤销", action.ButtonProps{
+				undoBtn := action.Button(c, locales.TurnFileSummaryUndo(), action.ButtonProps{
 					Variant: action.Default,
 					Size:    theme.Small,
 				}).Height(28).PaddingX(12).Radius(tk.BorderRadius)
@@ -82,11 +83,11 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 					app.RequestUndoTurn(m)
 				}
 			case TurnUndoDone:
-				display.Text(c, "已撤销", display.TextProps{FontSize: FontSmall, Rows: 1}).
+				display.Text(c, locales.TurnFileSummaryUndone(), display.TextProps{FontSize: FontSmall, Rows: 1}).
 					TextColor(tk.TextTertiary)
 			}
 
-			viewBtn := action.Button(c, "查看变更", action.ButtonProps{
+			viewBtn := action.Button(c, locales.TurnFileSummaryViewChanges(), action.ButtonProps{
 				Variant: action.Default,
 				Size:    theme.Small,
 			}).Height(28).PaddingX(12).Radius(tk.BorderRadius)
@@ -105,10 +106,10 @@ func (app *ChatApp) renderTurnFileSummary(c *ui.Context, m *ChatMessageItem) {
 
 		if hasOverflow {
 			ui.Box(c).FillWidth().Height(1).Background(tk.FillSecondary)
-			toggleLabel := fmt.Sprintf("再显示 %d 个文件", len(changes)-maxCollapsedTurnFiles)
+			toggleLabel := locales.TurnFileSummaryShowMore(len(changes) - maxCollapsedTurnFiles)
 			icon := lucide.ChevronDown()
 			if m.FileChangesOpen {
-				toggleLabel = "收起文件"
+				toggleLabel = locales.TurnFileSummaryCollapseFiles()
 				icon = lucide.ChevronUp()
 			}
 			toggle := ui.ButtonBase(c).FillWidth().Height(36).Padding(0, 14).
@@ -179,7 +180,7 @@ func (app *ChatApp) renderTurnFileChangeRow(c *ui.Context, tk *theme.Tokens, cha
 	ui.Row(c).FillWidth().Height(36).Padding(0, 14).AlignItems(ui.Center).Gap(8).Children(func() {
 		// 文件名区域整块可点，等价于「审查」：保留原先的行点击习惯。
 		nameBtn := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(32).Padding(0, 6).
-			Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label("审查 " + change.Path)
+			Radius(tk.BorderRadius).Cursor(ui.CursorPointer).Label(locales.TurnFileSummaryReviewHint() + change.Path)
 		if nameBtn.Hovered() {
 			nameBtn.Background(tk.FillQuaternary)
 		}
@@ -200,10 +201,10 @@ func (app *ChatApp) renderTurnFileChangeRow(c *ui.Context, tk *theme.Tokens, cha
 			app.openTurnChangeReview(change)
 		}
 
-		app.renderTurnChangeAction(c, tk, "审查", "审查 "+change.Path, func() {
+		app.renderTurnChangeAction(c, tk, locales.TurnFileSummaryReview(), locales.TurnFileSummaryReviewHint()+change.Path, func() {
 			app.openTurnChangeReview(change)
 		})
-		app.renderTurnChangeAction(c, tk, "打开", "用系统默认程序打开 "+change.Path, func() {
+		app.renderTurnChangeAction(c, tk, locales.CommonOpen(), locales.TurnFileSummaryOpenHint()+change.Path, func() {
 			app.openTurnChangeInSystem(change)
 		})
 	})
@@ -243,7 +244,7 @@ func (app *ChatApp) openTurnChangeInSystem(change *TurnFileChange) {
 	}
 	path := resolveTurnChangePath(app.resolveCurrentWorkspaceRoot(), change.Path)
 	if _, err := os.Stat(path); err != nil {
-		app.toast(feedback.ToastWarning, "文件不存在", path)
+		app.toast(feedback.ToastWarning, locales.TurnFileSummaryFileMissing(), path)
 		return
 	}
 	openFileInDefaultApp(path)

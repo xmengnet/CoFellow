@@ -14,6 +14,7 @@ import (
 
 	"liyp.cc/cofellow/internal/tools"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是 browser 工具 WebView 后端的桌面宿主：
@@ -33,7 +34,7 @@ func (app *ChatApp) EnsureBrowserView(ctx context.Context) (tools.BrowserViewHan
 		return nil, errWebViewUnavailable
 	}
 	if app.Dispatcher == nil {
-		return nil, fmt.Errorf("UI 调度器不可用")
+		return nil, fmt.Errorf("%s", locales.BrowserPaneDispatcherUnavailable())
 	}
 	type result struct {
 		handle tools.BrowserViewHandle
@@ -80,8 +81,8 @@ func (app *ChatApp) ensureBrowserViewOnMain() (tools.BrowserViewHandle, error) {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       browserTabID,
 		Kind:     SidePaneTabBrowser,
-		Title:    "浏览器",
-		Subtitle: "Agent 正在控制",
+		Title:    locales.BrowserPaneTitle(),
+		Subtitle: locales.BrowserPaneAgentControlling(),
 		Closable: true,
 		Data:     data,
 	})
@@ -96,21 +97,21 @@ type browserViewHandle struct {
 
 func (h *browserViewHandle) LoadURL(url string) error {
 	if h == nil || h.view == nil {
-		return fmt.Errorf("浏览器已关闭")
+		return fmt.Errorf("%s", locales.BrowserPaneClosed())
 	}
 	return h.view.Page().LoadURL(url)
 }
 
 func (h *browserViewHandle) Eval(js string) (any, error) {
 	if h == nil || h.view == nil {
-		return nil, fmt.Errorf("浏览器已关闭")
+		return nil, fmt.Errorf("%s", locales.BrowserPaneClosed())
 	}
 	return h.view.Page().Eval(js)
 }
 
 func (h *browserViewHandle) CapturePage() ([]byte, error) {
 	if h == nil || h.view == nil {
-		return nil, fmt.Errorf("浏览器已关闭")
+		return nil, fmt.Errorf("%s", locales.BrowserPaneClosed())
 	}
 	return h.view.CapturePage()
 }
@@ -151,7 +152,7 @@ func (app *ChatApp) renderBrowserView(c *ui.Context, tab *SidePaneTab) {
 	if !ok || data == nil || data.View == nil {
 		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 			display.Icon(c, lucide.Globe(), display.IconProps{Size: 24}).TextColor(tk.TextTertiary)
-			display.Text(c, "浏览器未启动", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			display.Text(c, locales.BrowserPaneNotStarted(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 		})
 		return
 	}
@@ -160,28 +161,28 @@ func (app *ChatApp) renderBrowserView(c *ui.Context, tab *SidePaneTab) {
 	ui.Column(c).Fill().Children(func() {
 		sidePaneHeaderRow(c, tk).Children(func() {
 			display.Icon(c, lucide.Globe(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-			sidePaneHeaderTitle(c, "浏览器", display.TextProps{
+			sidePaneHeaderTitle(c, locales.BrowserPaneTitle(), display.TextProps{
 				FontSize: FontBody, Strong: true, Rows: 1,
 			})
 			ui.Spacer(c)
-			sidePaneHeaderChip(display.Tag(c, "Agent 正在控制", display.TagProps{
+			sidePaneHeaderChip(display.Tag(c, locales.BrowserPaneAgentControlling(), display.TagProps{
 				Size: theme.Small, Color: display.TagProcessing,
 			}))
-			if action.Button(c, "后退", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.BrowserPaneBack(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				page.GoBack()
 			}
-			if action.Button(c, "刷新", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.CommonRefresh(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				page.Reload()
 			}
-			if action.Button(c, "停止", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.BrowserPaneStop(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				page.Stop()
 			}
-			if action.Button(c, "系统浏览器", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.BrowserPaneSystemBrowser(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				if u := page.URL(); isHTTPURL(u) {
 					go mygo.Shell.OpenExternal(u)
 				}
 			}
-			if action.Button(c, "关闭", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.CommonClose(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				app.CloseSidePaneTab(browserTabID)
 			}
 		})
@@ -205,8 +206,8 @@ func (app *ChatApp) ClearBrowserData() {
 		return
 	}
 	if err := browserWebSession.ClearData(mygo.SiteDataAll); err != nil {
-		app.toast(feedback.ToastError, "清除浏览器数据失败", err.Error())
+		app.toast(feedback.ToastError, locales.BrowserPaneClearFailed(), err.Error())
 		return
 	}
-	app.toast(feedback.ToastSuccess, "已清除浏览器数据", "登录态与站点缓存已删除")
+	app.toast(feedback.ToastSuccess, locales.BrowserPaneCleared(), locales.BrowserPaneClearedDetail())
 }

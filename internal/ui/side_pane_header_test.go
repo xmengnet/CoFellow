@@ -142,7 +142,7 @@ func TestSidePaneBody_FillsWidth(t *testing.T) {
 	var card ui.Rect
 	found := false
 	for _, a := range tt.AccessAll() {
-		if a.Name == "Code, Go" {
+		if a.Name == "Code, Go" || a.Name == "代码, Go" || a.Name == "代码，Go" {
 			card = a.Bounds
 			found = true
 			break
@@ -173,35 +173,37 @@ func TestSidePaneBody_AllViewsSharePadding(t *testing.T) {
 	paneLeft := float32(winW) - paneW
 	bodyLeft := paneLeft + sidePaneBodyPaddingX
 
-	leftOf := func(open func(app *ChatApp), match string) float32 {
+	leftOf := func(open func(app *ChatApp), matches ...string) float32 {
 		app := NewChatApp(nil, nil, nil, nil)
 		app.SidePaneWidth = paneW
 		open(app)
 		tt := ui.NewTesterWith(app.View, winW, 700, ui.TesterOptions{Dark: true})
 		tt.Frame()
 		for _, a := range tt.AccessAll() {
-			if a.Name == match {
-				return a.Bounds.X
+			for _, match := range matches {
+				if a.Name == match {
+					return a.Bounds.X
+				}
 			}
 		}
-		t.Fatalf("%q not rendered", match)
+		t.Fatalf("%v not rendered", matches)
 		return 0
 	}
 
 	cases := []struct {
-		name  string
-		open  func(app *ChatApp)
-		match string
+		name    string
+		open    func(app *ChatApp)
+		matches []string
 	}{
 		{"file", func(app *ChatApp) {
 			app.OpenFileTab("demo/x.go", "package demo\n\nfunc A() int { return 1 }\n")
-		}, "Code, Go"},
+		}, []string{"Code, Go", "代码, Go", "代码，Go"}},
 		{"diff", func(app *ChatApp) {
 			app.OpenDiffTab("demo/y.go", "@@ -1 +1 @@\n-old\n+new\n")
-		}, "@@ -1 +1 @@"},
+		}, []string{"@@ -1 +1 @@"}},
 	}
 	for _, tc := range cases {
-		got := leftOf(tc.open, tc.match)
+		got := leftOf(tc.open, tc.matches...)
 		// 内容自身内缩上限：Diff 行号槽 10px + 卡片边 ≈ 12。
 		if got < bodyLeft-1 || got > bodyLeft+14 {
 			t.Errorf("%s: body content left is %.1f, want within [%.1f, %.1f] (panel-left %.0f + body padding %.0f)",

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/sysproc"
 )
 
@@ -63,7 +64,7 @@ func workspaceHeadLabel(workspacePath string) string {
 		return ""
 	}
 	if detached {
-		return "游离 HEAD"
+		return locales.GitInfoDetachedHead()
 	}
 	return branch
 }
@@ -196,11 +197,11 @@ func workspaceDisplayName(workspacePath string) string {
 	}
 	defaultWs := config.DefaultWorkspaceDir()
 	if filepath.Clean(dir) == filepath.Clean(defaultWs) {
-		return "默认工作区"
+		return locales.GitInfoDefaultWorkspace()
 	}
 	base := filepath.Base(dir)
 	if base == "" || base == "." || base == "/" {
-		return "默认工作区"
+		return locales.GitInfoDefaultWorkspace()
 	}
 	return base
 }
@@ -461,7 +462,7 @@ func workspaceFileDiff(workspacePath, path string) string {
 // 失败时返回 git 的原始报错，便于直接展示给用户。
 func switchWorkspaceBranch(workspacePath, branch string) error {
 	if strings.TrimSpace(branch) == "" {
-		return fmt.Errorf("分支名为空")
+		return fmt.Errorf("%s", locales.GitInfoBranchNameEmpty())
 	}
 	_, err := runGitInWorkspace(workspacePath, "checkout", branch)
 	return err

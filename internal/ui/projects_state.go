@@ -15,6 +15,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/sqliteutil"
+	"liyp.cc/cofellow/locales"
 	_ "modernc.org/sqlite"
 )
 
@@ -325,9 +326,9 @@ func (app *ChatApp) RemoveProjects(ids []string) {
 	app.saveSidebarState()
 	app.mu.Lock()
 	app.SettingsDraft.ProjectManager.clear()
-	app.StatusMessage = fmt.Sprintf("已移除 %d 个项目", count)
+	app.StatusMessage = locales.ProjectsRemoved(count)
 	app.mu.Unlock()
-	app.toast(feedback.ToastSuccess, "项目已移除", fmt.Sprintf("已移除 %d 个项目", count))
+	app.toast(feedback.ToastSuccess, locales.ProjectsRemovedTitle(), locales.ProjectsRemoved(count))
 }
 
 // UpdateProject 保存编辑项目弹窗的改动（名称与源文件夹），并同步所有引用点。
@@ -339,18 +340,18 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 	name = strings.TrimSpace(name)
 	path = strings.TrimSpace(path)
 	if name == "" {
-		return fmt.Errorf("项目名称不能为空")
+		return fmt.Errorf("%s", locales.ProjectsNameRequired())
 	}
 	if path == "" {
-		return fmt.Errorf("源文件夹不能为空")
+		return fmt.Errorf("%s", locales.ProjectsSourceFolderRequired())
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("无法解析源文件夹路径: %w", err)
+		return fmt.Errorf("%s: %w", locales.ProjectsResolvePathFailed(), err)
 	}
 	path = abs
 	if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
-		return fmt.Errorf("源文件夹不存在或不是目录: %s", path)
+		return fmt.Errorf("%s: %s", locales.ProjectsSourceFolderInvalid(), path)
 	}
 
 	app.mu.Lock()
@@ -363,12 +364,12 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 		// 同一路径不允许被两个项目占用（与新建时的校验一致）。
 		if p.Path == path {
 			app.mu.Unlock()
-			return fmt.Errorf("该文件夹已属于项目「%s」", p.Name)
+			return fmt.Errorf("%s", locales.ProjectsFolderTaken(p.Name))
 		}
 	}
 	if target == nil {
 		app.mu.Unlock()
-		return fmt.Errorf("项目不存在")
+		return fmt.Errorf("%s", locales.ProjectsNotFound())
 	}
 
 	oldName, oldPath := target.Name, target.Path
@@ -385,7 +386,7 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 	app.mu.Unlock()
 
 	if err := SaveProjects(projects); err != nil {
-		return fmt.Errorf("保存项目失败: %w", err)
+		return fmt.Errorf("%s: %w", locales.ProjectsSaveFailed(), err)
 	}
 
 	// 会话的工作目录是复制值，不随项目改动；只有「原来就指向旧路径」的会话才跟随迁移。
@@ -401,12 +402,12 @@ func (app *ChatApp) UpdateProject(id, name, path string) error {
 	}
 
 	app.mu.Lock()
-	app.StatusMessage = "已更新项目 " + name
+	app.StatusMessage = locales.ProjectsUpdated(name)
 	app.mu.Unlock()
 	if oldName != name {
-		app.toast(feedback.ToastSuccess, "项目已更新", oldName+" → "+name)
+		app.toast(feedback.ToastSuccess, locales.ProjectsUpdatedTitle(), oldName+" → "+name)
 	} else {
-		app.toast(feedback.ToastSuccess, "项目已更新", name)
+		app.toast(feedback.ToastSuccess, locales.ProjectsUpdatedTitle(), name)
 	}
 	return nil
 }
@@ -502,7 +503,7 @@ func (app *ChatApp) MoveProject(draggedID, targetID string, after bool) bool {
 		// 回滚内存顺序：不留「界面已换序、库里还是旧的」这种重启即复原的假象。
 		app.mu.Lock()
 		app.Projects = previous
-		app.StatusMessage = "项目排序保存失败: " + err.Error()
+		app.StatusMessage = locales.ProjectsSortSaveFailed() + err.Error()
 		app.mu.Unlock()
 		return false
 	}

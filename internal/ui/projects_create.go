@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「新建项目」流程（对齐原版 ProjectCreation + ProjectFolderTrustDialog）：
@@ -38,7 +38,7 @@ func (app *ChatApp) OpenCreateProject() {
 // 选择结果通过 Dispatcher 回到 UI 线程，避免跨线程写状态。
 func (app *ChatApp) PickProjectFolder() {
 	if app.OnPickFolder == nil {
-		app.ProjectFormError = "当前环境不支持系统文件夹选择，请手动填写源文件夹路径"
+		app.ProjectFormError = locales.ProjectsPickerUnsupported()
 		return
 	}
 	go func() {
@@ -47,7 +47,7 @@ func (app *ChatApp) PickProjectFolder() {
 			app.mu.Lock()
 			defer app.mu.Unlock()
 			if err != nil {
-				app.ProjectFormError = "选择文件夹失败: " + err.Error()
+				app.ProjectFormError = locales.ProjectsFolderPickFailed() + err.Error()
 				return
 			}
 			if strings.TrimSpace(path) == "" {
@@ -72,7 +72,7 @@ func (app *ChatApp) SubmitCreateProject() {
 	if path == "" {
 		internal := filepath.Join(config.AppHome(), "workspace", time.Now().Format("20060102-150405"))
 		if err := os.MkdirAll(internal, 0o755); err != nil {
-			app.ProjectFormError = "创建内部工作区失败: " + err.Error()
+			app.ProjectFormError = locales.ProjectsCreateWorkspaceFailed() + err.Error()
 			app.mu.Unlock()
 			return
 		}
@@ -88,7 +88,7 @@ func (app *ChatApp) SubmitCreateProject() {
 		}
 	}
 	if name == "" {
-		app.ProjectFormError = "项目名称不能为空"
+		app.ProjectFormError = locales.ProjectsNameRequired()
 		app.mu.Unlock()
 		return
 	}
@@ -96,7 +96,7 @@ func (app *ChatApp) SubmitCreateProject() {
 	// 同一路径不允许重复登记。
 	for _, p := range app.Projects {
 		if p.Path == path {
-			app.ProjectFormError = "该文件夹已属于项目「" + p.Name + "」"
+			app.ProjectFormError = locales.ProjectsFolderTaken(p.Name)
 			app.mu.Unlock()
 			return
 		}
@@ -118,7 +118,7 @@ func (app *ChatApp) SubmitCreateProject() {
 
 	if !internalWorkspace && statErr != nil && !os.IsNotExist(statErr) {
 		app.mu.Lock()
-		app.ProjectFormError = "无法访问该路径: " + statErr.Error()
+		app.ProjectFormError = locales.ProjectsPathInaccessible() + statErr.Error()
 		app.mu.Unlock()
 		return
 	}
@@ -126,7 +126,7 @@ func (app *ChatApp) SubmitCreateProject() {
 	// 路径不存在：创建目录后直接登记（新建目录无需信任确认）。
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		app.mu.Lock()
-		app.ProjectFormError = "创建文件夹失败: " + err.Error()
+		app.ProjectFormError = locales.ProjectsCreateFolderFailed() + err.Error()
 		app.mu.Unlock()
 		return
 	}
@@ -165,7 +165,7 @@ func (app *ChatApp) createProjectAndClose(name, path string) {
 	app.NewProjectName = ""
 	app.NewProjectPath = ""
 	app.ProjectFormError = ""
-	app.StatusMessage = "已创建项目 " + name
+	app.StatusMessage = locales.ProjectsCreated(name)
 	app.mu.Unlock()
 }
 
@@ -186,7 +186,7 @@ func (app *ChatApp) SwitchBranch(branch string) {
 	app.mu.Unlock()
 
 	if err := ensureGitAvailable(); err != nil {
-		app.toast(feedback.ToastError, "切换分支失败", err.Error())
+		app.toast(feedback.ToastError, locales.ProjectsSwitchBranchFailed(), err.Error())
 		return
 	}
 	// 在后台协程里跑 git：检出会写工作树与索引，大仓库上可能耗时，
@@ -197,9 +197,9 @@ func (app *ChatApp) SwitchBranch(branch string) {
 			if err == nil {
 				invalidateGitCaches()
 				app.mu.Lock()
-				app.StatusMessage = "已切换到分支 " + branch
+				app.StatusMessage = locales.ProjectsSwitchedBranch(branch)
 				app.mu.Unlock()
-				app.toast(feedback.ToastSuccess, "已切换分支", branch)
+				app.toast(feedback.ToastSuccess, locales.ProjectsBranchSwitched(), branch)
 				app.RefreshBranches()
 				return
 			}
@@ -209,9 +209,9 @@ func (app *ChatApp) SwitchBranch(branch string) {
 				return
 			}
 			app.mu.Lock()
-			app.StatusMessage = "切换分支失败: " + issue.Detail
+			app.StatusMessage = locales.ProjectsSwitchBranchFailedDetail() + issue.Detail
 			app.mu.Unlock()
-			app.toast(feedback.ToastError, "切换分支失败", branchIssueSummary(issue))
+			app.toast(feedback.ToastError, locales.ProjectsSwitchBranchFailed(), branchIssueSummary(issue))
 		})
 	}()
 }
@@ -221,22 +221,22 @@ func (app *ChatApp) SwitchBranch(branch string) {
 func branchIssueSummary(issue gitBranchIssue) string {
 	if len(issue.Paths) > 0 {
 		first := strings.SplitN(issue.Detail, "\n", 2)[0]
-		return fmt.Sprintf("%s（%d 个文件）", first, len(issue.Paths))
+		return locales.ProjectsFilesAffected(first, len(issue.Paths))
 	}
 	switch issue.Code {
 	case issueTargetNotFound:
-		return "目标分支不存在"
+		return locales.ProjectsBranchNotFound()
 	case issueBranchInWorktree:
-		return "该分支已在另一个 worktree 检出"
+		return locales.ProjectsBranchInWorktree()
 	case issueConflictsPresent:
-		return "仓库仍有未解决的冲突"
+		return locales.ProjectsConflictsPresent()
 	case issueOperationInProgress:
-		return "有其它 Git 操作尚未完成（合并/变基/拣选）"
+		return locales.ProjectsOperationInProgress()
 	}
 	if line := strings.SplitN(issue.Detail, "\n", 2)[0]; line != "" {
 		return line
 	}
-	return "Git 未能完成分支切换"
+	return locales.ProjectsGitSwitchFailed()
 }
 
 // openBranchAssist 打开「提交更改以切换分支」对话框并按 git 报错填充受影响文件。
@@ -336,7 +336,7 @@ func (app *ChatApp) commitAndSwitchBranch() {
 			return
 		}
 		if err := commitWorkspaceChanges(path, message); err != nil {
-			fail("提交失败：" + err.Error())
+			fail(locales.ProjectsCommitFailed() + err.Error())
 			return
 		}
 
@@ -353,9 +353,9 @@ func (app *ChatApp) commitAndSwitchBranch() {
 			invalidateGitCaches()
 			app.closeBranchAssist()
 			app.mu.Lock()
-			app.StatusMessage = "已提交并切换到分支 " + target
+			app.StatusMessage = locales.ProjectsCommittedAndSwitched(target)
 			app.mu.Unlock()
-			app.toast(feedback.ToastSuccess, "已切换分支", target)
+			app.toast(feedback.ToastSuccess, locales.ProjectsBranchSwitched(), target)
 			app.RefreshBranches()
 		})
 	}()
@@ -382,31 +382,31 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 	appModal(c, &app.CreateProjectModalOpen, 480, func() {
 		// 标题行
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			display.Text(c, "创建项目", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.ProjectsCreateTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
 			ui.Spacer(c)
-			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: "关闭"}).Clicked() {
+			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: locales.CommonClose()}).Clicked() {
 				app.CreateProjectModalOpen = false
 			}
 		})
 
 		// 项目名称
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "项目名称", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ProjectsNameLabel(), display.TextProps{FontSize: FontBody, Strong: true})
 			ui.TextInput(c, &app.NewProjectName).FillWidth().Height(36).
 				Padding(0, 10).Radius(tk.BorderRadius).Background(tk.FillTertiary).
-				Border(1, tk.Border).Placeholder("新项目")
-			display.Text(c, "留空则使用源文件夹的最后一级目录名", display.TextProps{
+				Border(1, tk.Border).Placeholder(locales.ProjectsNamePlaceholder())
+			display.Text(c, locales.ProjectsNameHint(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		})
 
 		// 设备（本机单选，占位对齐原版）
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "设备", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ProjectsDeviceLabel(), display.TextProps{FontSize: FontBody, Strong: true})
 			ui.Row(c).FillWidth().Height(36).Padding(0, 10).Radius(tk.BorderRadius).
 				Background(tk.FillTertiary).Border(1, tk.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 				display.Icon(c, lucide.Monitor(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "此电脑", display.TextProps{FontSize: FontBody})
+				display.Text(c, locales.ProjectsThisComputer(), display.TextProps{FontSize: FontBody})
 				ui.Spacer(c)
 				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall})
 			})
@@ -414,21 +414,21 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 
 		// 源文件夹
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "源文件夹", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ProjectsSourceFolderLabel(), display.TextProps{FontSize: FontBody, Strong: true})
 
 			if strings.TrimSpace(app.NewProjectPath) == "" {
 				// 未选择：虚线风格的空态选择框（点击调起文件夹选择器）
 				box := ui.ButtonBase(c).FillWidth().Padding(20).Radius(10).
 					Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
-					Cursor(ui.CursorPointer).Label("选择文件夹")
+					Cursor(ui.CursorPointer).Label(locales.ProjectsChooseFolder())
 				box.Children(func() {
 					ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Box(c).Size(36, 36).Radius(10).Background(tk.FillTertiary).
 							AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							display.Icon(c, lucide.FolderPlus(), display.IconProps{Size: display.IconMiddle})
 						})
-						display.Text(c, "选择文件夹", display.TextProps{FontSize: FontBody, Strong: true})
-						display.Text(c, "CoFellow 可读取和编辑这些文件夹", display.TextProps{
+						display.Text(c, locales.ProjectsChooseFolder(), display.TextProps{FontSize: FontBody, Strong: true})
+						display.Text(c, locales.ProjectsFolderAccessHint(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontSmall,
 						})
 					})
@@ -437,7 +437,7 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 					app.PickProjectFolder()
 				}
 				ui.Row(c).FillWidth().Children(func() {
-					if action.Button(c, "手动填写路径", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
+					if action.Button(c, locales.ProjectsEnterPathManually(), action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
 						app.NewProjectPath = "."
 					}
 				})
@@ -453,21 +453,21 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 							})
 						})
 						ui.Row(c).Height(20).Padding(0, 8).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
-							display.Text(c, "主要", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+							display.Text(c, locales.ProjectsPrimaryBadge(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 						})
-						if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: "移除"}).Clicked() {
+						if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: locales.CommonRemove()}).Clicked() {
 							app.NewProjectPath = ""
 						}
 					})
 					ui.Row(c).FillWidth().Height(36).Padding(0, 10).AlignItems(ui.Center).Gap(8).
 						BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Cursor(ui.CursorPointer).Children(func() {
 						display.Icon(c, lucide.FolderPlus(), display.IconProps{Size: display.IconSmall})
-						display.Text(c, "更换文件夹", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+						display.Text(c, locales.ProjectsChangeFolder(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 					})
 				})
 			}
 
-			display.Text(c, "不选择文件夹时，会自动在 ~/.cofellow/workspace 下创建内部工作区", display.TextProps{
+			display.Text(c, locales.ProjectsNoFolderHint(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		})
@@ -480,10 +480,10 @@ func (app *ChatApp) renderCreateProjectModal(c *ui.Context) {
 
 		// 底部按钮：取消 / 创建项目
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.CreateProjectModalOpen = false
 			}
-			if action.Button(c, "创建项目", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.ProjectsCreateTitle(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.SubmitCreateProject()
 			}
 		})
@@ -498,27 +498,27 @@ func (app *ChatApp) renderTrustFolderModal(c *ui.Context) {
 
 	appModal(c, &app.TrustFolderModalOpen, 560, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			display.Text(c, "信任此文件夹吗？", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.ProjectsTrustTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
 			ui.Spacer(c)
-			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: "关闭"}).Clicked() {
+			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: locales.CommonClose()}).Clicked() {
 				app.CancelTrustFolder()
 			}
 		})
 
-		display.Text(c, "此电脑", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+		display.Text(c, locales.ProjectsThisComputer(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		display.Text(c, app.TrustFolderPath, display.TextProps{FontSize: FontBody, Code: true})
-		display.Text(c, "CoFellow 可在当前权限设置允许的范围内读取、编辑这些文件夹中的文件，并运行命令。请仅在你信任列出的所有文件夹时继续。", display.TextProps{
+		display.Text(c, locales.ProjectsTrustDescription(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontBody,
 		})
 		if strings.TrimSpace(app.TrustFolderName) != "" {
-			display.Text(c, "将创建项目："+app.TrustFolderName, display.TextProps{FontSize: FontSmall})
+			display.Text(c, locales.ProjectsWillCreate()+app.TrustFolderName, display.TextProps{FontSize: FontSmall})
 		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.CancelTrustFolder()
 			}
-			if action.Button(c, "信任文件夹并创建", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.ProjectsTrustAndCreate(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.ConfirmTrustFolder()
 			}
 		})

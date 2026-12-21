@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/field"
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
@@ -12,6 +13,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/logging"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 设置弹窗几何常量（宽高推导见 settings_geometry.go）。
@@ -69,11 +71,11 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 		// ← 返回工作区
 		back := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 			Variant: action.Text, Size: theme.Middle,
-		}).FillWidth().Shrink(0).Justify(ui.Start).Label("返回工作区")
+		}).FillWidth().Shrink(0).Justify(ui.Start).Label(locales.SettingsBackToWorkspace())
 		back.Children(func() {
 			display.Icon(c, lucide.ArrowLeft(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "返回工作区", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+			display.Text(c, locales.SettingsBackToWorkspace(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 		})
 		if back.Clicked() {
 			app.CloseSettings()
@@ -85,10 +87,10 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Gap(10).
 				Padding(2, 0, settingsRailBottomGap, 0).Children(func() {
-				for _, group := range SettingsNavGroups {
+				for _, group := range settingsNavGroups() {
 					g := group
 					ui.Column(c).Gap(1).Children(func() {
-						settingsRailLabel(c, tk, g.Title)
+						settingsRailLabel(c, tk, g.Title())
 						for _, section := range g.Sections {
 							app.settingsNavItem(c, tk, section)
 						}
@@ -110,9 +112,10 @@ func (app *ChatApp) settingsRail(c *ui.Context, tk *theme.Tokens) {
 // settingsNavItem 单个导航项
 func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section SettingsSectionMeta) {
 	active := app.ActiveSettingsSection == section.ID
+	label := section.Label()
 	row := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 		Variant: action.Text, Size: theme.Middle,
-	}).FillWidth().Justify(ui.Start).Label(section.Label)
+	}).FillWidth().Justify(ui.Start).Label(label)
 
 	// 打开设置或切换分区时把当前项滚进可视区：归档管理等末位分区在矮窗口里
 	// 默认会落在导航滚动区之外，用户看不到高亮项。只滚动一次，不干扰手动滚动。
@@ -138,7 +141,7 @@ func (app *ChatApp) settingsNavItem(c *ui.Context, tk *theme.Tokens, section Set
 		} else {
 			props.Type = display.TextSecondary
 		}
-		display.Text(c, section.Label, props)
+		display.Text(c, label, props)
 	})
 
 	if row.Clicked() {
@@ -222,7 +225,7 @@ func (app *ChatApp) settingsHeader(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).Height(48).Shrink(0).PaddingX(20).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, "设置", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			display.Text(c, locales.SettingsTitle(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 			display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
 		})
@@ -230,7 +233,7 @@ func (app *ChatApp) settingsHeader(c *ui.Context, tk *theme.Tokens) {
 		ui.Spacer(c)
 
 		if action.ActionIcon(c, lucide.X(), action.ActionIconProps{
-			Size: theme.Small, Title: "关闭设置 (Esc)",
+			Size: theme.Small, Title: locales.SettingsCloseSettings(),
 		}).Clicked() {
 			app.CloseSettings()
 		}
@@ -242,52 +245,67 @@ func (app *ChatApp) settingsHeader(c *ui.Context, tk *theme.Tokens) {
 // renderGeneralSection 常规：工作区与数据目录
 func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
+	beforeUILanguage := d.UILanguage
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "常规", "工作区与数据目录跟随当前任务自动切换；这里只展示真实生效的路径。")
+		settingsPageIntro(c, locales.SettingsGeneral(), locales.SettingsGeneralIntro())
 
-		settingsCardGroup(c, tk, "工作区", "工具读写文件、搜索与执行命令的目录；跟随任务与项目自动切换。", func() {
-			settingsCardInfoRow(c, tk, "当前工作区", d.WorkspaceRoot, func() {
-				c.WriteClipboard(d.WorkspaceRoot)
-			})
-			settingsCardDivider(c, tk)
-			settingsCardRow(c, "切换规则", "打开历史会话或新建项目任务时，工具根目录、系统提示词与记忆库会重绑到该任务的 workspace。", func() {
-				display.Tag(c, "自动", display.TagProps{Size: theme.Small, Color: display.TagGray})
+		// 界面语言：即时生效，不随表单提交。
+		settingsCardGroup(c, tk, locales.SettingsUILanguageGroup(), locales.SettingsUILanguageGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsUILanguage(), locales.SettingsUILanguageDescription(), func() {
+				field.Select(c, &d.UILanguage, field.SelectProps{
+					Variant: field.InputOutlined, Size: formFieldSize,
+					Options: []field.SelectOption{
+						{Value: config.UILanguageSystem, Label: locales.SettingsUILanguageSystem()},
+						{Value: config.UILanguageZhHans, Label: locales.LanguageZhHans()},
+						{Value: config.UILanguageEn, Label: locales.LanguageEn()},
+					},
+				}).Width(180)
 			})
 		})
 
-		settingsCardGroup(c, tk, "数据目录", "与 Electron 版本完全隔离，配置、会话与记忆都写在这里。", func() {
-			settingsCardInfoRow(c, tk, "数据目录", d.DataDir, func() {
+		settingsCardGroup(c, tk, locales.SettingsWorkspaceGroup(), locales.SettingsWorkspaceGroupDescription(), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsCurrentWorkspace(), d.WorkspaceRoot, func() {
+				c.WriteClipboard(d.WorkspaceRoot)
+			})
+			settingsCardDivider(c, tk)
+			settingsCardRow(c, locales.SettingsSwitchRule(), locales.SettingsSwitchRuleDescription(), func() {
+				display.Tag(c, locales.SettingsAuto(), display.TagProps{Size: theme.Small, Color: display.TagGray})
+			})
+		})
+
+		settingsCardGroup(c, tk, locales.SettingsDataDirGroup(), locales.SettingsDataDirGroupDescription(), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsDataDir(), d.DataDir, func() {
 				c.WriteClipboard(d.DataDir)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "配置文件", d.ConfigPath, func() {
+			settingsCardInfoRow(c, tk, locales.SettingsConfigFile(), d.ConfigPath, func() {
 				c.WriteClipboard(d.ConfigPath)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardInfoRow(c, tk, "会话目录", config.SessionsDir(), func() {
+			settingsCardInfoRow(c, tk, locales.SettingsSessionsDir(), config.SessionsDir(), func() {
 				c.WriteClipboard(config.SessionsDir())
 			})
 			settingsCardDivider(c, tk)
 			// 日志目录：从图标启动时 stderr 没人接，排障只能靠这里的文件。
 			// 打开按钮直接用宿主文件管理器，不引入额外的导出流程。
-			settingsCardRow(c, "运行日志", "按天写入 JSONL，保留 7 天；记录轮次、模型请求与工具结算（不含对话正文）。目录："+logging.Dir(), func() {
+			settingsCardRow(c, locales.SettingsRunLogs(), locales.SettingsRunLogsDescription(logging.Dir()), func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					if action.Button(c, "导出", action.ButtonProps{
+					if action.Button(c, locales.SettingsExport(), action.ButtonProps{
 						Variant: action.Default, Size: theme.Middle,
 					}).Clicked() {
 						if path, err := logging.ExportTo(""); err != nil {
-							app.StatusMessage = "导出日志失败: " + err.Error()
+							app.StatusMessage = locales.SettingsExportLogsFailed(err.Error())
 						} else {
-							app.StatusMessage = "日志已导出: " + path
+							app.StatusMessage = locales.SettingsLogsExported(path)
 							openInFileManager(path)
 						}
 					}
-					if action.Button(c, "打开目录", action.ButtonProps{
+					if action.Button(c, locales.SettingsOpenDirectory(), action.ButtonProps{
 						Variant: action.Default, Size: theme.Middle,
 					}).Clicked() {
 						openInFileManager(logging.Dir())
-						app.StatusMessage = "已在文件管理器中打开: " + logging.Dir()
+						app.StatusMessage = locales.SettingsOpenedInFileManager(logging.Dir())
 					}
 				})
 			})
@@ -297,6 +315,10 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 		app.renderKeepAwakeSettings(c, tk)
 		app.renderCloseBehaviorSettings(c, tk)
 	})
+
+	if d.UILanguage != beforeUILanguage {
+		app.SetUILanguage(d.UILanguage)
+	}
 }
 
 // renderSettingsSkills 技能：实现见 settings_skills.go
@@ -368,7 +390,7 @@ func (app *ChatApp) settingsInfoRow(c *ui.Context, tk *theme.Tokens, label, valu
 		display.Text(c, value, display.TextProps{FontSize: FontSmall, Code: true, Rows: 1})
 		ui.Spacer(c)
 		if action.ActionIcon(c, lucide.Copy(), action.ActionIconProps{
-			Size: theme.Small, Title: "复制 " + label,
+			Size: theme.Small, Title: locales.SettingsCopyLabel() + label,
 		}).Clicked() {
 			c.WriteClipboard(value)
 		}
@@ -384,7 +406,7 @@ func (app *ChatApp) settingsStepperRow(c *ui.Context, tk *theme.Tokens, label, h
 		})
 		ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
 			if action.ActionIcon(c, lucide.Minus(), action.ActionIconProps{
-				Size: theme.Small, Title: "减少 " + label,
+				Size: theme.Small, Title: locales.SettingsDecreaseLabel() + label,
 			}).Clicked() {
 				dec()
 			}
@@ -392,7 +414,7 @@ func (app *ChatApp) settingsStepperRow(c *ui.Context, tk *theme.Tokens, label, h
 				display.Text(c, value, display.TextProps{FontSize: FontBody, Code: true})
 			})
 			if action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-				Size: theme.Small, Title: "增加 " + label,
+				Size: theme.Small, Title: locales.SettingsIncreaseLabel() + label,
 			}).Clicked() {
 				inc()
 			}
@@ -404,13 +426,13 @@ func (app *ChatApp) settingsStepperRow(c *ui.Context, tk *theme.Tokens, label, h
 func permissionModeLabel(mode string) string {
 	switch mode {
 	case "yolo":
-		return "完全访问（YOLO）"
+		return locales.SettingsPermissionYolo()
 	case "build":
-		return "变更前确认"
+		return locales.SettingsPermissionBuild()
 	case "plan":
-		return "计划模式"
+		return locales.SettingsPermissionPlan()
 	default:
-		return "自主模式"
+		return locales.SettingsPermissionAuto()
 	}
 }
 
@@ -418,13 +440,13 @@ func permissionModeLabel(mode string) string {
 func permissionModeDescription(mode string) string {
 	switch mode {
 	case "yolo":
-		return "不再逐项确认工具调用；仅建议在受信任的本地工作区使用。"
+		return locales.SettingsPermissionYoloDescription()
 	case "build":
-		return "写入类工具执行前需要确认，读取与检索直接放行。"
+		return locales.SettingsPermissionBuildDescription()
 	case "plan":
-		return "只做只读探索并先产出计划，批准后才进入执行。"
+		return locales.SettingsPermissionPlanDescription()
 	default:
-		return "按内置规则自动放行低风险操作，危险操作仍会拦截。"
+		return locales.SettingsPermissionAutoDescription()
 	}
 }
 

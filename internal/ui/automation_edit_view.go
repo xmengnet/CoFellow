@@ -24,18 +24,25 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // permissionModeOptions 是无人值守执行档位（只由用户在此选择，模型不可改）。
-var automationPermissionOptions = []struct {
+func automationPermissionOptions() []struct {
 	Value string
 	Label string
 	Desc  string
-}{
-	{"build", "变更前确认", "写文件/执行命令前询问；无人值守时会降级为拒绝"},
-	{"edit", "自动改文件", "允许编辑文件，其它操作仍需确认"},
-	{"guarded", "防危险指令", "只读放行，破坏性命令一律拒绝"},
-	{"yolo", "完全访问", "不询问，直接执行（仅限可信任务）"},
+} {
+	return []struct {
+		Value string
+		Label string
+		Desc  string
+	}{
+		{"build", locales.AutomationEditPermissionBuildLabel(), locales.AutomationEditPermissionBuildDesc()},
+		{"edit", locales.AutomationEditPermissionEditLabel(), locales.AutomationEditPermissionEditDesc()},
+		{"guarded", locales.AutomationEditPermissionGuardedLabel(), locales.AutomationEditPermissionGuardedDesc()},
+		{"yolo", locales.AutomationEditPermissionYoloLabel(), locales.AutomationEditPermissionYoloDesc()},
+	}
 }
 
 // renderAutomationMainView 是自动化主视图入口：列表 / 编辑 / 历史三态路由。
@@ -69,9 +76,9 @@ func (app *ChatApp) renderAutomationListView(c *ui.Context) {
 
 	components.AutomationView(c, cronTasks, opTasks, components.AutomationListOptions{
 		Tab:           int(page.PageTab),
-		PageTabLabels: automationPageTabLabels,
+		PageTabLabels: automationPageTabLabels(),
 		Filter:        int(page.StatusFilter),
-		FilterLabels:  automationStatusFilterLabels,
+		FilterLabels:  automationStatusFilterLabels(),
 		Notice:        page.Notice,
 		NoticeIsError: page.NoticeIsError,
 		ProjectNames:  app.automationProjectNames(),
@@ -120,11 +127,11 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 					app.renderAutomationBreadcrumb(c, tk)
 
 					// 标题区：编辑态固定「编辑定时任务」，新建态「新建定时任务」。
-					headline := "编辑定时任务"
-					subtitle := "调整此任务的执行时间、指令和运行方式。"
+					headline := locales.AutomationEditHeadlineEdit()
+					subtitle := locales.AutomationEditSubtitleEdit()
 					if draft.IsNew {
-						headline = "新建定时任务"
-						subtitle = "设置此任务的执行时间、指令和运行方式。"
+						headline = locales.AutomationEditHeadlineNew()
+						subtitle = locales.AutomationEditSubtitleNew()
 					}
 					display.Text(c, headline, display.TextProps{FontSize: FontPage, Strong: true})
 					display.Text(c, subtitle, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
@@ -133,7 +140,7 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 						tab := int(page.EditTab)
 						before := tab
-						action.Segmented(c, &tab, automationEditTabLabels,
+						action.Segmented(c, &tab, automationEditTabLabels(),
 							action.SegmentedProps{Variant: action.SegmentedOutlined, Size: theme.Middle})
 						if tab != before {
 							page.EditTab = AutomationEditTab(tab)
@@ -146,13 +153,13 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 
 						if page.EditTab == AutomationEditTabSettings {
 							if !draft.IsNew {
-								if action.Button(c, "立即运行", action.ButtonProps{
+								if action.Button(c, locales.AutomationEditRunNow(), action.ButtonProps{
 									Variant: action.Default, Size: theme.Middle,
 								}).Clicked() {
 									app.RunAutomationNow(draft.ID)
 								}
 							}
-							save := action.Button(c, "保存", action.ButtonProps{
+							save := action.Button(c, locales.CommonSave(), action.ButtonProps{
 								Variant: action.Primary, Size: theme.Middle,
 							})
 							if draft.Saving {
@@ -164,7 +171,7 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 						}
 
 						if !draft.IsNew {
-							if action.Button(c, "删除", action.ButtonProps{
+							if action.Button(c, locales.CommonDelete(), action.ButtonProps{
 								Variant: action.Default, Size: theme.Middle,
 							}).Clicked() {
 								page.DeleteConfirmID = draft.ID
@@ -194,14 +201,14 @@ func (app *ChatApp) renderAutomationEditView(c *ui.Context) {
 func (app *ChatApp) renderAutomationBreadcrumb(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		back := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(tk.BorderRadiusSM).
-			Cursor(ui.CursorPointer).Label("返回自动化列表")
+			Cursor(ui.CursorPointer).Label(locales.AutomationEditBackToList())
 		if back.Hovered() {
 			back.Background(tk.FillSecondary)
 		}
 		back.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: 14}).TextColor(tk.TextSecondary)
-				display.Text(c, "自动化", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				display.Text(c, locales.ShellAutomations(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			})
 		})
 		if back.Clicked() {
@@ -237,24 +244,24 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 		if !draft.IsNew {
 			if a, ok := app.Scheduler.Store().Get(draft.ID); ok {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					fieldLabel(c, "状态", "")
+					fieldLabel(c, locales.AutomationEditStatus(), "")
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						text, color := components.CronStatusStyle(a.Status)
 						components.StatusChip(c, text, color)
 						if a.Template != "" {
-							components.StatusChip(c, "记忆整理", display.TagProcessing)
+							components.StatusChip(c, locales.AutomationEditTemplateMemoryChip(), display.TagProcessing)
 						}
 						if creator := app.automationCreatorNames([]*automation.Automation{a})[a.ID]; creator != "" {
 							display.Text(c, creator, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 						}
 						if a.Running {
-							display.Text(c, "正在执行", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+							display.Text(c, locales.AutomationEditRunning(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 						}
 						if !a.NextRun.IsZero() && a.Status == automation.StatusActive {
-							display.Text(c, "下次 "+a.NextRun.Format("01-02 15:04:05"),
+							display.Text(c, locales.AutomationEditNextRunPrefix()+a.NextRun.Format("01-02 15:04:05"),
 								display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 						}
-						display.Text(c, fmt.Sprintf("已运行 %d 次（定时 %d 次）", a.RunCount, a.ScheduledRunCount),
+						display.Text(c, locales.AutomationEditRunCount(a.RunCount, a.ScheduledRunCount),
 							display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 					})
 				})
@@ -263,16 +270,16 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 
 		// 任务标题
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			fieldLabel(c, "任务标题", "")
+			fieldLabel(c, locales.AutomationEditTaskTitle(), "")
 			field.Input(c, &draft.Title, field.InputProps{
 				Variant: field.InputOutlined, Size: theme.Middle,
-				Placeholder: "例如：每日依赖安全检查",
+				Placeholder: locales.AutomationEditTitlePlaceholder(),
 			})
 		})
 
 		// 调度
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			fieldLabel(c, "调度", "以结构化规则为准；cron 仅作兼容展示")
+			fieldLabel(c, locales.AutomationEditSchedule(), locales.AutomationEditScheduleHint())
 			ui.Column(c).FillWidth().Padding(12).Gap(10).Radius(tk.BorderRadius).
 				Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).Children(func() {
 				app.renderScheduleEditor(c, tk)
@@ -282,9 +289,9 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 		// 指令复合框：正文在上，项目/权限/模型/思考作为工具栏 chip 在下
 		// （对齐原版编辑页：这四项是执行上下文，不是独立表单字段）。
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			label, hint := "指令", "到点后发给 Agent 的完整 Prompt"
+			label, hint := locales.AutomationEditInstructions(), locales.AutomationEditInstructionsHint()
 			if automation.NormalizeTemplate(draft.Template) != "" {
-				label, hint = "执行方式", "内置模板，无需填写指令"
+				label, hint = locales.AutomationEditExecutionMode(), locales.AutomationEditExecutionModeHint()
 			}
 			fieldLabel(c, label, hint)
 			app.renderInstructionsComposer(c, tk)
@@ -294,28 +301,28 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 		if !draft.IsNew {
 			if a, ok := app.Scheduler.Store().Get(draft.ID); ok {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					fieldLabel(c, "执行会话", "结果写入这里；归档后会自动暂停任务")
+					fieldLabel(c, locales.AutomationEditExecutionSession(), locales.AutomationEditExecutionSessionHint())
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						sessionLabel := a.SessionID
 						if sessionLabel == "" {
 							if a.OriginSessionID != "" {
-								sessionLabel = a.OriginSessionID + "（创建会话，首次执行时绑定）"
+								sessionLabel = a.OriginSessionID + locales.AutomationEditOriginSessionSuffix()
 							} else {
-								sessionLabel = "首次执行时新建专属会话"
+								sessionLabel = locales.AutomationEditNewSessionOnFirstRun()
 							}
 						}
 						display.Text(c, sessionLabel, display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					})
-					scopeLabel := "跟随创建会话"
+					scopeLabel := locales.AutomationEditScopeFollowOrigin()
 					switch automation.NormalizeExecutionScope(a.ExecutionScope) {
 					case automation.ExecutionScopeProject:
-						scopeLabel = "项目专属执行（结果不写回创建对话）"
+						scopeLabel = locales.AutomationEditScopeProject()
 					case automation.ExecutionScopeAssistant:
-						scopeLabel = "助手对话执行（助手自己的提醒/日程）"
+						scopeLabel = locales.AutomationEditScopeAssistant()
 					}
-					display.Text(c, "归属："+scopeLabel, display.TextProps{
+					display.Text(c, locales.AutomationEditScopePrefix()+scopeLabel, display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 					})
 				})
@@ -328,12 +335,12 @@ func (app *ChatApp) renderAutomationSettingsForm(c *ui.Context, tk *theme.Tokens
 
 		// 底部保存
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{
 				Variant: action.Default, Size: theme.Middle,
 			}).Clicked() {
 				app.CloseAutomationEdit()
 			}
-			save := action.Button(c, "保存任务", action.ButtonProps{
+			save := action.Button(c, locales.AutomationEditSaveTask(), action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,
 			})
 			if draft.Saving {
@@ -353,7 +360,7 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 
 	kind := int(draft.ScheduleKind)
 	before := kind
-	action.Segmented(c, &kind, automationScheduleKindLabels, action.SegmentedProps{Size: theme.Small})
+	action.Segmented(c, &kind, automationScheduleKindLabels(), action.SegmentedProps{Size: theme.Small})
 	if kind != before {
 		draft.ScheduleKind = AutomationScheduleKind(kind)
 		page.Draft.ScheduleEdited = true
@@ -366,7 +373,7 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 		switch draft.ScheduleKind {
 		case AutomationScheduleInterval:
 			// 每 N 个 <单位>
-			display.Text(c, "每", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			display.Text(c, locales.AutomationEditEveryPrefix(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			app.renderIntervalCountField(c, tk)
 			unitLabel := automationUnitLabel(draft.IntervalUnit)
 			selected := unitLabel
@@ -382,7 +389,7 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 				draft.IntervalUnit = automationUnitFromLabel(selected)
 				page.Draft.ScheduleEdited = true
 			}
-			display.Text(c, "执行一次", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			display.Text(c, locales.AutomationEditRunOnce(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			ui.Spacer(c)
 			display.Text(c, intervalAnchorHint(draft.IntervalUnit),
 				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
@@ -398,16 +405,16 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 				if draft.Cron != beforeCron {
 					page.Draft.ScheduleEdited = true
 				}
-				display.Text(c, "分 时 日 月 周（本地时区）。例：0 9 * * 1-5 表示工作日 09:00。",
+				display.Text(c, locales.AutomationEditCronHint(),
 					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 			})
 
 		case AutomationScheduleOnce:
-			display.Text(c, "在", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			display.Text(c, locales.AutomationEditInPrefix(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			app.renderDelayField(c, tk)
-			display.Text(c, "分钟后执行一次", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+			display.Text(c, locales.AutomationEditMinutesLaterRunOnce(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			ui.Spacer(c)
-			display.Text(c, "目标时刻由本机真实时钟锚定，只跑一次。",
+			display.Text(c, locales.AutomationEditOnceHint(),
 				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 		}
 	})
@@ -416,16 +423,16 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 	if draft.ScheduleKind != AutomationScheduleOnce {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			recurring := draft.Recurring
-			ui.Checkbox(c, &recurring, "无限循环（关闭则按下方次数上限执行）")
+			ui.Checkbox(c, &recurring, locales.AutomationEditRecurringInfinite())
 			if recurring != draft.Recurring {
 				draft.Recurring = recurring
 				page.Draft.ScheduleEdited = true
 			}
 			if !draft.Recurring {
 				ui.Spacer(c)
-				display.Text(c, "最多执行", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+				display.Text(c, locales.AutomationEditMaxRunsPrefix(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 				app.renderMaxRunsField(c, tk)
-				display.Text(c, "次", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+				display.Text(c, locales.AutomationEditMaxRunsSuffix(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 			}
 		})
 	}
@@ -434,9 +441,9 @@ func (app *ChatApp) renderScheduleEditor(c *ui.Context, tk *theme.Tokens) {
 // intervalAnchorHint 说明各单位的锚点语义（分钟不按墙钟刻度，其它走本地日历）。
 func intervalAnchorHint(unit automation.ScheduleUnit) string {
 	if unit == automation.UnitMinute {
-		return "从保存时刻开始计时，不按墙钟刻度提前触发"
+		return locales.AutomationEditAnchorFromSave()
 	}
-	return "按本地日历对齐到固定时刻"
+	return locales.AutomationEditAnchorCalendar()
 }
 
 // renderIntervalCountField 间隔数字输入（1..200）。
@@ -445,7 +452,7 @@ func (app *ChatApp) renderIntervalCountField(c *ui.Context, tk *theme.Tokens) {
 	value := fmt.Sprintf("%d", draft.Interval)
 
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-		if stepperButton(c, tk, "-", "减少间隔").Clicked() && draft.Interval > 1 {
+		if stepperButton(c, tk, "-", locales.AutomationEditDecreaseInterval()).Clicked() && draft.Interval > 1 {
 			draft.Interval--
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -456,7 +463,7 @@ func (app *ChatApp) renderIntervalCountField(c *ui.Context, tk *theme.Tokens) {
 			draft.Interval = n
 			app.automationPage.Draft.ScheduleEdited = true
 		}
-		if stepperButton(c, tk, "+", "增加间隔").Clicked() && draft.Interval < automation.MaxSessionInterval {
+		if stepperButton(c, tk, "+", locales.AutomationEditIncreaseInterval()).Clicked() && draft.Interval < automation.MaxSessionInterval {
 			draft.Interval++
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -469,7 +476,7 @@ func (app *ChatApp) renderDelayField(c *ui.Context, tk *theme.Tokens) {
 	value := fmt.Sprintf("%d", draft.DelayMinutes)
 
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-		if stepperButton(c, tk, "-", "减少延迟").Clicked() && draft.DelayMinutes > 1 {
+		if stepperButton(c, tk, "-", locales.AutomationEditDecreaseDelay()).Clicked() && draft.DelayMinutes > 1 {
 			draft.DelayMinutes--
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -479,7 +486,7 @@ func (app *ChatApp) renderDelayField(c *ui.Context, tk *theme.Tokens) {
 			draft.DelayMinutes = parseIntClamped(value, 1, automation.MaxRelativeDelayMinutes, draft.DelayMinutes)
 			app.automationPage.Draft.ScheduleEdited = true
 		}
-		if stepperButton(c, tk, "+", "增加延迟").Clicked() {
+		if stepperButton(c, tk, "+", locales.AutomationEditIncreaseDelay()).Clicked() {
 			draft.DelayMinutes++
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -495,7 +502,7 @@ func (app *ChatApp) renderMaxRunsField(c *ui.Context, tk *theme.Tokens) {
 	value := fmt.Sprintf("%d", draft.MaxRuns)
 
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
-		if stepperButton(c, tk, "-", "减少次数").Clicked() && draft.MaxRuns > 1 {
+		if stepperButton(c, tk, "-", locales.AutomationEditDecreaseMaxRuns()).Clicked() && draft.MaxRuns > 1 {
 			draft.MaxRuns--
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -505,7 +512,7 @@ func (app *ChatApp) renderMaxRunsField(c *ui.Context, tk *theme.Tokens) {
 			draft.MaxRuns = parseIntClamped(value, 1, 10000, draft.MaxRuns)
 			app.automationPage.Draft.ScheduleEdited = true
 		}
-		if stepperButton(c, tk, "+", "增加次数").Clicked() {
+		if stepperButton(c, tk, "+", locales.AutomationEditIncreaseMaxRuns()).Clicked() {
 			draft.MaxRuns++
 			app.automationPage.Draft.ScheduleEdited = true
 		}
@@ -553,7 +560,7 @@ func (app *ChatApp) renderAutomationHistory(c *ui.Context, tk *theme.Tokens) {
 
 	if draft.IsNew {
 		components.AutomationEmpty(c, tk, lucide.History(),
-			"任务尚未保存", "先保存任务，运行记录才会出现在这里。")
+			locales.AutomationEditTaskNotSaved(), locales.AutomationEditTaskNotSavedDesc())
 		return
 	}
 
@@ -564,10 +571,10 @@ func (app *ChatApp) renderAutomationHistory(c *ui.Context, tk *theme.Tokens) {
 	}
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		display.Text(c, fmt.Sprintf("运行历史（%d 条）", len(hist.Runs)),
+		display.Text(c, locales.AutomationEditRunHistoryCount(len(hist.Runs)),
 			display.TextProps{FontSize: FontBody, Strong: true})
 		ui.Spacer(c)
-		if components.RowButton(c, tk, "刷新", "Refresh run history").Clicked() {
+		if components.RowButton(c, tk, locales.CommonRefresh(), "Refresh run history").Clicked() {
 			app.LoadAutomationRuns(draft.ID)
 		}
 	})
@@ -578,8 +585,8 @@ func (app *ChatApp) renderAutomationHistory(c *ui.Context, tk *theme.Tokens) {
 	}
 	if len(hist.Runs) == 0 {
 		components.AutomationEmpty(c, tk, lucide.History(),
-			"暂无运行记录",
-			"任务到点触发或点击「立即运行」后，这里会出现每次执行的触发来源与结果。")
+			locales.AutomationEditNoRuns(),
+			locales.AutomationEditNoRunsDesc())
 		return
 	}
 
@@ -589,10 +596,10 @@ func (app *ChatApp) renderAutomationHistory(c *ui.Context, tk *theme.Tokens) {
 		ui.Row(c).FillWidth().Height(34).Padding(0, 12).Background(tk.FillQuaternary).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 			AlignItems(ui.Center).Gap(8).Children(func() {
-			headerCell(c, "触发时间", 150)
-			headerCell(c, "来源", 70)
-			headerCell(c, "派发", 120)
-			headerCell(c, "结果", 80)
+			headerCell(c, locales.AutomationEditColTriggered(), 150)
+			headerCell(c, locales.AutomationEditColSource(), 70)
+			headerCell(c, locales.AutomationEditColDispatch(), 120)
+			headerCell(c, locales.AutomationEditColResult(), 80)
 			ui.Spacer(c)
 		})
 		// 数据行
@@ -620,9 +627,9 @@ func renderRunRow(c *ui.Context, tk *theme.Tokens, run *automation.AutomationRun
 		scheduled = *run.ScheduledAt
 	}
 
-	triggerLabel := "定时"
+	triggerLabel := locales.AutomationEditTriggerScheduled()
 	if run.Trigger == automation.TriggerManual {
-		triggerLabel = "手动"
+		triggerLabel = locales.AutomationEditTriggerManual()
 	}
 
 	dispatchLabel, dispatchColor := runDispatchStyle(run.DispatchStatus)
@@ -646,7 +653,7 @@ func renderRunRow(c *ui.Context, tk *theme.Tokens, run *automation.AutomationRun
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			if run.SessionID != "" {
-				display.Text(c, "会话 "+run.SessionID,
+				display.Text(c, locales.AutomationEditSessionPrefix()+run.SessionID,
 					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 			}
 			if run.Error != "" {
@@ -656,7 +663,7 @@ func renderRunRow(c *ui.Context, tk *theme.Tokens, run *automation.AutomationRun
 			}
 		})
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
-			if run.SessionID != "" && components.RowButton(c, tk, "打开会话", "Open session "+run.SessionID).Clicked() {
+			if run.SessionID != "" && components.RowButton(c, tk, locales.AutomationEditOpenSession(), "Open session "+run.SessionID).Clicked() {
 				// 会话跳转由列表页的会话导航承担；编辑页只做提示，避免隐式切走编辑态。
 			}
 		})
@@ -666,26 +673,26 @@ func renderRunRow(c *ui.Context, tk *theme.Tokens, run *automation.AutomationRun
 func runDispatchStyle(status automation.RunDispatchStatus) (string, display.TagColor) {
 	switch status {
 	case automation.RunDispatchDispatched:
-		return "已派发", display.TagSuccess
+		return locales.AutomationEditDispatchDispatched(), display.TagSuccess
 	case automation.RunDispatchFailed:
-		return "派发失败", display.TagError
+		return locales.AutomationEditDispatchFailed(), display.TagError
 	case automation.RunDispatchSkipped:
-		return "已跳过", display.TagGray
+		return locales.AutomationEditDispatchSkipped(), display.TagGray
 	default:
-		return "已认领", display.TagProcessing
+		return locales.AutomationEditDispatchClaimed(), display.TagProcessing
 	}
 }
 
 func runOutcomeStyle(outcome automation.RunOutcome) (string, display.TagColor) {
 	switch outcome {
 	case automation.OutcomeSucceeded:
-		return "成功", display.TagSuccess
+		return locales.AutomationEditOutcomeSucceeded(), display.TagSuccess
 	case automation.OutcomeFailed:
-		return "失败", display.TagError
+		return locales.AutomationEditOutcomeFailed(), display.TagError
 	case automation.OutcomeStopped:
-		return "已停止", display.TagGray
+		return locales.AutomationEditOutcomeStopped(), display.TagGray
 	case automation.OutcomeRunning:
-		return "执行中", display.TagProcessing
+		return locales.AutomationEditOutcomeRunning(), display.TagProcessing
 	default:
 		return "", display.TagGray
 	}
@@ -706,10 +713,10 @@ func (app *ChatApp) renderAutomationDeleteConfirm(c *ui.Context) {
 	}
 	flag := true
 	appConfirm(c, &flag, 420, appConfirmProps{
-		Title:        "删除定时任务？",
-		Description:  "任务定义与其运行历史会被一并删除，无法恢复。",
+		Title:        locales.AutomationEditDeleteConfirmTitle(),
+		Description:  locales.AutomationEditDeleteConfirmDesc(),
 		Items:        []string{title},
-		ConfirmLabel: "删除",
+		ConfirmLabel: locales.CommonDelete(),
 		Danger:       true,
 		OnConfirm: func() {
 			app.DeleteAutomation(page.DeleteConfirmID)
@@ -788,7 +795,7 @@ func (app *ChatApp) renderProjectPicker(c *ui.Context, tk *theme.Tokens) {
 	projects := app.automationProjects()
 	current := strings.TrimSpace(draft.ProjectID)
 
-	label := "不归属项目（跟随当前会话）"
+	label := locales.AutomationEditNoProjectFollowSession()
 	for _, p := range projects {
 		if p != nil && p.ID == current {
 			label = p.Name
@@ -799,7 +806,7 @@ func (app *ChatApp) renderProjectPicker(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 		selected := label
 		opts := make([]field.SelectOption, 0, len(projects)+1)
-		opts = append(opts, field.SelectOption{Value: "不归属项目（跟随当前会话）", Label: "不归属项目（跟随当前会话）"})
+		opts = append(opts, field.SelectOption{Value: locales.AutomationEditNoProjectFollowSession(), Label: locales.AutomationEditNoProjectFollowSession()})
 		for _, p := range projects {
 			if p == nil || p.ID == "" {
 				continue
@@ -836,7 +843,7 @@ func (app *ChatApp) renderModelPicker(c *ui.Context, tk *theme.Tokens) {
 	draft := &app.automationPage.Draft
 	options := app.automationModelOptions()
 
-	followLabel := "跟随运行时默认"
+	followLabel := locales.AutomationEditFollowRuntimeDefault()
 	current := followLabel
 	if draft.ModelProvider != "" && draft.ModelID != "" {
 		for _, m := range options {
@@ -885,12 +892,9 @@ func (app *ChatApp) renderModelPicker(c *ui.Context, tk *theme.Tokens) {
 		levels := app.reasoningLevelsFor(draft.ModelProvider, draft.ModelID)
 		if len(levels) > 0 {
 			levelCurrent := draft.ReasoningLevel
-			if levelCurrent == "" {
-				levelCurrent = "默认档位"
-			}
 			levelSelected := levelCurrent
 			levelOpts := make([]field.SelectOption, 0, len(levels)+1)
-			levelOpts = append(levelOpts, field.SelectOption{Value: "默认档位", Label: "默认档位"})
+			levelOpts = append(levelOpts, field.SelectOption{Value: "", Label: locales.AutomationEditReasoningDefault()})
 			for _, lv := range levels {
 				levelOpts = append(levelOpts, field.SelectOption{Value: lv, Label: lv})
 			}
@@ -899,11 +903,7 @@ func (app *ChatApp) renderModelPicker(c *ui.Context, tk *theme.Tokens) {
 			})
 			if levelSelected != levelCurrent {
 				draft.ModelEdited = true
-				if levelSelected == "默认档位" {
-					draft.ReasoningLevel = ""
-				} else {
-					draft.ReasoningLevel = levelSelected
-				}
+				draft.ReasoningLevel = levelSelected
 			}
 		}
 	})
@@ -925,10 +925,9 @@ func (app *ChatApp) renderInstructionsComposer(c *ui.Context, tk *theme.Tokens) 
 			ui.Column(c).FillWidth().Padding(12, 12).Gap(6).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					display.Icon(c, lucide.Sparkles(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-					display.Text(c, "内置模板：整理项目记忆", display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, locales.AutomationEditBuiltinTemplateMemory(), display.TextProps{FontSize: FontSmall, Strong: true})
 				})
-				display.Text(c, "读取本项目最近会话，经记忆提炼后写入项目记忆库（自动维护 MEMORY.md）；"+
-					"不读取应用数据库，也不会直接改写记忆文件。", display.TextProps{
+				display.Text(c, locales.AutomationEditBuiltinTemplateMemoryDesc(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary, Rows: 3,
 				})
 			})
@@ -937,7 +936,7 @@ func (app *ChatApp) renderInstructionsComposer(c *ui.Context, tk *theme.Tokens) 
 				ui.TextArea(c, &draft.Prompt).FillWidth().Height(116).MinHeight(116).
 					Padding(12, 12).Radius(0).Border(0, ui.Color{}).
 					Background(ui.Color{}).
-					Placeholder("例如：Review 最近 24 小时的提交，总结可能引入的 bug 和修复建议")
+					Placeholder(locales.AutomationEditPromptPlaceholder())
 			})
 		}
 
@@ -994,12 +993,12 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 	if isCronEdit {
 		template = automation.NormalizeTemplate(app.automationPage.Draft.Template)
 	}
-	followLabel := "不归属项目"
+	followLabel := locales.AutomationEditNoProject()
 	if isCronEdit && app.automationPage.Draft.ExecutionScope == automation.ExecutionScopeAssistant {
-		followLabel = "助手对话"
+		followLabel = locales.AutomationEditAssistantChat()
 	}
 	if template != "" {
-		followLabel = "选择项目（必填）"
+		followLabel = locales.AutomationEditSelectProjectRequired()
 	}
 	name := followLabel
 	for _, p := range projects {
@@ -1009,7 +1008,7 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 		}
 	}
 
-	chip := automationChip(c, tk, app.automationPage.ProjectMenuOpen, "选择项目")
+	chip := automationChip(c, tk, app.automationPage.ProjectMenuOpen, locales.AutomationEditSelectProject())
 	chip.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
@@ -1020,7 +1019,7 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 
 	automationPopover(c, chip, &app.automationPage.ProjectMenuOpen, false, func() {
 		ui.Column(c).Width(260).Gap(2).Children(func() {
-			display.Text(c, "执行项目", display.TextProps{
+			display.Text(c, locales.AutomationEditExecutionProject(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
@@ -1059,7 +1058,7 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 						item := r
 						selected := item.ID == draft.ProjectID
 						row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(composerControlRadius).
-							Cursor(ui.CursorPointer).Label("项目 " + item.Name)
+							Cursor(ui.CursorPointer).Label(locales.AutomationEditProjectPrefix() + item.Name)
 						composerMenuRowState(row, tk, selected)
 						if row.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -1102,7 +1101,7 @@ func (app *ChatApp) renderAutomationProjectChip(c *ui.Context, tk *theme.Tokens,
 
 	// 换项目会重建执行会话，这是用户看得见的副作用，必须在 chip 旁说明。
 	if draft.ProjectEdited {
-		display.Text(c, "将重建执行会话", display.TextProps{
+		display.Text(c, locales.AutomationEditWillRebuildSession(), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 	}
@@ -1116,7 +1115,7 @@ func (app *ChatApp) renderAutomationPermissionChip(c *ui.Context, tk *theme.Toke
 	}
 	opt := modeOptionOf(current)
 
-	chip := automationChip(c, tk, app.automationPage.PermissionMenuOpen, "执行权限档位")
+	chip := automationChip(c, tk, app.automationPage.PermissionMenuOpen, locales.AutomationEditPermissionChip())
 	chip.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			icon := display.Icon(c, opt.icon(), display.IconProps{Size: display.IconSmall})
@@ -1134,7 +1133,7 @@ func (app *ChatApp) renderAutomationPermissionChip(c *ui.Context, tk *theme.Toke
 
 	automationPopover(c, chip, &app.automationPage.PermissionMenuOpen, false, func() {
 		ui.Column(c).Width(272).Gap(2).Children(func() {
-			display.Text(c, "无人值守权限", display.TextProps{
+			display.Text(c, locales.AutomationEditUnattendedPermission(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
@@ -1142,7 +1141,7 @@ func (app *ChatApp) renderAutomationPermissionChip(c *ui.Context, tk *theme.Toke
 				mo := item
 				selected := mo.key == current
 				row := ui.ButtonBase(c).FillWidth().Padding(8, 8).Radius(composerControlRadius).
-					Cursor(ui.CursorPointer).Label("权限 " + mo.title)
+					Cursor(ui.CursorPointer).Label(locales.AutomationEditPermissionPrefix() + mo.title)
 				composerMenuRowState(row, tk, selected)
 				if row.Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
@@ -1167,7 +1166,7 @@ func (app *ChatApp) renderAutomationPermissionChip(c *ui.Context, tk *theme.Toke
 				}
 			}
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
-			display.Text(c, "无人值守没有审批方：需要确认的操作会被直接拒绝。",
+			display.Text(c, locales.AutomationEditUnattendedNoApprover(),
 				display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		})
 	})
@@ -1177,7 +1176,7 @@ func (app *ChatApp) renderAutomationPermissionChip(c *ui.Context, tk *theme.Toke
 func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, draft *automationContextDraft) {
 	options := app.automationModelOptions()
 
-	label := "跟随默认模型"
+	label := locales.AutomationEditFollowDefaultModel()
 	if draft.ModelProvider != "" && draft.ModelID != "" {
 		// 已保存但不在候选清单里的模型必须继续显示原值（与编辑页同一条规则：
 		// 不静默把用户的模型选择改成别的）。
@@ -1190,7 +1189,7 @@ func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, d
 		}
 	}
 
-	chip := automationChip(c, tk, app.automationPage.ModelMenuOpen, "选择模型")
+	chip := automationChip(c, tk, app.automationPage.ModelMenuOpen, locales.ComposerSelectModel())
 	chip.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			display.Icon(c, lucide.Cpu(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
@@ -1201,7 +1200,7 @@ func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, d
 
 	automationPopover(c, chip, &app.automationPage.ModelMenuOpen, true, func() {
 		ui.Column(c).Width(300).Gap(2).Children(func() {
-			display.Text(c, "执行模型", display.TextProps{
+			display.Text(c, locales.AutomationEditExecutionModel(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
@@ -1209,12 +1208,12 @@ func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, d
 			// 「跟随默认」永远是第一项：不固化模型时，运行时切模型任务也会跟着切。
 			followSelected := draft.ModelProvider == "" || draft.ModelID == ""
 			followRow := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(composerControlRadius).
-				Cursor(ui.CursorPointer).Label("跟随默认模型")
+				Cursor(ui.CursorPointer).Label(locales.AutomationEditFollowDefaultModel())
 			composerMenuRowState(followRow, tk, followSelected)
 			if followRow.Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.Sparkles(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-					display.Text(c, "跟随默认模型", display.TextProps{FontSize: FontSmall, Strong: followSelected})
+					display.Text(c, locales.AutomationEditFollowDefaultModel(), display.TextProps{FontSize: FontSmall, Strong: followSelected})
 					ui.Spacer(c)
 					if followSelected {
 						display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall})
@@ -1229,7 +1228,7 @@ func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, d
 			}
 
 			if len(options) == 0 {
-				display.Text(c, "尚未配置可用模型", display.TextProps{
+				display.Text(c, locales.AutomationEditNoModelsConfigured(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 				return
@@ -1242,7 +1241,7 @@ func (app *ChatApp) renderAutomationModelChip(c *ui.Context, tk *theme.Tokens, d
 						mo := m
 						selected := mo.ProviderID == draft.ModelProvider && mo.ModelID == draft.ModelID
 						row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(composerControlRadius).
-							Cursor(ui.CursorPointer).Label("模型 " + mo.ProviderName + "/" + mo.ModelName)
+							Cursor(ui.CursorPointer).Label(locales.AutomationEditModelPrefix() + mo.ProviderName + "/" + mo.ModelName)
 						composerMenuRowState(row, tk, selected)
 						if row.Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -1278,12 +1277,12 @@ func (app *ChatApp) renderAutomationThoughtChip(c *ui.Context, tk *theme.Tokens,
 		return
 	}
 
-	label := "默认档位"
+	label := locales.AutomationEditReasoningDefault()
 	if draft.ReasoningLevel != "" {
 		label = draft.ReasoningLevel
 	}
 
-	chip := automationChip(c, tk, app.automationPage.ThoughtMenuOpen, "思考档位")
+	chip := automationChip(c, tk, app.automationPage.ThoughtMenuOpen, locales.AutomationEditThoughtLevel())
 	chip.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
@@ -1294,7 +1293,7 @@ func (app *ChatApp) renderAutomationThoughtChip(c *ui.Context, tk *theme.Tokens,
 
 	automationPopover(c, chip, &app.automationPage.ThoughtMenuOpen, true, func() {
 		ui.Column(c).Width(200).Gap(2).Children(func() {
-			display.Text(c, "思考档位", display.TextProps{
+			display.Text(c, locales.AutomationEditThoughtLevel(), display.TextProps{
 				FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 			})
 			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
@@ -1303,11 +1302,11 @@ func (app *ChatApp) renderAutomationThoughtChip(c *ui.Context, tk *theme.Tokens,
 				level := lv
 				text := level
 				if text == "" {
-					text = "默认档位"
+					text = locales.AutomationEditReasoningDefault()
 				}
 				selected := draft.ReasoningLevel == level
 				row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(composerControlRadius).
-					Cursor(ui.CursorPointer).Label("思考档位 " + text)
+					Cursor(ui.CursorPointer).Label(locales.AutomationEditThoughtLevelPrefix() + text)
 				composerMenuRowState(row, tk, selected)
 				if row.Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {

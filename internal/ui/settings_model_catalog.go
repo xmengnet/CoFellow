@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // settingsProviderModels 模型目录：标题行（计数 + 获取列表 + 添加）+ 卡片列表。
@@ -19,18 +19,18 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Text(c, fmt.Sprintf("模型（%d）", len(p.Models)), display.TextProps{
+			display.Text(c, locales.SettingsModelCatalogCount(len(p.Models)), display.TextProps{
 				FontSize: FontSmall, Strong: true, Type: display.TextSecondary,
 			})
 			ui.Spacer(c)
 
-			fetchLabel := "获取列表"
+			fetchLabel := locales.SettingsModelCatalogFetch()
 			if d.IsFetchingModels {
-				fetchLabel = "获取中..."
+				fetchLabel = locales.SettingsModelCatalogFetching()
 			}
 			fetch := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 				Variant: action.Filled, Size: theme.Small,
-			}).Shrink(0).Label("获取模型列表")
+			}).Shrink(0).Label(locales.SettingsModelCatalogFetchLabel())
 			fetch.Children(func() {
 				display.Icon(c, lucide.RefreshCw(), display.IconProps{Size: 12}).TextColor(tk.Text)
 				display.Text(c, fetchLabel, display.TextProps{FontSize: FontCaption})
@@ -41,10 +41,10 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 
 			addModel := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 				Variant: action.Filled, Size: theme.Small,
-			}).Shrink(0).Label("添加模型")
+			}).Shrink(0).Label(locales.SettingsModelCatalogAdd())
 			addModel.Children(func() {
 				display.Icon(c, lucide.Plus(), display.IconProps{Size: 12}).TextColor(tk.Text)
-				display.Text(c, "添加模型", display.TextProps{FontSize: FontCaption})
+				display.Text(c, locales.SettingsModelCatalogAdd(), display.TextProps{FontSize: FontCaption})
 			})
 			if addModel.Clicked() {
 				app.OpenModelDialog(p.ID, "")
@@ -55,7 +55,7 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 			ui.Row(c).FillWidth().Padding(12, 14).Radius(tk.BorderRadius).Gap(8).
 				Border(1, tk.BorderSecondary).AlignItems(ui.Center).Children(func() {
 				display.Icon(c, lucide.Info(), display.IconProps{Size: 14}).TextColor(tk.TextTertiary)
-				display.Text(c, "暂无模型。可点「获取列表」从接口导入，或「添加模型」手工填写。",
+				display.Text(c, locales.SettingsModelCatalogEmpty(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2})
 			})
 			return
@@ -85,10 +85,10 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 				id    string
 				label string
 			}{
-				{"", fmt.Sprintf("全部 %d", len(p.Models))},
-				{config.ModelKindChat, fmt.Sprintf("对话 %d", len(chatModels))},
-				{config.ModelKindEmbedding, fmt.Sprintf("嵌入 %d", len(embeddingModels))},
-				{config.ModelKindTranscription, fmt.Sprintf("语音 %d", len(transcriptionModels))},
+				{"", locales.SettingsModelCatalogKindAll(len(p.Models))},
+				{config.ModelKindChat, locales.SettingsModelCatalogKindChat(len(chatModels))},
+				{config.ModelKindEmbedding, locales.SettingsModelCatalogKindEmbedding(len(embeddingModels))},
+				{config.ModelKindTranscription, locales.SettingsModelCatalogKindTranscription(len(transcriptionModels))},
 			}
 			labels := make([]string, len(kinds))
 			selected := 0
@@ -126,13 +126,13 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 			case config.ModelKindChat:
 				renderGroup(chatModels)
 				if len(chatModels) == 0 {
-					renderEmptyKind("这家供应商没有对话模型。")
+					renderEmptyKind(locales.SettingsModelCatalogNoChatModels())
 				}
 				return
 			case config.ModelKindEmbedding:
 				renderGroup(embeddingModels)
 				if len(embeddingModels) == 0 {
-					renderEmptyKind("这家供应商没有嵌入模型。到「设置 → 知识库」可以选择或手填嵌入模型。")
+					renderEmptyKind(locales.SettingsModelCatalogNoEmbeddingModels())
 				}
 				return
 			case config.ModelKindTranscription:
@@ -140,8 +140,7 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 				if len(transcriptionModels) == 0 {
 					// 这句话就是用户最容易卡住的地方：网关的 /models 常常
 					// 不列语音模型，手填才是唯一路径。
-					renderEmptyKind("这家供应商没有语音模型。多数网关的 /models 不返回语音模型；" +
-						"到「设置 → 语音」可以直接手填模型名（例如 mistral/voxtral-mini-latest）。")
+					renderEmptyKind(locales.SettingsModelCatalogNoTranscriptionModels())
 				}
 				return
 			}
@@ -151,10 +150,10 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 
 			if len(embeddingModels) > 0 {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Text(c, fmt.Sprintf("嵌入模型（%d）", len(embeddingModels)), display.TextProps{
+					display.Text(c, locales.SettingsModelCatalogEmbeddingGroup(len(embeddingModels)), display.TextProps{
 						FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 					})
-					display.Text(c, "不出现在聊天模型菜单，供知识库向量化使用", display.TextProps{
+					display.Text(c, locales.SettingsModelCatalogEmbeddingGroupHint(), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					})
 				})
@@ -167,10 +166,10 @@ func (app *ChatApp) settingsProviderModels(c *ui.Context, tk *theme.Tokens, p *c
 
 			if len(transcriptionModels) > 0 {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Text(c, fmt.Sprintf("语音识别模型（%d）", len(transcriptionModels)), display.TextProps{
+					display.Text(c, locales.SettingsModelCatalogTranscriptionGroup(len(transcriptionModels)), display.TextProps{
 						FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
 					})
-					display.Text(c, "不出现在聊天模型菜单，供输入框语音转文字使用", display.TextProps{
+					display.Text(c, locales.SettingsModelCatalogTranscriptionGroupHint(), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					})
 				})
@@ -210,7 +209,7 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 	}
 
 	card.Children(func() {
-		settingsToggle(c, tk, !model.Disabled, "启用模型 "+model.ID, func() {
+		settingsToggle(c, tk, !model.Disabled, locales.SettingsModelCatalogToggleModel(model.ID), func() {
 			app.ToggleModelEnabled(provider.ID, model.ID)
 		})
 
@@ -220,7 +219,7 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 		cell := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).
 			Padding(0, 4).Radius(tk.BorderRadiusSM).
 			AlignItems(ui.Center).Justify(ui.Start).Gap(6).
-			Cursor(ui.CursorPointer).Label("选择模型 " + model.ID)
+			Cursor(ui.CursorPointer).Label(locales.SettingsModelCatalogSelectModel(model.ID))
 		cell.Children(func() {
 			if selected {
 				display.Icon(c, lucide.Check(), display.IconProps{Size: 13}).TextColor(tk.Primary)
@@ -244,12 +243,12 @@ func (app *ChatApp) settingsModelCard(c *ui.Context, tk *theme.Tokens, model con
 		}
 
 		if action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
-			Size: theme.Small, Title: "编辑模型 " + model.ID,
+			Size: theme.Small, Title: locales.SettingsModelCatalogEditModel(model.ID),
 		}).Clicked() {
 			app.OpenModelDialog(provider.ID, model.ID)
 		}
 		if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-			Size: theme.Small, Title: "删除模型 " + model.ID, Danger: true,
+			Size: theme.Small, Title: locales.SettingsModelCatalogDeleteModel(model.ID), Danger: true,
 		}).Clicked() {
 			app.DeleteDraftModel(provider.ID, model.ID)
 		}
@@ -268,22 +267,22 @@ func (app *ChatApp) settingsModelTestButton(c *ui.Context, tk *theme.Tokens, pro
 	result, hasResult := d.ModelTestResults[key]
 
 	icon := lucide.Zap()
-	title := "测试模型 " + modelID
+	title := locales.SettingsModelCatalogTestModel(modelID)
 	color := tk.TextTertiary
 	danger := false
 
 	switch {
 	case testing:
 		icon = lucide.LoaderCircle()
-		title = "正在测试 " + modelID
+		title = locales.SettingsModelCatalogTestingModel(modelID)
 		color = tk.Primary
 	case hasResult && result.Success:
 		icon = lucide.CheckCircle()
-		title = "连接成功 · " + result.Message
+		title = locales.SettingsModelCatalogTestSuccess(result.Message)
 		color = tk.Success
 	case hasResult:
 		icon = lucide.XCircle()
-		title = "连接失败 · " + result.Message
+		title = locales.SettingsModelCatalogTestFailed(result.Message)
 		color = tk.Error
 		danger = true
 	}
@@ -356,7 +355,7 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 		// 否则会显示成「无工具 + 上下文 0」，看起来像坏掉的条目。
 		return []modelBadgeSpec{{
 			Icon:  lucide.Database(),
-			Label: "嵌入模型（供知识库向量化）",
+			Label: locales.SettingsModelCatalogBadgeEmbedding(),
 		}}
 	}
 	if m.IsTranscription() {
@@ -364,7 +363,7 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 		// 而是只服务于输入框录音转文字的专用模型。
 		return []modelBadgeSpec{{
 			Icon:  lucide.Mic(),
-			Label: "语音识别模型（供输入框语音转文字）",
+			Label: locales.SettingsModelCatalogBadgeTranscription(),
 		}}
 	}
 
@@ -374,26 +373,26 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 	if m.ContextWindow > 0 || m.MaxOutputTokens > 0 {
 		parts := make([]string, 0, 2)
 		if m.ContextWindow > 0 {
-			parts = append(parts, "上下文 "+formatTokenCount(m.ContextWindow))
+			parts = append(parts, locales.SettingsModelCatalogBadgeContext(formatTokenCount(m.ContextWindow)))
 		}
 		if m.MaxOutputTokens > 0 {
-			parts = append(parts, "输出 "+formatTokenCount(m.MaxOutputTokens))
+			parts = append(parts, locales.SettingsModelCatalogBadgeOutput(formatTokenCount(m.MaxOutputTokens)))
 		}
 		out = append(out, modelBadgeSpec{Icon: lucide.Gauge(), Label: strings.Join(parts, " · ")})
 	}
 	if m.SupportsVision {
 		out = append(out, modelBadgeSpec{
-			Icon: lucide.Eye(), Label: "支持视觉输入", Kind: modelBadgeVision,
+			Icon: lucide.Eye(), Label: locales.SettingsModelCatalogBadgeVision(), Kind: modelBadgeVision,
 		})
 	}
 	if m.SupportsImageOutput {
 		out = append(out, modelBadgeSpec{
-			Icon: lucide.Image(), Label: "回复中可生成图片", Kind: modelBadgeImage,
+			Icon: lucide.Image(), Label: locales.SettingsModelCatalogBadgeImageOutput(), Kind: modelBadgeImage,
 		})
 	}
 	if m.ImageGeneration {
 		out = append(out, modelBadgeSpec{
-			Icon: lucide.ImagePlus(), Label: "纯图片模型（独立图片端点）", Kind: modelBadgeImage,
+			Icon: lucide.ImagePlus(), Label: locales.SettingsModelCatalogBadgeImageGeneration(), Kind: modelBadgeImage,
 		})
 	}
 	if spec, ok := reasoningBadge(m); ok {
@@ -401,11 +400,11 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 	}
 	if m.SupportsTools {
 		out = append(out, modelBadgeSpec{
-			Icon: lucide.Wrench(), Label: "支持工具调用", Kind: modelBadgeTools,
+			Icon: lucide.Wrench(), Label: locales.SettingsModelCatalogBadgeTools(), Kind: modelBadgeTools,
 		})
 	} else {
 		out = append(out, modelBadgeSpec{
-			Icon: lucide.WrenchOff(), Label: "不支持工具调用",
+			Icon: lucide.WrenchOff(), Label: locales.SettingsModelCatalogBadgeNoTools(),
 		})
 	}
 	return out
@@ -416,17 +415,17 @@ func modelBadges(m config.ModelSpec) []modelBadgeSpec {
 func reasoningBadge(m config.ModelSpec) (modelBadgeSpec, bool) {
 	suffix := ""
 	if label := reasoningSourceLabel(m.ReasoningSource); label != "" {
-		suffix = "（来源：" + label + "）"
+		suffix = locales.SettingsModelCatalogBadgeSource(label)
 	}
 	switch config.EffectiveReasoningMode(m) {
 	case config.ModelReasoningModeToggle:
-		return modelBadgeSpec{Icon: lucide.Brain(), Label: "思考开关" + suffix, Kind: modelBadgeReasoning}, true
+		return modelBadgeSpec{Icon: lucide.Brain(), Label: locales.SettingsModelCatalogBadgeReasoningToggle() + suffix, Kind: modelBadgeReasoning}, true
 	case config.ModelReasoningModeAlways:
-		return modelBadgeSpec{Icon: lucide.Brain(), Label: "始终思考" + suffix, Kind: modelBadgeReasoning}, true
+		return modelBadgeSpec{Icon: lucide.Brain(), Label: locales.SettingsModelCatalogBadgeReasoningAlways() + suffix, Kind: modelBadgeReasoning}, true
 	case config.ModelReasoningModeBudget, config.ModelReasoningModeLevels:
-		label := "思考档位"
+		label := locales.SettingsModelCatalogBadgeReasoningLevels()
 		if len(m.ReasoningLevels) > 0 {
-			label += "：" + strings.Join(m.ReasoningLevels, " / ")
+			label = locales.SettingsModelCatalogBadgeReasoningLevelsWith(strings.Join(m.ReasoningLevels, " / "))
 		}
 		return modelBadgeSpec{Icon: lucide.Brain(), Label: label + suffix, Kind: modelBadgeReasoning}, true
 	}

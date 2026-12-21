@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/locales"
 )
 
 // PluginStoreViewMode 插件商店的主视图状态
@@ -29,9 +31,11 @@ const (
 
 // 商店列表的两个分类区块（对齐原版「应用插件 / 开发者工具」分组）。
 const (
-	PluginSectionFeatured = "推荐"
-	PluginSectionApps     = "应用插件"
-	PluginSectionDev      = "开发者工具"
+	// 分区身份用稳定 ID；展示名走 pluginSectionLabel()，切语言不会改坏
+	// map key、折叠状态与排序。
+	PluginSectionFeatured = "featured"
+	PluginSectionApps     = "apps"
+	PluginSectionDev      = "dev"
 )
 
 // pluginListPageSize 每个分组首屏渲染的条目数。
@@ -407,7 +411,7 @@ func (app *ChatApp) OpenPluginUserConfig(entry plugin.MarketplaceEntry) {
 
 	manifest := app.manifestForEntry(entry)
 	if manifest == nil || len(manifest.UserConfig) == 0 {
-		app.PluginStoreState.StatusNotice = fmt.Sprintf("%s 没有可配置项", displayNameOf(entry))
+		app.PluginStoreState.StatusNotice = locales.PluginStoreNoConfigurableItems(displayNameOf(entry))
 		app.PluginStoreState.NoticeIsError = true
 		return
 	}
@@ -479,14 +483,14 @@ func (app *ChatApp) SavePluginUserConfig() {
 		}
 		if value == "" {
 			if field.Item.Required {
-				state.UserConfigError = fmt.Sprintf("请填写必填项「%s」", userConfigLabel(field))
+				state.UserConfigError = locales.PluginStoreRequiredFieldMissing(userConfigLabel(field))
 				return
 			}
 			continue
 		}
 		if strings.EqualFold(field.Item.Type, "number") {
 			if _, err := strconv.ParseFloat(value, 64); err != nil {
-				state.UserConfigError = fmt.Sprintf("「%s」需要是数字", userConfigLabel(field))
+				state.UserConfigError = locales.PluginStoreFieldMustBeNumber(userConfigLabel(field))
 				return
 			}
 		}
@@ -494,13 +498,13 @@ func (app *ChatApp) SavePluginUserConfig() {
 	}
 
 	if err := app.PluginStore.SetPluginUserConfig(state.UserConfigPluginID, cfg); err != nil {
-		state.UserConfigError = fmt.Sprintf("保存配置失败：%v", err)
+		state.UserConfigError = locales.PluginStoreSaveConfigFailed(err.Error())
 		return
 	}
 
 	name := state.UserConfigPluginID
 	app.ClosePluginUserConfig()
-	app.flashSuccess("配置已保存", name)
+	app.flashSuccess(locales.PluginStoreConfigSaved(), name)
 	app.refreshInstalledIndex()
 }
 
@@ -637,26 +641,26 @@ func (app *ChatApp) TogglePluginEnable(pluginID string) {
 			SourceType:  "builtin",
 		}
 		if err := app.PluginStore.SaveInstalled(record); err != nil {
-			app.flashError(fmt.Sprintf("更新启用状态失败: %v", err))
+			app.flashError(locales.PluginStoreUpdateEnableStateFailed(err.Error()))
 			return
 		}
 		_ = app.PluginStore.SetPluginEnabledPersistent(pluginID, false)
-		app.flashSuccess("插件已停用", displayNameOf(entry))
+		app.flashSuccess(locales.PluginStorePluginDisabled(), displayNameOf(entry))
 		app.refreshInstalledIndex()
 		return
 	}
 
 	newEnabled := !inst.Enabled
 	if err := app.PluginStore.SetPluginEnabledPersistent(pluginID, newEnabled); err != nil {
-		app.flashError(fmt.Sprintf("更新启用状态失败: %v", err))
+		app.flashError(locales.PluginStoreUpdateEnableStateFailed(err.Error()))
 		return
 	}
 
-	state := "已停用"
+	title := locales.PluginStorePluginDisabled()
 	if newEnabled {
-		state = "已启用"
+		title = locales.PluginStorePluginEnabled()
 	}
-	app.flashSuccess("插件"+state, inst.Name)
+	app.flashSuccess(title, inst.Name)
 	app.refreshInstalledIndex()
 }
 
@@ -673,14 +677,14 @@ func (app *ChatApp) TogglePluginEnableForScope(p plugin.EffectivePlugin) {
 	}
 	next := !p.Enabled
 	if err := app.PluginStore.SetPluginEnabledForWorkspace(key, p.ID, next); err != nil {
-		app.flashError(fmt.Sprintf("更新项目插件状态失败: %v", err))
+		app.flashError(locales.PluginStoreUpdateProjectPluginStateFailed(err.Error()))
 		return
 	}
-	state := "已停用"
+	title := locales.PluginStorePluginDisabledInProject()
 	if next {
-		state = "已启用"
+		title = locales.PluginStorePluginEnabledInProject()
 	}
-	app.flashSuccess("插件"+state+"（本项目）", app.pluginDisplayName(p.Name))
+	app.flashSuccess(title, app.pluginDisplayName(p.Name))
 	app.refreshInstalledIndex()
 }
 
@@ -690,10 +694,10 @@ func (app *ChatApp) ClearPluginWorkspaceOverride(pluginID string) {
 		return
 	}
 	if err := app.PluginStore.ClearPluginWorkspaceOverrides(app.pluginScopeKey(), pluginID); err != nil {
-		app.flashError(fmt.Sprintf("恢复用户默认失败: %v", err))
+		app.flashError(locales.PluginStoreRestoreDefaultFailed(err.Error()))
 		return
 	}
-	app.flashSuccess("已恢复用户默认", "")
+	app.flashSuccess(locales.PluginStoreRestoredUserDefault(), "")
 	app.refreshInstalledIndex()
 }
 
@@ -718,9 +722,9 @@ func (app *ChatApp) installPlugin(entry plugin.MarketplaceEntry, updating bool) 
 	state.UpdatingID = ""
 	if updating {
 		state.UpdatingID = entry.Name
-		state.StatusNotice = fmt.Sprintf("正在更新 %s 到 %s …", displayNameOf(entry), entry.Version)
+		state.StatusNotice = locales.PluginStoreUpdatingTo(displayNameOf(entry), entry.Version)
 	} else {
-		state.StatusNotice = fmt.Sprintf("正在安装 %s …", displayNameOf(entry))
+		state.StatusNotice = locales.PluginStoreInstalling(displayNameOf(entry))
 	}
 	state.NoticeIsError = false
 
@@ -738,18 +742,20 @@ func (app *ChatApp) installPlugin(entry plugin.MarketplaceEntry, updating bool) 
 			state.InstallingID = ""
 			state.UpdatingID = ""
 			if err != nil {
-				action := "安装"
+				action := locales.PluginStoreActionInstall()
 				if updating {
-					action = "更新"
+					action = locales.PluginStoreActionUpdate()
 				}
-				state.StatusNotice = fmt.Sprintf("%s %s 失败：%v", action, displayNameOf(entry), err)
+				state.StatusNotice = locales.PluginStoreActionFailed(action, displayNameOf(entry), err.Error())
 				state.NoticeIsError = true
 				return
 			}
 			if updating {
-				app.flashSuccess("插件已更新", fmt.Sprintf("%s 已更新到 %s", displayNameOf(entry), entry.Version))
+				app.flashSuccess(locales.PluginStorePluginUpdated(),
+					locales.PluginStoreUpdatedTo(displayNameOf(entry), entry.Version))
 			} else {
-				app.flashSuccess("插件已安装", fmt.Sprintf("%s：%s", displayNameOf(entry), outcome.Mode))
+				app.flashSuccess(locales.PluginStorePluginInstalled(),
+					locales.PluginStoreInstalledWithMode(displayNameOf(entry), outcome.Mode))
 			}
 			app.refreshInstalledIndex()
 		})
@@ -780,7 +786,7 @@ func (app *ChatApp) UninstallPlugin(pluginID string) {
 	}
 	_ = app.PluginStore.RemoveInstalled(pluginID)
 	_ = app.PluginStore.SetPluginEnabledPersistent(pluginID, false)
-	app.flashSuccess("插件已卸载", pluginID)
+	app.flashSuccess(locales.PluginStorePluginUninstalled(), pluginID)
 	app.refreshInstalledIndex()
 	if app.PluginStoreState.ViewMode == PluginViewDetail {
 		app.PluginStoreState.ViewMode = PluginViewStore
@@ -797,7 +803,8 @@ func (app *ChatApp) ScanExternalAgents() {
 		app.Dispatcher(func() {
 			app.PluginStoreState.DiscoveredLocal = results
 			app.PluginStoreState.IsScanningLocal = false
-			app.flashSuccess("扫描完成", fmt.Sprintf("发现 %d 个外部 Agent 本地插件", len(results)))
+			app.flashSuccess(locales.PluginStoreScanComplete(),
+				locales.PluginStoreFoundExternalPlugins(len(results)))
 		})
 	}()
 }
@@ -807,11 +814,12 @@ func (app *ChatApp) ImportExternalPlugin(candidate plugin.DiscoveredLocalPlugin,
 	app.InitPluginStore()
 	rec, err := plugin.ImportLocalPlugin(app.PluginStore, candidate, mode)
 	if err != nil {
-		app.flashError(fmt.Sprintf("导入失败: %v", err))
+		app.flashError(locales.PluginStoreImportFailed(err.Error()))
 		return
 	}
 
-	app.flashSuccess("插件已导入", fmt.Sprintf("%s（%s 模式）", rec.Name, mode))
+	app.flashSuccess(locales.PluginStorePluginImported(),
+		locales.PluginStoreImportedWithMode(rec.Name, string(mode)))
 	app.refreshInstalledIndex()
 }
 
@@ -961,11 +969,11 @@ func (app *ChatApp) MarketplaceSources() []MarketplaceSourceItem {
 func marketplaceDisplayName(r plugin.KnownMarketplaceRecord) string {
 	switch r.ID {
 	case plugin.BuiltinMarketplaceID:
-		return "CoFellow 官方市场"
+		return locales.PluginStoreCoFellowOfficialMarket()
 	case plugin.OfficialMarketplaceID:
-		return "ZCode 官方市场"
+		return locales.PluginStoreZCodeOfficialMarket()
 	case plugin.ClaudeMarketplaceID:
-		return "Claude Code 插件"
+		return locales.PluginStoreClaudeCodePlugins()
 	}
 	if strings.TrimSpace(r.Name) != "" {
 		return r.Name
@@ -989,12 +997,13 @@ func (app *ChatApp) RefreshMarketplaceSource(id string) {
 		app.Dispatcher(func() {
 			app.PluginStoreState.RefreshingSource = ""
 			if err != nil {
-				app.flashError(fmt.Sprintf("刷新 %s 失败：%v", id, err))
+				app.flashError(locales.PluginStoreRefreshSourceFailed(id, err.Error()))
 				return
 			}
 			app.loadCatalogs()
 			app.refreshInstalledIndex()
-			app.flashSuccess("市场源已刷新", fmt.Sprintf("%s（%d 个插件）", id, len(catalog.Plugins)))
+			app.flashSuccess(locales.PluginStoreSourceRefreshed(),
+				locales.PluginStoreSourceWithPluginCount(id, len(catalog.Plugins)))
 		})
 	}()
 }
@@ -1006,17 +1015,17 @@ func (app *ChatApp) RemoveMarketplaceSource(id string) {
 		return
 	}
 	if plugin.IsProtectedMarketplace(id) {
-		app.flashError("官方内置市场不能删除")
+		app.flashError(locales.PluginStoreBuiltinMarketCannotDelete())
 		return
 	}
 	if err := app.PluginStore.RemoveMarketplace(id); err != nil {
-		app.flashError(fmt.Sprintf("删除市场源失败：%v", err))
+		app.flashError(locales.PluginStoreRemoveSourceFailed(err.Error()))
 		return
 	}
 	app.PluginStoreState.Catalogs = nil
 	app.loadCatalogs()
 	app.refreshInstalledIndex()
-	app.flashSuccess("市场源已删除", id)
+	app.flashSuccess(locales.PluginStoreSourceRemoved(), id)
 }
 
 // OpenAddMarketModal 打开「添加插件市场」弹窗并清空上次的输入与错误。
@@ -1058,12 +1067,12 @@ func (app *ChatApp) SubmitAddMarket() {
 		id = deriveMarketplaceID(source)
 	}
 	if id == "" {
-		state.AddMarketError = "无法从地址推导市场 id，请手动填写"
+		state.AddMarketError = locales.PluginStoreCannotDeriveMarketID()
 		return
 	}
 	for _, existing := range app.PluginStore.ListMarketplaces() {
 		if existing.ID == id {
-			state.AddMarketError = fmt.Sprintf("市场 id %q 已存在", id)
+			state.AddMarketError = locales.PluginStoreMarketIDExists(id)
 			return
 		}
 	}
@@ -1080,7 +1089,7 @@ func (app *ChatApp) SubmitAddMarket() {
 	}
 	if err := store.AddMarketplace(record); err != nil {
 		state.AddMarketBusy = false
-		state.AddMarketError = fmt.Sprintf("登记市场失败：%v", err)
+		state.AddMarketError = locales.PluginStoreRegisterMarketFailed(err.Error())
 		return
 	}
 
@@ -1095,14 +1104,15 @@ func (app *ChatApp) SubmitAddMarket() {
 				// 登记成功但拉不到目录：保留记录会让用户看到一行永远空白的市场，
 				// 直接回滚更诚实——失败这件事在弹窗里已经说清楚了。
 				_ = store.RemoveMarketplace(id)
-				state.AddMarketError = fmt.Sprintf("无法读取市场目录：%v", refreshErr)
+				state.AddMarketError = locales.PluginStoreReadMarketCatalogFailed(refreshErr.Error())
 				return
 			}
 			app.CloseAddMarketModal()
 			app.PluginStoreState.Catalogs = nil
 			app.loadCatalogs()
 			app.refreshInstalledIndex()
-			app.flashSuccess("市场源已添加", fmt.Sprintf("%s（%d 个插件）", id, len(catalog.Plugins)))
+			app.flashSuccess(locales.PluginStoreSourceAdded(),
+				locales.PluginStoreSourceWithPluginCount(id, len(catalog.Plugins)))
 		})
 	}()
 }
@@ -1115,7 +1125,7 @@ func (app *ChatApp) SubmitAddMarket() {
 func parseMarketplaceInput(raw string) (plugin.MarketplaceSource, error) {
 	input := strings.TrimSpace(raw)
 	if input == "" {
-		return plugin.MarketplaceSource{}, fmt.Errorf("请填写市场地址")
+		return plugin.MarketplaceSource{}, errors.New(locales.PluginStoreEnterMarketAddress())
 	}
 
 	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
@@ -1141,8 +1151,7 @@ func parseMarketplaceInput(raw string) (plugin.MarketplaceSource, error) {
 		}, nil
 	}
 
-	return plugin.MarketplaceSource{}, fmt.Errorf(
-		"无法识别的地址：请填写 https 市场目录地址、GitHub 仓库（owner/repo）或本地绝对路径")
+	return plugin.MarketplaceSource{}, errors.New(locales.PluginStoreUnrecognizedAddress())
 }
 
 // deriveMarketplaceID 用地址推导一个稳定的市场 id。
@@ -1208,7 +1217,7 @@ func (app *ChatApp) FetchCatalogs() {
 		return
 	}
 	app.PluginStoreState.IsFetchingCatalogs = true
-	app.PluginStoreState.StatusNotice = "正在拉取市场目录…"
+	app.PluginStoreState.StatusNotice = locales.PluginStoreFetchingCatalogs()
 	app.PluginStoreState.NoticeIsError = false
 
 	store := app.PluginStore
@@ -1225,10 +1234,10 @@ func (app *ChatApp) FetchCatalogs() {
 			app.refreshInstalledIndex()
 
 			if refreshed == 0 {
-				app.flashError(fmt.Sprintf("拉取市场目录失败：%v", err))
+				app.flashError(locales.PluginStoreFetchCatalogsFailed(err.Error()))
 				return
 			}
-			app.flashSuccess("市场目录已拉取", fmt.Sprintf("%d 个市场", refreshed))
+			app.flashSuccess(locales.PluginStoreCatalogsFetched(), locales.PluginStoreMarketCount(refreshed))
 		})
 	}()
 }
@@ -1284,10 +1293,10 @@ func (state *PluginStoreState) cloudCatalog() *plugin.MarketplaceManifest {
 // CatalogDiagnostic 返回当前目录装载状态，用于空态提示。
 func (state *PluginStoreState) CatalogDiagnostic() string {
 	if len(state.Catalogs) == 0 {
-		return "本机没有 ZCode 的插件目录快照（~/.zcode/cli/plugins/marketplaces 不存在或为空）"
+		return locales.PluginStoreNoLocalCatalogSnapshot()
 	}
 	if state.officialCatalog() == nil {
-		return "官方市场目录缺失，仅显示个人来源插件"
+		return locales.PluginStoreOfficialCatalogMissing()
 	}
 	return ""
 }
@@ -1318,26 +1327,33 @@ func categoryOf(entry plugin.MarketplaceEntry) string {
 // 默认给高频的几个，其余折进「更多分类」。
 const pluginCategoryChipLimit = 7
 
-// pluginCategoryLabels 是商店分类筛选器的固定顺序：中文标签 → 目录里的分类值。
+// pluginCategoryEntry 是分类筛选器的一项：目录里的分类值 → 展示标签。
+type pluginCategoryEntry struct {
+	Key   string
+	Label string
+}
+
+// pluginCategoryLabels 是商店分类筛选器的固定顺序：目录分类值 → 展示标签。
 //
 // 顺序是特意排的：日常使用频率高的（开发者工具、生产力）在前，
 // 「其它」兜底放最后。分类值来自官方 ZCode 目录与云端市场，两边一致。
-var pluginCategoryLabels = []struct {
-	Key   string
-	Label string
-}{
-	{"", "全部"},
-	{"developer-tools", "开发者工具"},
-	{"productivity", "生产力"},
-	{"utilities", "实用工具"},
-	{"design", "设计"},
-	{"finance", "金融"},
-	{"游戏/3D", "游戏 / 3D"},
+//
+// 用函数而不是包级变量：标签要跟随当前语言，包级变量会在 init 时把语言固化。
+func pluginCategoryLabels() []pluginCategoryEntry {
+	return []pluginCategoryEntry{
+		{Key: "", Label: locales.PluginStoreCategoryAll()},
+		{Key: "developer-tools", Label: locales.PluginStoreCategoryDeveloperTools()},
+		{Key: "productivity", Label: locales.PluginStoreCategoryProductivity()},
+		{Key: "utilities", Label: locales.PluginStoreCategoryUtilities()},
+		{Key: "design", Label: locales.PluginStoreCategoryDesign()},
+		{Key: "finance", Label: locales.PluginStoreCategoryFinance()},
+		{Key: "游戏/3D", Label: locales.PluginStoreCategoryGames3D()},
+	}
 }
 
-// pluginCategoryLabel 把分类值翻成中文标签；未知分类原样返回。
+// pluginCategoryLabel 把分类值翻成当前语言的标签；未知分类原样返回。
 func pluginCategoryLabel(category string) string {
-	for _, item := range pluginCategoryLabels {
+	for _, item := range pluginCategoryLabels() {
 		if item.Key == category {
 			return item.Label
 		}
@@ -1364,7 +1380,7 @@ func (state *PluginStoreState) AvailableCategories() []string {
 
 	available := []string{""}
 	seen := make(map[string]bool, len(counts))
-	for _, item := range pluginCategoryLabels {
+	for _, item := range pluginCategoryLabels() {
 		if item.Key == "" {
 			continue
 		}
@@ -1650,6 +1666,19 @@ func (state *PluginStoreState) featuredEntries(entries []sourcedEntry) ([]source
 //
 // 每个分组带 Total（真实条目数）与 HasMore（是否还有未渲染的页），UI 据此渲染
 // 「显示更多（还剩 N）」。搜索时不分页：命中结果通常很少，且用户明确想要全部。
+// pluginSectionLabel 返回插件市场分区的展示名（随界面语言）。
+func pluginSectionLabel(name string) string {
+	switch name {
+	case PluginSectionFeatured:
+		return locales.PluginStoreSectionFeatured()
+	case PluginSectionApps:
+		return locales.PluginStoreSectionApps()
+	case PluginSectionDev:
+		return locales.PluginStoreSectionDev()
+	}
+	return name
+}
+
 func (state *PluginStoreState) GroupedPlugins() []PluginSection {
 	entries := state.FilterSourcedPlugins()
 	buckets := map[string][]sourcedEntry{}

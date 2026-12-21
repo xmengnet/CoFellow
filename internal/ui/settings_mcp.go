@@ -21,6 +21,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools/mcp"
+	"liyp.cc/cofellow/locales"
 )
 
 // MCPStatusItem 是运行时 MCP 状态快照的 UI 视图。
@@ -61,50 +62,68 @@ func mcpStatusTagLabel(st MCPStatusItem, known, disabled bool) (string, display.
 	// 配置已停用时先显示「已停用」：热重载约有 1 秒延迟，不能让用户在
 	// 关掉开关后还看到「已连接」而以为没生效。
 	if disabled {
-		return "已停用", display.TagGray
+		return locales.SettingsMCPStatusDisabled(), display.TagGray
 	}
 	if !known {
-		return "未连接", display.TagGray
+		return locales.SettingsMCPStatusDisconnected(), display.TagGray
 	}
 	switch st.State {
 	case "connected":
-		return fmt.Sprintf("已连接 · %d 个工具", st.ToolCount), display.TagGreen
+		return locales.SettingsMCPStatusConnected(st.ToolCount), display.TagGreen
 	case "connecting":
-		return "连接中…", display.TagBlue
+		return locales.SettingsMCPStatusConnecting(), display.TagBlue
 	case "failed":
-		return "连接失败", display.TagRed
+		return locales.SettingsMCPStatusFailed(), display.TagRed
 	case "needs_auth":
-		return "需要授权", display.TagWarning
+		return locales.SettingsMCPStatusNeedsAuth(), display.TagWarning
 	case "disabled":
-		return "已停用", display.TagGray
+		return locales.SettingsMCPStatusDisabled(), display.TagGray
 	case "out_of_scope":
-		return "不在当前项目", display.TagGray
+		return locales.SettingsMCPStatusOutOfScope(), display.TagGray
 	default:
-		return "未连接", display.TagGray
+		return locales.SettingsMCPStatusDisconnected(), display.TagGray
 	}
 }
 
 // mcpTransportOption 是表单里的传输类型选项。HTTP 指 Streamable HTTP，
 // SSE 指 legacy HTTP+SSE；两者都需要 URL 与可选鉴权请求头。
+//
+// 只保留稳定 ID：标签与说明按当前界面语言解析，包级 var 会在 init 时把
+// 当时的语言固化下来。
 type mcpTransportOption struct {
-	ID    string
-	Label string
-	Hint  string
+	ID string
 }
 
 var mcpTransportOptions = []mcpTransportOption{
-	{ID: "stdio", Label: "本地 stdio", Hint: "通过 Command / Args 启动本地子进程，适合 npx、uvx 与本地二进制。"},
-	{ID: "http", Label: "Streamable HTTP", Hint: "直接请求远程 MCP 端点，支持用 Headers 填写 Bearer Token / API Key。"},
-	{ID: "sse", Label: "Legacy SSE", Hint: "兼容旧版 HTTP+SSE 服务，鉴权头会同时带到长连接与消息 POST。"},
+	{ID: "stdio"},
+	{ID: "http"},
+	{ID: "sse"},
 }
 
-func mcpTransportHint(id string) string {
-	for _, option := range mcpTransportOptions {
-		if option.ID == id {
-			return option.Hint
-		}
+// mcpTransportLabel 返回传输类型在分段控件上的标签。
+func mcpTransportLabel(id string) string {
+	switch id {
+	case "stdio":
+		return locales.SettingsMCPTransportStdio()
+	case "http":
+		return "Streamable HTTP"
+	case "sse":
+		return "Legacy SSE"
 	}
-	return mcpTransportOptions[0].Hint
+	return id
+}
+
+// mcpTransportHint 返回传输类型的一句话说明。
+func mcpTransportHint(id string) string {
+	switch id {
+	case "stdio":
+		return locales.SettingsMCPTransportStdioHint()
+	case "http":
+		return locales.SettingsMCPTransportHTTPHint()
+	case "sse":
+		return locales.SettingsMCPTransportSSEHint()
+	}
+	return locales.SettingsMCPTransportStdioHint()
 }
 
 // normalizeMCPTransportType 把配置里的传输别名收敛到表单三选一。
@@ -122,14 +141,21 @@ func normalizeMCPTransportType(raw string) string {
 }
 
 var mcpProtocolOptions = []struct {
-	ID    string
-	Label string
+	ID string
 }{
-	{ID: "auto", Label: "自动协商"},
-	{ID: "2024-11-05", Label: "2024-11-05"},
-	{ID: "2025-03-26", Label: "2025-03-26"},
-	{ID: "2025-06-18", Label: "2025-06-18"},
-	{ID: "2026-07-28", Label: "2026-07-28"},
+	{ID: "auto"},
+	{ID: "2024-11-05"},
+	{ID: "2025-03-26"},
+	{ID: "2025-06-18"},
+	{ID: "2026-07-28"},
+}
+
+// mcpProtocolLabel 返回协议版本选项的标签；具体版本号本身不翻译。
+func mcpProtocolLabel(id string) string {
+	if id == "auto" {
+		return locales.SettingsMCPProtocolAuto()
+	}
+	return id
 }
 
 // renderSettingsMCP 渲染「设置 → MCP 服务器」可视化管理面板
@@ -148,8 +174,8 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 
 	app.settingsScrollBody(c, func() {
 		// 1. 页面标题与简述
-		settingsPageIntro(c, "MCP 服务器",
-			"通过标准 Model Context Protocol 扩展外部工具：支持本地 stdio、Streamable HTTP 与 legacy SSE。")
+		settingsPageIntro(c, locales.SettingsMCPTitle(),
+			locales.SettingsMCPIntro())
 
 		// 2. 联网搜索已收进内置插件：本页只保留入口，配置统一在插件弹窗里。
 		app.renderWebSearchPluginPointer(c, tk)
@@ -158,7 +184,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 				field.Input(c, &d.MCPManager.SearchQuery, field.InputProps{
-					Placeholder: "搜索 MCP 服务器名称或命令...",
+					Placeholder: locales.SettingsMCPSearchPlaceholder(),
 					Size:        formFieldSize,
 				})
 			})
@@ -168,7 +194,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 			}).Label("Add MCP Server")
 			addBtn.Children(func() {
 				display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "添加服务器", display.TextProps{FontSize: FontBody}).
+				display.Text(c, locales.SettingsMCPAddServer(), display.TextProps{FontSize: FontBody}).
 					TextColor(tk.PrimaryForeground)
 			})
 			if addBtn.Clicked() {
@@ -204,7 +230,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 			}).Label("Import MCP JSON")
 			importBtn.Children(func() {
 				display.Icon(c, lucide.FileJson(), display.IconProps{Size: display.IconSmall})
-				display.Text(c, "导入 JSON", display.TextProps{FontSize: FontBody})
+				display.Text(c, locales.SettingsMCPImportJSON(), display.TextProps{FontSize: FontBody})
 			})
 			if importBtn.Clicked() {
 				d.MCPManager.ImportModalOpen = true
@@ -227,13 +253,13 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 		}
 		sort.Strings(keys)
 
-		settingsCardGroup(c, tk, fmt.Sprintf("已配置服务器 (%d)", len(d.MCPServers)),
-			"在此管理已注册的 MCP 进程配置。修改或启停后将即时保存并应用。", func() {
+		settingsCardGroup(c, tk, locales.SettingsMCPConfiguredCount(len(d.MCPServers)),
+			locales.SettingsMCPConfiguredDesc(), func() {
 				if len(keys) == 0 {
 					display.Empty(c, display.EmptyProps{
 						Icon:        lucide.Plug(),
-						Title:       "暂无配置的 MCP 服务器",
-						Description: "点击上方「添加服务器」或「导入 JSON」创建。",
+						Title:       locales.SettingsMCPEmpty(),
+						Description: locales.SettingsMCPEmptyDesc(),
 					})
 					return
 				}
@@ -279,7 +305,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 								label, color := mcpStatusTagLabel(status, hasStatus, srv.Disabled)
 								display.Tag(c, label, display.TagProps{Size: theme.Small, Color: color})
 								if len(srv.Env) > 0 {
-									display.Text(c, fmt.Sprintf("· %d 个环境变量", len(srv.Env)), display.TextProps{
+									display.Text(c, locales.SettingsMCPEnvCount(len(srv.Env)), display.TextProps{
 										FontSize: FontCaption, Type: display.TextSecondary,
 									})
 								}
@@ -302,7 +328,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							if st, ok := statusByName[serverKey]; ok && st.State != "out_of_scope" {
 								switch {
 								case st.State == "needs_auth":
-									display.Text(c, "需要授权：在「请求头」中填写 Authorization / API Key 后重连。",
+									display.Text(c, locales.SettingsMCPNeedsAuthHint(),
 										display.TextProps{FontSize: FontCaption, Type: display.TextWarning, Rows: 2})
 								case strings.TrimSpace(st.Error) != "":
 									display.Text(c, st.Error, display.TextProps{
@@ -318,7 +344,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							if st, ok := statusByName[serverKey]; ok && st.State == "connected" && st.ToolCount > 0 {
 								if action.ActionIcon(c, lucide.Wrench(), action.ActionIconProps{
 									Size:  theme.Small,
-									Title: "查看 MCP 工具: " + serverKey,
+									Title: locales.SettingsMCPViewToolsA11y() + serverKey,
 								}).Clicked() {
 									d.MCPManager.ToolsModalServer = serverKey
 								}
@@ -327,11 +353,11 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							// 重连：失败/连接中都可手动触发；连接成功也保留，方便服务端换了工具后刷新。
 							if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
 								Size:  theme.Small,
-								Title: "重连 MCP 服务器: " + serverKey,
+								Title: locales.SettingsMCPReconnectA11y() + serverKey,
 							}).Clicked() {
 								if app.OnMCPReconnect != nil {
 									app.OnMCPReconnect(serverKey)
-									app.toast(feedback.ToastInfo, "正在重连 MCP 服务器", serverKey)
+									app.toast(feedback.ToastInfo, locales.SettingsMCPReconnecting(), serverKey)
 								}
 							}
 
@@ -348,7 +374,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							// 编辑按钮
 							editBtn := action.ActionIcon(c, lucide.Pencil(), action.ActionIconProps{
 								Size:  theme.Small,
-								Title: "编辑服务器配置",
+								Title: locales.SettingsMCPEditServer(),
 							})
 							if editBtn.Clicked() {
 								d.MCPManager.EditModalOpen = true
@@ -418,7 +444,7 @@ func (app *ChatApp) renderSettingsMCP(c *ui.Context, tk *theme.Tokens) {
 							// 删除按钮
 							delBtn := action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
 								Size:  theme.Small,
-								Title: "删除服务器",
+								Title: locales.SettingsMCPDeleteServer(),
 							})
 							if delBtn.Clicked() {
 								d.MCPManager.DeleteConfirm = serverKey
@@ -474,20 +500,20 @@ func (app *ChatApp) renderMCPToolsModal(c *ui.Context, tk *theme.Tokens) {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					display.Text(c, "MCP 工具", display.TextProps{FontSize: FontTitle, Strong: true})
-					display.Text(c, fmt.Sprintf("%s · %d 个工具", serverName, st.ToolCount), display.TextProps{
+					display.Text(c, locales.SettingsMCPToolsTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+					display.Text(c, locales.SettingsMCPToolsCount(serverName, st.ToolCount), display.TextProps{
 						FontSize: FontSmall, Type: display.TextSecondary,
 					})
 				})
 				closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-					Label: "关闭工具清单", Tip: "关闭", Size: iconBtnSmall,
+					Label: locales.SettingsMCPCloseTools(), Tip: locales.SettingsMCPClose(), Size: iconBtnSmall,
 				})
 				if closeBtn.Clicked() {
 					open = false
 				}
 			})
 
-			display.Text(c, "以下是注册给模型的工具全名（mcp__<server>__<tool>）：", display.TextProps{
+			display.Text(c, locales.SettingsMCPToolsHint(), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 			layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
@@ -499,7 +525,7 @@ func (app *ChatApp) renderMCPToolsModal(c *ui.Context, tk *theme.Tokens) {
 			}).MaxHeight(420)
 
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				if action.Button(c, "关闭", action.ButtonProps{
+				if action.Button(c, locales.SettingsMCPClose(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					open = false
@@ -514,19 +540,19 @@ func (app *ChatApp) renderMCPToolsModal(c *ui.Context, tk *theme.Tokens) {
 
 // renderMCPScopeSelector 渲染弹窗右上角的作用域下拉选择（对齐原版图 4，无 emoji，支持选择具体项目）
 func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *MCPManagerState) {
-	scopeLabel := "本机 · 用户"
+	scopeLabel := locales.SettingsMCPScopeLocalUser()
 	scopeIcon := lucide.Monitor
 	if m.DraftScope == "workspace" {
 		scopeIcon = lucide.Folder
 		if m.DraftProjectName != "" {
-			scopeLabel = "本机 · " + m.DraftProjectName
+			scopeLabel = locales.SettingsMCPScopeLocalPrefix() + m.DraftProjectName
 		} else {
-			scopeLabel = "工作区 · 项目"
+			scopeLabel = locales.SettingsMCPScopeWorkspaceProject()
 		}
 	}
 
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Text(c, "作用域", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+		display.Text(c, locales.SettingsMCPScope(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 
 		scopeBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 			Variant: action.Filled, Size: theme.Middle,
@@ -555,7 +581,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 				ui.Row(c).Gap(0).Children(func() {
 					// 左列：主菜单（本机标签、用户、项目）
 					ui.Column(c).Width(150).Gap(2).Children(func() {
-						display.Text(c, "本机", display.TextProps{
+						display.Text(c, locales.SettingsMCPLocal(), display.TextProps{
 							Type:     display.TextSecondary,
 							FontSize: FontCaption,
 						}).Padding(4, 8)
@@ -571,7 +597,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 						userRow.Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 								display.Icon(c, lucide.User(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-								display.Text(c, "用户", display.TextProps{FontSize: FontSmall})
+								display.Text(c, locales.SettingsMCPUser(), display.TextProps{FontSize: FontSmall})
 							})
 							if isUser {
 								display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
@@ -598,7 +624,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 						projRow.Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 								display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-								display.Text(c, "项目", display.TextProps{FontSize: FontSmall})
+								display.Text(c, locales.SettingsMCPProject(), display.TextProps{FontSize: FontSmall})
 							})
 							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 								display.Text(c, fmt.Sprintf("%d", projCount), display.TextProps{
@@ -620,9 +646,9 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 							field.Input(c, &m.ProjectSearchQuery, field.InputProps{
 								Variant:     field.InputFilled,
 								Size:        theme.Small,
-								Placeholder: "搜索项目",
+								Placeholder: locales.SettingsMCPSearchProject(),
 								Prefix:      lucide.Search(),
-							}).Label("搜索项目")
+							}).Label(locales.SettingsMCPSearchProject())
 
 							layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 								ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -660,7 +686,7 @@ func (app *ChatApp) renderMCPScopeSelector(c *ui.Context, tk *theme.Tokens, m *M
 									}
 									if matchCount == 0 {
 										ui.Row(c).Padding(8, 6).Children(func() {
-											display.Text(c, "未找到匹配项目", display.TextProps{
+											display.Text(c, locales.SettingsMCPNoMatchingProject(), display.TextProps{
 												Type: display.TextSecondary, FontSize: FontSmall,
 											})
 										})
@@ -726,11 +752,11 @@ func parseMCPHeadersDraft(raw string) (map[string]string, error) {
 		}
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) != 2 {
-			return nil, fmt.Errorf("第 %q 行缺少冒号", line)
+			return nil, fmt.Errorf("%s", locales.SettingsMCPHeaderMissingColon(line))
 		}
 		key := strings.TrimSpace(parts[0])
 		if key == "" {
-			return nil, fmt.Errorf("请求头名称不能为空")
+			return nil, fmt.Errorf("%s", locales.SettingsMCPHeaderNameRequired())
 		}
 		headersMap[key] = strings.TrimSpace(parts[1])
 	}
@@ -763,7 +789,7 @@ func (app *ChatApp) executeMCPTestConnection(m *MCPManagerState) {
 	if err != nil {
 		m.TestingConnection = false
 		m.TestSuccess = false
-		m.TestMessage = "请求头格式不合法: " + err.Error()
+		m.TestMessage = locales.SettingsMCPHeaderInvalid(err.Error())
 		return
 	}
 	endpointURL := strings.TrimSpace(m.DraftURL)
@@ -796,14 +822,14 @@ func (app *ChatApp) executeMCPTestConnection(m *MCPManagerState) {
 			m.TestingConnection = false
 			if err != nil {
 				m.TestSuccess = false
-				m.TestMessage = fmt.Sprintf("连接测试失败: %v", err)
+				m.TestMessage = locales.SettingsMCPTestFailed(err.Error())
 				return
 			}
 			m.TestSuccess = true
 			if len(tools) > 0 {
-				m.TestMessage = fmt.Sprintf("连接成功！已发现工具: %s", strings.Join(tools, ", "))
+				m.TestMessage = locales.SettingsMCPTestSuccessTools(strings.Join(tools, ", "))
 			} else {
-				m.TestMessage = "连接成功！初始化握手通过（服务未暴露具体工具）"
+				m.TestMessage = locales.SettingsMCPTestSuccessNoTools()
 			}
 		})
 	}()
@@ -814,11 +840,11 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 	m := &d.MCPManager
 
-	title := "编辑 MCP 服务器"
-	desc := "修改当前 MCP 配置，保存后返回列表。"
+	title := locales.SettingsMCPEditTitle()
+	desc := locales.SettingsMCPEditDesc()
 	if m.IsNew {
-		title = "新建 MCP 服务器"
-		desc = "填写新的 MCP 配置，保存后返回列表。"
+		title = locales.SettingsMCPNewTitle()
+		desc = locales.SettingsMCPNewDesc()
 	}
 
 	// 统一采用与原版图二一致的居中弹窗：清爽大气、无多余内嵌卡片嵌套
@@ -833,7 +859,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 
 				// 模式切换：表单 / JSON
 				prevMode := m.Mode
-				action.Segmented(c, &m.Mode, []string{"表单", "JSON"},
+				action.Segmented(c, &m.Mode, []string{locales.SettingsMCPModeForm(), "JSON"},
 					action.SegmentedProps{Size: theme.Small})
 				if m.Mode != prevMode {
 					switch m.Mode {
@@ -841,7 +867,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						if strings.TrimSpace(m.DraftJSON) != "" {
 							if err := jsonToForm(m.DraftJSON, m); err != nil {
 								m.Mode = prevMode
-								m.FormError = fmt.Sprintf("JSON 解析失败: %v", err)
+								m.FormError = locales.SettingsMCPJSONParseFailed(err.Error())
 							}
 						}
 					case 1:
@@ -854,7 +880,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 			})
 
 			if m.FormError != "" {
-				feedback.Alert(c, "无法保存 MCP 服务器", feedback.AlertProps{
+				feedback.Alert(c, locales.SettingsMCPSaveFailed(), feedback.AlertProps{
 					Type:        feedback.Error,
 					Variant:     feedback.Soft,
 					Description: m.FormError,
@@ -870,13 +896,13 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				})
 
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					display.Text(c, "完整配置 (JSON)", display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, locales.SettingsMCPFullConfig(), display.TextProps{FontSize: FontSmall, Strong: true})
 					field.TextArea(c, &m.DraftJSON, field.TextAreaProps{
 						MinRows:     11,
 						MaxRows:     16,
 						Placeholder: "{\n  \"my-mcp-server\": {\n    \"type\": \"http\",\n    \"url\": \"https://mcp.example.com/mcp\"\n  }\n}",
 					})
-					display.Text(c, "支持直接粘贴 {\"server-name\": {...}} 或 {\"mcpServers\": {\"server-name\": {...}}}。",
+					display.Text(c, locales.SettingsMCPJSONHint(`{"server-name": {...}}`, `{"mcpServers": {"server-name": {...}}}`),
 						display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				})
 			} else {
@@ -884,12 +910,12 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				// 第一行：服务器标识名 (ID) + 右侧作用域选择器
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						display.Text(c, "服务器标识名 (ID)", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPNameLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						app.renderMCPScopeSelector(c, tk, m)
 					})
 					if m.IsNew {
 						field.Input(c, &m.DraftName, field.InputProps{
-							Placeholder: "例如: filesystem, sqlite, github",
+							Placeholder: locales.SettingsMCPNamePlaceholder(),
 							Size:        formFieldSize,
 						})
 					} else {
@@ -904,7 +930,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 
 				// 传输类型：显式三选一，避免 HTTP MCP 只能通过 JSON 模式创建。
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					display.Text(c, "传输类型", display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, locales.SettingsMCPTransportLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 					current := strings.ToLower(strings.TrimSpace(m.DraftType))
 					if current == "" {
 						current = "stdio"
@@ -912,7 +938,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 					transportLabels := make([]string, len(mcpTransportOptions))
 					transportSelected := 0
 					for i, option := range mcpTransportOptions {
-						transportLabels[i] = option.Label
+						transportLabels[i] = mcpTransportLabel(option.ID)
 						if option.ID == current {
 							transportSelected = i
 						}
@@ -935,14 +961,14 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				// 第二行：传输类型切换（若非 stdio 展开 URL）
 				if m.DraftType == "http" || m.DraftType == "sse" {
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "URL 端点", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPURLLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						field.Input(c, &m.DraftURL, field.InputProps{
 							Placeholder: "https://mcp.example.com/mcp",
 							Size:        formFieldSize,
 						})
 					})
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "请求头 (每行一个 KEY: VALUE, 可选)", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPHeadersLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						field.TextArea(c, &m.DraftHeaders, field.TextAreaProps{
 							MinRows:     2,
 							MaxRows:     4,
@@ -952,25 +978,25 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				} else {
 					// stdio: 启动命令 (Command)
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "启动命令 (Command)", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPCommandLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						field.Input(c, &m.DraftCommand, field.InputProps{
-							Placeholder: "例如: npx, uvx, docker, /usr/local/bin/my-mcp",
+							Placeholder: locales.SettingsMCPCommandPlaceholder(),
 							Size:        formFieldSize,
 						})
 					})
 
 					// stdio: 运行参数 (Arguments, 空格分隔)
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "运行参数 (Arguments, 空格分隔)", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPArgsLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						field.Input(c, &m.DraftArgs, field.InputProps{
-							Placeholder: "例如: -y @modelcontextprotocol/server-filesystem /path/to/dir",
+							Placeholder: locales.SettingsMCPArgsPlaceholder(),
 							Size:        formFieldSize,
 						})
 					})
 
 					// stdio: 环境变量 (每行一个 KEY=VALUE, 可选)
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "环境变量 (每行一个 KEY=VALUE, 可选)", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPEnvLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						field.TextArea(c, &m.DraftEnv, field.TextAreaProps{
 							MinRows:     2,
 							MaxRows:     4,
@@ -981,12 +1007,12 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 
 				// 超时时间：stdio 用于子进程启动与握手，HTTP/SSE 用于建链与单次请求。
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					display.Text(c, "超时时间 (毫秒)", display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, locales.SettingsMCPTimeoutLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 					field.Input(c, &m.DraftTimeoutStr, field.InputProps{
-						Placeholder: "默认 30000",
+						Placeholder: locales.SettingsMCPTimeoutPlaceholder(),
 						Size:        formFieldSize,
 					})
-					display.Text(c, "默认 30000ms；网络较慢或远程服务启动较久时可调高。", display.TextProps{
+					display.Text(c, locales.SettingsMCPTimeoutHint(), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					})
 				})
@@ -994,7 +1020,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				// 协议版本：仅远程传输需要，stdio 不参与协商。
 				if m.DraftType == "http" || m.DraftType == "sse" {
 					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						display.Text(c, "MCP 协议版本", display.TextProps{FontSize: FontSmall, Strong: true})
+						display.Text(c, locales.SettingsMCPProtocolLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 						currentVersion := strings.TrimSpace(m.DraftProtocolVersion)
 						if currentVersion == "" {
 							currentVersion = "auto"
@@ -1002,7 +1028,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						protocolLabels := make([]string, len(mcpProtocolOptions))
 						protocolSelected := 0
 						for i, option := range mcpProtocolOptions {
-							protocolLabels[i] = option.Label
+							protocolLabels[i] = mcpProtocolLabel(option.ID)
 							if option.ID == currentVersion {
 								protocolSelected = i
 							}
@@ -1015,7 +1041,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 								m.FormError = ""
 							}
 						}
-						display.Text(c, "自动协商会使用 2024-11-05；服务端要求固定版本时再手动选择。", display.TextProps{
+						display.Text(c, locales.SettingsMCPProtocolHint(), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary,
 						})
 					})
@@ -1025,27 +1051,27 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Padding(2, 0).Children(func() {
 					enabled := !m.DraftDisabled
 					sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Small}).
-						Label("切换启用状态")
+						Label(locales.SettingsMCPToggleEnabledA11y())
 					if sw.Changed() {
 						m.DraftDisabled = !enabled
 					}
-					display.Text(c, "启用该服务器", display.TextProps{FontSize: FontSmall, Strong: true})
+					display.Text(c, locales.SettingsMCPEnableServer(), display.TextProps{FontSize: FontSmall, Strong: true})
 				})
 			}
 
 			// 3. 测试状态反馈横幅
 			if m.TestingConnection {
-				feedback.Alert(c, "正在测试连接", feedback.AlertProps{
+				feedback.Alert(c, locales.SettingsMCPTesting(), feedback.AlertProps{
 					Type:        feedback.Info,
 					Variant:     feedback.Soft,
-					Description: "正在启动子进程并握手探测工具列表…",
+					Description: locales.SettingsMCPTestingDesc(),
 				})
 			} else if m.TestMessage != "" {
 				alertType := feedback.Success
-				title := "连接测试成功"
+				title := locales.SettingsMCPTestSuccess()
 				if !m.TestSuccess {
 					alertType = feedback.Error
-					title = "连接测试失败"
+					title = locales.SettingsMCPTestFailedTitle()
 				}
 				feedback.Alert(c, title, feedback.AlertProps{
 					Type:        alertType,
@@ -1066,7 +1092,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						delBtn.Children(func() {
 							display.Icon(c, lucide.Trash2(), display.IconProps{Size: display.IconSmall}).
 								TextColor(tk.ErrorText)
-							display.Text(c, "删除", display.TextProps{
+							display.Text(c, locales.SettingsMCPDelete(), display.TextProps{
 								FontSize: FontSmall, Type: display.TextDanger,
 							})
 						})
@@ -1087,9 +1113,9 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						}
 						display.Icon(c, iconFn(), display.IconProps{Size: display.IconSmall}).
 							TextColor(tk.Primary)
-						testLabel := "测试连接"
+						testLabel := locales.SettingsMCPTestConnection()
 						if m.TestingConnection {
-							testLabel = "测试中..."
+							testLabel = locales.SettingsMCPTestingShort()
 						}
 						display.Text(c, testLabel, display.TextProps{FontSize: FontSmall, Strong: true})
 					})
@@ -1100,7 +1126,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 
 				// 右侧操作组：取消 与 保存 明确并排，间距 12px
 				ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-					cancelBtn := action.Button(c, "取消", action.ButtonProps{
+					cancelBtn := action.Button(c, locales.SettingsMCPCancel(), action.ButtonProps{
 						Variant: action.Filled, Size: theme.Middle,
 					}).Label("Cancel MCP Edit")
 					if cancelBtn.Clicked() {
@@ -1109,25 +1135,25 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						m.TestMessage = ""
 					}
 
-					if action.Button(c, "保存", action.ButtonProps{
+					if action.Button(c, locales.SettingsMCPSave(), action.ButtonProps{
 						Variant: action.Primary, Size: theme.Middle,
 					}).Label("Save MCP").Clicked() {
 						if m.Mode == 1 {
 							// JSON 模式：先解析并同步到表单字段
 							if err := jsonToForm(m.DraftJSON, m); err != nil {
-								m.FormError = fmt.Sprintf("保存失败: %v", err)
+								m.FormError = locales.SettingsMCPSaveError(err.Error())
 								return
 							}
 						}
 
 						name := strings.TrimSpace(m.DraftName)
 						if name == "" {
-							m.FormError = "服务器名称不能为空"
+							m.FormError = locales.SettingsMCPNameRequired()
 							return
 						}
 						if m.IsNew {
 							if _, exists := d.MCPServers[name]; exists {
-								m.FormError = fmt.Sprintf("已存在同名服务器 %q", name)
+								m.FormError = locales.SettingsMCPDuplicateName(name)
 								return
 							}
 						}
@@ -1135,11 +1161,11 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						srvType := normalizeMCPTransportType(m.DraftType)
 						cmd := strings.TrimSpace(m.DraftCommand)
 						if srvType == "stdio" && cmd == "" {
-							m.FormError = "stdio 传输类型下启动命令不能为空"
+							m.FormError = locales.SettingsMCPCommandRequired()
 							return
 						}
 						if (srvType == "http" || srvType == "sse") && strings.TrimSpace(m.DraftURL) == "" {
-							m.FormError = "HTTP/SSE 传输类型下 URL 不能为空"
+							m.FormError = locales.SettingsMCPURLRequired()
 							return
 						}
 
@@ -1158,7 +1184,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						envMap := parseMCPEnvDraft(m.DraftEnv)
 						headersMap, err := parseMCPHeadersDraft(m.DraftHeaders)
 						if err != nil {
-							m.FormError = "请求头格式不合法: " + err.Error()
+							m.FormError = locales.SettingsMCPHeaderInvalid(err.Error())
 							return
 						}
 
@@ -1195,7 +1221,7 @@ func (app *ChatApp) renderMCPEditModal(c *ui.Context, tk *theme.Tokens) {
 						m.EditModalOpen = false
 						m.TestingConnection = false
 						m.TestMessage = ""
-						app.toast(feedback.ToastSuccess, "MCP 服务器已保存", fmt.Sprintf("已成功保存 %s 配置", name))
+						app.toast(feedback.ToastSuccess, locales.SettingsMCPSaved(), locales.SettingsMCPSavedDesc(name))
 					}
 				})
 			})
@@ -1307,12 +1333,12 @@ func formToJSON(m *MCPManagerState) string {
 func jsonToForm(raw string, m *MCPManagerState) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return fmt.Errorf("JSON 配置不能为空")
+		return fmt.Errorf("%s", locales.SettingsMCPJSONRequired())
 	}
 
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &root); err != nil {
-		return fmt.Errorf("JSON 解析失败: %v", err)
+		return fmt.Errorf("%s", locales.SettingsMCPJSONParseFailed(err.Error()))
 	}
 
 	// 支持外层包裹 {"mcpServers": { ... }}
@@ -1324,7 +1350,7 @@ func jsonToForm(raw string, m *MCPManagerState) error {
 	}
 
 	if len(root) == 0 {
-		return fmt.Errorf("未找到有效的 MCP 服务器配置对象")
+		return fmt.Errorf("%s", locales.SettingsMCPNoValidConfig())
 	}
 
 	var srvName string
@@ -1337,7 +1363,7 @@ func jsonToForm(raw string, m *MCPManagerState) error {
 
 	var srv config.MCPServerConfig
 	if err := json.Unmarshal(srvRaw, &srv); err != nil {
-		return fmt.Errorf("配置字段格式不合法: %v", err)
+		return fmt.Errorf("%s", locales.SettingsMCPConfigInvalid(err.Error()))
 	}
 
 	m.DraftName = srvName
@@ -1405,12 +1431,12 @@ func (app *ChatApp) renderMCPImportModal(c *ui.Context, tk *theme.Tokens) {
 
 	appModal(c, &m.ImportModalOpen, 520, func() {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			display.Text(c, "导入 MCP JSON 配置", display.TextProps{FontSize: FontTitle, Strong: true})
-			display.Text(c, "粘贴标准 Claude / Cursor / Codex 风格的 MCP JSON 配置，导入后将合并至现有服务器中：",
+			display.Text(c, locales.SettingsMCPImportTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.SettingsMCPImportDesc(),
 				display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 
 			if m.ImportError != "" {
-				feedback.Alert(c, "无法导入 MCP 配置", feedback.AlertProps{
+				feedback.Alert(c, locales.SettingsMCPImportFailed(), feedback.AlertProps{
 					Type:        feedback.Error,
 					Variant:     feedback.Soft,
 					Description: m.ImportError,
@@ -1434,19 +1460,19 @@ func (app *ChatApp) renderMCPImportModal(c *ui.Context, tk *theme.Tokens) {
 			layout.Divider(c, layout.DividerProps{})
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				cancelBtn := action.Button(c, "取消", action.ButtonProps{
+				cancelBtn := action.Button(c, locales.SettingsMCPCancel(), action.ButtonProps{
 					Variant: action.Filled, Size: theme.Middle,
 				}).Label("Cancel Import")
 				if cancelBtn.Clicked() {
 					m.ImportModalOpen = false
 				}
 
-				if action.Button(c, "导入并保存", action.ButtonProps{
+				if action.Button(c, locales.SettingsMCPImportSave(), action.ButtonProps{
 					Variant: action.Primary, Size: theme.Middle,
 				}).Label("Do Import").Clicked() {
 					raw := strings.TrimSpace(m.ImportJSON)
 					if raw == "" {
-						m.ImportError = "请粘贴 JSON 配置"
+						m.ImportError = locales.SettingsMCPImportJSONRequired()
 						return
 					}
 
@@ -1460,13 +1486,13 @@ func (app *ChatApp) renderMCPImportModal(c *ui.Context, tk *theme.Tokens) {
 					} else {
 						// 尝试直接解析 map[string]MCPServerConfig
 						if err := json.Unmarshal([]byte(raw), &imported); err != nil {
-							m.ImportError = fmt.Sprintf("解析 JSON 失败: %v", err)
+							m.ImportError = locales.SettingsMCPImportParseFailed(err.Error())
 							return
 						}
 					}
 
 					if len(imported) == 0 {
-						m.ImportError = "未找到有效的 MCP 服务器配置"
+						m.ImportError = locales.SettingsMCPImportNoValidConfig()
 						return
 					}
 
@@ -1475,7 +1501,7 @@ func (app *ChatApp) renderMCPImportModal(c *ui.Context, tk *theme.Tokens) {
 					}
 					app.SaveSettings()
 					m.ImportModalOpen = false
-					app.toast(feedback.ToastSuccess, "MCP 配置导入成功", fmt.Sprintf("成功导入并合并 %d 个 MCP 服务器", len(imported)))
+					app.toast(feedback.ToastSuccess, locales.SettingsMCPImported(), locales.SettingsMCPImportedDesc(len(imported)))
 				}
 			})
 		})
@@ -1490,14 +1516,14 @@ func (app *ChatApp) renderMCPDeleteConfirm(c *ui.Context, tk *theme.Tokens) {
 
 	open := target != ""
 	appConfirm(c, &open, 400, appConfirmProps{
-		Title:        "确认删除 MCP 服务器",
-		Description:  fmt.Sprintf("确定要移除 %q 吗？此操作将从配置中删除该服务器定义。", target),
-		ConfirmLabel: "确认删除",
+		Title:        locales.SettingsMCPDeleteTitle(),
+		Description:  locales.SettingsMCPDeleteDesc(target),
+		ConfirmLabel: locales.SettingsMCPConfirmDelete(),
 		Danger:       true,
 		OnConfirm: func() {
 			delete(d.MCPServers, target)
 			app.SaveSettings()
-			app.toast(feedback.ToastSuccess, "已删除 MCP 服务器", fmt.Sprintf("已成功移除 %s", target))
+			app.toast(feedback.ToastSuccess, locales.SettingsMCPDeleted(), locales.SettingsMCPDeletedDesc(target))
 		},
 	})
 	if !open {

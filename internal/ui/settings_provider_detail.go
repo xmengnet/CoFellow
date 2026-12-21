@@ -13,6 +13,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // settingsProviderDetail 右栏：页头 + 可滚动表单 + 固定底栏。
@@ -49,10 +50,10 @@ func (app *ChatApp) settingsProviderDetail(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) settingsProviderEmptyState(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).FillHeight().AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
 		display.Icon(c, lucide.Box(), display.IconProps{Size: 28}).TextColor(tk.TextTertiary)
-		display.Text(c, "还没有选择供应商", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "从左侧选择一个供应商，或点击「添加供应商」开始配置。",
+		display.Text(c, locales.SettingsProviderNoneSelected(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.SettingsProviderNoneSelectedHint(),
 			display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2})
-		if action.Button(c, "添加供应商", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).
+		if action.Button(c, locales.SettingsProviderAddProvider(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).
 			Clicked() {
 			app.SettingsAddProviderOpen = true
 		}
@@ -78,9 +79,9 @@ func (app *ChatApp) settingsProviderHeader(c *ui.Context, tk *theme.Tokens, p *c
 					// 不再用无边框输入框混在文本里（旧版用户看不出能改）。
 					nameInput := field.Input(c, &p.Name, field.InputProps{
 						Variant: field.InputOutlined, Size: theme.Small,
-						Placeholder: "供应商名称（如 OneAPI 中转）",
+						Placeholder: locales.SettingsProviderNamePlaceholder(),
 					}).Width(220)
-					if action.Button(c, "完成", action.ButtonProps{Size: theme.Small}).Clicked() ||
+					if action.Button(c, locales.SettingsProviderDone(), action.ButtonProps{Size: theme.Small}).Clicked() ||
 						nameInput.Submitted() {
 						app.SettingsProviderRename = false
 					}
@@ -97,11 +98,11 @@ func (app *ChatApp) settingsProviderHeader(c *ui.Context, tk *theme.Tokens, p *c
 
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
 			if p.Ready() {
-				display.Tag(c, "已就绪", display.TagProps{Size: theme.Small, Color: display.TagSuccess})
+				display.Tag(c, locales.SettingsProviderReady(), display.TagProps{Size: theme.Small, Color: display.TagSuccess})
 			} else if !p.Disabled {
-				display.Tag(c, "未配置", display.TagProps{Size: theme.Small, Color: display.TagWarning})
+				display.Tag(c, locales.SettingsProviderNotConfigured(), display.TagProps{Size: theme.Small, Color: display.TagWarning})
 			}
-			settingsToggle(c, tk, !p.Disabled, "启用供应商 "+p.Name, func() {
+			settingsToggle(c, tk, !p.Disabled, locales.SettingsProviderEnableProvider()+p.Name, func() {
 				app.ToggleProviderEnabled(p.ID)
 			})
 			app.settingsProviderMenu(c, tk, p)
@@ -113,11 +114,11 @@ func (app *ChatApp) settingsProviderHeader(c *ui.Context, tk *theme.Tokens, p *c
 func (app *ChatApp) settingsProviderMenu(c *ui.Context, tk *theme.Tokens, p *config.ProviderConfig) {
 	isCustom := strings.HasPrefix(p.ID, "custom-")
 	items := []overlay.MenuItem{
-		{Key: "remove", Label: "移除供应商", Icon: lucide.Trash2(), Danger: true},
+		{Key: "remove", Label: locales.SettingsProviderRemoveProvider(), Icon: lucide.Trash2(), Danger: true},
 	}
 	if isCustom {
 		items = append([]overlay.MenuItem{
-			{Key: "rename", Label: "重命名", Icon: lucide.Pencil()},
+			{Key: "rename", Label: locales.SettingsProviderRename(), Icon: lucide.Pencil()},
 			{Divider: true},
 		}, items...)
 	}
@@ -127,7 +128,7 @@ func (app *ChatApp) settingsProviderMenu(c *ui.Context, tk *theme.Tokens, p *con
 		func(t ui.Element) {
 			t.Size(28, 28).Radius(tk.BorderRadius).Shrink(0).
 				AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
-				Label("供应商操作 " + p.Name)
+				Label(locales.SettingsProviderActions() + p.Name)
 			if t.Hovered() {
 				t.Background(tk.FillTertiary)
 			}
@@ -151,9 +152,9 @@ func (app *ChatApp) settingsProviderMenu(c *ui.Context, tk *theme.Tokens, p *con
 // 接口协议与 API 密钥各占半行（窄面板里右对齐定宽控件会把长 URL 挤成省略号）。
 func (app *ChatApp) settingsProviderConnection(c *ui.Context, tk *theme.Tokens, p *config.ProviderConfig) {
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		settingsFieldLabel(c, "连接", "凭据仅保存在本地 ~/.cofellow/config.json（0600 权限）")
+		settingsFieldLabel(c, locales.SettingsProviderConnection(), locales.SettingsProviderCredentialsHint())
 
-		settingsFormField(c, "接口地址", "支持 OpenAI 兼容 / OpenAI Responses / Anthropic 原生", func() {
+		settingsFormField(c, locales.SettingsProviderBaseURL(), locales.SettingsProviderBaseURLHint(), func() {
 			field.Input(c, &p.BaseURL, field.InputProps{
 				Variant: field.InputOutlined, Size: formFieldSize,
 				Placeholder: "https://api.example.com/v1",
@@ -163,14 +164,14 @@ func (app *ChatApp) settingsProviderConnection(c *ui.Context, tk *theme.Tokens, 
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 				// 半宽列里不写右侧提示：它会紧贴右列的标签，读成一串。
-				settingsFormField(c, "接口协议", "", func() {
+				settingsFormField(c, locales.SettingsProviderProtocol(), "", func() {
 					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 						field.Select(c, &p.Protocol, field.SelectProps{
 							Variant: field.InputOutlined, Size: formFieldSize,
 							Options: []field.SelectOption{
-								{Value: config.ProtocolOpenAI, Label: "OpenAI 兼容"},
+								{Value: config.ProtocolOpenAI, Label: locales.SettingsProviderProtocolOpenAI()},
 								{Value: config.ProtocolResponses, Label: "OpenAI Responses"},
-								{Value: config.ProtocolAnthropic, Label: "Anthropic 原生"},
+								{Value: config.ProtocolAnthropic, Label: locales.SettingsProviderProtocolAnthropic()},
 							},
 						}).Grow(1).Basis(0).MinWidth(0)
 						app.settingsProbeProtocolButton(c, tk, p)
@@ -178,7 +179,7 @@ func (app *ChatApp) settingsProviderConnection(c *ui.Context, tk *theme.Tokens, 
 				})
 			})
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				settingsFormField(c, "API 密钥", "", func() {
+				settingsFormField(c, locales.SettingsProviderAPIKey(), "", func() {
 					field.InputPassword(c, &p.APIKey, field.InputProps{
 						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "sk-...",
 					}).FillWidth()
@@ -197,14 +198,14 @@ func (app *ChatApp) settingsProviderConnection(c *ui.Context, tk *theme.Tokens, 
 func (app *ChatApp) settingsProbeProtocolButton(c *ui.Context, tk *theme.Tokens, p *config.ProviderConfig) {
 	d := &app.SettingsDraft
 
-	label := "检测"
+	label := locales.SettingsProviderProbe()
 	if d.IsProbingProtocol {
-		label = "检测中"
+		label = locales.SettingsProviderProbing()
 	}
 	// 高度对齐下拉（theme.Middle = 32px）：两个控件并排却不齐高会显得很业余。
 	btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 		Variant: action.Default, Size: theme.Middle,
-	}).Shrink(0).Label("检测接口协议")
+	}).Shrink(0).Label(locales.SettingsProviderProbeProtocol())
 
 	btn.Children(func() {
 		icon := lucide.Wand2()
@@ -235,12 +236,12 @@ func (app *ChatApp) settingsProtocolProbeNotice(c *ui.Context, tk *theme.Tokens,
 			Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
 			AlignItems(ui.Center).Gap(10).Children(func() {
 			display.Icon(c, lucide.Info(), display.IconProps{Size: 14}).TextColor(tk.Primary).Shrink(0)
-			display.Text(c, "检测到该地址支持 "+config.ProtocolLabel(d.ProtocolProbeSuggest)+"，是否切换？",
+			display.Text(c, locales.SettingsProviderProbeSuggestion(config.ProtocolLabel(d.ProtocolProbeSuggest)),
 				display.TextProps{FontSize: FontSmall, Rows: 2}).Grow(1).Basis(0).MinWidth(0)
-			if action.Button(c, "切换", action.ButtonProps{Size: theme.Small}).Clicked() {
+			if action.Button(c, locales.SettingsProviderSwitch(), action.ButtonProps{Size: theme.Small}).Clicked() {
 				app.ApplyProbedProtocol(p.ID)
 			}
-			if action.Button(c, "忽略", action.ButtonProps{Size: theme.Small}).Clicked() {
+			if action.Button(c, locales.SettingsProviderIgnore(), action.ButtonProps{Size: theme.Small}).Clicked() {
 				d.ProtocolProbeSuggest = ""
 				d.ProtocolProbeMessage = ""
 			}

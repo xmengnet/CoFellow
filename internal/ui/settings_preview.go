@@ -7,6 +7,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承担「设置 → 行为与工具 → 预览与渲染」分组。
@@ -15,7 +16,12 @@ import (
 // 不可用时整组隐藏，保持现有纯 Go / 源码 / chromedp 行为，不出现
 // 「点了没反应」的假选项（对齐原版 visualize 插件禁用时整段省略的做法）。
 
-var browserBackendOptions = []string{"内置浏览器", "应用内 WebView"}
+// browserBackendOptions 是分段控件的展示文案；用函数而不是包级 var，
+// 否则 init 时就把当时的界面语言固化下来。
+func browserBackendOptions() []string {
+	return []string{locales.SettingsPreviewBackendBuiltin(), locales.SettingsPreviewBackendWebView()}
+}
+
 var browserBackendValues = []string{config.BrowserBackendChromedp, config.BrowserBackendWebView}
 
 // renderPreviewSettings 渲染「预览与渲染」分组。
@@ -25,34 +31,34 @@ func (app *ChatApp) renderPreviewSettings(c *ui.Context, tk *theme.Tokens) {
 	}
 	d := &app.SettingsDraft
 
-	settingsCardGroup(c, tk, "预览与渲染",
-		"HTML / SVG 用系统 WebView 渲染，还是保持纯 Go / 源码。只在当前系统支持 WebView 时显示。", func() {
-			settingsCardRow(c, "HTML / 交互视图预览",
-				"开启后在右侧面板用 WebView 渲染 HTML artifacts；关闭后只显示源码，且不向模型宣告交互视图。", func() {
-					settingsToggle(c, tk, d.HTMLPreview, "HTML 预览开关", func() {
+	settingsCardGroup(c, tk, locales.SettingsPreviewGroupTitle(),
+		locales.SettingsPreviewGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsPreviewHTMLRow(),
+				locales.SettingsPreviewHTMLRowDescription(), func() {
+					settingsToggle(c, tk, d.HTMLPreview, locales.SettingsPreviewHTMLToggle(), func() {
 						app.SetHTMLPreview(!d.HTMLPreview)
 					})
 				})
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "SVG 预览",
-				"开启后用 WebView 渲染 SVG（完整 SMIL/CSS 动画）；关闭后用纯 Go 渲染器（轻量、无脚本）。", func() {
-					settingsToggle(c, tk, d.SVGWebView, "SVG WebView 开关", func() {
+			settingsCardRow(c, locales.SettingsPreviewSVGRow(),
+				locales.SettingsPreviewSVGRowDescription(), func() {
+					settingsToggle(c, tk, d.SVGWebView, locales.SettingsPreviewSVGToggle(), func() {
 						app.SetSVGWebView(!d.SVGWebView)
 					})
 				})
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "浏览器后端",
-				"内置浏览器：无窗口/独立窗口、完整自动化、整页截图、CLI/Web 可用；应用内 WebView：右侧面板可见、可接管，输入与整页截图能力有限。", func() {
+			settingsCardRow(c, locales.SettingsPreviewBrowserBackendRow(),
+				locales.SettingsPreviewBrowserBackendDescription(), func() {
 					selected := 0
 					if d.BrowserBackend == config.BrowserBackendWebView {
 						selected = 1
 					}
 					before := selected
-					action.Segmented(c, &selected, browserBackendOptions, action.SegmentedProps{Size: theme.Small})
+					action.Segmented(c, &selected, browserBackendOptions(), action.SegmentedProps{Size: theme.Small})
 					if selected != before && selected >= 0 && selected < len(browserBackendValues) {
 						app.SetBrowserBackend(browserBackendValues[selected])
 					}
@@ -75,7 +81,7 @@ func (app *ChatApp) SetHTMLPreview(enabled bool) {
 		cfg.Preview.HTMLBackend = config.PreviewBackendSource
 	}
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存预览设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsPreviewSaveFailed(), err.Error())
 		return
 	}
 
@@ -85,9 +91,11 @@ func (app *ChatApp) SetHTMLPreview(enabled bool) {
 	app.mu.Unlock()
 
 	if enabled {
-		app.toast(feedback.ToastSuccess, "已开启 HTML 预览", "打开 HTML 文件时用 WebView 渲染")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewHTMLEnabledTitle(),
+			locales.SettingsPreviewHTMLEnabledDescription())
 	} else {
-		app.toast(feedback.ToastSuccess, "已关闭 HTML 预览", "HTML 文件只显示源码")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewHTMLDisabledTitle(),
+			locales.SettingsPreviewHTMLDisabledDescription())
 	}
 }
 
@@ -103,7 +111,7 @@ func (app *ChatApp) SetSVGWebView(enabled bool) {
 		cfg.Preview.SVGBackend = config.PreviewBackendNative
 	}
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存预览设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsPreviewSaveFailed(), err.Error())
 		return
 	}
 
@@ -113,9 +121,11 @@ func (app *ChatApp) SetSVGWebView(enabled bool) {
 	app.mu.Unlock()
 
 	if enabled {
-		app.toast(feedback.ToastSuccess, "已开启 SVG WebView 预览", "下次打开 SVG 时生效")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewSVGEnabledTitle(),
+			locales.SettingsPreviewSVGEnabledDescription())
 	} else {
-		app.toast(feedback.ToastSuccess, "已切换为纯 Go SVG 预览", "下次打开 SVG 时生效")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewSVGNativeTitle(),
+			locales.SettingsPreviewSVGNativeDescription())
 	}
 }
 
@@ -139,7 +149,7 @@ func (app *ChatApp) SetBrowserBackend(backend string) {
 	}
 	cfg.Browser.Backend = backend
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存浏览器设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsPreviewBrowserSaveFailed(), err.Error())
 		return
 	}
 
@@ -148,8 +158,10 @@ func (app *ChatApp) SetBrowserBackend(backend string) {
 	app.mu.Unlock()
 
 	if backend == config.BrowserBackendWebView {
-		app.toast(feedback.ToastSuccess, "已切换为应用内 WebView", "下一次浏览器调用生效")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewBrowserWebViewTitle(),
+			locales.SettingsPreviewBrowserWebViewDescription())
 	} else {
-		app.toast(feedback.ToastSuccess, "已切换为内置浏览器", "下一次浏览器调用生效")
+		app.toast(feedback.ToastSuccess, locales.SettingsPreviewBrowserBuiltinTitle(),
+			locales.SettingsPreviewBrowserBuiltinDescription())
 	}
 }

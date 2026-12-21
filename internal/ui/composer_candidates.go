@@ -9,6 +9,7 @@ import (
 	"liyp.cc/cofellow/internal/command"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools/search"
+	"liyp.cc/cofellow/locales"
 )
 
 // SkillItem 是 / 菜单使用的技能快照，避免 UI 持有 skills.Registry 指针。
@@ -169,7 +170,7 @@ func (app *ChatApp) pluginSlashCatalog() []slashCandidate {
 		}
 		desc := c.Description
 		if desc == "" {
-			desc = "插件命令"
+			desc = locales.ComposerCandidatePluginCommand()
 		}
 		out = append(out, slashCandidate{
 			Name:            name,
@@ -206,7 +207,7 @@ func (app *ChatApp) customSlashCatalog() []slashCandidate {
 	for _, c := range cmds {
 		desc := c.Description
 		if desc == "" {
-			desc = "自定义命令"
+			desc = locales.ComposerCandidateCustomCommand()
 		}
 		out = append(out, slashCandidate{
 			Name:            c.Name,
@@ -363,7 +364,7 @@ func (app *ChatApp) sessionMentionCandidates() []sessionCandidate {
 		}
 		title := strings.TrimSpace(meta.Title)
 		if title == "" {
-			title = "未命名任务"
+			title = locales.ComposerCandidateUntitledTask()
 		} else {
 			title = app.displaySessionTitle(meta)
 		}

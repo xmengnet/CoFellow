@@ -15,6 +15,7 @@ import (
 	"liyp.cc/cofellow/internal/core/subagent"
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载 composer 上方的常驻状态胶囊行（对齐原版 ZCode 最新版的
@@ -100,13 +101,13 @@ func (app *ChatApp) todoCapsule(c *ui.Context, tk *theme.Tokens) {
 			completed++
 		}
 	}
-	label := "待处理"
+	label := locales.ComposerStatusPending()
 	if completed >= len(todos) {
-		label = "已完成"
+		label = locales.ComposerStatusDone()
 	} else {
 		for _, it := range todos {
 			if it.Status == "in_progress" || it.Status == "inProgress" {
-				label = "处理中"
+				label = locales.ComposerStatusInProgress()
 				break
 			}
 		}
@@ -150,7 +151,7 @@ func (app *ChatApp) fileChangeCapsule(c *ui.Context, tk *theme.Tokens) {
 	pill.Children(func() {
 		display.Icon(c, lucide.FileDiff(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, fmt.Sprintf("%d 个文件变更", files), display.TextProps{FontSize: FontCaption})
+		display.Text(c, locales.ComposerStatusFileChanges(files), display.TextProps{FontSize: FontCaption})
 		if add > 0 {
 			display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontCaption, Strong: true}).
 				TextColor(tk.Success)
@@ -225,7 +226,7 @@ func (app *ChatApp) openWorkspaceFileDiff(projectPath, relPath string) {
 	app.closeStatusCapsules()
 	diffText := workspaceFileDiff(projectPath, relPath)
 	if strings.TrimSpace(diffText) == "" {
-		app.toast(feedback.ToastError, "无法读取该文件的差异", relPath)
+		app.toast(feedback.ToastError, locales.ComposerStatusDiffReadFailed(), relPath)
 		return
 	}
 	app.OpenDiffTab(relPath, diffText)
@@ -243,10 +244,10 @@ func (app *ChatApp) activityCapsule(c *ui.Context, tk *theme.Tokens) {
 	}
 
 	// 有运行中的任务时显示「活跃中 N」；只剩本轮已结束的子代理时显示「子智能体 N」。
-	label := "活跃中"
+	label := locales.ComposerStatusActive()
 	count := running
 	if running == 0 {
-		label = "子智能体"
+		label = locales.ComposerStatusSubagent()
 		count = len(ended)
 	}
 
@@ -378,7 +379,7 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 	endedSubs := app.subagentCapsuleEndedLocked()
 
 	if len(visible) == 0 && len(runningSubs) == 0 && len(endedSubs) == 0 {
-		display.Text(c, "当前没有运行中的任务", display.TextProps{
+		display.Text(c, locales.ComposerStatusNoRunningTasks(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		return
@@ -389,12 +390,12 @@ func (app *ChatApp) activityCapsuleDetails(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Icon(c, lucide.MonitorActivity(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "活跃任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		display.Text(c, locales.ComposerStatusActiveTasks(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Spacer(c)
 		// 有运行中的任务时显示「N 运行中」；只剩已结束的显示「N 已结束」。
-		summary := fmt.Sprintf("%d 运行中", running)
+		summary := locales.ComposerStatusRunningCount(running)
 		if running == 0 {
-			summary = fmt.Sprintf("%d 已结束", len(endedSubs))
+			summary = locales.ComposerStatusEndedCount(len(endedSubs))
 		}
 		display.Text(c, summary, display.TextProps{
 			FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
@@ -435,7 +436,7 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 	row.Children(func() {
 		open := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).Padding(2, 4).
 			Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
-			Cursor(ui.CursorPointer).Label("查看子代理详情")
+			Cursor(ui.CursorPointer).Label(locales.ComposerStatusViewSubagent())
 		open.Children(func() {
 			display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary).Shrink(0)
@@ -444,7 +445,7 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 				desc = item.Subagent.Type
 			}
 			if desc == "" {
-				desc = "子代理"
+				desc = locales.ComposerStatusSubagentShort()
 			}
 			display.Text(c, desc, display.TextProps{
 				FontSize: FontSmall, Rows: 1,
@@ -457,7 +458,7 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 
 		if running {
 			if step := item.Subagent.Step; step > 0 {
-				display.Text(c, fmt.Sprintf("%d 步", step), display.TextProps{
+				display.Text(c, locales.ComposerStatusSteps(step), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 				}).Shrink(0)
 			}
@@ -470,7 +471,7 @@ func (app *ChatApp) subagentActivityRow(c *ui.Context, tk *theme.Tokens, item *T
 		// 停止入口只给运行中的子代理；已结束的用同宽占位，保证行高与右侧对齐不跳。
 		if running && hovered {
 			if iconButton(c, lucide.CircleStop(), iconButtonProps{
-				Label: "停止子代理", Tip: "停止运行中的子代理",
+				Label: locales.ComposerStatusStopSubagent(), Tip: locales.ComposerStatusStopSubagentTip(),
 				Size: iconBtnSmall, Danger: true,
 			}).Clicked() {
 				app.stopSubagent(item.Subagent.AgentID)
@@ -505,7 +506,7 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 		// 停止按钮是兄弟节点，避免嵌套按钮把点击事件吞掉。
 		open := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).Padding(2, 4).
 			Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
-			Cursor(ui.CursorPointer).Label("查看后台任务输出")
+			Cursor(ui.CursorPointer).Label(locales.ComposerStatusViewBackgroundOutput())
 		open.Children(func() {
 			display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary).Shrink(0)
@@ -543,7 +544,7 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 		if snap.Running {
 			if hovered {
 				if iconButton(c, lucide.CircleStop(), iconButtonProps{
-					Label: "停止后台任务", Tip: "停止运行中的后台任务",
+					Label: locales.ComposerStatusStopBackground(), Tip: locales.ComposerStatusStopBackgroundTip(),
 					Size: iconBtnSmall, Danger: true,
 				}).Clicked() {
 					app.stopBackgroundTask(snap.ID)
@@ -555,12 +556,12 @@ func (app *ChatApp) backgroundTaskRow(c *ui.Context, tk *theme.Tokens, snap bash
 			return
 		}
 
-		status := "已完成"
+		status := locales.ComposerStatusDone()
 		switch {
 		case snap.Canceled:
-			status = "已停止"
+			status = locales.ComposerStatusStopped()
 		case snap.ExitCode != 0:
-			status = fmt.Sprintf("失败 %d", snap.ExitCode)
+			status = locales.ComposerStatusFailedExit(snap.ExitCode)
 		}
 		display.Text(c, status, display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
@@ -578,7 +579,7 @@ func (app *ChatApp) stopSubagent(id string) {
 		return
 	}
 	if err := app.SubagentCancel(id); err != nil {
-		app.toast(feedback.ToastError, "停止子代理失败", err.Error())
+		app.toast(feedback.ToastError, locales.ComposerStatusStopSubagentFailed(), err.Error())
 	}
 }
 
@@ -588,7 +589,7 @@ func (app *ChatApp) stopBackgroundTask(id string) {
 		return
 	}
 	if err := app.BackgroundTasks.Stop(id); err != nil {
-		app.toast(feedback.ToastError, "停止后台任务失败", err.Error())
+		app.toast(feedback.ToastError, locales.ComposerStatusStopBackgroundFailed(), err.Error())
 	}
 }
 
@@ -597,24 +598,24 @@ func (app *ChatApp) stopBackgroundTask(id string) {
 // 的右侧窄列里会被折成两行，和命令文本挤在一起显得杂乱。
 func backgroundElapsedLabel(d time.Duration) string {
 	if d < time.Second {
-		return "<1秒"
+		return locales.ComposerStatusUnderOneSecond()
 	}
 	total := int(d.Seconds())
 	if total < 60 {
-		return fmt.Sprintf("%d秒", total)
+		return locales.ComposerStatusSeconds(total)
 	}
 	if total < 3600 {
 		m, s := total/60, total%60
 		if s == 0 {
-			return fmt.Sprintf("%d分", m)
+			return locales.ComposerStatusMinutes(m)
 		}
-		return fmt.Sprintf("%d分%d秒", m, s)
+		return locales.ComposerStatusMinutesSeconds(m, s)
 	}
 	h, m := total/3600, total%3600/60
 	if m == 0 {
-		return fmt.Sprintf("%d时", h)
+		return locales.ComposerStatusHours(h)
 	}
-	return fmt.Sprintf("%d时%d分", h, m)
+	return locales.ComposerStatusHoursMinutes(h, m)
 }
 
 // statusCapsulePanel 胶囊详情浮层的公共外壳：水平居中地挂在胶囊旁

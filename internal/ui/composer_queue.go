@@ -11,6 +11,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // QueuedPrompt 是流式期间用户继续输入产生的待发送消息。
@@ -68,7 +69,7 @@ func (app *ChatApp) enqueuePromptLocked(sessionID, clientRef, prompt string, att
 		Attachments: append([]*Attachment(nil), attachments...),
 		ClientRef:   clientRef,
 	})
-	app.StatusMessage = "已加入队列，将在本轮结束后发送"
+	app.StatusMessage = locales.ComposerQueueAdded()
 }
 
 // queuedForCurrentLocked 返回当前会话的队列快照。调用方需持有 app.mu。
@@ -110,17 +111,17 @@ func (app *ChatApp) RemoveQueuedPrompt(id int) bool {
 	}
 	if app.QueueEdit != nil && app.QueueEdit.ItemID == item.ID {
 		app.mu.Unlock()
-		app.toast(feedback.ToastWarning, "请先取消编辑", "正在编辑的排队消息不能删除")
+		app.toast(feedback.ToastWarning, locales.ComposerQueueCancelEditFirst(), locales.ComposerQueueCannotDeleteEditing())
 		return false
 	}
 	// 冻结项不能删除；先问内核，避免本地删掉一条仍被锁住的项。
 	if item.ClientRef != "" && app.Service != nil && app.Service.QueueHeld(item.ClientRef) {
 		app.mu.Unlock()
-		app.toast(feedback.ToastWarning, "消息正在编辑", "请先取消编辑再删除")
+		app.toast(feedback.ToastWarning, locales.ComposerQueueMessageEditing(), locales.ComposerQueueCancelBeforeDelete())
 		return false
 	}
 	app.removeQueuedByIDLocked(key, id)
-	app.StatusMessage = "已移除排队消息"
+	app.StatusMessage = locales.ComposerQueueRemoved()
 	app.mu.Unlock()
 
 	if item.ClientRef != "" && app.Service != nil {
@@ -202,20 +203,20 @@ func (app *ChatApp) SendQueuedNow(id int) bool {
 
 	if item.ClientRef == "" || app.Service == nil {
 		app.mu.Lock()
-		app.StatusMessage = "已请求立即发送"
+		app.StatusMessage = locales.ComposerQueueSendNowRequested()
 		app.mu.Unlock()
 		app.dispatchUI(func() {})
 		return true
 	}
 	if !app.Service.SendQueuedNow(item.ClientRef) {
 		app.mu.Lock()
-		app.StatusMessage = "消息已开始执行或已被移除"
+		app.StatusMessage = locales.ComposerQueueStartedOrRemoved()
 		app.mu.Unlock()
 		app.dispatchUI(func() {})
 		return false
 	}
 	app.mu.Lock()
-	app.StatusMessage = "正在停止当前轮并立即发送…"
+	app.StatusMessage = locales.ComposerQueueStoppingToSend()
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 	return true
@@ -242,7 +243,7 @@ func (app *ChatApp) EditQueuedPrompt(id int) bool {
 		same := app.QueueEdit.ItemID == item.ID
 		app.mu.Unlock()
 		if !same {
-			app.toast(feedback.ToastWarning, "已有正在编辑的排队消息", "请先取消当前编辑")
+			app.toast(feedback.ToastWarning, locales.ComposerQueueAlreadyEditing(), locales.ComposerQueueCancelCurrentEdit())
 		}
 		return same
 	}
@@ -252,7 +253,7 @@ func (app *ChatApp) EditQueuedPrompt(id int) bool {
 		if !app.Service.HoldQueued(item.ClientRef) {
 			app.mu.Lock()
 			app.removeQueuedByIDLocked(key, id)
-			app.StatusMessage = "该消息已开始执行，无法编辑"
+			app.StatusMessage = locales.ComposerQueueCannotEditStarted()
 			app.mu.Unlock()
 			app.dispatchUI(func() {})
 			return false
@@ -271,7 +272,7 @@ func (app *ChatApp) EditQueuedPrompt(id int) bool {
 	app.PendingAttachments = append([]*Attachment(nil), item.Attachments...)
 	app.pendingCaret = len([]rune(item.Text))
 	app.pendingCaretSet = true
-	app.StatusMessage = "正在编辑排队消息"
+	app.StatusMessage = locales.ComposerQueueEditing()
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 	return true
@@ -292,13 +293,13 @@ func (app *ChatApp) CancelQueueEdit() {
 		app.pendingCaret = len([]rune(app.Input))
 		app.pendingCaretSet = true
 	}
-	app.StatusMessage = "已取消编辑排队消息"
+	app.StatusMessage = locales.ComposerQueueEditCancelled()
 	app.mu.Unlock()
 
 	if edit.ClientRef != "" && app.Service != nil {
 		if !app.Service.ReleaseQueued(edit.ClientRef) {
 			app.mu.Lock()
-			app.StatusMessage = "原排队消息已开始执行"
+			app.StatusMessage = locales.ComposerQueueOriginalStarted()
 			app.mu.Unlock()
 		}
 	}
@@ -368,7 +369,7 @@ func (app *ChatApp) trySubmitQueueEdit(content types.ModelMessageContent, displa
 		app.pendingCaret = len([]rune(app.Input))
 		app.pendingCaretSet = true
 	}
-	app.StatusMessage = "已更新排队消息"
+	app.StatusMessage = locales.ComposerQueueUpdated()
 	app.mu.Unlock()
 
 	app.saveSidebarState()
@@ -411,7 +412,7 @@ func (app *ChatApp) reconcileQueueEdit() {
 		return
 	}
 	app.QueueEdit = nil
-	app.StatusMessage = "原排队消息已不在队列中，发送将作为新消息"
+	app.StatusMessage = locales.ComposerQueueOriginalGone()
 	ref := edit.ClientRef
 	app.mu.Unlock()
 
@@ -483,7 +484,7 @@ func (app *ChatApp) MoveQueuedPrompt(dragID, overID int) bool {
 			if app.currentDraftKeyLocked() == key {
 				app.QueuedPrompts[key] = original
 			}
-			app.StatusMessage = "消息已开始执行，无法调整顺序"
+			app.StatusMessage = locales.ComposerQueueCannotReorder()
 			app.mu.Unlock()
 			app.dispatchUI(func() {})
 			return false
@@ -510,9 +511,9 @@ func (app *ChatApp) composerPlaceholder() string {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	if app.isStreamingLocked() || len(app.queuedForCurrentLocked()) > 0 {
-		return "继续输入以排队后续修改"
+		return locales.ComposerQueueContinueHint()
 	}
-	return "提出任何问题，/ 唤起技能与工作流..."
+	return locales.ComposerQueuePlaceholder()
 }
 
 // QueuePaused 报告当前会话的队列是否被 Stop 暂停（用于渲染「继续」横幅）。
@@ -544,7 +545,7 @@ func (app *ChatApp) ResumeQueue() bool {
 		return false
 	}
 	app.mu.Lock()
-	app.StatusMessage = "队列已继续"
+	app.StatusMessage = locales.ComposerQueueResumed()
 	app.mu.Unlock()
 	app.dispatchUI(func() {})
 	return true
@@ -586,7 +587,7 @@ func (app *ChatApp) renderQueuePanel(c *ui.Context) {
 func (app *ChatApp) renderQueuePausedBanner(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().MinHeight(32).Padding(4, 8).Radius(tk.BorderRadius).
 		Background(tk.FillSecondary).AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Text(c, "由于你中断了当前响应，队列已暂停", display.TextProps{
+		display.Text(c, locales.ComposerQueuePaused(), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 		ui.Spacer(c)
@@ -596,7 +597,7 @@ func (app *ChatApp) renderQueuePausedBanner(c *ui.Context, tk *theme.Tokens) {
 			resume.Background(tk.FillTertiary)
 		}
 		resume.Children(func() {
-			display.Text(c, "继续", display.TextProps{FontSize: FontCaption, Strong: true})
+			display.Text(c, locales.ComposerQueueResume(), display.TextProps{FontSize: FontCaption, Strong: true})
 		})
 		if resume.Clicked() {
 			app.ResumeQueue()
@@ -648,7 +649,7 @@ func (app *ChatApp) renderQueueRow(c *ui.Context, tk *theme.Tokens, item QueuedP
 			})
 
 			if editing {
-				display.Text(c, "正在下方编辑", display.TextProps{
+				display.Text(c, locales.ComposerQueueEditingBelow(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				})
 				return
@@ -664,7 +665,7 @@ func (app *ChatApp) renderQueueRow(c *ui.Context, tk *theme.Tokens, item QueuedP
 			sendNow.Children(func() {
 				display.Icon(c, lucide.ArrowUpFromLine(), display.IconProps{Size: 12}).
 					TextColor(tk.TextSecondary)
-				display.Text(c, "立即", display.TextProps{FontSize: FontCaption})
+				display.Text(c, locales.ComposerQueueSendNow(), display.TextProps{FontSize: FontCaption})
 			})
 			if sendNow.Clicked() {
 				app.SendQueuedNow(item.ID)
@@ -672,7 +673,7 @@ func (app *ChatApp) renderQueueRow(c *ui.Context, tk *theme.Tokens, item QueuedP
 
 			editBtn := iconButton(c, lucide.Pencil(), iconButtonProps{
 				Label: "edit-queued:" + item.Text,
-				Tip:   "编辑这条排队消息",
+				Tip:   locales.ComposerQueueEditTip(),
 				Size:  iconBtnMiddle,
 			})
 			if editBtn.Clicked() {
@@ -681,7 +682,7 @@ func (app *ChatApp) renderQueueRow(c *ui.Context, tk *theme.Tokens, item QueuedP
 
 			removeBtn := iconButton(c, lucide.Trash2(), iconButtonProps{
 				Label:  "remove-queued:" + item.Text,
-				Tip:    "移除这条排队消息",
+				Tip:    locales.ComposerQueueRemoveTip(),
 				Size:   iconBtnMiddle,
 				Danger: true,
 			})
@@ -705,7 +706,7 @@ func (app *ChatApp) renderQueueEditBar(c *ui.Context, tk *theme.Tokens) {
 		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Icon(c, lucide.Pencil(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "正在编辑排队消息", display.TextProps{FontSize: FontCaption})
+		display.Text(c, locales.ComposerQueueEditing(), display.TextProps{FontSize: FontCaption})
 		ui.Spacer(c)
 		cancel := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(tk.BorderRadiusSM).
 			Cursor(ui.CursorPointer).Label("cancel-queued-edit")
@@ -713,7 +714,7 @@ func (app *ChatApp) renderQueueEditBar(c *ui.Context, tk *theme.Tokens) {
 			cancel.Background(tk.FillSecondary)
 		}
 		cancel.Children(func() {
-			display.Text(c, "取消", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+			display.Text(c, locales.ComposerQueueCancel(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		})
 		if cancel.Clicked() {
 			app.CancelQueueEdit()

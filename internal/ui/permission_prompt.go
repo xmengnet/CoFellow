@@ -16,6 +16,7 @@ import (
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「工具执行前必须询问用户」的交互审批链（parity spec P0-1 §2.6）。
@@ -47,11 +48,11 @@ type PermissionPrompt struct {
 func (p PermissionPrompt) RiskLabel() string {
 	switch p.Risk {
 	case permission.RiskDestructive:
-		return "高危"
+		return locales.PermissionPromptRiskDestructive()
 	case permission.RiskDangerous:
-		return "需确认"
+		return locales.PermissionPromptRiskDangerous()
 	default:
-		return "常规"
+		return locales.PermissionPromptRiskNormal()
 	}
 }
 
@@ -314,14 +315,14 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.ShieldAlert(), display.IconProps{Size: display.IconSmall}).
 						TextColor(tk.Warning)
-					display.Text(c, "权限确认：Agent 请求执行 "+prompt.ToolName, display.TextProps{
+					display.Text(c, locales.PermissionPromptTitle(prompt.ToolName), display.TextProps{
 						FontSize: FontBody, Strong: true,
 					})
 					display.Tag(c, prompt.RiskLabel(), display.TagProps{
 						Size: theme.Small, Color: permissionRiskTagColor(prompt.Risk),
 					})
 					if pendingCount > 1 {
-						display.Tag(c, fmt.Sprintf("待审批 1 / %d", pendingCount), display.TagProps{
+						display.Tag(c, locales.PermissionPromptPendingCount(pendingCount), display.TagProps{
 							Size: theme.Small,
 						})
 					}
@@ -341,7 +342,7 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 				if prompt.Risk == permission.RiskDestructive {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: 12}).TextColor(tk.Error)
-						display.Text(c, "该操作被静态分析判定为高危操作，请仔细核对输入参数。",
+						display.Text(c, locales.PermissionPromptDestructiveWarning(),
 							display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 					})
 				}
@@ -356,20 +357,20 @@ func (app *ChatApp) renderPermissionPromptDock(c *ui.Context, contentWidth float
 						stop  bool
 					}{
 						{
-							title: "允许执行",
-							desc:  "仅允许本次工具调用执行",
+							title: locales.PermissionPromptAllowOnceTitle(),
+							desc:  locales.PermissionPromptAllowOnceDescription(),
 							kind:  permission.Allow,
 							scope: permission.ScopeOnce,
 						},
 						{
-							title: "本会话始终允许",
-							desc:  "在此会话中后续不再询问相同操作",
+							title: locales.PermissionPromptAllowSessionTitle(),
+							desc:  locales.PermissionPromptAllowSessionDescription(),
 							kind:  permission.Allow,
 							scope: permission.ScopeSession,
 						},
 						{
-							title: "拒绝",
-							desc:  "拒绝执行本次工具调用",
+							title: locales.PermissionPromptDenyTitle(),
+							desc:  locales.PermissionPromptDenyDescription(),
 							kind:  permission.Deny,
 						},
 					}

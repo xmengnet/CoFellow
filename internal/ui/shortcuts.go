@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 var (
@@ -72,7 +73,7 @@ func (app *ChatApp) SaveShortcuts(shortcuts map[string]string) {
 	cfg.Shortcuts = normalized
 
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存快捷键失败", err.Error())
+		app.toast(feedback.ToastError, locales.ShortcutsSaveFailed(), err.Error())
 		return
 	}
 
@@ -81,7 +82,7 @@ func (app *ChatApp) SaveShortcuts(shortcuts map[string]string) {
 		app.SettingsDraft.Shortcuts = normalized
 	}
 
-	app.toast(feedback.ToastSuccess, "快捷键已更新", "自定义快捷键配置已保存并立即生效")
+	app.toast(feedback.ToastSuccess, locales.ShortcutsUpdated(), locales.ShortcutsSavedAndApplied())
 }
 
 // ResetAllShortcuts 恢复全部快捷键为默认值

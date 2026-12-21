@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件提供自绘右键菜单（ContextMenuBase）共用的行样式与分组分隔线，
@@ -92,7 +94,7 @@ func menuSubmenuRow(c *ui.Context, item ui.Element, tk *theme.Tokens, label stri
 func shortTitle(title string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return "未命名任务"
+		return locales.MenusUntitledTask()
 	}
 	return title
 }

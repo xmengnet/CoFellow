@@ -14,6 +14,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「切换分支受阻 → 引导提交 → 自动继续切换」这条链路，
@@ -181,7 +182,7 @@ func stageWorkspacePaths(workspacePath string, paths []string) error {
 	}
 	args := append([]string{"add", "--"}, paths...)
 	if _, err := runGitInWorkspace(workspacePath, args...); err != nil {
-		return fmt.Errorf("暂存改动失败：%w", err)
+		return fmt.Errorf("%s: %w", locales.BranchSwitchStashFailedPrefix(), err)
 	}
 	return nil
 }
@@ -190,7 +191,7 @@ func stageWorkspacePaths(workspacePath string, paths []string) error {
 // 原版提交引导的语义是「提交工作区内全部未提交改动」，这里用 add -A 对齐。
 func stageAllChanges(workspacePath string) error {
 	if _, err := runGitInWorkspace(workspacePath, "add", "-A"); err != nil {
-		return fmt.Errorf("暂存改动失败：%w", err)
+		return fmt.Errorf("%s: %w", locales.BranchSwitchStashFailedPrefix(), err)
 	}
 	return nil
 }
@@ -199,7 +200,7 @@ func stageAllChanges(workspacePath string) error {
 func commitWorkspaceChanges(workspacePath, message string) error {
 	msg := strings.TrimSpace(message)
 	if msg == "" {
-		return fmt.Errorf("提交信息不能为空")
+		return fmt.Errorf("%s", locales.BranchSwitchEmptyMessage())
 	}
 	if _, err := runGitInWorkspace(workspacePath, "commit", "-m", msg); err != nil {
 		return err
@@ -236,7 +237,7 @@ func buildBranchAutoCommitMessage(targetBranch string) string {
 // 分支切换必须走 git 本体（检出会改工作树与索引），不像读取 HEAD 那样能手写解析。
 func ensureGitAvailable() error {
 	if _, err := exec.LookPath("git"); err != nil {
-		return fmt.Errorf("未找到 git 可执行文件：%w", err)
+		return fmt.Errorf("%s: %w", locales.BranchSwitchGitMissingPrefix(), err)
 	}
 	return nil
 }
@@ -277,11 +278,11 @@ func (app *ChatApp) renderBranchBlockedDialog(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	appModal(c, &app.BranchAssistOpen, branchDialogWidth, func() {
-		display.Text(c, "提交更改以切换分支", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.BranchSwitchCommitToSwitch(), display.TextProps{FontSize: FontTitle, Strong: true})
 
-		desc := "你对以下文件的更改将被检出操作覆盖："
+		desc := locales.BranchSwitchOverwriteTracked()
 		if issue.Code == issueUntrackedOverwritten {
-			desc = "以下未跟踪文件会被检出操作覆盖："
+			desc = locales.BranchSwitchOverwriteUntracked()
 		}
 		display.Text(c, desc, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
@@ -290,7 +291,7 @@ func (app *ChatApp) renderBranchBlockedDialog(c *ui.Context) {
 			AlignItems(ui.Start).Background(tk.WarningFill).Children(func() {
 			display.Icon(c, lucide.AlertTriangle(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.WarningText).Shrink(0)
-			display.Text(c, "请先提交当前更改，再继续切换分支。", display.TextProps{
+			display.Text(c, locales.BranchSwitchCommitFirst(), display.TextProps{
 				FontSize: FontSmall, Rows: 3,
 			}).TextColor(tk.WarningText)
 		})
@@ -298,9 +299,9 @@ func (app *ChatApp) renderBranchBlockedDialog(c *ui.Context) {
 		// 受影响文件：标题 + 件数，下面是限高滚动清单（名 + 行数）。
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, "受影响文件", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.BranchSwitchAffectedFiles(), display.TextProps{FontSize: FontSmall, Strong: true})
 				ui.Spacer(c)
-				display.Text(c, fmt.Sprintf("%d 个文件", len(files)), display.TextProps{
+				display.Text(c, locales.BranchSwitchFileCount(len(files)), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				})
 			})
@@ -327,12 +328,12 @@ func (app *ChatApp) renderBranchBlockedDialog(c *ui.Context) {
 		})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{
+			if action.Button(c, locales.BranchSwitchCancel(), action.ButtonProps{
 				Variant: action.Default, Size: theme.Middle,
 			}).Clicked() {
 				app.closeBranchAssist()
 			}
-			if action.Button(c, "提交并切换分支...", action.ButtonProps{
+			if action.Button(c, locales.BranchSwitchCommitAndSwitch(), action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,
 			}).Clicked() {
 				app.openBranchCommit()
@@ -362,8 +363,8 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 	// 用户看不到结果。执行完才恢复可关闭。
 	var openRef = &app.BranchCommitOpen
 	appModal(c, openRef, branchDialogWidth, func() {
-		display.Text(c, "提交更改", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, fmt.Sprintf("提交完成后会自动继续切换到 %s。", target), display.TextProps{
+		display.Text(c, locales.BranchSwitchCommitChanges(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.BranchSwitchAutoContinue(target), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 
@@ -371,23 +372,23 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 		ui.Column(c).FillWidth().Padding(8, 12).Radius(tk.BorderRadius).
 			Background(tk.FillTertiary).Gap(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, "当前分支", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.BranchSwitchCurrentBranch(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 				ui.Spacer(c)
 				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextSecondary)
 				display.Text(c, current, display.TextProps{FontSize: FontSmall, Strong: true})
 			})
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, "目标分支", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.BranchSwitchTargetBranch(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 				ui.Spacer(c)
 				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextSecondary)
 				display.Text(c, target, display.TextProps{FontSize: FontSmall, Strong: true})
 			})
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, "更改", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.BranchSwitchChanges(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 				ui.Spacer(c)
-				display.Text(c, fmt.Sprintf("%d 个文件", totalFiles), display.TextProps{
+				display.Text(c, locales.BranchSwitchFileCount(totalFiles), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
@@ -398,18 +399,18 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 				AlignItems(ui.Start).Background(tk.WarningFill).Children(func() {
 				display.Icon(c, lucide.AlertTriangle(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.WarningText).Shrink(0)
-				display.Text(c, "尚未配置 Git 提交身份，请先设置 user.name 与 user.email。",
+				display.Text(c, locales.BranchSwitchNoIdentity(),
 					display.TextProps{FontSize: FontSmall, Rows: 3}).TextColor(tk.WarningText)
 			})
 		}
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "提交消息", display.TextProps{FontSize: FontSmall, Strong: true})
+			display.Text(c, locales.BranchSwitchCommitMessage(), display.TextProps{FontSize: FontSmall, Strong: true})
 			ui.TextArea(c, &app.BranchCommitMessage).FillWidth().Height(96).MinHeight(96).
 				Padding(10, 12).Radius(tk.BorderRadius).
 				Background(tk.FillTertiary).Border(1, tk.Border).
-				Placeholder("留空以自动生成提交消息")
-			display.Text(c, "将默认提交当前工作区内的全部未提交改动。", display.TextProps{
+				Placeholder(locales.BranchSwitchMessagePlaceholder())
+			display.Text(c, locales.BranchSwitchDefaultCommitHint(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		})
@@ -419,7 +420,7 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			cancel := action.Button(c, "取消", action.ButtonProps{
+			cancel := action.Button(c, locales.BranchSwitchCancel(), action.ButtonProps{
 				Variant: action.Default, Size: theme.Middle,
 			})
 			if busy {
@@ -428,9 +429,9 @@ func (app *ChatApp) renderBranchCommitDialog(c *ui.Context) {
 				app.closeBranchAssist()
 			}
 
-			label := "提交并切换分支"
+			label := locales.BranchSwitchCommitAndSwitchShort()
 			if busy {
-				label = "提交中…"
+				label = locales.BranchSwitchCommitting()
 			}
 			confirm := action.Button(c, label, action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,

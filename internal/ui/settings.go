@@ -9,6 +9,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/hooks"
+	"liyp.cc/cofellow/locales"
 )
 
 // SettingsSectionID 设置页左侧一级分类 ID
@@ -56,65 +57,70 @@ const (
 // SettingsSectionMeta 导航项元数据
 type SettingsSectionMeta struct {
 	ID    SettingsSectionID
-	Label string
+	Label func() string
 	Icon  func() *ui.SVG
 }
 
 // SettingsNavGroup 导航分组（左侧边栏的分组标题 + 条目）
 type SettingsNavGroup struct {
-	Title    string
+	Title    func() string
 	Sections []SettingsSectionMeta
 }
 
-// SettingsNavGroups 设置侧栏的三段分组，只包含已落地的页面。
-var SettingsNavGroups = []SettingsNavGroup{
-	{
-		Title: "基础设置",
-		Sections: []SettingsSectionMeta{
-			{ID: SettingsSectionGeneral, Label: "常规", Icon: lucide.SlidersHorizontal},
-			{ID: SettingsSectionAppearance, Label: "外观", Icon: lucide.Palette},
-			{ID: SettingsSectionModelProvider, Label: "模型设置", Icon: lucide.Box},
-			{ID: SettingsSectionShortcuts, Label: "键盘快捷键", Icon: lucide.Keyboard},
-			{ID: SettingsSectionRemote, Label: "远程设备", Icon: lucide.Smartphone},
+// settingsNavGroups 设置侧栏的三段分组，只包含已落地的页面。
+//
+// 用函数而不是包级 var：文案必须跟随界面语言变化，包级 var 会在
+// init 时把当时的语言固化下来。
+func settingsNavGroups() []SettingsNavGroup {
+	return []SettingsNavGroup{
+		{
+			Title: locales.SettingsNavBasics,
+			Sections: []SettingsSectionMeta{
+				{ID: SettingsSectionGeneral, Label: locales.SettingsGeneral, Icon: lucide.SlidersHorizontal},
+				{ID: SettingsSectionAppearance, Label: locales.SettingsAppearance, Icon: lucide.Palette},
+				{ID: SettingsSectionModelProvider, Label: locales.SettingsModelProvider, Icon: lucide.Box},
+				{ID: SettingsSectionShortcuts, Label: locales.SettingsShortcuts, Icon: lucide.Keyboard},
+				{ID: SettingsSectionRemote, Label: locales.SettingsRemote, Icon: lucide.Smartphone},
+			},
 		},
-	},
-	{
-		Title: "Agent 能力",
-		Sections: []SettingsSectionMeta{
-			{ID: SettingsSectionPersonalization, Label: "个性化", Icon: lucide.User},
-			{ID: SettingsSectionAgentBehavior, Label: "行为与工具", Icon: lucide.SlidersVertical},
-			{ID: SettingsSectionMemory, Label: "记忆", Icon: lucide.Brain},
-			{ID: SettingsSectionKnowledge, Label: "知识库", Icon: lucide.Library},
-			{ID: SettingsSectionVoice, Label: "语音", Icon: lucide.Mic},
-			{ID: SettingsSectionSubagents, Label: "子智能体", Icon: lucide.Users},
-			{ID: SettingsSectionPlugin, Label: "插件", Icon: lucide.Plug},
-			{ID: SettingsSectionMCP, Label: "MCP 服务器", Icon: lucide.Server},
-			{ID: SettingsSectionSkill, Label: "技能", Icon: lucide.Sparkles},
-			{ID: SettingsSectionHooks, Label: "钩子", Icon: lucide.Anchor},
+		{
+			Title: locales.SettingsNavAgent,
+			Sections: []SettingsSectionMeta{
+				{ID: SettingsSectionPersonalization, Label: locales.SettingsPersonalization, Icon: lucide.User},
+				{ID: SettingsSectionAgentBehavior, Label: locales.SettingsAgentBehavior, Icon: lucide.SlidersVertical},
+				{ID: SettingsSectionMemory, Label: locales.SettingsMemory, Icon: lucide.Brain},
+				{ID: SettingsSectionKnowledge, Label: locales.SettingsKnowledge, Icon: lucide.Library},
+				{ID: SettingsSectionVoice, Label: locales.SettingsVoice, Icon: lucide.Mic},
+				{ID: SettingsSectionSubagents, Label: locales.SettingsSubagents, Icon: lucide.Users},
+				{ID: SettingsSectionPlugin, Label: locales.SettingsPlugin, Icon: lucide.Plug},
+				{ID: SettingsSectionMCP, Label: locales.SettingsMCP, Icon: lucide.Server},
+				{ID: SettingsSectionSkill, Label: locales.SettingsSkill, Icon: lucide.Sparkles},
+				{ID: SettingsSectionHooks, Label: locales.SettingsHooks, Icon: lucide.Anchor},
+			},
 		},
-	},
-	{
-		Title: "数据与统计",
-		Sections: []SettingsSectionMeta{
-			{ID: SettingsSectionUsage, Label: "使用统计", Icon: lucide.ChartBar},
-			{ID: SettingsSectionProjects, Label: "项目", Icon: lucide.Folder},
-			{ID: SettingsSectionWorktrees, Label: "Worktrees", Icon: lucide.GitBranch},
-			{ID: SettingsSectionArchives, Label: "归档管理", Icon: lucide.Archive},
-			{ID: SettingsSectionImport, Label: "导入 ZCode 数据", Icon: lucide.HardDriveDownload},
+		{
+			Title: locales.SettingsNavData,
+			Sections: []SettingsSectionMeta{
+				{ID: SettingsSectionUsage, Label: locales.SettingsUsage, Icon: lucide.ChartBar},
+				{ID: SettingsSectionProjects, Label: locales.SettingsProjects, Icon: lucide.Folder},
+				{ID: SettingsSectionWorktrees, Label: locales.SettingsWorktrees, Icon: lucide.GitBranch},
+				{ID: SettingsSectionArchives, Label: locales.SettingsArchives, Icon: lucide.Archive},
+				{ID: SettingsSectionImport, Label: locales.SettingsImport, Icon: lucide.HardDriveDownload},
+			},
 		},
-	},
+	}
 }
 
 // settingsSectionLabel 返回分区展示名
 func settingsSectionLabel(id SettingsSectionID) string {
-	for _, g := range SettingsNavGroups {
+	for _, g := range settingsNavGroups() {
 		for _, s := range g.Sections {
 			if s.ID == id {
-				return s.Label
+				return s.Label()
 			}
 		}
 	}
-	return "设置"
+	return locales.SettingsFallback()
 }
 
 // SettingsModelDraft 模型新增/编辑弹窗草稿
@@ -386,6 +392,9 @@ type SettingsDraft struct {
 
 	// 外观设置（主题 / 字号 / 代码显示），保存时整体写回 config.Appearance
 	Appearance config.AppearanceConfig
+	// UILanguage 是「界面语言」下拉的草稿值：""=跟随系统，或 zh-Hans/en。
+	// 写盘走 SetUILanguage（即时生效，不随表单提交）。
+	UILanguage string
 	// Notifications 通知偏好草稿。每次点击即写盘（SetNotificationSettings），
 	// 不随「保存外观」一起提交：它是即时生效的开关，不是表单字段。
 	Notifications NotificationSettingsDraft
@@ -682,6 +691,7 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		WorkspaceRoot:      workspaceRoot,
 		PermissionMode:     permission,
 		Appearance:         appearance,
+		UILanguage:         cfg.UILanguageValue(),
 		// 通知偏好同样来自磁盘（LoadConfig 已 Normalize），不能在打开设置时重置。
 		Notifications: notificationDraftFromConfig(cfg),
 		// 应用行为偏好同样来自磁盘：关闭行为、保持唤醒、发送键与发送方式
@@ -725,29 +735,32 @@ func modelTestKey(providerID, modelID string) string {
 	return providerID + "/" + modelID
 }
 
-// ReasoningLevelLabel 思考档位的中文展示名。
+// ReasoningLevelLabel 思考档位的展示名（随界面语言）。
+//
+// 只用于展示；档位身份一律用 config.Reasoning* 稳定值，
+// 不要拿这个函数的返回值做比较或落盘。
 func ReasoningLevelLabel(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case config.ReasoningNone:
-		return "关闭"
+		return locales.SettingsReasoningNone()
 	case config.ReasoningMin:
-		return "极低"
+		return locales.SettingsReasoningMin()
 	case config.ReasoningLow:
-		return "低"
+		return locales.SettingsReasoningLow()
 	case config.ReasoningMedium:
-		return "中"
+		return locales.SettingsReasoningMedium()
 	case config.ReasoningHigh:
-		return "高"
+		return locales.SettingsReasoningHigh()
 	case config.ReasoningXHigh:
-		return "极高"
+		return locales.SettingsReasoningXHigh()
 	case config.ReasoningMax:
-		return "最高"
+		return locales.SettingsReasoningMax()
 	case config.ReasoningUltra:
-		return "极致"
+		return locales.SettingsReasoningUltra()
 	case config.ReasoningEnabled, "on", "true":
 		// toggle 形态的开启值。不给它一个「档位名」：
 		// 显示成「高」会让用户以为可调强度，实际只能开关。
-		return "开启"
+		return locales.SettingsReasoningEnabled()
 	}
 	return level
 }

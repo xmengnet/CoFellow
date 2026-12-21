@@ -10,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是 HTML / SVG / 浏览器三处 WebView 的共享宿主。
@@ -43,7 +44,15 @@ const (
 	webViewBrowser
 )
 
-var errWebViewUnavailable = fmt.Errorf("当前环境不支持 WebView")
+// webViewUnavailableError 是「当前环境不支持 WebView」的错误值。
+//
+// 文案在 Error() 里按当前界面语言取：包级 var 若直接存 fmt.Errorf 的结果，
+// 会在 init 时把当时的语言固化下来，切换语言后错误提示不会跟着变。
+type webViewUnavailableError struct{}
+
+func (webViewUnavailableError) Error() string { return locales.WebviewHostUnsupported() }
+
+var errWebViewUnavailable error = webViewUnavailableError{}
 
 // webViewAvailable 报告当前是否真的能创建 WebView。
 func (app *ChatApp) webViewAvailable() bool {

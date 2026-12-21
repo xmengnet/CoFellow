@@ -16,6 +16,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 工具产物卡片：截图/文件的缩略图与入口。
@@ -161,7 +162,7 @@ func (app *ChatApp) openToolArtifact(tool *ToolDisplayItem, artifact types.ToolA
 		app.openToolFileInSidePane(artifact.Path, tool)
 		return
 	}
-	app.toast(feedback.ToastInfo, "产物已保存", artifact.Path)
+	app.toast(feedback.ToastInfo, locales.ToolArtifactsSaved(), artifact.Path)
 }
 
 // openArtifactImage 读取产物文件并复用图片预览弹窗。
@@ -169,15 +170,15 @@ func (app *ChatApp) openArtifactImage(artifact types.ToolArtifact) {
 	stat, err := os.Stat(artifact.Path)
 	if err != nil || stat.Size() > artifactMaxBytes {
 		if err != nil {
-			app.toast(feedback.ToastWarning, "无法打开图片", err.Error())
+			app.toast(feedback.ToastWarning, locales.ToolArtifactsCannotOpenImage(), err.Error())
 		} else {
-			app.toast(feedback.ToastWarning, "图片过大", "请直接在文件管理器中打开")
+			app.toast(feedback.ToastWarning, locales.ToolArtifactsImageTooLarge(), locales.ToolArtifactsOpenInFileManager())
 		}
 		return
 	}
 	raw, err := os.ReadFile(artifact.Path)
 	if err != nil {
-		app.toast(feedback.ToastWarning, "无法读取图片", err.Error())
+		app.toast(feedback.ToastWarning, locales.ToolArtifactsCannotReadImage(), err.Error())
 		return
 	}
 	mediaType := artifact.MIME

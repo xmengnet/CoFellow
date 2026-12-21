@@ -44,6 +44,7 @@ import (
 	"liyp.cc/cofellow/internal/tools/search"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // ToolDisplayItem / SubagentProgress / MessagePart / TurnFileChange 的类型定义
@@ -909,6 +910,9 @@ type ChatApp struct {
 	// OnReplyLanguageChanged 通知宿主把回复语言热应用到 Runtime；
 	// 空串表示清除语言公告。
 	OnReplyLanguageChanged func(language string)
+	// OnUILanguageChanged 通知宿主切换界面语言（mygo.App.SetLocale）；
+	// 空串表示跟随系统。只影响 UI 文案，不影响 Agent 回复语言。
+	OnUILanguageChanged func(language string)
 	// OnAskAutoContinueChanged 通知宿主切换「提问自动继续」；
 	// 关闭时必须立即撤销运行中提问的计时器。
 	OnAskAutoContinueChanged func(enabled bool)
@@ -1410,14 +1414,14 @@ func (app *ChatApp) setRunningTurnLocked(sessionID string, cancel context.Cancel
 					// 界面会显示「在跑」但实际上停不了，因为 cancel 没登记。
 					// 这种情况只应出现在 shutdown 竞态里，明确记录后再继续——
 					// 轮次仍会执行，cancel 由下面的 SetCancel 兜底（若状态允许）。
-					app.StatusMessage = "会话状态异常，本轮可能无法中止"
+					app.StatusMessage = locales.ChatSessionStateAbnormal()
 				}
 			}
 			seat.SetCancel(cancel)
 		} else {
 			// Registry 不可用（已 CloseAll）：运行态退化到内存标记，
 			// 至少 StopCurrentTurn 还能通过 fallback 取消本轮。
-			app.StatusMessage = "会话注册表不可用"
+			app.StatusMessage = locales.ChatSessionRegistryUnavailable()
 		}
 	}
 	app.RunningSessionID = sessionID
@@ -1609,9 +1613,9 @@ func (app *ChatApp) View(c *ui.Context) {
 		}
 	} else if app.Draft {
 		// 草稿态尚未落盘：标题显示「所在项目 · 新任务」，但会话 ID 保持为空。
-		sessTitle = "新任务"
+		sessTitle = locales.ChatNewTaskTitle()
 		if app.DraftProjectName != "" {
-			sessTitle = app.DraftProjectName + " · 新任务"
+			sessTitle = locales.ChatDraftTitleWithProject(app.DraftProjectName)
 		}
 	}
 
@@ -1871,13 +1875,13 @@ func (app *ChatApp) renderInteractionDock(c *ui.Context, contentWidth float32) i
 					// 自动继续倒计时提示：只在计时器真实存在时显示，
 					// 关闭开关后 Controller 会撤掉 deadline，提示随之消失。
 					if deadline, ok := ctrl.PendingAskAutoResolveAt(); ok {
-						hint := "即将自动继续"
+						hint := locales.ChatAutoContinueSoon()
 						if remaining := time.Until(deadline); remaining > 0 {
 							minutes := int((remaining + time.Minute - 1) / time.Minute)
 							if minutes < 1 {
 								minutes = 1
 							}
-							hint = fmt.Sprintf("若 %d 分钟内未作答，Agent 将自动继续", minutes)
+							hint = locales.ChatAutoContinueInMinutes(minutes)
 						}
 						display.Text(c, hint, display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption,
@@ -2063,7 +2067,7 @@ func (app *ChatApp) renderBackToBottomButton(c *ui.Context) {
 		btn.Children(func() {
 			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "回到底部", display.TextProps{
+			display.Text(c, locales.ChatBackToBottom(), display.TextProps{
 				Type:     display.TextSecondary,
 				FontSize: FontCaption,
 			})
@@ -2230,9 +2234,9 @@ func (app *ChatApp) enterDraft(projectID, projectName, workspacePath string) {
 	app.restoreAttachmentsLocked()
 	app.saveSidebarState()
 	if projectName != "" {
-		app.StatusMessage = "在项目 " + projectName + " 下新建任务"
+		app.StatusMessage = locales.ChatNewTaskInProject(projectName)
 	} else {
-		app.StatusMessage = "新建任务"
+		app.StatusMessage = locales.ChatNewTask()
 	}
 	app.mu.Unlock()
 
@@ -2280,7 +2284,7 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 		created, err := app.CreateDraftWorktree(projectPath, "")
 		app.mu.Lock()
 		if err != nil {
-			app.StatusMessage = "创建 worktree 失败: " + err.Error()
+			app.StatusMessage = locales.ChatCreateWorktreeFailed(err.Error())
 			app.mu.Unlock()
 			app.dispatchUI(func() {})
 			return
@@ -2386,10 +2390,12 @@ func (app *ChatApp) ensureSessionForSubmitContent(content types.ModelMessageCont
 func isPlaceholderTitle(title string) bool {
 	t := strings.TrimSpace(title)
 	switch {
-	case t == "", t == "Default Working Session", t == "新任务", t == "New session":
+	case t == "", t == "Default Working Session", t == "新任务", t == "New session",
+		t == locales.ChatNewTaskTitle():
 		return true
 	}
-	return strings.HasPrefix(t, "New Task") || strings.HasPrefix(t, "新任务 ")
+	return strings.HasPrefix(t, "New Task") || strings.HasPrefix(t, "新任务 ") ||
+		strings.HasPrefix(t, locales.ChatNewTaskTitle()+" ")
 }
 
 // deriveTaskTitle 从首条 Prompt 生成任务标题。
@@ -2405,7 +2411,7 @@ func (app *ChatApp) ArchiveSession(id string) {
 		return
 	}
 	if err := app.SessionStore.SetSessionArchived(id, true); err != nil {
-		app.StatusMessage = "归档失败: " + err.Error()
+		app.StatusMessage = locales.ChatArchiveFailed(err.Error())
 		return
 	}
 	app.invalidateSessionMetaCache()
@@ -2417,7 +2423,7 @@ func (app *ChatApp) ArchiveSession(id string) {
 	// 归档会让未读任务退出「未读」统计（UnreadSessionCount 排除已归档）：
 	// 角标必须跟着减，否则数字会一直挂着一个已经被归档的任务。
 	app.refreshUnreadBadge()
-	app.StatusMessage = "已归档任务"
+	app.StatusMessage = locales.ChatArchived()
 }
 
 // RequestDeleteSession 物理删除：先设置待确认状态，由确认弹窗执行。
@@ -2437,7 +2443,7 @@ func (app *ChatApp) ConfirmDeleteSession() {
 		return
 	}
 	app.DeleteSession(id)
-	app.StatusMessage = "已永久删除任务"
+	app.StatusMessage = locales.ChatDeletedPermanently()
 }
 
 // DeleteSession 删除指定会话并维持活跃会话有效
@@ -2504,12 +2510,12 @@ func (app *ChatApp) MarkSessionUnread(id string) {
 		return
 	}
 	if err := app.SessionStore.SetSessionUnread(id, true); err != nil {
-		app.StatusMessage = "标记未读失败: " + err.Error()
+		app.StatusMessage = locales.ChatMarkUnreadFailed(err.Error())
 		return
 	}
 	app.invalidateSessionMetaCache()
 	app.refreshUnreadBadge()
-	app.StatusMessage = "已标记为未读"
+	app.StatusMessage = locales.ChatMarkedUnread()
 }
 
 // TogglePinSession 切换会话置顶状态
@@ -2616,9 +2622,9 @@ func (app *ChatApp) SubmitSteerOrPrompt(prompt string) {
 			CreatedAt: time.Now(),
 		})
 		app.Input = ""
-		app.StatusMessage = "已注入实时引导，Agent 将在下一步执行"
+		app.StatusMessage = locales.ChatSteerInjected()
 		app.mu.Unlock()
-		app.toast(feedback.ToastSuccess, "已发送实时引导", "Agent 将在下一步模型推理时读取此指令")
+		app.toast(feedback.ToastSuccess, locales.ChatSteerSent(), locales.ChatSteerSentDetail())
 		app.dispatchUI(func() {})
 		return
 	}
@@ -2761,7 +2767,7 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 	if err != nil {
 		app.mu.Lock()
 		delete(app.pendingByRef, clientRef)
-		app.StatusMessage = "提交失败：" + err.Error()
+		app.StatusMessage = locales.ChatSubmitFailed(err.Error())
 		app.mu.Unlock()
 		app.dispatchUI(func() {})
 		return
@@ -2775,7 +2781,7 @@ func (app *ChatApp) submitContent(content types.ModelMessageContent, displayText
 		app.mu.Unlock()
 		// 排队中的输入不往对话流插气泡，只在输入框上方显示 chip；
 		// 给一条 toast 明确「不会立刻执行」，避免用户以为消息丢了。
-		app.toast(feedback.ToastSuccess, "已加入队列", "本轮结束后自动发送")
+		app.toast(feedback.ToastSuccess, locales.ChatQueued(), locales.ChatQueuedDetail())
 		app.dispatchUI(func() {})
 	}
 }
@@ -2894,9 +2900,9 @@ func (app *ChatApp) SetRetryingFor(sessionID string, p types.RetryingPayload) {
 		if app.CurrentSession == nil || app.CurrentSession.ID != sessionID {
 			return
 		}
-		msg := "正在重试模型请求…"
+		msg := locales.ChatRetryingModelRequest()
 		if p.Kind == "stream_recovery" {
-			msg = "正在恢复中断的模型流…"
+			msg = locales.ChatRecoveringModelStream()
 		}
 		if p.Attempt > 0 && p.MaxAttempts > 0 {
 			msg += fmt.Sprintf("（%d/%d）", p.Attempt, p.MaxAttempts)
@@ -2904,7 +2910,7 @@ func (app *ChatApp) SetRetryingFor(sessionID string, p types.RetryingPayload) {
 		// 等待时长只在有意义时显示：429 的 Retry-After 可能长达几十秒，
 		// 明确告诉用户在等多久，比一个静止的「重试中」更不焦虑。
 		if p.WaitMs >= 1000 {
-			msg += fmt.Sprintf("，%d 秒后重试", p.WaitMs/1000)
+			msg += locales.ChatRetryInSeconds(int(p.WaitMs / 1000))
 		}
 		app.StatusMessage = msg
 	})
@@ -3004,7 +3010,7 @@ func (app *ChatApp) SetDraftProject(projectID string) {
 		app.DraftProjectName = p.Name
 		app.DraftWorkspacePath = p.Path
 	}
-	app.StatusMessage = "草稿项目已切换为 " + app.DraftProjectName
+	app.StatusMessage = locales.ChatDraftProjectSwitched(app.DraftProjectName)
 	after := app.applyProjectExecutionLocked(projectID)
 	app.mu.Unlock()
 
@@ -3071,7 +3077,7 @@ func (app *ChatApp) ReloadSettingsDraft() {
 	defer app.mu.Unlock()
 	app.SettingsDraft = app.loadSettingsDraftLocked()
 	app.SettingsAddProviderOpen = false
-	app.StatusMessage = "已重新载入本地配置"
+	app.StatusMessage = locales.ChatConfigReloaded()
 }
 
 // CloseSettings 关闭设置面板
@@ -3106,7 +3112,7 @@ func (app *ChatApp) TestModelConnection(providerID, modelID string) {
 	draftCfg, ok := app.draftModelConfigForLocked(providerID, modelID)
 	if !ok {
 		app.mu.Unlock()
-		app.toast(feedback.ToastWarning, "无法测试连接", "该模型不在当前草稿里")
+		app.toast(feedback.ToastWarning, locales.ChatCannotTestConnection(), locales.ChatModelNotInDraft())
 		return
 	}
 	// 没有 API Key 时 NewProvider 会退回本地引导实现（不发起网络请求），
@@ -3114,7 +3120,7 @@ func (app *ChatApp) TestModelConnection(providerID, modelID string) {
 	isLocal := strings.Contains(draftCfg.BaseURL, "localhost") || strings.Contains(draftCfg.BaseURL, "127.0.0.1")
 	if strings.TrimSpace(draftCfg.APIKey) == "" && !isLocal {
 		app.mu.Unlock()
-		app.toast(feedback.ToastWarning, "无法测试连接", "当前供应商还没有填写 API 密钥")
+		app.toast(feedback.ToastWarning, locales.ChatCannotTestConnection(), locales.ChatProviderMissingAPIKey())
 		return
 	}
 
@@ -3122,7 +3128,7 @@ func (app *ChatApp) TestModelConnection(providerID, modelID string) {
 	// 直接提示用户改用提示词验证，避免"连接测试失败"被误判成密钥/地址错误。
 	if draftCfg.ImageGeneration {
 		app.mu.Unlock()
-		app.toast(feedback.ToastWarning, "纯图片模型", "该模型没有对话接口，请直接发送提示词验证图片生成")
+		app.toast(feedback.ToastWarning, locales.ChatImageOnlyModel(), locales.ChatImageOnlyModelDetail())
 		return
 	}
 
@@ -3318,8 +3324,8 @@ func (app *ChatApp) SaveSettings() {
 	cfg.WebFetch.Normalize()
 
 	if err := config.SaveConfig(cfg); err != nil {
-		app.SettingsDraft.SaveResultMessage = fmt.Sprintf("保存失败: %v", err)
-		app.toast(feedback.ToastError, "保存失败", err.Error())
+		app.SettingsDraft.SaveResultMessage = locales.ChatSaveFailedDetail(err.Error())
+		app.toast(feedback.ToastError, locales.ChatSaveFailed(), err.Error())
 		return
 	}
 	// SaveConfig 已按 EnsureProviders/ResolveSelection 收敛了选择，
@@ -3361,10 +3367,10 @@ func (app *ChatApp) SaveSettings() {
 	}
 
 	app.applySelectionToState(cfg, cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel)
-	app.StatusMessage = "模型已更新为: " + cfg.Selection.ModelID
-	app.SettingsDraft.SaveResultMessage = "✅ 已保存并实时生效！"
-	app.toast(feedback.ToastSuccess, "设置已保存",
-		"模型与外观配置已写入 ~/.cofellow/config.json，并即时生效")
+	app.StatusMessage = locales.ChatModelUpdated(cfg.Selection.ModelID)
+	app.SettingsDraft.SaveResultMessage = locales.ChatSavedAndApplied()
+	app.toast(feedback.ToastSuccess, locales.ChatSettingsSaved(),
+		locales.ChatSettingsSavedDetail())
 }
 
 // SaveAppearance 持久化外观配置并即时同步到当前界面。
@@ -3382,7 +3388,7 @@ func (app *ChatApp) SaveAppearance(appr config.AppearanceConfig) {
 	}
 	cfg.Appearance = appr
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存外观失败", err.Error())
+		app.toast(feedback.ToastError, locales.ChatSaveAppearanceFailed(), err.Error())
 		return
 	}
 	app.Appearance = cfg.Appearance
@@ -3404,8 +3410,8 @@ func (app *ChatApp) SetMemoryEnabled(enabled bool) {
 	}
 	cfg.Memory.Enabled = &enabled
 	if err := config.SaveConfig(cfg); err != nil {
-		app.SettingsDraft.MemoryManager.Notice = fmt.Sprintf("保存记忆开关失败: %v", err)
-		app.toast(feedback.ToastError, "保存记忆开关失败", err.Error())
+		app.SettingsDraft.MemoryManager.Notice = locales.ChatSaveMemoryToggleFailedDetail(err.Error())
+		app.toast(feedback.ToastError, locales.ChatSaveMemoryToggleFailed(), err.Error())
 		return
 	}
 
@@ -3419,9 +3425,9 @@ func (app *ChatApp) SetMemoryEnabled(enabled bool) {
 	}
 
 	if enabled {
-		app.toast(feedback.ToastSuccess, "记忆已开启", "后续轮次将召回并沉淀工作区记忆")
+		app.toast(feedback.ToastSuccess, locales.ChatMemoryEnabled(), locales.ChatMemoryEnabledDetail())
 	} else {
-		app.toast(feedback.ToastWarning, "记忆已关闭", "已保存的记忆保留，但不再召回与沉淀")
+		app.toast(feedback.ToastWarning, locales.ChatMemoryDisabled(), locales.ChatMemoryDisabledDetail())
 	}
 }
 
@@ -3560,7 +3566,7 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 	}
 	app.SettingsDraft.IsFetchingModels = true
 	app.SettingsDraft.FetchSuccess = false
-	app.SettingsDraft.FetchResultMessage = "正在获取模型列表..."
+	app.SettingsDraft.FetchResultMessage = locales.ChatFetchingModels()
 
 	cfg := config.ModelConfig{
 		BaseURL:  strings.TrimSpace(p.BaseURL),
@@ -3582,8 +3588,8 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 
 			if err != nil {
 				app.SettingsDraft.FetchSuccess = false
-				app.SettingsDraft.FetchResultMessage = fmt.Sprintf("获取失败: %v", err)
-				app.toast(feedback.ToastError, "获取模型失败", err.Error())
+				app.SettingsDraft.FetchResultMessage = locales.ChatFetchModelsFailedDetail(err.Error())
+				app.toast(feedback.ToastError, locales.ChatFetchModelsFailed(), err.Error())
 				return
 			}
 			p := app.SettingsDraft.ProviderByID(providerID)
@@ -3653,21 +3659,21 @@ func (app *ChatApp) FetchProviderModels(providerID string) {
 				}
 			}
 			app.SettingsDraft.FetchSuccess = true
-			msg := fmt.Sprintf("获取成功: 共 %d 个模型，新增 %d 个", len(remote), added)
+			msg := locales.ChatFetchModelsSuccess(len(remote), added)
 			if removed > 0 {
-				msg += fmt.Sprintf("，移除 %d 个已下架模型", removed)
+				msg += locales.ChatFetchModelsRemoved(removed)
 			}
 			if enriched > 0 {
-				msg += fmt.Sprintf("，补全 %d 个已有模型的元数据", enriched)
+				msg += locales.ChatFetchModelsEnriched(enriched)
 			}
 			if keptEmbedding > 0 {
-				msg += fmt.Sprintf("，保留 %d 个本地嵌入模型", keptEmbedding)
+				msg += locales.ChatFetchModelsKeptEmbedding(keptEmbedding)
 			}
 			if missing := missingModelMetaCount(p.Models); missing > 0 {
-				msg += fmt.Sprintf("；%d 个模型未提供上下文/输出，请在模型行点铅笔补充", missing)
+				msg += locales.ChatFetchModelsMissingMeta(missing)
 			}
 			app.SettingsDraft.FetchResultMessage = msg
-			app.toast(feedback.ToastSuccess, "获取模型成功", msg)
+			app.toast(feedback.ToastSuccess, locales.ChatFetchModelsSuccessTitle(), msg)
 		})
 	}()
 }
@@ -3688,9 +3694,9 @@ func (app *ChatApp) AddCustomProvider() {
 	// 名称不再一律叫「自定义供应商」：多个自定义供应商时在左栏完全分不出来。
 	// 用序号给出可区分的默认名，用户在详情页可以随时改成真实服务名
 	// （OneAPI / NewAPI / OpenRouter 中转等）。
-	name := "自定义供应商"
+	name := locales.ChatCustomProvider()
 	if idx > 1 {
-		name = fmt.Sprintf("自定义供应商 %d", idx)
+		name = locales.ChatCustomProviderNumbered(idx)
 	}
 	provider := config.ProviderConfig{
 		ID:       fmt.Sprintf("custom-%d", idx),
@@ -3812,16 +3818,16 @@ func (app *ChatApp) CommitModelDialog() {
 	d.commitModelDialogNumbers()
 	p := app.SettingsDraft.ProviderByID(d.Provider)
 	if p == nil {
-		d.Error = "供应商不存在"
+		d.Error = locales.ChatProviderNotFound()
 		return
 	}
 	id := strings.TrimSpace(d.ID)
 	if id == "" {
-		d.Error = "模型 ID 不能为空"
+		d.Error = locales.ChatModelIDRequired()
 		return
 	}
 	if d.Context < 0 || d.Output < 0 {
-		d.Error = "上下文与输出上限不能为负数"
+		d.Error = locales.ChatModelLimitsNegative()
 		return
 	}
 
@@ -3980,7 +3986,7 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 		}
 	} else {
 		if err := config.SaveConfig(cfg); err != nil {
-			app.StatusMessage = fmt.Sprintf("模型切换失败: %v", err)
+			app.StatusMessage = locales.ChatModelSwitchFailed(err.Error())
 			return
 		}
 		// 项目内切换模型时同步记到项目偏好，下次在该项目新建任务可直接继承。
@@ -4029,7 +4035,7 @@ func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel stri
 	}
 
 	app.applySelectionToState(cfg, providerID, modelID, reasoningLevel)
-	app.StatusMessage = "已切换模型: " + modelID
+	app.StatusMessage = locales.ShellModelSwitched(modelID)
 }
 
 // applySelectionToState 把选择投影到聊天页模型胶囊（调用方需持有锁）
@@ -4042,7 +4048,7 @@ func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, mod
 		app.CurrentProviderLogo = ""
 		app.CurrentProtocol = ""
 		app.CurrentModel = ""
-		app.CurrentModelLabel = "选择模型"
+		app.CurrentModelLabel = ""
 		app.CurrentContextWindow = 0
 		app.CurrentVision = false
 		app.CurrentReasoningLevels = nil
@@ -4078,7 +4084,7 @@ func (app *ChatApp) applySelectionToState(cfg *config.AppConfig, providerID, mod
 		app.ThoughtLevel = "—"
 		return
 	}
-	app.ThoughtLevel = ReasoningLevelLabel(reasoningLevel)
+	app.ThoughtLevel = reasoningLevel
 }
 
 // resolveReasoningLevelForModel 把档位收敛到模型声明的列表内。
@@ -4167,6 +4173,7 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	if cfg == nil {
 		return
 	}
+	nextUILanguage := cfg.UILanguageValue()
 	app.mu.Lock()
 
 	// 1. 供应商目录与模型胶囊：菜单要能立刻列出新加的供应商/模型。
@@ -4177,6 +4184,11 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	// 2. 外观与快捷键：下一帧生效（与设置页保存后的投影同一条路径）。
 	app.Appearance = cfg.Appearance
 	app.Shortcuts = cfg.Shortcuts
+
+	// 2.1 界面语言：外部改写 config.json 后立刻切换，不等重启。
+	uiLanguageChanged := app.SettingsDraft.UILanguage != nextUILanguage
+	app.SettingsDraft.UILanguage = nextUILanguage
+	onUILanguageChanged := app.OnUILanguageChanged
 
 	// 3. 权限档位：只在「当前会话没有自己的档位」时跟随全局，
 	//    否则外部改全局会悄悄覆盖用户在该会话里的选择。
@@ -4219,12 +4231,15 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	voiceEnabled := cfg.Voice.Enabled()
 	app.voice.Enabled = &voiceEnabled
 
-	app.StatusMessage = "配置已从磁盘热更新"
+	app.StatusMessage = locales.ChatConfigHotReloaded()
 	app.mu.Unlock()
 
 	// 底层持锁状态必须在锁外应用：Keeper 的实现可能同步回调宿主，
 	// 反向取 app.mu 会死锁（与 StopCurrentTurn 的 cancel 同一类问题）。
 	powerMgr.SetEnabled(keepAwake)
+	if uiLanguageChanged && onUILanguageChanged != nil {
+		onUILanguageChanged(nextUILanguage)
+	}
 }
 
 func (app *ChatApp) resolveCurrentWorkspaceRoot() string {

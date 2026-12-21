@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「思考强度」的宽滑杆（docs/ui-reference/13-composer-model-switch.md §4.5）。
@@ -101,7 +103,7 @@ func renderEffortSlider(c *ui.Context, tk *theme.Tokens, levels int, active int,
 	}
 
 	track := ui.Box(c).FillWidth().Height(effortTrackHeight).Radius(effortTrackHeight / 2).
-		Cursor(ui.CursorPointer).Label("思考强度滑杆").Focusable().Role(ui.RoleSlider)
+		Cursor(ui.CursorPointer).Label(locales.EffortSliderLabel()).Focusable().Role(ui.RoleSlider)
 	// 滑块位置：弹簧动画，换档时带一点回弹；快速连点保留速度。
 	animFrac := track.AnimateTo("effort-knob", fracTarget, effortKnobSpring)
 	// 填充色同样做过渡，避免换档时颜色突跳。

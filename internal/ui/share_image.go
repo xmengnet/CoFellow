@@ -14,6 +14,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/share"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「把一轮回复分享成图片」：操作栏入口 → 分享弹窗 → 离屏出图 → 复制/保存。
@@ -136,7 +137,7 @@ func (app *ChatApp) closeShareImageModal() {
 // modelForShare 返回当前会话的模型名（没有则空串）。
 func (app *ChatApp) modelForShare() string {
 	label := app.CurrentModelLabel
-	if label == "" || label == "选择模型" {
+	if label == "" {
 		label = app.CurrentModel
 	}
 	return label
@@ -221,14 +222,14 @@ func (app *ChatApp) copyShareImage() {
 	}
 	put := app.OnCopyImage
 	if put == nil {
-		app.toast(feedback.ToastWarning, "当前环境不支持复制图片", "")
+		app.toast(feedback.ToastWarning, locales.ShareImageCopyUnsupported(), "")
 		return
 	}
 	if err := put(raw); err != nil {
-		app.toast(feedback.ToastError, "复制图片失败", err.Error())
+		app.toast(feedback.ToastError, locales.ShareImageCopyFailed(), err.Error())
 		return
 	}
-	app.toast(feedback.ToastSuccess, "已复制到剪贴板", "")
+	app.toast(feedback.ToastSuccess, locales.ShareImageCopied(), "")
 }
 
 // saveShareImage 把出好的图交给宿主导出成文件。
@@ -242,7 +243,7 @@ func (app *ChatApp) saveShareImage() {
 	}
 	save := app.OnSaveImage
 	if save == nil {
-		app.toast(feedback.ToastWarning, "当前环境不支持保存图片", "")
+		app.toast(feedback.ToastWarning, locales.ShareImageSaveUnsupported(), "")
 		return
 	}
 	name := shareImageFileName(title)
@@ -255,9 +256,9 @@ func (app *ChatApp) saveShareImage() {
 		dispatch(func() {
 			switch {
 			case err != nil:
-				app.toast(feedback.ToastError, "保存图片失败", err.Error())
+				app.toast(feedback.ToastError, locales.ShareImageSaveFailed(), err.Error())
 			case path != "":
-				app.toast(feedback.ToastSuccess, "图片已保存", path)
+				app.toast(feedback.ToastSuccess, locales.ShareImageSaved(), path)
 			}
 		})
 	}()
@@ -315,7 +316,7 @@ func (app *ChatApp) renderShareImageModal(c *ui.Context) {
 func (app *ChatApp) shareImageHeader(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().Height(shareHeaderHeight).PaddingX(20).
 		AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-		ui.Text(c, "分享为图片").FontSize(16).FontWeight(600).TextColor(tk.Text)
+		ui.Text(c, locales.ShareImageTitle()).FontSize(16).FontWeight(600).TextColor(tk.Text)
 		ui.Spacer(c)
 		close := ui.ButtonBase(c).Size(28, 28).Radius(14).AlignItems(ui.Center).
 			Justify(ui.Center).Cursor(ui.CursorPointer).Label("Close share")
@@ -340,19 +341,19 @@ func (app *ChatApp) shareImagePreview(c *ui.Context, tk *theme.Tokens, state sha
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Padding(16).
 		Background(tk.BgLayout).Children(func() {
 		if state.Err != "" {
-			display.Text(c, "生成失败："+state.Err, display.TextProps{
+			display.Text(c, locales.ShareImageGenerateFailed(state.Err), display.TextProps{
 				Type: display.TextDanger, FontSize: FontSmall, Rows: 4,
 			})
 			return
 		}
 		if len(state.PNG) == 0 {
-			label := "正在生成图片…"
+			label := locales.ShareImageGenerating()
 			display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			return
 		}
 		bmp := app.shareImageBitmap()
 		if bmp == nil {
-			display.Text(c, "预览解码失败", display.TextProps{Type: display.TextDanger, FontSize: FontSmall})
+			display.Text(c, locales.ShareImagePreviewDecodeFailed(), display.TextProps{Type: display.TextDanger, FontSize: FontSmall})
 			return
 		}
 		// 预览按容器宽度等比缩放；图片高度常远超可视区，必须由滚动容器裁剪，
@@ -393,25 +394,25 @@ func (app *ChatApp) shareImageSidebar(c *ui.Context, tk *theme.Tokens, state sha
 			display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 
-		dimText("宽度")
+		dimText(locales.ShareImageWidth())
 		narrow := state.Options.Narrow
-		app.shareImageChoice(c, tk, &narrow, "宽屏", "窄屏", func(v bool) {
+		app.shareImageChoice(c, tk, &narrow, locales.ShareImageWide(), locales.ShareImageNarrow(), func(v bool) {
 			app.updateShareOptions(func(o *shareImageOptions) { o.Narrow = v })
 		})
 
-		dimText("配色")
+		dimText(locales.ShareImageColor())
 		dark := state.Options.Dark
-		app.shareImageChoice(c, tk, &dark, "浅色", "深色", func(v bool) {
+		app.shareImageChoice(c, tk, &dark, locales.ShareImageLight(), locales.ShareImageDark(), func(v bool) {
 			app.updateShareOptions(func(o *shareImageOptions) { o.Dark = v })
 		})
 
 		ui.Spacer(c)
 
-		app.shareImageSwitch(c, tk, "显示页脚", state.Options.Footer, func(v bool) {
+		app.shareImageSwitch(c, tk, locales.ShareImageShowFooter(), state.Options.Footer, func(v bool) {
 			app.updateShareOptions(func(o *shareImageOptions) { o.Footer = v })
 		})
 		if state.Question != "" {
-			app.shareImageSwitch(c, tk, "包含我的提问", state.Options.Question, func(v bool) {
+			app.shareImageSwitch(c, tk, locales.ShareImageIncludeQuestion(), state.Options.Question, func(v bool) {
 				app.updateShareOptions(func(o *shareImageOptions) { o.Question = v })
 			})
 		}
@@ -424,13 +425,13 @@ func (app *ChatApp) shareImageFooter(c *ui.Context, tk *theme.Tokens, state shar
 		AlignItems(ui.Center).Gap(12).BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		switch {
 		case state.Rendering:
-			display.Text(c, "正在生成…", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+			display.Text(c, locales.ShareImageGeneratingShort(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		case state.Err != "":
-			display.Text(c, "生成失败", display.TextProps{Type: display.TextDanger, FontSize: FontCaption})
+			display.Text(c, locales.ShareImageGenerateFailedShort(), display.TextProps{Type: display.TextDanger, FontSize: FontCaption})
 		case len(state.PNG) > 0:
 			info := fmt.Sprintf("%d × %d", state.Width, state.Height)
 			if state.Truncated {
-				info += "（内容过长，已截断）"
+				info += locales.ShareImageTruncated()
 			}
 			display.Text(c, info, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
@@ -440,11 +441,11 @@ func (app *ChatApp) shareImageFooter(c *ui.Context, tk *theme.Tokens, state shar
 		if disabled {
 			ui.ButtonBase(c).Height(32).PaddingX(14).Radius(8).
 				Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Text(c, "复制").FontSize(13).TextColor(tk.TextTertiary)
+				ui.Text(c, locales.ShareImageCopy()).FontSize(13).TextColor(tk.TextTertiary)
 			})
 			ui.ButtonBase(c).Height(32).PaddingX(14).Radius(8).
 				Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Text(c, "保存").FontSize(13).TextColor(tk.TextTertiary)
+				ui.Text(c, locales.ShareImageSave()).FontSize(13).TextColor(tk.TextTertiary)
 			})
 			return
 		}
@@ -456,7 +457,7 @@ func (app *ChatApp) shareImageFooter(c *ui.Context, tk *theme.Tokens, state shar
 			app.copyShareImage()
 		}
 		copy.Children(func() {
-			ui.Text(c, "复制").FontSize(13).TextColor(tk.PrimaryForeground)
+			ui.Text(c, locales.ShareImageCopy()).FontSize(13).TextColor(tk.PrimaryForeground)
 		})
 
 		save := ui.ButtonBase(c).Height(32).PaddingX(14).Radius(8).
@@ -469,7 +470,7 @@ func (app *ChatApp) shareImageFooter(c *ui.Context, tk *theme.Tokens, state shar
 			app.saveShareImage()
 		}
 		save.Children(func() {
-			ui.Text(c, "保存").FontSize(13).TextColor(tk.Text)
+			ui.Text(c, locales.ShareImageSave()).FontSize(13).TextColor(tk.Text)
 		})
 	})
 }
@@ -481,7 +482,7 @@ func (app *ChatApp) shareImageChoice(c *ui.Context, tk *theme.Tokens, value *boo
 		seg := func(label string, v bool) {
 			on := *value == v
 			b := ui.ButtonBase(c).Grow(1).Height(26).Radius(6).AlignItems(ui.Center).
-				Justify(ui.Center).Cursor(ui.CursorPointer).Label(label + " 选项")
+				Justify(ui.Center).Cursor(ui.CursorPointer).Label(locales.ShareImageOptionLabel(label))
 			if on {
 				b.Background(tk.BgElevated)
 			}
@@ -512,7 +513,7 @@ func (app *ChatApp) shareImageSwitch(c *ui.Context, tk *theme.Tokens, label stri
 		ui.Text(c, label).FontSize(13).TextColor(tk.Text)
 		ui.Spacer(c)
 		track := ui.ButtonBase(c).Width(trackW).Height(trackH).Radius(trackH / 2).
-			Cursor(ui.CursorPointer).Label(label + " 开关").AlignItems(ui.Center)
+			Cursor(ui.CursorPointer).Label(locales.ShareImageSwitchLabel(label)).AlignItems(ui.Center)
 		if on {
 			track.Background(tk.Primary).Justify(ui.End)
 		} else {

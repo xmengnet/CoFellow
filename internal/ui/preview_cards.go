@@ -13,6 +13,7 @@ import (
 
 	chatmodel "liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // 助手正文的文件预览卡片：对齐原版 ZCode 的 AssistantPreviewCards。
@@ -53,7 +54,7 @@ func (app *ChatApp) renderPreviewCards(c *ui.Context, m *ChatMessageItem, tk *th
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Files(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "相关文件", display.TextProps{
+			display.Text(c, locales.PreviewCardsRelatedFiles(), display.TextProps{
 				FontSize: FontCaption, Strong: true,
 			}).TextColor(tk.TextSecondary)
 			display.Tag(c, fmt.Sprintf("%d", len(cards)), display.TagProps{
@@ -142,11 +143,11 @@ func (app *ChatApp) previewCardsFor(m *ChatMessageItem) []previewCardFor {
 func previewCardSubtitle(ref chatmodel.PreviewFileReference) string {
 	kindLabel := map[chatmodel.PreviewKind]string{
 		chatmodel.PreviewMarkdown: "Markdown",
-		chatmodel.PreviewHTML:     "网页",
+		chatmodel.PreviewHTML:     locales.PreviewCardsKindWeb(),
 		chatmodel.PreviewPDF:      "PDF",
-		chatmodel.PreviewImage:    "图片",
-		chatmodel.PreviewText:     "文本",
-		chatmodel.PreviewOffice:   "文档",
+		chatmodel.PreviewImage:    locales.PreviewCardsKindImage(),
+		chatmodel.PreviewText:     locales.PreviewCardsKindText(),
+		chatmodel.PreviewOffice:   locales.PreviewCardsKindDocument(),
 	}[ref.Kind]
 	dir := compactDirPath(filepath.Dir(ref.Path))
 	if dir == "" {
@@ -157,7 +158,7 @@ func previewCardSubtitle(ref chatmodel.PreviewFileReference) string {
 
 // renderPreviewCardRow 渲染一张卡片：左侧缩略图/类型图标，右侧文件名与副标题。
 func (app *ChatApp) renderPreviewCardRow(c *ui.Context, tk *theme.Tokens, card previewCardFor) {
-	label := "打开预览 " + card.Name
+	label := locales.PreviewCardsOpenPreview() + card.Name
 	row := ui.ButtonBase(c).Row().FillWidth().Height(56).Padding(6, 10).
 		Radius(tk.BorderRadiusSM).Gap(10).AlignItems(ui.Center).
 		Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).

@@ -16,6 +16,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // composer 视觉常量：完整规则见 docs/ui-reference/12-go-composer-layout-spec.md。
@@ -188,7 +189,7 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			// 输入控件仍只有一行高，点击 48px 区域的下半部分无法聚焦。
 			c.Key("composer-input")
 			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).MinHeight(48).FocusRing(false).
-				Label("消息输入").
+				Label(locales.ComposerInputLabel()).
 				Placeholder(app.composerPlaceholder()).
 				PlaceholderColor(tk.TextPlaceholder).
 				FontSize(FontInput).TextColor(tk.Text)
@@ -305,7 +306,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 
 	ui.Row(c).FillWidth().Height(composerControlHeight).AlignItems(ui.Center).Gap(2).Children(func() {
 		// 项目 chip：草稿归属项目（未归属时显示当前工作区目录名）
-		projectChip := composerHeaderChip(c, tk, app.ComposerProjectMenuOpen, "切换项目")
+		projectChip := composerHeaderChip(c, tk, app.ComposerProjectMenuOpen, locales.ComposerSwitchProject())
 		projectChip.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
@@ -340,7 +341,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 
 		// Git 分支 chip：只读展示当前分支；无 Git 仓库时显示「未初始化 Git」并禁用下拉。
 		if branch != "" {
-			branchChip := composerHeaderChip(c, tk, app.BranchMenuOpen, "Git 分支")
+			branchChip := composerHeaderChip(c, tk, app.BranchMenuOpen, locales.ComposerGitBranch())
 			branchChip.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
@@ -357,14 +358,14 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 				// 分支行不能直接摊在面板里：Popover 面板的高度会被窗口剩余空间
 				// 裁短（mygo attachTo），普通容器不会跟着收缩，分支一多就整块
 				// 溢出面板背景。标题/分隔线/「Git 图谱」保持固定，只让列表滚动。
-				display.Text(c, "切换分支", display.TextProps{FontSize: FontSmall, Strong: true}).Margin(4, 4, 2, 4)
+				display.Text(c, locales.ComposerSwitchBranch(), display.TextProps{FontSize: FontSmall, Strong: true}).Margin(4, 4, 2, 4)
 				ui.Box(c).Width(252).Height(1).Background(tk.BorderSecondary).Margin(4, 4)
 				ui.Scroll(c).Vertical().Width(252).Margin(0, 4).
 					MaxHeight(branchMenuMaxHeight).Shrink(1).Children(func() {
 					ui.Column(c).FillWidth().Gap(2).Children(func() {
 						if len(app.BranchChoices) == 0 {
 							ui.Row(c).Padding(6, 8).Children(func() {
-								display.Text(c, "未检测到本地分支", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+								display.Text(c, locales.ComposerNoLocalBranches(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 							})
 							return
 						}
@@ -403,7 +404,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						display.Icon(c, lucide.GitGraph(), display.IconProps{Size: display.IconSmall}).
 							TextColor(tk.TextSecondary)
-						display.Text(c, "Git 图谱", display.TextProps{FontSize: FontSmall})
+						display.Text(c, locales.ComposerGitGraph(), display.TextProps{FontSize: FontSmall})
 					})
 				}).Clicked() {
 					app.BranchMenuOpen = false
@@ -416,7 +417,7 @@ func (app *ChatApp) composerContextHeader(c *ui.Context, tk *theme.Tokens) {
 			// 非 Git 目录：与「未初始化 Git」同形但不带悬停反馈，避免看起来可点击。
 			ui.Row(c).Height(composerControlHeight).Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 				display.Icon(c, lucide.GitBranch(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
-				display.Text(c, "未初始化 Git", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+				display.Text(c, locales.ComposerGitNotInitialized(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 		}
 
@@ -449,14 +450,14 @@ func (app *ChatApp) renderComposerEditProjectButton(c *ui.Context, tk *theme.Tok
 
 	btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
 		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
-		Cursor(ui.CursorPointer).Label("编辑项目")
+		Cursor(ui.CursorPointer).Label(locales.ComposerEditProject())
 	if btn.Hovered() {
 		btn.Background(tk.FillTertiary)
 	}
 	btn.Children(func() {
 		display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 	})
-	overlay.Tooltip(c, btn, "编辑项目", overlay.TooltipProps{Placement: overlay.Top})
+	overlay.Tooltip(c, btn, locales.ComposerEditProject(), overlay.TooltipProps{Placement: overlay.Top})
 	if btn.Clicked() {
 		app.OpenEditProject(projectID)
 	}
@@ -503,14 +504,14 @@ func (app *ChatApp) renderPlusButton(c *ui.Context) {
 	tk := themeutil.Of(c)
 	trigger := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).
 		Radius(composerPillRadius).AlignItems(ui.Center).Justify(ui.Center).
-		Cursor(ui.CursorPointer).Label("添加文件或上下文")
+		Cursor(ui.CursorPointer).Label(locales.ComposerAddContext())
 	if trigger.Hovered() || app.PlusMenuOpen {
 		trigger.Background(tk.FillTertiary)
 	}
 	trigger.Children(func() {
 		display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 	})
-	overlay.Tooltip(c, trigger, "添加文件或上下文", overlay.TooltipProps{Placement: overlay.Top})
+	overlay.Tooltip(c, trigger, locales.ComposerAddContext(), overlay.TooltipProps{Placement: overlay.Top})
 	app.renderPlusMenu(c, trigger, tk)
 }
 
@@ -530,20 +531,20 @@ type modeOption struct {
 var availableModes = []modeOption{
 	{
 		key:   config.PermissionModeBuild,
-		title: "变更前确认",
-		desc:  "改文件前先问我。",
+		title: locales.ComposerModeAskTitle(),
+		desc:  locales.ComposerModeAskDesc(),
 		icon:  lucide.Hand,
 	},
 	{
 		key:   config.PermissionModeGuarded,
-		title: "自主模式",
-		desc:  "在有风险时询问",
+		title: locales.ComposerModeAutoTitle(),
+		desc:  locales.ComposerModeAutoDesc(),
 		icon:  lucide.Shield,
 	},
 	{
 		key:   config.PermissionModeYolo,
-		title: "完全访问",
-		desc:  "减少确认次数。",
+		title: locales.ComposerModeFullTitle(),
+		desc:  locales.ComposerModeFullDesc(),
 		icon:  lucide.ShieldAlert,
 	},
 }
@@ -571,7 +572,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	}
 	currOpt := modeOptionOf(currentMode)
 
-	trigger := composerTrigger(c, tk, app.ModeMenuOpen, "执行模式")
+	trigger := composerTrigger(c, tk, app.ModeMenuOpen, locales.ComposerExecutionMode())
 
 	// 压缩态：只留图标，把宽度让给输入区；语义色仍保留，风险等级不能因变窄而丢失。
 	if app.composerCompact {
@@ -645,7 +646,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	if isPlan {
 		ui.Box(c).Width(1).Height(12).Background(tk.Border).Margin(2, 0)
 		marker := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
-			Radius(composerPillRadius).Cursor(ui.CursorPointer).Label("取消计划模式")
+			Radius(composerPillRadius).Cursor(ui.CursorPointer).Label(locales.ComposerCancelPlanMode())
 		if marker.Hovered() {
 			marker.Background(tk.FillTertiary)
 		}
@@ -656,7 +657,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 				} else {
 					display.Icon(c, lucide.Lightbulb(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 				}
-				display.Text(c, "计划", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+				display.Text(c, locales.ComposerPlan(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			})
 		})
 		if marker.Clicked() {
@@ -672,7 +673,7 @@ func (app *ChatApp) renderPlanModeRow(c *ui.Context, tk *theme.Tokens) {
 	isPlan := app.PlanEnabled || (ctrl != nil && ctrl.IsInPlanMode())
 
 	row := ui.ButtonBase(c).FillWidth().Padding(8, 8).Radius(composerControlRadius).
-		Cursor(ui.CursorPointer).Label("切换计划模式")
+		Cursor(ui.CursorPointer).Label(locales.ComposerTogglePlanMode())
 	composerMenuRowState(row, tk, false)
 	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
@@ -688,8 +689,8 @@ func (app *ChatApp) renderPlanModeRow(c *ui.Context, tk *theme.Tokens) {
 				}
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				display.Text(c, "计划模式", display.TextProps{FontSize: FontBody, Strong: true})
-				display.Text(c, "先出方案再动手，批准后才编辑文件。",
+				display.Text(c, locales.ComposerPlanMode(), display.TextProps{FontSize: FontBody, Strong: true})
+				display.Text(c, locales.ComposerPlanModeDesc(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 		})
@@ -759,7 +760,7 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 		ui.Column(c).Width(320).Gap(8).Children(func() {
 			// 标题与真实使用量（最近一次请求的 prompt tokens / 当前模型窗口）。
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				display.Text(c, "上下文容量", display.TextProps{FontSize: FontBody, Strong: true})
+				display.Text(c, locales.ComposerContextCapacity(), display.TextProps{FontSize: FontBody, Strong: true})
 				ui.Spacer(c)
 				display.Text(c, fmt.Sprintf("%s/%s (%.1f%%)", formatTokens(used), formatTokens(window), pct),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
@@ -778,7 +779,7 @@ func (app *ChatApp) renderContextUsageIndicator(c *ui.Context) {
 			if cache := formatCacheHitRate(app.cachedRatio()); cache != "" {
 				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 0)
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					display.Text(c, "平均缓存命中率", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+					display.Text(c, locales.ComposerAverageCacheHit(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 					ui.Spacer(c)
 					display.Text(c, cache, display.TextProps{FontSize: FontSmall, Strong: true})
 				})
@@ -929,14 +930,14 @@ type contextBreakdownRow struct {
 // 「其他」在旧实现里是残差类，用户无法判断成分（2026-12-13 报障）。
 func contextBreakdownRows(b loop.ContextBreakdown) []contextBreakdownRow {
 	rows := []contextBreakdownRow{
-		{"消息", b.Messages},
-		{"系统提示词", b.SystemPrompt},
-		{"上下文注入", b.MetaUserContext},
-		{"技能", b.Skills},
-		{"系统工具", b.SystemTools},
-		{"MCP 工具", b.MCPTools},
+		{locales.ComposerContextMessages(), b.Messages},
+		{locales.ComposerContextSystemPrompt(), b.SystemPrompt},
+		{locales.ComposerContextInjection(), b.MetaUserContext},
+		{locales.ComposerContextSkills(), b.Skills},
+		{locales.ComposerContextSystemTools(), b.SystemTools},
+		{locales.ComposerContextMCPTools(), b.MCPTools},
 		// 只可能来自未归一的旧数据；正常路径下 Normalize 已把它并入各来源。
-		{"其他", b.Other},
+		{locales.ComposerContextOther(), b.Other},
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].tokens > rows[j].tokens })
 	return rows
@@ -947,7 +948,7 @@ func contextBreakdownRows(b loop.ContextBreakdown) []contextBreakdownRow {
 func renderContextBreakdownRows(c *ui.Context, tk *theme.Tokens, breakdown loop.ContextBreakdown, denom int) {
 	if denom <= 0 {
 		ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
-			display.Text(c, "还没有可用的用量数据", display.TextProps{
+			display.Text(c, locales.ComposerNoUsageData(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 		})
@@ -1010,14 +1011,14 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 		modelName = app.CurrentModel
 	}
 	if modelName == "" {
-		modelName = "选择模型"
+		modelName = locales.ComposerSelectModel()
 	}
-	thought := app.ThoughtLevel
+	thought := ReasoningLevelLabel(app.ThoughtLevel)
 	if thought == "" {
 		thought = "—"
 	}
 
-	trigger := composerTrigger(c, tk, app.ModelMenuOpen, "选择模型")
+	trigger := composerTrigger(c, tk, app.ModelMenuOpen, locales.ComposerSelectModel())
 	// 展开态锁宽：用上一帧实测宽度，取 128 下限，避免长模型名把按钮撑得过宽。
 	if app.ModelMenuOpen && app.modelTriggerWidth <= 0 {
 		if b := trigger.LayoutBounds(); b.W > 0 {
@@ -1035,7 +1036,7 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 		if app.ModelMenuOpen {
 			// 展开态：整块换成居中的「选择模型」，与关闭态的模型名交接。
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				display.Text(c, "选择模型", display.TextProps{
+				display.Text(c, locales.ComposerSelectModel(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
@@ -1087,7 +1088,7 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).Width(modelMenuProviderWidth).FillHeight().Children(func() {
 		ui.Row(c).Height(24).Padding(2, 6).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "供应商", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
+			display.Text(c, locales.ComposerProvider(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
 		})
 
 		ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).TrackScroll(&app.ModelProviderScroll).Children(func() {
@@ -1096,7 +1097,7 @@ func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
 					selected := app.ModelMenuProviderID == key
 					btn := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(composerControlRadius).
 						AlignItems(ui.Center).Justify(ui.Start).Gap(6).
-						Cursor(ui.CursorPointer).Label("筛选供应商 " + label)
+						Cursor(ui.CursorPointer).Label(locales.ComposerFilterProvider(label))
 					composerMenuRowState(btn, tk, selected)
 					btn.Children(func() {
 						if logoSVG != nil {
@@ -1116,7 +1117,7 @@ func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
 					}
 				}
 
-				opt("", "全部", nil, false)
+				opt("", locales.ComposerAll(), nil, false)
 				for i := range app.MenuProviders {
 					p := &app.MenuProviders[i]
 					if p.Disabled || len(p.EnabledModels()) == 0 {
@@ -1136,7 +1137,7 @@ func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
 	ui.Column(c).FillWidth().Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
 		ui.Row(c).Height(24).Padding(2, 6).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "模型", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
+			display.Text(c, locales.ComposerModel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
 		})
 
 		ui.Scroll(c).Vertical().FillWidth().Grow(1).Basis(0).Children(func() {
@@ -1162,7 +1163,7 @@ func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
 						}
 						row := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 8).Radius(composerControlRadius).
 							AlignItems(ui.Center).Justify(ui.Start).Gap(8).
-							Cursor(ui.CursorPointer).Label("选择模型 " + m.ID).Tooltip(fullTip)
+							Cursor(ui.CursorPointer).Label(locales.ComposerSelectModelItem(m.ID)).Tooltip(fullTip)
 						composerMenuRowState(row, tk, selected)
 						row.Children(func() {
 							ui.Icon(c, providerConfigLogo(p)).Size(14, 14).Shrink(0)
@@ -1217,16 +1218,16 @@ func (app *ChatApp) renderModelListEmpty(c *ui.Context, tk *theme.Tokens) {
 	}
 	ui.Column(c).FillWidth().Padding(8, 8).Gap(4).Children(func() {
 		if hasProvider {
-			display.Text(c, "还没有可用的模型", display.TextProps{FontSize: FontSmall})
-			display.Text(c, "先到设置页为供应商填入 API Key，模型会自动开启。",
+			display.Text(c, locales.ComposerNoModels(), display.TextProps{FontSize: FontSmall})
+			display.Text(c, locales.ComposerNoModelsHint(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		} else {
-			display.Text(c, "还没有供应商", display.TextProps{FontSize: FontSmall})
-			display.Text(c, "到设置页添加一个供应商并填入 API Key。",
+			display.Text(c, locales.ComposerNoProviders(), display.TextProps{FontSize: FontSmall})
+			display.Text(c, locales.ComposerNoProvidersHint(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 		goSettings := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).
-			Radius(composerControlRadius).Cursor(ui.CursorPointer).Label("去设置页配置")
+			Radius(composerControlRadius).Cursor(ui.CursorPointer).Label(locales.ComposerGoToSettings())
 		if goSettings.Hovered() {
 			goSettings.Background(tk.FillTertiary)
 		}
@@ -1234,7 +1235,7 @@ func (app *ChatApp) renderModelListEmpty(c *ui.Context, tk *theme.Tokens) {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				display.Icon(c, lucide.Settings2(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextSecondary)
-				display.Text(c, "去设置页配置", display.TextProps{FontSize: FontSmall})
+				display.Text(c, locales.ComposerGoToSettings(), display.TextProps{FontSize: FontSmall})
 			})
 		})
 		if goSettings.Clicked() {
@@ -1248,12 +1249,12 @@ func (app *ChatApp) renderModelListEmpty(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderManageModelsRow(c *ui.Context, tk *theme.Tokens) {
 	manage := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(composerControlRadius).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(8).
-		Cursor(ui.CursorPointer).Label("管理模型")
+		Cursor(ui.CursorPointer).Label(locales.ComposerManageModels())
 	composerMenuRowState(manage, tk, false)
 	manage.Children(func() {
 		display.Icon(c, lucide.Settings2(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "管理模型", display.TextProps{FontSize: FontSmall})
+		display.Text(c, locales.ComposerManageModels(), display.TextProps{FontSize: FontSmall})
 	})
 	if manage.Clicked() {
 		app.ModelMenuOpen = false
@@ -1265,7 +1266,7 @@ func (app *ChatApp) renderManageModelsRow(c *ui.Context, tk *theme.Tokens) {
 // 当前模型显示用户已选档位；其它模型显示其默认最高档，作为可选能力提示。
 func (app *ChatApp) modelRowLevel(p *config.ProviderConfig, m config.ModelSpec, selected bool) string {
 	if selected {
-		return app.ThoughtLevel
+		return ReasoningLevelLabel(app.ThoughtLevel)
 	}
 	if len(m.ReasoningLevels) == 0 {
 		return ""
@@ -1308,7 +1309,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		// 紧凑标题行：档位是当前模型的属性，不是弹层标题。
 		// 模型名已经在触发器和列表里出现两次，这里不再重复大号展示。
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			display.Text(c, "推理强度", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			display.Text(c, locales.ComposerReasoningStrength(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			ui.Spacer(c)
 			if !ok || len(levels) == 0 {
 				display.Text(c, "—", display.TextProps{FontSize: FontSmall, Strong: true}).
@@ -1320,12 +1321,12 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 				renderEffortLevelText(c, tk, reasoningToggleLabel(app.ThoughtLevel))
 				return
 			}
-			renderEffortLevelText(c, tk, app.ThoughtLevel)
+			renderEffortLevelText(c, tk, ReasoningLevelLabel(app.ThoughtLevel))
 		})
 
 		if !ok || len(levels) == 0 {
 			ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
-				display.Text(c, "当前模型不支持推理强度", display.TextProps{
+				display.Text(c, locales.ComposerReasoningUnsupported(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
@@ -1335,7 +1336,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		// 始终思考：只读，不给控件。给控件会让用户以为能关。
 		if mode == config.ModelReasoningModeAlways {
 			ui.Row(c).FillWidth().Padding(2, 0).Children(func() {
-				display.Text(c, "该模型始终思考，无法关闭或调节强度", display.TextProps{
+				display.Text(c, locales.ComposerReasoningAlwaysOn(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})
@@ -1357,7 +1358,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		// 分级配色，最高档走绿→蓝渐变；切换档位时滑块位置带过渡动画。
 		activeIndex := -1
 		for i, level := range levels {
-			if ReasoningLevelLabel(level) == app.ThoughtLevel {
+			if level == app.ThoughtLevel {
 				activeIndex = i
 			}
 		}
@@ -1377,9 +1378,9 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 // 用户要理解的是「有没有在思考」，不是「思考得多用力」。
 func reasoningToggleLabel(level string) string {
 	if strings.EqualFold(strings.TrimSpace(level), config.ReasoningNone) {
-		return "关闭"
+		return locales.ComposerOff()
 	}
-	return "开启"
+	return locales.ComposerOn()
 }
 
 // renderReasoningToggle 渲染思考开关（两段式，与滑杆同一配色体系）。
@@ -1387,9 +1388,8 @@ func reasoningToggleLabel(level string) string {
 // levels 顺序来自模型声明（排序后 none 在前），因此 index 0 = 关闭、index 1 = 开启。
 // 点击只切换状态，不关面板；落盘走 ApplyModelSelection，与滑杆同一路径。
 func (app *ChatApp) renderReasoningToggle(c *ui.Context, tk *theme.Tokens, providerID, modelID string, levels []string) {
-	// 选中判定用标签比对：ThoughtLevel 存的是中文展示名（关闭/开启），
-	// 而 levels 是 none/enabled。两者经由 reasoningToggleLabel 对齐，
-	// 不引入第二个状态源。
+	// 选中判定用稳定档位值比对：ThoughtLevel 存的是 config.Reasoning*，
+	// 展示名只经 ReasoningLevelLabel 渲染，不参与身份判断。
 	activeIndex := 0
 	wantLabel := reasoningToggleLabel(app.ThoughtLevel)
 	for i, level := range levels {
@@ -1405,7 +1405,7 @@ func (app *ChatApp) renderReasoningToggle(c *ui.Context, tk *theme.Tokens, provi
 			on := idx == activeIndex
 			segment := ui.ButtonBase(c).Grow(1).Basis(0).FillHeight().
 				Radius(effortTrackHeight / 2).Justify(ui.Center).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Label("思考" + reasoningToggleLabel(level))
+				Cursor(ui.CursorPointer).Label(locales.ComposerThinking() + reasoningToggleLabel(level))
 			// 选中段用自绘渐变：mygo 的 Element 没有渐变背景能力，
 			// 而 toggle 要沿用滑杆的配色体系（最高档绿→蓝），只能走 Draw。
 			if on {
@@ -1451,7 +1451,7 @@ func (app *ChatApp) reasoningForModel(model config.ModelSpec) string {
 		return ""
 	}
 	for _, level := range model.ReasoningLevels {
-		if ReasoningLevelLabel(level) == app.ThoughtLevel {
+		if level == app.ThoughtLevel {
 			return level
 		}
 	}
@@ -1521,9 +1521,9 @@ func (app *ChatApp) renderSendOrStopButton(c *ui.Context) {
 			})
 			// 按钮语义跟随「运行中发送方式」：排队不会立即执行，必须让用户
 			// 悬停时就能看出这次提交的去向，而不是点了才发现多出一条排队 chip。
-			sendTip := "排队发送：本轮结束后自动发送"
+			sendTip := locales.ComposerQueueSendTip()
 			if app.SendMode == config.SendModeSteer {
-				sendTip = "实时引导：插进当前轮次，下一步模型推理时生效"
+				sendTip = locales.ComposerSteerSendTip()
 			}
 			overlay.Tooltip(c, steerBtn, sendTip, overlay.TooltipProps{Placement: overlay.Top})
 			if steerBtn.Clicked() {
@@ -1632,7 +1632,7 @@ func (app *ChatApp) cycleThoughtLevel() {
 
 	current := -1
 	for i, level := range levels {
-		if ReasoningLevelLabel(level) == app.ThoughtLevel {
+		if level == app.ThoughtLevel {
 			current = i
 		}
 	}

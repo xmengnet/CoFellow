@@ -2,11 +2,11 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/gitgraph"
 
 	"github.com/egoist/mygo/ui"
@@ -318,13 +318,13 @@ func (app *ChatApp) gitGraphContent(c *ui.Context, tk *theme.Tokens, state *gitG
 				TextColor(tk.TextSecondary)
 
 			ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
-				display.Text(c, "Git 图谱", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-				subtitle := "查看当前仓库的 Git 图谱。"
+				display.Text(c, locales.GitGraphTitle(), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				subtitle := locales.GitGraphSubtitle()
 				if count > 0 {
 					if hasMore {
-						subtitle = fmt.Sprintf("最近 %d 个提交，%d 条泳道", count, lanes)
+						subtitle = locales.GitGraphSubtitleRecent(count, lanes)
 					} else {
-						subtitle = fmt.Sprintf("%d 个提交，%d 条泳道", count, lanes)
+						subtitle = locales.GitGraphSubtitleAll(count, lanes)
 					}
 				}
 				display.Text(c, subtitle, display.TextProps{
@@ -333,12 +333,12 @@ func (app *ChatApp) gitGraphContent(c *ui.Context, tk *theme.Tokens, state *gitG
 			})
 
 			if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-				Size: theme.Small, Title: "刷新 Git 图谱", Active: refreshing,
+				Size: theme.Small, Title: locales.GitGraphRefresh(), Active: refreshing,
 			}).Clicked() {
 				app.refreshGitGraph(state)
 			}
 			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{
-				Size: theme.Small, Title: "关闭",
+				Size: theme.Small, Title: locales.GitGraphClose(),
 			}).Clicked() {
 				app.closeGitGraph()
 			}
@@ -375,8 +375,8 @@ func (app *ChatApp) gitGraphEmpty(c *ui.Context, tk *theme.Tokens) {
 	ui.Box(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		display.Empty(c, display.EmptyProps{
 			Icon:        lucide.GitGraph(),
-			Title:       "暂无提交",
-			Description: "当前仓库还没有提交历史。",
+			Title:       locales.GitGraphNoCommits(),
+			Description: locales.GitGraphNoCommitsDesc(),
 		})
 	})
 }
@@ -387,7 +387,7 @@ func (app *ChatApp) gitGraphError(c *ui.Context, tk *theme.Tokens, state *gitGra
 		display.Icon(c, lucide.AlertCircle(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.Warning)
 		display.Text(c, msg, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
-		if action.Button(c, "重试", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
+		if action.Button(c, locales.GitGraphRetry(), action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
 			app.loadGitGraphPage(state, 0, true)
 		}
 	})
@@ -423,19 +423,19 @@ func (app *ChatApp) gitGraphBody(
 			ui.Row(c).FillWidth().Shrink(0).Height(32).
 				BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 				ui.Row(c).Width(graphWidth).Padding(0, 10).AlignItems(ui.Center).Shrink(0).Children(func() {
-					display.Text(c, "图", display.TextProps{
+					display.Text(c, locales.GitGraphColumnGraph(), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					})
 				})
 				ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Grow(1).Basis(0).Padding(0, 10).AlignItems(ui.Center).Children(func() {
-						display.Text(c, "描述", display.TextProps{
+						display.Text(c, locales.GitGraphColumnDescription(), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					})
-					gitGraphHeaderCell(c, tk, "日期", gitGraphDateWidth)
-					gitGraphHeaderCell(c, tk, "作者", gitGraphAuthorWidth)
-					gitGraphHeaderCell(c, tk, "提交", gitGraphHashWidth)
+					gitGraphHeaderCell(c, tk, locales.GitGraphColumnDate(), gitGraphDateWidth)
+					gitGraphHeaderCell(c, tk, locales.GitGraphColumnAuthor(), gitGraphAuthorWidth)
+					gitGraphHeaderCell(c, tk, locales.GitGraphColumnCommit(), gitGraphHashWidth)
 				})
 			})
 
@@ -673,7 +673,7 @@ func (app *ChatApp) gitGraphDetail(c *ui.Context, tk *theme.Tokens, commit gitgr
 				})
 			})
 		}
-		detailRow("提交", commit.Hash, true)
+		detailRow(locales.GitGraphColumnCommit(), commit.Hash, true)
 		parents := "-"
 		if len(commit.Parents) > 0 {
 			parents = ""
@@ -684,9 +684,9 @@ func (app *ChatApp) gitGraphDetail(c *ui.Context, tk *theme.Tokens, commit gitgr
 				parents += gitgraph.ShortHash(p)
 			}
 		}
-		detailRow("父提交", parents, true)
-		detailRow("作者", commit.AuthorName, false)
-		detailRow("日期", formatCommitTime(commit.AuthoredAt), false)
+		detailRow(locales.GitGraphDetailParents(), parents, true)
+		detailRow(locales.GitGraphColumnAuthor(), commit.AuthorName, false)
+		detailRow(locales.GitGraphColumnDate(), formatCommitTime(commit.AuthoredAt), false)
 	})
 }
 
@@ -698,9 +698,9 @@ func (app *ChatApp) gitGraphLoadMore(c *ui.Context, state *gitGraphState) {
 		at := len(state.Commits)
 		app.mu.Unlock()
 
-		label := "加载更多提交"
+		label := locales.GitGraphLoadMore()
 		if loading {
-			label = "正在加载..."
+			label = locales.GitGraphLoading()
 		}
 		btn := action.Button(c, label, action.ButtonProps{
 			Variant: action.Default, Size: theme.Middle,

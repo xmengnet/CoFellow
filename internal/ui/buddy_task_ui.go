@@ -13,6 +13,7 @@ import (
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // buddy_task_ui.go：伙伴委派任务的三个展示面（胶囊、会话内任务卡、右侧实时页签）。
@@ -103,7 +104,7 @@ func (app *ChatApp) buddyTaskCapsule(c *ui.Context, tk *theme.Tokens) {
 	pill.Children(func() {
 		display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spin}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "伙伴任务", display.TextProps{FontSize: FontCaption})
+		display.Text(c, locales.BuddyTaskPillLabel(), display.TextProps{FontSize: FontCaption})
 		if count != "" {
 			display.Text(c, count, display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary, Strong: true,
@@ -121,7 +122,7 @@ func (app *ChatApp) buddyTaskCapsule(c *ui.Context, tk *theme.Tokens) {
 // buddyTaskDetails 是胶囊浮层：分区标题 + 任务行列表（与活跃胶囊同一套皮肤）。
 func (app *ChatApp) buddyTaskDetails(c *ui.Context, tk *theme.Tokens, views []buddyTaskView) {
 	if len(views) == 0 {
-		display.Text(c, "当前没有伙伴任务", display.TextProps{
+		display.Text(c, locales.BuddyTaskEmpty(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		return
@@ -135,15 +136,15 @@ func (app *ChatApp) buddyTaskDetails(c *ui.Context, tk *theme.Tokens, views []bu
 			running++
 		}
 	}
-	summary := fmt.Sprintf("%d 个任务", len(views))
+	summary := locales.BuddyTaskSummaryTotal(len(views))
 	switch {
 	case running+awaiting > 0:
 		parts := []string{}
 		if running > 0 {
-			parts = append(parts, fmt.Sprintf("%d 运行中", running))
+			parts = append(parts, locales.BuddyTaskSummaryRunning(running))
 		}
 		if awaiting > 0 {
-			parts = append(parts, fmt.Sprintf("%d 等待确认", awaiting))
+			parts = append(parts, locales.BuddyTaskSummaryAwaiting(awaiting))
 		}
 		summary = strings.Join(parts, " · ")
 	}
@@ -151,7 +152,7 @@ func (app *ChatApp) buddyTaskDetails(c *ui.Context, tk *theme.Tokens, views []bu
 	ui.Row(c).Padding(6, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Icon(c, lucide.Bot(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextSecondary)
-		display.Text(c, "伙伴任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		display.Text(c, locales.BuddyTaskPillLabel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Spacer(c)
 		display.Text(c, summary, display.TextProps{
 			FontSize: FontCaption, Strong: true, Type: display.TextSecondary,
@@ -179,14 +180,14 @@ func (app *ChatApp) buddyTaskActivityRow(c *ui.Context, tk *theme.Tokens, v budd
 	row.Children(func() {
 		open := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(24).Padding(2, 4).
 			Radius(tk.BorderRadiusSM).AlignItems(ui.Center).Gap(6).
-			Cursor(ui.CursorPointer).Label("查看任务详情")
+			Cursor(ui.CursorPointer).Label(locales.BuddyTaskViewDetails())
 		open.Children(func() {
 			icon, spin := buddyTaskStatusIcon(v.Status)
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spin}).
 				TextColor(v.accentColor(tk)).Shrink(0)
 			title := v.Title
 			if title == "" {
-				title = "未命名任务"
+				title = locales.BuddyTaskUntitled()
 			}
 			display.Text(c, title, display.TextProps{FontSize: FontSmall, Rows: 1}).
 				Grow(1).Basis(0).MinWidth(0)
@@ -203,7 +204,7 @@ func (app *ChatApp) buddyTaskActivityRow(c *ui.Context, tk *theme.Tokens, v budd
 				}).Shrink(0)
 			}
 			if v.Status == buddy.TaskRunAwaiting {
-				display.Tag(c, "等待确认", display.TagProps{Size: theme.Small, Color: display.TagWarning})
+				display.Tag(c, locales.BuddyTaskStatusAwaiting(), display.TagProps{Size: theme.Small, Color: display.TagWarning})
 			}
 		} else {
 			display.Tag(c, v.statusLabel(), display.TagProps{
@@ -259,7 +260,7 @@ func (app *ChatApp) renderBuddyTaskCard(c *ui.Context, tk *theme.Tokens, v buddy
 							// 头部主体：图标 + 任务标题 + 状态词 + 步数/耗时，整段点击开右侧实时页签。
 							main := ui.ButtonBase(c).Row().Grow(1).Basis(0).MinWidth(0).
 								AlignItems(ui.Center).Gap(7).Padding(0).
-								Cursor(ui.CursorPointer).Label("在侧栏打开任务 " + v.Title)
+								Cursor(ui.CursorPointer).Label(locales.BuddyTaskOpenInSidebar(v.Title))
 							main.Children(func() {
 								ui.Box(c).Size(22, 22).Shrink(0).Radius(7).Background(accent.Alpha(0.16)).
 									AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -268,9 +269,9 @@ func (app *ChatApp) renderBuddyTaskCard(c *ui.Context, tk *theme.Tokens, v buddy
 								})
 								title := v.Title
 								if title == "" {
-									title = "未命名任务"
+									title = locales.BuddyTaskUntitled()
 								}
-								ui.Text(c, "任务「"+title+"」").FontSize(FontSmall).TextColor(tk.Text).MaxLines(1)
+								ui.Text(c, locales.BuddyTaskCardTitle(title)).FontSize(FontSmall).TextColor(tk.Text).MaxLines(1)
 								display.Text(c, v.statusLabel(), display.TextProps{
 									Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
 								}).Shrink(0)
@@ -287,7 +288,7 @@ func (app *ChatApp) renderBuddyTaskCard(c *ui.Context, tk *theme.Tokens, v buddy
 							// 右上角：跳到任务会话本身（进会话处理审批/继续对话）。
 							jump := ui.ButtonBase(c).Size(22, 22).Shrink(0).Radius(tk.BorderRadiusSM).
 								AlignItems(ui.Center).Justify(ui.Center).
-								Cursor(ui.CursorPointer).Label("打开任务会话")
+								Cursor(ui.CursorPointer).Label(locales.BuddyTaskOpenSession())
 							jump.Children(func() {
 								color := tk.TextTertiary
 								if jump.Hovered() {
@@ -303,7 +304,7 @@ func (app *ChatApp) renderBuddyTaskCard(c *ui.Context, tk *theme.Tokens, v buddy
 						// 第二行：当前动作（工具命令等宽）/ 状态说明。
 						if body := v.bodyText(); body != "" {
 							bodyBtn := ui.ButtonBase(c).Row().FillWidth().Padding(0).
-								Cursor(ui.CursorPointer).Label("查看任务 " + v.Title)
+								Cursor(ui.CursorPointer).Label(locales.BuddyTaskViewTask(v.Title))
 							bodyBtn.Children(func() {
 								display.Text(c, body, display.TextProps{
 									Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: v.ActivityCode,
@@ -468,13 +469,13 @@ func (app *ChatApp) OpenBuddyTaskTab(sessionID, title string) {
 		}
 	}
 	if data.Title == "" {
-		data.Title = "任务"
+		data.Title = locales.BuddyTaskDefaultTitle()
 	}
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       sidePaneBuddyTaskTabID(sessionID),
 		Kind:     SidePaneTabBuddyTask,
 		Title:    data.Title,
-		Subtitle: "伙伴任务",
+		Subtitle: locales.BuddyTaskPillLabel(),
 		Closable: true,
 		Data:     data,
 	})
@@ -653,7 +654,7 @@ func (app *ChatApp) renderBuddyTaskView(c *ui.Context, tab *SidePaneTab) {
 
 		if len(data.Messages) == 0 {
 			app.sidePaneBody(c, func() {
-				display.Text(c, "任务还没产生可显示的消息。", display.TextProps{
+				display.Text(c, locales.BuddyTaskNoMessages(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontBody,
 				})
 			})
@@ -675,7 +676,7 @@ func (app *ChatApp) renderBuddyTaskView(c *ui.Context, tab *SidePaneTab) {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12, Spin: true}).
 							TextColor(themeutil.Of(c).TextSecondary)
-						display.Text(c, "任务运行中…", display.TextProps{
+						display.Text(c, locales.BuddyTaskRunning(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 					})

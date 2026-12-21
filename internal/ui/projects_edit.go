@@ -9,7 +9,9 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「编辑项目」弹窗（对齐原版 ProjectEditor 的编辑态）：
@@ -92,19 +94,19 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 
 	appModal(c, &app.EditProjectModalOpen, 480, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			display.Text(c, "编辑项目", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.ProjectMenuEdit(), display.TextProps{FontSize: FontTitle, Strong: true})
 			ui.Spacer(c)
-			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: "关闭"}).Clicked() {
+			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: locales.CommonClose()}).Clicked() {
 				app.CloseEditProject()
 			}
 		})
 
 		// 项目名称
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "项目名称", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ProjectsNameLabel(), display.TextProps{FontSize: FontBody, Strong: true})
 			in := ui.TextInput(c, &app.EditProjectName).FillWidth().Height(36).
 				Padding(0, 10).Radius(tk.BorderRadius).Background(tk.FillTertiary).
-				Border(1, tk.Border).Placeholder("项目名称").AutoFocus()
+				Border(1, tk.Border).Placeholder(locales.ProjectsNameLabel()).AutoFocus()
 			// 回车等同点保存：原版输入框在同一张表单里，回车不会另有含义。
 			if in.Submitted() {
 				app.SubmitEditProject()
@@ -113,7 +115,7 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 
 		// 源文件夹：单根展示 + 更换入口
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "源文件夹", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.ProjectsSourceFolderLabel(), display.TextProps{FontSize: FontBody, Strong: true})
 			ui.Column(c).FillWidth().Radius(10).Border(1, tk.BorderSecondary).Children(func() {
 				ui.Row(c).FillWidth().Height(40).Padding(0, 10).AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall})
@@ -127,18 +129,18 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 					})
 					ui.Row(c).Height(20).Padding(0, 8).Radius(tk.BorderRadiusSM).
 						Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
-						display.Text(c, "主要", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+						display.Text(c, locales.ProjectsPrimaryBadge(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					})
 				})
 				change := ui.Row(c).FillWidth().Height(36).Padding(0, 10).
-					AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).Label("更换源文件夹").
+					AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).Label(locales.ProjectsChangeSourceFolderLabel()).
 					BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary)
 				if change.Hovered() {
 					change.Background(tk.FillTertiary)
 				}
 				change.Children(func() {
 					display.Icon(c, lucide.FolderOpen(), display.IconProps{Size: display.IconSmall})
-					display.Text(c, "更换文件夹", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+					display.Text(c, locales.ProjectsChangeFolder(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 				})
 				if change.Clicked() {
 					app.pickEditProjectFolder()
@@ -147,7 +149,7 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 		})
 
 		// 切换到别的目录会连同该目录下的会话一起迁移，先说清楚。
-		display.Text(c, "更换源文件夹后，原本指向旧目录的任务会跟随迁移；磁盘上的文件不会被移动。",
+		display.Text(c, locales.ProjectsChangeFolderNote(),
 			display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 
 		if app.EditProjectError != "" {
@@ -159,13 +161,13 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 		// 底部：删除（靠左、危险色）/ 取消 / 保存
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			deleteBtn := ui.ButtonBase(c).Height(32).PaddingX(12).Radius(tk.BorderRadius).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("删除项目").
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(locales.ProjectsDeleteProject()).
 				Background(tk.ErrorFill).Border(1, tk.ErrorBorder)
 			if deleteBtn.Hovered() {
 				deleteBtn.Background(tk.ErrorFillSecondary)
 			}
 			deleteBtn.Children(func() {
-				display.Text(c, "删除项目", display.TextProps{FontSize: FontBody, Strong: true}).
+				display.Text(c, locales.ProjectsDeleteProject(), display.TextProps{FontSize: FontBody, Strong: true}).
 					TextColor(tk.ErrorText)
 			})
 			if deleteBtn.Clicked() {
@@ -174,10 +176,10 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 
 			ui.Spacer(c)
 
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.CloseEditProject()
 			}
-			if action.Button(c, "保存", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.CommonSave(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.SubmitEditProject()
 			}
 		})
@@ -185,10 +187,10 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 
 	// 删除二次确认：删除是破坏性动作，但只影响清单，不需要用户打字确认。
 	appConfirm(c, &app.EditProjectConfirmDelete, 440, appConfirmProps{
-		Title:        "删除项目？",
-		Description:  "项目会从侧栏和项目选择器中移除，所属任务会回到任务列表。磁盘上的文件不会被删除。",
+		Title:        locales.ProjectsDeleteTitle(),
+		Description:  locales.ProjectsDeleteDescription(),
 		Items:        []string{app.EditProjectName},
-		ConfirmLabel: "删除",
+		ConfirmLabel: locales.CommonDelete(),
 		Danger:       true,
 		OnConfirm:    func() { app.ConfirmDeleteEditedProject() },
 	})
@@ -199,7 +201,7 @@ func (app *ChatApp) renderEditProjectModal(c *ui.Context) {
 func (app *ChatApp) pickEditProjectFolder() {
 	if app.OnPickFolder == nil {
 		app.mu.Lock()
-		app.EditProjectError = "当前环境不支持系统文件夹选择，请直接编辑路径"
+		app.EditProjectError = locales.ProjectsPickerUnsupportedEdit()
 		app.mu.Unlock()
 		return
 	}
@@ -209,7 +211,7 @@ func (app *ChatApp) pickEditProjectFolder() {
 			app.mu.Lock()
 			defer app.mu.Unlock()
 			if err != nil {
-				app.EditProjectError = "选择文件夹失败: " + err.Error()
+				app.EditProjectError = locales.ProjectsFolderPickFailed() + err.Error()
 				return
 			}
 			if strings.TrimSpace(path) == "" {

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承担 Side Pane 的 HTML 预览：默认用 WebView 渲染，可切源码。
@@ -56,7 +56,7 @@ func (app *ChatApp) renderHTMLFileView(c *ui.Context, data *FileTabData) {
 		if data.HTMLError != "" {
 			ui.Row(c).Padding(6, 16).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 				Children(func() {
-					display.Text(c, "HTML 预览失败，已回退为源码："+data.HTMLError, display.TextProps{
+					display.Text(c, locales.SidePaneHTMLPreviewFailed()+data.HTMLError, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 					})
 				})
@@ -106,11 +106,11 @@ func (app *ChatApp) renderHTMLHeader(c *ui.Context, tk *theme.Tokens, data *File
 		sidePaneHeaderChip(display.Tag(c, "HTML", display.TagProps{
 			Size: theme.Small, Color: display.TagProcessing,
 		}))
-		sidePaneHeaderMeta(c, fmt.Sprintf("%d 行", data.LineCount), display.TextProps{
+		sidePaneHeaderMeta(c, locales.SidePaneLineCount(data.LineCount), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 		sidePaneHeaderChip(app.htmlViewSwitch(c, data))
-		openBtn := sidePaneHeaderChip(action.Button(c, "浏览器打开", action.ButtonProps{
+		openBtn := sidePaneHeaderChip(action.Button(c, locales.SidePaneOpenInBrowser(), action.ButtonProps{
 			Variant: action.Text, Size: theme.Middle,
 		}))
 		if openBtn.Clicked() {
@@ -123,7 +123,7 @@ func (app *ChatApp) renderHTMLHeader(c *ui.Context, tk *theme.Tokens, data *File
 // 状态写回 FileTabData，Tab 关闭前保持用户选择。
 func (app *ChatApp) htmlViewSwitch(c *ui.Context, data *FileTabData) ui.Element {
 	tk := themeutil.Of(c)
-	options := []string{"预览", "源码"}
+	options := []string{locales.SidePaneViewPreview(), locales.SidePaneViewSource()}
 	selected := 1
 	if data.HTMLPreview {
 		selected = 0

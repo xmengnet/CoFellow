@@ -10,6 +10,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/usage"
+	"liyp.cc/cofellow/locales"
 )
 
 // usageStatsState 是「设置 → 使用统计」的数据状态。
@@ -164,10 +165,10 @@ func formatTokens(n int) string {
 		return "0"
 	}
 	if n >= 99_950_000 {
-		return fmt.Sprintf("%.1f 亿", float64(n)/100_000_000)
+		return locales.UsageViewHundredMillion(fmt.Sprintf("%.1f", float64(n)/100_000_000))
 	}
 	if n >= 10_000 {
-		return fmt.Sprintf("%.1f 万", float64(n)/10_000)
+		return locales.UsageViewTenThousand(fmt.Sprintf("%.1f", float64(n)/10_000))
 	}
 	return fmt.Sprintf("%d", n)
 }

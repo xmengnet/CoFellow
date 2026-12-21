@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件负责「任务 → 分组」这一条业务动作：
@@ -33,13 +34,13 @@ func (app *ChatApp) GroupOptions() []string {
 func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 	group = strings.TrimSpace(group)
 	if app.SessionStore == nil {
-		app.toast(feedback.ToastError, "移动到分组失败", "会话存储不可用")
+		app.toast(feedback.ToastError, locales.GroupMoveToGroupFailed(), locales.GroupMoveStoreUnavailable())
 		return false
 	}
 
 	sess, err := app.SessionStore.LoadSession(id)
 	if err != nil {
-		app.toast(feedback.ToastError, "移动到分组失败", err.Error())
+		app.toast(feedback.ToastError, locales.GroupMoveToGroupFailed(), err.Error())
 		return false
 	}
 	if strings.TrimSpace(sess.GroupID) == group {
@@ -47,7 +48,7 @@ func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 		return true
 	}
 	if err := app.SessionStore.UpdateSessionProjectAndGroup(id, sess.ProjectID, group); err != nil {
-		app.toast(feedback.ToastError, "移动到分组失败", err.Error())
+		app.toast(feedback.ToastError, locales.GroupMoveToGroupFailed(), err.Error())
 		return false
 	}
 	app.invalidateSessionMetaCache()
@@ -56,9 +57,9 @@ func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 	}
 
 	if group == "" {
-		app.toast(feedback.ToastSuccess, "已移出分组", "")
+		app.toast(feedback.ToastSuccess, locales.GroupMoveGroupLeft(), "")
 	} else {
-		app.toast(feedback.ToastSuccess, "已移动到分组", group)
+		app.toast(feedback.ToastSuccess, locales.GroupMoveGroupMoved(), group)
 	}
 	return true
 }
@@ -67,31 +68,31 @@ func (app *ChatApp) MoveSessionToGroup(id, group string) bool {
 func (app *ChatApp) MoveSessionToProject(id, projectID string) bool {
 	projectID = strings.TrimSpace(projectID)
 	if app.SessionStore == nil {
-		app.toast(feedback.ToastError, "移动到项目失败", "会话存储不可用")
+		app.toast(feedback.ToastError, locales.GroupMoveToProjectFailed(), locales.GroupMoveStoreUnavailable())
 		return false
 	}
 
 	sess, err := app.SessionStore.LoadSession(id)
 	if err != nil {
-		app.toast(feedback.ToastError, "移动到项目失败", err.Error())
+		app.toast(feedback.ToastError, locales.GroupMoveToProjectFailed(), err.Error())
 		return false
 	}
 	if strings.TrimSpace(sess.ProjectID) == projectID {
 		return true
 	}
 
-	targetName := "独立任务"
+	targetName := locales.GroupMoveStandaloneTask()
 	if projectID != "" {
 		p := app.GetProject(projectID)
 		if p == nil {
-			app.toast(feedback.ToastError, "移动到项目失败", "目标项目不存在")
+			app.toast(feedback.ToastError, locales.GroupMoveToProjectFailed(), locales.GroupMoveProjectNotFound())
 			return false
 		}
 		targetName = p.Name
 	}
 
 	if err := app.SessionStore.UpdateSessionProjectAndGroup(id, projectID, sess.GroupID); err != nil {
-		app.toast(feedback.ToastError, "移动到项目失败", err.Error())
+		app.toast(feedback.ToastError, locales.GroupMoveToProjectFailed(), err.Error())
 		return false
 	}
 	app.invalidateSessionMetaCache()
@@ -112,9 +113,9 @@ func (app *ChatApp) MoveSessionToProject(id, projectID string) bool {
 	}
 
 	if projectID == "" {
-		app.toast(feedback.ToastSuccess, "已移出项目", "任务已转为独立任务")
+		app.toast(feedback.ToastSuccess, locales.GroupMoveProjectLeft(), locales.GroupMoveBecameStandalone())
 	} else {
-		app.toast(feedback.ToastSuccess, "已移动到项目", targetName)
+		app.toast(feedback.ToastSuccess, locales.GroupMoveProjectMoved(), targetName)
 	}
 	return true
 }
@@ -128,15 +129,15 @@ func (app *ChatApp) renderCreateGroupModal(c *ui.Context) {
 	}
 	tk := themeutil.Of(c)
 	appModal(c, &app.CreateGroupModalOpen, 380, func() {
-		display.Text(c, "新建分组", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "分组是项目内部的组织标签；创建后当前任务会移入该分组。", display.TextProps{
+		display.Text(c, locales.GroupMoveNewGroupTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.GroupMoveNewGroupDescription(), display.TextProps{
 			Type:     display.TextSecondary,
 			FontSize: FontSmall,
 		})
 
 		in := ui.TextInput(c, &app.NewGroupName).FillWidth().Height(36).
 			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("分组名称").AutoFocus()
+			Border(1, tk.Border).Placeholder(locales.GroupMoveGroupNamePlaceholder()).AutoFocus()
 
 		submit := func() {
 			name := strings.TrimSpace(app.NewGroupName)
@@ -154,12 +155,12 @@ func (app *ChatApp) renderCreateGroupModal(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.CreateGroupModalOpen = false
 				app.NewGroupName = ""
 				app.GroupTargetSessionID = ""
 			}
-			if action.Button(c, "创建", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.GroupMoveCreate(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				submit()
 			}
 		})

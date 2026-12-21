@@ -13,6 +13,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现图片预览弹窗：适应窗口、缩放（按钮 / 滚轮 / 双击）、拖拽平移，
@@ -190,7 +191,7 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 			}
 			viewport := ui.Box(c).FillWidth().Height(areaH).Clip().
 				ClipInset(0, 0, 0, 0, 12).Background(tk.Fill).
-				Cursor(cursor).Label("图片预览区域")
+				Cursor(cursor).Label(locales.ImagePreviewArea())
 			viewport.HandleInput(func(ev ui.InputEvent) bool {
 				return app.handlePreviewInput(ev, geo)
 			})
@@ -226,7 +227,7 @@ func (app *ChatApp) renderPreviewFooter(c *ui.Context, tk *theme.Tokens, img *At
 
 		// 缩放：−/＋ 以视口中心为锚点，中间的倍率只是读数。
 		if iconButton(c, lucide.ZoomOut(), iconButtonProps{
-			Label: "缩小图片", Tip: "缩小", Size: iconBtnLarge,
+			Label: locales.ImagePreviewZoomOutLabel(), Tip: locales.ImagePreviewZoomOut(), Size: iconBtnLarge,
 		}).Clicked() {
 			app.setPreviewZoom(geo, 0, 0, zoom/previewZoomStep)
 		}
@@ -236,22 +237,22 @@ func (app *ChatApp) renderPreviewFooter(c *ui.Context, tk *theme.Tokens, img *At
 			})
 		})
 		if iconButton(c, lucide.ZoomIn(), iconButtonProps{
-			Label: "放大图片", Tip: "放大", Size: iconBtnLarge,
+			Label: locales.ImagePreviewZoomInLabel(), Tip: locales.ImagePreviewZoomIn(), Size: iconBtnLarge,
 		}).Clicked() {
 			app.setPreviewZoom(geo, 0, 0, zoom*previewZoomStep)
 		}
-		if action.Button(c, "适应", action.ButtonProps{
+		if action.Button(c, locales.ImagePreviewFit(), action.ButtonProps{
 			Variant: action.Text, Size: theme.Middle,
 		}).Clicked() {
 			app.setPreviewZoom(geo, 0, 0, previewZoomFit)
 		}
-		if action.Button(c, "保存", action.ButtonProps{
+		if action.Button(c, locales.CommonSave(), action.ButtonProps{
 			Variant: action.Default, Size: theme.Middle,
 		}).Clicked() {
 			app.savePreviewImage()
 		}
 		if iconButton(c, lucide.X(), iconButtonProps{
-			Label: "关闭预览", Tip: "关闭", Size: iconBtnLarge,
+			Label: locales.ImagePreviewCloseLabel(), Tip: locales.CommonClose(), Size: iconBtnLarge,
 		}).Clicked() {
 			app.closeImagePreview()
 		}
@@ -373,12 +374,12 @@ func (app *ChatApp) savePreviewImage() {
 	}
 	save := app.OnSaveImage
 	if save == nil {
-		app.toast(feedback.ToastWarning, "当前环境不支持保存图片", "")
+		app.toast(feedback.ToastWarning, locales.ImagePreviewSaveUnsupported(), "")
 		return
 	}
 	raw, err := base64.StdEncoding.DecodeString(dataURLPayload(img.DataURL))
 	if err != nil || len(raw) == 0 {
-		app.toast(feedback.ToastError, "保存图片失败", "图片数据不完整")
+		app.toast(feedback.ToastError, locales.ImagePreviewSaveFailed(), locales.ImagePreviewImageDataIncomplete())
 		return
 	}
 	name := strings.TrimSpace(img.Name)
@@ -396,9 +397,9 @@ func (app *ChatApp) savePreviewImage() {
 			defer app.mu.Unlock()
 			switch {
 			case err != nil:
-				app.toast(feedback.ToastError, "保存图片失败", err.Error())
+				app.toast(feedback.ToastError, locales.ImagePreviewSaveFailed(), err.Error())
 			case path != "":
-				app.toast(feedback.ToastSuccess, "图片已保存", path)
+				app.toast(feedback.ToastSuccess, locales.ImagePreviewSaved(), path)
 			}
 		})
 	}()

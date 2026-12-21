@@ -14,6 +14,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/usage"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「设置 → 使用统计」的页面渲染（对齐原版 AppUsagePanel）。
@@ -26,11 +27,11 @@ var usageRanges = []usage.Range{usage.Range7d, usage.Range30d}
 func usageRangeLabel(r usage.Range) string {
 	switch r {
 	case usage.Range7d:
-		return "近 7 日"
+		return locales.SettingsUsageRange7d()
 	case usage.Range30d:
-		return "近 30 日"
+		return locales.SettingsUsageRange30d()
 	default:
-		return "全部时间"
+		return locales.SettingsUsageRangeAll()
 	}
 }
 
@@ -44,17 +45,17 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 	view := st.view()
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "使用统计", "按本地会话的真实用量聚合；切换区间会重新扫描，数据不会上传。")
+		settingsPageIntro(c, locales.SettingsUsage(), locales.SettingsUsageIntro())
 
 		// 范围 tabs + 刷新
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			app.renderUsageRangeTabs(c, tk, st, view.Range)
 			ui.Spacer(c)
 			if view.Scanning {
-				display.Text(c, "正在统计…", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.SettingsUsageScanning(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			}
 			if action.ActionIcon(c, lucide.RefreshCw(), action.ActionIconProps{
-				Size: theme.Small, Title: "重新统计",
+				Size: theme.Small, Title: locales.SettingsUsageRescan(),
 			}).Clicked() {
 				app.invalidateUsageStats()
 			}
@@ -62,13 +63,13 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 
 		if view.ScanErr != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				feedback.Alert(c, "读取用量统计失败", feedback.AlertProps{
+				feedback.Alert(c, locales.SettingsUsageLoadFailed(), feedback.AlertProps{
 					Type:        feedback.Error,
 					Variant:     feedback.Soft,
 					Description: view.ScanErr,
 					Selectable:  true,
 				}).Grow(1)
-				if action.Button(c, "重试", action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
+				if action.Button(c, locales.CommonRetry(), action.ButtonProps{Variant: action.Text, Size: theme.Small}).Clicked() {
 					app.invalidateUsageStats()
 				}
 			})
@@ -77,7 +78,7 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 
 		// 首次扫描未完成：给占位说明，不显示空白网格。
 		if !view.Loaded {
-			display.Text(c, "正在读取本地会话的用量记录…",
+			display.Text(c, locales.SettingsUsageReading(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			return
 		}
@@ -127,8 +128,8 @@ func (app *ChatApp) renderUsageDailyTrend(c *ui.Context, tk *theme.Tokens, snap 
 		peak = 1
 	}
 
-	settingsSectionHeading(c, "每日 Token 趋势",
-		fmt.Sprintf("按天展示各模型的 Token 用量变化，共 %d 天。", len(days)), func() {
+	settingsSectionHeading(c, locales.SettingsUsageDailyTrend(),
+		locales.SettingsUsageDailyTrendDescription(len(days)), func() {
 			ui.Column(c).FillWidth().Gap(8).Padding(12).Radius(10).
 				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Children(func() {
 				// 图例
@@ -291,10 +292,10 @@ func usageTrendTooltip(
 			total += series[id][idx]
 		}
 		if hasOther {
-			valueRow("其他模型", other[idx], tk.TextTertiary)
+			valueRow(locales.SettingsUsageOtherModels(), other[idx], tk.TextTertiary)
 		}
 		ui.Box(c).FillWidth().Height(1).Margin(1, 0).Background(tk.BorderSecondary)
-		valueRow("合计", total, tk.Primary)
+		valueRow(locales.SettingsUsageTotal(), total, tk.Primary)
 	})
 }
 
@@ -356,12 +357,12 @@ func (app *ChatApp) renderUsageModelDonut(c *ui.Context, tk *theme.Tokens, snap 
 	if _, restTokens := usageModelRest(snap); restTokens > 0 {
 		shares = append(shares, float64(restTokens))
 		colors = append(colors, tk.TextTertiary)
-		labels = append(labels, "其他模型")
+		labels = append(labels, locales.SettingsUsageOtherModels())
 	}
 
 	slices := chart.Pie(shares, 0.02)
 
-	settingsSectionHeading(c, "模型占比", "按真实 Token 统计的模型分布。", func() {
+	settingsSectionHeading(c, locales.SettingsUsageModelShare(), locales.SettingsUsageModelShareDescription(), func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
 			ui.Box(c).Width(160).Height(160).Draw(func(p *ui.Painter, r ui.Rect) {
 				cx, cy := r.X+r.W/2, r.Y+r.H/2
@@ -446,11 +447,11 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 		label string
 		value string
 	}{
-		{"累计 Token", formatTokens(s.TotalTokens)},
-		{"峰值 Token", formatTokens(s.PeakDayTokens)},
-		{"最长聊天时长", formatDurationMs(s.LongestSessionMs)},
-		{"当前连续天数", fmt.Sprintf("%d 天", s.CurrentStreakDays)},
-		{"最长连续天数", fmt.Sprintf("%d 天", s.LongestStreakDays)},
+		{locales.SettingsUsageTotalTokens(), formatTokens(s.TotalTokens)},
+		{locales.SettingsUsagePeakTokens(), formatTokens(s.PeakDayTokens)},
+		{locales.SettingsUsageLongestChat(), formatDurationMs(s.LongestSessionMs)},
+		{locales.SettingsUsageCurrentStreak(), locales.CommonDays(s.CurrentStreakDays)},
+		{locales.SettingsUsageLongestStreak(), locales.CommonDays(s.LongestStreakDays)},
 	}
 
 	settingsPanel(c, tk, func() {
@@ -478,9 +479,7 @@ func (app *ChatApp) renderUsageSummaryStrip(c *ui.Context, tk *theme.Tokens, sna
 				// 第一件事就是怀疑这个数怎么来的。token 总量仍含估算轮，
 				// 但命中率不含——两者规则不同，这里逐项写出来。
 				// 带上排除轮数，比「部分轮次」更能让用户判断影响有多大。
-				display.Text(c, fmt.Sprintf(
-					"有 %d 轮模型接口没有返回实际用量：这些轮的 token 按字数估算后计入总量；缓存命中率只用其余有真实用量的轮次计算。",
-					s.CacheExcludedTurns),
+				display.Text(c, locales.SettingsUsageEstimatedNotice(s.CacheExcludedTurns),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 		}
@@ -502,11 +501,11 @@ func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens,
 		value string
 		hint  string
 	}{
-		{"会话数", fmt.Sprintf("%d", s.TotalSessions), ""},
-		{"对话轮次", fmt.Sprintf("%d", s.TotalTurns), ""},
-		{"活跃天数", fmt.Sprintf("%d", s.ActiveDays), ""},
-		{"工具调用", fmt.Sprintf("%d", s.ToolCallCount), ""},
-		{"缓存命中率", cacheRateValue(s), cacheRateHint(s)},
+		{locales.SettingsUsageSessions(), fmt.Sprintf("%d", s.TotalSessions), ""},
+		{locales.SettingsUsageTurns(), fmt.Sprintf("%d", s.TotalTurns), ""},
+		{locales.SettingsUsageActiveDays(), fmt.Sprintf("%d", s.ActiveDays), ""},
+		{locales.SettingsUsageToolCalls(), fmt.Sprintf("%d", s.ToolCallCount), ""},
+		{locales.SettingsUsageCacheHitRate(), cacheRateValue(s), cacheRateHint(s)},
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(8).Children(func() {
 		for _, card := range cards {
@@ -531,7 +530,7 @@ func (app *ChatApp) renderUsageSecondaryMetrics(c *ui.Context, tk *theme.Tokens,
 // Box 的 16px 命中区在手感上更稳，也便于统一 Label 给读屏。
 func usageHintIcon(c *ui.Context, tk *theme.Tokens, hint string) {
 	anchor := ui.Box(c).Size(16, 16).AlignItems(ui.Center).Justify(ui.Center).
-		Cursor(ui.CursorHelp).Label("指标口径说明").Children(func() {
+		Cursor(ui.CursorHelp).Label(locales.SettingsUsageHintLabel()).Children(func() {
 		display.Icon(c, lucide.CircleAlert(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextTertiary)
 	})
@@ -545,7 +544,7 @@ func usageHintIcon(c *ui.Context, tk *theme.Tokens, hint string) {
 // 无数据时返回 null 而不是 0。
 func cacheRateValue(s usage.Summary) string {
 	if !s.CacheHitRateKnown {
-		return "暂无数据"
+		return locales.SettingsUsageNoData()
 	}
 	return formatPercent(s.CacheHitRate)
 }
@@ -557,11 +556,11 @@ func cacheRateValue(s usage.Summary) string {
 //   - 估算轮被排除（否则会把真实命中率机械性拉低）。
 func cacheRateHint(s usage.Summary) string {
 	if !s.CacheHitRateKnown {
-		return "无供应商用量"
+		return locales.SettingsUsageNoProviderUsage()
 	}
-	hint := "读/(读+写+未命中)"
+	hint := locales.SettingsUsageCacheFormula()
 	if s.CacheExcludedTurns > 0 {
-		hint += fmt.Sprintf(" · 排除 %d 估算轮", s.CacheExcludedTurns)
+		hint += locales.SettingsUsageCacheExcluded(s.CacheExcludedTurns)
 	}
 	return hint
 }
@@ -570,7 +569,7 @@ func cacheRateHint(s usage.Summary) string {
 // 每列一周、每行从周日到周六；格色按单日 token 相对峰值分级。
 func (app *ChatApp) renderUsageHeatmap(c *ui.Context, tk *theme.Tokens, snap usage.Snapshot) {
 	hm := snap.Heatmap
-	settingsSectionHeading(c, "Token 活动", "最近 52 周的每日用量，颜色越深代表当日消耗越多。", func() {
+	settingsSectionHeading(c, locales.SettingsUsageTokenActivity(), locales.SettingsUsageTokenActivityDescription(), func() {
 		ui.Column(c).FillWidth().Gap(8).Padding(12).Radius(10).
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary).Children(func() {
 			// 52 列等分，每列 7 个固定尺寸格子。
@@ -588,7 +587,7 @@ func (app *ChatApp) renderUsageHeatmap(c *ui.Context, tk *theme.Tokens, snap usa
 								box.Border(1, tk.BorderSecondary)
 							}
 							if cell.Empty {
-								box.Label(fmt.Sprintf("%s 无用量", cell.Date))
+								box.Label(locales.SettingsUsageNoUsageOn(cell.Date))
 							} else {
 								box.Label(usageHeatmapCellLabel(cell))
 								box.Tooltip(usageHeatmapCellLabel(cell))
@@ -613,11 +612,11 @@ func (app *ChatApp) renderUsageHeatmap(c *ui.Context, tk *theme.Tokens, snap usa
 
 			// 图例：较少 → 较多
 			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
-				display.Text(c, "较少", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.SettingsUsageLess(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 				for level := 0; level <= 4; level++ {
 					ui.Box(c).Size(10, 10).Radius(2).Background(usageHeatmapColor(tk, level))
 				}
-				display.Text(c, "较多", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.SettingsUsageMore(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 			})
 		})
 	})
@@ -628,7 +627,7 @@ func (app *ChatApp) renderUsageModelList(c *ui.Context, tk *theme.Tokens, snap u
 	if len(snap.Models) == 0 {
 		return
 	}
-	settingsSectionHeading(c, "模型用量", "按真实 Token 统计各模型占比。", func() {
+	settingsSectionHeading(c, locales.SettingsUsageModelUsage(), locales.SettingsUsageModelUsageDescription(), func() {
 		ui.Column(c).FillWidth().Radius(10).Background(tk.BgElevated).
 			Border(1, tk.BorderSecondary).Clip().Children(func() {
 			// 顶部占比条：前 6 个模型用图表色，其余合并。
@@ -661,7 +660,7 @@ func (app *ChatApp) renderUsageModelList(c *ui.Context, tk *theme.Tokens, snap u
 				settingsCardDivider(c, tk)
 				ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Gap(10).Children(func() {
 					ui.Box(c).Size(8, 8).Radius(2).Background(tk.TextTertiary)
-					display.Text(c, fmt.Sprintf("其他模型（%d 个）", rest), display.TextProps{
+					display.Text(c, locales.SettingsUsageOtherModelsCount(rest), display.TextProps{
 						FontSize: FontSmall, Rows: 1,
 					})
 					ui.Spacer(c)
@@ -709,7 +708,7 @@ func (app *ChatApp) renderUsageToolList(c *ui.Context, tk *theme.Tokens, snap us
 	if len(snap.Tools) == 0 {
 		return
 	}
-	settingsSectionHeading(c, "工具用量", "按工具统计调用次数、失败率与平均耗时。", func() {
+	settingsSectionHeading(c, locales.SettingsUsageToolUsage(), locales.SettingsUsageToolUsageDescription(), func() {
 		ui.Column(c).FillWidth().Radius(10).Background(tk.BgElevated).
 			Border(1, tk.BorderSecondary).Clip().Children(func() {
 			for i, tool := range snap.Tools {
@@ -723,11 +722,11 @@ func (app *ChatApp) renderUsageToolList(c *ui.Context, tk *theme.Tokens, snap us
 				ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Gap(10).Children(func() {
 					display.Text(c, tool.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
 					ui.Spacer(c)
-					display.Text(c, fmt.Sprintf("%d 次", tool.Calls), display.TextProps{
+					display.Text(c, locales.CommonTimes(tool.Calls), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 					})
 					if tool.Errors > 0 {
-						display.Text(c, fmt.Sprintf("失败 %s", formatPercent(tool.ErrorRate())),
+						display.Text(c, locales.SettingsUsageFailed(formatPercent(tool.ErrorRate())),
 							display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.Error)
 					}
 					display.Text(c, formatDurationMs(tool.AvgDurationMs()), display.TextProps{
@@ -746,8 +745,8 @@ func (app *ChatApp) renderUsageEmptyState(c *ui.Context, tk *theme.Tokens) {
 		Children(func() {
 			display.Empty(c, display.EmptyProps{
 				Icon:        lucide.ChartBar(),
-				Title:       "还没有可展示的数据",
-				Description: "当前区间内还没有产生过对话，开始一轮对话后这里会显示用量。",
+				Title:       locales.SettingsUsageEmptyTitle(),
+				Description: locales.SettingsUsageEmptyDescription(),
 			})
 		})
 }
@@ -766,10 +765,10 @@ const (
 func usageHeatmapCellLabel(cell usage.HeatmapCell) string {
 	parts := []string{cell.Date, formatTokens(cell.Tokens) + " tokens"}
 	if cell.Turns > 0 {
-		parts = append(parts, fmt.Sprintf("%d 轮", cell.Turns))
+		parts = append(parts, locales.SettingsUsageRounds(cell.Turns))
 	}
 	if cell.ToolCalls > 0 {
-		parts = append(parts, fmt.Sprintf("%d 次工具", cell.ToolCalls))
+		parts = append(parts, locales.SettingsUsageToolCallsCount(cell.ToolCalls))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -791,7 +790,7 @@ func usageHeatmapMonthLabels(hm usage.Heatmap) []usageMonthLabel {
 		text := ""
 		if len(m) >= 7 {
 			// 月份文案：「11 月」
-			text = fmt.Sprintf("%s 月", strings.TrimLeft(m[5:7], "0"))
+			text = locales.SettingsUsageMonthLabel(strings.TrimLeft(m[5:7], "0"))
 		}
 		if len(labels) > 0 && labels[len(labels)-1].text == text {
 			labels[len(labels)-1].span++
@@ -822,7 +821,7 @@ func usageModelRest(snap usage.Snapshot) (count, tokens int) {
 // usageModelLabel 模型展示名；空 ID 回落到「未知模型」。
 func usageModelLabel(id string) string {
 	if strings.TrimSpace(id) == "" {
-		return "未知模型"
+		return locales.SettingsUsageUnknownModel()
 	}
 	return id
 }
@@ -833,7 +832,7 @@ func usageModelLabel(id string) string {
 // 在最小窗口下会被截断；分钟级精度对「最长聊天时长」这个指标没有意义。
 func formatDurationMs(ms int64) string {
 	if ms <= 0 {
-		return "0 分钟"
+		return locales.CommonMinutes(0)
 	}
 	minutes := ms / 60000
 	days := minutes / (24 * 60)
@@ -842,13 +841,13 @@ func formatDurationMs(ms int64) string {
 
 	parts := make([]string, 0, 2)
 	if days > 0 {
-		parts = append(parts, fmt.Sprintf("%d 天", days))
+		parts = append(parts, locales.CommonDays(int(days)))
 	}
 	if hours > 0 {
-		parts = append(parts, fmt.Sprintf("%d 小时", hours))
+		parts = append(parts, locales.CommonHours(int(hours)))
 	}
 	if len(parts) == 0 {
-		parts = append(parts, fmt.Sprintf("%d 分钟", rest))
+		parts = append(parts, locales.CommonMinutes(int(rest)))
 	}
 	return strings.Join(parts, " ")
 }

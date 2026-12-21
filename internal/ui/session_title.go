@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // 会话标题的展示期清洗。
@@ -44,7 +45,7 @@ func (app *ChatApp) sessionTitleProjectName(meta session.SessionMeta) string {
 func (app *ChatApp) displaySessionTitle(meta session.SessionMeta) string {
 	title := strings.TrimSpace(meta.Title)
 	if title == "" {
-		return "未命名任务"
+		return locales.SessionTitleUntitled()
 	}
 	if name := app.sessionTitleProjectName(meta); name != "" {
 		if stripped := stripProjectTitlePrefix(title, name); stripped != "" {

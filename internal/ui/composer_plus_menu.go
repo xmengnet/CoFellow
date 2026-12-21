@@ -5,6 +5,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // renderPlusMenu 渲染「+」附件菜单（选择文件 / 粘贴图片 / 清空附件）。
@@ -14,7 +16,7 @@ func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.
 		panel.Children(func() {
 			app.renderPlusMenuKnowledgeRow(c, tk)
 			row := ui.ButtonBase(c)
-			if menuRow(c, row, tk, "选择文件…", lucide.Paperclip(), "", false) {
+			if menuRow(c, row, tk, locales.ComposerPlusChooseFiles(), lucide.Paperclip(), "", false) {
 				app.PlusMenuOpen = false
 				if app.OnPickFiles != nil {
 					paths, err := app.OnPickFiles()
@@ -23,13 +25,13 @@ func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.
 					}
 				} else {
 					app.mu.Lock()
-					app.StatusMessage = "当前环境不支持文件选择"
+					app.StatusMessage = locales.ComposerPlusFilePickerUnsupported()
 					app.mu.Unlock()
 				}
 			}
 
 			row = ui.ButtonBase(c)
-			if menuRow(c, row, tk, "粘贴剪贴板图片", lucide.Image(), "", false) {
+			if menuRow(c, row, tk, locales.ComposerPlusPasteImage(), lucide.Image(), "", false) {
 				app.PlusMenuOpen = false
 				if app.OnPasteImage != nil {
 					if data, err := app.OnPasteImage(); err == nil && len(data) > 0 {
@@ -44,7 +46,7 @@ func (app *ChatApp) renderPlusMenu(c *ui.Context, trigger ui.Element, tk *theme.
 			if hasAttachments {
 				menuDivider(c, tk)
 				row = ui.ButtonBase(c)
-				if menuRow(c, row, tk, "清空附件", lucide.Trash2(), "", true) {
+				if menuRow(c, row, tk, locales.ComposerPlusClearAttachments(), lucide.Trash2(), "", true) {
 					app.PlusMenuOpen = false
 					app.clearPendingAttachments()
 				}
@@ -70,8 +72,8 @@ func (app *ChatApp) renderPlusMenuKnowledgeRow(c *ui.Context, tk *theme.Tokens) 
 	if expanded {
 		trailing = "⌄"
 	}
-	row := ui.ButtonBase(c).Label("切换知识库分组")
-	if menuRow(c, row, tk, "知识库", lucide.BookOpen(), trailing, false) {
+	row := ui.ButtonBase(c).Label(locales.ComposerPlusToggleKnowledge())
+	if menuRow(c, row, tk, locales.ComposerPlusKnowledge(), lucide.BookOpen(), trailing, false) {
 		app.KnowledgePage.KnowledgeMenuOpen = !expanded
 		// 展开时刷新一次快照：菜单内容读的是页面快照，不刷新会看到
 		// 打开应用前的旧列表（新建的库不出现）。
@@ -98,7 +100,7 @@ func (app *ChatApp) renderKnowledgeEnableMenu(c *ui.Context, tk *theme.Tokens) {
 	// 占用 SQLite 连接，而库列表只在创建/删除/导入后变化。
 	bases := app.KnowledgePage.Bases
 	if len(bases) == 0 {
-		display.Text(c, "还没有知识库", display.TextProps{
+		display.Text(c, locales.ComposerPlusNoKnowledge(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 		return
@@ -119,7 +121,7 @@ func (app *ChatApp) renderKnowledgeEnableMenu(c *ui.Context, tk *theme.Tokens) {
 			if on {
 				trailing = "✓"
 			}
-			if menuRow(c, ui.ButtonBase(c).Label("启用知识库 "+base.Name), tk, base.Name, lucide.BookOpen(), trailing, false) {
+			if menuRow(c, ui.ButtonBase(c).Label(locales.ComposerPlusEnableKnowledge(base.Name)), tk, base.Name, lucide.BookOpen(), trailing, false) {
 				app.ToggleKnowledgeBaseEnabled(base.ID)
 			}
 		}
@@ -150,12 +152,12 @@ func (app *ChatApp) renderKnowledgeEnabledRow(c *ui.Context, tk *theme.Tokens) {
 			// 最自然的动作）。× 单独处理停用，两者命中区不重叠。
 			chip := ui.ButtonBase(c).Height(knowledgeChipHeight).Padding(0, knowledgeChipPaddingX).Radius(knowledgeChipHeight/2).
 				Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("打开知识库 " + name)
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(locales.ComposerPlusOpenKnowledge(name))
 			chip.Children(func() {
 				display.Icon(c, lucide.BookOpen(), display.IconProps{Size: 12}).TextColor(tk.Primary)
 				display.Text(c, name, display.TextProps{FontSize: FontCaption, Rows: 1})
 				remove := ui.ButtonBase(c).Size(16, 16).Radius(8).AlignItems(ui.Center).
-					Justify(ui.Center).Cursor(ui.CursorPointer).Label("停用知识库 " + name)
+					Justify(ui.Center).Cursor(ui.CursorPointer).Label(locales.ComposerPlusDisableKnowledge(name))
 				remove.Children(func() {
 					display.Icon(c, lucide.X(), display.IconProps{Size: 10}).TextColor(tk.TextTertiary)
 				})

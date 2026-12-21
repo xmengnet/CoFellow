@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 
 	internalui "liyp.cc/cofellow/internal/ui"
+	"liyp.cc/cofellow/locales"
 )
 
 // trayIcon32 是托盘图标（32×32 PNG，Retina 与高分屏用）。
@@ -121,17 +122,17 @@ func (t *Tray) refreshMenu() {
 	tasks := t.app.RecentTasksForTray(TrayTaskLimit)
 	if len(tasks) > 0 {
 		items = append(items, &mygo.MenuItem{
-			Label:   "最近任务",
+			Label:   locales.TrayRecentTasks(),
 			Submenu: t.taskMenuItems(tasks),
 		})
 	} else {
-		items = append(items, &mygo.MenuItem{Label: "最近任务", Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: locales.TrayRecentTasks(), Disabled: true})
 	}
 
 	items = append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label: "新建任务",
+			Label: locales.TrayNewTask(),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				// 菜单回调在平台线程上；ShowMainWindow 内部会切到 UI 线程。
 				t.showMainWindow()
@@ -139,14 +140,14 @@ func (t *Tray) refreshMenu() {
 			},
 		},
 		&mygo.MenuItem{
-			Label: "打开 CoFellow 窗口",
+			Label: locales.TrayOpenWindow(),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				t.showMainWindow()
 			},
 		},
 		mygo.Separator(),
 		&mygo.MenuItem{
-			Label: "退出 CoFellow",
+			Label: locales.TrayQuit(),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				// 先置「退出中」：随后 App.Quit 关闭窗口会触发 OnClose，
 				// 没有这个标记就会被「关闭主窗口时=最小化」的设置拦下，
@@ -179,7 +180,7 @@ func (t *Tray) taskMenuItems(tasks []internalui.TrayTaskItem) []*mygo.MenuItem {
 			},
 		}
 		if task.Running {
-			item.Subtitle = "运行中"
+			item.Subtitle = locales.TrayRunning()
 		} else if task.Unread {
 			item.Badge = "●"
 		}

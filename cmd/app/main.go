@@ -31,6 +31,7 @@ import (
 	"liyp.cc/cofellow/internal/remotehost"
 	internalui "liyp.cc/cofellow/internal/ui"
 	"liyp.cc/cofellow/internal/webapi"
+	"liyp.cc/cofellow/locales"
 )
 
 func main() {
@@ -125,6 +126,18 @@ func main() {
 		}
 	}
 
+	// 界面语言：声明应用支持的语言（第一个是回退语言），并注册语言变化
+	// 后的重建动作。具体显示哪种由 config.UILanguage 决定（空=跟随系统）。
+	mygo.App.SetLanguages(config.UILanguageZhHans, config.UILanguageEn)
+	mygo.App.OnLocaleChanged(func(string) {
+		if win != nil {
+			win.SetTitle(locales.AppWindowTitle(config.AppName))
+		}
+		if tray != nil {
+			tray.Refresh()
+		}
+	})
+
 	// 父轮正文、思考与工具事件统一走 ctx 里的 TurnSink（TurnEvent）按 SessionID 精准路由。
 	// 宿主 StreamCallbacks 只保留子代理等非父轮通道，避免无 SessionID 的旧回调在多会话切换/并行时串台。
 	callbacks := &agent.StreamCallbacks{
@@ -148,7 +161,16 @@ func main() {
 	}
 	defer rt.Close()
 
+	// 启动时按磁盘配置选择界面语言；空串表示跟随系统。
+	if rt.Config != nil {
+		mygo.App.SetLocale(rt.Config.UILanguageValue())
+	}
+
 	chatApp = internalui.NewChatApp(rt.TurnLoop, rt.SessStore, rt.MemStore, dispatcher)
+	// 设置页切换界面语言后热应用；空串表示跟随系统。
+	chatApp.OnUILanguageChanged = func(language string) {
+		mygo.App.SetLocale(language)
+	}
 	// WebView 能力探测：设置页据此决定是否显示 HTML/SVG/浏览器 WebView 开关。
 	// WebViewAvailable 可在 App.Run 前调用；窗口在 WhenReady 里再注入。
 	chatApp.WebViewAvailable = mygo.WebViewAvailable()
@@ -200,10 +222,10 @@ func main() {
 	// 知识库导入只接受纯文本类；文件过滤与 internal/knowledge 的扩展名表保持一致。
 	chatApp.OnPickKnowledgeFiles = func() ([]string, error) {
 		return mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:    "导入到知识库",
+			Title:    locales.DialogImportKnowledge(),
 			Multiple: true,
 			Filters: []mygo.FileFilter{{
-				Name: "文本与代码",
+				Name: locales.FilterTextAndCode(),
 				Extensions: []string{
 					"md", "mdx", "markdown", "txt", "text", "docx", "pdf",
 					"go", "ts", "tsx", "js", "jsx", "py", "rs", "java", "c", "h", "cc", "cpp",
@@ -276,7 +298,7 @@ func main() {
 	// 新建项目时可调起系统文件夹选择器（原生对话框，走 mygo Dialog 模块）。
 	chatApp.OnPickFolder = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:     "选择源文件夹",
+			Title:     locales.DialogPickSourceFolder(),
 			Directory: true,
 		})
 		if err != nil {
@@ -290,15 +312,15 @@ func main() {
 	// 附件：多选文件；是否内联由文件大小/类型决定（见 internal/ui/attachments.go）。
 	chatApp.OnPickFiles = func() ([]string, error) {
 		return mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:    "添加附件",
+			Title:    locales.DialogAddAttachments(),
 			Multiple: true,
 		})
 	}
 	// 自定义伙伴头像：只选一张图片，后续由 UI 进入圆形裁剪弹窗。
 	chatApp.OnPickImage = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Title:   "选择头像图片",
-			Filters: []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+			Title:   locales.DialogPickAvatar(),
+			Filters: []mygo.FileFilter{{Name: locales.FilterImages(), MIMETypes: []string{"image/*"}}},
 		})
 		if err != nil || len(paths) == 0 {
 			return "", err
@@ -321,9 +343,9 @@ func main() {
 	// 图片预览的「保存」：系统保存对话框选目标路径，写入原图字节。
 	chatApp.OnSaveImage = func(name string, data []byte) (string, error) {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Title:       "保存图片",
+			Title:       locales.DialogSaveImage(),
 			DefaultPath: name,
-			Filters:     []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+			Filters:     []mygo.FileFilter{{Name: locales.FilterImages(), MIMETypes: []string{"image/*"}}},
 		})
 		if err != nil || path == "" {
 			return path, err
@@ -685,7 +707,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     fmt.Sprintf("%s - AI Work Partner (Pure Go Native)", config.AppName),
+			Title:     locales.AppWindowTitle(config.AppName),
 			Width:     1180,
 			Height:    800,
 			MinWidth:  960,

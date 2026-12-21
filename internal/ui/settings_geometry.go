@@ -3,6 +3,8 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 设置弹窗几何（规格见 docs/config/settings-spec.md §10）。
@@ -130,7 +132,7 @@ func (app *ChatApp) settingsPanelResizeHandles(c *ui.Context, tk *theme.Tokens) 
 	windowWidth, windowHeight := c.Size()
 
 	right := ui.Box(c).Absolute().Right(0).Top(0).Bottom(0).Width(settingsPanelResizeHit).
-		Cursor(ui.CursorResizeEW).Focusable().Role(ui.RoleSplitter).Label("调整设置面板宽度")
+		Cursor(ui.CursorResizeEW).Focusable().Role(ui.RoleSplitter).Label(locales.SettingsGeometryResizeWidth())
 	if dx, _, held := right.Dragged(); held {
 		app.settingsPanelDrag.widthDragging = true
 		app.dragSettingsPanelWidth(dx, windowWidth)
@@ -144,7 +146,7 @@ func (app *ChatApp) settingsPanelResizeHandles(c *ui.Context, tk *theme.Tokens) 
 	panelResizeIndicator(right, false, app.settingsPanelDrag.widthDragging, tk)
 
 	bottom := ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(settingsPanelResizeHit).
-		Cursor(ui.CursorResizeNS).Focusable().Role(ui.RoleSplitter).Label("调整设置面板高度")
+		Cursor(ui.CursorResizeNS).Focusable().Role(ui.RoleSplitter).Label(locales.SettingsGeometryResizeHeight())
 	if _, dy, held := bottom.Dragged(); held {
 		app.settingsPanelDrag.heightDragging = true
 		app.dragSettingsPanelHeight(dy, windowHeight)

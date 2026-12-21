@@ -13,6 +13,7 @@ import (
 
 	"liyp.cc/cofellow/internal/chat/model"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // kbCitationPattern 匹配 kb_search 输出里的引用标记 `[cite:kc_...]`。
@@ -80,9 +81,9 @@ func (app *ChatApp) renderKBCitationCard(c *ui.Context, tk *theme.Tokens, tool *
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.BookOpen(), display.IconProps{Size: 13}).TextColor(tk.Primary)
-			display.Text(c, "知识库检索", display.TextProps{FontSize: FontCaption, Strong: true})
+			display.Text(c, locales.KnowledgeCiteSearch(), display.TextProps{FontSize: FontCaption, Strong: true})
 			ui.Spacer(c)
-			display.Text(c, fmt.Sprintf("%d 条引用", len(citations)), display.TextProps{
+			display.Text(c, locales.KnowledgeCiteCount(len(citations)), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 		})
@@ -95,9 +96,9 @@ func (app *ChatApp) renderKBCitationCard(c *ui.Context, tk *theme.Tokens, tool *
 					id := cite.ChunkID
 					btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(11).
 						Background(tk.FillSecondary).Border(1, tk.BorderSecondary).
-						Cursor(ui.CursorPointer).Label("打开引用 " + id)
+						Cursor(ui.CursorPointer).Label(locales.KnowledgeCiteOpen(id))
 					btn.Children(func() {
-						display.Text(c, fmt.Sprintf("引用 %d", i+1), display.TextProps{
+						display.Text(c, locales.KnowledgeCiteIndex(i+1), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary,
 						})
 					})
@@ -136,7 +137,7 @@ func (app *ChatApp) renderKnowledgeSources(c *ui.Context, m *ChatMessageItem) {
 	}
 	tk := themeutil.Of(c)
 	ui.Column(c).FillWidth().Gap(4).Padding(2, 0, 2, 8).Children(func() {
-		display.Text(c, "引用来源", display.TextProps{
+		display.Text(c, locales.KnowledgeCiteSources(), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary, Strong: true,
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {

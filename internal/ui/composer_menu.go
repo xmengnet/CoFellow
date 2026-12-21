@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +10,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/command"
+	"liyp.cc/cofellow/locales"
 )
 
 // composerMenuIcon 是分组面板行首的图标类型。
@@ -31,7 +31,10 @@ type composerMenuItem struct {
 	Label       string
 	Description string
 	Tag         string
-	Icon        composerMenuIcon
+	// TagKind 是稳定分类（skill/local/plugin/folder），颜色等逻辑只认它，
+	// 不认展示文案；否则切语言会把颜色判断改坏。
+	TagKind string
+	Icon    composerMenuIcon
 	// LabelGrow 让路径/标题占据剩余宽度，描述固定在右侧；命令类则相反。
 	LabelGrow bool
 }
@@ -67,29 +70,31 @@ func (app *ChatApp) slashMenuSections() []composerMenuSection {
 				ID:          "slash:" + candidate.Name,
 				Label:       "/" + candidate.Name,
 				Description: candidate.Description,
-				Tag:         "技能",
+				Tag:         locales.ComposerMenuTagSkill(),
+				TagKind:     "skill",
 				Icon:        composerIconSkill,
 			})
 			continue
 		}
-		tag := ""
+		tag, tagKind := "", ""
 		switch {
 		case candidate.AppCommand:
-			tag = "本地"
+			tag, tagKind = locales.ComposerMenuTagLocal(), "local"
 		case candidate.IsPluginCommand:
-			tag = "插件"
+			tag, tagKind = locales.ComposerMenuTagPlugin(), "plugin"
 		}
 		commands = append(commands, composerMenuItem{
 			ID:          "slash:" + candidate.Name,
 			Label:       "/" + candidate.Name,
 			Description: candidate.Description,
 			Tag:         tag,
+			TagKind:     tagKind,
 			Icon:        composerIconCommand,
 		})
 	}
 	return []composerMenuSection{
-		{Title: "命令", Items: commands},
-		{Title: "技能", Items: skills},
+		{Title: locales.ComposerMenuCommands(), Items: commands},
+		{Title: locales.ComposerMenuSkills(), Items: skills},
 	}
 }
 
@@ -104,7 +109,7 @@ func (app *ChatApp) skillMenuSections() []composerMenuSection {
 			Icon:        composerIconSkill,
 		})
 	}
-	return []composerMenuSection{{Title: "技能", Items: items}}
+	return []composerMenuSection{{Title: locales.ComposerMenuSkills(), Items: items}}
 }
 
 // composerMentionItem 是 @ 面板的一行：文件/文件夹，或一条会话引用。
@@ -142,7 +147,7 @@ func (app *ChatApp) mentionMenuSections() []composerMenuSection {
 		icon := composerIconFile
 		if candidate.IsDir {
 			label += "/"
-			tag = "文件夹"
+			tag = locales.ComposerMenuTagFolder()
 			icon = composerIconFolder
 		}
 		fileItems = append(fileItems, composerMenuItem{
@@ -167,8 +172,8 @@ func (app *ChatApp) mentionMenuSections() []composerMenuSection {
 	}
 
 	return []composerMenuSection{
-		{Title: "文件与文件夹", Items: fileItems},
-		{Title: "对话", Items: sessionItems},
+		{Title: locales.ComposerMenuFilesAndFolders(), Items: fileItems},
+		{Title: locales.ComposerMenuConversations(), Items: sessionItems},
 	}
 }
 
@@ -184,21 +189,21 @@ func (app *ChatApp) sessionMenuSections() []composerMenuSection {
 			LabelGrow:   true,
 		})
 	}
-	return []composerMenuSection{{Title: "对话", Items: items}}
+	return []composerMenuSection{{Title: locales.ComposerMenuConversations(), Items: items}}
 }
 
 func composerMenuTexts(kind string) (emptyText, footer string) {
 	switch kind {
 	case "slash":
-		return "没有匹配的命令或技能", "输入内容以搜索命令、技能、插件命令"
+		return locales.ComposerMenuNoCommandMatches(), locales.ComposerMenuSearchCommandsHint()
 	case "skill":
-		return "没有匹配的技能", "输入内容以搜索技能"
+		return locales.ComposerMenuNoSkillMatches(), locales.ComposerMenuSearchSkillsHint()
 	case "mention":
-		return "没有匹配的文件或对话", "输入内容以搜索文件、文件夹与对话"
+		return locales.ComposerMenuNoFileOrSessionMatches(), locales.ComposerMenuSearchFilesHint()
 	case "session":
-		return "没有匹配的对话", "输入内容以搜索对话"
+		return locales.ComposerMenuNoSessionMatches(), locales.ComposerMenuSearchSessionsHint()
 	}
-	return "没有匹配项", ""
+	return locales.ComposerMenuNoMatches(), ""
 }
 
 // renderComposerMenus 在输入卡上方渲染当前触发面板。
@@ -309,7 +314,7 @@ func (app *ChatApp) renderComposerMenuRow(c *ui.Context, tk *theme.Tokens, kind 
 			}
 			if item.Tag != "" {
 				display.Tag(c, item.Tag, display.TagProps{
-					Size: theme.Small, Color: composerMenuTagColor(item.Tag),
+					Size: theme.Small, Color: composerMenuTagColor(item.TagKind),
 				}).Shrink(0)
 			}
 		})
@@ -354,7 +359,7 @@ func composerMenuIconColor(icon composerMenuIcon, tk *theme.Tokens) ui.Color {
 
 func composerMenuTagColor(tag string) display.TagColor {
 	switch tag {
-	case "插件", "本地":
+	case "plugin", "local":
 		return display.TagBlue
 	default:
 		return display.TagGray
@@ -844,15 +849,15 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 			// 伙伴主会话的任务必须由伙伴用 send_to_session 开，才会带归属、
 			// link 与 ReportToBuddy 回报；/new 走普通 NewTask 会绕开这套语义。
 			if app.automationIsAssistantSession() {
-				app.StatusMessage = "伙伴对话不支持直接新建任务"
-				app.toast(feedback.ToastWarning, "伙伴对话不能直接新建任务",
-					"让伙伴在对应项目里开任务，或回到任务列表新建")
+				app.StatusMessage = locales.ComposerMenuBuddyNoNewTask()
+				app.toast(feedback.ToastWarning, locales.ComposerMenuBuddyNoNewTaskTitle(),
+					locales.ComposerMenuBuddyNoNewTaskDesc())
 				return true, ""
 			}
 			app.NewTask()
 			return true, ""
 		case "resume":
-			app.commandUnsupported("resume", "请在左侧任务列表中选择要恢复的会话")
+			app.commandUnsupported("resume", locales.ComposerMenuResumeHint())
 			return true, ""
 		case "model":
 			// 输入框上方的模型菜单：切换当前会话的模型与思考档位。
@@ -895,7 +900,7 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 			if prompt, ok := app.skillPrompt(skillName, task); ok {
 				return true, prompt
 			}
-			app.StatusMessage = fmt.Sprintf("未找到技能 %q，可在设置 → 技能 中查看已加载的技能", skillName)
+			app.StatusMessage = locales.ComposerMenuSkillNotFound(skillName)
 			return true, ""
 		case "side", "btw":
 			// 辅助侧栏对话：裸命令只开空 tab；带文字参数时在同一路径创建并立即发送。
@@ -930,8 +935,8 @@ func (app *ChatApp) resolveSlashPrompt(prompt string) (handled bool, expanded st
 				continue
 			}
 			if s.Disabled {
-				app.StatusMessage = fmt.Sprintf("技能 %q 已停用，请在设置 → 技能 中启用", s.Name)
-				app.toast(feedback.ToastWarning, "技能已停用", s.Name)
+				app.StatusMessage = locales.ComposerMenuSkillDisabled(s.Name)
+				app.toast(feedback.ToastWarning, locales.ComposerMenuSkillDisabledTitle(), s.Name)
 				return true, ""
 			}
 			// 与 /skill <name> 共用同一展开模板，保证两个入口行为一致。

@@ -16,6 +16,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/themepalette"
 )
 
@@ -62,10 +63,10 @@ func newThemeCatalog(dir string) *themeCatalog {
 }
 
 func (cat *themeCatalog) newLobeEntry(dark bool) *uiTheme {
-	name := "Lobe 浅色（默认）"
+	name := locales.SettingsThemeLobeLight()
 	tokens := theme.Light()
 	if dark {
-		name = "Lobe 深色（默认）"
+		name = locales.SettingsThemeLobeDark()
 		tokens = theme.Dark()
 	}
 	return &uiTheme{
@@ -98,12 +99,12 @@ func (cat *themeCatalog) reload() {
 
 	add := func(t *themepalette.Theme, builtin bool) {
 		if seen[t.ID] {
-			errs = append(errs, fmt.Sprintf("%s：id 与已有主题冲突，已忽略", t.ID))
+			errs = append(errs, locales.SettingsThemeIDConflict(t.ID))
 			return
 		}
 		tokens, err := t.Build()
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", t.ID, err))
+			errs = append(errs, locales.SettingsThemeFileError(t.ID, err.Error()))
 			return
 		}
 		if old, ok := prev[t.ID]; ok && old.Builtin == builtin && *old.Tokens == *tokens {
@@ -120,7 +121,7 @@ func (cat *themeCatalog) reload() {
 	}
 	scanned := themepalette.LoadDir(cat.dir)
 	for name, err := range scanned.Errors {
-		errs = append(errs, fmt.Sprintf("%s：%v", name, err))
+		errs = append(errs, locales.SettingsThemeFileError(name, err.Error()))
 	}
 	for _, t := range scanned.Themes {
 		add(t, false)
@@ -292,9 +293,9 @@ func (app *ChatApp) renderThemeGroup(c *ui.Context, tk *theme.Tokens, dark bool)
 	d := &app.SettingsDraft
 	current := uiThemeID(&d.Appearance, dark)
 
-	title, desc := "浅色主题", "界面跟随浅色时使用。点选即生效，修改会自动保存。"
+	title, desc := locales.SettingsThemeLightTitle(), locales.SettingsThemeLightDescription()
 	if dark {
-		title, desc = "深色主题", "界面跟随深色时使用。点选即生效，修改会自动保存。"
+		title, desc = locales.SettingsThemeDarkTitle(), locales.SettingsThemeDarkDescription()
 	}
 
 	settingsCardGroup(c, tk, title, desc, func() {
@@ -314,19 +315,19 @@ func (app *ChatApp) renderThemeGroup(c *ui.Context, tk *theme.Tokens, dark bool)
 			})
 
 			ui.Row(c).Wrap().FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
-				if action.Button(c, "+ 新建主题", action.ButtonProps{
+				if action.Button(c, locales.SettingsThemeCreateButton(), action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
-				}).Label("新建主题：在主题目录生成一份 JSON").Clicked() {
+				}).Label(locales.SettingsThemeCreateButtonLabel()).Clicked() {
 					app.createThemeFile(dark)
 				}
-				if action.Button(c, "打开主题文件夹", action.ButtonProps{
+				if action.Button(c, locales.SettingsThemeOpenFolder(), action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
 				}).Clicked() {
 					app.openThemesDir()
 				}
-				if action.Button(c, "重新加载", action.ButtonProps{
+				if action.Button(c, locales.SettingsThemeReload(), action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
-				}).Label("重新读取主题目录").Clicked() {
+				}).Label(locales.SettingsThemeReloadLabel()).Clicked() {
 					app.reloadThemes()
 				}
 				ui.Spacer(c)
@@ -345,7 +346,7 @@ func (app *ChatApp) renderThemeErrors(c *ui.Context) {
 	if len(errs) == 0 {
 		return
 	}
-	feedback.Alert(c, "部分主题文件无法加载", feedback.AlertProps{
+	feedback.Alert(c, locales.SettingsThemeLoadErrorsTitle(), feedback.AlertProps{
 		Type:        feedback.Warning,
 		Variant:     feedback.Soft,
 		Description: strings.Join(errs, "\n"),
@@ -363,7 +364,7 @@ func (app *ChatApp) themeCard(c *ui.Context, tk *theme.Tokens, entry *uiTheme, a
 		card := ui.ButtonBase(c).Width(196).Height(104).Padding(0).
 			AlignItems(ui.Stretch).Justify(ui.Start).Background(entry.Tokens.BgLayout).
 			Radius(tk.BorderRadius).Clip().Cursor(ui.CursorPointer).
-			Label("界面主题 " + entry.Name)
+			Label(locales.SettingsThemeCardLabel(entry.Name))
 		switch {
 		case active:
 			card.Border(2, tk.Primary)
@@ -456,29 +457,30 @@ func (app *ChatApp) createThemeFile(dark bool) {
 	d := &app.SettingsDraft
 	template := cat.template(uiThemeID(&d.Appearance, dark), dark)
 	if template == nil {
-		app.toast(feedback.ToastError, "新建主题失败", "没有可用的主题模板")
+		app.toast(feedback.ToastError, locales.SettingsThemeCreateFailed(),
+			locales.SettingsThemeNoTemplate())
 		return
 	}
 
 	id := cat.uniqueThemeID("custom")
 	created := *template.Source
 	created.ID = id
-	created.Name = "我的主题"
+	created.Name = locales.SettingsThemeDefaultName()
 	created.Order = 100
 
 	dir := themesDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		app.toast(feedback.ToastError, "新建主题失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsThemeCreateFailed(), err.Error())
 		return
 	}
 	path := filepath.Join(dir, id+".json")
 	data, err := json.MarshalIndent(created, "", "  ")
 	if err != nil {
-		app.toast(feedback.ToastError, "新建主题失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsThemeCreateFailed(), err.Error())
 		return
 	}
 	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
-		app.toast(feedback.ToastError, "新建主题失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsThemeCreateFailed(), err.Error())
 		return
 	}
 
@@ -492,7 +494,7 @@ func (app *ChatApp) createThemeFile(dark bool) {
 	if !config.RunningUnderTest() {
 		openInFileManager(path)
 	}
-	app.toast(feedback.ToastSuccess, "已创建主题", path)
+	app.toast(feedback.ToastSuccess, locales.SettingsThemeCreated(), path)
 }
 
 // openThemesDir 打开主题目录（不存在就先建出来，避免文件管理器报错）。

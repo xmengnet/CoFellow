@@ -6,6 +6,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 设置内容列按 Lobe 桌面示例的 form 版式收敛：
@@ -140,7 +142,7 @@ func settingsCardInfoRow(c *ui.Context, tk *theme.Tokens, label, value string, c
 			})
 			if copyValue != nil {
 				if action.ActionIcon(c, lucide.Copy(), action.ActionIconProps{
-					Size: theme.Small, Title: "复制 " + label,
+					Size: theme.Small, Title: locales.SettingsCopyLabel() + label,
 				}).Clicked() {
 					copyValue()
 				}

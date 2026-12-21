@@ -23,6 +23,7 @@ import (
 	"liyp.cc/cofellow/internal/core/plan"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // lastRealUserMessageIndex 返回历史里最后一条真实用户提问的下标，没有则 -1。
@@ -167,7 +168,7 @@ func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submi
 		app.Messages = append(app.Messages, &ChatMessageItem{
 			ID:     app.nextMsgID,
 			Role:   types.RoleSystem,
-			Notice: "子智能体任务完成，继续处理结果",
+			Notice: locales.ServiceAdaptersSubagentDone(),
 			Done:   true,
 		})
 	}

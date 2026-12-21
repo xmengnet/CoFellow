@@ -20,6 +20,7 @@ import (
 
 	"liyp.cc/cofellow/internal/knowledge"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // knowledgeContentWidth 与插件市场同轴：所有页面落在一条居中内容列内。
@@ -44,9 +45,9 @@ func (app *ChatApp) renderKnowledgeMainView(c *ui.Context) {
 				ui.Column(c).FillWidth().MaxWidth(knowledgeContentWidth).Gap(16).Children(func() {
 					// 服务缺席时不渲染任何写操作入口：按钮点了也不会有结果。
 					if app.Knowledge == nil {
-						display.Text(c, "知识库", display.TextProps{FontSize: FontPage, Strong: true})
-						app.renderKnowledgeEmpty(c, "知识库不可用",
-							"知识库数据库未能初始化，请检查应用数据目录权限后重启应用。")
+						display.Text(c, locales.KnowledgeViewTitle(), display.TextProps{FontSize: FontPage, Strong: true})
+						app.renderKnowledgeEmpty(c, locales.KnowledgeViewUnavailableTitle(),
+							locales.KnowledgeViewUnavailableDesc())
 						return
 					}
 					app.renderKnowledgeHeader(c)
@@ -81,7 +82,7 @@ func (app *ChatApp) renderKnowledgeHeader(c *ui.Context) {
 			}).Justify(ui.Start).Label("Back to knowledge bases")
 			back.Children(func() {
 				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: display.IconSmall}).TextColor(themeutil.Of(c).TextSecondary)
-				display.Text(c, "知识库", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+				display.Text(c, locales.KnowledgeViewTitle(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 			if back.Clicked() {
 				app.KnowledgePage.SelectedBaseID = ""
@@ -93,7 +94,7 @@ func (app *ChatApp) renderKnowledgeHeader(c *ui.Context) {
 				app.ReloadKnowledgeBases()
 			}
 		} else {
-			display.Text(c, "知识库", display.TextProps{FontSize: FontPage, Strong: true})
+			display.Text(c, locales.KnowledgeViewTitle(), display.TextProps{FontSize: FontPage, Strong: true})
 		}
 
 		ui.Spacer(c)
@@ -103,7 +104,7 @@ func (app *ChatApp) renderKnowledgeHeader(c *ui.Context) {
 				app.renderKnowledgeDetailActions(c)
 				return
 			}
-			if app.pluginHeaderTextButton(c, "新建知识库", lucide.Plus(), true).Clicked() {
+			if app.pluginHeaderTextButton(c, locales.KnowledgeViewNewBase(), lucide.Plus(), true).Clicked() {
 				app.KnowledgePage.CreateOpen = true
 			}
 		})
@@ -115,23 +116,23 @@ func (app *ChatApp) renderKnowledgeDetailActions(c *ui.Context) {
 	if app.KnowledgePage.Busy {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Skeleton(c, display.SkeletonProps{Width: 90, Height: 24, Animation: display.SkeletonSweep})
-			display.Text(c, fmt.Sprintf("正在导入 %d 个文件…", app.KnowledgePage.Importing),
+			display.Text(c, locales.KnowledgeViewImportingFiles(app.KnowledgePage.Importing),
 				display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 		})
 		return
 	}
 	// 「参数」不再挂顶栏按钮：它是详情页的第三个页签，放这里会和页签重复，
 	// 而且 SlidersVertical 作为按钮前置图标时会被当成实心块渲染。
-	if app.pluginHeaderTextButton(c, "笔记", lucide.FilePlus(), false).Clicked() {
+	if app.pluginHeaderTextButton(c, locales.KnowledgeViewNote(), lucide.FilePlus(), false).Clicked() {
 		app.KnowledgePage.NoteOpen = true
 	}
-	if app.pluginHeaderTextButton(c, "导入文件", lucide.Upload(), true).Clicked() {
+	if app.pluginHeaderTextButton(c, locales.KnowledgeViewImportFiles(), lucide.Upload(), true).Clicked() {
 		app.pickKnowledgeFiles()
 	}
 	// 库级删除：仅详情页提供（列表页没有单库操作入口）。危险操作走二次确认。
 	// 与相邻的「笔记 / 导入文件」同形（图标 + 文字按钮），只把前景改成危险色：
 	// 单独挂一个图标会与两个文本按钮明显不协调。
-	if app.knowledgeDangerTextButton(c, themeutil.Of(c), "删除", lucide.Trash2()).Clicked() {
+	if app.knowledgeDangerTextButton(c, themeutil.Of(c), locales.CommonDelete(), lucide.Trash2()).Clicked() {
 		app.KnowledgePage.DeleteBaseID = app.KnowledgePage.SelectedBaseID
 	}
 }
@@ -155,13 +156,13 @@ func (app *ChatApp) knowledgeDangerTextButton(c *ui.Context, tk *theme.Tokens, l
 // 宿主未注入 OnPickKnowledgeFiles（无头测试/CLI）时给出明确提示，而不是静默无响应。
 func (app *ChatApp) pickKnowledgeFiles() {
 	if app.OnPickKnowledgeFiles == nil {
-		app.KnowledgePage.Notice = "当前环境不支持系统文件选择器"
+		app.KnowledgePage.Notice = locales.KnowledgeViewNoFilePicker()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	paths, err := app.OnPickKnowledgeFiles()
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("选择文件失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgeViewPickFilesFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -191,7 +192,7 @@ func (app *ChatApp) renderKnowledgeNotice(c *ui.Context) {
 		display.Text(c, notice, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary, Rows: 3})
 		ui.Spacer(c)
 		closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-			Label: "Dismiss knowledge notice", Tip: "关闭提示", Size: iconBtnSmall,
+			Label: "Dismiss knowledge notice", Tip: locales.KnowledgeViewDismissTip(), Size: iconBtnSmall,
 		})
 		if closeBtn.Clicked() {
 			app.KnowledgePage.resetNotice()
@@ -206,8 +207,8 @@ func (app *ChatApp) renderKnowledgeNotice(c *ui.Context) {
 // 会留下大片空白，看起来像没做完的表格。
 func (app *ChatApp) renderKnowledgeBaseList(c *ui.Context) {
 	if len(app.KnowledgePage.Bases) == 0 {
-		app.renderKnowledgeEmpty(c, "还没有知识库",
-			"知识库用于存放你主动导入的手册、规范与笔记；模型检索时只读取你放进来的资料。")
+		app.renderKnowledgeEmpty(c, locales.KnowledgeViewNoBasesTitle(),
+			locales.KnowledgeViewNoBasesDesc())
 		return
 	}
 
@@ -246,7 +247,7 @@ func (app *ChatApp) renderKnowledgeBaseCard(c *ui.Context, base knowledge.Base) 
 			// 描述固定两行高：卡片高度一致，网格才不会参差。
 			desc := base.Description
 			if strings.TrimSpace(desc) == "" {
-				desc = "暂无描述"
+				desc = locales.KnowledgeViewNoDescription()
 			}
 			display.Text(c, desc, display.TextProps{
 				FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
@@ -269,21 +270,21 @@ func (app *ChatApp) renderKnowledgeBaseCard(c *ui.Context, base knowledge.Base) 
 // knowledgeBaseKindLabel 卡片副标题：检索方式 + 分块口径。
 func knowledgeBaseKindLabel(base knowledge.Base) string {
 	if base.EmbeddingModel == "" {
-		return fmt.Sprintf("全文检索 · 分块 %d", base.ChunkSize)
+		return locales.KnowledgeViewKindFullTextChunk(base.ChunkSize)
 	}
-	return fmt.Sprintf("混合检索 · %s", base.EmbeddingModel)
+	return locales.KnowledgeViewKindHybrid(base.EmbeddingModel)
 }
 
 // knowledgeBaseMetaLine 一行元信息：条目相关参数都是用户可理解的检索口径。
 func knowledgeBaseMetaLine(base knowledge.Base) string {
 	parts := []string{
-		fmt.Sprintf("分块 %d / 重叠 %d tokens", base.ChunkSize, base.ChunkOverlap),
+		locales.KnowledgeViewMetaChunk(base.ChunkSize, base.ChunkOverlap),
 		fmt.Sprintf("Top K %d", base.TopK),
 	}
 	if base.EmbeddingModel == "" {
-		parts = append(parts, "全文检索")
+		parts = append(parts, locales.KnowledgeViewFullText())
 	} else {
-		parts = append(parts, "混合检索 · "+base.EmbeddingModel)
+		parts = append(parts, locales.KnowledgeViewKindHybrid(base.EmbeddingModel))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -294,7 +295,7 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 	if base == nil {
 		// 快照里没有该库：通常是被外部删除。渲染期不查库（否则每帧两次 SELECT），
 		// 只提示用户返回列表；列表本身在返回时会重新加载。
-		app.renderKnowledgeEmpty(c, "找不到该知识库", "它可能已被删除，返回列表重新选择。")
+		app.renderKnowledgeEmpty(c, locales.KnowledgeViewBaseNotFoundTitle(), locales.KnowledgeViewBaseNotFoundDesc())
 		return
 	}
 
@@ -308,9 +309,9 @@ func (app *ChatApp) renderKnowledgeBaseDetail(c *ui.Context) {
 		Variant: nav.TabsSquare,
 		Size:    theme.Middle,
 		Items: []nav.TabItem{
-			{Label: fmt.Sprintf("资料（%d）", len(app.KnowledgePage.Items))},
-			{Label: "召回测试", Icon: lucide.FlaskConical()},
-			{Label: "本库参数", Icon: lucide.SlidersVertical()},
+			{Label: locales.KnowledgeViewTabItems(len(app.KnowledgePage.Items))},
+			{Label: locales.KnowledgeViewTabRecall(), Icon: lucide.FlaskConical()},
+			{Label: locales.KnowledgeViewTabSettings(), Icon: lucide.SlidersVertical()},
 		},
 	}, func(i int) {})
 	if tab != app.KnowledgePage.DetailTab {
@@ -368,17 +369,17 @@ func (app *ChatApp) renderKnowledgeEmbeddingBar(c *ui.Context, tk *theme.Tokens)
 	state := app.KnowledgePage.EmbeddingState
 	configured := app.KnowledgePage.EmbeddingAvailable
 
-	label := "全文检索（未配置嵌入模型）"
+	label := locales.KnowledgeViewFullTextNoEmbedding()
 	switch {
 	case configured:
-		label = fmt.Sprintf("混合检索 · %s · 已索引 %d/%d", state.Model, state.Indexed, state.Total)
+		label = locales.KnowledgeViewEmbeddingHybrid(state.Model, state.Indexed, state.Total)
 		if state.Stale > 0 {
 			// 换模型后旧向量仍在库里但不参与检索：必须显式提示，
 			// 否则用户会以为「已索引 N/N」就是当前模型在生效。
-			label += fmt.Sprintf(" · %d 条旧模型向量待重建", state.Stale)
+			label += locales.KnowledgeViewStaleVectors(state.Stale)
 		}
 	case state.Model != "":
-		label = fmt.Sprintf("全文检索 · 历史向量 %s（%d 条，已停用）", state.Model, state.Indexed)
+		label = locales.KnowledgeViewLegacyVectors(state.Model, state.Indexed)
 	}
 
 	// 状态行不再自带底色：它已经在信息卡内部，再叠一层灰底会显得脏。
@@ -390,15 +391,15 @@ func (app *ChatApp) renderKnowledgeEmbeddingBar(c *ui.Context, tk *theme.Tokens)
 		ui.Spacer(c)
 
 		if app.KnowledgePage.EmbedBusy {
-			display.Text(c, "处理中…", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+			display.Text(c, locales.KnowledgeViewProcessing(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 			return
 		}
 		if configured && state.Total > 0 && state.Indexed < state.Total {
-			if app.pluginSmallButton(c, "重建索引", "Rebuild knowledge embeddings").Clicked() {
+			if app.pluginSmallButton(c, locales.KnowledgeViewRebuildIndex(), "Rebuild knowledge embeddings").Clicked() {
 				app.RebuildKnowledgeEmbeddings()
 			}
 		}
-		if app.pluginSmallButton(c, "配置", "Configure knowledge embedding model in settings").Clicked() {
+		if app.pluginSmallButton(c, locales.KnowledgeViewConfigure(), "Configure knowledge embedding model in settings").Clicked() {
 			// 嵌入/重排等全局配置统一收在「设置 → 知识库」，知识库页只留内容操作。
 			app.OpenSettings(SettingsSectionKnowledge)
 		}
@@ -423,7 +424,7 @@ func (app *ChatApp) renderKnowledgeItems(c *ui.Context, tk *theme.Tokens) {
 		if len(all) > 0 {
 			// 搜索框只在有条目时出现：空库挂一个搜索框没有意义。
 			field.SearchBar(c, &app.KnowledgePage.ItemsQuery, field.SearchBarProps{
-				Placeholder: "按名称过滤",
+				Placeholder: locales.KnowledgeViewFilterByName(),
 				Variant:     field.InputOutlined,
 				Size:        theme.Small,
 			}).Width(200)
@@ -445,16 +446,16 @@ func (app *ChatApp) renderKnowledgeItems(c *ui.Context, tk *theme.Tokens) {
 		}
 		display.Empty(c, display.EmptyProps{
 			Icon:        lucide.FileText(),
-			Title:       "还没有资料",
-			Description: "用右上角「导入文件」导入文档，或点「笔记」手写一条。",
+			Title:       locales.KnowledgeViewNoItemsTitle(),
+			Description: locales.KnowledgeViewNoItemsDesc(),
 		})
 		return
 	}
 	if len(filtered) == 0 {
 		display.Empty(c, display.EmptyProps{
 			Icon:        lucide.Search(),
-			Title:       "没有匹配的资料",
-			Description: "换个关键词，或清空过滤条件。",
+			Title:       locales.KnowledgeViewNoMatchTitle(),
+			Description: locales.KnowledgeViewNoMatchDesc(),
 		})
 		return
 	}
@@ -481,10 +482,10 @@ func (app *ChatApp) renderKnowledgeItems(c *ui.Context, tk *theme.Tokens) {
 			ui.Row(c).FillWidth().Padding(8, 12).BorderWidth(0, 0, 1, 0).
 				BorderColor(tk.BorderSecondary).AlignItems(ui.Center).Gap(10).Children(func() {
 				ui.Box(c).Width(knowledgeColIcon).Shrink(0)
-				colHeader(c, tk, "名称", 3)
-				colFixedHeader(c, tk, "类型", knowledgeColKind)
-				colFixedHeader(c, tk, "状态", knowledgeColStatus)
-				colFixedHeader(c, tk, "更新时间", knowledgeColTime)
+				colHeader(c, tk, locales.KnowledgeViewColName(), 3)
+				colFixedHeader(c, tk, locales.KnowledgeViewColKind(), knowledgeColKind)
+				colFixedHeader(c, tk, locales.KnowledgeViewColStatus(), knowledgeColStatus)
+				colFixedHeader(c, tk, locales.KnowledgeViewColUpdatedAt(), knowledgeColTime)
 				ui.Box(c).Width(knowledgeColMenu).Shrink(0)
 			})
 
@@ -529,9 +530,9 @@ func filterKnowledgeItems(items []knowledge.Item, query string) []knowledge.Item
 // knowledgeItemsCountLabel 是表格右上角的计数文案。
 func knowledgeItemsCountLabel(total, filtered int) string {
 	if filtered == total {
-		return fmt.Sprintf("%d 条", total)
+		return locales.CommonItems(total)
 	}
-	return fmt.Sprintf("%d / %d 条", filtered, total)
+	return locales.KnowledgeViewItemsCountFiltered(filtered, total)
 }
 
 // colHeader 表格列标题。weight 与数据行的 Grow 比例保持一致。
@@ -607,10 +608,10 @@ func (app *ChatApp) renderKnowledgeItemRow(c *ui.Context, tk *theme.Tokens, item
 			open := app.KnowledgePage.RowMenuOpen
 			chosen := overlay.DropdownMenu(c, &open, overlay.DropdownMenuProps{
 				Items: []overlay.MenuItem{
-					{Key: "preview", Label: "预览原文", Icon: lucide.BookOpen()},
-					{Key: "chunks", Label: "查看 Chunks", Icon: lucide.Layers()},
-					{Key: "reindex", Label: "重新索引", Icon: lucide.RefreshCw()},
-					{Key: "delete", Label: "删除", Icon: lucide.Trash2(), Danger: true},
+					{Key: "preview", Label: locales.KnowledgeViewMenuPreview(), Icon: lucide.BookOpen()},
+					{Key: "chunks", Label: locales.KnowledgeViewMenuChunks(), Icon: lucide.Layers()},
+					{Key: "reindex", Label: locales.KnowledgeViewMenuReindex(), Icon: lucide.RefreshCw()},
+					{Key: "delete", Label: locales.CommonDelete(), Icon: lucide.Trash2(), Danger: true},
 				},
 			}, renderMenuButton)
 			app.KnowledgePage.RowMenuOpen = open
@@ -635,13 +636,13 @@ func (app *ChatApp) renderKnowledgeItemRow(c *ui.Context, tk *theme.Tokens, item
 func knowledgeItemKind(item knowledge.Item) string {
 	switch item.ItemType {
 	case knowledge.ItemTypeFile:
-		return "文件"
+		return locales.KnowledgeViewKindFile()
 	case knowledge.ItemTypeNote:
-		return "笔记"
+		return locales.KnowledgeViewNote()
 	case knowledge.ItemTypeURL:
-		return "网页"
+		return locales.KnowledgeViewKindURL()
 	default:
-		return "文本"
+		return locales.KnowledgeViewKindText()
 	}
 }
 
@@ -661,11 +662,11 @@ func formatKnowledgeAgo(t time.Time) string {
 	d := time.Since(t)
 	switch {
 	case d < time.Minute:
-		return "刚刚"
+		return locales.CommonJustNow()
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		return locales.CommonMinutesAgo(int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		return locales.CommonHoursAgo(int(d.Hours()))
 	default:
 		return t.Format("01-02 15:04")
 	}
@@ -673,25 +674,25 @@ func formatKnowledgeAgo(t time.Time) string {
 
 // knowledgeItemMeta 一行说明：类型、大小与入口来源。
 func knowledgeItemMeta(item knowledge.Item) string {
-	kind := "文本"
+	kind := locales.KnowledgeViewKindText()
 	switch item.ItemType {
 	case knowledge.ItemTypeFile:
-		kind = "文件"
+		kind = locales.KnowledgeViewKindFile()
 	case knowledge.ItemTypeNote:
-		kind = "笔记"
+		kind = locales.KnowledgeViewNote()
 	case knowledge.ItemTypeURL:
-		kind = "网页"
+		kind = locales.KnowledgeViewKindURL()
 	}
 	parts := []string{kind, formatKnowledgeSize(item.SizeBytes)}
 	if item.RelativePath != "" && item.RelativePath != item.Title {
 		parts = append(parts, filepath.Base(item.RelativePath))
 	}
 	if item.Error != "" {
-		parts = append(parts, "错误："+item.Error)
+		parts = append(parts, locales.KnowledgeViewMetaError(item.Error))
 	}
 	if item.EmbeddingError != "" {
 		// 截断原因：嵌入服务的错误可能带整段响应体，一行放不下。
-		parts = append(parts, "嵌入失败："+truncateKnowledgeText(item.EmbeddingError, 80))
+		parts = append(parts, locales.KnowledgeViewMetaEmbeddingError(truncateKnowledgeText(item.EmbeddingError, 80)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -700,7 +701,7 @@ func knowledgeItemMeta(item knowledge.Item) string {
 // 它是调参的唯一可信依据，所以结果里带分数与来源片段号。
 func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) {
 	// 页签已经写着「召回测试」，这里不再重复标题，只留一句用途说明。
-	display.Text(c, "用真实问题验证检索是否命中；结果只读当前知识库。", display.TextProps{
+	display.Text(c, locales.KnowledgeViewRecallHint(), display.TextProps{
 		FontSize: FontSmall, Type: display.TextSecondary,
 	})
 
@@ -709,7 +710,7 @@ func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) 
 		// 用 field.SearchBar：搜索图标、清除按钮与回车行为都由组件负责，
 		// 不必再手写高度/圆角/边框，也和其他页面的搜索框保持一致。
 		in := field.SearchBar(c, &app.KnowledgePage.Query, field.SearchBarProps{
-			Placeholder: "输入一个真实问题，例如：差旅住宿标准是多少？",
+			Placeholder: locales.KnowledgeViewRecallPlaceholder(),
 			Variant:     field.InputOutlined,
 			Size:        theme.Middle,
 			OnSearch:    func(string) { app.SearchKnowledge() },
@@ -719,7 +720,7 @@ func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) 
 			app.SearchKnowledge()
 		}
 
-		btn := action.Button(c, "检索", action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
+		btn := action.Button(c, locales.KnowledgeViewSearch(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
 		if app.KnowledgePage.Searching {
 			btn.Disabled(true)
 		}
@@ -730,9 +731,9 @@ func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) 
 
 	switch {
 	case app.KnowledgePage.Searching:
-		display.Text(c, "检索中…", display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
+		display.Text(c, locales.KnowledgeViewSearching(), display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 	case app.KnowledgePage.Searched:
-		display.Text(c, fmt.Sprintf("%d 条命中 · %s", len(app.KnowledgePage.Results), formatKnowledgeElapsed(app.KnowledgePage.SearchElapsed)),
+		display.Text(c, locales.KnowledgeViewHitsSummary(len(app.KnowledgePage.Results), formatKnowledgeElapsed(app.KnowledgePage.SearchElapsed)),
 			display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 	}
 
@@ -742,8 +743,8 @@ func (app *ChatApp) renderKnowledgeRecallPanel(c *ui.Context, tk *theme.Tokens) 
 	if len(app.KnowledgePage.Results) == 0 {
 		display.Empty(c, display.EmptyProps{
 			Icon:        lucide.Search(),
-			Title:       "没有命中",
-			Description: "试试更短的关键词，或确认资料已成功导入。",
+			Title:       locales.KnowledgeViewNoHitsTitle(),
+			Description: locales.KnowledgeViewNoHitsDesc(),
 		})
 		return
 	}
@@ -779,14 +780,14 @@ func (app *ChatApp) renderKnowledgeHitRow(c *ui.Context, tk *theme.Tokens, index
 				if hit.Reranked {
 					// 重排只改分数口径，不改召回来源：单独标一个「重排」，
 					// 避免用户把 relevance 分数与 BM25 分数直接比较。
-					display.Text(c, "重排", display.TextProps{
+					display.Text(c, locales.KnowledgeViewReranked(), display.TextProps{
 						FontSize: FontCaption, Type: display.TextSecondary,
 					}).Padding(0, 4).Radius(4).Background(tk.FillTertiary)
 				}
 				ui.Spacer(c)
 				// 分数口径随来源变化：RRF 融合分（~0.01）与 BM25 分（~0.5）
 				// 量纲不同，统一叫「相关度」会让用户误以为可以横向比较。
-				display.Text(c, fmt.Sprintf("片段#%d · %s", hit.Index, knowledgeScoreLabel(hit)), display.TextProps{
+				display.Text(c, locales.KnowledgeViewHitScore(hit.Index, knowledgeScoreLabel(hit)), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			})
@@ -845,11 +846,11 @@ func knowledgeScoreLabel(hit knowledge.Hit) string {
 	score := formatKnowledgeScore(hit.Score)
 	switch {
 	case hit.Reranked:
-		return "重排分 " + score
+		return locales.KnowledgeViewScoreRerank(score)
 	case hit.Source == "vector":
-		return "余弦 " + score
+		return locales.KnowledgeViewScoreCosine(score)
 	case hit.Source == "hybrid":
-		return "融合分 " + score
+		return locales.KnowledgeViewScoreFusion(score)
 	default:
 		return "BM25 " + score
 	}
@@ -874,8 +875,8 @@ func (app *ChatApp) renderKnowledgeCreateModal(c *ui.Context) {
 		return
 	}
 	appModal(c, &app.KnowledgePage.CreateOpen, 420, func() {
-		display.Text(c, "新建知识库", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "一个知识库是一组相关资料；模型检索时只读取你导入的内容。", display.TextProps{
+		display.Text(c, locales.KnowledgeViewNewBase(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.KnowledgeViewCreateDesc(), display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 
@@ -885,7 +886,7 @@ func (app *ChatApp) renderKnowledgeCreateModal(c *ui.Context) {
 		name := field.Input(c, &app.KnowledgePage.NewName, field.InputProps{
 			Variant:     field.InputOutlined,
 			Size:        theme.Middle,
-			Placeholder: "名称，例如：员工手册",
+			Placeholder: locales.KnowledgeViewCreateNamePlaceholder(),
 		}).FillWidth().AutoFocus()
 		if name.Submitted() {
 			app.CreateKnowledgeBase()
@@ -893,18 +894,18 @@ func (app *ChatApp) renderKnowledgeCreateModal(c *ui.Context) {
 
 		field.TextArea(c, &app.KnowledgePage.NewDescription, field.TextAreaProps{
 			Variant:     field.InputOutlined,
-			Placeholder: "描述（可选）",
+			Placeholder: locales.KnowledgeViewCreateDescPlaceholder(),
 			MinRows:     3,
 			MaxRows:     5,
 		}).FillWidth()
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
 				app.KnowledgePage.CreateOpen = false
 				app.KnowledgePage.NewName = ""
 				app.KnowledgePage.NewDescription = ""
 			}
-			if action.Button(c, "创建", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.KnowledgeViewCreate(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
 				app.CreateKnowledgeBase()
 			}
 		})
@@ -917,32 +918,32 @@ func (app *ChatApp) renderKnowledgeNoteModal(c *ui.Context) {
 		return
 	}
 	appModal(c, &app.KnowledgePage.NoteOpen, 560, func() {
-		display.Text(c, "新建笔记", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "支持 Markdown；导入后按标题与段落切分。", display.TextProps{
+		display.Text(c, locales.KnowledgeViewNewNote(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.KnowledgeViewNoteDesc(), display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 
 		field.Input(c, &app.KnowledgePage.NewNoteTitle, field.InputProps{
 			Variant:     field.InputOutlined,
 			Size:        theme.Middle,
-			Placeholder: "标题",
+			Placeholder: locales.KnowledgeViewNoteTitlePlaceholder(),
 		}).FillWidth().AutoFocus()
 
 		// 笔记正文是长文本：给足 12 行，超过后内部滚动，不把弹窗撑出屏幕。
 		field.TextArea(c, &app.KnowledgePage.NewNoteContent, field.TextAreaProps{
 			Variant:     field.InputOutlined,
-			Placeholder: "# 小节标题\n\n正文…",
+			Placeholder: locales.KnowledgeViewNoteContentPlaceholder(),
 			MinRows:     12,
 			MaxRows:     12,
 		}).FillWidth()
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
 				app.KnowledgePage.NoteOpen = false
 				app.KnowledgePage.NewNoteTitle = ""
 				app.KnowledgePage.NewNoteContent = ""
 			}
-			if action.Button(c, "导入", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.KnowledgeViewImport(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
 				app.ImportKnowledgeNote()
 			}
 		})
@@ -955,7 +956,7 @@ func (app *ChatApp) renderKnowledgeDeleteConfirm(c *ui.Context) {
 	if id == "" {
 		return
 	}
-	title := "该条目"
+	title := locales.KnowledgeViewThisItem()
 	for _, item := range app.KnowledgePage.Items {
 		if item.ID == id {
 			title = item.Title
@@ -965,10 +966,10 @@ func (app *ChatApp) renderKnowledgeDeleteConfirm(c *ui.Context) {
 
 	open := true
 	appConfirm(c, &open, 400, appConfirmProps{
-		Title:        "删除资料",
-		Description:  "删除后该条目的全文与检索索引会一起移除，无法恢复。",
+		Title:        locales.KnowledgeViewDeleteItemTitle(),
+		Description:  locales.KnowledgeViewDeleteItemDesc(),
 		Items:        []string{title},
-		ConfirmLabel: "删除",
+		ConfirmLabel: locales.CommonDelete(),
 		Danger:       true,
 		OnConfirm:    func() { app.DeleteKnowledgeItem(id) },
 	})
@@ -984,7 +985,7 @@ func (app *ChatApp) renderKnowledgeBaseDeleteConfirm(c *ui.Context) {
 	if id == "" {
 		return
 	}
-	name := "该知识库"
+	name := locales.KnowledgeViewThisBase()
 	itemCount := 0
 	for _, base := range app.KnowledgePage.Bases {
 		if base.ID == id {
@@ -996,17 +997,17 @@ func (app *ChatApp) renderKnowledgeBaseDeleteConfirm(c *ui.Context) {
 		}
 	}
 
-	desc := "知识库及其全部资料、分块与检索索引会被彻底删除，无法恢复。"
+	desc := locales.KnowledgeViewDeleteBaseDesc()
 	if itemCount > 0 {
-		desc = fmt.Sprintf("将删除该知识库及其 %d 条资料，连同全部分块与检索索引一并移除，无法恢复。", itemCount)
+		desc = locales.KnowledgeViewDeleteBaseDescCount(itemCount)
 	}
 
 	open := true
 	appConfirm(c, &open, 420, appConfirmProps{
-		Title:        "删除知识库",
+		Title:        locales.KnowledgeViewDeleteBaseTitle(),
 		Description:  desc,
 		Items:        []string{name},
-		ConfirmLabel: "删除知识库",
+		ConfirmLabel: locales.KnowledgeViewDeleteBaseTitle(),
 		Danger:       true,
 		OnConfirm:    func() { app.DeleteKnowledgeBase(id) },
 	})
@@ -1019,11 +1020,11 @@ func (app *ChatApp) renderKnowledgeBaseDeleteConfirm(c *ui.Context) {
 func knowledgeSourceLabel(source string) string {
 	switch source {
 	case "hybrid":
-		return "混合"
+		return locales.KnowledgeViewSourceHybrid()
 	case "vector":
-		return "向量"
+		return locales.KnowledgeViewSourceVector()
 	default:
-		return "全文"
+		return locales.KnowledgeViewSourceFullText()
 	}
 }
 
@@ -1046,32 +1047,32 @@ func (app *ChatApp) renderKnowledgeItemStatus(c *ui.Context, tk *theme.Tokens, i
 
 		switch {
 		case item.Status == knowledge.StatusFailed:
-			display.Tag(c, "失败", display.TagProps{
+			display.Tag(c, locales.KnowledgeViewStatusFailed(), display.TagProps{
 				Variant: display.TagFilled, Color: display.TagError, Size: theme.Small,
 			})
 		case item.Status == knowledge.StatusInterrupted:
-			display.Tag(c, "已中断", display.TagProps{
+			display.Tag(c, locales.KnowledgeViewStatusInterrupted(), display.TagProps{
 				Variant: display.TagFilled, Color: display.TagWarning, Size: theme.Small,
 			})
 		case item.EmbeddingError != "":
 			// 全文仍可检索，所以不是「失败」而是「嵌入失败」：
 			// 用警告色提示需要重建，但不暗示资料不可用。
-			display.Tag(c, "嵌入失败", display.TagProps{
+			display.Tag(c, locales.KnowledgeViewStatusEmbeddingFailed(), display.TagProps{
 				Variant: display.TagFilled, Color: display.TagWarning, Size: theme.Small,
 			})
 		case reindexing || (progress > 0 && progress < 100):
 			// 与 Cherry Studio 一致：转圈图标 + 「嵌入中 N%」，
 			// 让「正在动」这件事在状态列里一眼可见。
 			display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12}).TextColor(tk.Warning)
-			label := fmt.Sprintf("嵌入中 %d%%", progress)
+			label := locales.KnowledgeViewStatusEmbedding(progress)
 			if reindexing && progress == 0 {
-				label = "重新索引中"
+				label = locales.KnowledgeViewStatusReindexing()
 			}
 			display.Text(c, label, display.TextProps{
 				FontSize: FontCaption, Type: display.TextWarning, Rows: 1,
 			})
 		default:
-			display.Tag(c, "就绪", display.TagProps{
+			display.Tag(c, locales.KnowledgeViewStatusReady(), display.TagProps{
 				Variant: display.TagFilled, Color: display.TagSuccess, Size: theme.Small,
 			})
 		}
@@ -1094,14 +1095,14 @@ func (app *ChatApp) renderKnowledgeSettingsPanel(c *ui.Context, tk *theme.Tokens
 			return nil
 		},
 	}, func() {
-		display.Text(c, "本库参数会覆盖「设置 → 知识库」里的全局默认值，只作用于当前这个库。",
+		display.Text(c, locales.KnowledgeViewSettingsHint(),
 			display.TextProps{FontSize: FontSmall, Type: display.TextSecondary, Rows: 2})
 		app.renderKnowledgeSettingsFields(c)
 		ui.Row(c).FillWidth().Justify(ui.Start).Gap(10).Children(func() {
-			if action.Button(c, "保存参数", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.KnowledgeViewSaveSettings(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
 				app.SaveKnowledgeSettings()
 			}
-			if action.Button(c, "重新载入", action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.KnowledgeViewReload(), action.ButtonProps{Variant: action.Default, Size: theme.Middle}).Clicked() {
 				app.OpenKnowledgeSettings()
 			}
 		})
@@ -1117,16 +1118,16 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 	value := func(v string) any { return v }
 
 	form.Group(c, app.KnowledgePage.KnowledgeSettingsForm, form.GroupProps{
-		Title: "基本信息", Fixed: true,
+		Title: locales.KnowledgeViewGroupBasic(), Fixed: true,
 	}, func() {
 		form.Field(c, app.KnowledgePage.KnowledgeSettingsForm, form.FieldProps{
-			Name: "name", Label: "名称", Value: value(d.Name), Required: true,
+			Name: "name", Label: locales.KnowledgeViewColName(), Value: value(d.Name), Required: true,
 		}, func() {
 			field.Input(c, &d.Name, field.InputProps{Variant: field.InputOutlined, Size: theme.Middle}).FillWidth()
 		})
 
 		form.Field(c, app.KnowledgePage.KnowledgeSettingsForm, form.FieldProps{
-			Name: "desc", Label: "描述", Value: value(d.Description),
+			Name: "desc", Label: locales.KnowledgeViewFieldDescription(), Value: value(d.Description),
 			Layout: form.Vertical,
 		}, func() {
 			field.TextArea(c, &d.Description, field.TextAreaProps{
@@ -1138,15 +1139,15 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 
 	})
 	form.Group(c, app.KnowledgePage.KnowledgeSettingsForm, form.GroupProps{
-		Title: "分块与检索", Desc: "只影响之后导入的资料", Fixed: true,
+		Title: locales.KnowledgeViewGroupChunking(), Desc: locales.KnowledgeViewGroupChunkingDesc(), Fixed: true,
 	}, func() {
 		form.Field(c, app.KnowledgePage.KnowledgeSettingsForm, form.FieldProps{
-			Name: "chunk", Label: "分块大小", Desc: "tokens，至少 64",
+			Name: "chunk", Label: locales.KnowledgeViewFieldChunkSize(), Desc: locales.KnowledgeViewFieldChunkSizeDesc(),
 			Value: value(d.ChunkSize), MinWidth: 120,
 			Validate: func() string {
 				n, err := strconv.Atoi(strings.TrimSpace(d.ChunkSize))
 				if err != nil || n < 64 {
-					return "至少 64 tokens"
+					return locales.KnowledgeViewErrChunkSize()
 				}
 				return ""
 			},
@@ -1155,16 +1156,16 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 		})
 
 		form.Field(c, app.KnowledgePage.KnowledgeSettingsForm, form.FieldProps{
-			Name: "overlap", Label: "重叠", Desc: "tokens，须小于分块大小",
+			Name: "overlap", Label: locales.KnowledgeViewFieldOverlap(), Desc: locales.KnowledgeViewFieldOverlapDesc(),
 			Value: value(d.ChunkOverlap), MinWidth: 120,
 			Validate: func() string {
 				n, err := strconv.Atoi(strings.TrimSpace(d.ChunkOverlap))
 				if err != nil || n < 0 {
-					return "必须是非负整数"
+					return locales.KnowledgeViewErrOverlapNegative()
 				}
 				size, _ := strconv.Atoi(strings.TrimSpace(d.ChunkSize))
 				if size > 0 && n >= size {
-					return "必须小于分块大小"
+					return locales.KnowledgeViewErrOverlapTooLarge()
 				}
 				return ""
 			},
@@ -1177,7 +1178,7 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 			Validate: func() string {
 				n, err := strconv.Atoi(strings.TrimSpace(d.TopK))
 				if err != nil || n <= 0 || n > 50 {
-					return "必须是 1~50 的整数"
+					return locales.KnowledgeViewErrTopK()
 				}
 				return ""
 			},
@@ -1186,12 +1187,12 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 		})
 
 		form.Field(c, app.KnowledgePage.KnowledgeSettingsForm, form.FieldProps{
-			Name: "threshold", Label: "相关性阈值", Desc: "0~1，0 表示不过滤",
+			Name: "threshold", Label: locales.KnowledgeViewFieldThreshold(), Desc: locales.KnowledgeViewFieldThresholdDesc(),
 			Value: value(d.Threshold), MinWidth: 120,
 			Validate: func() string {
 				f, err := strconv.ParseFloat(strings.TrimSpace(d.Threshold), 64)
 				if err != nil || f < 0 || f > 1 {
-					return "必须是 0~1 之间的数字"
+					return locales.KnowledgeViewErrThreshold()
 				}
 				return ""
 			},
@@ -1202,7 +1203,7 @@ func (app *ChatApp) renderKnowledgeSettingsFields(c *ui.Context) {
 	})
 	if f, _ := strconv.ParseFloat(strings.TrimSpace(d.Threshold), 64); f > 0 &&
 		app.Knowledge != nil && app.Knowledge.Reranker() == nil {
-		display.Text(c, "当前未配置重排模型，阈值不会生效（阈值只在重排后应用）。",
+		display.Text(c, locales.KnowledgeViewThresholdNoReranker(),
 			display.TextProps{FontSize: FontCaption, Type: display.TextWarning})
 	}
 	if d.Error != "" {
@@ -1224,15 +1225,15 @@ func (app *ChatApp) renderKnowledgeStatsTag(c *ui.Context, baseID string) {
 	if !ok || stats.Total == 0 {
 		return
 	}
-	label := fmt.Sprintf("%d 条", stats.Total)
+	label := locales.CommonItems(stats.Total)
 	props := display.TagProps{Variant: display.TagFilled, Size: theme.Small, Color: display.TagGray}
 	switch {
 	case stats.Failed > 0:
 		props.Color = display.TagError
-		label = fmt.Sprintf("%d 条 · %d 失败", stats.Total, stats.Failed)
+		label = locales.KnowledgeViewStatsFailed(stats.Total, stats.Failed)
 	case stats.Indexing > 0:
 		props.Color = display.TagProcessing
-		label = fmt.Sprintf("%d 条 · 索引中 %d", stats.Total, stats.Indexing)
+		label = locales.KnowledgeViewStatsIndexing(stats.Total, stats.Indexing)
 	default:
 		props.Color = display.TagSuccess
 	}

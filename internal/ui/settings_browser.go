@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承担「设置 → 行为与工具 → 浏览器工具」分组。
@@ -30,30 +31,28 @@ func (app *ChatApp) renderBrowserSettings(c *ui.Context, tk *theme.Tokens) {
 	backend := app.SettingsDraft.BrowserBackend
 	app.mu.Unlock()
 
-	settingsCardGroup(c, tk, "浏览器工具",
-		"Agent 用真实浏览器打开网页时的行为。默认无窗口：只把页面内容读给模型，"+
-			"不弹窗、不抢焦点，空闲 3 分钟后自动退出。", func() {
+	settingsCardGroup(c, tk, locales.SettingsBrowserGroupTitle(),
+		locales.SettingsBrowserGroupDescription(), func() {
 			if backend == config.BrowserBackendWebView {
-				settingsCardRow(c, "显示浏览器窗口",
-					"应用内 WebView 始终在右侧面板中显示；此开关只对内置浏览器生效。", func() {
-						display.Text(c, "仅内置浏览器", display.TextProps{
+				settingsCardRow(c, locales.SettingsBrowserShowWindowRow(),
+					locales.SettingsBrowserShowWindowWebViewDescription(), func() {
+						display.Text(c, locales.SettingsBrowserBuiltinOnly(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontSmall,
 						})
 					})
 			} else {
-				settingsCardRow(c, "显示浏览器窗口",
-					"开启后每次启动浏览器都会弹出可见窗口，方便观察自动化过程或接管操作；"+
-						"可见窗口不会自动关闭。关闭时以 headless 运行，截图仍会保存为产物。", func() {
-						settingsToggle(c, tk, showWindow, "显示浏览器窗口开关", func() {
+				settingsCardRow(c, locales.SettingsBrowserShowWindowRow(),
+					locales.SettingsBrowserShowWindowDescription(), func() {
+						settingsToggle(c, tk, showWindow, locales.SettingsBrowserShowWindowToggle(), func() {
 							app.SetBrowserShowWindow(!showWindow)
 						})
 					})
 			}
 			if app.WebViewAvailable {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "清除浏览器数据",
-					"删除应用内 WebView 的 Cookie、Storage 与缓存；内置浏览器使用独立 profile，不受影响。", func() {
-						if action.Button(c, "清除", action.ButtonProps{
+				settingsCardRow(c, locales.SettingsBrowserClearDataRow(),
+					locales.SettingsBrowserClearDataDescription(), func() {
+						if action.Button(c, locales.SettingsBrowserClearButton(), action.ButtonProps{
 							Variant: action.Default, Size: theme.Small,
 						}).Clicked() {
 							app.ClearBrowserData()
@@ -82,7 +81,7 @@ func (app *ChatApp) SetBrowserShowWindow(show bool) {
 
 	cfg.Browser.ShowWindow = &show
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存浏览器设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBrowserSaveFailed(), err.Error())
 		return
 	}
 
@@ -91,10 +90,10 @@ func (app *ChatApp) SetBrowserShowWindow(show bool) {
 	app.mu.Unlock()
 
 	if show {
-		app.toast(feedback.ToastSuccess, "已开启浏览器窗口",
-			"下一次启动浏览器时可见；正在运行的窗口不受影响")
+		app.toast(feedback.ToastSuccess, locales.SettingsBrowserWindowEnabledTitle(),
+			locales.SettingsBrowserWindowEnabledDescription())
 		return
 	}
-	app.toast(feedback.ToastSuccess, "已切换为无窗口模式",
-		"下一次启动浏览器时生效，空闲后自动退出")
+	app.toast(feedback.ToastSuccess, locales.SettingsBrowserHeadlessTitle(),
+		locales.SettingsBrowserHeadlessDescription())
 }

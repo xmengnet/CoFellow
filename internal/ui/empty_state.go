@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // getGreetingByTime 根据当前系统时间返回富有仪式感的时间问候语
@@ -12,17 +14,17 @@ func getGreetingByTime(now time.Time) string {
 	hour := now.Hour()
 	switch {
 	case hour >= 5 && hour < 9:
-		return "清晨好，新的一天开始"
+		return locales.EmptyStateMorning()
 	case hour >= 9 && hour < 12:
-		return "上午好，今天有什么工作计划？"
+		return locales.EmptyStateForenoon()
 	case hour >= 12 && hour < 14:
-		return "中午好，记得劳逸结合"
+		return locales.EmptyStateNoon()
 	case hour >= 14 && hour < 18:
-		return "下午好，保持专注与高效"
+		return locales.EmptyStateAfternoon()
 	case hour >= 18 && hour < 23:
-		return "晚上好，今天进展顺利吗？"
+		return locales.EmptyStateEvening()
 	default:
-		return "夜深了，注意休息"
+		return locales.EmptyStateLateNight()
 	}
 }
 
@@ -61,7 +63,7 @@ func (app *ChatApp) renderDraftCenter(c *ui.Context, contentWidth float32) {
 				FontSize: FontHero,
 				Strong:   true,
 			}).TextAlign(ui.Center)
-			display.Text(c, "提出任何问题，/ 唤起技能与工作流，@ 添加上下文", display.TextProps{
+			display.Text(c, locales.EmptyStateHint(), display.TextProps{
 				Type:     display.TextSecondary,
 				FontSize: FontBody,
 			}).TextAlign(ui.Center)

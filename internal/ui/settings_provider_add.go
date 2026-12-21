@@ -8,6 +8,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // settingsAddProviderPanel 右栏的「添加供应商」二级视图：返回条 + 两列卡片栅格。
@@ -17,21 +18,21 @@ func (app *ChatApp) settingsAddProviderPanel(c *ui.Context, tk *theme.Tokens) {
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
 			back := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 				Variant: action.Text, Size: theme.Small,
-			}).Justify(ui.Start).Label("返回供应商详情")
+			}).Justify(ui.Start).Label(locales.SettingsProviderBackToDetail())
 			back.Children(func() {
 				display.Icon(c, lucide.ArrowLeft(), display.IconProps{Size: 13}).TextColor(tk.TextSecondary)
-				display.Text(c, "返回", display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+				display.Text(c, locales.SettingsProviderBack(), display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 			})
 			if back.Clicked() {
 				app.SettingsAddProviderOpen = false
 			}
-			display.Text(c, "添加供应商", display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, locales.SettingsProviderAddProvider(), display.TextProps{FontSize: FontBody, Strong: true})
 		})
 
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Start).Padding(16, 20, 20, 20).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(settingsContentMaxWidth).Gap(10).Children(func() {
-					display.Text(c, "选择内置目录里的供应商，或创建一个兼容任意中转的自定义供应商。",
+					display.Text(c, locales.SettingsProviderAddHint(),
 						display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 2})
 
 					presets := config.BuiltinProviderPresets
@@ -62,7 +63,7 @@ func (app *ChatApp) settingsAddProviderCard(c *ui.Context, tk *theme.Tokens, pre
 	card := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(64).Padding(0, 14).Radius(10).
 		Background(tk.BgElevated).Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(10).
-		Cursor(ui.CursorPointer).Label("添加 " + preset.Name)
+		Cursor(ui.CursorPointer).Label(locales.SettingsProviderAddPreset() + preset.Name)
 	if card.Hovered() {
 		card.Background(tk.FillTertiary)
 	}
@@ -88,7 +89,7 @@ func (app *ChatApp) settingsAddProviderCard(c *ui.Context, tk *theme.Tokens, pre
 		// 内置预设默认就在配置里，所以「已添加」对每张卡都成立，没有信息量；
 		// 只有已经存在但被停用时才需要一个状态标签说明「再点一次只是选中它」。
 		if existing != nil && existing.Disabled {
-			display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagWarning})
+			display.Tag(c, locales.SettingsProviderDisabled(), display.TagProps{Size: theme.Small, Color: display.TagWarning})
 		}
 		display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 	})
@@ -103,7 +104,7 @@ func (app *ChatApp) settingsAddProviderCustomCard(c *ui.Context, tk *theme.Token
 	card := ui.ButtonBase(c).FillWidth().Height(64).Padding(0, 14).Radius(10).
 		Background(tk.BgElevated).Border(1, tk.BorderSecondary).
 		AlignItems(ui.Center).Justify(ui.Start).Gap(10).
-		Cursor(ui.CursorPointer).Label("创建自定义供应商")
+		Cursor(ui.CursorPointer).Label(locales.SettingsProviderCreateCustom())
 	if card.Hovered() {
 		card.Background(tk.FillTertiary)
 	}
@@ -113,10 +114,10 @@ func (app *ChatApp) settingsAddProviderCustomCard(c *ui.Context, tk *theme.Token
 			display.Icon(c, lucide.Plus(), display.IconProps{Size: 16}).TextColor(tk.TextSecondary)
 		})
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			display.Text(c, "创建自定义供应商", display.TextProps{
+			display.Text(c, locales.SettingsProviderCreateCustom(), display.TextProps{
 				FontSize: FontBody, Strong: true, Rows: 1,
 			})
-			display.Text(c, "OneAPI / NewAPI / OpenRouter 等兼容中转", display.TextProps{
+			display.Text(c, locales.SettingsProviderCustomHint(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			})
 		})

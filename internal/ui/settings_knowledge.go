@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/knowledge"
+	"liyp.cc/cofellow/locales"
 )
 
 // KnowledgeSettingsUIState 是「设置 → 知识库」分区的瞬时 UI 状态。
@@ -151,9 +151,8 @@ func knowledgeEffectiveSeparator(cfg *config.AppConfig) string {
 // renderSettingsKnowledge 「设置 → 知识库」整页。
 func (app *ChatApp) renderSettingsKnowledge(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "知识库",
-			"管理知识库的嵌入与重排模型，以及新建知识库时的默认分块/检索参数。"+
-				"这些是全局设置；单个库的细节可在知识库页的「本库参数」里覆盖。")
+		settingsPageIntro(c, locales.SettingsKnowledge(),
+			locales.SettingsKnowledgeIntro())
 
 		app.renderKnowledgeEmbedGroup(c, tk)
 		app.renderKnowledgeRerankGroup(c, tk)
@@ -167,10 +166,10 @@ func (app *ChatApp) renderSettingsKnowledge(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.KnowledgeUI
 
-	settingsCardGroup(c, tk, "嵌入模型",
-		"配置后知识库从纯全文检索升级为「BM25 + 向量」混合检索；不配置也能正常使用。", func() {
-			settingsCardRow(c, "供应商",
-				"嵌入模型使用的连接信息，来自「模型设置」里已配置的供应商。", func() {
+	settingsCardGroup(c, tk, locales.SettingsKnowledgeEmbedGroup(),
+		locales.SettingsKnowledgeEmbedGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsKnowledgeProvider(),
+				locales.SettingsKnowledgeProviderDescription(), func() {
 					opts := make([]field.SelectOption, 0, len(st.Providers))
 					for _, p := range st.Providers {
 						if p.Disabled {
@@ -179,7 +178,7 @@ func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 						opts = append(opts, field.SelectOption{Value: p.ID, Label: p.Name})
 					}
 					field.Select(c, &st.ProviderID, field.SelectProps{
-						Options: opts, Placeholder: "选择供应商",
+						Options: opts, Placeholder: locales.SettingsKnowledgeSelectProvider(),
 						Variant: field.InputOutlined, Size: formFieldSize,
 					}).Width(240)
 					// 供应商切换后重算候选嵌入模型（不自动网络探查，交给模型设置的「获取列表」）。
@@ -197,13 +196,13 @@ func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "嵌入模型",
-				"选一个已标记为嵌入的模型；没有可选时先到「模型设置」给模型勾上「嵌入模型」。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeEmbedGroup(),
+				locales.SettingsKnowledgeEmbedModelDescription(), func() {
 					candidates := withCurrentEmbedding(st.EmbedCandidates, st.EmbedModel)
 					if len(candidates) == 0 {
 						var empty string
 						field.Select(c, &empty, field.SelectProps{
-							Placeholder: "暂无可选项", Disabled: true,
+							Placeholder: locales.SettingsKnowledgeNoOptions(), Disabled: true,
 							Variant: field.InputOutlined, Size: formFieldSize,
 						}).Width(240)
 						return
@@ -217,24 +216,24 @@ func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 						opts = append(opts, field.SelectOption{Value: m.ID, Label: label})
 					}
 					field.Select(c, &st.EmbedModel, field.SelectProps{
-						Options: opts, Placeholder: "选择嵌入模型",
+						Options: opts, Placeholder: locales.SettingsKnowledgeSelectEmbedModel(),
 						Variant: field.InputOutlined, Size: formFieldSize,
 					}).Width(240)
 				})
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "操作",
-				"「测试并保存」会先验证模型可用性，失败不会写盘；「关闭嵌入」让知识库回到纯全文检索。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeActions(),
+				locales.SettingsKnowledgeActionsDescription(), func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						save := action.Button(c, "测试并保存", action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
+						save := action.Button(c, locales.SettingsKnowledgeTestAndSave(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle})
 						if st.EmbedBusy || strings.TrimSpace(st.EmbedModel) == "" {
 							save.Disabled(true)
 						}
 						if save.Clicked() {
 							app.SaveKnowledgeEmbeddingSettings()
 						}
-						if action.Button(c, "关闭嵌入", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+						if action.Button(c, locales.SettingsKnowledgeDisableEmbedding(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 							app.ClearKnowledgeEmbeddingSettings()
 						}
 					})
@@ -242,11 +241,11 @@ func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 
 			if st.EmbedBusy {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "状态", "正在验证模型可用性…", func() {})
+				settingsCardRow(c, locales.SettingsKnowledgeStatus(), locales.SettingsKnowledgeVerifying(), func() {})
 			}
 			if st.EmbedError != "" {
 				settingsCardDivider(c, tk)
-				settingsCardRow(c, "错误", st.EmbedError, func() {})
+				settingsCardRow(c, locales.SettingsKnowledgeError(), st.EmbedError, func() {})
 			}
 		})
 }
@@ -255,16 +254,16 @@ func (app *ChatApp) renderKnowledgeEmbedGroup(c *ui.Context, tk *theme.Tokens) {
 func (app *ChatApp) renderKnowledgeRerankGroup(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.KnowledgeUI
 
-	settingsCardGroup(c, tk, "重排模型",
-		"可选。配置后对召回结果做二次排序（OpenAI 兼容 /rerank）；留空则不做重排。", func() {
-			settingsCardRow(c, "重排模型", "重排服务的模型名，例如 bge-reranker-v2-m3；留空表示关闭。", func() {
+	settingsCardGroup(c, tk, locales.SettingsKnowledgeRerankGroup(),
+		locales.SettingsKnowledgeRerankGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsKnowledgeRerankGroup(), locales.SettingsKnowledgeRerankModelDescription(), func() {
 				field.Input(c, &st.RerankModel, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
-					Placeholder: "留空则不重排",
+					Placeholder: locales.SettingsKnowledgeRerankPlaceholder(),
 				}).Width(240)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardRow(c, "端点路径", "重排接口路径，默认 /rerank。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeEndpointPath(), locales.SettingsKnowledgeEndpointPathDescription(), func() {
 				field.Input(c, &st.RerankPath, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
 					Placeholder: "/rerank",
@@ -277,31 +276,31 @@ func (app *ChatApp) renderKnowledgeRerankGroup(c *ui.Context, tk *theme.Tokens) 
 func (app *ChatApp) renderKnowledgeDefaultsGroup(c *ui.Context, tk *theme.Tokens) {
 	st := &app.SettingsDraft.KnowledgeUI
 
-	settingsCardGroup(c, tk, "默认分块参数",
-		"只影响之后新建的知识库；已有库的切分不受影响，仍需在库详情里单独调整。", func() {
-			settingsCardRow(c, "分块大小", "tokens，至少 64。", func() {
+	settingsCardGroup(c, tk, locales.SettingsKnowledgeChunkGroup(),
+		locales.SettingsKnowledgeChunkGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsKnowledgeChunkSize(), locales.SettingsKnowledgeChunkSizeDescription(), func() {
 				field.Input(c, &st.ChunkSize, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
 				}).Width(140)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardRow(c, "重叠", "tokens，必须小于分块大小。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeChunkOverlap(), locales.SettingsKnowledgeChunkOverlapDescription(), func() {
 				field.Input(c, &st.ChunkOverlap, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
 				}).Width(140)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardRow(c, "切分策略", "structured 按标题/代码围栏/段落切；delimiter 强制按分隔符切。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeChunkStrategy(), locales.SettingsKnowledgeChunkStrategyDescription(), func() {
 				field.Select(c, &st.ChunkStrategy, field.SelectProps{
 					Options: []field.SelectOption{
-						{Value: "structured", Label: "结构化（推荐）"},
-						{Value: "delimiter", Label: "按分隔符"},
+						{Value: "structured", Label: locales.SettingsKnowledgeStrategyStructured()},
+						{Value: "delimiter", Label: locales.SettingsKnowledgeStrategyDelimiter()},
 					},
 					Variant: field.InputOutlined, Size: formFieldSize,
 				}).Width(200)
 			})
 			settingsCardDivider(c, tk)
-			settingsCardRow(c, "分隔符", "自定义断点，默认两个换行；留空沿用默认。", func() {
+			settingsCardRow(c, locales.SettingsKnowledgeSeparator(), locales.SettingsKnowledgeSeparatorDescription(), func() {
 				field.Input(c, &st.ChunkSeparator, field.InputProps{
 					Variant: field.InputOutlined, Size: formFieldSize,
 					Placeholder: "\\n\\n",
@@ -309,14 +308,14 @@ func (app *ChatApp) renderKnowledgeDefaultsGroup(c *ui.Context, tk *theme.Tokens
 			})
 		})
 
-	settingsCardGroup(c, tk, "默认检索参数", "新库的默认 Top K 与相关性阈值；每库仍可单独覆盖。", func() {
-		settingsCardRow(c, "Top K", "1~50，默认 6。", func() {
+	settingsCardGroup(c, tk, locales.SettingsKnowledgeRetrievalGroup(), locales.SettingsKnowledgeRetrievalGroupDescription(), func() {
+		settingsCardRow(c, "Top K", locales.SettingsKnowledgeTopKDescription(), func() {
 			field.Input(c, &st.TopK, field.InputProps{
 				Variant: field.InputOutlined, Size: formFieldSize,
 			}).Width(140)
 		})
 		settingsCardDivider(c, tk)
-		settingsCardRow(c, "相关性阈值", "0~1，0 表示不过滤；仅在配置重排后生效。", func() {
+		settingsCardRow(c, locales.SettingsKnowledgeThreshold(), locales.SettingsKnowledgeThresholdDescription(), func() {
 			field.Input(c, &st.Threshold, field.InputProps{
 				Variant: field.InputOutlined, Size: formFieldSize,
 			}).Width(140)
@@ -326,24 +325,24 @@ func (app *ChatApp) renderKnowledgeDefaultsGroup(c *ui.Context, tk *theme.Tokens
 
 // renderKnowledgeStorageGroup 存储与索引概览：DB 路径 + 当前检索模式 + 重建全部索引。
 func (app *ChatApp) renderKnowledgeStorageGroup(c *ui.Context, tk *theme.Tokens) {
-	modeLabel := "全文检索（BM25）"
+	modeLabel := locales.SettingsKnowledgeModeFullText()
 	model := strings.TrimSpace(app.SettingsDraft.Knowledge.Model)
 	if model != "" {
-		modeLabel = "混合检索 · " + model
+		modeLabel = locales.SettingsKnowledgeModeHybrid() + model
 	}
 
-	settingsCardGroup(c, tk, "存储与索引", "知识库数据保存在本地 SQLite，纯 Go 实现、不联网也能用。", func() {
-		settingsCardInfoRow(c, tk, "数据库路径", config.KnowledgeDBPath(), func() {
+	settingsCardGroup(c, tk, locales.SettingsKnowledgeStorageGroup(), locales.SettingsKnowledgeStorageGroupDescription(), func() {
+		settingsCardInfoRow(c, tk, locales.SettingsKnowledgeDatabasePath(), config.KnowledgeDBPath(), func() {
 			c.WriteClipboard(config.KnowledgeDBPath())
 		})
 		settingsCardDivider(c, tk)
-		settingsCardRow(c, "当前检索模式", "配置嵌入模型后自动升级为混合检索。", func() {
+		settingsCardRow(c, locales.SettingsKnowledgeCurrentMode(), locales.SettingsKnowledgeCurrentModeDescription(), func() {
 			display.Text(c, modeLabel, display.TextProps{FontSize: FontBody, Rows: 1})
 		})
 		settingsCardDivider(c, tk)
-		settingsCardRow(c, "重建全部索引",
-			"换嵌入模型后旧向量不再参与检索；对全部知识库重建可让新模型覆盖所有资料。各库进度见知识库页。", func() {
-				btn := action.Button(c, "重建全部", action.ButtonProps{Variant: action.Default, Size: theme.Middle})
+		settingsCardRow(c, locales.SettingsKnowledgeRebuildAll(),
+			locales.SettingsKnowledgeRebuildAllDescription(), func() {
+				btn := action.Button(c, locales.SettingsKnowledgeRebuildAllButton(), action.ButtonProps{Variant: action.Default, Size: theme.Middle})
 				if app.Knowledge == nil || app.Knowledge.Embedder() == nil {
 					btn.Disabled(true)
 				}
@@ -365,7 +364,7 @@ func (app *ChatApp) renderKnowledgeSaveBar(c *ui.Context, tk *theme.Tokens) {
 			}
 			display.Text(c, st.SaveMessage, display.TextProps{FontSize: FontSmall, Type: textType})
 		}
-		if action.Button(c, "保存设置", action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
+		if action.Button(c, locales.SettingsKnowledgeSaveSettings(), action.ButtonProps{Variant: action.Primary, Size: theme.Middle}).Clicked() {
 			app.SaveKnowledgeGlobalSettings()
 		}
 	})
@@ -380,25 +379,25 @@ func (app *ChatApp) SaveKnowledgeGlobalSettings() {
 
 	chunkSize, err := strconv.Atoi(strings.TrimSpace(st.ChunkSize))
 	if err != nil || chunkSize < 64 {
-		st.SaveMessage = "分块大小必须是 ≥64 的整数"
+		st.SaveMessage = locales.SettingsKnowledgeChunkSizeInvalid()
 		st.SaveIsError = true
 		return
 	}
 	chunkOverlap, err := strconv.Atoi(strings.TrimSpace(st.ChunkOverlap))
 	if err != nil || chunkOverlap < 0 || chunkOverlap >= chunkSize {
-		st.SaveMessage = "重叠必须是非负整数且小于分块大小"
+		st.SaveMessage = locales.SettingsKnowledgeChunkOverlapInvalid()
 		st.SaveIsError = true
 		return
 	}
 	topK, err := strconv.Atoi(strings.TrimSpace(st.TopK))
 	if err != nil || topK <= 0 || topK > 50 {
-		st.SaveMessage = "Top K 必须是 1~50 的整数"
+		st.SaveMessage = locales.SettingsKnowledgeTopKInvalid()
 		st.SaveIsError = true
 		return
 	}
 	threshold, err := strconv.ParseFloat(strings.TrimSpace(st.Threshold), 64)
 	if err != nil || threshold < 0 || threshold > 1 {
-		st.SaveMessage = "相关性阈值必须是 0~1 之间的数字"
+		st.SaveMessage = locales.SettingsKnowledgeThresholdInvalid()
 		st.SaveIsError = true
 		return
 	}
@@ -421,7 +420,7 @@ func (app *ChatApp) SaveKnowledgeGlobalSettings() {
 	cfg.Knowledge.RerankPath = strings.TrimSpace(st.RerankPath)
 
 	if err := config.SaveConfig(cfg); err != nil {
-		st.SaveMessage = fmt.Sprintf("保存失败：%v", err)
+		st.SaveMessage = locales.SettingsKnowledgeSaveFailed(err.Error())
 		st.SaveIsError = true
 		return
 	}
@@ -431,9 +430,9 @@ func (app *ChatApp) SaveKnowledgeGlobalSettings() {
 	app.mu.Unlock()
 
 	app.applyKnowledgeConfigHot(cfg)
-	st.SaveMessage = "已保存"
+	st.SaveMessage = locales.SettingsKnowledgeSaved()
 	st.SaveIsError = false
-	app.toastSuccess("知识库设置已保存")
+	app.toastSuccess(locales.SettingsKnowledgeSavedToast())
 }
 
 // SaveKnowledgeEmbeddingSettings 保存嵌入模型：写盘 → 热替换嵌入器 → 提示重建。
@@ -462,7 +461,7 @@ func (app *ChatApp) SaveKnowledgeEmbeddingSettings() {
 	}
 	baseURL, apiKey, _, _ := probeCfg.ResolveKnowledgeEmbedding()
 	if strings.TrimSpace(baseURL) == "" {
-		st.EmbedError = "该供应商没有配置接口地址，请先在「模型设置」里填好 BaseURL"
+		st.EmbedError = locales.SettingsKnowledgeProviderNoBaseURL()
 		return
 	}
 
@@ -478,7 +477,7 @@ func (app *ChatApp) SaveKnowledgeEmbeddingSettings() {
 	finish := func(perr error) {
 		st.EmbedBusy = false
 		if perr != nil {
-			st.EmbedError = fmt.Sprintf("嵌入模型不可用：%v", perr)
+			st.EmbedError = locales.SettingsKnowledgeEmbedUnavailable(perr.Error())
 			return
 		}
 		ensureEmbeddingModelInConfig(cfg, providerID, model)
@@ -487,14 +486,14 @@ func (app *ChatApp) SaveKnowledgeEmbeddingSettings() {
 		cfg.Knowledge.BaseURL = baseURL
 		cfg.Knowledge.APIKey = apiKey
 		if err := config.SaveConfig(cfg); err != nil {
-			st.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
+			st.EmbedError = locales.SettingsKnowledgeSaveConfigFailed(err.Error())
 			return
 		}
 		app.mu.Lock()
 		app.SettingsDraft.Knowledge = cfg.Knowledge
 		app.mu.Unlock()
 		app.applyKnowledgeConfigHot(cfg)
-		app.toastSuccess("嵌入模型已保存")
+		app.toastSuccess(locales.SettingsKnowledgeEmbedSaved())
 	}
 
 	if !app.asyncDispatcher {
@@ -519,7 +518,7 @@ func (app *ChatApp) ClearKnowledgeEmbeddingSettings() {
 	cfg.Knowledge.APIKey = ""
 	cfg.Knowledge.Model = ""
 	if err := config.SaveConfig(cfg); err != nil {
-		app.SettingsDraft.KnowledgeUI.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
+		app.SettingsDraft.KnowledgeUI.EmbedError = locales.SettingsKnowledgeSaveConfigFailed(err.Error())
 		return
 	}
 	app.mu.Lock()
@@ -527,7 +526,7 @@ func (app *ChatApp) ClearKnowledgeEmbeddingSettings() {
 	app.SettingsDraft.KnowledgeUI.EmbedModel = ""
 	app.mu.Unlock()
 	app.applyKnowledgeConfigHot(cfg)
-	app.toastSuccess("已切换为纯全文检索")
+	app.toastSuccess(locales.SettingsKnowledgeSwitchedToFullText())
 }
 
 // applyKnowledgeConfigHot 把配置里的嵌入/重排/默认参数热应用到运行时。
@@ -574,7 +573,7 @@ func (app *ChatApp) RebuildAllKnowledgeEmbeddings() {
 	bases, err := app.Knowledge.ListBases(context.Background())
 	if err != nil || len(bases) == 0 {
 		if err != nil {
-			app.toast(feedback.ToastError, "重建失败", err.Error())
+			app.toast(feedback.ToastError, locales.SettingsKnowledgeRebuildFailed(), err.Error())
 		}
 		return
 	}
@@ -582,7 +581,7 @@ func (app *ChatApp) RebuildAllKnowledgeEmbeddings() {
 	for _, b := range bases {
 		ids = append(ids, b.ID)
 	}
-	app.toastSuccess("已开始重建全部知识库索引…")
+	app.toastSuccess(locales.SettingsKnowledgeRebuildStarted())
 
 	run := func() error {
 		for _, id := range ids {
@@ -594,10 +593,10 @@ func (app *ChatApp) RebuildAllKnowledgeEmbeddings() {
 	}
 	finish := func(err error) {
 		if err != nil {
-			app.toast(feedback.ToastError, "重建索引失败", err.Error())
+			app.toast(feedback.ToastError, locales.SettingsKnowledgeRebuildIndexFailed(), err.Error())
 			return
 		}
-		app.toastSuccess("全部知识库索引已重建")
+		app.toastSuccess(locales.SettingsKnowledgeRebuildDone())
 	}
 	if !app.asyncDispatcher {
 		finish(run())

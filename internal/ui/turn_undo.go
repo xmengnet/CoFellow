@@ -1,12 +1,11 @@
 package ui
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
 	"liyp.cc/cofellow/internal/filecheckpoint"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「撤销本轮文件修改」的界面状态与执行路径。
@@ -135,10 +134,10 @@ func (app *ChatApp) renderUndoTurnConfirm(c *ui.Context) {
 		paths = append(paths, change.Path)
 	}
 	appConfirm(c, &target.Open, 480, appConfirmProps{
-		Title:        "撤销本轮文件修改？",
-		Description:  "会用本轮开始前的内容覆盖这些文件；本轮之后对同一文件的手工修改也会丢失。",
+		Title:        locales.TurnUndoConfirmTitle(),
+		Description:  locales.TurnUndoConfirmDescription(),
 		Items:        paths,
-		ConfirmLabel: "撤销修改",
+		ConfirmLabel: locales.TurnUndoConfirmAction(),
 		Danger:       true,
 		OnConfirm: func() {
 			app.applyUndoTurn(*target)
@@ -150,7 +149,7 @@ func (app *ChatApp) renderUndoTurnConfirm(c *ui.Context) {
 func (app *ChatApp) applyUndoTurn(target undoTurnTarget) {
 	results, err := filecheckpoint.Default().Restore(target.SessionID, turnCallIDs(target.Changes))
 	if err != nil {
-		app.toast(feedback.ToastError, "撤销失败", err.Error())
+		app.toast(feedback.ToastError, locales.TurnUndoFailed(), err.Error())
 		return
 	}
 
@@ -188,12 +187,12 @@ func (app *ChatApp) applyUndoTurn(target undoTurnTarget) {
 
 	switch {
 	case failed > 0:
-		app.toast(feedback.ToastError, "撤销未完全成功",
-			fmt.Sprintf("%d 个文件已还原，%d 个失败", restored, failed))
+		app.toast(feedback.ToastError, locales.TurnUndoPartialFailure(),
+			locales.TurnUndoPartialFailureDetail(restored, failed))
 	case skipped > 0:
-		app.toast(feedback.ToastWarning, "部分文件未撤销",
-			fmt.Sprintf("%d 个文件没有写前快照，已跳过", skipped))
+		app.toast(feedback.ToastWarning, locales.TurnUndoSkipped(),
+			locales.TurnUndoSkippedDetail(skipped))
 	default:
-		app.toast(feedback.ToastSuccess, "已撤销本轮修改", fmt.Sprintf("%d 个文件已还原", restored))
+		app.toast(feedback.ToastSuccess, locales.TurnUndoDone(), locales.TurnUndoRestoredCount(restored))
 	}
 }

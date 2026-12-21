@@ -12,6 +12,7 @@ import (
 
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现侧栏「任务列表」标题行的两个入口（对齐原版
@@ -143,7 +144,7 @@ func sidebarMetaSignature(metas []session.SessionMeta) string {
 // sidebarSearchToggle 渲染标题行的 🔍 按钮。
 func (app *ChatApp) sidebarSearchToggle(c *ui.Context) {
 	btn, fg := iconButtonLook(c, iconButtonProps{
-		Label: "搜索任务", Tip: "搜索任务", Size: iconBtnMiddle,
+		Label: locales.SidebarSearchTasks(), Tip: locales.SidebarSearchTasks(), Size: iconBtnMiddle,
 		Active: app.SidebarSearchState.Open,
 	})
 	iconButtonWithIcon(c, btn, lucide.Search(), iconBtnMiddle, fg)
@@ -157,7 +158,7 @@ func (app *ChatApp) sidebarFilterToggle(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	btn, fg := iconButtonLook(c, iconButtonProps{
-		Label: "筛选任务", Tip: "筛选视图", Size: iconBtnMiddle,
+		Label: locales.SidebarFilterTasks(), Tip: locales.SidebarFilterView(), Size: iconBtnMiddle,
 		Active: app.SidebarFilter.View != SidebarViewProjects,
 	})
 	iconButtonWithIcon(c, btn, lucide.ListFilter(), iconBtnMiddle, fg)
@@ -190,7 +191,7 @@ func (app *ChatApp) sidebarFilterToggle(c *ui.Context) {
 				active := app.SidebarFilter.View == view
 				row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 8).Radius(tk.BorderRadiusSM).
 					AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).
-					Label("侧栏视图:" + SidebarViewLabel(view))
+					Label(locales.SidebarViewLabel(SidebarViewLabel(view)))
 				if row.Hovered() {
 					row.Background(tk.FillTertiary)
 				}
@@ -254,8 +255,8 @@ func (app *ChatApp) sidebarSearchField(c *ui.Context, tk *theme.Tokens, metas []
 			TextColor(tk.TextTertiary)
 
 		in := ui.TextInputBase(c, &app.SidebarSearchState.Query).Grow(1).Height(24).AutoFocus().
-			Placeholder("搜索任务标题或内容").PlaceholderColor(tk.TextPlaceholder)
-		in.Label("搜索任务标题或内容")
+			Placeholder(locales.SidebarSearchPlaceholder()).PlaceholderColor(tk.TextPlaceholder)
+		in.Label(locales.SidebarSearchPlaceholder())
 
 		hits := app.searchResults(metas)
 		in.OnTextKey(func(k ui.TextKey) bool {
@@ -284,7 +285,7 @@ func (app *ChatApp) sidebarSearchField(c *ui.Context, tk *theme.Tokens, metas []
 
 		if strings.TrimSpace(app.SidebarSearchState.Query) != "" {
 			if action := iconButton(c, lucide.X(), iconButtonProps{
-				Label: "清空搜索", Tip: "清空", Size: iconBtnSmall,
+				Label: locales.SidebarClearSearch(), Tip: locales.SidebarClear(), Size: iconBtnSmall,
 			}); action.Clicked() {
 				app.SidebarSearchState.Query = ""
 				app.SidebarSearchState.Index = 0
@@ -302,9 +303,9 @@ func (app *ChatApp) sidebarSearchResults(c *ui.Context, tk *theme.Tokens, metas 
 		ui.Scroll(c).Vertical().Fill().Padding(6).Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				// 分区标题：空查询是「近期任务」，否则是结果计数。
-				header := "近期任务"
+				header := locales.SidebarRecentTasks()
 				if !emptyQuery {
-					header = "搜索结果 · " + strconv.Itoa(len(hits))
+					header = locales.SidebarSearchResults(len(hits))
 				}
 				ui.Row(c).FillWidth().Padding(2, 8).Children(func() {
 					display.Text(c, header, display.TextProps{
@@ -314,9 +315,9 @@ func (app *ChatApp) sidebarSearchResults(c *ui.Context, tk *theme.Tokens, metas 
 
 				if len(hits) == 0 {
 					ui.Row(c).FillWidth().Padding(16, 8).Children(func() {
-						message := "暂无近期任务"
+						message := locales.SidebarNoRecentTasks()
 						if !emptyQuery {
-							message = "没有找到相关任务"
+							message = locales.SidebarNoSearchResults()
 						}
 						display.Text(c, message, display.TextProps{
 							Type: display.TextSecondary, FontSize: FontBody,
@@ -344,7 +345,7 @@ func (app *ChatApp) sidebarSearchResultRow(c *ui.Context, tk *theme.Tokens, hit 
 
 	// 行高随片段自适应：有片段时是两行（标题 + 摘要），否则是单行。
 	row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(tk.BorderRadiusSM).
-		Cursor(ui.CursorPointer).Label("任务:" + title)
+		Cursor(ui.CursorPointer).Label(locales.SidebarTaskLabel(title))
 	if selected {
 		row.Background(tk.FillSecondary)
 	} else if row.Hovered() {
@@ -424,14 +425,14 @@ func (app *ChatApp) renderGroupedSection(c *ui.Context, sessions []session.Sessi
 	groups := model.groups
 
 	if len(pinned) == 0 && len(groups) == 0 {
-		app.renderSidebarEmptyHint(c, "暂无任务")
+		app.renderSidebarEmptyHint(c, locales.SidebarNoTasks())
 		return
 	}
 
 	if len(pinned) > 0 {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 6, 2, 6).Children(func() {
-				display.Text(c, "已置顶", display.TextProps{
+				display.Text(c, locales.SidebarPinned(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontBody, Strong: true,
 				})
 			})
@@ -492,7 +493,7 @@ func (app *ChatApp) renderTimelineSection(c *ui.Context, sessions []session.Sess
 	// 返回切片共享只读，renderFlatTaskList 只用 [:limit] 切片，不修改内容。
 	list := app.sidebarModelFor(sessions, SidebarViewTimeline).timeline
 	if len(list) == 0 {
-		app.renderSidebarEmptyHint(c, "暂无任务")
+		app.renderSidebarEmptyHint(c, locales.SidebarNoTasks())
 		return
 	}
 	app.renderFlatTaskList(c, tk, list, currentID, true)
@@ -504,7 +505,7 @@ func (app *ChatApp) renderUnreadSection(c *ui.Context, sessions []session.Sessio
 	// 未读列表同样来自侧栏派生模型；共享只读，调用方不得原地改。
 	list := app.sidebarModelFor(sessions, SidebarViewUnread).unread
 	if len(list) == 0 {
-		app.renderSidebarEmptyHint(c, "暂无未读任务")
+		app.renderSidebarEmptyHint(c, locales.SidebarNoUnreadTasks())
 		return
 	}
 	app.renderFlatTaskList(c, tk, list, currentID, false)
@@ -543,12 +544,12 @@ func (app *ChatApp) renderFlatTaskList(c *ui.Context, tk *theme.Tokens, list []s
 
 		if !app.SidebarFilter.ShowAll && total > limit {
 			more := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 8).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("显示更多")
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(locales.ShellShowMore())
 			if more.Hovered() {
 				more.Background(tk.FillTertiary)
 			}
 			more.Children(func() {
-				display.Text(c, "显示更多", display.TextProps{
+				display.Text(c, locales.ShellShowMore(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontSmall,
 				})
 			})

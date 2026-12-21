@@ -44,6 +44,7 @@ type appConfigWire struct {
 	Provider       json.RawMessage            `json:"provider,omitempty"`
 	Selection      Selection                  `json:"selection,omitempty"`
 	Appearance     AppearanceConfig           `json:"appearance,omitempty"`
+	UILanguage     string                     `json:"uiLanguage,omitempty"`
 	Permission     PermissionConfig           `json:"permission,omitempty"`
 	Memory         MemoryConfig               `json:"memory,omitempty"`
 	Notifications  NotificationConfig         `json:"notifications,omitempty"`
@@ -146,6 +147,7 @@ func (c AppConfig) MarshalJSON() ([]byte, error) {
 		Provider:       provider,
 		Selection:      c.Selection,
 		Appearance:     c.Appearance,
+		UILanguage:     c.UILanguage,
 		Permission:     c.Permission,
 		Memory:         c.Memory,
 		Notifications:  c.Notifications,

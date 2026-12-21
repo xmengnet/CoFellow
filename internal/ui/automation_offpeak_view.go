@@ -7,7 +7,6 @@ package ui
 //   - 队列位次与执行状态是只读信息，不作为表单字段。
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -20,6 +19,7 @@ import (
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // OffPeakEditDraft 是闲时任务编辑页的表单草稿。
@@ -60,7 +60,7 @@ func (app *ChatApp) OpenOffPeakEdit(id string) {
 	}
 	task, ok := app.OffPeakQueue.Get(id)
 	if !ok {
-		app.automationPage.Notice = "闲时任务不存在"
+		app.automationPage.Notice = locales.AutomationOffpeakErrTaskNotFound()
 		app.automationPage.NoticeIsError = true
 		return
 	}
@@ -89,15 +89,15 @@ func (app *ChatApp) SaveOffPeakDraft() {
 		return
 	}
 	if strings.TrimSpace(draft.Title) == "" {
-		draft.Error = "任务标题不能为空"
+		draft.Error = locales.AutomationStateErrTitleRequired()
 		return
 	}
 	if strings.TrimSpace(draft.Prompt) == "" {
-		draft.Error = "任务描述不能为空"
+		draft.Error = locales.AutomationOffpeakErrPromptRequired()
 		return
 	}
 	if app.OffPeakQueue == nil {
-		draft.Error = "闲时队列未初始化"
+		draft.Error = locales.AutomationStateErrOffPeakQueueNotReady()
 		return
 	}
 	draft.Saving = true
@@ -124,7 +124,7 @@ func (app *ChatApp) SaveOffPeakDraft() {
 		}
 		app.automationPage.View = AutomationViewList
 		app.automationPage.PageTab = AutomationTabOffPeak
-		app.automationPage.Notice = fmt.Sprintf("已加入闲时队列（第 %d 位）", pos)
+		app.automationPage.Notice = locales.AutomationOffpeakQueuedAt(pos)
 		app.automationPage.NoticeIsError = false
 		return
 	}
@@ -140,7 +140,7 @@ func (app *ChatApp) SaveOffPeakDraft() {
 	}
 	app.automationPage.View = AutomationViewList
 	app.automationPage.PageTab = AutomationTabOffPeak
-	app.automationPage.Notice = "已保存闲时任务"
+	app.automationPage.Notice = locales.AutomationOffpeakSaved()
 	app.automationPage.NoticeIsError = false
 }
 
@@ -158,11 +158,11 @@ func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
 				ui.Column(c).FillWidth().MaxWidth(components.AutomationContentWidth()).Gap(16).Children(func() {
 					app.renderAutomationBreadcrumb(c, tk)
 
-					headline := "编辑闲时任务"
-					subtitle := "调整标题、指令与无人值守执行档位。"
+					headline := locales.AutomationOffpeakHeadlineEdit()
+					subtitle := locales.AutomationOffpeakSubtitleEdit()
 					if draft.IsNew {
-						headline = "新建闲时任务"
-						subtitle = "任务会排入低峰队列，在没有用户轮次时自动执行。"
+						headline = locales.AutomationOffpeakHeadlineNew()
+						subtitle = locales.AutomationOffpeakSubtitleNew()
 					}
 
 					// 标题与主动作同排，避免下面单独多出一行孤立按钮。
@@ -173,19 +173,19 @@ func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
 						})
 
 						ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
-							if action.Button(c, "取消", action.ButtonProps{
+							if action.Button(c, locales.CommonCancel(), action.ButtonProps{
 								Variant: action.Default, Size: theme.Middle,
 							}).Clicked() {
 								app.CloseAutomationEdit()
 							}
 							if !draft.IsNew {
-								if action.Button(c, "删除", action.ButtonProps{
+								if action.Button(c, locales.CommonDelete(), action.ButtonProps{
 									Variant: action.Default, Size: theme.Middle,
 								}).Clicked() {
 									page.DeleteConfirmID = draft.ID
 								}
 							}
-							save := action.Button(c, "保存", action.ButtonProps{
+							save := action.Button(c, locales.CommonSave(), action.ButtonProps{
 								Variant: action.Primary, Size: theme.Middle,
 							})
 							if draft.Saving {
@@ -208,14 +208,14 @@ func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
 						if !draft.IsNew {
 							if task, ok := app.OffPeakQueue.Get(draft.ID); ok {
 								ui.Column(c).FillWidth().Gap(6).Children(func() {
-									fieldLabel(c, "状态", "")
+									fieldLabel(c, locales.AutomationEditStatus(), "")
 									ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 										text, color := components.OffPeakStatusStyle(task.Status)
 										components.StatusChip(c, text, color)
-										display.Text(c, fmt.Sprintf("尝试 %d 次", task.AttemptCount),
+										display.Text(c, locales.AutomationOffpeakAttempts(task.AttemptCount),
 											display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 										if task.RetryAt != nil {
-											display.Text(c, "重试时间 "+task.RetryAt.Format("15:04:05"),
+											display.Text(c, locales.AutomationOffpeakRetryAtPrefix()+task.RetryAt.Format("15:04:05"),
 												display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 										}
 									})
@@ -224,22 +224,22 @@ func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
 						}
 
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							fieldLabel(c, "任务标题", "简短概括要完成的后台工作")
+							fieldLabel(c, locales.AutomationEditTaskTitle(), locales.AutomationOffpeakTitleHint())
 							field.Input(c, &draft.Title, field.InputProps{
 								Variant: field.InputOutlined, Size: theme.Middle,
-								Placeholder: "例如：重构 utils 目录",
+								Placeholder: locales.AutomationOffpeakTitlePlaceholder(),
 							})
 						})
 
 						// 指令 + 执行上下文合一：与定时任务编辑页保持同一套 Composer 交互语言。
 						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							fieldLabel(c, "任务描述与执行上下文", "闲时执行时使用的完整指令，以及项目、档位与模型配置")
+							fieldLabel(c, locales.AutomationOffpeakPromptLabel(), locales.AutomationOffpeakPromptHint())
 							ui.Column(c).FillWidth().Radius(tk.BorderRadiusLG).Background(tk.FillTertiary).
 								Border(1, tk.BorderSecondary).Children(func() {
 								ui.TextArea(c, &draft.Prompt).FillWidth().Height(128).MinHeight(128).
 									Padding(12, 12).Radius(0).Border(0, ui.Color{}).
 									Background(ui.Color{}).
-									Placeholder("描述要完成的完整工作；任务会在系统空闲时自动执行。")
+									Placeholder(locales.AutomationOffpeakPromptPlaceholder())
 								ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary)
 								app.renderOffPeakContextToolbar(c, tk)
 							})
@@ -250,7 +250,7 @@ func (app *ChatApp) renderOffPeakEditView(c *ui.Context) {
 						}
 					})
 
-					feedback.Alert(c, "闲时任务不占定时任务的 20 条名额；同一时间只消费一个。", feedback.AlertProps{
+					feedback.Alert(c, locales.AutomationOffpeakQuotaNote(), feedback.AlertProps{
 						Type:    feedback.Info,
 						Variant: feedback.Soft,
 					})

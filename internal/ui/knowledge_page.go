@@ -14,6 +14,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/knowledge"
 	"liyp.cc/cofellow/internal/model"
+	"liyp.cc/cofellow/locales"
 )
 
 // knowledgePageState 是知识库页面的 UI 状态。
@@ -177,7 +178,7 @@ func (app *ChatApp) ReloadKnowledgeBases() {
 	}
 	bases, err := app.Knowledge.ListBases(context.Background())
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取知识库失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadBasesFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -199,7 +200,7 @@ func (app *ChatApp) ReloadKnowledgeItems() {
 	}
 	items, err := app.Knowledge.ListItems(context.Background(), baseID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取条目失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadItemsFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -213,13 +214,13 @@ func (app *ChatApp) CreateKnowledgeBase() {
 	}
 	name := strings.TrimSpace(app.KnowledgePage.NewName)
 	if name == "" {
-		app.KnowledgePage.Notice = "知识库名称不能为空"
+		app.KnowledgePage.Notice = locales.KnowledgePageNameRequired()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	base, err := app.Knowledge.CreateBase(context.Background(), name, strings.TrimSpace(app.KnowledgePage.NewDescription))
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("创建知识库失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageCreateFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -242,7 +243,7 @@ func (app *ChatApp) ImportKnowledgeFiles(paths []string) {
 	}
 	baseID := app.KnowledgePage.SelectedBaseID
 	if baseID == "" {
-		app.KnowledgePage.Notice = "请先打开一个知识库再导入文件"
+		app.KnowledgePage.Notice = locales.KnowledgePageOpenBaseFirst()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -258,7 +259,7 @@ func (app *ChatApp) ImportKnowledgeFiles(paths []string) {
 	if err != nil {
 		app.KnowledgePage.Busy = false
 		app.KnowledgePage.Importing = 0
-		app.KnowledgePage.Notice = fmt.Sprintf("导入失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageImportFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -324,12 +325,12 @@ func (app *ChatApp) applyImportJob(job knowledge.ImportJob, reloadItems bool) {
 	app.ReloadKnowledgeEmbeddingState()
 	switch {
 	case job.Failed == 0:
-		app.toastSuccess(fmt.Sprintf("已导入 %d 个文件", job.Done))
+		app.toastSuccess(locales.KnowledgePageImportedFiles(job.Done))
 	case job.Done == 0:
-		app.KnowledgePage.Notice = fmt.Sprintf("导入失败：%s", job.Message)
+		app.KnowledgePage.Notice = locales.KnowledgePageImportFailed(job.Message)
 		app.KnowledgePage.NoticeIsError = true
 	default:
-		app.KnowledgePage.Notice = fmt.Sprintf("已导入 %d 个，失败 %d 个：%s", job.Done, job.Failed, job.Message)
+		app.KnowledgePage.Notice = locales.KnowledgePageImportedPartial(job.Done, job.Failed, job.Message)
 		app.KnowledgePage.NoticeIsError = true
 	}
 }
@@ -346,17 +347,17 @@ func (app *ChatApp) ImportKnowledgeNote() {
 	title := strings.TrimSpace(app.KnowledgePage.NewNoteTitle)
 	content := app.KnowledgePage.NewNoteContent
 	if title == "" {
-		app.KnowledgePage.Notice = "笔记标题不能为空"
+		app.KnowledgePage.Notice = locales.KnowledgePageNoteTitleRequired()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	if strings.TrimSpace(content) == "" {
-		app.KnowledgePage.Notice = "笔记内容不能为空"
+		app.KnowledgePage.Notice = locales.KnowledgePageNoteContentRequired()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	if _, err := app.Knowledge.ImportText(context.Background(), baseID, title, content); err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("导入笔记失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageImportNoteFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -367,7 +368,7 @@ func (app *ChatApp) ImportKnowledgeNote() {
 	app.ReloadKnowledgeItems()
 	app.ReloadKnowledgeBases()
 	app.ReloadKnowledgeEmbeddingState()
-	app.toastSuccess("笔记已导入")
+	app.toastSuccess(locales.KnowledgePageNoteImported())
 }
 
 // DeleteKnowledgeItem 删除指定条目（含分块与 FTS 索引）。
@@ -376,7 +377,7 @@ func (app *ChatApp) DeleteKnowledgeItem(itemID string) {
 		return
 	}
 	if err := app.Knowledge.DeleteItem(context.Background(), itemID); err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("删除失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageDeleteFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -395,7 +396,7 @@ func (app *ChatApp) DeleteKnowledgeBase(baseID string) {
 		return
 	}
 	if err := app.Knowledge.DeleteBase(context.Background(), baseID); err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("删除知识库失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageDeleteBaseFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -407,7 +408,7 @@ func (app *ChatApp) DeleteKnowledgeBase(baseID string) {
 	app.KnowledgePage.Items = nil
 	app.KnowledgePage.Scroll.Y = 0
 	app.ReloadKnowledgeBases()
-	app.toastSuccess("知识库已删除")
+	app.toastSuccess(locales.KnowledgePageBaseDeleted())
 }
 
 // SearchKnowledge 在召回测试面板里检索当前知识库。
@@ -450,7 +451,7 @@ func (app *ChatApp) SearchKnowledge() {
 		app.KnowledgePage.Searched = true
 		if err != nil {
 			app.KnowledgePage.Results = nil
-			app.KnowledgePage.Notice = fmt.Sprintf("检索失败：%v", err)
+			app.KnowledgePage.Notice = locales.KnowledgePageSearchFailed(err.Error())
 			app.KnowledgePage.NoticeIsError = true
 			return
 		}
@@ -490,7 +491,7 @@ func (app *ChatApp) ReloadKnowledgeEmbeddingState() {
 	}
 	state, err := app.Knowledge.EmbeddingState(context.Background(), app.KnowledgePage.SelectedBaseID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取向量索引状态失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadEmbeddingStateFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -608,7 +609,7 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 	}
 	baseURL, apiKey, _, _ := cfg.ResolveKnowledgeEmbedding()
 	if strings.TrimSpace(baseURL) == "" {
-		app.KnowledgePage.EmbedError = "该供应商没有配置接口地址，请先在「模型设置」里填好 BaseURL"
+		app.KnowledgePage.EmbedError = locales.KnowledgePageProviderNoBaseURL()
 		return
 	}
 
@@ -626,7 +627,7 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 	finish := func(perr error) {
 		app.KnowledgePage.EmbedBusy = false
 		if perr != nil {
-			app.KnowledgePage.EmbedError = fmt.Sprintf("嵌入模型不可用：%v", perr)
+			app.KnowledgePage.EmbedError = locales.KnowledgePageEmbeddingUnavailable(perr.Error())
 			return
 		}
 		// 把选中的模型登记进供应商目录（标记为嵌入模型）：
@@ -635,7 +636,7 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 		ensureEmbeddingModelInConfig(cfg, providerID, model)
 
 		if err := config.SaveConfig(cfg); err != nil {
-			app.KnowledgePage.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
+			app.KnowledgePage.EmbedError = locales.KnowledgePageSaveConfigFailed(err.Error())
 			return
 		}
 		app.KnowledgePage.EmbedModelOpen = false
@@ -645,7 +646,7 @@ func (app *ChatApp) SaveKnowledgeEmbedding() {
 		// 设置页草稿是打开时的快照：不重载的话，用户切到「模型设置」看到的仍是
 		// 旧的模型列表，会以为刚才的保存没生效。重载只读盘，不写回。
 		app.ReloadSettingsDraft()
-		app.toastSuccess("嵌入模型已保存")
+		app.toastSuccess(locales.KnowledgePageEmbeddingSaved())
 	}
 
 	if !app.asyncDispatcher {
@@ -671,7 +672,7 @@ func (app *ChatApp) clearKnowledgeEmbedding() {
 	cfg.Knowledge.APIKey = ""
 	cfg.Knowledge.Model = ""
 	if err := config.SaveConfig(cfg); err != nil {
-		app.KnowledgePage.EmbedError = fmt.Sprintf("保存配置失败：%v", err)
+		app.KnowledgePage.EmbedError = locales.KnowledgePageSaveConfigFailed(err.Error())
 		return
 	}
 	app.KnowledgePage.EmbedModelOpen = false
@@ -684,7 +685,7 @@ func (app *ChatApp) clearKnowledgeEmbedding() {
 		app.Knowledge.SetEmbedder(nil)
 	}
 	app.ReloadKnowledgeEmbeddingState()
-	app.toastSuccess("已切换为纯全文检索")
+	app.toastSuccess(locales.KnowledgePageSwitchedToFullText())
 }
 
 // applyKnowledgeEmbedder 热替换嵌入器：优先走宿主回调（Runtime 持有配置），
@@ -711,7 +712,7 @@ func (app *ChatApp) RebuildKnowledgeEmbeddings() {
 		return
 	}
 	if app.Knowledge.Embedder() == nil {
-		app.KnowledgePage.Notice = "尚未配置嵌入模型，当前为纯全文检索"
+		app.KnowledgePage.Notice = locales.KnowledgePageNoEmbeddingModel()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -726,11 +727,11 @@ func (app *ChatApp) RebuildKnowledgeEmbeddings() {
 		app.ReloadKnowledgeEmbeddingState()
 		app.ReloadKnowledgeItems()
 		if err != nil {
-			app.KnowledgePage.Notice = fmt.Sprintf("重建索引失败：%v", err)
+			app.KnowledgePage.Notice = locales.KnowledgePageRebuildFailed(err.Error())
 			app.KnowledgePage.NoticeIsError = true
 			return
 		}
-		app.toastSuccess("向量索引已重建")
+		app.toastSuccess(locales.KnowledgePageEmbeddingsRebuilt())
 	}
 
 	if !app.asyncDispatcher {
@@ -826,13 +827,13 @@ func (app *ChatApp) OpenKnowledgeChunks(itemID string) {
 	}
 	item, err := app.Knowledge.ReadItem(context.Background(), itemID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取条目失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadItemsFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	chunks, err := app.Knowledge.ListItemChunks(context.Background(), itemID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取分块失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadChunksFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -842,8 +843,8 @@ func (app *ChatApp) OpenKnowledgeChunks(itemID string) {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "knowledge-chunks:" + item.ID,
 		Kind:     SidePaneTabKnowledgeChunks,
-		Title:    item.Title + " · 分块",
-		Subtitle: fmt.Sprintf("%d 块", len(chunks)),
+		Title:    locales.KnowledgePageChunksTabTitle(item.Title),
+		Subtitle: locales.KnowledgePageChunksCount(len(chunks)),
 		Closable: true,
 		Data:     &KnowledgeChunksTabData{ItemTitle: item.Title, Chunks: chunks},
 	})
@@ -857,7 +858,7 @@ func (app *ChatApp) OpenKnowledgeItemView(itemID string) {
 	}
 	item, err := app.Knowledge.ReadItem(context.Background(), itemID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取条目失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadItemsFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -879,7 +880,7 @@ func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 		return
 	}
 	if app.Knowledge.Embedder() == nil {
-		app.KnowledgePage.Notice = "尚未配置嵌入模型，当前为纯全文检索"
+		app.KnowledgePage.Notice = locales.KnowledgePageNoEmbeddingModel()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
@@ -899,11 +900,11 @@ func (app *ChatApp) ReindexKnowledgeItem(itemID string) {
 		app.ReloadKnowledgeItems()
 		app.ReloadKnowledgeEmbeddingState()
 		if err != nil {
-			app.KnowledgePage.Notice = fmt.Sprintf("重新索引失败：%v", err)
+			app.KnowledgePage.Notice = locales.KnowledgePageReindexFailed(err.Error())
 			app.KnowledgePage.NoticeIsError = true
 			return
 		}
-		app.toastSuccess("已重新索引")
+		app.toastSuccess(locales.KnowledgePageReindexed())
 	}
 
 	if !app.asyncDispatcher {
@@ -1151,27 +1152,27 @@ func (app *ChatApp) SaveKnowledgeSettings() {
 	}
 	d := &app.KnowledgePage.SettingsDraft
 	if strings.TrimSpace(d.Name) == "" {
-		d.Error = "名称不能为空"
+		d.Error = locales.KnowledgePageSettingsNameRequired()
 		return
 	}
 	topK, err := strconv.Atoi(strings.TrimSpace(d.TopK))
 	if err != nil || topK <= 0 || topK > 50 {
-		d.Error = "Top K 必须是 1~50 的整数"
+		d.Error = locales.KnowledgePageSettingsTopKInvalid()
 		return
 	}
 	threshold, err := strconv.ParseFloat(strings.TrimSpace(d.Threshold), 64)
 	if err != nil || threshold < 0 || threshold > 1 {
-		d.Error = "阈值必须是 0~1 之间的数字"
+		d.Error = locales.KnowledgePageSettingsThresholdInvalid()
 		return
 	}
 	chunkSize, err := strconv.Atoi(strings.TrimSpace(d.ChunkSize))
 	if err != nil || chunkSize < 64 {
-		d.Error = "分块大小至少 64 tokens"
+		d.Error = locales.KnowledgePageSettingsChunkSizeInvalid()
 		return
 	}
 	chunkOverlap, err := strconv.Atoi(strings.TrimSpace(d.ChunkOverlap))
 	if err != nil || chunkOverlap < 0 || chunkOverlap >= chunkSize {
-		d.Error = "重叠必须是非负整数且小于分块大小"
+		d.Error = locales.KnowledgePageSettingsOverlapInvalid()
 		return
 	}
 
@@ -1184,11 +1185,11 @@ func (app *ChatApp) SaveKnowledgeSettings() {
 		ChunkOverlap: &chunkOverlap,
 	}
 	if _, err := app.Knowledge.UpdateBase(context.Background(), base.ID, patch); err != nil {
-		d.Error = fmt.Sprintf("保存失败：%v", err)
+		d.Error = locales.KnowledgePageSaveFailed(err.Error())
 		return
 	}
 	app.ReloadKnowledgeBases()
-	app.toastSuccess("知识库参数已保存")
+	app.toastSuccess(locales.KnowledgePageSettingsSaved())
 }
 
 // OpenKnowledgeCitation 打开一条引用：展示条目全文并标注被引用的片段。
@@ -1202,18 +1203,18 @@ func (app *ChatApp) OpenKnowledgeCitation(chunkID string) {
 	}
 	chunk, err := app.Knowledge.ChunkByID(context.Background(), chunkID)
 	if err != nil {
-		app.KnowledgePage.Notice = "引用的片段已不存在（资料可能被删除或重建过索引）"
+		app.KnowledgePage.Notice = locales.KnowledgePageCitationGone()
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	item, err := app.Knowledge.ReadItem(context.Background(), chunk.ItemID)
 	if err != nil {
-		app.KnowledgePage.Notice = fmt.Sprintf("读取引用条目失败：%v", err)
+		app.KnowledgePage.Notice = locales.KnowledgePageLoadCitationItemFailed(err.Error())
 		app.KnowledgePage.NoticeIsError = true
 		return
 	}
 	// 头部给出片段定位与原文，正文保留全文供用户看上下文。
-	content := fmt.Sprintf("<!-- 引用片段 #%d · 字节 %d-%d -->\n\n> %s\n\n---\n\n%s",
-		chunk.Index, chunk.CharStart, chunk.CharEnd, chunk.Text, item.Content)
+	header := locales.KnowledgePageCitationHeader(chunk.Index, chunk.CharStart, chunk.CharEnd)
+	content := fmt.Sprintf("%s\n\n> %s\n\n---\n\n%s", header, chunk.Text, item.Content)
 	app.OpenFileTab("knowledge://"+item.ID+"/"+item.Title+"#chunk"+strconv.Itoa(chunk.Index), content)
 }

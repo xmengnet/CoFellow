@@ -42,8 +42,8 @@ func TestComposerRendersProviderDeclaredWideLevels(t *testing.T) {
 	if len(app.CurrentReasoningLevels) != 3 {
 		t.Fatalf("composer levels = %v, want low/high/max", app.CurrentReasoningLevels)
 	}
-	if app.ThoughtLevel != "最高" {
-		t.Fatalf("thought level = %q, want 最高", app.ThoughtLevel)
+	if app.ThoughtLevel != config.ReasoningMax {
+		t.Fatalf("thought level = %q, want %q", app.ThoughtLevel, config.ReasoningMax)
 	}
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})

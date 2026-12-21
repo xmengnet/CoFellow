@@ -2,11 +2,11 @@ package ui
 
 import (
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是「过程分组」的纯函数层：把一轮里的有序片段折成
@@ -156,21 +156,21 @@ func formatWorkGroupStatistics(entries []WorkEntry) string {
 
 	parts := make([]string, 0, 3)
 	if explore > 0 {
-		parts = append(parts, fmt.Sprintf("已探索 %d 项", explore))
+		parts = append(parts, locales.WorkGroupsStatExplored(explore))
 	}
 	if run > 0 {
-		parts = append(parts, fmt.Sprintf("已执行 %d 命令", run))
+		parts = append(parts, locales.WorkGroupsStatRan(run))
 	}
 	if len(files) > 0 {
-		parts = append(parts, fmt.Sprintf("已修改 %d 个文件", len(files)))
+		parts = append(parts, locales.WorkGroupsStatChanged(len(files)))
 	}
 	if len(parts) == 0 {
 		if reasoning > 0 {
-			return "思考"
+			return locales.WorkGroupsThinking()
 		}
-		return "过程"
+		return locales.WorkGroupsProcess()
 	}
-	return strings.Join(parts, "，")
+	return strings.Join(parts, locales.WorkGroupsStatSeparator())
 }
 
 // workGroupIconCategory 选组头代表图标：修改 > 执行 > 探索 > 思考。
@@ -225,21 +225,21 @@ func toolSummaryTitle(tool *ToolDisplayItem) string {
 // toolActionLabel 是单行摘要左侧的动作词。
 func toolActionLabel(tool *ToolDisplayItem) string {
 	if tool == nil {
-		return "已执行"
+		return locales.WorkGroupsActionDone()
 	}
 	switch tool.State {
 	case types.ToolStatePending, types.ToolStateRunning:
-		return "执行中"
+		return locales.WorkGroupsActionRunning()
 	case types.ToolStateError:
-		return "执行失败"
+		return locales.WorkGroupsActionFailed()
 	}
 	switch toolWorkCategory(tool.ToolName) {
 	case WorkCategoryExplore:
-		return "已探索"
+		return locales.WorkGroupsActionExplored()
 	case WorkCategoryChange:
-		return "已修改"
+		return locales.WorkGroupsActionChanged()
 	default:
-		return "已执行"
+		return locales.WorkGroupsActionDone()
 	}
 }
 

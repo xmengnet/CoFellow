@@ -10,6 +10,7 @@ import (
 	ailogo "github.com/yldm-tech/ai-logo/mygo"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // ailogo 图标懒解析缓存：只有真正用到的品牌才会解开归档。
@@ -74,11 +75,11 @@ func providerStateText(p *config.ProviderConfig) string {
 	case p == nil:
 		return ""
 	case strings.TrimSpace(p.BaseURL) == "":
-		return "未填写接口地址"
+		return locales.ProviderLogoNoBaseURL()
 	case p.Ready():
 		return p.BaseURL
 	default:
-		return "缺少 API 密钥：" + p.BaseURL
+		return locales.ProviderLogoMissingAPIKey() + p.BaseURL
 	}
 }
 
@@ -98,22 +99,22 @@ func formatTokenCount(n int) string {
 
 // modelMetaText 模型行的元数据摘要：上下文 · 输出 · 思考能力。
 func modelMetaText(m config.ModelSpec) string {
-	parts := []string{"上下文 " + formatTokenCount(m.ContextWindow)}
+	parts := []string{locales.ProviderLogoContext() + formatTokenCount(m.ContextWindow)}
 	if m.MaxOutputTokens > 0 {
-		parts = append(parts, "输出 "+formatTokenCount(m.MaxOutputTokens))
+		parts = append(parts, locales.ProviderLogoOutput()+formatTokenCount(m.MaxOutputTokens))
 	}
 	// 按能力形态给出不同措辞：toggle 不是「有档位」，说成档位会让用户
 	// 去找一个并不存在的强度滑杆。
 	switch config.EffectiveReasoningMode(m) {
 	case config.ModelReasoningModeToggle:
-		parts = append(parts, "思考开关")
+		parts = append(parts, locales.ProviderLogoReasoningToggle())
 	case config.ModelReasoningModeAlways:
-		parts = append(parts, "始终思考")
+		parts = append(parts, locales.ProviderLogoReasoningAlways())
 	case config.ModelReasoningModeBudget, config.ModelReasoningModeLevels:
-		parts = append(parts, "思考档位")
+		parts = append(parts, locales.ProviderLogoReasoningLevels())
 	}
 	if !m.SupportsTools {
-		parts = append(parts, "无工具")
+		parts = append(parts, locales.ProviderLogoNoTools())
 	}
 	return strings.Join(parts, " · ")
 }
@@ -125,11 +126,11 @@ func modelMetaText(m config.ModelSpec) string {
 func reasoningSourceLabel(source string) string {
 	switch source {
 	case config.ReasoningSourceProvider:
-		return "供应商声明"
+		return locales.ProviderLogoSourceProvider()
 	case config.ReasoningSourceCatalog:
 		return "models.dev"
 	case config.ReasoningSourceRule:
-		return "型号规则"
+		return locales.ProviderLogoSourceRule()
 	}
 	return ""
 }
@@ -137,7 +138,7 @@ func reasoningSourceLabel(source string) string {
 // presetModelText 预设卡片的副标题：列出前两个模型 ID。
 func presetModelText(preset config.ProviderPreset) string {
 	if len(preset.Models) == 0 {
-		return "自定义接口地址与模型"
+		return locales.ProviderLogoCustomEndpoint()
 	}
 	names := make([]string, 0, 2)
 	for i, m := range preset.Models {

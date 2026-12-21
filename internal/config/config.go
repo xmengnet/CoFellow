@@ -1096,6 +1096,10 @@ type AppConfig struct {
 	Selection Selection `json:"selection,omitempty"`
 	// Appearance 外观偏好（主题/字号/代码高亮），与模型配置一起原子持久化。
 	Appearance AppearanceConfig `json:"appearance,omitempty"`
+	// UILanguage 是界面语言偏好：空串表示跟随系统，其余为受支持的
+	// BCP 47 标签（当前 zh-Hans / en）。与 Behavior.ReplyLanguage
+	// （Agent 回复语言）和 Voice.Language（语音识别语言）是三个独立概念。
+	UILanguage string `json:"uiLanguage,omitempty"`
 	// Permission 权限模式与规则；旧配置缺失时按 guarded 处理。
 	Permission PermissionConfig `json:"permission,omitempty"`
 	// Memory 记忆开关；旧配置缺失时按开启处理。
@@ -1450,6 +1454,8 @@ func LoadConfig() (*AppConfig, error) {
 	// IM 平台接入收敛：去空白、展开 ~；开关打开但凭据不全时收敛为关闭
 	// （否则宿主会拿空 token 反复打平台接口）。
 	cfg.Bots.Normalize()
+	// 界面语言收敛：只接受当前支持的中英标签，未知值回落为跟随系统。
+	cfg.UILanguage = NormalizeUILanguage(cfg.UILanguage)
 	// 预算/步数补齐：旧配置没有 maxSteps，显式写 0 也要回落到可执行值。
 	if cfg.Budget.MaxContextTokens <= 0 {
 		cfg.Budget.MaxContextTokens = DefaultMaxContextTokens
@@ -1559,6 +1565,8 @@ func SaveConfig(cfg *AppConfig) error {
 	cfg.WebSearch.Normalize()
 	// 网页抓取配置收敛后再写。
 	cfg.WebFetch.Normalize()
+	// 界面语言同样收敛后再写，避免把未知标签持久化。
+	cfg.UILanguage = NormalizeUILanguage(cfg.UILanguage)
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

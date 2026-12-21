@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
@@ -9,6 +8,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // addAttachmentPaths 读取并追加附件；超限/失败静默忽略，最多保留上限数量。
@@ -29,7 +30,7 @@ func (app *ChatApp) addAttachmentPaths(paths []string) int {
 	}
 	app.PendingAttachments = mergeAttachments(app.PendingAttachments, loaded)
 	if len(loaded) > 0 {
-		app.StatusMessage = fmt.Sprintf("已添加 %d 个附件", len(loaded))
+		app.StatusMessage = locales.ComposerAttachmentsAdded(len(loaded))
 	}
 	return len(loaded)
 }
@@ -39,14 +40,14 @@ func (app *ChatApp) addPastedImage(data []byte) {
 	a, err := loadPastedImage(data)
 	if err != nil {
 		app.mu.Lock()
-		app.StatusMessage = "剪贴板中没有可用图片"
+		app.StatusMessage = locales.ComposerAttachmentsNoClipboardImage()
 		app.mu.Unlock()
 		return
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	app.PendingAttachments = mergeAttachments(app.PendingAttachments, []*Attachment{a})
-	app.StatusMessage = "已粘贴剪贴板图片"
+	app.StatusMessage = locales.ComposerAttachmentsPastedImage()
 }
 
 // removePendingAttachment 删除一个待发送附件。
@@ -127,7 +128,7 @@ func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 						// 缩略图本身是按钮：点击打开预览弹窗。用 ButtonBase 而不是
 						// 给 Image 挂回调，保证键盘焦点与可点击语义一致。
 						thumb := ui.ButtonBase(c).Size(32, 32).Radius(tk.BorderRadiusSM).
-							Cursor(ui.CursorPointer).Label("预览图片 " + att.Name)
+							Cursor(ui.CursorPointer).Label(locales.ComposerAttachmentsPreviewImage(att.Name))
 						thumb.Children(func() {
 							ui.Image(c, bmp).Size(32, 32).Radius(tk.BorderRadiusSM)
 						})

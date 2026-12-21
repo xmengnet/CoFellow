@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「设置 → 项目」的管理页：
@@ -138,26 +139,26 @@ func formatProjectActivity(t time.Time) string {
 	}
 	diff := time.Since(t)
 	if diff < time.Minute {
-		return "刚刚"
+		return locales.CommonJustNow()
 	}
 	if diff < time.Hour {
-		return fmt.Sprintf("%d 分钟前", int(diff.Minutes()))
+		return locales.CommonMinutesAgo(int(diff.Minutes()))
 	}
 	if diff < 24*time.Hour {
-		return fmt.Sprintf("%d 小时前", int(diff.Hours()))
+		return locales.CommonHoursAgo(int(diff.Hours()))
 	}
 	days := int(diff.Hours() / 24)
 	if days == 1 {
-		return "昨天"
+		return locales.CommonYesterday()
 	}
 	if days < 30 {
-		return fmt.Sprintf("%d 天前", days)
+		return locales.CommonDaysAgo(days)
 	}
 	months := days / 30
 	if months < 12 {
-		return fmt.Sprintf("%d 个月前", months)
+		return locales.SettingsProjectsMonthsAgo(months)
 	}
-	return fmt.Sprintf("%d 年前", months/12)
+	return locales.SettingsProjectsYearsAgo(months / 12)
 }
 
 // renderProjectManagement 「设置 → 项目」整页：导语 + 搜索 + 列表 + 底部选择栏。
@@ -180,7 +181,7 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				display.Text(c,
-					"移除项目只会把它从侧栏和项目选择器中拿掉。会话仍保留在最近和搜索中，磁盘上的文件不受影响。",
+					locales.SettingsProjectsIntro(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
@@ -188,12 +189,12 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 						field.Input(c, &st.Query, field.InputProps{
 							Variant:     field.InputFilled,
 							Size:        formFieldSize,
-							Placeholder: "搜索项目或文件夹",
+							Placeholder: locales.SettingsProjectsSearchPlaceholder(),
 							Prefix:      lucide.Search(),
-						}).Label("搜索项目或文件夹")
+						}).Label(locales.SettingsProjectsSearchPlaceholder())
 					})
 					ui.Spacer(c)
-					display.Text(c, fmt.Sprintf("共 %d 个项目", len(visible)), display.TextProps{
+					display.Text(c, locales.SettingsProjectsTotal(len(visible)), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 				})
@@ -213,9 +214,9 @@ func (app *ChatApp) renderProjectManagement(c *ui.Context, tk *theme.Tokens) {
 // renderProjectTable 项目列表：表头全选 + 每行勾选 / 打开文件夹。
 func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects []*ProjectItem, stats map[string]projectSessionStats, st *ProjectManagerState) {
 	if len(projects) == 0 {
-		message := "暂无项目"
+		message := locales.SettingsProjectsEmpty()
 		if strings.TrimSpace(st.Query) != "" {
-			message = "没有匹配的项目"
+			message = locales.SettingsProjectsNoMatch()
 		}
 		display.Empty(c, display.EmptyProps{Icon: lucide.Folder(), Title: message})
 		return
@@ -242,16 +243,16 @@ func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects
 			selectAllOn := all == ui.CheckOn
 			choice.Checkbox(c, &selectAllOn, "", choice.CheckboxProps{
 				Indeterminate: all == ui.CheckMixed,
-			}).Label("全选可见项目")
+			}).Label(locales.SettingsProjectsSelectAll())
 			if selectAllOn != (all == ui.CheckOn) {
 				for _, p := range projects {
 					st.setSelected(p.ID, selectAllOn)
 				}
 			}
-			display.Text(c, "项目", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
+			display.Text(c, locales.SettingsProjects(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
 			ui.Spacer(c)
-			projectColumnLabel(c, "会话", 48)
-			projectColumnLabel(c, "最近活动", 80)
+			projectColumnLabel(c, locales.SettingsProjectsColumnSessions(), 48)
+			projectColumnLabel(c, locales.SettingsProjectsColumnLastActive(), 80)
 			ui.Box(c).Width(20)
 		})
 
@@ -274,7 +275,7 @@ func (app *ChatApp) renderProjectRow(c *ui.Context, tk *theme.Tokens, p *Project
 
 	row.Children(func() {
 		checked := st.Selected[p.ID]
-		choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label("选择项目 " + p.Name)
+		choice.Checkbox(c, &checked, "", choice.CheckboxProps{}).Label(locales.SettingsProjectsSelectProject() + p.Name)
 		if checked != st.Selected[p.ID] {
 			st.setSelected(p.ID, checked)
 		}
@@ -292,7 +293,7 @@ func (app *ChatApp) renderProjectRow(c *ui.Context, tk *theme.Tokens, p *Project
 		projectColumnValue(c, formatProjectActivity(stats.lastActive), 80)
 
 		if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{
-			Size: theme.Small, Title: "在文件管理器中打开 " + p.Path,
+			Size: theme.Small, Title: locales.SettingsProjectsOpenInFileManager() + p.Path,
 		}).Clicked() {
 			openInFileManager(p.Path)
 		}
@@ -310,18 +311,18 @@ func (app *ChatApp) renderProjectSelectionBar(c *ui.Context, tk *theme.Tokens, s
 		AlignItems(ui.Center).Gap(10).
 		BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).
 		Background(tk.BgElevated).Children(func() {
-		display.Text(c, fmt.Sprintf("已选 %d 个", selected), display.TextProps{FontSize: FontBody, Strong: true})
-		display.Text(c, fmt.Sprintf("共 %d 个", total), display.TextProps{
+		display.Text(c, locales.SettingsProjectsSelected(selected), display.TextProps{FontSize: FontBody, Strong: true})
+		display.Text(c, locales.SettingsProjectsTotalCount(total), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
-		if action.Button(c, "清除", action.ButtonProps{
+		if action.Button(c, locales.SettingsProjectsClear(), action.ButtonProps{
 			Variant: action.Text, Size: theme.Middle,
 		}).Clicked() {
 			app.SettingsDraft.ProjectManager.clear()
 		}
 		ui.Spacer(c)
 
-		label := fmt.Sprintf("移除 %d 个项目", selected)
+		label := locales.SettingsProjectsRemoveCount(selected)
 		remove := ui.ButtonBase(c).Height(32).PaddingX(12).Radius(tk.BorderRadius).
 			AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label(label).
 			Background(tk.ErrorFill).Border(1, tk.ErrorBorder)
@@ -362,11 +363,10 @@ func (app *ChatApp) renderProjectRemovalDialog(c *ui.Context, tk *theme.Tokens) 
 	}
 
 	appConfirm(c, &st.ConfirmOpen, 440, appConfirmProps{
-		Title: fmt.Sprintf("移除 %d 个项目？", len(names)),
-		Description: "项目会从侧栏和项目选择器中移除，所属会话会回到任务列表。" +
-			"磁盘上的文件不会被删除。",
+		Title:        locales.SettingsProjectsRemoveConfirmTitle(len(names)),
+		Description:  locales.SettingsProjectsRemoveConfirmDescription(),
 		Items:        names,
-		ConfirmLabel: "移除",
+		ConfirmLabel: locales.CommonRemove(),
 		Danger:       true,
 		OnConfirm:    func() { app.RemoveProjects(ids) },
 	})

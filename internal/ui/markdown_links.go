@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	chatmodel "liyp.cc/cofellow/internal/chat/model"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件把 Markdown 正文里的链接接到应用内（2026-11-27 报障）：
@@ -233,7 +234,7 @@ func (app *ChatApp) openMarkdownLink(c *ui.Context, dest string) {
 	}
 	path, ok := app.resolveMarkdownFileLink(dest)
 	if !ok {
-		app.StatusMessage = "无法打开链接：" + dest
+		app.StatusMessage = locales.MarkdownLinkOpenFailed(dest)
 		return
 	}
 	app.openLocalPath(path)
@@ -244,21 +245,21 @@ func (app *ChatApp) openMarkdownLink(c *ui.Context, dest string) {
 func (app *ChatApp) openLocalPath(path string) {
 	info, err := os.Stat(path)
 	if err != nil {
-		app.StatusMessage = "文件不存在：" + path
+		app.StatusMessage = locales.MarkdownLinkFileMissing(path)
 		return
 	}
 	if info.IsDir() {
 		openInFileManager(path)
-		app.StatusMessage = "已在文件管理器中打开：" + path
+		app.StatusMessage = locales.MarkdownLinkOpenedInFileManager(path)
 		return
 	}
 	if isBinaryPreviewPath(path) {
 		openFileInDefaultApp(path)
-		app.StatusMessage = "已用默认程序打开：" + path
+		app.StatusMessage = locales.MarkdownLinkOpenedWithDefault(path)
 		return
 	}
 	app.OpenFileTab(path, "")
-	app.StatusMessage = "已在侧栏打开：" + path
+	app.StatusMessage = locales.MarkdownLinkOpenedInSidePane(path)
 }
 
 // isBinaryPreviewPath 报告该扩展名不适合塞进文本预览。
@@ -286,17 +287,17 @@ func (app *ChatApp) markdownLinkMenu(c *ui.Context, m *ui.Menu, dest string) {
 			isDir = true
 		}
 		if !isDir {
-			if m.Item("在侧栏中打开").Chosen() {
+			if m.Item(locales.MarkdownLinkOpenInSidePane()).Chosen() {
 				app.openLocalPath(path)
 			}
 		}
-		if m.Item("在文件管理器中打开").Chosen() {
+		if m.Item(locales.MarkdownLinkOpenInFileManager()).Chosen() {
 			openInFileManager(path)
-			app.StatusMessage = "已在文件管理器中打开：" + path
+			app.StatusMessage = locales.MarkdownLinkOpenedInFileManager(path)
 		}
-		if m.Item("复制路径").Chosen() {
+		if m.Item(locales.MarkdownLinkCopyPath()).Chosen() {
 			c.WriteClipboard(path)
-			app.StatusMessage = "已复制路径"
+			app.StatusMessage = locales.MarkdownLinkPathCopied()
 		}
 		m.Separator()
 		m.EditItems()
@@ -304,12 +305,12 @@ func (app *ChatApp) markdownLinkMenu(c *ui.Context, m *ui.Menu, dest string) {
 	}
 
 	if ui.SafeToOpen(dest) {
-		if m.Item("在浏览器中打开").Chosen() {
+		if m.Item(locales.MarkdownLinkOpenInBrowser()).Chosen() {
 			c.OpenURL(dest)
 		}
-		if m.Item("复制链接").Chosen() {
+		if m.Item(locales.MarkdownLinkCopyLink()).Chosen() {
 			c.WriteClipboard(dest)
-			app.StatusMessage = "已复制链接"
+			app.StatusMessage = locales.MarkdownLinkLinkCopied()
 		}
 		m.Separator()
 		m.EditItems()
@@ -317,9 +318,9 @@ func (app *ChatApp) markdownLinkMenu(c *ui.Context, m *ui.Menu, dest string) {
 	}
 
 	if dest != "" {
-		if m.Item("复制链接").Chosen() {
+		if m.Item(locales.MarkdownLinkCopyLink()).Chosen() {
 			c.WriteClipboard(dest)
-			app.StatusMessage = "已复制链接"
+			app.StatusMessage = locales.MarkdownLinkLinkCopied()
 		}
 		m.Separator()
 	}

@@ -17,6 +17,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现「设置 → 归档管理」：
@@ -77,14 +78,14 @@ func (st *ArchiveManagerState) requestDelete(targets []archiveDeleteTarget) {
 // archiveProjectTitle 分组标题：项目名 / 未归类 / 已移除的项目。
 func archiveProjectTitle(projects []*ProjectItem, projectID string) string {
 	if projectID == "" {
-		return "未归类"
+		return locales.SettingsArchivesUnclassified()
 	}
 	for _, p := range projects {
 		if p.ID == projectID {
 			return p.Name
 		}
 	}
-	return "已移除的项目 · " + projectID
+	return locales.SettingsArchivesRemovedProject() + projectID
 }
 
 // buildArchiveGroups 过滤并分组归档会话；组内与组间均按更新时间倒序。
@@ -166,18 +167,18 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 	}
 	searching := strings.TrimSpace(st.Query) != ""
 	deleteTargets := visible
-	deleteLabel := "删除筛选结果"
+	deleteLabel := locales.SettingsArchivesDeleteFiltered()
 	if !searching {
 		deleteTargets = archived
-		deleteLabel = "全部删除"
+		deleteLabel = locales.SettingsArchivesDeleteAll()
 	}
 
 	ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Children(func() {
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(14).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					display.Text(c, "已归档的会话", display.TextProps{FontSize: FontTitle, Strong: true})
-					display.Text(c, fmt.Sprintf("%d 个", len(archived)), display.TextProps{
+					display.Text(c, locales.SettingsArchivesTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+					display.Text(c, locales.SettingsArchivesCount(len(archived)), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 					ui.Spacer(c)
@@ -189,22 +190,22 @@ func (app *ChatApp) renderArchiveManagement(c *ui.Context, tk *theme.Tokens) {
 				})
 
 				display.Text(c,
-					"归档会话不会出现在侧栏任务列表中。可以恢复到原项目，或永久删除；删除后无法恢复。",
+					locales.SettingsArchivesIntro(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 				ui.Column(c).Width(320).Children(func() {
 					field.Input(c, &st.Query, field.InputProps{
 						Variant:     field.InputFilled,
 						Size:        formFieldSize,
-						Placeholder: "搜索已归档会话",
+						Placeholder: locales.SettingsArchivesSearchPlaceholder(),
 						Prefix:      lucide.Search(),
-					}).Label("搜索已归档会话")
+					}).Label(locales.SettingsArchivesSearchPlaceholder())
 				})
 
 				if len(groups) == 0 {
-					message := "暂无归档会话"
+					message := locales.SettingsArchivesEmpty()
 					if searching {
-						message = "没有匹配的归档会话"
+						message = locales.SettingsArchivesNoMatch()
 					}
 					display.Empty(c, display.EmptyProps{Icon: lucide.Archive(), Title: message})
 					return
@@ -237,18 +238,18 @@ func (app *ChatApp) renderArchiveGroup(c *ui.Context, tk *theme.Tokens, group ar
 		display.Icon(c, chevron, display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
 		display.Icon(c, lucide.Folder(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
 		display.Text(c, group.title, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
-		display.Text(c, fmt.Sprintf("%d 个会话", len(group.sessions)), display.TextProps{
+		display.Text(c, locales.SettingsArchivesSessionCount(len(group.sessions)), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		ui.Spacer(c)
 
 		if action.ActionIcon(c, lucide.ArchiveRestore(), action.ActionIconProps{
-			Size: theme.Small, Title: "恢复 " + group.title + " 的全部会话",
+			Size: theme.Small, Title: locales.SettingsArchivesRestoreAll(group.title),
 		}).Clicked() {
 			app.restoreArchivedSessions(archiveSessionIDs(group.sessions))
 		}
 		if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-			Size: theme.Small, Title: "删除 " + group.title + " 的全部会话",
+			Size: theme.Small, Title: locales.SettingsArchivesDeleteAllInGroup(group.title),
 		}).Clicked() {
 			st.requestDelete(archiveTargets(group.sessions))
 		}
@@ -290,13 +291,13 @@ func (app *ChatApp) renderArchiveSessionRow(c *ui.Context, tk *theme.Tokens, m s
 			})
 		})
 
-		if action.Button(c, "恢复", action.ButtonProps{
+		if action.Button(c, locales.SettingsArchivesRestore(), action.ButtonProps{
 			Variant: action.Default, Size: theme.Small,
 		}).Clicked() {
 			app.restoreArchivedSession(m.ID)
 		}
 		if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-			Size: theme.Small, Title: "删除会话 " + m.Title,
+			Size: theme.Small, Title: locales.SettingsArchivesDeleteSession(m.Title),
 		}).Clicked() {
 			st.requestDelete([]archiveDeleteTarget{{ID: m.ID, Title: m.Title}})
 		}
@@ -336,10 +337,10 @@ func (app *ChatApp) renderArchiveDeleteDialog(c *ui.Context, tk *theme.Tokens) {
 		names = append(names, target.Title)
 	}
 	appConfirm(c, &st.ConfirmOpen, 440, appConfirmProps{
-		Title:        fmt.Sprintf("删除 %d 个归档会话？", len(targets)),
-		Description:  "会话记录会从磁盘永久删除，操作无法撤销。",
+		Title:        locales.SettingsArchivesDeleteConfirmTitle(len(targets)),
+		Description:  locales.SettingsArchivesDeleteConfirmDescription(),
 		Items:        names,
-		ConfirmLabel: "删除",
+		ConfirmLabel: locales.CommonDelete(),
 		Danger:       true,
 		OnConfirm: func() {
 			ids := make([]string, 0, len(targets))
@@ -361,13 +362,13 @@ func (app *ChatApp) restoreArchivedSession(id string) {
 		return
 	}
 	if err := app.SessionStore.SetSessionArchived(id, false); err != nil {
-		app.StatusMessage = "恢复归档会话失败: " + err.Error()
-		app.toast(feedback.ToastError, "恢复归档会话失败", err.Error())
+		app.StatusMessage = locales.SettingsArchivesRestoreFailed() + err.Error()
+		app.toast(feedback.ToastError, locales.SettingsArchivesRestoreFailedTitle(), err.Error())
 		return
 	}
 	app.invalidateSessionMetaCache()
-	app.StatusMessage = "已恢复归档会话"
-	app.toast(feedback.ToastSuccess, "已恢复归档会话", "")
+	app.StatusMessage = locales.SettingsArchivesRestored()
+	app.toast(feedback.ToastSuccess, locales.SettingsArchivesRestored(), "")
 }
 
 // restoreArchivedSessions 批量恢复归档会话，返回成功数量。
@@ -383,8 +384,8 @@ func (app *ChatApp) restoreArchivedSessions(ids []string) int {
 	}
 	if restored > 0 {
 		app.invalidateSessionMetaCache()
-		app.StatusMessage = fmt.Sprintf("已恢复 %d 个归档会话", restored)
-		app.toast(feedback.ToastSuccess, "归档会话已恢复", fmt.Sprintf("已恢复 %d 个归档会话", restored))
+		app.StatusMessage = locales.SettingsArchivesRestoredCount(restored)
+		app.toast(feedback.ToastSuccess, locales.SettingsArchivesRestoredTitle(), locales.SettingsArchivesRestoredCount(restored))
 	}
 	return restored
 }
@@ -465,7 +466,7 @@ func (app *ChatApp) deleteArchivedSessions(ids []string) int {
 	}
 
 	app.saveSidebarState()
-	app.StatusMessage = fmt.Sprintf("已删除 %d 个归档会话", deleted)
-	app.toast(feedback.ToastSuccess, "归档会话已删除", fmt.Sprintf("已永久删除 %d 个归档会话", deleted))
+	app.StatusMessage = locales.SettingsArchivesDeletedCount(deleted)
+	app.toast(feedback.ToastSuccess, locales.SettingsArchivesDeletedTitle(), locales.SettingsArchivesPermanentlyDeleted(deleted))
 	return deleted
 }

@@ -1,12 +1,12 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -197,7 +197,7 @@ func (app *ChatApp) OpenSubagentTab(tool *ToolDisplayItem) {
 		agentID = tool.ToolCallID
 	}
 
-	title := "子代理"
+	title := locales.SubagentPaneTitle()
 	if tool.Subagent != nil && tool.Subagent.Description != "" {
 		title = tool.Subagent.Description
 	} else if _, description := parseAgentInput(tool.Input); description != "" {
@@ -261,7 +261,7 @@ func (app *ChatApp) OpenSubagentTab(tool *ToolDisplayItem) {
 		ID:       sidePaneSubagentTabID(agentID),
 		Kind:     SidePaneTabSubagent,
 		Title:    title,
-		Subtitle: "子智能体",
+		Subtitle: locales.SubagentPaneSubtitle(),
 		Closable: true,
 		Data:     data,
 	})
@@ -440,7 +440,7 @@ func (app *ChatApp) renderSubagentHeader(c *ui.Context, tk *theme.Tokens, data *
 		sidePaneHeaderTitle(c, data.Description, display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 		ui.Spacer(c)
 		if data.Status == "Running" && data.Steps > 0 {
-			sidePaneHeaderMeta(c, fmt.Sprintf("第 %d 步", data.Steps), display.TextProps{
+			sidePaneHeaderMeta(c, locales.SubagentPaneStep(data.Steps), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 		}
@@ -473,7 +473,7 @@ func (app *ChatApp) renderSubagentConversation(c *ui.Context, tab *SidePaneTab, 
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					display.Icon(c, lucide.LoaderCircle(), display.IconProps{Size: 12, Spin: true}).
 						TextColor(themeutil.Of(c).TextSecondary)
-					display.Text(c, "子智能体运行中…", display.TextProps{
+					display.Text(c, locales.SubagentPaneRunning(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontCaption,
 					})
 				})
@@ -495,32 +495,32 @@ func (app *ChatApp) renderSubagentFallback(c *ui.Context, tk *theme.Tokens, data
 			Padding(14, 16).Children(func() {
 			ui.Column(c).FillWidth().Gap(10).Children(func() {
 				if data.AgentID != "" {
-					display.Text(c, "实例 ID", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+					display.Text(c, locales.SubagentPaneInstanceID(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					// 值用主色：ID/任务/报告是面板的主体内容，不该用描述色（浅色主题约 3.4:1）。
 					display.Text(c, data.AgentID, display.TextProps{
 						FontSize: FontSmall, Code: true,
 					})
 				}
 				if data.Prompt != "" {
-					display.Text(c, "任务", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+					display.Text(c, locales.SubagentPaneTask(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					display.Text(c, truncateInline(data.Prompt, 2000), display.TextProps{
 						FontSize: FontSmall,
 					})
 				}
 				if len(data.RecentTools) > 0 && data.RecentTools[0] != "" {
-					display.Text(c, fmt.Sprintf("最近工具 · 第 %d 步", data.Steps),
+					display.Text(c, locales.SubagentPaneRecentToolStep(data.Steps),
 						display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					display.Text(c, data.RecentTools[0], display.TextProps{
 						FontSize: FontSmall, Code: true,
 					})
 				}
 				if data.Report != "" {
-					display.Text(c, "报告", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+					display.Text(c, locales.SubagentPaneReport(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					display.Text(c, data.Report, display.TextProps{FontSize: FontBody})
 				} else if data.RecentText != "" {
-					label := "实时输出"
+					label := locales.SubagentPaneLiveOutput()
 					if data.Status == "Running" && data.Steps > 0 {
-						label = fmt.Sprintf("实时输出 · 第 %d 步", data.Steps)
+						label = locales.SubagentPaneLiveOutputStep(data.Steps)
 					}
 					display.Text(c, label, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					ui.Column(c).FillWidth().Padding(10, 12).Radius(6).
@@ -531,7 +531,7 @@ func (app *ChatApp) renderSubagentFallback(c *ui.Context, tk *theme.Tokens, data
 					})
 				}
 				if data.Report == "" && data.RecentText == "" && data.Prompt == "" {
-					display.Text(c, "暂无内容", display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+					display.Text(c, locales.SubagentPaneEmpty(), display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
 				}
 			})
 		})

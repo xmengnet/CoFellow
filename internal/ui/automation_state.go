@@ -19,6 +19,7 @@ import (
 
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/buddy"
+	"liyp.cc/cofellow/locales"
 )
 
 // AutomationViewMode 是自动化主视图的页面模式（列表 / 编辑定时任务 / 编辑闲时任务）。
@@ -85,17 +86,17 @@ var automationUnitOrder = []automation.ScheduleUnit{
 func automationUnitLabel(unit automation.ScheduleUnit) string {
 	switch unit {
 	case automation.UnitMinute:
-		return "分钟"
+		return locales.AutomationStateUnitMinute()
 	case automation.UnitHourly:
-		return "小时"
+		return locales.AutomationStateUnitHour()
 	case automation.UnitDaily:
-		return "天"
+		return locales.AutomationStateUnitDay()
 	case automation.UnitWeekly:
-		return "周"
+		return locales.AutomationStateUnitWeek()
 	case automation.UnitMonthly:
-		return "月"
+		return locales.AutomationStateUnitMonth()
 	case automation.UnitYearly:
-		return "年"
+		return locales.AutomationStateUnitYear()
 	default:
 		return string(unit)
 	}
@@ -111,10 +112,40 @@ func automationUnitFromLabel(label string) automation.ScheduleUnit {
 }
 
 // automationScheduleKindLabels / values 供分段控件使用（下标即枚举值）。
-var automationScheduleKindLabels = []string{"每 N 个周期", "Cron 表达式", "延迟一次"}
-var automationStatusFilterLabels = []string{"全部", "进行中", "已暂停", "已完成", "失败"}
-var automationPageTabLabels = []string{"定时任务", "闲时任务"}
-var automationEditTabLabels = []string{"设置", "运行历史"}
+//
+// 这些文案随语言切换，因此必须是函数而不是包级变量：包级变量会在 init 时
+// 把当时的语言固化下来，之后切换语言不会生效。
+func automationScheduleKindLabels() []string {
+	return []string{
+		locales.AutomationStateScheduleInterval(),
+		locales.AutomationStateScheduleCron(),
+		locales.AutomationStateScheduleOnce(),
+	}
+}
+
+func automationStatusFilterLabels() []string {
+	return []string{
+		locales.AutomationStateFilterAll(),
+		locales.AutomationStateFilterActive(),
+		locales.AutomationStateFilterPaused(),
+		locales.AutomationStateFilterCompleted(),
+		locales.AutomationStateFilterFailed(),
+	}
+}
+
+func automationPageTabLabels() []string {
+	return []string{
+		locales.AutomationStateTabScheduled(),
+		locales.AutomationStateTabOffPeak(),
+	}
+}
+
+func automationEditTabLabels() []string {
+	return []string{
+		locales.AutomationStateTabSettings(),
+		locales.AutomationStateTabHistory(),
+	}
+}
 
 // AutomationEditDraft 是编辑页的表单草稿。
 //
@@ -334,31 +365,31 @@ func newAutomationDraft(defaultPermission, workspacePath, projectID string) Auto
 // validateAutomationDraft 在提交前做与领域层一致的轻量校验（领域层仍是最终边界）。
 func validateAutomationDraft(d AutomationEditDraft) error {
 	if strings.TrimSpace(d.Title) == "" {
-		return fmt.Errorf("任务标题不能为空")
+		return fmt.Errorf("%s", locales.AutomationStateErrTitleRequired())
 	}
 	template := automation.NormalizeTemplate(d.Template)
 	if template == "" && strings.TrimSpace(d.Prompt) == "" {
-		return fmt.Errorf("执行指令不能为空")
+		return fmt.Errorf("%s", locales.AutomationStateErrPromptRequired())
 	}
 	if template != "" && strings.TrimSpace(d.ProjectID) == "" {
-		return fmt.Errorf("「记忆整理」必须选择一个项目")
+		return fmt.Errorf("%s", locales.AutomationStateErrTemplateNeedsProject())
 	}
 	switch d.ScheduleKind {
 	case AutomationScheduleInterval:
 		if d.Interval < 1 || d.Interval > automation.MaxSessionInterval {
-			return fmt.Errorf("间隔必须是 1–%d 的整数", automation.MaxSessionInterval)
+			return fmt.Errorf("%s", locales.AutomationStateErrIntervalRange(automation.MaxSessionInterval))
 		}
 	case AutomationScheduleCron:
 		expr := strings.TrimSpace(d.Cron)
 		if expr == "" {
-			return fmt.Errorf("Cron 表达式不能为空")
+			return fmt.Errorf("%s", locales.AutomationStateErrCronRequired())
 		}
 		if !automation.IsValidCronExpr(expr) {
-			return fmt.Errorf("非法的 5 段 cron 表达式：%s", expr)
+			return fmt.Errorf("%s", locales.AutomationStateErrCronInvalid(expr))
 		}
 	case AutomationScheduleOnce:
 		if d.DelayMinutes < 1 || d.DelayMinutes > automation.MaxRelativeDelayMinutes {
-			return fmt.Errorf("延迟分钟数必须是 1–%d 的整数", automation.MaxRelativeDelayMinutes)
+			return fmt.Errorf("%s", locales.AutomationStateErrDelayRange(automation.MaxRelativeDelayMinutes))
 		}
 	}
 	return nil
@@ -367,13 +398,13 @@ func validateAutomationDraft(d AutomationEditDraft) error {
 // OpenAutomationEdit 打开编辑页（已有任务）。任务不存在时给出提示而不是空白页。
 func (app *ChatApp) OpenAutomationEdit(id string) {
 	if app.Scheduler == nil || app.Scheduler.Store() == nil {
-		app.automationPage.Notice = "调度器未初始化"
+		app.automationPage.Notice = locales.AutomationStateErrSchedulerNotReady()
 		app.automationPage.NoticeIsError = true
 		return
 	}
 	a, ok := app.Scheduler.Store().Get(id)
 	if !ok {
-		app.automationPage.Notice = "任务不存在或已被删除"
+		app.automationPage.Notice = locales.AutomationStateErrTaskNotFound()
 		app.automationPage.NoticeIsError = true
 		return
 	}
@@ -417,7 +448,7 @@ func (app *ChatApp) OpenAutomationCreateTemplate(template string) {
 	draft := newAutomationDraft(defaultPerm, app.automationWorkspace(), app.automationProjectID())
 	draft.Template = template
 	draft.ExecutionScope = automation.ExecutionScopeProject
-	draft.Title = "整理项目记忆"
+	draft.Title = locales.AutomationStateTemplateMemoryTitle()
 	draft.Prompt = automation.TemplatePrompt(template)
 	if strings.TrimSpace(draft.ProjectID) == "" {
 		// 模板必须选项目：优先取第一个非助手项目，让用户少点一次。
@@ -538,7 +569,7 @@ func (app *ChatApp) automationCreatorNames(tasks []*automation.Automation) map[s
 			continue
 		}
 		if name := bySession[t.OriginSessionID]; name != "" {
-			out[t.ID] = "由 " + name + " 创建"
+			out[t.ID] = locales.AutomationStateCreatedBy(name)
 		}
 	}
 	return out
@@ -582,7 +613,7 @@ func (app *ChatApp) SaveAutomationDraft() {
 		return
 	}
 	if app.Scheduler == nil || app.Scheduler.Store() == nil {
-		app.automationPage.Draft.Error = "调度器未初始化"
+		app.automationPage.Draft.Error = locales.AutomationStateErrSchedulerNotReady()
 		return
 	}
 
@@ -600,7 +631,7 @@ func (app *ChatApp) SaveAutomationDraft() {
 			scope = automation.ExecutionScopeProject
 		}
 		if scope == automation.ExecutionScopeAssistant && app.automationOriginSession() == "" {
-			app.automationPage.Draft.Error = "当前没有可用的助手会话，无法创建助手提醒"
+			app.automationPage.Draft.Error = locales.AutomationStateErrNoAssistantSession()
 			return
 		}
 		opts := automation.CreateOptions{
@@ -635,10 +666,10 @@ func (app *ChatApp) SaveAutomationDraft() {
 			return
 		}
 		app.Scheduler.Wake()
-		app.toast(feedback.ToastSuccess, "已创建定时任务", auto.Title)
+		app.toast(feedback.ToastSuccess, locales.AutomationStateCreatedScheduled(), auto.Title)
 		app.automationPage.View = AutomationViewList
 		app.automationPage.Draft = AutomationEditDraft{}
-		app.automationPage.Notice = "已创建任务：" + auto.Title
+		app.automationPage.Notice = locales.AutomationStateCreatedTaskPrefix() + auto.Title
 		app.automationPage.NoticeIsError = false
 		return
 	}
@@ -695,9 +726,9 @@ func (app *ChatApp) SaveAutomationDraft() {
 	}
 	app.Scheduler.Wake()
 	app.automationPage.ScheduleEditedReset()
-	app.automationPage.Notice = "已保存修改"
+	app.automationPage.Notice = locales.AutomationStateChangesSaved()
 	app.automationPage.NoticeIsError = false
-	app.toast(feedback.ToastSuccess, "已保存", draft.Title)
+	app.toast(feedback.ToastSuccess, locales.AutomationStateSaved(), draft.Title)
 }
 
 // ScheduleEditedReset 在保存成功后复位「调度被改动」标记。
@@ -711,12 +742,12 @@ func (app *ChatApp) RunAutomationNow(id string) {
 		return
 	}
 	if err := app.Scheduler.Trigger(context.Background(), id); err != nil {
-		app.toast(feedback.ToastError, "触发失败", err.Error())
+		app.toast(feedback.ToastError, locales.AutomationStateTriggerFailed(), err.Error())
 		return
 	}
 	// 用 toast 而不是页面内横幅：这类「操作已生效」的反馈在应用里统一从
 	// 顶部弹出，页面横幅只是自动化页一家之言，位置与其余反馈不一致。
-	app.toast(feedback.ToastSuccess, "已触发立即运行", "不影响原定时计划")
+	app.toast(feedback.ToastSuccess, locales.AutomationStateRunTriggered(), locales.AutomationStateRunTriggeredDesc())
 }
 
 // RestartAutomation 重排失败任务（仅 failed 允许；completed 是自然终态）。
@@ -730,7 +761,7 @@ func (app *ChatApp) RestartAutomation(id string) {
 		return
 	}
 	app.Scheduler.Wake()
-	app.automationPage.Notice = "已重新排程失败任务"
+	app.automationPage.Notice = locales.AutomationStateRestartedFailedTask()
 	app.automationPage.NoticeIsError = false
 }
 
@@ -748,7 +779,7 @@ func (app *ChatApp) DeleteAutomation(id string) {
 	if app.automationPage.Draft.ID == id {
 		app.CloseAutomationEdit()
 	}
-	app.automationPage.Notice = "已删除任务"
+	app.automationPage.Notice = locales.AutomationStateTaskDeleted()
 	app.automationPage.NoticeIsError = false
 }
 
@@ -775,25 +806,25 @@ func (app *ChatApp) LoadAutomationRuns(id string) {
 // RunNextOffPeakTask 手动消费一个闲时任务（真实执行在后台 goroutine）。
 func (app *ChatApp) RunNextOffPeakTask() {
 	if app.OffPeakQueue == nil || app.RunNextOffPeak == nil {
-		app.automationPage.Notice = "闲时队列未初始化"
+		app.automationPage.Notice = locales.AutomationStateErrOffPeakQueueNotReady()
 		app.automationPage.NoticeIsError = true
 		return
 	}
-	app.automationPage.Notice = "正在执行队首闲时任务…"
+	app.automationPage.Notice = locales.AutomationStateRunningHeadOffPeak()
 	app.automationPage.NoticeIsError = false
 	go func() {
 		task, err := app.RunNextOffPeak(context.Background())
 		app.dispatchUI(func() {
 			if err != nil {
-				app.automationPage.Notice = "闲时任务执行失败：" + err.Error()
+				app.automationPage.Notice = locales.AutomationStateOffPeakFailedPrefix() + err.Error()
 				app.automationPage.NoticeIsError = true
 				return
 			}
 			if task == nil {
-				app.automationPage.Notice = "闲时队列为空"
+				app.automationPage.Notice = locales.AutomationStateOffPeakQueueEmpty()
 				return
 			}
-			app.automationPage.Notice = "闲时任务已完成：" + task.Title
+			app.automationPage.Notice = locales.AutomationStateOffPeakDonePrefix() + task.Title
 		})
 	}()
 }
@@ -810,9 +841,9 @@ func (app *ChatApp) ToggleOffPeakTask(id string) {
 		return
 	}
 	if status == automation.OffPeakPaused {
-		app.automationPage.Notice = "已暂停闲时任务"
+		app.automationPage.Notice = locales.AutomationStateOffPeakPaused()
 	} else {
-		app.automationPage.Notice = "已恢复闲时任务"
+		app.automationPage.Notice = locales.AutomationStateOffPeakResumed()
 	}
 	app.automationPage.NoticeIsError = false
 }
@@ -829,9 +860,9 @@ func (app *ChatApp) ToggleCronPause(id string) {
 		return
 	}
 	if status == automation.StatusPaused {
-		app.automationPage.Notice = "已暂停定时任务"
+		app.automationPage.Notice = locales.AutomationStateScheduledPaused()
 	} else {
-		app.automationPage.Notice = "已恢复定时任务"
+		app.automationPage.Notice = locales.AutomationStateScheduledResumed()
 	}
 	app.automationPage.NoticeIsError = false
 }
@@ -842,11 +873,11 @@ func (app *ChatApp) CancelOffPeakTask(id string) {
 		return
 	}
 	if !app.OffPeakQueue.Cancel(id) {
-		app.automationPage.Notice = "该闲时任务已在执行或已结束，无法取消"
+		app.automationPage.Notice = locales.AutomationStateErrOffPeakNotCancelable()
 		app.automationPage.NoticeIsError = true
 		return
 	}
-	app.automationPage.Notice = "已取消闲时排队任务"
+	app.automationPage.Notice = locales.AutomationStateOffPeakCancelled()
 	app.automationPage.NoticeIsError = false
 }
 

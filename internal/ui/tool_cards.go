@@ -17,6 +17,7 @@ import (
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/components"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // TodoItemParsed 待办任务解析项
@@ -163,11 +164,11 @@ func parseBashCommand(rawInput string) string {
 func terminalActionLabel(state types.ToolState) string {
 	switch state {
 	case types.ToolStatePending, types.ToolStateRunning:
-		return "执行中"
+		return locales.ToolCardRunning()
 	case types.ToolStateError:
-		return "执行失败"
+		return locales.ToolCardFailed()
 	default:
-		return "已执行"
+		return locales.ToolCardDone()
 	}
 }
 
@@ -291,7 +292,7 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		inProgressItem = todos[0].Content
 	}
 	if inProgressItem == "" {
-		inProgressItem = "待办事项更新"
+		inProgressItem = locales.ToolCardTodoUpdate()
 	}
 
 	toggleLabel := "Expand"
@@ -304,7 +305,7 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			workActionText(c, tk, "待办")
+			workActionText(c, tk, locales.ToolCardTodo())
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 			workRowTitle(c, tk, inProgressItem, false)
@@ -405,9 +406,9 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 			ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 				// 原色的文件类型图标（Material Icon Theme），对齐原版工具卡的 16px。
 				renderFileTypeIcon(c, fullPath, fileIconSizeCard)
-				badgeText := "编辑"
+				badgeText := locales.ToolCardEdit()
 				if isWrite {
-					badgeText = "新建"
+					badgeText = locales.ToolCardCreate()
 				}
 				workActionText(c, tk, badgeText)
 			})
@@ -447,11 +448,11 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 		// 右侧快捷按钮：在侧栏打开/预览
 		sideBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
-			Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label("在侧栏打开 " + fileName)
+			Background(tk.FillTertiary).Cursor(ui.CursorPointer).Label(locales.ToolCardOpenInSidePane(fileName))
 		sideBtn.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 				display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
-				display.Text(c, "在侧栏预览", display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.TextTertiary)
+				display.Text(c, locales.ToolCardPreviewInSidePane(), display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.TextTertiary)
 			})
 		})
 		if sideBtn.Clicked() {
@@ -536,11 +537,11 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	dirPath := compactDirPath(filepath.Dir(fullPath))
 	// 对齐原版：只读文件不展开海量代码，保持单行紧凑。
 	// 点击整行可在右侧 Side Pane 优雅打开文件只读预览。
-	row := workRow(c, tk, "在侧栏打开 "+fileName, false, func() {
+	row := workRow(c, tk, locales.ToolCardOpenInSidePane(fileName), false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			// 原色类型图标：截图/脚本/源码一眼可分。
 			renderFileTypeIcon(c, fullPath, fileIconSizeCard)
-			workActionText(c, tk, "查阅")
+			workActionText(c, tk, locales.ToolCardView())
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -564,7 +565,7 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 	if row.Clicked() {
 		content := tool.Output
 		if content == "" {
-			content = "// 文件内容为空"
+			content = locales.ToolCardEmptyFile()
 		}
 		app.OpenFileTab(fullPath, content)
 	}
@@ -577,17 +578,17 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 	name := strings.ToLower(tool.ToolName)
 	query := parseSearchQuery(name, tool.Input)
 	if query == "" {
-		query = "检索内容"
+		query = locales.ToolCardSearchQuery()
 	}
 
-	title := "搜索"
+	title := locales.ToolCardSearch()
 	switch name {
 	case "glob":
-		title = "文件匹配"
+		title = locales.ToolCardFileMatches()
 	case "grep":
-		title = "正则搜索"
+		title = locales.ToolCardRegexSearch()
 	case "list_files", "listfiles":
-		title = "列出目录"
+		title = locales.ToolCardListDirectory()
 	}
 
 	ui.Row(c).FillWidth().MinHeight(workRowHeight).Gap(8).PaddingX(6).Radius(tk.BorderRadiusSM).
@@ -695,7 +696,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		parsed.Query = query
 	}
 	if parsed.Query == "" {
-		parsed.Query = "联网搜索"
+		parsed.Query = locales.ToolCardWebSearch()
 	}
 	// 硬失败（参数错误、工具异常）没有 Notice 行；摘要至少给出首行原因，
 	// 避免卡片只剩一个「失败」标签却看不到发生了什么。
@@ -703,22 +704,22 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		parsed.Notice = firstNonEmptyLine(tool.Output)
 	}
 
-	statusLabel, statusColor := "完成", display.TagSuccess
+	statusLabel, statusColor := locales.ToolCardComplete(), display.TagSuccess
 	switch tool.State {
 	case types.ToolStateRunning:
-		statusLabel, statusColor = "搜索中", display.TagProcessing
+		statusLabel, statusColor = locales.ToolCardSearching(), display.TagProcessing
 	case types.ToolStateError:
-		statusLabel, statusColor = "失败", display.TagError
+		statusLabel, statusColor = locales.ToolCardFailedShort(), display.TagError
 	case types.ToolStatePending:
-		statusLabel, statusColor = "等待中", display.TagGray
+		statusLabel, statusColor = locales.ToolCardWaiting(), display.TagGray
 	}
 	if parsed.Notice != "" && tool.State != types.ToolStateError {
-		statusLabel, statusColor = "未返回结果", display.TagGray
+		statusLabel, statusColor = locales.ToolCardNoResults(), display.TagGray
 	}
 
-	toggleLabel := "展开搜索结果"
+	toggleLabel := locales.ToolCardExpandSearchResults()
 	if tool.Expanded {
-		toggleLabel = "收起搜索结果"
+		toggleLabel = locales.ToolCardCollapseSearchResults()
 	}
 
 	ui.Column(c).FillWidth().AlignItems(ui.Start).Gap(4).Padding(2, 0).Children(func() {
@@ -727,7 +728,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		summary.Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			display.Text(c, "联网搜索", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			display.Text(c, locales.ToolCardWebSearch(), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 				display.Text(c, parsed.Query, display.TextProps{
 					Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true,
@@ -737,7 +738,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 				display.Tag(c, parsed.Source, display.TagProps{Size: theme.Small, Color: display.TagBlue}).Shrink(0)
 			}
 			if len(parsed.Candidates) > 0 {
-				display.Text(c, fmt.Sprintf("%d 条", len(parsed.Candidates)), display.TextProps{
+				display.Text(c, locales.ToolCardResultCount(len(parsed.Candidates)), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 				}).Shrink(0)
 			}
@@ -839,27 +840,27 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 		}
 	}
 	if displayHost == "" {
-		displayHost = "网页内容"
+		displayHost = locales.ToolCardWebContent()
 	}
 
-	statusLabel, statusColor := "已读取", display.TagSuccess
+	statusLabel, statusColor := locales.ToolCardRead(), display.TagSuccess
 	switch {
 	case tool.State == types.ToolStateRunning:
-		statusLabel, statusColor = "读取中", display.TagProcessing
+		statusLabel, statusColor = locales.ToolCardReading(), display.TagProcessing
 	case tool.State == types.ToolStateError:
-		statusLabel, statusColor = "失败", display.TagError
+		statusLabel, statusColor = locales.ToolCardFailedShort(), display.TagError
 	case strings.Contains(tool.Output, "[Cache Hit"):
-		statusLabel, statusColor = "缓存命中", display.TagBlue
+		statusLabel, statusColor = locales.ToolCardCacheHit(), display.TagBlue
 	case strings.Contains(tool.Output, "DeepSeek Fetch fallback"):
-		statusLabel, statusColor = "DeepSeek 兜底", display.TagBlue
+		statusLabel, statusColor = locales.ToolCardDeepSeekFallback(), display.TagBlue
 	case strings.Contains(tool.Output, "Tavily Extract fallback"):
-		statusLabel, statusColor = "Tavily 兜底", display.TagBlue
+		statusLabel, statusColor = locales.ToolCardTavilyFallback(), display.TagBlue
 	}
 
 	bodyText := webFetchBody(tool.Output)
-	toggleLabel := "展开网页正文"
+	toggleLabel := locales.ToolCardExpandWebContent()
 	if tool.Expanded {
-		toggleLabel = "收起网页正文"
+		toggleLabel = locales.ToolCardCollapseWebContent()
 	}
 
 	ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(2).Children(func() {
@@ -869,7 +870,7 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 			summary.Children(func() {
 				display.Icon(c, lucide.Globe(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextTertiary)
-				display.Text(c, "读取网页", display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				display.Text(c, locales.ToolCardReadWebPage(), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
 				ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 					display.Text(c, displayHost, display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true,
@@ -886,12 +887,12 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 			}
 			if bodyText != "" && tool.State != types.ToolStateError {
 				openBtn := ui.ButtonBase(c).Height(24).PaddingX(6).Radius(tk.BorderRadiusSM).
-					Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label("在侧栏查看本次抓到的正文")
+					Background(tk.FillQuaternary).Cursor(ui.CursorPointer).Label(locales.ToolCardViewFetchedContent())
 				openBtn.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).
 							TextColor(tk.TextSecondary)
-						display.Text(c, "在侧栏查看正文", display.TextProps{
+						display.Text(c, locales.ToolCardViewContent(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 						})
 					})
@@ -986,7 +987,7 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 					FontSize: FontCaption, Rows: 1,
 				}).TextColor(tk.TextTertiary)
 			} else {
-				workActionText(c, tk, "终端")
+				workActionText(c, tk, locales.ToolCardTerminal())
 			}
 		})
 
@@ -1017,9 +1018,9 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 
 	// 终端输出沿用会话代码块的 Lobe 卡片：同一圆角、浅填充与等宽排版，
 	// 去掉以前那套写死的 macOS 窗标 + 深色终端皮，深浅主题下都能融进对话。
-	outputLabel := "终端输出"
+	outputLabel := locales.ToolCardTerminalOutput()
 	if liveView {
-		outputLabel = "实时输出"
+		outputLabel = locales.ToolCardLiveOutput()
 	}
 	if tool.Expanded && strings.TrimSpace(output) != "" {
 		workBody(c, tk, func() {
@@ -1070,11 +1071,11 @@ func (app *ChatApp) terminalCommandView(c *ui.Context, cmd string, open bool) te
 	lines := estimateVisualLines(cmd, width)
 	state := terminalCommandViewState{
 		overflowing: lines > terminalCommandCollapseThreshold,
-		toggleLabel: "展开命令",
+		toggleLabel: locales.ToolCardExpandCommand(),
 		promptInset: terminalCommandPromptWidth,
 	}
 	if open {
-		state.toggleLabel = "收起"
+		state.toggleLabel = locales.ToolCardCollapse()
 	}
 	if !state.overflowing {
 		// 短命令：既不截断也不滚动，保持改造前的单块回显。
@@ -1159,17 +1160,17 @@ func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *To
 			ui.Spacer(c)
 
 			copyBtn := ui.ButtonBase(c).Row().Gap(4).Padding(2, 6).Radius(4).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("复制终端输出")
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(locales.ToolCardCopyTerminalOutput())
 			if copyBtn.Hovered() {
 				copyBtn.Background(tk.FillTertiary)
 			}
 			copyBtn.Children(func() {
 				display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(tk.TextSecondary)
-				ui.Text(c, "复制").FontSize(FontCaption).TextColor(tk.TextSecondary)
+				ui.Text(c, locales.ToolCardCopy()).FontSize(FontCaption).TextColor(tk.TextSecondary)
 			})
 			if copyBtn.Clicked() {
 				c.WriteClipboard(cmd + "\n" + output)
-				app.StatusMessage = "已复制终端输出"
+				app.StatusMessage = locales.ToolCardTerminalOutputCopied()
 			}
 		})
 

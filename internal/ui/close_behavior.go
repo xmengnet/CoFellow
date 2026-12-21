@@ -17,6 +17,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // CloseConfirmOpen 是「首次关闭询问」弹窗的开关。
@@ -68,7 +69,7 @@ func (app *ChatApp) SetCloseBehavior(action string) {
 	}
 	cfg.Behavior.CloseAction = action
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存关闭行为失败", err.Error())
+		app.toast(feedback.ToastError, locales.CloseBehaviorSaveFailed(), err.Error())
 		return
 	}
 
@@ -112,21 +113,21 @@ func (app *ChatApp) renderCloseBehaviorConfirm(c *ui.Context) {
 	// 不触发 OnCloseChoiceResolved（宿主据此判定「未选」）。
 	appModal(c, &app.closeConfirm.Open, 420, func() {
 		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			display.Text(c, "关闭主窗口时", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.CloseBehaviorTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
 			// 只留一句后果说明。原先三层灰字（「每次关闭都按此设置执行…」+
 			// 按钮下方再补一句后果）在小弹窗里堆成一片，读起来碎而啰嗦。
 			// 「最小化」的真实含义必须讲清楚，所以保留这条最有用的一句。
 			display.Text(c,
-				"最小化后留在状态栏，任务继续运行；退出会结束所有任务。",
+				locales.CloseBehaviorConfirmDescription(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-				if action.Button(c, "最小化窗口", action.ButtonProps{
+				if action.Button(c, locales.CloseBehaviorMinimize(), action.ButtonProps{
 					Variant: action.Primary, Size: theme.Middle,
 				}).Clicked() {
 					app.setCloseChoiceFromConfirm(config.CloseActionMinimize)
 				}
-				if action.Button(c, "退出 CoFellow", action.ButtonProps{
+				if action.Button(c, locales.CloseBehaviorQuit(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					app.setCloseChoiceFromConfirm(config.CloseActionQuit)
@@ -157,7 +158,7 @@ func (app *ChatApp) setCloseChoiceFromConfirm(action string) {
 	app.mu.Unlock()
 
 	if err != nil {
-		app.toast(feedback.ToastWarning, "关闭行为未能保存", "本次按你的选择执行，下次关闭会再问一次")
+		app.toast(feedback.ToastWarning, locales.CloseBehaviorNotSaved(), locales.CloseBehaviorNotSavedDetail())
 	}
 	// 回调放在锁外：宿主实现会操作窗口（Hide / Quit），不能持 UI 锁。
 	if cb != nil {
@@ -185,9 +186,9 @@ func (app *ChatApp) renderCloseBehaviorSettings(c *ui.Context, tk *theme.Tokens)
 	current := app.SettingsDraft.CloseAction
 	app.mu.Unlock()
 
-	settingsCardGroup(c, tk, "应用行为", "", func() {
-		settingsCardRow(c, "关闭主窗口时",
-			"每次关闭都按此设置执行；最小化后 CoFellow 留在状态栏，正在跑的任务继续执行。", func() {
+	settingsCardGroup(c, tk, locales.CloseBehaviorSettingsGroup(), "", func() {
+		settingsCardRow(c, locales.CloseBehaviorTitle(),
+			locales.CloseBehaviorSettingsDescription(), func() {
 				app.renderCloseActionSegmented(c, current)
 			})
 	})
@@ -197,7 +198,11 @@ func (app *ChatApp) renderCloseBehaviorSettings(c *ui.Context, tk *theme.Tokens)
 //
 // 文案集中在一处：设置页与「首次关闭询问弹窗」展示同一组选项，
 // 两处各自手写字符串容易在改动时不同步。
-var closeActionOptions = []string{"最小化窗口", "退出 CoFellow"}
+//
+// 用函数而不是包级变量：包级变量会在 init 时把当时的语言固化下来。
+func closeActionOptions() []string {
+	return []string{locales.CloseBehaviorMinimize(), locales.CloseBehaviorQuit()}
+}
 
 // closeActionValues 是分段控件的取值，与 closeActionOptions 一一对应。
 var closeActionValues = []string{config.CloseActionMinimize, config.CloseActionQuit}
@@ -221,7 +226,7 @@ func (app *ChatApp) renderCloseActionSegmented(c *ui.Context, current string) {
 	}
 
 	before := selected
-	action.Segmented(c, &selected, closeActionOptions,
+	action.Segmented(c, &selected, closeActionOptions(),
 		action.SegmentedProps{Size: theme.Small})
 	if selected != before && selected >= 0 && selected < len(closeActionValues) {
 		app.SetCloseBehavior(closeActionValues[selected])

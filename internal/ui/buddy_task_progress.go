@@ -11,6 +11,7 @@ import (
 
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // buddy_task_progress.go：伙伴委派任务的实时进度 fold 与落盘快照。
@@ -198,7 +199,7 @@ func buddyTaskFoldEvent(live *buddyTaskLive, ev types.TurnEvent) (changed, persi
 		}
 		if live.status == buddy.TaskRunRunning && live.phase != "thinking" {
 			live.phase = "thinking"
-			live.activity = "思考中…"
+			live.activity = locales.BuddyTaskActivityThinking()
 			live.activityCode = false
 			changed = true
 		}
@@ -223,7 +224,7 @@ func buddyTaskFoldEvent(live *buddyTaskLive, ev types.TurnEvent) (changed, persi
 		}
 		if live.status == buddy.TaskRunRunning && live.phase != "generating" {
 			live.phase = "generating"
-			live.activity = "生成回答…"
+			live.activity = locales.BuddyTaskActivityGenerating()
 			live.activityCode = false
 			changed = true
 		}
@@ -271,21 +272,21 @@ func buddyTaskFoldEvent(live *buddyTaskLive, ev types.TurnEvent) (changed, persi
 		live.status = buddy.TaskRunAwaiting
 		tool := strings.TrimSpace(p.ToolName)
 		if tool == "" {
-			tool = "工具"
+			tool = locales.BuddyTaskToolFallback()
 		}
-		live.activity = tool + " 需要确认"
+		live.activity = locales.BuddyTaskToolNeedsConfirm(tool)
 		live.activityCode = false
 		live.updatedAt = now
 		return true, true
 	case types.EventQuestionAsked:
 		live.status = buddy.TaskRunAwaiting
-		live.activity = "等待回答"
+		live.activity = locales.BuddyTaskWaitingAnswer()
 		live.activityCode = false
 		live.updatedAt = now
 		return true, true
 	case types.EventPlanApprovalAsked:
 		live.status = buddy.TaskRunAwaiting
-		live.activity = "等待方案批准"
+		live.activity = locales.BuddyTaskWaitingPlanApproval()
 		live.activityCode = false
 		live.updatedAt = now
 		return true, true
@@ -334,18 +335,18 @@ func buddyRetryActivity(p types.RetryingPayload) string {
 		if secs < 1 {
 			secs = 1
 		}
-		wait = fmt.Sprintf("，%ds 后重试", secs)
+		wait = locales.BuddyTaskRetryWait(secs)
 	}
-	reason := "请求失败"
+	reason := locales.BuddyTaskReasonRequestFailed()
 	switch {
 	case p.StatusCode == 429:
-		reason = "模型限流"
+		reason = locales.BuddyTaskReasonRateLimited()
 	case p.Kind == "stream_recovery":
-		reason = "响应流中断"
+		reason = locales.BuddyTaskReasonStreamInterrupted()
 	case p.StatusCode >= 500:
-		reason = "上游异常"
+		reason = locales.BuddyTaskReasonUpstreamError()
 	}
-	return fmt.Sprintf("%s%s（第 %d 次）", reason, wait, attempt)
+	return locales.BuddyTaskRetryActivity(reason, wait, attempt)
 }
 
 func eventTime(ev types.TurnEvent) time.Time {
@@ -456,21 +457,21 @@ func (v buddyTaskView) active() bool {
 func (v buddyTaskView) statusLabel() string {
 	switch v.Status {
 	case buddy.TaskRunQueued:
-		return "排队中"
+		return locales.BuddyTaskStatusQueued()
 	case buddy.TaskRunRunning:
-		return "进行中"
+		return locales.BuddyTaskStatusRunning()
 	case buddy.TaskRunAwaiting:
-		return "等待确认"
+		return locales.BuddyTaskStatusAwaiting()
 	case buddy.TaskRunRetrying:
-		return "重试中"
+		return locales.BuddyTaskStatusRetrying()
 	case buddy.TaskRunCompleted:
-		return "已完成"
+		return locales.BuddyTaskStatusCompleted()
 	case buddy.TaskRunFailed:
-		return "失败"
+		return locales.BuddyTaskStatusFailed()
 	case buddy.TaskRunStopped:
-		return "已停止"
+		return locales.BuddyTaskStatusStopped()
 	default:
-		return "进行中"
+		return locales.BuddyTaskStatusRunning()
 	}
 }
 
@@ -494,19 +495,19 @@ func (v buddyTaskView) accentColor(tk *theme.Tokens) ui.Color {
 func (v buddyTaskView) bodyText() string {
 	switch v.Status {
 	case buddy.TaskRunQueued:
-		return "等待前面的任务结束…"
+		return locales.BuddyTaskBodyQueued()
 	case buddy.TaskRunFailed:
 		if strings.TrimSpace(v.Error) != "" {
-			return "本轮失败：" + v.Error
+			return locales.BuddyTaskBodyFailedDetail(v.Error)
 		}
-		return "本轮失败"
+		return locales.BuddyTaskBodyFailed()
 	case buddy.TaskRunStopped:
-		return "已停止本轮"
+		return locales.BuddyTaskBodyStopped()
 	case buddy.TaskRunCompleted:
 		if !v.Reported {
-			return "已完成（未回报）"
+			return locales.BuddyTaskBodyCompletedUnreported()
 		}
-		return "已完成"
+		return locales.BuddyTaskStatusCompleted()
 	}
 	return v.Activity
 }
@@ -515,7 +516,7 @@ func (v buddyTaskView) bodyText() string {
 func (v buddyTaskView) metaText() string {
 	var parts []string
 	if v.active() && v.Step > 0 {
-		parts = append(parts, fmt.Sprintf("%d 步", v.Step))
+		parts = append(parts, locales.BuddyTaskStepCount(v.Step))
 	}
 	if v.Elapsed >= time.Second {
 		parts = append(parts, shortDuration(v.Elapsed))
@@ -710,7 +711,7 @@ func (app *ChatApp) composeBuddyTaskViews(buddyID string) []buddyTaskView {
 			}
 		}
 		if v.Title == "" {
-			v.Title = "未命名任务"
+			v.Title = locales.BuddyTaskUntitled()
 		}
 		if v.Status == "" {
 			v.Status = buddy.TaskRunQueued
@@ -731,7 +732,7 @@ func (app *ChatApp) composeBuddyTaskViews(buddyID string) []buddyTaskView {
 		case awaiting:
 			v.Status = buddy.TaskRunAwaiting
 			if v.Activity == "" {
-				v.Activity = "等待你确认"
+				v.Activity = locales.BuddyTaskAwaitingYou()
 			}
 			v.ActivityCode = false
 		case running:

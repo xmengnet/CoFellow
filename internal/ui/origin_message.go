@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -12,6 +11,7 @@ import (
 
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // origin_message.go：跨会话消息（伙伴派活 / 委派回报）的来源卡。
@@ -132,17 +132,17 @@ func originCardSummary(lines []string) string {
 			return t
 		}
 	}
-	return "（伙伴回报）"
+	return locales.OriginMessageBuddyReportFallback()
 }
 
 // renderOriginCollapseCapsule 渲染圆角胶囊形的展开/收起按钮。
 //
 // 与正文同一行右侧排列：胶囊不另起一行，避免「折叠省下的高度又被按钮吃回去」。
 func (app *ChatApp) renderOriginCollapseCapsule(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, collapsed bool, totalRunes int) {
-	label := fmt.Sprintf("展开全部（共 %s）", humanizeRunes(totalRunes))
+	label := locales.OriginMessageExpandAll(humanizeRunes(totalRunes))
 	icon := lucide.ChevronDown()
 	if !collapsed {
-		label = "收起"
+		label = locales.OriginMessageCollapse()
 		icon = lucide.ChevronUp()
 	}
 	ui.Row(c).Padding(4, 0, 0, 0).Children(func() {
@@ -210,14 +210,14 @@ func (app *ChatApp) renderOriginCardHeader(c *ui.Context, tk *theme.Tokens, m *C
 		}
 		ui.Spacer(c)
 		jump := ui.ButtonBase(c).Row().Gap(3).Padding(2, 4, 2, 4).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).Label("打开来源会话")
+			Cursor(ui.CursorPointer).Label(locales.OriginMessageOpenSourceSession())
 		jump.Children(func() {
 			color := tk.TextTertiary
 			if jump.Hovered() {
 				color = tk.Text
 			}
 			display.Icon(c, lucide.ArrowUpRight(), display.IconProps{Size: 12}).TextColor(color)
-			display.Text(c, "查看", display.TextProps{FontSize: FontSmall}).TextColor(color)
+			display.Text(c, locales.OriginMessageView(), display.TextProps{FontSize: FontSmall}).TextColor(color)
 		})
 		if jump.Clicked() {
 			app.SelectSession(origin.SessionID)
@@ -240,17 +240,17 @@ func originCardLabels(origin *types.MessageOrigin) (label, detail string) {
 			name = strings.TrimSpace(origin.SessionTitle)
 		}
 		if name == "" {
-			return "伙伴派来的任务", ""
+			return locales.OriginMessageBuddyDispatchFallback(), ""
 		}
-		return name, "由伙伴派来的任务"
+		return name, locales.OriginMessageBuddyDispatchDetail()
 	case types.OriginKindBuddyReport:
 		title := strings.TrimSpace(origin.SessionTitle)
 		if title == "" {
-			return "任务回报", ""
+			return locales.OriginMessageBuddyReportTitle(), ""
 		}
-		return "任务「" + title + "」", "回报结果"
+		return locales.OriginMessageBuddyReportTask(title), locales.OriginMessageBuddyReportDetail()
 	default:
-		return "来自其他会话", ""
+		return locales.OriginMessageOtherSession(), ""
 	}
 }
 

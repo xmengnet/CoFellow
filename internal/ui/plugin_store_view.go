@@ -23,6 +23,7 @@ import (
 	"liyp.cc/cofellow/internal/plugin"
 	"liyp.cc/cofellow/internal/skills"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 商店列表几何：内容列上限、卡片内边距与图标尺寸，对齐原版视觉比例。
@@ -86,20 +87,20 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 			}).Justify(ui.Start).Label("Back to store")
 			back.Children(func() {
 				display.Icon(c, lucide.ChevronLeft(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-				display.Text(c, "插件市场", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+				display.Text(c, locales.ShellPluginMarket(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 			if back.Clicked() {
 				app.PluginStoreState.ViewMode = PluginViewStore
 			}
 		} else {
-			display.Text(c, "插件市场", display.TextProps{FontSize: FontPage, Strong: true})
+			display.Text(c, locales.ShellPluginMarket(), display.TextProps{FontSize: FontPage, Strong: true})
 		}
 
 		ui.Spacer(c)
 
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			// 刷新：重新从磁盘装载真实市场目录
-			app.pluginHeaderIconButton(c, lucide.RefreshCw(), "刷新市场目录", func() {
+			app.pluginHeaderIconButton(c, lucide.RefreshCw(), locales.PluginStoreRefreshCatalog(), func() {
 				if len(app.PluginStoreState.Catalogs) == 0 {
 					// 本地没有任何目录快照：去公开源拉
 					app.FetchCatalogs()
@@ -111,15 +112,15 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 					official = len(catalog.Plugins)
 				}
 				if official == 0 {
-					app.flashError("官方市场目录缺失，本地没有可用的插件条目")
+					app.flashError(locales.PluginStoreOfficialCatalogMissingNoEntries())
 					return
 				}
-				app.flashSuccess("市场目录已刷新",
-					fmt.Sprintf("%d 个市场，官方市场 %d 个插件", len(app.PluginStoreState.Catalogs), official))
+				app.flashSuccess(locales.PluginStoreCatalogRefreshed(),
+					locales.PluginStoreMarketSummary(len(app.PluginStoreState.Catalogs), official))
 			})
 
 			// 市场源：管理当前接入的市场（查看 / 单独刷新 / 删除）
-			if app.pluginHeaderTextButton(c, "市场源", nil, false).Clicked() {
+			if app.pluginHeaderTextButton(c, locales.PluginStoreSources(), nil, false).Clicked() {
 				app.PluginStoreState.SourcesOpen = !app.PluginStoreState.SourcesOpen
 			}
 
@@ -127,7 +128,7 @@ func (app *ChatApp) renderPluginStoreHeader(c *ui.Context) {
 			app.renderAddMenu(c)
 
 			// 插件管理：高对比强调按钮
-			if app.pluginHeaderTextButton(c, "插件管理", nil, true).Clicked() {
+			if app.pluginHeaderTextButton(c, locales.PluginStoreManage(), nil, true).Clicked() {
 				app.PluginStoreState.ViewMode = PluginViewManage
 			}
 		})
@@ -143,15 +144,15 @@ func (app *ChatApp) renderAddMenu(c *ui.Context) {
 
 	chosen := overlay.DropdownMenu(c, &app.PluginStoreState.AddMenuOpen,
 		overlay.DropdownMenuProps{Items: []overlay.MenuItem{
-			{Key: "create", Label: "创建插件", Icon: lucide.WandSparkles()},
-			{Key: "add-market", Label: "添加插件市场", Icon: lucide.Plus()},
+			{Key: "create", Label: locales.PluginStoreCreatePlugin(), Icon: lucide.WandSparkles()},
+			{Key: "add-market", Label: locales.PluginStoreAddMarket(), Icon: lucide.Plus()},
 		}},
 		func(t ui.Element) {
 			btn := action.StyleButton(c, t, "", action.ButtonProps{
 				Variant: action.Filled, Size: theme.Middle,
 			}).Label("Plugin sources menu")
 			btn.Children(func() {
-				display.Text(c, "添加", display.TextProps{FontSize: FontBody})
+				display.Text(c, locales.CommonAdd(), display.TextProps{FontSize: FontBody})
 				display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
 			})
 		})
@@ -176,9 +177,9 @@ func (app *ChatApp) renderMarketplaceSourcesModal(c *ui.Context) {
 
 	appModal(c, &app.PluginStoreState.SourcesOpen, 520, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			display.Text(c, "市场源", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.PluginStoreSources(), display.TextProps{FontSize: FontTitle, Strong: true})
 			closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-				Label: "关闭市场源", Tip: "关闭", Size: iconBtnSmall,
+				Label: locales.PluginStoreCloseSources(), Tip: locales.CommonClose(), Size: iconBtnSmall,
 			})
 			if closeBtn.Clicked() {
 				app.PluginStoreState.SourcesOpen = false
@@ -187,7 +188,7 @@ func (app *ChatApp) renderMarketplaceSourcesModal(c *ui.Context) {
 
 		sources := app.MarketplaceSources()
 		if len(sources) == 0 {
-			display.Text(c, "还没有接入任何市场源", display.TextProps{
+			display.Text(c, locales.PluginStoreNoSources(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall,
 			})
 			return
@@ -214,9 +215,9 @@ func (app *ChatApp) renderMarketplaceSourceRow(c *ui.Context, tk *theme.Tokens, 
 
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
 			if app.PluginStoreState.RefreshingSource == src.ID {
-				display.Text(c, "刷新中…", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				display.Text(c, locales.PluginStoreRefreshing(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 			} else if btn := iconButton(c, lucide.RefreshCw(), iconButtonProps{
-				Label: "Refresh source " + src.ID, Tip: "刷新这个市场源", Size: iconBtnSmall,
+				Label: "Refresh source " + src.ID, Tip: locales.PluginStoreRefreshThisSource(), Size: iconBtnSmall,
 			}); btn.Clicked() {
 				app.RefreshMarketplaceSource(src.ID)
 			}
@@ -224,7 +225,7 @@ func (app *ChatApp) renderMarketplaceSourceRow(c *ui.Context, tk *theme.Tokens, 
 			// 官方内置源不可删除：删掉就没有任何插件可装了。
 			if src.Removable {
 				if btn := iconButton(c, lucide.Trash2(), iconButtonProps{
-					Label: "Remove source " + src.ID, Tip: "删除这个市场源",
+					Label: "Remove source " + src.ID, Tip: locales.PluginStoreRemoveThisSource(),
 					Size: iconBtnSmall, Danger: true,
 				}); btn.Clicked() {
 					app.RemoveMarketplaceSource(src.ID)
@@ -236,9 +237,9 @@ func (app *ChatApp) renderMarketplaceSourceRow(c *ui.Context, tk *theme.Tokens, 
 
 // marketplaceSourceSubtitle 拼「N 个插件 · 更新于 …」。
 func marketplaceSourceSubtitle(src MarketplaceSourceItem) string {
-	parts := []string{fmt.Sprintf("%d 个插件", src.PluginCount)}
+	parts := []string{locales.PluginStorePluginCount(src.PluginCount)}
 	if ts := strings.TrimSpace(src.LastUpdated); ts != "" {
-		parts = append(parts, "更新于 "+formatMarketplaceTime(ts))
+		parts = append(parts, locales.PluginStoreUpdatedAt(formatMarketplaceTime(ts)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -260,17 +261,17 @@ func (app *ChatApp) renderAddMarketModal(c *ui.Context) {
 	state := &app.PluginStoreState
 
 	appModal(c, &state.AddMarketOpen, 460, func() {
-		display.Text(c, "添加插件市场", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "填写市场目录地址、GitHub 仓库（owner/repo）或本机绝对路径。添加后会立即读取一次目录。",
+		display.Text(c, locales.PluginStoreAddMarket(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.PluginStoreAddMarketHint(),
 			display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 		address := ui.TextInput(c, &state.AddMarketURL).FillWidth().Height(36).
 			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("https://…/marketplace.json 或 owner/repo").AutoFocus()
+			Border(1, tk.Border).Placeholder(locales.PluginStoreAddressPlaceholder()).AutoFocus()
 
 		idInput := ui.TextInput(c, &state.AddMarketID).FillWidth().Height(36).
 			Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-			Border(1, tk.Border).Placeholder("市场 id（留空自动推导）")
+			Border(1, tk.Border).Placeholder(locales.PluginStoreMarketIDPlaceholder())
 
 		if state.AddMarketError != "" {
 			display.Text(c, state.AddMarketError, display.TextProps{
@@ -289,12 +290,12 @@ func (app *ChatApp) renderAddMarketModal(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.CloseAddMarketModal()
 			}
-			label := "添加"
+			label := locales.CommonAdd()
 			if state.AddMarketBusy {
-				label = "正在读取…"
+				label = locales.PluginStoreReading()
 			}
 			if action.Button(c, label, action.ButtonProps{Variant: action.Primary}).Clicked() {
 				submit()
@@ -312,8 +313,8 @@ func (app *ChatApp) OpenPluginCreator() {
 		return
 	}
 	if !app.skillAvailable("plugin-creator") {
-		app.toast(feedback.ToastWarning, "未启用插件生成器",
-			"请在设置 → 插件 中启用「CoFellow 插件生成器」")
+		app.toast(feedback.ToastWarning, locales.PluginStorePluginCreatorDisabled(),
+			locales.PluginStoreEnablePluginCreatorHint())
 		return
 	}
 	app.CloseSettings()
@@ -321,8 +322,8 @@ func (app *ChatApp) OpenPluginCreator() {
 	app.Input = "$plugin-creator "
 	app.pendingCaret = len(app.Input)
 	app.pendingCaretSet = true
-	app.StatusMessage = "使用 plugin-creator 创建插件"
-	app.toast(feedback.ToastInfo, "已打开创建插件草稿", "描述你要做的插件，Agent 会生成清单与目录")
+	app.StatusMessage = locales.PluginStoreCreatingPluginStatus()
+	app.toast(feedback.ToastInfo, locales.PluginStoreCreatorDraftOpened(), locales.PluginStoreCreatorDraftHint())
 }
 
 // pluginHeaderIconButton 顶栏方形图标按钮。
@@ -379,7 +380,7 @@ func (app *ChatApp) renderPluginStoreNotice(c *ui.Context) {
 		})
 		ui.Spacer(c)
 		closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-			Label: "Dismiss notice", Tip: "关闭提示", Size: iconBtnSmall,
+			Label: "Dismiss notice", Tip: locales.PluginStoreDismissNotice(), Size: iconBtnSmall,
 		})
 		if closeBtn.Clicked() {
 			app.PluginStoreState.StatusNotice = ""
@@ -399,7 +400,7 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 			field.Input(c, &app.PluginStoreState.SearchQuery, field.InputProps{
 				Variant:     field.InputFilled,
 				Size:        formFieldSize,
-				Placeholder: "搜索插件",
+				Placeholder: locales.PluginStoreSearchPlugins(),
 				Prefix:      lucide.Search(),
 			})
 		})
@@ -414,7 +415,7 @@ func (app *ChatApp) renderPluginListView(c *ui.Context) {
 		if diagnostic := app.PluginStoreState.CatalogDiagnostic(); diagnostic != "" {
 			app.renderPluginCatalogMissing(c, diagnostic)
 		} else {
-			app.renderPluginStoreEmpty(c, "没有匹配的插件")
+			app.renderPluginStoreEmpty(c, locales.PluginStoreNoMatchingPlugins())
 		}
 		return
 	}
@@ -454,9 +455,9 @@ func (app *ChatApp) renderCategoryFilter(c *ui.Context) {
 	app.renderCategoryChips(c, shown, selected)
 
 	if limit < len(available) {
-		label := fmt.Sprintf("更多分类（+%d）", len(available)-limit)
+		label := locales.PluginStoreMoreCategories(len(available) - limit)
 		if state.CategoryExpanded {
-			label = "收起分类"
+			label = locales.PluginStoreCollapseCategories()
 		}
 		if app.pluginSmallButton(c, label, "Toggle categories").Clicked() {
 			state.CategoryExpanded = !state.CategoryExpanded
@@ -510,9 +511,9 @@ func (app *ChatApp) renderIncompatibleNotice(c *ui.Context) {
 		return
 	}
 
-	label := fmt.Sprintf("已隐藏 %d 个与 ZCode 强耦合、当前不可用的插件", hidden)
+	label := locales.PluginStoreHiddenIncompatible(hidden)
 	if state.ShowIncompatible {
-		label = "以下条目标记为不可用：依赖 ZCode 宿主或前端协议，安装后无法运行"
+		label = locales.PluginStoreIncompatibleShown()
 	}
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -520,9 +521,9 @@ func (app *ChatApp) renderIncompatibleNotice(c *ui.Context) {
 			Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
 		})
 		ui.Spacer(c)
-		buttonLabel := "显示不可用条目"
+		buttonLabel := locales.PluginStoreShowIncompatible()
 		if state.ShowIncompatible {
-			buttonLabel = "隐藏不可用条目"
+			buttonLabel = locales.PluginStoreHideIncompatible()
 		}
 		if app.pluginSmallButton(c, buttonLabel, buttonLabel).Clicked() {
 			state.ShowIncompatible = !state.ShowIncompatible
@@ -571,7 +572,7 @@ func (app *ChatApp) renderPluginSection(c *ui.Context, section PluginSection) {
 func (app *ChatApp) renderSectionHeader(c *ui.Context, section PluginSection) {
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).AlignItems(ui.Baseline).Gap(6).Children(func() {
-			display.Text(c, section.Name, display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, pluginSectionLabel(section.Name), display.TextProps{FontSize: FontTitle, Strong: true})
 			display.Text(c, fmt.Sprintf("%d", section.Total), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontBody,
 			})
@@ -583,17 +584,18 @@ func (app *ChatApp) renderSectionHeader(c *ui.Context, section PluginSection) {
 // renderSectionFooter 底部操作行：「显示更多（还剩 N）」+ 收起/展开。
 func (app *ChatApp) renderSectionFooter(c *ui.Context, section PluginSection) {
 	name := section.Name
-	collapseLabel := "收起"
+	label := pluginSectionLabel(name)
+	collapseLabel := locales.CommonLess()
 	if section.Collapsed {
-		collapseLabel = "展开"
+		collapseLabel = locales.CommonExpand()
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 		if !section.Collapsed && section.HasMore {
 			remaining := section.Total - len(section.Items)
 			more := action.StyleButton(c, ui.ButtonBase(c),
-				fmt.Sprintf("显示更多（还剩 %d）", remaining), action.ButtonProps{
+				locales.PluginStoreShowMoreRemaining(remaining), action.ButtonProps{
 					Variant: action.Filled, Size: theme.Small,
-				}).Label("Show more " + name)
+				}).Label("Show more " + label)
 			if more.Clicked() {
 				app.PluginStoreState.ShowMoreSection(name)
 			}
@@ -601,7 +603,7 @@ func (app *ChatApp) renderSectionFooter(c *ui.Context, section PluginSection) {
 
 		toggle := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 			Variant: action.Text, Size: theme.Small,
-		}).Label("Toggle section " + name)
+		}).Label("Toggle section " + label)
 		toggle.Children(func() {
 			display.Text(c, collapseLabel, display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 		})
@@ -663,19 +665,19 @@ func (app *ChatApp) renderFeaturedRow(c *ui.Context, item sourcedEntry) {
 		ui.Column(c).Shrink(0).Justify(ui.Center).Children(func() {
 			switch {
 			case item.Incompatible:
-				display.Tag(c, "不可用", display.TagProps{
+				display.Tag(c, locales.PluginStoreUnavailable(), display.TagProps{
 					Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
 				})
 			case isInstalled:
 				if entryUpdateAvailable(entry, installed) {
-					if app.pluginSmallButton(c, "更新", "Update "+displayNameOf(entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsUpdate(), "Update "+displayNameOf(entry)).Clicked() {
 						app.UpdatePlugin(entry)
 					}
-				} else if app.pluginSmallButton(c, "打开", "Open "+displayNameOf(entry)).Clicked() {
+				} else if app.pluginSmallButton(c, locales.CommonOpen(), "Open "+displayNameOf(entry)).Clicked() {
 					app.openPluginSurface(entry)
 				}
 			default:
-				if app.pluginSmallButton(c, "安装", "Install "+displayNameOf(entry)).Clicked() {
+				if app.pluginSmallButton(c, locales.PluginStoreInstall(), "Install "+displayNameOf(entry)).Clicked() {
 					app.InstallPlugin(entry)
 				}
 			}
@@ -729,7 +731,7 @@ func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 				if item.Incompatible {
 					// 「不可用」是事实而非建议：条目在这个运行时里没有执行底座，
 					// 装上只会得到空投影，所以不给安装入口。
-					display.Tag(c, "不可用", display.TagProps{
+					display.Tag(c, locales.PluginStoreUnavailable(), display.TagProps{
 						Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
 					})
 				}
@@ -743,28 +745,28 @@ func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
 			switch {
 			case app.PluginStoreState.InstallingID == entry.Name:
-				label := "安装中…"
+				label := locales.PluginStoreInstallingShort()
 				if app.PluginStoreState.UpdatingID == entry.Name {
-					label = "更新中…"
+					label = locales.PluginStoreUpdatingShort()
 				}
 				display.Text(c, label, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 
 			case item.Incompatible:
 				// 已装上的历史条目留一个卸载出口；开关与更新都没有意义。
 				if isInstalled {
-					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsUninstall(), "Uninstall "+displayNameOf(entry)).Clicked() {
 						app.UninstallPlugin(installed.ID)
 					}
 				}
 
 			case isInstalled:
 				if entryUpdateAvailable(entry, installed) {
-					if app.pluginSmallButton(c, "更新", "Update "+displayNameOf(entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsUpdate(), "Update "+displayNameOf(entry)).Clicked() {
 						app.UpdatePlugin(entry)
 					}
 				}
 				if openable(entry) && installed.Enabled {
-					if app.pluginSmallButton(c, "打开", "Open "+displayNameOf(entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.CommonOpen(), "Open "+displayNameOf(entry)).Clicked() {
 						app.openPluginSurface(entry)
 					}
 				}
@@ -776,7 +778,7 @@ func (app *ChatApp) renderPluginRow(c *ui.Context, item sourcedEntry) {
 				}
 
 			default:
-				if app.pluginSmallButton(c, "安装", "Install "+displayNameOf(entry)).Clicked() {
+				if app.pluginSmallButton(c, locales.PluginStoreInstall(), "Install "+displayNameOf(entry)).Clicked() {
 					app.InstallPlugin(entry)
 				}
 			}
@@ -810,18 +812,18 @@ func (app *ChatApp) renderPluginCatalogMissing(c *ui.Context, diagnostic string)
 	ui.Column(c).FillWidth().Padding(28, 24).Radius(12).
 		Background(tk.FillTertiary).AlignItems(ui.Center).Gap(10).Children(func() {
 		display.Icon(c, lucide.Blocks(), display.IconProps{Size: 30}).TextColor(tk.TextTertiary)
-		display.Text(c, "还没有可用的插件市场目录", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.PluginStoreNoCatalog(), display.TextProps{FontSize: FontTitle, Strong: true})
 		display.Text(c, diagnostic, display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
-		display.Text(c, "可拉取两个公开源：ZCode 官方市场（CDN）与 Claude Code 官方市场（GitHub）。",
+		display.Text(c, locales.PluginStoreFetchSourcesHint(),
 			display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 
 		if app.PluginStoreState.IsFetchingCatalogs {
-			display.Text(c, "正在拉取…", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+			display.Text(c, locales.PluginStoreFetching(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			return
 		}
-		if app.pluginPrimaryButton(c, "拉取市场目录", "Fetch marketplaces").Clicked() {
+		if app.pluginPrimaryButton(c, locales.PluginStoreFetchCatalogs(), "Fetch marketplaces").Clicked() {
 			app.FetchCatalogs()
 		}
 	})
@@ -943,24 +945,24 @@ func (app *ChatApp) renderPluginMetaRow(c *ui.Context, entry plugin.MarketplaceE
 
 	var policies []pluginMetaItem
 	if author := strings.TrimSpace(entry.Author); author != "" {
-		policies = append(policies, pluginMetaItem{Label: "作者", Value: author})
+		policies = append(policies, pluginMetaItem{Label: locales.PluginStoreMetaAuthor(), Value: author})
 	}
 	if category := categoryOf(entry); category != "" {
-		policies = append(policies, pluginMetaItem{Label: "分类", Value: pluginCategoryLabel(category)})
+		policies = append(policies, pluginMetaItem{Label: locales.PluginStoreMetaCategory(), Value: pluginCategoryLabel(category)})
 	}
 	if listing != nil {
 		if license := strings.TrimSpace(listing.License); license != "" {
-			policies = append(policies, pluginMetaItem{Label: "许可证", Value: license})
+			policies = append(policies, pluginMetaItem{Label: locales.PluginStoreMetaLicense(), Value: license})
 		}
 	}
 
 	var links []pluginMetaItem
 	if listing != nil {
 		if href := safeExternalURL(listing.Homepage); href != "" {
-			links = append(links, pluginMetaItem{Label: "官网", Value: href, Href: href})
+			links = append(links, pluginMetaItem{Label: locales.PluginStoreMetaHomepage(), Value: href, Href: href})
 		}
 		if href := safeExternalURL(listing.Repository); href != "" {
-			links = append(links, pluginMetaItem{Label: "仓库", Value: shortRepoLabel(href), Href: href})
+			links = append(links, pluginMetaItem{Label: locales.PluginStoreMetaRepository(), Value: shortRepoLabel(href), Href: href})
 		}
 	}
 
@@ -1092,7 +1094,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 					display.Tag(c, entry.Version, display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				}
 				if incompatible {
-					display.Tag(c, "不可用", display.TagProps{
+					display.Tag(c, locales.PluginStoreUnavailable(), display.TagProps{
 						Size: theme.Small, Color: display.TagWarning, Variant: display.TagBorderless,
 					})
 				}
@@ -1106,25 +1108,25 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 				// 不给安装/更新/开关：这些操作只会产生一个空投影。
 				// 历史安装记录保留卸载出口（内置插件除外——它随应用分发，删了也会回来）。
 				if isInstalled && !isBuiltinInstall(installed) {
-					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(*entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsUninstall(), "Uninstall "+displayNameOf(*entry)).Clicked() {
 						app.UninstallPlugin(installed.ID)
 					}
 				}
 			case isInstalled:
 				if entryUpdateAvailable(*entry, installed) {
-					if app.pluginPrimaryButton(c, "更新到 "+entry.Version, "Update "+displayNameOf(*entry)).Clicked() {
+					if app.pluginPrimaryButton(c, locales.PluginStoreUpdateTo(entry.Version), "Update "+displayNameOf(*entry)).Clicked() {
 						app.UpdatePlugin(*entry)
 					}
 				}
 				if manifest != nil && len(manifest.UserConfig) > 0 {
-					if app.pluginSmallButton(c, "配置", "Configure "+displayNameOf(*entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsConfigure(), "Configure "+displayNameOf(*entry)).Clicked() {
 						app.OpenPluginUserConfig(*entry)
 					}
 				}
 				// 内置插件随应用分发，只保留启停；删除会让它在下次启动回来，
 				// 给一个必然失效的按钮只会误导用户。
 				if !isBuiltinInstall(installed) {
-					if app.pluginSmallButton(c, "卸载", "Uninstall "+displayNameOf(*entry)).Clicked() {
+					if app.pluginSmallButton(c, locales.SettingsPluginsUninstall(), "Uninstall "+displayNameOf(*entry)).Clicked() {
 						app.UninstallPlugin(installed.ID)
 					}
 				}
@@ -1133,7 +1135,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 					app.TogglePluginEnable(installed.ID)
 				}
 			default:
-				if app.pluginPrimaryButton(c, "安装", "Install "+displayNameOf(*entry)).Clicked() {
+				if app.pluginPrimaryButton(c, locales.PluginStoreInstall(), "Install "+displayNameOf(*entry)).Clicked() {
 					app.InstallPlugin(*entry)
 				}
 			}
@@ -1145,7 +1147,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 	// 不可用原因写在详情页正文，而不是只挂一个标签：
 	// 用户需要知道是「缺执行底座」而不是「插件坏了」。
 	if incompatible && reason != "" {
-		display.Text(c, "当前不可用："+reason, display.TextProps{
+		display.Text(c, locales.PluginStoreCurrentlyUnavailable(reason), display.TextProps{
 			FontSize: FontBody, Type: display.TextWarning,
 		})
 	}
@@ -1155,7 +1157,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 
 	// 能力清单
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		display.Text(c, "能力清单", display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.PluginStoreCapabilities(), display.TextProps{FontSize: FontTitle, Strong: true})
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			if manifest != nil {
@@ -1170,7 +1172,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 						if sk.Description != "" {
 							label = label + " · " + sk.Description
 						}
-						app.renderCapabilityRow(c, lucide.Sparkles(), "技能", label)
+						app.renderCapabilityRow(c, lucide.Sparkles(), locales.PluginStoreCapabilitySkills(), label)
 					}
 				} else {
 					for _, rel := range manifest.Skills {
@@ -1178,36 +1180,36 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 					}
 				}
 				for name, srv := range manifest.MCPServers {
-					app.renderCapabilityRow(c, lucide.Cpu(), "MCP 服务", mcpServerLabel(name, srv))
+					app.renderCapabilityRow(c, lucide.Cpu(), locales.PluginStoreCapabilityMCPServers(), mcpServerLabel(name, srv))
 				}
 				if previewed := preview.Commands; len(previewed) > 0 {
 					for _, cmd := range previewed {
-						app.renderCapabilityRow(c, lucide.Terminal(), "斜杠命令", "/"+cmd)
+						app.renderCapabilityRow(c, lucide.Terminal(), locales.PluginStoreCapabilityCommands(), "/"+cmd)
 					}
 				} else {
 					for _, cmd := range manifest.Commands {
-						app.renderCapabilityRow(c, lucide.Terminal(), "斜杠命令", cmd)
+						app.renderCapabilityRow(c, lucide.Terminal(), locales.PluginStoreCapabilityCommands(), cmd)
 					}
 				}
 				if len(manifest.UISurfaces) > 0 {
-					app.renderCapabilityRow(c, lucide.Monitor(), "界面组件", "仅桌面 Web 端支持 · 当前为降级展示")
+					app.renderCapabilityRow(c, lucide.Monitor(), locales.PluginStoreCapabilityUI(), locales.PluginStoreCapabilityUIDegraded())
 				}
 			}
 			switch {
 			case manifest == nil && preview.Loading:
 				// 未安装插件正在下载、解析清单：给出可感知的进度，而不是一片空白。
-				app.renderCapabilityPlaceholder(c, "正在读取插件能力（下载插件包并解析清单）…", false)
+				app.renderCapabilityPlaceholder(c, locales.PluginStoreLoadingCapabilities(), false)
 			case manifest == nil && preview.Error != "":
-				app.renderCapabilityPlaceholder(c, "无法读取插件能力："+preview.Error, true)
+				app.renderCapabilityPlaceholder(c, locales.PluginStoreCapabilitiesError(preview.Error), true)
 			case manifest == nil && !isInstalled:
-				app.renderCapabilityPlaceholder(c, "该插件暂不提供能力预览", false)
+				app.renderCapabilityPlaceholder(c, locales.PluginStoreNoCapabilityPreview(), false)
 			case manifest == nil:
-				display.Text(c, "安装目录中没有可识别的插件清单", display.TextProps{
+				display.Text(c, locales.PluginStoreNoManifestInInstallDir(), display.TextProps{
 					FontSize: FontBody, Type: display.TextDanger,
 				})
 			case len(manifest.Skills) == 0 && len(manifest.MCPServers) == 0 &&
 				len(manifest.Commands) == 0 && len(manifest.UISurfaces) == 0:
-				display.Text(c, "该插件未声明可在本地运行的能力", display.TextProps{
+				display.Text(c, locales.PluginStoreNoDeclaredCapabilities(), display.TextProps{
 					FontSize: FontBody, Type: display.TextSecondary,
 				})
 			}
@@ -1224,7 +1226,7 @@ func (app *ChatApp) renderPluginDetailView(c *ui.Context) {
 	// 示例提示词
 	if entry.Listing != nil && len(entry.Listing.ExamplePrompts) > 0 {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			display.Text(c, "示例提示词", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.PluginStoreExamplePrompts(), display.TextProps{FontSize: FontTitle, Strong: true})
 			for _, prompt := range entry.Listing.ExamplePrompts {
 				promptText := prompt
 				btn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
@@ -1269,14 +1271,14 @@ func (app *ChatApp) renderCapabilityPlaceholder(c *ui.Context, message string, i
 func (app *ChatApp) renderSkillCapabilityRow(c *ui.Context, manifest *plugin.Manifest, rel string) {
 	sk := app.skillSummaryFor(manifest, rel)
 	if sk == nil {
-		app.renderCapabilityRow(c, lucide.Sparkles(), "技能", rel)
+		app.renderCapabilityRow(c, lucide.Sparkles(), locales.PluginStoreCapabilitySkills(), rel)
 		return
 	}
 	label := sk.Name
 	if sk.Description != "" {
 		label = fmt.Sprintf("%s · %s", sk.Name, sk.Description)
 	}
-	app.renderCapabilityRow(c, lucide.Sparkles(), "技能", label)
+	app.renderCapabilityRow(c, lucide.Sparkles(), locales.PluginStoreCapabilitySkills(), label)
 }
 
 // skillSummaryFor 读取插件某个技能目录的 SKILL.md 头信息。
@@ -1332,14 +1334,13 @@ func mcpServerLabel(name string, srv plugin.MCPServerConfig) string {
 			kind = "http"
 		}
 		if strings.Contains(srv.URL, "zcode.z.ai") {
-			return fmt.Sprintf("%s（%s · 需要 ZCode 账号，当前不可用）", name, kind)
+			return locales.PluginStoreMCPServerNeedsZCode(name, kind)
 		}
 		return fmt.Sprintf("%s (%s · %s)", name, kind, srv.URL)
 	}
 
 	if serverEntry, _, ok := plugin.SplitPluginHostArgs(srv.Args); ok {
-		return fmt.Sprintf("%s（系统 Node 直跑 %s · 无需 ZCode 运行时）",
-			name, filepath.Base(serverEntry))
+		return locales.PluginStoreMCPServerSystemNode(name, filepath.Base(serverEntry))
 	}
 	return fmt.Sprintf("%s (%s)", name, srv.Command)
 }
@@ -1390,24 +1391,24 @@ func (app *ChatApp) renderPluginImportView(c *ui.Context) {
 
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "导入外部插件", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.PluginStoreImportExternal(), display.TextProps{FontSize: FontTitle, Strong: true})
 			ui.Spacer(c)
-			if app.pluginSmallButton(c, "重新扫描", "Rescan local plugins").Clicked() {
+			if app.pluginSmallButton(c, locales.PluginStoreRescan(), "Rescan local plugins").Clicked() {
 				app.ScanExternalAgents()
 			}
 		})
 
-		display.Text(c, "扫描 ~/.claude/plugins、~/.codex/plugins 等目录，可软链引用或复制导入。",
+		display.Text(c, locales.PluginStoreImportHint(),
 			display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 
 		switch {
 		case app.PluginStoreState.IsScanningLocal:
 			ui.Row(c).FillWidth().Height(90).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				display.Text(c, "正在扫描本地插件…", display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
+				display.Text(c, locales.PluginStoreScanningLocal(), display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 			})
 
 		case len(app.PluginStoreState.DiscoveredLocal) == 0:
-			app.renderPluginStoreEmpty(c, "未发现可导入的 Claude Code 或 Codex 插件")
+			app.renderPluginStoreEmpty(c, locales.PluginStoreNoImportablePlugins())
 
 		default:
 			for _, candidate := range app.PluginStoreState.DiscoveredLocal {
@@ -1426,10 +1427,10 @@ func (app *ChatApp) renderPluginImportView(c *ui.Context) {
 						})
 					})
 
-					if app.pluginSmallButton(c, "软链导入", "Symlink import "+found.Manifest.Name).Clicked() {
+					if app.pluginSmallButton(c, locales.PluginStoreSymlinkImport(), "Symlink import "+found.Manifest.Name).Clicked() {
 						app.ImportExternalPlugin(found, plugin.ImportModeSymlink)
 					}
-					if app.pluginSmallButton(c, "复制导入", "Copy import "+found.Manifest.Name).Clicked() {
+					if app.pluginSmallButton(c, locales.PluginStoreCopyImport(), "Copy import "+found.Manifest.Name).Clicked() {
 						app.ImportExternalPlugin(found, plugin.ImportModeCopy)
 					}
 				})
@@ -1441,7 +1442,7 @@ func (app *ChatApp) renderPluginImportView(c *ui.Context) {
 // renderPluginManageView 插件管理：真实安装记录 + 内置插件两段，开关即真实生效。
 func (app *ChatApp) renderPluginManageView(c *ui.Context) {
 	if app.PluginStore == nil {
-		app.renderPluginStoreEmpty(c, "插件存储未初始化")
+		app.renderPluginStoreEmpty(c, locales.PluginStoreStoreUninitialized())
 		return
 	}
 
@@ -1456,17 +1457,17 @@ func (app *ChatApp) renderPluginManageView(c *ui.Context) {
 	}
 
 	ui.Column(c).FillWidth().Gap(14).Children(func() {
-		display.Text(c, fmt.Sprintf("插件管理 · 已安装 %d · 内置 %d", len(installedRecords), len(builtins)),
+		display.Text(c, locales.PluginStoreManageSummary(len(installedRecords), len(builtins)),
 			display.TextProps{FontSize: FontTitle, Strong: true})
 
 		if len(installedRecords) == 0 && len(builtins) == 0 {
-			app.renderPluginStoreEmpty(c, "还没有安装任何插件")
+			app.renderPluginStoreEmpty(c, locales.PluginStoreNoPluginsInstalled())
 			return
 		}
 
 		if len(installedRecords) > 0 {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				display.Text(c, fmt.Sprintf("已安装 %d", len(installedRecords)),
+				display.Text(c, locales.PluginStoreInstalledCount(len(installedRecords)),
 					display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 				layout.Divider(c, layout.DividerProps{})
 				for _, record := range installedRecords {
@@ -1478,7 +1479,7 @@ func (app *ChatApp) renderPluginManageView(c *ui.Context) {
 
 		if len(builtins) > 0 {
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				display.Text(c, fmt.Sprintf("内置 %d", len(builtins)),
+				display.Text(c, locales.PluginStoreBuiltinCount(len(builtins)),
 					display.TextProps{FontSize: FontBody, Type: display.TextSecondary})
 				layout.Divider(c, layout.DividerProps{})
 				for _, p := range builtins {
@@ -1509,7 +1510,7 @@ func (app *ChatApp) renderManageRow(
 					display.Tag(c, version, display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				}
 				if builtin {
-					display.Tag(c, "内置", display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
+					display.Tag(c, locales.SettingsPluginsBuiltin(), display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				} else if marketplace != "" {
 					display.Tag(c, marketplace, display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				}
@@ -1524,14 +1525,14 @@ func (app *ChatApp) renderManageRow(
 			ID: id, Name: name, Version: version, Marketplace: marketplace,
 		}
 		if entry, ok := app.recordUpdateAvailable(record); ok {
-			if app.pluginSmallButton(c, "更新", "Update "+id).Clicked() {
+			if app.pluginSmallButton(c, locales.SettingsPluginsUpdate(), "Update "+id).Clicked() {
 				app.UpdatePlugin(entry)
 			}
 		}
 
 		// 内置插件不提供卸载（随应用分发），只允许停用；用户安装的插件可卸载。
 		if !builtin {
-			if app.pluginSmallButton(c, "卸载", "Uninstall "+id).Clicked() {
+			if app.pluginSmallButton(c, locales.SettingsPluginsUninstall(), "Uninstall "+id).Clicked() {
 				app.UninstallPlugin(id)
 			}
 		}
@@ -1550,7 +1551,7 @@ func (app *ChatApp) renderPluginDiagnostics(c *ui.Context, diags []plugin.Diagno
 	tk := themeutil.Of(c)
 
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		display.Text(c, fmt.Sprintf("运行诊断（%d）", len(diags)), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.PluginStoreDiagnostics(len(diags)), display.TextProps{FontSize: FontTitle, Strong: true})
 
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			for _, diag := range diags {
@@ -1591,18 +1592,18 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 
 	appModal(c, &state.UserConfigOpen, 480, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Text(c, "插件配置", display.TextProps{FontSize: FontTitle, Strong: true})
+			display.Text(c, locales.PluginStorePluginConfig(), display.TextProps{FontSize: FontTitle, Strong: true})
 			ui.Spacer(c)
 			display.Text(c, state.UserConfigPluginID, display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 			})
 		})
-		display.Text(c, "配置仅保存在本地；保存后会重新加载该插件的 MCP 服务。", display.TextProps{
+		display.Text(c, locales.PluginStoreConfigLocalHint(), display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 
 		if state.UserConfigError != "" {
-			feedback.Alert(c, "无法保存插件配置", feedback.AlertProps{
+			feedback.Alert(c, locales.PluginStoreCannotSaveConfig(), feedback.AlertProps{
 				Type:        feedback.Error,
 				Variant:     feedback.Soft,
 				Description: state.UserConfigError,
@@ -1661,13 +1662,13 @@ func (app *ChatApp) renderPluginUserConfigModal(c *ui.Context) {
 			ui.Spacer(c)
 			// 弹窗底栏与模型编辑弹窗共用 action.Button，避免同一设置流程里
 			// 出现 26px 胶囊按钮和 32px 标准按钮两套视觉。
-			if action.Button(c, "取消", action.ButtonProps{
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{
 				Variant: action.Default, Size: theme.Middle,
 			}).Clicked() {
 				app.ClosePluginUserConfig()
 				return
 			}
-			if action.Button(c, "保存", action.ButtonProps{
+			if action.Button(c, locales.CommonSave(), action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,
 			}).Clicked() {
 				app.SavePluginUserConfig()

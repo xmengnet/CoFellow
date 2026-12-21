@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -33,7 +33,7 @@ import (
 func (app *ChatApp) OpenSideChatTab() *SidePaneTab {
 	if app.Service == nil {
 		app.mu.Lock()
-		app.StatusMessage = "当前环境不支持辅助对话（服务层未接线）"
+		app.StatusMessage = locales.SideChatUnsupported()
 		app.mu.Unlock()
 		return nil
 	}
@@ -41,7 +41,7 @@ func (app *ChatApp) OpenSideChatTab() *SidePaneTab {
 	app.mu.Lock()
 	parent := app.CurrentSession
 	if parent == nil || parent.ID == "" || parent.IsSideChat() {
-		app.StatusMessage = "辅助对话需要先有一个主任务"
+		app.StatusMessage = locales.SideChatNeedsMainTask()
 		app.mu.Unlock()
 		return nil
 	}
@@ -51,7 +51,7 @@ func (app *ChatApp) OpenSideChatTab() *SidePaneTab {
 	child, err := app.Service.CreateSideChatSession(context.Background(), parentID)
 	if err != nil {
 		app.mu.Lock()
-		app.StatusMessage = "创建辅助对话失败: " + err.Error()
+		app.StatusMessage = locales.SideChatCreateFailed(err.Error())
 		app.mu.Unlock()
 		return nil
 	}
@@ -71,17 +71,18 @@ func (app *ChatApp) registerSideChatTab(child *session.Session) *SidePaneTab {
 	tab := &SidePaneTab{
 		ID:       SidePaneTabSideChatID(child.ID),
 		Kind:     SidePaneTabSideChat,
-		Title:    fmt.Sprintf("辅助对话 %d", ordinal),
-		Subtitle: "继承主对话历史",
+		Title:    locales.SideChatTitle(ordinal),
+		Subtitle: locales.SideChatSubtitle(),
 		Closable: true,
 		Data: &SideChatTabData{
 			SessionID:       child.ID,
 			ParentSessionID: child.ParentSessionID,
+			Ordinal:         ordinal,
 		},
 	}
 	app.OpenSidePaneTab(tab)
 	app.mu.Lock()
-	app.StatusMessage = "已打开辅助对话（与主任务并行）"
+	app.StatusMessage = locales.SideChatOpened()
 	app.mu.Unlock()
 	// 新页签立刻进入跨启动基线：用户刚开就退出软件时也不能丢。
 	if persisted {
@@ -98,9 +99,8 @@ func (app *ChatApp) nextSideChatOrdinalLocked() int {
 		if t == nil || t.Kind != SidePaneTabSideChat {
 			continue
 		}
-		var n int
-		if _, err := fmt.Sscanf(t.Title, "辅助对话 %d", &n); err == nil && n > 0 {
-			used[n] = true
+		if data, _ := t.Data.(*SideChatTabData); data != nil && data.Ordinal > 0 {
+			used[data.Ordinal] = true
 		}
 	}
 	for i := 1; ; i++ {
@@ -339,12 +339,13 @@ func (app *ChatApp) restoreSideChatTabsLocked(parentID string) []*SidePaneTab {
 		tabs = append(tabs, &SidePaneTab{
 			ID:       SidePaneTabSideChatID(child.ID),
 			Kind:     SidePaneTabSideChat,
-			Title:    fmt.Sprintf("辅助对话 %d", ordinal),
-			Subtitle: "继承主对话历史",
+			Title:    locales.SideChatTitle(ordinal),
+			Subtitle: locales.SideChatSubtitle(),
 			Closable: true,
 			Data: &SideChatTabData{
 				SessionID:       child.ID,
 				ParentSessionID: parentID,
+				Ordinal:         ordinal,
 				Messages:        msgs,
 				// hydrateMessages 的默认 ID 分配是 1..len(msgs)，新消息必须接着它。
 				nextMsgID: len(msgs),
@@ -374,8 +375,8 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 			display.Icon(c, lucide.MessagesSquare(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.Primary)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
-				display.Text(c, "辅助对话", display.TextProps{FontSize: FontBody, Strong: true})
-				display.Text(c, "继承主对话历史作为背景，只回答这里的新问题。",
+				display.Text(c, locales.SideChatHeader(), display.TextProps{FontSize: FontBody, Strong: true})
+				display.Text(c, locales.SideChatHeaderDesc(),
 					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 2})
 			})
 		})
@@ -388,7 +389,7 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 			app.withPaneRenderWidth(contentWidth, func() {
 				ui.Column(c).FillWidth().Gap(10).Children(func() {
 					if len(data.Messages) == 0 {
-						display.Text(c, "还没有消息。输入一个问题开始这段辅助对话。",
+						display.Text(c, locales.SideChatEmpty(),
 							display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 						return
 					}
@@ -402,7 +403,7 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 		// 3. 失败提示
 		if data.Error != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Children(func() {
-				display.Text(c, "最近一次失败："+data.Error, display.TextProps{
+				display.Text(c, locales.SideChatLastFailure(data.Error), display.TextProps{
 					Type: display.TextDanger, FontSize: FontCaption, Rows: 2,
 				})
 			})
@@ -417,8 +418,8 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 				c.Key("side-chat-input:" + tab.ID)
 				in := ui.TextAreaBase(c, &data.Input).Lines(1, 5).MinHeight(36).FocusRing(false).
-					Label("辅助对话输入").
-					Placeholder("针对这段上下文提问…").
+					Label(locales.SideChatInputLabel()).
+					Placeholder(locales.SideChatPlaceholder()).
 					PlaceholderColor(tk.TextPlaceholder).
 					FontSize(FontInput).TextColor(tk.Text)
 				in.OnTextKey(func(k ui.TextKey) bool {
@@ -447,12 +448,12 @@ func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
 				}
 			})
 
-			sendLabel := "发送辅助对话"
+			sendLabel := locales.SideChatSend()
 			icon := lucide.ArrowUp()
 			bg := tk.Primary
 			fg := tk.PrimaryForeground
 			if data.Streaming {
-				sendLabel = "停止辅助对话"
+				sendLabel = locales.SideChatStop()
 				icon = lucide.Square()
 				bg = tk.FillSecondary
 				fg = tk.Text
@@ -529,8 +530,8 @@ func (app *ChatApp) sideChatSurfaceEntry() (surfaceEntry, bool) {
 		return surfaceEntry{}, false
 	}
 	return surfaceEntry{
-		Title: "辅助对话",
-		Desc:  "继承当前对话历史，开一段并行提问",
+		Title: locales.SideChatMenuTitle(),
+		Desc:  locales.SideChatMenuDesc(),
 		Icon:  lucide.MessagesSquare(),
 		Key:   "S",
 		Open:  func() { app.OpenSideChatTab() },

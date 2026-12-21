@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是侧栏派生数据的缓存层：把「会话切片 → 项目聚类 / 独立任务 / 分组 /
@@ -36,6 +37,7 @@ type sidebarModel struct {
 	buddies uint64               // 伙伴主会话指纹：伙伴变化会改变「哪些会话该出现」
 	running uint64               // 运行态指纹：轮次起止时递增（见 bumpSidebarRunningRev）
 	view    SidebarView          // 本快照是为哪个视图构建的
+	locale  string               // 构建时的界面语言：时间分组标题等文案随语言变化
 	builtAt time.Time            // 构建时刻：sidebarRunningWindow 的起点
 
 	// 派生数据：按 view 只填其中一组，groupNames 总是填。
@@ -71,6 +73,7 @@ func (app *ChatApp) sidebarModelFor(sessions []session.SessionMeta, view Sidebar
 		builder = &sessions[0]
 	}
 	buddies := app.sidebarBuddyDigest()
+	locale := locales.Current()
 
 	app.sessionMetaMu.Lock()
 	cached := app.sidebarModelCache
@@ -79,7 +82,7 @@ func (app *ChatApp) sidebarModelFor(sessions []session.SessionMeta, view Sidebar
 
 	if cached != nil && cached.builder == builder && cached.length == len(sessions) &&
 		cached.buddies == buddies && cached.running == running && cached.view == view &&
-		time.Since(cached.builtAt) < sidebarRunningWindow {
+		cached.locale == locale && time.Since(cached.builtAt) < sidebarRunningWindow {
 		return cached
 	}
 
@@ -89,6 +92,7 @@ func (app *ChatApp) sidebarModelFor(sessions []session.SessionMeta, view Sidebar
 		buddies: buddies,
 		running: running,
 		view:    view,
+		locale:  locale,
 		builtAt: time.Now(),
 	}
 	model.build(app, sessions)

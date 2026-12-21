@@ -24,12 +24,12 @@ func withTempConfigHome(t *testing.T) {
 // 「知识库」必须作为独立分区出现在导航里，并归属于 Agent 能力组。
 func TestKnowledgeSettings_SectionRegistered(t *testing.T) {
 	found := false
-	for _, g := range SettingsNavGroups {
+	for _, g := range settingsNavGroups() {
 		for _, s := range g.Sections {
 			if s.ID == SettingsSectionKnowledge {
 				found = true
-				if s.Label != "知识库" {
-					t.Errorf("label = %q, want 知识库", s.Label)
+				if s.Label() != "知识库" {
+					t.Errorf("label = %q, want 知识库", s.Label())
 				}
 			}
 		}

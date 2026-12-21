@@ -24,6 +24,7 @@ import (
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // ReloadBuddies 从伙伴服务重算侧栏渲染投影。
@@ -165,7 +166,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 				icon = lucide.ChevronRight()
 			}
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
-			display.Text(c, "伙伴", display.TextProps{
+			display.Text(c, locales.BuddiesSectionTitle(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontBody, Strong: true,
 			})
 			display.Text(c, strconv.Itoa(len(buddies)), display.TextProps{
@@ -182,7 +183,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 			return
 		}
 		plus := ui.ButtonBase(c).Size(22, 22).Shrink(0).Radius(tk.BorderRadiusSM).
-			Cursor(ui.CursorPointer).Label("新建伙伴")
+			Cursor(ui.CursorPointer).Label(locales.BuddiesNewBuddy())
 		plus.Children(func() {
 			display.Icon(c, lucide.Plus(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
@@ -201,7 +202,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 
 	ui.Column(c).FillWidth().Padding(0, 0, 2, 8).Gap(4).Children(func() {
 		if len(buddies) == 0 {
-			display.Text(c, "还没有伙伴。点上方 + 创建一个。", display.TextProps{
+			display.Text(c, locales.BuddiesEmpty(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption,
 			})
 			return
@@ -220,7 +221,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 
 			row := ui.Row(c).FillWidth().MinHeight(60).Padding(4, 8).Radius(10).
 				AlignItems(ui.Center).Gap(10).Cursor(ui.CursorPointer).
-				Label("伙伴 " + profile.DisplayName)
+				Label(locales.BuddiesRowLabel(profile.DisplayName))
 			if selected {
 				row.Background(tk.FillSecondary)
 			} else if row.Hovered() {
@@ -262,7 +263,7 @@ func (app *ChatApp) renderBuddySection(c *ui.Context, sessions []session.Session
 
 				if row.Hovered() {
 					if action.ActionIcon(c, lucide.Settings(), action.ActionIconProps{
-						Size: theme.Small, Title: "伙伴设置",
+						Size: theme.Small, Title: locales.BuddiesSettings(),
 					}).Clicked() {
 						app.openBuddySettings(profile.ID, profile.DisplayName)
 						openedSettings = true
@@ -300,24 +301,24 @@ func buddySubtitle(
 	hasMeta, running, paused, archived bool,
 ) (string, bool) {
 	if archived {
-		return "已归档", false
+		return locales.BuddiesStatusArchived(), false
 	}
 	if paused {
-		return "已暂停", false
+		return locales.BuddiesStatusPaused(), false
 	}
 	if running {
-		return "正在思考…", true
+		return locales.BuddiesStatusThinking(), true
 	}
 	if hasMeta && meta.Unread {
-		return "有新消息", true
+		return locales.BuddiesStatusUnread(), true
 	}
 	if desc := strings.TrimSpace(profile.Description); desc != "" {
 		return desc, false
 	}
 	if hasMeta && !meta.UpdatedAt.IsZero() {
-		return "开始对话 · " + formatRelativeTime(meta.UpdatedAt), false
+		return locales.BuddiesStartChatAt(formatRelativeTime(meta.UpdatedAt)), false
 	}
-	return "开始对话", false
+	return locales.BuddiesStartChat(), false
 }
 
 // buddyAccentColor 把预设头像的配色映射到主题色，用作头像光晕。
@@ -475,9 +476,9 @@ func (app *ChatApp) resetCreateBuddyDraftLocked() {
 func (app *ChatApp) buddyCreateModelLabel() string {
 	if strings.TrimSpace(app.NewBuddyProviderID) == "" || strings.TrimSpace(app.NewBuddyModelID) == "" {
 		if label := strings.TrimSpace(app.CurrentModelLabel); label != "" {
-			return "跟随全局 · " + label
+			return locales.BuddiesFollowGlobalWith(label)
 		}
-		return "跟随全局默认模型"
+		return locales.BuddiesFollowGlobalDefault()
 	}
 	providerName := app.NewBuddyProviderID
 	modelName := app.NewBuddyModelID
@@ -499,14 +500,14 @@ func (app *ChatApp) renderBuddyModelMenu(c *ui.Context, tk *theme.Tokens) {
 	ui.Scroll(c).Vertical().Width(300).MaxHeight(320).TrackScroll(&app.ModelProviderScroll).Children(func() {
 		ui.Column(c).Width(300).Gap(2).Children(func() {
 			follow := ui.ButtonBase(c).FillWidth().Height(32).Padding(0, 10).Radius(tk.BorderRadiusSM).
-				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).Label("跟随全局默认模型")
+				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).Label(locales.BuddiesFollowGlobalDefault())
 			if app.NewBuddyProviderID == "" {
 				follow.Background(tk.FillSecondary)
 			} else if follow.Hovered() {
 				follow.Background(tk.FillTertiary)
 			}
 			follow.Children(func() {
-				display.Text(c, "跟随全局默认模型", display.TextProps{FontSize: FontSmall, Strong: app.NewBuddyProviderID == ""})
+				display.Text(c, locales.BuddiesFollowGlobalDefault(), display.TextProps{FontSize: FontSmall, Strong: app.NewBuddyProviderID == ""})
 			})
 			if follow.Clicked() {
 				app.NewBuddyProviderID = ""
@@ -532,7 +533,7 @@ func (app *ChatApp) renderBuddyModelMenu(c *ui.Context, tk *theme.Tokens) {
 					providerID, modelID := p.ID, m.ID
 					selected := app.NewBuddyProviderID == providerID && app.NewBuddyModelID == modelID
 					row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 10).Radius(tk.BorderRadiusSM).
-						AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).Label("选择模型 " + m.DisplayName())
+						AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).Label(locales.BuddiesSelectModel(m.DisplayName()))
 					if selected {
 						row.Background(tk.FillSecondary)
 					} else if row.Hovered() {
@@ -561,10 +562,10 @@ func (app *ChatApp) renderBuddyModelMenu(c *ui.Context, tk *theme.Tokens) {
 // 「官方头像 · 珊瑚 · 微笑」这类可读说法，鼠标悬停时能看出选的是什么。
 func buddyAvatarPresetLabel(p buddy.AvatarPreset) string {
 	if pal, state, ok := buddy.ParseMascot(p.Token); ok {
-		return "官方头像 · " + mascotPaletteName(pal) + " · " + mascotStateName(state)
+		return locales.BuddiesOfficialAvatar(mascotPaletteName(pal), mascotStateName(state))
 	}
 	if shape, color, ok := buddy.ParseAgentAvatar(p.Token); ok {
-		return "预设头像 · 造型 " + strconv.Itoa(shape) + " · 配色 " + strconv.Itoa(color)
+		return locales.BuddiesPresetAvatar(strconv.Itoa(shape), strconv.Itoa(color))
 	}
 	return p.Token
 }
@@ -573,15 +574,15 @@ func buddyAvatarPresetLabel(p buddy.AvatarPreset) string {
 func mascotPaletteName(p buddy.MascotPalette) string {
 	switch p {
 	case buddy.MascotPaletteForest:
-		return "森林"
+		return locales.BuddiesPaletteForest()
 	case buddy.MascotPaletteSky:
-		return "天空"
+		return locales.BuddiesPaletteSky()
 	case buddy.MascotPaletteLilac:
-		return "丁香"
+		return locales.BuddiesPaletteLilac()
 	case buddy.MascotPaletteButter:
-		return "奶油"
+		return locales.BuddiesPaletteButter()
 	default:
-		return "珊瑚"
+		return locales.BuddiesPaletteCoral()
 	}
 }
 
@@ -589,17 +590,17 @@ func mascotPaletteName(p buddy.MascotPalette) string {
 func mascotStateName(s buddy.MascotState) string {
 	switch s {
 	case buddy.MascotWork:
-		return "专注"
+		return locales.BuddiesStateWork()
 	case buddy.MascotThink:
-		return "思考"
+		return locales.BuddiesStateThink()
 	case buddy.MascotWow:
-		return "惊讶"
+		return locales.BuddiesStateWow()
 	case buddy.MascotHappy:
-		return "开心"
+		return locales.BuddiesStateHappy()
 	case buddy.MascotSleep:
-		return "睡觉"
+		return locales.BuddiesStateSleep()
 	default:
-		return "平常"
+		return locales.BuddiesStateIdle()
 	}
 }
 
@@ -650,8 +651,8 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	appModal(c, &app.CreateBuddyModalOpen, 480, func() {
-		display.Text(c, "创建伙伴", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "伙伴有自己的项目、记忆与技能；创建后会自动开一条长期会话。身份与记忆可以在后续设置里继续完善。", display.TextProps{
+		display.Text(c, locales.BuddiesCreateTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.BuddiesCreateIntro(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 
@@ -659,13 +660,13 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
 			app.renderBuddyCreateAvatarPreview(c, tk)
 			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
-				display.Text(c, "名字", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.BuddiesNameLabel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 				nameInput := ui.TextInput(c, &app.NewBuddyName).FillWidth().Height(34).
 					Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-					Border(1, tk.Border).Placeholder("伙伴名字（必填）").AutoFocus()
+					Border(1, tk.Border).Placeholder(locales.BuddiesNamePlaceholder()).AutoFocus()
 				ui.TextInput(c, &app.NewBuddyDescription).FillWidth().Height(30).
 					Padding(0, 10).Radius(tk.BorderRadiusSM).Background(tk.FillTertiary).
-					Border(1, tk.Border).Placeholder("一句话简介（可选）")
+					Border(1, tk.Border).Placeholder(locales.BuddiesDescriptionPlaceholder())
 				if nameInput.Submitted() {
 					submitCreateBuddyFromModal(app)
 				}
@@ -674,7 +675,7 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 
 		// 头像是 5 个官方 mascot 配色 + 11 个 LobeHub 预设（形状 × 颜色），
 		// 末尾一个「+」上传自定义图片。
-		display.Text(c, "头像", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+		display.Text(c, locales.BuddiesAvatarLabel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 			customAvatar := buddy.IsDataAvatar(app.NewBuddyAvatar)
 			for _, preset := range buddy.AvatarPresets() {
@@ -709,7 +710,7 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 			}
 
 			custom := ui.ButtonBase(c).Size(30, 30).Radius(15).Shrink(0).
-				Cursor(ui.CursorPointer).Label("上传自定义头像")
+				Cursor(ui.CursorPointer).Label(locales.BuddiesUploadAvatar())
 			custom.Children(func() {
 				if customAvatar {
 					if bmp := app.buddyAvatarBitmap(app.NewBuddyAvatar); bmp != nil {
@@ -740,11 +741,11 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 		// 可伸缩的标签被挤到只剩一个汉字宽度，中文就会竖排。触发器自己
 		// Grow(1)+MinWidth(0)，让长名称在单行内截断而不是挤压邻居。
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			display.Text(c, "模型", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).Shrink(0)
+			display.Text(c, locales.BuddiesModelLabel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).Shrink(0)
 			modelLabel := app.buddyCreateModelLabel()
 			trigger := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Height(32).Padding(0, 10).
 				Radius(tk.BorderRadiusSM).Justify(ui.Start).
-				Cursor(ui.CursorPointer).Label("选择伙伴模型").Tooltip(modelLabel)
+				Cursor(ui.CursorPointer).Label(locales.BuddiesSelectBuddyModel()).Tooltip(modelLabel)
 			if trigger.Hovered() {
 				trigger.Background(tk.FillTertiary)
 			}
@@ -761,19 +762,19 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 				app.renderBuddyModelMenu(c, tk)
 			})
 		})
-		hint := "跟随全局默认模型；也可以只给这位伙伴指定模型"
+		hint := locales.BuddiesModelHintFollow()
 		if app.NewBuddyProviderID != "" && app.NewBuddyModelID != "" {
-			hint = "该模型只用于这位伙伴的主会话"
+			hint = locales.BuddiesModelHintCustom()
 		}
 		display.Text(c, hint, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.BuddiesCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.mu.Lock()
 				app.resetCreateBuddyDraftLocked()
 				app.mu.Unlock()
 			}
-			if action.Button(c, "生成伙伴", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.BuddiesCreateSubmit(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				submitCreateBuddyFromModal(app)
 			}
 		})
@@ -784,7 +785,7 @@ func (app *ChatApp) renderCreateBuddyModal(c *ui.Context) {
 func submitCreateBuddyFromModal(app *ChatApp) {
 	name := strings.TrimSpace(app.NewBuddyName)
 	if name == "" {
-		app.toast(feedback.ToastError, "创建伙伴失败", "名字不能为空")
+		app.toast(feedback.ToastError, locales.BuddiesCreateFailed(), locales.BuddiesNameRequired())
 		return
 	}
 	profile, err := app.BuddyService.Create(context.Background(), buddy.CreateInput{
@@ -796,14 +797,14 @@ func submitCreateBuddyFromModal(app *ChatApp) {
 		ReasoningLevel: app.NewBuddyReasoning,
 	})
 	if err != nil {
-		app.toast(feedback.ToastError, "创建伙伴失败", err.Error())
+		app.toast(feedback.ToastError, locales.BuddiesCreateFailed(), err.Error())
 		return
 	}
 	app.mu.Lock()
 	app.resetCreateBuddyDraftLocked()
 	app.mu.Unlock()
 	app.ReloadBuddies()
-	app.toast(feedback.ToastSuccess, "伙伴已创建", profile.DisplayName)
+	app.toast(feedback.ToastSuccess, locales.BuddiesCreated(), profile.DisplayName)
 	if profile.CanonicalSessionID != "" {
 		app.SelectSession(profile.CanonicalSessionID)
 	}
@@ -816,7 +817,7 @@ func (app *ChatApp) buddySourceBadge(c *ui.Context, sessionID string, tk *theme.
 	if owner == "" {
 		return
 	}
-	taskRowMetaBadge(c, lucide.Bot(), "由伙伴开启", "由伙伴「"+owner+"」开启", tk)
+	taskRowMetaBadge(c, lucide.Bot(), locales.BuddiesSourceBadge(), locales.BuddiesSourceBadgeTooltip(owner), tk)
 }
 
 // openBuddySettings 读取伙伴的三个文本槽并打开编辑弹窗。
@@ -829,7 +830,7 @@ func (app *ChatApp) openBuddySettings(buddyID, name string) {
 	ctx := context.Background()
 	files, err := app.BuddyService.Files(ctx, buddyID)
 	if err != nil {
-		app.toast(feedback.ToastError, "读取伙伴身份失败", err.Error())
+		app.toast(feedback.ToastError, locales.BuddiesReadIdentityFailed(), err.Error())
 		return
 	}
 	status := buddy.StatusActive
@@ -866,8 +867,8 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	appModal(c, &app.BuddySettingsOpen, 660, func() {
-		display.Text(c, "伙伴设置 · "+name, display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "身份文件只在下一轮生效：正在跑的一轮仍用旧身份。", display.TextProps{
+		display.Text(c, locales.BuddiesSettingsTitle(name), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.BuddiesIdentityNextTurn(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 
@@ -884,18 +885,18 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 					Border(1, tk.Border)
 			})
 		}
-		field("人格（SOUL.md）", "你是谁、怎么与用户相处。用户可编辑；伙伴不自行改写。", &app.BuddySoul, 160)
-		field("用户画像（memories/USER.md）", "关于用户的长期事实与偏好。", &app.BuddyUserProfile, 96)
-		field("补充说明（system_prompt.md）", "叠加在人格之后的额外要求。", &app.BuddyOverlay, 96)
+		field(locales.BuddiesFieldSoul(), locales.BuddiesFieldSoulHint(), &app.BuddySoul, 160)
+		field(locales.BuddiesFieldUserProfile(), locales.BuddiesFieldUserProfileHint(), &app.BuddyUserProfile, 96)
+		field(locales.BuddiesFieldOverlay(), locales.BuddiesFieldOverlayHint(), &app.BuddyOverlay, 96)
 
 		// 自有技能：对话里保存的技能在这里可见、可停用、可删除。
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			display.Text(c, "自有技能", display.TextProps{FontSize: FontSmall, Strong: true})
+			display.Text(c, locales.BuddiesOwnSkills(), display.TextProps{FontSize: FontSmall, Strong: true})
 			app.mu.Lock()
 			skills := append([]buddy.SkillInfo(nil), app.BuddySkills...)
 			app.mu.Unlock()
 			if len(skills) == 0 {
-				display.Text(c, "还没有自有技能。可以在对话里让它把可复用的流程存成技能。", display.TextProps{
+				display.Text(c, locales.BuddiesNoSkills(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
 				})
 				return
@@ -913,9 +914,9 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 						})
 					}
 					ui.Spacer(c)
-					settingsToggle(c, tk, item.Enabled, "启用技能 "+item.Name, func() {
+					settingsToggle(c, tk, item.Enabled, locales.BuddiesToggleSkill(item.Name), func() {
 						if err := app.BuddyService.SetSkillEnabled(context.Background(), buddyID, item.Slug, !item.Enabled); err != nil {
-							app.toast(feedback.ToastError, "切换技能失败", err.Error())
+							app.toast(feedback.ToastError, locales.BuddiesToggleSkillFailed(), err.Error())
 							return
 						}
 						app.mu.Lock()
@@ -927,10 +928,10 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 						app.mu.Unlock()
 					})
 					if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-						Size: theme.Small, Title: "删除技能",
+						Size: theme.Small, Title: locales.BuddiesDeleteSkill(),
 					}).Clicked() {
 						if err := app.BuddyService.DeleteSkill(context.Background(), buddyID, item.Slug); err != nil {
-							app.toast(feedback.ToastError, "删除技能失败", err.Error())
+							app.toast(feedback.ToastError, locales.BuddiesDeleteSkillFailed(), err.Error())
 							return
 						}
 						app.mu.Lock()
@@ -949,12 +950,12 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 			// 左：暂停/恢复 + 删除（删除只删 Profile 与关联，Home 保留）。
-			statusLabel := "暂停"
+			statusLabel := locales.BuddiesPause()
 			app.mu.Lock()
 			status := app.BuddySettingsStatus
 			app.mu.Unlock()
 			if status == buddy.StatusPaused {
-				statusLabel = "恢复"
+				statusLabel = locales.BuddiesResume()
 			}
 			if action.Button(c, statusLabel, action.ButtonProps{Variant: action.Default}).Clicked() {
 				buddyID := app.BuddySettingsID
@@ -967,7 +968,7 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 					status = buddy.StatusPaused
 				}
 				if err != nil {
-					app.toast(feedback.ToastError, "切换伙伴状态失败", err.Error())
+					app.toast(feedback.ToastError, locales.BuddiesToggleStatusFailed(), err.Error())
 				} else {
 					app.mu.Lock()
 					app.BuddySettingsStatus = status
@@ -975,7 +976,7 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 					app.ReloadBuddies()
 				}
 			}
-			del := action.Button(c, "删除伙伴", action.ButtonProps{Variant: action.Default})
+			del := action.Button(c, locales.BuddiesDelete(), action.ButtonProps{Variant: action.Default})
 			del.Background(tk.ErrorFill).Border(1, tk.ErrorBorder).TextColor(tk.ErrorText)
 			if del.Clicked() {
 				app.mu.Lock()
@@ -987,12 +988,12 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 			}
 
 			ui.Spacer(c)
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.BuddiesCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.mu.Lock()
 				app.BuddySettingsOpen = false
 				app.mu.Unlock()
 			}
-			if action.Button(c, "保存", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.BuddiesSave(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				buddyID := app.BuddySettingsID
 				soul := app.BuddySoul
 				userProfile := app.BuddyUserProfile
@@ -1003,13 +1004,13 @@ func (app *ChatApp) renderBuddySettingsModal(c *ui.Context) {
 					Overlay:     &overlayText,
 				})
 				if err != nil {
-					app.toast(feedback.ToastError, "保存伙伴身份失败", err.Error())
+					app.toast(feedback.ToastError, locales.BuddiesSaveIdentityFailed(), err.Error())
 					return
 				}
 				app.mu.Lock()
 				app.BuddySettingsOpen = false
 				app.mu.Unlock()
-				app.toast(feedback.ToastSuccess, "已保存", "下一轮对话生效")
+				app.toast(feedback.ToastSuccess, locales.BuddiesSaved(), locales.BuddiesSavedDetail())
 			}
 		})
 	})
@@ -1023,18 +1024,18 @@ func (app *ChatApp) renderDeleteBuddyConfirm(c *ui.Context) {
 	name := app.DeleteBuddyName
 	buddyID := app.DeleteBuddyID
 	appConfirm(c, &app.DeleteBuddyConfirmOpen, 460, appConfirmProps{
-		Title:        "删除伙伴「" + name + "」？",
-		Description:  "会停止它的运行、归档主会话并删除伙伴记录。Home 与工作区文件会保留，可在文件系统里找回。",
-		ConfirmLabel: "删除",
+		Title:        locales.BuddiesDeleteConfirmTitle(name),
+		Description:  locales.BuddiesDeleteConfirmDescription(),
+		ConfirmLabel: locales.BuddiesDeleteConfirm(),
 		Danger:       true,
 		OnConfirm: func() {
 			res, err := app.BuddyService.Delete(context.Background(), buddyID)
 			if err != nil {
-				app.toast(feedback.ToastError, "删除伙伴失败", err.Error())
+				app.toast(feedback.ToastError, locales.BuddiesDeleteFailed(), err.Error())
 				return
 			}
 			app.ReloadBuddies()
-			app.toast(feedback.ToastSuccess, "伙伴已删除", "文件保留在 "+res.HomeDir)
+			app.toast(feedback.ToastSuccess, locales.BuddiesDeleted(), locales.BuddiesDeletedDetail(res.HomeDir))
 			app.mu.Lock()
 			app.DeleteBuddyID = ""
 			app.DeleteBuddyName = ""

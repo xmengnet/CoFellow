@@ -17,6 +17,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/subagent"
+	"liyp.cc/cofellow/locales"
 )
 
 var (
@@ -95,11 +96,11 @@ func subagentColorTag(color string) display.TagColor {
 func subagentScopeBadge(scope string) (string, display.TagColor) {
 	switch scope {
 	case subagent.ScopeBuiltin:
-		return "内置", display.TagGray
+		return locales.SettingsSubagentsScopeBuiltin(), display.TagGray
 	case subagent.ScopeUser:
-		return "用户自定义", display.TagBlue
+		return locales.SettingsSubagentsScopeUser(), display.TagBlue
 	case subagent.ScopeWorkspace:
-		return "工作区", display.TagGreen
+		return locales.SettingsSubagentsScopeWorkspace(), display.TagGreen
 	default:
 		return scope, display.TagGray
 	}
@@ -110,15 +111,15 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 	store := app.getSubagentStore()
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "子智能体",
-			"子智能体由 Agent 工具在运行时按任务动态派生，在隔离上下文中执行多步探索或研发，只把最终报告交回主对话。")
+		settingsPageIntro(c, locales.SettingsSubagentsTitle(),
+			locales.SettingsSubagentsIntro())
 
 		// 1. 顶部操作栏与过滤
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Margin(0, 0, 10, 0).Children(func() {
 			// 搜索框
 			ui.Row(c).Width(280).Children(func() {
 				field.Input(c, &subagentSearchQuery, field.InputProps{
-					Placeholder: "搜索名称或描述...",
+					Placeholder: locales.SettingsSubagentsSearchPlaceholder(),
 					Size:        theme.Middle,
 				})
 			})
@@ -127,10 +128,10 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 
 			// 作用域标签
 			scopes := []struct{ id, label string }{
-				{"all", "全部"},
-				{subagent.ScopeBuiltin, "内置"},
-				{subagent.ScopeUser, "用户"},
-				{subagent.ScopeWorkspace, "工作区"},
+				{"all", locales.SettingsSubagentsFilterAll()},
+				{subagent.ScopeBuiltin, locales.SettingsSubagentsScopeBuiltin()},
+				{subagent.ScopeUser, locales.SettingsSubagentsFilterUser()},
+				{subagent.ScopeWorkspace, locales.SettingsSubagentsScopeWorkspace()},
 			}
 			scopeLabels := make([]string, len(scopes))
 			scopeSelected := 0
@@ -149,7 +150,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 			}
 
 			// 新建按钮
-			newBtn := action.Button(c, "+ 新建子智能体", action.ButtonProps{
+			newBtn := action.Button(c, locales.SettingsSubagentsNew(), action.ButtonProps{
 				Size:    theme.Middle,
 				Variant: action.Primary,
 			})
@@ -184,11 +185,11 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 			filtered = append(filtered, s)
 		}
 
-		settingsCardGroup(c, tk, fmt.Sprintf("已注册规格 (%d)", len(filtered)),
-			"运行时可用子智能体清单；支持启停切换、指定模型与自定义配置。", func() {
+		settingsCardGroup(c, tk, locales.SettingsSubagentsRegisteredCount(len(filtered)),
+			locales.SettingsSubagentsRegisteredDesc(), func() {
 				if len(filtered) == 0 {
 					ui.Row(c).FillWidth().MinHeight(60).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						display.Text(c, "未找到匹配的子智能体规格", display.TextProps{
+						display.Text(c, locales.SettingsSubagentsEmpty(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontSmall,
 						})
 					})
@@ -235,25 +236,25 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 
 						// 标签行
 						ui.Row(c).Gap(6).Wrap().Children(func() {
-							toolsDesc := "继承父级全部安全工具"
+							toolsDesc := locales.SettingsSubagentsInheritTools()
 							if len(spec.AllowedTools) > 0 {
 								toolsDesc = strings.Join(spec.AllowedTools, ", ")
 							}
-							display.Tag(c, "工具: "+toolsDesc, display.TagProps{Size: theme.Small, Color: display.TagGray})
-							display.Tag(c, fmt.Sprintf("提醒阈值: %d 步", spec.MaxSteps), display.TagProps{Size: theme.Small, Color: display.TagGray})
+							display.Tag(c, locales.SettingsSubagentsToolsLabel()+toolsDesc, display.TagProps{Size: theme.Small, Color: display.TagGray})
+							display.Tag(c, locales.SettingsSubagentsMaxStepsTag(spec.MaxSteps), display.TagProps{Size: theme.Small, Color: display.TagGray})
 
 							if spec.ModelSelection != nil && (spec.ModelSelection.ModelID != "" || spec.ModelSelection.ProviderID != "") {
 								modelLabel := spec.ModelSelection.ModelID
 								if spec.ModelSelection.ProviderID != "" {
 									modelLabel = spec.ModelSelection.ProviderID + "/" + modelLabel
 								}
-								display.Tag(c, "模型: "+modelLabel, display.TagProps{Size: theme.Small, Color: display.TagBlue})
+								display.Tag(c, locales.SettingsSubagentsModelLabel()+modelLabel, display.TagProps{Size: theme.Small, Color: display.TagBlue})
 							}
 						})
 
 						// 底部操作栏
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							promptBtn := action.Button(c, "查看提示词", action.ButtonProps{Size: theme.Small})
+							promptBtn := action.Button(c, locales.SettingsSubagentsViewPrompt(), action.ButtonProps{Size: theme.Small})
 							if promptBtn.Clicked() {
 								subagentViewPromptOpen = true
 								subagentViewPromptTitle = spec.Name
@@ -261,7 +262,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 							}
 
 							if spec.Scope == subagent.ScopeBuiltin {
-								modelBtn := action.Button(c, "配置模型", action.ButtonProps{Size: theme.Small})
+								modelBtn := action.Button(c, locales.SettingsSubagentsConfigureModel(), action.ButtonProps{Size: theme.Small})
 								if modelBtn.Clicked() {
 									subagentModelModalOpen = true
 									subagentModelQuery = ""
@@ -278,7 +279,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 									}
 								}
 							} else if spec.Scope == subagent.ScopeUser {
-								editBtn := action.Button(c, "编辑", action.ButtonProps{Size: theme.Small})
+								editBtn := action.Button(c, locales.SettingsSubagentsEdit(), action.ButtonProps{Size: theme.Small})
 								if editBtn.Clicked() {
 									subagentFormOpen = true
 									subagentIsEditing = true
@@ -293,7 +294,7 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 									subagentFormEditingPath = spec.Path
 								}
 
-								delBtn := action.Button(c, "删除", action.ButtonProps{
+								delBtn := action.Button(c, locales.SettingsSubagentsDelete(), action.ButtonProps{
 									Size: theme.Small,
 								})
 								if delBtn.Clicked() {
@@ -308,12 +309,12 @@ func (app *ChatApp) renderSettingsSubagents(c *ui.Context, tk *theme.Tokens) {
 			})
 
 		// 6. 运行时行为卡片
-		settingsCardGroup(c, tk, "运行时行为", "子代理执行期的可见性与上限。", func() {
+		settingsCardGroup(c, tk, locales.SettingsSubagentsRuntimeBehavior(), locales.SettingsSubagentsRuntimeBehaviorDesc(), func() {
 			rows := []struct{ label, value string }{
-				{"进度可见", "消息流里显示为一张子代理卡：状态、步数、最近工具；展开可看任务与最终报告。"},
-				{"并行", "explore / code-search 与只读自定义 Agent 可并发执行；会写文件的规格串行执行。"},
-				{"存活上限", "同时运行 16 个；已完成的保留最近 50 个，供 SendMessage 追问与 TaskOutput 读取。"},
-				{"停止", "TaskStop 可停止指定后台子代理；「停止本轮」会级联取消全部后台子代理。"},
+				{locales.SettingsSubagentsRuntimeProgress(), locales.SettingsSubagentsRuntimeProgressDesc()},
+				{locales.SettingsSubagentsRuntimeParallel(), locales.SettingsSubagentsRuntimeParallelDesc()},
+				{locales.SettingsSubagentsRuntimeLifetime(), locales.SettingsSubagentsRuntimeLifetimeDesc()},
+				{locales.SettingsSubagentsRuntimeStop(), locales.SettingsSubagentsRuntimeStopDesc()},
 			}
 			for i, row := range rows {
 				if i > 0 {
@@ -402,13 +403,13 @@ func (app *ChatApp) renderSubagentViewPromptModal(c *ui.Context, tk *theme.Token
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.FileText(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-					display.Text(c, "系统提示词: "+subagentViewPromptTitle, display.TextProps{
+					display.Text(c, locales.SettingsSubagentsSystemPromptTitle()+subagentViewPromptTitle, display.TextProps{
 						FontSize: FontBody, Strong: true,
 					})
 				})
 				closeIcon := action.ActionIcon(c, lucide.X(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "关闭",
+					Title: locales.SettingsSubagentsClose(),
 				})
 				if closeIcon.Clicked() {
 					subagentViewPromptOpen = false
@@ -425,12 +426,12 @@ func (app *ChatApp) renderSubagentViewPromptModal(c *ui.Context, tk *theme.Token
 			})
 
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				copyBtn := action.Button(c, "复制提示词", action.ButtonProps{Size: theme.Small})
+				copyBtn := action.Button(c, locales.SettingsSubagentsCopyPrompt(), action.ButtonProps{Size: theme.Small})
 				if copyBtn.Clicked() {
 					c.WriteClipboard(subagentViewPromptBody)
-					app.toast(feedback.ToastSuccess, "已复制提示词到剪贴板", "")
+					app.toast(feedback.ToastSuccess, locales.SettingsSubagentsPromptCopied(), "")
 				}
-				closeBtn := action.Button(c, "关闭", action.ButtonProps{Size: theme.Small, Variant: action.Primary})
+				closeBtn := action.Button(c, locales.SettingsSubagentsClose(), action.ButtonProps{Size: theme.Small, Variant: action.Primary})
 				if closeBtn.Clicked() {
 					subagentViewPromptOpen = false
 				}
@@ -454,13 +455,13 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					display.Icon(c, lucide.Sparkles(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
-					display.Text(c, "配置模型覆盖: "+subagentModelTargetName, display.TextProps{
+					display.Text(c, locales.SettingsSubagentsModelOverrideTitle()+subagentModelTargetName, display.TextProps{
 						FontSize: FontBody, Strong: true,
 					})
 				})
 				closeIcon := action.ActionIcon(c, lucide.X(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "关闭",
+					Title: locales.SettingsSubagentsClose(),
 				})
 				if closeIcon.Clicked() {
 					subagentModelModalOpen = false
@@ -468,12 +469,12 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 					subagentModelQuery = ""
 				}
 			})
-			display.Text(c, "为该子智能体指定独立模型与推理级别；选择后子智能体执行将优先使用指定模型，留空则默认继承主会话模型。", display.TextProps{
+			display.Text(c, locales.SettingsSubagentsModelOverrideDesc(), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 
 			availableList := app.getAvailableModels()
-			currentLabel := "继承主会话模型（默认）"
+			currentLabel := locales.SettingsSubagentsInheritModelDefault()
 			var currentModelSpec *availableSubagentModel
 			for i := range availableList {
 				m := &availableList[i]
@@ -491,11 +492,11 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 
 			// 模型选择下拉触发器
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				display.Text(c, "执行模型 (Model)", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.SettingsSubagentsExecutionModel(), display.TextProps{FontSize: FontSmall, Strong: true})
 
 				trigger := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 					Variant: action.Filled, Size: theme.Middle,
-				}).FillWidth().Justify(ui.SpaceBetween).Label("选择模型: " + currentLabel)
+				}).FillWidth().Justify(ui.SpaceBetween).Label(locales.SettingsSubagentsSelectModel() + currentLabel)
 				if subagentModelDropdownOpen {
 					trigger.Background(tk.FillSecondary)
 				}
@@ -533,9 +534,9 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 							field.Input(c, &subagentModelQuery, field.InputProps{
 								Variant:     field.InputFilled,
 								Size:        theme.Small,
-								Placeholder: "搜索模型 ID 或名称",
+								Placeholder: locales.SettingsSubagentsSearchModelPlaceholder(),
 								Prefix:      lucide.Search(),
-							}).Label("搜索模型")
+							}).Label(locales.SettingsSubagentsSearchModel())
 
 							matched := filterSubagentModels(availableList, subagentModelQuery)
 							layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
@@ -543,14 +544,14 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 									defSelected := subagentModelProvider == "" && subagentModelID == ""
 									defRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 										Variant: action.Text, Size: theme.Middle,
-									}).FillWidth().Justify(ui.SpaceBetween).Label("继承主会话模型")
+									}).FillWidth().Justify(ui.SpaceBetween).Label(locales.SettingsSubagentsInheritModel())
 									if defSelected {
 										defRow.Background(tk.FillSecondary)
 									}
 									defRow.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 											display.Icon(c, lucide.Layers(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextTertiary)
-											display.Text(c, "继承主会话模型（默认）", display.TextProps{
+											display.Text(c, locales.SettingsSubagentsInheritModelDefault(), display.TextProps{
 												FontSize: FontSmall, Strong: defSelected,
 											})
 										})
@@ -569,7 +570,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 									if len(matched) > 0 {
 										layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
 									} else if strings.TrimSpace(subagentModelQuery) != "" {
-										display.Text(c, "没有匹配的模型", display.TextProps{
+										display.Text(c, locales.SettingsSubagentsNoMatchingModel(), display.TextProps{
 											Type: display.TextSecondary, FontSize: FontSmall,
 										})
 									}
@@ -583,7 +584,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 											Radius(tk.BorderRadius).Background(tk.BgElevated).
 											Border(1, tk.BorderSecondary).AlignItems(ui.Center).
 											Justify(ui.Start).Gap(8).Cursor(ui.CursorPointer).
-											Label("选择模型 " + mItem.ModelID)
+											Label(locales.SettingsSubagentsSelectModelA11y() + mItem.ModelID)
 										if mRow.Hovered() {
 											mRow.Background(tk.FillTertiary)
 										}
@@ -639,7 +640,7 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 
 			// 底部操作栏
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-				clearBtn := action.Button(c, "恢复默认", action.ButtonProps{Size: theme.Small})
+				clearBtn := action.Button(c, locales.SettingsSubagentsRestoreDefault(), action.ButtonProps{Size: theme.Small})
 				if clearBtn.Clicked() {
 					_ = store.SetBuiltInModelOverride(subagentModelTargetType, subagent.ModelSelection{})
 					app.reloadSubagentSpecs()
@@ -649,14 +650,14 @@ func (app *ChatApp) renderSubagentModelModal(c *ui.Context, tk *theme.Tokens, st
 				}
 
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					cancelBtn := action.Button(c, "取消", action.ButtonProps{Size: theme.Small})
+					cancelBtn := action.Button(c, locales.SettingsSubagentsCancel(), action.ButtonProps{Size: theme.Small})
 					if cancelBtn.Clicked() {
 						subagentModelModalOpen = false
 						subagentModelDropdownOpen = false
 						subagentModelQuery = ""
 					}
 
-					saveBtn := action.Button(c, "保存覆盖", action.ButtonProps{
+					saveBtn := action.Button(c, locales.SettingsSubagentsSaveOverride(), action.ButtonProps{
 						Size:    theme.Small,
 						Variant: action.Primary,
 					})
@@ -691,14 +692,14 @@ func renderSubagentReasoningSection(c *ui.Context, model config.ModelSpec) {
 	levels := config.ReasoningLevelsSorted(model.ReasoningLevels)
 	if mode == config.ModelReasoningModeNone || len(levels) == 0 {
 		subagentModelReasoning = ""
-		display.Text(c, "所选模型暂无独立思考强度档位，将以默认设置运行。", display.TextProps{
+		display.Text(c, locales.SettingsSubagentsNoReasoningLevels(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		return
 	}
 	if mode == config.ModelReasoningModeAlways {
 		subagentModelReasoning = ""
-		display.Text(c, "该模型始终思考，无法关闭或调节强度。", display.TextProps{
+		display.Text(c, locales.SettingsSubagentsAlwaysThinking(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		return
@@ -706,7 +707,7 @@ func renderSubagentReasoningSection(c *ui.Context, model config.ModelSpec) {
 	if len(levels) == 1 && mode != config.ModelReasoningModeToggle {
 		// 单一档位没有可调范围：不画控件，避免假装可调（对齐聊天页）。
 		subagentModelReasoning = ""
-		display.Text(c, "该模型只有固定档位（"+ReasoningLevelLabel(levels[0])+"）。", display.TextProps{
+		display.Text(c, locales.SettingsSubagentsFixedReasoningLevel(ReasoningLevelLabel(levels[0])), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption,
 		})
 		return
@@ -729,14 +730,14 @@ func renderSubagentReasoningSection(c *ui.Context, model config.ModelSpec) {
 	}
 
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		display.Text(c, "思考强度 (Reasoning Level)", display.TextProps{FontSize: FontSmall, Strong: true})
+		display.Text(c, locales.SettingsSubagentsReasoningLevel(), display.TextProps{FontSize: FontSmall, Strong: true})
 		options := append([]string{""}, levels...)
 		labels := make([]string, len(options))
 		selectedIdx := 0
 		for i, lvl := range options {
 			switch {
 			case lvl == "":
-				labels[i] = "默认 (继承)"
+				labels[i] = locales.SettingsSubagentsReasoningDefault()
 			case mode == config.ModelReasoningModeToggle:
 				labels[i] = reasoningToggleLabel(lvl)
 			default:
@@ -788,15 +789,15 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 	}
 	appModal(c, &subagentFormOpen, 540, func() {
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			title := "新建用户子智能体"
+			title := locales.SettingsSubagentsNewUserAgent()
 			if subagentIsEditing {
-				title = fmt.Sprintf("编辑子智能体: %s", subagentFormName)
+				title = locales.SettingsSubagentsEditAgentTitle(subagentFormName)
 			}
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 				display.Text(c, title, display.TextProps{FontSize: FontBody, Strong: true})
 				closeIcon := action.ActionIcon(c, lucide.X(), action.ActionIconProps{
 					Size:  theme.Small,
-					Title: "关闭",
+					Title: locales.SettingsSubagentsClose(),
 				})
 				if closeIcon.Clicked() {
 					subagentFormOpen = false
@@ -812,13 +813,13 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 名称 (新建可编辑，编辑只读)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "标识名称 (Name)", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.SettingsSubagentsNameLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 				ui.Row(c).Width(320).Children(func() {
 					if subagentIsEditing {
 						display.Text(c, subagentFormName, display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 					} else {
 						field.Input(c, &subagentFormName, field.InputProps{
-							Placeholder: "例如: code-reviewer, test-runner",
+							Placeholder: locales.SettingsSubagentsNamePlaceholder(),
 							Size:        theme.Small,
 						})
 					}
@@ -827,10 +828,10 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 描述 (必填)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "功能描述 (Description)", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.SettingsSubagentsDescriptionLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 				ui.Row(c).Width(320).Children(func() {
 					field.Input(c, &subagentFormDesc, field.InputProps{
-						Placeholder: "简要概述子智能体的职责与交付成果",
+						Placeholder: locales.SettingsSubagentsDescriptionPlaceholder(),
 						Size:        theme.Small,
 					})
 				})
@@ -838,7 +839,7 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 颜色
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "标识颜色 (Color)", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.SettingsSubagentsColorLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 				ui.Row(c).Width(320).Gap(6).Wrap().Children(func() {
 					colors := []string{"red", "blue", "green", "yellow", "purple", "orange", "cyan", "pink"}
 					for _, col := range colors {
@@ -864,10 +865,10 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 允许工具列表
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "允许工具 (留空继承全部安全工具)", display.TextProps{FontSize: FontSmall})
+				display.Text(c, locales.SettingsSubagentsAllowedToolsLabel(), display.TextProps{FontSize: FontSmall})
 				ui.Row(c).Width(320).Children(func() {
 					field.Input(c, &subagentFormTools, field.InputProps{
-						Placeholder: "如: read, diff, grep",
+						Placeholder: locales.SettingsSubagentsAllowedToolsPlaceholder(),
 						Size:        theme.Small,
 					})
 				})
@@ -877,10 +878,10 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 			// 不是硬上限：超过后只往子代理上下文注入一次提醒，轮次继续跑
 			// （对齐原版 ZCode 的「tool call 数量不设硬停止条件」）。
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "步数提醒阈值 (MaxSteps)", display.TextProps{FontSize: FontSmall})
+				display.Text(c, locales.SettingsSubagentsMaxStepsLabel(), display.TextProps{FontSize: FontSmall})
 				ui.Row(c).Width(320).Children(func() {
 					field.Input(c, &subagentFormMaxSteps, field.InputProps{
-						Placeholder: "默认 15",
+						Placeholder: locales.SettingsSubagentsMaxStepsPlaceholder(),
 						Size:        theme.Small,
 					})
 				})
@@ -888,27 +889,27 @@ func (app *ChatApp) renderSubagentFormModal(c *ui.Context, tk *theme.Tokens, sto
 
 			// 注入工作区 AGENTS.md
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "自动注入工作区 AGENTS.md", display.TextProps{FontSize: FontSmall})
+				display.Text(c, locales.SettingsSubagentsInjectAgentsMd(), display.TextProps{FontSize: FontSmall})
 				choice.Switch(c, &subagentFormInjectMd, choice.SwitchProps{Size: theme.Small})
 			})
 
 			// 系统提示词
-			display.Text(c, "系统提示词 (System Prompt)", display.TextProps{FontSize: FontSmall, Strong: true})
+			display.Text(c, locales.SettingsSubagentsSystemPromptLabel(), display.TextProps{FontSize: FontSmall, Strong: true})
 			field.TextArea(c, &subagentFormPrompt, field.TextAreaProps{
 				Variant: field.InputOutlined,
 				MinRows: 4,
 				MaxRows: 10,
-			}).FillWidth().Label("系统提示词")
+			}).FillWidth().Label(locales.SettingsSubagentsSystemPrompt())
 
 			// 操作按钮
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				cancelBtn := action.Button(c, "取消", action.ButtonProps{Size: theme.Small})
+				cancelBtn := action.Button(c, locales.SettingsSubagentsCancel(), action.ButtonProps{Size: theme.Small})
 				if cancelBtn.Clicked() {
 					subagentFormOpen = false
 					subagentFormError = ""
 				}
 
-				saveBtn := action.Button(c, "保存", action.ButtonProps{
+				saveBtn := action.Button(c, locales.SettingsSubagentsSave(), action.ButtonProps{
 					Size:    theme.Small,
 					Variant: action.Primary,
 				})

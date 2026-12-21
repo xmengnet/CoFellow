@@ -192,10 +192,10 @@ func (app *ChatApp) currentProviderIDLocked() string {
 	return app.CurrentProviderID
 }
 
-// currentReasoningLevelLocked 把界面上的思考档位展示名还原成配置里的档位值。
+// currentReasoningLevelLocked 返回当前生效的思考档位稳定值。
 func (app *ChatApp) currentReasoningLevelLocked() string {
 	for _, level := range app.CurrentReasoningLevels {
-		if ReasoningLevelLabel(level) == app.ThoughtLevel {
+		if level == app.ThoughtLevel {
 			return level
 		}
 	}

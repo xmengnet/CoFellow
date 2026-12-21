@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // LobeHub 的在线搜索文档列出了各家来源的环境变量与 Key 获取方式；
@@ -29,19 +30,19 @@ const deepSeekFetchDocsURL = "https://api-docs.deepseek.com/zh-cn/api/fetch/"
 // 配置本体已收进内置插件「CoFellow 联网搜索」：技能页能看到 web-search 技能，
 // 插件页能打开来源/引擎选择；MCP 页只负责把用户送过去，避免同一份配置三处编辑。
 func (app *ChatApp) renderWebSearchPluginPointer(c *ui.Context, tk *theme.Tokens) {
-	settingsCardGroup(c, tk, "联网搜索",
-		"已由内置插件「CoFellow 联网搜索」管理：搜索来源、总开关与回退顺序都在插件里配置。", func() {
+	settingsCardGroup(c, tk, locales.SettingsWebSearchPluginTitle(),
+		locales.SettingsWebSearchPluginDescription(), func() {
 			ui.Row(c).FillWidth().Padding(12, 16).AlignItems(ui.Center).Gap(12).Children(func() {
 				ui.Row(c).Shrink(0).Size(32, 32).Radius(tk.BorderRadiusSM).
 					Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					display.Icon(c, lucide.Search(), display.IconProps{Size: 15}).TextColor(tk.Primary)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					display.Text(c, "搜索来源与网页抓取", display.TextProps{FontSize: FontBody, Strong: true})
-					display.Text(c, "配置 WebSearch 搜索来源、模型原生 / MCP 兜底，以及 web_fetch 抓取来源。",
+					display.Text(c, locales.SettingsWebSearchPluginRowTitle(), display.TextProps{FontSize: FontBody, Strong: true})
+					display.Text(c, locales.SettingsWebSearchPluginRowDescription(),
 						display.TextProps{FontSize: FontCaption, Type: display.TextSecondary, Rows: 1})
 				})
-				if action.Button(c, "打开配置", action.ButtonProps{
+				if action.Button(c, locales.SettingsWebSearchOpenConfig(), action.ButtonProps{
 					Variant: action.Primary, Size: theme.Middle,
 				}).Clicked() {
 					app.SettingsDraft.WebSearchUI.SearchModalOpen = true
@@ -67,128 +68,132 @@ type webSearchProviderUI struct {
 	DocsURL string
 }
 
-var webSearchProviderUIMap = map[string]webSearchProviderUI{
-	config.WebSearchProviderDeepSeek: {
-		Name:         "DeepSeek 搜索",
-		Desc:         "DeepSeek 官方 Search API，中文与时效性检索质量好；Key 也会被 web_fetch 的 DeepSeek 抓取来源复用。",
-		Badge:        "官方直连",
-		KeyHint:      "DEEPSEEK_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.deepseek.com/v1/tools/search",
-		Icon:         lucide.Sparkles,
-		ShowKey:      true,
-		ShowEndpoint: true,
-		DocsURL:      deepSeekSearchDocsURL,
-	},
-	config.WebSearchProviderTavily: {
-		Name:         "Tavily",
-		Desc:         "面向 AI 的搜索 API；Key 与抓取深度也会被 web_fetch 的 Tavily Extract 来源复用。",
-		Badge:        "AI 摘要",
-		KeyHint:      "TAVILY_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.tavily.com/search",
-		Icon:         lucide.Zap,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderBrave: {
-		Name:         "Brave Search",
-		Desc:         "隐私友好的独立索引，提供稳定的网页搜索结果。",
-		Badge:        "独立索引",
-		KeyHint:      "BRAVE_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.search.brave.com/res/v1/web/search",
-		Icon:         lucide.Search,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderExa: {
-		Name:         "Exa",
-		Desc:         "神经语义检索，适合学术、代码与长文资料发现。",
-		Badge:        "语义检索",
-		KeyHint:      "EXA_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.exa.ai/search",
-		Icon:         lucide.Sparkles,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderBocha: {
-		Name:         "Bocha 博查",
-		Desc:         "国内可直连的搜索 API，返回网页摘要与正文提炼。",
-		Badge:        "国内直连",
-		KeyHint:      "BOCHA_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.bochaai.com/v1/web-search",
-		Icon:         lucide.Globe,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderGoogle: {
-		Name:         "Google PSE",
-		Desc:         "Programmable Search Engine，需要 API Key 与搜索引擎 ID。",
-		Badge:        "需 Engine ID",
-		KeyHint:      "GOOGLE_PSE_API_KEY",
-		EndpointHint: "默认 https://www.googleapis.com/customsearch/v1",
-		Icon:         lucide.Search,
-		ShowKey:      true,
-		ShowEndpoint: true,
-		ShowEngine:   true,
-	},
-	config.WebSearchProviderSearXNG: {
-		Name:             "SearXNG",
-		Desc:             "自托管聚合搜索，无需商业 API Key，填实例地址即可。",
-		Badge:            "自建免 Key",
-		EndpointHint:     "如 https://searx.example.com（自动补 /search?format=json）",
-		Icon:             lucide.Globe,
-		ShowEndpoint:     true,
-		EndpointRequired: true,
-	},
-	config.WebSearchProviderSearch1API: {
-		Name:         "Search1API",
-		Desc:         "聚合搜索 API，自动选择 Google、Bing、DuckDuckGo 等引擎。",
-		Badge:        "聚合搜索",
-		KeyHint:      "SEARCH1API_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.search1api.com/search",
-		Icon:         lucide.Search,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderJina: {
-		Name:         "Jina Search",
-		Desc:         "语义搜索与 Reader 服务，适合长文、文档与代码资料发现。",
-		Badge:        "语义检索",
-		KeyHint:      "JINA_READER_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://s.jina.ai/",
-		Icon:         lucide.Sparkles,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderFirecrawl: {
-		Name:         "Firecrawl",
-		Desc:         "面向 AI 的网页搜索与抓取 API，可同时返回正文 Markdown。",
-		Badge:        "搜索 + 抓取",
-		KeyHint:      "FIRECRAWL_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://api.firecrawl.dev/v2/search",
-		Icon:         lucide.Zap,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderKagi: {
-		Name:         "Kagi",
-		Desc:         "订阅制优质搜索 API，结果干净、广告与低质内容较少。",
-		Badge:        "订阅制",
-		KeyHint:      "KAGI_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://kagi.com/api/v0/search",
-		Icon:         lucide.Search,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
-	config.WebSearchProviderAnspire: {
-		Name:         "Anspire 安思派",
-		Desc:         "国内可直连的搜索 API，支持中文检索与时间范围过滤。",
-		Badge:        "国内直连",
-		KeyHint:      "ANSPIRE_API_KEY，或直接粘贴 Key",
-		EndpointHint: "默认 https://plugin.anspire.cn/api/ntsearch/search",
-		Icon:         lucide.Globe,
-		ShowKey:      true,
-		ShowEndpoint: true,
-	},
+// 用函数而不是包级 var：文案必须跟随界面语言变化，包级 var 会在 init 时
+// 把当时的语言固化下来。
+func webSearchProviderUIMap() map[string]webSearchProviderUI {
+	return map[string]webSearchProviderUI{
+		config.WebSearchProviderDeepSeek: {
+			Name:         locales.SettingsWebSearchProviderDeepSeekName(),
+			Desc:         locales.SettingsWebSearchProviderDeepSeekDesc(),
+			Badge:        locales.SettingsWebSearchBadgeOfficial(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("DEEPSEEK_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.deepseek.com/v1/tools/search"),
+			Icon:         lucide.Sparkles,
+			ShowKey:      true,
+			ShowEndpoint: true,
+			DocsURL:      deepSeekSearchDocsURL,
+		},
+		config.WebSearchProviderTavily: {
+			Name:         "Tavily",
+			Desc:         locales.SettingsWebSearchProviderTavilyDesc(),
+			Badge:        locales.SettingsWebSearchBadgeAISummary(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("TAVILY_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.tavily.com/search"),
+			Icon:         lucide.Zap,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderBrave: {
+			Name:         "Brave Search",
+			Desc:         locales.SettingsWebSearchProviderBraveDesc(),
+			Badge:        locales.SettingsWebSearchBadgeIndependentIndex(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("BRAVE_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.search.brave.com/res/v1/web/search"),
+			Icon:         lucide.Search,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderExa: {
+			Name:         "Exa",
+			Desc:         locales.SettingsWebSearchProviderExaDesc(),
+			Badge:        locales.SettingsWebSearchBadgeSemantic(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("EXA_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.exa.ai/search"),
+			Icon:         lucide.Sparkles,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderBocha: {
+			Name:         "Bocha 博查",
+			Desc:         locales.SettingsWebSearchProviderBochaDesc(),
+			Badge:        locales.SettingsWebSearchBadgeDomestic(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("BOCHA_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.bochaai.com/v1/web-search"),
+			Icon:         lucide.Globe,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderGoogle: {
+			Name:         "Google PSE",
+			Desc:         locales.SettingsWebSearchProviderGoogleDesc(),
+			Badge:        locales.SettingsWebSearchBadgeEngineID(),
+			KeyHint:      "GOOGLE_PSE_API_KEY",
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://www.googleapis.com/customsearch/v1"),
+			Icon:         lucide.Search,
+			ShowKey:      true,
+			ShowEndpoint: true,
+			ShowEngine:   true,
+		},
+		config.WebSearchProviderSearXNG: {
+			Name:             "SearXNG",
+			Desc:             locales.SettingsWebSearchProviderSearXNGDesc(),
+			Badge:            locales.SettingsWebSearchBadgeSelfHosted(),
+			EndpointHint:     locales.SettingsWebSearchEndpointHintSearXNG(),
+			Icon:             lucide.Globe,
+			ShowEndpoint:     true,
+			EndpointRequired: true,
+		},
+		config.WebSearchProviderSearch1API: {
+			Name:         "Search1API",
+			Desc:         locales.SettingsWebSearchProviderSearch1APIDesc(),
+			Badge:        locales.SettingsWebSearchBadgeAggregator(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("SEARCH1API_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.search1api.com/search"),
+			Icon:         lucide.Search,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderJina: {
+			Name:         "Jina Search",
+			Desc:         locales.SettingsWebSearchProviderJinaDesc(),
+			Badge:        locales.SettingsWebSearchBadgeSemantic(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("JINA_READER_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://s.jina.ai/"),
+			Icon:         lucide.Sparkles,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderFirecrawl: {
+			Name:         "Firecrawl",
+			Desc:         locales.SettingsWebSearchProviderFirecrawlDesc(),
+			Badge:        locales.SettingsWebSearchBadgeSearchFetch(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("FIRECRAWL_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://api.firecrawl.dev/v2/search"),
+			Icon:         lucide.Zap,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderKagi: {
+			Name:         "Kagi",
+			Desc:         locales.SettingsWebSearchProviderKagiDesc(),
+			Badge:        locales.SettingsWebSearchBadgeSubscription(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("KAGI_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://kagi.com/api/v0/search"),
+			Icon:         lucide.Search,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+		config.WebSearchProviderAnspire: {
+			Name:         "Anspire 安思派",
+			Desc:         locales.SettingsWebSearchProviderAnspireDesc(),
+			Badge:        locales.SettingsWebSearchBadgeDomestic(),
+			KeyHint:      locales.SettingsWebSearchKeyHint("ANSPIRE_API_KEY"),
+			EndpointHint: locales.SettingsWebSearchEndpointHint("https://plugin.anspire.cn/api/ntsearch/search"),
+			Icon:         lucide.Globe,
+			ShowKey:      true,
+			ShowEndpoint: true,
+		},
+	}
 }
 
 // webFetchProviderUI 是 web_fetch 第三方抓取来源的展示元数据。
@@ -201,52 +206,68 @@ type webFetchProviderUI struct {
 	DocsURL string
 }
 
-var webFetchProviderUIMap = map[string]webFetchProviderUI{
-	config.WebFetchProviderDeepSeek: {
-		Name:    "DeepSeek 网页抓取",
-		Desc:    "DeepSeek 官方 /v1/tools/fetch，返回 Markdown；复用 DeepSeek 搜索来源的 Key。",
-		Badge:   "官方直连",
-		Icon:    lucide.Sparkles,
-		DocsURL: deepSeekFetchDocsURL,
-	},
-	config.WebFetchProviderTavily: {
-		Name:  "Tavily Extract",
-		Desc:  "Tavily 正文提取，适合直连被反爬拦截的页面；复用 Tavily 搜索来源的 Key 与抓取深度。",
-		Badge: "正文提取",
-		Icon:  lucide.Zap,
-	},
+func webFetchProviderUIMap() map[string]webFetchProviderUI {
+	return map[string]webFetchProviderUI{
+		config.WebFetchProviderDeepSeek: {
+			Name:    locales.SettingsWebSearchFetchDeepSeekName(),
+			Desc:    locales.SettingsWebSearchFetchDeepSeekDesc(),
+			Badge:   locales.SettingsWebSearchBadgeOfficial(),
+			Icon:    lucide.Sparkles,
+			DocsURL: deepSeekFetchDocsURL,
+		},
+		config.WebFetchProviderTavily: {
+			Name:  "Tavily Extract",
+			Desc:  locales.SettingsWebSearchFetchTavilyDesc(),
+			Badge: locales.SettingsWebSearchBadgeExtract(),
+			Icon:  lucide.Zap,
+		},
+	}
 }
 
-var webFetchSourceOptions = []struct {
+func webFetchSourceOptions() []struct {
 	ID    string
 	Label string
-}{
-	{config.WebFetchSourceAuto, "自动（直连优先）"},
-	{config.WebFetchSourceDirect, "仅直连"},
-	{config.WebFetchSourceProvider, "仅第三方"},
+} {
+	return []struct {
+		ID    string
+		Label string
+	}{
+		{config.WebFetchSourceAuto, locales.SettingsWebSearchFetchSourceAuto()},
+		{config.WebFetchSourceDirect, locales.SettingsWebSearchFetchSourceDirect()},
+		{config.WebFetchSourceProvider, locales.SettingsWebSearchFetchSourceProvider()},
+	}
 }
 
-var webFetchSourceDescriptions = map[string]string{
-	config.WebFetchSourceAuto:     "先直接抓取网页；失败后按下方来源顺序回退。默认启用 Tavily，保持旧版兜底行为。",
-	config.WebFetchSourceDirect:   "只使用内置直连抓取，不把 URL 发送给第三方。",
-	config.WebFetchSourceProvider: "跳过直连，直接按下方顺序调用第三方抓取；适合被反爬拦截或直连超时的站点。",
+func webFetchSourceDescriptions() map[string]string {
+	return map[string]string{
+		config.WebFetchSourceAuto:     locales.SettingsWebSearchFetchSourceAutoDesc(),
+		config.WebFetchSourceDirect:   locales.SettingsWebSearchFetchSourceDirectDesc(),
+		config.WebFetchSourceProvider: locales.SettingsWebSearchFetchSourceProviderDesc(),
+	}
 }
 
-var webSearchSourceOptions = []struct {
+func webSearchSourceOptions() []struct {
 	ID    string
 	Label string
-}{
-	{config.WebSearchSourceAuto, "自动（推荐）"},
-	{config.WebSearchSourceBuiltin, "仅模型原生"},
-	{config.WebSearchSourceProvider, "仅直连搜索"},
-	{config.WebSearchSourceMCP, "仅 MCP"},
+} {
+	return []struct {
+		ID    string
+		Label string
+	}{
+		{config.WebSearchSourceAuto, locales.SettingsWebSearchSourceAuto()},
+		{config.WebSearchSourceBuiltin, locales.SettingsWebSearchSourceBuiltin()},
+		{config.WebSearchSourceProvider, locales.SettingsWebSearchSourceProvider()},
+		{config.WebSearchSourceMCP, locales.SettingsWebSearchSourceMCP()},
+	}
 }
 
-var webSearchSourceDescriptions = map[string]string{
-	config.WebSearchSourceAuto:     "依次尝试模型原生搜索 API → 直连搜索服务 → MCP，任一失败或零结果自动回退。",
-	config.WebSearchSourceBuiltin:  "只使用当前模型的供应商搜索 API（DeepSeek 官方 /v1/tools/search），不回退到其他来源。",
-	config.WebSearchSourceProvider: "只使用下方直连搜索服务链，不调用模型原生接口或 MCP。",
-	config.WebSearchSourceMCP:      "只使用已注册的 MCP 搜索工具，适合已经配置了搜索类 MCP 服务器的场景。",
+func webSearchSourceDescriptions() map[string]string {
+	return map[string]string{
+		config.WebSearchSourceAuto:     locales.SettingsWebSearchSourceAutoDesc(),
+		config.WebSearchSourceBuiltin:  locales.SettingsWebSearchSourceBuiltinDesc(),
+		config.WebSearchSourceProvider: locales.SettingsWebSearchSourceProviderDesc(),
+		config.WebSearchSourceMCP:      locales.SettingsWebSearchSourceMCPDesc(),
+	}
 }
 
 // renderWebSearchSourceSelector 渲染来源模式切换。
@@ -257,10 +278,11 @@ func (app *ChatApp) renderWebSearchSourceSelector(c *ui.Context, tk *theme.Token
 	}
 
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		display.Text(c, "搜索来源模式", display.TextProps{FontSize: FontSmall, Strong: true})
-		sourceLabels := make([]string, len(webSearchSourceOptions))
+		display.Text(c, locales.SettingsWebSearchSourceMode(), display.TextProps{FontSize: FontSmall, Strong: true})
+		sourceOptions := webSearchSourceOptions()
+		sourceLabels := make([]string, len(sourceOptions))
 		sourceSelected := 0
-		for i, option := range webSearchSourceOptions {
+		for i, option := range sourceOptions {
 			sourceLabels[i] = option.Label
 			if option.ID == current {
 				sourceSelected = i
@@ -268,13 +290,13 @@ func (app *ChatApp) renderWebSearchSourceSelector(c *ui.Context, tk *theme.Token
 		}
 		action.Segmented(c, &sourceSelected, sourceLabels,
 			action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
-		if sourceSelected >= 0 && sourceSelected < len(webSearchSourceOptions) {
-			if next := webSearchSourceOptions[sourceSelected].ID; next != current {
+		if sourceSelected >= 0 && sourceSelected < len(sourceOptions) {
+			if next := sourceOptions[sourceSelected].ID; next != current {
 				cfg.Source = next
 				app.SaveSettings()
 			}
 		}
-		desc := webSearchSourceDescriptions[current]
+		desc := webSearchSourceDescriptions()[current]
 		if desc != "" {
 			display.Text(c, desc, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		}
@@ -284,12 +306,12 @@ func (app *ChatApp) renderWebSearchSourceSelector(c *ui.Context, tk *theme.Token
 // webSearchProviderStatus 返回来源状态文案与颜色。
 func webSearchProviderStatus(provider config.WebSearchProviderConfig) (string, display.TagColor) {
 	if !provider.Enabled {
-		return "已停用", display.TagGray
+		return locales.SettingsWebSearchStatusDisabled(), display.TagGray
 	}
 	if provider.IsConfigured() {
-		return "已就绪", display.TagGreen
+		return locales.SettingsWebSearchStatusReady(), display.TagGreen
 	}
-	return "待配置", display.TagGray
+	return locales.SettingsWebSearchStatusPending(), display.TagGray
 }
 
 // renderWebSearchProviderList 渲染 MCP 服务器页的联网搜索来源列表。
@@ -311,37 +333,38 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 		}
 	}
 
-	settingsCardGroup(c, tk, "联网搜索来源",
-		"按列表顺序回退；拖动行调整优先级。填写凭证并启用后才会参与检索。", func() {
+	settingsCardGroup(c, tk, locales.SettingsWebSearchProvidersTitle(),
+		locales.SettingsWebSearchProvidersDescription(), func() {
 			ui.Row(c).FillWidth().Padding(12, 16).AlignItems(ui.Center).Gap(12).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						display.Icon(c, lucide.Globe(), display.IconProps{Size: 15}).TextColor(tk.Primary)
-						display.Text(c, "直连搜索服务", display.TextProps{FontSize: FontBody, Strong: true})
-						display.Tag(c, fmt.Sprintf("%d / %d 已启用", enabledCount, len(cfg.Providers)),
+						display.Text(c, locales.SettingsWebSearchDirectProviders(), display.TextProps{FontSize: FontBody, Strong: true})
+						display.Tag(c, locales.SettingsWebSearchEnabledCount(enabledCount, len(cfg.Providers)),
 							display.TagProps{Size: theme.Small, Color: display.TagBlue})
 						if !cfg.Enabled {
-							display.Tag(c, "WebSearch 总开关关闭", display.TagProps{Size: theme.Small, Color: display.TagGray})
+							display.Tag(c, locales.SettingsWebSearchMasterOff(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 						}
 					})
 					if chain := webSearchProviderSearchHint(*cfg); chain != "" {
-						display.Text(c, "当前回退链: "+chain, display.TextProps{
+						display.Text(c, locales.SettingsWebSearchFallbackChain(chain), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					} else {
-						display.Text(c, "尚未启用可用来源；可先填写凭证，再用右侧总开关打开 WebSearch。", display.TextProps{
+						display.Text(c, locales.SettingsWebSearchNoProviders(), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary, Rows: 1,
 						})
 					}
 				})
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
-					app.renderWebSearchDocsButton(c, tk, "", "Open LobeHub Search Docs", "查看 Key 获取方式")
+					app.renderWebSearchDocsButton(c, tk, "", "Open LobeHub Search Docs",
+						locales.SettingsWebSearchViewKeyDocs())
 					// 总开关是 WebSearch 的唯一持久化启停入口（config.WebSearch.Enabled）。
 					// 它从「技能与工具」页迁到这里：技能页只列技能，工具级开关归
 					// 它所属的配置页（与原版把工具行为放在行为/技能配置页一致）。
 					enabled := cfg.Enabled
 					sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Middle}).
-						Label("切换 WebSearch")
+						Label(locales.SettingsWebSearchToggle())
 					if sw.Changed() {
 						cfg.Enabled = enabled
 						app.SaveSettings()
@@ -349,11 +372,12 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 				})
 			})
 
+			providerMeta := webSearchProviderUIMap()
 			dragID, dropID := "", ""
 			dropAfter := false
 			for i := range cfg.Providers {
 				provider := &cfg.Providers[i]
-				meta, ok := webSearchProviderUIMap[provider.ID]
+				meta, ok := providerMeta[provider.ID]
 				if !ok {
 					continue
 				}
@@ -361,7 +385,7 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 				settingsCardDivider(c, tk)
 				header := ui.Row(c).FillWidth().MinHeight(62).Padding(10, 16).
 					AlignItems(ui.Center).Gap(10).
-					Label("搜索来源 " + meta.Name)
+					Label(locales.SettingsWebSearchProviderLabel(meta.Name))
 				header.Drag(provider.ID)
 				if dragged, over := ui.DragOver[string](header); over && dragged != provider.ID {
 					header.Background(tk.FillQuaternary)
@@ -397,7 +421,7 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 							display.Text(c, meta.Name, display.TextProps{FontSize: FontBody, Strong: true})
 							display.Tag(c, meta.Badge, display.TagProps{Size: theme.Small, Color: display.TagBlue})
 							if provider.ID == defaultProviderID {
-								display.Tag(c, "默认", display.TagProps{Size: theme.Small, Color: display.TagGreen})
+								display.Tag(c, locales.SettingsWebSearchDefaultBadge(), display.TagProps{Size: theme.Small, Color: display.TagGreen})
 							}
 						})
 						display.Text(c, meta.Desc, display.TextProps{
@@ -409,16 +433,16 @@ func (app *ChatApp) renderWebSearchProviderList(c *ui.Context, tk *theme.Tokens,
 
 					enabled := provider.Enabled
 					sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Small}).
-						Label("启用搜索来源 " + meta.Name)
+						Label(locales.SettingsWebSearchEnableProvider(meta.Name))
 					if sw.Changed() {
 						provider.Enabled = enabled
 						app.SaveSettings()
 					}
 
-					configureLabel := "配置"
+					configureLabel := locales.SettingsWebSearchConfigure()
 					chevron := lucide.ChevronDown
 					if expanded {
-						configureLabel = "收起"
+						configureLabel = locales.SettingsWebSearchCollapse()
 						chevron = lucide.ChevronUp
 					}
 					configBtn := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
@@ -461,11 +485,12 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 				display.Text(c, meta.Desc, display.TextProps{
 					FontSize: FontSmall, Type: display.TextSecondary, Rows: 2,
 				})
-				display.Text(c, "凭证只保存在本机配置；修改后立即保存。", display.TextProps{
+				display.Text(c, locales.SettingsWebSearchCredentialsHint(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			})
-			app.renderWebSearchDocsButton(c, tk, meta.DocsURL, "Open Provider Docs "+meta.Name, "Key 获取方式")
+			app.renderWebSearchDocsButton(c, tk, meta.DocsURL, "Open Provider Docs "+meta.Name,
+				locales.SettingsWebSearchKeyDocs())
 		})
 
 		ui.Row(c).FillWidth().AlignItems(ui.End).Gap(12).Wrap().Children(func() {
@@ -485,7 +510,7 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 
 			if meta.ShowEngine {
 				ui.Column(c).Width(220).Gap(4).Children(func() {
-					display.Text(c, "搜索引擎 ID (cx)", display.TextProps{FontSize: FontCaption, Strong: true})
+					display.Text(c, locales.SettingsWebSearchEngineID(), display.TextProps{FontSize: FontCaption, Strong: true})
 					prev := provider.EngineID
 					field.Input(c, &provider.EngineID, field.InputProps{
 						Placeholder: "GOOGLE_PSE_ENGINE_ID",
@@ -498,9 +523,9 @@ func (app *ChatApp) renderWebSearchProviderEditor(c *ui.Context, tk *theme.Token
 			}
 
 			if meta.ShowEndpoint {
-				label := "接口地址（可选）"
+				label := locales.SettingsWebSearchEndpointOptional()
 				if meta.EndpointRequired {
-					label = "实例地址（必填）"
+					label = locales.SettingsWebSearchEndpointRequired()
 				}
 				ui.Column(c).Grow(1).Basis(280).MinWidth(220).Gap(4).Children(func() {
 					display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
@@ -538,12 +563,12 @@ func webFetchProviderHasKey(id string, searchCfg config.WebSearchConfig) bool {
 
 func webFetchProviderStatus(provider config.WebFetchProviderConfig, searchCfg config.WebSearchConfig) (string, display.TagColor) {
 	if !provider.Enabled {
-		return "已关闭", display.TagGray
+		return locales.SettingsWebSearchFetchStatusOff(), display.TagGray
 	}
 	if webFetchProviderHasKey(provider.ID, searchCfg) {
-		return "已启用", display.TagGreen
+		return locales.SettingsWebSearchFetchStatusOn(), display.TagGreen
 	}
-	return "待配置", display.TagGray
+	return locales.SettingsWebSearchStatusPending(), display.TagGray
 }
 
 // renderWebFetchSourceSelector 渲染 web_fetch 的来源模式切换。
@@ -554,23 +579,24 @@ func (app *ChatApp) renderWebFetchSourceSelector(c *ui.Context, tk *theme.Tokens
 	}
 
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		display.Text(c, "抓取来源模式", display.TextProps{FontSize: FontSmall, Strong: true})
-		labels := make([]string, len(webFetchSourceOptions))
+		display.Text(c, locales.SettingsWebSearchFetchSourceMode(), display.TextProps{FontSize: FontSmall, Strong: true})
+		fetchOptions := webFetchSourceOptions()
+		labels := make([]string, len(fetchOptions))
 		selected := 0
-		for i, option := range webFetchSourceOptions {
+		for i, option := range fetchOptions {
 			labels[i] = option.Label
 			if option.ID == current {
 				selected = i
 			}
 		}
 		action.Segmented(c, &selected, labels, action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start)
-		if selected >= 0 && selected < len(webFetchSourceOptions) {
-			if next := webFetchSourceOptions[selected].ID; next != current {
+		if selected >= 0 && selected < len(fetchOptions) {
+			if next := fetchOptions[selected].ID; next != current {
 				cfg.Source = next
 				app.SaveSettings()
 			}
 		}
-		if desc := webFetchSourceDescriptions[current]; desc != "" {
+		if desc := webFetchSourceDescriptions()[current]; desc != "" {
 			display.Text(c, desc, display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 		}
 	})
@@ -596,25 +622,26 @@ func (app *ChatApp) renderWebFetchSettingsCard(c *ui.Context, tk *theme.Tokens, 
 		}
 	}
 
-	settingsCardGroup(c, tk, "网页抓取（web_fetch）",
-		"独立于 WebSearch：默认直接抓取网页；可启用第三方来源，在直连失败时按顺序回退。",
+	settingsCardGroup(c, tk, locales.SettingsWebSearchFetchTitle(),
+		locales.SettingsWebSearchFetchDescription(),
 		func() {
 			ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
 				app.renderWebFetchSourceSelector(c, tk, cfg)
 			})
 
+			fetchMeta := webFetchProviderUIMap()
 			dragID, dropID := "", ""
 			dropAfter := false
 			for i := range cfg.Providers {
 				provider := &cfg.Providers[i]
-				meta, ok := webFetchProviderUIMap[provider.ID]
+				meta, ok := fetchMeta[provider.ID]
 				if !ok {
 					continue
 				}
 				settingsCardDivider(c, tk)
 				ui.Column(c).FillWidth().Padding(12, 16).Gap(6).Children(func() {
 					header := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).
-						Label("网页抓取来源 " + meta.Name)
+						Label(locales.SettingsWebSearchFetchProviderLabel(meta.Name))
 					header.Drag(provider.ID)
 					if dragged, over := ui.DragOver[string](header); over && dragged != provider.ID {
 						header.Background(tk.FillQuaternary)
@@ -654,7 +681,7 @@ func (app *ChatApp) renderWebFetchSettingsCard(c *ui.Context, tk *theme.Tokens, 
 
 						enabled := provider.Enabled
 						sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Small}).
-							Label("启用网页抓取来源 " + meta.Name)
+							Label(locales.SettingsWebSearchEnableFetchProvider(meta.Name))
 						if sw.Changed() {
 							provider.Enabled = enabled
 							app.SaveSettings()
@@ -662,16 +689,17 @@ func (app *ChatApp) renderWebFetchSettingsCard(c *ui.Context, tk *theme.Tokens, 
 
 						if meta.DocsURL != "" {
 							app.renderWebSearchDocsButton(c, tk, meta.DocsURL,
-								"Open WebFetch Provider Docs "+meta.Name, "抓取文档")
+								"Open WebFetch Provider Docs "+meta.Name,
+								locales.SettingsWebSearchFetchDocs())
 						}
 					})
 
 					if provider.Enabled && !webFetchProviderHasKey(provider.ID, d.WebSearch) {
-						searchName := webSearchProviderUIMap[provider.ID].Name
+						searchName := webSearchProviderUIMap()[provider.ID].Name
 						if strings.TrimSpace(searchName) == "" {
 							searchName = provider.ID
 						}
-						display.Text(c, "待配置：请在上方「联网搜索来源」中填写 "+searchName+" 的 API Key。", display.TextProps{
+						display.Text(c, locales.SettingsWebSearchFetchPendingKey(searchName), display.TextProps{
 							FontSize: FontCaption, Type: display.TextSecondary,
 						})
 					}
@@ -686,9 +714,9 @@ func (app *ChatApp) renderWebFetchSettingsCard(c *ui.Context, tk *theme.Tokens, 
 
 			settingsCardDivider(c, tk)
 			ui.Column(c).FillWidth().Padding(12, 16).Gap(3).Children(func() {
-				display.Text(c, fmt.Sprintf("抓取来源：%d 已启用，其中 %d 已配置凭证。", enabledCount, keyedCount),
+				display.Text(c, locales.SettingsWebSearchFetchSummary(enabledCount, keyedCount),
 					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
-				display.Text(c, "web_fetch 不受 WebSearch 总开关影响；这里的第三方来源复用上方同 ID 搜索来源的 Key。",
+				display.Text(c, locales.SettingsWebSearchFetchNote(),
 					display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 			})
 		})
@@ -699,26 +727,27 @@ func (app *ChatApp) renderWebSearchBehaviorCard(c *ui.Context, tk *theme.Tokens,
 	cfg := &d.WebSearch
 	state := &d.WebSearchUI
 
-	settingsCardGroup(c, tk, "搜索行为",
-		"这些参数作用于自动协商与直连来源；MCP 兜底工具也在这一页选择。", func() {
+	settingsCardGroup(c, tk, locales.SettingsWebSearchBehaviorTitle(),
+		locales.SettingsWebSearchBehaviorDescription(), func() {
 			ui.Column(c).FillWidth().Padding(14, 16).Gap(8).Children(func() {
 				app.renderWebSearchSourceSelector(c, tk, cfg)
 			})
 
 			settingsCardDivider(c, tk)
-			settingsCardRow(c, "单次最大结果数", "限制单次检索返回条数（1-10），留空回落到 5。", func() {
-				prev := state.MaxResultsStr
-				field.Input(c, &state.MaxResultsStr, field.InputProps{
-					Placeholder: "5",
-					Size:        formFieldSize,
-				}).Width(120)
-				if prev != state.MaxResultsStr {
-					if n, err := strconv.Atoi(strings.TrimSpace(state.MaxResultsStr)); err == nil && n > 0 {
-						cfg.MaxResults = n
-						app.SaveSettings()
+			settingsCardRow(c, locales.SettingsWebSearchMaxResults(),
+				locales.SettingsWebSearchMaxResultsHint(), func() {
+					prev := state.MaxResultsStr
+					field.Input(c, &state.MaxResultsStr, field.InputProps{
+						Placeholder: "5",
+						Size:        formFieldSize,
+					}).Width(120)
+					if prev != state.MaxResultsStr {
+						if n, err := strconv.Atoi(strings.TrimSpace(state.MaxResultsStr)); err == nil && n > 0 {
+							cfg.MaxResults = n
+							app.SaveSettings()
+						}
 					}
-				}
-			})
+				})
 
 			settingsCardDivider(c, tk)
 			ui.Column(c).FillWidth().Padding(14, 16).Gap(8).Children(func() {
@@ -743,9 +772,9 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 		display.Icon(c, lucide.Search(), display.IconProps{Size: 14}).TextColor(tk.Primary)
-		display.Text(c, "MCP 搜索引擎兜底（可选）", display.TextProps{FontSize: FontSmall, Strong: true})
+		display.Text(c, locales.SettingsWebSearchMCPFallbackTitle(), display.TextProps{FontSize: FontSmall, Strong: true})
 	})
-	display.Text(c, "自动协商的最后一层：模型原生与直连来源都无结果时，才调用这里选择的 MCP 工具。",
+	display.Text(c, locales.SettingsWebSearchMCPFallbackDescription(),
 		display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
 
 	keys := make([]string, 0, len(d.MCPServers))
@@ -757,10 +786,10 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 	// 没有任何 MCP 服务时，自动嗅探没有可发现的对象，展示它只会让人误以为
 	// 内置直连搜索也依赖 MCP。此时只显示说明与「添加 MCP 服务器」入口。
 	if len(keys) == 0 {
-		display.Text(c, "尚未配置 MCP 搜索服务，兜底层暂时为空；可以只使用上方直连来源。", display.TextProps{
+		display.Text(c, locales.SettingsWebSearchMCPFallbackEmpty(), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
-		jumpBtn := action.Button(c, "添加 MCP 服务器", action.ButtonProps{
+		jumpBtn := action.Button(c, locales.SettingsWebSearchAddMCPServer(), action.ButtonProps{
 			Variant: action.Default, Size: theme.Small,
 		}).AlignSelf(ui.Start).Label("Jump to MCP Servers")
 		if jumpBtn.Clicked() {
@@ -801,7 +830,7 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 				color = tk.PrimaryForeground
 			}
 			display.Icon(c, lucide.Sparkles(), display.IconProps{Size: 12}).TextColor(color)
-			display.Text(c, "自动智能嗅探", display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
+			display.Text(c, locales.SettingsWebSearchAutoSniff(), display.TextProps{FontSize: FontSmall, Strong: isAuto}).TextColor(color)
 		})
 		if autoChip.Clicked() {
 			cfg.MCPToolName = ""
@@ -827,7 +856,7 @@ func (app *ChatApp) renderWebSearchMCPFallback(c *ui.Context, tk *theme.Tokens, 
 				display.Icon(c, lucide.Globe(), display.IconProps{Size: 12}).TextColor(color)
 				display.Text(c, key, display.TextProps{FontSize: FontSmall, Strong: isChosen}).TextColor(color)
 				if srv.Disabled {
-					display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+					display.Tag(c, locales.SettingsWebSearchStatusDisabled(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 				}
 			})
 			if chip.Clicked() {
@@ -856,7 +885,7 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 			iconFn = lucide.ChevronDown
 		}
 		display.Icon(c, iconFn(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-		display.Text(c, "高级域名过滤选项 (可选)", display.TextProps{
+		display.Text(c, locales.SettingsWebSearchDomainFiltersTitle(), display.TextProps{
 			FontSize: FontSmall, Type: display.TextSecondary,
 		})
 	})
@@ -871,10 +900,10 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 	ui.Column(c).FillWidth().Gap(6).Margin(2, 0, 0, 0).Children(func() {
 		ui.Row(c).FillWidth().Gap(16).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
-				display.Text(c, "允许域名", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				display.Text(c, locales.SettingsWebSearchAllowedDomains(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				prev := state.AllowedDomainsStr
 				field.Input(c, &state.AllowedDomainsStr, field.InputProps{
-					Placeholder: "如: github.com, docs.python.org",
+					Placeholder: locales.SettingsWebSearchAllowedDomainsPlaceholder(),
 					Size:        formFieldSize,
 				})
 				if prev != state.AllowedDomainsStr {
@@ -884,10 +913,10 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 			})
 
 			ui.Column(c).Grow(1).Basis(0).Gap(6).Children(func() {
-				display.Text(c, "排除域名", display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
+				display.Text(c, locales.SettingsWebSearchBlockedDomains(), display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				prev := state.BlockedDomainsStr
 				field.Input(c, &state.BlockedDomainsStr, field.InputProps{
-					Placeholder: "如: adservice.google.com",
+					Placeholder: locales.SettingsWebSearchBlockedDomainsPlaceholder(),
 					Size:        formFieldSize,
 				})
 				if prev != state.BlockedDomainsStr {
@@ -896,7 +925,7 @@ func (app *ChatApp) renderWebSearchDomainFilters(c *ui.Context, tk *theme.Tokens
 				}
 			})
 		})
-		display.Text(c, "逗号分隔；留空表示不限制。", display.TextProps{
+		display.Text(c, locales.SettingsWebSearchDomainsHint(), display.TextProps{
 			FontSize: FontCaption, Type: display.TextSecondary,
 		})
 	})
@@ -915,20 +944,20 @@ func (app *ChatApp) renderTavilyDepthOptions(c *ui.Context, tk *theme.Tokens, cf
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				display.Icon(c, lucide.Zap(), display.IconProps{Size: 14}).TextColor(tk.Primary)
-				display.Text(c, "Tavily 深度", display.TextProps{FontSize: FontSmall, Strong: true})
+				display.Text(c, locales.SettingsWebSearchTavilyDepth(), display.TextProps{FontSize: FontSmall, Strong: true})
 			})
-			display.Text(c, "basic 更快，advanced 返回更多上下文", display.TextProps{
+			display.Text(c, locales.SettingsWebSearchTavilyDepthHint(), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 		})
-		display.Text(c, "搜索深度只影响 WebSearch；网页抓取深度只影响 web_fetch 的 Tavily Extract 来源。",
+		display.Text(c, locales.SettingsWebSearchTavilyDepthNote(),
 			display.TextProps{FontSize: FontCaption, Type: display.TextSecondary})
-		app.renderSearchDepthChips(c, tk, "搜索深度", "Tavily SearchDepth", cfg.TavilySearchDepth,
+		app.renderSearchDepthChips(c, tk, locales.SettingsWebSearchSearchDepth(), "Tavily SearchDepth", cfg.TavilySearchDepth,
 			func(value string) {
 				cfg.TavilySearchDepth = value
 				app.SaveSettings()
 			})
-		app.renderSearchDepthChips(c, tk, "网页抓取深度（web_fetch）", "Tavily ExtractDepth", cfg.TavilyExtractDepth,
+		app.renderSearchDepthChips(c, tk, locales.SettingsWebSearchFetchDepth(), "Tavily ExtractDepth", cfg.TavilyExtractDepth,
 			func(value string) {
 				cfg.TavilyExtractDepth = value
 				app.SaveSettings()
@@ -950,8 +979,8 @@ func (app *ChatApp) renderSearchDepthChips(
 		title string
 		desc  string
 	}{
-		{config.WebSearchDepthBasic, "basic", "快速搜索，返回简要结果"},
-		{config.WebSearchDepthAdvanced, "advanced", "深度搜索，返回更多上下文"},
+		{config.WebSearchDepthBasic, "basic", locales.SettingsWebSearchDepthBasicDesc()},
+		{config.WebSearchDepthAdvanced, "advanced", locales.SettingsWebSearchDepthAdvancedDesc()},
 	}
 	display.Text(c, label, display.TextProps{FontSize: FontCaption, Strong: true})
 	depthLabels := make([]string, len(options))
@@ -969,10 +998,10 @@ func (app *ChatApp) renderSearchDepthChips(
 			onChange(next)
 		}
 	}
-	selected := config.WebSearchDepthBasic + " — 快速搜索，返回简要结果"
+	selected := locales.SettingsWebSearchDepthBasicSummary()
 	for _, option := range options {
 		if option.value == current {
-			selected = option.title + " — " + option.desc
+			selected = locales.SettingsWebSearchDepthSummary(option.title, option.desc)
 			break
 		}
 	}
@@ -1001,12 +1030,13 @@ func (app *ChatApp) renderWebSearchDocsButton(c *ui.Context, tk *theme.Tokens, d
 
 // webSearchSourceLabel 返回来源模式的用户可读名称。
 func webSearchSourceLabel(source string) string {
-	for _, option := range webSearchSourceOptions {
+	options := webSearchSourceOptions()
+	for _, option := range options {
 		if option.ID == source {
 			return option.Label
 		}
 	}
-	return webSearchSourceOptions[0].Label
+	return options[0].Label
 }
 
 // splitDomainList 把逗号分隔的域名输入收敛成去空白的切片。
@@ -1102,15 +1132,20 @@ func moveWebFetchProvider(providers []config.WebFetchProviderConfig, draggedID, 
 	return rest
 }
 
-var webSearchTimeRangeOptions = []struct {
+func webSearchTimeRangeOptions() []struct {
 	ID    string
 	Label string
-}{
-	{"anytime", "不限"},
-	{"day", "一天"},
-	{"week", "一周"},
-	{"month", "一月"},
-	{"year", "一年"},
+} {
+	return []struct {
+		ID    string
+		Label string
+	}{
+		{"anytime", locales.SettingsWebSearchTimeAnytime()},
+		{"day", locales.SettingsWebSearchTimeDay()},
+		{"week", locales.SettingsWebSearchTimeWeek()},
+		{"month", locales.SettingsWebSearchTimeMonth()},
+		{"year", locales.SettingsWebSearchTimeYear()},
+	}
 }
 
 // renderWebSearchTimeRange 渲染结果时间范围筛选。
@@ -1120,10 +1155,11 @@ func (app *ChatApp) renderWebSearchTimeRange(c *ui.Context, tk *theme.Tokens, cf
 		current = "anytime"
 	}
 	ui.Column(c).Gap(4).Children(func() {
-		display.Text(c, "时间范围", display.TextProps{FontSize: FontSmall, Strong: true})
-		rangeLabels := make([]string, len(webSearchTimeRangeOptions))
+		display.Text(c, locales.SettingsWebSearchTimeRange(), display.TextProps{FontSize: FontSmall, Strong: true})
+		rangeOptions := webSearchTimeRangeOptions()
+		rangeLabels := make([]string, len(rangeOptions))
 		rangeSelected := 0
-		for i, option := range webSearchTimeRangeOptions {
+		for i, option := range rangeOptions {
 			rangeLabels[i] = option.Label
 			if option.ID == current {
 				rangeSelected = i
@@ -1131,8 +1167,8 @@ func (app *ChatApp) renderWebSearchTimeRange(c *ui.Context, tk *theme.Tokens, cf
 		}
 		action.Segmented(c, &rangeSelected, rangeLabels,
 			action.SegmentedProps{Size: theme.Small}).AlignSelf(ui.Start).Label("WebSearch TimeRange")
-		if rangeSelected >= 0 && rangeSelected < len(webSearchTimeRangeOptions) {
-			if next := webSearchTimeRangeOptions[rangeSelected].ID; next != current {
+		if rangeSelected >= 0 && rangeSelected < len(rangeOptions) {
+			if next := rangeOptions[rangeSelected].ID; next != current {
 				cfg.TimeRange = next
 				app.SaveSettings()
 			}
@@ -1142,12 +1178,13 @@ func (app *ChatApp) renderWebSearchTimeRange(c *ui.Context, tk *theme.Tokens, cf
 
 // webSearchProviderSearchHint 为设置页生成当前来源链的可读提示。
 func webSearchProviderSearchHint(cfg config.WebSearchConfig) string {
+	providerMeta := webSearchProviderUIMap()
 	var names []string
 	for _, provider := range cfg.Providers {
 		if !provider.Enabled || !provider.IsConfigured() {
 			continue
 		}
-		if meta, ok := webSearchProviderUIMap[provider.ID]; ok {
+		if meta, ok := providerMeta[provider.ID]; ok {
 			names = append(names, meta.Name)
 		}
 	}

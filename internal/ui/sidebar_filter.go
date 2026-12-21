@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是侧栏任务搜索与视图筛选的纯逻辑层（无 mygo 依赖，便于单测）：
@@ -64,13 +65,13 @@ func persistedSidebarView(view SidebarView) string {
 func SidebarViewLabel(v SidebarView) string {
 	switch v {
 	case SidebarViewGrouped:
-		return "按分组"
+		return locales.SidebarFilterByGroup()
 	case SidebarViewTimeline:
-		return "最近更新"
+		return locales.SidebarFilterRecent()
 	case SidebarViewUnread:
-		return "按未读"
+		return locales.SidebarFilterUnread()
 	default:
-		return "按项目"
+		return locales.SidebarFilterByProject()
 	}
 }
 
@@ -340,7 +341,7 @@ func GroupSidebarSessions(metas []session.SessionMeta, isRunning func(string) bo
 		sortSidebarSessionsWithRunning(list, isRunning)
 		title := key
 		if title == "" {
-			title = "未分组"
+			title = locales.SidebarUngrouped()
 		}
 		groups = append(groups, SidebarGroup{Key: key, Title: title, Sessions: list})
 	}
@@ -407,11 +408,11 @@ func TimelineHeadingAt(timestamp, now time.Time) TimelineHeading {
 
 	switch {
 	case daysAgo <= 0:
-		return TimelineHeading{Key: "today", Title: "今天"}
+		return TimelineHeading{Key: "today", Title: locales.SidebarToday()}
 	case daysAgo == 1:
-		return TimelineHeading{Key: "yesterday", Title: "昨天"}
+		return TimelineHeading{Key: "yesterday", Title: locales.SidebarYesterday()}
 	case daysAgo <= 3:
-		label := strconv.Itoa(daysAgo) + " 天前"
+		label := locales.SidebarDaysAgo(daysAgo)
 		// key 带上天数：相邻比较时「2 天前」和「3 天前」必须是两个分段。
 		return TimelineHeading{Key: "daysAgo:" + strconv.Itoa(daysAgo), Title: label}
 	}
@@ -424,15 +425,15 @@ func TimelineHeadingAt(timestamp, now time.Time) TimelineHeading {
 
 	switch {
 	case !dayStart.Before(weekStart):
-		return TimelineHeading{Key: "thisWeek", Title: "本周"}
+		return TimelineHeading{Key: "thisWeek", Title: locales.SidebarThisWeek()}
 	case !dayStart.Before(lastWeekStart):
-		return TimelineHeading{Key: "lastWeek", Title: "上周"}
+		return TimelineHeading{Key: "lastWeek", Title: locales.SidebarLastWeek()}
 	case !dayStart.Before(monthStart):
-		return TimelineHeading{Key: "thisMonth", Title: "本月"}
+		return TimelineHeading{Key: "thisMonth", Title: locales.SidebarThisMonth()}
 	case !dayStart.Before(lastMonthStart):
-		return TimelineHeading{Key: "lastMonth", Title: "上月"}
+		return TimelineHeading{Key: "lastMonth", Title: locales.SidebarLastMonth()}
 	}
-	return TimelineHeading{Key: "older", Title: "更早"}
+	return TimelineHeading{Key: "older", Title: locales.SidebarOlder()}
 }
 
 // weekdayIndexFromMonday 返回 date 距本周周一的天数：周一 0 … 周日 6。

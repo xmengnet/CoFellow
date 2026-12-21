@@ -9,6 +9,7 @@ import (
 	"liyp.cc/cofellow/internal/knowledge"
 	"liyp.cc/cofellow/internal/tools/bash"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -106,6 +107,9 @@ type SideChatTabData struct {
 	SessionID string
 	// ParentSessionID 是父任务 ID（用于切回父任务时恢复该 tab）。
 	ParentSessionID string
+	// Ordinal 是辅助对话的展示编号（1、2、3…）。编号只影响标题，
+	// 不能从本地化后的标题反解，否则切语言后编号会断。
+	Ordinal int
 	// Input 是该 tab 自己的草稿输入（各辅助对话互不影响）。
 	Input string
 	// Messages 是本 tab 的展示消息（仅边界之后的新轮次）。
@@ -672,8 +676,8 @@ func (app *ChatApp) OpenChangesTab() {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "sidepane:changes",
 		Kind:     SidePaneTabChanges,
-		Title:    "审查变更",
-		Subtitle: "本会话修改的文件",
+		Title:    locales.SidePaneChangesTitle(),
+		Subtitle: locales.SidePaneChangesSubtitle(),
 		Closable: true,
 	})
 }
@@ -716,13 +720,13 @@ func (app *ChatApp) OpenTurnChangesTab(changes []*TurnFileChange) {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "sidepane:turn-changes",
 		Kind:     SidePaneTabChanges,
-		Title:    "本轮变更",
-		Subtitle: "本轮修改的文件",
+		Title:    locales.SidePaneTurnChangesTitle(),
+		Subtitle: locales.SidePaneTurnChangesSubtitle(),
 		Closable: true,
 		Data: &ChangesTabData{
 			ExpandedFiles: expanded,
 			TurnScoped:    true,
-			Title:         "本轮变更",
+			Title:         locales.SidePaneTurnChangesTitle(),
 			Items:         items,
 		},
 	})
@@ -785,7 +789,7 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 				title = img.Name
 			}
 		} else {
-			data.ImageError = "不是可预览的图片"
+			data.ImageError = locales.SidePaneNotPreviewableImage()
 		}
 		app.OpenSidePaneTab(&SidePaneTab{
 			ID:       "file:" + path,
@@ -804,7 +808,7 @@ func (app *ChatApp) OpenFileTab(path, content string) {
 		}
 	}
 	if content == "" {
-		content = "// 文件内容为空"
+		content = locales.SidePaneEmptyFileContent()
 	}
 	lines := len(strings.Split(content, "\n"))
 	data := &FileTabData{
@@ -888,7 +892,7 @@ func (app *ChatApp) OpenTerminalTab(id, cmd, output, status string, exitCode int
 		title = title[:18] + "..."
 	}
 	if title == "" {
-		title = "终端"
+		title = locales.SidePaneSurfaceTerminal()
 	}
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "terminal:" + id,
@@ -938,8 +942,8 @@ func (app *ChatApp) OpenPlanTab(planText, status string) {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "sidepane:plan",
 		Kind:     SidePaneTabPlan,
-		Title:    "计划详情",
-		Subtitle: "结构化任务步骤",
+		Title:    locales.SidePanePlanTitle(),
+		Subtitle: locales.SidePanePlanSubtitle(),
 		Closable: true,
 		Data: &PlanTabData{
 			Plan:   planText,
@@ -964,7 +968,7 @@ func (app *ChatApp) OpenTraceTab(sessionID, title string) {
 	app.OpenSidePaneTab(&SidePaneTab{
 		ID:       "trace:" + sessionID,
 		Kind:     SidePaneTabTrace,
-		Title:    "调用轨迹",
+		Title:    locales.SidePaneSurfaceTrace(),
 		Subtitle: title,
 		Closable: true,
 		Data:     &TraceTabData{SessionID: sessionID},

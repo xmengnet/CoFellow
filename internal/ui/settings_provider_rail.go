@@ -7,6 +7,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「设置 → 模型设置」分区，版式见 docs/config/settings-spec.md §11。
@@ -37,10 +38,10 @@ func modelProviderGroups(d *SettingsDraft) []modelProviderRailGroup {
 	}
 	var groups []modelProviderRailGroup
 	if len(enabled) > 0 {
-		groups = append(groups, modelProviderRailGroup{title: "已启用", providers: enabled})
+		groups = append(groups, modelProviderRailGroup{title: locales.SettingsProviderEnabled(), providers: enabled})
 	}
 	if len(disabled) > 0 {
-		groups = append(groups, modelProviderRailGroup{title: "已停用", providers: disabled})
+		groups = append(groups, modelProviderRailGroup{title: locales.SettingsProviderDisabled(), providers: disabled})
 	}
 	return groups
 }
@@ -60,7 +61,7 @@ func (app *ChatApp) settingsProviderRail(c *ui.Context, tk *theme.Tokens) {
 				groups := modelProviderGroups(d)
 				if len(groups) == 0 {
 					ui.Column(c).Padding(8).Children(func() {
-						display.Text(c, "还没有供应商", display.TextProps{
+						display.Text(c, locales.SettingsProviderNone(), display.TextProps{
 							Type: display.TextSecondary, FontSize: FontSmall,
 						})
 					})
@@ -90,7 +91,7 @@ func (app *ChatApp) settingsProviderRailItem(c *ui.Context, tk *theme.Tokens, p 
 
 	row := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 		Variant: action.Text, Size: theme.Middle,
-	}).FillWidth().Justify(ui.Start).Label("供应商 " + p.Name)
+	}).FillWidth().Justify(ui.Start).Label(locales.SettingsProviderRailItem() + p.Name)
 	if active {
 		row.Background(tk.FillSecondary)
 	}

@@ -231,11 +231,17 @@ func TestUserMessageTextIsSelectable(t *testing.T) {
 	tt.SetClipboard("")
 	tt.RightClickAt(rect.X+rect.W/2, y)
 	menu := tt.Menu()
-	if !slices.Contains(menu, "Copy") || !slices.Contains(menu, "Select All") {
-		t.Fatalf("user message context menu = %v, want Copy and Select All", menu)
+	hasCopy := slices.Contains(menu, "Copy") || slices.Contains(menu, "复制")
+	hasSelectAll := slices.Contains(menu, "Select All") || slices.Contains(menu, "全选")
+	if !hasCopy || !hasSelectAll {
+		t.Fatalf("user message context menu = %v, want Copy/复制 and Select All/全选", menu)
 	}
-	if err := tt.ChooseMenuItem("Select All"); err != nil {
-		t.Fatalf("choose Select All: %v", err)
+	selectAll := "Select All"
+	if slices.Contains(menu, "全选") {
+		selectAll = "全选"
+	}
+	if err := tt.ChooseMenuItem(selectAll); err != nil {
+		t.Fatalf("choose %s: %v", selectAll, err)
 	}
 	tt.Key(ui.Cmd, ui.KeyC)
 	if got := tt.Clipboard(); got != text {

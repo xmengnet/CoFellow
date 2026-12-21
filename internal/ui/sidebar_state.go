@@ -10,6 +10,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // uiStateMu 串行化侧栏偏好写盘。
@@ -455,14 +456,14 @@ func (app *ChatApp) ToggleAllProjects() {
 
 	if anyExpanded {
 		app.ExpandedProjects = make(map[string]bool)
-		app.StatusMessage = "已折叠全部项目"
+		app.StatusMessage = locales.SidebarStateAllCollapsed()
 	} else {
 		next := make(map[string]bool, len(app.Projects))
 		for _, p := range app.Projects {
 			next[p.ID] = true
 		}
 		app.ExpandedProjects = next
-		app.StatusMessage = "已展开全部项目"
+		app.StatusMessage = locales.SidebarStateAllExpanded()
 	}
 	app.saveSidebarState()
 }

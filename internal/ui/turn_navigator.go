@@ -12,6 +12,7 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件实现会话左缘的问题导航轨（对齐原版 ConversationTurnNavigator，
@@ -237,12 +238,12 @@ func (app *ChatApp) turnNavigatorItems() []turnNavigatorItem {
 		item := turnNavigatorItem{
 			row:                  i,
 			userPreview:          turnPreviewText(m.Text),
-			assistantPreview:     "正在等待回复",
+			assistantPreview:     locales.TurnNavigatorWaitingReply(),
 			assistantPreviewKind: turnPreviewKindWaiting,
 		}
 		if item.userPreview == "" {
 			// 纯附件消息没有正文：给一个可读的占位，避免轨道出现无法辨认的空格。
-			item.userPreview = "图片消息"
+			item.userPreview = locales.TurnNavigatorImageMessage()
 		}
 
 		// 收集本轮助手轮的最后一段正文。
@@ -274,15 +275,15 @@ func (app *ChatApp) turnNavigatorItems() []turnNavigatorItem {
 			item.assistantPreview = turnPreviewText(assistantText)
 			item.assistantPreviewKind = turnPreviewKindText
 		case running:
-			item.assistantPreview = "助手仍在工作"
+			item.assistantPreview = locales.TurnNavigatorAssistantWorking()
 			item.assistantPreviewKind = turnPreviewKindRunning
 		case hasAssistant:
 			// 有助手消息但没有正文（纯工具轮、已停止等）：说明这轮确实结束了。
-			item.assistantPreview = "暂无助手正文"
+			item.assistantPreview = locales.TurnNavigatorNoAssistantText()
 			item.assistantPreviewKind = turnPreviewKindEmpty
 		default:
 			// 还没有任何助手消息：请求刚发出，等它开始产出。
-			item.assistantPreview = "正在等待回复"
+			item.assistantPreview = locales.TurnNavigatorWaitingReply()
 			item.assistantPreviewKind = turnPreviewKindWaiting
 		}
 

@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -12,6 +10,7 @@ import (
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承担「设置 → 行为与工具」及「常规 → 离开电脑时」的偏好卡片。
@@ -37,14 +36,19 @@ import (
 // 写盘失败时界面与磁盘保持一致（否则用户会看到「点了没生效但下次打开又开着」）。
 
 // 运行中发送方式的界面取值。与 config.SendMode* 一一对应，
-// 单独列出是为了让分段控件的中文文案集中在一处，不散落在渲染代码里。
-var sendModeOptions = []string{"排队", "插话"}
+// 单独列出是为了让分段控件的文案集中在一处，不散落在渲染代码里。
+// 用函数而不是包级变量：文案要按当前界面语言取，包级变量会在启动时定死。
+func sendModeOptions() []string {
+	return []string{locales.SettingsBehaviorSendModeQueue(), locales.SettingsBehaviorSendModeSteer()}
+}
 
 var sendModeValues = []string{config.SendModeQueue, config.SendModeSteer}
 
 // 工具加载策略的界面取值。deferred=true 是默认（按需加载），
 // 第二个选项保留全量下发以便对照与回退。
-var toolLoadingOptions = []string{"按需加载", "全量下发"}
+func toolLoadingOptions() []string {
+	return []string{locales.SettingsBehaviorToolLoadingDeferred(), locales.SettingsBehaviorToolLoadingFull()}
+}
 
 // renderSettingsAgentBehavior 渲染「行为与工具」分区。
 //
@@ -53,8 +57,8 @@ var toolLoadingOptions = []string{"按需加载", "全量下发"}
 // 不引入原版桌面端的专属外观。
 func (app *ChatApp) renderSettingsAgentBehavior(c *ui.Context, tk *theme.Tokens) {
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "行为与工具",
-			"Agent 每轮怎么加载工具、输入怎么发送、提问多久自动继续、子智能体在前台还是后台；修改即时生效。")
+		settingsPageIntro(c, locales.SettingsAgentBehavior(),
+			locales.SettingsBehaviorIntro())
 
 		app.renderToolLoadingSettings(c, tk)
 		app.renderComposerSettings(c, tk)
@@ -69,13 +73,13 @@ func (app *ChatApp) renderSettingsAgentBehavior(c *ui.Context, tk *theme.Tokens)
 func (app *ChatApp) renderAgentInteractionSettings(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft
 
-	settingsCardGroup(c, tk, "Agent 行为", "", func() {
-		settingsCardRow(c, "回复语言",
-			"Agent 用这个语言回复。留空时跟随对话语言。技术术语与代码标识保持原样。", func() {
+	settingsCardGroup(c, tk, locales.SettingsBehaviorAgentGroup(), "", func() {
+		settingsCardRow(c, locales.SettingsBehaviorReplyLanguage(),
+			locales.SettingsBehaviorReplyLanguageDescription(), func() {
 				input := field.Input(c, &d.ReplyLanguage, field.InputProps{
 					Variant:     field.InputOutlined,
 					Size:        formFieldSize,
-					Placeholder: "例如：简体中文、English、日本語",
+					Placeholder: locales.SettingsBehaviorReplyLanguagePlaceholder(),
 				}).Width(260)
 
 				// 回车立即保存；失焦时若内容真的变了也保存。
@@ -93,19 +97,18 @@ func (app *ChatApp) renderAgentInteractionSettings(c *ui.Context, tk *theme.Toke
 
 		settingsCardDivider(c, tk)
 
-		settingsCardRow(c, "提问自动继续",
-			"开启后，Agent 提问 5 分钟未回答会自动继续；关闭后，当前和后续提问会一直等待你的回答。", func() {
-				settingsToggle(c, tk, d.AskAutoContinue, "提问自动继续开关", func() {
+		settingsCardRow(c, locales.SettingsBehaviorAskAutoContinue(),
+			locales.SettingsBehaviorAskAutoContinueDescription(), func() {
+				settingsToggle(c, tk, d.AskAutoContinue, locales.SettingsBehaviorAskAutoContinueToggle(), func() {
 					app.SetAskAutoContinue(!d.AskAutoContinue)
 				})
 			})
 
 		settingsCardDivider(c, tk)
 
-		settingsCardRow(c, "子智能体总在后台运行",
-			"子智能体总在后台启动，结果在之后的回合送回，运行期间可以继续交代其他工作。"+
-				"关闭后由模型选择：默认前台运行，模型要求时才在后台运行。", func() {
-				settingsToggle(c, tk, d.AgentAlwaysBackground, "子智能体总在后台运行开关", func() {
+		settingsCardRow(c, locales.SettingsBehaviorSubagentBackground(),
+			locales.SettingsBehaviorSubagentBackgroundDescription(), func() {
+				settingsToggle(c, tk, d.AgentAlwaysBackground, locales.SettingsBehaviorSubagentBackgroundToggle(), func() {
 					app.SetAgentAlwaysBackground(!d.AgentAlwaysBackground)
 				})
 			})
@@ -136,7 +139,7 @@ func (app *ChatApp) SetReplyLanguage(raw string) {
 		app.mu.Lock()
 		app.SettingsDraft.ReplyLanguage = app.SettingsDraft.replyLanguageSaved
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "保存回复语言失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveReplyLanguageFailed(), err.Error())
 		return
 	}
 
@@ -161,7 +164,7 @@ func (app *ChatApp) SetAskAutoContinue(enabled bool) {
 	on := enabled
 	cfg.Behavior.AskAutoContinue = &on
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存提问自动继续设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveAskAutoContinueFailed(), err.Error())
 		return
 	}
 
@@ -184,7 +187,7 @@ func (app *ChatApp) SetAgentAlwaysBackground(enabled bool) {
 	on := enabled
 	cfg.Behavior.AgentAlwaysBackground = &on
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存子智能体后台设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveSubagentBackgroundFailed(), err.Error())
 		return
 	}
 
@@ -208,17 +211,16 @@ func (app *ChatApp) renderToolLoadingSettings(c *ui.Context, tk *theme.Tokens) {
 	deferred := app.SettingsDraft.ToolLoadingDeferred
 	app.mu.Unlock()
 
-	settingsCardGroup(c, tk, "Agent 工具",
-		"按需加载：MCP 与插件工具只在公告里列名，模型用 ToolSearch 取回定义后再调用。", func() {
-			settingsCardRow(c, "工具加载",
-				"按需加载（推荐）每轮只发送常驻内置工具的完整定义，插件工具按需取回；"+
-					"全量下发会把全部工具的 schema 都发给模型，插件多时 token 成本明显上升。", func() {
+	settingsCardGroup(c, tk, locales.SettingsBehaviorToolsGroup(),
+		locales.SettingsBehaviorToolsGroupDescription(), func() {
+			settingsCardRow(c, locales.SettingsBehaviorToolLoading(),
+				locales.SettingsBehaviorToolLoadingDescription(), func() {
 					selected := 0
 					if !deferred {
 						selected = 1
 					}
 					before := selected
-					action.Segmented(c, &selected, toolLoadingOptions,
+					action.Segmented(c, &selected, toolLoadingOptions(),
 						action.SegmentedProps{Size: theme.Small})
 					if selected != before {
 						app.SetToolLoading(selected == 0)
@@ -227,8 +229,8 @@ func (app *ChatApp) renderToolLoadingSettings(c *ui.Context, tk *theme.Tokens) {
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "工具面统计",
-				"常驻工具每轮都会发送定义；按需工具只在首次用到时取回一次，之后本会话内保持可用。", func() {
+			settingsCardRow(c, locales.SettingsBehaviorToolSurfaceStats(),
+				locales.SettingsBehaviorToolSurfaceStatsDescription(), func() {
 					app.renderToolSurfaceStats(c, tk, deferred)
 				})
 		})
@@ -253,10 +255,10 @@ func (app *ChatApp) renderToolSurfaceStats(c *ui.Context, tk *theme.Tokens, defe
 	}
 
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-		display.Tag(c, fmt.Sprintf("常驻 %d", resident), display.TagProps{Size: theme.Small, Color: display.TagBlue})
-		display.Tag(c, fmt.Sprintf("按需 %d", onDemand), display.TagProps{Size: theme.Small, Color: display.TagGray})
+		display.Tag(c, locales.SettingsBehaviorResidentCount(resident), display.TagProps{Size: theme.Small, Color: display.TagBlue})
+		display.Tag(c, locales.SettingsBehaviorOnDemandCount(onDemand), display.TagProps{Size: theme.Small, Color: display.TagGray})
 		if deferred && onDemand > 0 {
-			display.Text(c, fmt.Sprintf("· 每轮省 %d 个工具定义", onDemand), display.TextProps{
+			display.Text(c, locales.SettingsBehaviorSavedPerTurn(onDemand), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 		}
@@ -269,10 +271,10 @@ func (app *ChatApp) renderKeepAwakeSettings(c *ui.Context, tk *theme.Tokens) {
 	on := app.SettingsDraft.KeepAwake
 	app.mu.Unlock()
 
-	settingsCardGroup(c, tk, "离开电脑时", "", func() {
-		settingsCardRow(c, "保持电脑唤醒",
-			"开启后本机不进入休眠，后台 Agent 与定时任务可持续运行（仍可关闭显示器 / 锁屏）。", func() {
-				settingsToggle(c, tk, on, "保持电脑唤醒开关", func() {
+	settingsCardGroup(c, tk, locales.SettingsBehaviorKeepAwakeGroup(), "", func() {
+		settingsCardRow(c, locales.SettingsBehaviorKeepAwake(),
+			locales.SettingsBehaviorKeepAwakeDescription(), func() {
+				settingsToggle(c, tk, on, locales.SettingsBehaviorKeepAwakeToggle(), func() {
 					app.SetKeepAwake(!on)
 				})
 			})
@@ -286,18 +288,18 @@ func (app *ChatApp) renderComposerSettings(c *ui.Context, tk *theme.Tokens) {
 	sendMode := app.SettingsDraft.SendMode
 	app.mu.Unlock()
 
-	settingsCardGroup(c, tk, "消息输入", "", func() {
-		settingsCardRow(c, "使用 Ctrl+Enter 发送",
-			"开启后 Enter 换行，Ctrl/Cmd+Enter 发送；关闭时 Enter 发送、Shift+Enter 换行。", func() {
-				settingsToggle(c, tk, ctrlEnter, "Ctrl+Enter 发送开关", func() {
+	settingsCardGroup(c, tk, locales.SettingsBehaviorComposerGroup(), "", func() {
+		settingsCardRow(c, locales.SettingsBehaviorCtrlEnterSend(),
+			locales.SettingsBehaviorCtrlEnterSendDescription(), func() {
+				settingsToggle(c, tk, ctrlEnter, locales.SettingsBehaviorCtrlEnterSendToggle(), func() {
 					app.SetComposerPreferences(!ctrlEnter, sendMode)
 				})
 			})
 
 		settingsCardDivider(c, tk)
 
-		settingsCardRow(c, "运行中发送方式",
-			"排队：本轮结束后依次发送，输入只显示在输入框上方；插话：立即注入当前轮次，下一步模型推理时生效。", func() {
+		settingsCardRow(c, locales.SettingsBehaviorSendMode(),
+			locales.SettingsBehaviorSendModeDescription(), func() {
 				selected := 0
 				for i, v := range sendModeValues {
 					if v == sendMode {
@@ -306,7 +308,7 @@ func (app *ChatApp) renderComposerSettings(c *ui.Context, tk *theme.Tokens) {
 					}
 				}
 				before := selected
-				action.Segmented(c, &selected, sendModeOptions,
+				action.Segmented(c, &selected, sendModeOptions(),
 					action.SegmentedProps{Size: theme.Small})
 				if selected != before && selected >= 0 && selected < len(sendModeValues) {
 					app.SetComposerPreferences(ctrlEnter, sendModeValues[selected])
@@ -326,7 +328,7 @@ func (app *ChatApp) SetKeepAwake(enabled bool) {
 	on := enabled
 	cfg.Behavior.KeepAwake = &on
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存保持唤醒设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveKeepAwakeFailed(), err.Error())
 		return
 	}
 
@@ -355,7 +357,7 @@ func (app *ChatApp) SetComposerPreferences(ctrlEnterSend bool, sendMode string) 
 	cfg.Behavior.SendModeValue = sendMode
 	cfg.Behavior.Normalize()
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存消息输入设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveComposerFailed(), err.Error())
 		return
 	}
 
@@ -399,7 +401,7 @@ func (app *ChatApp) SetToolLoading(deferred bool) {
 	}
 	cfg.Behavior.Normalize()
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存工具加载设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveToolLoadingFailed(), err.Error())
 		return
 	}
 
@@ -414,10 +416,10 @@ func (app *ChatApp) SetToolLoading(deferred bool) {
 	}
 
 	if deferred {
-		app.toast(feedback.ToastSuccess, "已切换为按需加载",
-			"MCP 与插件工具只在公告里列名，模型用 ToolSearch 取回定义后再调用")
+		app.toast(feedback.ToastSuccess, locales.SettingsBehaviorSwitchedToDeferred(),
+			locales.SettingsBehaviorSwitchedToDeferredDescription())
 	} else {
-		app.toast(feedback.ToastWarning, "已切换为全量下发",
-			"每轮都会把全部工具 schema 发给模型，插件多时 token 成本明显上升")
+		app.toast(feedback.ToastWarning, locales.SettingsBehaviorSwitchedToFull(),
+			locales.SettingsBehaviorSwitchedToFullDescription())
 	}
 }

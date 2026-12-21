@@ -11,6 +11,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/plan"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 权限档位与计划模式的状态管理与写入。
@@ -389,17 +390,17 @@ func (app *ChatApp) renderYoloConfirmModal(c *ui.Context) {
 	tk := themeutil.Of(c)
 
 	appModal(c, &app.YoloConfirmOpen, 460, func() {
-		display.Text(c, "要启用完全访问吗？", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "启用后，任务可以直接执行以下操作，无需逐次请求你确认。",
+		display.Text(c, locales.PlanModeYoloConfirmTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.PlanModeYoloConfirmDescription(),
 			display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
 
 		items := []struct {
 			title string
 			desc  string
 		}{
-			{"文件和文件夹", "读取、创建、修改和删除可访问的文件。"},
-			{"终端命令", "运行命令、安装软件或修改系统配置。"},
-			{"网络和应用", "访问网络、发送数据，以及调用已连接的应用。"},
+			{locales.PlanModeYoloFilesTitle(), locales.PlanModeYoloFilesDescription()},
+			{locales.PlanModeYoloTerminalTitle(), locales.PlanModeYoloTerminalDescription()},
+			{locales.PlanModeYoloNetworkTitle(), locales.PlanModeYoloNetworkDescription()},
 		}
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			for _, item := range items {
@@ -414,17 +415,17 @@ func (app *ChatApp) renderYoloConfirmModal(c *ui.Context) {
 			}
 		})
 
-		display.Text(c, "仍然可以在任意环节按 Esc 停止，或随时切回更保守的档位。",
+		display.Text(c, locales.PlanModeYoloConfirmFootnote(),
 			display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.PlanModeYoloCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.mu.Lock()
 				app.YoloConfirmOpen = false
 				app.yoloConfirmMode = ""
 				app.mu.Unlock()
 			}
-			if action.Button(c, "启用完全访问", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.PlanModeYoloEnable(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.mu.Lock()
 				mode := app.yoloConfirmMode
 				app.YoloConfirmOpen = false

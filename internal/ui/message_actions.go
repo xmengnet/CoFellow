@@ -14,6 +14,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件承载「消息内联编辑、按会话草稿、重新生成与分支」的 UI 状态流转。
@@ -1069,7 +1070,7 @@ func applyTurnExitReason(item *ChatMessageItem, u types.TurnUsageRecord) {
 	// 取消来源：落盘的 interruptReason 是排查「没打断却被中断」的唯一线索。
 	// 只在 cancelled 且没有供应商摘要时展示，避免覆盖真实错误信息。
 	if u.Status == types.TurnUsageCancelled && u.InterruptReason != "" && item.ErrorSummary == "" {
-		item.ErrorSummary = "取消来源: " + u.InterruptReason
+		item.ErrorSummary = locales.MessageActionCancelSource(u.InterruptReason)
 	}
 	if item.ErrorDetail == "" {
 		item.ErrorDetail = u.ErrorDetail
@@ -1082,9 +1083,9 @@ func applyTurnExitReason(item *ChatMessageItem, u types.TurnUsageRecord) {
 // defaultExitTitle 是无落盘原因时的兜底标题。
 func defaultExitTitle(status types.TurnUsageStatus) string {
 	if status == types.TurnUsageCancelled {
-		return "已停止本轮响应"
+		return locales.MessageActionStopped()
 	}
-	return "本轮执行失败"
+	return locales.MessageActionTurnFailed()
 }
 
 // rebuildArtifactsLocked 从持久化历史消息中提炼并去重生成本会话的全部代码产物与变更文件。
@@ -1321,12 +1322,12 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		// 那时这条提问的 SourceID 才就位，再真正截断重发。
 		if m.Origin != nil || !app.isLatestUserMessage(m) {
 			app.mu.Unlock()
-			app.toast(feedback.ToastError, "无法编辑", "只能编辑本轮正在执行的提问")
+			app.toast(feedback.ToastError, locales.MessageActionCannotEdit(), locales.MessageActionOnlyRunningTurn())
 			return
 		}
 		if text == "" {
 			app.mu.Unlock()
-			app.toast(feedback.ToastError, "消息内容不能为空", "")
+			app.toast(feedback.ToastError, locales.MessageActionEmptyMessage(), "")
 			return
 		}
 		if app.pendingEdit == nil {
@@ -1339,7 +1340,7 @@ func (app *ChatApp) commitMessageEdit(m *ChatMessageItem) {
 		// 停当前轮：收尾后由 onSubmissionFinished 重放这条编辑。stays in edit mode
 		// 直到重放落定，气泡仍显示用户刚改的内容，避免闪回旧文本。
 		app.StopCurrentTurn()
-		app.toast(feedback.ToastInfo, "正在停止本轮", "完成后会按新内容重新发送")
+		app.toast(feedback.ToastInfo, locales.MessageActionStoppingTurn(), locales.MessageActionResendAfterStop())
 		return
 	}
 	app.mu.Unlock()
@@ -1360,13 +1361,13 @@ func (app *ChatApp) applyMessageEdit(m *ChatMessageItem, text string) {
 	idx := app.messageIndexLocked(m)
 	if idx < 0 {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "找不到这条消息", "它可能已被新的输出替换，请重新打开编辑")
+		app.toast(feedback.ToastError, locales.MessageActionMessageNotFound(), locales.MessageActionMessageReplaced())
 		return
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "消息内容不能为空", "")
+		app.toast(feedback.ToastError, locales.MessageActionEmptyMessage(), "")
 		return
 	}
 	// 文本没改也要真的重新生成。
@@ -1384,8 +1385,8 @@ func (app *ChatApp) applyMessageEdit(m *ChatMessageItem, text string) {
 	if sourceIndex < 0 {
 		app.mu.Unlock()
 		// 这里不能静默：旧实现只写 StatusMessage，而它当前没有任何渲染出口。
-		app.toast(feedback.ToastError, "这条消息无法重新生成",
-			"没能定位到它对应的会话历史，请返回上一条消息编辑，或切换会话后再试")
+		app.toast(feedback.ToastError, locales.MessageActionCannotRegenerate(),
+			locales.MessageActionRegenerateNoHistory())
 		return
 	}
 
@@ -1407,7 +1408,7 @@ func (app *ChatApp) applyMessageEdit(m *ChatMessageItem, text string) {
 		if err := app.Service.TruncateAt(sessID, sourceIndex); err != nil {
 			// 存储没截成功时不能继续提交：service 会用完整旧历史再跑一轮，
 			// 用户看到的是「编辑没生效」。给出可操作提示，不静默。
-			app.toast(feedback.ToastError, "编辑未能生效", err.Error())
+			app.toast(feedback.ToastError, locales.MessageActionEditFailed(), err.Error())
 			return
 		}
 	}
@@ -1442,9 +1443,9 @@ func (app *ChatApp) renderDeleteMessageConfirm(c *ui.Context) {
 		return
 	}
 	appConfirm(c, &app.DeleteMessageConfirmOpen, 420, appConfirmProps{
-		Title:        "删除这条消息及后续对话？",
-		Description:  "这条消息及其之后的全部消息都会被删除，且无法恢复。",
-		ConfirmLabel: "删除",
+		Title:        locales.MessageActionDeleteTitle(),
+		Description:  locales.MessageActionDeleteDescription(),
+		ConfirmLabel: locales.MessageActionDelete(),
 		Danger:       true,
 		OnConfirm: func() {
 			target := app.deleteMessageTarget
@@ -1459,7 +1460,7 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	app.mu.Lock()
 	if app.isStreamingLocked() {
 		app.mu.Unlock()
-		app.toast(feedback.ToastInfo, "正在响应中", "请先停止当前响应再删除")
+		app.toast(feedback.ToastInfo, locales.MessageActionResponding(), locales.MessageActionStopBeforeDelete())
 		return
 	}
 	if m == nil || app.CurrentSession == nil {
@@ -1472,7 +1473,7 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	at := app.resolveUserMessageIndexLocked(m)
 	if idx < 0 || at < 0 {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "找不到要删除的消息", "它可能已被新的输出替换")
+		app.toast(feedback.ToastError, locales.MessageActionDeleteNotFound(), locales.MessageActionDeleteReplaced())
 		return
 	}
 	app.truncateTurnUsagesLocked(at)
@@ -1491,7 +1492,7 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	if app.Service != nil {
 		_ = app.Service.TruncateAt(sessID, at)
 	}
-	app.StatusMessage = "已删除该消息及其后续对话"
+	app.StatusMessage = locales.MessageActionDeleted()
 }
 
 // retryLastTurn 重新生成最后一轮：删掉该轮 assistant 回复，保留原用户提问并重新执行。
@@ -1511,12 +1512,12 @@ func (app *ChatApp) retryLastTurn() {
 			app.pendingRetry[app.CurrentSession.ID] = true
 		}
 		app.mu.Unlock()
-		app.toast(feedback.ToastInfo, "正在停止本轮", "收尾完成后会自动重新发送")
+		app.toast(feedback.ToastInfo, locales.MessageActionStoppingTurn(), locales.MessageActionResendAfterDrain())
 		return
 	}
 	if app.CurrentSession == nil {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "无法重试", "当前没有可重试的会话")
+		app.toast(feedback.ToastError, locales.MessageActionCannotRetry(), locales.MessageActionNoRetrySession())
 		return
 	}
 
@@ -1529,7 +1530,7 @@ func (app *ChatApp) retryLastTurn() {
 	}
 	if idx < 0 {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "无法重试", "找不到可重试的用户消息")
+		app.toast(feedback.ToastError, locales.MessageActionCannotRetry(), locales.MessageActionNoRetryMessage())
 		return
 	}
 	user := app.Messages[idx]
@@ -1537,7 +1538,7 @@ func (app *ChatApp) retryLastTurn() {
 	userIndex := app.resolveUserMessageIndexLocked(user)
 	if userIndex < 0 || app.CurrentSession.Messages[userIndex].Role != types.RoleUser {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "无法重试", "这条提问没有可重试的会话历史")
+		app.toast(feedback.ToastError, locales.MessageActionCannotRetry(), locales.MessageActionNoRetryHistory())
 		return
 	}
 
@@ -1576,14 +1577,14 @@ func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 	app.mu.Lock()
 	if m == nil || m.Role != types.RoleAssistant || app.CurrentSession == nil || app.SessionStore == nil {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "无法分支", "当前消息不支持分支")
+		app.toast(feedback.ToastError, locales.MessageActionCannotBranch(), locales.MessageActionBranchUnsupported())
 		return
 	}
 	// 按 ID 定位（不用 SourceIndex：派生下标会随两套历史漂移）。
 	through := app.transcriptIndexOf(m)
 	if through < 0 {
 		app.mu.Unlock()
-		app.toast(feedback.ToastError, "这条回复尚未保存", "无法从它创建分支")
+		app.toast(feedback.ToastError, locales.MessageActionReplyNotSaved(), locales.MessageActionBranchNotSaved())
 		return
 	}
 
@@ -1592,13 +1593,13 @@ func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 
 	branch, err := app.SessionStore.ForkSession(sourceID, through, "")
 	if err != nil {
-		app.toast(feedback.ToastError, "分支失败", err.Error())
+		app.toast(feedback.ToastError, locales.MessageActionBranchFailed(), err.Error())
 		return
 	}
 
 	app.mu.Lock()
 	app.activateSessionLocked(branch, true)
-	app.StatusMessage = "已分支到新聊天: " + branch.Title
+	app.StatusMessage = locales.MessageActionBranched(branch.Title)
 	app.saveSidebarState()
 	app.mu.Unlock()
 }

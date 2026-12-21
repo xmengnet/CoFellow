@@ -295,13 +295,13 @@ func TestSettings_FooterOnlyInModelSection(t *testing.T) {
 func TestSettings_NavGroupsCoverAllSections(t *testing.T) {
 	seen := map[SettingsSectionID]bool{}
 	total := 0
-	for _, g := range SettingsNavGroups {
+	for _, g := range settingsNavGroups() {
 		for _, s := range g.Sections {
 			if seen[s.ID] {
 				t.Errorf("duplicated nav section: %s", s.ID)
 			}
 			seen[s.ID] = true
-			if s.Label == "" || s.Icon == nil {
+			if s.Label == nil || s.Label() == "" || s.Icon == nil {
 				t.Errorf("section %s missing label or icon", s.ID)
 			}
 			total++

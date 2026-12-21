@@ -11,6 +11,7 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 // 轮末图片汇总：把本轮所有工具产生的图片（浏览器截图等）聚合成一个 gallery，
@@ -88,7 +89,7 @@ func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "本轮图片", display.TextProps{
+			display.Text(c, locales.TurnMediaTurnImages(), display.TextProps{
 				FontSize: FontCaption, Strong: true,
 			}).TextColor(tk.TextSecondary)
 			display.Tag(c, fmt.Sprintf("%d", len(images)), display.TagProps{
@@ -103,7 +104,7 @@ func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
 		})
 
 		if overflow > 0 {
-			display.Text(c, fmt.Sprintf("另有 %d 张图片，可在上方工具卡的产物中查看", overflow),
+			display.Text(c, locales.TurnMediaMoreInToolCards(overflow),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 	})
@@ -134,7 +135,7 @@ func (app *ChatApp) renderGeneratedImages(c *ui.Context, m *ChatMessageItem, tk 
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextSecondary)
-			display.Text(c, "生成图片", display.TextProps{
+			display.Text(c, locales.TurnMediaGeneratedImages(), display.TextProps{
 				FontSize: FontCaption, Strong: true,
 			}).TextColor(tk.TextSecondary)
 			display.Tag(c, fmt.Sprintf("%d", len(m.GeneratedImages)), display.TagProps{
@@ -149,7 +150,7 @@ func (app *ChatApp) renderGeneratedImages(c *ui.Context, m *ChatMessageItem, tk 
 		})
 
 		if overflow > 0 {
-			display.Text(c, fmt.Sprintf("另有 %d 张图片，可在会话产物目录中查看", overflow),
+			display.Text(c, locales.TurnMediaMoreInArtifacts(overflow),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 	})
@@ -158,7 +159,7 @@ func (app *ChatApp) renderGeneratedImages(c *ui.Context, m *ChatMessageItem, tk 
 func (app *ChatApp) renderGeneratedImageCell(c *ui.Context, tk *theme.Tokens, artifact types.ToolArtifact) {
 	thumb := ui.ButtonBase(c).FillWidth().AspectRatio(1).Clip().Radius(tk.BorderRadius).
 		Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-		Cursor(ui.CursorPointer).Label("预览生成图片")
+		Cursor(ui.CursorPointer).Label(locales.TurnMediaPreviewGenerated())
 	thumb.Children(func() {
 		if bitmap := artifactThumbnail(artifact); bitmap != nil {
 			// Contain：生成图常为非正方形，Cover 会裁掉边缘内容。
@@ -181,13 +182,13 @@ func (app *ChatApp) renderTurnMediaCell(c *ui.Context, tk *theme.Tokens, artifac
 		label = strings.TrimSpace(artifact.Name)
 	}
 	if label == "" {
-		label = "图片"
+		label = locales.TurnMediaImageFallback()
 	}
 
 	ui.Column(c).Gap(4).Children(func() {
 		thumb := ui.ButtonBase(c).FillWidth().AspectRatio(1).Clip().Radius(tk.BorderRadius).
 			Background(tk.FillTertiary).Border(1, tk.BorderSecondary).
-			Cursor(ui.CursorPointer).Label("预览图片 " + label)
+			Cursor(ui.CursorPointer).Label(locales.TurnMediaPreviewImage(label))
 		thumb.Children(func() {
 			if bitmap := artifactThumbnail(artifact); bitmap != nil {
 				ui.Image(c, bitmap).Fill().Fit(ui.Cover)

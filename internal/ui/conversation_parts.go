@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -9,6 +8,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -54,7 +54,7 @@ func workingDurationLabel(d time.Duration) string {
 // renderWorkingStatusRow 渲染流式运行中挂在末尾的实时状态行（工作中 X 秒）。
 // 对齐 Web 端 WorkingStatusRow 与图三/图四规范。
 func (app *ChatApp) renderWorkingStatusRow(c *ui.Context, m *ChatMessageItem) {
-	label := fmt.Sprintf("工作中 %s", workingDurationLabel(m.turnElapsed()))
+	label := locales.ConversationPartsWorking(workingDurationLabel(m.turnElapsed()))
 
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(4, 0, 4, 0).Children(func() {
 		display.Icon(c, lucide.LoaderCircle(), display.IconProps{
@@ -94,20 +94,20 @@ type assistantFoldState struct {
 func resolveAssistantFold(m *ChatMessageItem) assistantFoldState {
 	switch {
 	case !m.Done:
-		return assistantFoldState{Label: "工作中 " + workingDurationLabel(m.turnElapsed()), Open: true}
+		return assistantFoldState{Label: locales.ConversationPartsWorking(workingDurationLabel(m.turnElapsed())), Open: true}
 	case m.Failed && m.Stopped:
 		// 用户主动停止与执行失败必须分开：前者是用户自己按的停止键，
 		// 折叠区写「本轮失败」会让用户以为是程序出错。
-		return assistantFoldState{Label: "已停止", Open: m.FoldOpen}
+		return assistantFoldState{Label: locales.ConversationPartsStopped(), Open: m.FoldOpen}
 	case m.Failed:
-		return assistantFoldState{Label: "本轮失败", Open: m.FoldOpen}
+		return assistantFoldState{Label: locales.ConversationPartsTurnFailed(), Open: m.FoldOpen}
 	default:
 		dur := m.turnElapsed()
 		durText := foldDurationLabel(dur)
 		if dur == 0 && m.Metrics != nil && m.Metrics.DurationText != "" {
 			durText = m.Metrics.DurationText
 		}
-		state := assistantFoldState{Label: "已工作 " + durText, Open: m.FoldOpen}
+		state := assistantFoldState{Label: locales.ConversationPartsWorked(durText), Open: m.FoldOpen}
 		if workOnlyProcess(m) {
 			state.Open = true
 			state.Static = true
@@ -424,7 +424,7 @@ func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
 		return
 	}
 	tk := themeutil.Of(c)
-	label := fmt.Sprintf("已参考 %d 条记忆", len(recall.Items))
+	label := locales.ConversationPartsMemoryRecallCount(len(recall.Items))
 
 	ui.Row(c).AlignItems(ui.Center).Children(func() {
 		trigger := ui.ButtonBase(c).Row().Gap(5).Padding(2, 2, 2, 0).AlignItems(ui.Center).
@@ -557,9 +557,9 @@ func (app *ChatApp) renderTextPart(c *ui.Context, m *ChatMessageItem, p MessageP
 			case model.VisualizeUI:
 				app.renderVisualizeCard(c, m, part.Ref)
 			case model.VisualizePending:
-				app.renderVisualizeStatus(c, "正在生成交互视图…", false)
+				app.renderVisualizeStatus(c, locales.ConversationPartsVisualizePending(), false)
 			case model.VisualizeInvalid:
-				app.renderVisualizeStatus(c, "交互视图引用无效", true)
+				app.renderVisualizeStatus(c, locales.ConversationPartsVisualizeInvalid(), true)
 			}
 		}
 	})

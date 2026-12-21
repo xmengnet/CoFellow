@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/plugin"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是「设置 → 插件」页的真实列表实现（对齐原版 PluginsSection：
@@ -37,13 +38,13 @@ func (app *ChatApp) renderSettingsPlugins(c *ui.Context, tk *theme.Tokens) {
 	app.initPluginStoreLocal()
 
 	app.settingsScrollBody(c, func() {
-		settingsPageIntro(c, "插件",
-			"插件提供技能、斜杠命令与 MCP 工具；启用后其能力立刻投影到 Agent。")
+		settingsPageIntro(c, locales.SettingsPlugin(),
+			locales.SettingsPluginsIntro())
 
 		if app.PluginStore == nil {
 			app.renderPluginSettingsActions(c, tk)
-			settingsCardGroup(c, tk, "插件", "插件存储未初始化，无法读取已安装插件。", func() {
-				app.renderPluginSettingsEmpty(c, "点击右上角「插件市场」重新初始化。")
+			settingsCardGroup(c, tk, locales.SettingsPlugin(), locales.SettingsPluginsStoreUninitialized(), func() {
+				app.renderPluginSettingsEmpty(c, locales.SettingsPluginsReinitHint())
 			})
 			return
 		}
@@ -55,12 +56,12 @@ func (app *ChatApp) renderSettingsPlugins(c *ui.Context, tk *theme.Tokens) {
 		// 两组都为空时才显示「还没有插件」的空态；只要任一组有条目就只渲染有内容的组
 		// （原版同样省略空的「内置」组，避免出现一个「内置 0」的噪声区块）。
 		if len(installed) == 0 && len(builtin) == 0 {
-			settingsCardGroup(c, tk, "插件", "还没有安装任何插件。", func() {
-				app.renderPluginSettingsEmpty(c, "从插件市场浏览安装，或从其他 Agent 导入本地插件。")
+			settingsCardGroup(c, tk, locales.SettingsPlugin(), locales.SettingsPluginsEmpty(), func() {
+				app.renderPluginSettingsEmpty(c, locales.SettingsPluginsEmptyHint())
 			})
 		} else {
-			app.renderPluginSettingsGroup(c, tk, "已安装", installed, false)
-			app.renderPluginSettingsGroup(c, tk, "内置", builtin, true)
+			app.renderPluginSettingsGroup(c, tk, locales.SettingsPluginsInstalled(), installed, false)
+			app.renderPluginSettingsGroup(c, tk, locales.SettingsPluginsBuiltin(), builtin, true)
 		}
 
 		// 运行诊断：投影失败、缺依赖、缺必填配置都按插件 ID 列在这里，
@@ -72,7 +73,7 @@ func (app *ChatApp) renderSettingsPlugins(c *ui.Context, tk *theme.Tokens) {
 				}
 			} else {
 				ui.Row(c).FillWidth().Padding(4, settingsRowPaddingX).Children(func() {
-					display.Text(c, "诊断来自当前运行工作区；切到该项目后再查看。", display.TextProps{
+					display.Text(c, locales.SettingsPluginsDiagnosticsScopeHint(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					})
 				})
@@ -93,7 +94,7 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 		return
 	}
 	d := &app.SettingsDraft
-	tabs := []string{"搜索来源", "网页抓取"}
+	tabs := []string{locales.SettingsPluginsSearchTabSources(), locales.SettingsPluginsSearchTabFetch()}
 	tab := state.SearchModalTab
 	if tab < 0 || tab >= len(tabs) {
 		tab = 0
@@ -103,12 +104,12 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 		ui.Column(c).FillWidth().Gap(12).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					display.Text(c, "CoFellow 联网搜索", display.TextProps{FontSize: FontTitle, Strong: true})
-					display.Text(c, "配置 WebSearch 搜索来源与 web_fetch 网页抓取；修改即时保存，下一轮请求生效。",
+					display.Text(c, locales.SettingsPluginsSearchTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+					display.Text(c, locales.SettingsPluginsSearchDescription(),
 						display.TextProps{FontSize: FontSmall, Type: display.TextSecondary})
 				})
 				closeBtn := iconButton(c, lucide.X(), iconButtonProps{
-					Label: "关闭联网搜索配置", Tip: "关闭", Size: iconBtnSmall,
+					Label: locales.SettingsPluginsCloseSearchConfig(), Tip: locales.CommonClose(), Size: iconBtnSmall,
 				})
 				if closeBtn.Clicked() {
 					state.SearchModalOpen = false
@@ -117,7 +118,7 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 				action.Segmented(c, &tab, tabs, action.SegmentedProps{Size: theme.Middle})
-				display.Text(c, "搜索与抓取分别配置，互不影响", display.TextProps{
+				display.Text(c, locales.SettingsPluginsSearchFetchIndependent(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
 			})
@@ -137,10 +138,10 @@ func (app *ChatApp) renderSearchPluginConfigModal(c *ui.Context, tk *theme.Token
 			}).MaxHeight(560)
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				display.Text(c, "搜索来源凭证只保存在本机 config.json。", display.TextProps{
+				display.Text(c, locales.SettingsPluginsCredentialsLocal(), display.TextProps{
 					FontSize: FontCaption, Type: display.TextSecondary,
 				})
-				if action.Button(c, "关闭", action.ButtonProps{
+				if action.Button(c, locales.CommonClose(), action.ButtonProps{
 					Variant: action.Default, Size: theme.Middle,
 				}).Clicked() {
 					state.SearchModalOpen = false
@@ -189,9 +190,9 @@ func (app *ChatApp) pluginScopeLabel() string {
 		if name == "" {
 			name = app.pluginScopeProjectPath
 		}
-		return "本机 · " + name
+		return locales.SettingsPluginsScopeLocal() + name
 	}
-	return "本机 · 用户"
+	return locales.SettingsPluginsScopeLocalUser()
 }
 
 // activePluginScopeKey 是「当前显示的会话」所属项目的键。
@@ -282,13 +283,13 @@ func (app *ChatApp) renderPluginScopeToolbar(c *ui.Context, tk *theme.Tokens, to
 			})
 
 			ui.Box(c).Width(1).Height(14).Background(tk.BorderSecondary).Margin(0, 2)
-			display.Text(c, fmt.Sprintf("插件 %d", total), display.TextProps{
+			display.Text(c, locales.SettingsPluginsCount(total), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontBody,
 			})
 		})
 
 		if app.pluginScopeIsProject() {
-			display.Text(c, "项目页只控制启停；安装、更新、卸载仍作用于本机所有项目。",
+			display.Text(c, locales.SettingsPluginsProjectScopeHint(),
 				display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 		}
 	})
@@ -303,23 +304,23 @@ func (app *ChatApp) renderPluginScopeDropdownContent(c *ui.Context, tk *theme.To
 		field.Input(c, &app.pluginScopeSearch, field.InputProps{
 			Variant:     field.InputFilled,
 			Size:        theme.Small,
-			Placeholder: "搜索项目",
+			Placeholder: locales.SettingsPluginsSearchProject(),
 			Prefix:      lucide.Search(),
-		}).Label("搜索项目")
+		}).Label(locales.SettingsPluginsSearchProject())
 
 		layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical}, func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				userRow := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 					Variant: action.Text, Size: theme.Middle,
-				}).Justify(ui.SpaceBetween).Label("Plugin Scope: 用户")
+				}).Justify(ui.SpaceBetween).Label("Plugin Scope: " + locales.SettingsPluginsScopeUser())
 				if isUserSelected {
 					userRow.Background(tk.FillTertiary)
 				}
 				userRow.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						display.Icon(c, lucide.User(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-						display.Text(c, "用户", display.TextProps{FontSize: FontBody})
-						display.Text(c, "本机", display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+						display.Text(c, locales.SettingsPluginsScopeUser(), display.TextProps{FontSize: FontBody})
+						display.Text(c, locales.SettingsPluginsScopeLocalLabel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
 					})
 					if isUserSelected {
 						display.Icon(c, lucide.Check(), display.IconProps{Size: display.IconSmall}).TextColor(tk.Primary)
@@ -330,7 +331,7 @@ func (app *ChatApp) renderPluginScopeDropdownContent(c *ui.Context, tk *theme.To
 				}
 
 				layout.Divider(c, layout.DividerProps{}).Margin(2, 0)
-				display.Text(c, fmt.Sprintf("项目 · %d", len(app.Projects)), display.TextProps{
+				display.Text(c, locales.SettingsPluginsProjectsCount(len(app.Projects)), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				}).Padding(2, 8)
 
@@ -366,7 +367,7 @@ func (app *ChatApp) renderPluginScopeDropdownContent(c *ui.Context, tk *theme.To
 					}
 				}
 				if matchCount == 0 {
-					display.Text(c, "未找到匹配项目", display.TextProps{
+					display.Text(c, locales.SettingsPluginsNoMatchingProject(), display.TextProps{
 						Type: display.TextSecondary, FontSize: FontSmall,
 					}).Padding(4, 8)
 				}
@@ -378,12 +379,12 @@ func (app *ChatApp) renderPluginScopeDropdownContent(c *ui.Context, tk *theme.To
 // renderPluginSettingsActions 顶部动作行：进入市场 / 从外部 Agent 导入。
 func (app *ChatApp) renderPluginSettingsActions(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		browse := app.pluginSettingsButton(c, tk, "插件市场", lucide.Store, true)
+		browse := app.pluginSettingsButton(c, tk, locales.ShellPluginMarket(), lucide.Store, true)
 		if browse.Clicked() {
 			app.CloseSettings()
 			app.OpenPluginStore()
 		}
-		importBtn := app.pluginSettingsButton(c, tk, "从外部 Agent 导入", lucide.Download, false)
+		importBtn := app.pluginSettingsButton(c, tk, locales.SettingsPluginsImportExternal(), lucide.Download, false)
 		if importBtn.Clicked() {
 			app.CloseSettings()
 			app.OpenPluginStore()
@@ -392,15 +393,15 @@ func (app *ChatApp) renderPluginSettingsActions(c *ui.Context, tk *theme.Tokens)
 		ui.Spacer(c)
 		refresh := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 			Variant: action.Filled, Size: theme.Middle,
-		}).Label("刷新插件列表")
+		}).Label(locales.SettingsPluginsRefreshList())
 		refresh.Children(func() {
 			display.Icon(c, lucide.RefreshCw(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-			display.Text(c, "刷新", display.TextProps{FontSize: FontSmall})
+			display.Text(c, locales.CommonRefresh(), display.TextProps{FontSize: FontSmall})
 		})
 		if refresh.Clicked() {
 			// 重新读盘：外部工具改动安装记录/启用态后，本页要立刻反映真实状态。
 			app.ReloadCatalogs()
-			app.flashSuccess("插件列表已刷新", "")
+			app.flashSuccess(locales.SettingsPluginsRefreshed(), "")
 		}
 	})
 }
@@ -475,21 +476,21 @@ func (app *ChatApp) renderPluginSettingsRow(c *ui.Context, tk *theme.Tokens, p p
 					display.Tag(c, p.Version, display.TagProps{Size: theme.Small, Color: display.TagGray})
 				}
 				if builtin {
-					display.Tag(c, "内置", display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
+					display.Tag(c, locales.SettingsPluginsBuiltin(), display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				} else if p.Marketplace != "" {
 					display.Tag(c, p.Marketplace, display.TagProps{Size: theme.Small, Variant: display.TagBorderless})
 				}
 				if !p.Enabled {
-					display.Tag(c, "已停用", display.TagProps{Size: theme.Small, Color: display.TagGray})
+					display.Tag(c, locales.SettingsPluginsDisabled(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 				}
 				if app.pluginScopeIsProject() && p.EnabledSource == "workspace" {
-					display.Tag(c, "项目覆盖", display.TagProps{Size: theme.Small, Color: display.TagBlue})
+					display.Tag(c, locales.SettingsPluginsProjectOverride(), display.TagProps{Size: theme.Small, Color: display.TagBlue})
 				}
 				if p.Name == searchPluginName {
 					if app.SettingsDraft.WebSearch.Enabled {
-						display.Tag(c, "搜索已开启", display.TagProps{Size: theme.Small, Color: display.TagGreen})
+						display.Tag(c, locales.SettingsPluginsSearchOn(), display.TagProps{Size: theme.Small, Color: display.TagGreen})
 					} else {
-						display.Tag(c, "搜索已关闭", display.TagProps{Size: theme.Small, Color: display.TagGray})
+						display.Tag(c, locales.SettingsPluginsSearchOff(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 					}
 				}
 			})
@@ -505,12 +506,12 @@ func (app *ChatApp) renderPluginSettingsRow(c *ui.Context, tk *theme.Tokens, p p
 			// 联网搜索插件：用户 Scope 下真开关是 WebSearch 总开关，插件本身只承载
 			// 技能与配置入口；项目 Scope 下不提供全局配置，改为走下面的插件启停覆盖。
 			if p.Name == searchPluginName && !app.pluginScopeIsProject() {
-				if app.pluginSettingsTextButton(c, tk, "配置", "Configure "+p.Name).Clicked() {
+				if app.pluginSettingsTextButton(c, tk, locales.SettingsPluginsConfigure(), "Configure "+p.Name).Clicked() {
 					app.SettingsDraft.WebSearchUI.SearchModalOpen = true
 				}
 				enabled := app.SettingsDraft.WebSearch.Enabled
 				sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Middle}).
-					Label("切换联网搜索")
+					Label(locales.SettingsPluginsToggleSearch())
 				if sw.Changed() {
 					app.SettingsDraft.WebSearch.Enabled = enabled
 					app.SaveSettings()
@@ -520,25 +521,25 @@ func (app *ChatApp) renderPluginSettingsRow(c *ui.Context, tk *theme.Tokens, p p
 
 			// 项目级覆盖：提供恢复用户默认；安装/更新/卸载仍是全局动作。
 			if app.pluginScopeIsProject() && p.EnabledSource == "workspace" {
-				if app.pluginSettingsTextButton(c, tk, "恢复用户默认", "Restore user default "+p.Name).Clicked() {
+				if app.pluginSettingsTextButton(c, tk, locales.SettingsPluginsRestoreDefault(), "Restore user default "+p.Name).Clicked() {
 					app.ClearPluginWorkspaceOverride(p.ID)
 				}
 			}
 			// 更新：只有目录里存在同名条目且版本更高时才出现。
 			if entry, ok := app.pluginUpdateEntry(p); ok {
-				if app.pluginSettingsTextButton(c, tk, "更新", "Update "+p.Name).Clicked() {
+				if app.pluginSettingsTextButton(c, tk, locales.SettingsPluginsUpdate(), "Update "+p.Name).Clicked() {
 					app.UpdatePlugin(entry)
 				}
 			}
 			// 卸载只对用户安装的插件开放：内置插件随应用分发，删掉也在下次启动回来。
 			if !builtin {
-				if app.pluginSettingsTextButton(c, tk, "卸载", "Uninstall "+p.Name).Clicked() {
+				if app.pluginSettingsTextButton(c, tk, locales.SettingsPluginsUninstall(), "Uninstall "+p.Name).Clicked() {
 					app.UninstallPlugin(p.ID)
 				}
 			}
 			enabled := p.Enabled
 			sw := choice.Switch(c, &enabled, choice.SwitchProps{Size: theme.Middle}).
-				Label("切换插件 " + p.Name)
+				Label(locales.SettingsPluginsTogglePlugin() + p.Name)
 			if sw.Changed() || enabled != p.Enabled {
 				if app.pluginScopeIsProject() {
 					app.TogglePluginEnableForScope(p)
@@ -568,16 +569,16 @@ func (app *ChatApp) renderPluginSettingsIcon(c *ui.Context, tk *theme.Tokens, p 
 // 目录缺失时用「市场 · 版本」已足够定位。
 func (app *ChatApp) pluginSettingsDescription(p plugin.EffectivePlugin) string {
 	if p.Name == "cofellow-guide" {
-		return "CoFellow 使用与诊断指南：插件 / 技能 / MCP / 命令 / Hooks"
+		return locales.SettingsPluginsGuideDescription()
 	}
 	if p.Name == "cofellow-search" {
-		return "联网搜索：配置内置搜索来源与 WebSearch 工具"
+		return locales.SettingsPluginsSearchPluginDescription()
 	}
 	if p.Name == "cofellow-plugin-creator" {
-		return "插件生成：生成 .cofellow-plugin 清单与本地测试市场"
+		return locales.SettingsPluginsPluginCreatorDescription()
 	}
 	if p.Name == "cofellow-skill-creator" {
-		return "技能生成：把重复工作流写成 SKILL.md 并按优先级落盘"
+		return locales.SettingsPluginsSkillCreatorDescription()
 	}
 	if entry, ok := app.catalogEntry(p.Marketplace, p.Name); ok && entry.Description != "" {
 		return entry.Description

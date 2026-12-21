@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/locales"
 )
 
 // renderSettingsShortcuts 渲染「键盘快捷键」设置分区。
@@ -31,22 +32,22 @@ func (app *ChatApp) renderSettingsShortcuts(c *ui.Context, tk *theme.Tokens) {
 	}{
 		{
 			cat:  config.ShortcutCategoryNavigation,
-			desc: "全局窗口、任务创建与边栏抽屉的呼出与折叠快捷键。",
+			desc: locales.SettingsShortcutsCategoryNavigationDescription(),
 		},
 		{
 			cat:  config.ShortcutCategoryPanel,
-			desc: "控制底部终端、右侧辅助面板等工作区扩展视图的展开与隐藏。",
+			desc: locales.SettingsShortcutsCategoryPanelDescription(),
 		},
 		{
 			cat:  config.ShortcutCategoryComposer,
-			desc: "输入框、模型切换与权限档位等交互命令的触发快捷键。",
+			desc: locales.SettingsShortcutsCategoryComposerDescription(),
 		},
 	}
 
 	app.settingsScrollBody(c, func() {
 		ui.Column(c).FillWidth().Gap(16).Children(func() {
-			settingsPageIntro(c, "键盘快捷键",
-				"查看和自定义全局操作与交互快捷键。点击输入框可直接按下键盘录制新按键，支持一键撤销与重置。")
+			settingsPageIntro(c, locales.SettingsShortcutsPageTitle(),
+				locales.SettingsShortcutsPageIntro())
 
 			// 顶部搜索过滤与恢复全部默认工具栏
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
@@ -54,12 +55,12 @@ func (app *ChatApp) renderSettingsShortcuts(c *ui.Context, tk *theme.Tokens) {
 					field.Input(c, &d.ShortcutQuery, field.InputProps{
 						Variant:     field.InputFilled,
 						Size:        formFieldSize,
-						Placeholder: "搜索快捷键或功能名称...",
+						Placeholder: locales.SettingsShortcutsSearchPlaceholder(),
 						Prefix:      lucide.Search(),
-					}).Label("搜索快捷键")
+					}).Label(locales.SettingsShortcutsSearchLabel())
 				})
 
-				if action.Button(c, "恢复全部默认", action.ButtonProps{
+				if action.Button(c, locales.SettingsShortcutsResetAll(), action.ButtonProps{
 					Variant: action.Default,
 					Size:    formFieldSize,
 				}).Clicked() {
@@ -109,7 +110,7 @@ func (app *ChatApp) renderSettingsShortcuts(c *ui.Context, tk *theme.Tokens) {
 
 						settingsCardRow(c, cmd.Title, cmd.Description, func() {
 							field.HotkeyInput(c, &currentVal, field.HotkeyInputProps{
-								Placeholder: "按下按键录制快捷键",
+								Placeholder: locales.SettingsShortcutsRecordPlaceholder(),
 								ResetValue:  cmd.Default,
 								AllowClear:  true,
 								Conflicts:   conflicts,
@@ -130,7 +131,7 @@ func (app *ChatApp) renderSettingsShortcuts(c *ui.Context, tk *theme.Tokens) {
 			if totalVisible == 0 {
 				ui.Column(c).FillWidth().Padding(40).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					display.Empty(c, display.EmptyProps{
-						Description: "未找到与 \"" + d.ShortcutQuery + "\" 匹配的快捷键",
+						Description: locales.SettingsShortcutsNoMatch(d.ShortcutQuery),
 					})
 				})
 			}

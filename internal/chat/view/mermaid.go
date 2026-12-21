@@ -14,6 +14,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"github.com/xmengnet/go-mermaid"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件把正文里的 ```mermaid 代码块接到自研纯 Go Mermaid 渲染引擎（github.com/xmengnet/go-mermaid）。
@@ -165,10 +167,10 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						if entry.expanded {
 							display.Icon(c, lucide.Minimize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-							ui.Text(c, "收起").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+							ui.Text(c, locales.MermaidCollapse()).FontSize(body * 0.8).TextColor(tk.TextSecondary)
 						} else {
 							display.Icon(c, lucide.Maximize2(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-							ui.Text(c, "展开").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+							ui.Text(c, locales.MermaidExpand()).FontSize(body * 0.8).TextColor(tk.TextSecondary)
 						}
 					})
 				})
@@ -187,7 +189,7 @@ func mermaidBlock(c *ui.Context, b *mmd.CodeBlockView, opts Options) {
 				copyBtn.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						display.Icon(c, lucide.Copy(), display.IconProps{Size: 12}).TextColor(tk.TextSecondary)
-						ui.Text(c, "复制").FontSize(body * 0.8).TextColor(tk.TextSecondary)
+						ui.Text(c, locales.MermaidCopy()).FontSize(body * 0.8).TextColor(tk.TextSecondary)
 					})
 				})
 
@@ -246,13 +248,13 @@ func mermaidImage(c *ui.Context, entry *mermaidCacheEntry, tk *theme.Tokens) {
 	}
 	img.ContextMenu(func(m *ui.Menu) {
 		if entry.sel.text != "" {
-			if m.Item("复制选中文字").Chosen() {
+			if m.Item(locales.MermaidCopySelected()).Chosen() {
 				c.WriteClipboard(entry.sel.text)
 			}
 			return
 		}
 		if entry.plainText != "" {
-			if m.Item("复制图中全部文字").Chosen() {
+			if m.Item(locales.MermaidCopyAll()).Chosen() {
 				c.WriteClipboard(entry.plainText)
 			}
 		}
@@ -317,21 +319,21 @@ func (e *mermaidCacheEntry) updateSelection(scaleX, scaleY float64) {
 func mermaidLabel(src string) string {
 	switch mermaid.DetectKind(src) {
 	case mermaid.KindSequence:
-		return "Mermaid 时序图"
+		return locales.MermaidSequence()
 	case mermaid.KindClass:
-		return "Mermaid 类图"
+		return locales.MermaidClass()
 	case mermaid.KindState:
-		return "Mermaid 状态图"
+		return locales.MermaidState()
 	case mermaid.KindER:
-		return "Mermaid ER 图"
+		return locales.MermaidER()
 	case mermaid.KindPie:
-		return "Mermaid 饼图"
+		return locales.MermaidPie()
 	case mermaid.KindGantt:
-		return "Mermaid 甘特图"
+		return locales.MermaidGantt()
 	case mermaid.KindGitGraph:
-		return "Mermaid Git 图"
+		return locales.MermaidGit()
 	default:
-		return "Mermaid 流程图"
+		return locales.MermaidFlowchart()
 	}
 }
 

@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -45,7 +45,7 @@ func (app *ChatApp) selectionAskContainer(c *ui.Context, m *ChatMessageItem, bui
 func (app *ChatApp) selectionAskMenuItem(menu *ui.Menu, box ui.Element, m *ChatMessageItem) {
 	if app.canAskInSelectionSideChat() {
 		quote := selectionQuoteText(box.SelectedTexts())
-		item := menu.Item("在辅助对话中提问").Disabled(quote == "")
+		item := menu.Item(locales.SelectionAskInSideChat()).Disabled(quote == "")
 		if quote != "" && item.Chosen() {
 			app.askInSideChatWithQuote(m, quote)
 		}
@@ -103,7 +103,7 @@ func selectionQuoteText(parts []ui.SelectedText) string {
 	}
 	quote := strings.TrimSpace(b.String())
 	if runes := []rune(quote); len(runes) > selectionQuoteMaxRunes {
-		quote = string(runes[:selectionQuoteMaxRunes]) + "\n…（引用已截断）"
+		quote = string(runes[:selectionQuoteMaxRunes]) + locales.SelectionAskTruncated()
 	}
 	return quote
 }
@@ -139,7 +139,7 @@ func (app *ChatApp) askInSideChatWithQuote(m *ChatMessageItem, quote string) {
 	// OpenSidePaneTab 会激活该 tab 并展开面板；已打开同 ID tab 时只做激活。
 	app.OpenSidePaneTab(tab)
 	app.mu.Lock()
-	app.StatusMessage = "已将选中内容加入辅助对话"
+	app.StatusMessage = locales.SelectionAskAdded()
 	app.mu.Unlock()
 }
 
@@ -176,7 +176,7 @@ func (app *ChatApp) currentSideChatTab() *SidePaneTab {
 // 分清「哪段是引用、从哪儿来」，引用块是天然的分隔标记。
 func formatSelectionQuote(m *ChatMessageItem, quote string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "引用自主对话（%s）：\n", selectionQuoteRoleLabel(m))
+	b.WriteString(locales.SelectionAskQuoteHeader(selectionQuoteRoleLabel(m)))
 	for _, line := range strings.Split(quote, "\n") {
 		b.WriteString("> ")
 		b.WriteString(line)
@@ -189,12 +189,12 @@ func formatSelectionQuote(m *ChatMessageItem, quote string) string {
 func selectionQuoteRoleLabel(m *ChatMessageItem) string {
 	switch {
 	case m == nil:
-		return "对话内容"
+		return locales.SelectionAskRoleConversation()
 	case m.Role == types.RoleUser:
-		return "我的提问"
+		return locales.SelectionAskRoleUser()
 	case m.Origin != nil:
-		return "跨会话消息"
+		return locales.SelectionAskRoleCrossSession()
 	default:
-		return "助手回复"
+		return locales.SelectionAskRoleAssistant()
 	}
 }

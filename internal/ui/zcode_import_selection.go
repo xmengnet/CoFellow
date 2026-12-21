@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"liyp.cc/cofellow/internal/importer/zcode"
+	"liyp.cc/cofellow/locales"
 )
 
 // 本文件是 ZCode 导入「按项目 / 任务 / 记忆」勾选的纯逻辑层（无 mygo 渲染依赖）：
@@ -196,13 +197,13 @@ func defaultImportSelection(det zcode.Detection) importSelectionState {
 func importSelectionHint(det zcode.Detection) string {
 	var parts []string
 	if det.MemoryCount > 0 {
-		parts = append(parts, "记忆")
+		parts = append(parts, locales.ZcodeImportHintMemory())
 	}
 	if det.SessionCount > 0 {
-		parts = append(parts, "任务")
+		parts = append(parts, locales.ZcodeImportHintTask())
 	}
 	if len(parts) == 0 {
-		return "没有可导入的数据"
+		return locales.ZcodeImportNoData()
 	}
-	return "请至少勾选一项要导入的" + strings.Join(parts, "或")
+	return locales.ZcodeImportHintPrefix() + strings.Join(parts, locales.ZcodeImportHintOr())
 }

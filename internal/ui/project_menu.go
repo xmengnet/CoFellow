@@ -4,6 +4,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
+
+	"liyp.cc/cofellow/locales"
 )
 
 // projectContextMenu 渲染项目行的上下文菜单，并返回菜单的 open 指针。
@@ -27,16 +29,16 @@ func (app *ChatApp) projectContextMenu(c *ui.Context, row ui.Element, p *Project
 	m.Popup(func(panel ui.Element) {
 		menuPanel(panel, tk)
 		panel.Children(func() {
-			if menuRow(c, m.Item(), tk, "新建任务", lucide.MessageCirclePlus(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuNewTask(), lucide.MessageCirclePlus(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "new_task")
 			}
-			if menuRow(c, m.Item(), tk, "查看文件", lucide.ListTree(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuViewFiles(), lucide.ListTree(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "view_files")
 			}
-			if menuRow(c, m.Item(), tk, "在文件管理器中打开", lucide.FolderOpen(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuOpenInFileManager(), lucide.FolderOpen(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "open_fm")
 			}
-			if menuRow(c, m.Item(), tk, "编辑项目", lucide.Pencil(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuEdit(), lucide.Pencil(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "edit_project")
 			}
 			// Worktrees 管理只在 Git 项目上出现（作为入口门槛）；弹窗本身是
@@ -48,16 +50,16 @@ func (app *ChatApp) projectContextMenu(c *ui.Context, row ui.Element, p *Project
 					app.RefreshWorktreeManager()
 				}
 			}
-			if menuRow(c, m.Item(), tk, "置顶", lucide.Pin(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuPin(), lucide.Pin(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "pin_project")
 			}
-			if menuRow(c, m.Item(), tk, "移除项目", lucide.Trash2(), "", true) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuRemove(), lucide.Trash2(), "", true) {
 				app.handleProjectContextMenuAction(c, p, "delete_project")
 			}
 
 			menuDivider(c, tk)
 
-			if menuRow(c, m.Item(), tk, "管理项目...", lucide.FolderCog(), "", false) {
+			if menuRow(c, m.Item(), tk, locales.ProjectMenuManage(), lucide.FolderCog(), "", false) {
 				app.handleProjectContextMenuAction(c, p, "manage_projects")
 			}
 		})

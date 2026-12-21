@@ -22,6 +22,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/notify"
+	"liyp.cc/cofellow/locales"
 )
 
 // NotificationSettingsDraft 是设置页里通知开关的草稿态。
@@ -235,7 +236,7 @@ func (app *ChatApp) SetNotificationSettings(next NotificationSettingsDraft) {
 	cfg.Notifications.OnAsk = &onAsk
 	cfg.Notifications.OnAutomation = &onAutomation
 	if err := config.SaveConfig(cfg); err != nil {
-		app.toast(feedback.ToastError, "保存通知设置失败", err.Error())
+		app.toast(feedback.ToastError, locales.NotificationsSaveFailed(), err.Error())
 		return
 	}
 
@@ -249,11 +250,11 @@ func (app *ChatApp) SetNotificationSettings(next NotificationSettingsDraft) {
 
 	switch {
 	case !next.Enabled:
-		app.toast(feedback.ToastWarning, "桌面通知已关闭", "任务完成或需要确认时不再弹系统通知")
+		app.toast(feedback.ToastWarning, locales.NotificationsDisabledTitle(), locales.NotificationsDisabledDesc())
 	case !next.OnAsk:
-		app.toast(feedback.ToastSuccess, "已保存通知设置", "任务完成仍会通知，审批与提问不再打扰")
+		app.toast(feedback.ToastSuccess, locales.NotificationsSavedQuietTitle(), locales.NotificationsSavedQuietDesc())
 	default:
-		app.toast(feedback.ToastSuccess, "已保存通知设置", "任务完成或需要确认时会发送桌面通知")
+		app.toast(feedback.ToastSuccess, locales.NotificationsSavedQuietTitle(), locales.NotificationsSavedAllDesc())
 	}
 }
 
@@ -265,11 +266,11 @@ func (app *ChatApp) SetNotificationSettings(next NotificationSettingsDraft) {
 func (app *ChatApp) renderNotificationSettings(c *ui.Context, tk *theme.Tokens) {
 	d := &app.SettingsDraft.Notifications
 
-	settingsCardGroup(c, tk, "通知",
-		"任务完成、出错或需要你回复时提醒。普通任务仅在窗口处于后台时通知。", func() {
-			settingsCardRow(c, "系统通知",
-				"任务完成或失败、以及需要你确认 / 回复时发送桌面通知。关掉后审批、提问与定时任务提醒一并关闭。", func() {
-					settingsToggle(c, tk, d.Enabled, "任务通知开关", func() {
+	settingsCardGroup(c, tk, locales.NotificationsGroup(),
+		locales.NotificationsGroupDesc(), func() {
+			settingsCardRow(c, locales.NotificationsSystem(),
+				locales.NotificationsSystemDesc(), func() {
+					settingsToggle(c, tk, d.Enabled, locales.NotificationsToggle(), func() {
 						next := *d
 						next.Enabled = !next.Enabled
 						app.SetNotificationSettings(next)
@@ -278,15 +279,15 @@ func (app *ChatApp) renderNotificationSettings(c *ui.Context, tk *theme.Tokens) 
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "通知提示音",
-				"保留桌面通知但不出声；通知总开关关闭时该项不可用。", func() {
+			settingsCardRow(c, locales.NotificationsSound(),
+				locales.NotificationsSoundDesc(), func() {
 					// 提示音是总开关的子能力：关掉通知后它没有意义，
 					// 这里显式展示禁用态，而不是让用户点一个永不生效的开关。
 					if !d.Enabled {
-						display.Tag(c, "已随通知关闭", display.TagProps{Size: theme.Small, Color: display.TagGray})
+						display.Tag(c, locales.NotificationsOffWithMaster(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 						return
 					}
-					settingsToggle(c, tk, d.Sound, "通知提示音开关", func() {
+					settingsToggle(c, tk, d.Sound, locales.NotificationsSoundToggle(), func() {
 						next := *d
 						next.Sound = !next.Sound
 						app.SetNotificationSettings(next)
@@ -295,13 +296,13 @@ func (app *ChatApp) renderNotificationSettings(c *ui.Context, tk *theme.Tokens) 
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "需要你确认时提醒",
-				"工具审批、澄清提问与方案批准都会让该轮次停住等待；其它会话的请求即使窗口在前台也会通知。", func() {
+			settingsCardRow(c, locales.NotificationsOnAsk(),
+				locales.NotificationsOnAskDesc(), func() {
 					if !d.Enabled {
-						display.Tag(c, "已随通知关闭", display.TagProps{Size: theme.Small, Color: display.TagGray})
+						display.Tag(c, locales.NotificationsOffWithMaster(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 						return
 					}
-					settingsToggle(c, tk, d.OnAsk, "审批提醒开关", func() {
+					settingsToggle(c, tk, d.OnAsk, locales.NotificationsAskToggle(), func() {
 						next := *d
 						next.OnAsk = !next.OnAsk
 						app.SetNotificationSettings(next)
@@ -310,13 +311,13 @@ func (app *ChatApp) renderNotificationSettings(c *ui.Context, tk *theme.Tokens) 
 
 			settingsCardDivider(c, tk)
 
-			settingsCardRow(c, "定时任务通知",
-				"定时任务与闲时任务跑完（或失败）时通知；这类任务执行时通常没人看着屏幕。", func() {
+			settingsCardRow(c, locales.NotificationsOnAutomation(),
+				locales.NotificationsOnAutomationDesc(), func() {
 					if !d.Enabled {
-						display.Tag(c, "已随通知关闭", display.TagProps{Size: theme.Small, Color: display.TagGray})
+						display.Tag(c, locales.NotificationsOffWithMaster(), display.TagProps{Size: theme.Small, Color: display.TagGray})
 						return
 					}
-					settingsToggle(c, tk, d.OnAutomation, "定时任务通知开关", func() {
+					settingsToggle(c, tk, d.OnAutomation, locales.NotificationsAutomationToggle(), func() {
 						next := *d
 						next.OnAutomation = !next.OnAutomation
 						app.SetNotificationSettings(next)

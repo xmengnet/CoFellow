@@ -15,6 +15,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/model"
+	"liyp.cc/cofellow/locales"
 )
 
 // settingsModelReasoningEditor 档位编辑区：chip 列表 + 常用档位 + 下发形态。
@@ -33,7 +34,7 @@ func (app *ChatApp) settingsModelReasoningEditor(c *ui.Context, tk *theme.Tokens
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		// 标题行：左标题，右「常用档位」快捷填充。
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			display.Text(c, "推理等级（从低到高）", display.TextProps{
+			display.Text(c, locales.SettingsModelDialogReasoningLevelsTitle(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontSmall, Strong: true,
 			})
 			ui.Spacer(c)
@@ -43,7 +44,7 @@ func (app *ChatApp) settingsModelReasoningEditor(c *ui.Context, tk *theme.Tokens
 		// 来源说明：告诉用户这组档位是从哪来的，决定要不要信。
 		// 没有来源时不渲染——空白比「手动」标签更诚实（后者会把「没数据」当成一种来源）。
 		if label := reasoningSourceLabel(d.ReasoningSource); label != "" {
-			display.Text(c, "档位来源："+label, display.TextProps{
+			display.Text(c, locales.SettingsModelDialogReasoningSource(label), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			})
 		}
@@ -51,7 +52,7 @@ func (app *ChatApp) settingsModelReasoningEditor(c *ui.Context, tk *theme.Tokens
 		app.settingsReasoningChips(c, tk, d)
 
 		// 下发形态：决定档位落成请求体里的哪个字段。
-		settingsFormField(c, "推理参数映射", "", func() {
+		settingsFormField(c, locales.SettingsModelDialogReasoningMap(), "", func() {
 			field.Select(c, &d.ReasoningMap, field.SelectProps{
 				Variant: field.InputOutlined, Size: formFieldSize,
 				Options: reasoningMapSelectOptions(),
@@ -61,7 +62,7 @@ func (app *ChatApp) settingsModelReasoningEditor(c *ui.Context, tk *theme.Tokens
 		// 用户看不出 reasoning_effort 与 reasoning.effort 的区别时，
 		// 这一行是他们唯一的判断依据。
 		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(6).Children(func() {
-			display.Text(c, "请求体：", display.TextProps{
+			display.Text(c, locales.SettingsModelDialogRequestBody(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			}).Shrink(0)
 			display.Text(c, model.ReasoningMapPreview(model.ParseReasoningMap(d.ReasoningMap)),
@@ -100,20 +101,21 @@ func (app *ChatApp) settingsReasoningChip(c *ui.Context, tk *theme.Tokens, d *Se
 		Background(tk.BgElevated).AlignItems(ui.Center).Children(func() {
 		label := action.StyleButton(c, ui.ButtonBase(c), "", action.ButtonProps{
 			Variant: action.Text, Size: theme.Small,
-		}).Label("编辑档位 " + level)
+		}).Label(locales.SettingsModelDialogEditLevel(level))
 		label.Children(func() {
 			display.Text(c, level, display.TextProps{
 				FontSize: FontCaption, Code: true, Rows: 1,
 			})
 		})
 		overlay.Tooltip(c, label,
-			ReasoningLevelLabel(level)+" · 点击编辑", overlay.TooltipProps{Placement: overlay.Bottom})
+			locales.SettingsModelDialogClickToEdit(ReasoningLevelLabel(level)),
+			overlay.TooltipProps{Placement: overlay.Bottom})
 		if label.Clicked() {
 			d.BeginLevelEdit(index, level)
 		}
 
 		remove := action.ActionIcon(c, lucide.X(), action.ActionIconProps{
-			GlyphSize: 10, BlockSize: 18, Title: "删除档位 " + level,
+			GlyphSize: 10, BlockSize: 18, Title: locales.SettingsModelDialogDeleteLevel(level),
 		})
 		if remove.Clicked() {
 			d.RemoveLevel(index)
@@ -125,7 +127,7 @@ func (app *ChatApp) settingsReasoningChip(c *ui.Context, tk *theme.Tokens, d *Se
 func (app *ChatApp) settingsReasoningLevelInput(c *ui.Context, tk *theme.Tokens, d *SettingsModelDraft) {
 	input := field.Input(c, &d.LevelInput, field.InputProps{
 		Variant: field.InputOutlined, Size: theme.Small,
-		Placeholder: "如 low / high / max",
+		Placeholder: locales.SettingsModelDialogLevelPlaceholder(),
 	}).Width(132)
 
 	// 进入编辑的第一帧聚焦。用 AutoFocus 而不是 Focus：Focus 每帧都会把焦点
@@ -148,7 +150,8 @@ func (app *ChatApp) settingsReasoningLevelInput(c *ui.Context, tk *theme.Tokens,
 	}
 	if duplicate {
 		input.BorderColor(tk.Error)
-		overlay.Tooltip(c, input, "档位不能重复", overlay.TooltipProps{Placement: overlay.Bottom})
+		overlay.Tooltip(c, input, locales.SettingsModelDialogDuplicateLevel(),
+			overlay.TooltipProps{Placement: overlay.Bottom})
 	}
 
 	// Enter 提交。Esc/失焦不自动提交：Enter 是最明确的意图，
@@ -166,7 +169,8 @@ func (app *ChatApp) settingsReasoningLevelInput(c *ui.Context, tk *theme.Tokens,
 // 不足以再放一个 chip，但足以把按钮自己换到新行。
 func (app *ChatApp) settingsAddReasoningLevelButton(c *ui.Context, tk *theme.Tokens, d *SettingsModelDraft) {
 	add := action.ActionIcon(c, lucide.Plus(), action.ActionIconProps{
-		Variant: action.ActionIconOutlined, GlyphSize: 12, BlockSize: 24, Title: "添加推理等级",
+		Variant: action.ActionIconOutlined, GlyphSize: 12, BlockSize: 24,
+		Title: locales.SettingsModelDialogAddLevel(),
 	})
 	if add.Clicked() {
 		d.BeginLevelEdit(len(d.ReasoningLevels), "")
@@ -184,35 +188,40 @@ type reasoningPreset struct {
 // 取值来源是原版 builtin 规则库里真实出现过的组合（按出现频次取前几组），
 // 覆盖 OpenAI 三档、网关四档、Anthropic 开关两档与全档位：
 // 手打档位名对普通用户太难过，这是必须的降级路径。
-var reasoningPresets = []reasoningPreset{
-	{"low / medium / high", []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}},
-	{"low / high / max", []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax}},
-	{"none / low / medium / high / xhigh / max", []string{
-		config.ReasoningNone, config.ReasoningLow, config.ReasoningMedium,
-		config.ReasoningHigh, config.ReasoningXHigh, config.ReasoningMax,
-	}},
-	{"关闭 / 开启（两档开关）", []string{config.ReasoningNone, config.ReasoningEnabled}},
+// 用函数而不是包级 var：预设标签是界面文案，包级 var 会在 init 时把
+// 当时的界面语言固化下来。
+func reasoningPresets() []reasoningPreset {
+	return []reasoningPreset{
+		{"low / medium / high", []string{config.ReasoningLow, config.ReasoningMedium, config.ReasoningHigh}},
+		{"low / high / max", []string{config.ReasoningLow, config.ReasoningHigh, config.ReasoningMax}},
+		{"none / low / medium / high / xhigh / max", []string{
+			config.ReasoningNone, config.ReasoningLow, config.ReasoningMedium,
+			config.ReasoningHigh, config.ReasoningXHigh, config.ReasoningMax,
+		}},
+		{locales.SettingsModelDialogPresetToggle(), []string{config.ReasoningNone, config.ReasoningEnabled}},
+	}
 }
 
 // settingsReasoningPresetMenu 「常用档位」下拉：一键填入一组档位。
 func (app *ChatApp) settingsReasoningPresetMenu(c *ui.Context, tk *theme.Tokens, d *SettingsModelDraft) {
+	presets := reasoningPresets()
 	open := false
 	chosen := overlay.DropdownMenu(c, &open, overlay.DropdownMenuProps{
 		Items: []overlay.MenuItem{
-			{Key: "p0", Label: reasoningPresets[0].Label},
-			{Key: "p1", Label: reasoningPresets[1].Label},
-			{Key: "p2", Label: reasoningPresets[2].Label},
-			{Key: "p3", Label: reasoningPresets[3].Label},
+			{Key: "p0", Label: presets[0].Label},
+			{Key: "p1", Label: presets[1].Label},
+			{Key: "p2", Label: presets[2].Label},
+			{Key: "p3", Label: presets[3].Label},
 		},
 	}, func(t ui.Element) {
 		t.Height(24).Padding(0, 8).Radius(tk.BorderRadiusSM).Shrink(0).
 			AlignItems(ui.Center).Justify(ui.Center).Gap(4).
-			Cursor(ui.CursorPointer).Label("常用档位")
+			Cursor(ui.CursorPointer).Label(locales.SettingsModelDialogPresets())
 		if t.Hovered() {
 			t.Background(tk.FillTertiary)
 		}
 		t.Children(func() {
-			display.Text(c, "常用档位", display.TextProps{
+			display.Text(c, locales.SettingsModelDialogPresets(), display.TextProps{
 				FontSize: FontCaption, Type: display.TextSecondary,
 			})
 			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 11}).TextColor(tk.TextTertiary)
@@ -222,9 +231,9 @@ func (app *ChatApp) settingsReasoningPresetMenu(c *ui.Context, tk *theme.Tokens,
 	if chosen == "" {
 		return
 	}
-	for i := range reasoningPresets {
+	for i := range presets {
 		if chosen == fmt.Sprintf("p%d", i) {
-			d.SetLevels(reasoningPresets[i].Levels)
+			d.SetLevels(presets[i].Levels)
 			return
 		}
 	}
@@ -253,10 +262,10 @@ func (app *ChatApp) settingsModelFooter(c *ui.Context, tk *theme.Tokens) {
 		BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
 		ui.Spacer(c)
 
-		if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {
+		if action.Button(c, locales.CommonCancel(), action.ButtonProps{Size: theme.Middle}).Clicked() {
 			app.CloseSettings()
 		}
-		if action.Button(c, "保存并生效", action.ButtonProps{
+		if action.Button(c, locales.SettingsModelDialogSaveAndApply(), action.ButtonProps{
 			Variant: action.Primary, Size: theme.Middle,
 		}).Clicked() {
 			app.SaveSettings()
@@ -281,27 +290,27 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 	d.beginModelDialogNumbers()
 
 	appModal(c, &d.Open, 480, func() {
-		title := "添加模型"
+		title := locales.SettingsModelDialogAddTitle()
 		if d.Editing != "" {
-			title = "编辑模型"
+			title = locales.SettingsModelDialogEditTitle()
 		}
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				display.Text(c, title, display.TextProps{FontSize: FontTitle, Strong: true})
-				display.Text(c, "模型属于当前供应商，保存后可在聊天页选择。", display.TextProps{
+				display.Text(c, locales.SettingsModelDialogSubtitle(), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 				})
 			})
 			ui.Spacer(c)
 			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{
-				Size: theme.Small, Title: "关闭模型弹窗",
+				Size: theme.Small, Title: locales.SettingsModelDialogClose(),
 			}).Clicked() {
 				app.CloseModelDialog()
 			}
 		})
 
 		if d.Error != "" {
-			feedback.Alert(c, "无法保存模型", feedback.AlertProps{
+			feedback.Alert(c, locales.SettingsModelDialogSaveErrorTitle(), feedback.AlertProps{
 				Type:        feedback.Error,
 				Variant:     feedback.Soft,
 				Description: d.Error,
@@ -310,25 +319,28 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 		}
 
 		// 段 1：标识
-		settingsFieldLabel(c, "标识", "")
-		settingsFormField(c, "模型 ID", "调用接口时使用的 model 字段", func() {
-			field.Input(c, &d.ID, field.InputProps{
-				Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "deepseek-chat",
-			}).FillWidth()
-		})
-		settingsFormField(c, "展示名称", "留空时直接显示模型 ID", func() {
-			field.Input(c, &d.Name, field.InputProps{
-				Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "DeepSeek Chat",
-			}).FillWidth()
-		})
+		settingsFieldLabel(c, locales.SettingsModelDialogSectionIdentity(), "")
+		settingsFormField(c, locales.SettingsModelDialogModelID(),
+			locales.SettingsModelDialogModelIDHint(), func() {
+				field.Input(c, &d.ID, field.InputProps{
+					Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "deepseek-chat",
+				}).FillWidth()
+			})
+		settingsFormField(c, locales.SettingsModelDialogDisplayName(),
+			locales.SettingsModelDialogDisplayNameHint(), func() {
+				field.Input(c, &d.Name, field.InputProps{
+					Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "DeepSeek Chat",
+				}).FillWidth()
+			})
 
 		settingsDivider(c, tk)
 
 		// 段 2：容量
-		settingsFieldLabel(c, "容量", "留 0 表示未知，运行时按默认预算处理")
+		settingsFieldLabel(c, locales.SettingsModelDialogSectionCapacity(),
+			locales.SettingsModelDialogCapacityHint())
 		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				settingsFormField(c, "上下文窗口", "tokens", func() {
+				settingsFormField(c, locales.SettingsModelDialogContextWindow(), "tokens", func() {
 					// 直接绑定浮点镜像：Changed() 置位 NumbersEdited，
 					// 保存时才会把镜像写回 int（见 settings.go 的注释）。
 					if field.InputNumber(c, &d.ContextValue, field.InputNumberProps{
@@ -339,7 +351,7 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				})
 			})
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				settingsFormField(c, "最大输出", "tokens", func() {
+				settingsFormField(c, locales.SettingsModelDialogMaxOutput(), "tokens", func() {
 					if field.InputNumber(c, &d.OutputValue, field.InputNumberProps{
 						Variant: field.InputOutlined, Size: formFieldSize, Min: 0, Step: 1000,
 					}).FillWidth().Changed() {
@@ -353,19 +365,20 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 		settingsDivider(c, tk)
 
 		// 段 3：能力
-		settingsFieldLabel(c, "能力", "决定聊天页哪些功能可用")
+		settingsFieldLabel(c, locales.SettingsModelDialogSectionCapabilities(),
+			locales.SettingsModelDialogCapabilitiesHint())
 		ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, tk.BorderSecondary).
 			Padding(4, 12).Children(func() {
 			rows := []struct {
 				label string
 				value *bool
 			}{
-				{"支持视觉", &d.Vision},
-				{"支持生成图片", &d.ImageOutput},
-				{"纯图片模型（独立图片端点）", &d.ImageGeneration},
-				{"支持工具调用", &d.Tools},
-				{"嵌入模型（仅用于知识库，不在聊天菜单显示）", &d.Embedding},
-				{"语音识别模型（仅用于录音转文字，不在聊天菜单显示）", &d.Transcription},
+				{locales.SettingsModelDialogCapVision(), &d.Vision},
+				{locales.SettingsModelDialogCapImageOutput(), &d.ImageOutput},
+				{locales.SettingsModelDialogCapImageGeneration(), &d.ImageGeneration},
+				{locales.SettingsModelDialogCapTools(), &d.Tools},
+				{locales.SettingsModelDialogCapEmbedding(), &d.Embedding},
+				{locales.SettingsModelDialogCapTranscription(), &d.Transcription},
 			}
 			for i, row := range rows {
 				if i > 0 {
@@ -395,7 +408,7 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 				// 旧实现取消勾选是不可见的破坏——弹窗里没渲染过档位，
 				// 用户勾掉一个框之后磁盘上的四档就没了，完全无从察觉。
 				before := d.Reasoning
-				app.settingsCheckbox(c, "支持思考档位", &d.Reasoning)
+				app.settingsCheckbox(c, locales.SettingsModelDialogCapReasoning(), &d.Reasoning)
 				if before && !d.Reasoning {
 					d.SetLevels(nil)
 				}
@@ -412,10 +425,10 @@ func (app *ChatApp) renderSettingsModelDialog(c *ui.Context, tk *theme.Tokens) {
 		app.settingsModelRequestOverrides(c, tk, d)
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.CommonCancel(), action.ButtonProps{Size: theme.Middle}).Clicked() {
 				app.CloseModelDialog()
 			}
-			if action.Button(c, "保存", action.ButtonProps{
+			if action.Button(c, locales.CommonSave(), action.ButtonProps{
 				Variant: action.Primary, Size: theme.Middle,
 			}).Clicked() {
 				app.CommitModelDialog()
@@ -443,7 +456,8 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 		SupportsImageOutput: d.ImageOutput,
 	}
 	if suggested := config.SuggestBuiltinTools(d.Provider, model, protocol); len(suggested) > 0 {
-		settingsFieldLabel(c, "服务端内置工具", "由上游执行，客户端不执行；启用后本模型不再提供本地 WebSearch")
+		settingsFieldLabel(c, locales.SettingsModelDialogBuiltinTools(),
+			locales.SettingsModelDialogBuiltinToolsHint())
 		ui.Column(c).FillWidth().Radius(tk.BorderRadius).Border(1, tk.BorderSecondary).
 			Padding(4, 12).Children(func() {
 			for i, spec := range suggested {
@@ -465,7 +479,8 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 			// 规则升级或模型改名后它们本来就不再生效（见 EffectiveBuiltinTools），
 			// 但用户有权知道自己勾过什么。
 			if stale := staleBuiltinTools(d.BuiltinTools, suggested); len(stale) > 0 {
-				display.Text(c, "已失效（当前模型/协议不支持）："+strings.Join(stale, "、"), display.TextProps{
+				display.Text(c, locales.SettingsModelDialogStaleTools(
+					strings.Join(stale, locales.SettingsModelDialogListSeparator())), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
 				})
 			}
@@ -474,7 +489,8 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 	}
 
 	// 段 5：自定义 Headers。
-	settingsFieldLabel(c, "自定义 Headers", "同名头覆盖内置默认值（大小写不敏感）")
+	settingsFieldLabel(c, locales.SettingsModelDialogCustomHeaders(),
+		locales.SettingsModelDialogCustomHeadersHint())
 	// 删除延迟到循环之后：在 range 体内删元素时，range 的长度在循环开始时
 	// 就已固定，下一轮会读到已不存在的下标（线上崩溃：index out of range）。
 	removeHeaderAt := -1
@@ -482,21 +498,22 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 		row := &d.CustomHeaders[i]
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				settingsFormField(c, "名称", "如 X-Tenant", func() {
-					field.Input(c, &row.Name, field.InputProps{
-						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "X-Tenant",
-					}).FillWidth()
-				})
+				settingsFormField(c, locales.SettingsModelDialogHeaderName(),
+					locales.SettingsModelDialogHeaderNameHint(), func() {
+						field.Input(c, &row.Name, field.InputProps{
+							Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "X-Tenant",
+						}).FillWidth()
+					})
 			})
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				settingsFormField(c, "值", "", func() {
+				settingsFormField(c, locales.SettingsModelDialogHeaderValue(), "", func() {
 					field.Input(c, &row.Value, field.InputProps{
 						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "acme",
 					}).FillWidth()
 				})
 			})
 			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-				Size: theme.Small, Title: "删除该请求头",
+				Size: theme.Small, Title: locales.SettingsModelDialogDeleteHeader(),
 			}).Clicked() {
 				removeHeaderAt = i
 			}
@@ -505,14 +522,15 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 	if removeHeaderAt >= 0 {
 		d.CustomHeaders = append(d.CustomHeaders[:removeHeaderAt], d.CustomHeaders[removeHeaderAt+1:]...)
 	}
-	if action.Button(c, "+ 添加请求头", action.ButtonProps{Size: theme.Small}).Clicked() {
+	if action.Button(c, locales.SettingsModelDialogAddHeader(), action.ButtonProps{Size: theme.Small}).Clicked() {
 		d.CustomHeaders = append(d.CustomHeaders, config.CustomHeader{})
 	}
 
 	settingsDivider(c, tk)
 
 	// 段 6：自定义 Body。
-	settingsFieldLabel(c, "自定义 Body", "顶层替换；两边都是对象时递归合并；tools 追加去重")
+	settingsFieldLabel(c, locales.SettingsModelDialogCustomBody(),
+		locales.SettingsModelDialogCustomBodyHint())
 	// 同上：删除延迟到循环之后。BodyDraft 与 CustomBody 必须同步删，
 	// 否则下标会错位到别的行。
 	// 先把两份切片对齐成等长：BodyDraft 是 RawMessage 的文本镜像，
@@ -535,7 +553,7 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 						Variant: field.InputOutlined, Size: formFieldSize, Placeholder: "reasoning",
 					}).FillWidth()
 				})
-				settingsFormField(c, "Body 值（JSON）", "", func() {
+				settingsFormField(c, locales.SettingsModelDialogBodyValue(), "", func() {
 					// 文本先落到 BodyDraft，校验通过才写回 RawMessage：
 					// 边输边解析会让用户删到一半的 JSON 立刻变成「非法」。
 					if field.Input(c, &d.BodyDraft[i], field.InputProps{
@@ -549,14 +567,14 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 				})
 			})
 			if action.ActionIcon(c, lucide.Trash2(), action.ActionIconProps{
-				Size: theme.Small, Title: "删除该 Body 字段",
+				Size: theme.Small, Title: locales.SettingsModelDialogDeleteBodyField(),
 			}).Clicked() {
 				removeBodyAt = i
 			}
 		})
 		if i < len(d.BodyDraft) && strings.TrimSpace(d.BodyDraft[i]) != "" &&
 			!json.Valid([]byte(strings.TrimSpace(d.BodyDraft[i]))) {
-			display.Text(c, "JSON 不合法，保存时该条会被丢弃", display.TextProps{
+			display.Text(c, locales.SettingsModelDialogInvalidJSON(), display.TextProps{
 				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
 			})
 		}
@@ -569,14 +587,14 @@ func (app *ChatApp) settingsModelRequestOverrides(c *ui.Context, tk *theme.Token
 			d.BodyDraft = append(d.BodyDraft[:removeBodyAt], d.BodyDraft[removeBodyAt+1:]...)
 		}
 	}
-	if action.Button(c, "+ 添加 Body 字段", action.ButtonProps{Size: theme.Small}).Clicked() {
+	if action.Button(c, locales.SettingsModelDialogAddBodyField(), action.ButtonProps{Size: theme.Small}).Clicked() {
 		d.CustomBody = append(d.CustomBody, config.CustomBody{})
 		d.BodyDraft = append(d.BodyDraft, "")
 	}
 
 	// 保护键提示：说清楚哪些字段改了也不会生效，省得用户以为功能坏了。
 	if keys := config.ProtectedCustomBodyKeys(protocol); len(keys) > 0 {
-		display.Text(c, "以下字段不允许覆盖："+strings.Join(keys, " / "), display.TextProps{
+		display.Text(c, locales.SettingsModelDialogProtectedKeys(strings.Join(keys, " / ")), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
 		})
 	}

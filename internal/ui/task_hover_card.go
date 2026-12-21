@@ -9,6 +9,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // taskHoverCardWidth 悬停卡片宽度：对齐原版 TaskRowIdentityHoverCard 的 w-80。
@@ -68,7 +69,7 @@ func (app *ChatApp) taskRowHoverCard(c *ui.Context, row ui.Element, s session.Se
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Margin(12, 0, 0, 0).Children(func() {
 				display.Icon(c, lucide.Clock(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextTertiary)
-				display.Text(c, "最近活动 "+formatRelativeTime(s.UpdatedAt), display.TextProps{
+				display.Text(c, locales.TaskHoverCardRecentActivity()+formatRelativeTime(s.UpdatedAt), display.TextProps{
 					Type: display.TextSecondary, FontSize: FontCaption,
 				})
 			})
@@ -103,5 +104,5 @@ func (app *ChatApp) taskWorkspaceLabel(s session.SessionMeta, cwd string) string
 	if name := workspaceDisplayName(cwd); name != "" {
 		return name
 	}
-	return "默认工作区"
+	return locales.GitInfoDefaultWorkspace()
 }

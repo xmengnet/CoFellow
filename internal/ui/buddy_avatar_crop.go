@@ -21,6 +21,7 @@ import (
 
 	"liyp.cc/cofellow/internal/buddy"
 	"liyp.cc/cofellow/internal/ui/themeutil"
+	"liyp.cc/cofellow/locales"
 )
 
 const (
@@ -86,7 +87,7 @@ func clampBuddyCropPan(pan, content float32) float32 {
 // 选图是阻塞式原生对话框，必须放到后台协程，再用 Dispatcher 切回 UI 线程。
 func (app *ChatApp) pickBuddyAvatarImage() {
 	if app.OnPickImage == nil {
-		app.toast(feedback.ToastWarning, "当前环境不支持选择图片", "")
+		app.toast(feedback.ToastWarning, locales.BuddyAvatarPickUnsupported(), "")
 		return
 	}
 	pick := app.OnPickImage
@@ -105,7 +106,7 @@ func (app *ChatApp) pickBuddyAvatarImage() {
 // openBuddyAvatarCrop 读取所选图片并打开裁剪弹窗。
 func (app *ChatApp) openBuddyAvatarCrop(path string, pickErr error) {
 	if pickErr != nil {
-		app.toast(feedback.ToastError, "选择图片失败", pickErr.Error())
+		app.toast(feedback.ToastError, locales.BuddyAvatarPickFailed(), pickErr.Error())
 		return
 	}
 	path = strings.TrimSpace(path)
@@ -114,12 +115,12 @@ func (app *ChatApp) openBuddyAvatarCrop(path string, pickErr error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		app.toast(feedback.ToastError, "读取图片失败", err.Error())
+		app.toast(feedback.ToastError, locales.BuddyAvatarReadFailed(), err.Error())
 		return
 	}
 	bmp, err := ui.DecodeBitmapScaled(raw, buddyAvatarDecodeSide)
 	if err != nil {
-		app.toast(feedback.ToastError, "无法识别这张图片", "支持 PNG / JPEG / GIF / WebP")
+		app.toast(feedback.ToastError, locales.BuddyAvatarDecodeFailed(), locales.BuddyAvatarDecodeFailedDetail())
 		return
 	}
 	app.mu.Lock()
@@ -176,7 +177,7 @@ func (app *ChatApp) confirmBuddyAvatarCrop() {
 		Radius:  radius,
 	})
 	if err != nil {
-		app.toast(feedback.ToastError, "生成头像失败", err.Error())
+		app.toast(feedback.ToastError, locales.BuddyAvatarRenderFailed(), err.Error())
 		return
 	}
 	app.mu.Lock()
@@ -268,8 +269,8 @@ func (app *ChatApp) renderBuddyAvatarCropModal(c *ui.Context) {
 	geo := buddyCropGeometryOf(imgW, imgH, zoom, panX, panY)
 
 	appModal(c, &app.BuddyAvatarCropOpen, 380, func() {
-		display.Text(c, "裁剪头像", display.TextProps{FontSize: FontTitle, Strong: true})
-		display.Text(c, "拖动图片调整位置，滚轮或双指缩放；圆形区域内就是最终头像。", display.TextProps{
+		display.Text(c, locales.BuddyAvatarCropTitle(), display.TextProps{FontSize: FontTitle, Strong: true})
+		display.Text(c, locales.BuddyAvatarCropIntro(), display.TextProps{
 			Type: display.TextSecondary, FontSize: FontSmall,
 		})
 
@@ -280,7 +281,7 @@ func (app *ChatApp) renderBuddyAvatarCropModal(c *ui.Context) {
 			}
 			viewport := ui.Box(c).Size(buddyCropViewSize, buddyCropViewSize).Shrink(0).
 				Radius(buddyCropViewSize/2).ClipInset(0, 0, 0, 0, buddyCropViewSize/2).
-				Background(tk.Fill).Border(2, tk.Primary).Cursor(cursor).Label("头像裁剪区域")
+				Background(tk.Fill).Border(2, tk.Primary).Cursor(cursor).Label(locales.BuddyAvatarCropArea())
 			viewport.HandleInput(func(ev ui.InputEvent) bool {
 				return app.handleBuddyCropInput(ev, geo)
 			})
@@ -306,7 +307,7 @@ func (app *ChatApp) renderBuddyAvatarCropModal(c *ui.Context) {
 			if action.Button(c, "+", action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.setBuddyCropZoom(geo.zoom * 1.25)
 			}
-			if action.Button(c, "重置", action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
+			if action.Button(c, locales.BuddyAvatarReset(), action.ButtonProps{Variant: action.Text, Size: theme.Middle}).Clicked() {
 				app.mu.Lock()
 				app.BuddyAvatarCropZoom = float64(buddyCropZoomMin)
 				app.BuddyAvatarCropPanX = 0
@@ -316,10 +317,10 @@ func (app *ChatApp) renderBuddyAvatarCropModal(c *ui.Context) {
 		})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(10).Children(func() {
-			if action.Button(c, "取消", action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.Button(c, locales.BuddyAvatarCancel(), action.ButtonProps{Variant: action.Default}).Clicked() {
 				app.closeBuddyAvatarCrop()
 			}
-			if action.Button(c, "使用头像", action.ButtonProps{Variant: action.Primary}).Clicked() {
+			if action.Button(c, locales.BuddyAvatarUse(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.confirmBuddyAvatarCrop()
 			}
 		})

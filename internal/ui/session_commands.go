@@ -17,18 +17,19 @@ import (
 
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/locales"
 )
 
 // ClearCurrentSession 原地清空当前会话的消息、用量与投影（/clear）。
 func (app *ChatApp) ClearCurrentSession() {
 	app.mu.Lock()
 	if app.CurrentSession == nil {
-		app.StatusMessage = "当前没有可清空的会话"
+		app.StatusMessage = locales.SessionCommandsNoSessionToClear()
 		app.mu.Unlock()
 		return
 	}
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再清空会话"
+		app.StatusMessage = locales.SessionCommandsStopBeforeClear()
 		app.mu.Unlock()
 		return
 	}
@@ -43,21 +44,21 @@ func (app *ChatApp) ClearCurrentSession() {
 	app.LastBreakdown = types.ContextBreakdown{}
 	app.clearStepUsageLocked()
 	app.resetTurnMachineLocked()
-	app.StatusMessage = "已清空当前会话上下文"
+	app.StatusMessage = locales.SessionCommandsCleared()
 	app.mu.Unlock()
 
 	if app.Service != nil {
 		if err := app.Service.ClearSession(context.Background(), sessID); err != nil {
-			app.toast(feedback.ToastError, "清空会话失败", err.Error())
+			app.toast(feedback.ToastError, locales.SessionCommandsClearFailed(), err.Error())
 			return
 		}
 	} else if app.SessionStore != nil {
 		if err := app.SessionStore.SaveSession(sess); err != nil {
-			app.toast(feedback.ToastError, "清空会话失败", err.Error())
+			app.toast(feedback.ToastError, locales.SessionCommandsClearFailed(), err.Error())
 			return
 		}
 	}
-	app.toast(feedback.ToastSuccess, "已清空当前会话上下文", "")
+	app.toast(feedback.ToastSuccess, locales.SessionCommandsCleared(), "")
 }
 
 // CompactCurrentSession 手动压缩当前会话上下文（/compact [instructions]）。
@@ -70,22 +71,22 @@ func (app *ChatApp) ClearCurrentSession() {
 func (app *ChatApp) CompactCurrentSession(instructions string) {
 	app.mu.Lock()
 	if app.CurrentSession == nil {
-		app.StatusMessage = "当前没有可压缩的会话"
+		app.StatusMessage = locales.SessionCommandsNoSessionToCompact()
 		app.mu.Unlock()
 		return
 	}
 	if app.isStreamingLocked() {
-		app.StatusMessage = "请先停止当前响应再压缩上下文"
+		app.StatusMessage = locales.SessionCommandsStopBeforeCompact()
 		app.mu.Unlock()
 		return
 	}
 	if app.Service == nil {
-		app.StatusMessage = "当前宿主不支持压缩上下文"
+		app.StatusMessage = locales.SessionCommandsCompactUnsupported()
 		app.mu.Unlock()
 		return
 	}
 	sessID := app.CurrentSession.ID
-	app.StatusMessage = "正在压缩上下文…"
+	app.StatusMessage = locales.SessionCommandsCompacting()
 	app.mu.Unlock()
 
 	go func() {
@@ -94,8 +95,8 @@ func (app *ChatApp) CompactCurrentSession(instructions string) {
 			app.mu.Lock()
 			defer app.mu.Unlock()
 			if err != nil {
-				app.StatusMessage = "上下文压缩失败"
-				app.toast(feedback.ToastError, "上下文压缩失败", err.Error())
+				app.StatusMessage = locales.SessionCommandsCompactFailed()
+				app.toast(feedback.ToastError, locales.SessionCommandsCompactFailed(), err.Error())
 				return
 			}
 			// 压缩只改投影，不动 transcript；同步内存副本，切会话前后一致。
@@ -109,8 +110,8 @@ func (app *ChatApp) CompactCurrentSession(instructions string) {
 				// 压缩前后水位不可比：单步缓存口径一并作废（与事件路径同语义）。
 				app.clearStepUsageLocked()
 			}
-			app.StatusMessage = "上下文已压缩"
-			app.toast(feedback.ToastSuccess, "上下文已压缩",
+			app.StatusMessage = locales.SessionCommandsCompacted()
+			app.toast(feedback.ToastSuccess, locales.SessionCommandsCompacted(),
 				fmt.Sprintf("%d → %d tokens", res.PreTokens, res.PostTokens))
 		})
 	}()
