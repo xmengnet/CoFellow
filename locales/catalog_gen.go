@@ -41583,3 +41583,73 @@ func PluginStoreSectionDev() string { return In(i18n.Locale()).PluginStoreSectio
 func (msgs Messages) PluginStoreSectionDev() string {
 	return Catalog.Format(msgs.locale, "pluginStoreSectionDev", nil)
 }
+
+// SessionOrgUndo says "撤销"
+// in the language the app shows.
+func SessionOrgUndo() string { return In(i18n.Locale()).SessionOrgUndo() }
+
+// SessionOrgUndo says "撤销"
+// in the language of msgs.
+func (msgs Messages) SessionOrgUndo() string {
+	return Catalog.Format(msgs.locale, "sessionOrgUndo", nil)
+}
+
+// SessionOrgRedo says "重做"
+// in the language the app shows.
+func SessionOrgRedo() string { return In(i18n.Locale()).SessionOrgRedo() }
+
+// SessionOrgRedo says "重做"
+// in the language of msgs.
+func (msgs Messages) SessionOrgRedo() string {
+	return Catalog.Format(msgs.locale, "sessionOrgRedo", nil)
+}
+
+// SessionOrgUndone says "已撤销会话操作"
+// in the language the app shows.
+func SessionOrgUndone() string { return In(i18n.Locale()).SessionOrgUndone() }
+
+// SessionOrgUndone says "已撤销会话操作"
+// in the language of msgs.
+func (msgs Messages) SessionOrgUndone() string {
+	return Catalog.Format(msgs.locale, "sessionOrgUndone", nil)
+}
+
+// SessionOrgRedone says "已重做会话操作"
+// in the language the app shows.
+func SessionOrgRedone() string { return In(i18n.Locale()).SessionOrgRedone() }
+
+// SessionOrgRedone says "已重做会话操作"
+// in the language of msgs.
+func (msgs Messages) SessionOrgRedone() string {
+	return Catalog.Format(msgs.locale, "sessionOrgRedone", nil)
+}
+
+// SessionOrgStale says "会话已变更，无法撤销此操作。"
+// in the language the app shows.
+func SessionOrgStale() string { return In(i18n.Locale()).SessionOrgStale() }
+
+// SessionOrgStale says "会话已变更，无法撤销此操作。"
+// in the language of msgs.
+func (msgs Messages) SessionOrgStale() string {
+	return Catalog.Format(msgs.locale, "sessionOrgStale", nil)
+}
+
+// SessionPinnedToast says "已置顶会话"
+// in the language the app shows.
+func SessionPinnedToast() string { return In(i18n.Locale()).SessionPinnedToast() }
+
+// SessionPinnedToast says "已置顶会话"
+// in the language of msgs.
+func (msgs Messages) SessionPinnedToast() string {
+	return Catalog.Format(msgs.locale, "sessionPinnedToast", nil)
+}
+
+// SessionUnpinnedToast says "已取消置顶"
+// in the language the app shows.
+func SessionUnpinnedToast() string { return In(i18n.Locale()).SessionUnpinnedToast() }
+
+// SessionUnpinnedToast says "已取消置顶"
+// in the language of msgs.
+func (msgs Messages) SessionUnpinnedToast() string {
+	return Catalog.Format(msgs.locale, "sessionUnpinnedToast", nil)
+}

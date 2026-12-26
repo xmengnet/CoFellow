@@ -189,6 +189,7 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			// 输入控件仍只有一行高，点击 48px 区域的下半部分无法聚焦。
 			c.Key("composer-input")
 			in := ui.TextAreaBase(c, &app.Input).Lines(1, 8).MinHeight(48).FocusRing(false).
+				Bind(&app.composerFocusedHandle).
 				Label(locales.ComposerInputLabel()).
 				Placeholder(app.composerPlaceholder()).
 				PlaceholderColor(tk.TextPlaceholder).

@@ -792,7 +792,11 @@ type ChatApp struct {
 	previewDragY    float32
 	// 行内二次确认：归档需要再点一次「确认」，删除走弹窗确认。
 	ArchiveConfirmID string
-	DeleteConfirmID  string
+	// sessionUndo 是侧栏置顶/归档操作的内存撤销栈（上限 5 条，重启清空）。
+	sessionUndo *session.SessionUndoHistory
+	// composerFocusedHandle 绑定主输入框，用于全局 Ctrl/Cmd+Z 焦点豁免（文本输入原生撤销优先）。
+	composerFocusedHandle ui.Handle
+	DeleteConfirmID       string
 	// DeleteMessageConfirmOpen 是「删除这条消息及其后续」的确认弹窗；
 	// deleteMessageTarget 是待删除的 UI 消息（按 SourceIndex 截断会话）。
 	DeleteMessageConfirmOpen bool
@@ -2449,20 +2453,21 @@ func (app *ChatApp) ArchiveSession(id string) {
 	if app.SessionStore == nil {
 		return
 	}
-	if err := app.SessionStore.SetSessionArchived(id, true); err != nil {
+	changed, err := app.applySessionOrgWithUndo(id, session.SessionOrgArchive, true)
+	if err != nil {
 		app.StatusMessage = locales.ChatArchiveFailed(err.Error())
 		return
 	}
-	app.invalidateSessionMetaCache()
 	app.mu.Lock()
 	if app.ArchiveConfirmID == id {
 		app.ArchiveConfirmID = ""
 	}
 	app.mu.Unlock()
-	// 归档会让未读任务退出「未读」统计（UnreadSessionCount 排除已归档）：
-	// 角标必须跟着减，否则数字会一直挂着一个已经被归档的任务。
 	app.refreshUnreadBadge()
 	app.StatusMessage = locales.ChatArchived()
+	if !changed && app.sessionOrgStore() == nil {
+		_ = app.SessionStore.SetSessionArchived(id, true)
+	}
 }
 
 // RequestDeleteSession 物理删除：先设置待确认状态，由确认弹窗执行。
@@ -2558,22 +2563,35 @@ func (app *ChatApp) MarkSessionUnread(id string) {
 	app.StatusMessage = locales.ChatMarkedUnread()
 }
 
-// TogglePinSession 切换会话置顶状态
+// TogglePinSession 切换会话置顶状态（支持撤销/重做）。
 func (app *ChatApp) TogglePinSession(id string) {
-	app.mu.Lock()
-	defer app.mu.Unlock()
-
 	if app.SessionStore == nil {
 		return
 	}
-	pinned, err := app.SessionStore.TogglePinSession(id)
-	if err == nil {
-		app.invalidateSessionMetaCache()
-		if pinned {
-			app.StatusMessage = "Session pinned"
-		} else {
-			app.StatusMessage = "Session unpinned"
+	target := true
+	if st := app.sessionOrgStore(); st != nil {
+		if pinned, _, _, err := st.GetSessionOrganizationState(id); err == nil {
+			target = !pinned
 		}
+	} else {
+		pinned, err := app.SessionStore.TogglePinSession(id)
+		if err == nil {
+			app.invalidateSessionMetaCache()
+		}
+		if !pinned {
+			app.StatusMessage = "Session unpinned"
+		} else {
+			app.StatusMessage = "Session pinned"
+		}
+		return
+	}
+	if _, err := app.applySessionOrgWithUndo(id, session.SessionOrgPin, target); err != nil {
+		return
+	}
+	if target {
+		app.StatusMessage = locales.SessionPinnedToast()
+	} else {
+		app.StatusMessage = locales.SessionUnpinnedToast()
 	}
 }
 

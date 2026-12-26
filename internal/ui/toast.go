@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 
@@ -23,12 +25,21 @@ type uiToast struct {
 	kind        feedback.ToastType
 	title       string
 	description string
+	action      string
+	onAction    func()
 }
 
 // toast 记录一条轻提示，下一帧展示。可从任意协程调用。
 func (app *ChatApp) toast(kind feedback.ToastType, title, description string) {
 	app.toastsMu.Lock()
 	app.toasts = append(app.toasts, uiToast{kind: kind, title: title, description: description})
+	app.toastsMu.Unlock()
+}
+
+// toastWithAction 记录一条带操作按钮（如「撤销」/「重做」）的轻提示。
+func (app *ChatApp) toastWithAction(kind feedback.ToastType, title, description, action string, onAction func()) {
+	app.toastsMu.Lock()
+	app.toasts = append(app.toasts, uiToast{kind: kind, title: title, description: description, action: action, onAction: onAction})
 	app.toastsMu.Unlock()
 }
 
@@ -39,11 +50,17 @@ func (app *ChatApp) flushToasts(c *ui.Context) {
 	app.toasts = nil
 	app.toastsMu.Unlock()
 	for _, t := range pending {
-		feedback.ShowToast(c, feedback.ToastProps{
+		props := feedback.ToastProps{
 			Type:        t.kind,
 			Title:       t.title,
 			Description: t.description,
-		})
+			Action:      t.action,
+			OnAction:    t.onAction,
+		}
+		if t.action != "" {
+			props.Timeout = 8 * time.Second
+		}
+		feedback.ShowToast(c, props)
 	}
 }
 

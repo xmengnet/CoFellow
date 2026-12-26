@@ -145,6 +145,11 @@ func (app *ChatApp) handleGlobalShortcuts(c *ui.Context) {
 		return
 	}
 
+	// 2.5 会话组织操作撤销/重做（输入框聚焦时不拦截）
+	if app.handleSessionOrgUndoShortcut(c) {
+		return
+	}
+
 	// 3. 打开设置
 	if app.matchShortcut(c, config.ShortcutToggleSettings) {
 		app.OpenSettings(SettingsSectionGeneral)

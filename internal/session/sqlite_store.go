@@ -979,7 +979,7 @@ func (s *SqliteSessionStore) TogglePinSession(id string) (bool, error) {
 	}
 
 	now := time.Now().UnixNano()
-	_, err = s.db.Exec("UPDATE sessions SET pinned = ?, updated_at = ? WHERE id = ?", newPinned, now, id)
+	_, err = s.db.Exec("UPDATE sessions SET pinned = ?, organization_revision = organization_revision + 1, updated_at = ? WHERE id = ?", newPinned, now, id)
 	if err != nil {
 		return false, err
 	}
@@ -991,50 +991,128 @@ func (s *SqliteSessionStore) SetSessionArchived(id string, archived bool) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	archivedInt := 0
-	if archived {
-		archivedInt = 1
-	}
-
-	now := time.Now()
-	nowNs := now.UnixNano()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 只有「未归档 → 已归档」这一次跃迁才暂停绑定任务。
-	// 重复归档 / 启动扫描 / 后台再次归档都不能覆盖用户归档后手动开启的选择。
+	if err := updateSessionArchivedTx(tx, id, archived, true); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// updateSessionArchivedTx 在事务内更新归档状态；bumpRevision 为 true 时同时递增 organization_revision。
+// 归档跃迁时暂停绑定该会话的活动定时任务（取消归档不自动恢复定时任务）。
+func updateSessionArchivedTx(tx *sql.Tx, id string, archived bool, bumpRevision bool) error {
+	archivedInt := 0
+	if archived {
+		archivedInt = 1
+	}
+	now := time.Now()
+	nowNs := now.UnixNano()
+
 	var wasArchived int
 	if err := tx.QueryRow("SELECT archived FROM sessions WHERE id = ?", id).Scan(&wasArchived); err != nil {
 		return err
 	}
 	transitionToArchived := archived && wasArchived == 0
 
-	if _, err := tx.Exec("UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?", archivedInt, nowNs, id); err != nil {
-		return err
-	}
-
-	if transitionToArchived {
-		// 仅暂停处于 active 且 enabled=1 的绑定任务；不碰终态任务，取消归档也不自动恢复。
-		//
-		// automations 表由 automation.Store 建立（同库 db.sqlite）。这里必须先确认
-		// 所有联动列都存在：旧版库里该表只有 payload_json 等少数列，直接 UPDATE
-		// 会因缺列报错，让归档本身失败。
-		if automationsHasArchiveColumns(tx) {
-			if _, err := tx.Exec(
-				`UPDATE automations
-				 SET enabled = 0, status = 'paused', updated_at = ?, updated_at_ms = ?
-				 WHERE (session_id = ? OR origin_session_id = ?) AND enabled = 1 AND status = 'active'`,
-				now, now.UnixMilli(), id, id,
-			); err != nil {
-				return err
-			}
+	if bumpRevision {
+		_, err := tx.Exec("UPDATE sessions SET archived = ?, organization_revision = organization_revision + 1, updated_at = ? WHERE id = ?", archivedInt, nowNs, id)
+		if err != nil {
+			return err
+		}
+	} else {
+		_, err := tx.Exec("UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?", archivedInt, nowNs, id)
+		if err != nil {
+			return err
 		}
 	}
 
-	return tx.Commit()
+	if transitionToArchived && automationsHasArchiveColumns(tx) {
+		if _, err := tx.Exec(
+			`UPDATE automations
+			 SET enabled = 0, status = 'paused', updated_at = ?, updated_at_ms = ?
+			 WHERE (session_id = ? OR origin_session_id = ?) AND enabled = 1 AND status = 'active'`,
+			now, now.UnixMilli(), id, id,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetSessionOrganizationState 读取会话当前的置顶/归档状态与组织版本号。
+func (s *SqliteSessionStore) GetSessionOrganizationState(id string) (pinned, archived bool, revision int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var pInt, aInt int
+	err = s.db.QueryRow("SELECT pinned, archived, organization_revision FROM sessions WHERE id = ?", id).Scan(&pInt, &aInt, &revision)
+	if err != nil {
+		return false, false, 0, err
+	}
+	return pInt != 0, aInt != 0, revision, nil
+}
+
+// ApplySessionOrganizationAction 按显式目标值 + 期望源值 CAS 写入置顶/归档变更。
+// expectBefore 非 nil 时校验当前列值等于 *expectBefore（用于撤销/重做）；
+// 为 nil 时直接写目标值（用于用户新操作入栈）。
+// 事务内列值校验保证：任何外部绕过撤销栈对该列的修改都会判为 ErrStaleSessionOrgRevision，
+// 同时不会因本栈前序撤销写过新 revision 而误伤自己的连续撤销/重做。
+func (s *SqliteSessionStore) ApplySessionOrganizationAction(id string, action SessionOrgAction, targetValue bool, expectBefore *bool) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var pInt, aInt int
+	var rev int64
+	if err := tx.QueryRow("SELECT pinned, archived, organization_revision FROM sessions WHERE id = ?", id).Scan(&pInt, &aInt, &rev); err != nil {
+		return 0, false, err
+	}
+
+	var current bool
+	switch action {
+	case SessionOrgPin:
+		current = pInt != 0
+	case SessionOrgArchive:
+		current = aInt != 0
+	default:
+		return 0, false, errors.New("unsupported session organization action")
+	}
+	if expectBefore != nil && current != *expectBefore {
+		return 0, false, ErrStaleSessionOrgRevision
+	}
+	if current == targetValue {
+		return rev, false, nil
+	}
+
+	nowNs := time.Now().UnixNano()
+	switch action {
+	case SessionOrgPin:
+		t := 0
+		if targetValue {
+			t = 1
+		}
+		if _, err := tx.Exec("UPDATE sessions SET pinned = ?, organization_revision = organization_revision + 1, updated_at = ? WHERE id = ?", t, nowNs, id); err != nil {
+			return 0, false, err
+		}
+	case SessionOrgArchive:
+		// 撤销归档时也走 updateSessionArchivedTx，但保留不自动恢复定时任务的语义。
+		if err := updateSessionArchivedTx(tx, id, targetValue, true); err != nil {
+			return 0, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return rev + 1, true, nil
 }
 
 // automationsHasArchiveColumns 报告同库 automations 表是否具备归档联动所需的全部列。

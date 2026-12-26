@@ -197,6 +197,8 @@ type SessionStore struct {
 	metaCache    map[string]SessionMeta
 	sessionCache map[string]*Session
 	fileModTimes map[string]time.Time
+	// nextOrgRev 记录组织操作（置顶/归档）的内存版本计数，仅用于测试与非 SQLite 撤销。
+	nextOrgRev map[string]int64
 }
 
 // NewSessionStore 初始化会话存储器

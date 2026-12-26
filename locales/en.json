@@ -2874,5 +2874,19 @@
   "worktreeUnassignedProject": "Unassigned project",
   "pluginStoreSectionFeatured": "Featured",
   "pluginStoreSectionApps": "App plugins",
-  "pluginStoreSectionDev": "Developer tools"
+  "pluginStoreSectionDev": "Developer tools",
+  "sessionOrgUndo": "Undo",
+  "@sessionOrgUndo": {},
+  "sessionOrgRedo": "Redo",
+  "@sessionOrgRedo": {},
+  "sessionOrgUndone": "Session action undone",
+  "@sessionOrgUndone": {},
+  "sessionOrgRedone": "Session action redone",
+  "@sessionOrgRedone": {},
+  "sessionOrgStale": "Session has changed and cannot be undone.",
+  "@sessionOrgStale": {},
+  "sessionPinnedToast": "Session pinned",
+  "@sessionPinnedToast": {},
+  "sessionUnpinnedToast": "Session unpinned",
+  "@sessionUnpinnedToast": {}
 }

@@ -13670,5 +13670,19 @@
   "pluginStoreSectionDev": "开发者工具",
   "@pluginStoreSectionDev": {
     "description": "插件市场分区：开发者工具。"
-  }
+  },
+  "sessionOrgUndo": "撤销",
+  "@sessionOrgUndo": {},
+  "sessionOrgRedo": "重做",
+  "@sessionOrgRedo": {},
+  "sessionOrgUndone": "已撤销会话操作",
+  "@sessionOrgUndone": {},
+  "sessionOrgRedone": "已重做会话操作",
+  "@sessionOrgRedone": {},
+  "sessionOrgStale": "会话已变更，无法撤销此操作。",
+  "@sessionOrgStale": {},
+  "sessionPinnedToast": "已置顶会话",
+  "@sessionPinnedToast": {},
+  "sessionUnpinnedToast": "已取消置顶",
+  "@sessionUnpinnedToast": {}
 }
