@@ -944,3 +944,28 @@ func (app *ChatApp) dropSidePaneOwnerLocked(sessionID string)
 - 不把右侧面板状态持久化到磁盘；跨重启恢复不在本次范围。
 - 不把右侧面板 Tab 在会话之间共享或复制。
 - 不新增「自定义文本答案」控件；澄清回答仍以现有选项选择为主。
+
+---
+
+## 19. 底部终端抽屉：按工作区隔离（本次新增）
+
+### 19.1 背景与目标
+
+此前 `Terminals` / `ActiveTerminalID` / `TerminalDrawerOpen` 是 `ChatApp` 全局共享字段，切到其它项目的会话会把上一个项目的终端标签和抽屉展开态一并带过去，工作目录也不随项目切换。
+
+对齐原版 ZCode `Terminal.tsx` 的 `workspaceKey` 隔离口径：
+
+1. **按工作区路径隔离**：键为 `terminalWorkspaceKeyForPath`（当前会话工作区绝对路径；草稿态取 `DraftWorkspacePath` / `DraftProjectID` 对应路径，回落默认工作区）。
+2. **同项目多会话共享**：同一工作区内切换会话仍看到同一批终端标签和抽屉开关状态。
+3. **跨项目切换保活 PTY**：切到别的工作区只把当前标签列表、`activeTabID`、`open` 暂存进 `terminalWorkspaces` 并恢复目标工作区快照，**不调用 `Close()`**；后台工作区的长任务不会被切会话杀掉。只有手动关闭标签（最后一个关闭时收起抽屉）或退出应用（`CloseAllTerminals` 遍历所有工作区快照关闭全部 PTY）才结束进程。
+4. **归属入口同步**：View 帧首调用 `syncTerminalWorkspace()`，同时 `ToggleTerminalDrawer` / `StartTerminalSession` / `EnsureTerminalSession` / `StopTerminalSession` 入口先同步，避免同帧时序差把 A 的标签记到 B 名下。
+5. **ID 跨工作区唯一**：`nextTerminalID` 在单调计数器上避开当前与所有快照里的 ID，防止隐藏工作区的 PTY 退出回调误关当前工作区的同名标签；后台工作区 PTY 退出时 `StopTerminalSession` 也会清理对应快照里的标签。
+
+### 19.2 状态所有者
+
+| 状态 | 所有者 | 说明 |
+| --- | --- | --- |
+| 当前工作区终端标签 | `ChatApp.Terminals` / `ActiveTerminalID` | 当前工作区的工作副本 |
+| 当前工作区抽屉开关 | `ChatApp.TerminalDrawerOpen` | 随工作区快照暂存/恢复 |
+| 各工作区快照 | `ChatApp.terminalWorkspaces` | 键为绝对工作区路径，值为 `terminalWorkspaceState{open, tabs, activeTabID}` |
+| 工作副本归属键 | `ChatApp.terminalWorkspace` | 记录当前工作副本属于哪个工作区，防止首次同步误清既有标签 |

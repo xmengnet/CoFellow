@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
+	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/terminal"
 	"liyp.cc/cofellow/locales"
 	"liyp.cc/cofellow/pkg/shell"
@@ -81,6 +83,107 @@ func (app *ChatApp) activeTerminalShellName() string {
 	return shell.ResolvePreference(app.TerminalShell).Path
 }
 
+// terminalWorkspaceState 是一个工作区离开底部终端抽屉时的快照。
+// 切走只暂存标签列表与开关状态、不关闭 PTY，长时间运行的命令跨项目切换不会被杀（对齐原版）。
+type terminalWorkspaceState struct {
+	open        bool
+	tabs        []*TerminalTab
+	activeTabID string
+}
+
+// terminalWorkspaceKeyForPath 把工作目录归一化成终端隔离键（绝对路径）。
+func (app *ChatApp) terminalWorkspaceKeyForPath(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || dir == "." {
+		dir = config.DefaultWorkspaceDir()
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return filepath.Clean(dir)
+}
+
+// terminalWorkspaceDirLocked 返回当前底部终端归属的工作目录（唯一解析来源）：
+// 草稿态（Draft 或 CurrentSession 为空）取 DraftWorkspacePath → DraftProjectID 对应项目路径 → 默认工作区；
+// 非草稿态取当前会话工作区。隔离 key 与 PTY 启动 cwd 共用本函数，保证两者永不分叉。
+func (app *ChatApp) terminalWorkspaceDirLocked() string {
+	if !app.Draft && app.CurrentSession != nil {
+		if ws := strings.TrimSpace(app.workspacePathForSession(sessionMetaOf(app.CurrentSession))); ws != "" {
+			return ws
+		}
+	}
+	if ws := strings.TrimSpace(app.DraftWorkspacePath); ws != "" {
+		return ws
+	}
+	if strings.TrimSpace(app.DraftProjectID) != "" {
+		if p := app.GetProject(app.DraftProjectID); p != nil && strings.TrimSpace(p.Path) != "" {
+			return p.Path
+		}
+	}
+	return config.DefaultWorkspaceDir()
+}
+
+// currentTerminalWorkspaceKeyLocked 返回当前应归属的终端工作区键。
+func (app *ChatApp) currentTerminalWorkspaceKeyLocked() string {
+	return app.terminalWorkspaceKeyForPath(app.terminalWorkspaceDirLocked())
+}
+
+// syncTerminalWorkspace 确保底部终端工作副本属于当前工作区（跨协程安全）。
+func (app *ChatApp) syncTerminalWorkspace() {
+	app.mu.Lock()
+	app.syncTerminalWorkspaceLocked()
+	app.mu.Unlock()
+}
+
+// syncTerminalWorkspaceLocked 把工作副本切到当前工作区；仅当工作区键变化时才暂存/恢复。
+// 调用方需持有 app.mu。
+func (app *ChatApp) syncTerminalWorkspaceLocked() {
+	key := app.currentTerminalWorkspaceKeyLocked()
+	if app.terminalWorkspace == key {
+		return
+	}
+	if app.terminalWorkspaces == nil {
+		app.terminalWorkspaces = make(map[string]terminalWorkspaceState)
+	}
+	if app.terminalWorkspace == "" {
+		// 首次同步：把已存在的工作副本直接认领给当前工作区（不清空既有终端）。
+		app.terminalWorkspace = key
+		return
+	}
+	app.terminalWorkspaces[app.terminalWorkspace] = terminalWorkspaceState{
+		open:        app.TerminalDrawerOpen,
+		tabs:        app.Terminals,
+		activeTabID: app.ActiveTerminalID,
+	}
+	app.terminalWorkspace = key
+	if state, ok := app.terminalWorkspaces[key]; ok {
+		// 剔除快照里已被关闭的标签（如后台退出回调清理过）。
+		tabs := make([]*TerminalTab, 0, len(state.tabs))
+		activeFound := false
+		for _, t := range state.tabs {
+			if t == nil {
+				continue
+			}
+			tabs = append(tabs, t)
+			if t.ID == state.activeTabID {
+				activeFound = true
+			}
+		}
+		app.Terminals = tabs
+		app.ActiveTerminalID = ""
+		if activeFound {
+			app.ActiveTerminalID = state.activeTabID
+		} else if len(tabs) > 0 {
+			app.ActiveTerminalID = tabs[0].ID
+		}
+		app.TerminalDrawerOpen = state.open && len(tabs) > 0
+		return
+	}
+	app.Terminals = nil
+	app.ActiveTerminalID = ""
+	app.TerminalDrawerOpen = false
+}
+
 // ActiveTerminalSession 返回当前激活的终端标签，没有则返回 nil。
 func (app *ChatApp) ActiveTerminalSession() *TerminalTab {
 	for _, t := range app.Terminals {
@@ -94,10 +197,44 @@ func (app *ChatApp) ActiveTerminalSession() *TerminalTab {
 	return nil
 }
 
+// nextTerminalID 分配跨所有工作区（含后台保活终端）唯一的标签 ID，
+// 避免不同工作区都生成 term-1 导致隐藏终端退出回调误关当前工作区的同名标签。
+func (app *ChatApp) nextTerminalID() string {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	used := make(map[string]bool)
+	collect := func(tabs []*TerminalTab) {
+		for _, t := range tabs {
+			if t != nil {
+				used[t.ID] = true
+			}
+		}
+	}
+	collect(app.Terminals)
+	for _, ws := range app.terminalWorkspaces {
+		collect(ws.tabs)
+	}
+	for {
+		app.nextTerminalSeq++
+		id := fmt.Sprintf("term-%d", app.nextTerminalSeq)
+		if !used[id] {
+			return id
+		}
+	}
+}
+
 // StartTerminalSession 新建一个终端会话并激活它。
 // 工作目录取当前会话的工作区；标题用该目录的末级名（与原版一致，重名自动编号）。
 func (app *ChatApp) StartTerminalSession() *TerminalTab {
+	app.syncTerminalWorkspace()
 	dir := app.terminalWorkdir()
+	// 默认工作区（~/.cofellow/workspace）或尚未首次发消息的草稿工作区可能还没落盘；
+	// 若 cwd 不存在 PTY 子进程会立即退出并触发 OnExit 把抽屉关掉。
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+			dir = cwd
+		}
+	}
 	title := filepath.Base(dir)
 	if title == "" || title == "." || title == "/" {
 		// 工作区是 "." 时，标题取真实目录名而不是「.」。
@@ -110,7 +247,7 @@ func (app *ChatApp) StartTerminalSession() *TerminalTab {
 	}
 
 	tab := &TerminalTab{
-		ID:           fmt.Sprintf("term-%d", len(app.Terminals)+1),
+		ID:           app.nextTerminalID(),
 		focusPending: true,
 	}
 	tab.Title = app.uniqueTerminalTitle(title)
@@ -186,15 +323,16 @@ func (app *ChatApp) uniqueTerminalTitle(base string) string {
 
 // terminalWorkdir 返回新终端应使用的工作目录。
 func (app *ChatApp) terminalWorkdir() string {
-	if app.CurrentSession != nil && strings.TrimSpace(app.CurrentSession.WorkspacePath) != "" {
-		return app.CurrentSession.WorkspacePath
-	}
-	return "."
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.terminalWorkspaceDirLocked()
 }
 
 // StopTerminalSession 关闭指定终端：结束 PTY 并激活相邻标签。
+// 兼容后台工作区里已退出 PTY 的异步回调：当前工作副本找不到时去快照里清理。
 func (app *ChatApp) StopTerminalSession(id string) {
 	app.mu.Lock()
+	app.syncTerminalWorkspaceLocked()
 	idx := -1
 	for i, t := range app.Terminals {
 		if t != nil && t.ID == id {
@@ -203,7 +341,31 @@ func (app *ChatApp) StopTerminalSession(id string) {
 		}
 	}
 	if idx < 0 {
+		var closed *TerminalTab
+		for key, state := range app.terminalWorkspaces {
+			for i, t := range state.tabs {
+				if t == nil || t.ID != id {
+					continue
+				}
+				closed = t
+				state.tabs = append(state.tabs[:i], state.tabs[i+1:]...)
+				if len(state.tabs) == 0 {
+					state.open = false
+				} else if state.activeTabID == id {
+					next := min(i, len(state.tabs)-1)
+					state.activeTabID = state.tabs[next].ID
+				}
+				app.terminalWorkspaces[key] = state
+				break
+			}
+			if closed != nil {
+				break
+			}
+		}
 		app.mu.Unlock()
+		if closed != nil {
+			closed.Close()
+		}
 		return
 	}
 	tab := app.Terminals[idx]
@@ -226,12 +388,29 @@ func (app *ChatApp) StopTerminalSession(id string) {
 	tab.Close()
 }
 
-// CloseAllTerminals 关闭所有终端会话（应用退出时调用）。
+// CloseAllTerminals 关闭所有终端会话（应用退出时调用），含各工作区后台保活的终端。
 func (app *ChatApp) CloseAllTerminals() {
 	app.mu.Lock()
 	tabs := app.Terminals
+	seen := make(map[*TerminalTab]bool)
+	for _, t := range tabs {
+		if t != nil {
+			seen[t] = true
+		}
+	}
+	for _, ws := range app.terminalWorkspaces {
+		for _, t := range ws.tabs {
+			if t != nil && !seen[t] {
+				seen[t] = true
+				tabs = append(tabs, t)
+			}
+		}
+	}
 	app.Terminals = nil
 	app.ActiveTerminalID = ""
+	app.TerminalDrawerOpen = false
+	app.terminalWorkspace = ""
+	app.terminalWorkspaces = make(map[string]terminalWorkspaceState)
 	app.mu.Unlock()
 
 	for _, t := range tabs {
@@ -241,22 +420,66 @@ func (app *ChatApp) CloseAllTerminals() {
 	}
 }
 
+// closeTerminalsForWorkspace 关闭并移除指定工作区的全部终端（含后台快照）：
+// 用于 worktree 等工作目录被永久删除的场景，避免后台保活 PTY 挂在已不存在的目录里泄漏。
+func (app *ChatApp) closeTerminalsForWorkspace(dir string) {
+	key := app.terminalWorkspaceKeyForPath(dir)
+	app.mu.Lock()
+	app.syncTerminalWorkspaceLocked()
+	var closed []*TerminalTab
+	if state, ok := app.terminalWorkspaces[key]; ok {
+		closed = append(closed, state.tabs...)
+		delete(app.terminalWorkspaces, key)
+	}
+	if app.terminalWorkspace == key {
+		closed = append(closed, app.Terminals...)
+		app.Terminals = nil
+		app.ActiveTerminalID = ""
+		app.TerminalDrawerOpen = false
+		app.terminalWorkspace = ""
+	}
+	app.mu.Unlock()
+
+	for _, t := range closed {
+		if t != nil {
+			t.Close()
+		}
+	}
+}
+
 // ToggleTerminalDrawer 开关底部终端抽屉；首次展开且没有会话时自动建一个。
 func (app *ChatApp) ToggleTerminalDrawer() {
+	app.mu.Lock()
+	app.syncTerminalWorkspaceLocked()
 	app.TerminalDrawerOpen = !app.TerminalDrawerOpen
-	if app.TerminalDrawerOpen && app.ActiveTerminalSession() == nil {
+	needStart := app.TerminalDrawerOpen && app.ActiveTerminalSession() == nil
+	app.mu.Unlock()
+	if needStart {
 		app.StartTerminalSession()
 	}
 }
 
 // EnsureTerminalSession 确保至少有一个终端会话在运行（侧栏「终端」入口用）。
 func (app *ChatApp) EnsureTerminalSession() {
-	if app.ActiveTerminalSession() == nil {
-		app.StartTerminalSession()
-	}
+	app.mu.Lock()
+	app.syncTerminalWorkspaceLocked()
+	app.mu.Unlock()
+	app.StartTerminalSessionIfNeeded()
+	app.mu.Lock()
 	app.TerminalDrawerOpen = true
 	if tab := app.ActiveTerminalSession(); tab != nil {
 		tab.focusPending = true
+	}
+	app.mu.Unlock()
+}
+
+// StartTerminalSessionIfNeeded 确保当前工作区已有一个终端会话在运行。
+func (app *ChatApp) StartTerminalSessionIfNeeded() {
+	app.mu.Lock()
+	existing := app.ActiveTerminalSession()
+	app.mu.Unlock()
+	if existing == nil {
+		app.StartTerminalSession()
 	}
 }
 

@@ -593,9 +593,14 @@ type ChatApp struct {
 	// 新建终端时按它解析实际 shell；已在跑的会话不重启（与真实终端一致）。
 	TerminalShell string
 
-	// 终端会话（真实 PTY）：每个标签一个 shell 进程
-	Terminals        []*TerminalTab
-	ActiveTerminalID string
+	// 终端会话（真实 PTY）：每个标签一个 shell 进程。
+	// Terminals / ActiveTerminalID / TerminalDrawerOpen 是「当前工作区」的工作副本，
+	// 切到其它工作区时暂存进 terminalWorkspaces（PTY 保活不杀，对齐原版）。
+	Terminals          []*TerminalTab
+	ActiveTerminalID   string
+	terminalWorkspace  string
+	terminalWorkspaces map[string]terminalWorkspaceState
+	nextTerminalSeq    int
 	// terminalAdv 缓存等宽字符宽度（DIP），避免每帧测量
 	terminalAdv float32
 
@@ -1521,6 +1526,9 @@ func (app *ChatApp) View(c *ui.Context) {
 	app.pruneEmptyImportFallbackProject()
 	// 帧首记录导航位置：所有能改变「会话/草稿/视图 tab」的入口都会被集中捕获。
 	app.syncNavigationHistory()
+	// 底部终端跟随工作区隔离：切项目后只展示当前工作区的终端标签与抽屉开关，
+	// 后台工作区的 PTY 继续保活（对齐原版）。
+	app.syncTerminalWorkspace()
 	// 侧栏归属跟随主视图：知识库里打开的 Chunks/预览页签不能带进对话或草稿，
 	// 切回知识库时再按快照恢复。
 	app.mu.Lock()
@@ -1673,7 +1681,11 @@ func (app *ChatApp) View(c *ui.Context) {
 					}
 				}
 
-				if !app.TerminalDrawerOpen {
+				app.syncTerminalWorkspace()
+				app.mu.Lock()
+				drawerOpen := app.TerminalDrawerOpen
+				app.mu.Unlock()
+				if !drawerOpen {
 					content()
 					return
 				}

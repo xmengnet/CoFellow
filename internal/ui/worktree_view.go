@@ -403,6 +403,9 @@ func (app *ChatApp) startDeleteWorktree(entry WorktreeEntry) {
 			Incomplete:    entry.Incomplete,
 		})
 		app.dispatchUI(func() {
+			if err == nil {
+				app.closeTerminalsForWorkspace(entry.Path)
+			}
 			app.mu.Lock()
 			app.WorktreeManagerDeleting = false
 			if err != nil {
