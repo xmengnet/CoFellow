@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // stubSubagentSource 是后台子代理通知来源的测试桩。
@@ -148,5 +149,48 @@ func TestWakeWithSubagentNotificationsNoPendingIsNoop(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if got := runner.startCount(); got != 0 {
 		t.Fatalf("empty wake started %d turns, want 0", got)
+	}
+}
+
+// 合成唤醒轮落盘的 user 消息必须带 WakeTurn=true（独立轮次边界标记），
+// 普通用户提问不带，避免水合时把唤醒轮并进上一轮并重算上一轮工时。
+func TestWakeWithSubagentNotificationsMarksWakeTurnMessage(t *testing.T) {
+	runner := &stubRunner{}
+	svc := newTestService(runner)
+	src := newStubSubagentSource()
+	svc.SetSubagentNotifications(src)
+	svc.SetBackgroundWakeSource(src)
+
+	// 先造一条真实用户消息历史（模拟上一轮已完成）
+	seed := svc.loadSession("sess_wake_mark")
+	seed.Messages = append(seed.Messages, types.ModelMessage{
+		Role:      types.RoleUser,
+		Content:   types.NewTextContent("先跑一轮"),
+		CreatedAt: time.Now(),
+	})
+
+	const note = "<task-notification><status>completed</status><result>child done</result></task-notification>"
+	src.add("sess_wake_mark", note)
+	svc.WakeWithSubagentNotifications("sess_wake_mark")
+	waitStart(t, runner, 1)
+	waitSeatIdle(t, svc, "sess_wake_mark")
+
+	sess := svc.loadSession("sess_wake_mark")
+	var wakeCount, plainCount int
+	for _, m := range sess.Messages {
+		if m.Role != types.RoleUser {
+			continue
+		}
+		if m.Synthetic && m.WakeTurn {
+			wakeCount++
+		} else if !m.Synthetic {
+			plainCount++
+			if m.WakeTurn {
+				t.Fatal("non-synthetic user message must not have WakeTurn")
+			}
+		}
+	}
+	if wakeCount != 1 || plainCount != 1 {
+		t.Fatalf("want 1 wakeTurn message and 1 plain user message, got wake=%d plain=%d (msgs=%+v)", wakeCount, plainCount, sess.Messages)
 	}
 }

@@ -138,11 +138,15 @@ func workOnlyProcess(m *ChatMessageItem) bool {
 }
 
 // turnElapsed 返回本轮工时快照；未记录时返回 0。
+//
+// 只有运行中（!m.Done）才读取实时时钟
+// 才吃当前时钟（now - TurnStartedAt）；完成态没有 TurnDurationMs 时不能继续
+// 拿 time.Now() 减起点，否则历史「已工作」会随时间增长或被后续事件重算。
 func (m *ChatMessageItem) turnElapsed() time.Duration {
 	if m.TurnDurationMs > 0 {
 		return m.TurnDurationMs
 	}
-	if !m.TurnStartedAt.IsZero() {
+	if !m.Done && !m.TurnStartedAt.IsZero() {
 		return time.Since(m.TurnStartedAt)
 	}
 	return 0

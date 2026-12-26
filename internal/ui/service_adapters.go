@@ -303,8 +303,12 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 		}
 		assistMsg.Done = true
 		finishStreamingReasoning(assistMsg)
-		if !assistMsg.TurnStartedAt.IsZero() {
-			// 冻结本轮工时：折叠标题用固定值，历史消息不会随时间增长。
+		// 冻结本轮工时：优先取内核结算的
+		// Detail.DurationMs（与落库 turn_usages.durationMs 同源），保证实时收尾
+		// 与切走再切回 hydrate 后显示的秒数一致；缺失时才回退墙钟差值。
+		if done.Outcome.Detail.DurationMs > 0 {
+			assistMsg.TurnDurationMs = time.Duration(done.Outcome.Detail.DurationMs) * time.Millisecond
+		} else if !assistMsg.TurnStartedAt.IsZero() {
 			assistMsg.TurnDurationMs = time.Since(assistMsg.TurnStartedAt)
 		}
 		// 内核层统一计算呈现指标（工时、TPS、缓存命中率、工具分布与窗口水位）

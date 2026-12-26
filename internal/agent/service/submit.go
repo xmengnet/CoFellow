@@ -533,6 +533,7 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 		}
 		lastIsSame := lastIdx >= 0 &&
 			sess.Messages[lastIdx].Role == types.RoleUser &&
+			sess.Messages[lastIdx].WakeTurn == rec.in.Synthetic &&
 			types.EqualContent(sess.Messages[lastIdx].Content, content)
 		if !lastIsSame {
 			// ID 在这里就要定下来：压缩边界按消息 ID 定位保留段与覆盖区间，
@@ -544,6 +545,7 @@ func (s *Service) runTurnOnce(ctx context.Context, rec *submissionRecord, seat *
 				Content:     content,
 				DisplayText: display,
 				Synthetic:   rec.in.Synthetic,
+				WakeTurn:    rec.in.Synthetic,
 				// 来源随消息落盘：切会话/重启后仍能区分「谁发的」。
 				// 幂等比较不看它——同一条消息重投时内容相同即同一轮，
 				// 不能因为来源字段差异多铺一条（见 origin spec §3.2）。

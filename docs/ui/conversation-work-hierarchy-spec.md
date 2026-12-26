@@ -61,6 +61,19 @@ CoFellow 三端都已有有序 parts/blocks，可以直接在展示层补这一�
    `nowMs - startedAt`；历史轮次不能吃当前时钟，否则「已工作」会随时间增长。
 4. **多工作段**：一次 turn 内用户插话（guide）会切成多个工作段，每段各自一个
    「已工作 N」头；段边界由 CLI 下发的 `header.workSegments` 裁决，UI 不自行推断。
+5. **后台唤醒独立轮次**：子代理/后台任务完成后在父会话空闲时触发的唤醒，
+   拥有独立的轮次边界与「已工作 N」折叠段：
+   - CoFellow 落盘的唤醒消息显式带 `Synthetic=true, WakeTurn=true`（SQLite `wake_turn` 列），
+     绝不与轮内注入的后台通知（`Synthetic=true, WakeTurn=false`）混淆；
+   - 实时路径与 `hydrateMessages` 都以它为新轮边界：先 `flush()` 收尾上一轮并冻结工时，
+     再插入 `RoleSystem` 提示行（「子智能体任务完成，继续处理结果」，不渲染用户气泡），
+     后续 assistant 聚合成独立的下一轮，`turnStartedAt` 取唤醒消息自身的 `CreatedAt`；
+   - 该轮 `TurnDurationMs` 只算唤醒后的工时，不继承上一轮用户提问时间，也不把等待后台任务的
+     间隔计入工时；上一轮的正文、折叠段和工时保持冻结不变。
+6. **CoFellow `TurnDurationMs` 落盘一致性**：实时收尾（`onSubmissionFinished`）优先取
+   `done.Outcome.Detail.DurationMs`（与 `turn_usages.durationMs` 同源）冻结到消息上；
+   `applyTurnUsagesToMessages` 绑定时按每轮自身起点（`TurnStartedAt`）划定时间窗口，
+   `RoleSystem` 提示行切断上一轮 `lastUser` 继承；`turnElapsed()` 只在 `!m.Done` 时吃当前时钟。
 
 ### 1.2 分组级：「已执行 N 命令」
 

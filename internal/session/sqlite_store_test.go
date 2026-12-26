@@ -604,3 +604,41 @@ func TestSqliteSessionStore_PersistsArtifactsAndSynthetic(t *testing.T) {
 		t.Fatal("synthetic flag not persisted")
 	}
 }
+
+func TestSqliteSessionStore_WakeTurnColumnRoundTrip(t *testing.T) {
+	store, err := NewSqliteSessionStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore failed: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession("/tmp/proj", "wake roundtrip")
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("hello"), CreatedAt: now},
+		{Role: types.RoleUser, Content: types.NewTextContent("<task-notification>x</task-notification>"), Synthetic: true, WakeTurn: true, CreatedAt: now.Add(time.Second)},
+		{Role: types.RoleUser, Content: types.NewTextContent("<task-notification>in-turn</task-notification>"), Synthetic: true, CreatedAt: now.Add(2 * time.Second)},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession failed: %v", err)
+	}
+	if len(loaded.Messages) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(loaded.Messages))
+	}
+	if loaded.Messages[0].WakeTurn {
+		t.Fatal("plain user message should not have WakeTurn")
+	}
+	if !loaded.Messages[1].WakeTurn || !loaded.Messages[1].Synthetic {
+		t.Fatalf("wake message WakeTurn/Synthetic lost on roundtrip: %+v", loaded.Messages[1])
+	}
+	if loaded.Messages[2].WakeTurn {
+		t.Fatal("in-turn synthetic notification must not have WakeTurn")
+	}
+}

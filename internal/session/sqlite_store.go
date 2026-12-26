@@ -3,6 +3,7 @@ package session
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -297,6 +298,10 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 生成该条 assistant 的模型：切换模型后投影不再回放旧模型的 reasoning。
 		"ALTER TABLE messages ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE messages ADD COLUMN model_id TEXT NOT NULL DEFAULT ''",
+		// 后台唤醒独立轮次起点标记：旧库补 0（保持旧有聚合行为，不按文本猜测）。
+		"ALTER TABLE messages ADD COLUMN wake_turn INTEGER NOT NULL DEFAULT 0",
+		// 会话组织操作（置顶/归档）乐观版本号：供撤销/重做 CAS 校验状态未漂移。
+		"ALTER TABLE sessions ADD COLUMN organization_revision INTEGER NOT NULL DEFAULT 0",
 	}
 	for _, cm := range colMigrations {
 		_, _ = s.db.Exec(cm)
@@ -491,8 +496,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 	INSERT INTO messages (
 		id, session_id, sequence_number, role, content_json, tool_calls_json, tool_call_id,
 		artifacts_json, synthetic, display_text, reasoning, origin_json,
-		incomplete, provider_id, model_id, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		incomplete, provider_id, model_id, wake_turn, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	`
 	msgStmt, err := tx.Prepare(insertMsgSQL)
 	if err != nil {
@@ -539,6 +544,10 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		if m.Incomplete {
 			incomplete = 1
 		}
+		wakeTurn := 0
+		if m.WakeTurn {
+			wakeTurn = 1
+		}
 
 		var createdAtNano int64
 		if !m.CreatedAt.IsZero() {
@@ -569,6 +578,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 			incomplete,
 			m.ProviderID,
 			m.ModelID,
+			wakeTurn,
 			createdAtNano,
 		)
 		if err != nil {
@@ -690,7 +700,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 
 	// 读取消息列表
 	msgRows, err := s.db.Query(
-		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, origin_json, incomplete, provider_id, model_id, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
+		"SELECT id, role, content_json, tool_calls_json, tool_call_id, artifacts_json, synthetic, display_text, reasoning, origin_json, incomplete, provider_id, model_id, wake_turn, created_at FROM messages WHERE session_id = ? ORDER BY sequence_number ASC",
 		id,
 	)
 	if err != nil {
@@ -714,9 +724,10 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			incomplete    int
 			providerID    string
 			modelID       string
+			wakeTurn      int
 			msgCreatedAt  int64
 		)
-		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &originJSON, &incomplete, &providerID, &modelID, &msgCreatedAt); err != nil {
+		if err := msgRows.Scan(&msgID, &roleStr, &contentJSON, &toolCallsJSON, &toolCallID, &artifactsJSON, &synthetic, &displayText, &reasoning, &originJSON, &incomplete, &providerID, &modelID, &wakeTurn, &msgCreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 
@@ -744,6 +755,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 			DisplayText: displayText,
 			Reasoning:   reasoning,
 			Incomplete:  incomplete != 0,
+			WakeTurn:    wakeTurn != 0,
 			ProviderID:  providerID,
 			ModelID:     modelID,
 		}

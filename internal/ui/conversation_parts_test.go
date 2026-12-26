@@ -305,6 +305,8 @@ func TestFinishedTurnStaysFoldedWhileAnotherIsStreaming(t *testing.T) {
 
 	finished := multiStepMessage(true) // 已完成的旧轮次
 	finished.ID = 2
+	// 完成态工时取已冻结的 TurnDurationMs，不再随当前时钟增长。
+	finished.TurnDurationMs = 12 * time.Second
 	running := &ChatMessageItem{
 		ID:            4,
 		Role:          types.RoleAssistant,

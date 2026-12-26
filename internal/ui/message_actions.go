@@ -117,8 +117,25 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 			// system prompt 只给模型看，不能当成助手正文渲染。
 			flush()
 		case types.RoleUser:
+			if m.WakeTurn {
+				// 后台任务/子代理完成后的空闲唤醒轮：作为独立的一等轮次，
+				// 它是独立的一等轮次，有独立 turnHeader、独立 startedAt 与
+				// 自己的「已工作 Y」折叠段——绝不并进上一轮，也不沿用上一轮工时起点。
+				flush()
+				turnStart = i
+				turnStartedAt = m.CreatedAt
+				messages = append(messages, &ChatMessageItem{
+					ID:        nextID(),
+					Role:      types.RoleSystem,
+					Notice:    locales.ServiceAdaptersSubagentDone(),
+					Done:      true,
+					CreatedAt: m.CreatedAt,
+				})
+				continue
+			}
 			if m.Synthetic {
-				// 工具截图回灌这类宿主注入消息只给模型看，不渲染成用户气泡。
+				// 工具截图回灌、动态上下文公告与轮内通知只给模型看，不渲染成用户气泡，
+				// 也绝不切开当前轮次。
 				continue
 			}
 			flush()
@@ -208,6 +225,7 @@ func hydrateMessages(history []types.ModelMessage, opts hydrateOptions) []*ChatM
 				if turnStartedAt.IsZero() {
 					turnStartedAt = m.CreatedAt
 				}
+				current.TurnStartedAt = turnStartedAt
 				turnEndedAt = m.CreatedAt
 			}
 			if m.DurationMs > 0 {
@@ -774,6 +792,14 @@ func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsage
 			continue
 		}
 		switch m.Role {
+		case types.RoleSystem:
+			// 合成唤醒轮的状态提示行是新一轮的分隔边界：它之前属于上一轮，
+			// 之后的 assistant 没有真实用户气泡，不能把上一轮的用户提问
+			// 继承为这一轮的 user（否则工时起点和 usage 时间窗口都会错）。
+			if len(turns) > 0 && turns[len(turns)-1].nextUserStart.IsZero() && !m.CreatedAt.IsZero() {
+				turns[len(turns)-1].nextUserStart = m.CreatedAt
+			}
+			lastUser = nil
 		case types.RoleUser:
 			if len(turns) > 0 && turns[len(turns)-1].nextUserStart.IsZero() && !m.CreatedAt.IsZero() {
 				turns[len(turns)-1].nextUserStart = m.CreatedAt
@@ -863,6 +889,8 @@ func applyTurnUsagesToMessages(msgs []*ChatMessageItem, usages []types.TurnUsage
 		var start time.Time
 		if t.user != nil && !t.user.CreatedAt.IsZero() {
 			start = t.user.CreatedAt
+		} else if t.assist != nil && !t.assist.TurnStartedAt.IsZero() {
+			start = t.assist.TurnStartedAt
 		} else if t.assist != nil && !t.assist.CreatedAt.IsZero() {
 			start = t.assist.CreatedAt
 		}

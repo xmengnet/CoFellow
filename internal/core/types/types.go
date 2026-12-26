@@ -274,6 +274,14 @@ type ModelMessage struct {
 	// 需要看工具截图时补的一条图片消息）。它照常发给模型，但 UI 历史回填
 	// 不能把它渲染成用户气泡。
 	Synthetic bool `json:"synthetic,omitempty"`
+	// WakeTurn 标记这条 Synthetic user 消息是「后台任务/子代理完成后空闲唤醒」
+	// 开启的独立轮次起点。
+	//
+	// 必须与「轮内注入的后台通知」区分开：轮内通知虽然也是 Synthetic user 且
+	// 以 <task-notification> 开头，但它属于当前轮内部，绝不能切开轮次或重置工时。
+	// 只有显式 WakeTurn=true 的消息才会在水合（hydrate）时开启新的 UI 轮次，
+	// 拥有自己的起点、终点与「已工作 Y」折叠段；旧数据不回填（缺省 false）。
+	WakeTurn bool `json:"wakeTurn,omitempty"`
 	// CompactSummary 标记这条 system 消息是压缩摘要，而不是系统提示词。
 	//
 	// 存在的理由：Anthropic 适配只接受顶层 system，摘要只能以 system 角色
