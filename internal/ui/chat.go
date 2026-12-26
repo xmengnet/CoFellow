@@ -85,6 +85,10 @@ type ChatMessageItem struct {
 	UsageSteps []types.StepUsage
 	// Attachments 是用户消息携带的图片/文件（历史消息从 ContentBlock 还原）。
 	Attachments []*Attachment
+	// SideChatQuotes 是辅助对话用户气泡携带的引用胶囊（纯展示态，不单独落盘；
+	// 原文已编码在发给模型的 Content 引用块前缀里，回读时从中解析还原）。
+	SideChatQuotes   []SideChatQuote
+	QuotePopoverOpen bool
 	// GeneratedImages 是模型在本轮回复里直接生成的图片（来自 assistant 消息的
 	// Artifacts）。它属于回复内容，紧跟正文渲染；工具截图仍走轮末汇总，两者不混。
 	GeneratedImages []types.ToolArtifact
@@ -768,6 +772,8 @@ type ChatApp struct {
 	// yoloConfirmMode 是确认通过后要落到的档位（当前恒为 yolo，
 	// 保留字段是为了未来其它高权限档位复用同一弹窗）。
 	yoloConfirmMode string
+	// yoloConfirmSessionID 是「完全访问」确认弹窗确认后要改的会话 ID（空表示主会话原逻辑）。
+	yoloConfirmSessionID string
 	// PreviewImage 是正在预览的图片附件；nil 表示没有打开预览弹窗。
 	// 存附件而不是 bitmap：弹窗每帧渲染都复用同一份惰性解码结果。
 	PreviewImage *Attachment
@@ -963,6 +969,8 @@ type ChatApp struct {
 	pendingByRef map[string]*pendingTurnUI
 	// pendingSideChatByRef 是辅助对话提交的展示上下文，与主对话分开路由。
 	pendingSideChatByRef map[string]*pendingSideChatTurn
+	// sideChatKindCache 缓存 sessionID -> 是否辅助对话会话（TaskType 创建后不可变，可永久缓存）。
+	sideChatKindCache map[string]bool
 	// clientRefSeq 生成 ClientRef 的进程内自增序号。
 	clientRefSeq int
 
@@ -2140,6 +2148,25 @@ func (app *ChatApp) SelectSession(id string) {
 		app.mu.Unlock()
 		return
 	}
+	if sess != nil && sess.IsSideChat() {
+		app.rememberSideChatKindLocked(sess.ID, true)
+		parentID := sess.ParentSessionID
+		app.mu.Unlock()
+		// 辅助对话不能作为主会话画进正文：跳转到其父会话并在右侧打开/激活该辅助对话页签。
+		if parentID != "" {
+			app.mu.Lock()
+			curID := ""
+			if app.CurrentSession != nil {
+				curID = app.CurrentSession.ID
+			}
+			app.mu.Unlock()
+			if curID != parentID {
+				app.SelectSession(parentID)
+			}
+		}
+		app.openSideChatTabForExistingChild(sess)
+		return
+	}
 
 	// 打开任务即视为已读（原版打开任务清除 unreadAt）。
 	// 角标要跟着减：未读数是应用级注意力指标，打开后必须即时反映。
@@ -2467,6 +2494,7 @@ func (app *ChatApp) DeleteSession(id string) {
 		return
 	}
 	_ = app.SessionStore.DeleteSession(id)
+	app.forgetSideChatKindCacheLocked(id)
 	app.invalidateSessionMetaCache()
 	// 会话删除后不能再把它的右侧面板状态留给同 ID 重建的会话。
 	app.dropSidePaneOwnerLocked(id)
@@ -3961,6 +3989,20 @@ func (app *ChatApp) RefreshMenuProviders() {
 
 // ApplyModelSelection 聊天页直接切换模型/思考档位：写盘 + 热替换运行时客户端
 func (app *ChatApp) ApplyModelSelection(providerID, modelID, reasoningLevel string) {
+	app.applyModelSelectionForTarget("", providerID, modelID, reasoningLevel)
+}
+
+// applyModelSelectionForTarget 应用模型/思考档位选择：targetSessionID 为空时作用于主会话原逻辑，
+// 非空时只写该辅助对话 child 会话（供侧栏模型弹层回调闭包捕获，绝不依赖事件派发时机读取临时状态）。
+func (app *ChatApp) applyModelSelectionForTarget(targetSessionID, providerID, modelID, reasoningLevel string) {
+	if targetSessionID != "" {
+		if err := app.applySideChatModelSelection(targetSessionID, providerID, modelID, reasoningLevel); err != nil {
+			app.mu.Lock()
+			app.StatusMessage = locales.ChatModelSwitchFailed(err.Error())
+			app.mu.Unlock()
+		}
+		return
+	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
 

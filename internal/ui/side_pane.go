@@ -112,6 +112,27 @@ type SideChatTabData struct {
 	Ordinal int
 	// Input 是该 tab 自己的草稿输入（各辅助对话互不影响）。
 	Input string
+	// Quotes 是待发送的选区引用胶囊（对齐原版 reference chip）：
+	// 不拼进 Input 草稿，发送时拼到模型 Content 前、DisplayText 只带用户问题。
+	Quotes []SideChatQuote
+	// ModelMenuOpen / ModeMenuOpen 是本 tab 工具栏弹层的开关（按 tab 隔离）。
+	ModelMenuOpen    bool
+	ModeMenuOpen     bool
+	QuotePopoverOpen bool
+	// SideModelProviderID / SideModelID / SideReasoningLevel 缓存该 child 会话当前模型，
+	// 避免每帧打库 LoadSession；空时按父会话/全局模型显示，切换后立即更新。
+	SideModelProviderID string
+	SideModelID         string
+	SideReasoningLevel  string
+	// SidePermissionMode 是该 child 会话当前权限档位缓存。
+	SidePermissionMode string
+	// SideModelMetaLoaded 标记本会话的模型/权限缓存已从会话记录加载过一次。
+	// 一旦加载过（即使某项仍为空），渲染帧不再重复调 LoadSession 深拷贝全量历史。
+	SideModelMetaLoaded bool
+	SideModelLogo       string
+	// ModelMenuProviderID 是本 tab 模型菜单当前筛选的供应商 ID。
+	ModelMenuProviderID string
+	ModelTriggerWidth   float32
 	// Messages 是本 tab 的展示消息（仅边界之后的新轮次）。
 	Messages []*ChatMessageItem
 	// Streaming 表示本 tab 有一轮正在执行（用于停止按钮与输入框状态）。

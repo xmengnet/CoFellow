@@ -564,15 +564,23 @@ func modeOptionOf(key string) modeOption {
 // 面板结构对齐原版：首行是「计划模式」独立勾选项，分隔线后才是权限档位单选。
 // 计划与档位是两个独立事实（见 docs/config/settings-spec.md §7），不能混在同一组单选里。
 func (app *ChatApp) renderModeSelector(c *ui.Context) {
-	tk := themeutil.Of(c)
+	app.renderModeSelectorForTarget(c, modelMenuViewState{
+		permMode:     app.PermissionMode,
+		modeMenuOpen: &app.ModeMenuOpen,
+	})
+}
 
-	currentMode := app.PermissionMode
+func (app *ChatApp) renderModeSelectorForTarget(c *ui.Context, vs modelMenuViewState) {
+	tk := themeutil.Of(c)
+	openMode := vs.modeMenuOpen
+
+	currentMode := vs.permMode
 	if currentMode == "" {
 		currentMode = config.DefaultPermissionMode
 	}
 	currOpt := modeOptionOf(currentMode)
 
-	trigger := composerTrigger(c, tk, app.ModeMenuOpen, locales.ComposerExecutionMode())
+	trigger := composerTrigger(c, tk, *openMode, locales.ComposerExecutionMode())
 
 	// 压缩态：只留图标，把宽度让给输入区；语义色仍保留，风险等级不能因变窄而丢失。
 	if app.composerCompact {
@@ -600,10 +608,12 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 		})
 	}
 
-	composerPopover(c, trigger, &app.ModeMenuOpen, func() {
+	composerPopover(c, trigger, openMode, func() {
 		ui.Column(c).Width(256).Gap(2).Children(func() {
-			app.renderPlanModeRow(c, tk)
-			ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(4, 2)
+			if vs.targetSessionID == "" {
+				app.renderPlanModeRow(c, tk)
+				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(4, 2)
+			}
 			for _, item := range availableModes {
 				opt := item
 				isSelected := opt.key == currentMode
@@ -633,7 +643,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 					})
 				}).Clicked() {
 					// 完全访问是高权限档位，必须先二次确认。
-					app.requestSwitchMode(opt.key)
+					app.requestSwitchModeForTarget(vs.targetSessionID, opt.key)
 				}
 			}
 		})
@@ -642,7 +652,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	// Plan marker：处于计划模式时，在触发器右侧给出可取消的入口。
 	// 灯泡在 hover/focus 时变 X，表达「点这里退出」。
 	ctrl := app.currentPlanCtrlLocked()
-	isPlan := app.PlanEnabled || (ctrl != nil && ctrl.IsInPlanMode())
+	isPlan := vs.targetSessionID == "" && (app.PlanEnabled || (ctrl != nil && ctrl.IsInPlanMode()))
 	if isPlan {
 		ui.Box(c).Width(1).Height(12).Background(tk.Border).Margin(2, 0)
 		marker := ui.ButtonBase(c).Height(composerControlHeight).Padding(0, 8).
@@ -996,44 +1006,62 @@ func formatCacheHitRate(ratio float64) string {
 // 触发器的两态：关闭时显示「模型名 + 档位」，展开时换成居中的「选择模型」，
 // 并锁住展开前测得的宽度，避免按钮在开合时抖动（对齐原版 ComposerTriggerTransition）。
 func (app *ChatApp) renderModelSelector(c *ui.Context) {
+	app.renderModelSelectorForTarget(c, modelMenuViewState{
+		providerID:    app.CurrentProviderID,
+		modelID:       app.CurrentModel,
+		modelLabel:    app.CurrentModelLabel,
+		providerLogo:  app.CurrentProviderLogo,
+		thought:       app.ThoughtLevel,
+		modelMenuOpen: &app.ModelMenuOpen,
+	})
+}
+
+func (app *ChatApp) renderModelSelectorForTarget(c *ui.Context, vs modelMenuViewState) {
 	tk := themeutil.Of(c)
+	openModel := vs.modelMenuOpen
 
 	// 菜单打开时刷新一次供应商目录，避免每帧读磁盘。
-	if app.ModelMenuOpen && !app.modelMenuLoaded {
+	if *openModel && !app.modelMenuLoaded {
 		app.RefreshMenuProviders()
 	}
-	if !app.ModelMenuOpen {
+	if !*openModel {
 		app.modelMenuLoaded = false
 	}
 
-	modelName := app.CurrentModelLabel
+	modelName := vs.modelLabel
 	if modelName == "" {
-		modelName = app.CurrentModel
+		modelName = vs.modelID
 	}
 	if modelName == "" {
 		modelName = locales.ComposerSelectModel()
 	}
-	thought := ReasoningLevelLabel(app.ThoughtLevel)
+	thought := ReasoningLevelLabel(vs.thought)
 	if thought == "" {
 		thought = "—"
 	}
 
-	trigger := composerTrigger(c, tk, app.ModelMenuOpen, locales.ComposerSelectModel())
+	trigger := composerTrigger(c, tk, *openModel, locales.ComposerSelectModel())
 	// 展开态锁宽：用上一帧实测宽度，取 128 下限，避免长模型名把按钮撑得过宽。
-	if app.ModelMenuOpen && app.modelTriggerWidth <= 0 {
+	// 侧栏与主对话各自维护锁宽字段（data.ModelTriggerWidth），避免互相覆盖。
+	trigW := &app.modelTriggerWidth
+	if vs.modelTriggerWidth != nil {
+		trigW = vs.modelTriggerWidth
+	}
+	if *openModel && *trigW <= 0 {
 		if b := trigger.LayoutBounds(); b.W > 0 {
-			app.modelTriggerWidth = b.W
+			*trigW = b.W
 		}
 	}
-	if w := app.modelTriggerWidth; w > 0 && app.ModelMenuOpen {
+	if w := *trigW; w > 0 && *openModel {
 		trigger.Width(w)
 	}
-	if app.composerCompact && !app.ModelMenuOpen {
+	compact := app.composerCompact && vs.targetSessionID == ""
+	if compact && !*openModel {
 		trigger.Width(composerControlHeight)
 	}
 
 	trigger.Children(func() {
-		if app.ModelMenuOpen {
+		if *openModel {
 			// 展开态：整块换成居中的「选择模型」，与关闭态的模型名交接。
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 				display.Text(c, locales.ComposerSelectModel(), display.TextProps{
@@ -1044,17 +1072,17 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 		}
 		// 压缩态：模型名与档位文字都收起，只留供应商 logo；没有 logo 时用 Package 图标兜底，
 		// 保证按钮仍有可点击的可见内容（零宽按钮用户点不到）。
-		if app.composerCompact {
-			if app.CurrentProviderLogo != "" {
-				ui.Icon(c, providerLogo(app.CurrentProviderLogo)).Size(14, 14)
+		if compact {
+			if vs.providerLogo != "" {
+				ui.Icon(c, providerLogo(vs.providerLogo)).Size(14, 14)
 			} else {
 				display.Icon(c, lucide.Package(), display.IconProps{Size: display.IconSmall})
 			}
 			return
 		}
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			if app.CurrentProviderLogo != "" {
-				ui.Icon(c, providerLogo(app.CurrentProviderLogo)).Size(14, 14)
+			if vs.providerLogo != "" {
+				ui.Icon(c, providerLogo(vs.providerLogo)).Size(14, 14)
 			}
 			display.Text(c, modelName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
 			display.Text(c, thought, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
@@ -1062,23 +1090,36 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 		})
 	})
 
-	composerPopover(c, trigger, &app.ModelMenuOpen, func() {
+	composerPopover(c, trigger, openModel, func() {
 		// 左右布局：左侧供应商列表，右侧模型列表 + 推理强度 + 管理入口。
 		ui.Row(c).Width(modelMenuWidth).Height(modelMenuHeight).Gap(0).Children(func() {
 			app.renderModelProviderColumn(c, tk)
 			ui.Box(c).Width(1).FillHeight().Background(tk.BorderSecondary).Margin(0, 4)
 			ui.Column(c).Grow(1).Basis(0).MinWidth(0).FillHeight().Gap(4).Children(func() {
-				app.renderModelListBody(c, tk)
-				app.renderEffortSelector(c, tk)
+				app.renderModelListBodyForTarget(c, tk, vs)
+				app.renderEffortSelectorForTarget(c, tk, vs)
 				ui.Box(c).FillWidth().Height(1).Background(tk.BorderSecondary).Margin(2, 2)
 				app.renderManageModelsRow(c, tk)
 			})
 		})
 	})
 	// 关闭后清空测量值，下次展开重新测。
-	if !app.ModelMenuOpen {
-		app.modelTriggerWidth = 0
+	if !*openModel {
+		*trigW = 0
 	}
+}
+
+type modelMenuViewState struct {
+	targetSessionID   string
+	providerID        string
+	modelID           string
+	modelLabel        string
+	providerLogo      string
+	thought           string
+	permMode          string
+	modelMenuOpen     *bool
+	modeMenuOpen      *bool
+	modelTriggerWidth *float32
 }
 
 // renderModelProviderColumn 渲染面板左侧的供应商列表（左右分栏的一级入口）。
@@ -1135,6 +1176,16 @@ func (app *ChatApp) renderModelProviderColumn(c *ui.Context, tk *theme.Tokens) {
 // 点模型行**不关面板**：用户可以在同一个面板里继续调思考档位（对齐原版）。
 // 唯一关闭路径是点面板外部、Esc，或点「管理模型」。
 func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
+	app.renderModelListBodyForTarget(c, tk, modelMenuViewState{
+		providerID:    app.CurrentProviderID,
+		modelID:       app.CurrentModel,
+		thought:       app.ThoughtLevel,
+		modelMenuOpen: &app.ModelMenuOpen,
+	})
+}
+
+func (app *ChatApp) renderModelListBodyForTarget(c *ui.Context, tk *theme.Tokens, vs modelMenuViewState) {
+	openModel := vs.modelMenuOpen
 	ui.Column(c).FillWidth().Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
 		ui.Row(c).Height(24).Padding(2, 6).AlignItems(ui.Center).Children(func() {
 			display.Text(c, locales.ComposerModel(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Strong: true})
@@ -1155,7 +1206,7 @@ func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
 					for _, model := range p.EnabledModels() {
 						m := model
 						shown++
-						selected := p.ID == app.CurrentProviderID && m.ID == app.CurrentModel
+						selected := p.ID == vs.providerID && m.ID == vs.modelID
 						label, displayName := modelLabelWithID(m)
 						fullTip := m.ID
 						if displayName != "" && displayName != m.ID {
@@ -1187,12 +1238,12 @@ func (app *ChatApp) renderModelListBody(c *ui.Context, tk *theme.Tokens) {
 						if row.Clicked() {
 							// 未就绪的供应商：直接带去设置页配 Key，不留一个连不上的选择。
 							if !p.Ready() {
-								app.ModelMenuOpen = false
+								*openModel = false
 								app.OpenSettings(SettingsSectionModelProvider)
 								return
 							}
 							// 关键差异：选模型后保持面板打开，方便继续调思考档位。
-							app.ApplyModelSelection(p.ID, m.ID, app.reasoningForModel(m))
+							app.applyModelSelectionForTarget(vs.targetSessionID, p.ID, m.ID, reasoningForModelWithLevel(m, vs.thought))
 						}
 					}
 				}
@@ -1290,13 +1341,21 @@ func (app *ChatApp) modelRowLevel(p *config.ProviderConfig, m config.ModelSpec, 
 // 为什么不统一用滑杆：toggle 模型的档位值是 none/enabled，画成滑杆会让用户
 // 以为是强度分档，切到「开启」还期待「更用力思考」——实际只能开或关。
 func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
-	provider := app.currentMenuProvider()
+	app.renderEffortSelectorForTarget(c, tk, modelMenuViewState{
+		providerID: app.CurrentProviderID,
+		modelID:    app.CurrentModel,
+		thought:    app.ThoughtLevel,
+	})
+}
+
+func (app *ChatApp) renderEffortSelectorForTarget(c *ui.Context, tk *theme.Tokens, vs modelMenuViewState) {
+	provider := app.menuProviderByID(vs.providerID)
 	var (
 		model config.ModelSpec
 		ok    bool
 	)
 	if provider != nil {
-		model, ok = provider.ModelByID(app.CurrentModel)
+		model, ok = provider.ModelByID(vs.modelID)
 	}
 	levels := []string(nil)
 	mode := config.ModelReasoningModeNone
@@ -1318,10 +1377,10 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 			}
 			// toggle 形态没有「强度」，显示开/关而不是档位名。
 			if mode == config.ModelReasoningModeToggle {
-				renderEffortLevelText(c, tk, reasoningToggleLabel(app.ThoughtLevel))
+				renderEffortLevelText(c, tk, reasoningToggleLabel(vs.thought))
 				return
 			}
-			renderEffortLevelText(c, tk, ReasoningLevelLabel(app.ThoughtLevel))
+			renderEffortLevelText(c, tk, ReasoningLevelLabel(vs.thought))
 		})
 
 		if !ok || len(levels) == 0 {
@@ -1345,7 +1404,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 
 		// toggle 形态：两档开关。复用滑杆配色，避免出现第二套视觉语言。
 		if mode == config.ModelReasoningModeToggle {
-			app.renderReasoningToggle(c, tk, provider.ID, model.ID, levels)
+			app.renderReasoningToggleForTarget(c, tk, provider.ID, model.ID, levels, vs.targetSessionID)
 			return
 		}
 
@@ -1358,7 +1417,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 		// 分级配色，最高档走绿→蓝渐变；切换档位时滑块位置带过渡动画。
 		activeIndex := -1
 		for i, level := range levels {
-			if level == app.ThoughtLevel {
+			if level == vs.thought {
 				activeIndex = i
 			}
 		}
@@ -1367,7 +1426,7 @@ func (app *ChatApp) renderEffortSelector(c *ui.Context, tk *theme.Tokens) {
 				return
 			}
 			// 与选模型同理：改档位不关面板。
-			app.ApplyModelSelection(provider.ID, model.ID, levels[index])
+			app.applyModelSelectionForTarget(vs.targetSessionID, provider.ID, model.ID, levels[index])
 		})
 	})
 }
@@ -1388,10 +1447,18 @@ func reasoningToggleLabel(level string) string {
 // levels 顺序来自模型声明（排序后 none 在前），因此 index 0 = 关闭、index 1 = 开启。
 // 点击只切换状态，不关面板；落盘走 ApplyModelSelection，与滑杆同一路径。
 func (app *ChatApp) renderReasoningToggle(c *ui.Context, tk *theme.Tokens, providerID, modelID string, levels []string) {
+	app.renderReasoningToggleForTarget(c, tk, providerID, modelID, levels, "")
+}
+
+func (app *ChatApp) renderReasoningToggleForTarget(c *ui.Context, tk *theme.Tokens, providerID, modelID string, levels []string, targetSessionID string) {
+	thought := app.ThoughtLevel
+	if targetSessionID != "" {
+		_, _, thought, _ = app.sideChatModelSelection(app.sideChatTabDataBySession(targetSessionID))
+	}
 	// 选中判定用稳定档位值比对：ThoughtLevel 存的是 config.Reasoning*，
 	// 展示名只经 ReasoningLevelLabel 渲染，不参与身份判断。
 	activeIndex := 0
-	wantLabel := reasoningToggleLabel(app.ThoughtLevel)
+	wantLabel := reasoningToggleLabel(thought)
 	for i, level := range levels {
 		if reasoningToggleLabel(level) == wantLabel {
 			activeIndex = i
@@ -1428,10 +1495,33 @@ func (app *ChatApp) renderReasoningToggle(c *ui.Context, tk *theme.Tokens, provi
 				}).TextColor(color)
 			})
 			if segment.Clicked() && !on {
-				app.ApplyModelSelection(providerID, modelID, level)
+				app.applyModelSelectionForTarget(targetSessionID, providerID, modelID, level)
 			}
 		}
 	})
+}
+
+func (app *ChatApp) menuProviderByID(providerID string) *config.ProviderConfig {
+	for i := range app.MenuProviders {
+		p := &app.MenuProviders[i]
+		if p.ID == providerID {
+			return p
+		}
+	}
+	return nil
+}
+
+func reasoningForModelWithLevel(model config.ModelSpec, currentLevel string) string {
+	if len(model.ReasoningLevels) == 0 {
+		return ""
+	}
+	for _, level := range model.ReasoningLevels {
+		if level == currentLevel {
+			return level
+		}
+	}
+	levels := config.ReasoningLevelsSorted(model.ReasoningLevels)
+	return levels[len(levels)-1]
 }
 
 // currentMenuProvider 返回当前选中供应商（来自菜单缓存）

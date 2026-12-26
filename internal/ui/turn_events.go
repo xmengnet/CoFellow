@@ -39,9 +39,29 @@ func (app *ChatApp) applyChildSessionTurnEvent(ev types.TurnEvent) {
 // submitContent 的 defer 才是「轮次结束」的唯一写者，它还要冻结工时、
 // 清 activeAssist、续发队首。adapter 抢先清除会让排队消息在上一轮收尾前就开跑。
 func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
+	sessionID := ev.SessionID
+	// 辅助对话是伴生并行问答：按「会话身份」路由而不是「右侧栏当前有没有 tab」。
+	// 切到其它主会话或关掉页签后，辅助对话事件仍在后台跑——若靠 tab 是否存在来分流，
+	// 这些事件会穿透到下面的主对话分支（混进正文、队列或压缩提示缓存）。
+	if app.isSideChatSessionID(sessionID) {
+		// 防御性清理可能残留的主对话运行态映射，确保后续非辅助事件也不串写。
+		app.mu.Lock()
+		if app.activeAssist != nil {
+			delete(app.activeAssist, sessionID)
+		}
+		app.mu.Unlock()
+		if tab := app.SideChatTabForSession(sessionID); tab != nil {
+			app.applySideChatEvent(tab, ev)
+		}
+		// 没有打开的页签时直接丢弃实时增量：内核已落盘，切回来从 transcript 重建。
+		return
+	}
+
 	// 通知策略层先消费：它是旁路能力，判定出错绝不能影响下面的渲染分派。
 	// 内部只做判定与去重（平台调用由宿主 Sender 完成），不阻塞执行协程。
-	app.forwardTurnEventToNotifier(ev)
+	if app.shouldForwardTurnEventToNotifier(ev) {
+		app.forwardTurnEventToNotifier(ev)
+	}
 
 	// 伙伴委派任务进度：旁路 fold（见 buddy_task_progress.go）。必须挂在各类
 	// 展示过滤之前——任务也是普通会话，它的事件要同时喂给进度快照与已开页签。
@@ -52,7 +72,6 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		app.applyBuddyTaskSessionEvent(tab, ev)
 	}
 
-	sessionID := ev.SessionID
 	// 子智能体的执行有自己的子会话：增量只进它的侧栏 tab，
 	// 绝不能落进主对话（否则用户会在主回答里看到子智能体的碎碎念）。
 	if tab := app.SubagentTabForSession(sessionID); tab != nil {
@@ -155,4 +174,10 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		// 必须立刻失效，否则要等 TTL 到期才显示最新排序与角标。
 		app.invalidateSessionMetaCache()
 	}
+}
+
+// shouldForwardTurnEventToNotifier 判断内核事件是否该交给系统通知与未读标记。
+// 辅助对话不弹系统通知、不标未读（避免用户点通知把 child 会话当主任务打开进正文）。
+func (app *ChatApp) shouldForwardTurnEventToNotifier(ev types.TurnEvent) bool {
+	return !app.isSideChatSessionID(ev.SessionID)
 }

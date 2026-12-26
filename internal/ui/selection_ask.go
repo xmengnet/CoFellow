@@ -13,11 +13,11 @@ import (
 //
 // 桌面端的正文选区由 MyGo 提供（Selectable + SelectedTexts），这里只做两件事：
 //   - 在正文的选区右键菜单里加一项「在辅助对话中提问」；
-//   - 把选中的文字按引用格式预填进辅助对话输入框并聚焦，让用户接着写问题。
+//   - 把选中的文字作为引用胶囊挂进辅助对话输入卡并聚焦，让用户接着写问题。
 //
-// 为什么预填而不是直接发送：原版点这一项只是把选区作为引用挂进辅助对话的
-// 输入区（reference chip），问题仍由用户来问。CoFellow 的辅助输入框没有
-// chip，引用先落成引用块文本，语义等价。
+// 为什么挂引用胶囊而不是直接发送：原版点这一项只是把选区作为引用胶囊挂进辅助对话
+// 的输入卡（reference chip），问题仍由用户来问。CoFellow 同样把选区存进 tab 的 Quotes
+// 胶囊列表（不污染文本草稿），发送时再拼到模型可见的引用块前缀里。
 
 // selectionQuoteMaxRunes 是单次引用的上限，对齐原版（8000 字符）。
 // 超长选区通常意味着用户想选整节内容，截断比让模型上下文被一次粘贴吃掉更稳。
@@ -108,10 +108,11 @@ func selectionQuoteText(parts []ui.SelectedText) string {
 	return quote
 }
 
-// askInSideChatWithQuote 把选区写进辅助对话草稿。
+// askInSideChatWithQuote 把选区作为引用胶囊挂进辅助对话输入卡，不改动用户正在写的草稿文本。
 //
-// 复用当前主会话已有的辅助对话 tab（优先激活中的那个），没有才新建：
-// 原版连续引用多段内容时也是落进同一个辅助对话，而不是每选一次开一个新 tab。
+// 复用规则对齐原版（SessionPane.tsx handleOpenSelectionSideConversation + getActiveSelectionSideChatTab）：
+// 仅当「当前激活页签就是当前主会话的辅助对话」时复用它，把引用加进它的引用列表；
+// 当前激活的是其它页签或尚未打开辅助对话时新建一个，绝不把引用塞回旧的非激活页签。
 func (app *ChatApp) askInSideChatWithQuote(m *ChatMessageItem, quote string) {
 	quote = strings.TrimSpace(quote)
 	if quote == "" {
@@ -127,13 +128,10 @@ func (app *ChatApp) askInSideChatWithQuote(m *ChatMessageItem, quote string) {
 		return
 	}
 
-	block := formatSelectionQuote(m, quote)
-	// 草稿里可能已经有用户写了一半的问题：引用追加在后面，不能覆盖草稿。
-	if existing := strings.TrimSpace(data.Input); existing != "" {
-		data.Input = existing + "\n\n" + block + "\n"
-	} else {
-		data.Input = block + "\n"
-	}
+	data.Quotes = append(data.Quotes, SideChatQuote{
+		RoleLabel: selectionQuoteRoleLabel(m),
+		Text:      quote,
+	})
 	data.FocusInput = true
 
 	// OpenSidePaneTab 会激活该 tab 并展开面板；已打开同 ID tab 时只做激活。
@@ -143,46 +141,35 @@ func (app *ChatApp) askInSideChatWithQuote(m *ChatMessageItem, quote string) {
 	app.mu.Unlock()
 }
 
-// currentSideChatTab 返回当前主会话可复用的辅助对话 tab。
-//
-// 优先取激活中的 tab；否则取最早一个同父会话的辅助对话。返回 nil 表示需要新建。
+// currentSideChatTab 返回当前可复用的激活辅助对话 tab（对齐原版 activeSelectionSideChatSessionId）。
+// 只有当前激活页签本身是辅助对话、且属于当前主会话时才返回它；否则返回 nil 表示需要新建。
 func (app *ChatApp) currentSideChatTab() *SidePaneTab {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	parent := app.CurrentSession
-	if parent == nil || parent.ID == "" {
+	if parent == nil || parent.ID == "" || app.ActiveSidePaneTabID == "" {
 		return nil
 	}
-	activeID := app.ActiveSidePaneTabID
-	var fallback *SidePaneTab
 	for _, t := range app.SidePaneTabs {
-		data := sideChatTabData(t)
-		if data == nil || data.ParentSessionID != parent.ID {
+		if t == nil || t.ID != app.ActiveSidePaneTabID {
 			continue
 		}
-		if t.ID == activeID {
+		data := sideChatTabData(t)
+		if data != nil && data.ParentSessionID == parent.ID {
 			return t
 		}
-		if fallback == nil {
-			fallback = t
-		}
+		return nil
 	}
-	return fallback
+	return nil
 }
 
 // formatSelectionQuote 把选区排成模型与人都好读的引用块。
 //
 // 用 Markdown 引用块而不是自由文本：辅助对话继承主历史，模型需要能一眼
 // 分清「哪段是引用、从哪儿来」，引用块是天然的分隔标记。
+// 编码格式与 extractSideChatQuotesFromHistory 严格对称。
 func formatSelectionQuote(m *ChatMessageItem, quote string) string {
-	var b strings.Builder
-	b.WriteString(locales.SelectionAskQuoteHeader(selectionQuoteRoleLabel(m)))
-	for _, line := range strings.Split(quote, "\n") {
-		b.WriteString("> ")
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-	return b.String()
+	return formatSideChatQuoteBlock(selectionQuoteRoleLabel(m), quote)
 }
 
 // selectionQuoteRoleLabel 给引用标注来源角色，模型据此区分引用的是谁的输出。

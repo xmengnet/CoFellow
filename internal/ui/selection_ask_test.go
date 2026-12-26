@@ -92,11 +92,12 @@ func TestSelectionAskMenu_PrefillsSideChat(t *testing.T) {
 	if data == nil {
 		t.Fatal("side chat tab data missing")
 	}
-	if !strings.Contains(data.Input, "引用自主对话（助手回复）：") {
-		t.Fatalf("草稿缺少引用来源说明: %q", data.Input)
+	// 引用挂进输入卡上方的胶囊列表，不污染用户正在写的文本草稿（对齐原版 reference chip）。
+	if len(data.Quotes) != 1 || !strings.Contains(data.Quotes[0].Text, "测试助手引用段落") {
+		t.Fatalf("引用胶囊缺少选中文字: %+v", data.Quotes)
 	}
-	if !strings.Contains(data.Input, "> 测试助手引用段落") {
-		t.Fatalf("草稿缺少选中文字: %q", data.Input)
+	if data.Quotes[0].RoleLabel != "助手回复" {
+		t.Fatalf("引用胶囊来源角色 = %q, want 助手回复", data.Quotes[0].RoleLabel)
 	}
 	// FocusInput 是「下一帧消费」的标记：上面那次 Frame 已经把它交给输入框，
 	// 这里只验证面板被激活到该 tab。

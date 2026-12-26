@@ -221,6 +221,18 @@ func (app *ChatApp) ApplyInitialPlanState() {
 // 这是档位切换的唯一入口（Composer 模式面板、设置页调用）。**不涉及计划开关**：
 // 档位与计划是两件事，混在一起会出现「换个档位顺手关掉计划」的意外副作用。
 func (app *ChatApp) selectPermissionMode(mode string) {
+	app.selectPermissionModeForTarget("", mode)
+}
+
+// selectPermissionModeForTarget 切换权限档位：targetSessionID 非空时只改该辅助对话 child 会话。
+func (app *ChatApp) selectPermissionModeForTarget(targetSessionID, mode string) {
+	if targetSessionID != "" {
+		if tab := app.sideChatTabDataBySession(targetSessionID); tab != nil {
+			tab.ModeMenuOpen = false
+		}
+		_ = app.applySideChatPermissionMode(targetSessionID, mode)
+		return
+	}
 	mode = normalizePermissionMode(mode)
 
 	app.mu.Lock()
@@ -348,7 +360,30 @@ func (app *ChatApp) persistPermission(mode string, planEnabled *bool) error {
 // 原版（packages/ui/src/hooks/useConfirmDialog.ts）对同一转换也做显式确认，
 // Go 版此前直接落值，属于缺失的安全护栏。
 func (app *ChatApp) requestSwitchMode(mode string) {
+	app.requestSwitchModeForTarget("", mode)
+}
+
+// requestSwitchModeForTarget 档位切换入口（targetSessionID 在闭包构建时捕获，保证点击/确认时归属准确）。
+func (app *ChatApp) requestSwitchModeForTarget(targetSessionID, mode string) {
 	mode = normalizePermissionMode(mode)
+	if targetSessionID != "" {
+		tab := app.sideChatTabDataBySession(targetSessionID)
+		_, _, _, cur := app.sideChatModelSelection(tab)
+		if mode == config.PermissionModeYolo && cur != config.PermissionModeYolo {
+			if tab != nil {
+				tab.ModeMenuOpen = false // 关掉侧栏自己的权限菜单，避免浮层遮挡确认弹窗
+			}
+			app.mu.Lock()
+			app.YoloConfirmOpen = true
+			app.yoloConfirmMode = mode
+			app.yoloConfirmSessionID = targetSessionID
+			app.ModeMenuOpen = false
+			app.mu.Unlock()
+			return
+		}
+		_ = app.applySideChatPermissionMode(targetSessionID, mode)
+		return
+	}
 
 	// 原版语义：用户在底栏模式菜单中切换到其他模式时，计划模式无需申请审批，
 	// 用户可以自己切换，底栏立即跟随，且解除计划只读模式。
@@ -373,6 +408,7 @@ func (app *ChatApp) requestSwitchMode(mode string) {
 		app.mu.Lock()
 		app.YoloConfirmOpen = true
 		app.yoloConfirmMode = mode
+		app.yoloConfirmSessionID = ""
 		app.ModeMenuOpen = false
 		app.mu.Unlock()
 		return
@@ -423,15 +459,20 @@ func (app *ChatApp) renderYoloConfirmModal(c *ui.Context) {
 				app.mu.Lock()
 				app.YoloConfirmOpen = false
 				app.yoloConfirmMode = ""
+				app.yoloConfirmSessionID = ""
 				app.mu.Unlock()
 			}
 			if action.Button(c, locales.PlanModeYoloEnable(), action.ButtonProps{Variant: action.Primary}).Clicked() {
 				app.mu.Lock()
 				mode := app.yoloConfirmMode
+				sid := app.yoloConfirmSessionID
 				app.YoloConfirmOpen = false
 				app.yoloConfirmMode = ""
+				app.yoloConfirmSessionID = ""
 				app.mu.Unlock()
-				if mode != "" {
+				if sid != "" {
+					_ = app.applySideChatPermissionMode(sid, mode)
+				} else if mode != "" {
 					app.selectPermissionMode(mode)
 				}
 			}

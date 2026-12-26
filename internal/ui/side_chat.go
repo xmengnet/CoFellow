@@ -9,13 +9,9 @@ import (
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
-	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/locales"
 
-	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
 // 本文件承担辅助侧栏对话（/side、/btw）的 UI 侧编排：
@@ -27,6 +23,115 @@ import (
 //
 // 会话事实（child 历史、TaskType、ForkBoundaryCount）全部由内核持有；
 // 这里只维护「哪个 tab 展示哪个 child」的界面状态。
+
+// rememberSideChatKindLocked 写入会话的辅助对话身份缓存；调用方需持有 app.mu。
+func (app *ChatApp) rememberSideChatKindLocked(sessionID string, isSideChat bool) {
+	if sessionID == "" {
+		return
+	}
+	if app.sideChatKindCache == nil {
+		app.sideChatKindCache = make(map[string]bool)
+	}
+	app.sideChatKindCache[sessionID] = isSideChat
+}
+
+// forgetSideChatKindCacheLocked 清理某会话的缓存；调用方需持有 app.mu。
+func (app *ChatApp) forgetSideChatKindCacheLocked(sessionID string) {
+	delete(app.sideChatKindCache, sessionID)
+}
+
+// isSideChatSessionID 判断 sessionID 是否是辅助对话（selection_side_chat）会话。
+// TaskType 创建后不可变，首次查询缓存后所有流式事件均为 O(1) map 读取，不反复深拷贝历史。
+func (app *ChatApp) isSideChatSessionID(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	app.mu.Lock()
+	cached, ok := app.sideChatKindCache[sessionID]
+	// 已打开为侧栏 tab 的直接认定为辅助对话（测试手工构造 tab 时也能立即生效）。
+	if !ok {
+		for _, t := range app.SidePaneTabs {
+			if d := sideChatTabData(t); d != nil && d.SessionID == sessionID {
+				cached, ok = true, true
+				break
+			}
+		}
+	}
+	app.mu.Unlock()
+	if ok {
+		return cached
+	}
+
+	app.mu.Lock()
+	if app.SessionStore == nil {
+		app.mu.Unlock()
+		return false
+	}
+	sess, err := app.SessionStore.LoadSession(sessionID)
+	app.mu.Unlock()
+	if err != nil || sess == nil {
+		return false
+	}
+	isSide := sess.IsSideChat()
+	app.mu.Lock()
+	app.rememberSideChatKindLocked(sessionID, isSide)
+	app.mu.Unlock()
+	return isSide
+}
+
+// openSideChatTabForExistingChild 在右侧打开/激活一个已存在的辅助对话页签（带边界后的历史）。
+func (app *ChatApp) openSideChatTabForExistingChild(child *session.Session) {
+	if child == nil || child.ID == "" {
+		return
+	}
+	if tab := app.SideChatTabForSession(child.ID); tab != nil {
+		app.OpenSidePaneTab(tab)
+		return
+	}
+	boundary := child.ForkBoundaryCount
+	if boundary < 0 || boundary > len(child.Messages) {
+		boundary = len(child.Messages)
+	}
+	msgs := hydrateMessages(child.Messages[boundary:], hydrateOptions{})
+	attachSideChatQuotesToHydrated(child.Messages[boundary:], msgs)
+	for _, m := range msgs {
+		if m != nil && !m.Done {
+			m.Done = true
+			m.Failed = true
+			m.Stopped = true
+		}
+	}
+	app.mu.Lock()
+	ordinal := app.nextSideChatOrdinalLocked()
+	app.rememberSideChatKindLocked(child.ID, true)
+	persisted := app.rememberSideChatTabLocked(child, ordinal)
+	app.rememberSideChatKindLocked(child.ID, true)
+	app.mu.Unlock()
+
+	tab := &SidePaneTab{
+		ID:       SidePaneTabSideChatID(child.ID),
+		Kind:     SidePaneTabSideChat,
+		Title:    locales.SideChatTitle(ordinal),
+		Subtitle: locales.SideChatSubtitle(),
+		Closable: true,
+		Data: &SideChatTabData{
+			SessionID:           child.ID,
+			ParentSessionID:     child.ParentSessionID,
+			Ordinal:             ordinal,
+			SideModelProviderID: child.ProviderID,
+			SideModelID:         child.ModelID,
+			SideReasoningLevel:  child.ReasoningLevel,
+			SidePermissionMode:  child.PermissionMode,
+			SideModelMetaLoaded: true,
+			Messages:            msgs,
+			nextMsgID:           len(msgs),
+		},
+	}
+	app.OpenSidePaneTab(tab)
+	if persisted {
+		app.saveSidebarStateAsync()
+	}
+}
 
 // OpenSideChatTab 为当前主会话新建一个辅助对话 tab。
 // 返回新 tab；失败时只写 StatusMessage（不打断主对话）。
@@ -65,6 +170,7 @@ func (app *ChatApp) registerSideChatTab(child *session.Session) *SidePaneTab {
 	}
 	app.mu.Lock()
 	ordinal := app.nextSideChatOrdinalLocked()
+	app.rememberSideChatKindLocked(child.ID, true)
 	persisted := app.rememberSideChatTabLocked(child, ordinal)
 	app.mu.Unlock()
 
@@ -75,9 +181,14 @@ func (app *ChatApp) registerSideChatTab(child *session.Session) *SidePaneTab {
 		Subtitle: locales.SideChatSubtitle(),
 		Closable: true,
 		Data: &SideChatTabData{
-			SessionID:       child.ID,
-			ParentSessionID: child.ParentSessionID,
-			Ordinal:         ordinal,
+			SessionID:           child.ID,
+			ParentSessionID:     child.ParentSessionID,
+			Ordinal:             ordinal,
+			SideModelProviderID: child.ProviderID,
+			SideModelID:         child.ModelID,
+			SideReasoningLevel:  child.ReasoningLevel,
+			SidePermissionMode:  child.PermissionMode,
+			SideModelMetaLoaded: true,
 		},
 	}
 	app.OpenSidePaneTab(tab)
@@ -119,6 +230,11 @@ func sideChatTabData(tab *SidePaneTab) *SideChatTabData {
 	return data
 }
 
+// sideChatTabDataBySession 返回展示指定 child 会话的 tab 数据（找不到返回 nil）。
+func (app *ChatApp) sideChatTabDataBySession(childSessionID string) *SideChatTabData {
+	return sideChatTabData(app.SideChatTabForSession(childSessionID))
+}
+
 // SideChatTabForSession 返回展示指定 child 会话的 tab（事件路由用）。
 // 返回 nil 表示该会话不是当前窗口里的辅助对话（普通会话或已关闭的 tab）。
 func (app *ChatApp) SideChatTabForSession(childSessionID string) *SidePaneTab {
@@ -141,20 +257,29 @@ func (app *ChatApp) SideChatTabForSession(childSessionID string) *SidePaneTab {
 // 与主对话共用 Service.Submit：内核按会话排队/起跑，所以主辅可以真正并行。
 // 展示上只把本轮用户消息与流式回复追加到该 tab 的 Messages。
 func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
+	app.SubmitSideChatTurn(tab, prompt)
+}
+
+// SubmitSideChatTurn 发送一条辅助对话消息（支持携带输入卡上方的引用胶囊）。
+func (app *ChatApp) SubmitSideChatTurn(tab *SidePaneTab, prompt string) {
 	prompt = strings.TrimSpace(prompt)
 	data := sideChatTabData(tab)
-	if prompt == "" || data == nil || app.Service == nil {
+	if (prompt == "" && len(dataQuotes(data)) == 0) || data == nil || app.Service == nil {
 		return
 	}
+
+	quotes := append([]SideChatQuote(nil), data.Quotes...)
+	contentText, displayText := composeSideChatSubmission(quotes, prompt)
 
 	// tab 内 ID 自增，与主会话的 nextMsgID 相互独立。
 	data.nextMsgID++
 	userMsg := &ChatMessageItem{
-		ID:        data.nextMsgID,
-		Role:      types.RoleUser,
-		Text:      prompt,
-		Done:      true,
-		CreatedAt: time.Now(),
+		ID:             data.nextMsgID,
+		Role:           types.RoleUser,
+		Text:           displayText,
+		SideChatQuotes: quotes,
+		Done:           true,
+		CreatedAt:      time.Now(),
 	}
 	data.nextMsgID++
 	assistMsg := &ChatMessageItem{
@@ -165,6 +290,7 @@ func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
 	}
 	data.Messages = append(data.Messages, userMsg, assistMsg)
 	data.Input = ""
+	data.Quotes = nil
 	data.Streaming = true
 	data.Error = ""
 
@@ -183,8 +309,8 @@ func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
 
 	_, err := app.Service.Submit(context.Background(), agentservice.Submission{
 		SessionID:   data.SessionID,
-		Content:     types.NewTextContent(prompt),
-		DisplayText: prompt,
+		Content:     types.NewTextContent(contentText),
+		DisplayText: displayText,
 		Channel:     "desktop-side-chat",
 		Delivery:    agentsession.DeliveryQueue,
 		ClientRef:   clientRef,
@@ -199,6 +325,28 @@ func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
 	if app.Dispatcher != nil {
 		app.Dispatcher(func() {})
 	}
+}
+
+// ensureSideChatTurnPlaceholder 为非 SubmitSideChatTurn 发起但属于辅助对话的轮次
+// （如子代理完成唤醒合成轮）在当前打开的侧栏页签里准备接收增量的占位 assistant。
+// 页签未打开时什么都不做（正文已在内核落盘，重开时从 transcript 重建）。
+func (app *ChatApp) ensureSideChatTurnPlaceholder(sessionID string) {
+	tab := app.SideChatTabForSession(sessionID)
+	data := sideChatTabData(tab)
+	if data == nil || app.activeSideChatAssist(data) != nil {
+		return
+	}
+	app.dispatchUI(func() {
+		if data == nil || app.activeSideChatAssist(data) != nil {
+			return
+		}
+		data.nextMsgID++
+		assist := &ChatMessageItem{
+			ID: data.nextMsgID, Role: types.RoleAssistant, Done: false, TurnStartedAt: time.Now(),
+		}
+		data.Messages = append(data.Messages, assist)
+		data.Streaming = true
+	})
 }
 
 // pendingSideChatTurn 是一条辅助对话提交的展示上下文。
@@ -322,6 +470,7 @@ func (app *ChatApp) restoreSideChatTabsLocked(parentID string) []*SidePaneTab {
 			continue
 		}
 		msgs := hydrateMessages(child.Messages[boundary:], hydrateOptions{})
+		attachSideChatQuotesToHydrated(child.Messages[boundary:], msgs)
 		// 重启后没有 runner 会继续推进这些历史轮次：把 hydrate 判定为
 		// 「仍在跑」（尾部工具调用未闭合，通常是进程退出时的半轮）的轮次
 		// 收口为已停止，避免侧栏永远显示「工作中」且无法结束。
@@ -343,10 +492,15 @@ func (app *ChatApp) restoreSideChatTabsLocked(parentID string) []*SidePaneTab {
 			Subtitle: locales.SideChatSubtitle(),
 			Closable: true,
 			Data: &SideChatTabData{
-				SessionID:       child.ID,
-				ParentSessionID: parentID,
-				Ordinal:         ordinal,
-				Messages:        msgs,
+				SessionID:           child.ID,
+				ParentSessionID:     parentID,
+				Ordinal:             ordinal,
+				SideModelProviderID: child.ProviderID,
+				SideModelID:         child.ModelID,
+				SideReasoningLevel:  child.ReasoningLevel,
+				SidePermissionMode:  child.PermissionMode,
+				SideModelMetaLoaded: true,
+				Messages:            msgs,
 				// hydrateMessages 的默认 ID 分配是 1..len(msgs)，新消息必须接着它。
 				nextMsgID: len(msgs),
 			},
@@ -357,167 +511,6 @@ func (app *ChatApp) restoreSideChatTabsLocked(parentID string) []*SidePaneTab {
 		app.persistedSideChats = kept
 	}
 	return tabs
-}
-
-// renderSideChatView 渲染辅助对话 tab：说明条 + 消息区 + 本 tab 输入框。
-func (app *ChatApp) renderSideChatView(c *ui.Context, tab *SidePaneTab) {
-	tk := themeutil.Of(c)
-	data := sideChatTabData(tab)
-	if data == nil {
-		app.renderSidePaneEmptyState(c)
-		return
-	}
-
-	ui.Column(c).Fill().Children(func() {
-		// 1. 顶部说明条
-		ui.Row(c).FillWidth().Padding(10, 12).AlignItems(ui.Center).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			display.Icon(c, lucide.MessagesSquare(), display.IconProps{Size: display.IconSmall}).
-				TextColor(tk.Primary)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
-				display.Text(c, locales.SideChatHeader(), display.TextProps{FontSize: FontBody, Strong: true})
-				display.Text(c, locales.SideChatHeaderDesc(),
-					display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 2})
-			})
-		})
-
-		// 2. 消息区
-		// 正文列宽按面板换算（主对话的 conversationWidth 是整窗口径，在
-		// 侧栏里会多算出一倍：Markdown 表格 / 代码块会伸出面板被裁掉）。
-		contentWidth := subagentPaneContentWidth(app.sidePaneWidth(c))
-		app.sidePaneBody(c, func() {
-			app.withPaneRenderWidth(contentWidth, func() {
-				ui.Column(c).FillWidth().Gap(10).Children(func() {
-					if len(data.Messages) == 0 {
-						display.Text(c, locales.SideChatEmpty(),
-							display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
-						return
-					}
-					for _, m := range data.Messages {
-						app.renderSideChatMessage(c, tk, m, contentWidth)
-					}
-				})
-			})
-		})
-
-		// 3. 失败提示
-		if data.Error != "" {
-			ui.Row(c).FillWidth().Padding(6, 12).Children(func() {
-				display.Text(c, locales.SideChatLastFailure(data.Error), display.TextProps{
-					Type: display.TextDanger, FontSize: FontCaption, Rows: 2,
-				})
-			})
-		}
-
-		// 4. 输入区（本 tab 独立草稿）
-		ui.Row(c).FillWidth().Padding(8, 10).Gap(8).AlignItems(ui.End).
-			BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			// Key 固定元素身份：消息区行数变化会改变子节点位置，不加 Key 时
-			// 输入框会继承旧 editor（记忆里记过的 mygo state 按位置复用缺陷）。
-			c.Key("side-chat-input-wrap:" + tab.ID)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				c.Key("side-chat-input:" + tab.ID)
-				in := ui.TextAreaBase(c, &data.Input).Lines(1, 5).MinHeight(36).FocusRing(false).
-					Label(locales.SideChatInputLabel()).
-					Placeholder(locales.SideChatPlaceholder()).
-					PlaceholderColor(tk.TextPlaceholder).
-					FontSize(FontInput).TextColor(tk.Text)
-				in.OnTextKey(func(k ui.TextKey) bool {
-					// Enter 发送、Shift+Enter 换行。
-					if k.Key != ui.KeyEnter || k.Mods&ui.Shift != 0 {
-						return false
-					}
-					text := strings.TrimSpace(k.Text())
-					if text == "" {
-						return false
-					}
-					k.SetText("")
-					app.SubmitSideChatPrompt(tab, text)
-					return true
-				})
-				// 发送后把焦点交还输入框：发送按钮与停止按钮共用同一树位置，
-				// 焦点留在按钮上时，流式中的 Enter/Space 会直接停掉本轮。
-				if data.FocusInput {
-					in.Focus()
-					// 光标落到草稿末尾：选区提问先写入引用块，用户的问题要接在它后面。
-					// 不显式移动的话 TextArea 聚焦后光标停在开头，用户会以为要手动翻到末尾。
-					if end := len([]rune(data.Input)); end > 0 {
-						in.SetTextSelection(end, end)
-					}
-					data.FocusInput = false
-				}
-			})
-
-			sendLabel := locales.SideChatSend()
-			icon := lucide.ArrowUp()
-			bg := tk.Primary
-			fg := tk.PrimaryForeground
-			if data.Streaming {
-				sendLabel = locales.SideChatStop()
-				icon = lucide.Square()
-				bg = tk.FillSecondary
-				fg = tk.Text
-			}
-			// 发送与停止用不同 Key：两者在同一树位置，共用 id 时
-			// 点过发送留下的焦点会落到停止按钮上，Enter/Space 直接停掉本轮。
-			if data.Streaming {
-				c.Key("side-chat-stop:" + tab.ID)
-			} else {
-				c.Key("side-chat-send:" + tab.ID)
-			}
-			send := ui.ButtonBase(c).Size(32, 32).Radius(16).
-				Background(bg).AlignItems(ui.Center).Justify(ui.Center).
-				Cursor(ui.CursorPointer).Label(sendLabel)
-			send.Children(func() {
-				display.Icon(c, icon, display.IconProps{Size: 15}).TextColor(fg)
-			})
-			if send.Clicked() {
-				if data.Streaming {
-					// 只停止本 tab 的 child，不影响主对话。
-					_ = app.Service.InterruptWithReason(data.SessionID, agentsession.InterruptReasonDesktopStop)
-				} else if text := strings.TrimSpace(data.Input); text != "" {
-					app.SubmitSideChatPrompt(tab, text)
-					// 发送后按钮在同一位置变成停止按钮：焦点交还输入框，
-					// 否则再按 Enter/Space 会直接停掉刚起跑的本轮。
-					data.FocusInput = true
-				}
-			}
-		})
-	})
-}
-
-// renderSideChatMessage 渲染辅助对话里的一条消息。
-//
-// 助手正文直接复用主对话的 renderAssistantParts：思考卡（含流式实时摘要）、
-// 工具卡、过程折叠与 Markdown 都是同一份实现，避免两边各写一套后观感脱节。
-// 早期这里只画「思考中…」+ 纯文本正文，思考增量与工具过程完全看不到。
-func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *ChatMessageItem, contentWidth float32) {
-	if m == nil {
-		return
-	}
-	// 上下文压缩这类状态分隔行：与主对话同一视觉，不占气泡、不进模型历史。
-	if m.Notice != "" {
-		app.renderNoticeRow(c, tk, m.Notice, contentWidth)
-		return
-	}
-	if m.Role == types.RoleUser {
-		ui.Row(c).FillWidth().Children(func() {
-			ui.Spacer(c)
-			bubble := ui.Column(c).MaxWidth(min(contentWidth*0.85, 520)).Padding(8, 10).
-				Radius(12, 2, 12, 12).Background(tk.FillSecondary)
-			bubble.Children(func() {
-				app.renderUserRichText(c, m.Text, tk)
-			})
-		})
-		return
-	}
-
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		// 失败/停止的身份由折叠标题（「本轮失败」/「已停止」）与面板底部的
-		// 「最近一次失败」行承担；这里不再额外画一行，避免停止轮被误标成失败。
-		app.renderAssistantParts(c, m)
-		app.renderGeneratedImages(c, m, tk)
-	})
 }
 
 // sideChatSurfaceEntry 返回空面板启动页的「辅助对话」入口。

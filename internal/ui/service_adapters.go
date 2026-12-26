@@ -79,14 +79,21 @@ func (app *ChatApp) nextClientRef() string {
 func (app *ChatApp) onSubmissionStarted(sessionID string, sub agentservice.Submission) {
 	// 辅助对话的提交走独立展示渠道：主对话的 Messages/RunningSessionID 不能被动到。
 	app.mu.Lock()
-	if _, isSideChat := app.pendingSideChatByRef[sub.ClientRef]; isSideChat {
-		app.mu.Unlock()
-		// 用户消息与占位已在 SubmitSideChatPrompt 里即时追加，这里只需回读一次，
+	_, isSideChat := app.pendingSideChatByRef[sub.ClientRef]
+	app.mu.Unlock()
+	if !isSideChat && app.isSideChatSessionID(sessionID) {
+		// 非 SubmitSideChatTurn 发起的辅助对话轮次（如子代理完成唤醒合成轮、跨端提交）：
+		// 绝不能落入主对话的 pendingByRef / activeAssist / app.Messages 分支。
+		app.ensureSideChatTurnPlaceholder(sessionID)
+		app.dispatchUI(func() {})
+		return
+	}
+	if isSideChat {
+		// 用户消息与占位已在 SubmitSideChatTurn 里即时追加，这里只需回读一次，
 		// 让「排队中等候起跑」的提交在起跑时切换到运行态。
 		app.dispatchUI(func() {})
 		return
 	}
-	app.mu.Unlock()
 
 	app.mu.Lock()
 	// background 表示这条轮次不属于用户眼前正在展示的会话。
@@ -215,10 +222,23 @@ func (app *ChatApp) onSubmissionFinished(sessionID string, sub agentservice.Subm
 	sideTurn, isSideChat := app.pendingSideChatByRef[sub.ClientRef]
 	if isSideChat {
 		delete(app.pendingSideChatByRef, sub.ClientRef)
-		app.mu.Unlock()
+	}
+	app.mu.Unlock()
+	if isSideChat {
 		app.finishSideChatTurn(sideTurn, done)
 		return
 	}
+	if app.isSideChatSessionID(sessionID) {
+		// 未登记 pendingSideChatByRef 的辅助对话轮次（合成唤醒轮等）：只收尾侧栏展示，不碰主对话。
+		if tab := app.SideChatTabForSession(sessionID); tab != nil {
+			if d := sideChatTabData(tab); d != nil && d.Streaming {
+				assist := app.activeSideChatAssist(d)
+				app.finishSideChatTurn(&pendingSideChatTurn{tabs: tab, data: d, assistMsg: assist}, done)
+			}
+		}
+		return
+	}
+	app.mu.Lock()
 	pt := app.pendingByRef[sub.ClientRef]
 	delete(app.pendingByRef, sub.ClientRef)
 	app.mu.Unlock()
