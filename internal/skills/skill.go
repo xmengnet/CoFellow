@@ -76,7 +76,13 @@ func ParseSkillFile(filePath string) (*Skill, error) {
 
 	var fm Frontmatter
 	if err := yaml.Unmarshal([]byte(fmText), &fm); err != nil {
-		return nil, fmt.Errorf("parse skill YAML frontmatter failed: %w", err)
+		// 宽松回退：社区技能常在
+		// 未加引号的 description 里带英文冒号或多行折叠文本，严格 YAML 报错
+		// 不该导致整份技能加载失败。
+		fm = parseLooseFrontmatter(fmText)
+		if fm.Name == "" && fm.Description == "" {
+			return nil, fmt.Errorf("parse skill YAML frontmatter failed: %w", err)
+		}
 	}
 
 	name := strings.TrimSpace(fm.Name)
@@ -86,10 +92,68 @@ func ParseSkillFile(filePath string) (*Skill, error) {
 
 	return &Skill{
 		Name:        name,
-		Description: strings.TrimSpace(fm.Description),
+		Description: truncateDescriptionRunes(strings.TrimSpace(fm.Description), MaxDescriptionLength),
 		Path:        filePath,
 		Dir:         dir,
 		Content:     bodyText,
 		Metadata:    fm.Metadata,
 	}, nil
+}
+
+// MaxDescriptionLength 是技能 description 的最大码点数。
+// 超长只截断不丢弃技能：截断后技能仍可被发现和调用。
+const MaxDescriptionLength = 1024
+
+func truncateDescriptionRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+// parseLooseFrontmatter 在标准 YAML 解析失败时宽松提取顶层 name / description。
+// 支持普通未加引号值（含英文冒号）与 > / >- / | / |- 块标量。
+func parseLooseFrontmatter(fmText string) Frontmatter {
+	var out Frontmatter
+	lines := strings.Split(fmText, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+		if key != "name" && key != "description" {
+			continue
+		}
+		if val == ">" || val == ">-" || val == "|" || val == "|-" {
+			var parts []string
+			for i+1 < len(lines) {
+				next := lines[i+1]
+				if strings.TrimSpace(next) != "" && next[0] != ' ' && next[0] != '\t' {
+					break
+				}
+				i++
+				if t := strings.TrimSpace(next); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			val = strings.Join(parts, " ")
+		} else if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+			val = val[1 : len(val)-1]
+		}
+		switch key {
+		case "name":
+			out.Name = val
+		case "description":
+			out.Description = val
+		}
+	}
+	return out
 }

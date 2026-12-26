@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chromedp/chromedp"
 
@@ -50,7 +51,7 @@ const (
 //
 // 关键点：所有 chromedp 动作都必须跑在这个上下文上，而不是长期存活的 tab
 // 上下文。tab 是跟随应用生命周期的，把动作直接绑在 tab 上会让「停止本轮」
-//（取消轮次 ctx）完全失效：动作照样每 5ms 轮询下去，主/辅两个对话都卡死。
+// （取消轮次 ctx）完全失效：动作照样每 5ms 轮询下去，主/辅两个对话都卡死。
 //
 // 用「从 tab 派生」而不是「取消 tab 本身」：前者只中断这一次动作，共享的
 // 浏览器进程与其它 tab 都不受影响；后者会关掉整个浏览器。
@@ -992,7 +993,11 @@ func clampBrowserOutput(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "\n…（输出过长已截断；可用 scroll 或更精确的 snapshot 继续）"
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "\n…（输出过长已截断；可用 scroll 或更精确的 snapshot 继续）"
 }
 
 // browserSnapshotJS 给可交互元素打上 data-cofellow-ref 编号并输出页面文本。

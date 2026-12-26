@@ -29,7 +29,7 @@ type APIError struct {
 func (e *APIError) Error() string {
 	body := strings.TrimSpace(e.Body)
 	if len(body) > 500 {
-		body = body[:500] + "…"
+		body = truncateUTF8Prefix(body, 500) + "…"
 	}
 	return fmt.Sprintf("%s api returned error (status %d): %s", e.Provider, e.StatusCode, body)
 }

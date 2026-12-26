@@ -327,18 +327,49 @@ func (r *Registry) FormatSkillsPromptExcluding(exclude []string) string {
 	sb.WriteString("When a task matches an available skill, invoke it via the Skill tool or /<skill-name> command to load its instructions.\n\n")
 	sb.WriteString("Available skills:\n")
 
-	listed := 0
+	type entryLine struct {
+		full    string
+		compact string
+	}
+	entries := make([]entryLine, 0, len(skills))
+	fullLen := 0
 	for _, s := range skills {
 		if skip[strings.ToLower(strings.TrimSpace(s.Name))] {
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("- %s (%s): %s\n", s.Name, s.Path, s.Description))
-		listed++
+		fullLine := fmt.Sprintf("- %s (%s): %s\n", s.Name, s.Path, formatSkillDescriptionForPrompt(s.Description))
+		compactLine := fmt.Sprintf("- %s (%s)\n", s.Name, s.Path)
+		fullLen += len([]rune(fullLine))
+		entries = append(entries, entryLine{full: fullLine, compact: compactLine})
 	}
-	if listed == 0 {
+	if len(entries) == 0 {
 		return ""
+	}
+	// 整份列表超过 20,000 字符预算时整体降级为
+	// 名称+路径紧凑列表（详情仍可经 Skill 工具加载），避免描述总长撑爆系统提示词。
+	compactAll := fullLen > MaxSkillsPromptBudget
+	for _, e := range entries {
+		if compactAll {
+			sb.WriteString(e.compact)
+		} else {
+			sb.WriteString(e.full)
+		}
 	}
 
 	sb.WriteString("</skills>\n")
 	return sb.String()
+}
+
+// MaxSkillsPromptBudget 是技能提示词列表正文的字符预算。
+const MaxSkillsPromptBudget = 20_000
+
+// formatSkillDescriptionForPrompt 折叠换行为空格、
+// 单行描述超 250 码点时截断为前 249 码点加省略号，防止超长描述或伪造换行污染列表。
+func formatSkillDescriptionForPrompt(desc string) string {
+	desc = strings.Join(strings.Fields(desc), " ")
+	r := []rune(desc)
+	if len(r) > 250 {
+		return string(r[:249]) + "..."
+	}
+	return string(r)
 }

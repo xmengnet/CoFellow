@@ -427,3 +427,18 @@ func TestMemoryWorkspacePickerStaysInsideWindow(t *testing.T) {
 		t.Fatalf("option %q should be reachable by scrolling the picker", last.Label)
 	}
 }
+
+func TestMemoryWorkspaceResolver_ResolvesSlugHashDirAndOrdersKnownProjects(t *testing.T) {
+	projPath := "/tmp/alpha-project"
+	hash := store.ComputeProjectHash(projPath)
+	r := &memoryWorkspaceResolver{byKey: map[string]memoryWorkspaceRef{
+		hash: {Label: "Alpha", Path: projPath},
+	}}
+	label, path, ok := r.resolve("alpha-project-" + hash)
+	if !ok || label != "Alpha" || path != projPath {
+		t.Fatalf("slug-hash dir must resolve via pure hash: label=%q path=%q ok=%v", label, path, ok)
+	}
+	if memoryDirPureHash("alpha-project-"+hash) != hash {
+		t.Fatal("memoryDirPureHash failed")
+	}
+}

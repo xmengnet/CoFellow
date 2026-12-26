@@ -460,13 +460,30 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 			item.Path = path
 		}
 		if item.Label == "" {
-			item.Label = locales.SettingsMemoryUnlinkedProject(memoryHashPrefix(hash))
+			// 未匹配到已知项目的目录保留可读目录名（<slug>-<hash>），
+			// 而不是只截前 8 位哈希（对 slug-hash 会截出半个 slug 再加「未关联」）。
+			item.Label = hash
 		}
 		out = append(out, item)
 	}
 
-	// 最近更新的项目排在前面；同一时间按名称稳定排序。
+	// 排序规则：先按更新时间倒序，再稳定排序把已匹配到已知项目的排最前
+	// （按项目清单顺序），未识别的目录排在后面，避免当前工作区记忆被淹没。
+	projOrder := make(map[string]int, len(app.Projects))
+	for idx, p := range app.Projects {
+		if p != nil && p.Path != "" {
+			projOrder[filepath.Clean(p.Path)] = idx
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
+		pi, okI := projOrder[filepath.Clean(out[i].Path)]
+		pj, okJ := projOrder[filepath.Clean(out[j].Path)]
+		if okI != okJ {
+			return okI
+		}
+		if okI && okJ && pi != pj {
+			return pi < pj
+		}
 		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
 			return out[i].Label < out[j].Label
 		}
@@ -489,7 +506,10 @@ func (app *ChatApp) scanMemoryCatalog() ([]memoryWorkspace, error) {
 // 只认前三层时，从 ZCode 导入的记忆会整片显示成「未关联项目 · 5ca8509a」——
 // 用户看到的满屏哈希就是这么来的（2026-11-26 报障）。
 type memoryWorkspaceResolver struct {
-	byHash map[string]memoryWorkspaceRef
+	// byKey 同时登记「纯 16 位哈希」和「<slug>-<hash> 完整目录名」两种键：
+	// 磁盘上的记忆目录可能是 <slug>-<hash> 格式，直接拿 entry.Name()
+	// 查表时必须也能命中（此前只存纯 hash，导致标准目录必 miss 显示未关联）。
+	byKey map[string]memoryWorkspaceRef
 }
 
 // memoryWorkspaceRef 一个哈希对应的可读名称与（可能为空的）路径。
@@ -503,12 +523,12 @@ type memoryWorkspaceRef struct {
 // 会话清单只在构造时读一次：扫描目录是显式动作（打开设置/点刷新），
 // 不是每帧调用，所以这里直接查库，不额外做缓存。
 func (app *ChatApp) newMemoryWorkspaceResolver() *memoryWorkspaceResolver {
-	r := &memoryWorkspaceResolver{byHash: make(map[string]memoryWorkspaceRef)}
+	r := &memoryWorkspaceResolver{byKey: make(map[string]memoryWorkspaceRef)}
 
 	// 第 3、4 层先铺底：它们只给名称，路径为空，会被更强的来源覆盖。
 	// 目录名 → slug 的拆分规则由导入器维护，这里不重复实现。
 	for hash, name := range zcode.ProjectNamesByHash("") {
-		r.byHash[hash] = memoryWorkspaceRef{Label: name}
+		r.byKey[hash] = memoryWorkspaceRef{Label: name}
 	}
 
 	// 第 2 层：会话工作区路径。同名路径只保留一次。
@@ -520,10 +540,10 @@ func (app *ChatApp) newMemoryWorkspaceResolver() *memoryWorkspaceResolver {
 					continue
 				}
 				hash := store.ComputeProjectHash(path)
-				if _, ok := r.byHash[hash]; ok {
+				if _, ok := r.byKey[hash]; ok {
 					continue
 				}
-				r.byHash[hash] = memoryWorkspaceRef{Label: memoryWorkspaceNameFromPath(path), Path: path}
+				r.byKey[hash] = memoryWorkspaceRef{Label: memoryWorkspaceNameFromPath(path), Path: path}
 			}
 		}
 	}
@@ -533,18 +553,42 @@ func (app *ChatApp) newMemoryWorkspaceResolver() *memoryWorkspaceResolver {
 		if p == nil || strings.TrimSpace(p.Path) == "" {
 			continue
 		}
-		r.byHash[store.ComputeProjectHash(p.Path)] = memoryWorkspaceRef{Label: p.Name, Path: p.Path}
+		r.byKey[store.ComputeProjectHash(p.Path)] = memoryWorkspaceRef{Label: p.Name, Path: p.Path}
 	}
 	return r
 }
 
-// resolve 查一个记忆目录哈希的可读名称。
-func (r *memoryWorkspaceResolver) resolve(hash string) (label, path string, ok bool) {
-	ref, ok := r.byHash[hash]
-	if !ok {
+// resolve 查一个记忆目录（纯 hash 或 <slug>-<hash> 目录名）的可读名称。
+func (r *memoryWorkspaceResolver) resolve(dirName string) (label, path string, ok bool) {
+	if ref, hit := r.byKey[dirName]; hit {
+		return ref.Label, ref.Path, true
+	}
+	hash := memoryDirPureHash(dirName)
+	ref, hit := r.byKey[hash]
+	if !hit {
 		return "", "", false
 	}
 	return ref.Label, ref.Path, true
+}
+
+// memoryDirPureHash 提取目录名末尾的 16 位十六进制哈希（兼容 <slug>-<hash> 与纯 hash）。
+func memoryDirPureHash(dirName string) string {
+	if idx := strings.LastIndex(dirName, "-"); idx > 0 {
+		cand := dirName[idx+1:]
+		if len(cand) == 16 && isLowerHex(cand) {
+			return cand
+		}
+	}
+	return dirName
+}
+
+func isLowerHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 // memoryWorkspaceNameFromPath 从工作区路径取展示名。
@@ -600,6 +644,13 @@ func memoryCatalogItem(catalog []memoryWorkspace, hash string) (*memoryWorkspace
 			return &catalog[i], true
 		}
 	}
+	// 兼容目录名为 <slug>-<hash> 而调用方只传纯 hash 的情况。
+	pure := memoryDirPureHash(hash)
+	for i := range catalog {
+		if memoryDirPureHash(catalog[i].Hash) == pure {
+			return &catalog[i], true
+		}
+	}
 	return nil, false
 }
 
@@ -616,14 +667,6 @@ func memoryTypeLabel(t store.MemoryType) string {
 		return locales.SettingsMemoryTypeReference()
 	}
 	return locales.SettingsMemoryTypeFallback()
-}
-
-// memoryHashPrefix 未匹配项目时展示的短哈希，保持列表可读。
-func memoryHashPrefix(hash string) string {
-	if len(hash) > 8 {
-		return hash[:8]
-	}
-	return hash
 }
 
 // formatMemoryUpdatedAt 对齐原版的相对时间：刚刚 / N 分钟前 / 今天 / 昨天 / 周X / 日期。

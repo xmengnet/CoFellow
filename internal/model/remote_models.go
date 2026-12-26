@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/pkg/modelcatalog"
@@ -363,12 +364,27 @@ func firstPositive(values ...int) int {
 func brief(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 160 {
-		return s[:160] + "…"
+		return truncateUTF8Prefix(s, 160) + "…"
 	}
 	if s == "" {
 		return "(空响应)"
 	}
 	return s
+}
+
+// truncateUTF8Prefix 按字节上限截断字符串，但不切断 UTF-8 多字节字符（中文等）。
+func truncateUTF8Prefix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // declaresEmbedding 判断远端条目是否声明了自己是嵌入模型。

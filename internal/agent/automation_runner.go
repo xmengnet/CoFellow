@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	agentservice "liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
@@ -571,7 +572,11 @@ func truncateDetachedOutput(s string) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes] + "\n\n[... output truncated ...]"
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "\n\n[... output truncated ...]"
 }
 
 // lastAssistantText 取历史中最后一条非空助手正文。

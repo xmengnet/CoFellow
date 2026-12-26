@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"liyp.cc/cofellow/internal/automation"
 	"liyp.cc/cofellow/internal/config"
@@ -149,5 +151,13 @@ func TestOffPeakEnqueueRejectsImplicitYolo(t *testing.T) {
 	}
 	if task.PermissionMode != "build" {
 		t.Fatalf("permission = %q, want safe default build", task.PermissionMode)
+	}
+}
+
+func TestTruncateDetachedOutput_UTF8Safe(t *testing.T) {
+	s := strings.Repeat("中", 30000)
+	got := truncateDetachedOutput(s)
+	if !utf8.ValidString(got) {
+		t.Fatal("truncateDetachedOutput returned invalid UTF-8")
 	}
 }

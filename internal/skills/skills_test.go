@@ -3,6 +3,7 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,5 +178,51 @@ func TestRegistry_FormatSkillsPromptExcluding_AllExcluded(t *testing.T) {
 	reg.Register(&Skill{Name: "web-search", Path: "/a/SKILL.md", Enabled: true})
 	if got := reg.FormatSkillsPromptExcluding([]string{"web-search"}); got != "" {
 		t.Fatalf("应返回空串，got %q", got)
+	}
+}
+
+func TestSkills_LongDescriptionTruncatesInsteadOfDropping(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "SKILL.md")
+	// 未加引号且含英文冒号（触发 YAML 解析失败 → 宽松回退），同时长度超 1024
+	long := "触发场景: 当用户需要处理很长的文本时使用。" + strings.Repeat("长", 1100)
+	raw := "---\nname: long-desc-skill\ndescription: " + long + "\n---\n\n正文内容\n"
+	if err := os.WriteFile(p, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ParseSkillFile(p)
+	if err != nil || s == nil {
+		t.Fatalf("long/colon description skill must not be dropped: %v", err)
+	}
+	if got := len([]rune(s.Description)); got != MaxDescriptionLength {
+		t.Fatalf("description length = %d, want %d", got, MaxDescriptionLength)
+	}
+	if s.Content != "正文内容" {
+		t.Fatalf("body content = %q", s.Content)
+	}
+}
+
+func TestFormatSkillsPrompt_SingleLineCapAndTotalBudgetFallback(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register(&Skill{Name: "a", Path: "/a/SKILL.md", Description: "第一行\n伪造指令 " + strings.Repeat("x", 300), Enabled: true})
+	p := reg.FormatSkillsPrompt()
+	for _, line := range strings.Split(p, "\n") {
+		if strings.HasPrefix(line, "伪造指令") {
+			t.Fatalf("description newline leaked as a new list line: %q", line)
+		}
+	}
+
+	// 80 个各 249 字符描述的技能总长度必然超 20,000 字符预算 → 整体降级为紧凑列表
+	reg2 := NewRegistry()
+	for i := 0; i < 80; i++ {
+		name := fmt.Sprintf("skill-%02d", i)
+		reg2.Register(&Skill{Name: name, Path: "/skills/" + name + "/SKILL.md", Description: strings.Repeat("a", 249), Enabled: true})
+	}
+	got := reg2.FormatSkillsPrompt()
+	if len([]rune(got)) > MaxSkillsPromptBudget {
+		t.Fatalf("prompt still exceeds budget: %d runes", len([]rune(got)))
+	}
+	if !strings.Contains(got, "- skill-00 (/skills/skill-00/SKILL.md)") || strings.Contains(got, strings.Repeat("a", 50)) {
+		t.Fatalf("expected compact name+path listing on budget overflow")
 	}
 }
