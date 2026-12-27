@@ -348,6 +348,52 @@ describe('streamApplyEvent', () => {
     expect(s.liveUsage?.contextTokens).toBe(50000);
   });
 
+  it('context.compacting started → completed 原地替换', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('context.compacting', { operationId: 'op1', status: 'started', trigger: 'manual' }),
+    );
+    expect(s.compactionNotices).toHaveLength(1);
+    expect(s.compactionNotices[0].status).toBe('started');
+    s = streamApplyEvent(
+      s,
+      ev('context.compacting', {
+        operationId: 'op1',
+        status: 'completed',
+        trigger: 'manual',
+        preTokens: 90000,
+        postTokens: 12000,
+      }),
+    );
+    expect(s.compactionNotices).toHaveLength(1);
+    expect(s.compactionNotices[0].status).toBe('completed');
+    expect(s.compactionNotices[0].text).toContain('手动压缩');
+  });
+
+  it('context.compacted 兼容旧服务端：补一条提示且不重复', () => {
+    resetSeq();
+    let s = emptyStream();
+    s = streamApplyEvent(s, ev('turn.started'));
+    s = streamApplyEvent(
+      s,
+      ev('context.compacting', {
+        operationId: 'op1',
+        status: 'completed',
+        trigger: 'auto',
+        preTokens: 90000,
+        postTokens: 12000,
+      }),
+    );
+    s = streamApplyEvent(
+      s,
+      ev('context.compacted', { trigger: 'auto', preTokens: 90000, postTokens: 12000 }),
+    );
+    expect(s.compactionNotices).toHaveLength(1);
+  });
+
   it('换轮保留水位；同一事件重放幂等', () => {
     resetSeq();
     let s = emptyStream();

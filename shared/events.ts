@@ -42,6 +42,11 @@ export const SESSION_EVENT_KINDS = [
   'question.settled',
   'plan.approval.settled',
   'context.compacted',
+  // 压缩生命周期（started/completed/failed/skipped）：手机端据此显示
+  // 「正在压缩」而不是等几分钟后只看到一条结果。
+  'context.compacting',
+  // 微压缩边界：只清旧工具输出，弱提示或不提示。
+  'microcompact.boundary',
   'memory.recalled',
   'subagent',
   'model.step',

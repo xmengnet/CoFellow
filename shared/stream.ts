@@ -58,6 +58,13 @@ export interface LiveContextUsage {
   breakdown?: ContextBreakdown | null;
 }
 
+export interface CompactionNotice {
+  /** operationId；同一操作的多条事件原地替换。 */
+  id: string;
+  text: string;
+  status: 'started' | 'completed' | 'failed' | 'skipped';
+}
+
 export interface StreamState {
   turnId: string | null;
   /** 当前轮已应用的最大 seq；换轮归零。 */
@@ -69,6 +76,13 @@ export interface StreamState {
   settled: HistoryRow[];
   /** 事件里出现的待处理交互，与快照合并去重。 */
   pending: PendingInteraction[];
+  /**
+   * 压缩生命周期提示（context.compacting / context.compacted）。
+   *
+   * 与 parts 分开：压缩不是对话内容，不能进入模型历史；它只解释
+   * 「历史为什么变短」。started 时渲染 spinner，completed/failed 原地替换。
+   */
+  compactionNotices: CompactionNotice[];
   /**
    * 每个 requestId 进入 pending 的**接收时刻**（毫秒，单调递增的本地时钟）。
    *
@@ -110,6 +124,7 @@ export function emptyStream(): StreamState {
     parts: [],
     settled: [],
     pending: [],
+    compactionNotices: [],
     pendingSeenAt: {},
     reasoningStartedAt: null,
     failure: null,
@@ -381,14 +396,58 @@ export function streamApplyEvent(state: StreamState, ev: TurnEvent): StreamState
         parts: discardTail(base.parts, textChars, reasoningChars),
       };
     }
-    case 'context.compacted':
+    case 'context.compacting': {
+      // 压缩生命周期：started 立即出现，completed/failed/skipped 原地替换。
+      const p = isRecord(ev.payload) ? ev.payload : {};
+      const status = typeof p.status === 'string' ? p.status : 'started';
+      const trigger = typeof p.trigger === 'string' ? p.trigger : 'auto';
+      const id =
+        typeof p.operationId === 'string' && p.operationId
+          ? p.operationId
+          : `compact_${lastSeq}`;
+      const pre = positiveNumber(p, 'preTokens');
+      const post = positiveNumber(p, 'postTokens');
+      const error = typeof p.error === 'string' ? p.error : '';
+      const notice: CompactionNotice = {
+        id,
+        text: compactionNoticeText(status, trigger, pre, post, error),
+        status:
+          status === 'completed' || status === 'failed' || status === 'skipped'
+            ? status
+            : 'started',
+      };
+      return {
+        ...base,
+        turnId,
+        lastSeq,
+        compactionNotices: upsertCompactionNotice(base.compactionNotices, notice),
+      };
+    }
+    case 'context.compacted': {
       // 压缩成功立即回落；blocked（postTokens<=0）表示压缩被拒绝，不动水位。
+      // 兼容旧服务端：没有 context.compacting 时也要补一条提示。
+      const p = isRecord(ev.payload) ? ev.payload : {};
+      const trigger = typeof p.trigger === 'string' ? p.trigger : 'auto';
+      const pre = positiveNumber(p, 'preTokens');
+      const post = positiveNumber(p, 'postTokens');
+      const text = compactionNoticeText('completed', trigger, pre, post, '');
+      const exists = base.compactionNotices.some(
+        (n) => n.text === text && n.status === 'completed',
+      );
       return {
         ...base,
         turnId,
         lastSeq,
         liveUsage: applyCompactionUsage(base.liveUsage, ev.payload),
+        compactionNotices: exists
+          ? base.compactionNotices
+          : upsertCompactionNotice(base.compactionNotices, {
+              id: `compact_${lastSeq}`,
+              text,
+              status: 'completed',
+            }),
       };
+    }
     case 'turn.finished':
       return finishTurn(
         {
@@ -515,6 +574,8 @@ function beginTurn(state: StreamState, turnId: string): StreamState {
     // 水位跨轮保留：新一轮第一步 model.step 到来前，圆环继续显示上一轮
     // 最后一步的值，而不是闪回更早的快照记录。
     liveUsage: state.liveUsage,
+    // 压缩提示跨轮保留：它解释的是「历史为什么变短」，属于会话级事实。
+    compactionNotices: state.compactionNotices,
   };
 }
 
@@ -619,6 +680,47 @@ function applyCompactionUsage(
   const postTokens = positiveNumber(payload, 'postTokens');
   if (postTokens <= 0) return prev;
   return { contextTokens: postTokens, breakdown: null };
+}
+
+/** upsertCompactionNotice 按 operationId 原地替换，避免同一操作堆出多行。 */
+function upsertCompactionNotice(
+  notices: CompactionNotice[],
+  next: CompactionNotice,
+): CompactionNotice[] {
+  const idx = notices.findIndex((n) => n.id === next.id);
+  const merged = idx < 0 ? [...notices, next] : notices.slice();
+  if (idx >= 0) merged[idx] = next;
+  // 只保留最近 5 条：长会话反复压缩时，提示不能无限堆在对话流里。
+  return merged.length > 5 ? merged.slice(merged.length - 5) : merged;
+}
+
+/** compactionNoticeText 把压缩生命周期翻译成对话流分隔行文案。 */
+function compactionNoticeText(
+  status: string,
+  trigger: string,
+  pre: number,
+  post: number,
+  error: string,
+): string {
+  if (status === 'started' || status === 'retrying') return '正在压缩上下文…';
+  if (status === 'failed') return `上下文压缩失败：${error || '未知错误'}`;
+  if (status === 'skipped') return '上下文无需压缩。';
+  switch (trigger) {
+    case 'manual':
+      return '上下文已手动压缩。';
+    case 'reactive':
+      return '上下文超出模型窗口，已压缩并重试本轮。';
+    case 'local':
+      return '上下文已压缩：较早的对话已折叠，最近内容仍完整保留。';
+    case 'micro':
+      return '已清理较早的工具输出以节省上下文。';
+    case 'blocked':
+      return '上下文反复超出模型窗口，已停止自动压缩。';
+    default:
+      return pre > 0
+        ? `上下文已自动压缩（约 ${pre} → ${post} token）。`
+        : '上下文已自动压缩。';
+  }
 }
 
 function toolStart(ev: TurnEvent): ToolView {

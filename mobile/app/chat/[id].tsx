@@ -2185,6 +2185,13 @@ export default function ChatScreen() {
     ...(merged.live ? [merged.live] : []),
     // 插话发生在当前轮次进行中：气泡放在正在生成的回复之后，才符合时间顺序。
     ...steerUsers.map((s) => ({ kind: 'user' as const, key: s.key, text: s.text, steered: true })),
+    // 压缩提示不是对话内容：只解释「历史为什么变短」，放在最新位置。
+    ...stream.compactionNotices.map((n) => ({
+      kind: 'notice' as const,
+      key: `notice:${n.id}`,
+      text: n.text,
+      status: n.status,
+    })),
   ];
   const pendings = mergePending(snap?.pendingInteractions, stream.pending);
   /**
@@ -3414,6 +3421,20 @@ function CollapsibleUserText({
   // 用户气泡与助手正文用同一档字号：阅读时两者不该一大一小。
   const chatFontSize = usePreferencesStore((s) => s.chatFontSize);
 
+  // 压缩提示：不占气泡，一行细线 + 居中说明；started 时带 spinner。
+  if (row.kind === 'notice') {
+    return (
+      <View style={styles.noticeRow}>
+        <View style={[styles.noticeLine, { backgroundColor: theme.border }]} />
+        {row.status === 'started' ? (
+          <ActivityIndicator size="small" color={theme.textTertiary} />
+        ) : null}
+        <Text style={[styles.noticeText, { color: theme.textTertiary }]}>{row.text}</Text>
+        <View style={[styles.noticeLine, { backgroundColor: theme.border }]} />
+      </View>
+    );
+  }
+
   if (row.kind === 'user') {
     // 跨会话消息（伙伴派活 / 委派回报）左对齐并加一行来源标签：
     // 右对齐在本页面的语义就是「这是我说的话」，伙伴派来的任务沿用它会被误认
@@ -4244,6 +4265,15 @@ const styles = StyleSheet.create({
   // paddingTop 落在视觉底部（最新消息与输入区之间），paddingBottom 落在顶部。
   listContent: { padding: 16, gap: 14, paddingTop: 24 },
   userRow: { alignItems: 'flex-end' },
+  // 压缩提示：细线 + 居中说明，不占气泡。
+  noticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+  },
+  noticeLine: { flex: 1, height: StyleSheet.hairlineWidth },
+  noticeText: { fontSize: 12, textAlign: 'center', flexShrink: 1 },
   // 来源行改左对齐：手机屏幕窄，左对齐 + 一行标签已经足够表达「不是我发的」。
   userRowOrigin: { alignItems: 'flex-start' },
   originHead: { flexDirection: 'row', alignItems: 'baseline', gap: 6, maxWidth: '86%' },

@@ -68,8 +68,13 @@ export type RowPart =
   | { kind: 'tool'; tool: ToolView };
 
 export interface HistoryRow {
-  kind: 'user' | 'assistant';
+  kind: 'user' | 'assistant' | 'notice';
   key: string;
+  /**
+   * notice 行的状态（started/completed/failed/skipped）。
+   * started 时渲染 spinner；其余状态是静态分隔行。
+   */
+  status?: 'started' | 'completed' | 'failed' | 'skipped';
   /**
    * 片段按真实到达顺序（思考 / 正文 / 工具卡交错）。
    * 渲染层以它为准；下面的 text/processText/reasoning/tools 都是派生缓存。

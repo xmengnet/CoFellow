@@ -64,6 +64,9 @@ describe('SESSION_EVENT_KINDS', () => {
       'permission.settled',
       'question.settled',
       'plan.approval.settled',
+      // 压缩生命周期漏注册 = 手机端看不到「正在压缩」，只能等结果。
+      'context.compacting',
+      'context.compacted',
     ]) {
       expect(SESSION_EVENT_KINDS).toContain(kind);
     }
