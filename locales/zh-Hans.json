@@ -13686,5 +13686,134 @@
   "sessionPinnedToast": "已置顶会话",
   "@sessionPinnedToast": {},
   "sessionUnpinnedToast": "已取消置顶",
-  "@sessionUnpinnedToast": {}
+  "@sessionUnpinnedToast": {},
+  "fileManagerOpen": "打开",
+  "@fileManagerOpen": {
+    "description": "文件管理器：fileManagerOpen"
+  },
+  "fileManagerOpenDefault": "用默认应用打开",
+  "@fileManagerOpenDefault": {
+    "description": "文件管理器：fileManagerOpenDefault"
+  },
+  "fileManagerRevealInFileManager": "在文件管理器中显示",
+  "@fileManagerRevealInFileManager": {
+    "description": "文件管理器：fileManagerRevealInFileManager"
+  },
+  "fileManagerSaveAs": "另存为…",
+  "@fileManagerSaveAs": {
+    "description": "文件管理器：fileManagerSaveAs"
+  },
+  "fileManagerCopyPath": "复制路径",
+  "@fileManagerCopyPath": {
+    "description": "文件管理器：fileManagerCopyPath"
+  },
+  "fileManagerPathCopied": "已复制路径",
+  "@fileManagerPathCopied": {
+    "description": "文件管理器：fileManagerPathCopied"
+  },
+  "fileManagerWrapLines": "自动换行",
+  "@fileManagerWrapLines": {
+    "description": "文件管理器：fileManagerWrapLines"
+  },
+  "fileManagerMarkdownMode": "Markdown 视图",
+  "@fileManagerMarkdownMode": {
+    "description": "文件管理器：fileManagerMarkdownMode"
+  },
+  "fileManagerMarkdownPreview": "Markdown 预览",
+  "@fileManagerMarkdownPreview": {
+    "description": "文件管理器：fileManagerMarkdownPreview"
+  },
+  "fileManagerMarkdownSource": "源码",
+  "@fileManagerMarkdownSource": {
+    "description": "文件管理器：fileManagerMarkdownSource"
+  },
+  "fileManagerSearchPlaceholder": "搜索文件…",
+  "@fileManagerSearchPlaceholder": {
+    "description": "文件管理器：fileManagerSearchPlaceholder"
+  },
+  "fileManagerSearchEmpty": "没有匹配的文件",
+  "@fileManagerSearchEmpty": {
+    "description": "文件管理器：fileManagerSearchEmpty"
+  },
+  "fileManagerOpenWorkspaceRoot": "在文件管理器中打开目录",
+  "@fileManagerOpenWorkspaceRoot": {
+    "description": "文件管理器：fileManagerOpenWorkspaceRoot"
+  },
+  "fileManagerCopyWorkspacePath": "复制目录路径",
+  "@fileManagerCopyWorkspacePath": {
+    "description": "文件管理器：fileManagerCopyWorkspacePath"
+  },
+  "fileManagerGitOnlyChanges": "只看 Git 变更",
+  "@fileManagerGitOnlyChanges": {
+    "description": "文件管理器：fileManagerGitOnlyChanges"
+  },
+  "fileManagerRefresh": "刷新",
+  "@fileManagerRefresh": {
+    "description": "文件管理器：fileManagerRefresh"
+  },
+  "fileManagerToggleTree": "显示或隐藏目录",
+  "@fileManagerToggleTree": {
+    "description": "文件管理器：fileManagerToggleTree"
+  },
+  "fileManagerEmptyPreview": "从左侧目录或搜索结果中选择一个文件",
+  "@fileManagerEmptyPreview": {
+    "description": "文件管理器：fileManagerEmptyPreview"
+  },
+  "fileManagerNoWorkspace": "当前没有可浏览的工作区目录",
+  "@fileManagerNoWorkspace": {
+    "description": "文件管理器：fileManagerNoWorkspace"
+  },
+  "fileManagerDirReadFailed": "读取目录失败：{error}",
+  "@fileManagerDirReadFailed": {
+    "description": "文件管理器：fileManagerDirReadFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerTruncatedNotice": "文件较大，仅显示前 512KB 完整行（{count} 行）",
+  "@fileManagerTruncatedNotice": {
+    "description": "文件管理器：fileManagerTruncatedNotice",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "fileManagerBinaryNotice": "此文件不支持在侧栏预览，请用外部应用打开",
+  "@fileManagerBinaryNotice": {
+    "description": "文件管理器：fileManagerBinaryNotice"
+  },
+  "fileManagerFileReadFailed": "读取文件失败：{error}",
+  "@fileManagerFileReadFailed": {
+    "description": "文件管理器：fileManagerFileReadFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerSavedAs": "已保存到 {path}",
+  "@fileManagerSavedAs": {
+    "description": "文件管理器：fileManagerSavedAs",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerSaveFailed": "另存为失败：{error}",
+  "@fileManagerSaveFailed": {
+    "description": "文件管理器：fileManagerSaveFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerMissingNotice": "文件已被移动或删除，点击刷新目录或重新选择",
+  "@fileManagerMissingNotice": {
+    "description": "文件管理器：fileManagerMissingNotice"
+  }
 }

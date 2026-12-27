@@ -2890,5 +2890,134 @@
   "sessionPinnedToast": "Session pinned",
   "@sessionPinnedToast": {},
   "sessionUnpinnedToast": "Session unpinned",
-  "@sessionUnpinnedToast": {}
+  "@sessionUnpinnedToast": {},
+  "fileManagerOpen": "Open",
+  "@fileManagerOpen": {
+    "description": "File manager: fileManagerOpen"
+  },
+  "fileManagerOpenDefault": "Open with default app",
+  "@fileManagerOpenDefault": {
+    "description": "File manager: fileManagerOpenDefault"
+  },
+  "fileManagerRevealInFileManager": "Reveal in file manager",
+  "@fileManagerRevealInFileManager": {
+    "description": "File manager: fileManagerRevealInFileManager"
+  },
+  "fileManagerSaveAs": "Save As…",
+  "@fileManagerSaveAs": {
+    "description": "File manager: fileManagerSaveAs"
+  },
+  "fileManagerCopyPath": "Copy path",
+  "@fileManagerCopyPath": {
+    "description": "File manager: fileManagerCopyPath"
+  },
+  "fileManagerPathCopied": "Path copied",
+  "@fileManagerPathCopied": {
+    "description": "File manager: fileManagerPathCopied"
+  },
+  "fileManagerWrapLines": "Wrap long lines",
+  "@fileManagerWrapLines": {
+    "description": "File manager: fileManagerWrapLines"
+  },
+  "fileManagerMarkdownMode": "Markdown view",
+  "@fileManagerMarkdownMode": {
+    "description": "File manager: fileManagerMarkdownMode"
+  },
+  "fileManagerMarkdownPreview": "Markdown preview",
+  "@fileManagerMarkdownPreview": {
+    "description": "File manager: fileManagerMarkdownPreview"
+  },
+  "fileManagerMarkdownSource": "Source code",
+  "@fileManagerMarkdownSource": {
+    "description": "File manager: fileManagerMarkdownSource"
+  },
+  "fileManagerSearchPlaceholder": "Search files…",
+  "@fileManagerSearchPlaceholder": {
+    "description": "File manager: fileManagerSearchPlaceholder"
+  },
+  "fileManagerSearchEmpty": "No matching files",
+  "@fileManagerSearchEmpty": {
+    "description": "File manager: fileManagerSearchEmpty"
+  },
+  "fileManagerOpenWorkspaceRoot": "Open folder in file manager",
+  "@fileManagerOpenWorkspaceRoot": {
+    "description": "File manager: fileManagerOpenWorkspaceRoot"
+  },
+  "fileManagerCopyWorkspacePath": "Copy folder path",
+  "@fileManagerCopyWorkspacePath": {
+    "description": "File manager: fileManagerCopyWorkspacePath"
+  },
+  "fileManagerGitOnlyChanges": "Show Git changes only",
+  "@fileManagerGitOnlyChanges": {
+    "description": "File manager: fileManagerGitOnlyChanges"
+  },
+  "fileManagerRefresh": "Refresh",
+  "@fileManagerRefresh": {
+    "description": "File manager: fileManagerRefresh"
+  },
+  "fileManagerToggleTree": "Show or hide directory tree",
+  "@fileManagerToggleTree": {
+    "description": "File manager: fileManagerToggleTree"
+  },
+  "fileManagerEmptyPreview": "Select a file from the tree or search results",
+  "@fileManagerEmptyPreview": {
+    "description": "File manager: fileManagerEmptyPreview"
+  },
+  "fileManagerNoWorkspace": "No workspace directory to browse",
+  "@fileManagerNoWorkspace": {
+    "description": "File manager: fileManagerNoWorkspace"
+  },
+  "fileManagerDirReadFailed": "Failed to read directory: {error}",
+  "@fileManagerDirReadFailed": {
+    "description": "File manager: fileManagerDirReadFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerTruncatedNotice": "Large file: showing first 512KB of complete lines ({count} lines)",
+  "@fileManagerTruncatedNotice": {
+    "description": "File manager: fileManagerTruncatedNotice",
+    "placeholders": {
+      "count": {
+        "type": "Int"
+      }
+    }
+  },
+  "fileManagerBinaryNotice": "Preview not available for this file type; open it with an external app",
+  "@fileManagerBinaryNotice": {
+    "description": "File manager: fileManagerBinaryNotice"
+  },
+  "fileManagerFileReadFailed": "Failed to read file: {error}",
+  "@fileManagerFileReadFailed": {
+    "description": "File manager: fileManagerFileReadFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerSavedAs": "Saved to {path}",
+  "@fileManagerSavedAs": {
+    "description": "File manager: fileManagerSavedAs",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerSaveFailed": "Save As failed: {error}",
+  "@fileManagerSaveFailed": {
+    "description": "File manager: fileManagerSaveFailed",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileManagerMissingNotice": "File was moved or deleted; refresh the tree or select another file",
+  "@fileManagerMissingNotice": {
+    "description": "File manager: fileManagerMissingNotice"
+  }
 }

@@ -271,6 +271,8 @@ func (app *ChatApp) sidePaneContent(c *ui.Context) {
 		app.renderDiffView(c, activeTab)
 	case SidePaneTabFile:
 		app.renderFileView(c, activeTab)
+	case SidePaneTabFileManager:
+		app.renderFileManagerView(c, activeTab)
 	case SidePaneTabTerminal:
 		app.renderTerminalView(c, activeTab)
 	case SidePaneTabBashOutput:
@@ -318,10 +320,10 @@ func (app *ChatApp) renderSidePaneEmptyState(c *ui.Context) {
 			Open: app.OpenGitGraph,
 		},
 		{
-			Title: locales.SidePaneSurfaceFile(), Desc: locales.SidePaneSurfaceFileDesc(), Icon: lucide.FileText(), Key: "F",
-			Disabled: app.CurrentSession == nil,
+			Title: locales.SidePaneSurfaceFile(), Desc: locales.SidePaneSurfaceFileDesc(), Icon: lucide.FolderOpen(), Key: "F",
+			Disabled: app.composerWorkspaceRoot() == "",
 			Open: func() {
-				app.OpenFileTab("README.md", locales.SidePaneFilePlaceholder())
+				app.OpenFileManager()
 			},
 		},
 		{

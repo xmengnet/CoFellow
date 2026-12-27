@@ -41673,3 +41673,377 @@ func SessionUnpinnedToast() string { return In(i18n.Locale()).SessionUnpinnedToa
 func (msgs Messages) SessionUnpinnedToast() string {
 	return Catalog.Format(msgs.locale, "sessionUnpinnedToast", nil)
 }
+
+// FileManagerOpen says "打开"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerOpen
+func FileManagerOpen() string { return In(i18n.Locale()).FileManagerOpen() }
+
+// FileManagerOpen says "打开"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerOpen
+func (msgs Messages) FileManagerOpen() string {
+	return Catalog.Format(msgs.locale, "fileManagerOpen", nil)
+}
+
+// FileManagerOpenDefault says "用默认应用打开"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerOpenDefault
+func FileManagerOpenDefault() string { return In(i18n.Locale()).FileManagerOpenDefault() }
+
+// FileManagerOpenDefault says "用默认应用打开"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerOpenDefault
+func (msgs Messages) FileManagerOpenDefault() string {
+	return Catalog.Format(msgs.locale, "fileManagerOpenDefault", nil)
+}
+
+// FileManagerRevealInFileManager says "在文件管理器中显示"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerRevealInFileManager
+func FileManagerRevealInFileManager() string {
+	return In(i18n.Locale()).FileManagerRevealInFileManager()
+}
+
+// FileManagerRevealInFileManager says "在文件管理器中显示"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerRevealInFileManager
+func (msgs Messages) FileManagerRevealInFileManager() string {
+	return Catalog.Format(msgs.locale, "fileManagerRevealInFileManager", nil)
+}
+
+// FileManagerSaveAs says "另存为…"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerSaveAs
+func FileManagerSaveAs() string { return In(i18n.Locale()).FileManagerSaveAs() }
+
+// FileManagerSaveAs says "另存为…"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerSaveAs
+func (msgs Messages) FileManagerSaveAs() string {
+	return Catalog.Format(msgs.locale, "fileManagerSaveAs", nil)
+}
+
+// FileManagerCopyPath says "复制路径"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerCopyPath
+func FileManagerCopyPath() string { return In(i18n.Locale()).FileManagerCopyPath() }
+
+// FileManagerCopyPath says "复制路径"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerCopyPath
+func (msgs Messages) FileManagerCopyPath() string {
+	return Catalog.Format(msgs.locale, "fileManagerCopyPath", nil)
+}
+
+// FileManagerPathCopied says "已复制路径"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerPathCopied
+func FileManagerPathCopied() string { return In(i18n.Locale()).FileManagerPathCopied() }
+
+// FileManagerPathCopied says "已复制路径"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerPathCopied
+func (msgs Messages) FileManagerPathCopied() string {
+	return Catalog.Format(msgs.locale, "fileManagerPathCopied", nil)
+}
+
+// FileManagerWrapLines says "自动换行"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerWrapLines
+func FileManagerWrapLines() string { return In(i18n.Locale()).FileManagerWrapLines() }
+
+// FileManagerWrapLines says "自动换行"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerWrapLines
+func (msgs Messages) FileManagerWrapLines() string {
+	return Catalog.Format(msgs.locale, "fileManagerWrapLines", nil)
+}
+
+// FileManagerMarkdownMode says "Markdown 视图"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerMarkdownMode
+func FileManagerMarkdownMode() string { return In(i18n.Locale()).FileManagerMarkdownMode() }
+
+// FileManagerMarkdownMode says "Markdown 视图"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerMarkdownMode
+func (msgs Messages) FileManagerMarkdownMode() string {
+	return Catalog.Format(msgs.locale, "fileManagerMarkdownMode", nil)
+}
+
+// FileManagerMarkdownPreview says "Markdown 预览"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerMarkdownPreview
+func FileManagerMarkdownPreview() string { return In(i18n.Locale()).FileManagerMarkdownPreview() }
+
+// FileManagerMarkdownPreview says "Markdown 预览"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerMarkdownPreview
+func (msgs Messages) FileManagerMarkdownPreview() string {
+	return Catalog.Format(msgs.locale, "fileManagerMarkdownPreview", nil)
+}
+
+// FileManagerMarkdownSource says "源码"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerMarkdownSource
+func FileManagerMarkdownSource() string { return In(i18n.Locale()).FileManagerMarkdownSource() }
+
+// FileManagerMarkdownSource says "源码"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerMarkdownSource
+func (msgs Messages) FileManagerMarkdownSource() string {
+	return Catalog.Format(msgs.locale, "fileManagerMarkdownSource", nil)
+}
+
+// FileManagerSearchPlaceholder says "搜索文件…"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerSearchPlaceholder
+func FileManagerSearchPlaceholder() string { return In(i18n.Locale()).FileManagerSearchPlaceholder() }
+
+// FileManagerSearchPlaceholder says "搜索文件…"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerSearchPlaceholder
+func (msgs Messages) FileManagerSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "fileManagerSearchPlaceholder", nil)
+}
+
+// FileManagerSearchEmpty says "没有匹配的文件"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerSearchEmpty
+func FileManagerSearchEmpty() string { return In(i18n.Locale()).FileManagerSearchEmpty() }
+
+// FileManagerSearchEmpty says "没有匹配的文件"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerSearchEmpty
+func (msgs Messages) FileManagerSearchEmpty() string {
+	return Catalog.Format(msgs.locale, "fileManagerSearchEmpty", nil)
+}
+
+// FileManagerOpenWorkspaceRoot says "在文件管理器中打开目录"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerOpenWorkspaceRoot
+func FileManagerOpenWorkspaceRoot() string { return In(i18n.Locale()).FileManagerOpenWorkspaceRoot() }
+
+// FileManagerOpenWorkspaceRoot says "在文件管理器中打开目录"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerOpenWorkspaceRoot
+func (msgs Messages) FileManagerOpenWorkspaceRoot() string {
+	return Catalog.Format(msgs.locale, "fileManagerOpenWorkspaceRoot", nil)
+}
+
+// FileManagerCopyWorkspacePath says "复制目录路径"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerCopyWorkspacePath
+func FileManagerCopyWorkspacePath() string { return In(i18n.Locale()).FileManagerCopyWorkspacePath() }
+
+// FileManagerCopyWorkspacePath says "复制目录路径"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerCopyWorkspacePath
+func (msgs Messages) FileManagerCopyWorkspacePath() string {
+	return Catalog.Format(msgs.locale, "fileManagerCopyWorkspacePath", nil)
+}
+
+// FileManagerGitOnlyChanges says "只看 Git 变更"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerGitOnlyChanges
+func FileManagerGitOnlyChanges() string { return In(i18n.Locale()).FileManagerGitOnlyChanges() }
+
+// FileManagerGitOnlyChanges says "只看 Git 变更"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerGitOnlyChanges
+func (msgs Messages) FileManagerGitOnlyChanges() string {
+	return Catalog.Format(msgs.locale, "fileManagerGitOnlyChanges", nil)
+}
+
+// FileManagerRefresh says "刷新"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerRefresh
+func FileManagerRefresh() string { return In(i18n.Locale()).FileManagerRefresh() }
+
+// FileManagerRefresh says "刷新"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerRefresh
+func (msgs Messages) FileManagerRefresh() string {
+	return Catalog.Format(msgs.locale, "fileManagerRefresh", nil)
+}
+
+// FileManagerToggleTree says "显示或隐藏目录"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerToggleTree
+func FileManagerToggleTree() string { return In(i18n.Locale()).FileManagerToggleTree() }
+
+// FileManagerToggleTree says "显示或隐藏目录"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerToggleTree
+func (msgs Messages) FileManagerToggleTree() string {
+	return Catalog.Format(msgs.locale, "fileManagerToggleTree", nil)
+}
+
+// FileManagerEmptyPreview says "从左侧目录或搜索结果中选择一个文件"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerEmptyPreview
+func FileManagerEmptyPreview() string { return In(i18n.Locale()).FileManagerEmptyPreview() }
+
+// FileManagerEmptyPreview says "从左侧目录或搜索结果中选择一个文件"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerEmptyPreview
+func (msgs Messages) FileManagerEmptyPreview() string {
+	return Catalog.Format(msgs.locale, "fileManagerEmptyPreview", nil)
+}
+
+// FileManagerNoWorkspace says "当前没有可浏览的工作区目录"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerNoWorkspace
+func FileManagerNoWorkspace() string { return In(i18n.Locale()).FileManagerNoWorkspace() }
+
+// FileManagerNoWorkspace says "当前没有可浏览的工作区目录"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerNoWorkspace
+func (msgs Messages) FileManagerNoWorkspace() string {
+	return Catalog.Format(msgs.locale, "fileManagerNoWorkspace", nil)
+}
+
+// FileManagerDirReadFailed says "读取目录失败：{error}"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerDirReadFailed
+func FileManagerDirReadFailed(error string) string {
+	return In(i18n.Locale()).FileManagerDirReadFailed(error)
+}
+
+// FileManagerDirReadFailed says "读取目录失败：{error}"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerDirReadFailed
+func (msgs Messages) FileManagerDirReadFailed(error string) string {
+	return Catalog.Format(msgs.locale, "fileManagerDirReadFailed", map[string]any{"error": error})
+}
+
+// FileManagerTruncatedNotice says "文件较大，仅显示前 512KB 完整行（{count} 行）"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerTruncatedNotice
+func FileManagerTruncatedNotice(count int) string {
+	return In(i18n.Locale()).FileManagerTruncatedNotice(count)
+}
+
+// FileManagerTruncatedNotice says "文件较大，仅显示前 512KB 完整行（{count} 行）"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerTruncatedNotice
+func (msgs Messages) FileManagerTruncatedNotice(count int) string {
+	return Catalog.Format(msgs.locale, "fileManagerTruncatedNotice", map[string]any{"count": count})
+}
+
+// FileManagerBinaryNotice says "此文件不支持在侧栏预览，请用外部应用打开"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerBinaryNotice
+func FileManagerBinaryNotice() string { return In(i18n.Locale()).FileManagerBinaryNotice() }
+
+// FileManagerBinaryNotice says "此文件不支持在侧栏预览，请用外部应用打开"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerBinaryNotice
+func (msgs Messages) FileManagerBinaryNotice() string {
+	return Catalog.Format(msgs.locale, "fileManagerBinaryNotice", nil)
+}
+
+// FileManagerFileReadFailed says "读取文件失败：{error}"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerFileReadFailed
+func FileManagerFileReadFailed(error string) string {
+	return In(i18n.Locale()).FileManagerFileReadFailed(error)
+}
+
+// FileManagerFileReadFailed says "读取文件失败：{error}"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerFileReadFailed
+func (msgs Messages) FileManagerFileReadFailed(error string) string {
+	return Catalog.Format(msgs.locale, "fileManagerFileReadFailed", map[string]any{"error": error})
+}
+
+// FileManagerSavedAs says "已保存到 {path}"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerSavedAs
+func FileManagerSavedAs(path string) string { return In(i18n.Locale()).FileManagerSavedAs(path) }
+
+// FileManagerSavedAs says "已保存到 {path}"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerSavedAs
+func (msgs Messages) FileManagerSavedAs(path string) string {
+	return Catalog.Format(msgs.locale, "fileManagerSavedAs", map[string]any{"path": path})
+}
+
+// FileManagerSaveFailed says "另存为失败：{error}"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerSaveFailed
+func FileManagerSaveFailed(error string) string {
+	return In(i18n.Locale()).FileManagerSaveFailed(error)
+}
+
+// FileManagerSaveFailed says "另存为失败：{error}"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerSaveFailed
+func (msgs Messages) FileManagerSaveFailed(error string) string {
+	return Catalog.Format(msgs.locale, "fileManagerSaveFailed", map[string]any{"error": error})
+}
+
+// FileManagerMissingNotice says "文件已被移动或删除，点击刷新目录或重新选择"
+// in the language the app shows.
+//
+// 文件管理器：fileManagerMissingNotice
+func FileManagerMissingNotice() string { return In(i18n.Locale()).FileManagerMissingNotice() }
+
+// FileManagerMissingNotice says "文件已被移动或删除，点击刷新目录或重新选择"
+// in the language of msgs.
+//
+// 文件管理器：fileManagerMissingNotice
+func (msgs Messages) FileManagerMissingNotice() string {
+	return Catalog.Format(msgs.locale, "fileManagerMissingNotice", nil)
+}

@@ -255,6 +255,9 @@ type ChatApp struct {
 	// 切会话/切页签再回来不丢进度。sidePaneScrollTabID 是帧内正在渲染的页签。
 	sidePaneScrolls     map[string]*ui.ScrollState
 	sidePaneScrollTabID string
+	// fileManagerNavPrefs 按工作区根目录缓存「文件」页签目录栏的显隐/宽度偏好（跨启动持久化）。
+	fileManagerNavPrefs       map[string]fileManagerPrefEntry
+	fileManagerNavPrefsLoaded bool
 	// turnNavigator 是左缘问题导航轨的运行时状态（悬停格/活动格/轨道自身滚动）。
 	// 它只属于「当前显示的会话」，切会话时 reset，避免悬停与高亮跨会话继承。
 	turnNavigator turnNavigatorState

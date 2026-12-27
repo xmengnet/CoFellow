@@ -20,10 +20,12 @@ import (
 type SidePaneTabKind string
 
 const (
-	SidePaneTabChanges  SidePaneTabKind = "changes"  // 全局变更审查与 Git diff 列表 (Review)
-	SidePaneTabDiff     SidePaneTabKind = "diff"     // 单文件 Myers Diff 详细对比
-	SidePaneTabFile     SidePaneTabKind = "file"     // 代码/文件查看器 (Code/File Viewer)
-	SidePaneTabTerminal SidePaneTabKind = "terminal" // 终端命令执行与任务输出 (Terminal/Bash)
+	SidePaneTabChanges SidePaneTabKind = "changes" // 全局变更审查与 Git diff 列表 (Review)
+	SidePaneTabDiff    SidePaneTabKind = "diff"    // 单文件 Myers Diff 详细对比
+	SidePaneTabFile    SidePaneTabKind = "file"    // 代码/文件查看器 (Code/File Viewer)
+	// SidePaneTabFileManager 文件目录管理（目录树 + 文件预览），从目录中选择一个文件。
+	SidePaneTabFileManager SidePaneTabKind = "file-manager"
+	SidePaneTabTerminal    SidePaneTabKind = "terminal" // 终端命令执行与任务输出 (Terminal/Bash)
 	// SidePaneTabBashOutput 后台 bash 任务的实时输出。
 	// 与 Terminal Tab 的区别：Terminal 是一次已完成工具调用的静态快照，
 	// 这里按任务 ID 每帧向 BackgroundManager 取最新状态并回读输出文件尾部。
@@ -444,6 +446,8 @@ func (t *SidePaneTab) TabIcon() *ui.SVG {
 		return lucide.GitCommit()
 	case SidePaneTabFile:
 		return lucide.FileCode()
+	case SidePaneTabFileManager:
+		return lucide.FolderOpen()
 	case SidePaneTabTerminal, SidePaneTabBashOutput:
 		return lucide.Terminal()
 	case SidePaneTabPlan:
@@ -594,6 +598,7 @@ func (app *ChatApp) CloseSidePaneTab(id string) {
 	app.SidePaneTabs = append(app.SidePaneTabs[:idx], app.SidePaneTabs[idx+1:]...)
 	// 页签关了，它的滚动状态也一并回收，避免 map 随开关标签无限增长。
 	delete(app.sidePaneScrolls, app.sidePaneOwnerKey+"|"+id)
+	delete(app.sidePaneScrolls, app.sidePaneOwnerKey+"|fm-breadcrumb:"+id)
 
 	// 如果关闭的是当前选中的 Tab，重新选定相邻 Tab
 	if app.ActiveSidePaneTabID == id {
@@ -685,6 +690,10 @@ func (app *ChatApp) destroyActiveSidePaneWebViewsLocked() {
 		switch data := tab.Data.(type) {
 		case *FileTabData:
 			destroyFileTabWebViews(data)
+		case *FileManagerTabData:
+			if data.Preview != nil {
+				destroyFileTabWebViews(data.Preview)
+			}
 		case *BrowserTabData:
 			destroyBrowserTabView(data)
 		}
