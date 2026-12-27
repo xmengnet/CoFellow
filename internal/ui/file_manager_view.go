@@ -616,7 +616,7 @@ func (app *ChatApp) renderFileTreeRow(c *ui.Context, tk *theme.Tokens, data *Fil
 			if r.IsDir {
 				// 目录聚合用 ● 圆点提示后代有变更。
 				if s != FileGitIgnored {
-					display.Text(c, "●", display.TextProps{FontSize: 9}).TextColor(fileGitStatusColor(tk, s)).Shrink(0).Margin(0, 4)
+					display.Text(c, "●", display.TextProps{FontSize: FontCaption}).TextColor(fileGitStatusColor(tk, s)).Shrink(0).Margin(0, 4)
 				}
 			} else if s != FileGitIgnored {
 				display.Text(c, string(s), display.TextProps{FontSize: FontCaption}).TextColor(fileGitStatusColor(tk, s)).Shrink(0).Margin(0, 8, 0, 4)
