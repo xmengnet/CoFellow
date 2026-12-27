@@ -305,14 +305,14 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			workActionText(c, tk, locales.ToolCardTodo())
+			app.workActionText(c, tk, locales.ToolCardTodo())
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			workRowTitle(c, tk, inProgressItem, false)
+			app.workRowTitle(c, tk, inProgressItem, false)
 		})
 		workTrailing(c, func() {
 			display.Text(c, fmt.Sprintf("%d/%d", completedCount, len(todos)), display.TextProps{
-				FontSize: FontCaption,
+				FontSize: app.workMetaFontSize(),
 				Rows:     1,
 			}).TextColor(tk.TextTertiary)
 			workChevron(c, tk, tool.Expanded)
@@ -342,15 +342,15 @@ func (app *ChatApp) renderTodoListItem(c *ui.Context, tk *theme.Tokens, item Tod
 		case "in_progress":
 			// 正在进行中：高亮粗体 + 右箭头
 			display.Icon(c, lucide.ArrowRight(), display.IconProps{Size: 12}).TextColor(tk.Primary)
-			display.Text(c, item.Content, display.TextProps{FontSize: FontBody, Strong: true})
+			display.Text(c, item.Content, display.TextProps{FontSize: app.workFontSize(), Strong: true})
 		case "completed":
 			// 已完成：对勾 + 淡色
 			display.Icon(c, lucide.Check(), display.IconProps{Size: 12}).TextColor(tk.Success)
-			display.Text(c, item.Content, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+			display.Text(c, item.Content, display.TextProps{Type: display.TextSecondary, FontSize: app.workFontSize()})
 		default:
 			// 未开始待办：圆圈 + 常规
 			display.Icon(c, lucide.Circle(), display.IconProps{Size: 10}).TextColor(tk.TextTertiary)
-			display.Text(c, item.Content, display.TextProps{Type: display.TextSecondary, FontSize: FontBody})
+			display.Text(c, item.Content, display.TextProps{Type: display.TextSecondary, FontSize: app.workFontSize()})
 		}
 	})
 }
@@ -410,14 +410,14 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 				if isWrite {
 					badgeText = locales.ToolCardCreate()
 				}
-				workActionText(c, tk, badgeText)
+				app.workActionText(c, tk, badgeText)
 			})
 
 			ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
-				display.Text(c, fileName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+				display.Text(c, fileName, display.TextProps{FontSize: app.workFontSize(), Strong: true, Rows: 1}).
 					TextColor(tk.Text)
 				if dirPath != "" {
-					display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
+					display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 1}).
 						TextColor(tk.TextTertiary)
 				}
 			})
@@ -426,11 +426,11 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 			if add > 0 || del > 0 {
 				ui.Row(c).Shrink(0).Gap(4).Children(func() {
 					if add > 0 {
-						display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+						display.Text(c, fmt.Sprintf("+%d", add), display.TextProps{FontSize: app.workMetaFontSize(), Strong: true, Rows: 1}).
 							TextColor(tk.Success)
 					}
 					if del > 0 {
-						display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+						display.Text(c, fmt.Sprintf("-%d", del), display.TextProps{FontSize: app.workMetaFontSize(), Strong: true, Rows: 1}).
 							TextColor(tk.Error)
 					}
 				})
@@ -452,7 +452,7 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 		sideBtn.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 				display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).TextColor(tk.TextTertiary)
-				display.Text(c, locales.ToolCardPreviewInSidePane(), display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(tk.TextTertiary)
+				display.Text(c, locales.ToolCardPreviewInSidePane(), display.TextProps{FontSize: app.workMetaFontSize(), Rows: 1}).TextColor(tk.TextTertiary)
 			})
 		})
 		if sideBtn.Clicked() {
@@ -541,15 +541,15 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			// 原色类型图标：截图/脚本/源码一眼可分。
 			renderFileTypeIcon(c, fullPath, fileIconSizeCard)
-			workActionText(c, tk, locales.ToolCardView())
+			app.workActionText(c, tk, locales.ToolCardView())
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
 			// 文件名先占位、不参与压缩；目录是次要信息，超宽时由它截断。
-			display.Text(c, fileName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+			display.Text(c, fileName, display.TextProps{FontSize: app.workFontSize(), Strong: true, Rows: 1}).
 				TextColor(tk.Text).Shrink(0)
 			if dirPath != "" {
-				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption, Rows: 1}).
+				display.Text(c, dirPath, display.TextProps{Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 1}).
 					TextColor(tk.TextTertiary).Grow(1).Basis(0).MinWidth(0)
 			}
 		})
@@ -596,11 +596,11 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			workActionText(c, tk, title)
+			app.workActionText(c, tk, title)
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true})
+			display.Text(c, query, display.TextProps{Type: display.TextSecondary, FontSize: app.workFontSize(), Rows: 1, Code: true})
 		})
 
 		// 状态收进固定右槽：完成是弱色对勾，运行中是旋转 loader，
@@ -728,10 +728,10 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		summary.Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			display.Text(c, locales.ToolCardWebSearch(), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+			display.Text(c, locales.ToolCardWebSearch(), display.TextProps{FontSize: app.workFontSize(), Strong: true, Rows: 1})
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 				display.Text(c, parsed.Query, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontBody, Rows: 1, Code: true,
+					Type: display.TextSecondary, FontSize: app.workFontSize(), Rows: 1, Code: true,
 				})
 			})
 			if parsed.Source != "" {
@@ -739,7 +739,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 			}
 			if len(parsed.Candidates) > 0 {
 				display.Text(c, locales.ToolCardResultCount(len(parsed.Candidates)), display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+					Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 1,
 				}).Shrink(0)
 			}
 			display.Tag(c, statusLabel, display.TagProps{Size: theme.Small, Color: statusColor}).Shrink(0)
@@ -755,7 +755,7 @@ func (app *ChatApp) renderWebSearchResultsCard(c *ui.Context, tk *theme.Tokens, 
 		if parsed.Notice != "" && len(parsed.Candidates) == 0 {
 			ui.Row(c).FillWidth().Padding(0, 8).Children(func() {
 				display.Text(c, parsed.Notice, display.TextProps{
-					FontSize: FontCaption, Type: display.TextSecondary, Rows: 3,
+					FontSize: app.workMetaFontSize(), Type: display.TextSecondary, Rows: 3,
 				})
 			})
 		}
@@ -803,13 +803,13 @@ func (app *ChatApp) renderWebSearchCandidate(c *ui.Context, tk *theme.Tokens, in
 	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			display.Text(c, fmt.Sprintf("%d", index), display.TextProps{
-				FontSize: FontCaption, Strong: true,
+				FontSize: app.workMetaFontSize(), Strong: true,
 			}).TextColor(tk.TextTertiary).Shrink(0)
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-				display.Text(c, title, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
+				display.Text(c, title, display.TextProps{FontSize: app.workFontSize(), Strong: true, Rows: 1})
 			})
 			display.Text(c, host, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+				Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 1,
 			}).TextColor(tk.TextQuaternary).Shrink(0)
 			display.Icon(c, lucide.ExternalLink(), display.IconProps{Size: 11}).
 				TextColor(tk.TextQuaternary).Shrink(0)
@@ -817,7 +817,7 @@ func (app *ChatApp) renderWebSearchCandidate(c *ui.Context, tk *theme.Tokens, in
 		if candidate.Snippet != "" {
 			ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).Padding(0, 0, 0, 16).Children(func() {
 				display.Text(c, candidate.Snippet, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontCaption, Rows: 2,
+					Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 2,
 				}).Grow(1).TextAlign(ui.Start)
 			})
 		}
@@ -870,10 +870,10 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 			summary.Children(func() {
 				display.Icon(c, lucide.Globe(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextTertiary)
-				display.Text(c, locales.ToolCardReadWebPage(), display.TextProps{FontSize: FontBody, Strong: true, Rows: 1})
+				display.Text(c, locales.ToolCardReadWebPage(), display.TextProps{FontSize: app.workFontSize(), Strong: true, Rows: 1})
 				ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 					display.Text(c, displayHost, display.TextProps{
-						Type: display.TextSecondary, FontSize: FontSmall, Rows: 1, Code: true,
+						Type: display.TextSecondary, FontSize: app.workFontSize(), Rows: 1, Code: true,
 					})
 				})
 				display.Tag(c, statusLabel, display.TagProps{Size: theme.Small, Color: statusColor}).Shrink(0)
@@ -893,7 +893,7 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 						display.Icon(c, lucide.PanelRightOpen(), display.IconProps{Size: 12}).
 							TextColor(tk.TextSecondary)
 						display.Text(c, locales.ToolCardViewContent(), display.TextProps{
-							Type: display.TextSecondary, FontSize: FontCaption, Rows: 1,
+							Type: display.TextSecondary, FontSize: app.workMetaFontSize(), Rows: 1,
 						})
 					})
 				})
@@ -912,7 +912,7 @@ func (app *ChatApp) renderWebFetchCard(c *ui.Context, tk *theme.Tokens, tool *To
 						content = fmt.Sprintf("[WebFetch] %s\n\nURL: %s", strings.TrimSpace(tool.Output), targetURL)
 					}
 					display.Text(c, content, display.TextProps{
-						Type: display.TextSecondary, FontSize: FontSmall,
+						Type: display.TextSecondary, FontSize: app.workFontSize(),
 					}).Selectable()
 				})
 			})
@@ -984,23 +984,23 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 				TextColor(tk.TextTertiary)
 			if desc != "" {
 				display.Text(c, terminalActionLabel(tool.State), display.TextProps{
-					FontSize: FontCaption, Rows: 1,
+					FontSize: app.workFontSize(), Rows: 1,
 				}).TextColor(tk.TextTertiary)
 			} else {
-				workActionText(c, tk, locales.ToolCardTerminal())
+				app.workActionText(c, tk, locales.ToolCardTerminal())
 			}
 		})
 
 		if desc != "" {
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-				workRowTitle(c, tk, desc, false)
+				app.workRowTitle(c, tk, desc, false)
 			})
 		} else {
 			// 中间动态命令行：Grow(1).MinWidth(0).Clip()，自适应剩余宽度并单行截断
 			ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 				display.Text(c, "$ "+cmd, display.TextProps{
 					Type:     display.TextSecondary,
-					FontSize: FontSmall,
+					FontSize: app.workFontSize(),
 					Rows:     1,
 					Code:     true,
 				})
@@ -1152,7 +1152,7 @@ func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *To
 				display.Icon(c, lucide.Terminal(), display.IconProps{Size: display.IconSmall}).
 					TextColor(tk.TextTertiary)
 				display.Text(c, label, display.TextProps{
-					FontSize: FontCaption,
+					FontSize: app.workMetaFontSize(),
 					Rows:     1,
 				}).TextColor(tk.TextTertiary)
 			})
@@ -1166,7 +1166,7 @@ func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *To
 			}
 			copyBtn.Children(func() {
 				display.Icon(c, lucide.Copy(), display.IconProps{Size: 11}).TextColor(tk.TextSecondary)
-				ui.Text(c, locales.ToolCardCopy()).FontSize(FontCaption).TextColor(tk.TextSecondary)
+				ui.Text(c, locales.ToolCardCopy()).FontSize(app.workMetaFontSize()).TextColor(tk.TextSecondary)
 			})
 			if copyBtn.Clicked() {
 				c.WriteClipboard(cmd + "\n" + output)
@@ -1216,11 +1216,11 @@ func (app *ChatApp) renderTerminalBody(c *ui.Context, tk *theme.Tokens, tool *To
 					}
 					trigger.Children(func() {
 						chevron := display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconInherit}).
-							FontSize(FontSmall).TextColor(iconColor)
+							FontSize(app.workMetaFontSize()).TextColor(iconColor)
 						if tool.CommandOpen {
 							chevron.Rotate(180)
 						}
-						display.Text(c, view.toggleLabel, display.TextProps{FontSize: FontSmall}).
+						display.Text(c, view.toggleLabel, display.TextProps{FontSize: app.workMetaFontSize()}).
 							TextColor(textColor)
 					})
 					if trigger.Clicked() {

@@ -184,16 +184,34 @@ func collapsiblePanel(c *ui.Context, open bool, progress float32, fn func()) ui.
 	return inner
 }
 
+// workFontSize 是过程区主文本字号：与正文同号。
+//
+// 层级靠颜色与字重表达，不靠逐级缩小字号：改造前轮级 13 / 组级 12 / 单条 11-12
+// 一路缩下去，和 14px 正文并排时显得又小又碎，用户反馈「不协调」。
+func (app *ChatApp) workFontSize() float32 {
+	return app.chatFontSize()
+}
+
+// workMetaFontSize 是过程区次要元数据字号（目录、计数、徽标、预览提示），
+// 比主文本小一档，但不低于 Caption，避免小字糊成一团。
+func (app *ChatApp) workMetaFontSize() float32 {
+	if size := app.chatFontSize() - 2; size > FontCaption {
+		return size
+	}
+	return FontCaption
+}
+
 // workActionText 是行首的动作词（已执行 / 查阅 / 正则搜索）。
-// 它比标题低一级：动作词只是分类，标题才是用户要读的内容。
-func workActionText(c *ui.Context, tk *theme.Tokens, text string) {
-	display.Text(c, text, display.TextProps{FontSize: FontCaption, Rows: 1}).
+// 它比标题低一级：动作词只是分类，标题才是用户要读的内容；层级用颜色区分，
+// 字号与标题一致，仅靠颜色区分主次。
+func (app *ChatApp) workActionText(c *ui.Context, tk *theme.Tokens, text string) {
+	display.Text(c, text, display.TextProps{FontSize: app.workFontSize(), Rows: 1}).
 		TextColor(tk.TextTertiary)
 }
 
 // workRowTitle 是行内主标题。
-func workRowTitle(c *ui.Context, tk *theme.Tokens, text string, strong bool) {
-	display.Text(c, text, display.TextProps{FontSize: FontSmall, Strong: strong, Rows: 1}).
+func (app *ChatApp) workRowTitle(c *ui.Context, tk *theme.Tokens, text string, strong bool) {
+	display.Text(c, text, display.TextProps{FontSize: app.workFontSize(), Strong: strong, Rows: 1}).
 		TextColor(tk.TextSecondary)
 }
 
