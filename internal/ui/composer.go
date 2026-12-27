@@ -210,6 +210,11 @@ func (app *ChatApp) composerCard(c *ui.Context, cardWidth float32, isDraft bool)
 			if ranges := composerHighlightRanges(app.Input, tk); len(ranges) > 0 {
 				in.TextRanges(ranges...)
 			}
+			// 语音输入的临时尾部用次要色：已定稿前缀保持正文色，只有还在变的
+			// 尾部变浅，用户一眼看出「这段还会被最终结果替换」。
+			if r, ok := app.voiceInterimRange(tk); ok {
+				in.TextRanges(r)
+			}
 
 			if isDraft {
 				in.AutoFocus()
@@ -1704,6 +1709,25 @@ func (app *ChatApp) handleComposerShortcuts(c *ui.Context) {
 	// 循环权限档位（默认 Ctrl+Shift+M，支持自定义快捷键）
 	if app.matchShortcut(c, config.ShortcutCyclePermission) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM) {
 		app.cyclePermissionMode()
+		return
+	}
+
+	// 语音输入开关（默认 Mod+Shift+D，支持自定义快捷键）：空闲开始、录音中结束。
+	if app.VoiceEnabled() && app.matchShortcut(c, config.ShortcutToggleVoiceInput) {
+		app.ToggleVoiceInput()
+	}
+}
+
+// ToggleVoiceInput 按当前状态切换语音输入：空闲开始录音，录音中结束并转写。
+func (app *ChatApp) ToggleVoiceInput() {
+	app.mu.Lock()
+	phase := app.voice.Phase
+	app.mu.Unlock()
+	switch phase {
+	case voiceIdle:
+		app.StartVoiceRecording()
+	case voiceRecording:
+		app.StopVoiceRecording()
 	}
 }
 

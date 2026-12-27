@@ -31,6 +31,7 @@ const (
 	ShortcutCycleThoughtLevel = "cycleThoughtLevel"
 	ShortcutCyclePermission   = "cyclePermissionMode"
 	ShortcutSendPrompt        = "sendPrompt"
+	ShortcutToggleVoiceInput  = "toggleVoiceInput"
 )
 
 // DefaultShortcutCommands 返回全部内置快捷键命令定义
@@ -115,6 +116,13 @@ func DefaultShortcutCommands() []ShortcutCommand {
 			Description: "提交当前输入框中的消息内容",
 			Category:    ShortcutCategoryComposer,
 			Default:     "enter",
+		},
+		{
+			ID:          ShortcutToggleVoiceInput,
+			Title:       "语音输入",
+			Description: "开始或结束语音输入（需先配置语音模型）",
+			Category:    ShortcutCategoryComposer,
+			Default:     "mod+shift+d",
 		},
 	}
 }

@@ -6204,6 +6204,26 @@ func (msgs Messages) ComposerVoiceTranscribingCancel() string {
 	return Catalog.Format(msgs.locale, "composerVoiceTranscribingCancel", nil)
 }
 
+// ComposerVoiceCancelLabel says "取消语音输入"
+// in the language the app shows.
+func ComposerVoiceCancelLabel() string { return In(i18n.Locale()).ComposerVoiceCancelLabel() }
+
+// ComposerVoiceCancelLabel says "取消语音输入"
+// in the language of msgs.
+func (msgs Messages) ComposerVoiceCancelLabel() string {
+	return Catalog.Format(msgs.locale, "composerVoiceCancelLabel", nil)
+}
+
+// ComposerVoiceCancelTip says "取消并删除已识别的文字"
+// in the language the app shows.
+func ComposerVoiceCancelTip() string { return In(i18n.Locale()).ComposerVoiceCancelTip() }
+
+// ComposerVoiceCancelTip says "取消并删除已识别的文字"
+// in the language of msgs.
+func (msgs Messages) ComposerVoiceCancelTip() string {
+	return Catalog.Format(msgs.locale, "composerVoiceCancelTip", nil)
+}
+
 // ComposerVoiceRecordFailed says "录音失败：{error}"
 // in the language the app shows.
 //

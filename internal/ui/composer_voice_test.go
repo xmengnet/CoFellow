@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/ui/themeutil"
 	"liyp.cc/cofellow/internal/voice"
 )
 
@@ -54,8 +55,9 @@ func TestFinishVoiceSuccessInsertsAtCaret(t *testing.T) {
 	if app.Input != "先写一半 语音转出来的文字" {
 		t.Fatalf("Input = %q", app.Input)
 	}
-	if !app.pendingCaretSet || app.pendingCaret != len(app.Input) {
-		t.Fatalf("caret = %d set=%v, want end of input", app.pendingCaret, app.pendingCaretSet)
+	// pendingCaret 与 SetTextSelection 同为 rune 下标（中文下字节数 ≠ rune 数）。
+	if !app.pendingCaretSet || app.pendingCaret != len([]rune(app.Input)) {
+		t.Fatalf("caret = %d set=%v, want end of input (%d runes)", app.pendingCaret, app.pendingCaretSet, len([]rune(app.Input)))
 	}
 	if app.voice.Phase != voiceIdle {
 		t.Fatalf("phase = %v, want idle", app.voice.Phase)
@@ -177,5 +179,111 @@ func TestFormatVoiceDurationUsesSeconds(t *testing.T) {
 		if got := formatVoiceDuration(seconds); got != want {
 			t.Errorf("formatVoiceDuration(%d) = %q, want %q", seconds, got, want)
 		}
+	}
+}
+
+// TestWriteVoiceRangeInsertsAtAnchor 守住首个识别结果插到录音开始时的光标位置，
+// 且区间与光标都落在语音文字末尾。
+func TestWriteVoiceRangeInsertsAtAnchor(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Input = "前缀"
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = len([]rune("前缀"))
+	app.voice.AnchorPrefix = "前缀"
+	app.voice.LastKnownInput = app.Input
+
+	if !app.writeVoiceRangeLocked("你好", "世界") {
+		t.Fatal("writeVoiceRangeLocked returned false")
+	}
+	if app.Input != "前缀你好世界" {
+		t.Fatalf("Input = %q", app.Input)
+	}
+	if app.voice.Start != 2 || app.voice.End != 6 || app.voice.CommittedLen != 2 {
+		t.Fatalf("region = [%d,%d) committed=%d", app.voice.Start, app.voice.End, app.voice.CommittedLen)
+	}
+	if app.pendingCaret != 6 {
+		t.Fatalf("caret = %d, want 6", app.pendingCaret)
+	}
+}
+
+// TestWriteVoiceRangeReplacesInterim 守住后续结果整体替换临时尾部，不追加。
+func TestWriteVoiceRangeReplacesInterim(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = 0
+	app.voice.AnchorPrefix = ""
+	app.voice.LastKnownInput = ""
+
+	app.writeVoiceRangeLocked("你好", "世")
+	app.writeVoiceRangeLocked("你好", "世界。")
+	if app.Input != "你好世界。" {
+		t.Fatalf("Input = %q, want 你好世界。", app.Input)
+	}
+	if app.voice.CommittedLen != 2 {
+		t.Fatalf("CommittedLen = %d, want 2", app.voice.CommittedLen)
+	}
+}
+
+// TestVoiceInterimRangeColorsTail 守住临时尾部（committed 之后）被标为浅色区间。
+func TestVoiceInterimRangeColorsTail(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = 0
+	app.voice.AnchorPrefix = ""
+	app.voice.LastKnownInput = ""
+	app.writeVoiceRangeLocked("你好", "世界")
+
+	r, ok := app.voiceInterimRange(themeutil.Of(nil))
+	if !ok {
+		t.Fatal("interim range missing")
+	}
+	if r.Start != 2 || r.End != 4 {
+		t.Fatalf("interim range = [%d,%d), want [2,4)", r.Start, r.End)
+	}
+}
+
+// TestVoiceUserEditStopsWriting 守住用户改到语音文字本身后不再覆盖（保留用户版本）。
+func TestVoiceUserEditStopsWriting(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = 0
+	app.voice.AnchorPrefix = ""
+	app.voice.LastKnownInput = ""
+	app.writeVoiceRangeLocked("你好", "")
+
+	// 用户把「你好」改成「您好」。
+	app.Input = "您好"
+	if app.writeVoiceRangeLocked("你好世界", "") {
+		t.Fatal("should refuse to overwrite after user edit")
+	}
+	if app.Input != "您好" {
+		t.Fatalf("Input = %q, want user version 您好", app.Input)
+	}
+	if !app.voice.UserTookOver {
+		t.Fatal("UserTookOver should be set")
+	}
+}
+
+// TestClearVoiceRangeRemovesText 守住取消时删除已写入的语音文字。
+func TestClearVoiceRangeRemovesText(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.Input = "保留"
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = len([]rune("保留"))
+	app.voice.AnchorPrefix = "保留"
+	app.voice.LastKnownInput = app.Input
+	app.writeVoiceRangeLocked("语音", "")
+
+	app.clearVoiceRangeLocked()
+	if app.Input != "保留" {
+		t.Fatalf("Input = %q, want 保留", app.Input)
+	}
+	if app.voice.Active {
+		t.Fatal("voice region should be inactive after clear")
 	}
 }

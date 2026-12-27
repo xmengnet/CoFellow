@@ -2119,6 +2119,8 @@
     "description": "正在转写按钮。"
   },
   "composerVoiceTranscribingCancel": "正在转写，点击取消",
+  "composerVoiceCancelLabel": "取消语音输入",
+  "composerVoiceCancelTip": "取消并删除已识别的文字",
   "@composerVoiceTranscribingCancel": {
     "description": "正在转写提示。"
   },

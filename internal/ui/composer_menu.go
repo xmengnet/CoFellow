@@ -626,6 +626,11 @@ func (app *ChatApp) handleComposerKey(k ui.TextKey) bool {
 		}
 	}
 
+	// 录音中按 Escape：取消录音并删除已写入的临时语音文字。
+	if k.Key == ui.KeyEscape && k.Mods == 0 && app.cancelVoiceIfRecording() {
+		return true
+	}
+
 	// 发送键语义由「设置 → 常规 → 消息输入 → 使用 Ctrl+Enter 发送」决定：
 	//   - 关闭（默认）：Enter 发送，Shift+Enter 换行；
 	//   - 开启：Ctrl/Cmd+Enter 发送，单独 Enter 交给编辑器换行。
@@ -634,6 +639,11 @@ func (app *ChatApp) handleComposerKey(k ui.TextKey) bool {
 	isCmdEnter := k.Key == ui.KeyEnter && (k.Mods&ui.Cmd != 0 || k.Mods&ui.Ctrl != 0)
 	isPlainEnter := k.Key == ui.KeyEnter && k.Mods == 0 && !app.CtrlEnterSend
 	if isPlainEnter || isCmdEnter {
+		// 录音中按发送：先等最终定稿写回输入框，再按当时内容发送。
+		if app.voiceRecordingActive() {
+			app.submitAfterVoice()
+			return true
+		}
 		text := strings.TrimSpace(k.Text())
 		if text != "" {
 			k.SetText("")

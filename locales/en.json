@@ -436,6 +436,8 @@
   "composerVoiceStopAndTranscribe": "Click to stop and transcribe",
   "composerVoiceTranscribing": "Transcribing",
   "composerVoiceTranscribingCancel": "Transcribing; click to cancel",
+  "composerVoiceCancelLabel": "Cancel voice input",
+  "composerVoiceCancelTip": "Cancel and remove the recognized text",
   "composerVoiceRecordFailed": "Recording failed: {error}",
   "composerVoiceNoModel": "No voice model configured",
   "composerVoiceFailed": "Voice input failed",
