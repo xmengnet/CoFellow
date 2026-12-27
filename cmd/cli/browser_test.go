@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 )
 
 // 参数解析：会话、headed、cdp、launch-arg、no-mute-audio、full、submit。
@@ -62,5 +63,32 @@ func TestNormalizeCDP(t *testing.T) {
 		if got := normalizeCDP(in); got != want {
 			t.Errorf("normalizeCDP(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// watchdog 子命令由 StartWatchdog 以 `browser watchdog <session> <timeout>`
+// 拉起：会话名与空闲时长都是位置参数。若误读 --session（默认 default），
+// 命名会话的 watchdog 会去盯 default，命名会话永远不会被空闲回收。
+func TestWatchdogTarget(t *testing.T) {
+	opts, err := parseBrowserOptions([]string{"work", "90s"})
+	if err != nil {
+		t.Fatalf("parseBrowserOptions: %v", err)
+	}
+	session, timeout := watchdogTarget(opts)
+	if session != "work" {
+		t.Fatalf("watchdog session = %q, want work", session)
+	}
+	if timeout != 90*time.Second {
+		t.Fatalf("watchdog timeout = %v, want 90s", timeout)
+	}
+
+	// 只给会话名时，空闲时长退回默认值。
+	opts, err = parseBrowserOptions([]string{"work"})
+	if err != nil {
+		t.Fatalf("parseBrowserOptions: %v", err)
+	}
+	session, timeout = watchdogTarget(opts)
+	if session != "work" || timeout != browserIdleTimeout {
+		t.Fatalf("watchdog target = (%q, %v), want (work, %v)", session, timeout, browserIdleTimeout)
 	}
 }

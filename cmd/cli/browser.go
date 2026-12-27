@@ -225,14 +225,28 @@ const browserIdleTimeout = 3 * time.Minute
 
 // runBrowserWatchdog 是 open 之后拉起的后台空闲回收进程。
 func runBrowserWatchdog(opts *browserOptions) int {
+	session, timeout := watchdogTarget(opts)
+	browser.Watchdog(session, timeout)
+	return 0
+}
+
+// watchdogTarget 解析 watchdog 子命令的会话名与空闲时长。
+//
+// StartWatchdog 以 `browser watchdog <session> <timeout>` 拉起本进程，
+// 两个值都是位置参数；不能读 opts.Session（它只由 --session 设置，默认 default），
+// 否则命名会话的 watchdog 会去盯 default，命名会话永远不会被回收。
+func watchdogTarget(opts *browserOptions) (string, time.Duration) {
+	session := opts.Session
 	timeout := browserIdleTimeout
 	if len(opts.Positional) > 0 {
-		if d, err := time.ParseDuration(opts.Positional[0]); err == nil {
+		session = opts.Positional[0]
+	}
+	if len(opts.Positional) > 1 {
+		if d, err := time.ParseDuration(opts.Positional[1]); err == nil {
 			timeout = d
 		}
 	}
-	browser.Watchdog(opts.Session, timeout)
-	return 0
+	return session, timeout
 }
 
 // runBrowserAction 在已有会话上执行动作。
