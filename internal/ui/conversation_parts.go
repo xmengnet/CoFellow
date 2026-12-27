@@ -63,7 +63,7 @@ func (app *ChatApp) renderWorkingStatusRow(c *ui.Context, m *ChatMessageItem) {
 		})
 		display.Text(c, label, display.TextProps{
 			Type:     display.TextSecondary,
-			FontSize: FontSmall,
+			FontSize: app.workFontSize(),
 		})
 	})
 }
@@ -266,20 +266,20 @@ func (app *ChatApp) renderFoldedSection(c *ui.Context, m *ChatMessageItem, fold 
 		row := workRowStatic(c, "Work history")
 		row.Children(func() {
 			display.Text(c, fold.Label, display.TextProps{
-				FontSize: FontBody,
+				FontSize: app.workFontSize(),
 				Strong:   true,
-			}).TextColor(tk.TextSecondary)
+			}).TextColor(tk.Text)
 		})
 		progress = 1
 	} else {
 		trigger := workRowAnimated(c, tk, "Toggle work history", false, fold.Open, func(p float32) {
 			progress = p
-			// 折叠标题是这一段的主语，用 13px 中等字重压住组头的 12px；
-			// 改造前它比下面的工具行还小，层级是反的。
+			// 折叠标题是这一段的主语：与正文同号 + 中等字重 + 主文字色，
+			// 压住组头与单条行；层级靠字重与颜色，不再靠比正文更小的字号。
 			display.Text(c, fold.Label, display.TextProps{
-				FontSize: FontBody,
+				FontSize: app.workFontSize(),
 				Strong:   true,
-			}).TextColor(tk.TextSecondary)
+			}).TextColor(tk.Text)
 			// 轮级标题是「一句摘要」而不是带状态的行：箭头紧跟文字，
 			// 不要像分组头那样被推到整行最右端。
 			workChevronAt(c, tk, 90*p)
@@ -330,7 +330,7 @@ func (app *ChatApp) renderWorkGroup(c *ui.Context, m *ChatMessageItem, item Work
 		progress = p
 		display.Icon(c, workCategoryIcon(category), display.IconProps{Size: display.IconSmall}).
 			TextColor(workCategoryTone(tk, category))
-		display.Text(c, statistics, display.TextProps{FontSize: FontSmall, Strong: true}).
+		display.Text(c, statistics, display.TextProps{FontSize: app.workFontSize(), Strong: true}).
 			TextColor(tk.Text)
 		ui.Spacer(c)
 		workTrailing(c, func() {
@@ -385,12 +385,12 @@ func (app *ChatApp) renderFoldedErrorSummary(c *ui.Context, tk *theme.Tokens, m 
 	ui.Column(c).Gap(2).Children(func() {
 		if title != "" {
 			display.Text(c, title, display.TextProps{
-				FontSize: FontCaption, Strong: true,
+				FontSize: app.workMetaFontSize(), Strong: true,
 			}).TextColor(tk.ErrorText)
 		}
 		if summary != "" {
 			display.Text(c, summary, display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
+				Type: display.TextSecondary, FontSize: app.workMetaFontSize(),
 			}).Selectable()
 		}
 	})
@@ -441,12 +441,12 @@ func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
 		}
 		trigger.Children(func() {
 			display.Icon(c, lucide.BookOpen(), display.IconProps{Size: display.IconInherit}).
-				FontSize(FontSmall).TextColor(iconColor)
+				FontSize(app.workFontSize()).TextColor(iconColor)
 			display.Text(c, label, display.TextProps{
-				FontSize: FontSmall,
+				FontSize: app.workFontSize(),
 			}).TextColor(textColor)
 			chevron := display.Icon(c, lucide.ChevronRight(), display.IconProps{Size: display.IconInherit}).
-				FontSize(FontSmall).TextColor(iconColor)
+				FontSize(app.workFontSize()).TextColor(iconColor)
 			if recall.Open {
 				chevron.Rotate(90)
 			}
@@ -475,7 +475,7 @@ func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					display.Text(c, title, display.TextProps{
-						FontSize: FontSmall,
+						FontSize: app.workFontSize(),
 						Strong:   true,
 						Rows:     1,
 					}).TextColor(tk.Text)
@@ -489,13 +489,13 @@ func (app *ChatApp) renderMemoryRecallPart(c *ui.Context, p MessagePart) {
 				if desc != "" {
 					display.Text(c, desc, display.TextProps{
 						Type:     display.TextSecondary,
-						FontSize: FontCaption,
+						FontSize: app.workMetaFontSize(),
 						Rows:     2,
 					})
 				} else if fn != "" && fn != title {
 					display.Text(c, fn, display.TextProps{
 						Type:     display.TextSecondary,
-						FontSize: FontCaption,
+						FontSize: app.workMetaFontSize(),
 						Rows:     1,
 					})
 				}

@@ -1455,35 +1455,73 @@ func (app *ChatApp) canDeleteMessageFrom(m *ChatMessageItem) bool {
 	return app.transcriptIndexOf(m) >= 0
 }
 
+// deletingMessageEmptiesSessionLocked 判断从 m 处删除后会话是否不再有任何真实
+// 用户轮次（调用方持 app.mu）。是则删除动作应升级为「删除整个会话」。
+//
+// 用「目标之前没有真实用户轮次」而不是「目标下标 == 0」：会话开头可能先有
+// synthetic 公告（唤醒轮通知、动态上下文），它们不渲染成用户气泡，只按位置
+// 判断会留下一个点进去什么都没有的空壳会话。
+func (app *ChatApp) deletingMessageEmptiesSessionLocked(m *ChatMessageItem) bool {
+	if app.CurrentSession == nil {
+		return false
+	}
+	at := app.resolveUserMessageIndexLocked(m)
+	if at < 0 {
+		return false
+	}
+	return session.CountUserTurns(app.CurrentSession.Messages[:at]) == 0
+}
+
 // requestDeleteMessage 打开「删除这条及后续」的二次确认框。
 func (app *ChatApp) requestDeleteMessage(m *ChatMessageItem) {
 	if !app.canDeleteMessageFrom(m) {
 		return
 	}
+	app.mu.Lock()
+	// 删掉后会话不再有真实用户轮次时，按「删掉整个会话」处理，确认框也换成
+	// 删除任务的措辞，避免用户以为只是清空对话。
+	whole := app.deletingMessageEmptiesSessionLocked(m)
 	app.deleteMessageTarget = m
+	app.deleteMessageWholeSession = whole
 	app.DeleteMessageConfirmOpen = true
+	app.mu.Unlock()
 }
 
 // renderDeleteMessageConfirm 渲染删除消息的确认框。
 func (app *ChatApp) renderDeleteMessageConfirm(c *ui.Context) {
 	if !app.DeleteMessageConfirmOpen {
 		app.deleteMessageTarget = nil
+		app.deleteMessageWholeSession = false
 		return
 	}
+	title := locales.MessageActionDeleteTitle()
+	description := locales.MessageActionDeleteDescription()
+	confirmLabel := locales.MessageActionDelete()
+	if app.deleteMessageWholeSession {
+		// 与侧栏「删除任务」共用同一套措辞：用户看到的是同一个不可恢复操作。
+		title = locales.ShellDeleteTaskTitle()
+		description = locales.ShellDeleteTaskDescription()
+		confirmLabel = locales.ShellDeletePermanently()
+	}
 	appConfirm(c, &app.DeleteMessageConfirmOpen, 420, appConfirmProps{
-		Title:        locales.MessageActionDeleteTitle(),
-		Description:  locales.MessageActionDeleteDescription(),
-		ConfirmLabel: locales.MessageActionDelete(),
+		Title:        title,
+		Description:  description,
+		ConfirmLabel: confirmLabel,
 		Danger:       true,
 		OnConfirm: func() {
 			target := app.deleteMessageTarget
 			app.deleteMessageTarget = nil
+			app.deleteMessageWholeSession = false
 			app.deleteMessageFrom(target)
 		},
 	})
 }
 
 // deleteMessageFrom 删除 m 及其后的所有消息：同时截断 UI 列表、内存会话与磁盘存储。
+//
+// 若删掉 m 后会话不再有任何真实用户轮次，截断只会留下一个空壳会话（侧栏仍占
+// 一行、点进去什么都没有），与「删掉第一条 = 删掉整个会话」的直觉不符，
+// 因此直接删除会话。
 func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	app.mu.Lock()
 	if app.isStreamingLocked() {
@@ -1502,6 +1540,15 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	if idx < 0 || at < 0 {
 		app.mu.Unlock()
 		app.toast(feedback.ToastError, locales.MessageActionDeleteNotFound(), locales.MessageActionDeleteReplaced())
+		return
+	}
+	// 删掉后没有真实用户轮次：整会话删除。没有 SessionStore（极简宿主）时退回
+	// 截断，否则 DeleteSession 会静默什么都不做。
+	if app.SessionStore != nil && session.CountUserTurns(app.CurrentSession.Messages[:at]) == 0 {
+		sessID := app.CurrentSession.ID
+		app.mu.Unlock()
+		app.DeleteSession(sessID)
+		app.StatusMessage = locales.ChatDeletedPermanently()
 		return
 	}
 	app.truncateTurnUsagesLocked(at)

@@ -802,8 +802,11 @@ type ChatApp struct {
 	DeleteConfirmID       string
 	// DeleteMessageConfirmOpen 是「删除这条消息及其后续」的确认弹窗；
 	// deleteMessageTarget 是待删除的 UI 消息（按 SourceIndex 截断会话）。
-	DeleteMessageConfirmOpen bool
-	deleteMessageTarget      *ChatMessageItem
+	// deleteMessageWholeSession 表示目标正是会话第一条消息：删除它等于删掉整个
+	// 会话，确认框要换成「删除任务」的措辞，避免用户以为只是清空对话。
+	DeleteMessageConfirmOpen  bool
+	deleteMessageTarget       *ChatMessageItem
+	deleteMessageWholeSession bool
 	// 长标题悬停跑马灯状态（按会话 ID 记录偏移与上一帧时间）。
 	TitleMarquees map[string]*titleMarquee
 

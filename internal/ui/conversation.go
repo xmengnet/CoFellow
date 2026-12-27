@@ -1090,7 +1090,7 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		display.Icon(c, lucide.Brain(), display.IconProps{Size: display.IconSmall}).
 			TextColor(tk.TextTertiary)
 		display.Text(c, label, display.TextProps{
-			Type: display.TextSecondary, FontSize: FontSmall, Shiny: streaming,
+			Type: display.TextSecondary, FontSize: app.workFontSize(), Shiny: streaming,
 		})
 
 		// 进行中：标题行右侧带一段实时思考内容，用户不用展开就能看到模型在想什么。
@@ -1098,7 +1098,7 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 		if streaming {
 			if tail := reasoningTail(text, reasoningInlineMaxRunes); tail != "" {
 				display.Text(c, tail, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall, Rows: 1,
+					Type: display.TextSecondary, FontSize: app.workFontSize(), Rows: 1,
 				}).Grow(1).Basis(0).MinWidth(0)
 			} else {
 				ui.Spacer(c)
@@ -1133,7 +1133,7 @@ func (app *ChatApp) reasoningCardText(c *ui.Context, m *ChatMessageItem, text st
 					displayText += " ▊"
 				}
 				display.Text(c, displayText, display.TextProps{
-					Type: display.TextSecondary, FontSize: FontSmall,
+					Type: display.TextSecondary, FontSize: app.workFontSize(),
 				}).Selectable()
 			})
 		})
@@ -1188,10 +1188,10 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	summary := workRow(c, tk, toggleLabel, false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary)
-			display.Text(c, action, display.TextProps{FontSize: FontCaption, Rows: 1}).TextColor(actionColor)
+			display.Text(c, action, display.TextProps{FontSize: app.workFontSize(), Rows: 1}).TextColor(actionColor)
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
-			workRowTitle(c, tk, title, tool.Expanded)
+			app.workRowTitle(c, tk, title, tool.Expanded)
 		})
 
 		workTrailing(c, func() {
@@ -1250,7 +1250,7 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 			// 详情顶条操作栏：指示输出
 			ui.Row(c).Height(24).PaddingX(8).AlignItems(ui.Center).
 				BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-				display.Text(c, locales.ConversationOutput(), display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
+				display.Text(c, locales.ConversationOutput(), display.TextProps{Type: display.TextSecondary, FontSize: app.workMetaFontSize()})
 			})
 
 			switch {
@@ -1264,7 +1264,7 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 				})
 			case looksLikeCode(output):
 				ui.ScrollBoth(c).MaxHeight(320).Children(func() {
-					code.Highlighter(c, output, code.HighlighterProps{FontSize: FontSmall})
+					code.Highlighter(c, output, code.HighlighterProps{FontSize: app.codeFontSize()})
 				})
 			default:
 				// 纯文本（MCP 输出、长日志等）必须用滚动容器，不能只靠
@@ -1273,7 +1273,7 @@ func (app *ChatApp) toolOutput(c *ui.Context, tool *ToolDisplayItem) {
 				// 只有命中 looksLikeCode 的输出才走了 ScrollBoth。
 				ui.Scroll(c).Vertical().MaxHeight(320).FillWidth().Children(func() {
 					ui.Column(c).Padding(8, 10).Children(func() {
-						display.Text(c, strings.TrimRight(output, "\n"), display.TextProps{FontSize: FontBody, Code: true}).Selectable()
+						display.Text(c, strings.TrimRight(output, "\n"), display.TextProps{FontSize: app.workFontSize(), Code: true}).Selectable()
 					})
 				})
 			}

@@ -468,9 +468,15 @@ Web 仍只有单条级（分组级未做）：
 
 | 层级 | 字号 / 字重 | 颜色 | 容器 |
 | --- | --- | --- | --- |
-| 轮级「已工作 N」 | 13px / Strong | `TextSecondary` | 整行可点，箭头紧跟文字 |
-| 组级「已探索 N 项」 | 12px / Strong | `Text` + 分类色图标 | 胶囊：`FillTertiary`，hover `FillSecondary` |
-| 单条工具 / 思考 | 12px / Regular | 标题 `TextSecondary`，动作词 11px `TextTertiary` | hover `FillTertiary`，120ms `AnimateColor` |
+| 轮级「已工作 N」 | 正文同号 / Strong | `Text` | 整行可点，箭头紧跟文字 |
+| 组级「已探索 N 项」 | 正文同号 / Strong | `Text` + 分类色图标 | 胶囊：`FillTertiary`，hover `FillSecondary` |
+| 单条工具 / 思考 | 正文同号 / Regular | 标题 `TextSecondary`，动作词 `TextTertiary` | hover `FillTertiary`，120ms `AnimateColor` |
+
+**字号口径（2026-12-27）**：三级过程文本一律用 `app.workFontSize()`
+（= 会话正文 `chatFontSize`，默认 14px），与正文同号；层级靠颜色、
+字重与胶囊表达，**不再逐级缩小字号**（改造前 13/12/11 一路缩下去，和 14px 正文并排
+显得又小又碎）。目录、计数、徽标、预览提示等次要元数据用 `app.workMetaFontSize()`
+（正文 -2，不低于 `Caption`）。
 
 固定规则：
 

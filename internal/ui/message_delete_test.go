@@ -8,12 +8,12 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 )
 
-// TestDeleteMessageTruncatesUIAndStore 删除早期用户消息时：
-// UI 列表、内存会话与磁盘存储都从该条起截断，后续消息一个不留。
-func TestDeleteMessageTruncatesUIAndStore(t *testing.T) {
+// TestDeleteFirstMessageDeletesSession 删除会话第一条消息时，整个会话一起删除：
+// 只截断会留下一个空壳会话（侧栏仍占一行、点进去什么都没有）。
+func TestDeleteFirstMessageDeletesSession(t *testing.T) {
 	app, store, _ := newIsolatedChatApp(t)
 
-	sess, err := store.CreateSession(".", "删除消息测试")
+	sess, err := store.CreateSession(".", "删除首条消息测试")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -41,12 +41,47 @@ func TestDeleteMessageTruncatesUIAndStore(t *testing.T) {
 	if len(app.Messages) != 0 {
 		t.Fatalf("UI messages after delete = %d, want 0", len(app.Messages))
 	}
-	saved, err := store.LoadSession(sess.ID)
-	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
+	if app.CurrentSession != nil {
+		t.Fatalf("current session should be cleared after deleting its first message")
 	}
-	if len(saved.Messages) != 0 {
-		t.Fatalf("persisted messages after delete = %d, want 0", len(saved.Messages))
+	if _, err := store.LoadSession(sess.ID); err == nil {
+		t.Fatal("session should be deleted from store after deleting its first message")
+	}
+}
+
+// TestDeleteFirstRealTurnWithSyntheticPrefixDeletesSession 会话开头先有 synthetic
+// 公告（唤醒轮通知/动态上下文）时，删掉第一条真实用户消息同样应删除整个会话：
+// 只按位置判断会留下一个点进去什么都没有的空壳会话。
+func TestDeleteFirstRealTurnWithSyntheticPrefixDeletesSession(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+
+	sess, err := store.CreateSession(".", "synthetic 前缀删除测试")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("后台唤醒通知"), Synthetic: true},
+		{Role: types.RoleUser, Content: types.NewTextContent("真实第一问")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("回答")},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.SelectSession(sess.ID)
+
+	// synthetic 公告不渲染成用户气泡，UI 列表里第一条就是真实用户消息。
+	if len(app.Messages) == 0 || app.Messages[0].Role != types.RoleUser {
+		t.Fatalf("fixture first UI message = %+v, want the real user message", app.Messages)
+	}
+	firstReal := app.Messages[0]
+
+	app.deleteMessageFrom(firstReal)
+
+	if app.CurrentSession != nil {
+		t.Fatalf("current session should be cleared after deleting its first real turn")
+	}
+	if _, err := store.LoadSession(sess.ID); err == nil {
+		t.Fatal("session should be deleted when no real user turn remains")
 	}
 }
 
@@ -98,6 +133,7 @@ func TestDeleteLatestUserMessageKeepsEarlierTurns(t *testing.T) {
 }
 
 // TestDeleteMessageConfirmFlow 点删除按钮先弹确认框，确认后才真正截断。
+// 这里删的是会话第一条消息，确认框应换成「删除任务」的措辞，确认后整会话删除。
 func TestDeleteMessageConfirmFlow(t *testing.T) {
 	app, store, _ := newIsolatedChatApp(t)
 
@@ -126,11 +162,17 @@ func TestDeleteMessageConfirmFlow(t *testing.T) {
 	if !app.DeleteMessageConfirmOpen {
 		t.Fatal("expected delete confirmation modal")
 	}
+	if !app.deleteMessageWholeSession {
+		t.Fatal("deleting the first message should be treated as deleting the session")
+	}
+	if !tt.HasText("删除任务？") {
+		t.Fatal("expected the session-delete wording for the first message")
+	}
 	if len(app.Messages) != 2 {
 		t.Fatalf("messages changed before confirmation: %d", len(app.Messages))
 	}
 
-	if err := tt.Click("删除"); err != nil {
+	if err := tt.Click("永久删除"); err != nil {
 		t.Fatalf("confirm delete: %v", err)
 	}
 	tt.Frame()
@@ -142,5 +184,8 @@ func TestDeleteMessageConfirmFlow(t *testing.T) {
 	}
 	if app.DeleteMessageConfirmOpen {
 		t.Fatal("delete confirmation modal should close after confirm")
+	}
+	if _, err := store.LoadSession(sess.ID); err == nil {
+		t.Fatal("session should be deleted after confirming deletion of its first message")
 	}
 }

@@ -1627,6 +1627,34 @@ export default function ChatScreen() {
 
   const deleteRow = (row: HistoryRow) => {
     if (!client || !id || running || row.sourceIndex == null) return;
+    // 删掉后会话不再有任何真实用户轮次时，截断只会留下一个空壳任务
+    // （列表仍占一行、点进去什么都没有）：与桌面端一致，直接删除整个会话。
+    // buildHistory 已跳过 synthetic 公告，所以「第一条用户行」就是第一条真实提问。
+    const firstUser = historyRows.find((r) => r.kind === 'user');
+    if (firstUser && firstUser.key === row.key) {
+      Alert.alert(
+        '删除任务',
+        '这是会话的第一条消息，删除后整个任务及全部对话都会被永久删除，无法恢复。',
+        [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '永久删除',
+            style: 'destructive',
+            onPress: () => {
+              void (async () => {
+                try {
+                  await client.deleteSession(id);
+                  router.back();
+                } catch (e) {
+                  setError(errText(e));
+                }
+              })();
+            },
+          },
+        ],
+      );
+      return;
+    }
     Alert.alert('删除消息', '将删除这条及其后的对话，且不可恢复。', [
       { text: '取消', style: 'cancel' },
       {

@@ -38,8 +38,20 @@ import {
   type WorkEntry,
 } from '@shared/work-groups';
 import type { Theme } from '../ui/theme';
+import { usePreferencesStore } from '../settings/preferences';
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
+/**
+ * 过程区字号：与正文同号（对齐桌面 workFontSize）。
+ *
+ * 层级靠颜色与字重表达，不靠逐级缩小字号：改造前组头 12 / 单条 12-13，
+ * 和 15px 正文并排显得又小又碎。元数据（目录、计数、徽标）小一档。
+ */
+function useWorkFontSizes(): { main: number; meta: number } {
+  const chat = usePreferencesStore((s) => s.chatFontSize);
+  return { main: chat, meta: Math.max(11, chat - 2) };
+}
 
 /** 组内最大高度：约 16 行摘要，超出后组内滚动，不撑长整页。 */
 const GROUP_MAX_HEIGHT = 360;
@@ -85,6 +97,7 @@ export function WorkGroup({
   running?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const fs = useWorkFontSizes();
   const statistics = useMemo(() => formatGroupStatistics(entries), [entries]);
   const category = useMemo(() => groupIconCategory(entries), [entries]);
   // 运行中收起时显示「执行中 <标题>」：统计数字会随每条命令跳动，
@@ -108,7 +121,10 @@ export function WorkGroup({
         style={styles.groupHead}
       >
         <CategoryIcon category={category} color={theme.textTertiary} />
-        <Text numberOfLines={1} style={[styles.groupTitle, { color: theme.textSecondary }]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.groupTitle, { color: theme.textSecondary, fontSize: fs.main }]}
+        >
           {headLabel}
         </Text>
         <ChevronDown
@@ -164,6 +180,7 @@ export function ReasoningRow({
   durationMs?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const fs = useWorkFontSizes();
   const label = streaming ? '正在思考' : '思考';
   const durationLabel = streaming
     ? ''
@@ -181,9 +198,13 @@ export function ReasoningRow({
         style={styles.rowHead}
       >
         <Brain color={theme.textTertiary} size={13} />
-        <Text style={[styles.rowLabel, { color: theme.textTertiary }]}>{label}</Text>
+        <Text style={[styles.rowLabel, { color: theme.textTertiary, fontSize: fs.main }]}>
+          {label}
+        </Text>
         {durationLabel ? (
-          <Text style={[styles.rowDuration, { color: theme.textTertiary }]}>{durationLabel}</Text>
+          <Text style={[styles.rowDuration, { color: theme.textTertiary, fontSize: fs.main }]}>
+            {durationLabel}
+          </Text>
         ) : null}
         <ChevronDown
           color={theme.textTertiary}
@@ -192,7 +213,10 @@ export function ReasoningRow({
         />
       </Pressable>
       {open ? (
-        <Text selectable style={[styles.reasoningText, { color: theme.textSecondary }]}>
+        <Text
+          selectable
+          style={[styles.reasoningText, { color: theme.textSecondary, fontSize: fs.main }]}
+        >
           {text}
         </Text>
       ) : null}
@@ -215,6 +239,7 @@ export function ToolSummaryRow({
   onOpenFile: (path: string, tab?: 'file' | 'diff') => void;
 }) {
   const [open, setOpen] = useState(false);
+  const fs = useWorkFontSizes();
   const category = toolCategory(tool.name) ?? 'run';
   const title = useMemo(() => toolTitle(tool), [tool]);
   const action = toolActionLabel(tool);
@@ -232,8 +257,8 @@ export function ToolSummaryRow({
         style={styles.rowHead}
       >
         <CategoryIcon category={category} color={theme.textTertiary} size={13} />
-        <Text style={[styles.rowLabel, { color: actionColor }]}>{action}</Text>
-        <Text numberOfLines={1} style={[styles.rowTitle, { color: theme.text }]}>
+        <Text style={[styles.rowLabel, { color: actionColor, fontSize: fs.main }]}>{action}</Text>
+        <Text numberOfLines={1} style={[styles.rowTitle, { color: theme.text, fontSize: fs.main }]}>
           {title}
         </Text>
         <ChevronDown
@@ -269,6 +294,8 @@ function ToolDetail({
   onPreviewImage: (uri: string, title: string) => void;
   onOpenFile: (path: string, tab?: 'file' | 'diff') => void;
 }) {
+  const fs = useWorkFontSizes();
+  const codeFontSize = usePreferencesStore((s) => s.codeFontSize);
   const artifacts = (
     <ArtifactStrip
       sessionId={sessionId}
@@ -309,7 +336,7 @@ function ToolDetail({
   return (
     <View style={styles.detail}>
       {stats ? (
-        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>
+        <Text style={{ color: theme.textTertiary, fontSize: fs.meta }}>
           +{stats.added} −{stats.removed}
         </Text>
       ) : null}
@@ -319,17 +346,25 @@ function ToolDetail({
           style={[styles.fileRow, { borderColor: theme.border }]}
         >
           <FileText color={theme.textTertiary} size={13} />
-          <Text numberOfLines={1} style={{ color: theme.textSecondary, fontSize: 12, flex: 1 }}>
+          <Text
+            numberOfLines={1}
+            style={{ color: theme.textSecondary, fontSize: fs.main, flex: 1 }}
+          >
             {filePath}
           </Text>
-          <Text style={{ color: theme.link, fontSize: 12 }}>查看文件</Text>
+          <Text style={{ color: theme.link, fontSize: fs.meta }}>查看文件</Text>
         </Pressable>
       ) : null}
       {tool.input ? (
         <>
-          <Text style={[styles.detailLabel, { color: theme.textTertiary }]}>参数</Text>
+          <Text style={[styles.detailLabel, { color: theme.textTertiary, fontSize: fs.meta }]}>
+            参数
+          </Text>
           <ScrollView style={styles.inputScroll} nestedScrollEnabled>
-            <Text selectable style={[styles.monoText, { color: theme.textSecondary }]}>
+            <Text
+              selectable
+              style={[styles.monoText, { color: theme.textSecondary, fontSize: codeFontSize }]}
+            >
               {tool.input}
             </Text>
           </ScrollView>
@@ -337,16 +372,18 @@ function ToolDetail({
       ) : null}
       {tool.output ? (
         <>
-          <Text style={[styles.detailLabel, { color: theme.textTertiary }]}>输出</Text>
+          <Text style={[styles.detailLabel, { color: theme.textTertiary, fontSize: fs.meta }]}>
+            输出
+          </Text>
           {diffOutput && isUnifiedDiffText(tool.output, tool.name) ? (
-            <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
+            <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={codeFontSize} />
           ) : (
             <ScrollView style={styles.outputScroll} nestedScrollEnabled>
               <Text
                 selectable
                 style={[
                   styles.monoText,
-                  { color: tool.isError ? theme.error : theme.textSecondary },
+                  { color: tool.isError ? theme.error : theme.textSecondary, fontSize: codeFontSize },
                 ]}
               >
                 {tool.output}
@@ -356,7 +393,9 @@ function ToolDetail({
         </>
       ) : null}
       {!tool.input && !tool.output ? (
-        <Text style={[styles.monoText, { color: theme.textTertiary }]}>没有输出</Text>
+        <Text style={[styles.monoText, { color: theme.textTertiary, fontSize: fs.meta }]}>
+          没有输出
+        </Text>
       ) : null}
       {tool.artifacts?.length ? artifacts : null}
     </View>
@@ -382,6 +421,7 @@ function SearchResultCard({
   parsed: ReturnType<typeof parseSearchOutput>;
   theme: Theme;
 }) {
+  const fs = useWorkFontSizes();
   const open = (url: string) => {
     if (!url) return;
     void Linking.openURL(url).catch(() => {});
@@ -390,7 +430,7 @@ function SearchResultCard({
   return (
     <View style={{ gap: 8 }}>
       {parsed.query ? (
-        <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: 12 }}>
+        <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: fs.main }}>
           {parsed.query}
           {parsed.source ? ` · ${parsed.source}` : ''}
         </Text>
@@ -401,10 +441,10 @@ function SearchResultCard({
           onPress={() => open(parsed.pageURL)}
           style={[styles.searchRow, { borderColor: theme.border }]}
         >
-          <Text numberOfLines={2} style={{ color: theme.link, fontSize: 13 }}>
+          <Text numberOfLines={2} style={{ color: theme.link, fontSize: fs.main }}>
             {parsed.pageTitle || parsed.pageURL}
           </Text>
-          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11 }}>
+          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: fs.meta }}>
             {hostOf(parsed.pageURL)}
           </Text>
         </Pressable>
@@ -416,14 +456,14 @@ function SearchResultCard({
           onPress={() => open(item.url)}
           style={[styles.searchRow, { borderColor: theme.border }]}
         >
-          <Text numberOfLines={2} style={{ color: theme.link, fontSize: 13 }}>
+          <Text numberOfLines={2} style={{ color: theme.link, fontSize: fs.main }}>
             {item.title || item.url}
           </Text>
-          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11 }}>
+          <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: fs.meta }}>
             {hostOf(item.url)}
           </Text>
           {item.snippet ? (
-            <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: 12 }}>
+            <Text numberOfLines={2} style={{ color: theme.textSecondary, fontSize: fs.meta }}>
               {item.snippet}
             </Text>
           ) : null}
@@ -431,7 +471,7 @@ function SearchResultCard({
       ))}
 
       {parsed.notice ? (
-        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>{parsed.notice}</Text>
+        <Text style={{ color: theme.textTertiary, fontSize: fs.meta }}>{parsed.notice}</Text>
       ) : null}
     </View>
   );
@@ -439,6 +479,8 @@ function SearchResultCard({
 
 /** BashDetail 是 Bash 展开后的命令与着色输出。 */
 function BashDetail({ tool, theme }: { tool: ToolView; theme: Theme }) {
+  const fs = useWorkFontSizes();
+  const codeFontSize = usePreferencesStore((s) => s.codeFontSize);
   const info = useMemo(() => bashInfo(tool.input), [tool.input]);
   const lines = useMemo(() => bashLines(tool.output), [tool.output]);
 
@@ -452,24 +494,27 @@ function BashDetail({ tool, theme }: { tool: ToolView; theme: Theme }) {
   return (
     <View style={styles.bashDetail}>
       {info.command ? (
-        <Text selectable style={[styles.monoText, { color: theme.text }]}>
+        <Text selectable style={[styles.monoText, { color: theme.text, fontSize: codeFontSize }]}>
           $ {info.command}
         </Text>
       ) : null}
       {info.cwd ? (
-        <Text numberOfLines={1} style={{ color: theme.textTertiary, fontSize: 11, fontFamily: MONO }}>
+        <Text
+          numberOfLines={1}
+          style={{ color: theme.textTertiary, fontSize: fs.meta, fontFamily: MONO }}
+        >
           cwd: {info.cwd}
         </Text>
       ) : null}
       <View style={styles.outputHead}>
-        <Text style={{ color: theme.textTertiary, fontSize: 11 }}>输出</Text>
+        <Text style={{ color: theme.textTertiary, fontSize: fs.meta }}>输出</Text>
         <Pressable onPress={copy} hitSlop={8} style={styles.copy}>
           <Copy color={theme.textTertiary} size={12} />
-          <Text style={{ color: theme.textSecondary, fontSize: 11 }}>复制</Text>
+          <Text style={{ color: theme.textSecondary, fontSize: fs.meta }}>复制</Text>
         </Pressable>
       </View>
       {isUnifiedDiffText(tool.output, tool.name) ? (
-        <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={11} />
+        <DiffView diff={tool.output} theme={theme} maxHeight={320} fontSize={codeFontSize} />
       ) : lines.length ? (
         <ScrollView style={styles.outputScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
           {lines.map((line, index) => (
@@ -478,8 +523,8 @@ function BashDetail({ tool, theme }: { tool: ToolView; theme: Theme }) {
               selectable
               style={{
                 fontFamily: MONO,
-                fontSize: 11,
-                lineHeight: 17,
+                fontSize: codeFontSize,
+                lineHeight: Math.round(codeFontSize * 1.45),
                 color:
                   line.kind === 'error'
                     ? theme.error
@@ -495,7 +540,7 @@ function BashDetail({ tool, theme }: { tool: ToolView; theme: Theme }) {
           ))}
         </ScrollView>
       ) : (
-        <Text style={{ color: theme.textTertiary, fontSize: 12 }}>没有输出</Text>
+        <Text style={{ color: theme.textTertiary, fontSize: fs.meta }}>没有输出</Text>
       )}
     </View>
   );
