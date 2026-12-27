@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"liyp.cc/cofellow/internal/browser"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
 )
@@ -21,7 +22,7 @@ import (
 //   - WebView：右侧 Side Pane 可见、用户可接管、输入/整页截图能力有限、仅桌面。
 //
 // 动作映射与 chromedp 后端保持一致：open/snapshot/click/type/scroll/
-// screenshot/back/close；snapshot 复用同一份 browserSnapshotJS 与格式化函数。
+// screenshot/back/close；snapshot 复用同一份 browser.SnapshotJS 与格式化函数。
 
 // errWebViewBackendUnavailable 表示宿主缺失或创建失败，调用方应回退 chromedp。
 var errWebViewBackendUnavailable = errors.New("应用内 WebView 不可用")
@@ -70,7 +71,7 @@ func (b *webviewBackend) open(ctx context.Context, rawURL string) (string, error
 	if err := h.LoadURL(target); err != nil {
 		return "", fmt.Errorf("打开页面失败：%w", err)
 	}
-	if err := b.waitForLoad(ctx, h, browserNavigateTimeout); err != nil {
+	if err := b.waitForLoad(ctx, h, browser.NavigateTimeout); err != nil {
 		return "", fmt.Errorf("打开页面失败：%w", err)
 	}
 	// 与 chromedp 后端的 WaitReady("body") + 200ms 对齐：等首屏 JS 渲染。
@@ -83,11 +84,11 @@ func (b *webviewBackend) snapshot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := h.Eval(browserSnapshotJS)
+	raw, err := h.Eval(browser.SnapshotJS)
 	if err != nil {
 		return "", fmt.Errorf("读取页面失败：%w", err)
 	}
-	return formatBrowserSnapshot(fmt.Sprint(raw))
+	return browser.FormatSnapshot(fmt.Sprint(raw))
 }
 
 func (b *webviewBackend) click(ctx context.Context, ref int) (string, error) {
@@ -175,7 +176,7 @@ func (b *webviewBackend) screenshot(ctx context.Context, fullPage bool) (string,
 	label := "浏览器截图"
 	if title, err := h.Eval("document.title"); err == nil {
 		if t := strings.TrimSpace(fmt.Sprint(title)); t != "" {
-			label = "浏览器截图 · " + clampOneLine(t, 80)
+			label = "浏览器截图 · " + browser.ClampOneLine(t, 80)
 		}
 	}
 	if artifact, err := tools.NewFileArtifact(path, label); err == nil {
@@ -190,7 +191,7 @@ func (b *webviewBackend) back(ctx context.Context) (string, error) {
 		return "", err
 	}
 	h.GoBack()
-	if err := b.waitForLoad(ctx, h, browserActionTimeout); err != nil {
+	if err := b.waitForLoad(ctx, h, browser.ActionTimeout); err != nil {
 		return "", fmt.Errorf("后退失败：%w", err)
 	}
 	return b.snapshot(ctx)

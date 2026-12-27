@@ -418,6 +418,12 @@ type SettingsDraft struct {
 	// 不弹窗、空闲自动回收），true=每次启动可见窗口。写盘走
 	// SetBrowserShowWindow，下一次拉起浏览器时生效。
 	BrowserShowWindow bool
+	// BrowserMuteAudio 是「静音」的草稿值（默认 true）。写盘走 SetBrowserMuteAudio。
+	BrowserMuteAudio bool
+	// BrowserLaunchArgs 是「自定义启动参数」的草稿值（白名单校验）。
+	// 写盘走 SetBrowserLaunchArgs。
+	BrowserLaunchArgs        string
+	browserLaunchArgsFocused bool
 	// HTMLPreview 是「HTML / 交互视图预览」的草稿值：true=WebView 渲染，
 	// false=只显示源码。写盘走 SetHTMLPreview；只在 WebView 可用时显示。
 	HTMLPreview bool
@@ -703,6 +709,8 @@ func SettingsFromConfig(cfg *config.AppConfig, workspaceRoot, permission string)
 		ToolLoadingDeferred:   cfg.Behavior.ToolLoadingDeferred(),
 		TerminalShell:         cfg.Terminal.ShellValue(),
 		BrowserShowWindow:     cfg.Browser.IsShowWindow(),
+		BrowserMuteAudio:      cfg.Browser.IsMuteAudio(),
+		BrowserLaunchArgs:     strings.Join(cfg.Browser.LaunchArgs, " "),
 		HTMLPreview:           cfg.Preview.HTMLBackend != config.PreviewBackendSource,
 		SVGWebView:            cfg.Preview.SVGBackend != config.PreviewBackendNative,
 		BrowserBackend:        cfg.Browser.BackendValue(),

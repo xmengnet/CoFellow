@@ -20516,6 +20516,114 @@ func (msgs Messages) SettingsBrowserShowWindowToggle() string {
 	return Catalog.Format(msgs.locale, "settingsBrowserShowWindowToggle", nil)
 }
 
+// SettingsBrowserMuteAudioRow says "静音"
+// in the language the app shows.
+//
+// 浏览器设置：静音开关行标题。
+func SettingsBrowserMuteAudioRow() string { return In(i18n.Locale()).SettingsBrowserMuteAudioRow() }
+
+// SettingsBrowserMuteAudioRow says "静音"
+// in the language of msgs.
+//
+// 浏览器设置：静音开关行标题。
+func (msgs Messages) SettingsBrowserMuteAudioRow() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserMuteAudioRow", nil)
+}
+
+// SettingsBrowserMuteAudioDescription says "headless 浏览器播放音频时用户看不到窗口、无法手动静音，默认开启。需要听声音时关闭。"
+// in the language the app shows.
+//
+// 浏览器设置：静音开关说明。
+func SettingsBrowserMuteAudioDescription() string {
+	return In(i18n.Locale()).SettingsBrowserMuteAudioDescription()
+}
+
+// SettingsBrowserMuteAudioDescription says "headless 浏览器播放音频时用户看不到窗口、无法手动静音，默认开启。需要听声音时关闭。"
+// in the language of msgs.
+//
+// 浏览器设置：静音开关说明。
+func (msgs Messages) SettingsBrowserMuteAudioDescription() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserMuteAudioDescription", nil)
+}
+
+// SettingsBrowserMuteAudioToggle says "静音开关"
+// in the language the app shows.
+//
+// 浏览器设置：静音开关的无障碍名。
+func SettingsBrowserMuteAudioToggle() string {
+	return In(i18n.Locale()).SettingsBrowserMuteAudioToggle()
+}
+
+// SettingsBrowserMuteAudioToggle says "静音开关"
+// in the language of msgs.
+//
+// 浏览器设置：静音开关的无障碍名。
+func (msgs Messages) SettingsBrowserMuteAudioToggle() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserMuteAudioToggle", nil)
+}
+
+// SettingsBrowserLaunchArgsRow says "自定义启动参数"
+// in the language the app shows.
+//
+// 浏览器设置：自定义启动参数行标题。
+func SettingsBrowserLaunchArgsRow() string { return In(i18n.Locale()).SettingsBrowserLaunchArgsRow() }
+
+// SettingsBrowserLaunchArgsRow says "自定义启动参数"
+// in the language of msgs.
+//
+// 浏览器设置：自定义启动参数行标题。
+func (msgs Messages) SettingsBrowserLaunchArgsRow() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserLaunchArgsRow", nil)
+}
+
+// SettingsBrowserLaunchArgsDescription says "空格分隔的白名单参数，例如 --autoplay-policy=no-user-gesture-required --use-angle=swiftshader。--user-d…"
+// in the language the app shows.
+//
+// 浏览器设置：自定义启动参数说明。
+func SettingsBrowserLaunchArgsDescription() string {
+	return In(i18n.Locale()).SettingsBrowserLaunchArgsDescription()
+}
+
+// SettingsBrowserLaunchArgsDescription says "空格分隔的白名单参数，例如 --autoplay-policy=no-user-gesture-required --use-angle=swiftshader。--user-d…"
+// in the language of msgs.
+//
+// 浏览器设置：自定义启动参数说明。
+func (msgs Messages) SettingsBrowserLaunchArgsDescription() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserLaunchArgsDescription", nil)
+}
+
+// SettingsBrowserLaunchArgsPlaceholder says "--autoplay-policy=no-user-gesture-required"
+// in the language the app shows.
+//
+// 浏览器设置：自定义启动参数占位符。
+func SettingsBrowserLaunchArgsPlaceholder() string {
+	return In(i18n.Locale()).SettingsBrowserLaunchArgsPlaceholder()
+}
+
+// SettingsBrowserLaunchArgsPlaceholder says "--autoplay-policy=no-user-gesture-required"
+// in the language of msgs.
+//
+// 浏览器设置：自定义启动参数占位符。
+func (msgs Messages) SettingsBrowserLaunchArgsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserLaunchArgsPlaceholder", nil)
+}
+
+// SettingsBrowserLaunchArgsInvalid says "启动参数不在白名单内"
+// in the language the app shows.
+//
+// 浏览器设置：自定义启动参数校验失败提示。
+func SettingsBrowserLaunchArgsInvalid() string {
+	return In(i18n.Locale()).SettingsBrowserLaunchArgsInvalid()
+}
+
+// SettingsBrowserLaunchArgsInvalid says "启动参数不在白名单内"
+// in the language of msgs.
+//
+// 浏览器设置：自定义启动参数校验失败提示。
+func (msgs Messages) SettingsBrowserLaunchArgsInvalid() string {
+	return Catalog.Format(msgs.locale, "settingsBrowserLaunchArgsInvalid", nil)
+}
+
 // SettingsBrowserClearDataRow says "清除浏览器数据"
 // in the language the app shows.
 //

@@ -30,6 +30,8 @@ func runSubcommand(spec *parsedSubcommand, rt *agent.Runtime) int {
 		return 0
 	case "commands":
 		return runCommandsSubcommand(spec.Args)
+	case "browser":
+		return runBrowserSubcommand(spec.Args)
 	case "doctor":
 		return runDoctorSubcommand(rt)
 	case "skills":

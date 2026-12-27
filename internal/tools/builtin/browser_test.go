@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"liyp.cc/cofellow/internal/browser"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
 )
@@ -197,11 +198,11 @@ func TestFindBrowserExecutable_PrefersChromeThenChromium(t *testing.T) {
 	// 会被绝对路径探测抢先命中，测的就不是优先级了。
 	restore := browserBrands
 	t.Cleanup(func() { browserBrands = restore })
-	browserBrands = func() []browserBrand {
-		return []browserBrand{
-			{names: []string{"google-chrome", "google-chrome-stable"}},
-			{names: []string{"chromium", "chromium-browser"}},
-			{names: []string{"microsoft-edge", "microsoft-edge-stable"}},
+	browserBrands = func() []browser.BrowserBrand {
+		return []browser.BrowserBrand{
+			{Names: []string{"google-chrome", "google-chrome-stable"}},
+			{Names: []string{"chromium", "chromium-browser"}},
+			{Names: []string{"microsoft-edge", "microsoft-edge-stable"}},
 		}
 	}
 
@@ -236,132 +237,6 @@ func TestFindBrowserExecutable_PrefersChromeThenChromium(t *testing.T) {
 	}
 }
 
-// TestBrowserTool_RelaunchesAfterTabCanceled 模拟用户手动关闭浏览器窗口：
-// tab context 被取消但 manager 仍持有旧句柄，下一次调用必须自动重启，
-// 而不是把已取消的 context 交给 chromedp 报 "browser process exited"。
-func TestBrowserTool_RelaunchesAfterTabCanceled(t *testing.T) {
-	if _, err := findBrowserExecutable(""); err != nil {
-		t.Skip("no Chromium-family browser installed")
-	}
-	t.Setenv("COFELLOW_BROWSER_HEADLESS", "true")
-	config.SetCustomAppHome(t.TempDir())
-	defer config.ResetAppHome()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Relaunch Test</title></head><body>ok</body></html>`))
-	}))
-	defer server.Close()
-
-	lifecycle, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	tool := NewBrowserTool(lifecycle)
-	defer tool.Mgr.Close()
-
-	ctx := tools.WithArtifactSink(tools.ContextWithSession(context.Background(), "sess_relaunch"), tools.NewArtifactSink())
-	if _, err := tool.Execute(ctx, mustBrowserJSON(t, map[string]any{"action": "open", "url": server.URL})); err != nil {
-		t.Fatalf("first open: %v", err)
-	}
-
-	// 模拟窗口被用户关闭：只取消 tab context，不清 manager 的句柄。
-	tool.Mgr.mu.Lock()
-	tabCancel := tool.Mgr.tabCancel
-	tool.Mgr.mu.Unlock()
-	if tabCancel == nil {
-		t.Fatal("tab cancel func is nil")
-	}
-	tabCancel()
-
-	out, err := tool.Execute(ctx, mustBrowserJSON(t, map[string]any{"action": "open", "url": server.URL}))
-	if err != nil {
-		t.Fatalf("open after browser window closed: %v", err)
-	}
-	if !strings.Contains(out, "Relaunch Test") {
-		t.Fatalf("relaunched snapshot missing page title:\n%s", out)
-	}
-}
-
-// fakeIdleManager 构造一个没有真实浏览器的 manager：只放一个可取消的
-// tab context，用来验证空闲回收的计时与判定，不需要安装 Chromium。
-func fakeIdleManager(t *testing.T, headless bool) (*browserManager, context.Context) {
-	t.Helper()
-	m := newBrowserManager(context.Background())
-	m.idleTimeout = 20 * time.Millisecond
-	tabCtx, tabCancel := context.WithCancel(context.Background())
-	m.mu.Lock()
-	m.tabCtx = tabCtx
-	m.tabCancel = tabCancel
-	m.headless = headless
-	m.mu.Unlock()
-	return m, tabCtx
-}
-
-// headless 浏览器在最后一次调用之后空闲超时必须自动关闭：
-// 否则每次用过浏览器都会常驻约 90MB，直到应用退出。
-func TestBrowserManager_IdleReclaimsHeadless(t *testing.T) {
-	m, tabCtx := fakeIdleManager(t, true)
-
-	m.beginCall()
-	m.endCall() // 调用结束 → 开始计时
-
-	deadline := time.Now().Add(2 * time.Second)
-	for tabCtx.Err() == nil && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if tabCtx.Err() == nil {
-		t.Fatal("headless browser must be closed after the idle timeout")
-	}
-}
-
-// 可见窗口不自动关闭：用户可能正在看，窗口凭空消失比多占内存更糟。
-func TestBrowserManager_IdleKeepsVisibleWindow(t *testing.T) {
-	m, tabCtx := fakeIdleManager(t, false)
-
-	m.beginCall()
-	m.endCall()
-
-	time.Sleep(80 * time.Millisecond) // 4 倍于 idleTimeout
-	if tabCtx.Err() != nil {
-		t.Fatal("visible browser window must not be closed by the idle timer")
-	}
-}
-
-// 调用进行中即使超过空闲超时也绝不能回收，否则会打断正在查页面的调用。
-func TestBrowserManager_IdleSkipsWhileInflight(t *testing.T) {
-	m, tabCtx := fakeIdleManager(t, true)
-
-	m.beginCall()
-	time.Sleep(80 * time.Millisecond) // 超过 idleTimeout，但仍在调用中
-	if tabCtx.Err() != nil {
-		t.Fatal("browser must stay alive while a call is in flight")
-	}
-
-	m.endCall() // 真正空闲后才开始回收
-	deadline := time.Now().Add(2 * time.Second)
-	for tabCtx.Err() == nil && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if tabCtx.Err() == nil {
-		t.Fatal("browser must be reclaimed once the call finishes and idles out")
-	}
-}
-
-// 回收之后下一次调用必须能重新启动（ensure 不复用已取消的句柄）。
-// 这里只验证「回收→ensure→重新排程」的状态机，不启动真实浏览器。
-func TestBrowserManager_EndCallResetsIdleTimer(t *testing.T) {
-	m, tabCtx := fakeIdleManager(t, true)
-
-	m.beginCall()
-	m.endCall()
-	m.beginCall() // 计时器应被停掉，新的调用不会被打断
-	time.Sleep(80 * time.Millisecond)
-	if tabCtx.Err() != nil {
-		t.Fatal("a new call must cancel the pending idle timer")
-	}
-	m.endCall()
-	m.Close()
-}
-
 // TestActionContext_CallerCancelStopsAction 验证调用方 ctx 取消会立刻中断动作上下文。
 //
 // 回归背景：浏览器动作曾直接跑在长期存活的 tab 上下文上，完全不看调用方 ctx。
@@ -371,7 +246,7 @@ func TestActionContext_CallerCancelStopsAction(t *testing.T) {
 	tab := context.Background() // 用 Background 模拟长期存活的 tab 上下文
 	caller, cancelCaller := context.WithCancel(context.Background())
 
-	actCtx, cancel := actionContext(caller, tab, time.Minute)
+	actCtx, cancel := browser.ActionContext(caller, tab, time.Minute)
 	defer cancel()
 
 	select {
@@ -391,7 +266,7 @@ func TestActionContext_CallerCancelStopsAction(t *testing.T) {
 
 // TestActionContext_BudgetExpires 验证单次预算到期会结束动作上下文（元素永不出现时的兜底）。
 func TestActionContext_BudgetExpires(t *testing.T) {
-	actCtx, cancel := actionContext(context.Background(), context.Background(), 30*time.Millisecond)
+	actCtx, cancel := browser.ActionContext(context.Background(), context.Background(), 30*time.Millisecond)
 	defer cancel()
 
 	select {
@@ -407,12 +282,12 @@ func TestActionErrReason_DistinguishesCancelFromTimeout(t *testing.T) {
 
 	callerCanceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	msg := actionErrReason(callerCanceled, raw).Error()
+	msg := browser.ActionErrReason(callerCanceled, raw).Error()
 	if !strings.Contains(msg, "已停止") {
 		t.Fatalf("caller-cancel error should mention 已停止, got %q", msg)
 	}
 
-	timeoutMsg := actionErrReason(context.Background(), context.DeadlineExceeded).Error()
+	timeoutMsg := browser.ActionErrReason(context.Background(), context.DeadlineExceeded).Error()
 	if !strings.Contains(timeoutMsg, "时间预算") {
 		t.Fatalf("timeout error should mention 时间预算, got %q", timeoutMsg)
 	}

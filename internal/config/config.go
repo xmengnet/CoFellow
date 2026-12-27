@@ -922,6 +922,21 @@ type BrowserConfig struct {
 	// 缺失或未知值按 chromedp（保持旧行为）。webview 只在桌面端、
 	// mygo.WebViewAvailable() 为 true 时可用；不可用时回退 chromedp。
 	Backend string `json:"backend,omitempty"`
+	// MuteAudio 决定 headless 浏览器是否静音。
+	//
+	// 缺失字段按 true 处理：headless 播放音频时用户看不到窗口、无法手动
+	// 静音，默认静音是唯一安全的选择。需要听声音时显式关闭。
+	MuteAudio *bool `json:"muteAudio,omitempty"`
+	// LaunchArgs 是自定义启动参数（白名单校验）。
+	//
+	// 用于 H5/Unity 测试场景（--autoplay-policy、--use-angle、--use-gl 等），
+	// 让 AI 不需要自己拼 chromium 命令。--user-data-dir、--remote-debugging-port、
+	// --headless、--mute-audio 由工具管理，--no-sandbox、--disable-web-security
+	// 等降低安全边界的参数一律拒绝。
+	LaunchArgs []string `json:"launchArgs,omitempty"`
+	// CDPEndpoint 非空时连接现有 Chrome（ws://... 或 http://host:port），
+	// 而不是启动新进程。
+	CDPEndpoint string `json:"cdpEndpoint,omitempty"`
 }
 
 // 浏览器后端取值。
@@ -942,6 +957,12 @@ func (b BrowserConfig) BackendValue() string {
 // 缺失字段按 headless 处理（不弹窗、不抢焦点）。
 func (b BrowserConfig) IsShowWindow() bool {
 	return b.ShowWindow != nil && *b.ShowWindow
+}
+
+// IsMuteAudio 报告 headless 浏览器是否静音。
+// 缺失字段按 true 处理（默认静音）。
+func (b BrowserConfig) IsMuteAudio() bool {
+	return b.MuteAudio == nil || *b.MuteAudio
 }
 
 // PreviewConfig 是 HTML / SVG 预览的渲染后端偏好。

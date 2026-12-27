@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"liyp.cc/cofellow/internal/browser"
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/tools"
 )
@@ -29,7 +30,7 @@ func (f *fakeBrowserView) Eval(js string) (any, error) {
 		return "complete", nil
 	case js == "document.title":
 		return "Test Page", nil
-	case js == browserSnapshotJS:
+	case js == browser.SnapshotJS:
 		raw, _ := json.Marshal(map[string]string{
 			"title":   "Test Page",
 			"url":     "https://example.com/",
@@ -167,7 +168,7 @@ func TestFormatBrowserSnapshot(t *testing.T) {
 		"outline": "[1] <a> Docs",
 		"text":    "body",
 	})
-	out, err := formatBrowserSnapshot(string(raw))
+	out, err := browser.FormatSnapshot(string(raw))
 	if err != nil {
 		t.Fatalf("format: %v", err)
 	}

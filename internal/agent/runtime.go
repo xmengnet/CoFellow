@@ -516,6 +516,33 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 		}
 		return config.BrowserBackendChromedp
 	})
+	browserTool.SetMuteAudioProvider(func() bool {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.IsMuteAudio()
+		}
+		if cfg != nil {
+			return cfg.Browser.IsMuteAudio()
+		}
+		return true
+	})
+	browserTool.SetLaunchArgsProvider(func() []string {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.LaunchArgs
+		}
+		if cfg != nil {
+			return cfg.Browser.LaunchArgs
+		}
+		return nil
+	})
+	browserTool.SetCDPEndpointProvider(func() string {
+		if runtimeRef != nil && runtimeRef.Config != nil {
+			return runtimeRef.Config.Browser.CDPEndpoint
+		}
+		if cfg != nil {
+			return cfg.Browser.CDPEndpoint
+		}
+		return ""
+	})
 	_ = reg.Register(browserTool)
 	_ = reg.Register(builtin.NewBrowserActTool(browserTool.Mgr))
 

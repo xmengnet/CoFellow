@@ -67,7 +67,7 @@ func main() {
 		return
 	}
 	// 不依赖 Runtime 的子命令先处理。
-	if sub != nil && (sub.Name == "version" || sub.Name == "commands") {
+	if sub != nil && (sub.Name == "version" || sub.Name == "commands" || sub.Name == "browser") {
 		os.Exit(runSubcommand(sub, nil))
 	}
 

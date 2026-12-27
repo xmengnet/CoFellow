@@ -64,6 +64,13 @@ func parseInvocation(args []string) (invocation, *parsedSubcommand, error) {
 	inv := invocation{Mode: modeREPL}
 	var positional []string
 
+	// 首个参数是已知子命令时，后续参数原样交给子命令解析：
+	// 子命令有自己的选项（如 browser 的 --session / --launch-arg），
+	// 不能被全局选项解析器当成未知选项拒绝。
+	if len(args) > 0 && isSubcommand(args[0]) {
+		return inv, &parsedSubcommand{Name: args[0], Args: args[1:]}, nil
+	}
+
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -127,6 +134,7 @@ func parseInvocation(args []string) (invocation, *parsedSubcommand, error) {
 //
 // 与 `--help` 的输出共用同一份声明，避免「文档里有、实现里没有」。
 var subcommands = []subcommandSpec{
+	{Name: "browser", Summary: "用持久化浏览器打开/操作网页（默认 headless + 静音）"},
 	{Name: "commands", Summary: "列出当前可用的斜杠命令"},
 	{Name: "doctor", Summary: "检查运行时环境与配置"},
 	{Name: "skills", Summary: "列出已加载的技能"},

@@ -210,3 +210,13 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
    像 `echo dangerous > file.txt` 或者 `cat a && rm -rf b`，简单正则很容易被管道、重定向或 subshell 绕过，必须通过 `mvdan.cc/sh/v3/syntax` 遍历 AST 树检查全部叶子节点。
 4. **MyGo UI 的 Element 生命周期**：
    在 `ui.View(func(c *ui.Context) { ... })` 内部生成的 `ui.Element` 仅在当前帧有效，绝不能将其赋值给全局变量或在 Goroutine 中跨帧操作。
+5. **浏览器一律走工具，不要自己拼 chromium 命令**：
+   - 优先用 `browser` / `browser_act` 工具；需要持久化会话或 bash 调用时用
+     `cofellow-cli browser open/snapshot/click/type/screenshot/close`（默认 headless + 静音）。
+   - 测试场景需要 `--autoplay-policy`、`--use-angle`、`--use-gl` 等参数时，用
+     `browser` 工具的 `launch_args`（白名单）或 `cofellow-cli browser --launch-arg`，
+     不要用 bash 裸跑 `chromium --headless`。
+   - 万不得已必须裸跑 headless 浏览器时，**必须加 `--mute-audio`**，尤其带
+     `--autoplay-policy=no-user-gesture-required` 时：headless 没有窗口，用户
+     听到声音却无法手动静音，也找不到来源。
+   - 需要连接外部 Chrome 时用 `cdp_endpoint` / `--cdp`，不要自己写 CDP 脚本。

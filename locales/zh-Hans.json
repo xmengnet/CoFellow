@@ -6709,6 +6709,34 @@
     "description": "浏览器设置：显示浏览器窗口开关说明。"
   },
   "settingsBrowserShowWindowToggle": "显示浏览器窗口开关",
+  "settingsBrowserMuteAudioRow": "静音",
+  "@settingsBrowserMuteAudioRow": {
+    "description": "浏览器设置：静音开关行标题。"
+  },
+  "settingsBrowserMuteAudioDescription": "headless 浏览器播放音频时用户看不到窗口、无法手动静音，默认开启。需要听声音时关闭。",
+  "@settingsBrowserMuteAudioDescription": {
+    "description": "浏览器设置：静音开关说明。"
+  },
+  "settingsBrowserMuteAudioToggle": "静音开关",
+  "@settingsBrowserMuteAudioToggle": {
+    "description": "浏览器设置：静音开关的无障碍名。"
+  },
+  "settingsBrowserLaunchArgsRow": "自定义启动参数",
+  "@settingsBrowserLaunchArgsRow": {
+    "description": "浏览器设置：自定义启动参数行标题。"
+  },
+  "settingsBrowserLaunchArgsDescription": "空格分隔的白名单参数，例如 --autoplay-policy=no-user-gesture-required --use-angle=swiftshader。--user-data-dir、--remote-debugging-port、--headless、--mute-audio 由工具管理。",
+  "@settingsBrowserLaunchArgsDescription": {
+    "description": "浏览器设置：自定义启动参数说明。"
+  },
+  "settingsBrowserLaunchArgsPlaceholder": "--autoplay-policy=no-user-gesture-required",
+  "@settingsBrowserLaunchArgsPlaceholder": {
+    "description": "浏览器设置：自定义启动参数占位符。"
+  },
+  "settingsBrowserLaunchArgsInvalid": "启动参数不在白名单内",
+  "@settingsBrowserLaunchArgsInvalid": {
+    "description": "浏览器设置：自定义启动参数校验失败提示。"
+  },
   "@settingsBrowserShowWindowToggle": {
     "description": "浏览器设置：显示浏览器窗口开关的无障碍名。"
   },
