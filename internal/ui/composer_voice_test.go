@@ -287,3 +287,29 @@ func TestClearVoiceRangeRemovesText(t *testing.T) {
 		t.Fatal("voice region should be inactive after clear")
 	}
 }
+
+// TestVoiceWritesToSideChatTarget 守住语音写入目标参数化：Target 非 nil 时写进
+// 该 tab 的 Input 与 VoiceCaret，主输入框保持不变。
+func TestVoiceWritesToSideChatTarget(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	data := &SideChatTabData{SessionID: "sess_v"}
+	app.voice.Target = data
+	app.voice.Phase = voiceRecording
+	app.voice.StartAnchor = 0
+	app.voice.AnchorPrefix = ""
+	app.voice.LastKnownInput = ""
+
+	if !app.writeVoiceRangeLocked("你好", "世界") {
+		t.Fatal("writeVoiceRangeLocked returned false")
+	}
+	if data.Input != "你好世界" {
+		t.Fatalf("data.Input = %q, want 你好世界", data.Input)
+	}
+	if app.Input != "" {
+		t.Fatalf("main Input should stay empty, got %q", app.Input)
+	}
+	if !data.VoiceCaretSet || data.VoiceCaret != 4 {
+		t.Fatalf("VoiceCaret = %d set=%v, want 4", data.VoiceCaret, data.VoiceCaretSet)
+	}
+}

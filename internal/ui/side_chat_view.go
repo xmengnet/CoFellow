@@ -127,12 +127,23 @@ func (app *ChatApp) renderSideChatComposerCard(c *ui.Context, tk *theme.Tokens, 
 				}
 				data.FocusInput = false
 			}
+			// 语音输入写回后恢复光标，并把临时尾部画成浅色（与主输入框一致）。
+			if data.VoiceCaretSet {
+				in.SetTextSelection(data.VoiceCaret, data.VoiceCaret)
+				data.VoiceCaretSet = false
+			}
+			if app.voiceTargetIs(data) {
+				if r, ok := app.voiceInterimRange(tk); ok {
+					in.TextRanges(r)
+				}
+			}
 		})
 
 		// 3. 底部工具条：直接复用主对话现成的权限与模型/思考选择器样式
 		ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Gap(4).Children(func() {
 			app.renderSideChatToolSelectors(c, tk, tab, data)
 			ui.Spacer(c)
+			app.renderSideChatVoiceButton(c, data)
 			app.renderSideChatSendButton(c, tk, tab, data)
 		})
 	})

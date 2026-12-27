@@ -117,6 +117,10 @@ type SideChatTabData struct {
 	// Attachments 是该 tab 自己的待发送附件（粘贴图片/拖拽文件），与主 composer 的
 	// PendingAttachments 相互独立。
 	Attachments []*Attachment
+	// VoiceCaret / VoiceCaretSet 是语音输入写回该 tab 输入框后要恢复的光标位置
+	// （rune 下标），下一帧构建 TextArea 时消费。
+	VoiceCaret    int
+	VoiceCaretSet bool
 	// Quotes 是待发送的选区引用胶囊（对齐原版 reference chip）：
 	// 不拼进 Input 草稿，发送时拼到模型 Content 前、DisplayText 只带用户问题。
 	Quotes []SideChatQuote

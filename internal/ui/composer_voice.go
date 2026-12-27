@@ -68,8 +68,33 @@ type voiceState struct {
 	StartAnchor  int
 	AnchorPrefix string
 
+	// Target 是本次录音的写入目标：nil 表示主输入框，非 nil 表示某个辅助对话 tab。
+	// 语音文字写进 Target.Input 而不是 app.Input，光标用 tab 自己的 VoiceCaret 恢复。
+	Target *SideChatTabData
+
 	transcribingModel string
 	Enabled           *bool
+}
+
+// voiceInput 返回当前语音写入目标的输入缓冲指针（主输入或辅助对话 tab）。
+func (app *ChatApp) voiceInput() *string {
+	if app.voice.Target != nil {
+		return &app.voice.Target.Input
+	}
+	return &app.Input
+}
+
+// voiceSetCaret 把光标移到 n：主输入用 pendingCaret，辅助对话用 tab 的 VoiceCaret。
+func (app *ChatApp) voiceSetCaret(n int) {
+	if app.voice.Target != nil {
+		app.voice.Target.VoiceCaret = n
+		app.voice.Target.VoiceCaretSet = true
+		return
+	}
+	app.composerCaret = n
+	app.pendingCaret = n
+	app.pendingCaretSet = true
+	app.composerTokenSnap = nil
 }
 
 // voiceConfig 从磁盘读出当前语音配置；未配置时 ok=false。
@@ -101,13 +126,20 @@ func (app *ChatApp) renderComposerVoiceButton(c *ui.Context) {
 	if !app.VoiceEnabled() {
 		return
 	}
-	// 每帧检查用户是否开始打字：录音中一旦偏离我们上次写入的内容，就停止实时改写。
-	app.checkVoiceUserEdit()
-
 	app.mu.Lock()
 	phase := app.voice.Phase
+	target := app.voice.Target
 	errorText := app.voice.Error
 	app.mu.Unlock()
+
+	// 语音正写入辅助对话：主输入框不显示语音控件（避免两处同时出现录音态）。
+	if phase != voiceIdle && target != nil {
+		return
+	}
+	// 每帧检查用户是否开始打字：录音中一旦偏离我们上次写入的内容，就停止实时改写。
+	if target == nil {
+		app.checkVoiceUserEdit()
+	}
 
 	switch phase {
 	case voiceStarting, voiceTranscribing:
@@ -240,7 +272,7 @@ func (app *ChatApp) voiceRegionIntactLocked() bool {
 	if !v.Active {
 		return false
 	}
-	runes := []rune(app.Input)
+	runes := []rune(*app.voiceInput())
 	if v.Start < 0 || v.End > len(runes) || v.End < v.Start {
 		return false
 	}
@@ -262,7 +294,7 @@ func (app *ChatApp) writeVoiceRangeLocked(committed, interim string) bool {
 		return false
 	}
 
-	runes := []rune(app.Input)
+	runes := []rune(*app.voiceInput())
 	insert := committed + interim
 	if !app.voice.Active {
 		// 首个识别结果：插到录音开始时的光标位置（说话早于打字时不错位）。
@@ -279,54 +311,56 @@ func (app *ChatApp) writeVoiceRangeLocked(committed, interim string) bool {
 		if pos < len(runes) && len(insertRunes) > 0 && needsSpaceBetween(insertRunes[len(insertRunes)-1], runes[pos]) {
 			suffixSpace = " "
 		}
-		app.Input = string(runes[:pos]) + prefixSpace + insert + suffixSpace + string(runes[pos:])
+		*app.voiceInput() = string(runes[:pos]) + prefixSpace + insert + suffixSpace + string(runes[pos:])
 		app.voice.Start = pos + len([]rune(prefixSpace))
 		app.voice.End = app.voice.Start + len(insertRunes)
 	} else {
-		app.Input = string(runes[:app.voice.Start]) + insert + string(runes[app.voice.End:])
+		*app.voiceInput() = string(runes[:app.voice.Start]) + insert + string(runes[app.voice.End:])
 		app.voice.End = app.voice.Start + len([]rune(insert))
 	}
 	app.voice.CommittedLen = len([]rune(committed))
 	app.voice.LastWritten = insert
-	app.voice.LastKnownInput = app.Input
+	app.voice.LastKnownInput = *app.voiceInput()
 	app.voice.Active = true
 
 	// 光标跟随到语音文字末尾。
-	end := app.voice.End
-	app.composerCaret = end
-	app.pendingCaret = end
-	app.pendingCaretSet = true
-	app.composerTokenSnap = nil
+	app.voiceSetCaret(app.voice.End)
 	return true
 }
 
 // clearVoiceRangeLocked 删除本次语音已写入的文字（用于 Escape / 取消）。
 func (app *ChatApp) clearVoiceRangeLocked() {
 	if app.voiceRegionIntactLocked() {
-		runes := []rune(app.Input)
-		app.Input = string(runes[:app.voice.Start]) + string(runes[app.voice.End:])
-		caret := app.voice.Start
-		app.composerCaret = caret
-		app.pendingCaret = caret
-		app.pendingCaretSet = true
-		app.composerTokenSnap = nil
+		runes := []rune(*app.voiceInput())
+		*app.voiceInput() = string(runes[:app.voice.Start]) + string(runes[app.voice.End:])
+		app.voiceSetCaret(app.voice.Start)
 	}
 	app.voice.Active = false
 	app.voice.LastWritten = ""
-	app.voice.LastKnownInput = app.Input
+	app.voice.LastKnownInput = *app.voiceInput()
 }
 
-// StartVoiceRecording 打开麦克风并立即启动边录边转。
-func (app *ChatApp) StartVoiceRecording() {
+// StartVoiceRecording 打开麦克风并立即启动边录边转（写入主输入框）。
+func (app *ChatApp) StartVoiceRecording() { app.startVoiceRecordingFor(nil) }
+
+// startVoiceRecordingFor 启动语音输入，写入 target（nil=主输入框，非 nil=辅助对话 tab）。
+func (app *ChatApp) startVoiceRecordingFor(target *SideChatTabData) {
 	app.mu.Lock()
 	if app.voice.Phase != voiceIdle {
 		app.mu.Unlock()
 		return
 	}
+	app.voice.Target = target
+	var input string
+	if target != nil {
+		input = target.Input
+	} else {
+		input = app.Input
+	}
 	// 记录开始时的光标位置与光标前文本：首个结果出来前用户就算开始打字，也能插回这里。
-	runes := []rune(app.Input)
+	runes := []rune(input)
 	anchor := len(runes)
-	if app.composerCaret >= 0 && app.composerCaret <= anchor {
+	if target == nil && app.composerCaret >= 0 && app.composerCaret <= anchor {
 		anchor = app.composerCaret
 	}
 	app.voice.Phase = voiceStarting
@@ -336,7 +370,7 @@ func (app *ChatApp) StartVoiceRecording() {
 	app.voice.Active = false
 	app.voice.UserTookOver = false
 	app.voice.LastWritten = ""
-	app.voice.LastKnownInput = app.Input
+	app.voice.LastKnownInput = input
 	app.voice.Start, app.voice.End = 0, 0
 	app.voice.CommittedLen = 0
 	app.mu.Unlock()
@@ -426,7 +460,7 @@ func (app *ChatApp) checkVoiceUserEdit() {
 		app.mu.Unlock()
 		return
 	}
-	if app.Input == app.voice.LastKnownInput {
+	if *app.voiceInput() == app.voice.LastKnownInput {
 		app.mu.Unlock()
 		return
 	}
@@ -458,9 +492,9 @@ func (app *ChatApp) finishVoiceTakeover(final string) {
 	}
 	if app.voiceRegionIntactLocked() {
 		if final != "" {
-			runes := []rune(app.Input)
-			app.Input = string(runes[:app.voice.Start]) + final + string(runes[app.voice.End:])
-			app.voice.LastKnownInput = app.Input
+			runes := []rune(*app.voiceInput())
+			*app.voiceInput() = string(runes[:app.voice.Start]) + final + string(runes[app.voice.End:])
+			app.voice.LastKnownInput = *app.voiceInput()
 		} else {
 			app.clearVoiceRangeLocked()
 		}
@@ -471,6 +505,7 @@ func (app *ChatApp) finishVoiceTakeover(final string) {
 	app.voice.LastWritten = ""
 	app.voice.UserTookOver = false
 	app.voice.CommittedLen = 0
+	app.voice.Target = nil
 	app.mu.Unlock()
 	app.RefreshFromAgent()
 }
@@ -501,14 +536,10 @@ func (app *ChatApp) StopVoiceRecording(onDone ...func()) {
 			}
 			if app.voiceRegionIntactLocked() {
 				if final != "" {
-					runes := []rune(app.Input)
-					app.Input = string(runes[:app.voice.Start]) + final + string(runes[app.voice.End:])
-					app.voice.LastKnownInput = app.Input
-					caret := app.voice.Start + len([]rune(final))
-					app.composerCaret = caret
-					app.pendingCaret = caret
-					app.pendingCaretSet = true
-					app.composerTokenSnap = nil
+					runes := []rune(*app.voiceInput())
+					*app.voiceInput() = string(runes[:app.voice.Start]) + final + string(runes[app.voice.End:])
+					app.voice.LastKnownInput = *app.voiceInput()
+					app.voiceSetCaret(app.voice.Start + len([]rune(final)))
 				} else {
 					// 最终为空则删掉临时文字，不留下半截错字。
 					app.clearVoiceRangeLocked()
@@ -520,6 +551,7 @@ func (app *ChatApp) StopVoiceRecording(onDone ...func()) {
 			app.voice.LastWritten = ""
 			app.voice.UserTookOver = false
 			app.voice.CommittedLen = 0
+			app.voice.Target = nil
 			app.mu.Unlock()
 			app.RefreshFromAgent()
 			for _, fn := range onDone {
@@ -551,6 +583,7 @@ func (app *ChatApp) CancelVoiceRecording() {
 	app.voice.Seconds = 0
 	app.voice.Error = ""
 	app.voice.UserTookOver = false
+	app.voice.Target = nil
 	app.mu.Unlock()
 
 	if live != nil {
@@ -573,6 +606,7 @@ func (app *ChatApp) abortVoiceLocked() {
 	app.voice.Active = false
 	app.voice.LastWritten = ""
 	app.voice.UserTookOver = false
+	app.voice.Target = nil
 	if live != nil {
 		// 保留临时文字，仅取消后续在飞请求。
 		go live.Cancel()
@@ -597,6 +631,7 @@ func (app *ChatApp) CancelVoiceTranscription() {
 	app.voice.Active = false
 	app.voice.LastWritten = ""
 	app.voice.UserTookOver = false
+	app.voice.Target = nil
 	app.mu.Unlock()
 
 	if live != nil {
@@ -618,12 +653,12 @@ func (app *ChatApp) finishVoiceSuccess(text string) {
 	app.voice.Seconds = 0
 	app.voice.transcribingModel = ""
 	if text != "" {
-		curRunes := []rune(app.Input)
+		curRunes := []rune(*app.voiceInput())
 		if len(curRunes) > 0 && curRunes[len(curRunes)-1] != ' ' && curRunes[len(curRunes)-1] != '\n' {
-			app.Input += " "
+			*app.voiceInput() += " "
 		}
-		app.Input += text
-		caret := len([]rune(app.Input))
+		*app.voiceInput() += text
+		caret := len([]rune(*app.voiceInput()))
 		app.pendingCaret = caret
 		app.composerCaret = caret
 		app.pendingCaretSet = true
@@ -699,4 +734,57 @@ func (app *ChatApp) submitAfterVoice() {
 		}
 		app.focusComposerFrames = 2
 	})
+}
+
+// voiceTargetIs 报告当前语音录音是否正写入该辅助对话 tab。
+func (app *ChatApp) voiceTargetIs(data *SideChatTabData) bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.voice.Target == data && app.voice.Phase == voiceRecording
+}
+
+// renderSideChatVoiceButton 辅助对话工具栏的语音按钮：复用主输入框的波形胶囊与转圈态，
+// 只是把写入目标换成该 tab（startVoiceRecordingFor）。
+func (app *ChatApp) renderSideChatVoiceButton(c *ui.Context, data *SideChatTabData) {
+	if !app.VoiceEnabled() {
+		return
+	}
+	// 语音正写入本 tab 时，检查用户是否开始打字（与主输入框同款接管逻辑）。
+	if app.voiceTargetIs(data) {
+		app.checkVoiceUserEdit()
+	}
+	app.mu.Lock()
+	phase := app.voice.Phase
+	target := app.voice.Target
+	errorText := app.voice.Error
+	app.mu.Unlock()
+	// 别的目标正在录音：本 tab 不显示语音按钮，避免误操作。
+	if phase != voiceIdle && target != data {
+		return
+	}
+	switch phase {
+	case voiceStarting, voiceTranscribing:
+		app.renderVoiceTranscribingButton(c)
+	case voiceIdle:
+		tk := themeutil.Of(c)
+		btn := ui.ButtonBase(c).Size(composerControlHeight, composerControlHeight).Radius(14).
+			Background(tk.FillSecondary).AlignItems(ui.Center).Justify(ui.Center).
+			Cursor(ui.CursorPointer).Label(locales.ComposerVoiceInput())
+		if btn.Hovered() {
+			btn.Background(tk.FillTertiary)
+		}
+		btn.Children(func() {
+			display.Icon(c, lucide.Mic(), display.IconProps{Size: 15}).TextColor(tk.TextSecondary)
+		})
+		if errorText != "" {
+			overlay.Tooltip(c, btn, locales.ComposerVoiceLastFailed(errorText), overlay.TooltipProps{Placement: overlay.Top})
+		} else {
+			overlay.Tooltip(c, btn, locales.ComposerVoiceStart(), overlay.TooltipProps{Placement: overlay.Top})
+		}
+		if btn.Clicked() {
+			app.startVoiceRecordingFor(data)
+		}
+	case voiceRecording:
+		app.renderVoiceRecordingPill(c)
+	}
 }
