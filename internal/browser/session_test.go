@@ -111,3 +111,12 @@ func TestSession_TargetID(t *testing.T) {
 		t.Fatalf("TargetID = %q，want abc", s.TargetID())
 	}
 }
+
+// 非法启动参数必须在启动入口被拒绝：config.json / 工具参数 / CLI
+// 三条路径都可能带 launchArgs，任何一条漏校验都会绕过安全边界。
+func TestSession_RejectsDangerousLaunchArgs(t *testing.T) {
+	s := NewSession("t", LaunchOptions{LaunchArgs: []string{"--no-sandbox"}})
+	if _, err := s.Open(context.Background(), "http://127.0.0.1:1/"); err == nil {
+		t.Fatal("--no-sandbox 必须在启动前被拒绝")
+	}
+}

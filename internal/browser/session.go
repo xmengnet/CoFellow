@@ -127,6 +127,12 @@ func (s *Session) ensure() (context.Context, error) {
 
 // launchLocked 启动浏览器（调用方需持有 s.mu）。
 func (s *Session) launchLocked() (context.Context, context.CancelFunc, context.CancelFunc, bool, error) {
+	// 白名单校验放在启动入口而不是各调用方：工具参数、config.json、
+	// CLI 三条路径都可能带 launchArgs，任何一条漏校验都会让
+	// --no-sandbox / --disable-web-security 绕过安全边界。
+	if err := ValidateLaunchArgs(s.opts.LaunchArgs); err != nil {
+		return nil, nil, nil, true, err
+	}
 	if endpoint := strings.TrimSpace(s.opts.CDPEndpoint); endpoint != "" {
 		allocCtx, allocCancel := remote.NewAllocator(context.Background(), endpoint)
 		// DetachOnCancel 让命令退出时只断开连接、保留 tab，下一次命令

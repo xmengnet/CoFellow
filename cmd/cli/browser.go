@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"liyp.cc/cofellow/internal/browser"
+	"liyp.cc/cofellow/internal/config"
 )
 
 // browser 子命令：让 AI 用 bash 调用持久化浏览器，而不是自己拼 chromium 命令。
@@ -147,6 +149,9 @@ func runBrowserSubcommand(args []string) int {
 		return runBrowserStatus(opts)
 	case "list":
 		return runBrowserList()
+	case "watchdog":
+		// 内部动作：open 之后拉起的后台空闲回收进程，不在 help 里列出。
+		return runBrowserWatchdog(opts)
 	default:
 		fmt.Fprintf(os.Stderr, "browser: 未知动作 %q（用 browser --help 查看用法）\n", action)
 		return 2
@@ -206,7 +211,27 @@ func runBrowserOpen(ctx context.Context, opts *browserOptions) int {
 	s.URL = url
 	s.TargetID = session.TargetID()
 	browser.TouchSession(s)
+	// 拉起后台 watchdog：CLI 命令退出后浏览器仍存活，空闲超时必须自动关闭。
+	// 启动失败只警告，不影响本次 open（用户仍可手动 close）。
+	if err := browser.StartWatchdog(opts.Session, browserIdleTimeout); err != nil {
+		fmt.Fprintf(os.Stderr, "browser open: 警告：空闲回收 watchdog 启动失败（需手动 close）：%v\n", err)
+	}
 	fmt.Println(out)
+	return 0
+}
+
+// browserIdleTimeout 是 CLI detached 会话的空闲回收时长（与 browser 工具一致）。
+const browserIdleTimeout = 3 * time.Minute
+
+// runBrowserWatchdog 是 open 之后拉起的后台空闲回收进程。
+func runBrowserWatchdog(opts *browserOptions) int {
+	timeout := browserIdleTimeout
+	if len(opts.Positional) > 0 {
+		if d, err := time.ParseDuration(opts.Positional[0]); err == nil {
+			timeout = d
+		}
+	}
+	browser.Watchdog(opts.Session, timeout)
 	return 0
 }
 
@@ -266,7 +291,14 @@ func runBrowserAction(ctx context.Context, action string, opts *browserOptions) 
 		var ext string
 		data, ext, err = session.Screenshot(ctx, opts.Full)
 		if err == nil {
-			path := fmt.Sprintf("browser-%s%s", time.Now().Format("20060102-150405.000"), ext)
+			// 保存到数据目录而不是当前工作区：CLI 常在用户仓库里跑，
+			// 往 cwd 写 browser-*.png 会污染 git status。
+			dir := filepath.Join(config.AppHome(), "artifacts", "browser-cli")
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				fmt.Fprintf(os.Stderr, "browser screenshot: 创建目录失败：%v\n", mkErr)
+				return 1
+			}
+			path := filepath.Join(dir, fmt.Sprintf("browser-%s%s", time.Now().Format("20060102-150405.000"), ext))
 			if writeErr := os.WriteFile(path, data, 0o644); writeErr != nil {
 				fmt.Fprintf(os.Stderr, "browser screenshot: 保存失败：%v\n", writeErr)
 				return 1

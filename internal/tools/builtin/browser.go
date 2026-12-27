@@ -82,6 +82,9 @@ func newBrowserManager(lifecycle context.Context) *browserManager {
 	m.mgr.SetMuteAudioProvider(func() bool { return m.muteAudio() })
 	m.mgr.SetLaunchArgsProvider(func() []string { return m.launchArgs() })
 	m.mgr.SetCDPEndpointProvider(func() string { return m.cdpEndpoint() })
+	// 应用退出时关闭浏览器；AfterFunc 不阻塞生命周期。
+	// 没有这条绑定，可见窗口与空闲回收前的 headless 进程会在应用退出后残留。
+	context.AfterFunc(lifecycle, func() { m.Close() })
 	return m
 }
 

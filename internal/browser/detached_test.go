@@ -146,3 +146,53 @@ func TestDetachedSession_EndToEnd(t *testing.T) {
 		t.Fatalf("重连后 snapshot 丢失页面：\n%s", out2)
 	}
 }
+
+// Watchdog 必须在空闲超时后关闭会话并删除会话文件。
+func TestWatchdog_ClosesIdleSession(t *testing.T) {
+	dir := t.TempDir()
+	config.SetCustomAppHome(dir)
+	defer config.ResetAppHome()
+
+	s := &DetachedSession{
+		Name:     "idle",
+		Endpoint: "ws://127.0.0.1:1/devtools/browser/x",
+		PID:      0, // 外部 Chrome：跳过进程存活检查
+		LastUsed: time.Now().Add(-time.Second),
+		Muted:    true,
+	}
+	if err := SaveSession(s); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		Watchdog("idle", 100*time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watchdog 未在空闲超时后退出")
+	}
+	if _, err := LoadSession("idle"); err == nil {
+		t.Fatal("watchdog 必须删除空闲会话文件")
+	}
+}
+
+// 会话文件消失（用户 close）时 watchdog 必须自行退出。
+func TestWatchdog_ExitsWhenSessionRemoved(t *testing.T) {
+	dir := t.TempDir()
+	config.SetCustomAppHome(dir)
+	defer config.ResetAppHome()
+
+	done := make(chan struct{})
+	go func() {
+		Watchdog("missing", time.Minute)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("会话不存在时 watchdog 必须立即退出")
+	}
+}

@@ -109,6 +109,11 @@ func parseInvocation(args []string) (invocation, *parsedSubcommand, error) {
 		case strings.HasPrefix(arg, "-"):
 			return inv, nil, fmt.Errorf("未知选项 %q（用 --help 查看用法）", arg)
 		default:
+			// 全局选项之后遇到已知子命令：剩余参数原样交给子命令，
+			// 避免子命令自己的选项（--session / --launch-arg）被当成未知选项。
+			if len(positional) == 0 && isSubcommand(arg) {
+				return inv, &parsedSubcommand{Name: arg, Args: args[i+1:]}, nil
+			}
 			positional = append(positional, arg)
 		}
 	}

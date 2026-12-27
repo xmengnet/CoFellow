@@ -76,3 +76,42 @@ func TestDefaultConfigBrowserHeadless(t *testing.T) {
 		t.Fatal("DefaultConfig must keep the browser window hidden")
 	}
 }
+
+// browser.muteAudio 缺失时必须默认静音：headless 播放音频用户无法手动静音。
+func TestBrowserConfigMuteAudioDefaultsOn(t *testing.T) {
+	var b BrowserConfig
+	if !b.IsMuteAudio() {
+		t.Fatal("缺失的 muteAudio 字段必须回落为静音")
+	}
+
+	off := false
+	b.MuteAudio = &off
+	if b.IsMuteAudio() {
+		t.Fatal("显式关闭后应为 false")
+	}
+
+	on := true
+	b.MuteAudio = &on
+	if !b.IsMuteAudio() {
+		t.Fatal("显式开启后应为 true")
+	}
+}
+
+// launchArgs 必须能往返 JSON，且空值不写盘。
+func TestBrowserConfigLaunchArgsRoundTrip(t *testing.T) {
+	raw := `{"launchArgs":["--autoplay-policy=no-user-gesture-required","--use-angle=swiftshader"]}`
+	var b BrowserConfig
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(b.LaunchArgs) != 2 {
+		t.Fatalf("LaunchArgs = %v", b.LaunchArgs)
+	}
+	out, err := json.Marshal(BrowserConfig{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(out), "launchArgs") {
+		t.Fatalf("空 launchArgs 不应写盘：%s", out)
+	}
+}

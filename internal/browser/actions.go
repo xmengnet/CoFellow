@@ -31,7 +31,7 @@ func (s *Session) Open(ctx context.Context, rawURL string) (string, error) {
 		return "", fmt.Errorf("打开页面失败：%w", ActionErrReason(ctx, err))
 	}
 	s.rememberTarget(tab)
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
 // rememberTarget 记录当前 tab 的 target ID，供 CLI 后续命令接回同一页面。
@@ -64,10 +64,10 @@ func (s *Session) Snapshot(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
-func (s *Session) snapshotLocked(ctx context.Context, tab context.Context) (string, error) {
+func (s *Session) doSnapshot(ctx context.Context, tab context.Context) (string, error) {
 	actCtx, cancel := ActionContext(ctx, tab, ActionTimeout)
 	defer cancel()
 	raw, err := chromedp.Run(actCtx, chromedp.Evaluate[string](SnapshotJS))
@@ -97,7 +97,7 @@ func (s *Session) Click(ctx context.Context, ref int) (string, error) {
 	); err != nil {
 		return "", fmt.Errorf("点击 ref=%d 失败（页面可能已变化，请重新 snapshot）：%w", ref, ActionErrReason(ctx, err))
 	}
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
 // Type 在 snapshot 返回的 ref 上输入文本，可选回车提交，并返回新快照。
@@ -126,7 +126,7 @@ func (s *Session) Type(ctx context.Context, ref int, text string, submit bool) (
 			return "", fmt.Errorf("提交失败：%w", ActionErrReason(ctx, err))
 		}
 	}
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
 // Scroll 纵向滚动页面并返回新快照。
@@ -146,7 +146,7 @@ func (s *Session) Scroll(ctx context.Context, dy int) (string, error) {
 	if _, err := chromedp.Run(actCtx, chromedp.Evaluate[bool](script)); err != nil {
 		return "", fmt.Errorf("滚动失败：%w", ActionErrReason(ctx, err))
 	}
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
 // Screenshot 截取当前视口或整页，返回图片字节与扩展名（.png / .jpg）。
@@ -188,7 +188,7 @@ func (s *Session) Back(ctx context.Context) (string, error) {
 	if err := chromedp.Do(actCtx, chromedp.NavigateBack(), chromedp.Sleep(300*time.Millisecond)); err != nil {
 		return "", fmt.Errorf("后退失败：%w", ActionErrReason(ctx, err))
 	}
-	return s.snapshotLocked(ctx, tab)
+	return s.doSnapshot(ctx, tab)
 }
 
 // PageInfo 读取当前页面的短标题，用于截图产物标签；读不到返回空串。

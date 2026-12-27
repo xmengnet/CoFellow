@@ -63,3 +63,67 @@ func TestSetBrowserShowWindowWritesAndProjects(t *testing.T) {
 		t.Fatal("draft must project showWindow=false")
 	}
 }
+
+// 默认草稿：磁盘上没有 muteAudio 时必须投影成「静音」。
+func TestSettingsDraftBrowserMuteAudioDefaultsOn(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	if !app.SettingsDraft.BrowserMuteAudio {
+		t.Fatal("fresh config must project muteAudio=true")
+	}
+}
+
+// 切换静音：写盘 + 投影到草稿，且能从磁盘读回。
+func TestSetBrowserMuteAudioWritesAndProjects(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	app.SetBrowserMuteAudio(false)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Browser.IsMuteAudio() {
+		t.Fatal("disk browser.muteAudio should be false")
+	}
+	if app.SettingsDraft.BrowserMuteAudio {
+		t.Fatal("draft must project muteAudio=false")
+	}
+
+	app.SetBrowserMuteAudio(true)
+	cfg, err = config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.Browser.IsMuteAudio() {
+		t.Fatal("disk browser.muteAudio should be true")
+	}
+	if !app.SettingsDraft.BrowserMuteAudio {
+		t.Fatal("draft must project muteAudio=true")
+	}
+}
+
+// 自定义启动参数：白名单内保存，非法参数拒绝且不写盘。
+func TestSetBrowserLaunchArgsValidates(t *testing.T) {
+	app, _, _ := newIsolatedChatApp(t)
+	app.OpenSettings(SettingsSectionAgentBehavior)
+
+	app.SetBrowserLaunchArgs("--autoplay-policy=no-user-gesture-required --use-angle=swiftshader")
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.Browser.LaunchArgs) != 2 {
+		t.Fatalf("LaunchArgs = %v", cfg.Browser.LaunchArgs)
+	}
+
+	app.SetBrowserLaunchArgs("--no-sandbox")
+	cfg, err = config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.Browser.LaunchArgs) != 2 {
+		t.Fatalf("非法参数不应写盘：%v", cfg.Browser.LaunchArgs)
+	}
+}

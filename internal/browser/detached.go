@@ -44,6 +44,10 @@ func sessionFile(name string) string {
 // 白名单参数；--remote-debugging-port=0 让 Chrome 自己选端口，再从
 // user-data-dir/DevToolsActivePort 读回来。
 func LaunchDetached(opts LaunchOptions) (*DetachedSession, error) {
+	if strings.TrimSpace(opts.CDPEndpoint) != "" {
+		// 连接外部 Chrome 不该启动新进程；调用方应直接用 ConnectDetached。
+		return nil, fmt.Errorf("LaunchDetached 不支持 CDPEndpoint；连接外部 Chrome 请用 ConnectDetached")
+	}
 	opts.Normalize()
 	// CLI 的 detached 会话用独立 profile：browser 工具可能正在用
 	// browser-profile，Chrome 不允许两个进程共享同一个 user-data-dir。
@@ -159,7 +163,14 @@ func SaveSession(s *DetachedSession) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(sessionFile(s.Name), data, 0o644)
+	// 原子写入：watchdog 与 CLI 命令可能并发读写会话文件，
+	// 直接 WriteFile 在崩溃时会留下半截 JSON。
+	path := sessionFile(s.Name)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // LoadSession 读取会话文件。
@@ -220,6 +231,54 @@ func CloseDetached(s *DetachedSession) error {
 		_ = killProcess(s.PID)
 	}
 	return RemoveSession(s.Name)
+}
+
+// StartWatchdog 启动一个后台 watchdog 进程，空闲超时后关闭会话。
+//
+// CLI 命令执行完就退出，进程内 goroutine 无法跨命令存活；因此 open 之后
+// 拉起一个 detached 的 `browser watchdog` 子进程，定期检查 LastUsed。
+// watchdog 发现会话文件消失（用户 close）或进程已退出时自行结束。
+func StartWatchdog(session string, idleTimeout time.Duration) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "browser", "watchdog", session, idleTimeout.String())
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.Stdin = nil
+	detachProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// Watchdog 循环检查会话空闲时间，超时后关闭浏览器并删除会话文件。
+func Watchdog(session string, idleTimeout time.Duration) {
+	if idleTimeout <= 0 {
+		idleTimeout = 3 * time.Minute
+	}
+	interval := 30 * time.Second
+	if idleTimeout < interval {
+		interval = idleTimeout / 2
+	}
+	for {
+		s, err := LoadSession(session)
+		if err != nil {
+			// 会话已被 close 或删除：watchdog 自行结束。
+			return
+		}
+		if s.PID > 0 && !ProcessAlive(s.PID) {
+			_ = RemoveSession(session)
+			return
+		}
+		if time.Since(s.LastUsed) > idleTimeout {
+			_ = CloseDetached(s)
+			return
+		}
+		time.Sleep(interval)
+	}
 }
 
 // ProcessAlive 报告进程是否还活着。

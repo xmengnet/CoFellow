@@ -213,6 +213,8 @@ git commit -m "feat(core): implement TurnMachine state transitions and validatio
 5. **浏览器一律走工具，不要自己拼 chromium 命令**：
    - 优先用 `browser` / `browser_act` 工具；需要持久化会话或 bash 调用时用
      `cofellow-cli browser open/snapshot/click/type/screenshot/close`（默认 headless + 静音）。
+     CLI 不在 PATH 里时用绝对路径：`/opt/cofellow/cofellow-cli`（安装版）或
+     仓库 `dist/cofellow-cli`（`make cli` 产物）。
    - 测试场景需要 `--autoplay-policy`、`--use-angle`、`--use-gl` 等参数时，用
      `browser` 工具的 `launch_args`（白名单）或 `cofellow-cli browser --launch-arg`，
      不要用 bash 裸跑 `chromium --headless`。
