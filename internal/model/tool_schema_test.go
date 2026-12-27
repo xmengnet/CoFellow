@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -51,7 +52,7 @@ func assertParametersObject(t *testing.T, toolName string, schema any) {
 
 func TestChatCompletionsToolParametersNeverNull(t *testing.T) {
 	c := NewClient(Config{BaseURL: "http://example.invalid", Model: "m"}, nil)
-	raw, err := c.buildRequestBody(
+	raw, err := c.buildRequestBody(context.Background(), 
 		[]types.ModelMessage{{Role: types.RoleUser, Content: types.ModelMessageContent{Text: "hi"}}},
 		noParamToolDefs(), true,
 	)
@@ -84,7 +85,7 @@ func TestResponsesToolParametersNeverNull(t *testing.T) {
 		Model:    "m",
 		Protocol: config.ProtocolResponses,
 	}, nil)
-	raw, err := c.buildRequestBody(
+	raw, err := c.buildRequestBody(context.Background(), 
 		[]types.ModelMessage{{Role: types.RoleUser, Content: types.ModelMessageContent{Text: "hi"}}},
 		noParamToolDefs(),
 	)
@@ -115,7 +116,7 @@ func TestAnthropicToolParametersNeverNull(t *testing.T) {
 		Model:    "claude-x",
 		Protocol: config.ProtocolAnthropic,
 	}, nil)
-	raw, err := c.buildRequestBody(
+	raw, err := c.buildRequestBody(context.Background(), 
 		[]types.ModelMessage{{Role: types.RoleUser, Content: types.ModelMessageContent{Text: "hi"}}},
 		noParamToolDefs(),
 	)

@@ -1,6 +1,9 @@
 package session
 
-import "liyp.cc/cofellow/internal/core/types"
+import (
+	corecontext "liyp.cc/cofellow/internal/core/context"
+	"liyp.cc/cofellow/internal/core/types"
+)
 
 // 本文件是「完整 transcript」与「模型可见上下文」之间唯一的分界线
 // （docs/kernel/context-compaction-spec.md §3.3 方案 B）。
@@ -85,7 +88,13 @@ func RebuildActiveContext(sess *Session) {
 	tail := preservedTail(sess.Messages, b.PreservedFromID)
 	projected := make([]types.ModelMessage, 0, len(prefix)+len(tail)+2)
 	projected = append(projected, prefix...)
-	projected = append(projected, types.NewCompactSummaryMessage(b.Summary))
+	// 摘要正文与实时压缩路径共用同一个 builder：冷恢复后的投影必须与
+	// 压缩当时模型看到的字节一致，否则 prompt cache 失效，保留段提醒也会丢。
+	summaryText := corecontext.BuildCompactSummaryMessage(b.Summary, corecontext.CompactSummaryOptions{
+		PreservedMessagesKept: b.PreservedFromID != "",
+		SuppressFollowup:      b.Trigger != "manual",
+	})
+	projected = append(projected, types.NewCompactSummaryMessageRaw(summaryText))
 	// 已批准方案引用随边界持久化；冷恢复重建投影时必须一起恢复，
 	// 否则重启后模型只剩摘要、长任务丢失方案锚点。
 	// 位置固定在摘要之后、保留段之前（原版位置），不能放到末尾：

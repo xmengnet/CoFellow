@@ -538,11 +538,17 @@ func (app *ChatApp) activateSessionLocked(sess *session.Session, stashCurrent bo
 	// 必须清空。后台子代理实例本身属于 Runtime，不受影响。
 	app.SubagentOwners = nil
 	app.hydrateMessagesLocked(sess.Messages)
+	// 压缩提示不是 transcript 的一部分：先按持久化边界补一条「已压缩」，
+	// 再补显示此前错过的实时提示。
+	app.renderPersistedCompactionNoticeLocked(sess)
 	// 冷加载后从持久化子会话元数据回填子智能体终态/摘要：否则切回报表过
 	// 后台子代理的会话，Agent 卡只停在「launched in background → Success」。
 	app.refreshSubagentDirectoryLocked()
 	// 压缩提示不是 transcript 的一部分：切回会话时补显示此前错过的提示。
 	app.drainPendingCompactionNotices(sess.ID)
+	// 「正在压缩」行属于上一个会话的 app.Messages；切走后指针失效，
+	// 清空避免终态事件更新到不可见的旧对象。
+	app.compactingNotices = make(map[string]*ChatMessageItem)
 	app.rebuildArtifactsLocked(sess.Messages)
 	// 该会话若仍在执行一轮，它的活跃 assistant 消息（正在接收增量）不在
 	// sess.Messages 里（历史只在轮次结束时写回）。hydrate 会重建整个列表，

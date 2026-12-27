@@ -140,7 +140,7 @@ type anthropicSSEEvent struct {
 
 // Chat 发起 Anthropic 流式单步推理
 func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
-	reqBody, err := c.buildRequestBody(messages, toolDefs)
+	reqBody, err := c.buildRequestBody(ctx, messages, toolDefs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build anthropic request body: %w", err)
 	}
@@ -178,7 +178,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, messages []types.ModelMessag
 				MaxAttempts: 1,
 				Reason:      "reasoning_rejected",
 			})
-			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs); err != nil {
+			if reqBody, err = c.buildRequestBody(ctx, stripReasoningForRetry(messages), toolDefs); err != nil {
 				return nil, fmt.Errorf("failed to build anthropic request body without reasoning: %w", err)
 			}
 			resp, err = postStream(ctx, c.httpClient, "anthropic", build)
@@ -375,7 +375,7 @@ func assembleAnthropicToolCalls(toolsMap map[int]*anthropicToolAccum) []types.Mo
 	return toolCalls
 }
 
-func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
+func (c *AnthropicClient) buildRequestBody(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	// Anthropic 当前不回放 reasoning，但失败轮与空消息同样不能进入请求。
 	messages = projectHistoryMessages(messages, c.cfg)
@@ -443,6 +443,9 @@ func (c *AnthropicClient) buildRequestBody(messages []types.ModelMessage, toolDe
 	}
 
 	maxTokens := c.cfg.MaxTokens
+	if override, ok := types.MaxOutputTokensFromContext(ctx); ok && (maxTokens <= 0 || override < maxTokens) {
+		maxTokens = override
+	}
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}

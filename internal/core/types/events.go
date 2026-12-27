@@ -38,6 +38,17 @@ const (
 	// EventContextCompacted 本轮发生过上下文压缩：payload 为 ContextCompactedPayload。
 	// 用户必须能在对话流里看到「这里压缩过」，否则历史突然变短会被当成丢数据。
 	EventContextCompacted EventKind = "context.compacted"
+	// EventContextCompacting 压缩生命周期（started/retrying/skipped/completed/failed）：
+	// payload 为 ContextCompactingPayload。
+	//
+	// 与 EventContextCompacted 并存：后者是「压缩已完成」的兼容事件，前者补齐
+	// started/completed 时间线语义，让 UI 在摘要模型调用期间
+	// 就能显示「正在压缩」，而不是等几分钟后只弹一条结果。
+	EventContextCompacting EventKind = "context.compacting"
+	// EventMicrocompactBoundary 微压缩清除了旧工具输出：payload 为
+	// MicrocompactBoundaryPayload。与 context.compacted 分开：微压缩是无损拓扑、
+	// 只清正文的轻量操作，UI 可以只做弱提示或不提示。
+	EventMicrocompactBoundary EventKind = "microcompact.boundary"
 	// EventMemoryRecalled 本轮召回了项目记忆：payload 为 MemoryRecalledPayload。
 	EventMemoryRecalled EventKind = "memory.recalled"
 	// EventProviderToolStart 服务端内置工具开始执行：payload 为 ProviderToolPayload。
@@ -259,6 +270,57 @@ type ContextCompactedPayload struct {
 	Trigger    string `json:"trigger"` // auto | reactive | manual | local
 	PreTokens  int    `json:"preTokens,omitempty"`
 	PostTokens int    `json:"postTokens,omitempty"`
+}
+
+// ContextCompactingStatus 压缩生命周期状态。
+type ContextCompactingStatus string
+
+const (
+	ContextCompactingStarted     ContextCompactingStatus = "started"
+	ContextCompactingRetrying    ContextCompactingStatus = "retrying"
+	ContextCompactingSkipped     ContextCompactingStatus = "skipped"
+	ContextCompactingCompleted   ContextCompactingStatus = "completed"
+	ContextCompactingFailed      ContextCompactingStatus = "failed"
+	ContextCompactingInterrupted ContextCompactingStatus = "interrupted"
+)
+
+// ContextCompactingPayload 一次压缩的生命周期事件（context.compacting）。
+//
+// 压缩时间线负载：UI 用 started 显示「正在压缩」，
+// completed/failed 替换成结果或错误；operationId 让同一操作的多条事件
+// 能原地替换，而不是在对话流里堆出多条分隔行。
+type ContextCompactingPayload struct {
+	OperationID string                  `json:"operationId"`
+	Status      ContextCompactingStatus `json:"status"`
+	// Trigger 取 auto | reactive | manual。
+	Trigger string `json:"trigger"`
+	// Phase 取 pre_request | mid_turn | reactive | standalone_turn。
+	Phase string `json:"phase,omitempty"`
+	// Reason 取 context_limit | provider_overflow | user_requested。
+	Reason string `json:"reason,omitempty"`
+	// PreTokens/PostTokens 是压缩前后的估算（与 ContextCompactedPayload 同口径）。
+	PreTokens  int `json:"preTokens,omitempty"`
+	PostTokens int `json:"postTokens,omitempty"`
+	// Attempt/MaxAttempts 用于自动压缩重试。
+	Attempt     int `json:"attempt,omitempty"`
+	MaxAttempts int `json:"maxAttempts,omitempty"`
+	// BoundaryID/SummaryMessageID/TailStartMessageID 是压缩结果的稳定锚点。
+	BoundaryID         string `json:"boundaryId,omitempty"`
+	SummaryMessageID   string `json:"summaryMessageId,omitempty"`
+	TailStartMessageID string `json:"tailStartMessageId,omitempty"`
+	// StartedAt/EndedAt 是毫秒时间戳，UI 用来显示压缩耗时。
+	StartedAt int64 `json:"startedAt,omitempty"`
+	EndedAt   int64 `json:"endedAt,omitempty"`
+	// Error 只在 failed/interrupted 时填。
+	Error string `json:"error,omitempty"`
+}
+
+// MicrocompactBoundaryPayload 一次微压缩的可见摘要。
+//
+// 只暴露压缩前后估算：微压缩清的是旧工具输出正文，拓扑与工具调用闭合不变。
+type MicrocompactBoundaryPayload struct {
+	PreTokens  int `json:"preTokens,omitempty"`
+	PostTokens int `json:"postTokens,omitempty"`
 }
 
 // RecalledMemoryItem 单条被召回的记忆摘要，供 UI 渲染「已参考 N 条记忆」过程行。

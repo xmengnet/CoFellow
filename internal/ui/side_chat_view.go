@@ -350,7 +350,7 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 		return
 	}
 	if m.Notice != "" {
-		app.renderNoticeRow(c, tk, m.Notice, contentWidth)
+		app.renderNoticeRow(c, tk, m.Notice, m.NoticeStatus, contentWidth)
 		return
 	}
 	if m.Role == types.RoleUser {

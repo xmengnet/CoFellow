@@ -2,6 +2,7 @@ package context
 
 import (
 	"strings"
+	"time"
 
 	"liyp.cc/cofellow/internal/core/types"
 )
@@ -37,14 +38,10 @@ const (
 
 // DefaultMicrocompactToolNames 是可被清理的工具白名单。
 //
-// 只收「输出又长、用完就不再需要逐字回看」的工具：读文件、跑命令、检索。
-// 故意不收 write/edit/diff 这类会改变工作区的工具——它们的输出是
-// 「改了什么」的唯一记录；也不收 TodoWrite/ToolSearch 这类状态类工具，
-// 它们的输出是模型维持计划与工具面的依据。
-//
-// 原版白名单是 Read/Bash/Grep/Glob/WebFetch/WebSearch/Edit/Write/ApplyPatch；
-// CoFellow 的工具名是全小写，且 write/edit 的输出体量很小（通常只是一段
-// 成功回执），清掉收益低而风险高，因此这两个不在名单里。
+// 可清理工具白名单：Read/Bash/Grep/Glob/WebFetch/WebSearch/Edit/Write/ApplyPatch。
+// CoFellow 的工具名是全小写，且没有 ApplyPatch（用 edit 代替）。
+// 早期版本刻意不收 edit/write，理由是「输出体量小、清掉收益低」；
+// 保留它们是为了覆盖「大段 diff 回执」的场景。
 var DefaultMicrocompactToolNames = []string{
 	"read",
 	"bash",
@@ -52,6 +49,8 @@ var DefaultMicrocompactToolNames = []string{
 	"glob",
 	"web_fetch",
 	"WebSearch",
+	"edit",
+	"write",
 	"diff",
 }
 
@@ -69,6 +68,13 @@ type MicrocompactOptions struct {
 	ToolNames []string
 	// ClearErrorResults 为 true 时连失败结果一起清（原版默认 false）。
 	ClearErrorResults bool
+	// IdleThresholdMinutes 是空闲触发阈值：最后一条 assistant 距今超过它时，
+	// 即使未到 token 阈值也执行一次微压缩（60 分钟）。
+	IdleThresholdMinutes int
+	// LastAssistantCompletedAtMs 是最后一条 assistant 的完成时刻（毫秒）。
+	LastAssistantCompletedAtMs int64
+	// NowMs 是当前时刻（毫秒）；0 表示 time.Now()，测试可注入。
+	NowMs int64
 }
 
 // DefaultMicrocompactThreshold 从自动压缩阈值推导微压缩阈值。
@@ -106,7 +112,19 @@ func Microcompact(messages []types.ModelMessage, opts MicrocompactOptions) ([]ty
 		return messages, false
 	}
 	preTokens := EstimateTokens(messages)
-	if preTokens < threshold {
+	triggered := preTokens >= threshold
+	// 空闲触发：会话放置超过阈值后，即使 token 未到阈值也清一次旧工具输出。
+	// 空闲触发阈值 60 分钟。
+	if !triggered && opts.IdleThresholdMinutes > 0 && opts.LastAssistantCompletedAtMs > 0 {
+		now := opts.NowMs
+		if now <= 0 {
+			now = time.Now().UnixMilli()
+		}
+		if now-opts.LastAssistantCompletedAtMs >= int64(opts.IdleThresholdMinutes)*60*1000 {
+			triggered = true
+		}
+	}
+	if !triggered {
 		return messages, false
 	}
 

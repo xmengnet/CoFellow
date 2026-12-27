@@ -13843,5 +13843,21 @@
   "fileManagerMissingNotice": "文件已被移动或删除，点击刷新目录或重新选择",
   "@fileManagerMissingNotice": {
     "description": "文件管理器：fileManagerMissingNotice"
-  }
+  },
+  "compactionNoticeCompacting": "正在压缩上下文…",
+  "@compactionNoticeCompacting": {},
+  "compactionNoticeFailed": "上下文压缩失败：{error}",
+  "@compactionNoticeFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "compactionNoticeSkipped": "上下文无需压缩。",
+  "@compactionNoticeSkipped": {},
+  "compactionNoticeInterrupted": "上下文压缩已中断。",
+  "@compactionNoticeInterrupted": {},
+  "compactionNoticeMicro": "已清理较早的工具输出以节省上下文。",
+  "@compactionNoticeMicro": {}
 }

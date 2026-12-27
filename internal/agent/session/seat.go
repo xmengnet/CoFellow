@@ -93,6 +93,9 @@ type Seat struct {
 	// paused 表示用户 Stop 之后队列被暂停：自动续发不再消费队首，
 	// 直到 Resume（原版 setAutoDrain(false) 的语义）。
 	paused bool
+	// compacting 表示手动压缩正在进行：新提交排队而不是起跑，
+	// 队列续发也暂停。压缩不是 turn，不占用 state/turnID。
+	compacting bool
 	// turnID 是当前（或最近一轮）的轮次 ID，由 seat 生成而不是调用方。
 	// adapter 的 Submit 返回值就是它，用于事件关联与幂等重放。
 	turnID string
@@ -190,6 +193,24 @@ func (s *Seat) Paused() bool {
 	return s.paused
 }
 
+// SetCompacting 标记/解除「手动压缩进行中」。
+//
+// 压缩不是 turn，但必须与轮次串行：压缩期间新提交排队、队列续发暂停，
+// 否则用户点 /compact 后立刻发消息，轮次会带着压缩前的旧上下文起跑
+// （实测 19:59:17 压缩完成、19:59:17 轮次起跑，轮次仍用 1.03M 旧上下文）。
+func (s *Seat) SetCompacting(compacting bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.compacting = compacting
+}
+
+// Compacting 报告手动压缩是否进行中。
+func (s *Seat) Compacting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.compacting
+}
+
 // QueueLen 返回排队中的提交数量（供侧栏/诊断显示）。
 func (s *Seat) QueueLen() int {
 	s.mu.Lock()
@@ -228,12 +249,16 @@ func (s *Seat) Submit(in Submission) (string, error) {
 		return "", ErrSeatClosed
 	}
 
-	if s.state == SeatRunning {
+	if s.state == SeatRunning || s.compacting {
 		switch in.Delivery {
 		case DeliveryQueue:
 			s.queue = append(s.queue, in)
 			return "", nil
 		case DeliveryStartNow:
+			if s.compacting {
+				// 压缩期间不能打断：压缩结果还没写回，起跑会带旧上下文。
+				return "", fmt.Errorf("session is compacting; queued input will start after compaction")
+			}
 			// S2 明确拒绝而不是静默排队：打断语义涉及「半轮保留 + 中断标记 +
 			// cancelled 终态」，不能让调用方误以为已经生效（规范 §4.1 的风险条目）。
 			return "", fmt.Errorf("startNow is not implemented yet (seat %q)", s.sessionID)
@@ -255,7 +280,7 @@ func (s *Seat) Submit(in Submission) (string, error) {
 func (s *Seat) NextQueued() (Submission, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.state == SeatRunning || len(s.queue) == 0 {
+	if s.closed || s.state == SeatRunning || s.compacting || len(s.queue) == 0 {
 		return Submission{}, "", false
 	}
 	if s.paused {

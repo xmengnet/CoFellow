@@ -8,6 +8,67 @@ import (
 	"liyp.cc/cofellow/internal/session"
 )
 
+// TestCompactingNoticeStartedThenCompleted：手动压缩的 started 行必须立即出现，
+// completed 按 operationId 原地替换，不能堆出两行。
+func TestCompactingNoticeStartedThenCompleted(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_a"}
+
+	app.AppendCompactingNoticeFor("sess_a", types.ContextCompactingPayload{
+		OperationID: "op1",
+		Status:      types.ContextCompactingStarted,
+		Trigger:     "manual",
+	})
+	if len(app.Messages) != 1 {
+		t.Fatalf("started notice rows = %d, want 1", len(app.Messages))
+	}
+	if app.Messages[0].NoticeStatus != string(types.ContextCompactingStarted) {
+		t.Fatalf("started status = %q", app.Messages[0].NoticeStatus)
+	}
+	if !strings.Contains(app.Messages[0].Notice, "压缩") {
+		t.Fatalf("started notice text = %q", app.Messages[0].Notice)
+	}
+
+	app.AppendCompactingNoticeFor("sess_a", types.ContextCompactingPayload{
+		OperationID: "op1",
+		Status:      types.ContextCompactingCompleted,
+		Trigger:     "manual",
+		PreTokens:   120000,
+		PostTokens:  40000,
+	})
+	if len(app.Messages) != 1 {
+		t.Fatalf("completed must replace in place, rows = %d", len(app.Messages))
+	}
+	if app.Messages[0].NoticeStatus != string(types.ContextCompactingCompleted) {
+		t.Fatalf("completed status = %q", app.Messages[0].NoticeStatus)
+	}
+	if !app.Messages[0].Done {
+		t.Fatal("completed notice must be marked done")
+	}
+}
+
+// TestCompactionNoticeDedupedAfterCompactingCompleted：context.compacting
+// completed 已经原地更新过提示，兼容事件 context.compacted 不能再插一条重复行。
+func TestCompactionNoticeDedupedAfterCompactingCompleted(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	app.CurrentSession = &session.Session{ID: "sess_a"}
+
+	app.AppendCompactingNoticeFor("sess_a", types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingStarted, Trigger: "auto",
+	})
+	app.AppendCompactingNoticeFor("sess_a", types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingCompleted, Trigger: "auto",
+		PreTokens: 120000, PostTokens: 40000,
+	})
+	app.AppendCompactionNoticeFor("sess_a", types.ContextCompactedPayload{
+		Trigger: "auto", PreTokens: 120000, PostTokens: 40000,
+	})
+
+	if len(app.Messages) != 1 {
+		t.Fatalf("duplicate compaction notice: rows = %d", len(app.Messages))
+	}
+}
+
 // TestCompactionNoticeAppearsInConversation：压缩事件必须让用户在对话流里看到。
 func TestCompactionNoticeAppearsInConversation(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)

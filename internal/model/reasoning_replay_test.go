@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // 或正文回传。
 func TestOpenAIRequestDoesNotReplayOfficialReasoning(t *testing.T) {
 	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "m"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
 		{
 			Role:      types.RoleAssistant,
@@ -35,7 +36,7 @@ func TestOpenAIRequestDoesNotReplayOfficialReasoning(t *testing.T) {
 // 原版 ZCode 也明确按 deepseek-v4 能力发送，而不是一律丢弃。
 func TestOpenAIRequestReplaysDeepSeekV4Reasoning(t *testing.T) {
 	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{
 			Role:      types.RoleAssistant,
 			Content:   types.NewTextContent("a1"),
@@ -63,7 +64,7 @@ func TestOpenAIRequestReplaysMiMoReasoningByProvider(t *testing.T) {
 	client := NewClient(Config{
 		BaseURL: "http://example.com/v1", Model: "some-alias", ProviderID: "mimo",
 	}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{
 			Role:      types.RoleAssistant,
 			Content:   types.NewTextContent("a"),
@@ -84,7 +85,7 @@ func TestOpenAIRequestReplaysMiMoReasoningByProvider(t *testing.T) {
 // 在下一轮读到自己以前的思考，增加复读/跑偏的概率。
 func TestOpenAIRequestDoesNotReplayReasoningWithoutToolCall(t *testing.T) {
 	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
 		{Role: types.RoleAssistant, Content: types.NewTextContent("answer"), Reasoning: "old thought"},
 		{Role: types.RoleUser, Content: types.NewTextContent("q2")},
@@ -101,7 +102,7 @@ func TestOpenAIRequestDoesNotReplayReasoningWithoutToolCall(t *testing.T) {
 // 当前轮，跨轮回放会把长会话变成模型自己的旧思考展览。
 func TestOpenAIRequestDoesNotReplayPreviousTurnReasoning(t *testing.T) {
 	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
 		{
 			Role:      types.RoleAssistant,
@@ -124,7 +125,7 @@ func TestOpenAIRequestDoesNotReplayPreviousTurnReasoning(t *testing.T) {
 // Anthropic 同样不回传 Reasoning：没有签名的 thinking 文本不能当正文/thinking 块回放。
 func TestAnthropicRequestDoesNotReplayReasoning(t *testing.T) {
 	client := NewAnthropicClient(Config{BaseURL: "https://example.org", Model: "m"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
 		{
 			Role:      types.RoleAssistant,
@@ -149,7 +150,7 @@ func TestAnthropicRequestDoesNotReplayReasoning(t *testing.T) {
 // “没有该字段”和“空 reasoning_content”在部分 provider 上语义不同。
 func TestOpenAIRequestDoesNotSendEmptyReasoningForPreviousTurn(t *testing.T) {
 	client := NewClient(Config{BaseURL: "http://example.com/v1", Model: "deepseek-v4.1-flash"}, nil)
-	body, err := client.buildRequestBody([]types.ModelMessage{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{
 		{Role: types.RoleUser, Content: types.NewTextContent("q1")},
 		{
 			Role:      types.RoleAssistant,

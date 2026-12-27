@@ -8,8 +8,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"liyp.cc/cofellow/internal/core/types"
 	sessionstore "liyp.cc/cofellow/internal/session"
@@ -84,6 +86,20 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, instruct
 	if s.isRunning(sessionID) {
 		return CompactResult{}, fmt.Errorf("%w再压缩上下文", ErrSessionBusy)
 	}
+	// 压缩期间新提交排队、队列续发暂停：否则用户点 /compact 后立刻发消息，
+	// 轮次会带着压缩前的旧上下文起跑（实测压缩完成与轮次起跑只差 4ms）。
+	if s.deps.Seats != nil {
+		if seat := s.deps.Seats.Get(sessionID); seat != nil {
+			if seat.Compacting() {
+				return CompactResult{}, errors.New("正在压缩上下文，请稍候")
+			}
+			seat.SetCompacting(true)
+			defer func() {
+				seat.SetCompacting(false)
+				s.kickDrain(seat)
+			}()
+		}
+	}
 	sess := s.loadSession(sessionID)
 	if sess == nil {
 		return CompactResult{}, fmt.Errorf("session %q not found", sessionID)
@@ -100,21 +116,67 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, instruct
 	if !ok {
 		return CompactResult{}, errors.New("当前会话不支持手动压缩")
 	}
+	// 手动压缩不是 turn，但 UI/远端需要与自动压缩同一条生命周期时间线：
+	// 用合成 turnID + SeqSink 发 context.compacting，started 立即出现，
+	// completed/failed 原地替换，与自动压缩共用同一条生命周期语义。
+	turnID := fmt.Sprintf("compact_%d", time.Now().UnixNano())
+	sink := s.compactEventSink(sessionID)
+	startedAt := time.Now().UnixMilli()
+	emitCompactLifecycle(sink, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: turnID,
+		Status:      types.ContextCompactingStarted,
+		Trigger:     "manual",
+		Phase:       "standalone_turn",
+		Reason:      "user_requested",
+		StartedAt:   startedAt,
+	})
 	// 手动压缩由宿主直接调用，ctx 可能没有会话身份；注入后
 	// plan_file_reference 回注才能定位当前会话的已批准方案文件。
 	projected, boundary, err := compactor.CompactNow(tools.ContextWithSession(ctx, sessionID), history, instructions)
 	if err != nil {
+		emitCompactLifecycle(sink, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: turnID,
+			Status:      types.ContextCompactingFailed,
+			Trigger:     "manual",
+			Phase:       "standalone_turn",
+			Reason:      "user_requested",
+			StartedAt:   startedAt,
+			EndedAt:     time.Now().UnixMilli(),
+			Error:       err.Error(),
+		})
 		return CompactResult{}, fmt.Errorf("压缩失败：%w", err)
 	}
 	if boundary == nil {
+		emitCompactLifecycle(sink, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: turnID,
+			Status:      types.ContextCompactingSkipped,
+			Trigger:     "manual",
+			Phase:       "standalone_turn",
+			Reason:      "not_enough_messages",
+			StartedAt:   startedAt,
+			EndedAt:     time.Now().UnixMilli(),
+		})
 		return CompactResult{}, errors.New("历史太短，无需压缩")
 	}
 	// 投影里的历史摘要必须带 CompactSummary 标记（由 TurnLoop 的
 	// corecontext.CompactWithSummary 保证）：标记缺失会让 TurnLoop 把摘要
 	// 当成系统提示词，压缩之后基础提示词与记忆索引永久停止注入。
 	// 这里只做契约校验，不猜测改写——投影形态是内核的职责。
+	fail := func(err error) (CompactResult, error) {
+		emitCompactLifecycle(sink, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: turnID,
+			Status:      types.ContextCompactingFailed,
+			Trigger:     "manual",
+			Phase:       "standalone_turn",
+			Reason:      "user_requested",
+			StartedAt:   startedAt,
+			EndedAt:     time.Now().UnixMilli(),
+			Error:       err.Error(),
+		})
+		return CompactResult{}, err
+	}
 	if !hasMarkedCompactSummary(projected) {
-		return CompactResult{}, errors.New("压缩结果缺少摘要标记，已放弃本次压缩")
+		return fail(errors.New("压缩结果缺少摘要标记，已放弃本次压缩"))
 	}
 	sess.ActiveContext = projected
 	sess.CompactBoundary = boundary
@@ -122,12 +184,30 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, instruct
 	sess.LastBreakdown = nil
 	if s.deps.Store != nil {
 		if err := s.deps.Store.SaveSession(sess); err != nil {
-			return CompactResult{}, fmt.Errorf("save compacted session %q: %w", sessionID, err)
+			return fail(fmt.Errorf("save compacted session %q: %w", sessionID, err))
 		}
 	}
 	if resetter, ok := runner.(interface{ ResetContextAnnouncements() }); ok {
 		resetter.ResetContextAnnouncements()
 	}
+	emitCompactLifecycle(sink, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: turnID,
+		Status:      types.ContextCompactingCompleted,
+		Trigger:     "manual",
+		Phase:       "standalone_turn",
+		Reason:      "user_requested",
+		PreTokens:   boundary.PreTokens,
+		PostTokens:  boundary.PostTokens,
+		BoundaryID:  boundary.ID,
+		StartedAt:   startedAt,
+		EndedAt:     time.Now().UnixMilli(),
+	})
+	// 兼容事件：现有 UI/Web 的「已压缩」提示与水位回落都消费它。
+	emitCompactLifecycle(sink, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
+		Trigger:    boundary.Trigger,
+		PreTokens:  boundary.PreTokens,
+		PostTokens: boundary.PostTokens,
+	})
 	return CompactResult{
 		SessionID:     sessionID,
 		PreTokens:     boundary.PreTokens,
@@ -136,6 +216,31 @@ func (s *Service) CompactSession(ctx context.Context, sessionID string, instruct
 		ActiveContext: projected,
 		Boundary:      boundary,
 	}, nil
+}
+
+// compactEventSink 构造手动压缩的事件出口：hub 入环（远端订阅）+
+// 宿主 OnEvent 快路径（桌面直渲染），与 runTurn 的 sink 同一套语义。
+func (s *Service) compactEventSink(sessionID string) *types.SeqSink {
+	onEvent := s.hub.emit
+	if s.deps.OnEvent != nil {
+		host := s.deps.OnEvent
+		onEvent = func(ev types.TurnEvent) {
+			s.hub.emit(ev)
+			host(ev)
+		}
+	}
+	return &types.SeqSink{SessionID: sessionID, OnEvent: onEvent}
+}
+
+// emitCompactLifecycle 发一条压缩生命周期事件（context.compacting 或兼容的
+// context.compacted）。payload 序列化失败时静默丢弃：事件是观测面，
+// 不能因为 UI 负载序列化失败而中断压缩本身。
+func emitCompactLifecycle(sink *types.SeqSink, turnID string, kind types.EventKind, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	sink.Emit(types.TurnEvent{TurnID: turnID, Kind: kind, Payload: raw})
 }
 
 // hasMarkedCompactSummary 判断投影里是否存在带标记的压缩摘要消息。

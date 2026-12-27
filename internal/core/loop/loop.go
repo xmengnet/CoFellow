@@ -450,11 +450,27 @@ type TurnLoop struct {
 	// 与连续失败计数分开：前者衡量是否有实际进展，后者衡量压缩本身是否可用。
 	rapidRefillCount      int
 	toolBatchSinceCompact int
+	// autoCompactFailures 是连续自动压缩失败次数。
+	// 连续失败熔断阈值 3：连续失败说明摘要器/模型不可用，继续每步重试
+	// 只会空转；成功一次即清零。
+	autoCompactFailures int
 
 	// lastRequestHistory 是最近一次真正发给模型的完整历史。
 	// reactive 必须基于它压缩：请求前预压缩可能已经把历史压得很小，
 	// 再压一次只会「摘要比原文还大」，救不回真正的超窗。
 	lastRequestHistory []types.ModelMessage
+
+	// compactAnchor 是最近一次成功模型请求的真实上下文锚点。
+	//
+	// 为什么需要它：本地估算只有「字符数/3」，对中文/代码会低估约 25-30%，
+	// 自动压缩按估算判断时永远晚于真实超窗（实测 1.03M 真实占用只估到 744K）。
+	// 用最近一条已提交 assistant 的真实 usage 做锚点，只对锚点之后的新消息
+	// 做估算，避免估算误差被整段历史放大。
+	//
+	// 锁：SetModel 不持有 turnMu，因此不能复用 turnMu；锁顺序固定为
+	// turnMu → compactAnchorMu。
+	compactAnchorMu sync.Mutex
+	compactAnchor   compactAnchor
 
 	// SessionStart 钩子去重状态（由 turnMu 串行保护）。
 	lastHookSessionID string
@@ -697,8 +713,10 @@ func (l *TurnLoop) SetSkillsPrompt(prompt string) {
 // 不持有 turnMu：流式中调用会立即返回，新模型从下一步请求开始生效。
 func (l *TurnLoop) SetModel(m ModelClient) {
 	l.stateMu.Lock()
-	defer l.stateMu.Unlock()
 	l.model = m
+	l.stateMu.Unlock()
+	// 不同模型的 tokenizer 不同，旧锚点的真实 usage 不能继续用于新模型。
+	l.resetCompactAnchor()
 }
 
 // SetModelFingerprint 记录构造当前客户端所用的完整模型配置指纹。
@@ -815,6 +833,54 @@ func emitTurnEvent(ctx context.Context, turnID string, kind types.EventKind, pay
 	types.EmitTurnEventFor(ctx, turnID, kind, payload)
 }
 
+// compactAnchor 是最近一次成功模型请求的真实上下文锚点。
+//
+// tokens 是锚点请求的真实输入 + 输出；
+// length 是锚点请求之后 history 的长度（assistant 消息已入历史）；
+// model 是锚点请求使用的 provider/model，切模型后锚点失效。
+type compactAnchor struct {
+	tokens int
+	length int
+	model  string
+}
+
+// resetCompactAnchor 丢弃锚点。轮次开始、压缩成功、切模型、历史被替换时调用。
+func (l *TurnLoop) resetCompactAnchor() {
+	l.compactAnchorMu.Lock()
+	l.compactAnchor = compactAnchor{}
+	l.compactAnchorMu.Unlock()
+}
+
+// setCompactAnchor 记录一次成功请求的真实 usage 锚点。
+func (l *TurnLoop) setCompactAnchor(tokens, length int, model string) {
+	l.compactAnchorMu.Lock()
+	l.compactAnchor = compactAnchor{tokens: tokens, length: length, model: model}
+	l.compactAnchorMu.Unlock()
+}
+
+// compactAnchorSnapshot 读取当前锚点。
+func (l *TurnLoop) compactAnchorSnapshot() compactAnchor {
+	l.compactAnchorMu.Lock()
+	defer l.compactAnchorMu.Unlock()
+	return l.compactAnchor
+}
+
+// estimatedInputTokens 返回当前请求的上下文占用估算与口径。
+//
+// 有 provider usage 锚点且模型未变时：锚点真实值 + 锚点之后新增消息的估算；
+// 否则回退纯字符估算。口径字符串用于日志/事件（estimate | provider_usage）。
+//
+// 锚点取最近一条已提交 assistant 的真实 usage，只对锚点之后的新消息做估算，
+// 避免「字符数/3」对中文/代码的系统性低估把自动压缩推到超窗之后。
+func (l *TurnLoop) estimatedInputTokens(history []types.ModelMessage, providerID, modelID string) (int, string) {
+	anchor := l.compactAnchorSnapshot()
+	if anchor.tokens > 0 && anchor.length > 0 && anchor.length <= len(history) &&
+		anchor.model == providerID+"/"+modelID {
+		return anchor.tokens + corecontext.EstimateTokens(history[anchor.length:]), "provider_usage"
+	}
+	return corecontext.EstimateTokens(history), "estimate"
+}
+
 // resetUsage 开始新一轮的用量统计，并确定本轮 turnID。
 //
 // turnID 优先取 ctx 里 seat 注入的值：SubmitResult、事件流与落盘用量必须是同一个
@@ -834,6 +900,8 @@ func (l *TurnLoop) resetUsage(ctx context.Context) {
 		l.turnID = fmt.Sprintf("turn_%d", l.turnStartedAt.UnixNano())
 	}
 	l.usageMu.Unlock()
+	// 新轮次的历史来自会话投影，上一轮的 usage 锚点不再对应当前 history。
+	l.resetCompactAnchor()
 }
 
 // turnIDSnapshot 读取本轮 ID。turnID 由 resetUsage 生成（受 usageMu 保护），
@@ -853,6 +921,7 @@ func (l *TurnLoop) resetTurnAdded() {
 	l.compactBoundary = nil
 	l.rapidRefillCount = 0
 	l.toolBatchSinceCompact = 0
+	l.autoCompactFailures = 0
 	// lastRequestHistory 只服务于本轮内的 reactive 压缩重放，
 	// 轮次结束就不该再占着最后一次请求的整份历史切片。
 	// 不清的话它会一直跟着 TurnLoop 活到下一次请求覆盖为止。
@@ -947,7 +1016,9 @@ func (l *TurnLoop) CompactNow(ctx context.Context, history []types.ModelMessage,
 	// 未变更，但正文已被摘要吃掉」——去重单独存在时会撒谎。
 	projected = l.postCompactRestore(ctx, projected)
 	projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
-	l.sessionCtx.resetReplyLanguage()
+	l.sessionCtx.reset()
+	// 手动压缩改写了投影，旧锚点不再对应当前 history。
+	l.resetCompactAnchor()
 	return projected, boundary, nil
 }
 
@@ -974,6 +1045,37 @@ func (l *TurnLoop) noteCompactTrim(trim *corecontext.BudgetTrim) {
 	}
 }
 
+// compactErrorText 把压缩失败原因转成日志文本；没有错误但也没有边界时
+// 说明历史不足（CompactWithSummary 返回 nil boundary），单独标注便于诊断。
+func compactErrorText(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return "no compactable history"
+}
+
+// lastAssistantCompletedAtMs 返回历史里最后一条 assistant 的完成时刻（毫秒）。
+// 微压缩的空闲触发用它判断「会话放置了多久」；没有时间戳时返回 0（不触发）。
+func lastAssistantCompletedAtMs(history []types.ModelMessage) int64 {
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == types.RoleAssistant && !history[i].CreatedAt.IsZero() {
+			return history[i].CreatedAt.UnixMilli()
+		}
+	}
+	return 0
+}
+
+// compactSkipReason 给出自动压缩跳过的原因。
+func compactSkipReason(tokens, threshold int, history []types.ModelMessage) string {
+	if tokens <= threshold {
+		return "below_threshold"
+	}
+	if !corecontext.HasEnoughMessagesToCompact(history) {
+		return "not_enough_messages"
+	}
+	return "unknown"
+}
+
 // compactHistory 执行一次上下文压缩，并把「压缩发生」作为事件广播出去。
 //
 // 顺序与原版一致（runtime/methods/turn-loop.ts）：
@@ -988,13 +1090,20 @@ func (l *TurnLoop) noteCompactTrim(trim *corecontext.BudgetTrim) {
 func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []types.ModelMessage, opts TurnLoopOptions) []types.ModelMessage {
 	// 1) 微压缩：独立开关 + 独立阈值。
 	if opts.BudgetOpts.MicrocompactOn() {
-		if compacted, modified := corecontext.Microcompact(history, opts.BudgetOpts.MicrocompactOptions()); modified {
+		microOpts := opts.BudgetOpts.MicrocompactOptions()
+		microOpts.LastAssistantCompletedAtMs = lastAssistantCompletedAtMs(history)
+		if compacted, modified := corecontext.Microcompact(history, microOpts); modified {
 			preMicro := corecontext.EstimateTokens(history)
 			history = compacted
 			// 微压缩清掉的是 read/bash/grep 这类工具的旧输出（白名单里就有 read）。
 			// 被清掉的那些正文已经不在请求里，去重记录必须作废：
 			// 否则模型重读同一文件会被回「未变更」，而它早已看不到那份内容。
 			tools.InvalidateReadFileState(ctx)
+			postMicro := corecontext.EstimateTokens(compacted)
+			emitTurnEvent(ctx, turnID, types.EventMicrocompactBoundary, types.MicrocompactBoundaryPayload{
+				PreTokens:  preMicro,
+				PostTokens: postMicro,
+			})
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    "micro",
 				PreTokens:  preMicro,
@@ -1003,25 +1112,98 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 		}
 	}
 
-	preTokens := corecontext.EstimateTokens(history)
-	if preTokens <= opts.BudgetOpts.MaxTokens || len(history) <= 4 {
+	// 触发判断用 provider usage 锚点（有真实 usage 时），而不是纯字符估算：
+	// 字符/3 对中文/代码会低估约 25-30%，按它判断会把自动压缩推到真实超窗之后。
+	_, providerID, modelID := l.modelSnapshot()
+	preTokens, tokenSource := l.estimatedInputTokens(history, providerID, modelID)
+	if preTokens <= opts.BudgetOpts.MaxTokens || !corecontext.HasEnoughMessagesToCompact(history) {
+		reason := compactSkipReason(preTokens, opts.BudgetOpts.MaxTokens, history)
+		// 跳过是每个模型步都会发生的常态，只记 debug 日志，不发 UI 事件：
+		// Skipped 只用于手动 /compact 的「无需压缩」，自动压缩的 below_threshold
+		// 不进时间线。
+		loopLog.Debug("compact.auto.skipped", "Auto compact skipped", logging.Fields{
+			SessionID: tools.SessionFromContext(ctx),
+			TurnID:    turnID,
+			Status:    "skipped",
+			Context: map[string]any{
+				"tokenCount":   preTokens,
+				"tokenSource":  tokenSource,
+				"threshold":    opts.BudgetOpts.MaxTokens,
+				"messageCount": len(history),
+				"reason":       reason,
+			},
+		})
 		return history
 	}
 
 	// 2) 全量压缩：可被配置关闭（关掉后只剩本地裁剪）。
-	if opts.Summarizer != nil && opts.BudgetOpts.AutoCompactOn() {
+	// 连续失败熔断：摘要器/模型连续 3 次失败后不再每步重试，直接走本地裁剪。
+	if opts.Summarizer != nil && opts.BudgetOpts.AutoCompactOn() && l.autoCompactFailures < 3 {
+		operationID := fmt.Sprintf("cmp_%d", time.Now().UnixNano())
+		startedAt := time.Now().UnixMilli()
+		emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: operationID,
+			Status:      types.ContextCompactingStarted,
+			Trigger:     "auto",
+			Phase:       "pre_request",
+			Reason:      "context_limit",
+			PreTokens:   preTokens,
+			StartedAt:   startedAt,
+		})
+		loopLog.Info("compact.auto.started", "Auto compact started", logging.Fields{
+			SessionID: tools.SessionFromContext(ctx),
+			TurnID:    turnID,
+			Status:    "started",
+			Context: map[string]any{
+				"tokenCount":    preTokens,
+				"tokenSource":   tokenSource,
+				"threshold":     opts.BudgetOpts.MaxTokens,
+				"contextWindow": opts.BudgetOpts.ContextWindow,
+				"outputReserve": opts.BudgetOpts.OutputReserveTokens,
+				"bufferTokens":  opts.BudgetOpts.BufferTokens,
+				"messageCount":  len(history),
+			},
+		})
 		// 自动压缩不接受自定义指令：它是阈值触发的维护动作，用户不在场。
 		projected, boundary, err := corecontext.CompactWithSummary(
 			ctx, history, opts.BudgetOpts, opts.Summarizer, "auto", "",
 		)
 		if err == nil && boundary != nil {
 			l.compactBoundary = boundary
-			l.sessionCtx.resetReplyLanguage()
+			l.autoCompactFailures = 0
+			l.sessionCtx.reset()
+			// 压缩改写了 history 的前缀，旧锚点不再对应当前投影。
+			l.resetCompactAnchor()
 			// 先补回最近读过的文件，再让去重状态只保留「确实补进来」的那些。
 			// 顺序不能反：postCompactRestore 内部会用补回的记录替换状态表，
 			// 如果先 Restore 再补回，补完的内容就与状态表脱节了。
 			projected = l.postCompactRestore(ctx, projected)
 			projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
+			loopLog.Info("compact.auto.completed", "Auto compact completed", logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "completed",
+				Context: map[string]any{
+					"tokenCount":  preTokens,
+					"tokenSource": tokenSource,
+					"threshold":   opts.BudgetOpts.MaxTokens,
+					"preTokens":   boundary.PreTokens,
+					"postTokens":  boundary.PostTokens,
+					"boundaryId":  boundary.ID,
+				},
+			})
+			emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+				OperationID: operationID,
+				Status:      types.ContextCompactingCompleted,
+				Trigger:     "auto",
+				Phase:       "pre_request",
+				Reason:      "context_limit",
+				PreTokens:   boundary.PreTokens,
+				PostTokens:  boundary.PostTokens,
+				BoundaryID:  boundary.ID,
+				StartedAt:   startedAt,
+				EndedAt:     time.Now().UnixMilli(),
+			})
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -1030,12 +1212,46 @@ func (l *TurnLoop) compactHistory(ctx context.Context, turnID string, history []
 			return projected
 		}
 		// 摘要失败不阻断轮次：继续走本地裁剪，并把原因留给日志/诊断。
+		l.autoCompactFailures++
+		emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: operationID,
+			Status:      types.ContextCompactingFailed,
+			Trigger:     "auto",
+			Phase:       "pre_request",
+			Reason:      "context_limit",
+			PreTokens:   preTokens,
+			StartedAt:   startedAt,
+			EndedAt:     time.Now().UnixMilli(),
+			Error:       compactErrorText(err),
+		})
+		loopLog.Warn("compact.auto.failed", "Auto compact failed; falling back to local trim", logging.Fields{
+			SessionID: tools.SessionFromContext(ctx),
+			TurnID:    turnID,
+			Status:    "failed",
+			Context: map[string]any{
+				"tokenCount":   preTokens,
+				"tokenSource":  tokenSource,
+				"threshold":    opts.BudgetOpts.MaxTokens,
+				"failureCount": l.autoCompactFailures,
+				"maxFailures":  3,
+				"error":        compactErrorText(err),
+			},
+		})
 	}
 
-	trimmed, trim, _ := corecontext.EnforceBudgetWithTrim(history, opts.BudgetOpts)
+	// 本地裁剪兜底：锚点判定已超阈值，但纯字符估算可能仍低于阈值
+	// （这正是锚点要解决的问题）。必须 ForceTrim，否则兜底会原样返回，
+	// 请求仍带着超窗上下文发出去。
+	trimOpts := opts.BudgetOpts
+	trimOpts.ForceTrim = true
+	trimmed, trim, _ := corecontext.EnforceBudgetWithTrim(history, trimOpts)
 	if trim != nil {
 		l.noteCompactTrim(trim)
+		// 本地裁剪只丢中段、保留尾部公告；不需要重发全量指令/技能/日期，
+		// 只让回复语言重新公告（它可能在被丢的中段里）。
 		l.sessionCtx.resetReplyLanguage()
+		// 本地裁剪改写了 history 的中段，旧锚点不再对应当前投影。
+		l.resetCompactAnchor()
 		// 本地裁剪把中段整段丢掉（含 system 之外的 tool_result）：
 		// 记录必须作废。这条路径没有摘要，也就不存在「摘要吃掉了原文」之外的
 		// 补回价值——按原版语义只在摘要压缩后补回，这里只做作废。
@@ -1241,6 +1457,18 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 	}
 
 	if opts.Summarizer != nil {
+		operationID := fmt.Sprintf("cmp_%d", time.Now().UnixNano())
+		startedAt := time.Now().UnixMilli()
+		preTokens := corecontext.EstimateTokens(history)
+		emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: operationID,
+			Status:      types.ContextCompactingStarted,
+			Trigger:     "reactive",
+			Phase:       "reactive",
+			Reason:      "provider_overflow",
+			PreTokens:   preTokens,
+			StartedAt:   startedAt,
+		})
 		// 先保留最近 1 轮（尽量少丢现场）；若已压得只剩一轮、没有可总结的轮次，
 		// 再退一步连保留段一起总结。两次都要求「投影确实变小」，否则视为失败。
 		var projected []types.ModelMessage
@@ -1262,11 +1490,35 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 		if boundary != nil {
 			l.compactBoundary = boundary
 			l.toolBatchSinceCompact = 0
-			l.sessionCtx.resetReplyLanguage()
+			l.sessionCtx.reset()
+			// 压缩改写了 history 的前缀，旧锚点不再对应当前投影。
+			l.resetCompactAnchor()
 			// reactive 是真实用户轮里的超窗救援，补回价值最高的场景：
 			// 模型正在干活、文件读到一半，此刻丢掉原文最容易诱发重读。
 			projected = l.postCompactRestore(ctx, projected)
 			projected = l.postCompactPlanReference(ctx, opts, projected, boundary)
+			loopLog.Warn("compact.reactive.completed", "Reactive compact completed; retrying model request", logging.Fields{
+				SessionID: tools.SessionFromContext(ctx),
+				TurnID:    turnID,
+				Status:    "completed",
+				Context: map[string]any{
+					"preTokens":  boundary.PreTokens,
+					"postTokens": boundary.PostTokens,
+					"boundaryId": boundary.ID,
+				},
+			})
+			emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+				OperationID: operationID,
+				Status:      types.ContextCompactingCompleted,
+				Trigger:     "reactive",
+				Phase:       "reactive",
+				Reason:      "provider_overflow",
+				PreTokens:   boundary.PreTokens,
+				PostTokens:  boundary.PostTokens,
+				BoundaryID:  boundary.ID,
+				StartedAt:   startedAt,
+				EndedAt:     time.Now().UnixMilli(),
+			})
 			emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 				Trigger:    boundary.Trigger,
 				PreTokens:  boundary.PreTokens,
@@ -1274,6 +1526,17 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 			})
 			return projected, true
 		}
+		emitTurnEvent(ctx, turnID, types.EventContextCompacting, types.ContextCompactingPayload{
+			OperationID: operationID,
+			Status:      types.ContextCompactingFailed,
+			Trigger:     "reactive",
+			Phase:       "reactive",
+			Reason:      "provider_overflow",
+			PreTokens:   preTokens,
+			StartedAt:   startedAt,
+			EndedAt:     time.Now().UnixMilli(),
+			Error:       "summary compaction failed",
+		})
 	}
 
 	fallbackOpts := opts.BudgetOpts
@@ -1296,7 +1559,10 @@ func (l *TurnLoop) reactiveCompact(ctx context.Context, turnID string, history [
 		CreatedAt:       time.Now(),
 	}
 	l.toolBatchSinceCompact = 0
+	// 本地裁剪只丢中段、保留尾部公告；只让回复语言重新公告。
 	l.sessionCtx.resetReplyLanguage()
+	// 本地裁剪改写了 history 的中段，旧锚点不再对应当前投影。
+	l.resetCompactAnchor()
 	tools.InvalidateReadFileState(ctx)
 	emitTurnEvent(ctx, turnID, types.EventContextCompacted, types.ContextCompactedPayload{
 		Trigger:    "reactive",
@@ -1409,6 +1675,14 @@ func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, provider
 		step.ContextTokens = estimated
 		step.TotalTokens = estimated
 		step.Estimated = true
+	}
+
+	// 记录 provider usage 锚点：真实输入 + 输出，以及 assistant 消息入历史后的长度。
+	// 调用点都在 assistant 消息 append 之前，因此 len(history)+1 就是锚点之后
+	// 增量估算的起点（assistant 本身已计入真实 usage，不重复估算）。
+	// 估算值（供应商没给 usage）不能当锚点，否则会把估算误差固化进后续判断。
+	if !step.Estimated && step.ContextTokens > 0 {
+		l.setCompactAnchor(step.ContextTokens+step.OutputTokens, len(history)+1, providerID+"/"+modelID)
 	}
 
 	l.usageMu.Lock()
@@ -2012,6 +2286,15 @@ func (l *TurnLoop) ExecuteTurnWithContent(ctx context.Context, userContent types
 		// 不会共享这个窗口，也不会被本轮的预算影响。
 		if observer := l.repetitionGuard.BeginRequest(); observer != nil {
 			callCtx = types.WithRepetitionObserver(callCtx, observer)
+		}
+		// preflight 输出上限：provider 的 context window 是 input + output 共享，
+		// 按「窗口 − 当前估算占用 − 1000」收缩 max_tokens，避免输入+输出越窗后
+		// 被上游截断成空回复（按剩余窗口收缩）。
+		if window := opts.BudgetOpts.ContextWindow; window > 0 {
+			used, _ := l.estimatedInputTokens(history, providerID, modelID)
+			if available := window - used - 1000; available > 0 {
+				callCtx = types.WithMaxOutputTokens(callCtx, available)
+			}
 		}
 		resp, err := client.Chat(callCtx, history, toolDefs)
 		stepDuration := time.Since(stepStart)

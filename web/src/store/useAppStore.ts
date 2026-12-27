@@ -115,6 +115,9 @@ interface AppState {
   // compactionNotices 按会话保存上下文压缩提示。
   // 与 messages 分开：提示不是对话内容，不能进入模型历史或消息快照。
   compactionNotices: Record<string, string[]>;
+  // compacting 按会话记录正在进行的压缩（context.compacting started）。
+  // 终态到达后清除；UI 可用它显示「正在压缩」而不是空白等待。
+  compacting: Record<string, { operationId: string; status: string; trigger: string }>;
   isGenerating: boolean;
   isLoadingSession: boolean;
   searchQuery: string;
@@ -382,6 +385,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stream: emptyStream(),
   queue: { items: [], paused: false },
   compactionNotices: {},
+  compacting: {},
   isGenerating: false,
   isLoadingSession: false,
   searchQuery: '',
@@ -1231,6 +1235,34 @@ function handleIncomingEvent(event: TurnEvent, set: any, get: any) {
       // 其余回落快照 running（排队的下一轮）。
       isGenerating: streamIsRunning(stream, snapshot?.running === true, snapshot?.lastTurnId),
     });
+  }
+
+  if (event.kind === 'context.compacting') {
+    // 压缩生命周期：started 记录「正在压缩」，completed/failed/skipped 落成提示。
+    // 与 context.compacted 并存：后者是兼容事件，前者补齐 started 进度。
+    const status = payloadString(event.payload, 'status') || 'started';
+    const trigger = payloadString(event.payload, 'trigger') || 'auto';
+    const operationId = payloadString(event.payload, 'operationId') || '';
+    const key = event.sessionId;
+    if (status === 'started' || status === 'retrying') {
+      const prev = get().compacting || {};
+      set({ compacting: { ...prev, [key]: { operationId, status, trigger } } });
+      return;
+    }
+    const preTokens = positiveNumber(event.payload, 'preTokens');
+    const postTokens = positiveNumber(event.payload, 'postTokens');
+    const notice =
+      status === 'failed'
+        ? `上下文压缩失败：${payloadString(event.payload, 'error') || '未知错误'}`
+        : status === 'skipped'
+          ? '上下文无需压缩。'
+          : compactionNoticeText(trigger, preTokens, postTokens);
+    const prev = get().compactionNotices || {};
+    set({ compactionNotices: { ...prev, [key]: [...(prev[key] || []), notice] } });
+    const compacting = { ...(get().compacting || {}) };
+    delete compacting[key];
+    set({ compacting });
+    return;
   }
 
   if (event.kind === 'context.compacted') {

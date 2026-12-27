@@ -269,7 +269,7 @@ type responsesResponsePayload struct {
 
 // Chat 发起一次 Responses 流式推理。
 func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
-	reqBody, err := c.buildRequestBody(messages, toolDefs)
+	reqBody, err := c.buildRequestBody(ctx, messages, toolDefs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build responses request body: %w", err)
 	}
@@ -308,7 +308,7 @@ func (c *responsesClient) Chat(ctx context.Context, messages []types.ModelMessag
 				MaxAttempts: 1,
 				Reason:      "reasoning_rejected",
 			})
-			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs); err != nil {
+			if reqBody, err = c.buildRequestBody(ctx, stripReasoningForRetry(messages), toolDefs); err != nil {
 				return nil, fmt.Errorf("failed to build responses request body without reasoning: %w", err)
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
@@ -674,7 +674,7 @@ func responsesToolCalls(acc map[int]*toolCallAccumulator, final map[string]types
 }
 
 // buildRequestBody 构造 /responses 请求体。
-func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
+func (c *responsesClient) buildRequestBody(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) ([]byte, error) {
 	cfg := c.cfg
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	messages = projectHistoryMessages(messages, cfg)
@@ -790,6 +790,9 @@ func (c *responsesClient) buildRequestBody(messages []types.ModelMessage, toolDe
 	}
 
 	maxTokens := cfg.MaxTokens
+	if override, ok := types.MaxOutputTokensFromContext(ctx); ok && (maxTokens <= 0 || override < maxTokens) {
+		maxTokens = override
+	}
 	if maxTokens > 0 {
 		// Responses 不接受小于 16 的输出上限（pi 的 openai-responses.ts 记录过同一限制）。
 		const minOutput = 16

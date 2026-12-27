@@ -1,6 +1,9 @@
 package ui
 
-import "liyp.cc/cofellow/internal/core/types"
+import (
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
+)
 
 // AppendCompactionNoticeFor 在对话流里插入一条「上下文已压缩」分隔提示。
 //
@@ -29,11 +32,131 @@ func (app *ChatApp) AppendCompactionNoticeFor(sessionID string, p types.ContextC
 			if app.pendingCompactionNotices == nil {
 				app.pendingCompactionNotices = make(map[string][]string)
 			}
+			// 去重：context.compacting 的终态已经缓存过同一句提示。
+			for _, existing := range app.pendingCompactionNotices[sessionID] {
+				if existing == text {
+					return
+				}
+			}
 			app.pendingCompactionNotices[sessionID] = append(app.pendingCompactionNotices[sessionID], text)
 			return
 		}
+		// 去重：context.compacting completed 已经原地更新过同一条提示，
+		// 兼容事件 context.compacted 不能再插一条重复行。
+		for _, m := range app.Messages {
+			if m != nil && m.Notice == text && m.NoticeStatus == string(types.ContextCompactingCompleted) {
+				return
+			}
+		}
 		app.appendCompactionNoticeLocked(text)
 	})
+}
+
+// AppendCompactingNoticeFor 处理压缩生命周期事件（context.compacting）。
+//
+// started 立即插入一条「正在压缩上下文…」分隔行（带 spinner），
+// completed/failed/skipped 按 operationId 原地替换，避免同一操作堆出多行。
+// 会话不在当前显示时只缓存终态，切回时由 drainPendingCompactionNotices 补显示。
+func (app *ChatApp) AppendCompactingNoticeFor(sessionID string, p types.ContextCompactingPayload) {
+	app.dispatchUI(func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+
+		if sessionID != "" && (app.CurrentSession == nil || app.CurrentSession.ID != sessionID) {
+			// started 不缓存：切回时压缩可能已完成，补一条「正在压缩」会误导。
+			if p.Status != types.ContextCompactingStarted && p.Status != types.ContextCompactingRetrying {
+				if app.pendingCompactionNotices == nil {
+					app.pendingCompactionNotices = make(map[string][]string)
+				}
+				app.pendingCompactionNotices[sessionID] = append(app.pendingCompactionNotices[sessionID], compactingNoticeText(p))
+			}
+			return
+		}
+
+		switch p.Status {
+		case types.ContextCompactingStarted, types.ContextCompactingRetrying:
+			app.nextMsgID++
+			item := &ChatMessageItem{
+				ID:           app.nextMsgID,
+				Role:         types.RoleSystem,
+				Notice:       compactingNoticeText(p),
+				NoticeStatus: string(p.Status),
+				Done:         false,
+			}
+			if app.compactingNotices == nil {
+				app.compactingNotices = make(map[string]*ChatMessageItem)
+			}
+			app.compactingNotices[p.OperationID] = item
+			if idx := app.indexOfActiveAssistLocked(); idx >= 0 {
+				app.insertMessageAtLocked(idx, item)
+			} else {
+				app.Messages = append(app.Messages, item)
+			}
+			app.ListState.FollowEnd = true
+			app.ListState.ScrollToEnd()
+		default:
+			item := app.compactingNotices[p.OperationID]
+			if item == nil {
+				// 没有 started（例如切回会话后只收到终态）：直接追加终态行。
+				app.nextMsgID++
+				item = &ChatMessageItem{ID: app.nextMsgID, Role: types.RoleSystem}
+				app.Messages = append(app.Messages, item)
+			}
+			item.Notice = compactingNoticeText(p)
+			item.NoticeStatus = string(p.Status)
+			item.Done = true
+			delete(app.compactingNotices, p.OperationID)
+		}
+	})
+}
+
+// renderPersistedCompactionNoticeLocked 在冷加载/切回会话时，从持久化的
+// CompactBoundary 补一条「已压缩」分隔行。
+//
+// 压缩提示以前只在事件到达时插入，重载后消失；边界本身已落盘，
+// 按 CoverToID 定位插到保留段之前即可。调用方需持有 app.mu。
+func (app *ChatApp) renderPersistedCompactionNoticeLocked(sess *sessionstore.Session) {
+	if sess == nil || sess.CompactBoundary == nil || sess.CompactBoundary.Summary == "" {
+		return
+	}
+	b := sess.CompactBoundary
+	text := compactionNoticeText(CompactionNoticeInfo{
+		Trigger:    b.Trigger,
+		PreTokens:  b.PreTokens,
+		PostTokens: b.PostTokens,
+	})
+	// 插到被覆盖区间最后一条消息之后（保留段之前）。
+	// 找不到锚点就不插：边界可能已被截断/分支失效，追加到末尾会把
+	// 「这里压缩过」标到错误的位置，也会干扰编辑/重试对最后一条消息的定位。
+	insertAt := -1
+	if b.CoverToID != "" {
+		for i, m := range app.Messages {
+			if m != nil && m.SourceID == b.CoverToID {
+				insertAt = i + 1
+				break
+			}
+		}
+	}
+	if insertAt < 0 {
+		return
+	}
+	// 去重：同一文本的提示已经在对话流里（例如刚收到事件又切回会话）。
+	// 不能只看 insertAt 前一条：实时提示可能插在活跃 assistant 之前，
+	// 与边界锚点之间还隔着别的消息。
+	for _, m := range app.Messages {
+		if m != nil && m.Notice == text {
+			return
+		}
+	}
+	app.nextMsgID++
+	item := &ChatMessageItem{
+		ID:           app.nextMsgID,
+		Role:         types.RoleSystem,
+		Notice:       text,
+		NoticeStatus: string(types.ContextCompactingCompleted),
+		Done:         true,
+	}
+	app.insertMessageAtLocked(insertAt, item)
 }
 
 func (app *ChatApp) appendCompactionNoticeLocked(text string) {

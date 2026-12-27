@@ -528,6 +528,18 @@ func NewCompactSummaryMessage(summary string) ModelMessage {
 	}
 }
 
+// NewCompactSummaryMessageRaw 用完整正文构造压缩摘要消息。
+//
+// 正文已包含 header（由 corecontext.BuildCompactSummaryMessage 拼好），
+// 这里不再重复加 CompactSummaryPreamble；其余契约与 NewCompactSummaryMessage 相同。
+func NewCompactSummaryMessageRaw(text string) ModelMessage {
+	return ModelMessage{
+		Role:           RoleSystem,
+		Content:        NewTextContent(text),
+		CompactSummary: true,
+	}
+}
+
 // NewCompactPlanReferenceMessage 构造压缩后回注的已批准方案引用。
 //
 // 与文件补回一致：RoleUser + Synthetic（Anthropic 适配只接受顶层 system，

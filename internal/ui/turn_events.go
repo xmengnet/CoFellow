@@ -131,6 +131,11 @@ func (app *ChatApp) applyTurnEvent(ev types.TurnEvent) {
 		if err := ev.DecodePayload(&p); err == nil {
 			app.DiscardTurnTailFor(sessionID, p.DiscardedTextChars, p.DiscardedReasoningChars)
 		}
+	case types.EventContextCompacting:
+		var p types.ContextCompactingPayload
+		if err := ev.DecodePayload(&p); err == nil && p.OperationID != "" {
+			app.AppendCompactingNoticeFor(sessionID, p)
+		}
 	case types.EventContextCompacted:
 		var p types.ContextCompactedPayload
 		if err := ev.DecodePayload(&p); err == nil {

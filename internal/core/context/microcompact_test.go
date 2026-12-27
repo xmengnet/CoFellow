@@ -121,7 +121,8 @@ func TestMicrocompact_SkipsNonWhitelistedTools(t *testing.T) {
 		toolCallMsg("a1", types.ModelToolCall{ID: "c1", Name: "read"}),
 		toolResultMsg("t1", "c1", bigOutput("recent")),
 	}
-	for _, name := range []string{"TodoWrite", "ToolSearch", "write", "edit", "kb_search"} {
+	// write/edit 已纳入可清理范围；这里只验证仍不在白名单里的工具。
+	for _, name := range []string{"TodoWrite", "ToolSearch", "kb_search"} {
 		msgs[0].ToolCalls[0].Name = name
 		next, modified := Microcompact(msgs, MicrocompactOptions{
 			Enabled: true, ThresholdTokens: 1, KeepRecentGroups: 1, MinTokenSavings: 1,
@@ -212,10 +213,10 @@ func TestMicrocompact_NotTriggeredBelowThreshold(t *testing.T) {
 // 默认阈值应比全量压缩阈值更早触发（原版 min(0.9x, x-2000)）。
 func TestDefaultMicrocompactThreshold(t *testing.T) {
 	cases := []struct{ auto, want int }{
-		{100_000, 90_000},              // 0.9 占比更小
-		{20_000, 18_000},               // 0.9 = 18000，x-2000 = 18000，取等
-		{10_000, 8_000},                // x-2000 更小
-		{1_000, 0},                     // x-2000 < 0 -> 0（不触发）
+		{100_000, 90_000}, // 0.9 占比更小
+		{20_000, 18_000},  // 0.9 = 18000，x-2000 = 18000，取等
+		{10_000, 8_000},   // x-2000 更小
+		{1_000, 0},        // x-2000 < 0 -> 0（不触发）
 		{0, 0},
 	}
 	for _, tc := range cases {

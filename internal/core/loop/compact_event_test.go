@@ -93,6 +93,41 @@ func TestCompactEventNotEmittedWhenBelowBudget(t *testing.T) {
 	}
 }
 
+// TestAutoCompactEmitsLifecycleEvents：自动压缩必须发 started → completed，
+// UI 才能在摘要模型调用期间显示「正在压缩」，而不是等几分钟后只弹结果。
+func TestAutoCompactEmitsLifecycleEvents(t *testing.T) {
+	client := &overflowThenOKClient{}
+	loop := NewTurnLoop(tools.NewRegistry(), client, TurnLoopOptions{
+		MaxSteps:   5,
+		BudgetOpts: corecontext.BudgetOptions{MaxTokens: 100, KeepRecentGroups: 1},
+		Summarizer: &fixedSummarizer{out: "<summary>summary</summary>"},
+	})
+	sink := &eventSink{}
+	ctx := types.WithTurnSink(context.Background(), sink)
+	if _, err := loop.ExecuteTurn(ctx, "continue", historyOfRounds(12)); err != nil {
+		t.Fatalf("turn failed: %v", err)
+	}
+	var statuses []types.ContextCompactingStatus
+	for _, ev := range sink.events {
+		if ev.Kind != types.EventContextCompacting {
+			continue
+		}
+		var p types.ContextCompactingPayload
+		if err := ev.DecodePayload(&p); err == nil {
+			statuses = append(statuses, p.Status)
+		}
+	}
+	if len(statuses) < 2 {
+		t.Fatalf("expected started+completed lifecycle events, got %v", statuses)
+	}
+	if statuses[0] != types.ContextCompactingStarted {
+		t.Fatalf("first lifecycle status = %q, want started", statuses[0])
+	}
+	if statuses[len(statuses)-1] != types.ContextCompactingCompleted {
+		t.Fatalf("last lifecycle status = %q, want completed", statuses[len(statuses)-1])
+	}
+}
+
 // TestBlockedNoticePayload：rapid refill 熔断也要让用户知道原因。
 func TestBlockedNoticePayload(t *testing.T) {
 	sink := &eventSink{}

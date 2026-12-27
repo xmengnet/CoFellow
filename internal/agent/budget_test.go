@@ -12,9 +12,15 @@ func TestDeriveBudgetOptionsFromModelWindow(t *testing.T) {
 		Budget: config.BudgetConfig{MaxContextTokens: 64000, KeepRecentToolTurns: 2},
 	}
 	opts := deriveBudgetOptions(cfg)
-	want := 128000 - 8192 - 12800
+	// 输出预留口径：outputReserve = min(maxOutput, max(21K, 8%窗口))，
+	// 阈值 = 窗口 − outputReserve − 13K buffer。
+	wantReserve := 8192 // min(maxOutput=8192, max(21K, 128000*8%=10240))
+	want := 128000 - wantReserve - 13000
 	if opts.MaxTokens != want {
 		t.Fatalf("budget = %d, want %d", opts.MaxTokens, want)
+	}
+	if opts.OutputReserveTokens != wantReserve {
+		t.Fatalf("output reserve = %d, want %d", opts.OutputReserveTokens, wantReserve)
 	}
 	if opts.KeepRecentToolTurns != 2 {
 		t.Fatalf("keep recent = %d", opts.KeepRecentToolTurns)

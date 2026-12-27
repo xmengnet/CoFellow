@@ -256,7 +256,7 @@ func TestOpenAIContentBlocksSerialization(t *testing.T) {
 		{Type: types.BlockImage, MediaType: "image/png", DataURL: "data:image/png;base64,AAAA"},
 		{Type: types.BlockFile, Name: "a.txt", MediaType: "text/plain", Text: "hello file"},
 	}}
-	body, err := client.buildRequestBody([]types.ModelMessage{{Role: types.RoleUser, Content: content}}, nil, true)
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{{Role: types.RoleUser, Content: content}}, nil, true)
 	if err != nil {
 		t.Fatalf("build body: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestAnthropicUsageAndImageBlocks(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}
 
-	body, err := client.buildRequestBody([]types.ModelMessage{{
+	body, err := client.buildRequestBody(context.Background(), []types.ModelMessage{{
 		Role: types.RoleUser,
 		Content: types.ModelMessageContent{IsText: false, Blocks: []types.ContentBlock{
 			{Type: types.BlockText, Text: "see image"},

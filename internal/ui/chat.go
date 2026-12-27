@@ -125,6 +125,9 @@ type ChatMessageItem struct {
 	// Notice 是对话流里的状态分隔行（目前用于「上下文已压缩」）。
 	// 它不是模型消息，也不写进 Session.Messages：只解释「历史为什么变短了」。
 	Notice string
+	// NoticeStatus 是压缩时间线的状态（started/completed/failed/skipped）。
+	// started 时渲染 spinner，completed/failed 原地替换成结果或错误。
+	NoticeStatus string
 	// Origin 是这条 user 消息的结构化来源（伙伴派活 / 委派回报）；
 	// nil 表示本机用户亲手输入。与 types.ModelMessage.Origin 同源，
 	// 只由两条渲染路径从内核复制，不在 UI 侧猜。
@@ -184,6 +187,9 @@ type ChatApp struct {
 	// pendingCompactionNotices 按会话缓存「压缩提示」：事件到达时会话未显示，
 	// 等用户切回该会话再补进对话流，避免提示丢失或被画到别的会话上。
 	pendingCompactionNotices map[string][]string
+	// compactingNotices 按 operationId 跟踪「正在压缩」的分隔行：
+	// started 插入，completed/failed/skipped 原地替换，避免同一操作堆出多行。
+	compactingNotices map[string]*ChatMessageItem
 	// undoTurn 是「撤销本轮文件修改」的待确认请求；只在确认弹窗展示期间非空。
 	undoTurn undoTurnTarget
 	// InputDrafts 按 sessionId 保存 Composer 草稿；新任务草稿态使用 draftKeyNewTask。
@@ -1204,6 +1210,7 @@ func NewChatApp(runner agentsession.TurnRunner, sessStore session.Store, memStor
 		AttachmentDrafts:         make(map[string][]*Attachment),
 		QueuedPrompts:            make(map[string][]QueuedPrompt),
 		pendingCompactionNotices: make(map[string][]string),
+		compactingNotices:        make(map[string]*ChatMessageItem),
 		// 运行态由 seat 持有；不初始化会让所有「是否在跑」判断恒为 false
 		// （表现为停止按钮不出、编辑不禁用、侧栏 spinner 不显示）。
 		Seats:                agentsession.NewRegistry(0),

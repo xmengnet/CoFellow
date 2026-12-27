@@ -245,7 +245,7 @@ func (s *Service) kickDrain(seat *agentsession.Seat) bool {
 	}
 	s.drainMu.Lock()
 	defer s.drainMu.Unlock()
-	if seat.State() != agentsession.SeatIdle {
+	if seat.State() != agentsession.SeatIdle || seat.Compacting() {
 		return false
 	}
 	next, turnID, ok := seat.NextQueued()

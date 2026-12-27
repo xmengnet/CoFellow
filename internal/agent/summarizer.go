@@ -8,6 +8,7 @@ import (
 	corecontext "liyp.cc/cofellow/internal/core/context"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // modelSummarizer 用当前会话模型生成压缩摘要。
@@ -60,6 +61,12 @@ func (s *modelSummarizer) Summarize(ctx context.Context, messages []types.ModelM
 	// 静默：显式剥离 sink，避免调用方 ctx 里残留的订阅把摘要当正文播出去。
 	ctx = types.WithoutTurnSink(ctx)
 	resp, err := client.Chat(ctx, corecontext.CompactMessages(messages, instructions), corecontext.ToolDefsForSummary())
+	if err != nil && isMediaTooLargeError(err) {
+		// 图片/文件块对摘要没有价值，但会让整个压缩失败：
+		// 去掉媒体后重试一次。
+		stripped := corecontext.StripMediaForCompact(messages)
+		resp, err = client.Chat(ctx, corecontext.CompactMessages(stripped, instructions), corecontext.ToolDefsForSummary())
+	}
 	if err != nil {
 		return "", fmt.Errorf("compaction model request failed: %w", err)
 	}
@@ -73,7 +80,33 @@ func (s *modelSummarizer) Summarize(ctx context.Context, messages []types.ModelM
 	if strings.TrimSpace(summary) == "" {
 		return "", fmt.Errorf("compaction model returned empty summary")
 	}
+	// 摘要被输出上限截断时告警：压缩本身成功，但摘要可能丢了后半段，
+	// 摘要被输出上限截断时告警。
+	if strings.EqualFold(strings.TrimSpace(resp.FinishReason), "length") {
+		logging.New("agent.summarizer").Warn("compact.summary.output_limit", "Compaction summary hit the output limit", logging.Fields{
+			Context: map[string]any{
+				"finishReason": resp.FinishReason,
+				"summaryChars": len(summary),
+			},
+		})
+	}
 	return summary, nil
 }
 
 var _ corecontext.Summarizer = (*modelSummarizer)(nil)
+
+// isMediaTooLargeError 判断摘要请求是否因图片/文件过大被拒。
+//
+// 各家文案不同（image too large / exceeds the maximum / invalid image size），
+// 只认「媒体 + 大小」的组合，避免把普通 400 误判成可去媒体重试。
+func isMediaTooLargeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	media := strings.Contains(msg, "image") || strings.Contains(msg, "media") ||
+		strings.Contains(msg, "attachment") || strings.Contains(msg, "file")
+	size := strings.Contains(msg, "too large") || strings.Contains(msg, "exceed") ||
+		strings.Contains(msg, "size") || strings.Contains(msg, "limit")
+	return media && size
+}

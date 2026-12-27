@@ -32,8 +32,21 @@ func TestSetBudgetForModelFollowsSessionModel(t *testing.T) {
 	runner := &fakeRunner{}
 	SetBudgetForModel(runner, cfg, sessionModel)
 	applied := runner.opts
-	if applied.BudgetOpts.MaxTokens != 1048000-328000-104800 {
-		t.Fatalf("会话模型预算 = %d, want %d", applied.BudgetOpts.MaxTokens, 1048000-328000-104800)
+	// 输出预留口径：outputReserve = min(maxOutput, max(21K, 8%窗口))，
+	// 阈值 = 窗口 − outputReserve − 13K buffer。
+	wantReserve := 1048000 * 8 / 100 // 83840
+	wantThreshold := 1048000 - wantReserve - 13000
+	if applied.BudgetOpts.MaxTokens != wantThreshold {
+		t.Fatalf("会话模型预算 = %d, want %d", applied.BudgetOpts.MaxTokens, wantThreshold)
+	}
+	if applied.BudgetOpts.ContextWindow != 1048000 {
+		t.Fatalf("context window = %d", applied.BudgetOpts.ContextWindow)
+	}
+	if applied.BudgetOpts.OutputReserveTokens != wantReserve {
+		t.Fatalf("output reserve = %d, want %d", applied.BudgetOpts.OutputReserveTokens, wantReserve)
+	}
+	if applied.BudgetOpts.BufferTokens != 13000 {
+		t.Fatalf("buffer = %d", applied.BudgetOpts.BufferTokens)
 	}
 	if applied.BudgetOpts.MaxTokens <= cfg.Budget.MaxContextTokens {
 		t.Fatalf("会话模型预算 %d 不应小于全局回落值 %d",

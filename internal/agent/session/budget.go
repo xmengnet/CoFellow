@@ -52,27 +52,42 @@ func DeriveBudgetOptions(cfg *config.AppConfig, m config.ModelConfig) corecontex
 	}
 
 	maxInput := fallback
-	if m.ContextWindow > 0 {
-		window := m.ContextWindow
-		reserve := m.MaxOutputTokens
-		if reserve <= 0 {
-			reserve = 4096
-		}
-		candidate := window - reserve - window/10
-		// 小窗口模型不能回落到更大的默认预算，否则仍会超窗；至少保留 2048 输入预算。
-		if candidate < 2048 {
-			candidate = window - reserve
-		}
-		if candidate < 2048 {
-			candidate = 2048
-		}
-		maxInput = candidate
-	}
-
 	opts := corecontext.BudgetOptions{
-		MaxTokens:           maxInput,
 		KeepRecentToolTurns: keep,
 	}
+	if m.ContextWindow > 0 {
+		window := m.ContextWindow
+		maxOutput := m.MaxOutputTokens
+		if maxOutput <= 0 {
+			// 模型未声明输出上限时按 32000 预留。
+			maxOutput = 32000
+		}
+		// 输出预留口径：窗口的 8% 与 21K 取大，再与模型输出上限取小。
+		windowReserve := window * 8 / 100
+		if windowReserve < 21000 {
+			windowReserve = 21000
+		}
+		reserve := maxOutput
+		if reserve > windowReserve {
+			reserve = windowReserve
+		}
+		if reserve > window {
+			reserve = window
+		}
+		effective := window - reserve
+		// 有效窗口再留 13K 安全余量。
+		threshold := effective - 13000
+		if threshold < 1 {
+			threshold = 1
+		}
+		maxInput = threshold
+		opts.ContextWindow = window
+		opts.MaxOutputTokens = maxOutput
+		opts.OutputReserveTokens = reserve
+		opts.BufferTokens = 13000
+	}
+
+	opts.MaxTokens = maxInput
 	if cfg != nil {
 		// 自动压缩默认开启（nil = 用默认）；微压缩默认关闭（nil = 关闭）。
 		opts.AutoCompactEnabled = cfg.Budget.AutoCompact

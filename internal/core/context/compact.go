@@ -12,7 +12,40 @@ import (
 
 const (
 	ClearedToolResultMarker = "[Old tool result content cleared]"
+	// CompactPromptTooLongRetryMarker 是摘要请求超窗重试时插入的标记。
+	// 告诉模型「更早的对话已为压缩重试截断」，避免它以为历史完整。
+	CompactPromptTooLongRetryMarker = "[earlier conversation truncated for compaction retry]"
 )
+
+// isCompactPromptTooLong 判断摘要请求是否因输入超窗被拒。
+//
+// 与 loop.isContextOverflowError 同口径，但放在 core/context 内避免反向依赖；
+// 必须排除 output token 截断（那是摘要被截短，不是输入超窗）。
+func isCompactPromptTooLong(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "max_tokens") || strings.Contains(msg, "output token") {
+		return false
+	}
+	for _, c := range []string{
+		"context_length_exceeded",
+		"context window exceeded",
+		"context_window_exceeded",
+		"prompt is too long",
+		"prompt too long",
+		"input is too long",
+		"context exceeded",
+		"too many tokens",
+	} {
+		if strings.Contains(msg, c) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "context") &&
+		(strings.Contains(msg, "too long") || strings.Contains(msg, "exceed"))
+}
 
 // BudgetOptions 上下文预算与压缩策略配置
 type BudgetOptions struct {
@@ -31,6 +64,16 @@ type BudgetOptions struct {
 	AutoCompactEnabled *bool
 	// MicrocompactEnabled 控制微压缩（清旧工具输出）。nil 视为关闭（原版同语义）。
 	MicrocompactEnabled *bool
+	// ContextWindow 是模型声明的上下文窗口（input + output 共享）。
+	// 0 表示未知；preflight max_tokens 收缩需要它。
+	ContextWindow int
+	// MaxOutputTokens 是模型允许的最大输出 token（未声明时默认 32000）。
+	MaxOutputTokens int
+	// OutputReserveTokens 是自动压缩为输出预留的窗口。
+	// 口径：min(maxOutput, max(21000, floor(window*0.08)))。
+	OutputReserveTokens int
+	// BufferTokens 是阈值与有效窗口之间的安全余量（13000）。
+	BufferTokens int
 }
 
 // DefaultBudgetOptions 默认预算配置
@@ -61,6 +104,8 @@ func (o BudgetOptions) MicrocompactOptions() MicrocompactOptions {
 		Enabled:          o.MicrocompactOn(),
 		ThresholdTokens:  DefaultMicrocompactThreshold(o.MaxTokens),
 		KeepRecentGroups: o.KeepRecentToolTurns,
+		// 会话放置超过一小时，即使 token 未到阈值也清一次旧工具输出。
+		IdleThresholdMinutes: 60,
 	}
 }
 
@@ -203,6 +248,16 @@ func EnforceBudgetWithTrim(messages []types.ModelMessage, opts BudgetOptions) ([
 	return result, trim, true
 }
 
+// HasEnoughMessagesToCompact 报告历史是否够压缩：≥2 轮且至少一条 assistant。
+//
+// 旧实现用 len(history) <= 4 粗判，会把「只有一条用户消息 + 一条思考型
+// assistant」误判成可压缩，也会把「多条工具结果但只有一轮」误判成可压缩。
+func HasEnoughMessagesToCompact(history []types.ModelMessage) bool {
+	_, body := splitContextPrefix(history)
+	groups := groupByRound(body)
+	return len(groups) >= 2 && hasAssistant(groups)
+}
+
 // CompactWithSummary 用模型摘要替换中段历史。
 //
 // 这是原版 full compact 的语义：保留 context prefix（system 提示词）与最近 N 个
@@ -254,19 +309,41 @@ func CompactWithSummary(
 	summarized := groups[:len(groups)-keep]
 	preserved := groups[len(groups)-keep:]
 
-	toSummarize := append([]types.ModelMessage(nil), prefix...)
-	for _, g := range summarized {
-		toSummarize = append(toSummarize, g...)
-	}
-	// 旧摘要放在待总结内容的最后：它描述的是「这段历史之前发生了什么」，
-	// 位置靠后能让摘要模型把它当作背景而不是最新进展。
-	toSummarize = append(toSummarize, priorSummaries...)
 	preservedMsgs := make([]types.ModelMessage, 0, len(preserved))
 	for _, g := range preserved {
 		preservedMsgs = append(preservedMsgs, g...)
 	}
 
+	// 摘要请求的输出上限用 outputReserve（同一口径）：摘要本身也是
+	// input + output 共享窗口的一部分，不能沿用主请求的 max_tokens。
+	if opts.OutputReserveTokens > 0 {
+		ctx = types.WithMaxOutputTokens(ctx, opts.OutputReserveTokens)
+	}
+	buildSummaryInput := func(groupsToSummarize [][]types.ModelMessage, truncated bool) []types.ModelMessage {
+		out := append([]types.ModelMessage(nil), prefix...)
+		if truncated {
+			out = append(out, types.ModelMessage{
+				Role:    types.RoleUser,
+				Content: types.NewTextContent(CompactPromptTooLongRetryMarker),
+			})
+		}
+		for _, g := range groupsToSummarize {
+			out = append(out, g...)
+		}
+		// 旧摘要放在待总结内容的最后：它描述的是「这段历史之前发生了什么」，
+		// 位置靠后能让摘要模型把它当作背景而不是最新进展。
+		out = append(out, priorSummaries...)
+		return out
+	}
+	toSummarize := buildSummaryInput(summarized, false)
 	rawSummary, err := summarizer.Summarize(ctx, toSummarize, instructions)
+	// prompt-too-long 重试：摘要请求本身也可能超窗（1M 上下文 + 128K 输出）。
+	// 丢最旧的一组、加 marker，最多 3 次；丢到只剩 2 组仍失败就放弃。
+	for attempt := 1; err != nil && isCompactPromptTooLong(err) && attempt < 3 && len(summarized) > 2; attempt++ {
+		summarized = summarized[1:]
+		toSummarize = buildSummaryInput(summarized, true)
+		rawSummary, err = summarizer.Summarize(ctx, toSummarize, instructions)
+	}
 	if err != nil {
 		return history, nil, err
 	}
@@ -305,7 +382,14 @@ func CompactWithSummary(
 
 	projected := make([]types.ModelMessage, 0, len(preservedMsgs)+len(prefix)+1)
 	projected = append(projected, prefix...)
-	projected = append(projected, types.NewCompactSummaryMessage(summary))
+	// 摘要消息正文结构：header + 摘要 +
+	// 保留段提醒 + 自动/超窗压缩的「直接继续」指令。手动压缩不要求模型继续，
+	// 因此 suppressFollowup 只在 auto/reactive 打开。
+	summaryText := BuildCompactSummaryMessage(summary, CompactSummaryOptions{
+		PreservedMessagesKept: len(preservedMsgs) > 0,
+		SuppressFollowup:      trigger != "manual",
+	})
+	projected = append(projected, types.NewCompactSummaryMessageRaw(summaryText))
 	projected = append(projected, preservedMsgs...)
 	boundary.PostTokens = EstimateTokens(projected)
 	return projected, boundary, nil
@@ -371,7 +455,7 @@ func extractCompactSummaries(prefix []types.ModelMessage) ([]types.ModelMessage,
 // 直到下一条 assistant。
 //
 // 为什么不能按 user 起始：TurnLoop 每轮都会往历史末尾追加 synthetic 公告
-//（日期/项目指令/技能/召回/后台通知，见 loop.sessionContextState.announcements），
+// （日期/项目指令/技能/召回/后台通知，见 loop.sessionContextState.announcements），
 // 那些公告的 Role 也是 user。按 user 分组时公告会独占最后一组，
 // 「保留最近 1 组」保住的就是公告，当前用户提问反而被摘要吃掉——
 // 模型于是看不到用户刚刚说的话。

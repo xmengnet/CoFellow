@@ -179,7 +179,7 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 
 	// Notice 是「上下文已压缩」这类状态分隔行：不占气泡、不进入模型历史。
 	if m.Notice != "" {
-		app.renderNoticeRow(c, tk, m.Notice, contentWidth)
+		app.renderNoticeRow(c, tk, m.Notice, m.NoticeStatus, contentWidth)
 		return
 	}
 
@@ -405,13 +405,21 @@ func (app *ChatApp) renderConversationRow(c *ui.Context, m *ChatMessageItem, con
 //
 // 视觉上不占气泡：一行细线 + 居中说明，明确告诉用户「此处发生过上下文压缩」，
 // 而不是把提示藏进 assistant 正文或状态栏。
-func (app *ChatApp) renderNoticeRow(c *ui.Context, tk *theme.Tokens, notice string, contentWidth float32) {
+// status=started 时在文字前加 spinner：摘要模型调用可能几十秒到几分钟，
+// 没有活动指示用户会以为 /compact 没生效。
+func (app *ChatApp) renderNoticeRow(c *ui.Context, tk *theme.Tokens, notice, status string, contentWidth float32) {
 	ui.Row(c).Width(contentWidth).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Grow(1).Height(1).Background(tk.FillSecondary)
-		display.Text(c, notice, display.TextProps{
-			Type:     display.TextSecondary,
-			FontSize: FontSmall,
-			Rows:     2,
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if status == string(types.ContextCompactingStarted) || status == string(types.ContextCompactingRetrying) {
+				spinner := ui.Spinner(c).Size(12, 12).Shrink(0)
+				spinner.TextColor(tk.TextSecondary)
+			}
+			display.Text(c, notice, display.TextProps{
+				Type:     display.TextSecondary,
+				FontSize: FontSmall,
+				Rows:     2,
+			})
 		})
 		ui.Box(c).Grow(1).Height(1).Background(tk.FillSecondary)
 	})

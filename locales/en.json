@@ -3026,5 +3026,21 @@
   "fileManagerMissingNotice": "File was moved or deleted; refresh the tree or select another file",
   "@fileManagerMissingNotice": {
     "description": "File manager: fileManagerMissingNotice"
-  }
+  },
+  "compactionNoticeCompacting": "Compacting context…",
+  "@compactionNoticeCompacting": {},
+  "compactionNoticeFailed": "Context compaction failed: {error}",
+  "@compactionNoticeFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "compactionNoticeSkipped": "Context is up to date; no compression needed.",
+  "@compactionNoticeSkipped": {},
+  "compactionNoticeInterrupted": "Context compaction was interrupted.",
+  "@compactionNoticeInterrupted": {},
+  "compactionNoticeMicro": "Cleared older tool outputs to save context.",
+  "@compactionNoticeMicro": {}
 }

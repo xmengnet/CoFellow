@@ -302,7 +302,7 @@ type toolCallAccumulator struct {
 // Chat 实现 loop.ModelClient 接口，发起带 SSE 流式与 ToolCall 聚合的单步推理
 func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata) (*loop.ModelStepResponse, error) {
 	includeUsage := true
-	reqBody, err := c.buildRequestBody(messages, toolDefs, includeUsage)
+	reqBody, err := c.buildRequestBody(ctx, messages, toolDefs, includeUsage)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build request body: %w", err)
 	}
@@ -336,7 +336,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 		if includeUsage && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest &&
 			strings.Contains(strings.ToLower(apiErr.Body), "stream_options") {
 			includeUsage = false
-			if reqBody, err = c.buildRequestBody(messages, toolDefs, false); err != nil {
+			if reqBody, err = c.buildRequestBody(ctx, messages, toolDefs, false); err != nil {
 				return nil, fmt.Errorf("failed to build request body: %w", err)
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
@@ -352,7 +352,7 @@ func (c *Client) Chat(ctx context.Context, messages []types.ModelMessage, toolDe
 				MaxAttempts: 1,
 				Reason:      "reasoning_rejected",
 			})
-			if reqBody, err = c.buildRequestBody(stripReasoningForRetry(messages), toolDefs, includeUsage); err != nil {
+			if reqBody, err = c.buildRequestBody(ctx, stripReasoningForRetry(messages), toolDefs, includeUsage); err != nil {
 				return nil, fmt.Errorf("failed to build request body without reasoning: %w", err)
 			}
 			resp, err = postStream(ctx, c.httpClient, "model", build)
@@ -668,7 +668,7 @@ func assembleOpenAIToolCalls(toolMap map[int]*toolCallAccumulator) []types.Model
 	return finalToolCalls
 }
 
-func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
+func (c *Client) buildRequestBody(ctx context.Context, messages []types.ModelMessage, toolDefs []tools.ToolMetadata, includeUsage bool) ([]byte, error) {
 	cfg := c.cfg
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	// 放在协议转换之前，所有调用方（主轮、摘要、记忆提炼）共享同一套规则。
@@ -763,8 +763,14 @@ func (c *Client) buildRequestBody(messages []types.ModelMessage, toolDefs []tool
 	if c.cfg.Temperature > 0 {
 		req.Temperature = &c.cfg.Temperature
 	}
-	if c.cfg.MaxTokens > 0 {
-		req.MaxTokens = &c.cfg.MaxTokens
+	// preflight 输出上限：loop 按「窗口 − 估算占用 − 1000」收缩后经 ctx 传入。
+	// 只允许收紧、不允许放大：配置值仍是上限，覆盖值更小才生效。
+	maxTokens := c.cfg.MaxTokens
+	if override, ok := types.MaxOutputTokensFromContext(ctx); ok && (maxTokens <= 0 || override < maxTokens) {
+		maxTokens = override
+	}
+	if maxTokens > 0 {
+		req.MaxTokens = &maxTokens
 	}
 
 	raw, err := json.Marshal(req)

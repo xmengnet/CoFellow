@@ -42155,3 +42155,55 @@ func FileManagerMissingNotice() string { return In(i18n.Locale()).FileManagerMis
 func (msgs Messages) FileManagerMissingNotice() string {
 	return Catalog.Format(msgs.locale, "fileManagerMissingNotice", nil)
 }
+
+// CompactionNoticeCompacting says "正在压缩上下文…"
+// in the language the app shows.
+func CompactionNoticeCompacting() string { return In(i18n.Locale()).CompactionNoticeCompacting() }
+
+// CompactionNoticeCompacting says "正在压缩上下文…"
+// in the language of msgs.
+func (msgs Messages) CompactionNoticeCompacting() string {
+	return Catalog.Format(msgs.locale, "compactionNoticeCompacting", nil)
+}
+
+// CompactionNoticeFailed says "上下文压缩失败：{error}"
+// in the language the app shows.
+func CompactionNoticeFailed(error string) string {
+	return In(i18n.Locale()).CompactionNoticeFailed(error)
+}
+
+// CompactionNoticeFailed says "上下文压缩失败：{error}"
+// in the language of msgs.
+func (msgs Messages) CompactionNoticeFailed(error string) string {
+	return Catalog.Format(msgs.locale, "compactionNoticeFailed", map[string]any{"error": error})
+}
+
+// CompactionNoticeSkipped says "上下文无需压缩。"
+// in the language the app shows.
+func CompactionNoticeSkipped() string { return In(i18n.Locale()).CompactionNoticeSkipped() }
+
+// CompactionNoticeSkipped says "上下文无需压缩。"
+// in the language of msgs.
+func (msgs Messages) CompactionNoticeSkipped() string {
+	return Catalog.Format(msgs.locale, "compactionNoticeSkipped", nil)
+}
+
+// CompactionNoticeInterrupted says "上下文压缩已中断。"
+// in the language the app shows.
+func CompactionNoticeInterrupted() string { return In(i18n.Locale()).CompactionNoticeInterrupted() }
+
+// CompactionNoticeInterrupted says "上下文压缩已中断。"
+// in the language of msgs.
+func (msgs Messages) CompactionNoticeInterrupted() string {
+	return Catalog.Format(msgs.locale, "compactionNoticeInterrupted", nil)
+}
+
+// CompactionNoticeMicro says "已清理较早的工具输出以节省上下文。"
+// in the language the app shows.
+func CompactionNoticeMicro() string { return In(i18n.Locale()).CompactionNoticeMicro() }
+
+// CompactionNoticeMicro says "已清理较早的工具输出以节省上下文。"
+// in the language of msgs.
+func (msgs Messages) CompactionNoticeMicro() string {
+	return Catalog.Format(msgs.locale, "compactionNoticeMicro", nil)
+}

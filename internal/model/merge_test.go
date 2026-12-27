@@ -539,7 +539,7 @@ func TestBuildRequestBody_RelaySendsAlias(t *testing.T) {
 		// 方言留空：由 BaseURL 判定为中转。
 		BuiltinTools: []string{"deepseek_web_search", "deepseek_read_url"},
 	}, &StreamHandler{})
-	raw, err := client.buildRequestBody(nil, nil, false)
+	raw, err := client.buildRequestBody(context.Background(), nil, nil, false)
 	if err != nil {
 		t.Fatalf("buildRequestBody: %v", err)
 	}
