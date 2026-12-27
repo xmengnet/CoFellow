@@ -3,7 +3,9 @@ package voice
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	koloaudio "github.com/ciranda-dev/kolo-audio"
@@ -126,6 +128,9 @@ type Recorder struct {
 	err     error // 采集中断的原因，正常停止期间为 nil
 	started bool
 	stopped bool
+	// peak 是最近一次 20ms 块的峰值幅度（0..1），供实时听写波形与 VAD 使用。
+	// 用原子量而不是 r.mu：UI 每帧读，不想跟录音缓冲的 append 抢锁。
+	peak atomic.Uint64
 }
 
 // NewRecorder 返回一个按 rate 帧/秒、1 或 2 声道采集的 Recorder。
@@ -212,10 +217,35 @@ func (r *Recorder) run(ctx context.Context, dev captureDevice, rate, channels in
 			r.mu.Unlock()
 			return
 		}
+		var peak float32
+		for _, s := range buf {
+			if v := float32(math.Abs(float64(s))); v > peak {
+				peak = v
+			}
+		}
+		r.peak.Store(math.Float64bits(float64(peak)))
 		r.mu.Lock()
 		r.samples = append(r.samples, buf...)
 		r.mu.Unlock()
 	}
+}
+
+// Peak 返回最近一次 20ms 音频块的峰值幅度（0..1）。
+func (r *Recorder) Peak() float64 {
+	return math.Float64frombits(r.peak.Load())
+}
+
+// Snapshot 返回截至当前已采集帧的拷贝。录音未开始或已停止时也能读到
+// 已采集的部分，供实时转写循环按需切片。
+func (r *Recorder) Snapshot() []float32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.samples) == 0 {
+		return nil
+	}
+	out := make([]float32, len(r.samples))
+	copy(out, r.samples)
+	return out
 }
 
 // Stopped 报告采集是否已自行结束，Err 给出原因。

@@ -11,6 +11,7 @@
 package voice
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -119,59 +120,10 @@ type transcriptionResponse struct {
 // format 是封装格式（"wav"），作为文件名后缀与 Content-Type 的依据：
 // OpenAI 的端点按扩展名解码，format 传错会得到「Could not decode」。
 func (c *Client) Transcribe(ctx context.Context, audio []byte, format string) (string, error) {
-	if len(audio) == 0 {
-		return "", fmt.Errorf("录音为空")
-	}
-	if strings.TrimSpace(c.cfg.Model) == "" {
-		return "", fmt.Errorf("未配置语音模型")
-	}
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format == "" {
-		format = "wav"
-	}
-
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	if err := w.WriteField("model", c.cfg.Model); err != nil {
-		return "", fmt.Errorf("构造转写请求：%w", err)
-	}
-	if lang := strings.TrimSpace(c.cfg.Language); lang != "" {
-		if err := w.WriteField("language", lang); err != nil {
-			return "", fmt.Errorf("构造转写请求：%w", err)
-		}
-	}
-	if prompt := strings.TrimSpace(c.cfg.Prompt); prompt != "" {
-		if err := w.WriteField("prompt", prompt); err != nil {
-			return "", fmt.Errorf("构造转写请求：%w", err)
-		}
-	}
-	// response_format=json 是默认值，但中转实现未必；显式传出让解析口径稳定。
-	if err := w.WriteField("response_format", "json"); err != nil {
-		return "", fmt.Errorf("构造转写请求：%w", err)
-	}
-	part, err := w.CreateFormFile("file", "speech."+format)
+	req, url, err := c.buildRequest(ctx, audio, format, false)
 	if err != nil {
-		return "", fmt.Errorf("构造转写请求：%w", err)
+		return "", err
 	}
-	if _, err := part.Write(audio); err != nil {
-		return "", fmt.Errorf("构造转写请求：%w", err)
-	}
-	if err := w.Close(); err != nil {
-		return "", fmt.Errorf("构造转写请求：%w", err)
-	}
-
-	url := TranscriptionURL(c.cfg.BaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
-	if err != nil {
-		return "", fmt.Errorf("转写请求无效：%w", err)
-	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", config.UserAgent())
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
-
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", &Error{Kind: ErrorNetwork, URL: url, Err: err}
@@ -183,28 +135,194 @@ func (c *Client) Transcribe(ctx context.Context, audio []byte, format string) (s
 	if err != nil {
 		return "", fmt.Errorf("读取转写响应：%w", err)
 	}
+	parsed, perr := parseTranscriptionJSON(raw, resp.StatusCode, url)
+	if perr != nil {
+		return "", perr
+	}
+	text := strings.TrimSpace(parsed)
+	if text == "" {
+		return "", &Error{Kind: ErrorEmpty, URL: url}
+	}
+	return text, nil
+}
 
-	var parsed transcriptionResponse
-	jsonErr := json.Unmarshal(raw, &parsed)
+// TranscribeStream 请求服务端以 SSE 流式返回增量文字，并在每个增量到达时
+// 调用 onDelta(delta)。返回值是完整文本（优先取 transcription.done 的全量
+// 快照，未给快照时用所有 delta 拼接）。
+//
+// 兼容非流式端点：如果服务端忽略 stream=true、直接返回 application/json，
+// 就在收到完整响应后回调一次完整文本——调用方因此不需要探测模型是否支持 SSE。
+func (c *Client) TranscribeStream(ctx context.Context, audio []byte, format string, onDelta func(string)) (string, error) {
+	req, url, err := c.buildRequest(ctx, audio, format, true)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", &Error{Kind: ErrorNetwork, URL: url, Err: err}
+	}
+	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_, perr := parseTranscriptionJSON(raw, resp.StatusCode, url)
+		return "", perr
+	}
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return "", fmt.Errorf("读取转写响应：%w", err)
+		}
+		text, perr := parseTranscriptionJSON(raw, resp.StatusCode, url)
+		if perr != nil {
+			return "", perr
+		}
+		if t := strings.TrimSpace(text); t != "" && onDelta != nil {
+			onDelta(text)
+		}
+		if strings.TrimSpace(text) == "" {
+			return "", &Error{Kind: ErrorEmpty, URL: url}
+		}
+		return strings.TrimSpace(text), nil
+	}
+
+	var sb strings.Builder
+	finalText := ""
+	reader := bufio.NewReaderSize(resp.Body, 32*1024)
+	for {
+		line, rerr := reader.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") {
+			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if payload == "[DONE]" {
+				break
+			}
+			var ev struct {
+				Type  string `json:"type"`
+				Text  string `json:"text"`
+				Delta string `json:"delta"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal([]byte(payload), &ev) == nil {
+				switch {
+				case ev.Error != nil && ev.Error.Message != "":
+					return "", &Error{Kind: ErrorHTTP, Status: http.StatusOK, URL: url, Message: ev.Error.Message}
+				case strings.Contains(ev.Type, "delta"):
+					d := ev.Text
+					if d == "" {
+						d = ev.Delta
+					}
+					if d != "" {
+						sb.WriteString(d)
+						if onDelta != nil {
+							onDelta(d)
+						}
+					}
+				case strings.Contains(ev.Type, "done") || ev.Type == "":
+					if ev.Text != "" {
+						finalText = ev.Text
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", &Error{Kind: ErrorNetwork, URL: url, Err: rerr}
+		}
+	}
+	text := strings.TrimSpace(finalText)
+	if text == "" {
+		text = strings.TrimSpace(sb.String())
+	}
+	if text == "" {
+		return "", &Error{Kind: ErrorEmpty, URL: url}
+	}
+	return text, nil
+}
+
+func (c *Client) buildRequest(ctx context.Context, audio []byte, format string, stream bool) (*http.Request, string, error) {
+	if len(audio) == 0 {
+		return nil, "", fmt.Errorf("录音为空")
+	}
+	if strings.TrimSpace(c.cfg.Model) == "" {
+		return nil, "", fmt.Errorf("未配置语音模型")
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "" {
+		format = "wav"
+	}
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	if err := w.WriteField("model", c.cfg.Model); err != nil {
+		return nil, "", fmt.Errorf("构造转写请求：%w", err)
+	}
+	if lang := strings.TrimSpace(c.cfg.Language); lang != "" {
+		if err := w.WriteField("language", lang); err != nil {
+			return nil, "", fmt.Errorf("构造转写请求：%w", err)
+		}
+	}
+	if prompt := strings.TrimSpace(c.cfg.Prompt); prompt != "" {
+		if err := w.WriteField("prompt", prompt); err != nil {
+			return nil, "", fmt.Errorf("构造转写请求：%w", err)
+		}
+	}
+	// response_format=json 是默认值，但中转实现未必；显式传出让解析口径稳定。
+	if err := w.WriteField("response_format", "json"); err != nil {
+		return nil, "", fmt.Errorf("构造转写请求：%w", err)
+	}
+	if stream {
+		if err := w.WriteField("stream", "true"); err != nil {
+			return nil, "", fmt.Errorf("构造转写请求：%w", err)
+		}
+	}
+	part, err := w.CreateFormFile("file", "speech."+format)
+	if err != nil {
+		return nil, "", fmt.Errorf("构造转写请求：%w", err)
+	}
+	if _, err := part.Write(audio); err != nil {
+		return nil, "", fmt.Errorf("构造转写请求：%w", err)
+	}
+	if err := w.Close(); err != nil {
+		return nil, "", fmt.Errorf("构造转写请求：%w", err)
+	}
+
+	url := TranscriptionURL(c.cfg.BaseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
+	if err != nil {
+		return nil, "", fmt.Errorf("转写请求无效：%w", err)
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+	return req, url, nil
+}
+
+func parseTranscriptionJSON(raw []byte, status int, url string) (string, error) {
+	var parsed transcriptionResponse
+	jsonErr := json.Unmarshal(raw, &parsed)
+	if status != http.StatusOK {
 		msg := strings.TrimSpace(string(raw))
 		if jsonErr == nil && parsed.Error != nil && parsed.Error.Message != "" {
 			msg = parsed.Error.Message
 		}
-		return "", &Error{Kind: ErrorHTTP, Status: resp.StatusCode, URL: url, Message: truncate(msg, 400)}
+		return "", &Error{Kind: ErrorHTTP, Status: status, URL: url, Message: truncate(msg, 400)}
 	}
 	if jsonErr != nil {
 		return "", &Error{Kind: ErrorDecode, URL: url, Message: truncate(string(raw), 200)}
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return "", &Error{Kind: ErrorHTTP, Status: resp.StatusCode, URL: url, Message: parsed.Error.Message}
+		return "", &Error{Kind: ErrorHTTP, Status: status, URL: url, Message: parsed.Error.Message}
 	}
-	text := strings.TrimSpace(parsed.Text)
-	if text == "" {
-		return "", &Error{Kind: ErrorEmpty, URL: url}
-	}
-	return text, nil
+	return parsed.Text, nil
 }
 
 // ErrorKind 是转写失败的分型：界面据此给出「改配置」「重试」「换个网络」
