@@ -114,6 +114,9 @@ type SideChatTabData struct {
 	Ordinal int
 	// Input 是该 tab 自己的草稿输入（各辅助对话互不影响）。
 	Input string
+	// Attachments 是该 tab 自己的待发送附件（粘贴图片/拖拽文件），与主 composer 的
+	// PendingAttachments 相互独立。
+	Attachments []*Attachment
 	// Quotes 是待发送的选区引用胶囊（对齐原版 reference chip）：
 	// 不拼进 Input 草稿，发送时拼到模型 Content 前、DisplayText 只带用户问题。
 	Quotes []SideChatQuote

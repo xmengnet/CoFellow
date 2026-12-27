@@ -2,10 +2,12 @@ package ui
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	agentsession "liyp.cc/cofellow/internal/agent/session"
@@ -61,11 +63,22 @@ func (app *ChatApp) renderSideChatComposerCard(c *ui.Context, tk *theme.Tokens, 
 	card := composerSurface(ui.Column(c).FillWidth(), tk)
 	// 弹层挂在卡片外部同级位置、以整张卡片上沿为锚点：完整悬在输入卡上方，不与卡片边框重叠。
 
+	// 拖拽文件到输入卡即加入该 tab 的附件（与主 composer 同款）。
+	if dropped := card.DroppedFiles(); len(dropped) > 0 {
+		app.sideChatAddAttachmentPaths(data, dropped)
+	}
+	if card.FileDragOver() {
+		card.Border(1, tk.Primary)
+	}
+
 	card.Children(func() {
 		// 1. 待发送引用胶囊行
 		if len(data.Quotes) > 0 {
 			app.renderSideChatQuoteChips(c, tk, &data.QuotePopoverOpen, &data.Quotes, true)
 		}
+
+		// 1.5 待发送附件 chip 行
+		app.renderSideChatAttachmentRow(c, tk, data)
 
 		// 2. 文本输入区
 		c.Key("side-chat-input-wrap:" + tab.ID)
@@ -76,12 +89,31 @@ func (app *ChatApp) renderSideChatComposerCard(c *ui.Context, tk *theme.Tokens, 
 				Placeholder(locales.SideChatPlaceholder()).
 				PlaceholderColor(tk.TextPlaceholder).
 				FontSize(FontInput).TextColor(tk.Text)
+			// 粘贴图片/文件：剪贴板里是图片或文件列表时收成附件并吞掉这次粘贴。
+			in.OnPaste(func(text string) bool {
+				return app.sideChatPaste(data, text)
+			})
 			in.OnTextKey(func(k ui.TextKey) bool {
+				// Escape：流式中停止本轮（与主对话一致）。
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					if data.Streaming && app.Service != nil {
+						_ = app.Service.InterruptWithReason(data.SessionID, agentsession.InterruptReasonDesktopStop)
+						data.FocusInput = true
+						return true
+					}
+					return false
+				}
 				if k.Key != ui.KeyEnter || k.Mods&ui.Shift != 0 {
 					return false
 				}
+				// 发送键语义跟随「使用 Ctrl+Enter 发送」设置（与主对话一致）。
+				isCmdEnter := k.Mods&ui.Cmd != 0 || k.Mods&ui.Ctrl != 0
+				isPlainEnter := k.Mods == 0 && !app.CtrlEnterSend
+				if !isPlainEnter && !isCmdEnter {
+					return false
+				}
 				text := strings.TrimSpace(k.Text())
-				if text == "" && len(data.Quotes) == 0 {
+				if text == "" && len(data.Quotes) == 0 && len(data.Attachments) == 0 {
 					return false
 				}
 				k.SetText("")
@@ -255,7 +287,7 @@ func (app *ChatApp) renderSideChatQuotePopover(c *ui.Context, tk *theme.Tokens, 
 }
 
 func (app *ChatApp) renderSideChatSendButton(c *ui.Context, tk *theme.Tokens, tab *SidePaneTab, data *SideChatTabData) {
-	hasInput := strings.TrimSpace(data.Input) != "" || len(data.Quotes) > 0
+	hasInput := strings.TrimSpace(data.Input) != "" || len(data.Quotes) > 0 || len(data.Attachments) > 0
 	streaming := data.Streaming
 	if streaming {
 		c.Key("side-chat-stop:" + tab.ID)
@@ -294,7 +326,7 @@ func (app *ChatApp) renderSideChatSendButton(c *ui.Context, tk *theme.Tokens, ta
 		display.Icon(c, lucide.ArrowUp(), display.IconProps{Size: display.IconSmall}).TextColor(fg)
 	})
 	if sendBtn.Clicked() {
-		if text := strings.TrimSpace(data.Input); text != "" || len(data.Quotes) > 0 {
+		if text := strings.TrimSpace(data.Input); text != "" || len(data.Quotes) > 0 || len(data.Attachments) > 0 {
 			app.SubmitSideChatTurn(tab, text)
 			data.FocusInput = true
 		}
@@ -319,10 +351,18 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 				if len(m.SideChatQuotes) > 0 {
 					app.renderSideChatQuoteChips(c, tk, &m.QuotePopoverOpen, &m.SideChatQuotes, false)
 				}
+				app.renderUserMessageAttachments(c, m, tk)
 				if strings.TrimSpace(m.Text) != "" {
-					app.renderUserRichText(c, m.Text, tk)
+					// 包进可选容器：正文可拖选、Ctrl/Cmd+C 复制（与主对话一致）。
+					app.selectionAskContainer(c, m, func() {
+						app.renderUserRichText(c, m.Text, tk)
+					})
 				}
 			})
+		})
+		// 复制按钮：右对齐，复制用户消息原文。
+		ui.Row(c).FillWidth().Justify(ui.End).Padding(2, 0, 0, 0).Children(func() {
+			app.renderSideChatCopyButton(c, m.Text, locales.ConversationCopyMessage())
 		})
 		return
 	}
@@ -330,5 +370,32 @@ func (app *ChatApp) renderSideChatMessage(c *ui.Context, tk *theme.Tokens, m *Ch
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		app.renderAssistantParts(c, m)
 		app.renderGeneratedImages(c, m, tk)
+		// 复制按钮：复制整轮 assistant 文本（hydrate 后 m.Text 已合并本轮所有步骤）。
+		if !m.Failed || strings.TrimSpace(m.Text) != "" {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(2).Padding(2, 0, 0, 0).Children(func() {
+				app.renderSideChatCopyButton(c, m.Text, locales.ConversationCopyTurn())
+			})
+		}
 	})
+}
+
+// renderSideChatCopyButton 渲染一个复制按钮：点击把 text 写入剪贴板，1.2s 内显示勾选反馈。
+func (app *ChatApp) renderSideChatCopyButton(c *ui.Context, text, tip string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	props := iconButtonProps{Label: "Copy", Size: iconBtnSmall}
+	btn, fg := iconButtonLook(c, props)
+	copied := btn.AnimateTo("copied", 0, ui.Animation{Duration: 1200 * time.Millisecond}) > 0
+	icon := lucide.Copy()
+	if copied {
+		icon = lucide.Check()
+	}
+	iconButtonWithIcon(c, btn, icon, props.Size, fg)
+	overlay.Tooltip(c, btn, map[bool]string{true: locales.ConversationCopied(), false: tip}[copied],
+		overlay.TooltipProps{Placement: overlay.Top})
+	if btn.Clicked() {
+		c.WriteClipboard(text)
+		btn.Jump("copied", 1)
+	}
 }

@@ -112,6 +112,12 @@ func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 	app.mu.Lock()
 	items := append([]*Attachment(nil), app.PendingAttachments...)
 	app.mu.Unlock()
+	app.renderAttachmentChips(c, tk, items, app.removePendingAttachment)
+}
+
+// renderAttachmentChips 渲染一组附件 chip（主 composer 与辅助对话共用）。
+// onRemove 在点删除时回调，由调用方决定从哪个附件列表里移除。
+func (app *ChatApp) renderAttachmentChips(c *ui.Context, tk *theme.Tokens, items []*Attachment, onRemove func(id string)) {
 	if len(items) == 0 {
 		return
 	}
@@ -155,8 +161,8 @@ func (app *ChatApp) renderAttachmentRow(c *ui.Context, tk *theme.Tokens) {
 					remove.Children(func() {
 						display.Icon(c, lucide.X(), display.IconProps{Size: 11}).TextColor(tk.TextTertiary)
 					})
-					if remove.Clicked() {
-						app.removePendingAttachment(att.ID)
+					if remove.Clicked() && onRemove != nil {
+						onRemove(att.ID)
 					}
 				})
 			})

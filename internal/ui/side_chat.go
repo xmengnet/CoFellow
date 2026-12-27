@@ -264,11 +264,15 @@ func (app *ChatApp) SubmitSideChatPrompt(tab *SidePaneTab, prompt string) {
 func (app *ChatApp) SubmitSideChatTurn(tab *SidePaneTab, prompt string) {
 	prompt = strings.TrimSpace(prompt)
 	data := sideChatTabData(tab)
-	if (prompt == "" && len(dataQuotes(data)) == 0) || data == nil || app.Service == nil {
+	if data == nil || app.Service == nil {
+		return
+	}
+	if prompt == "" && len(dataQuotes(data)) == 0 && len(data.Attachments) == 0 {
 		return
 	}
 
 	quotes := append([]SideChatQuote(nil), data.Quotes...)
+	attachments := append([]*Attachment(nil), data.Attachments...)
 	contentText, displayText := composeSideChatSubmission(quotes, prompt)
 
 	// tab 内 ID 自增，与主会话的 nextMsgID 相互独立。
@@ -278,6 +282,7 @@ func (app *ChatApp) SubmitSideChatTurn(tab *SidePaneTab, prompt string) {
 		Role:           types.RoleUser,
 		Text:           displayText,
 		SideChatQuotes: quotes,
+		Attachments:    attachments,
 		Done:           true,
 		CreatedAt:      time.Now(),
 	}
@@ -291,6 +296,7 @@ func (app *ChatApp) SubmitSideChatTurn(tab *SidePaneTab, prompt string) {
 	data.Messages = append(data.Messages, userMsg, assistMsg)
 	data.Input = ""
 	data.Quotes = nil
+	data.Attachments = nil
 	data.Streaming = true
 	data.Error = ""
 
@@ -309,7 +315,7 @@ func (app *ChatApp) SubmitSideChatTurn(tab *SidePaneTab, prompt string) {
 
 	_, err := app.Service.Submit(context.Background(), agentservice.Submission{
 		SessionID:   data.SessionID,
-		Content:     types.NewTextContent(contentText),
+		Content:     contentWithAttachments(contentText, attachments),
 		DisplayText: displayText,
 		Channel:     "desktop-side-chat",
 		Delivery:    agentsession.DeliveryQueue,
