@@ -89,8 +89,7 @@ func TestOnboardingDetectsZCode(t *testing.T) {
 			{Key: "proj-a-aaaa", Name: "proj-a", Path: "/tmp/proj-a", SessionCount: 3, MemoryCount: 5},
 		},
 	}
-	app.ImportDetect = det
-	app.ImportDetectAt = time.Now()
+	app.importDetectFn = func() zcode.Detection { return det }
 	app.ImportSelection = defaultImportSelection(det)
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
@@ -118,8 +117,7 @@ func TestOnboardingWithoutZCode(t *testing.T) {
 	app := NewChatApp(nil, nil, nil, nil)
 	app.EnableOnboarding()
 	app.onboardingDone = false
-	app.ImportDetect = zcode.Detection{Found: false}
-	app.ImportDetectAt = time.Now()
+	app.importDetectFn = func() zcode.Detection { return zcode.Detection{Found: false} }
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -138,8 +136,7 @@ func TestSettingsImportSectionRenders(t *testing.T) {
 	app.EnableOnboarding()
 	app.onboardingDone = true // 引导已结束，直接看设置页
 	app.OpenSettings(SettingsSectionImport)
-	app.ImportDetect = zcode.Detection{Found: false}
-	app.ImportDetectAt = time.Now()
+	app.importDetectFn = func() zcode.Detection { return zcode.Detection{Found: false} }
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
@@ -184,7 +181,10 @@ func TestImportSkippedWithoutSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := NewChatApp(nil, sessStore, nil, nil)
-	app.ImportDetect = zcode.Detection{Found: true, MemoryCount: 2, SessionCount: 1}
+	det := zcode.Detection{Found: true, MemoryCount: 2, SessionCount: 1}
+	app.importDetectFn = func() zcode.Detection { return det }
+	// StartZCodeImport 直接读 ImportDetect 生成提示文案，这里模拟「检测已跑过」。
+	app.ImportDetect = det
 
 	app.StartZCodeImport(zcode.ImportSelection{})
 	if app.ImportRunning {
@@ -214,8 +214,7 @@ func TestSettingsImportShowsBucketTree(t *testing.T) {
 			},
 		}},
 	}
-	app.ImportDetect = det
-	app.ImportDetectAt = time.Now()
+	app.importDetectFn = func() zcode.Detection { return det }
 	app.ImportSelection = defaultImportSelection(det)
 	app.ImportExpandedBuckets = map[string]bool{"proj-a-aaaa": true}
 	app.OpenSettings(SettingsSectionImport)
@@ -254,8 +253,7 @@ func TestSettingsImportTreeHeightCapped(t *testing.T) {
 		})
 	}
 	det := zcode.Detection{Found: true, SessionCount: projects, Projects: buckets}
-	app.ImportDetect = det
-	app.ImportDetectAt = time.Now()
+	app.importDetectFn = func() zcode.Detection { return det }
 	app.ImportSelection = defaultImportSelection(det)
 	app.OpenSettings(SettingsSectionImport)
 

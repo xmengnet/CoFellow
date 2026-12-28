@@ -851,6 +851,12 @@ type ChatApp struct {
 	ImportDetect    zcode.Detection
 	ImportDetectAt  time.Time
 	ImportDetectErr string
+	// importDetectFn 允许测试注入固定的检测结果。
+	//
+	// 生产路径为 nil（走真实探测）。测试必须注入：否则「本机恰好有 ZCode 数据」
+	// 的机器上，1 秒 TTL 一过就会重新探测到真实数据，把夹具顶掉——
+	// 表现为测试只在干净机器上通过。
+	importDetectFn func() zcode.Detection
 	// ImportSelection 是导入范围的勾选树：会话按任务逐条、记忆按源项目分桶。
 	// 不持久化——它是一次操作的草稿，重开设置页按默认值重新勾选。
 	ImportSelection importSelectionState

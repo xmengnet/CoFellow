@@ -36,6 +36,14 @@ const importDetectTTL = time.Second
 // 探测结果变化时按 spec §2.4 重置勾选：记忆默认全选、任务默认全不选。
 // 只在「首次探测」或显式 force 时重置，避免用户勾到一半因 TTL 到期丢选择。
 func (app *ChatApp) RefreshZCodeDetection(force bool) zcode.Detection {
+	// 测试注入优先：固定结果，不扫描本机数据（见 importDetectFn 的注释）。
+	if app.importDetectFn != nil {
+		det := app.importDetectFn()
+		app.ImportDetect = det
+		app.ImportDetectAt = time.Now()
+		app.ImportDetectErr = ""
+		return det
+	}
 	if !force && !app.ImportDetectAt.IsZero() && time.Since(app.ImportDetectAt) < importDetectTTL {
 		return app.ImportDetect
 	}
