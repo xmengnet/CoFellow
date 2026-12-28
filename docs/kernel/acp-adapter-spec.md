@@ -746,18 +746,70 @@ make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-c
 图标规则（`packaging/acp-registry/manifest_test.go` 守着）：16x16、只用
 `currentColor`、不得写死颜色。
 
-## 14. 在编辑器里接入
+## 14. 使用
 
-### 构建
+### 14.1 三步开始
 
 ```bash
-make cli          # → dist/cofellow-cli（终端客户端）
-make app          # → 桌面端（同样支持 `cofellow acp`）
+# 1) 构建（桌面端用户跳过这步，直接用 /opt/cofellow/cofellow）
+make cli
+
+# 2) 首次登录：选供应商 → 填 API Key → 选模型
+./dist/cofellow-cli acp --login
+
+# 3) 在编辑器里登记启动命令（见 14.4）
 ```
 
-### Zed
+登录会写进 `~/.cofellow/config.json`，与桌面端共用同一份配置——在桌面端
+配过模型的话，这一步可以跳过。
 
-`~/.config/zed/settings.json`：
+### 14.2 两个入口怎么选
+
+| 入口 | 适用 | 说明 |
+| --- | --- | --- |
+| `cofellow acp` | 装了桌面端 | 不必再装 CLI；在单实例锁之前分派，不初始化 GUI |
+| `cofellow-cli acp` | 装了 CLI | 20MB，通常在 PATH 上；Registry 条目打包的就是它 |
+
+两者共用 `internal/acp/host`，行为完全一致。ACP 是「每个编辑器窗口一个子进程」，
+所以两个入口都不会抢 GUI 的单实例锁。
+
+### 14.3 登录
+
+`acp --login` 是 ACP 的 **terminal 认证方式**：编辑器发现未登录时会另起一个
+交互进程跑它，退出码 0 表示成功，然后重连并重新 `initialize`。
+
+```
+CoFellow 登录
+==============
+当前状态：未配置模型
+
+可用供应商：
+  1) Z.ai  https://api.z.ai/api/anthropic
+  2) 智谱 BigModel  https://open.bigmodel.cn/api/paas/v4
+  3) DeepSeek  https://api.deepseek.com/v1
+  ...
+  15) Ollama (本地)  http://localhost:11434/v1
+  0) 自定义（手填 Base URL）
+选择供应商 [1-15]: 3
+API Key: ********
+
+可用模型：
+  1) deepseek-chat
+  2) deepseek-reasoner
+选择模型 [1-2]: 1
+
+✅ 已保存：DeepSeek / deepseek-chat
+```
+
+- API Key 输入不回显（`term.ReadPassword`）。
+- 本地端点（localhost / 127.0.0.1）跳过 Key。
+- 自定义端点选 `0`，手填 Base URL + 模型 ID。
+
+也可以在桌面端「设置 → 模型」里配，效果相同。
+
+### 14.4 编辑器配置
+
+**Zed**（`~/.config/zed/settings.json`）：
 
 ```json
 {
@@ -765,23 +817,62 @@ make app          # → 桌面端（同样支持 `cofellow acp`）
     "CoFellow": {
       "command": "/绝对路径/dist/cofellow-cli",
       "args": ["acp"]
-      // 桌面端用户也可以直接填 "command": "/opt/cofellow/cofellow", "args": ["acp"]
     }
   }
 }
 ```
 
+桌面端用户把 `command` 换成 `/opt/cofellow/cofellow` 即可。
+
 Zed 会把项目根目录作为子进程的 cwd 启动，所以不需要 `--cwd`。
-需要固定工作目录时加 `"args": ["--cwd", "/path/to/project"]`。
+需要固定工作目录时写 `"args": ["acp", "--cwd", "/path/to/project"]`。
 
-### 排错
+**其他客户端**：任何支持 ACP 的客户端都只需要「可执行文件 + 参数」这一对，
+填 `cofellow-cli` + `acp` 即可。
 
-- **stdout 被污染**：客户端会直接解析失败。`acp` 子命令已把 `os.Stdout` 指向
-  stderr，只有协议层持有真正的 stdout；新增代码不要绕过这一点。
-- **看不到工具卡**：检查 `tool.start` 事件是否到达（`cofellow-cli acp` 的 stderr 有
-  诊断日志）。
-- **审批卡不弹**：确认 `rt.SetPermissionBroker(agent.Broker())` 在 `Serve` 之前调用。
-- **会话列表为空**：`session/list` 读的是 `~/.cofellow/db.sqlite`，与桌面端共用。
+### 14.5 日常使用
+
+| 你想做的事 | 在编辑器里怎么操作 |
+| --- | --- |
+| 对话 | 直接在 Agent 面板输入；正文流式输出，思考过程单独一栏 |
+| 看它改了什么 | 工具卡会显示「编辑 xxx.go」，写文件类工具带 **diff 视图** |
+| 审批危险操作 | 弹四个选项：允许一次 / 本会话始终允许 / 拒绝 / 本会话始终拒绝 |
+| 中途停止 | 点停止按钮；`stopReason` 返回 `cancelled`，已收到的正文保留 |
+| 用斜杠命令 | 输入 `/` 看菜单：`/compact` `/clear` `/stop` `/plan` `/help` |
+| 看子代理在干什么 | 子代理会以独立会话出现，正文与工具卡按子会话 ID 转发 |
+| 知道刚才为什么卡了一下 | 压缩/断流/重试会发 `notice` 提示 |
+| 接着上次聊 | 重开编辑器后 `session/list` 能列出之前的会话，`session/load` 回放历史 |
+| 换模型/权限档 | 会话配置项里切换，立即生效 |
+
+### 14.6 排错
+
+先看 **stderr**：`cofellow-cli acp` 的诊断日志全在那里（编辑器一般会把它
+收进自己的 agent 日志，Zed 是命令面板搜 `zed: open log`）。
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 客户端直接解析失败 | stdout 被污染。`acp` 子命令已把 `os.Stdout` 指向 stderr；新增代码不要绕过 |
+| 会话建不起来，报 `-32000` | 没配置模型。跑 `acp --login`，或在桌面端配好 |
+| 看不到工具卡 | 检查 `tool.start` 事件是否到达（stderr 有诊断日志） |
+| 审批卡不弹 | 确认 `rt.SetPermissionBroker(agent.Broker())` 在 `Serve` 之前调用 |
+| 会话列表为空 | `session/list` 读 `~/.cofellow/db.sqlite`，与桌面端共用 |
+| 子代理只有状态没有正文 | 客户端需声明 `subagents` 能力；未声明时只发 `subagent_update` |
+| 压缩提示不出现 | 客户端需声明 `session.notices`；声明了 `session.compaction` 则走结构化时间线 |
+
+### 14.7 已知限制
+
+- **`fs/*` / `terminal/*` 委托未实现**：Agent 用自己的工具链读写文件、跑命令，
+  不借用编辑器的文件系统与终端。规范允许这样做，但编辑器里的「打开文件」
+  跳转不会自动生效。
+- **子代理不能在编辑器里单独打开**：ACP 没有「打开某个会话」的方法，
+  子代理以嵌套块的形式展示。
+- **会话级 MCP 同名冲突**：与全局配置同名时，注入项在内部加会话后缀，
+  工具名会变成 `mcp__fs@sess_x__read`（只在冲突时出现）。
+- **TUI 与 ACP 是两条独立路径**：`cofellow-cli` 不带参数进的是全屏 TUI，
+  带 `acp` 走的是协议层，两者不共享渲染代码。
+  截至 2026-12-28，TUI 在真实终端里仍有渲染缺陷（状态栏被覆盖、输入不回显、
+  光标错位，见 [tui-and-distribution.md](tui-and-distribution.md) 顶部），
+  **但这些不影响编辑器里的 ACP 使用**——ACP 路径一行 TUI 代码都不执行。
 
 ## 15. 附录：字段速查
 

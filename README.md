@@ -149,7 +149,45 @@ go run ./cmd/cli
 - `-host`（默认 `127.0.0.1`）、`-port`（默认 `5735`，可用环境变量 `COFELLOW_PORT` 或 `PORT` 覆盖）
 - `-workspace`（默认 `.`）、`-static-dir`（外部前端目录，为空时使用内嵌资源）、`-open`（是否自动打开浏览器）
 
-### 3. 移动远程控制与中继网关部署
+### 3. 在编辑器里用 CoFellow（ACP）
+
+CoFellow 实现了 [Agent Client Protocol](https://agentclientprotocol.com) v1，
+可以被 Zed、JetBrains 等支持 ACP 的编辑器直接驱动。入口是**子命令**，
+不需要额外二进制：
+
+```bash
+make cli                          # → dist/cofellow-cli
+./dist/cofellow-cli acp --login   # 首次：在终端里选供应商、填 API Key、选模型
+```
+
+在 `~/.config/zed/settings.json` 里登记：
+
+```json
+{
+  "agent_servers": {
+    "CoFellow": {
+      "command": "/绝对路径/dist/cofellow-cli",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+装了桌面端的话也可以直接用桌面二进制，不必再装 CLI：
+
+```json
+{ "command": "/opt/cofellow/cofellow", "args": ["acp"] }
+```
+
+Zed 会把项目根目录作为子进程的 cwd 启动，所以不需要 `--cwd`；
+需要固定工作目录时加 `"args": ["acp", "--cwd", "/path/to/project"]`。
+
+能做什么：对话与流式输出、工具卡与 diff、审批（允许一次/本会话始终允许/拒绝）、
+取消、`/` 斜杠命令、子代理进度与正文、上下文压缩提示、会话恢复、会话级 MCP。
+完整说明（能力矩阵、登录流程、排错、已知限制）见
+[docs/kernel/acp-adapter-spec.md](./docs/kernel/acp-adapter-spec.md)。
+
+### 4. 移动远程控制与中继网关部署
 
 ```bash
 # 构建无头远程宿主机（无 GUI 服务器使用，输出 dist/cofellow-remote）
@@ -172,7 +210,7 @@ make gateway-pkg GATEWAY_URL=wss://your-domain.com/agent VERSION=0.2.0
 ./dist/cofellow-remote -workspace /path/to/repo -gateway wss://your-domain.com/agent
 ```
 
-### 4. 重新构建 Web 前端静态资源（可选）
+### 5. 重新构建 Web 前端静态资源（可选）
 
 如果修改了 [`web/`](./web) 下的 React + TypeScript 代码，需先打包前端再重新构建 Go 二进制：
 

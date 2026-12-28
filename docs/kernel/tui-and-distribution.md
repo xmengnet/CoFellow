@@ -4,6 +4,13 @@
 > 本文取代并作废 [../status/tui-cli-spec.md](../status/tui-cli-spec.md)（2026-11-20 的 Bubbletea 方案）。
 > 2026-12-09 复核：M2 交互浮层、补全、Markdown/diff 着色均已落地，`internal/tui` 新增
 > `screen.go`/`terminal.go`/`width.go` 等文件，文档表格已同步。
+>
+> ⚠️ **2026-12-28 实测反馈（未修）**：真实终端里跑 `make cli-run` 仍有渲染缺陷——
+> 状态栏文字被覆盖（`~/VSCode/CoFellow` 显示成 `~/VSCni h/CoFellow`）、输入内容
+> 不回显、光标位置错位。单元测试覆盖的是组件与差量算法，**没有覆盖真实终端的
+> 光标/换行行为**，所以「M1+M2 已完成」只代表功能面齐全，不代表可用。
+> 修复前请以 `cofellow-cli -p "..."`（单次执行）或 ACP 入口（`cofellow-cli acp`）
+> 为准；这两条路径不经过 TUI 渲染器。
 
 ## 0. 三个概念不要混
 
