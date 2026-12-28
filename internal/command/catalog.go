@@ -72,6 +72,11 @@ const (
 	SurfaceCLI Surface = "cli"
 	// SurfaceWeb 是 Web / 手机端（共用 webapi）。
 	SurfaceWeb Surface = "web"
+	// SurfaceACP 是 ACP 适配入口（cmd/acp，编辑器驱动）。
+	//
+	// 单独成端而不是复用 CLI：ACP 客户端只认「命令名 + 描述 + 参数提示」，
+	// 没有终端渲染能力，能跑的命令集合也不同（例如 /settings 打不开设置页）。
+	SurfaceACP Surface = "acp"
 )
 
 // HasSurface 判断命令是否在指定端有实现。未声明 Surfaces 表示三端都有。

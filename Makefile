@@ -22,7 +22,7 @@ BUILD := VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh
 # 桌面 GUI 由 go tool mygo build 产出，但复用同一套 ldflags，避免版本/网关两处不同源。
 MYGO_LDFLAGS := $(shell VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh --print-ldflags)
 
-.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run install-cli web mobile-rn build test test-ui-nofont clean catalog marketplace doc-links
+.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run acp install-cli web mobile-rn build test test-ui-nofont clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
@@ -34,6 +34,7 @@ help:
 	@echo "  make gateway-pkg  打包网关 deb/arch (复用 dist/cofellow-gateway, 产物 dist/gateway/)"
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
 	@echo "  make cli          构建终端客户端 / TUI (输出至 dist/cofellow-cli)"
+	@echo "  make acp          构建 ACP 适配入口 (输出至 dist/cofellow-acp，供编辑器驱动)"
 	@echo "  make cli-run      构建并立刻运行终端客户端"
 	@echo "  make install-cli  安装到 ~/.local/bin/cofellow-cli（无需 root）"
 	@echo "  make web          构建 Web 端 (先构建前端，再打包 cmd/web → dist/cofellow-web)"
@@ -111,6 +112,11 @@ remote: web-build
 # 且保证与其它二进制同一套 ldflags，不再维护第二份。
 cli:
 	$(BUILD) cli
+
+# ACP 入口：编辑器（Zed 等）把它当子进程启动，通过 stdio 上的 JSON-RPC 驱动。
+# 与 GUI 完全分开：不抢单实例锁，stdout 只写协议帧。
+acp:
+	$(BUILD) acp
 
 # 构建并立刻进入 TUI。传 ARGS 可附加参数，例如 make cli-run ARGS="-c"。
 cli-run: cli
