@@ -1,0 +1,626 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/agent/service"
+	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/core/loop"
+	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
+	sessionstore "liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/tools"
+)
+
+// scriptRunner 是按脚本发事件的 TurnRunner 桩：不碰网络、不碰模型，
+// 能精确控制事件顺序（含并发工具、取消、权限）。
+type scriptRunner struct {
+	mu     sync.Mutex
+	script func(ctx context.Context, turnID string)
+	added  []types.ModelMessage
+	broker *Broker
+}
+
+func (r *scriptRunner) ExecuteTurnWithContent(ctx context.Context, _ types.ModelMessageContent, history []types.ModelMessage) ([]types.ModelMessage, error) {
+	turnID := types.TurnIDFromContext(ctx)
+	if turnID == "" {
+		turnID = "turn_test"
+	}
+	types.EmitTurnEventFor(ctx, turnID, types.EventTurnStarted, types.TurnStartedPayload{})
+
+	r.mu.Lock()
+	script := r.script
+	r.mu.Unlock()
+	if script != nil {
+		script(ctx, turnID)
+	}
+	if err := ctx.Err(); err != nil {
+		types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, types.TurnFinishedPayload{Status: "cancelled"})
+		return history, err
+	}
+
+	msg := types.ModelMessage{Role: types.RoleAssistant, Content: types.NewTextContent("done")}
+	r.mu.Lock()
+	r.added = append(r.added, msg)
+	r.mu.Unlock()
+	types.EmitTurnEventFor(ctx, turnID, types.EventTurnFinished, types.TurnFinishedPayload{Status: "completed"})
+	return append(history, msg), nil
+}
+
+func (r *scriptRunner) TurnAddedMessages() []types.ModelMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]types.ModelMessage(nil), r.added...)
+}
+
+func (r *scriptRunner) TurnCompactBoundary() *types.CompactBoundary { return nil }
+func (r *scriptRunner) Steer(types.ModelMessageContent) error       { return nil }
+func (r *scriptRunner) LastTurnDetail(status types.TurnUsageStatus) types.TurnUsageRecord {
+	return types.TurnUsageRecord{Status: status}
+}
+func (r *scriptRunner) LastTurnUsage() types.TokenUsage { return types.TokenUsage{} }
+func (r *scriptRunner) LastPromptTokens() int           { return 0 }
+func (r *scriptRunner) LastContextBreakdown() types.ContextBreakdown {
+	return types.ContextBreakdown{}
+}
+func (r *scriptRunner) SetModel(loop.ModelClient)                            {}
+func (r *scriptRunner) SetModelInfo(string, string)                          {}
+func (r *scriptRunner) UpdateOptions(func(*loop.TurnLoopOptions))            {}
+func (r *scriptRunner) SetMemory(loop.MemoryRetriever, loop.MemoryExtractor) {}
+func (r *scriptRunner) HasMemory() bool                                      { return false }
+func (r *scriptRunner) ModelIdentity() (string, string)                      { return "", "" }
+func (r *scriptRunner) ResetMachine()                                        {}
+
+var _ agentsession.TurnRunner = (*scriptRunner)(nil)
+
+// testClient 是 ACP 客户端侧的最小实现：记录收到的更新，按预设答复审批。
+type testClient struct {
+	conn *acp.Conn
+
+	mu       sync.Mutex
+	updates  []map[string]any
+	permReqs []acp.RequestPermissionParams
+	// permAnswer 是审批回包的 optionId；空串表示回 cancelled。
+	permAnswer string
+}
+
+func (c *testClient) onUpdate(params json.RawMessage) {
+	var p struct {
+		Update map[string]any `json:"update"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.updates = append(c.updates, p.Update)
+	c.mu.Unlock()
+}
+
+func (c *testClient) onPermission(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var p acp.RequestPermissionParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	c.mu.Lock()
+	c.permReqs = append(c.permReqs, p)
+	answer := c.permAnswer
+	c.mu.Unlock()
+	if answer == "" {
+		return acp.RequestPermissionResponse{Outcome: acp.PermissionOutcome{Outcome: acp.OutcomeCancelled}}, nil
+	}
+	return acp.RequestPermissionResponse{Outcome: acp.PermissionOutcome{Outcome: acp.OutcomeSelected, OptionID: answer}}, nil
+}
+
+func (c *testClient) snapshot() ([]map[string]any, []acp.RequestPermissionParams) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]map[string]any(nil), c.updates...), append([]acp.RequestPermissionParams(nil), c.permReqs...)
+}
+
+func (c *testClient) setPermAnswer(id string) {
+	c.mu.Lock()
+	c.permAnswer = id
+	c.mu.Unlock()
+}
+
+// newE2E 建一对背靠背的连接：客户端 ↔ Agent。
+func newE2E(t *testing.T, cfg Config) (*testClient, *Agent) {
+	t.Helper()
+	a2bR, a2bW := io.Pipe()
+	b2aR, b2aW := io.Pipe()
+	agentConn := acp.NewConn(a2bR, b2aW)
+	clientConn := acp.NewConn(b2aR, a2bW)
+
+	agent := New(agentConn, cfg)
+	agent.Register()
+
+	client := &testClient{conn: clientConn}
+	clientConn.HandleNotify("session/update", client.onUpdate)
+	clientConn.Handle("session/request_permission", client.onPermission)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = agentConn.Close()
+		_ = clientConn.Close()
+	})
+	go func() { _ = agentConn.Serve(ctx) }()
+	go func() { _ = clientConn.Serve(ctx) }()
+	return client, agent
+}
+
+// newE2EWithService 装配「真 Service + 桩 runner + ACP 适配层」。
+//
+// mutators 用来在装配前调整 Config（例如注入本地命令执行器）。
+func newE2EWithService(t *testing.T, runner *scriptRunner, mutators ...func(*Config)) (*testClient, *Agent, *service.Service, sessionstore.Store) {
+	t.Helper()
+	store, err := sessionstore.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	svc := service.New(service.Deps{
+		Store:   store,
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+	})
+	cfg := Config{Service: svc, Store: store, Version: "test"}
+	for _, m := range mutators {
+		m(&cfg)
+	}
+	client, agent := newE2E(t, cfg)
+	runner.mu.Lock()
+	runner.broker = agent.Broker()
+	runner.mu.Unlock()
+	return client, agent, svc, store
+}
+
+func (c *testClient) initialize(t *testing.T) acp.InitializeResponse {
+	t.Helper()
+	var resp acp.InitializeResponse
+	if rerr := c.conn.CallInto(context.Background(), "initialize", acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersion,
+		ClientInfo:      &acp.Implementation{Name: "test-client", Version: "1.0"},
+	}, &resp); rerr != nil {
+		t.Fatalf("initialize: %v", rerr)
+	}
+	return resp
+}
+
+func (c *testClient) newSession(t *testing.T, cwd string) acp.SessionNewResponse {
+	t.Helper()
+	var resp acp.SessionNewResponse
+	if rerr := c.conn.CallInto(context.Background(), "session/new", acp.SessionNewRequest{
+		Cwd:        cwd,
+		MCPServers: []acp.MCPServer{},
+	}, &resp); rerr != nil {
+		t.Fatalf("session/new: %v", rerr)
+	}
+	return resp
+}
+
+func (c *testClient) prompt(t *testing.T, sessionID, text string) acp.SessionPromptResponse {
+	t.Helper()
+	var resp acp.SessionPromptResponse
+	if rerr := c.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+		SessionID: sessionID,
+		Prompt:    []acp.ContentBlock{acp.TextBlock(text)},
+	}, &resp); rerr != nil {
+		t.Fatalf("session/prompt: %v", rerr)
+	}
+	return resp
+}
+
+func TestE2E_PromptStreamsTextAndTools(t *testing.T) {
+	runner := &scriptRunner{script: func(ctx context.Context, turnID string) {
+		types.EmitTurnEventFor(ctx, turnID, types.EventText, types.DeltaPayload{Text: "hello"})
+		types.EmitTurnEventFor(ctx, turnID, types.EventToolStart, types.ToolStartPayload{
+			CallID: "call_1", Name: "read", Input: `{"file_path":"/p/a.go"}`,
+		})
+		types.EmitTurnEventFor(ctx, turnID, types.EventToolEnd, types.ToolEndPayload{
+			CallID: "call_1", Name: "read", Output: "package a",
+		})
+	}}
+	client, _, _, _ := newE2EWithService(t, runner)
+
+	init := client.initialize(t)
+	if init.ProtocolVersion != acp.ProtocolVersion {
+		t.Fatalf("协议版本 = %d", init.ProtocolVersion)
+	}
+	sess := client.newSession(t, t.TempDir())
+	if sess.SessionID == "" {
+		t.Fatal("session/new 未返回 sessionId")
+	}
+
+	resp := client.prompt(t, sess.SessionID, "hi")
+	if resp.StopReason != acp.StopEndTurn {
+		t.Fatalf("stopReason = %q，期望 end_turn", resp.StopReason)
+	}
+
+	ups, _ := client.snapshot()
+	var sawText, sawToolCall, sawToolUpdate bool
+	for _, up := range ups {
+		switch up["sessionUpdate"] {
+		case acp.UpdateAgentMessageChunk:
+			if c, ok := up["content"].(map[string]any); ok && c["text"] == "hello" {
+				sawText = true
+			}
+		case acp.UpdateToolCall:
+			if up["toolCallId"] == "call_1" && up["kind"] == "read" {
+				sawToolCall = true
+			}
+		case acp.UpdateToolCallUpdate:
+			if up["toolCallId"] == "call_1" && up["status"] == "completed" {
+				sawToolUpdate = true
+			}
+		}
+	}
+	if !sawText {
+		t.Fatalf("没有收到正文增量：%+v", ups)
+	}
+	if !sawToolCall {
+		t.Fatalf("没有收到 tool_call：%+v", ups)
+	}
+	if !sawToolUpdate {
+		t.Fatalf("没有收到 tool_call_update：%+v", ups)
+	}
+}
+
+func TestE2E_PermissionRoundTrip(t *testing.T) {
+	var decision permission.Decision
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		types.EmitTurnEventFor(ctx, turnID, types.EventToolStart, types.ToolStartPayload{
+			CallID: "call_perm", Name: "bash", Input: `{"command":"rm -rf build"}`,
+		})
+		runner.mu.Lock()
+		broker := runner.broker
+		runner.mu.Unlock()
+		d, err := broker.AskPermission(ctx, permission.Request{
+			ToolName:   "bash",
+			Input:      json.RawMessage(`{"command":"rm -rf build"}`),
+			SessionID:  tools.SessionFromContext(ctx),
+			ToolCallID: "call_perm",
+		})
+		if err != nil {
+			t.Errorf("AskPermission: %v", err)
+		}
+		decision = d
+		types.EmitTurnEventFor(ctx, turnID, types.EventToolEnd, types.ToolEndPayload{
+			CallID: "call_perm", Name: "bash", Output: "ok",
+		})
+	}
+	client, _, _, _ := newE2EWithService(t, runner)
+	client.setPermAnswer(optionAllowAlways)
+
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	client.prompt(t, sess.SessionID, "清理构建产物")
+
+	_, perms := client.snapshot()
+	if len(perms) != 1 {
+		t.Fatalf("期望 1 次审批请求，实际 %d", len(perms))
+	}
+	if perms[0].ToolCall.ToolCallID != "call_perm" {
+		t.Fatalf("审批请求未绑定 toolCallId：%+v", perms[0].ToolCall)
+	}
+	if perms[0].ToolCall.Kind == nil || *perms[0].ToolCall.Kind != acp.ToolKindExecute {
+		t.Fatalf("审批请求的 kind 错误：%+v", perms[0].ToolCall.Kind)
+	}
+	if len(perms[0].Options) != 4 {
+		t.Fatalf("审批选项数 = %d", len(perms[0].Options))
+	}
+	if decision.Kind != permission.Allow || decision.Scope != permission.ScopeSession {
+		t.Fatalf("决策 = %+v，期望 allow + session", decision)
+	}
+}
+
+func TestE2E_PermissionRejected(t *testing.T) {
+	var decision permission.Decision
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		runner.mu.Lock()
+		broker := runner.broker
+		runner.mu.Unlock()
+		d, _ := broker.AskPermission(ctx, permission.Request{
+			ToolName:   "bash",
+			Input:      json.RawMessage(`{"command":"rm -rf /"}`),
+			SessionID:  tools.SessionFromContext(ctx),
+			ToolCallID: "call_deny",
+		})
+		decision = d
+	}
+	client, _, _, _ := newE2EWithService(t, runner)
+	client.setPermAnswer(optionRejectOnce)
+
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	client.prompt(t, sess.SessionID, "删库")
+
+	if decision.Kind != permission.Deny {
+		t.Fatalf("决策 = %+v，期望拒绝", decision)
+	}
+}
+
+func TestE2E_CancelReturnsCancelled(t *testing.T) {
+	started := make(chan struct{})
+	runner := &scriptRunner{script: func(ctx context.Context, turnID string) {
+		close(started)
+		<-ctx.Done()
+	}}
+	client, _, _, _ := newE2EWithService(t, runner)
+
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	done := make(chan acp.SessionPromptResponse, 1)
+	go func() {
+		var resp acp.SessionPromptResponse
+		if rerr := client.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+			SessionID: sess.SessionID,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("长任务")},
+		}, &resp); rerr != nil {
+			t.Errorf("prompt: %v", rerr)
+		}
+		done <- resp
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("轮次没有起跑")
+	}
+	if err := client.conn.Notify("session/cancel", acp.SessionIDParams{SessionID: sess.SessionID}); err != nil {
+		t.Fatalf("发取消失败：%v", err)
+	}
+
+	select {
+	case resp := <-done:
+		if resp.StopReason != acp.StopCancelled {
+			t.Fatalf("stopReason = %q，期望 cancelled", resp.StopReason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后 prompt 没有返回")
+	}
+}
+
+func TestE2E_InitializeRequired(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, _, _ := newE2EWithService(t, runner)
+
+	_, rerr := client.conn.Call(context.Background(), "session/new", acp.SessionNewRequest{Cwd: t.TempDir()})
+	if rerr == nil || rerr.Code != acp.CodeInvalidRequest {
+		t.Fatalf("initialize 之前应回 -32600，实际 %+v", rerr)
+	}
+}
+
+func TestE2E_UnknownSession(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, _, _ := newE2EWithService(t, runner)
+	client.initialize(t)
+
+	_, rerr := client.conn.Call(context.Background(), "session/prompt", acp.SessionPromptRequest{
+		SessionID: "sess_missing",
+		Prompt:    []acp.ContentBlock{acp.TextBlock("hi")},
+	})
+	if rerr == nil || rerr.Code != acp.CodeResourceNotFound {
+		t.Fatalf("未知会话应回 -32002，实际 %+v", rerr)
+	}
+}
+
+func TestE2E_SessionLoadReplaysHistory(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, svc, store := newE2EWithService(t, runner)
+	client.initialize(t)
+
+	ctx := context.Background()
+	sess, err := svc.CreateSession(ctx, service.CreateSessionRequest{WorkspacePath: t.TempDir(), Channel: "acp"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// 直接往存储里写一段历史，模拟「上次会话」。
+	loaded, err := svc.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	loaded.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("旧问题")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("旧回答")},
+	}
+	types.EnsureMessageIDs(loaded.Messages, loaded.ID)
+	if err := store.SaveSession(loaded); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	var resp map[string]any
+	if rerr := client.conn.CallInto(ctx, "session/load", acp.SessionLoadRequest{
+		SessionID:  sess.ID,
+		Cwd:        loaded.WorkspacePath,
+		MCPServers: []acp.MCPServer{},
+	}, &resp); rerr != nil {
+		t.Fatalf("session/load: %v", rerr)
+	}
+
+	ups, _ := client.snapshot()
+	var sawUser, sawAgent bool
+	for _, up := range ups {
+		switch up["sessionUpdate"] {
+		case acp.UpdateUserMessageChunk:
+			if c, ok := up["content"].(map[string]any); ok && c["text"] == "旧问题" {
+				sawUser = true
+			}
+		case acp.UpdateAgentMessageChunk:
+			if c, ok := up["content"].(map[string]any); ok && c["text"] == "旧回答" {
+				sawAgent = true
+			}
+		}
+	}
+	if !sawUser || !sawAgent {
+		t.Fatalf("历史回放不完整（user=%v agent=%v）：%+v", sawUser, sawAgent, ups)
+	}
+}
+
+func TestE2E_LocalSlashCommandNotSentToModel(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, _, _ := newE2EWithService(t, runner, func(c *Config) {
+		// 注入一个本地命令：命中后不应起跑模型轮次。
+		c.RunCommand = func(_ context.Context, _, line string) (string, bool, error) {
+			if line == "/ping" {
+				return "pong", true, nil
+			}
+			return "", false, nil
+		}
+	})
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	resp := client.prompt(t, sess.SessionID, "/ping")
+	if resp.StopReason != acp.StopEndTurn {
+		t.Fatalf("stopReason = %q", resp.StopReason)
+	}
+	ups, _ := client.snapshot()
+	found := false
+	for _, up := range ups {
+		if up["sessionUpdate"] == acp.UpdateAgentMessageChunk {
+			if c, ok := up["content"].(map[string]any); ok && c["text"] == "pong" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("本地命令输出未回显：%+v", ups)
+	}
+	if runner.TurnAddedMessages() != nil {
+		t.Fatal("本地命令不应起跑模型轮次")
+	}
+}
+
+func TestE2E_QueuedPromptDoesNotDuplicateUpdates(t *testing.T) {
+	// 同一会话被并发提交时（客户端不该这么做，但排队续发会出现），
+	// 两个投影器不能各自把对方的轮次画一遍。
+	release := make(chan struct{})
+	var once sync.Once
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		types.EmitTurnEventFor(ctx, turnID, types.EventText, types.DeltaPayload{Text: "turn-" + turnID})
+		once.Do(func() {
+			// 第一轮等第二个 prompt 进来再结束。
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	client, _, _, _ := newE2EWithService(t, runner)
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		var resp acp.SessionPromptResponse
+		_ = client.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+			SessionID: sess.SessionID,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("第一轮")},
+		}, &resp)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		var resp acp.SessionPromptResponse
+		_ = client.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+			SessionID: sess.SessionID,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("第二轮")},
+		}, &resp)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("第一轮没有结束")
+	}
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("第二轮没有结束")
+	}
+
+	ups, _ := client.snapshot()
+	// 每轮只应出现一次自己的正文；重复投影会让同一段文本出现两次。
+	seen := map[string]int{}
+	for _, up := range ups {
+		if up["sessionUpdate"] != acp.UpdateAgentMessageChunk {
+			continue
+		}
+		if c, ok := up["content"].(map[string]any); ok {
+			if text, ok := c["text"].(string); ok {
+				seen[text]++
+			}
+		}
+	}
+	for text, n := range seen {
+		if n > 1 {
+			t.Fatalf("正文 %q 被投影了 %d 次（重复）：%+v", text, n, seen)
+		}
+	}
+}
+
+func TestE2E_SessionListExcludesInternalSessions(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, _, store := newE2EWithService(t, runner)
+	client.initialize(t)
+
+	// 普通会话、子智能体会话、辅助侧栏会话、归档会话各一条。
+	normal, err := store.CreateSession(t.TempDir(), "普通任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub, err := store.CreateSession(t.TempDir(), "子代理")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub.TaskType = sessionstore.SubagentTaskType
+	if err := store.SaveSession(sub); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	side, err := store.CreateSession(t.TempDir(), "侧栏对话")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	side.TaskType = sessionstore.SideChatTaskType
+	if err := store.SaveSession(side); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	archived, err := store.CreateSession(t.TempDir(), "归档任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	archived.Archived = true
+	if err := store.SaveSession(archived); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	var resp acp.SessionListResponse
+	if rerr := client.conn.CallInto(context.Background(), "session/list", acp.SessionListRequest{}, &resp); rerr != nil {
+		t.Fatalf("session/list: %v", rerr)
+	}
+	ids := map[string]bool{}
+	for _, s := range resp.Sessions {
+		ids[s.SessionID] = true
+	}
+	if !ids[normal.ID] {
+		t.Fatal("普通会话应出现在列表里")
+	}
+	for name, id := range map[string]string{"子智能体": sub.ID, "辅助侧栏": side.ID, "归档": archived.ID} {
+		if ids[id] {
+			t.Fatalf("%s会话不应出现在列表里：%s", name, id)
+		}
+	}
+}

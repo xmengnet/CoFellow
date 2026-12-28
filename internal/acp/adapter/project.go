@@ -1,0 +1,271 @@
+package adapter
+
+import (
+	"encoding/json"
+	"strings"
+
+	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/core/types"
+)
+
+// maxToolContentBytes 是单个工具内容块的文本上限。
+//
+// 客户端渲染的是「工具卡里的输出」，不是给模型看的上下文；几十 KB 的
+// 文件内容塞进去只会让编辑器卡顿。完整输出仍在 rawOutput 里。
+const maxToolContentBytes = 8 << 10
+
+// project 把一条内核事件投影成 ACP 的 session/update。
+//
+// 只投影客户端能理解、且我们声明了能力的变体；其余事件（重试、断流、
+// 记忆召回等）属于 CoFellow 内部观测，ACP 没有对应语义，直接忽略。
+func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
+	switch ev.Kind {
+	case types.EventTurnStarted:
+		var p types.TurnStartedPayload
+		_ = ev.DecodePayload(&p)
+		st.beginTurn(ev.TurnID)
+
+	case types.EventText:
+		var p types.DeltaPayload
+		if ev.DecodePayload(&p) != nil || p.Text == "" {
+			return
+		}
+		a.sendUpdate(st, acp.NewMessageChunk(acp.UpdateAgentMessageChunk, st.agentMessageID(), acp.TextBlock(p.Text)))
+
+	case types.EventReasoning:
+		var p types.DeltaPayload
+		if ev.DecodePayload(&p) != nil || p.Text == "" {
+			return
+		}
+		a.sendUpdate(st, acp.NewMessageChunk(acp.UpdateAgentThoughtChunk, st.thoughtMessageID(), acp.TextBlock(p.Text)))
+
+	case types.EventToolStart:
+		var p types.ToolStartPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.sendToolCall(st, p)
+
+	case types.EventToolEnd:
+		var p types.ToolEndPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.sendToolResult(st, p)
+
+	case types.EventProviderToolStart:
+		// 服务端内置工具（联网搜索等）由上游执行，客户端不参与审批，
+		// 但它确实发生了一次「取外部数据」的动作，值得给用户一张卡。
+		var p types.ProviderToolPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.sendProviderTool(st, p)
+
+	case types.EventModelStep:
+		var p types.StepUsage
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.sendUsage(st, p)
+
+	case types.EventTurnFinished:
+		var p types.TurnFinishedPayload
+		_ = ev.DecodePayload(&p)
+		st.finishTurn(stopReasonOfPayload(p))
+	}
+}
+
+// sendUpdate 发一条 session/update 通知。
+func (a *Agent) sendUpdate(st *sessionState, update any) {
+	if err := a.conn.Notify("session/update", acp.SessionUpdateParams{
+		SessionID: st.id,
+		Update:    update,
+	}); err != nil {
+		a.logf("acp: 发送 session/update 失败（会话 %s）：%v", st.id, err)
+	}
+}
+
+// sendToolCall 发 tool_call（建卡）。
+func (a *Agent) sendToolCall(st *sessionState, p types.ToolStartPayload) {
+	spec := specFor(p.Name)
+	input := parseInput(p.Input)
+	call := acp.NewToolCall(p.CallID, spec.title(input), p.Name, spec.kind, acp.ToolStatusPending)
+	if spec.locs != nil {
+		call.Locations = spec.locs(input)
+	}
+	call.RawInput = rawOrNil(p.Input)
+	st.markCard(p.CallID)
+	a.sendUpdate(st, call)
+}
+
+// sendToolResult 发 tool_call_update（结算）。
+func (a *Agent) sendToolResult(st *sessionState, p types.ToolEndPayload) {
+	// 兜底：正常情况下 tool.start 一定先到（内核在权限检查之前就发了），
+	// 但事件环容量有限，极端情况下可能只看到 end。先补建卡，
+	// 否则客户端会丢弃这条孤儿更新，工具卡永远停在「进行中」。
+	if !st.hasCard(p.CallID) {
+		a.sendToolCall(st, types.ToolStartPayload{CallID: p.CallID, Name: p.Name})
+	}
+
+	status := acp.ToolStatusCompleted
+	if p.Err != "" {
+		status = acp.ToolStatusFailed
+	}
+	up := acp.NewToolCallUpdate(p.CallID, status)
+	up.Content = a.toolContent(st, p)
+	up.RawOutput = rawOutput(p)
+	a.sendUpdate(st, up)
+
+	// TodoWrite 的结果就是计划本身：顺手推一次 plan，客户端侧栏才会实时更新。
+	if p.Name == "TodoWrite" && p.Err == "" {
+		a.sendPlan(st)
+	}
+}
+
+// toolContent 生成工具内容块。
+func (a *Agent) toolContent(st *sessionState, p types.ToolEndPayload) []acp.ToolCallContent {
+	// 写文件类工具优先给 diff：编辑器能直接展示「改了什么」。
+	if a.cfg.Diff != nil && isEditTool(p.Name) {
+		if path, oldText, newText, ok := a.cfg.Diff(st.id, p.CallID); ok && path != "" {
+			return []acp.ToolCallContent{acp.DiffToolContent(path, oldText, newText)}
+		}
+	}
+
+	text := p.Output
+	if p.Err != "" {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += "错误：" + p.Err
+	}
+	if text == "" {
+		return nil
+	}
+	return []acp.ToolCallContent{acp.TextToolContent(truncateBytes(text, maxToolContentBytes))}
+}
+
+// isEditTool 判断工具是否会改文件（决定是否尝试生成 diff）。
+func isEditTool(name string) bool {
+	switch name {
+	case "write", "edit", "diff":
+		return true
+	}
+	return false
+}
+
+// rawOutput 把工具输出包成合法 JSON。
+func rawOutput(p types.ToolEndPayload) json.RawMessage {
+	if p.Err != "" {
+		raw, err := json.Marshal(map[string]string{"error": p.Err, "output": p.Output})
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	if p.Output == "" {
+		return nil
+	}
+	raw, err := json.Marshal(p.Output)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// sendProviderTool 把服务端内置工具的调用投影成工具卡。
+//
+// 与普通工具的区别：没有权限请求、没有耗时，start 与 done 可能在同一事件里
+// （Done=true 表示已经结束）。
+func (a *Agent) sendProviderTool(st *sessionState, p types.ProviderToolPayload) {
+	if !st.hasCard(p.ID) {
+		call := acp.NewToolCall(p.ID, providerToolTitle(p.Name), p.Name, acp.ToolKindFetch, acp.ToolStatusPending)
+		call.RawInput = rawOrNil(p.Input)
+		st.markCard(p.ID)
+		a.sendUpdate(st, call)
+	}
+	if !p.Done {
+		return
+	}
+	up := acp.NewToolCallUpdate(p.ID, acp.ToolStatusCompleted)
+	if p.Output != "" {
+		up.Content = []acp.ToolCallContent{acp.TextToolContent(truncateBytes(p.Output, maxToolContentBytes))}
+	}
+	a.sendUpdate(st, up)
+}
+
+// providerToolTitle 给服务端内置工具一个可读标题。
+func providerToolTitle(name string) string {
+	switch name {
+	case "web_search", "web_search_preview", "search":
+		return "联网搜索"
+	case "code_interpreter":
+		return "代码解释器"
+	case "file_search":
+		return "检索文件"
+	case "image_generation":
+		return "生成图片"
+	}
+	if name == "" {
+		return "服务端工具"
+	}
+	return "服务端工具 " + name
+}
+
+// sendUsage 发上下文用量更新。
+func (a *Agent) sendUsage(st *sessionState, p types.StepUsage) {
+	used := p.ContextTokens
+	if used == 0 {
+		used = p.InputTokens
+	}
+	if used <= 0 {
+		return
+	}
+	size := 0
+	if p.Breakdown != nil {
+		size = p.Breakdown.Total
+	}
+	if size <= 0 {
+		size = used
+	}
+	a.sendUpdate(st, acp.NewUsageUpdate(uint64(used), uint64(size)))
+}
+
+// sendPlan 把会话待办推成 plan 更新。
+func (a *Agent) sendPlan(st *sessionState) {
+	if a.cfg.PlanEntries == nil {
+		return
+	}
+	entries := a.cfg.PlanEntries(st.id)
+	if len(entries) == 0 {
+		return
+	}
+	a.sendUpdate(st, acp.NewPlanUpdate(entries))
+}
+
+// stopReasonOfPayload 把内核的轮次终态翻译成 ACP 的 stopReason。
+//
+// 现状：内核只区分 completed/error/cancelled，所以这里只能给出
+// end_turn / cancelled；max_tokens 与 refusal 需要内核补字段（规格 §1.5）。
+func stopReasonOfPayload(p types.TurnFinishedPayload) acp.StopReason {
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "cancelled":
+		return acp.StopCancelled
+	case "error":
+		return acp.StopEndTurn
+	default:
+		return acp.StopEndTurn
+	}
+}
+
+// truncateBytes 按字节截断并保证不切坏 UTF-8。
+func truncateBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "\n…（输出已截断）"
+}

@@ -1,0 +1,706 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
+)
+
+// drainTimeout 是 prompt 收尾时等待事件排空的上限。
+//
+// 规范要求 session/prompt 的响应必须在所有 session/update 之后发出。
+// 正常情况下 turn.finished 一到就排空完毕；这个上限只防「事件环卡住」
+// 把整个请求挂死。
+const drainTimeout = 2 * time.Second
+
+// ModelChoice 是一个可选的模型（configOptions 的 model 项）。
+type ModelChoice struct {
+	// Value 是提交给 set_config_option 的值，形如 "providerID/modelID"。
+	Value string
+	Name  string
+	Desc  string
+}
+
+// Config 是适配层的宿主依赖。除 Service 外都可为 nil（对应能力不暴露）。
+type Config struct {
+	// Service 是 Agent 服务层，唯一业务入口。
+	Service *service.Service
+	// Store 是会话存储（session/load、session/list 用）。
+	Store session.Store
+	// Version 是 agentInfo.version。
+	Version string
+	// Logf 是诊断日志出口，必须写 stderr。
+	Logf func(format string, args ...any)
+
+	// Models 返回可选模型列表；nil 表示不暴露模型选择。
+	Models func() []ModelChoice
+	// SessionModel 返回会话当前模型（providerID, modelID, reasoning）。
+	SessionModel func(sessionID string) (providerID, modelID, reasoning string)
+	// SetModel 切换会话模型。
+	SetModel func(sessionID, providerID, modelID, reasoning string)
+	// SessionMode 返回会话当前权限档位（guarded/build/edit/yolo）。
+	SessionMode func(sessionID string) string
+	// SetMode 切换会话权限档位。
+	SetMode func(sessionID, mode string)
+	// SessionPlanEnabled 返回会话是否处于计划模式。
+	SessionPlanEnabled func(sessionID string) bool
+	// SetPlanEnabled 切换计划模式。
+	SetPlanEnabled func(sessionID string, enabled bool)
+
+	// Commands 返回可用斜杠命令。
+	Commands func() []acp.AvailableCommand
+	// RunCommand 本地执行一条斜杠命令。ok=false 表示不是命令，按普通文本处理。
+	RunCommand func(ctx context.Context, sessionID, line string) (output string, ok bool, err error)
+
+	// Diff 返回写文件类工具的 diff 内容（P1）。ok=false 时退化为文本输出。
+	Diff func(sessionID, callID string) (path string, oldText *string, newText string, ok bool)
+	// PlanEntries 返回会话当前待办，用于 plan 更新。
+	PlanEntries func(sessionID string) []acp.PlanEntry
+}
+
+// Agent 是 ACP Agent 侧的实现：把 JSON-RPC 方法翻译成 service 调用。
+type Agent struct {
+	conn *acp.Conn
+	cfg  Config
+
+	mu          sync.Mutex
+	sessions    map[string]*sessionState
+	clientCaps  acp.ClientCapabilities
+	initialized bool
+
+	broker *Broker
+}
+
+// New 创建适配层。调用方随后必须调 Register 注册方法。
+func New(conn *acp.Conn, cfg Config) *Agent {
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	a := &Agent{
+		conn:     conn,
+		cfg:      cfg,
+		sessions: make(map[string]*sessionState),
+	}
+	a.broker = &Broker{conn: conn, agent: a}
+	return a
+}
+
+// Register 把所有方法挂到连接上。
+//
+// 除 initialize 外全部经过 requireInit：规范要求 initialize 之前收到其它
+// 请求必须回 -32600，而不是「看起来能用但能力没协商」。
+func (a *Agent) Register() {
+	// initialize 必须同步执行：紧随其后的 session/new 依赖协商结果。
+	a.conn.HandleSync("initialize", a.handleInitialize)
+	a.conn.Handle("session/new", a.requireInit(a.handleSessionNew))
+	a.conn.Handle("session/load", a.requireInit(a.handleSessionLoad))
+	a.conn.Handle("session/resume", a.requireInit(a.handleSessionResume))
+	a.conn.Handle("session/prompt", a.requireInit(a.handlePrompt))
+	a.conn.Handle("session/list", a.requireInit(a.handleSessionList))
+	a.conn.Handle("session/delete", a.requireInit(a.handleSessionDelete))
+	a.conn.Handle("session/close", a.requireInit(a.handleSessionClose))
+	a.conn.Handle("session/set_title", a.requireInit(a.handleSetTitle))
+	a.conn.Handle("session/set_mode", a.requireInit(a.handleSetMode))
+	a.conn.Handle("session/set_config_option", a.requireInit(a.handleSetConfigOption))
+	a.conn.Handle("session/options", a.requireInit(a.handleSessionOptions))
+
+	a.conn.HandleNotify("session/cancel", a.handleCancel)
+	a.conn.HandleNotify("$/cancel_request", a.handleCancelRequest)
+}
+
+// requireInit 包一层「必须先 initialize」的检查。
+func (a *Agent) requireInit(h acp.Handler) acp.Handler {
+	return func(ctx context.Context, params json.RawMessage) (any, *acp.Error) {
+		a.mu.Lock()
+		ok := a.initialized
+		a.mu.Unlock()
+		if !ok {
+			return nil, acp.ErrInvalidRequest("必须先调用 initialize")
+		}
+		return h(ctx, params)
+	}
+}
+
+// Broker 返回权限桥（实现 permission.Broker），由宿主注入 Runtime。
+func (a *Agent) Broker() *Broker { return a.broker }
+
+func (a *Agent) logf(format string, args ...any) { a.cfg.Logf(format, args...) }
+
+func (a *Agent) version() string {
+	if a.cfg.Version == "" {
+		return "0.0.0"
+	}
+	return a.cfg.Version
+}
+
+// session 取会话状态；不存在返回 nil。
+func (a *Agent) session(id string) *sessionState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessions[id]
+}
+
+// resolveSession 把任意内部会话 ID 解析到它所属的 ACP 会话。
+//
+// 为什么需要：子智能体（Agent 工具）跑在**子会话**里，它的工具审批
+// 带着子会话 ID 进来。子会话不是 ACP 会话，直接按 ID 查会查不到，
+// 审批就会被降级成拒绝——表现为「子代理什么都干不了」。
+// 这里沿 ParentSessionID 往上走，找到最近的 ACP 会话。
+func (a *Agent) resolveSession(id string) *sessionState {
+	if st := a.session(id); st != nil {
+		return st
+	}
+	if a.cfg.Store == nil || strings.TrimSpace(id) == "" {
+		return nil
+	}
+	cur := id
+	// 深度上限防环（历史数据里理论上不该有环，但坏数据不该让审批卡死）。
+	for depth := 0; depth < 8; depth++ {
+		sess, err := a.cfg.Store.LoadSession(cur)
+		if err != nil || sess == nil {
+			return nil
+		}
+		parent := strings.TrimSpace(sess.ParentSessionID)
+		if parent == "" {
+			return nil
+		}
+		if st := a.session(parent); st != nil {
+			return st
+		}
+		cur = parent
+	}
+	return nil
+}
+
+func (a *Agent) putSession(st *sessionState) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessions[st.id] = st
+}
+
+func (a *Agent) dropSession(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.sessions, id)
+}
+
+func (a *Agent) caps() acp.ClientCapabilities {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.clientCaps
+}
+
+// supports 判断客户端是否声明了某项能力。
+func (a *Agent) supports(fn func(acp.ClientCapabilities) bool) bool {
+	return fn(a.caps())
+}
+
+// ---------------------------------------------------------------------------
+// initialize
+// ---------------------------------------------------------------------------
+
+func (a *Agent) handleInitialize(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.InitializeRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	if req.ProtocolVersion <= 0 {
+		return nil, acp.ErrInvalidParams("protocolVersion 必须是正整数")
+	}
+
+	a.mu.Lock()
+	a.clientCaps = req.ClientCapabilities
+	a.initialized = true
+	a.mu.Unlock()
+
+	if req.ClientInfo != nil {
+		a.logf("acp: 客户端 %s %s（协议 v%d）", req.ClientInfo.Name, req.ClientInfo.Version, req.ProtocolVersion)
+	}
+	if req.ProtocolVersion != acp.ProtocolVersion {
+		a.logf("acp: 客户端请求协议 v%d，本实现只支持 v%d", req.ProtocolVersion, acp.ProtocolVersion)
+	}
+
+	return acp.InitializeResponse{
+		ProtocolVersion:   acp.ProtocolVersion,
+		AgentCapabilities: a.agentCapabilities(),
+		AgentInfo: &acp.Implementation{
+			Name:    "cofellow",
+			Title:   "CoFellow",
+			Version: a.version(),
+		},
+		AuthMethods: []acp.AuthMethod{},
+	}, nil
+}
+
+func (a *Agent) agentCapabilities() acp.AgentCapabilities {
+	return acp.AgentCapabilities{
+		LoadSession: true,
+		PromptCapabilities: &acp.PromptCapabilities{
+			Image:           true,
+			EmbeddedContext: true,
+		},
+		MCPCapabilities: &acp.MCPCapabilities{HTTP: true},
+		SessionCapabilities: &acp.AgentSessionCapabilities{
+			List:    &struct{}{},
+			Delete:  &struct{}{},
+			Resume:  &struct{}{},
+			Close:   &struct{}{},
+			Title:   &struct{}{},
+			Options: &struct{}{},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 会话生命周期
+// ---------------------------------------------------------------------------
+
+func (a *Agent) handleSessionNew(ctx context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionNewRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	cwd, rerr := normalizeCwd(req.Cwd)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if a.cfg.Service == nil {
+		return nil, acp.ErrInternal("服务层未接线")
+	}
+
+	sess, err := a.cfg.Service.CreateSession(ctx, service.CreateSessionRequest{
+		WorkspacePath: cwd,
+		Channel:       "acp",
+	})
+	if err != nil {
+		return nil, acp.ErrInternal(err.Error())
+	}
+
+	st := newSessionState(sess.ID, cwd)
+	a.putSession(st)
+	a.logf("acp: 新建会话 %s（cwd=%s）", sess.ID, cwd)
+	a.noteMCPServers(sess.ID, req.MCPServers)
+
+	a.sendCommands(st)
+	return acp.SessionNewResponse{
+		SessionID:     sess.ID,
+		Modes:         a.modeState(st),
+		ConfigOptions: a.configOptions(st),
+	}, nil
+}
+
+func (a *Agent) handleSessionLoad(ctx context.Context, params json.RawMessage) (any, *acp.Error) {
+	return a.loadOrResume(ctx, params, true)
+}
+
+func (a *Agent) handleSessionResume(ctx context.Context, params json.RawMessage) (any, *acp.Error) {
+	return a.loadOrResume(ctx, params, false)
+}
+
+func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay bool) (any, *acp.Error) {
+	var req acp.SessionLoadRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	if strings.TrimSpace(req.SessionID) == "" {
+		return nil, acp.ErrInvalidParams("sessionId 不能为空")
+	}
+	if a.cfg.Store == nil {
+		return nil, acp.ErrInternal("会话存储未接线")
+	}
+	sess, err := a.cfg.Store.LoadSession(req.SessionID)
+	if err != nil || sess == nil {
+		return nil, acp.ErrSessionNotFound(req.SessionID)
+	}
+
+	cwd := sess.WorkspacePath
+	if cwd == "" {
+		cwd = req.Cwd
+	}
+	if req.Cwd != "" && sess.WorkspacePath != "" && !samePath(req.Cwd, sess.WorkspacePath) {
+		a.logf("acp: 会话 %s 的 cwd 与请求不一致（会话 %s，请求 %s），以会话记录为准",
+			req.SessionID, sess.WorkspacePath, req.Cwd)
+	}
+
+	st := newSessionState(sess.ID, cwd)
+	a.putSession(st)
+	a.noteMCPServers(sess.ID, req.MCPServers)
+
+	if replay {
+		a.replayHistory(st, sess)
+	}
+	a.sendCommands(st)
+	return map[string]any{}, nil
+}
+
+func (a *Agent) handleSessionList(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionListRequest
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, acp.ErrInvalidParams(err.Error())
+		}
+	}
+	if a.cfg.Store == nil {
+		return nil, acp.ErrInternal("会话存储未接线")
+	}
+	metas, err := a.cfg.Store.ListSessions()
+	if err != nil {
+		return nil, acp.ErrInternal(err.Error())
+	}
+	out := make([]acp.SessionInfo, 0, len(metas))
+	for _, m := range metas {
+		// 只列「用户能继续对话」的会话：子智能体与辅助侧栏对话是内部产物，
+		// 归档会话也不该出现在编辑器的会话选择器里。
+		if m.TaskType == session.SubagentTaskType || m.TaskType == session.SideChatTaskType || m.Archived {
+			continue
+		}
+		if req.Cwd != "" && m.WorkspacePath != "" && !samePath(req.Cwd, m.WorkspacePath) {
+			continue
+		}
+		out = append(out, acp.SessionInfo{
+			SessionID: m.ID,
+			Cwd:       m.WorkspacePath,
+			Title:     m.Title,
+			UpdatedAt: m.UpdatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return acp.SessionListResponse{Sessions: out}, nil
+}
+
+func (a *Agent) handleSessionDelete(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionIDParams
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	if a.cfg.Store == nil {
+		return nil, acp.ErrInternal("会话存储未接线")
+	}
+	// 先停掉在跑的轮次：否则收尾路径会把刚删掉的会话重新写回存储。
+	if a.cfg.Service != nil {
+		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-delete")
+		a.cfg.Service.DropSession(req.SessionID)
+	}
+	// 幂等：不存在也返回成功（规范要求客户端把 -32002 当成功，我们干脆不报）。
+	if err := a.cfg.Store.DeleteSession(req.SessionID); err != nil {
+		a.logf("acp: 删除会话 %s 失败：%v", req.SessionID, err)
+	}
+	a.dropSession(req.SessionID)
+	return map[string]any{}, nil
+}
+
+func (a *Agent) handleSessionClose(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionIDParams
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	if a.cfg.Service != nil {
+		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-close")
+		a.cfg.Service.DropSession(req.SessionID)
+	}
+	a.dropSession(req.SessionID)
+	return map[string]any{}, nil
+}
+
+func (a *Agent) handleSetTitle(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SetTitleRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return nil, acp.ErrInvalidParams("title 不能为空")
+	}
+	if a.cfg.Store == nil {
+		return nil, acp.ErrInternal("会话存储未接线")
+	}
+	if err := a.cfg.Store.RenameSession(req.SessionID, title); err != nil {
+		return nil, acp.ErrSessionNotFound(req.SessionID)
+	}
+	if st := a.session(req.SessionID); st != nil {
+		a.sendUpdate(st, acp.NewSessionInfoUpdate(title))
+	}
+	return acp.SetTitleResponse{Title: title}, nil
+}
+
+func (a *Agent) handleSessionOptions(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionListRequest
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, acp.ErrInvalidParams(err.Error())
+		}
+	}
+	// session/options 在会话存在之前调用：用空会话 ID 取默认值。
+	st := &sessionState{id: ""}
+	return map[string]any{
+		"configOptions": a.configOptions(st),
+		"modes":         a.modeState(st),
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// prompt / cancel
+// ---------------------------------------------------------------------------
+
+func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SessionPromptRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	st := a.session(req.SessionID)
+	if st == nil {
+		return nil, acp.ErrSessionNotFound(req.SessionID)
+	}
+
+	// 先校验参数再检查接线：参数错误是客户端的问题，应该拿到 -32602，
+	// 而不是被「服务层未接线」这种内部错误盖住。
+	content, display, cerr := contentFromPrompt(req.Prompt)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if strings.TrimSpace(display) == "" && len(content.Blocks) == 0 {
+		return nil, acp.ErrInvalidParams("prompt 不能为空")
+	}
+	if a.cfg.Service == nil {
+		return nil, acp.ErrInternal("服务层未接线")
+	}
+
+	// 本地斜杠命令：命中命令目录就本地执行，不发给模型。
+	if out, ok := a.runLocalCommand(ctx, st, display); ok {
+		a.sendUpdate(st, acp.NewMessageChunk(acp.UpdateAgentMessageChunk, "msg_cmd_"+st.id, acp.TextBlock(out)))
+		return acp.SessionPromptResponse{StopReason: acp.StopEndTurn}, nil
+	}
+
+	if st.isRunning() {
+		// 规范要求一个会话同时只有一个 prompt。我们排队（Execute 内部会排队），
+		// 但记一条日志，便于排查客户端行为异常。
+		a.logf("acp: 会话 %s 已有轮次在跑，新 prompt 将排队", st.id)
+	}
+
+	st.beginTurn("")
+	defer st.setIdle()
+
+	sub := a.cfg.Service.Subscribe(st.id, 0)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		// 只投影本轮的事件：同一会话若被并发提交（客户端不该这么做，
+		// 但排队续发时确实会出现），两个投影器会各自看到对方的轮次，
+		// 把同一段正文画两遍。按 turnID 过滤即可。
+		myTurn := ""
+		for ev := range sub.C() {
+			if ev.TurnID != "" {
+				if myTurn == "" {
+					myTurn = ev.TurnID
+				} else if ev.TurnID != myTurn {
+					continue
+				}
+			}
+			a.project(st, ev)
+			if ev.Kind == types.EventTurnFinished {
+				return
+			}
+		}
+	}()
+
+	done, err := a.cfg.Service.Execute(ctx, service.Submission{
+		SessionID:   st.id,
+		Content:     content,
+		DisplayText: display,
+		Channel:     "acp",
+	})
+
+	select {
+	case <-drained:
+	case <-time.After(drainTimeout):
+		a.logf("acp: 会话 %s 事件排空超时，仍有 update 未发出", st.id)
+	}
+	sub.Close()
+
+	return a.promptResult(st, done, err)
+}
+
+// promptResult 把一轮结果翻译成 prompt 响应或错误。
+func (a *Agent) promptResult(st *sessionState, done service.TurnDone, err error) (any, *acp.Error) {
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			st.finishTurn(acp.StopCancelled)
+			return acp.SessionPromptResponse{StopReason: acp.StopCancelled}, nil
+		}
+		return nil, acp.ErrInternal(err.Error())
+	}
+	if done.Outcome.Interrupted() {
+		st.finishTurn(acp.StopCancelled)
+		return acp.SessionPromptResponse{StopReason: acp.StopCancelled}, nil
+	}
+	if done.Err != nil {
+		return nil, acp.ErrInternal(done.Err.Error())
+	}
+	if done.Outcome.Err != nil {
+		return nil, acp.ErrInternal(done.Outcome.Err.Error())
+	}
+	return acp.SessionPromptResponse{StopReason: st.stopReason()}, nil
+}
+
+func (a *Agent) handleCancel(params json.RawMessage) {
+	var req acp.SessionIDParams
+	if err := json.Unmarshal(params, &req); err != nil {
+		return
+	}
+	st := a.session(req.SessionID)
+	if st == nil {
+		return
+	}
+	st.markCancelled()
+	// 先取消在等的审批请求：否则工具会卡在等审批，Interrupt 也收不回来。
+	a.broker.cancelSession(req.SessionID)
+	if a.cfg.Service != nil {
+		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-cancel")
+	}
+	a.logf("acp: 会话 %s 收到取消", req.SessionID)
+}
+
+func (a *Agent) handleCancelRequest(params json.RawMessage) {
+	var req struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil {
+		return
+	}
+	if len(req.RequestID) == 0 {
+		return
+	}
+	if a.conn.CancelInbound(req.RequestID) {
+		a.logf("acp: 取消在飞请求 %s", string(req.RequestID))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 辅助
+// ---------------------------------------------------------------------------
+
+// normalizeCwd 校验并归一化工作目录。规范要求绝对路径。
+func normalizeCwd(cwd string) (string, *acp.Error) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return "", acp.ErrInvalidParams("cwd 不能为空")
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", acp.ErrInvalidParams(fmt.Sprintf("cwd 必须是绝对路径：%s", cwd))
+	}
+	return filepath.Clean(cwd), nil
+}
+
+// samePath 比较两个路径是否指向同一目录（容忍末尾分隔符与相对写法）。
+func samePath(a, b string) bool {
+	ca, errA := filepath.Abs(a)
+	cb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return filepath.Clean(ca) == filepath.Clean(cb)
+}
+
+// noteMCPServers 记录客户端要求的 MCP server。
+//
+// 会话级 MCP 注入尚未实现（见规格 §3.4）：这里只落日志，不静默假装成功。
+func (a *Agent) noteMCPServers(sessionID string, servers []acp.MCPServer) {
+	if len(servers) == 0 {
+		return
+	}
+	names := make([]string, 0, len(servers))
+	for _, s := range servers {
+		names = append(names, s.Name)
+	}
+	a.logf("acp: 会话 %s 请求 %d 个 MCP server（%s），会话级注入尚未实现，已忽略",
+		sessionID, len(servers), strings.Join(names, ", "))
+}
+
+// contentFromPrompt 把 ACP 内容块转成内核消息内容，并生成展示文本。
+func contentFromPrompt(blocks []acp.ContentBlock) (types.ModelMessageContent, string, *acp.Error) {
+	var parts []types.ContentBlock
+	var display []string
+	for _, b := range blocks {
+		switch b.Type {
+		case acp.ContentText:
+			parts = append(parts, types.ContentBlock{Type: types.BlockText, Text: b.Text})
+			display = append(display, b.Text)
+		case acp.ContentImage:
+			if b.Data == "" {
+				continue
+			}
+			mime := b.MIMEType
+			if mime == "" {
+				mime = "image/png"
+			}
+			parts = append(parts, types.ContentBlock{
+				Type:      types.BlockImage,
+				DataURL:   "data:" + mime + ";base64," + b.Data,
+				MediaType: mime,
+			})
+			display = append(display, "[图片]")
+		case acp.ContentResourceLink:
+			// 转成文本而不是 BlockResourceLink：模型层（openai/anthropic/responses）
+			// 只认 text/image/file，resource_link 会被静默丢弃——用户 @ 的文件
+			// 就凭空消失了。写成 @路径 让模型自己用 read 工具去读，与桌面端
+			// @ 提及的语义一致。
+			ref := b.Name
+			if ref == "" {
+				ref = b.URI
+			}
+			mention := "@" + ref
+			parts = append(parts, types.ContentBlock{Type: types.BlockText, Text: mention})
+			display = append(display, mention)
+		case acp.ContentResource:
+			if b.Resource == nil {
+				continue
+			}
+			if b.Resource.Text != "" {
+				parts = append(parts, types.ContentBlock{Type: types.BlockText, Text: b.Resource.Text})
+				display = append(display, b.Resource.URI)
+			}
+		default:
+			// 未声明支持的类型（audio 等）直接忽略，不报错：
+			// 客户端可能按自己的理解多塞一块，拒绝整条 prompt 体验更差。
+			a := b.Type
+			_ = a
+		}
+	}
+
+	text := strings.Join(display, "\n")
+	if len(parts) == 1 && parts[0].Type == types.BlockText {
+		return types.ModelMessageContent{IsText: true, Text: parts[0].Text}, text, nil
+	}
+	if len(parts) == 0 {
+		return types.ModelMessageContent{}, text, nil
+	}
+	return types.ModelMessageContent{Blocks: parts}, text, nil
+}
+
+// runLocalCommand 尝试把输入当斜杠命令本地执行。
+func (a *Agent) runLocalCommand(ctx context.Context, st *sessionState, line string) (string, bool) {
+	if a.cfg.RunCommand == nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", false
+	}
+	out, ok, err := a.cfg.RunCommand(ctx, st.id, trimmed)
+	if err != nil {
+		return "命令执行失败：" + err.Error(), true
+	}
+	if !ok {
+		return "", false
+	}
+	return out, true
+}

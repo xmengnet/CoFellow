@@ -1,0 +1,389 @@
+package adapter
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/core/types"
+)
+
+// newProjector 建一个只写不读的连接，用来捕获投影出来的 session/update。
+func newProjector(t *testing.T) (*Agent, *sessionState, *bytes.Buffer) {
+	t.Helper()
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{})
+	st := newSessionState("sess_1", "/tmp")
+	return a, st, &buf
+}
+
+// updates 解析缓冲区里的所有 session/update 通知。
+func updates(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var msg struct {
+			Method string `json:"method"`
+			Params struct {
+				SessionID string         `json:"sessionId"`
+				Update    map[string]any `json:"update"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("通知不是合法 JSON：%v（%s）", err, line)
+		}
+		if msg.Method != "session/update" {
+			t.Fatalf("意外的通知方法：%s", msg.Method)
+		}
+		if msg.Params.SessionID != "sess_1" {
+			t.Fatalf("sessionId = %q", msg.Params.SessionID)
+		}
+		out = append(out, msg.Params.Update)
+	}
+	return out
+}
+
+func event(t *testing.T, kind types.EventKind, payload any) types.TurnEvent {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("序列化 payload 失败：%v", err)
+	}
+	return types.TurnEvent{SessionID: "sess_1", TurnID: "turn_1", Kind: kind, Payload: raw}
+}
+
+func TestProject_TextDeltaBecomesAgentMessageChunk(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventText, types.DeltaPayload{Text: "hello"}))
+	a.project(st, event(t, types.EventText, types.DeltaPayload{Text: " world"}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条更新，实际 %d", len(ups))
+	}
+	for i, up := range ups {
+		if up["sessionUpdate"] != acp.UpdateAgentMessageChunk {
+			t.Fatalf("第 %d 条判别值 = %v", i, up["sessionUpdate"])
+		}
+		if up["messageId"] != "msg_agent_turn_1" {
+			t.Fatalf("同一轮内 messageId 必须稳定：%v", up["messageId"])
+		}
+	}
+	content := ups[0]["content"].(map[string]any)
+	if content["text"] != "hello" {
+		t.Fatalf("正文 = %v", content["text"])
+	}
+}
+
+func TestProject_ReasoningDeltaBecomesThoughtChunk(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventReasoning, types.DeltaPayload{Text: "thinking"}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["sessionUpdate"] != acp.UpdateAgentThoughtChunk {
+		t.Fatalf("思考增量投影错误：%+v", ups)
+	}
+	if ups[0]["messageId"] != "msg_thought_turn_1" {
+		t.Fatalf("思考 messageId = %v", ups[0]["messageId"])
+	}
+}
+
+func TestProject_ToolStartCreatesCard(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{
+		CallID: "call_1",
+		Name:   "read",
+		Input:  `{"file_path":"/p/main.go"}`,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 {
+		t.Fatalf("期望 1 条更新，实际 %d", len(ups))
+	}
+	up := ups[0]
+	if up["sessionUpdate"] != acp.UpdateToolCall {
+		t.Fatalf("判别值 = %v", up["sessionUpdate"])
+	}
+	if up["toolCallId"] != "call_1" || up["kind"] != "read" || up["status"] != "pending" {
+		t.Fatalf("工具卡字段错误：%+v", up)
+	}
+	if up["title"] != "读取 p/main.go" {
+		t.Fatalf("标题 = %v", up["title"])
+	}
+	locs, ok := up["locations"].([]any)
+	if !ok || len(locs) != 1 {
+		t.Fatalf("locations = %v", up["locations"])
+	}
+	if locs[0].(map[string]any)["path"] != "/p/main.go" {
+		t.Fatalf("location path = %v", locs[0])
+	}
+	if _, ok := up["rawInput"].(map[string]any); !ok {
+		t.Fatalf("rawInput 应是对象：%v", up["rawInput"])
+	}
+}
+
+func TestProject_ToolEndUpdatesCard(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{CallID: "call_1", Name: "bash", Input: `{"command":"ls"}`}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "call_1", Name: "bash", Output: "a.go\nb.go"}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条更新，实际 %d", len(ups))
+	}
+	end := ups[1]
+	if end["sessionUpdate"] != acp.UpdateToolCallUpdate || end["status"] != "completed" {
+		t.Fatalf("结算更新错误：%+v", end)
+	}
+	content := end["content"].([]any)
+	first := content[0].(map[string]any)
+	if first["type"] != "content" {
+		t.Fatalf("内容块类型 = %v", first["type"])
+	}
+	inner := first["content"].(map[string]any)
+	if !strings.Contains(inner["text"].(string), "a.go") {
+		t.Fatalf("内容文本 = %v", inner["text"])
+	}
+}
+
+func TestProject_ToolEndWithoutStartBackfillsCard(t *testing.T) {
+	// 事件环容量有限，极端情况下可能只看到 end。必须先补建卡，
+	// 否则客户端会丢弃孤儿 update，工具卡永远停在「进行中」。
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "call_x", Name: "read", Output: "ok"}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望补建卡 + 结算共 2 条，实际 %d", len(ups))
+	}
+	if ups[0]["sessionUpdate"] != acp.UpdateToolCall {
+		t.Fatalf("第一条应是 tool_call：%v", ups[0]["sessionUpdate"])
+	}
+	if ups[1]["sessionUpdate"] != acp.UpdateToolCallUpdate {
+		t.Fatalf("第二条应是 tool_call_update：%v", ups[1]["sessionUpdate"])
+	}
+}
+
+func TestProject_ToolEndWithErrorIsFailed(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{CallID: "c1", Name: "bash"}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "c1", Name: "bash", Err: "exit 1"}))
+
+	ups := updates(t, buf)
+	if ups[1]["status"] != "failed" {
+		t.Fatalf("失败工具状态 = %v", ups[1]["status"])
+	}
+	raw, ok := ups[1]["rawOutput"].(map[string]any)
+	if !ok || raw["error"] != "exit 1" {
+		t.Fatalf("rawOutput 应带 error：%v", ups[1]["rawOutput"])
+	}
+}
+
+func TestProject_TurnFinishedCancelled(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventTurnFinished, types.TurnFinishedPayload{Status: "cancelled"}))
+
+	if got := st.stopReason(); got != acp.StopCancelled {
+		t.Fatalf("stopReason = %q，期望 cancelled", got)
+	}
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("turn.finished 不应产生 session/update：%+v", ups)
+	}
+}
+
+func TestProject_ModelStepBecomesUsage(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventModelStep, types.StepUsage{
+		InputTokens:   1200,
+		ContextTokens: 1200,
+		Breakdown:     &types.ContextBreakdown{Total: 200000},
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["sessionUpdate"] != acp.UpdateUsage {
+		t.Fatalf("用量更新错误：%+v", ups)
+	}
+	if ups[0]["used"] != float64(1200) || ups[0]["size"] != float64(200000) {
+		t.Fatalf("用量数值错误：%+v", ups[0])
+	}
+}
+
+func TestProject_IgnoresUnknownEvents(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	// 这些是 CoFellow 内部观测事件，ACP 没有对应语义，必须静默忽略。
+	for _, kind := range []types.EventKind{
+		types.EventRetrying,
+		types.EventStreamDiscarded,
+		types.EventMemoryRecalled,
+		types.EventContextCompacted,
+		types.EventCitations,
+	} {
+		a.project(st, event(t, kind, map[string]any{"x": 1}))
+	}
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("内部事件不应投影：%+v", ups)
+	}
+}
+
+func TestProject_TodoWriteEmitsPlan(t *testing.T) {
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{
+		PlanEntries: func(string) []acp.PlanEntry {
+			return []acp.PlanEntry{
+				{Content: "读配置", Priority: acp.PlanPriorityHigh, Status: acp.PlanStatusCompleted},
+				{Content: "改代码", Priority: acp.PlanPriorityMedium, Status: acp.PlanStatusInProgress},
+			}
+		},
+	})
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{CallID: "c1", Name: "TodoWrite"}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "c1", Name: "TodoWrite", Output: "ok"}))
+
+	ups := updates(t, &buf)
+	var plan map[string]any
+	for _, up := range ups {
+		if up["sessionUpdate"] == acp.UpdatePlan {
+			plan = up
+		}
+	}
+	if plan == nil {
+		t.Fatalf("TodoWrite 之后应推 plan：%+v", ups)
+	}
+	entries := plan["entries"].([]any)
+	if len(entries) != 2 {
+		t.Fatalf("计划条目数 = %d", len(entries))
+	}
+}
+
+func TestProject_ProviderToolBecomesCard(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	// 服务端内置工具：start 与 done 分两条事件到达。
+	a.project(st, event(t, types.EventProviderToolStart, types.ProviderToolPayload{
+		ID: "pt_1", Name: "web_search", Input: `{"query":"acp"}`, Done: false,
+	}))
+	a.project(st, event(t, types.EventProviderToolStart, types.ProviderToolPayload{
+		ID: "pt_1", Name: "web_search", Output: "结果", Done: true,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望建卡 + 结算共 2 条，实际 %d", len(ups))
+	}
+	if ups[0]["sessionUpdate"] != acp.UpdateToolCall || ups[0]["kind"] != acp.ToolKindFetch {
+		t.Fatalf("服务端工具卡错误：%+v", ups[0])
+	}
+	if ups[0]["title"] != "联网搜索" {
+		t.Fatalf("标题 = %v", ups[0]["title"])
+	}
+	if ups[1]["sessionUpdate"] != acp.UpdateToolCallUpdate || ups[1]["status"] != "completed" {
+		t.Fatalf("结算错误：%+v", ups[1])
+	}
+}
+
+func TestProject_EditToolEmitsDiffContent(t *testing.T) {
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	old := "package v1\n"
+	a := New(conn, Config{
+		Diff: func(sessionID, callID string) (string, *string, string, bool) {
+			if sessionID != "sess_1" || callID != "call_edit" {
+				return "", nil, "", false
+			}
+			return "/p/a.go", &old, "package v2\n", true
+		},
+	})
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{
+		CallID: "call_edit", Name: "edit", Input: `{"file_path":"/p/a.go"}`,
+	}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{
+		CallID: "call_edit", Name: "edit", Output: "已修改",
+	}))
+
+	ups := updates(t, &buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条更新，实际 %d", len(ups))
+	}
+	content := ups[1]["content"].([]any)
+	diff := content[0].(map[string]any)
+	if diff["type"] != "diff" {
+		t.Fatalf("写文件工具应产出 diff 内容块：%+v", diff)
+	}
+	if diff["path"] != "/p/a.go" || diff["oldText"] != "package v1\n" || diff["newText"] != "package v2\n" {
+		t.Fatalf("diff 字段错误：%+v", diff)
+	}
+}
+
+func TestProject_NewFileDiffOmitsOldText(t *testing.T) {
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{
+		Diff: func(string, string) (string, *string, string, bool) {
+			return "/p/new.go", nil, "package a\n", true
+		},
+	})
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{CallID: "c1", Name: "write"}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "c1", Name: "write", Output: "ok"}))
+
+	ups := updates(t, &buf)
+	diff := ups[1]["content"].([]any)[0].(map[string]any)
+	if _, ok := diff["oldText"]; ok {
+		t.Fatalf("新建文件不应带 oldText：%+v", diff)
+	}
+	if diff["newText"] != "package a\n" {
+		t.Fatalf("newText = %v", diff["newText"])
+	}
+}
+
+func TestProject_DiffUnavailableFallsBackToText(t *testing.T) {
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{
+		Diff: func(string, string) (string, *string, string, bool) { return "", nil, "", false },
+	})
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{CallID: "c1", Name: "write"}))
+	a.project(st, event(t, types.EventToolEnd, types.ToolEndPayload{CallID: "c1", Name: "write", Output: "已写入"}))
+
+	ups := updates(t, &buf)
+	content := ups[1]["content"].([]any)
+	if content[0].(map[string]any)["type"] != "content" {
+		t.Fatalf("拿不到 diff 时应退化为文本内容块：%+v", content[0])
+	}
+}

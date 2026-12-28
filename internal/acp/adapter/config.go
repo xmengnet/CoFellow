@@ -1,0 +1,200 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/core/permission"
+)
+
+// modeChoices 是权限档位在 ACP 里的展示。
+//
+// 与桌面端下拉一致：guarded 是默认档，yolo 全放行。
+var modeChoices = []acp.SessionMode{
+	{ID: string(permission.ModeGuarded), Name: "Guarded", Description: "危险操作前询问"},
+	{ID: string(permission.ModeBuild), Name: "Build", Description: "允许写文件与执行命令"},
+	{ID: string(permission.ModeEdit), Name: "Edit", Description: "允许改文件，命令仍需确认"},
+	{ID: string(permission.ModeYolo), Name: "Yolo", Description: "全部放行，不再询问"},
+}
+
+// 配置项 ID。
+const (
+	configIDModel = "model"
+	configIDMode  = "mode"
+	configIDPlan  = "plan"
+)
+
+func (a *Agent) currentMode(sessionID string) string {
+	if a.cfg.SessionMode != nil {
+		if m := strings.TrimSpace(a.cfg.SessionMode(sessionID)); m != "" {
+			return m
+		}
+	}
+	return string(permission.ModeGuarded)
+}
+
+func (a *Agent) modeState(st *sessionState) *acp.SessionModeState {
+	return &acp.SessionModeState{
+		CurrentModeID:  a.currentMode(st.id),
+		AvailableModes: modeChoices,
+	}
+}
+
+// configOptions 生成会话配置项。
+//
+// 规范明确 configOptions 优先于 modes（modes 未来会移除），所以两者都发：
+// 新客户端读 configOptions，老客户端读 modes。
+func (a *Agent) configOptions(st *sessionState) []acp.ConfigOption {
+	opts := make([]acp.ConfigOption, 0, 3)
+
+	if a.cfg.Models != nil {
+		choices := a.cfg.Models()
+		if len(choices) > 0 {
+			values := make([]acp.ConfigOptionValue, 0, len(choices))
+			for _, c := range choices {
+				values = append(values, acp.ConfigOptionValue{Value: c.Value, Name: c.Name, Description: c.Desc})
+			}
+			current := ""
+			if a.cfg.SessionModel != nil {
+				provider, model, _ := a.cfg.SessionModel(st.id)
+				if provider != "" && model != "" {
+					current = provider + "/" + model
+				}
+			}
+			if current == "" {
+				current = values[0].Value
+			}
+			opts = append(opts, acp.ConfigOption{
+				ID:           configIDModel,
+				Name:         "模型",
+				Category:     acp.CategoryModel,
+				Type:         acp.ConfigTypeSelect,
+				CurrentValue: current,
+				Options:      values,
+			})
+		}
+	}
+
+	modeValues := make([]acp.ConfigOptionValue, 0, len(modeChoices))
+	for _, m := range modeChoices {
+		modeValues = append(modeValues, acp.ConfigOptionValue{Value: m.ID, Name: m.Name, Description: m.Description})
+	}
+	opts = append(opts, acp.ConfigOption{
+		ID:           configIDMode,
+		Name:         "权限档位",
+		Description:  "控制工具调用前的审批强度",
+		Category:     acp.CategoryMode,
+		Type:         acp.ConfigTypeSelect,
+		CurrentValue: a.currentMode(st.id),
+		Options:      modeValues,
+	})
+
+	// boolean 配置项只在客户端声明支持时才下发（规范要求）。
+	if a.supportsBooleanConfig() && a.cfg.SessionPlanEnabled != nil {
+		opts = append(opts, acp.ConfigOption{
+			ID:           configIDPlan,
+			Name:         "计划模式",
+			Description:  "只读探索并先给出方案，批准后才动手",
+			Category:     acp.CategoryMode,
+			Type:         acp.ConfigTypeBoolean,
+			CurrentValue: a.cfg.SessionPlanEnabled(st.id),
+		})
+	}
+
+	return opts
+}
+
+// supportsBooleanConfig 判断客户端是否声明了 boolean 配置项能力。
+func (a *Agent) supportsBooleanConfig() bool {
+	return a.supports(func(c acp.ClientCapabilities) bool {
+		return c.Session != nil && c.Session.ConfigOptions != nil && c.Session.ConfigOptions.Boolean != nil
+	})
+}
+
+func (a *Agent) handleSetMode(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SetModeRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	st := a.session(req.SessionID)
+	if st == nil {
+		return nil, acp.ErrSessionNotFound(req.SessionID)
+	}
+	if !validMode(req.ModeID) {
+		return nil, acp.ErrInvalidParams("未知模式：" + req.ModeID)
+	}
+	if a.cfg.SetMode == nil {
+		return nil, acp.ErrMethodNotFound("session/set_mode")
+	}
+	a.cfg.SetMode(st.id, req.ModeID)
+	a.sendUpdate(st, acp.NewCurrentModeUpdate(req.ModeID))
+	a.sendUpdate(st, acp.NewConfigOptionUpdate(a.configOptions(st)))
+	return map[string]any{}, nil
+}
+
+func (a *Agent) handleSetConfigOption(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var req acp.SetConfigOptionRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	st := a.session(req.SessionID)
+	if st == nil {
+		return nil, acp.ErrSessionNotFound(req.SessionID)
+	}
+
+	switch req.ConfigID {
+	case configIDModel:
+		value, _ := req.Value.(string)
+		provider, model, ok := strings.Cut(value, "/")
+		if !ok || provider == "" || model == "" {
+			return nil, acp.ErrInvalidParams("model 取值必须是 provider/model")
+		}
+		reasoning := ""
+		if a.cfg.SessionModel != nil {
+			_, _, reasoning = a.cfg.SessionModel(st.id)
+		}
+		if a.cfg.SetModel == nil {
+			return nil, acp.ErrMethodNotFound("session/set_config_option(model)")
+		}
+		a.cfg.SetModel(st.id, provider, model, reasoning)
+
+	case configIDMode:
+		value, _ := req.Value.(string)
+		if !validMode(value) {
+			return nil, acp.ErrInvalidParams("未知模式：" + value)
+		}
+		if a.cfg.SetMode == nil {
+			return nil, acp.ErrMethodNotFound("session/set_config_option(mode)")
+		}
+		a.cfg.SetMode(st.id, value)
+		a.sendUpdate(st, acp.NewCurrentModeUpdate(value))
+
+	case configIDPlan:
+		enabled, ok := req.Value.(bool)
+		if !ok {
+			return nil, acp.ErrInvalidParams("plan 取值必须是布尔")
+		}
+		if a.cfg.SetPlanEnabled == nil {
+			return nil, acp.ErrMethodNotFound("session/set_config_option(plan)")
+		}
+		a.cfg.SetPlanEnabled(st.id, enabled)
+
+	default:
+		return nil, acp.ErrInvalidParams("未知配置项：" + req.ConfigID)
+	}
+
+	opts := a.configOptions(st)
+	a.sendUpdate(st, acp.NewConfigOptionUpdate(opts))
+	return acp.SetConfigOptionResponse{ConfigOptions: opts}, nil
+}
+
+func validMode(mode string) bool {
+	for _, m := range modeChoices {
+		if m.ID == mode {
+			return true
+		}
+	}
+	return false
+}

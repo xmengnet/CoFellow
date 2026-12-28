@@ -1,0 +1,132 @@
+// Package adapter 把 CoFellow 的 Agent 服务层接到 ACP 协议上。
+//
+// 分层：internal/acp 只懂 JSON-RPC 与协议类型；本包懂 CoFellow 的会话、
+// 事件与工具，负责把「命令进 / 事件出」翻译成 ACP 的方法与通知。
+//
+// 规格见 docs/kernel/acp-adapter-spec.md。
+package adapter
+
+import (
+	"fmt"
+	"sync"
+
+	"liyp.cc/cofellow/internal/acp"
+)
+
+// sessionState 是一个 ACP 会话的适配层状态。
+//
+// 只放「投影需要、内核不关心」的东西：当前轮次、消息 ID、已建卡的工具调用。
+// 会话本身的事实（历史、模型、权限档位）一律以 Store / Service 为准，
+// 这里不复制，避免两份状态打架。
+type sessionState struct {
+	// id 同时是 ACP sessionId 与内部 session ID（见规格 §3.1）。
+	id  string
+	cwd string
+
+	mu         sync.Mutex
+	turnID     string
+	cancelled  bool
+	running    bool
+	agentMsg   string
+	thoughtMsg string
+	// cards 记录已经发过 tool_call 的调用 ID：tool_call_update 之前必须先建卡，
+	// 否则客户端会丢弃孤儿更新。
+	cards map[string]bool
+	// lastStop 是最近一轮的结束原因，供 prompt 响应读取。
+	lastStop acp.StopReason
+}
+
+func newSessionState(id, cwd string) *sessionState {
+	return &sessionState{id: id, cwd: cwd, cards: make(map[string]bool)}
+}
+
+// beginTurn 重置一轮的投影状态。
+func (s *sessionState) beginTurn(turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turnID = turnID
+	s.cancelled = false
+	s.running = true
+	s.agentMsg = "msg_agent_" + turnID
+	s.thoughtMsg = "msg_thought_" + turnID
+	s.cards = make(map[string]bool)
+}
+
+// finishTurn 记录结束原因并清空运行态。
+func (s *sessionState) finishTurn(stop acp.StopReason) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = false
+	s.lastStop = stop
+}
+
+// setIdle 清掉运行态。用于「轮次没能正常收尾」的兜底路径，
+// 否则下一次 prompt 会误判「已有轮次在跑」。
+func (s *sessionState) setIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = false
+}
+
+func (s *sessionState) agentMessageID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agentMsg == "" {
+		return "msg_agent"
+	}
+	return s.agentMsg
+}
+
+func (s *sessionState) thoughtMessageID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.thoughtMsg == "" {
+		return "msg_thought"
+	}
+	return s.thoughtMsg
+}
+
+func (s *sessionState) markCancelled() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelled = true
+}
+
+func (s *sessionState) isCancelled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cancelled
+}
+
+func (s *sessionState) isRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+func (s *sessionState) markCard(callID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cards[callID] = true
+}
+
+func (s *sessionState) hasCard(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cards[callID]
+}
+
+// stopReason 返回最近一轮的结束原因。
+func (s *sessionState) stopReason() acp.StopReason {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastStop == "" {
+		return acp.StopEndTurn
+	}
+	return s.lastStop
+}
+
+// String 便于日志定位。
+func (s *sessionState) String() string {
+	return fmt.Sprintf("acp-session(%s)", s.id)
+}
