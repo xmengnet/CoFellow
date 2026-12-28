@@ -29856,6 +29856,106 @@ func (msgs Messages) ImagePreviewSaved() string {
 	return Catalog.Format(msgs.locale, "imagePreviewSaved", nil)
 }
 
+// ImagePreviewFitWindow says "适应窗口"
+// in the language the app shows.
+//
+// 图片预览弹窗：右上角缩放模式下拉的「适应窗口」选项。
+func ImagePreviewFitWindow() string { return In(i18n.Locale()).ImagePreviewFitWindow() }
+
+// ImagePreviewFitWindow says "适应窗口"
+// in the language of msgs.
+//
+// 图片预览弹窗：右上角缩放模式下拉的「适应窗口」选项。
+func (msgs Messages) ImagePreviewFitWindow() string {
+	return Catalog.Format(msgs.locale, "imagePreviewFitWindow", nil)
+}
+
+// ImagePreviewActualSize says "实际大小"
+// in the language the app shows.
+//
+// 图片预览弹窗：右上角缩放模式下拉的「实际大小」选项（100%
+// 像素）。
+func ImagePreviewActualSize() string { return In(i18n.Locale()).ImagePreviewActualSize() }
+
+// ImagePreviewActualSize says "实际大小"
+// in the language of msgs.
+//
+// 图片预览弹窗：右上角缩放模式下拉的「实际大小」选项（100%
+// 像素）。
+func (msgs Messages) ImagePreviewActualSize() string {
+	return Catalog.Format(msgs.locale, "imagePreviewActualSize", nil)
+}
+
+// ImagePreviewCopyImage says "复制图片"
+// in the language the app shows.
+//
+// 图片预览弹窗：右键菜单的「复制图片」。
+func ImagePreviewCopyImage() string { return In(i18n.Locale()).ImagePreviewCopyImage() }
+
+// ImagePreviewCopyImage says "复制图片"
+// in the language of msgs.
+//
+// 图片预览弹窗：右键菜单的「复制图片」。
+func (msgs Messages) ImagePreviewCopyImage() string {
+	return Catalog.Format(msgs.locale, "imagePreviewCopyImage", nil)
+}
+
+// ImagePreviewSaveAs says "另存为…"
+// in the language the app shows.
+//
+// 图片预览弹窗：右键菜单的「另存为…」。
+func ImagePreviewSaveAs() string { return In(i18n.Locale()).ImagePreviewSaveAs() }
+
+// ImagePreviewSaveAs says "另存为…"
+// in the language of msgs.
+//
+// 图片预览弹窗：右键菜单的「另存为…」。
+func (msgs Messages) ImagePreviewSaveAs() string {
+	return Catalog.Format(msgs.locale, "imagePreviewSaveAs", nil)
+}
+
+// ImagePreviewCopyUnsupported says "当前环境不支持复制图片"
+// in the language the app shows.
+//
+// 图片预览弹窗：宿主不支持复制图片时的提示。
+func ImagePreviewCopyUnsupported() string { return In(i18n.Locale()).ImagePreviewCopyUnsupported() }
+
+// ImagePreviewCopyUnsupported says "当前环境不支持复制图片"
+// in the language of msgs.
+//
+// 图片预览弹窗：宿主不支持复制图片时的提示。
+func (msgs Messages) ImagePreviewCopyUnsupported() string {
+	return Catalog.Format(msgs.locale, "imagePreviewCopyUnsupported", nil)
+}
+
+// ImagePreviewCopyFailed says "复制图片失败"
+// in the language the app shows.
+//
+// 图片预览弹窗：复制图片失败提示。
+func ImagePreviewCopyFailed() string { return In(i18n.Locale()).ImagePreviewCopyFailed() }
+
+// ImagePreviewCopyFailed says "复制图片失败"
+// in the language of msgs.
+//
+// 图片预览弹窗：复制图片失败提示。
+func (msgs Messages) ImagePreviewCopyFailed() string {
+	return Catalog.Format(msgs.locale, "imagePreviewCopyFailed", nil)
+}
+
+// ImagePreviewCopied says "图片已复制"
+// in the language the app shows.
+//
+// 图片预览弹窗：复制图片成功提示。
+func ImagePreviewCopied() string { return In(i18n.Locale()).ImagePreviewCopied() }
+
+// ImagePreviewCopied says "图片已复制"
+// in the language of msgs.
+//
+// 图片预览弹窗：复制图片成功提示。
+func (msgs Messages) ImagePreviewCopied() string {
+	return Catalog.Format(msgs.locale, "imagePreviewCopied", nil)
+}
+
 // TurnFileSummaryChangedFiles says "{count, plural, other {# 个文件已更改}}"
 // in the language the app shows.
 //

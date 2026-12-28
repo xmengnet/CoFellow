@@ -9622,6 +9622,34 @@
   "@imagePreviewSaved": {
     "description": "图片预览弹窗：保存成功提示。"
   },
+  "imagePreviewFitWindow": "适应窗口",
+  "@imagePreviewFitWindow": {
+    "description": "图片预览弹窗：右上角缩放模式下拉的「适应窗口」选项。"
+  },
+  "imagePreviewActualSize": "实际大小",
+  "@imagePreviewActualSize": {
+    "description": "图片预览弹窗：右上角缩放模式下拉的「实际大小」选项（100% 像素）。"
+  },
+  "imagePreviewCopyImage": "复制图片",
+  "@imagePreviewCopyImage": {
+    "description": "图片预览弹窗：右键菜单的「复制图片」。"
+  },
+  "imagePreviewSaveAs": "另存为…",
+  "@imagePreviewSaveAs": {
+    "description": "图片预览弹窗：右键菜单的「另存为…」。"
+  },
+  "imagePreviewCopyUnsupported": "当前环境不支持复制图片",
+  "@imagePreviewCopyUnsupported": {
+    "description": "图片预览弹窗：宿主不支持复制图片时的提示。"
+  },
+  "imagePreviewCopyFailed": "复制图片失败",
+  "@imagePreviewCopyFailed": {
+    "description": "图片预览弹窗：复制图片失败提示。"
+  },
+  "imagePreviewCopied": "图片已复制",
+  "@imagePreviewCopied": {
+    "description": "图片预览弹窗：复制图片成功提示。"
+  },
   "turnFileSummaryChangedFiles": "{count, plural, other {# 个文件已更改}}",
   "@turnFileSummaryChangedFiles": {
     "description": "轮次文件摘要：变更文件数标题。",

@@ -330,8 +330,8 @@ func TestUserMessageImageOpensPreview(t *testing.T) {
 	if preview.ID != att.ID {
 		t.Errorf("preview image = %q, want %q", preview.ID, att.ID)
 	}
-	if !tt.HasText("shot.png") {
-		t.Error("preview modal should show the file name")
+	if _, ok := tt.Find("图片预览区域"); !ok {
+		t.Error("preview modal should be open")
 	}
 }
 
@@ -353,7 +353,7 @@ func TestImagePreviewClosesOnEscape(t *testing.T) {
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
-	if !tt.HasText("shot.png") {
+	if _, ok := tt.Find("图片预览区域"); !ok {
 		t.Fatal("preview modal should be open before Escape")
 	}
 

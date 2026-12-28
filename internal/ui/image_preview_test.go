@@ -64,43 +64,37 @@ func previewPanOf(app *ChatApp) (float32, float32) {
 	return app.PreviewPanX, app.PreviewPanY
 }
 
-// 缩放按钮：放大/缩小按固定步长走，适应按钮回到 1 倍。
+// 缩放：右上角「适应窗口」下拉可切到「实际大小」/「适应窗口」；滚轮缩放仍可用。
 func TestPreviewZoomButtons(t *testing.T) {
-	app, _, _, tt := newPreviewApp(t, 8, 8)
+	app, _, _, tt := newPreviewApp(t, 1200, 900)
 	if got := previewZoomOf(app); got != previewZoomFit {
 		t.Fatalf("initial zoom = %v, want %v", got, previewZoomFit)
 	}
 
-	if err := tt.Click("放大图片"); err != nil {
-		t.Fatalf("zoom in: %v", err)
+	// 打开「适应窗口」下拉，选「实际大小」：大图 fit < 1，实际大小应放大到 > 1 倍。
+	if err := tt.Click("适应窗口"); err != nil {
+		t.Fatalf("open fit menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("实际大小"); err != nil {
+		t.Fatalf("actual size: %v", err)
 	}
 	tt.Frame()
 	if got := previewZoomOf(app); got <= previewZoomFit {
-		t.Fatalf("zoom after + = %v, want > %v", got, previewZoomFit)
+		t.Fatalf("zoom after actual size = %v, want > %v", got, previewZoomFit)
 	}
 
-	if err := tt.Click("放大图片"); err != nil {
-		t.Fatalf("zoom in again: %v", err)
+	// 再选「适应窗口」回到 1 倍。
+	if err := tt.Click("适应窗口"); err != nil {
+		t.Fatalf("open fit menu: %v", err)
 	}
 	tt.Frame()
-	if got := previewZoomOf(app); got < previewZoomFit*previewZoomStep {
-		t.Fatalf("zoom after ++ = %v, want >= %v", got, previewZoomFit*previewZoomStep)
-	}
-
-	if err := tt.Click("适应"); err != nil {
+	if err := tt.ChooseMenuItem("适应窗口"); err != nil {
 		t.Fatalf("fit: %v", err)
 	}
 	tt.Frame()
 	if got := previewZoomOf(app); got != previewZoomFit {
 		t.Fatalf("zoom after fit = %v, want %v", got, previewZoomFit)
-	}
-
-	if err := tt.Click("缩小图片"); err != nil {
-		t.Fatalf("zoom out: %v", err)
-	}
-	tt.Frame()
-	if got := previewZoomOf(app); got >= previewZoomFit {
-		t.Fatalf("zoom after - = %v, want < %v", got, previewZoomFit)
 	}
 }
 
@@ -232,13 +226,59 @@ func TestPreviewSaveWithoutHostWarns(t *testing.T) {
 	}
 }
 
+// 右键菜单提供「复制图片 / 另存为…」，选「复制图片」把 PNG 交给宿主剪贴板。
+func TestPreviewContextMenuCopyImage(t *testing.T) {
+	app, _, raw, tt := newPreviewApp(t, 8, 8)
+	cx, cy := previewViewport(t, tt)
+
+	tt.RightClickAt(cx, cy)
+	tt.Frame()
+	menu := tt.Menu()
+	if len(menu) != 2 || menu[0] != "复制图片" || menu[1] != "另存为…" {
+		t.Fatalf("context menu = %v, want [复制图片 另存为…]", menu)
+	}
+
+	copied := make(chan []byte, 1)
+	app.OnCopyImage = func(data []byte) error {
+		copied <- append([]byte(nil), data...)
+		return nil
+	}
+	if err := tt.ChooseMenuItem("复制图片"); err != nil {
+		t.Fatalf("choose copy: %v", err)
+	}
+	select {
+	case got := <-copied:
+		if !bytes.Equal(got, raw) {
+			t.Fatalf("copied bytes differ: got %d bytes, want %d", len(got), len(raw))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("host copy hook was not called")
+	}
+}
+
+// 点击图片外的空白区域关闭预览。
+func TestPreviewClickOutsideCloses(t *testing.T) {
+	app, _, _, tt := newPreviewApp(t, 8, 8)
+	// 8×8 小图居中，左上角远离图片与右上角控件。
+	tt.ClickAt(10, 10)
+	tt.Frame()
+	app.mu.Lock()
+	img := app.PreviewImage
+	app.mu.Unlock()
+	if img != nil {
+		t.Fatal("clicking outside the image should close the preview")
+	}
+}
+
 // 关闭预览时必须复位缩放/平移，下一张图从适应窗口开始。
 func TestPreviewCloseResetsZoom(t *testing.T) {
-	app, _, _, tt := newPreviewApp(t, 8, 8)
-	if err := tt.Click("放大图片"); err != nil {
-		t.Fatalf("zoom in: %v", err)
-	}
+	app, _, _, tt := newPreviewApp(t, 1200, 900)
+	cx, cy := previewViewport(t, tt)
+	tt.Wheel(cx, cy, 0, -50)
 	tt.Frame()
+	if got := previewZoomOf(app); got <= previewZoomFit {
+		t.Fatalf("wheel should zoom in, got %v", got)
+	}
 
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()

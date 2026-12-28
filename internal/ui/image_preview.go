@@ -1,18 +1,22 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"math"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/action"
 	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
-	"github.com/lobehub/lobe-mygo/pkg/theme"
-	"liyp.cc/cofellow/internal/ui/themeutil"
+	"github.com/lobehub/lobe-mygo/pkg/overlay"
+	_ "golang.org/x/image/webp"
 	"liyp.cc/cofellow/locales"
 )
 
@@ -31,15 +35,9 @@ const (
 	// 上限保证 4K 截图放大后仍能看清细节。
 	previewZoomMin float32 = 0.5
 	previewZoomMax float32 = 8
-	// previewZoomStep 是按钮每次缩放的步长。
-	previewZoomStep float32 = 1.25
 	// previewWheelRate 把滚轮位移（DIP）换算成缩放指数：
 	// 一格约 50 DIP 时缩放 18%，触控板的细碎滚动则连续平滑。
 	previewWheelRate float32 = 0.004
-	// previewFooterHeight 是底部文件名与工具条的高度。
-	previewFooterHeight float32 = 44
-	// previewPanelRatio 是弹窗占视口的比例：放大后要尽可能多看到像素。
-	previewPanelRatio float32 = 0.92
 )
 
 // previewGeometry 是一帧里预览视口与图像的几何快照。
@@ -135,10 +133,11 @@ func (app *ChatApp) resetPreviewViewLocked() {
 	app.previewDragging = false
 }
 
-// renderImagePreviewModal 渲染图片预览弹窗：视口 + 底部工具条。
+// renderImagePreviewModal 渲染图片预览弹窗。
 //
-// 尺寸策略：弹窗固定占视口的 previewPanelRatio，图片在其中「适应窗口」显示；
-// 放大后图像可以超出视口，靠 Clip 裁掉并用拖拽平移查看。
+// 布局：图片直接浮在暗色遮罩上，没有卡片边框/圆角/阴影；控件浮在右上角，
+// 右键菜单提供「复制图片 / 另存为…」。图片默认「适应窗口」显示，放大后可
+// 超出视口，靠拖拽平移查看；点击图片外的空白区域或按 Esc 关闭。
 func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 	app.mu.Lock()
 	img := app.PreviewImage
@@ -152,12 +151,11 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 	zoom = clampPreviewZoom(zoom)
 
 	viewW, viewH := c.Size()
-	panelW := min(max(viewW*previewPanelRatio, 320), viewW)
-	panelH := min(max(viewH*previewPanelRatio, previewFooterHeight+160), viewH)
-	areaW, areaH := panelW, max(panelH-previewFooterHeight, 1)
+	// 全屏视口：图片直接浮在暗色遮罩上，不再有卡片边框/圆角/阴影。
+	areaW, areaH := viewW, viewH
 
 	// 预览按视口上限解码；缩放时同步抬高分辨率，否则放大后只看得到糊块。
-	bmp := img.previewBitmapForView(max(viewW, viewH)*previewPanelRatio, zoom)
+	bmp := img.previewBitmapForView(max(viewW, viewH), zoom)
 	if bmp == nil {
 		return
 	}
@@ -173,36 +171,42 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 	// 绘制阶段只做局部收敛：窗口变窄时先把图片拉回可见范围，不写回状态。
 	drawPanX := clampPreviewPan(panX, dw, areaW)
 	drawPanY := clampPreviewPan(panY, dh, areaH)
+	imgLeft := (areaW-dw)/2 + drawPanX
+	imgTop := (areaH-dh)/2 + drawPanY
 
-	tk := themeutil.Of(c)
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.78))
+		// 不透明深色遮罩：图片查看器是专注视图，盖住底层 UI（含顶栏窗口控制），
+		// 避免右上角预览控件与窗口按钮叠在一起。
+		backdrop.Background(ui.RGBA(0, 0, 0, 1))
 
-		panel.Width(panelW).Height(panelH).Padding(0).Radius(12).Gap(0).
-			AlignItems(ui.Stretch).Background(tk.BgElevated).
-			Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.45)).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
+		// 面板铺满视口、完全透明：没有边框、圆角、阴影，图片直接浮在遮罩上。
+		panel.Width(viewW).Height(viewH).Padding(0).Gap(0).AlignItems(ui.Stretch)
 
 		panel.Children(func() {
-			// 视口接管滚轮缩放、捏合与拖拽平移；图像通过绝对定位画在中心 + 平移处。
+			// 视口接管滚轮缩放、捏合、拖拽平移与右键菜单；图像绝对定位画在中心 + 平移处。
 			cursor := ui.CursorGrab
 			if dragging {
 				cursor = ui.CursorGrabbing
 			}
-			viewport := ui.Box(c).FillWidth().Height(areaH).Clip().
-				ClipInset(0, 0, 0, 0, 12).Background(tk.Fill).
+			viewport := ui.Box(c).FillWidth().FillHeight().
 				Cursor(cursor).Label(locales.ImagePreviewArea())
 			viewport.HandleInput(func(ev ui.InputEvent) bool {
-				return app.handlePreviewInput(ev, geo)
+				return app.handlePreviewInput(ev, geo, imgLeft, imgTop, dw, dh)
+			})
+			viewport.ContextMenu(func(menu *ui.Menu) {
+				if menu.Item(locales.ImagePreviewCopyImage()).Chosen() {
+					app.copyPreviewImage()
+				}
+				if menu.Item(locales.ImagePreviewSaveAs()).Chosen() {
+					app.savePreviewImage()
+				}
 			})
 			viewport.Children(func() {
-				ui.Image(c, bmp).Absolute().
-					Left((areaW-dw)/2+drawPanX).
-					Top((areaH-dh)/2+drawPanY).
-					Size(dw, dh)
+				ui.Image(c, bmp).Absolute().Left(imgLeft).Top(imgTop).Size(dw, dh)
 			})
 
-			app.renderPreviewFooter(c, tk, img, zoom, geo)
+			app.renderPreviewControls(c, geo)
 		})
 	})
 
@@ -212,58 +216,81 @@ func (app *ChatApp) renderImagePreviewModal(c *ui.Context) {
 	}
 }
 
-// renderPreviewFooter 渲染底部工具条：文件名在左，缩放/保存/关闭在右。
-func (app *ChatApp) renderPreviewFooter(c *ui.Context, tk *theme.Tokens, img *Attachment, zoom float32, geo previewGeometry) {
-	ui.Row(c).FillWidth().Height(previewFooterHeight).Padding(0, 12).
-		AlignItems(ui.Center).Gap(8).Background(tk.BgElevated).Children(func() {
-		display.Icon(c, lucide.Image(), display.IconProps{Size: display.IconSmall}).TextColor(tk.TextSecondary)
-		ui.Column(c).Gap(0).MaxWidth(geo.areaW * 0.45).Children(func() {
-			display.Text(c, img.Name, display.TextProps{FontSize: FontSmall, Rows: 1})
-			display.Text(c, attachmentDisplaySize(img.Size), display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
-		})
-		ui.Spacer(c)
+// 浮在暗色遮罩上的控件配色：固定浅色前景 + 半透明深灰底，
+// 保证在纯黑遮罩与任意图片上都清晰可辨（不随明暗主题变化）。
+var (
+	previewControlBg      = ui.RGBA(30, 30, 34, 0.85)
+	previewControlBgHover = ui.RGBA(52, 52, 58, 0.92)
+	previewControlFg      = ui.RGBA(255, 255, 255, 0.92)
+)
 
-		// 缩放：−/＋ 以视口中心为锚点，中间的倍率只是读数。
-		if iconButton(c, lucide.ZoomOut(), iconButtonProps{
-			Label: locales.ImagePreviewZoomOutLabel(), Tip: locales.ImagePreviewZoomOut(), Size: iconBtnLarge,
-		}).Clicked() {
-			app.setPreviewZoom(geo, 0, 0, zoom/previewZoomStep)
-		}
-		ui.Column(c).Width(40).AlignItems(ui.Center).Children(func() {
-			display.Text(c, fmt.Sprintf("%.1f×", zoom), display.TextProps{
-				Type: display.TextSecondary, FontSize: FontCaption,
-			})
+// renderPreviewControls 渲染右上角的浮动控件：缩放模式下拉、下载、关闭。
+// 不再有底部工具条，控件浮在图片右上角。
+func (app *ChatApp) renderPreviewControls(c *ui.Context, geo previewGeometry) {
+	ui.Row(c).Absolute().Right(16).Top(16).Gap(8).AlignItems(ui.Center).Children(func() {
+		app.renderPreviewFitMenu(c, geo)
+		app.renderPreviewIconControl(c, lucide.Download(), locales.CommonSave(), locales.CommonSave(), func() {
+			app.savePreviewImage()
 		})
-		if iconButton(c, lucide.ZoomIn(), iconButtonProps{
-			Label: locales.ImagePreviewZoomInLabel(), Tip: locales.ImagePreviewZoomIn(), Size: iconBtnLarge,
-		}).Clicked() {
-			app.setPreviewZoom(geo, 0, 0, zoom*previewZoomStep)
-		}
-		if action.Button(c, locales.ImagePreviewFit(), action.ButtonProps{
-			Variant: action.Text, Size: theme.Middle,
-		}).Clicked() {
+		app.renderPreviewIconControl(c, lucide.X(), locales.ImagePreviewCloseLabel(), locales.CommonClose(), func() {
+			app.closeImagePreview()
+		})
+	})
+}
+
+// renderPreviewFitMenu 渲染「适应窗口」下拉：适应窗口 / 实际大小。
+func (app *ChatApp) renderPreviewFitMenu(c *ui.Context, geo previewGeometry) {
+	btn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(16).
+		Background(previewControlBg).AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorPointer).Label(locales.ImagePreviewFitWindow())
+	if btn.Hovered() {
+		btn.Background(previewControlBgHover)
+	}
+	btn.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+			display.Text(c, locales.ImagePreviewFitWindow(), display.TextProps{FontSize: FontSmall}).TextColor(previewControlFg)
+			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(previewControlFg)
+		})
+	})
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		if m.Item(locales.ImagePreviewFitWindow()).Chosen() {
 			app.setPreviewZoom(geo, 0, 0, previewZoomFit)
 		}
-		if action.Button(c, locales.CommonSave(), action.ButtonProps{
-			Variant: action.Default, Size: theme.Middle,
-		}).Clicked() {
-			app.savePreviewImage()
+		if m.Item(locales.ImagePreviewActualSize()).Chosen() {
+			actual := float32(1)
+			if geo.fit > 0 {
+				actual = 1 / geo.fit
+			}
+			app.setPreviewZoom(geo, 0, 0, actual)
 		}
-		if iconButton(c, lucide.X(), iconButtonProps{
-			Label: locales.ImagePreviewCloseLabel(), Tip: locales.CommonClose(), Size: iconBtnLarge,
-		}).Clicked() {
-			app.closeImagePreview()
-		}
+	}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+}
+
+// renderPreviewIconControl 渲染一个浮在遮罩上的圆形图标按钮。
+func (app *ChatApp) renderPreviewIconControl(c *ui.Context, icon *ui.SVG, label, tip string, onClick func()) {
+	btn := ui.ButtonBase(c).Size(32, 32).Radius(16).
+		Background(previewControlBg).AlignItems(ui.Center).Justify(ui.Center).
+		Cursor(ui.CursorPointer).Label(label)
+	if btn.Hovered() {
+		btn.Background(previewControlBgHover)
+	}
+	btn.Children(func() {
+		display.Icon(c, icon, display.IconProps{Size: display.IconSmall}).TextColor(previewControlFg)
 	})
+	if tip != "" {
+		overlay.Tooltip(c, btn, tip, overlay.TooltipProps{Placement: overlay.Bottom})
+	}
+	if btn.Clicked() {
+		onClick()
+	}
 }
 
 // handlePreviewInput 处理视口上的滚轮、捏合、拖拽与双击。
 //
 // 事件坐标是相对视口的 DIP；缩放锚点统一换算成「相对视口中心」的位移，
-// 与 PreviewPan* 的记账口径一致。
-func (app *ChatApp) handlePreviewInput(ev ui.InputEvent, geo previewGeometry) bool {
+// 与 PreviewPan* 的记账口径一致。imgLeft/imgTop/imgW/imgH 是当前帧图片的
+// 屏幕矩形：点击图片外的空白区域关闭预览。
+func (app *ChatApp) handlePreviewInput(ev ui.InputEvent, geo previewGeometry, imgLeft, imgTop, imgW, imgH float32) bool {
 	anchorX, anchorY := ev.X-geo.areaW/2, ev.Y-geo.areaH/2
 	switch ev.Kind {
 	case ui.InputScroll:
@@ -276,6 +303,11 @@ func (app *ChatApp) handlePreviewInput(ev ui.InputEvent, geo previewGeometry) bo
 	case ui.InputPointerDown:
 		if ev.Button != 0 {
 			return false
+		}
+		// 点击图片外的空白区域关闭预览；点在图片上才开始拖拽。
+		if ev.X < imgLeft || ev.X > imgLeft+imgW || ev.Y < imgTop || ev.Y > imgTop+imgH {
+			app.closeImagePreview()
+			return true
 		}
 		// 只在偶数次连击（双击、快速两次双击）切换：mygo 的 Clicks 是
 		// 「快速连续按下次数」，第三次按下不该再触发一次切换。
@@ -403,4 +435,52 @@ func (app *ChatApp) savePreviewImage() {
 			}
 		})
 	}()
+}
+
+// copyPreviewImage 把预览中的图片写进系统剪贴板（右键菜单「复制图片」）。
+//
+// 宿主注入的 OnCopyImage 只接受 PNG（mygo.Clipboard.WriteImage 内部 png.Decode 校验），
+// 所以非 PNG 附件先解码再转码成 PNG；PNG 直接透传，避免无谓的重编码。
+func (app *ChatApp) copyPreviewImage() {
+	app.mu.Lock()
+	img := app.PreviewImage
+	app.mu.Unlock()
+	if img == nil {
+		return
+	}
+	put := app.OnCopyImage
+	if put == nil {
+		app.toast(feedback.ToastWarning, locales.ImagePreviewCopyUnsupported(), "")
+		return
+	}
+	pngBytes, err := previewPNGBytes(img)
+	if err != nil {
+		app.toast(feedback.ToastError, locales.ImagePreviewCopyFailed(), err.Error())
+		return
+	}
+	if err := put(pngBytes); err != nil {
+		app.toast(feedback.ToastError, locales.ImagePreviewCopyFailed(), err.Error())
+		return
+	}
+	app.toast(feedback.ToastSuccess, locales.ImagePreviewCopied(), "")
+}
+
+// previewPNGBytes 把附件转成 PNG 字节：PNG 直接返回原字节，其它格式解码后重编码。
+func previewPNGBytes(img *Attachment) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(dataURLPayload(img.DataURL))
+	if err != nil || len(raw) == 0 {
+		return nil, fmt.Errorf("image data incomplete")
+	}
+	if img.MediaType == "image/png" {
+		return raw, nil
+	}
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
