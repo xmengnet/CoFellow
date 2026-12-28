@@ -177,3 +177,64 @@ func stringifyAnswer(v any) string {
 		return fmt.Sprint(val)
 	}
 }
+
+// handlePlanApprovalAsked 把方案审批映射成 elicitation 表单。
+//
+// ACP 没有「方案审批」概念，但 elicitation 正好能表达「给用户看一段内容、
+// 让他选批准/拒绝」。不处理的话：计划模式一开，模型提交方案后内核会一直
+// 等批准，而客户端永远收不到请求——整轮挂死。
+func (a *Agent) handlePlanApprovalAsked(st *sessionState, p types.PlanApprovalAskedPayload) {
+	if !a.supportsElicitation() {
+		// 客户端不支持表单：没法让用户批准。按拒绝收口，让模型带着
+		// 「方案未批准」继续，而不是挂死等一个永远不会来的批准。
+		a.logf("acp: 会话 %s 有方案待审批，但客户端未声明 elicitation.form，按拒绝处理", st.id)
+		if a.cfg.Service != nil {
+			_ = a.cfg.Service.DeclinePlanApproval(st.id, p.RequestID)
+		}
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.trackElicitation(p.RequestID, cancel)
+
+	go func() {
+		defer a.untrackElicitation(p.RequestID)
+		defer cancel()
+
+		params := acp.ElicitationRequest{
+			Mode:    acp.ElicitationModeForm,
+			Message: "方案已提交，批准后开始执行：\n\n" + p.Plan,
+			RequestedSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					planDecisionKey: map[string]any{
+						"type": "string",
+						"enum": []string{planApprove, planReject},
+					},
+				},
+				"required": []string{planDecisionKey},
+			},
+			SessionID: st.id,
+		}
+		var resp acp.ElicitationResponse
+		if rerr := a.conn.CallInto(ctx, "elicitation/create", params, &resp); rerr != nil {
+			a.logf("acp: 会话 %s 的方案审批未完成：%s", st.id, rerr.Message)
+			return
+		}
+		if a.cfg.Service == nil {
+			return
+		}
+		approved := resp.Action == acp.ElicitationAccept &&
+			stringifyAnswer(resp.Content[planDecisionKey]) == planApprove
+		if err := a.cfg.Service.RespondPlanApproval(st.id, p.RequestID, approved, "acp"); err != nil {
+			a.logf("acp: 提交方案审批失败（会话 %s）：%v", st.id, err)
+		}
+	}()
+}
+
+// 方案审批表单的字段名与取值。
+const (
+	planDecisionKey = "决定"
+	planApprove     = "批准"
+	planReject      = "拒绝"
+)

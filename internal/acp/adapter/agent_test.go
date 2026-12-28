@@ -243,9 +243,10 @@ func TestConfigOptions_PlanOnlyWhenClientSupportsBoolean(t *testing.T) {
 		}
 	}
 
-	// 声明之后才下发。
+	// 声明 boolean + elicitation 之后才下发（计划模式的批准走表单）。
 	a.mu.Lock()
 	a.clientCaps = acp.ClientCapabilities{
+		Elicitation: &acp.ElicitationCapabilities{Form: &struct{}{}},
 		Session: &acp.ClientSessionCapabilities{
 			ConfigOptions: &acp.ClientConfigOptionsCapabilities{Boolean: &struct{}{}},
 		},
@@ -340,5 +341,67 @@ func TestSetConfigOption_RejectsUnknownThoughtLevel(t *testing.T) {
 		`{"sessionId":"sess_1","configId":"thought_level","value":"max"}`))
 	if rerr == nil || rerr.Code != acp.CodeInvalidParams {
 		t.Fatalf("不支持的档位应回 -32602，实际 %+v", rerr)
+	}
+}
+
+func TestSetConfigOption_ModeReflectedInResponse(t *testing.T) {
+	// 回归：SetMode 只改内存态，configOptions 却读会话记录 → 客户端刚切完
+	// 又收到旧值，表现为「改了没反应」。
+	mode := "guarded"
+	a := newTestAgent(Config{
+		SessionMode: func(string) string { return mode },
+		SetMode:     func(_, m string) { mode = m },
+	})
+	a.putSession(newSessionState("sess_1", "/tmp"))
+
+	out, rerr := a.handleSetConfigOption(context.Background(), json.RawMessage(
+		`{"sessionId":"sess_1","configId":"mode","value":"yolo"}`))
+	if rerr != nil {
+		t.Fatalf("切换模式失败：%+v", rerr)
+	}
+	resp := out.(acp.SetConfigOptionResponse)
+	for _, o := range resp.ConfigOptions {
+		if o.ID == configIDMode {
+			if o.CurrentValue != "yolo" {
+				t.Fatalf("响应里的当前模式 = %v，期望 yolo", o.CurrentValue)
+			}
+			return
+		}
+	}
+	t.Fatal("响应里没有 mode 配置项")
+}
+
+func TestConfigOptions_PlanRequiresElicitation(t *testing.T) {
+	// 计划模式的批准走 elicitation 表单：客户端不支持表单时不能暴露该项，
+	// 否则用户开了计划模式，模型提交方案后整轮挂死等一个来不了的批准。
+	a := newTestAgent(Config{SessionPlanEnabled: func(string) bool { return false }})
+
+	hasPlan := func() bool {
+		for _, o := range a.configOptions(&sessionState{id: "sess_1"}) {
+			if o.ID == configIDPlan {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 声明了 boolean 但没声明 elicitation：不暴露。
+	a.mu.Lock()
+	a.clientCaps = acp.ClientCapabilities{
+		Session: &acp.ClientSessionCapabilities{
+			ConfigOptions: &acp.ClientConfigOptionsCapabilities{Boolean: &struct{}{}},
+		},
+	}
+	a.mu.Unlock()
+	if hasPlan() {
+		t.Fatal("客户端不支持 elicitation 时不应暴露计划模式")
+	}
+
+	// 两者都声明：暴露。
+	a.mu.Lock()
+	a.clientCaps.Elicitation = &acp.ElicitationCapabilities{Form: &struct{}{}}
+	a.mu.Unlock()
+	if !hasPlan() {
+		t.Fatal("声明 elicitation 后应暴露计划模式")
 	}
 }

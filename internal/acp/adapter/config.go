@@ -142,8 +142,10 @@ func (a *Agent) configOptions(st *sessionState) []acp.ConfigOption {
 		Options:      modeValues,
 	})
 
-	// boolean 配置项只在客户端声明支持时才下发（规范要求）。
-	if a.supportsBooleanConfig() && a.cfg.SessionPlanEnabled != nil {
+	// 计划模式：开启后模型会先出方案、等用户批准。
+	// 批准走 elicitation 表单，所以客户端不支持表单时**不暴露**这一项——
+	// 否则用户开了计划模式，模型提交方案后整轮会挂死等一个来不了的批准。
+	if a.supportsBooleanConfig() && a.supportsElicitation() && a.cfg.SessionPlanEnabled != nil {
 		opts = append(opts, acp.ConfigOption{
 			ID:           configIDPlan,
 			Name:         "计划模式",

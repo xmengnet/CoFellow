@@ -314,6 +314,7 @@ result: { sessionId, modes?, configOptions? }
 | `model.retrying` | `notice`（模型请求重试中） | 需 `session.notices` |
 | `permission.asked` | 由 broker 直接发 `session/request_permission` | 不走投影 |
 | `question.asked` | `elicitation/create`（表单） | 需 `elicitation.form`；不支持时按「忽略」收口 |
+| `plan.approval.asked` | `elicitation/create`（批准/拒绝表单） | 需 `elicitation.form`；不支持时按拒绝收口 |
 | `subagent` | `subagent_update`（started→running，finished→idle+stopReason）+ 子会话事件转发 | 需 `subagents`；见 §4.5 |
 
 ### 4.2 顺序保证
@@ -509,7 +510,7 @@ ACP 的 `allow_always` 是**客户端侧记忆**（客户端下次可能不再�
 | `model` | `model` | `select` | `modelcatalog` + 用户配置的供应商；`value` 用 `providerID/modelID` |
 | `thought_level` | `thought_level` | `select` | 当前模型的 reasoning 档位；首项是「默认（跟随模型）」，其余按模型真实声明的档位（`none/low/medium/high/xhigh/max`）。模型不可调档时**不暴露**该项 |
 | `mode` | `mode` | `select` | `guarded` / `build` / `edit` / `yolo`（`permission.Mode`） |
-| `plan` | `mode` | `boolean` | 计划模式开关（需客户端声明 `session.configOptions.boolean`） |
+| `plan` | `mode` | `boolean` | 计划模式开关。需客户端同时声明 `session.configOptions.boolean` 与 `elicitation.form`——批准走 elicitation 表单，缺任一项都不暴露（否则开了会挂死） |
 
 `set_config_option` 处理：
 
