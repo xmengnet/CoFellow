@@ -5,7 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：`session_message`（子代理正文流）、ACP Registry manifest（认证能力已具备）。
+> 全部 P0–P2 项已实现。剩余可选项：`fs/*` / `terminal/*` 委托（当前 Agent 自行执行 IO）。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
 > 本文只记录**实现需要**的部分，不复制整份规范；字段语义以官方 schema 为准。
@@ -297,7 +297,7 @@ result: { sessionId, modes?, configOptions? }
 | `model.retrying` | `notice`（模型请求重试中） | 需 `session.notices` |
 | `permission.asked` | 由 broker 直接发 `session/request_permission` | 不走投影 |
 | `question.asked` | `elicitation/create`（表单） | 需 `elicitation.form`；不支持时按「忽略」收口 |
-| `subagent` | `subagent_update`（started→running，finished→idle+stopReason） | 需 `subagents`；中间工具/正文事件不发 |
+| `subagent` | `subagent_update`（started→running，finished→idle+stopReason）+ 子会话事件转发 | 需 `subagents`；见 §4.5 |
 
 ### 4.2 顺序保证
 
@@ -315,6 +315,28 @@ result: { sessionId, modes?, configOptions? }
 - 每轮开始生成 `msg_agent_<turnID>` 与 `msg_thought_<turnID>`，整轮复用。
 - 用户消息用 `msg_user_<turnStartMessageID>`（`TurnDone.TurnStartMessageID`）。
 - 历史回放用 `msg_<messageID>`（内部消息 ID），保证同一会话多次 load 稳定。
+
+### 4.5 子代理（child session）
+
+ACP 规定子代理的消息/思考/工具调用以**普通 `session/update`** 到达，只是
+`params.sessionId` 换成子会话 ID。父会话的事件流里没有这些内容，所以适配层
+单独订阅子会话：
+
+```text
+subagent(started, childSessionID)
+  ├─ session/update(parent)  subagent_update{state: running}   ← 宣告，必须先发
+  ├─ session/update(child)   session_message{parent → child, prompt}
+  └─ Subscribe(childSessionID) → 逐条转发为 session/update(child)
+subagent(finished)
+  ├─ session/update(parent)  subagent_update{state: idle, stopReason}
+  └─ 停止转发
+```
+
+顺序是规范硬要求：宣告用的 `subagent_update` 必须先于任何带子会话 ID 的
+请求或通知。父→子的任务描述用 `session_message`（规范 SHOULD），
+**不能**报成 `user_message_chunk`。
+
+会话关闭/删除时按父会话 ID 停掉全部子会话投影，避免订阅泄漏。
 
 ### 4.4 取消竞态
 
@@ -628,10 +650,10 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P2-1 | `session/list` / `set_title` / `resume` / `options` |
 | P2-2 ✅ | per-session MCP 注入（`SetSessionMCPServers` + 合并视图 + 同名覆盖） |
 | P2-3 ✅ | `elicitation/create`（AskUserQuestion → 表单，答案按问题原文回填） |
-| P2-4 ✅ | `subagent_update`：内核把 `SubagentEvent` 镜像进父轮次 sink（`SpawnOptions.ParentSink`），适配层映射 started→running / finished→idle+stopReason。`session_message`（子代理正文）未做 |
+| P2-4 ✅ | `subagent_update` + 子会话事件转发 + `session_message`（父→子任务描述）：内核把 `SubagentEvent` 镜像进父轮次 sink，适配层订阅子会话并按子会话 ID 转发 |
 | P2-5 ✅ | `notice`（压缩/断流/模型重试；需 `session.notices`） |
 | P2-6 ✅ | `compaction_update`（有 `session.compaction` 时走结构化时间线，否则退化为 notice） |
-| P2-7 ◐ | 认证已实现（terminal 登录 + auth/status + logout）；Registry manifest 待做 |
+| P2-7 ✅ | 认证（terminal 登录 + auth/status + logout）+ Registry 条目生成（`make acp-registry`） |
 
 ---
 
@@ -682,6 +704,27 @@ CGO_ENABLED=1 go test -race ./...          # 全量
 | 大输出撑爆客户端 | content 截断 8KB，`rawOutput` 保留完整（客户端自行决定） |
 
 ---
+
+## 13.5 上架 ACP Registry
+
+```bash
+make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-acp-<platform>.tar.gz}
+```
+
+脚本交叉编译 6 个平台（linux/darwin/windows × amd64/arm64），每个平台打一份
+**只含 `cofellow-acp`** 的归档并算 sha256，最后生成 `agent.json`。
+
+为什么单独打包：注册表按平台下载归档、解出 `cmd` 指向的可执行文件。整包
+（`cofellow-bin-*.tar.gz`）里塞了五个二进制，为装一个 ACP 入口下 100MB
+既浪费带宽，也让 sha256 失去「校验这一个文件」的意义。
+
+提交方式：把 `agent.json` 与 `icon.svg` 放进
+[agentclientprotocol/registry](https://github.com/agentclientprotocol/registry)
+的 `cofellow/` 目录，提 PR。CI 会校验 schema、图标规则，并实际跑一次
+`initialize` 确认 `authMethods` 非空（认证能力已具备，见 §7.5）。
+
+图标规则（`packaging/acp-registry/manifest_test.go` 守着）：16x16、只用
+`currentColor`、不得写死颜色。
 
 ## 14. 在编辑器里接入
 

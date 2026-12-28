@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- CoFellow：圆角方脸 + 两只竖眼，与桌面图标同构。
+       注册表要求 16x16 单色（currentColor），不要写死颜色。 -->
+  <path fill="currentColor" fill-rule="evenodd" d="M4.2 2h7.6A3.2 3.2 0 0 1 15 5.2v5.6A3.2 3.2 0 0 1 11.8 14H4.2A3.2 3.2 0 0 1 1 10.8V5.2A3.2 3.2 0 0 1 4.2 2Zm0 1.6A1.6 1.6 0 0 0 2.6 5.2v5.6a1.6 1.6 0 0 0 1.6 1.6h7.6a1.6 1.6 0 0 0 1.6-1.6V5.2a1.6 1.6 0 0 0-1.6-1.6H4.2Z"/>
+  <rect x="5.1" y="5.6" width="1.8" height="4.8" rx="0.9" fill="currentColor"/>
+  <rect x="9.1" y="5.6" width="1.8" height="4.8" rx="0.9" fill="currentColor"/>
+</svg>

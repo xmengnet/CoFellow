@@ -22,7 +22,7 @@ BUILD := VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh
 # 桌面 GUI 由 go tool mygo build 产出，但复用同一套 ldflags，避免版本/网关两处不同源。
 MYGO_LDFLAGS := $(shell VERSION='$(VERSION)' GATEWAY_URL='$(GATEWAY_URL)' ./scripts/build.sh --print-ldflags)
 
-.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run acp install-cli web mobile-rn build test test-ui-nofont clean catalog marketplace doc-links
+.PHONY: help app dev web-build dist gateway gateway-pkg remote cli cli-run acp acp-registry install-cli web mobile-rn build test test-ui-nofont clean catalog marketplace doc-links
 
 help:
 	@echo "可用目标:"
@@ -35,6 +35,7 @@ help:
 	@echo "  make remote       构建无头远程宿主机端 (输出至 dist/cofellow-remote)"
 	@echo "  make cli          构建终端客户端 / TUI (输出至 dist/cofellow-cli)"
 	@echo "  make acp          构建 ACP 适配入口 (输出至 dist/cofellow-acp，供编辑器驱动)"
+	@echo "  make acp-registry 生成 ACP Registry 条目 (单二进制归档 + agent.json，输出至 dist/acp-registry/)"
 	@echo "  make cli-run      构建并立刻运行终端客户端"
 	@echo "  make install-cli  安装到 ~/.local/bin/cofellow-cli（无需 root）"
 	@echo "  make web          构建 Web 端 (先构建前端，再打包 cmd/web → dist/cofellow-web)"
@@ -117,6 +118,11 @@ cli:
 # 与 GUI 完全分开：不抢单实例锁，stdout 只写协议帧。
 acp:
 	$(BUILD) acp
+
+# ACP Registry 条目：交叉编译全部平台的 cofellow-acp 单二进制归档，
+# 并生成可直接提交到 agentclientprotocol/registry 的 agent.json。
+acp-registry:
+	VERSION='$(VERSION)' ./scripts/package-acp-registry.sh
 
 # 构建并立刻进入 TUI。传 ARGS 可附加参数，例如 make cli-run ARGS="-c"。
 cli-run: cli
