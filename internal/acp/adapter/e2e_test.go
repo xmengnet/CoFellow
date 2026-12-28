@@ -1108,3 +1108,47 @@ func TestE2E_ChildProjectionStopsOnSessionClose(t *testing.T) {
 		t.Fatalf("会话关闭后仍在转发：%d → %d", before, after)
 	}
 }
+
+func TestE2E_FirstTurnGeneratesTitle(t *testing.T) {
+	// 客户端（Zed）的线程列表读 session/list 的 title。不生成的话
+	// 永远显示「New xxx Thread」。
+	runner := &scriptRunner{}
+	var (
+		mu       sync.Mutex
+		gotSeed  string
+		titleSet bool
+	)
+	client, _, _, _ := newE2EWithService(t, runner, func(c *Config) {
+		c.GenerateTitle = func(_, seed string) string {
+			mu.Lock()
+			gotSeed = seed
+			mu.Unlock()
+			return "生成的标题"
+		}
+	})
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	client.prompt(t, sess.SessionID, "帮我看看这个仓库的结构")
+
+	// 标题生成是异步的，等它推 session_info_update。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, up := range client.recordsFor(sess.SessionID) {
+			if up["sessionUpdate"] == acp.UpdateSessionInfo && up["title"] == "生成的标题" {
+				titleSet = true
+			}
+		}
+		if titleSet {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !titleSet {
+		t.Fatalf("没有收到 session_info_update：%+v", client.recordsFor(sess.SessionID))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotSeed != "帮我看看这个仓库的结构" {
+		t.Fatalf("标题种子 = %q", gotSeed)
+	}
+}

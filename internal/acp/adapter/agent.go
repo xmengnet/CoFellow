@@ -51,6 +51,11 @@ type Config struct {
 	SetModel func(sessionID, providerID, modelID, reasoning string)
 	// ReasoningLevels 返回会话当前模型支持的思考档位；nil 表示不暴露该项。
 	ReasoningLevels func(sessionID string) []string
+	// ContextWindow 返回会话当前模型的上下文窗口（usage_update 的 size）。
+	ContextWindow func(sessionID string) int
+	// GenerateTitle 为会话生成标题；返回空串表示不生成。
+	// 首轮结束后调用一次，成功后发 session_info_update。
+	GenerateTitle func(sessionID, seed string) string
 	// SessionMode 返回会话当前权限档位（guarded/build/edit/yolo）。
 	SessionMode func(sessionID string) string
 	// SetMode 切换会话权限档位。
@@ -628,6 +633,12 @@ func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, 
 		sub.Close()
 	}
 
+	// 首轮成功后异步生成会话标题：客户端（Zed）的线程列表读的是
+	// session/list 的 title，不生成的话永远显示「New xxx Thread」。
+	if err == nil && done.Err == nil && !done.Outcome.Interrupted() {
+		a.maybeGenerateTitle(st, display)
+	}
+
 	return a.promptResult(st, done, err)
 }
 
@@ -827,4 +838,33 @@ func (a *Agent) runLocalCommand(ctx context.Context, st *sessionState, line stri
 		return "", false
 	}
 	return out, true
+}
+
+// maybeGenerateTitle 在首轮结束后生成会话标题并推 session_info_update。
+//
+// 只做一次（sessionState.titleTried），且只在标题仍是自动派生值时写回：
+// 用户手动改过标题（session/set_title）就不再覆盖。
+func (a *Agent) maybeGenerateTitle(st *sessionState, seed string) {
+	if a.cfg.GenerateTitle == nil || a.cfg.Store == nil || strings.TrimSpace(seed) == "" {
+		return
+	}
+	if !st.markTitleTried() {
+		return
+	}
+	go func() {
+		title := a.cfg.GenerateTitle(st.id, seed)
+		if title == "" {
+			return
+		}
+		sess, err := a.cfg.Store.LoadSession(st.id)
+		if err != nil || sess == nil {
+			return
+		}
+		// CAS：标题已被用户改过就放弃，不覆盖。
+		ok, err := a.cfg.Store.UpdateGeneratedTitle(st.id, sess.Title, title)
+		if err != nil || !ok {
+			return
+		}
+		a.sendUpdate(st, acp.NewSessionInfoUpdate(title))
+	}()
 }

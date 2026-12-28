@@ -14,6 +14,9 @@ import (
 // 文件内容塞进去只会让编辑器卡顿。完整输出仍在 rawOutput 里。
 const maxToolContentBytes = 8 << 10
 
+// defaultContextWindow 是窗口未知时的兜底值（与桌面端 contextUsage 一致）。
+const defaultContextWindow = 64000
+
 // project 把一条内核事件投影成 ACP 的 session/update。
 //
 // 只投影客户端能理解、且我们声明了能力的变体；其余事件（重试、断流、
@@ -275,19 +278,29 @@ func providerToolTitle(name string) string {
 
 // sendUsage 发上下文用量更新。
 func (a *Agent) sendUsage(st *sessionState, p types.StepUsage) {
-	used := p.ContextTokens
-	if used == 0 {
+	// used 与桌面端同一口径：分类占用之和，缺失时回落到本步输入。
+	used := 0
+	if p.Breakdown != nil {
+		used = p.Breakdown.Total
+	}
+	if used <= 0 {
+		used = p.ContextTokens
+	}
+	if used <= 0 {
 		used = p.InputTokens
 	}
 	if used <= 0 {
 		return
 	}
+	// size 是**模型上下文窗口**，不是本步用量。
+	// 用 Breakdown.Total 当 size 会让 used==size，客户端永远显示 100%。
 	size := 0
-	if p.Breakdown != nil {
-		size = p.Breakdown.Total
+	if a.cfg.ContextWindow != nil {
+		size = a.cfg.ContextWindow(st.id)
 	}
 	if size <= 0 {
-		size = used
+		// 窗口未知：用桌面端同一个兜底值，至少比例是合理的。
+		size = defaultContextWindow
 	}
 	a.sendUpdate(st, acp.NewUsageUpdate(uint64(used), uint64(size)))
 }

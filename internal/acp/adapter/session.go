@@ -35,6 +35,8 @@ type sessionState struct {
 	cards map[string]bool
 	// lastStop 是最近一轮的结束原因，供 prompt 响应读取。
 	lastStop acp.StopReason
+	// titleTried 表示已经尝试过生成标题（只做一次）。
+	titleTried bool
 	// promptCancel 是当前 prompt 的 ctx 取消函数。
 	//
 	// session/cancel 必须能取消**排队中**的提交：只调 InterruptWithReason
@@ -64,6 +66,17 @@ func (s *sessionState) finishTurn(stop acp.StopReason) {
 	defer s.mu.Unlock()
 	s.running = false
 	s.lastStop = stop
+}
+
+// markTitleTried 标记「已尝试生成标题」，返回是否是第一次。
+func (s *sessionState) markTitleTried() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.titleTried {
+		return false
+	}
+	s.titleTried = true
+	return true
 }
 
 // setPromptCancel 登记当前 prompt 的取消函数。

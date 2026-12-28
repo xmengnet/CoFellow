@@ -212,16 +212,19 @@ func TestProject_TurnFinishedCancelled(t *testing.T) {
 }
 
 func TestProject_ModelStepBecomesUsage(t *testing.T) {
-	a, st, buf := newProjector(t)
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{ContextWindow: func(string) int { return 200000 }})
+	st := newSessionState("sess_1", "/tmp")
 	st.beginTurn("turn_1")
 
 	a.project(st, event(t, types.EventModelStep, types.StepUsage{
 		InputTokens:   1200,
 		ContextTokens: 1200,
-		Breakdown:     &types.ContextBreakdown{Total: 200000},
+		Breakdown:     &types.ContextBreakdown{Total: 1200},
 	}))
 
-	ups := updates(t, buf)
+	ups := updates(t, &buf)
 	if len(ups) != 1 || ups[0]["sessionUpdate"] != acp.UpdateUsage {
 		t.Fatalf("用量更新错误：%+v", ups)
 	}
@@ -693,5 +696,49 @@ func TestSubagentStopReason(t *testing.T) {
 		if got := subagentStopReason(in); got != want {
 			t.Errorf("subagentStopReason(%q) = %q，期望 %q", in, got, want)
 		}
+	}
+}
+
+func TestProject_UsageUsesContextWindowAsSize(t *testing.T) {
+	// 回归：size 曾用 Breakdown.Total（本步用量），导致 used==size，
+	// 客户端永远显示 100%。
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{ContextWindow: func(string) int { return 200000 }})
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventModelStep, types.StepUsage{
+		ContextTokens: 12000,
+		Breakdown:     &types.ContextBreakdown{Total: 12000},
+	}))
+
+	ups := updates(t, &buf)
+	if len(ups) != 1 {
+		t.Fatalf("期望 1 条用量更新，实际 %d", len(ups))
+	}
+	if ups[0]["used"] != float64(12000) {
+		t.Fatalf("used = %v，期望 12000", ups[0]["used"])
+	}
+	if ups[0]["size"] != float64(200000) {
+		t.Fatalf("size = %v，期望模型窗口 200000（不是本步用量）", ups[0]["size"])
+	}
+}
+
+func TestProject_UsageFallsBackWhenWindowUnknown(t *testing.T) {
+	var buf bytes.Buffer
+	conn := acp.NewConn(strings.NewReader(""), &buf)
+	a := New(conn, Config{}) // 没有 ContextWindow
+	st := newSessionState("sess_1", "/tmp")
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventModelStep, types.StepUsage{ContextTokens: 5000}))
+
+	ups := updates(t, &buf)
+	if len(ups) != 1 {
+		t.Fatalf("期望 1 条用量更新，实际 %d", len(ups))
+	}
+	if ups[0]["size"] != float64(defaultContextWindow) {
+		t.Fatalf("窗口未知时应回落到 %d，实际 %v", defaultContextWindow, ups[0]["size"])
 	}
 }
