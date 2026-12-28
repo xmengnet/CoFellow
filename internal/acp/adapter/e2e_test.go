@@ -14,6 +14,7 @@ import (
 	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/plan"
 	"liyp.cc/cofellow/internal/core/types"
 	sessionstore "liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/tools"
@@ -89,6 +90,10 @@ type testClient struct {
 	permReqs []acp.RequestPermissionParams
 	// permAnswer 是审批回包的 optionId；空串表示回 cancelled。
 	permAnswer string
+	// elicitReqs 记录收到的 elicitation 请求。
+	elicitReqs []acp.ElicitationRequest
+	// elicitAnswer 是 elicitation 回包内容；nil 表示回 decline。
+	elicitAnswer map[string]any
 }
 
 func (c *testClient) onUpdate(params json.RawMessage) {
@@ -118,6 +123,33 @@ func (c *testClient) onPermission(_ context.Context, params json.RawMessage) (an
 	return acp.RequestPermissionResponse{Outcome: acp.PermissionOutcome{Outcome: acp.OutcomeSelected, OptionID: answer}}, nil
 }
 
+func (c *testClient) onElicitation(_ context.Context, params json.RawMessage) (any, *acp.Error) {
+	var p acp.ElicitationRequest
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, acp.ErrInvalidParams(err.Error())
+	}
+	c.mu.Lock()
+	c.elicitReqs = append(c.elicitReqs, p)
+	answer := c.elicitAnswer
+	c.mu.Unlock()
+	if answer == nil {
+		return acp.ElicitationResponse{Action: acp.ElicitationDecline}, nil
+	}
+	return acp.ElicitationResponse{Action: acp.ElicitationAccept, Content: answer}, nil
+}
+
+func (c *testClient) setElicitAnswer(content map[string]any) {
+	c.mu.Lock()
+	c.elicitAnswer = content
+	c.mu.Unlock()
+}
+
+func (c *testClient) elicitations() []acp.ElicitationRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]acp.ElicitationRequest(nil), c.elicitReqs...)
+}
+
 func (c *testClient) snapshot() ([]map[string]any, []acp.RequestPermissionParams) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -144,6 +176,7 @@ func newE2E(t *testing.T, cfg Config) (*testClient, *Agent) {
 	client := &testClient{conn: clientConn}
 	clientConn.HandleNotify("session/update", client.onUpdate)
 	clientConn.Handle("session/request_permission", client.onPermission)
+	clientConn.Handle("elicitation/create", client.onElicitation)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -185,7 +218,11 @@ func (c *testClient) initialize(t *testing.T) acp.InitializeResponse {
 	var resp acp.InitializeResponse
 	if rerr := c.conn.CallInto(context.Background(), "initialize", acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersion,
-		ClientInfo:      &acp.Implementation{Name: "test-client", Version: "1.0"},
+		ClientCapabilities: acp.ClientCapabilities{
+			// 与真实编辑器一致：声明表单式 elicitation（AskUserQuestion 要用）。
+			Elicitation: &acp.ElicitationCapabilities{Form: &struct{}{}},
+		},
+		ClientInfo: &acp.Implementation{Name: "test-client", Version: "1.0"},
 	}, &resp); rerr != nil {
 		t.Fatalf("initialize: %v", rerr)
 	}
@@ -676,5 +713,124 @@ func TestE2E_SessionMCPInjectionAndCleanup(t *testing.T) {
 	defer mu.Unlock()
 	if len(cleared) != 1 || cleared[0] != resp.SessionID {
 		t.Fatalf("close 未清理注入项：%v", cleared)
+	}
+}
+
+func TestE2E_QuestionBecomesElicitation(t *testing.T) {
+	// AskUserQuestion 走 plan.Controller 的阻塞提问；ACP 侧必须把它变成
+	// elicitation/create 表单，并把用户的选择回填成答案。
+	reg := plan.NewRegistry(func(string) *plan.Controller { return plan.NewController() })
+	var (
+		mu      sync.Mutex
+		answers map[string]string
+	)
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		ctrl := reg.For(tools.SessionFromContext(ctx))
+		got, err := ctrl.AskQuestions(ctx, []plan.Question{{
+			Header:   "数据库",
+			Question: "用哪个数据库？",
+			Options:  []plan.QuestionOption{{Label: "SQLite"}, {Label: "Postgres"}},
+		}})
+		if err != nil {
+			t.Errorf("AskQuestions: %v", err)
+		}
+		mu.Lock()
+		answers = got
+		mu.Unlock()
+	}
+
+	store, err := sessionstore.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	svc := service.New(service.Deps{
+		Store:   store,
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+		Plans:   func(sessionID string) *plan.Controller { return reg.For(sessionID) },
+	})
+	client, agent := newE2E(t, Config{Service: svc, Store: store})
+	runner.mu.Lock()
+	runner.broker = agent.Broker()
+	runner.mu.Unlock()
+
+	client.setElicitAnswer(map[string]any{"用哪个数据库？": "SQLite"})
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	client.prompt(t, sess.SessionID, "帮我选个数据库")
+
+	reqs := client.elicitations()
+	if len(reqs) != 1 {
+		t.Fatalf("期望 1 次 elicitation，实际 %d", len(reqs))
+	}
+	if reqs[0].Mode != acp.ElicitationModeForm {
+		t.Fatalf("mode = %q", reqs[0].Mode)
+	}
+	props, ok := reqs[0].RequestedSchema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("schema 缺 properties：%+v", reqs[0].RequestedSchema)
+	}
+	prop, ok := props["用哪个数据库？"].(map[string]any)
+	if !ok {
+		t.Fatalf("schema 属性名应为问题原文：%+v", props)
+	}
+	if prop["type"] != "string" {
+		t.Fatalf("单选应为 string：%+v", prop)
+	}
+	if enum, ok := prop["enum"].([]any); !ok || len(enum) != 2 {
+		t.Fatalf("enum = %+v", prop["enum"])
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if answers["用哪个数据库？"] != "SQLite" {
+		t.Fatalf("答案未回填：%+v", answers)
+	}
+}
+
+func TestE2E_QuestionDeclinedWhenClientDeclines(t *testing.T) {
+	reg := plan.NewRegistry(func(string) *plan.Controller { return plan.NewController() })
+	var (
+		mu       sync.Mutex
+		declined bool
+	)
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		ctrl := reg.For(tools.SessionFromContext(ctx))
+		outcome, err := ctrl.AskQuestionsOutcome(ctx, []plan.Question{{
+			Question: "继续吗？",
+			Options:  []plan.QuestionOption{{Label: "是"}, {Label: "否"}},
+		}})
+		if err != nil {
+			t.Errorf("AskQuestionsOutcome: %v", err)
+		}
+		mu.Lock()
+		declined = outcome.Declined
+		mu.Unlock()
+	}
+
+	store, err := sessionstore.NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	svc := service.New(service.Deps{
+		Store:   store,
+		Runners: func(string, string) agentsession.TurnRunner { return runner },
+		Plans:   func(sessionID string) *plan.Controller { return reg.For(sessionID) },
+	})
+	client, agent := newE2E(t, Config{Service: svc, Store: store})
+	runner.mu.Lock()
+	runner.broker = agent.Broker()
+	runner.mu.Unlock()
+
+	// elicitAnswer 为 nil → 测试客户端回 decline。
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+	client.prompt(t, sess.SessionID, "问一下")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !declined {
+		t.Fatal("客户端 decline 应让内核记为「忽略」")
 	}
 }

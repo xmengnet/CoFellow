@@ -5,8 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：elicitation、subagents、notice、`stopReason` 细分
-> （max_tokens/refusal 需要内核补字段）。
+> 未实现：subagents、notice、`stopReason` 细分（max_tokens/refusal 需要内核补字段）。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
 > 本文只记录**实现需要**的部分，不复制整份规范；字段语义以官方 schema 为准。
@@ -86,7 +85,8 @@
 | `session/resume` | C→A | `sessionId`、`cwd`、`mcpServers` | `{}`（**不回放**） | `sessionCapabilities.resume` | P2 |
 | `session/options` | C→A | `cwd` | `configOptions` | `sessionCapabilities.options` | P2 |
 | `authenticate` / `logout` | C→A | `methodId` | `{}` | `auth.logout` | 不做 |
-| `fs/*` / `terminal/*` / `elicitation/create` | A→C | — | — | 客户端能力 | 不做（P2 评估 elicitation） |
+| `fs/*` / `terminal/*` | A→C | — | — | 客户端能力 | 不做（Agent 自行执行 IO） |
+| `elicitation/create` | A→C | `mode`、`message`、`requestedSchema` | `{action, content?}` | `elicitation.form` | P2 ✅ |
 
 ### 1.3 `session/update` 变体（我们实际会发的）
 
@@ -291,7 +291,7 @@ result: { sessionId, modes?, configOptions? }
 | `model.step` | `usage_update`（P1） | `used`/`size` 来自 `StepUsage` |
 | `context.compacted` | `notice`（P2） | 需 `session.notices` |
 | `permission.asked` | 由 broker 直接发 `session/request_permission` | 不走投影 |
-| `question.asked` | `elicitation/create`（P2） | 需 `elicitation.form` |
+| `question.asked` | `elicitation/create`（表单） | 需 `elicitation.form`；不支持时按「忽略」收口 |
 | `subagent` | `subagent_update`（P2） | 需 `subagents` |
 
 ### 4.2 顺序保证
@@ -581,7 +581,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | --- | --- |
 | P2-1 | `session/list` / `set_title` / `resume` / `options` |
 | P2-2 ✅ | per-session MCP 注入（`SetSessionMCPServers` + 合并视图 + 同名覆盖） |
-| P2-3 | `elicitation/create`（AskUserQuestion） |
+| P2-3 ✅ | `elicitation/create`（AskUserQuestion → 表单，答案按问题原文回填） |
 | P2-4 | `subagent_update` / `session_message` |
 | P2-5 | `notice`（压缩/断流/后台唤醒） |
 | P2-6 | `compaction_update` |

@@ -69,6 +69,20 @@ func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
 		}
 		a.sendUsage(st, p)
 
+	case types.EventQuestionAsked:
+		var p types.QuestionAskedPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.handleQuestionAsked(st, p)
+
+	case types.EventQuestionSettled:
+		var p types.InteractionSettledPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.handleQuestionSettled(p)
+
 	case types.EventTurnFinished:
 		var p types.TurnFinishedPayload
 		_ = ev.DecodePayload(&p)

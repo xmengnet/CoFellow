@@ -684,3 +684,40 @@ const (
 type RequestPermissionResponse struct {
 	Outcome PermissionOutcome `json:"outcome"`
 }
+
+// ─────────────────────────────────────────────────────────────
+// elicitation/create（Agent → Client）
+// ─────────────────────────────────────────────────────────────
+
+// elicitation 模式。
+const (
+	ElicitationModeForm = "form"
+	ElicitationModeURL  = "url"
+)
+
+// elicitation 结果动作。
+const (
+	ElicitationAccept  = "accept"
+	ElicitationDecline = "decline"
+	ElicitationCancel  = "cancel"
+)
+
+// ElicitationRequest 是 Agent 发给客户端的表单请求。
+//
+// RequestedSchema 是 JSON Schema（type=object + properties），客户端据此渲染表单。
+type ElicitationRequest struct {
+	Mode            string         `json:"mode"`
+	Message         string         `json:"message"`
+	RequestedSchema map[string]any `json:"requestedSchema,omitempty"`
+	SessionID       string         `json:"sessionId,omitempty"`
+	ToolCallID      string         `json:"toolCallId,omitempty"`
+}
+
+// ElicitationResponse 是用户填表的结果。
+//
+// Content 的键与 RequestedSchema.properties 的键一致；值可能是字符串、
+// 布尔、数字或字符串数组（多选）。
+type ElicitationResponse struct {
+	Action  string         `json:"action"`
+	Content map[string]any `json:"content,omitempty"`
+}

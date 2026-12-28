@@ -86,6 +86,11 @@ type Agent struct {
 	initialized bool
 
 	broker *Broker
+
+	// elicitMu 保护 elicit：requestID → 在等的 elicitation 取消函数。
+	// 内核收口（超时/停止）时要取消它，否则客户端会挂着一张无效表单。
+	elicitMu sync.Mutex
+	elicit   map[string]context.CancelFunc
 }
 
 // New 创建适配层。调用方随后必须调 Register 注册方法。
@@ -99,6 +104,7 @@ func New(conn *acp.Conn, cfg Config) *Agent {
 		sessions: make(map[string]*sessionState),
 	}
 	a.broker = &Broker{conn: conn, agent: a}
+	a.elicit = make(map[string]context.CancelFunc)
 	return a
 }
 
@@ -135,6 +141,37 @@ func (a *Agent) requireInit(h acp.Handler) acp.Handler {
 			return nil, acp.ErrInvalidRequest("必须先调用 initialize")
 		}
 		return h(ctx, params)
+	}
+}
+
+// trackElicitation 登记一条在等的 elicitation 请求。
+func (a *Agent) trackElicitation(requestID string, cancel context.CancelFunc) {
+	if requestID == "" {
+		return
+	}
+	a.elicitMu.Lock()
+	defer a.elicitMu.Unlock()
+	if a.elicit == nil {
+		a.elicit = make(map[string]context.CancelFunc)
+	}
+	a.elicit[requestID] = cancel
+}
+
+// untrackElicitation 注销一条 elicitation 请求。
+func (a *Agent) untrackElicitation(requestID string) {
+	a.elicitMu.Lock()
+	defer a.elicitMu.Unlock()
+	delete(a.elicit, requestID)
+}
+
+// cancelElicitation 取消某条 elicitation 请求（内核已收口时调用）。
+func (a *Agent) cancelElicitation(requestID string) {
+	a.elicitMu.Lock()
+	cancel := a.elicit[requestID]
+	delete(a.elicit, requestID)
+	a.elicitMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
