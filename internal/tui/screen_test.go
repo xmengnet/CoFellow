@@ -94,9 +94,13 @@ func TestScreen_ChangedLineRedrawsInPlace(t *testing.T) {
 	if !strings.Contains(out, "B!") {
 		t.Fatalf("应重写变化的行，实际 %q", out)
 	}
-	// 覆盖旧内容必须有清行，否则旧字符留在行尾。
-	if !strings.Contains(out, ClearLine) {
-		t.Error("重写行时应补清行序列")
+	// 覆盖旧内容必须清掉行尾残留。这里必须是「清到行尾」而不是「清整行」：
+	// 清整行会把刚写进去的内容一起擦掉（实测表现为「输入后什么都不显示」）。
+	if !strings.Contains(out, ClearToEnd) {
+		t.Error("重写行时应补「清到行尾」序列")
+	}
+	if strings.Contains(out, ClearLine) {
+		t.Error("重写行时不能用「清整行」，会把刚写的内容擦掉")
 	}
 	// 变化在第 2 行（索引 1），光标应从末行往上移 1 行。
 	if !strings.Contains(out, CursorMoveUp(1)) {
@@ -263,5 +267,47 @@ func TestScreen_RenderAt_CursorMovesWithoutContentChange(t *testing.T) {
 	out := term.output()
 	if !strings.Contains(out, CursorToColumn(3)) {
 		t.Fatalf("内容不变时光标未移动：%q", out)
+	}
+}
+
+// TestScreen_RenderAt_SecondFrameSyncsCursorBack 钉住「下一帧先把光标挪回末行」。
+//
+// 回归：placeCursor 把光标留在输入框后，差量渲染仍按「光标在末行」算相对
+// 移动，于是每帧多偏移一次，光标逐帧上漂——实测表现为「光标跑到屏幕上方、
+// 输入不显示」。
+func TestScreen_RenderAt_SecondFrameSyncsCursorBack(t *testing.T) {
+	term := newFakeTerminal(40, 10)
+	screen := NewScreen(term)
+
+	lines := []string{"a", "b", "c", "d"}
+	screen.RenderAt(lines, 2, 1) // 光标落在第 3 行
+	term.reset()
+
+	// 第二帧：内容变了，光标仍在第 3 行。
+	lines2 := []string{"a", "b", "cX", "d"}
+	screen.RenderAt(lines2, 2, 2)
+
+	out := term.output()
+	// 必须先下移 1 行回到末行（第 4 行），再上移 1 行到第 3 行。
+	if !strings.Contains(out, CursorMoveDown(1)) {
+		t.Fatalf("第二帧没有先把光标同步回末行：%q", out)
+	}
+	if !strings.Contains(out, CursorMoveUp(1)) {
+		t.Fatalf("第二帧没有从末行上移到目标行：%q", out)
+	}
+}
+
+// TestScreen_RenderAt_ManyFramesDoNotDrift 连续多帧后光标仍在同一行。
+func TestScreen_RenderAt_ManyFramesDoNotDrift(t *testing.T) {
+	term := newFakeTerminal(40, 10)
+	screen := NewScreen(term)
+
+	lines := []string{"a", "b", "c", "d", "e"}
+	for i := 0; i < 5; i++ {
+		screen.RenderAt(lines, 3, i)
+	}
+	// 最后一帧的落点必须是第 4 行（0-based 3），不能漂到上面。
+	if screen.cursorLine != 3 {
+		t.Fatalf("光标漂移：cursorLine = %d，期望 3", screen.cursorLine)
 	}
 }

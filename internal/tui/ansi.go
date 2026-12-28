@@ -32,10 +32,15 @@ const (
 	FgGray    = "\x1b[90m"
 
 	// 光标控制
-	CursorUp    = "\x1b[A"
-	CursorDown  = "\x1b[B"
-	CursorHome  = "\x1b[H"
-	ClearLine   = "\x1b[2K"
+	CursorUp   = "\x1b[A"
+	CursorDown = "\x1b[B"
+	CursorHome = "\x1b[H"
+	ClearLine  = "\x1b[2K" // 清整行
+	// ClearToEnd 从光标处清到行尾（CSI 0K）。
+	//
+	// 差量渲染必须用它而不是 ClearLine：先写新内容再清整行会把刚写的
+	// 内容一起擦掉——实测表现为「输入后什么都不显示」。
+	ClearToEnd  = "\x1b[K"
 	ClearScreen = "\x1b[2J"
 	ClearBelow  = "\x1b[0J"
 	HideCursor  = "\x1b[?25l"

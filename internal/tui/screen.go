@@ -2,6 +2,9 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // 内联差量渲染器。
@@ -29,6 +32,13 @@ type Screen struct {
 	viewportTop int
 	// maxLines 是历史上渲染过的最大行数，用来判断内容是否缩短。
 	maxLines int
+	// cursorLine/cursorCol 是**上一帧结束时硬件光标在缓冲区里的位置**。
+	//
+	// 差量渲染的相对移动（上移 N 行）以它为基准。不能假设光标停在末行：
+	// 定位到输入框之后它就不在末行了，下一帧若还按「末行」算，光标会
+	// 每帧往上漂——实测表现为「光标跑到屏幕上方、输入不显示」。
+	cursorLine int
+	cursorCol  int
 }
 
 // NewScreen 创建渲染器。
@@ -78,7 +88,14 @@ func (s *Screen) Render(lines []string) (full bool) {
 // 不把它移回输入框，用户敲的字和输入法的候选/预编辑就会落在状态栏上——
 // 表现为「输入内容不显示」「状态栏文字被覆盖」。
 func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool) {
+	// 先把光标从上一帧的落点挪回末行：后续所有相对移动都以「末行」为基准。
+	s.syncCursorToEnd()
+
 	width, height := s.out.Size()
+	// 防御：任何一行超过终端宽度都会被终端折成两行，渲染器的行数记账就错了
+	// （「上移 N 行」会落到错误位置，表现为光标乱跑）。组件自己应该换行，
+	// 这里兜底截断——宁可少显示几个字，也不能让整块界面错位。
+	lines = clampLines(lines, width)
 	if width <= 0 {
 		width = 80
 	}
@@ -131,6 +148,89 @@ func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool)
 	return false
 }
 
+// clampLines 把超过 width 列的行截断到 width。
+//
+// 只在真的超宽时才复制切片，正常帧零分配。
+func clampLines(lines []string, width int) []string {
+	if width <= 0 {
+		return lines
+	}
+	need := false
+	for _, l := range lines {
+		if StringWidth(l) > width {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if StringWidth(l) > width {
+			out[i] = truncateStyled(l, width)
+		} else {
+			out[i] = l
+		}
+	}
+	return out
+}
+
+// truncateStyled 按显示宽度截断，保留 ANSI 序列并在末尾补 Reset。
+//
+// 与 Truncate 的区别：Truncate 会剥掉样式（用于纯文本场景），
+// 这里要保住颜色——截断是兜底路径，不该顺带把整行变成无色。
+func truncateStyled(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	used := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			n := ansiSeqLen(s[i:])
+			b.WriteString(s[i : i+n])
+			i += n
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		w := runewidth.RuneWidth(r)
+		if used+w > width {
+			break
+		}
+		b.WriteRune(r)
+		used += w
+		i += size
+	}
+	b.WriteString(Reset)
+	return b.String()
+}
+
+// syncCursorToEnd 把硬件光标从上一帧的落点挪回上一帧的末行。
+//
+// 差量渲染（diffRender / clearTail）都假设「光标停在末行」，
+// 而 placeCursor 会把光标留在输入框。不同步回来的话，每帧的相对移动
+// 都会多算一次偏移，光标逐帧上漂。
+func (s *Screen) syncCursorToEnd() {
+	if !s.rendered || len(s.prev) == 0 {
+		return
+	}
+	target := len(s.prev) - 1
+	if s.cursorLine == target {
+		return
+	}
+	var b strings.Builder
+	if s.cursorLine > target {
+		b.WriteString(CursorMoveUp(s.cursorLine - target))
+	} else {
+		b.WriteString(CursorMoveDown(target - s.cursorLine))
+	}
+	b.WriteString(CarriageRet)
+	s.out.Write(b.String())
+	s.cursorLine = target
+	s.cursorCol = 0
+}
+
 // placeCursor 把硬件光标移到 (line, col)。
 //
 // 前提：调用前光标停在末行末尾（fullRender / diffRender / clearTail 都保证这点）。
@@ -156,6 +256,8 @@ func (s *Screen) placeCursor(lines []string, line, col, height int) {
 		b.WriteString(CursorToColumn(col + 1)) // CHA 是 1-based
 	}
 	s.out.Write(b.String())
+	s.cursorLine = line
+	s.cursorCol = col
 }
 
 // diffLines 返回首个与末个不同的行号。完全相同时返回 (-1, -1)。
@@ -192,6 +294,9 @@ func (s *Screen) fullRender(lines []string, height int, clear bool) {
 		b.WriteString(ClearScreen)
 		b.WriteString("\x1b[3J")
 		b.WriteString(CursorHome)
+	} else {
+		// 首帧：光标可能停在上一行末尾（横幅刚打完），先回车再写。
+		b.WriteString(CarriageRet)
 	}
 	for i, line := range lines {
 		if i > 0 {
@@ -207,6 +312,12 @@ func (s *Screen) fullRender(lines []string, height int, clear bool) {
 	s.viewportTop = max(0, len(lines)-height)
 	if len(lines) > s.maxLines {
 		s.maxLines = len(lines)
+	}
+	if len(lines) > 0 {
+		s.cursorLine = len(lines) - 1
+		s.cursorCol = StringWidth(lines[len(lines)-1])
+	} else {
+		s.cursorLine, s.cursorCol = 0, 0
 	}
 }
 
@@ -267,7 +378,9 @@ func (s *Screen) diffRender(lines []string, firstChanged, lastChanged, prevViewp
 
 	for i := firstChanged; i <= lastChanged && i < len(lines); i++ {
 		b.WriteString(lines[i])
-		b.WriteString(ClearLine) // 清掉这一行后半截的旧内容
+		// 清掉这一行后半截的旧内容。必须用 ClearToEnd：ClearLine 是清整行，
+		// 会把刚写进去的内容一起擦掉。
+		b.WriteString(ClearToEnd)
 		if i < lastChanged {
 			// 换到下一行：如果已经到屏幕底部，换行会让终端滚动，
 			// 这时新行会进入视口底部——与追加语义一致。
@@ -288,6 +401,12 @@ func (s *Screen) diffRender(lines []string, firstChanged, lastChanged, prevViewp
 	if len(lines) > s.maxLines {
 		s.maxLines = len(lines)
 	}
+	if len(lines) > 0 {
+		s.cursorLine = len(lines) - 1
+		s.cursorCol = StringWidth(lines[len(lines)-1])
+	} else {
+		s.cursorLine, s.cursorCol = 0, 0
+	}
 }
 
 // Invalidate 强制下一帧全量重绘。
@@ -296,6 +415,8 @@ func (s *Screen) diffRender(lines []string, firstChanged, lastChanged, prevViewp
 func (s *Screen) Invalidate() {
 	s.rendered = false
 	s.prev = nil
+	s.cursorLine = 0
+	s.cursorCol = 0
 }
 
 // Finish 在退出时补一个换行，让 shell 提示符不粘在最后一行上。
