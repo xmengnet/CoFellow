@@ -387,3 +387,138 @@ func TestProject_DiffUnavailableFallsBackToText(t *testing.T) {
 		t.Fatalf("拿不到 diff 时应退化为文本内容块：%+v", content[0])
 	}
 }
+
+// withNotices 让投影器认为客户端声明了 session.notices。
+func withNotices(a *Agent) {
+	a.mu.Lock()
+	a.clientCaps = acp.ClientCapabilities{
+		Session: &acp.ClientSessionCapabilities{Notices: &struct{}{}},
+	}
+	a.mu.Unlock()
+}
+
+func TestProject_CompactingBecomesNotice(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withNotices(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingStarted, Trigger: "auto",
+	}))
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingCompleted, PreTokens: 100000, PostTokens: 20000,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条提示，实际 %d：%+v", len(ups), ups)
+	}
+	for _, up := range ups {
+		if up["sessionUpdate"] != acp.UpdateNotice {
+			t.Fatalf("判别值 = %v", up["sessionUpdate"])
+		}
+	}
+	if ups[0]["title"] != "正在压缩上下文" || ups[0]["severity"] != acp.NoticeInfo {
+		t.Fatalf("开始提示错误：%+v", ups[0])
+	}
+	if ups[1]["title"] != "上下文已压缩" {
+		t.Fatalf("完成提示错误：%+v", ups[1])
+	}
+	if desc, _ := ups[1]["description"].(string); !strings.Contains(desc, "100000") {
+		t.Fatalf("完成提示应带 token 变化：%q", desc)
+	}
+}
+
+func TestProject_CompactingSkippedAndRetryingAreSilent(t *testing.T) {
+	// 内部细节不刷屏：skipped/retrying 不发提示。
+	a, st, buf := newProjector(t)
+	withNotices(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{Status: types.ContextCompactingSkipped}))
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{Status: types.ContextCompactingRetrying}))
+
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("skipped/retrying 不应发提示：%+v", ups)
+	}
+}
+
+func TestProject_CompactingFailedIsWarning(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withNotices(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{Status: types.ContextCompactingFailed}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["severity"] != acp.NoticeWarning {
+		t.Fatalf("失败应为 warning：%+v", ups)
+	}
+}
+
+func TestProject_StreamDiscardedBecomesNotice(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withNotices(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventStreamDiscarded, types.StreamDiscardedPayload{
+		Step: 1, Attempt: 2, MaxAttempts: 3, Reason: "read_stream_failed",
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["title"] != "输出中断，正在重试" {
+		t.Fatalf("断流提示错误：%+v", ups)
+	}
+	if desc, _ := ups[0]["description"].(string); !strings.Contains(desc, "2/3") {
+		t.Fatalf("应带重试次数：%q", desc)
+	}
+}
+
+func TestProject_RetryingBecomesNotice(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withNotices(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventRetrying, types.RetryingPayload{
+		Kind: "adapter_retry", Attempt: 1, MaxAttempts: 5, Reason: "http_429",
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["title"] != "模型请求重试中" {
+		t.Fatalf("重试提示错误：%+v", ups)
+	}
+}
+
+func TestProject_NoticesRequireCapability(t *testing.T) {
+	// 客户端没声明 session.notices：一条都不能发（规范要求）。
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{Status: types.ContextCompactingStarted}))
+	a.project(st, event(t, types.EventStreamDiscarded, types.StreamDiscardedPayload{Attempt: 1}))
+	a.project(st, event(t, types.EventRetrying, types.RetryingPayload{Attempt: 1}))
+
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("未声明能力时不应发提示：%+v", ups)
+	}
+}
+
+func TestStopReasonOfPayload(t *testing.T) {
+	cases := []struct {
+		name string
+		in   types.TurnFinishedPayload
+		want acp.StopReason
+	}{
+		{"正常结束", types.TurnFinishedPayload{Status: "completed"}, acp.StopEndTurn},
+		{"取消", types.TurnFinishedPayload{Status: "cancelled"}, acp.StopCancelled},
+		{"取消优先于截断", types.TurnFinishedPayload{Status: "cancelled", StopReason: "max_tokens"}, acp.StopCancelled},
+		{"截断", types.TurnFinishedPayload{Status: "completed", StopReason: "max_tokens"}, acp.StopMaxTokens},
+		{"拒答", types.TurnFinishedPayload{Status: "completed", StopReason: "refusal"}, acp.StopRefusal},
+		{"未知原因按正常", types.TurnFinishedPayload{Status: "completed", StopReason: "weird"}, acp.StopEndTurn},
+	}
+	for _, c := range cases {
+		if got := stopReasonOfPayload(c.in); got != c.want {
+			t.Errorf("%s: got %q，期望 %q", c.name, got, c.want)
+		}
+	}
+}

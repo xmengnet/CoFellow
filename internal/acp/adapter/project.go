@@ -69,6 +69,27 @@ func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
 		}
 		a.sendUsage(st, p)
 
+	case types.EventContextCompacting:
+		var p types.ContextCompactingPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.noticeForCompacting(st, p)
+
+	case types.EventStreamDiscarded:
+		var p types.StreamDiscardedPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.noticeForStreamDiscarded(st, p)
+
+	case types.EventRetrying:
+		var p types.RetryingPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.noticeForRetrying(st, p)
+
 	case types.EventQuestionAsked:
 		var p types.QuestionAskedPayload
 		if ev.DecodePayload(&p) != nil {
@@ -259,17 +280,19 @@ func (a *Agent) sendPlan(st *sessionState) {
 
 // stopReasonOfPayload 把内核的轮次终态翻译成 ACP 的 stopReason。
 //
-// 现状：内核只区分 completed/error/cancelled，所以这里只能给出
-// end_turn / cancelled；max_tokens 与 refusal 需要内核补字段（规格 §1.5）。
+// 优先级：取消 > 内核给的细分原因（max_tokens / refusal）> 正常结束。
+// 内核只在「被截断」与「拒答」两种情况下给 StopReason，其余一律 end_turn。
 func stopReasonOfPayload(p types.TurnFinishedPayload) acp.StopReason {
-	switch strings.ToLower(strings.TrimSpace(p.Status)) {
-	case "cancelled":
+	if strings.EqualFold(strings.TrimSpace(p.Status), "cancelled") {
 		return acp.StopCancelled
-	case "error":
-		return acp.StopEndTurn
-	default:
-		return acp.StopEndTurn
 	}
+	switch strings.ToLower(strings.TrimSpace(p.StopReason)) {
+	case "max_tokens":
+		return acp.StopMaxTokens
+	case "refusal":
+		return acp.StopRefusal
+	}
+	return acp.StopEndTurn
 }
 
 // truncateBytes 按字节截断并保证不切坏 UTF-8。

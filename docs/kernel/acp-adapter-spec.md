@@ -5,7 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：subagents、notice、`stopReason` 细分（max_tokens/refusal 需要内核补字段）。
+> 未实现：subagents（`EventSubagent` 内核尚未发出）、compaction_update、Registry 清单。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
 > 本文只记录**实现需要**的部分，不复制整份规范；字段语义以官方 schema 为准。
@@ -127,13 +127,14 @@
 | --- | --- |
 | `end_turn` | 正常收尾（`Outcome.Err == nil`） |
 | `cancelled` | `Outcome.Interrupted()`（用户 `session/cancel`、桌面停止、会话被删） |
-| `max_tokens` | 最后一步 `finish_reason` 为 `length`/`max_tokens`（P1 补字段） |
+| `max_tokens` | 最后一步 `finish_reason` 为 `length`/`max_tokens`/`max_output_tokens` |
 | `max_turn_requests` | 步数上限硬停（当前是软提醒，**暂不会出现**） |
-| `refusal` | 模型明确拒答（`finish_reason == "refusal"`，P1） |
+| `refusal` | 模型明确拒答（`finish_reason == "refusal"`） |
 
-> 现状：`TurnFinishedPayload.Status` 只有 `completed/error/cancelled`，
-> 区分不出 `max_tokens`/`refusal`。P1 在 `TurnFinishedPayload` 增加
-> `StopReason string`（由 loop 在收尾时写入），ACP 侧直接透传。
+> 实现：`StepUsage.FinishReason` 记录每步的供应商结束原因，
+> `TurnFinishedPayload.StopReason` 由 loop 从最后一步推导（只给
+> `max_tokens`/`refusal` 两个值，其余留空按 `end_turn` 处理）。
+> 未知词一律按正常结束——兼容端点会自创取值，把未知词当异常会误报。
 
 ---
 
@@ -289,7 +290,9 @@ result: { sessionId, modes?, configOptions? }
 | `tool.end` | `tool_call_update`（`completed`/`failed` + `content[]`） | 见 §5 |
 | `turn.finished` | 无（由 `session/prompt` 响应承载） | 只记录 stopReason |
 | `model.step` | `usage_update`（P1） | `used`/`size` 来自 `StepUsage` |
-| `context.compacted` | `notice`（P2） | 需 `session.notices` |
+| `context.compacting` | `notice`（started/completed/failed） | 需 `session.notices`；skipped/retrying 不发 |
+| `stream.discarded` | `notice`（输出中断，正在重试） | 需 `session.notices` |
+| `model.retrying` | `notice`（模型请求重试中） | 需 `session.notices` |
 | `permission.asked` | 由 broker 直接发 `session/request_permission` | 不走投影 |
 | `question.asked` | `elicitation/create`（表单） | 需 `elicitation.form`；不支持时按「忽略」收口 |
 | `subagent` | `subagent_update`（P2） | 需 `subagents` |
@@ -573,7 +576,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P1-5 ✅ | `session/load` 历史回放 | 回放顺序与内容一致 |
 | P1-6 ✅ | `usage_update` | used/size 与 `StepUsage` 一致 |
 | P1-7 ✅ | `plan` 更新（TodoWrite） | 全量替换语义 |
-| P1-8 ⬜ | `stopReason` 细分（内核补 `StopReason`） | max_tokens/refusal |
+| P1-8 ✅ | `stopReason` 细分（`StepUsage.FinishReason` + `TurnFinishedPayload.StopReason`） | max_tokens/refusal |
 
 ### P2 — 完整
 
@@ -583,7 +586,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P2-2 ✅ | per-session MCP 注入（`SetSessionMCPServers` + 合并视图 + 同名覆盖） |
 | P2-3 ✅ | `elicitation/create`（AskUserQuestion → 表单，答案按问题原文回填） |
 | P2-4 | `subagent_update` / `session_message` |
-| P2-5 | `notice`（压缩/断流/后台唤醒） |
+| P2-5 ✅ | `notice`（压缩/断流/模型重试；需 `session.notices`） |
 | P2-6 | `compaction_update` |
 | P2-7 | ACP Registry 清单 + 认证 |
 
