@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,56 @@ func TestSettingsWorktrees_RendersEntries(t *testing.T) {
 		if _, ok := tt.Find(text); !ok {
 			t.Errorf("settings worktrees should render %q", text)
 		}
+	}
+}
+
+// TestSettingsWorktrees_ScrollsToLastEntry 回归「Worktrees 页滚不动」。
+//
+// 旧实现把 ScrollArea 塞进一个没有尺寸约束的列里，滚动区拿不到可视高度，
+// 整页滚不动，条目一多就看不到后面的行。改用 settingsScrollBody 后，
+// 滚到底应能看到最后一条。
+func TestSettingsWorktrees_ScrollsToLastEntry(t *testing.T) {
+	withTempHome(t)
+	app := NewChatApp(nil, nil, nil, nil)
+	app.OpenSettings(SettingsSectionWorktrees)
+
+	entries := make([]WorktreeEntry, 0, 30)
+	for i := 0; i < 30; i++ {
+		entries = append(entries, WorktreeEntry{
+			Path:        fmt.Sprintf("/tmp/worktrees/hash/%02d/CoFellow", i),
+			ProjectName: "CoFellow",
+			RepoName:    "CoFellow",
+			Bucket:      fmt.Sprintf("%02d", i),
+			Branch:      fmt.Sprintf("feat/branch-%02d", i),
+			Head:        "abc1234",
+			TaskCount:   1,
+			TaskID:      fmt.Sprintf("sess_%02d", i),
+			TaskTitle:   fmt.Sprintf("任务标题 %02d", i),
+			Size:        1 << 20,
+		})
+	}
+	app.mu.Lock()
+	app.WorktreeManagerLoaded = true
+	app.WorktreeManagerEntries = entries
+	app.mu.Unlock()
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	// 多滚几帧，确保到达滚动上限而不是只滚了一屏。
+	for i := 0; i < 30; i++ {
+		tt.Move(590, 400)
+		tt.Scroll(590, 400, 0, 300)
+		tt.Frame()
+	}
+
+	last, ok := tt.Find("任务标题 29")
+	if !ok {
+		t.Fatalf("滚到底后仍看不到最后一条 worktree")
+	}
+	_, panelH := settingsPanelSize(1180, 800)
+	panelBottom := (800-panelH)/2 + panelH
+	if last.Y+last.H > panelBottom-settingsPagePadding {
+		t.Fatalf("最后一条被裁切：底边 %.1f，面板底边 %.1f（至少应留 %.0f 内边距）",
+			last.Y+last.H, panelBottom, settingsPagePadding)
 	}
 }

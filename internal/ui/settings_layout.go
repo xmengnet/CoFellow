@@ -102,6 +102,23 @@ func settingsPanel(c *ui.Context, tk *theme.Tokens, body func()) {
 		Border(1, tk.BorderSecondary).Clip().Children(body)
 }
 
+// settingsListCard 统一的列表卡片：圆角描边容器 + 可选表头 + 行内容。
+//
+// 设置页里所有「一列可扫读的条目」（项目 / 归档 / worktree / 导入项目树）都走
+// 这一套容器，避免有的页面用独立灰底卡片、有的用描边列表。header 非 nil 时渲染
+// 一条带底部分隔线的常驻表头（标题 / 统计 / 刷新）；body 内由调用方用
+// settingsCardDivider 分隔各行。
+func settingsListCard(c *ui.Context, tk *theme.Tokens, header func(), body func()) {
+	settingsPanel(c, tk, func() {
+		if header != nil {
+			ui.Row(c).FillWidth().MinHeight(44).Padding(0, settingsRowPaddingX).
+				AlignItems(ui.Center).Gap(10).Children(header)
+			settingsCardDivider(c, tk)
+		}
+		body()
+	})
+}
+
 // settingsPopoverStyle 设置页浮层的尺寸与间距。
 type settingsPopoverStyle struct {
 	Width     float32

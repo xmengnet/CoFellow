@@ -536,34 +536,41 @@ func (app *ChatApp) renderWorktreeManager(c *ui.Context, tk *theme.Tokens) {
 			}
 
 			ui.Scroll(c).Vertical().MaxHeight(420).FillWidth().Children(func() {
-				app.renderWorktreeGroups(c, tk, app.WorktreeManagerEntries)
+				settingsListCard(c, tk, nil, func() {
+					app.renderWorktreeGroups(c, tk, app.WorktreeManagerEntries)
+				})
 			})
 		})
 	})
 	_ = choice.Switch
 }
 
-// renderWorktreeGroups 渲染按项目分组的 worktree 列表（不含滚动容器）。
+// renderWorktreeGroups 渲染按项目分组的 worktree 列表（不含滚动容器与卡片外壳）。
 //
-// 弹窗与设置页共用：分组规则、行内容、删除确认都只在这里维护一份。
+// 弹窗与设置页共用：分组规则、行内容、删除确认都只在这里维护一份。调用方负责
+// 用 settingsListCard 包一层描边卡片；这里只铺「组头 + 行 + 分隔线」。
 func (app *ChatApp) renderWorktreeGroups(c *ui.Context, tk *theme.Tokens, entries []WorktreeEntry) {
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		for _, group := range groupWorktreeEntries(entries) {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					display.Text(c, group.Name, display.TextProps{
-						FontSize: FontBody, Strong: true, Rows: 1,
-					})
-					display.Text(c, locales.WorktreeGroupCount(len(group.Entries)), display.TextProps{
-						Type: display.TextSecondary, FontSize: FontCaption,
-					})
-				})
-				for _, entry := range group.Entries {
-					app.renderWorktreeRow(c, tk, entry)
-				}
-			})
+	groups := groupWorktreeEntries(entries)
+	for gi, group := range groups {
+		if gi > 0 {
+			settingsCardDivider(c, tk)
 		}
-	})
+		// 组头：项目名 + 数量，作为卡片内的分区标题。
+		ui.Row(c).FillWidth().Padding(10, settingsRowPaddingX).AlignItems(ui.Center).Gap(6).Children(func() {
+			display.Text(c, group.Name, display.TextProps{
+				FontSize: FontSmall, Strong: true, Type: display.TextSecondary, Rows: 1,
+			})
+			display.Text(c, locales.WorktreeGroupCount(len(group.Entries)), display.TextProps{
+				Type: display.TextSecondary, FontSize: FontCaption,
+			})
+		})
+		for i, entry := range group.Entries {
+			if i > 0 {
+				settingsCardDivider(c, tk)
+			}
+			app.renderWorktreeRow(c, tk, entry)
+		}
+	}
 }
 
 // worktreeSmallButton 是管理列表里的紧凑文字按钮。
@@ -607,9 +614,14 @@ func (app *ChatApp) openWorktreeTask(entry WorktreeEntry) {
 }
 
 // renderWorktreeRow 渲染一行 worktree：标题、分支、路径、操作与删除确认。
+//
+// 行本身不再自带灰底卡片，而是列表卡片内的一行：悬停高亮，行间由调用方插分隔线。
 func (app *ChatApp) renderWorktreeRow(c *ui.Context, tk *theme.Tokens, entry WorktreeEntry) {
-	ui.Column(c).FillWidth().Padding(8, 10).Radius(tk.BorderRadius).
-		Background(tk.FillTertiary).Gap(3).Children(func() {
+	row := ui.Column(c).FillWidth().Padding(10, settingsRowPaddingX).Gap(3)
+	if row.Hovered() {
+		row.Background(tk.FillTertiary)
+	}
+	row.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			title := entry.TaskTitle
 			if title == "" {
