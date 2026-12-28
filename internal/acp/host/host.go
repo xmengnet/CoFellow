@@ -161,8 +161,16 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 			rt.SetModelForSession(sessionID, providerID, modelID, reasoning)
 		},
 
-		SessionMode:        func(sessionID string) string { return sessionMode(rt, sessionID) },
-		SetMode:            func(sessionID, mode string) { rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode)) },
+		SessionMode: func(sessionID string) string { return sessionMode(rt, sessionID) },
+		SetMode: func(sessionID, mode string) {
+			rt.SetPermissionModeFor(sessionID, permission.ParseMode(mode))
+			// 持久化到会话记录：session/load 重开时要恢复档位。
+			// 与桌面端 selectPermissionModeForTarget 同一口径。
+			if sess := loadSession(rt, sessionID); sess != nil {
+				sess.PermissionMode = mode
+				_ = rt.SessStore.SaveSession(sess)
+			}
+		},
 		SessionPlanEnabled: func(sessionID string) bool { return sessionPlanEnabled(rt, sessionID) },
 		SetPlanEnabled:     func(sessionID string, enabled bool) { setSessionPlanEnabled(rt, sessionID, enabled) },
 
@@ -258,6 +266,14 @@ func reasoningLevels(rt *agent.Runtime, sessionID string) []string {
 }
 
 func sessionMode(rt *agent.Runtime, sessionID string) string {
+	// 先读实时权限服务：SetMode 只改内存态，会话记录要等下一次落盘。
+	// 只读会话记录的话，客户端刚切完档位、下一次 configOptions 又报回旧值，
+	// 表现为「改了没反应」。
+	if rt != nil && rt.Permission != nil {
+		if m := rt.Permission.ModeFor(sessionID); m != "" {
+			return string(m)
+		}
+	}
 	sess := loadSession(rt, sessionID)
 	if sess == nil || strings.TrimSpace(sess.PermissionMode) == "" {
 		return string(permission.ModeGuarded)

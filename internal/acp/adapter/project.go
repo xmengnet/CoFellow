@@ -104,6 +104,20 @@ func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
 		}
 		a.handleQuestionAsked(st, p)
 
+	case types.EventPlanApprovalAsked:
+		var p types.PlanApprovalAskedPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.handlePlanApprovalAsked(st, p)
+
+	case types.EventPlanApprovalSettled:
+		var p types.InteractionSettledPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.cancelElicitation(p.RequestID)
+
 	case types.EventQuestionSettled:
 		var p types.InteractionSettledPayload
 		if ev.DecodePayload(&p) != nil {
