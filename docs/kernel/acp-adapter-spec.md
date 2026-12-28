@@ -5,7 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：`session_message`（子代理正文流）、ACP Registry 清单（需认证能力）。
+> 未实现：`session_message`（子代理正文流）、ACP Registry manifest（认证能力已具备）。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
 > 本文只记录**实现需要**的部分，不复制整份规范；字段语义以官方 schema 为准。
@@ -33,7 +33,7 @@
 | ACP **Client** 侧（CoFellow 驱动 Claude Code / Gemini CLI） | 独立能力，另立项目。 |
 | `fs/read_text_file` / `fs/write_text_file` / `terminal/*` 委托 | 规范允许 Agent 自行执行 IO；我们已有完整工具链。**不实现**，但要在 `initialize` 里如实声明（不声明即视为不支持）。 |
 | HTTP / WebSocket 传输 | 规范只定义了 stdio；其余仍在 RFD。 |
-| ACP Registry 上架 | 需要认证能力；P2 再评估。 |
+| ACP Registry 上架 | 认证能力已具备（见 §7.5），还差 registry manifest。 |
 
 ---
 
@@ -84,7 +84,9 @@
 | `session/close` | C→A | `sessionId` | `{}`（幂等） | `sessionCapabilities.close` | P2 |
 | `session/resume` | C→A | `sessionId`、`cwd`、`mcpServers` | `{}`（**不回放**） | `sessionCapabilities.resume` | P2 |
 | `session/options` | C→A | `cwd` | `configOptions` | `sessionCapabilities.options` | P2 |
-| `authenticate` / `logout` | C→A | `methodId` | `{}` | `auth.logout` | 不做 |
+| `auth/status` | C→A | — | `{state, accounts?}` | `auth.status` | ✅ |
+| `authenticate` | C→A | `methodId` | `{}` | 仅 `agent` 类型方法 | ✅（只广告 terminal，故一律拒绝） |
+| `logout` | C→A | — | `{}` | `auth.logout` | ✅ |
 | `fs/*` / `terminal/*` | A→C | — | — | 客户端能力 | 不做（Agent 自行执行 IO） |
 | `elicitation/create` | A→C | `mode`、`message`、`requestedSchema` | `{action, content?}` | `elicitation.form` | P2 ✅ |
 
@@ -478,6 +480,47 @@ ACP 的 `allow_always` 是**客户端侧记忆**（客户端下次可能不再�
 - `plan` → `plan.Controller.SetEnabled`
 - 返回**完整** `configOptions`（规范要求）
 
+### 7.5 认证
+
+CoFellow 是本地 Agent，没有账号体系。「登录」的实质是把模型凭据写进本机配置，
+所以只提供 **terminal** 类型的认证方式：
+
+```json
+{
+  "id": "cofellow-login",
+  "name": "登录 CoFellow",
+  "description": "在终端里选择模型供应商并填写 API Key",
+  "type": "terminal",
+  "args": ["--login"]
+}
+```
+
+客户端（Zed 等）会另起一个交互进程跑 `cofellow-acp --login`，退出码 0 表示成功，
+然后重连并重新 `initialize`。规范要求 terminal 方法只在客户端声明
+`clientCapabilities.auth.terminal` 时才可广告——没声明时 `authMethods` 为空。
+
+**`--login` 流程**：列供应商（已配置的在前，内置目录补齐在后）→ 选一个 →
+填 API Key（`term.ReadPassword` 关回显；本地端点跳过）→ 选模型 → 写配置。
+自定义端点走「0) 自定义」，手填 Base URL + 模型 ID。
+
+**`auth/status` 判定**：
+
+| 情况 | state |
+| --- | --- |
+| 解析不出可用对话模型 | `unauthenticated` |
+| 解析出模型、无 API Key、Base URL 是本机 | `not_required`（本地模型） |
+| 解析出模型、无 API Key、Base URL 是远程 | `unauthenticated`（请求必然失败） |
+| 解析出模型且有 Key | `authenticated`（只表示已配置，不保证有效） |
+
+**闸门**：`session/new` 在 `unauthenticated` 时返回 `-32000`，客户端据此弹登录入口。
+不拦的话用户会看到一个「能发消息但永远失败」的会话。
+
+**`logout`**：清掉当前供应商的 API Key 并推 `auth/status_update`。本地模型不受影响。
+
+**`authenticate`**：我们只广告 terminal 方法，而规范明确禁止客户端对 terminal
+方法调用 `authenticate`（必须自己跑登录进程），所以这里一律回 `-32602` 并给出
+可操作提示。
+
 ### 7.2 `modes`（兼容保留）
 
 `modes: {currentModeId, availableModes[]}` 与 `mode` 配置项同源。
@@ -588,7 +631,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P2-4 ✅ | `subagent_update`：内核把 `SubagentEvent` 镜像进父轮次 sink（`SpawnOptions.ParentSink`），适配层映射 started→running / finished→idle+stopReason。`session_message`（子代理正文）未做 |
 | P2-5 ✅ | `notice`（压缩/断流/模型重试；需 `session.notices`） |
 | P2-6 ✅ | `compaction_update`（有 `session.compaction` 时走结构化时间线，否则退化为 notice） |
-| P2-7 | ACP Registry 清单 + 认证 |
+| P2-7 ◐ | 认证已实现（terminal 登录 + auth/status + logout）；Registry manifest 待做 |
 
 ---
 

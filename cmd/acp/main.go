@@ -9,6 +9,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"liyp.cc/cofellow/internal/acp"
 	"liyp.cc/cofellow/internal/acp/adapter"
@@ -37,23 +40,32 @@ func main() {
 }
 
 func run() int {
-	// 先把真正的 stdout 留给协议，再把 os.Stdout 指向 stderr。
-	// 顺序不能反：反了就拿不到协议出口了。
-	protoOut := os.Stdout
-	os.Stdout = os.Stderr
-
 	fs := flag.NewFlagSet("cofellow-acp", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cwd := fs.String("cwd", "", "工作目录（默认进程当前目录）")
 	showVersion := fs.Bool("version", false, "打印版本后退出")
+	login := fs.Bool("login", false, "在终端里配置模型供应商与 API Key 后退出")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
+
+	// 这两个模式是给人看的，需要真 stdout，必须在协议重定向之前处理。
 	if *showVersion {
-		// 版本查询是给人看的，此时还没开始协议，直接写真正的 stdout。
-		fmt.Fprintf(protoOut, "cofellow-acp %s\n", buildinfo.DisplayVersion())
+		fmt.Fprintf(os.Stdout, "cofellow-acp %s\n", buildinfo.DisplayVersion())
 		return 0
 	}
+	if *login {
+		if err := runLogin(newLoginIO(os.Stdin, os.Stdout, readSecretFromTerminal)); err != nil {
+			fmt.Fprintf(os.Stderr, "cofellow-acp: 登录失败：%v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	// 协议模式：先把真正的 stdout 留给协议，再把 os.Stdout 指向 stderr。
+	// 顺序不能反：反了就拿不到协议出口了。
+	protoOut := os.Stdout
+	os.Stdout = os.Stderr
 
 	logf := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "cofellow-acp: "+format+"\n", args...)
@@ -394,4 +406,33 @@ func loadSession(rt *agent.Runtime, sessionID string) *session.Session {
 		return nil
 	}
 	return sess
+}
+
+// readSecretFromTerminal 读一行不回显的输入（API Key）。
+//
+// 三种情况都要能跑：
+//   - 真终端：term.ReadPassword 关回显；
+//   - 管道/脚本：ReadPassword 会失败，退化为普通读取；
+//   - 输入已被 bufio 缓冲（粘贴或管道一次写入多行）：直接读缓冲，
+//     否则 ReadPassword 会等一个永远不会来的新输入。
+func readSecretFromTerminal(prompt string, r *bufio.Reader) (string, error) {
+	fmt.Fprint(os.Stdout, prompt)
+	if r.Buffered() > 0 {
+		line, err := r.ReadString('\n')
+		fmt.Fprintln(os.Stdout)
+		if err != nil && line == "" {
+			return "", err
+		}
+		return strings.TrimSpace(line), nil
+	}
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stdout)
+	if err == nil {
+		return string(b), nil
+	}
+	line, rerr := r.ReadString('\n')
+	if rerr != nil && line == "" {
+		return "", rerr
+	}
+	return strings.TrimSpace(line), nil
 }

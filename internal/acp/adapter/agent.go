@@ -126,6 +126,9 @@ func (a *Agent) Register() {
 	a.conn.Handle("session/set_mode", a.requireInit(a.handleSetMode))
 	a.conn.Handle("session/set_config_option", a.requireInit(a.handleSetConfigOption))
 	a.conn.Handle("session/options", a.requireInit(a.handleSessionOptions))
+	a.conn.Handle("auth/status", a.requireInit(a.handleAuthStatus))
+	a.conn.Handle("authenticate", a.requireInit(a.handleAuthenticate))
+	a.conn.Handle("logout", a.requireInit(a.handleLogout))
 
 	a.conn.HandleNotify("session/cancel", a.handleCancel)
 	a.conn.HandleNotify("$/cancel_request", a.handleCancelRequest)
@@ -282,7 +285,7 @@ func (a *Agent) handleInitialize(_ context.Context, params json.RawMessage) (any
 			Title:   "CoFellow",
 			Version: a.version(),
 		},
-		AuthMethods: []acp.AuthMethod{},
+		AuthMethods: a.authMethods(),
 	}, nil
 }
 
@@ -302,6 +305,12 @@ func (a *Agent) agentCapabilities() acp.AgentCapabilities {
 			Title:   &struct{}{},
 			Options: &struct{}{},
 		},
+		// 认证：status 让客户端在开会话前就能问「要不要登录」，
+		// logout 让用户能主动结束已认证状态。
+		Auth: &acp.AgentAuthCapabilities{
+			Logout: &struct{}{},
+			Status: &struct{}{},
+		},
 	}
 }
 
@@ -317,6 +326,11 @@ func (a *Agent) handleSessionNew(ctx context.Context, params json.RawMessage) (a
 	cwd, rerr := normalizeCwd(req.Cwd)
 	if rerr != nil {
 		return nil, rerr
+	}
+	// 没有可用模型时不能开会话：规范允许 session/new 返回 auth_required，
+	// 客户端据此弹出登录入口。不拦的话用户会看到一个「能发消息但永远失败」的会话。
+	if state, _ := a.authState(); state == acp.AuthUnauthenticated {
+		return nil, acp.ErrAuthRequired("尚未配置模型：请在 CoFellow 桌面端配置，或在终端运行 cofellow-acp --login")
 	}
 	if a.cfg.Service == nil {
 		return nil, acp.ErrInternal("服务层未接线")

@@ -219,8 +219,10 @@ func (c *testClient) initialize(t *testing.T) acp.InitializeResponse {
 	if rerr := c.conn.CallInto(context.Background(), "initialize", acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersion,
 		ClientCapabilities: acp.ClientCapabilities{
-			// 与真实编辑器一致：声明表单式 elicitation（AskUserQuestion 要用）。
+			// 与真实编辑器一致：声明表单式 elicitation（AskUserQuestion 要用）
+			// 与终端认证（登录流程要用）。
 			Elicitation: &acp.ElicitationCapabilities{Form: &struct{}{}},
+			Auth:        &acp.AuthCapabilities{Terminal: true},
 		},
 		ClientInfo: &acp.Implementation{Name: "test-client", Version: "1.0"},
 	}, &resp); rerr != nil {
@@ -832,5 +834,55 @@ func TestE2E_QuestionDeclinedWhenClientDeclines(t *testing.T) {
 	defer mu.Unlock()
 	if !declined {
 		t.Fatal("客户端 decline 应让内核记为「忽略」")
+	}
+}
+
+func TestE2E_AuthFlow(t *testing.T) {
+	// 未配置模型时：initialize 广告 terminal 认证方式，session/new 回 -32000；
+	// 配置好之后同一个客户端能正常开会话。
+	isolateConfig(t)
+	saveConfig(t, configRemoteWithoutKey())
+
+	runner := &scriptRunner{}
+	client, _, _, _ := newE2EWithService(t, runner)
+
+	init := client.initialize(t)
+	if init.AgentCapabilities.Auth == nil || init.AgentCapabilities.Auth.Status == nil {
+		t.Fatalf("未声明 auth.status：%+v", init.AgentCapabilities.Auth)
+	}
+	if len(init.AuthMethods) != 1 || init.AuthMethods[0].Type != acp.AuthTypeTerminal {
+		t.Fatalf("authMethods 错误：%+v", init.AuthMethods)
+	}
+
+	// 未认证：session/new 必须回 -32000，客户端据此弹登录入口。
+	_, rerr := client.conn.Call(context.Background(), "session/new", acp.SessionNewRequest{
+		Cwd: t.TempDir(), MCPServers: []acp.MCPServer{},
+	})
+	if rerr == nil || rerr.Code != acp.CodeAuthRequired {
+		t.Fatalf("未认证时 session/new 应回 -32000，实际 %+v", rerr)
+	}
+
+	// auth/status 必须可读且不报 -32000（规范硬要求）。
+	var status acp.AuthStatusResponse
+	if rerr := client.conn.CallInto(context.Background(), "auth/status", nil, &status); rerr != nil {
+		t.Fatalf("auth/status: %+v", rerr)
+	}
+	if status.State != acp.AuthUnauthenticated {
+		t.Fatalf("state = %q", status.State)
+	}
+
+	// 模拟用户在终端完成登录（写配置）。
+	saveConfig(t, configWith("https://api.example.com/v1", "sk-1"))
+
+	// 登录后同一个连接就能开会话（客户端会重连并重新 initialize，这里直接验状态）。
+	if rerr := client.conn.CallInto(context.Background(), "auth/status", nil, &status); rerr != nil {
+		t.Fatalf("auth/status: %+v", rerr)
+	}
+	if status.State != acp.AuthAuthenticated {
+		t.Fatalf("登录后 state = %q", status.State)
+	}
+	sess := client.newSession(t, t.TempDir())
+	if sess.SessionID == "" {
+		t.Fatal("登录后 session/new 应成功")
 	}
 }

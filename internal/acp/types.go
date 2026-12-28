@@ -794,3 +794,46 @@ func NewSubagentUpdate(sessionID, title, description, status, stopReason string)
 		State:         &SubagentState{Status: status, StopReason: stopReason},
 	}
 }
+
+// ─────────────────────────────────────────────────────────────
+// 认证（authenticate / logout / auth/status）
+// ─────────────────────────────────────────────────────────────
+
+// 认证状态。
+const (
+	AuthAuthenticated   = "authenticated"
+	AuthUnauthenticated = "unauthenticated"
+	AuthNotRequired     = "not_required"
+	AuthUnknown         = "unknown"
+)
+
+// 认证方式类型。
+const (
+	AuthTypeAgent    = "agent"
+	AuthTypeTerminal = "terminal"
+)
+
+// AuthAccount 是 Agent 已配置的账号（只用于展示）。
+type AuthAccount struct {
+	Label        string `json:"label"`
+	Active       bool   `json:"active,omitempty"`
+	Email        string `json:"email,omitempty"`
+	Organization string `json:"organization,omitempty"`
+}
+
+// AuthStatusResponse 是 auth/status 的响应。
+type AuthStatusResponse struct {
+	State    string        `json:"state"`
+	Accounts []AuthAccount `json:"accounts,omitempty"`
+}
+
+// AuthStatusUpdate 是 auth/status_update 通知的负载。
+type AuthStatusUpdate struct {
+	State    string        `json:"state"`
+	Accounts []AuthAccount `json:"accounts,omitempty"`
+}
+
+// AuthenticateRequest 是 authenticate 请求参数。
+type AuthenticateRequest struct {
+	MethodID string `json:"methodId"`
+}
