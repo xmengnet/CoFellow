@@ -84,6 +84,9 @@ func (a *Agent) startChildProjection(parent *sessionState, p types.SubagentEvent
 
 	go func() {
 		defer sub.Close()
+		// 自己清理登记：子代理的 finished 事件可能早于子会话的
+		// turn.finished 到达，不能在那时就 cancel（会截断最后一段输出）。
+		defer a.children.stop(p.AgentID)
 		// 子会话有自己的会话状态：messageId、工具卡表都按它隔离。
 		child := newSessionState(p.ChildSessionID, "")
 		myTurn := ""
@@ -104,6 +107,9 @@ func (a *Agent) startChildProjection(parent *sessionState, p types.SubagentEvent
 					}
 				}
 				a.project(child, ev)
+				if ev.Kind == types.EventTurnFinished {
+					return
+				}
 			}
 		}
 	}()

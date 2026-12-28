@@ -40,7 +40,8 @@ func (a *Agent) handleSubagentEvent(st *sessionState, p types.SubagentEventPaylo
 		a.startChildProjection(st, p)
 	case "finished":
 		a.sendUpdate(st, acp.NewSubagentUpdate(id, p.Description, p.Description, acp.SubagentIdle, subagentStopReason(p.Status)))
-		a.stopChildProjection(p.AgentID)
+		// 不在这里停投影：子会话的 turn.finished 可能还没到，
+		// 立刻 cancel 会截断最后一段输出。投影器自己在 turn.finished 时退出。
 	}
 }
 
