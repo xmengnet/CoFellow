@@ -28,6 +28,12 @@ import (
 
 // Screen 是一个内联渲染器实例。
 type Screen struct {
+	// mu 保护渲染状态。
+	//
+	// 渲染在独立 goroutine 里跑，而 Invalidate 由输入 goroutine 调用
+	// （Ctrl+L、主题切换）。不加锁就是数据竞争（-race 可复现）。
+	mu sync.Mutex
+
 	out      Terminal
 	width    int
 	height   int
@@ -38,6 +44,8 @@ type Screen struct {
 	viewportTop int
 	// maxLines 是历史上渲染过的最大行数，用来判断内容是否缩短。
 	maxLines int
+	// forceClear 表示下一帧必须先清屏（Invalidate 置位）。
+	forceClear bool
 	// debug 是可选诊断输出（COFELLOW_TUI_DEBUG=1 时打开）。
 	debugOnce sync.Once
 	debugFile *os.File
@@ -62,6 +70,8 @@ func NewScreen(out Terminal) *Screen {
 // 首帧缓存还是默认的 80x24，按它排版会让第一屏在窄终端上错位；
 // 窗口 resize 后也会有一帧用旧宽度。
 func (s *Screen) Size() (width, height int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	width, height = s.out.Size()
 	if width <= 0 {
 		width = 80
@@ -98,6 +108,9 @@ func (s *Screen) Render(lines []string) (full bool) {
 // 不把它移回输入框，用户敲的字和输入法的候选/预编辑就会落在状态栏上——
 // 表现为「输入内容不显示」「状态栏文字被覆盖」。
 func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	width, height := s.out.Size()
 	if width <= 0 {
 		width = 80
@@ -128,7 +141,9 @@ func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool)
 	switch {
 	case !s.rendered || sizeChanged:
 		s.width, s.height = width, height
-		s.fullRender(&frame, lines, height, sizeChanged)
+		clear := sizeChanged || s.forceClear
+		s.forceClear = false
+		s.fullRender(&frame, lines, height, clear)
 		full = true
 
 	default:
@@ -146,14 +161,21 @@ func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool)
 			full = true
 
 		case firstChanged >= len(lines):
-			// 全部是删除：清掉多出来的行，不需要滚屏。
-			s.clearTail(&frame, len(lines), prevViewportTop, height)
+			// 全部是删除：光标在末行，直接清尾部。
+			s.clearTail(&frame, len(s.prev)-1, len(s.prev), len(lines), height)
 			s.prev = lines
 			s.viewportTop = viewportTop
 
 		default:
 			// 常规差量：只在视口内重写受影响的行。
+			// diffRender 会把 s.prev 换成新内容，先记下旧长度。
+			prevLen := len(s.prev)
 			s.diffRender(&frame, lines, firstChanged, lastChanged, prevViewportTop, height)
+			// 内容变短时 diffRender 的循环上界是 len(lines)，清不到尾部——
+			// 补一次 clearTail，否则补全菜单关闭/浮层消失后底部会残留旧行。
+			if len(lines) < prevLen {
+				s.clearTail(&frame, len(lines)-1, prevLen, len(lines), height)
+			}
 		}
 	}
 
@@ -204,16 +226,19 @@ func (s *Screen) debugf(format string, args ...any) {
 	fmt.Fprintf(s.debugFile, format+"\n", args...)
 }
 
-// clampLines 把超过 width 列的行截断到 width。
+// clampLines 归一化每一行：展开制表符，并把超过 width 列的行截断。
 //
-// 只在真的超宽时才复制切片，正常帧零分配。
+// 制表符必须展开：runewidth 把 \t 算 0 列，而终端按 tab stop（8 列）
+// 展开——含 tab 的工具输出/代码块会让整块宽度算错，进而折行、错位。
+//
+// 只在真的需要时才复制切片，正常帧零分配。
 func clampLines(lines []string, width int) []string {
 	if width <= 0 {
 		return lines
 	}
 	need := false
 	for _, l := range lines {
-		if StringWidth(l) > width {
+		if strings.ContainsRune(l, '\t') || StringWidth(l) > width {
 			need = true
 			break
 		}
@@ -223,13 +248,48 @@ func clampLines(lines []string, width int) []string {
 	}
 	out := make([]string, len(lines))
 	for i, l := range lines {
-		if StringWidth(l) > width {
-			out[i] = truncateStyled(l, width)
-		} else {
-			out[i] = l
+		if strings.ContainsRune(l, '\t') {
+			l = expandTabs(l)
 		}
+		if StringWidth(l) > width {
+			l = truncateStyled(l, width)
+		}
+		out[i] = l
 	}
 	return out
+}
+
+// expandTabs 把制表符展开成空格，对齐到 8 列的 tab stop。
+//
+// 与终端行为一致：tab 前进到下一个 8 的倍数。ANSI 序列不占列，
+// 但会打断「当前列」的连续性——这里按可见宽度累计，够用。
+func expandTabs(s string) string {
+	if !strings.ContainsRune(s, '\t') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	col := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			n := ansiSeqLen(s[i:])
+			b.WriteString(s[i : i+n])
+			i += n
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == '\t' {
+			pad := 8 - col%8
+			b.WriteString(strings.Repeat(" ", pad))
+			col += pad
+			i += size
+			continue
+		}
+		b.WriteRune(r)
+		col += runewidth.RuneWidth(r)
+		i += size
+	}
+	return b.String()
 }
 
 // truncateStyled 按显示宽度截断，保留 ANSI 序列并在末尾补 Reset。
@@ -344,9 +404,8 @@ func diffLines(prev, next []string) (first, last int) {
 // clear=true 时先清屏再画，因为之前的行已经错位，只能重来。
 func (s *Screen) fullRender(b *strings.Builder, lines []string, height int, clear bool) {
 	if clear {
-		// 清屏 + 清回滚区：尺寸变化后旧内容全部作废。
+		// 只清屏幕，不动 scrollback：那是用户的历史，清掉不可恢复。
 		b.WriteString(ClearScreen)
-		b.WriteString("\x1b[3J")
 		b.WriteString(CursorHome)
 	} else {
 		// 首帧：光标可能停在上一行末尾（横幅刚打完），先回车再写。
@@ -377,33 +436,40 @@ func (s *Screen) fullRender(b *strings.Builder, lines []string, height int, clea
 //
 // 不能靠滚动，因为滚动会把旧内容推进 scrollback，
 // 用户往上翻会看到已经删除的内容。
-func (s *Screen) clearTail(b *strings.Builder, newLen, prevViewportTop, height int) {
-	extra := len(s.prev) - newLen
+// clearTail 清掉 [newLen, len(prev)) 这些多出来的行。
+//
+// fromLine 是**当前光标所在行**（调用方保证）。要清的行在新内容末行
+// （newLen-1）之下，所以先上移到 newLen-1，再逐行下移清掉。
+//
+// 方向很容易写反：光标在末行、要清的是它上面那几行，所以是「上移」。
+// 写反的后果是旧行根本没清（内容变短后屏幕上还留着旧内容），
+// 且记账不更新，下一帧光标从错误位置起算。
+func (s *Screen) clearTail(b *strings.Builder, fromLine, prevLen, newLen, height int) {
+	extra := prevLen - newLen
 	if extra <= 0 {
 		return
 	}
-	// 多出来的行如果超过一屏，直接重画（清不完也看不见意义）。
+	// 超过一屏的部分已经在 scrollback 里，清不到；只清屏幕内的。
 	if extra > height {
-		s.fullRender(b, s.prev[:newLen], height, true)
-		return
+		extra = height
 	}
-	// 光标当前在上一帧的最后一行；先回到新内容的最后一行。
-	moveDown := extra - 1
-	if moveDown > 0 {
-		b.WriteString(CursorMoveDown(moveDown))
+	// 先移到新内容的末行。
+	if up := fromLine - (newLen - 1); up > 0 {
+		b.WriteString(CursorMoveUp(up))
 	}
 	b.WriteString(CarriageRet)
 	for i := 0; i < extra; i++ {
+		b.WriteString(CursorDown)
+		b.WriteString(CarriageRet)
 		b.WriteString(ClearLine)
-		if i < extra-1 {
-			b.WriteString(CursorDown)
-			b.WriteString(CarriageRet)
-		}
 	}
-	// 回到新的末行。
-	if extra > 1 {
-		b.WriteString(CursorMoveUp(extra - 1))
+	// 回到新内容的末行。
+	if extra > 0 {
+		b.WriteString(CursorMoveUp(extra))
 	}
+	b.WriteString(CarriageRet)
+	s.cursorLine = newLen - 1
+	s.cursorCol = 0
 }
 
 // diffRender 重写 [firstChanged, lastChanged] 这些行。
@@ -426,9 +492,13 @@ func (s *Screen) diffRender(b *strings.Builder, lines []string, firstChanged, la
 		// 清掉这一行后半截的旧内容。必须用 ClearToEnd：ClearLine 是清整行，
 		// 会把刚写进去的内容一起擦掉。
 		b.WriteString(ClearToEnd)
-		if i < lastChanged {
-			// 换到下一行：如果已经到屏幕底部，换行会让终端滚动，
-			// 这时新行会进入视口底部——与追加语义一致。
+		// 换到下一行：如果已经到屏幕底部，换行会让终端滚动，
+		// 这时新行会进入视口底部——与追加语义一致。
+		//
+		// 上界必须同时受 len(lines) 约束：内容变短时 lastChanged 会落在
+		// 新内容之外，多换一行会让光标停到「要清的那一行」上，
+		// 后续 clearTail 就会从下一行开始清，漏掉一行。
+		if i < lastChanged && i+1 < len(lines) {
 			b.WriteString(NewLine)
 		}
 	}
@@ -456,10 +526,15 @@ func (s *Screen) diffRender(b *strings.Builder, lines []string, firstChanged, la
 //
 // 用途：主题切换、终端被外部程序写乱（比如用户按了 Ctrl+L）。
 func (s *Screen) Invalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.rendered = false
 	s.prev = nil
 	s.cursorLine = 0
 	s.cursorCol = 0
+	// 必须清屏：只置 rendered=false 的话下一帧会从当前光标位置往下画，
+	// 旧内容留在上面（Ctrl+L 看起来像没生效）。
+	s.forceClear = true
 }
 
 // Finish 在退出时补一个换行，让 shell 提示符不粘在最后一行上。

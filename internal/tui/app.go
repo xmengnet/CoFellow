@@ -491,7 +491,13 @@ func wrapInputLine(line string, width, cursorCol int) (out []string, curLine, cu
 	for _, r := range line {
 		w := runewidth.RuneWidth(r)
 		if curW+w > width && curW > 0 {
+			// 光标正好落在换行点：它属于下一行的行首，不是本行末尾。
+			atBoundary := !placed && cursorCol == curW
 			flush()
+			if atBoundary {
+				curCol = 0
+				placed = true
+			}
 		}
 		if !placed && curW >= cursorCol {
 			curCol = curW

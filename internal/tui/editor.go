@@ -78,6 +78,11 @@ func (e *Editor) Insert(text string) {
 		return
 	}
 	// 粘贴的多行内容要拆成多行插入，而不是塞进一行。
+	//
+	// 必须先剥掉 \r：Windows 剪贴板是 \r\n，行内残留的 \r 会让终端
+	// 回到列 0，随后 ClearToEnd 把整行擦掉——粘贴后内容「消失」。
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
 	parts := strings.Split(text, "\n")
 	line := e.lines[e.row]
 	head := append([]rune{}, line[:e.col]...)

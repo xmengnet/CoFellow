@@ -378,3 +378,31 @@ func TestApp_TabInsertsNewlineWhenTyping(t *testing.T) {
 		t.Fatalf("Tab 应插入换行，实际 %q", got)
 	}
 }
+
+// TestWrapInputLine_CursorAtBoundary 光标正好落在换行点时属于下一行行首。
+//
+// 回归：此前会算成「下一行的第 5 列」，光标跑到行中间。
+func TestWrapInputLine_CursorAtBoundary(t *testing.T) {
+	out, line, col := wrapInputLine("abcdefghijklmno", 10, 10)
+	if len(out) != 2 {
+		t.Fatalf("应换行成 2 段：%q", out)
+	}
+	if line != 1 || col != 0 {
+		t.Fatalf("光标在换行点应落在 (1,0)，实际 (%d,%d)", line, col)
+	}
+}
+
+// TestEditor_PasteStripsCarriageReturn 粘贴 Windows 换行不能留下行内 \r。
+//
+// 行内 \r 会让终端回到列 0，随后 ClearToEnd 把整行擦掉——粘贴后内容「消失」。
+func TestEditor_PasteStripsCarriageReturn(t *testing.T) {
+	app, _ := newTestApp(t)
+	app.handleKey(Key{Paste: "hello\r\nworld"})
+
+	if got := app.EditorText(); got != "hello\nworld" {
+		t.Fatalf("粘贴结果 = %q，期望 hello\\nworld", got)
+	}
+	if strings.ContainsRune(app.EditorText(), '\r') {
+		t.Fatal("粘贴结果不应含 \\r")
+	}
+}
