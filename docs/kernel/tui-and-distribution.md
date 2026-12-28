@@ -216,6 +216,19 @@ type Terminal interface {
 | `service.Subscribe` / `SubscribeTurn` | 实时事件流 |
 | `svc.RespondPermission` / `RespondQuestions` / `RespondPlanApproval` | 审批与提问 |
 
+## 4.5 渲染不变量（2026-12-28 补）
+
+内联渲染器有三条必须同时成立的不变量，缺一条就会「看起来能用但实际不可用」：
+
+| 不变量 | 违反后的表现 | 守它的测试 |
+| --- | --- | --- |
+| **画完必须把光标放回输入框** | 敲的字与输入法预编辑写进状态栏（`~/VSCode/CoFellow` 变成 `~/VSCni h/CoFellow`），输入框看起来「不显示内容」 | `TestApp_Render_PositionsCursorInInput`、`TestScreen_RenderAt_PlacesCursor` |
+| **每行不得超过终端宽度** | 终端硬折行后，渲染器的「上移 N 行」算错，整块界面错位 | `TestApp_Render_LongInputWraps`、`TestWrap_CJKHardBreak` |
+| **ANSI 序列不得拆到两行** | 终端把后半截当普通字符打印（`\x1b[2m` → `\x1b[2` + `m`），屏幕上凭空多出字符 | `TestWrap_DoesNotSplitANSI` |
+
+另外 `Screen.Size()` 必须**实时问终端**，不能返回上一帧缓存：首帧缓存还是
+默认的 80x24，窄终端上第一屏就错位；resize 后也会有一帧用旧宽度。
+
 ## 5. 分发：GUI 与 CLI 分开装
 
 ### 5.1 命名（方案 A）
