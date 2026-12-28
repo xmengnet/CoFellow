@@ -29,6 +29,7 @@ import (
 	"liyp.cc/cofellow/internal/core/plan"
 	"liyp.cc/cofellow/internal/filecheckpoint"
 	"liyp.cc/cofellow/internal/session"
+	"liyp.cc/cofellow/internal/sessiontitle"
 )
 
 // Options 是 Run 的输入。
@@ -157,6 +158,8 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 		Models:          func() []adapter.ModelChoice { return modelChoices() },
 		SessionModel:    func(sessionID string) (string, string, string) { return sessionModel(rt, sessionID) },
 		ReasoningLevels: func(sessionID string) []string { return reasoningLevels(rt, sessionID) },
+		ContextWindow:   func(sessionID string) int { return contextWindow(rt, sessionID) },
+		GenerateTitle:   func(sessionID, seed string) string { return generateTitle(rt, sessionID, seed) },
 		SetModel: func(sessionID, providerID, modelID, reasoning string) {
 			rt.SetModelForSession(sessionID, providerID, modelID, reasoning)
 		},
@@ -263,6 +266,43 @@ func reasoningLevels(rt *agent.Runtime, sessionID string) []string {
 		return nil
 	}
 	return m.ReasoningLevels
+}
+
+// contextWindow 返回会话当前模型的上下文窗口（usage_update 的 size）。
+func contextWindow(rt *agent.Runtime, sessionID string) int {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		return 0
+	}
+	providerID, modelID, _ := sessionModel(rt, sessionID)
+	if providerID == "" || modelID == "" {
+		providerID, modelID = cfg.Selection.ProviderID, cfg.Selection.ModelID
+	}
+	p, ok := cfg.FindProvider(providerID)
+	if !ok {
+		return 0
+	}
+	m, ok := p.ModelByID(modelID)
+	if !ok {
+		return 0
+	}
+	return m.ContextWindow
+}
+
+// generateTitle 为会话生成标题（首轮结束后调用一次）。
+//
+// 与桌面端同一入口：sessiontitle.Generate 走一次轻量模型调用。
+// 返回空串表示不生成（种子太短、模型不可用等）。
+func generateTitle(rt *agent.Runtime, sessionID, seed string) string {
+	sess := loadSession(rt, sessionID)
+	if sess == nil {
+		return ""
+	}
+	if !sessiontitle.ShouldGenerate(seed) {
+		return ""
+	}
+	return sessiontitle.Generate(sess.ProviderID, sess.ModelID, sess.ReasoningLevel,
+		sessiontitle.NormalizeSeed(seed))
 }
 
 func sessionMode(rt *agent.Runtime, sessionID string) string {
