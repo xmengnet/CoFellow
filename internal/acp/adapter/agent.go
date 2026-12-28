@@ -398,6 +398,11 @@ func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay b
 	a.applyMCPServers(sess.ID, req.MCPServers)
 
 	if replay {
+		// 回放前先停掉在跑的轮次：否则回放的历史与实时事件交错，
+		// 客户端会看到重复/乱序的消息。
+		if a.cfg.Service != nil {
+			_ = a.cfg.Service.InterruptWithReason(sess.ID, "acp-load")
+		}
 		a.replayHistory(st, sess)
 	}
 	a.sendCommands(st)
@@ -446,10 +451,17 @@ func (a *Agent) handleSessionDelete(_ context.Context, params json.RawMessage) (
 	if a.cfg.Store == nil {
 		return nil, acp.ErrInternal("会话存储未接线")
 	}
-	// 先停掉在跑的轮次：否则收尾路径会把刚删掉的会话重新写回存储。
+	// 先停掉在跑的轮次，并等它收尾：收尾路径会 SaveSession，
+	// 删完立刻返回的话刚删掉的会话会被写回存储。
 	if a.cfg.Service != nil {
 		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-delete")
 		a.cfg.Service.DropSession(req.SessionID)
+		if st := a.session(req.SessionID); st != nil {
+			deadline := time.Now().Add(2 * time.Second)
+			for st.isRunning() && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 	}
 	// 幂等：不存在也返回成功（规范要求客户端把 -32002 当成功，我们干脆不报）。
 	if err := a.cfg.Store.DeleteSession(req.SessionID); err != nil {
@@ -553,21 +565,38 @@ func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, 
 	st.beginTurn("")
 	defer st.setIdle()
 
+	// 可取消执行：session/cancel 与 $/cancel_request 都要能把**排队中**的
+	// 提交移出队列。Execute 只等结果，排队项会照常跑完。
+	pctx, pcancel := context.WithCancel(ctx)
+	st.setPromptCancel(pcancel)
+	defer func() {
+		st.takePromptCancel()
+		pcancel()
+	}()
+
 	sub := a.cfg.Service.Subscribe(st.id, 0)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
-		// 只投影本轮的事件：同一会话若被并发提交（客户端不该这么做，
-		// 但排队续发时确实会出现），两个投影器会各自看到对方的轮次，
-		// 把同一段正文画两遍。按 turnID 过滤即可。
+		// 只投影本轮的事件。
+		//
+		// 轮次身份必须从 turn.started 认，不能「拿第一条带 TurnID 的事件」：
+		// 上一轮还没收尾时（取消后立刻重发、排队续发），订阅里先到的是
+		// 上一轮的尾巴，认错之后本轮正文/工具/结束全被丢弃，prompt 返回空响应。
 		myTurn := ""
 		for ev := range sub.C() {
-			if ev.TurnID != "" {
+			if ev.Kind == types.EventTurnStarted {
 				if myTurn == "" {
 					myTurn = ev.TurnID
-				} else if ev.TurnID != myTurn {
+				}
+				if ev.TurnID != myTurn {
 					continue
 				}
+			} else if myTurn == "" {
+				// 还没看到本轮的 turn.started：这些是上一轮的尾巴。
+				continue
+			} else if ev.TurnID != "" && ev.TurnID != myTurn {
+				continue
 			}
 			a.project(st, ev)
 			if ev.Kind == types.EventTurnFinished {
@@ -576,19 +605,26 @@ func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, 
 		}
 	}()
 
-	done, err := a.cfg.Service.Execute(ctx, service.Submission{
+	done, err := a.cfg.Service.ExecuteCancellable(pctx, service.Submission{
 		SessionID:   st.id,
 		Content:     content,
 		DisplayText: display,
 		Channel:     "acp",
 	})
 
-	select {
-	case <-drained:
-	case <-time.After(drainTimeout):
-		a.logf("acp: 会话 %s 事件排空超时，仍有 update 未发出", st.id)
+	if err != nil {
+		// 没起跑就被取消（排队项被移出）：投影器等不到 turn.finished，
+		// 直接关订阅让它退出，不必等满 drainTimeout。
+		sub.Close()
+		<-drained
+	} else {
+		select {
+		case <-drained:
+		case <-time.After(drainTimeout):
+			a.logf("acp: 会话 %s 事件排空超时，仍有 update 未发出", st.id)
+		}
+		sub.Close()
 	}
-	sub.Close()
 
 	return a.promptResult(st, done, err)
 }
@@ -627,6 +663,11 @@ func (a *Agent) handleCancel(params json.RawMessage) {
 	st.markCancelled()
 	// 先取消在等的审批请求：否则工具会卡在等审批，Interrupt 也收不回来。
 	a.broker.cancelSession(req.SessionID)
+	// 取消 prompt 的 ctx：排队中的提交会被移出队列，在跑的轮次会被打断。
+	// 只调 InterruptWithReason 对排队项无效（没有在跑的轮次），取消会被丢弃。
+	if cancel := st.takePromptCancel(); cancel != nil {
+		cancel()
+	}
 	if a.cfg.Service != nil {
 		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-cancel")
 	}

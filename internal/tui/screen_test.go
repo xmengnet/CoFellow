@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -309,5 +310,93 @@ func TestScreen_RenderAt_ManyFramesDoNotDrift(t *testing.T) {
 	// 最后一帧的落点必须是第 4 行（0-based 3），不能漂到上面。
 	if screen.cursorLine != 3 {
 		t.Fatalf("光标漂移：cursorLine = %d，期望 3", screen.cursorLine)
+	}
+}
+
+// TestScreen_ShrinkClearsTail 内容变短时旧行必须被清掉。
+//
+// 回归：clearTail 的移动方向写反了（该上移却下移），旧行根本没清，
+// 屏幕上还留着 "b"/"c"，下一帧光标也从错误位置起算。
+func TestScreen_ShrinkClearsTail_Grid(t *testing.T) {
+	sim := newSimTerminal(20, 10)
+	s := NewScreen(sim)
+	s.Render([]string{"a", "b", "c"})
+	s.Render([]string{"a"})
+
+	if got := sim.lineAt(1); got != "" {
+		t.Fatalf("第 2 行未清掉：%q", got)
+	}
+	if got := sim.lineAt(2); got != "" {
+		t.Fatalf("第 3 行未清掉：%q", got)
+	}
+	if sim.lineAt(0) != "a" {
+		t.Fatalf("保留行被破坏：%q", sim.lineAt(0))
+	}
+}
+
+// TestScreen_ShrinkWithChangeClearsTail 保留区也变化时尾部同样要清。
+//
+// 回归：diffRender 的循环上界是 len(lines)，清不到尾部——补全菜单关闭、
+// 浮层消失后底部会残留旧输入行与旧状态栏（正是「状态栏被覆盖」）。
+func TestScreen_ShrinkWithChangeClearsTail(t *testing.T) {
+	sim := newSimTerminal(20, 10)
+	s := NewScreen(sim)
+	s.Render([]string{"a", "b", "c"})
+	s.Render([]string{"A"})
+
+	if sim.lineAt(0) != "A" {
+		t.Fatalf("保留行未更新：%q", sim.lineAt(0))
+	}
+	if sim.lineAt(1) != "" || sim.lineAt(2) != "" {
+		t.Fatalf("尾部未清：row1=%q row2=%q", sim.lineAt(1), sim.lineAt(2))
+	}
+}
+
+// TestScreen_InvalidateClearsScreen Ctrl+L 必须清屏重画，不能叠在旧内容上。
+func TestScreen_InvalidateClearsScreen(t *testing.T) {
+	sim := newSimTerminal(20, 10)
+	s := NewScreen(sim)
+	s.Render([]string{"旧内容一", "旧内容二", "旧内容三"})
+	s.Invalidate()
+	s.Render([]string{"新"})
+
+	if sim.lineAt(0) != "新" {
+		t.Fatalf("新内容不在首行：%q", sim.lineAt(0))
+	}
+	if sim.lineAt(1) != "" || sim.lineAt(2) != "" {
+		t.Fatalf("旧内容残留：row1=%q row2=%q", sim.lineAt(1), sim.lineAt(2))
+	}
+}
+
+// TestScreen_ConcurrentInvalidate 渲染与 Invalidate 并发不能有数据竞争。
+func TestScreen_ConcurrentInvalidate(t *testing.T) {
+	sim := newSimTerminal(40, 10)
+	s := NewScreen(sim)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s.RenderAt([]string{"a", "b"}, 1, 0)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			s.Invalidate()
+		}
+	}()
+	wg.Wait()
+}
+
+// TestScreen_TabExpanded 制表符按 8 列 tab stop 展开，宽度算得对。
+func TestScreen_TabExpanded(t *testing.T) {
+	sim := newSimTerminal(40, 10)
+	s := NewScreen(sim)
+	s.Render([]string{"a\tb"})
+
+	// "a" + 7 空格 + "b" = 9 列。
+	if got := sim.lineAt(0); got != "a       b" {
+		t.Fatalf("tab 未按 8 列展开：%q", got)
 	}
 }

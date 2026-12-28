@@ -130,6 +130,11 @@ func (a *Agent) sendUpdate(st *sessionState, update any) {
 
 // sendToolCall 发 tool_call（建卡）。
 func (a *Agent) sendToolCall(st *sessionState, p types.ToolStartPayload) {
+	// 幂等：权限桥可能先补建过卡（保证 request_permission 之前有 tool_call），
+	// 投影器随后再收到 tool.start 时不能重复建卡。
+	if st.hasCard(p.CallID) {
+		return
+	}
 	spec := specFor(p.Name)
 	input := parseInput(p.Input)
 	call := acp.NewToolCall(p.CallID, spec.title(input), p.Name, spec.kind, acp.ToolStatusPending)

@@ -6,6 +6,7 @@ import (
 
 	"liyp.cc/cofellow/internal/acp"
 	"liyp.cc/cofellow/internal/core/permission"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 权限选项 ID。客户端回包时按它区分四种决策。
@@ -56,6 +57,17 @@ func (b *Broker) AskPermission(ctx context.Context, req permission.Request) (per
 		// 老调用方没带 ToolCallID：用工具名兜底，至少能让客户端把审批卡
 		// 挂到某张工具卡上（可能挂错，但不会丢审批）。
 		callID = "perm-" + req.ToolName
+	}
+	// 审批请求由工具 goroutine 直接发，而 tool_call 卡由投影 goroutine
+	// 异步发——不保证顺序。客户端先收到 request_permission 再收到
+	// tool_call 时，审批卡挂不上工具卡。这里补一次同步建卡（幂等）。
+	if !st.hasCard(callID) {
+		a := b.agent
+		a.sendToolCall(st, types.ToolStartPayload{
+			CallID: callID,
+			Name:   req.ToolName,
+			Input:  string(req.Input),
+		})
 	}
 	spec := specFor(req.ToolName)
 	title := spec.title(parseInput(string(req.Input)))

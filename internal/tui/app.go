@@ -240,6 +240,9 @@ func (a *App) AppendAssistant(chunk string) {
 		a.transcript.Add(a.assistant)
 	}
 	a.assistant.Append(chunk)
+	// 子组件自己已标脏，容器只需重拼一次。不标脏容器的话它会直接返回
+	// 上一帧的缓存——表现为「流式输出不实时，要等整轮结束才出现」。
+	a.transcript.MarkDirty()
 	a.mu.Unlock()
 	a.RequestRender()
 }
@@ -260,6 +263,7 @@ func (a *App) AppendThinking(chunk string) {
 		a.transcript.Add(a.thinking)
 	}
 	a.thinking.Append(chunk)
+	a.transcript.MarkDirty()
 	a.mu.Unlock()
 	a.RequestRender()
 }
@@ -273,7 +277,7 @@ func (a *App) EndThinking() {
 		// 否则思考内容会被追加到上一轮的块里。
 		a.thinking = nil
 	}
-	a.transcript.Invalidate()
+	a.transcript.MarkDirty()
 	a.mu.Unlock()
 	a.RequestRender()
 }
@@ -298,7 +302,7 @@ func (a *App) StartTool(name, args string) *ToolCard {
 func (a *App) SettleTool(card *ToolCard, output string, isError bool, elapsed time.Duration) {
 	a.mu.Lock()
 	card.Settle(output, isError, elapsed)
-	a.transcript.Invalidate()
+	a.transcript.MarkDirty()
 	a.mu.Unlock()
 	a.RequestRender()
 }
@@ -487,7 +491,13 @@ func wrapInputLine(line string, width, cursorCol int) (out []string, curLine, cu
 	for _, r := range line {
 		w := runewidth.RuneWidth(r)
 		if curW+w > width && curW > 0 {
+			// 光标正好落在换行点：它属于下一行的行首，不是本行末尾。
+			atBoundary := !placed && cursorCol == curW
 			flush()
+			if atBoundary {
+				curCol = 0
+				placed = true
+			}
 		}
 		if !placed && curW >= cursorCol {
 			curCol = curW
@@ -688,7 +698,11 @@ func (a *App) handleKey(k Key) bool {
 		a.mu.Unlock()
 		return false
 	case "tab":
-		// Tab = 换行（M1 还没有补全浮层；M2 接 internal/command）。
+		// 输入框为空且对话流里有可展开的块 → Tab 展开/折叠，
+		// 与块上的「Tab 展开」提示一致。否则 Tab 换行（多行输入）。
+		if a.editor.IsEmpty() && a.toggleDetailsIfAny() {
+			return false
+		}
 		a.mu.Lock()
 		a.editor.NewLine()
 		a.mu.Unlock()
@@ -761,6 +775,30 @@ func (a *App) handleCompletionKey(k Key) bool {
 }
 
 // toggleToolDetails 展开/折叠全部工具卡。
+// toggleDetailsIfAny 在对话流里有可展开块时切换展开态，返回是否处理了。
+//
+// 给 Tab 用：输入框为空时 Tab 应该展开块（块上写着「Tab 展开」），
+// 而不是往空输入框里插一个换行。
+func (a *App) toggleDetailsIfAny() bool {
+	a.mu.Lock()
+	has := false
+	for _, child := range a.transcript.Children() {
+		switch child.(type) {
+		case *ToolCard, *ThinkingBlock:
+			has = true
+		}
+		if has {
+			break
+		}
+	}
+	a.mu.Unlock()
+	if !has {
+		return false
+	}
+	a.toggleToolDetails()
+	return true
+}
+
 func (a *App) toggleToolDetails() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -775,9 +813,9 @@ func (a *App) toggleToolDetails() {
 			tb.Invalidate()
 		}
 	}
-	// 子组件标脏后父容器仍是「干净」的，必须一并失效，
+	// 子组件标脏后父容器仍是「干净」的，必须一并标脏，
 	// 否则容器会直接返回旧缓存，展开/折叠看不到任何变化。
-	a.transcript.Invalidate()
+	a.transcript.MarkDirty()
 }
 
 // EditorText 返回当前输入框内容（供测试）。

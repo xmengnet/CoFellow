@@ -7,6 +7,7 @@
 package adapter
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -34,6 +35,11 @@ type sessionState struct {
 	cards map[string]bool
 	// lastStop 是最近一轮的结束原因，供 prompt 响应读取。
 	lastStop acp.StopReason
+	// promptCancel 是当前 prompt 的 ctx 取消函数。
+	//
+	// session/cancel 必须能取消**排队中**的提交：只调 InterruptWithReason
+	// 对排队项无效（没有在跑的轮次），取消会被静默丢弃、排队项照常跑完。
+	promptCancel context.CancelFunc
 }
 
 func newSessionState(id, cwd string) *sessionState {
@@ -58,6 +64,22 @@ func (s *sessionState) finishTurn(stop acp.StopReason) {
 	defer s.mu.Unlock()
 	s.running = false
 	s.lastStop = stop
+}
+
+// setPromptCancel 登记当前 prompt 的取消函数。
+func (s *sessionState) setPromptCancel(cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.promptCancel = cancel
+}
+
+// takePromptCancel 取走并清空取消函数（session/cancel 用）。
+func (s *sessionState) takePromptCancel() context.CancelFunc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cancel := s.promptCancel
+	s.promptCancel = nil
+	return cancel
 }
 
 // setIdle 清掉运行态。用于「轮次没能正常收尾」的兜底路径，

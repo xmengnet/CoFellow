@@ -633,6 +633,73 @@ func TestE2E_QueuedPromptDoesNotDuplicateUpdates(t *testing.T) {
 			t.Fatalf("正文 %q 被投影了 %d 次（重复）：%+v", text, n, seen)
 		}
 	}
+	// 两轮都必须投影出自己的正文：投影器若把上一轮的 turnID 认成本轮，
+	// 本轮的正文会被整段丢弃（prompt 返回空响应）。
+	if len(seen) != 2 {
+		t.Fatalf("期望两轮各投影一段正文，实际 %d 段：%+v", len(seen), seen)
+	}
+}
+
+func TestE2E_CancelQueuedPrompt(t *testing.T) {
+	// 排队中的 prompt 收到 session/cancel 必须真的取消：
+	// 只调 InterruptWithReason 对排队项无效（没有在跑的轮次），
+	// 取消会被静默丢弃、排队项照常跑完。
+	release := make(chan struct{})
+	var once sync.Once
+	runner := &scriptRunner{}
+	runner.script = func(ctx context.Context, turnID string) {
+		once.Do(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	client, _, _, _ := newE2EWithService(t, runner)
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		var resp acp.SessionPromptResponse
+		_ = client.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+			SessionID: sess.SessionID,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("第一轮")},
+		}, &resp)
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	second := make(chan acp.SessionPromptResponse, 1)
+	go func() {
+		var resp acp.SessionPromptResponse
+		_ = client.conn.CallInto(context.Background(), "session/prompt", acp.SessionPromptRequest{
+			SessionID: sess.SessionID,
+			Prompt:    []acp.ContentBlock{acp.TextBlock("第二轮")},
+		}, &resp)
+		second <- resp
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	// 取消：排队中的第二轮应被移出队列。
+	if err := client.conn.Notify("session/cancel", acp.SessionIDParams{SessionID: sess.SessionID}); err != nil {
+		t.Fatalf("发取消失败：%v", err)
+	}
+	close(release)
+
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("第一轮没有结束")
+	}
+	select {
+	case resp := <-second:
+		if resp.StopReason != acp.StopCancelled {
+			t.Fatalf("排队项被取消后 stopReason = %q，期望 cancelled", resp.StopReason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("排队项没有返回")
+	}
 }
 
 func TestE2E_SessionListExcludesInternalSessions(t *testing.T) {

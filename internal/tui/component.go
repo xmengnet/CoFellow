@@ -107,6 +107,13 @@ func (c *Container) Render(width int) []string {
 	return lines
 }
 
+// MarkDirty 只把容器本身标脏，不动子组件。
+//
+// 用途：子组件自己已经标脏（流式追加、工具卡结算），容器只需要重新拼一次。
+// 不能用 Invalidate：那会把所有子组件的缓存都丢掉，长对话里每来一个
+// token 就全量重渲染一次。
+func (c *Container) MarkDirty() { c.dirty = true }
+
 // Invalidate 实现 Component。
 func (c *Container) Invalidate() {
 	c.dirty = true
