@@ -126,7 +126,7 @@ func TestMountMCPServer_HTTP(t *testing.T) {
 	reg := tools.NewRegistry()
 	rt := newMCPTestRuntime(reg)
 	names := mcpToolNamesOf("remote-search", discovered)
-	adapters := rt.buildMCPTools("remote-search", "session:test", discovered)
+	adapters := rt.buildMCPTools("remote-search", "session:test", "", discovered)
 	if len(names) != 1 || names[0] != "mcp__remote-search__remote_echo" {
 		t.Fatalf("built names = %+v", names)
 	}
@@ -367,7 +367,7 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 	// protocol-settings 租约，不参与回收（见 TestMCPEvictionKeepsCatalogConnection）。
 	cfg := servers["srv"]
 	sessionKey := mcpPoolKey("srv", cfg, "sess-1", "")
-	if _, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey); err != nil {
+	if _, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey, ""); err != nil {
 		t.Fatalf("session lease: %v", err)
 	} else {
 		release()
@@ -381,7 +381,7 @@ func TestMCPIdleEvictionReconnectsOnDemand(t *testing.T) {
 		t.Fatal("idle eviction should close the session connection")
 	}
 
-	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey)
+	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey, "")
 	if release != nil {
 		release()
 	}
@@ -465,7 +465,7 @@ func TestMCPEvictionSkipsInFlightCalls(t *testing.T) {
 
 	cfg := servers["srv"]
 	sessionKey := mcpPoolKey("srv", cfg, "sess-inflight", "")
-	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey)
+	client, release, err := rt.acquireMCPClientLeaseForPool(context.Background(), "srv", sessionKey, "")
 	if err != nil || client == nil {
 		t.Fatalf("lease: %v", err)
 	}

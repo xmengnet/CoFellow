@@ -168,8 +168,8 @@ type Runtime struct {
 	visualizeGuidance   func(sessionID string) string
 	visualizeGuidanceMu sync.RWMutex
 	SessStore           session.Store
-	ModelClient      loop.ModelClient
-	TurnLoop         *loop.TurnLoop
+	ModelClient         loop.ModelClient
+	TurnLoop            *loop.TurnLoop
 	// todoStore 按会话保存 TodoRead/TodoWrite 状态。对齐原版
 	// sessionStore.readTodos/updateTodos({sessionID})：进程级单例会让
 	// A 会话的待办串到 B，B 再写会覆盖 A。
@@ -266,9 +266,15 @@ type Runtime struct {
 	mcpFingerprints map[string]string
 	// mcpScopes 记录每个 server 的项目归属（workspace 作用域为 ProjectPath，
 	// 用户级为空）。刷新 tools/list 重建工具时要沿用同一归属，否则过滤失效。
-	mcpScopes      map[string]string
-	mcpStatuses    map[string]MCPServerStatus
-	mcpServers     map[string]config.MCPServerConfig
+	mcpScopes   map[string]string
+	mcpStatuses map[string]MCPServerStatus
+	mcpServers  map[string]config.MCPServerConfig
+	// sessionMCP 是客户端按会话注入的 MCP server（ACP 的 session/new mcpServers）。
+	//
+	// 与全局配置合并，同名时以会话级为准（见 mcpServersForSessionLocked）。
+	// 单独存而不是并进 mcpServers：全局配置是「本机所有会话共享」的事实，
+	// 会话级注入只对那一个会话生效，混在一起会让别的会话看到别人的 server。
+	sessionMCP     map[string]map[string]config.MCPServerConfig
 	mcpProjectRoot string
 	// mcpNotify 在 MCP 状态变化时通知宿主（设置页重绘）；可能在后台协程调用。
 	mcpNotifyMu sync.RWMutex
