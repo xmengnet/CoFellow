@@ -593,3 +593,105 @@ func TestCompactionStatus(t *testing.T) {
 		}
 	}
 }
+
+func withSubagents(a *Agent) {
+	a.mu.Lock()
+	a.clientCaps = acp.ClientCapabilities{Subagents: &struct{}{}}
+	a.mu.Unlock()
+}
+
+func TestProject_SubagentBecomesUpdate(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withSubagents(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventSubagent, types.SubagentEventPayload{
+		AgentID: "agent_1", ChildSessionID: "sess_child", Description: "调研 ACP", Kind: "started",
+	}))
+	a.project(st, event(t, types.EventSubagent, types.SubagentEventPayload{
+		AgentID: "agent_1", ChildSessionID: "sess_child", Description: "调研 ACP", Kind: "finished", Status: "completed",
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条子代理更新，实际 %d：%+v", len(ups), ups)
+	}
+	for _, up := range ups {
+		if up["sessionUpdate"] != acp.UpdateSubagent {
+			t.Fatalf("判别值 = %v", up["sessionUpdate"])
+		}
+		// 用子会话 ID 归并同一个子代理的多次更新。
+		if up["sessionId"] != "sess_child" {
+			t.Fatalf("sessionId = %v", up["sessionId"])
+		}
+		if up["title"] != "调研 ACP" {
+			t.Fatalf("title = %v", up["title"])
+		}
+	}
+	first := ups[0]["state"].(map[string]any)
+	if first["status"] != acp.SubagentRunning {
+		t.Fatalf("开始状态 = %v", first["status"])
+	}
+	last := ups[1]["state"].(map[string]any)
+	if last["status"] != acp.SubagentIdle || last["stopReason"] != "end_turn" {
+		t.Fatalf("结束状态 = %+v", last)
+	}
+}
+
+func TestProject_SubagentFallsBackToAgentID(t *testing.T) {
+	// 子会话未落盘时用 agentID 兜底：对客户端同样是不透明标识。
+	a, st, buf := newProjector(t)
+	withSubagents(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventSubagent, types.SubagentEventPayload{
+		AgentID: "agent_9", Description: "跑测试", Kind: "started",
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["sessionId"] != "agent_9" {
+		t.Fatalf("应回退到 agentID：%+v", ups)
+	}
+}
+
+func TestProject_SubagentIntermediateEventsAreSilent(t *testing.T) {
+	// 中间的工具/正文事件不发：细节由 Agent 工具卡承载，全发会刷屏。
+	a, st, buf := newProjector(t)
+	withSubagents(a)
+	st.beginTurn("turn_1")
+
+	for _, kind := range []string{"text", "tool_start", "tool_end"} {
+		a.project(st, event(t, types.EventSubagent, types.SubagentEventPayload{
+			AgentID: "agent_1", Kind: kind, Text: "x", Tool: "read",
+		}))
+	}
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("中间事件不应发子代理更新：%+v", ups)
+	}
+}
+
+func TestProject_SubagentRequiresCapability(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventSubagent, types.SubagentEventPayload{
+		AgentID: "agent_1", Kind: "started",
+	}))
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("未声明 subagents 能力时不应发：%+v", ups)
+	}
+}
+
+func TestSubagentStopReason(t *testing.T) {
+	cases := map[string]string{
+		"completed": "end_turn",
+		"failed":    "error",
+		"killed":    string(acp.StopCancelled),
+		"":          "end_turn",
+	}
+	for in, want := range cases {
+		if got := subagentStopReason(in); got != want {
+			t.Errorf("subagentStopReason(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}

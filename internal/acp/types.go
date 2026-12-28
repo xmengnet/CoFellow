@@ -394,6 +394,7 @@ const (
 	UpdateUsage             = "usage_update"
 	UpdateNotice            = "notice"
 	UpdateCompaction        = "compaction_update"
+	UpdateSubagent          = "subagent_update"
 )
 
 // SessionUpdateParams 是 session/update 通知参数。
@@ -750,4 +751,46 @@ type CompactionUpdate struct {
 // NewCompactionUpdate 构造压缩更新。
 func NewCompactionUpdate(id, status string) CompactionUpdate {
 	return CompactionUpdate{SessionUpdate: UpdateCompaction, CompactionID: id, Status: status}
+}
+
+// ─────────────────────────────────────────────────────────────
+// subagent_update（需客户端 subagents 能力）
+// ─────────────────────────────────────────────────────────────
+
+// 子代理状态。
+const (
+	SubagentRunning        = "running"
+	SubagentIdle           = "idle"
+	SubagentRequiresAction = "requires_action"
+	SubagentUnknown        = "unknown"
+)
+
+// SubagentState 是子代理的当前状态。
+type SubagentState struct {
+	Status string `json:"status"`
+	// StopReason 只在 idle 时有意义（end_turn / cancelled / error）。
+	StopReason string `json:"stopReason,omitempty"`
+}
+
+// SubagentUpdate 宣告一个子代理会话或更新它的状态。
+//
+// SessionID 是子代理自己的会话 ID（ACP 里代表这个子代理）。
+type SubagentUpdate struct {
+	SessionUpdate string         `json:"sessionUpdate"`
+	SessionID     string         `json:"sessionId"`
+	Title         string         `json:"title,omitempty"`
+	Description   string         `json:"description,omitempty"`
+	Cwd           string         `json:"cwd,omitempty"`
+	State         *SubagentState `json:"state,omitempty"`
+}
+
+// NewSubagentUpdate 构造子代理更新。
+func NewSubagentUpdate(sessionID, title, description, status, stopReason string) SubagentUpdate {
+	return SubagentUpdate{
+		SessionUpdate: UpdateSubagent,
+		SessionID:     sessionID,
+		Title:         title,
+		Description:   description,
+		State:         &SubagentState{Status: status, StopReason: stopReason},
+	}
 }

@@ -90,6 +90,13 @@ func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
 		}
 		a.noticeForRetrying(st, p)
 
+	case types.EventSubagent:
+		var p types.SubagentEventPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		a.handleSubagentEvent(st, p)
+
 	case types.EventQuestionAsked:
 		var p types.QuestionAskedPayload
 		if ev.DecodePayload(&p) != nil {
