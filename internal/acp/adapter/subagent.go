@@ -34,9 +34,13 @@ func (a *Agent) handleSubagentEvent(st *sessionState, p types.SubagentEventPaylo
 
 	switch p.Kind {
 	case "started":
+		// 宣告必须先于任何带子会话 ID 的通知（规范硬要求）。
 		a.sendUpdate(st, acp.NewSubagentUpdate(id, p.Description, p.Description, acp.SubagentRunning, ""))
+		// 宣告之后才开始转发子会话事件（含父→子消息）。
+		a.startChildProjection(st, p)
 	case "finished":
 		a.sendUpdate(st, acp.NewSubagentUpdate(id, p.Description, p.Description, acp.SubagentIdle, subagentStopReason(p.Status)))
+		a.stopChildProjection(p.AgentID)
 	}
 }
 

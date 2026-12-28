@@ -830,6 +830,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 		ParentCallID: opts.ParentCallID,
 		Subagent:     spec.Type,
 		Description:  opts.Description,
+		Prompt:       opts.Prompt,
 		Status:       StatusPending,
 		MaxSteps:     maxSteps,
 	})

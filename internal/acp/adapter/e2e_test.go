@@ -85,8 +85,10 @@ var _ agentsession.TurnRunner = (*scriptRunner)(nil)
 type testClient struct {
 	conn *acp.Conn
 
-	mu       sync.Mutex
-	updates  []map[string]any
+	mu      sync.Mutex
+	updates []map[string]any
+	// records 保留 sessionId，供「子会话事件带自己的 ID」这类断言使用。
+	records  []recordedUpdate
 	permReqs []acp.RequestPermissionParams
 	// permAnswer 是审批回包的 optionId；空串表示回 cancelled。
 	permAnswer string
@@ -96,16 +98,37 @@ type testClient struct {
 	elicitAnswer map[string]any
 }
 
+// recordedUpdate 是一条带会话归属的 session/update。
+type recordedUpdate struct {
+	SessionID string
+	Update    map[string]any
+}
+
 func (c *testClient) onUpdate(params json.RawMessage) {
 	var p struct {
-		Update map[string]any `json:"update"`
+		SessionID string         `json:"sessionId"`
+		Update    map[string]any `json:"update"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
 	}
 	c.mu.Lock()
 	c.updates = append(c.updates, p.Update)
+	c.records = append(c.records, recordedUpdate{SessionID: p.SessionID, Update: p.Update})
 	c.mu.Unlock()
+}
+
+// recordsFor 返回某个会话收到的全部更新。
+func (c *testClient) recordsFor(sessionID string) []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []map[string]any
+	for _, r := range c.records {
+		if r.SessionID == sessionID {
+			out = append(out, r.Update)
+		}
+	}
+	return out
 }
 
 func (c *testClient) onPermission(_ context.Context, params json.RawMessage) (any, *acp.Error) {
@@ -884,5 +907,137 @@ func TestE2E_AuthFlow(t *testing.T) {
 	sess := client.newSession(t, t.TempDir())
 	if sess.SessionID == "" {
 		t.Fatal("登录后 session/new 应成功")
+	}
+}
+
+// mustJSON 把负载序列化成事件 Payload。
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return raw
+}
+
+func TestE2E_ChildSessionStreamsToClient(t *testing.T) {
+	// ACP 规定子代理的消息以普通 session/update 到达，只是 sessionId 换成子会话。
+	// 适配层要单独订阅子会话并转发，否则编辑器里只能看到「子代理在跑」。
+	runner := &scriptRunner{}
+	client, agent, svc, store := newE2EWithService(t, runner)
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	child, err := store.CreateSession(t.TempDir(), "子代理")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	parent := agent.session(sess.SessionID)
+	if parent == nil {
+		t.Fatal("父会话未登记")
+	}
+	agent.startChildProjection(parent, types.SubagentEventPayload{
+		AgentID:        "agent_1",
+		ChildSessionID: child.ID,
+		Prompt:         "调研一下仓库结构",
+	})
+
+	// 子会话产生正文与工具事件。
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: child.ID, TurnID: "turn_child", Seq: 1,
+		Kind: types.EventText, Payload: mustJSON(t, types.DeltaPayload{Text: "子代理输出"}),
+	})
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: child.ID, TurnID: "turn_child", Seq: 2,
+		Kind: types.EventToolStart, Payload: mustJSON(t, types.ToolStartPayload{
+			CallID: "c1", Name: "read", Input: `{"file_path":"/p/a.go"}`,
+		}),
+	})
+
+	// 等投影协程把事件转发出去。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(client.recordsFor(child.ID)) >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ups := client.recordsFor(child.ID)
+	if len(ups) < 3 {
+		t.Fatalf("子会话更新不足（%d）：%+v", len(ups), ups)
+	}
+
+	// 第一条应是父→子的 session_message。
+	first := ups[0]
+	if first["sessionUpdate"] != acp.UpdateSessionMessage {
+		t.Fatalf("第一条应是 session_message：%+v", first)
+	}
+	if first["senderSessionId"] != sess.SessionID || first["recipientSessionId"] != child.ID {
+		t.Fatalf("session_message 归属错误：%+v", first)
+	}
+	content := first["content"].([]any)
+	if len(content) != 1 || content[0].(map[string]any)["text"] != "调研一下仓库结构" {
+		t.Fatalf("session_message 内容错误：%+v", content)
+	}
+
+	// 之后是子会话自己的正文与工具卡。
+	var sawText, sawTool bool
+	for _, up := range ups[1:] {
+		switch up["sessionUpdate"] {
+		case acp.UpdateAgentMessageChunk:
+			if c, ok := up["content"].(map[string]any); ok && c["text"] == "子代理输出" {
+				sawText = true
+			}
+		case acp.UpdateToolCall:
+			if up["toolCallId"] == "c1" {
+				sawTool = true
+			}
+		}
+	}
+	if !sawText || !sawTool {
+		t.Fatalf("子会话事件未完整转发（text=%v tool=%v）：%+v", sawText, sawTool, ups)
+	}
+
+	// 子代理结束后停止转发。
+	agent.stopChildProjection("agent_1")
+	before := len(client.recordsFor(child.ID))
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: child.ID, TurnID: "turn_child", Seq: 3,
+		Kind: types.EventText, Payload: mustJSON(t, types.DeltaPayload{Text: "结束后的输出"}),
+	})
+	time.Sleep(100 * time.Millisecond)
+	if after := len(client.recordsFor(child.ID)); after != before {
+		t.Fatalf("停止后仍在转发：%d → %d", before, after)
+	}
+}
+
+func TestE2E_ChildProjectionStopsOnSessionClose(t *testing.T) {
+	runner := &scriptRunner{}
+	client, agent, svc, store := newE2EWithService(t, runner)
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	child, err := store.CreateSession(t.TempDir(), "子代理")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	agent.startChildProjection(agent.session(sess.SessionID), types.SubagentEventPayload{
+		AgentID: "agent_2", ChildSessionID: child.ID,
+	})
+
+	if rerr := client.conn.CallInto(context.Background(), "session/close", acp.SessionIDParams{SessionID: sess.SessionID}, nil); rerr != nil {
+		t.Fatalf("session/close: %v", rerr)
+	}
+
+	before := len(client.recordsFor(child.ID))
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: child.ID, TurnID: "t", Seq: 1,
+		Kind: types.EventText, Payload: mustJSON(t, types.DeltaPayload{Text: "x"}),
+	})
+	time.Sleep(100 * time.Millisecond)
+	if after := len(client.recordsFor(child.ID)); after != before {
+		t.Fatalf("会话关闭后仍在转发：%d → %d", before, after)
 	}
 }

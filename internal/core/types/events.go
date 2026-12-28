@@ -374,7 +374,10 @@ type SubagentEventPayload struct {
 	Description    string `json:"description,omitempty"`
 	// Kind 取 started / text / tool_start / tool_end / finished。
 	Kind string `json:"kind"`
-	Step int    `json:"step,omitempty"`
+	// Prompt 是父会话交给子代理的任务描述（只在 started 时有值）。
+	// 协议适配层用它发 parent → child 的 session_message。
+	Prompt string `json:"prompt,omitempty"`
+	Step   int    `json:"step,omitempty"`
 	// MaxSteps 是步数提醒阈值（不是硬上限）。
 	MaxSteps int    `json:"maxSteps,omitempty"`
 	Text     string `json:"text,omitempty"`

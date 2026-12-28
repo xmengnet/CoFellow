@@ -381,20 +381,22 @@ type SessionPromptResponse struct {
 
 // session/update 的变体判别值。
 const (
-	UpdateUserMessageChunk  = "user_message_chunk"
-	UpdateAgentMessageChunk = "agent_message_chunk"
-	UpdateAgentThoughtChunk = "agent_thought_chunk"
-	UpdateToolCall          = "tool_call"
-	UpdateToolCallUpdate    = "tool_call_update"
-	UpdatePlan              = "plan"
-	UpdateAvailableCommands = "available_commands_update"
-	UpdateCurrentMode       = "current_mode_update"
-	UpdateConfigOption      = "config_option_update"
-	UpdateSessionInfo       = "session_info_update"
-	UpdateUsage             = "usage_update"
-	UpdateNotice            = "notice"
-	UpdateCompaction        = "compaction_update"
-	UpdateSubagent          = "subagent_update"
+	UpdateUserMessageChunk    = "user_message_chunk"
+	UpdateAgentMessageChunk   = "agent_message_chunk"
+	UpdateAgentThoughtChunk   = "agent_thought_chunk"
+	UpdateToolCall            = "tool_call"
+	UpdateToolCallUpdate      = "tool_call_update"
+	UpdatePlan                = "plan"
+	UpdateAvailableCommands   = "available_commands_update"
+	UpdateCurrentMode         = "current_mode_update"
+	UpdateConfigOption        = "config_option_update"
+	UpdateSessionInfo         = "session_info_update"
+	UpdateUsage               = "usage_update"
+	UpdateNotice              = "notice"
+	UpdateCompaction          = "compaction_update"
+	UpdateSubagent            = "subagent_update"
+	UpdateSessionMessage      = "session_message"
+	UpdateSessionMessageChunk = "session_message_chunk"
 )
 
 // SessionUpdateParams 是 session/update 通知参数。
@@ -836,4 +838,49 @@ type AuthStatusUpdate struct {
 // AuthenticateRequest 是 authenticate 请求参数。
 type AuthenticateRequest struct {
 	MethodID string `json:"methodId"`
+}
+
+// ─────────────────────────────────────────────────────────────
+// session_message / session_message_chunk（需客户端 subagents 能力）
+// ─────────────────────────────────────────────────────────────
+
+// SessionMessageUpdate 创建或更新一条「发给另一个会话」的消息。
+//
+// 外层 params.sessionId 决定写进哪个会话的 transcript；sender/recipient
+// 说明这条消息在两端各是谁。Content 是整段替换（省略表示不变）。
+type SessionMessageUpdate struct {
+	SessionUpdate      string         `json:"sessionUpdate"`
+	MessageID          string         `json:"messageId"`
+	SenderSessionID    string         `json:"senderSessionId,omitempty"`
+	RecipientSessionID string         `json:"recipientSessionId,omitempty"`
+	SenderMessageID    string         `json:"senderMessageId,omitempty"`
+	RecipientMessageID string         `json:"recipientMessageId,omitempty"`
+	Content            []ContentBlock `json:"content,omitempty"`
+}
+
+// NewSessionMessage 构造一条会话间消息。
+func NewSessionMessage(messageID, sender, recipient string, content []ContentBlock) SessionMessageUpdate {
+	return SessionMessageUpdate{
+		SessionUpdate:      UpdateSessionMessage,
+		MessageID:          messageID,
+		SenderSessionID:    sender,
+		RecipientSessionID: recipient,
+		Content:            content,
+	}
+}
+
+// SessionMessageChunkUpdate 向会话间消息追加一段内容。
+type SessionMessageChunkUpdate struct {
+	SessionUpdate string       `json:"sessionUpdate"`
+	MessageID     string       `json:"messageId"`
+	Content       ContentBlock `json:"content"`
+}
+
+// NewSessionMessageChunk 构造一条追加块。
+func NewSessionMessageChunk(messageID string, content ContentBlock) SessionMessageChunkUpdate {
+	return SessionMessageChunkUpdate{
+		SessionUpdate: UpdateSessionMessageChunk,
+		MessageID:     messageID,
+		Content:       content,
+	}
 }

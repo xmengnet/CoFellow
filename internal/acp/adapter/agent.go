@@ -87,6 +87,9 @@ type Agent struct {
 
 	broker *Broker
 
+	// children 管理子会话投影订阅（子代理事件转发给客户端）。
+	children childProjections
+
 	// elicitMu 保护 elicit：requestID → 在等的 elicitation 取消函数。
 	// 内核收口（超时/停止）时要取消它，否则客户端会挂着一张无效表单。
 	elicitMu sync.Mutex
@@ -467,6 +470,7 @@ func (a *Agent) handleSessionClose(_ context.Context, params json.RawMessage) (a
 		a.cfg.Service.DropSession(req.SessionID)
 	}
 	a.clearMCPServers(req.SessionID)
+	a.stopChildProjectionsFor(req.SessionID)
 	a.dropSession(req.SessionID)
 	return map[string]any{}, nil
 }
