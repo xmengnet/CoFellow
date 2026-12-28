@@ -358,6 +358,7 @@ func (a *Agent) handleSessionNew(ctx context.Context, params json.RawMessage) (a
 	a.putSession(st)
 	a.logf("acp: 新建会话 %s（cwd=%s）", sess.ID, cwd)
 	a.applyMCPServers(sess.ID, req.MCPServers)
+	a.startProjector(st)
 
 	a.sendCommands(st)
 	return acp.SessionNewResponse{
@@ -412,6 +413,8 @@ func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay b
 		}
 		a.replayHistory(st, sess)
 	}
+	// 回放完再挂投影器：先订阅会把回放期间的事件也投影一遍，历史重复。
+	a.startProjector(st)
 	a.sendCommands(st)
 	return map[string]any{}, nil
 }
@@ -490,6 +493,9 @@ func (a *Agent) handleSessionClose(_ context.Context, params json.RawMessage) (a
 	}
 	a.clearMCPServers(req.SessionID)
 	a.stopChildProjectionsFor(req.SessionID)
+	if st := a.session(req.SessionID); st != nil {
+		a.stopProjector(st)
+	}
 	a.dropSession(req.SessionID)
 	return map[string]any{}, nil
 }
@@ -581,37 +587,6 @@ func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, 
 		pcancel()
 	}()
 
-	sub := a.cfg.Service.Subscribe(st.id, 0)
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		// 只投影本轮的事件。
-		//
-		// 轮次身份必须从 turn.started 认，不能「拿第一条带 TurnID 的事件」：
-		// 上一轮还没收尾时（取消后立刻重发、排队续发），订阅里先到的是
-		// 上一轮的尾巴，认错之后本轮正文/工具/结束全被丢弃，prompt 返回空响应。
-		myTurn := ""
-		for ev := range sub.C() {
-			if ev.Kind == types.EventTurnStarted {
-				if myTurn == "" {
-					myTurn = ev.TurnID
-				}
-				if ev.TurnID != myTurn {
-					continue
-				}
-			} else if myTurn == "" {
-				// 还没看到本轮的 turn.started：这些是上一轮的尾巴。
-				continue
-			} else if ev.TurnID != "" && ev.TurnID != myTurn {
-				continue
-			}
-			a.project(st, ev)
-			if ev.Kind == types.EventTurnFinished {
-				return
-			}
-		}
-	}()
-
 	done, err := a.cfg.Service.ExecuteCancellable(pctx, service.Submission{
 		SessionID:   st.id,
 		Content:     content,
@@ -619,18 +594,12 @@ func (a *Agent) handlePrompt(ctx context.Context, params json.RawMessage) (any, 
 		Channel:     "acp",
 	})
 
-	if err != nil {
-		// 没起跑就被取消（排队项被移出）：投影器等不到 turn.finished，
-		// 直接关订阅让它退出，不必等满 drainTimeout。
-		sub.Close()
-		<-drained
-	} else {
-		select {
-		case <-drained:
-		case <-time.After(drainTimeout):
-			a.logf("acp: 会话 %s 事件排空超时，仍有 update 未发出", st.id)
+	// 投影由常驻投影器负责（见 startProjector）。这里只等它把本轮的
+	// turn.finished 投影完——规范要求 prompt 响应在所有 update 之后。
+	if err == nil {
+		if !st.waitTurnProjected(done.Outcome.TurnID, drainTimeout) {
+			a.logf("acp: 会话 %s 的轮次 %s 投影超时，仍有 update 未发出", st.id, done.Outcome.TurnID)
 		}
-		sub.Close()
 	}
 
 	// 首轮成功后异步生成会话标题：客户端（Zed）的线程列表读的是

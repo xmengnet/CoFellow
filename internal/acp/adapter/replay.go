@@ -19,7 +19,16 @@ func (a *Agent) replayHistory(st *sessionState, sess *session.Session) {
 	if sess == nil {
 		return
 	}
+	// 压缩边界在它覆盖的第一条消息之前回放：客户端据此在时间线上画出
+	// 「这里压缩过」。只在客户端声明 session.compaction 时发。
+	boundary := sess.CompactBoundary
+	boundarySent := boundary == nil || !a.supportsCompaction()
+
 	for _, msg := range sess.Messages {
+		if !boundarySent && msg.ID == boundary.CoverFromID {
+			a.sendCompaction(st, boundary.ID, acp.CompactionCompleted)
+			boundarySent = true
+		}
 		switch msg.Role {
 		case types.RoleUser:
 			if msg.Synthetic {

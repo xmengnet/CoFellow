@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"liyp.cc/cofellow/internal/acp"
@@ -128,11 +129,49 @@ func (a *Agent) project(st *sessionState, ev types.TurnEvent) {
 		}
 		a.handleQuestionSettled(p)
 
+	case types.EventCitations:
+		var p types.CitationsPayload
+		if ev.DecodePayload(&p) != nil {
+			return
+		}
+		st.addCitations(p.Citations)
+
 	case types.EventTurnFinished:
 		var p types.TurnFinishedPayload
 		_ = ev.DecodePayload(&p)
+		// 引用角标在正文之后统一附上：ACP 没有「角标」概念，正文已经
+		// 流式发完了，只能补一段来源列表（比丢掉引用好）。
+		a.flushCitations(st)
 		st.finishTurn(stopReasonOfPayload(p))
 	}
+}
+
+// flushCitations 把本轮累积的引用角标作为来源列表附在正文后。
+func (a *Agent) flushCitations(st *sessionState) {
+	citations := st.takeCitations()
+	if len(citations) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("\n\n参考来源：\n")
+	seen := make(map[string]bool, len(citations))
+	n := 0
+	for _, c := range citations {
+		if c.URL == "" || seen[c.URL] {
+			continue
+		}
+		seen[c.URL] = true
+		n++
+		title := c.Title
+		if title == "" {
+			title = c.URL
+		}
+		b.WriteString(fmt.Sprintf("%d. [%s](%s)\n", n, title, c.URL))
+	}
+	if n == 0 {
+		return
+	}
+	a.sendUpdate(st, acp.NewMessageChunk(acp.UpdateAgentMessageChunk, st.agentMessageID(), acp.TextBlock(b.String())))
 }
 
 // sendUpdate 发一条 session/update 通知。

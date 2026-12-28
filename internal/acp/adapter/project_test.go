@@ -742,3 +742,47 @@ func TestProject_UsageFallsBackWhenWindowUnknown(t *testing.T) {
 		t.Fatalf("窗口未知时应回落到 %d，实际 %v", defaultContextWindow, ups[0]["size"])
 	}
 }
+
+func TestProject_CitationsBecomeSourcesList(t *testing.T) {
+	// ACP 没有「角标」概念，正文已经流式发完，只能补一段来源列表。
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventText, types.DeltaPayload{Text: "答案"}))
+	a.project(st, event(t, types.EventCitations, types.CitationsPayload{
+		Step: 1,
+		Citations: []types.Citation{
+			{URL: "https://a.example", Title: "来源 A"},
+			{URL: "https://b.example"},
+			{URL: "https://a.example", Title: "重复的 A"},
+		},
+	}))
+	a.project(st, event(t, types.EventTurnFinished, types.TurnFinishedPayload{Status: "completed"}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望正文 + 来源列表共 2 条，实际 %d：%+v", len(ups), ups)
+	}
+	last := ups[1]["content"].(map[string]any)["text"].(string)
+	if !strings.Contains(last, "参考来源") {
+		t.Fatalf("缺少来源列表：%q", last)
+	}
+	if !strings.Contains(last, "https://a.example") || !strings.Contains(last, "https://b.example") {
+		t.Fatalf("来源缺失：%q", last)
+	}
+	// 同一 URL 只列一次。
+	if strings.Count(last, "https://a.example") != 1 {
+		t.Fatalf("重复 URL 未去重：%q", last)
+	}
+}
+
+func TestProject_NoCitationsNoExtraChunk(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+	a.project(st, event(t, types.EventText, types.DeltaPayload{Text: "答案"}))
+	a.project(st, event(t, types.EventTurnFinished, types.TurnFinishedPayload{Status: "completed"}))
+
+	if ups := updates(t, buf); len(ups) != 1 {
+		t.Fatalf("没有引用时不应多出内容块：%+v", ups)
+	}
+}

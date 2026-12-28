@@ -10,8 +10,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"liyp.cc/cofellow/internal/acp"
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // sessionState 是一个 ACP 会话的适配层状态。
@@ -37,6 +39,15 @@ type sessionState struct {
 	lastStop acp.StopReason
 	// titleTried 表示已经尝试过生成标题（只做一次）。
 	titleTried bool
+	// projectorCancel/projectorDone 是常驻投影器的生命周期。
+	projectorCancel context.CancelFunc
+	projectorDone   chan struct{}
+	// projectedTurn 是最近一个「已投影完 turn.finished」的轮次 ID。
+	// prompt 响应必须等它等于自己的轮次，保证 update 先于响应发出。
+	projectedTurn string
+	projectedCh   chan struct{}
+	// pendingCitations 是本轮累积的引用角标，turn.finished 时统一附在正文后。
+	pendingCitations []types.Citation
 	// promptCancel 是当前 prompt 的 ctx 取消函数。
 	//
 	// session/cancel 必须能取消**排队中**的提交：只调 InterruptWithReason
@@ -45,7 +56,83 @@ type sessionState struct {
 }
 
 func newSessionState(id, cwd string) *sessionState {
-	return &sessionState{id: id, cwd: cwd, cards: make(map[string]bool)}
+	return &sessionState{
+		id:          id,
+		cwd:         cwd,
+		cards:       make(map[string]bool),
+		projectedCh: make(chan struct{}),
+	}
+}
+
+// setProjector 登记常驻投影器。
+func (s *sessionState) setProjector(cancel context.CancelFunc, done chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projectorCancel = cancel
+	s.projectorDone = done
+}
+
+// takeProjector 取走并清空投影器句柄。
+func (s *sessionState) takeProjector() (context.CancelFunc, chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cancel, done := s.projectorCancel, s.projectorDone
+	s.projectorCancel, s.projectorDone = nil, nil
+	return cancel, done
+}
+
+// markTurnProjected 记录「这一轮的 turn.finished 已投影完」并唤醒等待方。
+func (s *sessionState) markTurnProjected(turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projectedTurn = turnID
+	if s.projectedCh != nil {
+		close(s.projectedCh)
+	}
+	s.projectedCh = make(chan struct{})
+}
+
+// waitTurnProjected 等指定轮次投影完（turn.finished 已处理）。
+//
+// 规范要求 session/prompt 的响应在所有 session/update 之后发出；
+// 投影是异步的，不等就会出现「响应先到、正文后到」。
+func (s *sessionState) waitTurnProjected(turnID string, timeout time.Duration) bool {
+	if turnID == "" {
+		return false
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.Lock()
+		ok := s.projectedTurn == turnID
+		ch := s.projectedCh
+		s.mu.Unlock()
+		if ok {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// addCitations 累积本轮引用角标。
+func (s *sessionState) addCitations(cs []types.Citation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingCitations = append(s.pendingCitations, cs...)
+}
+
+// takeCitations 取走并清空本轮引用角标。
+func (s *sessionState) takeCitations() []types.Citation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.pendingCitations
+	s.pendingCitations = nil
+	return out
 }
 
 // beginTurn 重置一轮的投影状态。
