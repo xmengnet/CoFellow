@@ -151,3 +151,55 @@ func TestParseKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestWrap_BreaksAtSpace 西文在空格处断开，不把单词劈成两半。
+func TestWrap_BreaksAtSpace(t *testing.T) {
+	lines := Wrap("hello world foo bar", 12)
+	for _, l := range lines {
+		if StringWidth(l) > 12 {
+			t.Fatalf("行超宽：%q", l)
+		}
+	}
+	// 第一行应是 "hello world"（11 列），而不是 "hello world " 或 "hello worl"。
+	if lines[0] != "hello world" {
+		t.Fatalf("未在空格处断开：%q", lines)
+	}
+}
+
+// TestWrap_DoesNotSplitANSI 样式序列不能被拆到两行里。
+//
+// 拆开后终端会把后半截当普通字符打印（`\x1b[2m` → `\x1b[2` + `m`），
+// 屏幕上凭空多出一个 m。
+func TestWrap_DoesNotSplitANSI(t *testing.T) {
+	styled := Dim + "abcdefghij" + Reset
+	lines := Wrap(styled, 4)
+	for _, l := range lines {
+		if strings.Contains(l, "\x1b[") && !strings.Contains(l, "m") {
+			t.Fatalf("ANSI 序列被拆开：%q", l)
+		}
+	}
+	// 每行都应是合法序列：ESC 之后必须能找到终止字节。
+	for _, l := range lines {
+		for i := 0; i < len(l); i++ {
+			if l[i] == 0x1b {
+				if ansiSeqLen(l[i:]) <= 1 {
+					t.Fatalf("残缺的 ANSI 序列：%q", l)
+				}
+			}
+		}
+	}
+}
+
+// TestWrap_CJKHardBreak 中文没有空格，按列硬断且不切半个字。
+func TestWrap_CJKHardBreak(t *testing.T) {
+	lines := Wrap("你好世界你好世界", 5)
+	for _, l := range lines {
+		if StringWidth(l) > 5 {
+			t.Fatalf("行超宽：%q", l)
+		}
+	}
+	// 5 列只能放 2 个汉字（4 列），第 3 个会溢出。
+	if lines[0] != "你好" {
+		t.Fatalf("中文断行不对：%q", lines)
+	}
+}

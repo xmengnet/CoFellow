@@ -70,6 +70,29 @@ func StripANSI(s string) string {
 	return b.String()
 }
 
+// ansiSeqLen 返回从 s[0]（ESC）开始的一条 ANSI 序列的字节长度。
+//
+// 只认 CSI（ESC [ ... 终止字节）与两字节的 ESC x 形式；认不出时按 1 处理，
+// 保证调用方至少能前进，不会死循环。
+func ansiSeqLen(s string) int {
+	if len(s) == 0 || s[0] != 0x1b {
+		return 1
+	}
+	if len(s) == 1 {
+		return 1
+	}
+	if s[1] != '[' {
+		return 2 // ESC + 单字节（如 ESC c 复位）
+	}
+	for i := 2; i < len(s); i++ {
+		// CSI 的终止字节在 0x40..0x7e 之间。
+		if s[i] >= 0x40 && s[i] <= 0x7e {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
 // IsStyled 判断字符串是否已包含 SGR 序列。
 func IsStyled(s string) bool {
 	return strings.ContainsRune(s, '\x1b')

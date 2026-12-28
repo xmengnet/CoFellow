@@ -20,6 +20,7 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
 )
@@ -82,8 +83,10 @@ func PadRight(s string, width int) string {
 
 // Wrap 按显示宽度换行，返回多行。
 //
-// 与简单的按字符数切分不同：它认得宽字符与 ANSI 序列，且尽量在
-// 空格处断开（西文单词不拆开）。中文没有空格，按列硬断。
+// 三条规则：
+//   - 认得宽字符（CJK 算两列）与 ANSI 序列（不占列、不拆开）；
+//   - 西文尽量在空格处断开，不把单词劈成两半；
+//   - 中文没有空格，按列硬断。
 func Wrap(s string, width int) []string {
 	if width <= 0 {
 		return []string{s}
@@ -95,21 +98,51 @@ func Wrap(s string, width int) []string {
 	var lines []string
 	var cur strings.Builder
 	curWidth := 0
-	// lastSpace 记录当前行最后一个可断点的位置（字节偏移），
-	// 只有在西文长句里才有意义。
+	// lastSpace 是当前行最后一个空格在 cur 里的字节偏移（-1 表示没有）。
+	// 溢出时优先在这里断开，把空格之后的部分挪到下一行。
+	lastSpace := -1
+
 	flush := func() {
 		lines = append(lines, cur.String())
 		cur.Reset()
 		curWidth = 0
+		lastSpace = -1
 	}
 
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		// ANSI 序列整体搬运：它不占列，而且**绝不能被拆到两行里**——
+		// 拆开后终端会把后半截当普通字符打印出来（例如 `\x1b[2m` 被拆成
+		// `\x1b[2` 和 `m`，屏幕上就多出一个 m）。
+		if s[i] == 0x1b {
+			n := ansiSeqLen(s[i:])
+			cur.WriteString(s[i : i+n])
+			i += n
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		w := runewidth.RuneWidth(r)
-		if curWidth+w > width {
-			flush()
+
+		if curWidth+w > width && curWidth > 0 {
+			if lastSpace > 0 && r != ' ' {
+				// 在最后一个空格处断开：空格留在上一行，之后的内容挪到下一行。
+				full := cur.String()
+				head, tail := full[:lastSpace], full[lastSpace+1:]
+				lines = append(lines, head)
+				cur.Reset()
+				cur.WriteString(tail)
+				curWidth = StringWidth(tail)
+				lastSpace = -1
+			} else {
+				flush()
+			}
+		}
+
+		if r == ' ' {
+			lastSpace = cur.Len()
 		}
 		cur.WriteRune(r)
 		curWidth += w
+		i += size
 	}
 	if cur.Len() > 0 {
 		lines = append(lines, cur.String())

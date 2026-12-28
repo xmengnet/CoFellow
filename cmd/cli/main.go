@@ -31,7 +31,49 @@ import (
 	"liyp.cc/cofellow/internal/project"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tui"
+
+	"golang.org/x/term"
 )
+
+// printWrappedList 按终端宽度打印逗号分隔的列表，续行缩进对齐前缀。
+//
+// 为什么不能直接一行打完：技能/工具动辄几十个，一行远超终端宽度，
+// 终端会在任意位置硬折行，把 "source-command-zcf-git-commit" 劈成
+// "source-comma" + "nd-zcf-git-commit"，看起来像乱码。
+func printWrappedList(prefix string, items []string) {
+	width := terminalColumns()
+	indent := strings.Repeat(" ", tui.StringWidth(prefix))
+	line := prefix
+	lineWidth := tui.StringWidth(prefix)
+	first := true
+	for _, item := range items {
+		piece := item
+		if !first {
+			piece = ", " + item
+		}
+		pw := tui.StringWidth(piece)
+		if lineWidth+pw > width && !first {
+			fmt.Fprintln(stdout, line)
+			line = indent + item
+			lineWidth = tui.StringWidth(indent) + tui.StringWidth(item)
+			first = false
+			continue
+		}
+		line += piece
+		lineWidth += pw
+		first = false
+	}
+	fmt.Fprintln(stdout, line)
+}
+
+// terminalColumns 返回终端列数；拿不到时回落到 80。
+func terminalColumns() int {
+	if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
+		return w
+	}
+	return 80
+}
 
 // ANSI 彩色终端输出辅助
 const (
@@ -147,23 +189,18 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 	if interactive {
 		skillsList := rt.SkillRegistry().List()
 		if len(skillsList) > 0 {
-			fmt.Fprintf(stdout, "✨ 已发现并加载技能 (%d 个): ", len(skillsList))
+			names := make([]string, len(skillsList))
 			for i, sk := range skillsList {
-				if i > 0 {
-					fmt.Fprint(stdout, ", ")
-				}
-				fmt.Fprint(stdout, sk.Name)
+				names[i] = sk.Name
 			}
-			fmt.Fprintln(stdout)
+			printWrappedList(fmt.Sprintf("✨ 已发现并加载技能 (%d 个): ", len(skillsList)), names)
 		}
 
-		fmt.Fprintf(stdout, "🛠️  已就绪核心工具 (%d 个): ", len(rt.Registry.List()))
-		for i, tool := range rt.Registry.List() {
-			if i > 0 {
-				fmt.Fprint(stdout, ", ")
-			}
-			fmt.Fprint(stdout, tool.Name)
+		toolNames := make([]string, 0, len(rt.Registry.List()))
+		for _, tool := range rt.Registry.List() {
+			toolNames = append(toolNames, tool.Name)
 		}
+		printWrappedList(fmt.Sprintf("🛠️  已就绪核心工具 (%d 个): ", len(toolNames)), toolNames)
 		fmt.Fprintf(stdout, "\n%s--------------------------------------------------%s\n", colorDim, colorReset)
 	}
 

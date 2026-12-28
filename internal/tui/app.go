@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 	"sync"
+
+	"github.com/mattn/go-runewidth"
 	"time"
 )
 
@@ -394,29 +396,62 @@ func (a *App) render() {
 
 	// 输入框与状态栏之间留一个空行，避免贴得太紧。
 	all = append(all, "")
-	all = append(all, a.renderInput(width)...)
+	inputStart := len(all)
+	inputLines, curLine, curCol := a.renderInput(width)
+	all = append(all, inputLines...)
 	all = append(all, "", a.renderStatus(width))
+
+	// 光标必须落回输入框：内联渲染画完后停在末行（状态栏），
+	// 不移回去的话用户敲的字和输入法预编辑都会写在状态栏上。
+	cursorLine := -1
+	if curLine >= 0 {
+		cursorLine = inputStart + curLine
+	}
 	a.mu.Unlock()
 
-	a.screen.Render(all)
+	a.screen.RenderAt(all, cursorLine, curCol)
 }
 
-// renderInput 渲染输入框。
-func (a *App) renderInput(width int) []string {
+// renderInput 渲染输入框，并返回光标在返回行里的位置。
+//
+// cursorLine 是 lines 的下标（-1 表示不定位），cursorCol 是显示列（0-based）。
+// 输入超过一行宽度时会换行，光标位置按换行后的实际行列算。
+func (a *App) renderInput(width int) (lines []string, cursorLine, cursorCol int) {
 	prompt := "❯ "
 	if a.state == StateStreaming {
 		prompt = "… "
 	}
-	var lines []string
+	prefixW := StringWidth(prompt)
+	avail := width - prefixW
+	if avail < 1 {
+		avail = 1
+	}
+
 	text := a.editor.Text()
 	editorLines := strings.Split(text, "\n")
+	row, _ := a.editor.Cursor()
+	col := a.editor.CursorColumn()
+
+	cursorLine = -1
 	for i, line := range editorLines {
 		prefix := "  "
 		if i == 0 {
 			prefix = prompt
 		}
-		lines = append(lines, FgGreen+prefix+Reset+line)
+		wrapped, wrapLine, wrapCol := wrapInputLine(line, avail, col)
+		for j, w := range wrapped {
+			p := prefix
+			if j > 0 {
+				p = strings.Repeat(" ", prefixW)
+			}
+			lines = append(lines, FgGreen+p+Reset+w)
+			if i == row && j == wrapLine {
+				cursorLine = len(lines) - 1
+				cursorCol = prefixW + wrapCol
+			}
+		}
 	}
+
 	if a.editor.IsEmpty() {
 		hint := "输入你的任务，/ 查看命令，Ctrl+D 退出"
 		if a.overlay != nil {
@@ -425,8 +460,47 @@ func (a *App) renderInput(width int) []string {
 			hint = "请先回答上方的问题"
 		}
 		lines = []string{FgGreen + prompt + Reset + Dim + hint + Reset}
+		cursorLine = 0
+		cursorCol = prefixW
 	}
-	return lines
+	return lines, cursorLine, cursorCol
+}
+
+// wrapInputLine 把一行输入按可用宽度换行，并给出光标在换行后的位置。
+//
+// 光标列是显示列（CJK 算两列），与 Editor.CursorColumn 同口径。
+// 不换行的话，长输入会超出终端宽度自动折行，渲染器的「上移 N 行」
+// 就会算错，整块界面错位。
+func wrapInputLine(line string, width, cursorCol int) (out []string, curLine, curCol int) {
+	if width <= 0 {
+		return []string{line}, 0, cursorCol
+	}
+	var cur strings.Builder
+	curW := 0
+	placed := false
+	flush := func() {
+		out = append(out, cur.String())
+		cur.Reset()
+		curW = 0
+		curLine++
+	}
+	for _, r := range line {
+		w := runewidth.RuneWidth(r)
+		if curW+w > width && curW > 0 {
+			flush()
+		}
+		if !placed && curW >= cursorCol {
+			curCol = curW
+			placed = true
+		}
+		cur.WriteRune(r)
+		curW += w
+	}
+	out = append(out, cur.String())
+	if !placed {
+		curCol = curW
+	}
+	return out, curLine, curCol
 }
 
 // renderStatus 渲染底部状态栏。

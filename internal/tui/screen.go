@@ -36,8 +36,21 @@ func NewScreen(out Terminal) *Screen {
 	return &Screen{out: out, width: 80, height: 24}
 }
 
-// Size 返回渲染器当前认定的尺寸。
-func (s *Screen) Size() (width, height int) { return s.width, s.height }
+// Size 返回终端当前尺寸。
+//
+// 必须实时问终端，不能返回上一帧缓存的 s.width/s.height：
+// 首帧缓存还是默认的 80x24，按它排版会让第一屏在窄终端上错位；
+// 窗口 resize 后也会有一帧用旧宽度。
+func (s *Screen) Size() (width, height int) {
+	width, height = s.out.Size()
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	return width, height
+}
 
 // Render 把 lines 画到终端，并返回本次是否为全量重绘。
 //
@@ -53,6 +66,18 @@ func (s *Screen) Size() (width, height int) { return s.width, s.height }
 //  6. firstChanged 在视口上方（已进 scrollback）→ 全量重绘；
 //  7. 否则光标移到 firstChanged，重写受影响的行。
 func (s *Screen) Render(lines []string) (full bool) {
+	return s.RenderAt(lines, -1, -1)
+}
+
+// RenderAt 与 Render 相同，但画完后把硬件光标放到 (cursorLine, cursorCol)。
+//
+// cursorLine 是 lines 的下标，cursorCol 是显示列（0-based）。
+// cursorLine < 0 表示不定位（保持渲染后的位置）。
+//
+// 为什么必须定位：内联渲染画完后光标停在**末行末尾**（状态栏）。
+// 不把它移回输入框，用户敲的字和输入法的候选/预编辑就会落在状态栏上——
+// 表现为「输入内容不显示」「状态栏文字被覆盖」。
+func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool) {
 	width, height := s.out.Size()
 	if width <= 0 {
 		width = 80
@@ -67,6 +92,7 @@ func (s *Screen) Render(lines []string) (full bool) {
 	if !s.rendered || sizeChanged {
 		s.width, s.height = width, height
 		s.fullRender(lines, height, sizeChanged)
+		s.placeCursor(lines, cursorLine, cursorCol, height)
 		return true
 	}
 
@@ -76,6 +102,8 @@ func (s *Screen) Render(lines []string) (full bool) {
 		// 没有变化：只更新记账，不写终端。
 		s.prev = lines
 		s.viewportTop = viewportTop
+		// 内容没变但光标可能动了（左右移动、输入法预编辑）。
+		s.placeCursor(lines, cursorLine, cursorCol, height)
 		return false
 	}
 
@@ -84,6 +112,7 @@ func (s *Screen) Render(lines []string) (full bool) {
 	// 3) 改变发生在视口上方（已经滚进 scrollback）：差量改不到，重画。
 	if firstChanged < prevViewportTop {
 		s.fullRender(lines, height, true)
+		s.placeCursor(lines, cursorLine, cursorCol, height)
 		return true
 	}
 
@@ -92,12 +121,41 @@ func (s *Screen) Render(lines []string) (full bool) {
 		s.clearTail(len(lines), prevViewportTop, height)
 		s.prev = lines
 		s.viewportTop = viewportTop
+		s.placeCursor(lines, cursorLine, cursorCol, height)
 		return false
 	}
 
 	// 5) 常规差量：只在视口内重写受影响的行。
 	s.diffRender(lines, firstChanged, lastChanged, prevViewportTop, height)
+	s.placeCursor(lines, cursorLine, cursorCol, height)
 	return false
+}
+
+// placeCursor 把硬件光标移到 (line, col)。
+//
+// 前提：调用前光标停在末行末尾（fullRender / diffRender / clearTail 都保证这点）。
+// 目标行已经滚进 scrollback 时定位不到，保持原位——那种情况只可能是
+// 缓冲区比屏幕高且光标在很上面，输入框永远在底部，不会发生。
+func (s *Screen) placeCursor(lines []string, line, col, height int) {
+	if line < 0 || len(lines) == 0 {
+		return
+	}
+	viewportTop := max(0, len(lines)-height)
+	if line < viewportTop {
+		return
+	}
+	if line >= len(lines) {
+		line = len(lines) - 1
+	}
+	var b strings.Builder
+	if up := len(lines) - 1 - line; up > 0 {
+		b.WriteString(CursorMoveUp(up))
+	}
+	b.WriteString(CarriageRet)
+	if col > 0 {
+		b.WriteString(CursorToColumn(col + 1)) // CHA 是 1-based
+	}
+	s.out.Write(b.String())
 }
 
 // diffLines 返回首个与末个不同的行号。完全相同时返回 (-1, -1)。

@@ -256,3 +256,69 @@ func TestApp_RenderProducesFullFrame(t *testing.T) {
 		}
 	}
 }
+
+// TestApp_Render_PositionsCursorInInput 钉住「光标落在输入框」。
+//
+// 回归：此前 render 从不定位光标，画完停在状态栏，用户敲的字与输入法
+// 预编辑全写在状态栏上（表现为「输入内容不显示」「状态栏文字被覆盖」）。
+func TestApp_Render_PositionsCursorInInput(t *testing.T) {
+	app, term := newTestApp(t)
+	app.render()
+	term.reset()
+
+	app.handleKey(Key{Runes: []rune("abc")})
+	app.render()
+
+	out := term.output()
+	if !strings.Contains(out, "abc") {
+		t.Fatalf("输入内容未渲染：%q", out)
+	}
+	// 输入行是 "❯ abc"，光标应在第 6 列（1-based）。
+	if !strings.Contains(out, CursorToColumn(6)) {
+		t.Fatalf("光标未落在输入框末尾：%q", out)
+	}
+}
+
+// TestApp_Render_CursorFollowsLeftRight 左右移动后光标列跟着变。
+func TestApp_Render_CursorFollowsLeftRight(t *testing.T) {
+	app, term := newTestApp(t)
+	app.handleKey(Key{Runes: []rune("abc")})
+	app.render()
+	term.reset()
+
+	app.handleKey(Key{Name: "left"})
+	app.render()
+	if !strings.Contains(term.output(), CursorToColumn(5)) {
+		t.Fatalf("左移后光标列不对：%q", term.output())
+	}
+}
+
+// TestApp_Render_WideCharsCursorColumn 中文输入时光标按显示列算（汉字两列）。
+func TestApp_Render_WideCharsCursorColumn(t *testing.T) {
+	app, term := newTestApp(t)
+	app.handleKey(Key{Runes: []rune("你好")})
+	app.render()
+
+	// "❯ " 占 2 列 + 两个汉字 4 列 = 第 7 列（1-based）。
+	if !strings.Contains(term.output(), CursorToColumn(7)) {
+		t.Fatalf("宽字符光标列不对：%q", term.output())
+	}
+}
+
+// TestApp_Render_LongInputWraps 长输入换行，光标落在最后一段。
+func TestApp_Render_LongInputWraps(t *testing.T) {
+	app, term := newTestApp(t) // 宽 60
+	long := strings.Repeat("x", 100)
+	app.handleKey(Key{Runes: []rune(long)})
+	app.render()
+
+	out := term.output()
+	// 100 个 x + 2 列前缀 = 102 列，按 60 列换行 → 两行。
+	if strings.Count(out, "xxx") < 2 {
+		t.Fatalf("长输入未换行：%q", out)
+	}
+	// 第二段带 2 列续行缩进，光标在 2+42=44 列（0-based）→ 第 45 列（1-based）。
+	if !strings.Contains(out, CursorToColumn(45)) {
+		t.Fatalf("换行后光标列不对：%q", out)
+	}
+}

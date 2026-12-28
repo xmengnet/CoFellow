@@ -216,3 +216,52 @@ func TestDiffLines(t *testing.T) {
 		})
 	}
 }
+
+// TestScreen_RenderAt_PlacesCursor 钉住「画完把光标放回指定行」。
+//
+// 这是 TUI 可用性的前提：内联渲染画完后光标停在末行（状态栏），
+// 不移回去的话用户敲的字和输入法预编辑都会写在状态栏上。
+func TestScreen_RenderAt_PlacesCursor(t *testing.T) {
+	term := newFakeTerminal(40, 10)
+	screen := NewScreen(term)
+
+	lines := []string{"第一行", "第二行", "第三行"}
+	screen.RenderAt(lines, 1, 3)
+
+	out := term.output()
+	// 末行是第 2 行（0-based），光标要从第 2 行上移 1 行，再移到第 4 列（1-based）。
+	if !strings.Contains(out, CursorMoveUp(1)) {
+		t.Fatalf("缺少上移序列：%q", out)
+	}
+	if !strings.Contains(out, CursorToColumn(4)) {
+		t.Fatalf("缺少列定位序列：%q", out)
+	}
+}
+
+// TestScreen_RenderAt_NoCursorKeepsEnd 不传光标时不额外定位（兼容旧调用）。
+func TestScreen_RenderAt_NoCursorKeepsEnd(t *testing.T) {
+	term := newFakeTerminal(40, 10)
+	screen := NewScreen(term)
+	screen.Render([]string{"a", "b"})
+	if strings.Contains(term.output(), CursorToColumn(1)) {
+		t.Fatalf("未指定光标时不应定位：%q", term.output())
+	}
+}
+
+// TestScreen_RenderAt_CursorMovesWithoutContentChange 内容没变但光标动了也要定位。
+//
+// 场景：左右移动光标、输入法预编辑。内容不变时差量渲染什么都不写，
+// 但光标必须跟着动，否则用户看不到自己在哪。
+func TestScreen_RenderAt_CursorMovesWithoutContentChange(t *testing.T) {
+	term := newFakeTerminal(40, 10)
+	screen := NewScreen(term)
+	lines := []string{"abc", "def"}
+	screen.RenderAt(lines, 0, 1)
+	term.reset()
+
+	screen.RenderAt(lines, 0, 2)
+	out := term.output()
+	if !strings.Contains(out, CursorToColumn(3)) {
+		t.Fatalf("内容不变时光标未移动：%q", out)
+	}
+}
