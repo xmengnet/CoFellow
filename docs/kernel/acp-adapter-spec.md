@@ -4,7 +4,7 @@
 > （Zed / JetBrains / neovim 插件等）驱动的唯一权威规格。
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
-> 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
+> 工具卡/权限桥/配置项/历史回放）、`internal/acp/host`（装配）、`cofellow-cli acp`（入口）。
 > 全部 P0–P2 项已实现。剩余可选项：`fs/*` / `terminal/*` 委托（当前 Agent 自行执行 IO）。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
@@ -20,8 +20,12 @@
 
 ### 做
 
-- CoFellow 作为 **ACP Agent**：编辑器启动 `cofellow-acp` 子进程，通过 stdio 上的
+- CoFellow 作为 **ACP Agent**：编辑器启动 `cofellow-cli acp` 子进程，通过 stdio 上的
   JSON-RPC 2.0 驱动 CoFellow 的会话、工具、权限、模型。
+- **同一二进制 + 子命令**，不单独出 `cofellow-acp`：ACP 生态的主流形态就是
+  `<agent> acp`（opencode / gemini --acp / cursor-agent acp / goose acp …），
+  少一个产物、少一处版本漂移。独立 adapter 只留给「原 CLI 改不了」的 Agent
+  （Claude Code、Codex 等跨语言/闭源场景）。
 - 只实现 **ACP v1**（`protocolVersion: 1`）。
 - 传输与协议类型**自研**，零新增运行时依赖。
 
@@ -59,9 +63,13 @@
 | 日志 | stderr（`internal/logging` 已只写 stderr，见 `logging.go:343`） |
 | 生命周期 | 客户端启动子进程；关闭 stdin 即表示结束，进程应尽快退出 |
 
-> **实现纪律**：`cmd/acp` 里禁止出现任何 `fmt.Print*` / `os.Stdout` 写入。
+> **实现纪律**：进入协议模式后禁止任何 `fmt.Print*` / `os.Stdout` 写入。
 > 需要打印诊断信息时用 `logging` 或 `fmt.Fprintf(os.Stderr, ...)`。
-> 这条由 `cmd/acp` 的单元测试（`TestMain_StdoutIsProtocolOnly`）守住。
+>
+> `cmd/cli` 里有一个包级捕获 `var stdout io.Writer = os.Stdout`（`color.go`），
+> init 时就抓住了当时的 stdout。ACP 子命令把 `os.Stdout` 指向 stderr 后
+> **必须调 `rebindStdout()`**，否则任何走 `stdout` 的输出都会污染协议帧。
+> 这条由 `TestRebindStdout_FollowsOsStdout` 守住。
 
 ### 1.2 方法总表
 
@@ -146,7 +154,7 @@
 
 ```mermaid
 flowchart TD
-    Editor["编辑器（Zed 等）"] -- "stdio NDJSON JSON-RPC" --> Entry["cmd/acp"]
+    Editor["编辑器（Zed 等）"] -- "stdio NDJSON JSON-RPC" --> Entry["cofellow-cli acp"]
     Entry --> Conn["internal/acp<br/>JSON-RPC 连接 + ACP 类型"]
     Conn --> Adapter["internal/acp/adapter<br/>ACP Agent 实现"]
     Adapter --> Svc["internal/agent/service<br/>命令进 / 事件出"]
@@ -159,7 +167,8 @@ flowchart TD
 
 - `internal/acp` **只**依赖标准库。它是纯协议层，不知道 CoFellow。
 - `internal/acp/adapter` 依赖 `internal/acp` + `internal/agent/service` + `internal/session`。
-- `cmd/acp` 依赖 `internal/agent`（装配 Runtime）+ `internal/acp/adapter`。
+- `internal/acp/host` 依赖 `internal/agent`（装配 Runtime）+ `internal/acp/adapter`；
+  `cmd/cli` 只负责解析参数、保证 stdout 独占，然后调 `host.Run`。
 - 三者都**不得**导入 `internal/ui` / `internal/webapi` / `internal/hostnotify`。
 
 ### 2.2 包结构
@@ -184,9 +193,12 @@ internal/acp/adapter/
 ├── replay.go         # session/load 历史回放
 └── *_test.go
 
-cmd/acp/
-├── main.go           # 入口：stdout 独占、信号、Runtime 装配
-└── main_test.go
+internal/acp/host/
+├── host.go           # 装配：Runtime + service + adapter + 权限桥，跑连接
+├── login.go          # --login 交互流程
+└── *_test.go
+
+cmd/cli/acp.go        # `cofellow-cli acp` 子命令：解析参数 + stdout 独占
 ```
 
 ### 2.3 与 service 层的接线
@@ -517,7 +529,7 @@ CoFellow 是本地 Agent，没有账号体系。「登录」的实质是把模�
 }
 ```
 
-客户端（Zed 等）会另起一个交互进程跑 `cofellow-acp --login`，退出码 0 表示成功，
+客户端（Zed 等）会另起一个交互进程跑 `cofellow-cli acp --login`，退出码 0 表示成功，
 然后重连并重新 `initialize`。规范要求 terminal 方法只在客户端声明
 `clientCapabilities.auth.terminal` 时才可广告——没声明时 `authMethods` 为空。
 
@@ -627,7 +639,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P0-7 ✅ | 工具卡映射 | `adapter/tools.go` | 表驱动 + 覆盖注册表断言 |
 | P0-8 ✅ | 权限桥 | `adapter/permission.go` | 四种选项、取消、未知 optionId |
 | P0-9 ✅ | 方法分发 + 能力协商 | `adapter/agent.go` | initialize 前拒绝、未知方法、错误码 |
-| P0-10 ✅ | 入口 | `cmd/acp/main.go` | stdout 独占、信号、无模型时 `-32000` |
+| P0-10 ✅ | 入口 | `cmd/cli/acp.go` + `internal/acp/host` | stdout 独占、信号、无模型时 `-32000` |
 | P0-11 ✅ | 端到端测试 | `adapter/e2e_test.go` | 假模型 → 完整 prompt 往返 |
 
 ### P1 — 好用
@@ -675,7 +687,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | `internal/acp` | 单元 | 帧解析（含超长行、非法 JSON、空行）、并发请求 ID 不串、通知不占 ID、取消在飞请求、对端关闭时所有 pending 返回错误 |
 | `internal/acp/adapter` | 单元 | 工具 kind 表覆盖注册表、title 模板、diff 生成、权限选项映射、messageId 稳定性、孤儿 update 兜底 |
 | `internal/acp/adapter` | 集成 | initialize→new→prompt→工具→权限→end_turn 全链路；cancel 中途；权限拒绝；未知 sessionId；initialize 前调用 |
-| `cmd/acp` | 冒烟 | stdout 只有协议帧（把 stdout 重定向到 buffer，断言每行都是合法 JSON-RPC） |
+| `cmd/cli` | 冒烟 | `acp` 子命令已注册、参数透传、`rebindStdout` 跟随 os.Stdout |
 | 手工 | 验收 | Zed 里打开项目、对话、改文件、审批、取消、重开会话 |
 
 ### 12.3 门禁
@@ -684,7 +696,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 CGO_ENABLED=0 go build ./...
 go vet ./...
 go test ./test/arch/ -v
-CGO_ENABLED=1 go test -race ./internal/acp/... ./cmd/acp/...
+CGO_ENABLED=1 go test -race ./internal/acp/... ./cmd/cli/
 # 全量：internal/ui 单包 -race 实测约 26 分钟（1302 个测试），
 # 默认 10m 超时必然误报，必须显式放宽。
 CGO_ENABLED=1 go test -race -timeout 2400s ./...
@@ -696,7 +708,7 @@ CGO_ENABLED=1 go test -race -timeout 2400s ./...
 
 | 风险 | 应对 |
 | --- | --- |
-| stdout 被污染 | `cmd/acp` 禁止直接写 stdout；冒烟测试守门 |
+| stdout 被污染 | 协议模式禁止直接写 stdout；`rebindStdout` 让 CLI 的包级 writer 跟着走 |
 | 单实例锁冲突 | ACP 是独立二进制，不碰 `cmd/app` 的锁 |
 | 权限双份状态 | 以内部会话级授权表为权威（§6.4） |
 | 取消后事件在飞 | 按 turnID 过滤 + 排空后再响应（§4.4） |
@@ -710,11 +722,12 @@ CGO_ENABLED=1 go test -race -timeout 2400s ./...
 ## 13.5 上架 ACP Registry
 
 ```bash
-make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-acp-<platform>.tar.gz}
+make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-cli-<platform>.tar.gz}
 ```
 
 脚本交叉编译 6 个平台（linux/darwin/windows × amd64/arm64），每个平台打一份
-**只含 `cofellow-acp`** 的归档并算 sha256，最后生成 `agent.json`。
+**只含 `cofellow-cli`** 的归档并算 sha256，最后生成 `agent.json`
+（`cmd: "./cofellow-cli"` + `args: ["acp"]`）。
 
 为什么单独打包：注册表按平台下载归档、解出 `cmd` 指向的可执行文件。整包
 （`cofellow-bin-*.tar.gz`）里塞了五个二进制，为装一个 ACP 入口下 100MB
@@ -733,7 +746,7 @@ make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-a
 ### 构建
 
 ```bash
-make acp          # → dist/cofellow-acp
+make cli          # → dist/cofellow-cli
 ```
 
 ### Zed
@@ -744,7 +757,8 @@ make acp          # → dist/cofellow-acp
 {
   "agent_servers": {
     "CoFellow": {
-      "command": "/绝对路径/dist/cofellow-acp"
+      "command": "/绝对路径/dist/cofellow-cli",
+      "args": ["acp"]
     }
   }
 }
@@ -755,9 +769,9 @@ Zed 会把项目根目录作为子进程的 cwd 启动，所以不需要 `--cwd`
 
 ### 排错
 
-- **stdout 被污染**：客户端会直接解析失败。`cmd/acp` 已把 `os.Stdout` 指向
+- **stdout 被污染**：客户端会直接解析失败。`acp` 子命令已把 `os.Stdout` 指向
   stderr，只有协议层持有真正的 stdout；新增代码不要绕过这一点。
-- **看不到工具卡**：检查 `tool.start` 事件是否到达（`cofellow-acp` 的 stderr 有
+- **看不到工具卡**：检查 `tool.start` 事件是否到达（`cofellow-cli acp` 的 stderr 有
   诊断日志）。
 - **审批卡不弹**：确认 `rt.SetPermissionBroker(agent.Broker())` 在 `Serve` 之前调用。
 - **会话列表为空**：`session/list` 读的是 `~/.cofellow/db.sqlite`，与桌面端共用。

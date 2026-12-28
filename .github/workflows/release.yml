@@ -109,8 +109,10 @@ jobs:
           fi
 
       # ACP Registry 只认「一个可执行文件」的归档：整包里挑一个二进制既浪费
-      # 带宽，也让 sha256 失去「校验这一个文件」的意义。单独打一份只含 acp 的包。
-      - name: 归档 ACP 单二进制
+      # 带宽，也让 sha256 失去「校验这一个文件」的意义。ACP 入口是
+      # `cofellow-cli acp`（同一二进制 + 子命令），所以这里单独打一份只含
+      # cofellow-cli 的包。
+      - name: 归档 ACP 入口（cofellow-cli）
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -118,9 +120,9 @@ jobs:
           set -euo pipefail
           cd "dist/${GOOS}-${GOARCH}"
           if [ "$GOOS" = windows ]; then
-            zip -9 "../cofellow-acp-${GOOS}-${GOARCH}.zip" cofellow-acp.exe
+            zip -9 "../cofellow-cli-${GOOS}-${GOARCH}.zip" cofellow-cli.exe
           else
-            tar -czf "../cofellow-acp-${GOOS}-${GOARCH}.tar.gz" cofellow-acp
+            tar -czf "../cofellow-cli-${GOOS}-${GOARCH}.tar.gz" cofellow-cli
           fi
 
       - uses: actions/upload-artifact@v7

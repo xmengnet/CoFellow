@@ -1,11 +1,14 @@
-package main
+package host
 
 import (
 	"bufio"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 
 	"liyp.cc/cofellow/internal/config"
 )
@@ -32,6 +35,11 @@ func newLoginIO(in io.Reader, out io.Writer, readSecret func(string, *bufio.Read
 // 为什么是终端流程而不是协议流程：CoFellow 是本地 Agent，没有账号体系，
 // 「登录」的实质是把模型凭据写进本机配置。ACP 的 terminal 认证方式正好
 // 对应这个语义——客户端另起一个交互进程，退出码 0 表示成功。
+// Login 是 `--login` 的实现：在终端里配置供应商与 API Key。
+func Login(in io.Reader, out io.Writer, readSecret func(string, *bufio.Reader) (string, error)) error {
+	return runLogin(newLoginIO(in, out, readSecret))
+}
+
 func runLogin(lio loginIO) error {
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil {
@@ -245,4 +253,33 @@ func sanitizeID(raw string) string {
 		id = "endpoint"
 	}
 	return id
+}
+
+// ReadSecretFromTerminal 读一行不回显的输入（API Key）。
+//
+// 三种情况都要能跑：
+//   - 真终端：term.ReadPassword 关回显；
+//   - 管道/脚本：ReadPassword 会失败，退化为普通读取；
+//   - 输入已被 bufio 缓冲（粘贴或管道一次写入多行）：直接读缓冲，
+//     否则 ReadPassword 会等一个永远不会来的新输入。
+func ReadSecretFromTerminal(prompt string, r *bufio.Reader) (string, error) {
+	fmt.Fprint(os.Stdout, prompt)
+	if r.Buffered() > 0 {
+		line, err := r.ReadString('\n')
+		fmt.Fprintln(os.Stdout)
+		if err != nil && line == "" {
+			return "", err
+		}
+		return strings.TrimSpace(line), nil
+	}
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stdout)
+	if err == nil {
+		return string(b), nil
+	}
+	line, rerr := r.ReadString('\n')
+	if rerr != nil && line == "" {
+		return "", rerr
+	}
+	return strings.TrimSpace(line), nil
 }

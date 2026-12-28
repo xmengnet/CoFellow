@@ -53,6 +53,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	// ACP 子命令必须在任何输出之前分派：它要把 stdout 独占给协议帧，
+	// 晚一步（哪怕只是打一行横幅）就会污染 JSON-RPC 流。
+	if sub != nil && sub.Name == "acp" {
+		os.Exit(runACPSubcommand(sub.Args))
+	}
+
 	// 重定向/管道时关闭颜色：否则输出重定向到文件会带着转义序列。
 	if !shouldUseColor(inv, stdoutIsTerminal()) {
 		disableColor()

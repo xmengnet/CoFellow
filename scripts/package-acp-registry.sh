@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# 生成 ACP Registry 条目：只含 cofellow-acp 的单二进制归档 + agent.json。
+# 生成 ACP Registry 条目：只含 cofellow-cli 的单二进制归档 + agent.json。
+#
+# ACP 入口是 `cofellow-cli acp`（同一二进制 + 子命令，与 opencode/gemini 等一致），
+# 所以归档里放 cofellow-cli，清单里用 args: ["acp"] 启动。
 #
 # 为什么单独打包：注册表按平台下载归档、解出 cmd 指向的可执行文件。
-# 整包（cofellow-bin-*.tar.gz）里塞了 cli/web/remote/gateway/acp 五个二进制，
+# 整包（cofellow-bin-*.tar.gz）里塞了 cli/web/remote/gateway 四个二进制，
 # 为装一个 ACP 入口下 100MB 既浪费带宽，也让 sha256 失去「校验这一个文件」的意义。
 #
 # 用法：
@@ -15,7 +18,7 @@
 #   OUTDIR      产物目录，默认 dist/acp-registry
 #
 # 产物：
-#   $OUTDIR/cofellow-acp-<platform>.tar.gz|.zip
+#   $OUTDIR/cofellow-cli-<platform>.tar.gz|.zip
 #   $OUTDIR/agent.json      ← 直接提交到 agentclientprotocol/registry 的 <id>/agent.json
 #   $OUTDIR/icon.svg
 set -euo pipefail
@@ -77,17 +80,17 @@ for entry in "${PLATFORMS[@]}"; do
     ext=""
     if [ "$goos" = "windows" ]; then ext=".exe"; fi
 
-    bin="$work/cofellow-acp${ext}"
-    echo "▸ 编译 ${goos}/${goarch} → cofellow-acp${ext}"
+    bin="$work/cofellow-cli${ext}"
+    echo "▸ 编译 ${goos}/${goarch} → cofellow-cli${ext}"
     CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-        go build -trimpath -ldflags "$LDFLAGS" -o "$bin" ./cmd/acp
+        go build -trimpath -ldflags "$LDFLAGS" -o "$bin" ./cmd/cli
 
     if [ "$goos" = "windows" ]; then
-        archive="$OUTDIR/cofellow-acp-${platform}.zip"
-        ( cd "$work" && zip -9 -q "$archive" "cofellow-acp${ext}" )
+        archive="$OUTDIR/cofellow-cli-${platform}.zip"
+        ( cd "$work" && zip -9 -q "$archive" "cofellow-cli${ext}" )
     else
-        archive="$OUTDIR/cofellow-acp-${platform}.tar.gz"
-        tar -czf "$archive" -C "$work" "cofellow-acp${ext}"
+        archive="$OUTDIR/cofellow-cli-${platform}.tar.gz"
+        tar -czf "$archive" -C "$work" "cofellow-cli${ext}"
     fi
 
     sha="$(sha256sum "$archive" | awk '{print $1}')"
@@ -99,7 +102,8 @@ for entry in "${PLATFORMS[@]}"; do
       \"${platform}\": {
         \"archive\": \"${BASE_URL}/${name}\",
         \"sha256\": \"${sha}\",
-        \"cmd\": \"./cofellow-acp${ext}\"
+        \"cmd\": \"./cofellow-cli${ext}\",
+        \"args\": [\"acp\"]
       }"
 done
 
@@ -127,6 +131,6 @@ echo
 echo "✅ 完成："
 echo "   $OUTDIR/agent.json"
 echo "   $OUTDIR/icon.svg"
-echo "   $(ls -1 "$OUTDIR" | grep -c 'cofellow-acp-') 个平台归档"
+echo "   $(ls -1 "$OUTDIR" | grep -c 'cofellow-cli-') 个平台归档"
 echo
 echo "提交到注册表：把 agent.json 与 icon.svg 放进 agentclientprotocol/registry 的 cofellow/ 目录。"

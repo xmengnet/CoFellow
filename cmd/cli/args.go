@@ -139,6 +139,7 @@ func parseInvocation(args []string) (invocation, *parsedSubcommand, error) {
 //
 // 与 `--help` 的输出共用同一份声明，避免「文档里有、实现里没有」。
 var subcommands = []subcommandSpec{
+	{Name: "acp", Summary: "以 ACP（Agent Client Protocol）模式运行，供编辑器驱动"},
 	{Name: "browser", Summary: "用持久化浏览器打开/操作网页（默认 headless + 静音）"},
 	{Name: "commands", Summary: "列出当前可用的斜杠命令"},
 	{Name: "doctor", Summary: "检查运行时环境与配置"},

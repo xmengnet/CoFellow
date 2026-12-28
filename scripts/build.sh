@@ -12,7 +12,7 @@
 # 但 ldflags 仍复用本脚本的 --print-ldflags，保证版本/网关注入同源。
 #
 # 用法：
-#   scripts/build.sh [all|cli|web|remote|gateway|acp] ...
+#   scripts/build.sh [all|cli|web|remote|gateway] ...
 #   scripts/build.sh all                       # 当前平台一次出全部
 #   scripts/build.sh gateway                   # 只出网关
 #   scripts/build.sh --print-ldflags           # 只打印 ldflags（供 mygo 复用）
@@ -78,7 +78,7 @@ if [ ${#targets[@]} -eq 0 ]; then
 fi
 # all 展开为全部纯 Go 二进制。
 if [ "${targets[0]}" = "all" ]; then
-    targets=(cli web remote gateway acp)
+    targets=(cli web remote gateway)
 fi
 
 ext=""
@@ -96,9 +96,9 @@ build_one() {
 
 for t in "${targets[@]}"; do
     case "$t" in
-        cli|web|remote|gateway|acp) build_one "$t" ;;
+        cli|web|remote|gateway) build_one "$t" ;;
         *)
-            echo "未知目标：$t（可选：all cli web remote gateway acp）" >&2
+            echo "未知目标：$t（可选：all cli web remote gateway）" >&2
             exit 2
             ;;
     esac

@@ -58,7 +58,18 @@ func (w noColorWriter) Write(p []byte) (int, error) {
 
 // stdout 是 CLI 的统一标准输出。默认为 os.Stdout；
 // disableColor 会把它包一层剥色 writer。
+//
+// 注意：这是包级捕获，init 时就抓住了当时的 os.Stdout。ACP 子命令会把
+// os.Stdout 指向 stderr（协议独占），必须调 rebindStdout 重新绑定，
+// 否则任何走 stdout 的输出都会污染协议帧。
 var stdout io.Writer = os.Stdout
+
+// rebindStdout 在 os.Stdout 被重定向后重新绑定 CLI 的输出。
+//
+// 只给 ACP 子命令用：它把真 stdout 让给协议，人类可读输出全走 stderr。
+func rebindStdout() {
+	stdout = os.Stdout
+}
 
 // disableColor 让后续所有标准输出不带颜色。
 func disableColor() {

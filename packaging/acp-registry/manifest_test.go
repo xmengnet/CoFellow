@@ -97,15 +97,20 @@ func TestManifest_GeneratedShape(t *testing.T) {
 			t.Errorf("平台条目缺少 %q：%v", key, entry)
 		}
 	}
-	if entry["cmd"] != "./cofellow-acp" {
-		t.Errorf("cmd = %v，期望 ./cofellow-acp", entry["cmd"])
+	if entry["cmd"] != "./cofellow-cli" {
+		t.Errorf("cmd = %v，期望 ./cofellow-cli", entry["cmd"])
+	}
+	// ACP 入口是子命令：清单必须带 args: ["acp"]，否则客户端会启动 TUI。
+	args, ok := entry["args"].([]any)
+	if !ok || len(args) != 1 || args[0] != "acp" {
+		t.Errorf("args = %v，期望 [\"acp\"]", entry["args"])
 	}
 	if sha, _ := entry["sha256"].(string); len(sha) != 64 {
 		t.Errorf("sha256 长度 = %d，期望 64", len(sha))
 	}
 
 	// 归档必须真的存在且只含一个可执行文件。
-	archive := filepath.Join(out, "cofellow-acp-linux-x86_64.tar.gz")
+	archive := filepath.Join(out, "cofellow-cli-linux-x86_64.tar.gz")
 	if _, err := os.Stat(archive); err != nil {
 		t.Fatalf("归档不存在：%v", err)
 	}
@@ -113,7 +118,7 @@ func TestManifest_GeneratedShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("列归档内容失败：%v", err)
 	}
-	if got := strings.TrimSpace(string(list)); got != "cofellow-acp" {
-		t.Fatalf("归档内容 = %q，期望只含 cofellow-acp", got)
+	if got := strings.TrimSpace(string(list)); got != "cofellow-cli" {
+		t.Fatalf("归档内容 = %q，期望只含 cofellow-cli", got)
 	}
 }
