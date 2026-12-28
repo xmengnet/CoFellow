@@ -96,6 +96,11 @@ type StepUsage struct {
 	TotalTokens   int `json:"totalTokens,omitempty"`
 	// ToolCallCount 是这一步响应里请求的工具数量。
 	ToolCallCount int `json:"toolCallCount,omitempty"`
+	// FinishReason 是供应商给的结束原因（stop / length / max_tokens / refusal…）。
+	//
+	// 存在的理由：轮次终态要区分「正常说完」与「被截断/拒答」，
+	// 而 finish_reason 只在单步响应里，不落到步骤上就丢了。
+	FinishReason string `json:"finishReason,omitempty"`
 	// Estimated 表示该步 token 来自估算而非供应商 usage。
 	Estimated bool `json:"estimated,omitempty"`
 	// Breakdown 是该步输入的分类占用（系统提示词/工具/技能/消息…）。

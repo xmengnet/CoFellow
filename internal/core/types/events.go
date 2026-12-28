@@ -253,13 +253,18 @@ type ToolEndPayload struct {
 // ErrTitle / ErrDetail / Retryable 是分类后的错误展示信息（由 ErrorClassifier 注入），
 // 远端 adapter 不必各自实现一套错误文案（§10.1 A 表 #3）。
 type TurnFinishedPayload struct {
-	Status     string           `json:"status"`
-	Breakdown  ContextBreakdown `json:"breakdown,omitempty"`
-	Usage      TokenUsage       `json:"usage,omitempty"`
-	ErrMessage string           `json:"errorMessage,omitempty"`
-	ErrTitle   string           `json:"errorTitle,omitempty"`
-	ErrDetail  string           `json:"errorDetail,omitempty"`
-	Retryable  bool             `json:"retryable,omitempty"`
+	Status    string           `json:"status"`
+	Breakdown ContextBreakdown `json:"breakdown,omitempty"`
+	Usage     TokenUsage       `json:"usage,omitempty"`
+	// StopReason 是轮次结束原因（max_tokens / refusal），空串表示正常结束。
+	//
+	// 协议适配层（ACP 的 stopReason）需要它区分「说完」与「被截断/拒答」；
+	// 内核只给这两个值，其余由适配层按 end_turn 处理。
+	StopReason string `json:"stopReason,omitempty"`
+	ErrMessage string `json:"errorMessage,omitempty"`
+	ErrTitle   string `json:"errorTitle,omitempty"`
+	ErrDetail  string `json:"errorDetail,omitempty"`
+	Retryable  bool   `json:"retryable,omitempty"`
 }
 
 // ContextCompactedPayload 一次上下文压缩的可见摘要。

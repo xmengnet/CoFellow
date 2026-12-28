@@ -1598,9 +1598,10 @@ func tightenedBudget(max int) int {
 func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status types.TurnUsageStatus, turnErr error) {
 	rec := l.LastTurnDetail(status)
 	payload := types.TurnFinishedPayload{
-		Status:    string(status),
-		Usage:     rec.Totals(),
-		Breakdown: l.LastContextBreakdown(),
+		Status:     string(status),
+		Usage:      rec.Totals(),
+		Breakdown:  l.LastContextBreakdown(),
+		StopReason: stopReasonOfRecord(rec),
 	}
 	if turnErr != nil {
 		payload.ErrMessage = turnErr.Error()
@@ -1641,6 +1642,27 @@ func (l *TurnLoop) emitTurnFinished(ctx context.Context, turnID string, status t
 	emitTurnEvent(ctx, turnID, types.EventTurnFinished, payload)
 }
 
+// stopReasonOfRecord 从最后一步的 finish_reason 推导轮次结束原因。
+//
+// 只区分协议层需要区分的两种「非正常收尾」：
+//   - length / max_tokens：输出被截断；
+//   - refusal：模型明确拒答。
+//
+// 其余（stop / end_turn / 未知词）返回空串，由调用方按「正常结束」处理——
+// 兼容端点会自创取值，把未知词当异常会让正常轮次被误报。
+func stopReasonOfRecord(rec types.TurnUsageRecord) string {
+	if len(rec.Steps) == 0 {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(rec.Steps[len(rec.Steps)-1].FinishReason)) {
+	case "length", "max_tokens", "max_output_tokens":
+		return "max_tokens"
+	case "refusal":
+		return "refusal"
+	}
+	return ""
+}
+
 // recordStep 记录一次模型步骤的用量与归属。
 //
 // 供应商未返回 usage 时按历史估算补齐并标记 Estimated：统计页据此区分
@@ -1658,6 +1680,7 @@ func (l *TurnLoop) recordStep(start time.Time, dur, ttft time.Duration, provider
 		ProviderID:    providerID,
 		ModelID:       modelID,
 		ToolCallCount: len(resp.ToolCalls),
+		FinishReason:  strings.TrimSpace(resp.FinishReason),
 		Breakdown:     &breakdown,
 	}
 	if usage := resp.Usage; usage != nil && !usage.IsZero() {
