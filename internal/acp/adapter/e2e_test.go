@@ -242,10 +242,14 @@ func (c *testClient) initialize(t *testing.T) acp.InitializeResponse {
 	if rerr := c.conn.CallInto(context.Background(), "initialize", acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersion,
 		ClientCapabilities: acp.ClientCapabilities{
-			// 与真实编辑器一致：声明表单式 elicitation（AskUserQuestion 要用）
-			// 与终端认证（登录流程要用）。
+			// 与真实编辑器一致：声明表单式 elicitation（AskUserQuestion 要用）、
+			// 终端认证（登录流程要用）、会话级 notices 与 compaction 时间线。
 			Elicitation: &acp.ElicitationCapabilities{Form: &struct{}{}},
 			Auth:        &acp.AuthCapabilities{Terminal: true},
+			Session: &acp.ClientSessionCapabilities{
+				Notices:    &struct{}{},
+				Compaction: &struct{}{},
+			},
 		},
 		ClientInfo: &acp.Implementation{Name: "test-client", Version: "1.0"},
 	}, &resp); rerr != nil {
@@ -1150,5 +1154,87 @@ func TestE2E_FirstTurnGeneratesTitle(t *testing.T) {
 	defer mu.Unlock()
 	if gotSeed != "帮我看看这个仓库的结构" {
 		t.Fatalf("标题种子 = %q", gotSeed)
+	}
+}
+
+func TestE2E_BackgroundWakeTurnIsProjected(t *testing.T) {
+	// 后台子代理/后台 bash 完成后，内核会起一个「唤醒轮次」把结果交给模型。
+	// 它没有对应的 session/prompt——按 prompt 订阅就永远看不到这一轮的输出。
+	// 常驻投影器必须把它也投影出去。
+	runner := &scriptRunner{}
+	client, _, svc, _ := newE2EWithService(t, runner)
+	client.initialize(t)
+	sess := client.newSession(t, t.TempDir())
+
+	// 直接往会话事件流里发一轮（模拟唤醒轮次）。
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: sess.SessionID, TurnID: "wake_1", Seq: 1,
+		Kind: types.EventTurnStarted, Payload: mustJSON(t, types.TurnStartedPayload{}),
+	})
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: sess.SessionID, TurnID: "wake_1", Seq: 2,
+		Kind: types.EventText, Payload: mustJSON(t, types.DeltaPayload{Text: "后台任务完成"}),
+	})
+	svc.EmitTurnEvent(types.TurnEvent{
+		SessionID: sess.SessionID, TurnID: "wake_1", Seq: 3,
+		Kind: types.EventTurnFinished, Payload: mustJSON(t, types.TurnFinishedPayload{Status: "completed"}),
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, up := range client.recordsFor(sess.SessionID) {
+			if up["sessionUpdate"] == acp.UpdateAgentMessageChunk {
+				if c, ok := up["content"].(map[string]any); ok && c["text"] == "后台任务完成" {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("唤醒轮次没有被投影：%+v", client.recordsFor(sess.SessionID))
+}
+
+func TestE2E_LoadReplaysCompactionBoundary(t *testing.T) {
+	runner := &scriptRunner{}
+	client, _, svc, store := newE2EWithService(t, runner)
+	client.initialize(t)
+
+	ctx := context.Background()
+	sess, err := svc.CreateSession(ctx, service.CreateSessionRequest{WorkspacePath: t.TempDir(), Channel: "acp"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	loaded, err := svc.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	loaded.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("旧问题")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("旧回答")},
+	}
+	types.EnsureMessageIDs(loaded.Messages, loaded.ID)
+	loaded.CompactBoundary = &types.CompactBoundary{
+		ID: "cmp_1", Summary: "摘要",
+		CoverFromID: loaded.Messages[0].ID, CoverToID: loaded.Messages[1].ID,
+		PreTokens: 1000, PostTokens: 100, Trigger: "auto",
+	}
+	if err := store.SaveSession(loaded); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	if rerr := client.conn.CallInto(ctx, "session/load", acp.SessionLoadRequest{
+		SessionID: sess.ID, Cwd: loaded.WorkspacePath, MCPServers: []acp.MCPServer{},
+	}, nil); rerr != nil {
+		t.Fatalf("session/load: %v", rerr)
+	}
+
+	var sawCompaction bool
+	for _, up := range client.recordsFor(sess.ID) {
+		if up["sessionUpdate"] == acp.UpdateCompaction && up["compactionId"] == "cmp_1" {
+			sawCompaction = true
+		}
+	}
+	if !sawCompaction {
+		t.Fatalf("回放没有压缩边界：%+v", client.recordsFor(sess.ID))
 	}
 }
