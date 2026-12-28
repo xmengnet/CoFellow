@@ -5,7 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：per-session MCP 注入、elicitation、subagents、notice、`stopReason` 细分
+> 未实现：elicitation、subagents、notice、`stopReason` 细分
 > （max_tokens/refusal 需要内核补字段）。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
@@ -257,14 +257,22 @@ result: { sessionId, modes?, configOptions? }
 | `close` | 先 `Interrupt(id)`，再释放 runner（`Service.DropSession`）；幂等 |
 | `delete` | `Store.DeleteSession(id)`；幂等；不存在也返回 `{}` |
 
-### 3.4 `mcpServers`（P2）
+### 3.4 `mcpServers`（已实现）
 
-现状：MCP 配置是 Runtime 级全局快照（`mcp_runtime.go:708 ApplyMCPServers`），
-**没有会话级覆盖层**。Zed 每次 `session/new` 都会传 `mcpServers`。
+编辑器每次 `session/new` / `session/load` 都会带自己的 MCP 配置。实现方式：
 
-P2 方案：在 `Runtime` 增加 `SetSessionMCPServers(sessionID, map[string]config.MCPServerConfig)`，
-`ensureMCPForSession` 合并「全局 + 会话覆盖」，连接池 key 已含 `sessionID`
-（`mcpPoolKey`），天然隔离。P0/P1 阶段：解析后写日志，不生效。
+- `Runtime.SetSessionMCPServers(sessionID, map[string]config.MCPServerConfig)` 存一份
+  **会话级覆盖层**，`ClearSessionMCPServers` 在 `session/close` / `delete` 时清理。
+- `mcpServersForSessionLocked` 返回「全局 + 会话注入」的合并视图：
+  - 注入项默认 `Scope: "user"`（客户端明确要求连它，就该在本会话可见）；
+  - 默认 `Isolation: "session"`（连接内状态不跨会话）；
+  - **同名冲突**时全局项从视图里移除、注入项以 `name@sessionID` 为键加入——
+    本会话只看到客户端指定的那个，别的会话仍看到全局定义。
+    代价是冲突时工具名带会话后缀（`mcp__fs@sess_x__read`），但只在冲突时出现。
+- 连接池 key 已含 `sessionID`（`mcpPoolKey`），天然隔离；`mcpToolBinding` 带上
+  `sessionID`，执行时按同一合并视图校验配置（否则注入的 server 会被判「未启用」）。
+- 无法使用的条目（stdio 缺 `command`、http/sse 缺 `url`、未知传输）跳过并记日志：
+  为一条跑不起来的 server 拒绝整个 `session/new` 会让用户完全用不了。
 
 ---
 
@@ -572,7 +580,7 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | # | 任务 |
 | --- | --- |
 | P2-1 | `session/list` / `set_title` / `resume` / `options` |
-| P2-2 | per-session MCP 注入 |
+| P2-2 ✅ | per-session MCP 注入（`SetSessionMCPServers` + 合并视图 + 同名覆盖） |
 | P2-3 | `elicitation/create`（AskUserQuestion） |
 | P2-4 | `subagent_update` / `session_message` |
 | P2-5 | `notice`（压缩/断流/后台唤醒） |

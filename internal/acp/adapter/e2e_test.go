@@ -11,6 +11,7 @@ import (
 	"liyp.cc/cofellow/internal/acp"
 	"liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
+	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/loop"
 	"liyp.cc/cofellow/internal/core/permission"
 	"liyp.cc/cofellow/internal/core/types"
@@ -622,5 +623,58 @@ func TestE2E_SessionListExcludesInternalSessions(t *testing.T) {
 		if ids[id] {
 			t.Fatalf("%s会话不应出现在列表里：%s", name, id)
 		}
+	}
+}
+
+func TestE2E_SessionMCPInjectionAndCleanup(t *testing.T) {
+	runner := &scriptRunner{}
+	var (
+		mu       sync.Mutex
+		injected map[string]config.MCPServerConfig
+		cleared  []string
+	)
+	client, _, _, _ := newE2EWithService(t, runner, func(c *Config) {
+		c.SetSessionMCPServers = func(_ string, servers map[string]config.MCPServerConfig) {
+			mu.Lock()
+			injected = servers
+			mu.Unlock()
+		}
+		c.ClearSessionMCPServers = func(sessionID string) {
+			mu.Lock()
+			cleared = append(cleared, sessionID)
+			mu.Unlock()
+		}
+	})
+	client.initialize(t)
+
+	var resp acp.SessionNewResponse
+	if rerr := client.conn.CallInto(context.Background(), "session/new", acp.SessionNewRequest{
+		Cwd: t.TempDir(),
+		MCPServers: []acp.MCPServer{
+			{Name: "editor-fs", Command: "/bin/mcp-fs", Args: []string{"--root", "/p"}},
+			{Name: "broken"}, // 缺 command：跳过，但不能让 session/new 失败
+		},
+	}, &resp); rerr != nil {
+		t.Fatalf("session/new: %v", rerr)
+	}
+
+	mu.Lock()
+	got := injected
+	mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("应只注入 1 个可用 server，实际 %d：%+v", len(got), got)
+	}
+	if cfg := got["editor-fs"]; cfg.Command != "/bin/mcp-fs" || cfg.Type != "stdio" {
+		t.Fatalf("注入配置错误：%+v", cfg)
+	}
+
+	// 关闭会话必须清理注入项，否则连接池会一直挂着编辑器的 server。
+	if rerr := client.conn.CallInto(context.Background(), "session/close", acp.SessionIDParams{SessionID: resp.SessionID}, nil); rerr != nil {
+		t.Fatalf("session/close: %v", rerr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(cleared) != 1 || cleared[0] != resp.SessionID {
+		t.Fatalf("close 未清理注入项：%v", cleared)
 	}
 }

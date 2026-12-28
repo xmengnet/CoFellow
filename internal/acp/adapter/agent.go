@@ -12,6 +12,7 @@ import (
 
 	"liyp.cc/cofellow/internal/acp"
 	"liyp.cc/cofellow/internal/agent/service"
+	"liyp.cc/cofellow/internal/config"
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 )
@@ -61,6 +62,12 @@ type Config struct {
 	Commands func() []acp.AvailableCommand
 	// RunCommand 本地执行一条斜杠命令。ok=false 表示不是命令，按普通文本处理。
 	RunCommand func(ctx context.Context, sessionID, line string) (output string, ok bool, err error)
+
+	// SetSessionMCPServers 注入会话级 MCP server（ACP session/new 的 mcpServers）。
+	// nil 表示不支持会话级注入（此时只记日志）。
+	SetSessionMCPServers func(sessionID string, servers map[string]config.MCPServerConfig)
+	// ClearSessionMCPServers 清理会话级 MCP server（close/delete 时调用）。
+	ClearSessionMCPServers func(sessionID string)
 
 	// Diff 返回写文件类工具的 diff 内容（P1）。ok=false 时退化为文本输出。
 	Diff func(sessionID, callID string) (path string, oldText *string, newText string, ok bool)
@@ -289,7 +296,7 @@ func (a *Agent) handleSessionNew(ctx context.Context, params json.RawMessage) (a
 	st := newSessionState(sess.ID, cwd)
 	a.putSession(st)
 	a.logf("acp: 新建会话 %s（cwd=%s）", sess.ID, cwd)
-	a.noteMCPServers(sess.ID, req.MCPServers)
+	a.applyMCPServers(sess.ID, req.MCPServers)
 
 	a.sendCommands(st)
 	return acp.SessionNewResponse{
@@ -334,7 +341,7 @@ func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay b
 
 	st := newSessionState(sess.ID, cwd)
 	a.putSession(st)
-	a.noteMCPServers(sess.ID, req.MCPServers)
+	a.applyMCPServers(sess.ID, req.MCPServers)
 
 	if replay {
 		a.replayHistory(st, sess)
@@ -394,6 +401,7 @@ func (a *Agent) handleSessionDelete(_ context.Context, params json.RawMessage) (
 	if err := a.cfg.Store.DeleteSession(req.SessionID); err != nil {
 		a.logf("acp: 删除会话 %s 失败：%v", req.SessionID, err)
 	}
+	a.clearMCPServers(req.SessionID)
 	a.dropSession(req.SessionID)
 	return map[string]any{}, nil
 }
@@ -407,6 +415,7 @@ func (a *Agent) handleSessionClose(_ context.Context, params json.RawMessage) (a
 		_ = a.cfg.Service.InterruptWithReason(req.SessionID, "acp-close")
 		a.cfg.Service.DropSession(req.SessionID)
 	}
+	a.clearMCPServers(req.SessionID)
 	a.dropSession(req.SessionID)
 	return map[string]any{}, nil
 }
@@ -610,10 +619,10 @@ func samePath(a, b string) bool {
 	return filepath.Clean(ca) == filepath.Clean(cb)
 }
 
-// noteMCPServers 记录客户端要求的 MCP server。
+// applyMCPServers 把客户端要求的 MCP server 注入到该会话。
 //
-// 会话级 MCP 注入尚未实现（见规格 §3.4）：这里只落日志，不静默假装成功。
-func (a *Agent) noteMCPServers(sessionID string, servers []acp.MCPServer) {
+// 宿主没接线时只记日志：不能静默假装连上了，也不能因此拒绝 session/new。
+func (a *Agent) applyMCPServers(sessionID string, servers []acp.MCPServer) {
 	if len(servers) == 0 {
 		return
 	}
@@ -621,8 +630,25 @@ func (a *Agent) noteMCPServers(sessionID string, servers []acp.MCPServer) {
 	for _, s := range servers {
 		names = append(names, s.Name)
 	}
-	a.logf("acp: 会话 %s 请求 %d 个 MCP server（%s），会话级注入尚未实现，已忽略",
-		sessionID, len(servers), strings.Join(names, ", "))
+	if a.cfg.SetSessionMCPServers == nil {
+		a.logf("acp: 会话 %s 请求 %d 个 MCP server（%s），宿主未接线会话级注入，已忽略",
+			sessionID, len(servers), strings.Join(names, ", "))
+		return
+	}
+	converted := mcpServersFromACP(servers, a.logf)
+	if len(converted) == 0 {
+		return
+	}
+	a.cfg.SetSessionMCPServers(sessionID, converted)
+	a.logf("acp: 会话 %s 注入 %d 个 MCP server（%s）", sessionID, len(converted), strings.Join(names, ", "))
+}
+
+// clearMCPServers 清理会话级 MCP server。
+func (a *Agent) clearMCPServers(sessionID string) {
+	if a.cfg.ClearSessionMCPServers == nil {
+		return
+	}
+	a.cfg.ClearSessionMCPServers(sessionID)
 }
 
 // contentFromPrompt 把 ACP 内容块转成内核消息内容，并生成展示文本。

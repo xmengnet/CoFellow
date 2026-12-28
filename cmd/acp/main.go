@@ -179,6 +179,11 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, logf func(string, ..
 		PlanEntries: func(sessionID string) []acp.PlanEntry { return planEntries(rt, sessionID) },
 		Diff:        diffForCall,
 
+		// 会话级 MCP：编辑器（Zed 等）在 session/new 里带自己的 MCP 配置，
+		// 只对该会话生效，不污染本机全局配置。
+		SetSessionMCPServers:   rt.SetSessionMCPServers,
+		ClearSessionMCPServers: rt.ClearSessionMCPServers,
+
 		Commands:   acpCommands,
 		RunCommand: runACPCommand(rt, svc),
 	}
