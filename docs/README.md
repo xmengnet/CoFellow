@@ -35,6 +35,7 @@
 | [cross-session-message-origin-spec.md](kernel/cross-session-message-origin-spec.md) | **跨会话消息来源**：消息级来源字段、wire-only 前缀、左对齐来源卡（已实施，三端） |
 | [slash-command-catalog.md](kernel/slash-command-catalog.md) | **斜杠命令单一权威来源**：`internal/command` 目录、端能力（Surfaces）、自定义命令 `commands/*.md` 与三端接线 |
 | [tui-and-distribution.md](kernel/tui-and-distribution.md) | **终端客户端**：为何不用现成 TUI 库、抄 PiG 的内联差量渲染、M0/M1 分阶段、GUI 与 CLI 分开分发 |
+| [acp-adapter-spec.md](kernel/acp-adapter-spec.md) | **ACP 适配层**：CoFellow 作为 ACP Agent 被编辑器驱动，协议口径、事件投影、工具卡映射、权限桥、P0–P2 实施与测试策略 |
 
 ## knowledge/ — 知识库与资料库
 
