@@ -238,8 +238,10 @@ func (app *ChatApp) renderPreviewControls(c *ui.Context, geo previewGeometry) {
 	})
 }
 
-// renderPreviewFitMenu 渲染「适应窗口」下拉：适应窗口 / 实际大小。
+// renderPreviewFitMenu 渲染缩放模式下拉：适应窗口 / 实际大小。
+// 按钮文字跟随当前缩放模式（适应窗口 / 实际大小 / 百分比），选完立即反映。
 func (app *ChatApp) renderPreviewFitMenu(c *ui.Context, geo previewGeometry) {
+	modeLabel := app.previewZoomModeLabel(geo)
 	btn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(16).
 		Background(previewControlBg).AlignItems(ui.Center).Justify(ui.Center).
 		Cursor(ui.CursorPointer).Label(locales.ImagePreviewFitWindow())
@@ -248,7 +250,7 @@ func (app *ChatApp) renderPreviewFitMenu(c *ui.Context, geo previewGeometry) {
 	}
 	btn.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-			display.Text(c, locales.ImagePreviewFitWindow(), display.TextProps{FontSize: FontSmall}).TextColor(previewControlFg)
+			display.Text(c, modeLabel, display.TextProps{FontSize: FontSmall}).TextColor(previewControlFg)
 			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: 12}).TextColor(previewControlFg)
 		})
 	})
@@ -257,13 +259,31 @@ func (app *ChatApp) renderPreviewFitMenu(c *ui.Context, geo previewGeometry) {
 			app.setPreviewZoom(geo, 0, 0, previewZoomFit)
 		}
 		if m.Item(locales.ImagePreviewActualSize()).Chosen() {
-			actual := float32(1)
-			if geo.fit > 0 {
-				actual = 1 / geo.fit
-			}
-			app.setPreviewZoom(geo, 0, 0, actual)
+			app.setPreviewZoom(geo, 0, 0, previewActualZoom(geo))
 		}
 	}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+}
+
+// previewActualZoom 返回「实际大小」（100% 像素）对应的缩放倍率。
+// 缩放倍率以「适应窗口」为 1，所以实际大小 = 1/fit；小图 fit=1 时两者相同。
+func previewActualZoom(geo previewGeometry) float32 {
+	if geo.fit <= 0 {
+		return previewZoomFit
+	}
+	return 1 / geo.fit
+}
+
+// previewZoomModeLabel 返回缩放模式下拉按钮当前应显示的文字：
+// 适应窗口 / 实际大小 / 百分比（滚轮或双击缩放到其它倍率时）。
+func (app *ChatApp) previewZoomModeLabel(geo previewGeometry) string {
+	zoom := app.previewZoom()
+	if math.Abs(float64(zoom-previewZoomFit)) < 0.01 {
+		return locales.ImagePreviewFitWindow()
+	}
+	if actual := previewActualZoom(geo); math.Abs(float64(zoom-actual)) < 0.01 {
+		return locales.ImagePreviewActualSize()
+	}
+	return fmt.Sprintf("%.0f%%", zoom*geo.fit*100)
 }
 
 // renderPreviewIconControl 渲染一个浮在遮罩上的圆形图标按钮。

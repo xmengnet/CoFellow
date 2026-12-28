@@ -83,6 +83,10 @@ func TestPreviewZoomButtons(t *testing.T) {
 	if got := previewZoomOf(app); got <= previewZoomFit {
 		t.Fatalf("zoom after actual size = %v, want > %v", got, previewZoomFit)
 	}
+	// 选完「实际大小」后按钮文字应跟着变成「实际大小」。
+	if !tt.HasText("实际大小") {
+		t.Error("fit menu button should show 实际大小 after selecting it")
+	}
 
 	// 再选「适应窗口」回到 1 倍。
 	if err := tt.Click("适应窗口"); err != nil {
@@ -95,6 +99,10 @@ func TestPreviewZoomButtons(t *testing.T) {
 	tt.Frame()
 	if got := previewZoomOf(app); got != previewZoomFit {
 		t.Fatalf("zoom after fit = %v, want %v", got, previewZoomFit)
+	}
+	// 选完「适应窗口」后按钮文字应回到「适应窗口」，不再显示「实际大小」。
+	if tt.HasText("实际大小") {
+		t.Error("fit menu button should no longer show 实际大小 after selecting 适应窗口")
 	}
 }
 
