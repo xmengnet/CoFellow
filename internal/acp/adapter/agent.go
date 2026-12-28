@@ -49,6 +49,8 @@ type Config struct {
 	SessionModel func(sessionID string) (providerID, modelID, reasoning string)
 	// SetModel 切换会话模型。
 	SetModel func(sessionID, providerID, modelID, reasoning string)
+	// ReasoningLevels 返回会话当前模型支持的思考档位；nil 表示不暴露该项。
+	ReasoningLevels func(sessionID string) []string
 	// SessionMode 返回会话当前权限档位（guarded/build/edit/yolo）。
 	SessionMode func(sessionID string) string
 	// SetMode 切换会话权限档位。

@@ -265,3 +265,80 @@ func TestConfigOptions_PlanOnlyWhenClientSupportsBoolean(t *testing.T) {
 		t.Fatal("声明 boolean 能力后应下发 plan 配置项")
 	}
 }
+
+func TestConfigOptions_ThoughtLevel(t *testing.T) {
+	var gotReasoning string
+	a := newTestAgent(Config{
+		ReasoningLevels: func(string) []string { return []string{"low", "medium", "high"} },
+		SessionModel:    func(string) (string, string, string) { return "p1", "m1", "medium" },
+		SetModel: func(_, provider, model, reasoning string) {
+			if provider != "p1" || model != "m1" {
+				t.Errorf("SetModel 收到 %s/%s", provider, model)
+			}
+			gotReasoning = reasoning
+		},
+	})
+	st := newSessionState("sess_1", "/tmp")
+	a.putSession(st)
+
+	opts := a.configOptions(st)
+	var thought *acp.ConfigOption
+	for i := range opts {
+		if opts[i].ID == configIDThoughtLevel {
+			thought = &opts[i]
+		}
+	}
+	if thought == nil {
+		t.Fatalf("缺少 thought_level 配置项：%+v", opts)
+	}
+	if thought.Category != acp.CategoryThoughtLevel || thought.Type != acp.ConfigTypeSelect {
+		t.Fatalf("配置项形态错误：%+v", thought)
+	}
+	if thought.CurrentValue != "medium" {
+		t.Fatalf("当前档位 = %v，期望 medium", thought.CurrentValue)
+	}
+	// 首项是「默认」：会话没选档位时不能谎报成最低档。
+	if len(thought.Options) != 4 || thought.Options[0].Value != "" {
+		t.Fatalf("档位列表应以「默认」开头：%+v", thought.Options)
+	}
+	if thought.Options[3].Name != "高" {
+		t.Fatalf("档位名错误：%+v", thought.Options)
+	}
+
+	// 切换档位
+	if _, rerr := a.handleSetConfigOption(context.Background(), json.RawMessage(
+		`{"sessionId":"sess_1","configId":"thought_level","value":"high"}`)); rerr != nil {
+		t.Fatalf("切换档位失败：%+v", rerr)
+	}
+	if gotReasoning != "high" {
+		t.Fatalf("SetModel 收到 reasoning=%q，期望 high", gotReasoning)
+	}
+}
+
+func TestConfigOptions_NoThoughtLevelWhenModelCannotReason(t *testing.T) {
+	// 模型不可调档时不暴露该项：选了没反应比没有更糟。
+	a := newTestAgent(Config{
+		ReasoningLevels: func(string) []string { return nil },
+	})
+	opts := a.configOptions(&sessionState{id: "sess_1"})
+	for _, o := range opts {
+		if o.ID == configIDThoughtLevel {
+			t.Fatal("不可调档的模型不应暴露 thought_level")
+		}
+	}
+}
+
+func TestSetConfigOption_RejectsUnknownThoughtLevel(t *testing.T) {
+	a := newTestAgent(Config{
+		ReasoningLevels: func(string) []string { return []string{"low", "high"} },
+		SessionModel:    func(string) (string, string, string) { return "p1", "m1", "low" },
+		SetModel:        func(string, string, string, string) {},
+	})
+	a.putSession(newSessionState("sess_1", "/tmp"))
+
+	_, rerr := a.handleSetConfigOption(context.Background(), json.RawMessage(
+		`{"sessionId":"sess_1","configId":"thought_level","value":"max"}`))
+	if rerr == nil || rerr.Code != acp.CodeInvalidParams {
+		t.Fatalf("不支持的档位应回 -32602，实际 %+v", rerr)
+	}
+}

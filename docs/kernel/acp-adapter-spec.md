@@ -507,14 +507,14 @@ ACP 的 `allow_always` 是**客户端侧记忆**（客户端下次可能不再�
 | id | category | type | 取值来源 |
 | --- | --- | --- | --- |
 | `model` | `model` | `select` | `modelcatalog` + 用户配置的供应商；`value` 用 `providerID/modelID` |
-| `thought_level` | `thought_level` | `select` | 当前模型的 reasoning 档位（`off/low/medium/high`，按模型能力裁剪） |
+| `thought_level` | `thought_level` | `select` | 当前模型的 reasoning 档位；首项是「默认（跟随模型）」，其余按模型真实声明的档位（`none/low/medium/high/xhigh/max`）。模型不可调档时**不暴露**该项 |
 | `mode` | `mode` | `select` | `guarded` / `build` / `edit` / `yolo`（`permission.Mode`） |
 | `plan` | `mode` | `boolean` | 计划模式开关（需客户端声明 `session.configOptions.boolean`） |
 
 `set_config_option` 处理：
 
 - `model` → `Service.SetModelFor(sessionID, providerID, modelID, reasoning)`
-- `thought_level` → 同上（reasoning 部分）
+- `thought_level` → `SetModel(sessionID, provider, model, level)`；空串表示跟随模型默认
 - `mode` → `Service.SetModeFor(sessionID, mode)`
 - `plan` → `plan.Controller.SetEnabled`
 - 返回**完整** `configOptions`（规范要求）

@@ -154,8 +154,9 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 		Version: version,
 		Logf:    logf,
 
-		Models:       func() []adapter.ModelChoice { return modelChoices() },
-		SessionModel: func(sessionID string) (string, string, string) { return sessionModel(rt, sessionID) },
+		Models:          func() []adapter.ModelChoice { return modelChoices() },
+		SessionModel:    func(sessionID string) (string, string, string) { return sessionModel(rt, sessionID) },
+		ReasoningLevels: func(sessionID string) []string { return reasoningLevels(rt, sessionID) },
 		SetModel: func(sessionID, providerID, modelID, reasoning string) {
 			rt.SetModelForSession(sessionID, providerID, modelID, reasoning)
 		},
@@ -184,15 +185,27 @@ func modelChoices() []adapter.ModelChoice {
 	if err != nil || cfg == nil {
 		return nil
 	}
+	// 先统计显示名：同一供应商下不同 ID 可能同名（实测 magpie 有 19 组），
+	// 列表里会出现多条一模一样的项，用户没法区分。重名的补上 ID。
+	counts := make(map[string]int)
+	for _, p := range cfg.Providers {
+		if p.Disabled {
+			continue
+		}
+		for _, m := range p.EnabledModels() {
+			counts[modelDisplayName(m)]++
+		}
+	}
+
 	var out []adapter.ModelChoice
 	for _, p := range cfg.Providers {
 		if p.Disabled {
 			continue
 		}
 		for _, m := range p.EnabledModels() {
-			name := m.Name
-			if name == "" {
-				name = m.ID
+			name := modelDisplayName(m)
+			if counts[name] > 1 {
+				name = name + " (" + m.ID + ")"
 			}
 			out = append(out, adapter.ModelChoice{
 				Value: p.ID + "/" + m.ID,
@@ -204,12 +217,44 @@ func modelChoices() []adapter.ModelChoice {
 	return out
 }
 
+// modelDisplayName 返回模型的展示名（没有 name 时回落到 ID）。
+func modelDisplayName(m config.ModelSpec) string {
+	if m.Name != "" {
+		return m.Name
+	}
+	return m.ID
+}
+
 func sessionModel(rt *agent.Runtime, sessionID string) (providerID, modelID, reasoning string) {
 	sess := loadSession(rt, sessionID)
 	if sess == nil {
 		return "", "", ""
 	}
 	return sess.ProviderID, sess.ModelID, sess.ReasoningLevel
+}
+
+// reasoningLevels 返回会话当前模型支持的思考档位。
+//
+// 档位来自供应商声明或 models.dev 目录（LoadConfig 里的 EnrichReasoning
+// 会补齐）。空表示该模型不可调档——此时不暴露 thought_level 配置项。
+func reasoningLevels(rt *agent.Runtime, sessionID string) []string {
+	cfg, err := config.LoadConfig()
+	if err != nil || cfg == nil {
+		return nil
+	}
+	providerID, modelID, _ := sessionModel(rt, sessionID)
+	if providerID == "" || modelID == "" {
+		providerID, modelID = cfg.Selection.ProviderID, cfg.Selection.ModelID
+	}
+	p, ok := cfg.FindProvider(providerID)
+	if !ok {
+		return nil
+	}
+	m, ok := p.ModelByID(modelID)
+	if !ok {
+		return nil
+	}
+	return m.ReasoningLevels
 }
 
 func sessionMode(rt *agent.Runtime, sessionID string) string {
