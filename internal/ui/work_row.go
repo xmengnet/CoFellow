@@ -204,8 +204,11 @@ func (app *ChatApp) workMetaFontSize() float32 {
 // workActionText 是行首的动作词（已执行 / 查阅 / 正则搜索）。
 // 它比标题低一级：动作词只是分类，标题才是用户要读的内容；层级用颜色区分，
 // 字号与标题一致，仅靠颜色区分主次。
-func (app *ChatApp) workActionText(c *ui.Context, tk *theme.Tokens, text string) {
-	display.Text(c, text, display.TextProps{FontSize: app.workFontSize(), Rows: 1}).
+//
+// running 为真时给动作词加「渐变扫光」：一条高亮带从左到右循环扫过，
+// 与思考中的进行态同一套效果，作为运行中工具的默认动效。
+func (app *ChatApp) workActionText(c *ui.Context, tk *theme.Tokens, text string, running bool) {
+	display.Text(c, text, display.TextProps{FontSize: app.workFontSize(), Rows: 1, Shiny: running}).
 		TextColor(tk.TextTertiary)
 }
 
@@ -213,6 +216,11 @@ func (app *ChatApp) workActionText(c *ui.Context, tk *theme.Tokens, text string)
 func (app *ChatApp) workRowTitle(c *ui.Context, tk *theme.Tokens, text string, strong bool) {
 	display.Text(c, text, display.TextProps{FontSize: app.workFontSize(), Strong: strong, Rows: 1}).
 		TextColor(tk.TextSecondary)
+}
+
+// toolRunning 报告工具是否处于运行中（含待执行）。
+func toolRunning(tool *ToolDisplayItem) bool {
+	return tool.State == types.ToolStateRunning || tool.State == types.ToolStatePending
 }
 
 // workStateIcon 在右侧槽画统一的状态图标。

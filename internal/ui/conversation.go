@@ -1196,7 +1196,7 @@ func (app *ChatApp) toolCard(c *ui.Context, tool *ToolDisplayItem) {
 	summary := workRow(c, tk, toggleLabel, false, func() {
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, icon, display.IconProps{Size: display.IconSmall, Spin: spinning}).TextColor(tk.TextSecondary)
-			display.Text(c, action, display.TextProps{FontSize: app.workFontSize(), Rows: 1}).TextColor(actionColor)
+			display.Text(c, action, display.TextProps{FontSize: app.workFontSize(), Rows: 1, Shiny: spinning}).TextColor(actionColor)
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 			app.workRowTitle(c, tk, title, tool.Expanded)

@@ -305,7 +305,7 @@ func (app *ChatApp) renderTodoCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.ListTodo(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			app.workActionText(c, tk, locales.ToolCardTodo())
+			app.workActionText(c, tk, locales.ToolCardTodo(), toolRunning(tool))
 		})
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
 			app.workRowTitle(c, tk, inProgressItem, false)
@@ -410,7 +410,7 @@ func (app *ChatApp) renderEditDiffCard(c *ui.Context, tk *theme.Tokens, tool *To
 				if isWrite {
 					badgeText = locales.ToolCardCreate()
 				}
-				app.workActionText(c, tk, badgeText)
+				app.workActionText(c, tk, badgeText, toolRunning(tool))
 			})
 
 			ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -541,7 +541,7 @@ func (app *ChatApp) renderReadCard(c *ui.Context, tk *theme.Tokens, tool *ToolDi
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			// 原色类型图标：截图/脚本/源码一眼可分。
 			renderFileTypeIcon(c, fullPath, fileIconSizeCard)
-			app.workActionText(c, tk, locales.ToolCardView())
+			app.workActionText(c, tk, locales.ToolCardView(), toolRunning(tool))
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -596,7 +596,7 @@ func (app *ChatApp) renderSearchCard(c *ui.Context, tk *theme.Tokens, tool *Tool
 		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(6).Children(func() {
 			display.Icon(c, lucide.Search(), display.IconProps{Size: display.IconSmall}).
 				TextColor(tk.TextTertiary)
-			app.workActionText(c, tk, title)
+			app.workActionText(c, tk, title, toolRunning(tool))
 		})
 
 		ui.Row(c).Grow(1).MinWidth(0).Clip().Children(func() {
@@ -984,10 +984,10 @@ func (app *ChatApp) renderTerminalCard(c *ui.Context, tk *theme.Tokens, tool *To
 				TextColor(tk.TextTertiary)
 			if desc != "" {
 				display.Text(c, terminalActionLabel(tool.State), display.TextProps{
-					FontSize: app.workFontSize(), Rows: 1,
+					FontSize: app.workFontSize(), Rows: 1, Shiny: running,
 				}).TextColor(tk.TextTertiary)
 			} else {
-				app.workActionText(c, tk, locales.ToolCardTerminal())
+				app.workActionText(c, tk, locales.ToolCardTerminal(), running)
 			}
 		})
 

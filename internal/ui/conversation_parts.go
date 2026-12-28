@@ -64,6 +64,7 @@ func (app *ChatApp) renderWorkingStatusRow(c *ui.Context, m *ChatMessageItem) {
 		display.Text(c, label, display.TextProps{
 			Type:     display.TextSecondary,
 			FontSize: app.workFontSize(),
+			Shiny:    true,
 		})
 	})
 }
