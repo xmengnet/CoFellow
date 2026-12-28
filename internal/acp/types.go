@@ -393,6 +393,7 @@ const (
 	UpdateSessionInfo       = "session_info_update"
 	UpdateUsage             = "usage_update"
 	UpdateNotice            = "notice"
+	UpdateCompaction        = "compaction_update"
 )
 
 // SessionUpdateParams 是 session/update 通知参数。
@@ -720,4 +721,33 @@ type ElicitationRequest struct {
 type ElicitationResponse struct {
 	Action  string         `json:"action"`
 	Content map[string]any `json:"content,omitempty"`
+}
+
+// ─────────────────────────────────────────────────────────────
+// compaction_update（需客户端 session.compaction 能力）
+// ─────────────────────────────────────────────────────────────
+
+// 压缩状态。
+const (
+	CompactionInProgress = "in_progress"
+	CompactionCompleted  = "completed"
+	CompactionFailed     = "failed"
+	CompactionCancelled  = "cancelled"
+)
+
+// CompactionUpdate 是一次上下文压缩的生命周期更新。
+//
+// Summary 留空：摘要正文是模型上下文，不是用户消息（与桌面端口径一致），
+// 客户端只需要知道「这里压缩过、压了多少」。
+type CompactionUpdate struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	CompactionID  string `json:"compactionId"`
+	Status        string `json:"status"`
+	Summary       string `json:"summary,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// NewCompactionUpdate 构造压缩更新。
+func NewCompactionUpdate(id, status string) CompactionUpdate {
+	return CompactionUpdate{SessionUpdate: UpdateCompaction, CompactionID: id, Status: status}
 }

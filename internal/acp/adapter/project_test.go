@@ -522,3 +522,74 @@ func TestStopReasonOfPayload(t *testing.T) {
 		}
 	}
 }
+
+func withCompaction(a *Agent) {
+	a.mu.Lock()
+	a.clientCaps = acp.ClientCapabilities{
+		Session: &acp.ClientSessionCapabilities{Compaction: &struct{}{}},
+	}
+	a.mu.Unlock()
+}
+
+func TestProject_CompactionUpdateWhenClientSupportsIt(t *testing.T) {
+	// 声明了 session.compaction 的客户端走结构化时间线，不再发 notice。
+	a, st, buf := newProjector(t)
+	withCompaction(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingStarted,
+	}))
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingCompleted,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条压缩更新，实际 %d：%+v", len(ups), ups)
+	}
+	for _, up := range ups {
+		if up["sessionUpdate"] != acp.UpdateCompaction {
+			t.Fatalf("判别值 = %v", up["sessionUpdate"])
+		}
+		if up["compactionId"] != "op1" {
+			t.Fatalf("compactionId = %v", up["compactionId"])
+		}
+	}
+	if ups[0]["status"] != acp.CompactionInProgress {
+		t.Fatalf("开始状态 = %v", ups[0]["status"])
+	}
+	if ups[1]["status"] != acp.CompactionCompleted {
+		t.Fatalf("完成状态 = %v", ups[1]["status"])
+	}
+}
+
+func TestProject_CompactionSkippedSendsNothing(t *testing.T) {
+	a, st, buf := newProjector(t)
+	withCompaction(a)
+	st.beginTurn("turn_1")
+
+	a.project(st, event(t, types.EventContextCompacting, types.ContextCompactingPayload{
+		OperationID: "op1", Status: types.ContextCompactingSkipped,
+	}))
+
+	if ups := updates(t, buf); len(ups) != 0 {
+		t.Fatalf("skipped 不应发压缩更新：%+v", ups)
+	}
+}
+
+func TestCompactionStatus(t *testing.T) {
+	cases := map[types.ContextCompactingStatus]string{
+		types.ContextCompactingStarted:     acp.CompactionInProgress,
+		types.ContextCompactingRetrying:    acp.CompactionInProgress,
+		types.ContextCompactingCompleted:   acp.CompactionCompleted,
+		types.ContextCompactingFailed:      acp.CompactionFailed,
+		types.ContextCompactingInterrupted: acp.CompactionCancelled,
+		types.ContextCompactingSkipped:     "",
+	}
+	for in, want := range cases {
+		if got := compactionStatus(in); got != want {
+			t.Errorf("compactionStatus(%q) = %q，期望 %q", in, got, want)
+		}
+	}
+}

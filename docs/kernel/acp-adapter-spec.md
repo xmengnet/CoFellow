@@ -5,7 +5,7 @@
 >
 > 已实现：`internal/acp`（JSON-RPC + 协议类型）、`internal/acp/adapter`（会话/投影/
 > 工具卡/权限桥/配置项/历史回放）、`cmd/acp`（入口）、`make acp`。
-> 未实现：subagents（`EventSubagent` 内核尚未发出）、compaction_update、Registry 清单。
+> 未实现：`subagent_update`（需内核先把子代理进度发到父会话事件流）、Registry 清单。
 >
 > 协议来源：<https://agentclientprotocol.com/protocol/v1/overview>（v1 稳定版）。
 > 本文只记录**实现需要**的部分，不复制整份规范；字段语义以官方 schema 为准。
@@ -290,7 +290,7 @@ result: { sessionId, modes?, configOptions? }
 | `tool.end` | `tool_call_update`（`completed`/`failed` + `content[]`） | 见 §5 |
 | `turn.finished` | 无（由 `session/prompt` 响应承载） | 只记录 stopReason |
 | `model.step` | `usage_update`（P1） | `used`/`size` 来自 `StepUsage` |
-| `context.compacting` | `notice`（started/completed/failed） | 需 `session.notices`；skipped/retrying 不发 |
+| `context.compacting` | `compaction_update`（有 `session.compaction` 时）或 `notice`（否则） | skipped 不发 |
 | `stream.discarded` | `notice`（输出中断，正在重试） | 需 `session.notices` |
 | `model.retrying` | `notice`（模型请求重试中） | 需 `session.notices` |
 | `permission.asked` | 由 broker 直接发 `session/request_permission` | 不走投影 |
@@ -585,9 +585,9 @@ C→A: session/cancel { sessionId }        （通知，无响应）
 | P2-1 | `session/list` / `set_title` / `resume` / `options` |
 | P2-2 ✅ | per-session MCP 注入（`SetSessionMCPServers` + 合并视图 + 同名覆盖） |
 | P2-3 ✅ | `elicitation/create`（AskUserQuestion → 表单，答案按问题原文回填） |
-| P2-4 | `subagent_update` / `session_message` |
+| P2-4 ⏸ | `subagent_update` / `session_message`：**内核尚未把子代理进度发到父会话事件流**（只发到子会话），需要先改内核把 `SubagentEvent` 路由进父轮次的 sink；`Agent` 工具卡已覆盖「子代理在跑/结果」 |
 | P2-5 ✅ | `notice`（压缩/断流/模型重试；需 `session.notices`） |
-| P2-6 | `compaction_update` |
+| P2-6 ✅ | `compaction_update`（有 `session.compaction` 时走结构化时间线，否则退化为 notice） |
 | P2-7 | ACP Registry 清单 + 认证 |
 
 ---

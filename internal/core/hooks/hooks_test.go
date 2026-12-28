@@ -74,7 +74,7 @@ func TestRunnerPreToolUseDeny(t *testing.T) {
 
 	// 1. 匹配到 bash: 应该拦截并返回 deny
 	dec, err := runner.Run(ctx, EventPreToolUse, HookPayload{
-		ToolName: "bash",
+		ToolName:  "bash",
 		ToolInput: `{"command":"rm -rf /"}`,
 	})
 	if err != nil {
@@ -86,7 +86,7 @@ func TestRunnerPreToolUseDeny(t *testing.T) {
 
 	// 2. 未匹配到的 read: 应该跳过 (dec == nil)
 	dec, err = runner.Run(ctx, EventPreToolUse, HookPayload{
-		ToolName: "read",
+		ToolName:  "read",
 		ToolInput: `{"path":"main.go"}`,
 	})
 	if err != nil {

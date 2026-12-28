@@ -10,7 +10,7 @@ import (
 )
 
 type steerModel struct {
-	step int
+	step     int
 	gotSteer bool
 }
 

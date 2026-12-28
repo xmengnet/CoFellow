@@ -71,10 +71,10 @@ func TestCompactNow_SummarizesLastGroup(t *testing.T) {
 func TestAutoCompactHasNoInstructions(t *testing.T) {
 	sum := &fixedSummarizer{out: "<summary>s</summary>"}
 	l := NewTurnLoop(tools.NewRegistry(), &mockModelClient{}, TurnLoopOptions{
-		MaxSteps:   2,
+		MaxSteps:     2,
 		SystemPrompt: "sys",
-		BudgetOpts: corecontext.BudgetOptions{MaxTokens: 200, KeepRecentGroups: 1},
-		Summarizer: sum,
+		BudgetOpts:   corecontext.BudgetOptions{MaxTokens: 200, KeepRecentGroups: 1},
+		Summarizer:   sum,
 	})
 	history := []types.ModelMessage{
 		{ID: "u0", Role: types.RoleUser, Content: types.NewTextContent(strings.Repeat("x", 600))},

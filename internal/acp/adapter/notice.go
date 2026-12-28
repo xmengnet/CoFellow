@@ -30,11 +30,52 @@ func (a *Agent) sendNotice(st *sessionState, severity, title, description string
 	a.sendUpdate(st, acp.NewNotice(severity, title, description))
 }
 
+// supportsCompaction 判断客户端是否声明了压缩时间线能力。
+func (a *Agent) supportsCompaction() bool {
+	return a.supports(func(c acp.ClientCapabilities) bool {
+		return c.Session != nil && c.Session.Compaction != nil
+	})
+}
+
+// sendCompaction 发一条压缩生命周期更新。客户端不支持时静默丢弃。
+func (a *Agent) sendCompaction(st *sessionState, id, status string) {
+	if !a.supportsCompaction() || id == "" {
+		return
+	}
+	a.sendUpdate(st, acp.NewCompactionUpdate(id, status))
+}
+
+// compactionStatus 把内核的压缩状态映射成 ACP 的压缩状态。
+//
+// skipped 返回空串（不发）：它表示「这次不需要压缩」，不是一次压缩事件。
+func compactionStatus(s types.ContextCompactingStatus) string {
+	switch s {
+	case types.ContextCompactingStarted, types.ContextCompactingRetrying:
+		return acp.CompactionInProgress
+	case types.ContextCompactingCompleted:
+		return acp.CompactionCompleted
+	case types.ContextCompactingFailed:
+		return acp.CompactionFailed
+	case types.ContextCompactingInterrupted:
+		return acp.CompactionCancelled
+	}
+	return ""
+}
+
 // noticeForCompacting 把压缩生命周期翻译成提示。
 //
 // 只发用户需要知道的三个节点：开始、完成、失败。retrying/skipped/interrupted
 // 要么是内部细节，要么紧接着会有终态，发了只会刷屏。
 func (a *Agent) noticeForCompacting(st *sessionState, p types.ContextCompactingPayload) {
+	// 有压缩时间线能力的客户端走 compaction_update（结构化、可原地更新）；
+	// 没有的退化成 notice（一次性提示）。
+	if a.supportsCompaction() {
+		if status := compactionStatus(p.Status); status != "" {
+			a.sendCompaction(st, p.OperationID, status)
+		}
+		return
+	}
+
 	switch p.Status {
 	case types.ContextCompactingStarted:
 		a.sendNotice(st, acp.NoticeInfo, "正在压缩上下文", "较早的对话会被总结成摘要，腾出上下文容量。")
