@@ -1,10 +1,16 @@
 package tui
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
+
+	"liyp.cc/cofellow/internal/config"
 )
 
 // 内联差量渲染器。
@@ -32,6 +38,10 @@ type Screen struct {
 	viewportTop int
 	// maxLines 是历史上渲染过的最大行数，用来判断内容是否缩短。
 	maxLines int
+	// debug 是可选诊断输出（COFELLOW_TUI_DEBUG=1 时打开）。
+	debugOnce sync.Once
+	debugFile *os.File
+	debugN    int
 	// cursorLine/cursorCol 是**上一帧结束时硬件光标在缓冲区里的位置**。
 	//
 	// 差量渲染的相对移动（上移 N 行）以它为基准。不能假设光标停在末行：
@@ -88,64 +98,110 @@ func (s *Screen) Render(lines []string) (full bool) {
 // 不把它移回输入框，用户敲的字和输入法的候选/预编辑就会落在状态栏上——
 // 表现为「输入内容不显示」「状态栏文字被覆盖」。
 func (s *Screen) RenderAt(lines []string, cursorLine, cursorCol int) (full bool) {
-	// 先把光标从上一帧的落点挪回末行：后续所有相对移动都以「末行」为基准。
-	s.syncCursorToEnd()
-
 	width, height := s.out.Size()
-	// 防御：任何一行超过终端宽度都会被终端折成两行，渲染器的行数记账就错了
-	// （「上移 N 行」会落到错误位置，表现为光标乱跑）。组件自己应该换行，
-	// 这里兜底截断——宁可少显示几个字，也不能让整块界面错位。
-	lines = clampLines(lines, width)
 	if width <= 0 {
 		width = 80
 	}
 	if height <= 0 {
 		height = 24
 	}
+	// 防御：任何一行超过终端宽度都会被终端折成两行，渲染器的行数记账就错了
+	// （「上移 N 行」会落到错误位置，表现为光标乱跑）。组件自己应该换行，
+	// 这里兜底截断——宁可少显示几个字，也不能让整块界面错位。
+	lines = clampLines(lines, width)
+
+	// 整帧（含光标定位）拼进同一个缓冲区、包在同一个同步更新块里。
+	//
+	// 为什么光标定位必须在块内：块外的写入是独立的一次刷新，终端可能先
+	// 呈现「光标还在末行」的中间态；某些终端（Kitty 等）在同步块结束时
+	// 还会按自己的规则处理光标。放进块内，帧与光标一起原子生效。
+	var frame strings.Builder
+
+	// 先把光标从上一帧的落点挪回末行：后续所有相对移动都以「末行」为基准。
+	s.syncCursorToEnd(&frame)
 
 	// 1) 尺寸变化：全量重绘。宽变导致换行位置全变，高变导致视口错位。
 	sizeChanged := s.rendered && (width != s.width || height != s.height)
 	viewportTop := max(0, len(lines)-height)
-	if !s.rendered || sizeChanged {
+	full = false
+	firstChanged, lastChanged := -1, -1
+	switch {
+	case !s.rendered || sizeChanged:
 		s.width, s.height = width, height
-		s.fullRender(lines, height, sizeChanged)
-		s.placeCursor(lines, cursorLine, cursorCol, height)
-		return true
+		s.fullRender(&frame, lines, height, sizeChanged)
+		full = true
+
+	default:
+		firstChanged, lastChanged = diffLines(s.prev, lines)
+		prevViewportTop := s.viewportTop
+		switch {
+		case firstChanged == -1:
+			// 没有变化：只更新记账，不写终端内容。
+			s.prev = lines
+			s.viewportTop = viewportTop
+
+		case firstChanged < prevViewportTop:
+			// 改变发生在视口上方（已经滚进 scrollback）：差量改不到，重画。
+			s.fullRender(&frame, lines, height, true)
+			full = true
+
+		case firstChanged >= len(lines):
+			// 全部是删除：清掉多出来的行，不需要滚屏。
+			s.clearTail(&frame, len(lines), prevViewportTop, height)
+			s.prev = lines
+			s.viewportTop = viewportTop
+
+		default:
+			// 常规差量：只在视口内重写受影响的行。
+			s.diffRender(&frame, lines, firstChanged, lastChanged, prevViewportTop, height)
+		}
 	}
 
-	// 2) 找差异区间。
-	firstChanged, lastChanged := diffLines(s.prev, lines)
-	if firstChanged == -1 {
-		// 没有变化：只更新记账，不写终端。
-		s.prev = lines
-		s.viewportTop = viewportTop
-		// 内容没变但光标可能动了（左右移动、输入法预编辑）。
-		s.placeCursor(lines, cursorLine, cursorCol, height)
-		return false
+	// 光标定位也在同一个同步块里。
+	s.placeCursor(&frame, lines, cursorLine, cursorCol, height)
+
+	s.debugf("frame=%d full=%v lines=%d height=%d vpTop=%d cursor=(%d,%d) first=%d last=%d",
+		s.debugN, full, len(lines), height, viewportTop, cursorLine, cursorCol, firstChanged, lastChanged)
+
+	// 整帧没有任何内容（内容没变、光标也没动）：一个字节都不写。
+	if frame.Len() == 0 {
+		return full
 	}
+	var b strings.Builder
+	b.Grow(frame.Len() + 32)
+	b.WriteString(BeginSynchronizedUpdate)
+	b.WriteString(frame.String())
+	b.WriteString(EndSynchronizedUpdate)
+	s.out.Write(b.String())
+	return full
+}
 
-	prevViewportTop := s.viewportTop
-
-	// 3) 改变发生在视口上方（已经滚进 scrollback）：差量改不到，重画。
-	if firstChanged < prevViewportTop {
-		s.fullRender(lines, height, true)
-		s.placeCursor(lines, cursorLine, cursorCol, height)
-		return true
+// debugf 在 COFELLOW_TUI_DEBUG=1 时把每帧的记账写进日志文件。
+//
+// 为什么需要：终端相关的错位只能靠现场数据定位。模拟终端能覆盖折行与
+// 滚动，覆盖不到具体终端（Kitty 等）对同步更新与光标序列的处理差异。
+// 日志写文件而不是 stderr：raw mode 下往 stderr 写会直接打乱画面。
+func (s *Screen) debugf(format string, args ...any) {
+	s.debugOnce.Do(func() {
+		if os.Getenv("COFELLOW_TUI_DEBUG") == "" {
+			return
+		}
+		dir := filepath.Join(config.AppHome(), "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return
+		}
+		f, err := os.OpenFile(filepath.Join(dir, "tui-debug.log"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return
+		}
+		s.debugFile = f
+	})
+	if s.debugFile == nil {
+		return
 	}
-
-	// 4) 全部是删除：清掉多出来的行，不需要滚屏。
-	if firstChanged >= len(lines) {
-		s.clearTail(len(lines), prevViewportTop, height)
-		s.prev = lines
-		s.viewportTop = viewportTop
-		s.placeCursor(lines, cursorLine, cursorCol, height)
-		return false
-	}
-
-	// 5) 常规差量：只在视口内重写受影响的行。
-	s.diffRender(lines, firstChanged, lastChanged, prevViewportTop, height)
-	s.placeCursor(lines, cursorLine, cursorCol, height)
-	return false
+	s.debugN++
+	fmt.Fprintf(s.debugFile, format+"\n", args...)
 }
 
 // clampLines 把超过 width 列的行截断到 width。
@@ -211,7 +267,7 @@ func truncateStyled(s string, width int) string {
 // 差量渲染（diffRender / clearTail）都假设「光标停在末行」，
 // 而 placeCursor 会把光标留在输入框。不同步回来的话，每帧的相对移动
 // 都会多算一次偏移，光标逐帧上漂。
-func (s *Screen) syncCursorToEnd() {
+func (s *Screen) syncCursorToEnd(b *strings.Builder) {
 	if !s.rendered || len(s.prev) == 0 {
 		return
 	}
@@ -219,14 +275,12 @@ func (s *Screen) syncCursorToEnd() {
 	if s.cursorLine == target {
 		return
 	}
-	var b strings.Builder
 	if s.cursorLine > target {
 		b.WriteString(CursorMoveUp(s.cursorLine - target))
 	} else {
 		b.WriteString(CursorMoveDown(target - s.cursorLine))
 	}
 	b.WriteString(CarriageRet)
-	s.out.Write(b.String())
 	s.cursorLine = target
 	s.cursorCol = 0
 }
@@ -236,7 +290,7 @@ func (s *Screen) syncCursorToEnd() {
 // 前提：调用前光标停在末行末尾（fullRender / diffRender / clearTail 都保证这点）。
 // 目标行已经滚进 scrollback 时定位不到，保持原位——那种情况只可能是
 // 缓冲区比屏幕高且光标在很上面，输入框永远在底部，不会发生。
-func (s *Screen) placeCursor(lines []string, line, col, height int) {
+func (s *Screen) placeCursor(b *strings.Builder, lines []string, line, col, height int) {
 	if line < 0 || len(lines) == 0 {
 		return
 	}
@@ -247,7 +301,10 @@ func (s *Screen) placeCursor(lines []string, line, col, height int) {
 	if line >= len(lines) {
 		line = len(lines) - 1
 	}
-	var b strings.Builder
+	// 光标已经在目标位置：不写任何字节（内容没变的帧因此完全静默）。
+	if s.cursorLine == line && s.cursorCol == col {
+		return
+	}
 	if up := len(lines) - 1 - line; up > 0 {
 		b.WriteString(CursorMoveUp(up))
 	}
@@ -255,7 +312,6 @@ func (s *Screen) placeCursor(lines []string, line, col, height int) {
 	if col > 0 {
 		b.WriteString(CursorToColumn(col + 1)) // CHA 是 1-based
 	}
-	s.out.Write(b.String())
 	s.cursorLine = line
 	s.cursorCol = col
 }
@@ -286,9 +342,7 @@ func diffLines(prev, next []string) (first, last int) {
 //
 // clear=false（首帧）时直接用 "\r\n" 逐行输出，让终端自然滚动；
 // clear=true 时先清屏再画，因为之前的行已经错位，只能重来。
-func (s *Screen) fullRender(lines []string, height int, clear bool) {
-	var b strings.Builder
-	b.WriteString(BeginSynchronizedUpdate)
+func (s *Screen) fullRender(b *strings.Builder, lines []string, height int, clear bool) {
 	if clear {
 		// 清屏 + 清回滚区：尺寸变化后旧内容全部作废。
 		b.WriteString(ClearScreen)
@@ -304,8 +358,6 @@ func (s *Screen) fullRender(lines []string, height int, clear bool) {
 		}
 		b.WriteString(line)
 	}
-	b.WriteString(EndSynchronizedUpdate)
-	s.out.Write(b.String())
 
 	s.rendered = true
 	s.prev = lines
@@ -325,19 +377,17 @@ func (s *Screen) fullRender(lines []string, height int, clear bool) {
 //
 // 不能靠滚动，因为滚动会把旧内容推进 scrollback，
 // 用户往上翻会看到已经删除的内容。
-func (s *Screen) clearTail(newLen, prevViewportTop, height int) {
+func (s *Screen) clearTail(b *strings.Builder, newLen, prevViewportTop, height int) {
 	extra := len(s.prev) - newLen
 	if extra <= 0 {
 		return
 	}
 	// 多出来的行如果超过一屏，直接重画（清不完也看不见意义）。
 	if extra > height {
-		s.fullRender(s.prev[:newLen], height, true)
+		s.fullRender(b, s.prev[:newLen], height, true)
 		return
 	}
 	// 光标当前在上一帧的最后一行；先回到新内容的最后一行。
-	var b strings.Builder
-	b.WriteString(BeginSynchronizedUpdate)
 	moveDown := extra - 1
 	if moveDown > 0 {
 		b.WriteString(CursorMoveDown(moveDown))
@@ -354,18 +404,13 @@ func (s *Screen) clearTail(newLen, prevViewportTop, height int) {
 	if extra > 1 {
 		b.WriteString(CursorMoveUp(extra - 1))
 	}
-	b.WriteString(EndSynchronizedUpdate)
-	s.out.Write(b.String())
 }
 
 // diffRender 重写 [firstChanged, lastChanged] 这些行。
 //
 // 关键前提：这些行都还在屏幕上（firstChanged >= prevViewportTop）。
 // 光标当前停在上一帧的最后一行，需要先移上去。
-func (s *Screen) diffRender(lines []string, firstChanged, lastChanged, prevViewportTop, height int) {
-	var b strings.Builder
-	b.WriteString(BeginSynchronizedUpdate)
-
+func (s *Screen) diffRender(b *strings.Builder, lines []string, firstChanged, lastChanged, prevViewportTop, height int) {
 	// 光标现在在 prev 的末行；目标行是 firstChanged。
 	// 相对移动的行数是 firstChanged - (len(prev)-1)。
 	delta := firstChanged - (len(s.prev) - 1)
@@ -393,8 +438,6 @@ func (s *Screen) diffRender(lines []string, firstChanged, lastChanged, prevViewp
 	if tail > 0 {
 		b.WriteString(CursorMoveDown(tail))
 	}
-	b.WriteString(EndSynchronizedUpdate)
-	s.out.Write(b.String())
 
 	s.prev = lines
 	s.viewportTop = max(0, len(lines)-height)
