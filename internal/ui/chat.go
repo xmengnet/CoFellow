@@ -635,6 +635,15 @@ type ChatApp struct {
 	BranchTargetPath        string
 	BranchChoicesAt         time.Time
 
+	// 消息操作栏「分支」下拉（当前目录 / 新 worktree）。
+	// 每轮一个按钮，所以用 MsgID 记录是哪条消息的菜单，不能共用一个 bool。
+	// MsgID 是 ChatMessageItem.ID（从 1 开始），0 表示没有打开任何菜单。
+	MessageBranchMenuOpen    bool
+	MessageBranchMenuMsgID   int
+	// MessageBranchWorktreeAvailable 是打开菜单时探测的「能否在新 worktree 中分叉」：
+	// 点击时算一次（git 探测约几毫秒），避免每帧每轮都跑 git。
+	MessageBranchWorktreeAvailable bool
+
 	// 分支切换受阻时的提交引导（对齐原版 GitBranchSwitcher 的 blocked/commit 两步）。
 	// 只有「本地改动会被覆盖」两类失败进入这里，其余失败直接 toast。
 	BranchAssistOpen   bool // 受阻对话框：列出会被覆盖的文件

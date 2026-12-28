@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/ui/components"
+	"liyp.cc/cofellow/internal/worktree"
 	"liyp.cc/cofellow/locales"
 )
 
@@ -1674,6 +1676,67 @@ func (app *ChatApp) BranchFromMessage(m *ChatMessageItem) {
 
 	branch, err := app.SessionStore.ForkSession(sourceID, through, "")
 	if err != nil {
+		app.toast(feedback.ToastError, locales.MessageActionBranchFailed(), err.Error())
+		return
+	}
+
+	app.mu.Lock()
+	app.activateSessionLocked(branch, true)
+	app.StatusMessage = locales.MessageActionBranched(branch.Title)
+	app.saveSidebarState()
+	app.mu.Unlock()
+}
+
+// BranchToWorktree 从指定 assistant 轮次分支到新会话，并把子会话放到一个新的受管
+// worktree 中（对齐原版 forkAssistant.targetCwd / forkToWorktree）。
+//
+// 新 worktree 从父任务的执行目录检出（父任务本身可能在另一个 worktree 中），
+// 并带入父目录的未提交改动（原版 docs/git/worktree.md §3.6：子任务从父任务当前
+// 磁盘状态继续）。项目身份仍是源仓库：记忆/设置/权限不随 worktree 分裂。
+func (app *ChatApp) BranchToWorktree(m *ChatMessageItem) {
+	app.mu.Lock()
+	if m == nil || m.Role != types.RoleAssistant || app.CurrentSession == nil || app.SessionStore == nil {
+		app.mu.Unlock()
+		app.toast(feedback.ToastError, locales.MessageActionCannotBranch(), locales.MessageActionBranchUnsupported())
+		return
+	}
+	through := app.transcriptIndexOf(m)
+	if through < 0 {
+		app.mu.Unlock()
+		app.toast(feedback.ToastError, locales.MessageActionReplyNotSaved(), locales.MessageActionBranchNotSaved())
+		return
+	}
+	sourceID := app.CurrentSession.ID
+	meta := sessionMetaOf(app.CurrentSession)
+	app.mu.Unlock()
+
+	// 父任务的执行目录（可能是 worktree）与项目主目录（源仓库）。
+	parentCwd := app.workspacePathForSession(meta)
+	projectRoot := app.projectPathForSession(meta)
+	if !canUseWorktreeFor(projectRoot) {
+		app.toast(feedback.ToastError, locales.MessageActionCannotBranch(), locales.WorktreeNeedsProjectDir())
+		return
+	}
+
+	// git 检出可能几十秒：必须在锁外做，且不能阻塞 UI 线程。
+	app.StatusMessage = locales.MessageActionForkToWorktreeCreating()
+	created, err := app.CreateForkWorktree(parentCwd, projectRoot)
+	if err != nil {
+		app.toast(feedback.ToastError, locales.MessageActionBranchFailed(), err.Error())
+		return
+	}
+
+	branch, err := app.SessionStore.ForkSessionWithPlacement(sourceID, through, "", session.ForkPlacement{
+		WorkspacePath: created.Path,
+		ProjectRoot:   projectRoot,
+		WorktreeRoot:  created.Path,
+		WorktreeLog:   worktreeCreationLog(created),
+	})
+	if err != nil {
+		// 分支失败时清掉刚建的 worktree，不留无会话引用的残留目录。
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		_ = worktree.Remove(ctx, parentCwd, created.Path, true)
+		cancel()
 		app.toast(feedback.ToastError, locales.MessageActionBranchFailed(), err.Error())
 		return
 	}

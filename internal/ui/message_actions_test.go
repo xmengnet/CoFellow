@@ -9,6 +9,7 @@ import (
 	agentservice "liyp.cc/cofellow/internal/agent/service"
 	agentsession "liyp.cc/cofellow/internal/agent/session"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/locales"
 )
 
 // waitForTurnIdle 等待后台轮次结束。无头测试的 Dispatcher 是直接执行，
@@ -332,7 +333,12 @@ func TestChatApp_BranchCreatesChildSession(t *testing.T) {
 
 	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
 	tt.Frame()
+	// 分支按钮现在是下拉：先打开菜单，再选「在当前目录分叉」。
 	tt.Click("Branch to new chat")
+	tt.Frame()
+	if err := tt.Click(locales.MessageActionForkHere()); err != nil {
+		t.Fatalf("click fork-here: %v", err)
+	}
 	tt.Frame()
 
 	if app.CurrentSession == nil || app.CurrentSession.ID == src.ID || app.CurrentSession.ParentSessionID != src.ID {

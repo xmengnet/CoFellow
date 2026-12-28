@@ -399,6 +399,19 @@ describe('Client 分支', () => {
     expect(JSON.parse(String(init.body))).toEqual({ throughMessage: 7 });
     expect(branch.id).toBe('sess_branch');
   });
+
+  it('forkSession 带 worktree 选项时提交 worktree:true', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(201, { id: 'sess_branch', title: '分支 · 原会话' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new Client(target, 1000);
+
+    await client.forkSession('sess_1', 7, { worktree: true });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ throughMessage: 7, worktree: true });
+  });
 });
 
 describe('Client 输入区默认值', () => {

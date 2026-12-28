@@ -1361,6 +1361,12 @@ func (s *SqliteSessionStore) ForkSideChatSession(parentID string) (*Session, err
 		ModelID:           src.ModelID,
 		ReasoningLevel:    src.ReasoningLevel,
 		PermissionMode:    src.PermissionMode,
+		PlanEnabled:       src.PlanEnabled,
+		// 与 ForkSession 同一口径：辅助对话也继承项目身份与 worktree 标识，
+		// 否则从 worktree 任务开侧栏对话会落到一份空白记忆库。
+		ProjectRoot:      src.ProjectRoot,
+		WorktreeRoot:     src.WorktreeRoot,
+		KnowledgeBaseIDs: append([]string(nil), src.KnowledgeBaseIDs...),
 	}
 	// 继承前缀可能与父会话的压缩边界不一致：按「无压缩」重建，
 	// 让模型看到完整继承内容（辅助对话只参考，不续跑父任务）。
@@ -1373,6 +1379,12 @@ func (s *SqliteSessionStore) ForkSideChatSession(parentID string) (*Session, err
 
 // ForkSession 在 SQLite 事务中完成分支创建
 func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, title string) (*Session, error) {
+	return s.ForkSessionWithPlacement(sourceID, throughMessage, title, ForkPlacement{})
+}
+
+// ForkSessionWithPlacement 在 SQLite 事务中完成分支创建，并允许覆盖放置信息
+// （「在新 worktree 中分叉」）。placement 为零值时与 ForkSession 完全一致。
+func (s *SqliteSessionStore) ForkSessionWithPlacement(sourceID string, throughMessage int, title string, placement ForkPlacement) (*Session, error) {
 	src, err := s.LoadSession(sourceID)
 	if err != nil {
 		return nil, err
@@ -1418,7 +1430,19 @@ func (s *SqliteSessionStore) ForkSession(sourceID string, throughMessage int, ti
 		ReasoningLevel:  src.ReasoningLevel,
 		PermissionMode:  src.PermissionMode,
 		PlanEnabled:     src.PlanEnabled,
+		// 分支继承父会话的放置信息（对齐原版 buildForkedSessionInput 默认分支）：
+		// ProjectRoot 是项目身份（记忆库/项目设置/技能/hooks/MCP 作用域），
+		// WorktreeRoot 是 worktree 标识（侧栏图标、导航、删除占用检查）。
+		// 漏掉 ProjectRoot 会让内核按 WorkspacePath（worktree 目录）推导项目身份，
+		// 记忆库 hash 与父会话不同，分支会话看到一份空白记忆。
+		ProjectRoot:      src.ProjectRoot,
+		WorktreeRoot:     src.WorktreeRoot,
+		KnowledgeBaseIDs: append([]string(nil), src.KnowledgeBaseIDs...),
+		// WorktreeLog 故意不继承：它是「创建那一刻」的 git 输出，属于父会话的创建事件；
+		// 原版默认 fork 不产生新的 worktree_creation 卡片，分支卡片正文由路径合成。
 	}
+	// 「在新 worktree 中分叉」：调用方给出的放置信息覆盖继承值。
+	ApplyForkPlacement(branch, placement)
 	// 分支是独立会话：消息 ID 必须重新分配，否则 SQLite 的 messages.id 主键
 	// 会与源会话冲突（插入直接失败）。
 	for i := range branch.Messages {

@@ -79,6 +79,26 @@ func (app *ChatApp) CreateDraftWorktree(projectPath, ref string) (*worktree.Crea
 	return worktree.CreateManaged(ctx, projectWorktreeLayout(projectPath), projectPath, ref)
 }
 
+// CreateForkWorktree 为「在新 worktree 中分叉」创建 worktree：
+// 从父任务执行目录检出，并带入未提交改动。
+//
+// 与 CreateDraftWorktree 的差别：检出源是父 cwd（可能本身是 worktree），
+// 且带入父目录的未提交改动（原版 docs/git/worktree.md §3.6）。
+// 受管目录仍按项目主目录分组，保证管理弹窗能按项目找到它。
+func (app *ChatApp) CreateForkWorktree(parentCwd, projectRoot string) (*worktree.CreateResult, error) {
+	parentCwd = strings.TrimSpace(parentCwd)
+	projectRoot = strings.TrimSpace(projectRoot)
+	if projectRoot == "" {
+		return nil, fmt.Errorf("%s", locales.WorktreeNeedsProjectDir())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return worktree.CreateManagedWithOptions(ctx, projectWorktreeLayout(projectRoot), worktree.CreateManagedOptions{
+		RepoRoot:     parentCwd,
+		CarryChanges: true,
+	})
+}
+
 // worktreeCreationLog 把创建输出整理成会话开头「已创建 worktree」卡片的正文。
 func worktreeCreationLog(result *worktree.CreateResult) string {
 	return worktree.CreationLog(result)

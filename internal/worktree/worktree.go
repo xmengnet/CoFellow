@@ -97,6 +97,10 @@ type CreateOptions struct {
 	// CopyIncluded 为真时按源仓库的 .worktreeinclude 拷贝被忽略的文件
 	// （.env 这类不随 git 检出的本地配置）。
 	CopyIncluded bool
+	// CarryChanges 为真时把源目录的未提交改动（已暂存 + 未暂存 + 未跟踪）
+	// 复制到新 worktree（「在新 worktree 中分叉」）。与 CopyIncluded 互斥：
+	// CarryChanges 内部已按 .worktreeinclude 拷贝被忽略文件，调用方不要再置 CopyIncluded。
+	CarryChanges bool
 	// OnOutput 接收 git 的进度输出（可为 nil）。
 	OnOutput func(string)
 }
@@ -167,7 +171,18 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	emit(combined.String())
 
 	copied := 0
-	if opts.CopyIncluded {
+	switch {
+	case opts.CarryChanges:
+		// 「在新 worktree 中分叉」：子任务从父任务当前磁盘状态继续，而不是从
+		// 最后一次提交开始。CarryChanges 内部已按 .worktreeinclude 拷贝被忽略文件，
+		// 这里不再重复 CopyIncluded。
+		n, carryErr := CarryChanges(ctx, repoRoot, opts.Target, emit)
+		if carryErr != nil {
+			_ = os.RemoveAll(opts.Target)
+			return nil, carryErr
+		}
+		copied = n
+	case opts.CopyIncluded:
 		n, copyErr := CopyIncludedFiles(ctx, repoRoot, opts.Target, emit)
 		if copyErr != nil {
 			// 拷贝失败必须整体失败（原版 §3.4 同一语义）：半套被忽略文件

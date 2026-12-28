@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"liyp.cc/cofellow/internal/config"
+	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/memory/store"
 	"liyp.cc/cofellow/internal/session"
 )
@@ -393,6 +395,84 @@ func TestWebServer_ForkSession(t *testing.T) {
 	}
 	if forkedSess.Title != "Forked Branch" {
 		t.Errorf("expected title 'Forked Branch', got %q", forkedSess.Title)
+	}
+}
+
+// TestWebServer_ForkSessionToWorktree 验证 fork 接口的 worktree 参数：
+// 子会话落到新的受管 worktree，项目身份仍是源仓库（对齐原版 forkToWorktree）。
+func TestWebServer_ForkSessionToWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	// 准备一个 git 仓库作为父会话的工作区。
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	runGit("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-qm", "init")
+
+	ts := httptest.NewServer(server.mux)
+	defer ts.Close()
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	// 创建父会话（workspacePath=repo），并写入一条可 fork 的历史。
+	body := fmt.Sprintf(`{"title":"Parent","workspacePath":%q}`, repo)
+	createResp, err := client.Post(ts.URL+"/api/sessions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	var parent session.Session
+	_ = json.NewDecoder(createResp.Body).Decode(&parent)
+	createResp.Body.Close()
+	parent.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "问题"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "回答"}},
+	}
+	if err := server.store.SaveSession(&parent); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	forkResp, err := client.Post(fmt.Sprintf("%s/api/sessions/%s/fork", ts.URL, parent.ID),
+		"application/json", strings.NewReader(`{"worktree":true}`))
+	if err != nil {
+		t.Fatalf("fork to worktree: %v", err)
+	}
+	defer forkResp.Body.Close()
+	if forkResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d", forkResp.StatusCode)
+	}
+	var forked session.Session
+	_ = json.NewDecoder(forkResp.Body).Decode(&forked)
+	if forked.WorktreeRoot == "" {
+		t.Fatalf("WorktreeRoot is empty: %+v", forked)
+	}
+	if forked.ProjectRoot != repo {
+		t.Fatalf("ProjectRoot = %q, want %q", forked.ProjectRoot, repo)
+	}
+	if forked.WorkspacePath == repo {
+		t.Fatalf("WorkspacePath should be the new worktree, got parent cwd %q", forked.WorkspacePath)
+	}
+	if _, err := os.Stat(forked.WorkspacePath); err != nil {
+		t.Fatalf("worktree directory missing: %v", err)
 	}
 }
 

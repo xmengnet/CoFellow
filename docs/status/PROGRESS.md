@@ -154,6 +154,29 @@ mobile `tsc --noEmit` + vitest 569；桌面本机 `curl http://<桌面局域网 
 **验证**：`go test ./internal/worktree/ ./internal/webapi/`（新增 git fixture）、
 `go test ./internal/ui -run Worktree`；mobile `tsc --noEmit` + vitest 567 条。
 
+### 2026-12-28 分支继承 worktree 放置 + fork 到新 worktree
+
+> **问题**：在 worktree 任务里点「分支」，子会话只复制了 `WorkspacePath/ProjectID`，
+> 漏掉 `ProjectRoot`——内核按 worktree 目录推导项目身份，记忆库 hash 与父会话不同，
+> 分支会话看到一份空白记忆；侧栏 worktree 图标也消失。原版默认 fork 是
+> conversation-only copy，完整继承 `projectID/ownerProjectPath/directory/path`。
+
+- **默认 fork 继承放置**：`ForkSession`（SQLite 生产路径、JSON fallback、webapi 空会话
+  分支）与 `ForkSideChatSession` 补齐 `ProjectRoot/WorktreeRoot/KnowledgeBaseIDs`（深拷贝）；
+  `WorktreeLog` 不继承（创建日志属于父会话，原版默认 fork 不产生创建卡）。
+  JSON 版同时补齐 `ProviderID/ModelID/ReasoningLevel/PermissionMode/PlanEnabled`。
+- **fork 到新 worktree**（对齐原版 `forkAssistant.targetCwd` / `forkToWorktree`）：
+  `worktree.CreateOptions.CarryChanges` + `CreateManagedWithOptions` 把父目录的
+  已暂存/未暂存改动与未跟踪文件带到新 worktree；`session.ForkPlacement` +
+  `ForkSessionWithPlacement` 覆盖子会话放置；桌面分支按钮改为下拉
+  （在当前目录分叉 / 在新 worktree 中分叉），`POST /api/sessions/{id}/fork`
+  接受 `{worktree:true}`。新 worktree 从父任务执行目录检出（父任务本身可能在
+  另一个 worktree 中），项目身份仍是源仓库。
+
+**验证**：`go test ./internal/session/ ./internal/worktree/ ./internal/webapi/`
+（新增 `ForkSessionWithPlacement`、`CreateManagedWithOptions`、webapi worktree fork
+三条用例）、`go test ./internal/ui/`（分支下拉交互）。
+
 ## 2026-12-05 ~ 12-09 汇总：语音、知识库、压缩、记忆与终端 TUI
 
 > 本节补记此前缺失的五天，按主题归并（原始提交见 `git log --since=2026-12-05`）。

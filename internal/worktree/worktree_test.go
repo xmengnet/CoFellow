@@ -202,6 +202,36 @@ func TestCarryChangesCopiesWorktreeState(t *testing.T) {
 	}
 }
 
+// TestCreateManagedWithOptionsCarriesChanges 验证 CreateManagedWithOptions 的
+// CarryChanges 选项：新 worktree 直接带上父目录的未提交改动（fork 到新 worktree 的路径）。
+func TestCreateManagedWithOptionsCarriesChanges(t *testing.T) {
+	requireGit(t)
+	repo := initRepo(t)
+
+	// 父目录制造未提交改动：一个已跟踪文件被修改，一个未跟踪文件。
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\nchanged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	layout := Layout{Root: filepath.Join(t.TempDir(), "worktrees")}
+	result, err := CreateManagedWithOptions(context.Background(), layout, CreateManagedOptions{
+		RepoRoot:     repo,
+		CarryChanges: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateManagedWithOptions: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(result.Path, "README.md")); err != nil || !strings.Contains(string(data), "changed") {
+		t.Errorf("unstaged change not carried: %v %q", err, data)
+	}
+	if data, err := os.ReadFile(filepath.Join(result.Path, "untracked.txt")); err != nil || string(data) != "new\n" {
+		t.Errorf("untracked file not carried: %v %q", err, data)
+	}
+}
+
 // TestRemoveWorktreeAndPrune 覆盖删除与「目录被手动删除后清理记录」。
 func TestRemoveWorktreeAndPrune(t *testing.T) {
 	requireGit(t)

@@ -270,6 +270,12 @@ func (s *SessionStore) CreateSessionWithProject(workspacePath, title, projectID,
 // 这里在同一把锁内 load + save，避免复制期间源会话被改写；消息用 JSON 往返深拷贝，
 // 防止子会话与父会话共享 ToolCalls / Blocks 的底层切片。
 func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title string) (*Session, error) {
+	return s.ForkSessionWithPlacement(sourceID, throughMessage, title, ForkPlacement{})
+}
+
+// ForkSessionWithPlacement 与 ForkSession 相同，但允许覆盖子会话的放置信息
+// （「在新 worktree 中分叉」）。placement 为零值时与 ForkSession 完全一致。
+func (s *SessionStore) ForkSessionWithPlacement(sourceID string, throughMessage int, title string, placement ForkPlacement) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -322,7 +328,21 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 		UpdatedAt:       now,
 		Messages:        cloned,
 		TurnUsages:      forkTurnUsages(prefix, src.TurnUsages),
+		// 会话独立执行偏好与放置信息必须与 SQLite 版同一口径：
+		// 漏掉 ProviderID/ModelID 会让分支回落到项目/全局默认模型，
+		// 漏掉 ProjectRoot 会让内核按 worktree 目录推导项目身份（记忆库分裂）。
+		ProviderID:       src.ProviderID,
+		ModelID:          src.ModelID,
+		ReasoningLevel:   src.ReasoningLevel,
+		PermissionMode:   src.PermissionMode,
+		PlanEnabled:      src.PlanEnabled,
+		ProjectRoot:      src.ProjectRoot,
+		WorktreeRoot:     src.WorktreeRoot,
+		KnowledgeBaseIDs: append([]string(nil), src.KnowledgeBaseIDs...),
+		// WorktreeLog 故意不继承：见 SqliteSessionStore.ForkSession 的说明。
 	}
+	// 「在新 worktree 中分叉」：调用方给出的放置信息覆盖继承值。
+	ApplyForkPlacement(branch, placement)
 	// 分支只继承它真实覆盖的历史：源会话的压缩边界可能已越界，
 	// 这里按「无压缩」重建，避免新分支带着指向不存在消息的摘要。
 	InvalidateCompaction(branch)
@@ -330,6 +350,30 @@ func (s *SessionStore) ForkSession(sourceID string, throughMessage int, title st
 		return nil, err
 	}
 	return branch, nil
+}
+
+// ApplyForkPlacement 把非空的放置覆盖写到分支会话上（两种 store 与 webapi 共用）。
+//
+// 只覆盖非空字段：默认 fork 的 placement 是零值，此时分支完全继承父会话。
+// 「在新 worktree 中分叉」时调用方给出 WorkspacePath（新 worktree cwd）、
+// WorktreeRoot 与 WorktreeLog；ProjectRoot 通常继承父会话（源仓库），
+// 父会话是普通任务时由调用方显式给出。
+func ApplyForkPlacement(branch *Session, placement ForkPlacement) {
+	if branch == nil {
+		return
+	}
+	if v := strings.TrimSpace(placement.WorkspacePath); v != "" {
+		branch.WorkspacePath = v
+	}
+	if v := strings.TrimSpace(placement.ProjectRoot); v != "" {
+		branch.ProjectRoot = v
+	}
+	if v := strings.TrimSpace(placement.WorktreeRoot); v != "" {
+		branch.WorktreeRoot = v
+	}
+	if v := strings.TrimSpace(placement.WorktreeLog); v != "" {
+		branch.WorktreeLog = v
+	}
 }
 
 // ForkSideChatSession 实现 Store 契约：从父会话最近稳定边界分叉辅助侧栏对话。
@@ -384,6 +428,11 @@ func (s *SessionStore) ForkSideChatSession(parentID string) (*Session, error) {
 		ModelID:           src.ModelID,
 		ReasoningLevel:    src.ReasoningLevel,
 		PermissionMode:    src.PermissionMode,
+		PlanEnabled:       src.PlanEnabled,
+		// 与 ForkSession 同一口径：辅助对话也继承项目身份与 worktree 标识。
+		ProjectRoot:      src.ProjectRoot,
+		WorktreeRoot:     src.WorktreeRoot,
+		KnowledgeBaseIDs: append([]string(nil), src.KnowledgeBaseIDs...),
 	}
 	// 继承前缀覆盖的历史可能与父会话的压缩边界不一致：按「无压缩」重建，
 	// 让继承内容完整呈现给模型（辅助对话只参考，不续跑父任务）。

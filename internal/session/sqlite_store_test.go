@@ -268,6 +268,136 @@ func TestSqliteSessionStore_ForkSession(t *testing.T) {
 	}
 }
 
+// TestSqliteSessionStore_ForkSession_WorktreePlacement 验证分支继承父会话的
+// 项目身份与 worktree 标识（对齐原版 buildForkedSessionInput 默认分支）。
+//
+// 回归背景：ForkSession 曾只复制 WorkspacePath/ProjectID，漏掉 ProjectRoot，
+// 导致内核按 worktree 目录推导记忆库 hash，分支会话看到一份空白记忆。
+func TestSqliteSessionStore_ForkSession_WorktreePlacement(t *testing.T) {
+	tmpDir := t.TempDir()
+	store, err := NewSqliteSessionStore(filepath.Join(tmpDir, "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	src, err := store.CreateSessionWithProject("/repo/.cofellow/worktrees/ab12/repo", "worktree 任务", "proj", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWithProject: %v", err)
+	}
+	src.ProjectRoot = "/repo"
+	src.WorktreeRoot = "/repo/.cofellow/worktrees/ab12/repo"
+	src.WorktreeLog = "[info] worktree created"
+	src.KnowledgeBaseIDs = []string{"kb1", "kb2"}
+	src.ProviderID = "prov"
+	src.ModelID = "model"
+	src.ReasoningLevel = "high"
+	src.PermissionMode = "acceptEdits"
+	planEnabled := true
+	src.PlanEnabled = &planEnabled
+	src.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "问题"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "回答"}},
+	}
+	if err := store.SaveSession(src); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	branch, err := store.ForkSession(src.ID, 1, "")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	if branch.ProjectRoot != src.ProjectRoot {
+		t.Fatalf("ProjectRoot = %q, want %q", branch.ProjectRoot, src.ProjectRoot)
+	}
+	if branch.WorktreeRoot != src.WorktreeRoot {
+		t.Fatalf("WorktreeRoot = %q, want %q", branch.WorktreeRoot, src.WorktreeRoot)
+	}
+	if branch.WorktreeLog != "" {
+		t.Fatalf("WorktreeLog = %q, want empty（创建日志属于父会话，原版默认 fork 不产生创建卡）", branch.WorktreeLog)
+	}
+	if branch.ProviderID != src.ProviderID || branch.ModelID != src.ModelID ||
+		branch.ReasoningLevel != src.ReasoningLevel || branch.PermissionMode != src.PermissionMode {
+		t.Fatalf("执行偏好未继承: %+v", branch)
+	}
+	if branch.PlanEnabled == nil || !*branch.PlanEnabled {
+		t.Fatalf("PlanEnabled 未继承")
+	}
+	if len(branch.KnowledgeBaseIDs) != 2 || branch.KnowledgeBaseIDs[0] != "kb1" {
+		t.Fatalf("KnowledgeBaseIDs = %v, want [kb1 kb2]", branch.KnowledgeBaseIDs)
+	}
+	// 切片必须深拷贝：改分支不能影响父会话。
+	branch.KnowledgeBaseIDs[0] = "mutated"
+	if src.KnowledgeBaseIDs[0] != "kb1" {
+		t.Fatalf("KnowledgeBaseIDs 与父会话共享底层数组")
+	}
+
+	// 重新加载验证持久化（sqlite 列）。
+	reloaded, err := store.LoadSession(branch.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if reloaded.ProjectRoot != src.ProjectRoot || reloaded.WorktreeRoot != src.WorktreeRoot {
+		t.Fatalf("持久化后放置信息丢失: ProjectRoot=%q WorktreeRoot=%q", reloaded.ProjectRoot, reloaded.WorktreeRoot)
+	}
+}
+
+// TestSqliteSessionStore_ForkSessionWithPlacement 验证「在新 worktree 中分叉」：
+// 放置覆盖写到子会话，项目身份仍是源仓库（记忆库不随 worktree 分裂）。
+func TestSqliteSessionStore_ForkSessionWithPlacement(t *testing.T) {
+	tmpDir := t.TempDir()
+	store, err := NewSqliteSessionStore(filepath.Join(tmpDir, "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewSqliteSessionStore: %v", err)
+	}
+	defer store.Close()
+
+	src, err := store.CreateSession("/repo", "普通任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	src.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "问题"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "回答"}},
+	}
+	if err := store.SaveSession(src); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	placement := ForkPlacement{
+		WorkspacePath: "/repo/.cofellow/worktrees/ab12/repo",
+		ProjectRoot:   "/repo",
+		WorktreeRoot:  "/repo/.cofellow/worktrees/ab12/repo",
+		WorktreeLog:   "[info] worktree created",
+	}
+	branch, err := store.ForkSessionWithPlacement(src.ID, 1, "", placement)
+	if err != nil {
+		t.Fatalf("ForkSessionWithPlacement: %v", err)
+	}
+	if branch.WorkspacePath != placement.WorkspacePath {
+		t.Fatalf("WorkspacePath = %q, want %q", branch.WorkspacePath, placement.WorkspacePath)
+	}
+	if branch.ProjectRoot != placement.ProjectRoot {
+		t.Fatalf("ProjectRoot = %q, want %q", branch.ProjectRoot, placement.ProjectRoot)
+	}
+	if branch.WorktreeRoot != placement.WorktreeRoot {
+		t.Fatalf("WorktreeRoot = %q, want %q", branch.WorktreeRoot, placement.WorktreeRoot)
+	}
+	if branch.WorktreeLog != placement.WorktreeLog {
+		t.Fatalf("WorktreeLog = %q, want %q", branch.WorktreeLog, placement.WorktreeLog)
+	}
+
+	// 重新加载验证持久化。
+	reloaded, err := store.LoadSession(branch.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if reloaded.WorkspacePath != placement.WorkspacePath || reloaded.ProjectRoot != placement.ProjectRoot ||
+		reloaded.WorktreeRoot != placement.WorktreeRoot || reloaded.WorktreeLog != placement.WorktreeLog {
+		t.Fatalf("持久化后放置信息丢失: %+v", reloaded)
+	}
+}
+
 func TestSqliteSessionStore_SearchBodies(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "sessions.db")

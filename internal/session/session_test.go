@@ -121,6 +121,16 @@ func TestSessionStore_ForkSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSessionWithProject: %v", err)
 	}
+	// 模拟 worktree 会话：执行目录是 worktree cwd，项目身份是源仓库。
+	src.WorkspacePath = "/tmp/project/.cofellow/worktrees/ab12/project"
+	src.ProjectRoot = "/tmp/project"
+	src.WorktreeRoot = src.WorkspacePath
+	src.WorktreeLog = "[info] worktree created"
+	src.KnowledgeBaseIDs = []string{"kb1"}
+	src.ProviderID = "prov"
+	src.ModelID = "model"
+	src.ReasoningLevel = "high"
+	src.PermissionMode = "acceptEdits"
 	src.Messages = []types.ModelMessage{
 		{Role: types.RoleSystem, Content: types.ModelMessageContent{IsText: true, Text: "system prompt"}},
 		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "原始问题"}},
@@ -150,6 +160,21 @@ func TestSessionStore_ForkSession(t *testing.T) {
 	}
 	if branch.WorkspacePath != src.WorkspacePath || branch.ProjectID != src.ProjectID || branch.GroupID != src.GroupID {
 		t.Fatalf("fork did not inherit workspace/project/group: %+v", branch)
+	}
+	// 项目身份与 worktree 标识必须继承（对齐原版 buildForkedSessionInput 默认分支）；
+	// 创建日志属于父会话，不继承。
+	if branch.ProjectRoot != src.ProjectRoot || branch.WorktreeRoot != src.WorktreeRoot {
+		t.Fatalf("fork did not inherit worktree placement: ProjectRoot=%q WorktreeRoot=%q", branch.ProjectRoot, branch.WorktreeRoot)
+	}
+	if branch.WorktreeLog != "" {
+		t.Fatalf("WorktreeLog = %q, want empty", branch.WorktreeLog)
+	}
+	if branch.ProviderID != src.ProviderID || branch.ModelID != src.ModelID ||
+		branch.ReasoningLevel != src.ReasoningLevel || branch.PermissionMode != src.PermissionMode {
+		t.Fatalf("fork did not inherit execution preferences: %+v", branch)
+	}
+	if len(branch.KnowledgeBaseIDs) != 1 || branch.KnowledgeBaseIDs[0] != "kb1" {
+		t.Fatalf("KnowledgeBaseIDs = %v, want [kb1]", branch.KnowledgeBaseIDs)
 	}
 	if len(branch.Messages) != 5 {
 		t.Fatalf("fork copied %d messages, want 5", len(branch.Messages))
@@ -197,5 +222,50 @@ func TestSessionStore_ForkSession(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("forked session not listed")
+	}
+}
+
+// TestSessionStore_ForkSessionWithPlacement 验证 JSON store 的「在新 worktree 中分叉」：
+// 放置覆盖写到子会话，与 SQLite 版同一口径。
+func TestSessionStore_ForkSessionWithPlacement(t *testing.T) {
+	store, err := NewSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionStore: %v", err)
+	}
+
+	src, err := store.CreateSession("/repo", "普通任务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	src.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{IsText: true, Text: "问题"}},
+		{Role: types.RoleAssistant, Content: types.ModelMessageContent{IsText: true, Text: "回答"}},
+	}
+	if err := store.SaveSession(src); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	placement := ForkPlacement{
+		WorkspacePath: "/repo/.cofellow/worktrees/ab12/repo",
+		ProjectRoot:   "/repo",
+		WorktreeRoot:  "/repo/.cofellow/worktrees/ab12/repo",
+		WorktreeLog:   "[info] worktree created",
+	}
+	branch, err := store.ForkSessionWithPlacement(src.ID, 1, "", placement)
+	if err != nil {
+		t.Fatalf("ForkSessionWithPlacement: %v", err)
+	}
+	if branch.WorkspacePath != placement.WorkspacePath || branch.ProjectRoot != placement.ProjectRoot ||
+		branch.WorktreeRoot != placement.WorktreeRoot || branch.WorktreeLog != placement.WorktreeLog {
+		t.Fatalf("placement not applied: %+v", branch)
+	}
+
+	reloaded, err := store.LoadSession(branch.ID)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if reloaded.WorkspacePath != placement.WorkspacePath || reloaded.ProjectRoot != placement.ProjectRoot ||
+		reloaded.WorktreeRoot != placement.WorktreeRoot || reloaded.WorktreeLog != placement.WorktreeLog {
+		t.Fatalf("持久化后放置信息丢失: %+v", reloaded)
 	}
 }

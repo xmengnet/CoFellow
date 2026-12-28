@@ -2326,6 +2326,26 @@
       }
     }
   },
+  "messageActionForkHere": "在当前目录分叉",
+  "@messageActionForkHere": {
+    "description": "分支下拉：在当前目录分叉。"
+  },
+  "messageActionForkHereWorktree": "在当前 worktree 分叉",
+  "@messageActionForkHereWorktree": {
+    "description": "分支下拉：父任务已在 worktree 中，子任务共用这个 worktree。"
+  },
+  "messageActionForkToWorktree": "在新 worktree 中分叉",
+  "@messageActionForkToWorktree": {
+    "description": "分支下拉：在新 worktree 中分叉。"
+  },
+  "messageActionForkToWorktreeHint": "带入未提交改动",
+  "@messageActionForkToWorktreeHint": {
+    "description": "分支下拉：新 worktree 会带入父任务的未提交改动。"
+  },
+  "messageActionForkToWorktreeCreating": "正在创建 worktree…",
+  "@messageActionForkToWorktreeCreating": {
+    "description": "分支到新 worktree 时的状态提示。"
+  },
   "toolCardRunning": "执行中",
   "@toolCardRunning": {
     "description": "工具卡状态：执行中。"

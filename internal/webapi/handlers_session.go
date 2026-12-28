@@ -615,6 +615,9 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 		ThroughMessage *int   `json:"throughMessage"`
 		MessageIndex   *int   `json:"messageIndex"` // 前端参数别名兼容
 		Title          string `json:"title"`
+		// Worktree 为真时把子会话放到一个新的受管 worktree 中
+		// （对齐原版 forkAssistant.targetCwd / forkToWorktree）。
+		Worktree bool `json:"worktree"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.ThroughMessage == nil && req.MessageIndex != nil {
@@ -625,6 +628,41 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
+	}
+
+	// 「在新 worktree 中分叉」：先建 worktree 再 fork。
+	// 检出源是父会话的执行目录（可能本身是 worktree），并带入未提交改动；
+	// 项目身份仍是源仓库（ProjectRoot），记忆/设置/权限不随 worktree 分裂。
+	var placement session.ForkPlacement
+	if req.Worktree {
+		projectRoot := strings.TrimSpace(sess.ProjectRoot)
+		if projectRoot == "" {
+			projectRoot = strings.TrimSpace(sess.WorkspacePath)
+		}
+		parentCwd := strings.TrimSpace(sess.WorkspacePath)
+		if projectRoot == "" || parentCwd == "" {
+			writeError(w, http.StatusBadRequest, "worktree 需要一个已绑定路径的项目")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		layout := worktree.Layout{
+			Root: filepath.Join(config.AppHome(), "worktrees", memstore.ComputeProjectHash(projectRoot)),
+		}
+		created, err := worktree.CreateManagedWithOptions(ctx, layout, worktree.CreateManagedOptions{
+			RepoRoot:     parentCwd,
+			CarryChanges: true,
+		})
+		cancel()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "创建 worktree 失败: "+err.Error())
+			return
+		}
+		placement = session.ForkPlacement{
+			WorkspacePath: created.Path,
+			ProjectRoot:   projectRoot,
+			WorktreeRoot:  created.Path,
+			WorktreeLog:   worktree.CreationLog(created),
+		}
 	}
 
 	if len(sess.Messages) == 0 {
@@ -651,8 +689,20 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 			ReasoningLevel:  sess.ReasoningLevel,
 			PermissionMode:  sess.PermissionMode,
 			PlanEnabled:     sess.PlanEnabled,
+			// 与 store.ForkSession 同一口径：空会话分支也要继承项目身份与 worktree 标识，
+			// 否则从 worktree 任务分叉出的空分支会按 worktree 目录推导记忆库。
+			ProjectRoot:      sess.ProjectRoot,
+			WorktreeRoot:     sess.WorktreeRoot,
+			KnowledgeBaseIDs: append([]string(nil), sess.KnowledgeBaseIDs...),
 		}
+		// 「在新 worktree 中分叉」：空会话分支同样落到新 worktree。
+		session.ApplyForkPlacement(branch, placement)
 		if err := s.store.SaveSession(branch); err != nil {
+			if placement.WorktreeRoot != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				_ = worktree.Remove(ctx, strings.TrimSpace(sess.WorkspacePath), placement.WorktreeRoot, true)
+				cancel()
+			}
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -665,8 +715,14 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 		through = *req.ThroughMessage
 	}
 
-	forked, err := s.store.ForkSession(id, through, req.Title)
+	forked, err := s.store.ForkSessionWithPlacement(id, through, req.Title, placement)
 	if err != nil {
+		// 分支失败时清掉刚建的 worktree，不留无会话引用的残留目录。
+		if placement.WorktreeRoot != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			_ = worktree.Remove(ctx, strings.TrimSpace(sess.WorkspacePath), placement.WorktreeRoot, true)
+			cancel()
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

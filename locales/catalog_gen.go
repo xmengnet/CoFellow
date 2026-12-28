@@ -6848,6 +6848,82 @@ func (msgs Messages) MessageActionBranched(title string) string {
 	return Catalog.Format(msgs.locale, "messageActionBranched", map[string]any{"title": title})
 }
 
+// MessageActionForkHere says "在当前目录分叉"
+// in the language the app shows.
+//
+// 分支下拉：在当前目录分叉。
+func MessageActionForkHere() string { return In(i18n.Locale()).MessageActionForkHere() }
+
+// MessageActionForkHere says "在当前目录分叉"
+// in the language of msgs.
+//
+// 分支下拉：在当前目录分叉。
+func (msgs Messages) MessageActionForkHere() string {
+	return Catalog.Format(msgs.locale, "messageActionForkHere", nil)
+}
+
+// MessageActionForkHereWorktree says "在当前 worktree 分叉"
+// in the language the app shows.
+//
+// 分支下拉：父任务已在 worktree 中，子任务共用这个
+// worktree。
+func MessageActionForkHereWorktree() string { return In(i18n.Locale()).MessageActionForkHereWorktree() }
+
+// MessageActionForkHereWorktree says "在当前 worktree 分叉"
+// in the language of msgs.
+//
+// 分支下拉：父任务已在 worktree 中，子任务共用这个
+// worktree。
+func (msgs Messages) MessageActionForkHereWorktree() string {
+	return Catalog.Format(msgs.locale, "messageActionForkHereWorktree", nil)
+}
+
+// MessageActionForkToWorktree says "在新 worktree 中分叉"
+// in the language the app shows.
+//
+// 分支下拉：在新 worktree 中分叉。
+func MessageActionForkToWorktree() string { return In(i18n.Locale()).MessageActionForkToWorktree() }
+
+// MessageActionForkToWorktree says "在新 worktree 中分叉"
+// in the language of msgs.
+//
+// 分支下拉：在新 worktree 中分叉。
+func (msgs Messages) MessageActionForkToWorktree() string {
+	return Catalog.Format(msgs.locale, "messageActionForkToWorktree", nil)
+}
+
+// MessageActionForkToWorktreeHint says "带入未提交改动"
+// in the language the app shows.
+//
+// 分支下拉：新 worktree 会带入父任务的未提交改动。
+func MessageActionForkToWorktreeHint() string {
+	return In(i18n.Locale()).MessageActionForkToWorktreeHint()
+}
+
+// MessageActionForkToWorktreeHint says "带入未提交改动"
+// in the language of msgs.
+//
+// 分支下拉：新 worktree 会带入父任务的未提交改动。
+func (msgs Messages) MessageActionForkToWorktreeHint() string {
+	return Catalog.Format(msgs.locale, "messageActionForkToWorktreeHint", nil)
+}
+
+// MessageActionForkToWorktreeCreating says "正在创建 worktree…"
+// in the language the app shows.
+//
+// 分支到新 worktree 时的状态提示。
+func MessageActionForkToWorktreeCreating() string {
+	return In(i18n.Locale()).MessageActionForkToWorktreeCreating()
+}
+
+// MessageActionForkToWorktreeCreating says "正在创建 worktree…"
+// in the language of msgs.
+//
+// 分支到新 worktree 时的状态提示。
+func (msgs Messages) MessageActionForkToWorktreeCreating() string {
+	return Catalog.Format(msgs.locale, "messageActionForkToWorktreeCreating", nil)
+}
+
 // ToolCardRunning says "执行中"
 // in the language the app shows.
 //

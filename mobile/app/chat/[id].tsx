@@ -1581,12 +1581,19 @@ export default function ChatScreen() {
    *
    * 与桌面 BranchFromMessage 同语义：只看已落盘的回合，流式中/运行中禁用；
    * throughMessage 用回合末尾（endIndex），否则会切在工具调用中间。
+   *
+   * toWorktree 为真时把子会话放到新的受管 worktree（对齐桌面「在新 worktree
+   * 中分叉」）：服务端从父任务执行目录检出并带入未提交改动。
    */
   const forkRow = useCallback(
-    async (row: HistoryRow) => {
+    async (row: HistoryRow, toWorktree = false) => {
       if (!client || !id || running || row.kind !== 'assistant' || row.endIndex == null) return;
       try {
-        const branch = await client.forkSession(id, row.endIndex);
+        const branch = await client.forkSession(
+          id,
+          row.endIndex,
+          toWorktree ? { worktree: true } : undefined,
+        );
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         resetStreamState();
         setPending([]);
@@ -1750,6 +1757,37 @@ export default function ChatScreen() {
       cancelled = true;
     };
   }, [client, isDraft, draftProjectId, worktreeSupported]);
+
+  /**
+   * 分支入口：归属 Git 项目时让用户选「当前目录 / 新 worktree」。
+   *
+   * 与桌面分支下拉同语义；旧桌面没有 worktree 能力（features 不含）或
+   * 项目不是 Git 仓库时直接在当前目录分叉，不弹选择。
+   */
+  const onForkPress = useCallback(
+    (row: HistoryRow) => {
+      const projectId = snap?.session?.projectId;
+      if (!client || !projectId || !worktreeSupported) {
+        void forkRow(row);
+        return;
+      }
+      void client
+        .gitRepoStatus(projectId)
+        .then((res) => {
+          if (!res.isRepo) {
+            void forkRow(row);
+            return;
+          }
+          Alert.alert('分支到新聊天', '选择分叉位置', [
+            { text: '取消', style: 'cancel' },
+            { text: '在当前目录分叉', onPress: () => void forkRow(row) },
+            { text: '在新 worktree 中分叉', onPress: () => void forkRow(row, true) },
+          ]);
+        })
+        .catch(() => void forkRow(row));
+    },
+    [client, forkRow, snap?.session?.projectId, worktreeSupported],
+  );
 
   // 技能与插件命令目录：首次打开 / 或 $ 面板时加载一次。
   useEffect(() => {
@@ -2358,7 +2396,7 @@ export default function ChatScreen() {
                   onCopy={copyRow}
                   onEdit={startEdit}
                   onDelete={deleteRow}
-                  onFork={(row) => void forkRow(row)}
+                  onFork={onForkPress}
                   onRetry={() => void retryTurn()}
                   onPreviewImage={previewImageAt}
                   onOpenFile={openFileAt}

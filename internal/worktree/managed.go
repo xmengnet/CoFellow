@@ -15,13 +15,23 @@ import (
 	"strings"
 )
 
-// CreateManaged 在受管布局下分配目录并创建 worktree。
+// CreateManagedOptions 是 CreateManagedWithOptions 的完整参数。
+type CreateManagedOptions struct {
+	// RepoRoot 是源仓库（git 命令与文件拷贝来源）。
+	// fork 到新 worktree 时它是父任务的执行目录（可能本身就是一个 worktree）。
+	RepoRoot string
+	// Ref 是检出的起点（分支名/Tag/Commit）；空表示当前 HEAD。
+	Ref string
+	// CarryChanges 为真时带入源目录的未提交改动（「在新 worktree 中分叉」）。
+	CarryChanges bool
+}
+
+// CreateManagedWithOptions 在受管布局下分配目录并创建 worktree（带完整选项）。
 //
-// layout 由调用方按「AppHome/worktrees/<项目哈希>」构造（见 internal/ui 与
-// internal/webapi）；本包不猜根目录，避免把产品布局钉进纯 Git 封装。
-// 失败时清掉已占用的 bucket，不留「半套目录」。
-func CreateManaged(ctx context.Context, layout Layout, repoRoot, ref string) (*CreateResult, error) {
-	repoRoot = strings.TrimSpace(repoRoot)
+// 与 CreateManaged 的差别只有 CarryChanges：fork 到新 worktree 时子任务应当
+// 从父任务当前磁盘状态继续（原版 docs/git/worktree.md §3.6 同一语义）。
+func CreateManagedWithOptions(ctx context.Context, layout Layout, opts CreateManagedOptions) (*CreateResult, error) {
+	repoRoot := strings.TrimSpace(opts.RepoRoot)
 	if repoRoot == "" {
 		return nil, fmt.Errorf("worktree 需要一个项目目录")
 	}
@@ -33,8 +43,9 @@ func CreateManaged(ctx context.Context, layout Layout, repoRoot, ref string) (*C
 	result, err := Create(ctx, CreateOptions{
 		RepoRoot:     repoRoot,
 		Target:       target,
-		Ref:          ref,
-		CopyIncluded: true,
+		Ref:          opts.Ref,
+		CopyIncluded: !opts.CarryChanges,
+		CarryChanges: opts.CarryChanges,
 	})
 	if err != nil {
 		// 失败时把已占用的 bucket 清掉，不留「半套目录」。
@@ -42,6 +53,15 @@ func CreateManaged(ctx context.Context, layout Layout, repoRoot, ref string) (*C
 		return nil, err
 	}
 	return result, nil
+}
+
+// CreateManaged 在受管布局下分配目录并创建 worktree。
+//
+// layout 由调用方按「AppHome/worktrees/<项目哈希>」构造（见 internal/ui 与
+// internal/webapi）；本包不猜根目录，避免把产品布局钉进纯 Git 封装。
+// 失败时清掉已占用的 bucket，不留「半套目录」。
+func CreateManaged(ctx context.Context, layout Layout, repoRoot, ref string) (*CreateResult, error) {
+	return CreateManagedWithOptions(ctx, layout, CreateManagedOptions{RepoRoot: repoRoot, Ref: ref})
 }
 
 // CreationLog 把创建输出整理成会话开头「已创建 worktree」卡片的正文。

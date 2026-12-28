@@ -1110,11 +1110,19 @@ export class Client {
    *
    * throughMessage 是 session.messages 的下标；传最后一轮末尾等价于复制
    * 整个会话。返回的是新会话实体（带 id/title），不是快照。
+   *
+   * options.worktree 为真时把子会话放到一个新的受管 worktree 中
+   * （对齐桌面「在新 worktree 中分叉」）；旧桌面会静默忽略该参数，
+   * 所以入口必须先确认 system.features 含 worktree。
    */
-  async forkSession(sessionId: string, throughMessage: number): Promise<Session> {
+  async forkSession(
+    sessionId: string,
+    throughMessage: number,
+    options?: { worktree?: boolean },
+  ): Promise<Session> {
     return this.request<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
       method: 'POST',
-      body: JSON.stringify({ throughMessage }),
+      body: JSON.stringify({ throughMessage, ...(options?.worktree ? { worktree: true } : {}) }),
     });
   }
 

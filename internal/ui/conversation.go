@@ -847,12 +847,16 @@ func (app *ChatApp) assistantMessageActions(c *ui.Context, m *ChatMessageItem) {
 		}
 
 		// 4. 分支：复制 fork 点及之前的全部历史到新会话；最后一条等价于复制整个会话。
+		// 归属 Git 项目时按钮变成下拉：在当前目录分叉 / 在新 worktree 中分叉（对齐原版）。
 		if app.canBranchFromMessage(m) {
 			branchBtn := iconButton(c, lucide.GitFork(), iconButtonProps{
 				Label: "Branch to new chat", Tip: locales.ConversationBranchToNewChat(), Size: iconBtnMiddle,
 			})
 			if branchBtn.Clicked() {
-				app.BranchFromMessage(m)
+				app.toggleMessageBranchMenu(m)
+			}
+			if app.MessageBranchMenuMsgID == m.ID && app.MessageBranchMenuOpen {
+				app.renderMessageBranchMenu(c, tk, branchBtn, m)
 			}
 		}
 
@@ -1006,6 +1010,75 @@ func (app *ChatApp) isLatestAssistantTurn(m *ChatMessageItem) bool {
 func (app *ChatApp) canBranchFromMessage(m *ChatMessageItem) bool {
 	return app.CurrentSession != nil && app.SessionStore != nil &&
 		m != nil && m.Role == types.RoleAssistant && app.transcriptIndexOf(m) >= 0
+}
+
+// toggleMessageBranchMenu 打开/关闭某条 assistant 消息的「分支」下拉。
+//
+// 打开时探测一次「能否在新 worktree 中分叉」：会话必须归属一个 Git 项目。
+// 探测放在点击时而不是每帧：消息操作栏每轮都会重建，每帧跑 git 会拖慢长会话。
+func (app *ChatApp) toggleMessageBranchMenu(m *ChatMessageItem) {
+	if m == nil {
+		return
+	}
+	if app.MessageBranchMenuMsgID == m.ID && app.MessageBranchMenuOpen {
+		app.MessageBranchMenuOpen = false
+		app.MessageBranchMenuMsgID = 0
+		return
+	}
+	app.MessageBranchMenuMsgID = m.ID
+	app.MessageBranchMenuOpen = true
+	app.MessageBranchWorktreeAvailable = app.canForkToWorktree()
+}
+
+// canForkToWorktree 报告当前会话能否「在新 worktree 中分叉」：必须归属 Git 项目。
+func (app *ChatApp) canForkToWorktree() bool {
+	app.mu.Lock()
+	sess := app.CurrentSession
+	app.mu.Unlock()
+	if sess == nil {
+		return false
+	}
+	return canUseWorktreeFor(app.projectPathForSession(sessionMetaOf(sess)))
+}
+
+// renderMessageBranchMenu 渲染「分支」下拉：在当前目录分叉 / 在新 worktree 中分叉。
+//
+// 形态对齐原版 ForkDestinationMenu：父任务已在 worktree 中时第一项文案改为
+// 「在当前 worktree 分叉」；第二项在非 Git 项目里禁用。
+func (app *ChatApp) renderMessageBranchMenu(c *ui.Context, tk *theme.Tokens, anchor ui.Element, m *ChatMessageItem) {
+	ui.PopoverBase(c, anchor, &app.MessageBranchMenuOpen, func(panel ui.Element) {
+		panel.AttachTo(anchor, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(6, 0, 0, 0).
+			Width(240).Padding(4).Gap(2).Radius(tk.BorderRadius).
+			Background(tk.BgElevated).Border(1, tk.BorderSecondary)
+		tk.Elevate(panel, theme.BoxShadowSecondary)
+		panel.Children(func() {
+			hereLabel := locales.MessageActionForkHere()
+			if app.currentSessionInWorktree() {
+				hereLabel = locales.MessageActionForkHereWorktree()
+			}
+			if menuRow(c, ui.ButtonBase(c), tk, hereLabel, lucide.GitFork(), "", false) {
+				app.MessageBranchMenuOpen = false
+				app.MessageBranchMenuMsgID = 0
+				app.BranchFromMessage(m)
+			}
+			toWorktree := ui.ButtonBase(c)
+			if !app.MessageBranchWorktreeAvailable {
+				toWorktree.Disabled(true)
+			}
+			if menuRow(c, toWorktree, tk, locales.MessageActionForkToWorktree(), lucide.FolderGit2(), "", false) {
+				app.MessageBranchMenuOpen = false
+				app.MessageBranchMenuMsgID = 0
+				app.BranchToWorktree(m)
+			}
+		})
+	})
+}
+
+// currentSessionInWorktree 报告当前会话是否运行在受管 worktree 中。
+func (app *ChatApp) currentSessionInWorktree() bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.currentWorktreeRootLocked() != ""
 }
 
 // cancelMessageEdit 退出内联编辑并丢弃修改。
