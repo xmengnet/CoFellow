@@ -2287,6 +2287,17 @@ func (r *Runtime) wakeSubagent(sessionID string) {
 	r.turnService.WakeWithSubagentNotifications(sessionID)
 }
 
+// TodoStore 返回按会话保存的待办存储。
+//
+// 协议适配层（ACP 的 plan 更新）需要读它：TodoWrite 的结果只落在工具输出里，
+// 没有独立事件，适配层只能按会话反查当前列表。
+func (r *Runtime) TodoStore() *builtin.TodoStore {
+	if r == nil {
+		return nil
+	}
+	return r.todoStore
+}
+
 // SetPermissionBroker 接入交互式审批器并启用权限判定。
 //
 // 为什么不在 NewRuntime 里直接挂载：还没有审批 UI 时，guarded 模式下的危险命令会进入

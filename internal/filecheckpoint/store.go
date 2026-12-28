@@ -133,6 +133,41 @@ func (s *Store) CapturePreImage(ctx context.Context, img tools.PreImage) {
 	s.appendLocked(dir, rec)
 }
 
+// PreImageFor 返回某次工具调用写文件前的原样内容。
+//
+// 供协议适配层生成 diff 内容块（ACP 的 tool_call_update content）：
+// 客户端要的是「改前 / 改后」两份全文，自己算差异。
+//
+// 同一调用写了多个文件时返回第一条记录（一次调用改一个文件是常态）；
+// 没有记录返回 ok=false。existed=false 表示该文件是本次新建的，
+// 此时 data 为空，调用方应省略 oldText。
+func (s *Store) PreImageFor(sessionID, callID string) (path string, data []byte, existed bool, ok bool) {
+	if s == nil || sessionID == "" || callID == "" {
+		return "", nil, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	records, err := s.recordsLocked(sessionID)
+	if err != nil {
+		return "", nil, false, false
+	}
+	for _, rec := range records {
+		if rec.Kind == recordKindUndo || rec.Call != callID {
+			continue
+		}
+		if !rec.Existed {
+			return rec.Path, nil, false, true
+		}
+		blob, err := os.ReadFile(filepath.Join(s.sessionDir(sessionID), rec.Blob))
+		if err != nil {
+			return rec.Path, nil, false, false
+		}
+		return rec.Path, blob, true, true
+	}
+	return "", nil, false, false
+}
+
 // Status 报告本轮是否可撤销，以及是否已经撤销过。
 //
 // available：至少还有一个未撤销的写前镜像；

@@ -158,3 +158,49 @@ func TestStore_SessionsAreIsolated(t *testing.T) {
 		t.Fatalf("other session restore must be a no-op, got %+v err=%v", results, err)
 	}
 }
+
+// TestStore_PreImageFor 协议适配层要按调用 ID 取回写前内容生成 diff。
+func TestStore_PreImageFor(t *testing.T) {
+	store := NewStore(t.TempDir())
+	path := filepath.Join(t.TempDir(), "a.go")
+	if err := os.WriteFile(path, []byte("package v1\n"), 0o644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	store.CapturePreImage(captureCtx("sess", "call-1"), tools.PreImage{
+		Path: path, Data: []byte("package v1\n"), Existed: true, Mode: 0o644,
+	})
+
+	gotPath, data, existed, ok := store.PreImageFor("sess", "call-1")
+	if !ok || !existed {
+		t.Fatalf("应取到已存在文件的前像：ok=%v existed=%v", ok, existed)
+	}
+	if gotPath != path {
+		t.Fatalf("path = %q，期望 %q", gotPath, path)
+	}
+	if string(data) != "package v1\n" {
+		t.Fatalf("前像内容 = %q", data)
+	}
+
+	// 新建文件：existed=false，data 为空。
+	created := filepath.Join(t.TempDir(), "new.go")
+	store.CapturePreImage(captureCtx("sess", "call-2"), tools.PreImage{Path: created, Existed: false})
+	gotPath, data, existed, ok = store.PreImageFor("sess", "call-2")
+	if !ok || existed || len(data) != 0 {
+		t.Fatalf("新建文件前像错误：ok=%v existed=%v data=%q", ok, existed, data)
+	}
+	if gotPath != created {
+		t.Fatalf("path = %q", gotPath)
+	}
+
+	// 未知调用 / 空参数：ok=false，不能 panic。
+	if _, _, _, ok := store.PreImageFor("sess", "call-missing"); ok {
+		t.Fatal("未知调用不应返回 ok")
+	}
+	if _, _, _, ok := store.PreImageFor("", "call-1"); ok {
+		t.Fatal("空会话不应返回 ok")
+	}
+	var nilStore *Store
+	if _, _, _, ok := nilStore.PreImageFor("sess", "call-1"); ok {
+		t.Fatal("nil store 不应返回 ok")
+	}
+}
