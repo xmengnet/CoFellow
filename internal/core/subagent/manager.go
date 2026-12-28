@@ -99,6 +99,12 @@ type Manager struct {
 	turnSinkFactory func(sessionID string) types.TurnSink
 	// turnSinks 是 agentID → 子会话事件转发器（只在已落盘时存在）。
 	turnSinks map[string]*subagentTurnSink
+	// parentSinks 是 agentID → 父轮次事件 sink。
+	//
+	// 子代理的进度原本只进子会话事件流，父会话看不到；协议适配层
+	// （ACP 的 subagent_update）需要它才能告诉用户「子代理在跑/跑完了」。
+	// 由 AgentTool 从父轮次 ctx 取出后随 SpawnOptions 传进来。
+	parentSinks map[string]types.TurnSink
 	// bg 是后台 bash 管理器：子代理被取消时按 owner 收掉它派生的后台命令。
 	// 为 nil 时不清理（无头测试/未装配后台执行）。
 	bg *bash.BackgroundManager
@@ -388,6 +394,7 @@ func NewManager(baseReg *tools.Registry, modelClient loop.ModelClient) *Manager 
 		running:       make(map[string]context.CancelFunc),
 		notifications: make(map[string][]pendingNotification),
 		turnSinks:     make(map[string]*subagentTurnSink),
+		parentSinks:   make(map[string]types.TurnSink),
 	}
 
 	// 注册默认子智能体规格
@@ -785,6 +792,12 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 
 	m.mu.Lock()
 	m.instances[agentID] = inst
+	if opts.ParentSink != nil {
+		if m.parentSinks == nil {
+			m.parentSinks = make(map[string]types.TurnSink)
+		}
+		m.parentSinks[agentID] = opts.ParentSink
+	}
 	m.mu.Unlock()
 	spawned = true
 
@@ -1123,6 +1136,7 @@ func (m *Manager) pruneInstances() {
 		// 子会话登记随实例一起清掉：否则保留表滚动时 turnSinks 会无限增长，
 		// 冷恢复新增的登记尤其明显。
 		delete(m.turnSinks, e.id)
+		delete(m.parentSinks, e.id)
 	}
 }
 

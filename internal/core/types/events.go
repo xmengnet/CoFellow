@@ -360,6 +360,32 @@ type PermissionAskedPayload struct {
 	Input  string `json:"input,omitempty"`
 }
 
+// SubagentEventPayload 是子代理执行过程事件（subagent）的负载。
+//
+// 为什么要有它：子代理的进度原本只发到**子会话**的事件流，父会话看不到，
+// 协议适配层（ACP 的 subagent_update）也就无法告诉用户「子代理在跑/跑完了」。
+// 这里把子代理事件镜像到父轮次的事件流，Seq 由父轮次的 sink 盖章。
+type SubagentEventPayload struct {
+	AgentID string `json:"agentId"`
+	// ChildSessionID 是子代理落盘的子会话 ID（空表示未落盘）。
+	ChildSessionID string `json:"childSessionId,omitempty"`
+	ParentCallID   string `json:"parentCallId,omitempty"`
+	Subagent       string `json:"subagent,omitempty"`
+	Description    string `json:"description,omitempty"`
+	// Kind 取 started / text / tool_start / tool_end / finished。
+	Kind string `json:"kind"`
+	Step int    `json:"step,omitempty"`
+	// MaxSteps 是步数提醒阈值（不是硬上限）。
+	MaxSteps int    `json:"maxSteps,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Input    string `json:"input,omitempty"`
+	Output   string `json:"output,omitempty"`
+	Err      string `json:"err,omitempty"`
+	// Status 只在 finished 时有值（completed / failed / killed）。
+	Status string `json:"status,omitempty"`
+}
+
 // QuestionOptionPayload 提问候选项（镜像 plan.QuestionOption）。
 type QuestionOptionPayload struct {
 	Label       string `json:"label"`

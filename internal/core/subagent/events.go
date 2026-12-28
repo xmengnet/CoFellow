@@ -1,9 +1,12 @@
 package subagent
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
+
+	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 本文件定义「子代理执行过程如何被父界面看见」的事件契约（parity spec §10.4）。
@@ -40,11 +43,15 @@ const (
 // ParentCallID 是派生它的父级工具调用 ID，只在 Started 事件里可靠
 // （来自 tools.CallIDFromContext，见 internal/tools/call.go）。
 type SubagentEvent struct {
-	Kind         SubagentEventKind
-	AgentID      string
-	ParentCallID string
-	Subagent     SubagentType
-	Description  string
+	Kind    SubagentEventKind
+	AgentID string
+	// ParentSessionID 是派生它的父会话；ChildSessionID 是子代理自己的子会话。
+	// 两者都由 Manager 在 observe 时补齐，订阅方不需要自己反查。
+	ParentSessionID string
+	ChildSessionID  string
+	ParentCallID    string
+	Subagent        SubagentType
+	Description     string
 	// Step 当前步数（从 1 开始）；只有 tool_start/tool_end 有值。
 	Step int
 	// MaxSteps 是该规格的步数提醒阈值（不是硬上限）。Started/ToolStart/ToolEnd
@@ -89,6 +96,29 @@ func (m *Manager) AddSink(fn func(SubagentEvent)) (remove func()) {
 	}
 }
 
+// subagentEventPayload 把内部事件转成对外的可序列化负载。
+//
+// 只带展示与诊断需要的字段：正文/工具入参可能很大，但父会话的订阅方
+// （协议适配层）需要它们才能画出「子代理在干什么」。
+func subagentEventPayload(ev SubagentEvent) types.SubagentEventPayload {
+	return types.SubagentEventPayload{
+		AgentID:        ev.AgentID,
+		ChildSessionID: ev.ChildSessionID,
+		ParentCallID:   ev.ParentCallID,
+		Subagent:       string(ev.Subagent),
+		Description:    ev.Description,
+		Kind:           string(ev.Kind),
+		Step:           ev.Step,
+		MaxSteps:       ev.MaxSteps,
+		Text:           ev.Text,
+		Tool:           ev.Tool,
+		Input:          ev.Input,
+		Output:         ev.Output,
+		Err:            ev.Err,
+		Status:         string(ev.Status),
+	}
+}
+
 // observe 发布一条事件；没有订阅者时是空操作。
 // 在 Manager 锁内做快照后调用，避免订阅方回调时再次进锁造成死锁。
 //
@@ -102,7 +132,37 @@ func (m *Manager) observe(ev SubagentEvent) {
 	sinks := make([]func(SubagentEvent), len(m.observers))
 	copy(sinks, m.observers)
 	turnSink := m.turnSinks[ev.AgentID]
+	parentSink := m.parentSinks[ev.AgentID]
+	inst := m.instances[ev.AgentID]
 	m.mu.RUnlock()
+
+	// 补齐归属字段：订阅方（含协议适配层）不需要自己反查。
+	if inst != nil {
+		ev.ParentSessionID = inst.ParentSessionID
+		// 描述与类型从实例补齐：finished 等事件本身不带它们，
+		// 订阅方（协议适配层）需要一致的标题才能把多次更新归到同一个子代理。
+		if ev.Description == "" {
+			ev.Description = inst.Description
+		}
+		if ev.Subagent == "" {
+			ev.Subagent = inst.Type
+		}
+	}
+	if turnSink != nil {
+		ev.ChildSessionID = turnSink.sessionID
+	}
+
+	// 镜像到父轮次事件流：子代理进度原本只进子会话，父会话看不到，
+	// 协议适配层（ACP 的 subagent_update）也就无法告诉用户「子代理在跑」。
+	// 旁路：映射失败不能影响本地订阅者。
+	if parentSink != nil {
+		func() {
+			defer func() { _ = recover() }()
+			if raw, err := json.Marshal(subagentEventPayload(ev)); err == nil {
+				parentSink.Emit(types.TurnEvent{Kind: types.EventSubagent, Payload: raw})
+			}
+		}()
+	}
 
 	if turnSink != nil {
 		// 子会话事件是旁路：映射失败不能影响本地订阅者。

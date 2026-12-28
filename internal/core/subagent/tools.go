@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"liyp.cc/cofellow/internal/tools"
 	"strings"
+
+	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // AgentTool 允许父 Agent 派发子智能体执行复杂子任务
@@ -89,6 +91,9 @@ func (t *AgentTool) Execute(ctx context.Context, rawInput json.RawMessage) (stri
 	opts.ParentCallID = tools.CallIDFromContext(ctx)
 	// 父会话 ID 只从可信执行上下文取，不能来自模型入参。
 	opts.ParentSessionID = tools.SessionFromContext(ctx)
+	// 父轮次的事件 sink：子代理进度经它镜像到父会话事件流，
+	// 协议适配层（ACP 的 subagent_update）据此告诉用户「子代理在跑」。
+	opts.ParentSink = types.TurnSinkFrom(ctx)
 	// 工作目录同理：跟随发起本次 Agent 调用的那一轮，而不是管理器全局
 	// 最近一次重绑的目录（并发项目时那是别的会话的工作区）。
 	opts.WorkspacePath = tools.WorkspaceFromContext(ctx)

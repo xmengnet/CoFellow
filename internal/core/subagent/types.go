@@ -279,6 +279,10 @@ type SpawnOptions struct {
 	// 早就切到别的模型了，不继承就会把子任务挪到全局模型上执行。
 	// 不从模型输入反序列化（json:"-"），避免模型自己指定模型绕过用户配置。
 	ParentModel ModelSelection `json:"-"`
+	// ParentSink 是父轮次的事件 sink：子代理进度经它镜像到父会话事件流
+	// （ACP 的 subagent_update 依赖它）。由 AgentTool 从 ctx 取出，
+	// 不从模型输入反序列化。
+	ParentSink types.TurnSink `json:"-"`
 	// NotifyOnComplete 决定完成后是否向父会话发送通知。
 	// 后台派发为 true；SendMessage 续跑为 false（结果已同步返回调用方）。
 	NotifyOnComplete bool `json:"-"`
