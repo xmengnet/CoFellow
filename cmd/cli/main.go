@@ -144,6 +144,10 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 	// 只有「交互 REPL」才打横幅与清单；子命令与单次执行的输出必须保持干净，
 	// 才能被脚本与管道直接消费。
 	interactive := inv.Mode == modeREPL && sub == nil
+	// TUI 模式下 stdout 归渲染器独占：任何 fmt.Fprintf(stdout, ...) 都会
+	// 插进画面中间（实测表现为「[AgentPhase: ...]」出现在对话区、光标错位）。
+	// 需要给用户看的进度由 TUI 的状态栏承担。
+	tuiMode := shouldUseTUI(inv, sub)
 	if interactive {
 		fmt.Fprintf(stdout, "%s%s==================================================%s\n", colorBold, colorCyan, colorReset)
 		fmt.Fprintf(stdout, "%s🚀 %s - AI Coding Partner (Pure Go Native)%s\n", colorBold, config.AppName, colorReset)
@@ -182,6 +186,11 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 	// CLI 没有 UI 投影：模型胶囊之类都是每轮现读的，回调里只打一行提示，
 	// 让用户在终端里能看到「刚刚的改动被热加载了」，而不是以为要重启。
 	rt.WatchConfig(ctx, 0, func(next *config.AppConfig) {
+		if tuiMode {
+			// TUI 正在接管屏幕：这里写一行就会把画面打乱。
+			// 模型名在状态栏里，下一轮起生效。
+			return
+		}
 		fmt.Fprintf(stdout, "%s[Config]%s 检测到配置文件变化，已热加载: %s%s%s @ %s\n",
 			colorDim, colorReset, colorBold, next.Model.ModelName, colorReset, next.Model.BaseURL)
 	})
@@ -237,6 +246,10 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 		phaseAttached[tl] = true
 		tl.Machine().AddListener(func(from, to machine.TurnPhase) {
 			if to == machine.PhaseStreaming || to == machine.PhaseAwaitingModelResponse {
+				return
+			}
+			if tuiMode {
+				// TUI 正在接管屏幕，这里写一行就会把画面打乱。
 				return
 			}
 			fmt.Fprintf(stdout, "\n%s[AgentPhase: %s -> %s]%s\n", colorDim, from, to, colorReset)
@@ -312,7 +325,7 @@ func runApp(ctx context.Context, cancelAll context.CancelFunc, inv invocation, s
 	// TUI 优先：stdin/stdout 都是终端时走内联差量渲染。
 	// 管道、CI、--no-tui（COFELLOW_NO_TUI）时自动回落到行式 REPL，
 	// 保证 `echo "问题" | cofellow-cli` 这类用法不受影响。
-	if shouldUseTUI(inv, sub) {
+	if tuiMode {
 		info := resolveTUIInfo(currentSession, rt.Config.Model.ModelName)
 		if code, ok := runTUI(svc, currentSession, rt, info, stopSignals); ok {
 			return code
