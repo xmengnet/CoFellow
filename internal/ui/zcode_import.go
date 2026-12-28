@@ -326,9 +326,9 @@ func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.
 		})
 
 		// 项目树单独滚动：表头「按项目选择 / 已选 N」常驻，列表高度封顶，
-		// 避免项目多时整页被拉长。
+		// 避免项目多时整页被拉长。行间用分隔线，与项目/归档列表同一套列表观感。
 		ui.Scroll(c).Vertical().MaxHeight(importBucketMaxHeight).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Gap(2).Children(func() {
+			ui.Column(c).FillWidth().Children(func() {
 				shown := 0
 				for _, bucket := range det.Projects {
 					if shown >= importBucketRowLimit {
@@ -336,6 +336,9 @@ func (app *ChatApp) importBucketTree(c *ui.Context, tk *theme.Tokens, det zcode.
 							Type: display.TextSecondary, FontSize: FontCaption,
 						})
 						break
+					}
+					if shown > 0 {
+						settingsCardDivider(c, tk)
 					}
 					shown++
 					app.importBucketRow(c, tk, bucket)

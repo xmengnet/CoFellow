@@ -262,11 +262,10 @@ func (app *ChatApp) renderArchiveGroup(c *ui.Context, tk *theme.Tokens, group ar
 		return
 	}
 
-	ui.Column(c).FillWidth().Radius(10).Clip().Border(1, tk.BorderSecondary).
-		Background(tk.BgElevated).Children(func() {
+	settingsPanel(c, tk, func() {
 		for i, m := range group.sessions {
 			if i > 0 {
-				layout.Divider(c, layout.DividerProps{})
+				settingsCardDivider(c, tk)
 			}
 			app.renderArchiveSessionRow(c, tk, m, st)
 		}

@@ -236,8 +236,7 @@ func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects
 		all = ui.CheckMixed
 	}
 
-	ui.Column(c).FillWidth().Radius(10).Clip().Border(1, tk.BorderSecondary).
-		Background(tk.BgElevated).Children(func() {
+	settingsPanel(c, tk, func() {
 		// 表头
 		ui.Row(c).FillWidth().Height(34).Padding(0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
 			selectAllOn := all == ui.CheckOn
@@ -258,7 +257,7 @@ func (app *ChatApp) renderProjectTable(c *ui.Context, tk *theme.Tokens, projects
 
 		for i, p := range projects {
 			if i > 0 {
-				layout.Divider(c, layout.DividerProps{})
+				settingsCardDivider(c, tk)
 			}
 			app.renderProjectRow(c, tk, p, stats[p.ID], st)
 		}
