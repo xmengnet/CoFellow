@@ -28,6 +28,15 @@ import (
 
 const maxTurnMedia = 6
 
+// 轮末图片网格的列数与整张网格的宽度上限。
+//
+// 列数固定 4 让每格约为列宽的 1/4；再给网格一个宽度上限，避免宽会话列里
+// 每张缩略图被拉到几百像素（用户反馈「对话后的图片有点大」）。
+const (
+	turnMediaColumns      = 4
+	turnMediaGridMaxWidth = 1000
+)
+
 // turnImageArtifacts 收集本轮 browser 工具产生的截图，按路径去重并按调用顺序返回。
 //
 // 对齐原版：轮末只自动展示 browser 轮次的截图；read 等普通工具读到的图片
@@ -97,7 +106,9 @@ func (app *ChatApp) renderTurnMedia(c *ui.Context, m *ChatMessageItem) {
 			})
 		})
 
-		ui.Grid(c).FillWidth().Columns(3).Gap(8).Children(func() {
+		// 缩略图网格：4 列 + 单元格宽度上限。列数固定 4 让每格约为列宽的 1/4，
+		// 再给整张网格一个宽度上限，避免宽会话列里每张图被拉到几百像素。
+		ui.Grid(c).FillWidth().Columns(turnMediaColumns).MaxWidth(turnMediaGridMaxWidth).Gap(8).Children(func() {
 			for _, artifact := range visible {
 				app.renderTurnMediaCell(c, tk, artifact)
 			}
