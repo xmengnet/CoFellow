@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"image"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,6 +13,62 @@ import (
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/usage"
 )
+
+// TestUsagePageLoadingShowsSkeleton 首次扫描未完成时渲染骨架屏，而不是一行
+// 「读取中」下面大片空白。
+//
+// 用 beginScan 把状态标成「扫描中」但不真正起协程：Loaded 保持 false，
+// 渲染走骨架分支，且 ensureUsageStats 不会另起一次扫描。
+func TestUsagePageLoadingShowsSkeleton(t *testing.T) {
+	dir := t.TempDir()
+	store, err := session.NewSessionStore(dir)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	app := NewChatApp(nil, store, nil, nil)
+	app.OpenSettings(SettingsSectionUsage)
+	st := &app.SettingsDraft.UsageStats
+	st.setRange(usage.Range7d)
+	st.beginScan(usage.Range7d) // 标记扫描中，Loaded 仍为 false
+
+	tt := ui.NewTesterWith(app.View, 1180, 800, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+
+	// 已加载内容不应出现。
+	for _, absent := range []string{"累计 Token", "Token 活动", "每日 Token 趋势"} {
+		if tt.HasText(absent) {
+			t.Errorf("loading state should not render loaded section %q", absent)
+		}
+	}
+	// 旧的占位文案已移除。
+	if tt.HasText("读取中") {
+		t.Errorf("loading state should not show the old placeholder text")
+	}
+	// 骨架屏会铺出大量占位块：内容区应有明显非背景像素，而不是一片空白。
+	img := tt.Image()
+	if img == nil {
+		t.Fatalf("loading state rendered no image")
+	}
+	if distinct := countDistinctColors(img); distinct < 8 {
+		t.Errorf("skeleton should paint several tones, got %d distinct colors", distinct)
+	}
+	savePNG(t, filepath.Join(os.TempDir(), "cofellow_usage_skeleton_dark.png"), img)
+}
+
+// countDistinctColors 统计图像里出现的不同颜色数，用来粗判「页面不是一片空白」。
+func countDistinctColors(img image.Image) int {
+	b := img.Bounds()
+	seen := make(map[uint32]struct{}, 64)
+	for y := b.Min.Y; y < b.Max.Y; y += 4 {
+		for x := b.Min.X; x < b.Max.X; x += 4 {
+			r, g, bl, a := img.At(x, y).RGBA()
+			seen[uint32(r>>8)<<24|uint32(g>>8)<<16|uint32(bl>>8)<<8|uint32(a>>8)] = struct{}{}
+		}
+	}
+	return len(seen)
+}
 
 // TestSettingsUsageSnapshotDoesNotRescanOnRender 使用统计页的快照只在
 // 首次进入 / 显式失效时重算，普通渲染帧不得再读盘。

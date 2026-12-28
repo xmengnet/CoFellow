@@ -76,10 +76,10 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 			return
 		}
 
-		// 首次扫描未完成：给占位说明，不显示空白网格。
+		// 首次扫描未完成：铺骨架屏，避免「读取中」一行文字下面大片空白，
+		// 也让数据到位后布局不跳。
 		if !view.Loaded {
-			display.Text(c, locales.SettingsUsageReading(),
-				display.TextProps{Type: display.TextSecondary, FontSize: FontSmall})
+			app.renderUsageSkeleton(c, tk)
 			return
 		}
 
@@ -95,6 +95,56 @@ func (app *ChatApp) renderUsagePage(c *ui.Context, tk *theme.Tokens) {
 		app.renderUsageModelDonut(c, tk, snap)
 		app.renderUsageModelList(c, tk, snap)
 		app.renderUsageToolList(c, tk, snap)
+	})
+}
+
+// renderUsageSkeleton 首次扫描未完成时的骨架屏。
+//
+// 按真实页面的分区顺序与大致高度铺占位块（摘要条 → 次级指标 → 热力图 → 趋势 →
+// 环形 → 模型 → 工具），数据到位后布局不会突然跳高。用 Lobe 的 display.Skeleton
+// 统一底色与圆角，动画走淡入淡出（比扫光更安静，适合整页占位）。
+func (app *ChatApp) renderUsageSkeleton(c *ui.Context, tk *theme.Tokens) {
+	const anim = display.SkeletonFade
+
+	// 摘要条：5 列，每列一个数值块 + 标签块，与 renderUsageSummaryStrip 同构。
+	settingsPanel(c, tk, func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+			for i := 0; i < 5; i++ {
+				if i > 0 {
+					ui.Box(c).Width(1).Background(tk.BorderSecondary)
+				}
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(12, 12).
+					AlignItems(ui.Center).Gap(6).Children(func() {
+					display.Skeleton(c, display.SkeletonProps{Width: 64, Height: 20, Animation: anim})
+					display.Skeleton(c, display.SkeletonProps{Width: 48, Height: 12, Animation: anim})
+				})
+			}
+		})
+	})
+
+	// 次级指标：5 张卡片，与 renderUsageSecondaryMetrics 同构。
+	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(8).Children(func() {
+		for i := 0; i < 5; i++ {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 12).Radius(10).
+				Background(tk.BgElevated).Border(1, tk.BorderSecondary).Gap(6).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				display.Skeleton(c, display.SkeletonProps{Width: 40, Height: 12, Animation: anim})
+				display.Skeleton(c, display.SkeletonProps{Width: 56, Height: 16, Animation: anim})
+			})
+		}
+	})
+
+	// 各图表分区：标题骨架 + 内容块骨架，高度贴近真实区块。
+	for _, h := range []float32{120, 200, 160, 180, 140} {
+		usageSkeletonSection(c, h, anim)
+	}
+}
+
+// usageSkeletonSection 一个图表分区的骨架：标题行 + 内容块。
+func usageSkeletonSection(c *ui.Context, height float32, anim display.SkeletonAnimation) {
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		display.Skeleton(c, display.SkeletonProps{Width: 120, Height: 16, Animation: anim})
+		display.Skeleton(c, display.SkeletonProps{Height: height, Animation: anim})
 	})
 }
 
