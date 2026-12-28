@@ -35,6 +35,15 @@ import (
 )
 
 func main() {
+	// ACP 子命令：不抢单实例锁、不初始化 GUI。
+	//
+	// 必须放在最前面：ACP 是「每个编辑器窗口一个子进程」，抢 GUI 的单实例锁
+	// 会让第二个窗口的 Agent 直接退出；GUI 初始化（窗口/图形后端）在无头
+	// 场景下也没有意义。
+	if args, ok := acpSubcommandArgs(os.Args); ok {
+		os.Exit(runACPSubcommand(args))
+	}
+
 	// 单实例锁必须放在最前面，早于 Runtime/数据库初始化。
 	//
 	// 为什么位置这么关键：第二个实例若先打开了 db.sqlite 才被拦下，

@@ -20,12 +20,15 @@
 
 ### 做
 
-- CoFellow 作为 **ACP Agent**：编辑器启动 `cofellow-cli acp` 子进程，通过 stdio 上的
-  JSON-RPC 2.0 驱动 CoFellow 的会话、工具、权限、模型。
+- CoFellow 作为 **ACP Agent**：编辑器启动 `cofellow acp`（桌面端）或
+  `cofellow-cli acp`（终端客户端）子进程，通过 stdio 上的 JSON-RPC 2.0
+  驱动 CoFellow 的会话、工具、权限、模型。
 - **同一二进制 + 子命令**，不单独出 `cofellow-acp`：ACP 生态的主流形态就是
   `<agent> acp`（opencode / gemini --acp / cursor-agent acp / goose acp …），
   少一个产物、少一处版本漂移。独立 adapter 只留给「原 CLI 改不了」的 Agent
   （Claude Code、Codex 等跨语言/闭源场景）。
+- **两个入口都提供**：装了桌面端的用户不必再装 CLI；装了 CLI 的用户不必开 GUI。
+  两者共用 `internal/acp/host`，行为完全一致。
 - 只实现 **ACP v1**（`protocolVersion: 1`）。
 - 传输与协议类型**自研**，零新增运行时依赖。
 
@@ -195,10 +198,12 @@ internal/acp/adapter/
 
 internal/acp/host/
 ├── host.go           # 装配：Runtime + service + adapter + 权限桥，跑连接
+├── entry.go          # RunSubcommand：解析参数 + stdout 独占（两个入口共用）
 ├── login.go          # --login 交互流程
 └── *_test.go
 
-cmd/cli/acp.go        # `cofellow-cli acp` 子命令：解析参数 + stdout 独占
+cmd/cli/acp.go        # `cofellow-cli acp`：委托 host.RunSubcommand + rebindStdout
+cmd/app/acp.go        # `cofellow acp`：委托 host.RunSubcommand（在单实例锁之前分派）
 ```
 
 ### 2.3 与 service 层的接线
@@ -746,7 +751,8 @@ make acp-registry      # → dist/acp-registry/{agent.json, icon.svg, cofellow-c
 ### 构建
 
 ```bash
-make cli          # → dist/cofellow-cli
+make cli          # → dist/cofellow-cli（终端客户端）
+make app          # → 桌面端（同样支持 `cofellow acp`）
 ```
 
 ### Zed
@@ -759,6 +765,7 @@ make cli          # → dist/cofellow-cli
     "CoFellow": {
       "command": "/绝对路径/dist/cofellow-cli",
       "args": ["acp"]
+      // 桌面端用户也可以直接填 "command": "/opt/cofellow/cofellow", "args": ["acp"]
     }
   }
 }
