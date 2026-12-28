@@ -5,9 +5,9 @@ go 1.27.3
 tool github.com/egoist/mygo/cmd/mygo
 
 require (
-	github.com/caelyreth/untie v0.5.1
-	github.com/caelyreth/untie/contrib/mygo v0.5.1
-	github.com/chromedp/chromedp v0.24.8
+	github.com/caelyreth/untie v0.5.3
+	github.com/caelyreth/untie/contrib/mygo v0.5.3
+	github.com/chromedp/chromedp v0.24.9
 	github.com/ciranda-dev/kolo-audio v0.1.0
 	github.com/creack/pty v1.1.24
 	github.com/egoist/mygo v0.11.1
@@ -15,7 +15,7 @@ require (
 	github.com/hinshun/vt10x v0.0.0-20220301184237-5011da428d02
 	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
 	github.com/lobehub/lobe-mygo v0.0.0-20261116124832-d88b4ad7f238
-	github.com/mattn/go-runewidth v0.0.33
+	github.com/mattn/go-runewidth v0.0.34
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xmengnet/go-mermaid v0.2.0
@@ -31,7 +31,7 @@ require (
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
-	github.com/chromedp/cdproto v0.161.4 // indirect
+	github.com/chromedp/cdproto v0.162.7 // indirect
 	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
