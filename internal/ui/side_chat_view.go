@@ -16,6 +16,12 @@ import (
 	"liyp.cc/cofellow/locales"
 )
 
+// sideChatCompactWidth 是辅助对话工具栏进入压缩态（只留图标）的卡片宽度阈值。
+// 侧栏卡片比主对话窄得多，且工具栏控件更少（无 +、无上下文容量环），
+// 因此阈值低于主对话的 composerCompactWidth：默认 420 宽侧栏（卡片约 388）
+// 仍显示截断后的模型名，只有拖到很窄（卡片 < 300）才收成图标。
+const sideChatCompactWidth float32 = 300
+
 // renderSideChatView 渲染辅助对话页签，对齐原版 SelectionSideChatPane（直接复用主会话 SessionPane）：
 //   - 无顶部说明横幅、无大字空提示，正文区直接是消息流；
 //   - 底部是主对话同款的圆角 Composer 卡片：引用胶囊行 → 多行输入 → 权限/模型/思考/发送工具条；
@@ -173,6 +179,10 @@ func (app *ChatApp) renderSideChatToolSelectors(c *ui.Context, _ *theme.Tokens, 
 		modelMenuOpen:     &data.ModelMenuOpen,
 		modeMenuOpen:      &data.ModeMenuOpen,
 		modelTriggerWidth: &data.ModelTriggerWidth,
+		// 侧栏卡片比主对话窄得多：按自身宽度独立判定压缩态，避免复用主对话的
+		// composerCompact（会随主列宽度变化而串扰）。阈值取侧栏卡片宽度，
+		// 低于它时模型/权限触发器只留图标，防止长模型名溢出压住语音/发送按钮。
+		compact: app.sidePaneWidth(c)-2*sidePaneBodyPaddingX < sideChatCompactWidth,
 	}
 	ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
 		app.renderModeSelectorForTarget(c, vs)

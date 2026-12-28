@@ -573,6 +573,7 @@ func (app *ChatApp) renderModeSelector(c *ui.Context) {
 	app.renderModeSelectorForTarget(c, modelMenuViewState{
 		permMode:     app.PermissionMode,
 		modeMenuOpen: &app.ModeMenuOpen,
+		compact:      app.composerCompact,
 	})
 }
 
@@ -589,7 +590,7 @@ func (app *ChatApp) renderModeSelectorForTarget(c *ui.Context, vs modelMenuViewS
 	trigger := composerTrigger(c, tk, *openMode, locales.ComposerExecutionMode())
 
 	// 压缩态：只留图标，把宽度让给输入区；语义色仍保留，风险等级不能因变窄而丢失。
-	if app.composerCompact {
+	if vs.compact {
 		trigger.Width(composerControlHeight)
 		trigger.Children(func() {
 			icon := display.Icon(c, currOpt.icon(), display.IconProps{Size: display.IconSmall})
@@ -1019,6 +1020,7 @@ func (app *ChatApp) renderModelSelector(c *ui.Context) {
 		providerLogo:  app.CurrentProviderLogo,
 		thought:       app.ThoughtLevel,
 		modelMenuOpen: &app.ModelMenuOpen,
+		compact:       app.composerCompact,
 	})
 }
 
@@ -1047,6 +1049,9 @@ func (app *ChatApp) renderModelSelectorForTarget(c *ui.Context, vs modelMenuView
 	}
 
 	trigger := composerTrigger(c, tk, *openModel, locales.ComposerSelectModel())
+	// ButtonBase 默认 Shrink(0)，长模型名会把触发器撑到自然宽度、溢出工具栏压住右侧按钮。
+	// 这里允许它收缩，配合内部模型名的 Grow(1).Basis(0).MinWidth(0) 做省略号截断。
+	trigger.Shrink(1)
 	// 展开态锁宽：用上一帧实测宽度，取 128 下限，避免长模型名把按钮撑得过宽。
 	// 侧栏与主对话各自维护锁宽字段（data.ModelTriggerWidth），避免互相覆盖。
 	trigW := &app.modelTriggerWidth
@@ -1061,7 +1066,7 @@ func (app *ChatApp) renderModelSelectorForTarget(c *ui.Context, vs modelMenuView
 	if w := *trigW; w > 0 && *openModel {
 		trigger.Width(w)
 	}
-	compact := app.composerCompact && vs.targetSessionID == ""
+	compact := vs.compact
 	if compact && !*openModel {
 		trigger.Width(composerControlHeight)
 	}
@@ -1086,15 +1091,24 @@ func (app *ChatApp) renderModelSelectorForTarget(c *ui.Context, vs modelMenuView
 			}
 			return
 		}
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+		// 非压缩态：模型名可截断（ellipsis）。长模型 ID（如 mistral/deepseek-v4-1-flash-1017）
+		// 在窄侧栏里会撑破触发器、压住右侧语音/发送按钮；这里让名字随可用宽度收缩并省略，
+		// logo/档位/箭头保持原尺寸，整块触发器仍可点击。
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			if vs.providerLogo != "" {
-				ui.Icon(c, providerLogo(vs.providerLogo)).Size(14, 14)
+				ui.Icon(c, providerLogo(vs.providerLogo)).Size(14, 14).Shrink(0)
 			}
-			display.Text(c, modelName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1})
-			display.Text(c, thought, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption})
-			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall})
+			display.Text(c, modelName, display.TextProps{FontSize: FontSmall, Strong: true, Rows: 1}).
+				Grow(1).Basis(0).MinWidth(0)
+			display.Text(c, thought, display.TextProps{Type: display.TextSecondary, FontSize: FontCaption}).Shrink(0)
+			display.Icon(c, lucide.ChevronDown(), display.IconProps{Size: display.IconSmall}).Shrink(0)
 		})
 	})
+
+	// 非展开态：悬停显示完整模型名。窄侧栏里名字会被截断，tooltip 让用户仍能看到全名。
+	if !*openModel && !compact {
+		overlay.Tooltip(c, trigger, modelName, overlay.TooltipProps{Placement: overlay.Top})
+	}
 
 	composerPopover(c, trigger, openModel, func() {
 		// 左右布局：左侧供应商列表，右侧模型列表 + 推理强度 + 管理入口。
@@ -1126,6 +1140,9 @@ type modelMenuViewState struct {
 	modelMenuOpen     *bool
 	modeMenuOpen      *bool
 	modelTriggerWidth *float32
+	// compact 表示工具栏处于压缩态（只留图标）。主对话按卡片宽度判定；
+	// 辅助对话按侧栏卡片宽度独立判定，避免复用主对话的 composerCompact 造成串扰。
+	compact bool
 }
 
 // renderModelProviderColumn 渲染面板左侧的供应商列表（左右分栏的一级入口）。
