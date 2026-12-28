@@ -25,9 +25,11 @@ type AskedSnapshot struct {
 	RequestID string
 	SessionID string
 	ToolName  string
-	Risk      Risk
-	Reason    string
-	Input     json.RawMessage
+	// ToolCallID 是模型本次工具调用的 ID，供协议适配层把审批卡与工具卡绑定。
+	ToolCallID string
+	Risk       Risk
+	Reason     string
+	Input      json.RawMessage
 }
 
 // brokerEntry 一条等待中的审批。
@@ -83,12 +85,13 @@ func (b *RequestBroker) SetRiskClassifier(fn RiskClassifier) {
 //   - 答复与取消都回收请求表并触发 onSettled，绝不留幽灵卡。
 func (b *RequestBroker) AskPermission(ctx context.Context, req Request) (Decision, error) {
 	snap := AskedSnapshot{
-		RequestID: types.NewRequestID(),
-		SessionID: req.SessionID,
-		ToolName:  req.ToolName,
-		Risk:      b.classify(req),
-		Reason:    req.Meta.Description,
-		Input:     append(json.RawMessage(nil), req.Input...),
+		RequestID:  types.NewRequestID(),
+		SessionID:  req.SessionID,
+		ToolName:   req.ToolName,
+		ToolCallID: req.ToolCallID,
+		Risk:       b.classify(req),
+		Reason:     req.Meta.Description,
+		Input:      append(json.RawMessage(nil), req.Input...),
 	}
 	entry := &brokerEntry{snap: snap, answer: make(chan Decision, 1)}
 
@@ -120,12 +123,13 @@ func (b *RequestBroker) AskPermission(ctx context.Context, req Request) (Decisio
 
 	// 事件先于展示回调：远端订阅者与本地卡片看到同一事实。
 	types.EmitTurnEvent(ctx, types.EventPermissionAsked, types.PermissionAskedPayload{
-		RequestID: snap.RequestID,
-		SessionID: snap.SessionID,
-		ToolName:  snap.ToolName,
-		Risk:      riskToken(snap.Risk),
-		Reason:    snap.Reason,
-		Input:     string(snap.Input),
+		RequestID:  snap.RequestID,
+		SessionID:  snap.SessionID,
+		ToolName:   snap.ToolName,
+		ToolCallID: snap.ToolCallID,
+		Risk:       riskToken(snap.Risk),
+		Reason:     snap.Reason,
+		Input:      string(snap.Input),
 	})
 	if onAsked != nil {
 		onAsked(snap)

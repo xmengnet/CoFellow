@@ -3118,10 +3118,11 @@ func (l *TurnLoop) checkPermissions(ctx context.Context, registry *tools.Registr
 		// SessionID 来自执行 ctx（由 seat 注入）：会话级授权必须按会话隔离，
 		// 否则并行的两个会话会互相放行对方的「始终允许」与本会话授权。
 		req := permission.Request{
-			ToolName:  c.Name,
-			Input:     c.Input,
-			Meta:      meta,
-			SessionID: tools.SessionFromContext(ctx),
+			ToolName:   c.Name,
+			Input:      c.Input,
+			Meta:       meta,
+			SessionID:  tools.SessionFromContext(ctx),
+			ToolCallID: c.ID,
 		}
 		d, err := opts.Permission.Check(ctx, req)
 		if err != nil {

@@ -103,6 +103,13 @@ type Request struct {
 	// A 会话点过「始终允许」，B 会话的同一条命令也会被静默放行。
 	// 为空表示无会话归属（无头测试等），此时退化为不带会话维度的键，行为与改造前一致。
 	SessionID string
+	// ToolCallID 是模型本次工具调用的 ID（ModelToolCall.ID）。
+	//
+	// 协议适配层（ACP 的 session/request_permission）必须用它与已经上报的
+	// 工具卡精确绑定。只靠「工具名 + 入参」在并行调用同名同参工具时会串卡，
+	// 所以由 loop 在调用点直接带上，不做推断。
+	// 为空表示调用方没有提供（老测试桩），适配层退化为按工具名匹配。
+	ToolCallID string
 }
 
 // Decision 权限判定结果。

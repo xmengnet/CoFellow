@@ -345,6 +345,9 @@ type PermissionAskedPayload struct {
 	RequestID string `json:"requestId"`
 	SessionID string `json:"sessionId,omitempty"`
 	ToolName  string `json:"toolName"`
+	// ToolCallID 是模型本次工具调用的 ID：协议适配层（ACP）用它把审批卡
+	// 与已上报的工具卡绑定。为空表示调用方未提供。
+	ToolCallID string `json:"toolCallId,omitempty"`
 	// Risk 与 permission.Risk 取值一致（destructive / dangerous / normal）。
 	// 用 string 而非直接引用，保持契约层不反向依赖 permission 包。
 	Risk   string `json:"risk,omitempty"`
