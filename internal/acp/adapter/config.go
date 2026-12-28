@@ -21,10 +21,33 @@ var modeChoices = []acp.SessionMode{
 
 // 配置项 ID。
 const (
-	configIDModel = "model"
-	configIDMode  = "mode"
-	configIDPlan  = "plan"
+	configIDModel        = "model"
+	configIDMode         = "mode"
+	configIDPlan         = "plan"
+	configIDThoughtLevel = "thought_level"
 )
+
+// reasoningLabels 是思考档位的展示名。
+//
+// 档位取值来自供应商真实声明（none/minimal/low/medium/high/xhigh/max…），
+// 这里只给常见档位配中文名，未知档位原样显示——不能因为不认识就丢掉，
+// 那会让用户没法选到模型真正支持的档位。
+var reasoningLabels = map[string]string{
+	"none":    "关闭",
+	"minimal": "最少",
+	"low":     "低",
+	"medium":  "中",
+	"high":    "高",
+	"xhigh":   "很高",
+	"max":     "最高",
+}
+
+func reasoningLabel(level string) string {
+	if label, ok := reasoningLabels[level]; ok {
+		return label
+	}
+	return level
+}
 
 func (a *Agent) currentMode(sessionID string) string {
 	if a.cfg.SessionMode != nil {
@@ -81,6 +104,34 @@ func (a *Agent) configOptions(st *sessionState) []acp.ConfigOption {
 	for _, m := range modeChoices {
 		modeValues = append(modeValues, acp.ConfigOptionValue{Value: m.ID, Name: m.Name, Description: m.Description})
 	}
+	// 思考档位：只在当前模型真的支持调档时出现。
+	// 不可思考 / 仅开关的模型不暴露这一项，免得用户选了没反应。
+	if a.cfg.ReasoningLevels != nil {
+		levels := a.cfg.ReasoningLevels(st.id)
+		if len(levels) > 0 {
+			// 首项是「默认」：会话没显式选档位时不能谎报成最低档
+			// （显示「关闭」会让用户以为思考被关了）。
+			values := make([]acp.ConfigOptionValue, 0, len(levels)+1)
+			values = append(values, acp.ConfigOptionValue{Value: "", Name: "默认（跟随模型）"})
+			for _, lv := range levels {
+				values = append(values, acp.ConfigOptionValue{Value: lv, Name: reasoningLabel(lv)})
+			}
+			current := ""
+			if a.cfg.SessionModel != nil {
+				_, _, current = a.cfg.SessionModel(st.id)
+			}
+			opts = append(opts, acp.ConfigOption{
+				ID:           configIDThoughtLevel,
+				Name:         "思考档位",
+				Description:  "模型推理的深度，越高越慢但更严谨",
+				Category:     acp.CategoryThoughtLevel,
+				Type:         acp.ConfigTypeSelect,
+				CurrentValue: current,
+				Options:      values,
+			})
+		}
+	}
+
 	opts = append(opts, acp.ConfigOption{
 		ID:           configIDMode,
 		Name:         "权限档位",
@@ -170,6 +221,32 @@ func (a *Agent) handleSetConfigOption(_ context.Context, params json.RawMessage)
 		}
 		a.cfg.SetMode(st.id, value)
 		a.sendUpdate(st, acp.NewCurrentModeUpdate(value))
+
+	case configIDThoughtLevel:
+		value, _ := req.Value.(string)
+		if a.cfg.ReasoningLevels == nil {
+			return nil, acp.ErrMethodNotFound("session/set_config_option(thought_level)")
+		}
+		levels := a.cfg.ReasoningLevels(st.id)
+		// 空串 = 跟随模型默认，永远合法。
+		valid := value == ""
+		for _, lv := range levels {
+			if lv == value {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, acp.ErrInvalidParams("当前模型不支持该思考档位：" + value)
+		}
+		if a.cfg.SetModel == nil || a.cfg.SessionModel == nil {
+			return nil, acp.ErrMethodNotFound("session/set_config_option(thought_level)")
+		}
+		provider, model, _ := a.cfg.SessionModel(st.id)
+		if provider == "" || model == "" {
+			return nil, acp.ErrInvalidParams("会话还没有选定模型，无法设置思考档位")
+		}
+		a.cfg.SetModel(st.id, provider, model, value)
 
 	case configIDPlan:
 		enabled, ok := req.Value.(bool)
