@@ -322,3 +322,59 @@ func TestApp_Render_LongInputWraps(t *testing.T) {
 		t.Fatalf("换行后光标列不对：%q", out)
 	}
 }
+
+// TestApp_StreamingAppendsAreVisible 钉住「流式输出实时可见」。
+//
+// 回归：AppendAssistant 只标脏了子组件，父容器仍是「干净」的，于是
+// Container.Render 直接返回上一帧缓存——表现为「不实时，要等整轮结束」。
+func TestApp_StreamingAppendsAreVisible(t *testing.T) {
+	sim := newSimTerminal(60, 20)
+	app := NewApp(NewScreen(sim))
+
+	app.BeginAssistant()
+	app.AppendAssistant("第一段")
+	app.render()
+	if !strings.Contains(strings.Join(simLines(sim), "\n"), "第一段") {
+		t.Fatalf("首段未显示：%v", simLines(sim))
+	}
+
+	app.AppendAssistant("第二段")
+	app.render()
+	if !strings.Contains(strings.Join(simLines(sim), "\n"), "第一段第二段") {
+		t.Fatalf("追加内容未实时显示：%v", simLines(sim))
+	}
+}
+
+// TestApp_TabExpandsWhenInputEmpty 输入框为空时 Tab 展开块，而不是插换行。
+func TestApp_TabExpandsWhenInputEmpty(t *testing.T) {
+	app, _ := newTestApp(t)
+	card := app.StartTool("bash", `{"command":"ls"}`)
+	app.SettleTool(card, "a.go", false, 0)
+
+	if card.Expanded {
+		t.Fatal("工具卡默认应折叠")
+	}
+	app.handleKey(Key{Name: "tab"})
+	if !card.Expanded {
+		t.Fatal("输入框为空时 Tab 应展开工具卡")
+	}
+	if app.EditorText() != "" {
+		t.Fatalf("Tab 不应往空输入框插内容：%q", app.EditorText())
+	}
+}
+
+// TestApp_TabInsertsNewlineWhenTyping 有输入时 Tab 仍是换行（多行输入）。
+func TestApp_TabInsertsNewlineWhenTyping(t *testing.T) {
+	app, _ := newTestApp(t)
+	card := app.StartTool("bash", `{"command":"ls"}`)
+	app.SettleTool(card, "a.go", false, 0)
+
+	app.handleKey(Key{Runes: []rune("第一行")})
+	app.handleKey(Key{Name: "tab"})
+	if card.Expanded {
+		t.Fatal("有输入时 Tab 不应展开块")
+	}
+	if got := app.EditorText(); got != "第一行\n" {
+		t.Fatalf("Tab 应插入换行，实际 %q", got)
+	}
+}
