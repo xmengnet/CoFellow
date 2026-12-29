@@ -47,6 +47,12 @@ type Manager struct {
 	// 不继承时 TurnLoop 会回落到 32k，长探索任务反复撞线并被压缩到失忆
 	// （见 SetBudgetOptions 的注释）。
 	budgetOpts corecontext.BudgetOptions
+	// budgetFactory 按「子代理实际模型」推导上下文预算（Runtime 注入）。
+	//
+	// budgetOpts 是全局模型的预算；子代理可能继承父轮模型或规格覆盖，
+	// 窗口与全局不同时沿用 budgetOpts 会让压缩阈值错位（1M 窗口的模型按
+	// 64k 压缩 → 聊几轮就失忆重读）。工厂存在时优先按实际模型推导。
+	budgetFactory func(selection ModelSelection) corecontext.BudgetOptions
 	// summarizerFactory 按「子代理实际使用的客户端」造摘要器。
 	// 为 nil 时子代理压缩只能走本地裁剪（会整段丢历史）。
 	summarizerFactory func(loop.ModelClient) corecontext.Summarizer
@@ -285,6 +291,36 @@ func (m *Manager) SetBudgetOptions(opts corecontext.BudgetOptions) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.budgetOpts = opts
+}
+
+// SetBudgetFactory 注入「按模型选择推导预算」的工厂。
+//
+// 与 SetBudgetOptions 的关系：budgetOpts 是全局模型的预算兜底；工厂存在时
+// childOptions 优先按子代理实际模型（规格覆盖 / 父轮模型）推导，避免窗口
+// 不一致导致的压缩阈值错位。工厂返回零值（MaxTokens<=0）时回落到 budgetOpts。
+func (m *Manager) SetBudgetFactory(factory func(selection ModelSelection) corecontext.BudgetOptions) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.budgetFactory = factory
+}
+
+// budgetFor 返回子代理实际模型的预算；无工厂或解析失败时回落到父级预算。
+//
+// 调用方不得持有 m.mu（本方法自己加读锁）。
+func (m *Manager) budgetFor(selection *ModelSelection) corecontext.BudgetOptions {
+	m.mu.RLock()
+	factory := m.budgetFactory
+	fallback := m.budgetOpts
+	m.mu.RUnlock()
+	if factory != nil && selection != nil {
+		if opts := factory(*selection); opts.MaxTokens > 0 {
+			return opts
+		}
+	}
+	return fallback
 }
 
 // SetSummarizerFactory 注入「按客户端造摘要器」的工厂。
@@ -804,7 +840,7 @@ func (m *Manager) Spawn(ctx context.Context, opts SpawnOptions) (*SubagentInstan
 	// childLoop 必须在实例注册之后构造：childOptions 会把事件回调绑到
 	// 这个实例（记步数与最近工具），早于注册就会拿到 nil 而丢掉所有进度。
 	childClient, childSelection := m.childClientFor(spec, opts.ParentModel)
-	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts, childClient))
+	childLoop := loop.NewTurnLoop(childReg, childClient, m.childOptions(spec, maxSteps, inst, opts, childClient, childSelection))
 	m.applyChildModelIdentity(inst, childLoop, childSelection)
 
 	// 子会话落盘：把这次执行变成一条可回看的会话记录。
@@ -970,16 +1006,21 @@ func (m *Manager) workspaceFor(opts SpawnOptions) string {
 //
 // client 是**这个子代理实际使用的**模型客户端（可能来自规格的 ModelSelection
 // 覆盖）：预算与摘要器都按它构造，否则摘要会走父会话的模型与上下文窗口。
-func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions, client loop.ModelClient) loop.TurnLoopOptions {
+//
+// selection 是 client 对应的模型身份（nil 表示回落到全局客户端）。预算按它
+// 推导：子代理继承父轮模型或规格覆盖时，窗口可能与全局不同，沿用全局预算
+// 会让压缩阈值错位。
+func (m *Manager) childOptions(spec SubagentSpec, maxSteps int, inst *SubagentInstance, opts SpawnOptions, client loop.ModelClient, selection *ModelSelection) loop.TurnLoopOptions {
 	// workspaceFor 在为空时会读全局绑定（自己加锁），必须在拿 RLock 之前
 	// 调用：否则持读锁再 RLock 遇到等待中的写者会死锁。
 	workspace := m.workspaceFor(opts)
 	m.mu.RLock()
 	checker, broker := m.permission, m.broker
 	toolLoading := m.toolLoading
-	budgetOpts := m.budgetOpts
 	summarizerFactory := m.summarizerFactory
 	m.mu.RUnlock()
+	// budgetFor 自己加读锁，必须在上面 RUnlock 之后调用。
+	budgetOpts := m.budgetFor(selection)
 
 	// 规格级 permissionMode 只能在父级档位上收紧（见 modeScopedChecker）。
 	if mode := permissionModeForSpec(spec); mode != "" && checker != nil {
@@ -1487,7 +1528,7 @@ func (m *Manager) SendMessage(ctx context.Context, agentID string, message strin
 		ParentCallID:  parentCallID,
 		WorkspacePath: workspacePath,
 		ProjectRoot:   projectRoot,
-	}, resumeClient))
+	}, resumeClient, resumeChosen))
 	m.applyChildModelIdentity(inst, childLoop, resumeChosen)
 
 	m.observe(SubagentEvent{

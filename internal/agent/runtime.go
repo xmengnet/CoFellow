@@ -673,6 +673,9 @@ func NewRuntime(ctx context.Context, rcfg RuntimeConfig) (*Runtime, error) {
 	subagentMgr.SetModelClientFactory(func(sel subagent.ModelSelection) loop.ModelClient {
 		return subagentModelClient(sel)
 	})
+	// 预算按子代理**实际模型**推导：子代理可能继承父轮模型或规格覆盖，
+	// 窗口与全局不同时沿用全局预算会让压缩阈值错位（1M 窗口按 64k 压缩）。
+	subagentMgr.SetBudgetFactory(subagentBudgetFor)
 	_ = reg.Register(subagent.NewAgentTool(subagentMgr))
 	_ = reg.Register(subagent.NewSendMessageTool(subagentMgr))
 	// TaskOutput / TaskStop：父 Agent 不阻塞地读取进度、停止跑偏的后台子代理。
@@ -3110,15 +3113,14 @@ func (r *Runtime) NewModelClient(cfg config.ModelConfig) loop.ModelClient {
 	return model.NewProvider(cfg, newStreamHandler(func() *subagent.Manager { return r.SubagentMgr }))
 }
 
-// subagentModelClient 按子智能体的模型覆盖构造独立客户端。
+// resolveSubagentModel 把子代理的模型选择解析成运行时配置。
 //
-// 解析失败时返回 nil，让 Manager 回退父模型（例如供应商已被删除/停用）。
-// 子智能体不共享父轮的 TurnSink，但仍要挂 scoped 通道：它的进度由父界面按
-// agentID 订阅，这与父模型是谁无关。
-func subagentModelClient(sel subagent.ModelSelection) loop.ModelClient {
+// 客户端与预算共用同一条解析链：两边各自 ResolveSelection 会出现
+// 「客户端用 A 模型、预算按 B 模型窗口算」的错位。
+func resolveSubagentModel(sel subagent.ModelSelection) (*config.AppConfig, config.ModelConfig, bool) {
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil {
-		return nil
+		return nil, config.ModelConfig{}, false
 	}
 	cfg.Selection = config.Selection{
 		ProviderID:     sel.ProviderID,
@@ -3127,9 +3129,34 @@ func subagentModelClient(sel subagent.ModelSelection) loop.ModelClient {
 	}
 	resolved, ok := cfg.ResolveSelection()
 	if !ok {
+		return nil, config.ModelConfig{}, false
+	}
+	return cfg, resolved, true
+}
+
+// subagentModelClient 按子智能体的模型覆盖构造独立客户端。
+//
+// 解析失败时返回 nil，让 Manager 回退父模型（例如供应商已被删除/停用）。
+// 子智能体不共享父轮的 TurnSink，但仍要挂 scoped 通道：它的进度由父界面按
+// agentID 订阅，这与父模型是谁无关。
+func subagentModelClient(sel subagent.ModelSelection) loop.ModelClient {
+	_, resolved, ok := resolveSubagentModel(sel)
+	if !ok {
 		return nil
 	}
 	return model.NewProvider(resolved, nil)
+}
+
+// subagentBudgetFor 按子代理**实际模型**推导上下文预算。
+//
+// 子代理可能继承父轮模型或规格覆盖，窗口与全局不同；沿用全局预算会让
+// 压缩阈值错位（1M 窗口的模型按 64k 压缩 → 聊几轮就失忆重读）。
+func subagentBudgetFor(sel subagent.ModelSelection) corecontext.BudgetOptions {
+	cfg, resolved, ok := resolveSubagentModel(sel)
+	if !ok {
+		return corecontext.BudgetOptions{}
+	}
+	return agentsession.DeriveBudgetOptions(cfg, resolved)
 }
 
 func toolStartCallback(cb *StreamCallbacks) func(ev loop.ToolEvent) {

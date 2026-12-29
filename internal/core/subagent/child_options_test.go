@@ -36,7 +36,7 @@ func TestChildOptions_InheritsBudgetOptions(t *testing.T) {
 	mgr.SetBudgetOptions(want)
 
 	inst := &SubagentInstance{ID: "agent_budget", Type: TypeExplore}
-	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"})
+	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"}, nil)
 
 	if opts.BudgetOpts.MaxTokens != want.MaxTokens {
 		t.Fatalf("child MaxTokens = %d, want %d (parent budget must be inherited)",
@@ -45,6 +45,43 @@ func TestChildOptions_InheritsBudgetOptions(t *testing.T) {
 	if opts.BudgetOpts.KeepRecentToolTurns != want.KeepRecentToolTurns {
 		t.Fatalf("child KeepRecentToolTurns = %d, want %d",
 			opts.BudgetOpts.KeepRecentToolTurns, want.KeepRecentToolTurns)
+	}
+}
+
+// TestChildOptions_BudgetFollowsChildModel 验证预算按子代理**实际模型**推导，
+// 而不是沿用全局预算：模型窗口不一致时压缩阈值必须跟着子代理走。
+//
+// 缺陷背景：childOptions 曾直接用 m.budgetOpts（全局模型窗口推导）。子代理
+// 继承父轮模型或规格覆盖后，窗口与全局不同——1M 窗口的模型按 64k 压缩，
+// 聊几轮就被压成摘要、失忆重读。
+func TestChildOptions_BudgetFollowsChildModel(t *testing.T) {
+	mgr := NewManager(tools.NewRegistry(), instantModel{text: "x"})
+	mgr.SetBudgetOptions(corecontext.BudgetOptions{MaxTokens: 64000, KeepRecentToolTurns: 3})
+	mgr.SetBudgetFactory(func(sel ModelSelection) corecontext.BudgetOptions {
+		if sel.ModelID == "big-window" {
+			return corecontext.BudgetOptions{MaxTokens: 900000, KeepRecentToolTurns: 3}
+		}
+		return corecontext.BudgetOptions{}
+	})
+
+	inst := &SubagentInstance{ID: "agent_budget_model", Type: TypeExplore}
+	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"},
+		&ModelSelection{ProviderID: "p", ModelID: "big-window"})
+	if opts.BudgetOpts.MaxTokens != 900000 {
+		t.Fatalf("child MaxTokens = %d, want 900000 (must follow the child's own model)", opts.BudgetOpts.MaxTokens)
+	}
+
+	// 工厂返回零值（模型解析失败）时回落到全局预算。
+	opts = mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"},
+		&ModelSelection{ProviderID: "p", ModelID: "unknown"})
+	if opts.BudgetOpts.MaxTokens != 64000 {
+		t.Fatalf("fallback MaxTokens = %d, want 64000", opts.BudgetOpts.MaxTokens)
+	}
+
+	// 没有 selection（回落到全局客户端）时也用全局预算。
+	opts = mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"}, nil)
+	if opts.BudgetOpts.MaxTokens != 64000 {
+		t.Fatalf("nil selection MaxTokens = %d, want 64000", opts.BudgetOpts.MaxTokens)
 	}
 }
 
@@ -64,7 +101,7 @@ func TestChildOptions_SummarizerBoundToChildClient(t *testing.T) {
 	})
 
 	inst := &SubagentInstance{ID: "agent_client", Type: TypeExplore}
-	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, childClient)
+	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, childClient, nil)
 
 	if opts.Summarizer == nil {
 		t.Fatal("child options must carry a summarizer; otherwise compaction only trims locally")
@@ -79,7 +116,7 @@ func TestChildOptions_NoFactoryLeavesSummarizerNil(t *testing.T) {
 	mgr := NewManager(tools.NewRegistry(), instantModel{text: "x"})
 	inst := &SubagentInstance{ID: "agent_nofactory", Type: TypeExplore}
 
-	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"})
+	opts := mgr.childOptions(SubagentSpec{Type: TypeExplore}, 10, inst, SpawnOptions{}, instantModel{text: "x"}, nil)
 	if opts.Summarizer != nil {
 		t.Fatal("summarizer should stay nil when no factory is injected")
 	}
