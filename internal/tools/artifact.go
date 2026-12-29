@@ -314,6 +314,8 @@ func imageExtForMIME(mediaType string) string {
 		return ".webp"
 	case "image/gif":
 		return ".gif"
+	case "image/bmp":
+		return ".bmp"
 	}
 	return ""
 }

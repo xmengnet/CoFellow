@@ -287,6 +287,8 @@ func buildComposerContent(
 			}
 			inlined := false
 			if a.Path != "" {
+				// 上限从 4MB 提到 composerMaxImageBytes（8MB）：压缩会把图缩到
+				// 模型预算内，没必要在入口就按未压缩体积拒掉 4–8MB 的截图。
 				if data, err := os.ReadFile(a.Path); err == nil && len(data) <= composerMaxImageBytes {
 					if prepared, preparedType, perr := prepareComposerImage(data, a.MimeType); perr == nil {
 						block.MediaType = preparedType

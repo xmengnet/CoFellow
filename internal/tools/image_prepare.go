@@ -209,6 +209,11 @@ func PrepareImageForModelWithBudget(ctx context.Context, raw []byte, declaredMed
 	if budget.MaxDimension <= 0 {
 		budget.MaxDimension = ReadImageMaxDimension
 	}
+	// 零值预算会让 fitsImageBudget 恒 false，最后报「压不进预算」这种误导性错误。
+	// 导出类型后迟早有人手搓，这里直接给出可定位的失败原因。
+	if budget.MaxBase64Bytes <= 0 || budget.MaxRawBytes <= 0 {
+		return PreparedImage{}, fmt.Errorf("invalid image budget: maxBase64Bytes and maxRawBytes must be positive")
+	}
 
 	detected := DetectImageMediaType(raw)
 	sourceMediaType := detected

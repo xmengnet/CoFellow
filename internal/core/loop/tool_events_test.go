@@ -1,8 +1,11 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,6 +175,17 @@ func TestTurnLoop_PropagatesToolArtifacts(t *testing.T) {
 	}
 }
 
+// testPNGBytes 返回一张合法的 1×1 PNG。
+// buildToolImageMessage 现在会先解码再压到模型预算内，假字节会被跳过。
+func testPNGBytes(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatalf("png encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
 // TestBuildToolImageMessage 验证图片回灌是合成 user 消息、带上限、不塞进 tool_result。
 func TestBuildToolImageMessage(t *testing.T) {
 	dir := t.TempDir()
@@ -183,10 +197,11 @@ func TestBuildToolImageMessage(t *testing.T) {
 		return types.ToolArtifact{ID: name, Kind: "image", Path: path, MIME: "image/png", Name: name}
 	}
 
+	pngBytes := testPNGBytes(t)
 	msg, ok := buildToolImageMessage("screenshot", []types.ToolArtifact{
-		makePNG("a.png", []byte("png-a")),
-		makePNG("b.png", []byte("png-b")),
-		makePNG("c.png", []byte("png-c")),
+		makePNG("a.png", pngBytes),
+		makePNG("b.png", pngBytes),
+		makePNG("c.png", pngBytes),
 	})
 	if !ok {
 		t.Fatal("expected an image message")
@@ -214,7 +229,7 @@ func TestTurnLoop_InjectsImagesAfterWholeToolBatch(t *testing.T) {
 	// artifactTool 固定写 /tmp/shot.png，这里替换成临时文件路径的包装工具。
 	reg := tools.NewRegistry()
 	for _, name := range []string{"shot_one", "shot_two"} {
-		if err := reg.Register(fileTool{name: name, path: filepath.Join(dir, name+".png")}); err != nil {
+		if err := reg.Register(fileTool{t: t, name: name, path: filepath.Join(dir, name+".png")}); err != nil {
 			t.Fatalf("register: %v", err)
 		}
 	}
@@ -257,6 +272,7 @@ func TestTurnLoop_InjectsImagesAfterWholeToolBatch(t *testing.T) {
 }
 
 type fileTool struct {
+	t    *testing.T
 	name string
 	path string
 }
@@ -266,7 +282,7 @@ func (f fileTool) Metadata() tools.ToolMetadata {
 }
 
 func (f fileTool) Execute(ctx context.Context, input json.RawMessage) (string, error) {
-	if err := os.WriteFile(f.path, []byte("fake-png-bytes"), 0o644); err != nil {
+	if err := os.WriteFile(f.path, testPNGBytes(f.t), 0o644); err != nil {
 		return "", err
 	}
 	tools.AddArtifact(ctx, types.ToolArtifact{Kind: "image", Path: f.path, MIME: "image/png", Label: f.name})

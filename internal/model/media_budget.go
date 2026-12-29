@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/logging"
 )
 
 // DefaultRequestMediaBudgetBytes 是单次请求里所有媒体（图片/视频/文件 data URL）
@@ -85,6 +86,20 @@ func projectMediaBudget(messages []types.ModelMessage, maxBytes int) ([]types.Mo
 		}
 		retained[[2]int{ref.messageIndex, ref.blockIndex}] = true
 		remaining -= ref.requestBytes
+	}
+
+	// 省略事件必须可观测：这次改动就是为了排查「上传量异常」，
+	// 静默丢图会让下次排查又回到猜。
+	if omitted := len(refs) - len(retained); omitted > 0 {
+		modelLog.Log(logging.LevelDebug, "model.media_budget.omitted",
+			"Omitted historical media to fit the request media budget", nil, logging.Fields{
+				Context: map[string]any{
+					"budgetBytes":   maxBytes,
+					"totalBytes":    total,
+					"retainedCount": len(retained),
+					"omittedCount":  omitted,
+				},
+			})
 	}
 
 	out := make([]types.ModelMessage, len(messages))

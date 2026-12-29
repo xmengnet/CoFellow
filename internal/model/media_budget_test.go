@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -172,5 +173,29 @@ func TestProjectMediaBudget_PlaceholderMentionsMedia(t *testing.T) {
 	text := got[0].Content.Blocks[0].Text
 	if !strings.Contains(text, "image/png") || !strings.Contains(text, "shot.png") {
 		t.Fatalf("placeholder should mention media type and name, got %q", text)
+	}
+}
+
+// 集成断言：三个协议的 buildRequestBody 必须真的调用媒体预算。
+// 只测 projectMediaBudget 本身挡不住「重构请求组装时把调用删了」。
+func TestBuildRequestBody_AppliesMediaBudget(t *testing.T) {
+	client := NewClient(Config{BaseURL: "http://example.com", Model: "mock"}, nil)
+	huge := "data:image/png;base64," + strings.Repeat("A", DefaultRequestMediaBudgetBytes+1024)
+	messages := []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.ModelMessageContent{Blocks: []types.ContentBlock{
+			{Type: types.BlockImage, MediaType: "image/png", Name: "old.png", DataURL: huge},
+		}}},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("ok")},
+		{Role: types.RoleUser, Content: types.NewTextContent("继续")},
+	}
+	body, err := client.buildRequestBody(context.Background(), messages, nil, true)
+	if err != nil {
+		t.Fatalf("build body: %v", err)
+	}
+	if !strings.Contains(string(body), "Media omitted from provider request") {
+		t.Fatal("request body should contain the media-omitted placeholder")
+	}
+	if strings.Contains(string(body), strings.Repeat("A", 1024)) {
+		t.Fatal("oversized historical image should not be sent")
 	}
 }
