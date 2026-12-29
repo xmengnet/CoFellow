@@ -20,7 +20,7 @@ func (app *ChatApp) sideChatAddAttachmentPaths(data *SideChatTabData, paths []st
 		if len(data.Attachments)+len(loaded) >= maxAttachmentCount {
 			break
 		}
-		if a, err := loadAttachment(p); err == nil {
+		if a, err := loadAttachmentForModel(p); err == nil {
 			loaded = append(loaded, a)
 		}
 	}
@@ -39,7 +39,7 @@ func (app *ChatApp) sideChatPaste(data *SideChatTabData, text string) bool {
 	}
 	if app.OnPasteImage != nil {
 		if b, err := app.OnPasteImage(); err == nil && len(b) > 0 {
-			if a, err := loadPastedImage(b); err == nil {
+			if a, err := loadPastedImageForModel(b); err == nil {
 				data.Attachments = mergeAttachments(data.Attachments, []*Attachment{a})
 			}
 			return true

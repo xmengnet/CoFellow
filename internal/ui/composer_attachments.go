@@ -12,35 +12,68 @@ import (
 	"liyp.cc/cofellow/locales"
 )
 
-// addAttachmentPaths 读取并追加附件；超限/失败静默忽略，最多保留上限数量。
+// addAttachmentPaths 读取并追加附件；超限/失败跳过，最多保留上限数量。
 // 返回真正读取成功的文件数（去重后没增加附件也算成功），粘贴路径据此决定
 // 是否吞掉这次输入。
+//
+// 加载（含图片压缩）必须在取锁之前完成：压缩是 CPU 活，持 app.mu 做会卡住
+// 正在流式输出的轮次（它们也要这把锁）。上限在取锁后再按「已有 + 新增」截一次，
+// 因为加载期间可能有别的路径先加了附件。
 func (app *ChatApp) addAttachmentPaths(paths []string) int {
+	// 先读一次已有数量，避免为注定被上限截掉的图片白做压缩。
 	app.mu.Lock()
-	defer app.mu.Unlock()
+	limit := maxAttachmentCount - len(app.PendingAttachments)
+	app.mu.Unlock()
+	if limit < 0 {
+		limit = 0
+	}
+
 	var loaded []*Attachment
+	failed := 0
 	for _, p := range paths {
-		if len(app.PendingAttachments)+len(loaded) >= maxAttachmentCount {
+		if len(loaded) >= limit {
 			break
 		}
-		a, err := loadAttachment(p)
-		if err == nil {
-			loaded = append(loaded, a)
+		a, err := loadAttachmentForModel(p)
+		if err != nil {
+			failed++
+			continue
 		}
+		loaded = append(loaded, a)
+	}
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	// 加载期间可能有别的路径先加了附件，合并前再按上限截一次。
+	if room := maxAttachmentCount - len(app.PendingAttachments); len(loaded) > room {
+		if room < 0 {
+			room = 0
+		}
+		loaded = loaded[:room]
 	}
 	app.PendingAttachments = mergeAttachments(app.PendingAttachments, loaded)
-	if len(loaded) > 0 {
+	switch {
+	case len(loaded) > 0:
 		app.StatusMessage = locales.ComposerAttachmentsAdded(len(loaded))
+	case failed > 0:
+		// 压缩上线后失败面变大（损坏图、超大分辨率、无法转码的格式），
+		// 静默吞掉会让用户以为拖拽没生效。
+		app.StatusMessage = locales.ComposerAttachmentsFailed(failed)
 	}
 	return len(loaded)
 }
 
 // addPastedImage 把剪贴板图片加入附件。
 func (app *ChatApp) addPastedImage(data []byte) {
-	a, err := loadPastedImage(data)
+	a, err := loadPastedImageForModel(data)
 	if err != nil {
 		app.mu.Lock()
-		app.StatusMessage = locales.ComposerAttachmentsNoClipboardImage()
+		// 区分「剪贴板没有图片」与「图片存在但无法处理」：后者多半是压缩失败。
+		if len(data) == 0 {
+			app.StatusMessage = locales.ComposerAttachmentsNoClipboardImage()
+		} else {
+			app.StatusMessage = locales.ComposerAttachmentsFailed(1)
+		}
 		app.mu.Unlock()
 		return
 	}

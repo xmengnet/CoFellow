@@ -6342,6 +6342,22 @@ func (msgs Messages) ComposerAttachmentsAdded(count int) string {
 	return Catalog.Format(msgs.locale, "composerAttachmentsAdded", map[string]any{"count": count})
 }
 
+// ComposerAttachmentsFailed says "{count, plural, other {# 个附件无法读取或压缩}}"
+// in the language the app shows.
+//
+// 附件读取或图片压缩失败时的状态提示。
+func ComposerAttachmentsFailed(count int) string {
+	return In(i18n.Locale()).ComposerAttachmentsFailed(count)
+}
+
+// ComposerAttachmentsFailed says "{count, plural, other {# 个附件无法读取或压缩}}"
+// in the language of msgs.
+//
+// 附件读取或图片压缩失败时的状态提示。
+func (msgs Messages) ComposerAttachmentsFailed(count int) string {
+	return Catalog.Format(msgs.locale, "composerAttachmentsFailed", map[string]any{"count": count})
+}
+
 // ComposerAttachmentsNoClipboardImage says "剪贴板中没有可用图片"
 // in the language the app shows.
 //

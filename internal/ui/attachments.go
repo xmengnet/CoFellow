@@ -76,7 +76,22 @@ const maxPreviewDecodeSide = 4096
 
 // loadAttachment 读取单个文件并按类型选择内联方式：
 // 图片 → data URL；文本 → 内联正文；其它二进制 → 只留路径。
+//
+// 这是「预览用」的快速路径：图片原样内联，不做压缩。侧栏预览、文件管理器
+// 只需要原图，不该为模型预算付解码/重编码的代价。
 func loadAttachment(path string) (*Attachment, error) {
+	return loadAttachmentWith(path, false)
+}
+
+// loadAttachmentForModel 读取附件并压到模型预算内（对齐原版 prepareImageDataUrl）。
+//
+// 只有「会进入模型请求」的路径才用它：输入框附件、@ 提及。压缩必须发生在
+// 消息落盘之前——压缩后的字节才是之后每一轮真正重传的内容。
+func loadAttachmentForModel(path string) (*Attachment, error) {
+	return loadAttachmentWith(path, true)
+}
+
+func loadAttachmentWith(path string, forModel bool) (*Attachment, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -100,9 +115,11 @@ func loadAttachment(path string) (*Attachment, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, mediaType, err = prepareAttachmentImage(data, mediaType)
-		if err != nil {
-			return nil, fmt.Errorf("image %s: %w", name, err)
+		if forModel {
+			data, mediaType, err = prepareAttachmentImage(data, mediaType)
+			if err != nil {
+				return nil, fmt.Errorf("image %s: %w", name, err)
+			}
 		}
 		return &Attachment{
 			ID:        abs,
@@ -144,8 +161,17 @@ func loadAttachment(path string) (*Attachment, error) {
 	}, nil
 }
 
-// loadPastedImage 把剪贴板 PNG 转成附件。
+// loadPastedImage 把剪贴板 PNG 转成附件（预览用快速路径，不压缩）。
 func loadPastedImage(data []byte) (*Attachment, error) {
+	return loadPastedImageWith(data, false)
+}
+
+// loadPastedImageForModel 把剪贴板图片压到模型预算内后转成附件。
+func loadPastedImageForModel(data []byte) (*Attachment, error) {
+	return loadPastedImageWith(data, true)
+}
+
+func loadPastedImageWith(data []byte, forModel bool) (*Attachment, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("clipboard has no image")
 	}
@@ -157,11 +183,13 @@ func loadPastedImage(data []byte) (*Attachment, error) {
 		mediaType = "image/png"
 	}
 	originalSize := len(data)
-	prepared, preparedType, err := prepareAttachmentImage(data, mediaType)
-	if err != nil {
-		return nil, fmt.Errorf("clipboard image: %w", err)
+	if forModel {
+		prepared, preparedType, err := prepareAttachmentImage(data, mediaType)
+		if err != nil {
+			return nil, fmt.Errorf("clipboard image: %w", err)
+		}
+		data, mediaType = prepared, preparedType
 	}
-	data, mediaType = prepared, preparedType
 	sum := sha1.Sum(data)
 	return &Attachment{
 		ID:        fmt.Sprintf("clipboard-%x", sum[:8]),
@@ -518,7 +546,7 @@ func attachmentsFromMentions(root, prompt string) []*Attachment {
 		if err != nil || info.IsDir() {
 			continue
 		}
-		a, err := loadAttachment(abs)
+		a, err := loadAttachmentForModel(abs)
 		if err != nil {
 			continue
 		}

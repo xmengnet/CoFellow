@@ -446,6 +446,7 @@
   "composerVoiceNoPermission": "Microphone permission is not granted; allow it in system settings and retry",
   "composerVoiceOpenFailed": "Could not open the microphone: {error}",
   "composerAttachmentsAdded": "{count, plural, one {Added # attachment} other {Added # attachments}}",
+  "composerAttachmentsFailed": "{count, plural, one {# attachment could not be read or compressed} other {# attachments could not be read or compressed}}",
   "composerAttachmentsNoClipboardImage": "No image in the clipboard",
   "composerAttachmentsPastedImage": "Pasted image from clipboard",
   "composerAttachmentsPreviewImage": "Preview image {name}",

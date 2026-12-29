@@ -2163,6 +2163,15 @@
     }
   },
   "composerAttachmentsAdded": "{count, plural, other {已添加 # 个附件}}",
+  "composerAttachmentsFailed": "{count, plural, other {# 个附件无法读取或压缩}}",
+  "@composerAttachmentsFailed": {
+    "description": "附件读取或图片压缩失败时的状态提示。",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "@composerAttachmentsAdded": {
     "description": "已添加附件状态提示。",
     "placeholders": {

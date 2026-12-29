@@ -12,9 +12,9 @@ import (
 	"testing"
 )
 
-// 桌面附件在加载时就要压到模型预算内：2500px 宽的图缩到最长边 2000。
+// 进入模型的附件在加载时就要压到预算内：2500px 宽的图缩到最长边 2000。
 // 附件 DataURL 会持久化进会话 JSON，压缩必须发生在落盘之前。
-func TestLoadAttachment_CompressesOversizedImage(t *testing.T) {
+func TestLoadAttachmentForModel_CompressesOversizedImage(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "wide.png")
 	img := image.NewRGBA(image.Rect(0, 0, 2500, 100))
@@ -31,9 +31,9 @@ func TestLoadAttachment_CompressesOversizedImage(t *testing.T) {
 		t.Fatalf("write png: %v", err)
 	}
 
-	att, err := loadAttachment(path)
+	att, err := loadAttachmentForModel(path)
 	if err != nil {
-		t.Fatalf("loadAttachment: %v", err)
+		t.Fatalf("loadAttachmentForModel: %v", err)
 	}
 	if att.Kind != AttachmentImage {
 		t.Fatalf("kind = %v, want image", att.Kind)
@@ -59,10 +59,43 @@ func TestLoadAttachment_CompressesOversizedImage(t *testing.T) {
 }
 
 // 预算内的小图必须原样透传，不能因为走了一遍压缩阶梯就重编码。
-func TestLoadAttachment_KeepsSmallImageBytes(t *testing.T) {
+func TestLoadAttachmentForModel_KeepsSmallImageBytes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "small.png")
 	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		t.Fatalf("png encode: %v", err)
+	}
+	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	att, err := loadAttachmentForModel(path)
+	if err != nil {
+		t.Fatalf("loadAttachmentForModel: %v", err)
+	}
+	comma := strings.Index(att.DataURL, ",")
+	raw, err := base64.StdEncoding.DecodeString(att.DataURL[comma+1:])
+	if err != nil {
+		t.Fatalf("decode data URL: %v", err)
+	}
+	if !bytes.Equal(raw, out.Bytes()) {
+		t.Error("小图必须原样透传，不应重编码")
+	}
+}
+
+// 预览路径（侧栏/文件管理器）必须走快速加载：原图原样内联，不做压缩。
+// 否则打开一张 4K 图预览要等几百毫秒，而且看到的是压缩后的版本。
+func TestLoadAttachment_PreviewKeepsOriginalBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wide.png")
+	img := image.NewRGBA(image.Rect(0, 0, 2500, 100))
+	buf := make([]byte, 2500*100*4)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	img.Pix = buf
 	var out bytes.Buffer
 	if err := png.Encode(&out, img); err != nil {
 		t.Fatalf("png encode: %v", err)
@@ -81,6 +114,6 @@ func TestLoadAttachment_KeepsSmallImageBytes(t *testing.T) {
 		t.Fatalf("decode data URL: %v", err)
 	}
 	if !bytes.Equal(raw, out.Bytes()) {
-		t.Error("小图必须原样透传，不应重编码")
+		t.Error("预览路径必须原样内联，不应压缩")
 	}
 }
