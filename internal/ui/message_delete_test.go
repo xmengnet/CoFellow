@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/session"
 )
 
 // TestDeleteFirstMessageDeletesSession 删除会话第一条消息时，整个会话一起删除：
@@ -187,5 +188,60 @@ func TestDeleteMessageConfirmFlow(t *testing.T) {
 	}
 	if _, err := store.LoadSession(sess.ID); err == nil {
 		t.Fatal("session should be deleted after confirming deletion of its first message")
+	}
+}
+
+// TestDeleteFirstMessageOfAuxiliarySessionTruncatesInsteadOfDeleting 附属会话
+// （辅助对话/子智能体）由父会话持有：删掉首条消息只能截断，不能整会话删除，
+// 否则会留下悬空的右侧页签，点进去是空壳或直接报错。
+func TestDeleteFirstMessageOfAuxiliarySessionTruncatesInsteadOfDeleting(t *testing.T) {
+	app, store, _ := newIsolatedChatApp(t)
+
+	sess, err := store.CreateSession(".", "附属会话删除测试")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess.TaskType = session.SubagentTaskType
+	sess.Messages = []types.ModelMessage{
+		{Role: types.RoleUser, Content: types.NewTextContent("附属第一问")},
+		{Role: types.RoleAssistant, Content: types.NewTextContent("附属第一答")},
+	}
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	app.SelectSession(sess.ID)
+	if app.CurrentSession == nil || app.CurrentSession.ID != sess.ID {
+		t.Fatalf("SelectSession did not open the auxiliary session")
+	}
+	if app.canDeleteWholeSessionLocked() {
+		t.Fatal("auxiliary session must not be deletable as a whole")
+	}
+
+	first := app.Messages[0]
+	if first.Role != types.RoleUser {
+		t.Fatalf("fixture first message = %v, want user", first.Role)
+	}
+	// 确认框措辞也要跟着退回「删除消息」，不能提示「删除任务」。
+	app.requestDeleteMessage(first)
+	if app.deleteMessageWholeSession {
+		t.Fatal("deleting the first message of an auxiliary session must not escalate to whole-session delete")
+	}
+	app.DeleteMessageConfirmOpen = false
+	app.deleteMessageTarget = nil
+
+	app.deleteMessageFrom(first)
+
+	if app.CurrentSession == nil || app.CurrentSession.ID != sess.ID {
+		t.Fatal("auxiliary session must survive deleting its first message")
+	}
+	if len(app.Messages) != 0 {
+		t.Fatalf("UI messages after delete = %d, want 0", len(app.Messages))
+	}
+	saved, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("auxiliary session should still exist in store: %v", err)
+	}
+	if len(saved.Messages) != 0 {
+		t.Fatalf("persisted messages after delete = %d, want 0", len(saved.Messages))
 	}
 }

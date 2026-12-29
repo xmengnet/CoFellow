@@ -1470,7 +1470,7 @@ func (app *ChatApp) canDeleteMessageFrom(m *ChatMessageItem) bool {
 // synthetic 公告（唤醒轮通知、动态上下文），它们不渲染成用户气泡，只按位置
 // 判断会留下一个点进去什么都没有的空壳会话。
 func (app *ChatApp) deletingMessageEmptiesSessionLocked(m *ChatMessageItem) bool {
-	if app.CurrentSession == nil {
+	if app.CurrentSession == nil || !app.canDeleteWholeSessionLocked() {
 		return false
 	}
 	at := app.resolveUserMessageIndexLocked(m)
@@ -1552,7 +1552,9 @@ func (app *ChatApp) deleteMessageFrom(m *ChatMessageItem) {
 	}
 	// 删掉后没有真实用户轮次：整会话删除。没有 SessionStore（极简宿主）时退回
 	// 截断，否则 DeleteSession 会静默什么都不做。
-	if app.SessionStore != nil && session.CountUserTurns(app.CurrentSession.Messages[:at]) == 0 {
+	// 附属会话（辅助对话/子智能体）由父会话持有：整条删掉会留下悬空的页签，
+	// 退回截断。普通任务会话才允许「删首条 = 删整个任务」。
+	if app.SessionStore != nil && session.CountUserTurns(app.CurrentSession.Messages[:at]) == 0 && app.canDeleteWholeSessionLocked() {
 		sessID := app.CurrentSession.ID
 		app.mu.Unlock()
 		app.DeleteSession(sessID)
@@ -1820,4 +1822,17 @@ func (app *ChatApp) promoteDraftSessionLocked(sess *session.Session) {
 	}
 	app.ListState.FollowEnd = false
 	app.ListState.ScrollToEnd()
+}
+
+// canDeleteWholeSessionLocked 判断当前会话能否整会话删除（调用方持 app.mu）。
+// 附属会话（辅助对话/子智能体）由父会话持有，删掉会留下悬空页签，因此退回截断；
+// 普通任务会话才允许「删首条 = 删整个任务」。
+func (app *ChatApp) canDeleteWholeSessionLocked() bool {
+	if app.CurrentSession == nil {
+		return false
+	}
+	if app.CurrentSession.IsAuxiliary() {
+		return false
+	}
+	return true
 }
