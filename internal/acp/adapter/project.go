@@ -184,27 +184,57 @@ func (a *Agent) sendUpdate(st *sessionState, update any) {
 	}
 }
 
-// sendToolCall 发 tool_call（建卡）。
+// sendToolCall 发 tool_call（建卡）或把已存在的卡推进到 in_progress。
+//
+// 内核的 tool.start 在权限检查**之后**发出（loop.go: checkPermissions →
+// EventToolStart），所以它天然就是「开始执行」的信号：
+//   - 需要审批的调用：权限桥先建了 pending 卡，这里补一条 in_progress；
+//   - 自动放行的调用：这里直接建 in_progress 卡。
 func (a *Agent) sendToolCall(st *sessionState, p types.ToolStartPayload) {
-	// 幂等：权限桥可能先补建过卡（保证 request_permission 之前有 tool_call），
-	// 投影器随后再收到 tool.start 时不能重复建卡。
 	if st.hasCard(p.CallID) {
+		a.sendUpdate(st, acp.NewToolCallUpdate(p.CallID, acp.ToolStatusInProgress))
 		return
 	}
-	spec := specFor(p.Name)
-	input := parseInput(p.Input)
-	call := acp.NewToolCall(p.CallID, spec.title(input), p.Name, spec.kind, acp.ToolStatusPending)
-	if spec.locs != nil {
-		call.Locations = spec.locs(input)
-	}
-	call.RawInput = rawOrNil(p.Input)
+	call := a.toolCard(st, p.CallID, p.Name, p.Input, acp.ToolStatusInProgress)
 	st.markCard(p.CallID)
 	a.sendUpdate(st, call)
 }
 
+// toolCard 构造一张工具卡（标题/分类/位置/入参/执行前 diff）。
+func (a *Agent) toolCard(st *sessionState, callID, name, input, status string) acp.ToolCallUpdate {
+	spec := specFor(name)
+	in := parseInput(input)
+	call := acp.NewToolCall(callID, spec.title(in), name, spec.kind, status)
+	if spec.locs != nil {
+		call.Locations = spec.locs(in)
+	}
+	call.RawInput = rawOrNil(input)
+	call.Content = a.previewContent(st, name, input, false)
+	return call
+}
+
+// previewContent 返回执行前可展示的内容块。
+//
+// edit 类给 proposed diff（编辑器据此画原生 diff 卡，用户先看再批）；
+// execute 在审批请求里额外给完整命令（规范要求审批时展示完整命令）。
+func (a *Agent) previewContent(st *sessionState, name, input string, forPermission bool) []acp.ToolCallContent {
+	var out []acp.ToolCallContent
+	if a.cfg.PreviewDiff != nil && isEditTool(name) {
+		if path, oldText, newText, ok := a.cfg.PreviewDiff(st.cwd, name, input); ok && path != "" {
+			out = append(out, acp.DiffToolContent(path, oldText, newText))
+		}
+	}
+	if forPermission && specFor(name).kind == acp.ToolKindExecute {
+		if cmd := strField(parseInput(input), "command"); cmd != "" {
+			out = append(out, acp.TextToolContent(cmd))
+		}
+	}
+	return out
+}
+
 // sendToolResult 发 tool_call_update（结算）。
 func (a *Agent) sendToolResult(st *sessionState, p types.ToolEndPayload) {
-	// 兜底：正常情况下 tool.start 一定先到（内核在权限检查之前就发了），
+	// 兜底：正常情况下 tool.start 一定先到（内核在权限检查之后、执行之前发），
 	// 但事件环容量有限，极端情况下可能只看到 end。先补建卡，
 	// 否则客户端会丢弃这条孤儿更新，工具卡永远停在「进行中」。
 	if !st.hasCard(p.CallID) {
@@ -249,9 +279,12 @@ func (a *Agent) toolContent(st *sessionState, p types.ToolEndPayload) []acp.Tool
 }
 
 // isEditTool 判断工具是否会改文件（决定是否尝试生成 diff）。
+//
+// diff 工具是只读比较，不写文件，不能算进来：它没有写前镜像，
+// 按 edit 处理只会白查一次。
 func isEditTool(name string) bool {
 	switch name {
-	case "write", "edit", "diff":
+	case "write", "edit":
 		return true
 	}
 	return false

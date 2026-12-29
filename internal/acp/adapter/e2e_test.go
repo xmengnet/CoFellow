@@ -378,6 +378,14 @@ func TestE2E_PermissionRoundTrip(t *testing.T) {
 	if perms[0].ToolCall.Kind == nil || *perms[0].ToolCall.Kind != acp.ToolKindExecute {
 		t.Fatalf("审批请求的 kind 错误：%+v", perms[0].ToolCall.Kind)
 	}
+	// 审批请求必须能独立描述操作：编辑器从 content 渲染完整命令，
+	// 只给 title 时只能弹一个看不到命令的泛化对话框。
+	if len(perms[0].ToolCall.Content) == 0 {
+		t.Fatalf("审批请求缺少 content（命令应可见）：%+v", perms[0].ToolCall)
+	}
+	if perms[0].ToolCall.RawInput == nil {
+		t.Fatalf("审批请求缺少 rawInput：%+v", perms[0].ToolCall)
+	}
 	if len(perms[0].Options) != 4 {
 		t.Fatalf("审批选项数 = %d", len(perms[0].Options))
 	}
@@ -510,6 +518,11 @@ func TestE2E_SessionLoadReplaysHistory(t *testing.T) {
 		MCPServers: []acp.MCPServer{},
 	}, &resp); rerr != nil {
 		t.Fatalf("session/load: %v", rerr)
+	}
+	// 规范要求 setup 响应返回会话实际生效的 configOptions：
+	// 客户端据此校正模型/档位显示，否则加载的会话显示默认值、实际跑另一套。
+	if _, ok := resp["configOptions"]; !ok {
+		t.Fatalf("session/load 响应缺少 configOptions：%+v", resp)
 	}
 
 	ups, _ := client.snapshot()

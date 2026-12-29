@@ -12,11 +12,13 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"liyp.cc/cofellow/internal/acp"
@@ -30,6 +32,7 @@ import (
 	"liyp.cc/cofellow/internal/filecheckpoint"
 	"liyp.cc/cofellow/internal/session"
 	"liyp.cc/cofellow/internal/sessiontitle"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // Options 是 Run 的输入。
@@ -144,6 +147,11 @@ func newService(rt *agent.Runtime) *service.Service {
 		SetModelFor: func(sessionID, providerID, modelID, reasoning string) {
 			rt.SetModelForSession(sessionID, providerID, modelID, reasoning)
 		},
+		// 每轮起跑前把 runner 切到会话自己记录的模型/档位。
+		//
+		// 不接这一步时，ACP 会话永远用全局 selection 的模型：新会话界面显示
+		// 列表第一项、实际跑全局模型；加载的会话显示会话模型、实际跑全局模型。
+		PrepareRunner: prepareRunner(rt),
 	})
 }
 
@@ -157,6 +165,7 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 
 		Models:          func() []adapter.ModelChoice { return modelChoices() },
 		SessionModel:    func(sessionID string) (string, string, string) { return sessionModel(rt, sessionID) },
+		DefaultModel:    defaultModel,
 		ReasoningLevels: func(sessionID string) []string { return reasoningLevels(rt, sessionID) },
 		ContextWindow:   func(sessionID string) int { return contextWindow(rt, sessionID) },
 		GenerateTitle:   func(sessionID, seed string) string { return generateTitle(rt, sessionID, seed) },
@@ -179,6 +188,7 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 
 		PlanEntries: func(sessionID string) []acp.PlanEntry { return planEntries(rt, sessionID) },
 		Diff:        diffForCall,
+		PreviewDiff: previewDiff,
 
 		// 会话级 MCP：编辑器（Zed 等）在 session/new 里带自己的 MCP 配置，
 		// 只对该会话生效，不污染本机全局配置。
@@ -190,10 +200,51 @@ func adapterConfig(rt *agent.Runtime, svc *service.Service, version string, logf
 	}
 }
 
-// modelChoices 列出可切换的模型（provider/model）。
-func modelChoices() []adapter.ModelChoice {
+// configCacheTTL 是 LoadConfig 结果的缓存窗口。
+//
+// LoadConfig 单次约 2.8ms（读盘 + 供应商补齐 + 思考档位补全）。usage_update
+// 每个 model.step 都要读一次上下文窗口，一轮几十步就是几十毫秒的纯浪费。
+// 1 秒窗口对「模型列表/窗口大小」这类展示信息足够新，配置热更最多晚 1 秒生效。
+const configCacheTTL = time.Second
+
+var configCache struct {
+	mu  sync.Mutex
+	at  time.Time
+	cfg *config.AppConfig
+}
+
+// loadConfigCached 返回短时缓存的配置（只读用途）。
+//
+// 调用方**不得修改**返回值：它是共享指针。需要改 Selection/Model 的路径
+// （prepareRunner）必须自己 LoadConfig 拿独立副本。
+func loadConfigCached() *config.AppConfig {
+	configCache.mu.Lock()
+	defer configCache.mu.Unlock()
+	if configCache.cfg != nil && time.Since(configCache.at) < configCacheTTL {
+		return configCache.cfg
+	}
 	cfg, err := config.LoadConfig()
 	if err != nil || cfg == nil {
+		return configCache.cfg
+	}
+	configCache.cfg = cfg
+	configCache.at = time.Now()
+	return cfg
+}
+
+// defaultModel 返回全局默认模型（会话没有显式选择时用它）。
+func defaultModel() (providerID, modelID, reasoning string) {
+	cfg := loadConfigCached()
+	if cfg == nil {
+		return "", "", ""
+	}
+	return cfg.Selection.ProviderID, cfg.Selection.ModelID, cfg.Selection.ReasoningLevel
+}
+
+// modelChoices 列出可切换的模型（provider/model）。
+func modelChoices() []adapter.ModelChoice {
+	cfg := loadConfigCached()
+	if cfg == nil {
 		return nil
 	}
 	// 先统计显示名：同一供应商下不同 ID 可能同名（实测 magpie 有 19 组），
@@ -249,8 +300,8 @@ func sessionModel(rt *agent.Runtime, sessionID string) (providerID, modelID, rea
 // 档位来自供应商声明或 models.dev 目录（LoadConfig 里的 EnrichReasoning
 // 会补齐）。空表示该模型不可调档——此时不暴露 thought_level 配置项。
 func reasoningLevels(rt *agent.Runtime, sessionID string) []string {
-	cfg, err := config.LoadConfig()
-	if err != nil || cfg == nil {
+	cfg := loadConfigCached()
+	if cfg == nil {
 		return nil
 	}
 	providerID, modelID, _ := sessionModel(rt, sessionID)
@@ -270,8 +321,8 @@ func reasoningLevels(rt *agent.Runtime, sessionID string) []string {
 
 // contextWindow 返回会话当前模型的上下文窗口（usage_update 的 size）。
 func contextWindow(rt *agent.Runtime, sessionID string) int {
-	cfg, err := config.LoadConfig()
-	if err != nil || cfg == nil {
+	cfg := loadConfigCached()
+	if cfg == nil {
 		return 0
 	}
 	providerID, modelID, _ := sessionModel(rt, sessionID)
@@ -403,6 +454,131 @@ func diffForCall(sessionID, callID string) (path string, oldText *string, newTex
 		oldText = &s
 	}
 	return path, oldText, string(data), true
+}
+
+// previewDiff 在工具执行前，用「入参 + 当前文件」算出将要产生的 diff。
+//
+// 与 diffForCall 互补：写前镜像要等工具真正执行才存在，审批时拿不到；
+// 这里直接读当前文件 + 入参推导，让编辑器在批准前就能展示 proposed change。
+func previewDiff(cwd, toolName, input string) (path string, oldText *string, newText string, ok bool) {
+	var in struct {
+		FilePath   string `json:"file_path"`
+		Content    string `json:"content"`
+		OldString  string `json:"old_string"`
+		NewString  string `json:"new_string"`
+		ReplaceAll bool   `json:"replace_all"`
+	}
+	if err := json.Unmarshal([]byte(input), &in); err != nil || strings.TrimSpace(in.FilePath) == "" {
+		return "", nil, "", false
+	}
+	p := tools.ResolvePath(cwd, in.FilePath)
+	switch toolName {
+	case "write":
+		old, existed := readFileIfExists(p)
+		if existed {
+			s := string(old)
+			oldText = &s
+		}
+		return p, oldText, in.Content, true
+	case "edit":
+		old, existed := readFileIfExists(p)
+		if !existed || in.OldString == "" {
+			return "", nil, "", false
+		}
+		s := string(old)
+		if in.ReplaceAll {
+			if !strings.Contains(s, in.OldString) {
+				return "", nil, "", false
+			}
+			oldText = &s
+			return p, oldText, strings.ReplaceAll(s, in.OldString, in.NewString), true
+		}
+		// 非 replace_all 时 old_string 必须唯一，否则工具本身会拒绝；
+		// 这里按同一口径，避免预览出一个不会发生的 diff。
+		if strings.Count(s, in.OldString) != 1 {
+			return "", nil, "", false
+		}
+		oldText = &s
+		return p, oldText, strings.Replace(s, in.OldString, in.NewString, 1), true
+	}
+	return "", nil, "", false
+}
+
+// readFileIfExists 读文件；不存在返回 existed=false（新建文件场景）。
+func readFileIfExists(path string) ([]byte, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// prepareRunner 在每轮起跑前把 runner 切到会话自己记录的模型/档位。
+//
+// 与桌面端 app.prepareRunner 同一口径（ACP 没有 UI 层，这里只做模型与权限同步）：
+//   - 会话记录里有模型 → 按它重建客户端（模型被删除/停用时回落全局默认并同步记录）；
+//   - 会话记录里有权限档位 → 落到运行时（sessionMode 先读运行时模式）。
+func prepareRunner(rt *agent.Runtime) func(sess *session.Session, runner agentsession.TurnRunner) {
+	return func(sess *session.Session, runner agentsession.TurnRunner) {
+		if sess == nil || runner == nil {
+			return
+		}
+		if sess.ProviderID != "" && sess.ModelID != "" {
+			cfg, err := config.LoadConfig()
+			if err == nil && cfg != nil {
+				cfg.Selection = config.Selection{
+					ProviderID:     sess.ProviderID,
+					ModelID:        sess.ModelID,
+					ReasoningLevel: sess.ReasoningLevel,
+				}
+				resolved, ok := cfg.ResolveSelection()
+				if !ok {
+					// 会话记录的模型已被删除/停用：回落到盘上的全局默认，
+					// 并同步会话记录，避免下一轮又按失效模型重建。
+					def, derr := config.LoadConfig()
+					if derr != nil || def == nil {
+						return
+					}
+					cfg.Selection = def.Selection
+					resolved, ok = cfg.ResolveSelection()
+					if !ok {
+						return
+					}
+					sess.ProviderID = resolved.ProviderID
+					sess.ModelID = resolved.ModelName
+					sess.ReasoningLevel = resolved.ReasoningLevel
+					if rt.SessStore != nil {
+						_ = rt.SessStore.SaveSession(sess)
+					}
+				}
+				cfg.Model = resolved
+				curProv, curMod := runner.ModelIdentity()
+				// 指纹包含思考档位/协议/Key 等「会影响一次请求」的事实：只比
+				// provider/model 会漏掉「同一模型换了思考档位」，runner 会继续
+				// 用旧档位发请求。与桌面端 app.prepareRunner 同一判定。
+				want := config.ModelFingerprint(resolved)
+				curFingerprint := ""
+				if fp, ok := runner.(interface{ ModelFingerprint() string }); ok {
+					curFingerprint = fp.ModelFingerprint()
+				}
+				if curProv != sess.ProviderID || curMod != sess.ModelID || curFingerprint != want {
+					if client := rt.NewModelClient(resolved); client != nil {
+						runner.SetModel(client)
+						runner.SetModelInfo(sess.ProviderID, sess.ModelID)
+						if fp, ok := runner.(interface{ SetModelFingerprint(string) }); ok {
+							fp.SetModelFingerprint(want)
+						}
+					}
+				}
+				// 预算必须跟着本轮真正要用的模型走：只换客户端不换预算时，
+				// 界面是 1M 窗口的模型，压缩阈值却还停在全局回落的 64000。
+				agentsession.SetBudgetForModel(runner, cfg, cfg.Model)
+			}
+		}
+		if mode := strings.TrimSpace(sess.PermissionMode); mode != "" {
+			rt.SetPermissionModeFor(sess.ID, permission.ParseMode(mode))
+		}
+	}
 }
 
 // acpCommands 是 ACP 端支持的斜杠命令。

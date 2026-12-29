@@ -78,6 +78,17 @@ type Config struct {
 
 	// Diff 返回写文件类工具的 diff 内容（P1）。ok=false 时退化为文本输出。
 	Diff func(sessionID, callID string) (path string, oldText *string, newText string, ok bool)
+	// PreviewDiff 在工具**执行前**用「入参 + 当前文件」算出将要产生的 diff。
+	//
+	// 与 Diff 互补：Diff 读的是写前镜像（执行后才存在），只能用于结算；
+	// 审批请求与工具卡要在执行前展示 proposed change，否则用户是「盲批」，
+	// 编辑器也画不出原生 diff 卡。
+	PreviewDiff func(cwd, toolName, input string) (path string, oldText *string, newText string, ok bool)
+	// DefaultModel 返回全局默认模型（providerID, modelID, reasoning）。
+	//
+	// 会话还没有显式选模型时，configOptions 用它作为「当前值」：回落到
+	// 模型列表第一项会谎报成另一个模型（运行时实际用的是全局 selection）。
+	DefaultModel func() (providerID, modelID, reasoning string)
 	// PlanEntries 返回会话当前待办，用于 plan 更新。
 	PlanEntries func(sessionID string) []acp.PlanEntry
 }
@@ -404,6 +415,11 @@ func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay b
 	st := newSessionState(sess.ID, cwd)
 	a.putSession(st)
 	a.applyMCPServers(sess.ID, req.MCPServers)
+	// 恢复会话自己的权限档位：sessionMode 先读运行时模式，不在这里落一次
+	// 的话加载的会话会一直用全局档位（界面显示会话档位、实际按全局跑）。
+	if mode := strings.TrimSpace(sess.PermissionMode); mode != "" && a.cfg.SetMode != nil {
+		a.cfg.SetMode(sess.ID, mode)
+	}
 
 	if replay {
 		// 回放前先停掉在跑的轮次：否则回放的历史与实时事件交错，
@@ -416,7 +432,12 @@ func (a *Agent) loadOrResume(_ context.Context, params json.RawMessage, replay b
 	// 回放完再挂投影器：先订阅会把回放期间的事件也投影一遍，历史重复。
 	a.startProjector(st)
 	a.sendCommands(st)
-	return map[string]any{}, nil
+	// 返回会话实际生效的配置：客户端据此校正模型/档位显示，
+	// 否则加载的会话在编辑器里显示默认值、实际跑会话记录里的另一套。
+	return acp.SessionLoadResponse{
+		Modes:         a.modeState(st),
+		ConfigOptions: a.configOptions(st),
+	}, nil
 }
 
 func (a *Agent) handleSessionList(_ context.Context, params json.RawMessage) (any, *acp.Error) {

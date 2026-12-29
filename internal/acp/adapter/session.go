@@ -9,6 +9,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +49,13 @@ type sessionState struct {
 	projectedCh   chan struct{}
 	// pendingCitations 是本轮累积的引用角标，turn.finished 时统一附在正文后。
 	pendingCitations []types.Citation
+	// pendingText / pendingThought 是尚未发出的正文/思考增量。
+	//
+	// 投影器按 textFlushInterval 合并一次再发：模型 SSE 一个 chunk 一帧，
+	// 逐帧发 JSON-RPC 会让编辑器主线程被高频小包拖慢（桌面端是进程内消费，
+	// 没有这层序列化与管道开销）。
+	pendingText    strings.Builder
+	pendingThought strings.Builder
 	// promptCancel 是当前 prompt 的 ctx 取消函数。
 	//
 	// session/cancel 必须能取消**排队中**的提交：只调 InterruptWithReason
@@ -132,6 +140,38 @@ func (s *sessionState) takeCitations() []types.Citation {
 	defer s.mu.Unlock()
 	out := s.pendingCitations
 	s.pendingCitations = nil
+	return out
+}
+
+// appendText 累积正文增量（投影器合并发送）。
+func (s *sessionState) appendText(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingText.WriteString(text)
+}
+
+// appendThought 累积思考增量（投影器合并发送）。
+func (s *sessionState) appendThought(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingThought.WriteString(text)
+}
+
+// takeText 取走并清空待发正文。
+func (s *sessionState) takeText() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.pendingText.String()
+	s.pendingText.Reset()
+	return out
+}
+
+// takeThought 取走并清空待发思考。
+func (s *sessionState) takeThought() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.pendingThought.String()
+	s.pendingThought.Reset()
 	return out
 }
 

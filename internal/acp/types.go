@@ -238,6 +238,16 @@ type SessionNewResponse struct {
 	ConfigOptions []ConfigOption    `json:"configOptions,omitempty"`
 }
 
+// SessionLoadResponse 是 session/load 与 session/resume 的响应。
+//
+// 规范要求 setup 响应返回会话**实际生效**的 configOptions（客户端据此
+// 校正自己发来的初始值），所以不能只回空对象：否则加载的会话在编辑器里
+// 显示的是默认模型/档位，实际跑的却是会话记录里的另一套。
+type SessionLoadResponse struct {
+	Modes         *SessionModeState `json:"modes,omitempty"`
+	ConfigOptions []ConfigOption    `json:"configOptions,omitempty"`
+}
+
 // SessionIDParams 是只带 sessionId 的请求参数（close/delete/cancel 等）。
 type SessionIDParams struct {
 	SessionID string `json:"sessionId"`

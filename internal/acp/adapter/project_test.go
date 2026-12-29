@@ -116,7 +116,9 @@ func TestProject_ToolStartCreatesCard(t *testing.T) {
 	if up["sessionUpdate"] != acp.UpdateToolCall {
 		t.Fatalf("判别值 = %v", up["sessionUpdate"])
 	}
-	if up["toolCallId"] != "call_1" || up["kind"] != "read" || up["status"] != "pending" {
+	// 内核的 tool.start 在权限检查之后发出，等价于「开始执行」：
+	// 自动放行的调用直接建 in_progress 卡（需要审批的调用由权限桥先建 pending）。
+	if up["toolCallId"] != "call_1" || up["kind"] != "read" || up["status"] != "in_progress" {
 		t.Fatalf("工具卡字段错误：%+v", up)
 	}
 	if up["title"] != "读取 p/main.go" {
@@ -131,6 +133,81 @@ func TestProject_ToolStartCreatesCard(t *testing.T) {
 	}
 	if _, ok := up["rawInput"].(map[string]any); !ok {
 		t.Fatalf("rawInput 应是对象：%v", up["rawInput"])
+	}
+}
+
+// TestProject_ToolStartPromotesExistingCard 验证权限桥先建的 pending 卡
+// 会在 tool.start 时被推进到 in_progress（而不是重复建卡）。
+func TestProject_ToolStartPromotesExistingCard(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+	st.markCard("call_1")
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{
+		CallID: "call_1", Name: "bash", Input: `{"command":"ls"}`,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 || ups[0]["sessionUpdate"] != acp.UpdateToolCallUpdate {
+		t.Fatalf("期望 1 条 tool_call_update，实际 %+v", ups)
+	}
+	if ups[0]["status"] != "in_progress" {
+		t.Fatalf("status = %v", ups[0]["status"])
+	}
+}
+
+// TestProject_ToolStartIncludesPreviewDiff 验证写文件类工具在建卡时就带
+// proposed diff（编辑器据此在执行前展示改动）。
+func TestProject_ToolStartIncludesPreviewDiff(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+	old := "a\n"
+	a.cfg.PreviewDiff = func(cwd, name, input string) (string, *string, string, bool) {
+		return "/p/a.txt", &old, "b\n", true
+	}
+
+	a.project(st, event(t, types.EventToolStart, types.ToolStartPayload{
+		CallID: "call_1", Name: "write", Input: `{"file_path":"/p/a.txt","content":"b\n"}`,
+	}))
+
+	ups := updates(t, buf)
+	if len(ups) != 1 {
+		t.Fatalf("期望 1 条更新，实际 %d", len(ups))
+	}
+	content, ok := ups[0]["content"].([]any)
+	if !ok || len(content) != 1 {
+		t.Fatalf("content = %v", ups[0]["content"])
+	}
+	block := content[0].(map[string]any)
+	if block["type"] != "diff" || block["path"] != "/p/a.txt" || block["newText"] != "b\n" {
+		t.Fatalf("diff 内容块错误：%+v", block)
+	}
+}
+
+// TestFlushDeltas_CoalescesTextAndThought 验证正文/思考增量会合并成一条更新，
+// 而不是每个 SSE chunk 一帧。
+func TestFlushDeltas_CoalescesTextAndThought(t *testing.T) {
+	a, st, buf := newProjector(t)
+	st.beginTurn("turn_1")
+
+	a.bufferDelta(st, event(t, types.EventText, types.DeltaPayload{Text: "he"}))
+	a.bufferDelta(st, event(t, types.EventText, types.DeltaPayload{Text: "llo"}))
+	a.bufferDelta(st, event(t, types.EventReasoning, types.DeltaPayload{Text: "think"}))
+	a.flushDeltas(st)
+
+	ups := updates(t, buf)
+	if len(ups) != 2 {
+		t.Fatalf("期望 2 条更新（正文+思考），实际 %d：%+v", len(ups), ups)
+	}
+	if ups[0]["sessionUpdate"] != acp.UpdateAgentMessageChunk {
+		t.Fatalf("第一条应是正文：%+v", ups[0])
+	}
+	content, ok := ups[0]["content"].(map[string]any)
+	if !ok || content["text"] != "hello" {
+		t.Fatalf("正文未合并：%+v", ups[0]["content"])
+	}
+	if ups[1]["sessionUpdate"] != acp.UpdateAgentThoughtChunk {
+		t.Fatalf("第二条应是思考：%+v", ups[1])
 	}
 }
 

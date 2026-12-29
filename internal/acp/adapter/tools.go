@@ -122,8 +122,10 @@ var toolSpecs = map[string]toolSpec{
 		locs:  fileLoc,
 	},
 	"diff": {
-		kind:  acp.ToolKindEdit,
-		title: func(in map[string]any) string { return "应用补丁 " + shortPath(strField(in, "file_path")) },
+		// diff 工具只计算并展示差异，不写文件：按 read 呈现，
+		// 否则编辑器会给它画一个「编辑」图标，误导用户以为文件被改了。
+		kind:  acp.ToolKindRead,
+		title: func(in map[string]any) string { return "比较差异 " + shortPath(strField(in, "file_path")) },
 		locs:  fileLoc,
 	},
 	"bash": {

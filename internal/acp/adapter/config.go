@@ -58,6 +58,22 @@ func (a *Agent) currentMode(sessionID string) string {
 	return string(permission.ModeGuarded)
 }
 
+// currentModel 返回会话当前模型；会话没有显式选择时回落到全局默认。
+//
+// 为什么不能直接回落到模型列表第一项：运行时用的是全局 selection，
+// 列表第一项只是「碰巧排在最前」的另一个模型——界面显示 A、请求发给 B。
+func (a *Agent) currentModel(sessionID string) (providerID, modelID, reasoning string) {
+	if a.cfg.SessionModel != nil {
+		providerID, modelID, reasoning = a.cfg.SessionModel(sessionID)
+	}
+	if providerID == "" || modelID == "" {
+		if a.cfg.DefaultModel != nil {
+			providerID, modelID, reasoning = a.cfg.DefaultModel()
+		}
+	}
+	return providerID, modelID, reasoning
+}
+
 func (a *Agent) modeState(st *sessionState) *acp.SessionModeState {
 	return &acp.SessionModeState{
 		CurrentModeID:  a.currentMode(st.id),
@@ -80,11 +96,8 @@ func (a *Agent) configOptions(st *sessionState) []acp.ConfigOption {
 				values = append(values, acp.ConfigOptionValue{Value: c.Value, Name: c.Name, Description: c.Desc})
 			}
 			current := ""
-			if a.cfg.SessionModel != nil {
-				provider, model, _ := a.cfg.SessionModel(st.id)
-				if provider != "" && model != "" {
-					current = provider + "/" + model
-				}
+			if provider, model, _ := a.currentModel(st.id); provider != "" && model != "" {
+				current = provider + "/" + model
 			}
 			if current == "" {
 				current = values[0].Value
@@ -117,8 +130,8 @@ func (a *Agent) configOptions(st *sessionState) []acp.ConfigOption {
 				values = append(values, acp.ConfigOptionValue{Value: lv, Name: reasoningLabel(lv)})
 			}
 			current := ""
-			if a.cfg.SessionModel != nil {
-				_, _, current = a.cfg.SessionModel(st.id)
+			if _, _, reasoning := a.currentModel(st.id); reasoning != "" {
+				current = reasoning
 			}
 			opts = append(opts, acp.ConfigOption{
 				ID:           configIDThoughtLevel,
@@ -241,10 +254,12 @@ func (a *Agent) handleSetConfigOption(_ context.Context, params json.RawMessage)
 		if !valid {
 			return nil, acp.ErrInvalidParams("当前模型不支持该思考档位：" + value)
 		}
-		if a.cfg.SetModel == nil || a.cfg.SessionModel == nil {
+		if a.cfg.SetModel == nil {
 			return nil, acp.ErrMethodNotFound("session/set_config_option(thought_level)")
 		}
-		provider, model, _ := a.cfg.SessionModel(st.id)
+		// 会话还没显式选模型时用全局默认：否则新会话改档位会被
+		// 「会话还没有选定模型」挡回去，用户以为改了其实没生效。
+		provider, model, _ := a.currentModel(st.id)
 		if provider == "" || model == "" {
 			return nil, acp.ErrInvalidParams("会话还没有选定模型，无法设置思考档位")
 		}

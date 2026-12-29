@@ -6,7 +6,6 @@ import (
 
 	"liyp.cc/cofellow/internal/acp"
 	"liyp.cc/cofellow/internal/core/permission"
-	"liyp.cc/cofellow/internal/core/types"
 )
 
 // 权限选项 ID。客户端回包时按它区分四种决策。
@@ -61,26 +60,37 @@ func (b *Broker) AskPermission(ctx context.Context, req permission.Request) (per
 	// 审批请求由工具 goroutine 直接发，而 tool_call 卡由投影 goroutine
 	// 异步发——不保证顺序。客户端先收到 request_permission 再收到
 	// tool_call 时，审批卡挂不上工具卡。这里补一次同步建卡（幂等）。
+	//
+	// 状态用 pending：此刻工具还没执行，正在等用户批准。批准后内核的
+	// tool.start 会把它推进到 in_progress。
 	if !st.hasCard(callID) {
-		a := b.agent
-		a.sendToolCall(st, types.ToolStartPayload{
-			CallID: callID,
-			Name:   req.ToolName,
-			Input:  string(req.Input),
-		})
+		card := b.agent.toolCard(st, callID, req.ToolName, string(req.Input), acp.ToolStatusPending)
+		st.markCard(callID)
+		b.agent.sendUpdate(st, card)
 	}
 	spec := specFor(req.ToolName)
-	title := spec.title(parseInput(string(req.Input)))
+	in := parseInput(string(req.Input))
+	title := spec.title(in)
 	kind := spec.kind
+
+	// 审批请求的 toolCall 要能独立描述这次操作：规范要求客户端从
+	// kind / locations / content 渲染审批 UI，只给 title 时编辑器只能弹
+	// 一个泛化对话框（看不到命令、也看不到将要写入的 diff）。
+	toolCall := acp.ToolCallUpdate{
+		ToolCallID: callID,
+		Title:      &title,
+		Kind:       &kind,
+		RawInput:   rawOrNil(string(req.Input)),
+		Content:    b.agent.previewContent(st, req.ToolName, string(req.Input), true),
+	}
+	if spec.locs != nil {
+		toolCall.Locations = spec.locs(in)
+	}
 
 	params := acp.RequestPermissionParams{
 		SessionID: st.id,
-		ToolCall: acp.ToolCallUpdate{
-			ToolCallID: callID,
-			Title:      &title,
-			Kind:       &kind,
-		},
-		Options: permissionOptions(),
+		ToolCall:  toolCall,
+		Options:   permissionOptions(),
 	}
 
 	cctx, cancel := context.WithCancel(ctx)

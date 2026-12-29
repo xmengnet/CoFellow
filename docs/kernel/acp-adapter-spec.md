@@ -108,7 +108,7 @@
 | `agent_message_chunk` | `content{type:"text",text}`、`messageId` | `text.delta` | P0 |
 | `agent_thought_chunk` | `content`、`messageId` | `reasoning.delta` | P0 |
 | `user_message_chunk` | `content`、`messageId` | 提交时回显 / 历史回放 | P0 |
-| `tool_call` | `toolCallId`、`title`、`name`、`kind`、`status`、`locations`、`rawInput` | `tool.start` | P0 |
+| `tool_call` | `toolCallId`、`title`、`name`、`kind`、`status`、`locations`、`rawInput`、`content[]`（edit 类带 proposed diff） | `tool.start` | P0 |
 | `tool_call_update` | `toolCallId`、`status`、`content[]`、`rawOutput` | `tool.end` | P0 |
 | `plan` | `entries[]{content,priority,status}` | `TodoWrite` 结果 | P1 |
 | `available_commands_update` | `availableCommands[]{name,description,input{hint}}` | 会话就绪时 | P1 |
@@ -120,6 +120,21 @@
 
 > 客户端未声明对应 capability 的变体**不得发送**（`plan`/`notice`/`compaction_*`/
 > `subagent_update` 都有门控）。发送前统一过 `clientCaps` 判断。
+
+### 1.3.1 会话模型/档位同步（显示必须等于实际）
+
+ACP 会话的模型与权限档位以**会话记录**为准，但运行时默认用全局 selection。
+两条路径必须对齐，否则会出现「编辑器显示模型 A、请求发给模型 B」：
+
+- **每轮起跑前**：`host.newService` 注入 `PrepareRunner`，按会话记录的
+  `ProviderID/ModelID/ReasoningLevel` 重建 runner 客户端（模型失效时回落全局
+  默认并同步记录），并把 `PermissionMode` 落到运行时。与桌面端
+  `app.prepareRunner` 同一口径。
+- **setup 响应**：`session/new`、`session/load`、`session/resume` 都返回
+  `configOptions`；会话没有显式模型时 `currentValue` 回落到**全局 selection**
+  （`DefaultModel`），不能回落到模型列表第一项。
+- **`session/load`** 额外把会话记录的 `PermissionMode` 落一次运行时，
+  否则 `sessionMode` 先读到的永远是全局档位。
 
 ### 1.4 错误码
 
@@ -900,20 +915,32 @@ Zed 会把项目根目录作为子进程的 cwd 启动，所以不需要 `--cwd`
 ### `tool_call` / `tool_call_update`
 
 ```json
-{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"读取 main.go","name":"read","kind":"read","status":"pending","locations":[{"path":"/p/main.go"}],"rawInput":{"path":"main.go"}}
+{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"读取 main.go","name":"read","kind":"read","status":"in_progress","locations":[{"path":"/p/main.go"}],"rawInput":{"path":"main.go"}}
 {"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"..."}}],"rawOutput":"..."}
 {"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed","content":[{"type":"diff","path":"/p/a.go","oldText":"...","newText":"..."}]}
 ```
+
+状态流转：`pending`（等待审批）→ `in_progress`（开始执行）→ `completed` / `failed`。
+
+- 内核的 `tool.start` 在权限检查**之后**发出，所以它天然是「开始执行」信号：
+  需要审批的调用由权限桥先建 `pending` 卡，`tool.start` 再推进到 `in_progress`；
+  自动放行的调用直接建 `in_progress` 卡。
+- 写文件类工具（`write` / `edit`）在**建卡时**就带 proposed `diff` 内容块
+  （`PreviewDiff` 用「入参 + 当前文件」推导），编辑器据此在执行前展示改动。
 
 ### `session/request_permission`
 
 ```json
 // 请求
-{"sessionId":"sess_1","toolCall":{"toolCallId":"call_1","title":"执行 rm -rf build","kind":"execute"},"options":[{"optionId":"allow-once","name":"允许一次","kind":"allow_once"},{"optionId":"allow-always","name":"本会话始终允许","kind":"allow_always"},{"optionId":"reject-once","name":"拒绝","kind":"reject_once"}]}
+{"sessionId":"sess_1","toolCall":{"toolCallId":"call_1","title":"执行 rm -rf build","kind":"execute","rawInput":{"command":"rm -rf build"},"content":[{"type":"content","content":{"type":"text","text":"rm -rf build"}}]},"options":[{"optionId":"allow-once","name":"允许一次","kind":"allow_once"},{"optionId":"allow-always","name":"本会话始终允许","kind":"allow_always"},{"optionId":"reject-once","name":"拒绝","kind":"reject_once"}]}
 // 响应
 {"outcome":{"outcome":"selected","optionId":"allow-once"}}
 {"outcome":{"outcome":"cancelled"}}
 ```
+
+审批请求的 `toolCall` 必须能独立描述操作：`kind` + `locations` + `content`
+（edit 类给 diff、execute 类给完整命令）+ `rawInput`。只给 `title` 时编辑器
+只能弹一个看不到命令/diff 的泛化对话框。
 
 ### `plan`
 
