@@ -403,6 +403,9 @@ type SettingsDraft struct {
 	// KeepAwake 是「保持电脑唤醒」的草稿值（写盘走 SetKeepAwake）。
 	// 与 CloseAction 一样是即时生效的开关，不随表单提交。
 	KeepAwake bool
+	// ShowEditorSessions 是「在任务列表显示编辑器会话」的草稿值
+	// （写盘走 SetShowEditorSessions，即时生效）。
+	ShowEditorSessions bool
 	// CtrlEnterSend 是「使用 Ctrl+Enter 发送」的草稿值（写盘走 SetComposerPreferences）。
 	CtrlEnterSend bool
 	// SendMode 是「运行中发送方式」的草稿值（取值见 config.SendMode*，

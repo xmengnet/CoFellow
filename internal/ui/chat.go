@@ -571,6 +571,9 @@ type ChatApp struct {
 	PowerMgr *powermgr.Manager
 	// KeepAwake 是「保持电脑唤醒」的界面投影，事实在 config.json 的 behavior 段。
 	KeepAwake bool
+	// ShowEditorSessions 是「在任务列表显示编辑器会话」的界面投影，
+	// 事实在 config.json 的 behavior 段。
+	ShowEditorSessions bool
 	// CtrlEnterSend / SendMode 是「消息输入」两项偏好的界面投影。
 	// 事实同样在 config.json；发送链路读它们决定 Enter 的语义。
 	CtrlEnterSend bool
@@ -638,8 +641,8 @@ type ChatApp struct {
 	// 消息操作栏「分支」下拉（当前目录 / 新 worktree）。
 	// 每轮一个按钮，所以用 MsgID 记录是哪条消息的菜单，不能共用一个 bool。
 	// MsgID 是 ChatMessageItem.ID（从 1 开始），0 表示没有打开任何菜单。
-	MessageBranchMenuOpen    bool
-	MessageBranchMenuMsgID   int
+	MessageBranchMenuOpen  bool
+	MessageBranchMenuMsgID int
 	// MessageBranchWorktreeAvailable 是打开菜单时探测的「能否在新 worktree 中分叉」：
 	// 点击时算一次（git 探测约几毫秒），避免每帧每轮都跑 git。
 	MessageBranchWorktreeAvailable bool
@@ -1511,6 +1514,24 @@ const sessionMetaCacheTTL = 500 * time.Millisecond
 //
 // 调用方（View）不得直接查库：SQLite 的 ListSessions 每次都会执行全表
 // SELECT。查询失败时保留上一份快照，侧栏短暂显示旧数据好过整列消失。
+// filterEditorSessions 按设置过滤编辑器（ACP）创建的会话。
+//
+// 默认隐藏：桌面侧栏是「我的任务」，编辑器线程属于编辑器自己的历史。
+// 打开「在任务列表显示编辑器会话」后可以跨端继续同一个对话。
+func (app *ChatApp) filterEditorSessions(list []session.SessionMeta) []session.SessionMeta {
+	if app.ShowEditorSessions {
+		return list
+	}
+	out := make([]session.SessionMeta, 0, len(list))
+	for _, m := range list {
+		if m.Origin == session.OriginACP {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func (app *ChatApp) sessionMetasCached() []session.SessionMeta {
 	app.sessionMetaMu.Lock()
 	if !app.sessionMetaAt.IsZero() && time.Since(app.sessionMetaAt) < sessionMetaCacheTTL {
@@ -1648,6 +1669,9 @@ func (app *ChatApp) View(c *ui.Context) {
 		// 伙伴主会话由「伙伴」区承载，不在普通任务列表里重复出现。
 		// 缓存的是过滤前的原始列表，伙伴过滤仍每帧做，伙伴变化立即生效。
 		sessions = app.filterBuddyCanonical(app.sessionMetasCached())
+		// 编辑器（ACP）创建的线程默认不进任务列表：编辑器每开一个线程就
+		// 建一条会话，混进来会变成噪音。设置里可以打开。
+		sessions = app.filterEditorSessions(sessions)
 	}
 
 	currID := ""
@@ -4315,9 +4339,11 @@ func (app *ChatApp) ApplyExternalConfig(cfg *config.AppConfig) {
 	app.CloseBehavior = cfg.Behavior
 	app.SettingsDraft.CloseAction = cfg.Behavior.CloseAction
 	app.SettingsDraft.KeepAwake = cfg.Behavior.IsKeepAwake()
+	app.SettingsDraft.ShowEditorSessions = cfg.Behavior.IsShowEditorSessions()
 	app.SettingsDraft.CtrlEnterSend = cfg.Behavior.IsCtrlEnterSend()
 	app.SettingsDraft.SendMode = cfg.Behavior.SendMode()
 	app.KeepAwake = cfg.Behavior.IsKeepAwake()
+	app.ShowEditorSessions = cfg.Behavior.IsShowEditorSessions()
 	app.CtrlEnterSend = cfg.Behavior.IsCtrlEnterSend()
 	app.SendMode = cfg.Behavior.SendMode()
 	// 终端 shell 偏好：只影响下一次新建的终端，已在跑的 shell 不重启

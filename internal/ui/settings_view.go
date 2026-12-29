@@ -313,6 +313,7 @@ func (app *ChatApp) renderSettingsGeneral(c *ui.Context, tk *theme.Tokens) {
 
 		app.renderNotificationSettings(c, tk)
 		app.renderKeepAwakeSettings(c, tk)
+		app.renderEditorSessionsSettings(c, tk)
 		app.renderCloseBehaviorSettings(c, tk)
 	})
 

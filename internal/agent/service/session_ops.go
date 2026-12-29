@@ -46,7 +46,27 @@ func (s *Service) CreateSession(_ context.Context, req CreateSessionRequest) (*s
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
+	// 记录来源：编辑器（ACP）创建的会话在桌面侧栏里默认不显示，
+	// 否则每开一个编辑器线程就往任务列表里塞一条。
+	if origin := originOfChannel(req.Channel); origin != "" {
+		sess.Origin = origin
+		if err := s.deps.Store.SaveSession(sess); err != nil {
+			// 来源只是展示维度，写失败不该让建会话失败。
+			return sess, nil
+		}
+	}
 	return sess, nil
+}
+
+// originOfChannel 把创建通道折算成会话来源。
+//
+// 只有编辑器（ACP）需要区分：桌面/CLI/自动化/手机都是「本机用户」的会话，
+// 共用同一个任务列表。
+func originOfChannel(channel string) string {
+	if strings.EqualFold(strings.TrimSpace(channel), "acp") {
+		return "acp"
+	}
+	return ""
 }
 
 // LoadSession 读会话（Snapshot 之外的轻量入口，供 adapter 轮询标题/归档态）。

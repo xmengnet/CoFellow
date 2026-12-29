@@ -157,3 +157,26 @@ func TestChatApp_SidebarModelFor_BuildsPerView(t *testing.T) {
 		t.Fatalf("时间线应包含全部未归档会话（3 条），got %d", len(timeline.timeline))
 	}
 }
+
+// TestFilterEditorSessions 编辑器（ACP）会话默认不进任务列表。
+//
+// 编辑器每开一个线程就建一条会话，混进桌面任务列表会变成噪音。
+// 设置里打开后可以跨端继续同一个对话。
+func TestFilterEditorSessions(t *testing.T) {
+	app := NewChatApp(nil, nil, nil, nil)
+	list := []session.SessionMeta{
+		{ID: "desktop", Title: "桌面任务"},
+		{ID: "editor", Title: "编辑器线程", Origin: session.OriginACP},
+	}
+
+	got := app.filterEditorSessions(list)
+	if len(got) != 1 || got[0].ID != "desktop" {
+		t.Fatalf("默认应只保留桌面会话，实际 %+v", got)
+	}
+
+	app.ShowEditorSessions = true
+	got = app.filterEditorSessions(list)
+	if len(got) != 2 {
+		t.Fatalf("打开设置后应保留全部，实际 %d 条", len(got))
+	}
+}

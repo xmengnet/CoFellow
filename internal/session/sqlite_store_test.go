@@ -772,3 +772,48 @@ func TestSqliteSessionStore_WakeTurnColumnRoundTrip(t *testing.T) {
 		t.Fatal("in-turn synthetic notification must not have WakeTurn")
 	}
 }
+
+// TestSqliteStore_OriginRoundTrip 会话来源要能落盘并读回。
+//
+// 桌面侧栏据此把编辑器（ACP）创建的线程挡在任务列表之外。
+func TestSqliteStore_OriginRoundTrip(t *testing.T) {
+	store, err := NewSqliteSessionStore(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	sess, err := store.CreateSession(".", "编辑器线程")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	sess.Origin = "acp"
+	if err := store.SaveSession(sess); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	loaded, err := store.LoadSession(sess.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if loaded.Origin != "acp" {
+		t.Fatalf("Origin = %q，期望 acp", loaded.Origin)
+	}
+
+	metas, err := store.ListSessions()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	found := false
+	for _, m := range metas {
+		if m.ID == sess.ID {
+			found = true
+			if m.Origin != "acp" {
+				t.Fatalf("SessionMeta.Origin = %q，期望 acp", m.Origin)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("会话不在列表里")
+	}
+}

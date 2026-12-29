@@ -14402,6 +14402,70 @@ func (msgs Messages) SettingsBehaviorKeepAwakeToggle() string {
 	return Catalog.Format(msgs.locale, "settingsBehaviorKeepAwakeToggle", nil)
 }
 
+// SettingsBehaviorShowEditorSessions says "在任务列表显示编辑器会话"
+// in the language the app shows.
+//
+// 行为与工具设置项：是否把编辑器（ACP）创建的会话显示在侧栏任务列表里。
+func SettingsBehaviorShowEditorSessions() string {
+	return In(i18n.Locale()).SettingsBehaviorShowEditorSessions()
+}
+
+// SettingsBehaviorShowEditorSessions says "在任务列表显示编辑器会话"
+// in the language of msgs.
+//
+// 行为与工具设置项：是否把编辑器（ACP）创建的会话显示在侧栏任务列表里。
+func (msgs Messages) SettingsBehaviorShowEditorSessions() string {
+	return Catalog.Format(msgs.locale, "settingsBehaviorShowEditorSessions", nil)
+}
+
+// SettingsBehaviorShowEditorSessionsDescription says "Zed 等编辑器通过 ACP …"
+// in the language the app shows.
+//
+// 行为与工具设置项说明。
+func SettingsBehaviorShowEditorSessionsDescription() string {
+	return In(i18n.Locale()).SettingsBehaviorShowEditorSessionsDescription()
+}
+
+// SettingsBehaviorShowEditorSessionsDescription says "Zed 等编辑器通过 ACP …"
+// in the language of msgs.
+//
+// 行为与工具设置项说明。
+func (msgs Messages) SettingsBehaviorShowEditorSessionsDescription() string {
+	return Catalog.Format(msgs.locale, "settingsBehaviorShowEditorSessionsDescription", nil)
+}
+
+// SettingsBehaviorShowEditorSessionsToggle says "显示编辑器会话"
+// in the language the app shows.
+//
+// 开关的无障碍标签。
+func SettingsBehaviorShowEditorSessionsToggle() string {
+	return In(i18n.Locale()).SettingsBehaviorShowEditorSessionsToggle()
+}
+
+// SettingsBehaviorShowEditorSessionsToggle says "显示编辑器会话"
+// in the language of msgs.
+//
+// 开关的无障碍标签。
+func (msgs Messages) SettingsBehaviorShowEditorSessionsToggle() string {
+	return Catalog.Format(msgs.locale, "settingsBehaviorShowEditorSessionsToggle", nil)
+}
+
+// SettingsBehaviorEditorSessionsGroup says "任务列表"
+// in the language the app shows.
+//
+// 行为与工具设置分组：任务列表的显示范围。
+func SettingsBehaviorEditorSessionsGroup() string {
+	return In(i18n.Locale()).SettingsBehaviorEditorSessionsGroup()
+}
+
+// SettingsBehaviorEditorSessionsGroup says "任务列表"
+// in the language of msgs.
+//
+// 行为与工具设置分组：任务列表的显示范围。
+func (msgs Messages) SettingsBehaviorEditorSessionsGroup() string {
+	return Catalog.Format(msgs.locale, "settingsBehaviorEditorSessionsGroup", nil)
+}
+
 // SettingsBehaviorComposerGroup says "消息输入"
 // in the language the app shows.
 //

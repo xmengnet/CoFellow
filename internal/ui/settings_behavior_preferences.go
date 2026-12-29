@@ -281,6 +281,42 @@ func (app *ChatApp) renderKeepAwakeSettings(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
+// renderEditorSessionsSettings 「任务列表」分组：是否显示编辑器（ACP）会话。
+func (app *ChatApp) renderEditorSessionsSettings(c *ui.Context, tk *theme.Tokens) {
+	app.mu.Lock()
+	on := app.SettingsDraft.ShowEditorSessions
+	app.mu.Unlock()
+
+	settingsCardGroup(c, tk, locales.SettingsBehaviorEditorSessionsGroup(), "", func() {
+		settingsCardRow(c, locales.SettingsBehaviorShowEditorSessions(),
+			locales.SettingsBehaviorShowEditorSessionsDescription(), func() {
+				settingsToggle(c, tk, on, locales.SettingsBehaviorShowEditorSessionsToggle(), func() {
+					app.SetShowEditorSessions(!on)
+				})
+			})
+	})
+}
+
+// SetShowEditorSessions 切换「在任务列表显示编辑器会话」并落盘。
+func (app *ChatApp) SetShowEditorSessions(enabled bool) {
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		cfg = config.DefaultConfig()
+	}
+	on := enabled
+	cfg.Behavior.ShowEditorSessions = &on
+	if err := config.SaveConfig(cfg); err != nil {
+		app.toast(feedback.ToastError, locales.SettingsBehaviorSaveKeepAwakeFailed(), err.Error())
+		return
+	}
+	app.mu.Lock()
+	app.ShowEditorSessions = enabled
+	app.SettingsDraft.ShowEditorSessions = enabled
+	app.mu.Unlock()
+	// 侧栏列表在下一帧按新设置重建（会话元数据缓存不受影响）。
+	app.dispatchUI(func() {})
+}
+
 // renderComposerSettings 「消息输入」分组。
 func (app *ChatApp) renderComposerSettings(c *ui.Context, tk *theme.Tokens) {
 	app.mu.Lock()

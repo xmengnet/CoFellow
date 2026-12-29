@@ -260,6 +260,9 @@ func (s *SqliteSessionStore) initSchema() error {
 		// 辅助侧栏对话：task_type 区分普通任务与 selection_side_chat，
 		// fork_boundary_count 记录继承自父会话的历史条数（UI 只展示边界之后的部分）。
 		"ALTER TABLE sessions ADD COLUMN task_type TEXT NOT NULL DEFAULT ''",
+		// 会话来源：空值 = 本机桌面/CLI/自动化，"acp" = 编辑器通过 ACP 创建。
+		// 桌面侧栏据此把编辑器线程挡在任务列表之外（旧库补空值即「本机」）。
+		"ALTER TABLE sessions ADD COLUMN origin TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE sessions ADD COLUMN fork_boundary_count INTEGER NOT NULL DEFAULT 0",
 		// 子智能体子会话：task_type=subagent 时记录 agent_id / 类型 / 派生它的工具调用 ID。
 		// 三条都是查询与反查用的索引字段，旧库补空值即可，不参与历史消息读取。
@@ -413,8 +416,9 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		usage_json, last_breakdown_json, active_context_json, compact_boundary_json,
 		provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
 		task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-		subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids,
+		origin
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		title = excluded.title,
 		title_source = excluded.title_source,
@@ -445,7 +449,8 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		subagent_type = excluded.subagent_type,
 		parent_tool_call_id = excluded.parent_tool_call_id,
 		subagent_status = excluded.subagent_status,
-		knowledge_base_ids = excluded.knowledge_base_ids;
+		knowledge_base_ids = excluded.knowledge_base_ids,
+		origin = excluded.origin;
 	`
 	_, err = tx.Exec(
 		upsertSessionSQL,
@@ -481,6 +486,7 @@ func (s *SqliteSessionStore) SaveSession(sess *Session) error {
 		sess.ParentToolCallID,
 		sess.SubagentStatus,
 		strings.Join(sess.KnowledgeBaseIDs, ","),
+		sess.Origin,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to upsert session row: %w", err)
@@ -600,7 +606,8 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
        active_context_json, compact_boundary_json,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, fork_boundary_count, project_root, worktree_root, worktree_log,
-       subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status, knowledge_base_ids,
+       origin
 	FROM sessions WHERE id = ?;
 	`
 	row := s.db.QueryRow(querySessionSQL, id)
@@ -652,6 +659,7 @@ func (s *SqliteSessionStore) LoadSession(id string) (*Session, error) {
 		&sess.ParentToolCallID,
 		&sess.SubagentStatus,
 		&knowledgeBaseIDs,
+		&sess.Origin,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -829,7 +837,7 @@ func (s *SqliteSessionStore) listSessions(filter sessionListFilter) ([]SessionMe
        pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, project_root, worktree_root,
-       subagent_id, subagent_type, parent_tool_call_id, subagent_status
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status, origin
 	FROM sessions
 	ORDER BY pinned DESC, updated_at DESC;
 	`
@@ -898,6 +906,7 @@ func scanSessionMeta(row sessionMetaScanner) (SessionMeta, error) {
 		&m.SubagentType,
 		&m.ParentToolCallID,
 		&m.SubagentStatus,
+		&m.Origin,
 	); err != nil {
 		return SessionMeta{}, fmt.Errorf("scan session meta: %w", err)
 	}
@@ -1215,7 +1224,7 @@ func (s *SqliteSessionStore) ListSubagentSessions(parentSessionID string) ([]Ses
        pinned, unread, archived, message_count, created_at, updated_at,
        provider_id, model_id, reasoning_level, permission_mode, plan_enabled,
        task_type, project_root, worktree_root,
-       subagent_id, subagent_type, parent_tool_call_id, subagent_status
+       subagent_id, subagent_type, parent_tool_call_id, subagent_status, origin
 	FROM sessions
 	WHERE task_type = ? AND parent_session_id = ?
 	ORDER BY created_at ASC;

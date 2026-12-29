@@ -3054,5 +3054,21 @@
   "compactionNoticeInterrupted": "Context compaction was interrupted.",
   "@compactionNoticeInterrupted": {},
   "compactionNoticeMicro": "Cleared older tool outputs to save context.",
-  "@compactionNoticeMicro": {}
+  "@compactionNoticeMicro": {},
+  "settingsBehaviorShowEditorSessions": "Show editor sessions in the task list",
+  "@settingsBehaviorShowEditorSessions": {
+    "description": "Behavior setting: whether sessions created by editors over ACP appear in the sidebar task list."
+  },
+  "settingsBehaviorShowEditorSessionsDescription": "Sessions created by editors such as Zed over ACP are hidden from the task list by default — every editor thread creates one, which would flood the list. Turn this on to continue the same conversation across surfaces.",
+  "@settingsBehaviorShowEditorSessionsDescription": {
+    "description": "Behavior setting description."
+  },
+  "settingsBehaviorShowEditorSessionsToggle": "Show editor sessions",
+  "@settingsBehaviorShowEditorSessionsToggle": {
+    "description": "Accessibility label for the toggle."
+  },
+  "settingsBehaviorEditorSessionsGroup": "Task list",
+  "@settingsBehaviorEditorSessionsGroup": {
+    "description": "Behavior settings group: what the task list shows."
+  }
 }

@@ -856,6 +856,11 @@ type BehaviorConfig struct {
 	// 为什么默认按需：开几个官方插件就能让工具面涨到 80+，每轮 schema
 	// 都要付一遍 token，且这些工具在一个会话里通常只用一两个。
 	ToolLoading string `json:"toolLoading,omitempty"`
+	// ShowEditorSessions 决定桌面侧栏是否显示编辑器（ACP）创建的会话。
+	//
+	// 默认 false：编辑器每开一个线程就建一条会话，混进任务列表会变成噪音。
+	// 打开后可以跨端继续同一个对话。
+	ShowEditorSessions *bool `json:"showEditorSessions,omitempty"`
 	// ReplyLanguage 是 Agent 回复语言（自由文本，例如「简体中文」「English」）。
 	// 留空表示跟随对话语言。它不进 system prompt，而是在值变化时以一条
 	// 尾部公告下发，避免破坏前缀缓存（对齐原版 ZCode 的 language 附件）。
@@ -1065,6 +1070,12 @@ func (b BehaviorConfig) IsUnset() bool { return b.CloseAction == CloseActionUnse
 
 // IsKeepAwake 报告是否要保持电脑唤醒；缺失字段按关闭处理（不改动系统电源行为）。
 func (b BehaviorConfig) IsKeepAwake() bool { return b.KeepAwake != nil && *b.KeepAwake }
+
+// IsShowEditorSessions 报告桌面侧栏是否显示编辑器（ACP）创建的会话。
+// 缺失字段按关闭处理：编辑器线程默认不进任务列表。
+func (b BehaviorConfig) IsShowEditorSessions() bool {
+	return b.ShowEditorSessions != nil && *b.ShowEditorSessions
+}
 
 // IsCtrlEnterSend 报告是否用 Ctrl/Cmd+Enter 发送；缺失字段按关闭处理
 // （Enter 仍是发送键，与既有用户习惯一致）。

@@ -4727,6 +4727,22 @@
   "@settingsBehaviorKeepAwakeToggle": {
     "description": "保持电脑唤醒开关的无障碍标题。"
   },
+  "settingsBehaviorShowEditorSessions": "在任务列表显示编辑器会话",
+  "@settingsBehaviorShowEditorSessions": {
+    "description": "行为与工具设置项：是否把编辑器（ACP）创建的会话显示在侧栏任务列表里。"
+  },
+  "settingsBehaviorShowEditorSessionsDescription": "Zed 等编辑器通过 ACP 创建的会话默认不进任务列表——编辑器每开一个线程就建一条会话，混进来会占满列表。开启后可以跨端继续同一个对话。",
+  "@settingsBehaviorShowEditorSessionsDescription": {
+    "description": "行为与工具设置项说明。"
+  },
+  "settingsBehaviorShowEditorSessionsToggle": "显示编辑器会话",
+  "@settingsBehaviorShowEditorSessionsToggle": {
+    "description": "开关的无障碍标签。"
+  },
+  "settingsBehaviorEditorSessionsGroup": "任务列表",
+  "@settingsBehaviorEditorSessionsGroup": {
+    "description": "行为与工具设置分组：任务列表的显示范围。"
+  },
   "settingsBehaviorComposerGroup": "消息输入",
   "@settingsBehaviorComposerGroup": {
     "description": "行为与工具设置页的消息输入分组标题。"

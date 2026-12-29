@@ -29,6 +29,13 @@ type Session struct {
 	// TaskType 区分普通任务与辅助会话（辅助侧栏对话 / 子智能体）。
 	// 空值与 "interactive" 都按普通任务处理：旧数据没有该字段时不受影响。
 	TaskType string `json:"taskType,omitempty"`
+	// Origin 记录会话由哪个客户端创建：空值 = 本机桌面/CLI/自动化，
+	// "acp" = 编辑器（Zed 等）通过 ACP 创建。
+	//
+	// 为什么需要：桌面侧栏与编辑器共用同一个会话库，编辑器每开一个线程
+	// 就建一条会话，混进桌面任务列表会变成噪音。侧栏据此过滤/分组。
+	// 旧数据没有该字段时按「本机」处理。
+	Origin string `json:"origin,omitempty"`
 	// SubagentID / SubagentType / ParentToolCallID 只在 TaskType=subagent 时有值，
 	// 用来把「一条子会话」反查回派生它的那次 Agent 工具调用。
 	//
@@ -99,6 +106,11 @@ type Session struct {
 	PlanEnabled    *bool  `json:"planEnabled,omitempty"`
 }
 
+// OriginACP 标记「由编辑器通过 ACP 创建」的会话。
+//
+// 桌面侧栏默认不显示这类会话（见 config.BehaviorConfig.ShowEditorSessions）。
+const OriginACP = "acp"
+
 // 会话标题来源取值（对齐原版 titleSource 语义）。
 const (
 	// TitleSourceDefault 表示占位标题（如 New Task），可被首条输入或模型覆盖。
@@ -136,6 +148,8 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parentSessionId,omitempty"`
 	// TaskType 与 Session.TaskType 同义：侧栏据此过滤辅助侧栏对话。
 	TaskType string `json:"taskType,omitempty"`
+	// Origin 与 Session.Origin 同义：空值 = 本机，acp = 编辑器。
+	Origin string `json:"origin,omitempty"`
 	// Subagent 身份（TaskType=subagent 时有值）：工具卡靠 SubagentID 反查子会话。
 	SubagentID       string `json:"subagentId,omitempty"`
 	SubagentType     string `json:"subagentType,omitempty"`
