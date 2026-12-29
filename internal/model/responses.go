@@ -678,6 +678,11 @@ func (c *responsesClient) buildRequestBody(ctx context.Context, messages []types
 	cfg := c.cfg
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	messages = projectHistoryMessages(messages, cfg)
+	// 媒体预算：token 压缩管不住 base64 体积，超预算的历史图片降级成占位符。
+	messages, err := projectMediaBudget(messages, DefaultRequestMediaBudgetBytes)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]responsesInputItem, 0, len(messages))
 	// 服务端内置工具（web_search_call 等）由上游执行，客户端没有对应的
 	// function 定义；把它们的调用与结果回放成 function_call/function_call_output

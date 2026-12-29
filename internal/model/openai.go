@@ -673,6 +673,11 @@ func (c *Client) buildRequestBody(ctx context.Context, messages []types.ModelMes
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	// 放在协议转换之前，所有调用方（主轮、摘要、记忆提炼）共享同一套规则。
 	messages = projectHistoryMessages(messages, cfg)
+	// 媒体预算：token 压缩管不住 base64 体积，超预算的历史图片降级成占位符。
+	messages, err := projectMediaBudget(messages, DefaultRequestMediaBudgetBytes)
+	if err != nil {
+		return nil, err
+	}
 	// 服务端内置工具由上游执行，客户端没有对应 function 定义：
 	// 把调用或结果回放成 tool_calls / tool 消息会被上游拒绝。
 	providerExecuted := providerExecutedCallIDs(messages)

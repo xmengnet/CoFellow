@@ -379,6 +379,11 @@ func (c *AnthropicClient) buildRequestBody(ctx context.Context, messages []types
 	// 请求投影：失败轮/空推理/跨轮/跨模型的历史 reasoning 在这里被剥掉。
 	// Anthropic 当前不回放 reasoning，但失败轮与空消息同样不能进入请求。
 	messages = projectHistoryMessages(messages, c.cfg)
+	// 媒体预算：token 压缩管不住 base64 体积，超预算的历史图片降级成占位符。
+	messages, err := projectMediaBudget(messages, DefaultRequestMediaBudgetBytes)
+	if err != nil {
+		return nil, err
+	}
 	var anthropicMsgs []anthropicMessage
 	var systemText strings.Builder
 
