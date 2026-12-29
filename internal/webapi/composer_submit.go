@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"liyp.cc/cofellow/internal/core/types"
 	"liyp.cc/cofellow/internal/plugin"
 	"liyp.cc/cofellow/internal/skills"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 移动端没有桌面 UI 的发送侧展开，因此 webapi 在提交前完成同样的语义：
@@ -27,6 +29,18 @@ const (
 	composerMaxImageBytes  = 8 << 20   // 8MB
 	composerMaxTextBytes   = 256 << 10 // 256KB
 )
+
+// prepareComposerImage 把上传/提及的图片压到模型预算内（对齐原版 prepareImageDataUrl）。
+//
+// 与桌面附件同一套预算：只限尺寸（最长边 2000）与字节数（5MB base64），不查 token。
+// 压缩发生在消息落盘之前，压缩后的字节才是之后每轮真正重传的内容。
+func prepareComposerImage(raw []byte, mediaType string) ([]byte, string, error) {
+	prepared, err := tools.PrepareImageForModelWithBudget(context.Background(), raw, mediaType, tools.AttachmentImageBudget())
+	if err != nil {
+		return nil, "", err
+	}
+	return prepared.Data, prepared.MediaType, nil
+}
 
 // composerAppCommands 是必须由客户端执行的本地命令；服务端没有 UI 可操作，
 // 收到时直接报错，避免把 `/new` 当成正文发给模型。
@@ -206,6 +220,10 @@ func resolveComposerMentions(workspace, prompt string) []composerMentionAttachme
 			if item.MimeType == "" {
 				item.MimeType = http.DetectContentType(data)
 			}
+			data, item.MimeType, err = prepareComposerImage(data, item.MimeType)
+			if err != nil {
+				continue
+			}
 			item.DataURL = "data:" + item.MimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
 			out = append(out, item)
 			continue
@@ -267,9 +285,22 @@ func buildComposerContent(
 				Name:      a.Name,
 				URI:       a.Path,
 			}
+			inlined := false
 			if a.Path != "" {
-				if data, err := os.ReadFile(a.Path); err == nil && len(data) <= 4*1024*1024 {
-					block.DataURL = fmt.Sprintf("data:%s;base64,%s", a.MimeType, base64.StdEncoding.EncodeToString(data))
+				if data, err := os.ReadFile(a.Path); err == nil && len(data) <= composerMaxImageBytes {
+					if prepared, preparedType, perr := prepareComposerImage(data, a.MimeType); perr == nil {
+						block.MediaType = preparedType
+						block.DataURL = fmt.Sprintf("data:%s;base64,%s", preparedType, base64.StdEncoding.EncodeToString(prepared))
+						inlined = true
+					}
+				}
+			}
+			if !inlined {
+				// 解不开或读不到的图不能以空 data URL 发给模型：降级成文本占位
+				// （对齐原版 resolvedPlaceholderAttachment），否则整条请求会被上游拒收。
+				block = types.ContentBlock{
+					Type: types.BlockText,
+					Text: fmt.Sprintf("[Attached %s: %s]（图片无法内联，已省略）", a.MimeType, a.Name),
 				}
 			}
 			blocks = append(blocks, block)

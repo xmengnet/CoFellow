@@ -9,6 +9,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+
+	"golang.org/x/image/bmp"
 )
 
 // encodeTestPNG 造一张指定尺寸的 PNG，带随机噪点。
@@ -84,7 +86,7 @@ func TestPrepareImageForModel_DownscalesOversizedDimension(t *testing.T) {
 	if prepared.Width != 2*prepared.Height {
 		t.Errorf("缩放未保持比例: %dx%d", prepared.Width, prepared.Height)
 	}
-	if !fitsImageBudget(len(prepared.Data), readImageBudget()) {
+	if !fitsImageBudget(len(prepared.Data), ReadImageBudget()) {
 		t.Errorf("结果 %d 字节不在模型预算内", len(prepared.Data))
 	}
 	if prepared.OriginalWidth != 2600 || prepared.OriginalHeight != 1300 {
@@ -98,7 +100,7 @@ func TestPrepareImageForModel_DownscalesOversizedDimension(t *testing.T) {
 // 这正是「截图尺寸合规但模型仍拒绝」的场景，压缩阶梯必须把它降下来。
 func TestPrepareImageForModel_CompressesOversizedBytes(t *testing.T) {
 	raw := encodeTestPNG(t, 1400, 1400, true)
-	if fitsImageBudget(len(raw), readImageBudget()) {
+	if fitsImageBudget(len(raw), ReadImageBudget()) {
 		t.Skipf("这张测试图只有 %d 字节，构造不出超预算场景", len(raw))
 	}
 
@@ -106,7 +108,7 @@ func TestPrepareImageForModel_CompressesOversizedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareImageForModel: %v", err)
 	}
-	if !fitsImageBudget(len(prepared.Data), readImageBudget()) {
+	if !fitsImageBudget(len(prepared.Data), ReadImageBudget()) {
 		t.Fatalf("压缩后 %d 字节仍在预算外（原 %d）", len(prepared.Data), len(raw))
 	}
 	if !prepared.Compressed {
@@ -157,7 +159,7 @@ func TestPrepareImageForModel_RejectsOversizedInput(t *testing.T) {
 // 三条预算里最小的是「base64 * 0.125 <= 25000」≈ 200KB 字符 ⇒ raw ≈ 150KB，
 // 远小于 3.75MB 的 raw 上限。如果实现只看 raw 大小，发给模型的图会超 token。
 func TestFitsImageBudget_TokenCapIsBinding(t *testing.T) {
-	budget := readImageBudget()
+	budget := ReadImageBudget()
 	// raw = 200KB：base64 ≈ 273KB，token ≈ 34k > 25k，必须判为超预算。
 	if fitsImageBudget(200*1024, budget) {
 		t.Error("200KB 的图应超 token 预算")
@@ -208,5 +210,57 @@ func TestPrepareImageForModel_JPEGSource(t *testing.T) {
 	}
 	if prepared.MediaType != "image/jpeg" {
 		t.Errorf("mediaType = %q, want image/jpeg", prepared.MediaType)
+	}
+}
+
+// 附件预算不查 token：一张 300×300 的噪点图 base64 后约 480KB（≈60K token），
+// 超过 Read 的 25K token 预算，但远在附件的 5MB base64 预算内。
+// 附件路径必须原样透传（截图里的文字不能被压糊），Read 路径则必须压缩。
+func TestPrepareImageForModelWithBudget_AttachmentSkipsTokenCap(t *testing.T) {
+	raw := encodeTestPNG(t, 300, 300, true)
+
+	attachment, err := PrepareImageForModelWithBudget(context.Background(), raw, "image/png", AttachmentImageBudget())
+	if err != nil {
+		t.Fatalf("attachment budget: %v", err)
+	}
+	if attachment.Strategy != "original" {
+		t.Errorf("attachment strategy = %q, want original", attachment.Strategy)
+	}
+	if !bytes.Equal(attachment.Data, raw) {
+		t.Error("附件预算内的小图必须原样透传")
+	}
+
+	read, err := PrepareImageForModel(context.Background(), raw, "image/png")
+	if err != nil {
+		t.Fatalf("read budget: %v", err)
+	}
+	if read.Strategy == "original" {
+		t.Error("Read 预算应因 token 上限触发压缩")
+	}
+	if len(read.Data) >= len(raw) {
+		t.Errorf("Read 压缩后应更小: %d >= %d", len(read.Data), len(raw))
+	}
+}
+
+// BMP 附件必须能解码并转码成 PNG/JPEG：模型端点不接受 image/bmp。
+// 原版 jimp 能读 BMP，这里靠 x/image/bmp 注册解码器保持同等能力。
+func TestPrepareImageForModelWithBudget_TranscodesBMP(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 32, 24))
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 32; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 8), G: uint8(y * 10), B: 128, A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := bmp.Encode(&out, img); err != nil {
+		t.Fatalf("bmp encode: %v", err)
+	}
+
+	prepared, err := PrepareImageForModelWithBudget(context.Background(), out.Bytes(), "image/bmp", AttachmentImageBudget())
+	if err != nil {
+		t.Fatalf("PrepareImageForModelWithBudget: %v", err)
+	}
+	if prepared.MediaType != "image/png" && prepared.MediaType != "image/jpeg" {
+		t.Fatalf("mediaType = %q, want png or jpeg", prepared.MediaType)
 	}
 }

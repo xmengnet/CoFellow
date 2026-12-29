@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -101,10 +102,16 @@ func TestWebServer_Submit_WithAttachments(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	// 创建测试图片文件
+	// 创建测试图片文件：必须是真 PNG，附件路径会先解码再压到模型预算内。
 	tmpDir := t.TempDir()
 	imgPath := filepath.Join(tmpDir, "test.png")
-	_ = os.WriteFile(imgPath, []byte("fake-png-binary-data"), 0644)
+	pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatalf("decode fixture png: %v", err)
+	}
+	if err := os.WriteFile(imgPath, pngBytes, 0644); err != nil {
+		t.Fatalf("write fixture png: %v", err)
+	}
 
 	sess, err := server.store.CreateSession("/tmp/ws", "测试多模态")
 	if err != nil {

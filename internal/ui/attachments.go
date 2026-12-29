@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"liyp.cc/cofellow/internal/composer"
 	"liyp.cc/cofellow/internal/core/types"
+	"liyp.cc/cofellow/internal/tools"
 )
 
 // 附件上限：防止把超大文件塞进请求体或会话 JSON。
@@ -98,6 +100,10 @@ func loadAttachment(path string) (*Attachment, error) {
 		if err != nil {
 			return nil, err
 		}
+		data, mediaType, err = prepareAttachmentImage(data, mediaType)
+		if err != nil {
+			return nil, fmt.Errorf("image %s: %w", name, err)
+		}
 		return &Attachment{
 			ID:        abs,
 			Path:      abs,
@@ -150,6 +156,12 @@ func loadPastedImage(data []byte) (*Attachment, error) {
 	if !strings.HasPrefix(mediaType, "image/") {
 		mediaType = "image/png"
 	}
+	originalSize := len(data)
+	prepared, preparedType, err := prepareAttachmentImage(data, mediaType)
+	if err != nil {
+		return nil, fmt.Errorf("clipboard image: %w", err)
+	}
+	data, mediaType = prepared, preparedType
 	sum := sha1.Sum(data)
 	return &Attachment{
 		ID:        fmt.Sprintf("clipboard-%x", sum[:8]),
@@ -157,9 +169,22 @@ func loadPastedImage(data []byte) (*Attachment, error) {
 		Name:      "clipboard.png",
 		MediaType: mediaType,
 		Kind:      AttachmentImage,
-		Size:      int64(len(data)),
+		Size:      int64(originalSize),
 		DataURL:   "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data),
 	}, nil
+}
+
+// prepareAttachmentImage 把附件图片压到模型预算内（对齐原版 prepareImageDataUrl）。
+//
+// 为什么在「加载附件」这一步做而不是发送前：附件 DataURL 会持久化进会话 JSON，
+// 压缩后的字节才是之后每一轮真正重传的内容。放在发送前等于每轮都压一遍，
+// 既浪费 CPU，也救不了已经落盘的大图。
+func prepareAttachmentImage(raw []byte, mediaType string) ([]byte, string, error) {
+	prepared, err := tools.PrepareImageForModelWithBudget(context.Background(), raw, mediaType, tools.AttachmentImageBudget())
+	if err != nil {
+		return nil, "", err
+	}
+	return prepared.Data, prepared.MediaType, nil
 }
 
 func mediaTypeByExt(path string) string {

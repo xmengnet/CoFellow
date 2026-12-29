@@ -3460,6 +3460,12 @@ func buildToolImageMessage(toolName string, artifacts []types.ToolArtifact) (typ
 		if mediaType == "" {
 			mediaType = "image/png"
 		}
+		// 回灌前压到模型预算内（对齐原版 bash 图片输出的 resizeToFit 2000px）。
+		// 产物原图仍留在工具卡里，模型看到的是压缩版；不压的话一张 4K 截图
+		// 会随之后每一步重传，长会话上传量直接翻几倍。
+		if prepared, perr := tools.PrepareImageForModelWithBudget(context.Background(), raw, mediaType, tools.AttachmentImageBudget()); perr == nil {
+			raw, mediaType = prepared.Data, prepared.MediaType
+		}
 		label := strings.TrimSpace(artifact.Label)
 		if label == "" {
 			label = strings.TrimSpace(artifact.Name)

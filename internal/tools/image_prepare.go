@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	_ "golang.org/x/image/bmp" // 注册 BMP 解码：附件允许 .bmp，需转码成 PNG/JPEG
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // 注册 WebP 解码（read 支持 webp 输入）
 )
@@ -77,32 +78,53 @@ type PreparedImage struct {
 	Compressed      bool
 }
 
-type imageBudget struct {
-	maxBase64Bytes     int
-	maxRawBytes        int
-	maxTokens          int
-	tokenToBase64Ratio float64
+// ImageBudget 是单张图片的模型预算。
+//
+// 三条预算分别对应三种失败模式：请求体过大（base64）、模型侧内存峰值（raw）、
+// 上下文 token 超限（tokens）。MaxTokens 为 0 表示不查 token 预算——附件路径
+// 就是这样（原版 prepareImageDataUrl 只传 base64/raw/尺寸，不传 maxTokens）。
+type ImageBudget struct {
+	MaxBase64Bytes     int
+	MaxRawBytes        int
+	MaxDimension       int
+	MaxTokens          int
+	TokenToBase64Ratio float64
 }
 
-func readImageBudget() imageBudget {
-	return imageBudget{
-		maxBase64Bytes:     ReadImageMaxBase64Bytes,
-		maxRawBytes:        ReadImageTargetBytes,
-		maxTokens:          ReadImageMaxTokens,
-		tokenToBase64Ratio: ReadImageTokenToBase64Ratio,
+// ReadImageBudget 是 Read 工具的预算：三条全查，token 通常是最紧的一条。
+func ReadImageBudget() ImageBudget {
+	return ImageBudget{
+		MaxBase64Bytes:     ReadImageMaxBase64Bytes,
+		MaxRawBytes:        ReadImageTargetBytes,
+		MaxDimension:       ReadImageMaxDimension,
+		MaxTokens:          ReadImageMaxTokens,
+		TokenToBase64Ratio: ReadImageTokenToBase64Ratio,
+	}
+}
+
+// AttachmentImageBudget 是用户附件与工具产物图片的预算。
+//
+// 对齐原版 prepareImageDataUrl：只限制尺寸与字节数，不查 token。附件是用户
+// 主动提供的输入，按 token 预算压到 200KB 会让截图里的文字不可读；原版同样
+// 允许附件到 5MB base64，靠请求级媒体预算（40MiB）兜住总量。
+func AttachmentImageBudget() ImageBudget {
+	return ImageBudget{
+		MaxBase64Bytes: ReadImageMaxBase64Bytes,
+		MaxRawBytes:    ReadImageTargetBytes,
+		MaxDimension:   ReadImageMaxDimension,
 	}
 }
 
 // fitsImageBudget 判断图片字节数是否同时满足三条预算；对齐原版 fitsImageBudget。
-func fitsImageBudget(rawBytes int, b imageBudget) bool {
+func fitsImageBudget(rawBytes int, b ImageBudget) bool {
 	base64Bytes := (rawBytes + 2) / 3 * 4
-	if rawBytes > b.maxRawBytes {
+	if rawBytes > b.MaxRawBytes {
 		return false
 	}
-	if base64Bytes > b.maxBase64Bytes {
+	if base64Bytes > b.MaxBase64Bytes {
 		return false
 	}
-	if b.maxTokens > 0 && int(math.Ceil(float64(base64Bytes)*b.tokenToBase64Ratio)) > b.maxTokens {
+	if b.MaxTokens > 0 && int(math.Ceil(float64(base64Bytes)*b.TokenToBase64Ratio)) > b.MaxTokens {
 		return false
 	}
 	return true
@@ -135,7 +157,7 @@ func NormalizeImageMediaType(mediaType string) string {
 	switch value {
 	case "image/jpg", "image/pjpeg":
 		return "image/jpeg"
-	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
 		return value
 	}
 	return ""
@@ -150,7 +172,7 @@ func DetectImageMediaType(raw []byte) string {
 		return "image/webp"
 	}
 	switch detected := http.DetectContentType(raw); detected {
-	case "image/png", "image/jpeg", "image/gif":
+	case "image/png", "image/jpeg", "image/gif", "image/bmp":
 		return detected
 	}
 	return ""
@@ -167,6 +189,14 @@ func DetectImageMediaType(raw []byte) string {
 //  6. 激进兜底：最长边 1000→200、质量 20；
 //  7. 仍不达标 → 报错（宁可让模型知道图放不下，也不发一张会被上游拒的图）。
 func PrepareImageForModel(ctx context.Context, raw []byte, declaredMediaType string) (PreparedImage, error) {
+	return PrepareImageForModelWithBudget(ctx, raw, declaredMediaType, ReadImageBudget())
+}
+
+// PrepareImageForModelWithBudget 用指定预算执行同一套压缩阶梯。
+//
+// 附件路径（用户上传、@ 提及、工具产物回灌）用 AttachmentImageBudget：
+// 只限尺寸与字节数，不查 token。Read 工具用 ReadImageBudget，三条全查。
+func PrepareImageForModelWithBudget(ctx context.Context, raw []byte, declaredMediaType string, budget ImageBudget) (PreparedImage, error) {
 	if err := ctx.Err(); err != nil {
 		return PreparedImage{}, err
 	}
@@ -175,6 +205,9 @@ func PrepareImageForModel(ctx context.Context, raw []byte, declaredMediaType str
 	}
 	if len(raw) > ReadImageMaxInputBytes {
 		return PreparedImage{}, fmt.Errorf("image is %s, over the %d MB read limit", formatByteSize(len(raw)), ReadImageMaxInputBytes>>20)
+	}
+	if budget.MaxDimension <= 0 {
+		budget.MaxDimension = ReadImageMaxDimension
 	}
 
 	detected := DetectImageMediaType(raw)
@@ -199,8 +232,6 @@ func PrepareImageForModel(ctx context.Context, raw []byte, declaredMediaType str
 		return PreparedImage{}, fmt.Errorf("image is %dx%d, over the %d megapixel decode limit", cfg.Width, cfg.Height, maxImagePixels/1_000_000)
 	}
 
-	budget := readImageBudget()
-
 	// WebP 不转码（与 jimp 适配器一致）：x/image/webp 只有解码器，
 	// 没有编码器。超预算时只能拒绝，不能假装压缩过。
 	if sourceMediaType == "image/webp" {
@@ -217,7 +248,10 @@ func PrepareImageForModel(ctx context.Context, raw []byte, declaredMediaType str
 	originalWidth := img.Bounds().Dx()
 	originalHeight := img.Bounds().Dy()
 
-	if originalWidth <= ReadImageMaxDimension && originalHeight <= ReadImageMaxDimension &&
+	// 只有模型端点接受的四种格式才能原样透传。BMP 等能解码但上游不认的格式
+	// 必须重编码：原版把 BMP 标成 image/png 直接发出去，会被 provider 拒收。
+	if modelAcceptsImageMediaType(sourceMediaType) &&
+		originalWidth <= budget.MaxDimension && originalHeight <= budget.MaxDimension &&
 		fitsImageBudget(len(raw), budget) {
 		return newPreparedImage(raw, sourceMediaType, sourceMediaType, "original", raw, originalWidth, originalHeight, originalWidth, originalHeight), nil
 	}
@@ -259,8 +293,8 @@ func newPreparedImage(data []byte, mediaType, sourceMediaType, strategy string, 
 	}
 }
 
-func findFittingCandidate(ctx context.Context, img image.Image, sourceMediaType string, budget imageBudget) (preparedCandidate, bool) {
-	maxDim := ReadImageMaxDimension
+func findFittingCandidate(ctx context.Context, img image.Image, sourceMediaType string, budget ImageBudget) (preparedCandidate, bool) {
+	maxDim := budget.MaxDimension
 	withinDimensions := longestEdge(img) <= maxDim
 	// PNG 原尺寸优化失败后不再每档重试 PNG：大尺寸 JPEG 尚可满足预算时，
 	// 先命中低分辨率 PNG 会让模型看到更模糊的图（对齐原版注释）。
@@ -322,7 +356,7 @@ func findFittingCandidate(ctx context.Context, img image.Image, sourceMediaType 
 	return preparedCandidate{}, false
 }
 
-func formatPreservingCandidate(img image.Image, mediaType string, budget imageBudget) (preparedCandidate, bool) {
+func formatPreservingCandidate(img image.Image, mediaType string, budget ImageBudget) (preparedCandidate, bool) {
 	switch mediaType {
 	case "image/png":
 		return fitCandidate(func() (preparedCandidate, error) {
@@ -338,7 +372,7 @@ func formatPreservingCandidate(img image.Image, mediaType string, budget imageBu
 	return preparedCandidate{}, false
 }
 
-func jpegQualityCandidate(img image.Image, budget imageBudget) (preparedCandidate, bool) {
+func jpegQualityCandidate(img image.Image, budget ImageBudget) (preparedCandidate, bool) {
 	for _, quality := range jpegQualitySteps {
 		if c, ok := fitCandidate(func() (preparedCandidate, error) {
 			return encodeJPEGCandidate(img, quality, "jpeg-quality")
@@ -351,7 +385,7 @@ func jpegQualityCandidate(img image.Image, budget imageBudget) (preparedCandidat
 
 // fitCandidate 惰性编码再判预算：编码是阶梯里最贵的一步，
 // 只有当前档位的结果需要保留时才编码——不做「先全部编好再挑」。
-func fitCandidate(encode func() (preparedCandidate, error), budget imageBudget) (preparedCandidate, bool) {
+func fitCandidate(encode func() (preparedCandidate, error), budget ImageBudget) (preparedCandidate, bool) {
 	c, err := encode()
 	if err != nil || len(c.data) == 0 || !fitsImageBudget(len(c.data), budget) {
 		return preparedCandidate{}, false
@@ -443,4 +477,16 @@ func formatByteSize(size int) string {
 	default:
 		return fmt.Sprintf("%d B", size)
 	}
+}
+
+// modelAcceptsImageMediaType 报告模型端点是否接受该图片格式原样输入。
+//
+// 与 NormalizeImageMediaType 的区别：后者是「我们能解码的格式」，这里是
+// 「上游愿意收的格式」。BMP 属于前者不属于后者，必须重编码。
+func modelAcceptsImageMediaType(mediaType string) bool {
+	switch mediaType {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	}
+	return false
 }

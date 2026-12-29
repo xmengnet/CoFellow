@@ -1,7 +1,12 @@
 package webapi
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -189,5 +194,51 @@ func TestWebServer_WorkspaceFilesAndCommands(t *testing.T) {
 	cmdResp.Body.Close()
 	if cmdResp.StatusCode != http.StatusOK {
 		t.Fatalf("commands status = %d", cmdResp.StatusCode)
+	}
+}
+
+// 上传图片在拼消息前必须压到模型预算内：2500px 宽的图要缩到最长边 2000。
+// 不压的话 base64 会原样落进会话 JSON，之后每一步都重传一次。
+func TestBuildComposerContent_CompressesOversizedImage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wide.png")
+	img := image.NewRGBA(image.Rect(0, 0, 2500, 100))
+	buf := make([]byte, 2500*100*4)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	img.Pix = buf
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		t.Fatalf("png encode: %v", err)
+	}
+	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	content := buildComposerContent("看图", []AttachmentMeta{{
+		ID: "a1", Name: "wide.png", MimeType: "image/png", Path: path, Size: int64(out.Len()),
+	}}, nil)
+	if len(content.Blocks) != 2 || content.Blocks[1].Type != types.BlockImage {
+		t.Fatalf("expected text + image blocks, got %+v", content.Blocks)
+	}
+	dataURL := content.Blocks[1].DataURL
+	comma := strings.Index(dataURL, ",")
+	if comma < 0 {
+		t.Fatalf("image block has no data URL: %q", dataURL)
+	}
+	raw, err := base64.StdEncoding.DecodeString(dataURL[comma+1:])
+	if err != nil {
+		t.Fatalf("decode data URL: %v", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("decode image: %v", err)
+	}
+	if cfg.Width > 2000 {
+		t.Fatalf("image width = %d, want <= 2000", cfg.Width)
+	}
+	if len(raw) >= out.Len() {
+		t.Fatalf("compressed image should be smaller: %d >= %d", len(raw), out.Len())
 	}
 }
